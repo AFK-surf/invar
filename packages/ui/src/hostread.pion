@@ -409,3 +409,16 @@ pub fn Tester::set_nav_able(self : Tester, able : Bool) -> Unit {
 pub fn Tester::nav_said(self : Tester) -> String {
   self.fake.nav_said
 }
+
+///|
+/// Configure whether the fake host advertises native window backdrop material support (`hostapi::window_backdrop_supported`).
+pub fn Tester::set_window_backdrop_supported(self : Tester, supported : Bool) -> Unit {
+  self.fake.backdrop_supported = supported
+  self.fake.wants = true
+}
+
+///|
+/// The window backdrop material currently active on the fake host (`hostapi::set_window_backdrop`).
+pub fn Tester::window_backdrop(self : Tester) -> hostapi::WindowBackdrop {
+  hostapi::WindowBackdrop::from_code(self.fake.backdrop)
+}

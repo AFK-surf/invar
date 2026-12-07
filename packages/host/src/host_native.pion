@@ -302,6 +302,8 @@ extern "C" fn c_set_full_screen(on : Int) -> Unit = "mb_host_set_full_screen"
 extern "C" fn c_window_buttons_down(by : Double, ms : Double) -> Unit = "mb_host_window_buttons_down"
 extern "C" fn c_window_corner() -> Double = "mb_host_window_corner"
 extern "C" fn c_window_corner_at(k : Int) -> Double = "mb_host_window_corner_at"
+extern "C" fn c_set_window_backdrop(kind : Int) -> Int = "mb_host_set_window_backdrop"
+extern "C" fn c_window_backdrop_supported() -> Int = "mb_host_window_backdrop_supported"
 extern "C" fn c_window_drag() -> Unit = "mb_host_window_drag"
 extern "C" fn c_window_act(what : Int) -> Unit = "mb_host_window_act"
 extern "C" fn c_window_zoomed() -> Int = "mb_host_window_zoomed"
@@ -508,6 +510,8 @@ fn set_full_screen(on : Bool) -> Unit { c_set_full_screen(if on { 1 } else { 0 }
 fn window_buttons_down(by : Double, ms : Double) -> Unit { c_window_buttons_down(by, ms) }
 fn window_corner() -> Double { c_window_corner() }
 fn window_corner_at(k : Int) -> Double { c_window_corner_at(k) }
+fn set_window_backdrop(kind : Int) -> Bool { c_set_window_backdrop(kind) != 0 }
+fn window_backdrop_supported() -> Bool { c_window_backdrop_supported() != 0 }
 fn window_drag() -> Unit { c_window_drag() }
 fn window_act(what : Int) -> Unit { c_window_act(what) }
 fn window_zoomed() -> Bool { c_window_zoomed() != 0 }

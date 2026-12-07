@@ -201,7 +201,15 @@ void mb_render_use(int wid) {
 
 // Window `wid` drawn on transparent ground (its layer not opaque): drawn whole each frame.
 void mb_render_set_clear(int wid, int on) {
-  if (wid >= 0 && wid < MB_WINS) render_wins[wid].clear = on != 0;
+  if (wid >= 0 && wid < MB_WINS) {
+    int v = on != 0;
+    if (render_wins[wid].clear != v) {
+      render_wins[wid].clear = v;
+      render_wins[wid].win_shown_ok = 0;
+      render_wins[wid].said.told = 1;
+      render_wins[wid].said.whole = 1;
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -6255,7 +6263,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
 // The frame in `buf` drawn into `target`, only its parts said to differ (`d`, take_parts) where it holds the frame
 // before (`kept`), a pass each, else whole: how many parts (-1 whole, 0 none).
 static int draw_parts(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLBuffer> buf, int32_t count, double r,
-                      double g, double b, int kept, const MBDirty *d, double ad_dt, uint64_t ad_serial) {
+                      double g, double b, double alpha, int kept, const MBDirty *d, double ad_dt, uint64_t ad_serial) {
   MBDirty expanded = *d;
   float *fb = (float *)buf.contents;
   // (the bare words' slots in their place, in the frame's own buffer (shared, read once this is committed), and the
@@ -6275,12 +6283,12 @@ static int draw_parts(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLBuff
   int missing = 0;
   draw_parts_degraded = 0;
   if (n < 0) {
-    encode(cb, target, mpipe, buf, count, r, g, b, 1, NULL, ad_dt, ad_serial);
+    encode(cb, target, mpipe, buf, count, r, g, b, alpha, NULL, ad_dt, ad_serial);
     missing = encode_missing;
     draw_parts_degraded |= encode_degraded;
   }
   for (int i = 0; i < n; i++) {
-    encode(cb, target, mpipe, buf, count, r, g, b, 1, &parts[i], ad_dt, ad_serial);
+    encode(cb, target, mpipe, buf, count, r, g, b, alpha, &parts[i], ad_dt, ad_serial);
     missing |= encode_missing;
     draw_parts_degraded |= encode_degraded;
   }
@@ -6815,7 +6823,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
         w->cv_ok = 0;
         direct = 1;
       } else {
-        checked = draw_parts(cb, w->cv, buf, count, r, g, b, w->cv_ok, &fr->parts, ad_dt, ad_serial);
+        checked = draw_parts(cb, w->cv, buf, count, r, g, b, ga, w->cv_ok, &fr->parts, ad_dt, ad_serial);
         frame_degraded |= draw_parts_degraded;
         w->cv_ok = frame_degraded ? 0 : 1;
         if (checked != 0) {
@@ -6839,7 +6847,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     if (dw != tw || dh != th || !w->cv) {
       ensure_canvas(w, dw, dh);
       if (w->cv) {
-        encode(pcb, w->cv, mpipe, buf, count, r, g, b, 1, NULL, ad_dt, ad_serial);
+        encode(pcb, w->cv, mpipe, buf, count, r, g, b, ga, NULL, ad_dt, ad_serial);
         frame_degraded |= encode_degraded;
         w->cv_ok = 0;
         checked = 0;
@@ -7734,7 +7742,7 @@ void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, 
       said.whole = 1;
       rw->shown_atlas_overwrite_seq = ow;
     }
-    int parts_n = draw_parts(cb, off_target, buf, count, r, g, b, off_ok, &said, ad_dt, ad_serial);
+    int parts_n = draw_parts(cb, off_target, buf, count, r, g, b, 1, off_ok, &said, ad_dt, ad_serial);
     ad_finalize_frame(rw, parts_n < 0, ad_serial);
     ad_rb_finish(cb, nil, rw, ad_serial);
     at_win = NULL;

@@ -1,0 +1,42 @@
+// Tests for hostapi::WindowBackdrop codes and default Host::noop() / custom Host hooks.
+
+test "WindowBackdrop round-trips all integer ABI codes" {
+  let cases = [
+    (WindowBackdrop::None, 0),
+    (WindowBackdrop::UnderWindow, 1),
+    (WindowBackdrop::Acrylic, 2),
+    (WindowBackdrop::Mica, 3),
+    (WindowBackdrop::MicaAlt, 4),
+    (WindowBackdrop::Sidebar, 5),
+  ]
+  for pair in cases {
+    debug_assert(pair.0.to_code() == pair.1, "code mismatch")
+    debug_assert(WindowBackdrop::from_code(pair.1) == pair.0, "from_code mismatch")
+  }
+  debug_assert(WindowBackdrop::from_code(-1) == WindowBackdrop::None, "negative defaults to None")
+  debug_assert(WindowBackdrop::from_code(99) == WindowBackdrop::None, "unknown defaults to None")
+}
+
+test "Host::noop reports unsupported backdrop and accepts None" {
+  let h = Host::noop()
+  debug_assert(!h.window_backdrop_supported(), "noop host does not support backdrop")
+  debug_assert(h.set_window_backdrop(WindowBackdrop::None), "None always succeeds")
+  debug_assert(!h.set_window_backdrop(WindowBackdrop::Acrylic), "Acrylic returns false on noop host")
+}
+
+test "custom Host hooks forward set_window_backdrop and window_backdrop_supported" {
+  let h = Host::noop()
+  let last = [0]
+  h.window_backdrop_supported = Some(fn() { true })
+  h.set_window_backdrop = Some(fn(code : Int) {
+    last[0] = code
+    true
+  })
+  debug_assert(h.window_backdrop_supported(), "custom host advertises backdrop support")
+  debug_assert(h.set_window_backdrop(WindowBackdrop::UnderWindow), "UnderWindow accepted")
+  debug_assert(last[0] == 1, "UnderWindow passes code 1")
+  debug_assert(h.set_window_backdrop(WindowBackdrop::Acrylic), "Acrylic accepted")
+  debug_assert(last[0] == 2, "Acrylic passes code 2")
+  debug_assert(h.set_window_backdrop(WindowBackdrop::None), "None accepted")
+  debug_assert(last[0] == 0, "None passes code 0")
+}

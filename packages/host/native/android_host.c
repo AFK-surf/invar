@@ -2514,6 +2514,8 @@ void mb_host_window_buttons_down(double by, double ms) { (void)by; (void)ms; }
 // more) are rounder than anything by them could follow within the corner rule's ranges: said as none.
 double mb_host_window_corner(void) { return 0; }
 double mb_host_window_corner_at(int k) { (void)k; return 0; }
+int32_t mb_host_window_backdrop_supported(void) { return 0; }
+int32_t mb_host_set_window_backdrop(int32_t kind) { return kind <= 0 ? 1 : 0; }
 void mb_host_window_drag(void) {}
 
 // The window's own buttons, the app's to draw where the system draws none (@hostapi.window_act, window_zoomed,

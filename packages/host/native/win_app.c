@@ -112,6 +112,8 @@ typedef struct WinSlot {
   int held;
   // transparent borderless child window (win_open clear), floating panel mode, and app-managed visibility/cloak override
   int clear, panel, no_activate, hidden_by_app, keep_cloaked;
+  // native DWM system backdrop material active on this window (0: none, 1..5: WindowBackdrop)
+  int backdrop;
   // what the app opened it as (mb_host_windows' 1, its spec; the first's, window_setup): its role (its place and size
   // kept under it as it closes, a second of the role set down and to the right of the one before), when it opened,
   // its least size (points) and whether its top row is the app's (an inset window: WM_NCCALCSIZE and the rest)
@@ -254,6 +256,8 @@ static double setup_w, setup_h, setup_min_w, setup_min_h;
 // An inset window (@hostapi.window_setup's inset): no title bar of the system's, the app's top row its title bar, the
 // window's buttons the app's to draw (@ui's window_keys_own; each window's: WinSlot's snap_*)
 static int setup_inset;
+static int setup_backdrop;
+static int win_apply_backdrop(int wid, int kind);
 // a message posted from outside (mb_post_wake), a stream shown by its layer that said something (mb_app_streamed:
 // wParam its id), each told the app between frames, which asks for a frame only where something is left for one
 enum { WM_MB_DRAG = WM_APP + 6, WM_MB_POSTED = WM_APP + 7, WM_MB_STREAMED = WM_APP + 8, WM_MB_CALL = WM_APP + 9,
@@ -1348,11 +1352,17 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       PAINTSTRUCT ps;
       BeginPaint(h, &ps);
       EndPaint(h, &ps);
+      if (ws->backdrop && !mb_render_composed(win_active)) win_apply_backdrop(win_active, 0);
       ws->want_frame = 1;
       return 0;
     }
     case WM_ERASEBKGND:
-      if (!ws->clear && ws->bg_brush && mb_render_composed(win_active)) {
+      if (ws->backdrop && !ws->clear) {
+        RECT rc;
+        if (GetClipBox((HDC)wp, &rc) != ERROR && !IsRectEmpty(&rc)) {
+          FillRect((HDC)wp, &rc, (HBRUSH)GetStockObject(BLACK_BRUSH));
+        }
+      } else if (!ws->clear && ws->bg_brush && mb_render_composed(win_active)) {
         RECT rc;
         if (GetClipBox((HDC)wp, &rc) != ERROR && !IsRectEmpty(&rc)) {
           FillRect((HDC)wp, &rc, ws->bg_brush);
@@ -1856,6 +1866,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   }
   if (!mb_render_init(hwnd)) exit(1);
   render_ready = 1;
+  if (setup_backdrop != 0) win_apply_backdrop(0, setup_backdrop);
   // (held: out of sight till the app shows it, mb_host_window_show; shown at once where DWM cannot cloak it)
   if (window_held && !window_shown && !cloak(hwnd, TRUE)) window_shown = 1;
   if (!window_hidden) ShowWindow(hwnd, show);
@@ -2893,6 +2904,85 @@ void mb_host_window_setup(double min_w, double min_h, double w, double h, int32_
   win_slots[0].min_h = min_h;
   setup_w = w;
   setup_h = h;
+}
+
+#ifndef MB_DWMWA_SYSTEMBACKDROP_TYPE
+#define MB_DWMWA_SYSTEMBACKDROP_TYPE 38
+#endif
+#define MB_DWMSBT_NONE 1
+#define MB_DWMSBT_MAINWINDOW 2
+#define MB_DWMSBT_TRANSIENTWINDOW 3
+#define MB_DWMSBT_TABBEDWINDOW 4
+
+static int win_supports_backdrop(void) {
+  const wchar_t *no = mb_win_env(L"MBUI_NO_DCOMP");
+  if (no && *no && *no != L'0') return 0;
+  typedef LONG(WINAPI * RtlGetVersionFn)(OSVERSIONINFOW *);
+  HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+  if (!ntdll) return 0;
+  RtlGetVersionFn fn = (RtlGetVersionFn)GetProcAddress(ntdll, "RtlGetVersion");
+  if (!fn) return 0;
+  OSVERSIONINFOW vi = {sizeof vi};
+  if (fn(&vi) != 0) return 0;
+  // Windows 11 22H2 (build 22621) introduced DWMWA_SYSTEMBACKDROP_TYPE (attribute 38).
+  return (vi.dwMajorVersion > 10 || (vi.dwMajorVersion == 10 && vi.dwBuildNumber >= 22621)) ? 1 : 0;
+}
+
+static int win_apply_backdrop(int wid, int kind) {
+  if (kind < 0 || kind > 5) return 0;
+  if (wid < 0 || wid >= MB_WINS) return 0;
+  WinSlot *w = &win_slots[wid];
+  if (!w->h || w->clear) return kind == 0 ? 1 : 0;
+  if (kind == 0) {
+    if (w->backdrop != 0) {
+      DWORD bt = MB_DWMSBT_NONE;
+      DwmSetWindowAttribute(w->h, MB_DWMWA_SYSTEMBACKDROP_TYPE, &bt, sizeof bt);
+      MARGINS zero = {0, 0, 0, 0};
+      DwmExtendFrameIntoClientArea(w->h, &zero);
+      w->backdrop = 0;
+      mb_render_set_clear(wid, 0);
+      InvalidateRect(w->h, NULL, TRUE);
+      w->want_frame = 1;
+    }
+    return 1;
+  }
+  if (!win_supports_backdrop() || !mb_render_composed(wid)) return 0;
+  DWORD bt = kind == 3 ? MB_DWMSBT_MAINWINDOW : (kind == 4 ? MB_DWMSBT_TABBEDWINDOW : MB_DWMSBT_TRANSIENTWINDOW);
+  MARGINS sheet = {-1, -1, -1, -1};
+  if (FAILED(DwmExtendFrameIntoClientArea(w->h, &sheet))) return 0;
+  if (FAILED(DwmSetWindowAttribute(w->h, MB_DWMWA_SYSTEMBACKDROP_TYPE, &bt, sizeof bt))) {
+    MARGINS zero = {0, 0, 0, 0};
+    DwmExtendFrameIntoClientArea(w->h, &zero);
+    return 0;
+  }
+  w->backdrop = kind;
+  mb_render_set_clear(wid, 1);
+  InvalidateRect(w->h, NULL, TRUE);
+  w->want_frame = 1;
+  return 1;
+}
+
+int32_t mb_host_window_backdrop_supported(void) {
+  if (!win_supports_backdrop()) return 0;
+  if (render_ready && win_active >= 0 && win_active < MB_WINS && win_slots[win_active].h &&
+      !mb_render_composed(win_active)) {
+    return 0;
+  }
+  return 1;
+}
+
+int32_t mb_host_set_window_backdrop(int32_t kind) {
+  if (kind < 0 || kind > 5) return 0;
+  if (!render_ready || !win_slots[0].h) {
+    if (kind == 0) {
+      setup_backdrop = 0;
+      return 1;
+    }
+    if (!win_supports_backdrop()) return 0;
+    setup_backdrop = kind;
+    return 1;
+  }
+  return win_apply_backdrop(win_active, kind);
 }
 
 // Whether the app's top row is the window's title bar (an inset window, maximized too, not filling its monitor), the

@@ -101,6 +101,7 @@ static int bench_mode;
 // desktop app's hiddenInset window)
 static double setup_w, setup_h, setup_min_w, setup_min_h;
 static int setup_inset;
+static int setup_backdrop;
 // MBUI_SAFE=<top>,<bottom> (points), in a scripted run only: a phone's system bars round the app's view, as Android's
 // MainActivity and the iOS host lay the app inside them (its view that much smaller, the bands in the page's ground)
 static double safe_top, safe_bottom;
@@ -152,6 +153,10 @@ static NSView *the_box;
 @property(nonatomic) BOOL panel;
 @property(nonatomic) BOOL noActivate;
 @property(nonatomic) BOOL hiddenByApp;
+@property(nonatomic) BOOL clearWindow;
+@property(nonatomic) int backdrop;
+@property(nonatomic, strong) NSVisualEffectView *backdropView;
+@property(nonatomic, strong) NSColor *savedBgColor;
 // Hardware keyCode -> exact framework key code dispatched to mb_cb.key on keyDown (paired for MB_OUTSIDE_KEY_UP).
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *heldKeys;
 @end
@@ -196,16 +201,19 @@ static int go_back(void) {
 NSWindow *mb_app_window_of(int wid) { return win_slots[@(wid)].win; }
 void mb_app_manage_window(int wid) { win_slots[@(wid)].view.held = NO; }
 void mb_app_window_clear(int wid) {
-  NSWindow *w = win_slots[@(wid)].win;
+  MBWinSlot *slot = win_slots[@(wid)];
+  NSWindow *w = slot.win;
   if (!w) return;
+  slot.clearWindow = YES;
   mb_render_set_clear(wid, 1);
   w.opaque = NO;
   w.backgroundColor = NSColor.clearColor;
-  win_slots[@(wid)].view.layer.opaque = NO;
+  slot.view.layer.opaque = NO;
 }
 void mb_app_window_round(int wid, double radius) {
   MBWinSlot *slot = win_slots[@(wid)];
   if (!slot || !slot.win) return;
+  slot.clearWindow = YES;
   NSWindow *w = slot.win;
   mb_render_set_clear(wid, 1);
   w.opaque = NO;
@@ -1997,6 +2005,65 @@ void mb_host_window_setup(double min_w, double min_h, double w, double h, int32_
   setup_inset = inset;
 }
 
+static int mac_apply_backdrop(int wid, int kind) {
+  if (kind < 0 || kind > 5) return 0;
+  MBWinSlot *slot = win_slots[@(wid)];
+  if (!slot || !slot.win || !slot.box || !slot.view) return 0;
+  if (slot.clearWindow) return kind == 0 ? 1 : 0;
+  if (kind == 0) {
+    if (slot.backdropView) {
+      [slot.backdropView removeFromSuperview];
+      slot.backdropView = nil;
+    }
+    if (slot.backdrop != 0) {
+      slot.backdrop = 0;
+      mb_render_set_clear(wid, 0);
+      slot.win.backgroundColor = slot.savedBgColor ?: NSColor.windowBackgroundColor;
+      slot.savedBgColor = nil;
+      slot.win.opaque = YES;
+      if (wid == 0) set_ground();
+      int prev = win_active;
+      win_use(wid);
+      mb_host_request_frame();
+      win_use(prev);
+    }
+    return 1;
+  }
+  NSVisualEffectMaterial mat =
+      (kind == 4 || kind == 5) ? NSVisualEffectMaterialSidebar : NSVisualEffectMaterialUnderWindowBackground;
+  if (!slot.backdropView) {
+    if (!slot.savedBgColor) slot.savedBgColor = slot.win.backgroundColor ?: NSColor.windowBackgroundColor;
+    NSVisualEffectView *vev = [[NSVisualEffectView alloc] initWithFrame:slot.box.bounds];
+    vev.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    vev.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    vev.state = NSVisualEffectStateFollowsWindowActiveState;
+    [slot.box addSubview:vev positioned:NSWindowBelow relativeTo:nil];
+    slot.backdropView = vev;
+  }
+  slot.backdropView.material = mat;
+  slot.backdrop = kind;
+  mb_render_set_clear(wid, 1);
+  slot.box.layer.backgroundColor = NULL;
+  slot.win.opaque = NO;
+  slot.win.backgroundColor = NSColor.clearColor;
+  int prev = win_active;
+  win_use(wid);
+  mb_host_request_frame();
+  win_use(prev);
+  return 1;
+}
+
+int32_t mb_host_window_backdrop_supported(void) { return 1; }
+
+int32_t mb_host_set_window_backdrop(int32_t kind) {
+  if (kind < 0 || kind > 5) return 0;
+  if (!win_slots || !win_slots[@(win_active)]) {
+    setup_backdrop = kind;
+    return 1;
+  }
+  return mac_apply_backdrop(win_active, kind);
+}
+
 // The window held out of sight as it opens (@hostapi.window_hold): put on the screen as the others are, so that its
 // display link ticks and the app draws into it, but see-through and taking no clicks till the app shows it
 // (mb_host_window_show): it comes up with the app's page drawn, not with its ground for the page's first moments.
@@ -2500,6 +2567,7 @@ static int win_open(NSString *what) {
   slot.role = role;
   slot.inset = inset;
   slot.panel = panel;
+  slot.clearWindow = clear ? YES : NO;
   slot.noActivate = no_activate;
   slot.hiddenByApp = !want_visible;
   static int opened;
@@ -3742,6 +3810,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     first.inset = setup_inset != 0;
     first.backOn = back_on_pending;
     win_slots[@0] = first;
+    if (setup_backdrop != 0) mac_apply_backdrop(0, setup_backdrop);
     making_inset = -1;
     // the wheel's upright scroll over a page that gives it to the canvas (ui's Touch: VerticalOut; a list of messages
     // with a page in it scrolls as a list), the canvas's; any other the page's. In whichever window of the run it came
@@ -4233,6 +4302,7 @@ int32_t mb_host_open_url(moonbit_string_t s) {
 // from the manifest's dev.mbui.ground), as the hosts put under their system bars; in snapshots too.
 static void set_ground(void) {
   if (safe_top <= 0 && safe_bottom <= 0) return;
+  if (win_slots[@0].backdrop != 0) return;
   uint32_t g = ground_dark ? ground_of_dark : ground_light;
   CGColorRef c = CGColorCreateSRGB(((g >> 16) & 0xFF) / 255.0, ((g >> 8) & 0xFF) / 255.0, (g & 0xFF) / 255.0, 1);
   the_box.layer.backgroundColor = c;
