@@ -265,6 +265,7 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
     }
     let g_no_lens = fn() { g.glass_solid() || ui::glass_material() != ui::GlassMaterial::Liquid }
     let clear_press_state = fn() {
+      tapped.v = Option::None
       felt.v = Option::None
       pressing_here.v = false
       finger_previewing.v = false
@@ -293,6 +294,7 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
       signals::untracked(shown) && !dd.gesture_active_elsewhere(g) && !dd.has_other_host(g)
     }
     let sync_dd = fn(animate : Bool) {
+      tapped.v = Option::None
       deferred_sync.v = 0
       was_shown.v = true
       let sel = signals::untracked(selected)
@@ -345,6 +347,7 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
       }
     })
     g.reacts(at_start=false, fn() { labels().length() }, fn(n) {
+      tapped.v = Option::None
       if can_drive_dd() {
         if deferred_sync.v > 0 || !was_shown.v {
           sync_dd(deferred_sync.v == 1 && was_shown.v)
@@ -389,7 +392,10 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
           Some((idx, at)) => idx == i && g.cause_at() - at <= seg_late_tap_ms
           Option::None => false
         }
-        tapped.v = Option::None
+        // (an earlier tap's commit leaves the last one's to come)
+        if late_tap {
+          tapped.v = Option::None
+        }
         current.v = i
         if can_drive_dd() {
           if deferred_sync.v == 2 || !was_shown.v {
@@ -729,6 +735,7 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
             }
             dd.set_bounds(lo=0.0, hi=last_fn())
             dd.claim_gesture(g)
+            tapped.v = Option::None
             pressing_here.v = true
             press_was_finger.v = ui::pointing() is .Finger
             drag_active.v = false

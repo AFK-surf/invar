@@ -760,5 +760,15 @@ test "liquid_segmented_node: a tap its caller commits later still lifts the lens
   check_eq_i(t.drawn_glass().length(), 0, "and settle")
   seg_idx.set(2)
   check_eq_b(lifts(), false, "a change nobody tapped only slides")
+  // (two taps, each taken later: the first one's commit leaves the last one's lens)
+  let r0 = t.get(view::Role::Tab, label="Steps").rect
+  t.tap(r0.0 + r0.2 / 2.0, r0.1 + r0.3 / 2.0)
+  t.run_for(20.0)
+  t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+  t.run_for(40.0)
+  seg_idx.set(0)
+  t.run_for(20.0)
+  seg_idx.set(1)
+  check_eq_b(lifts(), true, "the last tap's late commit must lift its lens")
   t.assert_idle()
 }
