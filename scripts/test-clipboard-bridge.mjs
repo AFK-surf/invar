@@ -23,7 +23,7 @@ const rt = {
   imports: { pion_rt: {} },
 };
 globalThis.__mbhost = {};
-const { bridge } = attachHostBridge(rt);
+const { bridge, state } = attachHostBridge(rt);
 assert.equal(typeof rt.imports.pion_rt.mb_web_clipboard_set_then, "function", "import attached");
 const settle = async () => {
   for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
@@ -34,22 +34,25 @@ const written = [];
 const setClipboard = (writeText) =>
   Object.defineProperty(globalThis, "navigator", { value: writeText ? { clipboard: { writeText } } : {}, configurable: true });
 
-// The browser takes the words: true, after the import returned.
+// The browser takes the words: the write begun within the import (the user's gesture still on), its answer true
+// only after the import returned.
 setClipboard((s) => {
   written.push(s);
   return Promise.resolve();
 });
 set("hello 世界", 1);
+assert.deepEqual(written, ["hello 世界"], "writeText called synchronously, within the gesture");
 assert.deepEqual(done, [], "never answered before the import returns");
 await settle();
-assert.deepEqual(written, ["hello 世界"]);
 assert.deepEqual(done, [[1, 1]]);
+assert.equal(state.lastClipboardText, "hello 世界", "a write taken is the last copied");
 
-// Refused (not focused, no leave): false.
+// Refused (not focused, no leave): false, what was last copied kept.
 setClipboard(() => Promise.reject(new Error("NotAllowedError")));
 set("refused", 2);
 await settle();
 assert.deepEqual(done.at(-1), [2, 0]);
+assert.equal(state.lastClipboardText, "hello 世界", "a refused write leaves lastClipboardText");
 
 // writeText throwing at once: false, not thrown out of the import.
 setClipboard(() => {
@@ -78,15 +81,21 @@ assert.deepEqual(done.slice(-2), [[6, 1], [5, 1]]);
 assert.equal(done.length, 6, "each write answered once");
 
 // The page's host's own clipboardSetThen used where it has one (host.js's).
-globalThis.__mbhost.clipboardSetThen = (s) => Promise.resolve(s === "host ok");
+const hostCalls = [];
+globalThis.__mbhost.clipboardSetThen = (s) => {
+  hostCalls.push(s);
+  return Promise.resolve(s === "host ok");
+};
 set("host ok", 7);
 set("host no", 8);
+assert.deepEqual(hostCalls, ["host ok", "host no"], "the host's write begun synchronously");
 await settle();
 assert.deepEqual(done.slice(-2), [[7, 1], [8, 0]]);
 globalThis.__mbhost.clipboardSetThen = () => Promise.reject(new Error("x"));
 set("host rejects", 9);
 await settle();
 assert.deepEqual(done.at(-1), [9, 0]);
+assert.equal(state.lastClipboardText, "host ok");
 
 // No export to answer (a program without it): nothing thrown.
 rt.getExports = () => ({});

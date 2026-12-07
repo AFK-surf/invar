@@ -62,3 +62,29 @@ test "clipboard_set_then: answers come in order, each told once in its frame" {
   debug_assert(t.clipboard() == "a", "the refused write kept what the first put")
   t.dispose()
 }
+
+test "clipboard_set_then: an answer that comes after the app was replaced is told to nobody" {
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("old"), look=view::words_plain)
+  })
+  // (a host answering later, as a page does: its answers held until the test gives them)
+  let held : Array[(Bool) -> Unit] = []
+  let h = hostapi::host()
+  h.clipboard_set_then = Some(fn(_s : String, done : (Bool) -> Unit) { held.push(done) })
+  let told : Array[String] = []
+  clipboard_set_then("old app's", fn(ok : Bool) { told.push("old:\{ok}") })
+  debug_assert(held.length() == 1, "the host holds the write")
+  t.dispose()
+  let t2 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("new"), look=view::words_plain)
+  })
+  (held[0])(true)
+  t2.frame(ms=16.0)
+  t2.frame(ms=16.0)
+  debug_assert(told.length() == 0, "the old app's done not told in the new app")
+  // (the new app's own writes still told)
+  clipboard_set_then("new app's", fn(ok : Bool) { told.push("new:\{ok}") })
+  t2.frame(ms=16.0)
+  debug_assert(told.length() == 1 && told[0] == "new:true", "the new app's write told")
+  t2.dispose()
+}

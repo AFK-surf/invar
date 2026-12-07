@@ -594,12 +594,9 @@ public final class Host {
         });
     }
 
+    /** Words on the clipboard (@hostapi.clipboard_set): as clipboardSetResult, its answer not asked. */
     static void clipboardSet(String s) {
-        main.post(() -> {
-            ClipboardManager cm = (ClipboardManager)
-                    activity.getSystemService(Context.CLIPBOARD_SERVICE);
-            cm.setPrimaryClip(ClipData.newPlainText("text", s));
-        });
+        clipboardSetResult(s);
     }
 
     /**
