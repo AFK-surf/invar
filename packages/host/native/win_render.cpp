@@ -7517,7 +7517,6 @@ static void win_stream_glass_finish_step(RenderWin *w, LONG sbits, int committed
 static int win_adaptive_step_stale(const RenderWin *w) {
   if (!w) return 0;
   if (render_win_pictures_missing(w)) return 1;
-  if (render_win_has_dirty(w)) return 1;
   if (mb_atlas_gen_now() != w->last_atlas_gen) return 1;
   if (g_atlas_overwrite_seq != w->last_atlas_overwrite_seq) return 1;
   if (w->last_has_images && mb_image_free_generation() != w->last_image_free_seq) return 1;
@@ -7759,17 +7758,17 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
         dirty_told = 1;
         dirty_whole = 1;
       }
+      // Count every changed frame the app produced that the host could not present so congestion fallback
+      // (`gpu_congestion_observe`) still sees consecutive drops even when gpu_ms sits in the 16..33ms band.
+      InterlockedIncrement(&win_frames_dropped);
       rw->last_presented = 0;
       rw->swap_needs_full = 1;
       rw->present_pending = 0;
       pace_owed = 0;
       double wake_ms;
       if (in_backoff) {
-        // Already counted the drop that entered cooldown: avoid inflating win_frames_dropped on intermediate
-        // compositor wakes while waiting for the backoff deadline.
         wake_ms = (double)(rw->present_backoff_until_ms - now_ms);
       } else {
-        InterlockedIncrement(&win_frames_dropped);
         rw->present_drop_streak++;
         wake_ms = win_present_backoff_ms(rw->present_drop_streak);
         rw->present_backoff_until_ms = now_ms + (ULONGLONG)wake_ms;
@@ -8022,6 +8021,13 @@ int mb_render_adaptive_step(int wid) {
       return 0;
     }
   }
+  // If a prior gated frame left accumulated dirty damage, defer to a full UI frame after backoff drains
+  // rather than rendering stale `last_inst` and wiping the pending dirty rects.
+  if (render_win_has_dirty(rw)) {
+    rw->last_presented = 0;
+    rw = back;
+    return -1;
+  }
   if (!vbuf && !fill_vbuf(last_inst, last_count, last_bg)) {
     int lost = device_lost_pending;
     device_lost_pending = 0;
@@ -8065,6 +8071,7 @@ int mb_render_adaptive_step(int wid) {
   ID3D11RenderTargetView *target = (!direct_rtv && canvas_rtv) ? canvas_rtv : rtv;
   D3D11_RECT parts[MB_PARTS];
   int np = (!direct_rtv && canvas_rtv) ? take_parts(fb_w, fb_h, canvas_ok, parts) : -1;
+  if (direct_rtv || !canvas_rtv) dirty_told = dirty_whole = dirty_n = 0;
   if (np != 0) encode_rects(target, fb_w, fb_h, last_count, last_bg, last_inst, np < 0 ? NULL : parts, np);
   donor_plan_ready = 0;
   if (!direct_rtv && canvas_rtv) {

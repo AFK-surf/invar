@@ -971,6 +971,7 @@ static void test_stream_hole_glass_blur(void) {
     CHECK(render_wins[0].stream_glass_n == 0);
 
     // Staleness check: pictures_missing, atlas gen, atlas overwrite, or freed image invalidates adaptive step.
+    dirty_told = dirty_whole = dirty_n = 0;
     pictures_missing = 0;
     render_wins[0].last_atlas_gen = mb_atlas_gen_now();
     render_wins[0].last_atlas_overwrite_seq = g_atlas_overwrite_seq;
@@ -2391,20 +2392,20 @@ int main(void) {
     CHECK(submit_total_calls == sd_sub1);
     CHECK((sc_res.present_full_calls + sc_res.present1_calls) == sd_pres1 + 1);
     CHECK(mb_host_frames_dropped() == sd_drops0 + 2);
-    // Changed scene inside backoff: 0 submits, canvas_ok/shown_ok preserved, dirty_whole set (bg changed), 0 drop inflation.
+    // Changed scene inside backoff: 0 submits, canvas_ok/shown_ok preserved, dirty_whole set (bg changed), +1 drop.
     CHECK(mb_render_present_opts(inst, 4, 0.27, 0.35, 0.45, 0) == 0);
     CHECK(submit_total_calls == sd_sub1);
     CHECK(canvas_ok == 1 && rw->shown_ok == 1 && rw->present_pending == 0 && rw->swap_needs_full == 1);
     CHECK(dirty_told == 1 && dirty_whole == 1);
-    CHECK(mb_host_frames_dropped() == sd_drops0 + 2);
-    // Backoff expires while GPU event query returns S_FALSE: gates submit(), +1 genuine busy drop, escalates to streak 3 (64ms).
+    CHECK(mb_host_frames_dropped() == sd_drops0 + 3);
+    // Backoff expires while GPU event query returns S_FALSE: gates submit(), +1 drop, escalates to streak 3 (64ms).
     rw->present_backoff_until_ms = 0;
     rw->present_busy_in_flight = 1;
     force_query_busy_count = 1;
     CHECK(mb_render_present_opts(inst, 4, 0.27, 0.35, 0.45, 0) == 0);
     CHECK(submit_total_calls == sd_sub1);
     CHECK(canvas_ok == 1 && rw->shown_ok == 1 && rw->present_drop_streak == 3 && test_last_wake_ms == 64.0);
-    CHECK(mb_host_frames_dropped() == sd_drops0 + 3);
+    CHECK(mb_host_frames_dropped() == sd_drops0 + 4);
     // Backoff expires & GPU drains (real GetData == S_OK): new scene submits once and clears streak/backoff/busy.
     rw->present_backoff_until_ms = 0;
     sc_res.persist_count = 0;
@@ -2583,14 +2584,20 @@ int main(void) {
       CHECK(mb_render_adaptive_step(0) == 0);
       CHECK((sc_res.present_full_calls + sc_res.present1_calls) == ad_pres0);
       CHECK(rw->present_drop_streak == 2 && test_last_wake_ms == 32.0);
-      // Inside backoff: skips without escalating streak or calling Present.
+      // Inside backoff with pending dirty rects: backoff gate runs BEFORE dirty check (returns 0, not -1, preserving dirty_n).
+      mb_host_render_dirty(8.0, 8.0, 12.0, 12.0);
       rw->present_backoff_until_ms = GetTickCount64() + 5000ULL;
       CHECK(mb_render_adaptive_step(0) == 0);
       CHECK((sc_res.present_full_calls + sc_res.present1_calls) == ad_pres0);
-      CHECK(rw->present_drop_streak == 2);
-      // Backoff expires & GPU drains: adaptive step presents cleanly and resets streak/backoff.
+      CHECK(rw->present_drop_streak == 2 && dirty_n == 1);
+      // Once backoff & busy drain with pending dirty rects, adaptive step returns -1 without wiping dirty_n.
       rw->present_backoff_until_ms = 0;
       rw->present_busy_in_flight = 0;
+      CHECK(mb_render_adaptive_step(0) == -1);
+      CHECK((sc_res.present_full_calls + sc_res.present1_calls) == ad_pres0);
+      CHECK(dirty_n == 1);
+      // Clear pending dirty rects: adaptive step now presents cleanly and resets streak/backoff.
+      dirty_told = dirty_whole = dirty_n = 0;
       sc_res.persist_count = 0;
       CHECK(mb_render_adaptive_step(0) == 1);
       CHECK((sc_res.present_full_calls + sc_res.present1_calls) == ad_pres0 + 1);
