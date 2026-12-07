@@ -497,6 +497,7 @@ pub fn TextField(
   disabled_by? : () -> Bool,
   flat? : Bool,
   radius? : Double,
+  on_submit? : (String) -> Unit,
   loc~ : String = "",
 ) -> view::View {
   liquid_text_field_node(
@@ -508,6 +509,7 @@ pub fn TextField(
     disabled=live_getter(disabled, disabled_by),
     flat?=flat,
     radius?=radius,
+    submitted?=on_submit,
     loc=loc,
   )
 }

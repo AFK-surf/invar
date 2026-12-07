@@ -389,6 +389,7 @@ jobs:
             echo "jsx-wait-cas $((SECONDS - WAIT_START))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
             "$PIONC" build -o /tmp/jsx_app examples/jsx_app
             rm -f /tmp/jsx_app
+            bash examples/embed_host/run_smoke.sh
           ) > "${{ runner.temp }}/ci-logs/jsx-build.log" 2>&1 &
           PID_JSX=$!; track_pid "$PID_JSX"
 

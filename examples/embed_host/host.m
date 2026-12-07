@@ -20,6 +20,24 @@ typedef void *(*view_fn)(int wid);
 typedef int (*frames_fn)(int wid);
 typedef int (*has_ime_fn)(int wid, const char *expected);
 
+static BOOL ax_tree_contains(id root, NSString *needle) {
+  if (!root) return NO;
+  if ([root respondsToSelector:@selector(accessibilityLabel)]) {
+    NSString *lbl = [root accessibilityLabel];
+    if ([lbl isKindOfClass:NSString.class] && [lbl containsString:needle]) return YES;
+  }
+  if ([root respondsToSelector:@selector(accessibilityValue)]) {
+    id val = [root accessibilityValue];
+    if ([val isKindOfClass:NSString.class] && [(NSString *)val containsString:needle]) return YES;
+  }
+  if ([root respondsToSelector:@selector(accessibilityChildren)]) {
+    for (id child in [root accessibilityChildren]) {
+      if (ax_tree_contains(child, needle)) return YES;
+    }
+  }
+  return NO;
+}
+
 @interface HostAppDelegate : NSObject <NSApplicationDelegate>
 @end
 @implementation HostAppDelegate
@@ -59,7 +77,8 @@ int main(int argc, const char **argv) {
     view_fn guest_view = (view_fn)dlsym(lib, "guest_embed_view");
     frames_fn guest_frames = (frames_fn)dlsym(lib, "guest_embed_frames");
     has_ime_fn guest_has_ime = (has_ime_fn)dlsym(lib, "guest_embed_has_ime_text");
-    if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime) {
+    has_ime_fn guest_has_submitted = (has_ime_fn)dlsym(lib, "guest_embed_has_submitted_text");
+    if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime || !guest_has_submitted) {
       fprintf(stderr, "FAIL: missing guest_embed_* symbols\n");
       return 1;
     }
@@ -151,6 +170,40 @@ int main(int argc, const char **argv) {
     pump_runloop_ms(120);
     int imeOk = guest_has_ime(widA, "你好Zan");
 
+    // Gate 3a: Press Return while focused and verify lg::TextField on_submit fires!
+    NSEvent *retEv = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                      location:NSZeroPoint
+                                 modifierFlags:0
+                                     timestamp:0.18
+                                  windowNumber:winA.windowNumber
+                                       context:nil
+                                    characters:@"\r"
+                   charactersIgnoringModifiers:@"\r"
+                                     isARepeat:NO
+                                       keyCode:36];
+    [viewA keyDown:retEv];
+    pump_runloop_ms(100);
+    int submitOk = guest_has_submitted(widA, "你好Zan");
+    if (!submitOk) {
+      fprintf(stderr, "FAIL: Gate 3a — lg::TextField on_submit did not fire on Return!\n");
+      return 1;
+    }
+
+    // Gate 3c: Verify per-window macOS Accessibility (AX) trees are populated & distinct for widA vs widB!
+    NSView *viewB = (__bridge NSView *)guest_view(widB);
+    (void)[viewA accessibilityChildren];
+    (void)[viewB accessibilityChildren];
+    pump_runloop_ms(150);
+    NSArray *axKidsA = [viewA accessibilityChildren];
+    NSArray *axKidsB = [viewB accessibilityChildren];
+    BOOL axHasA = ax_tree_contains(viewA, @"Sidebar-A") && !ax_tree_contains(viewA, @"Sidebar-B");
+    BOOL axHasB = ax_tree_contains(viewB, @"Sidebar-B") && !ax_tree_contains(viewB, @"Sidebar-A");
+    if (axKidsA.count == 0 || axKidsB.count == 0 || !axHasA || !axHasB) {
+      fprintf(stderr, "FAIL: Gate 3c — per-window AX broken (kidsA=%lu kidsB=%lu hasA=%d hasB=%d)\n",
+              (unsigned long)axKidsA.count, (unsigned long)axKidsB.count, axHasA, axHasB);
+      return 1;
+    }
+
     // Gate 3b: Verify host Cmd shortcuts (Cmd+T) are NOT swallowed by embedded MBView!
     NSEvent *cmdT = [NSEvent keyEventWithType:NSEventTypeKeyDown
                                      location:NSZeroPoint
@@ -198,8 +251,9 @@ int main(int argc, const char **argv) {
     [winA close];
     [winB close];
 
-    printf("{\"ok\":true,\"nsAppUntouched\":true,\"widA\":%d,\"widB\":%d,\"framesA\":%d,\"framesBInitial\":%d,\"framesBAfterDetachA\":%d,\"imeChineseOk\":%s,\"cycles100\":true}\n",
-           widA, widB, fA, fB_before, fB_after, imeOk ? "true" : "false");
+    printf("{\"ok\":true,\"nsAppUntouched\":true,\"widA\":%d,\"widB\":%d,\"framesA\":%d,\"framesBInitial\":%d,\"framesBAfterDetachA\":%d,\"imeChineseOk\":%s,\"submitOnReturnOk\":%s,\"axKidsA\":%lu,\"axKidsB\":%lu,\"axDistinct\":true,\"cycles100\":true}\n",
+           widA, widB, fA, fB_before, fB_after, imeOk ? "true" : "false", submitOk ? "true" : "false",
+           (unsigned long)axKidsA.count, (unsigned long)axKidsB.count);
     fflush(stdout);
     // Note: intentionally do not dlclose (Objective-C classes live for process lifetime).
     return imeOk ? 0 : 1;

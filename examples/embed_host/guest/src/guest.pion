@@ -10,6 +10,7 @@ import "view"
 
 let frames_by_wid : Map[Int, Int] = Map::new()
 let fields_by_wid : Map[Int, ui::Field] = Map::new()
+let submits_by_wid : Map[Int, String] = Map::new()
 let started : signals::Ref[Bool] = signals::ref_new(false)
 
 fn ensure_started() -> Unit {
@@ -23,6 +24,7 @@ fn ensure_started() -> Unit {
       let f = ui::Field::new()
       fields_by_wid[wid] = f
       frames_by_wid[wid] = 0
+      submits_by_wid[wid] = ""
       let label_title = what
       fn(root : view::View) -> Unit {
         root.ground(fn() { lg::surface_in(root).canvas })
@@ -49,7 +51,8 @@ fn ensure_started() -> Unit {
           <lg::TextField
             field={f}
             placeholder="Type Chinese IME here..."
-            label="Embed IME Field"
+            label="Embed IME Field \{label_title}"
+            on_submit={fn(text) { submits_by_wid[wid] = text }}
           />
         </ui::Col>
       }
@@ -72,6 +75,7 @@ pub extern "C" fn guest_embed_attach(parent_view : Ptr, label_cstr : Ptr, clear_
 pub extern "C" fn guest_embed_detach(wid : Int) -> Unit {
   ui::embed_detach(wid)
   fields_by_wid.remove(wid)
+  submits_by_wid.remove(wid)
 }
 
 pub extern "C" fn guest_embed_view(wid : Int) -> Ptr {
@@ -89,6 +93,14 @@ pub extern "C" fn guest_embed_has_ime_text(wid : Int, expected_cstr : Ptr) -> In
   let expected = cstr_to_str(expected_cstr)
   match fields_by_wid.get(wid) {
     Some(f) => if f.text() == expected { 1 } else { 0 }
+    None => 0
+  }
+}
+
+pub extern "C" fn guest_embed_has_submitted_text(wid : Int, expected_cstr : Ptr) -> Int {
+  let expected = cstr_to_str(expected_cstr)
+  match submits_by_wid.get(wid) {
+    Some(s) => if s == expected { 1 } else { 0 }
     None => 0
   }
 }
