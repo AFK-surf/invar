@@ -2340,11 +2340,58 @@ int main(void) {
     CHECK(test_wake_after_calls == wake0 + 1 && test_last_wake_ms == 16.0 && pace_owed == 0);
     sc_res.persist_count = 0;
     // Next present with the SAME scene must NOT be skipped by same_as_shown (swap_needs_full == 1),
-    // and succeeds cleanly while keeping canvas_ok == 1.
+    // must skip submit()/CopyResource (zero GPU pileup!), and succeed cleanly while keeping canvas_ok == 1.
     int calls_before_retry = sc_res.present_full_calls + sc_res.present1_calls;
+    uint32_t submits_before_retry = submit_total_calls;
+    CHECK(rw->present_pending == 1 && rw->present_drop_streak == 1);
     CHECK(mb_render_present_opts(inst, 4, 0.25, 0.35, 0.45, 0) == 1);
-    CHECK((sc_res.present_full_calls + sc_res.present1_calls) > calls_before_retry);
+    CHECK(submit_total_calls == submits_before_retry);  // zero re-submit/CopyResource on unchanged retry!
+    CHECK((sc_res.present_full_calls + sc_res.present1_calls) == calls_before_retry + 1);
+    CHECK(rw->swap_needs_full == 0 && canvas_ok == 1 && rw->present_pending == 0 && rw->present_drop_streak == 0);
+
+    // 23c2. Sustained saturation backoff spiral guard:
+    //       1) Pure backoff curve: 16 -> 32 -> 64 -> 100ms cap.
+    //       2) Streak 1 -> streak 2 unchanged retry skips submit(), uses single DO_NOT_WAIT attempt, escalates wake to 32ms.
+    //       3) During streak >= 2 backoff window, an early unchanged wake skips both submit() and Present() without inflating drops,
+    //          while a CHANGED scene skips submit() (no GPU queue pileup), invalidates canvas_ok/present_pending, and wakes for backoff.
+    //       4) Once backoff expires and Present succeeds, full scene submits cleanly and resets streak/backoff to 0.
+    CHECK(win_present_backoff_ms(1) == 16.0);
+    CHECK(win_present_backoff_ms(2) == 32.0);
+    CHECK(win_present_backoff_ms(3) == 64.0);
+    CHECK(win_present_backoff_ms(4) == 100.0);
+    CHECK(win_present_backoff_ms(10) == 100.0);
+    int32_t sd_drops0 = mb_host_frames_dropped();
+    sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
+    sc_res.persist_count = 10;
+    CHECK(mb_render_present_opts(inst, 4, 0.26, 0.35, 0.45, 0) == 0);  // streak 1 (16ms)
+    CHECK(rw->present_drop_streak == 1 && rw->present_pending == 1 && test_last_wake_ms == 16.0);
+    uint32_t sd_sub1 = submit_total_calls;
+    int sd_pres1 = sc_res.present_full_calls + sc_res.present1_calls;
+    CHECK(mb_render_present_opts(inst, 4, 0.26, 0.35, 0.45, 0) == 0);  // streak 2 (32ms), 0 submits, 1 Present
+    CHECK(submit_total_calls == sd_sub1);
+    CHECK((sc_res.present_full_calls + sc_res.present1_calls) == sd_pres1 + 1);
+    CHECK(rw->present_drop_streak == 2 && rw->present_pending == 1 && test_last_wake_ms == 32.0);
+    CHECK(mb_host_frames_dropped() == sd_drops0 + 2);
+    // Early unchanged wake inside 32ms backoff: 0 submits, 0 Presents, 0 extra drops.
+    rw->present_backoff_until_ms = GetTickCount64() + 5000ULL;
+    CHECK(mb_render_present_opts(inst, 4, 0.26, 0.35, 0.45, 0) == 0);
+    CHECK(submit_total_calls == sd_sub1);
+    CHECK((sc_res.present_full_calls + sc_res.present1_calls) == sd_pres1 + 1);
+    CHECK(mb_host_frames_dropped() == sd_drops0 + 2);
+    // Changed scene inside backoff: 0 submits (no GPU queue pileup), canvas_ok & present_pending cleared, +1 drop.
+    CHECK(mb_render_present_opts(inst, 4, 0.27, 0.35, 0.45, 0) == 0);
+    CHECK(submit_total_calls == sd_sub1);
+    CHECK(canvas_ok == 0 && rw->shown_ok == 0 && rw->present_pending == 0 && rw->swap_needs_full == 1);
+    CHECK(mb_host_frames_dropped() == sd_drops0 + 3);
+    // Backoff expires & GPU drains: new scene submits once and clears streak/backoff.
+    rw->present_backoff_until_ms = 0;
+    present_busy_in_flight = 0;
+    sc_res.persist_count = 0;
+    CHECK(mb_render_present_opts(inst, 4, 0.27, 0.35, 0.45, 0) == 1);
+    CHECK(submit_total_calls == sd_sub1 + 1);
+    CHECK(rw->present_drop_streak == 0 && rw->present_pending == 0 && rw->present_backoff_until_ms == 0);
     CHECK(rw->swap_needs_full == 0 && canvas_ok == 1);
+    drops0 = mb_host_frames_dropped() - 1;  // align expected baseline for 23d below
 
     // 23d. DXGI_ERROR_DEVICE_REMOVED on Present: triggers win_device_teardown() + WARP rebuild, notifies
     //      mb_views/image/stream_device_lost + restored & mb_atlas_lost, bumps g_device_gen, requests frame,

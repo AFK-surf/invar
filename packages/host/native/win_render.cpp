@@ -306,6 +306,9 @@ struct RenderWin {
   uint64_t shown_image_free_seq;
   int swap_needs_full;
   int commit_owed;
+  int present_pending;
+  int present_drop_streak;
+  ULONGLONG present_backoff_until_ms;
   float *next_inst;
   size_t next_cap;
   int stream_glass_n;
@@ -3281,9 +3284,11 @@ static size_t layer_vbuf_cap;
 static ID3D11Buffer *custom_cb;
 
 static void gpu_q_free(void);
+static void win_present_busy_free(void);
 
 static void release_pipeline(void) {
   gpu_q_free();
+  win_present_busy_free();
   if (finish_q) {
     finish_q->Release();
     finish_q = NULL;
@@ -3636,6 +3641,7 @@ void mb_render_set_size(int pw, int ph, double w, double h, double scale) {
     fb_h = ph;
     rw->shown_ok = 0;
     rw->swap_needs_full = 1;
+    rw->present_pending = 0;
     return;
   }
   int target_w = pw, target_h = ph;
@@ -3686,6 +3692,7 @@ void mb_render_set_size(int pw, int ph, double w, double h, double scale) {
   fb_h = ph;
   rw->shown_ok = 0;
   rw->swap_needs_full = 1;
+  rw->present_pending = 0;
   if (dcomp) {
     commit_after_present = true;
     rw->commit_owed = 1;
@@ -4787,6 +4794,9 @@ void mb_render_trim_window(void *hiding_hwnd) {
     vbuf_cap = 0;
     rw->shown_ok = 0;
     rw->swap_needs_full = 1;
+    rw->present_pending = 0;
+    rw->present_drop_streak = 0;
+    rw->present_backoff_until_ms = 0;
     if (chain && dev && ctx && (fb_w > 16 || fb_h > 16 || chain_w > 16 || chain_h > 16)) {
       if (rtv) rtv->Release(), rtv = NULL;
       HRESULT hr_rb = chain->ResizeBuffers(0, 16, 16, DXGI_FORMAT_UNKNOWN, 0);
@@ -4821,9 +4831,10 @@ void mb_render_trim_window(void *hiding_hwnd) {
   rw = back;
   if (dcomp && any_trimmed) dcomp->Commit();
   if (!any_visible && dev) {
-    // Drop in-flight D3D11 timestamp queries and reset last_gpu_ms before flushing & trimming so
+    // Drop in-flight D3D11 timestamp/event queries and reset last_gpu_ms before flushing & trimming so
     // query COM objects are released for zero-GPU residency and no query can straddle Trim()/sleep.
     gpu_q_free();
+    win_present_busy_free();
     if (ctx) {
       ctx->OMSetRenderTargets(0, NULL, NULL);
       ctx->Flush();
@@ -7161,10 +7172,68 @@ static int fill_vbuf(const float *f, int32_t count, const float *bg = NULL);
 // headers drawn out (groups.h: one pass, into what is kept), then drawn into the target: a window's (`chain`) into the
 // canvas, only the parts that differ where it holds the frame before; how many in `parts_out` (-1 all of it, 0 none),
 // the parts in `cuts`.
+static uint32_t submit_total_calls = 0;
+
+// Non-blocking D3D11 event query lazily created only after DXGI_ERROR_WAS_STILL_DRAWING to avoid
+// piling additional submit()/CopyResource frames onto an already-saturated GPU/WARP queue.
+static ID3D11Query *present_busy_q = NULL;
+static ID3D11Device *present_busy_q_dev = NULL;
+static int present_busy_in_flight = 0;
+
+static void win_present_busy_free(void) {
+  if (present_busy_q) {
+    present_busy_q->Release();
+    present_busy_q = NULL;
+  }
+  present_busy_q_dev = NULL;
+  present_busy_in_flight = 0;
+}
+
+static void win_present_busy_mark(void) {
+  if (!dev || !ctx) return;
+  if (present_busy_q && present_busy_q_dev != dev) win_present_busy_free();
+  if (!present_busy_q) {
+    D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0};
+    if (FAILED(dev->CreateQuery(&qd, &present_busy_q)) || !present_busy_q) return;
+    present_busy_q_dev = dev;
+  }
+  ctx->End(present_busy_q);
+  ctx->Flush();
+  present_busy_in_flight = 1;
+}
+
+static int win_present_busy_still_running(void) {
+  if (!present_busy_in_flight) return 0;
+  if (!ctx || !present_busy_q || present_busy_q_dev != dev) {
+    present_busy_in_flight = 0;
+    return 0;
+  }
+  HRESULT hr = ctx->GetData(present_busy_q, NULL, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+  if (hr == S_FALSE) return 1;
+  present_busy_in_flight = 0;
+  return 0;
+}
+
+// Exponential retry backoff (ms) for sustained DXGI_ERROR_WAS_STILL_DRAWING backpressure:
+// 1 -> 16ms (1 beat at 60Hz), 2 -> 32ms, 3 -> 64ms, >=4 -> 100ms (10 Hz cap).
+static double win_present_backoff_ms(int streak) {
+  if (streak <= 1) return 16.0;
+  if (streak == 2) return 32.0;
+  if (streak == 3) return 64.0;
+  return 100.0;
+}
+
+static inline void win_present_retry_reset(RenderWin *w) {
+  w->present_pending = 0;
+  w->present_drop_streak = 0;
+  w->present_backoff_until_ms = 0;
+}
+
 static int submit(const float *inst, int32_t count, double r, double g, double b, int *parts_out = NULL,
                   D3D11_RECT *cuts = NULL, int adaptive_damage = 0, const float *preconverted = NULL,
                   int32_t preconverted_count = 0) {
   if (!rtv || !dev || !ctx || count < 0) return 0;
+  submit_total_calls++;
   size_t slots = (size_t)(count > 0 ? count : 1);
   const size_t stride_bytes = (size_t)MB_INST * sizeof(float);
   if (slots > ((size_t)UINT_MAX - stride_bytes) / stride_bytes) return 0;
@@ -7527,11 +7596,13 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
 
   const float *preconverted = NULL;
   int32_t preconverted_count = 0;
-  // Fast-path no-op present skip (flip+DComp only): check cheap scalars before converting instances.
-  // shown_image_gen == img_gen is included in the skip predicate so any newly decoded or freed image
-  // falls through cleanly instead of risking a stale skip.
-  if (flip_chain && dcomp && chain && rtv && dev && ctx && count >= 0 &&
-      !must_present && !rw->ad_settling && !rw->commit_owed && !pictures_missing && !rw->swap_needs_full &&
+  // Fast-path no-op present skip (flip+DComp only) OR zero-submit retry of an already-copied backbuffer
+  // after DXGI_ERROR_WAS_STILL_DRAWING: check cheap scalars before converting instances.
+  // shown_image_gen == img_gen is included in the predicate so any newly decoded or freed image falls through.
+  int can_noop_skip = (flip_chain && dcomp && !rw->swap_needs_full);
+  int can_pending_retry = (rw->present_pending && canvas_ok && (flip_chain || dcomp));
+  if ((can_noop_skip || can_pending_retry) && chain && rtv && dev && ctx && count >= 0 &&
+      !must_present && !rw->ad_settling && !rw->commit_owed && !pictures_missing &&
       !stream_glass_damage &&
       rw->shown_ok && !rw->shown_streams &&
       vw == rw->shown_w && vh == rw->shown_h && vscale == rw->shown_scale &&
@@ -7569,9 +7640,101 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
       }
     }
     if (same) {
-      // glass_idle_tick() is intentionally not advanced on skipped no-op frames so shared glass caches stay warm.
       dirty_told = dirty_whole = dirty_n = 0;
+      if (!can_pending_retry) {
+        // glass_idle_tick() is intentionally not advanced on skipped no-op frames so shared glass caches stay warm.
+        rw->last_presented = 0;
+        return 0;
+      }
+      // The backbuffer already holds this exact scene from the prior WAS_STILL_DRAWING attempt: retry Present
+      // directly with zero submit()/CopyResource work and zero UI sleep. During sustained saturation (streak >= 2),
+      // honour the backoff deadline so early redundant wakes do not spam Present or inflate dropped-frame counts.
+      ULONGLONG now_ms = GetTickCount64();
+      if (rw->present_drop_streak >= 2 && now_ms < rw->present_backoff_until_ms) {
+        ULONGLONG rem = rw->present_backoff_until_ms - now_ms;
+        rw->last_presented = 0;
+        pace_owed = 0;
+        mb_host_wake_after((double)(rem > 0 ? rem : 1));
+        return 0;
+      }
+      UINT sync_interval = (dcomp && sizing_now) ? 0 : 1;
+      LARGE_INTEGER pres_freq = {}, call_t0 = {}, call_t1 = {};
+      QueryPerformanceFrequency(&pres_freq);
+      QueryPerformanceCounter(&call_t0);
+      HRESULT hr = chain->Present(sync_interval, DXGI_PRESENT_DO_NOT_WAIT);
+      QueryPerformanceCounter(&call_t1);
+      double present_call_ms = pres_freq.QuadPart > 0
+                                   ? (double)(call_t1.QuadPart - call_t0.QuadPart) * 1000.0 / (double)pres_freq.QuadPart
+                                   : 0.0;
+      if (is_device_lost_hr(hr)) {
+        InterlockedIncrement(&win_frames_dropped);
+        rw->last_presented = 0;
+        rw->shown_ok = 0;
+        rw->swap_needs_full = 1;
+        canvas_ok = 0;
+        win_present_retry_reset(rw);
+        win_handle_device_lost();
+        pace_owed = 0;
+        return 0;
+      }
+      if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+        InterlockedIncrement(&win_frames_dropped);
+        rw->last_presented = 0;
+        rw->present_drop_streak++;
+        double backoff = win_present_backoff_ms(rw->present_drop_streak);
+        ULONGLONG next_until = GetTickCount64() + (ULONGLONG)backoff;
+        if (next_until > rw->present_backoff_until_ms) rw->present_backoff_until_ms = next_until;
+        pace_owed = 0;
+        mb_host_wake_after(backoff);
+        return 0;
+      }
+      commit_presented();
+      rw->commit_owed = 0;
+      win_present_retry_reset(rw);
+      present_busy_in_flight = 0;
+      int visible_ok = win_record_present_stats(hr);
+      if (visible_ok) {
+        rw->swap_needs_full = 0;
+      } else {
+        rw->shown_ok = 0;
+        rw->swap_needs_full = 1;
+      }
+      if (present_call_ms >= win_refresh_period_ms()) {
+        pace_owed = 0;
+      } else {
+        pace_owed = hr != DXGI_STATUS_OCCLUDED ? 1 : pace_owed ? pace_owed : 2;
+      }
+      return SUCCEEDED(hr);
+    }
+  }
+
+  // Under sustained WAS_STILL_DRAWING backpressure (previous GPU submit still executing, or streak >= 2 inside
+  // exponential cooldown), do not pile another submit()/CopyResource onto ctx. Invalidate canvas_ok/shown_ok
+  // so the full updated scene draws cleanly once the GPU and backoff drain.
+  if (!must_present && (flip_chain || dcomp) && chain && rw->present_drop_streak > 0) {
+    int gpu_busy = win_present_busy_still_running();
+    ULONGLONG now_ms = GetTickCount64();
+    int in_backoff = (rw->present_drop_streak >= 2 && now_ms < rw->present_backoff_until_ms);
+    if (gpu_busy || in_backoff) {
+      if (dirty_bits) InterlockedOr(&rw->stream_glass_dirty_mask, dirty_bits);
+      InterlockedIncrement(&win_frames_dropped);
       rw->last_presented = 0;
+      rw->shown_ok = 0;
+      rw->swap_needs_full = 1;
+      rw->present_pending = 0;
+      canvas_ok = 0;
+      dirty_told = dirty_whole = dirty_n = 0;
+      pace_owed = 0;
+      double wake_ms;
+      if (in_backoff) {
+        wake_ms = (double)(rw->present_backoff_until_ms - now_ms);
+      } else {
+        rw->present_drop_streak++;
+        wake_ms = win_present_backoff_ms(rw->present_drop_streak);
+        rw->present_backoff_until_ms = now_ms + (ULONGLONG)wake_ms;
+      }
+      if (wake_ms < 1.0) wake_ms = 1.0;
+      mb_host_wake_after(wake_ms);
       return 0;
     }
   }
@@ -7672,12 +7835,13 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
     pp.pDirtyRects = dr;
   }
   UINT pflags = (!must_present && (flip_chain || dcomp)) ? DXGI_PRESENT_DO_NOT_WAIT : 0;
+  int max_attempts = (pflags != 0 && rw->present_drop_streak > 0) ? 1 : 3;
   LARGE_INTEGER call_t0 = {}, call_t1 = {};
   QueryPerformanceCounter(&call_t0);
   HRESULT hr = S_OK;
-  for (int attempt = 0; attempt < 3; attempt++) {
+  for (int attempt = 0; attempt < max_attempts; attempt++) {
     hr = use_p1 ? chain->Present1(sync_interval, pflags, &pp) : chain->Present(sync_interval, pflags);
-    if (hr != DXGI_ERROR_WAS_STILL_DRAWING || pflags == 0 || attempt == 2) break;
+    if (hr != DXGI_ERROR_WAS_STILL_DRAWING || pflags == 0 || attempt + 1 >= max_attempts) break;
     win_sleep_short_ms(2);
   }
   QueryPerformanceCounter(&call_t1);
@@ -7690,17 +7854,23 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
     rw->shown_ok = 0;
     rw->swap_needs_full = 1;
     canvas_ok = 0;
+    win_present_retry_reset(rw);
     win_handle_device_lost();
     pace_owed = 0;
     return 0;
   }
   if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
-    // The canvas already holds the fully encoded frame: keep `canvas_ok` intact and record its metadata with
-    // `swap_needs_full = 1` so `same_as_shown` does not skip the retry frame, while the retry avoids re-encoding
-    // glass/blur under GPU saturation and simply blits + presents the retained canvas.
+    // The canvas and swap-chain backbuffer already hold the fully encoded frame: keep `canvas_ok` intact and
+    // record `present_pending = 1` + exponential backoff so unchanged retries Present directly with zero
+    // submit()/CopyResource pileup and changed frames wait for the saturated GPU/compositor to drain.
     InterlockedIncrement(&win_frames_dropped);
     rw->last_presented = 0;
     rw->swap_needs_full = 1;
+    rw->present_pending = canvas_ok ? 1 : 0;
+    rw->present_drop_streak++;
+    double backoff = win_present_backoff_ms(rw->present_drop_streak);
+    rw->present_backoff_until_ms = GetTickCount64() + (ULONGLONG)backoff;
+    win_present_busy_mark();
     if (canvas_ok) {
       rw->shown_ok = 1;
       rw->shown_streams = streams;
@@ -7720,11 +7890,13 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
       rw->shown_ok = 0;
     }
     pace_owed = 0;
-    mb_host_wake_after(16.0);
+    mb_host_wake_after(backoff);
     return 0;
   }
   commit_presented();
   rw->commit_owed = 0;
+  win_present_retry_reset(rw);
+  present_busy_in_flight = 0;
   if (measure_pres && pres_freq.QuadPart > 0) {
     LARGE_INTEGER pres_t1;
     QueryPerformanceCounter(&pres_t1);
@@ -7788,6 +7960,13 @@ int mb_render_adaptive_step(int wid) {
     rw->last_presented = 0;
     rw = back;
     return -1;
+  }
+  if (rw->present_drop_streak > 0 &&
+      (win_present_busy_still_running() || GetTickCount64() < rw->present_backoff_until_ms)) {
+    rw->last_presented = 0;
+    pace_owed = 0;
+    rw = back;
+    return 0;
   }
   if (!vbuf && !fill_vbuf(last_inst, last_count, last_bg)) {
     int lost = device_lost_pending;
@@ -7854,9 +8033,10 @@ int mb_render_adaptive_step(int wid) {
     pp.DirtyRectsCount = (UINT)np;
     pp.pDirtyRects = dr;
   }
-  for (int attempt = 0; attempt < 3; attempt++) {
+  int max_attempts = (pflags != 0 && rw->present_drop_streak > 0) ? 1 : 3;
+  for (int attempt = 0; attempt < max_attempts; attempt++) {
     hr = use_p1 ? chain->Present1(sync_interval, pflags, &pp) : chain->Present(sync_interval, pflags);
-    if (hr != DXGI_ERROR_WAS_STILL_DRAWING || pflags == 0 || attempt == 2) break;
+    if (hr != DXGI_ERROR_WAS_STILL_DRAWING || pflags == 0 || attempt + 1 >= max_attempts) break;
     win_sleep_short_ms(2);
   }
   if (is_device_lost_hr(hr)) {
@@ -7865,21 +8045,30 @@ int mb_render_adaptive_step(int wid) {
     rw->shown_ok = 0;
     rw->swap_needs_full = 1;
     canvas_ok = 0;
+    win_present_retry_reset(rw);
     rw = back;
     win_handle_device_lost();
     pace_owed = 0;
     return 0;
   }
   if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
-    // Keep canvas_ok intact on WAS_STILL_DRAWING so the retry presents without re-encoding glass/blur.
+    // Keep canvas_ok intact on WAS_STILL_DRAWING and back off exponentially so adaptive settle steps do not
+    // pile extra work onto a saturated GPU/compositor.
     InterlockedIncrement(&win_frames_dropped);
     rw->last_presented = 0;
     rw->swap_needs_full = 1;
+    rw->present_pending = canvas_ok ? 1 : 0;
+    rw->present_drop_streak++;
+    double backoff = win_present_backoff_ms(rw->present_drop_streak);
+    rw->present_backoff_until_ms = GetTickCount64() + (ULONGLONG)backoff;
+    win_present_busy_mark();
     pace_owed = 0;
-    mb_host_wake_after(16.0);
+    mb_host_wake_after(backoff);
     rw = back;
     return 0;
   }
+  win_present_retry_reset(rw);
+  present_busy_in_flight = 0;
   int visible_ok = win_record_present_stats(hr);
   if (visible_ok) {
     rw->swap_needs_full = 0;
@@ -8119,6 +8308,7 @@ static void win_device_teardown(void) {
     rw->last_presented = 0;
     rw->commit_owed = 0;
     rw->has_glass = 0;
+    win_present_retry_reset(rw);
     dirty_told = dirty_whole = dirty_n = 0;
   }
   rw = saved_rw;
