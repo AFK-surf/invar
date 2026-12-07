@@ -7497,7 +7497,7 @@ void main() {
         && typeof AudioWorkletNode === 'function' && typeof Blob === 'function'
         && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function');
       if (hasWorklet) {
-        const workletSrc = 'class InvarMicPcm extends AudioWorkletProcessor{process(i){const c=i[0]&&i[0][0];if(c&&c.length)this.port.postMessage(c);return true;}}registerProcessor("invar-mic-pcm",InvarMicPcm);';
+        const workletSrc = 'class InvarMicPcm extends AudioWorkletProcessor{process(i){const chs=i[0];if(!chs||!chs.length)return true;const c0=chs[0];if(!c0||!c0.length)return true;if(chs.length===1){this.port.postMessage(c0);return true;}const n=c0.length,m=new Float32Array(n),inv=1/chs.length;for(let c=0;c<chs.length;c++){const s=chs[c];if(!s)continue;for(let k=0;k<n;k++)m[k]+=s[k]*inv;}this.port.postMessage(m);return true;}}registerProcessor("invar-mic-pcm",InvarMicPcm);';
         const url = URL.createObjectURL(new Blob([workletSrc], { type: 'application/javascript' }));
         micWorkletUrl = url;
         ctx.audioWorklet.addModule(url).then(() => {
