@@ -4358,6 +4358,21 @@ void mb_host_wake_now(void) {
 // taken, so a post after the take finds it clear and asks again), as Linux's (linux_app.c posting): a burst of posts
 // from a core's thread, each the first since a frame took the last, queues one block, not one each.
 static atomic_int post_woken;
+
+// No window of the run is on the screen (put away, minimized, covered, the app hidden): no display link ticks, so the
+// frame that hands on what was posted waited until a window was shown again, and a tray's click (`tray_activate`)
+// never opened its panel. Built here instead, at the first window's last size and nothing presented (drawFrameHere,
+// mb_host_present), as win_app.c's told_between builds it: one for each telling, so what a frame asks of itself (a
+// motion's frames, its timers) still waits till a window is shown.
+static void away_frame(void) {
+  MBView *v = win_slots[@0].view ?: the_view;
+  if (settle || record_dir || looked_at_run() || window_seen || in_app_frame || !v || !v.wantFrame || v.held) return;
+  if (window_held && !window_shown) return;
+  frame_late = 0;
+  v.lastTick = -1.0;
+  [v drawFrame];
+}
+
 static void mb_post_wake(void) {
   if (atomic_exchange_explicit(&post_woken, 1, memory_order_acq_rel)) return;
   // the app told what came (ui's messages_between): it takes what changes only signals now, and asks for a frame only
@@ -4366,6 +4381,7 @@ static void mb_post_wake(void) {
     atomic_store_explicit(&post_woken, 0, memory_order_release);
     if (outside_cb) outside_cb(MB_OUTSIDE_POSTED, 0, 0);
     else mb_host_request_frame();
+    away_frame();
   });
 }
 

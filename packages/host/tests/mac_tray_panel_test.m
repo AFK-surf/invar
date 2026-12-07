@@ -680,6 +680,62 @@ static void pump_until(BOOL (^cond)(void), double timeoutSec) {
   } while (!cond() && CACurrentMediaTime() < deadline);
 }
 
+// 9. No window of the run on the screen (the first put away, its panel not opened yet): what is posted still has the
+// frame that hands it on, built off the display link, one for each telling; with a window shown the frame is the
+// link's, and a frame that asked for nothing is not drawn again.
+static void test_away_frame(MBView *v0, MBWinSlot *s0) {
+  void (*saved_frame)(double, double, double, double) = mb_cb.frame;
+  MBView *saved_view = the_view;
+  NSWindow *saved_w0 = s0.win;
+  mb_outside_fn saved_outside = outside_cb;
+  int saved_seen = window_seen;
+  NSRect r = NSMakeRect(0, 0, 400, 300);
+  MockStateWindow *m0 = [[MockStateWindow alloc] initWithContentRect:r styleMask:NSWindowStyleMaskTitled
+                                                             backing:NSBackingStoreBuffered defer:YES];
+  m0.mockVisible = NO;
+  s0.win = m0;
+  the_view = v0;
+  mb_cb.frame = dummy_frame;
+  outside_cb = NULL;
+  // (the view's own window off the screen too: its display link draws nothing meanwhile)
+  NSWindow *real = v0.window;
+  BOOL was_on = real.isVisible;
+  [real orderOut:nil];
+  pump_until(^BOOL { return NO; }, 0.3);
+  (void)drain_system_posts();
+
+  window_seen = 0;
+  v0.wantFrame = NO;
+  frame_calls = 0;
+  say_system(@{@"tray_activate" : @{@"kind" : @"primary"}});
+  pump_until(^BOOL { return frame_calls > 0; }, 2.0);
+  CHECK(frame_calls == 1);
+  CHECK(v0.wantFrame == NO);
+  CHECK(drain_system_posts().count == 1);
+  // (nothing asked for: nothing built)
+  away_frame();
+  CHECK(frame_calls == 1);
+  // (a window shown: the frame is its display link's)
+  window_seen = 1;
+  v0.wantFrame = YES;
+  away_frame();
+  CHECK(frame_calls == 1);
+  // (the app's own frame being built: not built again inside it)
+  window_seen = 0;
+  in_app_frame = YES;
+  away_frame();
+  in_app_frame = NO;
+  CHECK(frame_calls == 1);
+
+  v0.wantFrame = NO;
+  if (was_on) [real orderFront:nil];
+  window_seen = saved_seen;
+  outside_cb = saved_outside;
+  mb_cb.frame = saved_frame;
+  the_view = saved_view;
+  s0.win = saved_w0;
+}
+
 static void test_fallback_display_link(MBView *v0) {
   __weak MBFallbackLinkProbe *weakProbe = nil;
   @autoreleasepool {
@@ -1644,6 +1700,7 @@ int main(void) {
       mb_host_set_outside(NULL);
       crash_stage = 8;
       test_multiwindow_phase2a(v0, s0);
+      test_away_frame(v0, s0);
       test_fallback_display_link(v0);
       test_mac_latency_type_and_looked_at(v0);
     }
