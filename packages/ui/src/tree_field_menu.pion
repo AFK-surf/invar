@@ -68,7 +68,7 @@ pub fn field_menu_dismiss() -> Unit {
   match c.editors.get(c.focus) {
     Some(st) if st.menu => {
       st.menu = false
-      tree_field_redraw()
+      tree_field_redraw_st(st)
     }
     _ => ()
   }
@@ -159,5 +159,5 @@ fn tree_field_menu_dismiss_if_outside(tree : view::Tree, x : Double, y : Double)
     _ => ()
   }
   st.menu = false
-  tree_field_redraw()
+  tree_field_redraw_st(st)
 }

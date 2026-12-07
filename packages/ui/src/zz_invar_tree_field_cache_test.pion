@@ -1,0 +1,484 @@
+// Parity, isolation, invalidation, and 200-field typing tests for per-field `TreeField` redraw,
+// O(1) `EditorState.sets_fn` + single-pass `sets_shown()`, and unfocused `FieldPaintCache`.
+
+import "halt"
+import "signals"
+import "view"
+
+fn tfc_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("zz_invar_tree_field_cache_test: " + msg, loc="zz_invar_tree_field_cache_test.pion")
+  }
+}
+
+fn tfc_insts_equal(a : Array[Array[Double]], b : Array[Array[Double]], label : String) -> Unit {
+  tfc_check(a.length() == b.length(), "\{label}: instance count mismatch (\{a.length()} vs \{b.length()})")
+  for i in 0..<a.length() {
+    let ra = a[i]
+    let rb = b[i]
+    tfc_check(ra.length() == rb.length(), "\{label}: inst[\{i}] len mismatch")
+    for j in 0..<ra.length() {
+      tfc_check(ra[j] == rb[j], "\{label}: inst[\{i}][\{j}] mismatch (\{ra[j]} vs \{rb[j]})")
+    }
+  }
+}
+
+fn tfc_capture_pair(
+  build_and_step : (Bool) -> Array[Array[Double]],
+  label : String,
+) -> Unit {
+  let cached = build_and_step(true)
+  let uncached = build_and_step(false)
+  set_view_blocks_enabled(true)
+  tfc_insts_equal(cached, uncached, label)
+}
+
+test "tree_field: FieldPaintCache matches uncached paint_tree_field bit-for-bit across styled, placeholder, secret, scaled, shifted, and scrolling fields" {
+  let run = fn(blocks_on : Bool, step : Int) -> Array[Array[Double]] {
+    set_view_blocks_enabled(blocks_on)
+    let f_plain = Field::new(text="Hello world plain block")
+    let f_empty = Field::new(text="")
+    let f_styled = Field::new(text="Bold red highlight strike")
+    f_styled.sets(fn(s) {
+      let n = s.length()
+      if n < 20 {
+        []
+      } else {
+        [
+          WordsSet::{ from: 0, to: 4, weight: 700, style: 0, color: 0xEE3344FFL, ground: 0L, strike: false, leads: false },
+          WordsSet::{ from: 5, to: 18, weight: weight_regular, style: 0, color: 0x2266CCFFL, ground: 0xFFE88844L, strike: false, leads: false },
+          WordsSet::{ from: 19, to: n, weight: weight_regular, style: 0, color: 0x888888FFL, ground: 0L, strike: true, leads: false },
+        ]
+      }
+    })
+    let f_look = Field::new(text="masked look value")
+    let f_secret = Field::new(text="s3cr3t-pass")
+    let f_scaled = Field::new(text="Scaled 0.5x field")
+    let f_scroll = Field::new(text="line 1\nline 2\nline 3\nline 4\nline 5\nline 6")
+    let shift_h = signals::signal(8.0)
+    let ids : Array[view::NodeId] = []
+    let t = Tester::tree(
+      fn(root : view::View) {
+        let _ = root.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(520.0)))
+        root.box(fn(sp) {
+          sp.height(view::Live::By(fn() { Some(shift_h.get()) })) |> ignore
+        })
+        ids.push(field(root, f_plain, font_size=14.0, line=20.0, label="plain").id())
+        ids.push(field(root, f_empty, font_size=14.0, line=20.0, placeholder="Type here…", label="empty").id())
+        ids.push(field(root, f_styled, font_size=14.0, line=20.0, label="styled").id())
+        ids.push(
+          field(
+            root,
+            f_look,
+            font_size=14.0,
+            line=20.0,
+            look=fn(s) { (s, [(0, 6, 0xCC44AAFFL)]) },
+            label="look",
+          ).id(),
+        )
+        ids.push(field(root, f_secret, font_size=14.0, line=20.0, secret=true, label="secret").id())
+        root.box(fn(holder) {
+          holder.scale(view::Live::Is(0.5))
+          ids.push(field(holder, f_scaled, font_size=14.0, line=20.0, label="scaled").id())
+        })
+        ids.push(field(root, f_scroll, font_size=14.0, line=20.0, max_lines=2, label="scroll").id())
+      },
+      w=360.0,
+      h=520.0,
+      platform=0,
+      pointing=Pointing::Mouse,
+    )
+    // Frame 1: populate caches
+    t.draw()
+    if blocks_on {
+      // Unfocused non-scrolling fields 0..5 are cached; overflowing scroll field 6 is NOT cached.
+      for i in 0..<6 {
+        match tree_fields.get(ids[i]) {
+          Some(tf) => tfc_check(tf.paint_cache is Some(_), "field \{i} should populate paint_cache")
+          Option::None => tfc_check(false, "field \{i} missing from tree_fields")
+        }
+      }
+      match tree_fields.get(ids[6]) {
+        Some(tf) => tfc_check(tf.paint_cache is Option::None, "overflowing scroll field must not cache")
+        Option::None => tfc_check(false, "scroll field missing")
+      }
+    }
+    // Frame 2: steady-state cache hit
+    t.draw()
+    if step == 1 {
+      // Integer pixel shift (+10.0pt -> cache hit with translate)
+      shift_h.set(18.0)
+      t.draw()
+    } else if step == 2 {
+      // Fractional pixel shift (+0.25pt -> cache miss, fresh subpixel phase)
+      shift_h.set(8.25)
+      t.draw()
+    } else if step == 3 {
+      // Focus field 0 and type, then draw (field 0 uncached, fields 1..5 cached)
+      f_plain.focus()
+      t.draw()
+      t.type_text("!")
+      t.draw()
+      if blocks_on {
+        match tree_fields.get(ids[0]) {
+          Some(tf) => tfc_check(tf.paint_cache is Option::None, "focused field 0 must drop paint_cache")
+          Option::None => tfc_check(false, "field 0 missing")
+        }
+        match tree_fields.get(ids[2]) {
+          Some(tf) => tfc_check(tf.paint_cache is Some(_), "unfocused styled field 2 must stay cached")
+          Option::None => tfc_check(false, "field 2 missing")
+        }
+      }
+    } else if step == 4 {
+      // Direct st.secret mutation must miss cache and reveal text
+      f_secret.st.secret = false
+      t.draw()
+    }
+    t.drawn_instances()
+  }
+  tfc_capture_pair(fn(on) { run(on, 0) }, "steady frame")
+  tfc_capture_pair(fn(on) { run(on, 1) }, "integer shift")
+  tfc_capture_pair(fn(on) { run(on, 2) }, "fractional shift")
+  tfc_capture_pair(fn(on) { run(on, 3) }, "focus and type in field 0")
+  tfc_capture_pair(fn(on) { run(on, 4) }, "direct st.secret toggle")
+}
+
+test "tree_field: typing in 1 of 200 styled fields triggers 0 sets_shown calls on the 199 unfocused fields and single-pass sets on the focused field" {
+  set_view_blocks_enabled(true)
+  let n = 200
+  let fields : Array[Field] = []
+  let counts : Array[Int] = Array::make(n, 0)
+  for i in 0..<n {
+    let f = Field::new(text="Document paragraph block #\{i} with styled words")
+    let idx = i
+    f.sets(fn(s) {
+      counts[idx] = counts[idx] + 1
+      let len = s.length()
+      if len < 8 {
+        []
+      } else {
+        [WordsSet::{ from: 0, to: 8, weight: 700, style: 0, color: 0x336699FFL, ground: 0L, strike: false, leads: false }]
+      }
+    })
+    fields.push(f)
+  }
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(6000.0)))
+      for i in 0..<n {
+        ids.push(field(root, fields[i], font_size=14.0, line=20.0, label="blk-\{i}").id())
+      }
+    },
+    w=400.0,
+    h=6000.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+  )
+  // Initial draw mounts & populates FieldPaintCache for all 200 fields.
+  t.draw()
+  fields[0].focus()
+  t.draw()
+  for i in 0..<n {
+    counts[i] = 0
+  }
+  // Type 3 characters into block #0 (Tester::type_text draws one frame per keystroke).
+  t.type_text("a")
+  t.type_text("b")
+  t.type_text("c")
+  // All 199 unfocused fields MUST have 0 sets_shown() calls.
+  for i in 1..<n {
+    tfc_check(counts[i] == 0, "unfocused field \{i} had \{counts[i]} sets calls while typing in field 0")
+  }
+  // Focused field #0 ran .measured (1) + edit/IME laid_as_now (1) + lay_out_field (1) per keystroke = 9 total (0 duplicate in paint_field).
+  tfc_check(counts[0] == 9, "focused field 0 expected 9 sets calls across 3 keystrokes, got \{counts[0]}")
+  // Pure redraw without text change (e.g. caret blink) calls sets_shown ONCE in lay_out_field, 0 duplicate in paint_field.
+  counts[0] = 0
+  match tree_fields.get(ids[0]) {
+    Some(tf) => tf.redraw()
+    Option::None => tfc_check(false, "field 0 missing")
+  }
+  t.draw()
+  tfc_check(counts[0] == 1, "pure redraw of focused field 0 expected 1 sets call, got \{counts[0]}")
+  for i in 1..<n {
+    tfc_check(counts[i] == 0, "unfocused field \{i} had \{counts[i]} sets calls on focused caret redraw")
+  }
+}
+
+test "tree_field: reactive Field::sets color change and post-mount Field::sets replacement invalidate only the changed field" {
+  let run = fn(blocks_on : Bool, phase : Int) -> (Array[Array[Double]], Int, Int) {
+    set_view_blocks_enabled(blocks_on)
+    let c0 = signals::signal(0x112233FFL)
+    let c1 = signals::signal(0x445566FFL)
+    let n0 = signals::ref_new(0)
+    let n1 = signals::ref_new(0)
+    let f0 = Field::new(text="Alpha line")
+    let f1 = Field::new(text="Beta line")
+    f0.sets(fn(_s) {
+      n0.v = n0.v + 1
+      [WordsSet::{ from: 0, to: 5, weight: weight_regular, style: 0, color: c0.get(), ground: 0x22334422L, strike: false, leads: false }]
+    })
+    f1.sets(fn(_s) {
+      n1.v = n1.v + 1
+      [WordsSet::{ from: 0, to: 4, weight: weight_regular, style: 0, color: c1.get(), ground: 0L, strike: false, leads: false }]
+    })
+    let t = Tester::tree(
+      fn(root : view::View) {
+        let _ = root.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(120.0)))
+        field(root, f0, font_size=14.0, line=20.0, label="f0") |> ignore
+        field(root, f1, font_size=14.0, line=20.0, label="f1") |> ignore
+      },
+      w=300.0,
+      h=120.0,
+      platform=0,
+      pointing=Pointing::Mouse,
+    )
+    t.draw()
+    t.draw()
+    n0.v = 0
+    n1.v = 0
+    if phase == 1 {
+      // Color-only reactive change on f0 (same metrics/height)
+      c0.set(0xEE2244FFL)
+      t.draw()
+    } else if phase == 2 {
+      // Replace f1's Field::sets closure AFTER mount
+      f1.sets(fn(_s) {
+        n1.v = n1.v + 1
+        [WordsSet::{ from: 0, to: 4, weight: 700, style: 0, color: 0x00AA66FFL, ground: 0x00AA6622L, strike: true, leads: false }]
+      })
+      t.draw()
+    }
+    (t.drawn_instances(), n0.v, n1.v)
+  }
+  let (inst1_c, n0_1, n1_1) = run(true, 1)
+  let (inst1_u, _, _) = run(false, 1)
+  set_view_blocks_enabled(true)
+  tfc_insts_equal(inst1_c, inst1_u, "reactive color-only Field::sets change")
+  tfc_check(n0_1 == 2, "changed field f0 expected 2 sets calls (measured + paint), got \{n0_1}")
+  tfc_check(n1_1 == 0, "unchanged field f1 expected 0 sets calls, got \{n1_1}")
+
+  let (inst2_c, n0_2, n1_2) = run(true, 2)
+  let (inst2_u, _, _) = run(false, 2)
+  set_view_blocks_enabled(true)
+  tfc_insts_equal(inst2_c, inst2_u, "post-mount Field::sets replacement")
+  tfc_check(n0_2 == 0, "unchanged field f0 expected 0 sets calls on f1 replacement, got \{n0_2}")
+  tfc_check(n1_2 == 2, "replaced field f1 expected 2 sets calls, got \{n1_2}")
+}
+
+test "tree_field: atlas eviction, words_shaped_in, view_words_rescaled_for_face, and per-field drawn signal isolation" {
+  set_view_blocks_enabled(true)
+  let f0 = Field::new(text="Atlas kept glyphs")
+  let f1 = Field::new(text="Second independent field")
+  let sets0 = signals::ref_new(0)
+  f0.sets(fn(_s) {
+    sets0.v = sets0.v + 1
+    []
+  })
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(140.0)))
+      ids.push(field(root, f0, font_size=14.0, line=20.0, label="f0").id())
+      ids.push(field(root, f1, font_size=14.0, line=20.0, label="f1").id())
+    },
+    w=320.0,
+    h=140.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+  )
+  t.draw()
+  let tf0 = match tree_fields.get(ids[0]) {
+    Some(x) => x
+    Option::None => halt::saying("missing tf0", loc="zz_invar_tree_field_cache_test.pion")
+  }
+  let tf1 = match tree_fields.get(ids[1]) {
+    Some(x) => x
+    Option::None => halt::saying("missing tf1", loc="zz_invar_tree_field_cache_test.pion")
+  }
+  // 1. Per-field drawn signal isolation
+  let w0 = signals::ref_new(0)
+  let w1 = signals::ref_new(0)
+  let watch0 = signals::watch(fn() { w0.v = w0.v + 1 })
+  let watch1 = signals::watch(fn() { w1.v = w1.v + 1 })
+  watch0.read(fn() { tf0.drawn.get() |> ignore })
+  watch1.read(fn() { tf1.drawn.get() |> ignore })
+  w0.v = 0
+  w1.v = 0
+  tf0.redraw()
+  tfc_check(w0.v == 1 && w1.v == 0, "tf0.redraw() must notify only tf0.drawn (got w0=\{w0.v}, w1=\{w1.v})")
+  watch0.stop()
+  watch1.stop()
+
+  // 2. Atlas eviction of a glyph in tf0.paint_cache.kept forces cache miss and rebuild
+  t.draw()
+  sets0.v = 0
+  match tf0.paint_cache {
+    Some(c) => {
+      tfc_check(!c.kept.is_empty(), "tf0.paint_cache.kept should hold rendered glyphs")
+      glyphs_held_drawn()
+      let key0 = c.kept.key[0]
+      text_cache.glyphs.remove(key0)
+      glyph_moves.v += 1
+    }
+    Option::None => tfc_check(false, "tf0.paint_cache should exist before eviction")
+  }
+  t.draw()
+  tfc_check(sets0.v == 1, "atlas eviction must force tf0 cache miss (sets0=\{sets0.v})")
+
+  // 3. words_shaped_in bump invalidates cache
+  sets0.v = 0
+  words_shaped_in.set(words_shaped_in.untracked() + 1)
+  t.draw()
+  tfc_check(sets0.v >= 1, "words_shaped_in bump must invalidate tf0 cache (sets0=\{sets0.v})")
+
+  // 4. view_words_rescaled_for_face conservatively clears cached paint_cache across mounted tree fields
+  tfc_check(tf0.paint_cache is Some(_), "tf0.paint_cache should be repopulated")
+  view_words_rescaled_for_face(1)
+  tfc_check(tf0.paint_cache is Option::None, "view_words_rescaled_for_face must clear tf0.paint_cache")
+}
+
+test "tree_field: horizontally overflowing single-line field keeps edge fade band bit-exact under cached integer horizontal offset" {
+  let run = fn(blocks_on : Bool) -> Array[Array[Double]] {
+    set_view_blocks_enabled(blocks_on)
+    let f = Field::new(text="A very long single-line field that overflows 150pt width and emits a right-edge horizontal fade band")
+    f.pick(0, 0)
+    let dx = signals::signal(8.0)
+    let nid : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        let _ = root.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(120.0)))
+        let v = field(root, f, font_size=14.0, line=20.0, max_lines=1, label="hfade")
+        v.width(view::Live::Is(Some(150.0))).offset(view::Live::By(fn() { (dx.get(), 0.0) })) |> ignore
+        nid.v = Some(v.id())
+      },
+      w=320.0,
+      h=120.0,
+      platform=0,
+      pointing=Pointing::Mouse,
+    )
+    t.draw()
+    if blocks_on {
+      match nid.v {
+        Some(id) =>
+          match tree_fields.get(id) {
+            Some(tf) => tfc_check(tf.paint_cache is Some(_), "overflowing single-line field with scroll_x==0 should cache")
+            Option::None => tfc_check(false, "field missing")
+          }
+        Option::None => tfc_check(false, "nid missing")
+      }
+    }
+    dx.set(28.0)
+    t.draw()
+    t.drawn_instances()
+  }
+  let cached = run(true)
+  let uncached = run(false)
+  set_view_blocks_enabled(true)
+  tfc_insts_equal(cached, uncached, "horizontal offset with edge fade band")
+  // Verify at least one glyph instance carries the shifted right-edge fade band (slot 58 = 178, slot 59 > 0).
+  let mut saw_shifted_fade = false
+  for inst in cached {
+    if inst.length() >= 60 && inst[59] > 0.0 && (inst[58] - 178.0).abs() < 0.01 {
+      saw_shifted_fade = true
+      break
+    }
+  }
+  tfc_check(saw_shifted_fade, "expected shifted right-edge fade band at x=178 in cached instances")
+}
+
+test "tree_field: enter_sends_auto follows dynamic pointing() switches without per-field watchers and respects field_sends_by / set_enter_sends" {
+  set_view_blocks_enabled(true)
+  let f_auto = Field::new(text="hello")
+  let f_override = Field::new(text="override")
+  let submitted_auto = signals::ref_new(0)
+  let submitted_ov = signals::ref_new(0)
+  let sends_sig = signals::signal((false, false))
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      field(
+        root,
+        f_auto,
+        font_size=14.0,
+        line=20.0,
+        max_lines=4,
+        label="auto",
+        submitted=fn(_) { submitted_auto.v = submitted_auto.v + 1 },
+      )
+      |> ignore
+      let v_ov = field(
+        root,
+        f_override,
+        font_size=14.0,
+        line=20.0,
+        max_lines=4,
+        label="ov",
+        submitted=fn(_) { submitted_ov.v = submitted_ov.v + 1 },
+      )
+      field_sends_by(v_ov, fn() { sends_sig.get() })
+    },
+    w=320.0,
+    h=200.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+  )
+  t.draw()
+  // 1. Under Mouse, Enter submits multiline auto field
+  f_auto.focus()
+  t.draw()
+  t.key(key_enter)
+  tfc_check(submitted_auto.v == 1 && f_auto.text() == "hello", "Mouse Enter should submit auto multiline field")
+  // 2. Switch pointing() dynamically to Finger: Enter inserts newline instead of submitting
+  said_pointing.v = Some(Pointing::Finger)
+  hand.pointing.set(Pointing::Finger)
+  t.key(key_enter)
+  tfc_check(submitted_auto.v == 1 && f_auto.text() == "hello\n", "Finger Enter should insert newline in auto multiline field")
+  // 3. Explicit Field::set_enter_sends(true) disables auto and submits even under Finger
+  f_auto.set_enter_sends(true)
+  t.key(key_enter)
+  tfc_check(submitted_auto.v == 2, "set_enter_sends(true) must override Finger auto behavior")
+  // 4. field_sends_by keeps controlling f_override reactively
+  said_pointing.v = Some(Pointing::Mouse)
+  hand.pointing.set(Pointing::Mouse)
+  f_override.focus()
+  t.draw()
+  t.key(key_enter)
+  tfc_check(submitted_ov.v == 0 && f_override.text() == "override\n", "field_sends_by(false) must insert newline even under Mouse")
+  sends_sig.set((true, false))
+  t.draw()
+  t.key(key_enter)
+  tfc_check(submitted_ov.v == 1, "field_sends_by(true) must submit on Enter")
+}
+
+test "tree_field: FieldPaintCache preserves Tester::text_runs parity across steady and shifted frames" {
+  let run = fn(blocks_on : Bool) -> Array[TextRun] {
+    set_view_blocks_enabled(blocks_on)
+    let f0 = Field::new(text="First paragraph line")
+    let f1 = Field::new(text="Second paragraph line")
+    let sp = signals::signal(4.0)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        let _ = root.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+        root.box(fn(b) { b.height(view::Live::By(fn() { Some(sp.get()) })) |> ignore })
+        field(root, f0, font_size=14.0, line=20.0, label="f0") |> ignore
+        field(root, f1, font_size=14.0, line=20.0, label="f1") |> ignore
+      },
+      w=320.0,
+      h=200.0,
+      platform=0,
+      pointing=Pointing::Mouse,
+    )
+    t.draw()
+    sp.set(14.0)
+    t.draw()
+    t.text_runs()
+  }
+  let cached = run(true)
+  let uncached = run(false)
+  set_view_blocks_enabled(true)
+  tfc_check(cached.length() == uncached.length() && cached.length() >= 2, "text_runs count mismatch (\{cached.length()} vs \{uncached.length()})")
+  for i in 0..<cached.length() {
+    tfc_check(cached[i] == uncached[i], "text_runs[\{i}] mismatch after cached integer shift")
+  }
+}

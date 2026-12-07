@@ -99,11 +99,11 @@ fn EditorState::laid_as_now(self : EditorState, text : String) -> Option[TextLay
     }
   }
   let set = if self.secret {
-    []
+    empty_words_set
   } else {
-    match collections::arr_search_by(field_sets.v, fn(k) { physical_equal(k.0, self) }) {
-      Some(i) => (field_sets.v[i].1)(text)
-      Option::None => []
+    match self.sets_fn {
+      Some(f) => f(text)
+      Option::None => empty_words_set
     }
   }
   Some(

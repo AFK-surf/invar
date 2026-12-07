@@ -663,8 +663,6 @@ let float_caret_grow_h : Double = 2.0
 
 let float_caret_apart : Double = 15.0
 
-let field_sets : signals::Ref[Array[(EditorState, (String) -> Array[WordsSet])]] = signals::ref_new([])
-
 // origin: field_lines.pion
 let field_rooms : signals::Ref[Array[FieldRoom]] = signals::ref_new([])
 
@@ -2530,8 +2528,6 @@ let tree_field_menu_areas : collections::OrderedMap[view::NodeId, (Field, () -> 
 let field_menu_asked : Array[(Int, (Int, Double, Double, Int) -> Unit)] = []
 
 let field_menu_seq : signals::Ref[Int] = signals::ref_new(0)
-
-let tree_fields_drawn : signals::Ref[signals::Signal[Int]] = signals::ref_new(signals::signal(0))
 
 let tree_field_hovered : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
 

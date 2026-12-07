@@ -344,6 +344,7 @@ fn halo_cell(key : Int, p : HaloPicture, sc : Double) -> Option[Glyph] {
     _ => ()
   }
   text_cache.glyphs.remove(key)
+  glyph_moves.v += 1
   let (atlas, _) = atlas_for(false)
   if !atlas.holds(p.w, p.h) {
     return Option::None

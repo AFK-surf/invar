@@ -1227,6 +1227,12 @@ fn view_words_rescaled() -> Unit {
 ///|
 /// Surgically invalidate only tree nodes referencing preview `face` without disturbing global `words_redone`.
 fn view_words_rescaled_for_face(face : Int) -> Unit {
+  for id in tree_fields.keys() {
+    match tree_fields.get(id) {
+      Some(tf) => tf.paint_cache = Option::None
+      Option::None => ()
+    }
+  }
   match view_app.v {
     Some(t) => t.words_again_for_face(face)
     Option::None => ()
@@ -4591,8 +4597,16 @@ fn glyphs_held_drawn() -> Unit {
       Option::Some(b) => glyphs_mark_drawn(b.kept, sc)
       Option::None => ()
     }
+    match tree_fields.get(id) {
+      Option::Some(tf) =>
+        match tf.paint_cache {
+          Option::Some(c) => glyphs_mark_drawn(c.kept, sc)
+          Option::None => ()
+        }
+      Option::None => ()
+    }
     false
-  }, draws_at=fn(at, gen, _) { view_blocks.contains_at(at, gen) || ride_kept.contains_at(at, gen) })
+  }, draws_at=fn(at, gen, _) { view_blocks.contains_at(at, gen) || ride_kept.contains_at(at, gen) || tree_fields.contains_at(at, gen) })
 }
 
 ///|
