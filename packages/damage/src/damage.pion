@@ -1280,6 +1280,26 @@ fn seg_slot_at(i : Int) -> Int {
   else { 7 }
 }
 
+/// Whether the four numbers of `a` from `ia` differ from those of `b` from `ib`, as numbers: the same bits and none NaN
+/// (their sum is not) is the same, as pair_diff reads them; else compared as numbers. Branch-free in the common case:
+/// on Wasm32 (V8) it compares a band's pieces about twice as fast as a chain of 24 comparisons.
+fn quad_differs(a : FixedArray[Float], ia : Int, b : FixedArray[Float], ib : Int) -> Bool {
+  let a0 = a[ia]
+  let a1 = a[ia + 1]
+  let a2 = a[ia + 2]
+  let a3 = a[ia + 3]
+  let b0 = b[ib]
+  let b1 = b[ib + 1]
+  let b2 = b[ib + 2]
+  let b3 = b[ib + 3]
+  let x = (a0.reinterpret_as_int() ^ b0.reinterpret_as_int()) |
+    (a1.reinterpret_as_int() ^ b1.reinterpret_as_int()) |
+    (a2.reinterpret_as_int() ^ b2.reinterpret_as_int()) |
+    (a3.reinterpret_as_int() ^ b3.reinterpret_as_int())
+  let sum = a0 + a1 + (a2 + a3)
+  (x != 0 || sum != sum) && (a0 != b0 || a1 != b1 || a2 != b2 || a3 != b3)
+}
+
 fn same_pieces(
   a : FixedArray[Float],
   seg_a : Int,
@@ -1310,30 +1330,13 @@ fn same_pieces(
   let mut left = n
   while left > 0 {
     if rem == 0 && left >= 6 {
-      if a[base_a] != b[base_b] ||
-        a[base_a + 1] != b[base_b + 1] ||
-        a[base_a + 2] != b[base_b + 2] ||
-        a[base_a + 3] != b[base_b + 3] ||
-        a[base_a + 8] != b[base_b + 8] ||
-        a[base_a + 9] != b[base_b + 9] ||
-        a[base_a + 10] != b[base_b + 10] ||
-        a[base_a + 11] != b[base_b + 11] ||
-        a[base_a + 12] != b[base_b + 12] ||
-        a[base_a + 13] != b[base_b + 13] ||
-        a[base_a + 14] != b[base_b + 14] ||
-        a[base_a + 15] != b[base_b + 15] ||
-        a[base_a + 16] != b[base_b + 16] ||
-        a[base_a + 17] != b[base_b + 17] ||
-        a[base_a + 18] != b[base_b + 18] ||
-        a[base_a + 19] != b[base_b + 19] ||
-        a[base_a + 24] != b[base_b + 24] ||
-        a[base_a + 25] != b[base_b + 25] ||
-        a[base_a + 26] != b[base_b + 26] ||
-        a[base_a + 27] != b[base_b + 27] ||
-        a[base_a + 28] != b[base_b + 28] ||
-        a[base_a + 29] != b[base_b + 29] ||
-        a[base_a + 30] != b[base_b + 30] ||
-        a[base_a + 31] != b[base_b + 31] {
+      // (the six pieces of an instance, four numbers each, at its 0, 8, 12, 16, 24 and 28)
+      if quad_differs(a, base_a, b, base_b) ||
+      quad_differs(a, base_a + 8, b, base_b + 8) ||
+      quad_differs(a, base_a + 12, b, base_b + 12) ||
+      quad_differs(a, base_a + 16, b, base_b + 16) ||
+      quad_differs(a, base_a + 24, b, base_b + 24) ||
+      quad_differs(a, base_a + 28, b, base_b + 28) {
         return false
       }
       base_a = base_a + inst_size
@@ -1784,7 +1787,7 @@ fn Damage::head_same(
   // (the headers' bands asked so far as many numbers as the pieces whole, or more: the pieces compared once, so that
   // no frame asks more than about twice what comparing them first did, however many headers share the same pieces or
   // however few the pieces are)
-  if self.tail_known < 0 && self.band_work >= (count - seg) * inst_size && self.tail_same(prev, seg_old, n_old, inst, seg, count) {
+  if self.tail_known < 0 && self.band_work * band_cost >= (count - seg) * inst_size && self.tail_same(prev, seg_old, n_old, inst, seg, count) {
     return true
   }
   // (a header saying what the one asked last said of its group, its room and where its pieces are: the same bands,
@@ -1797,7 +1800,7 @@ fn Damage::head_same(
   if self.asked_changed < 0 || id != self.asked_id || first != self.asked_first || span != self.asked_span ||
   seg_by != self.asked_seg_by {
     self.band_work += inst_size
-    self.asked_changed = if self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, None) { 1 } else { 0 }
+    self.asked_changed = if self.bands_differ(prev, seg_old, n_old, inst, seg, count, k) { 1 } else { 0 }
     self.asked_id = id
     self.asked_first = first
     self.asked_span = span

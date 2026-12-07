@@ -207,3 +207,115 @@ bench "damage tail shared path 128 heads" {
     black_box(tb_next(d, black_box(a), n)) |> ignore
   }
 }
+
+/// One still header whose group draws `bands` bands, each of the same 96 pieces (16 instances of them).
+fn tb_many(bands : Int) -> (Damage, FixedArray[Float], Int) {
+  let g = make_floats(bands * inst_size, f0)
+  for i in 0..<bands {
+    tb_put(g, i, (i * 3).to_double(), 0.0, 30.0, 8.0, 11)
+    g[i * inst_size + 13] = 96.0
+  }
+  let n = 1 + bands + 16
+  let a = make_floats(n * inst_size, f0)
+  tb_put(a, 0, 0.0, 0.0, tb_w, tb_h, 0)
+  a[inst_size + 5] = 13.0
+  a[inst_size + 12] = 9.0
+  a[inst_size + 14] = Float::from_int(bands)
+  for t in 0..<16 {
+    let o = (1 + bands + t) * inst_size
+    for j in 0..<inst_size {
+      a[o + j] = Float::from_int((t * 5 + j) % 13) * 0.05
+    }
+    a[o + 5] = f12
+  }
+  let d = Damage::new()
+  d.group_set(9, g, bands)
+  let _ = tb_next(d, a, n)
+  (d, a, n)
+}
+
+bench "damage tail one header 128 bands" {
+  // (one still header drawing 128 bands of one path of 96 pieces)
+  let (d, a, n) = tb_many(128)
+  bench_loop {
+    black_box(tb_next(d, black_box(a), n)) |> ignore
+  }
+}
+
+/// One still header whose group holds `kids` headers of another group, of one band of the same 96 pieces each (16
+/// instances of them).
+fn tb_kids(kids : Int) -> (Damage, FixedArray[Float], Int) {
+  let g = make_floats(kids * inst_size, f0)
+  for i in 0..<kids {
+    let o = i * inst_size
+    g[o + 1] = Float::from_int(i * 6)
+    g[o + 5] = 13.0
+    g[o + 12] = 10.0
+    g[o + 14] = 1.0
+  }
+  let c = make_floats(inst_size, f0)
+  tb_put(c, 0, 0.0, 0.0, 30.0, 4.0, 11)
+  c[13] = 96.0
+  let n = 1 + kids + 16
+  let a = make_floats(n * inst_size, f0)
+  tb_put(a, 0, 0.0, 0.0, tb_w, tb_h, 0)
+  a[inst_size + 5] = 13.0
+  a[inst_size + 12] = 9.0
+  a[inst_size + 14] = Float::from_int(kids)
+  for t in 0..<16 {
+    let o = (1 + kids + t) * inst_size
+    for j in 0..<inst_size {
+      a[o + j] = Float::from_int((t * 5 + j) % 13) * 0.05
+    }
+    a[o + 5] = f12
+  }
+  let d = Damage::new()
+  d.group_set(9, g, kids)
+  d.group_set(10, c, 1)
+  let _ = tb_next(d, a, n)
+  (d, a, n)
+}
+
+/// One still header whose group draws `bands` bands of 96 pieces each, each its own (16 instances a band).
+fn tb_own(bands : Int) -> (Damage, FixedArray[Float], Int) {
+  let g = make_floats(bands * inst_size, f0)
+  for i in 0..<bands {
+    tb_put(g, i, (i * 3).to_double(), 0.0, 30.0, 8.0, 11)
+    g[i * inst_size + 12] = Float::from_int(i * 96)
+    g[i * inst_size + 13] = 96.0
+  }
+  let tail = bands * 16
+  let n = 1 + bands + tail
+  let a = make_floats(n * inst_size, f0)
+  tb_put(a, 0, 0.0, 0.0, tb_w, tb_h, 0)
+  a[inst_size + 5] = 13.0
+  a[inst_size + 12] = 9.0
+  a[inst_size + 14] = Float::from_int(bands)
+  for t in 0..<tail {
+    let o = (1 + bands + t) * inst_size
+    for j in 0..<inst_size {
+      a[o + j] = Float::from_int((t * 5 + j) % 13) * 0.05
+    }
+    a[o + 5] = f12
+  }
+  let d = Damage::new()
+  d.group_set(9, g, bands)
+  let _ = tb_next(d, a, n)
+  (d, a, n)
+}
+
+bench "damage tail one header 128 kids" {
+  // (one still header whose group holds 128 headers drawing one path of 96 pieces)
+  let (d, a, n) = tb_kids(128)
+  bench_loop {
+    black_box(tb_next(d, black_box(a), n)) |> ignore
+  }
+}
+
+bench "damage tail one header 128 own bands" {
+  // (one still header drawing 128 bands, 96 pieces each of its own)
+  let (d, a, n) = tb_own(128)
+  bench_loop {
+    black_box(tb_next(d, black_box(a), n)) |> ignore
+  }
+}
