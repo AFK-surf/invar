@@ -76,3 +76,91 @@ test "JSON written out" {
   let v : Json = Json::Object(collections::ordered_map_from_array([("a", Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("b", Json::Array([Json::True, Json::Null])), ("c", Json::Object(collections::ordered_map_new())), ("d", Json::Array([]))]))
   if !(pretty_json(v) == "{\n  \"a\": 1,\n  \"b\": [\n    true,\n    null\n  ],\n  \"c\": {},\n  \"d\": []\n}") { panic("assert_eq failed at codec_test.pion:77") }
 }
+
+///|
+fn opt_bytes_eq(a : Option[Bytes], b : Option[Bytes]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => x == y
+    (None, None) => true
+    _ => false
+  }
+}
+
+///|
+fn opt_str_eq(a : Option[String], b : Option[String]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => x == y
+    (None, None) => true
+    _ => false
+  }
+}
+
+///|
+test "base64 read over UTF-8 bytes: non-ASCII characters passed over leniently, refused exactly" {
+  // CJK (3 bytes), emoji (4 bytes, a surrogate pair in UTF-16), Latin-1 (2 bytes) between digits
+  if !(from_base64("Zm9v中Ym😀Fy\u{00E9}") == "foobar".to_bytes()) { panic("lenient: non-ASCII not passed over") }
+  if !(from_base64("😀") == "".to_bytes()) { panic("lenient: emoji alone is no digit") }
+  if !opt_bytes_eq(from_base64_exact("Zm9v中YmFy"), None) { panic("exact: CJK not refused") }
+  if !opt_bytes_eq(from_base64_exact("Zm9vYmFy😀"), None) { panic("exact: emoji not refused") }
+  if !opt_bytes_eq(from_base64_exact("\u{00A0}Zm9v"), None) { panic("exact: no-break space not refused") }
+  // a payload over 1 MiB of text, wrapped as MIME does
+  let raw = Bytes::new(800000)
+  for i in 0..<raw.length() {
+    raw[i] = ((i * 131 + i / 7) & 0xFF).to_byte()
+  }
+  let text = base64(raw)
+  let sb = StringBuilder()
+  let mut i = 0
+  while i < text.length() {
+    let e = if i + 76 < text.length() { i + 76 } else { text.length() }
+    sb.write_string(text.slice(i, e))
+    sb.write_string("\r\n")
+    i = e
+  }
+  let wrapped = sb.to_string()
+  if !(wrapped.length() > 1048576) { panic("payload must exceed 1 MiB") }
+  if !(from_base64(wrapped) == raw) { panic("lenient: 1 MiB+ round trip") }
+  if !opt_bytes_eq(from_base64_exact(wrapped), Some(raw)) { panic("exact: 1 MiB+ round trip") }
+}
+
+///|
+test "a link's part decoded over UTF-8 bytes: raw CJK and emoji kept, escape runs decoded" {
+  if !opt_str_eq(decode_uri_component("中文%E4%B8%AD😀%F0%9F%98%80x"), Some("中文中😀😀x")) { panic("mixed raw and escaped") }
+  if !opt_str_eq(decode_uri_component("%E4%B8%AD"), Some("中")) { panic("escape only") }
+  // a `%` with a non-ASCII character in its two digits' place
+  if !opt_str_eq(decode_uri_component("%中"), None) { panic("% before CJK") }
+  if !opt_str_eq(decode_uri_component("%A中"), None) { panic("%A before CJK") }
+  if !opt_str_eq(decode_uri_component("ab%"), None) { panic("trailing %") }
+  // an escape run that is no whole character, before raw text or a raw character
+  if !opt_str_eq(decode_uri_component("%E4%B8x"), None) { panic("cut escape run before ASCII") }
+  if !opt_str_eq(decode_uri_component("%E4%B8中"), None) { panic("cut escape run before CJK") }
+  // an escaped continuation byte after a raw character never joins it
+  if !opt_str_eq(decode_uri_component("中%AD"), None) { panic("escaped continuation after raw") }
+  if !(percent_decoded("中%AD") == "中%AD") { panic("lenient: no UTF-8 kept as written") }
+  if !(percent_decoded("搜索 %E5%85%B3%E9%94%AE%E8%AF%8D & 😀 %zz 100%") == "搜索 关键词 & 😀 %zz 100%") { panic("lenient mixed") }
+  if !(percent_decoded("%25%32%35") == "%25") { panic("decoded once") }
+  if !(percent_decoded("😀") == "😀") { panic("no escape") }
+  let q = "搜索 关键词 第1条 今天天气很好 & 😀"
+  if !opt_str_eq(decode_uri_component(encode_uri_component(q)), Some(q)) { panic("round trip") }
+}
+
+///|
+test "a link's part with bytes of no character in its own text: decided over all its bytes, as before" {
+  // (a String made from bytes need not be UTF-8: a cut sequence, a lone continuation byte, 0xFF, an overlong form)
+  if !opt_str_eq(decode_uri_component("\xE4%41"), None) { panic("cut lead before an escape") }
+  if !(percent_decoded("\xE4%41") == "\xE4%41") { panic("lenient: cut lead kept whole") }
+  if !opt_str_eq(decode_uri_component("a\xFF%41"), None) { panic("0xFF with an escape") }
+  if !(percent_decoded("a\xFF%41b") == "a\xFF%41b") { panic("lenient: 0xFF kept whole") }
+  if !opt_str_eq(decode_uri_component("\xE4\xB8%41"), None) { panic("cut 3-byte sequence") }
+  if !opt_str_eq(decode_uri_component("x\x80%20"), None) { panic("lone continuation byte") }
+  // a raw lead byte finished by escaped continuation bytes makes a character, as it did
+  if !opt_str_eq(decode_uri_component("\xE4%B8%AD"), Some("中")) { panic("raw lead + escaped continuations") }
+  if !(percent_decoded("\xE4%B8%AD!") == "中!") { panic("lenient: raw lead + escaped continuations") }
+  // an escaped lead byte finished by raw continuation bytes, too
+  if !opt_str_eq(decode_uri_component("%E4\xB8\xAD"), Some("中")) { panic("escaped lead + raw continuations") }
+  if !(percent_decoded("%E4\xB8\xAD") == "中") { panic("lenient: escaped lead + raw continuations") }
+  if !opt_str_eq(decode_uri_component("a%E4\xB8"), None) { panic("escaped lead + cut raw continuation") }
+  if !(percent_decoded("a%E4\xB8") == "a%E4\xB8") { panic("lenient: escaped lead + cut raw continuation kept whole") }
+  // an overlong form is decoded as its value, as it was
+  if !opt_str_eq(decode_uri_component("\xC1\x81%42"), Some("AB")) { panic("overlong raw") }
+}

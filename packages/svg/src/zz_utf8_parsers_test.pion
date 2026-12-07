@@ -1,0 +1,136 @@
+// The XML, CSS and attribute-value parsers read UTF-8 bytes: non-ASCII names, values and text come out whole, and
+// offsets stay on character boundaries (BOM, CJK, emoji, a scalar past U+FFFF).
+
+///|
+fn xml_attr_of(d : XDoc, name : String) -> String {
+  for n in d.nodes {
+    for a in n.attrs {
+      if a.name == name {
+        return a.value
+      }
+    }
+  }
+  "<none>"
+}
+
+///|
+fn xml_text_of(d : XDoc) -> String {
+  let sb = StringBuilder()
+  for n in d.nodes {
+    if n.kind == .XText {
+      sb.write_string(n.text)
+    }
+  }
+  sb.to_string()
+}
+
+///|
+test "svg xml: BOM, CJK names and text, entities and references read whole" {
+  let src = "\u{FEFF}<?xml version=\"1.0\"?>\n<!DOCTYPE svg [ <!ENTITY 品牌 \"品牌名 😀\"> ]>\r\n" +
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:中=\"urn:z\"><text 中:属性=\"值&品牌;\" a='\u{10000}'>" +
+  "中文 &品牌; &#x1F600;&#20013;\r\n<![CDATA[中<文>]]></text><名字/></svg>"
+  let d = match parse_xml(src) {
+    Some(d) => d
+    None => panic("must parse")
+  }
+  if !(xml_attr_of(d, "属性") == "值品牌名 😀") { panic("prefixed CJK attribute: \{xml_attr_of(d, "属性")}") }
+  if !(xml_attr_of(d, "a") == "\u{10000}") { panic("supplementary attribute") }
+  // (the prolog's line ends are text of the document; the BOM is none)
+  if !(xml_text_of(d) == "\n\n中文 品牌名 😀 😀中\n中<文>") { panic("text: \{xml_text_of(d)}") }
+  let mut named = false
+  for n in d.nodes {
+    if n.kind == .XElement && n.name == "名字" {
+      named = true
+    }
+  }
+  if !named { panic("CJK element name") }
+  // what it refuses stays refused
+  if parse_xml("<svg xmlns='http://www.w3.org/2000/svg'><a>中文") is Some(_) { panic("unclosed") }
+  if parse_xml("<svg xmlns='http://www.w3.org/2000/svg'><a>&未知;</a></svg>") is Some(_) { panic("unknown entity") }
+  if parse_xml("<svg xmlns='http://www.w3.org/2000/svg'><a 名='1' 名='2'/></svg>") is Some(_) { panic("duplicate") }
+}
+
+///|
+test "svg xml: an attribute normalized keeps an emoji whole" {
+  // a value with white space or a reference is rewritten: an emoji in it was written as two lone surrogates
+  let src = "<svg xmlns='http://www.w3.org/2000/svg'><g data-a=\"x\t😀\r\n中&amp;\u{10000}\ry\"/></svg>"
+  let d = match parse_xml(src) {
+    Some(d) => d
+    None => panic("must parse")
+  }
+  if !(xml_attr_of(d, "data-a") == "x 😀 中&\u{10000} y") { panic("normalized: \{xml_attr_of(d, "data-a")}") }
+}
+
+///|
+test "svg css and attribute values: non-ASCII identifiers read whole" {
+  let decls = parse_declarations("font-family: \"思源 黑体\", 中文字体; 字体:值 !important; -中:1; \u{00B7}x:2")
+  let names : Array[String] = []
+  for d in decls {
+    names.push(d.name)
+  }
+  if !(names.join("|") == "font-family|字体|-中") { panic("declarations: \{names.join("|")}") }
+  if !(decls[1].value == "值" && decls[1].important) { panic("CJK declaration value") }
+  let rules = parse_style_sheet([], ".类名 > #标识, 中文 { fill: #fff } b:lang(中文) { c: d }")
+  if !(rules.length() == 3) { panic("rules: \{rules.length()}") }
+  match parse_font_families("'思源 黑体', 中文字体, \u{00B7}名, \u{10000}a, sans-serif") {
+    Some(fs) => {
+      let parts : Array[String] = []
+      for f in fs {
+        match f {
+          FontFamily::FNamed(n) => parts.push(n)
+          _ => parts.push("<generic>")
+        }
+      }
+      if !(parts.join("|") == "思源 黑体|中文字体|\u{00B7}名|\u{10000}a|<generic>") { panic("families: \{parts.join("|")}") }
+    }
+    None => panic("families must parse")
+  }
+  // U+00D7 is no identifier character: the list is refused, as its UTF-16 unit was
+  if parse_font_families("\u{00D7}x") is Some(_) { panic("U+00D7 must not start a name") }
+  match parse_func_iri_str("url(#渐变😀)") {
+    Some(v) => if !(v == "渐变😀") { panic("func iri: \{v}") }
+    None => panic("func iri must parse")
+  }
+  match parse_iri_str("#标识😀") {
+    Some(v) => if !(v == "标识😀") { panic("iri: \{v}") }
+    None => panic("iri must parse")
+  }
+  match parse_font_shorthand("italic bold 12px/1.5 \"微软雅黑\", 中文") {
+    Some(f) => if !(f.font_size == "12px" && f.font_family == "\"微软雅黑\", 中文") { panic("font shorthand") }
+    None => panic("font shorthand must parse")
+  }
+}
+
+///|
+fn ill_formed_dump(t : String) -> String {
+  let sb = StringBuilder()
+  for d in parse_declarations(t) {
+    sb.write_string("{" + d.name + ":" + d.value + "}")
+  }
+  sb.write_string("rules=\{parse_style_sheet([], t).length()};")
+  match parse_font_families(t) {
+    Some(fs) => sb.write_string("ff=\{fs.length()};")
+    None => sb.write_string("ff=none;")
+  }
+  match parse_func_iri_str(t) {
+    Some(v) => sb.write_string("fiiri=" + v + ";")
+    None => sb.write_string("fiiri=none;")
+  }
+  sb.write_string("nl=\{parse_number_list(t).length()}")
+  sb.to_string()
+}
+
+///|
+test "svg css and attribute values: cut or ill-formed UTF-8 read as one byte each, no panic" {
+  // (an injected style sheet or a String made from bytes need not be UTF-8: a cut 4-, 3- and 2-byte sequence at the
+  // end, a lone continuation byte, an overlong lead, 0xFF)
+  let cases = ["a:\xF0", "\xF0", "\xE4\xB8", "\xC3", "\xF0\x9F\x98:1; b:2", "x\x80y:1", "\xC0\x80:1", "\xFF{a:b}", "url(#\xE4\xB8)", ".\xE4{fill:red}"]
+  let out : Array[String] = []
+  for c in cases {
+    out.push(ill_formed_dump(c))
+  }
+  let got = out.join(" | ")
+  // (byte for byte what the UTF-16 index read before: an ill-formed byte one unit of U+FFFD, kept as it is)
+  let expected = "{a:\xF0}rules=0;ff=none;fiiri=none;nl=1 | rules=0;ff=1;fiiri=none;nl=1 | rules=0;ff=1;fiiri=none;nl=1 | rules=0;ff=1;fiiri=none;nl=1 | {\xF0\x9F\x98:1}{b:2}rules=0;ff=none;fiiri=none;nl=1 | {x\x80y:1}rules=0;ff=none;fiiri=none;nl=1 | {\xC0\x80:1}rules=0;ff=none;fiiri=none;nl=1 | rules=1;ff=none;fiiri=none;nl=1 | rules=0;ff=none;fiiri=\xE4\xB8;nl=1 | rules=1;ff=none;fiiri=none;nl=1"
+  if !(got == expected) { panic("ill-formed: " + got) }
+}

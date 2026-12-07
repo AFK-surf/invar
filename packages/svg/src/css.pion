@@ -1,7 +1,6 @@
 import "collections"
 import "utf16"
 
-
 // simplecss 0.2 (what usvg reads <style> and `style` with): a CSS 2.1 subset's rule sets sorted by specificity,
 // declarations with !important, and selector matching over an XML document's elements.
 
@@ -33,7 +32,7 @@ fn AttrOp::matches(self : AttrOp, value : String) -> Bool {
     if value == v {
       true
     } else if value.starts_with(v) {
-      utf16::len(value) > utf16::len(v) && utf16::code_unit_at(value, utf16::len(v)).to_int() == 0x2D
+      value.length() > v.length() && value.code_unit_at(v.length()) == 0x2D
     } else {
       false
     }
@@ -104,6 +103,9 @@ fn Selector::specificity(self : Selector) -> (Int, Int, Int) {
 }
 
 ///|
+/// `pos` is a UTF-8 byte offset into `text` (as simplecss reads bytes): what the grammar looks for is ASCII, and no
+/// byte of a non-ASCII character (all >= 0x80) is ASCII, so a byte scan stops where a scan of characters would. Only
+/// identifiers take non-ASCII characters, read whole (`ident_char_len`).
 struct CStream {
   text : String
   mut pos : Int
@@ -111,13 +113,14 @@ struct CStream {
 
 ///|
 fn CStream::at_end(self : CStream) -> Bool {
-  self.pos >= utf16::len(self.text)
+  self.pos >= self.text.length()
 }
 
 ///|
+/// The byte at the stream (-1: the end).
 fn CStream::cur(self : CStream) -> Int {
-  if self.pos < utf16::len(self.text) {
-    utf16::code_unit_at(self.text, self.pos).to_int()
+  if self.pos < self.text.length() {
+    self.text.code_unit_at(self.pos)
   } else {
     -1
   }
@@ -125,8 +128,8 @@ fn CStream::cur(self : CStream) -> Int {
 
 ///|
 fn CStream::next_byte(self : CStream) -> Int {
-  if self.pos + 1 < utf16::len(self.text) {
-    utf16::code_unit_at(self.text, self.pos + 1).to_int()
+  if self.pos + 1 < self.text.length() {
+    self.text.code_unit_at(self.pos + 1)
   } else {
     -1
   }
@@ -169,7 +172,32 @@ fn CStream::skip_bytes(self : CStream, f : (Int) -> Bool) -> Unit {
 
 ///|
 fn CStream::slice(self : CStream, a : Int, b : Int) -> String {
-  utf16::exact_view(self.text, start=a, end=b)
+  if a >= b {
+    ""
+  } else {
+    self.text.slice(a, b)
+  }
+}
+
+///|
+/// Whether the text from the stream on starts with `t`.
+fn CStream::starts(self : CStream, t : String) -> Bool {
+  let n = t.length()
+  if self.pos + n > self.text.length() {
+    return false
+  }
+  for i in 0..<n {
+    if self.text.code_unit_at(self.pos + i) != t.code_unit_at(i) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// The text from the stream on.
+fn CStream::tail(self : CStream) -> String {
+  self.slice(self.pos, self.text.length())
 }
 
 ///|
@@ -209,20 +237,44 @@ fn css_name_char(c : Int) -> Bool {
 }
 
 ///|
+/// The bytes of the identifier character at the stream (0: none there): a name start, or with `start` false any name
+/// character. A non-ASCII character is read whole and taken as its UTF-16 units are (all past U+FFFF are).
+fn CStream::ident_char_len(self : CStream, start : Bool) -> Int {
+  let c = self.cur()
+  if c < 0 {
+    return 0
+  }
+  if c < 0x80 {
+    let ok = if start { css_name_start(c) } else { css_name_char(c) }
+    return if ok { 1 } else { 0 }
+  }
+  // (cursor_step reads a cut or ill-formed sequence as one byte of U+FFFD, as the UTF-16 index does)
+  let (ch, next) = utf16::cursor_step(self.text, self.pos)
+  let l = next - self.pos
+  let v = ch.to_int()
+  if css_name_start(v) { l } else { 0 }
+}
+
+///|
 fn CStream::consume_ident(self : CStream) -> Option[String] {
   let start = self.pos
   if self.cur() == 0x2D {
     self.pos += 1
   }
   if !self.at_end() {
-    if css_name_start(self.cur()) {
-      self.pos += 1
+    let l = self.ident_char_len(true)
+    if l > 0 {
+      self.pos += l
     } else {
       return Option::None
     }
   }
-  while !self.at_end() && css_name_char(self.cur()) {
-    self.pos += 1
+  while !self.at_end() {
+    let l = self.ident_char_len(false)
+    if l == 0 {
+      break
+    }
+    self.pos += l
   }
   if start == self.pos {
     return Option::None
@@ -336,7 +388,7 @@ fn consume_rule_set(s : CStream, rules : Array[CssRule]) -> Bool {
     if s.cur() == 0x2C {
       s.pos += 1
     }
-    let (selector, offset) = parse_selector(utf16::exact_view(s.text, start=s.pos))
+    let (selector, offset) = parse_selector(s.tail())
     s.pos += offset
     s.skip_spaces()
     match selector {
@@ -449,7 +501,7 @@ fn consume_declaration(s : CStream) -> Option[Declaration] {
     if !s.skip_spaces_and_comments() {
       return Option::None
     }
-    if utf16::exact_view(s.text, start=s.pos).starts_with("important") {
+    if s.starts("important") {
       s.pos += 9
       important = true
     }

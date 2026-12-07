@@ -48,12 +48,13 @@ fn hex_value(c : Int) -> Int {
 /// As JavaScript's decodeURIComponent: %XX escapes undone (as UTF-8); None where it throws (a `%` of no two hex
 /// digits, bytes of no UTF-8).
 pub fn decode_uri_component(s : String) -> Option[String] {
+  // UTF-8 bytes: `%` and hex digits are ASCII, and a non-ASCII character's bytes (>= 0x80) are no hex digit, as its
+  // UTF-16 units are not.
+  let n = s.length()
   let mut i = 0
-  while i < utf16::len(s) {
-    if utf16::code_unit_at(s, i).to_int() == 37 {
-      if i + 2 >= utf16::len(s) ||
-      hex_value(utf16::code_unit_at(s, i + 1).to_int()) < 0 ||
-      hex_value(utf16::code_unit_at(s, i + 2).to_int()) < 0 {
+  while i < n {
+    if s.code_unit_at(i) == 37 {
+      if i + 2 >= n || hex_value(s.code_unit_at(i + 1)) < 0 || hex_value(s.code_unit_at(i + 2)) < 0 {
         return Option::None
       }
       i = i + 3
@@ -73,11 +74,74 @@ pub fn percent_decoded(s : String) -> String {
 
 ///|
 /// %XX escapes undone (as UTF-8), those that make none kept as written; None where the bytes are no UTF-8.
+///
+/// Read over the text's own UTF-8 bytes: what is not an escape is copied a run at a time, and each run of escapes is
+/// decoded on its own. Where the text's own characters are all well-formed UTF-8, a run of either kind never shares a
+/// character with the next (a byte after an escape run is never a continuation byte of the text), and copying one is
+/// the same as decoding and writing it again, so this is the same as decoding all the bytes in one go; a text with a
+/// byte of no character is decoded in one go (`unescaped_bytes`).
 fn unescaped(s : String) -> Option[String] {
   if !s.contains("%") {
     return Option::Some(s)
   }
-  // the bytes, the text's own characters as UTF-8
+  let n = s.length()
+  let sb = StringBuilder::with_capacity(n)
+  let raw : Array[Int] = []
+  let mut i = 0
+  let mut copied = 0
+  while i < n {
+    if s.code_unit_at(i) == 37 && i + 2 < n {
+      let a = hex_value(s.code_unit_at(i + 1))
+      let b = hex_value(s.code_unit_at(i + 2))
+      if a >= 0 && b >= 0 {
+        if copied < i {
+          sb.write_substring(s, copied, i)
+        }
+        raw.clear()
+        raw.push(a * 16 + b)
+        i = i + 3
+        while i + 2 < n && s.code_unit_at(i) == 37 {
+          let a2 = hex_value(s.code_unit_at(i + 1))
+          let b2 = hex_value(s.code_unit_at(i + 2))
+          if a2 < 0 || b2 < 0 {
+            break
+          }
+          raw.push(a2 * 16 + b2)
+          i = i + 3
+        }
+        if !write_utf8(sb, raw) {
+          // (an escape run that is no whole character may be finished by bytes of the text that are no character of
+          // their own: decided over all the bytes at once)
+          return unescaped_bytes(s)
+        }
+        copied = i
+        continue
+      }
+    }
+    if s.code_unit_at(i) >= 0x80 {
+      // one of the text's own characters, whole; a byte of none (cut, overlong, a surrogate) decides it all at once
+      let (_, next) = utf16::cursor_step(s, i)
+      if next - i < 2 {
+        return unescaped_bytes(s)
+      }
+      i = next
+      continue
+    }
+    i = i + 1
+  }
+  if copied == 0 {
+    return Option::Some(s)
+  }
+  if copied < n {
+    sb.write_substring(s, copied, n)
+  }
+  Option::Some(sb.to_string())
+}
+
+///|
+/// %XX escapes undone over all the text's bytes at once, decoded as UTF-8 (`unescaped` where the text has a byte of no
+/// character).
+fn unescaped_bytes(s : String) -> Option[String] {
   let bytes = utf16::encode_utf8(s)
   let raw : Array[Int] = []
   let mut i = 0
@@ -95,6 +159,15 @@ fn unescaped(s : String) -> Option[String] {
     i = i + 1
   }
   let sb = StringBuilder()
+  if !write_utf8(sb, raw) {
+    return Option::None
+  }
+  Option::Some(sb.to_string())
+}
+
+///|
+/// Bytes decoded as UTF-8 into `sb`; false where they are no UTF-8.
+fn write_utf8(sb : StringBuilder, raw : Array[Int]) -> Bool {
   let mut j = 0
   while j < raw.length() {
     let b0 = raw[j]
@@ -107,20 +180,20 @@ fn unescaped(s : String) -> Option[String] {
     } else if b0 >> 3 == 30 {
       (4, b0 & 0x07)
     } else {
-      return Option::None
+      return false
     }
     if j + n > raw.length() {
-      return Option::None
+      return false
     }
     let mut code = first
     for k in 1..<n {
       if raw[j + k] >> 6 != 2 {
-        return Option::None
+        return false
       }
       code = (code << 6) | (raw[j + k] & 0x3F)
     }
     sb.write_char(code.unsafe_to_char())
     j = j + n
   }
-  Option::Some(sb.to_string())
+  true
 }
