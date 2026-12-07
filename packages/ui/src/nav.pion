@@ -1632,44 +1632,73 @@ fn Nav::gesture[P](self : Nav[P], kind : Int, x : Double, w : Double, t : Double
 
   let w = dmax(w, 1.0)
   let floor = floor.unwrap_or(self.floor)
+  let x_nan = x != x
   match kind {
     0 =>
     if self.mode == 0 && self.pages.length() > floor + 1 {
+      let sx = if x_nan { 0.0 } else { x }
       self.mode = 3
       self.p = 0.0
       self.finger.set(0.0)
       self.gesture_told()
       self.shown_told()
-      self.x0 = x
+      self.x0 = sx
       self.vel = 0.0
       self.track.reset()
-      self.track.add(t, x)
-      self.moved_x = x
+      self.track.add(t, sx)
+      self.moved_x = sx
       self.moved_at = t
       self.moved_progress = progress
-      self.moved_p = 0.0
+      // -1.0 until touchX produces positive forward displacement during this gesture
+      self.moved_p = -1.0
     }
     1 =>
     if self.mode == 3 {
-      if progress >= 0.0 && x == self.moved_x {
-        // the system's step with its finger where it was, longer than a moving finger's steps are apart: lifted,
-        // the system going back on its own before it says it is called off (Android's BackProgressAnimator takes
-        // its progress to 0 first, on its spring, the finger's place kept); the page goes back with that progress,
-        // not standing where the finger left it. (A finger held still: its progress comes to where the finger is,
-        // by no more than it lagged.)
-        if t > self.moved_at + tracker_gap_ms && self.moved_progress > 0.0 && progress < self.moved_progress {
-          self.p = self.moved_p * progress / self.moved_progress
+      if progress >= 0.0 && (x_nan || x == self.moved_x) {
+        if self.moved_p >= 0.0 {
+          // the system's step with its finger where it was, longer than a moving finger's steps are apart: lifted,
+          // the system going back on its own before it says it is called off (Android's BackProgressAnimator takes
+          // its progress to 0 first, on its spring, the finger's place kept); the page goes back with that progress,
+          // not standing where the finger left it. (A finger held still: its progress comes to where the finger is,
+          // by no more than it lagged.)
+          if self.moved_p > 0.0 && t > self.moved_at + tracker_gap_ms && self.moved_progress > 0.0 && progress < self.moved_progress {
+            self.p = self.moved_p * progress / self.moved_progress
+            self.finger.set(self.p)
+            self.track.add(t, self.x0 + self.p * w)
+          }
+        } else {
+          // Some hosts deliver predictive-back steps with constant/zero/NaN touchX while advancing system progress.
+          // Follow progress directly until a moving touchX arrives.
+          let p = dclamp(progress, 0.0, 1.0)
+          if p != self.p {
+            self.p = p
+            self.finger.set(self.p)
+            self.track.add(t, self.x0 + self.p * w)
+            self.moved_progress = progress
+          }
+        }
+      } else if !x_nan {
+        let xp = dclamp((x - self.x0) / w, 0.0, 1.0)
+        if xp == 0.0 && self.moved_p < 0.0 && progress > 0.0 {
+          // Guard against inverted swipe-edge polarity or stale initial touchX when system progress advances.
+          let p = dclamp(progress, 0.0, 1.0)
+          self.p = p
           self.finger.set(self.p)
           self.track.add(t, self.x0 + self.p * w)
+          self.moved_x = x
+          self.moved_at = t
+          self.moved_progress = progress
+        } else {
+          self.p = xp
+          self.finger.set(self.p)
+          self.track.add(t, x)
+          self.moved_x = x
+          self.moved_at = t
+          self.moved_progress = progress
+          if xp > 0.0 || self.moved_p >= 0.0 {
+            self.moved_p = self.p
+          }
         }
-      } else {
-        self.p = dclamp((x - self.x0) / w, 0.0, 1.0)
-        self.finger.set(self.p)
-        self.track.add(t, x)
-        self.moved_x = x
-        self.moved_at = t
-        self.moved_progress = progress
-        self.moved_p = self.p
       }
     }
     2 =>

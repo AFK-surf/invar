@@ -86,6 +86,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/UpdatesQueue.java \
     android/app/src/main/java/dev/invar/NoticesQueue.java \
     android/app/src/main/java/dev/invar/ThemePrefs.java \
+    android/app/src/main/java/dev/invar/BackEventSanitizer.java \
     android/app/src/main/java/dev/invar/GalleryTopN.java \
     android/app/src/main/java/dev/invar/ImageUploadQueue.java \
     android/app/src/main/java/dev/invar/GrabState.java \
@@ -106,6 +107,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/updates/UpdatesQueueTest.java \
     android/notices/NoticesQueueTest.java \
     android/theme/ThemePrefsTest.java \
+    android/back/BackEventSanitizerTest.java \
     android/gallery/GalleryTopNTest.java \
     android/grab/GrabStateTest.java
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FramePacerTest
@@ -125,6 +127,7 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UpdatesQueueTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.NoticesQueueTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ThemePrefsTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.BackEventSanitizerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GalleryTopNTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GrabStateTest
 
