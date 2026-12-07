@@ -224,6 +224,20 @@ static WICBitmapTransformOptions upright(UINT16 o) {
   }
 }
 
+struct CrMipBand {
+  const uint8_t *prev;
+  int mw, mh;
+  uint8_t *dst;
+  int y_start, y_end;
+  uint8_t *ring4;
+  int opaque;
+};
+
+static void CALLBACK cr_mip_band_cb(PTP_CALLBACK_INSTANCE, void *ctx, PTP_WORK) {
+  CrMipBand *b = (CrMipBand *)ctx;
+  mb_cr_mip_step_rows(b->prev, b->mw, b->mh, b->dst, b->y_start, b->y_end, b->ring4, b->opaque);
+}
+
 // Separable Catmull-Rom ([-1, 9, 9, -1] / 16) mip chain: keeps thin text and 1px UI lines sharp when scaled below 50%.
 static UINT build_mips_cr(const uint8_t *base, UINT dw, UINT dh, D3D11_SUBRESOURCE_DATA inits[16],
                           uint8_t *mip_bufs[16], int opaque) {
@@ -231,7 +245,15 @@ static UINT build_mips_cr(const uint8_t *base, UINT dw, UINT dh, D3D11_SUBRESOUR
   inits[0] = {base, dw * 4, 0};
   UINT mw = dw, mh = dh;
   const uint8_t *prev = base;
-  uint8_t *tmp = mips > 1 ? (uint8_t *)malloc((size_t)(dw > 1 ? (dw >> 1) : 1) * dh * 4u) : NULL;
+  int max_nt = ((size_t)dw * (size_t)dh >= 131072u && dh >= 64) ? 4 : 1;
+  if (max_nt > 1) {
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    int cpus = si.dwNumberOfProcessors > 1 ? (int)si.dwNumberOfProcessors : 1;
+    if (cpus < max_nt) max_nt = cpus;
+  }
+  size_t ring_stride = mb_cr_mip_ring_bytes((int)dw);
+  uint8_t *tmp = mips > 1 ? (uint8_t *)malloc(ring_stride * (size_t)max_nt) : NULL;
   for (UINT level = 1; level < mips; level++) {
     UINT nw = mw > 1 ? (mw >> 1) : 1;
     UINT nh = mh > 1 ? (mh >> 1) : 1;
@@ -242,7 +264,33 @@ static UINT build_mips_cr(const uint8_t *base, UINT dw, UINT dh, D3D11_SUBRESOUR
       break;
     }
     mip_bufs[level] = dst;
-    mb_cr_mip_step(prev, (int)mw, (int)mh, dst, tmp, opaque);
+    if (max_nt > 1 && (size_t)mw * (size_t)mh >= 131072u && nh >= 32) {
+      // Fan out on the OS default threadpool (never the 3-thread image decode pool) to avoid nested-wait deadlocks.
+      CrMipBand bands[4];
+      PTP_WORK works[4] = {};
+      for (int i = 0; i < max_nt; i++) {
+        int y0 = ((int)nh * i) / max_nt;
+        int y1 = ((int)nh * (i + 1)) / max_nt;
+        bands[i] = {prev, (int)mw, (int)mh, dst, y0, y1, tmp + (size_t)i * ring_stride, opaque};
+        if (i > 0) {
+          works[i] = CreateThreadpoolWork(cr_mip_band_cb, &bands[i], NULL);
+          if (works[i]) SubmitThreadpoolWork(works[i]);
+        }
+      }
+      mb_cr_mip_step_rows(bands[0].prev, bands[0].mw, bands[0].mh, bands[0].dst, bands[0].y_start, bands[0].y_end,
+                          bands[0].ring4, bands[0].opaque);
+      for (int i = 1; i < max_nt; i++) {
+        if (works[i]) {
+          WaitForThreadpoolWorkCallbacks(works[i], FALSE);
+          CloseThreadpoolWork(works[i]);
+        } else {
+          mb_cr_mip_step_rows(bands[i].prev, bands[i].mw, bands[i].mh, bands[i].dst, bands[i].y_start, bands[i].y_end,
+                              bands[i].ring4, bands[i].opaque);
+        }
+      }
+    } else {
+      mb_cr_mip_step_rows(prev, (int)mw, (int)mh, dst, 0, (int)nh, tmp, opaque);
+    }
     inits[level] = {dst, nw * 4, 0};
     prev = dst;
     mw = nw;
@@ -545,13 +593,17 @@ int32_t mb_host_image_load(moonbit_string_t s, int32_t max_px) {
   return start(j);
 }
 
-int32_t mb_host_image_load_bytes(moonbit_bytes_t data, int32_t max_px) {
+int32_t mb_host_image_load_raw_bytes(const uint8_t *data, size_t len, int32_t max_px) {
   Job *j = (Job *)calloc(1, sizeof(Job));
   j->max_px = max_px;
-  j->len = Moonbit_array_length(data);
+  j->len = len;
   j->data = (uint8_t *)malloc(j->len ? j->len : 1);
-  memcpy(j->data, data, j->len);
+  if (j->len && data) memcpy(j->data, data, j->len);
   return start(j);
+}
+
+int32_t mb_host_image_load_bytes(moonbit_bytes_t data, int32_t max_px) {
+  return mb_host_image_load_raw_bytes(data, (size_t)Moonbit_array_length(data), max_px);
 }
 
 int32_t mb_host_image_info(int32_t id, double *out) {

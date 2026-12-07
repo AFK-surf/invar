@@ -250,8 +250,12 @@ int32_t mb_host_image_load(moonbit_string_t s, int32_t max_px) {
   return start(src ? src : g_strdup(""), NULL, max_px);
 }
 
+int32_t mb_host_image_load_raw_bytes(const uint8_t *data, size_t len, int32_t max_px) {
+  return start(NULL, g_bytes_new(data, (gsize)len), max_px);
+}
+
 int32_t mb_host_image_load_bytes(moonbit_bytes_t data, int32_t max_px) {
-  return start(NULL, g_bytes_new(data, Moonbit_array_length(data)), max_px);
+  return mb_host_image_load_raw_bytes(data, (size_t)Moonbit_array_length(data), max_px);
 }
 
 int32_t mb_host_image_info(int32_t id, double *out) {
@@ -312,8 +316,7 @@ static GLuint make_tex(const uint8_t *px, int w, int h, int *out_mips) {
   int built = 1;
   if (mips > 1) {
     int mw = w, mh = h;
-    int half_w = w > 1 ? (w >> 1) : 1;
-    uint8_t *tmp = malloc((size_t)half_w * (size_t)h * 4u);
+    uint8_t *tmp = malloc(mb_cr_mip_ring_bytes(w));
     uint8_t *cur = NULL;
     const uint8_t *prev = px;
     if (tmp) {

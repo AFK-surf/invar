@@ -1794,13 +1794,14 @@ int32_t mb_host_image_load(moonbit_string_t src, int32_t max_px) {
   return id;
 }
 
-int32_t mb_host_image_load_bytes(moonbit_bytes_t data, int32_t max_px) {
+int32_t mb_host_image_load_raw_bytes(const uint8_t *data, size_t len, int32_t max_px) {
   JNIEnv *env = env_();
   int id = image_new();
-  jsize n = Moonbit_array_length(data);
+  if (len > (size_t)INT32_MAX) return image_unmade(env, id, "its bytes");
+  jsize n = (jsize)len;
   jbyteArray b = (*env)->NewByteArray(env, n);
   if (!b) return image_unmade(env, id, "its bytes");
-  (*env)->SetByteArrayRegion(env, b, 0, n, (const jbyte *)data);
+  if (n > 0 && data) (*env)->SetByteArrayRegion(env, b, 0, n, (const jbyte *)data);
   jstring s = (*env)->NewStringUTF(env, "(bytes)");
   if (!s) {
     (*env)->DeleteLocalRef(env, b);
@@ -1811,6 +1812,10 @@ int32_t mb_host_image_load_bytes(moonbit_bytes_t data, int32_t max_px) {
   (*env)->DeleteLocalRef(env, b);
   if ((*env)->ExceptionCheck(env)) return image_unmade(env, id, "its load");
   return id;
+}
+
+int32_t mb_host_image_load_bytes(moonbit_bytes_t data, int32_t max_px) {
+  return mb_host_image_load_raw_bytes(data, (size_t)Moonbit_array_length(data), max_px);
 }
 
 int32_t mb_host_image_info(int32_t id, double *out) {

@@ -325,6 +325,7 @@ extern void mb_host_app_tell(moonbit_string_t name, moonbit_string_t arg);
 extern void mb_host_set_site_name(moonbit_string_t name);
 
 extern int32_t mb_host_image_load(moonbit_string_t src, int32_t max_px);
+extern int32_t mb_host_image_load_raw_bytes(const uint8_t *data, size_t len, int32_t max_px);
 extern int32_t mb_host_image_load_bytes(moonbit_bytes_t data, int32_t max_px);
 extern int32_t mb_host_image_pixels(int32_t id, moonbit_bytes_t out);
 
@@ -1005,10 +1006,7 @@ int32_t pion_host_image_load(const char *src, int64_t len, int32_t max_px) {
 }
 
 int32_t pion_host_image_load_bytes(const uint8_t *data, int64_t len, int32_t max_px) {
-  moonbit_bytes_t mb = pion_mb_bytes_from_raw(data, len);
-  int32_t r = mb_host_image_load_bytes(mb, max_px);
-  moonbit_decref(mb);
-  return r;
+  return mb_host_image_load_raw_bytes(data, len > 0 ? (size_t)len : 0u, max_px);
 }
 
 int32_t pion_host_image_pixels(int32_t id, uint8_t *out, int32_t out_len) {
