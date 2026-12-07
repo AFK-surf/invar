@@ -754,6 +754,8 @@ struct NodeMotion {
   mut overlay_dy : Double
   mut placed_overlay_dx : Double
   mut placed_overlay_dy : Double
+  mut placed_beside_ls : Double
+  mut has_placed_beside_ls : Bool
   mut overlay_scale : Double
   mut overlay_ground_drawn : Option[GroundShape]
   mut overlay_ground_drawn_fn : Option[(Double, Double, Double, Double) -> GroundShape]
@@ -815,6 +817,8 @@ fn NodeMotion::new() -> NodeMotion {
     overlay_dy: 0.0,
     placed_overlay_dx: 0.0,
     placed_overlay_dy: 0.0,
+    placed_beside_ls: 1.0,
+    has_placed_beside_ls: false,
     overlay_scale: 1.0,
     overlay_ground_drawn: Option::None,
     overlay_ground_drawn_fn: Option::None,
@@ -1101,6 +1105,8 @@ fn NodeMotion::holds_defaults(self : NodeMotion) -> Bool {
   self.overlay_dy == 0.0 &&
   self.placed_overlay_dx == 0.0 &&
   self.placed_overlay_dy == 0.0 &&
+  self.placed_beside_ls == 1.0 &&
+  self.has_placed_beside_ls == false &&
   self.overlay_scale == 1.0 &&
   self.overlay_ground_drawn is Option::None &&
   self.overlay_ground_drawn_fn is Option::None &&
@@ -1845,14 +1851,34 @@ fn Node::set_overlay_dy(self : Node, v : Double) -> Unit {
 }
 
 ///|
-fn Node::set_placed_overlay(self : Node, dx : Double, dy : Double) -> Unit {
+fn Node::record_placed_overlay(
+  self : Node,
+  dx : Double,
+  dy : Double,
+  w : Double,
+  h : Double,
+  px : Double,
+  py : Double,
+) -> Unit {
+  let has_bs = self.motion.overlay_scale != 1.0
+  let bs = if has_bs { self.scaled_at(w, h, px, py, with_overlay=false) } else { 1.0 }
+  if self.motion.placed_overlay_dx == dx &&
+  self.motion.placed_overlay_dy == dy &&
+  self.motion.has_placed_beside_ls == has_bs &&
+  (!has_bs || self.motion.placed_beside_ls == bs) {
+    return
+  }
   if self.motion.owned {
     self.motion.placed_overlay_dx = dx
     self.motion.placed_overlay_dy = dy
-  } else if dx != 0.0 || dy != 0.0 {
+    self.motion.placed_beside_ls = bs
+    self.motion.has_placed_beside_ls = has_bs
+  } else if dx != 0.0 || dy != 0.0 || has_bs {
     let m = self.motion_mut()
     m.placed_overlay_dx = dx
     m.placed_overlay_dy = dy
+    m.placed_beside_ls = bs
+    m.has_placed_beside_ls = has_bs
   }
 }
 
