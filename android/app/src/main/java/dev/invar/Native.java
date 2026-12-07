@@ -42,7 +42,7 @@ public final class Native {
     static native boolean adaptiveSettling();
     /** What drawing holds beyond its frames given back (GL thread, its context current: MBView.trim). */
     static native void trim();
-    /** Polls and clears sticky GLES GPU error flags (bit 0: GL_OUT_OF_MEMORY, bit 1: GL_CONTEXT_LOST; GL thread). */
+    /** Reads and clears sticky allocation-site GL_OUT_OF_MEMORY flag (1) without calling glGetError() (GL thread). */
     static native int takeGpuError();
     /** What the app's thread waits for of the GL context done (GL thread: MBView.glSync). */
     static native void glSync();

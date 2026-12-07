@@ -373,7 +373,11 @@ public final class FrameMailTest {
         });
         waiter.start();
         try {
-            Thread.sleep(25);
+            long deadline = System.nanoTime() + 1_000_000_000L;
+            while (waiter.getState() != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) {
+                Thread.sleep(1);
+            }
+            check(waiter.getState() == Thread.State.TIMED_WAITING, "awaitFresh entered TIMED_WAITING before cancel");
             m.cancelWait();
             waiter.join(1000);
         } catch (InterruptedException e) {
@@ -382,13 +386,15 @@ public final class FrameMailTest {
         check(!waiter.isAlive() && elapsedMs[0] >= 0 && elapsedMs[0] < 500,
                 "cancelWait unblocked awaitFresh promptly: elapsed=" + elapsedMs[0] + "ms");
 
-        // While cancelled, awaitFresh returns immediately without sleeping.
+        // While cancelled (surfaceDestroyed / onPause), awaitFresh returns immediately without sleeping.
         long t1 = System.nanoTime();
         m.awaitFresh(1000);
         long immediateMs = (System.nanoTime() - t1) / 1_000_000L;
         check(immediateMs < 100, "cancelled awaitFresh returned immediately: " + immediateMs + "ms");
 
-        // After resumeWait(), awaitFresh waits normally until handOver wakes it.
+        // Repeated pause -> surfaceDestroyed -> resume -> surfaceCreated cycles remain idempotent and resume cleanly.
+        m.cancelWait();
+        m.resumeWait();
         m.resumeWait();
         final boolean[] wokeAfterHandOver = {false};
         final boolean[] handedOver = {false};

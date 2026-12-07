@@ -381,8 +381,8 @@ public class MainActivity extends Activity {
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         if (mbView == null) return;
-        if (level >= TRIM_MEMORY_UI_HIDDEN || level == TRIM_MEMORY_RUNNING_CRITICAL) {
-            mbView.trimAggressive();
+        if (level == TRIM_MEMORY_RUNNING_CRITICAL) {
+            mbView.trimOnCriticalMemory();
         } else if (level >= TRIM_MEMORY_RUNNING_LOW) {
             mbView.trim();
         }
