@@ -413,9 +413,13 @@ fn Damage::bands_changed(
 }
 
 /// Whether any band the groups of still header `k` draw is of pieces that differ, as Damage::bands_changed, asked for
-/// Damage::head_same alone: it stops at the first that does, and once the bands asked come to as many numbers as the
-/// pieces after the shapes whole (`band_work`) it compares those once (Damage::tail_same); all the same, it answers none
-/// (the header draws what it drew either way), so no header asks more than about the pieces whole.
+/// Damage::head_same alone, where all the same pieces after the shapes (Damage::tail_same) answer it as well: it
+/// answers none changed (the header draws what it drew either way). Its group, and the headers that group holds where
+/// each is of a group holding none (a list of rows), are gone through flat, as Damage::each_group goes through them:
+/// the pieces compared first where their bands (and one header's worth for each header) come to the pieces whole, or
+/// before a band would take the bands asked past them; it stops at the first band that changed. Any other group (a
+/// header in it not known, of itself, or holding headers) is answered by the pieces whole, and as Damage::bands_changed
+/// where they differ.
 fn Damage::bands_differ(
   self : Damage,
   prev : FixedArray[Float],
@@ -426,63 +430,110 @@ fn Damage::bands_differ(
   count : Int,
   k : Int,
 ) -> Bool {
-  let whole = (count - seg) * inst_size
   let at = group_at(inst, k)
-  if self.tail_known < 0 {
-    // (the bands of its group and of the groups of the headers it holds, as many numbers as the pieces whole or more:
-    // those compared first, once)
-    match self.groups.get(at.id) {
-      Some(g) => {
-        let need = whole - self.band_work * band_cost
-        let mut most = g.band_nums * band_cost
-        for h in g.heads {
-          if most >= need {
+  let g = match self.groups.get(at.id) {
+    Some(g) => g
+    None => return false
+  }
+  let whole = (count - seg) * inst_size
+  let need = whole - self.band_work * band_cost
+  let mut most = g.band_nums * band_cost
+  let mut flat = true
+  let mut extra = 0
+  for it in g.items {
+    if most >= need {
+      break
+    }
+    match it.head {
+      Some(h) => {
+        let room = at.n - it.at - extra
+        if room <= 0 {
+          break
+        }
+        // (what at.inner(h, room) would say of it, nothing made)
+        match self.groups.get(h.id) {
+          Some(c) if h.id != at.id && c.heads.length() == 0 => most += (inst_size + c.band_nums) * band_cost
+          _ => {
+            flat = false
             break
           }
-          match self.groups.get(h.id) {
-            Some(inner) => most += inner.band_nums * band_cost
-            None => ()
-          }
         }
-        if most >= need && self.tail_same(prev, seg_old, n_old, inst, seg, count) {
-          return false
-        }
+        extra += (if h.n > room { room } else { h.n }) - 1
       }
       None => ()
     }
   }
-  let any : Array[Bool] = [false]
-  let done : Array[Bool] = [false]
-  self.each_group(at, false, [], fn(g : Option[GroupInfo], at : GroupAt) {
-    if done[0] {
-      return
+  // (not all gone through, or more than the pieces whole: those first, and where they differ as before)
+  if !flat || most >= need {
+    if self.tail_known < 0 && self.tail_same(prev, seg_old, n_old, inst, seg, count) {
+      return false
     }
-    match g {
-      Some(g) => {
-        let (from, to) = g.drawn(at)
-        for b in g.bands {
-          // (only those drawn: another's pieces may be nowhere in the frame)
-          if b.at < from || b.at >= to {
-            continue
-          }
-          // (the bands asked come to the pieces whole with this one: those compared first, once)
-          if self.tail_known < 0 && (self.band_work + b.n * 4) * band_cost >= whole && self.tail_same(prev, seg_old, n_old, inst, seg, count) {
-            done[0] = true
-            return
-          }
-          self.band_work += b.n * 4
-          let first = b.first + at.seg_by.to_int()
-          if first < 0 || !same_pieces(prev, seg_old, n_old, inst, seg, count, first, b.n) {
-            any[0] = true
-            done[0] = true
-            return
-          }
+    return self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, None)
+  }
+  if self.band_differs(g, at, prev, seg_old, n_old, inst, seg, count) {
+    return true
+  }
+  if self.tail_known == 1 {
+    return false
+  }
+  extra = 0
+  for it in g.items {
+    match it.head {
+      Some(h) => {
+        let room = at.n - it.at - extra
+        if room <= 0 {
+          break
         }
+        let inner = at.inner(h, room)
+        match self.groups.get(inner.id) {
+          Some(c) => {
+            if self.band_differs(c, inner, prev, seg_old, n_old, inst, seg, count) {
+              return true
+            }
+            if self.tail_known == 1 {
+              return false
+            }
+          }
+          None => ()
+        }
+        extra += inner.n - 1
       }
       None => ()
     }
-  })
-  any[0]
+  }
+  false
+}
+
+/// Whether any band group `g` draws, as header `at` draws it, is of pieces that differ (as Damage::bands_changed's),
+/// the pieces whole compared first, once, before a band would take the bands asked past them (all the same: none).
+fn Damage::band_differs(
+  self : Damage,
+  g : GroupInfo,
+  at : GroupAt,
+  prev : FixedArray[Float],
+  seg_old : Int,
+  n_old : Int,
+  inst : FixedArray[Float],
+  seg : Int,
+  count : Int,
+) -> Bool {
+  let whole = (count - seg) * inst_size
+  let (from, to) = g.drawn(at)
+  for b in g.bands {
+    // (only those drawn: another's pieces may be nowhere in the frame)
+    if b.at < from || b.at >= to {
+      continue
+    }
+    if self.tail_known < 0 && (self.band_work + b.n * 4) * band_cost >= whole && self.tail_same(prev, seg_old, n_old, inst, seg, count) {
+      return false
+    }
+    self.band_work += b.n * 4
+    let first = b.first + at.seg_by.to_int()
+    if first < 0 || !same_pieces(prev, seg_old, n_old, inst, seg, count, first, b.n) {
+      return true
+    }
+  }
+  false
 }
 
 /// Whether the pieces after the shapes (from `seg_a` of `count_a` in `a`, `seg_b` of `count_b` in `b`) are all the same,

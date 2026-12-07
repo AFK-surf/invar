@@ -538,3 +538,81 @@ test "perf95: a header whose groups' bands are more than the pieces whole compar
   t95_same(r, e, got, want, "headers in it, a piece changed")
   t95_check(got.length() > 0 && r.tail_known == 0, "headers in it, a piece changed: drawn")
 }
+
+/// Group 9 of `kids` headers of group 10 (one band of `pieces` pieces), drawn by one still header, or (`nested`) by a
+/// header of group 8 holding one header of group 9; `tail` instances of pieces.
+fn t95_nested(pieces : Int, nested : Bool, kids~ : Int = 128, tail~ : Int = 16) -> (Damage, Damage, FixedArray[Float], Int) {
+  let g = make_floats(kids * inst_size, f0)
+  for i in 0..<kids {
+    let o = i * inst_size
+    g[o + 1] = Float::from_int(i * 6)
+    g[o + 5] = 13.0
+    g[o + 12] = 10.0
+    g[o + 14] = 1.0
+  }
+  let c = mk_frame([(0.0, 0.0, 30.0, 4.0, if pieces > 0 { 11 } else { 0 })])
+  c[12] = 0.0
+  c[13] = Float::from_int(pieces)
+  let outer = make_floats(inst_size, f0)
+  outer[5] = 13.0
+  outer[12] = 9.0
+  outer[14] = Float::from_int(kids)
+  let n = 1 + kids + tail
+  let a = make_floats(n * inst_size, f0)
+  a[2] = 400.0
+  a[3] = 300.0
+  a[inst_size + 5] = 13.0
+  a[inst_size + 12] = if nested { 8.0 } else { 9.0 }
+  a[inst_size + 14] = Float::from_int(kids)
+  for t in 0..<tail {
+    a[(1 + kids + t) * inst_size + 5] = f12
+  }
+  let d = Damage::new()
+  let e = Damage::new()
+  for x in [d, e] {
+    x.group_set(8, outer, 1)
+    x.group_set(9, g, kids)
+    x.group_set(10, c, 1)
+  }
+  let _ = d.next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let _ = e.ref_next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  (d, e, a, n)
+}
+
+test "perf95: headers of groups holding headers, or many of no bands, answered by the pieces first" {
+  // two deep (a header of a group holding 128 headers of one path), one deep with 128 headers of no bands, and one
+  // deep with 128 headers of one path: each the pieces compared at once, no band asked, and drawn as the reference
+  // where one of those pieces changes
+  for case in 0..<3 {
+    let (d, e, a, n) = t95_nested(if case == 1 { 0 } else { 96 }, case == 0)
+    a[0] = 1.0
+    let got = d.next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+    let want = e.ref_next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+    let at = "case " + case.to_string()
+    t95_same(d, e, got, want, at)
+    t95_check(d.tail_known == 1 && d.band_work <= 2 * inst_size, at + ": the pieces first, " + d.band_work.to_string())
+    let b = copy_frame(a)
+    b[129 * inst_size + 8] = 0.5
+    let got = d.next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+    let want = e.ref_next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+    t95_same(d, e, got, want, at + ", a piece changed")
+    t95_check(d.tail_known == 0 && (case == 1 || got.length() > 0), at + ", a piece changed: drawn")
+  }
+}
+
+test "perf95: the headers a list holds, gone through flat, each asked its bands where the pieces are many" {
+  // a still header of a list of 3 rows, each of a band of 6 pieces, among 200 instances of pieces: its bands asked,
+  // the pieces never; a piece of a row's band changed: drawn as the reference draws it
+  let (d, e, a, n) = t95_nested(6, false, kids=3, tail=200)
+  a[0] = 1.0
+  let got = d.next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let want = e.ref_next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_same(d, e, got, want, "list")
+  t95_check(d.tail_known == -1 && d.band_work == inst_size + 3 * 6 * 4, "list: its rows' bands asked, " + d.band_work.to_string())
+  let b = copy_frame(a)
+  b[(1 + 3) * inst_size + 8] = 0.5
+  let got = d.next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let want = e.ref_next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_same(d, e, got, want, "list, a row's piece changed")
+  t95_check(got.length() > 0, "list, a row's piece changed: drawn")
+}

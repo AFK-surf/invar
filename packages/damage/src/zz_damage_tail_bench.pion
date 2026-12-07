@@ -304,6 +304,19 @@ fn tb_own(bands : Int) -> (Damage, FixedArray[Float], Int) {
   (d, a, n)
 }
 
+/// As tb_kids, its header of a group holding one header of the group of the 128 (two deep).
+fn tb_kids_nested(kids : Int) -> (Damage, FixedArray[Float], Int) {
+  let (d, a, n) = tb_kids(kids)
+  let outer = make_floats(inst_size, f0)
+  outer[5] = 13.0
+  outer[12] = 9.0
+  outer[14] = Float::from_int(kids)
+  d.group_set(8, outer, 1)
+  a[inst_size + 12] = 8.0
+  let _ = tb_next(d, a, n)
+  (d, a, n)
+}
+
 bench "damage tail one header 128 kids" {
   // (one still header whose group holds 128 headers drawing one path of 96 pieces)
   let (d, a, n) = tb_kids(128)
@@ -315,6 +328,14 @@ bench "damage tail one header 128 kids" {
 bench "damage tail one header 128 own bands" {
   // (one still header drawing 128 bands, 96 pieces each of its own)
   let (d, a, n) = tb_own(128)
+  bench_loop {
+    black_box(tb_next(d, black_box(a), n)) |> ignore
+  }
+}
+
+bench "damage tail two deep 128 kids" {
+  // (one still header of a group holding one header of a group of 128 headers drawing one path of 96 pieces)
+  let (d, a, n) = tb_kids_nested(128)
   bench_loop {
     black_box(tb_next(d, black_box(a), n)) |> ignore
   }
