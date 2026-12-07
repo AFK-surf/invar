@@ -657,7 +657,12 @@ static int frames_round(void) {
     if (win_slots[k].presented_this) any_presented = 1;
   }
   if (any && !any_presented && any_want_frame()) mb_render_pace_skipped();
-  if (any) frames_paced();
+  if (any) {
+    // In embedded host mode, never block the host's UI thread in DwmFlush/Sleep;
+    // flush held-shown state immediately and let the host message loop pace frames.
+    if (embed_mode) held_shown_now();
+    else frames_paced();
+  }
   return any;
 }
 
@@ -1218,6 +1223,13 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   if (embed_mode && h == embed_msg_hwnd) {
     switch (msg) {
       case WM_APP:
+        if (wp != 0) {
+          // Worker / outside wake (`mb_host_wake_now`): ensure active embedded surfaces
+          // draw a frame to drain queued worker results even when previously idle.
+          for (int k = 1; k < MB_WINS; k++) {
+            if (win_slots[k].h) win_slots[k].want_frame = 1;
+          }
+        }
         mb_embed_tick();
         return 0;
       case WM_TIMER:
@@ -1462,7 +1474,9 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         int k = win_of(h);
         POINT at = k >= 0 ? win_slots[k].drag_at : ws->drag_at;
         ReleaseCapture();
-        SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(at.x, at.y));
+        HWND target = embed_mode ? GetAncestor(h, GA_ROOT) : h;
+        if (!target) target = h;
+        SendMessageW(target, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(at.x, at.y));
       }
       return 0;
     // Pace DWM between SetWindowPos calls rather than inside WM_SIZE while SetWindowPos is still on the stack,
@@ -2136,7 +2150,7 @@ void mb_host_request_frame(void) {
 }
 
 void mb_app_wake(void) {
-  if (hwnd) PostMessageW(hwnd, WM_APP, 0, 0);
+  if (hwnd) PostMessageW(hwnd, WM_APP, 1, 0);
 }
 
 // Embedded host mode (Stage 2a): host owns the Win32 message loop and top-level
@@ -2251,7 +2265,7 @@ int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg) {
   w->scale = win_scale(h);
   if (w->scale <= 0.0) w->scale = 1.0;
   ImmAssociateContextEx(h, NULL, 0);
-  if (!mb_render_open(wid, h)) {
+  if (!mb_render_open_ex(wid, h, clear_bg)) {
     win_slot_fresh(w);
     DestroyWindow(h);
     return -1;
@@ -2692,7 +2706,13 @@ void mb_host_wake_after(double ms) {
   if (ms < 0.0) ms = 0.0;
   double base = building_for >= 0.0 ? building_for : mb_now_ms();
   double t = base + ms;
-  if (isfinite(t) && (wake_at < 0.0 || t < wake_at)) wake_at = t;
+  if (isfinite(t) && (wake_at < 0.0 || t < wake_at)) {
+    wake_at = t;
+    if (embed_mode && embed_msg_hwnd) {
+      if (ms <= 0.0) PostMessageW(embed_msg_hwnd, WM_APP, 1, 0);
+      else SetTimer(embed_msg_hwnd, MB_EMBED_TIMER_ID, 16, NULL);
+    }
+  }
 }
 
 // (the frame as the app gave it, its groups' headers drawn out by the renderer as it takes it: groups.h)
@@ -3345,7 +3365,8 @@ void mb_host_window_drag(void) {
       abs(at.y - ws->drag_at.y) <= GetSystemMetrics(SM_CYDOUBLECLK) / 2) {
     ws->drag_time = 0;
     ReleaseCapture();
-    ShowWindow(ws->h, IsZoomed(ws->h) ? SW_RESTORE : SW_MAXIMIZE);
+    HWND target = (embed_mode && ws->h) ? GetAncestor(ws->h, GA_ROOT) : ws->h;
+    if (target) ShowWindow(target, IsZoomed(target) ? SW_RESTORE : SW_MAXIMIZE);
     return;
   }
   ws->drag_time = now;
