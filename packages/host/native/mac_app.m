@@ -127,6 +127,7 @@ static NSView *the_box;
 @property(nonatomic, strong) NSView *box;
 @property(nonatomic, strong) MBView *view;
 // what VoiceOver reads of it while another is in place (mb_host_a11y_tree's)
+@property(nonatomic) uint64_t a11yGen;
 @property(nonatomic, strong) NSMutableDictionary *a11yNodes;
 @property(nonatomic, strong) NSMutableDictionary *a11yElements;
 @property(nonatomic) int a11yFocus;
@@ -161,7 +162,14 @@ static NSView *the_box;
 // Hardware keyCode -> exact framework key code dispatched to mb_cb.key on keyDown (paired for MB_OUTSIDE_KEY_UP).
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *heldKeys;
 @end
+static uint64_t a11y_next_gen = 1;
 @implementation MBWinSlot
+- (instancetype)init {
+  if ((self = [super init])) {
+    _a11yGen = ++a11y_next_gen;
+  }
+  return self;
+}
 @end
 static NSMutableDictionary<NSNumber *, MBWinSlot *> *win_slots;
 static int win_active;  // the window in place (0, the first, between frames and input)
@@ -740,6 +748,7 @@ static double paced_hz, link_hz = -1;
 - (BOOL)isAccessibilityElement { return NO; }
 - (NSAccessibilityRole)accessibilityRole { return NSAccessibilityGroupRole; }
 - (NSArray *)accessibilityChildren {
+  if (win_slots && win_slots[@(self.wid)].view != self) return @[];
   int back = win_active;
   win_use(self.wid);
   NSArray *out = a11y_children_of_view();
@@ -747,6 +756,7 @@ static double paced_hz, link_hz = -1;
   return out;
 }
 - (id)accessibilityHitTest:(NSPoint)p {
+  if (win_slots && win_slots[@(self.wid)].view != self) return nil;
   int back = win_active;
   win_use(self.wid);
   id out = a11y_hit(p) ?: self;
@@ -754,6 +764,7 @@ static double paced_hz, link_hz = -1;
   return out;
 }
 - (id)accessibilityFocusedUIElement {
+  if (win_slots && win_slots[@(self.wid)].view != self) return nil;
   int back = win_active;
   win_use(self.wid);
   id out = a11y_focused_element() ?: self;
@@ -2527,6 +2538,9 @@ static void win_closed(int wid) {
   MBWinSlot *slot = win_slots[@(wid)];
   if (!slot || wid == 0) return;
   if (win_active == wid) win_use(0);
+  slot.a11yGen = 0;
+  slot.a11yNodes = nil;
+  slot.a11yElements = nil;
   [slot.view.link invalidate];
   slot.view.link = nil;
   [slot.buttonsLink invalidate];
@@ -3917,6 +3931,10 @@ void mb_embed_detach(int32_t wid) {
     slot.view.wantFrame = NO;
     slot.view.wakeFor = -1;
   }
+  if (win_active == wid) win_use(0);
+  slot.a11yGen = 0;
+  slot.a11yNodes = nil;
+  slot.a11yElements = nil;
   [slot.box removeFromSuperview];
   [win_slots removeObjectForKey:@(wid)];
   if (win_active == wid) {
@@ -4671,6 +4689,7 @@ int32_t mb_host_keyboard(void) { return 1; }
 @interface MBA11yElement : NSAccessibilityElement
 @property(nonatomic) int nid;
 @property(nonatomic) int wid;
+@property(nonatomic) uint64_t gen;
 @end
 
 static inline void a11y_win_restore(const int *back) { win_use(*back); }
@@ -4729,11 +4748,14 @@ static int a11y_shown_holder(MBA11yNode *n) {
 static MBA11yElement *a11y_element(int nid) {
   if (!a11y_nodes[@(nid)]) return nil;
   if (!a11y_elements) a11y_elements = [NSMutableDictionary dictionary];
+  MBWinSlot *cur = win_slots ? win_slots[@(win_active)] : nil;
+  uint64_t cur_gen = cur ? cur.a11yGen : 0;
   MBA11yElement *e = a11y_elements[@(nid)];
-  if (!e) {
+  if (!e || e.gen != cur_gen) {
     e = [MBA11yElement new];
     e.nid = nid;
     e.wid = win_active;
+    e.gen = cur_gen;
     a11y_elements[@(nid)] = e;
   }
   return e;
@@ -4803,7 +4825,10 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
 
 @implementation MBA11yElement
 - (MBA11yNode *)node {
-  if (win_slots && !win_slots[@(self.wid)]) return nil;
+  if (win_slots) {
+    MBWinSlot *slot = win_slots[@(self.wid)];
+    if (!slot || slot.a11yGen == 0 || slot.a11yGen != self.gen) return nil;
+  }
   return a11y_nodes[@(self.nid)];
 }
 - (BOOL)isAccessibilityElement {
@@ -4812,6 +4837,8 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
 }
 - (NSAccessibilityRole)accessibilityRole {
   A11Y_USE_WIN(self.wid);
+  MBA11yNode *n = self.node;
+  if (!n) return nil;
   static NSDictionary<NSString *, NSString *> *roles;
   if (!roles)
     roles = @{
@@ -4834,11 +4861,13 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
       @"ColumnHeader" : NSAccessibilityCellRole, @"Cell" : NSAccessibilityCellRole,
       @"List" : NSAccessibilityListRole, @"ListItem" : NSAccessibilityGroupRole,
     };
-  return roles[self.node.role] ?: NSAccessibilityGroupRole;
+  return roles[n.role] ?: NSAccessibilityGroupRole;
 }
 - (NSAccessibilitySubrole)accessibilitySubrole {
   A11Y_USE_WIN(self.wid);
-  NSString *r = self.node.role;
+  MBA11yNode *n = self.node;
+  if (!n) return nil;
+  NSString *r = n.role;
   if ([r isEqualToString:@"Switch"]) return NSAccessibilitySwitchSubrole;
   if ([r isEqualToString:@"Tab"]) return NSAccessibilityTabButtonSubrole;
   if ([r isEqualToString:@"Dialog"] || [r isEqualToString:@"AlertDialog"]) return NSAccessibilityDialogSubrole;
@@ -4890,7 +4919,8 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
 }
 - (BOOL)isAccessibilityEnabled {
   A11Y_USE_WIN(self.wid);
-  return !a11y_has(self.node.flags, 'd');
+  MBA11yNode *n = self.node;
+  return n ? !a11y_has(n.flags, 'd') : NO;
 }
 - (BOOL)isAccessibilityFocused {
   A11Y_USE_WIN(self.wid);
@@ -4899,11 +4929,13 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
 }
 - (BOOL)isAccessibilitySelected {
   A11Y_USE_WIN(self.wid);
-  return a11y_has(self.node.flags, 's');
+  MBA11yNode *n = self.node;
+  return n ? a11y_has(n.flags, 's') : NO;
 }
 - (BOOL)isAccessibilityExpanded {
   A11Y_USE_WIN(self.wid);
-  return a11y_has(self.node.flags, 'E');
+  MBA11yNode *n = self.node;
+  return n ? a11y_has(n.flags, 'E') : NO;
 }
 - (NSRect)accessibilityFrame {
   A11Y_USE_WIN(self.wid);
@@ -4914,16 +4946,19 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
 - (id)accessibilityParent {
   A11Y_USE_WIN(self.wid);
   MBA11yNode *n = self.node;
-  int p = n ? a11y_shown_holder(n) : 0;
+  if (!n) return nil;
+  int p = a11y_shown_holder(n);
   return p ? (a11y_element(p) ?: (id)the_view) : (id)the_view;
 }
 - (NSArray *)accessibilityChildren {
   A11Y_USE_WIN(self.wid);
+  if (!self.node) return @[];
   return a11y_elements_of(a11y_shown_kids(self.nid));
 }
 // a table's rows, and a table's or a row's header cells, as AppKit asks a table for them (its kids said so)
 - (NSArray *)a11y_kids_said:(NSString *)role {
   A11Y_USE_WIN(self.wid);
+  if (!self.node) return @[];
   NSMutableArray *out = [NSMutableArray array];
   for (NSNumber *k in a11y_shown_kids(self.nid)) {
     MBA11yNode *kid = a11y_nodes[k];
@@ -4961,40 +4996,46 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
 }
 - (BOOL)accessibilityPerformPress {
   A11Y_USE_WIN(self.wid);
-  if (!a11y_has(self.node.actions, 'a')) return NO;
-  a11y_ask(self.node, @"activate", nil);
+  MBA11yNode *n = self.node;
+  if (!n || !a11y_has(n.actions, 'a')) return NO;
+  a11y_ask(n, @"activate", nil);
   return YES;
 }
 - (BOOL)accessibilityPerformIncrement {
   A11Y_USE_WIN(self.wid);
-  if (!a11y_has(self.node.actions, 'i')) return NO;
-  a11y_ask(self.node, @"increment", nil);
+  MBA11yNode *n = self.node;
+  if (!n || !a11y_has(n.actions, 'i')) return NO;
+  a11y_ask(n, @"increment", nil);
   return YES;
 }
 - (BOOL)accessibilityPerformDecrement {
   A11Y_USE_WIN(self.wid);
-  if (!a11y_has(self.node.actions, 'd')) return NO;
-  a11y_ask(self.node, @"decrement", nil);
+  MBA11yNode *n = self.node;
+  if (!n || !a11y_has(n.actions, 'd')) return NO;
+  a11y_ask(n, @"decrement", nil);
   return YES;
 }
 - (BOOL)accessibilityPerformCancel {
   A11Y_USE_WIN(self.wid);
-  if (!a11y_has(self.node.actions, 'x')) return NO;
-  a11y_ask(self.node, @"dismiss", nil);
+  MBA11yNode *n = self.node;
+  if (!n || !a11y_has(n.actions, 'x')) return NO;
+  a11y_ask(n, @"dismiss", nil);
   return YES;
 }
 - (void)setAccessibilityValue:(id)v {
   A11Y_USE_WIN(self.wid);
-  if (a11y_has(self.node.actions, 't') && [v isKindOfClass:NSString.class]) a11y_ask(self.node, @"set_text", v);
+  MBA11yNode *n = self.node;
+  if (n && a11y_has(n.actions, 't') && [v isKindOfClass:NSString.class]) a11y_ask(n, @"set_text", v);
 }
 - (void)setAccessibilityFocused:(BOOL)f {
   A11Y_USE_WIN(self.wid);
-  if (f && a11y_has(self.node.actions, 'f')) a11y_ask(self.node, @"focus", nil);
+  MBA11yNode *n = self.node;
+  if (n && f && a11y_has(n.actions, 'f')) a11y_ask(n, @"focus", nil);
 }
 - (void)setAccessibilityExpanded:(BOOL)e {
   A11Y_USE_WIN(self.wid);
   MBA11yNode *n = self.node;
-  if (e == a11y_has(n.flags, 'E')) return;
+  if (!n || e == a11y_has(n.flags, 'E')) return;
   a11y_ask(n, e ? (a11y_has(n.actions, 'e') ? @"expand" : @"activate") : (a11y_has(n.actions, 'c') ? @"collapse" : @"activate"), nil);
 }
 @end
