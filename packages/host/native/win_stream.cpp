@@ -2312,6 +2312,7 @@ static void video_teardown_globals_if_idle(void) {
     Stream *s = streams[id];
     if (!s) continue;
     InterlockedExchange(&s->no_gpu, 0);
+    InterlockedExchange(&s->reset_decoder, 1);
     s->vp_said = 0;
   }
 }

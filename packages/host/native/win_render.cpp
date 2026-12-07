@@ -140,16 +140,26 @@ static void win_sleep_short_ms(int ms) {
   Sleep((DWORD)ms);
 }
 
+static double cached_refresh_ms = 0.0;
+static uint64_t cached_refresh_at_ms = 0;
+
 static double win_refresh_period_ms(void) {
+  uint64_t now = GetTickCount64();
+  if (cached_refresh_ms > 0.0 && now >= cached_refresh_at_ms && (now - cached_refresh_at_ms) < 5000) {
+    return cached_refresh_ms;
+  }
+  double out = 16.67;
   DWM_TIMING_INFO ti = {};
   ti.cbSize = sizeof ti;
   LARGE_INTEGER freq = {};
   if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0 &&
       SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &ti)) && ti.qpcRefreshPeriod > 0) {
     double ms = (double)ti.qpcRefreshPeriod * 1000.0 / (double)freq.QuadPart;
-    if (ms >= 2.0 && ms <= 50.0) return ms;
+    if (ms >= 2.0 && ms <= 50.0) out = ms;
   }
-  return 16.67;
+  cached_refresh_ms = out;
+  cached_refresh_at_ms = now;
+  return out;
 }
 
 static void win_device_teardown(void);
@@ -8076,6 +8086,11 @@ static int win_device_rebuild(void) {
     }
   } else {
     bool made_dev = initial_device_is_warp ? SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0)) : make_hardware_device();
+    // If hardware device creation keeps failing (e.g. GPU driver uninstalled or eGPU unplugged), fall back to WARP
+    // after 3 failed attempts instead of leaving the window permanently black.
+    if (!made_dev && !initial_device_is_warp && dev_lost_streak >= 4) {
+      made_dev = SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0));
+    }
     if (made_dev && dev && ctx) {
       IDXGIDevice1 *xdev = NULL;
       IDXGIAdapter *adapter = NULL;

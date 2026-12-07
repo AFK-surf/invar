@@ -2180,6 +2180,7 @@ extern "C" void mb_views_device_lost(void) {
 
 // Recreates and reattaches DComp visuals for all live native views after D3D11/DComp device rebuild (TDR).
 extern "C" void mb_views_device_restored(void) {
+  win_player_device_restored_global();
   IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
   if (!dc) return;
   for (auto &kv : views) {

@@ -494,7 +494,9 @@ static int start(Job *j) {
     size_t n = wcslen(j->src);
     saved_src = (wchar_t *)malloc((n + 1) * sizeof(wchar_t));
     if (saved_src) memcpy(saved_src, j->src, (n + 1) * sizeof(wchar_t));
-  } else if (j->data) {
+  } else if (j->data && j->len <= (2u * 1024u * 1024u)) {
+    // Retain encoded/small byte buffers (<= 2 MiB) for seamless TDR reload without doubling CPU RAM for huge raw
+    // pixel uploads (e.g. 4K MBRAWPRE), which cleanly report -1 on TDR so the app can re-submit on demand.
     saved_len = j->len;
     saved_data = (uint8_t *)malloc(j->len ? j->len : 1);
     if (saved_data && j->len) memcpy(saved_data, j->data, j->len);
