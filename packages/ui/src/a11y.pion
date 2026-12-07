@@ -1097,48 +1097,59 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
 fn a11y_took(json : String) -> Unit {
   let v = match codec::parse_json(json) { Ok(v) => v, Err(_) => return }
   guard v is .Object(m) else { return }
-  let act_val = match m.get("action") {
-    Option::Some(v) => Some(v)
-    Option::None => m.get("op")
+  let target_wid = match m.get("wid") {
+    Option::Some(.Number(w, _)) => w.to_int()
+    _ => 0
   }
-  if act_val is Option::Some(String("resend")) {
-    g().a11y.again = true
-    h_frame_owed()
-    return
-  }
-  guard (m.get("id"), act_val) is (Some(.Number(id, _)), Some(String(name))) else { return }
-  let action : Option[view::Action] = match name {
-    "activate" | "press" => Some(.Activate)
-    "increment" | "inc" => Some(.Increment)
-    "decrement" | "dec" => Some(.Decrement)
-    "expand" => Some(.Expand)
-    "collapse" => Some(.Collapse)
-    "dismiss" => Some(.Dismiss)
-    "focus" => Some(view::Action::Focus)
-    "set_text" =>
-    match m.get("text") {
-      Option::Some(String(t)) => Some(.SetText(t))
-      _ => match m.get("value") {
+  let run = fn() -> Unit {
+    let act_val = match m.get("action") {
+      Option::Some(v) => Some(v)
+      Option::None => m.get("op")
+    }
+    if act_val is Option::Some(String("resend")) {
+      g().a11y.again = true
+      h_frame_owed()
+      return
+    }
+    guard (m.get("id"), act_val) is (Some(.Number(id, _)), Some(String(name))) else { return }
+    let action : Option[view::Action] = match name {
+      "activate" | "press" => Some(.Activate)
+      "increment" | "inc" => Some(.Increment)
+      "decrement" | "dec" => Some(.Decrement)
+      "expand" => Some(.Expand)
+      "collapse" => Some(.Collapse)
+      "dismiss" => Some(.Dismiss)
+      "focus" => Some(view::Action::Focus)
+      "set_text" =>
+      match m.get("text") {
         Option::Some(String(t)) => Some(.SetText(t))
-        _ => Option::None
-      }
-    }
-    _ => Option::None
-  }
-  match action {
-    Some(a) => {
-      let mut aid = id.to_int()
-      if (aid & 0x20000000) != 0 && !tree_said_ids.contains(aid) {
-        let mapped = -2_000_000_000 + (aid & 0x1FFFFFFF)
-        if tree_said_ids.contains(mapped) {
-          aid = mapped
+        _ => match m.get("value") {
+          Option::Some(String(t)) => Some(.SetText(t))
+          _ => Option::None
         }
-      } else if aid > 0 && !tree_said_ids.contains(aid) && tree_said_ids.contains(-aid) {
-        aid = -aid
       }
-      g().ask_action(aid, a)
+      _ => Option::None
     }
-    Option::None => ()
+    match action {
+      Some(a) => {
+        let mut aid = id.to_int()
+        if (aid & 0x20000000) != 0 && !tree_said_ids.contains(aid) {
+          let mapped = -2_000_000_000 + (aid & 0x1FFFFFFF)
+          if tree_said_ids.contains(mapped) {
+            aid = mapped
+          }
+        } else if aid > 0 && !tree_said_ids.contains(aid) && tree_said_ids.contains(-aid) {
+          aid = -aid
+        }
+        g().ask_action(aid, a)
+      }
+      Option::None => ()
+    }
+  }
+  if target_wid > 0 {
+    in_window(target_wid, run)
+  } else {
+    run()
   }
 }
 
