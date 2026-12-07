@@ -124,7 +124,8 @@ fn t95_frame(r : T95Rng, rects : Int, heads : Int, tail : Int) -> FixedArray[Flo
     a[o] = Float::from_int(r.below(20))
     a[o + 1] = Float::from_int(r.below(200))
     a[o + 5] = 13.0
-    a[o + 12] = Float::from_int(100 + i)
+    // (some share a group: the same bands from other pieces, or the same)
+    a[o + 12] = Float::from_int(100 + (if r.below(2) == 0 { i } else { r.below(heads) }))
     a[o + 14] = Float::from_int(s)
     a[o + 15] = Float::from_int(6 * r.below(4))
     for c in 1..<s {
@@ -419,11 +420,19 @@ test "perf95: headers never ask their bands more than about the pieces whole, no
   a[0] = 1.0
   let _ = d.next(a, n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   t95_check(d.tail_known == 1 && d.band_work == 0, "no pieces: compared at once, no band asked")
-  // 128 still headers sharing one path of 96 pieces in 16 instances: the bands asked until they come to the pieces
-  // whole, then the pieces compared once and the rest answered by them
+  // 128 still headers sharing one path of 96 pieces in 16 instances: its bands asked once, the rest answered alike
   let (e, b, m) = t95_shared(128, 96, 16)
   b[0] = 1.0
   let _ = e.next(b, m, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
-  t95_check(e.tail_known == 1, "shared path: the pieces compared")
-  t95_check(e.band_work <= 2 * 16 * inst_size + 96 * 4 + inst_size, "shared path: bands asked " + e.band_work.to_string())
+  t95_check(e.tail_known == -1 && e.band_work == 96 * 4 + inst_size, "shared path: bands asked once, " + e.band_work.to_string())
+  // 40 still headers each of its own pieces (16 a header, 640 in 107 instances): the bands asked until they come to
+  // the pieces whole, then the pieces compared once and the rest answered by them
+  let (f, c, q) = t95_shared(40, 16, 107)
+  for i in 0..<40 {
+    c[(1 + i) * inst_size + 15] = Float::from_int(i * 16)
+  }
+  let _ = f.next(c, q, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  c[0] = 1.0
+  let _ = f.next(c, q, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_check(f.band_work <= 2 * 107 * inst_size + 16 * 4 + inst_size, "own pieces: bands asked " + f.band_work.to_string())
 }

@@ -276,6 +276,13 @@ pub struct Damage {
   mut tail_known : Int
   /// How many numbers of pieces the headers' bands of that frame were compared by, as a share of the pieces whole.
   mut band_work : Int
+  /// What the bands of the header of that frame asked last answered (1 one changed, 0 none, -1 none asked yet), by what
+  /// it says (its 12, 13, 14 and 15, as bits).
+  mut asked_changed : Int
+  mut asked_id : Int
+  mut asked_first : Int
+  mut asked_span : Int
+  mut asked_seg_by : Int
 }
 
 /// Nothing presented yet: the next frame is drawn whole.
@@ -348,6 +355,11 @@ pub fn Damage::new() -> Damage {
     diff_shapes: false,
     tail_known: -1,
     band_work: 0,
+    asked_changed: -1,
+    asked_id: 0,
+    asked_first: 0,
+    asked_span: 0,
+    asked_seg_by: 0,
   }
 }
 
@@ -1750,8 +1762,8 @@ fn Damage::tail_same(
 /// nothing of its groups set or let go since, and the pieces after the shapes all the same or none of its bands'
 /// pieces changed. The bands are asked first, as they are far fewer than the pieces after the shapes (most frames'
 /// headers hold no band whose pieces changed); the pieces whole only where one changed, or once the bands asked come to
-/// as many numbers as the pieces whole (`band_work`: headers sharing one path, or no pieces at all), once a frame
-/// (Damage::tail_same).
+/// as many numbers as the pieces whole (`band_work`: many headers of their own pieces, or no pieces at all), once a
+/// frame (Damage::tail_same). A header saying all the one asked last said (headers sharing one path) takes its answer.
 fn Damage::head_same(
   self : Damage,
   prev : FixedArray[Float],
@@ -1775,8 +1787,23 @@ fn Damage::head_same(
   if self.tail_known < 0 && self.band_work >= (count - seg) * inst_size && self.tail_same(prev, seg_old, n_old, inst, seg, count) {
     return true
   }
-  self.band_work += inst_size
-  if !self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, None) {
+  // (a header saying what the one asked last said of its group, its room and where its pieces are: the same bands,
+  // the same answer)
+  let o = k * inst_size
+  let id = inst[o + 12].reinterpret_as_int()
+  let first = inst[o + 13].reinterpret_as_int()
+  let span = inst[o + 14].reinterpret_as_int()
+  let seg_by = inst[o + 15].reinterpret_as_int()
+  if self.asked_changed < 0 || id != self.asked_id || first != self.asked_first || span != self.asked_span ||
+  seg_by != self.asked_seg_by {
+    self.band_work += inst_size
+    self.asked_changed = if self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, None) { 1 } else { 0 }
+    self.asked_id = id
+    self.asked_first = first
+    self.asked_span = span
+    self.asked_seg_by = seg_by
+  }
+  if self.asked_changed == 0 {
     return true
   }
   self.tail_same(prev, seg_old, n_old, inst, seg, count)
@@ -1863,6 +1890,7 @@ fn Damage::changed(
   diffs.clear()
   self.tail_known = -1
   self.band_work = 0
+  self.asked_changed = -1
   let dirty_tids = self.dirty_tids
   let has_dirty_tids = !dirty_tids.is_empty()
   let was = dmg_was
@@ -1938,7 +1966,22 @@ fn Damage::changed(
           if kv < f4_5 {
             -2
           } else if kv == f13 {
-            if self.head_same(prev, k, inst, k, seg_old, n_old, seg, count) { -2 } else { -1 }
+            // (the pieces known the same, or the bands of a header saying all the one asked last said known unchanged:
+            // its groups alone asked)
+            if self.tail_known == 1 ||
+            (
+              self.asked_changed == 0 &&
+              inst[o + 12].reinterpret_as_int() == self.asked_id &&
+              inst[o + 13].reinterpret_as_int() == self.asked_first &&
+              inst[o + 14].reinterpret_as_int() == self.asked_span &&
+              inst[o + 15].reinterpret_as_int() == self.asked_seg_by
+            ) {
+              if self.group_same(prev, k) { -2 } else { -1 }
+            } else if self.head_same(prev, k, inst, k, seg_old, n_old, seg, count) {
+              -2
+            } else {
+              -1
+            }
           } else if kv != f11 ||
           inst[o + 13] <= f0 ||
           same_pieces(prev, seg_old, n_old, inst, seg, count, inst[o + 12].to_int(), inst[o + 13].to_int()) {
@@ -2475,6 +2518,11 @@ fn Damage::clone_state(self : Damage) -> Damage {
     diff_shapes: false,
     tail_known: -1,
     band_work: 0,
+    asked_changed: -1,
+    asked_id: 0,
+    asked_first: 0,
+    asked_span: 0,
+    asked_seg_by: 0,
   }
 }
 
