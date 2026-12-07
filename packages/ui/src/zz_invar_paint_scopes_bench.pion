@@ -1,0 +1,149 @@
+// Paint and pointer hot paths (pionc bench, stripped from every other build): a frame drawing 600 clipped, rounded,
+// bordered cards (each node drawn asks what of its holders' clips and edges closes before it: view_paint's close_to),
+// and the pointer over a tree of hundreds of nodes with two fields that scroll (tree_field_at's hit test, asked by the
+// frame's end and by each field's paint).
+
+import "signals"
+import "view"
+
+///|
+fn paint_scopes_cards(root : view::View, inks : Array[signals::Signal[Bool]]) -> Unit {
+  root.row(view::Live::Is(true)).wraps(view::Live::Is(Some(2.0)))
+  for i in 0..<600 {
+    let ink = inks[i]
+    root.box(fn(card) {
+      card
+        .width(view::Live::Is(Some(60.0)))
+        .height(view::Live::Is(Some(24.0)))
+        .clips(view::Live::Is(true))
+        .radius(view::Live::Is(6.0))
+        .edge(view::Live::Is((1.0, 0x00000033L)))
+        .bg(0xF0F0F0FFL)
+      // (its first part's ground flipped each frame: every card gone through again, none of it drawn as kept)
+      card.box(fn(a) {
+        a.height(view::Live::Is(Some(8.0))).ground(view::Live::By(fn() { if ink.get() { 0x446688FFL } else { 0x446689FFL } })) |> ignore
+      })
+      card.box(fn(b) { b.height(view::Live::Is(Some(8.0))).bg(0x668844FFL) |> ignore })
+      card.box(fn(c) { c.height(view::Live::Is(Some(8.0))).bg(0x884466FFL) |> ignore })
+    })
+  }
+}
+
+///|
+bench "paint scopes: frame of 600 clipped bordered cards (2400 nodes)" {
+  let inks : Array[signals::Signal[Bool]] = []
+  for _ in 0..<600 {
+    inks.push(signals::signal(false))
+  }
+  let t = Tester::tree(fn(root) { paint_scopes_cards(root, inks) }, w=1280.0, h=800.0)
+  bench_loop {
+    signals::batch(fn() {
+      for ink in inks {
+        ink.set(!ink.untracked())
+      }
+    })
+    t.frame(ms=16.0)
+  }
+  t.dispose()
+}
+
+///|
+fn field_hover_lines(n : Int) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<n {
+    if i > 0 {
+      sb.write_string("\n")
+    }
+    sb.write_string("line \{i} of a field that scrolls")
+  }
+  sb.to_string()
+}
+
+///|
+fn field_hover_tree(fa : Field, fb : Field, ids : Array[view::NodeId]) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    for _ in 0..<300 {
+      root.box(fn(r) { r.height(view::Live::Is(Some(0.5))).bg(0x446688FFL) |> ignore })
+    }
+    ids.push(field(root, fa, font_size=14.0, line=20.0, max_lines=3, trim=false, label="A").id())
+    for _ in 0..<300 {
+      root.box(fn(r) { r.height(view::Live::Is(Some(0.5))).bg(0x668844FFL) |> ignore })
+    }
+    ids.push(field(root, fb, font_size=14.0, line=20.0, max_lines=4, trim=false, label="B").id())
+  }
+}
+
+///|
+/// What the frame's end (Ctx::bars_frame_end) and each field's paint (tree_field_thumb_pointed) ask at (x, y), 100 times.
+fn field_hover_ask(ids : Array[view::NodeId], bars : Array[BarAt], x : Double, y : Double) -> Int {
+  view_point.v = Some((x, y))
+  let mut n = 0
+  for _ in 0..<100 {
+    n += tree_field_bar_near(x, y).unwrap_or(0) & 1
+    for i in 0..<ids.length() {
+      if tree_field_thumb_pointed(ids[i], bars[i]) {
+        n += 1
+      }
+    }
+  }
+  n
+}
+
+///|
+fn field_hover_setup() -> (Tester, Array[view::NodeId], Array[BarAt]) {
+  let fa = Field::new(text=field_hover_lines(24))
+  let fb = Field::new(text=field_hover_lines(30))
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(field_hover_tree(fa, fb, ids), w=400.0, h=600.0, platform=0, pointing=Pointing::Mouse)
+  t.draw()
+  let bars : Array[BarAt] = []
+  for id in ids {
+    match g().bar_drawn(tree_said_id(id)) {
+      Some(b) => bars.push(b)
+      Option::None => panic("each field draws its bar")
+    }
+  }
+  (t, ids, bars)
+}
+
+///|
+bench "field hover: 600 nodes 2 fields x100, pointer outside the fields" {
+  let (t, ids, bars) = field_hover_setup()
+  bench_loop {
+    black_box(field_hover_ask(ids, bars, 200.0, 60.0))
+  }
+  t.dispose()
+}
+
+///|
+bench "field hover: 600 nodes 2 fields x100, pointer inside a field" {
+  let (t, ids, bars) = field_hover_setup()
+  let b = bars[0]
+  bench_loop {
+    black_box(field_hover_ask(ids, bars, b.x0 + 8.0, (b.y0 + b.y1) / 2.0))
+  }
+  t.dispose()
+}
+
+///|
+bench "field hover: 600 nodes 2 fields x100, pointer on a bar's thumb" {
+  let (t, ids, bars) = field_hover_setup()
+  let b = bars[0]
+  bench_loop {
+    black_box(field_hover_ask(ids, bars, b.tx + b.tw / 2.0, b.ty + b.th / 2.0))
+  }
+  t.dispose()
+}
+
+///|
+bench "field hover: 600 nodes 2 fields, pointer moves x20 (outside/inside)" {
+  let (t, _, bars) = field_hover_setup()
+  let b = bars[0]
+  bench_loop {
+    for k in 0..<10 {
+      t.move_to(200.0 + k.to_double(), 60.0)
+      t.move_to(b.x0 + 8.0 + k.to_double(), (b.y0 + b.y1) / 2.0)
+    }
+  }
+  t.dispose()
+}

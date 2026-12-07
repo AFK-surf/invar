@@ -1,0 +1,48 @@
+// Tree::answer_holds up a deep chain (pionc bench, stripped from every other build): asked at each holder from a node 64
+// deep to the root, with nothing held (the guard alone) and with 4 nodes held elsewhere (every holder asked of each).
+
+import "signals"
+
+///|
+fn answer_holds_bench_chain(depth : Int) -> (Tree, Int) {
+  let leaf = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    let mut v = root
+    for _ in 0..<depth {
+      v = v.box(fn(_ : View) { () })
+    }
+    leaf.v = v.at
+  })
+  tree.frame(320.0, 240.0, now=0.0)
+  (tree, leaf.v)
+}
+
+///|
+fn answer_holds_bench_ask(tree : Tree, at : Int) -> Int {
+  let mut n = 0
+  for _ in 0..<1000 {
+    if tree.answer_holds(at) {
+      n += 1
+    }
+  }
+  n
+}
+
+///|
+bench "answer_holds 64-deep chain x1000, nothing held" {
+  let (tree, at) = answer_holds_bench_chain(64)
+  bench_loop {
+    black_box(answer_holds_bench_ask(tree, at))
+  }
+}
+
+///|
+bench "answer_holds 64-deep chain x1000, 4 held elsewhere" {
+  let (tree, at) = answer_holds_bench_chain(64)
+  let was = answer_held.v
+  answer_held.v = [(tree.phys_id + 1, 0), (tree.phys_id + 1, 1), (tree.phys_id + 2, 3), (tree.phys_id + 3, 5)]
+  bench_loop {
+    black_box(answer_holds_bench_ask(tree, at))
+  }
+  answer_held.v = was
+}

@@ -1251,12 +1251,22 @@ fn bar_drawn_at(b : BarAt, laid : (Double, Double), x : Double, y : Double, s : 
 /// where it is one: its node.
 fn tree_field_at(x : Double, y : Double) -> Option[view::NodeId] {
   guard view_app.v is Some(tree) else { return Option::None }
+  // (no field of the tree's at all: none found anywhere, the tree not walked for it)
+  guard !tree_fields.is_empty() else { return Option::None }
   // (what the old frame put over all of it there first, a layer modal or not, as the pointer's events find it outside
   // the tree: view_pointer's old_root_hit, view_point_tell's old_layer_over)
   if old_layer_over(x, y) {
     return Option::None
   }
-  match tree.target_at(x, y) {
+  tree_field_of(tree.target_at(x, y))
+}
+
+///|
+/// The field of the tree's `t` is, what the tree's hit test found at a point (Tree::target_at), nothing the old frame
+/// put over all of it there (tree_field_at, which asks that first): a pointer's move that walks the tree for its target
+/// once, asking this of it, finds what tree_field_at finds there without a second walk.
+fn tree_field_of(t : view::Target) -> Option[view::NodeId] {
+  match t {
     .Pressed(id) if tree_fields.contains(id) => Some(id)
     _ => Option::None
   }
@@ -1264,14 +1274,30 @@ fn tree_field_at(x : Double, y : Double) -> Option[view::NodeId] {
 
 ///|
 /// Where the tree finds a field of its own at (`x`, `y`) (tree_field_at): the bar that is near the pointer there, its
-/// own, as drawn (its said id; 0 none of it there); none where it finds none (what is there the old frame's to say).
+/// own, as drawn (its said id; 0 none of it there); none where it finds none (what is there the old frame's to say), or
+/// where no bar at all is drawn near the pointer (what asks it reads none as 0).
 fn tree_field_bar_near(x : Double, y : Double) -> Option[Int] {
+  // (no field's bar drawn near the pointer: what is found there is no bar either way, the tree not walked for it. What
+  // asks it (Ctx::bar_pointer) reads none and 0 alike)
+  guard bars_near(x, y) else { return Option::None }
   guard tree_field_at(x, y) is Some(id) else { return Option::None }
   let said = tree_said_id(id)
   match g().bar_drawn(said) {
     Some(b) if b.near(x, y) => Some(said)
     _ => Some(0)
   }
+}
+
+///|
+/// Whether any bar drawn is near (`x`, `y`) (BarAt::near; a field's of the tree's among them, Ctx::bar_drawn): only then is
+/// the field found there asked of the tree (tree_field_bar_near).
+fn bars_near(x : Double, y : Double) -> Bool {
+  for b in g().bars {
+    if b.near(x, y) {
+      return true
+    }
+  }
+  false
 }
 
 ///|
@@ -1296,7 +1322,8 @@ fn thumb_under(b : BarAt, x : Double, y : Double) -> Bool {
 /// terms), the tree finding the field there (tree_field_at).
 fn tree_field_thumb_pointed(id : view::NodeId, b : BarAt) -> Bool {
   match view_point.v {
-    Some((x, y)) => tree_field_at(x, y) == Some(id) && thumb_under(b, x, y)
+    // (on the thumb as drawn asked first, a few comparisons: the tree walked for the field there only when it is)
+    Some((x, y)) => thumb_under(b, x, y) && tree_field_at(x, y) == Some(id)
     Option::None => false
   }
 }
