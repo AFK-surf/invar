@@ -1,0 +1,55 @@
+// Benchmarks for accessibility tree wire serialization (`a11y_update_text` over 200 semantic nodes)
+// and full a11y pass on a 200-field tree.
+
+bench "a11y: serialize 200 semantic nodes x50" {
+  let nodes : Array[A11yNode] = []
+  let root_kids : Array[Int] = []
+  for i in 1..<201 {
+    root_kids.push(536870912 + i)
+  }
+  nodes.push(A11yNode::{
+    id: 0,
+    role: "Group",
+    flags: "",
+    x: 0.0,
+    y: 0.0,
+    w: 1440.0,
+    h: 5000.0,
+    label: "",
+    value: "",
+    description: "",
+    range: Option::None,
+    actions: "",
+    widget: 0,
+    kids: root_kids,
+    controls: 0,
+    active_descendant: 0,
+  })
+  for i in 1..<201 {
+    nodes.push(A11yNode::{
+      id: 536870912 + i,
+      role: "TextField",
+      flags: "",
+      x: 24.5,
+      y: i.to_double() * 24.333,
+      w: 640.0,
+      h: 21.0,
+      label: "Block \{i}",
+      value: "Document paragraph block #\{i} with text",
+      description: "",
+      range: Option::None,
+      actions: "taf",
+      widget: -2000000000 + i,
+      kids: [],
+      controls: 0,
+      active_descendant: 0,
+    })
+  }
+  let mut total = 0
+  bench_loop {
+    for _ in 0..<50 {
+      total = total + a11y_update_text(true, 536870913, nodes).length()
+    }
+  }
+  ignore(total)
+}

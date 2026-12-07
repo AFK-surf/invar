@@ -1,0 +1,283 @@
+// Byte-for-byte parity and edge-case tests for zero-alloc a11y wire serialization
+// (`a11y_write_int`, `a11y_write_length`, `a11y_actions_for`, `a11y_update_text`, and `Tree::drawn_bounds`).
+
+import "halt"
+import "view"
+
+fn as_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("zz_invar_a11y_serialize_test: " + msg, loc="zz_invar_a11y_serialize_test.pion")
+  }
+}
+
+fn as_write_len_str(v : Double) -> String {
+  let sb = StringBuilder()
+  a11y_write_length(sb, v)
+  sb.to_string()
+}
+
+fn as_ref_len_str(v : Double) -> String {
+  a11y_num((v * 1000.0).round() / 1000.0)
+}
+
+fn as_write_int_str(n : Int) -> String {
+  let sb = StringBuilder()
+  a11y_write_int(sb, n)
+  sb.to_string()
+}
+
+fn as_ref_actions_for(base : Array[view::Action], disabled : Bool, presses : Bool, focus : Bool) -> String {
+  let actions : Array[view::Action] = []
+  if !disabled {
+    for a in base {
+      actions.push(a)
+    }
+    if presses && !collections::arr_iter(actions).any(fn(a) { a is .Activate }) {
+      actions.push(.Activate)
+    }
+  }
+  if focus && !collections::arr_iter(actions).any(fn(a) { a is view::Action::Focus }) {
+    actions.push(view::Action::Focus)
+  }
+  a11y_actions(actions)
+}
+
+test "a11y_serialize: a11y_write_length matches pion_double_to_str byte-for-byte across special values and 2000 fractional coordinates" {
+  let specials : Array[Double] = [
+    0.0,
+    -0.0,
+    0.0004,
+    -0.0004,
+    0.0005,
+    -0.0005,
+    0.001,
+    -0.001,
+    0.01,
+    -0.01,
+    0.1,
+    -0.1,
+    0.105,
+    0.5,
+    0.9994,
+    0.9996,
+    -0.9996,
+    1.0,
+    -1.0,
+    12.345,
+    -12.345,
+    1440.0,
+    900.25,
+    123456.789,
+    -123456.789,
+    999999999.999,
+    -999999999.999,
+    1000000000.0,
+    -1000000000.0,
+    1.0e12,
+    -1.0e12,
+    1.0e20,
+    0.0 / 0.0,
+    1.0 / 0.0,
+    -1.0 / 0.0,
+  ]
+  for v in specials {
+    let got = as_write_len_str(v)
+    let want = as_ref_len_str(v)
+    as_check(got == want, "a11y_write_length(\{v}) mismatch: got '\{got}' vs want '\{want}'")
+  }
+  for i in 0..<2000 {
+    let v = i.to_double() * 0.137 - 100.0
+    let got = as_write_len_str(v)
+    let want = as_ref_len_str(v)
+    as_check(got == want, "a11y_write_length sweep[\{i}] (\{v}) mismatch: got '\{got}' vs want '\{want}'")
+  }
+}
+
+test "a11y_serialize: a11y_write_int matches Int::to_string across boundaries including Int32 min and max" {
+  let vals : Array[Int] = [0, 1, -1, 9, -9, 10, -10, 99, -100, 536870912, -2000000000, 2147483647, -2147483648]
+  for n in vals {
+    let got = as_write_int_str(n)
+    let want = n.to_string()
+    as_check(got == want, "a11y_write_int(\{n}) mismatch: got '\{got}' vs want '\{want}'")
+  }
+}
+
+test "a11y_serialize: a11y_actions_for matches reference array builder across all flag combinations" {
+  let bases : Array[Array[view::Action]] = [
+    [],
+    [view::Action::SetText("")],
+    [view::Action::Activate],
+    [view::Action::Focus],
+    [view::Action::Increment],
+    [view::Action::Increment, view::Action::Decrement],
+    [view::Action::Activate, view::Action::Focus],
+    [view::Action::SetText(""), view::Action::Activate],
+    [view::Action::Expand, view::Action::Collapse, view::Action::Dismiss],
+  ]
+  for base in bases {
+    for disabled in [false, true] {
+      for presses in [false, true] {
+        for focus in [false, true] {
+          let got = a11y_actions_for(base, disabled, presses, focus)
+          let want = as_ref_actions_for(base, disabled, presses, focus)
+          as_check(got == want, "a11y_actions_for mismatch: got '\{got}' vs want '\{want}'")
+        }
+      }
+    }
+  }
+}
+
+test "a11y_serialize: a11y_update_text matches reference serializer byte-for-byte and round-trips through a11y_update_read" {
+  let nodes : Array[A11yNode] = []
+  let root_kids : Array[Int] = []
+  for i in 1..<21 {
+    root_kids.push(536870912 + i)
+  }
+  nodes.push(A11yNode::{
+    id: 0,
+    role: "Group",
+    flags: "",
+    x: 0.0,
+    y: 0.0,
+    w: 1440.0,
+    h: 900.0,
+    label: "",
+    value: "",
+    description: "",
+    range: Option::None,
+    actions: "",
+    widget: 0,
+    kids: root_kids,
+    controls: 0,
+    active_descendant: 0,
+  })
+  for i in 1..<21 {
+    let has_range = i == 3
+    let has_refs = i == 5
+    nodes.push(A11yNode::{
+      id: 536870912 + i,
+      role: if has_range { "Slider" } else if has_refs { "Combobox" } else { "TextField" },
+      flags: if i % 2 == 0 { "eE" } else { "" },
+      x: i.to_double() * 1.25 - 5.0,
+      y: i.to_double() * 24.333,
+      w: 640.5,
+      h: 21.0,
+      label: "Block \{i}",
+      value: "Paragraph text \{i}",
+      description: if i == 2 { "Desc" } else { "" },
+      range: if has_range { Some((0.0, 50.5, 100.0)) } else { Option::None },
+      actions: if has_range { "id" } else { "taf" },
+      widget: -2000000000 + i,
+      kids: if i == 1 { [536870914, 536870915] } else { [] },
+      controls: if has_refs { 536870920 } else { 0 },
+      active_descendant: if has_refs { 536870921 } else { 0 },
+    })
+  }
+  let got = a11y_update_text(true, 536870913, nodes)
+  // Build reference wire output using original Array[String].join(a11y_sep) format
+  let sb = StringBuilder()
+  sb.write_string(["T", "1", "536870913"].join(a11y_sep))
+  sb.write_char('\n')
+  for n in nodes {
+    let (lo, at, hi) = match n.range {
+      Some((a, b, c)) => (a11y_num(a), a11y_num(b), a11y_num(c))
+      Option::None => ("", "", "")
+    }
+    let fields = [
+      "N",
+      n.id.to_string(),
+      n.role,
+      n.flags,
+      as_ref_len_str(n.x),
+      as_ref_len_str(n.y),
+      as_ref_len_str(n.w),
+      as_ref_len_str(n.h),
+      n.label,
+      n.value,
+      n.description,
+      lo,
+      at,
+      hi,
+      n.actions,
+      n.widget.to_string(),
+      collections::arr_map(n.kids, fn(k) { k.to_string() }).join(","),
+    ]
+    if n.controls > 0 || n.active_descendant > 0 {
+      fields.push(if n.controls > 0 { n.controls.to_string() } else { "" })
+      fields.push(if n.active_descendant > 0 { n.active_descendant.to_string() } else { "" })
+    }
+    sb.write_string(fields.join(a11y_sep))
+    sb.write_char('\n')
+  }
+  let want = sb.to_string()
+  as_check(got == want, "a11y_update_text wire output mismatch")
+  match a11y_update_read(got) {
+    Some((full, focus, parsed)) => {
+      as_check(full && focus == 536870913 && parsed.length() == nodes.length(), "a11y_update_read header/len mismatch")
+      for i in 0..<nodes.length() {
+        let p = parsed[i]
+        let o = nodes[i]
+        as_check(
+          p.id == o.id &&
+            p.role == o.role &&
+            p.flags == o.flags &&
+            (p.x - o.x).abs() < 1.0e-9 &&
+            (p.y - o.y).abs() < 1.0e-9 &&
+            (p.w - o.w).abs() < 1.0e-9 &&
+            (p.h - o.h).abs() < 1.0e-9 &&
+            p.label == o.label &&
+            p.value == o.value &&
+            p.description == o.description &&
+            p.range == o.range &&
+            p.actions == o.actions &&
+            p.widget == o.widget &&
+            p.kids == o.kids &&
+            p.controls == o.controls &&
+            p.active_descendant == o.active_descendant,
+          "a11y_update_read node[\{i}] mismatch",
+        )
+      }
+    }
+    Option::None => as_check(false, "a11y_update_read returned None")
+  }
+}
+
+test "a11y_serialize: Tree::drawn_bounds matches Tree::drawn_of across scaled and offset nodes" {
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+      root.box(fn(a) {
+        a.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(40.0))) |> ignore
+        ids.push(a.id())
+      })
+      root.box(fn(holder) {
+        holder.scale(view::Live::Is(0.5)).offset(view::Live::Is((14.5, 22.25))) |> ignore
+        holder.box(fn(b) {
+          b.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(30.0))) |> ignore
+          ids.push(b.id())
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+  )
+  t.draw()
+  match view_app.v {
+    Some(tree) => {
+      for id in ids {
+        for drawn in [false, true] {
+          let got = tree.drawn_bounds(id, drawn=drawn)
+          let want = match tree.drawn_of(id, drawn=drawn) {
+            Some(dr) => Some((dr.x, dr.y, dr.w, dr.h))
+            Option::None => Option::None
+          }
+          as_check(got == want, "Tree::drawn_bounds mismatch for drawn=\{drawn}")
+        }
+      }
+    }
+    Option::None => as_check(false, "view_app missing")
+  }
+}
