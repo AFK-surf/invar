@@ -318,28 +318,45 @@ fn RasterPipelineBlitter::blit_rect(self : RasterPipelineBlitter, rect : ScreenI
 
 ///|
 fn RasterPipelineBlitter::blit_rect_xywh(self : RasterPipelineBlitter, rx : Int, ry : Int, rw : Int, rh : Int) -> Unit {
+  if rw <= 0 || rh <= 0 {
+    return
+  }
   match self.memset2d_color {
     Some(c) => {
       let d = self.pixmap.data
-      let rb = c.r.to_byte()
-      let gb = c.g.to_byte()
-      let bb = c.b.to_byte()
-      let ab = c.a.to_byte()
-      for y in 0..<rh {
-        let start = self.pixmap.offset_at(rx, ry + y)
-        if self.is_mask {
-          for i in start..<(start + rw) {
+      if self.is_mask {
+        let ab = c.a.to_byte()
+        let packed = lowp_pack_rgba(c.a, c.a, c.a, c.a)
+        if rh == 1 || (rx == 0 && rw == self.pixmap.real_width) {
+          let start = self.pixmap.offset_at(rx, ry)
+          let total = rw * rh
+          let w4 = total >> 2
+          if w4 > 0 {
+            simd_fill_rgba8(d, start, w4, packed)
+          }
+          for i in (start + (w4 << 2))..<(start + total) {
             d[i] = ab
           }
         } else {
-          let mut o = start * 4
-          let end_o = o + rw * 4
-          while o < end_o {
-            d[o] = rb
-            d[o + 1] = gb
-            d[o + 2] = bb
-            d[o + 3] = ab
-            o += 4
+          let w4 = rw >> 2
+          let tail_off = w4 << 2
+          for y in 0..<rh {
+            let start = self.pixmap.offset_at(rx, ry + y)
+            if w4 > 0 {
+              simd_fill_rgba8(d, start, w4, packed)
+            }
+            for i in (start + tail_off)..<(start + rw) {
+              d[i] = ab
+            }
+          }
+        }
+      } else {
+        let rgba = lowp_pack_rgba(c.r, c.g, c.b, c.a)
+        if rh == 1 || (rx == 0 && rw == self.pixmap.real_width) {
+          simd_fill_rgba8(d, self.pixmap.offset_at(rx, ry) * 4, rw * rh, rgba)
+        } else {
+          for y in 0..<rh {
+            simd_fill_rgba8(d, self.pixmap.offset_at(rx, ry + y) * 4, rw, rgba)
           }
         }
       }
@@ -673,18 +690,21 @@ pub fn Pixmap::apply_mask(self : Pixmap, mask : Mask) -> Unit {
   while i < n {
     let sa = mdata[i].to_int()
     if sa == 0 {
-      let o = i * 4
-      data[o] = 0.to_byte()
-      data[o + 1] = 0.to_byte()
-      data[o + 2] = 0.to_byte()
-      data[o + 3] = 0.to_byte()
+      let start = i
+      i += 1
+      while i < n && mdata[i] == 0.to_byte() {
+        i += 1
+      }
+      simd_fill_rgba8(data, start * 4, i - start, 0U)
     } else if sa != 255 {
       let o = i * 4
       data[o] = (div255(mul16(data[o].to_int(), sa)) & 0xFF).to_byte()
       data[o + 1] = (div255(mul16(data[o + 1].to_int(), sa)) & 0xFF).to_byte()
       data[o + 2] = (div255(mul16(data[o + 2].to_int(), sa)) & 0xFF).to_byte()
       data[o + 3] = (div255(mul16(data[o + 3].to_int(), sa)) & 0xFF).to_byte()
+      i += 1
+    } else {
+      i += 1
     }
-    i += 1
   }
 }
