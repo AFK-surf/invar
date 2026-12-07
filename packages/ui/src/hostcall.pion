@@ -1507,13 +1507,15 @@ fn browser_url_kept(u : String) -> String {
 }
 
 ///|
-/// What a record keeps of a browser's page's event: a link left by (`leave`), a new tab asked for (`open_tab`) and a link
-/// hovered (`hover`, "" kept as it is) as browser_url_kept keeps them; anything else (none is expected of it) only what
-/// it is.
+/// What a record keeps of a browser's page's event: a link left by (`leave`), a new tab asked for (`open_tab`), a link
+/// hovered (`hover`, "" kept as it is) and a download (`download`, its name "-") as browser_url_kept keeps them;
+/// anything else (none is expected of it) only what it is.
 fn browser_event_kept(event : String) -> codec::Json {
   match (match codec::parse_json(event) { Ok(v) => Some(v), Err(_) => None }) {
     Some(.Object(m)) =>
     match (m.get("leave"), m.get("open_tab"), m.get("hover")) {
+      // (a download told: its address as browser_url_kept keeps it, its name "-" (a file's name may say whose it is))
+      _ if m.get("download") is Option::Some(String(u)) => codec::Json::object(collections::ordered_map_from_array([("download", codec::Json::string(browser_url_kept(u))), ("name", codec::Json::string("-"))]))
       (_, _, Option::Some(String(u))) => codec::Json::object(collections::ordered_map_from_array([("hover", codec::Json::string(if u == "" { "" } else { browser_url_kept(u) }))]))
       (leave, tab, _) if leave is Option::Some(String(_)) || tab is Option::Some(String(_)) => {
         let (key, u) = match (leave, tab) {

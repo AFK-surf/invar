@@ -242,3 +242,42 @@ pub fn Tester::browser_says(self : Tester, id : Int, event : String) -> Unit {
   fake_site_push(self.fake, id, event)
   g().wants_frame = true
 }
+
+///|
+/// Browser view `id`'s page sets a download off (a link with `download`, an attachment, a type no web view shows, a
+/// `blob:` or `data:` address), of `url`, its server suggesting `name` (`""` none), as its host says it begins: always
+/// cancelled, nothing written (counted: Tester::browser_downloads_cancelled; noted in Tester::views "browser ID
+/// download cancelled[ told]"), told to the app (`{"download":…,"name":…}`) only where it opened the browser with
+/// `download` and `url` is an http(s) address its host tells (`browser_url_allowed`), with the name made safe as its
+/// host makes it (`browser_download_name`).
+pub fn Tester::browser_downloads(self : Tester, id : Int, url : String, name? : String) -> Unit {
+  let name = name.unwrap_or("")
+  let f = self.fake
+  guard f.browsers.get(id) is Some(b) else { return }
+  b.downloads += 1
+  let told = b.download && browser_url_allowed(url)
+  f.views.push("browser \{id} download cancelled" + (if told { " told" } else { "" }))
+  if told {
+    fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("download", codec::Json::string(url)), ("name", codec::Json::string(browser_download_name(name)))])).stringify())
+  }
+  f.wants = true
+  g().wants_frame = true
+}
+
+///|
+/// How many downloads browser view `id`'s host cancelled (Tester::browser_downloads): every one its page set off.
+pub fn Tester::browser_downloads_cancelled(self : Tester, id : Int) -> Int {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.downloads
+    Option::None => 0
+  }
+}
+
+///|
+/// Whether browser view `id` was opened with its downloads told to the app (`download`), as its host was told it.
+pub fn Tester::browser_tells_downloads(self : Tester, id : Int) -> Bool {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.download
+    Option::None => false
+  }
+}

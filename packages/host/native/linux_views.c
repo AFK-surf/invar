@@ -32,6 +32,7 @@
 #include "mini_json.h"  // the app's head of an answer
 #include "url_parts.h"  // a browser's zones (leave_zones)
 #include "browser_settings.h"  // a browser's settings (view_open kind 5)
+#include "download_guard.h"  // a download its page sets off: cancelled, told only where asked
 #include "web_audio_hook.h"
 
 void mb_host_request_frame(void);
@@ -49,7 +50,7 @@ static const char *site_scheme = "mbui-preview", *site_root = "mbui-preview://sv
 
 // its enums' values
 enum { WK_LOAD_STARTED = 0, WK_LOAD_REDIRECTED = 1, WK_LOAD_FINISHED = 3 };
-enum { WK_POLICY_NAVIGATION = 0, WK_POLICY_NEW_WINDOW = 1 };
+enum { WK_POLICY_NAVIGATION = 0, WK_POLICY_NEW_WINDOW = 1, WK_POLICY_RESPONSE = 2 };
 enum { WK_NAV_LINK = 0, WK_NAV_FORM = 1, WK_NAV_FORM_AGAIN = 4 };
 enum { WK_NETWORK_ERROR_CANCELLED = 302, WK_POLICY_ERROR_INTERRUPTED = 102 };
 enum { WK_ALL_FRAMES = 0, WK_TOP_FRAME = 1, WK_AT_DOCUMENT_START = 0, WK_SNAPSHOT_VISIBLE = 0, WK_SNAPSHOT_NONE = 0 };
@@ -104,6 +105,14 @@ typedef void (*wk_scheme_fn)(void *request, gpointer data);
   X(const char *, webkit_uri_request_get_uri, (void *))                                                              \
   X(void, webkit_policy_decision_ignore, (void *))                                                                   \
   X(void, webkit_policy_decision_use, (void *))                                                                      \
+  X(void *, webkit_response_policy_decision_get_response, (void *))                                                  \
+  X(gboolean, webkit_response_policy_decision_is_mime_type_supported, (void *))                                      \
+  X(const char *, webkit_uri_response_get_uri, (void *))                                                             \
+  X(const char *, webkit_uri_response_get_suggested_filename, (void *))                                              \
+  X(SoupMessageHeaders *, webkit_uri_response_get_http_headers, (void *))                                            \
+  X(void, webkit_download_cancel, (void *))                                                                          \
+  X(void *, webkit_download_get_request, (void *))                                                                   \
+  X(void *, webkit_download_get_web_view, (void *))                                                                  \
   X(GQuark, webkit_network_error_quark, (void))                                                                      \
   X(GQuark, webkit_policy_error_quark, (void))                                                                       \
   X(char *, jsc_value_to_string, (void *))
@@ -150,6 +159,7 @@ static GHashTable *browser_sessions;
 static GHashTable *browser_deleting;
 
 static void on_scheme(void *request, gpointer data);
+static void watch_downloads(void *session);
 
 // WebKit's sandbox (bubblewrap: its web process in a user namespace with a network of its own), where the system lets a
 // program make one. Where it does not (Ubuntu 24.04's AppArmor lets a user namespace be made but not its loopback set
@@ -220,6 +230,7 @@ static int wk_here(void) {
   wk.webkit_security_manager_register_uri_scheme_as_secure(sec, SITE);
   wk.webkit_security_manager_register_uri_scheme_as_cors_enabled(sec, SITE);
   session = wk.webkit_network_session_new_ephemeral();
+  watch_downloads(session);
   wk_state = 1;
   vlog("view: WebKitGTK 6.0%s", sandbox_off ? ", without its sandbox (the system lets no program make one)" : "");
   return 1;
@@ -898,9 +909,83 @@ static int site_own(const char *u) {
   return own;
 }
 
+// ---- downloads: none ever written (download_guard.h) ----
+
+// A download its page set off, cancelled (by its address `u`, the name its server suggests `name`, NULL: its
+// address's): told to the app where `v` is a browser that asked (`download`) and `u` an http(s) address alone, with
+// that name made safe to show; its address never logged (a query may carry a token).
+static void tell_download(View *v, const char *u, const char *name) {
+  int ok = v && v->kind == 5 && v->opts.download && u && mb_download_url_ok(u);
+  vlog("view %d: download cancelled%s", v ? v->vid : 0, ok ? ", told" : "");
+  if (!ok) return;
+  char clean[MB_DOWNLOAD_NAME_MAX + 1];
+  if (!name || !*name || !mb_download_name_clean(name, clean, sizeof clean))
+    mb_download_name_from_url(u, clean, sizeof clean);
+  GString *e = g_string_new("{\"download\":");
+  jquote(e, u);
+  g_string_append(e, ",\"name\":");
+  jquote(e, clean);
+  g_string_append_c(e, '}');
+  say(v, e);
+}
+
+// (one begun all the same and asking where to go: nowhere, cancelled; its destination never set)
+static gboolean on_download_destination(void *dl, const char *name, gpointer data) {
+  (void)name, (void)data;
+  wk.webkit_download_cancel(dl);
+  return TRUE;
+}
+
+// A download a view of `session` began (a link with `download`, a `blob:` or `data:` one, any WebKit sets off past
+// on_response): cancelled at once, any view's, whatever the app asked, before it has anywhere to be written; told
+// where its view (WebKit's word of it, matched to this host's own views alone) is a browser that asked.
+static void on_download(void *session, void *dl, gpointer data) {
+  (void)session, (void)data;
+  void *req = wk.webkit_download_get_request(dl);
+  char *u = g_strdup(req ? wk.webkit_uri_request_get_uri(req) : NULL);
+  g_signal_connect(dl, "decide-destination", G_CALLBACK(on_download_destination), NULL);
+  wk.webkit_download_cancel(dl);
+  void *web = wk.webkit_download_get_web_view(dl);
+  tell_download(web ? of_web(web) : NULL, u, NULL);
+  g_free(u);
+}
+
+// `session`'s downloads watched, once, as it is made (its handler goes with it, its views' found as each begins).
+static void watch_downloads(void *session) {
+  if (session) g_signal_connect(session, "download-started", G_CALLBACK(on_download), NULL);
+}
+
+// Whether the response `resp` is sent as an attachment (its Content-Disposition's: mb_download_is_attachment); 0
+// where it has none, or there is no libsoup to read it with (its type then alone decides: on_response).
+static int response_is_attachment(void *resp) {
+  const MbSoupApi *soup = mb_soup_load();
+  SoupMessageHeaders *h = resp ? wk.webkit_uri_response_get_http_headers(resp) : NULL;
+  if (!soup || !h) return 0;
+  MbSoupMessageHeadersIter it;
+  const char *k = NULL, *val = NULL;
+  soup->soup_message_headers_iter_init(&it, h);
+  while (soup->soup_message_headers_iter_next(&it, &k, &val))
+    if (k && !g_ascii_strcasecmp(k, "Content-Disposition") && mb_download_is_attachment(val)) return 1;
+  return 0;
+}
+
+// A response its view would not show as a page (a type it cannot show, or one sent as an attachment, which WebKit's
+// own default would download), any view's: ignored, never downloaded; told where `v` is a browser that asked.
+static gboolean on_response(View *v, void *decision) {
+  void *resp = wk.webkit_response_policy_decision_get_response(decision);
+  if (v && wk.webkit_response_policy_decision_is_mime_type_supported(decision) && !response_is_attachment(resp)) {
+    wk.webkit_policy_decision_use(decision);
+    return TRUE;
+  }
+  wk.webkit_policy_decision_ignore(decision);
+  if (resp) tell_download(v, wk.webkit_uri_response_get_uri(resp), wk.webkit_uri_response_get_suggested_filename(resp));
+  return TRUE;
+}
+
 static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer data) {
   (void)web;
   View *v = find(GPOINTER_TO_INT(data));
+  if (type == WK_POLICY_RESPONSE) return on_response(v, decision);
   if (!v || (type != WK_POLICY_NAVIGATION && type != WK_POLICY_NEW_WINDOW)) return FALSE;
   void *action = wk.webkit_navigation_policy_decision_get_navigation_action(decision);
   const char *u = wk.webkit_uri_request_get_uri(wk.webkit_navigation_action_get_request(action));
@@ -1383,6 +1468,8 @@ static void *browser_session_of(const char *partition, int persistent) {
       vlog("views: a browser's partition kept for the run alone (no network session on the device here, as asked)");
     g_free(data), g_free(cache);
     if (!s) s = wk.webkit_network_session_new_ephemeral();
+    // (its downloads watched once, as it is made: the session's own handler, let go of with it)
+    watch_downloads(s);
     g_hash_table_insert(browser_sessions, key, s);
   } else {
     g_free(key);

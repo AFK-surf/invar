@@ -12,6 +12,7 @@
 #import "apple.h"
 #import "apple_grab.h"
 #import "url_parts.h"
+#import "download_guard.h"
 #import "web_audio_hook.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
@@ -570,6 +571,8 @@ void mb_views_forget(int wid) {
 // a browser's: its partition kept on the device (browser_store), its new windows told to the app (`open_tab`)
 @property(nonatomic) BOOL persistent;
 @property(nonatomic) BOOL openTab;
+// a browser's: its downloads (each cancelled, never written) told to the app (`download`)
+@property(nonatomic) BOOL downloadTold;
 // a page's and a site's: the scripts the app sent (view_tell 1), waiting for the page there (loaded, or said something
 // since it started); who takes a finger on it (view_tell 2: "all", "through", "pinch", "vertical") and the slop; how
 // long a site's request waits for its head before the app is told (view_tell 3); where the app draws what takes a press
@@ -709,6 +712,29 @@ static int32_t player_failure(NSError *error) {
     if (e.code == AVErrorFileFailedToParse) return -3;
   }
   return -1;
+}
+
+// A download a web view began all the same (none is ever asked for): its destination refused, and it cancelled.
+API_AVAILABLE(macos(11.3), ios(14.5))
+@interface MBDownloadRefuser : NSObject <WKDownloadDelegate>
+@end
+
+@implementation MBDownloadRefuser
+- (void)download:(WKDownload *)d
+    decideDestinationUsingResponse:(NSURLResponse *)r
+                 suggestedFilename:(NSString *)name
+                 completionHandler:(void (^)(NSURL *))done {
+  done(nil);
+}
+@end
+
+API_AVAILABLE(macos(11.3), ios(14.5))
+static void refuse_download(MBNative *v, WKDownload *d) {
+  static MBDownloadRefuser *refuser;
+  if (!refuser) refuser = [MBDownloadRefuser new];
+  d.delegate = refuser;
+  [d cancel:nil];
+  vlog(@"view %d: a download begun was cancelled", v.vid);
 }
 
 @implementation MBNative {
@@ -1244,6 +1270,10 @@ static int32_t player_failure(NSError *error) {
 - (void)webView:(WKWebView *)wv
     decidePolicyForNavigationAction:(WKNavigationAction *)a
                     decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
+  if (self.kind == 5 && [self refusesDownload:a]) {
+    decide(WKNavigationActionPolicyCancel);
+    return;
+  }
   if (self.kind == 5) {
     // a browser: its page goes only to http(s) addresses (and about:blank); file:, javascript:, data: and blob: stopped;
     // any other scheme (mailto:, tel:, an app's) said to the app as a link left by, not followed, as is an http(s) one
@@ -1272,6 +1302,71 @@ static int32_t player_failure(NSError *error) {
   BOOL ok = [a.request.URL.scheme isEqualToString:@"about"];
   if (!ok) vlog(@"view %d: navigation to %@ cancelled", self.vid, a.request.URL.absoluteString);
   decide(ok ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+
+// ---- a browser's downloads: none ever written (download_guard.h) ----
+
+// Whether the navigation `a` is a download (a link with `download`, macOS 11.3 / iOS 14.5's shouldPerformDownload):
+// then cancelled, never followed nor written, and told to the app where it asked.
+- (BOOL)refusesDownload:(WKNavigationAction *)a {
+  if (@available(macOS 11.3, iOS 14.5, *)) {
+    if (!a.shouldPerformDownload) return NO;
+    [self tellDownload:a.request.URL name:nil];
+    return YES;
+  }
+  return NO;
+}
+
+// A response its view would not show as a page (a type it cannot show, or one sent as an attachment): a browser's
+// cancelled, never downloaded, and told to the app where it asked; the other kinds' as WebKit has it by default (one
+// it cannot show cancelled).
+- (void)webView:(WKWebView *)wv
+    decidePolicyForNavigationResponse:(WKNavigationResponse *)r
+                      decisionHandler:(void (^)(WKNavigationResponsePolicy))decide {
+  if (self.kind != 5) {
+    decide(r.canShowMIMEType ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
+    return;
+  }
+  BOOL attachment = NO;
+  if ([r.response isKindOfClass:NSHTTPURLResponse.class]) {
+    NSString *cd = [(NSHTTPURLResponse *)r.response valueForHTTPHeaderField:@"Content-Disposition"];
+    attachment = mb_download_is_attachment(cd.UTF8String) != 0;
+  }
+  if (r.canShowMIMEType && !attachment) {
+    decide(WKNavigationResponsePolicyAllow);
+    return;
+  }
+  [self tellDownload:r.response.URL name:r.response.suggestedFilename];
+  decide(WKNavigationResponsePolicyCancel);
+}
+
+// (never asked for: no policy here says download; were one to begin all the same, cancelled before it is written)
+- (void)webView:(WKWebView *)wv
+    navigationAction:(WKNavigationAction *)a
+    didBecomeDownload:(WKDownload *)d API_AVAILABLE(macos(11.3), ios(14.5)) {
+  refuse_download(self, d);
+}
+
+- (void)webView:(WKWebView *)wv
+    navigationResponse:(WKNavigationResponse *)r
+     didBecomeDownload:(WKDownload *)d API_AVAILABLE(macos(11.3), ios(14.5)) {
+  refuse_download(self, d);
+}
+
+// A download its page set off, cancelled: told to the app where it asked, an http(s) address alone
+// (mb_download_url_ok), with the name its server suggests (`name`, nil: its address's) made safe to show
+// (mb_download_name_clean); its address never logged (a query may carry a token).
+- (void)tellDownload:(NSURL *)u name:(NSString *)name {
+  NSString *s = u.absoluteString;
+  const char *cs = s.UTF8String;
+  BOOL ok = self.kind == 5 && !self.closed && self.downloadTold && cs && mb_download_url_ok(cs);
+  vlog(@"view %d: browser download of %@ cancelled%@", self.vid, u.scheme ?: @"none", ok ? @", told" : @"");
+  if (!ok) return;
+  char clean[MB_DOWNLOAD_NAME_MAX + 1];
+  const char *raw = name.UTF8String;
+  if (raw && *raw) mb_download_name_clean(raw, clean, sizeof clean);
+  else mb_download_name_from_url(cs, clean, sizeof clean);
+  [self say:@{@"download" : s, @"name" : @(clean) ?: @""}];
 }
 
 // A new window its page asks for (target="_blank", window.open): none made; a browser's goes there in this view, as a
@@ -2221,7 +2316,7 @@ static BOOL browser_flag_ok(id x) { return !x || (x == (id)kCFBooleanTrue || x =
 
 // What a browser asks beyond its partition and zones (browser_settings.h's mb_browser_opts, read as it reads them).
 typedef struct {
-  BOOL persistent, openTab, hover, hasBg;
+  BOOL persistent, openTab, hover, download, hasBg;
   uint32_t bg;
 } MBBrowserOpts;
 
@@ -2242,10 +2337,10 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
     if (![z isKindOfClass:NSString.class]) return nil;
     if ([z length]) [zs addObject:z];
   }
-  // (`persistent`, `open_tab`, `hover` true or false; `bg` a whole number from 0 to 0xFFFFFFFF, no fraction nor
-  // exponent: anything else refuses the view, as browser_settings.h has it)
-  id keep = o[@"persistent"], tab = o[@"open_tab"], hover = o[@"hover"], bg = o[@"bg"];
-  if (!browser_flag_ok(keep) || !browser_flag_ok(tab) || !browser_flag_ok(hover)) return nil;
+  // (`persistent`, `open_tab`, `hover`, `download` true or false; `bg` a whole number from 0 to 0xFFFFFFFF, no
+  // fraction nor exponent: anything else refuses the view, as browser_settings.h has it)
+  id keep = o[@"persistent"], tab = o[@"open_tab"], hover = o[@"hover"], dl = o[@"download"], bg = o[@"bg"];
+  if (!browser_flag_ok(keep) || !browser_flag_ok(tab) || !browser_flag_ok(hover) || !browser_flag_ok(dl)) return nil;
   if (bg) {
     if (![bg isKindOfClass:NSNumber.class] || bg == (id)kCFBooleanTrue || bg == (id)kCFBooleanFalse) return nil;
     const char *t = [bg objCType];
@@ -2261,6 +2356,7 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
   opts->persistent = [keep boolValue] && (*partition).length > 0;
   opts->openTab = [tab boolValue];
   opts->hover = [hover boolValue];
+  opts->download = [dl boolValue];
   return [arg substringToIndex:nl.location];
 }
 
@@ -2321,6 +2417,7 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   v.zones = zones;
   v.persistent = keep;
   v.openTab = opts.openTab;
+  v.downloadTold = opts.download;
   WKWebView *wv = [[WKWebView alloc] initWithFrame:CGRectZero configuration:c];
   wv.navigationDelegate = v;
   wv.UIDelegate = v;
