@@ -61,16 +61,18 @@ struct LsfSay {
   flips : Bool
   at_once : Bool
   est : Double
+  gap : Double
 }
 
 ///|
-fn lsf_say(from_end? : Bool, follows? : Bool, flips? : Bool, at_once? : Bool, est? : Double) -> LsfSay {
+fn lsf_say(from_end? : Bool, follows? : Bool, flips? : Bool, at_once? : Bool, est? : Double, gap? : Double) -> LsfSay {
   LsfSay::{
     from_end: from_end.unwrap_or(false),
     follows: follows.unwrap_or(false),
     flips: flips.unwrap_or(false),
     at_once: at_once.unwrap_or(false),
     est: est.unwrap_or(40.0),
+    gap: gap.unwrap_or(0.0),
   }
 }
 
@@ -160,6 +162,7 @@ fn lsf_rig(n : Int, say : LsfSay, h : (Int) -> Double, vh? : Double) -> LsfRig {
             })
           },
           est=say.est,
+          gap=say.gap,
           flips=say.flips,
           at_once=say.at_once,
           from_end=say.from_end,
@@ -321,12 +324,12 @@ fn LsfRig::check_anchor(self : LsfRig, before : Array[(Int, Double, Double, Doub
       let mut next : Option[(Double, Double)] = Option::None
       match collections::arr_search(ks, a.0) {
         Some(i) => {
-          let mut y = a.1 + self.h_of(a.0)
+          let mut y = a.1 + self.h_of(a.0) + self.say.gap
           let mut j = i + 1
           while j < ks.length() && next is Option::None {
             match lsf_find(drawn, ks[j]) {
               Some(n) => next = Some((n.1, y))
-              Option::None => y = y + self.h_of(ks[j])
+              Option::None => y = y + self.h_of(ks[j]) + self.say.gap
             }
             j = j + 1
           }
@@ -353,6 +356,31 @@ fn LsfRig::check_still(self : LsfRig, before : Array[(Int, Double, Double, Doubl
     match lsf_find(now, b.0) {
       Some(n) if (n.1 - b.1).abs() > lsf_tol => self.fail("\{tag}: r\{b.0} jumped \{b.1} -> \{n.1}")
       _ => ()
+    }
+  }
+}
+
+///|
+/// Quiet out-of-sight edit continuity: rows stay still except when deleting an offscreen boundary row across a
+/// `gap > 0` clamps scroll to `0` (top bound, shifting up by at most `gap`) or `most` (foot bound, shifting down by
+/// at most `gap`). At `gap == 0` this is identical to `check_still`.
+fn LsfRig::check_still_quiet(self : LsfRig, before : Array[(Int, Double, Double, Double)], tag : String) -> Unit {
+  self.checks = self.checks + 1
+  let now = self.drawn_rows()
+  let x = self.scroll.drawn(self.tree)
+  let at_top = x <= lsf_tol
+  let at_foot = x >= self.scroll.most() - lsf_tol
+  for b in before {
+    match lsf_find(now, b.0) {
+      Some(n) => {
+        let d = n.1 - b.1
+        let clamped_across_gap = (at_top && d < 0.0 && -d <= self.say.gap + lsf_tol) ||
+        (at_foot && d > 0.0 && d <= self.say.gap + lsf_tol)
+        if d.abs() > lsf_tol && !clamped_across_gap {
+          self.fail("\{tag}: r\{b.0} jumped \{b.1} -> \{n.1}")
+        }
+      }
+      Option::None => ()
     }
   }
 }
@@ -386,7 +414,7 @@ fn LsfRig::check_rest(self : LsfRig, tag : String) -> Unit {
     self.fail("\{tag}: nothing shows of \{ks.length()} rows")
     return
   }
-  let mut total = 0.0
+  let mut total = if ks.length() > 1 { (ks.length() - 1).to_double() * self.say.gap } else { 0.0 }
   for k in ks {
     total = total + self.h_of(k)
   }
@@ -400,8 +428,8 @@ fn LsfRig::check_rest(self : LsfRig, tag : String) -> Unit {
     if i > 0 {
       let p = rows[i - 1]
       let gap = r.1 - (p.1 + p.2)
-      if gap.abs() > lsf_tol {
-        self.fail("\{tag}: gap \{gap} between r\{p.0} and r\{r.0}")
+      if (gap - self.say.gap).abs() > lsf_tol {
+        self.fail("\{tag}: gap \{gap} (want \{self.say.gap}) between r\{p.0} and r\{r.0}")
       }
       match (collections::ordered_map_get_mapkey(at, p.0), collections::ordered_map_get_mapkey(at, r.0)) {
         (Some(a), Some(b)) if b != a + 1 => self.fail("\{tag}: r\{p.0} (#\{a}) then r\{r.0} (#\{b})")
@@ -413,10 +441,10 @@ fn LsfRig::check_rest(self : LsfRig, tag : String) -> Unit {
   let first = rows[0]
   let last = rows[rows.length() - 1]
   if total >= self.vh + lsf_tol {
-    if first.1 > lsf_tol {
+    if first.1 > self.say.gap + lsf_tol {
       self.fail("\{tag}: top uncovered, first r\{first.0} at \{first.1}")
     }
-    if last.1 + last.2 < self.vh - lsf_tol {
+    if last.1 + last.2 < self.vh - self.say.gap - lsf_tol {
       self.fail("\{tag}: foot uncovered, last r\{last.0} ends \{last.1 + last.2}")
     }
   }
@@ -433,7 +461,7 @@ fn LsfRig::check_rest(self : LsfRig, tag : String) -> Unit {
 fn LsfRig::check_foot(self : LsfRig, tag : String) -> Unit {
   self.checks = self.checks + 1
   let ks = self.keys.untracked()
-  let mut total = 0.0
+  let mut total = if ks.length() > 1 { (ks.length() - 1).to_double() * self.say.gap } else { 0.0 }
   for k in ks {
     total = total + self.h_of(k)
   }
@@ -949,9 +977,9 @@ fn lsf_quiet_stream(r : LsfRig, rng : LsfRng, steps : Int, hmin : Double, hmax :
 }
 
 ///|
-fn lsf_stream1(seed : UInt64, steps : Int) -> Unit {
+fn lsf_stream1(seed : UInt64, steps : Int, gap? : Double) -> Unit {
   let rng = LsfRng::new(seed)
-  let r = lsf_rig(80, lsf_say(at_once=seed % 2UL == 0UL), fn(i) { 30.0 + ((i * 37) % 51).to_double() })
+  let r = lsf_rig(80, lsf_say(at_once=seed % 2UL == 0UL, gap?=gap), fn(i) { 30.0 + ((i * 37) % 51).to_double() })
   r.scroll.put(1200.0)
   r.tick(2)
   lsf_quiet_stream(r, rng, steps, 30.0, 80.0, "s1")
@@ -965,11 +993,11 @@ test "list stability fuzz 1: top-anchored, quiet edits over, in and under what s
 }
 
 ///|
-fn lsf_stream2(seed : UInt64, steps : Int) -> Unit {
+fn lsf_stream2(seed : UInt64, steps : Int, gap? : Double) -> Unit {
   let rng = LsfRng::new(seed)
   // (odd seeds: its changes flipped, half of them on a way)
   let flips = seed % 2UL == 1UL
-  let r = lsf_rig(30, lsf_say(from_end=true, follows=true, flips~), fn(i) { 40.0 + ((i * 29) % 61).to_double() })
+  let r = lsf_rig(30, lsf_say(from_end=true, follows=true, flips~, gap?=gap), fn(i) { 40.0 + ((i * 29) % 61).to_double() })
   r.tick(2)
   for step in 0..<steps {
     let before = r.seen()
@@ -1150,9 +1178,9 @@ test "list stability: flips with foot_room keeps following foot after quiet dele
 }
 
 ///|
-fn lsf_stream3(seed : UInt64, steps : Int) -> Unit {
+fn lsf_stream3(seed : UInt64, steps : Int, gap? : Double) -> Unit {
   let rng = LsfRng::new(seed)
-  let r = lsf_rig(70, lsf_say(flips=true), fn(i) { 36.0 + ((i * 23) % 41).to_double() })
+  let r = lsf_rig(70, lsf_say(flips=true, gap?=gap), fn(i) { 36.0 + ((i * 23) % 41).to_double() })
   r.scroll.put(900.0)
   r.tick(2)
   for step in 0..<steps {
@@ -1173,7 +1201,7 @@ fn lsf_stream3(seed : UInt64, steps : Int) -> Unit {
             _ => r.set_h(ks[i], 30.0 + rng.below(60).to_double(), false)
           }
           r.trail.push("quiet \{where_}")
-          r.check_still(before, "s3#\{step} quiet \{where_}")
+          r.check_still_quiet(before, "s3#\{step} quiet \{where_}")
           r.check_order("s3#\{step} quiet \{where_}")
         }
         Option::None => ()
@@ -1278,9 +1306,9 @@ test "list stability: anchor update resets scrolled_from_anchor so later quiet e
 }
 
 ///|
-fn lsf_stream4(seed : UInt64, steps : Int) -> Unit {
+fn lsf_stream4(seed : UInt64, steps : Int, gap? : Double) -> Unit {
   let rng = LsfRng::new(seed)
-  let r = lsf_rig(90, lsf_say(), fn(i) { 30.0 + ((i * 41) % 71).to_double() })
+  let r = lsf_rig(90, lsf_say(gap?=gap), fn(i) { 30.0 + ((i * 41) % 71).to_double() })
   r.scroll.put(1500.0)
   r.tick(2)
   for step in 0..<steps {
@@ -1360,13 +1388,13 @@ test "list stability: round-trip wheel returning to exact anchor_x after offscre
 }
 
 ///|
-fn lsf_stream5(seed : UInt64, steps : Int) -> Unit {
+fn lsf_stream5(seed : UInt64, steps : Int, gap? : Double) -> Unit {
   let rng = LsfRng::new(seed)
   let hs : Array[Double] = []
   for _ in 0..<120 {
     hs.push(24.0 + rng.below(117).to_double())
   }
-  let r = lsf_rig(120, lsf_say(est=48.0), fn(i) { hs[i] })
+  let r = lsf_rig(120, lsf_say(est=48.0, gap?=gap), fn(i) { hs[i] })
   r.tick(1)
   for step in 0..<steps {
     match rng.below(5) {
@@ -1400,5 +1428,26 @@ fn lsf_stream5(seed : UInt64, steps : Int) -> Unit {
 test "list stability fuzz 5: rows 24 to 140 tall counted 48, measured as they come in" {
   for seed in [51UL, 52UL, 53UL] {
     lsf_stream5(seed, 50)
+  }
+}
+
+test "list stability fuzz with gap: all 5 streams preserve exact gap, anchor, and non-overlap" {
+  for seed in [11UL, 12UL, 13UL] {
+    lsf_stream1(seed, 50, gap=8.0)
+  }
+  for seed in [21UL, 22UL, 23UL] {
+    lsf_stream2(seed, 50, gap=8.0)
+  }
+  lsf_stream2(8069UL, 50, gap=47.0)
+  for seed in [31UL, 32UL, 33UL, 2474UL] {
+    lsf_stream3(seed, 50, gap=8.0)
+  }
+  lsf_stream3(7000UL, 50, gap=13.0)
+  lsf_stream3(8037UL, 50, gap=47.0)
+  for seed in [41UL, 42UL, 54UL, 4977UL] {
+    lsf_stream4(seed, 50, gap=8.0)
+  }
+  for seed in [51UL, 52UL, 53UL] {
+    lsf_stream5(seed, 50, gap=8.0)
   }
 }

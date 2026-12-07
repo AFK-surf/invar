@@ -1161,6 +1161,8 @@ fn flex_style_has_defaults(style : flex::Style) -> Bool {
   style.wrap_least() == fresh.wrap_least() &&
   style.gone_empty() == fresh.gone_empty() &&
   style.structural() == fresh.structural() &&
+  style.no_gap() == fresh.no_gap() &&
+  style.no_gap_before() == fresh.no_gap_before() &&
   style.come_fill() == fresh.come_fill() &&
   style.come_across() == fresh.come_across() &&
   style.come_foot() == fresh.come_foot() &&

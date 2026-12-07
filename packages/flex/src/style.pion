@@ -541,6 +541,31 @@ pub fn Style::set_structural(self : Style, on : Bool) -> Unit {
 }
 
 ///|
+/// Whether this item sits outside its container's main-axis `gap` on both sides (no gap is placed before it or
+/// directly after it; used by virtualized lists for zero-gap header and empty spacer slots). Not applied to
+/// `fits` overflow-ellipsis rows.
+pub fn Style::no_gap(self : Style) -> Bool {
+  self.flag(STYLE_NO_GAP)
+}
+
+///|
+pub fn Style::set_no_gap(self : Style, on : Bool) -> Unit {
+  self.set_flag(STYLE_NO_GAP, on)
+}
+
+///|
+/// Whether no main-axis `gap` is placed directly before this item while still allowing a gap after it before the
+/// next item (used by virtualized lists for continuation slices of a multi-slice key).
+pub fn Style::no_gap_before(self : Style) -> Bool {
+  self.flag(STYLE_NO_GAP_BEFORE)
+}
+
+///|
+pub fn Style::set_no_gap_before(self : Style, on : Bool) -> Unit {
+  self.set_flag(STYLE_NO_GAP_BEFORE, on)
+}
+
+///|
 pub fn Style::cut_least(self : Style) -> Double {
   self.extra_dims.cut_least
 }

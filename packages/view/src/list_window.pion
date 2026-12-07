@@ -45,6 +45,8 @@ struct Column[K] {
   mut upto : Int
   mut refills : Int
   mut start : Double
+  mut gap : Double
+  gap_pre : Array[Int]
 }
 
 ///|
@@ -63,6 +65,8 @@ fn Column::new[K]() -> Column[K] {
     upto: 0,
     refills: 0,
     start: 0.0,
+    gap: 0.0,
+    gap_pre: [],
   }
 }
 
@@ -72,6 +76,61 @@ fn Column::start_at[K](self : Column[K], h : Double) -> Unit {
   if h != self.start {
     self.start = h
     self.told = self.told + 1
+  }
+}
+
+///|
+/// Main-axis gap between adjacent blocks (on the grid, as flex lays them out): every top read anew when it changes.
+fn Column::set_gap[K](self : Column[K], gap : Double) -> Unit {
+  if gap != self.gap {
+    self.gap = gap
+    self.told = self.told + 1
+  }
+}
+
+///|
+/// Number of inter-key gaps preceding block `i` (equals `i` for unsliced lists; skips intra-key continuation slices).
+fn Column::gaps_before[K](self : Column[K], i : Int) -> Int {
+  if self.gap_pre.is_empty() {
+    i
+  } else if i <= 0 {
+    0
+  } else if i < self.gap_pre.length() {
+    self.gap_pre[i]
+  } else {
+    self.gap_pre[self.gap_pre.length() - 1]
+  }
+}
+
+///|
+/// Whether block `i` starts a new key after a preceding block (i.e. carries a `gap` directly above it).
+fn Column::has_gap_before[K](self : Column[K], i : Int) -> Bool {
+  if i <= 0 || i >= self.keys.length() {
+    false
+  } else if self.gap_pre.is_empty() {
+    true
+  } else {
+    self.gap_pre[i] > self.gap_pre[i - 1]
+  }
+}
+
+///|
+/// Recompute prefix gap counts from index `from` onward for a sliced list (`is_key_start(k)` is true for slice 0).
+fn Column::update_gap_pre[K](self : Column[K], from : Int, is_key_start : (K) -> Bool) -> Unit {
+  let n = self.keys.length()
+  if self.gap_pre.length() > n {
+    self.gap_pre.truncate(n)
+  }
+  while self.gap_pre.length() < n {
+    self.gap_pre.push(0)
+  }
+  let start = if from > 0 && from < n { from } else { 0 }
+  for i in start..<n {
+    self.gap_pre[i] = if i == 0 {
+      0
+    } else {
+      self.gap_pre[i - 1] + (if is_key_start(self.keys[i]) { 1 } else { 0 })
+    }
   }
 }
 
@@ -217,8 +276,9 @@ fn Column::top[K](self : Column[K], i : Int) -> Double {
       lo = mid
     }
   }
+  let raw = acc + self.gaps_before(i).to_double() * self.gap
   let g = self.grid
-  let t = self.start + (if g > 0.0 { (acc * g + 0.5).floor() / g } else { acc })
+  let t = self.start + (if g > 0.0 { (raw * g + 0.5).floor() / g } else { raw })
   self.tops[i] = t
   self.tops_at[i] = self.told
   t
@@ -242,7 +302,7 @@ fn Column::top_summed[K](self : Column[K], i : Int) -> Double {
       lo = mid
     }
   }
-  self.start + acc
+  self.start + acc + self.gaps_before(i).to_double() * self.gap
 }
 
 ///|
@@ -270,8 +330,9 @@ fn Column::first_past[K](self : Column[K], y : Double) -> Int {
   let y = y - self.start
   let n = self.keys.length()
   let g = self.grid
+  let gap = self.gap
   let on_grid = fn(t : Double) { if g > 0.0 { (t * g + 0.5).floor() / g } else { t } }
-  if n == 0 || on_grid(self.sums[1]) <= y {
+  if n == 0 || on_grid(self.sums[1] + self.gaps_before(n - 1).to_double() * gap) <= y {
     return n
   }
   let mut acc = 0.0
@@ -281,7 +342,9 @@ fn Column::first_past[K](self : Column[K], y : Double) -> Int {
   while node < self.cap {
     let mid = (lo + hi) / 2
     let right = acc + self.sums[2 * node]
-    if on_grid(right) > y {
+    let count_left = if mid < n { mid } else { n }
+    let left_foot = right + self.gaps_before(count_left - 1).to_double() * gap
+    if on_grid(left_foot) > y {
       node = 2 * node
       hi = mid
     } else {
@@ -448,7 +511,8 @@ fn Places::foot[K](self : Places[K]) -> Double {
   if self.froms.is_empty() && self.tail_spans.is_empty() {
     return if n == 0 { self.col.start } else { self.col.top(n - 1) + self.col.h(n - 1) }
   }
-  let t = self.col.start + self.col.sums[1] - self.left_over(n)
+  let gaps = if n > 1 { self.col.gaps_before(n - 1).to_double() * self.col.gap } else { 0.0 }
+  let t = self.col.start + self.col.sums[1] + gaps - self.left_over(n)
   let g = self.col.grid
   if g > 0.0 {
     (t * g + 0.5).floor() / g
@@ -637,8 +701,13 @@ fn flip_row_drawn_span(ay : Double, ah : Double, dy : Double, dh : Double, is_gr
 /// on any of them; View::list_item_span: the stretch down the window they take together). `keep_first_slice`: a key
 /// whose first slice is kept while any of its later ones has a slot, laid where it rests taking no room, what it holds
 /// held at a top (View::sticky) pushed up by the foot of the key's last slice, not its own.
-pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, K) -> Unit, est? : Double, est_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (K) -> Option[Int], make_reused? : (View, () -> K) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), slices? : (K) -> Int, make_slice? : (View, K, Int) -> Unit, reused_slice? : (K, Int) -> Option[Int], make_reused_slice? : (View, () -> K, () -> Int) -> Unit, keep_first_slice? : (K) -> Bool) -> View {
+/// `gap` / `gap_by`: constant or reactive vertical spacing (in points) placed strictly between adjacent keys
+/// (never before the first item, never between `head` and the first item, never between slices of the same key when
+/// `slices` is used, and never after the last item; non-positive, NaN, or infinite values clamp to `0.0`). `gap_by`
+/// takes precedence over `gap` when provided.
+pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, K) -> Unit, est? : Double, est_by? : () -> Double, gap? : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (K) -> Option[Int], make_reused? : (View, () -> K) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), slices? : (K) -> Int, make_slice? : (View, K, Int) -> Unit, reused_slice? : (K, Int) -> Option[Int], make_reused_slice? : (View, () -> K, () -> Int) -> Unit, keep_first_slice? : (K) -> Bool) -> View {
   let est = est.unwrap_or(80.0)
+  let gap = gap.unwrap_or(0.0)
   let heights_version = match heights_version { Some(v) => v, None => fn() { 0 } }
   let top_covered = match top_covered { Some(v) => v, None => fn() { 0.0 } }
   let holds = match holds { Some(v) => v, None => fn(_) { true } }
@@ -683,7 +752,7 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
     (true, Some(ms)) => fn(v, i) { ms(sl.lent_to(v, place.at, fn() { i }), k(i), sl.slice_of(i)) }
     (true, None) => fn(v, i) { make(sl.lent_to(v, place.at, fn() { i }), k(i)) }
     _ => fn(v, i) { make(v, k(i)) }
-  }, est=est, est_by?=est_by, heights_version=heights_version, slop?=slop, bar?=bar, top_covered=top_covered, bar_clear?=bar_clear, holds=fn(i) { holds(k(i)) }, follows=follows, from_end=from_end, comes=fn(i) { comes(k(i)) }, goes=fn(i) { goes(k(i)) }, leaves_room=fn(i) { leaves_room(k(i)) }, comes_whole=fn(i) { comes_whole(k(i)) }, comes_way=fn(i) { comes_way(k(i)) }, reorders=fn(i) { reorders(k(i)) }, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused?=match (sliced, reused_slice) {
+  }, est=est, est_by?=est_by, gap=gap, gap_by?=gap_by, heights_version=heights_version, slop?=slop, bar?=bar, top_covered=top_covered, bar_clear?=bar_clear, holds=fn(i) { holds(k(i)) }, follows=follows, from_end=from_end, comes=fn(i) { comes(k(i)) }, goes=fn(i) { goes(k(i)) }, leaves_room=fn(i) { leaves_room(k(i)) }, comes_whole=fn(i) { comes_whole(k(i)) }, comes_way=fn(i) { comes_way(k(i)) }, reorders=fn(i) { reorders(k(i)) }, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused?=match (sliced, reused_slice) {
     (true, Some(rs)) => Some(fn(i) { rs(k(i), sl.slice_of(i)) })
     _ => collections::opt_map(reused, fn(f) { fn(i) { f(k(i)) } })
   }, make_reused?=match (sliced, make_reused_slice, make_reused) {
@@ -723,10 +792,11 @@ pub fn View::reused_kind(self : View) -> Option[Int] {
 /// more shows. So a list's rows are the same make put by and taken, never made and let go as the list is scrolled, and
 /// a page writes no second make for it. The rest is View::scrolls_window's. Over View::scrolls_window_ids as that is,
 /// so compiled once whatever its keys.
-pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, () -> K) -> Unit, shape? : (K) -> Int, reuses? : (K) -> Bool, est? : Double, est_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit)) -> View {
+pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, () -> K) -> Unit, shape? : (K) -> Int, reuses? : (K) -> Bool, est? : Double, est_by? : () -> Double, gap? : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit)) -> View {
   let shape = match shape { Some(v) => v, None => fn(_) { 0 } }
   let reuses = match reuses { Some(v) => v, None => fn(_) { true } }
   let est = est.unwrap_or(80.0)
+  let gap = gap.unwrap_or(0.0)
   let heights_version = match heights_version { Some(v) => v, None => fn() { 0 } }
   let top_covered = match top_covered { Some(v) => v, None => fn() { 0.0 } }
   let holds = match holds { Some(v) => v, None => fn(_) { true } }
@@ -757,7 +827,7 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
     fn(v, i) {
       let key = k(i)
       make(v, fn() { key })
-    }, est=est, est_by?=est_by, heights_version=heights_version, slop?=slop, bar?=bar, top_covered=top_covered, bar_clear?=bar_clear, holds=fn(i) { holds(k(i)) }, follows=follows, from_end=from_end, comes=fn(i) { comes(k(i)) }, goes=fn(i) { goes(k(i)) }, leaves_room=fn(i) { leaves_room(k(i)) }, comes_whole=fn(i) { comes_whole(k(i)) }, comes_way=fn(i) { comes_way(k(i)) }, reorders=fn(i) { reorders(k(i)) }, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused=fn(i) {
+    }, est=est, est_by?=est_by, gap=gap, gap_by?=gap_by, heights_version=heights_version, slop?=slop, bar?=bar, top_covered=top_covered, bar_clear?=bar_clear, holds=fn(i) { holds(k(i)) }, follows=follows, from_end=from_end, comes=fn(i) { comes(k(i)) }, goes=fn(i) { goes(k(i)) }, leaves_room=fn(i) { leaves_room(k(i)) }, comes_whole=fn(i) { comes_whole(k(i)) }, comes_way=fn(i) { comes_way(k(i)) }, reorders=fn(i) { reorders(k(i)) }, at_once=at_once, flips=flips, place=place.at, near_foot?=near_foot, near_top?=near_top, reused=fn(i) {
       let key = k(i)
       if reuses(key) {
         Some(shape(key))
@@ -773,10 +843,11 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
 ///|
 /// Minimal virtualized recycled list entry point: thin generic shell over `View::scrolls_reused` that creates a
 /// `Scroll::list()` when `scroll` is omitted and applies `View::fill()` by default (`fill=true`) so the list fills
-/// remaining flex room without overflowing its parent.
-
-pub fn View::list_reused[K : collections::Hash + Eq + collections::MapKey](self : View, keys : () -> Array[K], make : (View, () -> K) -> Unit, scroll? : Scroll, est? : Double, shape? : (K) -> Int, bar? : ScrollBar, at_once? : Bool, fill? : Bool, head? : (View) -> Unit, foot? : (View) -> Unit, place? : ListPlace[K], loc~ : String = "") -> View {
+/// remaining flex room without overflowing its parent. Optional `gap` / `gap_by` sets vertical spacing between adjacent
+/// item blocks (zero before the first item and zero after the last).
+pub fn View::list_reused[K : collections::Hash + Eq + collections::MapKey](self : View, keys : () -> Array[K], make : (View, () -> K) -> Unit, scroll? : Scroll, est? : Double, gap? : Double, gap_by? : () -> Double, shape? : (K) -> Int, bar? : ScrollBar, at_once? : Bool, fill? : Bool, head? : (View) -> Unit, foot? : (View) -> Unit, place? : ListPlace[K], loc~ : String = "") -> View {
   let est = est.unwrap_or(44.0)
+  let gap = gap.unwrap_or(0.0)
   let shape = match shape { Some(v) => v, None => fn(_) { 0 } }
   let at_once = at_once.unwrap_or(false)
   let fill = fill.unwrap_or(true)
@@ -789,13 +860,13 @@ pub fn View::list_reused[K : collections::Hash + Eq + collections::MapKey](self 
     Some(s) => s
     Option::None => Scroll::list()
   }
-  self.scrolls_reused(s, keys, make, shape=shape, est=est, bar?=bar, at_once=at_once, place?=place, head?=head, foot?=foot)
+  self.scrolls_reused(s, keys, make, shape=shape, est=est, gap=gap, gap_by?=gap_by, bar?=bar, at_once=at_once, place?=place, head?=head, foot?=foot)
 }
 
 ///|
 /// View::scrolls_window's work, of its keys by their numbers (ListKeys): compiled once, not once for every type of key
 /// a page's list holds (11 of it were 26 MB of a program's C).
-fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], make : (View, Int) -> Unit, est~ : Double, est_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, top_covered~ : () -> Double, bar_clear? : () -> (Double, Double), holds~ : (Int) -> Bool, follows~ : () -> Bool, from_end~ : Bool, comes~ : (Int) -> Bool, goes~ : (Int) -> Bool, leaves_room~ : (Int) -> Bool, comes_whole~ : (Int) -> Bool, comes_way~ : (Int) -> Option[(Double, (Double) -> Double)], reorders~ : (Int) -> Bool, at_once~ : Bool, flips~ : Bool, place~ : PlaceAt, near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (Int) -> Option[Int], make_reused? : (View, () -> Int) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear~ : () -> Double, end_room~ : () -> Double, bands? : (() -> Array[ListBand[Int]], (View, () -> ListBand[Int]) -> Unit), keep_first? : (Int) -> Bool, slice_ends? : (Int) -> (Int, Int)) -> View {
+fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], make : (View, Int) -> Unit, est~ : Double, est_by? : () -> Double, gap~ : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, top_covered~ : () -> Double, bar_clear? : () -> (Double, Double), holds~ : (Int) -> Bool, follows~ : () -> Bool, from_end~ : Bool, comes~ : (Int) -> Bool, goes~ : (Int) -> Bool, leaves_room~ : (Int) -> Bool, comes_whole~ : (Int) -> Bool, comes_way~ : (Int) -> Option[(Double, (Double) -> Double)], reorders~ : (Int) -> Bool, at_once~ : Bool, flips~ : Bool, place~ : PlaceAt, near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (Int) -> Option[Int], make_reused? : (View, () -> Int) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear~ : () -> Double, end_room~ : () -> Double, bands? : (() -> Array[ListBand[Int]], (View, () -> ListBand[Int]) -> Unit), keep_first? : (Int) -> Bool, slice_ends? : (Int) -> (Int, Int)) -> View {
   let heights_version = match heights_version { Some(v) => v, None => fn() { 0 } }
 
   guard self.live() is Some(_) else { return self }
@@ -1154,6 +1225,15 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
   }
   let laid_est = signals::ref_new(-1.0)
+  let clamp_gap = fn(v : Double) -> Double {
+    if v > 0.0 && !v.is_nan() && !v.is_inf() { v } else { 0.0 }
+  }
+  let gap_static = clamp_gap(gap)
+  let gap_now = match gap_by {
+    Some(f) => fn() { clamp_gap(f()) }
+    Option::None => fn() { gap_static }
+  }
+  let laid_gap = signals::ref_new(-1.0)
   self.reacts(fn() { (room_w.get(), self.words_redone(), heights_version()) }, fn(_) {
     let gone = collections::ordered_map_keys_iter(heights).filter(fn(k) { !collections::ordered_map_contains_mapkey(showing, k) }).collect()
     if gone.length() > 0 {
@@ -1375,11 +1455,15 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let g = self.tree.rows_grid_now()
     let cur_est = est_now()
     let est_changed = laid_est.v >= 0.0 && cur_est != laid_est.v
+    let raw_gap = gap_now()
+    let cur_gap = if raw_gap > 0.0 { rows_slot_on(raw_gap, g) } else { 0.0 }
+    let gap_changed = laid_gap.v >= 0.0 && cur_gap != laid_gap.v
     if physical_equal(ks, laid_keys.v) && g == laid_grid.v && column.length() == ks.length() {
-      laid_changed.v = !heights_changed.is_empty() || est_changed
+      laid_changed.v = !heights_changed.is_empty() || est_changed || gap_changed
       if laid_changed.v {
         laid_rev.v = laid_rev.v + 1
       }
+      column.set_gap(cur_gap)
       if est_changed {
         let est_slot = rows_slot_on(cur_est, g)
         for i in 0..<column.length() {
@@ -1450,7 +1534,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         }
         _ => ()
       }
+      let old_gap = column.gap
       let p = column.refill(ks, g)
+      if slice_ends is Some(ends) {
+        column.update_gap_pre(p, fn(k) { ends(k).0 == k })
+      }
+      column.set_gap(cur_gap)
       // (its keys changed by data, one of them another or as many no more: what its bar's thumb shows changes with them,
       // in the frame that takes them; the same keys given again as another array are no change)
       if keys_other(was, ks, p) {
@@ -1616,7 +1705,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             let (lk, old_top, old_h) = m
             if !collections::ordered_map_contains_mapkey(laid_at, lk) && old_top + old_h <= anchor_foot + 0.5 {
               section_removed_above.set(lk, true)
-              removed_above = removed_above + old_h
+              removed_above = removed_above + old_h + old_gap
             }
           }
           let mut added_above = 0.0
@@ -1631,7 +1720,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 if !collections::ordered_map_contains_mapkey(sec_was_set, nk) && column.top(j) + sec_old_off + column.h(j) <= anchor_foot + 0.5 {
                   came_curtain.remove(nk)
                   came_by_data.v.remove(nk)
-                  added_above = added_above + column.h(j)
+                  added_above = added_above + column.h(j) + column.gap
                 }
                 j = j + 1
               }
@@ -2017,6 +2106,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     laid_grid.v = g
     laid_est.v = cur_est
+    laid_gap.v = cur_gap
     heights_changed.clear()
     column
   }, same=fn(_, _) {
@@ -2078,9 +2168,37 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         match collections::ordered_map_get_mapkey(laid_at, w.1) {
           Some(i) if i < n => {
             let h = all.h(i)
-            let now = rows_way_on(st, flex::come_tall_at(st, h, at), st.come_to() * h, at, g)
-            froms.push(i + 1)
-            lefts.push(h - now)
+            let raw_now = flex::come_tall_at(st, h, at)
+            let now = rows_way_on(st, raw_now, st.come_to() * h, at, g)
+            if all.gap > 0.0 && n > 1 && (i == 0 || all.has_gap_before(i)) {
+              let k_here = if st.come_fill() {
+                if h > 0.0 { dclamp(raw_now / h, 0.0, 1.0) } else { 1.0 }
+              } else {
+                1.0
+              }
+              let gap_now = if k_here <= 0.0 { 0.0 } else { rows_slot_on(all.gap * k_here, g) }
+              let gap_left = all.gap - gap_now
+              if gap_left != 0.0 {
+                if i > 0 {
+                  froms.push(i)
+                  lefts.push(gap_left)
+                  froms.push(i + 1)
+                  lefts.push(h - now)
+                } else if all.has_gap_before(1) {
+                  froms.push(i + 1)
+                  lefts.push((h - now) + gap_left)
+                } else {
+                  froms.push(i + 1)
+                  lefts.push(h - now)
+                }
+              } else {
+                froms.push(i + 1)
+                lefts.push(h - now)
+              }
+            } else {
+              froms.push(i + 1)
+              lefts.push(h - now)
+            }
             own_at.push(i)
             own_h.push(now)
           }
@@ -2096,15 +2214,33 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           }
           Option::None => n
         }
+        let raw_go = flex::come_tall_at(st, 0.0, at)
+        let go_h = rows_way_on(st, raw_go, 0.0, at, g)
+        let going_owns_gap = match slice_ends {
+          Some(ends) => ends(w.1).0 == w.1
+          Option::None => true
+        }
+        let go_gap = if all.gap > 0.0 && n > 0 && going_owns_gap {
+          let k_go = if st.come_fill() {
+            let denom = if st.come_whole() > 0.0 { st.come_whole() } else { st.come_from() }
+            if denom > 0.0 { dclamp(raw_go / denom, 0.0, 1.0) } else { 0.0 }
+          } else {
+            1.0
+          }
+          if k_go <= 0.0 { 0.0 } else { rows_slot_on(all.gap * k_go, g) }
+        } else {
+          0.0
+        }
         froms.push(i)
-        lefts.push(-rows_way_on(st, flex::come_tall_at(st, 0.0, at), 0.0, at, g))
+        lefts.push(-(go_h + go_gap))
       }
     }
     if !curtain_tail_spans.is_empty() {
       for sp in curtain_tail_spans {
         let (sa, sb, run) = sp
         if run.ends > t && sa <= sb && sb < n {
-          let tot = all.top_summed(sb) + all.h(sb) - all.top_summed(sa)
+          let extra_gap = if all.gap > 0.0 && !(sa == 0 && sb == n - 1) { all.gap } else { 0.0 }
+          let tot = all.top_summed(sb) + all.h(sb) - all.top_summed(sa) + extra_gap
           tail_spans.push((sa, sb, tot))
         }
       }
@@ -5048,10 +5184,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 Option::None => e0
               }
               // (less what stays under the keys come, as tall as it is now: it keeps its place against the column's end)
+              let col_gap = all.col.gap
               let mut stays = 0.0
               for u in under {
                 match collections::ordered_map_get_mapkey(laid_at, u) {
-                  Some(ui) if ui < all.length() => stays = stays + all.h(ui)
+                  Some(ui) if ui < all.length() => stays = stays + all.h(ui) + col_gap
                   _ => ()
                 }
               }
@@ -5066,8 +5203,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   continue
                 }
                 let st = m.flex.style
-                let from = dmax(dmin(h, given), 0.0)
-                given = given - from
+                let unit = h + col_gap
+                let take = dmax(dmin(unit, given), 0.0)
+                given = given - take
+                let from = if col_gap > 0.0 && unit > 0.0 { h * (take / unit) } else { take }
                 guard from > st.come_from() + 0.001 else { continue }
                 let come = st.come_mut()
                 come.come_from = from
@@ -5955,7 +6094,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             if collections::ordered_map_contains_mapkey(fade_settled, k) {
               fade_settled.remove(k)
               had_settled = true
-              settled_gone = settled_gone + collections::ordered_map_get_mapkey(heights, k).unwrap_or(0.0)
+              let g_add = if column.gap > 0.0 && ks.length() > 0 { column.gap } else { 0.0 }
+              settled_gone = settled_gone + collections::ordered_map_get_mapkey(heights, k).unwrap_or(0.0) + g_add
             }
           }
           if had_settled {
@@ -5976,7 +6116,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           for k in gone_end {
             fade_settled.remove(k)
             if signals::untracked(fn() { leaves_room(k) }) {
-              gone = gone + collections::ordered_map_get_mapkey(heights, k).unwrap_or(0.0)
+              let g_add = if column.gap > 0.0 && ks.length() > 0 { column.gap } else { 0.0 }
+              gone = gone + collections::ordered_map_get_mapkey(heights, k).unwrap_or(0.0) + g_add
             } else {
               gave_back.v = true
             }
@@ -6166,7 +6307,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     self.tree.laid_now()
                     let mut came = 0.0
                     for k in flip_takes.v {
-                      came = came + collections::ordered_map_get_mapkey(heights, k).unwrap_or(est_now())
+                      let g_add = match collections::ordered_map_get_mapkey(laid_at, k) {
+                        Some(ki) if ki > 0 => column.gap
+                        _ => 0.0
+                      }
+                      came = came + collections::ordered_map_get_mapkey(heights, k).unwrap_or(est_now()) + g_add
                     }
                     flip_takes.v = []
                     let left = dmax(0.0, foot_room.untracked() - came)
@@ -6215,7 +6360,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             if !fix && flip_takes.v.length() > 0 {
               let mut came = 0.0
               for k in flip_takes.v {
-                came = came + collections::ordered_map_get_mapkey(heights, k).unwrap_or(est_now())
+                let g_add = match collections::ordered_map_get_mapkey(laid_at, k) {
+                  Some(ki) if ki > 0 => column.gap
+                  _ => 0.0
+                }
+                came = came + collections::ordered_map_get_mapkey(heights, k).unwrap_or(est_now()) + g_add
               }
               flip_takes.v = []
               let left = dmax(0.0, foot_room.untracked() - came)
@@ -6306,12 +6455,29 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 } else {
                   let ks_s = get_ks_set()
                   let mut any_goes = false
+                  let mut any_offscreen_goes = false
                   for let mut wi = 0; wi < was.length(); wi = wi + 1 {
                     let k = was[wi]
-                    if !collections::ordered_map_contains_mapkey(ks_s, k) && collections::ordered_map_contains_mapkey(before, k) && signals::untracked(fn() { goes(k) }) {
-                      any_goes = true
-                      break
+                    if !collections::ordered_map_contains_mapkey(ks_s, k) && signals::untracked(fn() { goes(k) }) {
+                      if collections::ordered_map_contains_mapkey(before, k) {
+                        any_goes = true
+                        break
+                      }
+                      any_offscreen_goes = true
                     }
+                  }
+                  if !any_goes && any_offscreen_goes {
+                    // An offscreen deleted row (e.g. just past a gap at top/foot) can clamp scroll to 0 or `most`,
+                    // shifting surviving visible rows; animate that layout shift via FLIP instead of snapping.
+                    { let iter_off = collections::ordered_map_iter_lazy(before); while true { match (iter_off.next)() { Some((bk, b)) => {
+                      match collections::ordered_map_get_mapkey(after, bk) {
+                        Some(a) if (a.1 + collections::ordered_map_get_mapkey(before_dy, bk).unwrap_or(0.0) - b.1).abs() > 0.5 => {
+                          any_goes = true
+                          break
+                        }
+                        _ => ()
+                      }
+                    }, None => break } } }
                   }
                   any_goes || flip_order_changed(was, ks, get_was_set(), ks_s)
                 }
@@ -6924,7 +7090,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     for g in quiet {
       gone_quiet.set(g, true)
       floor_raise()
-      foot_room.set(foot_room.untracked() + slot_tall(g), loc="ui/src/view/list_window.pion:6885:7")
+      let g_add = if column.gap > 0.0 && column.length() > 0 { column.gap } else { 0.0 }
+      foot_room.set(foot_room.untracked() + slot_tall(g) + g_add, loc="ui/src/view/list_window.pion:6885:7")
     }
     if one_move_key.v is Some((_, kks, _, _)) && kks.contains(k) {
       came_row.set(k, row)
@@ -7080,7 +7247,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         if !counted {
           floor_raise()
           let h = self.tree.along_now(row.at, self.tree.cause_now())
-          foot_room.set(foot_room.untracked() + h, loc="ui/src/view/list_window.pion:7041:11")
+          let g_add = if column.gap > 0.0 && column.length() > 0 { column.gap } else { 0.0 }
+          foot_room.set(foot_room.untracked() + h + g_add, loc="ui/src/view/list_window.pion:7041:11")
         }
         return false
       }
@@ -7148,6 +7316,15 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   let out = self.scrolls(s, slop?=slop, bar?=bar, top_covered=top_covered, bar_clear?=bar_clear, fn(held) {
     held.padding(Live::By(fn() { (0.0, 0.0, 0.0, room_under() + s.tuck_room.get() + foot_room.get()) }))
+    if gap_by is Some(_) || gap_static > 0.0 {
+      held.gap(Live::By(fn() { laid.get().gap })) |> ignore
+    }
+    let set_spacer_no_gap = fn(v : View, st : flex::Style, on : Bool) {
+      if st.no_gap() != on {
+        st.set_no_gap(on)
+        self.tree.layout_marked_at(v.at)
+      }
+    }
     // (what its blocks hold that comes or goes down a column in them: kept, how long a press there set off goes, and in
     // its one way unless it is said at once)
     held.list_keeps_inner(held.at, !at_once && !flips)
@@ -7261,6 +7438,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       Some(make_head) =>
       // (as tall as where its keys start, what the page builds in it at its top)
       held.box(fn(o) {
+        self.tree.nodes[o.at].flex.style.set_no_gap(true)
         o.height(Live::By(fn() { Some(head_tall.get()) })).shrink(Live::Is(0.0))
         o.box(fn(h) {
           h.shrink(Live::Is(0.0))
@@ -7274,21 +7452,33 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     // (over the slots, as tall as the blocks over them are counted: on the grid, as their tops are)
     held.box(fn(o) {
+      let st = self.tree.nodes[o.at].flex.style
+      st.set_no_gap(true)
       if from_end && head is Some(_) {
         o.grow(Live::Is(1.0)) |> ignore
       }
-      o
-      .height(Live::By(fn() {
+      let top_spacer_state = fn() -> (Bool, Double) {
         let all = laid.get()
         match collections::arr_get(slot_keys.get(), 0) {
           Option::Some(k) =>
           match collections::ordered_map_get_mapkey(laid_at, k) {
-            Some(i) if i < all.length() => Some(all.top(i) - all.start)
-            _ => Some(0.0)
+            Some(i) if i < all.length() => {
+              if all.gap > 0.0 && all.has_gap_before(i) {
+                (false, dmax(0.0, all.top(i) - all.start - all.gap))
+              } else {
+                (true, all.top(i) - all.start)
+              }
+            }
+            _ => (true, 0.0)
           }
-          Option::None => Some(0.0)
+          Option::None => (true, 0.0)
         }
-      }))
+      }
+      if gap_by is Some(_) || gap_static > 0.0 {
+        o.reacts(fn() { top_spacer_state().0 }, fn(on) { set_spacer_no_gap(o, st, on) }, at_start=true)
+      }
+      o
+      .height(Live::By(fn() { Some(top_spacer_state().1) }))
       .shrink(Live::Is(0.0))
       |> ignore
     })
@@ -7515,6 +7705,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       // slot), the column laid out again, which measures it: Tree::alone_asks)
       .lays_out_alone()
       let slot_at = slot.at
+      // Continuation slices of a multi-slice key sit flush under their preceding slice (gap applies between keys only).
+      match slice_ends {
+        Some(ends) if ends(k).0 != k => self.tree.nodes[slot_at].flex.style.set_no_gap_before(true)
+        _ => ()
+      }
       // (its key's row: where a word in it is placed, View::row_place stops at it)
       self.tree.nodes[slot_at].set_draw_flag(node_each_row, true)
       // (its number as its slot is made: a key moved among them, its row split, numbered anew for the one opening where
@@ -7841,19 +8036,31 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     })
     // (under the slots, as tall as the blocks under them are counted)
     held.box(fn(o) {
-      o
-      .height(Live::By(fn() {
+      let st = self.tree.nodes[o.at].flex.style
+      st.set_no_gap(true)
+      let bot_spacer_state = fn() -> (Bool, Double) {
         let all = laid.get()
         let foot = counted(all).foot()
         match collections::arr_last(slot_keys.get()) {
           Option::Some(k) =>
           match collections::ordered_map_get_mapkey(laid_at, k) {
-            Some(i) if i < all.length() => Some(dmax(0.0, foot - (all.top(i) + all.h(i))))
-            _ => Some(foot - all.start)
+            Some(i) if i < all.length() => {
+              if i + 1 < all.length() && all.gap > 0.0 && all.has_gap_before(i + 1) {
+                (false, dmax(0.0, foot - (all.top(i) + all.h(i)) - all.gap))
+              } else {
+                (true, dmax(0.0, foot - (all.top(i) + all.h(i))))
+              }
+            }
+            _ => (true, foot - all.start)
           }
-          Option::None => Some(foot - all.start)
+          Option::None => (true, foot - all.start)
         }
-      }))
+      }
+      if gap_by is Some(_) || gap_static > 0.0 {
+        o.reacts(fn() { bot_spacer_state().0 }, fn(on) { set_spacer_no_gap(o, st, on) }, at_start=true)
+      }
+      o
+      .height(Live::By(fn() { Some(bot_spacer_state().1) }))
       .shrink(Live::Is(0.0))
       |> ignore
     })
