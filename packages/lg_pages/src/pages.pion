@@ -709,10 +709,11 @@ fn optics_inspector(
   if stacked {
     let build_mobile_body = fn(body : view::View) {
       let _ = body
-      .padding(view::Live::Is((14.0, 12.0, 14.0, 12.0)))
+      .padding(view::Live::Is((13.0, 12.0, 13.0, 13.0)))
       .gap(view::Live::Is(8.0))
       build_header_and_sliders(body, true)
-      // Merged compact bottom row: Grid toggle left, Reset + Publish right (concentric 28 - 12 = 16 with 32pt buttons)
+      // Merged compact bottom row: Grid toggle left, Reset + Publish right, each concentric with the panel's 28
+      // corner: the 30pt buttons 13 in (13 + 15), the 28pt toggle 14 in (centred in the row, 1 further in from the side)
       let _ = body.box(fn(foot) {
         let _ = foot
         .row(view::Live::Is(true))
@@ -721,7 +722,7 @@ fn optics_inspector(
         .gap(view::Live::Is(8.0))
         .padding(view::Live::Is((0.0, 2.0, 0.0, 0.0)))
         let _ = foot.box(fn(t_grid) {
-          let _ = t_grid.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = t_grid.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).margin(view::Live::Is((1.0, 0.0, 0.0, 0.0)))
           let _ = lg::liquid_toggle_node(
             t_grid,
             fn() { grid_on.get() },
@@ -763,7 +764,9 @@ fn optics_inspector(
       let _ = slot.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0)))
       let _ = slot.box(fn(insp) {
         if short_scr {
-          let _ = insp.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0))).clips(view::Live::Is(true))
+          // (as tall as what it holds, shrinking to the room left and scrolling past that: never taller than its
+          // content, so its foot row stays as far in from its foot corners as from its sides)
+          let _ = insp.shrink(view::Live::Is(1.0)).min_height(view::Live::Is(Some(0.0))).clips(view::Live::Is(true))
         }
         let _ = insp
         .radius(view::Live::Is(28.0))
@@ -772,10 +775,14 @@ fn optics_inspector(
         .glass(view::Live::By(fn() { Some(inspector_glass(lg::is_dark_in(insp))) }))
         .says(view::Live::Is(Some(view::said(view::Role::Group, label="Optical Parameters"))))
         if short_scr {
-          let sc = insp.scrolls(insp_scroll, fn(inner) {
-            build_mobile_body(inner)
-          }, slop=ui::touch_slop(), bar=ui::tree_scroll_bar())
-          let _ = sc.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0)))
+          // (the panel holds a port that scrolls, never scrolls itself: what scrolls passes its corners)
+          let _ = insp.box(fn(port) {
+            let _ = port.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0)))
+            let sc = port.scrolls(insp_scroll, fn(inner) {
+              build_mobile_body(inner)
+            }, slop=ui::touch_slop(), bar=ui::tree_scroll_bar())
+            let _ = sc.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0)))
+          })
         } else {
           build_mobile_body(insp)
         }
@@ -788,8 +795,9 @@ fn optics_inspector(
     let _ = insp
     .width(view::Live::Is(Some(348.0)))
     .shrink(view::Live::Is(0.0))
-    .radius(view::Live::Is(44.0))
-    .padding(view::Live::Is((20.0, 18.0, 20.0, 20.0)))
+    // (34 round, its 30pt buttons 19 in: concentric, 34 - 19 == 15)
+    .radius(view::Live::Is(34.0))
+    .padding(view::Live::Is((19.0, 18.0, 19.0, 19.0)))
     .gap(view::Live::Is(9.0))
     .shadow(view::Live::Is(lg::shadow_default))
     .shadow_outside(view::Live::Is(true))
@@ -1002,7 +1010,7 @@ fn optics_stage(
           let max_y = lg::clamp((rh() - prism_h) / 2.0 - 8.0, 0.0, 400.0)
           (lg::clamp(p.0, -max_x, max_x), lg::clamp(p.1, -max_y, max_y))
         }
-        let pad = if stacked { 13.0 } else { 20.0 }
+        let pad = if stacked { 14.0 } else { 20.0 }
         let _ = prism
         .over(view::Live::Is(true))
         .width(view::Live::By(fn() { Some(prism_w()) }))
@@ -1691,6 +1699,8 @@ fn merge_inspector(
           fn() { merge_ctrl.set_separated(!merge_ctrl.is_separated(), at=cause_at()) },
           tint=accent_vermilion,
           flat=true,
+          // (as tall as the Reset pill beside it: both 48pt capsules concentric with the panel's foot corners)
+          height=48.0,
         )
       })
       let _ = headless::button(
@@ -1808,7 +1818,7 @@ fn merge_stage(parent : view::View, merge_ctrl : lg::LiquidMerge, stacked : Bool
         let _ = hud_wrap
         .over(view::Live::Is(true))
         .points(view::Live::Is(false))
-        .padding(view::Live::Is((10.0, 10.0, 0.0, 0.0)))
+        .padding(view::Live::Is((12.0, 12.0, 0.0, 0.0)))
         .lines_up(view::Live::Is(Some(view::Along::Start)))
         let _ = hud_wrap.box(fn(pill) {
           let _ = pill

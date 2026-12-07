@@ -503,7 +503,7 @@ test "lg_segmented_flat_and_glass_track_priority_matrix" {
         fn(i : Int) -> Unit { sel_a.set(i) },
         width=140.0,
       )
-    })
+    }, height=38.0)
   })
   t_in.run_shown(springs_out)
   assert_no_nested_glass(t_in, label="segmented inside pill inherits flat")
@@ -521,7 +521,7 @@ test "lg_segmented_flat_and_glass_track_priority_matrix" {
         width=140.0,
         glass_track=true,
       )
-    })
+    }, height=38.0)
   })
   t_force.run_shown(springs_out)
   debug_assert(count_liquid_glass(t_force) == 2, "glass_track=true inside pill must force glass track (total 2)")
@@ -941,7 +941,7 @@ test "lg_popover_solid_no_resurrect_mid_reduced_motion_vertical_origin_hover_ink
           LiquidGroupAction::new(label=fn() { "Inner2" }, icon=fn(v, ink) { kit_sample_icon(v, 16.0, ink) }, press=fn() -> Unit { () }),
         ]
       })
-    })
+    }, height=36.0)
     outer_ref.v = Some(g)
   })
   t4.run_shown(springs_out)

@@ -130,9 +130,14 @@ pub fn liquid_text_field_node(
       .radius(match radius {
         Some(r) => view::Live::Is(r)
         None =>
-        match height_by {
-          Some(f) => view::Live::By(fn() { f() / 2.0 })
-          None => view::Live::Is(ctrl_input_r)
+        if is_flat {
+          // (a recessed field on a solid surface: a rounded rectangle, as a form's or a sidebar's filter field)
+          view::Live::Is(ctrl_input_flat_r)
+        } else {
+          match height_by {
+            Some(f) => view::Live::By(fn() { f() / 2.0 })
+            None => view::Live::Is(ctrl_input_r)
+          }
         }
       })
       .alpha(view::Live::By(fn() { if tf.disabled() { ctrl_disabled_alpha } else { 1.0 } }))
@@ -196,6 +201,7 @@ pub fn liquid_text_field_node(
           placeholder=placeholder,
           placeholder_by?=placeholder_by,
           font_size=ctrl_type_body,
+          line=ctrl_type_body * 1.4,
           max_lines=1,
           enter_sends=true,
           secret=secret,
@@ -381,6 +387,7 @@ pub fn liquid_search_bar_node(
           placeholder=placeholder,
           placeholder_by?=placeholder_by,
           font_size=ctrl_type_body,
+          line=ctrl_type_body * 1.4,
           max_lines=1,
           enter_sends=true,
           label=signals::untracked(label),

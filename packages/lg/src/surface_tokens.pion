@@ -171,6 +171,36 @@ pub fn is_flat_in(parent : view::View, flat : Option[Bool]) -> Bool {
   }
 }
 
+/// Say `v` is a surface enclosing what it holds: `radius` round, its content `inset` in from its edges. Content
+/// built under it (a `liquid_list_node`, a nested card) reads the inner concentric corner `radius - inset` through
+/// `enclosed_radius_in` and goes borderless instead of drawing a card inside the card. Rides on
+/// `View::corner_scope` (the tree's container-relative corner), so `View::concentric_radius` sees it too.
+pub fn lend_enclosed(v : view::View, radius : () -> Double, inset : Double) -> Unit {
+  v.corner_scope(radius, inset=fn() { inset }) |> ignore
+}
+
+/// The inner concentric corner left by the nearest enclosing surface (`lend_enclosed`: a drawer, sheet, dialog,
+/// popover, panel, card or disclosure), followed as it changes; `None` on a page's own canvas.
+fn enclosed_radius_by(parent : view::View) -> Option[() -> Double] {
+  match parent.container_corner() {
+    Some(_) =>
+    match parent.concentric_radius(fn() { 0.0 }) {
+      view::Live::By(f) => Some(f)
+      view::Live::Is(r) => Some(fn() { r })
+    }
+    None => None
+  }
+}
+
+/// The inner concentric corner (`concentric(outer_r, pad)`) left by the nearest enclosing surface
+/// (`lend_enclosed`), as it is now; `None` on a page's own canvas.
+pub fn enclosed_radius_in(parent : view::View) -> Option[Double] {
+  match enclosed_radius_by(parent) {
+    Some(f) => Some(signals::untracked(f))
+    None => None
+  }
+}
+
 /// Clean solid Content Layer card (`surface().card` or `card_secondary` + `0.5pt` `surface().separator`).
 /// Zero `Glass::liquid`, zero heavy outer shadow. Automatically lends `SurfaceContext::Content` to children.
 pub fn surface_card_node(
@@ -202,6 +232,7 @@ pub fn surface_card_node(
         None
       }
     }))
+    lend_enclosed(card, fn() { radius }, pad)
     body(card)
   })
 }

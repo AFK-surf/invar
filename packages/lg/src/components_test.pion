@@ -462,7 +462,7 @@ test "lg_toolbar_custom_spacing_divider_and_ghost_buttons" {
             )
           },
           height=40.0,
-          pad_x=8.0,
+          pad_x=4.0,
           gap=4.0,
         )
       },
@@ -757,7 +757,7 @@ test "lg_audit_glass_negative_detects_nested_glass" {
           let _ = inner
           .width(view::Live::Is(Some(120.0)))
           .height(view::Live::Is(Some(48.0)))
-          .radius(view::Live::Is(16.0))
+          .radius(view::Live::Is(8.0))
           .glass(view::Live::By(fn() { Some(lg_capsule_glass(is_dark_in(inner))) }))
         })
       })
@@ -803,6 +803,8 @@ test "lg_button_neutral_active_no_blue_fill" {
               active=fn() { true },
             )
           },
+          // (32pt buttons, 3pt in all round: concentric with the bar's capsule)
+          height=38.0,
         )
       },
       dark=dark,
@@ -854,7 +856,7 @@ test "lg_concentric_corner_ladder_and_sizing_invariants" {
   debug_assert(((dialog_radius - dialog_btn_inset) - button_h / 2.0).abs() < 0.01, "Dialog button concentric: 24 - 9 == 15")
   debug_assert(((ovl_action_radius - ovl_action_pad) - ovl_action_item_radius).abs() < 0.01, "ActionSheet concentric: 22 - 6 == 16")
   debug_assert(((ovl_toast_radius - ovl_toast_pr) - ovl_toast_action_h / 2.0).abs() < 0.01, "Toast concentric: 20 - 6 == 14")
-  debug_assert(((ovl_list_radius - ovl_list_pad) - ovl_list_row_radius).abs() < 0.01, "List concentric: 24 - 6 == 18")
+  debug_assert(((ovl_list_radius - ovl_list_pad) - ovl_list_row_radius).abs() < 0.01, "List concentric: 18 - 6 == 12")
   debug_assert(((ovl_disc_radius - ovl_disc_pad) - ovl_disc_hdr_radius).abs() < 0.01, "Disclosure concentric: 22 - 6 == 16")
   debug_assert(((ctrl_chip_r - ctrl_chip_pad_rm) - ctrl_chip_rm_size / 2.0).abs() < 0.01, "Chip remove concentric: 13 - 4 == 9")
 }

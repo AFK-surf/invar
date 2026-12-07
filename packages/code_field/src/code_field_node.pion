@@ -112,7 +112,9 @@ pub fn code_field(
       let _ = body
       .grow(view::Live::Is(1.0))
       .shrink(view::Live::Is(1.0))
-      .padding(view::Live::Is((12.0, 10.0, 12.0, 10.0)))
+      // (as far in from the top and foot as from the sides: a highlighted first or last line stands concentric in a
+      // rounded editor card's corner, 4 round 12 in from a 16)
+      .padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
       body.each_of(
         fn() {
           let _ = cf.text()

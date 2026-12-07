@@ -496,6 +496,7 @@ pub fn TextField(
   into disabled~ : view::Live[Bool] = .Is(false),
   disabled_by? : () -> Bool,
   flat? : Bool,
+  radius? : Double,
   loc~ : String = "",
 ) -> view::View {
   liquid_text_field_node(
@@ -506,6 +507,7 @@ pub fn TextField(
     clearable=clearable,
     disabled=live_getter(disabled, disabled_by),
     flat?=flat,
+    radius?=radius,
     loc=loc,
   )
 }
@@ -1085,4 +1087,33 @@ pub fn Theme(
   loc~ : String = "",
 ) -> view::View {
   theme_node(parent, children, dark?=dark, dark_by?=dark_by, loc=loc)
+}
+
+/// 35. Grouped list of rows (`LiquidListRow`: icon, title, subtitle, trailing value, chevron). A grouped card on a
+/// page's canvas; borderless (`flat`) by default inside a drawer, sheet, dialog, popover, panel or card, its rows
+/// concentric with that surface's inner corner.
+pub fn List(
+  parent : view::View,
+  rows~ : () -> Array[LiquidListRow],
+  into header~ : view::Live[String] = .Is(""),
+  header_by? : () -> String,
+  into footer~ : view::Live[String] = .Is(""),
+  footer_by? : () -> String,
+  dividers? : Bool,
+  flat? : Bool,
+  glass~ : Bool = false,
+  radius? : Double,
+  loc~ : String = "",
+) -> view::View {
+  liquid_list_node(
+    parent,
+    rows,
+    header=live_getter(header, header_by),
+    footer=live_getter(footer, footer_by),
+    dividers?=dividers,
+    flat?=flat,
+    glass=glass,
+    radius?=radius,
+    loc=loc,
+  )
 }

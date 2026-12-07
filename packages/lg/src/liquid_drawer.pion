@@ -227,6 +227,7 @@ pub fn liquid_drawer_node(
             .clips(view::Live::Is(true))
             .offset(view::Live::By(fn() { (slide.shown(card), 0.0) }))
             .lends(surface_context_lent, SurfaceContext::Content)
+            lend_enclosed(card, fn() { radius }, body_pad)
             // Full-card drag handle managed by `headless::drawer` (rubber-band over-pull, velocity & reverse-flick guard).
             let _ = card.box(
               loc=loc,

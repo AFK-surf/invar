@@ -1868,6 +1868,7 @@ fn popover_attach_pill_trigger_morph(
         }
       }),
     )
+    lend_enclosed(content_box, fn() { radius }, pad)
     content_look(content_box)
   })
 }
@@ -1961,6 +1962,7 @@ pub fn liquid_popover_node(
           content_box
           .padding(view::Live::Is((pad, pad, pad, pad)))
           .lends(surface_context_lent, SurfaceContext::Content)
+          lend_enclosed(content_box, fn() { radius }, pad)
           content_look(content_box)
         })
       }

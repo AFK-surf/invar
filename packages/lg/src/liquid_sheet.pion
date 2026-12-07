@@ -529,6 +529,8 @@ pub fn liquid_sheet_node(
               b
               .padding(view::Live::Is((ovl_sheet_pad, 0.0, ovl_sheet_pad, ovl_sheet_pad)))
               .margin(view::Live::Is((0.0, 4.0, 0.0, 0.0)))
+              // (the resting corner the body sits in: a compact island's, else a regular sheet's)
+              lend_enclosed(b, fn() { if is_compact() { ovl_sheet_compact_radius } else { ovl_sheet_radius } }, ovl_sheet_pad)
               body(b)
             })
             match footer {
@@ -641,6 +643,7 @@ pub fn liquid_action_sheet_node(
               .padding(view::Live::Is((ovl_action_pad, ovl_action_pad, ovl_action_pad, ovl_action_pad)))
               .radius(view::Live::Is(ovl_action_radius))
               .lends(surface_context_lent, SurfaceContext::Content)
+              lend_enclosed(card, fn() { ovl_action_radius }, ovl_action_pad)
               lg_apply_glass_surface(card, fn() { lg_sheet_glass(is_dark_in(card)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(card)) })
               let has_header = title() != "" || message() != ""
               if has_header {

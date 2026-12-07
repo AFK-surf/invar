@@ -26,7 +26,7 @@ test "jsx: desktop control panel showcase with zero nested glass" {
           </BarPillGroup>
         }}
       />
-      <Panel in={root} gap={10.0} label="Controls">
+      <Panel in={root} radius={22.0} gap={10.0} label="Controls">
         <Badge label_by=>{ "电量 \{pct.get()}%" } tone={.Success} dot />
         <CountBadge count_by=>{ synced.get() + 3 } tone={.Danger} />
         <Toggle on_by=>{ wifi.get() } on_change={fn(v : Bool) { wifi.set(v) }} label="Wi-Fi" />
@@ -139,7 +139,7 @@ test "jsx: single-prop into Live[T] + bare bool + backward-compat *_by" {
     fn(root : view::View) -> Unit {
       root.pad_all(12.0).gap_px(10.0)
       <NavBar in={root} title={title_ro} subtitle=>{"Live \{pct.get()}%"} />
-      <Panel in={root} gap={8.0} label={title}>
+      <Panel in={root} radius={22.0} gap={8.0} label={title}>
         <Badge label=>{"Done: \{pct.get()}"} tone={.Accent} dot />
         <Badge label={title} tone={.Neutral} />
         <Badge label={.Is("RawBadge")} tone={.Success} />

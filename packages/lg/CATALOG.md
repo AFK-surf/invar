@@ -174,8 +174,9 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 - **签名**：`pub fn liquid_card_node(parent : view::View, w : Double, h : Double, label : () -> String, content~ : (view::View) -> Unit = fn(_v) { () }, radius~ : Double = tile_size / 2.0, angle~ : Double = 45.0, floating~ : Bool = false, press? : () -> Unit, light? : InteractiveHighlight, loc~ : String = "") -> view::View`
 
 ### 12. `lg::liquid_list_node` & `lg::LiquidListRow`
-- **适用场景**：设置页与分组列表容器（默认 `glass=false` 为干净实色苹果分组卡片，内置同心圆角 `r=24, pad=6 -> row r=18` 与无悬空分割线；玻璃弹层/抽屉内部传 `flat=true`；仅悬浮弹层独立列表显式传 `glass=true`）。
-- **签名**：`pub fn liquid_list_node(parent : view::View, rows : () -> Array[LiquidListRow], header~ : () -> String = fn() { "" }, footer~ : () -> String = fn() { "" }, dividers~ : Bool = true, flat~ : Bool = false, glass~ : Bool = false, loc~ : String = "") -> view::View`
+- **适用场景**：设置页与分组列表容器。页面画布上默认 `glass=false` 为干净实色苹果分组卡片（同心圆角 `r=18, pad=6 -> row r=12`，默认带行间分割线）；在 Drawer / Sheet / Dialog / Popover / Panel / SurfaceCard / Disclosure 内省略 `flat` 即自动无外框（不画 ground/edge，杜绝卡片套卡片），行圆角取 `min(12, 容器内侧同心圆角)`（Drawer 内 `min(12, 27 - 12) = 12`），默认无分割线、行距 2pt，header 与行文字左对齐；显式 `flat=false` 时卡片圆角夹紧到容器内侧圆角、行圆角随之同心。仅悬浮弹层独立列表显式传 `glass=true`。
+- **行对齐**：行最小高 40pt，`py = (40 - 19.6) / 2 = 10.2`，单行严格上下居中；`Along::Start` 让折行标题与 `subtitle` 多行行的 icon / value / chevron 对齐首行（icon `0.8`、chevron `2.8`、value 按 `ui::line_baseline` 落在标题基线上）。
+- **签名**：`pub fn liquid_list_node(parent : view::View, rows : () -> Array[LiquidListRow], header~ : () -> String = fn() { "" }, footer~ : () -> String = fn() { "" }, dividers? : Bool, flat? : Bool, glass~ : Bool = false, radius? : Double, loc~ : String = "") -> view::View`；JSX：`<lg::List rows={...} header="..." flat? dividers? radius? />`
 
 ### 13. `lg::liquid_disclosure_node` / `<lg::Disclosure>`
 - **适用场景**：可展开/收起折叠面板（默认 `glass=false` 为干净实色苹果卡片，同心圆角 `r=22 -> header r=16`；悬浮弹层内显式传 `glass=true`）。
@@ -192,7 +193,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 ## 四、菜单、选择、表单与反馈（Menus, Controls, Inputs & Feedback）
 
 - **菜单与选择**：`liquid_menu_node`、`liquid_menu_button_node`、`liquid_menu_panel_node`、`liquid_select_node`、`liquid_segmented_node` / `<lg::Segmented>`、`liquid_swatch_grid_node`、`liquid_color_picker_node`
-- **表单与控件**：`liquid_text_field_node` / `<lg::TextField>`、`liquid_search_bar_node` / `<lg::SearchBar>`、`liquid_toggle_node` / `<lg::Toggle>`、`liquid_slider_node` / `<lg::Slider>`、`liquid_checkbox_node` / `<lg::Checkbox>`、`liquid_radio_group_node`、`liquid_stepper_node` / `<lg::Stepper>`、`liquid_chip_node` / `<lg::Chip>`
+- **表单与控件**：`liquid_text_field_node` / `<lg::TextField>`（`flat=true` 默认 `10pt` 圆角矩形贴合抽屉/表单，悬浮玻璃态保持 `16pt` 全胶囊；`radius?` 可覆盖；行盒固定 `13.5 × 1.4`，各宿主一致垂直居中）、`liquid_search_bar_node` / `<lg::SearchBar>`、`liquid_toggle_node` / `<lg::Toggle>`、`liquid_slider_node` / `<lg::Slider>`、`liquid_checkbox_node` / `<lg::Checkbox>`、`liquid_radio_group_node`、`liquid_stepper_node` / `<lg::Stepper>`、`liquid_chip_node` / `<lg::Chip>`
 - **反馈**：`liquid_toast_node` / `<lg::Toast>`、`liquid_badge_node` / `<lg::Badge>`、`liquid_count_badge_node` / `<lg::CountBadge>`、`liquid_progress_bar_node` / `<lg::ProgressBar>`、`liquid_progress_ring_node` / `<lg::ProgressRing>`
 
 ---

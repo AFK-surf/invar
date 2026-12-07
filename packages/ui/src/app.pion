@@ -1214,6 +1214,20 @@ fn frame_build(c : Ctx, w : Double, h : Double) -> Int {
   c.moves_build_start()
   c.corner_ladder = c.theme.corner_ladder
   c.corner_fit = c.theme.corner_fit
+  // (a window's tree drawn in a theme of its own (set_tree_theme, Tester::tree's `theme`): the corner rule goes by its
+  // ladder and ranges, where it says them, as Ctx::with_theme has an old view's)
+  match signals::untracked(fn() { tree_theme_of.v.get() }) {
+    Some(provider) => {
+      let t = signals::untracked(fn() { provider.get() })
+      if t.corner_ladder.length() > 0 {
+        c.corner_ladder = t.corner_ladder
+      }
+      if t.corner_fit is Some(_) {
+        c.corner_fit = t.corner_fit
+      }
+    }
+    Option::None => ()
+  }
   c.lit_asked.clear()
   c.hand_chooses.clear()
   c.lit_apart = c.theme.lit_apart

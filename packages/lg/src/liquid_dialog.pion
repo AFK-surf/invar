@@ -79,6 +79,8 @@ pub fn liquid_dialog_shell_node(
 ) -> view::View {
   parent.box(loc=loc, fn(shell : view::View) -> Unit {
     shell.lends(surface_context_lent, SurfaceContext::Content)
+    // (the body lays itself out: what it holds starts at the shell's edge)
+    lend_enclosed(shell, fn() { radius }, 0.0)
     liquid_dialog_surface_decorate(
       shell,
       radius?=Some(radius),

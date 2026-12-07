@@ -288,8 +288,15 @@ pub let type_tab : Double = 11.0
 /// Compose's medium weight.
 pub let weight_medium : Int = 500
 
-/// UI theme in the catalog's look: its words and accent, no corner ladder (the catalog's corners are its own:
-/// capsules, a dialog's 48, a tile's 34).
+/// The corners `packages/lg` draws, roundest first: each surface's own corner and the concentric inner corners its
+/// padding leaves what it holds (a drawer's 27 less its 12 body pad, 15; a grouped list's 18 less its 6, 12; a sheet's
+/// 27 / 38 less its 20, 7 / 18; a card's 20 less its 16, 4), up to a hero card's 44. The window's tree checks every rounded box that stands in
+/// one of these corners against it (`ui::Tester::corner_faults`): an off-ladder corner, or a nested one that is not
+/// concentric with the corner it lies in, fails the test that draws it.
+pub let corner_ladder : Array[Double] = [44.0, 40.0, 38.0, 34.0, 32.0, 28.0, 27.0, 26.0, 24.0, 22.0, 20.0, 18.0, 16.0, 15.0, 12.0, 10.0, 8.0, 7.0, 6.0, 4.0]
+
+/// UI theme in the catalog's look: its words and accent, and `lg`'s corner ladder (`corner_ladder`; capsules and
+/// circles are round by their shape and stand outside it).
 pub fn ui_theme() -> ui::Theme {
   // (not is_dark(): with no say of the app's, that reads the tree's theme, which is this; the system's light or dark is
   // the window's then)
@@ -349,7 +356,7 @@ pub fn ui_theme() -> ui::Theme {
     text: base.text,
     leading: base.leading,
     radii: base.radii,
-    corner_ladder: [],
+    corner_ladder: corner_ladder.copy(),
     corner_fit: None,
     lit_apart: base.lit_apart,
     lit_reach: base.lit_reach,

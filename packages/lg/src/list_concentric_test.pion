@@ -1,0 +1,297 @@
+// Regression gates for grouped lists and text fields inside enclosing surfaces: no card inside a card, concentric
+// row corners, first-line centred rows, flat text field corners and line box, and the theme's corner ladder.
+
+import "ui"
+import "view"
+
+fn list_icon(kind : IconKind) -> (view::View, () -> Int64) -> Unit {
+  fn(v : view::View, ink : () -> Int64) -> Unit { icon_node(v, kind, size=18.0, ink=ink) |> ignore }
+}
+
+fn drawer_list_case(flat : Option[Bool]) -> ui::Tester {
+  set_dark(Some(false))
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      liquid_drawer_node(
+        root,
+        fn() { true },
+        fn() { () },
+        fn() { "Library" },
+        fn(b : view::View) -> Unit {
+          liquid_list_node(
+            b,
+            fn() {
+              [
+                LiquidListRow::new(title="Personal", icon=list_icon(IconKind::Home), active=true, on_press=fn() { () }),
+                LiquidListRow::new(title="Team Space", icon=list_icon(IconKind::Users), on_press=fn() { () }),
+              ]
+            },
+            header=fn() { "WORKSPACES" },
+            flat?=flat,
+          )
+          |> ignore
+          liquid_list_node(
+            b,
+            fn() {
+              [
+                LiquidListRow::new(title="Notifications", value="1", icon=list_icon(IconKind::Bell), chevron=true, on_press=fn() { () }),
+                LiquidListRow::new(
+                  title="Security",
+                  subtitle="Passkeys and sessions",
+                  value="2",
+                  icon=list_icon(IconKind::Lock),
+                  chevron=true,
+                  on_press=fn() { () },
+                ),
+              ]
+            },
+            header=fn() { "ACCOUNT" },
+            flat?=flat,
+          )
+          |> ignore
+        },
+        width=320.0,
+        scrim=false,
+      )
+      |> ignore
+    },
+    w=400.0,
+    h=680.0,
+    theme=ui_theme,
+    platform=0,
+    dark=false,
+  )
+  t.run_shown(1500.0)
+  t
+}
+
+fn said_all(lines : Array[String]) -> String {
+  let mut out = ""
+  for l in lines {
+    out = out + "\n  " + l
+  }
+  out
+}
+
+fn group_drawn(t : ui::Tester, name : String) -> view::Drawn {
+  match t.drawn_by_name(name, role=view::Role::Group) {
+    Some(d) => d
+    None => {
+      debug_assert(false, "expected list group '\{name}'")
+      panic()
+    }
+  }
+}
+
+fn row_drawn(t : ui::Tester, name : String) -> view::Drawn {
+  match t.drawn_by_name(name, role=view::Role::Button) {
+    Some(d) => d
+    None => {
+      debug_assert(false, "expected list row '\{name}'")
+      panic()
+    }
+  }
+}
+
+test "lg_list_in_drawer_is_borderless_with_concentric_rows" {
+  for flat in [None, Some(true)] {
+    let t = drawer_list_case(flat)
+    let label = match flat { Some(_) => "flat=true"; None => "flat omitted" }
+    // No card inside the drawer's card: the list draws no ground and no edge of its own.
+    for name in ["WORKSPACES", "ACCOUNT"] {
+      let g = group_drawn(t, name)
+      debug_assert((g.ground & 0xFFL) == 0L, "\{label}: \{name} list draws no ground inside the drawer, got \{g.ground}")
+      debug_assert(g.edge.0 == 0.0 || (g.edge.1 & 0xFFL) == 0L, "\{label}: \{name} list draws no edge inside the drawer")
+    }
+    // Rows no rounder than the drawer's inner concentric corner (27 - 12 == 15).
+    let inner = concentric(ovl_drawer_radius, ovl_drawer_pad)
+    for name in ["Personal", "Team Space", "Notifications", "Security"] {
+      let r = row_drawn(t, name)
+      debug_assert(r.radius <= inner + 0.01, "\{label}: row '\{name}' corner \{r.radius} must be <= \{inner}")
+      debug_assert((r.radius - dmin(ovl_list_row_radius, inner)).abs() < 0.01, "\{label}: row '\{name}' corner is min(12, 15)")
+    }
+    debug_assert(t.corner_faults().length() == 0, "\{label}: corner faults\{said_all(t.corner_faults())}")
+    assert_apple_ui(t, label="drawer list \{label}", allow_large_overlay=true)
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+test "lg_list_rows_centre_one_line_and_hang_multi_line_from_the_first" {
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      liquid_list_node(
+        page,
+        fn() {
+          [
+            LiquidListRow::new(title="General", icon=list_icon(IconKind::Settings), chevron=true, on_press=fn() { () }),
+            LiquidListRow::new(title="Appearance", value="Auto", icon=list_icon(IconKind::Sun), chevron=true, on_press=fn() { () }),
+            LiquidListRow::new(
+              title="Privacy",
+              subtitle="Data, permissions and tracking",
+              value="On",
+              icon=list_icon(IconKind::Lock),
+              chevron=true,
+              on_press=fn() { () },
+            ),
+          ]
+        },
+        header=fn() { "SETTINGS" },
+      )
+      |> ignore
+    },
+    w=420.0,
+    h=420.0,
+  )
+  t.run_shown(springs_out)
+  // the first line box sits ovl_list_row_py (10.2) below the row's top: one line centred in the 40pt row,
+  // a subtitle growing the row downward without moving the first line
+  debug_assert((ovl_list_row_py * 2.0 + ovl_list_first_line_h - ovl_list_row_min_h).abs() < 0.001, "10.2 + 19.6 + 10.2 == 40")
+  for name in ["General", "Appearance", "Privacy"] {
+    let r = row_drawn(t, name)
+    let (_, ty, _, th) = match t.rect_of(name) {
+      Some(rect) => rect
+      None => {
+        debug_assert(false, "expected title '\{name}'")
+        panic()
+      }
+    }
+    let first_line_mid = ty + th / 2.0
+    debug_assert(
+      (first_line_mid - (r.y + ovl_list_row_py + ovl_list_first_line_h / 2.0)).abs() < 0.51,
+      "row '\{name}': title line centre \{first_line_mid} must sit on the first line box centre (row y \{r.y})",
+    )
+    if name != "Privacy" {
+      debug_assert((r.h - ovl_list_row_min_h).abs() < 0.51, "one-line row '\{name}' is 40pt, got \{r.h}")
+      debug_assert((first_line_mid - (r.y + r.h / 2.0)).abs() < 0.51, "one-line row '\{name}' centres its title")
+    } else {
+      debug_assert(r.h > ovl_list_row_min_h + 10.0, "the subtitle row grows downward, got \{r.h}")
+    }
+  }
+  // the first-line offsets come from the line box, not hand-tuned constants
+  debug_assert((ovl_first_line_icon_pt - 0.8).abs() < 0.001, "icon: (19.6 - 18) / 2")
+  debug_assert((ovl_first_line_chevron_pt - 2.8).abs() < 0.001, "chevron: (19.6 - 14) / 2")
+  debug_assert((ovl_first_line_sub_pt - 0.7).abs() < 0.001, "13pt words: (19.6 - 18.2) / 2")
+  t.assert_first_line(label="list rows")
+  assert_apple_ui(t, label="list rows")
+  t.dispose()
+}
+
+test "lg_page_list_keeps_its_grouped_card_concentric" {
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      liquid_list_node(page, fn() { [LiquidListRow::new(title="Sign Out", on_press=fn() { () }, destructive=true)] }) |> ignore
+    },
+    w=420.0,
+    h=240.0,
+  )
+  t.run_shown(springs_out)
+  let g = group_drawn(t, "List")
+  debug_assert((g.radius - ovl_list_radius).abs() < 0.01, "a grouped card on the page is 18pt round, got \{g.radius}")
+  debug_assert((g.ground & 0xFFL) != 0L, "a grouped card on the page keeps its ground")
+  let r = row_drawn(t, "Sign Out")
+  debug_assert((r.radius - concentric(ovl_list_radius, ovl_list_pad)).abs() < 0.01, "its row is 18 - 6 == 12 round")
+  assert_apple_ui(t, label="page list")
+  t.dispose()
+}
+
+test "lg_text_field_flat_corner_and_line_box" {
+  set_dark(Some(false))
+  let f_flat = ui::Field::new(text="Flat")
+  let f_glass = ui::Field::new(text="Glass")
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      liquid_text_field_node(page, f_flat, placeholder="Filter", flat=true) |> ignore
+      liquid_text_field_node(page, f_glass, placeholder="Search", flat=false) |> ignore
+    },
+    w=420.0,
+    h=300.0,
+  )
+  t.run_shown(springs_out)
+  let flat_caps : Array[view::Drawn] = []
+  let glass_caps : Array[view::Drawn] = []
+  for d in t.drawn() {
+    if (d.h - ctrl_input_h).abs() < 0.01 && d.w > 200.0 && d.radius > 0.0 {
+      if d.glass is Some(_) { glass_caps.push(d) } else { flat_caps.push(d) }
+    }
+  }
+  debug_assert(flat_caps.length() == 1 && (flat_caps[0].radius - ctrl_input_flat_r).abs() < 0.01, "flat=true field is 10pt round")
+  debug_assert(glass_caps.length() == 1 && (glass_caps[0].radius - ctrl_input_r).abs() < 0.01, "flat=false field keeps its 16pt capsule")
+  // the field's line box is the one its words are centred by (text_dy = (32 - 13.5 * 1.4) / 2)
+  let pairs : Array[(ui::Field, view::Drawn)] = [(f_flat, flat_caps[0]), (f_glass, glass_caps[0])]
+  for pair in pairs {
+    let (f, cap) : (ui::Field, view::Drawn) = pair
+    match f.lines() {
+      Some(ls) => {
+        debug_assert((ls.line_h() - ctrl_type_body * 1.4).abs() < 0.01, "field line box is 13.5 * 1.4, got \{ls.line_h()}")
+        // (lines() is the field's own box; its words are drawn text_dy lower, text_dy worked out from the same line box)
+        let text_dy = (cap.h - ctrl_type_body * 1.4) / 2.0
+        let mid = ls.y + text_dy + ls.line_h() / 2.0
+        debug_assert((ls.y - cap.y).abs() < 0.51, "field box starts at the capsule's top: \{ls.y} vs \{cap.y}")
+        debug_assert((mid - (cap.y + cap.h / 2.0)).abs() < 0.51, "field words centred in the capsule: \{mid} vs \{cap.y + cap.h / 2.0}")
+      }
+      None => debug_assert(false, "field laid out")
+    }
+  }
+  assert_apple_ui(t, label="text field corners")
+  t.dispose()
+  set_dark(None)
+}
+
+// A `holder` surface (its corner, its padding) holding a card (`outer`, `pad`) holding a child (`inner`): the card is
+// held to the ladder by the holder's corner it stands in, the child by the card's.
+fn corner_gate_case(holder : (Double, Double), outer : Double, pad : Double, inner : Double) -> Array[String] {
+  set_dark(Some(false))
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+      root.box(fn(hold : view::View) -> Unit {
+        let (hr, hp) = holder
+        hold.radius(view::Live::Is(hr)).padding(view::Live::Is((hp, hp, hp, hp))).ground(view::Live::Is(0xE5E5EAFFL)) |> ignore
+        hold.box(fn(card : view::View) -> Unit {
+          card
+          .width(view::Live::Is(Some(240.0)))
+          .height(view::Live::Is(Some(160.0)))
+          .radius(view::Live::Is(outer))
+          .padding(view::Live::Is((pad, pad, pad, pad)))
+          .ground(view::Live::Is(0xF2F2F7FFL))
+          |> ignore
+          card.box(fn(child : view::View) -> Unit {
+            child.grow(view::Live::Is(1.0)).radius(view::Live::Is(inner)).ground(view::Live::Is(0xFFFFFFFFL)) |> ignore
+          })
+        })
+      })
+      |> ignore
+    },
+    w=360.0,
+    h=280.0,
+    theme=ui_theme,
+    platform=0,
+    dark=false,
+    corners_held=false,
+  )
+  t.run_shown(100.0)
+  let faults = t.corner_faults()
+  t.dispose()
+  set_dark(None)
+  faults
+}
+
+test "lg_theme_corner_ladder_gate_is_live" {
+  debug_assert(ui_theme().corner_ladder.length() > 0, "lg::ui_theme() carries a corner ladder")
+  // concentric and on the ladder: a drawer's 27 less its 12 body pad, 15
+  let ok = corner_gate_case((page_radius, 5.0), ovl_drawer_radius, ovl_drawer_pad, concentric(ovl_drawer_radius, ovl_drawer_pad))
+  debug_assert(ok.length() == 0, "27 / 12 / 15 is concentric and on the ladder:\{said_all(ok)}")
+  // a 24pt card stuffed 12pt into a 27pt surface: not concentric
+  let nested = corner_gate_case((page_radius, 5.0), 27.0, 12.0, 24.0)
+  debug_assert(nested.length() > 0, "a 24pt card 12pt inside a 27pt surface must be a corner fault")
+  // concentric all the way down (27 - 4 == 23, 23 - 11 == 12), but 23 is not one of lg's corners
+  let off = corner_gate_case((27.0, 4.0), 23.0, 11.0, 12.0)
+  let mut ladder_said = false
+  for f in off {
+    if f.contains("ladder") {
+      ladder_said = true
+    }
+  }
+  debug_assert(ladder_said, "an off-ladder 23pt surface must be a ladder fault:\{said_all(off)}")
+}

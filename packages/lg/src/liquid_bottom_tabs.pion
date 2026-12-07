@@ -752,6 +752,9 @@ pub fn liquid_bottom_tabs_node(
     dd.attach(g)
     ih.attach(g)
     g.height(view::Live::Is(Some(height)))
+    // (each slot at least as wide as the bar is tall less its edges: the selection capsule never narrower than it is
+    // tall, so it stays a capsule concentric with the bar's ends, not an upright pill standing in them)
+    g.min_width(view::Live::Is(Some(2.0 * tab_bar_edge + count.to_double() * dmax(0.0, height - 2.0 * tab_bar_edge))))
     let _ = g.by_room(fn(inner : view::View, room : view::Room) -> Unit {
       let w = fn() -> Double { room.width() }
       let pos_from_x = fn(ww : Double, px : Double) -> Double {
