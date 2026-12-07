@@ -1509,6 +1509,32 @@ export function attachHostBridge(rt, perfHooks = {}) {
       state.lastClipboardText = s;
       if (H && H.clipboardSet) H.clipboardSet(s);
     },
+    // Words put on the clipboard, the browser's answer told to `web_clipboard_set_done(id, ok)` as its write settles
+    // (@hostapi.clipboard_set_then). The write starts here, at once, within the press that asked for it (Safari and
+    // WebKit views refuse a write begun after the user's gesture has passed); its answer never comes before this
+    // returns, so the app is told between frames as it is on every page. False with no Clipboard API, a write refused
+    // or thrown; what the page last copied (lastClipboardText) changes only with a write taken.
+    mb_web_clipboard_set_then(sPtr, sLen, id) {
+      const H = host();
+      const s = rt.readUtf8(sPtr, sLen);
+      let p;
+      try {
+        if (H && H.clipboardSetThen) {
+          p = Promise.resolve(H.clipboardSetThen(s));
+        } else {
+          const nav = typeof navigator !== "undefined" ? navigator : null;
+          const w = nav && nav.clipboard && nav.clipboard.writeText ? nav.clipboard.writeText(s) : null;
+          p = w ? Promise.resolve(w).then(() => true) : Promise.resolve(false);
+        }
+      } catch (e) {
+        p = Promise.resolve(false);
+      }
+      p.then((ok) => !!ok, () => false).then((ok) => {
+        if (ok) state.lastClipboardText = s;
+        const exp = rt.getExports();
+        if (exp && exp.web_clipboard_set_done) exp.web_clipboard_set_done(id | 0, ok ? 1 : 0);
+      });
+    },
     mb_web_cl_read() {
       const H = host();
       return H && H.clipRead ? (H.clipRead() | 0) : 0;

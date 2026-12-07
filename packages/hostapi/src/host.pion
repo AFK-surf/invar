@@ -85,6 +85,7 @@ pub struct Host {
   pub mut text_menu_own : (String) -> Unit
   pub mut edit_can : (Int) -> Unit
   pub mut clipboard_set : (String) -> Unit
+  pub mut clipboard_set_then : Option[(String, (Bool) -> Unit) -> Unit]
   pub mut clipboard_set_html : Option[(String, String) -> Unit]
   pub mut clipboard_set_secret : (String, Double) -> Unit
   pub mut clipboard_secret_off : () -> Unit
@@ -409,6 +410,7 @@ pub fn Host::noop() -> Host {
     text_menu_own: fn(_) { () },
     edit_can: fn(_) { () },
     clipboard_set: fn(_) { () },
+    clipboard_set_then: Option::None,
     clipboard_set_html: Option::None,
     clipboard_set_secret: fn(_, _) { () },
     clipboard_secret_off: fn() { () },
@@ -697,6 +699,19 @@ pub fn Host::words_spaced(self : Host) -> Int {
   match self.words_spaced {
     Some(f) => f()
     Option::None => words_spaced_of(self)
+  }
+}
+
+///|
+/// Words put on the clipboard (as clipboard_set), `done` told whether the host put them there: a host that says
+/// nothing of it (`clipboard_set_then` None) puts them as clipboard_set and says they were.
+pub fn Host::clipboard_set_then(self : Host, s : String, done : (Bool) -> Unit) -> Unit {
+  match self.clipboard_set_then {
+    Some(f) => f(s, done)
+    Option::None => {
+      (self.clipboard_set)(s)
+      done(true)
+    }
   }
 }
 
@@ -1413,6 +1428,17 @@ pub fn edit_can(can : Int) -> Unit {
 ///|
 pub fn clipboard_set(s : String) -> Unit {
   (current.v.clipboard_set)(s)
+}
+
+///|
+/// Words on the system's clipboard as clipboard_set puts them, `done` told once whether they are there: false where
+/// the system refused them (another program holding the clipboard on Windows, a pasteboard that took nothing, Android's
+/// clipboard service refusing, no window's clipboard yet on Linux, a page not allowed to write it: not focused, not a
+/// secure context, no Clipboard API). The native hosts know at once and say it before this returns; a page knows only
+/// as the browser's write settles, and says it later, between frames. An app built on ui takes it through
+/// ui::clipboard_set_then, which hands it on as a frame begins.
+pub fn clipboard_set_then(s : String, done : (Bool) -> Unit) -> Unit {
+  current.v.clipboard_set_then(s, done)
 }
 
 ///|

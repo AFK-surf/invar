@@ -10650,6 +10650,16 @@ void main() {
   // (the page's, which all that takes presses inherits)
   H.setCursor = (k) => { doc.body.style.cursor = cursors[k] || 'default'; };
   H.clipboardSet = (s) => { navigator.clipboard?.writeText(s).catch(() => {}); };
+  // the same, answering whether the browser took them (@hostapi.clipboard_set_then): false with no Clipboard API (not a
+  // secure context) or where the write is refused (the page not focused, no leave to write)
+  H.clipboardSetThen = (s) => {
+    try {
+      const w = navigator.clipboard?.writeText(s);
+      return w ? w.then(() => true, () => false) : Promise.resolve(false);
+    } catch (e) {
+      return Promise.resolve(false);
+    }
+  };
   // The floating text menu over words picked by a finger (@hostapi.text_menu: a field's, or the page's words a finger
   // held, as Android's ActionMode and iOS's edit menu): a small bar of the page's own over the rectangle given (under
   // it where there is no room over it), offering what `can` says (1 cut, 2 copy, 4 paste, 8 select all), each done as

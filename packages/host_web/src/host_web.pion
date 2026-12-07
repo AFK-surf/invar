@@ -1,6 +1,7 @@
 // Browser WebGL2 / WebAssembly host implementation for `hostapi::Host`.
 // Bridges `hostapi::Host` calls to `web/pion_host_bridge.mjs` (`pion_rt.mb_web_*`) and `web/host.js` (`globalThis.__mbhost`),
-// and exports C-ABI callbacks (`web_frame`, `web_pointer`, `web_wheel`, `web_key`, `web_key_up`, `web_text`, `web_outside`, `web_back`, `web_app_state`)
+// and exports C-ABI callbacks (`web_frame`, `web_pointer`, `web_wheel`, `web_key`, `web_key_up`, `web_text`, `web_outside`, `web_back`, `web_app_state`,
+// `web_clipboard_set_done`)
 // so `host.js` and `pion_host_bridge.mjs` drive every frame and desktop input event directly into Wasm.
 
 import "hostapi"
@@ -77,6 +78,51 @@ extern "C" fn web_cb_back(kind : Int, x : Double, p : Double, e : Int) -> Unit =
 
 extern "C" fn web_cb_app_state(st : Int) -> Unit = "web_app_state" {
   (cb_slots.app_state)(st)
+}
+
+// ---- Words put on the clipboard with the browser's answer (`hostapi::clipboard_set_then`) ----
+// The page's write settles later (`navigator.clipboard.writeText`'s promise): each write's `done` is kept here under
+// an id until `web_clipboard_set_done` brings its answer, then let go, told once.
+
+struct ClipSets {
+  mut next : Int
+  waiting : Array[(Int, (Bool) -> Unit)]
+}
+
+let clip_sets : ClipSets = ClipSets::{ next: 0, waiting: [] }
+
+/// Keeps `done` until its write's answer comes: its id (from 1).
+fn clip_set_wait(done : (Bool) -> Unit) -> Int {
+  clip_sets.next = if clip_sets.next >= 0x3fffffff { 1 } else { clip_sets.next + 1 }
+  clip_sets.waiting.push((clip_sets.next, done))
+  clip_sets.next
+}
+
+/// The answer of write `id` (`ok`: the browser took the words): its `done` told and let go; nothing for an id not
+/// waiting (told already, or never asked).
+fn clip_set_settle(id : Int, ok : Bool) -> Unit {
+  let mut i = 0
+  while i < clip_sets.waiting.length() {
+    let (wid, done) = clip_sets.waiting[i]
+    if wid == id {
+      // (the last in its place: which waits first does not matter)
+      let last = clip_sets.waiting.length() - 1
+      clip_sets.waiting[i] = clip_sets.waiting[last]
+      let _ = clip_sets.waiting.pop()
+      done(ok)
+      return
+    }
+    i = i + 1
+  }
+}
+
+/// How many writes wait on the browser's answer.
+fn clip_sets_waiting() -> Int {
+  clip_sets.waiting.length()
+}
+
+extern "C" fn web_cb_clipboard_set_done(id : Int, ok : Int) -> Unit = "web_clipboard_set_done" {
+  clip_set_settle(id, ok != 0)
 }
 
 // ---- Imported browser host bridge functions (`pion_rt.mb_web_*`) ----
@@ -187,6 +233,7 @@ extern "C" fn mb_web_set_ime(
 extern "C" fn mb_web_text_menu(shown : Int, x : Double, y : Double, w : Double, h : Double, can : Int) -> Unit = "mb_web_text_menu"
 extern "C" fn mb_web_text_menu_own(words : Ptr, words_len : Int64) -> Unit = "mb_web_text_menu_own"
 extern "C" fn mb_web_clipboard_set(s : Ptr, s_len : Int64) -> Unit = "mb_web_clipboard_set"
+extern "C" fn mb_web_clipboard_set_then(s : Ptr, s_len : Int64, id : Int) -> Unit = "mb_web_clipboard_set_then"
 extern "C" fn mb_web_log(s : Ptr, s_len : Int64) -> Unit = "mb_web_log"
 extern "C" fn mb_web_bench_mode() -> Int = "mb_web_bench_mode"
 extern "C" fn mb_web_exit(code : Int) -> Unit = "mb_web_exit"
@@ -595,6 +642,9 @@ pub fn web_host() -> hostapi::Host {
   h.clipboard_set = fn(s : String) -> Unit {
     mb_web_clipboard_set(str_data_ptr(s), s.length().to_int64())
   }
+  h.clipboard_set_then = Some(fn(s : String, done : (Bool) -> Unit) -> Unit {
+    mb_web_clipboard_set_then(str_data_ptr(s), s.length().to_int64(), clip_set_wait(done))
+  })
   h.clipboard_set_secret = fn(s : String, _clear_ms : Double) -> Unit {
     mb_web_clipboard_set(str_data_ptr(s), s.length().to_int64())
   }

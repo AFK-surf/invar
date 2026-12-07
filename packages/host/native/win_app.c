@@ -2599,6 +2599,10 @@ static int clipboard_words(moonbit_string_t s, int secret) { return clipboard_wo
 
 void mb_host_clipboard_set(moonbit_string_t s) { clipboard_words(s, 0); }
 
+// The same, saying whether they were put there (@hostapi.clipboard_set_then): 0 where the clipboard could not be
+// opened (another program holds it) or did not take them.
+int32_t mb_host_clipboard_set_result(moonbit_string_t s) { return clipboard_words(s, 0) ? 1 : 0; }
+
 // Words on the clipboard with their HTML (@hostapi.clipboard_set_html): as text, and as "HTML Format" for what pastes
 // them with their shape (Word, Outlook, a browser's editors).
 void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {

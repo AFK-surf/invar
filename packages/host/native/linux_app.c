@@ -1944,12 +1944,19 @@ void mb_host_edit_can(int32_t can) { (void)can; }
 // app's still: gdk_clipboard_is_local)
 static int secret_on;
 
-void mb_host_clipboard_set(moonbit_string_t s) {
+// Words on the clipboard, and whether they were put there (@hostapi.clipboard_set_then): 0 with no window's clipboard
+// yet.
+int32_t mb_host_clipboard_set_result(moonbit_string_t s) {
+  GdkClipboard *cb = ws && ws->area ? gtk_widget_get_clipboard(ws->area) : NULL;
+  if (!cb) return 0;
   char *u = utf8(s);
-  gdk_clipboard_set_text(gtk_widget_get_clipboard(ws->area), u);
+  gdk_clipboard_set_text(cb, u);
   g_free(u);
   secret_on = 0;
+  return 1;
 }
+
+void mb_host_clipboard_set(moonbit_string_t s) { (void)mb_host_clipboard_set_result(s); }
 
 // Words on the clipboard with their HTML (clipboard_set_html): plain text fallback here.
 void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {

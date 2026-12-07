@@ -2191,9 +2191,17 @@ void mb_host_text_menu_own(moonbit_string_t words) {
   menu_own = s.length == 0 ? @[] : [s componentsSeparatedByString:@"\n"];
 }
 
-void mb_host_clipboard_set(moonbit_string_t s) {
-  UIPasteboard.generalPasteboard.string = mb_ns_from_string(s);
+// Words on the clipboard, and whether they were put there (@hostapi.clipboard_set_then): 1 put, 0 not (no words to
+// put, no pasteboard).
+int32_t mb_host_clipboard_set_result(moonbit_string_t s) {
+  NSString *ns = mb_ns_from_string(s);
+  UIPasteboard *pb = UIPasteboard.generalPasteboard;
+  if (!ns || !pb) return 0;
+  pb.string = ns;
+  return 1;
 }
+
+void mb_host_clipboard_set(moonbit_string_t s) { (void)mb_host_clipboard_set_result(s); }
 
 // Words on the clipboard with their HTML (clipboard_set_html): one item, as plain text and as public.html
 // for what pastes them with their shape (Notes, Mail).
