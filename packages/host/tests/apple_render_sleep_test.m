@@ -5,10 +5,19 @@
 //     -o target/apple_render_sleep_test && target/apple_render_sleep_test
 #include <stdio.h>
 #include <unistd.h>
+#define MB_RENDER_TEST_HOOKS 1
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #import "apple_render.m"
 #pragma clang diagnostic pop
+
+static atomic_int gpu_retry_calls;
+void mb_host_gpu_failed(void) { atomic_fetch_add(&gpu_retry_calls, 1); }
+
+static void pump_main_ms(double ms) {
+  double end = CACurrentMediaTime() + ms / 1000.0;
+  while (CACurrentMediaTime() < end) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+}
 
 id<MTLTexture> mb_image_texture(int iid) { (void)iid; return nil; }
 id<MTLTexture> mb_stream_texture(int sid) { (void)sid; return nil; }
@@ -301,6 +310,7 @@ int main(void) {
       CHECK(any_pool == 0);
       CHECK(any_slot == 0);
       CHECK(any_bl == 0 && bl_w == 0 && bl_h == 0);
+      CHECK(lv[0] == nil && lv_w == 0 && lv_h == 0);
       CHECK(ltmp == nil && read_tex == nil);
 
       // Subsequent frame after memory warning re-renders glass cleanly.
@@ -325,6 +335,504 @@ int main(void) {
       glass_free();
     }
     printf("apple_render_sleep_test: memory_warning_and_rotation_levels ok\n");
+
+    // 3. Wedged-GPU bounded waits: when all 3 inflight permits are held by a saturated/wedged GPU,
+    //    draw_frame (async & tx), mb_render_background, mb_render_trim, and overwrite atlas_flush must
+    //    all return within their bounded timeouts without deadlocking, losing queued atlas ops, or
+    //    leaking/over-signaling semaphore permits.
+    {
+      int sv_frame = inflight_wait_frame_ms, sv_tx = inflight_wait_tx_ms;
+      int sv_drain = inflight_wait_drain_ms, sv_atlas = inflight_wait_atlas_ms;
+      inflight_wait_frame_ms = 30;
+      inflight_wait_tx_ms = 25;
+      inflight_wait_drain_ms = 35;
+      inflight_wait_atlas_ms = 30;
+
+      // Ensure a clean baseline frame first.
+      mb_render_set_size(400, 300, 2);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+      // Hold all 3 inflight permits to simulate a completely wedged GPU.
+      for (int i = 0; i < 3; i++) dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+
+      // (a) Async draw_frame times out cleanly without deadlocking present_drain().
+      int drawn_b = present_drawn;
+      int32_t drop_b = mb_host_frames_dropped();
+      double t0 = CACurrentMediaTime();
+      sc[4 * MB_INST + 8] = 0.31;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      double dt_frame = (CACurrentMediaTime() - t0) * 1000.0;
+      CHECK(dt_frame < 250.0);
+      CHECK(present_drawn == drawn_b);
+      CHECK(mb_host_frames_dropped() > drop_b);
+      CHECK(atomic_load(&rw->missed) == 1);
+
+      // (b) Transaction draw_frame (tx == 1) also bounds its wait on the main thread.
+      drop_b = mb_host_frames_dropped();
+      t0 = CACurrentMediaTime();
+      mlayer.presentsWithTransaction = YES;
+      sc[4 * MB_INST + 8] = 0.33;
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      mlayer.presentsWithTransaction = NO;
+      double dt_tx = (CACurrentMediaTime() - t0) * 1000.0;
+      CHECK(dt_tx < 250.0);
+      CHECK(present_drawn == drawn_b);
+      CHECK(mb_host_frames_dropped() > drop_b);
+
+      // (c) mb_render_background() returns quickly without Watchdog hang and frees caches.
+      t0 = CACurrentMediaTime();
+      mb_render_background();
+      double dt_bg = (CACurrentMediaTime() - t0) * 1000.0;
+      CHECK(dt_bg < 250.0);
+      CHECK(atomic_load(&render_bg) == 1);
+      CHECK(canvas == nil && lv[0] == nil);
+      mb_render_foreground();
+
+      // (d) mb_render_trim() returns quickly without deadlock and shrinks drawableSize to 1x1.
+      t0 = CACurrentMediaTime();
+      mb_render_trim();
+      double dt_trim = (CACurrentMediaTime() - t0) * 1000.0;
+      CHECK(dt_trim < 250.0);
+      CHECK(CGSizeEqualToSize(mlayer.drawableSize, CGSizeMake(1, 1)));
+      mb_render_set_size(400, 300, 2);
+
+      // (e) Overwrite atlas_flush times out cleanly without popping the op or corrupting atlas/slots.
+      uint8_t glyph_a[16 * 16];
+      uint8_t glyph_b[16 * 16];
+      memset(glyph_a, 0xAA, sizeof glyph_a);
+      memset(glyph_b, 0x55, sizeof glyph_b);
+      mb_atlas_upload(0, 0, 0, 16, 16, glyph_a);
+      CHECK(atlas_flush(atlas_seq, 0) == 1);  // non-overwrite succeeds immediately even while GPU is wedged
+      slots[0].valid = 1;
+      mb_atlas_upload(0, 0, 0, 16, 16, glyph_b);  // overwrites (0,0,16,16)
+      uint64_t ow_seq = atlas_seq;
+      t0 = CACurrentMediaTime();
+      int flushed = atlas_flush(ow_seq, 0);
+      double dt_atlas = (CACurrentMediaTime() - t0) * 1000.0;
+      CHECK(flushed == 0);
+      CHECK(dt_atlas < 250.0);
+      CHECK(slots[0].valid == 1);  // not invalidated before drain succeeded
+
+      // Release all 3 simulated GPU permits -> verify exact permit conservation (3 available, not 2 or 4).
+      for (int i = 0; i < 3; i++) dispatch_semaphore_signal(inflight);
+      int got_permits = 0;
+      for (int i = 0; i < 4; i++) {
+        if (dispatch_semaphore_wait(inflight, DISPATCH_TIME_NOW) == 0) got_permits++;
+      }
+      for (int i = 0; i < got_permits; i++) dispatch_semaphore_signal(inflight);
+      CHECK(got_permits == 3);
+
+      // Now the previously deferred overwrite op must still be queued and succeed immediately.
+      CHECK(atlas_flush(ow_seq, 0) == 1);
+      CHECK(slots[0].valid == 0);
+
+      inflight_wait_frame_ms = sv_frame;
+      inflight_wait_tx_ms = sv_tx;
+      inflight_wait_drain_ms = sv_drain;
+      inflight_wait_atlas_ms = sv_atlas;
+    }
+    printf("apple_render_sleep_test: wedged_gpu_bounded_waits ok\n");
+
+    // 4. Metal allocation nil guards (OOM / unified-memory pressure) across ring_put, ensure_canvas,
+    //    blur levels, ltmp, glass slots, adaptive/veil textures, blur layers (kind 14/15), and
+    //    foreground lens (kind 8), followed by clean full recovery once allocations succeed again.
+    {
+      // (a) ring_put allocation failure must not crash or corrupt buf_cap[].
+      present_drain();
+      for (int i = 0; i < 3; i++) {
+        bufs[i] = nil;
+        buf_cap[i] = 0;
+      }
+      int32_t drop_b = mb_host_frames_dropped();
+      mb_test_fail_alloc = 1;
+      sc[4 * MB_INST + 8] = 0.41;
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(mb_test_fail_alloc == 0);
+      CHECK(mb_host_frames_dropped() > drop_b);
+      CHECK(bufs[buf_i] == nil && buf_cap[buf_i] == 0);
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+      // (b) ensure_canvas failure on a glass frame must skip cleanly (never blit from framebufferOnly drawable).
+      canvas = nil;
+      canvas_ok = 0;
+      drop_b = mb_host_frames_dropped();
+      // First call inside draw_frame allocates ring buffer (succeeds), then ensure_canvas fails.
+      // Pre-allocate ring buffers so mb_test_fail_alloc = 1 deterministically hits ensure_canvas.
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(canvas != nil);
+      canvas = nil;
+      canvas_ok = 0;
+      mb_test_fail_alloc = 1;
+      sc[4 * MB_INST + 8] = 0.43;
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(mb_test_fail_alloc == 0);
+      CHECK(canvas == nil);
+      CHECK(mb_host_frames_dropped() > drop_b);
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+      // (c) ensure_canvas failure on a non-glass frame falls back to direct drawable render cleanly.
+      float solid_sc[2 * MB_INST];
+      rect_at(solid_sc + 0 * MB_INST, 0, 0, 400, 300, 0, bg[0], bg[1], bg[2], 0);
+      rect_at(solid_sc + 1 * MB_INST, 20, 20, 120, 40, 0, 0.2, 0.4, 0.8, 0);
+      mb_host_render_dirty(20, 20, 120, 40);
+      mb_test_fail_alloc = 1;
+      mb_render_present(solid_sc, 2, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(mb_test_fail_alloc == 0);
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+      // (d) Persistent OOM on glass/blur/adaptive/veil/blur-layer/lens allocations while canvas exists:
+      //     must not crash or trigger Metal validation abort.
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(canvas != nil);
+      glass_free();
+      float complex_sc[10 * MB_INST];
+      memcpy(complex_sc, sc, 5 * MB_INST * sizeof(float));
+      // Add blur layer push (kind 14) + child + pop (kind 15)
+      rect_at(complex_sc + 5 * MB_INST, 10, 10, 100, 60, 14, 1, 1, 1, 0);
+      complex_sc[5 * MB_INST + 7] = 6.0f;
+      rect_at(complex_sc + 6 * MB_INST, 20, 20, 40, 20, 0, 0.8, 0.2, 0.2, 0);
+      rect_at(complex_sc + 7 * MB_INST, 10, 10, 100, 60, 15, 1, 1, 1, 0);
+      // Add foreground lens (kind 8) + 1 child
+      rect_at(complex_sc + 8 * MB_INST, 150, 100, 80, 40, 8, 1, 1, 1, 0);
+      complex_sc[8 * MB_INST + 12] = 1.0f;
+      complex_sc[8 * MB_INST + 7] = 4.0f;
+      rect_at(complex_sc + 9 * MB_INST, 160, 110, 40, 20, 0, 0.2, 0.7, 0.3, 0);
+      // Make glass pill adaptive to exercise ensure_ad_tex / ad_rb nil guards too.
+      complex_sc[3 * MB_INST + 14] = -1.0f;
+
+      mb_test_fail_alloc = -1;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(complex_sc, 10, bg[0], bg[1], bg[2]);
+      present_drain();
+      mb_test_fail_alloc = 0;
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+      // (e) Full recovery once memory pressure clears.
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(canvas_ok == 1);
+      CHECK(canvas_as_whole());
+    }
+    printf("apple_render_sleep_test: metal_alloc_nil_guards_and_recovery ok\n");
+
+    // 5. GPU command buffer error exponential backoff: consecutive failures throttle retries instead of
+    //    flooding a wedged GPU, deduplicate retry timers, and reset streak immediately on success or foreground.
+    {
+      int sv_base = gpu_backoff_base_ms, sv_max = gpu_backoff_max_ms;
+      gpu_backoff_base_ms = 25;
+      gpu_backoff_max_ms = 100;
+      CHECK(gpu_backoff_delay_ms(0) == 0);
+      CHECK(gpu_backoff_delay_ms(1) == 25);
+      CHECK(gpu_backoff_delay_ms(2) == 50);
+      CHECK(gpu_backoff_delay_ms(3) == 100);
+      CHECK(gpu_backoff_delay_ms(4) == 100);
+      CHECK(gpu_backoff_delay_ms(10) == 100);
+
+      gpu_record_failure(rw);
+      CHECK(atomic_load(&rw->gpu_failed) == 1);
+      CHECK(atomic_load(&rw->gpu_fail_streak) == 1);
+      CHECK(atomic_load(&rw->gpu_backoff_until_us) > 0);
+      os_unfair_lock_lock(&rw->gpu_retry_mu);
+      uint64_t due0 = rw->gpu_retry_due_us;
+      os_unfair_lock_unlock(&rw->gpu_retry_mu);
+      CHECK(due0 > 0);
+
+      // Presenting during the backoff window must drop cleanly instead of submitting to the GPU.
+      int drawn_b = present_drawn;
+      int32_t drop_b = mb_host_frames_dropped();
+      sc[4 * MB_INST + 8] = 0.51;
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(present_drawn == drawn_b);
+      CHECK(mb_host_frames_dropped() > drop_b);
+      CHECK(canvas_ok == 0);
+
+      // Second consecutive failure escalates streak to 2 (50ms) and pushes retry deadline out past the new window.
+      os_unfair_lock_lock(&rw->gpu_retry_mu);
+      uint64_t due1 = rw->gpu_retry_due_us;
+      os_unfair_lock_unlock(&rw->gpu_retry_mu);
+      gpu_record_failure(rw);
+      CHECK(atomic_load(&rw->gpu_fail_streak) == 2);
+      os_unfair_lock_lock(&rw->gpu_retry_mu);
+      uint64_t due2 = rw->gpu_retry_due_us;
+      os_unfair_lock_unlock(&rw->gpu_retry_mu);
+      CHECK(due2 >= due1);
+
+      // After backoff expires, a successful Metal frame resets streak and backoff to 0.
+      usleep(60000);
+      sc[4 * MB_INST + 8] = 0.53;
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(present_drawn == drawn_b + 1);
+      CHECK(atomic_load(&rw->gpu_fail_streak) == 0);
+      CHECK(atomic_load(&rw->drop_streak) == 0);
+      CHECK(atomic_load(&rw->gpu_backoff_until_us) == 0);
+      CHECK(canvas_ok == 1);
+      CHECK(canvas_as_whole());
+
+      // Foreground resume clears any pending backoff and supersedes any queued retry timer immediately.
+      gpu_record_failure(rw);
+      CHECK(atomic_load(&rw->gpu_fail_streak) == 1);
+      mb_render_background();
+      mb_render_foreground();
+      CHECK(atomic_load(&rw->gpu_fail_streak) == 0);
+      CHECK(atomic_load(&rw->drop_streak) == 0);
+      CHECK(atomic_load(&rw->gpu_backoff_until_us) == 0);
+      os_unfair_lock_lock(&rw->gpu_retry_mu);
+      uint64_t due_fg = rw->gpu_retry_due_us;
+      os_unfair_lock_unlock(&rw->gpu_retry_mu);
+      CHECK(due_fg == 0);
+
+      gpu_backoff_base_ms = sv_base;
+      gpu_backoff_max_ms = sv_max;
+    }
+    printf("apple_render_sleep_test: gpu_error_exponential_backoff ok\n");
+
+    // 6. Dropped frame partial-dirty consistency (P0 regression):
+    //    Dropping a frame that updated rect A (either by inflight timeout or ring_put OOM) MUST invalidate `cv_ok`
+    //    so a subsequent frame with only dirty rect B redraws the whole canvas and never leaves rect A stale.
+    {
+      int sv_frame = inflight_wait_frame_ms;
+      for (int mode = 0; mode < 2; mode++) {
+        float sc3[3 * MB_INST];
+        rect_at(sc3 + 0 * MB_INST, 0, 0, 400, 300, 0, bg[0], bg[1], bg[2], 0);
+        rect_at(sc3 + 1 * MB_INST, 20, 20, 100, 40, 0, 0.2, 0.3, 0.4, 0);
+        rect_at(sc3 + 2 * MB_INST, 200, 200, 100, 40, 0, 0.2, 0.3, 0.4, 0);
+        // Frame 0: whole frame, Frame 1: partial dirty change so non-glass scene populates retained `canvas` (`cv_ok=1`).
+        mb_host_render_dirty(0, 0, 400, 300);
+        mb_render_present(sc3, 3, bg[0], bg[1], bg[2]);
+        present_drain();
+        sc3[1 * MB_INST + 9] = 0.35f;
+        mb_host_render_dirty(20, 20, 100, 40);
+        mb_render_present(sc3, 3, bg[0], bg[1], bg[2]);
+        present_drain();
+        CHECK(inflight_drain_bounded(3, 3000) == 1);
+        CHECK(canvas_ok == 1 && canvas_as_whole());
+
+        // Frame 2: change rect A only (dirty A) -> dropped.
+        sc3[1 * MB_INST + 8] = 0.95f;
+        mb_host_render_dirty(20, 20, 100, 40);
+        int d0 = present_drawn;
+        if (mode == 0) {
+          inflight_wait_frame_ms = 30;
+          for (int i = 0; i < 3; i++) dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+          mb_render_present(sc3, 3, bg[0], bg[1], bg[2]);
+          present_drain();
+          for (int i = 0; i < 3; i++) dispatch_semaphore_signal(inflight);
+          inflight_wait_frame_ms = sv_frame;
+        } else {
+          present_drain();
+          for (int i = 0; i < 3; i++) {
+            bufs[i] = nil;
+            buf_cap[i] = 0;
+          }
+          mb_test_fail_alloc = 1;
+          mb_render_present(sc3, 3, bg[0], bg[1], bg[2]);
+          present_drain();
+          mb_test_fail_alloc = 0;
+        }
+        CHECK(present_drawn == d0);
+        CHECK(canvas_ok == 0);
+
+        // Frame 3: change rect B only (dirty B) -> must redraw whole canvas so rect A's update is never lost.
+        sc3[2 * MB_INST + 9] = 0.95f;
+        mb_host_render_dirty(200, 200, 100, 40);
+        mb_render_present(sc3, 3, bg[0], bg[1], bg[2]);
+        present_drain();
+        CHECK(inflight_drain_bounded(3, 3000) == 1);
+        CHECK(canvas_ok == 1);
+        CHECK(canvas_as_whole());
+      }
+      inflight_wait_frame_ms = sv_frame;
+    }
+    printf("apple_render_sleep_test: dropped_frame_partial_dirty_consistency ok\n");
+
+    // 7. Dropped-frame & stretched-backoff automatic host retry (P1 regression):
+    //    (A) A wedged GPU drops the app's final change before idle -> retry timer fires `mb_host_gpu_failed` automatically.
+    //    (B) Two rapid failures stretch backoff (`25ms -> 50ms`) -> earlier 25ms timer is superseded so the retry fires
+    //        AFTER the 50ms backoff window, drawing the frame and clearing `gpu_fail_streak` on every iteration.
+    {
+      int sv_frame = inflight_wait_frame_ms, sv_base = gpu_backoff_base_ms, sv_max = gpu_backoff_max_ms;
+      gpu_backoff_base_ms = 25;
+      gpu_backoff_max_ms = 1000;
+      pump_main_ms(120);  // flush any earlier test timers
+
+      // (A) Wedged GPU drops last frame before app goes idle -> host retry callback fires after recovery.
+      inflight_wait_frame_ms = 30;
+      for (int i = 0; i < 3; i++) dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+      int calls0 = atomic_load(&gpu_retry_calls);
+      sc[4 * MB_INST + 8] = 0.61f;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      for (int i = 0; i < 3; i++) dispatch_semaphore_signal(inflight);
+      inflight_wait_frame_ms = sv_frame;
+      pump_main_ms(150);
+      CHECK(atomic_load(&gpu_retry_calls) > calls0);
+
+      // (B) Two consecutive failures 5ms apart: run 5 trials to verify zero lost-retry race.
+      for (int trial = 0; trial < 5; trial++) {
+        pump_main_ms(80);
+        int handled = atomic_load(&gpu_retry_calls);
+        int drawn0 = present_drawn;
+        gpu_record_failure(rw);
+        pump_main_ms(5);
+        gpu_record_failure(rw);
+        double t0 = CACurrentMediaTime();
+        while (CACurrentMediaTime() - t0 < 0.4 && present_drawn == drawn0) {
+          CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+          int now_calls = atomic_load(&gpu_retry_calls);
+          if (now_calls > handled) {
+            handled = now_calls;
+            sc[4 * MB_INST + 8] = 0.15f + 0.02f * trial;
+            mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+            present_drain();
+          }
+        }
+        CHECK(inflight_drain_bounded(3, 3000) == 1);
+        CHECK(present_drawn > drawn0);
+        CHECK(atomic_load(&rw->gpu_fail_streak) == 0);
+      }
+
+      gpu_backoff_base_ms = sv_base;
+      gpu_backoff_max_ms = sv_max;
+      inflight_wait_frame_ms = sv_frame;
+    }
+    printf("apple_render_sleep_test: dropped_frame_and_backoff_retry_scheduling ok\n");
+
+    // 8. Transient OOM degraded glass recovery & `read_of` NULL zero-init safety (P1 regressions):
+    //    (A) OOM while content under liquid glass changes blue->red must mark the frame degraded (`cv_ok=0`, slots
+    //        invalidated, retry scheduled) so subsequent unrelated partial redraws produce pixel-exact output (0 diff).
+    //    (B) `read_of` / `read_texture` returning NULL on OOM always zero `*pw`/`*ph` so callers never dereference NULL.
+    {
+      glass_forget();
+      float sc8[5 * MB_INST];
+      memcpy(sc8, sc, sizeof sc8);
+      rect_at(sc8 + 1 * MB_INST, 100, 210, 200, 60, 0, 0.10, 0.10, 0.60, 0);
+      for (int k = 0; k < 2; k++) {
+        mb_host_render_dirty(0, 0, 400, 300);
+        mb_render_present(sc8, 5, bg[0], bg[1], bg[2]);
+        present_drain();
+      }
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(canvas_as_whole());
+
+      // Transient OOM while content under glass pill changes blue -> red.
+      for (int j = 0; j < 4; j++) lv[j] = nil;
+      lv_w = lv_h = 0;
+      ltmp = nil;
+      sc8[1 * MB_INST + 8] = 0.90f;
+      sc8[1 * MB_INST + 9] = 0.10f;
+      sc8[1 * MB_INST + 10] = 0.10f;
+      int calls_oom = atomic_load(&gpu_retry_calls);
+      mb_test_fail_alloc = -1;
+      mb_host_render_dirty(100, 210, 200, 60);
+      mb_render_present(sc8, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      mb_test_fail_alloc = 0;
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(canvas_ok == 0);
+      for (int i = 0; i < MB_GLASS_SLOTS; i++) CHECK(slots[i].valid == 0);
+
+      // Memory recovers; unrelated partial dirty redraw must redraw whole canvas with 0 bytes difference.
+      for (int k = 0; k < 3; k++) {
+        sc8[4 * MB_INST + 8] = 0.12f + 0.05f * k;
+        mb_host_render_dirty(192, 236, 16, 16);
+        mb_render_present(sc8, 5, bg[0], bg[1], bg[2]);
+        present_drain();
+      }
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(canvas_ok == 1);
+      CHECK(canvas_as_whole());
+      pump_main_ms(120);
+      CHECK(atomic_load(&gpu_retry_calls) > calls_oom);
+
+      // (B) read_of & read_texture NULL return zero-init *pw/*ph even when caller passes uninitialized sentinel values.
+      int rw_out = 9999, rh_out = 9999;
+      read_tex = nil;
+      mb_test_fail_alloc = -1;
+      uint8_t *px_ro = read_of(sc8, 5, bg, 1.0, 400, 300, 2.0, 0, &rw_out, &rh_out);
+      CHECK(px_ro == NULL && rw_out == 0 && rh_out == 0);
+      rw_out = 9999;
+      rh_out = 9999;
+      uint8_t *px_rt = read_texture(canvas, &rw_out, &rh_out);
+      CHECK(px_rt == NULL && rw_out == 0 && rh_out == 0);
+      mb_test_fail_alloc = 0;
+
+      // (C) mb_render_draw_timed bounds inflight wait when GPU is wedged.
+      int sv_atlas = inflight_wait_atlas_ms;
+      inflight_wait_atlas_ms = 30;
+      for (int i = 0; i < 3; i++) dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+      double timed[2] = {99.0, 99.0};
+      double t0 = CACurrentMediaTime();
+      mb_render_draw_timed(sc8, 5, bg[0], bg[1], bg[2], timed);
+      double dt_timed = (CACurrentMediaTime() - t0) * 1000.0;
+      for (int i = 0; i < 3; i++) dispatch_semaphore_signal(inflight);
+      inflight_wait_atlas_ms = sv_atlas;
+      CHECK(dt_timed < 250.0);
+      CHECK(timed[0] == 0.0 && timed[1] == 0.0);
+    }
+    printf("apple_render_sleep_test: transient_oom_degraded_glass_recovery_and_read_null_safety ok\n");
+
+    // 9. Persistent OOM exponential backoff (R2 P1 regression):
+    //    When allocations fail continuously while an idle app only presents on host retries, `drop_streak` backs off
+    //    exponentially (base -> 2x -> 4x -> ... -> cap) instead of spinning at a fixed 50ms interval, then resets to 0
+    //    as soon as a clean frame draws after memory recovers.
+    {
+      int sv_base = gpu_backoff_base_ms, sv_max = gpu_backoff_max_ms;
+      gpu_backoff_base_ms = 50;
+      gpu_backoff_max_ms = 1000;
+      pump_main_ms(120);
+      canvas = nil;
+      canvas_ok = 0;
+      glass_free();
+      atomic_store(&rw->drop_streak, 0);
+      int calls0 = atomic_load(&gpu_retry_calls);
+      int handled = calls0;
+      mb_test_fail_alloc = -1;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      // Run 1.5s of persistent OOM driving host retries: exponential backoff (50+100+200+400+800 = 1550ms)
+      // must keep host retries <= 6 (vs ~25+ without backoff).
+      double t0 = CACurrentMediaTime();
+      while (CACurrentMediaTime() - t0 < 1.5) {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+        int now_calls = atomic_load(&gpu_retry_calls);
+        if (now_calls > handled) {
+          handled = now_calls;
+          mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+          present_drain();
+        }
+      }
+      int oom_retries = atomic_load(&gpu_retry_calls) - calls0;
+      CHECK(oom_retries >= 2 && oom_retries <= 6);
+      CHECK(atomic_load(&rw->drop_streak) >= 3);
+      mb_test_fail_alloc = 0;
+
+      // Once memory recovers, a clean frame resets drop_streak to 0 and matches whole redraw.
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(atomic_load(&rw->drop_streak) == 0);
+      CHECK(canvas_ok == 1 && canvas_as_whole());
+
+      gpu_backoff_base_ms = sv_base;
+      gpu_backoff_max_ms = sv_max;
+    }
+    printf("apple_render_sleep_test: persistent_oom_exponential_backoff ok\n");
   }
   if (!failed) printf("apple_render_sleep_test: OK\n");
   return failed;
