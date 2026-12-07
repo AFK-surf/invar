@@ -193,10 +193,10 @@ fn clip_corner_r(k : Int, corner : Int, x : Double, y : Double) -> (Double, Doub
 }
 
 ///|
-/// Whether a clip's edge at `a` is the one at `b` (within a millionth, what the same place worked out two ways may
-/// differ by).
+/// Whether a clip's edge at `a` is the one at `b` (within a millionth, scaled for Float-stored clip edges).
 fn clip_edge_is(a : Double, b : Double) -> Bool {
-  (a - b).abs() < 1.0e-6
+  let tol = dmax(1.0e-6, dmax(a.abs(), b.abs()) * 1.0e-6)
+  (a - b).abs() <= tol
 }
 
 ///|
@@ -775,13 +775,11 @@ fn clip_at(k : Int) -> ((Double, Double, Double, Double), (Double, Double, Doubl
 }
 
 ///|
-fn clamp_inst_clip_corner(a : FixedArray[Float], b : Int, j : Int, xi : Int, yi : Int, mx : Double, my : Double, cx : Double, cy : Double, cr : Double, cs : Double) -> Unit {
+fn clamp_inst_clip_corner(a : FixedArray[Float], b : Int, j : Int, ax : Double, ay : Double, mx : Double, my : Double, cx : Double, cy : Double, cr : Double, cs : Double) -> Unit {
   // (an edge moved by less than a hair is where it was, as push_box_clip has it (clip_edge_near): the same edge
   // worked out two ways, its own moved by a slide and the clip it is cut to, parts by that, and its corner squared
   // there was round where the frame was built whole: a ripple's disc in a card on a page sliding off, its corner 26
   // built whole and 0 painted alone, sfreplay's station-rename at 120 a second, 2026-11-16)
-  let ax = a[b + xi].to_double()
-  let ay = a[b + yi].to_double()
   let theirs = clip_edge_is(ax, cx) && clip_edge_is(ay, cy)
   if !clip_edge_near(ax, mx) || !clip_edge_near(ay, my) {
     a[b + 24 + j] = (if theirs { cr } else { 0.0 }).to_float()
@@ -798,14 +796,18 @@ fn clamp_inst_clip_corner(a : FixedArray[Float], b : Int, j : Int, xi : Int, yi 
 /// Instance `b`'s clip moved to (`m0` `m1` `m2` `m3`), then cut to the clip (`c0..c3`, rounded by `r0..r3`, as smooth
 /// as `s0..s3`): scalar zero-alloc core shared by `clamp_inst_clip` and `clamp_inst_clip_at`.
 fn clamp_inst_clip_raw(a : FixedArray[Float], b : Int, m0 : Double, m1 : Double, m2 : Double, m3 : Double, c0 : Double, c1 : Double, c2 : Double, c3 : Double, r0 : Double, r1 : Double, r2 : Double, r3 : Double, s0 : Double, s1 : Double, s2 : Double, s3 : Double) -> Unit {
-  a[b + 16] = dmax(m0, c0).to_float()
-  a[b + 17] = dmax(m1, c1).to_float()
-  a[b + 18] = dmin(m2, c2).to_float()
-  a[b + 19] = dmin(m3, c3).to_float()
-  clamp_inst_clip_corner(a, b, 0, 16, 17, m0, m1, c0, c1, r0, s0)
-  clamp_inst_clip_corner(a, b, 1, 18, 17, m2, m1, c2, c1, r1, s1)
-  clamp_inst_clip_corner(a, b, 2, 18, 19, m2, m3, c2, c3, r2, s2)
-  clamp_inst_clip_corner(a, b, 3, 16, 19, m0, m3, c0, c3, r3, s3)
+  let n0 = dmax(m0, c0)
+  let n1 = dmax(m1, c1)
+  let n2 = dmin(m2, c2)
+  let n3 = dmin(m3, c3)
+  a[b + 16] = n0.to_float()
+  a[b + 17] = n1.to_float()
+  a[b + 18] = n2.to_float()
+  a[b + 19] = n3.to_float()
+  clamp_inst_clip_corner(a, b, 0, n0, n1, m0, m1, c0, c1, r0, s0)
+  clamp_inst_clip_corner(a, b, 1, n2, n1, m2, m1, c2, c1, r1, s1)
+  clamp_inst_clip_corner(a, b, 2, n2, n3, m2, m3, c2, c3, r2, s2)
+  clamp_inst_clip_corner(a, b, 3, n0, n3, m0, m3, c0, c3, r3, s3)
 }
 
 ///|

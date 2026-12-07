@@ -1,0 +1,143 @@
+// Regression tests for:
+// 1. Float-stored instance clip clamping preserving rounded capsule clip corners at fractional coordinates
+//    (e.g. floating text loupe over full-screen opaque backgrounds via `View::magnifies`).
+// 2. Predictive back `Nav::gesture` following system `progress` when a host reports constant/zero/NaN `touchX`
+//    or inverted swipe-edge polarity, without regressing normal touch-driven tracking and cancel spring-back.
+
+///|
+fn lcbo_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("loupe_clip_and_back_oem_test: \{msg}")
+  }
+}
+
+///|
+test "View::magnifies preserves rounded clip corners at fractional loupe coordinates" {
+  // Position the loupe at non-dyadic fractional coordinates (12.3, 520.7) where Float rounding error
+  // (~1.2e-5 at y=520.7) exceeds 1e-6. Every magnified instance copied from the page background must
+  // retain the loupe's 42.5pt rounded clip radii rather than collapsing to a 0pt rectangle.
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(bg : view::View) {
+        bg.over(true).ground(rgba(246, 244, 240, 255))
+      })
+      root.box(fn(card : view::View) {
+        card
+        .over_at((Some(16.0), Some(590.0), None, None))
+        .width(340.0)
+        .height(72.0)
+        .radius(24.0)
+        .ground(rgba(255, 255, 255, 255))
+        .words("Sample magnified text")
+      })
+      root.box(fn(loupe : view::View) {
+        loupe
+        .over_at((Some(12.3), Some(520.7), None, None))
+        .width(115.0)
+        .height(85.0)
+        .radius(42.5)
+        .ground(rgba(246, 244, 240, 255))
+        .magnifies(Some((60.0, 620.0, 1.25)))
+      })
+    },
+    w=390.0,
+    h=844.0,
+  )
+  t.frame(ms=16.0)
+  let sc = t.scene()
+  let mut loupe_clipped = 0
+  let mut i = 0
+  while i < sc.ninst {
+    let b = i * inst_size
+    let cx0 = sc.inst[b + 16].to_double()
+    let cy0 = sc.inst[b + 17].to_double()
+    let cx1 = sc.inst[b + 18].to_double()
+    let cy1 = sc.inst[b + 19].to_double()
+    if (cx0 - 12.3).abs() < 0.05 && (cy0 - 520.7).abs() < 0.05 && (cx1 - 127.3).abs() < 0.05 && (cy1 - 605.7).abs() < 0.05 {
+      loupe_clipped = loupe_clipped + 1
+      for j in 0..<4 {
+        let cr = sc.inst[b + 24 + j].to_double()
+        lcbo_check((cr - 42.5).abs() < 0.05, "inst \{i} corner \{j} clip radius must stay 42.5, got \{cr}")
+      }
+    }
+    i += 1
+  }
+  lcbo_check(loupe_clipped >= 2, "expected at least 2 magnified instances clipped to loupe capsule, got \{loupe_clipped}")
+  t.dispose()
+}
+
+///|
+test "clamp_inst_clip_raw preserves rounded clip corners across Float-rounded edge coordinates" {
+  let a = FixedArray::make(inst_size, 0.0f)
+  a[16] = 0.0f
+  a[17] = 0.0f
+  a[18] = 390.0f
+  a[19] = 844.0f
+  let sm = paint::smoothness(42.5, 42.5)
+  clamp_inst_clip_raw(a, 0, -50.0, 400.0, 440.0, 900.0, 12.3, 520.7, 127.3, 605.7, 42.5, 42.5, 42.5, 42.5, sm, sm, sm, sm)
+  for j in 0..<4 {
+    let cr = a[24 + j].to_double()
+    let cs = a[28 + j].to_double()
+    lcbo_check((cr - 42.5).abs() < 0.01, "corner \{j} radius must be 42.5, got \{cr}")
+    lcbo_check((cs - sm).abs() < 0.01, "corner \{j} smoothness must be \{sm}, got \{cs}")
+  }
+}
+
+///|
+test "Nav::gesture follows system progress when host reports constant/zero/NaN touchX or inverted edge" {
+  // 1. Constant touchX == 0.0 with rising and falling progress
+  let nav1 = Nav::new("home")
+  nav1.push("chat")
+  nav1.settle()
+  nav1.gesture(0, 0.0, 400.0, 100.0, progress=0.0)
+  lcbo_check(nav1.mode == 3 && nav1.p == 0.0, "constant-x began must enter mode 3 at p=0")
+  nav1.gesture(1, 0.0, 400.0, 116.0, progress=0.22)
+  lcbo_check((nav1.p - 0.22).abs() < 1.0e-6, "constant-x step 1 must follow progress=0.22, got \{nav1.p}")
+  nav1.gesture(1, 0.0, 400.0, 132.0, progress=0.58)
+  lcbo_check((nav1.p - 0.58).abs() < 1.0e-6, "constant-x step 2 must follow progress=0.58, got \{nav1.p}")
+  nav1.gesture(1, 0.0, 400.0, 148.0, progress=0.31)
+  lcbo_check((nav1.p - 0.31).abs() < 1.0e-6, "constant-x pullback must follow progress=0.31, got \{nav1.p}")
+  nav1.gesture(3, 0.0, 400.0, 164.0, progress=0.0)
+  lcbo_check(nav1.mode == 4, "cancel from progress>0 must animate back to rest")
+
+  // 2. NaN touchX with rising progress must not poison p with NaN
+  let nan = 0.0 / 0.0
+  let nav2 = Nav::new("home")
+  nav2.push("chat")
+  nav2.settle()
+  nav2.gesture(0, nan, 400.0, 100.0, progress=0.0)
+  nav2.gesture(1, nan, 400.0, 116.0, progress=0.40)
+  lcbo_check(!(nav2.p != nav2.p) && (nav2.p - 0.40).abs() < 1.0e-6, "NaN-x must follow progress=0.40, got \{nav2.p}")
+
+  // 3. Inverted x (x < x0) while system progress rises > 0 (including an initial backward step with progress=0)
+  let nav3 = Nav::new("home")
+  nav3.push("chat")
+  nav3.settle()
+  nav3.gesture(0, 390.0, 400.0, 100.0, progress=0.0)
+  nav3.gesture(1, 385.0, 400.0, 108.0, progress=0.0)
+  nav3.gesture(1, 250.0, 400.0, 116.0, progress=0.35)
+  lcbo_check((nav3.p - 0.35).abs() < 1.0e-6, "inverted-x with rising progress must follow progress=0.35, got \{nav3.p}")
+  nav3.gesture(1, 180.0, 400.0, 132.0, progress=0.52)
+  lcbo_check((nav3.p - 0.52).abs() < 1.0e-6, "inverted-x continued drag must follow progress=0.52, got \{nav3.p}")
+
+  // 4. Normal x-driven swipe + held finger + cancel spring-back stays unchanged
+  let nav4 = Nav::new("home")
+  nav4.push("chat")
+  nav4.settle()
+  nav4.gesture(0, 10.0, 400.0, 100.0, progress=0.0)
+  nav4.gesture(1, 170.0, 400.0, 116.0, progress=0.30)
+  lcbo_check((nav4.p - 0.40).abs() < 1.0e-6, "normal x drag must compute (170-10)/400=0.40, got \{nav4.p}")
+  // Held finger with progress catching up does not jump
+  nav4.gesture(1, 170.0, 400.0, 132.0, progress=0.35)
+  lcbo_check((nav4.p - 0.40).abs() < 1.0e-6, "held finger must stay at 0.40, got \{nav4.p}")
+  // Lifted finger cancel spring-back scales moved_p by progress/moved_progress
+  nav4.gesture(1, 170.0, 400.0, 116.0 + tracker_gap_ms + 20.0, progress=0.15)
+  lcbo_check((nav4.p - 0.20).abs() < 1.0e-6, "cancel spring-back must scale to 0.20, got \{nav4.p}")
+  // Dragging back past x0 after forward motion clamps to 0.0 (does not jump to lagging progress)
+  nav4.gesture(1, 5.0, 400.0, 400.0, progress=0.10)
+  lcbo_check(nav4.p == 0.0, "dragging back past x0 after forward move must stay at 0.0, got \{nav4.p}")
+  nav4.gesture(1, 2.0, 400.0, 416.0, progress=0.05)
+  lcbo_check(nav4.p == 0.0, "further drag behind x0 with lagging progress must stay at 0.0, got \{nav4.p}")
+  nav4.gesture(1, 2.0, 400.0, 432.0, progress=0.04)
+  lcbo_check(nav4.p == 0.0, "holding behind x0 with lagging progress must stay at 0.0, got \{nav4.p}")
+}
