@@ -344,13 +344,15 @@ pub fn OrderedSet::add_and_check[K](self : OrderedSet[K], k : K) -> Bool {
     }
     ins = j
   }
-  let slot = match self.free_slots.pop() {
-    Some(s) => s
-    None => {
-      let s = self.nodes.length()
-      self.nodes.push(None)
-      s
-    }
+  let slot = if self.free_slots.length() > 0 {
+    let fi = self.free_slots.length() - 1
+    let s = self.free_slots[fi]
+    self.free_slots.truncate(fi)
+    s
+  } else {
+    let s = self.nodes.length()
+    self.nodes.push(None)
+    s
   }
   let prev_slot = match self.tail {
     Some(t) => t.slot

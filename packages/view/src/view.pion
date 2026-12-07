@@ -4288,7 +4288,7 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
       let at = self.at
       let moves_hits = prop.moves_hits(phase)
       n.prop_stop(prop.ord())
-      let last : signals::Ref[Option[T]] = signals::ref_new(Option::None)
+      let last : Array[T] = Array::with_capacity(1)
       let gen = self.gen
       // (read so that a way it reads as it goes says its end a moment what is under a still pointer is found again at
       // only where what it sets may move that: Prop::moves_hits)
@@ -4342,12 +4342,16 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
         if n.live && n.gen == gen {
           let work = tree.work
           work.bound = work.bound + 1
-          let changed = match last.v {
-            Some(prev) => !(prev == v)
-            Option::None => true
+          let changed = if last.is_empty() {
+            last.push(v)
+            true
+          } else if last[0] == v {
+            false
+          } else {
+            last[0] = v
+            true
           }
           if changed {
-            last.v = Some(v)
             apply(v)
             tree.bound_marked(at, phase, moves_hits=moves_hits)
             if tree.binding_answered && !(phase is Phase::Said) {

@@ -843,31 +843,34 @@ pub fn over(under : Int64, top : Int64) -> Int64 {
     if oa <= 0.0 {
       return 0L
     }
-    let mix = fn(sh : Int) -> Int64 {
-      let u = ((under >> sh) & 0xFFL).to_double()
-      let t = ((top >> sh) & 0xFFL).to_double()
-      ((t * a + u * ua * (1.0 - a)) / oa).round().to_int64() << sh
-    }
-    return mix(24) | mix(16) | mix(8) | (oa * 255.0).round().to_int64()
+    let one_m_a = 1.0 - a
+    let r = ((((top >> 24) & 0xFFL).to_double() * a + ((under >> 24) & 0xFFL).to_double() * ua * one_m_a) / oa).round().to_int64() << 24
+    let g = ((((top >> 16) & 0xFFL).to_double() * a + ((under >> 16) & 0xFFL).to_double() * ua * one_m_a) / oa).round().to_int64() << 16
+    let b = ((((top >> 8) & 0xFFL).to_double() * a + ((under >> 8) & 0xFFL).to_double() * ua * one_m_a) / oa).round().to_int64() << 8
+    return r | g | b | (oa * 255.0).round().to_int64()
   }
-  let ch = fn(sh : Int) -> Int64 {
-    let u = ((under >> sh) & 0xFFL).to_double()
-    let t = ((top >> sh) & 0xFFL).to_double()
-    (u + (t - u) * a).round().to_int64() << sh
-  }
-  ch(24) | ch(16) | ch(8) | 0xFFL
+  let ur = ((under >> 24) & 0xFFL).to_double()
+  let ug = ((under >> 16) & 0xFFL).to_double()
+  let ub = ((under >> 8) & 0xFFL).to_double()
+  let r = (ur + (((top >> 24) & 0xFFL).to_double() - ur) * a).round().to_int64() << 24
+  let g = (ug + (((top >> 16) & 0xFFL).to_double() - ug) * a).round().to_int64() << 16
+  let b = (ub + (((top >> 8) & 0xFFL).to_double() - ub) * a).round().to_int64() << 8
+  r | g | b | 0xFFL
 }
 
 ///|
 /// `a` going to `b` as `t` goes from 0 to 1, channel by channel (alpha too).
 pub fn blend(a : Int64, b : Int64, t : Double) -> Int64 {
   let k = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
-  let ch = fn(sh : Int) -> Int64 {
-    let x = ((a >> sh) & 0xFFL).to_double()
-    let y = ((b >> sh) & 0xFFL).to_double()
-    (x + (y - x) * k).round().to_int64() << sh
-  }
-  ch(24) | ch(16) | ch(8) | ch(0)
+  let ar = ((a >> 24) & 0xFFL).to_double()
+  let ag = ((a >> 16) & 0xFFL).to_double()
+  let ab = ((a >> 8) & 0xFFL).to_double()
+  let aa = (a & 0xFFL).to_double()
+  let r = (ar + (((b >> 24) & 0xFFL).to_double() - ar) * k).round().to_int64() << 24
+  let g = (ag + (((b >> 16) & 0xFFL).to_double() - ag) * k).round().to_int64() << 16
+  let bl = (ab + (((b >> 8) & 0xFFL).to_double() - ab) * k).round().to_int64() << 8
+  let al = (aa + ((b & 0xFFL).to_double() - aa) * k).round().to_int64()
+  r | g | bl | al
 }
 
 ///|
