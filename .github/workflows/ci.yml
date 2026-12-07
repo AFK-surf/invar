@@ -482,22 +482,16 @@ jobs:
       - name: Check pion CAS cache save budget
         id: cas-save-budget
         if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
-        env:
-          CAS_MATCHED_KEY: ${{ steps.cas-cache.outputs.cache-matched-key }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
-          # Keep >=35s headroom for routine warm-to-full refreshes, and >=18s (162s) when cold or restoring
-          # a -partial- snapshot (empirically zstdmt tar + upload takes ~2.5-6s) so a ~150s run graduates the
-          # branch from -partial- to -full- instead of staying stuck on -partial-.
-          case "$CAS_MATCHED_KEY" in
-            *-full-*) BUDGET=145 ;;
-            *) BUDGET=162 ;;
-          esac
-          if [ "$ELAPSED" -le "$BUDGET" ]; then
+          # Best-effort budget guard: keep >=35s headroom inside timeout-minutes: 3 (180s, incl. ~5s setup/post)
+          # on macOS where CAS upload latency has observed spikes up to ~31s. Because step timeout-minutes is
+          # integer-minute bounded (1m = 60s), a ~55s upload stall starting earlier (e.g. ~125s) can still hit the cap.
+          if [ "$ELAPSED" -le 145 ]; then
             echo "allow=true" >> "$GITHUB_OUTPUT"
           else
             echo "allow=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > ${BUDGET}s best-effort budget inside 180s cap; this run's full CAS is skipped and deferred to the next warm run, while toolchain/native-host/cstub caches are already saved)"
+            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 145s best-effort budget inside 180s cap; this run's full CAS is skipped and deferred to the next warm run, while toolchain/native-host/cstub caches are already saved)"
           fi
 
       - name: Save pion CAS cache
@@ -1041,8 +1035,8 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "audit-gen ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done audit-gen (${SECONDS}s, rc=$rc)"' EXIT
-            AG_LOGS="${{ runner.temp }}/ci-logs/audit-gen"
+            SECONDS=0; trap 'rc=$?; echo "android-static ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done android-static (${SECONDS}s, rc=$rc)"' EXIT
+            AG_LOGS="${{ runner.temp }}/ci-logs/android-static"
             mkdir -p "$AG_LOGS"
             nice -n 2 bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
             PID_AG_APT=$!
@@ -1058,7 +1052,7 @@ jobs:
             wait "$PID_AG_AND" || AG_FAIL=1
             cat "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/android-static.log"
             exit "$AG_FAIL"
-          ) > "${{ runner.temp }}/ci-logs/audit-gen.log" 2>&1 &
+          ) > "${{ runner.temp }}/ci-logs/android-static.log" 2>&1 &
           PID_AUDIT=$!; track_pid "$PID_AUDIT"
 
           (
@@ -1235,7 +1229,7 @@ jobs:
           if [ -f "${{ runner.temp }}/ci-logs/audit-json.log" ]; then
             cat "${{ runner.temp }}/ci-logs/audit-json.log"
           fi
-          cat "${{ runner.temp }}/ci-logs/audit-gen.log"
+          cat "${{ runner.temp }}/ci-logs/android-static.log"
           echo "=== Workspace type-check ==="
           cat "${{ runner.temp }}/ci-logs/ws-check.log"
           echo "=== Reactive audit tests ==="
@@ -1333,22 +1327,17 @@ jobs:
       - name: Check pion CAS cache save budget
         id: cas-save-budget
         if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
-        env:
-          CAS_MATCHED_KEY: ${{ steps.cas-cache.outputs.cache-matched-key }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
-          # Keep >=35s headroom for routine warm-to-full refreshes, and >=18s (162s) when cold or restoring
-          # a -partial- snapshot (empirically zstdmt tar + upload takes ~2.5-6s) so a ~150s run graduates the
-          # branch from -partial- to -full- instead of staying stuck on -partial-.
-          case "$CAS_MATCHED_KEY" in
-            *-full-*) BUDGET=145 ;;
-            *) BUDGET=162 ;;
-          esac
-          if [ "$ELAPSED" -le "$BUDGET" ]; then
+          # Best-effort budget guard: on Linux, zstdmt tar + cache upload empirically completes in <=5s (23/23 recent
+          # runs), so allowing saves up to 162s (~18s headroom inside the 180s cap) breaks the stale/partial-CAS skip
+          # loop for ~146-162s runs. Because step timeout-minutes is integer-minute bounded (1m = 60s), a severe upload
+          # stall can still hit the 180s job cap.
+          if [ "$ELAPSED" -le 162 ]; then
             echo "allow=true" >> "$GITHUB_OUTPUT"
           else
             echo "allow=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > ${BUDGET}s best-effort budget inside 180s cap; this run's full CAS is skipped and deferred to the next warm run, while toolchain/native-host/cstub caches are already saved)"
+            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 162s best-effort budget inside 180s cap; this run's full CAS is skipped and deferred to the next warm run, while toolchain/native-host/cstub caches are already saved)"
           fi
 
       - name: Save pion CAS cache
