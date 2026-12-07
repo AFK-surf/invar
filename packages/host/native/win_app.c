@@ -1389,7 +1389,9 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     // minimized or hidden: what drawing holds beyond its frames given back (glass's levels), made again as it draws
     case WM_SHOWWINDOW:
       if (win_active >= 0) mb_views_window_visible(win_active, wp != 0 && !IsIconic(h));
-      if (!wp) mb_render_trim();
+      // WM_SHOWWINDOW(FALSE) arrives before Win32 clears WS_VISIBLE, so pass `h` explicitly so mb_render_trim_window
+      // treats `h` as hidden immediately without waiting for WS_VISIBLE to clear.
+      if (!wp) mb_render_trim_window(h);
       break;
     case WM_SIZE:
       if (win_active >= 0) mb_views_window_visible(win_active, wp != SIZE_MINIMIZED && IsWindowVisible(h));

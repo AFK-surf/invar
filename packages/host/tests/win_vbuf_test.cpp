@@ -2404,6 +2404,187 @@ int main(void) {
     flip_chain = prev_fl;
   }
 
+  // 24. Wave G5 regression: offscreen trim + real HWND multi-window SW_HIDE (WM_SHOWWINDOW timing where WS_VISIBLE
+  // is still TRUE), minimized (IsIconic, preserves taskbar preview by skipping Present), and IDXGIDevice3::Trim() gating.
+  {
+    float red_inst[MB_INST];
+    fill_p0_rect(red_inst, 0.0, 0.0, 16.0, 16.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0);
+    // 24a. Offscreen trim frees vbuf/layer_vbuf/segs_buf and invokes IDXGIDevice3::Trim().
+    CHECK(mb_host_layer_render(78, 32, 32, 1.0, red_inst, 1) == 1);
+    CHECK(submit(red_inst, 1, 0.0, 0.0, 0.0) == 1);
+    CHECK(vbuf != NULL && layer_vbuf != NULL);
+    uint32_t tr0 = dxgi3_trim_count;
+    mb_render_trim();
+    CHECK(vbuf == NULL && vbuf_cap == 0);
+    CHECK(layer_vbuf == NULL && layer_vbuf_cap == 0);
+    CHECK(segs_buf == NULL && segs_srv == NULL && segs_cap == 0);
+    CHECK(dxgi3_trim_count == tr0 + 1);
+    CHECK(submit(red_inst, 1, 0.0, 0.0, 0.0) == 1);
+    CHECK(mb_host_layer_render(78, 32, 32, 1.0, red_inst, 1) == 1);
+    mb_host_layer_destroy(78);
+
+    // 24b–24d. Real Win32 HWNDs + FakeSwapChain to verify multi-window visibility, WM_SHOWWINDOW(FALSE) hiding_hwnd,
+    // IsIconic (minimized without transparent Present), and any_visible gating of IDXGIDevice3::Trim().
+    HWND h0 = CreateWindowExW(0, L"STATIC", L"g5_w0", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+    HWND h1 = CreateWindowExW(0, L"STATIC", L"g5_w1", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+    CHECK(h0 != NULL && h1 != NULL);
+    if (h0 && h1) {
+      int prev_off = is_offscreen_mode;
+      RenderWin *saved_rw = rw;
+      rw = &render_wins[0];
+      ID3D11RenderTargetView *saved_rtv0 = rtv;
+      int saved_fbw0 = fb_w, saved_fbh0 = fb_h;
+      int saved_cw0 = chain_w, saved_ch0 = chain_h;
+      HWND saved_hwnd0 = target_hwnd;
+      is_offscreen_mode = 0;
+
+      // Helper fake swap chain tracking ResizeBuffers & Present calls for window 0 and window 1.
+      struct TrimChain final : public IDXGISwapChain1 {
+        ID3D11Texture2D *tex = NULL;
+        int resize_calls = 0;
+        int last_w = 0, last_h = 0;
+        int present_calls = 0;
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **) override { return E_NOINTERFACE; }
+        ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+        ULONG STDMETHODCALLTYPE Release() override { return 1; }
+        HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT *, void *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetParent(REFIID, void **) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetDevice(REFIID, void **) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE Present(UINT, UINT) override { present_calls++; return S_OK; }
+        HRESULT STDMETHODCALLTYPE GetBuffer(UINT, REFIID, void **pp) override {
+          if (!tex) return E_FAIL;
+          tex->AddRef();
+          *pp = tex;
+          return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE SetFullscreenState(BOOL, IDXGIOutput *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetFullscreenState(BOOL *, IDXGIOutput **) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetDesc(DXGI_SWAP_CHAIN_DESC *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE ResizeBuffers(UINT, UINT w, UINT h, DXGI_FORMAT, UINT) override {
+          resize_calls++;
+          last_w = (int)w;
+          last_h = (int)h;
+          return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE ResizeTarget(const DXGI_MODE_DESC *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetContainingOutput(IDXGIOutput **) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetFrameStatistics(DXGI_FRAME_STATISTICS *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetLastPresentCount(UINT *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetDesc1(DXGI_SWAP_CHAIN_DESC1 *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetFullscreenDesc(DXGI_SWAP_CHAIN_FULLSCREEN_DESC *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetHwnd(HWND *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetCoreWindow(REFIID, void **) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE Present1(UINT, UINT, const DXGI_PRESENT_PARAMETERS *) override {
+          present_calls++;
+          return S_OK;
+        }
+        BOOL STDMETHODCALLTYPE IsTemporaryMonoSupported() override { return FALSE; }
+        HRESULT STDMETHODCALLTYPE GetRestrictToOutput(IDXGIOutput **) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE SetBackgroundColor(const DXGI_RGBA *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetBackgroundColor(DXGI_RGBA *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE SetRotation(DXGI_MODE_ROTATION) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetRotation(DXGI_MODE_ROTATION *) override { return E_NOTIMPL; }
+      };
+
+      D3D11_TEXTURE2D_DESC td = {};
+      td.Width = 16; td.Height = 16; td.MipLevels = td.ArraySize = 1;
+      td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
+      td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_RENDER_TARGET;
+      ID3D11Texture2D *t0 = NULL, *t1 = NULL;
+      CHECK(SUCCEEDED(dev->CreateTexture2D(&td, NULL, &t0)) && t0 != NULL);
+      CHECK(SUCCEEDED(dev->CreateTexture2D(&td, NULL, &t1)) && t1 != NULL);
+      TrimChain c0, c1;
+      c0.tex = t0;
+      c1.tex = t1;
+
+      D3D11_BUFFER_DESC bd = {};
+      bd.ByteWidth = 256; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+      bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+      ID3D11Buffer *vb0 = NULL, *vb1 = NULL;
+      CHECK(SUCCEEDED(dev->CreateBuffer(&bd, NULL, &vb0)) && vb0 != NULL);
+      CHECK(SUCCEEDED(dev->CreateBuffer(&bd, NULL, &vb1)) && vb1 != NULL);
+
+      rw = &render_wins[0];
+      target_hwnd = h0;
+      chain = &c0;
+      rtv = NULL;
+      fb_w = chain_w = 128;
+      fb_h = chain_h = 128;
+      vbuf = vb0;
+      vbuf_cap = 256;
+
+      rw = &render_wins[1];
+      target_hwnd = h1;
+      chain = &c1;
+      rtv = NULL;
+      fb_w = chain_w = 128;
+      fb_h = chain_h = 128;
+      vbuf = vb1;
+      vbuf_cap = 256;
+
+      // 24b. Multi-window: hide h1 while WS_VISIBLE is still TRUE (WM_SHOWWINDOW(FALSE) timing) & h0 stays visible.
+      CHECK(IsWindowVisible(h0) && IsWindowVisible(h1));
+      uint32_t tr1 = dxgi3_trim_count;
+      mb_render_trim_window(h1);
+      rw = &render_wins[1];
+      CHECK(vbuf == NULL && fb_w == 16 && c1.resize_calls == 1 && c1.present_calls == 1);
+      rw = &render_wins[0];
+      CHECK(vbuf != NULL && fb_w == 128 && c0.resize_calls == 0);
+      CHECK(dxgi3_trim_count == tr1);  // h0 is still visible, so IDXGIDevice3::Trim() must not run yet.
+
+      // 24c. Now hide h1 truly and pass h0 as hiding_hwnd while IsWindowVisible(h0) is STILL TRUE: must trim h0 & call Trim().
+      ShowWindow(h1, SW_HIDE);
+      CHECK(IsWindowVisible(h0) && !IsWindowVisible(h1));
+      mb_render_trim_window(h0);
+      rw = &render_wins[0];
+      CHECK(vbuf == NULL && fb_w == 16 && c0.resize_calls == 1 && c0.present_calls == 1);
+      CHECK(dxgi3_trim_count == tr1 + 1);
+
+      // 24d. Minimize h0 (IsIconic == TRUE): must shrink chain to 16x16 and call Trim(), WITHOUT calling Present(0, 0).
+      ID3D11Buffer *vb0b = NULL;
+      CHECK(SUCCEEDED(dev->CreateBuffer(&bd, NULL, &vb0b)) && vb0b != NULL);
+      rw = &render_wins[0];
+      vbuf = vb0b;
+      vbuf_cap = 256;
+      fb_w = chain_w = 128;
+      fb_h = chain_h = 128;
+      ShowWindow(h0, SW_SHOWMINNOACTIVE);
+      CHECK(IsIconic(h0));
+      int pres_before = c0.present_calls;
+      uint32_t tr2 = dxgi3_trim_count;
+      mb_render_trim();
+      rw = &render_wins[0];
+      CHECK(vbuf == NULL && fb_w == 16 && c0.resize_calls == 2);
+      CHECK(c0.present_calls == pres_before);  // DWM taskbar thumbnail preserved!
+      CHECK(dxgi3_trim_count == tr2 + 1);
+
+      // Clean up temporary HWNDs and restore offscreen render_wins[0..1] state.
+      rw = &render_wins[1];
+      if (rtv) rtv->Release();
+      chain = NULL;
+      rtv = NULL;
+      target_hwnd = NULL;
+      render_win_fresh(&render_wins[1]);
+      rw = &render_wins[0];
+      if (rtv) rtv->Release();
+      chain = NULL;
+      rtv = saved_rtv0;
+      fb_w = saved_fbw0;
+      fb_h = saved_fbh0;
+      chain_w = saved_cw0;
+      chain_h = saved_ch0;
+      target_hwnd = saved_hwnd0;
+      rw = saved_rw;
+      is_offscreen_mode = prev_off;
+      if (t0) t0->Release();
+      if (t1) t1->Release();
+    }
+    if (h0) DestroyWindow(h0);
+    if (h1) DestroyWindow(h1);
+  }
+
   if (failed) return 1;
   printf("win_vbuf: ok\n");
   return 0;

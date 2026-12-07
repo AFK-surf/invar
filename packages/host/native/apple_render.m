@@ -160,8 +160,6 @@ typedef struct {
   MBDirty ad_settle_dirty;
   // (each slot's last frame whose update left its state as it was: written as a command buffer completes)
   _Atomic uint64_t ad_conv_serial[MB_ADAPTIVE_MAX];
-  // (what ad_forget let go of: a read back of before it, completing after, not taken)
-  atomic_uint ad_rb_epoch;
   id<MTLBuffer> ad_rb[MB_AD_RB_N];
   atomic_int ad_rb_busy[MB_AD_RB_N];
   int ad_rb_i, ad_rb_cur;
@@ -285,19 +283,9 @@ typedef struct {
 } MBGpuRetryState;
 static os_unfair_lock gpu_retry_mu = OS_UNFAIR_LOCK_INIT;
 static MBGpuRetryState gpu_retry_state[MB_WINS];
-
-// What window `wid` kept let go of, as it closes: the next window given its number starts as none was drawn.
-void mb_render_forget(int wid) {
-  if (wid <= 0 || wid >= MB_WINS) return;
-  present_drain();
-  os_unfair_lock_lock(&gpu_retry_mu);
-  gpu_retry_state[wid].due_us = 0;
-  gpu_retry_state[wid].gen++;
-  os_unfair_lock_unlock(&gpu_retry_mu);
-  MBRenderWin *w = &render_wins[wid];
-  free(w->inst);
-  *w = (MBRenderWin){.w = 800, .h = 600, .scale = 2, .ad_rb_cur = -1};
-}
+// Adaptive readback epoch kept outside `MBRenderWin` so `mb_render_forget()` can reset `*w` without ever
+// non-atomically zeroing the epoch under an in-flight Metal completion handler.
+static atomic_uint win_ad_rb_epoch[MB_WINS];
 
 // A part said to differ added to `d`: past as many as it keeps, the last grown round it.
 static void dirty_add(MBDirty *d, double x, double y, double w, double h) {
@@ -367,7 +355,7 @@ static int atlas_reset_drain;
 static id<MTLRenderPipelineState> ppipe, ppipe_deep, cpipe, adpipe, adpeakpipe, veilpipe;
 static id<MTLTexture> lv[4], ltmp;
 static int lv_w, lv_h;
-static double last_gpu = -1;
+static _Atomic double last_gpu = -1.0;
 static _Atomic uint64_t gpu_total_us;
 static double ad_fixed_dt = 0.0;
 // The size, in points, and the pixels a point of the frame being drawn (encode and what it draws by): its MBFrame's on
@@ -3642,8 +3630,9 @@ static MBRenderWin *at_win;
 
 static void ad_forget(MBRenderWin *w) {
   if (!w) return;
+  int wid = (int)(w - render_wins);
   memset(w->ad_slots, 0, sizeof w->ad_slots);
-  atomic_fetch_add(&w->ad_rb_epoch, 1);
+  if (wid >= 0 && wid < MB_WINS) atomic_fetch_add(&win_ad_rb_epoch[wid], 1);
   for (int i = 0; i < MB_ADAPTIVE_MAX; i++) atomic_store(&w->ad_conv_serial[i], 0);
   w->ad_rb_cur = -1;
   w->ad_track_mask = 0;
@@ -4063,11 +4052,12 @@ static void ad_rb_finish(id<MTLCommandBuffer> cb, id<MTLCommandBuffer> ccb, MBRe
   destinationBytesPerRow:MB_ADAPTIVE_MAX * 4 destinationBytesPerImage:MB_ADAPTIVE_MAX * 4];
   [bl endEncoding];
   w->ad_rb_i = (idx + 1) % MB_AD_RB_N;
-  unsigned epoch = atomic_load(&w->ad_rb_epoch);
+  int wid = (int)(w - render_wins);
+  unsigned epoch = (wid >= 0 && wid < MB_WINS) ? atomic_load(&win_ad_rb_epoch[wid]) : 0;
   [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
     // (the frame's other command buffer, the canvas's its updates may be in, completed too)
     if (done.status == MTLCommandBufferStatusCompleted && (!ccb || ccb.status == MTLCommandBufferStatusCompleted) &&
-        atomic_load(&w->ad_rb_epoch) == epoch) {
+        wid >= 0 && wid < MB_WINS && atomic_load(&win_ad_rb_epoch[wid]) == epoch) {
       const uint8_t *prev = (const uint8_t *)rb.contents;
       const uint8_t *next = prev + MB_ADAPTIVE_MAX * 4;
       for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
@@ -6472,13 +6462,48 @@ static void present_probe(double ring, double upload_s, double drawable, double 
 // the texture the last frame is drawn again into for the CPU to read (read_last), kept while its size is
 static id<MTLTexture> read_tex;
 
+// Releases transient GPU instance ring buffers, adaptive readback MTLBuffers, and CPU frame staging pools once
+// present_drain() + inflight_drain_bounded() + glass_free() have run; all are lazily reallocated on the next frame.
+static void trim_gpu_buffers(void) {
+  for (int i = 0; i < 3; i++) {
+    bufs[i] = nil;
+    buf_cap[i] = 0;
+  }
+  for (int i = 0; i < MB_WINS; i++) {
+    for (int j = 0; j < MB_AD_RB_N; j++) render_wins[i].ad_rb[j] = nil;
+  }
+  os_unfair_lock_lock(&present_mu);
+  for (int i = 0; i < MB_POOL; i++) {
+    free(pool_bufs[i]);
+    pool_bufs[i] = NULL;
+    pool_caps[i] = 0;
+  }
+  os_unfair_lock_unlock(&present_mu);
+}
+
+// What window `wid` kept let go of, as it closes: bumps monotonic `win_ad_rb_epoch[wid]` (stored outside
+// MBRenderWin so `*w` reset never writes 0 under an in-flight completion handler), drains `present_q`, and cancels
+// pending retry callbacks without blocking the main thread on in-flight GPU work (Metal command buffers retain buffers).
+void mb_render_forget(int wid) {
+  if (wid <= 0 || wid >= MB_WINS) return;
+  atomic_fetch_add(&win_ad_rb_epoch[wid], 1);
+  present_drain();
+  os_unfair_lock_lock(&gpu_retry_mu);
+  gpu_retry_state[wid].due_us = 0;
+  gpu_retry_state[wid].gen++;
+  os_unfair_lock_unlock(&gpu_retry_mu);
+  MBRenderWin *w = &render_wins[wid];
+  free(w->inst);
+  *w = (MBRenderWin){.w = 800, .h = 600, .scale = 2, .ad_rb_cur = -1};
+}
+
 // What drawing holds, given back as the window stops being shown (mac_app.m tell_state: the window covered,
 // minimized, hidden or the Mac asleep): Core Animation keeps the layer's drawables (three or four, each
 // the window's size in pixels: 22 MB at 3024 × 1890), and the glass its levels. The drawables shrink to a pixel, which
-// frees all but the one shown (Core Animation shows it on), and the levels go; a frame after makes what it needs again
-// at full size (mb_render_set_size). (The driver's own memory, 30 to 100 MB of the footprint's "owned unmapped
-// (graphics)", it gives back itself a second or two after the last frame: same_as_shown and the caret at rest are what
-// stop the frames.)
+// frees all but the one shown (Core Animation shows it on), and the levels, ring buffers, and readback buffers go; a
+// frame after makes what it needs again at full size (mb_render_set_size). (The driver's own memory, 30 to 100 MB of
+// the footprint's "owned unmapped (graphics)", it gives back itself a second or two after the last frame: same_as_shown
+// and the caret at rest are what stop the frames.)
 void mb_render_trim(void) {
   if (!mlayer || CGSizeEqualToSize(mlayer.drawableSize, CGSizeMake(1, 1))) return;
   // (what the queue holds drawn first; wait bounded for in-flight GPU work so a wedged GPU never hangs the main thread,
@@ -6489,6 +6514,7 @@ void mb_render_trim(void) {
   glass_idle_frames = 0;
   // (and the read back's texture, the size of the last picture read: made again by the next read)
   read_tex = nil;
+  trim_gpu_buffers();
   // (and the canvas: the next frame drawn whole into one made again, not skipped as the same as before)
   canvas = nil;
   canvas_ok = 0;
@@ -6503,8 +6529,8 @@ void mb_render_trim(void) {
 // iOS background entry: block new drawable acquisitions/command buffers immediately so no background-rejected command
 // buffer can replace CAMetalLayer's front buffer with an unrendered (#FF00FF) IOSurface or poison glass cache slots,
 // wait (bounded) for already-committed foreground GPU work so SpringBoard Watchdog (`0x8badf00d`) is never tripped under
-// GPU contention, and release offscreen glass/canvas textures while preserving drawableSize so SpringBoard keeps the
-// last valid full-size App Switcher snapshot.
+// GPU contention, and release offscreen glass/canvas/ring/readback buffers while preserving drawableSize so SpringBoard
+// keeps the last valid full-size App Switcher snapshot.
 void mb_render_background(void) {
   if (atomic_exchange(&render_bg, 1)) return;
   __attribute__((objc_precise_lifetime)) MBFrame *dropped[MB_WINS] = {nil};
@@ -6523,13 +6549,7 @@ void mb_render_background(void) {
   glass_free();
   glass_idle_frames = 0;
   read_tex = nil;
-  os_unfair_lock_lock(&present_mu);
-  for (int i = 0; i < MB_POOL; i++) {
-    free(pool_bufs[i]);
-    pool_bufs[i] = NULL;
-    pool_caps[i] = 0;
-  }
-  os_unfair_lock_unlock(&present_mu);
+  trim_gpu_buffers();
   for (int i = 0; i < MB_WINS; i++) {
     render_wins[i].cv = nil;
     render_wins[i].cv_ok = 0;
@@ -6539,17 +6559,13 @@ void mb_render_background(void) {
 }
 
 void mb_render_memory_warning(void) {
+  // Never block the foreground main thread waiting on in-flight GPU work during a memory warning: Metal's retained
+  // command buffers keep any in-flight ring/readback MTLBuffers alive until completion while new draws reallocate lazily.
   present_drain();
-  os_unfair_lock_lock(&present_mu);
-  for (int i = 0; i < MB_POOL; i++) {
-    free(pool_bufs[i]);
-    pool_bufs[i] = NULL;
-    pool_caps[i] = 0;
-  }
-  os_unfair_lock_unlock(&present_mu);
   read_tex = nil;
   glass_free();
   glass_idle_frames = 0;
+  trim_gpu_buffers();
 }
 
 void mb_render_foreground(void) {
@@ -6825,7 +6841,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     double g0 = ccb && ccb.GPUEndTime > ccb.GPUStartTime ? ccb.GPUEndTime - ccb.GPUStartTime : 0;
     double g1 = done.GPUEndTime > done.GPUStartTime ? done.GPUEndTime - done.GPUStartTime : 0;
     double g_sec = g0 + g1;
-    last_gpu = g_sec * 1000.0;
+    atomic_store_explicit(&last_gpu, g_sec * 1000.0, memory_order_relaxed);
     if (g_sec > 0) atomic_fetch_add_explicit(&gpu_total_us, (uint64_t)(g_sec * 1e6 + 0.5), memory_order_relaxed);
     if (sem) dispatch_semaphore_signal(sem);
   }];
@@ -7681,7 +7697,7 @@ void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, 
 }
 
 // The GPU's time for the last frame presented that it finished (ms).
-double mb_host_gpu_ms(void) { return last_gpu; }
+double mb_host_gpu_ms(void) { return atomic_load_explicit(&last_gpu, memory_order_relaxed); }
 
 uint64_t mb_host_gpu_total_us(void) { return atomic_load_explicit(&gpu_total_us, memory_order_relaxed); }
 
