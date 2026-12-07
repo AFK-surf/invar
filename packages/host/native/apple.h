@@ -167,6 +167,7 @@ void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel,
 int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg);
 void mb_embed_detach(int32_t wid);
 void *mb_embed_view(int32_t wid);
+void *mb_embed_container(int32_t wid);
 void mb_embed_set_unhandled_key(mb_unhandled_key_fn fn);
 // whether a native view's picture for snapshots is being taken (apple_views.m): a snapshot waits for it
 int mb_views_snapping(void);

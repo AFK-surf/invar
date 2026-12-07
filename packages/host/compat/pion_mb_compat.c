@@ -260,6 +260,7 @@ extern void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn
 extern int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg);
 extern void mb_embed_detach(int32_t wid);
 extern void *mb_embed_view(int32_t wid);
+extern void *mb_embed_container(int32_t wid);
 #endif
 extern void mb_host_present(float *buf, int32_t count, double r, double g, double b);
 extern void mb_host_wake_now(void);
@@ -607,6 +608,15 @@ void pion_host_embed_detach(int32_t wid) {
 void *pion_host_embed_view(int32_t wid) {
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
   return mb_embed_view(wid);
+#else
+  (void)wid;
+  return NULL;
+#endif
+}
+
+void *pion_host_embed_container(int32_t wid) {
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+  return mb_embed_container(wid);
 #else
   (void)wid;
   return NULL;

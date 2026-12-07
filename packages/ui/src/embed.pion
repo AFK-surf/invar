@@ -84,6 +84,13 @@ pub fn embed_view(wid : Int) -> Ptr {
 }
 
 ///|
+/// Returns the outer container native view (`NSView*` box holding native-views underlay + render view)
+/// suitable for reparenting into hosts such as Chromium `views::NativeViewHost::Attach()`.
+pub fn embed_container(wid : Int) -> Ptr {
+  hostapi::embed_container(wid)
+}
+
+///|
 /// Pumps one embedded frame step (used on Windows; no-op on macOS).
 pub fn embed_tick() -> Unit {
   hostapi::embed_tick()

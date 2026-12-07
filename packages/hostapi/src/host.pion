@@ -53,6 +53,7 @@ pub struct Host {
   pub mut embed_attach : Option[(Ptr, Bool) -> Int]
   pub mut embed_detach : Option[(Int) -> Unit]
   pub mut embed_view : Option[(Int) -> Ptr]
+  pub mut embed_container : Option[(Int) -> Ptr]
   pub mut embed_tick : Option[() -> Unit]
   pub mut now : () -> Double
   pub mut wall_ms : () -> Double
@@ -385,6 +386,7 @@ pub fn Host::noop() -> Host {
     embed_attach: Option::None,
     embed_detach: Option::None,
     embed_view: Option::None,
+    embed_container: Option::None,
     embed_tick: Option::None,
     now: fn() { 0.0 },
     wall_ms: fn() { 0.0 },
@@ -1171,6 +1173,15 @@ pub fn embed_detach(wid : Int) -> Unit {
 /// Returns the native view pointer (NSView* / HWND) of embedded surface `wid`.
 pub fn embed_view(wid : Int) -> Ptr {
   match current.v.embed_view {
+    Some(f) => f(wid)
+    None => ptr_null()
+  }
+}
+
+///|
+/// Returns the outer container native view pointer (NSView* box) of embedded surface `wid`.
+pub fn embed_container(wid : Int) -> Ptr {
+  match current.v.embed_container {
     Some(f) => f(wid)
     None => ptr_null()
   }

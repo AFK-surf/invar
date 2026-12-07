@@ -781,6 +781,9 @@ static double paced_hz, link_hz = -1;
     [self.link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
     self.link.paused = YES;
   }
+  if (embed_mode && self.wid > 0) {
+    [self requestFrame];
+  }
   if (self.trackingAreas.count == 0) {
     [self addTrackingArea:[[NSTrackingArea alloc]
                               initWithRect:NSZeroRect
@@ -3806,7 +3809,7 @@ void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel,
 }
 
 int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg) {
-  if (!embed_mode || !win_slots || !parent_nsview) return -1;
+  if (!embed_mode || !win_slots) return -1;
   int wid = 0;
   for (int k = 1; k < MB_WINS; k++) {
     if (!win_slots[@(k)]) {
@@ -3816,8 +3819,8 @@ int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg) {
   }
   if (wid <= 0) return -1;
 
-  NSView *parent = (__bridge NSView *)parent_nsview;
-  NSRect r = parent.bounds;
+  NSView *parent = parent_nsview ? (__bridge NSView *)parent_nsview : nil;
+  NSRect r = parent ? parent.bounds : NSMakeRect(0, 0, 240, 600);
   if (r.size.width <= 0 || r.size.height <= 0) {
     r = NSMakeRect(0, 0, 240, 600);
   }
@@ -3841,7 +3844,7 @@ int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg) {
 
   MBWinSlot *slot = [MBWinSlot new];
   slot.wid = wid;
-  slot.win = parent.window;
+  slot.win = parent ? parent.window : nil;
   slot.box = box;
   slot.view = v;
   slot.embedded = YES;
@@ -3872,10 +3875,12 @@ int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg) {
               }];
   [slot.observers addObject:frameObs];
 
-  [parent addSubview:box];
-  if (v.window) {
-    slot.win = v.window;
-    [v requestFrame];
+  if (parent) {
+    [parent addSubview:box];
+    if (v.window) {
+      slot.win = v.window;
+      [v requestFrame];
+    }
   }
   return wid;
 }
@@ -3909,6 +3914,12 @@ void *mb_embed_view(int32_t wid) {
   if (wid <= 0 || !win_slots) return NULL;
   MBWinSlot *slot = win_slots[@(wid)];
   return slot ? (__bridge void *)slot.view : NULL;
+}
+
+void *mb_embed_container(int32_t wid) {
+  if (wid <= 0 || !win_slots) return NULL;
+  MBWinSlot *slot = win_slots[@(wid)];
+  return slot ? (__bridge void *)slot.box : NULL;
 }
 
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer,
