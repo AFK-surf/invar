@@ -51,6 +51,44 @@ static HRESULT test_map_vbuf(ID3D11DeviceContext *c, ID3D11Buffer *b, D3D11_MAPP
 }
 #define MB_WIN_MAP_VBUF(c, b, m) test_map_vbuf((c), (b), (m))
 
+// level_tex's textures (glass levels, blur layers and pyramid, adaptive state) failed on purpose where
+// test_level_fail says so (VRAM out)
+static int (*test_level_fail)(const D3D11_TEXTURE2D_DESC *) = NULL;
+static int test_level_fail_hits = 0;
+static HRESULT test_create_level_tex(ID3D11Device *d, const D3D11_TEXTURE2D_DESC *desc, ID3D11Texture2D **out) {
+  if (test_level_fail && test_level_fail(desc)) {
+    test_level_fail_hits++;
+    *out = NULL;
+    return E_OUTOFMEMORY;
+  }
+  return d->CreateTexture2D(desc, NULL, out);
+}
+#define MB_WIN_CREATE_LEVEL_TEX(d, desc, out) test_create_level_tex((d), (desc), (out))
+
+// a donor's capture as the bare words it serves bind it: how many hold it then (0: let go of, a dangling pointer)
+static int test_donor_bound_calls = 0;
+static int test_donor_bound_dead = 0;
+static ULONG test_donor_bound_refs = 0;
+static void test_donor_bound(ID3D11ShaderResourceView *srv) {
+  test_donor_bound_calls++;
+  srv->AddRef();
+  test_donor_bound_refs = srv->Release();
+  if (test_donor_bound_refs == 0) test_donor_bound_dead++;
+}
+#define MB_WIN_DONOR_BOUND(srv) test_donor_bound((srv))
+
+// mb_render_init's QueryInterface(IDXGIDevice1) failed on purpose (a device a driver reset left half made)
+static int fail_qi_dxgi_count = 0;
+static HRESULT test_qi_dxgi(ID3D11Device *d, IDXGIDevice1 **out) {
+  if (fail_qi_dxgi_count > 0) {
+    fail_qi_dxgi_count--;
+    *out = NULL;
+    return E_NOINTERFACE;
+  }
+  return d->QueryInterface(__uuidof(IDXGIDevice1), (void **)out);
+}
+#define MB_WIN_QI_DXGI_DEVICE(d, out) test_qi_dxgi((d), (out))
+
 static int dcomp_commit_calls = 0;
 static HRESULT test_dcomp_commit(void *) {
   dcomp_commit_calls++;
@@ -581,6 +619,216 @@ static void test_bare_veil_donor(void) {
   vscale = saved_vscale;
   fb_w = saved_fb_w;
   fb_h = saved_fb_h;
+}
+
+
+// ---- VRAM out, a driver reset: level_tex failing on purpose ----
+
+static int fail_every_level(const D3D11_TEXTURE2D_DESC *) { return 1; }
+static int ad_tex_second_fails_n = 0;
+static int fail_second_level(const D3D11_TEXTURE2D_DESC *) { return ++ad_tex_second_fails_n == 2; }
+
+// ensure_ad_tex: the first of its two textures made, the second not (VRAM out) -> neither kept, 0, and the next call
+// does not take the pair for whole (ad_run_updates' CopyResource(NULL, ...)); with VRAM again, both made.
+static void test_ensure_ad_tex_partial(void) {
+  RenderWin *w = rw;
+  for (int i = 0; i < 2; i++) level_release(&w->ad_tex[i]);
+  ad_tex_second_fails_n = 0;
+  test_level_fail = fail_second_level;
+  test_level_fail_hits = 0;
+  CHECK(ensure_ad_tex(w) == 0);
+  CHECK(test_level_fail_hits == 1);
+  CHECK(w->ad_tex[0].t == NULL && w->ad_tex[0].rt == NULL && w->ad_tex[0].srv == NULL);
+  CHECK(w->ad_tex[1].t == NULL && w->ad_tex[1].rt == NULL && w->ad_tex[1].srv == NULL);
+  // (still none: never 1 with a texture missing)
+  test_level_fail = fail_every_level;
+  CHECK(ensure_ad_tex(w) == 0);
+  CHECK(w->ad_tex[0].t == NULL && w->ad_tex[1].t == NULL);
+  // (one made by an earlier call and the other lost: made up, not taken for whole)
+  test_level_fail = NULL;
+  CHECK(ensure_ad_tex(w) == 1);
+  CHECK(w->ad_tex[0].t != NULL && w->ad_tex[1].t != NULL && w->ad_tex[0].srv != NULL && w->ad_tex[1].rt != NULL);
+  level_release(&w->ad_tex[1]);
+  ID3D11Texture2D *kept = w->ad_tex[0].t;
+  CHECK(ensure_ad_tex(w) == 1);
+  CHECK(w->ad_tex[0].t == kept && w->ad_tex[1].t != NULL);
+  printf("win_vbuf: ensure_ad_tex partial failure ok\n");
+}
+
+// a blur pyramid that cannot be had (VRAM out) lets go of the pyramid alone: the layers under it on the stack (their
+// targets the outer layers draw back into) kept, as they were
+static int fail_not_128(const D3D11_TEXTURE2D_DESC *d) {
+  return d->Format == DXGI_FORMAT_B8G8R8A8_UNORM && (d->Width != 128 || d->Height != 128);
+}
+
+static void test_blur_py_keeps_layers(void) {
+  const int W = 128, H = 128;
+  const double saved_vw = vw, saved_vh = vh, saved_vscale = vscale;
+  const int saved_fb_w = fb_w, saved_fb_h = fb_h;
+  vw = (double)W;
+  vh = (double)H;
+  vscale = 1.0;
+  fb_w = W;
+  fb_h = H;
+  test_level_fail = NULL;
+  blur_layers_release();
+  CHECK(ensure_blur_layer(0, W, H) == 1 && ensure_blur_layer(1, W, H) == 1);
+  ID3D11Texture2D *t0 = bl_lv[0].t, *t1 = bl_lv[1].t;
+  ID3D11RenderTargetView *rt0 = bl_lv[0].rt;
+  CHECK(t0 != NULL && t1 != NULL && rt0 != NULL);
+  test_level_fail = fail_every_level;
+  test_level_fail_hits = 0;
+  CHECK(ensure_blur_py(40, 40) == 0);
+  CHECK(test_level_fail_hits == 1);
+  CHECK(bl_lv[0].t == t0 && bl_lv[0].rt == rt0 && bl_lv[1].t == t1);
+  for (int j = 0; j < 5; j++) CHECK(bl_py[j].t == NULL && bl_py[j].rt == NULL && bl_py[j].srv == NULL);
+  CHECK(bl_py_w == 0 && bl_py_h == 0);
+  test_level_fail = NULL;
+  CHECK(ensure_blur_py(40, 40) == 1);
+  CHECK(bl_py[0].t != NULL && bl_py[4].t != NULL && bl_py_w >= 40 && bl_py_h >= 40);
+  CHECK(bl_lv[0].t == t0 && bl_lv[1].t == t1);
+
+  // a frame: a blur layer in a blur layer, each pyramid failing as they pop (the layers themselves, 128 × 128, made):
+  // the outer layer's target still drawn back into, what follows drawn, as with no blur
+  enum { N = 8 };
+  float sc[N * MB_INST];
+  fill_p0_rect(sc + 0 * MB_INST, 0, 0, 128, 128, 0, 1.0, 1.0, 1.0, 1.0, 0.0);
+  fill_p0_rect(sc + 1 * MB_INST, 10, 10, 100, 100, 14, 0.0, 0.0, 0.0, 1.0, 0.0);  // PUSH_BLUR_LAYER, outer
+  sc[1 * MB_INST + 7] = 3.0f;
+  fill_p0_rect(sc + 2 * MB_INST, 20, 20, 40, 40, 0, 0.9, 0.1, 0.1, 1.0, 0.0);
+  fill_p0_rect(sc + 3 * MB_INST, 30, 30, 30, 30, 14, 0.0, 0.0, 0.0, 1.0, 0.0);   // PUSH_BLUR_LAYER, inner
+  sc[3 * MB_INST + 7] = 2.0f;
+  fill_p0_rect(sc + 4 * MB_INST, 35, 35, 10, 10, 0, 0.1, 0.1, 0.9, 1.0, 0.0);
+  fill_p0_rect(sc + 5 * MB_INST, 0, 0, 0, 0, 15, 0.0, 0.0, 0.0, 1.0, 0.0);       // POP_BLUR_LAYER, inner
+  fill_p0_rect(sc + 6 * MB_INST, 0, 0, 0, 0, 15, 0.0, 0.0, 0.0, 1.0, 0.0);       // POP_BLUR_LAYER, outer
+  fill_p0_rect(sc + 7 * MB_INST, 100, 100, 20, 20, 0, 0.1, 0.9, 0.1, 1.0, 0.0);
+  blur_layers_release();
+  test_level_fail = fail_not_128;
+  test_level_fail_hits = 0;
+  off_ok = 0;
+  dirty_told = dirty_whole = dirty_n = 0;
+  CHECK(submit(sc, N, 1.0, 1.0, 1.0) == 1);
+  CHECK(test_level_fail_hits >= 2);
+  CHECK(bl_lv[0].t != NULL && bl_lv[1].t != NULL);
+  test_level_fail = NULL;
+  uint8_t *px = read_offscreen_bgra(W, H);
+  CHECK(px != NULL);
+  if (px) {
+    const uint8_t *g = px + (110 * W + 110) * 4;  // BGRA
+    CHECK(g[1] > 200 && g[2] < 60);
+  }
+  free(px);
+  // VRAM again: the same frame blurred
+  off_ok = 0;
+  dirty_told = dirty_whole = dirty_n = 0;
+  CHECK(submit(sc, N, 1.0, 1.0, 1.0) == 1);
+  CHECK(bl_py[0].t != NULL);
+  blur_layers_release();
+  vw = saved_vw;
+  vh = saved_vh;
+  vscale = saved_vscale;
+  fb_w = saved_fb_w;
+  fb_h = saved_fb_h;
+  printf("win_vbuf: blur pyramid failure keeps the layers ok\n");
+}
+
+// a donor's capture held by the pass that recorded it: a lens later in the same frame whose levels cannot be had
+// (VRAM out) lets go of the glass's textures (glass_free -> slots_free), and the bare words after it, which the donor
+// serves, still bind a live view of it
+static int fail_lens_level(const D3D11_TEXTURE2D_DESC *d) {
+  return d->Format == DXGI_FORMAT_B8G8R8A8_UNORM && d->Width == 256 && d->Height == 256;
+}
+
+static void test_donor_survives_glass_free(void) {
+  const int W = 128, H = 128;
+  const double saved_vw = vw, saved_vh = vh, saved_vscale = vscale;
+  const int saved_fb_w = fb_w, saved_fb_h = fb_h;
+  vw = (double)W;
+  vh = (double)H;
+  vscale = 1.0;
+  fb_w = W;
+  fb_h = H;
+  static uint8_t cover[16 * 16 * 4];
+  memset(cover, 255, sizeof cover);
+  mb_atlas_upload(0, 0, 16, 16, cover);
+  enum { N = 8 };
+  float sc[N * MB_INST];
+  fill_p0_rect(sc + 0 * MB_INST, 0, 0, 128, 128, 0, 1.0, 1.0, 1.0, 1.0, 0.0);      // white page
+  fill_p0_rect(sc + 1 * MB_INST, 0, 0, 128, 40, 0, 0.02, 0.02, 0.03, 1.0, 0.0);    // dark band under the bar
+  fill_p0_rect(sc + 2 * MB_INST, 0, 0, 128, 36, 5, 0.0, 0.0, 0.0, 0.0, -601.0);    // scroll edge: the donor
+  sc[2 * MB_INST + 6] = 1.0;
+  sc[2 * MB_INST + 7] = 2.0;
+  sc[2 * MB_INST + 15] = 1.0;
+  sc[2 * MB_INST + 22] = -1.0;
+  fill_p0_rect(sc + 3 * MB_INST, 90, 6, 30, 20, 6, 1.0, 1.0, 1.0, 0.404, -602.0);  // a liquid capsule
+  sc[3 * MB_INST + 4] = 10.0;
+  sc[3 * MB_INST + 6] = 1.0;
+  sc[3 * MB_INST + 7] = 2.0;
+  sc[3 * MB_INST + 15] = 1.0;
+  sc[3 * MB_INST + 21] = 3.0;
+  fill_p0_rect(sc + 4 * MB_INST, 40, 70, 40, 40, 8, 1.0, 1.0, 1.0, 1.0, 0.0);      // a lens, one child
+  sc[4 * MB_INST + 12] = 1.0;
+  fill_p0_rect(sc + 5 * MB_INST, 45, 75, 20, 20, 0, 0.9, 0.1, 0.1, 1.0, 0.0);
+  fill_p0_rect(sc + 6 * MB_INST, 10, 10, 16, 16, 7, 0.10, 0.10, 0.12, 1.0, 0.0);   // bare adaptive words
+  sc[6 * MB_INST + 6] = 7.0;
+  sc[6 * MB_INST + 14] = 16.0;
+  sc[6 * MB_INST + 15] = 16.0;
+  sc[6 * MB_INST + 21] = 18.0;
+  sc[6 * MB_INST + 22] = 18.0;
+  sc[6 * MB_INST + 23] = -(8.0 * 4096.0 + 8.0);
+  fill_p0_rect(sc + 7 * MB_INST, 60, 110, 10, 10, 0, 0.9, 0.1, 0.1, 1.0, 0.0);
+  glass_free();
+  test_level_fail = fail_lens_level;
+  test_level_fail_hits = 0;
+  test_donor_bound_calls = test_donor_bound_dead = 0;
+  test_donor_bound_refs = 0;
+  off_ok = 0;
+  dirty_told = dirty_whole = dirty_n = 0;
+  ad_mode = 1;
+  ad_cur_dt = 1.0 / 60.0;
+  rw->ad_frame_serial++;
+  CHECK(submit(sc, N, 1.0, 1.0, 1.0) == 1);
+  test_level_fail = NULL;
+  printf("win_vbuf: donor across glass_free: lens levels failed %d, donor bound %d (refs %lu, dead %d)\n",
+         test_level_fail_hits, test_donor_bound_calls, (unsigned long)test_donor_bound_refs, test_donor_bound_dead);
+  CHECK(test_level_fail_hits >= 1);  // (the lens's levels refused: glass_free mid-frame)
+  CHECK(lens_lv[0].t == NULL);
+  CHECK(test_donor_bound_calls >= 1);
+  CHECK(test_donor_bound_dead == 0 && test_donor_bound_refs >= 1);
+  {
+    // (what follows the refused lens drawn with the pipeline bound again: the red mark after the words)
+    uint8_t *px = read_offscreen_bgra(W, H);
+    CHECK(px != NULL);
+    if (px) {
+      const uint8_t *r = px + (115 * W + 65) * 4;  // BGRA
+      CHECK(r[2] > 200 && r[1] < 60);
+    }
+    free(px);
+  }
+  // the next frame, VRAM again: drawn, the lens too, the donor's hold let go with its pass (no SRV leaked: its levels
+  // freed again by glass_free, a second time, without a fault)
+  off_ok = 0;
+  dirty_told = dirty_whole = dirty_n = 0;
+  rw->ad_frame_serial++;
+  CHECK(submit(sc, N, 1.0, 1.0, 1.0) == 1);
+  CHECK(lens_lv[0].t != NULL);
+  glass_free();
+  vw = saved_vw;
+  vh = saved_vh;
+  vscale = saved_vscale;
+  fb_w = saved_fb_w;
+  fb_h = saved_fb_h;
+  printf("win_vbuf: donor capture survives glass_free ok\n");
+}
+
+// mb_render_init on a device that answers no IDXGIDevice1 (a driver reset left it half made): 0, everything let go
+// (no NULL called through), and a device made again after
+static void test_render_init_no_dxgi(void) {
+  fail_qi_dxgi_count = 1;
+  CHECK(mb_render_init(NULL) == 0);
+  CHECK(fail_qi_dxgi_count == 0);
+  CHECK(dev == NULL && ctx == NULL && dxgi_factory == NULL);
+  printf("win_vbuf: mb_render_init without a DXGI device ok\n");
 }
 
 static uint8_t *render_rgba_pixels_of(const float *inst, int32_t count, double r, double g, double b, double scale,
@@ -2254,6 +2502,9 @@ int main(void) {
   // 19. Partial redraws cull on the CPU what cannot reach their parts and draw the same pixels as a whole frame.
   test_partial_redraw_cull();
   test_bare_veil_donor();
+  test_ensure_ad_tex_partial();
+  test_blur_py_keeps_layers();
+  test_donor_survives_glass_free();
 
   // 20. Layered video streams under kind == 9 holes composite into glass captures before blur.
   test_stream_hole_glass_blur();
@@ -2955,6 +3206,9 @@ int main(void) {
       if (cls) UnregisterClassW(wc.lpszClassName, wc.hInstance);
     }
   }
+
+  // (last: it tears the device down)
+  test_render_init_no_dxgi();
 
   if (failed) return 1;
   printf("win_vbuf: ok\n");

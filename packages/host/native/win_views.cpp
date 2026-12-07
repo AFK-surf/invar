@@ -48,6 +48,7 @@
 #include "browser_settings.h"  // a browser's settings (view_open kind 5)
 #include "web_audio_hook.h"
 #include "win.h"
+#include <new>  // std::nothrow: no std::bad_alloc thrown across the C boundary
 
 #pragma comment(lib, "WebView2LoaderStatic.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -848,7 +849,14 @@ static void on_request(View *v, ICoreWebView2WebResourceRequestedEventArgs *args
     CoTaskMemFree(method);
     return;
   }
-  Req *q = new Req;
+  // (memory out: refused, no exception thrown through WebView2's call into a C host)
+  Req *q = new (std::nothrow) Req;
+  if (!q) {
+    respond(args, 503, L"Content-Type: text/plain", "", 0);
+    CoTaskMemFree(uri);
+    CoTaskMemFree(method);
+    return;
+  }
   q->rid = ++v->next_req;
   q->args = args;
   args->GetDeferral(&q->deferral);
@@ -1439,7 +1447,8 @@ static bool runtime_here(void) {
 static View *open_stream_view(int sid) {
   IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
   if (!dc || sid <= 0 || !mb_stream_layers_here()) return NULL;
-  View *v = new View;
+  View *v = new (std::nothrow) View;
+  if (!v) return NULL;
   if (FAILED(dc->CreateVisual(&v->box)) || FAILED(dc->CreateVisual(&v->content))) {
     delete v;
     return NULL;
@@ -1470,7 +1479,9 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     return v->vid;
   }
   if (kind == 1) {
-    View *v = new View;
+    // (memory out: no view, 0, never std::bad_alloc thrown across the C boundary: std::terminate)
+    View *v = new (std::nothrow) View;
+    if (!v) return 0;
     v->vid = ++next_vid;
     v->kind = 1;
     v->wid = mb_app_wid();
@@ -1510,7 +1521,8 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     return 0;
   }
   if (!mb_render_dcomp() || !runtime_here()) return 0;
-  View *v = new View;
+  View *v = new (std::nothrow) View;
+  if (!v) return 0;
   v->vid = ++next_vid;
   v->kind = kind;
   v->wid = mb_app_wid();

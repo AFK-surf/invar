@@ -6369,11 +6369,21 @@ static int draw_parts(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLBuff
 static float *next_inst;
 static size_t next_cap;
 
-// Room in next_inst for `count` instances.
+// (the tests fail it on purpose: memory out)
+#ifndef MB_RENDER_NEXT_REALLOC
+#define MB_RENDER_NEXT_REALLOC(p, n) realloc((p), (n))
+#endif
+
+// Room in next_inst for `count` instances; NULL where it cannot be had (memory out, or a count past what a size_t
+// holds), next_inst and next_cap as they were: the caller draws nothing of the frame.
 static float *next_room(int32_t count) {
-  size_t need = (size_t)(count > 0 ? count : 1) * MB_INST * sizeof(float);
+  size_t n = (size_t)(count > 0 ? count : 1);
+  if (n > SIZE_MAX / (MB_INST * sizeof(float))) return NULL;
+  size_t need = n * MB_INST * sizeof(float);
   if (next_cap < need) {
-    next_inst = realloc(next_inst, need);
+    float *grown = MB_RENDER_NEXT_REALLOC(next_inst, need);
+    if (!grown) return NULL;
+    next_inst = grown;
     next_cap = need;
   }
   return next_inst;
@@ -7023,6 +7033,15 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
   // (the views' frost of glass over them put where it shows now, with them: glass_through)
   // the frame as floats, its groups' headers drawn out (groups.h): made once, compared, handed over, kept
   float *f = next_room(count);
+  if (!f) {
+    // (no room for the frame, memory out: nothing drawn of it, the next drawn whole, as a frame in the background)
+    shown_ok = 0;
+    rw->said.told = 1;
+    rw->said.whole = 1;
+    through_n = 0;
+    mb_text_flush_ahead();
+    return;
+  }
   count = mb_groups_floats(f, inst, count);
   int has_hole = glass_through(f, count);
   BOOL want_opaque = !has_hole && !rw->clear;
@@ -7362,6 +7381,7 @@ uint8_t *mb_render_read(const float *inst, int32_t count, double r, double g, do
   @autoreleasepool {
     present_drain();
     float *f = next_room(count);
+    if (!f) return NULL;  // (memory out: no pixels, the last frame as it was)
     count = mb_groups_floats(f, inst, count);
     keep_last(count, r, g, b);
     return read_of(last_inst, last_count, last_bg, 1, vw, vh, vscale, 1, pw, ph);
@@ -7377,6 +7397,7 @@ uint8_t *mb_render_read_snapshot_inst(const float *inst, int32_t count, double r
   @autoreleasepool {
     present_drain();
     float *f = next_room(count);
+    if (!f) return NULL;  // (memory out: no pixels, the last frame as it was)
     count = mb_groups_floats(f, inst, count);
     keep_last(count, r, g, b);
     static const double clear[3] = {0, 0, 0};
@@ -7777,6 +7798,11 @@ void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, 
     }
     double t0 = CACurrentMediaTime();
     float *f = next_room(count);
+    if (!f) {
+      out[0] = out[1] = 0.0;
+      if (inflight) dispatch_semaphore_signal(inflight);
+      return;
+    }
     count = mb_groups_floats(f, inst, count);
     keep_last(count, r, g, b);
     uint64_t ow = atomic_load_explicit(&atlas_overwrite_seq, memory_order_relaxed);

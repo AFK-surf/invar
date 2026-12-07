@@ -27,6 +27,17 @@
 #include "cr_mips.h"
 #include "win.h"
 
+// (the tests fail them on purpose: memory out)
+#ifndef MB_IMAGE_REALLOC
+#define MB_IMAGE_REALLOC(p, n) realloc((p), (n))
+#endif
+#ifndef MB_IMAGE_CALLOC
+#define MB_IMAGE_CALLOC(n, sz) calloc((n), (sz))
+#endif
+#ifndef MB_IMAGE_MALLOC
+#define MB_IMAGE_MALLOC(n) malloc((n))
+#endif
+
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "urlmon.lib")
@@ -97,6 +108,19 @@ static void setup(void) {
   log_times = b && atoi(b) != 0;
 }
 
+// Image `id` told the app as done (under lock). Memory out: the list as it was, the id not told (the app asks of it by
+// mb_host_image_info as it draws).
+static void done_push_locked(int id) {
+  if (ndone >= done_cap) {
+    int cap = done_cap ? done_cap * 2 : 64;
+    int *grown = (int *)MB_IMAGE_REALLOC(done_ids, (size_t)cap * sizeof *done_ids);
+    if (!grown) return;
+    done_ids = grown;
+    done_cap = cap;
+  }
+  done_ids[ndone++] = id;
+}
+
 static Job *clone_reload_job_locked(int id, Image *im) {
   if (!im || im->freed || (!im->src && !im->data && !im->pdf)) return NULL;
   Job *j = (Job *)calloc(1, sizeof(Job));
@@ -164,11 +188,7 @@ static void finish(int id, int state, int w, int h, int ow, int oh, ID3D11Shader
       im->needs_reload = 0;
       if (state == 1) InterlockedIncrement64(&g_image_gen);
       srv = NULL;
-      if (ndone >= done_cap) {
-        done_cap = done_cap ? done_cap * 2 : 64;
-        done_ids = (int *)realloc(done_ids, (size_t)done_cap * sizeof *done_ids);
-      }
-      if (done_ids) done_ids[ndone++] = id;
+      done_push_locked(id);
       wake = 1;
     }
     if (live) live->Release();
@@ -484,6 +504,13 @@ static void CALLBACK work(PTP_CALLBACK_INSTANCE inst, void *arg) {
   free(j);
 }
 
+static void job_free(Job *j) {
+  if (j->pdf) pdf_let_go(j->pdf);
+  free(j->src);
+  free(j->data);
+  free(j);
+}
+
 static int start(Job *j) {
   setup();
   wchar_t *saved_src = NULL;
@@ -507,8 +534,19 @@ static int start(Job *j) {
   EnterCriticalSection(&lock);
   if (nimgs == 0) nimgs = 1;  // 0 is no image
   if (nimgs >= img_cap) {
-    img_cap = img_cap ? img_cap * 2 : 256;
-    imgs = (Image *)realloc(imgs, (size_t)img_cap * sizeof *imgs);
+    int cap = img_cap ? img_cap * 2 : 256;
+    Image *grown = (Image *)MB_IMAGE_REALLOC(imgs, (size_t)cap * sizeof *imgs);
+    if (!grown) {
+      // (memory out: no image, 0, every image before it as it was)
+      LeaveCriticalSection(&lock);
+      free(saved_src);
+      free(saved_data);
+      if (saved_pdf) pdf_let_go(saved_pdf);
+      job_free(j);
+      return 0;
+    }
+    imgs = grown;
+    img_cap = cap;
   }
   j->id = nimgs++;
   j->reload_epoch = 1;
@@ -525,10 +563,7 @@ static int start(Job *j) {
   if (!TrySubmitThreadpoolCallback(work, j, &pool_env)) {
     finish(j->id, -1, 0, 0, 0, 0, NULL, 0, j->reload_epoch, j->start_dev_gen);
     int id = j->id;
-    if (j->pdf) pdf_let_go(j->pdf);
-    free(j->src);
-    free(j->data);
-    free(j);
+    job_free(j);
     return id;
   }
   return j->id;
@@ -538,18 +573,28 @@ extern "C" {
 
 int32_t mb_host_image_load(moonbit_string_t s, int32_t max_px) {
   int n = Moonbit_array_length(s);
-  Job *j = (Job *)calloc(1, sizeof(Job));
+  Job *j = (Job *)MB_IMAGE_CALLOC(1, sizeof(Job));
+  if (!j) return 0;  // (memory out: no image)
   j->max_px = max_px;
-  j->src = (wchar_t *)calloc((size_t)n + 1, sizeof(wchar_t));
+  j->src = (wchar_t *)MB_IMAGE_CALLOC((size_t)n + 1, sizeof(wchar_t));
+  if (!j->src) {
+    free(j);
+    return 0;
+  }
   memcpy(j->src, s, (size_t)n * sizeof(wchar_t));
   return start(j);
 }
 
 int32_t mb_host_image_load_bytes(moonbit_bytes_t data, int32_t max_px) {
-  Job *j = (Job *)calloc(1, sizeof(Job));
+  Job *j = (Job *)MB_IMAGE_CALLOC(1, sizeof(Job));
+  if (!j) return 0;  // (memory out: no image)
   j->max_px = max_px;
   j->len = Moonbit_array_length(data);
-  j->data = (uint8_t *)malloc(j->len ? j->len : 1);
+  j->data = (uint8_t *)MB_IMAGE_MALLOC(j->len ? j->len : 1);
+  if (!j->data) {
+    free(j);
+    return 0;
+  }
   memcpy(j->data, data, j->len);
   return start(j);
 }
@@ -1055,8 +1100,16 @@ int32_t mb_host_pdf_open(moonbit_bytes_t data) {
   AcquireSRWLockExclusive(&pdfs_lock);
   if (npdfs == 0) npdfs = 1;  // 0 is no PDF
   if (npdfs >= pdf_cap) {
-    pdf_cap = pdf_cap ? pdf_cap * 2 : 16;
-    pdfs = (Pdf **)realloc(pdfs, (size_t)pdf_cap * sizeof *pdfs);
+    int cap = pdf_cap ? pdf_cap * 2 : 16;
+    Pdf **grown = (Pdf **)MB_IMAGE_REALLOC(pdfs, (size_t)cap * sizeof *pdfs);
+    if (!grown) {
+      // (memory out: no document, 0, those open before it as they were)
+      ReleaseSRWLockExclusive(&pdfs_lock);
+      pdf_let_go(p);
+      return 0;
+    }
+    pdfs = grown;
+    pdf_cap = cap;
   }
   int id = npdfs++;
   pdfs[id] = p;
@@ -1079,15 +1132,22 @@ void mb_host_pdf_page_size(int32_t doc, int32_t page, double *out) {
 
 int32_t mb_host_pdf_page_load(int32_t doc, int32_t page, int32_t max_px) {
   Pdf *p = pdf_of(doc);
-  Job *j = (Job *)calloc(1, sizeof(Job));
+  Job *j = (Job *)MB_IMAGE_CALLOC(1, sizeof(Job));
+  if (!j) return 0;  // (memory out: no image)
   j->max_px = max_px;
   j->page = page;
   if (p) {
     InterlockedIncrement(&p->refs);
     j->pdf = p;
+  } else {
+    // (none: a job that fails, its image failed as a bad one's)
+    j->data = (uint8_t *)MB_IMAGE_MALLOC(1);
+    j->len = 0;
+    if (!j->data) {
+      free(j);
+      return 0;
+    }
   }
-  // (none: a job that fails, its image failed as a bad one's)
-  if (!p) j->data = (uint8_t *)malloc(1), j->len = 0;
   return start(j);
 }
 
@@ -1118,10 +1178,11 @@ void mb_image_device_lost(void) {
     int had_srv = imgs[i].srv != NULL;
     if (imgs[i].srv) {
       if (ndrop >= drop_cap) {
-        drop_cap = drop_cap ? drop_cap * 2 : 64;
+        int cap = drop_cap ? drop_cap * 2 : 64;
         ID3D11ShaderResourceView **grown =
-            (ID3D11ShaderResourceView **)realloc(drop, (size_t)drop_cap * sizeof *drop);
-        if (grown) drop = grown;
+            (ID3D11ShaderResourceView **)MB_IMAGE_REALLOC(drop, (size_t)cap * sizeof *drop);
+        // (its room grown only with the array: else released here, under the lock, as before)
+        if (grown) drop = grown, drop_cap = cap;
       }
       if (drop && ndrop < drop_cap) drop[ndrop++] = imgs[i].srv;
       else imgs[i].srv->Release();
@@ -1139,11 +1200,7 @@ void mb_image_device_lost(void) {
       imgs[i].state = -1;
       imgs[i].untold = 1;
       imgs[i].reload_epoch++;
-      if (ndone >= done_cap) {
-        done_cap = done_cap ? done_cap * 2 : 64;
-        done_ids = (int *)realloc(done_ids, (size_t)done_cap * sizeof *done_ids);
-      }
-      if (done_ids) done_ids[ndone++] = i;
+      done_push_locked(i);
     }
   }
   InterlockedIncrement64(&g_image_gen);
@@ -1163,9 +1220,9 @@ void mb_image_device_restored(void) {
     Job *j = clone_reload_job_locked(i, &imgs[i]);
     if (!j) continue;
     if (njobs >= job_cap) {
-      job_cap = job_cap ? job_cap * 2 : 64;
-      Job **grown = (Job **)realloc(jobs, (size_t)job_cap * sizeof *jobs);
-      if (grown) jobs = grown;
+      int cap = job_cap ? job_cap * 2 : 64;
+      Job **grown = (Job **)MB_IMAGE_REALLOC(jobs, (size_t)cap * sizeof *jobs);
+      if (grown) jobs = grown, job_cap = cap;
     }
     if (jobs && njobs < job_cap) {
       jobs[njobs++] = j;

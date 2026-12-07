@@ -42,6 +42,11 @@ void *mb_render_context(void) { return g_test_ctx; }
 void mb_app_wake(void) {}
 }
 
+// win_image.cpp's allocations failed on purpose (memory out) while test_image_oom is set
+static int test_image_oom = 0;
+#define MB_IMAGE_REALLOC(p, n) (test_image_oom ? NULL : realloc((p), (n)))
+#define MB_IMAGE_CALLOC(n, sz) (test_image_oom ? NULL : calloc((n), (sz)))
+#define MB_IMAGE_MALLOC(n) (test_image_oom ? NULL : malloc((n)))
 #include "win_image.cpp"
 
 static int failed = 0;
@@ -604,6 +609,40 @@ int main(void) {
     CHECK(wait_image(bid, rinfo) == -1);
     mb_host_image_free(rid);
     mb_host_image_free(bid);
+  }
+
+  // Memory out: no image (0) and no document (0), those had before as they were; then loaded as before.
+  {
+    int was_n = nimgs, was_cap = img_cap;
+    Image *was_imgs = imgs;
+    uint8_t one[4] = {1, 2, 3, 4};
+    test_mb_len = 4;
+    test_image_oom = 1;
+    CHECK(mb_host_image_load_bytes(one, 16) == 0);  // (its Job refused)
+    CHECK(mb_host_pdf_page_load(0, 0, 16) == 0);
+    test_image_oom = 0;
+    CHECK(nimgs == was_n && imgs == was_imgs);
+    // (the images' array made to grow, and refused: its Job let go of, the array as it was)
+    img_cap = nimgs;
+    test_image_oom = 1;
+    Job *j = (Job *)calloc(1, sizeof(Job));
+    j->data = (uint8_t *)malloc(4);
+    memcpy(j->data, one, 4);
+    j->len = 4;
+    CHECK(start(j) == 0);
+    test_image_oom = 0;
+    img_cap = was_cap;
+    CHECK(nimgs == was_n && imgs == was_imgs);
+    // PDFs' array refused: no document, the Pdf let go of
+    int was_pdfs = npdfs, was_pdf_cap = pdf_cap;
+    pdf_cap = npdfs;
+    test_mb_len = 4;
+    test_image_oom = 1;
+    CHECK(mb_host_pdf_open(one) == 0);
+    test_image_oom = 0;
+    pdf_cap = was_pdf_cap;
+    CHECK(npdfs == (was_pdfs ? was_pdfs : 1));  // (0 is no document: the first id taken as none)
+    printf("win_image_test: out-of-memory paths ok\n");
   }
 
   g_test_ctx->Release();

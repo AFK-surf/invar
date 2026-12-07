@@ -2066,6 +2066,9 @@ static int chain_ready(Stream *s, int w, int h) {
   }
   if (!s->chain) {
     ID3D11Device *dev = (ID3D11Device *)mb_render_device();
+    // (no device: a driver reset under way, the renderer's device torn down till it is made again; the layer shows
+    // nothing till then, asked again with the next frame)
+    if (!dev) return 0;
     IDXGIDevice *xdev = NULL;
     IDXGIAdapter *adapter = NULL;
     IDXGIFactory2 *factory = NULL;
@@ -2083,8 +2086,11 @@ static int chain_ready(Stream *s, int w, int h) {
     // (one frame waiting for the screen at most, below; a system that will not make it so: as before)
     sd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
     HRESULT hr = dev->QueryInterface(IID_PPV_ARGS(&xdev));
+    if (SUCCEEDED(hr) && !xdev) hr = E_NOINTERFACE;
     if (SUCCEEDED(hr)) hr = xdev->GetAdapter(&adapter);
+    if (SUCCEEDED(hr) && !adapter) hr = E_NOINTERFACE;
     if (SUCCEEDED(hr)) hr = adapter->GetParent(IID_PPV_ARGS(&factory));
+    if (SUCCEEDED(hr) && !factory) hr = E_NOINTERFACE;
     if (SUCCEEDED(hr)) {
       hr = factory->CreateSwapChainForComposition(dev, &sd, NULL, &s->chain);
       if (FAILED(hr)) {
@@ -2153,10 +2159,13 @@ static void layer_present(Stream *s) {
     put = vp_blt(s, &f->gpu, back, &view);
     if (view) view->Release();
   } else {
+    // (no context: the renderer's device torn down by a driver reset since the chain was made; nothing put, nothing
+    // presented)
+    ID3D11DeviceContext *ctx = (ID3D11DeviceContext *)mb_render_context();
     ID3D11Resource *src = NULL;
-    f->srv->GetResource(&src);
+    if (ctx) f->srv->GetResource(&src);
     if (src) {
-      ((ID3D11DeviceContext *)mb_render_context())->CopyResource(back, src);
+      ctx->CopyResource(back, src);
       src->Release();
       put = 1;
     }
@@ -2182,7 +2191,10 @@ static void layer_present(Stream *s) {
 // (`commit`: now, unless a frame is placing the views) or with what commits next.
 static void pointer_put(Stream *s, int commit) {
   if (!s->ptr) return;
-  if (s->ptr_new) {
+  // (its picture made again only with a context to put its pixels with: none while a driver reset is under way, the
+  // picture still to be made as the device comes back, ptr_new kept)
+  ID3D11DeviceContext *pctx = (ID3D11DeviceContext *)mb_render_context();
+  if (s->ptr_new && pctx) {
     s->ptr_new = 0;
     if (s->ptr_surface) s->ptr_surface->Release();
     s->ptr_surface = NULL;
@@ -2194,7 +2206,7 @@ static void pointer_put(Stream *s, int commit) {
       POINT off = {};
       if (SUCCEEDED(s->ptr_surface->BeginDraw(NULL, IID_PPV_ARGS(&t), &off))) {
         D3D11_BOX box = {(UINT)off.x, (UINT)off.y, 0, (UINT)(off.x + s->ptr_pw), (UINT)(off.y + s->ptr_ph), 1};
-        ((ID3D11DeviceContext *)mb_render_context())->UpdateSubresource(t, 0, &box, s->ptr_px, (UINT)s->ptr_pw * 4, 0);
+        pctx->UpdateSubresource(t, 0, &box, s->ptr_px, (UINT)s->ptr_pw * 4, 0);
         t->Release();
         s->ptr_surface->EndDraw();
       } else {
@@ -2326,10 +2338,21 @@ int32_t mb_host_stream_open(void) {
   AcquireSRWLockExclusive(&streams_lock);
   if (nstreams == 0) nstreams = 1;  // 0 is none
   if (nstreams >= cap_streams) {
-    cap_streams = cap_streams ? cap_streams * 2 : 16;
-    streams = (Stream **)realloc(streams, (size_t)cap_streams * sizeof *streams);
+    int cap = cap_streams ? cap_streams * 2 : 16;
+    Stream **grown = (Stream **)realloc(streams, (size_t)cap * sizeof *streams);
+    if (!grown) {
+      // (memory out: no stream, 0, those open before it as they were)
+      ReleaseSRWLockExclusive(&streams_lock);
+      return 0;
+    }
+    streams = grown;
+    cap_streams = cap;
   }
   Stream *s = (Stream *)calloc(1, sizeof(Stream));
+  if (!s) {
+    ReleaseSRWLockExclusive(&streams_lock);
+    return 0;
+  }
   s->id = nstreams;
   s->direct_at = s->direct_told_at = -1;
   streams[nstreams] = s;
@@ -2344,6 +2367,11 @@ int32_t mb_host_stream_open(void) {
 static void queue_bytes(Stream *s, StreamJob j, const uint8_t *data, size_t len) {
   j.data = (uint8_t *)malloc(len ? len : 1);
   j.len = len;
+  if (!j.data) {
+    // (memory out: the piece not queued, a frame let go as one that did not decode)
+    if (j.kind == JOB_FRAME || j.kind == JOB_JPEG) let_go(s, j.ts, j.route, j.hidden);
+    return;
+  }
   if (len) memcpy(j.data, data, len);
   EnterCriticalSection(&lock);
   if (s->closed) {
@@ -2352,8 +2380,16 @@ static void queue_bytes(Stream *s, StreamJob j, const uint8_t *data, size_t len)
     return;
   }
   if (s->njobs >= s->cap_jobs) {
-    s->cap_jobs = s->cap_jobs ? s->cap_jobs * 2 : 8;
-    s->jobs = (StreamJob *)realloc(s->jobs, (size_t)s->cap_jobs * sizeof *s->jobs);
+    int cap = s->cap_jobs ? s->cap_jobs * 2 : 8;
+    StreamJob *grown = (StreamJob *)realloc(s->jobs, (size_t)cap * sizeof *s->jobs);
+    if (!grown) {
+      LeaveCriticalSection(&lock);
+      free(j.data);
+      if (j.kind == JOB_FRAME || j.kind == JOB_JPEG) let_go(s, j.ts, j.route, j.hidden);
+      return;
+    }
+    s->jobs = grown;
+    s->cap_jobs = cap;
   }
   s->jobs[s->njobs++] = j;
   int start = !s->busy;
@@ -2964,7 +3000,7 @@ int mb_stream_grab(int id, mb_stream_grabbed_fn done, void *arg) {
   if (!res) return 0;
   HRESULT hr = res->QueryInterface(IID_PPV_ARGS(&src));
   res->Release();
-  if (FAILED(hr)) return 0;
+  if (FAILED(hr) || !src) return 0;
   D3D11_TEXTURE2D_DESC td;
   src->GetDesc(&td);
   td.MipLevels = 1;
@@ -2982,6 +3018,13 @@ int mb_stream_grab(int id, mb_stream_grabbed_fn done, void *arg) {
   }
   ID3D11DeviceContext *ctx = NULL;
   dev->GetImmediateContext(&ctx);
+  Grab *g = ctx ? (Grab *)calloc(1, sizeof *g) : NULL;
+  if (!g) {
+    if (ctx) ctx->Release();
+    staging->Release();
+    src->Release();
+    return 0;
+  }
   ctx->CopySubresourceRegion(staging, 0, 0, 0, 0, src, 0, NULL);
   src->Release();
   // (its end marked, and the work sent to the GPU now, not with the next frame's)
@@ -2989,7 +3032,6 @@ int mb_stream_grab(int id, mb_stream_grabbed_fn done, void *arg) {
   D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0};
   if (SUCCEEDED(dev->CreateQuery(&qd, &copied))) ctx->End(copied);
   ctx->Flush();
-  Grab *g = (Grab *)calloc(1, sizeof *g);
   g->ctx = ctx;
   g->staging = staging;
   g->copied = copied;
