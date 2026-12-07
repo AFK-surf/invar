@@ -141,3 +141,51 @@ test "Nav::gesture follows system progress when host reports constant/zero/NaN t
   nav4.gesture(1, 2.0, 400.0, 432.0, progress=0.04)
   lcbo_check(nav4.p == 0.0, "holding behind x0 with lagging progress must stay at 0.0, got \{nav4.p}")
 }
+
+///|
+test "on_back end-to-end through Nav::backs_over follows progress on inverted edge and constant touchX" {
+  let nav = Nav::new("home")
+  nav.push("chat")
+  nav.settle()
+  nav.finger.set(0.0)
+  let t = Tester::new(fn(_c) { }, w=400.0, h=800.0, platform=1)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(m : view::View) {
+      m.width(.Is(Some(400.0))).height(.Is(Some(800.0)))
+      nav.backs_over(m, nav.pages[1].serial, 20.0, fn() { })
+    })
+    |> ignore
+  })
+  t.draw()
+
+  // 1. Inverted edge (edge=1 while x increases from left edge 10 -> 140 -> 220 with rising progress)
+  // Ctx::back_gesture maps edge=1 to rel = w - x, so rel decreases (390 -> 260 -> 180) and xp clamps to 0.
+  // The full on_back -> Ctx::back_gesture -> back_progress -> Nav::backs_over -> Nav::gesture chain must follow progress.
+  on_back(0, 10.0, 0.0, 1)
+  t.draw()
+  lcbo_check(nav.mode == 3, "inverted edge on_back start must enter mode 3, got \{nav.mode}")
+  t.advance(input_step_ms)
+  on_back(1, 140.0, 0.35, 1)
+  t.draw()
+  lcbo_check((nav.p - 0.35).abs() < 1.0e-6, "inverted edge e2e must follow progress=0.35, got \{nav.p}")
+  t.advance(input_step_ms)
+  on_back(1, 220.0, 0.55, 1)
+  t.draw()
+  lcbo_check((nav.p - 0.55).abs() < 1.0e-6, "inverted edge e2e continued drag must follow progress=0.55, got \{nav.p}")
+  on_back(3, 0.0, 0.0, 1)
+  t.draw()
+  lcbo_check(nav.mode == 4 && nav.depth() == 2, "cancelled inverted edge e2e must enter return animation at depth 2, got mode=\{nav.mode} depth=\{nav.depth()}")
+  nav.settle()
+
+  // 2. Constant touchX == 0.0 through full on_back chain with rising progress
+  on_back(0, 0.0, 0.0, 0)
+  t.draw()
+  t.advance(input_step_ms)
+  on_back(1, 0.0, 0.42, 0)
+  t.draw()
+  lcbo_check((nav.p - 0.42).abs() < 1.0e-6, "constant touchX e2e must follow progress=0.42, got \{nav.p}")
+  on_back(3, 0.0, 0.0, 0)
+  t.draw()
+  lcbo_check(nav.mode == 4 && nav.depth() == 2, "cancelled constant touchX e2e must enter return animation at depth 2")
+  t.dispose()
+}

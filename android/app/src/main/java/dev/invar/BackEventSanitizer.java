@@ -29,8 +29,9 @@ final class BackEventSanitizer {
 
     /**
      * Resolves swipe edge ({@code 0} left, {@code 1} right) from the system {@code rawEdge} and initial
-     * {@code rawX} (in pixels within {@code viewWidth}). Corrects {@code EDGE_NONE} / unknown edges and
-     * clearly inverted edges (e.g. {@code EDGE_RIGHT} with {@code rawX < 25%} of view width).
+     * {@code rawX} (against {@code viewWidth}; assumes full-width or near-edge alignment where a swipe within
+     * the outer 25% of {@code viewWidth} unambiguously identifies the opposite edge). Corrects {@code EDGE_NONE} /
+     * unknown edges and clearly inverted edges (e.g. {@code EDGE_RIGHT} with {@code rawX < 25%} of view width).
      */
     static int resolveEdge(int rawEdge, float rawX, int viewWidth) {
         int edge = rawEdge == EDGE_RIGHT ? 1 : 0;

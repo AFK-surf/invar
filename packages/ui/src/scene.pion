@@ -193,7 +193,7 @@ fn clip_corner_r(k : Int, corner : Int, x : Double, y : Double) -> (Double, Doub
 }
 
 ///|
-/// Whether a clip's edge at `a` is the one at `b` (within a millionth, scaled for Float-stored clip edges).
+/// Whether a clip's edge at `a` is the one at `b` (within a millionth, scaled for Float-derived local coordinates).
 fn clip_edge_is(a : Double, b : Double) -> Bool {
   let tol = dmax(1.0e-6, dmax(a.abs(), b.abs()) * 1.0e-6)
   (a - b).abs() <= tol
