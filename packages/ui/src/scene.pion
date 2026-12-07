@@ -353,8 +353,8 @@ fn push_clip_raw(
 /// `clip_cutting_raw`), none where neither does: what does not reach it is no outer of it, however far out it is.
 /// `outer_kept`: the clip it is in's outer, whatever it cuts (a clip pushed where what it holds is laid out, not where
 /// it is drawn: a look's, draw.pion; that outer is where it is drawn, apart from it). `outer_whole`: the clip it is in,
-/// whole, its outer (a circle reaching past it: push_circle_clip).
-/// Test-compatibility tuple wrapper delegating to `push_clip_raw`.
+/// whole, its outer (a circle reaching past it: push_circle_clip). Test-compatibility tuple wrapper delegating to
+/// `push_clip_raw`.
 fn push_clip_r(x0 : Double, y0 : Double, x1 : Double, y1 : Double, r : (Double, Double, Double, Double), sm : (Double, Double, Double, Double), outer_kept? : Bool, outer_whole? : Bool) -> Unit {
   push_clip_raw(
     x0,

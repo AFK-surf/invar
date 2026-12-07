@@ -531,6 +531,12 @@ pub fn View::words_edge(self : View, into edge : Live[(Double, Int64)], loc~ : S
 let no_words_edge : (Double, Int64) = (0.0, 0L)
 
 ///|
+/// Fast zero-alloc check for whether node slot `at` has a live `words_edge` entry before calling `words_edge_of`.
+pub fn Tree::has_words_edge_at(self : Tree, at : Int) -> Bool {
+  !self.words_edges.is_empty() && self.paint_map_has(at, paint_map_words_edge)
+}
+
+///|
 /// The edge round node `id`'s words (View::words_edge: how far out, its colour), as this making of it said; (0, 0)
 /// none.
 pub fn Tree::words_edge_of(self : Tree, id : NodeId) -> (Double, Int64) {

@@ -1194,9 +1194,7 @@ pub fn words_measure(words : String, _look : WordsLook, width : Double, _scale :
 /// A node made in `parent` (-1: the root), its scope its own (made with nothing reading: owned by nothing else),
 /// made at `loc` in the source (kept where the tree keeps that: source.pion), its words at the size they are said where
 /// `words_as_said` (what it is made in's, or its own: View::box).
-fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -> View {
-  let words_as_said = words_as_said.unwrap_or(false)
-
+fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, has_loc~ : Bool = false, loc~ : String = "") -> View {
   self.work.made = self.work.made + 1
   self.hits_bump()
   // invalidate comes_end_flow / come_set_out_in caches when adding a node
@@ -1303,9 +1301,10 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
   if words_as_said {
     n.set_draw_flag(node_words_as_said, true)
   }
-  match loc {
-    Some(l) if self.sources => n.life_mut().source = Some(Source::{ made: l, made_for: Option::None, said: collections::ordered_map_new() })
-    _ => if n.life.owned { n.life.source = Option::None }
+  if has_loc && self.sources {
+    n.life_mut().source = Some(Source::{ made: loc, made_for: Option::None, said: collections::ordered_map_new() })
+  } else if n.life.owned {
+    n.life.source = Option::None
   }
   // (an index given back and made again: in no order yet, of no top, whatever the one let go of there was)
   if at < self.order_of.length() {
@@ -2100,9 +2099,7 @@ pub fn Tree::at(self : Tree, ms : Double) -> Unit {
 /// follows whether it is at or past a moment told so, as it comes to be so or not (View::drawn_past), each still read
 /// by what reads it and its node living, the rest let go; told of what was followed as this began, what is followed
 /// anew meanwhile kept for the next.
-fn Tree::clock_to(self : Tree, ms : Double, beat? : Bool) -> Unit {
-  let beat = beat.unwrap_or(false)
-
+fn Tree::clock_to(self : Tree, ms : Double, beat~ : Bool = false) -> Unit {
   // (the moment and whether it is past each followed, told as one: no reader sees the one without the other)
   signals::start_batch()
   let ticking_was = self.ticking
@@ -2338,7 +2335,7 @@ pub fn View::box(self : View, make : (View) -> Unit, made_for? : String, words_a
   let words_as_said = words_as_said.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self.tree.none() }
-  let v = self.tree.made(self.at, words_as_said=words_as_said || n.draw_flag(node_words_as_said), loc=loc)
+  let v = self.tree.made(self.at, words_as_said=words_as_said || n.draw_flag(node_words_as_said), has_loc=true, loc=loc)
   match made_for {
     Some(l) => v.made_for(l) |> ignore
     Option::None => ()
@@ -2367,7 +2364,7 @@ pub fn View::box(self : View, make : (View) -> Unit, made_for? : String, words_a
 /// single-child wrapper inside a Row forwards its child's row-shrink contract automatically.
 fn View::structure_box(self : View, make : (View) -> Unit, loc~ : String = "") -> View {
   guard self.live() is Some(n) else { return self.tree.none() }
-  let v = self.tree.made(self.at, words_as_said=n.draw_flag(node_words_as_said), loc=loc)
+  let v = self.tree.made(self.at, words_as_said=n.draw_flag(node_words_as_said), has_loc=true, loc=loc)
   self.tree.nodes[v.at].set_draw_flag(node_structure_box, true)
   n.kids_mut().push(v.at)
   // clear parked source slot and notify both source (on cross-slot transfer) and destination slots.
@@ -2390,7 +2387,7 @@ fn View::structure_box(self : View, make : (View) -> Unit, loc~ : String = "") -
 /// Zero-closure structure_box for `View::each_by` row builders.
 fn View::structure_box_row[T](self : View, row : (View, signals::Signal[T]) -> Unit, item : signals::Signal[T], loc~ : String = "") -> View {
   guard self.live() is Some(n) else { return self.tree.none() }
-  let v = self.tree.made(self.at, words_as_said=n.draw_flag(node_words_as_said), loc=loc)
+  let v = self.tree.made(self.at, words_as_said=n.draw_flag(node_words_as_said), has_loc=true, loc=loc)
   let vn = self.tree.nodes[v.at]
   vn.set_draw_flag(node_structure_box, true)
   vn.set_draw_flag(node_each_row, true)
@@ -2469,9 +2466,7 @@ pub fn View::rect(self : View) -> (Double, Double, Double, Double) {
 ///|
 /// Where node `at` is drawn in the window and how big (its scale and its holders'), from the root down (Tree::projected):
 /// a point of the window in its own terms is (x - its x) / its scale.
-fn Tree::placed(self : Tree, at : Int, drawn? : Bool) -> (Double, Double, Double) {
-  let drawn = drawn.unwrap_or(false)
-
+fn Tree::placed(self : Tree, at : Int, drawn~ : Bool = false) -> (Double, Double, Double) {
   let (x, y, _, s) = self.projected(at, drawn=drawn)
   (x, y, s)
 }
@@ -2503,9 +2498,7 @@ fn Tree::marked(self : Tree) -> Unit {
 /// Its layout to be done again: itself and every node up to the root (one marked before and not laid out since, its
 /// holder's layout reused, is no sign the rest are). `within`: what it holds changed, not itself (its boxes put again),
 /// so where it lays out alone it is laid out again from itself.
-fn Tree::layout_marked_at(self : Tree, at : Int, within? : Bool) -> Unit {
-  let within = within.unwrap_or(false)
-
+fn Tree::layout_marked_at(self : Tree, at : Int, within~ : Bool = false) -> Unit {
   // (as a room is told, in its layout: in it alone, laid out there)
   if self.rooming >= 0 {
     self.room_marked_at(at)
@@ -2701,9 +2694,7 @@ let zero_quad_d : (Double, Double, Double, Double) = (0.0, 0.0, 0.0, 0.0)
 
 ///|
 /// Its place (how far it is drawn off, how opaque) to be worked out again, what it holds with it.
-fn Tree::place_marked_at(self : Tree, at : Int, hits? : Bool) -> Unit {
-  let hits = hits.unwrap_or(true)
-
+fn Tree::place_marked_at(self : Tree, at : Int, hits~ : Bool = true) -> Unit {
   if !self.standing && !self.laying {
     self.unsettled_clean = false
   }
@@ -4379,9 +4370,7 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
 
 ///|
 /// What a property of node `at` set again marks, by its phase (View::bind).
-fn Tree::bound_marked(self : Tree, at : Int, phase : Phase, moves_hits? : Bool) -> Unit {
-  let moves_hits = moves_hits.unwrap_or(true)
-
+fn Tree::bound_marked(self : Tree, at : Int, phase : Phase, moves_hits~ : Bool = true) -> Unit {
   match phase {
     .Layout => self.layout_marked_at(at)
     .Paint => self.look_marked_at(at)
@@ -5878,6 +5867,12 @@ pub fn magnifiers_kept() -> collections::OrderedMap[NodeId, (Double, Double, Dou
 
 ///|
 let no_notch : (Double, Double, Double) = (0.0, 0.0, 0.0)
+
+///|
+/// Fast zero-alloc check for whether node slot `at` has a live `notch` entry before calling `notch_of`.
+pub fn Tree::has_notch_at(self : Tree, at : Int) -> Bool {
+  !notches.is_empty() && self.paint_map_has(at, paint_map_notch)
+}
 
 ///|
 /// Node `id`'s notch (View::notch): where its circle's middle is below its top, its radius, its fillets' (a radius of
@@ -8014,9 +8009,7 @@ fn Tree::held_under_now(self : Tree) -> Int {
 }
 
 ///|
-fn Tree::allows_at(self : Tree, at : Int, held? : Bool) -> Bool {
-  let held = held.unwrap_or(true)
-
+fn Tree::allows_at(self : Tree, at : Int, held~ : Bool = true) -> Bool {
   // (an old frame's modal layer over it in the window's stack of layers: Tree::held_under)
   let under = if !held { -2 } else { self.held_under_now() }
   if under > -2 && self.stack_at(at) <= under {
@@ -10930,7 +10923,7 @@ pub fn View::lays_out_alone(self : View) -> View {
 /// structure was asked for).
 fn View::slot(self : View, loc : String) -> View {
   guard self.live() is Some(n) else { return self.tree.none() }
-  let v = self.tree.made(self.at, words_as_said=n.draw_flag(node_words_as_said), loc=loc)
+  let v = self.tree.made(self.at, words_as_said=n.draw_flag(node_words_as_said), has_loc=true, loc=loc)
   self.tree.nodes[v.at].slot = true
   self.tree.soft_min_applied(v.at)
   n.kids_mut().push(v.at)
@@ -16741,11 +16734,7 @@ pub fn Tree::take_scrolled_nodes(self : Tree) -> Array[NodeId] {
 /// it holds: one come, gone, moved among them): it and each that holds it marked with the count of changes now, what
 /// is drawn of each no longer what it was (Tree::drawn_rev). And what is read out of it marked so (Tree::said_marked):
 /// where it is alone (`words` false: moved or faded), else its words or what it holds too.
-fn Tree::touched(self : Tree, at : Int, words? : Bool, state? : Bool, kids? : Bool) -> Unit {
-  let words = words.unwrap_or(true)
-  let state = state.unwrap_or(false)
-  let kids = kids.unwrap_or(false)
-
+fn Tree::touched(self : Tree, at : Int, words~ : Bool = true, state~ : Bool = false, kids~ : Bool = false) -> Unit {
   self.marked_up(at, true, words, state, kids, false)
 }
 
@@ -16755,12 +16744,7 @@ fn Tree::touched(self : Tree, at : Int, words? : Bool, state? : Bool, kids? : Bo
 /// presses or what it says where `state` (what it holds read out so too), and where `kids` what of what holds it is read
 /// out in the nearest of those that is read out (or the root): it come, gone, hidden or shown; `holds` the same of what
 /// `at` holds (one let go of, moved among them), from `at` itself.
-fn Tree::said_marked(self : Tree, at : Int, words? : Bool, state? : Bool, kids? : Bool, holds? : Bool) -> Unit {
-  let words = words.unwrap_or(true)
-  let state = state.unwrap_or(false)
-  let kids = kids.unwrap_or(false)
-  let holds = holds.unwrap_or(false)
-
+fn Tree::said_marked(self : Tree, at : Int, words~ : Bool = true, state~ : Bool = false, kids~ : Bool = false, holds~ : Bool = false) -> Unit {
   self.marked_up(at, false, words, state, kids, holds)
 }
 
@@ -18743,10 +18727,7 @@ pub fn Tree::drawn_place(self : Tree, id : NodeId) -> Option[(Double, Double, Do
 /// across the ancestor chain so `View::beside` overlays (popovers, tooltips, selection bars) stay anchored to resting
 /// layout bounds. Note: for an anchor inside a virtualized list window (`rows_placed`), `placed_overlay_dy` is subtracted
 /// linearly after `rows_placed`, which is exact whenever `rows_placed` is a pure scroll translation.
-fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> (Double, Double, Double, Double) {
-  let drawn = drawn.unwrap_or(false)
-  let for_beside = for_beside.unwrap_or(false)
-
+fn Tree::projected(self : Tree, at : Int, drawn~ : Bool = false, for_beside~ : Bool = false) -> (Double, Double, Double, Double) {
   // the chain kept on the tree's stack (PerfAux's `projected_buf`) from `base` to `top`, nothing made: a call
   // made inside this one (what a column's offset or a flight reads) pushes above `top` and cuts back to it, as this one
   // cuts back to `base` as it ends

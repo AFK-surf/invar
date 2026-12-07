@@ -220,3 +220,51 @@ test "ui: no field at all: tree_field_at finds none and walks none of the tree" 
   tfb_check(tree.work().found_walked == before, "nothing walked for a field when there is none")
   t.dispose()
 }
+
+fn tfb_thumb_alpha(c : Ctx, b : BarAt) -> Double {
+  let mut best = -1.0
+  for k in 0..<c.ninst {
+    let o = k * inst_size
+    if c.inst[o + 5].to_double() != 0.0 || c.inst[o + 6].to_double() != 0.0 {
+      continue
+    }
+    let ix = c.inst[o].to_double()
+    let iy = c.inst[o + 1].to_double()
+    let iw = c.inst[o + 2].to_double()
+    let ih = c.inst[o + 3].to_double()
+    if (ix - b.tx).abs() < 0.75 && (iy - b.ty).abs() < 0.75 && (iw - b.tw).abs() < 0.75 && (ih - b.th).abs() < 0.75 {
+      best = c.inst[o + 11].to_double()
+    }
+  }
+  best
+}
+
+test "ui: hovering a tree field scrollbar thumb lights the rendered thumb instance (unscaled and 0.5x scaled)" {
+  let fa = Field::new(text=tfb_lines(24))
+  let fb = Field::new(text=tfb_lines(30))
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(tfb_tree(fa, fb, ids), w=320.0, h=480.0, platform=0, pointing=Pointing::Mouse)
+  t.draw()
+  let c = g()
+  for i in 0..<ids.length() {
+    let said = tree_said_id(ids[i])
+    let b0 = collections::opt_unwrap(c.bar_drawn(said))
+    // Move near the bar's edge but away from the thumb so the bar fades in at unlit alpha (~0.26).
+    let edge_y = if b0.ty + b0.th + 12.0 < b0.y1 { b0.ty + b0.th + 12.0 } else { b0.y0 + 1.0 }
+    t.move_to(b0.x1 - 1.0, edge_y)
+    for _ in 0..<40 {
+      t.frame(ms=16.0)
+    }
+    let b_unlit = collections::opt_unwrap(c.bar_drawn(said))
+    let a_unlit = tfb_thumb_alpha(c, b_unlit)
+    tfb_check(a_unlit > 0.20 && a_unlit < 0.32, "field \{i}: unhovered thumb must render near 0.26 alpha, got \{a_unlit}")
+    // Move directly onto the thumb center: paint_bar_with must light it to ~0.45 alpha.
+    t.move_to(b_unlit.tx + b_unlit.tw / 2.0, b_unlit.ty + b_unlit.th / 2.0)
+    t.frame(ms=16.0)
+    let b_lit = collections::opt_unwrap(c.bar_drawn(said))
+    let a_lit = tfb_thumb_alpha(c, b_lit)
+    tfb_check(a_lit > 0.39 && a_lit < 0.50, "field \{i}: hovered thumb must render lit near 0.45 alpha, got \{a_lit}")
+    tfb_check(a_lit > a_unlit + 0.14, "field \{i}: hovered thumb alpha (\{a_lit}) must exceed unhovered (\{a_unlit})")
+  }
+  t.dispose()
+}

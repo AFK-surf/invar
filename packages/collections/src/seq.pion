@@ -86,9 +86,7 @@ pub fn arr_retain[T](xs : Array[T], f : (T) -> Bool) -> Unit {
     }
     i = i + 1
   }
-  if xs.length() > j {
-    xs.truncate(j)
-  }
+  xs.truncate(j)
 }
 
 /// `xs.filter_map(f)` (matching MoonBit core `Array::filter_map`).
@@ -1200,9 +1198,7 @@ pub fn arr_dedup[T : Eq](xs : Array[T]) -> Unit {
     }
     read = read + 1
   }
-  if xs.length() > write {
-    xs.truncate(write)
-  }
+  xs.truncate(write)
 }
 
 /// `Iter::drop(n)` fallback on `Array[T]` (e.g. `s.split(...).drop(n)` where Pion `String::split` returns `Array[String]`).
@@ -1223,9 +1219,7 @@ pub fn arr_resize[T](xs : Array[T], new_len : Int, val_ : T) -> Unit {
   if new_len < 0 {
     panic("abort: Array::resize: negative length \{new_len}")
   }
-  if xs.length() > new_len {
-    xs.truncate(new_len)
-  }
+  xs.truncate(new_len)
   while xs.length() < new_len {
     xs.push(val_)
   }
