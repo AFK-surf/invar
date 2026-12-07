@@ -1604,9 +1604,11 @@ export function attachHostBridge(rt, perfHooks = {}) {
     mb_web_mic_read_pcm(outPtr, maxLen) {
       const H = host();
       const n = maxLen | 0;
-      if (!H || !H.micReadPcm || n < 2) return 0;
-      const out = u8View(outPtr, n);
-      if (out.length < 2) return 0;
+      const p = Number(outPtr);
+      if (!H || !H.micReadPcm || !p || p < 0 || n < 2) return 0;
+      const mem = rt.getMemory();
+      if (!mem || p + n > mem.buffer.byteLength) return 0;
+      const out = new Uint8Array(mem.buffer, p, n);
       return H.micReadPcm(out, n) | 0;
     },
     mb_web_tilt_start() {

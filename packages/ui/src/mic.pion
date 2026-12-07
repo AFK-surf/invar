@@ -396,6 +396,8 @@ pub fn MicStream::band_count(self : MicStream) -> Int {
 }
 
 /// Drains captured 16 kHz mono signed 16-bit little-endian PCM bytes into `out[0..<max_len]`.
+/// Backed by a process-wide single-consumer 1-second ring buffer (oldest samples dropped on
+/// overflow); multiple active `MicStream` instances share the same read cursor.
 /// Returns `0` if this stream is destroyed, not running, or no audio is buffered yet.
 pub fn MicStream::read_pcm(self : MicStream, out : FixedArray[Byte], max_len : Int) -> Int {
   if self.destroyed || !self.running {
@@ -611,18 +613,43 @@ fn fake_mic_install_hooks() -> Unit {
     if fake_mic.pcm_read_off >= fake_mic.pcm_bytes.length() {
       fake_mic.pcm_bytes.clear()
       fake_mic.pcm_read_off = 0
+    } else if fake_mic.pcm_read_off >= 4096 {
+      let rem = fake_mic.pcm_bytes.length() - fake_mic.pcm_read_off
+      for i = 0; i < rem; i = i + 1 {
+        fake_mic.pcm_bytes[i] = fake_mic.pcm_bytes[fake_mic.pcm_read_off + i]
+      }
+      while fake_mic.pcm_bytes.length() > rem {
+        let _ = fake_mic.pcm_bytes.pop()
+      }
+      fake_mic.pcm_read_off = 0
     }
     n
   })
 }
 
 /// Pushes synthetic 16 kHz mono PCM16 bytes into the fake microphone ring for `Tester` tests.
+/// Matches the native 1-second (32,000-byte) ring capacity, dropping oldest samples on overflow.
 pub fn Tester::mic_push_pcm(self : Tester, pcm : Bytes) -> Unit {
   let _ = self
   fake_mic_install_hooks()
+  let cap = 32000
   let n = (pcm.length() / 2) * 2
   for i = 0; i < n; i = i + 1 {
     fake_mic.pcm_bytes.push(pcm[i])
+  }
+  let unread = fake_mic.pcm_bytes.length() - fake_mic.pcm_read_off
+  if unread > cap {
+    fake_mic.pcm_read_off = fake_mic.pcm_bytes.length() - cap
+  }
+  if fake_mic.pcm_read_off >= 4096 {
+    let rem = fake_mic.pcm_bytes.length() - fake_mic.pcm_read_off
+    for i = 0; i < rem; i = i + 1 {
+      fake_mic.pcm_bytes[i] = fake_mic.pcm_bytes[fake_mic.pcm_read_off + i]
+    }
+    while fake_mic.pcm_bytes.length() > rem {
+      let _ = fake_mic.pcm_bytes.pop()
+    }
+    fake_mic.pcm_read_off = 0
   }
 }
 

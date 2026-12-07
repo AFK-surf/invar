@@ -7188,7 +7188,14 @@ void main() {
   let micPcmHasPrev = false;
   let micPcmDcX = 0;
   let micPcmDcY = 0;
+  let micPcmLpRate = 0;
+  let micLp1B0 = 1, micLp1B1 = 0, micLp1B2 = 0, micLp1A1 = 0, micLp1A2 = 0;
+  let micLp2B0 = 1, micLp2B1 = 0, micLp2B2 = 0, micLp2A1 = 0, micLp2A2 = 0;
+  let micLp1X1 = 0, micLp1X2 = 0, micLp1Y1 = 0, micLp1Y2 = 0;
+  let micLp2X1 = 0, micLp2X2 = 0, micLp2Y1 = 0, micLp2Y2 = 0;
   let micProcNode = null;
+  let micWorkletNode = null;
+  let micWorkletUrl = null;
   let micSinkGain = null;
 
   function micRecomputeBands(sr, nb) {
@@ -7264,10 +7271,28 @@ void main() {
     micPcmHasPrev = false;
     micPcmDcX = 0;
     micPcmDcY = 0;
+    micLp1X1 = 0; micLp1X2 = 0; micLp1Y1 = 0; micLp1Y2 = 0;
+    micLp2X1 = 0; micLp2X2 = 0; micLp2Y1 = 0; micLp2Y2 = 0;
+  }
+
+  function micBiquadLpf(sr, fc, q) {
+    const w0 = (2 * Math.PI * fc) / sr;
+    const cw = Math.cos(w0);
+    const sw = Math.sin(w0);
+    const alpha = sw / (2 * q);
+    const a0 = 1 + alpha;
+    return [((1 - cw) * 0.5) / a0, (1 - cw) / a0, ((1 - cw) * 0.5) / a0, (-2 * cw) / a0, (1 - alpha) / a0];
   }
 
   function micPushPcmBlock(ch0, sr) {
     const rate = sr >= 8000 && sr <= 192000 ? sr : 48000;
+    const needLp = rate > MIC_PCM_RATE;
+    if (needLp && micPcmLpRate !== rate) {
+      const fc = Math.min(6500, rate * 0.45);
+      [micLp1B0, micLp1B1, micLp1B2, micLp1A1, micLp1A2] = micBiquadLpf(rate, fc, 0.541196100146197);
+      [micLp2B0, micLp2B1, micLp2B2, micLp2A1, micLp2A2] = micBiquadLpf(rate, fc, 1.3065629648763766);
+      micPcmLpRate = rate;
+    }
     const step = MIC_PCM_RATE / rate;
     for (let i = 0; i < ch0.length; i++) {
       let raw = ch0[i];
@@ -7277,8 +7302,18 @@ void main() {
       const y = raw - micPcmDcX + 0.995 * micPcmDcY;
       micPcmDcX = raw;
       micPcmDcY = y;
+      let fy = y;
+      if (needLp) {
+        const y1 = micLp1B0 * fy + micLp1B1 * micLp1X1 + micLp1B2 * micLp1X2 - micLp1A1 * micLp1Y1 - micLp1A2 * micLp1Y2;
+        micLp1X2 = micLp1X1; micLp1X1 = fy;
+        micLp1Y2 = micLp1Y1; micLp1Y1 = y1;
+        const y2 = micLp2B0 * y1 + micLp2B1 * micLp2X1 + micLp2B2 * micLp2X2 - micLp2A1 * micLp2Y1 - micLp2A2 * micLp2Y2;
+        micLp2X2 = micLp2X1; micLp2X1 = y1;
+        micLp2Y2 = micLp2Y1; micLp2Y1 = y2;
+        fy = y2;
+      }
       if (!micPcmHasPrev) {
-        micPcmPrev = y;
+        micPcmPrev = fy;
         micPcmHasPrev = true;
         micPcmPhase = 0;
       }
@@ -7288,10 +7323,10 @@ void main() {
         let frac = step > 0 ? 1 - micPcmPhase / step : 1;
         if (frac < 0) frac = 0;
         else if (frac > 1) frac = 1;
-        let s = micPcmPrev + (y - micPcmPrev) * frac;
+        let s = micPcmPrev + (fy - micPcmPrev) * frac;
         if (s > 1) s = 1;
         else if (s < -1) s = -1;
-        let q = Math.round(s * 32767);
+        let q = Math.floor(s * 32767 + 0.5);
         if (q > 32767) q = 32767;
         else if (q < -32768) q = -32768;
         if (micPcmCount >= MIC_PCM_CAP) {
@@ -7302,11 +7337,19 @@ void main() {
         micPcmWrite = (micPcmWrite + 1) % MIC_PCM_CAP;
         micPcmCount++;
       }
-      micPcmPrev = y;
+      micPcmPrev = fy;
     }
   }
 
   function micTeardown() {
+    if (micWorkletNode) {
+      try { micWorkletNode.port.onmessage = null; micWorkletNode.disconnect(); } catch (_) {}
+      micWorkletNode = null;
+    }
+    if (micWorkletUrl) {
+      try { URL.revokeObjectURL(micWorkletUrl); } catch (_) {}
+      micWorkletUrl = null;
+    }
     if (micProcNode) {
       try { micProcNode.onaudioprocess = null; micProcNode.disconnect(); } catch (_) {}
       micProcNode = null;
@@ -7426,7 +7469,8 @@ void main() {
       analyser.fftSize = MIC_WIN;
       analyser.smoothingTimeConstant = 0;
       src.connect(analyser);
-      if (typeof ctx.createScriptProcessor === 'function') {
+      const attachScriptProc = () => {
+        if (typeof ctx.createScriptProcessor !== 'function') return false;
         try {
           const proc = ctx.createScriptProcessor(2048, 1, 1);
           const sink = ctx.createGain();
@@ -7443,7 +7487,39 @@ void main() {
           sink.connect(ctx.destination);
           micProcNode = proc;
           micSinkGain = sink;
-        } catch (_) {}
+          return true;
+        } catch (err) {
+          console.warn('invar: mic ScriptProcessor PCM capture failed', err);
+          return false;
+        }
+      };
+      const hasWorklet = !!(ctx.audioWorklet && typeof ctx.audioWorklet.addModule === 'function'
+        && typeof AudioWorkletNode === 'function' && typeof Blob === 'function'
+        && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function');
+      if (hasWorklet) {
+        const workletSrc = 'class InvarMicPcm extends AudioWorkletProcessor{process(i){const c=i[0]&&i[0][0];if(c&&c.length)this.port.postMessage(c);return true;}}registerProcessor("invar-mic-pcm",InvarMicPcm);';
+        const url = URL.createObjectURL(new Blob([workletSrc], { type: 'application/javascript' }));
+        micWorkletUrl = url;
+        ctx.audioWorklet.addModule(url).then(() => {
+          if (gen !== micGen || !micCtx) return;
+          const node = new AudioWorkletNode(ctx, 'invar-mic-pcm');
+          const sink = ctx.createGain();
+          sink.gain.value = 0;
+          node.port.onmessage = (ev) => {
+            if (gen !== micGen || micState !== 2) return;
+            if (ev.data && ev.data.length) micPushPcmBlock(ev.data, ctx.sampleRate || 48000);
+          };
+          src.connect(node);
+          node.connect(sink);
+          sink.connect(ctx.destination);
+          micWorkletNode = node;
+          micSinkGain = sink;
+        }).catch(() => {
+          if (gen !== micGen || !micCtx) return;
+          if (!attachScriptProc()) console.warn('invar: mic PCM capture unavailable (AudioWorklet and ScriptProcessor failed)');
+        });
+      } else if (!attachScriptProc()) {
+        console.warn('invar: mic PCM capture unavailable in this browser context');
       }
       micStream = stream;
       micCtx = ctx;

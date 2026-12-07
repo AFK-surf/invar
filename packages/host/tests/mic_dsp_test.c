@@ -169,16 +169,79 @@ int main(void) {
     CHECK(mb_mic_dsp_read_pcm16(&pcm_dsp, buf, (int32_t)sizeof(buf)) == 0, "second drain returns 0");
     CHECK(mb_mic_dsp_read_pcm16(&pcm_dsp, buf, 1) == 0, "max_bytes < 2 returns 0");
 
-    // Overflow drops oldest and keeps capacity bounded at MB_MIC_PCM_CAP samples.
-    float burst[3000];
-    for (int i = 0; i < 3000; i++) burst[i] = 0.25f;
-    for (int r = 0; r < 20; r++) {
-      (void)mb_mic_dsp_push_f32(&pcm_dsp, burst, 3000, 1, 48000.0, 800.0 + (double)r * 20.0);
+    // Anti-aliasing check: 12 kHz stopband tone at 48 kHz must be strongly attenuated (not aliased at full amp to 4 kHz).
+    MBMicDSP aa_dsp;
+    mb_mic_dsp_init(&aa_dsp, 8, 48000.0);
+    mb_mic_dsp_set_state(&aa_dsp, MB_MIC_STATE_ACTIVE);
+    static float stopband[48000];
+    for (int i = 0; i < 48000; i++) {
+      stopband[i] = (float)(0.5 * sin(2.0 * pi * 12000.0 * (double)i / 48000.0));
     }
-    CHECK(pcm_dsp.pcm_count == MB_MIC_PCM_CAP, "PCM ring caps at MB_MIC_PCM_CAP on overflow");
-    mb_mic_dsp_set_state(&pcm_dsp, MB_MIC_STATE_IDLE);
-    CHECK(pcm_dsp.pcm_count == 0, "non-active state clears PCM ring");
-    CHECK(mb_mic_dsp_read_pcm16(&pcm_dsp, buf, (int32_t)sizeof(buf)) == 0, "read after reset returns 0");
+    (void)mb_mic_dsp_push_f32(&aa_dsp, stopband, 48000, 1, 48000.0, 900.0);
+    static uint8_t aa_out[32000];
+    int32_t aa_got = mb_mic_dsp_read_pcm16(&aa_dsp, aa_out, (int32_t)sizeof(aa_out));
+    CHECK(aa_got == 32000, "1s 48kHz produces 16000 samples (32000B)");
+    double alias_re = 0.0, alias_im = 0.0;
+    for (int i = 4000; i < 16000; i++) {
+      int16_t s = (int16_t)((uint16_t)aa_out[i * 2] | ((uint16_t)aa_out[i * 2 + 1] << 8));
+      double v = (double)s / 32767.0;
+      double ph = 2.0 * pi * 4000.0 * (double)i / 16000.0;
+      alias_re += v * cos(ph);
+      alias_im += v * sin(ph);
+    }
+    double alias_amp = 2.0 * sqrt(alias_re * alias_re + alias_im * alias_im) / 12000.0;
+    CHECK(alias_amp < 0.06, "12kHz->4kHz alias attenuated below 0.06");
+
+    // 44.1 kHz irregular chunks & 8 kHz upsampling checks.
+    MBMicDSP r44_dsp;
+    mb_mic_dsp_init(&r44_dsp, 8, 44100.0);
+    mb_mic_dsp_set_state(&r44_dsp, MB_MIC_STATE_ACTIVE);
+    int chunk_lens[5] = {137, 509, 1024, 333, 2407};
+    int pos = 0;
+    for (int c = 0; c < 5; c++) {
+      float ch[2500];
+      for (int i = 0; i < chunk_lens[c]; i++) {
+        ch[i] = (float)(0.4 * sin(2.0 * pi * 600.0 * (double)(pos + i) / 44100.0));
+      }
+      pos += chunk_lens[c];
+      (void)mb_mic_dsp_push_f32(&r44_dsp, ch, chunk_lens[c], 1, 44100.0, 1000.0 + (double)c * 20.0);
+    }
+    int32_t g44 = mb_mic_dsp_read_pcm16(&r44_dsp, aa_out, (int32_t)sizeof(aa_out));
+    CHECK(g44 >= 3190 && g44 <= 3210 && (g44 % 2) == 0, "44.1kHz 100ms irregular chunks -> ~1600 samples");
+
+    MBMicDSP r8_dsp;
+    mb_mic_dsp_init(&r8_dsp, 8, 8000.0);
+    mb_mic_dsp_set_state(&r8_dsp, MB_MIC_STATE_ACTIVE);
+    float up8[800];
+    for (int i = 0; i < 800; i++) up8[i] = (float)(0.5 * sin(2.0 * pi * 400.0 * (double)i / 8000.0));
+    (void)mb_mic_dsp_push_f32(&r8_dsp, up8, 800, 1, 8000.0, 1100.0);
+    int32_t g8 = mb_mic_dsp_read_pcm16(&r8_dsp, aa_out, (int32_t)sizeof(aa_out));
+    CHECK(g8 >= 3196 && g8 <= 3204 && (g8 % 2) == 0, "8kHz 100ms upsamples to ~1600 samples");
+
+    // Ring wrap-around order + odd-byte partial read + rounding parity (-0.25 -> -8192).
+    MBMicDSP wrap_dsp;
+    mb_mic_dsp_init(&wrap_dsp, 8, 16000.0);
+    mb_mic_dsp_set_state(&wrap_dsp, MB_MIC_STATE_ACTIVE);
+    mb_mic_dsp_push_pcm16_sample(&wrap_dsp, -0.25);
+    uint8_t rbuf[6];
+    int32_t rgot = mb_mic_dsp_read_pcm16(&wrap_dsp, rbuf, 3);
+    CHECK(rgot == 2, "odd max_bytes=3 reads 2 bytes (1 sample)");
+    int16_t rq = (int16_t)((uint16_t)rbuf[0] | ((uint16_t)rbuf[1] << 8));
+    CHECK(rq == -8192, "floor(s*32767+0.5) maps -0.25 -> -8192 matching JS");
+
+    for (int i = 0; i < MB_MIC_PCM_CAP + 5; i++) {
+      double v = (double)(i % 1000) / 32767.0;
+      mb_mic_dsp_push_pcm16_sample(&wrap_dsp, v);
+    }
+    CHECK(wrap_dsp.pcm_count == MB_MIC_PCM_CAP, "PCM ring caps at MB_MIC_PCM_CAP on overflow");
+    int32_t wgot = mb_mic_dsp_read_pcm16(&wrap_dsp, aa_out, (int32_t)sizeof(aa_out));
+    CHECK(wgot == MB_MIC_PCM_CAP * 2, "wrapped ring drains full capacity");
+    int16_t first_s = (int16_t)((uint16_t)aa_out[0] | ((uint16_t)aa_out[1] << 8));
+    int16_t last_s = (int16_t)((uint16_t)aa_out[wgot - 2] | ((uint16_t)aa_out[wgot - 1] << 8));
+    CHECK(first_s == 5 && last_s == ((MB_MIC_PCM_CAP + 4) % 1000), "ring wrap preserves exact head/tail order");
+    mb_mic_dsp_set_state(&wrap_dsp, MB_MIC_STATE_IDLE);
+    CHECK(wrap_dsp.pcm_count == 0, "non-active state clears PCM ring");
+    CHECK(mb_mic_dsp_read_pcm16(&wrap_dsp, buf, (int32_t)sizeof(buf)) == 0, "read after reset returns 0");
   }
 
   if (g_failed != 0) {
