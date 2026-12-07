@@ -408,7 +408,7 @@ fn Tree::comes_invalidate(self : Tree) -> Unit {
 }
 
 ///|
-fn Tree::comes_flow_prepare(self : Tree) -> (PerfAux, Int) {
+fn Tree::comes_flow_prepare_aux(self : Tree) -> PerfAux {
   let aux = self.perf_aux()
   let flex_gen = flex::computes()
   if aux.comes_flow_rev != aux.comes_rev ||
@@ -423,7 +423,7 @@ fn Tree::comes_flow_prepare(self : Tree) -> (PerfAux, Int) {
     aux.comes_flow_draws_any_rev = self.draws_any_rev
     aux.comes_flow_flex_gen = flex_gen
   }
-  (aux, aux.comes_flow_epoch)
+  aux
 }
 
 ///|

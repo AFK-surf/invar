@@ -87,20 +87,15 @@ pub fn Tree::answered_seen(self : Tree, from : Double, to : Double) -> Array[Int
 /// way the last that counts; what holds that column moving it whole (a stack's page sliding in) moves no step inside it.
 pub fn Tree::on_way_at(self : Tree, at : Int, t : Double, within? : Int) -> Bool {
   let within = within.unwrap_or(-1)
-
-  let going = fn(q : Int) {
-    let n = self.nodes[q]
-    let e = n.flex.style.come_ends()
-    e == e && e > t
-  }
-  // lazily validate PerfAux comes_end_flow cache once per on_way_at traversal
-  let mut flow_aux : Option[(PerfAux, Int)] = Option::None
+  // Lazily validate PerfAux comes_end_flow cache once per on_way_at traversal without tuple/Option boxing.
+  let mut flow_ready = false
   let mut q = at
   let mut steps = 0
   while q >= 0 && q < self.nodes.length() && steps < 256 {
     steps = steps + 1
     let n = self.nodes[q]
-    if going(q) {
+    let come_e = n.flex.style.come_ends()
+    if come_e == come_e && come_e > t {
       return true
     }
     match n.motion.moved_ends {
@@ -111,8 +106,12 @@ pub fn Tree::on_way_at(self : Tree, at : Int, t : Double, within? : Int) -> Bool
       Some(ends) if signals::untracked(ends) > t => return true
       _ => ()
     }
-    if n.motion.lift is Some(_) && collections::arr_iter(self.flights).any(fn(f) { f.node.at == q && f.start + f.dur > t }) {
-      return true
+    if n.motion.lift is Some(_) {
+      for f in self.flights {
+        if f.node.at == q && f.start + f.dur > t {
+          return true
+        }
+      }
     }
     if q == within {
       return false
@@ -130,14 +129,13 @@ pub fn Tree::on_way_at(self : Tree, at : Int, t : Double, within? : Int) -> Bool
     } else if p >= 0 && p < self.nodes.length() {
       let pkids = self.nodes[p].kids()
       if pkids.length() > 1 {
-        let (aux, ep) = match flow_aux {
-          Some(pair) => pair
-          Option::None => {
-            let pair = self.comes_flow_prepare()
-            flow_aux = Some(pair)
-            pair
-          }
+        let aux = if flow_ready {
+          self.perf_aux()
+        } else {
+          flow_ready = true
+          self.comes_flow_prepare_aux()
         }
+        let ep = aux.comes_flow_epoch
         for k in pkids {
           if k != q && k >= 0 && k < self.nodes.length() && self.comes_end_flow_cached(aux, ep, k) > t {
             return true
@@ -181,8 +179,8 @@ fn Tree::comes_end_flow_cached(self : Tree, aux : PerfAux, ep : Int, at : Int) -
 /// is laid over what holds it (View::over) takes no room in that flow, so its way carries nothing beside it.
 // delegate to PerfAux-cached comes_end_flow_cached
 fn Tree::comes_end_flow(self : Tree, at : Int) -> Double {
-  let (aux, ep) = self.comes_flow_prepare()
-  self.comes_end_flow_cached(aux, ep, at)
+  let aux = self.comes_flow_prepare_aux()
+  self.comes_end_flow_cached(aux, aux.comes_flow_epoch, at)
 }
 
 ///|

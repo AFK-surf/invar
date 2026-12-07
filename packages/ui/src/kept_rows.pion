@@ -73,7 +73,9 @@ fn clip_into(k : Int, c : FixedArray[Double]) -> Unit {
     let py = if top { y0 } else { y1 }
     // (its own where the cut leaves it, or moves it by a hair: push_box_clip's rule, clip_hair)
     let own = clip_edge_near(px, if left { ox0 } else { ox1 }) && clip_edge_near(py, if top { oy0 } else { oy1 })
-    let (lr, ls) = clip_corner_r(k, j, px, py)
+    let corner_hit = clip_corner_is(k, j, px, py)
+    let lr = if corner_hit { s[k + 4 + j] } else { 0.0 }
+    let ls = if corner_hit { s[k + 8 + j] } else { 0.0 }
     if !(own && c[4 + j] > 0.0 && c[4 + j] >= lr) {
       c[4 + j] = lr
       c[8 + j] = ls
@@ -94,24 +96,35 @@ fn clip_into(k : Int, c : FixedArray[Double]) -> Unit {
     }
     return
   }
-  let r = (c[4], c[5], c[6], c[7])
-  let sm = (c[8], c[9], c[10], c[11])
+  let r0 = c[4]
+  let r1 = c[5]
+  let r2 = c[6]
+  let r3 = c[7]
+  let s0 = c[8]
+  let s1 = c[9]
+  let s2 = c[10]
+  let s3 = c[11]
   let beyond = clip_has_outer(k)
   let apart = beyond && clip_is_apart(k)
   let own = if c[16] > 0.0 || c[17] > 0.0 || c[18] > 0.0 || c[19] > 0.0 {
-    clip_cut_depth_fixed(c, 12, x0, y0, x1, y1, r, sm)
+    clip_cut_depth_fixed_raw(c, 12, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3)
   } else {
     -1.0e9
   }
   let mut most = dmax(own, clip_cut_least)
   let mut from = if own > clip_cut_least { -2 } else { -1 }
-  let rows_at = if beyond && !apart { [k, k + 12] } else { [k] }
-  for o in rows_at {
-    let d = clip_cut_depth(s, o, x0, y0, x1, y1, r, sm)
+  let d0 = clip_cut_depth_arr(s, k, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3)
+  if d0 > most {
+    most = d0
+    from = k
+  }
+  if beyond && !apart {
+    let k1 = k + 12
+    let d1 = clip_cut_depth_arr(s, k1, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3)
     // (`k`'s outer as deep as `k`, chosen, where it cuts all `k` does: clip_cutting's rule)
-    if d > clip_cut_least && (d > most || (o == k + 12 && from == k && d >= most - clip_cut_tie && clip_curves_of(s, k, k + 12))) {
-      most = d
-      from = o
+    if d1 > clip_cut_least && (d1 > most || (from == k && d1 >= most - clip_cut_tie && clip_curves_of(s, k, k1))) {
+      most = d1
+      from = k1
     }
   }
   if from >= 0 || (from == -1 && apart) {
