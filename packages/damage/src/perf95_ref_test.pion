@@ -1,0 +1,590 @@
+// The order before Damage::head_same, kept here as it was (main before it, untouched but for the names): every frame
+// compares the pieces after the shapes first (same_tail_into), and Damage::keep copies only what differs where they
+// are all the same, else the frame whole. perf95 holds Damage::next to it frame by frame and bit by bit.
+
+fn Damage::ref_next(
+  self : Damage,
+  inst : FixedArray[Float],
+  count : Int,
+  w : Double,
+  h : Double,
+  scale : Double,
+  r : Double,
+  g : Double,
+  b : Double,
+  groups~ : Bool = false,
+  known? : Array[(Double, Double, Double, Double)],
+  light_angle~ : Double = 0.0,
+  track_step~ : Bool = true,
+) -> Array[(Double, Double, Double, Double)] {
+  let known_arr : Array[(Double, Double, Double, Double)] = match known {
+    Some(a) => a
+    None => []
+  }
+  let given = count
+  self.heads_at = []
+  let (inst, count) = if groups { self.units_of(inst, count) } else { (inst, count) }
+  self.given_n = given
+  self.stamp += 1
+  let same_frame = self.has &&
+  w == self.w &&
+  h == self.h &&
+  scale == self.scale &&
+  r == self.r &&
+  g == self.g &&
+  b == self.b
+  let light_changed = self.has && light_angle != self.light_angle
+  self.why = if !self.has {
+    1
+  } else if !same_frame {
+    3
+  } else {
+    0
+  }
+  self.seg_now = -1
+  self.step_far = 0.0
+  self.step_ink = 0.0
+  self.step_known = track_step && same_frame && known_arr.length() == 0 && !light_changed && self.dirty_tids.is_empty()
+  self.diff_whole = false
+  let out = if same_frame {
+    self.ref_changed(inst, count, w, h, known_arr, light_changed)
+  } else {
+    [(0.0, 0.0, -1.0, -1.0)]
+  }
+  let had_stale = self.stale.length() > 0
+  self.stale_clear()
+  if !self.dirty_tids.is_empty() {
+    self.dirty_tids.clear()
+  }
+  if !(same_frame && !light_changed && out.length() == 0 && count == self.n && self.prev_grouped == groups && !had_stale) {
+    self.ref_keep(inst, count, w, h, scale, r, g, b, light_angle, grouped=groups)
+  }
+  out
+}
+
+fn Damage::ref_keep(
+  self : Damage,
+  inst : FixedArray[Float],
+  count : Int,
+  w : Double,
+  h : Double,
+  scale : Double,
+  r : Double,
+  g : Double,
+  b : Double,
+  light_angle : Double,
+  grouped~ : Bool = false,
+) -> Unit {
+  let len = count * inst_size
+  if self.diff_whole && count == self.n && self.prev.length() >= len {
+    // (every unit whose numbers differ from the kept frame's is known: those alone copied, the rest are the same)
+    let prev = self.prev
+    for k in self.scratch_diff {
+      blit_floats(inst, k * inst_size, prev, k * inst_size, inst_size)
+    }
+  } else if physical_equal(inst, self.units) {
+    // (the frame's units, Damage::units_of's own: kept as they are, the kept frame's buffer theirs for the next)
+    let was = self.prev
+    self.prev = self.units
+    self.units = was
+  } else {
+    if self.prev.length() < len {
+      self.prev = make_floats(len * 2, f0)
+    }
+    blit_floats(inst, 0, self.prev, 0, len)
+  }
+  self.diff_whole = false
+  let was_hash = self.prev_hash
+  let was_at = self.prev_at
+  self.prev_hash = self.cur_hash
+  self.prev_at = self.cur_at
+  self.cur_hash = was_hash
+  self.cur_at = was_at
+  self.prev_stamp = self.stamp
+  self.kept_read = false
+  self.kept_seg = self.seg_now
+  self.n = count
+  self.prev_grouped = grouped
+  self.w = w
+  self.h = h
+  self.scale = scale
+  self.r = r
+  self.g = g
+  self.b = b
+  self.light_angle = light_angle
+  self.has = true
+}
+
+fn Damage::ref_unit_diff(
+  self : Damage,
+  prev : FixedArray[Float],
+  k_old : Int,
+  inst : FixedArray[Float],
+  k : Int,
+  seg_old : Int,
+  n_old : Int,
+  seg : Int,
+  count : Int,
+  tail_same : Bool,
+  dirty_tids : Array[Double],
+  has_dirty_tids : Bool,
+) -> Int {
+  let o = k * inst_size
+  let tf = inst[o + 20]
+  if tf >= f_stream_tex_base {
+    if tf < f_view_tex_base || (has_dirty_tids && is_dirty_tex(dirty_tids, tf.to_double())) {
+      return 0
+    }
+  }
+  let diff = pair_diff(prev, k_old, inst, k)
+  if diff >= 0 {
+    return diff
+  }
+  let kind = inst[o + 5]
+  if kind < f4_5 {
+    return -2
+  }
+  if kind == f13 {
+    if self.group_same(prev, k_old) &&
+    (tail_same || !self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, None)) {
+      return -2
+    } else {
+      return -1
+    }
+  }
+  if kind != f11 ||
+  inst[o + 13] <= f0 ||
+  same_pieces(prev, seg_old, n_old, inst, seg, count, inst[o + 12].to_int(), inst[o + 13].to_int()) {
+    -2
+  } else {
+    -1
+  }
+}
+
+fn Damage::ref_changed(
+  self : Damage,
+  inst : FixedArray[Float],
+  count : Int,
+  w : Double,
+  h : Double,
+  known : Array[(Double, Double, Double, Double)],
+  light_changed : Bool,
+) -> Array[(Double, Double, Double, Double)] {
+  let prev = self.prev
+  let n_old = self.n
+  self.seen = []
+  let window = dmg_win
+  window.x0 = 0.0
+  window.y0 = 0.0
+  window.x1 = w
+  window.y1 = h
+  let parts : Array[Rect] = []
+  let most_area = whole_share * w * h
+  for r in known {
+    let (x0, y0, x1, y1) = r
+    let p = Rect::{ x0, y0, x1, y1 }
+    p.cut_to(window)
+    if add_part(parts, p) && parts_area(parts) > most_area {
+      self.why = 5
+      self.step_known = false
+      return [(0.0, 0.0, -1.0, -1.0)]
+    }
+  }
+  let seg = pieces_from(inst, count)
+  self.seg_now = seg
+  let seg_old = if self.kept_seg >= 0 { self.kept_seg } else { pieces_from(prev, n_old) }
+  let whole : Array[Bool] = [false]
+  // (the pieces of shapes all the same: no header's bands asked; those alike in number but not to the bit are noted
+  // for Damage::keep, which copies them)
+  let diffs = self.scratch_diff
+  diffs.clear()
+  let tail_same = same_tail_into(prev, seg_old, n_old, inst, seg, count, diffs)
+  let dirty_tids = self.dirty_tids
+  let has_dirty_tids = !dirty_tids.is_empty()
+  let was = dmg_was
+  let now = dmg_now
+  was.clear()
+  now.clear()
+  let changed = fn(k_old : Int, k : Int, diff : Int) -> Unit {
+    if self.telling && self.seen.length() < 400 && k >= 0 {
+      self.seen.push(
+        "#" + k.to_string() + " kind " + inst[k * inst_size + 5].to_double().to_string() +
+        " at " + inst[k * inst_size].to_double().to_string() + "," + inst[k * inst_size + 1].to_double().to_string(),
+      )
+    }
+    if k_old < 0 || k < 0 {
+      self.step_known = false
+    } else if self.step_known {
+      self.pair_step_from(prev, k_old, inst, k, diff)
+    }
+    was.clear()
+    now.clear()
+    // (a header the same but for its bands' pieces: those bands alone)
+    let bands_only = k_old >= 0 &&
+    k >= 0 &&
+    kind_at(inst, k) == 13 &&
+    diff == -1 &&
+    self.group_same(prev, k_old)
+    if bands_only {
+      let _ = self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, Some(now))
+      now.cut_to(window)
+    } else if k_old >= 0 {
+      self.reach_of(prev, k_old, was, old=true)
+      was.cut_to(window)
+    }
+    if k >= 0 && !bands_only {
+      self.reach_of(inst, k, now)
+      now.cut_to(window)
+    }
+    let grew = if !was.empty() && !now.empty() && was.near(now) {
+      was.add(now.x0, now.y0, now.x1, now.y1)
+      add_part(parts, was)
+    } else {
+      let a = add_part(parts, was)
+      add_part(parts, now) || a
+    }
+    if grew && parts_area(parts) > most_area {
+      whole[0] = true
+    }
+  }
+  let mut flags_known = false
+  let mut any_glass_now = false
+  let mut any_layer_now = false
+  let mut any_head_now = false
+  let mut any_layer_old = false
+  let mut any_head_old = false
+  if seg == seg_old {
+    let mut o = 0
+    for k in 0..<seg {
+      if whole[0] {
+        break
+      }
+      let mut bits_moved = false
+      let tf = inst[o + 20]
+      let kv = inst[o + 5]
+      let diff = if tf >= f_stream_tex_base &&
+      (tf < f_view_tex_base || (has_dirty_tids && is_dirty_tex(dirty_tids, tf.to_double()))) {
+        0
+      } else {
+        let d = pair_diff(prev, k, inst, k)
+        if d >= 0 {
+          d
+        } else {
+          bits_moved = d == -3
+          if kv < f4_5 {
+            -2
+          } else if kv == f13 {
+            if self.group_same(prev, k) &&
+            (tail_same || !self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, None)) {
+              -2
+            } else {
+              -1
+            }
+          } else if kv != f11 ||
+          inst[o + 13] <= f0 ||
+          same_pieces(prev, seg_old, n_old, inst, seg, count, inst[o + 12].to_int(), inst[o + 13].to_int()) {
+            -2
+          } else {
+            -1
+          }
+        }
+      }
+      if kv >= f4_5 {
+        let ki = (kv + f_half).to_int()
+        if ki == 5 || ki == 6 || ki == 7 {
+          any_glass_now = true
+        } else if ki == 8 || ki == 14 || ki == 15 {
+          any_layer_now = true
+          if diff == -2 {
+            any_layer_old = true
+          }
+        } else if ki == 13 {
+          any_head_now = true
+          if diff == -2 {
+            any_head_old = true
+          }
+        }
+      }
+      // (alike in number but not to the bit: Damage::keep copies it too)
+      if diff >= 0 || bits_moved {
+        diffs.push(k)
+      }
+      if diff != -2 {
+        let pk = prev[o + 5]
+        if pk >= f4_5 {
+          let pki = (pk + f_half).to_int()
+          if pki == 8 || pki == 14 || pki == 15 {
+            any_layer_old = true
+          } else if pki == 13 {
+            any_head_old = true
+          }
+        }
+        changed(k, k, diff)
+      }
+      o += inst_size
+    }
+    flags_known = !whole[0]
+    // (all compared, and the pieces after them the same: Damage::keep need copy only those that differ)
+    self.diff_whole = !whole[0] && tail_same && count == n_old
+  } else {
+    let least = if seg < seg_old { seg } else { seg_old }
+    let mut head = 0
+    while head < least &&
+    self.ref_unit_diff(prev, head, inst, head, seg_old, n_old, seg, count, tail_same, dirty_tids, has_dirty_tids) == -2 {
+      head += 1
+    }
+    let mut tail = 0
+    while tail < least - head &&
+    self.ref_unit_diff(prev, seg_old - 1 - tail, inst, seg - 1 - tail, seg_old, n_old, seg, count, tail_same, dirty_tids, has_dirty_tids) == -2 {
+      tail += 1
+    }
+    let n_a = seg_old - tail - head
+    let n_b = seg - tail - head
+    if n_a == 0 {
+      for j in 0..<n_b {
+        if whole[0] {
+          break
+        }
+        changed(-1, head + j, 0)
+      }
+    } else if n_b == 0 {
+      for i in 0..<n_a {
+        if whole[0] {
+          break
+        }
+        changed(head + i, -1, 0)
+      }
+    } else {
+      let ha = self.scratch_ha
+      self.hashes_into(true, prev, head, n_a, ha)
+      let hb = self.scratch_hb
+      self.hashes_into(false, inst, head, n_b, hb)
+      let sa = self.scratch_sa
+      sa.clear()
+      for i in 0..<n_a {
+        sa.push(ha[i])
+      }
+      let sb = self.scratch_sb
+      sb.clear()
+      for i in 0..<n_b {
+        sb.push(hb[i])
+      }
+      sort_i64s(sa)
+      sort_i64s(sb)
+      let in_a = self.scratch_in_a
+      let in_b = self.scratch_in_b
+      having_into(ha, sb, in_a)
+      having_into(hb, sa, in_b)
+      let mut x = 0
+      for i in 0..<n_a {
+        if whole[0] {
+          break
+        }
+        if x < in_a.length() && in_a[x] == i {
+          x += 1
+        } else {
+          changed(head + i, -1, 0)
+        }
+      }
+      let mut y = 0
+      for j in 0..<n_b {
+        if whole[0] {
+          break
+        }
+        if y < in_b.length() && in_b[y] == j {
+          y += 1
+        } else {
+          changed(-1, head + j, 0)
+        }
+      }
+      if !whole[0] {
+        // Every element in `ra`/`rb` is present in both `sa` and `sb`, so the multiplicity intersection of `(ra, rb)`
+        // equals `common_sorted(sa, sb)` without re-copying or re-sorting `ra` and `rb`.
+        let min_edits = in_a.length() + in_b.length() - 2 * common_sorted(sa, sb)
+        let matched = if min_edits > most_edits {
+          None
+        } else {
+          let ra = self.scratch_ra
+          ra.clear()
+          for i in 0..<in_a.length() {
+            ra.push(ha[in_a[i]])
+          }
+          let rb = self.scratch_rb
+          rb.clear()
+          for j in 0..<in_b.length() {
+            rb.push(hb[in_b[j]])
+          }
+          match_between_checked(ra, rb)
+        }
+        match matched {
+          Some(ps) => {
+            for p in ps {
+              if whole[0] {
+                break
+              }
+              let ko = if p.0 < 0 { -1 } else { head + in_a[p.0] }
+              let kn = if p.1 < 0 { -1 } else { head + in_b[p.1] }
+              if ko < 0 || kn < 0 {
+                changed(ko, kn, 0)
+              } else {
+                let diff = self.ref_unit_diff(prev, ko, inst, kn, seg_old, n_old, seg, count, tail_same, dirty_tids, has_dirty_tids)
+                if diff != -2 {
+                  changed(ko, kn, diff)
+                }
+              }
+            }
+          }
+          None => {
+            for i in in_a {
+              if whole[0] {
+                break
+              }
+              changed(head + i, -1, 0)
+            }
+            for j in in_b {
+              if whole[0] {
+                break
+              }
+              changed(-1, head + j, 0)
+            }
+          }
+        }
+      }
+    }
+  }
+  if !whole[0] && light_changed {
+    // (the light turned: all glass drawn again, of this frame and of the last)
+    let lit = self.glass_groups(inst, seg, false)
+    for gr in self.glass_groups(prev, seg_old, true) {
+      lit.push(gr)
+    }
+    for gr in lit {
+      if add_part(parts, gr.within(window)) && parts_area(parts) > most_area {
+        whole[0] = true
+        break
+      }
+    }
+  }
+  if whole[0] {
+    self.why = 5
+    self.step_known = false
+    return [(0.0, 0.0, -1.0, -1.0)]
+  }
+  if parts.length() == 0 {
+    return []
+  }
+  let has_any_groups = self.groups.length() > 0
+  let has_any_old_groups = has_any_groups || self.stale.length() > 0
+  let need_glass_now = if flags_known { any_glass_now || (any_head_now && has_any_groups) } else { true }
+  let need_layer_now = if flags_known { any_layer_now } else { true }
+  let need_head_layer_now = if flags_known { any_head_now && has_any_groups } else { has_any_groups }
+  let need_layer_old = if flags_known { any_layer_old } else { true }
+  let need_head_layer_old = if flags_known { any_head_old && has_any_old_groups } else { has_any_old_groups }
+  if need_glass_now || need_layer_now || need_head_layer_now || need_layer_old || need_head_layer_old {
+    let glass : Array[GlassBox] = []
+    let blur_now : Array[Rect] = []
+    let head_ks_now : Array[Int] = []
+    if need_glass_now || need_layer_now || need_head_layer_now {
+      let want_heads_now = has_any_groups && (!flags_known || any_head_now)
+      let mut o = 0
+      for k in 0..<seg {
+        let kv = inst[o + 5]
+        if kv >= f4_5 {
+          let ki = (kv + f_half).to_int()
+          if ki == 5 || ki == 6 || ki == 7 {
+            if need_glass_now {
+              glass_put(glass, inst, k)
+            }
+          } else if ki == 8 || ki == 14 || ki == 15 {
+            if need_layer_now {
+              let r = Rect::none()
+              reach(inst, k, r)
+              if !r.empty() {
+                blur_now.push(r)
+              }
+            }
+          } else if ki == 13 && want_heads_now {
+            head_ks_now.push(k)
+          }
+        }
+        o += inst_size
+      }
+      if need_glass_now {
+        for k in head_ks_now {
+          self.group_glass(inst, k, glass, false)
+        }
+      }
+    }
+    let groups = glass_rects(glass)
+    for br in blur_now {
+      groups.push(br)
+    }
+    let head_ks_old : Array[Int] = []
+    if need_layer_old || need_head_layer_old {
+      let mut o = 0
+      for k in 0..<seg_old {
+        let kv = prev[o + 5]
+        if kv >= f4_5 {
+          let ki = (kv + f_half).to_int()
+          if ki == 8 || ki == 14 || ki == 15 {
+            if need_layer_old {
+              let r = Rect::none()
+              reach(prev, k, r)
+              if !r.empty() {
+                groups.push(r)
+              }
+            }
+          } else if ki == 13 && need_head_layer_old {
+            head_ks_old.push(k)
+          }
+        }
+        o += inst_size
+      }
+    }
+    if need_head_layer_now {
+      for k in head_ks_now {
+        self.group_layers(inst, k, groups, false)
+      }
+    }
+    if need_head_layer_old {
+      for k in head_ks_old {
+        self.group_layers(prev, k, groups, true)
+      }
+    }
+    if groups.length() > 0 {
+      let mut grew = true
+      while grew {
+        grew = false
+        for gr in groups {
+          for p in parts {
+            if p.meets(gr) && !p.holds(gr.within(window)) {
+              if self.telling {
+                self.seen.push(
+                  "glass " + gr.x0.to_string() + "," + gr.y0.to_string() +
+                  " to " + gr.x1.to_string() + "," + gr.y1.to_string(),
+                )
+              }
+              let g = gr.within(window)
+              p.add(g.x0, g.y0, g.x1, g.y1)
+              grew = true
+            }
+          }
+          if grew {
+            settle(parts)
+            break
+          }
+        }
+      }
+      if parts_area(parts) > most_area {
+        self.why = 5
+        self.step_known = false
+        return [(0.0, 0.0, -1.0, -1.0)]
+      }
+    }
+  }
+  let res : Array[(Double, Double, Double, Double)] = []
+  for p in parts {
+    res.push((p.x0, p.y0, p.x1 - p.x0, p.y1 - p.y0))
+  }
+  res
+}

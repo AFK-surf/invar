@@ -37,6 +37,8 @@ struct GroupInfo {
   bands : Array[GroupBand]
   items : Array[GroupItem]
   heads : Array[GroupAt]
+  /// How many numbers its own bands' pieces are (4 a piece).
+  band_nums : Int64
 }
 
 /// A header (its 12 to 15), what it draws moved by `dx`, `dy` and, where `cut`, cut to `clip`, which moves with nothing.
@@ -223,7 +225,11 @@ fn group_info(inst : FixedArray[Float], n : Int) -> GroupInfo {
   own.y0 = ry0
   own.x1 = rx1
   own.y1 = ry1
-  GroupInfo::{ n, own, is_glass: glass_here, glass, layers, bands, items, heads }
+  let mut band_nums = 0L
+  for b in bands {
+    band_nums += 4L * (if b.n > 0 { b.n } else { 0 }).to_int64()
+  }
+  GroupInfo::{ n, own, is_glass: glass_here, glass, layers, bands, items, heads, band_nums }
 }
 
 /// What is known of group `id`; `old`: as the kept frame was drawn.
@@ -404,6 +410,145 @@ fn Damage::bands_changed(
     }
   })
   any[0]
+}
+
+/// What looking up a header a list holds (its group, by its id) costs, in numbers of the pieces after the shapes
+/// compared in a run: about six instances of them.
+let head_nums : Int64 = 6L * inst_size.to_int64()
+
+/// Whether any band the groups of still header `k` draw is of pieces that differ, as Damage::bands_changed, asked for
+/// Damage::head_same alone, where all the same pieces after the shapes (Damage::tail_same) answer it as well: it
+/// answers none changed (the header draws what it drew either way). Its group, and the headers that group holds where
+/// each is of a group holding none (a list of rows), are gone through flat, as Damage::each_group goes through them:
+/// the pieces compared first where their bands (and one header's worth for each header) come to the pieces whole, or
+/// before a band would take the bands asked past them; it stops at the first band that changed. Any other group (a
+/// header in it not known, of itself, or holding headers) is answered by the pieces whole, and as Damage::bands_changed
+/// where they differ.
+fn Damage::bands_differ(
+  self : Damage,
+  prev : FixedArray[Float],
+  seg_old : Int,
+  n_old : Int,
+  inst : FixedArray[Float],
+  seg : Int,
+  count : Int,
+  k : Int,
+) -> Bool {
+  let at = group_at(inst, k)
+  let g = match self.groups.get(at.id) {
+    Some(g) => g
+    None => return false
+  }
+  // (all in 64 bits: a group's bands may be more numbers than an Int holds)
+  let whole = (count - seg).to_int64() * inst_size.to_int64()
+  let need = whole - self.band_work * band_cost
+  let mut most = g.band_nums * band_cost
+  let mut flat = true
+  let mut extra = 0
+  let mut heads = 0
+  let mut any_head_band = false
+  for it in g.items {
+    if most >= need {
+      break
+    }
+    match it.head {
+      Some(h) => {
+        let room = at.n - it.at - extra
+        if room <= 0 {
+          break
+        }
+        // (what at.inner(h, room) would say of it, nothing made)
+        match self.groups.get(h.id) {
+          Some(c) if h.id != at.id && c.heads.length() == 0 => {
+            most += (head_nums + c.band_nums) * band_cost
+            heads += 1
+            if c.bands.length() > 0 {
+              any_head_band = true
+            }
+          }
+          _ => {
+            flat = false
+            break
+          }
+        }
+        extra += (if h.n > room { room } else { h.n }) - 1
+      }
+      None => ()
+    }
+  }
+  // (not all gone through, or more than the pieces whole: those first, and where they differ as before)
+  if !flat || most >= need {
+    if self.tail_known < 0 && self.tail_same(prev, seg_old, n_old, inst, seg, count) {
+      return false
+    }
+    return self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, None)
+  }
+  // (each header it holds a header's worth asked, whatever its bands: so no frame of many lists asks more)
+  self.band_work += heads.to_int64() * head_nums
+  if self.band_differs(g, at, prev, seg_old, n_old, inst, seg, count) {
+    return true
+  }
+  if self.tail_known == 1 || !any_head_band {
+    return false
+  }
+  extra = 0
+  for it in g.items {
+    match it.head {
+      Some(h) => {
+        let room = at.n - it.at - extra
+        if room <= 0 {
+          break
+        }
+        let inner = at.inner(h, room)
+        match self.groups.get(inner.id) {
+          Some(c) => {
+            if self.band_differs(c, inner, prev, seg_old, n_old, inst, seg, count) {
+              return true
+            }
+            if self.tail_known == 1 {
+              return false
+            }
+          }
+          None => ()
+        }
+        extra += inner.n - 1
+      }
+      None => ()
+    }
+  }
+  false
+}
+
+/// Whether any band group `g` draws, as header `at` draws it, is of pieces that differ (as Damage::bands_changed's),
+/// the pieces whole compared first, once, before a band would take the bands asked past them (all the same: none).
+fn Damage::band_differs(
+  self : Damage,
+  g : GroupInfo,
+  at : GroupAt,
+  prev : FixedArray[Float],
+  seg_old : Int,
+  n_old : Int,
+  inst : FixedArray[Float],
+  seg : Int,
+  count : Int,
+) -> Bool {
+  let whole = (count - seg).to_int64() * inst_size.to_int64()
+  let (from, to) = g.drawn(at)
+  for b in g.bands {
+    // (only those drawn: another's pieces may be nowhere in the frame)
+    if b.at < from || b.at >= to {
+      continue
+    }
+    if self.tail_known < 0 && (self.band_work + 4L * b.n.to_int64()) * band_cost >= whole && self.tail_same(prev, seg_old, n_old, inst, seg, count) {
+      return false
+    }
+    self.band_work += 4L * b.n.to_int64()
+    let first = b.first + at.seg_by.to_int()
+    if first < 0 || !same_pieces(prev, seg_old, n_old, inst, seg, count, first, b.n) {
+      return true
+    }
+  }
+  false
 }
 
 /// Whether the pieces after the shapes (from `seg_a` of `count_a` in `a`, `seg_b` of `count_b` in `b`) are all the same,

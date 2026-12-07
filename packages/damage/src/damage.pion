@@ -266,9 +266,23 @@ pub struct Damage {
   scratch_rb : Array[Int64]
   /// The units of the frame Damage::changed compared last (each with the kept frame's of its place, seg == seg_old)
   /// whose numbers, or bits, differ from the kept frame's. Where `diff_whole` it holds every one of them and the rest
-  /// are the same to the bit: Damage::keep copies those alone.
+  /// are the same to the bit: Damage::keep copies those alone. Where `diff_shapes` it holds every such shape (before
+  /// `seg_now`), the pieces after them not compared: Damage::keep copies those shapes and all the pieces.
   scratch_diff : Array[Int]
   mut diff_whole : Bool
+  mut diff_shapes : Bool
+  /// Whether the pieces after the shapes of the frame Damage::changed compares are those of the kept frame
+  /// (same_tail_into), worked out only once a header asks it (Damage::head_same): -1 not yet, 0 no, 1 yes.
+  mut tail_known : Int
+  /// How many numbers of pieces the headers' bands of that frame were compared by, as a share of the pieces whole.
+  mut band_work : Int64
+  /// What the bands of the header of that frame asked last answered (1 one changed, 0 none, -1 none asked yet), by what
+  /// it says (its 12, 13, 14 and 15, as bits).
+  mut asked_changed : Int
+  mut asked_id : Int
+  mut asked_first : Int
+  mut asked_span : Int
+  mut asked_seg_by : Int
 }
 
 /// Nothing presented yet: the next frame is drawn whole.
@@ -338,6 +352,14 @@ pub fn Damage::new() -> Damage {
     scratch_rb: [],
     scratch_diff: [],
     diff_whole: false,
+    diff_shapes: false,
+    tail_known: -1,
+    band_work: 0L,
+    asked_changed: -1,
+    asked_id: 0,
+    asked_first: 0,
+    asked_span: 0,
+    asked_seg_by: 0,
   }
 }
 
@@ -421,6 +443,7 @@ pub fn Damage::next(
   self.step_ink = 0.0
   self.step_known = track_step && same_frame && known_arr.length() == 0 && !light_changed && self.dirty_tids.is_empty()
   self.diff_whole = false
+  self.diff_shapes = false
   let out = if same_frame {
     self.changed(inst, count, w, h, known_arr, light_changed)
   } else {
@@ -762,6 +785,17 @@ fn Damage::keep(
     let was = self.prev
     self.prev = self.units
     self.units = was
+  } else if self.diff_shapes && count == self.n && self.seg_now >= 0 && self.seg_now <= count && self.prev.length() >= len {
+    // (every shape whose numbers differ from the kept frame's is known, the pieces after them not compared: those
+    // shapes copied, and the pieces whole)
+    let prev = self.prev
+    let seg = self.seg_now
+    for k in self.scratch_diff {
+      if k < seg {
+        blit_floats(inst, k * inst_size, prev, k * inst_size, inst_size)
+      }
+    }
+    blit_floats(inst, seg * inst_size, prev, seg * inst_size, (count - seg) * inst_size)
   } else {
     if self.prev.length() < len {
       self.prev = make_floats(len * 2, f0)
@@ -769,6 +803,7 @@ fn Damage::keep(
     blit_floats(inst, 0, self.prev, 0, len)
   }
   self.diff_whole = false
+  self.diff_shapes = false
   let was_hash = self.prev_hash
   let was_at = self.prev_at
   self.prev_hash = self.cur_hash
@@ -1245,6 +1280,26 @@ fn seg_slot_at(i : Int) -> Int {
   else { 7 }
 }
 
+/// Whether the four numbers of `a` from `ia` differ from those of `b` from `ib`, as numbers: the same bits and none NaN
+/// (their sum is not) is the same, as pair_diff reads them; else compared as numbers. Branch-free in the common case:
+/// on Wasm32 (V8) it compares a band's pieces about twice as fast as a chain of 24 comparisons.
+fn quad_differs(a : FixedArray[Float], ia : Int, b : FixedArray[Float], ib : Int) -> Bool {
+  let a0 = a[ia]
+  let a1 = a[ia + 1]
+  let a2 = a[ia + 2]
+  let a3 = a[ia + 3]
+  let b0 = b[ib]
+  let b1 = b[ib + 1]
+  let b2 = b[ib + 2]
+  let b3 = b[ib + 3]
+  let x = (a0.reinterpret_as_int() ^ b0.reinterpret_as_int()) |
+    (a1.reinterpret_as_int() ^ b1.reinterpret_as_int()) |
+    (a2.reinterpret_as_int() ^ b2.reinterpret_as_int()) |
+    (a3.reinterpret_as_int() ^ b3.reinterpret_as_int())
+  let sum = a0 + a1 + (a2 + a3)
+  (x != 0 || sum != sum) && (a0 != b0 || a1 != b1 || a2 != b2 || a3 != b3)
+}
+
 fn same_pieces(
   a : FixedArray[Float],
   seg_a : Int,
@@ -1275,30 +1330,13 @@ fn same_pieces(
   let mut left = n
   while left > 0 {
     if rem == 0 && left >= 6 {
-      if a[base_a] != b[base_b] ||
-        a[base_a + 1] != b[base_b + 1] ||
-        a[base_a + 2] != b[base_b + 2] ||
-        a[base_a + 3] != b[base_b + 3] ||
-        a[base_a + 8] != b[base_b + 8] ||
-        a[base_a + 9] != b[base_b + 9] ||
-        a[base_a + 10] != b[base_b + 10] ||
-        a[base_a + 11] != b[base_b + 11] ||
-        a[base_a + 12] != b[base_b + 12] ||
-        a[base_a + 13] != b[base_b + 13] ||
-        a[base_a + 14] != b[base_b + 14] ||
-        a[base_a + 15] != b[base_b + 15] ||
-        a[base_a + 16] != b[base_b + 16] ||
-        a[base_a + 17] != b[base_b + 17] ||
-        a[base_a + 18] != b[base_b + 18] ||
-        a[base_a + 19] != b[base_b + 19] ||
-        a[base_a + 24] != b[base_b + 24] ||
-        a[base_a + 25] != b[base_b + 25] ||
-        a[base_a + 26] != b[base_b + 26] ||
-        a[base_a + 27] != b[base_b + 27] ||
-        a[base_a + 28] != b[base_b + 28] ||
-        a[base_a + 29] != b[base_b + 29] ||
-        a[base_a + 30] != b[base_b + 30] ||
-        a[base_a + 31] != b[base_b + 31] {
+      // (the six pieces of an instance, four numbers each, at its 0, 8, 12, 16, 24 and 28)
+      if quad_differs(a, base_a, b, base_b) ||
+      quad_differs(a, base_a + 8, b, base_b + 8) ||
+      quad_differs(a, base_a + 12, b, base_b + 12) ||
+      quad_differs(a, base_a + 16, b, base_b + 16) ||
+      quad_differs(a, base_a + 24, b, base_b + 24) ||
+      quad_differs(a, base_a + 28, b, base_b + 28) {
         return false
       }
       base_a = base_a + inst_size
@@ -1706,6 +1744,74 @@ fn pieces_from(a : FixedArray[Float], count : Int) -> Int {
   d
 }
 
+/// Whether the pieces after the shapes of `inst` (from `seg` of `count`) are all those of the kept frame `prev` (from
+/// `seg_old` of `n_old`): same_tail_into, worked out once for the frame Damage::changed compares (`tail_known`).
+fn Damage::tail_same(
+  self : Damage,
+  prev : FixedArray[Float],
+  seg_old : Int,
+  n_old : Int,
+  inst : FixedArray[Float],
+  seg : Int,
+  count : Int,
+) -> Bool {
+  if self.tail_known < 0 {
+    self.tail_known = if same_tail_into(prev, seg_old, n_old, inst, seg, count, self.scratch_diff) { 1 } else { 0 }
+  }
+  self.tail_known == 1
+}
+
+/// Whether header unit `k` of `inst`, its numbers those of unit `k_old` of the kept frame `prev`, draws what it drew:
+/// nothing of its groups set or let go since, and the pieces after the shapes all the same or none of its bands'
+/// pieces changed. The bands are asked first, as they are far fewer than the pieces after the shapes (most frames'
+/// headers hold no band whose pieces changed); the pieces whole only where one changed, or once the bands asked come to
+/// as many numbers as the pieces whole (`band_work`: many headers of their own pieces, or no pieces at all), once a
+/// frame (Damage::tail_same). A header saying all the one asked last said (headers sharing one path) takes its answer.
+fn Damage::head_same(
+  self : Damage,
+  prev : FixedArray[Float],
+  k_old : Int,
+  inst : FixedArray[Float],
+  k : Int,
+  seg_old : Int,
+  n_old : Int,
+  seg : Int,
+  count : Int,
+) -> Bool {
+  if !self.group_same(prev, k_old) {
+    return false
+  }
+  if self.tail_known == 1 {
+    return true
+  }
+  // (the headers' bands asked so far as many numbers as the pieces whole, or more: the pieces compared once, so that
+  // no frame asks more than about twice what comparing them first did, however many headers share the same pieces or
+  // however few the pieces are)
+  if self.tail_known < 0 && self.band_work * band_cost >= (count - seg).to_int64() * inst_size.to_int64() && self.tail_same(prev, seg_old, n_old, inst, seg, count) {
+    return true
+  }
+  // (a header saying what the one asked last said of its group, its room and where its pieces are: the same bands,
+  // the same answer)
+  let o = k * inst_size
+  let id = inst[o + 12].reinterpret_as_int()
+  let first = inst[o + 13].reinterpret_as_int()
+  let span = inst[o + 14].reinterpret_as_int()
+  let seg_by = inst[o + 15].reinterpret_as_int()
+  if self.asked_changed < 0 || id != self.asked_id || first != self.asked_first || span != self.asked_span ||
+  seg_by != self.asked_seg_by {
+    self.band_work += inst_size.to_int64()
+    self.asked_changed = if self.bands_differ(prev, seg_old, n_old, inst, seg, count, k) { 1 } else { 0 }
+    self.asked_id = id
+    self.asked_first = first
+    self.asked_span = span
+    self.asked_seg_by = seg_by
+  }
+  if self.asked_changed == 0 {
+    return true
+  }
+  self.tail_same(prev, seg_old, n_old, inst, seg, count)
+}
+
 /// Compare unit `k_old` of `prev` against unit `k` of `inst`: `-2` when identical (including group/band
 /// pieces and non-dirty texture), `-1` when numbers match but referenced group/band pieces changed, or
 /// the 8-slot chunk offset (`0, 8, ..., 56`) of the first numeric difference.
@@ -1719,7 +1825,6 @@ fn Damage::unit_diff(
   n_old : Int,
   seg : Int,
   count : Int,
-  tail_same : Bool,
   dirty_tids : Array[Double],
   has_dirty_tids : Bool,
 ) -> Int {
@@ -1739,12 +1844,7 @@ fn Damage::unit_diff(
     return -2
   }
   if kind == f13 {
-    if self.group_same(prev, k_old) &&
-    (tail_same || !self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, None)) {
-      return -2
-    } else {
-      return -1
-    }
+    return if self.head_same(prev, k_old, inst, k, seg_old, n_old, seg, count) { -2 } else { -1 }
   }
   if kind != f11 ||
   inst[o + 13] <= f0 ||
@@ -1788,11 +1888,12 @@ fn Damage::changed(
   self.seg_now = seg
   let seg_old = if self.kept_seg >= 0 { self.kept_seg } else { pieces_from(prev, n_old) }
   let whole : Array[Bool] = [false]
-  // (the pieces of shapes all the same: no header's bands asked; those alike in number but not to the bit are noted
-  // for Damage::keep, which copies them)
+  // (the pieces after the shapes compared only once a header asks it: Damage::head_same)
   let diffs = self.scratch_diff
   diffs.clear()
-  let tail_same = same_tail_into(prev, seg_old, n_old, inst, seg, count, diffs)
+  self.tail_known = -1
+  self.band_work = 0L
+  self.asked_changed = -1
   let dirty_tids = self.dirty_tids
   let has_dirty_tids = !dirty_tids.is_empty()
   let was = dmg_was
@@ -1868,8 +1969,18 @@ fn Damage::changed(
           if kv < f4_5 {
             -2
           } else if kv == f13 {
-            if self.group_same(prev, k) &&
-            (tail_same || !self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, None)) {
+            // (the pieces known the same, or the bands of a header saying all the one asked last said known unchanged:
+            // its groups alone asked)
+            if self.tail_known == 1 ||
+            (
+              self.asked_changed == 0 &&
+              inst[o + 12].reinterpret_as_int() == self.asked_id &&
+              inst[o + 13].reinterpret_as_int() == self.asked_first &&
+              inst[o + 14].reinterpret_as_int() == self.asked_span &&
+              inst[o + 15].reinterpret_as_int() == self.asked_seg_by
+            ) {
+              if self.group_same(prev, k) { -2 } else { -1 }
+            } else if self.head_same(prev, k, inst, k, seg_old, n_old, seg, count) {
               -2
             } else {
               -1
@@ -1918,18 +2029,20 @@ fn Damage::changed(
       o += inst_size
     }
     flags_known = !whole[0]
-    // (all compared, and the pieces after them the same: Damage::keep need copy only those that differ)
-    self.diff_whole = !whole[0] && tail_same && count == n_old
+    // (all compared, and the pieces after them the same: Damage::keep need copy only those that differ; not compared:
+    // those shapes that differ and the pieces whole)
+    self.diff_whole = !whole[0] && self.tail_known == 1 && count == n_old
+    self.diff_shapes = !whole[0] && count == n_old
   } else {
     let least = if seg < seg_old { seg } else { seg_old }
     let mut head = 0
     while head < least &&
-    self.unit_diff(prev, head, inst, head, seg_old, n_old, seg, count, tail_same, dirty_tids, has_dirty_tids) == -2 {
+    self.unit_diff(prev, head, inst, head, seg_old, n_old, seg, count, dirty_tids, has_dirty_tids) == -2 {
       head += 1
     }
     let mut tail = 0
     while tail < least - head &&
-    self.unit_diff(prev, seg_old - 1 - tail, inst, seg - 1 - tail, seg_old, n_old, seg, count, tail_same, dirty_tids, has_dirty_tids) == -2 {
+    self.unit_diff(prev, seg_old - 1 - tail, inst, seg - 1 - tail, seg_old, n_old, seg, count, dirty_tids, has_dirty_tids) == -2 {
       tail += 1
     }
     let n_a = seg_old - tail - head
@@ -2021,7 +2134,7 @@ fn Damage::changed(
               if ko < 0 || kn < 0 {
                 changed(ko, kn, 0)
               } else {
-                let diff = self.unit_diff(prev, ko, inst, kn, seg_old, n_old, seg, count, tail_same, dirty_tids, has_dirty_tids)
+                let diff = self.unit_diff(prev, ko, inst, kn, seg_old, n_old, seg, count, dirty_tids, has_dirty_tids)
                 if diff != -2 {
                   changed(ko, kn, diff)
                 }
@@ -2405,6 +2518,14 @@ fn Damage::clone_state(self : Damage) -> Damage {
     scratch_rb: [],
     scratch_diff: [],
     diff_whole: false,
+    diff_shapes: false,
+    tail_known: -1,
+    band_work: 0L,
+    asked_changed: -1,
+    asked_id: 0,
+    asked_first: 0,
+    asked_span: 0,
+    asked_seg_by: 0,
   }
 }
 

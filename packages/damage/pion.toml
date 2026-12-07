@@ -5,3 +5,7 @@ version = "0.1.0"
 license = "MIT"
 [dependencies]
 halt = { path = "../halt" }
+
+[targets]
+"src/band_cost_native.pion" = ["native"]
+"src/band_cost_wasm.pion" = ["wasm"]
