@@ -524,7 +524,8 @@ fn FakeHost::shape(self : FakeHost, text : String, size : Double, weight : Int, 
       Some(size * (if weight >= 600 { bold[c - 32] } else { regular[c - 32] }))
       _ => None
     }
-    let adv = if c == 10 {
+    let zero_w = c == 10 || c == 0x200B
+    let adv = if zero_w {
       0.0
     } else if real is Some(a) {
       a
@@ -539,15 +540,15 @@ fn FakeHost::shape(self : FakeHost, text : String, size : Double, weight : Int, 
     } else {
       size
     }
-    let adv = if weight >= 600 && c != 10 && real is None { adv + size * self.bold } else { adv }
-    let adv = if self.ui_face != 0.0 && c != 10 && in_ui_face(style) { adv + size * self.ui_face } else { adv }
+    let adv = if weight >= 600 && !zero_w && real is None { adv + size * self.bold } else { adv }
+    let adv = if self.ui_face != 0.0 && !zero_w && in_ui_face(style) { adv + size * self.ui_face } else { adv }
     let adv = if self.tabular != 0.0 && c >= 48 && c <= 57 && (style & hostapi::style_tabular) != 0 {
       adv + size * self.tabular
     } else {
       adv
     }
     let adv = match self.faces_wider.get(hostapi::face_of_style(style)) {
-      Some(em) if c != 10 => adv + size * em
+      Some(em) if !zero_w => adv + size * em
       _ => adv
     }
     out[k * 4] = i.to_double()
@@ -555,7 +556,7 @@ fn FakeHost::shape(self : FakeHost, text : String, size : Double, weight : Int, 
     out[k * 4 + 2] = adv
     // U+E000 plays a ligature's second letter: drawn as part of the cluster before it (unless shaped with no
     // ligatures)
-    out[k * 4 + 3] = if c == 32 || c == 10 {
+    out[k * 4 + 3] = if c == 32 || zero_w {
       -1.0
     } else if c == 0xE000 && k > 0 && (style & hostapi::style_no_ligatures) == 0 {
       -2.0

@@ -1133,10 +1133,11 @@ fn Ctx::editor_sizing(self : Ctx, font_size : Double, line : Double, max_lines :
 ///|
 /// How tall an editor's words `shown` are laid out `w` wide inside it (font_size, weight, wrap, line, trim as its
 /// node's): its measure as a leaf of the layout (layout.pion's leaf_size), and FieldLaid::size's.
-fn editor_words_laid(shown : String, font_size : Double, weight : Int, w : Double, wrap : Bool, line : Double, trim : Bool, set? : Array[WordsSet]) -> (Double, Double) {
+fn editor_words_laid(shown : String, font_size : Double, weight : Int, w : Double, wrap : Bool, line : Double, trim : Bool, style? : Int, set? : Array[WordsSet]) -> (Double, Double) {
+  let style = style.unwrap_or(0)
   let set = match set { Some(v) => v, None => [] }
 
-  let tl = layout_text(shown, font_size, weight, w, wrap, line=line, trim=trim, set=set)
+  let tl = layout_text(shown, font_size, weight, w, wrap, line=line, trim=trim, style=style, set=set)
   (tl.w, tl.h)
 }
 
@@ -1214,17 +1215,40 @@ pub fn FieldLaid::size(self : FieldLaid, w : Option[Double]) -> (Double, Double)
 
 ///|
 /// FieldLaid::size of words with stretches of them set otherwise than the rest (`set`: Field::sets, as its field
-/// shows them now).
-fn FieldLaid::size_set(self : FieldLaid, w : Option[Double], set : Array[WordsSet]) -> (Double, Double) {
+/// shows them now) and optional face `style` (`faces_style`).
+fn FieldLaid::size_set(self : FieldLaid, w : Option[Double], set : Array[WordsSet], style? : Int) -> (Double, Double) {
+  let style = style.unwrap_or(0)
   let z = g().editor_sizing(self.font_size, self.line, self.max_lines, true, self.text_line)
   let (tw, th) = editor_words_laid(self.words, z.font_size, weight_regular, match w {
     Some(w) => w
     Option::None => 1.0e9
-  }, z.wrap, z.line, self.trim, set=set)
+  }, z.wrap, z.line, self.trim, style=style, set=set)
   (match w {
     Some(w) => w
     Option::None => tw
   }, dclamp(th, z.least_h(self.min_lines, self.max_lines), z.max_h))
+}
+
+///|
+/// How wide and tall this field lays out at width `w` right now, with its own `look`, `sets`, secret masking,
+/// composed text, and `words` face style applied (the exact measure `ui::field` lays out by).
+pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, line? : Double, min_lines? : Int, max_lines? : Int, trim? : Bool) -> (Double, Double) {
+  let st = self.st
+  let laid = self.laid(font_size?=font_size, line?=line, min_lines?=min_lines, max_lines?=max_lines, trim?=trim)
+  let _ = self.text()
+  st.looked = Option::None
+  let shown = if st.secret { st.shown() } else { st.look_shown().0 }
+  let set = st.sets_shown()
+  let style = faces_style(st.words, 0)
+  FieldLaid::{
+    words: shown,
+    font_size: laid.font_size,
+    line: laid.line,
+    text_line: laid.text_line,
+    min_lines: laid.min_lines,
+    max_lines: laid.max_lines,
+    trim: laid.trim,
+  }.size_set(w, set, style=style)
 }
 
 ///|

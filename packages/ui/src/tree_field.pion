@@ -322,9 +322,22 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
         st.looked = Option::None
         let (shown, spans) = st.look_shown()
         // (and how its stretches are set, Field::sets: bold words are wider, so measured again as that changes)
-        ({ let base_1 : FieldLaid = laid; FieldLaid::{ words: if secret { st.shown() } else { shown }, font_size: base_1.font_size, line: base_1.line, text_line: base_1.text_line, min_lines: base_1.min_lines, max_lines: base_1.max_lines, trim: base_1.trim } }, spans, st.sets_shown())
+        (
+          FieldLaid::{
+            words: if secret { st.shown() } else { shown },
+            font_size: laid.font_size,
+            line: laid.line,
+            text_line: laid.text_line,
+            min_lines: laid.min_lines,
+            max_lines: laid.max_lines,
+            trim: laid.trim,
+          },
+          spans,
+          st.sets_shown(),
+          faces_style(st.words, 0),
+        )
       }),
-      fn(k, w) { k.0.size_set(w, k.2) },
+      fn(k, w) { k.0.size_set(w, k.2, style=k.3) },
     )
     .focusable(view::Live::Is(true), keys=0)
     .ink(view::Live::By(fn() {
