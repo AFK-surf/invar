@@ -916,16 +916,10 @@ static void test_rounded_clip_culling_parity(void) {
     a[16] = 20; a[17] = 10; a[18] = 380; a[19] = 310;
     a[24] = a[25] = a[26] = a[27] = 42;
     a[28] = a[29] = a[30] = a[31] = 1.0f;
-    // Reference: tiny positive fade_r_w=0 + rot=0 + identical geometry except a[53] cannot be used;
-    // instead compare with MBStrip verification directly via mb_bands + non-banded equivalent (tiny alpha border 0 -> no,
-    // use a[22]=0 vs checking corner + center pixels against a rotated-by-0 reference):
-    // Actually mb_bands rejects a[23] < 0, and a[23] == -3.0 is outside tail_05 and adaptive (which only triggers on kind==0
-    // when col luma < 0.5? No, test with bright color luma > 0.5 so adaptive ink is a no-op, or check MBStrip directly!).
+    // Use an offscreen negative orc (clip_out) on s_ref to bypass mb_pieces without affecting any viewport pixel.
     MBStrip st[MB_STRIPS];
     int nb = mb_bands(s_flat.d, 0, 1, 2.0f, mb_strip(0, 0, 800, 640), st);
     CHECK(nb > 0);
-    // Also render with s_ref having identical visual output using kind=0 with a[23] = 0 and tiny clip_out offscreen
-    // (negative orc at x=900..920 disables mb_pieces cleanly without touching any pixel inside [0,400]x[0,320]!).
     float *b = add(&s_ref, 20, 10, 360, 300, 0, 0.25, 0.55, 0.85, 0);
     b[4] = 42; b[36] = b[37] = b[38] = b[39] = 42;
     b[16] = 20; b[17] = 10; b[18] = 380; b[19] = 310;

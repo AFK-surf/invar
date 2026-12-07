@@ -3891,6 +3891,77 @@ int main(void) {
 
       mb_host_group_drop(9901);
       mb_host_group_drop(9902);
+
+      // Moving rounded clip (moves bit 0/1 -> rc_mov_x0/y0):
+      // Group clip starts at x=10, moves with dx:
+      //  - dx=200 (quad at x=220..260, clip origin at 210 <= h2=150 is FALSE -> NOT culled when inverted past h2)
+      //  - dx=0, dy=400 with fixed y clip (moves=1: x moves, y fixed at 10 <= h3=300) -> O(1) culled to 0.
+      float mov_inst[MB_INST];
+      double mov_moves[1] = {1.0}; // bit 0: clip.x0 moves with dx; clip.y0 fixed at 10
+      rect_at(mov_inst, 20, 20, 40, 20, 0, 0.4, 0.7, 0.2, 0, 150, 300);
+      mov_inst[16] = 10.0f; mov_inst[17] = 10.0f; mov_inst[18] = 140.0f; mov_inst[19] = 290.0f;
+      mov_inst[24] = mov_inst[25] = mov_inst[26] = mov_inst[27] = 24.0f;
+      mb_host_group_set(9903, mov_inst, mov_moves, 1);
+      float mov_frame[MB_INST];
+      memset(mov_frame, 0, sizeof mov_frame);
+      mov_frame[5] = MB_GROUP_HEAD; mov_frame[12] = 9903.0f; mov_frame[14] = 1.0f;
+      mov_frame[16] = 0.0f; mov_frame[17] = 0.0f; mov_frame[18] = 150.0f; mov_frame[19] = 300.0f;
+      mov_frame[1] = 400.0f; // dy=400, clip.x0=10<=150, clip.y0=10<=300 -> O(1) culled
+      CHECK(mb_groups_floats(out_f, mov_frame, 1) == 0);
+      // Translate dx=490 so moved clip.x0=500 > h2=150 and quad covers x=510..550 -> must not falsely cull if quad hits 500
+      mov_inst[0] = 9.0f; mov_inst[2] = 4.0f; // quad moves to 499..503, covering inverted clip origin 500
+      mb_host_group_set(9903, mov_inst, mov_moves, 1);
+      mov_frame[0] = 490.0f; mov_frame[1] = 0.0f;
+      CHECK(mb_groups_floats(out_f, mov_frame, 1) == 1);
+      mb_host_group_drop(9903);
+
+      // Positive outer rounded clip (use_outer path: header clamps outer clip 40..43):
+      // Normal off-cut group is O(1) culled; inverted outer clip past h2 covering quad is preserved.
+      float out_inst[MB_INST];
+      double out_moves[1] = {0.0};
+      rect_at(out_inst, 20, 20, 40, 20, 0, 0.2, 0.5, 0.9, 0, 150, 300);
+      out_inst[16] = 10.0f; out_inst[17] = 10.0f; out_inst[18] = 140.0f; out_inst[19] = 290.0f;
+      out_inst[24] = out_inst[25] = out_inst[26] = out_inst[27] = 24.0f;
+      out_inst[40] = 10.0f; out_inst[41] = 10.0f; out_inst[42] = 140.0f; out_inst[43] = 290.0f;
+      out_inst[44] = out_inst[45] = out_inst[46] = out_inst[47] = 16.0f;
+      mb_host_group_set(9904, out_inst, out_moves, 1);
+      float out_frame[MB_INST];
+      memset(out_frame, 0, sizeof out_frame);
+      out_frame[5] = MB_GROUP_HEAD; out_frame[12] = 9904.0f; out_frame[14] = 1.0f;
+      out_frame[16] = 0.0f; out_frame[17] = 0.0f; out_frame[18] = 150.0f; out_frame[19] = 300.0f;
+      out_frame[1] = 400.0f;
+      CHECK(mb_groups_floats(out_f, out_frame, 1) == 0);
+      out_inst[0] = 499.0f; out_inst[2] = 4.0f;
+      out_inst[16] = 0.0f; out_inst[18] = 600.0f;
+      out_inst[40] = 500.0f; out_inst[42] = 600.0f;
+      mb_host_group_set(9904, out_inst, out_moves, 1);
+      out_frame[1] = 0.0f;
+      CHECK(mb_groups_floats(out_f, out_frame, 1) == 1);
+      mb_host_group_drop(9904);
+    }
+
+    // (d) VS per-corner culling right on the s < 1 (1.75*r capsule-tail) boundary:
+    //     compare a quad inside clip hugging the TL 1.75*r zone against a reference touching clip.x (which keeps all 4 rc)
+    //     masked to the quad's interior — every pixel in the quad must match bit-for-bit.
+    for (int si = 0; si < 2; si++) {
+      float rs = si == 0 ? 0.0f : 0.5f;
+      float q_culled[MB_INST], q_full[MB_INST];
+      // clip = [4, 4, 146, 296], rc = 24 -> 1.75*24 = 42 -> TL zone [4..46] x [4..46].
+      // Place quad at [10, 10, 40, 40] (strictly inside clip+ep, overlapping TL 1.75*r zone, clear of TR/BR/BL).
+      rect_at(q_culled, 10, 10, 40, 40, 0, 0.2, 0.7, 0.4, 0, cur_w, cur_h);
+      q_culled[16] = 4.0f; q_culled[17] = 4.0f; q_culled[18] = 146.0f; q_culled[19] = 296.0f;
+      q_culled[24] = q_culled[25] = q_culled[26] = q_culled[27] = 24.0f;
+      q_culled[28] = q_culled[29] = q_culled[30] = q_culled[31] = rs;
+      // Reference: same quad rotated by 1e-7 rad (forces VS to skip unrotated corner-culling path, keeping all 4 rc).
+      memcpy(q_full, q_culled, sizeof q_full);
+      q_full[32] = 1e-7f; q_full[33] = 30.0f; q_full[34] = 30.0f;
+      gl_present(q_culled, 1, 0.95, 0.95, 0.96);
+      unsigned char *pc = pixels_of_fb(test_fb);
+      gl_present(q_full, 1, 0.95, 0.95, 0.96);
+      unsigned char *pf = pixels_of_fb(test_fb);
+      CHECK(max_pixel_diff(pc, pf, px_bytes) == 0);
+      free(pc);
+      free(pf);
     }
 
     CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);

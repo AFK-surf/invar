@@ -148,7 +148,7 @@ static MBStrip mb_whole(const float *a, int kind, float scale, MBStrip to) {
 // cross drawn flat (the flat pipeline: the same colour, nothing worked out), the eight pieces round it as before
 // (MyGo's gpu/corners.go). Into `out` as mb_bands.
 static int mb_pieces(const float *a, float scale, MBStrip to, MBStrip out[MB_STRIPS]) {
-  // Reject negative outer clip radii (clip_out rounded exclusion), fades, and outer-clip rotation.
+  // Reject negative outer clip radii (clip_out rounded exclusion), fades, and external clip from rotated ancestor (slot 35).
   if (a[44] < 0.0f || a[45] < 0.0f || a[46] < 0.0f || a[47] < 0.0f) return -1;
   if (a[53] > 0 || a[55] > 0 || a[57] > 0 || a[59] > 0 || a[35] > 0.5f) return -1;
   int has_rc = (a[24] > 0.0f || a[25] > 0.0f || a[26] > 0.0f || a[27] > 0.0f);
