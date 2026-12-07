@@ -162,6 +162,7 @@ static const char *VS =
     "layout(location=13) in vec4 a_fade;\n"
     "layout(location=14) in vec4 a_fadex;\n"
     "uniform vec2 u_vp;\n"
+    "uniform float u_scale;\n"
     "uniform vec2 u_origin;\n"
     "uniform vec4 u_gb;\n"
     "#if MB_VS_ADAPTIVE\n"
@@ -309,8 +310,45 @@ static const char *VS =
     "  }\n"
     "  vec2 rel = at - u_origin;\n"
     "  vec2 ndc = vec2(rel.x / u_vp.x * 2.0 - 1.0, 1.0 - rel.y / u_vp.y * 2.0);\n"
-    "  gl_Position = vec4(ndc * pw, 0.0, pw);\n"
-    "  v_rot = vrot; v_rect = a_rect; v_p = a_p; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = a_rc; v_rs = a_rs; v_rr = a_rr;\n"
+    "  vec4 rc = a_rc;\n"
+    "  vec4 orc = a_orc;\n"
+    "  bool off_clip = false;\n"
+    "  if (a_rot.x == 0.0 && kind != 17 && !merged_liquid) {\n"
+    "    vec2 p0 = a_rect.xy - grow;\n"
+    "    vec2 p1 = a_rect.xy + a_rect.zw + grow;\n"
+    "    vec2 qlo = min(p0, p1);\n"
+    "    vec2 qhi = max(p0, p1);\n"
+    "    float ep = 1.0 / max(u_scale, 0.25) + 0.5;\n"
+    "    bool rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;\n"
+    "    vec2 c_hi = rc_pos ? max(a_clip.zw, a_clip.xy) : a_clip.zw;\n"
+    "    if (kind != 12 && ((!rc_pos && (a_clip.z < a_clip.x || a_clip.w < a_clip.y)) ||\n"
+    "                       qhi.x < a_clip.x - ep || qlo.x > c_hi.x + ep ||\n"
+    "                       qhi.y < a_clip.y - ep || qlo.y > c_hi.y + ep)) {\n"
+    "      off_clip = true;\n"
+    "    } else {\n"
+    "      if (rc_pos && !(kind == 4 && a_pad.z > 0.5) &&\n"
+    "          qlo.x >= a_clip.x + ep && qlo.y >= a_clip.y + ep &&\n"
+    "          qhi.x <= a_clip.z - ep && qhi.y <= a_clip.w - ep) {\n"
+    "        vec4 lim = rc * mix(vec4(1.75), vec4(1.25), step(vec4(1.0), a_rs)) + 1.0;\n"
+    "        if (!(qlo.x < a_clip.x + lim.x && qlo.y < a_clip.y + lim.x)) rc.x = 0.0;\n"
+    "        if (!(qhi.x > a_clip.z - lim.y && qlo.y < a_clip.y + lim.y)) rc.y = 0.0;\n"
+    "        if (!(qhi.x > a_clip.z - lim.z && qhi.y > a_clip.w - lim.z)) rc.z = 0.0;\n"
+    "        if (!(qlo.x < a_clip.x + lim.w && qhi.y > a_clip.w - lim.w)) rc.w = 0.0;\n"
+    "      }\n"
+    "      if (min(min(orc.x, orc.y), min(orc.z, orc.w)) >= 0.0 &&\n"
+    "          max(max(orc.x, orc.y), max(orc.z, orc.w)) > 0.0 &&\n"
+    "          qlo.x >= a_oclip.x + ep && qlo.y >= a_oclip.y + ep &&\n"
+    "          qhi.x <= a_oclip.z - ep && qhi.y <= a_oclip.w - ep) {\n"
+    "        vec4 olim = orc * mix(vec4(1.75), vec4(1.25), step(vec4(1.0), a_ors)) + 1.0;\n"
+    "        if (!(qlo.x < a_oclip.x + olim.x && qlo.y < a_oclip.y + olim.x)) orc.x = 0.0;\n"
+    "        if (!(qhi.x > a_oclip.z - olim.y && qlo.y < a_oclip.y + olim.y)) orc.y = 0.0;\n"
+    "        if (!(qhi.x > a_oclip.z - olim.z && qhi.y > a_oclip.w - olim.z)) orc.z = 0.0;\n"
+    "        if (!(qlo.x < a_oclip.x + olim.w && qhi.y > a_oclip.w - olim.w)) orc.w = 0.0;\n"
+    "      }\n"
+    "    }\n"
+    "  }\n"
+    "  gl_Position = off_clip ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(ndc * pw, 0.0, pw);\n"
+    "  v_rot = vrot; v_rect = a_rect; v_p = a_p; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = rc; v_rs = a_rs; v_rr = a_rr;\n"
     "#if MB_VS_ADAPTIVE\n"
     "  if (vid == 2 || vid == 5) {\n"
     "    if (kind == 7) {\n"
@@ -344,7 +382,7 @@ static const char *VS =
     "  if (kind == 4 && a_pad.z > 0.5) v_pad.x = a_rot.w;\n"
     "  // (a glyph's p.x, which it has no use for: how it is turned, for its texels taken whole where it is not)\n"
     "  if (kind == 1 || kind == 3 || kind == 7) v_p.x = a_rot.x;\n"
-    "  v_oclip = a_oclip; v_orc = a_orc; v_ors = a_ors;\n"
+    "  v_oclip = a_oclip; v_orc = orc; v_ors = a_ors;\n"
     "  if (kind == 17) {\n"
     "    v_rr = a_fadex;\n"
     "    v_ramp = vec4(pq, 0.0, 0.0);\n"
@@ -2488,14 +2526,42 @@ static int fast_rect_enabled(void) {
   return enabled;
 }
 
+static int mb_rect_avoids_clip_corners(float x0, float y0, float x1, float y1,
+                                       const float *c, const float *r, const float *s, float pad) {
+  float r0 = r[0], r1 = r[1], r2 = r[2], r3 = r[3];
+  if (r0 <= 0.0f && r1 <= 0.0f && r2 <= 0.0f && r3 <= 0.0f) return 1;
+  if (x0 < c[0] + pad || y0 < c[1] + pad || x1 > c[2] - pad || y1 > c[3] - pad) return 0;
+  if (r0 > 0.0f) {
+    float l = r0 * (s[0] >= 1.0f ? 1.25f : 1.75f) + 1.0f;
+    if (x0 < c[0] + l && y0 < c[1] + l) return 0;
+  }
+  if (r1 > 0.0f) {
+    float l = r1 * (s[1] >= 1.0f ? 1.25f : 1.75f) + 1.0f;
+    if (x1 > c[2] - l && y0 < c[1] + l) return 0;
+  }
+  if (r2 > 0.0f) {
+    float l = r2 * (s[2] >= 1.0f ? 1.25f : 1.75f) + 1.0f;
+    if (x1 > c[2] - l && y1 > c[3] - l) return 0;
+  }
+  if (r3 > 0.0f) {
+    float l = r3 * (s[3] >= 1.0f ? 1.25f : 1.75f) + 1.0f;
+    if (x0 < c[0] + l && y1 > c[3] - l) return 0;
+  }
+  return 1;
+}
+
 static int is_simple_rect(const float *f, int32_t i) {
   const float *b = f + (size_t)i * MB_INST;
-  return (int)(b[5] + 0.5f) == 0 && b[2] >= 0.0f && b[3] >= 0.0f && b[6] <= 0.0f &&
-         b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
-         b[32] == 0.0f && b[4] <= 0.0f && b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
-         b[24] <= 0.0f && b[25] <= 0.0f && b[26] <= 0.0f && b[27] <= 0.0f &&
-         b[44] == 0.0f && b[45] == 0.0f && b[46] == 0.0f && b[47] == 0.0f &&
-         b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f;
+  if (!((int)(b[5] + 0.5f) == 0 && b[2] >= 0.0f && b[3] >= 0.0f && b[6] <= 0.0f &&
+        b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
+        b[32] == 0.0f && b[4] <= 0.0f && b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
+        b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f)) return 0;
+  if (b[44] < 0.0f || b[45] < 0.0f || b[46] < 0.0f || b[47] < 0.0f) return 0;
+  float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
+  float pad = 4.5f;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 16, b + 24, b + 28, pad)) return 0;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 40, b + 44, b + 48, pad)) return 0;
+  return 1;
 }
 
 static int is_redundant_clear_rect(const float *f, int32_t i, float vw, float vh, float cr, float cg, float cb) {
@@ -8221,7 +8287,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         int k = (int)(fbuf[end * MB_INST + 5] + 0.5f);
         if (k == 8 || k == 14 || k == 15) break;
         if (tid >= 0 && (prog_group_of(k, fbuf[end * MB_INST + 23]) != grp || (gl_batch_split_kinds && k != kind))) break;
-        if (tid == 0 && kind == 0 && prog_rect && fast_rect_enabled() && is_simple_rect(fbuf, end) != fast_rect) break;
+        if (tid == 0 && kind == 0 && (prog_rect || (allow_fast_compile && !prog_rect_failed)) && fast_rect_enabled() &&
+            is_simple_rect(fbuf, end) != fast_rect) break;
         if (tid >= 0 && (donor_of ? donor_of[end] : 0) != run_donor) break;
         end++;
       }

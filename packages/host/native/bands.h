@@ -132,22 +132,27 @@ static MBStrip mb_whole(const float *a, int kind, float scale, MBStrip to) {
   MBStrip whole = mb_strip((int)floorf((a[0] - grow) * scale), (int)floorf((a[1] - grow) * scale),
                            (int)ceilf((a[0] + a[2] + grow) * scale), (int)ceilf((a[1] + a[3] + grow) * scale));
   if (a[35] < 0.5f) {
-    MBStrip clip = mb_strip((int)floorf(fmaxf(a[16] * scale, -1e8f)), (int)floorf(fmaxf(a[17] * scale, -1e8f)),
-                            (int)ceilf(fminf(a[18] * scale, 1e8f)), (int)ceilf(fminf(a[19] * scale, 1e8f)));
+    int pad = (a[24] > 0.0f || a[25] > 0.0f || a[26] > 0.0f || a[27] > 0.0f) ? 1 : 0;
+    MBStrip clip = mb_strip((int)floorf(fmaxf(a[16] * scale, -1e8f)) - pad,
+                            (int)floorf(fmaxf(a[17] * scale, -1e8f)) - pad,
+                            (int)ceilf(fminf(a[18] * scale, 1e8f)) + pad,
+                            (int)ceilf(fminf(a[19] * scale, 1e8f)) + pad);
     whole = mb_strip_meet(whole, clip);
   }
   return mb_strip_meet(whole, to);
 }
 
 // A ground of one colour (kind 0, no border, no notch) in nine pieces: where it is certainly covered whole and none of
-// its corners' curves reaches (its cover 1: the rows between its corners, the columns between them, within its edges
-// by MB_BAND_MARGIN), what the shader writes is its colour alone, (col.rgb, 1) col.a, as cover 1 and a clip of straight
-// edges keep it (none rounded, no outer, nothing fading): that cross drawn flat (the flat pipeline: the same colour,
-// nothing worked out), the eight pieces round it as before (MyGo's gpu/corners.go). Into `out` as mb_bands.
+// its corners' or rounded clips' curves reaches (its cover 1: the rows between the corners, the columns between them,
+// within its edges and clips by MB_BAND_MARGIN), what the shader writes is its colour alone, (col.rgb, 1) col.a: that
+// cross drawn flat (the flat pipeline: the same colour, nothing worked out), the eight pieces round it as before
+// (MyGo's gpu/corners.go). Into `out` as mb_bands.
 static int mb_pieces(const float *a, float scale, MBStrip to, MBStrip out[MB_STRIPS]) {
-  for (int k = 0; k < 4; k++)
-    if (a[24 + k] > 0 || a[44 + k] > 0) return -1;
+  // Reject negative outer clip radii (clip_out rounded exclusion), fades, and outer-clip rotation.
+  if (a[44] < 0.0f || a[45] < 0.0f || a[46] < 0.0f || a[47] < 0.0f) return -1;
   if (a[53] > 0 || a[55] > 0 || a[57] > 0 || a[59] > 0 || a[35] > 0.5f) return -1;
+  int has_rc = (a[24] > 0.0f || a[25] > 0.0f || a[26] > 0.0f || a[27] > 0.0f);
+  int has_orc = (a[44] > 0.0f || a[45] > 0.0f || a[46] > 0.0f || a[47] > 0.0f);
   MBStrip whole = mb_whole(a, 0, scale, to);
   // each corner's reach, R (mb_inside), in pixels: wholly smooth or square
   float hw = a[2] * 0.5f, hh = a[3] * 0.5f, room = fminf(hw, hh), R[4];
@@ -162,9 +167,17 @@ static int mb_pieces(const float *a, float scale, MBStrip to, MBStrip out[MB_STR
   }
   const float m = MB_BAND_MARGIN;
   float x0 = a[0] * scale, y0 = a[1] * scale, x1 = (a[0] + a[2]) * scale, y1 = (a[1] + a[3]) * scale;
-  // within its clip (its pixels' middles inside it by a pixel) and `to`
-  MBStrip in = mb_strip_meet(mb_strip((int)ceilf(a[16] * scale) + 1, (int)ceilf(a[17] * scale) + 1,
-                                      (int)floorf(a[18] * scale) - 1, (int)floorf(a[19] * scale) - 1), to);
+  // within its clip (its pixels' middles strictly inside by margin) and `to`
+  float cpad = has_rc ? m : 1.0f;
+  MBStrip in = mb_strip_meet(
+      mb_strip((int)ceilf(fmaxf(a[16] * scale, -1e8f) + cpad), (int)ceilf(fmaxf(a[17] * scale, -1e8f) + cpad),
+               (int)floorf(fminf(a[18] * scale, 1e8f) - cpad), (int)floorf(fminf(a[19] * scale, 1e8f) - cpad)),
+      to);
+  if (has_orc) {
+    MBStrip oin = mb_strip((int)ceilf(fmaxf(a[40] * scale, -1e8f) + m), (int)ceilf(fmaxf(a[41] * scale, -1e8f) + m),
+                           (int)floorf(fminf(a[42] * scale, 1e8f) - m), (int)floorf(fminf(a[43] * scale, 1e8f) - m));
+    in = mb_strip_meet(in, oin);
+  }
   int c0 = whole.x0, c5 = whole.x1, r0 = whole.y0, r5 = whole.y1;
   int c1 = (int)ceilf(x0 + m), c4 = (int)floorf(x1 - m), r1 = (int)ceilf(y0 + m), r4 = (int)floorf(y1 - m);
   if (c1 < in.x0) c1 = in.x0;
@@ -175,12 +188,39 @@ static int mb_pieces(const float *a, float scale, MBStrip to, MBStrip out[MB_STR
   // the columns between the corners (the top's and the foot's), the rows between them (the left's and the right's)
   int c2 = (int)ceilf(x0 + fmaxf(R[0], R[3])), c3 = (int)floorf(x1 - fmaxf(R[1], R[2]));
   int r2 = (int)ceilf(y0 + fmaxf(R[0], R[1])), r3 = (int)floorf(y1 - fmaxf(R[3], R[2]));
+  // tighten the flat cross past any rounded clip corners (same conservative corner-box reach as mb_sd_clip)
+  if (has_rc) {
+    float lc[4];
+    for (int k = 0; k < 4; k++)
+      lc[k] = a[24 + k] > 0.0f ? a[24 + k] * (a[28 + k] >= 1.0f ? 1.25f : 1.75f) * scale + m : 0.0f;
+    int cc2 = (int)ceilf(fmaxf(a[16] * scale, -1e8f) + fmaxf(lc[0], lc[3]));
+    int cc3 = (int)floorf(fminf(a[18] * scale, 1e8f) - fmaxf(lc[1], lc[2]));
+    int cr2 = (int)ceilf(fmaxf(a[17] * scale, -1e8f) + fmaxf(lc[0], lc[1]));
+    int cr3 = (int)floorf(fminf(a[19] * scale, 1e8f) - fmaxf(lc[2], lc[3]));
+    if (cc2 > c2) c2 = cc2;
+    if (cc3 < c3) c3 = cc3;
+    if (cr2 > r2) r2 = cr2;
+    if (cr3 < r3) r3 = cr3;
+  }
+  if (has_orc) {
+    float olc[4];
+    for (int k = 0; k < 4; k++)
+      olc[k] = a[44 + k] > 0.0f ? a[44 + k] * (a[48 + k] >= 1.0f ? 1.25f : 1.75f) * scale + m : 0.0f;
+    int oc2 = (int)ceilf(fmaxf(a[40] * scale, -1e8f) + fmaxf(olc[0], olc[3]));
+    int oc3 = (int)floorf(fminf(a[42] * scale, 1e8f) - fmaxf(olc[1], olc[2]));
+    int or2 = (int)ceilf(fmaxf(a[41] * scale, -1e8f) + fmaxf(olc[0], olc[1]));
+    int or3 = (int)floorf(fminf(a[43] * scale, 1e8f) - fmaxf(olc[2], olc[3]));
+    if (oc2 > c2) c2 = oc2;
+    if (oc3 < c3) c3 = oc3;
+    if (or2 > r2) r2 = or2;
+    if (or3 < r3) r3 = or3;
+  }
   if (c2 < c1) c2 = c1;
   if (c3 > c4) c3 = c4;
   if (r2 < r1) r2 = r1;
   if (r3 > r4) r3 = r4;
-  if (c2 > c3) c2 = c3 = (c2 + c3) / 2 < c1 ? c1 : (c2 + c3) / 2 > c4 ? c4 : (c2 + c3) / 2;
-  if (r2 > r3) r2 = r3 = (r2 + r3) / 2 < r1 ? r1 : (r2 + r3) / 2 > r4 ? r4 : (r2 + r3) / 2;
+  if (c2 >= c3) c2 = c3 = (c1 + c4) / 2;
+  if (r2 >= r3) r2 = r3 = (r1 + r4) / 2;
   MBStrip p[11] = {
       mb_strip(c2, r1, c3, r2), mb_strip(c1, r2, c4, r3), mb_strip(c2, r3, c3, r4),
       mb_strip(c0, r0, c5, r1), mb_strip(c0, r1, c2, r2), mb_strip(c3, r1, c5, r2), mb_strip(c0, r2, c1, r3),
