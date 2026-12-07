@@ -1926,6 +1926,304 @@ pub fn Tree::each_drawn_paint_ord(
   )
 }
 
+///|
+/// Reusable per-walk scalar view of a committed node delivered by `Tree::each_drawn_paint_nodes_ord`.
+/// Avoids materializing a 512 B `Content` struct per node while keeping every hot field readable in
+/// one instruction without cross-package getter calls. Valid only during the visitor callback.
+pub struct PaintNode {
+  pub mut at : Int
+  pub mut id : NodeId
+  pub mut w : Double
+  pub mut h : Double
+  pub mut draws_any : Bool
+  pub mut clips : Bool
+  pub mut clips_self : Bool
+  pub mut clips_way : Int
+  pub mut radius : Double
+  pub mut corners : Option[(Double, Double, Double, Double)]
+  pub mut ground : Int64
+  pub mut hosted : Bool
+  pub mut bones : Int64
+  pub mut bone_as : Int
+  pub mut blur : Double
+  pub mut ring_w : Double
+  pub mut halo_w : Double
+  pub mut adaptive_ink : Bool
+  pub mut has_glass : Bool
+  pub mut has_image : Bool
+  pub mut has_picture : Bool
+  pub mut has_words_or_runs : Bool
+  pub mut has_runs : Bool
+  pub mut has_shadow : Bool
+  pub mut shadow_blur : Double
+  pub mut shadow_dy : Double
+  pub mut edge_w : Double
+}
+
+fn PaintNode::new() -> PaintNode {
+  PaintNode::{
+    at: 0,
+    id: NodeId::{ at: 0, gen: 0 },
+    w: 0.0,
+    h: 0.0,
+    draws_any: false,
+    clips: false,
+    clips_self: false,
+    clips_way: 0,
+    radius: 0.0,
+    corners: Option::None,
+    ground: 0L,
+    hosted: false,
+    bones: 0L,
+    bone_as: 0,
+    blur: 0.0,
+    ring_w: 0.0,
+    halo_w: 0.0,
+    adaptive_ink: false,
+    has_glass: false,
+    has_image: false,
+    has_picture: false,
+    has_words_or_runs: false,
+    has_runs: false,
+    has_shadow: false,
+    shadow_blur: 0.0,
+    shadow_dy: 0.0,
+    edge_w: 0.0,
+  }
+}
+
+///|
+/// Build a `PaintNode` view from an existing `Content` snapshot (used by offscreen shot callers).
+pub fn PaintNode::of_content(c : Content) -> PaintNode {
+  PaintNode::{
+    at: c.id.at,
+    id: c.id,
+    w: c.w,
+    h: c.h,
+    draws_any: c.draws_any,
+    clips: c.clips,
+    clips_self: c.clips_self,
+    clips_way: c.clips_way,
+    radius: c.radius,
+    corners: c.corners,
+    ground: c.ground,
+    hosted: c.hosted,
+    bones: c.bones,
+    bone_as: c.bone_as,
+    blur: c.blur,
+    ring_w: c.ring.0,
+    halo_w: c.halo.0,
+    adaptive_ink: c.adaptive_ink,
+    has_glass: c.glass is Some(_),
+    has_image: c.image is Some(_),
+    has_picture: c.picture is Some(_),
+    has_words_or_runs: c.words != "" || !c.runs.is_empty(),
+    has_runs: !c.runs.is_empty(),
+    has_shadow: (c.shadow.2 & 0xFFL) != 0L && c.shadow.0 != 0.0,
+    shadow_blur: c.shadow.0,
+    shadow_dy: c.shadow.1,
+    edge_w: c.edge.0,
+  }
+}
+
+fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -> Bool {
+  let n = self.nodes[at]
+  p.at = at
+  match n.content {
+    Some(c) => {
+      p.id = c.id
+      p.w = c.w
+      p.h = c.h
+      p.draws_any = c.draws_any
+      p.clips = c.clips
+      p.clips_self = c.clips_self
+      p.clips_way = c.clips_way
+      p.radius = c.radius
+      p.corners = c.corners
+      p.ground = c.ground
+      p.hosted = c.hosted
+      p.bones = c.bones
+      p.bone_as = c.bone_as
+      p.blur = c.blur
+      p.ring_w = c.ring.0
+      p.halo_w = c.halo.0
+      p.adaptive_ink = c.adaptive_ink
+      p.has_glass = c.glass is Some(_)
+      p.has_image = c.image is Some(_)
+      p.has_picture = c.picture is Some(_)
+      let has_runs = !c.runs.is_empty()
+      p.has_runs = has_runs
+      p.has_words_or_runs = c.words != "" || has_runs
+      p.has_shadow = (c.shadow.2 & 0xFFL) != 0L && c.shadow.0 != 0.0
+      p.shadow_blur = c.shadow.0
+      p.shadow_dy = c.shadow.1
+      p.edge_w = c.edge.0
+      false
+    }
+    Option::None => {
+      let df = n.draw_flags
+      let l = n.look
+      p.id = n.draw_id
+      p.w = n.lw
+      p.h = n.lh
+      p.draws_any = (df & content_draws_any) != 0
+      p.clips = l.clips
+      p.clips_self = (df & content_clips_self) != 0
+      p.clips_way = (df >> content_clips_way_shift) & 3
+      p.radius = l.radius
+      p.ground = blend_ground(l.ground, l.ground_over)
+      p.hosted = n.hosted
+      p.has_image = !physical_equal(l.image_part, no_look_image) && l.image_part.image is Some(_)
+      p.edge_w = l.edge.0
+      let ext = l.extra_part
+      if physical_equal(ext, default_look_extra) {
+        if !p_plain {
+          p.corners = Option::None
+          p.bones = 0L
+          p.bone_as = 0
+          p.blur = 0.0
+          p.ring_w = 0.0
+          p.halo_w = 0.0
+          p.adaptive_ink = false
+          p.has_glass = false
+          p.has_picture = false
+          p.has_runs = false
+          p.has_shadow = false
+          p.shadow_blur = 0.0
+          p.shadow_dy = 0.0
+        }
+        p.has_words_or_runs = l.words != ""
+        true
+      } else {
+        p.corners = ext.corners
+        p.bones = 0L
+        p.bone_as = 0
+        p.blur = ext.blur
+        p.ring_w = if (df & content_focused) != 0 {
+          match ext.focus_ring {
+            Some(r) => r.0
+            Option::None => ext.ring.0
+          }
+        } else {
+          ext.ring.0
+        }
+        p.halo_w = ext.halo.0
+        p.adaptive_ink = ext.adaptive_ink
+        p.has_glass = ext.glass is Some(_)
+        p.has_picture = ext.picture is Some(_)
+        let has_runs = !n.effective_runs().is_empty()
+        p.has_runs = has_runs
+        p.has_words_or_runs = l.words != "" || has_runs
+        p.has_shadow = (ext.shadow.2 & 0xFFL) != 0L && ext.shadow.0 != 0.0
+        p.shadow_blur = ext.shadow.0
+        p.shadow_dy = ext.shadow.1
+        false
+      }
+    }
+  }
+}
+
+///|
+/// Zero-Content twin of `Tree::each_drawn_paint_ord` delivering a reusable `PaintNode` cursor directly without
+/// materializing 512 B `Content` structs for containers, culled nodes, or `view_blocks` cache hits.
+/// Call `Tree::paint_content_at(p.at)` lazily only on `view_blocks` misses or rare effect paths.
+pub fn Tree::each_drawn_paint_nodes_ord(
+  self : Tree,
+  f : (Int, Int, PaintNode, Double, Double, Double, Double, Double, Double) -> Bool,
+  draws? : (Content) -> Bool,
+  offsets? : (Content) -> Bool,
+  draws_rev? : Int,
+  draws_at? : (Int, Int, Bool) -> Bool,
+  offsets_at? : (Int, Int) -> Bool,
+  skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
+) -> Unit {
+  let draws_rev = draws_rev.unwrap_or(-1)
+  let p = PaintNode::new()
+  let mut p_plain = true
+  self.each_drawn_nodes_in_order(
+    fn(ord, pflags, at, x, y, a, s, ux, uy) {
+      p_plain = self.fill_paint_node(at, p, p_plain)
+      f(ord, pflags, p, x, y, a, s, ux, uy)
+    },
+    drawing?=draws,
+    draws_at?=draws_at,
+    offsets?=offsets,
+    offsets_at?=offsets_at,
+    skip_at?=skip_at,
+    drawing_rev=draws_rev,
+    want_flags=true,
+  )
+}
+
+///|
+/// Lightweight zero-Content walk for text-selection / word hit-testing (`tree_words_under`, `words_targets`,
+/// `cmd_hover`): delivers `(ord, at, id, w, h, clips, has_runs, x, y, a, s)` with `want_flags=false` and zero
+/// per-node allocations or cross-package field getters.
+pub fn Tree::each_drawn_words_nodes_ord(
+  self : Tree,
+  f : (Int, Int, NodeId, Double, Double, Bool, Bool, Double, Double, Double, Double) -> Bool,
+) -> Unit {
+  self.each_drawn_nodes_in_order(
+    fn(ord, _, at, x, y, a, s, _, _) {
+      let n = self.nodes[at]
+      match n.content {
+        Some(c) => f(ord, at, c.id, c.w, c.h, c.clips, !c.runs.is_empty(), x, y, a, s)
+        Option::None => {
+          let ext = n.look.extra_part
+          let has_runs = !physical_equal(ext, default_look_extra) && !n.effective_runs().is_empty()
+          f(ord, at, n.draw_id, n.lw, n.lh, n.look.clips, has_runs, x, y, a, s)
+        }
+      }
+    },
+    want_flags=false,
+  )
+}
+
+///|
+/// Whether node `at`'s border must be drawn after its children / own overlays (zero-Content twin of the
+/// `edge_after` check in `Ctx::view_drawn`, called only when `p.edge_w > 0.0`).
+pub fn Tree::paint_edge_after_at(self : Tree, at : Int, has_overlay : Bool) -> Bool {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) =>
+      c.edge.0 > 0.0 && (
+        self.holds_drawn(c.id) ||
+        c.image is Some(_) ||
+        c.words != "" ||
+        !c.runs.is_empty() ||
+        !c.rects.is_empty() ||
+        !c.shapes.is_empty() ||
+        !c.lines.is_empty() ||
+        c.hosted ||
+        has_overlay
+      )
+    Option::None => {
+      if n.look.edge.0 <= 0.0 {
+        return false
+      }
+      let ext = n.look.extra_part
+      self.holds_drawn(n.draw_id) ||
+      (!physical_equal(n.look.image_part, no_look_image) && n.look.image_part.image is Some(_)) ||
+      n.look.words != "" ||
+      (!physical_equal(ext, default_look_extra) && (
+        !n.effective_runs().is_empty() ||
+        !ext.rects.is_empty() ||
+        !ext.shapes.is_empty() ||
+        !ext.lines.is_empty()
+      )) ||
+      n.hosted ||
+      has_overlay
+    }
+  }
+}
+
+///|
+/// Return the committed `Content` snapshot for `node_at`, materializing it on demand without forcing
+/// redundant `n.content` retention when the caller caches rendered output in `view_blocks`.
+pub fn Tree::paint_content_at(self : Tree, at : Int) -> Content {
+  self.nodes[at].read_content()
+}
+
 // ── Idle wakeup elimination: quiet_cycles, wake_from windows, node_cycles ──
 
 // kept across runs: per-Tree side table + 1-slot MRU cache for `View::cycle_resident` wake_from windows, cleared on `Tree::dispose`

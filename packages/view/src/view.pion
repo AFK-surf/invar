@@ -368,6 +368,7 @@ pub struct Tree {
   // the tree's own hot-path caches (perf_aux.pion), read with no lookup
   perf : PerfAux
   room : signals::Signal[(Double, Double)]
+  priv mut room_opt : Option[signals::Signal[(Double, Double)]]
   clock : signals::Signal[Double]
   mut frame_ms : Double
   beat : signals::Signal[Double]
@@ -773,11 +774,13 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     Some(f) => f()
     Option::None => 0.0
   }
+  let room = signals::signal_by((0.0, 0.0), same=pair_dd_eq)
   let t : Tree = Tree::{
     phys_id: next_phys_id(),
     has_life_callbacks: false,
     perf: perf_aux_new(),
-    room: signals::signal_by((0.0, 0.0), same=pair_dd_eq),
+    room: room,
+    room_opt: Some(room),
     clock: signals::signal(start, same=fn(a, b) { a == b }),
     frame_ms: start,
     beat: signals::signal(start, same=fn(a, b) { a == b }),
@@ -2245,6 +2248,7 @@ pub fn Tree::dispose(self : Tree) -> Unit {
   self.inputs_aux_clear()
   self.perf_aux_clear()
   self.cycle_readers_clear()
+  self.room_opt = Option::None
   self.owner_maker_opt = Option::None
   self.words_measure_opt = Option::None
   self.owning_depth = 0
@@ -4312,7 +4316,7 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
         b.moved = []
         bound_push_scopes(scopes)
         let prev_room = current_tree_room_ref.v
-        current_tree_room_ref.v = Some(tree.room)
+        current_tree_room_ref.v = tree.room_opt
         let reading_was = tree.binding_reading
         tree.binding_reading = at
         let looks_was = tree.looks_reading
@@ -8277,7 +8281,7 @@ pub fn View::measured[K : Eq](self : View, into content : Live[K], size : (K, Op
     match k.v {
       Some(v) => {
         let prev_room = current_tree_room_ref.v
-        current_tree_room_ref.v = Some(tree.room)
+        current_tree_room_ref.v = tree.room_opt
         let (mw, mh) = signals::untracked(fn() {
           size(v, match wm {
             .Exactly | .AtMost => Some(w)
@@ -8548,15 +8552,23 @@ pub fn Tree::wheel_at(self : Tree, x : Double, y : Double, dx : Double, dy : Dou
     let now = self.logic_said()
     // only what holds what a wheel can land on walked (what takes input, Node's `inputs_in`, or a wheel,
     // Tree::wheel_marks_now), what bounds input passed over where (x, y) is outside it (Tree::each_drawn_found)
-    self.each_drawn_found(fn(c, cx, cy, _, s) {
-      if self.finger_on(c, cx, cy, s, x, y, now, tracked=false, wheel=true) {
-        let n = self.nodes[c.id.at]
+    self.each_drawn_found_nodes(fn(node_at, cx, cy, _, s) {
+      let n0 = self.nodes[node_at]
+      let mut cid = n0.draw_id
+      let mut cw = n0.lw
+      let mut ch = n0.lh
+      match n0.content {
+        Some(c) => { cid = c.id; cw = c.w; ch = c.h }
+        Option::None => ()
+      }
+      if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, now, tracked=false, wheel=true) {
+        let n = self.nodes[cid.at]
         if n.input.on_wheel is Some(_) ||
         n.input.on_drag is Some(_) ||
         n.input.on_press is Some(_) ||
         n.input.top_row ||
-        (n.hosted && signals::untracked(fn() { there(c.id) })) {
-          hits.push(c.id)
+        (n.hosted && signals::untracked(fn() { there(cid) })) {
+          hits.push(cid)
         }
       }
     }, x, y, wheels=true)
@@ -19000,31 +19012,36 @@ pub fn Tree::target_at(self : Tree, x : Double, y : Double) -> Target {
 /// composed, Tree::projected) and is taken there: it is drawn there, takes presses (neither leaving nor held by what
 /// is, nor said to take none), and takes it where it is in its own terms (View::takes, read `tracked` or not, as of
 /// `at`).
-fn Tree::finger_on(self : Tree, c : Content, cx : Double, cy : Double, s : Double, x : Double, y : Double, at : Double, tracked~ : Bool, wheel? : Bool) -> Bool {
+fn Tree::finger_on_at(self : Tree, id : NodeId, cw : Double, ch : Double, cx : Double, cy : Double, s : Double, x : Double, y : Double, at : Double, tracked~ : Bool, wheel? : Bool) -> Bool {
   let wheel = wheel.unwrap_or(false)
 
   // where it is drawn asked first, in a few comparisons: whether it takes the point at all is asked only of
   // what is under it (that walks up what holds it; what it reads makes no answer of the walk's, it being false here)
-  if x < cx || y < cy || x >= cx + c.w * s || y >= cy + c.h * s {
+  if x < cx || y < cy || x >= cx + cw * s || y >= cy + ch * s {
     return false
   }
   // (a wheel's: as a press's, but on under a modal layer that lets the wheel through, Tree::wheelless_at)
-  let kept = if wheel { self.wheelless_at(c.id.at) } else { self.pressless_at(c.id.at) }
+  let kept = if wheel { self.wheelless_at(id.at) } else { self.pressless_at(id.at) }
   if kept {
     return false
   }
   // (within what holds it bounds it to: View::bounds_input)
-  let (bx0, by0, bx1, by1) = self.input_bounds(c.id)
+  let (bx0, by0, bx1, by1) = self.input_bounds(id)
   if x < bx0 || y < by0 || x >= bx1 || y >= by1 {
     return false
   }
-  let n = self.nodes[c.id.at]
-  let (lx, ly) = ((x - cx) / s, (y - cy) / s)
+  let n = self.nodes[id.at]
+  let lx = (x - cx) / s
+  let ly = (y - cy) / s
   if tracked {
-    self.takes_here(n, lx, ly, c.w, c.h, at)
+    self.takes_here(n, lx, ly, cw, ch, at)
   } else {
-    signals::untracked(fn() { self.takes_here(n, lx, ly, c.w, c.h, at) })
+    signals::untracked(fn() { self.takes_here(n, lx, ly, cw, ch, at) })
   }
+}
+
+fn Tree::finger_on(self : Tree, c : Content, cx : Double, cy : Double, s : Double, x : Double, y : Double, at : Double, tracked~ : Bool, wheel? : Bool) -> Bool {
+  self.finger_on_at(c.id, c.w, c.h, cx, cy, s, x, y, at, tracked~, wheel?=wheel)
 }
 
 ///|
@@ -19043,14 +19060,22 @@ fn Tree::target_in(self : Tree, x : Double, y : Double, tracked~ : Bool) -> (Tar
   let order = signals::ref_new(0)
   // (the last drawn there that hides what is under it: Node::covers)
   let covered = signals::ref_new(-1)
-  // what bounds input passed over where (x, y) is outside it (Tree::each_drawn_found)
-  self.each_drawn_found(fn(c, cx, cy, a, s) {
+  // what bounds input passed over where (x, y) is outside it (Tree::each_drawn_found_nodes)
+  self.each_drawn_found_nodes(fn(node_at, cx, cy, a, s) {
     let o = order.v
     order.v = o + 1
     self.work.found_walked = self.work.found_walked + 1
-    let n = self.nodes[c.id.at]
+    let n0 = self.nodes[node_at]
+    let mut cid = n0.draw_id
+    let mut cw = n0.lw
+    let mut ch = n0.lh
+    match n0.content {
+      Some(c) => { cid = c.id; cw = c.w; ch = c.h }
+      Option::None => ()
+    }
+    let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
     // (a completely unseen node at rest lets presses pass through unless it explicitly opts in via View::takes_unseen)
-    if a <= unseen_alpha && !n.input.takes_unseen && self.unseen_at_rest(c.id.at) {
+    if a <= unseen_alpha && !n.input.takes_unseen && self.unseen_at_rest(cid.at) {
       return
     }
     // (a gesture answering a hold alone, or one only pointed at, takes no press nor drag: what is under it does, as
@@ -19058,23 +19083,23 @@ fn Tree::target_in(self : Tree, x : Double, y : Double, tracked~ : Bool) -> (Tar
     if n.input.hold_only is Some(_) || n.input.points {
       return
     }
-    if self.finger_on(c, cx, cy, s, x, y, at, tracked=tracked) {
+    if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, at, tracked=tracked) {
       // (one that takes over holds (View::claims) takes none at its own down: it is found as it moves)
       let t = if n.input.on_drag is Some(_) && n.input.claims is Option::None {
-        Dragged(c.id)
+        Dragged(cid)
       } else if n.input.on_press is Some(_) {
-        Pressed(c.id)
+        Pressed(cid)
       } else if n.hosted {
-        Hosted(c.id)
+        Hosted(cid)
       } else if n.input.top_row {
-        TopRow(c.id)
+        TopRow(cid)
       } else {
-        if self.covers_at(c.id, a, x, y) {
+        if self.covers_at(cid, a, x, y) {
           covered.v = o
           let mut w = 0
           for i in 0..<found.length() {
             let keep = match found[i] {
-              Target::Pressed(id) | Target::Dragged(id) | Target::TopRow(id) => !self.covers_over(id, c.id)
+              Target::Pressed(id) | Target::Dragged(id) | Target::TopRow(id) => !self.covers_over(id, cid)
               Target::Hosted(_) => true
               Target::Nothing => false
             }
@@ -19090,7 +19115,7 @@ fn Tree::target_in(self : Tree, x : Double, y : Double, tracked~ : Bool) -> (Tar
           boxes.truncate(w)
           collections::arr_retain(near, fn(k) {
             match k.target {
-              Target::Pressed(id) | Target::Dragged(id) => !self.covers_over(id, c.id)
+              Target::Pressed(id) | Target::Dragged(id) => !self.covers_over(id, cid)
               _ => false
             }
           })
@@ -19099,9 +19124,9 @@ fn Tree::target_in(self : Tree, x : Double, y : Double, tracked~ : Bool) -> (Tar
       }
       found.push(t)
       orders.push(o)
-      boxes.push((cx, cy, cx + c.w * s, cy + c.h * s))
+      boxes.push((cx, cy, cx + cw * s, cy + ch * s))
     } else {
-      self.near_said(n, c, cx, cy, s, x, y, least, o, near)
+      self.near_said_at(n, cid, cw, ch, cx, cy, s, x, y, least, o, near)
     }
   }, x, y)
   let top = self.chosen(found, x, y)
@@ -19154,23 +19179,31 @@ pub fn Tree::points_now(self : Tree) -> Option[NodeId] {
 fn Tree::points_over(self : Tree, x : Double, y : Double) -> Option[NodeId] {
   let at = self.logic_said()
   let found : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
-  // what bounds input passed over where (x, y) is outside it (Tree::each_drawn_found)
-  self.each_drawn_found(fn(c, cx, cy, a, s) {
-    let n = self.nodes[c.id.at]
-    if a <= unseen_alpha && !n.input.takes_unseen && self.unseen_at_rest(c.id.at) {
+  // what bounds input passed over where (x, y) is outside it (Tree::each_drawn_found_nodes)
+  self.each_drawn_found_nodes(fn(node_at, cx, cy, a, s) {
+    let n0 = self.nodes[node_at]
+    let mut cid = n0.draw_id
+    let mut cw = n0.lw
+    let mut ch = n0.lh
+    match n0.content {
+      Some(c) => { cid = c.id; cw = c.w; ch = c.h }
+      Option::None => ()
+    }
+    let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
+    if a <= unseen_alpha && !n.input.takes_unseen && self.unseen_at_rest(cid.at) {
       return
     }
-    if self.finger_on(c, cx, cy, s, x, y, at, tracked=true) {
+    if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, at, tracked=true) {
       if n.points_alone() {
-        found.v = Some(c.id)
+        found.v = Some(cid)
       } else if (n.input.on_drag is Some(_) && n.input.claims is Option::None && n.input.hold_only is Option::None) ||
       n.input.on_press is Some(_) ||
       n.hosted ||
       n.input.top_row {
         found.v = Option::None
-      } else if self.covers_at(c.id, a, x, y) {
+      } else if self.covers_at(cid, a, x, y) {
         match found.v {
-          Some(prev) if self.covers_over(prev, c.id) => found.v = Option::None
+          Some(prev) if self.covers_over(prev, cid) => found.v = Option::None
           _ => ()
         }
       }

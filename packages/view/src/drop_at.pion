@@ -23,34 +23,70 @@ pub enum DropOn {
 /// a press, or one taking a press there that draws nothing of its own (a field, a box round what it holds); an old
 /// view's node only where it says the point is its own; what takes no press of itself passed over (Tree::pressless_own_at);
 /// Shut where the one there is under a modal layer it is not in. None where nothing is.
+fn Tree::node_draws_at(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => c.draws()
+    Option::None => {
+      let l = n.look
+      let ext = l.extra_part
+      let ring = if n.draw_flag(content_focused) { ext.focus_ring.unwrap_or(ext.ring) } else { ext.ring }
+      (blend_ground(l.ground, l.ground_over) & 0xFFL) != 0L ||
+      (l.edge.0 > 0.0 && (l.edge.1 & 0xFFL) != 0L) ||
+      ring.0 < 0.0 ||
+      (ring.0 > 0.0 && (ring.2 & 0xFFL) != 0L) ||
+      l.image_part.image is Some(_) ||
+      l.words != "" ||
+      !ext.rects.is_empty() ||
+      !ext.shapes.is_empty() ||
+      !ext.lines.is_empty() ||
+      ext.picture is Some(_) ||
+      ext.glass is Some(_) ||
+      ext.blur > 0.0 ||
+      ext.shadow.0 > 0.0 ||
+      n.hosted
+    }
+  }
+}
+
 pub fn Tree::drop_at(self : Tree, x : Double, y : Double) -> Option[DropOn] {
   let at = self.logic_said()
   let found : signals::Ref[Option[DropOn]] = signals::ref_new(Option::None)
-  self.each_drawn_scaled(fn(c, cx, cy, a, s) {
-    if a <= 0.01 || x < cx || y < cy || x >= cx + c.w * s || y >= cy + c.h * s {
-      return
+  self.each_drawn_nodes_in_order(fn(_, _, node_at, cx, cy, a, s, _, _) {
+    let n0 = self.nodes[node_at]
+    let mut cid = n0.draw_id
+    let mut cw = n0.lw
+    let mut ch = n0.lh
+    match n0.content {
+      Some(c) => { cid = c.id; cw = c.w; ch = c.h }
+      Option::None => ()
     }
-    let (bx0, by0, bx1, by1) = self.input_bounds(c.id)
+    if a <= 0.01 || x < cx || y < cy || x >= cx + cw * s || y >= cy + ch * s {
+      return false
+    }
+    let (bx0, by0, bx1, by1) = self.input_bounds(cid)
     if x < bx0 || y < by0 || x >= bx1 || y >= by1 {
-      return
+      return false
     }
-    let n = self.nodes[c.id.at]
+    let n = self.nodes[cid.at]
     // (a gesture answering a hold alone, or what takes no press of itself (said to take none, a button's icon, a page
     // going back; leaving; not laid out; in its bones): as were it not there, as for a press, what is under it found)
-    if n.input.hold_only is Some(_) || self.pressless_own_at(c.id.at) {
-      return
+    if n.input.hold_only is Some(_) || self.pressless_own_at(cid.at) {
+      return false
     }
     if n.hosted {
       // (an old view's own modal layers are its own to say, as it says the point is its own: only the tree's keep it)
-      let (lx, ly) = ((x - cx) / s, (y - cy) / s)
-      if !self.allows_at(c.id.at, held=false) {
-        found.v = Some(DropOn::Shut(c.id))
-      } else if signals::untracked(fn() { self.takes_here(n, lx, ly, c.w, c.h, at) }) {
-        found.v = Some(DropOn::OnOld(c.id))
+      let lx = (x - cx) / s
+      let ly = (y - cy) / s
+      if !self.allows_at(cid.at, held=false) {
+        found.v = Some(DropOn::Shut(cid))
+      } else if signals::untracked(fn() { self.takes_here(n, lx, ly, cw, ch, at) }) {
+        found.v = Some(DropOn::OnOld(cid))
       }
-    } else if c.draws() || n.input.on_press is Some(_) || n.input.on_drag is Some(_) {
-      found.v = Some(if self.allows_at(c.id.at) { DropOn::OnNode(c.id) } else { DropOn::Shut(c.id) })
+    } else if self.node_draws_at(node_at) || n.input.on_press is Some(_) || n.input.on_drag is Some(_) {
+      found.v = Some(if self.allows_at(cid.at) { DropOn::OnNode(cid) } else { DropOn::Shut(cid) })
     }
+    false
   })
   found.v
 }

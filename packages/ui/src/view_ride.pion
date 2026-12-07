@@ -820,15 +820,12 @@ fn ride_scan_range(
 
 ///|
 /// A row being drawn begun (`c` at (x, y), as opaque as `a`, laid out at (ux, uy)), its instances from here on its.
-fn Ctx::ride_begin(self : Ctx, c : view::Content, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, clips : Int, rings : Int, island? : Bool, holder? : Bool) -> Unit {
-  let island = island.unwrap_or(false)
-  let holder = holder.unwrap_or(false)
-
+fn Ctx::ride_begin_at(self : Ctx, id : view::NodeId, w : Double, h : Double, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, clips : Int, rings : Int, island~ : Bool = false, holder~ : Bool = false) -> Unit {
   if !holder {
     ridings_rows.v = ridings_rows.v + 1
   }
   ridings.push(Riding::{
-    id: c.id,
+    id: id,
     rev: rev,
     k0: self.ninst,
     seg0: self.segs_whole_at(),
@@ -844,8 +841,8 @@ fn Ctx::ride_begin(self : Ctx, c : view::Content, rev : Int, x : Double, y : Dou
     spoiled: false,
     x0: x,
     y0: y,
-    x1: x + c.w,
-    y1: y + c.h,
+    x1: x + w,
+    y1: y + h,
     nodes: 0,
     kept: empty_ride_kept,
     island: island,
@@ -1028,12 +1025,12 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
 /// Node `c` of the row being drawn, drawn at (x, y) `s` times as big: how far the row reaches, and whether it draws
 /// what moving it would not draw again (`moved_not`: turned, grown, faded or stretched, in a layer, glass, bones, an
 /// old view, a field).
-fn ride_node(c : view::Content, x : Double, y : Double, s : Double, moved_not : Bool) -> Unit {
+fn ride_node_at(id : view::NodeId, w : Double, h : Double, hosted : Bool, bones : Int64, has_glass : Bool, x : Double, y : Double, s : Double, moved_not : Bool) -> Unit {
   // (of a list drawn whole as one: an old view, or bones, drawn otherwise than as its instances say, ListRiding)
   match list_riding.v {
     Some(l) => {
       l.nodes = l.nodes + 1
-      if c.hosted || c.bones != 0L {
+      if hosted || bones != 0L {
         l.spoiled = true
       }
     }
@@ -1044,15 +1041,15 @@ fn ride_node(c : view::Content, x : Double, y : Double, s : Double, moved_not : 
   r.nodes = r.nodes + 1
   if moved_not ||
   s != 1.0 ||
-  (c.hosted && !(r.island && r.id == c.id)) ||
-  c.bones != 0L ||
-  c.glass is Some(_) {
+  (hosted && !(r.island && r.id == id)) ||
+  bones != 0L ||
+  has_glass {
     r.spoiled = true
   }
   r.x0 = dmin(r.x0, x)
   r.y0 = dmin(r.y0, y)
-  r.x1 = dmax(r.x1, x + c.w * s)
-  r.y1 = dmax(r.y1, y + c.h * s)
+  r.x1 = dmax(r.x1, x + w * s)
+  r.y1 = dmax(r.y1, y + h * s)
 }
 
 ///|
@@ -1107,14 +1104,14 @@ fn Ctx::ride_draw(self : Ctx, c : view::Content, x : Double, y : Double, s : Dou
 /// moved (Ctx::ride_again): nothing of it changed since (its count of changes no more than what was kept's), as big,
 /// opaque and set on the pixels as then, moved by whole pixels only and that within the same clip, at both ends
 /// wholly within it whichever way it moved.
-fn Ctx::ride_kept_for(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double) -> Option[RideKept] {
+fn Ctx::ride_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, hosted : Bool, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double) -> Option[RideKept] {
   guard view_blocks_enabled.v else { return Option::None }
-  guard ride_kept.get(c.id) is Option::Some(k) else { return Option::None }
+  guard ride_kept.get(id) is Option::Some(k) else { return Option::None }
   let dx = x - k.x
   let dy = y - k.y
   // (an old view hosted: only where it was, nothing it read as it was painted changed since, nor built anew, nothing
   // said to move)
-  if c.hosted && !(dx == 0.0 && dy == 0.0 && island_still(c.id, self.build_no) && !self.moves_now()) {
+  if hosted && !(dx == 0.0 && dy == 0.0 && island_still(id, self.build_no) && !self.moves_now()) {
     return Option::None
   }
   let fits = s == 1.0 &&
@@ -1126,7 +1123,7 @@ fn Ctx::ride_kept_for(self : Ctx, tree : view::Tree, c : view::Content, x : Doub
   ride_glyphs_gone.v == k.glyphs &&
   (!glyphs_lost.v || arr_all(k.kept, fn(g) { glyphs_still(g, self.scale / words_zoom.v) })) &&
   inst_owners_kept() == k.owned &&
-  tree.drawn_rev(c.id) <= k.rev &&
+  tree.drawn_rev(id) <= k.rev &&
   ride_scrims() == k.scrims &&
   ride_whole(dx, self.scale) &&
   ride_whole(dy, self.scale)
@@ -1948,8 +1945,8 @@ fn ride_note_cycling(tree : view::Tree, id : view::NodeId) -> Unit {
 /// it is gone through, as a rapidly updating text node does on every edit; a box drawing a ground alone is not worth
 /// keeping); not an old view, in its bones, glass, what a column scrolls by its offset alone, nor what was found holding
 /// such (ride_unkept). Each node gone through is marked so; one that changed lets go of what it kept.
-fn ride_holder(tree : view::Tree, c : view::Content, rev : Int, x : Double, y : Double, a : Double) -> Bool {
-  let id = c.id
+fn ride_holder_at(tree : view::Tree, p : view::PaintNode, rev : Int, x : Double, y : Double, a : Double) -> Bool {
+  let id = p.id
   let cat = id.at
   let cgen = id.gen
   let now = tree.drawn_rev(id)
@@ -1960,11 +1957,11 @@ fn ride_holder(tree : view::Tree, c : view::Content, rev : Int, x : Double, y : 
     }
     return false
   }
-  !c.hosted &&
-  c.bones == 0L &&
-  c.glass is Option::None &&
+  !p.hosted &&
+  p.bones == 0L &&
+  !p.has_glass &&
   !ride_unkept.contains_at(cat, cgen) &&
-  (c.words != "" || !c.runs.is_empty() || tree.held_count(id) >= 2) &&
+  (p.has_words_or_runs || tree.held_count(id) >= 2) &&
   tree.scroll_off_by(id) < 0
 }
 
@@ -1999,7 +1996,7 @@ fn ride_holder_out() -> Unit {
 /// within it one way at least, as all it holds must be (Ctx::ride_end); one in a clip not square (none kept there),
 /// across its edges each way, or wholly past it (a row kept for what comes, drawing nothing: no more gone through than
 /// drawn again), drawn as it comes.
-fn ride_may(c : view::Content, x : Double, y : Double) -> Bool {
+fn ride_may_wh(w : Double, h : Double, x : Double, y : Double) -> Bool {
   if clip_out_top() >= 0 {
     return false
   }
@@ -2009,8 +2006,8 @@ fn ride_may(c : view::Content, x : Double, y : Double) -> Bool {
       return false
     }
   }
-  ride_side(x, x + c.w, clip_stack[k], clip_stack[k + 2]) == 0 ||
-  ride_side(y, y + c.h, clip_stack[k + 1], clip_stack[k + 3]) == 0
+  ride_side(x, x + w, clip_stack[k], clip_stack[k + 2]) == 0 ||
+  ride_side(y, y + h, clip_stack[k + 1], clip_stack[k + 3]) == 0
 }
 
 ///|
@@ -2050,8 +2047,8 @@ struct IslandWatch {
 /// Whether node `c`, an old view hosted, is drawn as kept where nothing of it changed: not the old frame's whole, not in
 /// its bones, laid out in a box of the old frame's; not while the hand moves an old view's list (what it draws moves
 /// each frame then: not kept to be drawn again).
-fn island_rides(c : view::Content) -> Bool {
-  c.hosted && !old_whole.v && c.bones == 0L && !old_lists_moved.v && old_box_of.get(c.id) is Option::Some(_)
+fn island_rides_at(id : view::NodeId, hosted : Bool, bones : Int64) -> Bool {
+  hosted && !old_whole.v && bones == 0L && !old_lists_moved.v && old_box_of.get(id) is Option::Some(_)
 }
 
 ///|
@@ -2228,13 +2225,13 @@ fn ride_glyphs_kept(kept : KeptGlyphs) -> Unit {
 /// window drawing it `s` times as big, (dx, dy) off that as the column has it scrolled now, the column's clip `hc` (the
 /// clip it is in now, square): what it holds drawn in a clip open from here (popped as it ends, with what it opened
 /// since there were `clips` clips and `rings` edges open: view_paint's).
-fn Ctx::list_ride_begin(self : Ctx, c : view::Content, by : Int, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, dx : Double, dy : Double, clips : Int, rings : Int) -> Unit {
+fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, dx : Double, dy : Double, clips : Int, rings : Int) -> Unit {
   let k = clip_top()
   let hc = collections::fixed_array_makei(4, fn(j) { clip_stack[k + j] })
   push_unclipped()
   list_riding_moving_gif.v = false
   list_riding.v = (Some(ListRiding::{
-    id: c.id,
+    id: id,
     by: by,
     rev: rev,
     k0: self.ninst,
@@ -2826,8 +2823,8 @@ fn Ctx::island_in_list(self : Ctx, k0 : Int) -> Unit {
 /// more than what was kept's), nothing in it drawn anew each time but its pictures, each drawing what it drew, as
 /// opaque, laid out, as big, set on the pixels and its words as big as then, moved by whole pixels; the host keeping its
 /// group.
-fn Ctx::list_kept_for(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double) -> Option[RideKept] {
-  guard ride_kept.get(c.id) is Option::Some(k) else { return Option::None }
+fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double) -> Option[RideKept] {
+  guard ride_kept.get(id) is Option::Some(k) else { return Option::None }
   let fits = k.group >= 0 &&
   !k.anew &&
   a == k.a &&
@@ -2838,7 +2835,7 @@ fn Ctx::list_kept_for(self : Ctx, tree : view::Tree, c : view::Content, x : Doub
   ride_glyphs_gone.v == k.glyphs &&
   (!glyphs_lost.v || arr_all(k.kept, fn(g) { glyphs_still(g, self.scale / words_zoom.v) })) &&
   inst_owners_kept() == k.owned &&
-  tree.drawn_rev(c.id) <= k.rev &&
+  tree.drawn_rev(id) <= k.rev &&
   ride_scrims() == k.scrims &&
   ride_whole(x - k.x, self.scale) &&
   ride_whole(y - k.y, self.scale)

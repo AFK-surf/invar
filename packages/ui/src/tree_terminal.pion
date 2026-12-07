@@ -606,9 +606,12 @@ fn Ctx::paint_tree_terminal(self : Ctx, _id : view::NodeId, tt : TreeTerminal, x
   let zoom = words_zoom.v
 
   let (outer, outer_r, outer_s) = clip_at(clip_top())
-  let (was_owner, was_tree) = (inst_owners.painting, inst_owners.tree_painting)
+  let was_owner = inst_owners.painting
+  let was_tree_at = inst_owners.tree_painting_at
+  let was_tree_gen = inst_owners.tree_painting_gen
   inst_owners.painting = -1
-  inst_owners.tree_painting = None
+  inst_owners.tree_painting_at = -1
+  inst_owners.tree_painting_gen = 0
   let i0 = self.ninst
   push_unclipped()
 
@@ -809,7 +812,8 @@ fn Ctx::paint_tree_terminal(self : Ctx, _id : view::NodeId, tt : TreeTerminal, x
 
   pop_clip()
   inst_owners.painting = was_owner
-  inst_owners.tree_painting = was_tree
+  inst_owners.tree_painting_at = was_tree_at
+  inst_owners.tree_painting_gen = was_tree_gen
   self.transform_insts(i0, self.ninst, ux, uy, s, s, x - ux, y - uy, outer, outer_r, outer_s)
 }
 
