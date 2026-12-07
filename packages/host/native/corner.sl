@@ -114,10 +114,24 @@ float mb_sd_clip(float2 p, float4 c, float4 r, float4 s, float band) {
   float2 hs = max((c.zw - c.xy) * 0.5, float2(0.0, 0.0));
   float2 q = abs(p - (c.xy + hs)) - hs;
   float d = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0);
-  if (r.x > 0.0) d = max(d, mb_clip_corner(p, c.xy, float2(1.0, 1.0), hs, r.x, s.x, band));
-  if (r.y > 0.0) d = max(d, mb_clip_corner(p, c.zy, float2(-1.0, 1.0), hs, r.y, s.y, band));
-  if (r.z > 0.0) d = max(d, mb_clip_corner(p, c.zw, float2(-1.0, -1.0), hs, r.z, s.z, band));
-  if (r.w > 0.0) d = max(d, mb_clip_corner(p, c.xw, float2(1.0, -1.0), hs, r.w, s.w, band));
+  float2 tl = p - c.xy;
+  float2 br = c.zw - p;
+  if (r.x > 0.0) {
+    float lx = r.x * (s.x >= 1.0 ? 1.25 : 1.75);
+    if (tl.x < lx && tl.y < lx) d = max(d, mb_clip_corner(p, c.xy, float2(1.0, 1.0), hs, r.x, s.x, band));
+  }
+  if (r.y > 0.0) {
+    float ly = r.y * (s.y >= 1.0 ? 1.25 : 1.75);
+    if (br.x < ly && tl.y < ly) d = max(d, mb_clip_corner(p, c.zy, float2(-1.0, 1.0), hs, r.y, s.y, band));
+  }
+  if (r.z > 0.0) {
+    float lz = r.z * (s.z >= 1.0 ? 1.25 : 1.75);
+    if (br.x < lz && br.y < lz) d = max(d, mb_clip_corner(p, c.zw, float2(-1.0, -1.0), hs, r.z, s.z, band));
+  }
+  if (r.w > 0.0) {
+    float lw = r.w * (s.w >= 1.0 ? 1.25 : 1.75);
+    if (tl.x < lw && br.y < lw) d = max(d, mb_clip_corner(p, c.xw, float2(1.0, -1.0), hs, r.w, s.w, band));
+  }
   return d;
 }
 // A box's own corners: r at most its shorter half, as smooth as its size has room for (band: mb_sd_corner's).

@@ -117,10 +117,24 @@
   "  float2 hs = max((c.zw - c.xy) * 0.5, float2(0.0, 0.0));\n" \
   "  float2 q = abs(p - (c.xy + hs)) - hs;\n" \
   "  float d = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0);\n" \
-  "  if (r.x > 0.0) d = max(d, mb_clip_corner(p, c.xy, float2(1.0, 1.0), hs, r.x, s.x, band));\n" \
-  "  if (r.y > 0.0) d = max(d, mb_clip_corner(p, c.zy, float2(-1.0, 1.0), hs, r.y, s.y, band));\n" \
-  "  if (r.z > 0.0) d = max(d, mb_clip_corner(p, c.zw, float2(-1.0, -1.0), hs, r.z, s.z, band));\n" \
-  "  if (r.w > 0.0) d = max(d, mb_clip_corner(p, c.xw, float2(1.0, -1.0), hs, r.w, s.w, band));\n" \
+  "  float2 tl = p - c.xy;\n" \
+  "  float2 br = c.zw - p;\n" \
+  "  if (r.x > 0.0) {\n" \
+  "    float lx = r.x * (s.x >= 1.0 ? 1.25 : 1.75);\n" \
+  "    if (tl.x < lx && tl.y < lx) d = max(d, mb_clip_corner(p, c.xy, float2(1.0, 1.0), hs, r.x, s.x, band));\n" \
+  "  }\n" \
+  "  if (r.y > 0.0) {\n" \
+  "    float ly = r.y * (s.y >= 1.0 ? 1.25 : 1.75);\n" \
+  "    if (br.x < ly && tl.y < ly) d = max(d, mb_clip_corner(p, c.zy, float2(-1.0, 1.0), hs, r.y, s.y, band));\n" \
+  "  }\n" \
+  "  if (r.z > 0.0) {\n" \
+  "    float lz = r.z * (s.z >= 1.0 ? 1.25 : 1.75);\n" \
+  "    if (br.x < lz && br.y < lz) d = max(d, mb_clip_corner(p, c.zw, float2(-1.0, -1.0), hs, r.z, s.z, band));\n" \
+  "  }\n" \
+  "  if (r.w > 0.0) {\n" \
+  "    float lw = r.w * (s.w >= 1.0 ? 1.25 : 1.75);\n" \
+  "    if (tl.x < lw && br.y < lw) d = max(d, mb_clip_corner(p, c.xw, float2(1.0, -1.0), hs, r.w, s.w, band));\n" \
+  "  }\n" \
   "  return d;\n" \
   "}\n" \
   "// A box's own corners: r at most its shorter half, as smooth as its size has room for (band: mb_sd_corner's).\n" \

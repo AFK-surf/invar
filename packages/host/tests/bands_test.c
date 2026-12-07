@@ -142,11 +142,67 @@ static void test_shadow_under_tailed_bubble_and_small_rect(void) {
         "small kind==0 rect below MB_PIECE_COST should draw whole");
 }
 
+static void test_rounded_clip_pieces_and_clip_out(void) {
+  float inst[60];
+  MBStrip to = mb_strip(0, 0, 2000, 2000);
+  MBStrip out[MB_STRIPS];
+
+  // Full-panel rounded rect inside matching rounded clip (rc=42, rs=1.0, 564x750 @ 2x):
+  // should emit flat pieces strictly outside all 4 rounded clip corners, tiling whole cleanly.
+  init_inst(inst, 64.0f, 6.0f, 564.0f, 750.0f, 0.0f);
+  inst[4] = 42.0f;
+  inst[16] = 64.0f; inst[17] = 6.0f; inst[18] = 628.0f; inst[19] = 756.0f;
+  inst[24] = inst[25] = inst[26] = inst[27] = 42.0f;
+  inst[28] = inst[29] = inst[30] = inst[31] = 1.0f;
+  inst[36] = inst[37] = inst[38] = inst[39] = 42.0f;
+  int n = mb_bands(inst, 0, 1, 2.0f, to, out);
+  check(n > 0, "large rect with rounded clip (rc=42, rs=1.0) should split into pieces");
+  long flat_area = 0, total_area = 0;
+  float reach = 42.0f * 1.25f * 2.0f + MB_BAND_MARGIN;
+  for (int i = 0; i < n; i++) {
+    long a = mb_strip_area(out[i]);
+    total_area += a;
+    if (out[i].flat) {
+      flat_area += a;
+      // Every flat pixel must stay strictly inside clip edges by MB_BAND_MARGIN
+      check(out[i].x0 >= (int)ceilf(64.0f * 2.0f + MB_BAND_MARGIN), "flat strip inside left clip edge");
+      check(out[i].x1 <= (int)floorf(628.0f * 2.0f - MB_BAND_MARGIN), "flat strip inside right clip edge");
+      check(out[i].y0 >= (int)ceilf(6.0f * 2.0f + MB_BAND_MARGIN), "flat strip inside top clip edge");
+      check(out[i].y1 <= (int)floorf(756.0f * 2.0f - MB_BAND_MARGIN), "flat strip inside bottom clip edge");
+      // Every flat strip must avoid all 4 rounded clip corner boxes
+      int in_tl = out[i].x0 < (int)ceilf(64.0f * 2.0f + reach) && out[i].y0 < (int)ceilf(6.0f * 2.0f + reach);
+      int in_tr = out[i].x1 > (int)floorf(628.0f * 2.0f - reach) && out[i].y0 < (int)ceilf(6.0f * 2.0f + reach);
+      int in_br = out[i].x1 > (int)floorf(628.0f * 2.0f - reach) && out[i].y1 > (int)floorf(756.0f * 2.0f - reach);
+      int in_bl = out[i].x0 < (int)ceilf(64.0f * 2.0f + reach) && out[i].y1 > (int)floorf(756.0f * 2.0f - reach);
+      check(!in_tl && !in_tr && !in_br && !in_bl, "flat strip must avoid all 4 rounded clip corners");
+    }
+  }
+  MBStrip whole = mb_whole(inst, 0, 2.0f, to);
+  check(total_area == mb_strip_area(whole), "rounded-clip pieces must tile whole area exactly");
+  check(flat_area > mb_strip_area(whole) * 7 / 10, "rounded-clip panel should render >70% area flat");
+
+  // Positive outer rounded clip (orc > 0): still emits flat pieces avoiding both clips' corners.
+  inst[40] = 64.0f; inst[41] = 6.0f; inst[42] = 628.0f; inst[43] = 756.0f;
+  inst[44] = inst[45] = inst[46] = inst[47] = 24.0f;
+  inst[48] = inst[49] = inst[50] = inst[51] = 0.0f;
+  check(mb_bands(inst, 0, 1, 2.0f, to, out) > 0, "positive outer rounded clip should still split into pieces");
+
+  // Negative outer rounded clip (clip_out, orc < 0): MUST reject flat pieces.
+  inst[44] = inst[45] = inst[46] = inst[47] = -24.0f;
+  check(mb_bands(inst, 0, 1, 2.0f, to, out) == -1, "negative outer clip (clip_out) must not split into flat pieces");
+
+  // Inverted rounded clip (c2 < c0): MUST reject flat pieces.
+  inst[44] = inst[45] = inst[46] = inst[47] = 0.0f;
+  inst[16] = 500.0f; inst[18] = 300.0f;
+  check(mb_bands(inst, 0, 1, 2.0f, to, out) == -1, "inverted rounded clip must not split into flat pieces");
+}
+
 int main(void) {
   test_plain_rect_pieces();
   test_tailed_bubble_not_split();
   test_border_ring_and_shadow_negative_slot23();
   test_shadow_under_tailed_bubble_and_small_rect();
+  test_rounded_clip_pieces_and_clip_out();
   if (g_failures > 0) {
     fprintf(stderr, "bands_test: %d FAILED\n", g_failures);
     return 1;

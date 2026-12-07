@@ -3739,6 +3739,237 @@ int main(void) {
     }
   }
 
+  // Rounded-clip corner culling, bands.h rounded-clip flat pieces, off-clip collapse, and groups.h rounded-clip culling.
+  {
+    int f0 = failed;
+    // (a) Interior rects inside rc=24 (smooth s=1.0, partial s=0.5, sharp s=0.0) match rc=0 bit-for-bit,
+    //     and sharp interior rects qualify for is_simple_rect() -> prog_rect.
+    const float smooths[3] = {1.0f, 0.5f, 0.0f};
+    for (int si = 0; si < 3; si++) {
+      float rs = smooths[si];
+      float sc_rc[3 * MB_INST], sc_sq[2 * MB_INST];
+      rect_at(sc_rc + 0 * MB_INST, 20, 60, 110, 180, 0, 0.18, 0.48, 0.82, 0, cur_w, cur_h);
+      sc_rc[0 * MB_INST + 16] = 4.0f; sc_rc[0 * MB_INST + 17] = 4.0f;
+      sc_rc[0 * MB_INST + 18] = 146.0f; sc_rc[0 * MB_INST + 19] = 296.0f;
+      sc_rc[0 * MB_INST + 24] = sc_rc[0 * MB_INST + 25] = sc_rc[0 * MB_INST + 26] = sc_rc[0 * MB_INST + 27] = 24.0f;
+      sc_rc[0 * MB_INST + 28] = sc_rc[0 * MB_INST + 29] = sc_rc[0 * MB_INST + 30] = sc_rc[0 * MB_INST + 31] = rs;
+      CHECK(is_simple_rect(sc_rc, 0) == 1);
+
+      // Rounded bubble inside interior
+      rect_at(sc_rc + 1 * MB_INST, 30, 100, 90, 60, 0, 0.88, 0.32, 0.25, 0, cur_w, cur_h);
+      sc_rc[1 * MB_INST + 4] = 14.0f;
+      sc_rc[1 * MB_INST + 36] = sc_rc[1 * MB_INST + 37] = sc_rc[1 * MB_INST + 38] = sc_rc[1 * MB_INST + 39] = 14.0f;
+      sc_rc[1 * MB_INST + 16] = 4.0f; sc_rc[1 * MB_INST + 17] = 4.0f;
+      sc_rc[1 * MB_INST + 18] = 146.0f; sc_rc[1 * MB_INST + 19] = 296.0f;
+      sc_rc[1 * MB_INST + 24] = sc_rc[1 * MB_INST + 25] = sc_rc[1 * MB_INST + 26] = sc_rc[1 * MB_INST + 27] = 24.0f;
+      sc_rc[1 * MB_INST + 28] = sc_rc[1 * MB_INST + 29] = sc_rc[1 * MB_INST + 30] = sc_rc[1 * MB_INST + 31] = rs;
+
+      // Off-clip rect strictly outside clip -> must collapse with 0 pixels written
+      rect_at(sc_rc + 2 * MB_INST, 152, 100, 30, 30, 0, 0.95, 0.1, 0.1, 0, cur_w, cur_h);
+      sc_rc[2 * MB_INST + 16] = 4.0f; sc_rc[2 * MB_INST + 17] = 4.0f;
+      sc_rc[2 * MB_INST + 18] = 146.0f; sc_rc[2 * MB_INST + 19] = 296.0f;
+      sc_rc[2 * MB_INST + 24] = sc_rc[2 * MB_INST + 25] = sc_rc[2 * MB_INST + 26] = sc_rc[2 * MB_INST + 27] = 24.0f;
+      sc_rc[2 * MB_INST + 28] = sc_rc[2 * MB_INST + 29] = sc_rc[2 * MB_INST + 30] = sc_rc[2 * MB_INST + 31] = rs;
+
+      memcpy(sc_sq, sc_rc, 2 * MB_INST * sizeof(float));
+      for (int k = 0; k < 2; k++) {
+        sc_sq[k * MB_INST + 24] = sc_sq[k * MB_INST + 25] = sc_sq[k * MB_INST + 26] = sc_sq[k * MB_INST + 27] = 0.0f;
+      }
+      gl_present(sc_rc, 3, 0.95, 0.95, 0.96);
+      unsigned char *px_rc = pixels_of_fb(test_fb);
+      gl_present(sc_sq, 2, 0.95, 0.95, 0.96);
+      unsigned char *px_sq = pixels_of_fb(test_fb);
+      CHECK(max_pixel_diff(px_rc, px_sq, px_bytes) == 0);
+      free(px_rc);
+      free(px_sq);
+    }
+
+    // (b) Full-panel rounded clip rendered with bands.h flat pieces matches non-piece path (offscreen clip_out) bit-exact,
+    //     and active clip_out hole (orc < 0) + corner clipping are strictly preserved.
+    {
+      GLuint saved_tfb = target_fb;
+      int saved_fw = fb_w, saved_fh = fb_h;
+      double saved_w = cur_w, saved_h = cur_h;
+      GLuint p_tex = 0, p_fb = 0;
+      fb_w = 600; fb_h = 600; cur_w = 300.0; cur_h = 300.0;
+      glGenTextures(1, &p_tex);
+      glBindTexture(GL_TEXTURE_2D, p_tex);
+      glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+      glGenFramebuffers(1, &p_fb);
+      glBindFramebuffer(GL_FRAMEBUFFER, p_fb);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, p_tex, 0);
+      target_fb = p_fb;
+      size_t p_bytes = (size_t)fb_w * (size_t)fb_h * 4u;
+
+      float p_flat[MB_INST], p_ref[MB_INST];
+      rect_at(p_flat, 4, 4, 292, 292, 0, 0.22, 0.52, 0.84, 0, cur_w, cur_h);
+      p_flat[4] = 28.0f;
+      p_flat[36] = p_flat[37] = p_flat[38] = p_flat[39] = 28.0f;
+      p_flat[16] = 4.0f; p_flat[17] = 4.0f; p_flat[18] = 296.0f; p_flat[19] = 296.0f;
+      p_flat[24] = p_flat[25] = p_flat[26] = p_flat[27] = 28.0f;
+      p_flat[28] = p_flat[29] = p_flat[30] = p_flat[31] = 1.0f;
+      MBStrip st[MB_STRIPS];
+      CHECK(mb_bands(p_flat, 0, 1, (float)cur_scale, mb_strip(0, 0, fb_w, fb_h), st) > 0);
+      memcpy(p_ref, p_flat, sizeof p_ref);
+      // Offscreen negative orc disables mb_pieces cleanly while leaving every viewport pixel identical.
+      p_ref[40] = 500.0f; p_ref[41] = 500.0f; p_ref[42] = 520.0f; p_ref[43] = 520.0f;
+      p_ref[44] = p_ref[45] = p_ref[46] = p_ref[47] = -6.0f;
+      CHECK(mb_bands(p_ref, 0, 1, (float)cur_scale, mb_strip(0, 0, fb_w, fb_h), st) == -1);
+      CHECK(is_simple_rect(p_ref, 0) == 0);
+      gl_present(p_flat, 1, 0.96, 0.95, 0.94);
+      unsigned char *pf = pixels_of_fb(p_fb);
+      gl_present(p_ref, 1, 0.96, 0.95, 0.94);
+      unsigned char *pr = pixels_of_fb(p_fb);
+      CHECK(max_pixel_diff(pf, pr, p_bytes) == 0);
+      free(pf);
+      free(pr);
+
+      // Active clip_out hole in the center must cut out pixels to clear color.
+      p_ref[40] = 130.0f; p_ref[41] = 130.0f; p_ref[42] = 170.0f; p_ref[43] = 170.0f;
+      p_ref[44] = p_ref[45] = p_ref[46] = p_ref[47] = -10.0f;
+      p_ref[48] = p_ref[49] = p_ref[50] = p_ref[51] = 1.0f;
+      gl_present(p_ref, 1, 1.0, 1.0, 1.0);
+      unsigned char *ph = pixels_of_fb(p_fb);
+      // GL readPixels y is bottom-up: center (150pt, 150pt) -> (300px, fb_h - 300px = 300px)
+      size_t h_idx = ((size_t)(fb_h - 300) * (size_t)fb_w + 300u) * 4u;
+      CHECK(ph[h_idx + 0] == 255 && ph[h_idx + 1] == 255 && ph[h_idx + 2] == 255);
+      // Corner outside rounded radius (6pt, 6pt) -> (12px, fb_h - 12px = 588px) must be clipped (white)
+      size_t c_idx = ((size_t)(fb_h - 12) * (size_t)fb_w + 12u) * 4u;
+      CHECK(ph[c_idx + 0] == 255 && ph[c_idx + 1] == 255 && ph[c_idx + 2] == 255);
+      free(ph);
+
+      glDeleteFramebuffers(1, &p_fb);
+      glDeleteTextures(1, &p_tex);
+      target_fb = saved_tfb;
+      fb_w = saved_fw; fb_h = saved_fh;
+      cur_w = saved_w; cur_h = saved_h;
+      glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
+    }
+
+    // (c) groups.h rounded-clip leaf group culling + inverted rounded-clip safety.
+    {
+      float grp_inst[2 * MB_INST];
+      double grp_moves[2] = {0.0, 0.0};
+      rect_at(grp_inst + 0 * MB_INST, 20, 20, 40, 20, 0, 0.3, 0.6, 0.9, 0, 150, 300);
+      grp_inst[0 * MB_INST + 16] = 10.0f; grp_inst[0 * MB_INST + 17] = 10.0f;
+      grp_inst[0 * MB_INST + 18] = 140.0f; grp_inst[0 * MB_INST + 19] = 290.0f;
+      grp_inst[0 * MB_INST + 24] = grp_inst[0 * MB_INST + 25] = grp_inst[0 * MB_INST + 26] = grp_inst[0 * MB_INST + 27] = 24.0f;
+      rect_at(grp_inst + 1 * MB_INST, 70, 20, 40, 20, 0, 0.9, 0.3, 0.2, 0, 150, 300);
+      grp_inst[1 * MB_INST + 16] = 10.0f; grp_inst[1 * MB_INST + 17] = 10.0f;
+      grp_inst[1 * MB_INST + 18] = 140.0f; grp_inst[1 * MB_INST + 19] = 290.0f;
+      grp_inst[1 * MB_INST + 24] = grp_inst[1 * MB_INST + 25] = grp_inst[1 * MB_INST + 26] = grp_inst[1 * MB_INST + 27] = 24.0f;
+      mb_host_group_set(9901, grp_inst, grp_moves, 2);
+      mb_group *mg = mb_group_find(9901);
+      CHECK(mg != NULL && mg->all_cullable == 1 && mg->has_round_clip == 1 && mg->all_unclipped == 0);
+
+      // Off-cut header (group translated to y=400, cut [0, 0, 150, 300]) -> O(1) culled to 0.
+      float frame[2 * MB_INST], out_f[2 * MB_INST];
+      memset(frame, 0, sizeof frame);
+      frame[0] = 0.0f; frame[1] = 400.0f; frame[5] = MB_GROUP_HEAD;
+      frame[12] = 9901.0f; frame[13] = 0.0f; frame[14] = 2.0f;
+      frame[16] = 0.0f; frame[17] = 0.0f; frame[18] = 150.0f; frame[19] = 300.0f;
+      CHECK(mb_groups_floats(out_f, frame, 2) == 0);
+
+      // On-cut header (dy=0) -> both instances kept.
+      frame[1] = 0.0f;
+      CHECK(mb_groups_floats(out_f, frame, 2) == 2);
+
+      // Pathological inverted rounded clip: instance's own rounded clip starts at x=500 > h2=300 and quad covers x=500;
+      // clamping clip to [0, 300] leaves an inverted rounded clip [500, 300] whose mb_sd_clip center is at x=500,
+      // so mb_groups_floats MUST NOT falsely cull it.
+      float inv_inst[MB_INST];
+      double inv_moves[1] = {0.0};
+      rect_at(inv_inst, 499, 20, 4, 20, 0, 0.8, 0.2, 0.4, 0, 600, 300);
+      inv_inst[16] = 500.0f; inv_inst[17] = 10.0f; inv_inst[18] = 600.0f; inv_inst[19] = 290.0f;
+      inv_inst[24] = inv_inst[25] = inv_inst[26] = inv_inst[27] = 24.0f;
+      mb_host_group_set(9902, inv_inst, inv_moves, 1);
+      float inv_frame[MB_INST];
+      memset(inv_frame, 0, sizeof inv_frame);
+      inv_frame[5] = MB_GROUP_HEAD; inv_frame[12] = 9902.0f; inv_frame[14] = 1.0f;
+      inv_frame[16] = 0.0f; inv_frame[17] = 0.0f; inv_frame[18] = 300.0f; inv_frame[19] = 300.0f;
+      CHECK(mb_groups_floats(out_f, inv_frame, 1) == 1);
+
+      mb_host_group_drop(9901);
+      mb_host_group_drop(9902);
+
+      // Moving rounded clip (moves bit 0/1 -> rc_mov_x0/y0):
+      // Group clip starts at x=10, moves with dx:
+      //  - dx=200 (quad at x=220..260, clip origin at 210 <= h2=150 is FALSE -> NOT culled when inverted past h2)
+      //  - dx=0, dy=400 with fixed y clip (moves=1: x moves, y fixed at 10 <= h3=300) -> O(1) culled to 0.
+      float mov_inst[MB_INST];
+      double mov_moves[1] = {1.0}; // bit 0: clip.x0 moves with dx; clip.y0 fixed at 10
+      rect_at(mov_inst, 20, 20, 40, 20, 0, 0.4, 0.7, 0.2, 0, 150, 300);
+      mov_inst[16] = 10.0f; mov_inst[17] = 10.0f; mov_inst[18] = 140.0f; mov_inst[19] = 290.0f;
+      mov_inst[24] = mov_inst[25] = mov_inst[26] = mov_inst[27] = 24.0f;
+      mb_host_group_set(9903, mov_inst, mov_moves, 1);
+      float mov_frame[MB_INST];
+      memset(mov_frame, 0, sizeof mov_frame);
+      mov_frame[5] = MB_GROUP_HEAD; mov_frame[12] = 9903.0f; mov_frame[14] = 1.0f;
+      mov_frame[16] = 0.0f; mov_frame[17] = 0.0f; mov_frame[18] = 150.0f; mov_frame[19] = 300.0f;
+      mov_frame[1] = 400.0f; // dy=400, clip.x0=10<=150, clip.y0=10<=300 -> O(1) culled
+      CHECK(mb_groups_floats(out_f, mov_frame, 1) == 0);
+      // Translate dx=490 so moved clip.x0=500 > h2=150 and quad covers x=510..550 -> must not falsely cull if quad hits 500
+      mov_inst[0] = 9.0f; mov_inst[2] = 4.0f; // quad moves to 499..503, covering inverted clip origin 500
+      mb_host_group_set(9903, mov_inst, mov_moves, 1);
+      mov_frame[0] = 490.0f; mov_frame[1] = 0.0f;
+      CHECK(mb_groups_floats(out_f, mov_frame, 1) == 1);
+      mb_host_group_drop(9903);
+
+      // Positive outer rounded clip (use_outer path: header clamps outer clip 40..43):
+      // Normal off-cut group is O(1) culled; inverted outer clip past h2 covering quad is preserved.
+      float out_inst[MB_INST];
+      double out_moves[1] = {0.0};
+      rect_at(out_inst, 20, 20, 40, 20, 0, 0.2, 0.5, 0.9, 0, 150, 300);
+      out_inst[16] = 10.0f; out_inst[17] = 10.0f; out_inst[18] = 140.0f; out_inst[19] = 290.0f;
+      out_inst[24] = out_inst[25] = out_inst[26] = out_inst[27] = 24.0f;
+      out_inst[40] = 10.0f; out_inst[41] = 10.0f; out_inst[42] = 140.0f; out_inst[43] = 290.0f;
+      out_inst[44] = out_inst[45] = out_inst[46] = out_inst[47] = 16.0f;
+      mb_host_group_set(9904, out_inst, out_moves, 1);
+      float out_frame[MB_INST];
+      memset(out_frame, 0, sizeof out_frame);
+      out_frame[5] = MB_GROUP_HEAD; out_frame[12] = 9904.0f; out_frame[14] = 1.0f;
+      out_frame[16] = 0.0f; out_frame[17] = 0.0f; out_frame[18] = 150.0f; out_frame[19] = 300.0f;
+      out_frame[1] = 400.0f;
+      CHECK(mb_groups_floats(out_f, out_frame, 1) == 0);
+      out_inst[0] = 499.0f; out_inst[2] = 4.0f;
+      out_inst[16] = 0.0f; out_inst[18] = 600.0f;
+      out_inst[40] = 500.0f; out_inst[42] = 600.0f;
+      mb_host_group_set(9904, out_inst, out_moves, 1);
+      out_frame[1] = 0.0f;
+      CHECK(mb_groups_floats(out_f, out_frame, 1) == 1);
+      mb_host_group_drop(9904);
+    }
+
+    // (d) VS per-corner culling right on the s < 1 (1.75*r capsule-tail) boundary:
+    //     compare a quad inside clip hugging the TL 1.75*r zone against a reference touching clip.x (which keeps all 4 rc)
+    //     masked to the quad's interior — every pixel in the quad must match bit-for-bit.
+    for (int si = 0; si < 2; si++) {
+      float rs = si == 0 ? 0.0f : 0.5f;
+      float q_culled[MB_INST], q_full[MB_INST];
+      // clip = [4, 4, 146, 296], rc = 24 -> 1.75*24 = 42 -> TL zone [4..46] x [4..46].
+      // Place quad at [10, 10, 40, 40] (strictly inside clip+ep, overlapping TL 1.75*r zone, clear of TR/BR/BL).
+      rect_at(q_culled, 10, 10, 40, 40, 0, 0.2, 0.7, 0.4, 0, cur_w, cur_h);
+      q_culled[16] = 4.0f; q_culled[17] = 4.0f; q_culled[18] = 146.0f; q_culled[19] = 296.0f;
+      q_culled[24] = q_culled[25] = q_culled[26] = q_culled[27] = 24.0f;
+      q_culled[28] = q_culled[29] = q_culled[30] = q_culled[31] = rs;
+      // Reference: same quad rotated by 1e-7 rad (forces VS to skip unrotated corner-culling path, keeping all 4 rc).
+      memcpy(q_full, q_culled, sizeof q_full);
+      q_full[32] = 1e-7f; q_full[33] = 30.0f; q_full[34] = 30.0f;
+      gl_present(q_culled, 1, 0.95, 0.95, 0.96);
+      unsigned char *pc = pixels_of_fb(test_fb);
+      gl_present(q_full, 1, 0.95, 0.95, 0.96);
+      unsigned char *pf = pixels_of_fb(test_fb);
+      CHECK(max_pixel_diff(pc, pf, px_bytes) == 0);
+      free(pc);
+      free(pf);
+    }
+
+    CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+    if (failed == f0) {
+      printf("gles_render: rounded_clip_culling_bands_and_groups ok\n");
+    }
+  }
+
   glass_free();
   glDeleteFramebuffers(1, &test_fb);
   glDeleteTextures(1, &test_tex);
