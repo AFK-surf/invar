@@ -3711,7 +3711,23 @@ int main(void) {
     mb_render_trim();
     CHECK(canvas_fb == 0 && canvas_tex == 0 && canvas_ok == 0);
     CHECK(lv[0].t == 0 && read_fb == 0 && segs_tex == 0);
+    GLint vbo_sz = -1;
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &vbo_sz);
+    CHECK(vbo_sz == 0);
+    CHECK(epoxy_glGetError() == GL_NO_ERROR);
     offscreen = saved_off;
+    // Verify subsequent frame rebuilds VBO & renders cleanly after trim.
+    float post_trim[MB_INST];
+    memset(post_trim, 0, sizeof post_trim);
+    post_trim[0] = 0.0f; post_trim[1] = 0.0f; post_trim[2] = 64.0f; post_trim[3] = 64.0f;
+    post_trim[8] = 0.2f; post_trim[9] = 0.6f; post_trim[10] = 0.9f; post_trim[11] = 1.0f;
+    post_trim[16] = -1e9f; post_trim[17] = -1e9f; post_trim[18] = 1e9f; post_trim[19] = 1e9f;
+    gl_present(post_trim, 1, 0.0, 0.0, 0.0);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &vbo_sz);
+    CHECK(vbo_sz > 0);
+    CHECK(epoxy_glGetError() == GL_NO_ERROR);
     int err_before = gl_error_checks;
     CHECK(mb_render_take_gpu_error() == 0);
     gl_oom_seen = 1;
