@@ -2788,9 +2788,10 @@ int main(void) {
       mb_render_trim();
       CHECK(vbuf != NULL && fb_w == 128 && sc.resize_calls == 0 && dxgi3_trim_count == tr0);
 
-      // Display-off / session-lock mb_render_trim_all() MUST trim it, call IDXGIDevice3::Trim(), and skip Present.
+      // Display-off / session-lock mb_render_trim_all() MUST trim transient buffers & call IDXGIDevice3::Trim(),
+      // while leaving the visible window's swap chain intact (no 16x16 ResizeBuffers or Present) to prevent wake flashes.
       mb_render_trim_all();
-      CHECK(vbuf == NULL && fb_w == 16 && fb_h == 16 && sc.resize_calls == 1);
+      CHECK(vbuf == NULL && fb_w == 128 && fb_h == 128 && sc.resize_calls == 0);
       CHECK(sc.present_calls == 0);
       CHECK(rw->shown_ok == 0 && rw->swap_needs_full == 1);
       CHECK(dxgi3_trim_count == tr0 + 1);
@@ -2825,23 +2826,133 @@ int main(void) {
       CHECK(mb_win_suspend_on_wts_change(&rdp, MB_WIN_WTS_REMOTE_CONNECT) == MB_WIN_SUSPEND_EXITED);
       CHECK(mb_win_suspend_active(&rdp) == 0);
 
-      // Activation clears stale display_off / system_suspended / session_disconnected, keeps session_locked if WTS
-      // reports locked (1) or unknown (-1), and clears session_locked when WTS confirms unlocked (0).
-      CHECK(mb_win_suspend_on_power_event(&rdp, MB_WIN_PBT_APMSUSPEND) == MB_WIN_SUSPEND_ENTERED);
-      CHECK(mb_win_suspend_on_wts_change(&rdp, MB_WIN_WTS_SESSION_LOCK) == MB_WIN_SUSPEND_UNCHANGED);
-      CHECK(mb_win_suspend_on_activate(&rdp, 1) == MB_WIN_SUSPEND_UNCHANGED);
-      CHECK(rdp.system_suspended == 0 && rdp.session_locked == 1 && mb_win_suspend_active(&rdp) == 1);
-      CHECK(mb_win_suspend_on_activate(&rdp, -1) == MB_WIN_SUSPEND_UNCHANGED);
-      CHECK(rdp.session_locked == 1);
-      CHECK(mb_win_suspend_on_activate(&rdp, 0) == MB_WIN_SUSPEND_EXITED);
+      // Programmatic activation while display is off (unlocked) MUST NOT clear display_off.
+      CHECK(mb_win_suspend_on_display_state(&rdp, 0) == MB_WIN_SUSPEND_ENTERED);
+      CHECK(mb_win_suspend_on_activate(&rdp, 0, 1) == MB_WIN_SUSPEND_UNCHANGED);
+      CHECK(rdp.display_off == 1 && mb_win_suspend_active(&rdp) == 1);
+      CHECK(mb_win_suspend_on_display_state(&rdp, 1) == MB_WIN_SUSPEND_EXITED);
       CHECK(mb_win_suspend_active(&rdp) == 0);
 
-      // Direct user input clears every stale flag unconditionally.
+      // Activation clears system_suspended, keeps session_locked unless WTS confirms unlocked (0),
+      // and keeps session_disconnected unless WTS confirms connected (1).
+      CHECK(mb_win_suspend_on_power_event(&rdp, MB_WIN_PBT_APMSUSPEND) == MB_WIN_SUSPEND_ENTERED);
+      CHECK(mb_win_suspend_on_wts_change(&rdp, MB_WIN_WTS_SESSION_LOCK) == MB_WIN_SUSPEND_UNCHANGED);
+      CHECK(mb_win_suspend_on_wts_change(&rdp, MB_WIN_WTS_REMOTE_DISCONNECT) == MB_WIN_SUSPEND_UNCHANGED);
+      CHECK(mb_win_suspend_on_activate(&rdp, 1, 0) == MB_WIN_SUSPEND_UNCHANGED);
+      CHECK(rdp.system_suspended == 0 && rdp.session_locked == 1 && rdp.session_disconnected == 1);
+      CHECK(mb_win_suspend_on_activate(&rdp, -1, -1) == MB_WIN_SUSPEND_UNCHANGED);
+      CHECK(rdp.session_locked == 1 && rdp.session_disconnected == 1);
+      CHECK(mb_win_suspend_on_activate(&rdp, 0, 0) == MB_WIN_SUSPEND_UNCHANGED);
+      CHECK(rdp.session_locked == 0 && rdp.session_disconnected == 1);
+      CHECK(mb_win_suspend_on_activate(&rdp, 0, 1) == MB_WIN_SUSPEND_EXITED);
+      CHECK(mb_win_suspend_active(&rdp) == 0);
+
+      // Direct user input clears display_off + system_suspended; respects explicit WTS lock/disconnect (1 / 0),
+      // and fails open when WTS is unlocked/connected or unavailable (-1).
       CHECK(mb_win_suspend_on_display_state(&rdp, 0) == MB_WIN_SUSPEND_ENTERED);
       CHECK(mb_win_suspend_on_wts_change(&rdp, MB_WIN_WTS_SESSION_LOCK) == MB_WIN_SUSPEND_UNCHANGED);
-      CHECK(mb_win_suspend_clear_stale(&rdp) == MB_WIN_SUSPEND_EXITED);
+      CHECK(mb_win_suspend_on_input(&rdp, 1, 1) == MB_WIN_SUSPEND_UNCHANGED);
+      CHECK(rdp.display_off == 0 && rdp.session_locked == 1 && mb_win_suspend_active(&rdp) == 1);
+      CHECK(mb_win_suspend_on_input(&rdp, -1, -1) == MB_WIN_SUSPEND_EXITED);
       CHECK(mb_win_suspend_active(&rdp) == 0);
-      CHECK(mb_win_suspend_clear_stale(&rdp) == MB_WIN_SUSPEND_UNCHANGED);
+      CHECK(mb_win_suspend_on_wts_change(&rdp, MB_WIN_WTS_REMOTE_DISCONNECT) == MB_WIN_SUSPEND_ENTERED);
+      CHECK(mb_win_suspend_on_input(&rdp, 0, 0) == MB_WIN_SUSPEND_UNCHANGED);
+      CHECK(rdp.session_disconnected == 1);
+      CHECK(mb_win_suspend_on_input(&rdp, 0, 1) == MB_WIN_SUSPEND_EXITED);
+      CHECK(mb_win_suspend_active(&rdp) == 0);
+    }
+
+    // 26f. Real Win32 HWND + WNDPROC wiring test: RegisterPowerSettingNotification(GUID_SESSION_DISPLAY_STATUS),
+    //      LoadLibraryExW(wtsapi32.dll, LOAD_LIBRARY_SEARCH_SYSTEM32), and synthetic WM_POWERBROADCAST /
+    //      WM_WTSSESSION_CHANGE / WM_ACTIVATE dispatch.
+    {
+      static const GUID guid_session_display = {
+          0x2b84c20e, 0xad23, 0x4ddf, {0x93, 0xdb, 0x05, 0xff, 0xbd, 0x7e, 0xfc, 0xa5}};
+      struct WiringCtx {
+        MbWinSuspend susp;
+        int enter_count;
+        int exit_count;
+      };
+      struct WiringWnd {
+        static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+          static const GUID kGuidSessionDisplay = {
+              0x2b84c20e, 0xad23, 0x4ddf, {0x93, 0xdb, 0x05, 0xff, 0xbd, 0x7e, 0xfc, 0xa5}};
+          WiringCtx *c = (WiringCtx *)GetWindowLongPtrW(h, GWLP_USERDATA);
+          if (c) {
+            int edge = MB_WIN_SUSPEND_UNCHANGED;
+            if (msg == WM_POWERBROADCAST && wp == PBT_POWERSETTINGCHANGE && lp) {
+              const POWERBROADCAST_SETTING *ps = (const POWERBROADCAST_SETTING *)lp;
+              if (IsEqualGUID(ps->PowerSetting, kGuidSessionDisplay) && ps->DataLength >= sizeof(DWORD)) {
+                DWORD st = 1;
+                memcpy(&st, ps->Data, sizeof(DWORD));
+                edge = mb_win_suspend_on_display_state(&c->susp, (unsigned long)st);
+              }
+            } else if (msg == MB_WIN_WM_WTSSESSION_CHANGE) {
+              edge = mb_win_suspend_on_wts_change(&c->susp, (unsigned long)wp);
+            } else if (msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE && mb_win_suspend_active(&c->susp)) {
+              edge = mb_win_suspend_on_activate(&c->susp, 0, 1);
+            }
+            if (edge == MB_WIN_SUSPEND_ENTERED) c->enter_count++;
+            else if (edge == MB_WIN_SUSPEND_EXITED) c->exit_count++;
+          }
+          return DefWindowProcW(h, msg, wp, lp);
+        }
+      };
+      WiringCtx wctx = {};
+      WNDCLASSEXW wc = {};
+      wc.cbSize = sizeof wc;
+      wc.lpfnWndProc = WiringWnd::proc;
+      wc.hInstance = GetModuleHandleW(NULL);
+      wc.lpszClassName = L"MbWinSuspendWiringTestClass";
+      ATOM cls = RegisterClassExW(&wc);
+      CHECK(cls != 0);
+      HWND hw = CreateWindowExW(0, wc.lpszClassName, L"suspend_wire", WS_OVERLAPPEDWINDOW, 0, 0, 64, 64,
+                                NULL, NULL, wc.hInstance, NULL);
+      CHECK(hw != NULL);
+      if (hw) {
+        SetWindowLongPtrW(hw, GWLP_USERDATA, (LONG_PTR)&wctx);
+        HPOWERNOTIFY pn = RegisterPowerSettingNotification(hw, &guid_session_display, DEVICE_NOTIFY_WINDOW_HANDLE);
+        CHECK(pn != NULL);
+        if (pn) UnregisterPowerSettingNotification(pn);
+
+        HMODULE wts = LoadLibraryExW(L"wtsapi32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        CHECK(wts != NULL);
+        if (wts) {
+          typedef BOOL(WINAPI *reg_fn)(HWND, DWORD);
+          typedef BOOL(WINAPI *unreg_fn)(HWND);
+          reg_fn rfn = (reg_fn)GetProcAddress(wts, "WTSRegisterSessionNotification");
+          unreg_fn ufn = (unreg_fn)GetProcAddress(wts, "WTSUnRegisterSessionNotification");
+          CHECK(rfn != NULL && ufn != NULL);
+          if (rfn && ufn && rfn(hw, 0 /* NOTIFY_FOR_THIS_SESSION */)) ufn(hw);
+          FreeLibrary(wts);
+        }
+
+        // Reset counters after any initial synchronous OS power notification and drive deterministic messages.
+        memset(&wctx, 0, sizeof wctx);
+        struct {
+          GUID PowerSetting;
+          DWORD DataLength;
+          DWORD Data;
+        } pbs = {guid_session_display, sizeof(DWORD), 0};
+        SendMessageW(hw, WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE, (LPARAM)&pbs);
+        CHECK(mb_win_suspend_active(&wctx.susp) == 1 && wctx.enter_count == 1 && wctx.exit_count == 0);
+        // Programmatic WM_ACTIVATE while display is off MUST NOT exit suspend.
+        SendMessageW(hw, WM_ACTIVATE, WA_ACTIVE, 0);
+        CHECK(mb_win_suspend_active(&wctx.susp) == 1 && wctx.exit_count == 0);
+        // Display on exits suspend.
+        pbs.Data = 1;
+        SendMessageW(hw, WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE, (LPARAM)&pbs);
+        CHECK(mb_win_suspend_active(&wctx.susp) == 0 && wctx.exit_count == 1);
+        // WTS lock -> unlock transitions cleanly.
+        SendMessageW(hw, MB_WIN_WM_WTSSESSION_CHANGE, MB_WIN_WTS_SESSION_LOCK, 0);
+        CHECK(mb_win_suspend_active(&wctx.susp) == 1 && wctx.enter_count == 2);
+        SendMessageW(hw, MB_WIN_WM_WTSSESSION_CHANGE, MB_WIN_WTS_SESSION_UNLOCK, 0);
+        CHECK(mb_win_suspend_active(&wctx.susp) == 0 && wctx.exit_count == 2);
+
+        SetWindowLongPtrW(hw, GWLP_USERDATA, 0);
+        DestroyWindow(hw);
+      }
+      if (cls) UnregisterClassW(wc.lpszClassName, wc.hInstance);
     }
   }
 

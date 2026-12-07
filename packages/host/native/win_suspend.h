@@ -99,25 +99,28 @@ static inline int mb_win_suspend_on_wts_change(MbWinSuspend *s, unsigned long ev
   return mb_win_suspend_edge(was, mb_win_suspend_active(s));
 }
 
-// Fail-open recovery on direct user input to one of our windows: clears any stale suspend flags left by a missed
-// or reordered OS resume/unlock/display-on notification.
-static inline int mb_win_suspend_clear_stale(MbWinSuspend *s) {
+// Fail-open recovery on direct user input to one of our windows: real keyboard/mouse input wakes the display and
+// system, so display_off and system_suspended clear unconditionally. session_locked and session_disconnected clear
+// unless WTS explicitly confirms they are still active (`wts_locked == 1` / `wts_connected == 0`), so synthetic
+// PostMessage input cannot bypass an active lock/disconnect while still failing open if WTS is unavailable (`-1`).
+static inline int mb_win_suspend_on_input(MbWinSuspend *s, int wts_locked, int wts_connected) {
   int was = mb_win_suspend_active(s);
   s->display_off = 0;
-  s->session_locked = 0;
-  s->session_disconnected = 0;
   s->system_suspended = 0;
+  if (wts_locked != 1) s->session_locked = 0;
+  if (wts_connected != 0) s->session_disconnected = 0;
   return mb_win_suspend_edge(was, mb_win_suspend_active(s));
 }
 
-// Fail-open recovery on window activation/focus: clears stale display/disconnect/sleep flags, and clears
-// session_locked only when WTS confirms unlocked (`wts_locked == 0`; `1` locked, `-1` unknown).
-static inline int mb_win_suspend_on_activate(MbWinSuspend *s, int wts_locked) {
+// Fail-open recovery on window activation/focus: programmatic activation (e.g. single-instance handover or
+// bring_back()) does NOT turn a powered-off monitor back on, so display_off is preserved. Only system_suspended
+// clears unconditionally; session_locked clears when WTS confirms unlocked (`wts_locked == 0`), and
+// session_disconnected clears when WTS confirms active (`wts_connected == 1`).
+static inline int mb_win_suspend_on_activate(MbWinSuspend *s, int wts_locked, int wts_connected) {
   int was = mb_win_suspend_active(s);
-  s->display_off = 0;
-  s->session_disconnected = 0;
   s->system_suspended = 0;
   if (wts_locked == 0) s->session_locked = 0;
+  if (wts_connected == 1) s->session_disconnected = 0;
   return mb_win_suspend_edge(was, mb_win_suspend_active(s));
 }
 

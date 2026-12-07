@@ -4740,7 +4740,8 @@ static uint32_t dxgi3_trim_count = 0;
 // IDXGIDevice3::Trim() once no window remains visible on screen. `hiding_hwnd` (if non-NULL) is treated as hidden
 // even when WS_VISIBLE has not been cleared yet (Win32 sends WM_SHOWWINDOW(FALSE) before clearing WS_VISIBLE).
 // When `force_all` is non-zero (display off / session locked / system suspended), every window's transient GPU
-// resources are trimmed without presenting a 16x16 clear frame so taskbar thumbnails remain intact.
+// resources (glass/blur/canvas/vbuf/queries) are trimmed and IDXGIDevice3::Trim() runs, while visible non-iconic
+// windows keep their swap chain intact so waking the display never flashes a 16x16 or black frame.
 static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
   if (ctx) {
     // Unbind transient IA/VS/PS/OM slots before releasing COM pointers so D3D11 drops its internal references
@@ -4763,7 +4764,7 @@ static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
   layer_vbuf_cap = 0;
   RenderWin *back = rw;
   int any_visible = 0;
-  int any_trimmed = 0;
+  int any_chain_trimmed = 0;
   for (int k = 0; k < MB_WINS; k++) {
     rw = &render_wins[k];
     if (!target_hwnd) {
@@ -4782,14 +4783,16 @@ static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
       any_visible = 1;
       continue;
     }
-    any_trimmed = 1;
     if (ctx) ctx->OMSetRenderTargets(0, NULL, NULL);
     ensure_canvas(0, 0);
     if (vbuf) vbuf->Release(), vbuf = NULL;
     vbuf_cap = 0;
     rw->shown_ok = 0;
     rw->swap_needs_full = 1;
-    if (chain && dev && ctx && (fb_w > 16 || fb_h > 16 || chain_w > 16 || chain_h > 16)) {
+    // Only resize swap chains for hidden/minimized windows; visible non-iconic windows suspended for display-off
+    // or lock keep their last front buffer intact so DWM never flashes a blank/16x16 frame before the wake redraw.
+    if ((hidden || iconic) && chain && dev && ctx && (fb_w > 16 || fb_h > 16 || chain_w > 16 || chain_h > 16)) {
+      any_chain_trimmed = 1;
       if (rtv) rtv->Release(), rtv = NULL;
       HRESULT hr_rb = chain->ResizeBuffers(0, 16, 16, DXGI_FORMAT_UNKNOWN, 0);
       if (is_device_lost_hr(hr_rb)) {
@@ -4807,8 +4810,7 @@ static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
       chain_w = 16;
       chain_h = 16;
       // Hidden windows clear+present the 16x16 buffer to drop DComp's hold on the old full-size surface;
-      // minimized (iconic) or display/session-suspended windows skip clearing/presenting so DWM keeps the cached
-      // taskbar thumbnail intact.
+      // minimized (iconic) windows skip clearing/presenting so DWM keeps the cached taskbar thumbnail intact.
       if (hidden && rtv && ctx) {
         float clear[4] = {0, 0, 0, 0};
         ctx->ClearRenderTargetView(rtv, clear);
@@ -4822,7 +4824,7 @@ static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
     }
   }
   rw = back;
-  if (dcomp && any_trimmed) dcomp->Commit();
+  if (dcomp && any_chain_trimmed) dcomp->Commit();
   if (!any_visible && dev) {
     if (ctx) {
       ctx->OMSetRenderTargets(0, NULL, NULL);

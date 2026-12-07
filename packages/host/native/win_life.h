@@ -360,6 +360,8 @@ typedef BOOL(WINAPI *mb_wts_query_fn)(HANDLE, DWORD, WTS_INFO_CLASS, LPWSTR *, D
 typedef void(WINAPI *mb_wts_free_fn)(PVOID);
 
 // Returns 1 if WTS reports the current session locked, 0 if unlocked, -1 if unavailable/unknown.
+// Note: Host targets Win10+ (GetDpiForWindow requires Win10 1607+), where WTS_SESSIONSTATE_LOCK/UNLOCK are not
+// affected by the Win7/Server 2008 R2 inversion documented in WTSINFOEX_LEVEL1_W.
 static int win_wts_query_locked(void) {
   if (!wts_mod) return -1;
   mb_wts_query_fn query = (mb_wts_query_fn)GetProcAddress(wts_mod, "WTSQuerySessionInformationW");
@@ -375,6 +377,26 @@ static int win_wts_query_locked(void) {
         if (info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK) res = 1;
         else if (info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_UNLOCK) res = 0;
       }
+    }
+    free_mem(buf);
+  }
+  return res;
+}
+
+// Returns 1 if WTS reports the current session actively connected (WTSActive), 0 if disconnected/down, -1 if unknown.
+static int win_wts_query_connected(void) {
+  if (!wts_mod) return -1;
+  mb_wts_query_fn query = (mb_wts_query_fn)GetProcAddress(wts_mod, "WTSQuerySessionInformationW");
+  mb_wts_free_fn free_mem = (mb_wts_free_fn)GetProcAddress(wts_mod, "WTSFreeMemory");
+  if (!query || !free_mem) return -1;
+  LPWSTR buf = NULL;
+  DWORD bytes = 0;
+  int res = -1;
+  if (query(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSConnectState, &buf, &bytes) && buf) {
+    if (bytes >= sizeof(WTS_CONNECTSTATE_CLASS)) {
+      WTS_CONNECTSTATE_CLASS st = *(const WTS_CONNECTSTATE_CLASS *)buf;
+      if (st == WTSActive) res = 1;
+      else if (st == WTSDisconnected || st == WTSDown) res = 0;
     }
     free_mem(buf);
   }
@@ -403,11 +425,11 @@ static void win_on_suspend_edge(int edge) {
 }
 
 static void win_clear_stale_suspend_on_input(void) {
-  win_on_suspend_edge(mb_win_suspend_clear_stale(&win_suspend));
+  win_on_suspend_edge(mb_win_suspend_on_input(&win_suspend, win_wts_query_locked(), win_wts_query_connected()));
 }
 
 static void win_clear_stale_suspend_on_activate(void) {
-  win_on_suspend_edge(mb_win_suspend_on_activate(&win_suspend, win_wts_query_locked()));
+  win_on_suspend_edge(mb_win_suspend_on_activate(&win_suspend, win_wts_query_locked(), win_wts_query_connected()));
 }
 
 static void life_suspend_start(void) {
@@ -420,7 +442,7 @@ static void life_suspend_start(void) {
                                                               DEVICE_NOTIFY_WINDOW_HANDLE);
     }
   }
-  if (!wts_mod) wts_mod = LoadLibraryW(L"wtsapi32.dll");
+  if (!wts_mod) wts_mod = LoadLibraryExW(L"wtsapi32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
   if (wts_mod) {
     mb_wts_reg_fn reg = (mb_wts_reg_fn)GetProcAddress(wts_mod, "WTSRegisterSessionNotification");
     if (reg && !wts_registered && reg(hwnd, NOTIFY_FOR_THIS_SESSION)) wts_registered = 1;
