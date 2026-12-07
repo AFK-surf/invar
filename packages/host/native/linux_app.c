@@ -482,6 +482,14 @@ static void gl_current(void) {
   if (a) gtk_gl_area_make_current(GTK_GL_AREA(a));
 }
 
+static int64_t linux_oom_solid_until_ns = 0;
+
+static int64_t linux_monotonic_ns(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}
+
 static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
   (void)c, (void)data;
   int app_wanted = ws->want_frame;
@@ -555,14 +563,6 @@ static void canvas_resized(int pw, int ph) {
   ws->fb_pw = pw;
   ws->fb_ph = ph;
   schedule();
-}
-
-static int64_t linux_oom_solid_until_ns = 0;
-
-static int64_t linux_monotonic_ns(void) {
-  struct timespec ts;
-  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
-  return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
 }
 
 static int linux_sw_fallback(void) {
