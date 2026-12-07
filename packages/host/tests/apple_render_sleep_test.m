@@ -83,6 +83,13 @@ int main(void) {
     }
     CAMetalLayer *layer = [CAMetalLayer layer];
     mb_render_init(layer);
+    // Keep normal (non-timeout-injection) sections deterministic without an attached window under
+    // heavily loaded virtualized CI runners; wedged-GPU test blocks still explicitly override to 25-35ms.
+    layer.allowsNextDrawableTimeout = NO;
+    inflight_wait_frame_ms = 10000;
+    inflight_wait_tx_ms = 10000;
+    inflight_wait_drain_ms = 10000;
+    inflight_wait_atlas_ms = 10000;
     CHECK(mlayer == layer);
     CHECK(mlayer.framebufferOnly == YES);
     CHECK(mlayer.opaque == YES);
