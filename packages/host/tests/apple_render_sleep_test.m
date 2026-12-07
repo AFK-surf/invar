@@ -915,13 +915,13 @@ int main(void) {
     {
       uint64_t sv_win_us = gpu_unhealthy_window_us;
       int sv_base_ms = gpu_backoff_base_ms;
-      gpu_unhealthy_window_us = 250000ULL;  // 250ms test window
+      // 11a. P1-1 regression: once OOM arms keep-alive, subsequent clean Metal frames must NOT clear it prematurely
+      // (preventing glass->OOM->solid->glass oscillation). Use a 10s window so slow CI VMs never expire mid-loop.
+      gpu_unhealthy_window_us = 10000000ULL;
       gpu_backoff_base_ms = 5;
       atomic_store(&gpu_unhealthy_until_us, 0);
       CHECK(mb_render_gpu_unhealthy() == 0);
 
-      // 11a. P1-1 regression: once OOM arms keep-alive, subsequent clean solid frames must NOT clear it prematurely
-      // (preventing glass->OOM->solid->glass oscillation), and expiry must clear it and schedule a host redraw.
       mb_render_trim();
       shown_ok = 0;
       mb_test_fail_alloc = -1;
@@ -930,9 +930,6 @@ int main(void) {
       present_drain();
       CHECK(mb_render_gpu_unhealthy() == 1);
       mb_test_fail_alloc = 0;
-
-      // Let the 5ms OOM backoff retry settle before checking 5 real Metal frames + expiry timer wake.
-      pump_main_ms(30);
 
       // Simulate 5 real Metal-completed clean frames while window is active: unhealthy must stay 1 with 0 flips!
       int flips = 0;
@@ -951,13 +948,19 @@ int main(void) {
       CHECK(present_drawn == drawn_before + 5);
       CHECK(flips == 0 && mb_render_gpu_unhealthy() == 1);
 
-      // Wait past 250ms + 50ms grace and pump main runloop: expiry clears unhealthy=0 and requests a redraw.
+      // 11b. Bounded expiry clears unhealthy=0 and its own coalesced timer wakes an idle host to restore glass.
+      pump_main_ms(30);  // drain any earlier 5ms OOM backoff retry first
+      atomic_store(&gpu_unhealthy_until_us, 0);
+      atomic_fetch_add(&gpu_unhealthy_timer_gen, 1);
+      gpu_unhealthy_window_us = 120000ULL;  // 120ms expiry window
       int calls_before_exp = atomic_load(&gpu_retry_calls);
-      pump_main_ms(320);
+      gpu_mark_unhealthy();
+      CHECK(mb_render_gpu_unhealthy() == 1);
+      pump_main_ms(320);  // past 120ms + 50ms grace
       CHECK(mb_render_gpu_unhealthy() == 0);
       CHECK(atomic_load(&gpu_retry_calls) > calls_before_exp);
 
-      // 11b. P1-2 regression: closed slot's stale gpu_fail_streak after mb_render_forget(1) must NEVER permanently
+      // 11c. P1-2 regression: closed slot's stale gpu_fail_streak after mb_render_forget(1) must NEVER permanently
       // keep the app in unhealthy=1 once the timed window expires.
       mb_render_forget(1);
       atomic_store(&render_wins[1].gpu_fail_streak, 1);
