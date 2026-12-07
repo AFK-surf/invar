@@ -1337,9 +1337,7 @@ let empty_f64_fixed : FixedArray[Double] = FixedArray::make(0, 0.0)
 let empty_bool_fixed : FixedArray[Bool] = FixedArray::make(0, false)
 
 ///|
-fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color : Int64, alpha : Double, center_in? : Double, spans? : Array[(Int, Int, Int64)], font? : (Double, Int, Int, Double), unplaced? : UnplacedGlyphs) -> Unit {
-  let center_in = center_in.unwrap_or(-1.0)
-  let spans = match spans { Some(v) => v, None => empty_text_spans }
+fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color : Int64, alpha : Double, center_in~ : Double = -1.0, spans~ : Array[(Int, Int, Int64)] = empty_text_spans, font? : (Double, Int, Int, Double), unplaced~ : UnplacedGlyphs = empty_unplaced_glyphs) -> Unit {
 
   let s = tl.shaped
   let n = s.starts.length()
@@ -1468,9 +1466,8 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     }
     // (where it is before it is set on the pixels, for what places it again elsewhere: a node's words, set on the
     // pixels where the scene composes them, view_blit; what its own look moves it by after that, as here)
-    match unplaced {
-      Some(u) =>
-      u.push(
+    if !physical_equal(unplaced, empty_unplaced_glyphs) {
+      unplaced.push(
         self.ninst,
         ox + dx + tl.pen_x(c),
         g.ox / z,
@@ -1481,7 +1478,6 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
         base_key,
         z,
       )
-      Option::None => ()
     }
     // (its halo's, where its words have one: halo.pion)
     halo_told(self.ninst, key)

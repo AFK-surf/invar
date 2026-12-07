@@ -869,9 +869,7 @@ fn words_cjk(text : String) -> Bool {
 /// whichever more (TextLayout getLineHeightPaddings), where `trim` keeps the font's own reach and no more.
 /// (pitch: from a line to the next; the first line's baseline from the top; how much more than the lines' pitch
 /// the words are high.)
-fn set_line(line : Double, asc : Double, desc : Double, sc : Double, px : Bool, trim? : Bool, cjk_fit? : Bool) -> (Double, Double, Double) {
-  let trim = trim.unwrap_or(false)
-  let cjk_fit = cjk_fit.unwrap_or(false)
+fn set_line(line : Double, asc : Double, desc : Double, sc : Double, px : Bool, trim~ : Bool = false, cjk_fit~ : Bool = false) -> (Double, Double, Double) {
 
   // as a browser: the room halved, rounded down above; a font taller than its line overflows it, the line as asked
   // (except when an enlarged CJK companion is active and its ascent+descent exceeds the requested line, in which case
@@ -2049,11 +2047,7 @@ fn merge_non_joining_clusters(
 ///|
 /// With `spacing` (letter spacing, as Android's: each cluster's advance has it, half before its piece and half
 /// after), shaped with no ligatures (@hostapi.style_no_ligatures): a ligature's letters would not be spaced.
-fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Double, keep_tabular? : Bool, cjk_override? : Option[view::CjkOverride]) -> Shaped {
-  let style = style.unwrap_or(0)
-  let spacing = spacing.unwrap_or(0.0)
-  let keep_tabular = keep_tabular.unwrap_or(false)
-  let cjk_override = match cjk_override { Some(v) => v, None => Option::None }
+fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ : Double = 0.0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None) -> Shaped {
 
   // (measured in what the host measures in now, followed: measured again as that changes)
   words_shaped_in.get()
@@ -3682,15 +3676,7 @@ fn count_text_lines(s : Shaped, text : String, max_w : Double, indent : Double, 
 }
 
 ///|
-fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap : Bool, indent? : Double, line? : Double, trim? : Bool, spacing? : Double, style? : Int, keep_tabular? : Bool, cjk_override? : Option[view::CjkOverride], set? : Array[WordsSet]) -> TextLayout {
-  let indent = indent.unwrap_or(0.0)
-  let line = line.unwrap_or(0.0)
-  let trim = trim.unwrap_or(false)
-  let spacing = spacing.unwrap_or(0.0)
-  let style = style.unwrap_or(0)
-  let keep_tabular = keep_tabular.unwrap_or(false)
-  let cjk_override = match cjk_override { Some(v) => v, None => Option::None }
-  let set = match set { Some(v) => v, None => empty_words_set }
+fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap : Bool, indent~ : Double = 0.0, line~ : Double = 0.0, trim~ : Bool = false, spacing~ : Double = 0.0, style~ : Int = 0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, set~ : Array[WordsSet] = empty_words_set) -> TextLayout {
 
   let s = if set.is_empty() {
     shape(text, size, weight, style=style, spacing=spacing, keep_tabular=keep_tabular, cjk_override=cjk_override)

@@ -1,0 +1,297 @@
+// Parity and regression tests for zero-Content `Ctx::view_made` (`packages/ui/src/view_host.pion`).
+
+import "halt"
+import "paint"
+import "signals"
+import "view"
+
+fn vm_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("zz_invar_view_made_test: " + msg, loc="zz_invar_view_made_test.pion")
+  }
+}
+
+fn vm_blocks_equal(a : ViewBlock, b : ViewBlock, label : String) -> Unit {
+  vm_check(a.inst.length() == b.inst.length(), label + ": inst.length mismatch")
+  for i in 0..<a.inst.length() {
+    vm_check(a.inst[i] == b.inst[i], label + ": inst[" + i.to_string() + "] mismatch")
+  }
+  vm_check(a.ground_n == b.ground_n, label + ": ground_n mismatch")
+  vm_check(a.ring_at == b.ring_at && a.ring_count == b.ring_count, label + ": ring mismatch")
+  vm_check(a.cut_from == b.cut_from && a.cut_to == b.cut_to, label + ": cut mismatch")
+  vm_check(a.drawn_mid_x == b.drawn_mid_x && a.drawn_mid_y == b.drawn_mid_y, label + ": drawn_mid mismatch")
+  vm_check(a.w == b.w && a.h == b.h, label + ": w/h mismatch")
+  vm_check(a.glyphs.length() == b.glyphs.length(), label + ": glyphs.length mismatch")
+  vm_check(a.glyph_color_locked.length() == b.glyph_color_locked.length(), label + ": glyph_color_locked length mismatch")
+  for i in 0..<a.glyph_color_locked.length() {
+    vm_check(a.glyph_color_locked[i] == b.glyph_color_locked[i], label + ": glyph_color_locked[" + i.to_string() + "] mismatch")
+  }
+  vm_check(a.marks.length() == b.marks.length(), label + ": marks.length mismatch")
+  for i in 0..<a.marks.length() {
+    vm_check(a.marks[i] == b.marks[i], label + ": marks[" + i.to_string() + "] mismatch")
+  }
+}
+
+test "zero-Content Ctx::view_made matches Content-backed Ctx::view_made bit-for-bit on plain and plain-text nodes" {
+  let plain_ids : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(420.0))).height(view::Live::Is(Some(340.0)))
+      // 1. Plain rounded box with corners + solid border
+      let _ = root.box(fn(v : view::View) {
+        plain_ids.push(v.id())
+        let _ = v
+          .width(view::Live::Is(Some(160.0)))
+          .height(view::Live::Is(Some(32.0)))
+          .ground(view::Live::Is(0x223344FFL))
+          .edge(view::Live::Is((2.0, 0xAABBCCFFL)))
+          .radius(view::Live::Is(6.0))
+          .corners(view::Live::Is(Some((4.0, 6.0, 8.0, 10.0))))
+      })
+      // 2. Dashed border + gradient + inset shadow + notch
+      let _ = root.box(fn(v : view::View) {
+        plain_ids.push(v.id())
+        let _ = v
+          .width(view::Live::Is(Some(160.0)))
+          .height(view::Live::Is(Some(36.0)))
+          .ground(view::Live::Is(0x334455FFL))
+          .edge(view::Live::Is((1.5, 0xDDEEFF80L)))
+          .edge_dashed(view::Live::Is(true))
+          .notch(view::Live::Is((12.0, 4.0, 1.0)))
+          .gradient(view::Live::Is(Some(paint::linear_gradient(from=0xFFFFFF22L, to=0x00000022L, angle=90.0))))
+          .inset_shadows(view::Live::Is([paint::inset_shadow(color=0x00000044L, dx=0.0, dy=1.0, blur=4.0, spread=0.0)]))
+      })
+      // 3. Plain text with center, breaks, optical, tabular, words_edge, glyphs_by, and edge_after
+      let _ = root.box(fn(v : view::View) {
+        plain_ids.push(v.id())
+        let _ = v
+          .width(view::Live::Is(Some(180.0)))
+          .height(view::Live::Is(Some(28.0)))
+          .ground(view::Live::Is(0x112233FFL))
+          .edge(view::Live::Is((1.0, 0xFFFFFF66L)))
+          .words(view::Live::Is("Hello 12345 world"), look=view::WordsLook::of(14.0, wrap=false))
+          .ink(view::Live::Is(0xFFEECCFFL))
+          .words_centered(view::Live::Is(true))
+          .words_breaks(view::Live::Is(true))
+          .words_optical(view::Live::Is(true))
+          .words_tabular(view::Live::Is(Some(true)))
+          .words_edge(view::Live::Is((1.0, 0x00000088L)))
+          .glyphs_by(view::Live::Is(0), fn(_, at) {
+            if at.index % 2 == 0 {
+              view::GlyphLook::of(color=0xFF4488FFL)
+            } else {
+              view::GlyphLook::still()
+            }
+          })
+      })
+      // 4. Truncated single-line text with ellipsis_past=false and ellipsis_past=true + cut_middle
+      let _ = root.box(fn(v : view::View) {
+        plain_ids.push(v.id())
+        let _ = v
+          .width(view::Live::Is(Some(48.0)))
+          .height(view::Live::Is(Some(24.0)))
+          .words(view::Live::Is("very_long_filename_2026_final.txt"), look=view::WordsLook::of(14.0, wrap=false))
+          .cut_middle(view::Live::Is(true))
+          .ellipsis_past(view::Live::Is(false))
+      })
+      let _ = root.box(fn(v : view::View) {
+        plain_ids.push(v.id())
+        let _ = v
+          .width(view::Live::Is(Some(48.0)))
+          .height(view::Live::Is(Some(24.0)))
+          .words(view::Live::Is("very_long_filename_2026_final.txt"), look=view::WordsLook::of(14.0, wrap=false))
+          .ellipsis_past(view::Live::Is(true))
+      })
+      // 5. Shadow with blur > 0 and transparent cast color (must fall back to Content, matching baseline)
+      let _ = root.box(fn(v : view::View) {
+        let _ = v
+          .width(view::Live::Is(Some(80.0)))
+          .height(view::Live::Is(Some(24.0)))
+          .ground(view::Live::Is(0x445566FFL))
+          .shadow(view::Live::Is((6.0, 2.0, 0L)))
+      })
+    },
+    w=420.0,
+    h=340.0,
+  )
+  t.frame()
+  let tree = match view_app.v {
+    Some(tr) => tr
+    Option::None => {
+      vm_check(false, "expected active view_app tree")
+      return
+    }
+  }
+  let ctx = Ctx::new()
+  ctx.width = 420.0
+  ctx.height = 340.0
+  ctx.scale = 2.0
+  let mut checked = 0
+  tree.each_drawn_paint_nodes_ord(fn(_ord, _flags, p, _x, _y, _a, _s, _ux, _uy) {
+    let mut is_target = false
+    for id in plain_ids {
+      if id == p.id {
+        is_target = true
+        break
+      }
+    }
+    if is_target {
+      checked = checked + 1
+      let c = tree.paint_content_at(p.at)
+      let edge_after = p.edge_w > 0.0 && tree.paint_edge_after_at(p.at, false)
+      let edge_dashed = p.edge_w > 0.0 && tree.edge_dashed_of(p.id)
+      let fast_blk = ctx.view_made(
+        tree,
+        p,
+        Option::None,
+        edge_after=edge_after,
+        edge_dashed=edge_dashed,
+        split_strokes=true,
+        glyph_scale=2.0,
+        glyph_zoom=1.0,
+      )
+      let ref_blk = ctx.view_made(
+        tree,
+        p,
+        Some(c),
+        edge_after=edge_after,
+        edge_dashed=edge_dashed,
+        split_strokes=true,
+        glyph_scale=2.0,
+        glyph_zoom=1.0,
+      )
+      vm_blocks_equal(fast_blk, ref_blk, "node " + p.at.to_string())
+    }
+    false
+  })
+  vm_check(checked == plain_ids.length(), "must compare every target node")
+  // Also verify inst_owners.tree_words is populated for plain-text nodes built via zero-Content view_made
+  vm_check(inst_owners.tree_words.get(plain_ids[2]).unwrap_or("") == "Hello 12345 world", "tree_words populated on zero-Content text node")
+  t.dispose()
+}
+
+test "zero-Content view_made clears stale view_shape_bands and tree_words when shapes/words are removed" {
+  let has_shape : signals::Signal[Bool] = signals::signal(true)
+  let label : signals::Signal[String] = signals::signal("initial words")
+  let box_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(120.0)))
+      let _ = root.box(fn(v : view::View) {
+        box_id.v = Some(v.id())
+        let _ = v
+          .width(view::Live::Is(Some(120.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .ground(view::Live::Is(0x223344FFL))
+          .words(view::Live::By(fn() { label.get() }))
+          .shapes(view::Live::By(fn() {
+            if has_shape.get() {
+              [paint::shape_of([([0.0, 0.0, 10.0, 0.0, 10.0, 10.0], true)], fill=0xFF0000FFL)]
+            } else {
+              []
+            }
+          }))
+      })
+    },
+    w=240.0,
+    h=120.0,
+  )
+  t.frame()
+  let id = match box_id.v {
+    Some(id) => id
+    Option::None => {
+      vm_check(false, "expected box_id")
+      return
+    }
+  }
+  vm_check(view_shape_bands.get(id) is Some(_), "shape bands cached while shapes non-empty")
+  vm_check(inst_owners.tree_words.get(id).unwrap_or("") == "initial words", "tree_words set while words non-empty")
+  has_shape.set(false)
+  label.set("")
+  t.frame()
+  vm_check(view_shape_bands.get(id) is Option::None, "zero-Content view_made must clear stale view_shape_bands")
+  vm_check(inst_owners.tree_words.get(id) is Option::None, "zero-Content view_made must clear stale tree_words")
+  t.dispose()
+}
+
+test "needs_content gate preserves bones text bars and words_halo instances in rendered view_blocks" {
+  let halo_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let bone_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let zero_shadow_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(420.0))).height(view::Live::Is(Some(240.0)))
+      let _ = root.box(fn(v : view::View) {
+        halo_id.v = Some(v.id())
+        let _ = v
+          .width(view::Live::Is(Some(160.0)))
+          .height(view::Live::Is(Some(28.0)))
+          .words(view::Live::Is("halo words"), look=view::WordsLook::of(14.0, wrap=false))
+          .words_halo(view::Live::Is((2.0, 0xFFFFFF88L)))
+      })
+      let _ = root.box(fn(v : view::View) {
+        bone_id.v = Some(v.id())
+        let _ = v
+          .width(view::Live::Is(Some(160.0)))
+          .height(view::Live::Is(Some(28.0)))
+          .words(view::Live::Is("bone words here"), look=view::WordsLook::of(14.0, wrap=false))
+          .bones(view::Live::Is(0xCCCCCCFFL))
+      })
+      let _ = root.box(fn(v : view::View) {
+        zero_shadow_id.v = Some(v.id())
+        let _ = v
+          .width(view::Live::Is(Some(120.0)))
+          .height(view::Live::Is(Some(28.0)))
+          .ground(view::Live::Is(0x224466FFL))
+          .shadow(view::Live::Is((0.0, 3.0, 0x000000FFL)))
+          .words(view::Live::Is("zero-blur shadow"))
+      })
+    },
+    w=420.0,
+    h=240.0,
+  )
+  t.frame()
+  let hid = match halo_id.v { Some(id) => id, Option::None => { vm_check(false, "halo_id"); return } }
+  let bid = match bone_id.v { Some(id) => id, Option::None => { vm_check(false, "bone_id"); return } }
+  let zid = match zero_shadow_id.v { Some(id) => id, Option::None => { vm_check(false, "zero_shadow_id"); return } }
+  // 1. Halo node must have fallen back to Content and emitted the halo quad in addition to its glyphs
+  let hblk = match view_blocks.get_at(hid.at, hid.gen) {
+    Some(b) => b
+    Option::None => { vm_check(false, "expected cached ViewBlock for halo node"); return }
+  }
+  vm_check(
+    hblk.inst.length() / inst_size == hblk.glyphs.length() + 1,
+    "halo node ViewBlock must include halo instance alongside glyphs",
+  )
+  // 2. Bones node with words (bone_whole=false) must have fallen back to Content and emitted bone bar instances
+  let bblk = match view_blocks.get_at(bid.at, bid.gen) {
+    Some(b) => b
+    Option::None => { vm_check(false, "expected cached ViewBlock for bones node"); return }
+  }
+  let mut bone_marks = 0
+  for m in bblk.marks {
+    if m == 3 {
+      bone_marks = bone_marks + 1
+    }
+  }
+  vm_check(bblk.inst.length() > 0 && bone_marks > 0, "bones text node must emit bone bar instances")
+  // 3. Zero-blur shadow node stays on the zero-Content path and matches Content-backed ViewBlock bit-for-bit
+  let tree = match view_app.v { Some(tr) => tr, Option::None => { vm_check(false, "view_app"); return } }
+  let ctx = Ctx::new()
+  ctx.width = 420.0
+  ctx.height = 240.0
+  ctx.scale = 2.0
+  let mut checked_zero_shadow = false
+  tree.each_drawn_paint_nodes_ord(fn(_ord, _flags, p, _x, _y, _a, _s, _ux, _uy) {
+    if p.id == zid {
+      checked_zero_shadow = true
+      let c = tree.paint_content_at(p.at)
+      let fast_blk = ctx.view_made(tree, p, Option::None, split_strokes=true, glyph_scale=2.0, glyph_zoom=1.0)
+      let ref_blk = ctx.view_made(tree, p, Some(c), split_strokes=true, glyph_scale=2.0, glyph_zoom=1.0)
+      vm_blocks_equal(fast_blk, ref_blk, "zero-blur shadow node")
+    }
+    false
+  })
+  vm_check(checked_zero_shadow, "must visit zero-blur shadow node")
+  t.dispose()
+}
