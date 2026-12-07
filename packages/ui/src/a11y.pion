@@ -161,59 +161,143 @@ fn a11y_focused_flags(flags : String) -> String {
   }
 }
 
+fn a11y_write_uint64(sb : StringBuilder, v : Int64) -> Unit {
+  if v >= 10L {
+    a11y_write_uint64(sb, v / 10L)
+  }
+  sb.write_char(((v % 10L).to_int() + 48).unsafe_to_char())
+}
+
+fn a11y_write_int(sb : StringBuilder, n : Int) -> Unit {
+  let v = n.to_int64()
+  if v < 0L {
+    sb.write_char('-')
+    a11y_write_uint64(sb, -v)
+  } else {
+    a11y_write_uint64(sb, v)
+  }
+}
+
+///|
+/// Write a place or size rounded to a thousandth of a point directly into `sb`, matching
+/// `a11y_num((v * 1000.0).round() / 1000.0)` byte-for-byte without `pion_double_to_str` or temporary strings.
+fn a11y_write_length(sb : StringBuilder, v : Double) -> Unit {
+  if v >= -1_000_000_000.0 && v <= 1_000_000_000.0 {
+    let m = (v * 1000.0).round().to_int64()
+    if m == 0L {
+      sb.write_char('0')
+      return
+    }
+    let u = if m < 0L {
+      sb.write_char('-')
+      -m
+    } else {
+      m
+    }
+    a11y_write_uint64(sb, u / 1000L)
+    let frac = (u % 1000L).to_int()
+    if frac != 0 {
+      sb.write_char('.')
+      sb.write_char((48 + frac / 100).unsafe_to_char())
+      let r2 = frac % 100
+      if r2 != 0 {
+        sb.write_char((48 + r2 / 10).unsafe_to_char())
+        let r1 = r2 % 10
+        if r1 != 0 {
+          sb.write_char((48 + r1).unsafe_to_char())
+        }
+      }
+    }
+    return
+  }
+  sb.write_string(a11y_num((v * 1000.0).round() / 1000.0))
+}
+
 fn a11y_num(v : Double) -> String {
   (if v == 0.0 { 0.0 } else { v }).to_string()
 }
 
-///|
-/// A range as told: its least, where it is, its most (three empty fields: none).
-fn a11y_range(range : Option[(Double, Double, Double)]) -> (String, String, String) {
+fn a11y_write_range(sb : StringBuilder, range : Option[(Double, Double, Double)]) -> Unit {
   match range {
-    Some((lo, v, hi)) => (a11y_num(lo), a11y_num(v), a11y_num(hi))
-    Option::None => ("", "", "")
+    Some((lo, v, hi)) => {
+      sb.write_string(a11y_num(lo))
+      sb.write_char(a11y_sep_char)
+      sb.write_string(a11y_num(v))
+      sb.write_char(a11y_sep_char)
+      sb.write_string(a11y_num(hi))
+    }
+    Option::None => {
+      sb.write_char(a11y_sep_char)
+      sb.write_char(a11y_sep_char)
+    }
+  }
+}
+
+fn a11y_write_refs(sb : StringBuilder, controls : Int, active_descendant : Int) -> Unit {
+  if controls > 0 || active_descendant > 0 {
+    sb.write_char(a11y_sep_char)
+    if controls > 0 {
+      a11y_write_int(sb, controls)
+    }
+    sb.write_char(a11y_sep_char)
+    if active_descendant > 0 {
+      a11y_write_int(sb, active_descendant)
+    }
   }
 }
 
 ///|
-/// A node's line of an update (see the file's head).
-fn A11yNode::line(self : A11yNode) -> String {
-  let (lo, at, hi) = a11y_range(self.range)
-  let base = [
-    "N",
-    self.id.to_string(),
-    self.role,
-    self.flags,
-    a11y_length(self.x),
-    a11y_length(self.y),
-    a11y_length(self.w),
-    a11y_length(self.h),
-    self.label,
-    self.value,
-    self.description,
-    lo,
-    at,
-    hi,
-    self.actions,
-    self.widget.to_string(),
-    collections::arr_map(self.kids, fn(k) { k.to_string() }).join(","),
-  ].join(a11y_sep)
-  if self.controls > 0 || self.active_descendant > 0 {
-    let ctrl_s = if self.controls > 0 { self.controls.to_string() } else { "" }
-    let act_s = if self.active_descendant > 0 { self.active_descendant.to_string() } else { "" }
-    "\{base}\{a11y_sep}\{ctrl_s}\{a11y_sep}\{act_s}"
-  } else {
-    base
+/// Write a node's update line directly into `sb` without intermediate arrays or per-field strings.
+fn A11yNode::write_line(self : A11yNode, sb : StringBuilder) -> Unit {
+  sb.write_char('N')
+  sb.write_char(a11y_sep_char)
+  a11y_write_int(sb, self.id)
+  sb.write_char(a11y_sep_char)
+  sb.write_string(self.role)
+  sb.write_char(a11y_sep_char)
+  sb.write_string(self.flags)
+  sb.write_char(a11y_sep_char)
+  a11y_write_length(sb, self.x)
+  sb.write_char(a11y_sep_char)
+  a11y_write_length(sb, self.y)
+  sb.write_char(a11y_sep_char)
+  a11y_write_length(sb, self.w)
+  sb.write_char(a11y_sep_char)
+  a11y_write_length(sb, self.h)
+  sb.write_char(a11y_sep_char)
+  sb.write_string(self.label)
+  sb.write_char(a11y_sep_char)
+  sb.write_string(self.value)
+  sb.write_char(a11y_sep_char)
+  sb.write_string(self.description)
+  sb.write_char(a11y_sep_char)
+  a11y_write_range(sb, self.range)
+  sb.write_char(a11y_sep_char)
+  sb.write_string(self.actions)
+  sb.write_char(a11y_sep_char)
+  a11y_write_int(sb, self.widget)
+  sb.write_char(a11y_sep_char)
+  for i, k in self.kids {
+    if i > 0 {
+      sb.write_char(',')
+    }
+    a11y_write_int(sb, k)
   }
+  a11y_write_refs(sb, self.controls, self.active_descendant)
 }
 
 ///|
 /// An update as the host is told it (see the file's head).
 fn a11y_update_text(full : Bool, focus : Int, told : Array[A11yNode]) -> String {
   let sb = StringBuilder()
-  sb.write_string(["T", if full { "1" } else { "0" }, focus.to_string()].join(a11y_sep))
+  sb.write_char('T')
+  sb.write_char(a11y_sep_char)
+  sb.write_char(if full { '1' } else { '0' })
+  sb.write_char(a11y_sep_char)
+  a11y_write_int(sb, focus)
   sb.write_char('\n')
   for n in told {
-    sb.write_string(n.line())
+    n.write_line(sb)
     sb.write_char('\n')
   }
   sb.to_string()
@@ -426,7 +510,6 @@ pub fn Ctx::a11y_lines(self : Ctx) -> String {
     }
     num[k] = n
     let (x, y, w, h) = s.rect
-    let (lo, at, hi) = a11y_range(s.range)
     let flags = a11y_flags(s.check, s.expanded, s.selected, s.pressed, s.disabled, s.modal)
     let (ctrl_id, act_id) = match (view_app.v, tree_said_ids.get(s.id)) {
       (Some(vtree), Some(nid)) =>
@@ -439,29 +522,34 @@ pub fn Ctx::a11y_lines(self : Ctx) -> String {
         }
       _ => (0, 0)
     }
-    let fields = [
-      n.to_string(),
-      parent.to_string(),
-      s.id.to_string(),
-      (s.role).to_string(),
-      if s.focused { a11y_focused_flags(flags) } else { flags },
-      a11y_length(a11y_at(x)),
-      a11y_length(a11y_at(y)),
-      a11y_length(a11y_at(w)),
-      a11y_length(a11y_at(h)),
-      a11y_clean(s.label),
-      a11y_clean(s.value),
-      a11y_clean(s.description),
-      lo,
-      at,
-      hi,
-      a11y_actions(s.actions),
-    ]
-    if ctrl_id > 0 || act_id > 0 {
-      fields.push(if ctrl_id > 0 { ctrl_id.to_string() } else { "" })
-      fields.push(if act_id > 0 { act_id.to_string() } else { "" })
-    }
-    sb.write_string(fields.join(a11y_sep))
+    a11y_write_int(sb, n)
+    sb.write_char(a11y_sep_char)
+    a11y_write_int(sb, parent)
+    sb.write_char(a11y_sep_char)
+    a11y_write_int(sb, s.id)
+    sb.write_char(a11y_sep_char)
+    sb.write_string((s.role).to_string())
+    sb.write_char(a11y_sep_char)
+    sb.write_string(if s.focused { a11y_focused_flags(flags) } else { flags })
+    sb.write_char(a11y_sep_char)
+    a11y_write_length(sb, a11y_at(x))
+    sb.write_char(a11y_sep_char)
+    a11y_write_length(sb, a11y_at(y))
+    sb.write_char(a11y_sep_char)
+    a11y_write_length(sb, a11y_at(w))
+    sb.write_char(a11y_sep_char)
+    a11y_write_length(sb, a11y_at(h))
+    sb.write_char(a11y_sep_char)
+    sb.write_string(a11y_clean(s.label))
+    sb.write_char(a11y_sep_char)
+    sb.write_string(a11y_clean(s.value))
+    sb.write_char(a11y_sep_char)
+    sb.write_string(a11y_clean(s.description))
+    sb.write_char(a11y_sep_char)
+    a11y_write_range(sb, s.range)
+    sb.write_char(a11y_sep_char)
+    sb.write_string(a11y_actions(s.actions))
+    a11y_write_refs(sb, ctrl_id, act_id)
     sb.write_char('\n')
   }
   sb.to_string()
@@ -469,6 +557,9 @@ pub fn Ctx::a11y_lines(self : Ctx) -> String {
 
 ///|
 fn a11y_flags(check : Option[view::Check], expanded : Option[Bool], selected : Option[Bool], pressed : Option[Bool], disabled : Bool, modal : Bool) -> String {
+  if check is Option::None && expanded is Option::None && selected != Some(true) && pressed is Option::None && !disabled && !modal {
+    return ""
+  }
   let sb = StringBuilder()
   match check {
     Some(view::Check::Off) => sb.write_string("c")
@@ -499,21 +590,71 @@ fn a11y_flags(check : Option[view::Check], expanded : Option[Bool], selected : O
 }
 
 ///|
+fn a11y_action_char(a : view::Action) -> Char {
+  match a {
+    .Activate => 'a'
+    view::Action::Increment => 'i'
+    view::Action::Decrement => 'd'
+    .Expand => 'e'
+    .Collapse => 'c'
+    .Dismiss => 'x'
+    view::Action::Focus => 'f'
+    .SetText(_) => 't'
+  }
+}
+
+///|
 fn a11y_actions(actions : Array[view::Action]) -> String {
+  if actions.is_empty() {
+    return ""
+  }
   let sb = StringBuilder()
   for a in actions {
-    sb.write_string(
-      match a {
-        .Activate => "a"
-        view::Action::Increment => "i"
-        view::Action::Decrement => "d"
-        .Expand => "e"
-        .Collapse => "c"
-        .Dismiss => "x"
-        view::Action::Focus => "f"
-        .SetText(_) => "t"
-      },
-    )
+    sb.write_char(a11y_action_char(a))
+  }
+  sb.to_string()
+}
+
+///|
+fn a11y_actions_for(base : Array[view::Action], disabled : Bool, presses : Bool, focus : Bool) -> String {
+  if disabled || base.is_empty() {
+    let add_a = !disabled && presses
+    if add_a {
+      return if focus { "af" } else { "a" }
+    }
+    return if focus { "f" } else { "" }
+  }
+  if base.length() == 1 {
+    match base[0] {
+      .SetText(_) =>
+        return if presses {
+          if focus { "taf" } else { "ta" }
+        } else if focus {
+          "tf"
+        } else {
+          "t"
+        }
+      .Activate => return if focus { "af" } else { "a" }
+      view::Action::Focus => return if presses { "fa" } else { "f" }
+      _ => ()
+    }
+  }
+  let sb = StringBuilder()
+  let mut has_activate = false
+  let mut has_focus = false
+  for a in base {
+    if a is .Activate {
+      has_activate = true
+    } else if a is view::Action::Focus {
+      has_focus = true
+    }
+    sb.write_char(a11y_action_char(a))
+  }
+  if presses && !has_activate {
+    sb.write_char('a')
+  }
+  if focus && !has_focus {
+    sb.write_char('f')
   }
   sb.to_string()
 }
@@ -529,12 +670,6 @@ fn a11y_clean(s : String) -> String {
     sb.write_char(if ch == '\n' || ch == '\u{1F}' { ' ' } else { ch })
   } }
   sb.to_string()
-}
-
-///|
-/// A place or a size written: to a thousandth of a point, as no screen shows finer.
-fn a11y_length(v : Double) -> String {
-  a11y_num((v * 1000.0).round() / 1000.0)
 }
 
 ///|
@@ -576,7 +711,14 @@ fn Ctx::a11y_after_paint(self : Ctx) -> Unit {
   let changed = if full {
     nodes
   } else {
-    collections::arr_filter(nodes, fn(n) { told.mirror.nodes.get(n.id) != Some(n) })
+    let out : Array[A11yNode] = []
+    for n in nodes {
+      match told.mirror.nodes.get(n.id) {
+        Some(prev) if prev == n => continue
+        _ => out.push(n)
+      }
+    }
+    out
   }
   if !full && changed.is_empty() && focus == told.mirror.focus {
     return
@@ -663,18 +805,31 @@ fn Ctx::a11y_old_focus(self : Ctx, old : Array[SemNode], out : Array[A11yNode]) 
 fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A11yNode]) -> Int {
   let told = self.a11y
   let (old, nodes_of) = self.semantics_old()
+  let has_old = !old.is_empty()
   // (each old widget's old view: its box's node, -1 the whole window, -2 what is over all of it at its root)
-  let owner = collections::arr_map(nodes_of, fn(i) { self.said_owner(i) })
-  let layer_of = collections::arr_map(nodes_of, fn(i) {
-    let mut r = i
-    while r >= 0 && r < self.count && self.nodes[r].parent > 0 {
-      r = self.nodes[r].parent
-    }
-    if r >= 0 && r < self.count && self.nodes[r].parent == 0 { self.old_layer_stack(0, r) } else { -1 }
-  })
-  let tree_modal = tree.modal_stack()
+  let owner : Array[Int] = if has_old {
+    collections::arr_map(nodes_of, fn(i) { self.said_owner(i) })
+  } else {
+    []
+  }
+  let layer_of : Array[Int] = if has_old {
+    collections::arr_map(nodes_of, fn(i) {
+      let mut r = i
+      while r >= 0 && r < self.count && self.nodes[r].parent > 0 {
+        r = self.nodes[r].parent
+      }
+      if r >= 0 && r < self.count && self.nodes[r].parent == 0 { self.old_layer_stack(0, r) } else { -1 }
+    })
+  } else {
+    []
+  }
+  let tree_modal = if has_old { tree.modal_stack() } else { -1 }
   let old_modal = self.old_modal_stack()
-  let names : A11yNames = A11yNames::{ used: collections::ordered_map_new(), seen: collections::ordered_map_new() }
+  let names : Option[A11yNames] = if has_old {
+    Some(A11yNames::{ used: collections::ordered_map_new(), seen: collections::ordered_map_new() })
+  } else {
+    Option::None
+  }
   let island_rect = fn(k : Int) {
     match self.island_now(nodes_of[k]) {
       Some((px, py, qx, qy, sc)) => {
@@ -694,6 +849,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
   // what an old view hosted in node `h` says, under node `top` (its number; `named` the nearest of use of its own's):
   // the numbers of what `top` holds of it
   let hosts = fn(h : view::NodeId, top : Int, named : Int, top_at : (Double, Double)) {
+    guard names is Some(nm) else { return [] }
     let mine = match old_boxes.get(h) {
       Some(_) => h.at
       Option::None => -1
@@ -705,17 +861,22 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
       }
     }
     let hide = !tree.allows(h)
-    a11y_olds(old, ks, top, named, top_at, fn(_) { hide }, !tree.takes_presses(h), island_rect, names, out)
+    a11y_olds(old, ks, top, named, top_at, fn(_) { hide }, !tree.takes_presses(h), island_rect, nm, out)
   }
   let held_by = fn(kids : Array[view::SaidKid], top : Int, named : Int, top_at : (Double, Double)) {
-    let nums : Array[Int] = []
+    if kids.is_empty() {
+      return []
+    }
+    let nums : Array[Int] = Array::with_capacity(kids.length())
     for kid in kids {
       match kid {
         .Entry(id) => nums.push(a11y_tree_num(id))
         .Hosts(h) =>
-        { for n in hosts(h, top, named, top_at) {
-          nums.push(n)
-        } }
+          if has_old {
+            for n in hosts(h, top, named, top_at) {
+              nums.push(n)
+            }
+          }
       }
     }
     nums
@@ -756,8 +917,9 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
     active_descendant: 0,
   }
   out.push(root)
-  let put = Array::make(old.length(), false)
+  let put : Array[Bool] = if has_old { Array::make(old.length(), false) } else { [] }
   let layers_under = fn(stack : Int) {
+    guard names is Some(nm) else { return }
     let ks : Array[Int] = []
     for k in 0..<old.length() {
       if owner[k] == -2 && !put[k] && layer_of[k] < stack {
@@ -766,21 +928,23 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
       }
     }
     if ks.length() > 0 {
-      for n in a11y_olds(old, ks, 0, 0, (0.0, 0.0), fn(k) { layer_of[k] < tree_modal }, false, fn(k) { old[k].rect }, names, out) {
+      for n in a11y_olds(old, ks, 0, 0, (0.0, 0.0), fn(k) { layer_of[k] < tree_modal }, false, fn(k) { old[k].rect }, nm, out) {
         root.kids.push(n)
       }
     }
   }
   for one in told.root {
     let (stack, kids) = one
-    if stack >= 0 {
+    if has_old && stack >= 0 {
       layers_under(stack)
     }
     for n in held_by(kids, 0, 0, (0.0, 0.0)) {
       root.kids.push(n)
     }
   }
-  layers_under(2147483647)
+  if has_old {
+    layers_under(2147483647)
+  }
   // what of the tree's the pass found, each after what holds it
   for e in pass.entries {
     let n = a11y_tree_num(e.id)
@@ -793,8 +957,8 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
     }
     let named = if e.said is None { holder_named } else { n }
     told.named.set(n, named)
-    let (x, y, w, h) = match tree.drawn_of(e.id, drawn=true) {
-      Some(dr) => (dr.x, dr.y, dr.w, dr.h)
+    let (x, y, w, h) = match tree.drawn_bounds(e.id, drawn=true) {
+      Some(b) => b
       Option::None => e.rect
     }
     let ax = a11y_at(x)
@@ -812,20 +976,6 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
     }
     let node : A11yNode = match e.said {
       Some(s) => {
-        // (what can be done to it, of what it said or would: Activate where a press does something, Focus where it can
-        // take the focus)
-        let actions : Array[view::Action] = []
-        if !e.disabled {
-          for a in s.actions {
-            actions.push(a)
-          }
-          if e.presses && !collections::arr_iter(actions).any(fn(a) { a is .Activate }) {
-            actions.push(.Activate)
-          }
-        }
-        if e.focus && !collections::arr_iter(actions).any(fn(a) { a is view::Action::Focus }) {
-          actions.push(view::Action::Focus)
-        }
         if s.controls is Some(_) || s.active_descendant is Some(_) {
           told.refs.set(n, true)
         } else {
@@ -843,7 +993,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
           value: a11y_clean(s.value),
           description: a11y_clean(s.description),
           range: s.range,
-          actions: a11y_actions(actions),
+          actions: a11y_actions_for(s.actions, e.disabled, e.presses, e.focus),
           widget: tree_said_id(e.id),
           kids: kids,
           controls: a11y_resolve_tree_ref(tree, s.controls, old_modal),
@@ -921,10 +1071,17 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
     Some(id) =>
     if tree.holds(tree.root().id(), id) && tree.reads_out(id) && tree.stack_of(id) > old_modal {
       let n = a11y_tree_num(id)
-      if told.mirror.nodes.contains(n) || collections::arr_iter(out).any(fn(o) { o.id == n }) {
+      if told.mirror.nodes.contains(n) {
         n
       } else {
-        0
+        let mut found = false
+        for o in out {
+          if o.id == n {
+            found = true
+            break
+          }
+        }
+        if found { n } else { 0 }
       }
     } else {
       0
@@ -1176,31 +1333,35 @@ fn a11y_mirror_lines_put(sb_cap_1 : StringBuilder, self_cap_2 : A11yMirror, k : 
   let y = py + n.y
   let own = !n.flags.contains("v")
   if own && k != 0 {
-    let (lo, at, hi) = a11y_range(n.range)
     let flags = if self_cap_2.focus == k { a11y_focused_flags(n.flags) } else { n.flags }
-    let fields = [
-      k.to_string(),
-      holder.to_string(),
-      n.widget.to_string(),
-      n.role,
-      flags,
-      a11y_length(x),
-      a11y_length(y),
-      a11y_length(n.w),
-      a11y_length(n.h),
-      n.label,
-      n.value,
-      n.description,
-      lo,
-      at,
-      hi,
-      n.actions,
-    ]
-    if n.controls > 0 || n.active_descendant > 0 {
-      fields.push(if n.controls > 0 { n.controls.to_string() } else { "" })
-      fields.push(if n.active_descendant > 0 { n.active_descendant.to_string() } else { "" })
-    }
-    sb_cap_1.write_string(fields.join(a11y_sep))
+    a11y_write_int(sb_cap_1, k)
+    sb_cap_1.write_char(a11y_sep_char)
+    a11y_write_int(sb_cap_1, holder)
+    sb_cap_1.write_char(a11y_sep_char)
+    a11y_write_int(sb_cap_1, n.widget)
+    sb_cap_1.write_char(a11y_sep_char)
+    sb_cap_1.write_string(n.role)
+    sb_cap_1.write_char(a11y_sep_char)
+    sb_cap_1.write_string(flags)
+    sb_cap_1.write_char(a11y_sep_char)
+    a11y_write_length(sb_cap_1, x)
+    sb_cap_1.write_char(a11y_sep_char)
+    a11y_write_length(sb_cap_1, y)
+    sb_cap_1.write_char(a11y_sep_char)
+    a11y_write_length(sb_cap_1, n.w)
+    sb_cap_1.write_char(a11y_sep_char)
+    a11y_write_length(sb_cap_1, n.h)
+    sb_cap_1.write_char(a11y_sep_char)
+    sb_cap_1.write_string(n.label)
+    sb_cap_1.write_char(a11y_sep_char)
+    sb_cap_1.write_string(n.value)
+    sb_cap_1.write_char(a11y_sep_char)
+    sb_cap_1.write_string(n.description)
+    sb_cap_1.write_char(a11y_sep_char)
+    a11y_write_range(sb_cap_1, n.range)
+    sb_cap_1.write_char(a11y_sep_char)
+    sb_cap_1.write_string(n.actions)
+    a11y_write_refs(sb_cap_1, n.controls, n.active_descendant)
     sb_cap_1.write_char('\n')
   }
   let next = if own && k != 0 { k } else { holder }

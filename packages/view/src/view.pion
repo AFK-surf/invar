@@ -18720,6 +18720,23 @@ pub fn Tree::drawn_place(self : Tree, id : NodeId) -> Option[(Double, Double, Do
 }
 
 ///|
+/// Drawn bounds `(x, y, w, h)` of node `id` matching `Tree::drawn_of(id, drawn=drawn)` without materializing `Content` or `Drawn`.
+pub fn Tree::drawn_bounds(self : Tree, id : NodeId, drawn? : Bool) -> Option[(Double, Double, Double, Double)] {
+  let drawn = drawn.unwrap_or(false)
+  if id.at < 0 || id.at >= self.nodes.length() {
+    return Option::None
+  }
+  let n = self.nodes[id.at]
+  guard n.live && n.gen == id.gen && n.content_ready() && self.held_from_root(id.at) && !self.out_at(id.at) else { return Option::None }
+  let (x, y, _, s) = self.projected(id.at, drawn=drawn)
+  let (nw, nh) = match n.content {
+    Some(c) => (c.w, c.h)
+    Option::None => (n.lw, n.lh)
+  }
+  Some((x, y, nw * s, nh * s))
+}
+
+///|
 /// Where node `at` is drawn in the window, how opaque and how big (its scale and its holders'), as it was last placed:
 /// composed from the window down as each_drawn_scaled composes it (a slot adds nothing of its own). The one way the
 /// window's terms and a node's are told apart: where it is drawn, where it takes a finger, where it is read out.

@@ -13,6 +13,7 @@ import "view"
 ///| Emitted in deterministic dependency order to guarantee initialization safety.
 
 let a11y_sep : String = "\u{1F}"
+let a11y_sep_char : Char = '\u{1F}'
 
 let agent_confirms : collections::OrderedMap[view::NodeId, String] = collections::ordered_map_new()
 
