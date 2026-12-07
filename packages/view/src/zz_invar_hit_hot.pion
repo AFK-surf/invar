@@ -278,6 +278,36 @@ fn Tree::each_drawn_found(self : Tree, f : (Content, Double, Double, Double, Dou
 }
 
 ///|
+/// Zero-Content twin of `Tree::each_drawn_found` delivering node slot index `at : Int` directly for hot hit-tests.
+fn Tree::each_drawn_found_nodes(self : Tree, f : (Int, Double, Double, Double, Double) -> Unit, x : Double, y : Double, wheels? : Bool) -> Unit {
+  let wheels = match wheels { Some(v) => v, None => false }
+  let g = fn(_ : Int, _ : Int, at : Int, cx : Double, cy : Double, a : Double, s : Double, _ : Double, _ : Double) -> Bool {
+    f(at, cx, cy, a, s)
+    false
+  }
+  if hit_walk_whole.v {
+    if wheels {
+      self.each_drawn_nodes_in_order(g)
+    } else {
+      self.each_drawn_nodes_in_order(g, inputs_only=true)
+    }
+    return
+  }
+  if wheels {
+    let aux = self.perf_aux()
+    if aux.wheel_walking > 0 {
+      self.each_drawn_nodes_in_order(g, point=(x, y))
+      return
+    }
+    aux.wheel_walking = aux.wheel_walking + 1
+    self.each_drawn_nodes_in_order(g, inputs_only=true, wheels=true, point=(x, y))
+    aux.wheel_walking = aux.wheel_walking - 1
+  } else {
+    self.each_drawn_nodes_in_order(g, inputs_only=true, point=(x, y))
+  }
+}
+
+///|
 /// Whether anything of the tree is on a flight's way or a shared move now (the walk then draws each node on
 /// it where its flight has it, not where what holds it is: `Tree::each_drawn_in_order`'s `flying` and
 /// `has_shared_moving`). What passes over whole what lies past its clip as it paints (ui's viewport skip) passes over

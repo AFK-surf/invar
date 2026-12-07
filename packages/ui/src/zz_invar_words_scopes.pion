@@ -191,11 +191,11 @@ fn WordsRegion::held_by_scope(self : WordsRegion, id : view::NodeId) -> Bool {
 /// Where `c` cuts what it holds (View::clips), each node it holds is seen in what each held by it directly is
 /// (Tree::seen_bounds: all that cuts it, `c` with it, alike for every one of them) or less; the point outside that, none
 /// of them is found. Asked of nodes cutting something alone: no other node pays for it.
-fn WordsRegion::cuts_away(self : WordsRegion, c : view::Content, x : Double, y : Double) -> Bool {
-  if self.flying || !c.clips || self.tree.held_count(c.id) == 0 {
+fn WordsRegion::cuts_away_at(self : WordsRegion, id : view::NodeId, clips : Bool, x : Double, y : Double) -> Bool {
+  if self.flying || !clips || self.tree.held_count(id) == 0 {
     return false
   }
-  guard self.tree.view_of(c.id) is Some(v) else { return false }
+  guard self.tree.view_of(id) is Some(v) else { return false }
   let kids = v.kids()
   if kids.is_empty() {
     return false

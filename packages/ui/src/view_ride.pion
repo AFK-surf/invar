@@ -850,10 +850,6 @@ fn Ctx::ride_begin_at(self : Ctx, id : view::NodeId, w : Double, h : Double, rev
   })
 }
 
-fn Ctx::ride_begin(self : Ctx, c : view::Content, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, clips : Int, rings : Int, island? : Bool, holder? : Bool) -> Unit {
-  self.ride_begin_at(c.id, c.w, c.h, rev, x, y, a, ux, uy, clips, rings, island=island.unwrap_or(false), holder=holder.unwrap_or(false))
-}
-
 ///|
 /// What holds what was being drawn to be kept (`r`, ended now) kept with all it drew, as were it drawn there: what
 /// spoiled it spoils that (an old view is never kept but as its own); as many nodes, as far as it reaches, what of it
@@ -1056,10 +1052,6 @@ fn ride_node_at(id : view::NodeId, w : Double, h : Double, hosted : Bool, bones 
   r.y1 = dmax(r.y1, y + h * s)
 }
 
-fn ride_node(c : view::Content, x : Double, y : Double, s : Double, moved_not : Bool) -> Unit {
-  ride_node_at(c.id, c.w, c.h, c.hosted, c.bones, c.glass is Some(_), x, y, s, moved_not)
-}
-
 ///|
 /// Content `c`'s picture drawn here (`seen`), or, one not seen, asked for (Ctx::view_unseen); of the row being drawn,
 /// what it draws anew each time, where it was among its instances kept (no closure made for it: one a node); of the
@@ -1147,10 +1139,6 @@ fn Ctx::ride_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, hoste
     }
   }
   Some(k)
-}
-
-fn Ctx::ride_kept_for(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double) -> Option[RideKept] {
-  self.ride_kept_for_at(tree, c.id, c.hosted, x, y, a, s, ux, uy)
 }
 
 ///|
@@ -1957,7 +1945,8 @@ fn ride_note_cycling(tree : view::Tree, id : view::NodeId) -> Unit {
 /// it is gone through, as a rapidly updating text node does on every edit; a box drawing a ground alone is not worth
 /// keeping); not an old view, in its bones, glass, what a column scrolls by its offset alone, nor what was found holding
 /// such (ride_unkept). Each node gone through is marked so; one that changed lets go of what it kept.
-fn ride_holder_at(tree : view::Tree, node_at : Int, id : view::NodeId, hosted : Bool, bones : Int64, has_glass : Bool, rev : Int, x : Double, y : Double, a : Double) -> Bool {
+fn ride_holder_at(tree : view::Tree, p : view::PaintNode, rev : Int, x : Double, y : Double, a : Double) -> Bool {
+  let id = p.id
   let cat = id.at
   let cgen = id.gen
   let now = tree.drawn_rev(id)
@@ -1968,31 +1957,11 @@ fn ride_holder_at(tree : view::Tree, node_at : Int, id : view::NodeId, hosted : 
     }
     return false
   }
-  !hosted &&
-  bones == 0L &&
-  !has_glass &&
+  !p.hosted &&
+  p.bones == 0L &&
+  !p.has_glass &&
   !ride_unkept.contains_at(cat, cgen) &&
-  (tree.paint_has_words_or_runs_at(node_at) || tree.held_count(id) >= 2) &&
-  tree.scroll_off_by(id) < 0
-}
-
-fn ride_holder(tree : view::Tree, c : view::Content, rev : Int, x : Double, y : Double, a : Double) -> Bool {
-  let id = c.id
-  let cat = id.at
-  let cgen = id.gen
-  let now = tree.drawn_rev(id)
-  let same = ride_walked_by(id, rev, now, x, y, a)
-  if same < ride_holder_after {
-    if same == 0 && ride_kept.contains_at(cat, cgen) {
-      ride_let_go(id)
-    }
-    return false
-  }
-  !c.hosted &&
-  c.bones == 0L &&
-  c.glass is Option::None &&
-  !ride_unkept.contains_at(cat, cgen) &&
-  (c.words != "" || !c.runs.is_empty() || tree.held_count(id) >= 2) &&
+  (p.has_words_or_runs || tree.held_count(id) >= 2) &&
   tree.scroll_off_by(id) < 0
 }
 
@@ -2041,10 +2010,6 @@ fn ride_may_wh(w : Double, h : Double, x : Double, y : Double) -> Bool {
   ride_side(y, y + h, clip_stack[k + 1], clip_stack[k + 3]) == 0
 }
 
-fn ride_may(c : view::Content, x : Double, y : Double) -> Bool {
-  ride_may_wh(c.w, c.h, x, y)
-}
-
 ///|
 /// Where what reaches from `a0` to `a1` one way is against a clip from `c0` to `c1` that way: 0 wholly within it, 1 wholly
 /// before it, 2 wholly past it, -1 across an edge of it (or on one).
@@ -2084,10 +2049,6 @@ struct IslandWatch {
 /// each frame then: not kept to be drawn again).
 fn island_rides_at(id : view::NodeId, hosted : Bool, bones : Int64) -> Bool {
   hosted && !old_whole.v && bones == 0L && !old_lists_moved.v && old_box_of.get(id) is Option::Some(_)
-}
-
-fn island_rides(c : view::Content) -> Bool {
-  island_rides_at(c.id, c.hosted, c.bones)
 }
 
 ///|
@@ -2293,10 +2254,6 @@ fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x
     kept: empty_ride_kept,
     pictures: empty_ride_spots,
   }))
-}
-
-fn Ctx::list_ride_begin(self : Ctx, c : view::Content, by : Int, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, dx : Double, dy : Double, clips : Int, rings : Int) -> Unit {
-  self.list_ride_begin_at(c.id, by, rev, x, y, a, ux, uy, s, dx, dy, clips, rings)
 }
 
 ///|
@@ -2888,10 +2845,6 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
   } else {
     Option::None
   }
-}
-
-fn Ctx::list_kept_for(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double) -> Option[RideKept] {
-  self.list_kept_for_at(tree, c.id, x, y, a, ux, uy, s)
 }
 
 ///|

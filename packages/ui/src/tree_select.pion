@@ -619,23 +619,22 @@ fn tree_sels(finger? : Bool) -> Array[SelTarget] {
       // no node lending a scope, nothing to find: no walk; what holds none of it passed over whole
       // (zz_invar_words_scopes.pion)
       guard words_region_of(tree) is Some(region) else { return out }
-      tree.each_drawn_laid_or_past_ord(fn(ord, c, x, y, a, s, _, _) {
+      tree.each_drawn_words_nodes_ord(fn(ord, node_at, cid, cw, ch, _clips, has_runs, x, y, a, s) {
         words_scope_seen.v = words_scope_seen.v + 1
-        if ord >= region.inside_until && region.skips(ord, c.id) {
+        if ord >= region.inside_until && region.skips(ord, cid) {
           return true
         }
-        if c.runs.is_empty() || a <= 0.0 || !tree.allows(c.id) {
+        if !has_runs || a <= 0.0 || !tree.allows(cid) {
           return false
         }
-        match tree.view_of(c.id) {
-          // (where its words are picked, by the picker that picks them: not where a block in it was lent another)
+        match tree.view_of(cid) {
           // (where its words are picked, by the picker that picks them: not where a block in it was lent another)
           Some(v) if v.lent(words_picks) is Some(scope_id) && collections::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) => {
-            let (bx0, by0, bx1, by1) = tree.seen_bounds(c.id)
+            let (bx0, by0, bx1, by1) = tree.seen_bounds(cid)
             let x0 = dmax(x, bx0)
             let y0 = dmax(y, by0)
-            let x1 = dmin(x + c.w * s, bx1)
-            let y1 = dmin(y + c.h * s, by1)
+            let x1 = dmin(x + cw * s, bx1)
+            let y1 = dmin(y + ch * s, by1)
             let (hx0, hy0, hx1, hy1) = match collections::opt_bind(v.lent(words_hit_boxes), fn(bid) { tree.view_of(bid) }) {
               Some(box_v) => tree_seen_box(tree, box_v)
               None => (x0, y0, x1, y1)
@@ -643,7 +642,8 @@ fn tree_sels(finger? : Bool) -> Array[SelTarget] {
             if (hx1 <= hx0 || hy1 <= hy0) && (x1 <= x0 || y1 <= y0) {
               return false
             }
-            let (r, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, c.w, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular)
+            let c = tree.paint_content_at(node_at)
+            let (r, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, c.w, tree.words_scale_of(cid), kept=c.words_breaks, tabular=c.words_tabular)
             let (place, row_depth) = tree_place_with_row(v)
             let base = tree_key(v)
             let of = v.lent(picked_ofs)
@@ -652,7 +652,7 @@ fn tree_sels(finger? : Bool) -> Array[SelTarget] {
             picked_shown_by(base, v, scope_id)
             out.push(SelTarget::{
               base: base,
-              layer: .TreeScope(tree.stack_of(c.id), scope_id),
+              layer: .TreeScope(tree.stack_of(cid), scope_id),
               island: Option::None,
               at: place,
               row_depth: row_depth,
@@ -815,25 +815,25 @@ fn tree_words_under(x : Double, y : Double, laid? : Bool) -> Bool {
   let seen = signals::ref_new(0)
   // (no marks made: nothing passed over by them, not asked of each node)
   let marked = region.marks is Some(_)
-  tree.each_drawn_laid_or_past_ord(fn(ord, c, cx, cy, a, s, _, _) {
+  tree.each_drawn_words_nodes_ord(fn(ord, _node_at, cid, cw, ch, clips, has_runs, cx, cy, a, s) {
     seen.v = seen.v + 1
     // (held by a scope gone through: nothing to ask, as cheap as the whole walk was for it)
-    if found.v || marked && ord >= region.inside_until && region.skips(ord, c.id) {
+    if found.v || marked && ord >= region.inside_until && region.skips(ord, cid) {
       return true
     }
     // (as the whole walk asked each, the same tests in the same order)
-    if !(c.runs.is_empty() || a <= 0.0 || !tree.allows(c.id)) &&
-      !(x < cx || y < cy || x >= cx + c.w * s || y >= cy + c.h * s) {
-      let (bx0, by0, bx1, by1) = tree.seen_bounds(c.id)
+    if has_runs && a > 0.0 && tree.allows(cid) &&
+      !(x < cx || y < cy || x >= cx + cw * s || y >= cy + ch * s) {
+      let (bx0, by0, bx1, by1) = tree.seen_bounds(cid)
       if !(x < bx0 || y < by0 || x >= bx1 || y >= by1) {
-        match tree.view_of(c.id) {
+        match tree.view_of(cid) {
           Some(v) if v.lent(words_picks) is Some(_) && collections::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) =>
             found.v = true
           _ => ()
         }
       }
     }
-    found.v || c.clips && region.cuts_away(c, x, y)
+    found.v || clips && region.cuts_away_at(cid, clips, x, y)
   })
   words_scope_seen.v = words_scope_seen.v + seen.v
   found.v

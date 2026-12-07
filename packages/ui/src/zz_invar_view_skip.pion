@@ -117,45 +117,7 @@ fn view_skip_end() -> Unit {
 }
 
 ///|
-/// Writes the box the cull looks at for node `c` drawn at (x, y) as big as `s` (view_box_outside_clip's: its box,
-/// grown by its drop shadow's halo where it casts one) to `view_skip_scratch`.
-fn view_skip_box_of(c : view::Content, x : Double, y : Double, s : Double) -> Unit {
-  let mut x0 = x
-  let mut y0 = y
-  let mut x1 = x + c.w * s
-  let mut y1 = y + c.h * s
-  if (c.shadow.2 & 0xFFL) != 0L && c.shadow.0 != 0.0 {
-    let pad = c.shadow.0.abs() * 3.0 * s + 2.0
-    let sdy = c.shadow.1 * s
-    x0 = x0 - pad
-    x1 = x1 + pad
-    y0 = dmin(y0, y + sdy - pad)
-    y1 = dmax(y1, y + c.h * s + sdy + pad)
-  }
-  view_skip_scratch[0] = dmin(x0, x1)
-  view_skip_scratch[1] = dmin(y0, y1)
-  view_skip_scratch[2] = dmax(x0, x1)
-  view_skip_scratch[3] = dmax(y0, y1)
-}
-
-///|
-/// Whether node `c` (with the walk's paint flags `pflags`) may draw elsewhere than the box the cull looks at, draw
-/// apart from the frame's order, or move by the clock with no change counted: never passed over with what holds it.
-fn view_skip_special(tree : view::Tree, c : view::Content, pflags : Int, scrims : Bool) -> Bool {
-  (pflags & view_skip_flags) != 0 ||
-  c.hosted ||
-  c.glass is Some(_) ||
-  c.adaptive_ink ||
-  c.bones != 0L ||
-  c.blur > 0.0 ||
-  c.clips_self ||
-  c.ring.0 != 0.0 ||
-  c.halo.0 > 0.0 ||
-  (scrims && tree.scrim_of(c.id))
-}
-
-///|
-/// The paint flags of what is never passed over (view_skip_special): turned, its ground drawn in a box of its own,
+/// The paint flags of what is never passed over (view_skip_special_at): turned, its ground drawn in a box of its own,
 /// in the window's stack of layers, grown and cut, flying, a lens, fading or cut softly, stretched, a section's slot,
 /// over a scrim, its words edged.
 let view_skip_flags : Int = view::PAINT_TURN |
@@ -307,60 +269,20 @@ fn view_skip_plain_leaf(x : Double, y : Double, w : Double, h : Double, s : Doub
 }
 
 ///|
-/// Called by the walk at node `c` it goes through (drawn at (x, y) as big as `s`, its paint flags `pflags`): taken into
-/// what is being measured; itself measured from here where its box lies past the clip `k` and its prefetch margin, it
-/// holds anything and nothing of it changed since the paint before (what may be passed over next time).
-fn view_skip_enter(tree : view::Tree, c : view::Content, x : Double, y : Double, s : Double, pflags : Int, k : Int, scrims : Bool, unsteady : Bool) -> Unit {
-  view_skip_box_of(c, x, y, s)
-  let sb = view_skip_scratch
-  let x0 = sb[0]
-  let y0 = sb[1]
-  let x1 = sb[2]
-  let y1 = sb[3]
-  let open = view_skip_ids.length()
-  // (a node holding nothing kept no measure: passing over it alone saves nothing its cull does not; nor one changed
-  // since the paint before, just built or still changing: measured once it holds still, not on the frame that built it)
-  let far = k >= 0 &&
-  !view_near_clip(x0, y0, x1 - x0, y1 - y0, k, s) &&
-  tree.held_count(c.id) > 0 &&
-  tree.drawn_rev(c.id) < view_skip_paint_rev.v
-  if open == 0 && !far {
-    return
-  }
-  let special = view_skip_special(tree, c, pflags, scrims) || unsteady
-  let sp = if special { 1.0 } else { 0.0 }
-  if open > 0 {
-    // (drawn at another scale than what holds it being measured: that one never kept, its prefetch margin not this
-    // one's; this one kept on its own as it may be)
-    let apart = view_skip_meas[(open - 1) * 8 + 2] != s
-    view_skip_union(x0, y0, x1, y1, if apart { 1.0 } else { sp })
-  }
-  if far {
-    view_skip_ids.push(c.id)
-    let m = view_skip_meas
-    m.push(x)
-    m.push(y)
-    m.push(s)
-    m.push(x0)
-    m.push(y0)
-    m.push(x1)
-    m.push(y1)
-    m.push(sp)
-  }
-}
-
-fn view_skip_box_of_at(tree : view::Tree, node_at : Int, w : Double, h : Double, x : Double, y : Double, s : Double) -> Unit {
+/// Writes the box the cull looks at for node `p` drawn at (x, y) as big as `s` (view_box_outside_clip_at's:
+/// its box, grown by its drop shadow's halo where it casts one) to `view_skip_scratch`.
+fn view_skip_box_of_at(p : view::PaintNode, x : Double, y : Double, s : Double) -> Unit {
   let mut x0 = x
   let mut y0 = y
-  let mut x1 = x + w * s
-  let mut y1 = y + h * s
-  if tree.paint_has_shadow_at(node_at) {
-    let pad = tree.paint_shadow_blur_at(node_at).abs() * 3.0 * s + 2.0
-    let sdy = tree.paint_shadow_dy_at(node_at) * s
+  let mut x1 = x + p.w * s
+  let mut y1 = y + p.h * s
+  if p.has_shadow {
+    let pad = p.shadow_blur.abs() * 3.0 * s + 2.0
+    let sdy = p.shadow_dy * s
     x0 = x0 - pad
     x1 = x1 + pad
     y0 = dmin(y0, y + sdy - pad)
-    y1 = dmax(y1, y + h * s + sdy + pad)
+    y1 = dmax(y1, y + p.h * s + sdy + pad)
   }
   view_skip_scratch[0] = dmin(x0, x1)
   view_skip_scratch[1] = dmin(y0, y1)
@@ -368,27 +290,35 @@ fn view_skip_box_of_at(tree : view::Tree, node_at : Int, w : Double, h : Double,
   view_skip_scratch[3] = dmax(y0, y1)
 }
 
-fn view_skip_special_at(tree : view::Tree, node_at : Int, cid : view::NodeId, pflags : Int, scrims : Bool) -> Bool {
+///|
+/// Whether node `p` (with the walk's paint flags `pflags`) may draw elsewhere than the box the cull looks at,
+/// draw apart from the frame's order, or move by the clock with no change counted: never passed over with what holds it.
+fn view_skip_special_at(tree : view::Tree, p : view::PaintNode, pflags : Int, scrims : Bool) -> Bool {
   (pflags & view_skip_flags) != 0 ||
-  tree.paint_hosted_at(node_at) ||
-  tree.paint_has_glass_at(node_at) ||
-  tree.paint_adaptive_ink_at(node_at) ||
-  tree.paint_bones_at(node_at) != 0L ||
-  tree.paint_blur_at(node_at) > 0.0 ||
-  tree.paint_clips_self_at(node_at) ||
-  tree.paint_ring_w_at(node_at) != 0.0 ||
-  tree.paint_halo_w_at(node_at) > 0.0 ||
-  (scrims && tree.scrim_of(cid))
+  p.hosted ||
+  p.has_glass ||
+  p.adaptive_ink ||
+  p.bones != 0L ||
+  p.blur > 0.0 ||
+  p.clips_self ||
+  p.ring_w != 0.0 ||
+  p.halo_w > 0.0 ||
+  (scrims && tree.scrim_of(p.id))
 }
 
-fn view_skip_enter_at(tree : view::Tree, node_at : Int, cid : view::NodeId, w : Double, h : Double, x : Double, y : Double, s : Double, pflags : Int, k : Int, scrims : Bool, unsteady : Bool) -> Unit {
-  view_skip_box_of_at(tree, node_at, w, h, x, y, s)
+///|
+/// Called by the walk at node `p` it goes through (drawn at (x, y) as big as `s`, its paint flags `pflags`):
+/// taken into what is being measured; itself measured from here where its box lies past the clip `k` and its prefetch
+/// margin, it holds anything and nothing of it changed since the paint before (what may be passed over next time).
+fn view_skip_enter_at(tree : view::Tree, p : view::PaintNode, x : Double, y : Double, s : Double, pflags : Int, k : Int, scrims : Bool, unsteady : Bool) -> Unit {
+  view_skip_box_of_at(p, x, y, s)
   let sb = view_skip_scratch
   let x0 = sb[0]
   let y0 = sb[1]
   let x1 = sb[2]
   let y1 = sb[3]
   let open = view_skip_ids.length()
+  let cid = p.id
   let far = k >= 0 &&
   !view_near_clip(x0, y0, x1 - x0, y1 - y0, k, s) &&
   tree.held_count(cid) > 0 &&
@@ -396,7 +326,7 @@ fn view_skip_enter_at(tree : view::Tree, node_at : Int, cid : view::NodeId, w : 
   if open == 0 && !far {
     return
   }
-  let special = view_skip_special_at(tree, node_at, cid, pflags, scrims) || unsteady
+  let special = view_skip_special_at(tree, p, pflags, scrims) || unsteady
   let sp = if special { 1.0 } else { 0.0 }
   if open > 0 {
     let apart = view_skip_meas[(open - 1) * 8 + 2] != s

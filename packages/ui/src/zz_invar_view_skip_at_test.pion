@@ -215,6 +215,7 @@ test "view skip at: an old block keeps its leaf on the visitor path after moving
 }
 
 test "view skip at: a scroll viewport fade allows cold culling and closes at the next sibling" {
+  let leaves_per_row = 13
   let items = signals::signal(collections::arr_makei(3000, fn(i) { i }))
   let distant : Array[view::NodeId] = []
   let following : Array[view::NodeId] = []
@@ -225,7 +226,7 @@ test "view skip at: a scroll viewport fade allows cold culling and closes at the
       body.each(fn() { items.get() }, fn(i) { i }, fn(row, item) {
         let index = item.untracked()
         row.row(.Is(true)).height(.Is(Some(20.0))).shrink(.Is(0.0))
-        for _ in 0..<13 {
+        for _ in 0..<leaves_per_row {
           row.box(fn(leaf) {
             leaf.width(.Is(Some(8.0))).height(.Is(Some(8.0))).bg(0x336699FFL)
             if index >= 25 { distant.push(leaf.id()) }
@@ -252,9 +253,9 @@ test "view skip at: a scroll viewport fade allows cold culling and closes at the
   let plain_delta = view_skip_plain_passed.v - plain0
   let passed_delta = view_skip_passed.v - passed0
   debug_assert(passed_delta + plain_delta >= distant.length() + following.length() - 1, "offscreen scroll rows/leaves pruned under viewport fade (passed=\{passed_delta}, plain=\{plain_delta})")
-  // Every pruned offscreen row contributes 13 leaves; among the 4 following siblings, following[0] visits to close
-  // the viewport fade/clip and following[1..3] (3 leaves) are pruned.
-  debug_assert(plain_delta >= following.length() - 1 && (plain_delta - (following.length() - 1)) % 13 == 0, "first sibling visits to close viewport scopes while later siblings prune (passed=\{passed_delta}, plain=\{plain_delta})")
+  // Every pruned offscreen row contributes `leaves_per_row` leaves; among the following siblings, following[0] visits
+  // to close the viewport fade/clip and following[1..] are pruned.
+  debug_assert(plain_delta >= following.length() - 1 && (plain_delta - (following.length() - 1)) % leaves_per_row == 0, "first sibling visits to close viewport scopes while later siblings prune (passed=\{passed_delta}, plain=\{plain_delta})")
   for id in distant {
     debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "leaves under the fade stay out of snapshot admission")
   }

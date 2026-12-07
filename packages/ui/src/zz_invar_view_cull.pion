@@ -35,37 +35,21 @@ fn view_near_clip(x : Double, y : Double, w : Double, h : Double, k : Int, s : D
   !(x > cx1 + mx || y > cy1 + my || x + w < cx0 - mx || y + h < cy0 - my)
 }
 
-/// Returns whether node `c` at `(x, y)` scaled by `s` — expanded by its drop shadow halo
+/// Returns whether node `p` at `(x, y)` scaled by `s` — expanded by its drop shadow halo
 /// (`3 * |blur| * s + 2` around `(x, y + dy * s, w * s, h * s)`, matching Metal and GLES
 /// shadow quad expansion) when it casts a shadow — lies wholly outside `clip_stack[k..k+4]`.
-fn view_box_outside_clip(c : view::Content, x : Double, y : Double, s : Double, k : Int) -> Bool {
+fn view_box_outside_clip_at(p : view::PaintNode, x : Double, y : Double, s : Double, k : Int) -> Bool {
   let mut x0 = x
   let mut y0 = y
-  let mut x1 = x + c.w * s
-  let mut y1 = y + c.h * s
-  if (c.shadow.2 & 0xFFL) != 0L && c.shadow.0 != 0.0 {
-    let pad = c.shadow.0.abs() * 3.0 * s + 2.0
-    let sdy = c.shadow.1 * s
+  let mut x1 = x + p.w * s
+  let mut y1 = y + p.h * s
+  if p.has_shadow {
+    let pad = p.shadow_blur.abs() * 3.0 * s + 2.0
+    let sdy = p.shadow_dy * s
     x0 = x0 - pad
     x1 = x1 + pad
     y0 = dmin(y0, y + sdy - pad)
-    y1 = dmax(y1, y + c.h * s + sdy + pad)
-  }
-  x0 > clip_stack[k + 2] || y0 > clip_stack[k + 3] || x1 < clip_stack[k] || y1 < clip_stack[k + 1]
-}
-
-fn view_box_outside_clip_at(tree : view::Tree, node_at : Int, w : Double, h : Double, x : Double, y : Double, s : Double, k : Int) -> Bool {
-  let mut x0 = x
-  let mut y0 = y
-  let mut x1 = x + w * s
-  let mut y1 = y + h * s
-  if tree.paint_has_shadow_at(node_at) {
-    let pad = tree.paint_shadow_blur_at(node_at).abs() * 3.0 * s + 2.0
-    let sdy = tree.paint_shadow_dy_at(node_at) * s
-    x0 = x0 - pad
-    x1 = x1 + pad
-    y0 = dmin(y0, y + sdy - pad)
-    y1 = dmax(y1, y + h * s + sdy + pad)
+    y1 = dmax(y1, y + p.h * s + sdy + pad)
   }
   x0 > clip_stack[k + 2] || y0 > clip_stack[k + 3] || x1 < clip_stack[k] || y1 < clip_stack[k + 1]
 }

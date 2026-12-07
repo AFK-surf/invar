@@ -93,7 +93,7 @@ test "perf90: push_node_clip returns exact height across way 0..3 and reshaped g
   pop_clip()
   // Zero-Content push_node_clip_at matches push_node_clip for default way (1) and explicit clips(Is(true)) (way 0, plain + reshaped).
   push_unclipped()
-  let got_at_def = push_node_clip_at(tree, c0.id.at, c0.w, view::ground_as_laid, 24.0, 40.0, h, s)
+  let got_at_def = push_node_clip_at(view::PaintNode::of_content(c0), view::ground_as_laid, 24.0, 40.0, h, s)
   u90_check(got_at_def == h, "push_node_clip_at default return h")
   let ckad = clip_top()
   u90_check(clip_stack[ckad] == 24.0 - clip_way_open && clip_stack[ckad + 1] == 40.0 && clip_stack[ckad + 2] == 144.0 + clip_way_open && clip_stack[ckad + 3] == 120.0, "push_node_clip_at default way=1 box")
@@ -109,28 +109,29 @@ test "perf90: push_node_clip returns exact height across way 0..3 and reshaped g
     |> ignore
   })
   tree0.frame(200.0, 200.0, now=0.0)
-  let mut c_at0 = -1
-  tree0.each_drawn_laid(fn(c, _, _, _, _, _, _) {
-    if c.id.at != 0 {
-      c_at0 = c.id.at
+  let mut p0_seen = false
+  tree0.each_drawn_paint_nodes_ord(fn(_, _, p, _, _, _, _, _, _) {
+    if p.id.at != 0 {
+      p0_seen = true
+      push_unclipped()
+      let got_at0 = push_node_clip_at(p, view::ground_as_laid, 24.0, 40.0, h, s)
+      u90_check(got_at0 == h, "push_node_clip_at way=0 plain return h")
+      let cka0 = clip_top()
+      u90_check(clip_stack[cka0] == 24.0 && clip_stack[cka0 + 1] == 40.0 && clip_stack[cka0 + 2] == 144.0 && clip_stack[cka0 + 3] == 120.0, "push_node_clip_at way=0 plain box")
+      u90_check(clip_stack[cka0 + 4] == 8.0 && clip_stack[cka0 + 5] == 8.0 && clip_stack[cka0 + 6] == 8.0 && clip_stack[cka0 + 7] == 8.0, "push_node_clip_at way=0 plain radius")
+      pop_clip()
+      pop_clip()
+      push_unclipped()
+      let got_at_r = push_node_clip_at(p, reshaped, 24.0, 40.0, h, s)
+      u90_check(got_at_r == h, "push_node_clip_at way=0 reshaped return h")
+      let ckar = clip_top()
+      u90_check(clip_stack[ckar] == 28.0 && clip_stack[ckar + 1] == 46.0 && clip_stack[ckar + 2] == 138.0 && clip_stack[ckar + 3] == 118.0, "push_node_clip_at way=0 reshaped box")
+      u90_check(clip_stack[ckar + 4] == 3.0 && clip_stack[ckar + 5] == 4.0 && clip_stack[ckar + 6] == 5.0 && clip_stack[ckar + 7] == 6.0, "push_node_clip_at way=0 reshaped corners")
+      pop_clip()
+      pop_clip()
     }
+    false
   })
-  u90_check(c_at0 > 0, "expected clipped child node")
-  push_unclipped()
-  let got_at0 = push_node_clip_at(tree0, c_at0, 120.0, view::ground_as_laid, 24.0, 40.0, h, s)
-  u90_check(got_at0 == h, "push_node_clip_at way=0 plain return h")
-  let cka0 = clip_top()
-  u90_check(clip_stack[cka0] == 24.0 && clip_stack[cka0 + 1] == 40.0 && clip_stack[cka0 + 2] == 144.0 && clip_stack[cka0 + 3] == 120.0, "push_node_clip_at way=0 plain box")
-  u90_check(clip_stack[cka0 + 4] == 8.0 && clip_stack[cka0 + 5] == 8.0 && clip_stack[cka0 + 6] == 8.0 && clip_stack[cka0 + 7] == 8.0, "push_node_clip_at way=0 plain radius")
-  pop_clip()
-  pop_clip()
-  push_unclipped()
-  let got_at_r = push_node_clip_at(tree0, c_at0, 120.0, reshaped, 24.0, 40.0, h, s)
-  u90_check(got_at_r == h, "push_node_clip_at way=0 reshaped return h")
-  let ckar = clip_top()
-  u90_check(clip_stack[ckar] == 28.0 && clip_stack[ckar + 1] == 46.0 && clip_stack[ckar + 2] == 138.0 && clip_stack[ckar + 3] == 118.0, "push_node_clip_at way=0 reshaped box")
-  u90_check(clip_stack[ckar + 4] == 3.0 && clip_stack[ckar + 5] == 4.0 && clip_stack[ckar + 6] == 5.0 && clip_stack[ckar + 7] == 6.0, "push_node_clip_at way=0 reshaped corners")
-  pop_clip()
-  pop_clip()
+  u90_check(p0_seen, "expected clipped child node")
   tree0.dispose()
 }

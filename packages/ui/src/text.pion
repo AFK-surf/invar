@@ -183,16 +183,16 @@ struct SegFontShapes {
   map : collections::OrderedMap[String, SegShaped]
 }
 
-///|
 struct FontMetrics {
   asc : Double
   desc : Double
-  gap : Double
+  line : Double
   cjk_asc : Double
   cjk_desc : Double
   whole_px : Bool
 }
 
+///|
 struct TextCache {
   fonts : Array[FontShapes]
   mut last_font : Option[FontShapes]
@@ -651,7 +651,7 @@ fn zoomed_keys(text : String, s : Shaped, size : Double, weight : Int, style : I
 /// code face, slanted, its serif face: `style`, @hostapi.style_mono, style_italic, style_serif).
 fn font_metrics(size : Double, weight : Int, style~ : Int = 0) -> (Double, Double, Double) {
   let m = all_metrics(size, weight, style)
-  (m.asc, m.desc, m.gap)
+  (m.asc, m.desc, m.line)
 }
 
 ///|
@@ -773,7 +773,7 @@ fn all_metrics(size : Double, weight : Int, style : Int) -> FontMetrics {
       let m = FontMetrics::{
         asc: o[0],
         desc: o[1],
-        gap: o[2],
+        line: o[2],
         cjk_asc: if o[3] < 0.0 { o[0] } else { o[3] },
         cjk_desc: if o[4] < 0.0 { o[1] } else { o[4] },
         whole_px: o[5] == 1.0,

@@ -576,7 +576,7 @@ fn Ctx::paint_list_row(self : Ctx, i : Int, alpha : Double) -> Unit {
   d.targets_said == dr.targets_said &&
   d.text_runs == text_runs.on &&
   d.tracks_owners == inst_owners_kept() &&
-  d.tree_owner == inst_owners.tree_painting_opt() &&
+  inst_owners.tree_painting_eq(d.tree_owner) &&
   (if d.whole { row_reach(d, dx, dy, k) } else { row_cuts_inside(d, dx, dy) && row_inside_band(d, n, dx, dy) }) &&
   (dx * self.scale - (dx * self.scale).round()).abs() < 0.000001 &&
   (dy * self.scale - (dy * self.scale).round()).abs() < 0.000001 &&
@@ -664,7 +664,9 @@ fn Ctx::paint_list_row(self : Ctx, i : Int, alpha : Double) -> Unit {
   d.targets_said = dr.targets_said
   d.text_runs = text_runs.on
   d.tracks_owners = inst_owners_kept()
-  d.tree_owner = inst_owners.tree_painting_opt()
+  if !inst_owners.tree_painting_eq(d.tree_owner) {
+    d.tree_owner = inst_owners.tree_painting_opt()
+  }
   // (painted as it is, only a row wholly inside what cuts it: one past it has what is outside left out a glyph at a
   // time, Ctx::emit_text, which shows once it is moved in)
   let whole = plain ||
