@@ -51,6 +51,8 @@ pub struct FakeHost {
   priv mut reduce_transparency : Bool
   priv mut increase_contrast : Bool
   priv mut thermal_throttled : Bool
+  priv mut gpu_ms : Double
+  priv mut frames_dropped : Int
   priv mut reduce_motion : Bool
   priv mut display_hz : Double
   priv logs : Array[String]
@@ -691,11 +693,12 @@ fn h_reduce_transparency() -> Bool {
 }
 
 ///|
-/// Whether glass is drawn solid as the system has it: it asks for less transparency, or it slows the device down for
-/// its heat (@hostapi.thermal_throttled), when the blur's copies and passes each frame of glass costs are let go till it
-/// cools. A tape keeps it as one ("glass": envrec.pion), so a run is drawn again as it was.
+/// Whether glass is drawn solid as the system has it: it asks for less transparency, slows the device down for its
+/// heat (@hostapi.thermal_throttled), or the GPU is currently detected as congested (`gpu_congested`), when the blur's
+/// copies and passes each frame of glass costs are let go until headroom returns. A tape keeps it as one ("glass":
+/// envrec.pion), so a run is drawn again as it was.
 fn h_glass_solid() -> Bool {
-  h_reduce_transparency() || hostapi::thermal_throttled()
+  h_reduce_transparency() || hostapi::thermal_throttled() || gpu_congested()
 }
 
 ///|
