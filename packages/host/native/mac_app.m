@@ -3909,6 +3909,16 @@ void mb_host_request_frame(void) {
   for (NSNumber *k in win_slots) [win_slots[k].view requestFrame];
 }
 
+void mb_host_gpu_failed(void) {
+  if ([NSThread isMainThread]) {
+    mb_host_request_frame();
+  } else {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      mb_host_request_frame();
+    });
+  }
+}
+
 static atomic_int wake_now_pending;
 void mb_host_wake_now(void) {
   if (atomic_exchange_explicit(&wake_now_pending, 1, memory_order_acq_rel)) return;
