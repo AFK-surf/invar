@@ -69,8 +69,9 @@ static void upload_mips_cr(id<MTLTexture> tex, const uint8_t *base, int w, int h
   NSUInteger levels = tex.mipmapLevelCount;
   if (levels <= 1) return;
   int mw = w, mh = h;
-  int half_w = w > 1 ? (w >> 1) : 1;
-  uint8_t *tmp = (uint8_t *)malloc((size_t)half_w * (size_t)h * 4u);
+  int max_nt = ((size_t)w * (size_t)h >= 131072u && h >= 64) ? 4 : 1;
+  size_t ring_stride = mb_cr_mip_ring_bytes(w);
+  uint8_t *tmp = (uint8_t *)malloc(ring_stride * (size_t)max_nt);
   uint8_t *cur = NULL;
   const uint8_t *prev = base;
   if (tmp) {
@@ -79,7 +80,17 @@ static void upload_mips_cr(id<MTLTexture> tex, const uint8_t *base, int w, int h
       int nh = mh > 1 ? (mh >> 1) : 1;
       uint8_t *dst = (uint8_t *)malloc((size_t)nw * (size_t)nh * 4u);
       if (!dst) break;
-      mb_cr_mip_step(prev, mw, mh, dst, tmp, opaque);
+      if (max_nt > 1 && (size_t)mw * (size_t)mh >= 131072u && nh >= 32) {
+        const uint8_t *lprev = prev;
+        int lmw = mw, lmh = mh, lnh = nh;
+        dispatch_apply((size_t)max_nt, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+          int y0 = (lnh * (int)i) / max_nt;
+          int y1 = (lnh * (int)(i + 1)) / max_nt;
+          mb_cr_mip_step_rows(lprev, lmw, lmh, dst, y0, y1, tmp + i * ring_stride, opaque);
+        });
+      } else {
+        mb_cr_mip_step_rows(prev, mw, mh, dst, 0, nh, tmp, opaque);
+      }
       [tex replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)nw, (NSUInteger)nh)
              mipmapLevel:lv
                withBytes:dst

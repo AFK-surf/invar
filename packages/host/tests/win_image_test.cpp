@@ -416,6 +416,88 @@ int main(void) {
       CHECK(odd_dst[i * 4 + 0] == 60 && odd_dst[i * 4 + 1] == 90 &&
             odd_dst[i * 4 + 2] == 120 && odd_dst[i * 4 + 3] == 200);
     }
+    // Bit-exactness of SIMD + rolling ring buffer vs scalar 2-pass reference across odd/even/unaligned/banded sizes
+    struct CrDim { int w, h; };
+    const CrDim dims[] = {
+        {1, 1}, {1, 2}, {2, 1}, {2, 2}, {3, 3}, {5, 3}, {7, 5}, {10, 10}, {11, 11}, {13, 9},
+        {17, 1}, {1, 17}, {31, 33}, {64, 64}, {100, 75}, {257, 129},
+    };
+    uint32_t rng = 0x9E3779B9u;
+    for (size_t di = 0; di < sizeof(dims) / sizeof(dims[0]); di++) {
+      int w = dims[di].w, h = dims[di].h;
+      int nw = w > 1 ? (w >> 1) : 1;
+      int nh = h > 1 ? (h >> 1) : 1;
+      uint8_t *raw = (uint8_t *)malloc((size_t)w * (size_t)h * 4u + 16u);
+      uint8_t *in_px = raw + 2;  // 2-byte aligned like a 54-byte BMP header offset
+      for (size_t bi = 0; bi < (size_t)w * (size_t)h * 4u; bi++) {
+        rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+        in_px[bi] = (uint8_t)(rng & 0xFFu);
+      }
+      uint8_t *ref_tmp = (uint8_t *)malloc((size_t)nw * (size_t)h * 4u);
+      uint8_t *ref_dst = (uint8_t *)malloc((size_t)nw * (size_t)nh * 4u);
+      uint8_t *got_dst = (uint8_t *)malloc((size_t)nw * (size_t)nh * 4u);
+      uint8_t *band_dst = (uint8_t *)malloc((size_t)nw * (size_t)nh * 4u);
+      uint8_t *ring = (uint8_t *)malloc(mb_cr_mip_ring_bytes(w));
+      uint8_t *tight_tmp = (uint8_t *)malloc((size_t)nw * (size_t)h * 4u);
+      for (int opaque = 0; opaque <= 1; opaque++) {
+        // Inline scalar 2-pass reference
+        for (int y = 0; y < h; y++) {
+          const uint8_t *r = in_px + (size_t)y * (size_t)w * 4u;
+          uint8_t *out = ref_tmp + (size_t)y * (size_t)nw * 4u;
+          if (w == 1) {
+            memcpy(out, r, 4);
+            if (opaque) out[3] = 255;
+          } else {
+            for (int x = 0; x < nw; x++) {
+              int x0 = x * 2;
+              int xm1 = x0 > 0 ? x0 - 1 : 0;
+              int xp1 = x0 + 1 < w ? x0 + 1 : w - 1;
+              int xp2 = x0 + 2 < w ? x0 + 2 : w - 1;
+              mb_cr_pixel_scalar(r + (size_t)xm1 * 4u, r + (size_t)x0 * 4u, r + (size_t)xp1 * 4u,
+                                 r + (size_t)xp2 * 4u, out + (size_t)x * 4u, opaque);
+            }
+          }
+        }
+        for (int y = 0; y < nh; y++) {
+          uint8_t *out = ref_dst + (size_t)y * (size_t)nw * 4u;
+          if (h == 1) {
+            memcpy(out, ref_tmp, (size_t)nw * 4u);
+          } else {
+            int y0 = y * 2;
+            int ym1 = y0 > 0 ? y0 - 1 : 0;
+            int yp1 = y0 + 1 < h ? y0 + 1 : h - 1;
+            int yp2 = y0 + 2 < h ? y0 + 2 : h - 1;
+            const uint8_t *ra = ref_tmp + (size_t)ym1 * (size_t)nw * 4u;
+            const uint8_t *rb = ref_tmp + (size_t)y0 * (size_t)nw * 4u;
+            const uint8_t *rc = ref_tmp + (size_t)yp1 * (size_t)nw * 4u;
+            const uint8_t *rd = ref_tmp + (size_t)yp2 * (size_t)nw * 4u;
+            for (int x = 0; x < nw; x++) {
+              mb_cr_pixel_scalar(ra + (size_t)x * 4u, rb + (size_t)x * 4u, rc + (size_t)x * 4u,
+                                 rd + (size_t)x * 4u, out + (size_t)x * 4u, opaque);
+            }
+          }
+        }
+        memset(got_dst, 0xCC, (size_t)nw * (size_t)nh * 4u);
+        mb_cr_mip_step(in_px, w, h, got_dst, tight_tmp, opaque);
+        CHECK(memcmp(ref_dst, got_dst, (size_t)nw * (size_t)nh * 4u) == 0);
+
+        memset(band_dst, 0xCC, (size_t)nw * (size_t)nh * 4u);
+        int nb = nh >= 4 ? 4 : 1;
+        for (int b = 0; b < nb; b++) {
+          int y0 = (nh * b) / nb;
+          int y1 = (nh * (b + 1)) / nb;
+          mb_cr_mip_step_rows(in_px, w, h, band_dst, y0, y1, ring, opaque);
+        }
+        CHECK(memcmp(ref_dst, band_dst, (size_t)nw * (size_t)nh * 4u) == 0);
+      }
+      free(tight_tmp);
+      free(ring);
+      free(band_dst);
+      free(got_dst);
+      free(ref_dst);
+      free(ref_tmp);
+      free(raw);
+    }
   }
 
   // 6. WIC decode keeps native pixels within 2x of max_px (avoids double-resampling across buckets)

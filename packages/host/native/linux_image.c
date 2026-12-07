@@ -312,8 +312,7 @@ static GLuint make_tex(const uint8_t *px, int w, int h, int *out_mips) {
   int built = 1;
   if (mips > 1) {
     int mw = w, mh = h;
-    int half_w = w > 1 ? (w >> 1) : 1;
-    uint8_t *tmp = malloc((size_t)half_w * (size_t)h * 4u);
+    uint8_t *tmp = malloc(mb_cr_mip_ring_bytes(w));
     uint8_t *cur = NULL;
     const uint8_t *prev = px;
     if (tmp) {
