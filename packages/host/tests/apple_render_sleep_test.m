@@ -910,6 +910,88 @@ int main(void) {
       printf("apple_render_sleep_test: wave_g5_trim_and_forget_ad_rb_epoch ok (reclaimed=%.1f KB -> 0 KB)\n",
              (double)gpu_before / 1024.0);
     }
+
+    // 11. Wave G6 emergency solid-glass keep-alive (no solid<->glass oscillation, bounded expiry + wake, forget safety):
+    {
+      uint64_t sv_win_us = gpu_unhealthy_window_us;
+      int sv_base_ms = gpu_backoff_base_ms;
+      // 11a. P1-1 regression: once OOM arms keep-alive, subsequent clean Metal frames must NOT clear it prematurely
+      // (preventing glass->OOM->solid->glass oscillation). Use a 10s window so slow CI VMs never expire mid-loop.
+      gpu_unhealthy_window_us = 10000000ULL;
+      gpu_backoff_base_ms = 5;
+      atomic_store(&gpu_unhealthy_until_us, 0);
+      CHECK(mb_render_gpu_unhealthy() == 0);
+
+      mb_render_trim();
+      shown_ok = 0;
+      mb_test_fail_alloc = -1;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(mb_render_gpu_unhealthy() == 1);
+      mb_test_fail_alloc = 0;
+
+      // Simulate 5 real Metal-completed clean frames while window is active: unhealthy must stay 1 with 0 flips!
+      int flips = 0;
+      int prev_u = mb_render_gpu_unhealthy();
+      int drawn_before = present_drawn;
+      for (int f = 0; f < 5; f++) {
+        shown_ok = 0;
+        mb_host_render_dirty(0, 0, 400, 300);
+        mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+        present_drain();
+        CHECK(inflight_drain_bounded(3, 3000) == 1);
+        int cur_u = mb_render_gpu_unhealthy();
+        if (cur_u != prev_u) flips++;
+        prev_u = cur_u;
+      }
+      CHECK(present_drawn == drawn_before + 5);
+      CHECK(flips == 0 && mb_render_gpu_unhealthy() == 1);
+
+      // 11b. Bounded expiry clears unhealthy=0 and its own coalesced timer wakes an idle host to restore glass.
+      pump_main_ms(30);  // drain any earlier 5ms OOM backoff retry first
+      atomic_store(&gpu_unhealthy_until_us, 0);
+      atomic_fetch_add(&gpu_unhealthy_timer_gen, 1);
+      gpu_unhealthy_window_us = 120000ULL;  // 120ms expiry window
+      int calls_before_exp = atomic_load(&gpu_retry_calls);
+      gpu_mark_unhealthy();
+      CHECK(mb_render_gpu_unhealthy() == 1);
+      pump_main_ms(320);  // past 120ms + 50ms grace
+      CHECK(mb_render_gpu_unhealthy() == 0);
+      CHECK(atomic_load(&gpu_retry_calls) > calls_before_exp);
+
+      // 11c. P1-2 regression: closed slot's stale gpu_fail_streak after mb_render_forget(1) must NEVER permanently
+      // keep the app in unhealthy=1 once the timed window expires, and win_forget_epoch[1] bumps strictly on forget.
+      unsigned fep1_before = atomic_load(&win_forget_epoch[1]);
+      unsigned fep0_before = atomic_load(&win_forget_epoch[0]);
+      mb_render_forget(1);
+      CHECK(atomic_load(&win_forget_epoch[1]) == fep1_before + 1);
+      CHECK(atomic_load(&win_forget_epoch[0]) == fep0_before);
+      atomic_store(&render_wins[1].gpu_fail_streak, 1);
+      CHECK(mb_render_gpu_unhealthy() == 0);
+      atomic_store(&render_wins[1].gpu_fail_streak, 0);
+
+      // 11d. R2 P1-1 regression: memory_warning() increments win_ad_rb_epoch[0] via glass_free(), but MUST NOT bump
+      // win_forget_epoch[0] or drop the Metal completion handler of an open window!
+      unsigned adep0_before = atomic_load(&win_ad_rb_epoch[0]);
+      fep0_before = atomic_load(&win_forget_epoch[0]);
+      atomic_store(&render_wins[0].gpu_fail_streak, 2);
+      shown_ok = 0;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      mb_render_memory_warning();
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(atomic_load(&win_ad_rb_epoch[0]) > adep0_before);
+      CHECK(atomic_load(&win_forget_epoch[0]) == fep0_before);
+      CHECK(atomic_load(&render_wins[0].gpu_fail_streak) == 0);
+
+      gpu_backoff_base_ms = sv_base_ms;
+      gpu_unhealthy_window_us = sv_win_us;
+      atomic_store(&gpu_unhealthy_until_us, 0);
+      atomic_fetch_add(&gpu_unhealthy_timer_gen, 1);
+    }
+    printf("apple_render_sleep_test: wave_g6_gpu_unhealthy_keepalive_and_recovery ok\n");
   }
   if (!failed) printf("apple_render_sleep_test: OK\n");
   return failed;

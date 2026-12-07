@@ -206,6 +206,7 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
   (void)inst, (void)count, (void)r, (void)g, (void)b;
 }
 void mb_render_trim(void) {}
+int mb_render_gpu_unhealthy(void) { return 0; }
 void mb_render_set_clear(int wid, int on) {
   render_clear_calls++;
   render_clear_last_wid = wid;

@@ -2585,6 +2585,50 @@ int main(void) {
     if (h1) DestroyWindow(h1);
   }
 
+  // 25. Wave G6 regression: real win_try_recover_hardware() probe failure (preserves WARP without teardown),
+  // probe success via mb_render_present_opts (tears down & rebuilds, returns 0 skipping stale pre-teardown inst,
+  // then next frame renders cleanly), and mb_render_display_changed() immediate probe arming.
+  {
+    static int g6_probe_ret = 0;
+    static int g6_probe_calls = 0;
+    auto probe_cb = +[]() -> int { g6_probe_calls++; return g6_probe_ret; };
+    test_hw_probe_fn = probe_cb;
+    float red_inst[MB_INST];
+    fill_p0_rect(red_inst, 0.0, 0.0, 16.0, 16.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0);
+
+    CHECK(mb_render_is_software_fallback() == 0);
+    using_warp_fallback = 1;
+    warp_hw_probe_at_ms = GetTickCount64() + 60000ULL;
+    cached_refresh_ms = 8.33;
+    CHECK(mb_render_is_software_fallback() == 1);
+    mb_render_display_changed();
+    CHECK(cached_refresh_ms == 0.0);
+    CHECK(warp_hw_probe_at_ms == 0);
+
+    // 25a. Probe fails: WARP device stays intact (no teardown/rebuild), next probe deferred 60s.
+    g6_probe_ret = 0;
+    g6_probe_calls = 0;
+    uint32_t reb0 = dev_rebuild_count;
+    ID3D11Device *dev0 = dev;
+    CHECK(win_try_recover_hardware() == 0);
+    CHECK(g6_probe_calls == 1);
+    CHECK(using_warp_fallback == 1 && mb_render_is_software_fallback() == 1);
+    CHECK(dev == dev0 && dev_rebuild_count == reb0);
+    CHECK(warp_hw_probe_at_ms > GetTickCount64());
+
+    // 25b. Probe succeeds inside mb_render_present_opts: tears down & rebuilds device, returns 0 so stale
+    // pre-teardown atlas `inst` is NOT presented, clears using_warp_fallback, and next frame submits cleanly.
+    mb_render_display_changed();
+    g6_probe_ret = 1;
+    CHECK(mb_render_present_opts(red_inst, 1, 0.0, 0.0, 0.0, 0) == 0);
+    CHECK(g6_probe_calls == 2);
+    CHECK(dev_rebuild_count == reb0 + 1);
+    CHECK(using_warp_fallback == 0 && mb_render_is_software_fallback() == 0);
+    CHECK(submit(red_inst, 1, 0.0, 0.0, 0.0) == 1);
+
+    test_hw_probe_fn = NULL;
+  }
+
   if (failed) return 1;
   printf("win_vbuf: ok\n");
   return 0;
