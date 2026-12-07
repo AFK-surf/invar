@@ -23,6 +23,7 @@
 // as the way out goes another way (another interface, another address), `menu` as an action of its icon's menu is
 // chosen.
 #include <arpa/inet.h>
+#include "linux_spawn_env.h"
 #include <ifaddrs.h>
 #include <netinet/in.h>
 #include <sys/socket.h>

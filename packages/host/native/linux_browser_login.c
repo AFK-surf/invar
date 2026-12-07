@@ -15,10 +15,10 @@
 #include <strings.h>
 #include "linux.h"
 #include "linux_launch.h"
+#include "linux_spawn_env.h"
 #include "listen_api.h"
 
 extern GAppLaunchContext *mb_linux_launch_context(void);
-extern char **mb_linux_clean_spawn_env(void);
 
 typedef struct login {
   struct login *next;

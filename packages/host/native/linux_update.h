@@ -21,6 +21,7 @@
 #include <glib/gstdio.h>
 #include <sys/utsname.h>
 #include "linux_soup.h"
+#include "linux_spawn_env.h"
 #include "update_delta.h"
 
 static char *own_exe;  // the program's path as it started (inside `$XDG_DATA_HOME/<id>/releases/<build>/`)

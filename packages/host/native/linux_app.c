@@ -1265,7 +1265,6 @@ static void on_win_realize(GtkWidget *w, gpointer data) {
 }
 
 // the app's life: once for its person, put away to its icon, links, the network, sleep; and its updates
-char **mb_linux_clean_spawn_env(void);
 #include "linux_life.h"
 #include "linux_update.h"
 
@@ -1992,18 +1991,6 @@ void mb_host_log(moonbit_string_t s) {
 
 // The app over another app done (@hostapi.over_done): it never is here.
 void mb_host_over_done(int32_t open_app) { (void)open_app; }
-
-// Returns a newly-allocated environ with software-fallback overrides stripped when INVAR_SW_FALLBACK=1,
-// or NULL when not in software fallback (meaning g_spawn_async inherits the current environment directly).
-char **mb_linux_clean_spawn_env(void) {
-  if (g_strcmp0(g_getenv("INVAR_SW_FALLBACK"), "1") != 0) return NULL;
-  char **env = g_get_environ();
-  env = g_environ_unsetenv(env, "INVAR_SW_FALLBACK");
-  env = g_environ_unsetenv(env, "LIBGL_ALWAYS_SOFTWARE");
-  env = g_environ_unsetenv(env, "GALLIUM_DRIVER");
-  env = g_environ_unsetenv(env, "LP_NUM_THREADS");
-  return env;
-}
 
 GAppLaunchContext *mb_linux_launch_context(void) {
   GtkWidget *w = ws && ws->win ? ws->win : (ws ? ws->area : NULL);
