@@ -2644,6 +2644,11 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
 
 double mb_app_scale(void) { return ws->scale; }
 
+double mb_app_scale_for(int wid) {
+  if (wid >= 0 && wid < MB_WINS && win_slots[wid].scale > 0) return win_slots[wid].scale;
+  return ws->scale > 0 ? ws->scale : 1.0;
+}
+
 // Scripted, driven, benched, recorded, or shot-taking runs stay unpaced so every frame advances deterministically.
 static int looked_at_run(void) {
   static int cached = -1;
