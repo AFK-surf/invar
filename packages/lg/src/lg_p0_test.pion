@@ -2692,7 +2692,7 @@ test "lg_pill_popover_reopen_timing_sweep_smooth_without_endpoint_stop" {
   // 25/75/120/220/240ms (critically-damped C^infty decay with zero endpoint acceleration stop)
   // and 290/340/400ms (pre- and post-unmount trigger recoil handoff).
   for asymmetric in [false, true] {
-    for close_wait_ms in [25.0, 75.0, 120.0, 160.0, 220.0, 240.0, 290.0, 340.0, 400.0] {
+    for close_wait_ms in [25.0, 35.0, 75.0, 120.0, 140.0, 160.0, 220.0, 240.0, 290.0, 340.0, 400.0] {
       let opened = signals::signal(false)
       let t = lg_case(fn(p : view::View) -> Unit {
         let _ = p.box(fn(host : view::View) -> Unit {
@@ -2745,76 +2745,83 @@ test "lg_pill_popover_mid_close_reopen_body_position_continuous_1ms" {
   ui::set_reduced_motion(None)
   set_dark(Some(false))
 
-  // Regression for Opus R4 P1-1: mid-close reopen at 130/200/250ms while trigger pill has active
-  // recoil (`morph_overlay` offset/scale) must never shift `v.beside(op)` or cause a 1-frame 5-10pt
-  // jump in panel content `Body` coordinates.
-  for close_wait_ms in [130.0, 200.0, 250.0] {
-    let opened = signals::signal(false)
-    let body_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
-    let t = lg_case(fn(p : view::View) -> Unit {
-      let _ = p.box(fn(host : view::View) -> Unit {
-        host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
-        let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
-          let _ = liquid_popover_node(
-            pg,
-            host,
-            fn() { opened.get() },
-            fn(v : Bool) -> Unit { opened.set(v) },
-            fn() { "VelTrig" },
-            fn(tr : view::View, _d : headless::Disclosure) -> Unit {
-              bind_pill_press(tr)
-              let _ = tr.width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(34.0)))
-            },
-            fn() { "VelPanel" },
-            fn(c : view::View) -> Unit {
-              let _ = c.box(fn(w : view::View) -> Unit {
-                w.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Body"), look=words_at(14.0))
-                body_ref.v = Some(w)
-              })
-            },
-            width=180.0,
-          )
+  // Regression for mid-close reopen while trigger pill has active recoil (`morph_overlay` offset/scale):
+  // across symmetric & asymmetric trigger/panel sizes (including early 35ms and mid-close 130-250ms),
+  // reopening must never shift `v.beside(op)` or cause a 1-frame jump in panel content `Body` coordinates.
+  for asymmetric in [false, true] {
+    let waits = if asymmetric { [35.0, 140.0] } else { [35.0, 130.0, 140.0, 200.0, 250.0] }
+    for close_wait_ms in waits {
+      let trig_w = if asymmetric { 96.0 } else { 140.0 }
+      let trig_h = if asymmetric { 30.0 } else { 34.0 }
+      let panel_w = if asymmetric { 236.0 } else { 180.0 }
+      let body_h = if asymmetric { 190.0 } else { 140.0 }
+      let opened = signals::signal(false)
+      let body_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+      let t = lg_case(fn(p : view::View) -> Unit {
+        let _ = p.box(fn(host : view::View) -> Unit {
+          host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+          let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+            let _ = liquid_popover_node(
+              pg,
+              host,
+              fn() { opened.get() },
+              fn(v : Bool) -> Unit { opened.set(v) },
+              fn() { "VelTrig" },
+              fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+                bind_pill_press(tr)
+                let _ = tr.width(view::Live::Is(Some(trig_w))).height(view::Live::Is(Some(trig_h)))
+              },
+              fn() { "VelPanel" },
+              fn(c : view::View) -> Unit {
+                let _ = c.box(fn(w : view::View) -> Unit {
+                  w.height(view::Live::Is(Some(body_h))).words(view::Live::Is("Body"), look=words_at(14.0))
+                  body_ref.v = Some(w)
+                })
+              },
+              width=panel_w,
+            )
+          })
         })
       })
-    })
-    t.run_shown(springs_out)
-    opened.set(true)
-    t.run_for(460.0)
-    let body = match body_ref.v { Some(v) => v; None => { debug_assert(false, "missing Body"); t.dispose(); return } }
-    let body_xy = fn() -> Option[(Double, Double)] {
-      for item in t.drawn() {
-        if item.id == body.id() {
-          return Some((item.x, item.y))
+      t.run_shown(springs_out)
+      opened.set(true)
+      t.run_for(460.0)
+      let body = match body_ref.v { Some(v) => v; None => { debug_assert(false, "missing Body"); t.dispose(); return } }
+      let body_xy = fn() -> Option[(Double, Double)] {
+        for item in t.drawn() {
+          if item.id == body.id() {
+            return Some((item.x, item.y))
+          }
         }
+        None
       }
-      None
-    }
-    opened.set(false)
-    t.run_for(close_wait_ms)
-    t.frame(ms=1.0)
-    let pre = match body_xy() { Some(p) => p; None => { debug_assert(false, "Body missing before reopen"); t.dispose(); return } }
-    opened.set(true)
-    let mut prev_x = pre.0
-    let mut prev_y = pre.1
-    let mut step = 0
-    while step < 8 {
+      opened.set(false)
+      t.run_for(close_wait_ms)
       t.frame(ms=1.0)
-      match body_xy() {
-        Some((cx, cy)) => {
-          let dx = (cx - prev_x).abs()
-          let dy = (cy - prev_y).abs()
-          debug_assert(
-            dx <= 1.5 && dy <= 1.5,
-            "Body jumped on 1ms reopen step=\{step} at close_wait_ms=\{close_wait_ms}: prev=(\{prev_x}, \{prev_y}) cur=(\{cx}, \{cy})",
-          )
-          prev_x = cx
-          prev_y = cy
+      let pre = match body_xy() { Some(p) => p; None => { debug_assert(false, "Body missing before reopen"); t.dispose(); return } }
+      opened.set(true)
+      let mut prev_x = pre.0
+      let mut prev_y = pre.1
+      let mut step = 0
+      while step < 8 {
+        t.frame(ms=1.0)
+        match body_xy() {
+          Some((cx, cy)) => {
+            let dx = (cx - prev_x).abs()
+            let dy = (cy - prev_y).abs()
+            debug_assert(
+              dx <= 1.5 && dy <= 1.5,
+              "Body jumped on 1ms reopen step=\{step} at asymmetric=\{asymmetric} close_wait_ms=\{close_wait_ms}: prev=(\{prev_x}, \{prev_y}) cur=(\{cx}, \{cy})",
+            )
+            prev_x = cx
+            prev_y = cy
+          }
+          None => debug_assert(false, "Body disappeared on reopen step=\{step}")
         }
-        None => debug_assert(false, "Body disappeared on reopen step=\{step}")
+        step += 1
       }
-      step += 1
+      t.dispose()
     }
-    t.dispose()
   }
 }
 

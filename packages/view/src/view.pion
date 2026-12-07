@@ -16305,9 +16305,7 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   n.placed = true
   n.lx = x
   n.ly = y
-  if n.motion.overlay_dx != n.motion.placed_overlay_dx || n.motion.overlay_dy != n.motion.placed_overlay_dy {
-    n.set_placed_overlay(n.motion.overlay_dx, n.motion.overlay_dy)
-  }
+  n.record_placed_overlay(n.motion.overlay_dx, n.motion.overlay_dy, w, h, px, py)
   n.la = a
   n.lw = w
   n.lh = h
@@ -18602,7 +18600,7 @@ pub fn Tree::drawn_place(self : Tree, id : NodeId) -> Option[(Double, Double, Do
 /// window's terms and a node's are told apart: where it is drawn, where it takes a finger, where it is read out.
 /// When `for_beside=true`, transient `morph_overlay` offsets/scales (and scales with `moves_besides=false`) are excluded
 /// across the ancestor chain so `View::beside` overlays (popovers, tooltips, selection bars) stay anchored to resting
-/// layout bounds. Note: for an anchor inside a virtualized list window (`rows_placed`), `overlay_dy` is subtracted
+/// layout bounds. Note: for an anchor inside a virtualized list window (`rows_placed`), `placed_overlay_dy` is subtracted
 /// linearly after `rows_placed`, which is exact whenever `rows_placed` is a pure scroll translation.
 fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> (Double, Double, Double, Double) {
   let drawn = drawn.unwrap_or(false)
@@ -18685,15 +18683,18 @@ fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> 
     }
     let ms = if for_beside && !m.look.extra_part.scale_for_beside {
       1.0
-    } else if for_beside && m.motion.overlay_scale != 1.0 {
-      m.scaled_at(m.lw, m.lh, m.lpx, m.lpy, with_overlay=false)
+    } else if for_beside && m.motion.has_placed_beside_ls {
+      m.motion.placed_beside_ls
     } else {
       m.ls
     }
     // Transient `morph_overlay` recoil/squash offsets on an anchor or its pill must not drag `View::beside`
     // overlays off their resting layout origin (matches `Tree::beside_laid` / `scale(moves_besides=false)`).
-    let ovx = if for_beside { m.motion.overlay_dx } else { 0.0 }
-    let ovy = if for_beside { m.motion.overlay_dy } else { 0.0 }
+    // Subtract the offsets baked into `m.lx`/`m.ly` at the last placement (`placed_overlay_dx`/`dy`) rather than
+    // live `overlay_dx`/`dy` so mid-turn `.Place` bindings, synchronous `morph_overlay` stops, and `View::beside`
+    // nodes placed without overlay offsets never over/under-subtract.
+    let ovx = if for_beside { m.motion.placed_overlay_dx } else { 0.0 }
+    let ovy = if for_beside { m.motion.placed_overlay_dy } else { 0.0 }
     x = x + s * (m.lx - ovx + sx + ox + (1.0 - ms) * m.lpx)
     y = y + s * (m.ly - ovy + sy + oy + (1.0 - ms) * m.lpy)
     a = a * m.la * (if k < top - 1 && self.flights.length() > 0 { self.held_a(chain[k + 1]) } else { 1.0 })
