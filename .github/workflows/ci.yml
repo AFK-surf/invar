@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  PION_SHA: 0ca88ce44b053c340682477ba7d2a57e4ce2fae5
+  PION_SHA: bc8c130b96559a8e74b267c4789786335b43e3ab
 
 jobs:
   macos-arm64:
@@ -42,7 +42,7 @@ jobs:
           tar -xzf .pion/release/pion.tar.gz -C .pion/release
           rm -f .pion/release/pion.tar.gz
 
-      - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, pion_wasm_rt.mjs)
+      - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs)
         if: env.PION_RELEASE_URL == ''
         id: pion-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -91,7 +91,7 @@ jobs:
             .pion/runtime/pion_wasm_rt.mjs
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
-      - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a)
+      - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a, libpionrt_simd.a)
         id: qbe-rt-cache
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -117,8 +117,8 @@ jobs:
           export PION_RT_LIB="$OUT_DIR/libpionrt.a"
           PION_RT_CLI_LIB="$OUT_DIR/libpionrt_cli.a"
 
-          if [ "${{ steps.qbe-rt-cache.outputs.cache-hit }}" = "true" ] && [ -f "$PION_QBE" ] && [ -f "$PION_RT_LIB" ] && [ -f "$PION_RT_CLI_LIB" ]; then
-            echo "=== [1/3] Reusing cached QBE + libpionrt.a + libpionrt_cli.a; unpacking seed ==="
+          if [ "${{ steps.qbe-rt-cache.outputs.cache-hit }}" = "true" ] && [ -f "$PION_QBE" ] && [ -f "$PION_RT_LIB" ] && [ -f "$PION_RT_CLI_LIB" ] && [ -f "$OUT_DIR/libpionrt_simd.a" ]; then
+            echo "=== [1/3] Reusing cached QBE + libpionrt.a + libpionrt_cli.a + libpionrt_simd.a; unpacking seed ==="
             chmod +x "$PION_QBE"
             gzip -dc .pion/bootstrap/pionc-seed.ssa.gz > "$TMP_DIR/pionc-seed.ssa"
           else
@@ -223,6 +223,8 @@ jobs:
           [ -f "$QBE_BIN" ] || QBE_BIN="$(find "$SEARCH_ROOT" -type f -name qbe | head -n 1)"
           RT_LIB="$SEARCH_ROOT/out/libpionrt.a"
           [ -f "$RT_LIB" ] || RT_LIB="$(find "$SEARCH_ROOT" -type f -name libpionrt.a | head -n 1)"
+          SIMD_LIB="$SEARCH_ROOT/out/libpionrt_simd.a"
+          [ -f "$SIMD_LIB" ] || SIMD_LIB="$(find "$SEARCH_ROOT" -type f -name libpionrt_simd.a | head -n 1)"
           WASM_RT="$SEARCH_ROOT/runtime/pion_wasm_rt.mjs"
           [ -f "$WASM_RT" ] || WASM_RT="$(find "$SEARCH_ROOT" -type f -name pion_wasm_rt.mjs | head -n 1)"
           test -n "$PIONC_BIN" && chmod +x "$PIONC_BIN"
@@ -230,15 +232,18 @@ jobs:
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             PION_ID="${PION_RELEASE_SHA256}"
           else
-            # Key CAS strictly on actual toolchain artifact bytes (pionc2, qbe, libpionrt.a, pion_wasm_rt.mjs)
+            # Key CAS strictly on actual toolchain artifact bytes (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs)
             # so tools-only PION_SHA bumps hit the exact warm CAS while compiler/QBE/runtime changes stay isolated.
-            PION_ID=$(shasum -a 256 "$PIONC_BIN" "$QBE_BIN" "$RT_LIB" ${WASM_RT:+"$WASM_RT"} | awk '{print $1}' | shasum -a 256 | awk '{print $1}')
+            PION_ID=$(shasum -a 256 "$PIONC_BIN" "$QBE_BIN" "$RT_LIB" ${SIMD_LIB:+"$SIMD_LIB"} ${WASM_RT:+"$WASM_RT"} | awk '{print $1}' | shasum -a 256 | awk '{print $1}')
           fi
           mkdir -p "${{ runner.temp }}/pion-cas" "${{ runner.temp }}/ci-json"
           echo "$(dirname "$PIONC_BIN")" >> "$GITHUB_PATH"
           echo "PIONC=$PIONC_BIN" >> "$GITHUB_ENV"
           echo "PION_QBE=$QBE_BIN" >> "$GITHUB_ENV"
           echo "PION_RT_LIB=$RT_LIB" >> "$GITHUB_ENV"
+          if [ -n "$SIMD_LIB" ]; then
+            echo "PION_RT_SIMD_LIB=$SIMD_LIB" >> "$GITHUB_ENV"
+          fi
           echo "PION_CACHE_DIR=${{ runner.temp }}/pion-cas" >> "$GITHUB_ENV"
           echo "PION_CACHE_MAX_MB=1024" >> "$GITHUB_ENV"
           echo "PION_STRICT_STUB=1" >> "$GITHUB_ENV"
@@ -576,7 +581,7 @@ jobs:
           tar -xzf .pion/release/pion.tar.gz -C .pion/release
           rm -f .pion/release/pion.tar.gz
 
-      - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, pion_wasm_rt.mjs)
+      - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs)
         if: env.PION_RELEASE_URL == ''
         id: pion-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -625,7 +630,7 @@ jobs:
             .pion/runtime/pion_wasm_rt.mjs
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
-      - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a)
+      - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a, libpionrt_simd.a)
         id: qbe-rt-cache
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -666,8 +671,8 @@ jobs:
             export PION_RT_LIB="$OUT_DIR/libpionrt.a"
             PION_RT_CLI_LIB="$OUT_DIR/libpionrt_cli.a"
 
-            if [ "${{ steps.qbe-rt-cache.outputs.cache-hit }}" = "true" ] && [ -f "$PION_QBE" ] && [ -f "$PION_RT_LIB" ] && [ -f "$PION_RT_CLI_LIB" ]; then
-              echo "=== [1/3] Reusing cached QBE + libpionrt.a + libpionrt_cli.a; unpacking seed ==="
+            if [ "${{ steps.qbe-rt-cache.outputs.cache-hit }}" = "true" ] && [ -f "$PION_QBE" ] && [ -f "$PION_RT_LIB" ] && [ -f "$PION_RT_CLI_LIB" ] && [ -f "$OUT_DIR/libpionrt_simd.a" ]; then
+              echo "=== [1/3] Reusing cached QBE + libpionrt.a + libpionrt_cli.a + libpionrt_simd.a; unpacking seed ==="
               chmod +x "$PION_QBE"
               gzip -dc .pion/bootstrap/pionc-seed.ssa.gz > "$TMP_DIR/pionc-seed.ssa"
             else
@@ -789,6 +794,8 @@ jobs:
           [ -f "$QBE_BIN" ] || QBE_BIN="$(find "$SEARCH_ROOT" -type f -name qbe | head -n 1)"
           RT_LIB="$SEARCH_ROOT/out/libpionrt.a"
           [ -f "$RT_LIB" ] || RT_LIB="$(find "$SEARCH_ROOT" -type f -name libpionrt.a | head -n 1)"
+          SIMD_LIB="$SEARCH_ROOT/out/libpionrt_simd.a"
+          [ -f "$SIMD_LIB" ] || SIMD_LIB="$(find "$SEARCH_ROOT" -type f -name libpionrt_simd.a | head -n 1)"
           WASM_RT="$SEARCH_ROOT/runtime/pion_wasm_rt.mjs"
           [ -f "$WASM_RT" ] || WASM_RT="$(find "$SEARCH_ROOT" -type f -name pion_wasm_rt.mjs | head -n 1)"
           test -n "$PIONC_BIN" && chmod +x "$PIONC_BIN"
@@ -796,15 +803,18 @@ jobs:
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             PION_ID="${PION_RELEASE_SHA256}"
           else
-            # Key CAS strictly on actual toolchain artifact bytes (pionc2, qbe, libpionrt.a, pion_wasm_rt.mjs)
+            # Key CAS strictly on actual toolchain artifact bytes (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs)
             # so tools-only PION_SHA bumps hit the exact warm CAS while compiler/QBE/runtime changes stay isolated.
-            PION_ID=$(sha256sum "$PIONC_BIN" "$QBE_BIN" "$RT_LIB" ${WASM_RT:+"$WASM_RT"} | awk '{print $1}' | sha256sum | awk '{print $1}')
+            PION_ID=$(sha256sum "$PIONC_BIN" "$QBE_BIN" "$RT_LIB" ${SIMD_LIB:+"$SIMD_LIB"} ${WASM_RT:+"$WASM_RT"} | awk '{print $1}' | sha256sum | awk '{print $1}')
           fi
           mkdir -p "${{ runner.temp }}/pion-cas" "${{ runner.temp }}/ci-json" "${{ runner.temp }}/mesa-shader-cache"
           echo "$(dirname "$PIONC_BIN")" >> "$GITHUB_PATH"
           echo "PIONC=$PIONC_BIN" >> "$GITHUB_ENV"
           echo "PION_QBE=$QBE_BIN" >> "$GITHUB_ENV"
           echo "PION_RT_LIB=$RT_LIB" >> "$GITHUB_ENV"
+          if [ -n "$SIMD_LIB" ]; then
+            echo "PION_RT_SIMD_LIB=$SIMD_LIB" >> "$GITHUB_ENV"
+          fi
           echo "PION_CACHE_DIR=${{ runner.temp }}/pion-cas" >> "$GITHUB_ENV"
           echo "PION_CACHE_MAX_MB=1024" >> "$GITHUB_ENV"
           echo "PION_STRICT_STUB=1" >> "$GITHUB_ENV"
