@@ -547,6 +547,8 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     reduce_transparency: false,
     increase_contrast: false,
     thermal_throttled: false,
+    gpu_ms: -1.0,
+    frames_dropped: 0,
     reduce_motion: false,
     display_hz: 0.0,
     logs: [],
@@ -2895,6 +2897,24 @@ pub fn Tester::set_thermal_throttled(self : Tester, on : Bool) -> Unit {
   host_setting_set("set_thermal_throttled")
   self.fake.thermal_throttled = on
   self.fake.wants = true
+}
+
+///|
+/// Simulate the host's last completed GPU frame duration (`@hostapi.gpu_ms`, in ms; `-1.0` for unknown).
+pub fn Tester::set_gpu_ms(self : Tester, ms : Double) -> Unit {
+  self.fake.gpu_ms = ms
+}
+
+///|
+/// Simulate the host's cumulative dropped-frame counter (`@hostapi.frames_dropped`).
+pub fn Tester::set_frames_dropped(self : Tester, n : Int) -> Unit {
+  self.fake.frames_dropped = n
+}
+
+///|
+/// Simulate the wall-clock duration (ms) spent blocked inside `h_present` on each presented frame.
+pub fn Tester::set_present_ms(self : Tester, ms : Double) -> Unit {
+  self.fake.present_ms = ms
 }
 
 ///|

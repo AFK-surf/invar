@@ -978,6 +978,26 @@ let gpu_last_seen_ms : signals::Ref[Double] = signals::ref_new(-1.0)
 
 let gpu_stale_ms : signals::Ref[Double] = signals::ref_new(-1.0)
 
+let gpu_congested_active : signals::Ref[Bool] = signals::ref_new(false)
+
+let gpu_bad_streak : signals::Ref[Int] = signals::ref_new(0)
+
+let gpu_good_streak : signals::Ref[Int] = signals::ref_new(0)
+
+let gpu_congested_until_t : signals::Ref[Double] = signals::ref_new(-1.0)
+
+let gpu_last_recovered_t : signals::Ref[Double] = signals::ref_new(-1.0)
+
+let gpu_hold_ms : signals::Ref[Double] = signals::ref_new(5000.0)
+
+let gpu_prev_raw_ms : signals::Ref[Double] = signals::ref_new(-1.0)
+
+let gpu_prev_sample_t : signals::Ref[Double] = signals::ref_new(-1.0)
+
+let gpu_frames_since_sample : signals::Ref[Int] = signals::ref_new(0)
+
+let gpu_last_present_ms : signals::Ref[Double] = signals::ref_new(0.0)
+
 let draw_log : signals::Ref[Int] = signals::ref_new(-1)
 
 let draw_frames : signals::Ref[Int] = signals::ref_new(0)

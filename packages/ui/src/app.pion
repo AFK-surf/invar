@@ -264,6 +264,9 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // (the soft keyboard's height as the frame begins: device.pion; the system's settings it is drawn by, kept with the
   // run's input: envrec.pion)
   c.device_frame_start()
+  // (what the drawing side did with the frames before: GpuFrames + GPU congestion adaptive degradation, sampled right
+  // before `host_settings_arrive` so `glass_solid_said` flips cleanly in the same frame and keeps `frame_quiet` exact)
+  gpu_frames_count(h_gpu_ms(), hostapi::frames_dropped(), present_ms=gpu_take_last_present_ms(), now_ms=t)
   // (the host's settings, each read of the host so: what read one built again as it changes, host_said.pion)
   host_settings_arrive()
   env_at_frame()
@@ -394,7 +397,9 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     !tree_clock &&
     !tree_gliding(c.clock) &&
     (c.cycling || (tree_cycle && app_visible()))
+  let t_hp0 = work_now()
   hostapi::work_part(fn() { "present/host" }, fn() { h_present(c.inst, c.ninst, track_step=track_step) })
+  gpu_record_present_ms(work_now() - t_hp0)
   if perf_touch_at.v >= 0.0 {
     perf_touch_submitted(work_now())
   }
