@@ -379,7 +379,10 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
 /// open, else as the last of them closes; its data cleared at once either way); a browser of it opened while it is
 /// being deleted (an old one still open, or its deletion not done) has the run's store of it instead, never the old
 /// one, and the next opened once it is deleted keeps a new one on the device. The persistent and the per-run store
-/// of one partition are two stores, neither the other's.
+/// of one partition are two stores, neither the other's. A drop clears what is in memory and in the browsers open at
+/// once; the store on the device is deleted in the background, a tombstone keeping its deletion going across restarts
+/// (and the store from being taken up again meanwhile): where even a full disk or a killed process must never leave
+/// the next sign-in a moment's doubt, name the partition anew at each sign-in (a nonce of the sign-in in it).
 /// `open_tab`, where given, is told of each new window its page asks for (`target="_blank"`, `window.open`) instead of
 /// that window opening in this view: its address and whether a person's gesture set it off (as `leave_gesture` says
 /// it), after the same rule as its own navigations: an http(s) address alone (one into `leave_zones` told to `leave`

@@ -2020,22 +2020,24 @@ static WKWebsiteDataStore *browser_store(NSString *partition, BOOL persistent) {
 // ---- a store kept on the device being deleted ----
 // Each by its identifier's string (browser_store_id): being deleted (browser_deleting) from its drop till WebKit says
 // it is gone, and kept so across runs by a tombstone, browser-partitions/<identifier>.drop in the app's Application
-// Support (written and synced at the drop, removed once it is gone, as the other hosts keep theirs), so that a
+// Support (written at the drop, removed once it is gone, as the other hosts keep theirs), so that a
 // run that ended before it was gone never takes it up again: a browser asked to keep such a partition has the run's
 // store instead, and the deletion is taken up again (as the first browser of a run opens or a partition is dropped:
 // browser_sweep). One deletion of an identifier under way at most (browser_deleting_now); a drop while it is under way
 // counted (browser_drops_of), the deletion done again once it ends, as what it did may be what was before that drop.
 static NSMutableSet<NSString *> *browser_deleting_now;
 static NSMutableDictionary<NSString *, NSNumber *> *browser_drops_of;
-// The folder the tombstones are kept in: the app's Application Support (its bundle's id, or invar-app),
-// browser-partitions (nil: none can be had).
+// The folder the tombstones are kept in: the app's Application Support (its bundle's id, or its process's name where
+// it has none, as WebKit keeps such a program's stores apart), browser-partitions (nil: none can be had).
 static NSString *browser_tombstone_dir(void) {
   NSURL *base = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory
                                                      inDomain:NSUserDomainMask
                                             appropriateForURL:nil
                                                        create:YES
                                                         error:nil];
-  NSString *app = NSBundle.mainBundle.bundleIdentifier.length ? NSBundle.mainBundle.bundleIdentifier : @"invar-app";
+  NSString *app = NSBundle.mainBundle.bundleIdentifier.length ? NSBundle.mainBundle.bundleIdentifier
+                                                              : NSProcessInfo.processInfo.processName;
+  if (!app.length || [app containsString:@"/"] || [app hasPrefix:@"."]) return nil;
   return base ? [[base.path stringByAppendingPathComponent:app] stringByAppendingPathComponent:@"browser-partitions"] : nil;
 }
 
@@ -2057,7 +2059,7 @@ static NSMutableSet<NSString *> *browser_tombstones(void) {
   return out;
 }
 
-// `sid`'s tombstone written (on, synced to the device before the drop goes on) or removed: whether it is as asked.
+// `sid`'s tombstone written (on, before the drop goes on) or removed: whether it is as asked.
 static BOOL browser_tombstone(NSString *sid, BOOL on) {
   NSString *path = browser_tombstone_path(sid);
   if (!path) return NO;
@@ -2067,9 +2069,7 @@ static BOOL browser_tombstone(NSString *sid, BOOL on) {
                                            attributes:nil
                                                 error:nil];
   int fd = open(path.fileSystemRepresentation, O_CREAT | O_WRONLY, 0600);
-  if (fd < 0) return NO;
-  BOOL ok = fsync(fd) == 0;
-  return close(fd) == 0 && ok;
+  return fd >= 0 && close(fd) == 0;
 }
 
 // Whether a browser keeping the store of identifier `sid` is open (other than `but`).
@@ -2170,11 +2170,11 @@ static void browser_sweep(void) {
     }
 }
 
-// Whether `partition`'s store on the device is being deleted (this run, or a run before's left so).
+// Whether `partition`'s store on the device is being deleted (this run, or a run before's left so: its tombstones read
+// once, as the run's first browser opens or partition drops, browser_sweep).
 static BOOL browser_being_deleted(NSString *partition) {
   browser_sweep();
-  NSString *sid = browser_store_id(partition).UUIDString;
-  return [browser_deleting containsObject:sid] || [browser_tombstones() containsObject:sid];
+  return [browser_deleting containsObject:browser_store_id(partition).UUIDString];
 }
 
 // Whether `p` may name a partition: no control character in it (ui's browser_partition_ok).

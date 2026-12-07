@@ -864,8 +864,9 @@ static BOOL deleting(NSString *partition) { return [browser_deleting containsObj
 
 static void run_browser_more(void) {
   // (no tombstone of a run of this test before: what is checked is this run's)
-  for (NSString *sid in browser_tombstones()) browser_tombstone(sid, NO);
-  CHECK(browser_tombstones().count == 0);
+  // (this test's partitions' tombstones of a run of it before alone: never another program's)
+  NSArray<NSString *> *mine = @[ @"carol", @"dave", @"erin", @"frank", @"gina" ];
+  for (NSString *p in mine) browser_tombstone(browser_store_id(p).UUIDString, NO);
   // (in a pool of its own: what WebKit hands back is let go of with it, as an app's run loop lets it go each turn,
   // so the store deleted is no longer held when its deletion is waited on)
   int32_t p1 = 0, p2 = 0, p3 = 0, p4 = 0, p6 = 0;
@@ -1016,7 +1017,8 @@ static void run_browser_more(void) {
   }
   for (NSString *p in @[ @"carol", @"erin", @"gina" ]) mb_host_browser_drop_partition(u16(p));
   for (int i = 0; i < 200 && browser_deleting.count; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
-  CHECK(browser_deleting.count == 0 && browser_tombstones().count == 0);
+  CHECK(browser_deleting.count == 0);
+  for (NSString *p in mine) CHECK(![browser_tombstones() containsObject:browser_store_id(p).UUIDString]);
   mb_host_view_close(p2);
   mb_host_view_close(p3);
 }

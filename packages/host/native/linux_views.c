@@ -1288,19 +1288,26 @@ static gpointer browser_rm_thread(gpointer d) {
   return NULL;
 }
 
-// The store of `hex` deleted from the device (its folders, off the main thread), unless a deletion of it is under way.
-static void browser_delete_hex(const char *hex) {
-  if (g_hash_table_contains(browser_set(&browser_deleting_now), hex)) return;
+// The folders of the store of `hex` deleted (off the main thread), its slot (browser_deleting_now) taken already and
+// kept till browser_rm_done; `drops` as its deletion began.
+static void browser_rm_start(const char *hex, int drops) {
   BrowserRm *r = g_new0(BrowserRm, 1);
   r->hex = g_strdup(hex);
-  r->drops = browser_drops(hex);
-  g_hash_table_add(browser_deleting_now, g_strdup(hex));
+  r->drops = drops;
   if (!browser_hex_dirs(hex, &r->data, &r->cache)) {
     r->ok = 1;
     browser_rm_done(r);
     return;
   }
   g_thread_unref(g_thread_new("browser-rm", browser_rm_thread, r));
+}
+
+// The store of `hex` deleted from the device, unless a deletion of it is under way (its session's clearing included:
+// one at a time, from the clearing to the folders gone; a drop meanwhile counted, the deletion done again after).
+static void browser_delete_hex(const char *hex) {
+  if (g_hash_table_contains(browser_set(&browser_deleting_now), hex)) return;
+  g_hash_table_add(browser_deleting_now, g_strdup(hex));
+  browser_rm_start(hex, browser_drops(hex));
 }
 
 // The deletions a run before this one did not finish (their tombstones) taken up again, once a run.
@@ -1397,17 +1404,17 @@ static void browser_cleared(GObject *src, GAsyncResult *res, gpointer data) {
   (void)src, (void)res;
   BrowserClear *c = data;
   if (c->session) g_object_unref(c->session);
-  // (deleted only as it was asked: no drop since (that one's own deletion goes on), still being deleted, and no
-  // browser keeping it open)
-  if (c->hex && c->drops == browser_drops(c->hex) && g_hash_table_contains(browser_set(&browser_deleting), c->hex) &&
-      !browser_kept_open_hex(c->hex, NULL))
-    browser_delete_hex(c->hex);
+  // (its deletion's slot held since the clearing began: its folders now; a drop since makes it done again after)
+  if (c->hex) browser_rm_start(c->hex, c->drops);
   g_free(c->hex);
   g_free(c);
 }
 
 // `s`'s data cleared, then (`delete_hex` not NULL) that store deleted from the device; `s` held till then.
 static void browser_clear(void *s, const char *delete_hex) {
+  // (a deletion of it under way already: its data cleared all the same, the deletion left to it, done again after)
+  if (delete_hex && g_hash_table_contains(browser_set(&browser_deleting_now), delete_hex)) delete_hex = NULL;
+  else if (delete_hex) g_hash_table_add(browser_deleting_now, g_strdup(delete_hex));
   BrowserClear *c = g_new0(BrowserClear, 1);
   c->session = s ? g_object_ref(s) : NULL;
   c->hex = delete_hex ? g_strdup(delete_hex) : NULL;
