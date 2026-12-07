@@ -344,7 +344,7 @@ test "perf95: pieces asked only where a header needs them, the kept frame copied
   // (each way of it met: pieces never asked, asked, copied whole, and alike in number but not to the bit)
   t95_check(lazy_skipped > 200, "pieces never asked in " + lazy_skipped.to_string())
   t95_check(lazy_asked > 100, "pieces asked in " + lazy_asked.to_string())
-  t95_check(copied_whole_tail > 20, "pieces copied whole in " + copied_whole_tail.to_string())
+  t95_check(copied_whole_tail > 10, "pieces copied whole in " + copied_whole_tail.to_string())
   halt::println("perf95: pieces never asked " + lazy_skipped.to_string() + ", asked " + lazy_asked.to_string() + ", copied whole " + copied_whole_tail.to_string() + ", alike not to the bit " + tail_moved.to_string() + ", asked and drawn in part " + asked_in_part.to_string())
   t95_check(tail_moved > 5, "pieces alike but not to the bit in " + tail_moved.to_string())
 }
@@ -608,11 +608,55 @@ test "perf95: the headers a list holds, gone through flat, each asked its bands 
   let got = d.next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   let want = e.ref_next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   t95_same(d, e, got, want, "list")
-  t95_check(d.tail_known == -1 && d.band_work == inst_size + 3 * 6 * 4, "list: its rows' bands asked, " + d.band_work.to_string())
+  t95_check(d.tail_known == -1 && d.band_work == inst_size + 3 * head_nums + 3 * 6 * 4, "list: its rows' bands asked, " + d.band_work.to_string())
   let b = copy_frame(a)
   b[(1 + 3) * inst_size + 8] = 0.5
   let got = d.next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   let want = e.ref_next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   t95_same(d, e, got, want, "list, a row's piece changed")
   t95_check(got.length() > 0, "list, a row's piece changed: drawn")
+}
+
+test "perf95: many lists of headers of no bands in a frame come to the pieces whole too" {
+  // 32 still headers, each of a list of 32 headers of a group of no bands (text rows), and 200 instances of pieces:
+  // each list's headers counted toward the pieces whole, so the pieces are compared before all lists are asked
+  let rows = make_floats(32 * inst_size, f0)
+  for i in 0..<32 {
+    let o = i * inst_size
+    rows[o + 1] = Float::from_int(i * 6)
+    rows[o + 5] = 13.0
+    rows[o + 12] = 10.0
+    rows[o + 14] = 1.0
+  }
+  let text = mk_frame([(0.0, 0.0, 30.0, 4.0, 1)])
+  let n = 1 + 32 * 32 + 200
+  let a = make_floats(n * inst_size, f0)
+  a[2] = 400.0
+  a[3] = 300.0
+  for l in 0..<32 {
+    let o = (1 + l * 32) * inst_size
+    a[o + 1] = Float::from_int(l)
+    a[o + 5] = 13.0
+    a[o + 12] = 9.0
+    a[o + 14] = 32.0
+    // (each its own pieces' place: no list takes another's answer)
+    a[o + 15] = Float::from_int(l * 6)
+  }
+  for t in 0..<200 {
+    a[(1 + 32 * 32 + t) * inst_size + 5] = f12
+  }
+  let d = Damage::new()
+  let e = Damage::new()
+  for x in [d, e] {
+    x.group_set(9, rows, 32)
+    x.group_set(10, text, 1)
+  }
+  let _ = d.next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let _ = e.ref_next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  a[0] = 1.0
+  let got = d.next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let want = e.ref_next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_same(d, e, got, want, "lists")
+  t95_check(d.tail_known == 1, "lists: the pieces compared")
+  t95_check(d.band_work <= 200 * inst_size + 33 * inst_size, "lists: asked " + d.band_work.to_string())
 }

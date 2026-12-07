@@ -340,3 +340,49 @@ bench "damage tail two deep 128 kids" {
     black_box(tb_next(d, black_box(a), n)) |> ignore
   }
 }
+
+/// `lists` still headers, each of a list of `rows` headers of a group of no bands (text rows), each list its own
+/// pieces' place, and 200 instances of pieces.
+fn tb_lists(lists : Int, rows : Int) -> (Damage, FixedArray[Float], Int) {
+  let g = make_floats(rows * inst_size, f0)
+  for i in 0..<rows {
+    let o = i * inst_size
+    g[o + 1] = Float::from_int(i * 6)
+    g[o + 5] = 13.0
+    g[o + 12] = 10.0
+    g[o + 14] = 1.0
+  }
+  let text = make_floats(inst_size, f0)
+  tb_put(text, 0, 0.0, 0.0, 30.0, 4.0, 1)
+  let n = 1 + lists * rows + 200
+  let a = make_floats(n * inst_size, f0)
+  tb_put(a, 0, 0.0, 0.0, tb_w, tb_h, 0)
+  for l in 0..<lists {
+    let o = (1 + l * rows) * inst_size
+    a[o + 1] = Float::from_int(l)
+    a[o + 5] = 13.0
+    a[o + 12] = 9.0
+    a[o + 14] = Float::from_int(rows)
+    a[o + 15] = Float::from_int(l * 6)
+  }
+  for t in 0..<200 {
+    let o = (1 + lists * rows + t) * inst_size
+    for j in 0..<inst_size {
+      a[o + j] = Float::from_int((t * 5 + j) % 13) * 0.05
+    }
+    a[o + 5] = f12
+  }
+  let d = Damage::new()
+  d.group_set(9, g, rows)
+  d.group_set(10, text, 1)
+  let _ = tb_next(d, a, n)
+  (d, a, n)
+}
+
+bench "damage tail 32 lists of 32 text rows" {
+  // (32 still headers of lists of 32 rows of no bands each)
+  let (d, a, n) = tb_lists(32, 32)
+  bench_loop {
+    black_box(tb_next(d, black_box(a), n)) |> ignore
+  }
+}

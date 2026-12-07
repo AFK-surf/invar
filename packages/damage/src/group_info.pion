@@ -412,6 +412,10 @@ fn Damage::bands_changed(
   any[0]
 }
 
+/// What looking up a header a list holds (its group, by its id) costs, in numbers of the pieces after the shapes
+/// compared in a run: about six instances of them.
+let head_nums : Int = 6 * inst_size
+
 /// Whether any band the groups of still header `k` draw is of pieces that differ, as Damage::bands_changed, asked for
 /// Damage::head_same alone, where all the same pieces after the shapes (Damage::tail_same) answer it as well: it
 /// answers none changed (the header draws what it drew either way). Its group, and the headers that group holds where
@@ -440,6 +444,8 @@ fn Damage::bands_differ(
   let mut most = g.band_nums * band_cost
   let mut flat = true
   let mut extra = 0
+  let mut heads = 0
+  let mut head_bands = 0
   for it in g.items {
     if most >= need {
       break
@@ -452,7 +458,11 @@ fn Damage::bands_differ(
         }
         // (what at.inner(h, room) would say of it, nothing made)
         match self.groups.get(h.id) {
-          Some(c) if h.id != at.id && c.heads.length() == 0 => most += (inst_size + c.band_nums) * band_cost
+          Some(c) if h.id != at.id && c.heads.length() == 0 => {
+            most += (head_nums + c.band_nums) * band_cost
+            heads += 1
+            head_bands += c.band_nums
+          }
           _ => {
             flat = false
             break
@@ -470,10 +480,12 @@ fn Damage::bands_differ(
     }
     return self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, None)
   }
+  // (each header it holds a header's worth asked, whatever its bands: so no frame of many lists asks more)
+  self.band_work += heads * head_nums
   if self.band_differs(g, at, prev, seg_old, n_old, inst, seg, count) {
     return true
   }
-  if self.tail_known == 1 {
+  if self.tail_known == 1 || head_bands == 0 {
     return false
   }
   extra = 0
