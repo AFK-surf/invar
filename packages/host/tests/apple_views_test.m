@@ -951,7 +951,13 @@ static void run_browser_more(void) {
     // (a file on the device, there before the drop returned)
     CHECK(access(browser_tombstone_path(browser_store_id(@"carol").UUIDString).fileSystemRepresentation, F_OK) == 0);
     CHECK(deleting(@"carol"));
-    CHECK(cookies_of(carol) == 0);
+    // removeDataOfTypes: completes asynchronously in WebKit's NetworkProcess; wait for cookies to drain.
+    int carol_left = cookies_of(carol);
+    for (int i = 0; i < 200 && carol_left > 0; i++) {
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+      carol_left = cookies_of(carol);
+    }
+    CHECK(carol_left == 0);
     // a new sign-in meanwhile: the run's store of carol, never the one being deleted; its deletion goes on
     p4 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"carol\",\"persistent\":true}"));
     v4 = views[@(p4)];
