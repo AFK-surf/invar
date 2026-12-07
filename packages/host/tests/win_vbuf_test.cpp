@@ -202,6 +202,17 @@ static int failed = 0;
     }                                                                    \
   } while (0)
 
+static int wait_present_busy_drain(RenderWin *w) {
+  if (!w || !w->present_busy_q || !ctx) return 1;
+  for (int spin = 0; spin < 2000; spin++) {
+    HRESULT hr = ctx->GetData(w->present_busy_q, NULL, 0, 0);
+    if (hr == S_OK) return 1;
+    if (hr != S_FALSE) return 0;
+    Sleep(1);
+  }
+  return 0;
+}
+
 static void fill_rect_instances(float *inst, int count) {
   memset(inst, 0, (size_t)count * MB_INST * sizeof(float));
   for (int i = 0; i < count; i++) {
@@ -2607,6 +2618,7 @@ int main(void) {
     int calls_before_retry = sc_res.present_full_calls + sc_res.present1_calls;
     uint32_t submits_before_retry = submit_total_calls;
     CHECK(rw->present_pending == 1 && rw->present_drop_streak == 1);
+    CHECK(wait_present_busy_drain(rw) == 1);
     CHECK(mb_render_present_opts(inst, 4, 0.25, 0.35, 0.45, 0) == 1);
     CHECK(submit_total_calls == submits_before_retry);  // zero re-submit/CopyResource on unchanged retry!
     CHECK((sc_res.present_full_calls + sc_res.present1_calls) == calls_before_retry + 1);
@@ -2633,6 +2645,7 @@ int main(void) {
     CHECK(rw->present_drop_streak == 1 && rw->present_pending == 1 && test_last_wake_ms == 16.0);
     uint32_t sd_sub1 = submit_total_calls;
     int sd_pres1 = sc_res.present_full_calls + sc_res.present1_calls;
+    CHECK(wait_present_busy_drain(rw) == 1);
     CHECK(mb_render_present_opts(inst, 4, 0.26, 0.35, 0.45, 0) == 0);  // streak 2 (32ms), 0 submits, 1 Present
     CHECK(submit_total_calls == sd_sub1);
     CHECK((sc_res.present_full_calls + sc_res.present1_calls) == sd_pres1 + 1);
@@ -2661,6 +2674,7 @@ int main(void) {
     // Backoff expires & GPU drains (real GetData == S_OK): new scene submits once and clears streak/backoff/busy.
     rw->present_backoff_until_ms = 0;
     sc_res.persist_count = 0;
+    CHECK(wait_present_busy_drain(rw) == 1);
     CHECK(mb_render_present_opts(inst, 4, 0.27, 0.35, 0.45, 0) == 1);
     CHECK(submit_total_calls == sd_sub1 + 1);
     CHECK(rw->present_drop_streak == 0 && rw->present_pending == 0 && rw->present_backoff_until_ms == 0);
@@ -2686,6 +2700,7 @@ int main(void) {
       sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
       sc_res.persist_count = 10;
       CHECK(mb_render_present_opts(sc_p, 3, 0.10, 0.15, 0.25, 0) == 0);  // streak 1
+      CHECK(wait_present_busy_drain(rw) == 1);
       CHECK(mb_render_present_opts(sc_p, 3, 0.10, 0.15, 0.25, 0) == 0);  // streak 2
       CHECK(rw->present_drop_streak == 2 && canvas_ok == 1);
       rw->present_backoff_until_ms = GetTickCount64() + 5000ULL;
@@ -2765,6 +2780,7 @@ int main(void) {
       uint32_t v_sub0 = submit_total_calls;
       int v_pres0 = sc_res.present_full_calls + sc_res.present1_calls;
       sc_res.persist_count = 0;
+      CHECK(wait_present_busy_drain(rw) == 1);
       CHECK(mb_render_present_opts(sc_v, 2, 0.12, 0.16, 0.22, 0) == 1);
       CHECK(submit_total_calls == v_sub0);
       CHECK((sc_res.present_full_calls + sc_res.present1_calls) == v_pres0 + 1);
