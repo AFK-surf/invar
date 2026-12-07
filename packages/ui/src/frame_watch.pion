@@ -1635,9 +1635,18 @@ fn gpu_congestion_observe(
 }
 
 ///|
+/// Validates a host-reported GPU frame duration in milliseconds. Rejects NaN, +/-Inf, negatives, and implausible >60s
+/// spans (e.g. driver timestamp disjoint/zero-start glitches reporting system uptime) so they cannot poison telemetry,
+/// overflow `gpu_page_counts` tenths, or falsely trigger catastrophic GPU congestion degradation.
+fn gpu_ms_valid(gms : Double) -> Bool {
+  !gms.is_nan() && !gms.is_inf() && gms >= 0.0 && gms <= 60000.0
+}
+
+///|
 /// A frame drawn, the GPU's time of the last the host finished `gms` (-1: not known) and the frames it never drew in
 /// all `dropped` (called at the start of `on_frame`, right before `host_settings_arrive`).
 fn gpu_frames_count(gms : Double, dropped : Int, present_ms? : Double, now_ms? : Double) -> Unit {
+  let gms = if gpu_ms_valid(gms) { gms } else { -1.0 }
   let present_ms = present_ms.unwrap_or(0.0)
   let now_ms = now_ms.unwrap_or(0.0)
   let away = (journal_away.v && !journal_hidden.v) || hostapi::frame_hidden()

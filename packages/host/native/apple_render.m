@@ -6897,12 +6897,26 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
       if (slot_alive) gpu_record_failure(win);
     } else {
       if (slot_alive) gpu_record_success(win);
+      // Reject corrupt/half-populated Metal timestamps (e.g. GPUStartTime == 0 with nonzero GPUEndTime, which
+      // would subtract 0 from system uptime, or reversed/out-of-range spans) without storing a fake 0ms sample.
+      int ccb_bad = ccb && ((ccb.GPUStartTime <= 0.0 && ccb.GPUEndTime > 0.0) ||
+                            (ccb.GPUStartTime > 0.0 && ccb.GPUEndTime < ccb.GPUStartTime));
+      int done_bad = (done.GPUStartTime <= 0.0 && done.GPUEndTime > 0.0) ||
+                     (done.GPUStartTime > 0.0 && done.GPUEndTime < done.GPUStartTime);
+      if (!ccb_bad && !done_bad) {
+        double g0 = (ccb && ccb.GPUStartTime > 0.0 && ccb.GPUEndTime > ccb.GPUStartTime)
+                        ? (ccb.GPUEndTime - ccb.GPUStartTime)
+                        : 0.0;
+        double g1 = (done.GPUStartTime > 0.0 && done.GPUEndTime > done.GPUStartTime)
+                        ? (done.GPUEndTime - done.GPUStartTime)
+                        : 0.0;
+        double g_sec = g0 + g1;
+        if (isfinite(g_sec) && g_sec >= 0.0 && g_sec <= 60.0) {
+          atomic_store_explicit(&last_gpu, g_sec * 1000.0, memory_order_relaxed);
+          if (g_sec > 0.0) atomic_fetch_add_explicit(&gpu_total_us, (uint64_t)(g_sec * 1e6 + 0.5), memory_order_relaxed);
+        }
+      }
     }
-    double g0 = ccb && ccb.GPUEndTime > ccb.GPUStartTime ? ccb.GPUEndTime - ccb.GPUStartTime : 0;
-    double g1 = done.GPUEndTime > done.GPUStartTime ? done.GPUEndTime - done.GPUStartTime : 0;
-    double g_sec = g0 + g1;
-    atomic_store_explicit(&last_gpu, g_sec * 1000.0, memory_order_relaxed);
-    if (g_sec > 0) atomic_fetch_add_explicit(&gpu_total_us, (uint64_t)(g_sec * 1e6 + 0.5), memory_order_relaxed);
     if (sem) dispatch_semaphore_signal(sem);
   }];
   if (drawable) mb_latency_presenting(drawable, fr->lat, p0, p1, p2, p3);
@@ -7751,7 +7765,10 @@ void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, 
     double t1 = CACurrentMediaTime();
     [cb waitUntilCompleted];
     out[0] = (t1 - t0) * 1000.0;
-    out[1] = (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
+    double gpu_sec = (cb.status == MTLCommandBufferStatusCompleted && cb.GPUStartTime > 0.0 && cb.GPUEndTime > cb.GPUStartTime)
+                         ? (cb.GPUEndTime - cb.GPUStartTime)
+                         : -1.0;
+    out[1] = (isfinite(gpu_sec) && gpu_sec >= 0.0 && gpu_sec <= 60.0) ? gpu_sec * 1000.0 : -1.0;
     dispatch_semaphore_signal(inflight);
   }
 }
