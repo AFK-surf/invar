@@ -686,6 +686,47 @@ int main(void) {
     CHECK(wait_image(bid, rinfo) == -1);
     mb_host_image_free(rid);
     mb_host_image_free(bid);
+
+    // >2 MiB byte-backed image (unretained in C++): device loss keeps state == 0 while device is dead;
+    // mb_image_device_restored() flips state to -2 and queues the eviction notice so Pion re-uploads onto the live device.
+    const uint32_t bw = 1024, bh = 513;
+    const size_t blen = 16 + (size_t)bw * bh * 4;
+    uint8_t *big_raw = (uint8_t *)calloc(1, blen);
+    CHECK(big_raw != NULL);
+    memcpy(big_raw, "MBRAWPRE", 8);
+    memcpy(big_raw + 8, &bw, 4);
+    memcpy(big_raw + 12, &bh, 4);
+    test_mb_len = blen;
+    int big_id = mb_host_image_load_bytes(big_raw, 1024);
+    free(big_raw);
+    CHECK(wait_image(big_id, rinfo) == 1);
+    CHECK(mb_image_srv(big_id) != NULL);
+    static int g_evict_notified = 0;
+    static int g_evict_target = 0;
+    static int32_t g_evict_state = 0;
+    g_evict_notified = 0;
+    g_evict_target = big_id;
+    g_evict_state = 0;
+    mb_outside_fn evict_cb = +[](int32_t kind, int32_t id, int32_t state) {
+      if (kind == MB_OUTSIDE_IMAGE && id == g_evict_target) {
+        g_evict_notified++;
+        g_evict_state = state;
+      }
+    };
+    mb_images_tell(evict_cb);  // drain initial ready notice
+    g_evict_notified = 0;
+    g_evict_state = 0;
+    g_test_dev_gen++;
+    mb_image_device_lost();
+    CHECK(mb_host_image_info(big_id, rinfo) == 0);  // stays pending while device is dead
+    mb_images_tell(evict_cb);
+    CHECK(g_evict_notified == 0);  // deferred until device is restored
+    g_test_dev_gen++;
+    mb_image_device_restored();
+    mb_images_tell(evict_cb);
+    CHECK(g_evict_notified == 1 && g_evict_state == -2);
+    CHECK(mb_host_image_info(big_id, rinfo) == -2);
+    mb_host_image_free(big_id);
   }
 
   g_test_ctx->Release();

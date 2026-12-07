@@ -1947,7 +1947,8 @@ pub fn image_load_bytes(data : Bytes, max_px : Int) -> Int {
 }
 
 ///|
-/// 0 while decoding, 1 when ready, -1 if it failed. Ready, `out` gets the
+/// 0 while decoding, 1 when ready, -1 if it failed, -2 if evicted on GPU device loss
+/// (caller should free and re-upload retained bytes if available). Ready, `out` gets the
 /// decoded width and height and the original's, in pixels.
 pub fn image_info(id : Int, out : FixedArray[Double]) -> Int {
   (current.v.image_info)(id, out)

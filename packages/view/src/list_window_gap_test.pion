@@ -1747,13 +1747,20 @@ test "list_window gap: mid-slice window start preserves top_spacer seen=1.0 for 
     tv.dispose()
     tf.dispose()
   }
-  // 300-seed differential check: compare `sc.most()` against the last slot wrapper's drawn bottom
-  // whenever the last row is visible, across single-slice and multi-slice lists, mid-animation mutations,
-  // and vh=100 / vh=200 viewports.
+  // 300-seed differential check + explicit staggered multi-wave regression seeds (incl. 977/2885/3381/3641/3761/3873):
+  // compare `sc.most()` against the last slot wrapper's drawn bottom whenever the last row is visible, across
+  // single-slice and multi-slice lists, mid-animation mutations, and vh=100 / vh=200 viewports.
   let mut checked_frames = 0
   let mut fails = 0
   let mut first_fail = ""
-  for seed in 0..<300 {
+  let seeds : Array[Int] = []
+  for s0 in 0..<300 {
+    seeds.push(s0)
+  }
+  for extra in [977, 2885, 3381, 3641, 3761, 3873] {
+    seeds.push(extra)
+  }
+  for seed in seeds {
     let mut rng = seed * 1103515245 + 12345
     let next_r = fn(m : Int) -> Int {
       rng = (rng * 1103515245 + 12345) & 0x7FFFFFFF

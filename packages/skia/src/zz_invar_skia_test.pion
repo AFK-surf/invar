@@ -1664,8 +1664,8 @@ test "skia: SIMD memset2d blit_rect_xywh, apply_mask zero-runs, and Mask::clear 
     }
   }
 
-  // Negative width/height guards for RGBA memset2d must be no-ops.
-  for rc in [(2, 1, -3, 1), (2, 1, 3, -1), (2, 1, -2, -2)] {
+  // Negative width/height guards for RGBA memset2d must be no-ops (including full-width rx==0, rw==real_width).
+  for rc in [(2, 1, -3, 1), (2, 1, 3, -1), (0, 1, 11, -1), (2, 1, -2, -2)] {
     let (rx, ry, rw, rh) = rc
     let pm = unwrap_opt(Pixmap::new(11, 5), "neg_rgba_pm")
     fill_pattern_pixmap(pm)
@@ -1718,8 +1718,8 @@ test "skia: SIMD memset2d blit_rect_xywh, apply_mask zero-runs, and Mask::clear 
     }
   }
 
-  // Negative width/height guards for mask memset2d must be no-ops.
-  for rc in [(2, 1, -3, 1), (2, 1, 3, -1), (2, 1, -2, -2)] {
+  // Negative width/height guards for mask memset2d must be no-ops (including full-width rx==0, rw==real_width).
+  for rc in [(2, 1, -3, 1), (2, 1, 3, -1), (0, 1, 11, -1), (2, 1, -2, -2)] {
     let (rx, ry, rw, rh) = rc
     let mask = unwrap_opt(Mask::new(11, 5), "neg_mask")
     for i in 0..<mask.data.length() {

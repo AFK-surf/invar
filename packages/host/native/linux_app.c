@@ -1999,7 +1999,6 @@ GAppLaunchContext *mb_linux_launch_context(void) {
   if (lctx && g_strcmp0(g_getenv("INVAR_SW_FALLBACK"), "1") == 0) {
     g_app_launch_context_unsetenv(lctx, "INVAR_SW_FALLBACK");
     g_app_launch_context_unsetenv(lctx, "LIBGL_ALWAYS_SOFTWARE");
-    g_app_launch_context_unsetenv(lctx, "GALLIUM_DRIVER");
     g_app_launch_context_unsetenv(lctx, "LP_NUM_THREADS");
   }
   return lctx;

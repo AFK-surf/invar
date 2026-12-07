@@ -2159,6 +2159,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let own_at = []
     let own_h = []
     let tail_spans : Array[(Int, Int, Double)] = []
+    let coming_entries : Array[(Int, Double)] = []
     for w in ways {
       guard w.0.live() is Some(m) else { continue }
       let st = m.flex.style
@@ -2170,50 +2171,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             let h = all.h(i)
             let raw_now = flex::come_tall_at(st, h, at)
             let now = rows_way_on(st, raw_now, st.come_to() * h, at, g)
-            if all.gap > 0.0 && n > 1 && (i == 0 || all.has_gap_before(i)) {
-              let k_here = if st.come_fill() {
-                if h > 0.0 { dclamp(raw_now / h, 0.0, 1.0) } else { 1.0 }
-              } else {
-                1.0
+            froms.push(i + 1)
+            lefts.push(h - now)
+            if all.gap > 0.0 && n > 1 && st.come_fill() {
+              let k_here = if h > 0.0 { dclamp(raw_now / h, 0.0, 1.0) } else { 1.0 }
+              if k_here < 1.0 {
+                coming_entries.push((i, k_here))
               }
-              let gap_now = if k_here <= 0.0 { 0.0 } else { rows_slot_on(all.gap * k_here, g) }
-              let gap_left = all.gap - gap_now
-              if gap_left != 0.0 {
-                if i > 0 {
-                  froms.push(i)
-                  lefts.push(gap_left)
-                  froms.push(i + 1)
-                  lefts.push(h - now)
-                } else {
-                  // Key 0 owns the gap directly before the first non-coming key (skipping continuation slices and
-                  // any consecutive coming keys, which already withhold their own leading gaps via `i > 0`).
-                  froms.push(i + 1)
-                  lefts.push(h - now)
-                  let coming_at : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
-                  for cw in ways {
-                    if cw.0.live() is Some(cm) && cm.flex.style.come_to() >= 1.0 {
-                      match collections::ordered_map_get_mapkey(laid_at, cw.1) {
-                        Some(ci) if ci < n => coming_at.set(ci, true)
-                        _ => ()
-                      }
-                    }
-                  }
-                  let mut next_key = i + 1
-                  while next_key < n && (!all.has_gap_before(next_key) || collections::ordered_map_contains_mapkey(coming_at, next_key)) {
-                    next_key = next_key + 1
-                  }
-                  if next_key < n {
-                    froms.push(next_key)
-                    lefts.push(gap_left)
-                  }
-                }
-              } else {
-                froms.push(i + 1)
-                lefts.push(h - now)
-              }
-            } else {
-              froms.push(i + 1)
-              lefts.push(h - now)
             }
             own_at.push(i)
             own_h.push(now)
@@ -2249,6 +2213,64 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         }
         froms.push(i)
         lefts.push(-(go_h + go_gap))
+      }
+    }
+    if !coming_entries.is_empty() {
+      // Exact match to `flex/layout.pion`'s `seen = max(seen, here)` / `gap * min(here, seen)` sweep:
+      // walk the leading prefix only until `seen >= 1.0`, then apply `k_here` directly to any later entering keys.
+      let coming_k : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
+      for entry in coming_entries {
+        let (ci, kv) = entry
+        match collections::ordered_map_get_mapkey(coming_k, ci) {
+          Some(prev) if prev <= kv => ()
+          _ => coming_k.set(ci, kv)
+        }
+      }
+      let mut seen = 0.0
+      let mut prefix = 0
+      while prefix < n {
+        let k_opt = collections::ordered_map_get_mapkey(coming_k, prefix)
+        if prefix > 0 && !all.has_gap_before(prefix) && k_opt is Option::None {
+          prefix = prefix + 1
+          continue
+        }
+        let here = k_opt.unwrap_or(1.0)
+        if prefix > 0 && all.has_gap_before(prefix) {
+          let eff = if here < seen { here } else { seen }
+          if eff < 1.0 {
+            let gap_now = if eff <= 0.0 { 0.0 } else { rows_slot_on(all.gap * eff, g) }
+            let gap_left = all.gap - gap_now
+            if gap_left != 0.0 {
+              froms.push(prefix)
+              lefts.push(gap_left)
+            }
+          }
+        }
+        if here > seen {
+          seen = here
+        }
+        prefix = prefix + 1
+        if seen >= 1.0 {
+          break
+        }
+      }
+      for entry in coming_entries {
+        let (ci, k_here) = entry
+        if ci >= prefix && ci > 0 && all.has_gap_before(ci) {
+          // Only emit once if duplicate index ever appeared in `coming_entries`
+          match collections::ordered_map_get_mapkey(coming_k, ci) {
+            Some(best) if best == k_here => {
+              coming_k.remove(ci)
+              let gap_now = if k_here <= 0.0 { 0.0 } else { rows_slot_on(all.gap * k_here, g) }
+              let gap_left = all.gap - gap_now
+              if gap_left != 0.0 {
+                froms.push(ci)
+                lefts.push(gap_left)
+              }
+            }
+            _ => ()
+          }
+        }
       }
     }
     if !curtain_tail_spans.is_empty() {
