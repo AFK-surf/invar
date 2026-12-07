@@ -1,0 +1,160 @@
+import "hostapi"
+import "codec"
+import "collections"
+import "utf16"
+import "view"
+
+// NativeView::browser's downloads: every one its page sets off cancelled by its host, nothing written, whatever the app
+// asks; `download` only told of one, an http(s) address alone, its name made safe to show (browser_download_name, the
+// same rules as the hosts' download_guard.h), checked again here whatever its host says.
+
+///|
+fn download_event(url : String, name : String) -> String {
+  codec::Json::object(collections::ordered_map_from_array([("download", codec::Json::string(url)), ("name", codec::Json::string(name))])).stringify()
+}
+
+test "browser download: names made safe as the hosts make them" {
+  let cases : Array[(String, String)] = [
+    ("report.pdf", "report.pdf"),
+    ("../../etc/passwd", "passwd"),
+    ("..\\..\\Windows\\System32\\evil.dll", "evil.dll"),
+    ("C:\\Users\\me\\a.txt", "a.txt"),
+    ("..", ""),
+    ("...", ""),
+    (". .", ""),
+    ("", ""),
+    ("/", ""),
+    ("a/", ""),
+    (".bashrc", "bashrc"),
+    ("  name.txt. . ", "name.txt"),
+    ("a\u{01}b\u{1F}c\u{7F}d.txt", "abcd.txt"),
+    ("in\tvoice\n.pdf", "invoice.pdf"),
+    ("a:b*c?d\"e<f>g|h.txt", "abcdefgh.txt"),
+    ("invoice\u{202E}gpj.exe", "invoicegpj.exe"),
+    ("x\u{2066}y\u{200B}z\u{FEFF}.txt", "xyz.txt"),
+    ("a\u{85}b.txt", "ab.txt"),
+    ("a\u{061C}b\u{200E}c\u{2069}.txt", "abc.txt"),
+    ("café 日本.txt", "café 日本.txt"),
+    ("emoji 😀.png", "emoji 😀.png"),
+  ]
+  for c in cases {
+    let (raw, want) = c
+    let got = browser_download_name(raw)
+    debug_assert(got == want, "name \{raw}: got \{got}, want \{want}")
+    // (made safe twice, the same)
+    debug_assert(browser_download_name(got) == got, "idempotent: \{got}")
+  }
+  // too long: at most 255 bytes of UTF-8, cut at a character, its end's dots let go again
+  let mut wide = ""
+  for _ in 0..<400 {
+    wide = wide + "日"
+  }
+  let cut = browser_download_name(wide)
+  debug_assert(utf16::len(cut) == 85 && browser_download_name_max == 255, "85 three-byte characters: \{utf16::len(cut)}")
+  let mut dotted = ""
+  for _ in 0..<254 {
+    dotted = dotted + "a"
+  }
+  let d = browser_download_name(dotted + ".b")
+  debug_assert(utf16::len(d) == 254 && !d.ends_with("."), "cut before the dot, the dot let go: \{utf16::len(d)}")
+  // (a four-byte character never split)
+  let mut faces = ""
+  for _ in 0..<100 {
+    faces = faces + "😀"
+  }
+  debug_assert(utf16::len(browser_download_name(faces)) == 2 * 63, "63 whole four-byte characters (252 bytes)")
+}
+
+test "browser download: no download asked, none told, each cancelled all the same" {
+  let (t, vs) = open_browsers(["https://a.example/"], fn(u) { NativeView::browser(u) })
+  let id = vs[0].id()
+  debug_assert(browser_settings_line(t, id) == "" && !t.browser_tells_downloads(id), "nothing asked of its host")
+  t.browser_downloads(id, "https://a.example/file.pdf", name="file.pdf")
+  t.browser_downloads(id, "blob:https://a.example/0b1c", name="x.bin")
+  // (a host that says one all the same: told to none)
+  t.browser_says(id, download_event("https://a.example/file.pdf", "file.pdf"))
+  t.frame()
+  debug_assert(t.browser_downloads_cancelled(id) == 2, "both cancelled: \{t.browser_downloads_cancelled(id)}")
+  debug_assert(count_lines(t, "browser \{id} download cancelled") == 2 && count_lines(t, "browser \{id} download cancelled told") == 0, "none told: \{t.views().join(" | ")}")
+  debug_assert(vs[0].page_at().0 == "https://a.example/" && vs[0].page_error() == "", "its page where it was, no error")
+  t.dispose()
+}
+
+test "browser download: told with its http(s) address and a safe name, its page left where it was" {
+  let got : Array[(String, String)] = []
+  let (t, vs) = open_browsers(["https://a.example/"], fn(u) { NativeView::browser(u, download=fn(u, n) { got.push((u, n)) }) })
+  let id = vs[0].id()
+  debug_assert(browser_settings_line(t, id) == "browser \{id} settings {\"download\":true}", "asked: \{browser_settings_line(t, id)}")
+  debug_assert(t.browser_tells_downloads(id), "its host told to tell them")
+  t.browser_downloads(id, "https://a.example/files/report.pdf?sig=1", name="../../.report\u{202E}fdp.exe")
+  t.browser_downloads(id, "HTTP://b.example:8080/x.bin")
+  t.frame()
+  debug_assert(got.length() == 2, "both told: \{got.length()}")
+  debug_assert(got[0] == ("https://a.example/files/report.pdf?sig=1", "reportfdp.exe"), "address as it is, name made safe: \{got[0].1}")
+  debug_assert(got[1] == ("HTTP://b.example:8080/x.bin", ""), "no name suggested: \{got[1].1}")
+  debug_assert(t.browser_downloads_cancelled(id) == 2 && count_lines(t, "browser \{id} download cancelled told") == 2, "cancelled, told")
+  debug_assert(vs[0].page_at().0 == "https://a.example/", "nothing loaded in the view")
+  t.dispose()
+}
+
+test "browser download: an address not http(s) is cancelled and never told" {
+  let got : Array[String] = []
+  let (t, vs) = open_browsers(["https://a.example/"], fn(u) { NativeView::browser(u, download=fn(u, _) { got.push(u) }) })
+  let id = vs[0].id()
+  let bad = [
+    "blob:https://a.example/0b1c", "data:application/octet-stream;base64,AAAA", "file:///etc/passwd", "javascript:alert(1)",
+    "about:blank", "ftp://a.example/x", "https://user:pw@a.example/x", "https://", "https:///x", "mailto:a@b.example",
+    "https://a.example/a b", "https://a.example\\@evil.example/", "",
+  ]
+  // its host's rule (Tester's fake host as the hosts have it): cancelled, not told
+  for u in bad {
+    t.browser_downloads(id, u, name="x.bin")
+  }
+  t.frame()
+  debug_assert(got.length() == 0 && t.browser_downloads_cancelled(id) == bad.length(), "none told: \{got.join(",")}")
+  // a host that says one all the same: checked again here, told to none
+  for u in bad {
+    t.browser_says(id, download_event(u, "x.bin"))
+  }
+  t.browser_says(id, "{\"download\":1,\"name\":\"x\"}")
+  t.browser_says(id, "{\"download\":null}")
+  t.frame()
+  debug_assert(got.length() == 0, "none told past its host: \{got.join(",")}")
+  // (the one well-formed one still told)
+  t.browser_says(id, download_event("https://ok.example/x.bin", "x.bin"))
+  t.frame()
+  debug_assert(got == ["https://ok.example/x.bin"], "only an http(s) address: \{got.join(",")}")
+  t.dispose()
+}
+
+test "browser download: a name a host says wrongly is made safe again here" {
+  let got : Array[String] = []
+  let (t, vs) = open_browsers(["https://a.example/"], fn(u) { NativeView::browser(u, download=fn(_, n) { got.push(n) }) })
+  let id = vs[0].id()
+  for n in ["../../etc/passwd", "..\\..\\evil.dll", "a\u{00}b.txt", ".hidden", "..", "x\u{202E}gpj.exe", "con:ads.txt"] {
+    t.browser_says(id, download_event("https://a.example/f", n))
+  }
+  // (no name at all: "")
+  t.browser_says(id, "{\"download\":\"https://a.example/f\"}")
+  t.browser_says(id, "{\"download\":\"https://a.example/f\",\"name\":7}")
+  t.frame()
+  debug_assert(got == ["passwd", "evil.dll", "ab.txt", "hidden", "", "xgpj.exe", "conads.txt", "", ""], "made safe: \{got.join("|")}")
+  t.dispose()
+}
+
+test "browser download: settings a host cannot read as asked open none" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  for bad in ["{\"download\":1}", "{\"download\":\"true\"}", "{\"download\":null}", "{\"download\":[]}"] {
+    debug_assert(hostapi::view_open(5, "https://example.com/\n" + bad) == 0, "refused: \{bad}")
+  }
+  let ok = hostapi::view_open(5, "https://example.com/\n{\"download\":false}")
+  debug_assert(ok > 0 && !t.browser_tells_downloads(ok), "false: none told")
+  hostapi::view_close(ok)
+  t.dispose()
+}
+
+test "browser download: a record keeps no more of a download than its address's origin" {
+  let kept = fn(e : String) { browser_event_kept(e).stringify() }
+  let e = kept(download_event("https://u:p@a.example:8443/f/statement-alice.pdf?tok=1#x", "statement-alice.pdf"))
+  debug_assert(e == "{\"download\":\"https://a.example:8443\",\"name\":\"-\"}", "kept: \{e}")
+}

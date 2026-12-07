@@ -14,7 +14,11 @@
 //     -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox -framework JavaScriptCore \
 //     -o target/apple_views_test && target/apple_views_test
 #import <JavaScriptCore/JavaScriptCore.h>
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <sys/socket.h>
 #include <stdio.h>
 #include <unistd.h>
 #import "../native/apple_views.m"
@@ -1023,6 +1027,168 @@ static void run_browser_more(void) {
   mb_host_view_close(p3);
 }
 
+// ---- a browser's downloads: a server of the test's own on the loopback, its pages setting downloads off as the open
+// web's do (a link with `download`, a blob's, an attachment, a type no web view shows); none written, each told only
+// where the app asked and only for an http(s) address, its name made safe ----
+
+static int dl_server_fd;
+static char dl_tag[64];  // (in every name the server suggests: looked for on the disk after)
+
+static void dl_reply(int c, const char *type, const char *extra, const char *body) {
+  char head[1024];
+  int n = snprintf(head, sizeof head,
+                   "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %zu\r\n%sConnection: close\r\n\r\n", type,
+                   strlen(body), extra);
+  if (n > 0) (void)!write(c, head, (size_t)n);
+  (void)!write(c, body, strlen(body));
+}
+
+static void *dl_serve(void *arg) {
+  (void)arg;
+  for (;;) {
+    int c = accept(dl_server_fd, NULL, NULL);
+    if (c < 0) return NULL;
+    char req[4096];
+    ssize_t n = read(c, req, sizeof req - 1);
+    req[n > 0 ? n : 0] = 0;
+    char path[512] = "";
+    sscanf(req, "GET %511s", path);
+    char extra[512], body[2048];
+    if (!strcmp(path, "/link")) {
+      // (a link with `download`, clicked by its page's script as soon as it is read)
+      snprintf(body, sizeof body,
+               "<html><body><a id=a href='/file/%s.bin' download='../../.%s.bin'>x</a>"
+               "<script>document.getElementById('a').click()</script></body></html>", dl_tag, dl_tag);
+      dl_reply(c, "text/html", "", body);
+    } else if (!strcmp(path, "/blob")) {
+      snprintf(body, sizeof body,
+               "<html><body><script>var a=document.createElement('a');"
+               "a.href=URL.createObjectURL(new Blob(['secret'],{type:'application/octet-stream'}));"
+               "a.download='%s-blob.bin';document.body.appendChild(a);a.click()</script></body></html>", dl_tag);
+      dl_reply(c, "text/html", "", body);
+    } else if (!strncmp(path, "/att", 4)) {
+      // (text a web view could show, sent as an attachment with a name that climbs out of its folder)
+      snprintf(extra, sizeof extra, "Content-Disposition: attachment; filename=\"../../..\\\\%s-att.txt\"\r\n", dl_tag);
+      dl_reply(c, "text/plain", extra, "secret");
+    } else if (!strcmp(path, "/empty")) {
+      // (no content at all: nothing to download, nothing told)
+      static const char nc[] = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+      (void)!write(c, nc, sizeof nc - 1);
+    } else if (!strncmp(path, "/bin", 4)) {
+      dl_reply(c, "application/x-invar-test-unknown", "", "secret");
+    } else {
+      dl_reply(c, "text/html", "", "<html><body>ok</body></html>");
+    }
+    close(c);
+  }
+  return NULL;
+}
+
+// The loopback server started (its port), once.
+static int dl_server(void) {
+  static int port;
+  if (port) return port;
+  dl_server_fd = socket(AF_INET, SOCK_STREAM, 0);
+  struct sockaddr_in a = {0};
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t al = sizeof a;
+  if (dl_server_fd < 0 || bind(dl_server_fd, (struct sockaddr *)&a, sizeof a) || listen(dl_server_fd, 16) ||
+      getsockname(dl_server_fd, (struct sockaddr *)&a, &al))
+    return 0;
+  port = ntohs(a.sin_port);
+  pthread_t t;
+  pthread_create(&t, NULL, dl_serve, NULL);
+  pthread_detach(t);
+  return port;
+}
+
+// Browser `v` loads `path` of the loopback server; what it says (its first event) waited on: until it says something,
+// or its load is over and a moment more has gone by (a page's script's download set off as it is read), at most
+// `secs` (nil: nothing said).
+static NSDictionary *dl_load(MBNative *v, int port, NSString *path, double secs) {
+  [v.said removeAllObjects];
+  NSString *u = [NSString stringWithFormat:@"http://127.0.0.1:%d%@", port, path];
+  [v.web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:u]]];
+  CFAbsoluteTime start = CFAbsoluteTimeGetCurrent(), idle = 0;
+  while (v.said.count == 0 && CFAbsoluteTimeGetCurrent() - start < secs) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    if (v.web.loading) idle = 0;
+    else if (!idle) idle = CFAbsoluteTimeGetCurrent();
+    else if (CFAbsoluteTimeGetCurrent() - idle > 0.5) break;
+  }
+  // (a little longer: anything else it would say said too)
+  for (CFAbsoluteTime t = CFAbsoluteTimeGetCurrent(); CFAbsoluteTimeGetCurrent() - t < 0.2;)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  NSString *s = v.said.firstObject;
+  return s ? [NSJSONSerialization JSONObjectWithData:[s dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil] : nil;
+}
+
+// Whether a file with the test's tag in its name is in `dir` (or a folder under it, two deep).
+static BOOL dl_on_disk(NSURL *dir) {
+  if (!dir) return NO;
+  NSDirectoryEnumerator *e = [NSFileManager.defaultManager enumeratorAtURL:dir includingPropertiesForKeys:nil
+                                                                  options:0 errorHandler:nil];
+  for (NSURL *f in e) {
+    if (e.level > 2) [e skipDescendants];
+    if ([f.lastPathComponent rangeOfString:@(dl_tag)].location != NSNotFound) return YES;
+  }
+  return NO;
+}
+
+// A name as the app is told it: made safe (mb_download_name_clean leaves it as it is), the tag's, no part of a path.
+static BOOL dl_name_safe(NSString *name) {
+  const char *n = name.UTF8String;
+  char again[MB_DOWNLOAD_NAME_MAX + 1];
+  if (!n || !*n) return NO;
+  mb_download_name_clean(n, again, sizeof again);
+  return !strcmp(n, again) && strstr(n, dl_tag) && !strchr(n, '/') && !strchr(n, '\\') && n[0] != '.';
+}
+
+static void run_browser_downloads(void) {
+  snprintf(dl_tag, sizeof dl_tag, "invar-dl-test-%d-%u", (int)getpid(), arc4random());
+  int port = dl_server();
+  CHECK(port > 0);
+  if (!port) return;
+  // (a setting not true or false refuses the view, as the others)
+  CHECK(mb_host_view_open(5, u16(@"https://example.invalid/\n{\"download\":1}")) == 0);
+  NSString *home = [NSString stringWithFormat:@"http://127.0.0.1:%d/home", port];
+  int32_t told = mb_host_view_open(5, u16([home stringByAppendingString:@"\n{\"download\":true}"]));
+  int32_t quiet = mb_host_view_open(5, u16(home));
+  CHECK(told > 0 && quiet > 0);
+  MBNative *vt = views[@(told)], *vq = views[@(quiet)];
+  CHECK(vt.downloadTold && !vq.downloadTold);
+  // an attachment, a type no web view shows, a link with `download`: cancelled, told with its http(s) address and a
+  // safe name
+  NSDictionary *e = dl_load(vt, port, @"/att", 10);
+  NSString *want = [NSString stringWithFormat:@"http://127.0.0.1:%d/att", port];
+  CHECK([e[@"download"] isEqualToString:want] && dl_name_safe(e[@"name"]));
+  CHECK(vt.said.count <= 1);
+  e = dl_load(vt, port, [NSString stringWithFormat:@"/bin/%s.bin", dl_tag], 10);
+  NSString *bin = [NSString stringWithFormat:@"%s.bin", dl_tag];
+  CHECK([e[@"download"] hasSuffix:bin] && [e[@"name"] isEqualToString:bin]);
+  // a 204 (no content): never told
+  CHECK(dl_load(vt, port, @"/empty", 10) == nil);
+  if (@available(macOS 11.3, *)) {
+    e = dl_load(vt, port, @"/link", 10);
+    NSString *file = [NSString stringWithFormat:@"http://127.0.0.1:%d/file/%s.bin", port, dl_tag];
+    CHECK([e[@"download"] isEqualToString:file]);
+    CHECK(dl_name_safe(e[@"name"]));
+    // a blob's: cancelled, never told (no http(s) address)
+    e = dl_load(vt, port, @"/blob", 10);
+    CHECK(e == nil);
+  }
+  // a browser that asked for none: each cancelled all the same, nothing told
+  NSString *quietBin = [NSString stringWithFormat:@"/bin/%s-quiet.bin", dl_tag];
+  for (NSString *path in @[ @"/att", quietBin, @"/link", @"/blob" ]) CHECK(dl_load(vq, port, path, 10) == nil);
+  // none written: not in the user's downloads folder (where a download WebKit is let go on with no destination of
+  // the app's would land)
+  NSURL *downloads = [NSFileManager.defaultManager URLsForDirectory:NSDownloadsDirectory inDomains:NSUserDomainMask].firstObject;
+  CHECK(!dl_on_disk(downloads));
+  mb_host_view_close(told);
+  mb_host_view_close(quiet);
+}
+
 int main(void) {
   @autoreleasepool {
     // (the views' own lines, vlog's on stdout, kept out of the check's)
@@ -1034,6 +1200,7 @@ int main(void) {
     run_browser();
     run_browser_partitions();
     run_browser_more();
+    run_browser_downloads();
     fflush(stdout);
     dup2(out, 1);
     close(out);

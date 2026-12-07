@@ -1,12 +1,13 @@
-// packages/host/native/browser_settings.h and url_parts.h: a browser's settings (view_open kind 5) read whole or
-// refused, as Linux's and Windows' hosts read them; zones matched as hosts are (IPv6 in any form, IP zones exact);
-// what a log says of an address.
+// packages/host/native/browser_settings.h, url_parts.h and download_guard.h: a browser's settings (view_open kind 5)
+// read whole or refused, as Linux's and Windows' hosts read them; zones matched as hosts are (IPv6 in any form, IP
+// zones exact); what a log says of an address; which downloads are told and the names they are told with.
 //   cc -Wall -Wextra -Werror -Wno-unused-function -Ipackages/host/native
 //     packages/host/tests/browser_settings_test.c -o target/browser_settings_test && target/browser_settings_test
 #include <stdio.h>
 #include "mini_json.h"
 #include "url_parts.h"
 #include "browser_settings.h"
+#include "download_guard.h"
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -90,7 +91,9 @@ int main(void) {
     char *pp = NULL, **zz = NULL;
     size_t nn = 0;
     CHECK(mb_browser_settings_opts("{\"partition\":\"alice\",\"persistent\":true,\"open_tab\":true,\"hover\":false,\"bg\":4294967295}", &pp, &zz, &nn, &o));
-    CHECK(o.persistent == 1 && o.open_tab == 1 && o.hover == 0 && o.has_bg == 1 && o.bg == 0xFFFFFFFFul);
+    CHECK(o.persistent == 1 && o.open_tab == 1 && o.hover == 0 && o.download == 0 && o.has_bg == 1 && o.bg == 0xFFFFFFFFul);
+    mb_browser_settings_free(pp, zz, nn);
+    CHECK(mb_browser_settings_opts("{\"download\":true}", &pp, &zz, &nn, &o) && o.download == 1 && !o.open_tab);
     mb_browser_settings_free(pp, zz, nn);
     CHECK(mb_browser_settings_opts("{\"bg\":0}", &pp, &zz, &nn, &o) && o.has_bg && o.bg == 0 && !o.persistent);
     mb_browser_settings_free(pp, zz, nn);
@@ -103,13 +106,109 @@ int main(void) {
     mb_browser_settings_free(pp, zz, nn);
     const char *bad_opts[] = {"{\"persistent\":1}", "{\"persistent\":\"true\"}", "{\"open_tab\":null}",
                               "{\"hover\":[]}", "{\"bg\":-1}", "{\"bg\":1.5}", "{\"bg\":1e3}", "{\"bg\":4294967296}",
-                              "{\"bg\":99999999999}", "{\"bg\":\"#fff\"}", "{\"bg\":true}", "{\"bg\":+1}", NULL};
+                              "{\"bg\":99999999999}", "{\"bg\":\"#fff\"}", "{\"bg\":true}", "{\"bg\":+1}",
+                              "{\"download\":1}", "{\"download\":\"yes\"}", NULL};
     for (int i = 0; bad_opts[i]; i++) {
       int ok = mb_browser_settings_opts(bad_opts[i], &pp, &zz, &nn, &o);
       if (ok) fprintf(stderr, "read, should be refused: %s\n", bad_opts[i]), mb_browser_settings_free(pp, zz, nn);
-      CHECK(!ok && !pp && !zz && nn == 0 && !o.persistent && !o.open_tab && !o.hover && !o.has_bg);
+      CHECK(!ok && !pp && !zz && nn == 0 && !o.persistent && !o.open_tab && !o.hover && !o.download && !o.has_bg);
       // (and refused by the reader that wants none of them too)
       CHECK(!reads(bad_opts[i]));
+    }
+  }
+  // downloads: only an http(s) address with a host told, none with a user in it, none of any other scheme
+  {
+    const char *told[] = {"https://example.com/a.pdf", "HTTP://Example.com:8080/x?y=1#z", "https://[::1]/f", NULL};
+    const char *never[] = {"blob:https://example.com/0b1c", "data:text/plain,hi", "file:///etc/passwd",
+                           "javascript:alert(1)", "about:blank", "ftp://example.com/a", "https://", "https:///a",
+                           "https://user:pw@example.com/a", "https://@example.com/a", "https://exa mple.com/",
+                           "https://example.com/a b", "https://example.com/a\tb", "https://example.com\\@evil.example/",
+                           "https://example.com/\x7f", "https:example.com/a", "", NULL};
+    for (int i = 0; told[i]; i++) CHECK(mb_download_url_ok(told[i]));
+    for (int i = 0; never[i]; i++) {
+      if (mb_download_url_ok(never[i])) fprintf(stderr, "download told, should not be: %s\n", never[i]);
+      CHECK(!mb_download_url_ok(never[i]));
+    }
+    CHECK(!mb_download_url_ok(NULL));
+    // names: the last part of a path, no separator, control, reserved or direction-turning character, no dots or
+    // spaces at either end, at most MB_DOWNLOAD_NAME_MAX bytes cut at a character
+    struct {
+      const char *in, *want;
+    } names[] = {
+        {"report.pdf", "report.pdf"},
+        {"../../etc/passwd", "passwd"},
+        {"..\\..\\Windows\\System32\\evil.dll", "evil.dll"},
+        {"C:\\Users\\me\\a.txt", "a.txt"},
+        {"..", ""},
+        {"...", ""},
+        {". .", ""},
+        {"", ""},
+        {"/", ""},
+        {"a/", ""},
+        {".bashrc", "bashrc"},
+        {"  name.txt. . ", "name.txt"},
+        {"a\x01" "b\x1f" "c\x7f" "d.txt", "abcd.txt"},
+        {"in\tvoice\n.pdf", "invoice.pdf"},
+        {"a:b*c?d\"e<f>g|h.txt", "abcdefgh.txt"},
+        {"invoice\xe2\x80\xaegpj.exe", "invoicegpj.exe"},        // U+202E
+        {"x\xe2\x81\xa6y\xe2\x80\x8bz\xef\xbb\xbf.txt", "xyz.txt"},  // U+2066, U+200B, U+FEFF
+        {"a\xc2\x85" "b.txt", "ab.txt"},                          // U+0085 (C1)
+        {"caf\xc3\xa9 \xe6\x97\xa5\xe6\x9c\xac.txt", "caf\xc3\xa9 \xe6\x97\xa5\xe6\x9c\xac.txt"},
+        {"bad\xff\xfe" "utf8\xc0\xaf.txt", "badutf8.txt"},          // not UTF-8, an overlong `/`
+        {"sur\xed\xa0\x80rogate.txt", "surrogate.txt"},
+        {NULL, NULL}};
+    char out[MB_DOWNLOAD_NAME_MAX + 1];
+    for (int i = 0; names[i].in; i++) {
+      size_t n = mb_download_name_clean(names[i].in, out, sizeof out);
+      if (strcmp(out, names[i].want)) fprintf(stderr, "name %d: got \"%s\", want \"%s\"\n", i, out, names[i].want);
+      CHECK(!strcmp(out, names[i].want) && n == strlen(out));
+      // (made safe twice, the same)
+      char again[MB_DOWNLOAD_NAME_MAX + 1];
+      mb_download_name_clean(out, again, sizeof again);
+      CHECK(!strcmp(out, again));
+    }
+    CHECK(mb_download_name_clean(NULL, out, sizeof out) == 0 && out[0] == 0);
+    // (an embedded NUL ends the name)
+    const char nul[] = "safe.txt\0/../../evil";
+    CHECK(mb_download_name_clean(nul, out, sizeof out) == 8 && !strcmp(out, "safe.txt"));
+    // too long: cut at MB_DOWNLOAD_NAME_MAX bytes, never inside a character, its end's dots let go again
+    char longn[1200];
+    for (int i = 0; i < 400; i++) memcpy(longn + 3 * i, "\xe6\x97\xa5", 3);
+    longn[1200 - 1] = 0;
+    size_t ln = mb_download_name_clean(longn, out, sizeof out);
+    CHECK(ln == 255 && strlen(out) == 255 && (unsigned char)out[252] == 0xe6);
+    memset(longn, 'a', 254);
+    longn[254] = '.', longn[255] = 'b', longn[256] = 0;
+    CHECK(mb_download_name_clean(longn, out, sizeof out) == 254 && out[253] == 'a');
+    // a smaller buffer: what fits
+    char small[6];
+    CHECK(mb_download_name_clean("abcdefgh", small, sizeof small) == 5 && !strcmp(small, "abcde"));
+    // an attachment as WebKit takes one: its type alone, in any case, spaces around it let go
+    CHECK(mb_download_is_attachment("attachment") && mb_download_is_attachment(" Attachment ; filename=\"a.txt\""));
+    CHECK(mb_download_is_attachment("ATTACHMENT;filename*=UTF-8''a.txt") && mb_download_is_attachment("\tattachment\t"));
+    CHECK(!mb_download_is_attachment(NULL) && !mb_download_is_attachment("") && !mb_download_is_attachment("inline"));
+    CHECK(!mb_download_is_attachment("attachments") && !mb_download_is_attachment("inline; filename=attachment"));
+    CHECK(!mb_download_is_attachment("attach") && !mb_download_is_attachment("x-attachment"));
+    // from an address: its path's last part, %XX decoded (a %2F one a separator too), no query or fragment
+    struct {
+      const char *in, *want;
+    } urls[] = {{"https://example.com/files/report%20Q4.pdf?sig=abc#x", "report Q4.pdf"},
+                {"https://example.com/a/..%2F..%2Fetc%2Fpasswd", "passwd"},
+                {"https://example.com/a%5C..%5Cb.exe", "b.exe"},
+                {"https://example.com/", ""},
+                {"https://example.com", ""},
+                {"https://example.com/dir/", ""},
+                {"https://example.com/%00evil%0a.txt", "evil.txt"},
+                {"https://example.com/%e2%80%aetxt.exe", "txt.exe"},
+                {"https://example.com/100%", "100%"},
+                {"https://example.com/a%zz", "a%zz"},
+                {"https://example.com/%2e%2e", ""},
+                {"mailto:a@example.com", ""},
+                {NULL, NULL}};
+    for (int i = 0; urls[i].in; i++) {
+      mb_download_name_from_url(urls[i].in, out, sizeof out);
+      if (strcmp(out, urls[i].want)) fprintf(stderr, "url name %d: got \"%s\", want \"%s\"\n", i, out, urls[i].want);
+      CHECK(!strcmp(out, urls[i].want));
     }
   }
   // SHA-256 (FIPS 180-4 vectors, the padding's edges) and the name a partition is kept under

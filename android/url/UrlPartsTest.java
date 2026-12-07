@@ -58,6 +58,11 @@ public final class UrlPartsTest {
         BrowserSettings ok = BrowserSettings.parse("{\"partition\":\"alice@example.com\",\"leave_zones\":[\"app.example\",\"\",\"b.example\"],\"x\":[1,-2.5e3,true,null,{}]}");
         expect("settings read", ok != null && ok.partition.equals("alice@example.com") && ok.zones.length == 2, true);
         expect("empty object", BrowserSettings.parse(" {} ") != null && BrowserSettings.parse("{}").partition.isEmpty(), true);
+        expect("download true", BrowserSettings.parse("{\"download\":true}") != null, true);
+        expect("download false", BrowserSettings.parse("{\"partition\":\"a\",\"download\":false}") != null, true);
+        for (String bad : new String[] {"{\"download\":1}", "{\"download\":\"yes\"}", "{\"download\":\"true\"}",
+                "{\"download\":null}", "{\"download\":[]}", "{\"download\":{}}", "{\"download\":0}"})
+            expect("download refused: " + bad, BrowserSettings.parse(bad), null);
         expect("escapes", BrowserSettings.parse("{\"partition\":\"a\\/b\\\\c\\\"d\\u00e9\"}").partition, "a/b\\c\"d\u00e9");
         for (String bad : new String[] {
                 "", "not json", "{'partition':'alice'}", "{partition:\"alice\"}", "{\"partition\":\"alice\"} // c",

@@ -85,6 +85,8 @@ pub struct NativeView {
   // (`hover_url`); how far its load has come as its host says it (`page_progress`), the link last told as hovered
   priv open_tab : Option[(String, Bool) -> Unit]
   priv hover : Option[(String) -> Unit]
+  // (who is told of a download its page set off, each cancelled by its host all the same: `download`)
+  priv download : Option[(String, String) -> Unit]
   priv mut progress : Double
   priv mut hovered : String
   priv mut told_background : Int64
@@ -213,7 +215,7 @@ pub fn SiteReply::when_gone(self : SiteReply, f : () -> Unit) -> Unit {
 // moved to 00_init_order.pion: read_out
 
 ///|
-fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], background? : Int64) -> NativeView {
+fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], background? : Int64) -> NativeView {
   // (`refused`: why it is not opened at all, the host never asked: a browser's first address not http(s))
   let refused = match refused { Some(v) => v, None => "" }
   let serve = match serve { Some(v) => v, None => Option::None }
@@ -223,11 +225,13 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
   let too_slow = match too_slow { Some(v) => v, None => "" }
   let open_tab = match open_tab { Some(v) => v, None => Option::None }
   let hover = match hover { Some(v) => v, None => Option::None }
+  let download = match download { Some(v) => v, None => Option::None }
   let background = match background { Some(v) => v, None => -1L }
 
   let v = NativeView::{
     open_tab: open_tab,
     hover: hover,
+    download: download,
     progress: 0.0,
     hovered: "",
     told_background: background,
@@ -390,6 +394,16 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
 /// (POST) still loaded in this view, its data kept. `hover_url`, where given, is told the link the pointer is over
 /// as the system's web view says it, `""` as it leaves it (Windows' WebView2 status text, Linux's
 /// `mouse-target-changed`; Apple's web view says none in its public API: never told there).
+/// No download its page sets off is ever written anywhere, whatever the app asks: a link with `download`, a response
+/// its web view would not show as a page (a type it cannot show, or one sent as an attachment), a `blob:` or `data:`
+/// one, a redirect to any of them, each cancelled by its host as the system's web view says it begins (Apple's
+/// `shouldPerformDownload` and its responses, Windows' WebView2 `DownloadStarting`, Linux's WebKitGTK
+/// `download-started` and its responses; Android's WebView, given no download listener, starts none). `download`, where
+/// given, is only told of one, as a wish the app may act on (ask the person, open it in the system's browser): its
+/// address, an `http:` / `https:` one alone (`browser_url_allowed`, checked again here: `blob:`, `data:`, `file:`,
+/// `javascript:` and the rest never told), and the name its server or its address suggests for it, made safe to show
+/// (`browser_download_name`: its last part alone, no control, path or direction-turning character, `""` where none is
+/// left). Nothing is written for it; any file is the app's to fetch, if at all.
 /// `background` (`0xRRGGBBAAL`, as the app's colours are) is what the web view shows before and around its page
 /// (its under-page area), white where none is given: a dark one keeps a dark app from a white flash as a page loads
 /// (`set_background` changes it).
@@ -401,7 +415,7 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
 /// moves between the windows of a run (the same web view: its page, history and scroll as they were). A host with no
 /// such view (the browser's, whose frames most sites refuse; Windows without WebView2; Linux without WebKitGTK 6.0)
 /// opens none: `here` is false. An address not allowed opens none either: `here` false, `page_error` says why.
-pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, background? : Int64) -> NativeView {
+pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, background? : Int64) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let leave_gesture = match leave_gesture { Some(v) => v, None => fn(_, _) { } }
   let partition = match partition { Some(v) => v, None => "" }
@@ -419,8 +433,8 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
     leave(u)
     leave_gesture(u, gesture)
   }
-  let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), background: background }
-  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, refused=refused, path=url, open_tab=open_tab, hover=hover_url, background=background)
+  let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), download: download is Some(_), background: background }
+  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, refused=refused, path=url, open_tab=open_tab, hover=hover_url, download=download, background=background)
   for z in leave_zones {
     v.zones.push(z)
   }
@@ -429,11 +443,13 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
 
 ///|
 /// What a browser's host is asked beyond its partition and zones (`browser_settings`): its partition kept on the
-/// device, its new windows told to the app, the link the pointer is over told, its background (-1 none).
+/// device, its new windows told to the app, the link the pointer is over told, its downloads told (each cancelled all
+/// the same), its background (-1 none).
 struct BrowserOpts {
   persistent : Bool
   open_tab : Bool
   hover : Bool
+  download : Bool
   background : Int64
 }
 
@@ -452,12 +468,68 @@ pub fn browser_partition_ok(partition : String) -> Bool {
 }
 
 ///|
+/// The most a download's name told to the app holds, in bytes of UTF-8 (a file system's usual limit).
+// moved to 00_init_order.pion: browser_download_name_max
+
+///|
+/// `name` (a download's, as a server or an address suggests it, a path's last part or a whole path) made safe to show
+/// or to offer as a file's name, as each host makes it before it tells it (download_guard.h's
+/// mb_download_name_clean, the same rules): its last part after any `/` or `\`; every control character (C0, DEL,
+/// C1), path separator, character Windows refuses in a name (`:` `*` `?` `"` `<` `>` `|`) and character that turns
+/// text's direction round or hides in it (U+061C, U+200B-U+200F, U+202A-U+202E, U+2060-U+2069, U+FEFF: "gpj.exe" shown
+/// as "exe.jpg") left out, as is half a surrogate pair; the dots and spaces at either end let go (no hidden name, no
+/// `..`); at most `browser_download_name_max` bytes of UTF-8, cut at a character (its end's dots and spaces let go
+/// again). `""` where nothing is left.
+pub fn browser_download_name(name : String) -> String {
+  let n = utf16::len(name)
+  let at = fn(i : Int) { utf16::code_unit_at(name, i).to_int() }
+  let mut from = 0
+  for i in 0..<n {
+    let c = at(i)
+    if c == 0x2F || c == 0x5C {
+      from = i + 1
+    }
+  }
+  let mut out = ""
+  let mut bytes = 0
+  let mut i = from
+  while i < n {
+    let c = at(i)
+    let pair = c >= 0xD800 && c <= 0xDBFF && i + 1 < n && at(i + 1) >= 0xDC00 && at(i + 1) <= 0xDFFF
+    let k = if pair { 2 } else { 1 }
+    let cp = if pair { 0x10000 + (c - 0xD800) * 0x400 + (at(i + 1) - 0xDC00) } else if c >= 0xD800 && c <= 0xDFFF { -1 } else { c }
+    if cp >= 0 && !browser_download_dropped(cp) && !(bytes == 0 && (cp == 0x2E || cp == 0x20)) {
+      let len = if cp < 0x80 { 1 } else if cp < 0x800 { 2 } else if cp < 0x10000 { 3 } else { 4 }
+      if bytes + len > browser_download_name_max {
+        break
+      }
+      out = out + utf16::substr(name, start=i, end=i + k)
+      bytes += len
+    }
+    i += k
+  }
+  let mut m = utf16::len(out)
+  while m > 0 && (utf16::code_unit_at(out, m - 1).to_int() == 0x2E || utf16::code_unit_at(out, m - 1).to_int() == 0x20) {
+    m -= 1
+  }
+  utf16::substr(out, start=0, end=m)
+}
+
+///|
+/// Whether the code point `c` is left out of a download's name (`browser_download_name`).
+fn browser_download_dropped(c : Int) -> Bool {
+  c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == 0x2F || c == 0x5C || c == 0x3A || c == 0x2A || c == 0x3F || c == 0x22 ||
+  c == 0x3C || c == 0x3E || c == 0x7C || c == 0x061C || c == 0xFEFF || (c >= 0x200B && c <= 0x200F) ||
+  (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x2069)
+}
+
+///|
 /// What a browser's `view_open` takes past its address (@hostapi.view_open kind 5): nothing where its partition is the
 /// default, it has no zone to leave by and asks nothing more (its `arg` its address alone, as before any was), else a
 /// line break and their JSON, its zones as `browser_zone` has them (those that are none left out); `persistent`,
-/// `open_tab` and `hover` there only where `true`, `bg` (0xRRGGBBAA as a number) only where given.
+/// `open_tab`, `hover` and `download` there only where `true`, `bg` (0xRRGGBBAA as a number) only where given.
 fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOpts) -> String {
-  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, background: -1L } }
+  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, download: false, background: -1L } }
   let kept : Array[codec::Json] = []
   for z in zones {
     let n = browser_zone(z)
@@ -465,7 +537,7 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
       kept.push(codec::Json::string(n))
     }
   }
-  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.background >= 0L
+  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.download || opts.background >= 0L
   if partition == "" && kept.length() == 0 && !more {
     return ""
   }
@@ -484,6 +556,9 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
   }
   if opts.hover {
     fields.push(("hover", codec::Json::boolean(true)))
+  }
+  if opts.download {
+    fields.push(("download", codec::Json::boolean(true)))
   }
   if opts.background >= 0L {
     fields.push(("bg", codec::Json::number(opts.background.to_double())))
@@ -2048,6 +2123,17 @@ fn NativeView::take_site(self : NativeView) -> Unit {
         let u = str("open_tab")
         match v.open_tab {
           Some(f) if browser_url_allowed(u) && !browser_in_zones(u, v.zones) => f(u, m.get("gesture") is Option::Some(.True))
+          _ => ()
+        }
+        continue
+      }
+      // (a download its page set off, cancelled by its host: told only where the app asked, an address it may open a
+      // browser at alone (`browser_url_allowed`, as its host checked it, checked again here), its name made safe to
+      // show here too (`browser_download_name`))
+      .Object(m) if v.kind == 5 && m.contains("download") => {
+        let u = str("download")
+        match v.download {
+          Some(f) if browser_url_allowed(u) => f(u, browser_download_name(str("name")))
           _ => ()
         }
         continue
