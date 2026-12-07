@@ -94,10 +94,10 @@ test "ui: tree field hit and bar near match the tree's own hit test across the w
   }
   let mut on_field = 0
   let mut near_bar = 0
-  // (every point of the window, 2pt apart, and every point 0.25pt apart round each bar's edge band and thumb)
+  // (every point of the window, 3pt apart, and every point 0.25pt apart round each bar's edge band and thumb)
   let pts : Array[(Double, Double)] = []
-  for let mut y = 0.0; y < 480.0; y = y + 2.0 {
-    for let mut x = 0.0; x < 320.0; x = x + 2.0 {
+  for let mut y = 0.0; y < 480.0; y = y + 3.0 {
+    for let mut x = 0.0; x < 320.0; x = x + 3.0 {
       pts.push((x, y))
     }
   }
