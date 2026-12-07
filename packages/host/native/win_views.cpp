@@ -42,7 +42,6 @@
 #include <deque>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <set>
 #include <thread>
 #include <string>
@@ -1490,31 +1489,36 @@ static const wchar_t *runtime_dir(void) {
 // (%LOCALAPPDATA%\<the app's id, or invar-<this program's tag>>\browser-partitions\<its hash>, browser_settings.h's
 // mb_browser_partition_hash: never the partition itself), checked to be the folder WebView2 uses (a policy or
 // WEBVIEW2_USER_DATA_FOLDER may make it another: then none, fail-closed), its profile not InPrivate and named by the
-// hash too. Dropped (browser_drop_partition): being deleted (kept_deleting) from then till its folder is, its data
-// cleared at once (ClearBrowsingDataAll) where a browser of it is open, its folder deleted (off the main thread) at
-// once where none is, else as the last of them closes, and again as its browser process ends where that still held
-// it (BrowserProcessExited); a run's before this one's too. A browser of it opened while it is being deleted has the
-// run's InPrivate profile of it instead, never the old folder.
+// hash too. Dropped (browser_drop_partition): being deleted (kept_deleting, by its hash) from then till its folder is
+// gone, and so across runs by a tombstone (browser-partitions\<hash>.drop, removed once it is gone), so that a run that
+// ended before never takes it up again; its data cleared at once (ClearBrowsingDataAll) where a browser of it is open;
+// its folder deleted off the main thread, at once where none is, else as the last of them closes, and again as its
+// browser process ends where that still held it (BrowserProcessExited, asked only then); one deletion of a store under
+// way at most, a drop while it is under way counted (kept_drops) and the deletion done again once it ends. A browser
+// of it opened while it is being deleted has the run's InPrivate profile of it instead, never the old folder; the
+// deletions a run before did not finish are taken up again as the first browser of a run opens or a partition drops
+// (kept_sweep).
 struct KeptEnv {
   ComPtr<ICoreWebView2Environment> env;
   int state = 0;     // 0 not asked, 1 being made, 2 here, -1 failed
   unsigned req = 0;  // which ask of it the one being made answers (an older answer let go of)
 };
-static std::map<std::string, KeptEnv> kept_envs;
+static std::map<std::string, KeptEnv> kept_envs;  // by partition
 static unsigned kept_next_req;
-// the partitions being deleted from the device: the main thread's, a deletion's worker ending one (kept_mu)
-static std::mutex kept_mu;
-static std::set<std::string> kept_deleting;
-// environments let go of whose browser process still holds their folder, kept till it ends
-static std::vector<ComPtr<ICoreWebView2Environment>> kept_dying;
+// by hash: being deleted, a deletion under way, drops counted; the environments of those whose browser process held
+// their folder as it was deleted, kept till that process ends
+static std::set<std::string> kept_deleting, kept_deleting_now;
+static std::map<std::string, unsigned> kept_drops;
+static std::map<std::string, ComPtr<ICoreWebView2Environment>> kept_dying;
 
-static bool kept_being_deleted(const std::string &partition) {
-  std::lock_guard<std::mutex> l(kept_mu);
-  return kept_deleting.count(partition) != 0;
+static std::string kept_hex(const std::string &partition) {
+  char hex[65];
+  mb_browser_partition_hash(partition.c_str(), NULL, hex);
+  return std::string(hex, 64);
 }
 
-// The folder of `partition`'s store on the device (empty: none can be had).
-static std::wstring kept_dir(const std::string &partition) {
+// The folder this app keeps its partitions in (empty: none can be had).
+static std::wstring kept_root(void) {
   const wchar_t *aid = mb_win_app_id();
   std::wstring id = aid && *aid ? std::wstring(aid) : app_tag().empty() ? std::wstring() : L"invar-" + app_tag();
   if (id.empty() || id.find_first_of(L"\\/:") != std::wstring::npos || id[0] == L'.') return std::wstring();
@@ -1523,21 +1527,27 @@ static std::wstring kept_dir(const std::string &partition) {
     CoTaskMemFree(local);
     return std::wstring();
   }
-  std::wstring dir = std::wstring(local) + L"\\" + id + L"\\browser-partitions\\";
+  std::wstring root = std::wstring(local) + L"\\" + id + L"\\browser-partitions";
   CoTaskMemFree(local);
-  char hex[65];
-  mb_browser_partition_hash(partition.c_str(), NULL, hex);
-  for (int i = 0; i < 64; i++) dir += (wchar_t)hex[i];
-  return dir;
+  return root;
 }
+
+static std::wstring kept_wide(const std::string &ascii) { return std::wstring(ascii.begin(), ascii.end()); }
+
+// The folder of the store of hash `hex`, and its tombstone (empty: none can be had).
+static std::wstring kept_dir_hex(const std::string &hex) {
+  std::wstring root = kept_root();
+  return root.empty() ? root : root + L"\\" + kept_wide(hex);
+}
+static std::wstring kept_tomb(const std::string &hex) {
+  std::wstring root = kept_root();
+  return root.empty() ? root : root + L"\\" + kept_wide(hex) + L".drop";
+}
+static std::wstring kept_dir(const std::string &partition) { return kept_dir_hex(kept_hex(partition)); }
 
 // `partition`'s profile name in its folder: the hash's first 16 hex digits, a partition's own even in a folder shared.
 static std::wstring kept_profile(const std::string &partition) {
-  char hex[65];
-  mb_browser_partition_hash(partition.c_str(), NULL, hex);
-  std::wstring name = L"invar-browser-";
-  for (int i = 0; i < 16; i++) name += (wchar_t)hex[i];
-  return name;
+  return L"invar-browser-" + kept_wide(kept_hex(partition).substr(0, 16));
 }
 
 // A folder's path as it is compared: lower case, no separator at its end.
@@ -1570,68 +1580,147 @@ static bool rm_tree(const std::wstring &path) {
   return RemoveDirectoryW(path.c_str()) != 0 && ok;
 }
 
-// `partition`'s folder `dir` deleted off the main thread: no longer being deleted once none of it is left; else kept
-// as being deleted (no browser keeps it on the device again in this run, over what is left), said.
-static void kept_rm(const std::string &partition, const std::wstring &dir) {
-  std::thread([partition, dir]() {
-    bool ok = rm_tree(dir);
-    if (ok) {
-      std::lock_guard<std::mutex> l(kept_mu);
-      kept_deleting.erase(partition);
-    }
-    vlog("views: a browser partition's store %s", ok ? "deleted from the device" : "not all deleted from the device yet");
-  }).detach();
-}
-
-// Whether a browser of `partition` kept on the device is open and holds its store: its web view made, or being made in
-// the partition's generation now (one being made in a generation dropped is let go of as it is made: made_when,
+// Whether a browser of the store of `hex` kept on the device is open and holds it: its web view made, or being made in
+// its partition's generation now (one being made in a generation dropped is let go of as it is made: made_when,
 // make_kept_web; it never holds the store, so never keeps it from being deleted).
-static bool kept_open(const std::string &partition) {
-  unsigned now = browser_gen_of(partition);
+static bool kept_open_hex(const std::string &hex) {
   for (auto &kv : views) {
     View *o = kv.second;
-    if (o->kind == 5 && !o->closed && !o->failed && o->opts.persistent && o->partition == partition &&
-        (o->web || o->gen == now))
+    if (o->kind == 5 && !o->closed && !o->failed && o->opts.persistent && kept_hex(o->partition) == hex &&
+        (o->web || o->gen == browser_gen_of(o->partition)))
       return true;
   }
   return false;
 }
+static bool kept_open(const std::string &partition) { return kept_open_hex(kept_hex(partition)); }
 
-// `partition`'s store on the device deleted from it (being deleted till it is): its folder at once, and again as its
-// browser process lets go of it where this run had its environment.
-static void kept_delete(const std::string &partition) {
-  std::wstring dir = kept_dir(partition);
-  ComPtr<ICoreWebView2Environment> e;
-  auto it = kept_envs.find(partition);
-  if (it != kept_envs.end()) {
-    e = it->second.state == 2 ? it->second.env : nullptr;
-    kept_envs.erase(it);
+static void kept_delete_hex(const std::string &hex);
+
+// A deletion's end, told on the main thread (mb_app_call): which, its drops as it began, whether all of it is gone.
+struct KeptRm {
+  std::string hex;
+  unsigned drops;
+  bool ok;
+};
+
+// A deletion ended: no longer being deleted (its tombstone removed) where all of it is gone and no drop came while it
+// was under way; done again where one did; where its browser process still held it, done again as that ends (asked
+// now, not before: one deletion at a time); else kept as being deleted, said.
+static void kept_rm_done(void *p) {
+  KeptRm *r = (KeptRm *)p;
+  std::string hex = r->hex;
+  kept_deleting_now.erase(hex);
+  if (r->ok && r->drops == kept_drops[hex]) {
+    std::wstring tomb = kept_tomb(hex);
+    if (tomb.empty() || DeleteFileW(tomb.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND) {
+      kept_deleting.erase(hex);
+      kept_dying.erase(hex);
+      vlog("views: a browser partition's store deleted from the device");
+    } else {
+      vlog("views: a browser partition's store deleted, its tombstone not: kept as being deleted");
+    }
+  } else if (r->ok) {
+    if (!kept_open_hex(hex)) kept_delete_hex(hex);
+  } else {
+    auto d = kept_dying.find(hex);
+    ComPtr<ICoreWebView2Environment5> e5;
+    if (d != kept_dying.end() && d->second && SUCCEEDED(d->second.As(&e5))) {
+      auto tok = std::make_shared<EventRegistrationToken>();
+      HRESULT hr = e5->add_BrowserProcessExited(
+          Callback<ICoreWebView2BrowserProcessExitedEventHandler>(
+              [hex, tok](ICoreWebView2Environment *sender, ICoreWebView2BrowserProcessExitedEventArgs *) -> HRESULT {
+                ComPtr<ICoreWebView2Environment5> s5;
+                if (sender && SUCCEEDED(sender->QueryInterface(IID_PPV_ARGS(&s5)))) s5->remove_BrowserProcessExited(*tok);
+                kept_dying.erase(hex);
+                // (still being deleted, no deletion under way: what its browser process held deleted now)
+                if (kept_deleting.count(hex) && !kept_deleting_now.count(hex) && !kept_open_hex(hex)) kept_delete_hex(hex);
+                return S_OK;
+              }).Get(),
+          tok.get());
+      if (FAILED(hr)) kept_dying.erase(hex);
+      vlog("views: a browser partition's store held by its browser: deleted as that ends");
+    } else {
+      kept_dying.erase(hex);
+      vlog("views: a browser partition's store not all deleted from the device: kept as being deleted");
+    }
   }
+  delete r;
+}
+
+// The store of `hex` deleted from the device (its folder, off the main thread), unless a deletion of it is under way;
+// this run's environment of it let go of (kept till its browser process ends, where that holds the folder).
+static void kept_delete_hex(const std::string &hex) {
+  if (kept_deleting_now.count(hex)) return;
+  for (auto it = kept_envs.begin(); it != kept_envs.end(); ++it)
+    if (kept_hex(it->first) == hex) {
+      if (it->second.state == 2 && it->second.env) kept_dying[hex] = it->second.env;
+      kept_envs.erase(it);
+      break;
+    }
+  std::wstring dir = kept_dir_hex(hex);
+  KeptRm *r = new KeptRm{hex, kept_drops[hex], true};
+  kept_deleting_now.insert(hex);
   if (dir.empty()) {
-    std::lock_guard<std::mutex> l(kept_mu);
-    kept_deleting.erase(partition);
+    kept_rm_done(r);
     return;
   }
-  kept_rm(partition, dir);
-  ComPtr<ICoreWebView2Environment5> e5;
-  if (!e || FAILED(e.As(&e5))) return;
-  kept_dying.push_back(e);
-  // (its token kept with the handler, which takes itself away once it has run)
-  auto tok = std::make_shared<EventRegistrationToken>();
-  HRESULT hr = e5->add_BrowserProcessExited(
-      Callback<ICoreWebView2BrowserProcessExitedEventHandler>(
-          [dir, partition, tok](ICoreWebView2Environment *sender, ICoreWebView2BrowserProcessExitedEventArgs *) -> HRESULT {
-            // (still being deleted: what its browser process held deleted now)
-            if (kept_being_deleted(partition)) kept_rm(partition, dir);
-            ComPtr<ICoreWebView2Environment5> s5;
-            if (sender && SUCCEEDED(sender->QueryInterface(IID_PPV_ARGS(&s5)))) s5->remove_BrowserProcessExited(*tok);
-            kept_dying.erase(std::remove_if(kept_dying.begin(), kept_dying.end(),
-                                            [sender](const ComPtr<ICoreWebView2Environment> &d) { return d.Get() == sender; }),
-                             kept_dying.end());
-            return S_OK;
-          }).Get(),
-      tok.get());
-  if (FAILED(hr)) kept_dying.pop_back();
+  std::thread([r, dir]() {
+    r->ok = rm_tree(dir);
+    if (!mb_app_call(kept_rm_done, r)) delete r;
+  }).detach();
+}
+
+static void kept_delete(const std::string &partition) { kept_delete_hex(kept_hex(partition)); }
+
+// The deletions a run before this one did not finish (their tombstones) taken up again, once a run.
+static bool kept_swept;
+static void kept_sweep(void) {
+  if (kept_swept) return;
+  kept_swept = true;
+  std::wstring root = kept_root();
+  if (root.empty()) return;
+  WIN32_FIND_DATAW fd;
+  HANDLE h = FindFirstFileW((root + L"\\*.drop").c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) return;
+  std::vector<std::string> found;
+  do {
+    std::wstring n = fd.cFileName;
+    if (n.size() != 64 + 5 || n.substr(64) != L".drop" || n.find_first_not_of(L"0123456789abcdef") < 64) continue;
+    found.push_back(std::string(n.begin(), n.begin() + 64));
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+  for (auto &hex : found)
+    if (!kept_deleting.count(hex)) {
+      kept_deleting.insert(hex);
+      kept_delete_hex(hex);
+    }
+}
+
+// Whether `partition`'s store on the device is being deleted (this run, or a run before's left so: its tombstone).
+static bool kept_being_deleted(const std::string &partition) {
+  if (partition.empty()) return false;
+  kept_sweep();
+  std::string hex = kept_hex(partition);
+  if (kept_deleting.count(hex)) return true;
+  std::wstring tomb = kept_tomb(hex);
+  return !tomb.empty() && GetFileAttributesW(tomb.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+// `partition` dropped: being deleted from the device from now (its tombstone written), at once where no browser
+// keeping it is open.
+static void kept_drop(const std::string &partition) {
+  kept_sweep();
+  std::string hex = kept_hex(partition);
+  kept_deleting.insert(hex);
+  kept_drops[hex]++;
+  std::wstring root = kept_root(), tomb = kept_tomb(hex);
+  int made = root.empty() ? ERROR_PATH_NOT_FOUND : SHCreateDirectoryExW(NULL, root.c_str(), NULL);
+  HANDLE f = made == ERROR_SUCCESS || made == ERROR_ALREADY_EXISTS || made == ERROR_FILE_EXISTS
+                 ? CreateFileW(tomb.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL)
+                 : INVALID_HANDLE_VALUE;
+  if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+  else vlog("views: a browser partition's tombstone not written: its deletion kept for this run alone");
+  if (!kept_open_hex(hex)) kept_delete_hex(hex);
 }
 
 // The browsers of `partition` kept on the device and waiting on its environment, failed (`why`) or made.
@@ -1945,7 +2034,7 @@ extern "C" void mb_host_view_close(int32_t vid) {
   vlog("view %d: closed", vid);
   // (the last browser of a partition kept on the device dropped while it was open: its store deleted, as its browser
   // process lets go of its folder)
-  if (v->kind == 5 && v->opts.persistent && kept_being_deleted(v->partition) && !kept_open(v->partition))
+  if (v->kind == 5 && v->opts.persistent && kept_deleting.count(kept_hex(v->partition)) && !kept_open(v->partition))
     kept_delete(v->partition);
   delete v;
 }
@@ -1973,11 +2062,7 @@ extern "C" void mb_host_browser_drop_partition(moonbit_string_t s) {
   // (its store on the device, a run's before this one's too: deleted at once where no browser of it is open, else as
   // the last of them closes, its data cleared above)
   if (!partition.empty()) {
-    {
-      std::lock_guard<std::mutex> l(kept_mu);
-      kept_deleting.insert(partition);
-    }
-    if (!kept_open(partition)) kept_delete(partition);
+    kept_drop(partition);
   }
   vlog("views: browser partition dropped (%u bytes)", (unsigned)partition.size());
 }

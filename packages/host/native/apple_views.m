@@ -1980,10 +1980,8 @@ static BOOL browser_addr_ok(NSString *s) {
 // older systems keep it for the run alone, as the others); the persistent and the per-run store of a partition are two,
 // kept under two keys ("\n" and the partition for the persistent one: a partition has no control character in it).
 static NSMutableDictionary<NSString *, WKWebsiteDataStore *> *browser_stores;
-// the partitions kept on the device dropped while a browser of them was open: deleted as the last of them closes
+// the stores kept on the device being deleted, by their identifiers' strings (browser_store_drop_id)
 static NSMutableSet<NSString *> *browser_deleting;
-// Whether a browser kept on the device of `partition` is open (other than `but`).
-static BOOL browser_kept_open(NSString *partition, MBNative *but);
 
 static NSString *browser_store_key(NSString *partition, BOOL persistent) {
   return persistent ? [@"\n" stringByAppendingString:partition ?: @""] : (partition ?: @"");
@@ -2018,65 +2016,134 @@ static WKWebsiteDataStore *browser_store(NSString *partition, BOOL persistent) {
   return store;
 }
 
-static void browser_store_remove(NSString *partition, int tries);
+// ---- a store kept on the device being deleted ----
+// Each by its identifier's string (browser_store_id): being deleted (browser_deleting) from its drop till WebKit says
+// it is gone, and kept so across runs in the app's defaults (browser_tombstones, "invar.browser.deleting"), so that a
+// run that ended before it was gone never takes it up again: a browser asked to keep such a partition has the run's
+// store instead, and the deletion is taken up again (as the first browser of a run opens or a partition is dropped:
+// browser_sweep). One deletion of an identifier under way at most (browser_deleting_now); a drop while it is under way
+// counted (browser_drops_of), the deletion done again once it ends, as what it did may be what was before that drop.
+static NSMutableSet<NSString *> *browser_deleting_now;
+static NSMutableDictionary<NSString *, NSNumber *> *browser_drops_of;
+static NSString *const kBrowserTombstones = @"invar.browser.deleting";
 
-// `partition`'s store on the device deleted from it: being deleted (browser_deleting) till WebKit says it is (none
-// there is none to delete: done), tried again a while after where WebKit still holds it (a web view let go of a turn
-// ago), kept as being deleted and said where it cannot be (a browser of the partition opened meanwhile has the run's
-// store: never this one). `tries` left.
-static void browser_store_delete_try(NSString *partition, int tries) {
-  [browser_stores removeObjectForKey:browser_store_key(partition, YES)];
+static NSMutableSet<NSString *> *browser_tombstones(void) {
+  NSArray *a = [NSUserDefaults.standardUserDefaults arrayForKey:kBrowserTombstones];
+  NSMutableSet<NSString *> *out = [NSMutableSet new];
+  for (id x in a)
+    if ([x isKindOfClass:NSString.class]) [out addObject:x];
+  return out;
+}
+
+static void browser_tombstone(NSString *sid, BOOL on) {
+  NSMutableSet<NSString *> *t = browser_tombstones();
+  if (on == [t containsObject:sid]) return;
+  if (on) [t addObject:sid];
+  else [t removeObject:sid];
+  [NSUserDefaults.standardUserDefaults setObject:t.allObjects forKey:kBrowserTombstones];
+}
+
+// Whether a browser keeping the store of identifier `sid` is open (other than `but`).
+static BOOL browser_kept_open_id(NSString *sid, MBNative *but) {
+  for (MBNative *o in views.allValues)
+    if (o != but && o.kind == 5 && !o.closed && o.persistent && [browser_store_id(o.partition).UUIDString isEqualToString:sid])
+      return YES;
+  return NO;
+}
+
+static void browser_store_delete_id(NSString *sid);
+
+// A deletion of `sid` ended (`gone`: WebKit said it is): no longer being deleted where it is gone and no drop came while
+// it was under way (`drops` then); done again where one did; kept as being deleted, said, where it could not be.
+static void browser_store_deleted(NSString *sid, NSUInteger drops, BOOL gone, NSError *e) {
+  [browser_deleting_now removeObject:sid];
+  if (gone && drops == browser_drops_of[sid].unsignedIntegerValue) {
+    [browser_deleting removeObject:sid];
+    browser_tombstone(sid, NO);
+    vlog(@"views: a browser partition's store deleted from the device");
+  } else if (gone) {
+    if (!browser_kept_open_id(sid, nil)) browser_store_delete_id(sid);
+  } else {
+    vlog(@"views: a browser partition's store not deleted from the device (%@ %ld): kept as being deleted", e.domain,
+         (long)e.code);
+  }
+}
+
+// `sid`'s store, cleared (what its session still holds in memory, what an old browser wrote after the drop too: WebKit
+// hands a store of the same identifier made after the deletion that session's data, not the device's), deleted from
+// the device; tried again a while after where WebKit still holds it (a web view let go of a turn ago). `tries` left.
+static void browser_store_remove(NSString *sid, NSUInteger drops, int tries) API_AVAILABLE(macos(14.0), ios(17.0)) {
+  NSUUID *u = [[NSUUID alloc] initWithUUIDString:sid];
+  @autoreleasepool {
+    WKWebsiteDataStore *held = [WKWebsiteDataStore dataStoreForIdentifier:u];
+    [held removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes]
+              modifiedSince:[NSDate distantPast]
+          completionHandler:^{
+            dispatch_async(dispatch_get_main_queue(), ^{
+              [WKWebsiteDataStore removeDataStoreForIdentifier:u
+                                             completionHandler:^(NSError *e) {
+                                               if (!e || tries <= 1) {
+                                                 browser_store_deleted(sid, drops, !e, e);
+                                                 return;
+                                               }
+                                               dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC),
+                                                              dispatch_get_main_queue(), ^{
+                                                                browser_store_remove(sid, drops, tries - 1);
+                                                              });
+                                             }];
+            });
+          }];
+  }
+}
+
+// The store of identifier `sid` deleted from the device, unless a deletion of it is under way already.
+static void browser_store_delete_id(NSString *sid) {
+  if (!browser_deleting_now) browser_deleting_now = [NSMutableSet new];
+  if ([browser_deleting_now containsObject:sid]) return;
   if (@available(macOS 14.0, iOS 17.0, *)) {
+    [browser_deleting_now addObject:sid];
     // (WebKit's store of identifiers made ready first: one deleted in a process that had no data store yet crashed
     // WebKit's IO queue, seen on macOS 27)
     static WKWebsiteDataStore *ready;
     if (!ready) ready = [WKWebsiteDataStore nonPersistentDataStore];
-    // (what its session still holds in memory cleared first, what an old browser wrote after the drop too: WebKit
-    // hands a store of the same identifier made after the deletion that session's data, not the device's)
-    @autoreleasepool {
-      WKWebsiteDataStore *held = [WKWebsiteDataStore dataStoreForIdentifier:browser_store_id(partition)];
-      [held removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes]
-                modifiedSince:[NSDate distantPast]
-            completionHandler:^{
-              dispatch_async(dispatch_get_main_queue(), ^{
-                browser_store_remove(partition, tries);
-              });
-            }];
+    browser_store_remove(sid, browser_drops_of[sid].unsignedIntegerValue, 10);
+  } else {
+    // (none kept on the device before macOS 14 / iOS 17)
+    [browser_deleting removeObject:sid];
+    browser_tombstone(sid, NO);
+  }
+}
+
+// `sid` being deleted from the device (a drop): so marked here and across runs, its deletion begun at once where no
+// browser keeping it is open (else as the last of them closes).
+static void browser_store_drop_id(NSString *sid) {
+  if (!browser_deleting) browser_deleting = [NSMutableSet new];
+  if (!browser_drops_of) browser_drops_of = [NSMutableDictionary new];
+  [browser_deleting addObject:sid];
+  browser_drops_of[sid] = @(browser_drops_of[sid].unsignedIntegerValue + 1);
+  browser_tombstone(sid, YES);
+  if (!browser_kept_open_id(sid, nil)) browser_store_delete_id(sid);
+}
+
+// The deletions a run before this one did not finish (its tombstones) taken up again, once a run.
+static BOOL browser_swept;
+static void browser_sweep(void) {
+  if (browser_swept) return;
+  browser_swept = YES;
+  if (!browser_deleting) browser_deleting = [NSMutableSet new];
+  for (NSString *sid in browser_tombstones())
+    if (![browser_deleting containsObject:sid] && [[NSUUID alloc] initWithUUIDString:sid]) {
+      [browser_deleting addObject:sid];
+      browser_store_delete_id(sid);
     }
-  } else {
-    // (none kept on the device before macOS 14 / iOS 17)
-    [browser_deleting removeObject:partition];
-  }
 }
 
-// `partition`'s store, cleared, deleted from the device (browser_store_delete_try).
-static void browser_store_remove(NSString *partition, int tries) {
-  if (@available(macOS 14.0, iOS 17.0, *)) {
-    [WKWebsiteDataStore removeDataStoreForIdentifier:browser_store_id(partition)
-                                   completionHandler:^(NSError *e) {
-                                     if (!e) {
-                                       [browser_deleting removeObject:partition];
-                                       vlog(@"views: a browser partition's store deleted from the device");
-                                     } else if (tries > 1) {
-                                       dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC),
-                                                      dispatch_get_main_queue(), ^{
-                                                        if ([browser_deleting containsObject:partition] &&
-                                                            !browser_kept_open(partition, nil))
-                                                          browser_store_delete_try(partition, tries - 1);
-                                                      });
-                                     } else {
-                                       vlog(@"views: a browser partition's store not deleted from the device (%@ %ld): "
-                                            @"kept as being deleted",
-                                            e.domain, (long)e.code);
-                                     }
-                                   }];
-  } else {
-    // (none kept on the device before macOS 14 / iOS 17)
-    [browser_deleting removeObject:partition];
-  }
+// Whether `partition`'s store on the device is being deleted (this run, or a run before's left so).
+static BOOL browser_being_deleted(NSString *partition) {
+  browser_sweep();
+  NSString *sid = browser_store_id(partition).UUIDString;
+  return [browser_deleting containsObject:sid] || [browser_tombstones() containsObject:sid];
 }
-
-static void browser_store_delete(NSString *partition) { browser_store_delete_try(partition, 10); }
 
 // Whether `p` may name a partition: no control character in it (ui's browser_partition_ok).
 static BOOL browser_partition_ok(NSString *p) {
@@ -2106,13 +2173,9 @@ void mb_host_browser_drop_partition(moonbit_string_t s) {
   // browser of it is open, else as the last of them closes; a browser of it open keeps the store it has, its data
   // cleared; one opened meanwhile has the run's store of it, never that one)
   if (partition.length) {
-    if (!browser_deleting) browser_deleting = [NSMutableSet new];
-    [browser_deleting addObject:partition];
-    if (!browser_kept_open(partition, nil)) {
-      dispatch_async(dispatch_get_main_queue(), ^{
-        if ([browser_deleting containsObject:partition] && !browser_kept_open(partition, nil)) browser_store_delete(partition);
-      });
-    }
+    browser_sweep();
+    [browser_stores removeObjectForKey:browser_store_key(partition, YES)];
+    browser_store_drop_id(browser_store_id(partition).UUIDString);
   }
   vlog(@"views: browser partition dropped (%lu characters)", (unsigned long)partition.length);
 }
@@ -2173,11 +2236,6 @@ static NSArray<NSString *> *browser_watched(void) {
   return @[ @"title", @"URL", @"canGoBack", @"canGoForward", @"loading", @"estimatedProgress" ];
 }
 
-static BOOL browser_kept_open(NSString *partition, MBNative *but) {
-  for (MBNative *o in views.allValues)
-    if (o != but && o.kind == 5 && !o.closed && o.persistent && [o.partition isEqualToString:partition]) return YES;
-  return NO;
-}
 
 // A browser's background (0xRRGGBBAA): what its web view shows before and around its page (its under-page area; on
 // iOS its own and its scroll view's too), white where it was given none.
@@ -2213,7 +2271,7 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   // (no page_config: nothing of the app's in its page: no message handler, no script of the host's, no audio hook)
   WKWebViewConfiguration *c = [WKWebViewConfiguration new];
   // (a partition being deleted from the device: the run's store of it, never the one being deleted)
-  BOOL keep = opts.persistent && ![browser_deleting containsObject:partition];
+  BOOL keep = opts.persistent && partition.length && !browser_being_deleted(partition);
   if (opts.persistent && !keep) vlog(@"view %d: browser kept for the run alone (its partition being deleted)", vid);
   c.websiteDataStore = browser_store(partition, keep);
   c.defaultWebpagePreferences.allowsContentJavaScript = YES;
@@ -2709,10 +2767,10 @@ void mb_host_view_close(int32_t vid) {
     vlog(@"view %d: closed", vid);
     // (the last browser of a partition dropped while it was open: its store on the device deleted once its web view
     // has let go of it, the turn after)
-    if (v.kind == 5 && v.persistent && [browser_deleting containsObject:v.partition] && !browser_kept_open(v.partition, v)) {
-      NSString *partition = v.partition;
+    NSString *sid = v.kind == 5 && v.persistent ? browser_store_id(v.partition).UUIDString : nil;
+    if (sid && [browser_deleting containsObject:sid] && !browser_kept_open_id(sid, v)) {
       dispatch_async(dispatch_get_main_queue(), ^{
-        if ([browser_deleting containsObject:partition] && !browser_kept_open(partition, nil)) browser_store_delete(partition);
+        if ([browser_deleting containsObject:sid] && !browser_kept_open_id(sid, nil)) browser_store_delete_id(sid);
       });
     }
   }

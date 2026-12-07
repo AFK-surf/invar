@@ -158,7 +158,12 @@ static void on_scheme(void *request, gpointer data);
 // any thread (it is said to WebKit in the environment, which nothing may change while threads read it).
 static int sandbox_off;
 __attribute__((constructor)) static void sandbox_here(void) {
-  if (getenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS")) return;
+  // (turned off before this program started, by whatever ran it: off, and so said, fail-closed)
+  const char *off = getenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS");
+  if (off) {
+    sandbox_off = *off != 0;
+    return;
+  }
   char *argv[] = {"bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-user-try",
                   "--unshare-net", "--unshare-pid", "true", NULL};
   int status = -1;
@@ -204,6 +209,10 @@ static int wk_here(void) {
   *(void **)&wk_hit_is_link = dlsym(h, "webkit_hit_test_result_context_is_link");
   *(void **)&wk_hit_link_uri = dlsym(h, "webkit_hit_test_result_get_link_uri");
   void *ctx = wk.webkit_web_context_get_default();
+  // (a WebKitGTK that says its sandbox is off: so taken, whatever turned it off)
+  gboolean (*sandboxed)(void *) = NULL;
+  *(void **)&sandboxed = dlsym(h, "webkit_web_context_get_sandbox_enabled");
+  if (sandboxed && !sandboxed(ctx)) sandbox_off = 1;
   wk.webkit_web_context_register_uri_scheme(ctx, SITE, on_scheme, NULL, NULL);
   void *sec = wk.webkit_web_context_get_security_manager(ctx);
   // (a secure context, as https is: fetch, EventSource and the rest as a page has them on the web)
@@ -1162,9 +1171,15 @@ static char *browser_kept_root(const char *base) {
 
 // The folders `partition`'s store kept on the device is in (data, cache: each browser-partitions/<its hash>, never the
 // partition itself, browser_settings.h's mb_browser_partition_hash): 1, else 0 (none can be had).
+static int browser_hex_dirs(const char *hex, char **data, char **cache);
 static int browser_kept_dirs(const char *partition, char **data, char **cache) {
   char hex[65];
   mb_browser_partition_hash(partition, NULL, hex);
+  return browser_hex_dirs(hex, data, cache);
+}
+
+// The folders of the store of hash `hex` (64 lower-case hex digits).
+static int browser_hex_dirs(const char *hex, char **data, char **cache) {
   char *d = browser_kept_root(g_get_user_data_dir()), *c = browser_kept_root(g_get_user_cache_dir());
   *data = d ? g_build_filename(d, hex, NULL) : NULL;
   *cache = c ? g_build_filename(c, hex, NULL) : NULL;
@@ -1194,24 +1209,73 @@ static int browser_rm_tree(const char *path) {
   return g_unlink(path) == 0;
 }
 
-// A deletion of a partition's folders, done off the main thread (a cache may be large): what is deleted, and whether
-// all of it was.
+// ---- a store kept on the device being deleted ----
+// Each by its hash (`hex`): being deleted (browser_deleting) from its drop till its folders are gone, and kept so across
+// runs by a tombstone, browser-partitions/<hex>.drop in the data folder (written at the drop, removed once they are
+// gone), so that a run that ended before never takes it up again: a browser asked to keep such a partition has the
+// run's session instead, and the deletion is taken up again (as the first browser of a run opens or a partition is
+// dropped: browser_sweep). One deletion of a store under way at most (browser_deleting_now); a drop while it is under
+// way counted (browser_drops_of), the deletion done again once it ends.
+static GHashTable *browser_deleting_now, *browser_drops_of;
+
+static GHashTable *browser_set(GHashTable **t) {
+  if (!*t) *t = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  return *t;
+}
+
+static int browser_drops(const char *hex) {
+  return GPOINTER_TO_INT(g_hash_table_lookup(browser_set(&browser_drops_of), hex));
+}
+
+// The tombstone of the store of `hex` (NULL: no folder for it can be had).
+static char *browser_tombstone_path(const char *hex) {
+  char *root = browser_kept_root(g_get_user_data_dir());
+  char *name = g_strconcat(hex, ".drop", NULL);
+  char *path = root ? g_build_filename(root, name, NULL) : NULL;
+  g_free(root), g_free(name);
+  return path;
+}
+
+// Whether a browser keeping the store of `hex` is open (other than `but`).
+static int browser_kept_open_hex(const char *hex, View *but) {
+  for (View *o = views; o; o = o->next) {
+    if (o == but || o->kind != 5 || !o->opts.persistent) continue;
+    char h[65];
+    mb_browser_partition_hash(o->partition ? o->partition : "", NULL, h);
+    if (!strcmp(h, hex)) return 1;
+  }
+  return 0;
+}
+
+// A deletion of a store's folders, done off the main thread (a cache may be large): which, its drops as it began, and
+// whether all of it was deleted.
 typedef struct {
-  char *partition, *data, *cache;
-  int ok;
+  char *hex, *data, *cache;
+  int drops, ok;
 } BrowserRm;
 
-// Its folders deleted (or not): no longer being deleted where all of them are, else kept as being deleted (said), so
-// that no browser of it keeps it on the device again in this run, over what is left of the old one.
+static void browser_delete_hex(const char *hex);
+
+// A deletion ended: no longer being deleted (its tombstone removed) where all of it is gone and no drop came while it
+// was under way; done again where one did; kept as being deleted, said, where it could not all be.
 static gboolean browser_rm_done(gpointer d) {
   BrowserRm *r = d;
-  if (r->ok) {
-    if (browser_deleting) g_hash_table_remove(browser_deleting, r->partition);
-    vlog("views: a browser partition's store deleted from the device");
+  g_hash_table_remove(browser_set(&browser_deleting_now), r->hex);
+  if (r->ok && r->drops == browser_drops(r->hex)) {
+    char *tomb = browser_tombstone_path(r->hex);
+    if (!tomb || (g_unlink(tomb) == 0 || errno == ENOENT)) {
+      g_hash_table_remove(browser_set(&browser_deleting), r->hex);
+      vlog("views: a browser partition's store deleted from the device");
+    } else {
+      vlog("views: a browser partition's store deleted, its tombstone not: kept as being deleted");
+    }
+    g_free(tomb);
+  } else if (r->ok) {
+    if (!browser_kept_open_hex(r->hex, NULL)) browser_delete_hex(r->hex);
   } else {
     vlog("views: a browser partition's store not all deleted from the device: kept as being deleted");
   }
-  g_free(r->partition), g_free(r->data), g_free(r->cache), g_free(r);
+  g_free(r->hex), g_free(r->data), g_free(r->cache), g_free(r);
   return G_SOURCE_REMOVE;
 }
 
@@ -1223,12 +1287,14 @@ static gpointer browser_rm_thread(gpointer d) {
   return NULL;
 }
 
-// `partition`'s store kept on the device deleted from it (its folders, off the main thread; none there: nothing to
-// delete), being deleted (browser_deleting) till it is.
-static void browser_kept_delete(const char *partition) {
+// The store of `hex` deleted from the device (its folders, off the main thread), unless a deletion of it is under way.
+static void browser_delete_hex(const char *hex) {
+  if (g_hash_table_contains(browser_set(&browser_deleting_now), hex)) return;
   BrowserRm *r = g_new0(BrowserRm, 1);
-  r->partition = g_strdup(partition);
-  if (!browser_kept_dirs(partition, &r->data, &r->cache)) {
+  r->hex = g_strdup(hex);
+  r->drops = browser_drops(hex);
+  g_hash_table_add(browser_deleting_now, g_strdup(hex));
+  if (!browser_hex_dirs(hex, &r->data, &r->cache)) {
     r->ok = 1;
     browser_rm_done(r);
     return;
@@ -1236,16 +1302,39 @@ static void browser_kept_delete(const char *partition) {
   g_thread_unref(g_thread_new("browser-rm", browser_rm_thread, r));
 }
 
-// Whether a browser of `partition` kept on the device is open (other than `but`).
-static int browser_kept_open(const char *partition, View *but) {
-  for (View *o = views; o; o = o->next)
-    if (o != but && o->kind == 5 && o->opts.persistent && !strcmp(o->partition ? o->partition : "", partition)) return 1;
-  return 0;
+// The deletions a run before this one did not finish (their tombstones) taken up again, once a run.
+static int browser_swept;
+static void browser_sweep(void) {
+  if (browser_swept) return;
+  browser_swept = 1;
+  char *root = browser_kept_root(g_get_user_data_dir());
+  GDir *d = root ? g_dir_open(root, 0, NULL) : NULL;
+  const char *name;
+  while (d && (name = g_dir_read_name(d))) {
+    size_t n = strlen(name);
+    if (n != 64 + 5 || strcmp(name + 64, ".drop") || strspn(name, "0123456789abcdef") != 64) continue;
+    char hex[65];
+    memcpy(hex, name, 64);
+    hex[64] = 0;
+    if (g_hash_table_contains(browser_set(&browser_deleting), hex)) continue;
+    g_hash_table_add(browser_deleting, g_strdup(hex));
+    browser_delete_hex(hex);
+  }
+  if (d) g_dir_close(d);
+  g_free(root);
 }
 
-// Whether `partition` is being deleted from the device (dropped, its folders not deleted yet).
+// Whether `partition`'s store on the device is being deleted (this run, or a run before's left so: its tombstone).
 static int browser_being_deleted(const char *partition) {
-  return partition && browser_deleting && g_hash_table_contains(browser_deleting, partition);
+  if (!partition || !*partition) return 0;
+  browser_sweep();
+  char hex[65];
+  mb_browser_partition_hash(partition, NULL, hex);
+  if (g_hash_table_contains(browser_set(&browser_deleting), hex)) return 1;
+  char *tomb = browser_tombstone_path(hex);
+  int there = tomb && g_file_test(tomb, G_FILE_TEST_EXISTS);
+  g_free(tomb);
+  return there;
 }
 
 // A network session kept on the device in `data` and `cache`, its cookies there too (cookies.sqlite: WebKitGTK keeps
@@ -1293,22 +1382,22 @@ static void *browser_session_of(const char *partition, int persistent) {
   return s;
 }
 
-// A partition's session's data cleared: its folders on the device then deleted (`held[1]`: the partition, or NULL:
-// none to delete), the session let go of first (so that nothing of it writes there after).
+// A partition's session's data cleared: its store on the device then deleted (`held[1]`: its hash, or NULL: none to
+// delete), the session let go of first (so that nothing of it writes there after).
 static void browser_cleared(GObject *src, GAsyncResult *res, gpointer data) {
   (void)src, (void)res;
   void **held = data;
   if (held[0]) g_object_unref(held[0]);
-  if (held[1]) browser_kept_delete(held[1]);
+  if (held[1]) browser_delete_hex(held[1]);
   g_free(held[1]);
   g_free(held);
 }
 
-// `s`'s data cleared, then (`delete_partition` not NULL) that partition's folders deleted; `s` held till then.
-static void browser_clear(void *s, const char *delete_partition) {
+// `s`'s data cleared, then (`delete_hex` not NULL) that store deleted from the device; `s` held till then.
+static void browser_clear(void *s, const char *delete_hex) {
   void **held = g_new0(void *, 2);
   held[0] = s ? g_object_ref(s) : NULL;
-  held[1] = delete_partition ? g_strdup(delete_partition) : NULL;
+  held[1] = delete_hex ? g_strdup(delete_hex) : NULL;
   void *data = s && wk_session_data && wk_data_clear ? wk_session_data(s) : NULL;
   if (data) wk_data_clear(data, WK_WEBSITE_DATA_ALL, 0, NULL, browser_cleared, held);
   else browser_cleared(NULL, NULL, held);
@@ -1323,10 +1412,19 @@ void mb_host_browser_drop_partition(moonbit_string_t s) {
   // (a named one's store on the device, a run's before this one's too: being deleted from now till its folders are,
   // at once where no browser keeping it is open, else as the last of them closes; a browser of it opened meanwhile
   // has the run's session of it, never that one)
-  int kept_open = *p && browser_kept_open(p, NULL);
+  char hex[65];
+  mb_browser_partition_hash(p, NULL, hex);
+  int kept_open = *p && browser_kept_open_hex(hex, NULL);
   if (*p) {
-    if (!browser_deleting) browser_deleting = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    g_hash_table_add(browser_deleting, g_strdup(p));
+    browser_sweep();
+    g_hash_table_add(browser_set(&browser_deleting), g_strdup(hex));
+    g_hash_table_replace(browser_set(&browser_drops_of), g_strdup(hex), GINT_TO_POINTER(browser_drops(hex) + 1));
+    // (its tombstone, so that a run ended before its deletion is done never takes it up again)
+    char *tomb = browser_tombstone_path(hex);
+    char *dir = tomb ? g_path_get_dirname(tomb) : NULL;
+    if (!tomb || g_mkdir_with_parents(dir, 0700) != 0 || !g_file_set_contents(tomb, "", 0, NULL))
+      vlog("views: a browser partition's tombstone not written: its deletion kept for this run alone");
+    g_free(dir), g_free(tomb);
   }
   for (int keep = 0; keep < 2; keep++) {
     if (keep && !*p) break;
@@ -1336,10 +1434,10 @@ void mb_host_browser_drop_partition(moonbit_string_t s) {
     if (old) {
       // (what its browsers still open hold cleared: their cookies, storage and cache; the session theirs till they
       // close; the run's let go of, a browser opened after has a new one)
-      browser_clear(old, delete_now ? p : NULL);
+      browser_clear(old, delete_now ? hex : NULL);
       if (!keep || delete_now) g_hash_table_remove(browser_sessions, key);
     } else if (delete_now) {
-      browser_kept_delete(p);
+      browser_delete_hex(hex);
     }
     g_free(key);
   }
@@ -1554,14 +1652,17 @@ void mb_host_view_close(int32_t vid) {
   g_free(v->hovered);
   // (the last browser keeping a partition dropped while it was open: its session cleared again (what it wrote since)
   // and let go of, then its folders on the device deleted)
-  if (v->kind == 5 && v->opts.persistent && browser_being_deleted(v->partition) && !browser_kept_open(v->partition, NULL)) {
-    char *key = g_strconcat("\n", v->partition, NULL);
+  char vhex[65];
+  if (v->kind == 5 && v->opts.persistent) mb_browser_partition_hash(v->partition ? v->partition : "", NULL, vhex);
+  if (v->kind == 5 && v->opts.persistent && g_hash_table_contains(browser_set(&browser_deleting), vhex) &&
+      !browser_kept_open_hex(vhex, NULL)) {
+    char *key = g_strconcat("\n", v->partition ? v->partition : "", NULL);
     void *old = browser_sessions ? g_hash_table_lookup(browser_sessions, key) : NULL;
     if (old) {
-      browser_clear(old, v->partition);
+      browser_clear(old, vhex);
       g_hash_table_remove(browser_sessions, key);
     } else {
-      browser_kept_delete(v->partition);
+      browser_delete_hex(vhex);
     }
     g_free(key);
   }
