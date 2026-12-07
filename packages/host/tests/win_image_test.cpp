@@ -28,9 +28,16 @@ static int32_t Moonbit_array_length(const void *) { return (int32_t)test_mb_len;
 
 static ID3D11Device *g_test_dev = NULL;
 static ID3D11DeviceContext *g_test_ctx = NULL;
+static uint64_t g_test_dev_gen = 1;
 
 extern "C" {
 void *mb_render_device(void) { return g_test_dev; }
+void *mb_render_device_acquire(uint64_t *gen_out) {
+  if (gen_out) *gen_out = g_test_dev_gen;
+  if (g_test_dev) g_test_dev->AddRef();
+  return g_test_dev;
+}
+uint64_t mb_render_device_gen(void) { return g_test_dev_gen; }
 void *mb_render_context(void) { return g_test_ctx; }
 void mb_app_wake(void) {}
 }
@@ -550,6 +557,20 @@ int main(void) {
     CHECK(png == NULL && dib == NULL);
     CHECK(mb_clipboard_image_prepare(junk, 0, &png, &dib) == 0);
     CHECK(mb_clipboard_image_prepare(NULL, 8, &png, &dib) == 0);
+  }
+
+  // 4. Device-lost SRV invalidation: bumping device generation immediately hides stale SRVs from mb_image_srv(),
+  //    and mb_image_device_lost() releases cached SRVs and bumps image generations without crashing.
+  {
+    uint64_t gen0 = mb_image_generation();
+    uint64_t fgen0 = mb_image_free_generation();
+    g_test_dev_gen++;
+    mb_image_device_lost();
+    CHECK(mb_image_generation() > gen0);
+    CHECK(mb_image_free_generation() > fgen0);
+    for (int i = 1; i < nimgs; i++) {
+      CHECK(mb_image_srv(i) == NULL);
+    }
   }
 
   g_test_ctx->Release();
