@@ -864,7 +864,8 @@ static BOOL deleting(NSString *partition) { return [browser_deleting containsObj
 
 static void run_browser_more(void) {
   // (no tombstone of a run of this test before: what is checked is this run's)
-  [NSUserDefaults.standardUserDefaults removeObjectForKey:kBrowserTombstones];
+  for (NSString *sid in browser_tombstones()) browser_tombstone(sid, NO);
+  CHECK(browser_tombstones().count == 0);
   // (in a pool of its own: what WebKit hands back is let go of with it, as an app's run loop lets it go each turn,
   // so the store deleted is no longer held when its deletion is waited on)
   int32_t p1 = 0, p2 = 0, p3 = 0, p4 = 0, p6 = 0;
@@ -946,6 +947,8 @@ static void run_browser_more(void) {
     // dropped while its browsers are open: their data cleared at once, its store being deleted till the last closes
     mb_host_browser_drop_partition(u16(@"carol"));
     CHECK([browser_tombstones() containsObject:browser_store_id(@"carol").UUIDString]);
+    // (a file on the device, there before the drop returned)
+    CHECK(access(browser_tombstone_path(browser_store_id(@"carol").UUIDString).fileSystemRepresentation, F_OK) == 0);
     CHECK(deleting(@"carol"));
     CHECK(cookies_of(carol) == 0);
     // a new sign-in meanwhile: the run's store of carol, never the one being deleted; its deletion goes on
@@ -974,6 +977,7 @@ static void run_browser_more(void) {
     // erin's (another partition) untouched by carol's drop and deletion
     CHECK(cookies_of(views[@(p6)].web.configuration.websiteDataStore) == 1);
     CHECK(![browser_tombstones() containsObject:browser_store_id(@"carol").UUIDString]);
+    CHECK(access(browser_tombstone_path(browser_store_id(@"carol").UUIDString).fileSystemRepresentation, F_OK) != 0);
     for (NSNumber *id_ in @[ @(p4), @(p6), @(p7) ]) mb_host_view_close(id_.intValue);
   }
   // none open: deleted at once (none there is none to delete), WebKit's store of identifiers never touched before

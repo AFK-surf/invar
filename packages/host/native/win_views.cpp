@@ -1509,7 +1509,12 @@ static unsigned kept_next_req;
 // their folder as it was deleted, kept till that process ends
 static std::set<std::string> kept_deleting, kept_deleting_now;
 static std::map<std::string, unsigned> kept_drops;
-static std::map<std::string, ComPtr<ICoreWebView2Environment>> kept_dying;
+struct KeptDying {
+  ComPtr<ICoreWebView2Environment> env;
+  EventRegistrationToken tok = {};
+  bool exited = false, retried = false;
+};
+static std::map<std::string, KeptDying> kept_dying;
 
 static std::string kept_hex(const std::string &partition) {
   char hex[65];
@@ -1606,54 +1611,74 @@ struct KeptRm {
 // A deletion ended: no longer being deleted (its tombstone removed) where all of it is gone and no drop came while it
 // was under way; done again where one did; where its browser process still held it, done again as that ends (asked
 // now, not before: one deletion at a time); else kept as being deleted, said.
+// An environment let go of whose browser process may still hold its store's folder: watched (BrowserProcessExited,
+// asked before its deletion begins, so that an end between a deletion failing and the asking is never missed) till
+// the store is gone; whether that process ended while a deletion was under way, and whether a deletion was done again
+// for it.
+static void kept_unwatch(const std::string &hex) {
+  auto d = kept_dying.find(hex);
+  if (d == kept_dying.end()) return;
+  ComPtr<ICoreWebView2Environment5> e5;
+  if (d->second.env && SUCCEEDED(d->second.env.As(&e5))) e5->remove_BrowserProcessExited(d->second.tok);
+  kept_dying.erase(d);
+}
+
+static void kept_watch(const std::string &hex, ComPtr<ICoreWebView2Environment> env) {
+  ComPtr<ICoreWebView2Environment5> e5;
+  if (!env || FAILED(env.As(&e5))) return;
+  KeptDying &d = kept_dying[hex];
+  d.env = env;
+  HRESULT hr = e5->add_BrowserProcessExited(
+      Callback<ICoreWebView2BrowserProcessExitedEventHandler>(
+          [hex](ICoreWebView2Environment *, ICoreWebView2BrowserProcessExitedEventArgs *) -> HRESULT {
+            auto it = kept_dying.find(hex);
+            if (it == kept_dying.end()) return S_OK;
+            // (a deletion under way: done again after it, should it fail, kept_rm_done; else done now)
+            if (kept_deleting_now.count(hex)) it->second.exited = true;
+            else if (kept_deleting.count(hex) && !kept_open_hex(hex)) kept_delete_hex(hex);
+            return S_OK;
+          }).Get(),
+      &d.tok);
+  if (FAILED(hr)) kept_dying.erase(hex);
+}
+
+// A deletion ended: no longer being deleted (its tombstone removed, its browser process no longer watched) where all of
+// it is gone and no drop came while it was under way; done again where one did, or where its browser process ended
+// while it was under way (once); else kept as being deleted (done again as that process ends, where it is watched;
+// else by the next run's sweep), said.
 static void kept_rm_done(void *p) {
   KeptRm *r = (KeptRm *)p;
   std::string hex = r->hex;
   kept_deleting_now.erase(hex);
+  auto d = kept_dying.find(hex);
   if (r->ok && r->drops == kept_drops[hex]) {
     std::wstring tomb = kept_tomb(hex);
     if (tomb.empty() || DeleteFileW(tomb.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND) {
       kept_deleting.erase(hex);
-      kept_dying.erase(hex);
+      kept_unwatch(hex);
       vlog("views: a browser partition's store deleted from the device");
     } else {
       vlog("views: a browser partition's store deleted, its tombstone not: kept as being deleted");
     }
   } else if (r->ok) {
     if (!kept_open_hex(hex)) kept_delete_hex(hex);
+  } else if (d != kept_dying.end() && d->second.exited && !d->second.retried) {
+    d->second.retried = true;
+    if (!kept_open_hex(hex)) kept_delete_hex(hex);
   } else {
-    auto d = kept_dying.find(hex);
-    ComPtr<ICoreWebView2Environment5> e5;
-    if (d != kept_dying.end() && d->second && SUCCEEDED(d->second.As(&e5))) {
-      auto tok = std::make_shared<EventRegistrationToken>();
-      HRESULT hr = e5->add_BrowserProcessExited(
-          Callback<ICoreWebView2BrowserProcessExitedEventHandler>(
-              [hex, tok](ICoreWebView2Environment *sender, ICoreWebView2BrowserProcessExitedEventArgs *) -> HRESULT {
-                ComPtr<ICoreWebView2Environment5> s5;
-                if (sender && SUCCEEDED(sender->QueryInterface(IID_PPV_ARGS(&s5)))) s5->remove_BrowserProcessExited(*tok);
-                kept_dying.erase(hex);
-                // (still being deleted, no deletion under way: what its browser process held deleted now)
-                if (kept_deleting.count(hex) && !kept_deleting_now.count(hex) && !kept_open_hex(hex)) kept_delete_hex(hex);
-                return S_OK;
-              }).Get(),
-          tok.get());
-      if (FAILED(hr)) kept_dying.erase(hex);
-      vlog("views: a browser partition's store held by its browser: deleted as that ends");
-    } else {
-      kept_dying.erase(hex);
-      vlog("views: a browser partition's store not all deleted from the device: kept as being deleted");
-    }
+    vlog("views: a browser partition's store not all deleted from the device%s: kept as being deleted",
+         d != kept_dying.end() ? " (its browser still holds it: deleted as that ends)" : "");
   }
   delete r;
 }
 
 // The store of `hex` deleted from the device (its folder, off the main thread), unless a deletion of it is under way;
-// this run's environment of it let go of (kept till its browser process ends, where that holds the folder).
+// this run's environment of it let go of, its browser process watched first (kept_watch).
 static void kept_delete_hex(const std::string &hex) {
   if (kept_deleting_now.count(hex)) return;
   for (auto it = kept_envs.begin(); it != kept_envs.end(); ++it)
     if (kept_hex(it->first) == hex) {
-      if (it->second.state == 2 && it->second.env) kept_dying[hex] = it->second.env;
+      if (it->second.state == 2 && it->second.env && !kept_dying.count(hex)) kept_watch(hex, it->second.env);
       kept_envs.erase(it);
       break;
     }

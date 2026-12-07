@@ -22,6 +22,7 @@
 #import <WebKit/WebKit.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <errno.h>
+#import <fcntl.h>
 #import <objc/message.h>
 #import <os/lock.h>
 #import <stdlib.h>
@@ -2018,29 +2019,57 @@ static WKWebsiteDataStore *browser_store(NSString *partition, BOOL persistent) {
 
 // ---- a store kept on the device being deleted ----
 // Each by its identifier's string (browser_store_id): being deleted (browser_deleting) from its drop till WebKit says
-// it is gone, and kept so across runs in the app's defaults (browser_tombstones, "invar.browser.deleting"), so that a
+// it is gone, and kept so across runs by a tombstone, browser-partitions/<identifier>.drop in the app's Application
+// Support (written and synced at the drop, removed once it is gone, as the other hosts keep theirs), so that a
 // run that ended before it was gone never takes it up again: a browser asked to keep such a partition has the run's
 // store instead, and the deletion is taken up again (as the first browser of a run opens or a partition is dropped:
 // browser_sweep). One deletion of an identifier under way at most (browser_deleting_now); a drop while it is under way
 // counted (browser_drops_of), the deletion done again once it ends, as what it did may be what was before that drop.
 static NSMutableSet<NSString *> *browser_deleting_now;
 static NSMutableDictionary<NSString *, NSNumber *> *browser_drops_of;
-static NSString *const kBrowserTombstones = @"invar.browser.deleting";
+// The folder the tombstones are kept in: the app's Application Support (its bundle's id, or invar-app),
+// browser-partitions (nil: none can be had).
+static NSString *browser_tombstone_dir(void) {
+  NSURL *base = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory
+                                                     inDomain:NSUserDomainMask
+                                            appropriateForURL:nil
+                                                       create:YES
+                                                        error:nil];
+  NSString *app = NSBundle.mainBundle.bundleIdentifier.length ? NSBundle.mainBundle.bundleIdentifier : @"invar-app";
+  return base ? [[base.path stringByAppendingPathComponent:app] stringByAppendingPathComponent:@"browser-partitions"] : nil;
+}
 
+static NSString *browser_tombstone_path(NSString *sid) {
+  NSString *dir = browser_tombstone_dir();
+  return dir ? [dir stringByAppendingPathComponent:[sid stringByAppendingString:@".drop"]] : nil;
+}
+
+// The identifiers whose tombstones are on the device.
 static NSMutableSet<NSString *> *browser_tombstones(void) {
-  NSArray *a = [NSUserDefaults.standardUserDefaults arrayForKey:kBrowserTombstones];
   NSMutableSet<NSString *> *out = [NSMutableSet new];
-  for (id x in a)
-    if ([x isKindOfClass:NSString.class]) [out addObject:x];
+  NSString *dir = browser_tombstone_dir();
+  for (NSString *name in dir ? [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil] : @[]) {
+    if (![name hasSuffix:@".drop"]) continue;
+    NSString *sid = [name substringToIndex:name.length - 5];
+    NSUUID *u = [[NSUUID alloc] initWithUUIDString:sid];
+    if (u && [u.UUIDString isEqualToString:sid]) [out addObject:sid];
+  }
   return out;
 }
 
-static void browser_tombstone(NSString *sid, BOOL on) {
-  NSMutableSet<NSString *> *t = browser_tombstones();
-  if (on == [t containsObject:sid]) return;
-  if (on) [t addObject:sid];
-  else [t removeObject:sid];
-  [NSUserDefaults.standardUserDefaults setObject:t.allObjects forKey:kBrowserTombstones];
+// `sid`'s tombstone written (on, synced to the device before the drop goes on) or removed: whether it is as asked.
+static BOOL browser_tombstone(NSString *sid, BOOL on) {
+  NSString *path = browser_tombstone_path(sid);
+  if (!path) return NO;
+  if (!on) return unlink(path.fileSystemRepresentation) == 0 || errno == ENOENT;
+  [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent
+                          withIntermediateDirectories:YES
+                                           attributes:nil
+                                                error:nil];
+  int fd = open(path.fileSystemRepresentation, O_CREAT | O_WRONLY, 0600);
+  if (fd < 0) return NO;
+  BOOL ok = fsync(fd) == 0;
+  return close(fd) == 0 && ok;
 }
 
 // Whether a browser keeping the store of identifier `sid` is open (other than `but`).
@@ -2058,9 +2087,12 @@ static void browser_store_delete_id(NSString *sid);
 static void browser_store_deleted(NSString *sid, NSUInteger drops, BOOL gone, NSError *e) {
   [browser_deleting_now removeObject:sid];
   if (gone && drops == browser_drops_of[sid].unsignedIntegerValue) {
-    [browser_deleting removeObject:sid];
-    browser_tombstone(sid, NO);
-    vlog(@"views: a browser partition's store deleted from the device");
+    if (browser_tombstone(sid, NO)) {
+      [browser_deleting removeObject:sid];
+      vlog(@"views: a browser partition's store deleted from the device");
+    } else {
+      vlog(@"views: a browser partition's store deleted, its tombstone not: kept as being deleted");
+    }
   } else if (gone) {
     if (!browser_kept_open_id(sid, nil)) browser_store_delete_id(sid);
   } else {
@@ -2109,8 +2141,7 @@ static void browser_store_delete_id(NSString *sid) {
     browser_store_remove(sid, browser_drops_of[sid].unsignedIntegerValue, 10);
   } else {
     // (none kept on the device before macOS 14 / iOS 17)
-    [browser_deleting removeObject:sid];
-    browser_tombstone(sid, NO);
+    if (browser_tombstone(sid, NO)) [browser_deleting removeObject:sid];
   }
 }
 
@@ -2121,7 +2152,8 @@ static void browser_store_drop_id(NSString *sid) {
   if (!browser_drops_of) browser_drops_of = [NSMutableDictionary new];
   [browser_deleting addObject:sid];
   browser_drops_of[sid] = @(browser_drops_of[sid].unsignedIntegerValue + 1);
-  browser_tombstone(sid, YES);
+  if (!browser_tombstone(sid, YES))
+    vlog(@"views: a browser partition's tombstone not written: its deletion kept for this run alone");
   if (!browser_kept_open_id(sid, nil)) browser_store_delete_id(sid);
 }
 

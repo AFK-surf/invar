@@ -158,10 +158,11 @@ static void on_scheme(void *request, gpointer data);
 // any thread (it is said to WebKit in the environment, which nothing may change while threads read it).
 static int sandbox_off;
 __attribute__((constructor)) static void sandbox_here(void) {
-  // (turned off before this program started, by whatever ran it: off, and so said, fail-closed)
+  // (turned off before this program started, by whatever ran it: off, as WebKitGTK reads it (set to anything but "0",
+  // empty included: WebProcessPoolGLib.cpp), and so said, fail-closed; "0" or unset: looked at as any other start)
   const char *off = getenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS");
-  if (off) {
-    sandbox_off = *off != 0;
+  if (off && strcmp(off, "0") != 0) {
+    sandbox_off = 1;
     return;
   }
   char *argv[] = {"bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-user-try",
@@ -1384,23 +1385,36 @@ static void *browser_session_of(const char *partition, int persistent) {
 
 // A partition's session's data cleared: its store on the device then deleted (`held[1]`: its hash, or NULL: none to
 // delete), the session let go of first (so that nothing of it writes there after).
+// A session being cleared before its store's deletion: the session held, the store's hash (NULL: none to delete) and
+// its drops as the clearing began.
+typedef struct {
+  void *session;
+  char *hex;
+  int drops;
+} BrowserClear;
+
 static void browser_cleared(GObject *src, GAsyncResult *res, gpointer data) {
   (void)src, (void)res;
-  void **held = data;
-  if (held[0]) g_object_unref(held[0]);
-  if (held[1]) browser_delete_hex(held[1]);
-  g_free(held[1]);
-  g_free(held);
+  BrowserClear *c = data;
+  if (c->session) g_object_unref(c->session);
+  // (deleted only as it was asked: no drop since (that one's own deletion goes on), still being deleted, and no
+  // browser keeping it open)
+  if (c->hex && c->drops == browser_drops(c->hex) && g_hash_table_contains(browser_set(&browser_deleting), c->hex) &&
+      !browser_kept_open_hex(c->hex, NULL))
+    browser_delete_hex(c->hex);
+  g_free(c->hex);
+  g_free(c);
 }
 
 // `s`'s data cleared, then (`delete_hex` not NULL) that store deleted from the device; `s` held till then.
 static void browser_clear(void *s, const char *delete_hex) {
-  void **held = g_new0(void *, 2);
-  held[0] = s ? g_object_ref(s) : NULL;
-  held[1] = delete_hex ? g_strdup(delete_hex) : NULL;
+  BrowserClear *c = g_new0(BrowserClear, 1);
+  c->session = s ? g_object_ref(s) : NULL;
+  c->hex = delete_hex ? g_strdup(delete_hex) : NULL;
+  c->drops = delete_hex ? browser_drops(delete_hex) : 0;
   void *data = s && wk_session_data && wk_data_clear ? wk_session_data(s) : NULL;
-  if (data) wk_data_clear(data, WK_WEBSITE_DATA_ALL, 0, NULL, browser_cleared, held);
-  else browser_cleared(NULL, NULL, held);
+  if (data) wk_data_clear(data, WK_WEBSITE_DATA_ALL, 0, NULL, browser_cleared, c);
+  else browser_cleared(NULL, NULL, c);
 }
 
 void mb_host_browser_drop_partition(moonbit_string_t s) {
