@@ -843,7 +843,7 @@ pub fn Tree::words_again(self : Tree) -> Unit {
   }
   // (what shows words, and what is measured as what it hosts is: View::measured)
   for at, n in self.nodes {
-    if n.live && (n.look.words != "" || n.flex.measure is Some(_)) {
+    if n.live && (n.look.words != "" || n.flex.has_measure()) {
       self.layout_marked_at(at)
       self.look_marked_at(at)
       // (cut short: what of them is kept, at their size now)

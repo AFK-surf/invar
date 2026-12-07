@@ -1034,9 +1034,8 @@ fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw :
   let pbw = b.pbw()
   let pbh = b.pbh()
   // leaves measured from their content
-  match node.measure {
-    Some(m) if !node.room =>
-    if node.children.length() == 0 {
+  if node.has_measure() {
+    if !node.room && node.children.length() == 0 {
       if known(w) && known(h) {
         out_h.v = h
         return w
@@ -1072,14 +1071,14 @@ fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw :
       counters[2] = counters[2] + 1
       first_told_base.v = undef
       first_told_mid.v = undef
-      let (mw, mh) = m(if known(iw) { iw } else { 0.0 }, wm, if known(ih) { ih } else { 0.0 }, hm)
+      let (mw, mh) = node.call_measure(if known(iw) { iw } else { 0.0 }, wm, if known(ih) { ih } else { 0.0 }, hm)
       first_kept(node, b)
       let fw = if known(w) { w } else { clamp_size(mw + pbw, b.min_w, b.max_w) }
       let fh = if known(h) { h } else { clamp_size(mh + pbh, b.min_h, b.max_h) }
       out_h.v = fh
       return fw
     }
-    Option::None =>
+  } else {
     // a box with nothing in it: what layout_flex comes to with no items
     // (its padding and border, its own size where it has one), without
     // setting up a line for nothing
@@ -1095,9 +1094,6 @@ fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw :
         clamp_size(pbw, b.min_w, b.max_w) - pbw + pbw
       }
     }
-    // (told its room: laid out by what it holds, below)
-    // (told its room: laid out by what it holds, below)
-    Some(_) => ()
   }
   // as tall as its share of what it holds comes to at its width, what it holds laid out whole in that (Style's
   // content_share): what it holds sized first, then laid out in the height that comes to
@@ -1435,34 +1431,31 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   // view's View::by_room, which makes what it holds by that room): what that made or changed in it laid out in this
   // same layout, below; where it came out otherwise (its first answer more than 0), nothing it was measured to come to
   // before kept (another room's, or what it held before)
-  match node.measure {
-    Some(m) if node.room => {
-      let wm = if known(inner_w) {
-        Exactly
-      } else if known(avail_inner_w) {
-        AtMost
-      } else {
-        Undefined
-      }
-      let hm = if known(inner_h) {
-        Exactly
-      } else if known(avail_inner_h) {
-        AtMost
-      } else {
-        Undefined
-      }
-      let was_performing = performing_now.v
-      performing_now.v = perform
-      let (changed, _) = m(if known(avail_inner_w) { avail_inner_w } else { 0.0 }, wm, if known(avail_inner_h) { avail_inner_h } else { 0.0 }, hm)
-      performing_now.v = was_performing
-      if changed > 0.0 {
-        node.pre_gen = -1
-        node.cache_used = 0
-        // (what it holds changed as it was measured: its place worked out before no longer to be kept)
-        node.p_ok = false
-      }
+  if node.has_measure() && node.room {
+    let wm = if known(inner_w) {
+      Exactly
+    } else if known(avail_inner_w) {
+      AtMost
+    } else {
+      Undefined
     }
-    _ => ()
+    let hm = if known(inner_h) {
+      Exactly
+    } else if known(avail_inner_h) {
+      AtMost
+    } else {
+      Undefined
+    }
+    let was_performing = performing_now.v
+    performing_now.v = perform
+    let (changed, _) = node.call_measure(if known(avail_inner_w) { avail_inner_w } else { 0.0 }, wm, if known(avail_inner_h) { avail_inner_h } else { 0.0 }, hm)
+    performing_now.v = was_performing
+    if changed > 0.0 {
+      node.pre_gen = -1
+      node.cache_used = 0
+      // (what it holds changed as it was measured: its place worked out before no longer to be kept)
+      node.p_ok = false
+    }
   }
   // flex items, from the pool of this depth
   let d = depth.v
@@ -1784,7 +1777,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         if cb_fresh &&
         !reusing_now &&
         c.cache_used == 0 &&
-        c.measure is None &&
+        !c.has_measure() &&
         !c.room &&
         (no_come || (!known(c_come.come_now) && c_come.come_k == 1.0)) &&
         !cs.stretch_past_max &&
@@ -2464,7 +2457,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       let ih = if row { f[i + CROSS] } else { f[i + MAIN] }
       let ns = n.style
       if !reusing_now &&
-      n.measure is None &&
+      !n.has_measure() &&
       known(iw) &&
       known(ih) &&
       (physical_equal(ns.come_style, no_come_style) || !known(ns.come_style.come_now)) &&
@@ -3166,7 +3159,7 @@ fn kept_of(c : Node, cb_w : Double, cb_h : Double) -> Double {
   if known(s.fit_need) {
     return s.fit_need
   }
-  if c.measure is Some(_) {
+  if c.has_measure() {
     if !known(s.cut_least()) {
       return undef
     }
@@ -4031,24 +4024,21 @@ fn first_kept(node : Node, b : Box) -> Unit {
 /// (first_in_pool), or its foot, or its middle, holding none.
 fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Double, mid : Bool) -> Double {
   if n.children.length() == 0 {
-    match n.measure {
-      Some(m) if !n.room => {
-        // (told nothing since it last changed: asked at its size now, as a fresh tree asks it, never a size given it
-        // having kept it from being measured)
-        if !known(n.first_baseline) && !known(n.first_line_mid) {
-          let b = box_for(n, cb_w, cb_h)
-          first_told_base.v = undef
-          first_told_mid.v = undef
-          m(if known(kw) { fmax(kw - b.pbw(), 0.0) } else { 0.0 }, if known(kw) { MeasureMode::Exactly } else { MeasureMode::Undefined }, if known(kh) { fmax(kh - b.pbh(), 0.0) } else { 0.0 }, if known(kh) { MeasureMode::Exactly } else { MeasureMode::Undefined })
-          |> ignore
-          first_kept(n, b)
-        }
-        let told = if mid { n.first_line_mid } else { n.first_baseline }
-        if known(told) {
-          return told
-        }
+    if n.has_measure() && !n.room {
+      // (told nothing since it last changed: asked at its size now, as a fresh tree asks it, never a size given it
+      // having kept it from being measured)
+      if !known(n.first_baseline) && !known(n.first_line_mid) {
+        let b = box_for(n, cb_w, cb_h)
+        first_told_base.v = undef
+        first_told_mid.v = undef
+        n.call_measure(if known(kw) { fmax(kw - b.pbw(), 0.0) } else { 0.0 }, if known(kw) { MeasureMode::Exactly } else { MeasureMode::Undefined }, if known(kh) { fmax(kh - b.pbh(), 0.0) } else { 0.0 }, if known(kh) { MeasureMode::Exactly } else { MeasureMode::Undefined })
+        |> ignore
+        first_kept(n, b)
       }
-      _ => ()
+      let told = if mid { n.first_line_mid } else { n.first_baseline }
+      if known(told) {
+        return told
+      }
     }
     size_node(n, kw, kh, kw, kh, cb_w, cb_h, false) |> ignore
     let h = out_h.v
@@ -4064,7 +4054,7 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
   !n.style.fits {
     let c = n.children[0]
     if c.children.length() == 0 &&
-    c.measure is Some(_) &&
+    c.has_measure() &&
     !c.room &&
     c.style.drop == 0 &&
     c.style.position != PositionType::Absolute &&

@@ -494,12 +494,25 @@ pub fn scope_stop(e : ReactiveNode) -> Unit {
   }
 }
 
+fn push_owner_frame() -> Int {
+  let depth = g.owner_depth
+  if depth < g.owner_stack.length() {
+    g.owner_stack[depth] = g.owner
+    g.owner_gen_stack[depth] = g.owner_gen
+    g.owner_maker_stack[depth] = g.owner_maker
+    g.owner_arg_stack[depth] = g.owner_arg
+  } else {
+    g.owner_stack.push(g.owner)
+    g.owner_gen_stack.push(g.owner_gen)
+    g.owner_maker_stack.push(g.owner_maker)
+    g.owner_arg_stack.push(g.owner_arg)
+  }
+  g.owner_depth = depth + 1
+  depth
+}
+
 fn push_owner_id(id : Int, gen : Int) -> Int {
-  let depth = g.owner_stack.length()
-  g.owner_stack.push(g.owner)
-  g.owner_gen_stack.push(g.owner_gen)
-  g.owner_maker_stack.push(g.owner_maker)
-  g.owner_arg_stack.push(g.owner_arg)
+  let depth = push_owner_frame()
   g.owner = id
   g.owner_gen = gen
   g.owner_maker = None
@@ -517,21 +530,22 @@ pub fn push_owner(owner : Option[ReactiveNode]) -> Int {
 /// Push the current owner state and install a lazy owner materialized on first demand by `maker(arg)`.
 /// If `maker(arg)` returns `None` or a stopped/stale `ReactiveNode`, this frame resolves to `None` (no owner).
 pub fn push_lazy_owner(maker : (Int) -> Option[ReactiveNode], arg : Int) -> Int {
-  let depth = g.owner_stack.length()
-  g.owner_stack.push(g.owner)
-  g.owner_gen_stack.push(g.owner_gen)
-  g.owner_maker_stack.push(g.owner_maker)
-  g.owner_arg_stack.push(g.owner_arg)
+  push_lazy_owner_opt(Some(maker), arg)
+}
+
+/// Zero-allocation twin of `push_lazy_owner` accepting a pre-wrapped `Option` maker.
+pub fn push_lazy_owner_opt(maker : Option[(Int) -> Option[ReactiveNode]], arg : Int) -> Int {
+  let depth = push_owner_frame()
   g.owner = -1
   g.owner_gen = 0
-  g.owner_maker = Some(maker)
+  g.owner_maker = maker
   g.owner_arg = arg
   depth
 }
 
 /// Restore the owner state saved at `depth` by `push_owner` or `push_lazy_owner`.
 pub fn pop_owner(depth : Int) -> Unit {
-  let idx = g.owner_stack.length() - 1
+  let idx = g.owner_depth - 1
   if idx != depth || idx < 0 {
     halt::saying("mismatched push_owner/pop_owner", loc="signals.pion")
   }
@@ -539,12 +553,9 @@ pub fn pop_owner(depth : Int) -> Unit {
   g.owner_gen = g.owner_gen_stack[idx]
   g.owner_maker = g.owner_maker_stack[idx]
   g.owner_arg = g.owner_arg_stack[idx]
-  // Clear closure slot before popping so native RC releases any captured closure immediately.
+  // Clear closure slot on pop so native RC releases any captured closure immediately.
   g.owner_maker_stack[idx] = None
-  let _ = g.owner_stack.pop()
-  let _ = g.owner_gen_stack.pop()
-  let _ = g.owner_maker_stack.pop()
-  let _ = g.owner_arg_stack.pop()
+  g.owner_depth = idx
 }
 
 fn owner_now() -> Int {
@@ -888,7 +899,7 @@ fn effect_of(f : () -> Option[() -> Unit], loc : String) -> () -> Unit {
   let prev_sub = g.active_sub
   let prev_owner = g.owner
   let prev_owner_gen = g.owner_gen
-  let prev_owner_depth = g.owner_stack.length()
+  let prev_owner_depth = g.owner_depth
   let has_lazy = g.owner_maker.is_some()
   let saved_owner = if has_lazy {
     push_owner_id(e, gen)
@@ -909,7 +920,7 @@ fn effect_of(f : () -> Option[() -> Unit], loc : String) -> () -> Unit {
   if has_lazy {
     pop_owner(saved_owner)
   } else {
-    if g.owner_stack.length() != prev_owner_depth {
+    if g.owner_depth != prev_owner_depth {
       halt::saying("mismatched push_owner/pop_owner", loc="signals.pion")
     }
     g.owner = prev_owner
@@ -942,7 +953,7 @@ pub fn effect_scope(f : () -> Unit) -> () -> Unit {
   let prev_sub = g.active_sub
   let prev_owner = g.owner
   let prev_owner_gen = g.owner_gen
-  let prev_owner_depth = g.owner_stack.length()
+  let prev_owner_depth = g.owner_depth
   let has_lazy = g.owner_maker.is_some()
   let saved_owner = if has_lazy {
     push_owner_id(e, gen)
@@ -961,7 +972,7 @@ pub fn effect_scope(f : () -> Unit) -> () -> Unit {
   if has_lazy {
     pop_owner(saved_owner)
   } else {
-    if g.owner_stack.length() != prev_owner_depth {
+    if g.owner_depth != prev_owner_depth {
       halt::saying("mismatched push_owner/pop_owner", loc="signals.pion")
     }
     g.owner = prev_owner
@@ -1159,7 +1170,7 @@ fn run_effect(e : Int) -> Unit {
     let prev_sub = g.active_sub
     let prev_owner = g.owner
     let prev_owner_gen = g.owner_gen
-    let prev_owner_depth = g.owner_stack.length()
+    let prev_owner_depth = g.owner_depth
     let has_lazy = g.owner_maker.is_some()
     let saved_owner = if has_lazy {
       push_owner_id(e, e_gen)
@@ -1182,7 +1193,7 @@ fn run_effect(e : Int) -> Unit {
     if has_lazy {
       pop_owner(saved_owner)
     } else {
-      if g.owner_stack.length() != prev_owner_depth {
+      if g.owner_depth != prev_owner_depth {
         halt::saying("mismatched push_owner/pop_owner", loc="signals.pion")
       }
       g.owner = prev_owner

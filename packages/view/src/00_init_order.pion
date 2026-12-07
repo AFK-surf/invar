@@ -203,11 +203,45 @@ pub let double_press_ms : Double = 500.0
 
 pub let double_press_slop : Double = 4.0
 
-// store (tree_id, at, gen, made, made_for, has_source) instead of Tree reference to avoid freezing Tree on box construction
-let making_box : signals::Ref[Option[(Int, Int, Int, String, String, Bool)]] = signals::ref_new(Option::None)
+// flat mutable diagnostic scopes (zero tuple/Option allocation per box/view construction)
+struct MakingBoxScope {
+  mut active : Bool
+  mut tree_id : Int
+  mut at : Int
+  mut gen : Int
+  mut made : String
+  mut made_for : String
+  mut has_source : Bool
+}
 
-// store (tree_id, at, gen) instead of Tree reference to avoid freezing Tree on view construction
-let making_view : signals::Ref[Option[(Int, Int, Int)]] = signals::ref_new(Option::None)
+struct MakingViewScope {
+  mut active : Bool
+  mut tree_id : Int
+  mut at : Int
+  mut gen : Int
+}
+
+// store scalar ids/strings instead of Tree reference to avoid freezing Tree on box construction
+let making_box : MakingBoxScope = MakingBoxScope::{
+  active: false,
+  tree_id: -1,
+  at: -1,
+  gen: -1,
+  made: "",
+  made_for: "",
+  has_source: false,
+}
+
+// store scalar ids instead of Tree reference to avoid freezing Tree on view construction
+let making_view : MakingViewScope = MakingViewScope::{
+  active: false,
+  tree_id: -1,
+  at: -1,
+  gen: -1,
+}
+
+let some_untracked_box_read : Option[(signals::ReactiveNode) -> Unit] = Some(untracked_box_read)
+let some_effect_in_view_made : Option[(String) -> Unit] = Some(effect_in_view_made)
 
 // wrap in Ref so inner Array stays thread-local
 let untracked_read_logs : signals::Ref[Array[UntrackedReadLog]] = signals::ref_new([])

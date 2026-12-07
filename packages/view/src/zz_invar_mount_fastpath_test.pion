@@ -1,0 +1,162 @@
+import "signals"
+import "text"
+
+test "mount fastpath: Live::Is builders match sets_together ownership, reactive replacement, and flex parity" {
+  let trig = signals::signal(0)
+  let w_sig = signals::signal(Some(100.0))
+  let h_sig = signals::signal(Some(30.0))
+  let g_sig = signals::signal(0x112233FFL)
+  let r_sig = signals::signal(4.0)
+  let p_sig = signals::signal(6.0)
+  let row_sig = signals::signal(true)
+  let gap_sig = signals::signal(8.0)
+  let a_sig = signals::signal(0.8)
+  let clip_sig = signals::signal(true)
+  let words_sig = signals::signal("dyn")
+  let target : Array[View] = []
+
+  let t = Tree::new(
+    fn(root : View) {
+      let _ = root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+      let _ = root.box(fn(b : View) {
+        target.push(b)
+        // Start with reactive bindings, then override with Live::Is fast-paths.
+        let _ = b
+        .width(By(fn() { w_sig.get() }))
+        .height(By(fn() { h_sig.get() }))
+        .ground(By(fn() { g_sig.get() }))
+        .radius(By(fn() { r_sig.get() }))
+        .pad(By(fn() { p_sig.get() }))
+        .row(By(fn() { row_sig.get() }))
+        .gap(By(fn() { gap_sig.get() }))
+        .alpha(By(fn() { a_sig.get() }))
+        .clips(By(fn() { clip_sig.get() }))
+        .words(By(fn() { words_sig.get() }))
+        // sets_together: static props written on first run and updated on rerun unless overridden
+        let _ = b.sets_together(fn() { trig.get() }, fn(step) {
+          let _ = b
+          .min_height(Is(Some(20.0 + step.to_double() * 5.0)))
+          .basis(Is(Some(50.0 + step.to_double() * 10.0)))
+          .shrink(Is(1.0 + step.to_double()))
+          .grow(Is(step.to_double()))
+          .min_width(Is(Some(12.0 + step.to_double() * 2.0)))
+          .pad_xy(4.0 + step.to_double(), 2.0 + step.to_double())
+        })
+      })
+    },
+    sources=true,
+  )
+  t.frame(400.0, 300.0, now=0.0)
+  let b = target[0]
+  let n = t.nodes[b.at]
+  debug_assert(n.flex.style.min_height_value() == 20.0, "sets_together initial min_height")
+  debug_assert(n.flex.style.basis_value() == 50.0, "sets_together initial basis")
+  debug_assert(n.flex.style.padding_left_value() == 4.0 && n.flex.style.padding_top_value() == 2.0, "sets_together initial pad_xy")
+
+  // Re-run sets_together: owned static props update
+  trig.set(2)
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(n.flex.style.min_height_value() == 30.0, "sets_together updated min_height")
+  debug_assert(n.flex.style.basis_value() == 70.0, "sets_together updated basis")
+  debug_assert(n.flex.style.grow == 2.0, "sets_together updated grow")
+  debug_assert(n.flex.style.padding_left_value() == 6.0 && n.flex.style.padding_top_value() == 4.0, "sets_together updated pad_xy")
+
+  // Explicit caller static Live::Is must stop previous Live::By bindings and drop sets_together ownership
+  let _ = b
+  .width(Is(Some(180.0)))
+  .height(Is(Some(44.0)))
+  .ground(Is(0x445566FFL))
+  .radius(Is(9.0))
+  .row(Is(false))
+  .gap(Is(12.0))
+  .alpha(Is(0.5))
+  .clips(Is(false))
+  .words(Is("static"))
+  .min_height(Is(Some(99.0)))
+  .pad(Is(10.0))
+
+  // Mutating old signals + sets_together trigger must NOT overwrite the explicit static values
+  w_sig.set(Some(999.0))
+  h_sig.set(Some(999.0))
+  g_sig.set(0xFFFFFFFFL)
+  r_sig.set(99.0)
+  row_sig.set(true)
+  gap_sig.set(99.0)
+  a_sig.set(0.1)
+  clip_sig.set(true)
+  words_sig.set("stale")
+  trig.set(5)
+  t.frame(400.0, 300.0, now=32.0)
+
+  debug_assert(n.flex.style.width_value() == 180.0, "static width stopped old Live::By")
+  debug_assert(n.flex.style.height_value() == 44.0, "static height stopped old Live::By")
+  debug_assert(n.look.ground == 0x445566FFL, "static ground stopped old Live::By")
+  debug_assert(n.look.radius == 9.0, "static radius stopped old Live::By")
+  debug_assert(n.flex.style.direction == flex::FlexDirection::Column, "static row stopped old Live::By")
+  debug_assert(n.flex.style.gap_col_value() == 12.0, "static gap stopped old Live::By")
+  debug_assert(n.look.alpha == 0.5, "static alpha stopped old Live::By")
+  debug_assert(!n.look.clips, "static clips stopped old Live::By")
+  debug_assert(n.look.words == "static", "static words stopped old Live::By")
+  debug_assert(n.flex.style.min_height_value() == 99.0, "explicit min_height dropped sets_together ownership")
+  debug_assert(n.flex.style.padding_left_value() == 10.0 && n.flex.style.padding_top_value() == 10.0, "explicit pad dropped sets_together ownership")
+  t.dispose()
+}
+
+test "mount fastpath: shared words measure_ctx, words_runs clearing, NodeLife lazy sentinels, and dispose cleanup" {
+  let nodes_out : Array[View] = []
+  let measured_texts : Array[String] = []
+  let t = Tree::new(
+    fn(root : View) {
+      let _ = root.width(Is(Some(320.0))).height(Is(Some(200.0))).lines_up(Is(Some(Along::Start)))
+      let _ = root.box(fn(a : View) {
+        nodes_out.push(a)
+        let _ = a.words_runs(Is([text::plain("hello"), text::plain(" world")]))
+      })
+      let _ = root.box(fn(b : View) {
+        nodes_out.push(b)
+        let _ = b.words(Is("second"))
+      })
+    },
+    measure=fn(s, _look, _w, _sc) {
+      measured_texts.push(s)
+      (s.length().to_double() * 8.0, 16.0)
+    },
+    sources=true,
+  )
+  t.frame(320.0, 200.0, now=0.0)
+  let a = nodes_out[0]
+  let b = nodes_out[1]
+  let na = t.nodes[a.at]
+  let nb = t.nodes[b.at]
+  debug_assert(na.flex.measure is None && na.flex.measure_ctx is Some(_) && na.flex.measure_tag == a.at, "a uses shared measure_ctx")
+  debug_assert(nb.flex.measure is None && nb.flex.measure_ctx is Some(_) && nb.flex.measure_tag == b.at, "b uses shared measure_ctx")
+  debug_assert(nb.flex.width == 48.0 && nb.flex.height == 16.0, "shared measure_ctx measured b accurately")
+  debug_assert(no_life_callbacks.is_empty(), "shared empty NodeLife sentinel must stay empty")
+
+  // Switching a from words_runs back to plain words clears runs using no_text_runs without mutating sentinel
+  let _ = a.words(Is("plain"))
+  t.frame(320.0, 200.0, now=16.0)
+  debug_assert(na.look.words == "plain" && na.look.extra_part.runs.is_empty(), "words clears previous runs")
+  debug_assert(na.flex.width == 40.0, "shared measure_ctx re-measured plain words")
+  debug_assert(no_text_runs.is_empty(), "no_text_runs sentinel must remain empty")
+
+  // Lifecycle mutations must copy-on-write away from no_life_callbacks
+  let drop_ran = [0]
+  let _ = b.owns(fn() { drop_ran[0] += 1 })
+  let stop_leave = b.on_leaving_while(fn() { () })
+  let stop_back = b.on_back_while(fn() { () })
+  debug_assert(!physical_equal(nb.life.drops, no_life_callbacks), "drops_mut detaches from sentinel")
+  debug_assert(!physical_equal(nb.life.leavings, no_life_callbacks), "leavings_mut detaches from sentinel")
+  debug_assert(!physical_equal(nb.life.backs, no_life_callbacks), "backs_mut detaches from sentinel")
+  debug_assert(no_life_callbacks.is_empty(), "sentinel untouched after mutations")
+  stop_leave()
+  stop_back()
+
+  let flex_b = nb.flex
+  t.dispose()
+  debug_assert(drop_ran[0] == 1, "owns callback ran on dispose")
+  debug_assert(!flex_b.has_measure(), "dispose cleared flex measure_ctx")
+  debug_assert(t.words_measure_opt is None && t.owner_maker_opt is None && t.owning_depth == 0, "Tree::dispose cleared cached closures and cursor")
+  debug_assert(no_life_callbacks.is_empty(), "sentinel empty after dispose")
+  debug_assert(!untracked_read_marks_left(), "flat diagnostic scopes clean after dispose")
+}

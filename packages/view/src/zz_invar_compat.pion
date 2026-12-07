@@ -630,7 +630,7 @@ pub fn View::on_leaving_while(self : View, f : () -> Unit) -> () -> Unit {
   let key = n.life.drop_next
   n.set_drop_next(n.life.drop_next + 1)
   self.tree.has_life_callbacks = true
-  n.life_mut().leavings.push((key, f))
+  n.leavings_mut().push((key, f))
   let tree = self.tree
   let at = self.at
   let gen = self.gen
@@ -638,7 +638,7 @@ pub fn View::on_leaving_while(self : View, f : () -> Unit) -> () -> Unit {
     let m = tree.nodes[at]
     if m.gen == gen {
       match array_search_by(m.life.leavings, fn(d) { d.0 == key }) {
-        Some(i) => { let _ = array_remove(m.life_mut().leavings, i) }
+        Some(i) => { let _ = array_remove(m.leavings_mut(), i) }
         None => ()
       }
     }
@@ -654,7 +654,7 @@ pub fn View::on_back_while(self : View, f : () -> Unit) -> () -> Unit {
   let key = n.life.drop_next
   n.set_drop_next(n.life.drop_next + 1)
   self.tree.has_life_callbacks = true
-  n.life_mut().backs.push((key, f))
+  n.backs_mut().push((key, f))
   let tree = self.tree
   let at = self.at
   let gen = self.gen
@@ -662,7 +662,7 @@ pub fn View::on_back_while(self : View, f : () -> Unit) -> () -> Unit {
     let m = tree.nodes[at]
     if m.gen == gen {
       match array_search_by(m.life.backs, fn(d) { d.0 == key }) {
-        Some(i) => { let _ = array_remove(m.life_mut().backs, i) }
+        Some(i) => { let _ = array_remove(m.backs_mut(), i) }
         None => ()
       }
     }

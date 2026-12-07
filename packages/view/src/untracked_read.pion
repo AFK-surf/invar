@@ -85,11 +85,14 @@ fn Tree::untracked_read_log(self : Tree) -> UntrackedReadLog {
 
 fn Tree::untracked_read_log_clear(self : Tree) -> Unit {
   let tid = self.phys_id
-  if making_box.v is Some((btid, _, _, _, _, _)) && btid == tid {
-    making_box.v = Option::None
+  if making_box.active && making_box.tree_id == tid {
+    making_box.active = false
+    making_box.made = ""
+    making_box.made_for = ""
+    making_box.has_source = false
   }
-  if making_view.v is Some((vtid, _, _)) && vtid == tid {
-    making_view.v = Option::None
+  if making_view.active && making_view.tree_id == tid {
+    making_view.active = false
   }
   if !making_box_boundary_faults.v.is_empty() {
     let mut i = making_box_boundary_faults.v.length() - 1
@@ -129,8 +132,12 @@ fn Tree::flush_making_box_boundary_faults(self : Tree) -> Unit {
 
 ///|
 fn untracked_box_read(_dep : signals::ReactiveNode) -> Unit {
-  guard making_box.v is Some((tid, at, gen, made_raw, made_for_raw, has_source)) else { return }
-  guard has_source else { return }
+  guard making_box.active && making_box.has_source else { return }
+  let tid = making_box.tree_id
+  let at = making_box.at
+  let gen = making_box.gen
+  let made_raw = making_box.made
+  let made_for_raw = making_box.made_for
   let id : NodeId = NodeId::{ at: at, gen: gen }
   let first_made = source_place(made_raw)
   let first_made_for = if made_for_raw == "" { "" } else { source_place(made_for_raw) }
@@ -156,7 +163,8 @@ fn untracked_box_read(_dep : signals::ReactiveNode) -> Unit {
 
 ///|
 fn effect_in_view_made(loc : String) -> Unit {
-  guard making_view.v is Some((tid, _, _)) else { return }
+  guard making_view.active else { return }
+  let tid = making_view.tree_id
   let log = untracked_read_log_by_id(tid)
   let place = source_place(loc)
   guard !collections::ordered_map_contains_mapkey(log.effect_seen, place) else { return }
@@ -169,11 +177,20 @@ fn effect_in_view_made(loc : String) -> Unit {
 ///|
 fn View::make_with_effect_diagnostics(self : View, make : (View) -> Unit) -> Unit {
   let effect_hook = signals::on_effect_in_view.v
-  signals::on_effect_in_view.v = Some(effect_in_view_made)
-  let making = making_view.v
-  making_view.v = Some((self.tree.phys_id, self.at, self.gen))
+  signals::on_effect_in_view.v = some_effect_in_view_made
+  let prev_active = making_view.active
+  let prev_tid = making_view.tree_id
+  let prev_at = making_view.at
+  let prev_gen = making_view.gen
+  making_view.active = true
+  making_view.tree_id = self.tree.phys_id
+  making_view.at = self.at
+  making_view.gen = self.gen
   make(self)
-  making_view.v = making
+  making_view.active = prev_active
+  making_view.tree_id = prev_tid
+  making_view.at = prev_at
+  making_view.gen = prev_gen
   signals::on_effect_in_view.v = effect_hook
 }
 
@@ -181,20 +198,52 @@ fn View::make_with_effect_diagnostics(self : View, make : (View) -> Unit) -> Uni
 fn View::make_with_read_diagnostics(self : View, make : (View) -> Unit) -> Unit {
   let hook = signals::on_untracked_read.v
   let effect_hook = signals::on_effect_in_view.v
-  signals::on_untracked_read.v = Some(untracked_box_read)
-  signals::on_effect_in_view.v = Some(effect_in_view_made)
-  let making = making_box.v
-  let making_v = making_view.v
+  signals::on_untracked_read.v = some_untracked_box_read
+  signals::on_effect_in_view.v = some_effect_in_view_made
+  let prev_b_active = making_box.active
+  let prev_b_tid = making_box.tree_id
+  let prev_b_at = making_box.at
+  let prev_b_gen = making_box.gen
+  let prev_b_made = making_box.made
+  let prev_b_made_for = making_box.made_for
+  let prev_b_has = making_box.has_source
+  let prev_v_active = making_view.active
+  let prev_v_tid = making_view.tree_id
+  let prev_v_at = making_view.at
+  let prev_v_gen = making_view.gen
   let tid = self.tree.phys_id
-  let box_entry = match self.tree.nodes[self.at].life.source {
-    Some(s) => (tid, self.at, self.gen, s.made, s.made_for.unwrap_or(""), true)
-    Option::None => (tid, self.at, self.gen, "", "", false)
+  making_box.active = true
+  making_box.tree_id = tid
+  making_box.at = self.at
+  making_box.gen = self.gen
+  match self.tree.nodes[self.at].life.source {
+    Some(s) => {
+      making_box.made = s.made
+      making_box.made_for = s.made_for.unwrap_or("")
+      making_box.has_source = true
+    }
+    Option::None => {
+      making_box.made = ""
+      making_box.made_for = ""
+      making_box.has_source = false
+    }
   }
-  making_box.v = Some(box_entry)
-  making_view.v = Some((tid, self.at, self.gen))
+  making_view.active = true
+  making_view.tree_id = tid
+  making_view.at = self.at
+  making_view.gen = self.gen
   make(self)
-  making_box.v = making
-  making_view.v = making_v
+  making_box.active = prev_b_active
+  making_box.tree_id = prev_b_tid
+  making_box.at = prev_b_at
+  making_box.gen = prev_b_gen
+  making_box.made = prev_b_made
+  making_box.made_for = prev_b_made_for
+  making_box.has_source = prev_b_has
+  making_view.active = prev_v_active
+  making_view.tree_id = prev_v_tid
+  making_view.at = prev_v_at
+  making_view.gen = prev_v_gen
   signals::on_untracked_read.v = hook
   signals::on_effect_in_view.v = effect_hook
   if !making_box_boundary_faults.v.is_empty() {
@@ -287,14 +336,17 @@ pub fn Tree::scroll_each_faults(self : Tree, limit? : Int) -> Array[String] {
 ///|
 /// Whether a box's make context is still open.
 pub fn untracked_read_marks_left() -> Bool {
-  making_box.v is Some(_) || making_view.v is Some(_)
+  making_box.active || making_view.active
 }
 
 ///|
 /// Clear creation-read diagnostics at the beginning of a new run.
 pub fn untracked_read_reset() -> Unit {
-  making_box.v = Option::None
-  making_view.v = Option::None
+  making_box.active = false
+  making_box.made = ""
+  making_box.made_for = ""
+  making_box.has_source = false
+  making_view.active = false
   making_box_boundary_faults.v.clear()
   signals::on_untracked_read.v = Option::None
   signals::on_effect_in_view.v = Option::None
