@@ -20,7 +20,10 @@ import android.view.inputmethod.InputMethodManager;
 
 import java.util.ArrayDeque;
 
+import javax.microedition.khronos.egl.EGL10;
 import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.egl.EGLDisplay;
+import javax.microedition.khronos.egl.EGLSurface;
 import javax.microedition.khronos.opengles.GL10;
 
 /**
@@ -86,6 +89,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         setEGLContextClientVersion(3);
         setEGLConfigChooser(8, 8, 8, 8, 0, 0);
+        setEGLWindowSurfaceFactory(new ResilientWindowSurfaceFactory());
         // On top of the window, translucent: the app over another app (OverActivity) draws over that app, nothing of
         // its own ground; native views (NativeViews: a player, a page) are drawn in it, by their pictures.
         getHolder().setFormat(android.graphics.PixelFormat.TRANSLUCENT);
@@ -95,6 +99,48 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         setRenderMode(RENDERMODE_WHEN_DIRTY);
         setFocusable(true);
         setFocusableInTouchMode(true);
+    }
+
+    /**
+     * Resilient EGLWindowSurfaceFactory: catches transient {@code EGL_BAD_ALLOC} / driver surface allocation failures
+     * without throwing an uncaught RuntimeException on GLThread; trims transient GL caches if a context is current and
+     * retries once after a short bounded backoff.
+     */
+    private final class ResilientWindowSurfaceFactory implements EGLWindowSurfaceFactory {
+        @Override
+        public EGLSurface createWindowSurface(EGL10 egl, EGLDisplay display, EGLConfig config, Object nativeWindow) {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try {
+                    EGLSurface surface = egl.eglCreateWindowSurface(display, config, nativeWindow, null);
+                    if (surface != null && surface != EGL10.EGL_NO_SURFACE) return surface;
+                    int err = egl.eglGetError();
+                    Host.log("eglCreateWindowSurface failed (attempt " + (attempt + 1) + ", err=0x"
+                            + Integer.toHexString(err) + ")");
+                    if (err == EGL10.EGL_BAD_ALLOC && attempt == 0) {
+                        if (glCurrent()) Native.trim();
+                        try {
+                            Thread.sleep(50);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                        continue;
+                    }
+                    break;
+                } catch (IllegalArgumentException e) {
+                    Host.log("eglCreateWindowSurface illegal arg: " + e);
+                    break;
+                }
+            }
+            return null;
+        }
+
+        @Override
+        public void destroySurface(EGL10 egl, EGLDisplay display, EGLSurface surface) {
+            if (surface != null && surface != EGL10.EGL_NO_SURFACE) {
+                egl.eglDestroySurface(display, surface);
+            }
+        }
     }
 
     /** The app's widgets for Android's accessibility (A11y): made as the app first tells them. */
@@ -138,9 +184,47 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     /** Its surface made: the streams' layers (StreamLayer) put under it, where it is the host's. */
     @Override
     public void surfaceCreated(android.view.SurfaceHolder holder) {
+        mail.resumeWait();
+        setPreserveEGLContextOnPause(true);
         pacer.resetContinuity(System.nanoTime());
         super.surfaceCreated(holder);
         if (Host.view == this) StreamLayer.parentFrom(this);
+    }
+
+    /**
+     * Releases transient GL VRAM (offscreen canvas, glass blur pyramid, glass cache slots, readback FBO, segment
+     * texture) while the EGL context is still current, bounded to {@code timeoutMs} so a wedged GPU never blocks
+     * {@code surfaceDestroyed} on the Android main UI thread (ANR). If the timeout expires, disables EGL context
+     * preservation on pause so GLSurfaceView tears down the wedged context cleanly.
+     */
+    private boolean trimBounded(long timeoutMs) {
+        final Object done = new Object();
+        final boolean[] finished = {false};
+        trimPending = true;
+        queueEvent(() -> {
+            if (glCurrent()) {
+                trimPending = false;
+                Native.trim();
+            }
+            synchronized (done) {
+                finished[0] = true;
+                done.notifyAll();
+            }
+        });
+        synchronized (done) {
+            long until = System.nanoTime() + timeoutMs * 1_000_000L;
+            while (!finished[0]) {
+                long left = (until - System.nanoTime()) / 1_000_000L;
+                if (left <= 0) break;
+                try {
+                    done.wait(left);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            return finished[0];
+        }
     }
 
     /** Its surface gone: the streams' layers off the screen with it (kept, to be put under the next). */
@@ -148,7 +232,13 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     public void surfaceDestroyed(android.view.SurfaceHolder holder) {
         glAlive = false;
         glSettling = false;
-        trimPending = true;
+        // Wake any GL thread blocked in mail.awaitFresh() and any logic thread blocked in glSync() BEFORE
+        // super.surfaceDestroyed(holder) synchronously waits for GLThread, preventing 5s main-thread ANRs.
+        mail.cancelWait();
+        abortGlSync();
+        if (!trimBounded(50L)) {
+            setPreserveEGLContextOnPause(false);
+        }
         Native.surfaceGone();
         pacer.resetContinuity(0L);
         postToApp(pacer::surfaceReset);
@@ -162,6 +252,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         paused = true;
         glSettling = false;
         lastSettleNs = 0L;
+        mail.cancelWait();
+        abortGlSync();
         if (settleScheduled.getAndSet(false)) {
             Host.main.post(() -> Choreographer.getInstance().removeFrameCallback(settleVsync));
         }
@@ -171,7 +263,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         pacer.setImeMoving(false);
         pacer.resetContinuity(0L);
-        // queued before the GL thread pauses (it takes its queue first): its context still current there
+        // queued before the GL thread pauses (it takes its queue first): its context still current there if surface alive
         trim();
         if (!ONE && logic != null) {
             logic.post(this::closeHints);
@@ -184,6 +276,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     /** Its drawing resumed: ADPF session recreated before the first frame so PowerHAL raises uclamp promptly. */
     @Override
     public void onResume() {
+        mail.resumeWait();
+        setPreserveEGLContextOnPause(true);
         if (ONE) {
             pacer.resetContinuity(System.nanoTime());
             super.onResume();
@@ -223,6 +317,15 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 Native.trim();
             }
         });
+    }
+
+    /**
+     * Aggressive memory trim (UI hidden / critical memory pressure / onLowMemory): frees all transient GL caches and
+     * drops EGL context preservation on pause so the OS does not kill the backgrounded process for GPU residency.
+     */
+    void trimAggressive() {
+        setPreserveEGLContextOnPause(false);
+        trim();
     }
 
     // ---- the app's thread ----
@@ -909,6 +1012,21 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             MBText.upload(mail.takeGlyphs());
             Native.redraw();
         }
+        int glErr = Native.takeGpuError();
+        int gpuErrDrop = 0;
+        if ((glErr & 1) != 0) {
+            // GL_OUT_OF_MEMORY: transient caches were already evicted in C; trim full framebuffers & signal drop
+            // so packages/ui's GPU-congestion controller switches glass to solid automatically.
+            Native.trim();
+            gpuErrDrop = 1;
+            Host.log("gl: GL_OUT_OF_MEMORY recovered via cache trim");
+        }
+        if ((glErr & 2) != 0) {
+            // GL_CONTEXT_LOST: do not preserve the poisoned context across pause.
+            setPreserveEGLContextOnPause(false);
+            gpuErrDrop = 1;
+            Host.log("gl: GL_CONTEXT_LOST detected");
+        }
         boolean settlingNow = Native.adaptiveSettling();
         glSettling = settlingNow;
         if (settlingNow && pacer.isPacedActive() && liftPending.compareAndSet(false, true)) {
@@ -935,11 +1053,27 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         swapCpu0 = cpu0;
         swapCpuEnd = android.os.Debug.threadCpuTimeNanos();
         swapPaced = framePaced;
-        swapDropped = mail.takeDropped();
+        swapDropped = mail.takeDropped() + gpuErrDrop;
         swapCtx = mine;
         swapHadApp = t.took;
         swapPending = true;
         queueEvent(afterSwap);
+    }
+
+    // Active glSync() monitor so surfaceDestroyed() / onPause() can immediately wake a blocked logic thread.
+    private static final Object glSyncLock = new Object();
+    private static Object activeGlSyncDone;
+    private static boolean[] activeGlSyncState;
+
+    private static void abortGlSync() {
+        synchronized (glSyncLock) {
+            if (activeGlSyncDone != null && activeGlSyncState != null) {
+                synchronized (activeGlSyncDone) {
+                    activeGlSyncState[1] = true;
+                    activeGlSyncDone.notifyAll();
+                }
+            }
+        }
     }
 
     /**
@@ -952,7 +1086,11 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         MBView v = Host.view;
         if (v == null || !v.glAlive || v.paused) return false;
         final Object done = new Object();
-        final boolean[] state = {false, false};  // ran, given up
+        final boolean[] state = {false, false};  // ran, given up / aborted
+        synchronized (glSyncLock) {
+            activeGlSyncDone = done;
+            activeGlSyncState = state;
+        }
         v.queueEvent(() -> {
             synchronized (done) {
                 if (state[1]) return;
@@ -975,17 +1113,26 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             }
             v.requestRender();
         });
-        synchronized (done) {
-            long until = System.nanoTime() + 2_000_000_000L;
-            for (long left = 2000; !state[0] && left > 0; left = (until - System.nanoTime()) / 1_000_000L) {
-                try {
-                    done.wait(left);
-                } catch (InterruptedException e) {
-                    break;
+        try {
+            synchronized (done) {
+                long until = System.nanoTime() + 2_000_000_000L;
+                for (long left = 2000; !state[0] && !state[1] && left > 0; left = (until - System.nanoTime()) / 1_000_000L) {
+                    try {
+                        done.wait(left);
+                    } catch (InterruptedException e) {
+                        break;
+                    }
+                }
+                if (!state[0]) state[1] = true;
+                return state[0];
+            }
+        } finally {
+            synchronized (glSyncLock) {
+                if (activeGlSyncDone == done) {
+                    activeGlSyncDone = null;
+                    activeGlSyncState = null;
                 }
             }
-            if (!state[0]) state[1] = true;
-            return state[0];
         }
     }
 

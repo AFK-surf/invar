@@ -2568,6 +2568,15 @@ static float *fbuf;
 // to read (u_segs): a float texture of SEGS_ROW fours a row (136 instances' 15), as many rows as they take
 #define SEGS_ROW 2040
 static GLuint segs_tex;
+static int gl_oom_seen;
+static int gl_context_lost_seen;
+
+#ifndef GL_CONTEXT_LOST
+#define GL_CONTEXT_LOST 0x0507
+#endif
+
+static void gl_note_errors(void);
+int mb_render_take_gpu_error(void);
 static int segs_rows;
 // the pieces segs_tex holds (as they were uploaded): a frame whose pieces are the same (a part drawn again, a mark's
 // look moving on) uploads none, the texture the GPU may still be drawing the last frame from not written again
@@ -3440,6 +3449,8 @@ static void gl_setup(void) {
   segs_tex = 0;
   segs_rows = 0;
   segs_had_n = 0;
+  gl_oom_seen = 0;
+  gl_context_lost_seen = 0;
   glass_lost();
   canvas_lost();
   glGenVertexArrays(1, &vao);
@@ -3829,6 +3840,7 @@ static void ensure_canvas(void) {
     glDeleteFramebuffers(1, &canvas_fb);
     glDeleteTextures(1, &canvas_tex);
     canvas_fb = canvas_tex = 0;
+    gl_note_errors();
   }
 }
 
@@ -7314,6 +7326,7 @@ static void gl_present_drawn(int32_t count, double r, double g, double b) {
   if (offscreen) {
     draw_parts(target_fb, canvas_ok);
     canvas_ok = 1;
+    gl_note_errors();
     return;
   }
   if (!dirty_told || dirty_whole || pictures_missing) {
@@ -7321,17 +7334,20 @@ static void gl_present_drawn(int32_t count, double r, double g, double b) {
     canvas_ok = 0;
     draw_into(target_fb, 0);
     pictures_missing = encode_missing;
+    gl_note_errors();
     return;
   }
   ensure_canvas();
   if (!canvas_fb) {
     dirty_told = dirty_whole = dirty_n = 0;
     draw_into(target_fb, 0);
+    gl_note_errors();
     return;
   }
   draw_parts(canvas_fb, canvas_ok);
   canvas_ok = 1;
   canvas_shown();
+  gl_note_errors();
 }
 
 // The canvas onto the surface (target_fb), whole.
@@ -7370,12 +7386,48 @@ static void draw_kept_read(void) {
   glBindFramebuffer(GL_FRAMEBUFFER, read_fb);
 }
 
+// Drains GLES error queue without forcing a pipeline flush on healthy frames; records sticky OOM / context-lost
+// bits for host recovery (Android MBView / Linux) and immediately releases transient glass/blur VRAM on OOM.
+static void gl_note_errors(void) {
+  int saw_oom = 0;
+  for (int i = 0; i < 16; i++) {
+    GLenum err = glGetError();
+    if (err == GL_NO_ERROR) break;
+    if (err == GL_OUT_OF_MEMORY) {
+      gl_oom_seen = 1;
+      saw_oom = 1;
+    } else if (err == GL_CONTEXT_LOST) {
+      gl_context_lost_seen = 1;
+    }
+  }
+  if (saw_oom) {
+    glass_free();
+    blur_layers_free();
+    glass_idle_frames = 0;
+    canvas_ok = 0;
+  }
+}
+
+int mb_render_take_gpu_error(void) {
+  gl_note_errors();
+  int bits = (gl_oom_seen ? 1 : 0) | (gl_context_lost_seen ? 2 : 0);
+  gl_oom_seen = 0;
+  gl_context_lost_seen = 0;
+  return bits;
+}
+
 // What drawing holds beyond what frames need given back (the window hidden, the app put away; its context current):
 // glass's textures and the read back's framebuffer. A frame after makes what it needs again as it draws.
 void mb_render_trim(void) {
   glass_free();
   blur_layers_free();
   glass_idle_frames = 0;
+  if (segs_tex) {
+    glDeleteTextures(1, &segs_tex);
+    segs_tex = 0;
+    segs_rows = 0;
+    segs_had_n = 0;
+  }
   if (read_fb) {
     glDeleteFramebuffers(1, &read_fb);
     glDeleteTextures(1, &read_tex);
@@ -7392,6 +7444,7 @@ void mb_render_trim(void) {
     canvas_ok = 0;
     dirty_told = dirty_whole = dirty_n = 0;
   }
+  glFlush();
 }
 
 // That frame's pixels in the rectangle x, y, w × h (from the top left) into `out` as RGBA, premultiplied, rows from

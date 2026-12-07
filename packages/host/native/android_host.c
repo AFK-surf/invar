@@ -669,6 +669,12 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_adaptiveSettling(JNIEnv *env, j
 // (MBView.trim, GL thread, its context current: the view paused, the system short of memory)
 JNIEXPORT void JNICALL Java_dev_invar_Native_trim(JNIEnv *env, jclass c) { mb_render_trim(); }
 
+// (MBView.drawOnGl / onDrawFrame, GL thread) returns bitmask (1=OOM, 2=CONTEXT_LOST) and clears sticky flags.
+JNIEXPORT jint JNICALL Java_dev_invar_Native_takeGpuError(JNIEnv *env, jclass c) {
+  (void)env, (void)c;
+  return (jint)mb_render_take_gpu_error();
+}
+
 // (MBView.onDrawFrame, GL thread: only a native view's picture changed since the last frame, or nothing to draw but the
 // surface to fill)
 JNIEXPORT void JNICALL Java_dev_invar_Native_redraw(JNIEnv *env, jclass c) {

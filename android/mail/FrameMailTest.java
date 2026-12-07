@@ -356,6 +356,59 @@ public final class FrameMailTest {
         check(m.glyphsOnly(glyphs("i")) && m.takeGlyphs().equals(List.of("i")), "told: taken again");
     }
 
+    /**
+     * cancelWait() immediately unblocks a GL thread waiting in awaitFresh() (preventing onPause / surfaceDestroyed
+     * main-thread ANR deadlocks), and resumeWait() restores normal waiting when the surface resumes.
+     */
+    static void cancelAwaitFresh() {
+        List<String> log = new ArrayList<>();
+        Native n = new Native(log);
+        FrameMail<String> m = new FrameMail<>(n);
+        m.contextTold(m.contextMade());
+        final long[] elapsedMs = {-1L};
+        Thread waiter = new Thread(() -> {
+            long t0 = System.nanoTime();
+            m.awaitFresh(5000);
+            elapsedMs[0] = (System.nanoTime() - t0) / 1_000_000L;
+        });
+        waiter.start();
+        try {
+            Thread.sleep(25);
+            m.cancelWait();
+            waiter.join(1000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        check(!waiter.isAlive() && elapsedMs[0] >= 0 && elapsedMs[0] < 500,
+                "cancelWait unblocked awaitFresh promptly: elapsed=" + elapsedMs[0] + "ms");
+
+        // While cancelled, awaitFresh returns immediately without sleeping.
+        long t1 = System.nanoTime();
+        m.awaitFresh(1000);
+        long immediateMs = (System.nanoTime() - t1) / 1_000_000L;
+        check(immediateMs < 100, "cancelled awaitFresh returned immediately: " + immediateMs + "ms");
+
+        // After resumeWait(), awaitFresh waits normally until handOver wakes it.
+        m.resumeWait();
+        final long[] elapsed2 = {-1L};
+        Thread waiter2 = new Thread(() -> {
+            long t0 = System.nanoTime();
+            m.awaitFresh(2000);
+            elapsed2[0] = (System.nanoTime() - t0) / 1_000_000L;
+        });
+        waiter2.start();
+        try {
+            Thread.sleep(25);
+            n.present();
+            m.handOver(1, glyphs("x"), false);
+            waiter2.join(1000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        check(!waiter2.isAlive() && elapsed2[0] >= 15 && elapsed2[0] < 500,
+                "resumed awaitFresh woke on handOver: elapsed=" + elapsed2[0] + "ms");
+    }
+
     public static void main(String[] args) {
         newestDrawn();
         droppedCounted();
@@ -364,6 +417,7 @@ public final class FrameMailTest {
         contextAnew();
         pacedOwnership();
         glyphsAlone();
+        cancelAwaitFresh();
         if (failed > 0) {
             System.err.println("FrameMailTest: " + failed + " failed");
             System.exit(1);
