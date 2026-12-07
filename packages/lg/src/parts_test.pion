@@ -155,6 +155,107 @@ test "lg_liquid_toggle_thumb_glass_while_held" {
   t.dispose()
 }
 
+test "lg_liquid_toggle_vertical_slip_tap_cancel_overdrag_and_controlled" {
+  // 1. Tap with slight vertical slip (> touch_slop) + minor horizontal jitter (<= touch_slop) inside hit box must toggle.
+  let on = signals::signal(false)
+  let drag = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+  let t = lg_case(fn(p) {
+    let _ = liquid_toggle_node(p, fn() { on.get() }, fn(v) { on.set(v) }, fn() { "Public link" }, drag=drag)
+  })
+  let node = match drag.node.v {
+    Some(n) => n
+    None => { debug_assert(false, "drag node must be attached"); t.dispose(); return }
+  }
+  let d = require_drawn(t, "Public link", view::Role::Switch)
+  let cx = d.x + d.w / 2.0
+  let cy = d.y + d.h / 2.0
+  // Vertical slip (+8pt > 6pt desktop slop) + 1pt horizontal jitter, still inside 36pt hit height -> toggles ON.
+  t.drag(cx, cy - 4.0, cx + 1.0, cy + 4.0)
+  t.run_shown(springs_out)
+  debug_assert(on.get(), "vertical slip + 1pt horizontal jitter inside toggle must toggle on")
+  // Pure vertical slip (+8pt, 0pt horizontal) inside toggle -> toggles OFF.
+  t.drag(cx, cy - 4.0, cx, cy + 4.0)
+  t.run_shown(springs_out)
+  debug_assert(!on.get(), "pure vertical slip inside toggle must toggle off")
+  // Intentional slide-away cancel far outside toggle vertically (dy=+50pt, dx=1pt) -> must NOT toggle.
+  t.drag(cx, cy, cx + 1.0, cy + 50.0)
+  t.run_shown(springs_out)
+  debug_assert(!on.get() && drag.pressed(node) < 0.001 && drag.value(node) < 0.01, "vertical slide-away outside toggle must cancel")
+  // Over-drag past end (+40pt) and pull back 15pt (still +25pt > drag_dist from press anchor) -> stays ON.
+  t.press_at(cx, cy)
+  t.move_to(cx + 40.0, cy)
+  t.move_to(cx + 25.0, cy)
+  t.release(cx + 25.0, cy)
+  t.run_shown(springs_out)
+  debug_assert(on.get(), "over-drag past end then partial pullback must still anchor to press origin and turn on")
+  t.dispose()
+
+  // 2. Controlled / async switch: rejected turn rolls back visual fraction and keeps subsequent taps working;
+  //    delayed async state flip smoothly animates to the new authority value.
+  let auth = signals::signal(false)
+  let calls = ui::ref_new(0)
+  let dd_c = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+  let tc = lg_case(fn(p) {
+    let _ = Toggle(
+      p,
+      on_by=fn() { auth.get() },
+      on_change=fn(want : Bool) -> Unit {
+        if want {
+          calls.v = calls.v + 1
+        }
+      },
+      label=view::Live::Is("Async link"),
+      controlled=true,
+      drag=dd_c,
+    )
+  })
+  let nc = match dd_c.node.v {
+    Some(n) => n
+    None => { debug_assert(false, "controlled drag node must be attached"); tc.dispose(); return }
+  }
+  let dc = require_drawn(tc, "Async link", view::Role::Switch)
+  tc.tap(dc.x + dc.w / 2.0, dc.y + dc.h / 2.0)
+  tc.run_shown(springs_out)
+  debug_assert(calls.v == 1, "first controlled tap must invoke on_change(true)")
+  debug_assert(dd_c.value(nc) < 0.01 && dd_c.pressed(nc) < 0.001, "rejected controlled tap must roll thumb back to authority off")
+  // Second tap still requests true cleanly (no permanent desync).
+  tc.tap(dc.x + dc.w / 2.0, dc.y + dc.h / 2.0)
+  tc.run_shown(springs_out)
+  debug_assert(calls.v == 2 && dd_c.value(nc) < 0.01, "second controlled tap must still invoke on_change(true)")
+  // Async response finally commits auth=true -> reacts smoothly slides thumb to 1.0.
+  auth.set(true)
+  tc.run_shown(springs_out)
+  debug_assert(dd_c.value(nc) > 0.99, "async authority commit must slide controlled toggle to on")
+  tc.dispose()
+
+  // 3. Unmounting toggle inside on_change and disabling mid-press must not trap lens or panic.
+  let shown = signals::signal(true)
+  let dis = signals::signal(false)
+  let dd_d = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+  let td = lg_case(fn(p) {
+    p.show(fn() { shown.get() }, fn(box : view::View) -> Unit {
+      let _ = liquid_toggle_node(box, fn() { false }, fn(_v) { shown.set(false) }, fn() { "Ephemeral" })
+    })
+    let _ = liquid_toggle_node(p, fn() { false }, fn(_v) { () }, fn() { "MidDisable" }, disabled=fn() { dis.get() }, drag=dd_d)
+  })
+  let de = require_drawn(td, "Ephemeral", view::Role::Switch)
+  td.tap(de.x + de.w / 2.0, de.y + de.h / 2.0)
+  td.run_shown(springs_out)
+  debug_assert(!shown.get(), "toggle unmounted during turn must complete cleanly")
+  let dm = require_drawn(td, "MidDisable", view::Role::Switch)
+  let nm = match dd_d.node.v {
+    Some(n) => n
+    None => { debug_assert(false, "mid-disable drag node must be attached"); td.dispose(); return }
+  }
+  td.press_at(dm.x + dm.w / 2.0, dm.y + dm.h / 2.0)
+  td.run_shown(springs_out)
+  dis.set(true)
+  td.release(dm.x + dm.w / 2.0, dm.y + dm.h / 2.0)
+  td.run_shown(springs_out)
+  debug_assert(dd_d.pressed(nm) < 0.001, "disabling mid-press must cancel and drop lens")
+  td.dispose()
+}
+
 test "lg_liquid_slider_keys_drag_and_track_tap" {
   let level = signals::signal(50.0)
   let t = lg_case(fn(p) {

@@ -739,3 +739,37 @@ test "liquid_toggle_node mouse press and tap lift lens when !no_lens(), while fi
   t2.dispose()
   set_dark(None)
 }
+
+test "liquid_toggle_node vertical slip inside hit target still toggles while slide-away cancels" {
+  let on = signals::signal(false)
+  let dd = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=1.35)
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    let _ = liquid_toggle_node(page, fn() { on.get() }, fn(v : Bool) { on.set(v) }, fn() { "Slip Switch" }, drag=dd)
+  })
+  t.run_for(glass_test_settle_ms)
+  let r = t.get(view::Role::Switch, label="Slip Switch").rect
+  let cx = r.0 + r.2 / 2.0
+  let cy = r.1 + r.3 / 2.0
+  // Pure vertical slip (+8pt > 6pt slop) staying inside toggle -> toggles ON.
+  t.drag(cx, cy - 4.0, cx, cy + 4.0)
+  t.run_for(glass_test_settle_ms)
+  check_eq_b(on.untracked(), true, "pure vertical slip inside toggle must toggle on")
+  // Vertical slip (+8pt) + 1pt horizontal jitter inside toggle -> toggles OFF.
+  t.drag(cx, cy - 4.0, cx + 1.0, cy + 4.0)
+  t.run_for(glass_test_settle_ms)
+  check_eq_b(on.untracked(), false, "vertical slip + 1pt horizontal jitter inside toggle must toggle off")
+  // Slide far away vertically (+50pt) outside toggle -> cancels cleanly.
+  t.drag(cx, cy, cx + 1.0, cy + 50.0)
+  t.run_for(glass_test_settle_ms)
+  check_eq_b(on.untracked(), false, "vertical slide-away outside toggle must cancel")
+  check_eq_b(dd.pressing(), false, "cancelled slide-away must release lens")
+  // Short horizontal drag (-7pt > 6pt slop, under half of 22pt) when ON -> stays ON.
+  t.tap(cx, cy)
+  t.run_for(glass_test_settle_ms)
+  check_eq_b(on.untracked(), true, "tap turns on before short horizontal drag")
+  t.drag(cx, cy, cx - 7.0, cy)
+  t.run_for(glass_test_settle_ms)
+  check_eq_b(on.untracked(), true, "short horizontal drag under half must keep toggle on")
+  t.dispose()
+  set_dark(None)
+}

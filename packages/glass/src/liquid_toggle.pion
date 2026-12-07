@@ -126,7 +126,7 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
       }
       pressing_here.v = true
       from_x.v = d.wx
-      from_fraction.v = fraction.v
+      from_fraction.v = if signals::untracked(on) { 1.0 } else { 0.0 }
       did_drag.v = false
       lifted_before_press.v = dd.pressing() || dd.pressed_now() > seg_lens_alpha_floor
       if !no_lens() {
@@ -163,8 +163,11 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
             return
           }
           let dx = d.wx - from_x.v
-          if dx != 0.0 || d.kind == .Down {
+          if !did_drag.v && dx.abs() > ui::touch_slop() {
             did_drag.v = true
+          }
+          if !did_drag.v {
+            return
           }
           if !no_lens() && !dd.pressing() {
             dd.press()
@@ -179,14 +182,19 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
         view::DragIs::Up =>
         if pressing_here.v {
           let dx = d.wx - from_x.v
-          if !did_drag.v && dx.abs() <= ui::touch_slop() {
-            cancel_to_authority()
+          if !did_drag.v && dx.abs() > ui::touch_slop() {
+            did_drag.v = true
+          }
+          if !did_drag.v {
+            if v.finger_target(d.wx, d.wy) {
+              pressing_here.v = false
+              stopped()
+            } else {
+              cancel_to_authority()
+            }
           } else {
             pressing_here.v = false
-            if dx != 0.0 || did_drag.v {
-              did_drag.v = true
-              fraction.v = clamp(from_fraction.v + dx / drag_dist, 0.0, 1.0)
-            }
+            fraction.v = clamp(from_fraction.v + dx / drag_dist, 0.0, 1.0)
             stopped()
           }
         }
