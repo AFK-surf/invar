@@ -25,6 +25,8 @@ fn install_sync_gpu_host() -> Unit {
     c_gpu_draw_timed(array_data_ptr(inst), count, r, g, b, array_data_ptr(gpu_timed_out))
   }
   hostapi::set_host(h)
+  // Keep GPU benchmarks measuring real liquid glass even on slow software GL (e.g. llvmpipe).
+  ui::set_gpu_degrade_enabled(false)
 }
 
 fn gpu_now_ms() -> Double {

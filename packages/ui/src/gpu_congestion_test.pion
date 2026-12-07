@@ -1,0 +1,553 @@
+// Regression tests for Wave G2 all-platform GPU congestion adaptive degradation:
+// normal-load zero false positives, async repeated `gpu_ms` deduplication, sustained/severe/catastrophic
+// triggers across `gpu_ms`, `frames_dropped`, and `h_present` stall duration, explicit `set_glass_solid`
+// override precedence, hysteresis + cooldown recovery (high-FPS & low-FPS), oscillating hold escalation,
+// `away`/hidden suppression, `MBUI_GPU_DEGRADE=0` opt-out, and `gpu_frames_reset()` isolation.
+
+import "paint"
+import "signals"
+import "view"
+
+///|
+fn gc_glass_tree(tick : signals::Signal[Int]) -> Tester {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+      let _ = b.box(fn(p : view::View) {
+        let _ = p.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(48.0)))
+        let _ = p.glass(view::Live::Is(Some(paint::Glass::liquid(blur=3.0, rim=0.5, solid=0x223344FFL, layer=1))))
+        let _ = p.words(view::Live::By(fn() { "tick \{tick.get()}" }))
+      })
+    })
+  })
+  t.check_looks(false)
+  t
+}
+
+///|
+fn gc_step(t : Tester, tick : signals::Signal[Int], step_ms : Double) -> Unit {
+  tick.set(tick.untracked() + 1)
+  t.fake.wants = true
+  t.frame(ms=step_ms)
+}
+
+///|
+test "gpu_congestion 01: normal load and single-frame spike produce zero false positives" {
+  set_glass_solid(None)
+  let tick = signals::signal(0)
+  let t = gc_glass_tree(tick)
+  t.draw()
+  debug_assert(!gpu_congested() && !glass_solid(), "initial healthy state")
+  debug_assert(t.drawn_glass().length() > 0, "glass drawn under normal load")
+
+  // 20 healthy frames (8..15ms GPU, normal 60Hz present ~16.5ms): never congested.
+  for i in 0..<20 {
+    t.set_gpu_ms(8.0 + (i % 7).to_double())
+    t.set_present_ms(16.5)
+    gc_step(t, tick, 16.67)
+    debug_assert(!gpu_congested() && !glass_solid(), "normal frame \{i} must not trigger congestion")
+    debug_assert(t.drawn_glass().length() > 0, "glass preserved on normal frame \{i}")
+  }
+
+  // Single 45ms GPU spike followed by healthy frame resets bad streak without triggering.
+  t.set_gpu_ms(45.0)
+  t.set_present_ms(0.0)
+  gc_step(t, tick, 16.67)
+  debug_assert(!gpu_congested(), "1 bad frame must not trigger")
+  t.set_gpu_ms(10.0)
+  gc_step(t, tick, 16.67)
+  debug_assert(!gpu_congested() && gpu_bad_streak.v == 0, "healthy frame clears bad streak")
+
+  // 3 consecutive bad frames (< 4) still do not trigger; healthy frame resets cleanly.
+  for i in 0..<3 {
+    t.set_gpu_ms(40.0 + i.to_double())
+    gc_step(t, tick, 16.67)
+    debug_assert(!gpu_congested(), "bad frame \{i + 1}/3 must not trigger yet")
+  }
+  t.set_gpu_ms(9.0)
+  gc_step(t, tick, 16.67)
+  debug_assert(!gpu_congested() && gpu_bad_streak.v == 0, "healthy frame clears streak of 3")
+  set_glass_solid(None)
+}
+
+///|
+test "gpu_congestion 02: async repeated gpu_ms deduplicates within 200ms and re-arms after 200ms" {
+  set_glass_solid(None)
+  let tick = signals::signal(0)
+  let t = gc_glass_tree(tick)
+  t.draw()
+
+  // Same `42.5ms` value returned across 5 consecutive 16.67ms frames (< 200ms total):
+  // counts only 1 fresh sample, never false-triggers congestion, and holds streak neutral.
+  t.set_gpu_ms(42.5)
+  for _ in 0..<5 {
+    gc_step(t, tick, 16.67)
+    debug_assert(!gpu_congested(), "repeated async gpu_ms within 200ms must not false-trigger")
+  }
+  debug_assert(gpu_bad_streak.v == 1, "repeated async gpu_ms preserves streak=1, got \{gpu_bad_streak.v}")
+
+  // Once >= 200ms AND >= 2 active frames elapse with GPU still stuck at 42.5ms across 3 more intervals, triggers.
+  // First verify a single isolated idle frame 1s later does NOT re-arm a stale sample on its own (`frames_since_sample == 1`).
+  for _ in 0..<3 {
+    gc_step(t, tick, 16.67)
+    gc_step(t, tick, 210.0)
+  }
+  debug_assert(gpu_congested() && glass_solid(), "sustained stuck gpu_ms across >200ms active intervals triggers congestion")
+  debug_assert(t.drawn_glass().is_empty(), "liquid glass degrades to solid rect on congestion frame")
+  set_glass_solid(None)
+}
+
+///|
+test "gpu_congestion 02b: single idle wakeup after >200ms does not double-count a stale async gpu_ms" {
+  set_glass_solid(None)
+  let tick = signals::signal(0)
+  let t = gc_glass_tree(tick)
+  t.draw()
+
+  // One slow frame (e.g. cold shader compile) followed by 1s idle, then 1 wakeup before GPU finishes next frame:
+  // `frames_since_sample` is only 1, so it does NOT double-count the stale 45ms sample.
+  t.set_gpu_ms(45.0)
+  gc_step(t, tick, 16.67)
+  debug_assert(gpu_bad_streak.v == 1, "first slow frame sets streak=1")
+  gc_step(t, tick, 1000.0)
+  debug_assert(gpu_bad_streak.v == 1 && !gpu_congested(), "single idle wakeup 1s later must not double-count stale gpu_ms")
+  // Next frame reports healthy 4ms -> clears streak cleanly.
+  t.set_gpu_ms(4.0)
+  gc_step(t, tick, 16.67)
+  debug_assert(gpu_bad_streak.v == 0 && !gpu_congested(), "healthy sample after idle wakeup clears streak")
+  set_glass_solid(None)
+}
+
+///|
+test "gpu_congestion 03: sustained gpu_ms triggers solid fallback, respects explicit override, and recovers with hysteresis" {
+  set_glass_solid(None)
+  let tick = signals::signal(0)
+  let t = gc_glass_tree(tick)
+  t.draw()
+  debug_assert(t.drawn_glass().length() > 0, "glass active initially")
+
+  // 4 distinct over-budget GPU frames trigger solid degradation on the 4th frame itself.
+  for i in 0..<4 {
+    t.set_gpu_ms(38.0 + i.to_double())
+    gc_step(t, tick, 16.67)
+  }
+  debug_assert(gpu_congested() && glass_solid(), "4 distinct over-budget GPU frames trigger congestion")
+  debug_assert(t.drawn_glass().is_empty(), "glass degraded to solid rect on trigger frame")
+
+  // Explicit `set_glass_solid(Some(false))` overrides automatic degradation; `None` restores it.
+  set_glass_solid(Some(false))
+  gc_step(t, tick, 16.67)
+  debug_assert(!glass_solid() && t.drawn_glass().length() > 0, "explicit Some(false) overrides congestion")
+  set_glass_solid(None)
+  gc_step(t, tick, 16.67)
+  debug_assert(glass_solid() && t.drawn_glass().is_empty(), "None resumes congestion solid mode")
+
+  // Healthy frames BEFORE the 5000ms cooldown expires must NOT recover early.
+  t.set_gpu_ms(5.0)
+  for _ in 0..<40 {
+    gc_step(t, tick, 50.0) // +2000ms < 5000ms hold
+  }
+  debug_assert(gpu_congested() && glass_solid(), "must hold during 5000ms cooldown")
+
+  // Advance past cooldown (5000ms), then feed 15ms frames (above 12ms recovery threshold): must NOT recover.
+  t.fake.time += 3500.0
+  t.set_gpu_ms(14.5)
+  for _ in 0..<35 {
+    gc_step(t, tick, 16.67)
+  }
+  debug_assert(gpu_congested(), "14.5ms is above 12ms hysteresis threshold and must not recover")
+
+  // Feed 29 healthy frames (<= 12ms): still congested; 30th healthy frame restores glass smoothly.
+  t.set_gpu_ms(6.0)
+  for i in 0..<29 {
+    gc_step(t, tick, 16.67)
+    debug_assert(gpu_congested(), "must wait full 30 healthy frames (frame \{i + 1}/29)")
+  }
+  gc_step(t, tick, 16.67)
+  debug_assert(!gpu_congested() && !glass_solid(), "30th healthy frame after cooldown restores glass")
+  debug_assert(t.drawn_glass().length() > 0, "liquid glass restored on recovery frame")
+  set_glass_solid(None)
+}
+
+///|
+test "gpu_congestion 04: frames_dropped, present_ms stalls, catastrophic fast-path, and oscillating hold escalation" {
+  set_glass_solid(None)
+  let tick = signals::signal(0)
+  let t = gc_glass_tree(tick)
+  t.draw()
+
+  // (a) Severe dropped frames (+3 twice = 4 streak) trigger in 2 frames.
+  t.set_frames_dropped(3)
+  gc_step(t, tick, 16.67)
+  debug_assert(!gpu_congested(), "first severe drop (+2) does not trigger alone")
+  t.set_frames_dropped(6)
+  gc_step(t, tick, 16.67)
+  debug_assert(gpu_congested() && glass_solid(), "two severe drops trigger immediately")
+  debug_assert(gpu_hold_ms.v == 5000.0, "first hold is 5000ms")
+
+  // Low-FPS recovery: after cooldown + 3000ms, 3 healthy frames restore glass even without 30 continuous frames.
+  t.fake.time += 8100.0
+  for _ in 0..<3 {
+    gc_step(t, tick, 16.67)
+  }
+  debug_assert(!gpu_congested(), "low-FPS 3-frame recovery after cooldown + 3s restores glass")
+
+  // (b) Re-triggering within 15s via catastrophic present stall (>= 1000ms) triggers on next frame and doubles hold to 10s!
+  t.set_present_ms(1200.0)
+  gc_step(t, tick, 16.67) // records 1200ms present duration
+  t.set_present_ms(0.0)
+  gc_step(t, tick, 16.67) // consumes 1200ms -> immediate catastrophic trigger!
+  debug_assert(gpu_congested() && glass_solid(), "catastrophic >=1000ms present stall triggers immediately")
+  debug_assert(gpu_hold_ms.v == 10000.0, "re-trigger within 15s doubles hold to 10000ms, got \{gpu_hold_ms.v}")
+
+  // Wait past 10s + 3s, recover in 3 frames, then re-trigger within 15s -> doubles to 20s cap.
+  t.fake.time += 13100.0
+  for _ in 0..<3 {
+    gc_step(t, tick, 16.67)
+  }
+  debug_assert(!gpu_congested(), "recovered after 10s hold")
+  t.set_present_ms(1100.0)
+  gc_step(t, tick, 16.67)
+  t.set_present_ms(0.0)
+  gc_step(t, tick, 16.67)
+  debug_assert(gpu_congested() && gpu_hold_ms.v == 20000.0, "second oscillation doubles hold to 20000ms cap")
+
+  // Wait >15s AFTER recovery before re-triggering -> hold resets back to 5000ms.
+  t.fake.time += 23100.0
+  for _ in 0..<3 {
+    gc_step(t, tick, 16.67)
+  }
+  debug_assert(!gpu_congested(), "recovered after 20s hold")
+  t.fake.time += 16000.0
+  t.set_present_ms(1100.0)
+  gc_step(t, tick, 16.67)
+  t.set_present_ms(0.0)
+  gc_step(t, tick, 16.67)
+  debug_assert(gpu_congested() && gpu_hold_ms.v == 5000.0, "re-trigger after >15s resets hold to 5000ms")
+  set_glass_solid(None)
+}
+
+///|
+test "gpu_congestion 05: MBUI_GPU_DEGRADE=0 opt-out, away suppression, and reset_globals isolation" {
+  set_glass_solid(None)
+  let tick = signals::signal(0)
+  let t = gc_glass_tree(tick)
+  t.draw()
+
+  // (a) MBUI_GPU_DEGRADE=0 disables automatic congestion fallback completely.
+  t.fake.env.set("MBUI_GPU_DEGRADE", "0")
+  for i in 0..<6 {
+    t.set_gpu_ms(200.0 + i.to_double())
+    gc_step(t, tick, 16.67)
+  }
+  debug_assert(!gpu_congested() && !glass_solid(), "MBUI_GPU_DEGRADE=0 disables congestion degradation")
+  debug_assert(t.drawn_glass().length() > 0, "glass remains active when MBUI_GPU_DEGRADE=0")
+  t.fake.env.set("MBUI_GPU_DEGRADE", "")
+
+  // (b) `away` (background/occluded window) does not accumulate congestion and does not wipe an active visible streak.
+  t.set_gpu_ms(40.0)
+  gc_step(t, tick, 16.67)
+  debug_assert(gpu_bad_streak.v == 1, "visible window builds streak=1")
+  journal_away.v = true
+  journal_hidden.v = false
+  for i in 0..<6 {
+    t.set_gpu_ms(200.0 + i.to_double())
+    gc_step(t, tick, 16.67)
+  }
+  journal_away.v = false
+  debug_assert(!gpu_congested() && gpu_bad_streak.v == 1, "away frames neither accumulate nor wipe visible streak")
+  t.set_gpu_ms(4.0)
+  gc_step(t, tick, 16.67)
+  debug_assert(gpu_bad_streak.v == 0, "healthy visible frame clears streak")
+
+  // (c) Trigger congestion in Tester 1, then verify a fresh Tester 2 starts completely clean (gpu_frames_reset).
+  t.set_gpu_ms(600.0)
+  gc_step(t, tick, 16.67)
+  debug_assert(gpu_congested(), "Tester 1 enters congested state")
+
+  let tick2 = signals::signal(0)
+  let t2 = gc_glass_tree(tick2)
+  t2.draw()
+  debug_assert(!gpu_congested() && !glass_solid(), "new Tester resets congestion state via gpu_frames_reset")
+  debug_assert(t2.drawn_glass().length() > 0, "new Tester draws glass normally")
+  set_glass_solid(None)
+}
+
+///|
+test "gpu_congestion 06: closed-loop oscillation latches after 3 cycles instead of flickering forever" {
+  set_glass_solid(None)
+  let tick = signals::signal(0)
+  let t = gc_glass_tree(tick)
+  t.draw()
+
+  // Simulate glass itself being the bottleneck: liquid => ~40ms, solid => ~6ms, running 120s @ 60fps (7200 frames).
+  let mut flips = 0
+  let mut prev_solid = glass_solid()
+  let mut late_flips = 0
+  for i in 0..<7200 {
+    let cur_solid = glass_solid()
+    // Vary fractional ms slightly so each frame is a distinct real GPU sample.
+    let jitter = (i % 7).to_double() * 0.1
+    t.set_gpu_ms(if cur_solid { 6.0 + jitter } else { 40.0 + jitter })
+    gc_step(t, tick, 16.67)
+    let now_solid = glass_solid()
+    if now_solid != prev_solid {
+      flips += 1
+      if i > 3000 {
+        late_flips += 1
+      }
+      prev_solid = now_solid
+    }
+  }
+  debug_assert(flips <= 7, "closed-loop flips over 120s must be strictly bounded (<=7), got \{flips}")
+  debug_assert(late_flips == 0, "must have zero flips after latching, got \{late_flips}")
+  debug_assert(gpu_congested() && gpu_congested_latched.v, "session must be latched solid after 3 oscillations")
+
+  // Foreground resume unlatches the session so if external GPU pressure is gone, glass can recover again.
+  app_state_taken(0)
+  app_state_taken(3)
+  debug_assert(!gpu_congested_latched.v && gpu_oscillations.v == 0, "foreground resume unlatches session")
+  t.fake.time += 25000.0
+  t.set_gpu_ms(5.0)
+  for _ in 0..<3 {
+    gc_step(t, tick, 16.67)
+  }
+  debug_assert(!gpu_congested() && !glass_solid(), "recovers cleanly after unlatch when GPU is healthy")
+  set_glass_solid(None)
+}
+
+///|
+test "gpu_congestion 07: static idle app auto-recovers via maintenance wake once GPU clears" {
+  set_glass_solid(None)
+  let tick = signals::signal(0)
+  let t = gc_glass_tree(tick)
+  t.draw()
+
+  // Trigger congestion with 4 over-budget frames, then GPU immediately recovers to 5ms while app goes static/idle.
+  for i in 0..<4 {
+    t.set_gpu_ms(38.0 + i.to_double())
+    gc_step(t, tick, 16.67)
+  }
+  debug_assert(gpu_congested() && glass_solid(), "congested before idle")
+  t.set_gpu_ms(5.0)
+
+  // Step host loop for 15s (900 ticks @ 60Hz) with zero user input: maintenance wake restores glass automatically.
+  let mut drawn = 0
+  for _ in 0..<900 {
+    if t.frame_as_host() {
+      drawn += 1
+    }
+  }
+  debug_assert(!gpu_congested() && !glass_solid(), "static idle app must auto-recover glass via maintenance wake")
+  debug_assert(t.drawn_glass().length() > 0, "liquid glass restored while idle")
+  debug_assert(drawn >= 3 && drawn <= 6, "bounded maintenance wakes (3..6), got \{drawn}")
+
+  // Once recovered, 10s more of idle ticks must draw 0 frames (zero steady-state idle wakeups).
+  let mut extra = 0
+  for _ in 0..<600 {
+    if t.frame_as_host() {
+      extra += 1
+    }
+  }
+  debug_assert(extra == 0, "zero idle wakeups after recovery, got \{extra}")
+  set_glass_solid(None)
+}
+
+///|
+test "gpu_congestion 08: Android swap-aware gpu_ms thresholds and set_gpu_degrade_enabled code opt-out" {
+  set_glass_solid(None)
+  let tick = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        let _ = b.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+        let _ = b.box(fn(p : view::View) {
+          let _ = p.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(48.0)))
+          let _ = p.glass(view::Live::Is(Some(paint::Glass::liquid(blur=3.0, rim=0.5, solid=0x223344FFL, layer=1))))
+          let _ = p.words(view::Live::By(fn() { "tick \{tick.get()}" }))
+        })
+      })
+    },
+    platform=2,
+  )
+  t.check_looks(false)
+  t.draw()
+
+  // Android 60Hz `draw + eglSwapBuffers` (~17..20ms, or occasional 38ms single-vsync miss) must not false-trigger.
+  for i in 0..<10 {
+    t.set_gpu_ms(17.0 + (i % 4).to_double())
+    gc_step(t, tick, 16.67)
+    debug_assert(!gpu_congested(), "Android normal swap-inclusive gpu_ms must not trigger")
+  }
+  for i in 0..<6 {
+    t.set_gpu_ms(38.0 + i.to_double())
+    gc_step(t, tick, 16.67)
+    debug_assert(!gpu_congested(), "Android <50ms swap-inclusive gpu_ms must not false-trigger")
+  }
+
+  // Sustained >=50ms on Android triggers congestion, and 18ms (normal 60Hz swap) recovers cleanly after cooldown.
+  for i in 0..<4 {
+    t.set_gpu_ms(55.0 + i.to_double())
+    gc_step(t, tick, 16.67)
+  }
+  debug_assert(gpu_congested() && glass_solid(), "Android >=50ms triggers congestion")
+  t.fake.time += 8100.0
+  t.set_gpu_ms(18.0)
+  for _ in 0..<3 {
+    gc_step(t, tick, 16.67)
+  }
+  debug_assert(!gpu_congested() && !glass_solid(), "Android 18ms swap-inclusive frame recovers cleanly")
+
+  // Code-level opt-out (`set_gpu_degrade_enabled(false)`) immediately clears active congestion and blocks re-trigger.
+  for i in 0..<4 {
+    t.set_gpu_ms(60.0 + i.to_double())
+    gc_step(t, tick, 16.67)
+  }
+  debug_assert(gpu_congested(), "congested before code opt-out")
+  set_gpu_degrade_enabled(false)
+  gc_step(t, tick, 16.67)
+  debug_assert(!gpu_congested() && !glass_solid() && t.drawn_glass().length() > 0, "set_gpu_degrade_enabled(false) restores glass")
+  for i in 0..<6 {
+    t.set_gpu_ms(600.0 + i.to_double())
+    gc_step(t, tick, 16.67)
+  }
+  debug_assert(!gpu_congested() && !glass_solid(), "set_gpu_degrade_enabled(false) blocks re-trigger")
+  set_gpu_degrade_enabled(true)
+  set_glass_solid(None)
+}
+
+///|
+test "gpu_congestion 09: idle probe backs off under amber/present-only load and stops completely when hidden" {
+  set_glass_solid(None)
+
+  // (a) Static app with persistent amber gpu_ms = 20ms over 60s (3600 ticks @ 60Hz): must back off instead of looping at 32ms.
+  let tick_a = signals::signal(0)
+  let ta = gc_glass_tree(tick_a)
+  ta.draw()
+  for i in 0..<4 {
+    ta.set_gpu_ms(38.0 + i.to_double())
+    gc_step(ta, tick_a, 16.67)
+  }
+  debug_assert(gpu_congested() && glass_solid(), "amber scenario enters congestion")
+  ta.set_gpu_ms(20.0)
+  let mut drawn_amber = 0
+  for _ in 0..<3600 {
+    if ta.frame_as_host() {
+      drawn_amber += 1
+    }
+  }
+  debug_assert(gpu_congested() && glass_solid(), "amber scenario stays degraded")
+  debug_assert(drawn_amber <= 12, "amber 60s probe frames must be tightly bounded (<=12), got \{drawn_amber}")
+
+  // (b) Static app with Linux-like unknown gpu_ms (-1) and amber present_ms (30ms) over 60s.
+  //     (present_ms is recorded after h_present and consumed on the next frame, so 5 frames supply 4 stalled samples.)
+  let tick_b = signals::signal(0)
+  let tb = gc_glass_tree(tick_b)
+  tb.draw()
+  for i in 0..<5 {
+    tb.set_gpu_ms(-1.0)
+    tb.set_present_ms(60.0 + i.to_double())
+    gc_step(tb, tick_b, 16.67)
+  }
+  debug_assert(gpu_congested() && glass_solid(), "linux-like scenario enters congestion")
+  tb.set_present_ms(30.0)
+  let mut drawn_linux = 0
+  for _ in 0..<3600 {
+    if tb.frame_as_host() {
+      drawn_linux += 1
+    }
+  }
+  debug_assert(gpu_congested() && glass_solid(), "linux-like amber scenario stays degraded")
+  debug_assert(drawn_linux <= 12, "linux-like 60s probe frames must be tightly bounded (<=12), got \{drawn_linux}")
+
+  // (c) Hidden app (`app_state(false, false)`) with healthy gpu_ms = 5ms over 60s: ZERO background wakes,
+  //     then recovers cleanly once brought back to foreground.
+  let tick_c = signals::signal(0)
+  let tc = gc_glass_tree(tick_c)
+  tc.draw()
+  for i in 0..<4 {
+    tc.set_gpu_ms(38.0 + i.to_double())
+    gc_step(tc, tick_c, 16.67)
+  }
+  debug_assert(gpu_congested() && glass_solid(), "hidden scenario enters congestion")
+  tc.set_gpu_ms(5.0)
+  tc.app_state(false, false)
+  let _ = tc.frame_as_host()  // drain the hide state-change frame
+  debug_assert(gpu_degrade_due(tc.fake.time) < 0.0, "gpu_degrade_due must return -1 while hidden")
+  let mut drawn_hidden = 0
+  for _ in 0..<3600 {
+    if tc.frame_as_host() {
+      drawn_hidden += 1
+      debug_assert(gpu_degrade_due(tc.fake.time) < 0.0, "gpu_degrade_due must stay -1 on every hidden frame")
+    }
+  }
+  // At most 1 pre-hide pending wake / allocator runtime-trim frame over 60s (never a repeating probe loop).
+  debug_assert(drawn_hidden <= 1, "hidden app must not run GPU recovery probes over 60s, got \{drawn_hidden}")
+  debug_assert(gpu_congested(), "remains degraded while hidden")
+
+  tc.app_state(true, true)
+  let mut drawn_resume = 0
+  for _ in 0..<300 {
+    if tc.frame_as_host() {
+      drawn_resume += 1
+    }
+  }
+  debug_assert(!gpu_congested() && !glass_solid(), "recovers cleanly upon foreground resume")
+  debug_assert(drawn_resume >= 1 && drawn_resume <= 4, "bounded resume recovery frames (1..4), got \{drawn_resume}")
+  set_glass_solid(None)
+}
+
+///|
+test "gpu_congestion 10: desktop latched session stays steady for 120s then self-heals when external load ends" {
+  set_glass_solid(None)
+  let tick = signals::signal(0)
+  let t = gc_glass_tree(tick)
+  t.draw()
+
+  // Drive 3 rapid bursty oscillations until latched (while staying foreground the entire time).
+  let mut step_i = 0
+  while !gpu_congested_latched.v && step_i < 4000 {
+    let cur_solid = glass_solid()
+    let jitter = (step_i % 7).to_double() * 0.1
+    t.set_gpu_ms(if cur_solid { 6.0 + jitter } else { 40.0 + jitter })
+    gc_step(t, tick, 16.67)
+    step_i += 1
+  }
+  debug_assert(gpu_congested() && gpu_congested_latched.v, "session latched after 3 oscillations")
+  let latch_time = t.fake.time
+
+  // External GPU load clears while the desktop window stays foreground and idle:
+  // during the first 100s after latch, zero flips and at most 1 unrelated allocator runtime-trim wake;
+  // after 120s, the timed desktop probe unlatches & restores glass.
+  t.set_gpu_ms(5.0)
+  let mut early_drawn = 0
+  let mut early_flips = 0
+  while t.fake.time < latch_time + 100000.0 {
+    if t.frame_as_host() {
+      early_drawn += 1
+      if !glass_solid() {
+        early_flips += 1
+      }
+    }
+  }
+  debug_assert(early_flips == 0 && early_drawn <= 1 && gpu_congested_latched.v, "zero flips and <=1 trim frame before 120s latch cooldown, got drawn=\{early_drawn} flips=\{early_flips}")
+
+  let mut heal_drawn = 0
+  while t.fake.time < latch_time + 130000.0 {
+    if t.frame_as_host() {
+      heal_drawn += 1
+    }
+  }
+  debug_assert(!gpu_congested() && !gpu_congested_latched.v && !glass_solid(), "desktop latched session self-heals after 120s when GPU is healthy")
+  debug_assert(heal_drawn >= 1 && heal_drawn <= 4, "bounded self-heal wake frames (1..4), got \{heal_drawn}")
+  debug_assert(t.drawn_glass().length() > 0, "liquid glass restored on desktop without hiding window")
+
+  // If still congested right after the 120s unlatch probe, re-latches immediately with doubled backoff (240s).
+  for i in 0..<4 {
+    t.set_gpu_ms(42.0 + i.to_double())
+    gc_step(t, tick, 16.67)
+  }
+  debug_assert(gpu_congested() && gpu_congested_latched.v, "re-latches immediately if GPU still congested within 15s")
+  debug_assert(gpu_latch_backoff_ms.v >= 240000.0, "latch retry backoff doubles to 240s, got \{gpu_latch_backoff_ms.v}")
+  set_glass_solid(None)
+}
