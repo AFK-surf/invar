@@ -110,7 +110,9 @@ fn unescaped(s : String) -> Option[String] {
           i = i + 3
         }
         if !write_utf8(sb, raw) {
-          return Option::None
+          // (an escape run that is no whole character may be finished by bytes of the text that are no character of
+          // their own: decided over all the bytes at once)
+          return unescaped_bytes(s)
         }
         copied = i
         continue
