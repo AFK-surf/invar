@@ -177,10 +177,21 @@ test "lg_liquid_toggle_vertical_slip_tap_cancel_overdrag_and_controlled" {
   t.drag(cx, cy - 4.0, cx, cy + 4.0)
   t.run_shown(springs_out)
   debug_assert(!on.get(), "pure vertical slip inside toggle must toggle off")
-  // Intentional slide-away cancel far outside toggle vertically (dy=+50pt, dx=1pt) -> must NOT toggle.
-  t.drag(cx, cy, cx + 1.0, cy + 50.0)
+  // Pulling down outside hit rect (dy=+50pt, not stolen by a scroller) keeps press/lens active and toggles on release.
+  t.press_at(cx, cy)
+  t.move_to(cx + 1.0, cy + 50.0)
+  t.run_shown(20.0)
+  debug_assert(drag.pressing(), "pulling down on toggle must keep lens pressed while held")
+  t.release(cx + 1.0, cy + 50.0)
   t.run_shown(springs_out)
-  debug_assert(!on.get() && drag.pressed(node) < 0.001 && drag.value(node) < 0.01, "vertical slide-away outside toggle must cancel")
+  debug_assert(on.get() && !drag.pressing() && drag.value(node) > 0.99, "pulling down on toggle and releasing must toggle on, not cancel")
+  // Pulling down (dy=+50pt) then dragging left (-16pt) tracks horizontally and turns toggle OFF.
+  t.press_at(cx, cy)
+  t.move_to(cx, cy + 50.0)
+  t.move_to(cx - 16.0, cy + 50.0)
+  t.release(cx - 16.0, cy + 50.0)
+  t.run_shown(springs_out)
+  debug_assert(!on.get(), "pulling down then dragging left past half must turn toggle off")
   // Over-drag past end (+40pt) and pull back 15pt (still +25pt > drag_dist from press anchor) -> stays ON.
   t.press_at(cx, cy)
   t.move_to(cx + 40.0, cy)

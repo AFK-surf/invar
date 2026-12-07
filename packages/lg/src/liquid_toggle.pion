@@ -194,16 +194,10 @@ pub fn liquid_toggle_node(
             if !did_drag.v && dx.abs() >= drag_dist * 0.5 {
               did_drag.v = true
             }
-            if !did_drag.v {
-              if v.finger_target(d.wx, d.wy) {
-                stopped()
-              } else {
-                cancel_to_authority()
-              }
-            } else {
+            if did_drag.v {
               fraction.v = next
-              stopped()
             }
+            stopped()
           }
           Off => ()
         }
