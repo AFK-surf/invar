@@ -1,0 +1,12 @@
+[package]
+name = "embed_guest"
+version = "0.1.0"
+edition = "2026"
+
+[dependencies]
+host = { path = "../../../packages/host" }
+hostapi = { path = "../../../packages/hostapi" }
+lg = { path = "../../../packages/lg" }
+signals = { path = "../../../packages/signals" }
+ui = { path = "../../../packages/ui" }
+view = { path = "../../../packages/view" }

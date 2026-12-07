@@ -104,6 +104,17 @@ extern "C" fn c_run(
   key : Ptr,
   text : Ptr,
 ) -> Unit = "pion_host_run"
+extern "C" fn c_embed_start(
+  frame : Ptr,
+  pointer : Ptr,
+  wheel : Ptr,
+  key : Ptr,
+  text : Ptr,
+) -> Unit = "pion_host_embed_start"
+extern "C" fn c_embed_attach(parent_view : Ptr, clear_bg : Int) -> Int = "pion_host_embed_attach"
+extern "C" fn c_embed_detach(wid : Int) -> Unit = "pion_host_embed_detach"
+extern "C" fn c_embed_view(wid : Int) -> Ptr = "pion_host_embed_view"
+extern "C" fn c_embed_tick() -> Unit = "pion_host_embed_tick"
 
 extern "C" fn c_now() -> Double = "mb_host_now"
 extern "C" fn c_wall_ms() -> Double = "mb_host_wall_ms"
@@ -558,6 +569,43 @@ fn run(
     c_fn_ptr(pion_cb_key),
     c_fn_ptr(pion_cb_text),
   )
+}
+
+fn embed_start(
+  frame : (Double, Double, Double, Double) -> Unit,
+  pointer : (Int, Double, Double, Int) -> Unit,
+  wheel : (Double, Double, Double, Double, Int) -> Unit,
+  key : (Int, Int) -> Unit,
+  text : (Int, String, Int, Int) -> Unit,
+) -> Unit {
+  cb_slots.frame = frame
+  cb_slots.pointer = pointer
+  cb_slots.wheel = wheel
+  cb_slots.key = key
+  cb_slots.text = text
+  c_embed_start(
+    c_fn_ptr(pion_cb_frame),
+    c_fn_ptr(pion_cb_pointer),
+    c_fn_ptr(pion_cb_wheel),
+    c_fn_ptr(pion_cb_key),
+    c_fn_ptr(pion_cb_text),
+  )
+}
+
+fn embed_attach(parent_view : Ptr, clear_bg : Bool) -> Int {
+  c_embed_attach(parent_view, if clear_bg { 1 } else { 0 })
+}
+
+fn embed_detach(wid : Int) -> Unit {
+  c_embed_detach(wid)
+}
+
+fn embed_view(wid : Int) -> Ptr {
+  c_embed_view(wid)
+}
+
+fn embed_tick() -> Unit {
+  c_embed_tick()
 }
 
 fn now() -> Double { c_now() }

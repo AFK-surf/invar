@@ -154,6 +154,7 @@ static NSView *the_box;
 @property(nonatomic) BOOL noActivate;
 @property(nonatomic) BOOL hiddenByApp;
 @property(nonatomic) BOOL clearWindow;
+@property(nonatomic) BOOL embedded;
 @property(nonatomic) int backdrop;
 @property(nonatomic, strong) NSVisualEffectView *backdropView;
 @property(nonatomic, strong) NSColor *savedBgColor;
@@ -165,6 +166,9 @@ static NSView *the_box;
 static NSMutableDictionary<NSNumber *, MBWinSlot *> *win_slots;
 static int win_active;  // the window in place (0, the first, between frames and input)
 static int win_making;  // the window whose views are being made (their layer its: makeBackingLayer)
+static BOOL embed_mode = NO;
+static int event_wid_override = -1;
+static mb_unhandled_key_fn embed_unhandled_key_cb = NULL;
 static void a11y_swap(MBWinSlot *from, MBWinSlot *to);
 
 static double window_content_zoom;  // (below: the zoom of the window in place)
@@ -175,8 +179,10 @@ static void win_use(int wid) {
   MBWinSlot *to = win_slots[@(wid)];
   if (!to) return;
   MBWinSlot *from = win_slots[@(win_active)];
-  a11y_swap(from, to);
-  from.zoom = window_content_zoom;
+  if (from) {
+    a11y_swap(from, to);
+    from.zoom = window_content_zoom;
+  }
   window_content_zoom = to.zoom > 0 ? to.zoom : 1.0;
   win_active = wid;
   the_view = to.view;
@@ -256,6 +262,7 @@ static MBWinSlot *slot_of_window(NSWindow *w) {
   return k >= 0 ? win_slots[@(k)] : nil;
 }
 static int event_wid(void) {
+  if (event_wid_override >= 0) return event_wid_override;
   if (win_slots.count < 2) return win_active;
   int w = win_of(NSApp.currentEvent.window);
   if (w < 0) w = win_of(NSApp.keyWindow);
@@ -764,6 +771,10 @@ static double paced_hz, link_hz = -1;
   self.linkAskedAt = 0;
   self.lastTick = -1.0;
   self.lastSettleMs = -1.0;
+  if (embed_mode && self.wid > 0) {
+    MBWinSlot *slot = win_slots[@(self.wid)];
+    if (slot) slot.win = self.window;
+  }
   if (!self.window) return;
   if (!settle) {
     self.link = MB_MAKE_DISPLAY_LINK(self, self, @selector(tick:));
@@ -893,8 +904,10 @@ static double record_t0 = -1;
   if (!settle && wake_for >= 0) wake_arm(wake_for);
   [CATransaction commit];
   in_app_frame = NO;
-  window_shown_now();
-  update_commit_health_once();
+  if (!embed_mode) {
+    window_shown_now();
+    update_commit_health_once();
+  }
 }
 
 // A frame drawn now and shown with the change of the window's that called for it (its size: a resize, going in and out
@@ -1151,62 +1164,89 @@ static void mouse_button(int kind, NSPoint p, NSEvent *e, int button) {
   mb_cb.pointer(kind, p.x, p.y, button);
   event_time = -1;
 }
+#define MB_WITH_SELF_WID(body)            \
+  do {                                    \
+    int _prev_ov = event_wid_override;    \
+    event_wid_override = self.wid;        \
+    body;                                 \
+    event_wid_override = _prev_ov;        \
+  } while (0)
+
 - (void)mouseDown:(NSEvent *)e {
-  clear_stale_sleep_if_active(self.window);
-  NSPoint p = [self pt:e];
-  [self.window makeFirstResponder:self];
-  // Ctrl-click is the secondary click (a context menu's)
-  down_secondary = (e.modifierFlags & NSEventModifierFlagControl) != 0;
-  if (down_secondary) {
-    mouse_button(0, p, e, 2);
-    return;
-  }
-  last_down_dragged = down_dragged;
-  down_dragged = false;
-  down_event = e;
-  mouse(0, p, e);
-  down_event = nil;
+  MB_WITH_SELF_WID({
+    clear_stale_sleep_if_active(self.window);
+    NSPoint p = [self pt:e];
+    [self.window makeFirstResponder:self];
+    // Ctrl-click is the secondary click (a context menu's)
+    down_secondary = (e.modifierFlags & NSEventModifierFlagControl) != 0;
+    if (down_secondary) {
+      mouse_button(0, p, e, 2);
+    } else {
+      last_down_dragged = down_dragged;
+      down_dragged = false;
+      down_event = e;
+      mouse(0, p, e);
+      down_event = nil;
+    }
+  });
 }
 - (void)mouseDragged:(NSEvent *)e {
-  // (a Ctrl-click held, the secondary button's: moved as it is, what takes that button whole seeing it move,
-  // @view's Tree::buttons_moved; nothing else's while it is held)
-  lock_moved(e);
-  mouse(1, [self pt:e], e);
+  MB_WITH_SELF_WID({
+    lock_moved(e);
+    mouse(1, [self pt:e], e);
+  });
 }
 - (void)mouseMoved:(NSEvent *)e {
-  lock_moved(e);
-  mouse(1, [self pt:e], e);
+  MB_WITH_SELF_WID({
+    lock_moved(e);
+    mouse(1, [self pt:e], e);
+  });
 }
 - (void)rightMouseDragged:(NSEvent *)e {
-  lock_moved(e);
-  mouse(1, [self pt:e], e);
+  MB_WITH_SELF_WID({
+    lock_moved(e);
+    mouse(1, [self pt:e], e);
+  });
 }
 - (void)otherMouseDragged:(NSEvent *)e {
-  lock_moved(e);
-  mouse(1, [self pt:e], e);
+  MB_WITH_SELF_WID({
+    lock_moved(e);
+    mouse(1, [self pt:e], e);
+  });
 }
 // the middle button (the system's 2): the host's 3, down and up (the back and forward buttons, 3 and 4, as they go up)
 - (void)otherMouseDown:(NSEvent *)e {
-  if (e.buttonNumber == 2) mouse_button(0, [self pt:e], e, 3);
+  MB_WITH_SELF_WID({
+    if (e.buttonNumber == 2) mouse_button(0, [self pt:e], e, 3);
+  });
 }
 - (void)mouseUp:(NSEvent *)e {
-  if (down_secondary) {
-    down_secondary = 0;
-    mouse_button(2, [self pt:e], e, 2);
-    return;
-  }
-  mouse(2, [self pt:e], e);
+  MB_WITH_SELF_WID({
+    if (down_secondary) {
+      down_secondary = 0;
+      mouse_button(2, [self pt:e], e, 2);
+    } else {
+      mouse(2, [self pt:e], e);
+    }
+  });
 }
 - (void)rightMouseDown:(NSEvent *)e {
-  clear_stale_sleep_if_active(self.window);
-  mouse_button(0, [self pt:e], e, 2);
+  MB_WITH_SELF_WID({
+    clear_stale_sleep_if_active(self.window);
+    mouse_button(0, [self pt:e], e, 2);
+  });
 }
 - (void)rightMouseUp:(NSEvent *)e {
-  mouse_button(2, [self pt:e], e, 2);
+  MB_WITH_SELF_WID({
+    mouse_button(2, [self pt:e], e, 2);
+  });
 }
 // the pointer gone out of the window (nothing hovered), and its shape where it comes in
 - (void)mouseExited:(NSEvent *)e {
-  mb_cb.pointer(7, -1, -1, 0);
+  (void)e;
+  MB_WITH_SELF_WID({
+    mb_cb.pointer(7, -1, -1, 0);
+  });
 }
 static NSCursor *cursor_of(int kind) {
   switch (kind) {
@@ -1245,18 +1285,17 @@ static NSCursor *cursor_of(int kind) {
   else [super otherMouseUp:e];
 }
 - (void)scrollWheel:(NSEvent *)e {
-  clear_stale_sleep_if_active(self.window);
-  NSPoint p = [self pt:e];
-  // a mouse wheel's notch: 40 points, as a browser scrolls by one, eased in by the app (phase 4); a trackpad's
-  // as it comes (1 the fingers on it, 3 its momentum)
-  double dy = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY : e.scrollingDeltaY * 40.0;
-  double dx = e.hasPreciseScrollingDeltas ? e.scrollingDeltaX : e.scrollingDeltaX * 40.0;
-  int phase = !e.hasPreciseScrollingDeltas ? 4 : e.momentumPhase != NSEventPhaseNone ? 3 : (e.phase != NSEventPhaseNone ? 1 : 0);
-  // what is held with it, above the phase (ui's wheel_mod_*)
-  NSEventModifierFlags m = e.modifierFlags;
-  int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
-             ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
-  mb_cb.wheel(p.x, p.y, -dx, -dy, phase | (mods << 4));
+  MB_WITH_SELF_WID({
+    clear_stale_sleep_if_active(self.window);
+    NSPoint p = [self pt:e];
+    double dy = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY : e.scrollingDeltaY * 40.0;
+    double dx = e.hasPreciseScrollingDeltas ? e.scrollingDeltaX : e.scrollingDeltaX * 40.0;
+    int phase = !e.hasPreciseScrollingDeltas ? 4 : e.momentumPhase != NSEventPhaseNone ? 3 : (e.phase != NSEventPhaseNone ? 1 : 0);
+    NSEventModifierFlags m = e.modifierFlags;
+    int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
+               ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
+    mb_cb.wheel(p.x, p.y, -dx, -dy, phase | (mods << 4));
+  });
 }
 // a trackpad's pinch: a wheel with ⌃ held and marked a pinch (ui's wheel_mod_pinch), as a browser gives one: a
 // picture zooms by it (its magnification as a hundredth of a wheel's point each way), no list scrolls
@@ -1285,6 +1324,28 @@ static NSCursor *cursor_of(int kind) {
                                               NSEventModifierFlagOption | NSEventModifierFlagCommand);
   NSString *c = e.charactersIgnoringModifiers.lowercaseString;
   NSEventModifierFlags cmd = NSEventModifierFlagCommand;
+  // In embedded host mode, only claim field-editing Cmd shortcuts while an IME text field is
+  // focused (Cmd+A/C/X/V/Z and Cmd+arrows); let all host shortcuts (Cmd+T/W/K/L/Q/H/M...) flow
+  // natively to the host NSApplication / Chromium menu & accelerator table.
+  if (embed_mode) {
+    BOOL editCmd = self.imeActive &&
+                   ((m == cmd && ([c isEqualToString:@"a"] || [c isEqualToString:@"c"] ||
+                                  [c isEqualToString:@"x"] || [c isEqualToString:@"v"] ||
+                                  [c isEqualToString:@"z"])) ||
+                    (m == (cmd | NSEventModifierFlagShift) && [c isEqualToString:@"z"]) ||
+                    e.keyCode == 123 || e.keyCode == 124 || e.keyCode == 125 || e.keyCode == 126 ||
+                    e.keyCode == 51 || e.keyCode == 117);
+    if (!editCmd) {
+      if (embed_unhandled_key_cb) {
+        int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
+                   ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
+        embed_unhandled_key_cb(self.wid, (int32_t)e.keyCode, mods);
+      }
+      return NO;
+    }
+    [self keyDown:e];
+    return YES;
+  }
   // Only a remote-screen key catcher (mode >= 2) keeps ⌘W; a terminal catcher (mode 1) still lets ⌘W close its panel/window.
   BOOL catchClose = self.keyCatching >= 2 && self.imeActive && self.markedLen == 0;
   BOOL system = (m == cmd && ([c isEqualToString:@"q"] || (!catchClose && [c isEqualToString:@"w"]) ||
@@ -1354,16 +1415,18 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
 }
 
 - (void)keyDown:(NSEvent *)e {
-  BOOL prevActive = cur_key_down_active;
-  unsigned short prevKc = cur_key_down_kc;
-  MBWinSlot *prevSlot = cur_key_down_slot;
-  cur_key_down_active = YES;
-  cur_key_down_kc = e.keyCode;
-  cur_key_down_slot = slot_of_window(self.window);
-  [self handleKeyDown:e];
-  cur_key_down_active = prevActive;
-  cur_key_down_kc = prevKc;
-  cur_key_down_slot = prevSlot;
+  MB_WITH_SELF_WID({
+    BOOL prevActive = cur_key_down_active;
+    unsigned short prevKc = cur_key_down_kc;
+    MBWinSlot *prevSlot = cur_key_down_slot;
+    cur_key_down_active = YES;
+    cur_key_down_kc = e.keyCode;
+    cur_key_down_slot = win_slots[@(self.wid)] ?: slot_of_window(self.window);
+    [self handleKeyDown:e];
+    cur_key_down_active = prevActive;
+    cur_key_down_kc = prevKc;
+    cur_key_down_slot = prevSlot;
+  });
 }
 
 - (void)handleKeyDown:(NSEvent *)e {
@@ -1528,50 +1591,56 @@ static int shift_down(void) {
 }
 - (void)insertText:(id)string replacementRange:(NSRange)r {
   (void)r;
-  NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : (string ?: @"");
-  self.imeHandled = YES;
-  [self clearMarkedState];
-  NSString *m = self.mirror ?: @"";
-  NSUInteger start = MIN(self.sel.location, m.length);
-  NSUInteger end = MIN(start + self.sel.length, m.length);
-  self.mirror = [[[m substringToIndex:start] stringByAppendingString:s]
-      stringByAppendingString:[m substringFromIndex:end]];
-  self.sel = NSMakeRange(start + s.length, 0);
-  send_text(0, s, 0, 0);
+  MB_WITH_SELF_WID({
+    NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : (string ?: @"");
+    self.imeHandled = YES;
+    [self clearMarkedState];
+    NSString *m = self.mirror ?: @"";
+    NSUInteger start = MIN(self.sel.location, m.length);
+    NSUInteger end = MIN(start + self.sel.length, m.length);
+    self.mirror = [[[m substringToIndex:start] stringByAppendingString:s]
+        stringByAppendingString:[m substringFromIndex:end]];
+    self.sel = NSMakeRange(start + s.length, 0);
+    send_text(0, s, 0, 0);
+  });
 }
 - (void)setMarkedText:(id)string selectedRange:(NSRange)sel replacementRange:(NSRange)r {
   (void)r;
-  NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : (string ?: @"");
-  self.imeHandled = YES;
-  if (s.length == 0) {
-    [self clearMarkedState];
-    send_text(1, @"", 0, 0);
-  } else {
-    if (self.sel.length > 0) {
-      NSString *m = self.mirror ?: @"";
-      NSUInteger start = MIN(self.sel.location, m.length);
-      NSUInteger end = MIN(start + self.sel.length, m.length);
-      self.mirror = [[m substringToIndex:start] stringByAppendingString:[m substringFromIndex:end]];
-      self.sel = NSMakeRange(start, 0);
+  MB_WITH_SELF_WID({
+    NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : (string ?: @"");
+    self.imeHandled = YES;
+    if (s.length == 0) {
+      [self clearMarkedState];
+      send_text(1, @"", 0, 0);
+    } else {
+      if (self.sel.length > 0) {
+        NSString *m = self.mirror ?: @"";
+        NSUInteger start = MIN(self.sel.location, m.length);
+        NSUInteger end = MIN(start + self.sel.length, m.length);
+        self.mirror = [[m substringToIndex:start] stringByAppendingString:[m substringFromIndex:end]];
+        self.sel = NSMakeRange(start, 0);
+      }
+      NSUInteger loc = sel.location == NSNotFound ? s.length : MIN(sel.location, s.length);
+      NSUInteger len = MIN(sel.length, s.length - loc);
+      self.markedText = s;
+      self.markedLen = s.length;
+      self.markedSel = NSMakeRange(loc, len);
+      send_text(1, s, (int)loc, (int)len);
     }
-    NSUInteger loc = sel.location == NSNotFound ? s.length : MIN(sel.location, s.length);
-    NSUInteger len = MIN(sel.length, s.length - loc);
-    self.markedText = s;
-    self.markedLen = s.length;
-    self.markedSel = NSMakeRange(loc, len);
-    send_text(1, s, (int)loc, (int)len);
-  }
+  });
 }
 - (void)unmarkText {
-  self.imeHandled = YES;
-  if (self.markedLen > 0 && self.markedText.length > 0) {
-    NSString *t = self.markedText;
-    [self clearMarkedState];
-    [self insertText:t replacementRange:NSMakeRange(NSNotFound, 0)];
-    return;
-  }
-  [self clearMarkedState];
-  send_text(2, @"", 0, 0);
+  MB_WITH_SELF_WID({
+    self.imeHandled = YES;
+    if (self.markedLen > 0 && self.markedText.length > 0) {
+      NSString *t = self.markedText;
+      [self clearMarkedState];
+      [self insertText:t replacementRange:NSMakeRange(NSNotFound, 0)];
+    } else {
+      [self clearMarkedState];
+      send_text(2, @"", 0, 0);
+    }
+  });
 }
 - (BOOL)hasMarkedText { return self.markedLen > 0; }
 - (NSRange)markedRange {
@@ -2455,7 +2524,7 @@ static void win_closed(int wid) {
   if (wake_for >= 0) wake_arm(wake_for);
   mb_views_forget(wid);
   mb_render_forget(wid);
-  if (!in_bundle() && !window_run() && win_slots.count == 1 && !win_slots[@0].win.visible) exit(0);
+  if (!embed_mode && !in_bundle() && !window_run() && win_slots.count == 1 && !win_slots[@0].win.visible) exit(0);
   tell_state();
   dispatch_async(dispatch_get_main_queue(), ^{
     if (outside_cb) outside_cb(MB_OUTSIDE_WINDOW, wid, -1);
@@ -2716,6 +2785,10 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     }
     case 3: {
       MBWinSlot *slot = wid > 0 ? win_slots[@(wid)] : nil;
+      if (slot && slot.embedded) {
+        dispatch_async(dispatch_get_main_queue(), ^{ mb_embed_detach(wid); });
+        return 0;
+      }
       // (closed after the frame the app asked it in: never in the middle of drawing it)
       if (slot) dispatch_async(dispatch_get_main_queue(), ^{ [slot.win close]; });
       return 0;
@@ -2723,7 +2796,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 4: return win_active;
     case 5: {
       MBWinSlot *slot = win_slots[@(wid < 0 ? win_active : wid)];
-      if (!slot.win) return 0;
+      if (!slot.win || slot.embedded) return 0;
       slot.win.title = mb_ns_from_string(what) ?: @"";
       return 1;
     }
@@ -3708,6 +3781,134 @@ void mb_host_hotkey_clear(moonbit_string_t id_s) {
       }
     }
   }
+}
+
+void mb_embed_set_unhandled_key(mb_unhandled_key_fn fn) {
+  embed_unhandled_key_cb = fn;
+}
+
+void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel, mb_key_fn key, mb_text_fn text) {
+  embed_mode = YES;
+  window_content_zoom = 1.0;
+  app_cb = (mb_callbacks){frame, pointer, wheel, key, text};
+  mb_cb = (mb_callbacks){frame, win_pointer, win_wheel, win_key, win_text};
+  if (!win_slots) win_slots = [NSMutableDictionary new];
+  if (!win_slots[@0]) {
+    // Virtual sentinel slot 0 (no OS NSWindow) so embedded surfaces allocate wid >= 1
+    // and closing any embedded surface (including the first) never disturbs remaining ones.
+    MBWinSlot *sentinel = [MBWinSlot new];
+    sentinel.wid = 0;
+    sentinel.embedded = YES;
+    sentinel.zoom = 1.0;
+    win_slots[@0] = sentinel;
+  }
+  win_active = 0;
+}
+
+int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg) {
+  if (!embed_mode || !win_slots || !parent_nsview) return -1;
+  int wid = 0;
+  for (int k = 1; k < MB_WINS; k++) {
+    if (!win_slots[@(k)]) {
+      wid = k;
+      break;
+    }
+  }
+  if (wid <= 0) return -1;
+
+  NSView *parent = (__bridge NSView *)parent_nsview;
+  NSRect r = parent.bounds;
+  if (r.size.width <= 0 || r.size.height <= 0) {
+    r = NSMakeRect(0, 0, 240, 600);
+  }
+
+  NSView *box = [[NSView alloc] initWithFrame:r];
+  box.wantsLayer = YES;
+  box.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  box.postsFrameChangedNotifications = YES;
+  box.layer.backgroundColor = clear_bg ? NULL : CGColorGetConstantColor(kCGColorClear);
+
+  NSView *under = mb_views_root_of(wid, NSRectToCGRect(r));
+  under.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  [box addSubview:under];
+
+  win_making = wid;
+  MBView *v = [[MBView alloc] initWithFrame:r];
+  win_making = 0;
+  v.wid = wid;
+  v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  [box addSubview:v];
+
+  MBWinSlot *slot = [MBWinSlot new];
+  slot.wid = wid;
+  slot.win = parent.window;
+  slot.box = box;
+  slot.view = v;
+  slot.embedded = YES;
+  slot.clearWindow = clear_bg != 0;
+  slot.zoom = 1.0;
+  slot.observers = [NSMutableArray new];
+  win_slots[@(wid)] = slot;
+
+  mb_render_set_clear(wid, clear_bg ? 1 : 0);
+  if (clear_bg && v.layer) {
+    v.layer.opaque = NO;
+  }
+
+  __weak MBView *wv = v;
+  __weak MBWinSlot *wslot = slot;
+  id frameObs = [NSNotificationCenter.defaultCenter
+      addObserverForName:NSViewFrameDidChangeNotification
+                  object:box
+                   queue:NSOperationQueue.mainQueue
+              usingBlock:^(NSNotification *n) {
+                (void)n;
+                MBView *sv = wv;
+                MBWinSlot *ss = wslot;
+                if (sv && ss) {
+                  ss.win = sv.window;
+                  [sv requestFrame];
+                }
+              }];
+  [slot.observers addObject:frameObs];
+
+  [parent addSubview:box];
+  if (v.window) {
+    slot.win = v.window;
+    [v requestFrame];
+  }
+  return wid;
+}
+
+void mb_embed_detach(int32_t wid) {
+  if (!embed_mode || wid <= 0 || !win_slots) return;
+  MBWinSlot *slot = win_slots[@(wid)];
+  if (!slot) return;
+  for (id obs in slot.observers) {
+    [NSNotificationCenter.defaultCenter removeObserver:obs];
+  }
+  [slot.observers removeAllObjects];
+  if (slot.view) {
+    [slot.view.link invalidate];
+    slot.view.link = nil;
+    slot.view.wantFrame = NO;
+    slot.view.wakeFor = -1;
+  }
+  [slot.box removeFromSuperview];
+  [win_slots removeObjectForKey:@(wid)];
+  if (win_active == wid) {
+    win_active = 0;
+    the_view = nil;
+    the_box = nil;
+  }
+  mb_views_forget(wid);
+  mb_render_forget(wid);
+}
+
+void *mb_embed_view(int32_t wid) {
+  if (wid <= 0 || !win_slots) return NULL;
+  MBWinSlot *slot = win_slots[@(wid)];
+  return slot ? (__bridge void *)slot.view : NULL;
 }
 
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer,

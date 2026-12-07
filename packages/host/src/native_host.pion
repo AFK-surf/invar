@@ -76,6 +76,11 @@ pub fn native_host() -> hostapi::Host {
   h.pointer_delta = pointer_delta
   h.gamepads = gamepads
   h.run = run
+  h.embed_start = Some(embed_start)
+  h.embed_attach = Some(embed_attach)
+  h.embed_detach = Some(embed_detach)
+  h.embed_view = Some(embed_view)
+  h.embed_tick = Some(embed_tick)
   h.now = now
   h.wall_ms = wall_ms
   h.utc_offset_min = utc_offset_min

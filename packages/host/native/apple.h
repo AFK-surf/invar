@@ -26,8 +26,8 @@ typedef struct {
 
 extern mb_callbacks mb_cb;
 
-// the windows of one run (mac_app.m): at most this many, the first 0
-#define MB_WINS 16
+// the windows of one run (mac_app.m): at most this many, the first 0 (fits 2 bits/window in uint64_t)
+#define MB_WINS 32
 
 // renderer (apple_render.m)
 void mb_render_init(CAMetalLayer *layer);
@@ -158,6 +158,16 @@ enum {
   MB_OUTSIDE_TILT = 21,
 };
 void mb_host_outside(int32_t kind, int32_t id, int32_t state);
+
+// Embedded host mode (mac_app.m): host owns NSApplication/NSWindow/NSRunLoop and embeds
+// one or more Invar surfaces inside host-provided NSView containers (wid >= 1; slot 0 is a
+// virtual sentinel so closing the first surface never disrupts remaining surfaces).
+typedef void (*mb_unhandled_key_fn)(int32_t wid, int32_t keycode, int32_t mods);
+void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel, mb_key_fn key, mb_text_fn text);
+int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg);
+void mb_embed_detach(int32_t wid);
+void *mb_embed_view(int32_t wid);
+void mb_embed_set_unhandled_key(mb_unhandled_key_fn fn);
 // whether a native view's picture for snapshots is being taken (apple_views.m): a snapshot waits for it
 int mb_views_snapping(void);
 // every loaded page's picture taken anew, before a snapshot (apple_views.m)

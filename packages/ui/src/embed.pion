@@ -1,0 +1,90 @@
+// Embedded host mode API: lets a host application (e.g. Chromium / AppKit / Win32)
+// embed one or more independent Invar surfaces without relinquishing NSApplication or
+// the host message loop. Every embedded surface allocates wid >= 1 so closing the first
+// surface never disrupts remaining surfaces.
+
+import "hostapi"
+import "signals"
+import "view"
+
+///|
+/// Starts Invar in embedded host mode (non-blocking). `make_surface(wid, what)` builds the
+/// reactive UI tree for each attached surface.
+pub fn embed_start(
+  make_surface : (Int, String) -> (view::View) -> Unit,
+  theme? : () -> Theme,
+  transitions_only? : Bool,
+) -> Unit {
+  let transitions_only = transitions_only.unwrap_or(true)
+  view::faults_stop.v = false
+  let wrapped : (Int, String) -> (view::View) -> Unit = if transitions_only {
+    fn(wid : Int, what : String) -> (view::View) -> Unit {
+      let inner = make_surface(wid, what)
+      fn(root : view::View) -> Unit {
+        root.transitions_only()
+        inner(root)
+      }
+    }
+  } else {
+    make_surface
+  }
+  set_view_app(fn(_root) { () }, theme?=theme)
+  set_window_tree(wrapped)
+  bench.host = hostapi::bench_mode()
+  bench.mode = if bench.host == bench_app { 0 } else { bench.host }
+  hostapi::set_back(fn(k, x, p, e) { in_host_window(fn() { on_back(k, x, p, e) }) })
+  hostapi::set_window_key(fn(code, mods) {
+    let taken = signals::ref_new(false)
+    in_host_window(fn() { view_event(fn() { taken.v = window_key_taken(code, mods) }, what="key") })
+    if taken.v { 1 } else { 0 }
+  })
+  hostapi::set_app_state(fn(s) { on_app_state(s) })
+  outside_told.v = hostapi::set_outside(fn(k, id, st) { on_outside(k, id, st) })
+  hostapi::embed_start(
+    fn(w, h, s, t) { in_host_window(fn() { on_frame(w, h, s, t) }) },
+    fn(k, x, y, b) { in_host_window(fn() { host_pointer(k, x, y, b) }) },
+    fn(x, y, dx, dy, ph) { in_host_window(fn() { host_wheel(x, y, dx, dy, ph) }) },
+    fn(k, m) { in_host_window(fn() { on_key(k, m) }) },
+    fn(k, s, a, b) { in_host_window(fn() { on_text(k, s, a, b) }) },
+  )
+}
+
+///|
+/// Attaches a new embedded Invar surface inside `parent_view` (NSView* / HWND),
+/// returning its `wid >= 1` (or `-1` if no slots are free or embed mode is inactive).
+pub fn embed_attach(parent_view : Ptr, what : String, clear_bg~ : Bool = false) -> Int {
+  let wid = hostapi::embed_attach(parent_view, clear_bg)
+  if wid <= 0 {
+    return -1
+  }
+  window_open_seq.v = window_open_seq.v + 1
+  let open_gen = window_open_seq.v
+  window_live_gen[wid] = open_gen
+  windows_beside.set(wid, what)
+  window_state_opened(wid)
+  wid
+}
+
+///|
+/// Detaches embedded surface `wid`, disposing its reactive UI tree, signals, and GPU resources.
+pub fn embed_detach(wid : Int) -> Unit {
+  if wid <= 0 {
+    return
+  }
+  if windows_beside.contains(wid) {
+    window_close_inner(wid, false, "embed_detach")
+  }
+  hostapi::embed_detach(wid)
+}
+
+///|
+/// Returns the native view handle (`NSView*` / `HWND`) of embedded surface `wid`.
+pub fn embed_view(wid : Int) -> Ptr {
+  hostapi::embed_view(wid)
+}
+
+///|
+/// Pumps one embedded frame step (used on Windows; no-op on macOS).
+pub fn embed_tick() -> Unit {
+  hostapi::embed_tick()
+}
