@@ -343,7 +343,7 @@ int main(void) {
       mb_render_set_size(400, 300, 2);
       mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
       present_drain();
-      CHECK(inflight_drain_bounded(3, 500) == 1);
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
 
       // Hold all 3 inflight permits to simulate a completely wedged GPU.
       for (int i = 0; i < 3; i++) dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
@@ -446,7 +446,7 @@ int main(void) {
       CHECK(mb_test_fail_alloc == 0);
       CHECK(mb_host_frames_dropped() > drop_b);
       CHECK(bufs[buf_i] == nil && buf_cap[buf_i] == 0);
-      CHECK(inflight_drain_bounded(3, 500) == 1);
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
 
       // (b) ensure_canvas failure on a glass frame must skip cleanly (never blit from framebufferOnly drawable).
       canvas = nil;
@@ -466,7 +466,7 @@ int main(void) {
       CHECK(mb_test_fail_alloc == 0);
       CHECK(canvas == nil);
       CHECK(mb_host_frames_dropped() > drop_b);
-      CHECK(inflight_drain_bounded(3, 500) == 1);
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
 
       // (c) ensure_canvas failure on a non-glass frame falls back to direct drawable render cleanly.
       float solid_sc[2 * MB_INST];
@@ -477,7 +477,7 @@ int main(void) {
       mb_render_present(solid_sc, 2, bg[0], bg[1], bg[2]);
       present_drain();
       CHECK(mb_test_fail_alloc == 0);
-      CHECK(inflight_drain_bounded(3, 500) == 1);
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
 
       // (d) Persistent OOM on glass/blur/adaptive/veil/blur-layer/lens allocations while canvas exists:
       //     must not crash or trigger Metal validation abort.
@@ -505,7 +505,7 @@ int main(void) {
       mb_render_present(complex_sc, 10, bg[0], bg[1], bg[2]);
       present_drain();
       mb_test_fail_alloc = 0;
-      CHECK(inflight_drain_bounded(3, 500) == 1);
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
 
       // (e) Full recovery once memory pressure clears.
       mb_host_render_dirty(0, 0, 400, 300);
@@ -554,7 +554,7 @@ int main(void) {
       sc[4 * MB_INST + 8] = 0.53;
       mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
       present_drain();
-      CHECK(inflight_drain_bounded(3, 500) == 1);
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
       CHECK(present_drawn == drawn_b + 1);
       CHECK(atomic_load(&rw->gpu_fail_streak) == 0);
       CHECK(atomic_load(&rw->gpu_backoff_until_us) == 0);

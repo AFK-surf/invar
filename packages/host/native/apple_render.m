@@ -2814,10 +2814,10 @@ static void atlas_pages_put(int color, id<MTLTexture> t) {
 // Bounded timeouts (ms) for `inflight` semaphore waits so a wedged or saturated GPU never
 // deadlocks `present_q` or triggers iOS SpringBoard Watchdog (`0x8badf00d`) on the main thread.
 // Mutable static ints allow deterministic unit tests to run in milliseconds.
-static int inflight_wait_frame_ms = 250;
-static int inflight_wait_tx_ms = 100;
-static int inflight_wait_drain_ms = 300;
-static int inflight_wait_atlas_ms = 500;
+static int inflight_wait_frame_ms = 500;
+static int inflight_wait_tx_ms = 150;
+static int inflight_wait_drain_ms = 500;
+static int inflight_wait_atlas_ms = 1500;
 static int gpu_backoff_base_ms = 50;
 static int gpu_backoff_max_ms = 1000;
 
