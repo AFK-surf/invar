@@ -48,6 +48,11 @@ void mb_host_request_frame(void) {}
 int mb_app_call(void (*fn)(void *), void *arg) { if (fn) fn(arg); return 1; }
 }
 
+// win_text.cpp's allocations failed on purpose (memory out) while test_text_oom is set
+static int test_text_oom = 0;
+#define MB_TEXT_REALLOC(p, n) (test_text_oom ? NULL : realloc((p), (n)))
+#define MB_TEXT_CALLOC(n, sz) (test_text_oom ? NULL : calloc((n), (sz)))
+#define MB_TEXT_MALLOC(n) (test_text_oom ? NULL : malloc((n)))
 #include "win_text.cpp"
 
 static int failed = 0;
@@ -1969,6 +1974,84 @@ static void test_shape_cache_parity(void) {
   printf("shape_cache_parity: ok (extra_families=%d)\n", tested_extra);
 }
 
+// Memory out: intern gives no key (-1) and leaves every key given before as it was; a glyph drawn with no room for
+// its pixels gives an empty picture (the fine path falls back to the target); queue_push holds nothing it has no room
+// for; ahead_enqueue_one asks nothing; then, with memory again, all as before.
+static void test_text_oom_paths(void) {
+  if (!dw) return;
+  const WCHAR a[] = {L'O', L'o', L'm'};
+  int k0 = intern(a, 1, 13.0, 400, 0);
+  CHECK(k0 >= 0);
+  int n0 = n_entries;
+  size_t pool0 = pool_len;
+  // (an entry not seen yet, its arrays made to grow)
+  int was_cap = cap_entries;
+  cap_entries = n_entries;  // (the next one grows entries: refused)
+  test_text_oom = 1;
+  CHECK(intern(a + 1, 2, 13.0, 400, 0) == -1);
+  test_text_oom = 0;
+  cap_entries = was_cap;
+  CHECK(n_entries == n0 && pool_len == pool0);
+  CHECK(intern(a, 1, 13.0, 400, 0) == k0);  // (still found, the table as it was)
+  // pool growth refused
+  size_t was_pool_cap = pool_cap;
+  pool_cap = pool_len;
+  test_text_oom = 1;
+  CHECK(intern(a + 1, 2, 13.0, 400, 0) == -1);
+  test_text_oom = 0;
+  pool_cap = was_pool_cap;
+  CHECK(n_entries == n0 && pool_len == pool0);
+  int k1 = intern(a + 1, 2, 13.0, 400, 0);
+  CHECK(k1 == n0 && intern(a, 1, 13.0, 400, 0) == k0 && intern(a + 1, 2, 13.0, 400, 0) == k1);
+  // a key of none: no glyph, nothing read past the entries
+  double g[7] = {1, 1, 1, 1, 1, 1, 1};
+  mb_host_glyph(-1, g);
+  CHECK(g[0] == 0 && g[2] == 0);
+
+  // queue_push with no room: false, nothing held
+  AheadQueue q = {};
+  Ahead fake = {};
+  test_text_oom = 1;
+  CHECK(!queue_push(&q, &fake, 1));
+  test_text_oom = 0;
+  CHECK(q.n == 0 && q.at == NULL && fake.refs == 0);
+  CHECK(queue_push(&q, &fake, 1));
+  CHECK(q.n == 1 && fake.refs == 1);
+  free(q.at);
+
+  // ahead_enqueue_one with no room for its Ahead: not asked, the glyph's queued phases untouched
+  if (k1 >= 0 && (k1 >= ahead_of_cap || !ahead_of[k1])) {
+    uint8_t subs = entries[k1].subs_queued;
+    test_text_oom = 1;
+    CHECK(!ahead_enqueue_one(k1, 1, 1));
+    test_text_oom = 0;
+    CHECK(entries[k1].subs_queued == subs);
+    CHECK(k1 >= ahead_of_cap || ahead_of[k1] == NULL);
+  }
+
+  // draw_cluster with no room for its pixels: the fine path refused, then the target's copy: an empty picture
+  text_scale = 2.0;
+  const WCHAR sM[] = {L'M', 0};
+  IDWriteTextLayout *l = make_layout(sM, 1, 16.0, 400, 0);
+  if (l && d2d && wic) {
+    ClusterBounds cb = {};
+    measure_bounds(l, 400, &cb);
+    Target t = {};
+    t.d2d = d2d;
+    t.wic = wic;
+    Drawn d = {};
+    test_text_oom = 1;
+    draw_cluster(l, &cb, 2.0, 0.0, 16.0, 400, &t, &d);
+    test_text_oom = 0;
+    CHECK(d.px == NULL && d.pw == 0 && d.ph == 0);
+    draw_cluster(l, &cb, 2.0, 0.0, 16.0, 400, &t, &d);
+    CHECK(d.px != NULL && d.pw > 0);
+    free(d.px);
+    target_release_test(&t);
+  }
+  printf("win_text: out-of-memory paths ok\n");
+}
+
 int main(void) {
   test_fine_math_and_reuse();
   test_fine_downsample_grow_bit_exact();
@@ -1985,6 +2068,7 @@ int main(void) {
   test_face_slots_32_and_ligatures();
   test_shape_cache_parity();
   test_perf70_ab_bench();
+  test_text_oom_paths();
   if (failed) return 1;
   printf("win_text: ok\n");
   return 0;

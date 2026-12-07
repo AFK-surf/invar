@@ -9,6 +9,14 @@
 //     -o target/apple_render_batch_test && target/apple_render_batch_test
 #include <objc/runtime.h>
 #include <stdio.h>
+// next_room's realloc failed on purpose (memory out) while test_fail_next_room is set
+static int test_fail_next_room;
+static long test_next_room_reallocs;
+static void *test_next_realloc(void *p, size_t n) {
+  test_next_room_reallocs++;
+  return test_fail_next_room ? NULL : realloc(p, n);
+}
+#define MB_RENDER_NEXT_REALLOC(p, n) test_next_realloc((p), (n))
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #import "apple_render.m"
@@ -941,6 +949,70 @@ static void test_rounded_clip_culling_parity(void) {
   if (failed == f0) printf("apple_render_batch_test: rounded_clip_culling_parity ok\n");
 }
 
+// next_room that cannot grow (memory out): NULL, next_inst and next_cap as they were; mb_render_read /
+// mb_render_read_snapshot_inst give no pixels and keep the last frame, mb_render_present draws nothing and asks the next
+// frame whole, mb_render_draw_timed gives its permit back; the next frame with memory again is drawn as before, the same
+// pixels to the byte.
+static void test_next_room_oom(void) {
+  int f0 = failed;
+  glass_free();
+  mb_render_init_offscreen(400, 300, 1);
+  Scene s = {.W = 400, .H = 300};
+  page(&s, 0, 0.95);
+  frosted(&s, 40, 60, 200, 80, 12, -1);
+  int w = 0, h = 0;
+  uint8_t *before = mb_render_read(s.d, s.n, 1, 1, 1, &w, &h);
+  CHECK(before != NULL && w == 400 && h == 300);
+  float *was_last = last_inst;
+  int32_t was_count = last_count;
+  // (room asked past what next_inst holds: grown, and that fails)
+  float *was = next_inst;
+  size_t was_cap = next_cap;
+  int32_t more = (int32_t)(was_cap / (MB_INST * sizeof(float))) + 64;
+  test_fail_next_room = 1;
+  long r0 = test_next_room_reallocs;
+  CHECK(next_room(more) == NULL);
+  CHECK(test_next_room_reallocs == r0 + 1);
+  CHECK(next_inst == was && next_cap == was_cap);
+  // the callers, next_inst made to grow: each backs off
+  next_cap = 0;
+  int pw = -1, ph = -1;
+  CHECK(mb_render_read(s.d, s.n, 1, 1, 1, &pw, &ph) == NULL);
+  CHECK(last_inst == was_last && last_count == was_count);
+  next_cap = 0;
+  CHECK(mb_render_read_snapshot_inst(s.d, s.n, 1, 1, 1, 0, &pw, &ph) == NULL);
+  CHECK(last_inst == was_last && last_count == was_count);
+  next_cap = 0;
+  rw->said.whole = 0;
+  shown_ok = 1;
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  CHECK(rw->said.whole == 1 && shown_ok == 0);
+  CHECK(last_inst == was_last && last_count == was_count);
+  // (more times than the ring has permits: one not given back each time would leave none for the frames after)
+  for (int i = 0; i < 8; i++) {
+    next_cap = 0;
+    double out[2] = {-1, -1};
+    mb_render_draw_timed(s.d, s.n, 1, 1, 1, out);
+    CHECK(out[0] == 0.0 && out[1] == 0.0);
+  }
+  next_cap = was_cap;
+  test_fail_next_room = 0;
+  // memory again: the same frame, the same pixels; the permit given back (draw_timed does not wait its time out)
+  for (int i = 0; i < 4; i++) {
+    double t[2] = {-1, -1};
+    mb_render_draw_timed(s.d, s.n, 1, 1, 1, t);
+    CHECK(t[0] > 0.0);
+  }
+  int w2 = 0, h2 = 0;
+  uint8_t *after = mb_render_read(s.d, s.n, 1, 1, 1, &w2, &h2);
+  CHECK(after != NULL && w2 == w && h2 == h);
+  if (before && after && w2 == w && h2 == h) CHECK(memcmp(before, after, (size_t)w * h * 4) == 0);
+  free(before);
+  free(after);
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: next_room_oom ok\n");
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -959,6 +1031,7 @@ int main(void) {
     test_long_run();
     test_wave5b_dark_peak_and_clear_elision();
     test_rounded_clip_culling_parity();
+    test_next_room_oom();
   }
   if (failed) {
     fprintf(stderr, "apple_render_batch_test: %d failed\n", failed);

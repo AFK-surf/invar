@@ -3181,6 +3181,11 @@ static bool warm_taken(void) {
   return warm_made;
 }
 
+// (the tests fail it on purpose: a device that is not a DXGI one)
+#ifndef MB_WIN_QI_DXGI_DEVICE
+#define MB_WIN_QI_DXGI_DEVICE(d, out) ((d)->QueryInterface(__uuidof(IDXGIDevice1), (void **)(out)))
+#endif
+
 int mb_render_init(void *hwnd) {
   is_offscreen_mode = 0;
   bool warm = warm_taken();
@@ -3190,10 +3195,28 @@ int mb_render_init(void *hwnd) {
   }
   IDXGIDevice1 *xdev = NULL;
   IDXGIAdapter *adapter = NULL;
-  dev->QueryInterface(__uuidof(IDXGIDevice1), (void **)&xdev);
+  // (each step checked, as win_device_rebuild does: a device a driver reset left half made answers none of them, and
+  // what the window is drawn with is not made without the factory)
+  if (!dev || FAILED(MB_WIN_QI_DXGI_DEVICE(dev, &xdev)) || !xdev) {
+    fprintf(stderr, "win_render: no DXGI device\n");
+    win_device_teardown();
+    return 0;
+  }
   xdev->SetMaximumFrameLatency(1);  // input to photon over throughput
-  xdev->GetAdapter(&adapter);
-  adapter->GetParent(__uuidof(IDXGIFactory2), (void **)&dxgi_factory);
+  if (FAILED(xdev->GetAdapter(&adapter)) || !adapter) {
+    fprintf(stderr, "win_render: no DXGI adapter\n");
+    xdev->Release();
+    win_device_teardown();
+    return 0;
+  }
+  if (FAILED(adapter->GetParent(__uuidof(IDXGIFactory2), (void **)&dxgi_factory)) || !dxgi_factory) {
+    fprintf(stderr, "win_render: no DXGI factory\n");
+    dxgi_factory = NULL;
+    adapter->Release();
+    xdev->Release();
+    win_device_teardown();
+    return 0;
+  }
   flip_chain = 1;
   target_hwnd = (HWND)hwnd;
   if (make_composed(xdev, (HWND)hwnd)) {
@@ -3999,7 +4022,24 @@ void mb_atlas_upload(int x, int y, int w, int h, const void *rgba) {
 // wide on the screen (a blur under 4 pixels, too narrow to halve, is written back into the copy: it leaves no slope
 // that wide).
 
+// (the tests look at it: a donor's capture as the bare words it serves bind it, still alive)
+#ifndef MB_WIN_DONOR_BOUND
+#define MB_WIN_DONOR_BOUND(srv) ((void)0)
+#endif
+// (the tests fail it on purpose: a texture the driver cannot give, VRAM out)
+#ifndef MB_WIN_CREATE_LEVEL_TEX
+#define MB_WIN_CREATE_LEVEL_TEX(d, desc, out) ((d)->CreateTexture2D((desc), NULL, (out)))
+#endif
+
+static void level_release(level *l) {
+  if (l->srv) l->srv->Release();
+  if (l->rt) l->rt->Release();
+  if (l->t) l->t->Release();
+  *l = level{};
+}
+
 static level level_tex(DXGI_FORMAT format, int w, int h) {
+  if (!dev) return level{};
   level l = {NULL, NULL, NULL, w > 0 ? w : 1, h > 0 ? h : 1};
   D3D11_TEXTURE2D_DESC td = {};
   td.Width = (UINT)l.w;
@@ -4009,7 +4049,7 @@ static level level_tex(DXGI_FORMAT format, int w, int h) {
   td.SampleDesc.Count = 1;
   td.Usage = D3D11_USAGE_DEFAULT;
   td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-  if (FAILED(dev->CreateTexture2D(&td, NULL, &l.t)) || !l.t) return level{};
+  if (FAILED(MB_WIN_CREATE_LEVEL_TEX(dev, &td, &l.t)) || !l.t) return level{};
   if (FAILED(dev->CreateRenderTargetView(l.t, NULL, &l.rt)) || !l.rt) {
     l.t->Release();
     return level{};
@@ -4106,10 +4146,15 @@ static void ad_forget(RenderWin *w) {
 
 static int ensure_ad_tex(RenderWin *w) {
   if (!w || !dev) return 0;
-  if (w->ad_tex[0].t) return 1;
+  if (w->ad_tex[0].t && w->ad_tex[1].t) return 1;
   for (int i = 0; i < 2; i++) {
-    w->ad_tex[i] = level_tex(DXGI_FORMAT_R8G8B8A8_UNORM, MB_ADAPTIVE_MAX, 1);
-    if (!w->ad_tex[i].t) return 0;
+    if (!w->ad_tex[i].t) w->ad_tex[i] = level_tex(DXGI_FORMAT_R8G8B8A8_UNORM, MB_ADAPTIVE_MAX, 1);
+    if (!w->ad_tex[i].t) {
+      // (one of the two had and not the other: neither kept, so the next call never takes the pair for whole and
+      // copies from or into a texture that is not there, ad_run_updates' CopyResource)
+      for (int j = 0; j < 2; j++) level_release(&w->ad_tex[j]);
+      return 0;
+    }
   }
   w->ad_cur = 0;
   return 1;
@@ -4692,6 +4737,18 @@ static void blur_layers_release(void) {
   bl_py_w = bl_py_h = 0;
 }
 
+// The blur pyramid alone let go of (bl_py), the layers (bl_lv) kept: a POP_BLUR_LAYER whose pyramid cannot be had
+// (VRAM out) still has the layers under it on the stack (their targets the outer layers draw back into, L.prev_rtv).
+static void blur_py_release(void) {
+  if (ctx) {
+    ID3D11ShaderResourceView *none[3] = {NULL, NULL, NULL};
+    ctx->PSSetShaderResources(0, 3, none);
+    ctx->VSSetShaderResources(0, 3, none);
+  }
+  for (int j = 0; j < 5; j++) level_release(&bl_py[j]);
+  bl_py_w = bl_py_h = 0;
+}
+
 static int ensure_blur_layer(int depth, int tw, int th) {
   if (!dev || depth < 0 || depth >= MB_BLUR_LAYERS || tw <= 0 || th <= 0) return 0;
   int win_resizing = rw_is_resizing(rw);
@@ -4728,25 +4785,21 @@ static int ensure_blur_layer(int depth, int tw, int th) {
 static int ensure_blur_py(int w, int h) {
   if (!dev || w <= 0 || h <= 0) return 0;
   if (bl_py[0].t && bl_py_w >= w && bl_py_h >= h) return 1;
-  for (int j = 0; j < 5; j++) {
-    if (bl_py[j].srv) bl_py[j].srv->Release();
-    if (bl_py[j].rt) bl_py[j].rt->Release();
-    if (bl_py[j].t) bl_py[j].t->Release();
-    bl_py[j] = level{};
-  }
-  bl_py_w = w > bl_py_w ? w : bl_py_w;
-  bl_py_h = h > bl_py_h ? h : bl_py_h;
+  int was_w = bl_py_w, was_h = bl_py_h;
+  for (int j = 0; j < 5; j++) level_release(&bl_py[j]);
+  bl_py_w = w > was_w ? w : was_w;
+  bl_py_h = h > was_h ? h : was_h;
   for (int j = 0; j < 4; j++) {
     bl_py[j] = level_tex(DXGI_FORMAT_B8G8R8A8_UNORM, (bl_py_w + (1 << j) - 1) >> j,
                          (bl_py_h + (1 << j) - 1) >> j);
     if (!bl_py[j].t || !bl_py[j].rt || !bl_py[j].srv) {
-      blur_layers_release();
+      blur_py_release();
       return 0;
     }
   }
   bl_py[4] = level_tex(DXGI_FORMAT_B8G8R8A8_UNORM, bl_py_w, bl_py_h);
   if (!bl_py[4].t || !bl_py[4].rt || !bl_py[4].srv) {
-    blur_layers_release();
+    blur_py_release();
     return 0;
   }
   return 1;
@@ -5341,6 +5394,7 @@ static level *blur_grab(ID3D11RenderTargetView *target, const Grab *m, int pw, i
   if (!ensure_levels(w, h, pw, ph)) return NULL;
   ID3D11Resource *res = NULL;
   target->GetResource(&res);
+  if (!res) return NULL;
   D3D11_BOX box = {(UINT)px0, (UINT)py0, 0, (UINT)(px0 + w), (UINT)(py0 + h), 1};
   ctx->CopySubresourceRegion(lv[0].t, 0, 0, 0, 0, res, 0, &box);
   res->Release();
@@ -5558,13 +5612,6 @@ static float *under_now;
 static size_t under_now_cap, under_now_n;
 static int32_t under_picked;
 static int under_has_image;
-
-static void level_release(level *l) {
-  if (l->srv) l->srv->Release();
-  if (l->rt) l->rt->Release();
-  if (l->t) l->t->Release();
-  *l = level{};
-}
 
 static DXGI_FORMAT level_format(const level *l) {
   D3D11_TEXTURE2D_DESC td = {};
@@ -6770,6 +6817,9 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
             donors[n_donors].tid = tid;
             donors[n_donors].slot_idx = last_captured_slot;
             donors[n_donors].srv = gsrv;
+            // (held by the pass itself: a later capture or lens of this frame that cannot have its levels frees the
+            // glass's textures, glass_free -> slots_free, while a bare word further on still draws from this one)
+            gsrv->AddRef();
             memcpy(donors[n_donors].map, gu.map, sizeof gu.map);
             memcpy(donors[n_donors].uvc, gu.uvc, sizeof gu.uvc);
             n_donors++;
@@ -7018,6 +7068,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
           memcpy(gu.uvc, donors[di].uvc, sizeof gu.uvc);
           ctx->UpdateSubresource(gbuf, 0, NULL, &gu, 0, 0);
           ID3D11ShaderResourceView *dsrv = donors[di].srv;
+          MB_WIN_DONOR_BOUND(dsrv);
           ctx->VSSetShaderResources(2, 1, &dsrv);
           ctx->PSSetShaderResources(2, 1, &dsrv);
           swapped_donor = 1;
@@ -7074,6 +7125,11 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
       }
       start = end;
     }
+    for (int di = 0; di < n_donors; di++) {
+      if (donors[di].srv) donors[di].srv->Release();
+      donors[di].srv = NULL;
+    }
+    n_donors = 0;
     donor_slot_mask = 0;
   }
   encode_missing |= missing_before;
@@ -7454,9 +7510,11 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
   if (chain) {
     // the canvas whole into the swap chain's buffer
     ID3D11Resource *back = NULL;
-    rtv->GetResource(&back);
-    ctx->CopyResource(back, canvas);
-    back->Release();
+    if (rtv) rtv->GetResource(&back);
+    if (back) {
+      ctx->CopyResource(back, canvas);
+      back->Release();
+    }
   }
   gpu_q_end(qslot);
   return 1;
@@ -8155,9 +8213,11 @@ int mb_render_adaptive_step(int wid) {
   if (!direct_rtv && canvas_rtv) {
     canvas_ok = 1;
     ID3D11Resource *back_res = NULL;
-    rtv->GetResource(&back_res);
-    ctx->CopyResource(back_res, canvas);
-    back_res->Release();
+    if (rtv) rtv->GetResource(&back_res);
+    if (back_res) {
+      ctx->CopyResource(back_res, canvas);
+      back_res->Release();
+    }
   }
   ad_finalize_frame(rw, np < 0, rw->ad_frame_serial);
   HRESULT hr = S_OK;
@@ -8658,8 +8718,9 @@ extern "C" void mb_render_draw_timed(const float *inst, int32_t count, double r,
   QueryPerformanceFrequency(&f);
   QueryPerformanceCounter(&t0);
   submit(inst, count, r, g, b);
-  ctx->Flush();
+  if (ctx) ctx->Flush();  // (a device lost in submit: torn down, ctx NULL)
   QueryPerformanceCounter(&t1);
+  if (!out) return;
   out[0] = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart;
   out[1] = -1;
 }
