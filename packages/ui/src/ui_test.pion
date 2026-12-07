@@ -102,11 +102,11 @@ test "04b run_shown and run_for fire View::at_moment scheduled sub-nanosecond af
     Some(n) => n
     Option::None => { debug_assert(false, "node must mount"); t.dispose(); return }
   }
-  // 1. Schedule a Once timer 1e-12 ms (~4 ULPs at 1000.0) past the current virtual clock and run_shown(3000.0).
+  // 1. Schedule a Once timer 1e-12 ms (~9 ULPs at 1000.0) past the current virtual clock and run_shown(3000.0).
   let t0 = t.time()
   let _ = v.at_moment(t0 + 1.0e-12, fn() {
     fired_shown.v = fired_shown.v + 1
-    fired_shown_at.v = v.cause_at()
+    fired_shown_at.v = t.time()
   })
   t.run_shown(3000.0)
   debug_assert(fired_shown.v == 1, "run_shown must fire at_moment scheduled < 1e-9 ms after current clock")
@@ -115,7 +115,7 @@ test "04b run_shown and run_for fire View::at_moment scheduled sub-nanosecond af
   let t1 = t.time()
   let _ = v.at_moment(t1 + 1.0e-12, fn() {
     fired_for.v = fired_for.v + 1
-    fired_for_at.v = v.cause_at()
+    fired_for_at.v = t.time()
   })
   t.run_for(3000.0)
   debug_assert(fired_for.v == 1, "run_for must fire at_moment scheduled < 1e-9 ms after current clock")
