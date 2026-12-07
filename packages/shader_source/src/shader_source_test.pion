@@ -1,0 +1,59 @@
+// Standalone Layer-0 unit tests for `shader_source::ShaderSource` portable GLSL -> MSL/HLSL
+// translator and static cross-backend linter (zero UI / host dependencies).
+
+fn ss_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("shader_source_test failed: " + msg)
+  }
+}
+
+test "shader_source: portable translator rewrites GLSL to MSL and HLSL safely" {
+  let body =
+  "// vec2 comment should stay vec2\n" +
+  "/* mod(a, b) block comment */\n" +
+  "const float PI = 3.14159;\n" +
+  "const vec2 K = vec2(1.0);\n" +
+  "static const float ALREADY = 2.0;\n" +
+  "vec2 helper(const vec2 p, float t) {\n" +
+  "  const float local_bias = 0.5;\n" +
+  "  vec3 c = vec3(1.0);\n" +
+  "  float ang = atan(p.y, p.x) + atan(t);\n" +
+  "  float m = mod(p.x, 1.0) + inversesqrt(2.0);\n" +
+  "  vec4 v = vec4(c, m + ang + local_bias + PI + ALREADY);\n" +
+  "  return v.xy + K + dFdx(p) + dFdy(p);\n" +
+  "}\n" +
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec2 q = helper(uv, invar_u(0).x);\n" +
+  "  return vec4(q, 0.0, 1.0);\n" +
+  "}\n"
+  let src = ShaderSource::portable(body)
+  ss_check(src.glsl() == body, "GLSL output must stay verbatim")
+
+  let msl = src.msl()
+  ss_check(msl.contains("// vec2 comment should stay vec2"), "MSL preserves // comments")
+  ss_check(msl.contains("/* mod(a, b) block comment */"), "MSL preserves /* */ comments")
+  ss_check(msl.contains("float2 helper(const float2 p, float t)"), "MSL rewrites vec2 -> float2")
+  ss_check(msl.contains("atan2(p.y, p.x) + atan(t)"), "MSL rewrites 2-arg atan only")
+  ss_check(msl.contains("invar_mod(p.x, 1.0) + rsqrt(2.0)"), "MSL rewrites mod & inversesqrt")
+  ss_check(msl.contains("dfdx(p) + dfdy(p)"), "MSL rewrites dFdx/dFdy -> dfdx/dfdy")
+
+  let hlsl = src.hlsl()
+  ss_check(hlsl.contains("static const float PI = 3.14159;"), "HLSL rewrites top-level const -> static const")
+  ss_check(!hlsl.contains("static static const"), "HLSL does not double-prefix static const")
+  ss_check(hlsl.contains("float3 c = _iv_v3(1.0);"), "HLSL rewrites vec3(...) -> _iv_v3(...)")
+  ss_check(hlsl.contains("ddx(p) + ddy(p)"), "HLSL rewrites dFdx/dFdy -> ddx/ddy")
+}
+
+test "shader_source: lint_portable and try_portable catch cross-backend hazards and keep 3-field literal" {
+  let bad = "vec4 invar_frag(vec2 uv) {\n  float cast = uv.x;\n  return vec4(cast, 0.0, 0.0, 1.0);\n}\n"
+  let diags = ShaderSource::lint_portable(bad)
+  ss_check(diags.length() == 2 && diags[0].contains("line 2:") && diags[0].contains("'cast'"), "cast hazard detected")
+  ss_check(ShaderSource::try_portable(bad) is Err(_), "try_portable returns Err on hazard")
+
+  let ok_body = "vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }\n"
+  ss_check(ShaderSource::lint_portable(ok_body).is_empty(), "clean shader passes lint")
+  ss_check(ShaderSource::try_portable(ok_body) is Ok(_), "try_portable returns Ok on clean shader")
+
+  let lit = ShaderSource::{ msl_src: "m", glsl_src: "g", hlsl_src: "h" }
+  ss_check(lit.msl() == "m" && lit.glsl() == "g" && lit.hlsl() == "h", "3-field struct literal preserved")
+}

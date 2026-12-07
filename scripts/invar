@@ -5783,6 +5783,8 @@ DOCS_EXAMPLES = [
     "invar docs cli shot --json",
 ]
 _DOCS_TOP_DECL_RE = re.compile(r"^pub (?:val )?(fn|struct|enum|let|trait|type) ", re.M)
+_DOCS_IMPORT_RE = re.compile(r'^import\s+"([A-Za-z0-9_-]+)"(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\s*$', re.M)
+_DOCS_PUB_USE_RE = re.compile(r"^pub use ([A-Za-z_][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\b", re.M)
 _DOCS_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)?")
 
 
@@ -5998,60 +6000,110 @@ def _docs_signature(lines, ln, kind):
     return "\n".join(out).rstrip()
 
 
+def _docs_scan_pkg(pkg, cache, active):
+    """Direct `pub` declarations plus resolved `pub use` re-exports (and their methods) for one package."""
+    if pkg in cache:
+        return cache[pkg]
+    if pkg in active:
+        return []
+    active.add(pkg)
+    direct = []
+    reexports = []
+    src = os.path.join(INVAR_ROOT, "packages", pkg, "src")
+    for fp in sorted(glob.glob(os.path.join(src, "*.pion"))):
+        if fp.endswith("_test.pion"):
+            continue
+        try:
+            with open(fp, encoding="utf-8") as f:
+                text = f.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if "\npub " not in text and not text.startswith("pub "):
+            continue
+        lines = text.split("\n")
+        rel = _docs_rel(fp)
+        last_off = 0
+        ln = 0
+        for m in _DOCS_TOP_DECL_RE.finditer(text):
+            # finditer yields in order, so line numbers accumulate in one pass.
+            ln += text.count("\n", last_off, m.start())
+            last_off = m.start()
+            kind = m.group(1)
+            nm = _DOCS_NAME_RE.match(text, m.end())
+            if not nm:
+                continue
+            name = nm.group(0)
+            signature = _docs_signature(lines, ln, kind)
+            doc = []
+            k = ln - 1
+            while k >= 0:
+                l = lines[k].strip()
+                if l.startswith("///"):
+                    body = l[3:].strip() if l[3:4] == " " else l[3:]
+                    if body.strip() != "|":  # bare `///|` block separators are not documentation
+                        doc.append(body)
+                elif l.startswith("#") and not doc:
+                    pass  # attributes such as #render_thread between doc and decl
+                else:
+                    break
+                k -= 1
+            doc.reverse()
+            direct.append({
+                "name": name,
+                "kind": kind,
+                "pkg": pkg,
+                "qualified": f"{pkg}::{name}",
+                "file": rel,
+                "line": ln + 1,
+                "loc": f"{rel}:{ln + 1}",
+                "signature": signature,
+                "doc": "\n".join(doc),
+            })
+        if "pub use " in text:
+            aliases = {}
+            for im in _DOCS_IMPORT_RE.finditer(text):
+                mod_name = im.group(1)
+                alias = im.group(2) or mod_name
+                aliases[alias] = mod_name
+            for um in _DOCS_PUB_USE_RE.finditer(text):
+                target_pkg = aliases.get(um.group(1), um.group(1))
+                orig_name = um.group(2)
+                export_name = um.group(3) or orig_name
+                reexports.append((target_pkg, orig_name, export_name))
+    seen = {(s["name"], s["loc"]) for s in direct}
+    out = list(direct)
+    for target_pkg, orig_name, export_name in reexports:
+        target_syms = _docs_scan_pkg(target_pkg, cache, active)
+        prefix = orig_name + "::"
+        for s in target_syms:
+            sn = s["name"]
+            if sn == orig_name:
+                new_name = export_name
+            elif sn.startswith(prefix):
+                new_name = export_name + "::" + sn[len(prefix):]
+            else:
+                continue
+            key = (new_name, s["loc"])
+            if key in seen:
+                continue
+            seen.add(key)
+            entry = dict(s)
+            entry["name"] = new_name
+            entry["pkg"] = pkg
+            entry["qualified"] = f"{pkg}::{new_name}"
+            entry["reexport_of"] = s.get("reexport_of", s["qualified"])
+            out.append(entry)
+    active.remove(pkg)
+    cache[pkg] = out
+    return out
+
+
 def _docs_scan_symbols(pkgs):
-    """Top-level `pub fn/struct/enum/let/trait/type` declarations with their `///` doc comments."""
+    """Top-level `pub fn/struct/enum/let/trait/type` declarations (and `pub use` re-exports) with `///` docs."""
+    cache = {}
     symbols = []
     for pkg in pkgs:
-        src = os.path.join(INVAR_ROOT, "packages", pkg, "src")
-        for fp in sorted(glob.glob(os.path.join(src, "*.pion"))):
-            if fp.endswith("_test.pion"):
-                continue
-            try:
-                with open(fp, encoding="utf-8") as f:
-                    text = f.read()
-            except (OSError, UnicodeDecodeError):
-                continue
-            if "\npub " not in text and not text.startswith("pub "):
-                continue
-            lines = text.split("\n")
-            rel = _docs_rel(fp)
-            last_off = 0
-            ln = 0
-            for m in _DOCS_TOP_DECL_RE.finditer(text):
-                # finditer yields in order, so line numbers accumulate in one pass.
-                ln += text.count("\n", last_off, m.start())
-                last_off = m.start()
-                kind = m.group(1)
-                nm = _DOCS_NAME_RE.match(text, m.end())
-                if not nm:
-                    continue
-                name = nm.group(0)
-                signature = _docs_signature(lines, ln, kind)
-                doc = []
-                k = ln - 1
-                while k >= 0:
-                    l = lines[k].strip()
-                    if l.startswith("///"):
-                        body = l[3:].strip() if l[3:4] == " " else l[3:]
-                        if body.strip() != "|":  # bare `///|` block separators are not documentation
-                            doc.append(body)
-                    elif l.startswith("#") and not doc:
-                        pass  # attributes such as #render_thread between doc and decl
-                    else:
-                        break
-                    k -= 1
-                doc.reverse()
-                symbols.append({
-                    "name": name,
-                    "kind": kind,
-                    "pkg": pkg,
-                    "qualified": f"{pkg}::{name}",
-                    "file": rel,
-                    "line": ln + 1,
-                    "loc": f"{rel}:{ln + 1}",
-                    "signature": signature,
-                    "doc": "\n".join(doc),
-                })
+        symbols.extend(_docs_scan_pkg(pkg, cache, set()))
     return symbols
 
 

@@ -2,6 +2,7 @@
 
 import "signals"
 import "view"
+import "ui_context"
 
 struct TestPalette {
   name : String
@@ -57,7 +58,7 @@ fn ctx_unwrap_view(opt : Option[view::View], label : String) -> view::View {
 }
 
 test "context: default fallback, ancestor inheritance, and nested subtree override" {
-  let ctx : Context[TestPalette] = Context::new(palette_light)
+  let ctx : ui_context::Context[TestPalette] = ui_context::Context::new(palette_light)
   let root_try : signals::Ref[Bool] = signals::ref_new(true)
   let root_read : signals::Ref[String] = signals::ref_new("")
   let outer_read : signals::Ref[String] = signals::ref_new("")
@@ -91,14 +92,14 @@ test "context: default fallback, ancestor inheritance, and nested subtree overri
   ctx_assert_str(outer_read.v, "dark", "outer inheritance")
   ctx_assert_str(inner_read.v, "accent", "inner override")
   ctx_assert_str(sibling_read.v, "light", "sibling isolation")
-  ctx_assert_counts(ctx.debug_counts(), 1, 2, "active slots")
+  ctx_assert_counts(ui_context::context_debug_counts(ctx), 1, 2, "active slots")
   t.dispose()
-  ctx_assert_counts(ctx.debug_counts(), 0, 0, "post-dispose zero leak")
+  ctx_assert_counts(ui_context::context_debug_counts(ctx), 0, 0, "post-dispose zero leak")
 }
 
 test "context: two distinct contexts of the same type T never collide" {
-  let density : Context[Int] = Context::new(fn() { 1 })
-  let depth : Context[Int] = Context::new(fn() { 10 })
+  let density : ui_context::Context[Int] = ui_context::Context::new(fn() { 1 })
+  let depth : ui_context::Context[Int] = ui_context::Context::new(fn() { 10 })
   let got_d : signals::Ref[Int] = signals::ref_new(0)
   let got_z : signals::Ref[Int] = signals::ref_new(0)
 
@@ -116,12 +117,12 @@ test "context: two distinct contexts of the same type T never collide" {
   ctx_assert_int(got_d.v, 2, "density")
   ctx_assert_int(got_z.v, 42, "depth")
   t.dispose()
-  ctx_assert_counts(density.debug_counts(), 0, 0, "density cleanup")
-  ctx_assert_counts(depth.debug_counts(), 0, 0, "depth cleanup")
+  ctx_assert_counts(ui_context::context_debug_counts(density), 0, 0, "density cleanup")
+  ctx_assert_counts(ui_context::context_debug_counts(depth), 0, 0, "depth cleanup")
 }
 
 test "context: provide_by is memoized once per change across many consumers and isolates siblings" {
-  let ctx : Context[TestPalette] = Context::new(palette_light, same=palette_eq)
+  let ctx : ui_context::Context[TestPalette] = ui_context::Context::new(palette_light, same=palette_eq)
   let is_dark = signals::signal(false)
   let producer_runs : signals::Ref[Int] = signals::ref_new(0)
   let child_evals : signals::Ref[Int] = signals::ref_new(0)
@@ -181,11 +182,11 @@ test "context: provide_by is memoized once per change across many consumers and 
   ctx_assert_int(sib_evals.v, sib_before, "unrelated sibling must not wake")
 
   t.dispose()
-  ctx_assert_counts(ctx.debug_counts(), 0, 0, "reactive cleanup")
+  ctx_assert_counts(ui_context::context_debug_counts(ctx), 0, 0, "reactive cleanup")
 }
 
 test "context: modal with By prop before provide and 70-reader tree triggers 0 sibling wakeups and 0 FAN_OUT" {
-  let ctx : Context[TestPalette] = Context::new(palette_light, same=palette_eq)
+  let ctx : ui_context::Context[TestPalette] = ui_context::Context::new(palette_light, same=palette_eq)
   let show_modal = signals::signal(false)
   let modal_tint = signals::signal(rgba(30, 30, 36, 255))
   let sib_evals : signals::Ref[Int] = signals::ref_new(0)
@@ -217,25 +218,25 @@ test "context: modal with By prop before provide and 70-reader tree triggers 0 s
   })
 
   let sib_before = sib_evals.v
-  ctx_assert_counts(ctx.debug_counts(), 1, 1, "before modal")
+  ctx_assert_counts(ui_context::context_debug_counts(ctx), 1, 1, "before modal")
 
   show_modal.set(true)
   t.frame()
   ctx_assert_str(modal_seen.v, "dark", "modal dark")
-  ctx_assert_counts(ctx.debug_counts(), 1, 2, "modal mounted")
+  ctx_assert_counts(ui_context::context_debug_counts(ctx), 1, 2, "modal mounted")
   ctx_assert_int(sib_evals.v, sib_before, "modal mount must wake 0 of 70 siblings")
 
   show_modal.set(false)
   t.frame()
-  ctx_assert_counts(ctx.debug_counts(), 1, 1, "modal unmounted")
+  ctx_assert_counts(ui_context::context_debug_counts(ctx), 1, 1, "modal unmounted")
   ctx_assert_int(sib_evals.v, sib_before, "modal unmount must wake 0 of 70 siblings")
 
   t.dispose()
-  ctx_assert_counts(ctx.debug_counts(), 0, 0, "modal dispose")
+  ctx_assert_counts(ui_context::context_debug_counts(ctx), 0, 0, "modal dispose")
 }
 
 test "context: re-providing on same node updates in place, suppresses equal values with same, and works with View::reacts" {
-  let ctx : Context[TestPalette] = Context::new(palette_light, same=palette_eq)
+  let ctx : ui_context::Context[TestPalette] = ui_context::Context::new(palette_light, same=palette_eq)
   let root_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
   let leaf_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
   let leaf_bg_evals : signals::Ref[Int] = signals::ref_new(0)
@@ -278,16 +279,16 @@ test "context: re-providing on same node updates in place, suppresses equal valu
   ctx_assert_str(ctx.get(leaf).name, "accent", "in-place re-provide")
   ctx_assert_str(reacts_seen.v, "accent", "reacts updated on in-place re-provide")
   ctx_assert_int(root.owned_count(), owns_after_first, "still single owns hook")
-  ctx_assert_counts(ctx.debug_counts(), 1, 1, "in-place slot count")
+  ctx_assert_counts(ui_context::context_debug_counts(ctx), 1, 1, "in-place slot count")
   ctx_assert_int(leaf_bg_evals.v, evals_before + 1, "leaf re-evaluated once")
   ctx_assert_int(reacts_runs.v, reacts_before + 1, "reacts re-ran once")
 
   t.dispose()
-  ctx_assert_counts(ctx.debug_counts(), 0, 0, "re-provide dispose")
+  ctx_assert_counts(ui_context::context_debug_counts(ctx), 0, 0, "re-provide dispose")
 }
 
 test "context: multi-tree isolation has zero cross-tree wakeups and dead View handles are safe" {
-  let ctx : Context[TestPalette] = Context::new(palette_light)
+  let ctx : ui_context::Context[TestPalette] = ui_context::Context::new(palette_light)
   let t1_evals : signals::Ref[Int] = signals::ref_new(0)
   let t1 = view::Tree::new(fn(_r : view::View) { () })
   let t2 = view::Tree::new(fn(_r : view::View) { () })
@@ -313,22 +314,22 @@ test "context: multi-tree isolation has zero cross-tree wakeups and dead View ha
 
   ctx_assert_str(ctx.get(v1).name, "dark", "t1 dark")
   ctx_assert_str(ctx.get(v2).name, "accent", "t2 accent")
-  ctx_assert_counts(ctx.debug_counts(), 2, 2, "two trees isolated")
+  ctx_assert_counts(ui_context::context_debug_counts(ctx), 2, 2, "two trees isolated")
 
   t1.dispose()
   ctx_assert(!v1.alive(), "v1 dead after t1.dispose")
   ctx_assert(ctx.try_get(v1) is None, "dead try_get returns None")
   ctx_assert_str(ctx.get(v1).name, "light", "dead get falls back to default")
   ctx.provide_is(v1, palette_accent())
-  ctx_assert_counts(ctx.debug_counts(), 1, 1, "dead provide must be a no-op")
+  ctx_assert_counts(ui_context::context_debug_counts(ctx), 1, 1, "dead provide must be a no-op")
   ctx_assert_str(ctx.get(v2).name, "accent", "t2 unaffected by t1 dispose")
 
   t2.dispose()
-  ctx_assert_counts(ctx.debug_counts(), 0, 0, "all trees cleaned")
+  ctx_assert_counts(ui_context::context_debug_counts(ctx), 0, 0, "all trees cleaned")
 }
 
 test "context: provide inside signals::effect does not self-trigger" {
-  let ctx : Context[Int] = Context::new(fn() { 0 }, same=fn(a, b) { a == b })
+  let ctx : ui_context::Context[Int] = ui_context::Context::new(fn() { 0 }, same=fn(a, b) { a == b })
   let step = signals::signal(1)
   let effect_runs : signals::Ref[Int] = signals::ref_new(0)
   let seen : signals::Ref[Int] = signals::ref_new(0)
@@ -363,12 +364,12 @@ test "context: provide inside signals::effect does not self-trigger" {
 
   stop()
   t.dispose()
-  ctx_assert_counts(ctx.debug_counts(), 0, 0, "effect test cleanup")
+  ctx_assert_counts(ui_context::context_debug_counts(ctx), 0, 0, "effect test cleanup")
 }
 
 test "context: show_scoped portals inherit logical opener context (including late bind, nested portals, and local override)" {
-  let theme_ctx : Context[TestPalette] = Context::new(palette_light, same=palette_eq)
-  let surface_ctx : Context[String] = Context::new(fn() { "page" }, same=fn(a, b) { a == b })
+  let theme_ctx : ui_context::Context[TestPalette] = ui_context::Context::new(palette_light, same=palette_eq)
+  let surface_ctx : ui_context::Context[String] = ui_context::Context::new(fn() { "page" }, same=fn(a, b) { a == b })
   let dark_mode = signals::signal(true)
   let open_outer = signals::signal(true)
   let open_inner = signals::signal(true)
@@ -419,12 +420,12 @@ test "context: show_scoped portals inherit logical opener context (including lat
   ctx_assert_str(inner_theme_seen.v, "accent", "nested portal must reactively follow opener card theme change")
 
   t.dispose()
-  ctx_assert_counts(theme_ctx.debug_counts(), 0, 0, "portal theme_ctx cleaned on dispose")
-  ctx_assert_counts(surface_ctx.debug_counts(), 0, 0, "portal surface_ctx cleaned on dispose")
+  ctx_assert_counts(ui_context::context_debug_counts(theme_ctx), 0, 0, "portal theme_ctx cleaned on dispose")
+  ctx_assert_counts(ui_context::context_debug_counts(surface_ctx), 0, 0, "portal surface_ctx cleaned on dispose")
 }
 
 test "context: inherit_context_from supports re-target, anchor unmount, clear, and rejects cycles/cross-tree" {
-  let ctx : Context[String] = Context::new(fn() { "default" }, same=fn(a, b) { a == b })
+  let ctx : ui_context::Context[String] = ui_context::Context::new(fn() { "default" }, same=fn(a, b) { a == b })
   let show_anchor2 = signals::signal(true)
   let seen : signals::Ref[String] = signals::ref_new("")
   let portal_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
@@ -493,11 +494,11 @@ test "context: inherit_context_from supports re-target, anchor unmount, clear, a
 
   t2.dispose()
   t1.dispose()
-  ctx_assert_counts(ctx.debug_counts(), 0, 0, "inherit_context_from cleanup")
+  ctx_assert_counts(ui_context::context_debug_counts(ctx), 0, 0, "inherit_context_from cleanup")
 }
 
 test "context: initially-open show_scoped subscribes before first provider in tree and wakes 0 unrelated readers" {
-  let ctx : Context[String] = Context::new(fn() { "default" }, same=fn(a, b) { a == b })
+  let ctx : ui_context::Context[String] = ui_context::Context::new(fn() { "default" }, same=fn(a, b) { a == b })
   let pop_seen : signals::Ref[String] = signals::ref_new("")
   let unrelated_evals : signals::Ref[Int] = signals::ref_new(0)
   let bind_ref : signals::Ref[Option[(view::View) -> Unit]] = signals::ref_new(None)
@@ -543,11 +544,11 @@ test "context: initially-open show_scoped subscribes before first provider in tr
   ctx_assert_int(unrelated_evals.v, evals_before, "unrelated reader must wake 0 times on portal bind")
 
   t.dispose()
-  ctx_assert_counts(ctx.debug_counts(), 0, 0, "first-provider portal cleanup")
+  ctx_assert_counts(ui_context::context_debug_counts(ctx), 0, 0, "first-provider portal cleanup")
 }
 
 test "context: deep physical trees (>4096 levels) retain root provider" {
-  let ctx : Context[String] = Context::new(fn() { "default" }, same=fn(a, b) { a == b })
+  let ctx : ui_context::Context[String] = ui_context::Context::new(fn() { "default" }, same=fn(a, b) { a == b })
   let t = view::Tree::new(
     fn(root : view::View) { ctx.provide_is(root, "root") },
     time=fn() { 0.0 },
@@ -562,11 +563,11 @@ test "context: deep physical trees (>4096 levels) retain root provider" {
   node = node.box(fn(_) { () })
   ctx_assert_str(ctx.get(node), "root", "depth 4097 resolves root")
   t.dispose()
-  ctx_assert_counts(ctx.debug_counts(), 0, 0, "deep tree cleanup")
+  ctx_assert_counts(ui_context::context_debug_counts(ctx), 0, 0, "deep tree cleanup")
 }
 
 test "context: portal tracks kept branch across pick_kept park/restore (both orders) with 0 unrelated portal wakeups" {
-  let ctx : Context[String] = Context::new(fn() { "default" }, same=fn(a, b) { a == b })
+  let ctx : ui_context::Context[String] = ui_context::Context::new(fn() { "default" }, same=fn(a, b) { a == b })
   let which = signals::signal(0)
   let anchors : Array[view::View] = []
   let seen_a : signals::Ref[String] = signals::ref_new("")
@@ -633,5 +634,5 @@ test "context: portal tracks kept branch across pick_kept park/restore (both ord
   ctx_assert_int(unrelated_evals.v, unrelated_before, "restoring anchors[0] must wake 0 unrelated portals")
 
   t.dispose()
-  ctx_assert_counts(ctx.debug_counts(), 0, 0, "pick_kept portal cleanup")
+  ctx_assert_counts(ui_context::context_debug_counts(ctx), 0, 0, "pick_kept portal cleanup")
 }
