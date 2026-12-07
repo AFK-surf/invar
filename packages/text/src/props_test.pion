@@ -1,0 +1,38 @@
+// The range tables, each part's length and FNV-1a sum as the tables gave them when all three were decoded as the
+// program started: bidi's is now decoded the first time it is asked for (bidi_table()), grapheme's and line's still
+// at the start.
+
+///|
+fn range_part_sum(t : FixedArray[Int]) -> String {
+  let mut h = 0xcbf29ce484222325L
+  for v in t {
+    h = (h ^ v.to_int64()) * 0x100000001b3L
+  }
+  "\{t.length()}:\{h}"
+}
+
+///|
+fn range_table_sum(t : RangeTable) -> String {
+  "\{range_part_sum(t.starts)}/\{range_part_sum(t.vals)}/\{range_part_sum(t.low)}/\{t.cjk_val}"
+}
+
+///|
+test "range tables decode to the same starts, values, Latin-1 table and CJK value" {
+  debug_assert(
+    range_table_sum(bidi_table()) == "1272:8644652120185622430/1272:-7521383012815261681/256:1790684576955059514/0",
+    "bidi",
+  )
+  debug_assert(
+    range_table_sum(grapheme_table) == "2183:6922130180190396512/2183:-1701246239823878362/256:1045001989026914198/0",
+    "grapheme",
+  )
+  debug_assert(
+    range_table_sum(line_table) == "2835:-7915726821215373017/2835:-1433622389899801680/256:7191833681743738695/94",
+    "line",
+  )
+  debug_assert(physical_equal(bidi_table().starts, bidi_table().starts), "bidi table kept")
+  // the Latin-1 table is what a search finds
+  for c in 0..<256 {
+    debug_assert(line_table.low[c] == line_table.search(c) && grapheme_table.low[c] == grapheme_table.search(c), "low \{c}")
+  }
+}

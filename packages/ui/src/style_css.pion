@@ -1,5 +1,4 @@
 import "halt"
-import "utf16"
 
 // A Style said as text, `css("row h=S7 px=S2 radius=Lg hovered{bg=Hover}")`: what `style(…)` says, read as the app
 // starts. An app's named styles are constants (a top-level `let`), and moonc made each `style(…)` call ~5-10 KB of C
@@ -38,7 +37,7 @@ enum CssError {
 
 ///|
 fn css_parse(text : String) -> Result[Style, CssError] { Ok({
-  let r : Css = Css::{ s: text, i: 0, depth: 0 }
+  let r : Css = Css::{ s: text, n: text.length(), i: 0, depth: 0, wa: 0, wb: 0 }
   let st : CssStates = CssStates::{
     narrow: Option::None,
     dark: Option::None,
@@ -62,11 +61,18 @@ fn css_parse(text : String) -> Result[Style, CssError] { Ok({
 }) }
 
 ///|
-/// The text being read and how far.
+/// The text being read and how far, and the name read last (`s`'s bytes `wa` to `wb`).
+///
+/// It is read a byte at a time: every byte it steps over is ASCII (a name's, a number's, a space, a brace), so `i`
+/// is the same count in bytes as in UTF-16 units, and a byte not ASCII stops it where a character not ASCII did. A
+/// name is its span of bytes, compared where it lies (`Css::named`) and made a String only to say it (`Css::word`).
 struct Css {
   s : String
+  n : Int
   mut i : Int
   mut depth : Int
+  mut wa : Int
+  mut wb : Int
 }
 
 ///|
@@ -89,8 +95,8 @@ fn Css::fail[T](self : Css, what : String) -> Result[T, CssError] {
 ///|
 /// The character it is at; NUL past the end.
 fn Css::peek(self : Css) -> Char {
-  if self.i < utf16::len(self.s) {
-    utf16::code_unit_at(self.s, self.i).to_int().unsafe_to_char()
+  if self.i < self.n {
+    self.s.code_unit_at(self.i).unsafe_to_char()
   } else {
     '\u{0}'
   }
@@ -98,7 +104,7 @@ fn Css::peek(self : Css) -> Char {
 
 ///|
 fn Css::space(self : Css) -> Unit {
-  while self.i < utf16::len(self.s) {
+  while self.i < self.n {
     match self.peek() {
       ' ' | '\n' | '\t' => self.i += 1
       _ => break
@@ -107,11 +113,11 @@ fn Css::space(self : Css) -> Unit {
 }
 
 ///|
-/// A name: a property's, a token's, a block's.
-fn Css::name(self : Css) -> Result[String, CssError] { Ok({
+/// A name: a property's, a token's, a block's; its span is left in `wa`, `wb`.
+fn Css::name(self : Css) -> Result[Unit, CssError] { Ok({
   self.space()
   let a = self.i
-  while self.i < utf16::len(self.s) {
+  while self.i < self.n {
     match self.peek() {
       ranged_1 if (ranged_1 >= 'a' && ranged_1 <= 'z') || (ranged_1 >= 'A' && ranged_1 <= 'Z') || (ranged_1 >= '0' && ranged_1 <= '9') || (ranged_1 == '_') => self.i += 1
       _ => break
@@ -120,8 +126,32 @@ fn Css::name(self : Css) -> Result[String, CssError] { Ok({
   if self.i == a {
     self.fail("a name wanted")?
   }
-  utf16::exact_view(self.s, start=a, end=self.i)
+  self.wa = a
+  self.wb = self.i
 }) }
+
+///|
+/// Whether the name read last is `lit` (an ASCII name), compared in place.
+fn Css::named(self : Css, lit : String) -> Bool {
+  let k = lit.length()
+  if self.wb - self.wa != k {
+    return false
+  }
+  let mut j = 0
+  while j < k {
+    if self.s.code_unit_at(self.wa + j) != lit.code_unit_at(j) {
+      return false
+    }
+    j += 1
+  }
+  true
+}
+
+///|
+/// The name read last, as a String: for what a failure says.
+fn Css::word(self : Css) -> String {
+  self.s.slice(self.wa, self.wb)
+}
 
 ///|
 fn Css::expect(self : Css, c : Char) -> Result[Unit, CssError] {
@@ -179,7 +209,7 @@ fn Css::num(self : Css) -> Result[Double, CssError] { Ok({
   let mut e = 0
   let mut digits = false
   let mut point = false
-  while self.i < utf16::len(self.s) {
+  while self.i < self.n {
     let c = self.peek()
     match c {
       ranged_2 if (ranged_2 >= '0' && ranged_2 <= '9') => {
@@ -241,16 +271,15 @@ fn Css::int64(self : Css) -> Result[Int64, CssError] { Ok({
     self.i += 1
   }
   let hex = self.peek() == '0' &&
-  self.i + 1 < utf16::len(self.s) &&
-  (utf16::code_unit_at(self.s, self.i + 1).to_int() == 'x'.to_int() ||
-    utf16::code_unit_at(self.s, self.i + 1).to_int() == 'X'.to_int())
+  self.i + 1 < self.n &&
+  (self.s.code_unit_at(self.i + 1) == 'x'.to_int() || self.s.code_unit_at(self.i + 1) == 'X'.to_int())
   if hex {
     self.i += 2
   }
   let base = if hex { 16L } else { 10L }
   let mut m = 0L
   let mut digits = false
-  while self.i < utf16::len(self.s) {
+  while self.i < self.n {
     let c = self.peek()
     let d = match c {
       ranged_3 if (ranged_3 >= '0' && ranged_3 <= '9') => c.to_int() - 48
@@ -302,137 +331,230 @@ fn Css::arg_int64(self : Css) -> Result[Int64, CssError] { Ok({
 
 ///|
 fn Css::bool(self : Css) -> Result[Bool, CssError] { Ok({
-  let n = self.name()?
-  match n {
-    "true" => true
-    "false" => false
-    _ => self.fail("no Bool \{n}")?
+  self.name()?
+  if self.named("true") {
+    true
+  } else if self.named("false") {
+    false
+  } else {
+    self.fail("no Bool \{self.word()}")?
   }
 }) }
 
 ///|
 fn Css::len(self : Css) -> Result[Len, CssError] { Ok({
-  let n = self.name()?
-  match n {
-    "Hug" => Len::Hug
-    "Cut" => Len::Cut
-    "Full" => Len::Full
-    "Grow" => Len::Grow(self.arg()?)
-    "Fixed" => Len::Fixed(self.arg()?)
-    "Pct" => Len::Pct(self.arg()?)
-    "Within" => Len::Within(self.arg()?)
-    "S0" => Len::S0
-    "SPx" => Len::SPx
-    "S0_5" => Len::S0_5
-    "S1" => Len::S1
-    "S1_25" => Len::S1_25
-    "S1_5" => Len::S1_5
-    "S2" => Len::S2
-    "S2_5" => Len::S2_5
-    "S3" => Len::S3
-    "S3_5" => Len::S3_5
-    "S4" => Len::S4
-    "S4_5" => Len::S4_5
-    "S5" => Len::S5
-    "S6" => Len::S6
-    "S7" => Len::S7
-    "S8" => Len::S8
-    "S9" => Len::S9
-    "S10" => Len::S10
-    "S11" => Len::S11
-    "S12" => Len::S12
-    "S14" => Len::S14
-    "S16" => Len::S16
-    "S20" => Len::S20
-    "S24" => Len::S24
-    "S28" => Len::S28
-    "S32" => Len::S32
-    "S36" => Len::S36
-    "S40" => Len::S40
-    "S44" => Len::S44
-    "S48" => Len::S48
-    "S52" => Len::S52
-    "S56" => Len::S56
-    "S60" => Len::S60
-    "S64" => Len::S64
-    "S72" => Len::S72
-    "S80" => Len::S80
-    "S96" => Len::S96
-    _ => self.fail("no Len \{n}")?
+  self.name()?
+  if self.named("Hug") {
+    Len::Hug
+  } else if self.named("Cut") {
+    Len::Cut
+  } else if self.named("Full") {
+    Len::Full
+  } else if self.named("Grow") {
+    Len::Grow(self.arg()?)
+  } else if self.named("Fixed") {
+    Len::Fixed(self.arg()?)
+  } else if self.named("Pct") {
+    Len::Pct(self.arg()?)
+  } else if self.named("Within") {
+    Len::Within(self.arg()?)
+  } else if self.named("S0") {
+    Len::S0
+  } else if self.named("SPx") {
+    Len::SPx
+  } else if self.named("S0_5") {
+    Len::S0_5
+  } else if self.named("S1") {
+    Len::S1
+  } else if self.named("S1_25") {
+    Len::S1_25
+  } else if self.named("S1_5") {
+    Len::S1_5
+  } else if self.named("S2") {
+    Len::S2
+  } else if self.named("S2_5") {
+    Len::S2_5
+  } else if self.named("S3") {
+    Len::S3
+  } else if self.named("S3_5") {
+    Len::S3_5
+  } else if self.named("S4") {
+    Len::S4
+  } else if self.named("S4_5") {
+    Len::S4_5
+  } else if self.named("S5") {
+    Len::S5
+  } else if self.named("S6") {
+    Len::S6
+  } else if self.named("S7") {
+    Len::S7
+  } else if self.named("S8") {
+    Len::S8
+  } else if self.named("S9") {
+    Len::S9
+  } else if self.named("S10") {
+    Len::S10
+  } else if self.named("S11") {
+    Len::S11
+  } else if self.named("S12") {
+    Len::S12
+  } else if self.named("S14") {
+    Len::S14
+  } else if self.named("S16") {
+    Len::S16
+  } else if self.named("S20") {
+    Len::S20
+  } else if self.named("S24") {
+    Len::S24
+  } else if self.named("S28") {
+    Len::S28
+  } else if self.named("S32") {
+    Len::S32
+  } else if self.named("S36") {
+    Len::S36
+  } else if self.named("S40") {
+    Len::S40
+  } else if self.named("S44") {
+    Len::S44
+  } else if self.named("S48") {
+    Len::S48
+  } else if self.named("S52") {
+    Len::S52
+  } else if self.named("S56") {
+    Len::S56
+  } else if self.named("S60") {
+    Len::S60
+  } else if self.named("S64") {
+    Len::S64
+  } else if self.named("S72") {
+    Len::S72
+  } else if self.named("S80") {
+    Len::S80
+  } else if self.named("S96") {
+    Len::S96
+  } else {
+    self.fail("no Len \{self.word()}")?
   }
 }) }
 
 ///|
 fn Css::space_token(self : Css) -> Result[Space, CssError] { Ok({
-  let n = self.name()?
-  match n {
-    "S0" => Space::S0
-    "SPx" => Space::SPx
-    "S0_5" => Space::S0_5
-    "S1" => Space::S1
-    "S1_25" => Space::S1_25
-    "S1_5" => Space::S1_5
-    "S2" => Space::S2
-    "S2_5" => Space::S2_5
-    "S3" => Space::S3
-    "S3_5" => Space::S3_5
-    "S4" => Space::S4
-    "S4_5" => Space::S4_5
-    "S5" => Space::S5
-    "S6" => Space::S6
-    "S7" => Space::S7
-    "S8" => Space::S8
-    "S9" => Space::S9
-    "S10" => Space::S10
-    "S11" => Space::S11
-    "S12" => Space::S12
-    "S14" => Space::S14
-    "S16" => Space::S16
-    "S20" => Space::S20
-    "S24" => Space::S24
-    "S28" => Space::S28
-    "S32" => Space::S32
-    "S36" => Space::S36
-    "S40" => Space::S40
-    "S44" => Space::S44
-    "S48" => Space::S48
-    "S52" => Space::S52
-    "S56" => Space::S56
-    "S60" => Space::S60
-    "S64" => Space::S64
-    "S72" => Space::S72
-    "S80" => Space::S80
-    "S96" => Space::S96
+  self.name()?
+  if self.named("S0") {
+    Space::S0
+  } else if self.named("SPx") {
+    Space::SPx
+  } else if self.named("S0_5") {
+    Space::S0_5
+  } else if self.named("S1") {
+    Space::S1
+  } else if self.named("S1_25") {
+    Space::S1_25
+  } else if self.named("S1_5") {
+    Space::S1_5
+  } else if self.named("S2") {
+    Space::S2
+  } else if self.named("S2_5") {
+    Space::S2_5
+  } else if self.named("S3") {
+    Space::S3
+  } else if self.named("S3_5") {
+    Space::S3_5
+  } else if self.named("S4") {
+    Space::S4
+  } else if self.named("S4_5") {
+    Space::S4_5
+  } else if self.named("S5") {
+    Space::S5
+  } else if self.named("S6") {
+    Space::S6
+  } else if self.named("S7") {
+    Space::S7
+  } else if self.named("S8") {
+    Space::S8
+  } else if self.named("S9") {
+    Space::S9
+  } else if self.named("S10") {
+    Space::S10
+  } else if self.named("S11") {
+    Space::S11
+  } else if self.named("S12") {
+    Space::S12
+  } else if self.named("S14") {
+    Space::S14
+  } else if self.named("S16") {
+    Space::S16
+  } else if self.named("S20") {
+    Space::S20
+  } else if self.named("S24") {
+    Space::S24
+  } else if self.named("S28") {
+    Space::S28
+  } else if self.named("S32") {
+    Space::S32
+  } else if self.named("S36") {
+    Space::S36
+  } else if self.named("S40") {
+    Space::S40
+  } else if self.named("S44") {
+    Space::S44
+  } else if self.named("S48") {
+    Space::S48
+  } else if self.named("S52") {
+    Space::S52
+  } else if self.named("S56") {
+    Space::S56
+  } else if self.named("S60") {
+    Space::S60
+  } else if self.named("S64") {
+    Space::S64
+  } else if self.named("S72") {
+    Space::S72
+  } else if self.named("S80") {
+    Space::S80
+  } else if self.named("S96") {
+    Space::S96
+  } else if self.named("Exact") {
     // det-ok(style-exact, style-literal): what a style's text says, counted at the text (detlint's css)
-    // det-ok(style-exact, style-literal): what a style's text says, counted at the text (detlint's css)
-    "Exact" => Space::Exact(self.arg()?)
-    _ => self.fail("no Space \{n}")?
+    Space::Exact(self.arg()?)
+  } else {
+    self.fail("no Space \{self.word()}")?
   }
 }) }
 
 ///|
 fn Css::align(self : Css) -> Result[Align, CssError] { Ok({
-  let n = self.name()?
-  match n {
-    "AStart" => Align::AStart
-    "ACenter" => Align::ACenter
-    "AEnd" => Align::AEnd
-    "AStretch" => Align::AStretch
-    "AFirstLine" => Align::AFirstLine
-    "ABaseline" => Align::ABaseline
-    _ => self.fail("no Align \{n}")?
+  self.name()?
+  if self.named("AStart") {
+    Align::AStart
+  } else if self.named("ACenter") {
+    Align::ACenter
+  } else if self.named("AEnd") {
+    Align::AEnd
+  } else if self.named("AStretch") {
+    Align::AStretch
+  } else if self.named("AFirstLine") {
+    Align::AFirstLine
+  } else if self.named("ABaseline") {
+    Align::ABaseline
+  } else {
+    self.fail("no Align \{self.word()}")?
   }
 }) }
 
 ///|
 fn Css::justify(self : Css) -> Result[Justify, CssError] { Ok({
-  let n = self.name()?
-  match n {
-    "JStart" => Justify::JStart
-    "JCenter" => Justify::JCenter
-    "JEnd" => Justify::JEnd
-    "JBetween" => Justify::JBetween
-    _ => self.fail("no Justify \{n}")?
+  self.name()?
+  if self.named("JStart") {
+    Justify::JStart
+  } else if self.named("JCenter") {
+    Justify::JCenter
+  } else if self.named("JEnd") {
+    Justify::JEnd
+  } else if self.named("JBetween") {
+    Justify::JBetween
+  } else {
+    self.fail("no Justify \{self.word()}")?
   }
 }) }
 
@@ -442,31 +564,43 @@ fn Css::radius(self : Css) -> Result[Radius, CssError] { Ok({
     self.fail("nesting too deep")?
   }
   self.depth += 1
-  let n = self.name()?
-  let res = match n {
-    "Sharp" => Radius::Sharp
-    "Sm" => Radius::Sm
-    "Base" => Radius::Base
-    "Md" => Radius::Md
-    "Lg" => Radius::Lg
-    "Xl" => Radius::Xl
-    "Xl1_5" => Radius::Xl1_5
-    "Xl2" => Radius::Xl2
-    "Xl3" => Radius::Xl3
-    "Xl4" => Radius::Xl4
-    "Full" => Radius::Full
-    "Inner" => Radius::Inner
-    "InnerOr" => {
-      self.expect('(')?
-      let own = self.radius()?
-      self.expect(')')?
-      Radius::InnerOr(own)
-    }
-    "Around" => Radius::Around
+  self.name()?
+  let res = if self.named("Sharp") {
+    Radius::Sharp
+  } else if self.named("Sm") {
+    Radius::Sm
+  } else if self.named("Base") {
+    Radius::Base
+  } else if self.named("Md") {
+    Radius::Md
+  } else if self.named("Lg") {
+    Radius::Lg
+  } else if self.named("Xl") {
+    Radius::Xl
+  } else if self.named("Xl1_5") {
+    Radius::Xl1_5
+  } else if self.named("Xl2") {
+    Radius::Xl2
+  } else if self.named("Xl3") {
+    Radius::Xl3
+  } else if self.named("Xl4") {
+    Radius::Xl4
+  } else if self.named("Full") {
+    Radius::Full
+  } else if self.named("Inner") {
+    Radius::Inner
+  } else if self.named("InnerOr") {
+    self.expect('(')?
+    let own = self.radius()?
+    self.expect(')')?
+    Radius::InnerOr(own)
+  } else if self.named("Around") {
+    Radius::Around
+  } else if self.named("Exact") {
     // det-ok(style-exact, style-literal): what a style's text says, counted at the text (detlint's css)
-    // det-ok(style-exact, style-literal): what a style's text says, counted at the text (detlint's css)
-    "Exact" => Radius::Exact(self.arg()?)
-    _ => self.fail("no Radius \{n}")?
+    Radius::Exact(self.arg()?)
+  } else {
+    self.fail("no Radius \{self.word()}")?
   }
   self.depth -= 1
   res
@@ -474,72 +608,105 @@ fn Css::radius(self : Css) -> Result[Radius, CssError] { Ok({
 
 ///|
 fn Css::stroke(self : Css) -> Result[Stroke, CssError] { Ok({
-  let n = self.name()?
-  match n {
-    "B0" => Stroke::B0
-    "B0_5" => Stroke::B0_5
-    "B1" => Stroke::B1
-    "B1_5" => Stroke::B1_5
-    "B2" => Stroke::B2
-    "B4" => Stroke::B4
-    "B8" => Stroke::B8
-    _ => self.fail("no Stroke \{n}")?
+  self.name()?
+  if self.named("B0") {
+    Stroke::B0
+  } else if self.named("B0_5") {
+    Stroke::B0_5
+  } else if self.named("B1") {
+    Stroke::B1
+  } else if self.named("B1_5") {
+    Stroke::B1_5
+  } else if self.named("B2") {
+    Stroke::B2
+  } else if self.named("B4") {
+    Stroke::B4
+  } else if self.named("B8") {
+    Stroke::B8
+  } else {
+    self.fail("no Stroke \{self.word()}")?
   }
 }) }
 
 ///|
 fn Css::shadow(self : Css) -> Result[Shadow, CssError] { Ok({
-  let n = self.name()?
-  match n {
-    "NoShadow" => Shadow::NoShadow
-    "Sm" => Shadow::Sm
-    "Base" => Shadow::Base
-    "Md" => Shadow::Md
-    "Lg" => Shadow::Lg
-    "Xl" => Shadow::Xl
-    "Cast" => {
-      self.expect('(')?
-      let blur = self.num()?
-      self.expect(',')?
-      let y = self.num()?
-      self.expect(',')?
-      let c = self.int64()?
-      self.expect(')')?
-      Shadow::Cast(blur, y, c)
-    }
-    _ => self.fail("no Shadow \{n}")?
+  self.name()?
+  if self.named("NoShadow") {
+    Shadow::NoShadow
+  } else if self.named("Sm") {
+    Shadow::Sm
+  } else if self.named("Base") {
+    Shadow::Base
+  } else if self.named("Md") {
+    Shadow::Md
+  } else if self.named("Lg") {
+    Shadow::Lg
+  } else if self.named("Xl") {
+    Shadow::Xl
+  } else if self.named("Cast") {
+    self.expect('(')?
+    let blur = self.num()?
+    self.expect(',')?
+    let y = self.num()?
+    self.expect(',')?
+    let c = self.int64()?
+    self.expect(')')?
+    Shadow::Cast(blur, y, c)
+  } else {
+    self.fail("no Shadow \{self.word()}")?
   }
 }) }
 
 ///|
 fn Css::opacity(self : Css) -> Result[Opacity, CssError] { Ok({
-  let n = self.name()?
-  match n {
-    "O0" => Opacity::O0
-    "O5" => Opacity::O5
-    "O10" => Opacity::O10
-    "O15" => Opacity::O15
-    "O20" => Opacity::O20
-    "O25" => Opacity::O25
-    "O30" => Opacity::O30
-    "O35" => Opacity::O35
-    "O40" => Opacity::O40
-    "O45" => Opacity::O45
-    "O50" => Opacity::O50
-    "O55" => Opacity::O55
-    "O60" => Opacity::O60
-    "O65" => Opacity::O65
-    "O70" => Opacity::O70
-    "O75" => Opacity::O75
-    "O80" => Opacity::O80
-    "O85" => Opacity::O85
-    "O90" => Opacity::O90
-    "O95" => Opacity::O95
-    "O100" => Opacity::O100
+  self.name()?
+  if self.named("O0") {
+    Opacity::O0
+  } else if self.named("O5") {
+    Opacity::O5
+  } else if self.named("O10") {
+    Opacity::O10
+  } else if self.named("O15") {
+    Opacity::O15
+  } else if self.named("O20") {
+    Opacity::O20
+  } else if self.named("O25") {
+    Opacity::O25
+  } else if self.named("O30") {
+    Opacity::O30
+  } else if self.named("O35") {
+    Opacity::O35
+  } else if self.named("O40") {
+    Opacity::O40
+  } else if self.named("O45") {
+    Opacity::O45
+  } else if self.named("O50") {
+    Opacity::O50
+  } else if self.named("O55") {
+    Opacity::O55
+  } else if self.named("O60") {
+    Opacity::O60
+  } else if self.named("O65") {
+    Opacity::O65
+  } else if self.named("O70") {
+    Opacity::O70
+  } else if self.named("O75") {
+    Opacity::O75
+  } else if self.named("O80") {
+    Opacity::O80
+  } else if self.named("O85") {
+    Opacity::O85
+  } else if self.named("O90") {
+    Opacity::O90
+  } else if self.named("O95") {
+    Opacity::O95
+  } else if self.named("O100") {
+    Opacity::O100
+  } else if self.named("Exact") {
     // det-ok(style-exact, style-literal): what a style's text says, counted at the text (detlint's css)
-    // det-ok(style-exact, style-literal): what a style's text says, counted at the text (detlint's css)
-    "Exact" => Opacity::Exact(self.arg()?)
-    _ => self.fail("no Opacity \{n}")?
+    Opacity::Exact(self.arg()?)
+  } else {
+    self.fail("no Opacity \{self.word()}")?
   }
 }) }
 
@@ -549,71 +716,112 @@ fn Css::color(self : Css) -> Result[Color, CssError] { Ok({
     self.fail("nesting too deep")?
   }
   self.depth += 1
-  let n = self.name()?
-  let res = match n {
-    "Clear" => Color::Clear
-    "Bg" => Color::Bg
-    "Surface" => Color::Surface
-    "Raised" => Color::Raised
-    "Card" => Color::Card
-    "Fg" => Color::Fg
-    "Muted" => Color::Muted
-    "Subtle" => Color::Subtle
-    "Faint" => Color::Faint
-    "Line" => Color::Line
-    "Border" => Color::Border
-    "Accent" => Color::Accent
-    "AccentText" => Color::AccentText
-    "AccentBg" => Color::AccentBg
-    "OnAccent" => Color::OnAccent
-    "Primary" => Color::Primary
-    "OnPrimary" => Color::OnPrimary
-    "Positive" => Color::Positive
-    "Danger" => Color::Danger
-    "DangerBg" => Color::DangerBg
-    "OnDanger" => Color::OnDanger
-    "Neutral" => Color::Neutral
-    "Hover" => Color::Hover
-    "Selected" => Color::Selected
-    "Focus" => Color::Focus
-    "Scrim" => Color::Scrim
-    "Link" => Color::Link
-    "ShadowC" => Color::ShadowC
-    "Warn" => Color::Warn
-    "WarnInk" => Color::WarnInk
-    "Tint" => Color::Tint
-    "TintStrong" => Color::TintStrong
-    "Floating" => Color::Floating
-    "Veil" => Color::Veil
-    "VeilDeep" => Color::VeilDeep
-    "OnVeil" => Color::OnVeil
-    "Theater" => Color::Theater
-    "Lifted" => Color::Lifted
-    "Wash" => Color::Wash
-    "Sidebar" => Color::Sidebar
-    "ListGround" => Color::ListGround
-    "FieldHover" => Color::FieldHover
-    "A" => {
-      self.expect('(')?
-      let c = self.color()?
-      self.expect(',')?
-      let o = self.opacity()?
-      self.expect(')')?
-      Color::A(c, o)
-    }
-    "Over" => {
-      self.expect('(')?
-      let a = self.color()?
-      self.expect(',')?
-      let b = self.color()?
-      self.expect(')')?
-      Color::Over(a, b)
-    }
+  self.name()?
+  let res = if self.named("Clear") {
+    Color::Clear
+  } else if self.named("Bg") {
+    Color::Bg
+  } else if self.named("Surface") {
+    Color::Surface
+  } else if self.named("Raised") {
+    Color::Raised
+  } else if self.named("Card") {
+    Color::Card
+  } else if self.named("Fg") {
+    Color::Fg
+  } else if self.named("Muted") {
+    Color::Muted
+  } else if self.named("Subtle") {
+    Color::Subtle
+  } else if self.named("Faint") {
+    Color::Faint
+  } else if self.named("Line") {
+    Color::Line
+  } else if self.named("Border") {
+    Color::Border
+  } else if self.named("Accent") {
+    Color::Accent
+  } else if self.named("AccentText") {
+    Color::AccentText
+  } else if self.named("AccentBg") {
+    Color::AccentBg
+  } else if self.named("OnAccent") {
+    Color::OnAccent
+  } else if self.named("Primary") {
+    Color::Primary
+  } else if self.named("OnPrimary") {
+    Color::OnPrimary
+  } else if self.named("Positive") {
+    Color::Positive
+  } else if self.named("Danger") {
+    Color::Danger
+  } else if self.named("DangerBg") {
+    Color::DangerBg
+  } else if self.named("OnDanger") {
+    Color::OnDanger
+  } else if self.named("Neutral") {
+    Color::Neutral
+  } else if self.named("Hover") {
+    Color::Hover
+  } else if self.named("Selected") {
+    Color::Selected
+  } else if self.named("Focus") {
+    Color::Focus
+  } else if self.named("Scrim") {
+    Color::Scrim
+  } else if self.named("Link") {
+    Color::Link
+  } else if self.named("ShadowC") {
+    Color::ShadowC
+  } else if self.named("Warn") {
+    Color::Warn
+  } else if self.named("WarnInk") {
+    Color::WarnInk
+  } else if self.named("Tint") {
+    Color::Tint
+  } else if self.named("TintStrong") {
+    Color::TintStrong
+  } else if self.named("Floating") {
+    Color::Floating
+  } else if self.named("Veil") {
+    Color::Veil
+  } else if self.named("VeilDeep") {
+    Color::VeilDeep
+  } else if self.named("OnVeil") {
+    Color::OnVeil
+  } else if self.named("Theater") {
+    Color::Theater
+  } else if self.named("Lifted") {
+    Color::Lifted
+  } else if self.named("Wash") {
+    Color::Wash
+  } else if self.named("Sidebar") {
+    Color::Sidebar
+  } else if self.named("ListGround") {
+    Color::ListGround
+  } else if self.named("FieldHover") {
+    Color::FieldHover
+  } else if self.named("A") {
+    self.expect('(')?
+    let c = self.color()?
+    self.expect(',')?
+    let o = self.opacity()?
+    self.expect(')')?
+    Color::A(c, o)
+  } else if self.named("Over") {
+    self.expect('(')?
+    let a = self.color()?
+    self.expect(',')?
+    let b = self.color()?
+    self.expect(')')?
+    Color::Over(a, b)
+  } else if self.named("Exact") {
     // det-ok(style-exact, style-literal): what a style's text says, counted at the text (detlint's css)
-    // det-ok(style-exact, style-literal): what a style's text says, counted at the text (detlint's css)
-    "Exact" => Color::Exact(self.arg_int64()?)
-    "Data" => Color::Data(self.arg_int64()?)
-    _ => self.fail("no Color \{n}")?
+    Color::Exact(self.arg_int64()?)
+  } else if self.named("Data") {
+    Color::Data(self.arg_int64()?)
+  } else {
+    self.fail("no Color \{self.word()}")?
   }
   self.depth -= 1
   res
@@ -656,7 +864,7 @@ fn Css::patch(self : Css, states : Option[CssStates]) -> Result[Patch, CssError]
   let mut opacity : Option[Opacity] = Option::None
   while true {
     self.space()
-    if self.i >= utf16::len(self.s) {
+    if self.i >= self.n {
       if states is Option::None {
         self.fail("a block not closed")?
       }
@@ -669,23 +877,33 @@ fn Css::patch(self : Css, states : Option[CssStates]) -> Result[Patch, CssError]
       self.i += 1
       break
     }
-    let key = self.name()?
+    self.name()?
     match self.peek() {
       '{' => {
         self.i += 1
         match states {
           Some(st) => {
-
+            let ka = self.wa
+            let kb = self.wb
             let b = Some(self.patch(Option::None)?)
-            match key {
-              "narrow" => st.narrow = b
-              "dark" => st.dark = b
-              "selected" => st.selected = b
-              "hovered" => st.hovered = b
-              "focused" => st.focused = b
-              "pressed" => st.pressed = b
-              "disabled" => st.disabled = b
-              _ => self.fail("no state \{key}")?
+            self.wa = ka
+            self.wb = kb
+            if self.named("narrow") {
+              st.narrow = b
+            } else if self.named("dark") {
+              st.dark = b
+            } else if self.named("selected") {
+              st.selected = b
+            } else if self.named("hovered") {
+              st.hovered = b
+            } else if self.named("focused") {
+              st.focused = b
+            } else if self.named("pressed") {
+              st.pressed = b
+            } else if self.named("disabled") {
+              st.disabled = b
+            } else {
+              self.fail("no state \{self.word()}")?
             }
           }
           _ => { self.fail("a block in a block")? }
@@ -693,54 +911,89 @@ fn Css::patch(self : Css, states : Option[CssStates]) -> Result[Patch, CssError]
       }
       '=' => {
         self.i += 1
-        match key {
-          "row" => row = Some(self.bool()?)
-          "w" => w = Some(self.len()?)
-          "h" => h = Some(self.len()?)
-          "min_w" => min_w = Some(self.len()?)
-          "max_w" => max_w = Some(self.len()?)
-          "min_h" => min_h = Some(self.len()?)
-          "max_h" => max_h = Some(self.len()?)
-          "p" => p = Some(self.space_token()?)
-          "px" => px = Some(self.space_token()?)
-          "py" => py = Some(self.space_token()?)
-          "pl" => pl = Some(self.space_token()?)
-          "pr" => pr = Some(self.space_token()?)
-          "pt" => pt = Some(self.space_token()?)
-          "pb" => pb = Some(self.space_token()?)
-          "m" => m = Some(self.space_token()?)
-          "mx" => mx = Some(self.space_token()?)
-          "my" => my = Some(self.space_token()?)
-          "ml" => ml = Some(self.space_token()?)
-          "mr" => mr = Some(self.space_token()?)
-          "mt" => mt = Some(self.space_token()?)
-          "mb" => mb = Some(self.space_token()?)
-          "gap" => gap = Some(self.space_token()?)
-          "align" => align = Some(self.align()?)
-          "justify" => justify = Some(self.justify()?)
-          "bg" => bg = Some(self.color()?)
-          "radius" => radius = Some(self.radius()?)
-          "border" => border = Some(self.stroke()?)
-          "border_color" => border_color = Some(self.color()?)
-          "dashed" => dashed = Some(self.bool()?)
-          "shadow" => shadow = Some(self.shadow()?)
-          "clip" => clip = Some(self.bool()?)
-          "opacity" => opacity = Some(self.opacity()?)
-          _ => self.fail("no property \{key}")?
+        if self.named("row") {
+          row = Some(self.bool()?)
+        } else if self.named("w") {
+          w = Some(self.len()?)
+        } else if self.named("h") {
+          h = Some(self.len()?)
+        } else if self.named("min_w") {
+          min_w = Some(self.len()?)
+        } else if self.named("max_w") {
+          max_w = Some(self.len()?)
+        } else if self.named("min_h") {
+          min_h = Some(self.len()?)
+        } else if self.named("max_h") {
+          max_h = Some(self.len()?)
+        } else if self.named("p") {
+          p = Some(self.space_token()?)
+        } else if self.named("px") {
+          px = Some(self.space_token()?)
+        } else if self.named("py") {
+          py = Some(self.space_token()?)
+        } else if self.named("pl") {
+          pl = Some(self.space_token()?)
+        } else if self.named("pr") {
+          pr = Some(self.space_token()?)
+        } else if self.named("pt") {
+          pt = Some(self.space_token()?)
+        } else if self.named("pb") {
+          pb = Some(self.space_token()?)
+        } else if self.named("m") {
+          m = Some(self.space_token()?)
+        } else if self.named("mx") {
+          mx = Some(self.space_token()?)
+        } else if self.named("my") {
+          my = Some(self.space_token()?)
+        } else if self.named("ml") {
+          ml = Some(self.space_token()?)
+        } else if self.named("mr") {
+          mr = Some(self.space_token()?)
+        } else if self.named("mt") {
+          mt = Some(self.space_token()?)
+        } else if self.named("mb") {
+          mb = Some(self.space_token()?)
+        } else if self.named("gap") {
+          gap = Some(self.space_token()?)
+        } else if self.named("align") {
+          align = Some(self.align()?)
+        } else if self.named("justify") {
+          justify = Some(self.justify()?)
+        } else if self.named("bg") {
+          bg = Some(self.color()?)
+        } else if self.named("radius") {
+          radius = Some(self.radius()?)
+        } else if self.named("border") {
+          border = Some(self.stroke()?)
+        } else if self.named("border_color") {
+          border_color = Some(self.color()?)
+        } else if self.named("dashed") {
+          dashed = Some(self.bool()?)
+        } else if self.named("shadow") {
+          shadow = Some(self.shadow()?)
+        } else if self.named("clip") {
+          clip = Some(self.bool()?)
+        } else if self.named("opacity") {
+          opacity = Some(self.opacity()?)
+        } else {
+          self.fail("no property \{self.word()}")?
         }
       }
       _ =>
-      match key {
-        "row" => row = Some(true)
-        "clip" => clip = Some(true)
-        "dashed" => dashed = Some(true)
-        _ => self.fail("\{key} with no value")?
+      if self.named("row") {
+        row = Some(true)
+      } else if self.named("clip") {
+        clip = Some(true)
+      } else if self.named("dashed") {
+        dashed = Some(true)
+      } else {
+        self.fail("\{self.word()} with no value")?
       }
     }
     // an item ends at a space, a block's end or the text's
     match self.peek() {
       ' ' | '\n' | '\t' | '}' => ()
-      _ if self.i >= utf16::len(self.s) => ()
+      _ if self.i >= self.n => ()
       _ => self.fail("an item not ended by a space")?
     }
   }

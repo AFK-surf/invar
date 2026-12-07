@@ -5,12 +5,24 @@ import "collections"
 // overrides and isolates are followed; BidiCharacterTest.txt's cases pass (a sample of them in this package's tests).
 
 ///|
-// moved to 00_init_order.pion: bidi_table
+// moved to 00_init_order.pion: bidi_data, bidi_table_once
 
 ///|
-/// The Bidi_Class of a code point (B_L, B_R, …).
-fn bidi_class(c : Int) -> Int {
-  bidi_table.get(c)
+/// The Bidi_Class table, decoded from bidi_data the first time it is asked for and kept: only a text with a
+/// character that may read right to left (bidi_mixed's may_be_bidi) or a Bidi made outright asks for it, so a program
+/// showing none never decodes it.
+fn bidi_table() -> RangeTable {
+  let slot = bidi_table_once.lock()
+  let t = match slot {
+    Some(t) => t
+    None => {
+      let t = RangeTable::decode(bidi_data)
+      bidi_table_once.set(Some(t))
+      t
+    }
+  }
+  bidi_table_once.unlock()
+  t
 }
 
 ///|
@@ -165,8 +177,9 @@ pub fn Bidi::new(s : String, dir? : Int) -> Bidi {
   let n = u
   let m = cps.length()
   let cls = FixedArray::make(m, 0)
+  let classes = bidi_table()
   for k in 0..<m {
-    let t = bidi_class(cps[k])
+    let t = classes.get(cps[k])
     cls[k] = t
     if complex_class(t) {
       complex = true

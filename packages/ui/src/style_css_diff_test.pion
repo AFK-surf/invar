@@ -1,0 +1,167 @@
+// css_read against the reader it replaced (style_css_ref_test.pion): the same Style or the same words, for every
+// token and property, every state block, and every text a cut, a deleted byte or an inserted piece (a brace, a
+// digit, a character not ASCII, NUL) makes of them.
+
+///|
+let css_diff_corpus : Array[String] = [
+  "row=true row=false",
+  "w=Hug w=Cut w=Full w=Grow(1.5) w=Fixed(12) w=Pct(0.5)",
+  "w=Within(300) w=S0 w=SPx w=S0_5 w=S1 w=S1_25",
+  "w=S1_5 w=S2 w=S2_5 w=S3 w=S3_5 w=S4",
+  "w=S4_5 w=S5 w=S6 w=S7 w=S8 w=S9",
+  "w=S10 w=S11 w=S12 w=S14 w=S16 w=S20",
+  "w=S24 w=S28 w=S32 w=S36 w=S40 w=S44",
+  "w=S48 w=S52 w=S56 w=S60 w=S64 w=S72",
+  "w=S80 w=S96",
+  "px=S0 px=SPx px=S0_5 px=S1 px=S1_25 px=S1_5",
+  "px=S2 px=S2_5 px=S3 px=S3_5 px=S4 px=S4_5",
+  "px=S5 px=S6 px=S7 px=S8 px=S9 px=S10",
+  "px=S11 px=S12 px=S14 px=S16 px=S20 px=S24",
+  "px=S28 px=S32 px=S36 px=S40 px=S44 px=S48",
+  "px=S52 px=S56 px=S60 px=S64 px=S72 px=S80",
+  "px=S96 px=Exact(3.5)",
+  "align=AStart align=ACenter align=AEnd align=AStretch align=AFirstLine align=ABaseline",
+  "justify=JStart justify=JCenter justify=JEnd justify=JBetween",
+  "radius=Sharp radius=Sm radius=Base radius=Md radius=Lg radius=Xl",
+  "radius=Xl1_5 radius=Xl2 radius=Xl3 radius=Xl4 radius=Full radius=Inner",
+  "radius=InnerOr(Lg) radius=Around radius=Exact(3.5)",
+  "border=B0 border=B0_5 border=B1 border=B1_5 border=B2 border=B4",
+  "border=B8",
+  "shadow=NoShadow shadow=Sm shadow=Base shadow=Md shadow=Lg shadow=Xl",
+  "shadow=Cast(12, 4.5, 0x00000033)",
+  "opacity=O0 opacity=O5 opacity=O10 opacity=O15 opacity=O20 opacity=O25",
+  "opacity=O30 opacity=O35 opacity=O40 opacity=O45 opacity=O50 opacity=O55",
+  "opacity=O60 opacity=O65 opacity=O70 opacity=O75 opacity=O80 opacity=O85",
+  "opacity=O90 opacity=O95 opacity=O100 opacity=Exact(3.5)",
+  "bg=Clear bg=Bg bg=Surface bg=Raised bg=Card bg=Fg",
+  "bg=Muted bg=Subtle bg=Faint bg=Line bg=Border bg=Accent",
+  "bg=AccentText bg=AccentBg bg=OnAccent bg=Primary bg=OnPrimary bg=Positive",
+  "bg=Danger bg=DangerBg bg=OnDanger bg=Neutral bg=Hover bg=Selected",
+  "bg=Focus bg=Scrim bg=Link bg=ShadowC bg=Warn bg=WarnInk",
+  "bg=Tint bg=TintStrong bg=Floating bg=Veil bg=VeilDeep bg=OnVeil",
+  "bg=Theater bg=Lifted bg=Wash bg=Sidebar bg=ListGround bg=FieldHover",
+  "bg=A(Fg, O35) bg=Over(Card, A(Fg, O5)) bg=Exact(0xFF8800FF) bg=Data(0x00AAFF80)",
+  "row=true w=Hug h=Hug min_w=Hug max_w=Hug min_h=Hug max_h=Hug p=S0 px=S0 py=S0 pl=S0 pr=S0 pt=S0 pb=S0 m=S0 mx=S0 my=S0 ml=S0 mr=S0 mt=S0 mb=S0 gap=S0 align=AStart justify=JStart bg=Clear radius=Sharp border=B0 border_color=Clear dashed=true shadow=NoShadow clip=true opacity=O0",
+  "narrow{bg=Hover radius=Md} dark{bg=Hover radius=Md} selected{bg=Hover radius=Md} hovered{bg=Hover radius=Md} focused{bg=Hover radius=Md} pressed{bg=Hover radius=Md} disabled{bg=Hover radius=Md}",
+  "row h=S7 px=S2 radius=Lg hovered{bg=Hover}",
+  "row clip dashed w=Full",
+  "  row\n\tw=Grow(1.0)  h=Fixed(-2.5e3) ",
+  "w=Fixed(1_000) h=Fixed(.5) min_w=Fixed(12.) max_w=Pct(1e2) min_h=Fixed(2E-3) max_h=Fixed(+1)",
+  "bg=Exact(0X1aB2c3D4) border_color=Data(-9223372036854775808) shadow=Cast(-1, 2e1, 1_000)",
+  "bg=Over(A(Over(Bg, Card), O5), A(Fg, Exact(0.25))) radius=InnerOr(InnerOr(Exact(4)))",
+  "pressed{bg=Over(Card, A(Fg, O5)) opacity=O50} disabled{opacity=O40} narrow{p=S1 w=Full}",
+  "hovered{bg=Hover opacity=O50} hovered{bg=Accent}",
+  "hovered{clip} hovered{}",
+  "",
+  " ",
+  "\n\t",
+  "row\n  中文",
+  "row\n  w=Fixed(NaN)",
+  "w=Full 中",
+  "bg=A(Fg, O35)é",
+  "😀row",
+  "w=Fixed(1😀)",
+  "col",
+  "col=true",
+  "justify=JAround",
+  "radius=Corners(1, 2, 3, 4)",
+  "hovered{dark{bg=Bg}}",
+  "hovered{bg=Bg",
+  "bg=Bg}",
+  "w=Fixed(9007199254740993)",
+  "w=Fixed(1e23)",
+  "w=Fixed(1e-23)",
+  "w=Fixed(1e)",
+  "w=Fixed(-)",
+  "w=Fixed(0x10)",
+  "bg=Data(-9223372036854775809)",
+  "bg=Data(9223372036854775808)",
+  "bg=Data(0x)",
+  "bg=Exact(0xFFFFFFFFFFFFFFFFF)",
+  "row=maybe",
+  "w=Nope",
+  "px=S13",
+  "align=Middle",
+  "border=B3",
+  "shadow=Huge",
+  "opacity=O33",
+  "bg=Purple",
+  "radius=Round",
+  "w",
+  "w=",
+  "=Full",
+  "w=Full,h=Full",
+  "w=Full}",
+  "{",
+  "}",
+  "hovered",
+  "hovered{",
+  "hovered{}}",
+  "w=Grow(1.0",
+  "w=Grow 1.0)",
+  "bg=A(Fg O35)",
+  "bg=A(Fg,)",
+  "shadow=Cast(1,2)",
+  "w=Fixed(1.2.3)",
+  "w=Fixed(1e999999)",
+  "w=Fixed(00000000000000000000001)",
+]
+
+///|
+fn css_diff_same(text : String) -> Bool {
+  let got = css_read(text)
+  let want = ref_css_read(text)
+  let same = match (got, want) {
+    (Ok(a), Ok(b)) => a == b
+    (Err(a), Err(b)) => a == b
+    _ => false
+  }
+  if !same {
+    let g = match got { Ok(_) => "Ok"; Err(e) => e }
+    let w = match want { Ok(_) => "Ok"; Err(e) => e }
+    panic("css_read differs on \"\{text}\": got \{g}, want \{w}")
+  }
+  match got { Ok(_) => true; Err(_) => false }
+}
+
+///|
+test "css_read reads the corpus as the reader it replaced did" {
+  let mut ok = 0
+  for text in css_diff_corpus {
+    if css_diff_same(text) {
+      ok += 1
+    }
+  }
+  // how many of the corpus read: a slip that made both readers fail alike would still agree
+  debug_assert(ok == 51, "css corpus: \{ok} read")
+}
+
+///|
+test "css_read fails as the reader it replaced did, on every cut and edit of the corpus" {
+  let pieces = [" ", "\n", "}", "{", "(", ")", ",", "=", "-", "_", "0", "9", "x", "e", "S", "\u{0}", "中", "é", "😀", "w=Full"]
+  let mut n = 0
+  for text in css_diff_corpus {
+    let len = text.length()
+    let mut k = 0
+    while k <= len {
+      // whole characters only: a cut inside a UTF-8 sequence is not a String
+      let starts = k == len || (text.code_unit_at(k) & 0xC0) != 0x80
+      if starts {
+        css_diff_same(text.slice(0, k))
+        let mut next = k + 1
+        while next < len && (text.code_unit_at(next) & 0xC0) == 0x80 {
+          next += 1
+        }
+        if k < len {
+          css_diff_same(text.slice(0, k) + text.slice(next, len))
+        }
+        for piece in pieces {
+          css_diff_same(text.slice(0, k) + piece + text.slice(k, len))
+          n += 1
+        }
+      }
+      k += 1
+    }
+  }
+  debug_assert(n > 20000, "css edits: \{n}")
+}
