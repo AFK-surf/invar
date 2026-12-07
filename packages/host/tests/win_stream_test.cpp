@@ -1,13 +1,12 @@
 // packages/host/native/win_stream.cpp while the renderer's device is torn down (a driver reset, TDR: between
 // win_device_teardown and win_device_rebuild, mb_render_device() and mb_render_context() are NULL), on Windows (MSVC
 // Developer Command Prompt, D3D11 WARP):
-//   cl /nologo /O2 /EHsc /W3 /WX /utf-8 /D_CRT_SECURE_NO_WARNINGS /Ipackages\host\native ^
+//   cl /nologo /O2 /EHsc /W3 /WX /utf-8 /D_CRT_SECURE_NO_WARNINGS /Ipackages\host\native /Ipackages\host\compat ^
 //     packages\host\tests\win_stream_test.cpp /Fe:win_stream_test.exe /link d3d11.lib dxgi.lib dcomp.lib ole32.lib
 //   win_stream_test.exe
 // Verifies that a stream's system video layer (chain_ready, layer_present), its remote pointer (pointer_put) and
 // mb_stream_grab back off without touching a NULL device or context, and pick up again once the device is back: the
 // layer's swap chain made and presented, the pointer's surface made, the grab handed its rows.
-#define MB_NO_MOONBIT_H 1
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
 #endif
@@ -21,9 +20,17 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int32_t Moonbit_array_length(const void *) { return 0; }
-static const uint16_t *moonbit_make_string_raw(int32_t n) {
-  return (const uint16_t *)calloc((size_t)(n > 0 ? n : 0) + 1, sizeof(uint16_t));
+#include "moonbit.h"
+
+extern "C" {
+// A string with its length in the 8-byte header Moonbit_array_length reads.
+moonbit_string_t moonbit_make_string_raw(int32_t len) {
+  uint32_t *p = (uint32_t *)calloc(1, 8 + sizeof(uint16_t) * ((size_t)(len > 0 ? len : 0) + 1));
+  if (!p) abort();
+  p[0] = (uint32_t)len;
+  p[1] = 1;
+  return (moonbit_string_t)(p + 2);
+}
 }
 
 // the renderer as a test makes it: its device and context (NULL: torn down), its composition
