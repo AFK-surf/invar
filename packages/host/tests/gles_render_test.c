@@ -2610,6 +2610,8 @@ int main(void) {
         gl_layer_destroy(LOOM_C);
         gl_f16_rt_ok = saved_f16_ok;
         CHECK(glGetError() == GL_NO_ERROR);
+        CHECK(mb_render_take_gpu_error() == 1);
+        CHECK(mb_render_take_gpu_error() == 0);
         if (failed == f0) {
           printf("gles_render: custom_shader_f16_oom_guard ok\n");
         }
