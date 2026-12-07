@@ -323,9 +323,8 @@ static BOOL decode_raw_bgra(int iid, const uint8_t *d, size_t n, int max_px) {
   return YES;
 }
 
-int32_t mb_host_image_load_bytes(moonbit_bytes_t data, int32_t max_px) {
-  size_t len = (size_t)Moonbit_array_length(data);
-  NSData *d = [NSData dataWithBytes:data length:len];
+int32_t mb_host_image_load_raw_bytes(const uint8_t *data, size_t len, int32_t max_px) {
+  NSData *d = (data && len > 0) ? [NSData dataWithBytes:data length:len] : [NSData data];
   return start(^(int iid) {
     const uint8_t *bytes = (const uint8_t *)d.bytes;
     BOOL handled = decode_raw_premul(iid, bytes, len, max_px);
@@ -336,6 +335,10 @@ int32_t mb_host_image_load_bytes(moonbit_bytes_t data, int32_t max_px) {
       decode(iid, CGImageSourceCreateWithData((__bridge CFDataRef)d, NULL), max_px);
     }
   });
+}
+
+int32_t mb_host_image_load_bytes(moonbit_bytes_t data, int32_t max_px) {
+  return mb_host_image_load_raw_bytes(data, (size_t)Moonbit_array_length(data), max_px);
 }
 
 int32_t mb_host_image_info(int32_t iid, double *out) {

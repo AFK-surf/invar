@@ -465,13 +465,17 @@ int32_t mb_host_image_load(moonbit_string_t s, int32_t max_px) {
   return start(j);
 }
 
-int32_t mb_host_image_load_bytes(moonbit_bytes_t data, int32_t max_px) {
+int32_t mb_host_image_load_raw_bytes(const uint8_t *data, size_t len, int32_t max_px) {
   Job *j = (Job *)calloc(1, sizeof(Job));
   j->max_px = max_px;
-  j->len = Moonbit_array_length(data);
+  j->len = len;
   j->data = (uint8_t *)malloc(j->len ? j->len : 1);
-  memcpy(j->data, data, j->len);
+  if (j->len && data) memcpy(j->data, data, j->len);
   return start(j);
+}
+
+int32_t mb_host_image_load_bytes(moonbit_bytes_t data, int32_t max_px) {
+  return mb_host_image_load_raw_bytes(data, (size_t)Moonbit_array_length(data), max_px);
 }
 
 int32_t mb_host_image_info(int32_t id, double *out) {
