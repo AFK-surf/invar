@@ -9,6 +9,7 @@
 #include <stdio.h>
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#define MB_RENDER_TEST_HOOKS 1
 #import "apple_render.m"
 #pragma clang diagnostic pop
 
@@ -20,6 +21,7 @@ int mb_views_count(void) { return 0; }
 void mb_views_draw_under(CGContextRef ctx, double scale) { (void)ctx, (void)scale; }
 void mb_text_set_scale(double scale) { (void)scale; }
 void mb_text_flush_ahead(void) {}
+void mb_host_gpu_failed(void) {}
 
 static int failed;
 
@@ -82,6 +84,13 @@ int main(void) {
     }
     CAMetalLayer *layer = [CAMetalLayer layer];
     mb_render_init(layer);
+    // Keep drawable acquisition and in-flight frame waits deterministic without an attached window
+    // under heavily loaded virtualized CI runners (production defaults remain 500ms / 150ms / 1500ms).
+    layer.allowsNextDrawableTimeout = NO;
+    inflight_wait_frame_ms = 10000;
+    inflight_wait_tx_ms = 10000;
+    inflight_wait_drain_ms = 10000;
+    inflight_wait_atlas_ms = 10000;
     mb_render_set_size(400, 300, 2);
     mb_render_set_fixed_dt(1.0 / 120.0);
     // a glyph: 16 x 16 texels covered whole at the words' atlas's corner
