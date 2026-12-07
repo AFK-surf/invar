@@ -140,3 +140,288 @@ test "View::cut_middle: Tree::shorter_in computes middle truncation from laid-ou
 
   t.dispose()
 }
+
+///|
+test "words_middle_cut: slash and backslash file paths preserve basename when room allows, else fall back cleanly" {
+  let check = fn(cond : Bool, msg : String) {
+    if !cond {
+      abort(msg)
+    }
+  }
+  let fit_clusters = fn(max_c : Int) -> (String) -> Bool {
+    fn(s : String) -> Bool { cluster_count(s) <= max_c }
+  }
+  let p = "/Users/lin/project/packages/editor/src/document_layout_node.pion"
+  // "/document_layout_node.pion" is 26 clusters; at budget 36, head gets 36 - 1 - 26 = 9 clusters ("/Users/li")
+  let mid = words_middle_cut(p, fit_clusters(36))
+  check(
+    mid == "/Users/li\u{2026}/document_layout_node.pion",
+    "expected full basename preserved at 36 clusters, got: " + mid,
+  )
+  // Minimum path-aware fit requires >= 3 head clusters ("/Us") + "…" + "/document_layout_node.pion" (26) = 30 clusters
+  let tight = words_middle_cut(p, fit_clusters(30))
+  check(
+    tight == "/Us\u{2026}/document_layout_node.pion",
+    "expected /Us…/document_layout_node.pion at 30 clusters, got: " + tight,
+  )
+  // Below 30 clusters (e.g. 28) does NOT collapse head to a 1-char "/…/" stub; falls back to extension-preserving cut
+  let below_head_min = words_middle_cut(p, fit_clusters(28))
+  check(
+    below_head_min.starts_with("/Users/lin/") && below_head_min.ends_with(".pion") && !below_head_min.starts_with("/\u{2026}") && cluster_count(below_head_min) <= 28,
+    "expected readable head fallback at 28 clusters, got: " + below_head_min,
+  )
+  // URL probe: at budget 30, never collapses host to "h…/getting-started?tab=install"
+  let url = "https://example.com/docs/guides/getting-started?tab=install"
+  let url_cut = words_middle_cut(url, fit_clusters(30))
+  check(
+    url_cut.starts_with("https://") && url_cut.contains("\u{2026}") && cluster_count(url_cut) <= 30,
+    "URL must keep readable scheme/host prefix at 30 clusters, got: " + url_cut,
+  )
+  // Narrower budget falls back cleanly to extension-preserving middle cut
+  let narrow = words_middle_cut(p, fit_clusters(18))
+  check(
+    narrow == "/Users\u{2026}t_node.pion",
+    "expected extension-preserving fallback at 18 clusters, got: " + narrow,
+  )
+  let dir = "/var/data/builds/release/output/"
+  let dir_cut = words_middle_cut(dir, fit_clusters(16))
+  check(
+    dir_cut.starts_with("/var/") && dir_cut.contains("\u{2026}") && dir_cut.ends_with("/output/") && cluster_count(dir_cut) <= 16,
+    "expected trailing-slash dir preserved, got: " + dir_cut,
+  )
+  let win = "C:\\Users\\lin\\projects\\engine\\src\\main.pion"
+  let win_cut = words_middle_cut(win, fit_clusters(20))
+  check(
+    win_cut.starts_with("C:\\Users") && win_cut.contains("\u{2026}") && win_cut.ends_with("\\main.pion") && cluster_count(win_cut) <= 20,
+    "expected backslash basename preserved, got: " + win_cut,
+  )
+  let prose = "Alpha / Beta / Gamma long heading title"
+  let prose_cut = words_middle_cut(prose, fit_clusters(20))
+  check(
+    prose_cut.starts_with("Alpha") && prose_cut.contains("\u{2026}") && !prose_cut.contains("\u{2026}/ ") && cluster_count(prose_cut) <= 20,
+    "prose slash should use balanced cut, got: " + prose_cut,
+  )
+  let tiny = words_middle_cut("a/b", fit_clusters(2))
+  check(
+    cluster_count(tiny) <= 2,
+    "tiny path must respect budget 2, got: " + tiny,
+  )
+}
+
+///|
+test "View::cut_middle: works on single-span and multi-span words_runs preserving mono styling and reacts cleanly" {
+  let check = fn(cond : Bool, msg : String) {
+    if !cond {
+      abort(msg)
+    }
+  }
+  let box_w = signals::signal(360.0)
+  let enable = signals::signal(true)
+  let path_sig = signals::signal("/Users/lin/project/packages/editor/src/document_layout_node.pion")
+  let marks_sig : signals::Signal[Array[RunsMark]] = signals::signal([])
+  let picked_sig : signals::Signal[(Int, Int)] = signals::signal((0, 0))
+  let mut single_at = -1
+  let mut multi_at = -1
+  let mut suffix_at = -1
+  let mut linked_at = -1
+
+  let mono_measure_runs = fn(runs : Array[text::Run], _look : WordsLook, _rlook : RunsLook, _max_w : Double, _scale : Double) -> (Double, Double) {
+    let mut n = 0
+    for r in runs {
+      n += cluster_count(r.text)
+    }
+    (n.to_double() * 10.0, 20.0)
+  }
+
+  let t = Tree::new(
+    fn(root : View) {
+      root.width(Live::By(fn() { Some(box_w.get()) })).height(Live::Is(Some(120.0)))
+      let _ = root.box(fn(s : View) {
+        s
+          .words_runs(
+            Live::By(fn() { [text::span(path_sig.get(), mono=true, color=0xFF334455L)] }),
+            look=WordsLook::of(14.0, wrap=false),
+          )
+          .runs_marks(Live::By(fn() { marks_sig.get() }))
+          .runs_picked(Live::By(fn() { picked_sig.get() }))
+          .width(Live::By(fn() { Some(box_w.get()) }))
+          .cut_middle(Live::By(fn() { enable.get() }))
+          |> ignore
+        single_at = s.at
+      })
+      let _ = root.box(fn(m : View) {
+        m
+          .words_runs(
+            Live::By(fn() {
+              [
+                text::span("Read", color=0xFF111111L),
+                text::span("  " + path_sig.get(), mono=true, color=0xFF666666L),
+              ]
+            }),
+            look=WordsLook::of(14.0, wrap=false),
+          )
+          .width(Live::By(fn() { Some(box_w.get()) }))
+          .cut_middle(Live::By(fn() { enable.get() }))
+          |> ignore
+        multi_at = m.at
+      })
+      let _ = root.box(fn(sf : View) {
+        sf
+          .words_runs(
+            Live::By(fn() {
+              [
+                text::span(path_sig.get(), mono=true, color=0xFF224466L),
+                text::span(" (3)", color=0xFF888888L),
+              ]
+            }),
+            look=WordsLook::of(14.0, wrap=false),
+          )
+          .width(Live::By(fn() { Some(box_w.get()) }))
+          .cut_middle(Live::By(fn() { enable.get() }))
+          |> ignore
+        suffix_at = sf.at
+      })
+      let _ = root.box(fn(lk : View) {
+        lk
+          .words_runs(
+            Live::By(fn() {
+              [text::span(path_sig.get(), mono=true, color=0xFF0055FFL, link="https://example.com")]
+            }),
+            look=WordsLook::of(14.0, wrap=false),
+          )
+          .width(Live::By(fn() { Some(box_w.get()) }))
+          .cut_middle(Live::By(fn() { enable.get() }))
+          |> ignore
+        linked_at = lk.at
+      })
+    },
+    measure_runs=mono_measure_runs,
+  )
+
+  check(single_at != multi_at && multi_at != suffix_at && suffix_at != linked_at, "all test nodes must be distinct")
+
+  let drawn_text_for = fn(color : Int64) -> String {
+    for d in t.drawn() {
+      for r in d.runs {
+        if r.color == color {
+          return r.text
+        }
+      }
+    }
+    ""
+  }
+
+  box_w.set(360.0)
+  t.frame(360.0, 120.0, now=10.0)
+  match t.nodes[single_at].look.extra_part.runs_drawn {
+    Some(rs) => {
+      check(rs.length() == 1 && rs[0].mono && rs[0].color == 0xFF334455L, "single-span must preserve mono and color")
+      check(
+        rs[0].text == "/Users/li\u{2026}/document_layout_node.pion",
+        "single-span unexpected text: " + rs[0].text,
+      )
+    }
+    None => check(false, "single-span words_runs must populate runs_drawn when narrower than full width")
+  }
+  check(t.words_cut_at(single_at), "words_cut_at must report true when runs_drawn is active")
+  check(
+    drawn_text_for(0xFF334455L) == "/Users/li\u{2026}/document_layout_node.pion",
+    "t.drawn() fast path must surface runs_drawn",
+  )
+  let c_single = t.nodes[single_at].read_content()
+  check(
+    c_single.runs.length() == 1 && c_single.runs[0].text == "/Users/li\u{2026}/document_layout_node.pion",
+    "read_content must surface runs_drawn",
+  )
+
+  // Multi-span with leading label: 36 - 4 ("Read") - 2 ("  ") = 30 -> "/Us…/document_layout_node.pion"
+  match t.nodes[multi_at].look.extra_part.runs_drawn {
+    Some(rs) => {
+      check(rs.length() == 2 && rs[0].text == "Read" && !rs[0].mono && rs[0].color == 0xFF111111L, "multi-span prefix must stay intact")
+      check(
+        rs[1].mono && rs[1].color == 0xFF666666L && rs[1].text == "  /Us\u{2026}/document_layout_node.pion",
+        "multi-span trailing run must keep leading separator, mono, color, and basename, got: " + rs[1].text,
+      )
+    }
+    None => check(false, "multi-span words_runs must populate runs_drawn when prefix+… fits")
+  }
+
+  // Multi-span with short trailing badge " (3)": truncates the longest run (index 0) and keeps " (3)" intact
+  match t.nodes[suffix_at].look.extra_part.runs_drawn {
+    Some(rs) => {
+      check(rs.length() == 2 && rs[1].text == " (3)", "short trailing suffix run must remain intact")
+      check(
+        rs[0].mono && rs[0].text == "/User\u{2026}/document_layout_node.pion",
+        "longest run must be middle-truncated when followed by short suffix, got: " + rs[0].text,
+      )
+    }
+    None => check(false, "multi-span with short suffix must populate runs_drawn")
+  }
+
+  // Linked run must NOT use runs_drawn so link hit-test coordinates stay aligned with drawn text
+  check(t.nodes[linked_at].look.extra_part.runs_drawn is Option::None, "linked runs must skip runs_drawn")
+  check(
+    drawn_text_for(0xFF0055FFL) == "/Users/lin/project/packages/editor/src/document_layout_node.pion",
+    "linked runs must draw original untruncated text",
+  )
+
+  // Adding runs_marks in .Paint (no layout/width change!) must immediately fall back to original runs so highlight offsets align
+  let mark = RunsMark::{ from: 1, to: 6, ground: 0xFFFFE066L, line: 0L, line_w: 0.0, round: 2.0, starts: true, ends: true }
+  marks_sig.set([mark])
+  t.frame(360.0, 120.0, now=15.0)
+  check(
+    drawn_text_for(0xFF334455L) == "/Users/lin/project/packages/editor/src/document_layout_node.pion",
+    "active runs_marks must surface original runs in t.drawn() without relayout",
+  )
+  check(
+    t.nodes[single_at].read_content().runs[0].text == "/Users/lin/project/packages/editor/src/document_layout_node.pion",
+    "active runs_marks must surface original runs in read_content() without relayout",
+  )
+  check(t.words_cut_at(single_at), "words_cut_at remains true via overflow measurement when runs_marks falls back")
+  marks_sig.set([])
+  t.frame(360.0, 120.0, now=16.0)
+  check(
+    drawn_text_for(0xFF334455L) == "/Users/li\u{2026}/document_layout_node.pion",
+    "clearing runs_marks must restore runs_drawn immediately",
+  )
+
+  // Active runs_picked selection in .Paint must likewise fall back to original runs, then restore on clear
+  picked_sig.set((2, 10))
+  t.frame(360.0, 120.0, now=17.0)
+  check(
+    drawn_text_for(0xFF334455L) == "/Users/lin/project/packages/editor/src/document_layout_node.pion",
+    "active runs_picked must surface original runs in t.drawn()",
+  )
+  check(
+    t.nodes[single_at].read_content().runs[0].text == "/Users/lin/project/packages/editor/src/document_layout_node.pion",
+    "active runs_picked must surface original runs in read_content()",
+  )
+  picked_sig.set((0, 0))
+  t.frame(360.0, 120.0, now=18.0)
+  check(
+    drawn_text_for(0xFF334455L) == "/Users/li\u{2026}/document_layout_node.pion",
+    "clearing runs_picked must restore runs_drawn immediately",
+  )
+
+  // Ultra-narrow width (40px = 4 clusters): "Read" + "  " + "…" = 7 > 4 -> multi-span clears runs_drawn for normal tail ellipsis
+  box_w.set(40.0)
+  t.frame(40.0, 120.0, now=20.0)
+  check(t.nodes[multi_at].look.extra_part.runs_drawn is Option::None, "multi-span must clear runs_drawn when even prefix + … exceeds width")
+
+  box_w.set(360.0)
+  enable.set(false)
+  t.frame(360.0, 120.0, now=30.0)
+  check(t.nodes[single_at].look.extra_part.runs_drawn is Option::None, "disabling cut_middle must clear single runs_drawn")
+  check(t.nodes[multi_at].look.extra_part.runs_drawn is Option::None, "disabling cut_middle must clear multi runs_drawn")
+
+  enable.set(true)
+  t.frame(360.0, 120.0, now=40.0)
+  check(t.nodes[single_at].look.extra_part.runs_drawn is Some(_), "re-enabling must restore single runs_drawn")
+  check(t.nodes[multi_at].look.extra_part.runs_drawn is Some(_), "re-enabling must restore multi runs_drawn")
+  path_sig.set("src/main.pion")
+  t.frame(360.0, 120.0, now=50.0)
+  check(t.nodes[single_at].look.extra_part.runs_drawn is Option::None, "short path must clear single runs_drawn")
+  check(t.nodes[multi_at].look.extra_part.runs_drawn is Option::None, "short path must clear multi runs_drawn")
+
+  t.dispose()
+}

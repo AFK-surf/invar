@@ -116,7 +116,10 @@ fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content 
     turn_drawn: n.look.extra_part.turn_drawn,
     adaptive_ink: n.look.extra_part.adaptive_ink,
     words_look: n.look.words_look,
-    runs: n.look.extra_part.runs,
+    runs: match n.look.extra_part.runs_drawn {
+      Some(r) if runs_drawn_allowed(n.look.extra_part) => r
+      _ => n.look.extra_part.runs
+    },
     runs_look: n.look.extra_part.runs_look,
     runs_pressed: n.look.extra_part.runs_pressed,
     runs_picked: n.look.extra_part.runs_picked,
@@ -318,6 +321,7 @@ fn Look::image_mut(self : Look) -> LookImage {
 #derive(Eq)
 struct LookExtra {
   mut runs : Array[text::Run]
+  mut runs_drawn : Option[Array[text::Run]]
   mut runs_look : RunsLook
   mut runs_pressed : Int
   mut runs_picked : (Int, Int)
@@ -368,6 +372,7 @@ let default_look_extra : LookExtra = LookExtra::fresh()
 fn LookExtra::fresh() -> LookExtra {
   LookExtra::{
     runs: [],
+    runs_drawn: Option::None,
     runs_look: runs_plain,
     runs_pressed: -1,
     runs_picked: (0, 0),
@@ -2211,6 +2216,29 @@ fn Node::set_look_runs(self : Node, v : Array[text::Run]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v.length() > 0 {
     self.preserve_content()
     self.look_mut().extra_mut().runs = v
+  }
+}
+
+///|
+fn runs_has_link(runs : Array[text::Run]) -> Bool {
+  for r in runs {
+    if r.link != "" {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn runs_drawn_allowed(ext : LookExtra) -> Bool {
+  ext.runs_marks.is_empty() && ext.runs_picked.0 == ext.runs_picked.1 && !runs_has_link(ext.runs)
+}
+
+///|
+fn Node::set_look_runs_drawn(self : Node, v : Option[Array[text::Run]]) -> Unit {
+  if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
+    self.preserve_content()
+    self.look_mut().extra_mut().runs_drawn = v
   }
 }
 
