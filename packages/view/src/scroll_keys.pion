@@ -65,17 +65,22 @@ fn Tree::scroll_under_pointer(self : Tree) -> Option[Int] {
   let now = self.logic_said()
   let found : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
   // (of what takes input there, as a wheel finds it: what is only drawn over it (a bar's glass) passed)
-  self.each_drawn_scaled(fn(c, cx, cy, _, s) {
-    if self.finger_on(c, cx, cy, s, px, py, now, tracked=false) {
-      let n = self.nodes[c.id.at]
+  self.each_drawn_nodes_in_order(fn(_, _, node_at, cx, cy, _, s, _, _) {
+    let n0 = self.nodes[node_at]
+    let cid = n0.drawn_id()
+    let cw = n0.drawn_w()
+    let ch = n0.drawn_h()
+    if self.finger_on_at(cid, cw, ch, cx, cy, s, px, py, now, tracked=false) {
+      let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
       if n.input.on_wheel is Some(_) ||
       n.input.on_drag is Some(_) ||
       n.input.on_press is Some(_) ||
       n.input.top_row ||
-      (n.hosted && signals::untracked(fn() { (self.old_there)(c.id, px, py) })) {
-        found.v = Some(c.id.at)
+      (n.hosted && signals::untracked(fn() { (self.old_there)(cid, px, py) })) {
+        found.v = Some(cid.at)
       }
     }
+    false
   })
   guard found.v is Some(i) else { return Option::None }
   let mut q = i

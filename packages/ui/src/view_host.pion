@@ -2019,6 +2019,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let unveiling : Array[RevealAt] = []
   // (lifted nodes currently dissolving/reassembling as particles: @view.Tree::lift_particle_of, ParticleAt)
   let has_particles = dr.mode != mode_hits && tree.has_particle_flights()
+  let has_clip_outs = !view::clip_outs_kept().is_empty()
   let particling : Array[ParticleAt] = []
   let fast_fade_scopes : Array[(Int, view::NodeId, Int)] = []
   let close_fast_fade = fn(next : Option[view::NodeId]) {
@@ -2661,6 +2662,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
     if (rare_open.v & rm_ride_block) == 0 &&
     clip_out_top() < 0 &&
+    (!has_clip_outs || tree.clip_out_of(cid) is Option::None) &&
     lens_open.is_empty() &&
     glass_paint.ink_r == 0.0 &&
     nav_veil is None &&
@@ -3345,21 +3347,23 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         None => ()
       }
     }
-    match tree.clip_out_of(cid) {
-      Some((cx, cy, ow0, oh0, cr)) if ow0 > 0.0 && oh0 > 0.0 => {
-        ride_spoil()
-        match list_riding.v {
-          Some(l) => l.spoiled = true
-          Option::None => ()
+    if has_clip_outs {
+      match tree.clip_out_of(cid) {
+        Some((cx, cy, ow0, oh0, cr)) if ow0 > 0.0 && oh0 > 0.0 => {
+          ride_spoil()
+          match list_riding.v {
+            Some(l) => l.spoiled = true
+            Option::None => ()
+          }
+          let ow = ow0 * s
+          let oh = oh0 * s
+          let rr = dmin(dmax(cr * s, 0.0), dmin(ow, oh) * 0.5)
+          let sm = paint::smoothness(rr, dmin(ow, oh) * 0.5)
+          push_clip_out(x + cx * s, y + cy * s, x + (cx + ow0) * s, y + (cy + oh0) * s, rr, sm)
+          clipping_out.push(cid)
         }
-        let ow = ow0 * s
-        let oh = oh0 * s
-        let rr = dmin(dmax(cr * s, 0.0), dmin(ow, oh) * 0.5)
-        let sm = paint::smoothness(rr, dmin(ow, oh) * 0.5)
-        push_clip_out(x + cx * s, y + cy * s, x + (cx + ow0) * s, y + (cy + oh0) * s, rr, sm)
-        clipping_out.push(cid)
+        _ => ()
       }
-      _ => ()
     }
     // (what it draws, and an old view it hosts, faded out towards the edges of each that holds it so, each pixel by
     // where it is; then what it holds towards its own, not its own drawing: View::fades)
@@ -3777,8 +3781,9 @@ fn push_node_clip_at(p : view::PaintNode, ground_drawn : view::GroundShape, x : 
 }
 
 ///|
-/// What node `c` draws itself where the tree is painted (`Ctx::tree_shot_paint`), delegating to the single-source
-/// `Ctx::view_drawn_at` implementation.
+/// Thin `view::Content` facade for single-node painting (`Ctx::tree_shot_paint`), delegating to the
+/// single-source `Ctx::view_drawn_at` implementation (`Ctx::view_paint` calls `view_drawn_at` directly
+/// with its reusable `PaintNode` cursor).
 fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true) -> Int64 {
   self.view_drawn_at(tree, view::PaintNode::of_content(c), x, y, a, s, ux, uy, turn, ground_drawn, allow_snap=allow_snap)
 }
@@ -7675,9 +7680,7 @@ fn view_input_taken() -> Int {
 /// Whether a press at (x, y) (`pressed`; else the pointer there) is on a hit target of the old frame's that is no old
 /// view's (what it put over all of it at its root: its overlays, a modal's ground among them), as a press finds one, and
 /// nothing of the window's tree over that layer in the window's stack of layers takes it there first (old_layer_takes).
-fn old_root_hit(c : Ctx, x : Double, y : Double, pressed? : Bool) -> Bool {
-  let pressed = pressed.unwrap_or(true)
-
+fn old_root_hit(c : Ctx, x : Double, y : Double, pressed~ : Bool = true) -> Bool {
   let k = if pressed {
     // (on the window's tree's top row, the old views' targets under it passed over: what of its root reaches from
     // round it there (the window's buttons from 2 off) as it did over an old view's top row, which held them)

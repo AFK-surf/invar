@@ -1929,7 +1929,11 @@ pub fn Tree::each_drawn_paint_ord(
 ///|
 /// Reusable per-walk scalar view of a committed node delivered by `Tree::each_drawn_paint_nodes_ord`.
 /// Avoids materializing a 512 B `Content` struct per node while keeping every hot field readable in
-/// one instruction without cross-package getter calls. Valid only during the visitor callback.
+/// one instruction without cross-package getter calls.
+///
+/// Visitor contract: treat `PaintNode` as strictly read-only and ephemeral — fields are `pub mut`
+/// solely so `packages/view` can overwrite the single cursor in place across nodes; callers MUST NOT
+/// mutate its fields or retain a reference to it past the visitor callback return.
 pub struct PaintNode {
   pub mut at : Int
   pub mut id : NodeId

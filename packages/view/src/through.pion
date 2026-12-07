@@ -89,23 +89,28 @@ fn Tree::target_under(self : Tree, id : NodeId, x : Double, y : Double) -> (Targ
   let at = self.logic_said()
   let found : Array[Target] = []
   let past = signals::ref_new(false)
-  self.each_drawn_scaled(fn(c, cx, cy, _, s) {
-    if past.v || self.holds(id, c.id) {
+  self.each_drawn_nodes_in_order(fn(_, _, node_at, cx, cy, _, s, _, _) {
+    let n0 = self.nodes[node_at]
+    let cid = n0.drawn_id()
+    if past.v || self.holds(id, cid) {
       past.v = true
-      return
+      return false
     }
-    if self.finger_on(c, cx, cy, s, x, y, at, tracked=false) {
-      let n = self.nodes[c.id.at]
+    let cw = n0.drawn_w()
+    let ch = n0.drawn_h()
+    if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, at, tracked=false) {
+      let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
       if n.input.on_drag is Some(_) {
-        found.push(Target::Dragged(c.id))
+        found.push(Target::Dragged(cid))
       } else if n.input.on_press is Some(_) {
-        found.push(Target::Pressed(c.id))
+        found.push(Target::Pressed(cid))
       } else if n.hosted {
-        found.push(Target::Hosted(c.id))
+        found.push(Target::Hosted(cid))
       } else if n.input.top_row {
-        found.push(Target::TopRow(c.id))
+        found.push(Target::TopRow(cid))
       }
     }
+    false
   })
   // (what takes it there of what was found, as the host says it: as the tree finds it anywhere, Tree::chosen)
   match self.chosen(found, x, y) {
