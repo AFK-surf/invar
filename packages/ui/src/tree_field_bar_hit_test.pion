@@ -5,6 +5,7 @@
 
 import "halt"
 import "collections"
+import "hostapi"
 import "view"
 
 fn tfb_check(cond : Bool, msg : String) -> Unit {
@@ -266,5 +267,57 @@ test "ui: hovering a tree field scrollbar thumb lights the rendered thumb instan
     tfb_check(a_lit > 0.39 && a_lit < 0.50, "field \{i}: hovered thumb must render lit near 0.45 alpha, got \{a_lit}")
     tfb_check(a_lit > a_unlit + 0.14, "field \{i}: hovered thumb alpha (\{a_lit}) must exceed unhovered (\{a_unlit})")
   }
+  t.dispose()
+}
+
+test "ui: 0.5x scaled tree field scrollbar divides top and bottom bar clearance by float_scale" {
+  let f = Field::new(text=tfb_lines(40))
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0)))
+      root.box(fn(holder) {
+        let _ = holder.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0))).scale(view::Live::Is(0.5))
+        let fld = field(holder, f, font_size=14.0, line=20.0, max_lines=12, trim=false, label="Scaled")
+        ids.push(fld.id())
+      })
+    },
+    w=320.0,
+    h=240.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+  )
+  // Holder scales 0.5x about its center (y=120), so the drawn field spans window y=[60, 180].
+  // System bars top=84 and bottom=78 overlap it by 24pt at the top and 18pt at the bottom.
+  t.post(
+    hostapi::system_channel,
+    "{\"bars\":{\"top\":84,\"bottom\":78,\"left\":0,\"right\":0}}",
+  )
+  t.frame(ms=16.0)
+  tfb_check(ids.length() == 1, "scaled field mounted")
+  let c = g()
+  let b = collections::opt_unwrap(c.bar_drawn(tree_said_id(ids[0])))
+  // side_bar divides window clearance (24pt / 18pt) by float_scale=0.5 before bar_drawn_at multiplies back by 0.5.
+  // Without float_scale division, drawn top_in/foot_in would collapse to half (12pt / 9pt).
+  let want_top = dmax(0.0, 84.0 - b.y0)
+  let want_foot = dmax(0.0, b.y1 - (240.0 - 78.0))
+  tfb_check(want_top > 20.0, "test setup must overlap top system bar (y0=\{b.y0}, want_top=\{want_top})")
+  tfb_check(want_foot > 14.0, "test setup must overlap bottom system bar (y1=\{b.y1}, want_foot=\{want_foot})")
+  tfb_check(
+    (b.top_in - want_top).abs() < 0.75,
+    "0.5x scaled bar top_in must match window clearance \{want_top}, got \{b.top_in}",
+  )
+  tfb_check(
+    (b.foot_in - want_foot).abs() < 0.75,
+    "0.5x scaled bar foot_in must match window clearance \{want_foot}, got \{b.foot_in}",
+  )
+  tfb_check(
+    b.ty >= b.y0 + want_top - 0.01,
+    "0.5x scaled thumb top (\{b.ty}) must clear top bar (\{b.y0 + want_top})",
+  )
+  tfb_check(
+    b.ty + b.th <= b.y1 - want_foot + 0.01,
+    "0.5x scaled thumb bottom (\{b.ty + b.th}) must clear bottom bar (\{b.y1 - want_foot})",
+  )
   t.dispose()
 }

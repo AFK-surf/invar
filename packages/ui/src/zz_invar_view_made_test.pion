@@ -295,3 +295,123 @@ test "needs_content gate preserves bones text bars and words_halo instances in r
   vm_check(checked_zero_shadow, "must visit zero-blur shadow node")
   t.dispose()
 }
+
+test "has_notch_at guard writes View::notch parameters to rendered ViewBlock inst[21..23] and clears when removed" {
+  let has_notch : signals::Signal[Bool] = signals::signal(true)
+  let box_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(120.0)))
+      let _ = root.box(fn(v : view::View) {
+        box_id.v = Some(v.id())
+        let _ = v
+          .width(view::Live::Is(Some(140.0)))
+          .height(view::Live::Is(Some(44.0)))
+          .ground(view::Live::Is(0x224466FFL))
+          .radius(view::Live::Is(8.0))
+          .notch(view::Live::By(fn() {
+            if has_notch.get() {
+              (3.0, 12.0, 4.0)
+            } else {
+              (0.0, 0.0, 0.0)
+            }
+          }))
+      })
+    },
+    w=240.0,
+    h=120.0,
+  )
+  t.frame()
+  let id = match box_id.v { Some(id) => id, Option::None => { vm_check(false, "notch box_id"); return } }
+  let blk_on = match view_blocks.get_at(id.at, id.gen) {
+    Some(b) => b
+    Option::None => { vm_check(false, "expected cached ViewBlock with notch enabled"); return }
+  }
+  vm_check(blk_on.inst.length() >= inst_size, "notch box must emit at least one instance")
+  vm_check(
+    (blk_on.inst[21].to_double() - 3.0).abs() < 0.001 &&
+      (blk_on.inst[22].to_double() - 12.0).abs() < 0.001 &&
+      (blk_on.inst[23].to_double() - 4.0).abs() < 0.001,
+    "rendered ViewBlock inst[21..23] must carry View::notch (3.0, 12.0, 4.0)",
+  )
+  has_notch.set(false)
+  t.frame()
+  let blk_off = match view_blocks.get_at(id.at, id.gen) {
+    Some(b) => b
+    Option::None => { vm_check(false, "expected cached ViewBlock with notch cleared"); return }
+  }
+  vm_check(blk_off.inst.length() >= inst_size, "cleared notch box must still emit its ground instance")
+  vm_check(
+    blk_off.inst[21].to_double() == 0.0 &&
+      blk_off.inst[22].to_double() == 0.0 &&
+      blk_off.inst[23].to_double() == 0.0,
+    "clearing View::notch must reset rendered ViewBlock inst[21..23] to (0.0, 0.0, 0.0)",
+  )
+  t.dispose()
+}
+
+test "has_words_edge_at guard emits 9x glyph instances for View::words_edge and returns to 1x when cleared" {
+  let has_edge : signals::Signal[Bool] = signals::signal(false)
+  let text_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(120.0)))
+      let _ = root.box(fn(v : view::View) {
+        text_id.v = Some(v.id())
+        let _ = v
+          .width(view::Live::Is(Some(140.0)))
+          .height(view::Live::Is(Some(32.0)))
+          .words(view::Live::Is("Hi"), look=view::WordsLook::of(14.0, wrap=false))
+          .ink(view::Live::Is(0x223344FFL))
+          .words_edge(view::Live::By(fn() {
+            if has_edge.get() {
+              (1.5, 0xFF0000FFL)
+            } else {
+              (0.0, 0L)
+            }
+          }))
+      })
+    },
+    w=240.0,
+    h=120.0,
+  )
+  t.frame()
+  let id = match text_id.v { Some(id) => id, Option::None => { vm_check(false, "words_edge text_id"); return } }
+  let blk_plain = match view_blocks.get_at(id.at, id.gen) {
+    Some(b) => b
+    Option::None => { vm_check(false, "expected cached ViewBlock for plain text"); return }
+  }
+  let base_insts = blk_plain.inst.length() / inst_size
+  vm_check(base_insts > 0, "plain text must emit glyph instances")
+  has_edge.set(true)
+  t.frame()
+  let blk_edge = match view_blocks.get_at(id.at, id.gen) {
+    Some(b) => b
+    Option::None => { vm_check(false, "expected cached ViewBlock with words_edge enabled"); return }
+  }
+  let edge_insts = blk_edge.inst.length() / inst_size
+  vm_check(
+    edge_insts == base_insts * 9,
+    "words_edge must emit 8 outline passes + 1 fill pass (9x base_insts=\{base_insts}), got \{edge_insts}",
+  )
+  // First emitted instance belongs to the 8-way outline pass in 0xFF0000FFL (r=1, g=0, b=0, a=1).
+  vm_check(
+    (blk_edge.inst[8].to_double() - 1.0).abs() < 0.01 &&
+      blk_edge.inst[9].to_double().abs() < 0.01 &&
+      blk_edge.inst[10].to_double().abs() < 0.01 &&
+      (blk_edge.inst[11].to_double() - 1.0).abs() < 0.01,
+    "first words_edge outline glyph must carry 0xFF0000FFL color",
+  )
+  has_edge.set(false)
+  t.frame()
+  let blk_cleared = match view_blocks.get_at(id.at, id.gen) {
+    Some(b) => b
+    Option::None => { vm_check(false, "expected cached ViewBlock after clearing words_edge"); return }
+  }
+  let cleared_insts = blk_cleared.inst.length() / inst_size
+  vm_check(
+    cleared_insts == base_insts,
+    "clearing words_edge must restore 1x glyph count (\{base_insts}), got \{cleared_insts}",
+  )
+  t.dispose()
+}
