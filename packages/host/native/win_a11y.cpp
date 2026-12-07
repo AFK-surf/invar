@@ -55,6 +55,10 @@ extern "C" void mb_post(const char *channel, const char *json, size_t len, const
 #define MB_A11Y_RAISE_EVENT(prov, ev) UiaRaiseAutomationEvent((prov), (ev))
 #endif
 
+#ifndef MB_WINS
+#define MB_WINS 32
+#endif
+
 namespace {
 
 // A node as the app told it (a11y.pion's line: where it is from where its holder is), what holds it
@@ -69,40 +73,77 @@ struct Node {
   bool can(wchar_t action) const { return actions.find(action) != std::wstring::npos; }
 };
 
-HWND win;
-std::unordered_map<int, Node> nodes;
-int focused;            // the node with the keyboard's focus (0: none)
-bool asked;             // a reader asked for the window (a frame asked for then, for the app to tell its widgets)
+struct PropNote {
+  enum Kind { Str, I4, Bool, R8 };
+  int id = 0;
+  PROPERTYID prop = 0;
+  Kind kind = Str;
+  std::wstring was_s, now_s;
+  long was_i = 0, now_i = 0;
+  bool was_b = false, now_b = false;
+  double was_d = 0, now_d = 0;
+  bool same() const {
+    switch (kind) {
+      case Str: return was_s == now_s;
+      case I4: return was_i == now_i;
+      case Bool: return was_b == now_b;
+      case R8: return was_d == now_d;
+    }
+    return true;
+  }
+};
 
 class Item;
 class Root;
-Root *root;
-std::unordered_map<int, Item *> items;  // this side's providers, by node (one held here while its node is)
 
-const Node *node_of(int id) {
-  auto it = nodes.find(id);
-  return it == nodes.end() ? nullptr : &it->second;
+struct A11ySlot {
+  HWND win = NULL;
+  std::unordered_map<int, Node> nodes;
+  int focused = 0;
+  bool asked = false;
+  Root *root = NULL;
+  std::unordered_map<int, Item *> items;
+  std::vector<PropNote> pending_props;
+  bool pending_shape = false;
+  bool pending_focus = false;
+  bool flush_posted = false;
+  bool flushing = false;
+};
+
+A11ySlot g_a11y[MB_WINS];
+
+A11ySlot &slot_of(int wid) {
+  if (wid < 0 || wid >= MB_WINS) wid = 0;
+  return g_a11y[wid];
 }
 
-int effective_focus_id() {
-  if (!focused) return 0;
-  const Node *f = node_of(focused);
-  if (f && f->active_descendant > 0 && node_of(f->active_descendant)) return f->active_descendant;
-  return focused;
+const Node *node_of(int wid, int id) {
+  A11ySlot &s = slot_of(wid);
+  auto it = s.nodes.find(id);
+  return it == s.nodes.end() ? nullptr : &it->second;
+}
+
+int effective_focus_id(int wid) {
+  A11ySlot &s = slot_of(wid);
+  if (!s.focused) return 0;
+  const Node *f = node_of(wid, s.focused);
+  if (f && f->active_descendant > 0 && node_of(wid, f->active_descendant)) return f->active_descendant;
+  return s.focused;
 }
 
 // what node `id` holds as providers: those of no use of their own (flags v: what a column scrolls is held in) left out,
 // what they hold in their place
-std::vector<int> shown_kids(int id, size_t depth = 0) {
+std::vector<int> shown_kids(int wid, int id, size_t depth = 0) {
+  A11ySlot &s = slot_of(wid);
   std::vector<int> out;
-  if (depth >= nodes.size()) return out;
-  const Node *n = node_of(id);
+  if (depth >= s.nodes.size()) return out;
+  const Node *n = node_of(wid, id);
   if (!n) return out;
   for (int k : n->kids) {
-    const Node *c = node_of(k);
+    const Node *c = node_of(wid, k);
     if (!c) continue;
     if (c->has(L'v')) {
-      std::vector<int> in = shown_kids(k, depth + 1);
+      std::vector<int> in = shown_kids(wid, k, depth + 1);
       out.insert(out.end(), in.begin(), in.end());
     } else {
       out.push_back(k);
@@ -112,36 +153,39 @@ std::vector<int> shown_kids(int id, size_t depth = 0) {
 }
 
 // the provider that holds node `n`: its nearest holder of use of its own (0: the window's)
-int shown_holder(const Node *n) {
-  const Node *p = node_of(n->parent);
+int shown_holder(int wid, const Node *n) {
+  A11ySlot &s = slot_of(wid);
+  const Node *p = node_of(wid, n->parent);
   size_t hops = 0;
-  while (p && p->id && p->has(L'v') && hops < nodes.size()) {
-    p = node_of(p->parent);
+  while (p && p->id && p->has(L'v') && hops < s.nodes.size()) {
+    p = node_of(wid, p->parent);
     hops++;
   }
   return p && !p->has(L'v') ? p->id : 0;
 }
 
 // where node `n` is in the window (points): its holders' places and its own
-void place_of(const Node *n, double *x, double *y) {
+void place_of(int wid, const Node *n, double *x, double *y) {
+  A11ySlot &s = slot_of(wid);
   *x = n->x, *y = n->y;
   size_t hops = 0;
-  for (const Node *p = node_of(n->parent); p && p->id && hops < nodes.size(); p = node_of(p->parent), hops++)
+  for (const Node *p = node_of(wid, n->parent); p && p->id && hops < s.nodes.size(); p = node_of(wid, p->parent), hops++)
     *x += p->x, *y += p->y;
 }
 
 // what is asked of the node's widget, posted to the app (its next frame does it)
-void ask(const Node *n, const char *action) {
+void ask(int wid, const Node *n, const char *action) {
   if (!n || !n->widget) return;
-  char json[96];
-  int len = snprintf(json, sizeof json, "{\"id\":%d,\"action\":\"%s\"}", n->widget, action);
+  char json[128];
+  int len = snprintf(json, sizeof json, "{\"id\":%d,\"wid\":%d,\"action\":\"%s\"}", n->widget, wid, action);
   mb_post("a11y", json, (size_t)len, NULL, 0);
 }
 
 // words a reader puts in the node's field, posted to the app (`set_text`, its words as JSON's)
-void ask_text(const Node *n, LPCWSTR text) {
+void ask_text(int wid, const Node *n, LPCWSTR text) {
   if (!n || !n->widget) return;
-  std::string j = "{\"id\":" + std::to_string(n->widget) + ",\"action\":\"set_text\",\"text\":\"";
+  std::string j = "{\"id\":" + std::to_string(n->widget) + ",\"wid\":" + std::to_string(wid) +
+                  ",\"action\":\"set_text\",\"text\":\"";
   for (const wchar_t *p = text; p && *p; p++) {
     unsigned c = *p;
     if (c >= 0xD800 && c <= 0xDBFF && p[1] >= 0xDC00 && p[1] <= 0xDFFF) c = 0x10000 + ((c - 0xD800) << 10) + (p[1] - 0xDC00), p++;
@@ -164,11 +208,12 @@ void ask_text(const Node *n, LPCWSTR text) {
 double scale_now() { return mb_app_scale(); }
 
 // a node's rectangle on the screen (pixels)
-UiaRect screen_rect(const Node *n) {
+UiaRect screen_rect(int wid, const Node *n) {
   POINT o = {0, 0};
-  ClientToScreen(win, &o);
+  HWND w = slot_of(wid).win;
+  if (w) ClientToScreen(w, &o);
   double s = scale_now(), x, y;
-  place_of(n, &x, &y);
+  place_of(wid, n, &x, &y);
   return {o.x + x * s, o.y + y * s, n->w * s, n->h * s};
 }
 
@@ -216,7 +261,7 @@ void put_i4(VARIANT *v, long n) {
 }
 
 // the provider of the window's node `id` (0: the window's own), made where it is not yet
-IRawElementProviderFragment *fragment_of(int id);
+IRawElementProviderFragment *fragment_of(int id, int wid = -1);
 
 class Item : public IRawElementProviderSimple,
              public IRawElementProviderFragment,
@@ -229,9 +274,10 @@ class Item : public IRawElementProviderSimple,
   LONG refs = 1;
 
  public:
+  const int wid;
   const int id;
-  explicit Item(int id) : id(id) {}
-  const Node *node() const { return node_of(id); }
+  explicit Item(int wid, int id) : wid(wid), id(id) {}
+  const Node *node() const { return node_of(wid, id); }
 
   // IUnknown
   ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refs); }
@@ -310,15 +356,15 @@ class Item : public IRawElementProviderSimple,
         break;
       case UIA_FrameworkIdPropertyId: put_bstr(v, L"mbui"); break;
       case UIA_IsEnabledPropertyId: put_bool(v, !n->has(L'd')); break;
-      case UIA_HasKeyboardFocusPropertyId: put_bool(v, n->id == effective_focus_id()); break;
-      case UIA_IsKeyboardFocusablePropertyId: put_bool(v, n->can(L'f') || n->id == focused); break;
+      case UIA_HasKeyboardFocusPropertyId: put_bool(v, n->id == effective_focus_id(wid)); break;
+      case UIA_IsKeyboardFocusablePropertyId: put_bool(v, n->can(L'f') || n->id == slot_of(wid).focused); break;
       case UIA_IsControlElementPropertyId:
       case UIA_IsContentElementPropertyId: put_bool(v, true); break;
       case UIA_IsOffscreenPropertyId: put_bool(v, n->w <= 0 || n->h <= 0); break;
       case UIA_IsDialogPropertyId: put_bool(v, n->role == L"Dialog" || n->role == L"AlertDialog"); break;
       case UIA_ControllerForPropertyId:
-        if (n->controls > 0 && node_of(n->controls)) {
-          IRawElementProviderFragment *frag = fragment_of(n->controls);
+        if (n->controls > 0 && node_of(wid, n->controls)) {
+          IRawElementProviderFragment *frag = fragment_of(n->controls, wid);
           if (frag) {
             IRawElementProviderSimple *simple = NULL;
             if (SUCCEEDED(frag->QueryInterface(IID_PPV_ARGS(&simple))) && simple) {
@@ -360,16 +406,16 @@ class Item : public IRawElementProviderSimple,
   // IRawElementProviderFragment
   HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection d, IRawElementProviderFragment **out) override;
   HRESULT STDMETHODCALLTYPE GetRuntimeId(SAFEARRAY **out) override {
-    int rid[] = {UiaAppendRuntimeId, id};
-    *out = SafeArrayCreateVector(VT_I4, 0, 2);
+    int rid[] = {UiaAppendRuntimeId, wid, id};
+    *out = SafeArrayCreateVector(VT_I4, 0, 3);
     if (!*out) return E_OUTOFMEMORY;
-    for (LONG i = 0; i < 2; i++) SafeArrayPutElement(*out, &i, &rid[i]);
+    for (LONG i = 0; i < 3; i++) SafeArrayPutElement(*out, &i, &rid[i]);
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect *r) override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
-    *r = screen_rect(n);
+    *r = screen_rect(wid, n);
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE GetEmbeddedFragmentRoots(SAFEARRAY **out) override {
@@ -379,7 +425,7 @@ class Item : public IRawElementProviderSimple,
   HRESULT STDMETHODCALLTYPE SetFocus() override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
-    if (n->can(L'f')) ask(n, "focus");
+    if (n->can(L'f')) ask(wid, n, "focus");
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot **out) override;
@@ -389,7 +435,7 @@ class Item : public IRawElementProviderSimple,
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
     if (n->has(L'd')) return UIA_E_ELEMENTNOTENABLED;
-    ask(n, "activate");
+    ask(wid, n, "activate");
     return S_OK;
   }
   // IToggleProvider
@@ -404,13 +450,13 @@ class Item : public IRawElementProviderSimple,
   HRESULT STDMETHODCALLTYPE Expand() override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
-    if (!n->has(L'E')) ask(n, n->can(L'e') ? "expand" : "activate");
+    if (!n->has(L'E')) ask(wid, n, n->can(L'e') ? "expand" : "activate");
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE Collapse() override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
-    if (n->has(L'E')) ask(n, n->can(L'c') ? "collapse" : "activate");
+    if (n->has(L'E')) ask(wid, n, n->can(L'c') ? "collapse" : "activate");
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_ExpandCollapseState(ExpandCollapseState *s) override {
@@ -423,7 +469,7 @@ class Item : public IRawElementProviderSimple,
   HRESULT STDMETHODCALLTYPE Select() override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
-    if (!n->has(L's')) ask(n, "activate");
+    if (!n->has(L's')) ask(wid, n, "activate");
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE AddToSelection() override { return Select(); }
@@ -438,8 +484,9 @@ class Item : public IRawElementProviderSimple,
     *out = NULL;
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
-    if (shown_holder(n)) {
-      IRawElementProviderFragment *p = fragment_of(shown_holder(n));
+    int h = shown_holder(wid, n);
+    if (h) {
+      IRawElementProviderFragment *p = fragment_of(h, wid);
       if (p) {
         p->QueryInterface(IID_PPV_ARGS(out));
         p->Release();
@@ -453,7 +500,7 @@ class Item : public IRawElementProviderSimple,
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
     if (!n->can(L't')) return UIA_E_NOTSUPPORTED;
     if (n->has(L'd')) return UIA_E_ELEMENTNOTENABLED;
-    ask_text(n, text);
+    ask_text(wid, n, text);
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_Value(BSTR *out) override {
@@ -477,10 +524,10 @@ class Item : public IRawElementProviderSimple,
     if (v < n->low || v > n->high) return E_INVALIDARG;
     if (v > n->at) {
       if (!n->can(L'i')) return UIA_E_INVALIDOPERATION;
-      ask(n, "increment");
+      ask(wid, n, "increment");
     } else if (v < n->at) {
       if (!n->can(L'd')) return UIA_E_INVALIDOPERATION;
-      ask(n, "decrement");
+      ask(wid, n, "decrement");
     }
     return S_OK;
   }
@@ -520,6 +567,8 @@ class Root : public IRawElementProviderSimple, public IRawElementProviderFragmen
   LONG refs = 1;
 
  public:
+  const int wid;
+  explicit Root(int wid) : wid(wid) {}
   ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refs); }
   ULONG STDMETHODCALLTYPE Release() override {
     LONG r = InterlockedDecrement(&refs);
@@ -554,15 +603,15 @@ class Root : public IRawElementProviderSimple, public IRawElementProviderFragmen
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_HostRawElementProvider(IRawElementProviderSimple **out) override {
-    return UiaHostProviderFromHwnd(win, out);
+    return UiaHostProviderFromHwnd(slot_of(wid).win, out);
   }
   // IRawElementProviderFragment
   HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection d, IRawElementProviderFragment **out) override {
     *out = NULL;
-    std::vector<int> tops = shown_kids(0);
+    std::vector<int> tops = shown_kids(wid, 0);
     if (tops.empty()) return S_OK;
-    if (d == NavigateDirection_FirstChild) *out = fragment_of(tops.front());
-    else if (d == NavigateDirection_LastChild) *out = fragment_of(tops.back());
+    if (d == NavigateDirection_FirstChild) *out = fragment_of(tops.front(), wid);
+    else if (d == NavigateDirection_LastChild) *out = fragment_of(tops.back(), wid);
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE GetRuntimeId(SAFEARRAY **out) override {
@@ -586,38 +635,41 @@ class Root : public IRawElementProviderSimple, public IRawElementProviderFragmen
   // IRawElementProviderFragmentRoot: the node under a point (the smallest that holds it), the one focused
   HRESULT STDMETHODCALLTYPE ElementProviderFromPoint(double sx, double sy, IRawElementProviderFragment **out) override {
     *out = NULL;
+    A11ySlot &slot = slot_of(wid);
     POINT o = {0, 0};
-    ClientToScreen(win, &o);
+    if (slot.win) ClientToScreen(slot.win, &o);
     double s = scale_now(), x = (sx - o.x) / s, y = (sy - o.y) / s, best = -1;
     int at = 0;
-    for (auto &kv : nodes) {
+    for (auto &kv : slot.nodes) {
       const Node &n = kv.second;
       if (!n.id || n.has(L'v')) continue;
       double nx, ny;
-      place_of(&n, &nx, &ny);
+      place_of(wid, &n, &nx, &ny);
       if (x < nx || y < ny || x >= nx + n.w || y >= ny + n.h) continue;
       double area = n.w * n.h;
       if (best < 0 || area < best) best = area, at = n.id;
     }
-    if (at) *out = fragment_of(at);
+    if (at) *out = fragment_of(at, wid);
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE GetFocus(IRawElementProviderFragment **out) override {
-    int ef = effective_focus_id();
-    *out = ef ? fragment_of(ef) : NULL;
+    int ef = effective_focus_id(wid);
+    *out = ef ? fragment_of(ef, wid) : NULL;
     return S_OK;
   }
 };
 
-IRawElementProviderFragment *fragment_of(int id) {
+IRawElementProviderFragment *fragment_of(int id, int wid) {
+  if (wid < 0) wid = mb_app_wid();
+  A11ySlot &slot = slot_of(wid);
   if (id == 0) {
-    if (!root) return NULL;
-    root->AddRef();
-    return static_cast<IRawElementProviderFragment *>(root);
+    if (!slot.root) return NULL;
+    slot.root->AddRef();
+    return static_cast<IRawElementProviderFragment *>(slot.root);
   }
-  if (!node_of(id)) return NULL;
-  auto it = items.find(id);
-  Item *it2 = it != items.end() ? it->second : (items[id] = new Item(id));
+  if (!node_of(wid, id)) return NULL;
+  auto it = slot.items.find(id);
+  Item *it2 = it != slot.items.end() ? it->second : (slot.items[id] = new Item(wid, id));
   it2->AddRef();
   return static_cast<IRawElementProviderFragment *>(it2);
 }
@@ -627,19 +679,19 @@ HRESULT STDMETHODCALLTYPE Item::Navigate(NavigateDirection d, IRawElementProvide
   const Node *n = node();
   if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
   if (d == NavigateDirection_Parent) {
-    *out = fragment_of(shown_holder(n));
+    *out = fragment_of(shown_holder(wid, n), wid);
     return S_OK;
   }
   if (d == NavigateDirection_FirstChild || d == NavigateDirection_LastChild) {
-    std::vector<int> kids = shown_kids(id);
-    if (!kids.empty()) *out = fragment_of(d == NavigateDirection_FirstChild ? kids.front() : kids.back());
+    std::vector<int> kids = shown_kids(wid, id);
+    if (!kids.empty()) *out = fragment_of(d == NavigateDirection_FirstChild ? kids.front() : kids.back(), wid);
     return S_OK;
   }
-  std::vector<int> sibs = shown_kids(shown_holder(n));
+  std::vector<int> sibs = shown_kids(wid, shown_holder(wid, n));
   for (size_t i = 0; i < sibs.size(); i++) {
     if (sibs[i] != id) continue;
-    if (d == NavigateDirection_NextSibling && i + 1 < sibs.size()) *out = fragment_of(sibs[i + 1]);
-    if (d == NavigateDirection_PreviousSibling && i > 0) *out = fragment_of(sibs[i - 1]);
+    if (d == NavigateDirection_NextSibling && i + 1 < sibs.size()) *out = fragment_of(sibs[i + 1], wid);
+    if (d == NavigateDirection_PreviousSibling && i > 0) *out = fragment_of(sibs[i - 1], wid);
     break;
   }
   return S_OK;
@@ -647,8 +699,9 @@ HRESULT STDMETHODCALLTYPE Item::Navigate(NavigateDirection d, IRawElementProvide
 
 HRESULT STDMETHODCALLTYPE Item::get_FragmentRoot(IRawElementProviderFragmentRoot **out) {
   *out = NULL;
-  if (!root) return UIA_E_ELEMENTNOTAVAILABLE;
-  return root->QueryInterface(IID_PPV_ARGS(out));
+  A11ySlot &slot = slot_of(wid);
+  if (!slot.root) return UIA_E_ELEMENTNOTAVAILABLE;
+  return slot.root->QueryInterface(IID_PPV_ARGS(out));
 }
 
 // a line's fields (split by U+001F)
@@ -663,70 +716,44 @@ std::vector<std::wstring> fields_of(const wchar_t *s, size_t n) {
 
 double number(const std::wstring &s) { return s.empty() ? 0 : _wtof(s.c_str()); }
 
-// Pending UIA notifications gathered during mb_host_a11y_tree and raised between frames (mb_app_call): raising UIA
-// events synchronously on the STA UI thread enters COM's modal loop, where a reader calling Navigate or
-// ElementProviderFromPoint mutates and rehashes `items`, or another frame runs and erases entries mid-iteration.
-struct PropNote {
-  enum Kind { Str, I4, Bool, R8 };
-  int id = 0;
-  PROPERTYID prop = 0;
-  Kind kind = Str;
-  std::wstring was_s, now_s;
-  long was_i = 0, now_i = 0;
-  bool was_b = false, now_b = false;
-  double was_d = 0, now_d = 0;
-  bool same() const {
-    switch (kind) {
-      case Str: return was_s == now_s;
-      case I4: return was_i == now_i;
-      case Bool: return was_b == now_b;
-      case R8: return was_d == now_d;
-    }
-    return true;
-  }
-};
-
-std::vector<PropNote> pending_props;
-bool pending_shape;
-bool pending_focus;
-bool flush_posted;
-bool flushing;
-
-void queue_prop(PropNote note) {
-  for (auto it = pending_props.begin(); it != pending_props.end(); ++it) {
+void queue_prop(int wid, PropNote note) {
+  A11ySlot &slot = slot_of(wid);
+  for (auto it = slot.pending_props.begin(); it != slot.pending_props.end(); ++it) {
     if (it->id == note.id && it->prop == note.prop && it->kind == note.kind) {
       it->now_s = std::move(note.now_s);
       it->now_i = note.now_i;
       it->now_b = note.now_b;
       it->now_d = note.now_d;
-      if (it->same()) pending_props.erase(it);
+      if (it->same()) slot.pending_props.erase(it);
       return;
     }
   }
-  if (pending_props.size() < 4096) pending_props.push_back(std::move(note));
+  if (slot.pending_props.size() < 4096) slot.pending_props.push_back(std::move(note));
 }
 
-void a11y_flush(void *unused) {
-  (void)unused;
-  flush_posted = false;
-  if (flushing) return;
-  if (!MB_A11Y_CLIENTS_LISTENING() || !root) {
-    pending_props.clear();
-    pending_shape = false;
-    pending_focus = false;
+void a11y_flush(void *arg) {
+  int wid = (int)(intptr_t)arg;
+  if (wid < 0 || wid >= MB_WINS) return;
+  A11ySlot &slot = g_a11y[wid];
+  slot.flush_posted = false;
+  if (slot.flushing) return;
+  if (!MB_A11Y_CLIENTS_LISTENING() || !slot.root) {
+    slot.pending_props.clear();
+    slot.pending_shape = false;
+    slot.pending_focus = false;
     return;
   }
-  std::vector<PropNote> batch = std::move(pending_props);
-  pending_props.clear();
-  bool do_shape = pending_shape;
-  pending_shape = false;
-  bool do_focus = pending_focus;
-  pending_focus = false;
+  std::vector<PropNote> batch = std::move(slot.pending_props);
+  slot.pending_props.clear();
+  bool do_shape = slot.pending_shape;
+  slot.pending_shape = false;
+  bool do_focus = slot.pending_focus;
+  slot.pending_focus = false;
 
-  flushing = true;
+  slot.flushing = true;
   for (const PropNote &note : batch) {
-    auto it = items.find(note.id);
-    if (it == items.end()) continue;
+    auto it = slot.items.find(note.id);
+    if (it == slot.items.end()) continue;
     Item *item = it->second;
     item->AddRef();
     VARIANT a, b;
@@ -745,15 +772,15 @@ void a11y_flush(void *unused) {
     VariantClear(&a), VariantClear(&b);
     item->Release();
   }
-  if (do_shape && root) {
-    Root *r = root;
+  if (do_shape && slot.root) {
+    Root *r = slot.root;
     r->AddRef();
     MB_A11Y_RAISE_STRUCT(r, StructureChangeType_ChildrenInvalidated, NULL, 0);
     r->Release();
   }
   if (do_focus) {
-    int f_id = effective_focus_id();
-    IRawElementProviderFragment *f = f_id ? fragment_of(f_id) : NULL;
+    int f_id = effective_focus_id(wid);
+    IRawElementProviderFragment *f = f_id ? fragment_of(f_id, wid) : NULL;
     if (f) {
       IRawElementProviderSimple *simple = NULL;
       f->QueryInterface(IID_PPV_ARGS(&simple));
@@ -761,12 +788,12 @@ void a11y_flush(void *unused) {
       f->Release();
     }
   }
-  flushing = false;
+  slot.flushing = false;
 
-  if ((!pending_props.empty() || pending_shape || pending_focus) && !flush_posted && MB_A11Y_CLIENTS_LISTENING() &&
-      root) {
-    flush_posted = true;
-    mb_app_call(a11y_flush, NULL);
+  if ((!slot.pending_props.empty() || slot.pending_shape || slot.pending_focus) && !slot.flush_posted &&
+      MB_A11Y_CLIENTS_LISTENING() && slot.root) {
+    slot.flush_posted = true;
+    mb_app_call(a11y_flush, (void *)(intptr_t)wid);
   }
 }
 
@@ -800,13 +827,18 @@ extern "C" {
 // Whether something reads the widgets out through UI Automation (@hostapi.a11y_on): a reader that asked for this
 // window, while one listens (not merely one listening somewhere: the app makes its tree each frame only then)
 // (the run's first window's: a window beside it makes no tree for them, its widgets not read out yet, as on the Mac)
-int32_t mb_host_a11y_on(void) { return asked && mb_app_wid() == 0 && MB_A11Y_CLIENTS_LISTENING() ? 1 : 0; }
+int32_t mb_host_a11y_on(void) {
+  int wid = mb_app_wid();
+  if (wid < 0 || wid >= MB_WINS) return 0;
+  return g_a11y[wid].asked && MB_A11Y_CLIENTS_LISTENING() ? 1 : 0;
+}
 
 // What the widgets are now (@hostapi.a11y_tree: an update of them, a11y.pion's head: the nodes that changed, each whole,
-// and the focus): kept, one in nothing that holds it gone with what it holds, the readers told what changed
+// and the focus): kept per-window, one in nothing that holds it gone with what it holds, the readers told what changed
 void mb_host_a11y_tree(moonbit_string_t s) {
-  // (a window beside the first's: not the first's widgets, kept for none)
-  if (mb_app_wid() != 0) return;
+  int wid = mb_app_wid();
+  if (wid < 0 || wid >= MB_WINS) return;
+  A11ySlot &slot = g_a11y[wid];
   const wchar_t *t = (const wchar_t *)s;
   size_t n = (size_t)Moonbit_array_length(s);
   bool full = false, head = false;
@@ -840,18 +872,17 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     if (f.size() > 18 && !f[18].empty()) d.active_descendant = (int)number(f[18]);
     told.push_back(d);
   }
-  int prev_eff_focus = effective_focus_id();
+  int prev_eff_focus = effective_focus_id(wid);
   if (!head) return;
-  if (full) nodes.clear();
-  // what changed, as the readers are to hear it: each node told as it was, what holds anything otherwise
+  if (full) slot.nodes.clear();
   bool shape = full;
   std::unordered_map<int, Node> old;
   std::unordered_map<int, bool> held;
   std::vector<int> let_go;
   for (Node &d : told) {
     for (int k : d.kids) held[k] = true;
-    auto w = nodes.find(d.id);
-    if (w != nodes.end()) {
+    auto w = slot.nodes.find(d.id);
+    if (w != slot.nodes.end()) {
       d.parent = w->second.parent;
       for (int k : w->second.kids)
         if (std::find(d.kids.begin(), d.kids.end(), k) == d.kids.end()) let_go.push_back(k);
@@ -860,97 +891,95 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     } else {
       shape = true;
     }
-    nodes[d.id] = d;
+    slot.nodes[d.id] = d;
   }
   for (const Node &d : told)
     for (int k : d.kids) {
-      auto c = nodes.find(k);
-      if (c != nodes.end()) c->second.parent = d.id;
+      auto c = slot.nodes.find(k);
+      if (c != slot.nodes.end()) c->second.parent = d.id;
     }
-  // (one in nothing told holds: gone, with what it holds)
   while (!let_go.empty()) {
     int k = let_go.back();
     let_go.pop_back();
     if (held.count(k)) continue;
-    auto w = nodes.find(k);
-    if (w == nodes.end()) continue;
+    auto w = slot.nodes.find(k);
+    if (w == slot.nodes.end()) continue;
     let_go.insert(let_go.end(), w->second.kids.begin(), w->second.kids.end());
-    nodes.erase(w);
+    slot.nodes.erase(w);
   }
-  // providers of nodes gone let go (a reader holding one is told it is no more)
   bool erased = false;
-  for (auto it = items.begin(); it != items.end();) {
-    if (!nodes.count(it->first)) {
+  for (auto it = slot.items.begin(); it != slot.items.end();) {
+    if (!slot.nodes.count(it->first)) {
       it->second->Release();
-      it = items.erase(it);
+      it = slot.items.erase(it);
       erased = true;
     } else {
       ++it;
     }
   }
-  if (erased && !pending_props.empty()) {
-    pending_props.erase(
-        std::remove_if(pending_props.begin(), pending_props.end(),
-                       [](const PropNote &p) { return !items.count(p.id); }),
-        pending_props.end());
+  if (erased && !slot.pending_props.empty()) {
+    slot.pending_props.erase(
+        std::remove_if(slot.pending_props.begin(), slot.pending_props.end(),
+                       [&slot](const PropNote &p) { return !slot.items.count(p.id); }),
+        slot.pending_props.end());
   }
-  if (!MB_A11Y_CLIENTS_LISTENING() || !root) {
-    focused = focus;
-    pending_props.clear();
-    pending_shape = false;
-    pending_focus = false;
+  if (!MB_A11Y_CLIENTS_LISTENING() || !slot.root) {
+    slot.focused = focus;
+    slot.pending_props.clear();
+    slot.pending_shape = false;
+    slot.pending_focus = false;
     return;
   }
-  for (auto &kv : items) {
+  for (auto &kv : slot.items) {
     auto w = old.find(kv.first);
     if (w == old.end()) continue;
-    const Node &d = nodes[kv.first];
+    const Node &d = slot.nodes[kv.first];
     const Node &o = w->second;
     if (o.label != d.label) {
       PropNote p;
       p.id = d.id, p.prop = UIA_NamePropertyId, p.kind = PropNote::Str, p.was_s = o.label, p.now_s = d.label;
-      queue_prop(std::move(p));
+      queue_prop(wid, std::move(p));
     }
     if (o.value != d.value) {
       PropNote p;
       p.id = d.id, p.prop = UIA_ValueValuePropertyId, p.kind = PropNote::Str, p.was_s = o.value, p.now_s = d.value;
-      queue_prop(std::move(p));
+      queue_prop(wid, std::move(p));
     }
     auto toggle = [](const Node &x) { return x.has(L'C') ? ToggleState_On : x.has(L'M') ? ToggleState_Indeterminate : ToggleState_Off; };
     if (d.has(L'c') && toggle(o) != toggle(d)) {
       PropNote p;
       p.id = d.id, p.prop = UIA_ToggleToggleStatePropertyId, p.kind = PropNote::I4;
       p.was_i = toggle(o), p.now_i = toggle(d);
-      queue_prop(std::move(p));
+      queue_prop(wid, std::move(p));
     }
     if (d.has(L'e') && o.has(L'E') != d.has(L'E')) {
       PropNote p;
       p.id = d.id, p.prop = UIA_ExpandCollapseExpandCollapseStatePropertyId, p.kind = PropNote::I4;
       p.was_i = o.has(L'E') ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed;
       p.now_i = d.has(L'E') ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed;
-      queue_prop(std::move(p));
+      queue_prop(wid, std::move(p));
     }
     if (o.has(L's') != d.has(L's')) {
       PropNote p;
       p.id = d.id, p.prop = UIA_SelectionItemIsSelectedPropertyId, p.kind = PropNote::Bool;
       p.was_b = o.has(L's'), p.now_b = d.has(L's');
-      queue_prop(std::move(p));
+      queue_prop(wid, std::move(p));
     }
     if (d.range && o.at != d.at) {
       PropNote p;
       p.id = d.id, p.prop = UIA_RangeValueValuePropertyId, p.kind = PropNote::R8;
       p.was_d = o.at, p.now_d = d.at;
-      queue_prop(std::move(p));
+      queue_prop(wid, std::move(p));
     }
   }
-  if (shape) pending_shape = true;
-  focused = focus;
-  if (effective_focus_id() != prev_eff_focus) {
-    pending_focus = true;
+  if (shape) slot.pending_shape = true;
+  slot.focused = focus;
+  if (effective_focus_id(wid) != prev_eff_focus) {
+    slot.pending_focus = true;
   }
-  if ((!pending_props.empty() || pending_shape || pending_focus) && !flush_posted && !flushing) {
-    flush_posted = true;
-    mb_app_call(a11y_flush, NULL);
+  if ((!slot.pending_props.empty() || slot.pending_shape || slot.pending_focus) && !slot.flush_posted && !slot.flushing) {
+    slot.flush_posted = true;
+    mb_app_call(a11y_flush, (void *)(intptr_t)wid);
   }
 }
 
@@ -995,14 +1024,36 @@ double mb_host_font_scale(void) {
 // first ask a frame's, for the app to tell its widgets now that something reads them.
 int mb_a11y_object(void *hwnd, uintptr_t wp, intptr_t lp, intptr_t *r) {
   if ((long)lp != UiaRootObjectId) return 0;
-  win = (HWND)hwnd;
-  if (!root) root = new Root();
-  if (!asked) {
-    asked = true;
+  int wid = mb_app_wid();
+  if (wid < 0 || wid >= MB_WINS) return 0;
+  A11ySlot &slot = g_a11y[wid];
+  slot.win = (HWND)hwnd;
+  if (!slot.root) slot.root = new Root(wid);
+  if (!slot.asked) {
+    slot.asked = true;
     mb_app_wake();
   }
-  *r = UiaReturnRawElementProvider(win, (WPARAM)wp, (LPARAM)lp, root);
+  *r = UiaReturnRawElementProvider(slot.win, (WPARAM)wp, (LPARAM)lp, slot.root);
   return 1;
+}
+
+void mb_a11y_forget(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  A11ySlot &slot = g_a11y[wid];
+  for (auto &kv : slot.items) kv.second->Release();
+  slot.items.clear();
+  slot.nodes.clear();
+  slot.pending_props.clear();
+  slot.pending_shape = false;
+  slot.pending_focus = false;
+  slot.flush_posted = false;
+  slot.focused = 0;
+  slot.asked = false;
+  if (slot.root) {
+    slot.root->Release();
+    slot.root = NULL;
+  }
+  slot.win = NULL;
 }
 
 }  // extern "C"

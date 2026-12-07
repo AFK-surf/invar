@@ -1224,8 +1224,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
       case WM_APP:
         if (wp != 0) {
-          // Worker / outside wake (`mb_host_wake_now`): ensure active embedded surfaces
-          // draw a frame to drain queued worker results even when previously idle.
+          // Worker / outside wake (`mb_host_wake_now`): set outside_asked so
+          // even hidden embedded surfaces drain queued worker results, and
+          // schedule active surfaces to render.
+          outside_asked = 1;
           for (int k = 1; k < MB_WINS; k++) {
             if (win_slots[k].h) win_slots[k].want_frame = 1;
           }
@@ -1668,9 +1670,8 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
     case WM_GETOBJECT: {
-      // (the app's widgets are its first window's to read: a window beside it is read as the system reads any)
       intptr_t r;
-      if (h == hwnd && mb_a11y_object(h, wp, lp, &r)) return (LRESULT)r;
+      if ((h == hwnd || embed_mode) && mb_a11y_object(h, wp, lp, &r)) return (LRESULT)r;
       break;
     }
     case WM_POINTERDOWN:
@@ -2361,6 +2362,7 @@ static void win_closed(int wid) {
   role_keep(&win_slots[wid]);
   drop_stop(wid);
   mb_views_forget(wid);
+  mb_a11y_forget(wid);
   mb_render_forget(wid);
   mb_win_badge_closed(closed_h);
   win_slot_fresh(&win_slots[wid]);
