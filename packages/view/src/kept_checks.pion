@@ -118,6 +118,7 @@ fn Tree::order_kept_said(self : Tree) -> Option[String] {
   let tops = self.tops.copy()
   let gens = self.order_gen.copy()
   let n = self.nodes.length()
+  self.perf.inputs_rev = self.perf.inputs_rev + 1
   self.order.clear()
   self.order_holder.clear()
   self.order_end.clear()
@@ -133,6 +134,7 @@ fn Tree::order_kept_said(self : Tree) -> Option[String] {
   let whole_tops = self.tops.copy()
   let whole_gens = self.order_gen.copy()
   // (the kept put back, as it was)
+  self.perf.inputs_rev = self.perf.inputs_rev + 1
   self.order.clear()
   self.order.extend(order)
   self.order_holder.clear()

@@ -537,3 +537,146 @@ test "Tree::withins_told: a row told first that scrolls the column its group is 
   debug_assert(t.perf.proj_memo_seen.length() == 0 && t.perf.proj_memo_v.length() == 0 && !t.perf.proj_memo_on, "kept places let go")
   debug_assert(t.perf.wheel_walking == 0, "no wheel walk left")
 }
+
+test "inputs_next skip table tracks dynamic press add/remove and agrees with full walk" {
+  let target_id : signals::Ref[NodeId] = ref_new(NodeId::{ at: -1, gen: 0 })
+  let toggle_v : signals::Ref[Option[View]] = ref_new(Option::None)
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(200.0))).height(Is(Some(400.0))) |> ignore
+    for _ in 0..<80 {
+      root.box(fn(b : View) { b.height(Is(Some(1.0))) |> ignore }) |> ignore
+    }
+    root.box(fn(b : View) {
+      b.height(Is(Some(30.0))) |> ignore
+      target_id.v = b.id()
+      toggle_v.v = Some(b)
+    }) |> ignore
+    for _ in 0..<80 {
+      root.box(fn(b : View) { b.height(Is(Some(1.0))) |> ignore }) |> ignore
+    }
+  })
+  t.frame(200.0, 400.0, now=0.0)
+  // Initially no node takes input: inputs_next jumps straight to end.
+  debug_assert(t.target_at(50.0, 95.0) == Target::Nothing, "initially plain target is Nothing")
+  debug_assert(t.perf.inputs_next_rev == t.perf.inputs_rev, "inputs_next cached after first walk")
+  // Dynamically add on_press to a formerly plain sibling -> inputs_rev bumps -> immediately found!
+  match toggle_v.v {
+    Some(v) => v.on_press(fn() { () }) |> ignore
+    Option::None => panic("missing toggle view")
+  }
+  debug_assert(t.target_at(50.0, 95.0) == Target::Pressed(target_id.v), "added on_press immediately hit")
+  // Remove on_press -> inputs_rev bumps -> immediately returns Nothing!
+  match toggle_v.v {
+    Some(v) => v.clear_on_press() |> ignore
+    Option::None => ()
+  }
+  debug_assert(t.target_at(50.0, 95.0) == Target::Nothing, "cleared on_press immediately missed")
+  t.dispose()
+  debug_assert(t.perf.inputs_next.length() == 0 && !t.perf.target_scratch_busy, "dispose resets inputs_next and scratch")
+}
+
+test "re-entrant target_at and mid-walk inputs_in mutation inside View::takes keep scratch and skip table sound" {
+  let tree_ref : signals::Ref[Option[Tree]] = ref_new(Option::None)
+  let first_id : signals::Ref[NodeId] = ref_new(NodeId::{ at: -1, gen: 0 })
+  let second_id : signals::Ref[NodeId] = ref_new(NodeId::{ at: -1, gen: 0 })
+  let second_v : signals::Ref[Option[View]] = ref_new(Option::None)
+  let nested_hits = ref_new(0)
+  let reentered = ref_new(false)
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(200.0))).height(Is(Some(200.0))) |> ignore
+    root.box(fn(a : View) {
+      a.width(Is(Some(200.0))).height(Is(Some(100.0))).on_press(fn() { () }) |> ignore
+      first_id.v = a.id()
+      a.takes(fn(w, h, _at) {
+        if !reentered.v {
+          reentered.v = true
+          // 1) Mutate inputs_in of a later plain sibling mid-walk so inputs_next must deactivate!
+          match second_v.v {
+            Some(v) => v.on_press(fn() { () }) |> ignore
+            Option::None => ()
+          }
+          // 2) Re-entrantly invoke target_at while outer target_scratch_busy == true!
+          match tree_ref.v {
+            Some(tt) => {
+              let inner = tt.target_at(50.0, 50.0)
+              if inner == Target::Pressed(second_id.v) {
+                nested_hits.v = nested_hits.v + 1
+              }
+            }
+            Option::None => ()
+          }
+        }
+        [(0.0, 0.0, w, h)]
+      }) |> ignore
+    }) |> ignore
+    for _ in 0..<20 {
+      root.box(fn(spacer : View) { spacer.height(Is(Some(0.0))) |> ignore }) |> ignore
+    }
+    // Overlaps first box via negative top margin; starts plain (`inputs_in == 0`) until `a`'s takes runs!
+    root.box(fn(b : View) {
+      b.width(Is(Some(200.0))).height(Is(Some(100.0))).margin(Is((0.0, -100.0, 0.0, 0.0))) |> ignore
+      second_id.v = b.id()
+      second_v.v = Some(b)
+    }) |> ignore
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  tree_ref.v = Some(t)
+  // Prime inputs_next while `b` still has inputs_in == 0.
+  debug_assert(t.target_at(199.0, 199.0) == Target::Nothing, "prime inputs_next outside boxes")
+  // Now hit (50, 50): `a`'s `takes` adds `on_press` to `b` mid-walk AND calls re-entrant target_at!
+  let got = t.target_at(50.0, 50.0)
+  debug_assert(got == Target::Pressed(second_id.v), "outer walk disabled stale inputs_next and found newly interactive sibling")
+  debug_assert(nested_hits.v == 1, "re-entrant target_at succeeded via fresh scratch")
+  debug_assert(!t.perf.target_scratch_busy && t.perf.target_scratch.found.is_empty(), "target_scratch cleanly released and emptied")
+  t.dispose()
+}
+
+test "zero-Content event walks and point_in_input_bounds match Content semantics without caching n.content" {
+  let clip_id : signals::Ref[NodeId] = ref_new(NodeId::{ at: -1, gen: 0 })
+  let btn_id : signals::Ref[NodeId] = ref_new(NodeId::{ at: -1, gen: 0 })
+  let ring_id : signals::Ref[NodeId] = ref_new(NodeId::{ at: -1, gen: 0 })
+  let hold_id : signals::Ref[NodeId] = ref_new(NodeId::{ at: -1, gen: 0 })
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(300.0))).height(Is(Some(200.0))) |> ignore
+    root.box(fn(clip : View) {
+      clip.width(Is(Some(100.0))).height(Is(Some(100.0))).bounds_input(true) |> ignore
+      clip_id.v = clip.id()
+      clip.box(fn(btn : View) {
+        btn.width(Is(Some(180.0))).height(Is(Some(40.0))).ground(Is(0x336699FFL)).on_press(fn() { () }) |> ignore
+        btn_id.v = btn.id()
+      }) |> ignore
+      clip.box(fn(h : View) {
+        h.width(Is(Some(80.0))).height(Is(Some(40.0))).gesture(6.0, hold=(300.0, fn(_) { () })) |> ignore
+        hold_id.v = h.id()
+      }) |> ignore
+    }) |> ignore
+    root.box(fn(r : View) {
+      r.width(Is(Some(80.0))).height(Is(Some(40.0))).focusable(Is(true)).focus_ring(Is(Some((2.0, 1.0, 0xFF0000FFL)))) |> ignore
+      ring_id.v = r.id()
+    }) |> ignore
+  })
+  t.frame(300.0, 200.0, now=0.0)
+  // Verify point_in_input_bounds agrees with input_bounds inside and outside clip_id
+  let (bx0, by0, bx1, by1) = t.input_bounds(btn_id.v)
+  debug_assert(bx0 == 0.0 && by0 == 0.0 && bx1 == 100.0 && by1 == 100.0, "input_bounds clamped to clip")
+  debug_assert(t.point_in_input_bounds(btn_id.v, 50.0, 20.0), "inside input bounds")
+  debug_assert(!t.point_in_input_bounds(btn_id.v, 120.0, 20.0), "outside input bounds")
+  debug_assert(t.point_in_input_bounds(NodeId::{ at: 9999, gen: 0 }, 10.0, 10.0), "dead id unbounded like input_bounds")
+  // Verify topmost_at, drop_at, target_at, hold_found, claimers_at, taken_over
+  debug_assert(t.topmost_at(50.0, 20.0) == Some(btn_id.v), "topmost_at finds grounded btn")
+  debug_assert(t.topmost_at(10.0, 120.0) == Option::None, "unfocused focus_ring-only node draws nothing")
+  debug_assert(t.node_draws_at(ring_id.v.at) == false, "node_draws_at matches unfocused Content::draws")
+  t.focus_to(Some(ring_id.v), visible=true) |> ignore
+  t.frame(300.0, 200.0, now=16.0)
+  debug_assert(t.node_draws_at(ring_id.v.at) == true, "node_draws_at matches focused focus_ring via content_ring()")
+  debug_assert(t.topmost_at(10.0, 120.0) == Some(ring_id.v), "topmost_at finds focused focus_ring node")
+  debug_assert(t.drop_at(50.0, 20.0) == Some(DropOn::OnNode(btn_id.v)), "drop_at finds btn inside clip")
+  debug_assert(t.drop_at(120.0, 20.0) == Option::None, "drop_at respects bounds_input")
+  debug_assert(t.hold_found(40.0, 60.0) is Some(_), "hold_found finds hold_only node")
+  debug_assert(t.claimers_at(50.0, 20.0).is_empty(), "claimers_at returns empty without claims")
+  debug_assert(t.taken_over(clip_id.v).length() >= 1, "taken_over finds pressable child drawn after clip")
+  // None of those event walks should have forced `n.content` caching on uncached nodes!
+  debug_assert(t.nodes[btn_id.v.at].content is Option::None, "event walks do not materialize/cache n.content")
+  debug_assert(t.nodes[ring_id.v.at].content is Option::None, "topmost_at/node_draws_at do not materialize/cache n.content")
+  t.dispose()
+}

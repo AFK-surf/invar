@@ -52,38 +52,43 @@ fn Tree::hold_found(self : Tree, x : Double, y : Double) -> Option[(NodeId, Doub
   let taker_box = signals::ref_new((0.0, 0.0, 0.0, 0.0))
   let hold : signals::Ref[Option[(Int, NodeId, Double, Double)]] = signals::ref_new(Option::None)
   let near : Array[(Int, NodeId, (Double, Double, Double, Double), Double, Double)] = []
-  self.each_drawn_scaled(fn(c, cx, cy, a, s) {
+  self.each_drawn_nodes_in_order(fn(_, _, node_at, cx, cy, a, s, _, _) {
     let o = order.v
     order.v = o + 1
-    let n = self.nodes[c.id.at]
-    if self.finger_on(c, cx, cy, s, x, y, now, tracked=false) {
+    let n0 = self.nodes[node_at]
+    let cid = n0.drawn_id()
+    let cw = n0.drawn_w()
+    let ch = n0.drawn_h()
+    let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
+    if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, now, tracked=false) {
       match n.input.hold_only {
-        Some((ms, slop)) => hold.v = Some((o, c.id, ms, slop))
+        Some((ms, slop)) => hold.v = Some((o, cid, ms, slop))
         Option::None =>
         if (!n.input.points && ((n.input.on_drag is Some(_) && n.input.claims is Option::None) || n.input.on_press is Some(_))) ||
         n.hosted ||
         n.input.top_row {
           taker.v = o
-          taker_box.v = (cx, cy, cx + c.w * s, cy + c.h * s)
-        } else if !n.input.points && self.covers_at(c.id, a, x, y) {
+          taker_box.v = (cx, cy, cx + cw * s, cy + ch * s)
+        } else if !n.input.points && self.covers_at(cid, a, x, y) {
           match hold.v {
-            Some((_, hid, _, _)) if self.covers_over(hid, c.id) => hold.v = Option::None
+            Some((_, hid, _, _)) if self.covers_over(hid, cid) => hold.v = Option::None
             _ => ()
           }
-          collections::arr_retain(near, fn(k) { !self.covers_over(k.1, c.id) })
+          collections::arr_retain(near, fn(k) { !self.covers_over(k.1, cid) })
         }
       }
     } else if n.input.hold_only is Some((ms, slop)) {
-      let (x0, y0, x1, y1) = (cx, cy, cx + c.w * s, cy + c.h * s)
+      let (x0, y0, x1, y1) = (cx, cy, cx + cw * s, cy + ch * s)
       if x >= x0 - least &&
       x < x1 + least &&
       y >= y0 - least &&
       y < y1 + least &&
       press_small(x0, y0, x1, y1, least) &&
-      !self.pressless_at(c.id.at) {
-        near.push((o, c.id, (x0, y0, x1, y1), ms, slop))
+      !self.pressless_at(cid.at) {
+        near.push((o, cid, (x0, y0, x1, y1), ms, slop))
       }
     }
+    false
   }, inputs_only=true)
   if hold.v is Option::None && near.is_empty() {
     return Option::None

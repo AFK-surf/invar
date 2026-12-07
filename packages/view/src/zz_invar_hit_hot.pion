@@ -189,11 +189,11 @@ fn Tree::wheel_node_said(self : Tree, id : NodeId) -> Unit {
 }
 
 ///|
-/// As a wheel's walk begins: each node taking a wheel now marked, it and all that holds it, with a mark of this walk's
-/// own (the marks and the mark); the rest of what was said to take one, let go of or no longer taking one, forgotten.
-/// With what takes input some other way (Node's `inputs_in`), what the walk must reach: a wheel lands only on what
-/// takes one, presses, is held, hosts an old view or is a top row (Tree::wheel_at).
-fn Tree::wheel_marks_now(self : Tree) -> (Array[Int], Int) {
+/// As a wheel's walk begins: each node taking a wheel now marked in `perf.wheel_marks`, it and all that holds it,
+/// with a mark of this walk's own (returned epoch); the rest of what was said to take one, let go of or no longer
+/// taking one, forgotten. With what takes input some other way (Node's `inputs_in`), what the walk must reach: a
+/// wheel lands only on what takes one, presses, is held, hosts an old view or is a top row (Tree::wheel_at).
+fn Tree::wheel_marks_now(self : Tree) -> Int {
   let aux = self.perf_aux()
   aux.wheel_epoch = next_epoch(aux.wheel_epoch, aux.wheel_marks)
   let e = aux.wheel_epoch
@@ -216,7 +216,7 @@ fn Tree::wheel_marks_now(self : Tree) -> (Array[Int], Int) {
     }
   }
   ws.truncate(w)
-  (marks, e)
+  e
 }
 
 ///|
@@ -266,44 +266,46 @@ fn Tree::each_drawn_found(self : Tree, f : (Content, Double, Double, Double, Dou
     let aux = self.perf_aux()
     if aux.wheel_walking > 0 {
       // (nested: every node walked, as a wheel's walk was before marks)
-      self.each_drawn_in_order(g, point=(x, y))
+      self.each_drawn_in_order(g, has_point=true, px=x, py=y)
       return
     }
     aux.wheel_walking = aux.wheel_walking + 1
-    self.each_drawn_in_order(g, inputs_only=true, wheels=true, point=(x, y))
+    self.each_drawn_in_order(g, inputs_only=true, wheels=true, has_point=true, px=x, py=y)
     aux.wheel_walking = aux.wheel_walking - 1
   } else {
-    self.each_drawn_in_order(g, inputs_only=true, point=(x, y))
+    self.each_drawn_in_order(g, inputs_only=true, has_point=true, px=x, py=y)
   }
 }
 
 ///|
-/// Zero-Content twin of `Tree::each_drawn_found` delivering node slot index `at : Int` directly for hot hit-tests.
-fn Tree::each_drawn_found_nodes(self : Tree, f : (Int, Double, Double, Double, Double) -> Unit, x : Double, y : Double, wheels? : Bool) -> Unit {
-  let wheels = match wheels { Some(v) => v, None => false }
-  let g = fn(_ : Int, _ : Int, at : Int, cx : Double, cy : Double, a : Double, s : Double, _ : Double, _ : Double) -> Bool {
-    f(at, cx, cy, a, s)
-    false
-  }
+/// Zero-Content, zero-wrapper-closure twin of `Tree::each_drawn_found` delivering `(ord, pflags, node_at, x, y, a, s, ux, uy)`
+/// directly to `Tree::each_drawn_nodes_in_order` for hot hit-tests.
+fn Tree::each_drawn_found_nodes_raw(
+  self : Tree,
+  f : (Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
+  x : Double,
+  y : Double,
+  wheels~ : Bool = false,
+) -> Unit {
   if hit_walk_whole.v {
     if wheels {
-      self.each_drawn_nodes_in_order(g)
+      self.each_drawn_nodes_in_order(f)
     } else {
-      self.each_drawn_nodes_in_order(g, inputs_only=true)
+      self.each_drawn_nodes_in_order(f, inputs_only=true)
     }
     return
   }
   if wheels {
     let aux = self.perf_aux()
     if aux.wheel_walking > 0 {
-      self.each_drawn_nodes_in_order(g, point=(x, y))
+      self.each_drawn_nodes_in_order(f, has_point=true, px=x, py=y)
       return
     }
     aux.wheel_walking = aux.wheel_walking + 1
-    self.each_drawn_nodes_in_order(g, inputs_only=true, wheels=true, point=(x, y))
+    self.each_drawn_nodes_in_order(f, inputs_only=true, wheels=true, has_point=true, px=x, py=y)
     aux.wheel_walking = aux.wheel_walking - 1
   } else {
-    self.each_drawn_nodes_in_order(g, inputs_only=true, point=(x, y))
+    self.each_drawn_nodes_in_order(f, inputs_only=true, has_point=true, px=x, py=y)
   }
 }
 

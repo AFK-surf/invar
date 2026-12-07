@@ -77,6 +77,29 @@ fn Node::content_ring(self : Node) -> (Double, Double, Int64) {
   if self.draw_flag(content_focused) { ext.focus_ring.unwrap_or(ext.ring) } else { ext.ring }
 }
 
+///|
+/// Committed `NodeId`, width, and height matching `Node::read_content()` without materializing a `Content` struct.
+fn Node::drawn_id(self : Node) -> NodeId {
+  match self.content {
+    Some(c) => c.id
+    Option::None => self.draw_id
+  }
+}
+
+fn Node::drawn_w(self : Node) -> Double {
+  match self.content {
+    Some(c) => c.w
+    Option::None => self.lw
+  }
+}
+
+fn Node::drawn_h(self : Node) -> Double {
+  match self.content {
+    Some(c) => c.h
+    Option::None => self.lh
+  }
+}
+
 fn Node::effective_runs(self : Node) -> Array[text::Run] {
   let ext = self.look.extra_part
   match ext.runs_drawn {

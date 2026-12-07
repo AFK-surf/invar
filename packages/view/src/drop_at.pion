@@ -30,7 +30,7 @@ fn Tree::node_draws_at(self : Tree, at : Int) -> Bool {
     Option::None => {
       let l = n.look
       let ext = l.extra_part
-      let ring = if n.draw_flag(content_focused) { ext.focus_ring.unwrap_or(ext.ring) } else { ext.ring }
+      let ring = n.content_ring()
       (blend_ground(l.ground, l.ground_over) & 0xFFL) != 0L ||
       (l.edge.0 > 0.0 && (l.edge.1 & 0xFFL) != 0L) ||
       ring.0 < 0.0 ||
@@ -54,21 +54,16 @@ pub fn Tree::drop_at(self : Tree, x : Double, y : Double) -> Option[DropOn] {
   let found : signals::Ref[Option[DropOn]] = signals::ref_new(Option::None)
   self.each_drawn_nodes_in_order(fn(_, _, node_at, cx, cy, a, s, _, _) {
     let n0 = self.nodes[node_at]
-    let mut cid = n0.draw_id
-    let mut cw = n0.lw
-    let mut ch = n0.lh
-    match n0.content {
-      Some(c) => { cid = c.id; cw = c.w; ch = c.h }
-      Option::None => ()
-    }
+    let cid = n0.drawn_id()
+    let cw = n0.drawn_w()
+    let ch = n0.drawn_h()
     if a <= 0.01 || x < cx || y < cy || x >= cx + cw * s || y >= cy + ch * s {
       return false
     }
-    let (bx0, by0, bx1, by1) = self.input_bounds(cid)
-    if x < bx0 || y < by0 || x >= bx1 || y >= by1 {
+    if !self.point_in_input_bounds(cid, x, y) {
       return false
     }
-    let n = self.nodes[cid.at]
+    let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
     // (a gesture answering a hold alone, or what takes no press of itself (said to take none, a button's icon, a page
     // going back; leaving; not laid out; in its bones): as were it not there, as for a press, what is under it found)
     if n.input.hold_only is Some(_) || self.pressless_own_at(cid.at) {
@@ -80,7 +75,7 @@ pub fn Tree::drop_at(self : Tree, x : Double, y : Double) -> Option[DropOn] {
       let ly = (y - cy) / s
       if !self.allows_at(cid.at, held=false) {
         found.v = Some(DropOn::Shut(cid))
-      } else if signals::untracked(fn() { self.takes_here(n, lx, ly, cw, ch, at) }) {
+      } else if n.input.takes is Option::None || (if signals::active_sub() is Option::None { self.takes_here(n, lx, ly, cw, ch, at) } else { signals::untracked(fn() { self.takes_here(n, lx, ly, cw, ch, at) }) }) {
         found.v = Some(DropOn::OnOld(cid))
       }
     } else if self.node_draws_at(node_at) || n.input.on_press is Some(_) || n.input.on_drag is Some(_) {

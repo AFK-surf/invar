@@ -6,6 +6,47 @@ import "collections"
 // held by the tree itself (Tree's `perf`): read with no lookup, let go with it.
 
 ///|
+/// Reusable scratch buffers for `Tree::target_in_core`, avoiding per-call Array / Ref / 4-tuple allocations.
+/// Guarded by `PerfAux::target_scratch_busy` so nested re-entrant hit tests fall back cleanly to fresh buffers.
+struct TargetScratch {
+  found : Array[Target]
+  orders : Array[Int]
+  box_x0 : Array[Double]
+  box_y0 : Array[Double]
+  box_x1 : Array[Double]
+  box_y1 : Array[Double]
+  near : Array[Near]
+  mut order : Int
+  mut covered : Int
+}
+
+fn TargetScratch::new() -> TargetScratch {
+  TargetScratch::{
+    found: [],
+    orders: [],
+    box_x0: [],
+    box_y0: [],
+    box_x1: [],
+    box_y1: [],
+    near: [],
+    order: 0,
+    covered: -1,
+  }
+}
+
+fn TargetScratch::clear(self : TargetScratch) -> Unit {
+  self.found.clear()
+  self.orders.clear()
+  self.box_x0.clear()
+  self.box_y0.clear()
+  self.box_x1.clear()
+  self.box_y1.clear()
+  self.near.clear()
+  self.order = 0
+  self.covered = -1
+}
+
+///|
 struct PerfAux {
   mut layout_mark_epoch : Int
   layout_mark_seen : Array[Int]
@@ -85,6 +126,15 @@ struct PerfAux {
   mut proj_memo_epoch : Int
   proj_memo_seen : Array[Int]
   proj_memo_v : Array[Double]
+  // cached next-interactive-node skip table for `inputs_only` walks (exact twin of `Tree.drawn_next`):
+  // `inputs_next[i]` is the smallest `j >= i` with `nodes[order[j]].inputs_in > 0` (or `order.length()`).
+  // Invalidated by bumping `inputs_rev` whenever `inputs_in` or `order` changes.
+  mut inputs_rev : Int
+  mut inputs_next_rev : Int
+  mut inputs_next : FixedArray[Int]
+  target_scratch : TargetScratch
+  mut target_scratch_busy : Bool
+  mut target_last_from_near : Bool
   // cleared as its tree is disposed (Tree::perf_aux_clear): none to Tree::perf_aux_opt till it is used again
   mut cleared : Bool
 }
@@ -153,6 +203,12 @@ fn perf_aux_new() -> PerfAux {
     proj_memo_epoch: 1,
     proj_memo_seen: [],
     proj_memo_v: [],
+    inputs_rev: 1,
+    inputs_next_rev: 0,
+    inputs_next: [],
+    target_scratch: TargetScratch::new(),
+    target_scratch_busy: false,
+    target_last_from_near: false,
     cleared: false,
   }
 }
@@ -221,6 +277,12 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
   self.proj_memo_epoch = 1
   self.proj_memo_seen.clear()
   self.proj_memo_v.clear()
+  self.inputs_rev = self.inputs_rev + 1
+  self.inputs_next_rev = 0
+  self.inputs_next = []
+  self.target_scratch.clear()
+  self.target_scratch_busy = false
+  self.target_last_from_near = false
 }
 
 ///|
