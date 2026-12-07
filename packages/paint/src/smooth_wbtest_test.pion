@@ -328,3 +328,36 @@ test "a capsule's end is the same curve however long it is: only a box too short
   if !(capsule_ease(1.0, 0.0) == 0.0) { panic("assert_eq failed at smooth_wbtest_test.pion:328") }
   if !(sd_box(140.0, 30.0, 150.0, 40.0, 12.0) == sd_corner(140.0, 30.0, 150.0, 40.0, 12.0, 1.0)) { panic("assert_eq failed at smooth_wbtest_test.pion:329") }
 }
+
+///|
+test "sd_clip_raw matches sd_clip bit-for-bit across square, asymmetric rounded, smooth, and banded cases" {
+  let cases : Array[(Double, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double)] = [
+    (0.0, 0.0, 100.0, 80.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0e30),
+    (10.0, 20.0, 180.0, 140.0, 12.0, 8.0, 20.0, 4.0, 0.6, 0.0, 1.0, 0.35, 1.0e30),
+    (-15.0, -5.0, 65.0, 55.0, 16.0, 16.0, 0.0, 10.0, 0.85, 0.85, 0.0, 0.5, 4.0),
+  ]
+  let pts : Array[(Double, Double)] = [
+    (-20.0, -10.0), (0.0, 0.0), (10.0, 20.0), (12.0, 22.0), (50.0, 45.0),
+    (99.0, 79.0), (178.0, 22.0), (178.0, 138.0), (12.0, 138.0), (200.0, 160.0),
+  ]
+  for c in cases {
+    let (x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3, band) = c
+    let r = (r0, r1, r2, r3)
+    let sm = (s0, s1, s2, s3)
+    for pt in pts {
+      let (px, py) = pt
+      let want = sd_clip(px, py, x0, y0, x1, y1, r, sm, band=band)
+      let got = sd_clip_raw(px, py, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3, band=band)
+      if got != want {
+        panic("sd_clip_raw mismatch: got=\{got} want=\{want}")
+      }
+      if band == 1.0e30 {
+        let want_def = sd_clip(px, py, x0, y0, x1, y1, r, sm)
+        let got_def = sd_clip_raw(px, py, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3)
+        if got_def != want_def {
+          panic("sd_clip_raw default band mismatch: got=\{got_def} want=\{want_def}")
+        }
+      }
+    }
+  }
+}

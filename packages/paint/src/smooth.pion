@@ -230,9 +230,23 @@ fn sd_clip_corner(px : Double, py : Double, hx : Double, hy : Double, kx : Doubl
   sd_corner(dmax(vx - (px - kx) * ix, 0.0), dmax(vy - (py - ky) * iy, 0.0), vx, vy, rr, ss, band=band)
 }
 
-pub fn sd_clip(px : Double, py : Double, x0 : Double, y0 : Double, x1 : Double, y1 : Double, r : (Double, Double, Double, Double), s : (Double, Double, Double, Double), band? : Double) -> Double {
-  let band = band.unwrap_or(1.0e30)
-
+pub fn sd_clip_raw(
+  px : Double,
+  py : Double,
+  x0 : Double,
+  y0 : Double,
+  x1 : Double,
+  y1 : Double,
+  r0 : Double,
+  r1 : Double,
+  r2 : Double,
+  r3 : Double,
+  s0 : Double,
+  s1 : Double,
+  s2 : Double,
+  s3 : Double,
+  band~ : Double = 1.0e30,
+) -> Double {
   let hx = dmax((x1 - x0) / 2.0, 0.0)
   let hy = dmax((y1 - y0) / 2.0, 0.0)
   let qx = (px - (x0 + hx)).abs() - hx
@@ -241,19 +255,23 @@ pub fn sd_clip(px : Double, py : Double, x0 : Double, y0 : Double, x1 : Double, 
   let my = dmax(qy, 0.0)
   let mut d = (mx * mx + my * my).sqrt() + dmin(dmax(qx, qy), 0.0)
   // each rounded corner against its own corner point, its curve where its box has it (`ix`, `iy`: the way in)
-  if r.0 > 0.0 {
-    d = dmax(d, sd_clip_corner(px, py, hx, hy, x0, y0, 1.0, 1.0, r.0, s.0, band))
+  if r0 > 0.0 {
+    d = dmax(d, sd_clip_corner(px, py, hx, hy, x0, y0, 1.0, 1.0, r0, s0, band))
   }
-  if r.1 > 0.0 {
-    d = dmax(d, sd_clip_corner(px, py, hx, hy, x1, y0, -1.0, 1.0, r.1, s.1, band))
+  if r1 > 0.0 {
+    d = dmax(d, sd_clip_corner(px, py, hx, hy, x1, y0, -1.0, 1.0, r1, s1, band))
   }
-  if r.2 > 0.0 {
-    d = dmax(d, sd_clip_corner(px, py, hx, hy, x1, y1, -1.0, -1.0, r.2, s.2, band))
+  if r2 > 0.0 {
+    d = dmax(d, sd_clip_corner(px, py, hx, hy, x1, y1, -1.0, -1.0, r2, s2, band))
   }
-  if r.3 > 0.0 {
-    d = dmax(d, sd_clip_corner(px, py, hx, hy, x0, y1, 1.0, -1.0, r.3, s.3, band))
+  if r3 > 0.0 {
+    d = dmax(d, sd_clip_corner(px, py, hx, hy, x0, y1, 1.0, -1.0, r3, s3, band))
   }
   d
+}
+
+pub fn sd_clip(px : Double, py : Double, x0 : Double, y0 : Double, x1 : Double, y1 : Double, r : (Double, Double, Double, Double), s : (Double, Double, Double, Double), band? : Double) -> Double {
+  sd_clip_raw(px, py, x0, y0, x1, y1, r.0, r.1, r.2, r.3, s.0, s.1, s.2, s.3, band=band.unwrap_or(1.0e30))
 }
 
 ///|
