@@ -955,6 +955,17 @@ static void table_put(int id) {
   table[i] = id + 1;
 }
 
+// (the tests fail them on purpose: memory out)
+#ifndef MB_TEXT_REALLOC
+#define MB_TEXT_REALLOC(p, n) realloc((p), (n))
+#endif
+#ifndef MB_TEXT_CALLOC
+#define MB_TEXT_CALLOC(n, sz) calloc((n), (sz))
+#endif
+#ifndef MB_TEXT_MALLOC
+#define MB_TEXT_MALLOC(n) malloc((n))
+#endif
+
 static int intern(const WCHAR *s, int len, double size, int weight, int style) {
   int fg = face_gen[face_id(style)];
   if (table_cap) {
@@ -962,13 +973,34 @@ static int intern(const WCHAR *s, int len, double size, int weight, int style) {
     for (; table[i]; i = (i + 1) & (table_cap - 1))
       if (same(&entries[table[i] - 1], s, len, size, weight, style, fg)) return table[i] - 1;
   }
+  // (memory out: -1, no key, as a space's: the arrays and the table as they were, every key given before still good)
+  if (len < 0) return -1;
   if (n_entries == cap_entries) {
-    cap_entries = cap_entries ? cap_entries * 2 : 1024;
-    entries = (glyph_entry *)realloc(entries, sizeof(glyph_entry) * cap_entries);
+    int cap = cap_entries ? cap_entries * 2 : 1024;
+    glyph_entry *grown = (glyph_entry *)MB_TEXT_REALLOC(entries, sizeof(glyph_entry) * (size_t)cap);
+    if (!grown) return -1;
+    entries = grown;
+    cap_entries = cap;
   }
   if (pool_len + len > pool_cap) {
-    pool_cap = (pool_len + len) * 2 + 4096;
-    pool = (WCHAR *)realloc(pool, pool_cap * sizeof(WCHAR));
+    size_t cap = (pool_len + len) * 2 + 4096;
+    WCHAR *grown = (WCHAR *)MB_TEXT_REALLOC(pool, cap * sizeof(WCHAR));
+    if (!grown) return -1;
+    pool = grown;
+    pool_cap = cap;
+  }
+  if ((size_t)n_entries * 2 + 2 > table_cap) {
+    // the table made bigger before the entry is added: none to take back where it cannot be
+    size_t cap = table_cap ? table_cap * 2 : 4096;
+    int *grown = (int *)MB_TEXT_CALLOC(cap, sizeof(int));
+    if (grown) {
+      free(table);
+      table = grown;
+      table_cap = cap;
+      for (int j = 0; j < n_entries; j++) table_put(j);
+    } else if ((size_t)n_entries + 1 >= table_cap) {
+      return -1;  // (no empty place left in the old one to probe to)
+    }
   }
   memcpy(pool + pool_len, s, (size_t)len * sizeof(WCHAR));
   int id = n_entries++;
@@ -981,14 +1013,7 @@ static int intern(const WCHAR *s, int len, double size, int weight, int style) {
   ge.fg = fg;
   entries[id] = ge;
   pool_len += len;
-  if ((size_t)n_entries * 2 > table_cap) {
-    free(table);
-    table_cap = table_cap ? table_cap * 2 : 4096;
-    table = (int *)calloc(table_cap, sizeof(int));
-    for (int j = 0; j < n_entries; j++) table_put(j);
-  } else {
-    table_put(id);
-  }
+  table_put(id);
   return id;
 }
 
@@ -1523,6 +1548,11 @@ static const WinShapePiece *piece_cache_fill(WinShapeFont *sf, const WCHAR *s, i
     slot->clen[i] = (uint8_t)clen;
     slot->adv[i] = adv;
     slot->keys[i] = clen == 1 ? intern_bmp(sf, s[pos]) : intern(s + pos, clen, sf->size, sf->weight, sf->style);
+    if (slot->keys[i] < 0) {
+      // (memory out: no key for a cluster; the piece not kept, so a later shaping with memory again gets real keys)
+      slot->len = 0;
+      return NULL;
+    }
     pos += clen;
   }
   return slot;
@@ -1568,8 +1598,10 @@ static void win_shape_populate_from_out(WinShapeFont *sf, const WCHAR *s, int32_
       int32_t n_cl = ci_end - ci;
       if (expect_pos == tok_end && tok_len > 0 && tok_len <= WIN_PIECE_MAX_LEN &&
           n_cl > 0 && n_cl <= WIN_PIECE_MAX_LEN) {
+        bool keyed = true;  // (a cluster without a key, memory out: the piece not kept)
+        for (int32_t j = 0; j < n_cl; j++) keyed = keyed && (int)out[(ci + j) * 4 + 3] >= 0;
         uint32_t h = 0;
-        WinShapePiece *slot = piece_cache_slot(sf, s + tok_start, tok_len, &h);
+        WinShapePiece *slot = keyed ? piece_cache_slot(sf, s + tok_start, tok_len, &h) : NULL;
         if (slot) {
           slot->hash = h;
           slot->len = (uint8_t)tok_len;
@@ -2242,8 +2274,9 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
   d->oy = y0 - base;
   // In gray, at 15 pixels an em and more: drawn fine and averaged back (init: params_gray).
   if (mono && !ct && size * sc >= 15.0) {
-    uint8_t *px = (uint8_t *)malloc((size_t)pw * ph * 4);
-    if (draw_fine(l, sc, x0, y0, dx, pw, ph, grown_fine(cb, size, weight, sc), t, px)) {
+    // (memory out: drawn as under 15 pixels an em, straight on the target, below)
+    uint8_t *px = (uint8_t *)MB_TEXT_MALLOC((size_t)pw * ph * 4);
+    if (px && draw_fine(l, sc, x0, y0, dx, pw, ph, grown_fine(cb, size, weight, sc), t, px)) {
       d->pw = pw;
       d->ph = ph;
       d->px = px;
@@ -2286,7 +2319,14 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
     BYTE *src = NULL;
     lock->GetStride(&stride);
     lock->GetDataPointer(&bytes, &src);
-    uint8_t *px = (uint8_t *)malloc((size_t)pw * ph * 4);
+    uint8_t *px = (uint8_t *)MB_TEXT_MALLOC((size_t)pw * ph * 4);
+    if (!px || !src) {
+      // (memory out, or nothing to read: no picture, as where there is no target)
+      free(px);
+      lock->Release();
+      *d = {};
+      return;
+    }
     for (int y = 0; y < ph; y++) {
       const BYTE *s = src + (size_t)y * stride;
       uint8_t *o = px + (size_t)y * pw * 4;
@@ -2419,10 +2459,13 @@ static void ahead_free(Ahead *a) {
 
 // `a` (with `phase_bit`: `1 << s` for ahead_paint / ahead_first, 0 for ahead_rest) put last in `q`, which holds it
 // (under ahead_lock).
-static void queue_push(AheadQueue *q, Ahead *a, uint8_t phase_bit = 0) {
+// false where there is no room for it (memory out): nothing held then, the phase drawn by the frames' thread as it asks
+// for it (no thread having begun it).
+static bool queue_push(AheadQueue *q, Ahead *a, uint8_t phase_bit = 0) {
   if (q->n + 1 > q->cap) {
     int cap = q->cap ? q->cap * 2 : 256;
-    AheadSlot *next = (AheadSlot *)malloc((size_t)cap * sizeof *next);
+    AheadSlot *next = (AheadSlot *)MB_TEXT_MALLOC((size_t)cap * sizeof *next);
+    if (!next) return false;
     for (int j = 0; j < q->n; j++) next[j] = q->at[(q->head + j) % q->cap];
     free(q->at);
     q->at = next;
@@ -2432,6 +2475,7 @@ static void queue_push(AheadQueue *q, Ahead *a, uint8_t phase_bit = 0) {
   AheadSlot s = {a, phase_bit};
   q->at[(q->head + q->n++) % q->cap] = s;
   a->refs++;
+  return true;
 }
 
 // The first slot of `q`, taken out with its hold (under ahead_lock; `q` not empty).
@@ -2762,18 +2806,25 @@ static void ahead_ensure_started(void) {
 #endif
 }
 
+// ahead_of with room for key `k` (false: memory out, the array as it was).
+static bool ahead_of_room(int k) {
+  if (ahead_of_cap > k) return true;
+  int cap = n_entries * 2;
+  if (cap <= k) cap = (k + 1) * 2;
+  Ahead **grown = (Ahead **)MB_TEXT_REALLOC(ahead_of, (size_t)cap * sizeof *ahead_of);
+  if (!grown) return false;
+  memset(grown + ahead_of_cap, 0, (size_t)(cap - ahead_of_cap) * sizeof *grown);
+  ahead_of = grown;
+  ahead_of_cap = cap;
+  return true;
+}
+
 // Glyph `k` asked of the threads ahead at the phases of `mask`, those of `first` before any other phase of any glyph,
 // where it is not asked already (and there is room): whether it was.
 static bool ahead_enqueue_one(int k, uint8_t mask, uint8_t first, bool paint_prio = false) {
   if (k < 0 || k >= n_entries || mask == 0) return false;
   ahead_ensure_started();
-  if (ahead_of_cap <= k) {
-    int cap = n_entries * 2;
-    if (cap <= k) cap = (k + 1) * 2;
-    ahead_of = (Ahead **)realloc(ahead_of, (size_t)cap * sizeof *ahead_of);
-    memset(ahead_of + ahead_of_cap, 0, (size_t)(cap - ahead_of_cap) * sizeof *ahead_of);
-    ahead_of_cap = cap;
-  }
+  if (!ahead_of_room(k)) return false;
   if (ahead_of[k]) return false;
   if (order_n >= AHEAD_MOST && !drop_oldest_drawn()) return false;
   if (order_n + 1 > order_cap) {
@@ -2791,13 +2842,21 @@ static bool ahead_enqueue_one(int k, uint8_t mask, uint8_t first, bool paint_pri
     order_cap = cap;
   }
   glyph_entry *e = &entries[k];
+  // (memory out, or no format: not asked, drawn by the frames' thread as it is needed)
+  IDWriteTextFormat *format = format_for(e->size, e->weight, e->style);
+  if (!format) return false;
+  Ahead *a = (Ahead *)MB_TEXT_CALLOC(1, sizeof(Ahead));
+  if (!a) return false;
+  a->text = (WCHAR *)MB_TEXT_MALLOC(sizeof(WCHAR) * (e->len ? e->len : 1));
+  if (!a->text) {
+    free(a);
+    return false;
+  }
   e->subs_queued |= mask;
-  Ahead *a = (Ahead *)calloc(1, sizeof(Ahead));
   a->key = k;
   a->len = e->len;
-  a->text = (WCHAR *)malloc(sizeof(WCHAR) * (e->len ? e->len : 1));
   memcpy(a->text, pool + e->off, sizeof(WCHAR) * e->len);
-  a->format = format_for(e->size, e->weight, e->style);
+  a->format = format;
   a->format->AddRef();
   a->typography = typography_for(e->style);
   if (a->typography) a->typography->AddRef();
@@ -2833,13 +2892,7 @@ static bool ahead_enqueue_one(int k, uint8_t mask, uint8_t first, bool paint_pri
 static bool ahead_enqueue_phases(int k, uint8_t mask, uint8_t first, bool paint_prio = false) {
   if (k < 0 || k >= n_entries || mask == 0) return false;
   ahead_ensure_started();
-  if (ahead_of_cap <= k) {
-    int cap = n_entries * 2;
-    if (cap <= k) cap = (k + 1) * 2;
-    ahead_of = (Ahead **)realloc(ahead_of, (size_t)cap * sizeof *ahead_of);
-    memset(ahead_of + ahead_of_cap, 0, (size_t)(cap - ahead_of_cap) * sizeof *ahead_of);
-    ahead_of_cap = cap;
-  }
+  if (!ahead_of_room(k)) return false;
   Ahead *a = ahead_of[k];
   if (a) {
     bool queued = false;
