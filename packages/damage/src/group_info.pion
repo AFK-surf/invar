@@ -38,7 +38,7 @@ struct GroupInfo {
   items : Array[GroupItem]
   heads : Array[GroupAt]
   /// How many numbers its own bands' pieces are (4 a piece).
-  band_nums : Int
+  band_nums : Int64
 }
 
 /// A header (its 12 to 15), what it draws moved by `dx`, `dy` and, where `cut`, cut to `clip`, which moves with nothing.
@@ -225,9 +225,9 @@ fn group_info(inst : FixedArray[Float], n : Int) -> GroupInfo {
   own.y0 = ry0
   own.x1 = rx1
   own.y1 = ry1
-  let mut band_nums = 0
+  let mut band_nums = 0L
   for b in bands {
-    band_nums += 4 * (if b.n > 0 { b.n } else { 0 })
+    band_nums += 4L * (if b.n > 0 { b.n } else { 0 }).to_int64()
   }
   GroupInfo::{ n, own, is_glass: glass_here, glass, layers, bands, items, heads, band_nums }
 }
@@ -414,7 +414,7 @@ fn Damage::bands_changed(
 
 /// What looking up a header a list holds (its group, by its id) costs, in numbers of the pieces after the shapes
 /// compared in a run: about six instances of them.
-let head_nums : Int = 6 * inst_size
+let head_nums : Int64 = 6L * inst_size.to_int64()
 
 /// Whether any band the groups of still header `k` draw is of pieces that differ, as Damage::bands_changed, asked for
 /// Damage::head_same alone, where all the same pieces after the shapes (Damage::tail_same) answer it as well: it
@@ -439,13 +439,14 @@ fn Damage::bands_differ(
     Some(g) => g
     None => return false
   }
-  let whole = (count - seg) * inst_size
+  // (all in 64 bits: a group's bands may be more numbers than an Int holds)
+  let whole = (count - seg).to_int64() * inst_size.to_int64()
   let need = whole - self.band_work * band_cost
   let mut most = g.band_nums * band_cost
   let mut flat = true
   let mut extra = 0
   let mut heads = 0
-  let mut head_bands = 0
+  let mut any_head_band = false
   for it in g.items {
     if most >= need {
       break
@@ -461,7 +462,9 @@ fn Damage::bands_differ(
           Some(c) if h.id != at.id && c.heads.length() == 0 => {
             most += (head_nums + c.band_nums) * band_cost
             heads += 1
-            head_bands += c.band_nums
+            if c.bands.length() > 0 {
+              any_head_band = true
+            }
           }
           _ => {
             flat = false
@@ -481,11 +484,11 @@ fn Damage::bands_differ(
     return self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, None)
   }
   // (each header it holds a header's worth asked, whatever its bands: so no frame of many lists asks more)
-  self.band_work += heads * head_nums
+  self.band_work += heads.to_int64() * head_nums
   if self.band_differs(g, at, prev, seg_old, n_old, inst, seg, count) {
     return true
   }
-  if self.tail_known == 1 || head_bands == 0 {
+  if self.tail_known == 1 || !any_head_band {
     return false
   }
   extra = 0
@@ -529,17 +532,17 @@ fn Damage::band_differs(
   seg : Int,
   count : Int,
 ) -> Bool {
-  let whole = (count - seg) * inst_size
+  let whole = (count - seg).to_int64() * inst_size.to_int64()
   let (from, to) = g.drawn(at)
   for b in g.bands {
     // (only those drawn: another's pieces may be nowhere in the frame)
     if b.at < from || b.at >= to {
       continue
     }
-    if self.tail_known < 0 && (self.band_work + b.n * 4) * band_cost >= whole && self.tail_same(prev, seg_old, n_old, inst, seg, count) {
+    if self.tail_known < 0 && (self.band_work + 4L * b.n.to_int64()) * band_cost >= whole && self.tail_same(prev, seg_old, n_old, inst, seg, count) {
       return false
     }
-    self.band_work += b.n * 4
+    self.band_work += 4L * b.n.to_int64()
     let first = b.first + at.seg_by.to_int()
     if first < 0 || !same_pieces(prev, seg_old, n_old, inst, seg, count, first, b.n) {
       return true

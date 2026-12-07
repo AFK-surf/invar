@@ -1,4 +1,4 @@
 /// About how many numbers of the pieces after the shapes compared in a run (same_tail_into) cost as much as one of a
 /// band's compared through it (same_pieces, a band at a time): natively about one (1.3 measured; one asks the bands
 /// longest, which the app's frames gain most by).
-let band_cost : Int = 1
+let band_cost : Int64 = 1L

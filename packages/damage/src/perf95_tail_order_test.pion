@@ -424,14 +424,14 @@ test "perf95: headers never ask their bands more than about the pieces whole, no
   let (d, a, n) = t95_shared(128, 0, 0)
   a[0] = 1.0
   let _ = d.next(a, n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
-  t95_check(d.tail_known == 1 && d.band_work == 0, "no pieces: compared at once, no band asked")
+  t95_check(d.tail_known == 1 && d.band_work.to_int() == 0, "no pieces: compared at once, no band asked")
   // 128 still headers sharing one path of 96 pieces in 16 instances: its bands asked once, the rest answered alike
   let (e, b, m) = t95_shared(128, 96, 16)
   b[0] = 1.0
   let _ = e.next(b, m, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   // (its bands asked once, or, where a band's piece costs more (band_cost, Wasm32), the pieces compared first, once)
   t95_check(
-    (e.tail_known == -1 && e.band_work == 96 * 4 + inst_size) || (e.tail_known == 1 && e.band_work == inst_size),
+    (e.tail_known == -1 && e.band_work.to_int() == 96 * 4 + inst_size) || (e.tail_known == 1 && e.band_work.to_int() == inst_size),
     "shared path: bands asked once, " + e.band_work.to_string(),
   )
   // 40 still headers each of its own pieces (16 a header, 640 in 107 instances): the bands asked until they come to
@@ -443,7 +443,7 @@ test "perf95: headers never ask their bands more than about the pieces whole, no
   let _ = f.next(c, q, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   c[0] = 1.0
   let _ = f.next(c, q, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
-  t95_check(f.band_work <= 2 * 107 * inst_size + 16 * 4 + inst_size, "own pieces: bands asked " + f.band_work.to_string())
+  t95_check(f.band_work.to_int() <= 2 * 107 * inst_size + 16 * 4 + inst_size, "own pieces: bands asked " + f.band_work.to_string())
 }
 
 test "perf95: one header of many bands of one path asks them only until they come to the pieces whole" {
@@ -476,7 +476,7 @@ test "perf95: one header of many bands of one path asks them only until they com
   a[0] = 1.0
   let _ = d.next(a, n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   t95_check(d.tail_known == 1, "many bands: the pieces compared")
-  t95_check(d.band_work <= 16 * inst_size + 96 * 4 + inst_size, "many bands: asked " + d.band_work.to_string())
+  t95_check(d.band_work.to_int() <= 16 * inst_size + 96 * 4 + inst_size, "many bands: asked " + d.band_work.to_string())
   // and where one of those pieces changed: drawn as the reference draws it
   let r = Damage::new()
   r.group_set(9, g, 128)
@@ -521,7 +521,7 @@ test "perf95: a header whose groups' bands are more than the pieces whole compar
   let _ = d.next(a, n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   a[0] = 1.0
   let _ = d.next(a, n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
-  t95_check(d.tail_known == 1 && d.band_work == inst_size, "headers in it: the pieces first, " + d.band_work.to_string())
+  t95_check(d.tail_known == 1 && d.band_work.to_int() == inst_size, "headers in it: the pieces first, " + d.band_work.to_string())
   // one of those pieces changed: its bands asked after all, drawn as the reference draws it
   let r = Damage::new()
   let e = Damage::new()
@@ -590,7 +590,7 @@ test "perf95: headers of groups holding headers, or many of no bands, answered b
     let want = e.ref_next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
     let at = "case " + case.to_string()
     t95_same(d, e, got, want, at)
-    t95_check(d.tail_known == 1 && d.band_work <= 2 * inst_size, at + ": the pieces first, " + d.band_work.to_string())
+    t95_check(d.tail_known == 1 && d.band_work.to_int() <= 2 * inst_size, at + ": the pieces first, " + d.band_work.to_string())
     let b = copy_frame(a)
     b[129 * inst_size + 8] = 0.5
     let got = d.next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
@@ -608,7 +608,7 @@ test "perf95: the headers a list holds, gone through flat, each asked its bands 
   let got = d.next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   let want = e.ref_next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   t95_same(d, e, got, want, "list")
-  t95_check(d.tail_known == -1 && d.band_work == inst_size + 3 * head_nums + 3 * 6 * 4, "list: its rows' bands asked, " + d.band_work.to_string())
+  t95_check(d.tail_known == -1 && d.band_work.to_int() == inst_size + 3 * head_nums.to_int() + 3 * 6 * 4, "list: its rows' bands asked, " + d.band_work.to_string())
   let b = copy_frame(a)
   b[(1 + 3) * inst_size + 8] = 0.5
   let got = d.next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
@@ -658,5 +658,56 @@ test "perf95: many lists of headers of no bands in a frame come to the pieces wh
   let want = e.ref_next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   t95_same(d, e, got, want, "lists")
   t95_check(d.tail_known == 1, "lists: the pieces compared")
-  t95_check(d.band_work <= 200 * inst_size + 33 * inst_size, "lists: asked " + d.band_work.to_string())
+  t95_check(d.band_work.to_int() <= 200 * inst_size + 33 * inst_size, "lists: asked " + d.band_work.to_string())
+}
+
+test "perf95: a list's rows of bands more numbers than an Int holds still asked, and the pieces first" {
+  // a still header of a list of one row, the row's group 32,768 bands of the same 32,768 pieces (4 * 2^30 numbers,
+  // 2^32: 0 in 32 bits): the pieces compared first, and a piece of them changed drawn as the reference draws it
+  let bands = 32768
+  let c = make_floats(bands * inst_size, f0)
+  for i in 0..<bands {
+    let o = i * inst_size
+    c[o] = 10.0
+    c[o + 2] = 30.0
+    c[o + 3] = 8.0
+    c[o + 5] = 11.0
+    c[o + 13] = Float::from_int(bands)
+    c[o + 18] = 400.0
+    c[o + 19] = 300.0
+  }
+  let list = make_floats(inst_size, f0)
+  list[5] = 13.0
+  list[12] = 10.0
+  list[14] = Float::from_int(bands)
+  let tail = bands / 6 + 1
+  let n = 1 + bands + tail
+  let a = make_floats(n * inst_size, f0)
+  a[2] = 400.0
+  a[3] = 300.0
+  a[inst_size + 5] = 13.0
+  a[inst_size + 12] = 9.0
+  a[inst_size + 14] = Float::from_int(bands)
+  for t in 0..<tail {
+    a[(1 + bands + t) * inst_size + 5] = f12
+  }
+  let d = Damage::new()
+  let e = Damage::new()
+  for x in [d, e] {
+    x.group_set(9, list, 1)
+    x.group_set(10, c, bands)
+  }
+  let _ = d.next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let _ = e.ref_next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  a[0] = 1.0
+  let got = d.next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let want = e.ref_next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_same(d, e, got, want, "2^32")
+  t95_check(d.tail_known == 1, "2^32: the pieces first")
+  let b = copy_frame(a)
+  b[(1 + bands) * inst_size] = 0.5
+  let got = d.next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let want = e.ref_next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_same(d, e, got, want, "2^32, a piece changed")
+  t95_check(got.length() > 0, "2^32, a piece changed: drawn")
 }

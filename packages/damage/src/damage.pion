@@ -275,7 +275,7 @@ pub struct Damage {
   /// (same_tail_into), worked out only once a header asks it (Damage::head_same): -1 not yet, 0 no, 1 yes.
   mut tail_known : Int
   /// How many numbers of pieces the headers' bands of that frame were compared by, as a share of the pieces whole.
-  mut band_work : Int
+  mut band_work : Int64
   /// What the bands of the header of that frame asked last answered (1 one changed, 0 none, -1 none asked yet), by what
   /// it says (its 12, 13, 14 and 15, as bits).
   mut asked_changed : Int
@@ -354,7 +354,7 @@ pub fn Damage::new() -> Damage {
     diff_whole: false,
     diff_shapes: false,
     tail_known: -1,
-    band_work: 0,
+    band_work: 0L,
     asked_changed: -1,
     asked_id: 0,
     asked_first: 0,
@@ -1787,7 +1787,7 @@ fn Damage::head_same(
   // (the headers' bands asked so far as many numbers as the pieces whole, or more: the pieces compared once, so that
   // no frame asks more than about twice what comparing them first did, however many headers share the same pieces or
   // however few the pieces are)
-  if self.tail_known < 0 && self.band_work * band_cost >= (count - seg) * inst_size && self.tail_same(prev, seg_old, n_old, inst, seg, count) {
+  if self.tail_known < 0 && self.band_work * band_cost >= (count - seg).to_int64() * inst_size.to_int64() && self.tail_same(prev, seg_old, n_old, inst, seg, count) {
     return true
   }
   // (a header saying what the one asked last said of its group, its room and where its pieces are: the same bands,
@@ -1799,7 +1799,7 @@ fn Damage::head_same(
   let seg_by = inst[o + 15].reinterpret_as_int()
   if self.asked_changed < 0 || id != self.asked_id || first != self.asked_first || span != self.asked_span ||
   seg_by != self.asked_seg_by {
-    self.band_work += inst_size
+    self.band_work += inst_size.to_int64()
     self.asked_changed = if self.bands_differ(prev, seg_old, n_old, inst, seg, count, k) { 1 } else { 0 }
     self.asked_id = id
     self.asked_first = first
@@ -1892,7 +1892,7 @@ fn Damage::changed(
   let diffs = self.scratch_diff
   diffs.clear()
   self.tail_known = -1
-  self.band_work = 0
+  self.band_work = 0L
   self.asked_changed = -1
   let dirty_tids = self.dirty_tids
   let has_dirty_tids = !dirty_tids.is_empty()
@@ -2520,7 +2520,7 @@ fn Damage::clone_state(self : Damage) -> Damage {
     diff_whole: false,
     diff_shapes: false,
     tail_known: -1,
-    band_work: 0,
+    band_work: 0L,
     asked_changed: -1,
     asked_id: 0,
     asked_first: 0,
