@@ -3,3 +3,6 @@ name = "textdiff"
 version = "0.1.0"
 
 license = "MIT"
+
+[dependencies]
+diff = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "diff-v0.2.0", subdir = "packages/diff" }

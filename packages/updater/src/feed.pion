@@ -1,7 +1,9 @@
 // Release feed parsing, Ed25519 signature verification, anti-downgrade checks, and delta artifact selection.
+// Delegates core validation and feed/envelope verification to official `AFK-surf/pion-packages` `updater` (`updater-v0.1.0`).
 
 import "codec"
 import "hostapi"
+import "updater_pkg"
 
 /// Uncompressed/raw artifact checksum and size metadata.
 #derive(Eq)
@@ -51,84 +53,12 @@ pub struct SelectedArtifact {
 
 /// Return true if `s` is exactly 64 lowercase hexadecimal characters (`0-9`, `a-f`).
 pub fn is_lower_hex64(s : String) -> Bool {
-  if s.length() != 64 {
-    return false
-  }
-  let mut i = 0
-  while i < 64 {
-    let c = s.code_unit_at(i)
-    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
-    if !ok {
-      return false
-    }
-    i += 1
-  }
-  true
+  updater_pkg::is_sha256_hex(s)
 }
 
 /// Return true if `path` is a safe relative artifact path with no leading `/`, `..`, or unsafe characters.
 pub fn is_safe_rel_path(path : String) -> Bool {
-  let n = path.length()
-  if n == 0 || path.code_unit_at(0) == 47 {
-    return false
-  }
-  let mut i = 0
-  let mut seg_start = 0
-  while i <= n {
-    let at_end = i == n
-    let is_slash = !at_end && path.code_unit_at(i) == 47
-    if at_end || is_slash {
-      let seg_len = i - seg_start
-      if seg_len == 0 {
-        return false
-      }
-      if seg_len == 2 && path.code_unit_at(seg_start) == 46 && path.code_unit_at(seg_start + 1) == 46 {
-        return false
-      }
-      seg_start = i + 1
-    } else {
-      let c = path.code_unit_at(i)
-      let ok = (c >= 65 && c <= 90) ||
-      (c >= 97 && c <= 122) ||
-      (c >= 48 && c <= 57) ||
-      c == 46 ||
-      c == 95 ||
-      c == 45
-      if !ok {
-        return false
-      }
-    }
-    i += 1
-  }
-  true
-}
-
-fn path_basename(path : String) -> String {
-  let mut last = -1
-  let n = path.length()
-  let mut i = 0
-  while i < n {
-    if path.code_unit_at(i) == 47 {
-      last = i
-    }
-    i += 1
-  }
-  if last >= 0 {
-    path.slice(last + 1, n)
-  } else {
-    path
-  }
-}
-
-fn bytes_to_utf8_string(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  let n = b.length()
-  let mut i = 0
-  while i < n {
-    sb.write_byte(b[i])
-    i += 1
-  }
-  sb.to_string()
+  updater_pkg::is_safe_rel_path(path)
 }
 
 fn json_str(obj : Map[String, hostapi::JsonValue], key : String) -> Option[String] {
@@ -170,80 +100,44 @@ fn parse_raw_artifact(v : hostapi::JsonValue) -> Option[RawArtifact] {
   }
 }
 
-fn parse_signed_block(v : hostapi::JsonValue) -> Option[SignedBlock] {
-  match v {
-    hostapi::JsonValue::JObject(obj) =>
-    match (json_str(obj, "key"), json_str(obj, "release"), json_str(obj, "signature")) {
-      (Some(key), Some(release), Some(signature)) if key.length() > 0 &&
-      release.length() > 0 &&
-      signature.length() > 0 => Some(SignedBlock::{ key, release, signature })
-      _ => None
-    }
-    _ => None
-  }
-}
-
 /// Parse and validate a `latest.json` release feed.
 pub fn parse_release_feed(json_text : String) -> Result[ReleaseFeed, String] {
-  let root = match hostapi::json_parse(json_text) {
-    Some(v) => v
-    None => return Err("feed is not valid JSON")
+  let uf = match updater_pkg::parse_release_feed(json_text) {
+    Ok(f) => f
+    Err(e) => return Err(e.to_string())
   }
-  let obj = match root {
-    hostapi::JsonValue::JObject(m) => m
-    _ => return Err("feed must be a JSON object")
+  if uf.build <= 0L || uf.build > 2147483647L {
+    return Err("feed missing positive versionCode")
   }
-  let version = match json_str(obj, "version") {
-    Some(s) if s.length() > 0 => s
-    _ => return Err("feed missing valid version")
-  }
-  let version_code = match json_pos_int(obj, "versionCode") {
-    Some(n) => n
-    None => return Err("feed missing positive versionCode")
-  }
-  let file = match json_str(obj, "file") {
-    Some(s) if is_safe_rel_path(s) => s
-    _ => return Err("feed missing safe relative file path")
-  }
-  let sha256 = match json_str(obj, "sha256") {
-    Some(s) if is_lower_hex64(s) => s
-    _ => return Err("feed missing valid 64-hex sha256")
-  }
-  let size = match json_pos_int64(obj, "size") {
-    Some(n) => n
-    None => return Err("feed missing positive size")
-  }
-  let raw = match obj.get("raw") {
-    Some(v) => parse_raw_artifact(v)
+  let raw = match uf.raw {
+    Some(r) => Some(RawArtifact::{ sha256: r.sha256, size: r.size })
     None => None
   }
   let deltas : Array[FeedDelta] = []
-  match obj.get("deltas") {
-    Some(hostapi::JsonValue::JArray(items)) => {
-      for item in items {
-        match item {
-          hostapi::JsonValue::JObject(d) =>
-          match (
-            json_pos_int(d, "from"),
-            json_str(d, "file"),
-            json_str(d, "sha256"),
-            json_pos_int64(d, "size"),
-          ) {
-            (Some(from), Some(dfile), Some(dsha), Some(dsize)) =>
-            deltas.push(FeedDelta::{ from, file: dfile, sha256: dsha, size: dsize })
-            _ => ()
-          }
-          _ => ()
-        }
-      }
+  for d in uf.deltas {
+    if d.from_build > 0L && d.from_build <= 2147483647L {
+      deltas.push(FeedDelta::{
+        from: d.from_build.to_int(),
+        file: d.file,
+        sha256: d.sha256,
+        size: d.size,
+      })
     }
-    _ => ()
   }
-  let signed = match obj.get("signed") {
-    Some(v) => parse_signed_block(v)
+  let signed = match uf.signed {
+    Some(s) => Some(SignedBlock::{ key: s.key_id, release: s.release_b64, signature: s.signature_b64 })
     None => None
   }
-  Ok(ReleaseFeed::{ version, version_code, file, sha256, size, raw, deltas, signed })
+  Ok(ReleaseFeed::{
+    version: uf.version,
+    version_code: uf.build.to_int(),
+    file: uf.file,
+    sha256: uf.sha256,
+    size: uf.size,
+    raw,
+    deltas,
+    signed,
+  })
 }
 
 /// Verify a parsed feed's detached Ed25519 signature against `pinned_pubkeys` (base64-encoded 32-byte keys).
@@ -257,33 +151,28 @@ pub fn verify_feed_signature(
     Some(s) => s
     None => return Err("release is not signed")
   }
-  let mut matched_pk : Option[Bytes] = None
-  for k in pinned_pubkeys {
-    match codec::from_base64_exact(k) {
-      Some(raw_pk) if raw_pk.length() == 32 && key_id(raw_pk) == signed.key => {
-        matched_pk = Some(raw_pk)
-        break
-      }
-      _ => ()
-    }
+  let ring = match updater_pkg::KeyRing::from_base64_keys(pinned_pubkeys) {
+    Ok(r) => r
+    Err(e) => return Err(e.to_string())
   }
-  let pk = match matched_pk {
-    Some(p) => p
-    None => return Err("release is signed by an untrusted key (\{signed.key})")
+  let env = updater_pkg::SignedEnvelope::{
+    key_id: signed.key,
+    release_b64: signed.release,
+    signature_b64: signed.signature,
+  }
+  match updater_pkg::verify_envelope(env, ring) {
+    Ok(_) => ()
+    Err(e) => return Err(e.to_string())
   }
   let release_bytes = match codec::from_base64_exact(signed.release) {
     Some(b) => b
     None => return Err("signed release payload is not valid base64")
   }
-  let sig_bytes = match codec::from_base64_exact(signed.signature) {
-    Some(b) => b
-    None => return Err("signed signature is not valid base64")
+  let sb = StringBuilder::new()
+  for i in 0..<release_bytes.length() {
+    sb.write_byte(release_bytes[i])
   }
-  if !verify_ed25519(pk, release_bytes, sig_bytes) {
-    return Err("release signature verification failed")
-  }
-  let release_text = bytes_to_utf8_string(release_bytes)
-  let r_json = match hostapi::json_parse(release_text) {
+  let r_json = match hostapi::json_parse(sb.to_string()) {
     Some(v) => v
     None => return Err("signed release payload is not valid JSON")
   }
@@ -301,7 +190,7 @@ pub fn verify_feed_signature(
     Some(b) if b == feed.version_code => ()
     _ => return Err("signed release build does not match feed versionCode")
   }
-  let base_file = path_basename(feed.file)
+  let base_file = updater_pkg::safe_feed_basename(feed.file).unwrap_or(feed.file)
   match json_str(r, "file") {
     Some(f) if f == base_file => ()
     _ => return Err("signed release file does not match feed file")

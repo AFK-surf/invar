@@ -5,5 +5,6 @@ version = "0.1.0"
 license = "MIT"
 [dependencies]
 codec = { path = "../codec" }
-zip = { path = "../zip" }
 hostapi = { path = "../hostapi" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.7.0", subdir = "packages/crypto" }
+updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.1.0", subdir = "packages/updater" }

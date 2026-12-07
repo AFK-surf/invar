@@ -1,6 +1,6 @@
 import "collections"
+import "png"
 import "utf16"
-
 
 // Pixels made here written as a PNG (a picture to hand to the host, as @ui.add_image takes it, or to a clipboard): its
 // rows in stored deflate blocks, nothing compressed (what is made here is small; every decoder reads it).
@@ -43,37 +43,6 @@ fn PngOut::chunk(self : PngOut, kind : String, data : Array[Byte]) -> Unit {
     (c >> 8)
   }
   self.u32(c ^ 0xFFFFFFFFU)
-}
-
-///|
-fn png_stored_idat(raw : Array[Byte]) -> Array[Byte] {
-  let z : PngOut = PngOut::{ buf: [] }
-  z.byte(0x78)
-  z.byte(0x01)
-  let mut at = 0
-  while at < raw.length() || at == 0 {
-    let n = if raw.length() - at > 65535 { 65535 } else { raw.length() - at }
-    z.byte(if at + n >= raw.length() { 1 } else { 0 })
-    z.byte(n & 0xFF)
-    z.byte(n >> 8)
-    z.byte(n.lnot() & 0xFF)
-    z.byte((n.lnot() >> 8) & 0xFF)
-    for i in at..<(at + n) {
-      z.buf.push(raw[i])
-    }
-    at = at + n
-    if n == 0 {
-      break
-    }
-  }
-  let mut a = 1U
-  let mut b = 0U
-  for v in raw {
-    a = (a + v.to_int().reinterpret_as_uint()) % 65521U
-    b = (b + a) % 65521U
-  }
-  z.u32((b << 16) | a)
-  z.buf
 }
 
 ///|
@@ -218,45 +187,13 @@ pub fn png(w : Int, h : Int, rgba : FixedArray[Byte]) -> Bytes {
 
 ///|
 /// 4-bit indexed-colour pixels (`w` × `h`, `indices` 0..15 per pixel, `palette` 3 bytes per colour, `alphas` 1 byte per
-/// colour) as a PNG (color type 3, bit depth 4, PLTE + tRNS, stored deflate blocks).
+/// colour) as a PNG (color type 3, bit depth 4, PLTE + tRNS), delegated to official `png` (`png-v0.1.0`).
 pub fn png_indexed(w : Int, h : Int, palette : FixedArray[Byte], alphas : FixedArray[Byte], indices : FixedArray[Byte]) -> Bytes {
-  let o : PngOut = PngOut::{ buf: [] }
-  for b in [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
-    o.byte(b)
+  let pal_b = collections::bytes_from_array(collections::fixed_array_slice_clamp(palette, 0, palette.length()))
+  let trns_b = collections::bytes_from_array(collections::fixed_array_slice_clamp(alphas, 0, alphas.length()))
+  let idx_b = collections::bytes_from_array(collections::fixed_array_slice_clamp(indices, 0, indices.length()))
+  match png::encode_indexed(w, h, 4, pal_b, trns_b, idx_b) {
+    Ok(b) => b
+    Err(_) => Bytes::new(0)
   }
-  let ihdr : PngOut = PngOut::{ buf: [] }
-  ihdr.u32(w.reinterpret_as_uint())
-  ihdr.u32(h.reinterpret_as_uint())
-  for b in [4, 3, 0, 0, 0] {
-    ihdr.byte(b)
-  }
-  o.chunk("IHDR", ihdr.buf)
-  let plte : Array[Byte] = Array::with_capacity(palette.length())
-  for b in palette {
-    plte.push(b)
-  }
-  o.chunk("PLTE", plte)
-  if alphas.length() > 0 {
-    let trns : Array[Byte] = Array::with_capacity(alphas.length())
-    for b in alphas {
-      trns.push(b)
-    }
-    o.chunk("tRNS", trns)
-  }
-  let stride = (w + 1) / 2
-  let raw : Array[Byte] = Array::with_capacity(h * (stride + 1))
-  for y in 0..<h {
-    raw.push(0.to_byte())
-    let row = y * w
-    let mut x = 0
-    while x < w {
-      let hi = indices[row + x].to_int() & 0x0F
-      let lo = if x + 1 < w { indices[row + x + 1].to_int() & 0x0F } else { 0 }
-      raw.push(((hi << 4) | lo).to_byte())
-      x += 2
-    }
-  }
-  o.chunk("IDAT", png_stored_idat(raw))
-  o.chunk("IEND", [])
-  collections::bytes_from_array(o.buf)
 }

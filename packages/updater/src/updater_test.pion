@@ -4,6 +4,7 @@
 // - Release feed parsing, signature rejection, anti-downgrade, delta vs full selection, and UpdateStatus parsing.
 
 import "codec"
+import "crypto"
 
 fn str_to_bytes(s : String) -> Bytes {
   s.to_bytes()
@@ -158,4 +159,85 @@ test "parse_update_state_all_phases" {
   debug_assert(s3.phase == UpdatePhase::Asking, "allow maps to Asking")
   let s4 = parse_update_state("")
   debug_assert(s4.phase == UpdatePhase::Idle, "empty string yields Idle")
+}
+
+test "verify_feed_signature_valid_ed25519_and_check_for_update_happy_path" {
+  // RFC 8032 Section 7.1 TEST 1 seed -> deterministic Ed25519 keypair.
+  let seed = codec::from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+  let pk = match crypto::ed25519_public_key(seed) {
+    Ok(k) => k
+    Err(_) => {
+      debug_assert(false, "ed25519_public_key failed")
+      return
+    }
+  }
+  let pk_b64 = codec::base64(pk)
+  let kid = key_id(pk)
+  let full_sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let raw_sha = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let delta_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+  let release_payload =
+  "{\"kind\":\"desktop\",\"build\":240,\"file\":\"app-2.4.0.dmg\",\"sha256\":\"" +
+  full_sha +
+  "\",\"size\":10485760,\"raw\":{\"sha256\":\"" +
+  raw_sha +
+  "\",\"size\":20971520}}"
+  let release_bytes = str_to_bytes(release_payload)
+  let sig = match crypto::ed25519_sign(seed, release_bytes) {
+    Ok(s) => s
+    Err(_) => {
+      debug_assert(false, "ed25519_sign failed")
+      return
+    }
+  }
+  let release_b64 = codec::base64(release_bytes)
+  let sig_b64 = codec::base64(sig)
+
+  let signed_feed_json =
+  "{\"version\":\"2.4.0\",\"versionCode\":240,\"file\":\"releases/app-2.4.0.dmg\",\"sha256\":\"" +
+  full_sha +
+  "\",\"size\":10485760,\"raw\":{\"sha256\":\"" +
+  raw_sha +
+  "\",\"size\":20971520},\"deltas\":[{\"from\":239,\"file\":\"deltas/239-240.patch\",\"sha256\":\"" +
+  delta_sha +
+  "\",\"size\":512000}],\"signed\":{\"key\":\"" +
+  kid +
+  "\",\"release\":\"" +
+  release_b64 +
+  "\",\"signature\":\"" +
+  sig_b64 +
+  "\"}}"
+
+  let feed = match parse_release_feed(signed_feed_json) {
+    Ok(f) => f
+    Err(e) => {
+      debug_assert(false, "expected valid signed feed: \{e}")
+      return
+    }
+  }
+
+  // Happy path: valid Ed25519 signature + matching expected_kind returns Ok(Some(raw)).
+  match verify_feed_signature(feed, [pk_b64], expected_kind="desktop") {
+    Ok(Some(raw)) => {
+      debug_assert(raw.sha256 == raw_sha && raw.size == 20971520L, "signed raw metadata returned")
+    }
+    Ok(None) => debug_assert(false, "expected signed raw artifact metadata")
+    Err(e) => debug_assert(false, "verify_feed_signature failed on valid feed: \{e}")
+  }
+
+  // End-to-end check_for_update with pinned_pubkeys selects the matching delta on valid signature.
+  match check_for_update(signed_feed_json, 239, pinned_pubkeys=[pk_b64], expected_kind="desktop") {
+    Ok(Some(art)) => {
+      debug_assert(art.is_delta && art.file == "deltas/239-240.patch" && art.sha256 == delta_sha, "verified delta selected")
+    }
+    Ok(None) => debug_assert(false, "expected update artifact")
+    Err(e) => debug_assert(false, "check_for_update failed on valid signed feed: \{e}")
+  }
+
+  // Domain separation: mismatched expected_kind must fail even with valid Ed25519 signature.
+  debug_assert(
+    verify_feed_signature(feed, [pk_b64], expected_kind="mobile").is_err(),
+    "mismatched expected_kind rejected",
+  )
 }
