@@ -188,10 +188,30 @@ test "lg_liquid_toggle_vertical_slip_tap_cancel_overdrag_and_controlled" {
   t.release(cx + 25.0, cy)
   t.run_shown(springs_out)
   debug_assert(on.get(), "over-drag past end then partial pullback must still anchor to press origin and turn on")
+  // Clamped-direction horizontal slip (+9pt right while ON, staying inside switch) -> thumb never moved, toggles OFF.
+  t.drag(cx - 6.0, cy, cx + 3.0, cy)
+  t.run_shown(springs_out)
+  debug_assert(!on.get(), "clamped-direction right slip while ON inside toggle must toggle off")
+  // Clamped-direction horizontal slip (-9pt left while OFF, staying inside switch) -> thumb never moved, toggles ON.
+  t.drag(cx + 6.0, cy, cx - 3.0, cy)
+  t.run_shown(springs_out)
+  debug_assert(on.get(), "clamped-direction left slip while OFF inside toggle must toggle on")
+  // Fast single-shot Down -> Up click with -8pt horizontal slip (< half, no Moved drag frames) inside switch -> toggles OFF.
+  t.press_at(cx + 4.0, cy)
+  t.release(cx - 4.0, cy)
+  t.run_shown(springs_out)
+  debug_assert(!on.get(), "fast single-shot click with -8pt horizontal slip inside toggle must toggle off")
+  // Drag past half (+18pt) then pull back (+4pt) -> cancels cleanly, stays OFF.
+  t.press_at(cx - 10.0, cy)
+  t.move_to(cx + 8.0, cy)
+  t.move_to(cx - 6.0, cy)
+  t.release(cx - 6.0, cy)
+  t.run_shown(springs_out)
+  debug_assert(!on.get(), "drag past half then pull back under half must stay off")
   t.dispose()
 
-  // 2. Controlled / async switch: rejected turn rolls back visual fraction and keeps subsequent taps working;
-  //    delayed async state flip smoothly animates to the new authority value.
+  // 2. Default controlled=true async switch (matching downstream <lg::Toggle> without explicit controlled arg):
+  //    rejected/pending turn rolls back visual fraction and keeps subsequent taps working; delayed commit slides to on.
   let auth = signals::signal(false)
   let calls = ui::ref_new(0)
   let dd_c = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
@@ -205,7 +225,6 @@ test "lg_liquid_toggle_vertical_slip_tap_cancel_overdrag_and_controlled" {
         }
       },
       label=view::Live::Is("Async link"),
-      controlled=true,
       drag=dd_c,
     )
   })
@@ -216,17 +235,36 @@ test "lg_liquid_toggle_vertical_slip_tap_cancel_overdrag_and_controlled" {
   let dc = require_drawn(tc, "Async link", view::Role::Switch)
   tc.tap(dc.x + dc.w / 2.0, dc.y + dc.h / 2.0)
   tc.run_shown(springs_out)
-  debug_assert(calls.v == 1, "first controlled tap must invoke on_change(true)")
-  debug_assert(dd_c.value(nc) < 0.01 && dd_c.pressed(nc) < 0.001, "rejected controlled tap must roll thumb back to authority off")
+  debug_assert(calls.v == 1, "first async tap must invoke on_change(true)")
+  debug_assert(dd_c.value(nc) < 0.01 && dd_c.pressed(nc) < 0.001, "default controlled async tap must roll thumb back to authority off")
   // Second tap still requests true cleanly (no permanent desync).
   tc.tap(dc.x + dc.w / 2.0, dc.y + dc.h / 2.0)
   tc.run_shown(springs_out)
-  debug_assert(calls.v == 2 && dd_c.value(nc) < 0.01, "second controlled tap must still invoke on_change(true)")
+  debug_assert(calls.v == 2 && dd_c.value(nc) < 0.01, "second async tap must still invoke on_change(true)")
   // Async response finally commits auth=true -> reacts smoothly slides thumb to 1.0.
   auth.set(true)
   tc.run_shown(springs_out)
   debug_assert(dd_c.value(nc) > 0.99, "async authority commit must slide controlled toggle to on")
   tc.dispose()
+
+  // 2b. Explicit controlled=false optimistic toggle keeps from_fraction anchored to visual fraction (no jump on drag).
+  let dd_u = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+  let tu = lg_case(fn(p) {
+    let _ = liquid_toggle_node(p, fn() { false }, fn(_v) { () }, fn() { "Optimistic" }, controlled=false, drag=dd_u)
+  })
+  let nu = match dd_u.node.v {
+    Some(n) => n
+    None => { debug_assert(false, "optimistic drag node must be attached"); tu.dispose(); return }
+  }
+  let du = require_drawn(tu, "Optimistic", view::Role::Switch)
+  tu.tap(du.x + du.w / 2.0, du.y + du.h / 2.0)
+  tu.run_shown(springs_out)
+  debug_assert(dd_u.value(nu) > 0.99, "explicit controlled=false tap flips optimistically to 1.0")
+  // Dragging -7pt left (under half from visual 1.0) must keep thumb at 1.0 instead of snapping back to on()=0.0.
+  tu.drag(du.x + du.w / 2.0, du.y + du.h / 2.0, du.x + du.w / 2.0 - 7.0, du.y + du.h / 2.0)
+  tu.run_shown(springs_out)
+  debug_assert(dd_u.value(nu) > 0.99, "explicit controlled=false short drag must anchor to visual fraction, not authority")
+  tu.dispose()
 
   // 3. Unmounting toggle inside on_change and disabling mid-press must not trap lens or panic.
   let shown = signals::signal(true)

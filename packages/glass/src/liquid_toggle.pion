@@ -38,7 +38,7 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
   let width = match width { Some(v) => v, None => toggle_w }
   let height = match height { Some(v) => v, None => toggle_h }
   let finger_only_lens = finger_only_lens.unwrap_or(false)
-  let controlled = controlled.unwrap_or(false)
+  let controlled = controlled.unwrap_or(true)
 
   let pad = toggle_pad
   let th = dmax(4.0, height - 2.0 * pad)
@@ -79,7 +79,11 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
       pressing_here.v = false
       did_drag.v = false
       lifted_before_press.v = false
-      let orig = if signals::untracked(on) { 1.0 } else { 0.0 }
+      let orig = if controlled {
+        if signals::untracked(on) { 1.0 } else { 0.0 }
+      } else {
+        from_fraction.v
+      }
       fraction.v = orig
       from_fraction.v = orig
       if no_lens() {
@@ -126,7 +130,7 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
       }
       pressing_here.v = true
       from_x.v = d.wx
-      from_fraction.v = if signals::untracked(on) { 1.0 } else { 0.0 }
+      from_fraction.v = fraction.v
       did_drag.v = false
       lifted_before_press.v = dd.pressing() || dd.pressed_now() > seg_lens_alpha_floor
       if !no_lens() {
@@ -163,7 +167,8 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
             return
           }
           let dx = d.wx - from_x.v
-          if !did_drag.v && dx.abs() > ui::touch_slop() {
+          let next = clamp(from_fraction.v + dx / drag_dist, 0.0, 1.0)
+          if !did_drag.v && (next - from_fraction.v).abs() * drag_dist > ui::touch_slop() {
             did_drag.v = true
           }
           if !did_drag.v {
@@ -172,7 +177,7 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
           if !no_lens() && !dd.pressing() {
             dd.press()
           }
-          fraction.v = clamp(from_fraction.v + dx / drag_dist, 0.0, 1.0)
+          fraction.v = next
           if no_lens() {
             dd.slide_to(fraction.v)
           } else {
@@ -182,7 +187,8 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
         view::DragIs::Up =>
         if pressing_here.v {
           let dx = d.wx - from_x.v
-          if !did_drag.v && dx.abs() > ui::touch_slop() {
+          let next = clamp(from_fraction.v + dx / drag_dist, 0.0, 1.0)
+          if !did_drag.v && (next - from_fraction.v).abs() >= 0.5 {
             did_drag.v = true
           }
           if !did_drag.v {
@@ -194,7 +200,7 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
             }
           } else {
             pressing_here.v = false
-            fraction.v = clamp(from_fraction.v + dx / drag_dist, 0.0, 1.0)
+            fraction.v = next
             stopped()
           }
         }

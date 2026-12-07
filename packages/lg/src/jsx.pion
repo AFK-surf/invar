@@ -345,7 +345,7 @@ pub fn Toggle(
   label_by? : () -> String,
   into disabled~ : view::Live[Bool] = .Is(false),
   disabled_by? : () -> Bool,
-  controlled~ : Bool = false,
+  controlled~ : Bool = true,
   drag? : DampedDrag,
   loc~ : String = "",
 ) -> view::View {
