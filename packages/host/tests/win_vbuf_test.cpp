@@ -202,6 +202,20 @@ static int failed = 0;
     }                                                                    \
   } while (0)
 
+// Poll the flushed D3D11_QUERY_EVENT without issuing a flush (DONOTFLUSH) so a missing ctx->Flush() in
+// win_present_busy_mark() still fails by timeout, and leave rw->present_busy_in_flight set so the subsequent
+// production win_present_busy_still_running() call still exercises DONOTFLUSH -> S_OK and clears it.
+static int wait_present_busy_drain(RenderWin *w) {
+  if (!w || !w->present_busy_q || !ctx) return 0;
+  for (int spin = 0; spin < 2000; spin++) {
+    HRESULT hr = ctx->GetData(w->present_busy_q, NULL, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    if (hr == S_OK) return 1;
+    if (hr != S_FALSE) return 0;
+    Sleep(1);
+  }
+  return 0;
+}
+
 static void fill_rect_instances(float *inst, int count) {
   memset(inst, 0, (size_t)count * MB_INST * sizeof(float));
   for (int i = 0; i < count; i++) {
@@ -2607,7 +2621,10 @@ int main(void) {
     int calls_before_retry = sc_res.present_full_calls + sc_res.present1_calls;
     uint32_t submits_before_retry = submit_total_calls;
     CHECK(rw->present_pending == 1 && rw->present_drop_streak == 1);
+    force_query_busy_count = 1;
     CHECK(mb_render_present_opts(inst, 4, 0.25, 0.35, 0.45, 0) == 1);
+    CHECK(force_query_busy_count == 1);  // unchanged retry bypasses GPU-busy gate and goes straight to Present
+    force_query_busy_count = 0;
     CHECK(submit_total_calls == submits_before_retry);  // zero re-submit/CopyResource on unchanged retry!
     CHECK((sc_res.present_full_calls + sc_res.present1_calls) == calls_before_retry + 1);
     CHECK(rw->swap_needs_full == 0 && canvas_ok == 1 && rw->present_pending == 0 && rw->present_drop_streak == 0);
@@ -2661,6 +2678,7 @@ int main(void) {
     // Backoff expires & GPU drains (real GetData == S_OK): new scene submits once and clears streak/backoff/busy.
     rw->present_backoff_until_ms = 0;
     sc_res.persist_count = 0;
+    CHECK(wait_present_busy_drain(rw) == 1);
     CHECK(mb_render_present_opts(inst, 4, 0.27, 0.35, 0.45, 0) == 1);
     CHECK(submit_total_calls == sd_sub1 + 1);
     CHECK(rw->present_drop_streak == 0 && rw->present_pending == 0 && rw->present_backoff_until_ms == 0);
@@ -2765,7 +2783,10 @@ int main(void) {
       uint32_t v_sub0 = submit_total_calls;
       int v_pres0 = sc_res.present_full_calls + sc_res.present1_calls;
       sc_res.persist_count = 0;
+      force_query_busy_count = 1;
       CHECK(mb_render_present_opts(sc_v, 2, 0.12, 0.16, 0.22, 0) == 1);
+      CHECK(force_query_busy_count == 1);  // unchanged veil retry also bypasses GPU-busy gate
+      force_query_busy_count = 0;
       CHECK(submit_total_calls == v_sub0);
       CHECK((sc_res.present_full_calls + sc_res.present1_calls) == v_pres0 + 1);
       CHECK(rw->present_pending == 0 && rw->present_drop_streak == 0);
