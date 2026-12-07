@@ -755,6 +755,17 @@ static void life_ensure_started(void) {
 // As the program starts, before main (the C runtime's initializers, .CRT$XCU): its console, and unless
 // MBUI_SINGLE_INSTANCE=gui defers GUI lifecycle to mb_host_run(), its single-instance handover, identity, and logs.
 static void __cdecl life_begin(void) {
+  // Never run process-wide console/single-instance/AUMID/log-thread bootstrap
+  // when loaded as an embedded DLL inside a host process (e.g. Chromium) —
+  // doing so under DllMain's loader lock can deadlock or fastfail, and must
+  // never ExitProcess or overwrite the host's AppUserModelID.
+  HMODULE self_mod = NULL;
+  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                             GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                         (LPCWSTR)&life_begin, &self_mod) &&
+      self_mod && self_mod != GetModuleHandleW(NULL)) {
+    return;
+  }
   life_console();
   if (!single_instance_deferred()) life_ensure_started();
 }
