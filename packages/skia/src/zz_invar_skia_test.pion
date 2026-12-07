@@ -11,7 +11,7 @@ fn path_seg_eq(a : PathSegment, b : PathSegment) -> Bool {
     (PathSegment::LineTo(p1), PathSegment::LineTo(p2)) => p1.x == p2.x && p1.y == p2.y
     (PathSegment::QuadTo(p1, p2), PathSegment::QuadTo(q1, q2)) => p1.x == q1.x && p1.y == q1.y && p2.x == q2.x && p2.y == q2.y
     (PathSegment::CubicTo(p1, p2, p3), PathSegment::CubicTo(q1, q2, q3)) =>
-      p1.x == q1.x && p1.y == q1.y && p2.x == q2.x && p2.y == q2.y && p3.x == q3.x && p3.y == q3.y
+    p1.x == q1.x && p1.y == q1.y && p2.x == q2.x && p2.y == q2.y && p3.x == q3.x && p3.y == q3.y
     (PathSegment::Close, PathSegment::Close) => true
     _ => false
   }
@@ -885,10 +885,10 @@ test "skia: Pixmap::draw_pixmap identity-transform fast path matches generic hig
         let dst_bounds = dst_ref.size().to_screen_int_rect(0, 0).to_int_rect()
         match src_rect.intersect(dst_bounds) {
           Some(ir) =>
-            match ir.to_screen_int_rect() {
-              Some(sr) => highp_start_generic(rp.stages, sr, aa_mask_none, mask_none, rp.ctx, src, dst_ref.as_subpixmap(), HighPScratch::new())
-              None => ()
-            }
+          match ir.to_screen_int_rect() {
+            Some(sr) => highp_start_generic(rp.stages, sr, aa_mask_none, mask_none, rp.ctx, src, dst_ref.as_subpixmap(), HighPScratch::new())
+            None => ()
+          }
           None => ()
         }
         assert_bytes_eq(dst_fast.data, dst_ref.data, "draw_pixmap fast path parity")
@@ -1592,6 +1592,170 @@ test "skia: SIMD RGBA8 lowp & Pixmap::fill parity across widths, offsets, alpha 
     for x in 0..<7 {
       let px = unwrap_opt(fill_pm.pixel(x, y), "px")
       debug_assert(px.r == exp.r && px.g == exp.g && px.b == exp.b && px.a == exp.a, "Pixmap::fill pixel mismatch")
+    }
+  }
+}
+
+///|
+test "skia: SIMD memset2d blit_rect_xywh, apply_mask zero-runs, and Mask::clear parity" {
+  let fill_col = Color::from_rgba8(30, 120, 220, 255)
+  let exp = fill_col.premultiply().to_color_u8()
+  let paint = Paint::default()
+  paint.set_color(fill_col)
+
+  // 1. RGBA memset2d: full-width contiguous (rx==0 && rw==real_width), rh==1 spans,
+  //    sub-rects, empty guards, and true SubPixmap with non-zero offset + real_width > width.
+  for rc in [(0, 0, 17, 5), (0, 2, 17, 3), (3, 1, 1, 1), (3, 1, 5, 1), (3, 1, 11, 3), (0, 0, 0, 3), (2, 1, 4, 0)] {
+    let (rx, ry, rw, rh) = rc
+    let pm = unwrap_opt(Pixmap::new(17, 7), "pm")
+    fill_pattern_pixmap(pm)
+    let orig = pm.copy()
+    let bl = unwrap_opt(RasterPipelineBlitter::new(paint, Option::None, pm.as_subpixmap()), "bl")
+    bl.blit_rect_xywh(rx, ry, rw, rh)
+    for y in 0..<pm.height {
+      for x in 0..<pm.width {
+        let inside = rw > 0 && rh > 0 && x >= rx && x < rx + rw && y >= ry && y < ry + rh
+        let o = (y * pm.width + x) * 4
+        if inside {
+          debug_assert(
+            pm.data[o].to_int() == exp.r &&
+            pm.data[o + 1].to_int() == exp.g &&
+            pm.data[o + 2].to_int() == exp.b &&
+            pm.data[o + 3].to_int() == exp.a,
+            "RGBA memset2d mismatch inside rect at (\{x},\{y})",
+          )
+        } else {
+          for ch in 0..<4 {
+            debug_assert(pm.data[o + ch] == orig.data[o + ch], "RGBA memset2d leaked outside rect at (\{x},\{y})")
+          }
+        }
+      }
+    }
+  }
+
+  // True SubPixmap (non-zero offset, real_width > width) for both rh==1 and rh>1.
+  let sub_rect = unwrap_opt(IntRect::from_xywh(3, 2, 11, 5), "sub_rect")
+  for rc in [(0, 1, 11, 3), (2, 0, 7, 1), (1, 1, 9, 3)] {
+    let (rx, ry, rw, rh) = rc
+    let pm = unwrap_opt(Pixmap::new(23, 11), "sub_pm")
+    fill_pattern_pixmap(pm)
+    let orig = pm.copy()
+    let sp = unwrap_opt(pm.subpixmap(sub_rect), "sp")
+    let bl = unwrap_opt(RasterPipelineBlitter::new(paint, Option::None, sp), "sub_bl")
+    bl.blit_rect_xywh(rx, ry, rw, rh)
+    for y in 0..<pm.height {
+      for x in 0..<pm.width {
+        let inside = x >= sub_rect.x + rx && x < sub_rect.x + rx + rw && y >= sub_rect.y + ry && y < sub_rect.y + ry + rh
+        let o = (y * pm.width + x) * 4
+        if inside {
+          debug_assert(
+            pm.data[o].to_int() == exp.r &&
+            pm.data[o + 1].to_int() == exp.g &&
+            pm.data[o + 2].to_int() == exp.b &&
+            pm.data[o + 3].to_int() == exp.a,
+            "SubPixmap RGBA memset2d mismatch at (\{x},\{y})",
+          )
+        } else {
+          for ch in 0..<4 {
+            debug_assert(pm.data[o + ch] == orig.data[o + ch], "SubPixmap RGBA memset2d leaked at (\{x},\{y})")
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Mask memset2d (is_mask=true): odd unaligned rx offsets & widths 0..19, single-row & multi-row.
+  for rx in [0, 1, 2, 3] {
+    for rw in [0, 1, 2, 3, 4, 5, 7, 15, 16, 17] {
+      for rh in [0, 1, 3] {
+        let mw = rx + rw + 5
+        let mh = 5
+        let mask = unwrap_opt(Mask::new(mw, mh), "mask")
+        for i in 0..<mask.data.length() {
+          mask.data[i] = ((i * 37 + 11) & 0x7F).to_byte()
+        }
+        let orig = FixedArray::make(mask.data.length(), (0).to_byte())
+        mask.data.blit_to(orig, len=mask.data.length())
+        let sp = SubPixmap::{ data: mask.data, offset: 0, width: mw, height: mh, real_width: mw }
+        let bl = RasterPipelineBlitter::new_mask(sp)
+        bl.blit_rect_xywh(rx, 1, rw, rh)
+        for y in 0..<mh {
+          for x in 0..<mw {
+            let inside = rw > 0 && rh > 0 && x >= rx && x < rx + rw && y >= 1 && y < 1 + rh
+            let got = mask.data[y * mw + x].to_int()
+            let want = if inside { 255 } else { orig[y * mw + x].to_int() }
+            debug_assert(got == want, "is_mask memset2d mismatch rx=\{rx} rw=\{rw} rh=\{rh} at (\{x},\{y})")
+          }
+        }
+      }
+    }
+  }
+  // Full-width contiguous mask fill (rx==0 && rw==real_width && rh>1).
+  let full_mask = unwrap_opt(Mask::new(19, 5), "full_mask")
+  for i in 0..<full_mask.data.length() {
+    full_mask.data[i] = (42).to_byte()
+  }
+  let full_sp = SubPixmap::{ data: full_mask.data, offset: 0, width: 19, height: 5, real_width: 19 }
+  RasterPipelineBlitter::new_mask(full_sp).blit_rect_xywh(0, 1, 19, 3)
+  for y in 0..<5 {
+    for x in 0..<19 {
+      let want = if y >= 1 && y < 4 { 255 } else { 42 }
+      debug_assert(full_mask.data[y * 19 + x].to_int() == want, "full-width mask fill mismatch at (\{x},\{y})")
+    }
+  }
+
+  // 3. Pixmap::apply_mask coalesced zero-runs mixed with 1..254 and 255 runs.
+  let am_pm = unwrap_opt(Pixmap::new(29, 7), "am_pm")
+  fill_pattern_pixmap(am_pm)
+  let am_ref = am_pm.copy()
+  let am_mask = unwrap_opt(Mask::new(29, 7), "am_mask")
+  let n = 29 * 7
+  for i in 0..<n {
+    let v = if i < 17 {
+      0
+    } else if i == 17 {
+      128
+    } else if i == 18 {
+      0
+    } else if i < 25 {
+      255
+    } else if i < 60 {
+      0
+    } else if i < 95 {
+      (i * 13) & 0xFF
+    } else if i < 112 {
+      255
+    } else {
+      0
+    }
+    am_mask.data[i] = v.to_byte()
+  }
+  am_pm.apply_mask(am_mask)
+  for i in 0..<n {
+    let sa = am_mask.data[i].to_int()
+    let o = i * 4
+    for ch in 0..<4 {
+      let want = if sa == 0 {
+        0
+      } else if sa == 255 {
+        am_ref.data[o + ch].to_int()
+      } else {
+        div255(mul16(am_ref.data[o + ch].to_int(), sa)) & 0xFF
+      }
+      debug_assert(am_pm.data[o + ch].to_int() == want, "apply_mask mismatch at idx=\{i} ch=\{ch}")
+    }
+  }
+
+  // 4. Mask::clear across odd & non-multiple-of-4 sizes.
+  for sz in [(1, 1), (3, 1), (5, 3), (7, 7), (16, 4), (17, 5)] {
+    let (mw, mh) = sz
+    let m = unwrap_opt(Mask::new(mw, mh), "clear_m")
+    for i in 0..<m.data.length() {
+      m.data[i] = (173).to_byte()
+    }
+    m.clear()
+    for i in 0..<m.data.length() {
+      debug_assert(m.data[i] == (0).to_byte(), "Mask::clear left non-zero byte at \{i}")
     }
   }
 }

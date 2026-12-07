@@ -1,6 +1,5 @@
 import "collections"
 
-
 // tiny-skia's pixmaps and masks: premultiplied RGBA bytes, rows from the top; a mask
 // is a byte a pixel.
 
@@ -307,7 +306,12 @@ pub fn Mask::invert(self : Mask) -> Unit {
 
 ///|
 pub fn Mask::clear(self : Mask) -> Unit {
-  for i in 0..<self.data.length() {
+  let n = self.data.length()
+  let n4 = n >> 2
+  if n4 > 0 {
+    simd_fill_rgba8(self.data, 0, n4, 0U)
+  }
+  for i in (n4 << 2)..<n {
     self.data[i] = 0.to_byte()
   }
 }
