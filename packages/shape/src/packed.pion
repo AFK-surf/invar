@@ -1,37 +1,75 @@
-import "collections"
-import "utf16"
-
-
 // Tables written as text rather than array literals: a literal is set element by element in the program's start-up
 // code (moonbit_init, one function compiled whole on every build), text is data read once. Each number zigzagged
 // (0, -1, 1, -2 … as 0, 1, 2, 3 …) and written five bits at a time, lowest first, as characters from '0': 32 and up
 // for a group with more after it, below 32 for its last. Characters outside '0' to 'o' (a line's end) are skipped.
 
 ///|
-/// The numbers of a table written as text, 64-bit.
+/// How many numbers the text holds: one per character that ends a group ('0' to 'O').
+fn packed_count(s : String) -> Int {
+  let n = s.length()
+  let mut count = 0
+  let mut pos = 0
+  while pos < n {
+    let b = s.code_unit_at(pos)
+    if b >= 48 && b < 80 {
+      count += 1
+    }
+    pos += 1
+  }
+  count
+}
+
+///|
+/// The numbers of a table written as text, 64-bit. It is read a byte at a time: a byte of a character not ASCII is
+/// 128 or more, outside '0' to 'o', and skipped as the character was; the table is made at its size, counted first.
 pub fn packed_int64s(s : String) -> FixedArray[Int64] {
-  let out : Array[Int64] = []
+  let out : FixedArray[Int64] = FixedArray::make(packed_count(s), 0L)
+  let n = s.length()
+  let mut k = 0
   let mut acc = 0UL
   let mut shift = 0
-  { let text_1 = s; let text_len = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let c = cp_1;
-    let d = c.to_int() - 48
+  let mut pos = 0
+  while pos < n {
+    let d = s.code_unit_at(pos) - 48
+    pos += 1
     if d < 0 || d > 63 {
       continue
     }
     acc = acc | ((d & 31).to_int64().reinterpret_as_uint64() << shift)
     shift += 5
     if d < 32 {
-      out.push(((acc >> 1) ^ (0UL - (acc & 1UL))).reinterpret_as_int64())
+      out[k] = ((acc >> 1) ^ (0UL - (acc & 1UL))).reinterpret_as_int64()
+      k += 1
       acc = 0UL
       shift = 0
     }
-  } }
-  FixedArray::from_array(out)
+  }
+  out
 }
 
 ///|
-/// The numbers of a table written as text.
+/// The numbers of a table written as text (each 64-bit number cut to an Int, as packed_int64s's would be).
 pub fn packed_ints(s : String) -> FixedArray[Int] {
-  let wide = packed_int64s(s)
-  collections::fixed_array_makei(wide.length(), fn(i) { wide[i].to_int() })
+  let out : FixedArray[Int] = FixedArray::make(packed_count(s), 0)
+  let n = s.length()
+  let mut k = 0
+  let mut acc = 0UL
+  let mut shift = 0
+  let mut pos = 0
+  while pos < n {
+    let d = s.code_unit_at(pos) - 48
+    pos += 1
+    if d < 0 || d > 63 {
+      continue
+    }
+    acc = acc | ((d & 31).to_int64().reinterpret_as_uint64() << shift)
+    shift += 5
+    if d < 32 {
+      out[k] = ((acc >> 1) ^ (0UL - (acc & 1UL))).reinterpret_as_int64().to_int()
+      k += 1
+      acc = 0UL
+      shift = 0
+    }
+  }
+  out
 }

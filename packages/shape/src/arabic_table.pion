@@ -3,21 +3,39 @@
 // Written as text (packed.pion), not array literals.
 
 ///|
-// moved to 00_init_order.pion: arabic_joining_u8
+// moved to 00_init_order.pion: arabic_joining_u8_text, arabic_joining_u8_once
 
 ///|
-fn arabic_joining_b4(base : Int, i : Int) -> Int {
-  (arabic_joining_u8[base + (i >> 1)] >> ((i & 1) << 2)) & 15
+/// The joining types' table, decoded from its text the first time it is asked for and kept: a program that never
+/// shapes Arabic or Syriac never decodes it.
+fn arabic_joining_u8() -> FixedArray[Int] {
+  let slot = arabic_joining_u8_once.lock()
+  let t = match slot {
+    Some(t) => t
+    None => {
+      let t = packed_ints(arabic_joining_u8_text)
+      arabic_joining_u8_once.set(Some(t))
+      t
+    }
+  }
+  arabic_joining_u8_once.unlock()
+  t
 }
 
 ///|
-/// The joining type: 0 U, 1 L, 2 R, 3 D, 4 alaph, 5 dalath-rish, 6 T, 7 by general category.
-fn arabic_joining_type_raw(u : Int) -> Int {
+fn arabic_joining_b4(table : FixedArray[Int], base : Int, i : Int) -> Int {
+  (table[base + (i >> 1)] >> ((i & 1) << 2)) & 15
+}
+
+///|
+/// The joining type: 0 U, 1 L, 2 R, 3 D, 4 alaph, 5 dalath-rish, 6 T, 7 by general category (`table` is
+/// arabic_joining_u8()).
+fn arabic_joining_type_raw(table : FixedArray[Int], u : Int) -> Int {
   if u < 125260 && u >= 0 {
-    let a = arabic_joining_b4(0, u >> 9)
-    let b = arabic_joining_u8[123 + (a << 3) + ((u >> 6) & 7)]
-    let c = arabic_joining_u8[209 + b + ((u >> 3) & 7)]
-    arabic_joining_b4(441, (c << 3) + (u & 7))
+    let a = arabic_joining_b4(table, 0, u >> 9)
+    let b = table[123 + (a << 3) + ((u >> 6) & 7)]
+    let c = table[209 + b + ((u >> 3) & 7)]
+    arabic_joining_b4(table, 441, (c << 3) + (u & 7))
   } else {
     7
   }

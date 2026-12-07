@@ -286,8 +286,9 @@ fn indic_compose(a : Int, b : Int) -> Option[Int] {
 
 ///|
 fn indic_setup_masks(buffer : Buffer) -> Unit {
+  let t = indic_tables()
   for i in 0..<buffer.len {
-    let (c, p) = indic_categories(buffer.info[i].glyph_id)
+    let (c, p) = indic_categories(t, buffer.info[i].glyph_id)
     buffer.info[i].set_shaper_category(c)
     buffer.info[i].set_shaper_auxiliary(p)
   }
@@ -335,6 +336,7 @@ fn preprocess_vowel_constraints(buffer : Buffer) -> Unit {
 ///|
 /// The syllable machine (find_syllables_indic): each glyph's syllable byte is serial << 4 | kind.
 fn find_syllables_indic(buffer : Buffer) -> Unit {
+  let m = indic_tables()
   let mut cs = 31
   let mut ts = 0
   let mut te = 0
@@ -358,31 +360,31 @@ fn find_syllables_indic(buffer : Buffer) -> Unit {
     }
   }
   while p != pe || p == eof {
-    if indic_machine_from_state_actions[cs] == 10 {
+    if m.from_state_actions[cs] == 10 {
       ts = p
     }
     let mut trans = 0
     if p == eof {
-      if indic_machine_eof_trans[cs] > 0 {
-        trans = indic_machine_eof_trans[cs] - 1
+      if m.eof_trans[cs] > 0 {
+        trans = m.eof_trans[cs] - 1
       }
     } else {
       let keys = cs << 1
-      let inds = indic_machine_index_offsets[cs]
+      let inds = m.index_offsets[cs]
       let c = buffer.info[p].shaper_category()
       if c <= 57 && c >= 1 {
-        let ic = indic_machine_char_class[c - 1]
-        if ic <= indic_machine_trans_keys[keys + 1] && ic >= indic_machine_trans_keys[keys] {
-          trans = indic_machine_indices[inds + (ic - indic_machine_trans_keys[keys])]
+        let ic = m.char_class[c - 1]
+        if ic <= m.trans_keys[keys + 1] && ic >= m.trans_keys[keys] {
+          trans = m.indices[inds + (ic - m.trans_keys[keys])]
         } else {
-          trans = indic_machine_index_defaults[cs]
+          trans = m.index_defaults[cs]
         }
       } else {
-        trans = indic_machine_index_defaults[cs]
+        trans = m.index_defaults[cs]
       }
     }
-    cs = indic_machine_cond_targs[trans]
-    match indic_machine_cond_actions[trans] {
+    cs = m.cond_targs[trans]
+    match m.cond_actions[trans] {
       2 => te = p + 1
       11 => {
         te = p + 1
@@ -481,7 +483,7 @@ fn find_syllables_indic(buffer : Buffer) -> Unit {
         break
       }
     } else {
-      if indic_machine_to_state_actions[cs] == 9 {
+      if m.to_state_actions[cs] == 9 {
         ts = 0
       }
       p += 1

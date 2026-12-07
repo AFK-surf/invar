@@ -23,8 +23,8 @@ import "collections"
 // moved to 00_init_order.pion: arabic_state_table
 
 ///|
-fn arabic_joining_type(u : Int, gc : Int) -> Int {
-  let t = arabic_joining_type_raw(u)
+fn arabic_joining_type(table : FixedArray[Int], u : Int, gc : Int) -> Int {
+  let t = arabic_joining_type_raw(table, u)
   if t != 7 {
     return t
   }
@@ -66,9 +66,10 @@ fn categorize(script : Int, direction : Direction, gsub_script : Int) -> Int {
 fn arabic_joining(buffer : Buffer) -> Unit {
   let mut prev = -1
   let mut state = 0
+  let table = arabic_joining_u8()
   for i in 0..<buffer.len {
     let info = buffer.info[i]
-    let this_type = arabic_joining_type(info.glyph_id, info.general_category())
+    let this_type = arabic_joining_type(table, info.glyph_id, info.general_category())
     if this_type == 6 {
       info.set_shaper_auxiliary(ARABIC_NONE)
       continue

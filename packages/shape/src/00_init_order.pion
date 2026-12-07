@@ -42,7 +42,7 @@ let modifier_combining_marks : Array[Int] = [
   0x0654, 0x0655, 0x0658, 0x06DC, 0x06E3, 0x06E7, 0x06E8, 0x08CA, 0x08CB, 0x08CD, 0x08CE, 0x08CF, 0x08D3, 0x08F3,
 ]
 
-let arabic_joining_u8 : FixedArray[Int] = packed_ints((
+let arabic_joining_u8_text : String = (
   #|0P14000608000000000000000000000000000000000:00000000000000000000000P6^8B0000000000000000000000000000000000
   #|0000000000000000000D00000000@P1`1P2`2P30`30P4`4P50000`5P6`600000P7`70000000P8000000000`800P900000`9000000P
   #|:`:P;`;P<00`<P=00000000`=P>00000000@B00DFH22J000LN224482222P1R1T160V10X10Z1\1^12`1000b12d12f1h180j1222l10n
@@ -54,7 +54,10 @@ let arabic_joining_u8 : FixedArray[Int] = packed_ints((
     #|V3^7P7^7^7^7^7^7P3^7V7^7P700P6\3V7V7^7^7^7^7P3^7^7^7^7>^7^7^70V32^7^7V3V3V2P2P24P1T2T2T3V3V1V3V3V2V3V20T7^
     #|7^7^3V3V2V2V2T2V3V2V3T3T2V2^7^7^7^2T2T36R3V3V3V3V3T3^7^7^7T3V7V3^1R1R1R1R1R1R1R1R1R1R1R7V3V2V3V3V3V36^7^3V
     #|3T7^7V3V3T2V3V3^7^7^76V3T24V2T3V2V3P3T260P2V1^7^7V3V3^7^7^7^6^7^7
-))
+)
+
+/// arabic_joining_u8, decoded the first time Arabic or Syriac is shaped (arabic_joining_u8()).
+let arabic_joining_u8_once : Mutex[Option[FixedArray[Int]]] = Mutex::new(Option::None)
 
 let UPROPS_GENERAL_CATEGORY : Int = 0x001F
 
@@ -251,12 +254,15 @@ let indic_configs : Array[(String, Bool, Int, Int, Int, Bool)] = [
   ("Sinh", false, 0x0DCA, POS_AFTER_POST, REPH_EXPLICIT, true),
 ]
 
-let indic_values : FixedArray[Int] = packed_ints((
+/// The Indic shaper's tables, decoded the first time an Indic script is shaped (indic_tables()).
+let indic_tables_once : Mutex[Option[IndicTables]] = Mutex::new(Option::None)
+
+let indic_values_text : String = (
   #|b`6PR7RP2PQ2TQ2fP2dP2XP4XP3XP7^`2^P6^`4^P4^`3^P1VR7bR7jP6XR7ZR7\R7VP7^R7nP2lP7bQ7Ra6``3``6bc6TP2XQ3ZQ4\a1^
   #|a5`R7PP7dQ7fQ7\P7ZP7
-))
+)
 
-let indic_u8 : FixedArray[Int] = packed_ints((
+let indic_u8_text : String = (
   #|20T38:P60>@B00000000000000000000000000000000d;00000000000000000000P<0000P=P>000000002046000000008:<>@BDFHJ
     #|LNP1R1T1V1X1Z100\1^1`100000000000b1d1000f10000h1j1l1000000000000n1000P2000R20T2000000V200000000000X2000000
     #|Z20000000000000b14D0000d10f1000h100000j1Fl12228n1P2R2T22<4V22HJ>226X2LNZ2P1R1<4\2^2T1`2>226b2d2f2h2j2l2V14
@@ -274,27 +280,27 @@ let indic_u8 : FixedArray[Int] = packed_ints((
         #|2HHF\1\1NNF@LZ2L@4n1V2P2P2R2V2V2R2R2V2^1^1^14P2d1\2\2\2l1Z2HNH>NHZ200j1j1HT1FZ2JZ26Z2h1FDDZ2Z2DD\1DFj1n1Z2
         #|LZ288j1<n14HHf1b1Z24F4`1n1V2R2T20P2j1B2Z1V1X1P14Z1Z1R14^144V2P24X1V2T2P2P2j14j1j1P2P2V2V2T2T2T2\2^2^2d1B^2
         #|f1^20Z20f1f100880b2`2:Z2n1H4^1Z2\1
-    ))
+    )
 
-    let indic_machine_trans_keys : FixedArray[Int] = packed_ints((
+    let indic_machine_trans_keys_text : String = (
       #|>V16V18V18V1HH6V16V16V1>V18V18V1HH6V16V16V16V1>V18V18V1HH6V16V16V1>V18V18V1HH6V16V18V1>V10V14V14V16V10V18V
       #|18V1@@8@0V10V10V14V16V18V18V16V18V14V18V14V14V14V14V16V10V14V14V16V10V18V1@@8@0V10V14V16V18V18V16V18V18V14
       #|V18V14V14V16V14V14V16V10V14V10V18V1@@8@0V10V14V16V18V18V14V16V18V18V14V18V14V16V16V14V14V16V10V14V10V18V1@
       #|@8@0V10V14V16V18V18V14V16V18V18V14V18V10V14V10V16V18V18V1@@8@0V14V18V18V1@@8@0L00
-    ))
+    )
 
-    let indic_machine_char_class : FixedArray[Int] = packed_ints((
+    let indic_machine_char_class_text : String = (
       #|02468:<>@BDFHJLNP1R1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1T1V100
-    ))
+    )
 
-    let indic_machine_index_offsets : FixedArray[Int] = packed_ints((
+    let indic_machine_index_offsets_text : String = (
       #|0Jl1l2l3n3P5R6T7n7n8n9P:R;T<V=X>R?R@RATAVBXCZDTETFTGVGXHZIZJTK\L`MdNfOnP1nQ1nR1PS1ZS1bT1jU1RW1VX1XY1XZ1X[1
         #|Z\1Z]1^^1^_1b`1fa1jb1nc1Pe1Xf1\g1`h1bi1jj1jk1lk1Vl1^m1fn1jo1lP2lQ2lR2nS2nT2nU2RW2RX2VY2ZZ2\[2`\2d]2f^2n_2R
       #|a2Zb2Zc2\c2fc2nd2Vf2Zg2\h2\i2\j2`k2bl2bm2bn2fo2fP3jQ3lR3nS3RU3VV3XW3`X3dY3lZ3l[3n[3X\3`]3h^3l_3n`3na3nb3Rd
         #|3Te3Tf3Tg3Xh3Xi3`j3dk3ll3nm3nn3no3PP4ZP4bQ4fR4fS4fT4hT4RU400
-    ))
+    )
 
-    let indic_machine_indices : FixedArray[Int] = packed_ints((
+    let indic_machine_indices_text : String = (
       #|20000000000024668:00008000000:668<00008000000<668:00008000000:8>668:00008000000:4668:000@8000000:DFFHJBBBB
       #|HBBBBBBJLBBBBBBBBBBBLFFHNBBBBHBBBBBBNFFHJBBBBHBBBBBBJHP1FFHJBBBBHBBBBBBJDFFHJBBBR1HBBBBBBJDFFHJBBBT1HBBBBB
       #|BJX1Z1Z1\1^1V1V1V1`1\1V1V1V1V1V1V1^1b1V1V1V1V1V1V1V1V1V1V1V1b1Z1Z1\1f1d1d1d1d1\1d1d1d1d1d1d1f1Z1Z1\1^1V1V1
@@ -333,40 +339,40 @@ let indic_u8 : FixedArray[Int] = packed_ints((
       #|b3b3T9P9b3b3b3\1b3b3b3b3b3b3T9P9P9b3b3b3P9f2b3\4X1R9R9\1n8l3b3b3b3\1b3f2b3b3b3b3n8X9V9Z9Z9V9`2\9V9V9V9V9V9
       #|V9V9V9V9V9`2Z9Z9V9`2\9V9V9V9V9V9V9V9V9V9V9`2\9V9V9^9\9V9V9V9V9V9V9V9V9V9V9^9\9\9V9V9V9\9f2^7^7^7^7^7^7^7^7
       #|T3^7^7^7^7f200
-    ))
+    )
 
-    let indic_machine_index_defaults : FixedArray[Int] = packed_ints((
+    let indic_machine_index_defaults_text : String = (
       #|0000000BBBBBBBBV1V1d1V1d1V1V1j1j1j1j1j1j1j10^2d2b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3j4j4j4j4j4j4j4j4
       #|j4j4j4j4j4j4j4j4j4j4j4j4j4j4j4j4j4j4\6\6\6\6\6\6\6\6\6\6\6\6\6d1\6\6\6\6\6\6\6^7^7`7`7`7`7`7`7`7`7`7`7`7`7
       #|`7`7`7`7`7`7`7`7`7\6b3b3b3b3b3b3b3b3V9V9V9V9V9^700
-    ))
+    )
 
-    let indic_machine_cond_targs : FixedArray[Int] = packed_ints((
+    let indic_machine_cond_targs_text : String = (
       #|n1Z2d24f2l28T3V3n1h3BT4Z4j3Fd4f4l4n1V5R1b5h5j5X5n1V1T6n1f6`1R7X7Z7h6d1d7n7n1\8n1n1P2Z3n4R5X6Z6Z5\6f7h7l5X8
       #|b8h5n1R2V2<X3\2n2T22X2`20^2b2h2j26P3:R3n1\3`3Lj4l3\4^3>b3`4P4d3Jh4f3@n3R4V4X4D^4Hb4n1P5X1T5P6^5NV6P1\5`5d5
       #|f5T1n5Z1R6n1n1^6b6\1f1j6\7`6d6`7n6^1l6P7T7V7b1^7h1b7j7l7V8P8R8j1T8n1Z8l1^8`800
-    ))
+    )
 
-    let indic_machine_cond_actions : FixedArray[Int] = packed_ints((
+    let indic_machine_cond_actions_text : String = (
       #|2040400446404000444840:::0<04>404040040@00F44:0HH04:4:40JL4004044044004440004N400404404444044004440004P1:0
       #|:440:004::0004R1T140000444440044400040V1V10000X1400000
-    ))
+    )
 
-    let indic_machine_to_state_actions : FixedArray[Int] = packed_ints((
+    let indic_machine_to_state_actions_text : String = (
       #|0000000000000000000000000000000B00000000000000000000000000000000000000000000000000000000000000000000000000
       #|0000000000000000000000000000000000
-    ))
+    )
 
-    let indic_machine_from_state_actions : FixedArray[Int] = packed_ints((
+    let indic_machine_from_state_actions_text : String = (
       #|0000000000000000000000000000000D00000000000000000000000000000000000000000000000000000000000000000000000000
       #|0000000000000000000000000000000000
-    ))
+    )
 
-    let indic_machine_eof_trans : FixedArray[Int] = packed_ints((
+    let indic_machine_eof_trans_text : String = (
       #|2222222DDDDDDDDX1X1f1X1f1X1X1l1l1l1l1l1l1l12`2d2d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3l4l4l4l4l4l4l4l4
       #|l4l4l4l4l4l4l4l4l4l4l4l4l4l4l4l4l4l4^6^6^6^6^6^6^6^6^6^6^6^6^6f1^6^6^6^6^6^6^6`7`7b7b7b7b7b7b7b7b7b7b7b7b7
       #|b7b7b7b7b7b7b7b7b7^6d3d3d3d3d3d3d3d3X9X9X9X9X9`700
-    ))
+    )
 
     let script_common : Int = tag("Zyyy")
 

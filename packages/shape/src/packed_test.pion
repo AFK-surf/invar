@@ -1,0 +1,67 @@
+// The tables packed.pion reads, against what the reader before it (a character at a time, through utf16::, into
+// a growing Array) made of the same texts: each table's length and FNV-1a sum. The Arabic and Indic ones are now
+// decoded the first time they are asked for; the UCD's still as the program starts.
+
+///|
+fn packed_table_sum(t : FixedArray[Int]) -> String {
+  let mut h = 0xcbf29ce484222325L
+  for v in t {
+    h = (h ^ v.to_int64()) * 0x100000001b3L
+  }
+  "\{t.length()}:\{h}"
+}
+
+///|
+fn packed_table_sum64(t : FixedArray[Int64]) -> String {
+  let mut h = 0xcbf29ce484222325L
+  for v in t {
+    h = (h ^ v) * 0x100000001b3L
+  }
+  "\{t.length()}:\{h}"
+}
+
+///|
+test "Arabic and Indic tables decode on first use to the same numbers, once" {
+  debug_assert(packed_table_sum(arabic_joining_u8()) == "749:-2840575047839301854", "arabic_joining_u8")
+  let t = indic_tables()
+  debug_assert(packed_table_sum(t.values) == "42:-5867315840482581900", "indic_values")
+  debug_assert(packed_table_sum(t.u8) == "1224:6362627241054518655", "indic_u8")
+  debug_assert(packed_table_sum(t.trans_keys) == "278:-4545567743204163201", "indic_machine_trans_keys")
+  debug_assert(packed_table_sum(t.char_class) == "59:169318395097690711", "indic_machine_char_class")
+  debug_assert(packed_table_sum(t.index_offsets) == "140:-7570018578653106708", "indic_machine_index_offsets")
+  debug_assert(packed_table_sum(t.indices) == "2146:-3572122294561239664", "indic_machine_indices")
+  debug_assert(packed_table_sum(t.index_defaults) == "140:6599132051803954067", "indic_machine_index_defaults")
+  debug_assert(packed_table_sum(t.cond_targs) == "154:7070382550519204109", "indic_machine_cond_targs")
+  debug_assert(packed_table_sum(t.cond_actions) == "154:-5761342485135241293", "indic_machine_cond_actions")
+  debug_assert(packed_table_sum(t.to_state_actions) == "140:-1557419701283201174", "indic_machine_to_state_actions")
+  debug_assert(packed_table_sum(t.from_state_actions) == "140:5206296046698620455", "indic_machine_from_state_actions")
+  debug_assert(packed_table_sum(t.eof_trans) == "140:3237716172554378318", "indic_machine_eof_trans")
+  debug_assert(physical_equal(arabic_joining_u8(), arabic_joining_u8()), "arabic_joining_u8 kept")
+  debug_assert(physical_equal(indic_tables().indices, t.indices), "indic tables kept")
+}
+
+///|
+test "UCD tables read byte by byte to the same numbers" {
+  debug_assert(packed_table_sum(ucd_sc_map) == "179:4636653417301561108", "ucd_sc_map")
+  debug_assert(packed_table_sum(ucd_dm1_p0_map) == "825:5966927444365280793", "ucd_dm1_p0_map")
+  debug_assert(packed_table_sum(ucd_dm1_p2_map) == "110:-394931308837900039", "ucd_dm1_p2_map")
+  debug_assert(packed_table_sum(ucd_u8) == "19991:3110490694574532727", "ucd_u8")
+  debug_assert(packed_table_sum(ucd_u16) == "11240:-7875677459558839594", "ucd_u16")
+  debug_assert(packed_table_sum(ucd_palette) == "39:-1075408635491157541", "ucd_palette")
+  debug_assert(packed_table_sum(emoji_u8) == "624:4547222623985210366", "emoji_u8")
+  debug_assert(packed_table_sum64(ucd_dm2_u32_map) == "638:-1215452071331462086", "ucd_dm2_u32_map")
+  debug_assert(packed_table_sum64(ucd_dm2_u64_map) == "408:1427514489989348727", "ucd_dm2_u64_map")
+}
+
+///|
+test "packed text: groups, signs, and what is skipped" {
+  // 0 → 0; '1' → zigzag 1 → -1; '2' → 1; 'P1' → 5 bits 0 with 32 set, then 1 → 32 → 16
+  let a = packed_ints("0 1\n2P1")
+  debug_assert(a.length() == 4 && a[0] == 0 && a[1] == -1 && a[2] == 1 && a[3] == 16, "small numbers")
+  // characters outside '0' to 'o', ASCII or not, are skipped where they stand, even inside a group
+  let b = packed_ints("P中é😀1/p~2")
+  debug_assert(b.length() == 2 && b[0] == 16 && b[1] == 1, "skipped characters")
+  debug_assert(packed_ints("").length() == 0 && packed_ints("PPP").length() == 0, "no group ended")
+  let c = packed_int64s("oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo0")
+  debug_assert(c.length() == 1, "a group past 64 bits still ends")
+}
