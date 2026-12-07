@@ -1231,7 +1231,11 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
     }
     UIView *badge = [button viewWithTag:71];
     if (badge) {
-      CGRect badgeFrame = CGRectMake(button.bounds.size.width - 18, (button.bounds.size.height - 6) / 2, 6, 6);
+      // beside a title: after it, on its line (contentInsets leave it room); an icon alone: off its 24pt box's top
+      // right, clear of its strokes (centred on the button's middle it sat on the icon itself)
+      CGSize bs = button.bounds.size;
+      CGRect badgeFrame = [d[@"prominent"] boolValue] ? CGRectMake(bs.width - 18, (bs.height - 6) / 2, 6, 6)
+                                                       : CGRectMake(bs.width / 2 + 8.5, bs.height / 2 - 14.5, 6, 6);
       if (!CGRectEqualToRect(badge.frame, badgeFrame)) badge.frame = badgeFrame;
     }
   }
