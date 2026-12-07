@@ -1,0 +1,388 @@
+// Frame-diff benchmarks of a desktop sidebar's size (`pionc bench packages/damage --filter tail`): one `bench_loop`
+// iteration is one `Damage::next`, on a frame shaped like the app's own while its sidebar scrolls (~4,000 instances
+// given, ~2,550 units): 600 shapes (150 rows of a card, two glyph runs and an icon's band of 6 pieces), 46 headers of
+// 33 (each group with two bands of its own pieces), two bars, and 1,900 instances of pieces after the shapes.
+
+let tb_w : Double = 1280.0
+let tb_h : Double = 800.0
+let tb_rows : Int = 150
+let tb_heads : Int = 46
+let tb_span : Int = 33
+let tb_tail : Int = 1900
+
+fn tb_put(a : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h : Double, kind : Int) -> Unit {
+  let o = k * inst_size
+  a[o] = x.to_float()
+  a[o + 1] = y.to_float()
+  a[o + 2] = w.to_float()
+  a[o + 3] = h.to_float()
+  a[o + 5] = Float::from_int(kind)
+  a[o + 8] = (0.2 + (k % 7).to_double() * 0.1).to_float()
+  a[o + 9] = 0.3
+  a[o + 10] = 0.4
+  a[o + 11] = 1.0
+  a[o + 18] = tb_w.to_float()
+  a[o + 19] = tb_h.to_float()
+}
+
+/// Where the headers begin among the instances given.
+fn tb_heads_at() -> Int {
+  1 + tb_rows * 4
+}
+
+/// The frame given: ground, rows (the fourth of each a band of 6 pieces), headers each with its room, bars, pieces.
+fn tb_frame() -> (FixedArray[Float], Int) {
+  let n = 1 + tb_rows * 4 + tb_heads * tb_span + 2 + tb_tail
+  let a = make_floats(n * inst_size, f0)
+  tb_put(a, 0, 0.0, 0.0, tb_w, tb_h, 0)
+  for i in 0..<tb_rows {
+    let y = 60.0 + (i * 28 % 700).to_double()
+    let x = if i < 75 { 8.0 } else { 300.0 }
+    let k = 1 + i * 4
+    tb_put(a, k, x, y, 260.0, 24.0, 0)
+    tb_put(a, k + 1, x + 30.0, y + 4.0, 120.0, 16.0, 1)
+    tb_put(a, k + 2, x + 160.0, y + 4.0, 60.0, 16.0, 1)
+    tb_put(a, k + 3, x + 6.0, y + 4.0, 16.0, 16.0, 11)
+    a[(k + 3) * inst_size + 12] = Float::from_int(i * 6)
+    a[(k + 3) * inst_size + 13] = 6.0
+  }
+  let mut k = tb_heads_at()
+  for i in 0..<tb_heads {
+    let o = k * inst_size
+    a[o] = 600.0
+    a[o + 1] = Float::from_int(i * 40)
+    a[o + 5] = 13.0
+    a[o + 12] = Float::from_int(200 + i)
+    a[o + 14] = Float::from_int(tb_span)
+    // (its group's pieces after the rows' 900)
+    a[o + 15] = Float::from_int(tb_rows * 6 + i * 12)
+    for c in 1..<tb_span {
+      tb_put(a, k + c, 600.0, (i * 40 + c).to_double(), 200.0, 1.0, 1)
+    }
+    k += tb_span
+  }
+  tb_put(a, k, 0.0, 0.0, tb_w, 44.0, 0)
+  tb_put(a, k + 1, 0.0, tb_h - 44.0, tb_w, 44.0, 0)
+  k += 2
+  for t in 0..<tb_tail {
+    let o = (k + t) * inst_size
+    for j in 0..<inst_size {
+      a[o + j] = Float::from_int((t * 7 + j * 3) % 97) * 0.01
+    }
+    a[o + 5] = f12
+  }
+  (a, n)
+}
+
+/// The groups of the headers: a card, two bands of 6 pieces each of its own, and rows.
+fn tb_groups(d : Damage) -> Unit {
+  let g = make_floats(25 * inst_size, f0)
+  tb_put(g, 0, 0.0, 0.0, 200.0, 36.0, 0)
+  tb_put(g, 1, 4.0, 4.0, 16.0, 16.0, 11)
+  g[inst_size + 12] = 0.0
+  g[inst_size + 13] = 6.0
+  tb_put(g, 2, 24.0, 4.0, 16.0, 16.0, 11)
+  g[2 * inst_size + 12] = 6.0
+  g[2 * inst_size + 13] = 6.0
+  for c in 3..<25 {
+    tb_put(g, c, 44.0, c.to_double(), 100.0, 1.0, 1)
+  }
+  for i in 0..<tb_heads {
+    d.group_set(200 + i, g, 25)
+  }
+}
+
+fn tb_next(d : Damage, a : FixedArray[Float], n : Int, groups~ : Bool = true) -> Int {
+  d.next(a, n, tb_w, tb_h, 2.0, 1.0, 1.0, 1.0, groups~).length()
+}
+
+fn tb_ready(groups~ : Bool = true) -> (Damage, FixedArray[Float], Int) {
+  let (a, n) = tb_frame()
+  let d = Damage::new()
+  tb_groups(d)
+  let _ = tb_next(d, a, n, groups~)
+  (d, a, n)
+}
+
+bench "damage tail idle 4000" {
+  let (d, a, n) = tb_ready()
+  bench_loop {
+    black_box(tb_next(d, black_box(a), n)) |> ignore
+  }
+}
+
+bench "damage tail scroll 4000" {
+  // (40 of the 46 headers ride the scroll, 6 stay; a row's glyphs change)
+  let (d, a, n) = tb_ready()
+  let mut dy : Float = 1.0
+  bench_loop {
+    dy = -dy
+    let mut k = tb_heads_at() + 6 * tb_span
+    for _ in 6..<tb_heads {
+      a[k * inst_size + 1] += dy
+      k += tb_span
+    }
+    a[(1 + 7 * 4 + 1) * inst_size + 8] += dy * 0.01
+    black_box(tb_next(d, black_box(a), n)) |> ignore
+  }
+}
+
+bench "damage tail type 4000" {
+  // (one glyph run changes, nothing else)
+  let (d, a, n) = tb_ready()
+  let mut flip = 0
+  bench_loop {
+    flip = 1 - flip
+    a[(1 + 20 * 4 + 2) * inst_size + 2] = if flip == 0 { 60.0 } else { 68.0 }
+    black_box(tb_next(d, black_box(a), n)) |> ignore
+  }
+}
+
+bench "damage tail band piece 4000" {
+  // (a piece of a still header's band changes every frame: the pieces whole compared, as before)
+  let (d, a, n) = tb_ready()
+  let piece = (tb_rows * 6 + 3 * 12 + 2) / 6
+  let o = (n - tb_tail + piece) * inst_size + 8
+  let mut flip = 0
+  bench_loop {
+    flip = 1 - flip
+    a[o] = if flip == 0 { 0.25 } else { 0.5 }
+    black_box(tb_next(d, black_box(a), n)) |> ignore
+  }
+}
+
+bench "damage tail flat type 4000" {
+  // (no headers asked as groups: the instances compared as given)
+  let (d, a, n) = tb_ready(groups=false)
+  let mut flip = 0
+  bench_loop {
+    flip = 1 - flip
+    a[(1 + 20 * 4 + 2) * inst_size + 2] = if flip == 0 { 60.0 } else { 68.0 }
+    black_box(tb_next(d, black_box(a), n, groups=false)) |> ignore
+  }
+}
+
+/// `heads` still headers of one group (a band of `pieces` pieces from its header's 0, as one path every header
+/// shares), then `tail` instances of pieces.
+fn tb_shared(heads : Int, pieces : Int, tail : Int) -> (Damage, FixedArray[Float], Int) {
+  let n = 1 + heads + tail
+  let a = make_floats(n * inst_size, f0)
+  tb_put(a, 0, 0.0, 0.0, tb_w, tb_h, 0)
+  for i in 0..<heads {
+    let o = (1 + i) * inst_size
+    a[o + 1] = Float::from_int(i * 6)
+    a[o + 5] = 13.0
+    a[o + 12] = 9.0
+    a[o + 14] = 1.0
+  }
+  for t in 0..<tail {
+    let o = (1 + heads + t) * inst_size
+    for j in 0..<inst_size {
+      a[o + j] = Float::from_int((t * 5 + j) % 13) * 0.05
+    }
+    a[o + 5] = f12
+  }
+  let g = make_floats(inst_size, f0)
+  tb_put(g, 0, 10.0, 0.0, 40.0, 4.0, 11)
+  g[12] = 0.0
+  g[13] = Float::from_int(pieces)
+  let d = Damage::new()
+  d.group_set(9, g, 1)
+  let _ = tb_next(d, a, n)
+  (d, a, n)
+}
+
+bench "damage tail none 128 heads" {
+  // (no pieces after the shapes at all, 128 still headers)
+  let (d, a, n) = tb_shared(128, 0, 0)
+  bench_loop {
+    black_box(tb_next(d, black_box(a), n)) |> ignore
+  }
+}
+
+bench "damage tail shared path 128 heads" {
+  // (128 still headers drawing one path of 96 pieces, 16 instances of them)
+  let (d, a, n) = tb_shared(128, 96, 16)
+  bench_loop {
+    black_box(tb_next(d, black_box(a), n)) |> ignore
+  }
+}
+
+/// One still header whose group draws `bands` bands, each of the same 96 pieces (16 instances of them).
+fn tb_many(bands : Int) -> (Damage, FixedArray[Float], Int) {
+  let g = make_floats(bands * inst_size, f0)
+  for i in 0..<bands {
+    tb_put(g, i, (i * 3).to_double(), 0.0, 30.0, 8.0, 11)
+    g[i * inst_size + 13] = 96.0
+  }
+  let n = 1 + bands + 16
+  let a = make_floats(n * inst_size, f0)
+  tb_put(a, 0, 0.0, 0.0, tb_w, tb_h, 0)
+  a[inst_size + 5] = 13.0
+  a[inst_size + 12] = 9.0
+  a[inst_size + 14] = Float::from_int(bands)
+  for t in 0..<16 {
+    let o = (1 + bands + t) * inst_size
+    for j in 0..<inst_size {
+      a[o + j] = Float::from_int((t * 5 + j) % 13) * 0.05
+    }
+    a[o + 5] = f12
+  }
+  let d = Damage::new()
+  d.group_set(9, g, bands)
+  let _ = tb_next(d, a, n)
+  (d, a, n)
+}
+
+bench "damage tail one header 128 bands" {
+  // (one still header drawing 128 bands of one path of 96 pieces)
+  let (d, a, n) = tb_many(128)
+  bench_loop {
+    black_box(tb_next(d, black_box(a), n)) |> ignore
+  }
+}
+
+/// One still header whose group holds `kids` headers of another group, of one band of the same 96 pieces each (16
+/// instances of them).
+fn tb_kids(kids : Int) -> (Damage, FixedArray[Float], Int) {
+  let g = make_floats(kids * inst_size, f0)
+  for i in 0..<kids {
+    let o = i * inst_size
+    g[o + 1] = Float::from_int(i * 6)
+    g[o + 5] = 13.0
+    g[o + 12] = 10.0
+    g[o + 14] = 1.0
+  }
+  let c = make_floats(inst_size, f0)
+  tb_put(c, 0, 0.0, 0.0, 30.0, 4.0, 11)
+  c[13] = 96.0
+  let n = 1 + kids + 16
+  let a = make_floats(n * inst_size, f0)
+  tb_put(a, 0, 0.0, 0.0, tb_w, tb_h, 0)
+  a[inst_size + 5] = 13.0
+  a[inst_size + 12] = 9.0
+  a[inst_size + 14] = Float::from_int(kids)
+  for t in 0..<16 {
+    let o = (1 + kids + t) * inst_size
+    for j in 0..<inst_size {
+      a[o + j] = Float::from_int((t * 5 + j) % 13) * 0.05
+    }
+    a[o + 5] = f12
+  }
+  let d = Damage::new()
+  d.group_set(9, g, kids)
+  d.group_set(10, c, 1)
+  let _ = tb_next(d, a, n)
+  (d, a, n)
+}
+
+/// One still header whose group draws `bands` bands of 96 pieces each, each its own (16 instances a band).
+fn tb_own(bands : Int) -> (Damage, FixedArray[Float], Int) {
+  let g = make_floats(bands * inst_size, f0)
+  for i in 0..<bands {
+    tb_put(g, i, (i * 3).to_double(), 0.0, 30.0, 8.0, 11)
+    g[i * inst_size + 12] = Float::from_int(i * 96)
+    g[i * inst_size + 13] = 96.0
+  }
+  let tail = bands * 16
+  let n = 1 + bands + tail
+  let a = make_floats(n * inst_size, f0)
+  tb_put(a, 0, 0.0, 0.0, tb_w, tb_h, 0)
+  a[inst_size + 5] = 13.0
+  a[inst_size + 12] = 9.0
+  a[inst_size + 14] = Float::from_int(bands)
+  for t in 0..<tail {
+    let o = (1 + bands + t) * inst_size
+    for j in 0..<inst_size {
+      a[o + j] = Float::from_int((t * 5 + j) % 13) * 0.05
+    }
+    a[o + 5] = f12
+  }
+  let d = Damage::new()
+  d.group_set(9, g, bands)
+  let _ = tb_next(d, a, n)
+  (d, a, n)
+}
+
+/// As tb_kids, its header of a group holding one header of the group of the 128 (two deep).
+fn tb_kids_nested(kids : Int) -> (Damage, FixedArray[Float], Int) {
+  let (d, a, n) = tb_kids(kids)
+  let outer = make_floats(inst_size, f0)
+  outer[5] = 13.0
+  outer[12] = 9.0
+  outer[14] = Float::from_int(kids)
+  d.group_set(8, outer, 1)
+  a[inst_size + 12] = 8.0
+  let _ = tb_next(d, a, n)
+  (d, a, n)
+}
+
+bench "damage tail one header 128 kids" {
+  // (one still header whose group holds 128 headers drawing one path of 96 pieces)
+  let (d, a, n) = tb_kids(128)
+  bench_loop {
+    black_box(tb_next(d, black_box(a), n)) |> ignore
+  }
+}
+
+bench "damage tail one header 128 own bands" {
+  // (one still header drawing 128 bands, 96 pieces each of its own)
+  let (d, a, n) = tb_own(128)
+  bench_loop {
+    black_box(tb_next(d, black_box(a), n)) |> ignore
+  }
+}
+
+bench "damage tail two deep 128 kids" {
+  // (one still header of a group holding one header of a group of 128 headers drawing one path of 96 pieces)
+  let (d, a, n) = tb_kids_nested(128)
+  bench_loop {
+    black_box(tb_next(d, black_box(a), n)) |> ignore
+  }
+}
+
+/// `lists` still headers, each of a list of `rows` headers of a group of no bands (text rows), each list its own
+/// pieces' place, and 200 instances of pieces.
+fn tb_lists(lists : Int, rows : Int) -> (Damage, FixedArray[Float], Int) {
+  let g = make_floats(rows * inst_size, f0)
+  for i in 0..<rows {
+    let o = i * inst_size
+    g[o + 1] = Float::from_int(i * 6)
+    g[o + 5] = 13.0
+    g[o + 12] = 10.0
+    g[o + 14] = 1.0
+  }
+  let text = make_floats(inst_size, f0)
+  tb_put(text, 0, 0.0, 0.0, 30.0, 4.0, 1)
+  let n = 1 + lists * rows + 200
+  let a = make_floats(n * inst_size, f0)
+  tb_put(a, 0, 0.0, 0.0, tb_w, tb_h, 0)
+  for l in 0..<lists {
+    let o = (1 + l * rows) * inst_size
+    a[o + 1] = Float::from_int(l)
+    a[o + 5] = 13.0
+    a[o + 12] = 9.0
+    a[o + 14] = Float::from_int(rows)
+    a[o + 15] = Float::from_int(l * 6)
+  }
+  for t in 0..<200 {
+    let o = (1 + lists * rows + t) * inst_size
+    for j in 0..<inst_size {
+      a[o + j] = Float::from_int((t * 5 + j) % 13) * 0.05
+    }
+    a[o + 5] = f12
+  }
+  let d = Damage::new()
+  d.group_set(9, g, rows)
+  d.group_set(10, text, 1)
+  let _ = tb_next(d, a, n)
+  (d, a, n)
+}
+
+bench "damage tail 32 lists of 32 text rows" {
+  // (32 still headers of lists of 32 rows of no bands each)
+  let (d, a, n) = tb_lists(32, 32)
+  bench_loop {
+    black_box(tb_next(d, black_box(a), n)) |> ignore
+  }
+}

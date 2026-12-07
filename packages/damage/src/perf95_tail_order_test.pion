@@ -1,0 +1,713 @@
+// The pieces after the shapes asked only where a header needs them (Damage::head_same, Damage::tail_same) and the kept
+// frame copied as its shapes that differ and its pieces whole (Damage::keep's `diff_shapes`): held, frame by frame and
+// bit by bit, to the order before them (Damage::ref_next, perf95_ref_test.pion: the pieces compared first, every frame).
+
+fn t95_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf95_tail_order_test: " + msg, loc="perf95_tail_order_test.pion")
+  }
+}
+
+struct T95Rng {
+  mut s : Int
+}
+
+fn T95Rng::below(self : T95Rng, n : Int) -> Int {
+  // (a 31-bit LCG: the same frames on every target)
+  self.s = (self.s * 1103515245 + 12345) & 0x7fffffff
+  (self.s >> 8) % n
+}
+
+/// Both ways the same to the bit: parts, why, what changed, step and the kept frame.
+fn t95_same(lazy : Damage, eager : Damage, a : Array[(Double, Double, Double, Double)], b : Array[(Double, Double, Double, Double)], at : String) -> Unit {
+  t95_check(a.length() == b.length(), at + ": as many parts")
+  for i in 0..<a.length() {
+    let (x0, y0, w0, h0) = a[i]
+    let (x1, y1, w1, h1) = b[i]
+    t95_check(
+      x0.to_bits() == x1.to_bits() && y0.to_bits() == y1.to_bits() && w0.to_bits() == w1.to_bits() &&
+      h0.to_bits() == h1.to_bits(),
+      at + ": part " + i.to_string(),
+    )
+  }
+  t95_check(lazy.why() == eager.why(), at + ": why")
+  t95_check(lazy.seen.length() == eager.seen.length(), at + ": as many changed")
+  for i in 0..<lazy.seen.length() {
+    t95_check(lazy.seen[i] == eager.seen[i], at + ": changed " + i.to_string())
+  }
+  match (lazy.step(), eager.step()) {
+    (Some((f0, i0)), Some((f1, i1))) => t95_check(f0.to_bits() == f1.to_bits() && i0.to_bits() == i1.to_bits(), at + ": step")
+    (None, None) => ()
+    _ => t95_check(false, at + ": step known")
+  }
+  t95_check(lazy.n == eager.n && lazy.has == eager.has && lazy.kept_seg == eager.kept_seg, at + ": kept")
+  for j in 0..<(lazy.n * inst_size) {
+    t95_check(lazy.prev[j].reinterpret_as_int() == eager.prev[j].reinterpret_as_int(), at + ": kept number " + j.to_string())
+  }
+}
+
+/// A group of four: a rect, `bands` bands (of two; rects the others) of pieces from `first`, `n` each, and where
+/// `inner >= 0` a header of that group last (a rect where not).
+fn t95_group(r : T95Rng, bands : Int, inner : Int) -> FixedArray[Float] {
+  let g = make_floats(4 * inst_size, f0)
+  let put = fn(k : Int, x : Double, y : Double, w : Double, h : Double, kind : Int) {
+    let o = k * inst_size
+    g[o] = x.to_float()
+    g[o + 1] = y.to_float()
+    g[o + 2] = w.to_float()
+    g[o + 3] = h.to_float()
+    g[o + 5] = Float::from_int(kind)
+    g[o + 11] = 1.0
+    g[o + 18] = 400.0
+    g[o + 19] = 300.0
+  }
+  put(0, r.below(300).to_double(), r.below(200).to_double(), 20.0, 10.0, 0)
+  for b in 0..<2 {
+    let k = 1 + b
+    put(k, r.below(300).to_double(), r.below(200).to_double(), 30.0, 8.0, if b < bands { 11 } else { 0 })
+    if b < bands {
+      g[k * inst_size + 12] = Float::from_int(r.below(18))
+      g[k * inst_size + 13] = Float::from_int(1 + r.below(6))
+    }
+  }
+  if inner >= 0 {
+    let o = 3 * inst_size
+    g[o + 1] = Float::from_int(r.below(40))
+    g[o + 5] = 13.0
+    g[o + 12] = Float::from_int(inner)
+    g[o + 14] = 4.0
+    g[o + 15] = Float::from_int(6 * r.below(3))
+  } else {
+    put(3, r.below(300).to_double(), r.below(200).to_double(), 12.0, 12.0, 1)
+  }
+  g
+}
+
+/// The frame: a ground, `rects`, two bands of its own, `heads` headers (ids 100 on, some standing for a rect after
+/// them), and `tail` instances of pieces.
+fn t95_frame(r : T95Rng, rects : Int, heads : Int, tail : Int) -> FixedArray[Float] {
+  let spans : Array[Int] = []
+  let mut n = 1 + rects + 2
+  for _ in 0..<heads {
+    // (most stand for their group's four, some for one)
+    let s = if r.below(4) == 0 { 1 } else { 4 }
+    spans.push(s)
+    n += s
+  }
+  n += tail
+  let a = make_floats(n * inst_size, f0)
+  let put = fn(k : Int, x : Double, y : Double, w : Double, h : Double, kind : Int) {
+    let o = k * inst_size
+    a[o] = x.to_float()
+    a[o + 1] = y.to_float()
+    a[o + 2] = w.to_float()
+    a[o + 3] = h.to_float()
+    a[o + 5] = Float::from_int(kind)
+    a[o + 8] = 0.5
+    a[o + 11] = 1.0
+    a[o + 18] = 400.0
+    a[o + 19] = 300.0
+  }
+  put(0, 0.0, 0.0, 400.0, 300.0, 0)
+  for i in 0..<rects {
+    put(1 + i, r.below(360).to_double(), r.below(260).to_double(), 8.0 + r.below(30).to_double(), 8.0 + r.below(20).to_double(), r.below(2))
+  }
+  for b in 0..<2 {
+    let k = 1 + rects + b
+    put(k, r.below(300).to_double(), r.below(250).to_double(), 40.0, 10.0, 11)
+    a[k * inst_size + 12] = Float::from_int(r.below(30))
+    a[k * inst_size + 13] = Float::from_int(1 + r.below(6))
+  }
+  let mut k = 1 + rects + 2
+  for i, s in spans {
+    let o = k * inst_size
+    a[o] = Float::from_int(r.below(20))
+    a[o + 1] = Float::from_int(r.below(200))
+    a[o + 5] = 13.0
+    // (some share a group: the same bands from other pieces, or the same)
+    a[o + 12] = Float::from_int(100 + (if r.below(2) == 0 { i } else { r.below(heads) }))
+    a[o + 14] = Float::from_int(s)
+    a[o + 15] = Float::from_int(6 * r.below(4))
+    for c in 1..<s {
+      put(k + c, r.below(300).to_double(), r.below(250).to_double(), 10.0, 10.0, 0)
+    }
+    k += s
+  }
+  for t in 0..<tail {
+    let o = (k + t) * inst_size
+    for j in 0..<inst_size {
+      a[o + j] = Float::from_int(r.below(5)) * 0.25
+    }
+    a[o + 5] = f12
+  }
+  a
+}
+
+/// The frame with `tail` instances of pieces at its end: its own cut or more made like its last.
+fn t95_tail_to(a : FixedArray[Float], tail_at : Int, tail : Int) -> FixedArray[Float] {
+  let b = make_floats((tail_at + tail) * inst_size, f0)
+  let have = a.length() / inst_size - tail_at
+  let keep = if have < tail { have } else { tail }
+  blit_floats(a, 0, b, 0, (tail_at + keep) * inst_size)
+  for t in keep..<tail {
+    blit_floats(a, (a.length() / inst_size - 1) * inst_size, b, (tail_at + t) * inst_size, inst_size)
+  }
+  b
+}
+
+test "perf95: pieces asked only where a header needs them, the kept frame copied as shapes and pieces whole" {
+  let nan = (0.0 / 0.0).to_float()
+  let neg0 = Float::from_double(-0.0)
+  let mut lazy_skipped = 0
+  let mut lazy_asked = 0
+  let mut copied_whole_tail = 0
+  let mut tail_moved = 0
+  let mut asked_in_part = 0
+  for seed in 1..=12 {
+    let r = T95Rng::{ s: seed * 7919 }
+    let lazy = Damage::new()
+    let eager = Damage::new()
+    // (each unit found changed said, so each header's answer is seen, not only the parts it adds to)
+    lazy.tell(true)
+    eager.tell(true)
+    let heads = 2 + r.below(4)
+    let tail0 = 4 + r.below(8)
+    // (groups 100 on, the last holding a header of the first)
+    let set = fn(id : Int) {
+      let inner = if id == 100 + heads - 1 && heads > 1 { 100 } else { -1 }
+      let g = t95_group(r, r.below(3), inner)
+      lazy.group_set(id, g, g.length() / inst_size)
+      eager.group_set(id, g, g.length() / inst_size)
+    }
+    for i in 0..<heads {
+      set(100 + i)
+    }
+    let rects = 3 + r.below(6)
+    let mut a = t95_frame(r, rects, heads, tail0)
+    let mut tail = tail0
+    let mut tail_at = a.length() / inst_size - tail0
+    let shapes0 = tail_at
+    for f in 0..<250 {
+      let at = "seed " + seed.to_string() + " frame " + f.to_string()
+      // one to three changes, or none
+      let changes = r.below(4)
+      for _ in 0..<changes {
+        let t = tail_at + r.below(tail)
+        let what = r.below(16)
+        if what == 0 {
+          // a number of a piece instance, any of its 60 (its kind too, rarely: the shapes end elsewhere)
+          let j = r.below(inst_size)
+          if j != 5 || r.below(8) == 0 {
+            a[t * inst_size + j] = Float::from_int(r.below(5)) * 0.25
+          }
+        } else if what == 1 {
+          // its first number or its last, of the first piece instance or the last
+          let o = (if r.below(2) == 0 { tail_at } else { tail_at + tail - 1 }) * inst_size
+          let j = if r.below(2) == 0 { 0 } else { inst_size - 1 }
+          a[o + j] = a[o + j] + 0.5
+        } else if what == 2 {
+          // 0.0 for -0.0 or back: alike in number, not to the bit
+          let o = t * inst_size + r.below(inst_size)
+          if o % inst_size != 5 {
+            a[o] = if a[o].reinterpret_as_int() == 0 { neg0 } else { f0 }
+          }
+        } else if what == 3 {
+          // NaN in a piece (never alike), or all taken out
+          let o = t * inst_size + r.below(inst_size)
+          if r.below(2) == 0 {
+            if o % inst_size != 5 {
+              a[o] = nan
+            }
+          } else {
+            for j in (tail_at * inst_size)..<a.length() {
+              if a[j] != a[j] {
+                a[j] = f0
+              }
+            }
+          }
+        } else if what == 4 {
+          // as many more or fewer piece instances
+          let more = tail + r.below(3) - 1
+          if more >= 1 {
+            a = t95_tail_to(a, tail_at, more)
+            tail = more
+          }
+        } else if what == 5 || what == 6 {
+          // a header moved, or its pieces from elsewhere
+          let o = (1 + rects + 2) * inst_size
+          let h = r.below(heads)
+          // (the h-th header: walk the spans)
+          let mut k = 1 + rects + 2
+          for _ in 0..<h {
+            k += a[k * inst_size + 14].to_int()
+          }
+          let _ = o
+          if what == 5 {
+            a[k * inst_size + 1] = a[k * inst_size + 1] + 3.0
+          } else {
+            a[k * inst_size + 15] = Float::from_int(6 * r.below(5) - (if r.below(6) == 0 { 7 } else { 0 }))
+          }
+        } else if what == 7 {
+          // a band of the frame's: its pieces elsewhere, more of them, or past the frame's
+          let k = 1 + rects + r.below(2)
+          a[k * inst_size + 12] = Float::from_int(r.below(40) - 2)
+          a[k * inst_size + 13] = Float::from_int(r.below(8))
+        } else if what == 8 {
+          // a group set again, or let go and set
+          let id = 100 + r.below(heads)
+          if r.below(3) == 0 {
+            lazy.group_drop(id)
+            eager.group_drop(id)
+          }
+          set(id)
+        } else if what == 9 {
+          // a shape moved, any of them (a header too, or what it stands for)
+          let k = 1 + r.below(tail_at - 1)
+          a[k * inst_size] = a[k * inst_size] + 1.0
+        } else if what == 10 {
+          // a piece of a band changed: one of the six of an instance
+          let o = t * inst_size + seg_slot_at(r.below(6)) * 4 + r.below(4)
+          a[o] = a[o] + 0.125
+        } else if what == 11 {
+          // a shape more at the shapes' end, or one of those taken out: the shapes compared as runs (seg != seg_old)
+          let b = if r.below(2) == 0 || tail_at == shapes0 {
+            let b = make_floats(a.length() + inst_size, f0)
+            blit_floats(a, 0, b, 0, tail_at * inst_size)
+            let o = tail_at * inst_size
+            b[o] = Float::from_int(r.below(380))
+            b[o + 1] = Float::from_int(r.below(280))
+            b[o + 2] = 9.0
+            b[o + 3] = 9.0
+            b[o + 11] = 1.0
+            b[o + 18] = 400.0
+            b[o + 19] = 300.0
+            blit_floats(a, tail_at * inst_size, b, (tail_at + 1) * inst_size, tail * inst_size)
+            tail_at += 1
+            b
+          } else {
+            let b = make_floats(a.length() - inst_size, f0)
+            blit_floats(a, 0, b, 0, (tail_at - 1) * inst_size)
+            blit_floats(a, tail_at * inst_size, b, (tail_at - 1) * inst_size, tail * inst_size)
+            tail_at -= 1
+            b
+          }
+          a = b
+        }
+        // (12..15: nothing)
+      }
+      let groups = r.below(4) != 0
+      let count = a.length() / inst_size
+      let la = copy_frame(a)
+      let ea = copy_frame(a)
+      let n_before = lazy.n
+      let seg_before = lazy.kept_seg
+      let got = lazy.next(la, count, 1600.0, 1200.0, 2.0, 1.0, 1.0, 1.0, groups~)
+      let skipped = lazy.tail_known < 0
+      let want = eager.ref_next(ea, count, 1600.0, 1200.0, 2.0, 1.0, 1.0, 1.0, groups~)
+      // (kept as the shapes that differ and the pieces whole: the frame given, flat, compared in full, the pieces never
+      // asked, the frame kept: every number of it as given, to the bit)
+      if !groups && skipped && lazy.why() == 0 && got.length() > 0 && count == n_before && lazy.seg_now == seg_before {
+        copied_whole_tail += 1
+        for j in 0..<(count * inst_size) {
+          t95_check(lazy.prev[j].reinterpret_as_int() == la[j].reinterpret_as_int(), at + ": kept whole, number " + j.to_string())
+        }
+      }
+      if !skipped && lazy.why() == 0 && got.length() > 0 {
+        asked_in_part += 1
+      }
+      if f > 0 {
+        if skipped {
+          lazy_skipped += 1
+        } else {
+          lazy_asked += 1
+        }
+      }
+      // (the reference's pieces alike in number but not to the bit, noted for its keep)
+      if eager.diff_whole || eager.why() == 0 {
+        for k in eager.scratch_diff {
+          if k >= eager.seg_now && eager.seg_now >= 0 {
+            tail_moved += 1
+            break
+          }
+        }
+      }
+      t95_same(lazy, eager, got, want, at)
+      // (what is hidden, as each shows it)
+      let (lp, ls) = lazy.occlude(la, count, 1600.0, 1200.0)
+      let (ep, es) = eager.occlude(ea, count, 1600.0, 1200.0)
+      t95_check(ls == es && lp.length() >= ls * inst_size && ep.length() >= es * inst_size, at + ": as many shown")
+      for j in 0..<(ls * inst_size) {
+        t95_check(lp[j].reinterpret_as_int() == ep[j].reinterpret_as_int(), at + ": shown number " + j.to_string())
+      }
+    }
+  }
+  // (each way of it met: pieces never asked, asked, copied whole, and alike in number but not to the bit)
+  t95_check(lazy_skipped > 200, "pieces never asked in " + lazy_skipped.to_string())
+  t95_check(lazy_asked > 100, "pieces asked in " + lazy_asked.to_string())
+  t95_check(copied_whole_tail > 10, "pieces copied whole in " + copied_whole_tail.to_string())
+  halt::println("perf95: pieces never asked " + lazy_skipped.to_string() + ", asked " + lazy_asked.to_string() + ", copied whole " + copied_whole_tail.to_string() + ", alike not to the bit " + tail_moved.to_string() + ", asked and drawn in part " + asked_in_part.to_string())
+  t95_check(tail_moved > 5, "pieces alike but not to the bit in " + tail_moved.to_string())
+}
+
+test "perf95: a still header's band compared once its pieces differ, the pieces after it asked only then" {
+  // group 7: a band of pieces 0 and 1 (its header's 6 on), as the groups test has it
+  let g = mk_frame([(50.0, 50.0, 30.0, 8.0, 11)])
+  g[12] = 0.0
+  g[13] = 2.0
+  let make = fn(first : Double, other : Double) -> FixedArray[Float] {
+    // (ten instances of pieces: more than the band's own, so they are not compared first)
+    let a = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (0.0, 0.0, 0.0, 0.0, 13)])
+    let a = t95_tail_to(a, 2, 10)
+    for t in 2..<12 {
+      a[t * inst_size + 5] = f12
+    }
+    let o = 60
+    for j in 0..<60 {
+      a[o + j] = 0.0
+    }
+    a[o + 1] = 10.0
+    a[o + 5] = 13.0
+    a[o + 12] = 7.0
+    a[o + 14] = 1.0
+    a[o + 15] = 6.0
+    a[180] = first.to_float()
+    a[180 + 40] = other.to_float()
+    a
+  }
+  let d = Damage::new()
+  d.group_set(7, g, 1)
+  let _ = d.next(make(0.0, 0.0), 12, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  // a number of a piece instance no band reads: nothing drawn, the pieces never compared
+  t95_check(d.next(make(0.0, 0.5), 12, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true).length() == 0, "no band changed")
+  t95_check(d.tail_known == -1, "pieces not compared where no band changed")
+  // its band's piece: drawn alone, the pieces compared once
+  let parts = d.next(make(0.25, 0.5), 12, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_check(parts.length() == 1 && d.tail_known == 0, "its band, the pieces compared")
+  // -0.0 for 0.0 in a piece read: alike, nothing drawn, and the kept frame takes the bits
+  let z = make(0.25, 0.5)
+  z[180 + 1] = Float::from_double(-0.0)
+  t95_check(d.next(z, 12, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true).length() == 0, "-0.0 alike")
+  // NaN in a piece its band reads: never alike, drawn every frame
+  let q = make(0.25, 0.5)
+  q[180 + 2] = (0.0 / 0.0).to_float()
+  t95_check(d.next(q, 12, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true).length() == 1, "NaN drawn")
+  t95_check(d.next(copy_frame(q), 12, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true).length() == 1, "NaN drawn again")
+}
+
+/// `heads` still headers of group 9 (a band of `pieces` pieces from its header's 0), then `tail` instances of pieces.
+fn t95_shared(heads : Int, pieces : Int, tail : Int) -> (Damage, FixedArray[Float], Int) {
+  let n = 1 + heads + tail
+  let a = make_floats(n * inst_size, f0)
+  a[2] = 400.0
+  a[3] = 300.0
+  for i in 0..<heads {
+    let o = (1 + i) * inst_size
+    a[o + 1] = Float::from_int(i * 2)
+    a[o + 5] = 13.0
+    a[o + 12] = 9.0
+    a[o + 14] = 1.0
+  }
+  for t in 0..<tail {
+    a[(1 + heads + t) * inst_size + 5] = f12
+  }
+  let g = mk_frame([(50.0, 50.0, 30.0, 8.0, 11)])
+  g[12] = 0.0
+  g[13] = Float::from_int(pieces)
+  let d = Damage::new()
+  d.group_set(9, g, 1)
+  let _ = d.next(a, n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  (d, a, n)
+}
+
+test "perf95: headers never ask their bands more than about the pieces whole, none where there are none" {
+  // 128 still headers and no pieces after the shapes: the pieces (none) answer at once, no band asked
+  let (d, a, n) = t95_shared(128, 0, 0)
+  a[0] = 1.0
+  let _ = d.next(a, n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_check(d.tail_known == 1 && d.band_work.to_int() == 0, "no pieces: compared at once, no band asked")
+  // 128 still headers sharing one path of 96 pieces in 16 instances: its bands asked once, the rest answered alike
+  let (e, b, m) = t95_shared(128, 96, 16)
+  b[0] = 1.0
+  let _ = e.next(b, m, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  // (its bands asked once, or, where a band's piece costs more (band_cost, Wasm32), the pieces compared first, once)
+  t95_check(
+    (e.tail_known == -1 && e.band_work.to_int() == 96 * 4 + inst_size) || (e.tail_known == 1 && e.band_work.to_int() == inst_size),
+    "shared path: bands asked once, " + e.band_work.to_string(),
+  )
+  // 40 still headers each of its own pieces (16 a header, 640 in 107 instances): the bands asked until they come to
+  // the pieces whole, then the pieces compared once and the rest answered by them
+  let (f, c, q) = t95_shared(40, 16, 107)
+  for i in 0..<40 {
+    c[(1 + i) * inst_size + 15] = Float::from_int(i * 16)
+  }
+  let _ = f.next(c, q, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  c[0] = 1.0
+  let _ = f.next(c, q, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_check(f.band_work.to_int() <= 2 * 107 * inst_size + 16 * 4 + inst_size, "own pieces: bands asked " + f.band_work.to_string())
+}
+
+test "perf95: one header of many bands of one path asks them only until they come to the pieces whole" {
+  // one still header, its group 128 bands each of the same 96 pieces (16 instances of them)
+  let g = make_floats(128 * inst_size, f0)
+  for i in 0..<128 {
+    let o = i * inst_size
+    g[o] = Float::from_int(i * 3)
+    g[o + 2] = 30.0
+    g[o + 3] = 8.0
+    g[o + 5] = 11.0
+    g[o + 13] = 96.0
+    g[o + 18] = 400.0
+    g[o + 19] = 300.0
+  }
+  // (the ground, the header and the room it stands for, then the pieces)
+  let n = 1 + 128 + 16
+  let a = make_floats(n * inst_size, f0)
+  a[2] = 400.0
+  a[3] = 300.0
+  a[inst_size + 5] = 13.0
+  a[inst_size + 12] = 9.0
+  a[inst_size + 14] = 128.0
+  for t in 0..<16 {
+    a[(129 + t) * inst_size + 5] = f12
+  }
+  let d = Damage::new()
+  d.group_set(9, g, 128)
+  let _ = d.next(a, n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  a[0] = 1.0
+  let _ = d.next(a, n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_check(d.tail_known == 1, "many bands: the pieces compared")
+  t95_check(d.band_work.to_int() <= 16 * inst_size + 96 * 4 + inst_size, "many bands: asked " + d.band_work.to_string())
+  // and where one of those pieces changed: drawn as the reference draws it
+  let r = Damage::new()
+  r.group_set(9, g, 128)
+  let b = copy_frame(a)
+  let e = Damage::new()
+  e.group_set(9, g, 128)
+  let _ = r.next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let _ = e.ref_next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  b[129 * inst_size + 8] = 0.5
+  let got = r.next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let want = e.ref_next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_same(r, e, got, want, "many bands, a piece changed")
+  t95_check(got.length() > 0, "many bands, a piece changed: drawn")
+}
+
+test "perf95: a header whose groups' bands are more than the pieces whole compares the pieces first" {
+  // one still header whose group holds 128 headers of group 10, one band of the same 96 pieces each (16 instances)
+  let g = make_floats(128 * inst_size, f0)
+  for i in 0..<128 {
+    let o = i * inst_size
+    g[o + 1] = Float::from_int(i * 6)
+    g[o + 5] = 13.0
+    g[o + 12] = 10.0
+    g[o + 14] = 1.0
+  }
+  let c = mk_frame([(0.0, 0.0, 30.0, 4.0, 11)])
+  c[12] = 0.0
+  c[13] = 96.0
+  let n = 1 + 128 + 16
+  let a = make_floats(n * inst_size, f0)
+  a[2] = 400.0
+  a[3] = 300.0
+  a[inst_size + 5] = 13.0
+  a[inst_size + 12] = 9.0
+  a[inst_size + 14] = 128.0
+  for t in 0..<16 {
+    a[(129 + t) * inst_size + 5] = f12
+  }
+  let d = Damage::new()
+  d.group_set(9, g, 128)
+  d.group_set(10, c, 1)
+  let _ = d.next(a, n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  a[0] = 1.0
+  let _ = d.next(a, n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_check(d.tail_known == 1 && d.band_work.to_int() == inst_size, "headers in it: the pieces first, " + d.band_work.to_string())
+  // one of those pieces changed: its bands asked after all, drawn as the reference draws it
+  let r = Damage::new()
+  let e = Damage::new()
+  for x in [r, e] {
+    x.group_set(9, g, 128)
+    x.group_set(10, c, 1)
+  }
+  let _ = r.next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let _ = e.ref_next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let b = copy_frame(a)
+  b[129 * inst_size + 8] = 0.5
+  let got = r.next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let want = e.ref_next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_same(r, e, got, want, "headers in it, a piece changed")
+  t95_check(got.length() > 0 && r.tail_known == 0, "headers in it, a piece changed: drawn")
+}
+
+/// Group 9 of `kids` headers of group 10 (one band of `pieces` pieces), drawn by one still header, or (`nested`) by a
+/// header of group 8 holding one header of group 9; `tail` instances of pieces.
+fn t95_nested(pieces : Int, nested : Bool, kids~ : Int = 128, tail~ : Int = 16) -> (Damage, Damage, FixedArray[Float], Int) {
+  let g = make_floats(kids * inst_size, f0)
+  for i in 0..<kids {
+    let o = i * inst_size
+    g[o + 1] = Float::from_int(i * 6)
+    g[o + 5] = 13.0
+    g[o + 12] = 10.0
+    g[o + 14] = 1.0
+  }
+  let c = mk_frame([(0.0, 0.0, 30.0, 4.0, if pieces > 0 { 11 } else { 0 })])
+  c[12] = 0.0
+  c[13] = Float::from_int(pieces)
+  let outer = make_floats(inst_size, f0)
+  outer[5] = 13.0
+  outer[12] = 9.0
+  outer[14] = Float::from_int(kids)
+  let n = 1 + kids + tail
+  let a = make_floats(n * inst_size, f0)
+  a[2] = 400.0
+  a[3] = 300.0
+  a[inst_size + 5] = 13.0
+  a[inst_size + 12] = if nested { 8.0 } else { 9.0 }
+  a[inst_size + 14] = Float::from_int(kids)
+  for t in 0..<tail {
+    a[(1 + kids + t) * inst_size + 5] = f12
+  }
+  let d = Damage::new()
+  let e = Damage::new()
+  for x in [d, e] {
+    x.group_set(8, outer, 1)
+    x.group_set(9, g, kids)
+    x.group_set(10, c, 1)
+  }
+  let _ = d.next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let _ = e.ref_next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  (d, e, a, n)
+}
+
+test "perf95: headers of groups holding headers, or many of no bands, answered by the pieces first" {
+  // two deep (a header of a group holding 128 headers of one path), one deep with 128 headers of no bands, and one
+  // deep with 128 headers of one path: each the pieces compared at once, no band asked, and drawn as the reference
+  // where one of those pieces changes
+  for case in 0..<3 {
+    let (d, e, a, n) = t95_nested(if case == 1 { 0 } else { 96 }, case == 0)
+    a[0] = 1.0
+    let got = d.next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+    let want = e.ref_next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+    let at = "case " + case.to_string()
+    t95_same(d, e, got, want, at)
+    t95_check(d.tail_known == 1 && d.band_work.to_int() <= 2 * inst_size, at + ": the pieces first, " + d.band_work.to_string())
+    let b = copy_frame(a)
+    b[129 * inst_size + 8] = 0.5
+    let got = d.next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+    let want = e.ref_next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+    t95_same(d, e, got, want, at + ", a piece changed")
+    t95_check(d.tail_known == 0 && (case == 1 || got.length() > 0), at + ", a piece changed: drawn")
+  }
+}
+
+test "perf95: the headers a list holds, gone through flat, each asked its bands where the pieces are many" {
+  // a still header of a list of 3 rows, each of a band of 6 pieces, among 200 instances of pieces: its bands asked,
+  // the pieces never; a piece of a row's band changed: drawn as the reference draws it
+  let (d, e, a, n) = t95_nested(6, false, kids=3, tail=200)
+  a[0] = 1.0
+  let got = d.next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let want = e.ref_next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_same(d, e, got, want, "list")
+  t95_check(d.tail_known == -1 && d.band_work.to_int() == inst_size + 3 * head_nums.to_int() + 3 * 6 * 4, "list: its rows' bands asked, " + d.band_work.to_string())
+  let b = copy_frame(a)
+  b[(1 + 3) * inst_size + 8] = 0.5
+  let got = d.next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let want = e.ref_next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_same(d, e, got, want, "list, a row's piece changed")
+  t95_check(got.length() > 0, "list, a row's piece changed: drawn")
+}
+
+test "perf95: many lists of headers of no bands in a frame come to the pieces whole too" {
+  // 32 still headers, each of a list of 32 headers of a group of no bands (text rows), and 200 instances of pieces:
+  // each list's headers counted toward the pieces whole, so the pieces are compared before all lists are asked
+  let rows = make_floats(32 * inst_size, f0)
+  for i in 0..<32 {
+    let o = i * inst_size
+    rows[o + 1] = Float::from_int(i * 6)
+    rows[o + 5] = 13.0
+    rows[o + 12] = 10.0
+    rows[o + 14] = 1.0
+  }
+  let text = mk_frame([(0.0, 0.0, 30.0, 4.0, 1)])
+  let n = 1 + 32 * 32 + 200
+  let a = make_floats(n * inst_size, f0)
+  a[2] = 400.0
+  a[3] = 300.0
+  for l in 0..<32 {
+    let o = (1 + l * 32) * inst_size
+    a[o + 1] = Float::from_int(l)
+    a[o + 5] = 13.0
+    a[o + 12] = 9.0
+    a[o + 14] = 32.0
+    // (each its own pieces' place: no list takes another's answer)
+    a[o + 15] = Float::from_int(l * 6)
+  }
+  for t in 0..<200 {
+    a[(1 + 32 * 32 + t) * inst_size + 5] = f12
+  }
+  let d = Damage::new()
+  let e = Damage::new()
+  for x in [d, e] {
+    x.group_set(9, rows, 32)
+    x.group_set(10, text, 1)
+  }
+  let _ = d.next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let _ = e.ref_next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  a[0] = 1.0
+  let got = d.next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let want = e.ref_next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_same(d, e, got, want, "lists")
+  t95_check(d.tail_known == 1, "lists: the pieces compared")
+  t95_check(d.band_work.to_int() <= 200 * inst_size + 33 * inst_size, "lists: asked " + d.band_work.to_string())
+}
+
+test "perf95: a list's rows of bands more numbers than an Int holds still asked, and the pieces first" {
+  // a still header of a list of one row, the row's group 32,768 bands of the same 32,768 pieces (4 * 2^30 numbers,
+  // 2^32: 0 in 32 bits): the pieces compared first, and a piece of them changed drawn as the reference draws it
+  let bands = 32768
+  let c = make_floats(bands * inst_size, f0)
+  for i in 0..<bands {
+    let o = i * inst_size
+    c[o] = 10.0
+    c[o + 2] = 30.0
+    c[o + 3] = 8.0
+    c[o + 5] = 11.0
+    c[o + 13] = Float::from_int(bands)
+    c[o + 18] = 400.0
+    c[o + 19] = 300.0
+  }
+  let list = make_floats(inst_size, f0)
+  list[5] = 13.0
+  list[12] = 10.0
+  list[14] = Float::from_int(bands)
+  let tail = bands / 6 + 1
+  let n = 1 + bands + tail
+  let a = make_floats(n * inst_size, f0)
+  a[2] = 400.0
+  a[3] = 300.0
+  a[inst_size + 5] = 13.0
+  a[inst_size + 12] = 9.0
+  a[inst_size + 14] = Float::from_int(bands)
+  for t in 0..<tail {
+    a[(1 + bands + t) * inst_size + 5] = f12
+  }
+  let d = Damage::new()
+  let e = Damage::new()
+  for x in [d, e] {
+    x.group_set(9, list, 1)
+    x.group_set(10, c, bands)
+  }
+  let _ = d.next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let _ = e.ref_next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  a[0] = 1.0
+  let got = d.next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let want = e.ref_next(copy_frame(a), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_same(d, e, got, want, "2^32")
+  t95_check(d.tail_known == 1, "2^32: the pieces first")
+  let b = copy_frame(a)
+  b[(1 + bands) * inst_size] = 0.5
+  let got = d.next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let want = e.ref_next(copy_frame(b), n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_same(d, e, got, want, "2^32, a piece changed")
+  t95_check(got.length() > 0, "2^32, a piece changed: drawn")
+}

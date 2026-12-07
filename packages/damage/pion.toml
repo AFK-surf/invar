@@ -8,3 +8,7 @@ halt = { path = "../halt" }
 
 [render_thread]
 enabled = true
+
+[targets]
+"src/band_cost_native.pion" = ["native"]
+"src/band_cost_wasm.pion" = ["wasm"]
