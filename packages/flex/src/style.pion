@@ -612,6 +612,22 @@ pub fn Style::set_basis(self : Style, d : Dim) -> Unit {
   }
 }
 
+pub fn Style::set_basis_pt(self : Style, v : Double) -> Unit {
+  self.dim_kinds = kinds_with(self.dim_kinds, DIM_BASIS, LEN_PT)
+  if !physical_equal(self.extra_dims, no_extra_dims) {
+    self.extra_dims.basis_v = v
+  } else if !zero_bits(v) {
+    self.extra().basis_v = v
+  }
+}
+
+pub fn Style::set_basis_auto(self : Style) -> Unit {
+  self.dim_kinds = kinds_with(self.dim_kinds, DIM_BASIS, LEN_AUTO)
+  if !physical_equal(self.extra_dims, no_extra_dims) {
+    self.extra_dims.basis_v = 0.0
+  }
+}
+
 ///|
 /// Its kind (LEN_AUTO, LEN_PT, LEN_PCT, LEN_WITHIN) and number, as set.
 pub fn Style::basis_kind(self : Style) -> Int {
@@ -634,6 +650,16 @@ pub fn Style::set_width(self : Style, d : Dim) -> Unit {
   self.width_v = dim_v(d)
 }
 
+pub fn Style::set_width_pt(self : Style, v : Double) -> Unit {
+  self.dim_kinds = kinds_with(self.dim_kinds, DIM_WIDTH, LEN_PT)
+  self.width_v = v
+}
+
+pub fn Style::set_width_auto(self : Style) -> Unit {
+  self.dim_kinds = kinds_with(self.dim_kinds, DIM_WIDTH, LEN_AUTO)
+  self.width_v = 0.0
+}
+
 ///|
 /// Its kind (LEN_AUTO, LEN_PT, LEN_PCT, LEN_WITHIN) and number, as set.
 pub fn Style::width_kind(self : Style) -> Int {
@@ -654,6 +680,16 @@ pub fn Style::get_width(self : Style) -> Dim {
 pub fn Style::set_height(self : Style, d : Dim) -> Unit {
   self.dim_kinds = kinds_with(self.dim_kinds, DIM_HEIGHT, dim_k(d))
   self.height_v = dim_v(d)
+}
+
+pub fn Style::set_height_pt(self : Style, v : Double) -> Unit {
+  self.dim_kinds = kinds_with(self.dim_kinds, DIM_HEIGHT, LEN_PT)
+  self.height_v = v
+}
+
+pub fn Style::set_height_auto(self : Style) -> Unit {
+  self.dim_kinds = kinds_with(self.dim_kinds, DIM_HEIGHT, LEN_AUTO)
+  self.height_v = 0.0
 }
 
 ///|
@@ -707,6 +743,22 @@ pub fn Style::set_min_height(self : Style, d : Dim) -> Unit {
     self.extra_dims.min_height_v = v
   } else if !zero_bits(v) {
     self.extra().min_height_v = v
+  }
+}
+
+pub fn Style::set_min_height_pt(self : Style, v : Double) -> Unit {
+  self.dim_kinds = kinds_with(self.dim_kinds, DIM_MIN_HEIGHT, LEN_PT)
+  if !physical_equal(self.extra_dims, no_extra_dims) {
+    self.extra_dims.min_height_v = v
+  } else if !zero_bits(v) {
+    self.extra().min_height_v = v
+  }
+}
+
+pub fn Style::set_min_height_auto(self : Style) -> Unit {
+  self.dim_kinds = kinds_with(self.dim_kinds, DIM_MIN_HEIGHT, LEN_AUTO)
+  if !physical_equal(self.extra_dims, no_extra_dims) {
+    self.extra_dims.min_height_v = 0.0
   }
 }
 
@@ -1261,6 +1313,24 @@ pub fn Style::set_margin(self : Style, d : Dim) -> Unit {
   self.set_margin_bottom(d)
 }
 
+pub fn Style::set_padding_pt(self : Style, l : Double, t : Double, r : Double, b : Double) -> Unit {
+  let k0 = kinds_with(self.dim_kinds, DIM_PADDING_LEFT, LEN_PT)
+  let k1 = kinds_with(k0, DIM_PADDING_TOP, LEN_PT)
+  let k2 = kinds_with(k1, DIM_PADDING_RIGHT, LEN_PT)
+  self.dim_kinds = kinds_with(k2, DIM_PADDING_BOTTOM, LEN_PT)
+  self.padding_left_v = l
+  self.padding_top_v = t
+  self.padding_right_v = r
+  self.padding_bottom_v = b
+}
+
+pub fn Style::set_gap_pt(self : Style, row : Double, col : Double) -> Unit {
+  let k0 = kinds_with(self.dim_kinds, DIM_GAP_ROW, LEN_PT)
+  self.dim_kinds = kinds_with(k0, DIM_GAP_COL, LEN_PT)
+  self.gap_row_v = row
+  self.gap_col_v = col
+}
+
 ///|
 /// Sets padding's four sides to `d`.
 pub fn Style::set_padding(self : Style, d : Dim) -> Unit {
@@ -1283,6 +1353,8 @@ pub struct Node {
   pub style : Style
   pub children : Array[Node]
   pub mut measure : Option[(Double, MeasureMode, Double, MeasureMode) -> (Double, Double)]
+  pub mut measure_ctx : Option[(Int, Double, MeasureMode, Double, MeasureMode) -> (Double, Double)]
+  pub mut measure_tag : Int
   pub mut left : Double
   pub mut top : Double
   pub mut width : Double
@@ -1324,6 +1396,8 @@ pub fn Node::new() -> Node {
     children: [],
     holds_gone: false,
     measure: Option::None,
+    measure_ctx: Option::None,
+    measure_tag: -1,
     left: 0.0,
     top: 0.0,
     width: 0.0,
@@ -1347,6 +1421,37 @@ pub fn Node::new() -> Node {
     marks: LO32,
     cache_used: 0,
     laid_grid: undef,
+  }
+}
+
+///|
+/// Whether this node has a content or room measure hook (`measure` or shared `measure_ctx`).
+pub fn Node::has_measure(self : Node) -> Bool {
+  self.measure is Some(_) || self.measure_ctx is Some(_)
+}
+
+///|
+/// Clear both `measure` and shared `measure_ctx` hooks on this node.
+pub fn Node::clear_measure(self : Node) -> Unit {
+  if self.measure is Some(_) {
+    self.measure = Option::None
+  }
+  if self.measure_ctx is Some(_) {
+    self.measure_ctx = Option::None
+    self.measure_tag = -1
+  }
+}
+
+///|
+/// Invoke whichever measure hook (`measure` or `measure_ctx`) is installed on this node.
+pub fn Node::call_measure(self : Node, w : Double, wm : MeasureMode, h : Double, hm : MeasureMode) -> (Double, Double) {
+  match self.measure {
+    Some(m) => m(w, wm, h, hm)
+    Option::None =>
+      match self.measure_ctx {
+        Some(m) => m(self.measure_tag, w, wm, h, hm)
+        Option::None => (0.0, 0.0)
+      }
   }
 }
 

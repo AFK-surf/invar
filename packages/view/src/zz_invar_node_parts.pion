@@ -859,15 +859,17 @@ struct NodeLife {
   mut kids_removing : Option[KidsRemoval]
 }
 
+let no_life_callbacks : Array[(Int, () -> Unit)] = []
+
 ///|
 fn NodeLife::new() -> NodeLife {
   NodeLife::{
     owned: true,
-    drops: [],
+    drops: no_life_callbacks,
     drop_next: 0,
-    leavings: [],
-    backs: [],
-    props: [],
+    leavings: no_life_callbacks,
+    backs: no_life_callbacks,
+    props: no_life_callbacks,
     prop_mask_lo: 0L,
     prop_mask_hi: 0L,
     back_said: 0,
@@ -894,6 +896,50 @@ fn Node::life_mut(self : Node) -> NodeLife {
     p
   } else {
     self.life
+  }
+}
+
+fn Node::drops_mut(self : Node) -> Array[(Int, () -> Unit)] {
+  let l = self.life_mut()
+  if physical_equal(l.drops, no_life_callbacks) {
+    let a : Array[(Int, () -> Unit)] = []
+    l.drops = a
+    a
+  } else {
+    l.drops
+  }
+}
+
+fn Node::leavings_mut(self : Node) -> Array[(Int, () -> Unit)] {
+  let l = self.life_mut()
+  if physical_equal(l.leavings, no_life_callbacks) {
+    let a : Array[(Int, () -> Unit)] = []
+    l.leavings = a
+    a
+  } else {
+    l.leavings
+  }
+}
+
+fn Node::backs_mut(self : Node) -> Array[(Int, () -> Unit)] {
+  let l = self.life_mut()
+  if physical_equal(l.backs, no_life_callbacks) {
+    let a : Array[(Int, () -> Unit)] = []
+    l.backs = a
+    a
+  } else {
+    l.backs
+  }
+}
+
+fn Node::props_mut(self : Node) -> Array[(Int, () -> Unit)] {
+  let l = self.life_mut()
+  if physical_equal(l.props, no_life_callbacks) {
+    let a : Array[(Int, () -> Unit)] = []
+    l.props = a
+    a
+  } else {
+    l.props
   }
 }
 
@@ -1104,7 +1150,7 @@ fn dead_flex_untouched() -> Bool {
   box.cache.length() == 0 &&
   box.pre.is_empty() &&
   box.children.is_empty() &&
-  box.measure is None &&
+  !box.has_measure() &&
   (box.left, box.top, box.width, box.height) == zero4 &&
   (box.p_kw, box.p_kh, box.p_cbw, box.p_cbh) == zero4 &&
   (box.p_w, box.p_h) == zero2 &&

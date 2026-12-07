@@ -389,3 +389,51 @@ test "alloc: grid changes discard layouts and local dirty reuse matches a cold c
   }
   debug_assert(reused_measures < counters[2] - cold_measures, "only the dirty path was measured again")
 }
+
+test "alloc: shared measure_ctx and unboxed Style::set_*_pt/auto match Dim APIs" {
+  let widths = [42.0, 75.0]
+  let shared_ctx : Option[(Int, Double, MeasureMode, Double, MeasureMode) -> (Double, Double)] = Some(fn(tag, _w, _wm, _h, _hm) {
+    (widths[tag], 18.0 + tag.to_double() * 4.0)
+  })
+  let root = Node::new()
+  root.style.align_items = Align::FlexStart
+  root.style.set_width_pt(300.0)
+  root.style.set_height_pt(200.0)
+  root.style.set_padding_pt(4.0, 6.0, 8.0, 10.0)
+  root.style.set_gap_pt(5.0, 7.0)
+  let a = Node::new()
+  a.measure_tag = 0
+  a.measure_ctx = shared_ctx
+  a.style.set_min_height_pt(20.0)
+  a.style.set_basis_pt(30.0)
+  let b = Node::new()
+  b.measure_tag = 1
+  b.measure_ctx = shared_ctx
+  root.add(a)
+  root.add(b)
+  debug_assert(a.has_measure() && b.has_measure(), "has_measure sees measure_ctx")
+  compute(root, round=false)
+  debug_assert(a.left == 4.0 && a.top == 6.0 && a.width == 42.0 && a.height == 30.0, "a laid out via measure_ctx + basis_pt")
+  debug_assert(b.left == 4.0 && b.top == 41.0 && b.width == 75.0 && b.height == 22.0, "b laid out via measure_ctx + gap_pt")
+
+  // Explicit measure overrides measure_ctx; clear_measure clears both
+  b.measure = Some(fn(_w, _wm, _h, _hm) { (99.0, 12.0) })
+  b.dirty = true
+  root.dirty = true
+  compute(root, round=false)
+  debug_assert(b.width == 99.0 && b.height == 12.0, "explicit measure takes precedence over measure_ctx")
+  b.clear_measure()
+  debug_assert(!b.has_measure() && b.measure is None && b.measure_ctx is None && b.measure_tag == -1, "clear_measure clears both")
+
+  // Unboxed auto setters reset kind & value identically to Dim::Auto
+  a.style.set_width_pt(50.0)
+  a.style.set_height_pt(60.0)
+  a.style.set_width_auto()
+  a.style.set_height_auto()
+  a.style.set_basis_auto()
+  a.style.set_min_height_auto()
+  debug_assert(a.style.width_kind() == LEN_AUTO && a.style.width_value() == 0.0, "set_width_auto")
+  debug_assert(a.style.height_kind() == LEN_AUTO && a.style.height_value() == 0.0, "set_height_auto")
+  debug_assert(a.style.basis_kind() == LEN_AUTO && a.style.basis_value() == 0.0, "set_basis_auto")
+  debug_assert(a.style.min_height_kind() == LEN_AUTO && a.style.min_height_value() == 0.0, "set_min_height_auto")
+}

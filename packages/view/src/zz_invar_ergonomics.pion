@@ -72,7 +72,13 @@ pub fn View::pad_all(self : View, p : Double, loc~ : String = "") -> View {
 
 /// Set horizontal (`x`) and vertical (`y`) static padding: equivalent to `self.padding(Is((x, y, x, y)))`.
 pub fn View::pad_xy(self : View, x : Double, y : Double, loc~ : String = "") -> View {
-  self.padding(Is((x, y, x, y)), loc=loc)
+  let mode = self.bind_is_begin(.Padding, loc)
+  if mode != 0 {
+    self.tree.nodes[self.at].flex.style.set_padding_pt(x, y, x, y)
+    self.tree.soft_min_applied(self.at)
+    self.bind_is_finish(.Padding, .Layout, mode)
+  }
+  self
 }
 
 /// Set static gap between children in points: equivalent to `self.gap(Is(g))`.

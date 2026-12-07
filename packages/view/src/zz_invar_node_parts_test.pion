@@ -239,7 +239,7 @@ test "node parts: teardown detaches callbacks before reentry and releases every 
     t.root().drop(sibling)
     callbacks.push(3)
   })
-  n.life_mut().props.push((0, fn() {
+  n.props_mut().push((0, fn() {
     debug_assert(physical_equal(n.life, no_node_life), "property teardown cannot see old callbacks")
     callbacks.push(1)
   }))
@@ -251,7 +251,7 @@ test "node parts: teardown detaches callbacks before reentry and releases every 
   debug_assert(physical_equal(n.motion, no_node_motion) && physical_equal(n.life, no_node_life), "motion and life detached")
   debug_assert(physical_equal(n.kids_raw, no_kids) && physical_equal(n.flex, dead_flex_node), "children and flex released")
   debug_assert(n.content is None && (n.draw_flags & content_flags) == 0, "cache and admission state cleared")
-  debug_assert(flex_before.children.is_empty() && flex_before.measure is None, "old layout references severed")
+  debug_assert(flex_before.children.is_empty() && !flex_before.has_measure(), "old layout references severed")
   let next = t.root().box(fn(box : View) { let _ = box.width(Is(Some(16.0))) })
   debug_assert(next.at == id.at && next.gen != id.gen && !v.alive(), "same slot, new generation")
   debug_assert(!physical_equal(n.flex, flex_before) && !physical_equal(n.flex, dead_flex_node), "fresh independent flex box")

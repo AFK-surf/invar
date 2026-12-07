@@ -7,10 +7,10 @@ fn lazy_owner_check(cond : Bool, msg : String) -> Unit {
 }
 
 fn lazy_owner_assert_stacks_empty() -> Unit {
-  lazy_owner_check(g.owner_stack.length() == 0, "owner_stack must be empty")
-  lazy_owner_check(g.owner_gen_stack.length() == 0, "owner_gen_stack must be empty")
-  lazy_owner_check(g.owner_maker_stack.length() == 0, "owner_maker_stack must be empty")
-  lazy_owner_check(g.owner_arg_stack.length() == 0, "owner_arg_stack must be empty")
+  lazy_owner_check(g.owner_depth == 0, "owner_depth must be 0")
+  for i in 0..<g.owner_maker_stack.length() {
+    lazy_owner_check(g.owner_maker_stack[i] is None, "owner_maker_stack slot must be cleared on pop")
+  }
 }
 
 test "push_lazy_owner stays unmaterialized when nothing registers under it and isolates nested scopes" {
@@ -286,5 +286,39 @@ test "effect and effect_scope created while active_sub is set under push_lazy_ow
     None => panic("expected outer_scope")
   }
   lazy_owner_check(w_after.gone(), "w_after must be disposed by materialized outer scope")
+  lazy_owner_assert_stacks_empty()
+}
+
+test "push_lazy_owner_opt reuses cursor slots without retaining makers across repeated cycles" {
+  let calls = [0]
+  let last_arg = [-1]
+  let scope_box : TestBox[ReactiveNode] = TestBox::{ item: None }
+  let maker_opt : Option[(Int) -> Option[ReactiveNode]] = Some(fn(arg : Int) -> Option[ReactiveNode] {
+    calls[0] += 1
+    last_arg[0] = arg
+    let o = scope_new()
+    scope_box.item = Some(o)
+    Some(o)
+  })
+  // 20 unmaterialized nested push/pop cycles must leave owner_depth == 0 and clear all slots
+  for i in 0..<20 {
+    let d0 = push_lazy_owner_opt(maker_opt, i)
+    let d1 = push_lazy_owner_opt(maker_opt, i + 100)
+    pop_owner(d1)
+    pop_owner(d0)
+  }
+  lazy_owner_check(calls[0] == 0, "unmaterialized cycles must not invoke maker")
+  lazy_owner_assert_stacks_empty()
+
+  // Materialize on demand with pre-wrapped maker_opt
+  let d = push_lazy_owner_opt(maker_opt, 77)
+  let w = watch(fn() -> Unit { () })
+  lazy_owner_check(calls[0] == 1 && last_arg[0] == 77, "maker_opt must materialize with exact arg")
+  pop_owner(d)
+  match scope_box.item {
+    Some(sc) => scope_stop(sc)
+    None => panic("expected materialized scope")
+  }
+  lazy_owner_check(w.gone(), "watch must be disposed by materialized scope")
   lazy_owner_assert_stacks_empty()
 }
