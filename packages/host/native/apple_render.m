@@ -144,8 +144,10 @@ typedef struct {
   atomic_int missed;
   atomic_int gpu_failed;
   atomic_int gpu_fail_streak;
-  _Atomic uint64_t gpu_retry_due_us;
-  atomic_uint gpu_retry_gen;
+  atomic_int drop_streak;
+  os_unfair_lock gpu_retry_mu;
+  uint64_t gpu_retry_due_us;
+  uint32_t gpu_retry_gen;
   _Atomic uint64_t gpu_backoff_until_us;
   int clear;  // window drawn on transparent ground (mb_render_set_clear)
   id<MTLTexture> ad_tex[2];
@@ -3646,6 +3648,8 @@ static void ad_forget(MBRenderWin *w) {
   memset(w->veil_slots, 0, sizeof w->veil_slots);
 }
 
+static int pictures_missing, encode_missing, encode_degraded, draw_parts_degraded;
+
 static void ensure_ad_tex(MBRenderWin *w) {
   if (!w || (w->ad_tex[0] && w->ad_tex[1])) return;
   for (int i = 0; i < 2; i++) {
@@ -3929,7 +3933,10 @@ typedef struct {
 static void ad_run_updates_batch(id<MTLCommandBuffer> cb, MBRenderWin *w, const AdBatchItem *items, int n_upd, double dt) {
   if (!w || n_upd <= 0) return;
   ensure_ad_tex(w);
-  if (!w->ad_tex[0] || !w->ad_tex[1]) return;
+  if (!w->ad_tex[0] || !w->ad_tex[1]) {
+    encode_degraded = 1;
+    return;
+  }
   int cur = w->ad_cur, nxt = 1 - cur;
   uint32_t batch_mask = 0;
   int has_dark = 0;
@@ -4179,11 +4186,15 @@ typedef struct {
 // they are new.
 static void veil_run_updates_items(id<MTLCommandBuffer> cb, MBRenderWin *w, const float *f, int32_t count,
                                    const MBVeilItem *items, int n, double dt, uint64_t serial, const int *donor_of) {
-  if (!w || !w->veil_tex[0] || !w->veil_tex[1] || !veilpipe) return;
+  if (!w || !veilpipe) return;
   int any = 0;
   for (int it = 0; it < n && !any; it++)
     if (items[it].tex && veil_wanted(w, f, items[it].end, count, items[it].tid, serial, donor_of)) any = 1;
   if (!any) return;
+  if (!w->veil_tex[0] || !w->veil_tex[1]) {
+    encode_degraded = 1;
+    return;
+  }
   int cur = w->veil_cur, nxt = 1 - cur;
   id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
   [bl copyFromTexture:w->veil_tex[cur] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
@@ -5105,7 +5116,6 @@ static int32_t seg_base;
 // instance after the frame's, upload's), then every instance (what falls outside is cut away).
 // a picture the frame drawn last had none of yet (its texture not made: drawn without it): the next drawn whole, as
 // what it shows changes under the same numbers
-static int pictures_missing, encode_missing, encode_degraded, draw_parts_degraded;
 static int sc_on;
 static MTLScissorRect sc;
 
@@ -6538,9 +6548,12 @@ void mb_render_foreground(void) {
   glass_forget();
   for (int i = 0; i < MB_WINS; i++) {
     atomic_store(&render_wins[i].gpu_fail_streak, 0);
+    atomic_store(&render_wins[i].drop_streak, 0);
     atomic_store(&render_wins[i].gpu_backoff_until_us, 0);
-    atomic_store(&render_wins[i].gpu_retry_due_us, 0);
-    atomic_fetch_add(&render_wins[i].gpu_retry_gen, 1);
+    os_unfair_lock_lock(&render_wins[i].gpu_retry_mu);
+    render_wins[i].gpu_retry_due_us = 0;
+    render_wins[i].gpu_retry_gen++;
+    os_unfair_lock_unlock(&render_wins[i].gpu_retry_mu);
     render_wins[i].cv_ok = 0;
     render_wins[i].win_shown_ok = 0;
     render_wins[i].said.told = 1;
@@ -6549,37 +6562,42 @@ void mb_render_foreground(void) {
 }
 
 // Schedule a host redraw on the main queue at or after `now + delay_ms`, clamped past any active backoff deadline.
-// If a newer failure extends the deadline beyond an already-queued timer, a later timer is armed and `gpu_retry_gen`
-// supersedes the earlier callback so retries never fire prematurely inside a stretched backoff window.
+// `win->gpu_retry_mu` guards both `gpu_retry_due_us` and `gpu_retry_gen` together so concurrent callers on
+// `present_q` and Metal completion handlers never split due-time and generation updates.
 static void gpu_schedule_retry(MBRenderWin *win, uint64_t delay_ms) {
   if (!win || atomic_load(&render_bg)) return;
   uint64_t now_us = (uint64_t)(CACurrentMediaTime() * 1e6);
   uint64_t target_us = now_us + delay_ms * 1000ULL;
   uint64_t backoff_us = atomic_load(&win->gpu_backoff_until_us);
   if (backoff_us > 0 && backoff_us + 1000ULL > target_us) target_us = backoff_us + 1000ULL;
-  uint64_t prev_due = atomic_load(&win->gpu_retry_due_us);
-  while (prev_due == 0 || target_us > prev_due) {
-    if (atomic_compare_exchange_weak(&win->gpu_retry_due_us, &prev_due, target_us)) {
-      uint32_t gen = atomic_fetch_add(&win->gpu_retry_gen, 1) + 1;
-      uint64_t wait_us = target_us > now_us ? target_us - now_us : 0;
-      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait_us * NSEC_PER_USEC)),
-                     dispatch_get_main_queue(), ^{
-        if (atomic_load(&win->gpu_retry_gen) != gen) return;
-        uint64_t expected = target_us;
-        atomic_compare_exchange_strong(&win->gpu_retry_due_us, &expected, 0);
-        if (atomic_load(&render_bg)) return;
-        uint64_t cur_us = (uint64_t)(CACurrentMediaTime() * 1e6);
-        uint64_t b_us = atomic_load(&win->gpu_backoff_until_us);
-        if (b_us > cur_us) {
-          uint64_t rem_ms = (b_us - cur_us + 1999ULL) / 1000ULL;
-          gpu_schedule_retry(win, rem_ms);
-          return;
-        }
-        mb_host_gpu_failed();
-      });
+  os_unfair_lock_lock(&win->gpu_retry_mu);
+  if (win->gpu_retry_due_us != 0 && target_us <= win->gpu_retry_due_us) {
+    os_unfair_lock_unlock(&win->gpu_retry_mu);
+    return;
+  }
+  win->gpu_retry_due_us = target_us;
+  uint32_t gen = ++win->gpu_retry_gen;
+  os_unfair_lock_unlock(&win->gpu_retry_mu);
+  uint64_t wait_us = target_us > now_us ? target_us - now_us : 0;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait_us * NSEC_PER_USEC)),
+                 dispatch_get_main_queue(), ^{
+    os_unfair_lock_lock(&win->gpu_retry_mu);
+    if (win->gpu_retry_gen != gen) {
+      os_unfair_lock_unlock(&win->gpu_retry_mu);
       return;
     }
-  }
+    win->gpu_retry_due_us = 0;
+    os_unfair_lock_unlock(&win->gpu_retry_mu);
+    if (atomic_load(&render_bg)) return;
+    uint64_t cur_us = (uint64_t)(CACurrentMediaTime() * 1e6);
+    uint64_t b_us = atomic_load(&win->gpu_backoff_until_us);
+    if (b_us > cur_us) {
+      uint64_t rem_ms = (b_us - cur_us + 1999ULL) / 1000ULL;
+      gpu_schedule_retry(win, rem_ms);
+      return;
+    }
+    mb_host_gpu_failed();
+  });
 }
 
 static void gpu_record_failure(MBRenderWin *win) {
@@ -6635,7 +6653,8 @@ static int drop_frame(MBRenderWin *w, int release_permit, int oom) {
   atomic_store(&w->missed, 1);
   atomic_fetch_add_explicit(&present_dropped, 1, memory_order_relaxed);
   if (release_permit && inflight) dispatch_semaphore_signal(inflight);
-  gpu_schedule_retry(w, (uint64_t)(gpu_backoff_base_ms > 0 ? gpu_backoff_base_ms : 1));
+  int ds = atomic_fetch_add(&w->drop_streak, 1) + 1;
+  gpu_schedule_retry(w, gpu_backoff_delay_ms(ds));
   return 0;
 }
 
@@ -6767,10 +6786,14 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     w->cv_ok = 0;
     slots_invalidate();
     atomic_store(&w->missed, 1);
-    gpu_schedule_retry(w, (uint64_t)(gpu_backoff_base_ms > 0 ? gpu_backoff_base_ms : 1));
+    int ds = atomic_fetch_add(&w->drop_streak, 1) + 1;
+    gpu_schedule_retry(w, gpu_backoff_delay_ms(ds));
   } else if (!drawable) {
     atomic_store(&w->missed, 1);
-    gpu_schedule_retry(w, (uint64_t)(gpu_backoff_base_ms > 0 ? gpu_backoff_base_ms : 1));
+    int ds = atomic_fetch_add(&w->drop_streak, 1) + 1;
+    gpu_schedule_retry(w, gpu_backoff_delay_ms(ds));
+  } else {
+    atomic_store(&w->drop_streak, 0);
   }
   ad_finalize_frame(w, direct || checked < 0, ad_serial);
   // (the state's read back after all the frame draws: pcb is committed after cb)

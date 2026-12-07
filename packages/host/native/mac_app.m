@@ -3910,9 +3910,13 @@ void mb_host_request_frame(void) {
 }
 
 void mb_host_gpu_failed(void) {
-  dispatch_async(dispatch_get_main_queue(), ^{
+  if ([NSThread isMainThread]) {
     mb_host_request_frame();
-  });
+  } else {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      mb_host_request_frame();
+    });
+  }
 }
 
 static atomic_int wake_now_pending;

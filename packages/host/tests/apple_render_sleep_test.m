@@ -542,7 +542,10 @@ int main(void) {
       CHECK(atomic_load(&rw->gpu_failed) == 1);
       CHECK(atomic_load(&rw->gpu_fail_streak) == 1);
       CHECK(atomic_load(&rw->gpu_backoff_until_us) > 0);
-      CHECK(atomic_load(&rw->gpu_retry_due_us) > 0);
+      os_unfair_lock_lock(&rw->gpu_retry_mu);
+      uint64_t due0 = rw->gpu_retry_due_us;
+      os_unfair_lock_unlock(&rw->gpu_retry_mu);
+      CHECK(due0 > 0);
 
       // Presenting during the backoff window must drop cleanly instead of submitting to the GPU.
       int drawn_b = present_drawn;
@@ -555,10 +558,15 @@ int main(void) {
       CHECK(canvas_ok == 0);
 
       // Second consecutive failure escalates streak to 2 (50ms) and pushes retry deadline out past the new window.
-      uint64_t due1 = atomic_load(&rw->gpu_retry_due_us);
+      os_unfair_lock_lock(&rw->gpu_retry_mu);
+      uint64_t due1 = rw->gpu_retry_due_us;
+      os_unfair_lock_unlock(&rw->gpu_retry_mu);
       gpu_record_failure(rw);
       CHECK(atomic_load(&rw->gpu_fail_streak) == 2);
-      CHECK(atomic_load(&rw->gpu_retry_due_us) >= due1);
+      os_unfair_lock_lock(&rw->gpu_retry_mu);
+      uint64_t due2 = rw->gpu_retry_due_us;
+      os_unfair_lock_unlock(&rw->gpu_retry_mu);
+      CHECK(due2 >= due1);
 
       // After backoff expires, a successful Metal frame resets streak and backoff to 0.
       usleep(60000);
@@ -568,6 +576,7 @@ int main(void) {
       CHECK(inflight_drain_bounded(3, 3000) == 1);
       CHECK(present_drawn == drawn_b + 1);
       CHECK(atomic_load(&rw->gpu_fail_streak) == 0);
+      CHECK(atomic_load(&rw->drop_streak) == 0);
       CHECK(atomic_load(&rw->gpu_backoff_until_us) == 0);
       CHECK(canvas_ok == 1);
       CHECK(canvas_as_whole());
@@ -578,8 +587,12 @@ int main(void) {
       mb_render_background();
       mb_render_foreground();
       CHECK(atomic_load(&rw->gpu_fail_streak) == 0);
+      CHECK(atomic_load(&rw->drop_streak) == 0);
       CHECK(atomic_load(&rw->gpu_backoff_until_us) == 0);
-      CHECK(atomic_load(&rw->gpu_retry_due_us) == 0);
+      os_unfair_lock_lock(&rw->gpu_retry_mu);
+      uint64_t due_fg = rw->gpu_retry_due_us;
+      os_unfair_lock_unlock(&rw->gpu_retry_mu);
+      CHECK(due_fg == 0);
 
       gpu_backoff_base_ms = sv_base;
       gpu_backoff_max_ms = sv_max;
@@ -771,6 +784,55 @@ int main(void) {
       CHECK(timed[0] == 0.0 && timed[1] == 0.0);
     }
     printf("apple_render_sleep_test: transient_oom_degraded_glass_recovery_and_read_null_safety ok\n");
+
+    // 9. Persistent OOM exponential backoff (R2 P1 regression):
+    //    When allocations fail continuously while an idle app only presents on host retries, `drop_streak` backs off
+    //    exponentially (base -> 2x -> 4x -> ... -> cap) instead of spinning at a fixed 50ms interval, then resets to 0
+    //    as soon as a clean frame draws after memory recovers.
+    {
+      int sv_base = gpu_backoff_base_ms, sv_max = gpu_backoff_max_ms;
+      gpu_backoff_base_ms = 50;
+      gpu_backoff_max_ms = 1000;
+      pump_main_ms(120);
+      canvas = nil;
+      canvas_ok = 0;
+      glass_free();
+      atomic_store(&rw->drop_streak, 0);
+      int calls0 = atomic_load(&gpu_retry_calls);
+      int handled = calls0;
+      mb_test_fail_alloc = -1;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      // Run 1.5s of persistent OOM driving host retries: exponential backoff (50+100+200+400+800 = 1550ms)
+      // must keep host retries <= 6 (vs ~25+ without backoff).
+      double t0 = CACurrentMediaTime();
+      while (CACurrentMediaTime() - t0 < 1.5) {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+        int now_calls = atomic_load(&gpu_retry_calls);
+        if (now_calls > handled) {
+          handled = now_calls;
+          mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+          present_drain();
+        }
+      }
+      int oom_retries = atomic_load(&gpu_retry_calls) - calls0;
+      CHECK(oom_retries >= 2 && oom_retries <= 6);
+      CHECK(atomic_load(&rw->drop_streak) >= 3);
+      mb_test_fail_alloc = 0;
+
+      // Once memory recovers, a clean frame resets drop_streak to 0 and matches whole redraw.
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(atomic_load(&rw->drop_streak) == 0);
+      CHECK(canvas_ok == 1 && canvas_as_whole());
+
+      gpu_backoff_base_ms = sv_base;
+      gpu_backoff_max_ms = sv_max;
+    }
+    printf("apple_render_sleep_test: persistent_oom_exponential_backoff ok\n");
   }
   if (!failed) printf("apple_render_sleep_test: OK\n");
   return failed;
