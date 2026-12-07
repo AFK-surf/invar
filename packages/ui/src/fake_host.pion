@@ -452,7 +452,7 @@ fn FakeHost::frames_paced(self : FakeHost, hz : Double) -> Unit {
 
 ///|
 fn FakeHost::wake_after(self : FakeHost, ms : Double) -> Unit {
-  if self.wake < 0.0 || self.time + ms < self.wake {
+  if self.wake < 0.0 || self.wake <= self.time + due_hair || self.time + ms < self.wake {
     self.wake = self.time + ms
   }
 }

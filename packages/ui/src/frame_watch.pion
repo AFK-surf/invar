@@ -1353,10 +1353,61 @@ pub struct GpuFrames {
 
 ///|
 /// Whether the GPU is currently detected as congested (sustained over-budget GPU execution, dropped frames, or
-/// stalled host `present`), triggering automatic solid-glass fallback until GPU headroom recovers.
-/// Set `MBUI_GPU_DEGRADE=0` to disable automatic congestion degradation.
+/// stalled host `present`), triggering automatic solid-glass fallback until GPU headroom recovers (or until
+/// foreground resume if repeated closed-loop oscillations latched the session).
+/// Active host signals per platform:
+/// - macOS / iOS: `gpu_ms`, `frames_dropped`, `h_present`
+/// - Windows: `gpu_ms`, `h_present` (plus `frames_dropped` when the host reports drops)
+/// - Android: `frames_dropped`, swap-aware `gpu_ms` (`>= 50 ms` / `<= 22 ms`), `h_present`
+/// - Linux: `h_present`
+/// - Web: no-op unless the host supplies blocking `present` or `gpu_ms`
+/// Disable via `set_gpu_degrade_enabled(false)` or `MBUI_GPU_DEGRADE=0`.
 pub fn gpu_congested() -> Bool {
-  gpu_congested_active.v && h_env("MBUI_GPU_DEGRADE") != "0"
+  gpu_degrade_enabled.v && gpu_congested_active.v && h_env("MBUI_GPU_DEGRADE") != "0"
+}
+
+///|
+/// Enable or disable automatic GPU-congestion solid-glass degradation in code (used by GPU benchmarks / capture
+/// harnesses so slow software GL such as llvmpipe never silently alters glass rendering).
+pub fn set_gpu_degrade_enabled(on : Bool) -> Unit {
+  gpu_degrade_enabled.v = on
+  if !on {
+    gpu_congested_active.v = false
+    gpu_congested_latched.v = false
+    gpu_oscillations.v = 0
+    gpu_bad_streak.v = 0
+    gpu_good_streak.v = 0
+  }
+}
+
+///|
+/// Unlatch a session-latched congestion state when the app returns to foreground so recovered GPU headroom can
+/// restore glass smoothly.
+fn gpu_congestion_on_foreground() -> Unit {
+  if gpu_congested_latched.v {
+    gpu_congested_latched.v = false
+    gpu_oscillations.v = 0
+    gpu_good_streak.v = 0
+  }
+}
+
+///|
+/// Next host maintenance wake timestamp (ms) needed to probe GPU recovery on an otherwise static/idle app while
+/// congested (`-1.0` when not congested, latched, or disabled). Leaves `Ctx::at_rest()` untouched, matching
+/// `text_atlas_due()` and `tree_trim_after_frame()`.
+fn gpu_degrade_due(t : Double) -> Double {
+  if !gpu_degrade_enabled.v || !gpu_congested_active.v || gpu_congested_latched.v {
+    return -1.0
+  }
+  if gpu_congested_until_t.v < 0.0 {
+    return -1.0
+  }
+  let probe_at = gpu_congested_until_t.v + 3000.0
+  if t < probe_at {
+    probe_at
+  } else {
+    t + 32.0
+  }
 }
 
 ///|
@@ -1396,11 +1447,26 @@ fn gpu_congestion_observe(
   present_ms : Double,
   now_ms : Double,
 ) -> Unit {
-  let bad_gpu = fresh_gms && gms >= 33.0
+  if !gpu_degrade_enabled.v {
+    gpu_congested_active.v = false
+    gpu_congested_latched.v = false
+    gpu_bad_streak.v = 0
+    gpu_good_streak.v = 0
+    return
+  }
+  // On Android (platform == 2), `mb_host_gpu_ms()` includes `eglSwapBuffers` vsync/BufferQueue backpressure on
+  // non-paced frames (~16.7ms at 60Hz), so use swap-aware thresholds alongside `frames_dropped`.
+  let is_android = h_platform() == 2
+  let bad_gpu_ms = if is_android { 50.0 } else { 33.0 }
+  let amber_gpu_ms = if is_android { 25.0 } else { 16.0 }
+  let recover_gpu_ms = if is_android { 22.0 } else { 12.0 }
+  let bad_gpu = fresh_gms && gms >= bad_gpu_ms
   let bad_drop = dropped_delta > 0
   let bad_present = present_ms >= 50.0
   if (bad_gpu || bad_drop || bad_present || gpu_congested_active.v) && h_env("MBUI_GPU_DEGRADE") == "0" {
     gpu_congested_active.v = false
+    gpu_congested_latched.v = false
+    gpu_oscillations.v = 0
     gpu_bad_streak.v = 0
     gpu_good_streak.v = 0
     return
@@ -1418,9 +1484,16 @@ fn gpu_congestion_observe(
     if !gpu_congested_active.v {
       if gpu_bad_streak.v >= 4 {
         if gpu_last_recovered_t.v >= 0.0 && now_ms >= gpu_last_recovered_t.v && now_ms - gpu_last_recovered_t.v <= 15000.0 {
+          gpu_oscillations.v += 1
           let doubled = gpu_hold_ms.v * 2.0
           gpu_hold_ms.v = if doubled > 20000.0 { 20000.0 } else { doubled }
+          if gpu_oscillations.v >= 3 {
+            // Closed-loop oscillation detected (glass itself repeatedly pushes GPU over budget right after
+            // recovery): latch solid fallback for this foreground session so the UI stops flickering.
+            gpu_congested_latched.v = true
+          }
         } else {
+          gpu_oscillations.v = 0
           gpu_hold_ms.v = 5000.0
         }
         gpu_congested_active.v = true
@@ -1435,11 +1508,11 @@ fn gpu_congestion_observe(
     return
   }
   // Asynchronous hosts (Metal / D3D11) return the previous completed frame's `last_gpu` unchanged until a newer
-  // command buffer completes; if that repeated value is still >= 33ms, hold streaks neutral instead of wiping them.
-  if !fresh_gms && gms >= 33.0 {
+  // command buffer completes; if that repeated value is still >= bad_gpu_ms, hold streaks neutral instead of wiping them.
+  if !fresh_gms && gms >= bad_gpu_ms {
     return
   }
-  let amber = (gms > 16.0) || (present_ms >= 25.0)
+  let amber = (gms > amber_gpu_ms) || (present_ms >= 25.0)
   if amber {
     if gpu_congested_active.v {
       gpu_good_streak.v = 0
@@ -1448,10 +1521,10 @@ fn gpu_congestion_observe(
     }
     return
   }
-  // Healthy frame: clear bad streak and advance recovery hysteresis once cooldown hold has elapsed.
+  // Healthy frame: clear bad streak and advance recovery hysteresis once cooldown hold has elapsed (unless latched).
   gpu_bad_streak.v = 0
-  if gpu_congested_active.v {
-    let recover_ok = (gms < 0.0 || gms <= 12.0) && present_ms < 25.0
+  if gpu_congested_active.v && !gpu_congested_latched.v {
+    let recover_ok = (gms < 0.0 || gms <= recover_gpu_ms) && present_ms < 25.0
     if recover_ok && now_ms >= gpu_congested_until_t.v {
       gpu_good_streak.v += 1
       if gpu_good_streak.v >= 30 || (gpu_good_streak.v >= 3 && now_ms >= gpu_congested_until_t.v + 3000.0) {
@@ -1473,8 +1546,6 @@ fn gpu_frames_count(gms : Double, dropped : Int, present_ms? : Double, now_ms? :
   let now_ms = now_ms.unwrap_or(0.0)
   let away = (journal_away.v && !journal_hidden.v) || hostapi::frame_hidden()
   if away {
-    gpu_bad_streak.v = 0
-    gpu_good_streak.v = 0
     gpu_prev_raw_ms.v = gms
     gpu_prev_sample_t.v = now_ms
     gpu_frames_since_sample.v = 0
@@ -1509,9 +1580,9 @@ fn gpu_frames_count(gms : Double, dropped : Int, present_ms? : Double, now_ms? :
       eff_gms = gms
       gpu_frames_since_sample.v += 1
       fresh_gms = gpu_prev_sample_t.v < 0.0 ||
-        now_ms < gpu_prev_sample_t.v ||
-        gms != gpu_prev_raw_ms.v ||
-        (gpu_frames_since_sample.v >= 2 && (now_ms - gpu_prev_sample_t.v) >= 200.0)
+      now_ms < gpu_prev_sample_t.v ||
+      gms != gpu_prev_raw_ms.v ||
+      (gpu_frames_since_sample.v >= 2 && (now_ms - gpu_prev_sample_t.v) >= 200.0)
       if fresh_gms {
         gpu_prev_raw_ms.v = gms
         gpu_prev_sample_t.v = now_ms
@@ -1624,6 +1695,9 @@ fn gpu_frames_reset() -> Unit {
   gpu_last_seen_ms.v = -1.0
   gpu_stale_ms.v = -1.0
   gpu_congested_active.v = false
+  gpu_congested_latched.v = false
+  gpu_degrade_enabled.v = true
+  gpu_oscillations.v = 0
   gpu_bad_streak.v = 0
   gpu_good_streak.v = 0
   gpu_congested_until_t.v = -1.0

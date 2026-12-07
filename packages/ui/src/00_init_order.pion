@@ -980,6 +980,12 @@ let gpu_stale_ms : signals::Ref[Double] = signals::ref_new(-1.0)
 
 let gpu_congested_active : signals::Ref[Bool] = signals::ref_new(false)
 
+let gpu_congested_latched : signals::Ref[Bool] = signals::ref_new(false)
+
+let gpu_degrade_enabled : signals::Ref[Bool] = signals::ref_new(true)
+
+let gpu_oscillations : signals::Ref[Int] = signals::ref_new(0)
+
 let gpu_bad_streak : signals::Ref[Int] = signals::ref_new(0)
 
 let gpu_good_streak : signals::Ref[Int] = signals::ref_new(0)

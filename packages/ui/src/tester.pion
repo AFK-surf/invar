@@ -1030,7 +1030,6 @@ fn Tester::motion_period(self : Tester) -> Double {
 /// frame on run_for's way too, a fault failing its test; or that, each fault said and none failing.
 // Judge is made by tester_fps.pion, a file of every target but wasm
 
-
 #derive(Eq)
 pub enum MotionJudged {
   Results
@@ -1437,6 +1436,9 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   self.fake.wants = false
   self.fake.non_clock_requested = false
   self.fake.clock_frame_wanted = false
+  if self.fake.wake >= 0.0 && self.fake.wake <= at + due_hair {
+    self.fake.wake = -1.0
+  }
   // a scripted run's `resize`
   match tester_size.v {
     Some((w, h)) => {
