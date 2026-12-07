@@ -913,6 +913,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private long swapD0, swapEnd, swapCpu0, swapCpuEnd;
     private boolean swapPaced;
     private int swapDropped, swapCtx;
+    private int glErrPollTick;
     private final Runnable afterSwap = this::finishSwap;
 
     /** Registers a one-shot callback invoked on the main thread after the first app frame swaps onto the surface. */
@@ -1012,20 +1013,27 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             MBText.upload(mail.takeGlyphs());
             Native.redraw();
         }
-        int glErr = Native.takeGpuError();
+        int mailDropped = mail.takeDropped();
+        long drawEndNs = System.nanoTime();
         int gpuErrDrop = 0;
-        if ((glErr & 1) != 0) {
-            // GL_OUT_OF_MEMORY: transient caches were already evicted in C; trim full framebuffers & signal drop
-            // so packages/ui's GPU-congestion controller switches glass to solid automatically.
-            Native.trim();
-            gpuErrDrop = 1;
-            Host.log("gl: GL_OUT_OF_MEMORY recovered via cache trim");
-        }
-        if ((glErr & 2) != 0) {
-            // GL_CONTEXT_LOST: do not preserve the poisoned context across pause.
-            setPreserveEGLContextOnPause(false);
-            gpuErrDrop = 1;
-            Host.log("gl: GL_CONTEXT_LOST detected");
+        // Avoid calling glGetError() on every healthy 60/120fps frame (preserves zero-flush scroll_blur fast path);
+        // poll on slow frames (>= 16ms), dropped frames, or periodically every 60 frames.
+        if ((drawEndNs - d0) >= 16_000_000L || mailDropped > 0 || ++glErrPollTick >= 60) {
+            glErrPollTick = 0;
+            int glErr = Native.takeGpuError();
+            if ((glErr & 1) != 0) {
+                // GL_OUT_OF_MEMORY: transient caches were already evicted in C; trim full framebuffers & signal drop
+                // so packages/ui's GPU-congestion controller switches glass to solid automatically.
+                Native.trim();
+                gpuErrDrop = 1;
+                Host.log("gl: GL_OUT_OF_MEMORY recovered via cache trim");
+            }
+            if ((glErr & 2) != 0) {
+                // GL_CONTEXT_LOST: do not preserve the poisoned context across pause.
+                setPreserveEGLContextOnPause(false);
+                gpuErrDrop = 1;
+                Host.log("gl: GL_CONTEXT_LOST detected");
+            }
         }
         boolean settlingNow = Native.adaptiveSettling();
         glSettling = settlingNow;
@@ -1053,7 +1061,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         swapCpu0 = cpu0;
         swapCpuEnd = android.os.Debug.threadCpuTimeNanos();
         swapPaced = framePaced;
-        swapDropped = mail.takeDropped() + gpuErrDrop;
+        swapDropped = mailDropped + gpuErrDrop;
         swapCtx = mine;
         swapHadApp = t.took;
         swapPending = true;

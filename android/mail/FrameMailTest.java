@@ -390,22 +390,34 @@ public final class FrameMailTest {
 
         // After resumeWait(), awaitFresh waits normally until handOver wakes it.
         m.resumeWait();
+        final boolean[] wokeAfterHandOver = {false};
+        final boolean[] handedOver = {false};
         final long[] elapsed2 = {-1L};
         Thread waiter2 = new Thread(() -> {
             long t0 = System.nanoTime();
             m.awaitFresh(2000);
             elapsed2[0] = (System.nanoTime() - t0) / 1_000_000L;
+            synchronized (m) {
+                wokeAfterHandOver[0] = handedOver[0];
+            }
         });
         waiter2.start();
         try {
-            Thread.sleep(25);
+            long deadline = System.nanoTime() + 1_000_000_000L;
+            while (waiter2.getState() != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) {
+                Thread.sleep(1);
+            }
+            check(waiter2.getState() == Thread.State.TIMED_WAITING, "resumed awaitFresh entered TIMED_WAITING");
             n.present();
-            m.handOver(1, glyphs("x"), false);
+            synchronized (m) {
+                handedOver[0] = true;
+                m.handOver(1, glyphs("x"), false);
+            }
             waiter2.join(1000);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-        check(!waiter2.isAlive() && elapsed2[0] >= 15 && elapsed2[0] < 500,
+        check(!waiter2.isAlive() && wokeAfterHandOver[0] && elapsed2[0] >= 0 && elapsed2[0] < 500,
                 "resumed awaitFresh woke on handOver: elapsed=" + elapsed2[0] + "ms");
     }
 

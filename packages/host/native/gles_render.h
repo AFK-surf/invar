@@ -7326,7 +7326,6 @@ static void gl_present_drawn(int32_t count, double r, double g, double b) {
   if (offscreen) {
     draw_parts(target_fb, canvas_ok);
     canvas_ok = 1;
-    gl_note_errors();
     return;
   }
   if (!dirty_told || dirty_whole || pictures_missing) {
@@ -7334,20 +7333,17 @@ static void gl_present_drawn(int32_t count, double r, double g, double b) {
     canvas_ok = 0;
     draw_into(target_fb, 0);
     pictures_missing = encode_missing;
-    gl_note_errors();
     return;
   }
   ensure_canvas();
   if (!canvas_fb) {
     dirty_told = dirty_whole = dirty_n = 0;
     draw_into(target_fb, 0);
-    gl_note_errors();
     return;
   }
   draw_parts(canvas_fb, canvas_ok);
   canvas_ok = 1;
   canvas_shown();
-  gl_note_errors();
 }
 
 // The canvas onto the surface (target_fb), whole.
