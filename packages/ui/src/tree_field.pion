@@ -1672,15 +1672,13 @@ fn Ctx::paint_tree_field_clip(
   if i0 >= i1 {
     return
   }
-  if s == 1.0 && clip_tier(ck) == 0 && clip_out_top() < 0 {
-    let dx = x - ox
-    let dy = y - oy
+  if s == 1.0 && x == ox && y == oy && clip_tier(ck) == 0 && clip_out_top() < 0 {
     let cs = clip_stack
     let c0 = cs[ck]
     let c1 = cs[ck + 1]
     let c2 = cs[ck + 2]
     let c3 = cs[ck + 3]
-    if dx == 0.0 && dy == 0.0 && c0 <= x && c1 <= y && c2 >= x + w && c3 >= y + h {
+    if c0 <= x && c1 <= y && c2 >= x + w && c3 >= y + h {
       return
     }
     let ic0 = dmax(x, c0).to_float()
@@ -1689,26 +1687,12 @@ fn Ctx::paint_tree_field_clip(
     let ic3 = dmin(y + h, c3).to_float()
     let a = self.inst
     let mut b = i0 * inst_size
-    if dx == 0.0 && dy == 0.0 {
-      for _ in i0..<i1 {
-        a[b + 16] = ic0
-        a[b + 17] = ic1
-        a[b + 18] = ic2
-        a[b + 19] = ic3
-        b = b + inst_size
-      }
-    } else {
-      let dxf = dx.to_float()
-      let dyf = dy.to_float()
-      for _ in i0..<i1 {
-        a[b] = a[b] + dxf
-        a[b + 1] = a[b + 1] + dyf
-        a[b + 16] = ic0
-        a[b + 17] = ic1
-        a[b + 18] = ic2
-        a[b + 19] = ic3
-        b = b + inst_size
-      }
+    for _ in i0..<i1 {
+      a[b + 16] = ic0
+      a[b + 17] = ic1
+      a[b + 18] = ic2
+      a[b + 19] = ic3
+      b = b + inst_size
     }
     return
   }

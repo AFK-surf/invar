@@ -190,8 +190,8 @@ test "tree_field: typing in 1 of 200 styled fields triggers 0 sets_shown calls o
   for i in 1..<n {
     tfc_check(counts[i] == 0, "unfocused field \{i} had \{counts[i]} sets calls while typing in field 0")
   }
-  // Focused field #0 ran .measured (1) + on_text/sync (1) + lay_out_field (1) per keystroke, 0 duplicate in paint_field.
-  tfc_check(counts[0] == 9 || counts[0] == 6, "focused field 0 expected 6 or 9 sets calls across 3 keystrokes, got \{counts[0]}")
+  // Focused field #0 ran .measured (1) + edit/IME laid_as_now (1) + lay_out_field (1) per keystroke = 9 total (0 duplicate in paint_field).
+  tfc_check(counts[0] == 9, "focused field 0 expected 9 sets calls across 3 keystrokes, got \{counts[0]}")
   // Pure redraw without text change (e.g. caret blink) calls sets_shown ONCE in lay_out_field, 0 duplicate in paint_field.
   counts[0] = 0
   match tree_fields.get(ids[0]) {
@@ -332,10 +332,59 @@ test "tree_field: atlas eviction, words_shaped_in, view_words_rescaled_for_face,
   t.draw()
   tfc_check(sets0.v >= 1, "words_shaped_in bump must invalidate tf0 cache (sets0=\{sets0.v})")
 
-  // 4. view_words_rescaled_for_face clears paint_cache for matching face
+  // 4. view_words_rescaled_for_face conservatively clears cached paint_cache across mounted tree fields
   tfc_check(tf0.paint_cache is Some(_), "tf0.paint_cache should be repopulated")
   view_words_rescaled_for_face(1)
-  tfc_check(tf0.paint_cache is Option::None, "view_words_rescaled_for_face must clear matching tf0.paint_cache")
+  tfc_check(tf0.paint_cache is Option::None, "view_words_rescaled_for_face must clear tf0.paint_cache")
+}
+
+test "tree_field: horizontally overflowing single-line field keeps edge fade band bit-exact under cached integer horizontal offset" {
+  let run = fn(blocks_on : Bool) -> Array[Array[Double]] {
+    set_view_blocks_enabled(blocks_on)
+    let f = Field::new(text="A very long single-line field that overflows 150pt width and emits a right-edge horizontal fade band")
+    f.pick(0, 0)
+    let dx = signals::signal(8.0)
+    let nid : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        let _ = root.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(120.0)))
+        let v = field(root, f, font_size=14.0, line=20.0, max_lines=1, label="hfade")
+        v.width(view::Live::Is(Some(150.0))).offset(view::Live::By(fn() { (dx.get(), 0.0) })) |> ignore
+        nid.v = Some(v.id())
+      },
+      w=320.0,
+      h=120.0,
+      platform=0,
+      pointing=Pointing::Mouse,
+    )
+    t.draw()
+    if blocks_on {
+      match nid.v {
+        Some(id) =>
+          match tree_fields.get(id) {
+            Some(tf) => tfc_check(tf.paint_cache is Some(_), "overflowing single-line field with scroll_x==0 should cache")
+            Option::None => tfc_check(false, "field missing")
+          }
+        Option::None => tfc_check(false, "nid missing")
+      }
+    }
+    dx.set(28.0)
+    t.draw()
+    t.drawn_instances()
+  }
+  let cached = run(true)
+  let uncached = run(false)
+  set_view_blocks_enabled(true)
+  tfc_insts_equal(cached, uncached, "horizontal offset with edge fade band")
+  // Verify at least one glyph instance carries the shifted right-edge fade band (slot 58 = 178, slot 59 > 0).
+  let mut saw_shifted_fade = false
+  for inst in cached {
+    if inst.length() >= 60 && inst[59] > 0.0 && (inst[58] - 178.0).abs() < 0.01 {
+      saw_shifted_fade = true
+      break
+    }
+  }
+  tfc_check(saw_shifted_fade, "expected shifted right-edge fade band at x=178 in cached instances")
 }
 
 test "tree_field: enter_sends_auto follows dynamic pointing() switches without per-field watchers and respects field_sends_by / set_enter_sends" {
