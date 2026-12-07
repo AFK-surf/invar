@@ -122,10 +122,10 @@ fn drive_init_or_fail_with(script : String, on_exit : (Int) -> Unit) -> Unit {
   match drive_init_hook.v {
     Some(f) => f()
     None =>
-    if script != "" {
-      h_log("DRIVE END 1: MBUI_DRIVE set but ui::enable_drive() was not called")
-      on_exit(1)
-    }
+      if script != "" {
+        h_log("DRIVE END 1: MBUI_DRIVE set but ui::enable_drive() was not called")
+        on_exit(1)
+      }
   }
 }
 
@@ -389,14 +389,14 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     Option::None => (false, false)
   }
   let track_step = !c.wants_frame &&
-  !c.took_input &&
-  !c.fiber_frame &&
-  !scroll_paint_uncompared.v &&
-  !c.motion_owed() &&
-  !c.motion_read &&
-  !tree_clock &&
-  !tree_gliding(c.clock) &&
-  (c.cycling || (tree_cycle && app_visible()))
+    !c.took_input &&
+    !c.fiber_frame &&
+    !scroll_paint_uncompared.v &&
+    !c.motion_owed() &&
+    !c.motion_read &&
+    !tree_clock &&
+    !tree_gliding(c.clock) &&
+    (c.cycling || (tree_cycle && app_visible()))
   let t_hp0 = work_now()
   hostapi::work_part(fn() { "present/host" }, fn() { h_present(c.inst, c.ninst, track_step=track_step) })
   gpu_record_present_ms(work_now() - t_hp0)
@@ -527,8 +527,8 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     }
     // Like the atlas timer, allocator & GPU-recovery maintenance are host wakes and leave frame-rest state alone.
     if !c.down && !c.page_in_hand && trim_due >= 0.0 &&
-    (c.wake_at <= 0.0 || trim_due < c.wake_at) &&
-    (maint_due < 0.0 || trim_due < maint_due) {
+      (c.wake_at <= 0.0 || trim_due < c.wake_at) &&
+      (maint_due < 0.0 || trim_due < maint_due) {
       prev_frame_wake.v = "runtime trim"
       h_wake_after(dmax(trim_due - t, 1.0))
     } else if c.wake_at > 0.0 {
@@ -2027,7 +2027,7 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
         Option::None => ()
       }
     }
-    // a handle let go: the menu back over what is picked; the caret's handle tapped (not moved): its menu shown
+ // a handle let go: the menu back over what is picked; the caret's handle tapped (not moved): its menu shown
     // or put away
     if c.handle_drag != 0 {
       match c.editors.get(c.handle_drag) {
@@ -2823,11 +2823,11 @@ fn key_in(code : Int, mods : Int) -> Unit {
   // ⌘A (Ctrl+A, Edit › Select All) where no text field has the keys (a field that has them, its own, as ever): a
   // document picked whole (tree_select_all_target)
   if code == key_select_all &&
-  (mods & (mod_shift_key | mod_alt)) == 0 &&
-  !c.editors.contains(focus) &&
-  view_app.v is Some(tree) &&
-  tree_select_all_target(tree) is Some(within) &&
-  tree_select_all(within) {
+    (mods & (mod_shift_key | mod_alt)) == 0 &&
+    !c.editors.contains(focus) &&
+    view_app.v is Some(tree) &&
+    tree_select_all_target(tree) is Some(within) &&
+    tree_select_all(within) {
     h_request_frame()
     return
   }

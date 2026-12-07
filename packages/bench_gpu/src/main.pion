@@ -281,12 +281,12 @@ fn bench_gpu_vlist_10k_scroll_120f() -> GpuBenchResult {
           let bg = if k % 2 == 0 { 0x151923FFL } else { 0x1A1F2CFFL }
           let accent = if k % 3 == 0 { 0x3B82F6FFL } else if k % 3 == 1 { 0x10B981FFL } else { 0xF59E0BFFL }
           let _ = v
-          .row(view::Live::Is(true))
-          .height(view::Live::Is(Some(44.0)))
-          .padding(view::Live::Is((16.0, 6.0, 16.0, 6.0)))
-          .gap(view::Live::Is(12.0))
-          .lines_up(view::Live::Is(Some(view::Along::Middle)))
-          .ground(view::Live::Is(bg))
+            .row(view::Live::Is(true))
+            .height(view::Live::Is(Some(44.0)))
+            .padding(view::Live::Is((16.0, 6.0, 16.0, 6.0)))
+            .gap(view::Live::Is(12.0))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .ground(view::Live::Is(bg))
           let _ = v.box(fn(badge : view::View) {
             let _ = badge.width(view::Live::Is(Some(28.0))).height(view::Live::Is(Some(28.0))).radius(view::Live::Is(14.0)).ground(view::Live::Is(accent))
           })
@@ -360,10 +360,10 @@ fn bench_gpu_canvas_2k_plus_6_glass_60f() -> GpuBenchResult {
       // 2,000 canvas elements (40 rows x 50 columns) panning inside the viewport
       let _ = root.box(fn(canvas : view::View) {
         let _ = canvas
-        .over(view::Live::Is(true))
-        .offset(view::Live::By(fn() { (pan_x.get(), pan_y.get()) }))
-        .width(view::Live::Is(Some(1600.0)))
-        .height(view::Live::Is(Some(1040.0)))
+          .over(view::Live::Is(true))
+          .offset(view::Live::By(fn() { (pan_x.get(), pan_y.get()) }))
+          .width(view::Live::Is(Some(1600.0)))
+          .height(view::Live::Is(Some(1040.0)))
         for r in 0..<40 {
           let _ = canvas.box(fn(row : view::View) {
             let _ = row.row(view::Live::Is(true)).height(view::Live::Is(Some(26.0))).gap(view::Live::Is(4.0))
@@ -398,15 +398,15 @@ fn bench_gpu_canvas_2k_plus_6_glass_60f() -> GpuBenchResult {
         let (ox, oy, ow, oh, label) = ov
         let _ = root.box(fn(pane : view::View) {
           let _ = pane
-          .over(view::Live::Is(true))
-          .offset(view::Live::Is((ox, oy)))
-          .width(view::Live::Is(Some(ow)))
-          .height(view::Live::Is(Some(oh)))
-          .radius(view::Live::Is(20.0))
-          .padding(view::Live::Is((16.0, 12.0, 16.0, 12.0)))
-          .glass(view::Live::Is(Some(g)))
-          .words(view::Live::Is(label))
-          .ink(view::Live::Is(0xF8FAFCFFL))
+            .over(view::Live::Is(true))
+            .offset(view::Live::Is((ox, oy)))
+            .width(view::Live::Is(Some(ow)))
+            .height(view::Live::Is(Some(oh)))
+            .radius(view::Live::Is(20.0))
+            .padding(view::Live::Is((16.0, 12.0, 16.0, 12.0)))
+            .glass(view::Live::Is(Some(g)))
+            .words(view::Live::Is(label))
+            .ink(view::Live::Is(0xF8FAFCFFL))
         })
       }
     },

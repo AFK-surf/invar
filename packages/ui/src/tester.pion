@@ -1030,6 +1030,7 @@ fn Tester::motion_period(self : Tester) -> Double {
 /// frame on run_for's way too, a fault failing its test; or that, each fault said and none failing.
 // Judge is made by tester_fps.pion, a file of every target but wasm
 
+
 #derive(Eq)
 pub enum MotionJudged {
   Results

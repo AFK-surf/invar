@@ -1377,36 +1377,57 @@ pub fn set_gpu_degrade_enabled(on : Bool) -> Unit {
     gpu_oscillations.v = 0
     gpu_bad_streak.v = 0
     gpu_good_streak.v = 0
+    gpu_probe_at.v = -1.0
+    gpu_probe_left.v = 0
+    gpu_probe_backoff_ms.v = 5000.0
+    gpu_latch_backoff_ms.v = 120000.0
   }
 }
 
 ///|
-/// Unlatch a session-latched congestion state when the app returns to foreground so recovered GPU headroom can
-/// restore glass smoothly.
+/// Unlatch a session-latched congestion state and re-arm recovery probing when the app returns to foreground so
+/// recovered GPU headroom can restore glass smoothly.
 fn gpu_congestion_on_foreground() -> Unit {
   if gpu_congested_latched.v {
     gpu_congested_latched.v = false
     gpu_oscillations.v = 0
+    gpu_latch_backoff_ms.v = 120000.0
+  }
+  if gpu_congested_active.v {
     gpu_good_streak.v = 0
+    gpu_probe_left.v = 0
+    gpu_probe_backoff_ms.v = 5000.0
+    gpu_probe_at.v = if gpu_congested_until_t.v >= 0.0 { gpu_congested_until_t.v + 3000.0 } else { -1.0 }
   }
 }
 
 ///|
+/// Push the next recovery maintenance probe forward with bounded exponential backoff (`5s -> 10s -> 20s -> 40s -> 60s`).
+fn gpu_probe_defer(now_ms : Double) -> Unit {
+  gpu_probe_left.v = 0
+  let bo = gpu_probe_backoff_ms.v
+  let floor_t = if gpu_congested_until_t.v >= 0.0 { gpu_congested_until_t.v + 3000.0 } else { now_ms }
+  gpu_probe_at.v = dmax(now_ms + bo, floor_t)
+  let next_bo = bo * 2.0
+  gpu_probe_backoff_ms.v = if next_bo > 60000.0 { 60000.0 } else { next_bo }
+}
+
+///|
 /// Next host maintenance wake timestamp (ms) needed to probe GPU recovery on an otherwise static/idle app while
-/// congested (`-1.0` when not congested, latched, or disabled). Leaves `Ctx::at_rest()` untouched, matching
+/// congested (`-1.0` when not congested, hidden/away, or disabled). Leaves `Ctx::at_rest()` untouched, matching
 /// `text_atlas_due()` and `tree_trim_after_frame()`.
 fn gpu_degrade_due(t : Double) -> Double {
-  if !gpu_degrade_enabled.v || !gpu_congested_active.v || gpu_congested_latched.v {
+  let hidden = (app_state.v & 1) == 0 || journal_away.v || hostapi::frame_hidden()
+  if hidden || !gpu_degrade_enabled.v || !gpu_congested_active.v {
     return -1.0
   }
-  if gpu_congested_until_t.v < 0.0 {
-    return -1.0
+  if gpu_probe_left.v > 0 {
+    return t + 32.0
   }
-  let probe_at = gpu_congested_until_t.v + 3000.0
-  if t < probe_at {
-    probe_at
+  if gpu_probe_at.v >= 0.0 && gpu_probe_at.v > t {
+    gpu_probe_at.v
   } else {
-    t + 32.0
+    -1.0
   }
 }
 
@@ -1469,6 +1490,32 @@ fn gpu_congestion_observe(
     gpu_oscillations.v = 0
     gpu_bad_streak.v = 0
     gpu_good_streak.v = 0
+    gpu_probe_at.v = -1.0
+    gpu_probe_left.v = 0
+    gpu_probe_backoff_ms.v = 5000.0
+    gpu_latch_backoff_ms.v = 120000.0
+    return
+  }
+  // Long-lived foreground desktop windows that latched after repeated oscillations still probe once after an
+  // exponential cooldown (`120s -> 240s -> 300s`) so they can self-heal once bursty external GPU load ends.
+  if gpu_congested_active.v && gpu_congested_latched.v {
+    if gpu_probe_at.v >= 0.0 && now_ms >= gpu_probe_at.v {
+      if bad_gpu || bad_drop || bad_present {
+        let lbo = gpu_latch_backoff_ms.v
+        gpu_probe_at.v = now_ms + lbo
+        let next_lbo = lbo * 2.0
+        gpu_latch_backoff_ms.v = if next_lbo > 300000.0 { 300000.0 } else { next_lbo }
+      } else {
+        gpu_congested_latched.v = false
+        gpu_congested_active.v = false
+        gpu_bad_streak.v = 0
+        gpu_good_streak.v = 0
+        gpu_last_recovered_t.v = now_ms
+        gpu_probe_at.v = -1.0
+        gpu_probe_left.v = 0
+        gpu_probe_backoff_ms.v = 5000.0
+      }
+    }
     return
   }
   if bad_gpu || bad_drop || bad_present {
@@ -1489,41 +1536,75 @@ fn gpu_congestion_observe(
           gpu_hold_ms.v = if doubled > 20000.0 { 20000.0 } else { doubled }
           if gpu_oscillations.v >= 3 {
             // Closed-loop oscillation detected (glass itself repeatedly pushes GPU over budget right after
-            // recovery): latch solid fallback for this foreground session so the UI stops flickering.
+            // recovery): latch solid fallback with a long exponential re-probe (`120s -> 240s -> 300s`).
             gpu_congested_latched.v = true
+            if gpu_oscillations.v >= 4 {
+              let next_lbo = gpu_latch_backoff_ms.v * 2.0
+              gpu_latch_backoff_ms.v = if next_lbo > 300000.0 { 300000.0 } else { next_lbo }
+            } else {
+              gpu_latch_backoff_ms.v = 120000.0
+            }
           }
         } else {
           gpu_oscillations.v = 0
           gpu_hold_ms.v = 5000.0
+          gpu_latch_backoff_ms.v = 120000.0
         }
         gpu_congested_active.v = true
         gpu_congested_until_t.v = now_ms + gpu_hold_ms.v
+        gpu_probe_left.v = 0
+        gpu_probe_backoff_ms.v = 5000.0
+        gpu_probe_at.v = if gpu_congested_latched.v {
+          now_ms + gpu_latch_backoff_ms.v
+        } else {
+          gpu_congested_until_t.v + 3000.0
+        }
       }
     } else {
       let extended = now_ms + gpu_hold_ms.v
       if extended > gpu_congested_until_t.v {
         gpu_congested_until_t.v = extended
       }
+      gpu_probe_left.v = 0
+      gpu_probe_backoff_ms.v = 5000.0
+      let next_probe = gpu_congested_until_t.v + 3000.0
+      if gpu_probe_at.v < next_probe {
+        gpu_probe_at.v = next_probe
+      }
     }
     return
   }
   // Asynchronous hosts (Metal / D3D11) return the previous completed frame's `last_gpu` unchanged until a newer
-  // command buffer completes; if that repeated value is still >= bad_gpu_ms, hold streaks neutral instead of wiping them.
+  // command buffer completes; if that repeated value is still >= bad_gpu_ms, hold streaks neutral instead of wiping
+  // them, while still bounding maintenance probe bursts so a non-updating host can never spin.
   if !fresh_gms && gms >= bad_gpu_ms {
+    if gpu_congested_active.v {
+      if gpu_probe_left.v > 0 {
+        gpu_probe_left.v -= 1
+        if gpu_probe_left.v == 0 {
+          gpu_probe_defer(now_ms)
+        }
+      } else if gpu_probe_at.v >= 0.0 && now_ms >= gpu_probe_at.v {
+        gpu_probe_left.v = 3
+      }
+    }
     return
   }
   let amber = (gms > amber_gpu_ms) || (present_ms >= 25.0)
   if amber {
     if gpu_congested_active.v {
       gpu_good_streak.v = 0
+      if gpu_probe_left.v > 0 || (gpu_probe_at.v >= 0.0 && now_ms >= gpu_probe_at.v) {
+        gpu_probe_defer(now_ms)
+      }
     } else if gpu_bad_streak.v > 0 {
       gpu_bad_streak.v -= 1
     }
     return
   }
-  // Healthy frame: clear bad streak and advance recovery hysteresis once cooldown hold has elapsed (unless latched).
+  // Healthy frame: clear bad streak and advance recovery hysteresis once cooldown hold has elapsed.
   gpu_bad_streak.v = 0
-  if gpu_congested_active.v && !gpu_congested_latched.v {
+  if gpu_congested_active.v {
     let recover_ok = (gms < 0.0 || gms <= recover_gpu_ms) && present_ms < 25.0
     if recover_ok && now_ms >= gpu_congested_until_t.v {
       gpu_good_streak.v += 1
@@ -1531,9 +1612,24 @@ fn gpu_congestion_observe(
         gpu_congested_active.v = false
         gpu_good_streak.v = 0
         gpu_last_recovered_t.v = now_ms
+        gpu_probe_at.v = -1.0
+        gpu_probe_left.v = 0
+        gpu_probe_backoff_ms.v = 5000.0
+      } else if gpu_probe_left.v > 0 {
+        gpu_probe_left.v -= 1
+        if gpu_probe_left.v == 0 {
+          gpu_probe_defer(now_ms)
+        }
+      } else if gpu_probe_at.v >= 0.0 && now_ms >= gpu_probe_at.v {
+        gpu_probe_left.v = 2
       }
-    } else if !recover_ok {
-      gpu_good_streak.v = 0
+    } else {
+      if !recover_ok {
+        gpu_good_streak.v = 0
+      }
+      if gpu_probe_left.v > 0 || (gpu_probe_at.v >= 0.0 && now_ms >= gpu_probe_at.v) {
+        gpu_probe_defer(now_ms)
+      }
     }
   }
 }
@@ -1703,6 +1799,10 @@ fn gpu_frames_reset() -> Unit {
   gpu_congested_until_t.v = -1.0
   gpu_last_recovered_t.v = -1.0
   gpu_hold_ms.v = 5000.0
+  gpu_probe_at.v = -1.0
+  gpu_probe_left.v = 0
+  gpu_probe_backoff_ms.v = 5000.0
+  gpu_latch_backoff_ms.v = 120000.0
   gpu_prev_raw_ms.v = -1.0
   gpu_prev_sample_t.v = -1.0
   gpu_frames_since_sample.v = 0

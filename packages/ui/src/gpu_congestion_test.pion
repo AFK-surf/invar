@@ -415,3 +415,139 @@ test "gpu_congestion 08: Android swap-aware gpu_ms thresholds and set_gpu_degrad
   set_gpu_degrade_enabled(true)
   set_glass_solid(None)
 }
+
+///|
+test "gpu_congestion 09: idle probe backs off under amber/present-only load and stops completely when hidden" {
+  set_glass_solid(None)
+
+  // (a) Static app with persistent amber gpu_ms = 20ms over 60s (3600 ticks @ 60Hz): must back off instead of looping at 32ms.
+  let tick_a = signals::signal(0)
+  let ta = gc_glass_tree(tick_a)
+  ta.draw()
+  for i in 0..<4 {
+    ta.set_gpu_ms(38.0 + i.to_double())
+    gc_step(ta, tick_a, 16.67)
+  }
+  debug_assert(gpu_congested() && glass_solid(), "amber scenario enters congestion")
+  ta.set_gpu_ms(20.0)
+  let mut drawn_amber = 0
+  for _ in 0..<3600 {
+    if ta.frame_as_host() {
+      drawn_amber += 1
+    }
+  }
+  debug_assert(gpu_congested() && glass_solid(), "amber scenario stays degraded")
+  debug_assert(drawn_amber <= 12, "amber 60s probe frames must be tightly bounded (<=12), got \{drawn_amber}")
+
+  // (b) Static app with Linux-like unknown gpu_ms (-1) and amber present_ms (30ms) over 60s.
+  //     (present_ms is recorded after h_present and consumed on the next frame, so 5 frames supply 4 stalled samples.)
+  let tick_b = signals::signal(0)
+  let tb = gc_glass_tree(tick_b)
+  tb.draw()
+  for i in 0..<5 {
+    tb.set_gpu_ms(-1.0)
+    tb.set_present_ms(60.0 + i.to_double())
+    gc_step(tb, tick_b, 16.67)
+  }
+  debug_assert(gpu_congested() && glass_solid(), "linux-like scenario enters congestion")
+  tb.set_present_ms(30.0)
+  let mut drawn_linux = 0
+  for _ in 0..<3600 {
+    if tb.frame_as_host() {
+      drawn_linux += 1
+    }
+  }
+  debug_assert(gpu_congested() && glass_solid(), "linux-like amber scenario stays degraded")
+  debug_assert(drawn_linux <= 12, "linux-like 60s probe frames must be tightly bounded (<=12), got \{drawn_linux}")
+
+  // (c) Hidden app (`app_state(false, false)`) with healthy gpu_ms = 5ms over 60s: ZERO background wakes,
+  //     then recovers cleanly once brought back to foreground.
+  let tick_c = signals::signal(0)
+  let tc = gc_glass_tree(tick_c)
+  tc.draw()
+  for i in 0..<4 {
+    tc.set_gpu_ms(38.0 + i.to_double())
+    gc_step(tc, tick_c, 16.67)
+  }
+  debug_assert(gpu_congested() && glass_solid(), "hidden scenario enters congestion")
+  tc.set_gpu_ms(5.0)
+  tc.app_state(false, false)
+  let _ = tc.frame_as_host()  // drain the hide state-change frame
+  debug_assert(gpu_degrade_due(tc.fake.time) < 0.0, "gpu_degrade_due must return -1 while hidden")
+  let mut drawn_hidden = 0
+  for _ in 0..<3600 {
+    if tc.frame_as_host() {
+      drawn_hidden += 1
+      debug_assert(gpu_degrade_due(tc.fake.time) < 0.0, "gpu_degrade_due must stay -1 on every hidden frame")
+    }
+  }
+  // At most 1 pre-hide pending wake / allocator runtime-trim frame over 60s (never a repeating probe loop).
+  debug_assert(drawn_hidden <= 1, "hidden app must not run GPU recovery probes over 60s, got \{drawn_hidden}")
+  debug_assert(gpu_congested(), "remains degraded while hidden")
+
+  tc.app_state(true, true)
+  let mut drawn_resume = 0
+  for _ in 0..<300 {
+    if tc.frame_as_host() {
+      drawn_resume += 1
+    }
+  }
+  debug_assert(!gpu_congested() && !glass_solid(), "recovers cleanly upon foreground resume")
+  debug_assert(drawn_resume >= 1 && drawn_resume <= 4, "bounded resume recovery frames (1..4), got \{drawn_resume}")
+  set_glass_solid(None)
+}
+
+///|
+test "gpu_congestion 10: desktop latched session stays steady for 120s then self-heals when external load ends" {
+  set_glass_solid(None)
+  let tick = signals::signal(0)
+  let t = gc_glass_tree(tick)
+  t.draw()
+
+  // Drive 3 rapid bursty oscillations until latched (while staying foreground the entire time).
+  let mut step_i = 0
+  while !gpu_congested_latched.v && step_i < 4000 {
+    let cur_solid = glass_solid()
+    let jitter = (step_i % 7).to_double() * 0.1
+    t.set_gpu_ms(if cur_solid { 6.0 + jitter } else { 40.0 + jitter })
+    gc_step(t, tick, 16.67)
+    step_i += 1
+  }
+  debug_assert(gpu_congested() && gpu_congested_latched.v, "session latched after 3 oscillations")
+  let latch_time = t.fake.time
+
+  // External GPU load clears while the desktop window stays foreground and idle:
+  // during the first 100s after latch, zero flips and at most 1 unrelated allocator runtime-trim wake;
+  // after 120s, the timed desktop probe unlatches & restores glass.
+  t.set_gpu_ms(5.0)
+  let mut early_drawn = 0
+  let mut early_flips = 0
+  while t.fake.time < latch_time + 100000.0 {
+    if t.frame_as_host() {
+      early_drawn += 1
+      if !glass_solid() {
+        early_flips += 1
+      }
+    }
+  }
+  debug_assert(early_flips == 0 && early_drawn <= 1 && gpu_congested_latched.v, "zero flips and <=1 trim frame before 120s latch cooldown, got drawn=\{early_drawn} flips=\{early_flips}")
+
+  let mut heal_drawn = 0
+  while t.fake.time < latch_time + 130000.0 {
+    if t.frame_as_host() {
+      heal_drawn += 1
+    }
+  }
+  debug_assert(!gpu_congested() && !gpu_congested_latched.v && !glass_solid(), "desktop latched session self-heals after 120s when GPU is healthy")
+  debug_assert(heal_drawn >= 1 && heal_drawn <= 4, "bounded self-heal wake frames (1..4), got \{heal_drawn}")
+  debug_assert(t.drawn_glass().length() > 0, "liquid glass restored on desktop without hiding window")
+
+  // If still congested right after the 120s unlatch probe, re-latches immediately with doubled backoff (240s).
+  for i in 0..<4 {
+    t.set_gpu_ms(42.0 + i.to_double())
+    gc_step(t, tick, 16.67)
+  }
+  debug_assert(gpu_congested() && gpu_congested_latched.v, "re-latches immediately if GPU still congested within 15s")
+  debug_assert(gpu_latch_backoff_ms.v >= 240000.0, "latch retry backoff doubles to 240s, got \{gpu_latch_backoff_ms.v}")
+  set_glass_solid(None)
+}
