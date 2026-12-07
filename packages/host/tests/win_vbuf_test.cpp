@@ -1639,6 +1639,28 @@ static void test_atlas_flush_and_gpu_time(void) {
   CHECK(atlas_puts_n == 0);
   CHECK(g_atlas_overwrite_seq == seq0 + 1);
 
+  // Pure D3D11 timestamp query sanitization: rejects zero begin timestamp (system uptime glitch),
+  // disjoint/zero-frequency intervals, reversed timestamps, and >60s implausible spans.
+  {
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT ok_dj = {10000000ULL, FALSE};
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT bad_disjoint = {10000000ULL, TRUE};
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT zero_freq = {0ULL, FALSE};
+    CHECK(win_gpu_query_ms(NULL, 1000ULL, 2000ULL) == -1.0);
+    CHECK(win_gpu_query_ms(&bad_disjoint, 1000ULL, 2000ULL) == -1.0);
+    CHECK(win_gpu_query_ms(&zero_freq, 1000ULL, 2000ULL) == -1.0);
+    CHECK(win_gpu_query_ms(&ok_dj, 0ULL, 5414852890000ULL) == -1.0);  // t0 == 0 uptime leak
+    CHECK(win_gpu_query_ms(&ok_dj, 5000ULL, 4000ULL) == -1.0);        // reversed timestamps
+    CHECK(win_gpu_query_ms(&ok_dj, 1000ULL, 1000ULL + 600010000ULL) == -1.0);  // >60s cap
+    double m_zero = win_gpu_query_ms(&ok_dj, 1000ULL, 1000ULL);
+    double m_norm = win_gpu_query_ms(&ok_dj, 5414852800000ULL, 5414852845000ULL);
+    double m_slow = win_gpu_query_ms(&ok_dj, 1000ULL, 1000ULL + 38790000ULL);
+    double m_cap = win_gpu_query_ms(&ok_dj, 1000ULL, 1000ULL + 600000000ULL);
+    CHECK(m_zero == 0.0);
+    CHECK(m_norm >= 4.499 && m_norm <= 4.501);
+    CHECK(m_slow >= 3878.999 && m_slow <= 3879.001);
+    CHECK(m_cap >= 59999.999 && m_cap <= 60000.001);
+  }
+
   // The GPU's time: a ring of timestamp queries round each submitted frame, read without waiting once done.
   gpu_q_ensure();
   printf("win_vbuf: gpu queries %s\n", gpu_q_ok ? "made" : "not had (-1)");
@@ -1657,7 +1679,12 @@ static void test_atlas_flush_and_gpu_time(void) {
     }
     printf("win_vbuf: gpu ms %.4f\n", ms);
     CHECK(!in_flight);
-    CHECK(ms >= 0.0);
+    CHECK(ms >= 0.0 && ms <= MB_WIN_GPU_MS_MAX);
+    // gpu_q_free() must clear last_gpu_ms so teardown/trim never leaks a stale reading.
+    last_gpu_ms = 12.5;
+    gpu_q_free();
+    CHECK(gpu_q_ok == 0 && gpu_q_init_done == 0);
+    CHECK(mb_host_gpu_ms() == -1.0);
   } else {
     CHECK(mb_host_gpu_ms() == -1.0);
   }
@@ -2666,10 +2693,12 @@ int main(void) {
     CHECK(submit(red_inst, 1, 0.0, 0.0, 0.0) == 1);
     CHECK(vbuf != NULL && layer_vbuf != NULL);
     uint32_t tr0 = dxgi3_trim_count;
+    last_gpu_ms = 9.25;
     mb_render_trim();
     CHECK(vbuf == NULL && vbuf_cap == 0);
     CHECK(layer_vbuf == NULL && layer_vbuf_cap == 0);
     CHECK(segs_buf == NULL && segs_srv == NULL && segs_cap == 0);
+    CHECK(gpu_q_ok == 0 && gpu_q_init_done == 0 && mb_host_gpu_ms() == -1.0);
     CHECK(dxgi3_trim_count == tr0 + 1);
     CHECK(submit(red_inst, 1, 0.0, 0.0, 0.0) == 1);
     CHECK(mb_host_layer_render(78, 32, 32, 1.0, red_inst, 1) == 1);

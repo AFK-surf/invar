@@ -4944,6 +4944,9 @@ static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
   rw = back;
   if (dcomp && any_chain_trimmed) dcomp->Commit();
   if (!any_visible && dev) {
+    // Drop in-flight D3D11 timestamp queries and reset last_gpu_ms before flushing & trimming so
+    // query COM objects are released for zero-GPU residency and no query can straddle Trim()/sleep.
+    gpu_q_free();
     if (ctx) {
       ctx->OMSetRenderTargets(0, NULL, NULL);
       ctx->Flush();
@@ -7136,6 +7139,21 @@ static int gpu_q_init_done = 0;
 static int gpu_q_ok = 0;
 static double last_gpu_ms = -1.0;
 
+// Upper bound (60s) for a single D3D11 GPU timestamp query span, matching `apple_render.m`
+// (`MB_APPLE_GPU_SEC_MAX`) and `packages/ui/src/hostcall.pion` (`gpu_ms_valid`): accommodates
+// multi-second software/WARP frames while rejecting clock-domain glitches and zero-start spans.
+static constexpr double MB_WIN_GPU_MS_MAX = 60000.0;
+
+// Converts a completed D3D11 timestamp disjoint query into milliseconds, or -1.0 when invalid.
+// Rejects disjoint intervals, zero frequency, zero begin timestamp (which turns `t1 - 0` into
+// uptime-sized values), reversed timestamps, NaN/Inf, and >60s spans.
+static double win_gpu_query_ms(const D3D11_QUERY_DATA_TIMESTAMP_DISJOINT *dj, UINT64 t0, UINT64 t1) {
+  if (!dj || dj->Disjoint || dj->Frequency == 0 || t0 == 0 || t1 < t0) return -1.0;
+  double ms = (double)(t1 - t0) * 1000.0 / (double)dj->Frequency;
+  if (!isfinite(ms) || ms < 0.0 || ms > MB_WIN_GPU_MS_MAX) return -1.0;
+  return ms;
+}
+
 static void gpu_q_free(void) {
   for (int i = 0; i < MB_GPU_Q_SLOTS; i++) {
     if (gpu_q[i].disjoint) {
@@ -7156,6 +7174,7 @@ static void gpu_q_free(void) {
   gpu_q_tail = 0;
   gpu_q_init_done = 0;
   gpu_q_ok = 0;
+  last_gpu_ms = -1.0;
 }
 
 static int gpu_q_ensure(void) {
@@ -7202,8 +7221,9 @@ static void gpu_q_poll(void) {
     if (hr_0 == S_FALSE) break;
     HRESULT hr_1 = ctx->GetData(s->ts_end, &t1, sizeof t1, D3D11_ASYNC_GETDATA_DONOTFLUSH);
     if (hr_1 == S_FALSE) break;
-    if (hr_0 == S_OK && hr_1 == S_OK && !dj.Disjoint && dj.Frequency > 0 && t1 >= t0) {
-      last_gpu_ms = (double)(t1 - t0) * 1000.0 / (double)dj.Frequency;
+    if (hr_0 == S_OK && hr_1 == S_OK) {
+      double ms = win_gpu_query_ms(&dj, t0, t1);
+      if (ms >= 0.0) last_gpu_ms = ms;
     }
     s->in_flight = 0;
     gpu_q_head = (gpu_q_head + 1) % MB_GPU_Q_SLOTS;
