@@ -64,9 +64,10 @@ int mb_render_init(void *hwnd);
 int mb_render_open(int wid, void *hwnd);
 void mb_render_use(int wid);
 void mb_render_forget(int wid);
-// what drawing holds beyond its frames given back (a window minimized or hidden), made again as it draws
+// what drawing holds beyond its frames given back (a window minimized, hidden, or display/session suspended), made again as it draws
 void mb_render_trim(void);
 void mb_render_trim_window(void *hiding_hwnd);
+void mb_render_trim_all(void);
 // 1 while rendering on emergency WARP software fallback or in active TDR backoff (forces solid-glass keep-alive)
 int mb_render_is_software_fallback(void);
 // invalidates cached display refresh period and prompts hardware GPU recovery probe if currently on WARP fallback
