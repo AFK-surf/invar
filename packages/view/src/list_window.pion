@@ -2185,10 +2185,21 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   froms.push(i + 1)
                   lefts.push(h - now)
                 } else {
+                  // Key 0 owns the gap directly before the first non-coming key (skipping continuation slices and
+                  // any consecutive coming keys, which already withhold their own leading gaps via `i > 0`).
                   froms.push(i + 1)
                   lefts.push(h - now)
+                  let coming_at : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+                  for cw in ways {
+                    if cw.0.live() is Some(cm) && cm.flex.style.come_to() >= 1.0 {
+                      match collections::ordered_map_get_mapkey(laid_at, cw.1) {
+                        Some(ci) if ci < n => coming_at.set(ci, true)
+                        _ => ()
+                      }
+                    }
+                  }
                   let mut next_key = i + 1
-                  while next_key < n && !all.has_gap_before(next_key) {
+                  while next_key < n && (!all.has_gap_before(next_key) || collections::ordered_map_contains_mapkey(coming_at, next_key)) {
                     next_key = next_key + 1
                   }
                   if next_key < n {
