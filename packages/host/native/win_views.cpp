@@ -50,6 +50,7 @@
 #include "mini_json.h"  // a browser's settings (view_open kind 5)
 #include "url_parts.h"  // a browser's zones (leave_zones)
 #include "browser_settings.h"  // a browser's settings (view_open kind 5)
+#include "download_guard.h"  // a download its page sets off: cancelled, told only where asked
 #include "web_audio_hook.h"
 #include "win.h"
 #include <new>  // std::nothrow: no std::bad_alloc thrown across the C boundary
@@ -106,6 +107,15 @@ static std::string utf8(const wchar_t *s, int n = -1) {
   std::string out(k > 0 ? (size_t)k : 0, '\0');
   if (k > 0) WideCharToMultiByte(CP_UTF8, 0, s, n, &out[0], k, NULL, NULL);
   if (n < 0 && !out.empty()) out.pop_back();  // its terminator
+  return out;
+}
+
+// UTF-8 `s` as UTF-16 (what fails to convert: empty)
+static std::wstring uri_wide(const std::string &s) {
+  if (s.empty()) return std::wstring();
+  int k = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), (int)s.size(), NULL, 0);
+  std::wstring out(k > 0 ? (size_t)k : 0, L'\0');
+  if (k > 0) MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), (int)s.size(), &out[0], k);
   return out;
 }
 
@@ -252,6 +262,9 @@ struct View {
   double progress = 0;
   std::wstring find_term, hovered;
   bool creating = false;  // its web view asked for and not made yet (one ask at most)
+  // its downloads watched (WebView2's DownloadStarting, each cancelled: download_guard.h), let go of as it closes
+  EventRegistrationToken dl_tok = {};
+  bool dl_watched = false;
   std::map<UINT64, bool> nav_gestures;
   int html_len = 0;
   ComPtr<ICoreWebView2CompositionController> comp;
@@ -1233,6 +1246,64 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
   // a new window asked for (target=_blank, window.open): none opens; a site's is said as a link left by; a browser's
   // goes there in this view, as a link followed (its address through the same rule: on_nav_start). WebView2 (SDK
   // 1.0.4258.31, WebView2.h) says nothing of such a request but its address: ICoreWebView2NewWindowRequestedEventArgs
+  // a download its page sets off (a link with `download`, an attachment, a type no web view shows, a `blob:` or
+  // `data:` one, a redirect to any of them), any kind's: cancelled before anything is written and its download
+  // window kept shut, whatever the app asked and whatever its address; told to the app only for a browser that asked
+  // (`download`) and an http(s) address, with the name WebView2 would have given its file (its last part alone) made
+  // safe to show. No WebView2 with downloads (ICoreWebView2_4, 1.0.902): no view at all, never one that writes.
+  {
+    ComPtr<ICoreWebView2_4> w4;
+    if (FAILED(v->web.As(&w4)) ||
+        FAILED(w4->add_DownloadStarting(
+            Callback<ICoreWebView2DownloadStartingEventHandler>(
+                [vid](ICoreWebView2 *, ICoreWebView2DownloadStartingEventArgs *a) -> HRESULT {
+                  if (!a) return S_OK;
+                  a->put_Cancel(TRUE);
+                  a->put_Handled(TRUE);
+                  View *v = find(vid);
+                  bool tell = v && !v->closed && v->kind == 5 && v->opts.download;
+                  ComPtr<ICoreWebView2DownloadOperation> op;
+                  LPWSTR uri = NULL, path = NULL;
+                  std::string u, name;
+                  if (tell && SUCCEEDED(a->get_DownloadOperation(&op)) && op && SUCCEEDED(op->get_Uri(&uri)) && uri) {
+                    u = utf8(uri);
+                    if (SUCCEEDED(a->get_ResultFilePath(&path)) && path) name = utf8(path);
+                  }
+                  CoTaskMemFree(uri);
+                  CoTaskMemFree(path);
+                  tell = tell && !u.empty() && mb_download_url_ok(u.c_str());
+                  vlog("view %d: download cancelled%s", vid, tell ? ", told" : "");
+                  if (!tell) return S_OK;
+                  char clean[MB_DOWNLOAD_NAME_MAX + 1];
+                  if (name.empty() || !mb_download_name_clean(name.c_str(), clean, sizeof clean))
+                    mb_download_name_from_url(u.c_str(), clean, sizeof clean);
+                  std::wstring wu(uri_wide(u)), wn(uri_wide(clean));
+                  std::wstring e = L"{\"download\":";
+                  jstr(e, wu.c_str());
+                  e += L",\"name\":";
+                  jstr(e, wn.c_str());
+                  e += L'}';
+                  v->said.push_back(e);
+                  mb_host_request_frame();
+                  return S_OK;
+                })
+                .Get(),
+            &v->dl_tok))) {
+      // (let go of before anything loads in it: no controller, no web view left for any path to navigate)
+      IDCompositionVisual *under = (IDCompositionVisual *)mb_render_views_visual_of(v->wid);
+      if (under && v->box) under->RemoveVisual(v->box.Get());
+      if (v->ctl) v->ctl->Close();
+      v->ctl.Reset();
+      v->comp.Reset();
+      v->web.Reset();
+      v->content.Reset();
+      v->box.Reset();
+      mb_render_commit();
+      fail(v, "its web view could not keep downloads from being written", E_NOINTERFACE);
+      return;
+    }
+    v->dl_watched = true;
+  }
   // has get_Uri, put_/get_NewWindow, put_/get_Handled, get_IsUserInitiated, GetDeferral and get_WindowFeatures, its
   // ...Args2 get_Name, its ...Args3 get_OriginalSourceFrameInfo: no method, no body. A form sent to a new window is
   // therefore loaded here by its address (a GET); refusing every new window instead would break each plain
@@ -1435,8 +1506,8 @@ static void set_web_background(View *v, unsigned long rgba) {
 }
 
 static void make_web(View *v) {
-  // (one ask for its web view at most: one under way, or made, is not asked again)
-  if (v->creating || v->comp) return;
+  // (one ask for its web view at most: one under way, or made, is not asked again; a view that failed never again)
+  if (v->creating || v->comp || v->failed) return;
   // (a browser of a partition kept on the device: in that partition's own environment, its folder there)
   if (v->kind == 5 && v->opts.persistent) {
     make_kept_web(v);
@@ -2052,6 +2123,12 @@ extern "C" void mb_host_view_close(int32_t vid) {
     if (SUCCEEDED(v->web.As(&w8))) w8->put_IsMuted(TRUE);
     if (!v->suspended) eval_page_audio(v, L"close");
   }
+  // (its downloads no longer watched: its web view's handler let go of before it is)
+  if (v->dl_watched && v->web) {
+    ComPtr<ICoreWebView2_4> w4;
+    if (SUCCEEDED(v->web.As(&w4))) w4->remove_DownloadStarting(v->dl_tok);
+    v->dl_watched = false;
+  }
   if (v->ctl) v->ctl->Close();
   // (a stream's layer taken off it first)
   if (v->kind == 4) mb_stream_attach(v->sid, NULL);
@@ -2471,7 +2548,8 @@ extern "C" void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
     v->web->Navigate(u.c_str());
     return;
   }
-  if (!v || v->kind != 3) return;
+  // (a site that failed (its web view let go of, or none made) loads nothing)
+  if (!v || v->kind != 3 || v->failed) return;
   std::wstring p = wstr(path);
   if (p.empty()) p = L"/";
   if (!v->web) {

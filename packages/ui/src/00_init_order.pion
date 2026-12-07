@@ -1701,6 +1701,8 @@ pub let site_head_wait_ms : Double = 60000.0
 
 pub let site_backlog_max : Int = 32 * 1024 * 1024
 
+pub let browser_download_name_max : Int = 255
+
 let open_views : Array[NativeView] = []
 
 let stacked_views : Array[Int] = []
