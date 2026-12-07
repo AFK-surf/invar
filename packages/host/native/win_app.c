@@ -2233,7 +2233,9 @@ int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg) {
   w->clear = clear_bg != 0;
   w->inset = 0;
 
-  DWORD ex = clear_bg ? WS_EX_NOREDIRECTIONBITMAP : 0;
+  // WS_EX_NOREDIRECTIONBITMAP is for top-level windows; keep ex=0 for WS_CHILD
+  // so CreateWindowExW succeeds on both DComp desktops and headless WARP CI.
+  DWORD ex = 0;
   DWORD st = WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | (parent ? WS_VISIBLE : 0);
   HWND actual_parent = parent ? parent : embed_msg_hwnd;
 
