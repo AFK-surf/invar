@@ -8,6 +8,7 @@
 #include <unistd.h>
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#define MB_RENDER_TEST_HOOKS 1
 #import "apple_render.m"
 #pragma clang diagnostic pop
 
@@ -19,6 +20,7 @@ int mb_views_count(void) { return 0; }
 void mb_views_draw_under(CGContextRef ctx, double scale) { (void)ctx, (void)scale; }
 void mb_text_set_scale(double scale) { (void)scale; }
 void mb_text_flush_ahead(void) {}
+void mb_host_gpu_failed(void) {}
 
 static int failed;
 
@@ -62,8 +64,11 @@ int main(void) {
     CAMetalLayer *layer = [CAMetalLayer layer];
     mb_render_init(layer);
     mb_render_set_size(200.0, 200.0, 1.0);
-    // Keep drawable acquisition deterministic without an attached window.
+    // Keep drawable acquisition and atlas-overwrite drain deterministic without an attached window
+    // under heavily loaded virtualized CI runners (production defaults remain 500ms / 1500ms).
     layer.allowsNextDrawableTimeout = NO;
+    inflight_wait_frame_ms = 10000;
+    inflight_wait_atlas_ms = 10000;
 
     // 1. Fresh disjoint uploads must not bump atlas_overwrite_seq or break same_as_shown.
     uint8_t px_a[16 * 16];
@@ -104,10 +109,36 @@ int main(void) {
     mb_host_render_dirty(0.0, 0.0, 4.0, 4.0);
     mb_render_present(inst, 1, 0.0, 0.0, 0.0);
     present_drain();
+    CHECK(atomic_load(&rw->missed) == 0);
     CHECK(rw->shown_atlas_overwrite_seq == 1);
     CHECK(slots[0].valid == 0);
     CHECK(kept_ok == 0);
     CHECK(same_as_shown(inst, 1, 0.0, 0.0, 0.0) == 1);
+
+    // 2b. If an overwrite drain times out and drops a frame, drop_frame() must still invalidate
+    //     glass slots/kept_ok and mark missed so same_as_shown() returns 0 (retry will redraw).
+    {
+      int saved_atlas_ms = inflight_wait_atlas_ms;
+      inflight_wait_atlas_ms = 1;
+      // Hold one inflight permit so atlas_flush_budget(upto, 1, 1ms) deterministically times out.
+      dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+      slots[0].valid = 1;
+      kept_ok = 1;
+      mb_atlas_upload(0, 8, 8, 16, 16, px_a);
+      mb_render_present(inst, 1, 0.0, 0.0, 0.0);
+      present_drain();
+      dispatch_semaphore_signal(inflight);
+      inflight_wait_atlas_ms = saved_atlas_ms;
+      CHECK(atomic_load(&rw->missed) == 1);
+      CHECK(slots[0].valid == 0);
+      CHECK(kept_ok == 0);
+      CHECK(same_as_shown(inst, 1, 0.0, 0.0, 0.0) == 0);
+      // Subsequent present clears missed and restores normal same_as_shown once flushed.
+      mb_render_present(inst, 1, 0.0, 0.0, 0.0);
+      present_drain();
+      CHECK(atomic_load(&rw->missed) == 0);
+      CHECK(same_as_shown(inst, 1, 0.0, 0.0, 0.0) == 1);
+    }
 
     // End-to-end GPU pixel proof via offscreen timed canvas (draw_parts + off_ok) on window 1
     // (leaving window 0's CAMetalLayer intact):

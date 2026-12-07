@@ -542,9 +542,9 @@ int main(void) {
       CHECK(atomic_load(&rw->gpu_failed) == 1);
       CHECK(atomic_load(&rw->gpu_fail_streak) == 1);
       CHECK(atomic_load(&rw->gpu_backoff_until_us) > 0);
-      os_unfair_lock_lock(&rw->gpu_retry_mu);
-      uint64_t due0 = rw->gpu_retry_due_us;
-      os_unfair_lock_unlock(&rw->gpu_retry_mu);
+      os_unfair_lock_lock(&gpu_retry_mu);
+      uint64_t due0 = gpu_retry_state[0].due_us;
+      os_unfair_lock_unlock(&gpu_retry_mu);
       CHECK(due0 > 0);
 
       // Presenting during the backoff window must drop cleanly instead of submitting to the GPU.
@@ -558,14 +558,14 @@ int main(void) {
       CHECK(canvas_ok == 0);
 
       // Second consecutive failure escalates streak to 2 (50ms) and pushes retry deadline out past the new window.
-      os_unfair_lock_lock(&rw->gpu_retry_mu);
-      uint64_t due1 = rw->gpu_retry_due_us;
-      os_unfair_lock_unlock(&rw->gpu_retry_mu);
+      os_unfair_lock_lock(&gpu_retry_mu);
+      uint64_t due1 = gpu_retry_state[0].due_us;
+      os_unfair_lock_unlock(&gpu_retry_mu);
       gpu_record_failure(rw);
       CHECK(atomic_load(&rw->gpu_fail_streak) == 2);
-      os_unfair_lock_lock(&rw->gpu_retry_mu);
-      uint64_t due2 = rw->gpu_retry_due_us;
-      os_unfair_lock_unlock(&rw->gpu_retry_mu);
+      os_unfair_lock_lock(&gpu_retry_mu);
+      uint64_t due2 = gpu_retry_state[0].due_us;
+      os_unfair_lock_unlock(&gpu_retry_mu);
       CHECK(due2 >= due1);
 
       // After backoff expires, a successful Metal frame resets streak and backoff to 0.
@@ -589,10 +589,26 @@ int main(void) {
       CHECK(atomic_load(&rw->gpu_fail_streak) == 0);
       CHECK(atomic_load(&rw->drop_streak) == 0);
       CHECK(atomic_load(&rw->gpu_backoff_until_us) == 0);
-      os_unfair_lock_lock(&rw->gpu_retry_mu);
-      uint64_t due_fg = rw->gpu_retry_due_us;
-      os_unfair_lock_unlock(&rw->gpu_retry_mu);
+      os_unfair_lock_lock(&gpu_retry_mu);
+      uint64_t due_fg = gpu_retry_state[0].due_us;
+      os_unfair_lock_unlock(&gpu_retry_mu);
       CHECK(due_fg == 0);
+
+      // mb_render_forget() on a secondary window cancels its queued retry and bumps generation without touching the lock.
+      gpu_schedule_retry(&render_wins[1], 40);
+      os_unfair_lock_lock(&gpu_retry_mu);
+      uint32_t gen_before = gpu_retry_state[1].gen;
+      uint64_t due_w1 = gpu_retry_state[1].due_us;
+      os_unfair_lock_unlock(&gpu_retry_mu);
+      CHECK(due_w1 > 0);
+      mb_render_forget(1);
+      os_unfair_lock_lock(&gpu_retry_mu);
+      uint32_t gen_after = gpu_retry_state[1].gen;
+      uint64_t due_w1_after = gpu_retry_state[1].due_us;
+      os_unfair_lock_unlock(&gpu_retry_mu);
+      CHECK(gen_after == gen_before + 1);
+      CHECK(due_w1_after == 0);
+      CHECK(render_wins[1].ad_rb_cur == -1);
 
       gpu_backoff_base_ms = sv_base;
       gpu_backoff_max_ms = sv_max;
