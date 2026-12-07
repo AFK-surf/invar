@@ -37,15 +37,11 @@ fn EditorState::display(self : EditorState) -> String {
 }
 
 ///|
-// Shared immutable empty span list returned when a field has no custom look.
-let empty_editor_look_spans : Array[(Int, Int, Int64)] = []
-
-///|
 /// What its look makes of words `d` (`d` itself, no colours, with none): what shows (`d` where it would not keep
 /// their length) and the colours of its ranges; worked out once a build, kept for the same words.
 fn EditorState::look_of(self : EditorState, d : String) -> (String, Array[(Int, Int, Int64)]) {
   match self.look {
-    Option::None => (d, empty_editor_look_spans)
+    Option::None => (d, empty_text_spans)
     Some(f) =>
     match self.looked {
       Some((w, o, spans)) if w == d => (o, spans)
@@ -82,8 +78,8 @@ fn EditorState::look_shown(self : EditorState) -> (String, Array[(Int, Int, Int6
 /// what is being composed moved along by it, one it is within grown over it: as look_shown moves its colours. None
 /// of a secret.
 fn EditorState::sets_shown(self : EditorState) -> Array[WordsSet] {
-  guard !field_sets.v.is_empty() && !self.secret else { return [] }
-  guard collections::arr_search_by(field_sets.v, fn(k) { physical_equal(k.0, self) }) is Some(at) else { return [] }
+  guard !field_sets.v.is_empty() && !self.secret else { return empty_words_set }
+  guard collections::arr_search_by(field_sets.v, fn(k) { physical_equal(k.0, self) }) is Some(at) else { return empty_words_set }
   let f = field_sets.v[at].1
   let set = f(self.text)
   let ml = utf16::len(self.marked)
@@ -1567,14 +1563,31 @@ fn EditorState::placed_in(self : EditorState, b : FieldBox) -> Unit {
 ///|
 fn Ctx::paint_editor(self : Ctx, n : Node, alpha : Double) -> Unit {
   // (its scroll bar, where its words scroll in it, found where it is drawn: in its own clip, scroll_bar.pion)
-  self.paint_field(n.field_box(), fn() { if sideways.contains(n.id) { self.bar_at(n) } else { Option::None } }, alpha)
+  self.paint_field(n.field_box(), alpha, bar_node=Some(n))
 }
 
 ///|
-/// The field placed as `fb` drawn (its words, what is picked, what is composed, its caret and handles; `bar`, where it
-/// is found as it is drawn, in its own clip: its scroll bar where it has one), at `alpha`: wherever it is held, as it is
+/// The field placed as `fb` drawn (its words, what is picked, what is composed, its caret and handles; its scroll bar
+/// where it has one, resolved in its own clip without allocating a closure), at `alpha`: wherever it is held, as it is
 /// placed.
-fn Ctx::paint_field(self : Ctx, fb : FieldBox, bar : () -> Option[BarAt], alpha : Double, bar_targets~ : Bool = true, tree_bar_at~ : Int = -1, tree_bar_gen~ : Int = 0, tree_bar_idx~ : Int = -1) -> Unit {
+fn Ctx::paint_field(
+  self : Ctx,
+  fb : FieldBox,
+  alpha : Double,
+  bar_node~ : Option[Node] = Option::None,
+  bar_targets~ : Bool = true,
+  tree_bar_at~ : Int = -1,
+  tree_bar_gen~ : Int = 0,
+  tree_ux~ : Double = 0.0,
+  tree_uy~ : Double = 0.0,
+  tree_x~ : Double = 0.0,
+  tree_y~ : Double = 0.0,
+  tree_s~ : Double = 1.0,
+  tree_c0~ : Double = 0.0,
+  tree_c1~ : Double = 0.0,
+  tree_c2~ : Double = 0.0,
+  tree_c3~ : Double = 0.0,
+) -> Unit {
 
   let st = match self.editors.get(fb.id) {
     Some(s) => s
@@ -1593,11 +1606,53 @@ fn Ctx::paint_field(self : Ctx, fb : FieldBox, bar : () -> Option[BarAt], alpha 
   push_clip(dmax(fb.x, clip_stack[k]), dmax(fb.y, clip_stack[k + 1]), dmin(fb.x + fb.w, clip_stack[k + 2]), dmin(fb.y + fb.h, clip_stack[k + 3]))
   let i0 = self.ninst
   // its scroll bar, where its words scroll in it (scroll_bar.pion)
-  let bar = bar()
+  let mut tree_bar_idx = -1
+  let bar = if tree_bar_at >= 0 {
+    match sideways.get(fb.id) {
+      Some(sw) if sw.max > 1.0 => {
+        // (what is over it found where it is drawn, in the window, as what is over it is; kept clear of in its own
+        // units, as big as it is laid out)
+        let b = self.side_bar(
+          fb.id,
+          fb.x,
+          fb.y,
+          fb.w,
+          fb.h,
+          fb.h + sw.max,
+          sw.x,
+          Option::None,
+          tree_x,
+          tree_y,
+          tree_x + fb.w * tree_s,
+          tree_y + fb.h * tree_s,
+          tree_s,
+        )
+        // (kept for the pointer where it is drawn: as big as it is drawn, about its top left, within what cuts it
+        // where it is drawn; drawn itself as placed, made as big with the rest of it: transform_insts_clip. Kept
+        // here whether or not the frame's targets were found before its paint: those find no field of the tree's,
+        // view_targets)
+        match b {
+          Some(at) => {
+            tree_bar_idx = self.next_bars.length()
+            self.next_bars.push(bar_drawn_at(at, tree_ux, tree_uy, tree_x, tree_y, tree_s, tree_c0, tree_c1, tree_c2, tree_c3))
+          }
+          Option::None => ()
+        }
+        b
+      }
+      _ => Option::None
+    }
+  } else {
+    match bar_node {
+      Some(n) if sideways.contains(n.id) => self.bar_at(n)
+      _ => Option::None
+    }
+  }
   let focused = self.has_focus(fb.id)
   let ml = utf16::len(st.marked)
   // selection (kept visible while a menu or modal parks the field's focus)
-  let (a, b) = st.sel()
+  let a = if st.anchor < st.caret { st.anchor } else { st.caret }
+  let b = if st.anchor < st.caret { st.caret } else { st.anchor }
   if (focused || self.focus_parked(fb.id)) && a != b && ml == 0 {
     let (x0, l0) = st.place_of(tl, a)
     let (x1, l1) = st.place_of(tl, b)
@@ -1664,9 +1719,9 @@ fn Ctx::paint_field(self : Ctx, fb : FieldBox, bar : () -> Option[BarAt], alpha 
       }
     }
     let spans = if st.secret {
-      empty_editor_look_spans
+      empty_text_spans
     } else if set.is_empty() {
-      if st.look is Option::None { empty_editor_look_spans } else { st.look_shown().1 }
+      if st.look is Option::None { empty_text_spans } else { st.look_shown().1 }
     } else {
       // (a stretch's own ink over the look's: a mark's, lighter)
       let spans = if st.look is Option::None { [] } else { st.look_shown().1.copy() }

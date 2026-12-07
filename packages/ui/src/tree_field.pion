@@ -1625,36 +1625,25 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
   let c3 = clip_stack[ck + 3]
   let i0 = self.ninst
   let tops0 = dr.tops.length()
-  let bar_idx = self.next_bars.length()
   push_unclipped()
   // (its bar, where its words scroll in it, found where it is drawn as an old view's field's is (Ctx::bar_at): kept for
   // the pointer with the frame's bars where those are found alone)
-  self.paint_field(fb, fn() {
-    match sideways.get(fb.id) {
-      Some(sw) if sw.max > 1.0 => {
-        let b = self.side_bar(fb.id, fb.x, fb.y, fb.w, fb.h, fb.h + sw.max, sw.x, fn() {
-          // (what is over it found where it is drawn, in the window, as what is over it is; kept clear of in its own
-          // units, as big as it is laid out)
-          let (top, foot) = self.floated(Option::None, x, y, x + fb.w * s, y + fb.h * s)
-          if s > 0.0 {
-            (top / s, foot / s)
-          } else {
-            (top, foot)
-          }
-        })
-        // (kept for the pointer where it is drawn: as big as it is drawn, about its top left, within what cuts it
-        // where it is drawn, `ck`; drawn itself as placed, made as big with the rest of it: transform_insts_clip. Kept
-        // here whether or not the frame's targets were found before its paint: those find no field of the tree's,
-        // view_targets)
-        match b {
-          Some(at) => self.next_bars.push(bar_drawn_at(at, ux, uy, x, y, s, c0, c1, c2, c3))
-          Option::None => ()
-        }
-        b
-      }
-      _ => Option::None
-    }
-  }, alpha, bar_targets=false, tree_bar_at=id.at, tree_bar_gen=id.gen, tree_bar_idx=bar_idx)
+  self.paint_field(
+    fb,
+    alpha,
+    bar_targets=false,
+    tree_bar_at=id.at,
+    tree_bar_gen=id.gen,
+    tree_ux=ux,
+    tree_uy=uy,
+    tree_x=x,
+    tree_y=y,
+    tree_s=s,
+    tree_c0=c0,
+    tree_c1=c1,
+    tree_c2=c2,
+    tree_c3=c3,
+  )
   pop_clip()
   let body_end = if dr.tops.length() > tops0 { dr.tops[tops0].0 } else { self.ninst }
   self.transform_insts_clip(i0, body_end, ux, uy, s, s, x - ux, y - uy, ck)

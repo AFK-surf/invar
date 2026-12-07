@@ -60,11 +60,13 @@ test "perf91: paint_map side-map bits track edge_dashed, notch, shadow_outside, 
   v91_check(tree.paint_map_has(tid.at, paint_map_cut_across), "cut_across bit must be set")
   v91_check(tree.paint_map_has(tid.at, paint_map_magnifies), "magnifies bit must be set")
   v91_check(tree.edge_dashed_of(tid), "edge_dashed_of must be true")
+  v91_check(tree.has_notch_at(tid.at), "has_notch_at must be true")
   v91_check(tree.notch_of(tid) == (2.0, 8.0, 4.0), "notch_of must be live value")
   v91_check(tree.shadow_outside_of(tid), "shadow_outside_of must be true")
   v91_check(tree.cut_across_of(tid) == Some((4.0, 40.0)), "cut_across_of must be live value")
   v91_check(tree.magnifies_of(tid) == Some((10.0, 20.0, 1.5)), "magnifies_of must be live value")
   v91_check(!tree.edge_dashed_of(pid), "plain edge_dashed_of must be false")
+  v91_check(!tree.has_notch_at(pid.at), "plain has_notch_at must be false")
   v91_check(tree.notch_of(pid) == (0.0, 0.0, 0.0), "plain notch_of must be zero")
   v91_check(!tree.shadow_outside_of(pid), "plain shadow_outside_of must be false")
   v91_check(tree.cut_across_of(pid) is None, "plain cut_across_of must be None")
@@ -79,6 +81,7 @@ test "perf91: paint_map side-map bits track edge_dashed, notch, shadow_outside, 
   mag.set(Option::None)
   tree.laid_out(200.0)
   v91_check(!tree.edge_dashed_of(tid), "edge_dashed_of must turn false")
+  v91_check(!tree.has_notch_at(tid.at), "has_notch_at must turn false")
   v91_check(tree.notch_of(tid) == (0.0, 0.0, 0.0), "notch_of must turn zero")
   v91_check(!tree.shadow_outside_of(tid), "shadow_outside_of must turn false")
   v91_check(tree.cut_across_of(tid) is None, "cut_across_of must turn None")
@@ -93,10 +96,12 @@ test "perf91: paint_map side-map bits track edge_dashed, notch, shadow_outside, 
   mag.set(Some((5.0, 6.0, 2.0)))
   tree.laid_out(200.0)
   v91_check(tree.paint_map_has(tid.at, paint_map_magnifies), "magnifies bit must be set again")
+  v91_check(tree.has_notch_at(tid.at), "has_notch_at must be true again")
   v91_check(tree.notch_of(tid) == (1.0, 6.0, 2.0), "notch_of must be the new live value")
   show_target.set(false)
   tree.laid_out(200.0)
   v91_bits_clear(tree, tid.at, "unmounted")
+  v91_check(!tree.has_notch_at(tid.at), "unmounted has_notch_at must be false")
   v91_check(tree.magnifies_of(tid) is None, "unmounted magnifies_of must be None")
   v91_check(!dashed_edges.contains(tid), "unmounted dashed_edges entry must be gone")
   v91_check(!magnifiers.contains(tid), "unmounted magnifiers entry must be gone")
@@ -127,6 +132,10 @@ test "perf91: node_paint_flags_fast matches paint_flags_of across map_bits and f
       }
       if (pflags & PAINT_WORDS_EDGE) != 0 {
         words_edge_seen.v = true
+        v91_check(tree.has_words_edge_at(c.id.at), "has_words_edge_at must match PAINT_WORDS_EDGE")
+        v91_check(tree.words_edge_of(c.id) == (1.5, 0xFF0000FFL), "words_edge_of must return live edge")
+      } else {
+        v91_check(!tree.has_words_edge_at(c.id.at), "has_words_edge_at must be false without words_edge")
       }
       checked.v += 1
     }

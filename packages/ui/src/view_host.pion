@@ -4792,10 +4792,15 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   }
   // (its notch, View::notch, on its frosted glass, its fill and its edge as each is emitted, none on its shadow, as an old
   // view's box's: Ctx::notch_last)
-  let notch = tree.notch_of(cid)
-  let ny = notch.0
-  let nr = notch.1
-  let nf = notch.2
+  let mut ny = 0.0
+  let mut nr = 0.0
+  let mut nf = 0.0
+  if tree.has_notch_at(p.at) {
+    let notch = tree.notch_of(cid)
+    ny = notch.0
+    nr = notch.1
+    nf = notch.2
+  }
   let eff_glass = match (if bones != 0L { Option::None } else { raw_glass }) {
     Some(gl) if gl.strength > 0.001 => Some(material_glass(gl, glass_paint.material))
     _ => Option::None
@@ -5167,9 +5172,13 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       } else {
         0.0
       }
-      let words_edge = tree.words_edge_of(cid)
-      let edge_out = words_edge.0
-      let edge_ink = words_edge.1
+      let mut edge_out = 0.0
+      let mut edge_ink = 0L
+      if tree.has_words_edge_at(p.at) {
+        let words_edge = tree.words_edge_of(cid)
+        edge_out = words_edge.0
+        edge_ink = words_edge.1
+      }
       let saved_scale = self.scale
       let saved_zoom = words_zoom.v
       self.scale = glyph_scale
