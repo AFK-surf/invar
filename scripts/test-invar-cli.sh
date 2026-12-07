@@ -1310,6 +1310,13 @@ assert top["qualified"] == "signals::Keyed" and top["kind"] == "struct" and top[
 assert any(s["name"] == "Keyed::set" for s in d["symbols"]), d["symbols"]
 d = sym("TaskEpoch", "--pkg", "ui")
 assert d["symbols"][0]["kind"] == "struct" and "PendingTask" in d["symbols"][0]["doc"], d
+# pub use re-exports in packages/ui transparently resolve type, methods, and docs from sub-packages.
+d = sym("ShaderSource", "--pkg", "ui")
+assert d["symbols"][0]["qualified"] == "ui::ShaderSource" and d["symbols"][0]["reexport_of"] == "shader_source::ShaderSource" and d["symbols"][0]["file"] == "packages/shader_source/src/shader_source.pion", d
+assert any(s["qualified"] == "ui::ShaderSource::lint_portable" and s["reexport_of"] == "shader_source::ShaderSource::lint_portable" for s in d["symbols"]), d["symbols"]
+d = sym("Context", "--pkg", "ui")
+assert d["symbols"][0]["qualified"] == "ui::Context" and d["symbols"][0]["reexport_of"] == "ui_context::Context" and d["symbols"][0]["file"] == "packages/ui_context/src/context.pion", d
+assert any(s["qualified"] == "ui::Context::provide_by" and s["reexport_of"] == "ui_context::Context::provide_by" for s in d["symbols"]), d["symbols"]
 d = sym("liquid_bottom_tabs")
 assert d["matches"] and any(s["name"] == "liquid_bottom_tabs_node" for s in d["symbols"]), d
 d = sym("assert_apple_ui")

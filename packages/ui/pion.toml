@@ -18,6 +18,8 @@ signals = { path = "../signals" }
 view = { path = "../view" }
 damage = { path = "../damage" }
 ui_effect = { path = "../ui_effect" }
+shader_source = { path = "../shader_source" }
+ui_context = { path = "../ui_context" }
 causal = { path = "../causal" }
 redacted = { path = "../redacted" }
 

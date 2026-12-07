@@ -26,6 +26,7 @@ members = [
   "packages/text",
 
   # Layer 1 — layout, typography, vector, paint, damage
+  "packages/shader_source",
   "packages/ui_effect",
   "packages/flex",
   "packages/font",
@@ -39,6 +40,7 @@ members = [
   # Host ABI, retained view tree, UI, motion, kit, Liquid Glass
   "packages/hostapi",
   "packages/view",
+  "packages/ui_context",
   "packages/headless",
   "packages/ui",
   "packages/ui_svg",
@@ -94,6 +96,7 @@ pdftext = { path = "packages/pdftext" }
 signals = { path = "packages/signals" }
 headless_core = { path = "packages/headless_core" }
 text = { path = "packages/text" }
+shader_source = { path = "packages/shader_source" }
 ui_effect = { path = "packages/ui_effect" }
 flex = { path = "packages/flex" }
 font = { path = "packages/font" }
@@ -107,6 +110,7 @@ hostapi = { path = "packages/hostapi" }
 host = { path = "packages/host" }
 film = { path = "packages/film" }
 view = { path = "packages/view" }
+ui_context = { path = "packages/ui_context" }
 headless = { path = "packages/headless" }
 ui = { path = "packages/ui" }
 ui_svg = { path = "packages/ui_svg" }

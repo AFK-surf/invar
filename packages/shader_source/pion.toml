@@ -1,0 +1,7 @@
+[package]
+name = "shader_source"
+version = "0.1.0"
+
+license = "MIT"
+[dependencies]
+collections = { path = "../collections" }

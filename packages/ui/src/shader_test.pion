@@ -1,3 +1,5 @@
+import "shader_source"
+
 // Unit tests for custom GPU fragment shader & FBO ping-pong primitive
 // (`ShaderSource::portable`/`per_backend`, `CustomShader`, `ShaderTarget`, `PingPongTarget`,
 // `ui::shader_view`, `ui::ping_pong_view`, view unmount & window cleanup, self-aliasing guards).
@@ -10,24 +12,24 @@ fn sh_check(cond : Bool, msg : String) -> Unit {
 
 test "shader_portable_translator_rewrites_glsl_to_msl_and_hlsl_safely" {
   let body =
-    "// vec2 comment should stay vec2\n" +
-    "/* mod(a, b) block comment */\n" +
-    "const float PI = 3.14159;\n" +
-    "const vec2 K = vec2(1.0);\n" +
-    "static const float ALREADY = 2.0;\n" +
-    "vec2 helper(const vec2 p, float t) {\n" +
-    "  const float local_bias = 0.5;\n" +
-    "  vec3 c = vec3(1.0);\n" +
-    "  float ang = atan(p.y, p.x) + atan(t);\n" +
-    "  float m = mod(p.x, 1.0) + inversesqrt(2.0);\n" +
-    "  vec4 v = vec4(c, m + ang + local_bias + PI + ALREADY);\n" +
-    "  return v.xy + K + dFdx(p) + dFdy(p);\n" +
-    "}\n" +
-    "vec4 invar_frag(vec2 uv) {\n" +
-    "  vec2 q = helper(uv, invar_u(0).x);\n" +
-    "  return vec4(q, 0.0, 1.0);\n" +
-    "}\n"
-  let src = ShaderSource::portable(body)
+  "// vec2 comment should stay vec2\n" +
+  "/* mod(a, b) block comment */\n" +
+  "const float PI = 3.14159;\n" +
+  "const vec2 K = vec2(1.0);\n" +
+  "static const float ALREADY = 2.0;\n" +
+  "vec2 helper(const vec2 p, float t) {\n" +
+  "  const float local_bias = 0.5;\n" +
+  "  vec3 c = vec3(1.0);\n" +
+  "  float ang = atan(p.y, p.x) + atan(t);\n" +
+  "  float m = mod(p.x, 1.0) + inversesqrt(2.0);\n" +
+  "  vec4 v = vec4(c, m + ang + local_bias + PI + ALREADY);\n" +
+  "  return v.xy + K + dFdx(p) + dFdy(p);\n" +
+  "}\n" +
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec2 q = helper(uv, invar_u(0).x);\n" +
+  "  return vec4(q, 0.0, 1.0);\n" +
+  "}\n"
+  let src = shader_source::ShaderSource::portable(body)
   sh_check(src.glsl() == body, "GLSL output must stay verbatim")
 
   // MSL checks
@@ -74,8 +76,8 @@ test "shader_portable_lint_catches_cross_backend_reserved_words_and_blocks_compi
 
   // 1. GLSL ES 3.00 reserved keyword `cast` (legal in Metal, fails on Linux/Android/WebGL2) must fail fast!
   let cast_body =
-    "vec4 invar_frag(vec2 uv) {\n  float cast = uv.x;\n  return vec4(cast, 0.0, 0.0, 1.0);\n}\n"
-  let cast_diags = ShaderSource::lint_portable(cast_body)
+  "vec4 invar_frag(vec2 uv) {\n  float cast = uv.x;\n  return vec4(cast, 0.0, 0.0, 1.0);\n}\n"
+  let cast_diags = shader_source::ShaderSource::lint_portable(cast_body)
   let cast_joined = cast_diags.join("; ")
   sh_check(
     cast_diags.length() == 2 &&
@@ -84,25 +86,25 @@ test "shader_portable_lint_catches_cross_backend_reserved_words_and_blocks_compi
     cast_diags[1].contains("line 3:"),
     "cast diagnostic must cite lines 2 and 3, got: \{cast_joined}",
   )
-  sh_check(ShaderSource::try_portable(cast_body) is Err(_), "try_portable must return Err for 'cast'")
+  sh_check(shader_source::ShaderSource::try_portable(cast_body) is Err(_), "try_portable must return Err for 'cast'")
   sh_check(CustomShader::compile_portable(cast_body) is Err(_), "compile_portable must reject lint-failing portable shader before calling host hook")
   sh_check(hook_called == 0, "host shader_create must not be called for lint-failing portable shader")
 
   // 2. MSL/HLSL/qualifier/matrix/single-scalar ivec hazards are all caught with line numbers.
   let multi_bad_body =
-    "// cast half matrix in comment must be ignored\n" +
-    "/* sample lerp in block comment\n" +
-    "   must be ignored too */\n" +
-    "vec2 helper(out vec2 p) {\n" +
-    "  mat2 m = mat2(1.0, 0.0, 0.0, 1.0);\n" +
-    "  ivec2 iv = ivec2(0);\n" +
-    "  float a = lerp(0.0, 1.0, p.x);\n" +
-    "  float device = a;\n" +
-    "  float point = device;\n" +
-    "  return p;\n" +
-    "}\n" +
-    "vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }\n"
-  let diags = ShaderSource::lint_portable(multi_bad_body)
+  "// cast half matrix in comment must be ignored\n" +
+  "/* sample lerp in block comment\n" +
+  "   must be ignored too */\n" +
+  "vec2 helper(out vec2 p) {\n" +
+  "  mat2 m = mat2(1.0, 0.0, 0.0, 1.0);\n" +
+  "  ivec2 iv = ivec2(0);\n" +
+  "  float a = lerp(0.0, 1.0, p.x);\n" +
+  "  float device = a;\n" +
+  "  float point = device;\n" +
+  "  return p;\n" +
+  "}\n" +
+  "vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }\n"
+  let diags = shader_source::ShaderSource::lint_portable(multi_bad_body)
   let joined = diags.join("\n")
   sh_check(joined.contains("line 4:") && joined.contains("'out'"), "must catch 'out' qualifier on line 4: \{joined}")
   sh_check(joined.contains("line 5:") && joined.contains("'mat2'"), "must catch 'mat2' on line 5: \{joined}")
@@ -112,24 +114,24 @@ test "shader_portable_lint_catches_cross_backend_reserved_words_and_blocks_compi
   sh_check(joined.contains("line 9:") && joined.contains("'point'"), "must catch HLSL keyword 'point' on line 9: \{joined}")
 
   // 3. Missing or invalid invar_frag entry point signatures are caught.
-  let no_entry = ShaderSource::lint_portable("float helper(float x) { return x * 2.0; }\n")
+  let no_entry = shader_source::ShaderSource::lint_portable("float helper(float x) { return x * 2.0; }\n")
   sh_check(!no_entry.is_empty() && no_entry.join("\n").contains("invar_frag"), "missing invar_frag must be flagged")
-  sh_check(!ShaderSource::lint_portable("vec4 invar_frag() { return vec4(1.0); }").is_empty(), "zero-arg invar_frag() must be flagged")
-  sh_check(!ShaderSource::lint_portable("vec4 invar_frag(float x) { return vec4(x); }").is_empty(), "wrong-type invar_frag(float) must be flagged")
-  sh_check(!ShaderSource::lint_portable("vec4 invar_frag(vec2 uv, float t) { return vec4(uv, t, 1.0); }").is_empty(), "2-arg invar_frag must be flagged")
+  sh_check(!shader_source::ShaderSource::lint_portable("vec4 invar_frag() { return vec4(1.0); }").is_empty(), "zero-arg invar_frag() must be flagged")
+  sh_check(!shader_source::ShaderSource::lint_portable("vec4 invar_frag(float x) { return vec4(x); }").is_empty(), "wrong-type invar_frag(float) must be flagged")
+  sh_check(!shader_source::ShaderSource::lint_portable("vec4 invar_frag(vec2 uv, float t) { return vec4(uv, t, 1.0); }").is_empty(), "2-arg invar_frag must be flagged")
 
   // 4. Clean portable shader (including local variable named `frac`, comments mentioning reserved words,
   //    and explicit 2-arg ivec2) passes lint and compiles via compile_portable.
   let clean_body =
-    "// cast half sample in comment\n" +
-    "const float PI = 3.14159;\n" +
-    "vec4 invar_frag(vec2 uv) {\n" +
-    "  ivec2 ij = ivec2(1, 2);\n" +
-    "  float frac = uv.x;\n" +
-    "  float shadow_val = mix(frac, uv.y, 0.5) + float(ij.x) * 0.0;\n" +
-    "  return vec4(shadow_val, fract(uv.y), PI * 0.1, 1.0);\n" +
-    "}\n"
-  let clean_diags = ShaderSource::lint_portable(clean_body)
+  "// cast half sample in comment\n" +
+  "const float PI = 3.14159;\n" +
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  ivec2 ij = ivec2(1, 2);\n" +
+  "  float frac = uv.x;\n" +
+  "  float shadow_val = mix(frac, uv.y, 0.5) + float(ij.x) * 0.0;\n" +
+  "  return vec4(shadow_val, fract(uv.y), PI * 0.1, 1.0);\n" +
+  "}\n"
+  let clean_diags = shader_source::ShaderSource::lint_portable(clean_body)
   let clean_joined = clean_diags.join("; ")
   sh_check(clean_diags.is_empty(), "clean portable shader must pass lint, got: \{clean_joined}")
   match CustomShader::compile_portable(clean_body) {
@@ -142,8 +144,8 @@ test "shader_portable_lint_catches_cross_backend_reserved_words_and_blocks_compi
 
   // 5. Explicit per_backend (even with identical translated strings or backend-specific keywords)
   //    and existing GpuPass::portable always pass straight to CustomShader::compile without lint interference.
-  let p_cast = ShaderSource::portable(cast_body)
-  let manual_same = ShaderSource::per_backend(msl=p_cast.msl(), glsl=p_cast.glsl(), hlsl=p_cast.hlsl())
+  let p_cast = shader_source::ShaderSource::portable(cast_body)
+  let manual_same = shader_source::ShaderSource::per_backend(msl=p_cast.msl(), glsl=p_cast.glsl(), hlsl=p_cast.hlsl())
   match CustomShader::compile(manual_same) {
     Some(sh) => {
       sh_check(hook_called == 2, "explicit per_backend must pass directly to host shader_create")
@@ -154,31 +156,31 @@ test "shader_portable_lint_catches_cross_backend_reserved_words_and_blocks_compi
 
   // 6. Comment between entry name and '(' AND preprocessor handling (#if 0 dead skip,
   //    conservative symbolic #ifdef/#if scanning, GLSL precision qualifier rejection).
-  let commented_entry = ShaderSource::lint_portable("vec4 invar_frag /* entry */ (vec2 uv) { return vec4(uv, 0.0, 1.0); }")
+  let commented_entry = shader_source::ShaderSource::lint_portable("vec4 invar_frag /* entry */ (vec2 uv) { return vec4(uv, 0.0, 1.0); }")
   sh_check(commented_entry.is_empty(), "commented entry signature must pass lint: " + commented_entry.join("; "))
-  let if0_src = ShaderSource::lint_portable("#if 0 // disabled\nfloat cast = 1.0;\n#endif\nvec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")
+  let if0_src = shader_source::ShaderSource::lint_portable("#if 0 // disabled\nfloat cast = 1.0;\n#endif\nvec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")
   sh_check(if0_src.is_empty(), "inactive #if 0 branch must not fail lint: " + if0_src.join("; "))
-  let if0_else_src = ShaderSource::lint_portable("#if 0\nfloat cast = 1.0;\n#else\nfloat double = 1.0;\n#endif\nvec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")
+  let if0_else_src = shader_source::ShaderSource::lint_portable("#if 0\nfloat cast = 1.0;\n#else\nfloat double = 1.0;\n#endif\nvec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")
   sh_check(!if0_else_src.is_empty() && if0_else_src.join("; ").contains("'double'"), "active #else branch with GLSL reserved 'double' must fail lint")
-  let ifdef_else_entry = ShaderSource::lint_portable("#ifdef OPTIONAL_TINT\nconst float gain = 0.5;\n#else\nvec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }\n#endif\n")
+  let ifdef_else_entry = shader_source::ShaderSource::lint_portable("#ifdef OPTIONAL_TINT\nconst float gain = 0.5;\n#else\nvec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }\n#endif\n")
   sh_check(ifdef_else_entry.is_empty(), "entry under #else of symbolic #ifdef must pass lint: " + ifdef_else_entry.join("; "))
-  let macro_zero_else = ShaderSource::lint_portable("#define FEATURE 0\n#if FEATURE\nfloat harmless = 0.0;\n#else\nfloat cast = 1.0;\n#endif\nvec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }\n")
+  let macro_zero_else = shader_source::ShaderSource::lint_portable("#define FEATURE 0\n#if FEATURE\nfloat harmless = 0.0;\n#else\nfloat cast = 1.0;\n#endif\nvec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }\n")
   sh_check(!macro_zero_else.is_empty() && macro_zero_else.join("; ").contains("'cast'"), "symbolic #if/#else branch with 'cast' must be flagged")
-  let gles_branch = ShaderSource::lint_portable("#ifdef GL_ES\n#define DRAW_GL 1\n#else\n#define DRAW_GL 0\n#endif\nvec4 invar_frag(vec2 uv) {\n#if DRAW_GL\n  float cast = uv.x;\n#endif\n  return vec4(uv, 0.0, 1.0);\n}\n")
+  let gles_branch = shader_source::ShaderSource::lint_portable("#ifdef GL_ES\n#define DRAW_GL 1\n#else\n#define DRAW_GL 0\n#endif\nvec4 invar_frag(vec2 uv) {\n#if DRAW_GL\n  float cast = uv.x;\n#endif\n  return vec4(uv, 0.0, 1.0);\n}\n")
   sh_check(!gles_branch.is_empty() && gles_branch.join("; ").contains("'cast'"), "symbolic #if DRAW_GL branch with 'cast' must be flagged")
-  let highp_entry = ShaderSource::lint_portable("vec4 invar_frag(highp vec2 uv) { return vec4(uv, 0.0, 1.0); }")
+  let highp_entry = shader_source::ShaderSource::lint_portable("vec4 invar_frag(highp vec2 uv) { return vec4(uv, 0.0, 1.0); }")
   sh_check(!highp_entry.is_empty() && highp_entry.join("; ").contains("'highp'"), "GLSL precision qualifier highp must be flagged for MSL/HLSL")
 
   // 7. Phantom invar_frag call inside helper (not a top-level definition), forward declaration only, and empty portable body must fail lint.
-  let phantom_call = ShaderSource::lint_portable("vec4 helper(vec2 uv) { return invar_frag(uv); }")
+  let phantom_call = shader_source::ShaderSource::lint_portable("vec4 helper(vec2 uv) { return invar_frag(uv); }")
   sh_check(!phantom_call.is_empty(), "calling invar_frag without defining it must fail lint")
-  let proto_only = ShaderSource::lint_portable("vec4 invar_frag(vec2 uv);")
+  let proto_only = shader_source::ShaderSource::lint_portable("vec4 invar_frag(vec2 uv);")
   sh_check(!proto_only.is_empty(), "forward declaration without body must fail lint")
-  let empty_portable = ShaderSource::lint_portable("")
+  let empty_portable = shader_source::ShaderSource::lint_portable("")
   sh_check(!empty_portable.is_empty(), "empty portable shader must fail lint")
 
   // 8. 3-field ShaderSource struct literal construction stays source-compatible.
-  let lit = ShaderSource::{ msl_src: "", glsl_src: "", hlsl_src: "" }
+  let lit = shader_source::ShaderSource::{ msl_src: "", glsl_src: "", hlsl_src: "" }
   sh_check(lit.glsl() == "", "3-field literal stays source-compatible")
 
   shader_clear_all()
@@ -230,7 +232,7 @@ test "shader_compile_run_ping_pong_and_lifecycle" {
     },
   )
 
-  let src = ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")
+  let src = shader_source::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")
 
   // Failed compile returns None and leaks 0 live shaders
   fail_next_create[0] = true
@@ -309,7 +311,7 @@ test "shader_view_emits_kind4_layer_and_unmount_cleans_up" {
       let _ = root.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(120.0))).show(
         fn() { show.get() },
         fn(v : view::View) {
-          let sh = match CustomShader::compile(ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(1.0); }")) {
+          let sh = match CustomShader::compile(shader_source::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(1.0); }")) {
             Some(s) => s
             None => panic("compile failed")
           }
@@ -364,7 +366,7 @@ test "shader_view_emits_kind4_layer_and_unmount_cleans_up" {
   sh_check(shader_live_count() == 1 && shader_target_live_count() == 1, "1 shader & 1 target live while mounted")
   // Repeated target runs reuse the same stable virtual URI (zero per-frame images_said allocations)
   let said_before = images_said.length()
-  let sh2 = match CustomShader::compile(ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(1.0); }")) {
+  let sh2 = match CustomShader::compile(shader_source::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(1.0); }")) {
     Some(s) => s
     None => panic("sh2 compile failed")
   }
@@ -413,7 +415,7 @@ test "shader_run_emits_scoped_partial_damage_instead_of_full_window" {
         fn() { ready.get() },
         fn(p : view::View) {
           let _ = p.width(view::Live::Is(Some(800.0))).height(view::Live::Is(Some(600.0))).box(fn(card : view::View) {
-            let sh = match CustomShader::compile(ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")) {
+            let sh = match CustomShader::compile(shader_source::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")) {
               Some(s) => s
               None => panic("compile failed")
             }
@@ -495,7 +497,7 @@ test "shader_view_inside_perspective_3d_propagates_scoped_damage_and_skips_idle_
           let _ = outer.box(fn(card : view::View) {
             card.over_xy(10.0, 10.0).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
             perspective_3d(card, fn() { Perspective3D::of(rotate_x=0.3, perspective=500.0) })
-            let sh = match CustomShader::compile(ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")) {
+            let sh = match CustomShader::compile(shader_source::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")) {
               Some(s) => s
               None => panic("compile failed")
             }
@@ -583,7 +585,7 @@ test "shader_run_routes_dirty_tex_to_owning_window_without_leaking_to_other_wind
     fn(_id : Int) -> Unit { () },
     fn(_sid : Int, _lid : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _tids : FixedArray[Int], _nt : Int, _flags : Int) -> Bool { true },
   )
-  let sh = match CustomShader::compile(ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")) {
+  let sh = match CustomShader::compile(shader_source::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")) {
     Some(s) => s
     None => panic("compile failed")
   }
@@ -708,46 +710,46 @@ test "shader_target_read_rgba_and_encode_png_roundtrip_and_guards" {
 
 test "shader_v19_portable_translator_hlsl_parity" {
   let g1 =
-    "vec4 invar_frag(vec2 uv) {\n" +
-    "  vec2 z = vec2(uv.x, uv.y);\n" +
-    "  return vec4(-0.5, 0.25, z.x, z.y);\n" +
-    "}\n"
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec2 z = vec2(uv.x, uv.y);\n" +
+  "  return vec4(-0.5, 0.25, z.x, z.y);\n" +
+  "}\n"
   let h1 =
-    "float4 invar_frag(float2 uv) {\n" +
-    "  float2 z = _iv_v2(uv.x, uv.y);\n" +
-    "  return _iv_v4(-0.5, 0.25, z.x, z.y);\n" +
-    "}\n"
+  "float4 invar_frag(float2 uv) {\n" +
+  "  float2 z = _iv_v2(uv.x, uv.y);\n" +
+  "  return _iv_v4(-0.5, 0.25, z.x, z.y);\n" +
+  "}\n"
   let g2 =
-    "const float H_BIAS = 1.0;\n" +
-    "float v19_wrap(float x) {\n" +
-    "  float m = mod(x + 2.0, 2.0);\n" +
-    "  return mix(m, fract(m), 0.0);\n" +
-    "}\n" +
-    "vec4 invar_frag(vec2 uv) {\n" +
-    "  vec4 p = invar_tex0(uv);\n" +
-    "  float unit_inv = inversesqrt(1.0);\n" +
-    "  float ang = atan(0.0, 1.0);\n" +
-    "  float g = uv.y < 0.5 ? (v19_wrap(p.g + invar_u(0).x) * unit_inv + ang) : p.a;\n" +
-    "  return vec4(p.r + H_BIAS, g, p.b, 1.0);\n" +
-    "}\n"
+  "const float H_BIAS = 1.0;\n" +
+  "float v19_wrap(float x) {\n" +
+  "  float m = mod(x + 2.0, 2.0);\n" +
+  "  return mix(m, fract(m), 0.0);\n" +
+  "}\n" +
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec4 p = invar_tex0(uv);\n" +
+  "  float unit_inv = inversesqrt(1.0);\n" +
+  "  float ang = atan(0.0, 1.0);\n" +
+  "  float g = uv.y < 0.5 ? (v19_wrap(p.g + invar_u(0).x) * unit_inv + ang) : p.a;\n" +
+  "  return vec4(p.r + H_BIAS, g, p.b, 1.0);\n" +
+  "}\n"
   let h2 =
-    "static const float H_BIAS = 1.0;\n" +
-    "float v19_wrap(float x) {\n" +
-    "  float m = invar_mod(x + 2.0, 2.0);\n" +
-    "  return mix(m, fract(m), 0.0);\n" +
-    "}\n" +
-    "float4 invar_frag(float2 uv) {\n" +
-    "  float4 p = invar_tex0(uv);\n" +
-    "  float unit_inv = rsqrt(1.0);\n" +
-    "  float ang = atan2(0.0, 1.0);\n" +
-    "  float g = uv.y < 0.5 ? (v19_wrap(p.g + invar_u(0).x) * unit_inv + ang) : p.a;\n" +
-    "  return _iv_v4(p.r + H_BIAS, g, p.b, 1.0);\n" +
-    "}\n"
-  match ShaderSource::try_portable(g1) {
+  "static const float H_BIAS = 1.0;\n" +
+  "float v19_wrap(float x) {\n" +
+  "  float m = invar_mod(x + 2.0, 2.0);\n" +
+  "  return mix(m, fract(m), 0.0);\n" +
+  "}\n" +
+  "float4 invar_frag(float2 uv) {\n" +
+  "  float4 p = invar_tex0(uv);\n" +
+  "  float unit_inv = rsqrt(1.0);\n" +
+  "  float ang = atan2(0.0, 1.0);\n" +
+  "  float g = uv.y < 0.5 ? (v19_wrap(p.g + invar_u(0).x) * unit_inv + ang) : p.a;\n" +
+  "  return _iv_v4(p.r + H_BIAS, g, p.b, 1.0);\n" +
+  "}\n"
+  match shader_source::ShaderSource::try_portable(g1) {
     Ok(src1) => sh_check(src1.hlsl() == h1, "V19 pass 1 HLSL translator output mismatch")
     Err(es) => sh_check(false, "V19 pass 1 failed lint_portable: " + es.join("; "))
   }
-  match ShaderSource::try_portable(g2) {
+  match shader_source::ShaderSource::try_portable(g2) {
     Ok(src2) => sh_check(src2.hlsl() == h2, "V19 pass 2 HLSL translator output mismatch")
     Err(es) => sh_check(false, "V19 pass 2 failed lint_portable: " + es.join("; "))
   }

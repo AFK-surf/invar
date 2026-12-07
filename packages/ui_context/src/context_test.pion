@@ -1,0 +1,53 @@
+// Standalone unit tests for `ui_context::Context[T]` (pure `view::Tree`, zero `ui` dependency).
+
+import "signals"
+import "view"
+
+fn uc_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("ui_context_test failed: " + msg)
+  }
+}
+
+test "ui_context: default fallback, nested override, reactive provide_by, portal inheritance, and zero leaks" {
+  let theme : Context[String] = Context::new(fn() { "light" }, same=fn(a, b) { a == b })
+  let dark = signals::signal(false)
+  let leaf_seen : signals::Ref[String] = signals::ref_new("")
+  let portal_seen : signals::Ref[String] = signals::ref_new("")
+
+  let t = view::Tree::new(fn(root : view::View) {
+    uc_assert(theme.try_untracked(root) is None, "root has no provider before provide")
+    uc_assert(theme.untracked(root) == "light", "root falls back to default")
+
+    let anchor_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    root.box(fn(panel : view::View) {
+      theme.provide_by(panel, fn() { if dark.get() { "dark" } else { "light" } })
+      anchor_ref.v = Some(panel)
+      let _ = panel.box(fn(leaf : view::View) {
+        let _ = leaf.reacts(fn() { theme.get(leaf) }, fn(v) { leaf_seen.v = v })
+      })
+    })
+
+    // Portal mounted at root inherits logically from `panel`
+    let _ = root.box(fn(portal : view::View) {
+      match anchor_ref.v {
+        Some(a) => portal.inherit_context_from(a)
+        None => panic("missing anchor")
+      }
+      let _ = portal.reacts(fn() { theme.get(portal) }, fn(v) { portal_seen.v = v })
+    })
+  })
+
+  t.frame(100.0, 100.0)
+  uc_assert(leaf_seen.v == "light" && portal_seen.v == "light", "initial reactive values")
+  let c1 = theme.debug_counts()
+  uc_assert(c1.0 == 1 && c1.1 == 1, "exactly 1 tree and 1 slot")
+
+  dark.set(true)
+  t.frame(100.0, 100.0)
+  uc_assert(leaf_seen.v == "dark" && portal_seen.v == "dark", "reactive update crosses portal")
+
+  t.dispose()
+  let c2 = theme.debug_counts()
+  uc_assert(c2.0 == 0 && c2.1 == 0, "post-dispose zero leaks")
+}

@@ -1,0 +1,9 @@
+[package]
+name = "ui_context"
+version = "0.1.0"
+
+license = "MIT"
+[dependencies]
+collections = { path = "../collections" }
+signals = { path = "../signals" }
+view = { path = "../view" }
