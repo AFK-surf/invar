@@ -612,6 +612,8 @@ static void test_mac_latency_type_and_looked_at(MBView *v0) {
   int saved_settle = settle;
   const char *saved_record = record_dir;
   const char *saved_shot = shot_path;
+  bool saved_down_dragged = down_dragged;
+  bool saved_last_down_dragged = last_down_dragged;
 
   the_view = v0;
   mb_cb.pointer = lat_test_pointer_cb;
@@ -626,13 +628,14 @@ static void test_mac_latency_type_and_looked_at(MBView *v0) {
   lat_focus_for_type();
   CHECK(v0.window.firstResponder == v0);
   CHECK(lat_ptr_count >= 2);
-  // Down (kind 0) followed by Up (kind 2) at the target point.
-  BOOL saw_down = NO, saw_up = NO;
+  // Down (kind 0) strictly before Up (kind 2) at the target point.
+  int down_idx = -1, up_idx = -1;
   for (int i = 0; i < lat_ptr_count && i < 8; i++) {
-    if (lat_ptr_kinds[i] == 0 && fabs(lat_ptr_xs[i] - 123.5) < 0.01 && fabs(lat_ptr_ys[i] - 45.25) < 0.01) saw_down = YES;
-    if (lat_ptr_kinds[i] == 2 && fabs(lat_ptr_xs[i] - 123.5) < 0.01 && fabs(lat_ptr_ys[i] - 45.25) < 0.01) saw_up = YES;
+    if (down_idx < 0 && lat_ptr_kinds[i] == 0 && fabs(lat_ptr_xs[i] - 123.5) < 0.01 && fabs(lat_ptr_ys[i] - 45.25) < 0.01)
+      down_idx = i;
+    if (lat_ptr_kinds[i] == 2 && fabs(lat_ptr_xs[i] - 123.5) < 0.01 && fabs(lat_ptr_ys[i] - 45.25) < 0.01) up_idx = i;
   }
-  CHECK(saw_down && saw_up);
+  CHECK(down_idx >= 0 && up_idx > down_idx);
 
   // 2. Already-focused field (`imeActive == YES`): `lat_focus_for_type` ensures first responder
   //    without clicking `(lat_x, lat_y)` (prevents bare `latency type` from clicking window center and blurring).
@@ -679,6 +682,8 @@ static void test_mac_latency_type_and_looked_at(MBView *v0) {
   settle = saved_settle;
   record_dir = saved_record;
   shot_path = saved_shot;
+  down_dragged = saved_down_dragged;
+  last_down_dragged = saved_last_down_dragged;
   screens_asleep = saved_asleep;
   window_seen = saved_seen;
   win_active = saved_win_active;

@@ -249,6 +249,7 @@ static int lat_env(const char *name, int dflt) {
 
 // Ensure `the_view` is first responder before `type` mode injects keys, and tap `(lat_x, lat_y)`
 // when no field currently holds IME focus so both `latency type <target>` and `tap <target>; latency type` work.
+// Targets Invar canvas fields (`MBView`), not embedded native `WKWebView` pages.
 static void lat_focus_for_type(void) {
   if (!the_view) return;
   if (the_view.window) [the_view.window makeFirstResponder:the_view];
