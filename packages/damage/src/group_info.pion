@@ -391,6 +391,9 @@ fn Damage::bands_changed(
           let first = b.first + at.seg_by.to_int()
           // (only those drawn: another's pieces may be nowhere in the frame)
           let drawn = b.at >= from && b.at < to
+          if drawn {
+            self.band_work += b.n * 4
+          }
           if drawn && (first < 0 || !same_pieces(prev, seg_old, n_old, inst, seg, count, first, b.n)) {
             any[0] = true
             match into {

@@ -274,6 +274,8 @@ pub struct Damage {
   /// Whether the pieces after the shapes of the frame Damage::changed compares are those of the kept frame
   /// (same_tail_into), worked out only once a header asks it (Damage::head_same): -1 not yet, 0 no, 1 yes.
   mut tail_known : Int
+  /// How many numbers of pieces the headers' bands of that frame were compared by, as a share of the pieces whole.
+  mut band_work : Int
 }
 
 /// Nothing presented yet: the next frame is drawn whole.
@@ -345,6 +347,7 @@ pub fn Damage::new() -> Damage {
     diff_whole: false,
     diff_shapes: false,
     tail_known: -1,
+    band_work: 0,
   }
 }
 
@@ -1726,15 +1729,6 @@ fn pieces_from(a : FixedArray[Float], count : Int) -> Int {
   d
 }
 
-/// How Damage::changed orders its asking of the pieces after the shapes.
-struct TailOrder {
-  /// Tests only: compared first, every frame, and the kept frame copied whole where not all the same (as before
-  /// Damage::head_same asked the bands first): the reference the frames compared are held to.
-  mut eager : Bool
-}
-
-let tail_order : TailOrder = TailOrder::{ eager: false }
-
 /// Whether the pieces after the shapes of `inst` (from `seg` of `count`) are all those of the kept frame `prev` (from
 /// `seg_old` of `n_old`): same_tail_into, worked out once for the frame Damage::changed compares (`tail_known`).
 fn Damage::tail_same(
@@ -1755,8 +1749,9 @@ fn Damage::tail_same(
 /// Whether header unit `k` of `inst`, its numbers those of unit `k_old` of the kept frame `prev`, draws what it drew:
 /// nothing of its groups set or let go since, and the pieces after the shapes all the same or none of its bands'
 /// pieces changed. The bands are asked first, as they are far fewer than the pieces after the shapes (most frames'
-/// headers hold no band whose pieces changed); the pieces whole only where one changed (Damage::tail_same, once a
-/// frame).
+/// headers hold no band whose pieces changed); the pieces whole only where one changed, or once the bands asked come to
+/// as many numbers as the pieces whole (`band_work`: headers sharing one path, or no pieces at all), once a frame
+/// (Damage::tail_same).
 fn Damage::head_same(
   self : Damage,
   prev : FixedArray[Float],
@@ -1768,15 +1763,20 @@ fn Damage::head_same(
   seg : Int,
   count : Int,
 ) -> Bool {
-  if tail_order.eager {
-    // (the reference: the pieces compared first, as before)
-    return self.group_same(prev, k_old) &&
-    (self.tail_known == 1 || !self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, None))
-  }
   if !self.group_same(prev, k_old) {
     return false
   }
-  if self.tail_known == 1 || !self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, None) {
+  if self.tail_known == 1 {
+    return true
+  }
+  // (the headers' bands asked so far as many numbers as the pieces whole, or more: the pieces compared once, so that
+  // no frame asks more than about twice what comparing them first did, however many headers share the same pieces or
+  // however few the pieces are)
+  if self.tail_known < 0 && self.band_work >= (count - seg) * inst_size && self.tail_same(prev, seg_old, n_old, inst, seg, count) {
+    return true
+  }
+  self.band_work += inst_size
+  if !self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, None) {
     return true
   }
   self.tail_same(prev, seg_old, n_old, inst, seg, count)
@@ -1862,9 +1862,7 @@ fn Damage::changed(
   let diffs = self.scratch_diff
   diffs.clear()
   self.tail_known = -1
-  if tail_order.eager {
-    let _ = self.tail_same(prev, seg_old, n_old, inst, seg, count)
-  }
+  self.band_work = 0
   let dirty_tids = self.dirty_tids
   let has_dirty_tids = !dirty_tids.is_empty()
   let was = dmg_was
@@ -1988,7 +1986,7 @@ fn Damage::changed(
     // (all compared, and the pieces after them the same: Damage::keep need copy only those that differ; not compared:
     // those shapes that differ and the pieces whole)
     self.diff_whole = !whole[0] && self.tail_known == 1 && count == n_old
-    self.diff_shapes = !whole[0] && count == n_old && !tail_order.eager
+    self.diff_shapes = !whole[0] && count == n_old
   } else {
     let least = if seg < seg_old { seg } else { seg_old }
     let mut head = 0
@@ -2476,6 +2474,7 @@ fn Damage::clone_state(self : Damage) -> Damage {
     diff_whole: false,
     diff_shapes: false,
     tail_known: -1,
+    band_work: 0,
   }
 }
 

@@ -1,6 +1,6 @@
 // The pieces after the shapes asked only where a header needs them (Damage::head_same, Damage::tail_same) and the kept
 // frame copied as its shapes that differ and its pieces whole (Damage::keep's `diff_shapes`): held, frame by frame and
-// bit by bit, to the order before them (`tail_order.eager`: the pieces compared first, every frame).
+// bit by bit, to the order before them (Damage::ref_next, perf95_ref_test.pion: the pieces compared first, every frame).
 
 fn t95_check(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -298,13 +298,19 @@ test "perf95: pieces asked only where a header needs them, the kept frame copied
       let count = a.length() / inst_size
       let la = copy_frame(a)
       let ea = copy_frame(a)
-      tail_order.eager = false
+      let n_before = lazy.n
+      let seg_before = lazy.kept_seg
       let got = lazy.next(la, count, 1600.0, 1200.0, 2.0, 1.0, 1.0, 1.0, groups~)
       let skipped = lazy.tail_known < 0
-      let whole_tail = lazy.diff_shapes
-      tail_order.eager = true
-      let want = eager.next(ea, count, 1600.0, 1200.0, 2.0, 1.0, 1.0, 1.0, groups~)
-      tail_order.eager = false
+      let want = eager.ref_next(ea, count, 1600.0, 1200.0, 2.0, 1.0, 1.0, 1.0, groups~)
+      // (kept as the shapes that differ and the pieces whole: the frame given, flat, compared in full, the pieces never
+      // asked, the frame kept: every number of it as given, to the bit)
+      if !groups && skipped && lazy.why() == 0 && got.length() > 0 && count == n_before && lazy.seg_now == seg_before {
+        copied_whole_tail += 1
+        for j in 0..<(count * inst_size) {
+          t95_check(lazy.prev[j].reinterpret_as_int() == la[j].reinterpret_as_int(), at + ": kept whole, number " + j.to_string())
+        }
+      }
       if !skipped && lazy.why() == 0 && got.length() > 0 {
         asked_in_part += 1
       }
@@ -315,22 +321,23 @@ test "perf95: pieces asked only where a header needs them, the kept frame copied
           lazy_asked += 1
         }
       }
-      if eager.tail_known == 1 {
+      // (the reference's pieces alike in number but not to the bit, noted for its keep)
+      if eager.diff_whole || eager.why() == 0 {
         for k in eager.scratch_diff {
-          if k >= eager.seg_now {
+          if k >= eager.seg_now && eager.seg_now >= 0 {
             tail_moved += 1
             break
           }
         }
       }
-      if whole_tail {
-        copied_whole_tail += 1
-      }
       t95_same(lazy, eager, got, want, at)
       // (what is hidden, as each shows it)
       let (lp, ls) = lazy.occlude(la, count, 1600.0, 1200.0)
       let (ep, es) = eager.occlude(ea, count, 1600.0, 1200.0)
-      t95_check(lp.length() == ep.length() && ls == es, at + ": occluded")
+      t95_check(ls == es && lp.length() >= ls * inst_size && ep.length() >= es * inst_size, at + ": as many shown")
+      for j in 0..<(ls * inst_size) {
+        t95_check(lp[j].reinterpret_as_int() == ep[j].reinterpret_as_int(), at + ": shown number " + j.to_string())
+      }
     }
   }
   // (each way of it met: pieces never asked, asked, copied whole, and alike in number but not to the bit)
@@ -379,4 +386,44 @@ test "perf95: a still header's band compared once its pieces differ, the pieces 
   q[180 + 2] = (0.0 / 0.0).to_float()
   t95_check(d.next(q, 4, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true).length() == 1, "NaN drawn")
   t95_check(d.next(copy_frame(q), 4, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true).length() == 1, "NaN drawn again")
+}
+
+/// `heads` still headers of group 9 (a band of `pieces` pieces from its header's 0), then `tail` instances of pieces.
+fn t95_shared(heads : Int, pieces : Int, tail : Int) -> (Damage, FixedArray[Float], Int) {
+  let n = 1 + heads + tail
+  let a = make_floats(n * inst_size, f0)
+  a[2] = 400.0
+  a[3] = 300.0
+  for i in 0..<heads {
+    let o = (1 + i) * inst_size
+    a[o + 1] = Float::from_int(i * 2)
+    a[o + 5] = 13.0
+    a[o + 12] = 9.0
+    a[o + 14] = 1.0
+  }
+  for t in 0..<tail {
+    a[(1 + heads + t) * inst_size + 5] = f12
+  }
+  let g = mk_frame([(50.0, 50.0, 30.0, 8.0, 11)])
+  g[12] = 0.0
+  g[13] = Float::from_int(pieces)
+  let d = Damage::new()
+  d.group_set(9, g, 1)
+  let _ = d.next(a, n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  (d, a, n)
+}
+
+test "perf95: headers never ask their bands more than about the pieces whole, none where there are none" {
+  // 128 still headers and no pieces after the shapes: the pieces (none) answer at once, no band asked
+  let (d, a, n) = t95_shared(128, 0, 0)
+  a[0] = 1.0
+  let _ = d.next(a, n, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_check(d.tail_known == 1 && d.band_work == 0, "no pieces: compared at once, no band asked")
+  // 128 still headers sharing one path of 96 pieces in 16 instances: the bands asked until they come to the pieces
+  // whole, then the pieces compared once and the rest answered by them
+  let (e, b, m) = t95_shared(128, 96, 16)
+  b[0] = 1.0
+  let _ = e.next(b, m, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  t95_check(e.tail_known == 1, "shared path: the pieces compared")
+  t95_check(e.band_work <= 2 * 16 * inst_size + 96 * 4 + inst_size, "shared path: bands asked " + e.band_work.to_string())
 }

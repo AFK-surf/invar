@@ -161,3 +161,49 @@ bench "damage tail flat type 4000" {
     black_box(tb_next(d, black_box(a), n, groups=false)) |> ignore
   }
 }
+
+/// `heads` still headers of one group (a band of `pieces` pieces from its header's 0, as one path every header
+/// shares), then `tail` instances of pieces.
+fn tb_shared(heads : Int, pieces : Int, tail : Int) -> (Damage, FixedArray[Float], Int) {
+  let n = 1 + heads + tail
+  let a = make_floats(n * inst_size, f0)
+  tb_put(a, 0, 0.0, 0.0, tb_w, tb_h, 0)
+  for i in 0..<heads {
+    let o = (1 + i) * inst_size
+    a[o + 1] = Float::from_int(i * 6)
+    a[o + 5] = 13.0
+    a[o + 12] = 9.0
+    a[o + 14] = 1.0
+  }
+  for t in 0..<tail {
+    let o = (1 + heads + t) * inst_size
+    for j in 0..<inst_size {
+      a[o + j] = Float::from_int((t * 5 + j) % 13) * 0.05
+    }
+    a[o + 5] = f12
+  }
+  let g = make_floats(inst_size, f0)
+  tb_put(g, 0, 10.0, 0.0, 40.0, 4.0, 11)
+  g[12] = 0.0
+  g[13] = Float::from_int(pieces)
+  let d = Damage::new()
+  d.group_set(9, g, 1)
+  let _ = tb_next(d, a, n)
+  (d, a, n)
+}
+
+bench "damage tail none 128 heads" {
+  // (no pieces after the shapes at all, 128 still headers)
+  let (d, a, n) = tb_shared(128, 0, 0)
+  bench_loop {
+    black_box(tb_next(d, black_box(a), n)) |> ignore
+  }
+}
+
+bench "damage tail shared path 128 heads" {
+  // (128 still headers drawing one path of 96 pieces, 16 instances of them)
+  let (d, a, n) = tb_shared(128, 96, 16)
+  bench_loop {
+    black_box(tb_next(d, black_box(a), n)) |> ignore
+  }
+}
