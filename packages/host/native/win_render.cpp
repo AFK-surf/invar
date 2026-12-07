@@ -4713,10 +4713,24 @@ static ID3D11Buffer *segs_buf;
 static ID3D11ShaderResourceView *segs_srv;
 static size_t segs_cap;
 
+static uint32_t dxgi3_trim_count = 0;
+
 // What drawing holds beyond the frames given back (a window minimized or hidden: win_app.c): glass's levels,
 // transient shape-segment & layer vertex buffers, every hidden/minimized window's canvas/vbuf/swapchain, and
-// IDXGIDevice3::Trim() once no window remains visible on screen. All resources rebuild lazily on the next draw.
-void mb_render_trim(void) {
+// IDXGIDevice3::Trim() once no window remains visible on screen. `hiding_hwnd` (if non-NULL) is treated as hidden
+// even when WS_VISIBLE has not been cleared yet (Win32 sends WM_SHOWWINDOW(FALSE) before clearing WS_VISIBLE).
+void mb_render_trim_window(void *hiding_hwnd) {
+  if (ctx) {
+    // Unbind transient IA/VS/PS/OM slots before releasing COM pointers so D3D11 drops its internal references
+    // immediately instead of holding GPU memory until the next frame rebinds those slots.
+    ID3D11Buffer *null_vb[1] = {NULL};
+    UINT zero_stride[1] = {0}, zero_off[1] = {0};
+    ctx->IASetVertexBuffers(0, 1, null_vb, zero_stride, zero_off);
+    ID3D11ShaderResourceView *null_srvs[8] = {};
+    ctx->PSSetShaderResources(0, 8, null_srvs);
+    ctx->VSSetShaderResources(0, 8, null_srvs);
+    ctx->OMSetRenderTargets(0, NULL, NULL);
+  }
   glass_free();
   blur_layers_release();
   glass_idle_frames = 0;
@@ -4732,7 +4746,6 @@ void mb_render_trim(void) {
     rw = &render_wins[k];
     if (!target_hwnd) {
       if (is_offscreen_mode && k == 0) {
-        if (ctx) ctx->OMSetRenderTargets(0, NULL, NULL);
         ensure_canvas(0, 0);
         if (vbuf) vbuf->Release(), vbuf = NULL;
         vbuf_cap = 0;
@@ -4741,7 +4754,7 @@ void mb_render_trim(void) {
       }
       continue;
     }
-    int hidden = !IsWindowVisible(target_hwnd);
+    int hidden = (hiding_hwnd && target_hwnd == (HWND)hiding_hwnd) || !IsWindowVisible(target_hwnd);
     int iconic = IsIconic(target_hwnd) != 0;
     if (!hidden && !iconic) {
       any_visible = 1;
@@ -4788,13 +4801,21 @@ void mb_render_trim(void) {
   rw = back;
   if (dcomp && any_trimmed) dcomp->Commit();
   if (!any_visible && dev) {
-    if (ctx) ctx->Flush();
+    if (ctx) {
+      ctx->OMSetRenderTargets(0, NULL, NULL);
+      ctx->Flush();
+    }
     IDXGIDevice3 *dxgi3 = NULL;
     if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice3), (void **)&dxgi3)) && dxgi3) {
       dxgi3->Trim();
+      dxgi3_trim_count++;
       dxgi3->Release();
     }
   }
+}
+
+void mb_render_trim(void) {
+  mb_render_trim_window(NULL);
 }
 
 static void post_pass(level *src, int sw, int sh, level *dst, int w, int h, int mode, float sg, float dx, float dy) {

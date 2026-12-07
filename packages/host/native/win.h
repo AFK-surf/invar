@@ -66,6 +66,7 @@ void mb_render_use(int wid);
 void mb_render_forget(int wid);
 // what drawing holds beyond its frames given back (a window minimized or hidden), made again as it draws
 void mb_render_trim(void);
+void mb_render_trim_window(void *hiding_hwnd);
 // transparent ground for a borderless/composed child window (no redirection bitmap); 0 opaque (default)
 void mb_render_set_clear(int wid, int on);
 // 1 when window `wid` presents via DirectComposition (swap chain above GDI redirection surface), 0 on HWND swap-chain fallback

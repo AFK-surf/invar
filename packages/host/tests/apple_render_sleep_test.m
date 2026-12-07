@@ -861,18 +861,30 @@ int main(void) {
     }
     printf("apple_render_sleep_test: persistent_oom_exponential_backoff ok\n");
 
-    // 10. Wave G5 zero GPU residency on trim + mb_render_forget() monotonic ad_rb_epoch:
+    // 10. Wave G5 zero GPU residency on trim + mb_render_forget() monotonic win_ad_rb_epoch:
     {
       shown_ok = 0;
       mb_render_set_size(400, 300, 2.0);
       mb_host_render_dirty(0, 0, 400, 300);
       mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
       present_drain();
+      size_t gpu_before = 0;
+      if (canvas) gpu_before += (size_t)canvas.allocatedSize;
+      for (int i = 0; i < 3; i++) if (bufs[i]) gpu_before += (size_t)bufs[i].allocatedSize;
+      for (int i = 0; i < 4; i++) if (lv[i]) gpu_before += (size_t)lv[i].allocatedSize;
+      for (int i = 0; i < MB_GLASS_SLOTS; i++) if (slot_bt[i]) gpu_before += (size_t)slot_bt[i].allocatedSize;
       CHECK(bufs[0] != nil || bufs[1] != nil || bufs[2] != nil);
+      CHECK(gpu_before > 0);
       mb_render_trim();
+      size_t gpu_after = 0;
+      if (canvas) gpu_after += (size_t)canvas.allocatedSize;
       for (int i = 0; i < 3; i++) {
         CHECK(bufs[i] == nil && buf_cap[i] == 0);
+        if (bufs[i]) gpu_after += (size_t)bufs[i].allocatedSize;
       }
+      for (int i = 0; i < 4; i++) if (lv[i]) gpu_after += (size_t)lv[i].allocatedSize;
+      for (int i = 0; i < MB_GLASS_SLOTS; i++) if (slot_bt[i]) gpu_after += (size_t)slot_bt[i].allocatedSize;
+      CHECK(gpu_after == 0);
       int any_pool = 0;
       os_unfair_lock_lock(&present_mu);
       for (int i = 0; i < MB_POOL; i++) {
@@ -887,13 +899,17 @@ int main(void) {
       CHECK(inflight_drain_bounded(3, 3000) == 1);
       CHECK(canvas_ok == 1 && canvas_as_whole());
 
-      // mb_render_forget() must preserve monotonic ad_rb_epoch across slot reuse.
-      unsigned ep0 = atomic_load(&render_wins[1].ad_rb_epoch);
-      atomic_store(&render_wins[1].ad_rb_epoch, ep0 + 7);
+      // mb_render_forget() keeps win_ad_rb_epoch monotonic outside MBRenderWin so late handlers never match.
+      unsigned ep_captured = atomic_load(&win_ad_rb_epoch[1]);
+      atomic_store(&win_ad_rb_epoch[1], ep_captured + 7);
+      unsigned ep_before_forget = atomic_load(&win_ad_rb_epoch[1]);
       mb_render_forget(1);
-      CHECK(atomic_load(&render_wins[1].ad_rb_epoch) == ep0 + 8);
+      CHECK(atomic_load(&win_ad_rb_epoch[1]) == ep_before_forget + 1);
+      CHECK(atomic_load(&win_ad_rb_epoch[1]) != ep_captured);
+      CHECK(atomic_load(&win_ad_rb_epoch[1]) != ep_before_forget);
+      printf("apple_render_sleep_test: wave_g5_trim_and_forget_ad_rb_epoch ok (reclaimed=%.1f KB -> 0 KB)\n",
+             (double)gpu_before / 1024.0);
     }
-    printf("apple_render_sleep_test: wave_g5_trim_and_forget_ad_rb_epoch ok\n");
   }
   if (!failed) printf("apple_render_sleep_test: OK\n");
   return failed;

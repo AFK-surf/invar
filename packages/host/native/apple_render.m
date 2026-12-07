@@ -160,8 +160,6 @@ typedef struct {
   MBDirty ad_settle_dirty;
   // (each slot's last frame whose update left its state as it was: written as a command buffer completes)
   _Atomic uint64_t ad_conv_serial[MB_ADAPTIVE_MAX];
-  // (what ad_forget let go of: a read back of before it, completing after, not taken)
-  atomic_uint ad_rb_epoch;
   id<MTLBuffer> ad_rb[MB_AD_RB_N];
   atomic_int ad_rb_busy[MB_AD_RB_N];
   int ad_rb_i, ad_rb_cur;
@@ -285,6 +283,9 @@ typedef struct {
 } MBGpuRetryState;
 static os_unfair_lock gpu_retry_mu = OS_UNFAIR_LOCK_INIT;
 static MBGpuRetryState gpu_retry_state[MB_WINS];
+// Adaptive readback epoch kept outside `MBRenderWin` so `mb_render_forget()` can reset `*w` without ever
+// non-atomically zeroing the epoch under an in-flight Metal completion handler.
+static atomic_uint win_ad_rb_epoch[MB_WINS];
 
 // A part said to differ added to `d`: past as many as it keeps, the last grown round it.
 static void dirty_add(MBDirty *d, double x, double y, double w, double h) {
@@ -3629,8 +3630,9 @@ static MBRenderWin *at_win;
 
 static void ad_forget(MBRenderWin *w) {
   if (!w) return;
+  int wid = (int)(w - render_wins);
   memset(w->ad_slots, 0, sizeof w->ad_slots);
-  atomic_fetch_add(&w->ad_rb_epoch, 1);
+  if (wid >= 0 && wid < MB_WINS) atomic_fetch_add(&win_ad_rb_epoch[wid], 1);
   for (int i = 0; i < MB_ADAPTIVE_MAX; i++) atomic_store(&w->ad_conv_serial[i], 0);
   w->ad_rb_cur = -1;
   w->ad_track_mask = 0;
@@ -4050,11 +4052,12 @@ static void ad_rb_finish(id<MTLCommandBuffer> cb, id<MTLCommandBuffer> ccb, MBRe
   destinationBytesPerRow:MB_ADAPTIVE_MAX * 4 destinationBytesPerImage:MB_ADAPTIVE_MAX * 4];
   [bl endEncoding];
   w->ad_rb_i = (idx + 1) % MB_AD_RB_N;
-  unsigned epoch = atomic_load(&w->ad_rb_epoch);
+  int wid = (int)(w - render_wins);
+  unsigned epoch = (wid >= 0 && wid < MB_WINS) ? atomic_load(&win_ad_rb_epoch[wid]) : 0;
   [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
     // (the frame's other command buffer, the canvas's its updates may be in, completed too)
     if (done.status == MTLCommandBufferStatusCompleted && (!ccb || ccb.status == MTLCommandBufferStatusCompleted) &&
-        atomic_load(&w->ad_rb_epoch) == epoch) {
+        wid >= 0 && wid < MB_WINS && atomic_load(&win_ad_rb_epoch[wid]) == epoch) {
       const uint8_t *prev = (const uint8_t *)rb.contents;
       const uint8_t *next = prev + MB_ADAPTIVE_MAX * 4;
       for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
@@ -6478,21 +6481,20 @@ static void trim_gpu_buffers(void) {
   os_unfair_lock_unlock(&present_mu);
 }
 
-// What window `wid` kept let go of, as it closes: drains present_q and bounded in-flight GPU work first, cancels
-// pending retry callbacks, and preserves monotonic `ad_rb_epoch` so late completion handlers cannot match a recycled slot.
+// What window `wid` kept let go of, as it closes: bumps monotonic `win_ad_rb_epoch[wid]` (stored outside
+// MBRenderWin so `*w` reset never writes 0 under an in-flight completion handler), drains `present_q`, and cancels
+// pending retry callbacks without blocking the main thread on in-flight GPU work (Metal command buffers retain buffers).
 void mb_render_forget(int wid) {
   if (wid <= 0 || wid >= MB_WINS) return;
+  atomic_fetch_add(&win_ad_rb_epoch[wid], 1);
   present_drain();
-  inflight_drain_bounded(3, inflight_wait_drain_ms);
   os_unfair_lock_lock(&gpu_retry_mu);
   gpu_retry_state[wid].due_us = 0;
   gpu_retry_state[wid].gen++;
   os_unfair_lock_unlock(&gpu_retry_mu);
   MBRenderWin *w = &render_wins[wid];
-  unsigned next_ad_ep = atomic_load(&w->ad_rb_epoch) + 1;
   free(w->inst);
   *w = (MBRenderWin){.w = 800, .h = 600, .scale = 2, .ad_rb_cur = -1};
-  atomic_init(&w->ad_rb_epoch, next_ad_ep);
 }
 
 // What drawing holds, given back as the window stops being shown (mac_app.m tell_state: the window covered,
@@ -6557,8 +6559,9 @@ void mb_render_background(void) {
 }
 
 void mb_render_memory_warning(void) {
+  // Never block the foreground main thread waiting on in-flight GPU work during a memory warning: Metal's retained
+  // command buffers keep any in-flight ring/readback MTLBuffers alive until completion while new draws reallocate lazily.
   present_drain();
-  inflight_drain_bounded(3, inflight_wait_drain_ms);
   read_tex = nil;
   glass_free();
   glass_idle_frames = 0;
