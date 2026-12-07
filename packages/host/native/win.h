@@ -58,6 +58,13 @@ int32_t mb_host_mods_held(void);
 
 // renderer (win_render.cpp)
 int mb_render_init(void *hwnd);
+// Embedded host mode (win_app.c): host-owned Win32 message loop + child HWNDs (no mb_host_run)
+void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel, mb_key_fn key, mb_text_fn text);
+int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg);
+void mb_embed_detach(int32_t wid);
+void *mb_embed_view(int32_t wid);
+void *mb_embed_container(int32_t wid);
+void mb_embed_tick(void);
 // Each window of the run its own swap chain, composition target and canvas (the device, its pipelines, the atlas and the
 // composition's device are all the windows'): window `wid`'s made for its HWND (1 made), put in place for the frames
 // drawn in it (mb_render_use: what mb_render_* do is of the window in place), let go of as it closes
