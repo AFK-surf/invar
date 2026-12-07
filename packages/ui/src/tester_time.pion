@@ -318,7 +318,7 @@ pub fn Tester::run_for(self : Tester, ms : Double) -> Unit {
       end
     }
     let due = self.on_grid(self.next_due())
-    if due > self.fake.time + 1.0e-9 && due < next {
+    if due > self.fake.time && due < next {
       next = due
     }
     // (a frame on the way a hair from the end or from what is due is at that moment: the same moment summed another
@@ -326,17 +326,17 @@ pub fn Tester::run_for(self : Tester, ms : Double) -> Unit {
     // before it, where what changes at it has not)
     if (end - next).abs() < due_hair {
       next = end
-    } else if due > self.fake.time + 1.0e-9 && (due - next).abs() < due_hair {
+    } else if due > self.fake.time && (due - next).abs() < due_hair {
       next = due
     }
     // (one of the rate's own, on the way: neither the end nor what is due)
     // (the display's own frames, drawn on the way for a test that asked for them at no rate, are no rate's: judged as
     // those a test walks itself)
-    if self.shown && !self.asks_frames() && next == end && !(due > self.fake.time + 1.0e-9 && due <= end + due_hair) {
+    if self.shown && !self.asks_frames() && next == end && !(due > self.fake.time && due <= end + due_hair) {
       self.fake.time = end
       break
     }
-    self.on_way = self.between > 0.0 && next < end && !(due > self.fake.time + 1.0e-9 && next == due)
+    self.on_way = self.between > 0.0 && next < end && !(due > self.fake.time && next == due)
     self.frame_at(next)
     // what that frame left owed (a host's answer posted, an input's frame after, a layout read back) drawn at its
     // moment, as Tester::draw draws it: what it sets off goes on from there, not from the next due moment

@@ -86,6 +86,43 @@ test "04 run_shown skips idle time without stepping empty frames" {
   t.dispose()
 }
 
+test "04b run_shown and run_for fire View::at_moment scheduled sub-nanosecond after current clock" {
+  let fired_shown = ref_new(0)
+  let fired_shown_at = ref_new(-1.0)
+  let fired_for = ref_new(0)
+  let fired_for_at = ref_new(-1.0)
+  let node_ref : signals::Ref[Option[view::View]] = ref_new(Option::None)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(v : view::View) {
+      node_ref.v = Some(v)
+      let _ = v.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(30.0))).ground(view::Live::Is(Theme::light().card))
+    })
+  }, time=1000.0)
+  let v = match node_ref.v {
+    Some(n) => n
+    Option::None => { debug_assert(false, "node must mount"); t.dispose(); return }
+  }
+  // 1. Schedule a Once timer 1e-12 ms (~4 ULPs at 1000.0) past the current virtual clock and run_shown(3000.0).
+  let t0 = t.time()
+  let _ = v.at_moment(t0 + 1.0e-12, fn() {
+    fired_shown.v = fired_shown.v + 1
+    fired_shown_at.v = v.cause_at()
+  })
+  t.run_shown(3000.0)
+  debug_assert(fired_shown.v == 1, "run_shown must fire at_moment scheduled < 1e-9 ms after current clock")
+  debug_assert((fired_shown_at.v - t0).abs() < 1.0, "run_shown must fire sub-ns at_moment at its due time, not at end")
+  // 2. Schedule another sub-ns Once timer and run_for(3000.0).
+  let t1 = t.time()
+  let _ = v.at_moment(t1 + 1.0e-12, fn() {
+    fired_for.v = fired_for.v + 1
+    fired_for_at.v = v.cause_at()
+  })
+  t.run_for(3000.0)
+  debug_assert(fired_for.v == 1, "run_for must fire at_moment scheduled < 1e-9 ms after current clock")
+  debug_assert((fired_for_at.v - t1).abs() < 1.0, "run_for must fire sub-ns at_moment at its due time, not at end")
+  t.dispose()
+}
+
 test "05 Field typing, backspace, selection, copy/cut/paste and undo/redo" {
   let fld = Field::new(text="hi")
   let submitted_val = ref_new("")
