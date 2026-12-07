@@ -269,6 +269,10 @@ fn update_node(node_id : Int) -> Bool {
   }
 }
 
+fn notify_noop_marked() -> Unit {
+  ()
+}
+
 fn notify_node(first : Int) -> Unit {
   if first < 0 || !g.nodes[first].alive {
     return
@@ -276,7 +280,8 @@ fn notify_node(first : Int) -> Unit {
   let mut eff = first
   let mut insert_index = g.queued_length
   let mut first_inserted = insert_index
-  let mut single_marked : Option[() -> Unit] = None
+  let mut has_single_marked = false
+  let mut single_marked : () -> Unit = notify_noop_marked
   let mut extra_marked : Option[Array[() -> Unit]] = None
   while eff >= 0 && g.nodes[eff].alive {
     let slot = g.nodes[eff]
@@ -293,13 +298,13 @@ fn notify_node(first : Int) -> Unit {
       if !w.resting {
         match w.marked {
           Some(f) => {
-            match single_marked {
-              None => { single_marked = Some(f) }
-              Some(_) => {
-                match extra_marked {
-                  Some(arr) => arr.push(f)
-                  None => { extra_marked = Some([f]) }
-                }
+            if !has_single_marked {
+              has_single_marked = true
+              single_marked = f
+            } else {
+              match extra_marked {
+                Some(arr) => arr.push(f)
+                None => { extra_marked = Some([f]) }
               }
             }
           }
@@ -327,9 +332,8 @@ fn notify_node(first : Int) -> Unit {
     first_inserted += 1
     insert_index -= 1
   }
-  match single_marked {
-    Some(f) => f()
-    None => ()
+  if has_single_marked {
+    single_marked()
   }
   match extra_marked {
     Some(arr) => {

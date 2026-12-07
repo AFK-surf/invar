@@ -400,6 +400,7 @@ test "drawn parity: direct Node->Drawn & each_drawn_held_box match materialize_c
 
 fn dp_verify_paint_nodes(t : Tree, ids : Array[NodeId], label : String) -> Unit {
   let p = PaintNode::new()
+  let pw = PaintWords::new()
   let mut p_plain = true
   for id in ids {
     let at = id.at
@@ -432,6 +433,22 @@ fn dp_verify_paint_nodes(t : Tree, ids : Array[NodeId], label : String) -> Unit 
     dp_assert(p.shadow_blur == c.shadow.0, label + ": p.shadow_blur")
     dp_assert(p.shadow_dy == c.shadow.1, label + ": p.shadow_dy")
     dp_assert(p.edge_w == c.edge.0, label + ": p.edge_w")
+    dp_assert(p.edge_color == c.edge.1, label + ": p.edge_color")
+    dp_assert(
+      p.has_extra_draw == (!c.rects.is_empty() || !c.shapes.is_empty() || !c.lines.is_empty()),
+      label + ": p.has_extra_draw",
+    )
+    dp_assert(p.has_words_drawn == c.words_drawn.is_some(), label + ": p.has_words_drawn")
+    t.fill_paint_words(at, pw)
+    dp_assert(pw.words == c.words, label + ": pw.words")
+    dp_assert(pw.words_drawn == c.words_drawn, label + ": pw.words_drawn")
+    dp_assert(pw.ink == c.ink, label + ": pw.ink")
+    dp_assert(pw.words_look == c.words_look, label + ": pw.words_look")
+    dp_assert(pw.words_center == c.words_center, label + ": pw.words_center")
+    dp_assert(pw.words_breaks == c.words_breaks, label + ": pw.words_breaks")
+    dp_assert(pw.words_optical == c.words_optical, label + ": pw.words_optical")
+    dp_assert(pw.words_tabular == c.words_tabular, label + ": pw.words_tabular")
+    dp_assert(pw.ellipsis_past == c.ellipsis_past, label + ": pw.ellipsis_past")
     for ov in [false, true] {
       let ref_after = c.edge.0 > 0.0 && (
         t.holds_drawn(c.id) ||
@@ -490,6 +507,23 @@ test "PaintNode, each_drawn_paint_nodes_ord and each_drawn_words_nodes_ord match
         .bone_whole(Is(true))
         .shadow(Is((5.0, 2.0, 0x00000055L)))
     })
+    // Node with extra draw (rects/lines) + rich plain-text flags, followed by a plain trailing box
+    // to verify `p_plain` resets `has_extra_draw` and `fill_paint_words` mirrors all 9 text fields.
+    let _ = root.box(fn(v : View) {
+      ids.push(v.id())
+      let _ = v
+        .width(Is(Some(110.0)))
+        .height(Is(Some(30.0)))
+        .edge(Is((2.0, 0x334455FFL)))
+        .words(Is("extra\nwords"))
+        .ink(Is(0x123456FFL))
+        .words_centered(Is(true))
+        .words_breaks(Is(true))
+        .words_optical(Is(true))
+        .words_tabular(Is(Some(true)))
+        .ellipsis_past(Is(true))
+        .rects(Is([paint::rect(0.0, 0.0, 10.0, 10.0, color=0xFF0000FFL)]))
+    })
     // Plain trailing box to verify `p_plain` resets all rare fields after non-plain/bones nodes.
     let _ = root.box(fn(v : View) {
       ids.push(v.id())
@@ -498,9 +532,11 @@ test "PaintNode, each_drawn_paint_nodes_ord and each_drawn_words_nodes_ord match
   })
   t.focus_to(Some(ids[1]), visible=true)
   t.frame(400.0, 300.0, now=16.0)
+  // Populate synthetic words_drawn on the plain-text extra node before Phase A parity check
+  t.nodes[ids[4].at].look_mut().words_drawn = Some("elided")
 
   // Phase A: non-bones nodes uncached (n.content is None), bones node has eager snapshot
-  for i in [0, 1, 2, 4] {
+  for i in [0, 1, 2, 4, 5] {
     dp_assert(t.nodes[ids[i].at].content is None, "paint_at Phase A expects non-bones node uncached")
   }
   dp_assert(t.nodes[ids[3].at].content is Some(_), "paint_at Phase A expects bones node snapshot")
@@ -517,7 +553,7 @@ test "PaintNode, each_drawn_paint_nodes_ord and each_drawn_words_nodes_ord match
     words_walk.push((ord, id, w, h, clips, has_runs))
     false
   })
-  for i in [0, 1, 2, 4] {
+  for i in [0, 1, 2, 4, 5] {
     dp_assert(t.nodes[ids[i].at].content is None, "zero-Content walks must not admit n.content")
   }
   let content_walk : Array[(Int, Int, NodeId, Double, Double, Double, Double, Double, Double)] = []

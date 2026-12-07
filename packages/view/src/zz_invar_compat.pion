@@ -1962,6 +1962,9 @@ pub struct PaintNode {
   pub mut shadow_blur : Double
   pub mut shadow_dy : Double
   pub mut edge_w : Double
+  pub mut edge_color : Int64
+  pub mut has_extra_draw : Bool
+  pub mut has_words_drawn : Bool
 }
 
 fn PaintNode::new() -> PaintNode {
@@ -1993,6 +1996,9 @@ fn PaintNode::new() -> PaintNode {
     shadow_blur: 0.0,
     shadow_dy: 0.0,
     edge_w: 0.0,
+    edge_color: 0L,
+    has_extra_draw: false,
+    has_words_drawn: false,
   }
 }
 
@@ -2027,6 +2033,9 @@ pub fn PaintNode::of_content(c : Content) -> PaintNode {
     shadow_blur: c.shadow.0,
     shadow_dy: c.shadow.1,
     edge_w: c.edge.0,
+    edge_color: c.edge.1,
+    has_extra_draw: !c.rects.is_empty() || !c.shapes.is_empty() || !c.lines.is_empty(),
+    has_words_drawn: c.words_drawn is Some(_),
   }
 }
 
@@ -2062,6 +2071,9 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
       p.shadow_blur = c.shadow.0
       p.shadow_dy = c.shadow.1
       p.edge_w = c.edge.0
+      p.edge_color = c.edge.1
+      p.has_extra_draw = !c.rects.is_empty() || !c.shapes.is_empty() || !c.lines.is_empty()
+      p.has_words_drawn = c.words_drawn is Some(_)
       false
     }
     Option::None => {
@@ -2079,6 +2091,8 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
       p.hosted = n.hosted
       p.has_image = !physical_equal(l.image_part, no_look_image) && l.image_part.image is Some(_)
       p.edge_w = l.edge.0
+      p.edge_color = l.edge.1
+      p.has_words_drawn = l.words_drawn is Some(_)
       let ext = l.extra_part
       if physical_equal(ext, default_look_extra) {
         if !p_plain {
@@ -2095,6 +2109,7 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
           p.has_shadow = false
           p.shadow_blur = 0.0
           p.shadow_dy = 0.0
+          p.has_extra_draw = false
         }
         p.has_words_or_runs = l.words != ""
         true
@@ -2121,8 +2136,77 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
         p.has_shadow = (ext.shadow.2 & 0xFFL) != 0L && ext.shadow.0 != 0.0
         p.shadow_blur = ext.shadow.0
         p.shadow_dy = ext.shadow.1
+        p.has_extra_draw = !ext.rects.is_empty() || !ext.shapes.is_empty() || !ext.lines.is_empty()
         false
       }
+    }
+  }
+}
+
+///|
+/// Reusable read-only plain-text cursor filled on demand by `Tree::fill_paint_words` for
+/// zero-`Content` `ViewBlock` builds (`Ctx::view_made`).
+///
+/// Visitor contract: treat `PaintWords` as strictly read-only and ephemeral — fields are `pub mut`
+/// solely so `packages/view` can overwrite the cursor in place; callers MUST NOT mutate its fields
+/// or retain a reference across calls.
+pub struct PaintWords {
+  pub mut words : String
+  pub mut words_drawn : Option[String]
+  pub mut ink : Int64
+  pub mut words_look : WordsLook
+  pub mut words_center : Bool
+  pub mut words_breaks : Bool
+  pub mut words_optical : Bool
+  pub mut words_tabular : Option[Bool]
+  pub mut ellipsis_past : Bool
+}
+
+///|
+/// Construct a reusable `PaintWords` cursor initialized to empty defaults.
+pub fn PaintWords::new() -> PaintWords {
+  PaintWords::{
+    words: "",
+    words_drawn: Option::None,
+    ink: -1L,
+    words_look: words_plain,
+    words_center: false,
+    words_breaks: false,
+    words_optical: false,
+    words_tabular: Option::None,
+    ellipsis_past: false,
+  }
+}
+
+///|
+/// Populate `pw` with the committed plain-text fields of node `at` without materializing a 512 B
+/// `Content` struct (respecting `n.content` if a snapshot is already cached).
+pub fn Tree::fill_paint_words(self : Tree, at : Int, pw : PaintWords) -> Unit {
+  let n = self.nodes[at]
+  match n.content {
+    Some(c) => {
+      pw.words = c.words
+      pw.words_drawn = c.words_drawn
+      pw.ink = c.ink
+      pw.words_look = c.words_look
+      pw.words_center = c.words_center
+      pw.words_breaks = c.words_breaks
+      pw.words_optical = c.words_optical
+      pw.words_tabular = c.words_tabular
+      pw.ellipsis_past = c.ellipsis_past
+    }
+    Option::None => {
+      let l = n.look
+      pw.words = l.words
+      pw.words_drawn = l.words_drawn
+      pw.ink = l.ink
+      pw.words_look = l.words_look
+      pw.words_center = l.words_center
+      pw.words_breaks = l.words_breaks
+      pw.words_optical = l.words_optical
+      pw.words_tabular = l.words_tabular
+      let ext = l.extra_part
+      pw.ellipsis_past = if physical_equal(ext, default_look_extra) { false } else { ext.ellipsis_past }
     }
   }
 }

@@ -9,6 +9,8 @@ let gradients : collections::OrderedMap[NodeId, paint::LinearGradient] = collect
 
 let inset_shadow_sets : collections::OrderedMap[NodeId, Array[paint::InsetShadow]] = collections::ordered_map_new()
 
+let no_inset_shadows : Array[paint::InsetShadow] = []
+
 ///|
 /// A linear gradient laid over its ground, inside its rounded outline and its edge (CSS's `linear-gradient(...)`
 /// background layer over its `background-color`; with no ground, the gradient alone fills it), as it changes (None:
@@ -89,10 +91,10 @@ pub fn Tree::gradient_of(self : Tree, id : NodeId) -> Option[paint::LinearGradie
 }
 
 ///|
-/// Node `id`'s inset shadows (View::inset_shadows; empty: none).
+/// Node `id`'s inset shadows (View::inset_shadows; empty: none). Callers must treat the returned array as read-only.
 pub fn Tree::inset_shadows_of(self : Tree, id : NodeId) -> Array[paint::InsetShadow] {
   if inset_shadow_sets.is_empty() || !self.paint_map_has(id.at, paint_map_inset_shadows) || !self.alive_id(id) {
-    return []
+    return no_inset_shadows
   }
-  inset_shadow_sets.get(id).unwrap_or([])
+  inset_shadow_sets.get(id).unwrap_or(no_inset_shadows)
 }

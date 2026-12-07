@@ -306,6 +306,8 @@ fn UnplacedGlyphs::push(
 
 // kept across runs: shared immutable empty sentinels for non-text / non-shape / non-owner blocks
 let empty_unplaced_glyphs : UnplacedGlyphs = UnplacedGlyphs::new()
+
+let view_paint_words_cur : view::PaintWords = view::PaintWords::new()
 let empty_view_segs : Array[Double] = []
 let empty_seg_pack : SegPack = SegPack::new()
 let empty_cell_xs : Array[Double] = []
@@ -901,27 +903,21 @@ fn view_forget() -> Unit {
 /// Words of a node made once measured as they are drawn (text.pion), in `width` (< 0: as wide as they are): at the
 /// size of words `scale` its node's are at (View::words_scale's: the system's, as an old view's are, Ctx::sp, but where
 /// it says its words are as said), the look's size and line said at 1.
-fn view_words_measure(words : String, look : view::WordsLook, width : Double, scale : Double, tabular? : Option[Bool]) -> (Double, Double) {
-  let tabular = match tabular { Some(v) => v, None => Option::None }
-
+fn view_words_measure(words : String, look : view::WordsLook, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None) -> (Double, Double) {
   view_words_measure_set(words, look, false, width, scale, tabular=tabular)
 }
 
 ///|
 /// Words of a node made once that keep their line breaks (View::words_breaks) measured as they are drawn: the tree's
 /// `measure_kept`.
-fn view_words_measure_kept(words : String, look : view::WordsLook, width : Double, scale : Double, tabular? : Option[Bool]) -> (Double, Double) {
-  let tabular = match tabular { Some(v) => v, None => Option::None }
-
+fn view_words_measure_kept(words : String, look : view::WordsLook, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None) -> (Double, Double) {
   view_words_measure_set(words, look, true, width, scale, tabular=tabular)
 }
 
 ///|
 /// Words of a node made once measured as they are drawn (view_words_measure), their line breaks kept where `kept`.
-fn view_words_measure_set(words : String, look : view::WordsLook, kept : Bool, width : Double, scale : Double, tabular? : Option[Bool]) -> (Double, Double) {
-  let tabular = match tabular { Some(v) => v, None => Option::None }
-
-  let tl = layout_words(view_words_set(words, look, kept), view_sp(scale, look.size), look.weight, if width < 0.0 { 1.0e9 } else { width }, look.wrap, balance=look.balance, line=view_line(scale, look), spacing=view_spacing(scale, look), style=view_words_style(tabular=tabular, look=look), max_lines=look.max_lines)
+fn view_words_measure_set(words : String, look : view::WordsLook, kept : Bool, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None) -> (Double, Double) {
+  let tl = layout_words(view_words_set(words, look, kept), view_sp(scale, look.size), look.weight, if width < 0.0 { 1.0e9 } else { width }, look.wrap, balance=look.balance, line=view_line(scale, look), spacing=view_spacing(scale, look), style=view_words_style_for(tabular, look), max_lines=look.max_lines)
   // (where their first line is, for what lines them up by it: view_baseline.pion)
   view_words_first_told(tl)
   // (broken onto more lines than their own where the width ran out: as wide as it, as an old view's words are, leaf_size;
@@ -1045,18 +1041,12 @@ fn view_shorter_measure(words : String, shorter : Array[String], look : view::Wo
 /// How a node's words are shaped besides their size and weight: their digits all one width where the node or the tree's
 /// theme says so (View::words_tabular, Theme::tabular), as an old view's words are where they say nothing of it
 /// (Ctx::text).
-fn view_words_style(tabular? : Option[Bool], look? : view::WordsLook) -> Int {
-  let tabular = match tabular { Some(v) => v, None => Option::None }
-  let (tab_eff, frac) = match look {
-    Some(k) => {
-      let t = match tabular {
-        Some(_) => tabular
-        Option::None => k.tabular
-      }
-      (t, k.diagonal_fractions)
-    }
-    Option::None => (tabular, false)
+fn view_words_style_for(tabular : Option[Bool], look : view::WordsLook) -> Int {
+  let tab_eff = match tabular {
+    Some(_) => tabular
+    Option::None => look.tabular
   }
+  let frac = look.diagonal_fractions
   let mut bits = if frac { hostapi::style_diagonal_fractions } else { 0 }
   let use_tab = match tab_eff {
     Some(b) => b
@@ -1066,6 +1056,19 @@ fn view_words_style(tabular? : Option[Bool], look? : view::WordsLook) -> Int {
     bits = bits | hostapi::style_tabular
   }
   bits
+}
+
+fn view_words_style(tabular~ : Option[Bool] = Option::None, look? : view::WordsLook) -> Int {
+  match look {
+    Some(k) => view_words_style_for(tabular, k)
+    Option::None => {
+      let use_tab = match tabular {
+        Some(b) => b
+        Option::None => tree_theme().tabular
+      }
+      if use_tab { hostapi::style_tabular } else { 0 }
+    }
+  }
 }
 
 ///|
@@ -3785,17 +3788,18 @@ fn push_node_clip_at(p : view::PaintNode, ground_drawn : view::GroundShape, x : 
 /// single-source `Ctx::view_drawn_at` implementation (`Ctx::view_paint` calls `view_drawn_at` directly
 /// with its reusable `PaintNode` cursor).
 fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true) -> Int64 {
-  self.view_drawn_at(tree, view::PaintNode::of_content(c), x, y, a, s, ux, uy, turn, ground_drawn, allow_snap=allow_snap)
+  self.view_drawn_at(tree, view::PaintNode::of_content(c), x, y, a, s, ux, uy, turn, ground_drawn, allow_snap=allow_snap, pre_content=Some(c))
 }
 
 ///|
 /// What node `p` draws itself where the tree is painted (Ctx::view_paint, Ctx::tree_shot_paint),
 /// drawn at (`x`, `y`) as big as `s`, laid out at (`ux`, `uy`), as opaque as `a`, turned as far as `turn`, its ground
 /// drawn as `ground_drawn` says: its block made or kept and composed into the frame, its picture and its field over it.
-/// Avoids materializing a 512 B `view::Content` on containers and `view_blocks` cache hits, materializing only on
-/// `view_blocks` miss, `magnifies_of`, or image draw. Where among the frame's instances its edge was composed, drawn
-/// after what it holds (-1: none).
-fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true) -> Int64 {
+/// Avoids materializing a 512 B `view::Content` on containers, `view_blocks` cache hits, and plain/plain-text
+/// `view_blocks` misses, materializing only for exotic effects (`bones`, `glass`, `shadow`, `runs`, `picture`,
+/// `rects`/`shapes`/`lines`, `halo`), `magnifies_of`, or image draw. Where among the frame's instances its edge was
+/// composed, drawn after what it holds (-1: none).
+fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true, pre_content~ : Option[view::Content] = Option::None) -> Int64 {
   let node_at = p.at
   let cid = p.id
   let cat = cid.at
@@ -3843,7 +3847,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
   let mut drawn_mid_y = 0.0
   let mut ring_at = -1
   let mut ring_count = 0
-  let mut content_cache : Option[view::Content] = Option::None
+  let mut content_cache : Option[view::Content] = pre_content
   if draws_any {
     let has_picture = p.has_picture
     let block = match (if view_blocks_enabled.v && !has_image { view_blocks.get_at(cat, cgen) } else { Option::None }) {
@@ -3863,9 +3867,11 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
         glass_paint.ink_line = saved_ink_r > 0.0
         let short_before = text_cache.short
         text_cache.short = false
-        let c = tree.paint_content_at(node_at)
-        content_cache = Some(c)
-        let b = self.view_made(tree, c, edge_after=edge_after, edge_dashed=edge_dashed, split_strokes=split_strokes, glyph_scale=glyph_scale, glyph_zoom=glyph_zoom)
+        let needs_content = content_cache is Some(_) || bones != 0L || has_glass || p.shadow_blur > 0.0 || p.has_runs || has_picture || p.has_extra_draw || halo_w > 0.0
+        if needs_content && content_cache is Option::None {
+          content_cache = Some(tree.paint_content_at(node_at))
+        }
+        let b = self.view_made(tree, p, content_cache, edge_after=edge_after, edge_dashed=edge_dashed, split_strokes=split_strokes, glyph_scale=glyph_scale, glyph_zoom=glyph_zoom)
         let dropped_glyph = text_cache.short
         text_cache.short = short_before || dropped_glyph
         glass_paint.ink_r = saved_ink_r
@@ -4570,16 +4576,59 @@ fn Ctx::apply_corners_last(self : Ctx, corners : Option[(Double, Double, Double,
 }
 
 ///|
-/// Content `c`'s instances made (its ground, its words) where it is its own (its top left at 0, 0, wholly opaque), out
+/// Node `p`'s instances made (its ground, its words) where it is its own (its top left at 0, 0, wholly opaque), out
 /// of the frame's: what is kept for it, composed wherever it is drawn (Ctx::view_blit). Its words at the size of words
-/// `tree` says its node's are at (Tree::words_scale_of), as they were measured.
-fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? : Bool, edge_dashed? : Bool, split_strokes~ : Bool, glyph_scale~ : Double, glyph_zoom~ : Double) -> ViewBlock {
-  let edge_after = edge_after.unwrap_or(false)
-  let edge_dashed = edge_dashed.unwrap_or(false)
-
+/// `tree` says its node's are at (Tree::words_scale_of), as they were measured. When `content` is `None`, the caller
+/// guarantees `p.bones == 0L`, `!p.has_glass`, `p.shadow_blur <= 0.0`, `!p.has_runs`, `!p.has_picture`,
+/// `!p.has_extra_draw`, and `p.halo_w <= 0.0`, so plain boxes and plain-text nodes build their `ViewBlock` without
+/// materializing a 512 B `view::Content`.
+fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : Option[view::Content], edge_after~ : Bool = false, edge_dashed~ : Bool = false, split_strokes~ : Bool, glyph_scale~ : Double, glyph_zoom~ : Double) -> ViewBlock {
   view_paint_work.made = view_paint_work.made + 1
+  let cid = p.id
+  let cw = p.w
+  let ch = p.h
+  let radius = p.radius
+  let corners = p.corners
+  let bones = p.bones
+  let bone_as = p.bone_as
+  let mut pw_words = ""
+  let mut pw_words_drawn : Option[String] = Option::None
+  let mut pw_ink = -1L
+  let mut pw_look = view::words_plain
+  let mut pw_center = false
+  let mut pw_breaks = false
+  let mut pw_optical = false
+  let mut pw_tabular : Option[Bool] = Option::None
+  let mut pw_ellipsis_past = false
+  match content {
+    Some(c) => {
+      pw_words = c.words
+      pw_words_drawn = c.words_drawn
+      pw_ink = c.ink
+      pw_look = c.words_look
+      pw_center = c.words_center
+      pw_breaks = c.words_breaks
+      pw_optical = c.words_optical
+      pw_tabular = c.words_tabular
+      pw_ellipsis_past = c.ellipsis_past
+    }
+    Option::None =>
+      if p.has_words_or_runs || p.has_words_drawn {
+        tree.fill_paint_words(p.at, view_paint_words_cur)
+        pw_words = view_paint_words_cur.words
+        pw_words_drawn = view_paint_words_cur.words_drawn
+        pw_ink = view_paint_words_cur.ink
+        pw_look = view_paint_words_cur.words_look
+        pw_center = view_paint_words_cur.words_center
+        pw_breaks = view_paint_words_cur.words_breaks
+        pw_optical = view_paint_words_cur.words_optical
+        pw_tabular = view_paint_words_cur.words_tabular
+        pw_ellipsis_past = view_paint_words_cur.ellipsis_past
+      }
+  }
+  let pw_shown = pw_words_drawn.unwrap_or(pw_words)
   // (asked only of what has words)
-  let words_scale = if c.words != "" || c.words_drawn is Some(_) { tree.words_scale_of(c.id) } else { 1.0 }
+  let words_scale = if pw_words != "" || pw_words_drawn is Some(_) { tree.words_scale_of(cid) } else { 1.0 }
   let start = self.ninst
   // (its shapes' pieces, counted from 0 as it is composed (Ctx::view_blit): its words' torn grounds' too, put as its
   // words are drawn (Ctx::paint_run_grounds), before its own shapes)
@@ -4589,8 +4638,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   let was_tree_at = inst_owners.tree_painting_at
   let was_tree_gen = inst_owners.tree_painting_gen
   inst_owners.painting = -1
-  inst_owners.tree_painting_at = c.id.at
-  inst_owners.tree_painting_gen = c.id.gen
+  inst_owners.tree_painting_at = cid.at
+  inst_owners.tree_painting_gen = cid.gen
   // (its glass under its ground, its capture told as it is composed (Ctx::view_blit); its solid ground where glass is
   // drawn solid)
   let solid = glass_paint.solid
@@ -4602,8 +4651,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   let mut glass_break_gap = 0.0
   let mut cut_from = 0
   let mut cut_to = 0
-  let bones = c.bones
-  let has_text = bones == 0L && ((c.words != "" && !c.runs.is_empty()) || c.words_drawn.unwrap_or(c.words) != "")
+  let has_text = bones == 0L && ((pw_words != "" && p.has_runs) || pw_shown != "")
   let glyphs = if has_text { UnplacedGlyphs::with_capacity(16) } else { empty_unplaced_glyphs }
   // (the glyphs it draws from, told as they are drawn: kept in the atlas as long as it is composed, view_glyphs_held)
   let was_kept = glyphs_kept.v
@@ -4612,11 +4660,15 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   // (in its bones (View::bones), what of it is drawn so: one piece of its own box (View::bone_whole), else its grounds
   // and edges in the bones' colour where theirs says something, its words, shapes and picture as their bones: ui's
   // bones.pion, as an old view's are)
-  let bone_whole = bones != 0L && c.bone_as == 1
+  let bone_whole = bones != 0L && bone_as == 1
+  let raw_glass : Option[paint::Glass] = match content {
+    Some(c) => c.glass
+    Option::None => Option::None
+  }
   let ground_c = {
-    let g = if bones != 0L { self.bone_ground(c.ground, bones) } else { c.ground }
+    let g = if bones != 0L { self.bone_ground(p.ground, bones) } else { p.ground }
     if bones != 0L && !bone_whole && (g & 0xFFL) == 0L {
-      match c.glass {
+      match raw_glass {
         Some(gl) if gl.strength > 0.001 => self.bone_ground(gl.solid, bones)
         _ => g
       }
@@ -4624,33 +4676,41 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
       g
     }
   }
-  let edge_c = if bones != 0L { self.bone_ground(c.edge.1, bones) } else { c.edge.1 }
+  let edge_c = if bones != 0L { self.bone_ground(p.edge_color, bones) } else { p.edge_color }
   // (the shadow it casts, as a box with a shadow casts it, Ctx::paint's and paint_glass's: under its ground; glass's
   // solid ground over it; glass's, frosted or liquid, after the glass, outside it only, so the glass neither frosts nor
   // bends its own shadow; none where it casts none, so liquid shapes side by side with no shadow still share one
   // capture and merge)
-  let blur = if bone_whole { 0.0 } else { c.shadow.0 }
-  let dy = if bone_whole { 0.0 } else { c.shadow.1 }
-  let cast = if bone_whole { 0L } else { c.shadow.2 }
+  let mut blur = 0.0
+  let mut dy = 0.0
+  let mut cast = 0L
+  match content {
+    Some(c) if !bone_whole => {
+      blur = c.shadow.0
+      dy = c.shadow.1
+      cast = c.shadow.2
+    }
+    _ => ()
+  }
   // (its notch, View::notch, on its frosted glass, its fill and its edge as each is emitted, none on its shadow, as an old
   // view's box's: Ctx::notch_last)
-  let notch = tree.notch_of(c.id)
+  let notch = tree.notch_of(cid)
   let ny = notch.0
   let nr = notch.1
   let nf = notch.2
-  let eff_glass = match (if bones != 0L { Option::None } else { c.glass }) {
+  let eff_glass = match (if bones != 0L { Option::None } else { raw_glass }) {
     Some(gl) if gl.strength > 0.001 => Some(material_glass(gl, glass_paint.material))
     _ => Option::None
   }
   match eff_glass {
     Some(gl) if solid || gl.ground_only => {
       if blur > 0.0 {
-        self.push_inst(0.0, dy, c.w, c.h, c.radius, 2.0, 0.0, blur, cast, 1.0, 0.0, 0.0, 0.0, 0.0)
-        self.apply_corners_last(c.corners)
+        self.push_inst(0.0, dy, cw, ch, radius, 2.0, 0.0, blur, cast, 1.0, 0.0, 0.0, 0.0, 0.0)
+        self.apply_corners_last(corners)
       }
-      self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, gl.solid, 0.0, 0L, gl.strength)
+      self.emit_rect(0.0, 0.0, cw, ch, radius, gl.solid, 0.0, 0L, gl.strength)
       if nr > 0.0 { self.notch_last_at(ny, nr, nf) }
-      self.apply_corners_last(c.corners)
+      self.apply_corners_last(corners)
       if gl.tail != 0 {
         let b = (self.ninst - 1) * inst_size
         self.inst[b + 21] = 0.0f
@@ -4668,40 +4728,40 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
       } else {
         gl
       }
-      self.glass_inst(0.0, 0.0, c.w, c.h, c.radius, emit_gl, emit_gl.strength)
+      self.glass_inst(0.0, 0.0, cw, ch, radius, emit_gl, emit_gl.strength)
       if !gl.liquid && nr > 0.0 {
         self.notch_last_at(ny, nr, nf)
       }
-      self.apply_corners_last(c.corners)
+      self.apply_corners_last(corners)
       // (frosted made of liquid: its hairline round it)
       // (none where it has an edge of its own: one edge round it, not two)
-      match c.glass {
-        Some(said) if frosted_made(said, gl) && (c.edge.0 <= 0.0 || (edge_c & 0xFFL) == 0L) => {
-          self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, 0L, frosted_ring_w, frosted_ring(gl), gl.strength)
+      match raw_glass {
+        Some(said) if frosted_made(said, gl) && (p.edge_w <= 0.0 || (edge_c & 0xFFL) == 0L) => {
+          self.emit_rect(0.0, 0.0, cw, ch, radius, 0L, frosted_ring_w, frosted_ring(gl), gl.strength)
           if nr > 0.0 { self.notch_last_at(ny, nr, nf) }
           if gl.tail != 0 {
             self.notch_last_at(0.0, 0.0, if gl.tail > 0 { -1.0 } else { -2.0 })
           }
-          self.apply_corners_last(c.corners)
+          self.apply_corners_last(corners)
         }
         _ => ()
       }
       if blur > 0.0 {
-        self.push_inst(0.0, dy, c.w, c.h, c.radius, 2.0, 0.0, blur, cast, 1.0, 1.0, dy, 0.0, 0.0)
-        self.apply_corners_last(c.corners)
+        self.push_inst(0.0, dy, cw, ch, radius, 2.0, 0.0, blur, cast, 1.0, 1.0, dy, 0.0, 0.0)
+        self.apply_corners_last(corners)
       }
     }
     Option::None =>
     if blur > 0.0 {
       // (outside its outline alone where it says so, View::shadow_outside: as an old view's box's `shadow_out`)
-      let out = tree.shadow_outside_of(c.id)
-      self.push_inst(0.0, dy, c.w, c.h, c.radius, 2.0, 0.0, blur, cast, 1.0, if out { 1.0 } else { 0.0 }, if out { dy } else { 0.0 }, 0.0, 0.0)
-      self.apply_corners_last(c.corners)
+      let out = tree.shadow_outside_of(cid)
+      self.push_inst(0.0, dy, cw, ch, radius, 2.0, 0.0, blur, cast, 1.0, if out { 1.0 } else { 0.0 }, if out { dy } else { 0.0 }, 0.0, 0.0)
+      self.apply_corners_last(corners)
     }
   }
   // (a ground of no opacity draws nothing, as an old view's box's: scene.pion's paint of its bg)
   // (and its edge round it, inside it, one rect filled and edged as an old view's box's border is: View::edge)
-  let ew = if bone_whole { 0.0 } else { c.edge.0 }
+  let ew = if bone_whole { 0.0 } else { p.edge_w }
   let ec = if bone_whole { 0L } else { edge_c }
   let edged = ew > 0.0 && (ec & 0xFFL) != 0L
   let ground_c = if bone_whole { 0L } else { ground_c }
@@ -4713,13 +4773,13 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   if ew > 0.0 && edge_after {
     if edge_dashed {
       if (ground_c & 0xFFL) != 0L {
-        self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, ground_c, 0.0, 0L, 1.0)
+        self.emit_rect(0.0, 0.0, cw, ch, radius, ground_c, 0.0, 0L, 1.0)
         if nr > 0.0 { self.notch_last_at(ny, nr, nf) }
-        self.apply_corners_last(c.corners)
+        self.apply_corners_last(corners)
       }
       if edged {
         ring_at = self.ninst - start
-        self.emit_dashes(0.0, 0.0, c.w, c.h, c.radius, ew, ec, 1.0)
+        self.emit_dashes(0.0, 0.0, cw, ch, radius, ew, ec, 1.0)
         ring_count = self.ninst - start - ring_at
         if ring_count <= 0 {
           ring_at = -1
@@ -4730,7 +4790,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
       // (as it shows over its own ground, whatever is under it: one colour all along it, as border_over's)
       let ec_over = if (ground_c & 0xFFL) != 0L { over(ground_c, ec) } else { ec }
       if (ground_c & 0xFFL) != 0L {
-        self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, ground_c, ew, 0L, 1.0)
+        self.emit_rect(0.0, 0.0, cw, ch, radius, ground_c, ew, 0L, 1.0)
         // Encode Pass 2 ring alpha as negative c2.a (scaled with node opacity by view_blit) for exact
         // Porter-Duff inverse seam compensation without disturbing leaf transparent borders (c2.a == 0).
         let ring_a = (ec_over & 0xFFL).to_double() / 255.0
@@ -4738,37 +4798,37 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
           self.inst[(self.ninst - 1) * inst_size + 15] = -ring_a.to_float()
         }
         if nr > 0.0 { self.notch_last_at(ny, nr, nf) }
-        self.apply_corners_last(c.corners)
+        self.apply_corners_last(corners)
       }
       ring_at = self.ninst - start
-      self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, 0L, ew, ec_over, 1.0)
+      self.emit_rect(0.0, 0.0, cw, ch, radius, 0L, ew, ec_over, 1.0)
       if nr > 0.0 { self.notch_last_at(ny, nr, nf) }
-      self.apply_corners_last(c.corners)
+      self.apply_corners_last(corners)
       ring_count = 1
     }
   } else if edged && edge_dashed {
     // (its edge as dashes round its ground, as an old view's box's `dashed` border: its ground filled alone, then them)
     if (ground_c & 0xFFL) != 0L {
-      self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, ground_c, 0.0, 0L, 1.0)
-      self.apply_corners_last(c.corners)
+      self.emit_rect(0.0, 0.0, cw, ch, radius, ground_c, 0.0, 0L, 1.0)
+      self.apply_corners_last(corners)
     }
-    self.emit_dashes(0.0, 0.0, c.w, c.h, c.radius, ew, ec, 1.0)
+    self.emit_dashes(0.0, 0.0, cw, ch, radius, ew, ec, 1.0)
   } else if (ground_c & 0xFFL) != 0L || edged {
     // (its edge's colour as it says it, drawn or not, as an old view's box's border_color is given whatever its border)
-    self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, ground_c, if edged { ew } else { 0.0 }, ec, 1.0)
+    self.emit_rect(0.0, 0.0, cw, ch, radius, ground_c, if edged { ew } else { 0.0 }, ec, 1.0)
     if nr > 0.0 { self.notch_last_at(ny, nr, nf) }
-    self.apply_corners_last(c.corners)
+    self.apply_corners_last(corners)
   }
   // its surface layers (View::gradient, View::inset_shadows) over its ground, inside its edge (CSS's padding
   // box: its corners' radii less the edge's width), under what it holds: none in bones or on glass
-  if bones == 0L && c.glass is Option::None {
-    let grad = tree.gradient_of(c.id)
-    let insets = tree.inset_shadows_of(c.id)
+  if bones == 0L && raw_glass is Option::None {
+    let grad = tree.gradient_of(cid)
+    let insets = tree.inset_shadows_of(cid)
     if grad is Some(_) || !insets.is_empty() {
       let inset = if ew > 0.0 { ew } else { 0.0 }
-      let (r0, r1, r2, r3) = match c.corners {
+      let (r0, r1, r2, r3) = match corners {
         Some(cs) => cs
-        Option::None => (c.radius, c.radius, c.radius, c.radius)
+        Option::None => (radius, radius, radius, radius)
       }
       let r0 = dmax(r0 - inset, 0.0)
       let r1 = dmax(r1 - inset, 0.0)
@@ -4776,8 +4836,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
       let r3 = dmax(r3 - inset, 0.0)
       let px = inset
       let py = inset
-      let pw = c.w - 2.0 * inset
-      let ph = c.h - 2.0 * inset
+      let pw = cw - 2.0 * inset
+      let ph = ch - 2.0 * inset
       if pw > 0.0 && ph > 0.0 {
         match grad {
           Some(g) => {
@@ -4799,355 +4859,388 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   // (its bones' own: from here to bone_to, each instance a bone, View::bones)
   let bone_from = ground_n
   if bone_whole {
-    self.emit_bone(0.0, 0.0, c.w, c.h, bone_whole_r(c.radius, c.w, c.h), bones, 1.0)
-    self.apply_corners_last(c.corners)
+    self.emit_bone(0.0, 0.0, cw, ch, bone_whole_r(radius, cw, ch), bones, 1.0)
+    self.apply_corners_last(corners)
   } else if bones != 0L {
-    // (its pictures, icons and drawings a shape of its box: its own picture, the rects, shapes and lines it draws)
-    if c.image is Some(_) || c.picture is Some(_) || !c.rects.is_empty() || !c.shapes.is_empty() || !c.lines.is_empty() {
-      self.emit_bone(0.0, 0.0, c.w, c.h, bone_shape_r(c.radius, c.w, c.h), bones, 1.0)
-      self.apply_corners_last(c.corners)
-    }
-    // (its words a bar on each line, laid out as they are drawn, the same layout: below)
-    // (as their words are laid out to be drawn, below: one line given less than it is wide cut to it, its ellipsis's
-    // bar with it)
-    if c.words != "" && !c.runs.is_empty() {
-      let r = view_rich(c.runs, c.words_look, c.runs_look, words_scale, c.words_breaks, tabular=c.words_tabular)
-      let lay = layout_rich(r, if r.wrap { c.w } else { 1.0e9 })
-      let lay = if runs_over(r, lay, c.w) {
-        layout_rich(cut_rich(Rich::{ ..r, max_lines: 1 }, lay, c.w), 1.0e9)
-      } else if runs_past(r, lay) {
-        layout_rich(cut_rich(r, lay, c.w), c.w)
-      } else {
-        lay
-      }
-      self.emit_bone_rich(lay, 0.0, 0.0, view_sp(words_scale, c.words_look.size), bones, 1.0)
-    } else if c.words_drawn.unwrap_or(c.words) != "" {
-      // (what is drawn of its words: shorter ones where it says them and its own have not the room, View::shorter)
-      let shown = c.words_drawn.unwrap_or(c.words)
-      let k = c.words_look
-      let (size, line, style, spacing) = (view_sp(words_scale, k.size), view_line(words_scale, k), view_words_style(tabular=c.words_tabular, look=k), view_spacing(words_scale, k))
-      let words = view_words_set(shown, k, c.words_breaks)
-      let tl = layout_words(words, size, k.weight, if k.wrap { c.w } else { 1.0e9 }, k.wrap, balance=k.balance, line=line, style=style, spacing=spacing, max_lines=k.max_lines)
-      let tl = if !k.wrap && tl.w > c.w + 0.5 {
-        ellipsized(words, tl, c.w, fn(s, keep_tabular) { layout_text(s, size, k.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular) })
-      } else {
-        tl
-      }
-      self.emit_bone_text(tl, 0.0, 0.0, fn(l) {
-        if c.words_center && l < tl.line_w.length() {
-          dmax((c.w - tl.line_w[l]) / 2.0, 0.0)
-        } else {
-          0.0
+    match content {
+      Some(c) => {
+        // (its pictures, icons and drawings a shape of its box: its own picture, the rects, shapes and lines it draws)
+        if c.image is Some(_) || c.picture is Some(_) || !c.rects.is_empty() || !c.shapes.is_empty() || !c.lines.is_empty() {
+          self.emit_bone(0.0, 0.0, cw, ch, bone_shape_r(radius, cw, ch), bones, 1.0)
+          self.apply_corners_last(corners)
         }
-      }, size, bones, 1.0)
+        // (its words a bar on each line, laid out as they are drawn, the same layout: below)
+        // (as their words are laid out to be drawn, below: one line given less than it is wide cut to it, its ellipsis's
+        // bar with it)
+        if c.words != "" && !c.runs.is_empty() {
+          let r = view_rich(c.runs, c.words_look, c.runs_look, words_scale, c.words_breaks, tabular=c.words_tabular)
+          let lay = layout_rich(r, if r.wrap { cw } else { 1.0e9 })
+          let lay = if runs_over(r, lay, cw) {
+            layout_rich(cut_rich(Rich::{ ..r, max_lines: 1 }, lay, cw), 1.0e9)
+          } else if runs_past(r, lay) {
+            layout_rich(cut_rich(r, lay, cw), cw)
+          } else {
+            lay
+          }
+          self.emit_bone_rich(lay, 0.0, 0.0, view_sp(words_scale, c.words_look.size), bones, 1.0)
+        } else if pw_shown != "" {
+          // (what is drawn of its words: shorter ones where it says them and its own have not the room, View::shorter)
+          let shown = pw_shown
+          let k = pw_look
+          let (size, line, style, spacing) = (view_sp(words_scale, k.size), view_line(words_scale, k), view_words_style_for(pw_tabular, k), view_spacing(words_scale, k))
+          let words = view_words_set(shown, k, pw_breaks)
+          let tl = layout_words(words, size, k.weight, if k.wrap { cw } else { 1.0e9 }, k.wrap, balance=k.balance, line=line, style=style, spacing=spacing, max_lines=k.max_lines)
+          let tl = if !k.wrap && tl.w > cw + 0.5 {
+            ellipsized(words, tl, cw, fn(s, keep_tabular) { layout_text(s, size, k.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular) })
+          } else {
+            tl
+          }
+          self.emit_bone_text(tl, 0.0, 0.0, fn(l) {
+            if pw_center && l < tl.line_w.length() {
+              dmax((cw - tl.line_w[l]) / 2.0, 0.0)
+            } else {
+              0.0
+            }
+          }, size, bones, 1.0)
+        }
+      }
+      Option::None => ()
     }
   }
   let bone_to = self.ninst - start
   // (its glyphs each drawn by a look of its own where it says so, numbered from its first, in the terms it is drawn in:
   // View::glyphs_by, as an old view's node's are, scene.pion's paint; what that is asked under no tracking, its state
   // said by its binding alone)
-  let prev_color_locks = glyph_color_locks.v
-  let mut color_locks_buf : Array[Int] = empty_view_marks
-  let glyphs_was = match tree.glyphs_of(c.id) {
-    Some(f) if bones == 0L => {
-      let was = (glyph_look.v, glyph_n.v, glyph_cut.v)
-      let k = clip_top()
-      glyph_look.v = Some(fn(at) { signals::untracked(fn() { f(at) }) })
-      glyph_n.v = 0
-      glyph_cut.v = (clip_stack[k + 1], clip_stack[k + 3])
-      let buf : Array[Int] = []
-      color_locks_buf = buf
-      glyph_color_locks.v = Some(buf)
-      Some(was)
+  let mut glyph_color_locked : Array[Int] = empty_view_marks
+  if has_text {
+    let prev_color_locks = glyph_color_locks.v
+    let mut color_locks_buf : Array[Int] = empty_view_marks
+    let glyphs_was = match tree.glyphs_of(cid) {
+      Some(f) => {
+        let was = (glyph_look.v, glyph_n.v, glyph_cut.v)
+        let k = clip_top()
+        glyph_look.v = Some(fn(at) { signals::untracked(fn() { f(at) }) })
+        glyph_n.v = 0
+        glyph_cut.v = (clip_stack[k + 1], clip_stack[k + 3])
+        let buf : Array[Int] = []
+        color_locks_buf = buf
+        glyph_color_locks.v = Some(buf)
+        Some(was)
+      }
+      Option::None => {
+        glyph_color_locks.v = None
+        Option::None
+      }
     }
-    _ => {
-      glyph_color_locks.v = None
-      Option::None
-    }
-  }
-  if bones == 0L && c.words != "" && !c.runs.is_empty() {
-    // (in pieces each set its own way: one paragraph, as Ctx::rich's; one line given less than it is wide cut to it,
-    // ending in an ellipsis, as its plain words are)
-    let (r, lay, over) = view_runs_laid(c.runs, c.words_look, c.runs_look, c.w, words_scale, kept=c.words_breaks, tabular=c.words_tabular)
-    // (each run's ink its own, else a link's, code's, else the node's: as an old view's paragraph's, Rich::run_colors)
-    let ink = if c.ink < 0L { signals::untracked(fn() { tree_theme().fg }) } else { c.ink }
-    let colors = r.run_colors(ink)
-    let dy = if !c.words_look.wrap && c.words_optical && lay.line_h.length() == 1 {
-      optical_shift_y(lay.text, view_sp(words_scale, c.words_look.size), lay.line_base[0], lay.line_h[0])
-    } else {
-      0.0
-    }
-    let k = clip_top()
-    let from = self.ninst - start
-    let center_in = if c.words_center { c.w } else { -1.0 }
-    // (its grounds under its words (code's, a label's), the lines through or under them over them: as an old view's
-    // paragraph's, Ctx::paint_rich's)
-    // (what of it is marked, under all of it and under what is picked of it: View::runs_marks, each part its ground and
-    // where it says so a line at its foot, each line of it where that line is drawn)
-    // (a round mark's ground round its words' ink, as tall above it as below: mark_round_rect)
-    let mark_size = view_sp(words_scale, c.words_look.size)
-    let mark_cjk = collections::arr_iter(c.runs_marks).any(fn(m) { m.round > 0.0 }) && words_cjk(lay.text)
-    for m in c.runs_marks {
-      if m.from < m.to {
-        // (one unified inline-span painter: merges adjacent rects on the same line when rounded, rounds start/end caps as
-        // `starts`/`ends` say, and draws any foot underline across each line rect)
-        let raw = lay.rects(m.from, m.to)
-        let lines : Array[(Double, Double, Double, Double)] = if m.round > 0.0 {
-          let merged : Array[(Double, Double, Double, Double)] = []
-          for r in raw {
-            let (x, y, w, h) = r
-            match collections::arr_last(merged) {
-              Some((lx, ly, lw, lh)) if y < ly + lh && y + h > ly => {
-                let x0 = dmin(lx, x)
-                let y0 = dmin(ly, y)
-                merged[merged.length() - 1] = (x0, y0, dmax(lx + lw, x + w) - x0, dmax(ly + lh, y + h) - y0)
+    if pw_words != "" && p.has_runs {
+      match content {
+        Some(c) => {
+          // (in pieces each set its own way: one paragraph, as Ctx::rich's; one line given less than it is wide cut to it,
+          // ending in an ellipsis, as its plain words are)
+          let (r, lay, over) = view_runs_laid(c.runs, c.words_look, c.runs_look, cw, words_scale, kept=c.words_breaks, tabular=c.words_tabular)
+          // (each run's ink its own, else a link's, code's, else the node's: as an old view's paragraph's, Rich::run_colors)
+          let ink = if c.ink < 0L { signals::untracked(fn() { tree_theme().fg }) } else { c.ink }
+          let colors = r.run_colors(ink)
+          let dy = if !c.words_look.wrap && c.words_optical && lay.line_h.length() == 1 {
+            optical_shift_y(lay.text, view_sp(words_scale, c.words_look.size), lay.line_base[0], lay.line_h[0])
+          } else {
+            0.0
+          }
+          let k = clip_top()
+          let from = self.ninst - start
+          let center_in = if c.words_center { cw } else { -1.0 }
+          // (its grounds under its words (code's, a label's), the lines through or under them over them: as an old view's
+          // paragraph's, Ctx::paint_rich's)
+          // (what of it is marked, under all of it and under what is picked of it: View::runs_marks, each part its ground and
+          // where it says so a line at its foot, each line of it where that line is drawn)
+          // (a round mark's ground round its words' ink, as tall above it as below: mark_round_rect)
+          let mark_size = view_sp(words_scale, c.words_look.size)
+          let mark_cjk = collections::arr_iter(c.runs_marks).any(fn(m) { m.round > 0.0 }) && words_cjk(lay.text)
+          for m in c.runs_marks {
+            if m.from < m.to {
+              // (one unified inline-span painter: merges adjacent rects on the same line when rounded, rounds start/end caps as
+              // `starts`/`ends` say, and draws any foot underline across each line rect)
+              let raw = lay.rects(m.from, m.to)
+              let lines : Array[(Double, Double, Double, Double)] = if m.round > 0.0 {
+                let merged : Array[(Double, Double, Double, Double)] = []
+                for r in raw {
+                  let (x, y, w, h) = r
+                  match collections::arr_last(merged) {
+                    Some((lx, ly, lw, lh)) if y < ly + lh && y + h > ly => {
+                      let x0 = dmin(lx, x)
+                      let y0 = dmin(ly, y)
+                      merged[merged.length() - 1] = (x0, y0, dmax(lx + lw, x + w) - x0, dmax(ly + lh, y + h) - y0)
+                    }
+                    _ => merged.push(r)
+                  }
+                }
+                merged
+              } else {
+                raw
               }
-              _ => merged.push(r)
+              for li, line_rect in lines {
+                let rect = if m.round > 0.0 { mark_round_rect(lay, line_rect, mark_size, mark_cjk) } else { line_rect }
+                let dx = rich_shift_at(lay, line_rect.1 + line_rect.3 / 2.0, center_in)
+                if (m.ground & 0xFFL) != 0L {
+                  self.emit_rect(rect.0 + dx, rect.1, rect.2, rect.3, 0.0, m.ground, 0.0, 0L, 1.0)
+                  if m.round > 0.0 {
+                    let r = dmin(m.round, dmin(rect.2, rect.3) / 2.0)
+                    let first = if li == 0 && m.starts { r } else { 0.0 }
+                    let last = if li == lines.length() - 1 && m.ends { r } else { 0.0 }
+                    self.corners_each(self.ninst - 1, first, last, last, first)
+                  }
+                }
+                if (m.line & 0xFFL) != 0L && m.line_w > 0.0 {
+                  self.emit_rect(rect.0 + dx, rect.1 + rect.3 - m.line_w, rect.2, m.line_w, 0.0, m.line, 0.0, 0L, 1.0)
+                }
+              }
             }
           }
-          merged
-        } else {
-          raw
-        }
-        for li, line_rect in lines {
-          let rect = if m.round > 0.0 { mark_round_rect(lay, line_rect, mark_size, mark_cjk) } else { line_rect }
-          let dx = rich_shift_at(lay, line_rect.1 + line_rect.3 / 2.0, center_in)
-          if (m.ground & 0xFFL) != 0L {
-            self.emit_rect(rect.0 + dx, rect.1, rect.2, rect.3, 0.0, m.ground, 0.0, 0L, 1.0)
-            if m.round > 0.0 {
-              let r = dmin(m.round, dmin(rect.2, rect.3) / 2.0)
-              let first = if li == 0 && m.starts { r } else { 0.0 }
-              let last = if li == lines.length() - 1 && m.ends { r } else { 0.0 }
-              self.corners_each(self.ninst - 1, first, last, last, first)
+          // (what of it is picked with the pointer, under all of it: View::runs_picked, as an old view's paragraph's)
+          let (pa, pb) = c.runs_picked
+          if pa < pb {
+            for rect in lay.rects(pa, pb) {
+              // (each line where it is drawn: in its middle where it stands so)
+              let dx = rich_shift_at(lay, rect.1 + rect.3 / 2.0, if c.words_center { cw } else { -1.0 })
+              self.emit_rect(rect.0 + dx, rect.1, rect.2, rect.3, 0.0, desk.sel_color, 0.0, 0L, 1.0)
             }
           }
-          if (m.line & 0xFFL) != 0L && m.line_w > 0.0 {
-            self.emit_rect(rect.0 + dx, rect.1 + rect.3 - m.line_w, rect.2, m.line_w, 0.0, m.line, 0.0, 0L, 1.0)
+          // (Cmd-hover quick-pick highlight + underline: words_cmd_pick)
+          paint_cmd_hover(self, c, lay, center_in)
+          // (the link held, by its first run, its pressed ground under it alone: View::runs_pressed)
+          let held = c.runs_pressed
+          self.paint_run_grounds(r, lay, 0.0, 0.0, 1.0, fn(k) { held >= 0 && link_first(r.runs, k) == held }, fn(_, _, _, _, _) { }, center_in=center_in)
+          // (the halo they are drawn on, over their grounds, under them: View::words_halo, halo.pion)
+          let halo_at = self.halo_start(c.halo.0, c.halo.1)
+          let saved_scale = self.scale
+          let saved_zoom = words_zoom.v
+          self.scale = glyph_scale
+          words_zoom.v = glyph_zoom
+          self.emit_rich_glyphs(r, lay, 0.0, dy, colors, 1.0, clip_stack[k + 1], clip_stack[k + 3], unplaced=glyphs, center_in=center_in)
+          self.scale = saved_scale
+          words_zoom.v = saved_zoom
+          self.halo_fill(halo_at, c.halo.0)
+          self.paint_run_lines(r, lay, 0.0, dy, colors, 1.0, center_in=center_in)
+          // (past its box where it says so, View::ellipsis_past: as its plain words, below)
+          if over && lay.w > cw + 0.5 && !c.ellipsis_past {
+            cut_from = from
+            cut_to = self.ninst - start
           }
         }
+        Option::None => ()
       }
-    }
-    // (what of it is picked with the pointer, under all of it: View::runs_picked, as an old view's paragraph's)
-    let (pa, pb) = c.runs_picked
-    if pa < pb {
-      for rect in lay.rects(pa, pb) {
-        // (each line where it is drawn: in its middle where it stands so)
-        let dx = rich_shift_at(lay, rect.1 + rect.3 / 2.0, if c.words_center { c.w } else { -1.0 })
-        self.emit_rect(rect.0 + dx, rect.1, rect.2, rect.3, 0.0, desk.sel_color, 0.0, 0L, 1.0)
+    } else if pw_shown != "" {
+      // (what is drawn of its words: shorter ones where it says them and its own have not the room, View::shorter)
+      let shown = pw_shown
+      let k = pw_look
+      // (one line given less than it is wide: cut to it, ending in an ellipsis, as an old view's words on one line are)
+      // (at the system's size of words, in the theme's digits, as measured: view_words_measure)
+      let size = view_sp(words_scale, k.size)
+      let line = view_line(words_scale, k)
+      let style = view_words_style_for(pw_tabular, k)
+      let spacing = view_spacing(words_scale, k)
+      // (wrapped in its width as laid out, as an old view's words are where they are placed: Node::text_layout's)
+      let words = view_words_set(shown, k, pw_breaks)
+      let tl = layout_words(words, size, k.weight, if k.wrap { cw } else { 1.0e9 }, k.wrap, balance=k.balance, line=line, style=style, spacing=spacing, max_lines=k.max_lines)
+      let tl = if !k.wrap && tl.w > cw + 0.5 {
+        ellipsized(words, tl, cw, fn(s, keep_tabular) { layout_text(s, size, k.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular) })
+      } else {
+        tl
       }
-    }
-    // (Cmd-hover quick-pick highlight + underline: words_cmd_pick)
-    paint_cmd_hover(self, c, lay, center_in)
-    // (the link held, by its first run, its pressed ground under it alone: View::runs_pressed)
-    let held = c.runs_pressed
-    self.paint_run_grounds(r, lay, 0.0, 0.0, 1.0, fn(k) { held >= 0 && link_first(r.runs, k) == held }, fn(_, _, _, _, _) { }, center_in=center_in)
-    // (the halo they are drawn on, over their grounds, under them: View::words_halo, halo.pion)
-    let halo_at = self.halo_start(c.halo.0, c.halo.1)
-    let saved_scale = self.scale
-    let saved_zoom = words_zoom.v
-    self.scale = glyph_scale
-    words_zoom.v = glyph_zoom
-    self.emit_rich_glyphs(r, lay, 0.0, dy, colors, 1.0, clip_stack[k + 1], clip_stack[k + 3], unplaced=glyphs, center_in=center_in)
-    self.scale = saved_scale
-    words_zoom.v = saved_zoom
-    self.halo_fill(halo_at, c.halo.0)
-    self.paint_run_lines(r, lay, 0.0, dy, colors, 1.0, center_in=center_in)
-    // (past its box where it says so, View::ellipsis_past: as its plain words, below)
-    if over && lay.w > c.w + 0.5 && !c.ellipsis_past {
-      cut_from = from
-      cut_to = self.ninst - start
-    }
-  } else if bones == 0L && c.words_drawn.unwrap_or(c.words) != "" {
-    // (what is drawn of its words: shorter ones where it says them and its own have not the room, View::shorter)
-    let shown = c.words_drawn.unwrap_or(c.words)
-    let k = c.words_look
-    // (one line given less than it is wide: cut to it, ending in an ellipsis, as an old view's words on one line are)
-    // (at the system's size of words, in the theme's digits, as measured: view_words_measure)
-    let size = view_sp(words_scale, k.size)
-    let line = view_line(words_scale, k)
-    let style = view_words_style(tabular=c.words_tabular, look=k)
-    let spacing = view_spacing(words_scale, k)
-    // (wrapped in its width as laid out, as an old view's words are where they are placed: Node::text_layout's)
-    let words = view_words_set(shown, k, c.words_breaks)
-    let tl = layout_words(words, size, k.weight, if k.wrap { c.w } else { 1.0e9 }, k.wrap, balance=k.balance, line=line, style=style, spacing=spacing, max_lines=k.max_lines)
-    let tl = if !k.wrap && tl.w > c.w + 0.5 {
-      ellipsized(words, tl, c.w, fn(s, keep_tabular) { layout_text(s, size, k.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular) })
-    } else {
-      tl
-    }
-    // (the halo they are drawn on, under them, not cut with them where they are cut short: View::words_halo,
-    // halo.pion)
-    let halo_at = self.halo_start(c.halo.0, c.halo.1)
-    let from = self.ninst - start
-    // (the edge round them, under them: they in its colour, as far off each of the eight ways, each glyph its own look
-    // as theirs (numbered again from where theirs are): View::words_edge)
-    let ink = if c.ink < 0L { signals::untracked(fn() { tree_theme().fg }) } else { c.ink }
-    let dy = if !k.wrap && c.words_optical && tl.line_start.length() == 1 {
-      optical_shift_y(shown, size, tl.ascent, tl.line_h)
-    } else {
-      0.0
-    }
-    let words_edge = tree.words_edge_of(c.id)
-    let edge_out = words_edge.0
-    let edge_ink = words_edge.1
-    let saved_scale = self.scale
-    let saved_zoom = words_zoom.v
-    self.scale = glyph_scale
-    words_zoom.v = glyph_zoom
-    let emit_font = if words_zoom.v != 1.0 { Some((size, k.weight, style, spacing)) } else { Option::None }
-    if edge_out > 0.0 && (edge_ink & 0xFFL) != 0L {
-      let n_was = glyph_n.v
-      for o in words_edge_ways {
+      // (the halo they are drawn on, under them, not cut with them where they are cut short: View::words_halo,
+      // halo.pion)
+      let mut halo_blur = 0.0
+      let mut halo_ink = 0L
+      match content {
+        Some(c) => {
+          halo_blur = c.halo.0
+          halo_ink = c.halo.1
+        }
+        Option::None => ()
+      }
+      let halo_at = if halo_blur > 0.0 { self.halo_start(halo_blur, halo_ink) } else { -1 }
+      let from = self.ninst - start
+      // (the edge round them, under them: they in its colour, as far off each of the eight ways, each glyph its own look
+      // as theirs (numbered again from where theirs are): View::words_edge)
+      let ink = if pw_ink < 0L { signals::untracked(fn() { tree_theme().fg }) } else { pw_ink }
+      let dy = if !k.wrap && pw_optical && tl.line_start.length() == 1 {
+        optical_shift_y(shown, size, tl.ascent, tl.line_h)
+      } else {
+        0.0
+      }
+      let words_edge = tree.words_edge_of(cid)
+      let edge_out = words_edge.0
+      let edge_ink = words_edge.1
+      let saved_scale = self.scale
+      let saved_zoom = words_zoom.v
+      self.scale = glyph_scale
+      words_zoom.v = glyph_zoom
+      let emit_font = if words_zoom.v != 1.0 { Some((size, k.weight, style, spacing)) } else { Option::None }
+      if edge_out > 0.0 && (edge_ink & 0xFFL) != 0L {
+        let n_was = glyph_n.v
+        for o in words_edge_ways {
+          glyph_n.v = n_was
+          self.emit_text(tl, o.0 * edge_out, o.1 * edge_out + dy, edge_ink, 1.0, unplaced=glyphs, center_in=if pw_center { cw } else { -1.0 }, font?=emit_font)
+        }
         glyph_n.v = n_was
-        self.emit_text(tl, o.0 * edge_out, o.1 * edge_out + dy, edge_ink, 1.0, unplaced=glyphs, center_in=if c.words_center { c.w } else { -1.0 }, font?=emit_font)
       }
-      glyph_n.v = n_was
+      // (each line in the middle of its width where it says so, as an old view's centred words: Ctx::text's `center`)
+      self.emit_text(tl, 0.0, dy, ink, 1.0, unplaced=glyphs, center_in=if pw_center { cw } else { -1.0 }, font?=emit_font)
+      self.scale = saved_scale
+      words_zoom.v = saved_zoom
+      if halo_at >= 0 {
+        self.halo_fill(halo_at, halo_blur)
+      }
+      // (cut short to less than its ellipsis: no further than its box, as an old view's line is in the box that clips it;
+      // or, said so, its ellipsis drawn past it as an old view's words cut short (`w=Cut`) are: View::ellipsis_past)
+      if !k.wrap && tl.w > cw + 0.5 && !pw_ellipsis_past {
+        cut_from = from
+        cut_to = self.ninst - start
+      }
     }
-    // (each line in the middle of its width where it says so, as an old view's centred words: Ctx::text's `center`)
-    self.emit_text(tl, 0.0, dy, ink, 1.0, unplaced=glyphs, center_in=if c.words_center { c.w } else { -1.0 }, font?=emit_font)
-    self.scale = saved_scale
-    words_zoom.v = saved_zoom
-    self.halo_fill(halo_at, c.halo.0)
-    // (cut short to less than its ellipsis: no further than its box, as an old view's line is in the box that clips it;
-    // or, said so, its ellipsis drawn past it as an old view's words cut short (`w=Cut`) are: View::ellipsis_past)
-    if !k.wrap && tl.w > c.w + 0.5 && !c.ellipsis_past {
-      cut_from = from
-      cut_to = self.ninst - start
+    match glyphs_was {
+      Some((l, gi, cut_at)) => {
+        glyph_look.v = l
+        glyph_n.v = gi
+        glyph_cut.v = cut_at
+      }
+      Option::None => ()
     }
-  }
-  match glyphs_was {
-    Some((l, gi, cut_at)) => {
-      glyph_look.v = l
-      glyph_n.v = gi
-      glyph_cut.v = cut_at
+    glyph_color_locks.v = prev_color_locks
+    if !color_locks_buf.is_empty() {
+      for li in 0..<color_locks_buf.length() {
+        color_locks_buf[li] = color_locks_buf[li] - start
+      }
+      glyph_color_locked = color_locks_buf
     }
-    Option::None => ()
-  }
-  glyph_color_locks.v = prev_color_locks
-  let glyph_color_locked : Array[Int] = if color_locks_buf.is_empty() {
-    empty_view_marks
-  } else {
-    for li in 0..<color_locks_buf.length() {
-      color_locks_buf[li] = color_locks_buf[li] - start
-    }
-    color_locks_buf
   }
   // (its shapes, as bands worked out once for the outlines said (kept by them, whatever colour they are drawn in), in
   // its tint where it has one; their pieces its own, counted from 0)
   // (its rounded rects under its shapes and lines: native kind 0 instances, no path banding)
-  if bones == 0L && !c.rects.is_empty() {
-    self.emit_rects(0.0, 0.0, c.rects, 1.0)
-  }
   let mut shape_marks : Array[(Int, Int, Int)] = empty_shape_marks
-  // (its picture's after them, cut for the pixels it is drawn at: View::picture; the same array while both are)
-  let shapes = match c.picture {
-    Option::None => {
-      if !view_pictures.is_empty() {
-        view_pictures.remove(c.id)
-      }
-      c.shapes
-    }
-    Some(p) => view_picture_shapes(c.id, c.shapes, p, c.w, self.scale)
-  }
   let mut reuse_segs : Option[Array[Double]] = Option::None
   let mut reuse_pack : Option[SegPack] = Option::None
-  if bones == 0L && shapes.length() > 0 {
-    shape_marks = []
-    let bands = match view_shape_bands.get(c.id) {
-      Option::Some(b) if b.split_strokes == split_strokes && physical_equal(b.of, shapes) => b
-      // (the same outlines in other colours, an icon's parts breathing: the bands they come to as they were)
-      // (the same outlines in other colours, an icon's parts breathing: the bands they come to as they were)
-      Option::Some(b) if b.split_strokes == split_strokes && b.fits(shapes) => {
-        let b = ShapeBands::{ ..b, of: shapes }
-        view_shape_bands.put(c.id, b)
-        b
+  match content {
+    Some(c) => {
+      if bones == 0L && !c.rects.is_empty() {
+        self.emit_rects(0.0, 0.0, c.rects, 1.0)
       }
-      _ => {
-        view_bands_made.v = view_bands_made.v + 1
-        let b = shape_bands(shapes, split_strokes=split_strokes)
-        view_shape_bands.put(c.id, b)
-        b
-      }
-    }
-    // (in its tint: its shapes all of it; its picture's each with the opacity of its own, as a tinted picture is drawn,
-    // @pixels.tinted)
-    let own = c.shapes.length()
-    let ink = fn(k : Int, color : Int64) {
-      if c.tint == 0L {
-        color
-      } else if k < own || c.picture is Option::None {
-        c.tint
-      } else {
-        pixels::tinted(color, Some(c.tint))
-      }
-    }
-    let ink_center = if glass_paint.ink_r > 0.0 || glass_paint.ink_line {
-      shape_bands_center(bands)
-    } else {
-      None
-    }
-    let mut use_bands_segs = self.nsegs == seg_start
-    if use_bands_segs {
-      let mut any_emitted = false
-      for k, s in shapes {
-        if s.fill != 0L {
-          if (ink(k, s.fill) & 0xFFL) == 0L {
-            use_bands_segs = false
-            break
+      // (its picture's after them, cut for the pixels it is drawn at: View::picture; the same array while both are)
+      let shapes = match c.picture {
+        Option::None => {
+          if !view_pictures.is_empty() {
+            view_pictures.remove(cid)
           }
-          any_emitted = true
+          c.shapes
         }
-        if s.stroke != 0L && s.width > 0.0 {
-          if (ink(k, s.stroke) & 0xFFL) == 0L {
-            use_bands_segs = false
-            break
+        Some(pic) => view_picture_shapes(cid, c.shapes, pic, cw, self.scale)
+      }
+      if bones == 0L && shapes.length() > 0 {
+        shape_marks = []
+        let bands = match view_shape_bands.get(cid) {
+          Option::Some(b) if b.split_strokes == split_strokes && physical_equal(b.of, shapes) => b
+          // (the same outlines in other colours, an icon's parts breathing: the bands they come to as they were)
+          Option::Some(b) if b.split_strokes == split_strokes && b.fits(shapes) => {
+            let b = ShapeBands::{ ..b, of: shapes }
+            view_shape_bands.put(cid, b)
+            b
           }
-          any_emitted = true
+          _ => {
+            view_bands_made.v = view_bands_made.v + 1
+            let b = shape_bands(shapes, split_strokes=split_strokes)
+            view_shape_bands.put(cid, b)
+            b
+          }
         }
-      }
-      if !any_emitted {
-        use_bands_segs = false
-      }
-    }
-    let mut seg_off = 0
-    for k, s in shapes {
-      let piece_from = self.ninst
-      if s.fill != 0L {
-        let fc = ink(k, s.fill)
-        if (fc & 0xFFL) != 0L {
-          if use_bands_segs {
-            seg_off = self.emit_bands_at(0.0, 0.0, bands.fills[k], 0.0, fc, 1.0, seg_off, ink_center=ink_center)
+        // (in its tint: its shapes all of it; its picture's each with the opacity of its own, as a tinted picture is drawn,
+        // @pixels.tinted)
+        let own = c.shapes.length()
+        let ink = fn(k : Int, color : Int64) {
+          if c.tint == 0L {
+            color
+          } else if k < own || c.picture is Option::None {
+            c.tint
           } else {
-            self.emit_bands(0.0, 0.0, bands.fills[k], 0.0, fc, 1.0, ink_center=ink_center)
+            pixels::tinted(color, Some(c.tint))
           }
         }
-      }
-      if s.stroke != 0L && s.width > 0.0 {
-        let sc = ink(k, s.stroke)
-        if (sc & 0xFFL) != 0L {
-          if use_bands_segs {
-            seg_off = self.emit_bands_at(0.0, 0.0, bands.strokes[k], s.width / 2.0, sc, 1.0, seg_off, ink_center=ink_center)
-          } else {
-            self.emit_bands(0.0, 0.0, bands.strokes[k], s.width / 2.0, sc, 1.0, ink_center=ink_center)
+        let ink_center = if glass_paint.ink_r > 0.0 || glass_paint.ink_line {
+          shape_bands_center(bands)
+        } else {
+          None
+        }
+        let mut use_bands_segs = self.nsegs == seg_start
+        if use_bands_segs {
+          let mut any_emitted = false
+          for k, s in shapes {
+            if s.fill != 0L {
+              if (ink(k, s.fill) & 0xFFL) == 0L {
+                use_bands_segs = false
+                break
+              }
+              any_emitted = true
+            }
+            if s.stroke != 0L && s.width > 0.0 {
+              if (ink(k, s.stroke) & 0xFFL) == 0L {
+                use_bands_segs = false
+                break
+              }
+              any_emitted = true
+            }
+          }
+          if !any_emitted {
+            use_bands_segs = false
           }
         }
+        let mut seg_off = 0
+        for k, s in shapes {
+          let piece_from = self.ninst
+          if s.fill != 0L {
+            let fc = ink(k, s.fill)
+            if (fc & 0xFFL) != 0L {
+              if use_bands_segs {
+                seg_off = self.emit_bands_at(0.0, 0.0, bands.fills[k], 0.0, fc, 1.0, seg_off, ink_center=ink_center)
+              } else {
+                self.emit_bands(0.0, 0.0, bands.fills[k], 0.0, fc, 1.0, ink_center=ink_center)
+              }
+            }
+          }
+          if s.stroke != 0L && s.width > 0.0 {
+            let sc = ink(k, s.stroke)
+            if (sc & 0xFFL) != 0L {
+              if use_bands_segs {
+                seg_off = self.emit_bands_at(0.0, 0.0, bands.strokes[k], s.width / 2.0, sc, 1.0, seg_off, ink_center=ink_center)
+              } else {
+                self.emit_bands(0.0, 0.0, bands.strokes[k], s.width / 2.0, sc, 1.0, ink_center=ink_center)
+              }
+            }
+          }
+          // (an icon or a line by the whole shape its pieces are of, not by a piece, nor by what else its node draws)
+          let (sw, sh) = shape_extent(s)
+          let is_icon = sw <= icon_most && sh <= icon_most && (s.fill != 0L || (cw <= icon_most && ch <= icon_most))
+          shape_marks.push((piece_from - start, self.ninst - start, if is_icon { 1 } else { 2 }))
+        }
+        if use_bands_segs {
+          reuse_segs = Some(bands.segs)
+          reuse_pack = Some(bands.pack)
+        }
+      } else if !view_shape_bands.is_empty() {
+        // (none drawn now: the bands of those it drew before let go)
+        view_shape_bands.remove(cid)
       }
-      // (an icon or a line by the whole shape its pieces are of, not by a piece, nor by what else its node draws)
-      let (sw, sh) = shape_extent(s)
-      let is_icon = sw <= icon_most && sh <= icon_most && (s.fill != 0L || (c.w <= icon_most && c.h <= icon_most))
-      shape_marks.push((piece_from - start, self.ninst - start, if is_icon { 1 } else { 2 }))
+      // (its lines over them, as an old view's box draws its own: Ctx::lines)
+      if bones == 0L && !c.lines.is_empty() {
+        self.emit_lines(0.0, 0.0, c.lines, 1.0)
+      }
     }
-    if use_bands_segs {
-      reuse_segs = Some(bands.segs)
-      reuse_pack = Some(bands.pack)
+    Option::None => {
+      if !view_pictures.is_empty() {
+        view_pictures.remove(cid)
+      }
+      if !view_shape_bands.is_empty() {
+        view_shape_bands.remove(cid)
+      }
     }
-  } else if !view_shape_bands.is_empty() {
-    // (none drawn now: the bands of those it drew before let go)
-    view_shape_bands.remove(c.id)
-  }
-  // (its lines over them, as an old view's box draws its own: Ctx::lines)
-  if bones == 0L && !c.lines.is_empty() {
-    self.emit_lines(0.0, 0.0, c.lines, 1.0)
   }
   // (every band it drew, its words' grounds' and its shapes', by its own pieces)
   let mut segs : Array[Double] = empty_view_segs
@@ -5224,10 +5317,10 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   } else {
     empty_view_marks
   }
-  if c.words != "" {
-    inst_owners.tree_words.set(c.id, view_words_set(c.words, c.words_look, c.words_breaks))
+  if pw_words != "" {
+    inst_owners.tree_words.set(cid, view_words_set(pw_words, pw_look, pw_breaks))
   } else if !inst_owners.tree_words.is_empty() {
-    inst_owners.tree_words.remove(c.id)
+    inst_owners.tree_words.remove(cid)
   }
   self.ninst = start
   self.spans_cut()
@@ -5258,7 +5351,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     solid: solid,
     glass_material: glass_material,
     glass_contrast: glass_contrast,
-    raw_glass: c.glass,
+    raw_glass: raw_glass,
     scale: self.scale,
     zoom: words_zoom.v,
     ux: glyph_origin_x.v - glyphs_carried[0],
@@ -5271,8 +5364,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     ring_count: ring_count,
     cut_from: cut_from,
     cut_to: cut_to,
-    w: c.w,
-    h: c.h,
+    w: cw,
+    h: ch,
     glyphs: glyphs,
     glyph_color_locked: glyph_color_locked,
     kept: kept,
@@ -5670,9 +5763,7 @@ fn clip_tier(ck : Int) -> Int {
 ///|
 /// A content's instances (`block`, where it is its own) into the frame, composed where the scene draws it: moved to
 /// (x, y), as opaque as `a` (each instance: as the old view fades what it paints), cut by the clip painted in now.
-fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y : Double, a : Double, lx : Double, ly : Double, ground? : view::GroundShape, adaptive_ink? : Bool) -> Unit {
-  let ground = match ground { Some(v) => v, None => view::ground_as_laid }
-  let adaptive_ink = adaptive_ink.unwrap_or(false)
+fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y : Double, a : Double, lx : Double, ly : Double, ground~ : view::GroundShape = view::ground_as_laid, adaptive_ink~ : Bool = false) -> Unit {
 
   let block = made.inst
   let n = (block.length() / inst_size)
