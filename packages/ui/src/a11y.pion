@@ -161,9 +161,6 @@ fn a11y_focused_flags(flags : String) -> String {
   }
 }
 
-let empty_a11y_kids : Array[Int] = []
-let a11y_sep_char : Char = '\u{1F}'
-
 fn a11y_write_uint64(sb : StringBuilder, v : Int64) -> Unit {
   if v >= 10L {
     a11y_write_uint64(sb, v / 10L)
@@ -220,6 +217,35 @@ fn a11y_num(v : Double) -> String {
   (if v == 0.0 { 0.0 } else { v }).to_string()
 }
 
+fn a11y_write_range(sb : StringBuilder, range : Option[(Double, Double, Double)]) -> Unit {
+  match range {
+    Some((lo, v, hi)) => {
+      sb.write_string(a11y_num(lo))
+      sb.write_char(a11y_sep_char)
+      sb.write_string(a11y_num(v))
+      sb.write_char(a11y_sep_char)
+      sb.write_string(a11y_num(hi))
+    }
+    Option::None => {
+      sb.write_char(a11y_sep_char)
+      sb.write_char(a11y_sep_char)
+    }
+  }
+}
+
+fn a11y_write_refs(sb : StringBuilder, controls : Int, active_descendant : Int) -> Unit {
+  if controls > 0 || active_descendant > 0 {
+    sb.write_char(a11y_sep_char)
+    if controls > 0 {
+      a11y_write_int(sb, controls)
+    }
+    sb.write_char(a11y_sep_char)
+    if active_descendant > 0 {
+      a11y_write_int(sb, active_descendant)
+    }
+  }
+}
+
 ///|
 /// Write a node's update line directly into `sb` without intermediate arrays or per-field strings.
 fn A11yNode::write_line(self : A11yNode, sb : StringBuilder) -> Unit {
@@ -245,19 +271,7 @@ fn A11yNode::write_line(self : A11yNode, sb : StringBuilder) -> Unit {
   sb.write_char(a11y_sep_char)
   sb.write_string(self.description)
   sb.write_char(a11y_sep_char)
-  match self.range {
-    Some((lo, v, hi)) => {
-      sb.write_string(a11y_num(lo))
-      sb.write_char(a11y_sep_char)
-      sb.write_string(a11y_num(v))
-      sb.write_char(a11y_sep_char)
-      sb.write_string(a11y_num(hi))
-    }
-    Option::None => {
-      sb.write_char(a11y_sep_char)
-      sb.write_char(a11y_sep_char)
-    }
-  }
+  a11y_write_range(sb, self.range)
   sb.write_char(a11y_sep_char)
   sb.write_string(self.actions)
   sb.write_char(a11y_sep_char)
@@ -269,16 +283,7 @@ fn A11yNode::write_line(self : A11yNode, sb : StringBuilder) -> Unit {
     }
     a11y_write_int(sb, k)
   }
-  if self.controls > 0 || self.active_descendant > 0 {
-    sb.write_char(a11y_sep_char)
-    if self.controls > 0 {
-      a11y_write_int(sb, self.controls)
-    }
-    sb.write_char(a11y_sep_char)
-    if self.active_descendant > 0 {
-      a11y_write_int(sb, self.active_descendant)
-    }
-  }
+  a11y_write_refs(sb, self.controls, self.active_descendant)
 }
 
 ///|
@@ -541,31 +546,10 @@ pub fn Ctx::a11y_lines(self : Ctx) -> String {
     sb.write_char(a11y_sep_char)
     sb.write_string(a11y_clean(s.description))
     sb.write_char(a11y_sep_char)
-    match s.range {
-      Some((lo, v, hi)) => {
-        sb.write_string(a11y_num(lo))
-        sb.write_char(a11y_sep_char)
-        sb.write_string(a11y_num(v))
-        sb.write_char(a11y_sep_char)
-        sb.write_string(a11y_num(hi))
-      }
-      Option::None => {
-        sb.write_char(a11y_sep_char)
-        sb.write_char(a11y_sep_char)
-      }
-    }
+    a11y_write_range(sb, s.range)
     sb.write_char(a11y_sep_char)
     sb.write_string(a11y_actions(s.actions))
-    if ctrl_id > 0 || act_id > 0 {
-      sb.write_char(a11y_sep_char)
-      if ctrl_id > 0 {
-        a11y_write_int(sb, ctrl_id)
-      }
-      sb.write_char(a11y_sep_char)
-      if act_id > 0 {
-        a11y_write_int(sb, act_id)
-      }
-    }
+    a11y_write_refs(sb, ctrl_id, act_id)
     sb.write_char('\n')
   }
   sb.to_string()
@@ -865,7 +849,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
   // what an old view hosted in node `h` says, under node `top` (its number; `named` the nearest of use of its own's):
   // the numbers of what `top` holds of it
   let hosts = fn(h : view::NodeId, top : Int, named : Int, top_at : (Double, Double)) {
-    guard names is Some(nm) else { return empty_a11y_kids }
+    guard names is Some(nm) else { return [] }
     let mine = match old_boxes.get(h) {
       Some(_) => h.at
       Option::None => -1
@@ -881,7 +865,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
   }
   let held_by = fn(kids : Array[view::SaidKid], top : Int, named : Int, top_at : (Double, Double)) {
     if kids.is_empty() {
-      return empty_a11y_kids
+      return []
     }
     let nums : Array[Int] = Array::with_capacity(kids.length())
     for kid in kids {
@@ -988,7 +972,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
     let kids = match (e.kids, was) {
       (Some(ks), _) => held_by(ks, n, named, (ax, ay))
       (None, Some(w)) => w.kids
-      (None, None) => empty_a11y_kids
+      (None, None) => []
     }
     let node : A11yNode = match e.said {
       Some(s) => {
@@ -1374,31 +1358,10 @@ fn a11y_mirror_lines_put(sb_cap_1 : StringBuilder, self_cap_2 : A11yMirror, k : 
     sb_cap_1.write_char(a11y_sep_char)
     sb_cap_1.write_string(n.description)
     sb_cap_1.write_char(a11y_sep_char)
-    match n.range {
-      Some((lo, v, hi)) => {
-        sb_cap_1.write_string(a11y_num(lo))
-        sb_cap_1.write_char(a11y_sep_char)
-        sb_cap_1.write_string(a11y_num(v))
-        sb_cap_1.write_char(a11y_sep_char)
-        sb_cap_1.write_string(a11y_num(hi))
-      }
-      Option::None => {
-        sb_cap_1.write_char(a11y_sep_char)
-        sb_cap_1.write_char(a11y_sep_char)
-      }
-    }
+    a11y_write_range(sb_cap_1, n.range)
     sb_cap_1.write_char(a11y_sep_char)
     sb_cap_1.write_string(n.actions)
-    if n.controls > 0 || n.active_descendant > 0 {
-      sb_cap_1.write_char(a11y_sep_char)
-      if n.controls > 0 {
-        a11y_write_int(sb_cap_1, n.controls)
-      }
-      sb_cap_1.write_char(a11y_sep_char)
-      if n.active_descendant > 0 {
-        a11y_write_int(sb_cap_1, n.active_descendant)
-      }
-    }
+    a11y_write_refs(sb_cap_1, n.controls, n.active_descendant)
     sb_cap_1.write_char('\n')
   }
   let next = if own && k != 0 { k } else { holder }

@@ -1,5 +1,4 @@
-// Benchmarks for accessibility tree wire serialization (`a11y_update_text` over 200 semantic nodes)
-// and full a11y pass on a 200-field tree.
+// Benchmark for accessibility tree wire serialization (`a11y_update_text` over 200 semantic nodes).
 
 bench "a11y: serialize 200 semantic nodes x50" {
   let nodes : Array[A11yNode] = []

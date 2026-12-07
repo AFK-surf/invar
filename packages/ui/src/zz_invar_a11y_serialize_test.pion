@@ -91,6 +91,25 @@ test "a11y_serialize: a11y_write_length matches pion_double_to_str byte-for-byte
     let want = as_ref_len_str(v)
     as_check(got == want, "a11y_write_length sweep[\{i}] (\{v}) mismatch: got '\{got}' vs want '\{want}'")
   }
+  // Multi-magnitude & half-way (.0005) differential sweep across [-1e9, 1e9]
+  let scales : Array[Double] = [1.0e-5, 1.0e-4, 1.0e-3, 1.0e-2, 0.1, 1.0, 10.0, 1000.0, 100000.0, 10000000.0]
+  let mut state = 0x123456789ABCDEF1L
+  for s in scales {
+    for _ in 0..<500 {
+      state = state * 6364136223846793005L + 1442695040888963407L
+      let raw = ((state >> 33) & 0x7FFFFFFFL).to_double() / 2147483647.0
+      let signed = if (state & 1L) == 0L { raw * s } else { -raw * s }
+      let got = as_write_len_str(signed)
+      let want = as_ref_len_str(signed)
+      as_check(got == want, "a11y_write_length multi-scale (\{signed}) mismatch: got '\{got}' vs want '\{want}'")
+    }
+  }
+  for k in -200..<200 {
+    let half = k.to_double() * 0.001 + 0.0005
+    let got = as_write_len_str(half)
+    let want = as_ref_len_str(half)
+    as_check(got == want, "a11y_write_length half-way (\{half}) mismatch: got '\{got}' vs want '\{want}'")
+  }
 }
 
 test "a11y_serialize: a11y_write_int matches Int::to_string across boundaries including Int32 min and max" {
@@ -174,6 +193,18 @@ test "a11y_serialize: a11y_update_text matches reference serializer byte-for-byt
     })
   }
   let got = a11y_update_text(true, 536870913, nodes)
+  // Also verify A11yMirror::lines matches independent reference formatting byte-for-byte
+  let mirror = A11yMirror::new()
+  mirror.apply(true, 536870913, nodes) |> ignore
+  let mirror_lines = mirror.lines()
+  as_check(
+    mirror_lines.contains("536870917\u{1F}0\u{1F}-1999999995\u{1F}Combobox\u{1F}\u{1F}1.25\u{1F}121.665\u{1F}640.5\u{1F}21\u{1F}Block 5\u{1F}Paragraph text 5\u{1F}\u{1F}\u{1F}\u{1F}\u{1F}taf\u{1F}536870920\u{1F}536870921\n"),
+    "A11yMirror::lines Combobox refs line mismatch",
+  )
+  as_check(
+    mirror_lines.contains("536870915\u{1F}0\u{1F}-1999999997\u{1F}Slider\u{1F}\u{1F}-1.25\u{1F}72.999\u{1F}640.5\u{1F}21\u{1F}Block 3\u{1F}Paragraph text 3\u{1F}\u{1F}0\u{1F}50.5\u{1F}100\u{1F}id\n"),
+    "A11yMirror::lines Slider range line mismatch",
+  )
   // Build reference wire output using original Array[String].join(a11y_sep) format
   let sb = StringBuilder()
   sb.write_string(["T", "1", "536870913"].join(a11y_sep))
