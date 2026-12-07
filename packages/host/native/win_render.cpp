@@ -726,11 +726,48 @@ static const char *shader_src =
     "  VOut o;\n"
     "  float2 rel = at - origin;\n"
     "  float2 ndc = float2(rel.x / vp.x * 2.0 - 1.0, 1.0 - rel.y / vp.y * 2.0);\n"
-    "  o.pos = float4(ndc * pw, 0.0, pw);\n"
-    "  o.rot = vrot; o.rect = I.rect; o.prm = I.p; o.color = col; o.c2 = I.c2; o.clip = I.clip; o.pd = I.pd; o.rc = I.rc; o.rs = I.rs; o.rr = I.rr;\n"
+    "  float4 rc = I.rc;\n"
+    "  float4 orc = I.orc;\n"
+    "  bool off_clip = false;\n"
+    "  if (I.rot.x == 0.0 && kind != 17 && !merged_liquid) {\n"
+    "    float2 p0 = I.rect.xy - grow;\n"
+    "    float2 p1 = I.rect.xy + I.rect.zw + grow;\n"
+    "    float2 qlo = min(p0, p1);\n"
+    "    float2 qhi = max(p0, p1);\n"
+    "    float ep = 1.0 / max(scale, 0.25) + 0.5;\n"
+    "    bool rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;\n"
+    "    float2 c_hi = rc_pos ? max(I.clip.zw, I.clip.xy) : I.clip.zw;\n"
+    "    if (kind != 12 && ((!rc_pos && (I.clip.z < I.clip.x || I.clip.w < I.clip.y)) ||\n"
+    "                       qhi.x < I.clip.x - ep || qlo.x > c_hi.x + ep ||\n"
+    "                       qhi.y < I.clip.y - ep || qlo.y > c_hi.y + ep)) {\n"
+    "      off_clip = true;\n"
+    "    } else {\n"
+    "      if (rc_pos && !(kind == 4 && I.pd.z > 0.5) &&\n"
+    "          qlo.x >= I.clip.x + ep && qlo.y >= I.clip.y + ep &&\n"
+    "          qhi.x <= I.clip.z - ep && qhi.y <= I.clip.w - ep) {\n"
+    "        float4 lim = rc * lerp(float4(1.75, 1.75, 1.75, 1.75), float4(1.25, 1.25, 1.25, 1.25), step(float4(1.0, 1.0, 1.0, 1.0), I.rs)) + 1.0;\n"
+    "        if (!(qlo.x < I.clip.x + lim.x && qlo.y < I.clip.y + lim.x)) rc.x = 0.0;\n"
+    "        if (!(qhi.x > I.clip.z - lim.y && qlo.y < I.clip.y + lim.y)) rc.y = 0.0;\n"
+    "        if (!(qhi.x > I.clip.z - lim.z && qhi.y > I.clip.w - lim.z)) rc.z = 0.0;\n"
+    "        if (!(qlo.x < I.clip.x + lim.w && qhi.y > I.clip.w - lim.w)) rc.w = 0.0;\n"
+    "      }\n"
+    "      if (min(min(orc.x, orc.y), min(orc.z, orc.w)) >= 0.0 &&\n"
+    "          max(max(orc.x, orc.y), max(orc.z, orc.w)) > 0.0 &&\n"
+    "          qlo.x >= I.oclip.x + ep && qlo.y >= I.oclip.y + ep &&\n"
+    "          qhi.x <= I.oclip.z - ep && qhi.y <= I.oclip.w - ep) {\n"
+    "        float4 olim = orc * lerp(float4(1.75, 1.75, 1.75, 1.75), float4(1.25, 1.25, 1.25, 1.25), step(float4(1.0, 1.0, 1.0, 1.0), I.ors)) + 1.0;\n"
+    "        if (!(qlo.x < I.oclip.x + olim.x && qlo.y < I.oclip.y + olim.x)) orc.x = 0.0;\n"
+    "        if (!(qhi.x > I.oclip.z - olim.y && qlo.y < I.oclip.y + olim.y)) orc.y = 0.0;\n"
+    "        if (!(qhi.x > I.oclip.z - olim.z && qhi.y > I.oclip.w - olim.z)) orc.z = 0.0;\n"
+    "        if (!(qlo.x < I.oclip.x + olim.w && qhi.y > I.oclip.w - olim.w)) orc.w = 0.0;\n"
+    "      }\n"
+    "    }\n"
+    "  }\n"
+    "  o.pos = off_clip ? float4(2.0, 2.0, 2.0, 1.0) : float4(ndc * pw, 0.0, pw);\n"
+    "  o.rot = vrot; o.rect = I.rect; o.prm = I.p; o.color = col; o.c2 = I.c2; o.clip = I.clip; o.pd = I.pd; o.rc = rc; o.rs = I.rs; o.rr = I.rr;\n"
     "  if (kind == 1) o.prm.x = I.rot.x;\n"
     "  if (kind == 4 && I.pd.z > 0.5) o.pd.x = I.rot.w;\n"
-    "  o.oclip = I.oclip; o.orc = I.orc; o.ors = I.ors;\n"
+    "  o.oclip = I.oclip; o.orc = orc; o.ors = I.ors;\n"
     "  if (kind == 17) {\n"
     "    o.rr = I.fadex;\n"
     "    o.ramp = float4(pq, 0.0, 0.0);\n"
@@ -2709,14 +2746,42 @@ static int fast_rect_enabled(void) {
   return enabled;
 }
 
+static int mb_rect_avoids_clip_corners(float x0, float y0, float x1, float y1,
+                                       const float *c, const float *r, const float *s, float pad) {
+  float r0 = r[0], r1 = r[1], r2 = r[2], r3 = r[3];
+  if (r0 <= 0.0f && r1 <= 0.0f && r2 <= 0.0f && r3 <= 0.0f) return 1;
+  if (x0 < c[0] + pad || y0 < c[1] + pad || x1 > c[2] - pad || y1 > c[3] - pad) return 0;
+  if (r0 > 0.0f) {
+    float l = r0 * (s[0] >= 1.0f ? 1.25f : 1.75f) + 1.0f;
+    if (x0 < c[0] + l && y0 < c[1] + l) return 0;
+  }
+  if (r1 > 0.0f) {
+    float l = r1 * (s[1] >= 1.0f ? 1.25f : 1.75f) + 1.0f;
+    if (x1 > c[2] - l && y0 < c[1] + l) return 0;
+  }
+  if (r2 > 0.0f) {
+    float l = r2 * (s[2] >= 1.0f ? 1.25f : 1.75f) + 1.0f;
+    if (x1 > c[2] - l && y1 > c[3] - l) return 0;
+  }
+  if (r3 > 0.0f) {
+    float l = r3 * (s[3] >= 1.0f ? 1.25f : 1.75f) + 1.0f;
+    if (x0 < c[0] + l && y1 > c[3] - l) return 0;
+  }
+  return 1;
+}
+
 static int is_simple_rect(const float *f, int32_t i) {
   const float *b = f + (size_t)i * MB_INST;
-  return (int)(b[5] + 0.5f) == 0 && b[2] >= 0.0f && b[3] >= 0.0f && b[6] <= 0.0f &&
-         b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
-         b[32] == 0.0f && b[4] <= 0.0f && b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
-         b[24] <= 0.0f && b[25] <= 0.0f && b[26] <= 0.0f && b[27] <= 0.0f &&
-         b[44] == 0.0f && b[45] == 0.0f && b[46] == 0.0f && b[47] == 0.0f &&
-         b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f;
+  if (!((int)(b[5] + 0.5f) == 0 && b[2] >= 0.0f && b[3] >= 0.0f && b[6] <= 0.0f &&
+        b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
+        b[32] == 0.0f && b[4] <= 0.0f && b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
+        b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f)) return 0;
+  if (b[44] < 0.0f || b[45] < 0.0f || b[46] < 0.0f || b[47] < 0.0f) return 0;
+  float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
+  float pad = 4.5f;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 16, b + 24, b + 28, pad)) return 0;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 40, b + 44, b + 48, pad)) return 0;
+  return 1;
 }
 
 static int is_redundant_clear_rect(const float *f, int32_t i, float w, float h, float cr, float cg, float cb) {

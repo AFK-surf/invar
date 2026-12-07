@@ -385,7 +385,7 @@ static NSString *shader_src = @
 "// bounds, shapes and corners, how many (misc.x); misc.y 1 where what it copied of a native view's hole is let through\n"
 "// (glass_through)\n"
 "struct G { float4 map; float4 uvc; float4 gb; float4 shape[8]; float4 rad[8]; float4 misc; float4 ad_box[16]; float4 ad_meta; };\n"
-"struct VOut { float4 pos [[position]]; float2 rot_cs [[flat]]; float4 color [[flat]]; float2 pq; uint iid [[flat]]; };\n"
+"struct VOut { float4 pos [[position]]; float2 rot_cs [[flat]]; float4 color [[flat]]; float2 pq; uint iid [[flat]]; uint clip_flags [[flat]]; };\n"
 "static float4 backdrop4(texture2d<float> bd, constant G& g, float2 p) {\n"
 "  constexpr sampler s(filter::linear, address::clamp_to_edge);\n"
 "  float2 uv = clamp(p * g.map.xy + g.map.zw, g.uvc.xy, g.uvc.zw);\n"
@@ -692,11 +692,56 @@ static NSString *shader_src = @
 "  VOut o;\n"
 "  float2 rel = at - u.origin;\n"
 "  float2 ndc = float2(rel.x / u.vp.x * 2.0 - 1.0, 1.0 - rel.y / u.vp.y * 2.0);\n"
-"  o.pos = float4(ndc * pw, 0.0, pw);\n"
+"  uint cflags = 0u;\n"
+"  bool rc_pos = max(max(I.rc.x, I.rc.y), max(I.rc.z, I.rc.w)) > 0.0;\n"
+"  bool orc_pos = max(max(I.orc.x, I.orc.y), max(I.orc.z, I.orc.w)) > 0.0;\n"
+"  bool orc_neg = min(min(I.orc.x, I.orc.y), min(I.orc.z, I.orc.w)) < 0.0;\n"
+"  bool off_clip = false;\n"
+"  if (I.rot.x == 0.0 && kind != 17 && !merged_liquid) {\n"
+"    float2 p0 = I.rect.xy - grow;\n"
+"    float2 p1 = I.rect.xy + I.rect.zw + grow;\n"
+"    float2 qlo = min(p0, p1);\n"
+"    float2 qhi = max(p0, p1);\n"
+"    float ep = 1.0 / max(u.scale, 0.25) + 0.5;\n"
+"    float2 c_hi = rc_pos ? max(I.clip.zw, I.clip.xy) : I.clip.zw;\n"
+"    if (kind != 12 && ((!rc_pos && (I.clip.z < I.clip.x || I.clip.w < I.clip.y)) ||\n"
+"                       qhi.x < I.clip.x - ep || qlo.x > c_hi.x + ep ||\n"
+"                       qhi.y < I.clip.y - ep || qlo.y > c_hi.y + ep)) {\n"
+"      off_clip = true;\n"
+"    } else {\n"
+"      if (rc_pos) {\n"
+"        if (!(kind == 4 && I.pad.z > 0.5) &&\n"
+"            qlo.x >= I.clip.x + ep && qlo.y >= I.clip.y + ep &&\n"
+"            qhi.x <= I.clip.z - ep && qhi.y <= I.clip.w - ep) {\n"
+"          float4 lim = I.rc * mix(float4(1.75), float4(1.25), step(float4(1.0), I.rs)) + 1.0;\n"
+"          if ((I.rc.x > 0.0 && qlo.x < I.clip.x + lim.x && qlo.y < I.clip.y + lim.x) ||\n"
+"              (I.rc.y > 0.0 && qhi.x > I.clip.z - lim.y && qlo.y < I.clip.y + lim.y) ||\n"
+"              (I.rc.z > 0.0 && qhi.x > I.clip.z - lim.z && qhi.y > I.clip.w - lim.z) ||\n"
+"              (I.rc.w > 0.0 && qlo.x < I.clip.x + lim.w && qhi.y > I.clip.w - lim.w)) cflags |= 1u;\n"
+"        } else cflags |= 1u;\n"
+"      }\n"
+"      if (orc_neg) cflags |= 2u;\n"
+"      else if (orc_pos) {\n"
+"        if (qlo.x >= I.oclip.x + ep && qlo.y >= I.oclip.y + ep &&\n"
+"            qhi.x <= I.oclip.z - ep && qhi.y <= I.oclip.w - ep) {\n"
+"          float4 olim = I.orc * mix(float4(1.75), float4(1.25), step(float4(1.0), I.ors)) + 1.0;\n"
+"          if ((I.orc.x > 0.0 && qlo.x < I.oclip.x + olim.x && qlo.y < I.oclip.y + olim.x) ||\n"
+"              (I.orc.y > 0.0 && qhi.x > I.oclip.z - olim.y && qlo.y < I.oclip.y + olim.y) ||\n"
+"              (I.orc.z > 0.0 && qhi.x > I.oclip.z - olim.z && qhi.y > I.oclip.w - olim.z) ||\n"
+"              (I.orc.w > 0.0 && qlo.x < I.oclip.x + olim.w && qhi.y > I.oclip.w - olim.w)) cflags |= 2u;\n"
+"        } else cflags |= 2u;\n"
+"      }\n"
+"    }\n"
+"  } else {\n"
+"    if (rc_pos) cflags |= 1u;\n"
+"    if (orc_pos || orc_neg) cflags |= 2u;\n"
+"  }\n"
+"  o.pos = off_clip ? float4(2.0, 2.0, 2.0, 1.0) : float4(ndc * pw, 0.0, pw);\n"
 "  o.rot_cs = rot_cs;\n"
 "  o.color = col;\n"
 "  o.pq = pq;\n"
 "  o.iid = iid;\n"
+"  o.clip_flags = cflags;\n"
 "  return o;\n"
 "}\n"
 MB_CORNER_SL
@@ -1021,17 +1066,19 @@ MB_CORNER_SL
 "  }\n"
 "  // cut to its clip: a rect's, hard; a rounded one's, covered as edges are\n"
 "  float cover = 1.0;\n"
-"  if (max(max(I.rc.x, I.rc.y), max(I.rc.z, I.rc.w)) > 0.0) {\n"
+"  if ((in.clip_flags & 1u) != 0u) {\n"
 "    cover = clip_cover(cp, I.clip, I.rc, I.rs, u.scale);\n"
 "    if (cover <= 0.0) discard_fragment();\n"
 "  } else if (cp.x < I.clip.x || cp.y < I.clip.y || cp.x > I.clip.z || cp.y > I.clip.w) discard_fragment();\n"
 "  // and by the clip outside it, where it has one (positive orc: intersection; negative orc: rounded exclusion)\n"
-"  if (max(max(I.orc.x, I.orc.y), max(I.orc.z, I.orc.w)) > 0.0) {\n"
-"    cover *= clip_cover(cp, I.oclip, I.orc, I.ors, u.scale);\n"
-"    if (cover <= 0.0) discard_fragment();\n"
-"  } else if (min(min(I.orc.x, I.orc.y), min(I.orc.z, I.orc.w)) < 0.0) {\n"
-"    cover *= 1.0 - clip_cover(cp, I.oclip, -I.orc, I.ors, u.scale);\n"
-"    if (cover <= 0.0) discard_fragment();\n"
+"  if ((in.clip_flags & 2u) != 0u) {\n"
+"    if (max(max(I.orc.x, I.orc.y), max(I.orc.z, I.orc.w)) > 0.0) {\n"
+"      cover *= clip_cover(cp, I.oclip, I.orc, I.ors, u.scale);\n"
+"      if (cover <= 0.0) discard_fragment();\n"
+"    } else if (min(min(I.orc.x, I.orc.y), min(I.orc.z, I.orc.w)) < 0.0) {\n"
+"      cover *= 1.0 - clip_cover(cp, I.oclip, -I.orc, I.ors, u.scale);\n"
+"      if (cover <= 0.0) discard_fragment();\n"
+"    }\n"
 "  }\n"
 "  bool prog_glass = (kind == 5 && I.pad.z < -0.5);\n"
 "  // and faded out towards a cut, each pixel by where it is (scene.pion 52-59)\n"
@@ -5228,16 +5275,44 @@ static int fast_rect_on(void) {
   return fast_rect_enabled;
 }
 
+static int mb_rect_avoids_clip_corners(float x0, float y0, float x1, float y1,
+                                       const float *c, const float *r, const float *s, float pad) {
+  float r0 = r[0], r1 = r[1], r2 = r[2], r3 = r[3];
+  if (r0 <= 0.0f && r1 <= 0.0f && r2 <= 0.0f && r3 <= 0.0f) return 1;
+  if (x0 < c[0] + pad || y0 < c[1] + pad || x1 > c[2] - pad || y1 > c[3] - pad) return 0;
+  if (r0 > 0.0f) {
+    float l = r0 * (s[0] >= 1.0f ? 1.25f : 1.75f) + 1.0f;
+    if (x0 < c[0] + l && y0 < c[1] + l) return 0;
+  }
+  if (r1 > 0.0f) {
+    float l = r1 * (s[1] >= 1.0f ? 1.25f : 1.75f) + 1.0f;
+    if (x1 > c[2] - l && y0 < c[1] + l) return 0;
+  }
+  if (r2 > 0.0f) {
+    float l = r2 * (s[2] >= 1.0f ? 1.25f : 1.75f) + 1.0f;
+    if (x1 > c[2] - l && y1 > c[3] - l) return 0;
+  }
+  if (r3 > 0.0f) {
+    float l = r3 * (s[3] >= 1.0f ? 1.25f : 1.75f) + 1.0f;
+    if (x0 < c[0] + l && y1 > c[3] - l) return 0;
+  }
+  return 1;
+}
+
 static int is_simple_rect(const float *f, int32_t i) {
   if (!fast_rect_on()) return 0;
   const float *b = f + (size_t)i * MB_INST;
-  return (int)(b[5] + 0.5f) == 0 && b[6] <= 0.0f &&
-         b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
-         b[24] <= 0.0f && b[25] <= 0.0f && b[26] <= 0.0f && b[27] <= 0.0f &&
-         b[32] == 0.0f &&
-         b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
-         b[44] == 0.0f && b[45] == 0.0f && b[46] == 0.0f && b[47] == 0.0f &&
-         b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f;
+  if (!((int)(b[5] + 0.5f) == 0 && b[2] >= 0.0f && b[3] >= 0.0f && b[6] <= 0.0f &&
+        b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
+        b[32] == 0.0f && b[4] <= 0.0f &&
+        b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
+        b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f)) return 0;
+  if (b[44] < 0.0f || b[45] < 0.0f || b[46] < 0.0f || b[47] < 0.0f) return 0;
+  float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
+  float pad = 4.5f;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 16, b + 24, b + 28, pad)) return 0;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 40, b + 44, b + 48, pad)) return 0;
+  return 1;
 }
 
 static int is_redundant_clear_rect(const float *f, int32_t i, float w, float h, float cr, float cg, float cb) {
