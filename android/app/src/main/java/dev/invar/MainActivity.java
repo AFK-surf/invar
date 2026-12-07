@@ -366,6 +366,8 @@ public class MainActivity extends Activity {
         if (power != null && thermal != null) power.removeThermalStatusListener(thermal);
         thermal = null;
         if (multicast != null) multicast.release();
+        backActive = false;
+        backEndedAtNs = 0L;
         if (hiddenAt == 0) hiddenAt = android.os.SystemClock.elapsedRealtime();
         // a newer build ready put in place once the app stays out of sight a while (Updates.stopped)
         Updates.stopped();
@@ -459,6 +461,13 @@ public class MainActivity extends Activity {
     // done); otherwise the system's own (leaving the app). Told to MoonBit on its thread by the next frame (MBView.back).
     private boolean backOn;
     private Object backCallback;
+    private boolean backActive;
+    private int backEdge;
+    private int backSteps;
+    private float backStartX;
+    private float backMaxProgress;
+    private float backMaxDx;
+    private long backEndedAtNs;
 
     private void back(int kind, float x, float progress, int edge) {
         MBView v = Host.view;
@@ -475,13 +484,68 @@ public class MainActivity extends Activity {
             if (Build.VERSION.SDK_INT >= 34) {
                 backCallback = new OnBackAnimationCallback() {
                     @Override public void onBackStarted(BackEvent e) {
-                        back(0, e.getTouchX(), e.getProgress(), e.getSwipeEdge() == BackEvent.EDGE_RIGHT ? 1 : 0);
+                        MBView v = Host.view;
+                        int vw = v != null ? v.getWidth() : 0;
+                        float rawX = e.getTouchX();
+                        float tx = BackEventSanitizer.sanitizeCoord(rawX);
+                        float prog = BackEventSanitizer.sanitizeProgress(e.getProgress());
+                        backEdge = BackEventSanitizer.resolveEdge(e.getSwipeEdge(), rawX, vw);
+                        backActive = true;
+                        backEndedAtNs = 0L;
+                        backSteps = 0;
+                        backStartX = tx;
+                        backMaxProgress = prog;
+                        backMaxDx = 0f;
+                        Host.log("back started edge=" + backEdge + " rawEdge=" + e.getSwipeEdge()
+                                + " x=" + rawX + " p=" + prog + " w=" + vw);
+                        back(0, tx, prog, backEdge);
                     }
                     @Override public void onBackProgressed(BackEvent e) {
-                        back(1, e.getTouchX(), e.getProgress(), e.getSwipeEdge() == BackEvent.EDGE_RIGHT ? 1 : 0);
+                        float rawX = e.getTouchX();
+                        float tx = BackEventSanitizer.sanitizeCoord(rawX);
+                        float prog = BackEventSanitizer.sanitizeProgress(e.getProgress());
+                        if (!backActive) {
+                            if (!BackEventSanitizer.shouldSynthesizeStart(false, prog, System.nanoTime(), backEndedAtNs)) {
+                                return;
+                            }
+                            if (prog <= 0f) {
+                                onBackStarted(e);
+                                return;
+                            }
+                            MBView v = Host.view;
+                            int vw = v != null ? v.getWidth() : 0;
+                            backEdge = BackEventSanitizer.resolveEdge(e.getSwipeEdge(), rawX, vw);
+                            float edgeOrigin = backEdge == 1 ? vw : 0f;
+                            backActive = true;
+                            backEndedAtNs = 0L;
+                            backSteps = 0;
+                            backStartX = edgeOrigin;
+                            backMaxProgress = 0f;
+                            backMaxDx = 0f;
+                            Host.log("back synth-started edge=" + backEdge + " rawEdge=" + e.getSwipeEdge()
+                                    + " x=" + rawX + " p=" + prog + " w=" + vw);
+                            back(0, edgeOrigin, 0f, backEdge);
+                        }
+                        backSteps++;
+                        if (prog > backMaxProgress) backMaxProgress = prog;
+                        float dx = Math.abs(tx - backStartX);
+                        if (dx > backMaxDx) backMaxDx = dx;
+                        back(1, tx, prog, backEdge);
                     }
-                    @Override public void onBackInvoked() { back(2, 0, 1, 0); }
-                    @Override public void onBackCancelled() { back(3, 0, 0, 0); }
+                    @Override public void onBackInvoked() {
+                        Host.log("back invoked active=" + backActive + " edge=" + backEdge
+                                + " steps=" + backSteps + " maxP=" + backMaxProgress + " maxDx=" + backMaxDx);
+                        backActive = false;
+                        backEndedAtNs = System.nanoTime();
+                        back(2, 0, 1, backEdge);
+                    }
+                    @Override public void onBackCancelled() {
+                        Host.log("back cancelled active=" + backActive + " edge=" + backEdge
+                                + " steps=" + backSteps + " maxP=" + backMaxProgress + " maxDx=" + backMaxDx);
+                        backActive = false;
+                        backEndedAtNs = System.nanoTime();
+                        back(3, 0, 0, backEdge);
+                    }
                 };
             } else {
                 backCallback = (OnBackInvokedCallback) () -> back(2, 0, 1, 0);
@@ -491,6 +555,8 @@ public class MainActivity extends Activity {
         } else if (backCallback != null) {
             dispatcher.unregisterOnBackInvokedCallback((OnBackInvokedCallback) backCallback);
             backCallback = null;
+            backActive = false;
+            backEndedAtNs = 0L;
         }
     }
 
