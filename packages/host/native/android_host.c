@@ -55,7 +55,7 @@ static jmethodID m_reduce_motion;
 static jmethodID m_text_menu;
 static jmethodID m_text_menu_own;
 static jmethodID m_posted;
-static jmethodID m_request_frame, m_wake_after, m_frames_paced, m_set_ime, m_clipboard, m_log, m_bench,
+static jmethodID m_request_frame, m_wake_after, m_frames_paced, m_set_ime, m_clipboard_result, m_log, m_bench,
     m_exit, m_metrics, m_shape, m_glyph, m_glyph_put, m_generation, m_img_load, m_img_free, m_img_reload, m_bl_start, m_bl_port,
     m_bl_open, m_bl_back, m_bl_end, m_back_enabled, m_pk_start, m_pk_state, m_pk_count, m_pk_name, m_pk_bytes, m_pk_info,
     m_pk_end, m_drive, m_ref_begin, m_ref_text, m_ref_end, m_ref_frame, m_text_key, m_v_open, m_v_site_name, m_v_drop_partition, m_v_place, m_v_close,
@@ -127,7 +127,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_wake_after = (*env)->GetStaticMethodID(env, host_cls, "wakeAfter", "(D)V");
   m_frames_paced = (*env)->GetStaticMethodID(env, host_cls, "framesPaced", "(D)Z");
   m_set_ime = (*env)->GetStaticMethodID(env, host_cls, "setIme", "(ZDDDDLjava/lang/String;II)V");
-  m_clipboard = (*env)->GetStaticMethodID(env, host_cls, "clipboardSet", "(Ljava/lang/String;)V");
+  m_clipboard_result = (*env)->GetStaticMethodID(env, host_cls, "clipboardSetResult", "(Ljava/lang/String;)Z");
   m_text_menu = (*env)->GetStaticMethodID(env, host_cls, "textMenu", "(ZDDDDI)V");
   m_text_menu_own = (*env)->GetStaticMethodID(env, host_cls, "textMenuOwn", "(Ljava/lang/String;)V");
   m_clipboard_secret = (*env)->GetStaticMethodID(env, host_cls, "clipboardSecret", "(Ljava/lang/String;D)V");
@@ -1428,12 +1428,30 @@ void mb_host_text_menu_own(moonbit_string_t words) {
 // content URI another app can read).
 void mb_host_clipboard_image(moonbit_bytes_t data) { (void)data; }
 
-void mb_host_clipboard_set(moonbit_string_t s) {
+// Words on the clipboard, and whether the clipboard service took them (Host.clipboardSetResult,
+// @hostapi.clipboard_set_then): 0 with no activity or service, or where it refused them.
+int32_t mb_host_clipboard_set_result(moonbit_string_t s) {
   JNIEnv *env = env_();
+  if (!env || !m_clipboard_result) return 0;
   jstring j = jstr(env, s);
-  (*env)->CallStaticVoidMethod(env, host_cls, m_clipboard, j);
+  // (no string made, an OutOfMemoryError pending: nothing called with it)
+  if (!j || (*env)->ExceptionCheck(env)) {
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (j) (*env)->DeleteLocalRef(env, j);
+    return 0;
+  }
+  jboolean put = (*env)->CallStaticBooleanMethod(env, host_cls, m_clipboard_result, j);
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+    put = JNI_FALSE;
+  }
   (*env)->DeleteLocalRef(env, j);
+  return put ? 1 : 0;
 }
+
+// Words on the clipboard (@hostapi.clipboard_set): as clipboard_set_result, on the same thread, so a write after it
+// with an answer asked is never overwritten by this one landing later.
+void mb_host_clipboard_set(moonbit_string_t s) { (void)mb_host_clipboard_set_result(s); }
 
 // Words on the clipboard with their HTML (clipboard_set_html): plain text fallback here.
 void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {

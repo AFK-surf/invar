@@ -4183,11 +4183,16 @@ void mb_host_text_menu_own(moonbit_string_t words) { (void)words; }
 
 void mb_host_edit_can(int32_t can) { edit_can_now = can; }
 
-void mb_host_clipboard_set(moonbit_string_t s) {
+// Words on the clipboard, and whether the pasteboard took them (@hostapi.clipboard_set_then): 1 taken, 0 not.
+int32_t mb_host_clipboard_set_result(moonbit_string_t s) {
+  NSString *ns = mb_ns_from_string(s);
+  if (!ns) return 0;
   NSPasteboard *pb = [NSPasteboard generalPasteboard];
   [pb clearContents];
-  [pb setString:mb_ns_from_string(s) forType:NSPasteboardTypeString];
+  return [pb setString:ns forType:NSPasteboardTypeString] ? 1 : 0;
 }
+
+void mb_host_clipboard_set(moonbit_string_t s) { (void)mb_host_clipboard_set_result(s); }
 
 // Words on the clipboard with their HTML (clipboard_set_html): as a string, and as public.html for what
 // pastes them with their shape (Pages, Mail, browser editors).

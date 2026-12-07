@@ -1001,6 +1001,20 @@ fn FakeHost::clipboard_set(self : FakeHost, s : String) -> Unit {
 }
 
 ///|
+/// Words on the clipboard with the host's answer (@hostapi.clipboard_set_then): put there and true, as a native host
+/// answers at once; refused (the clipboard as it was, false) while the test says the clipboard refuses
+/// (Tester::clipboard_refuses).
+fn FakeHost::clipboard_set_then(self : FakeHost, s : String, done : (Bool) -> Unit) -> Unit {
+  self.clipboard_writes = self.clipboard_writes + 1
+  if self.clipboard_refuses {
+    done(false)
+    return
+  }
+  self.clipboard_set(s)
+  done(true)
+}
+
+///|
 /// Words on the clipboard with their HTML (Tester::clipboard, Tester::clipboard_html).
 fn FakeHost::clipboard_set_html(self : FakeHost, text : String, html : String) -> Unit {
   self.clipboard = text
@@ -3967,6 +3981,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.text_menu_own = fn(a0) { self.text_menu_own(a0) }
   h.edit_can = fn(a0) { self.edit_can(a0) }
   h.clipboard_set = fn(a0) { self.clipboard_set(a0) }
+  h.clipboard_set_then = Some(fn(a0, a1) { self.clipboard_set_then(a0, a1) })
   h.clipboard_set_html = Some(fn(a0, a1) { self.clipboard_set_html(a0, a1) })
   h.word_at = fn(a0, a1) { self.word_at(a0, a1) }
   h.open_url = fn(a0) { self.open_url(a0) }

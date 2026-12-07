@@ -202,6 +202,7 @@ extern "C" fn c_set_ime(
 ) -> Unit = "pion_host_set_ime"
 
 extern "C" fn c_clipboard_set(s : Ptr, s_len : Int64) -> Unit = "pion_host_clipboard_set"
+extern "C" fn c_clipboard_set_result(s : Ptr, s_len : Int64) -> Int = "pion_host_clipboard_set_result"
 extern "C" fn c_clipboard_set_html(text : Ptr, text_len : Int64, html : Ptr, html_len : Int64) -> Unit = "pion_host_clipboard_set_html"
 extern "C" fn c_clipboard_image(data : Ptr, data_len : Int64) -> Unit = "pion_host_clipboard_image"
 extern "C" fn c_clipboard_secret(s : Ptr, s_len : Int64, clear_ms : Double) -> Unit = "pion_host_clipboard_secret"
@@ -789,6 +790,10 @@ fn text_menu_own(words : String) -> Unit {
 
 fn edit_can(can : Int) -> Unit { c_edit_can(can) }
 fn clipboard_set(s : String) -> Unit { c_clipboard_set(str_data_ptr(s), s.length().to_int64()) }
+// (the native hosts know at once whether the system took the words: said before this returns)
+fn clipboard_set_then(s : String, done : (Bool) -> Unit) -> Unit {
+  done(c_clipboard_set_result(str_data_ptr(s), s.length().to_int64()) != 0)
+}
 fn clipboard_set_html(text : String, html : String) -> Unit {
   c_clipboard_set_html(str_data_ptr(text), text.length().to_int64(), str_data_ptr(html), html.length().to_int64())
 }

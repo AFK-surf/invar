@@ -38,6 +38,8 @@ pub struct FakeHost {
   priv mut clipboard_secret : Double
   priv mut clipboard_image : Int
   priv mut clipboard_html : String
+  priv mut clipboard_refuses : Bool
+  priv mut clipboard_writes : Int
   priv mut back_on : Bool
   priv mut wheel_kept : Bool
   priv mut window_shows : Int

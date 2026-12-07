@@ -531,6 +531,8 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     clipboard_secret: -1.0,
     clipboard_image: -1,
     clipboard_html: "",
+    clipboard_refuses: false,
+    clipboard_writes: 0,
     back_on: false,
     wheel_kept: false,
     window_shows: 0,
@@ -1852,6 +1854,19 @@ pub fn Tester::ime_rect(self : Tester) -> (Double, Double, Double, Double) {
 ///|
 pub fn Tester::clipboard(self : Tester) -> String {
   self.fake.clipboard
+}
+
+///|
+/// The clipboard refuses what is written to it from now (`on`), or takes it again: a write that asks for the host's
+/// answer (clipboard_set_then) is answered false and leaves the clipboard as it was, as a system that refuses one does.
+pub fn Tester::clipboard_refuses(self : Tester, on : Bool) -> Unit {
+  self.fake.clipboard_refuses = on
+}
+
+///|
+/// How many writes asked the host's answer (clipboard_set_then), taken or refused.
+pub fn Tester::clipboard_writes(self : Tester) -> Int {
+  self.fake.clipboard_writes
 }
 
 ///|

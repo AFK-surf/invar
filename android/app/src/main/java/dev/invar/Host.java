@@ -594,12 +594,28 @@ public final class Host {
         });
     }
 
+    /** Words on the clipboard (@hostapi.clipboard_set): as clipboardSetResult, its answer not asked. */
     static void clipboardSet(String s) {
-        main.post(() -> {
-            ClipboardManager cm = (ClipboardManager)
-                    activity.getSystemService(Context.CLIPBOARD_SERVICE);
+        clipboardSetResult(s);
+    }
+
+    /**
+     * Words on the clipboard, and whether the clipboard service took them (@hostapi.clipboard_set_then): set here, on
+     * the app's thread (one call to the system's service), not posted, so its answer is known. False with no activity
+     * or service yet, or where the system refused them (SecurityException, a dead service).
+     */
+    static boolean clipboardSetResult(String s) {
+        MainActivity a = activity;
+        if (a == null || s == null) return false;
+        try {
+            ClipboardManager cm = (ClipboardManager) a.getApplicationContext().getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) return false;
             cm.setPrimaryClip(ClipData.newPlainText("text", s));
-        });
+            return true;
+        } catch (RuntimeException e) {
+            log("clipboard: not set: " + e);
+            return false;
+        }
     }
 
     /** The last secret put on the clipboard (clipboardSecret), till it is taken off (clipboardSecretOff). */

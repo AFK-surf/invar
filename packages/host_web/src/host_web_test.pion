@@ -25,3 +25,21 @@ test "web_host populates desktop hostapi::Host platform and slots" {
   debug_assert((h.keyboard)() == -1, "browser keyboard is -1")
   debug_assert(!(h.rows_on_pixels)(), "browser rows_on_pixels is false")
 }
+
+test "clipboard_set_then: each write's done told once by web_clipboard_set_done, then let go" {
+  let told : Array[(String, Bool)] = []
+  let before = clip_sets_waiting()
+  let a = clip_set_wait(fn(ok : Bool) { told.push(("a", ok)) })
+  let b = clip_set_wait(fn(ok : Bool) { told.push(("b", ok)) })
+  debug_assert(a > 0 && b > 0 && a != b, "ids from 1, each its own")
+  debug_assert(clip_sets_waiting() == before + 2, "both wait")
+  // (answers in any order: the browser's promises settle as they do)
+  web_cb_clipboard_set_done(b, 0)
+  web_cb_clipboard_set_done(a, 1)
+  debug_assert(told.length() == 2 && told[0] == ("b", false) && told[1] == ("a", true), "told by id")
+  debug_assert(clip_sets_waiting() == before, "let go once told")
+  // (a second answer, or one for an id never asked, tells nothing)
+  web_cb_clipboard_set_done(a, 0)
+  web_cb_clipboard_set_done(0x3ffffff0, 1)
+  debug_assert(told.length() == 2, "told once")
+}

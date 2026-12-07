@@ -282,6 +282,7 @@ extern void mb_host_text_menu_own(moonbit_string_t words);
 extern void mb_host_set_ime(int32_t active, double x, double y, double w, double h,
                             moonbit_string_t text, int32_t a, int32_t b);
 extern void mb_host_clipboard_set(moonbit_string_t s);
+extern int32_t mb_host_clipboard_set_result(moonbit_string_t s);
 extern void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html);
 extern void mb_host_clipboard_image(moonbit_bytes_t data);
 extern void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms);
@@ -767,6 +768,15 @@ void pion_host_clipboard_set(const char *s, int64_t len) {
   if (!ms) return;
   mb_host_clipboard_set(ms);
   moonbit_decref(ms);
+}
+
+// Words on the clipboard, and whether the host put them there (@hostapi.clipboard_set_then): 1 put, 0 not.
+int32_t pion_host_clipboard_set_result(const char *s, int64_t len) {
+  moonbit_string_t ms = pion_mb_str_from_utf8(s, len);
+  if (!ms) return 0;
+  int32_t put = mb_host_clipboard_set_result(ms);
+  moonbit_decref(ms);
+  return put ? 1 : 0;
 }
 
 void pion_host_clipboard_set_html(const char *text, int64_t text_len, const char *html, int64_t html_len) {

@@ -232,6 +232,7 @@ if [ -n "$NDK_CC" ]; then
     mb_host_shape
     mb_host_image_load
     mb_host_clipboard_set
+    mb_host_clipboard_set_result
     mb_host_system_dark
     mb_host_a11y_on
     mb_host_a11y_tree
