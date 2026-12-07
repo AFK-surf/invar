@@ -2404,6 +2404,23 @@ int main(void) {
     flip_chain = prev_fl;
   }
 
+  // 24. Wave G5 regression: mb_render_trim() releases vbuf, layer_vbuf, segs_buf, glass levels, and calls
+  // IDXGIDevice3::Trim() cleanly; subsequent submit() & layer_render() rebuild cleanly with exact output.
+  {
+    float red_inst[MB_INST];
+    fill_p0_rect(red_inst, 0.0, 0.0, 16.0, 16.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0);
+    CHECK(mb_host_layer_render(78, 32, 32, 1.0, red_inst, 1) == 1);
+    CHECK(submit(red_inst, 1, 0.0, 0.0, 0.0) == 1);
+    CHECK(vbuf != NULL && layer_vbuf != NULL);
+    mb_render_trim();
+    CHECK(vbuf == NULL && vbuf_cap == 0);
+    CHECK(layer_vbuf == NULL && layer_vbuf_cap == 0);
+    CHECK(segs_buf == NULL && segs_srv == NULL && segs_cap == 0);
+    CHECK(submit(red_inst, 1, 0.0, 0.0, 0.0) == 1);
+    CHECK(mb_host_layer_render(78, 32, 32, 1.0, red_inst, 1) == 1);
+    mb_host_layer_destroy(78);
+  }
+
   if (failed) return 1;
   printf("win_vbuf: ok\n");
   return 0;

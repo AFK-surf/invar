@@ -12,7 +12,7 @@
 #include <windows.h>
 #include <objbase.h>
 #include <d3d11.h>
-#include <dxgi1_2.h>
+#include <dxgi1_3.h>
 #include <dcomp.h>
 #include <dwmapi.h>
 #include <d3dcompiler.h>
@@ -4714,7 +4714,8 @@ static ID3D11ShaderResourceView *segs_srv;
 static size_t segs_cap;
 
 // What drawing holds beyond the frames given back (a window minimized or hidden: win_app.c): glass's levels,
-// transient shape-segment buffer, and hidden primary window's canvas/swapchain, made again as the next frame draws.
+// transient shape-segment & layer vertex buffers, every hidden/minimized window's canvas/vbuf/swapchain, and
+// IDXGIDevice3::Trim() once no window remains visible on screen. All resources rebuild lazily on the next draw.
 void mb_render_trim(void) {
   glass_free();
   blur_layers_release();
@@ -4722,11 +4723,35 @@ void mb_render_trim(void) {
   if (segs_srv) segs_srv->Release(), segs_srv = NULL;
   if (segs_buf) segs_buf->Release(), segs_buf = NULL;
   segs_cap = 0;
+  if (layer_vbuf) layer_vbuf->Release(), layer_vbuf = NULL;
+  layer_vbuf_cap = 0;
   RenderWin *back = rw;
-  rw = &render_wins[0];
-  if (target_hwnd && !IsWindowVisible(target_hwnd)) {
+  int any_visible = 0;
+  int any_trimmed = 0;
+  for (int k = 0; k < MB_WINS; k++) {
+    rw = &render_wins[k];
+    if (!target_hwnd) {
+      if (is_offscreen_mode && k == 0) {
+        if (ctx) ctx->OMSetRenderTargets(0, NULL, NULL);
+        ensure_canvas(0, 0);
+        if (vbuf) vbuf->Release(), vbuf = NULL;
+        vbuf_cap = 0;
+        rw->shown_ok = 0;
+        rw->swap_needs_full = 1;
+      }
+      continue;
+    }
+    int hidden = !IsWindowVisible(target_hwnd);
+    int iconic = IsIconic(target_hwnd) != 0;
+    if (!hidden && !iconic) {
+      any_visible = 1;
+      continue;
+    }
+    any_trimmed = 1;
     if (ctx) ctx->OMSetRenderTargets(0, NULL, NULL);
     ensure_canvas(0, 0);
+    if (vbuf) vbuf->Release(), vbuf = NULL;
+    vbuf_cap = 0;
     rw->shown_ok = 0;
     rw->swap_needs_full = 1;
     if (chain && dev && ctx && (fb_w > 16 || fb_h > 16 || chain_w > 16 || chain_h > 16)) {
@@ -4746,7 +4771,9 @@ void mb_render_trim(void) {
       fb_h = 16;
       chain_w = 16;
       chain_h = 16;
-      if (rtv && ctx) {
+      // Hidden windows clear+present the 16x16 buffer to drop DComp's hold on the old full-size surface;
+      // minimized (iconic) windows skip clearing/presenting so DWM keeps the cached taskbar thumbnail intact.
+      if (hidden && rtv && ctx) {
         float clear[4] = {0, 0, 0, 0};
         ctx->ClearRenderTargetView(rtv, clear);
         HRESULT hr_p = chain->Present(0, 0);
@@ -4757,9 +4784,17 @@ void mb_render_trim(void) {
         }
       }
     }
-    if (dcomp) dcomp->Commit();
   }
   rw = back;
+  if (dcomp && any_trimmed) dcomp->Commit();
+  if (!any_visible && dev) {
+    if (ctx) ctx->Flush();
+    IDXGIDevice3 *dxgi3 = NULL;
+    if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice3), (void **)&dxgi3)) && dxgi3) {
+      dxgi3->Trim();
+      dxgi3->Release();
+    }
+  }
 }
 
 static void post_pass(level *src, int sw, int sh, level *dst, int w, int h, int mode, float sg, float dx, float dy) {

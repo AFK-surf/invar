@@ -7459,6 +7459,10 @@ void mb_render_trim(void) {
     canvas_ok = 0;
     dirty_told = dirty_whole = dirty_n = 0;
   }
+  if (vbo) {
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, 0, NULL, GL_STREAM_DRAW);
+  }
   glFlush();
 }
 

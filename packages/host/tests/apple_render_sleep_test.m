@@ -276,6 +276,12 @@ int main(void) {
       mb_render_background();
       CHECK(atomic_load(&render_bg) == 1);
       CHECK(canvas == nil && canvas_ok == 0 && shown_ok == 0);
+      for (int i = 0; i < 3; i++) {
+        CHECK(bufs[i] == nil && buf_cap[i] == 0);
+      }
+      for (int i = 0; i < MB_WINS; i++) {
+        for (int j = 0; j < MB_AD_RB_N; j++) CHECK(render_wins[i].ad_rb[j] == nil);
+      }
 
       mb_render_foreground();
       drawn_before = present_drawn;
@@ -307,7 +313,12 @@ int main(void) {
       for (int i = 0; i < MB_BLUR_LAYERS; i++) {
         if (bl_tex[i] != nil) any_bl = 1;
       }
+      int any_ring = 0;
+      for (int i = 0; i < 3; i++) {
+        if (bufs[i] != nil || buf_cap[i] != 0) any_ring = 1;
+      }
       CHECK(any_pool == 0);
+      CHECK(any_ring == 0);
       CHECK(any_slot == 0);
       CHECK(any_bl == 0 && bl_w == 0 && bl_h == 0);
       CHECK(lv[0] == nil && lv_w == 0 && lv_h == 0);
@@ -849,6 +860,40 @@ int main(void) {
       gpu_backoff_max_ms = sv_max;
     }
     printf("apple_render_sleep_test: persistent_oom_exponential_backoff ok\n");
+
+    // 10. Wave G5 zero GPU residency on trim + mb_render_forget() monotonic ad_rb_epoch:
+    {
+      shown_ok = 0;
+      mb_render_set_size(400, 300, 2.0);
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(bufs[0] != nil || bufs[1] != nil || bufs[2] != nil);
+      mb_render_trim();
+      for (int i = 0; i < 3; i++) {
+        CHECK(bufs[i] == nil && buf_cap[i] == 0);
+      }
+      int any_pool = 0;
+      os_unfair_lock_lock(&present_mu);
+      for (int i = 0; i < MB_POOL; i++) {
+        if (pool_bufs[i] != NULL || pool_caps[i] != 0) any_pool = 1;
+      }
+      os_unfair_lock_unlock(&present_mu);
+      CHECK(any_pool == 0);
+      mb_render_set_size(400, 300, 2.0);
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(canvas_ok == 1 && canvas_as_whole());
+
+      // mb_render_forget() must preserve monotonic ad_rb_epoch across slot reuse.
+      unsigned ep0 = atomic_load(&render_wins[1].ad_rb_epoch);
+      atomic_store(&render_wins[1].ad_rb_epoch, ep0 + 7);
+      mb_render_forget(1);
+      CHECK(atomic_load(&render_wins[1].ad_rb_epoch) == ep0 + 8);
+    }
+    printf("apple_render_sleep_test: wave_g5_trim_and_forget_ad_rb_epoch ok\n");
   }
   if (!failed) printf("apple_render_sleep_test: OK\n");
   return failed;
