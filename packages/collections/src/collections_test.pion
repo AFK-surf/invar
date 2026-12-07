@@ -128,10 +128,19 @@ test "collections: table sizing has no Int overflow up to the core Map limit" {
     debug_assert(table_cap_for(c.0) == c.1, "table_cap_for(\{c.0}) = \{table_cap_for(c.0)}")
   }
   debug_assert(map_rebuild_entry_cap(0, 0x40000000) == 805306368, "entry cap at the largest table")
-  debug_assert(!map_needs_grow(4, 8) && map_needs_grow(5, 8), "3/4 load factor")
-  debug_assert(!map_needs_grow(805306367, 0x20000000 * 2), "largest table fills past 3/4")
-  debug_assert(map_needs_grow(402653183, 0x20000000), "2^29 table grows at 3/4 without overflow")
-  debug_assert(!map_needs_grow(402653182, 0x20000000), "2^29 table below 3/4")
+  debug_assert(!map_needs_grow(4, 4, 8) && map_needs_grow(5, 5, 8), "3/4 load factor")
+  debug_assert(map_needs_grow(5, 2, 8), "tombstones count toward the load factor")
+  debug_assert(!map_needs_grow(805306367, 805306367, 0x40000000), "largest table fills past 3/4")
+  debug_assert(map_needs_grow(402653183, 402653183, 0x20000000), "2^29 table grows at 3/4 without overflow")
+  debug_assert(!map_needs_grow(402653182, 402653182, 0x20000000), "2^29 table below 3/4")
+  // Largest table: full of used slots but with tombstones rebuilds in place (no abort).
+  debug_assert(!map_needs_grow(872415231, 872415231, 0x40000000), "largest table: last live entry fits")
+  debug_assert(map_needs_grow(872415232, 1000, 0x40000000), "largest table with tombstones rebuilds")
+  debug_assert(map_needs_grow(872415232, 872415231, 0x40000000), "largest table, one tombstone: rebuild")
+  debug_assert(table_cap_for(872415231) == 0x40000000, "rebuild after tombstones keeps the largest table")
+  // `with_capacity` reserves at most MAX_MAP_ENTRIES.
+  debug_assert(!map_reserve_too_big(872415232) && map_reserve_too_big(872415233), "reserve limit")
+  debug_assert(!map_reserve_too_big(0) && !map_reserve_too_big(-1), "non-positive reserve")
   // Hints up to the core limit stay legal and only reserve MAP_HINT_PRESIZE_MAX up front.
   debug_assert(map_hint_presize(872415232) == MAP_HINT_PRESIZE_MAX && map_hint_presize(10) == 10, "hint clamp")
   let big : OrderedMap[Int, Int] = ordered_map_new_cap(872415232)

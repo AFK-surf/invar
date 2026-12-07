@@ -790,6 +790,18 @@ fn ordered_map_with_capacity_raw[K, V](
   }
 }
 
+/// True when `cap` entries exceed what any map can hold (`MAX_MAP_ENTRIES`).
+fn map_reserve_too_big(cap : Int) -> Bool {
+  cap > MAX_MAP_ENTRIES
+}
+
+/// Aborts like core `Map` before reserving more entries than a map can hold.
+fn map_reserve_check(cap : Int) -> Unit {
+  if map_reserve_too_big(cap) {
+    panic("abort: Map capacity overflow")
+  }
+}
+
 fn mapkey_hash[K : MapKey](k : K) -> Int {
   k.key_hash()
 }
@@ -799,13 +811,16 @@ fn mapkey_eq[K : MapKey](a : K, b : K) -> Bool {
 }
 
 /// Empty `MapKey` map pre-sized for `cap` entries: inserting up to `cap`
-/// distinct keys never grows or rehashes the table. `cap <= 0` is `ordered_map_new()`.
+/// distinct keys never grows or rehashes the table. `cap <= 0` is `ordered_map_new()`;
+/// aborts when `cap` exceeds the largest map (`872,415,232` entries).
 pub fn ordered_map_with_capacity[K : MapKey, V](cap : Int) -> OrderedMap[K, V] {
+  map_reserve_check(cap)
   ordered_map_with_capacity_raw(mapkey_hash, mapkey_eq, false, cap)
 }
 
 /// `ordered_map_with_capacity` for `String` keys (same as `ordered_map_new_str` when `cap <= 0`).
 pub fn ordered_map_with_capacity_str[V](cap : Int) -> OrderedMap[String, V] {
+  map_reserve_check(cap)
   ordered_map_with_capacity_raw(str_map_key_hash, str_map_key_eq, false, cap)
 }
 
@@ -1222,7 +1237,7 @@ fn OrderedKeys::probe_or_insert[K](self : OrderedKeys[K], k : K) -> Int {
       i = (i + 1) & mask
     }
   }
-  if map_needs_grow(self.used, self.slots.length()) {
+  if map_needs_grow(self.used, self.count, self.slots.length()) {
     return -2
   }
   let idx = self.ekeys.length()
@@ -1278,7 +1293,7 @@ fn OrderedKeys::probe_or_insert_mapkey[K : MapKey](self : OrderedKeys[K], k : K)
       i = (i + 1) & mask
     }
   }
-  if map_needs_grow(self.used, self.slots.length()) {
+  if map_needs_grow(self.used, self.count, self.slots.length()) {
     return -2
   }
   let idx = self.ekeys.length()
@@ -1558,15 +1573,21 @@ fn table_cap_for(count : Int) -> Int {
   cap
 }
 
-/// True when one more used slot would pass the 3/4 load factor (`Int64`
-/// arithmetic). A `MAX_TABLE_CAP` table cannot grow: it fills to core's
-/// 13/16 threshold, then aborts like core `Map`.
-fn map_needs_grow(used : Int, len : Int) -> Bool {
+/// Most live entries a map can hold: core's 13/16 threshold of a
+/// `MAX_TABLE_CAP` table (`872,415,232`).
+let MAX_MAP_ENTRIES : Int = 872415232
+
+/// True when one more used slot (live + tombstones) would pass the 3/4 load
+/// factor (`Int64` arithmetic), so the caller rebuilds. A `MAX_TABLE_CAP`
+/// table cannot grow: past core's 13/16 threshold it rebuilds at the same size
+/// to drop tombstones, and aborts like core `Map` only once the live entries
+/// themselves are full.
+fn map_needs_grow(used : Int, count : Int, len : Int) -> Bool {
   if len >= MAX_TABLE_CAP {
-    if used + 1 > len / 16 * 13 {
+    if count + 1 > MAX_MAP_ENTRIES {
       panic("abort: Map capacity overflow")
     }
-    return false
+    return used + 1 > MAX_MAP_ENTRIES
   }
   (used.to_int64() + 1L) * 4L >= len.to_int64() * 3L
 }
