@@ -144,7 +144,8 @@ typedef struct {
   atomic_int missed;
   atomic_int gpu_failed;
   atomic_int gpu_fail_streak;
-  atomic_int gpu_retry_scheduled;
+  _Atomic uint64_t gpu_retry_due_us;
+  atomic_uint gpu_retry_gen;
   _Atomic uint64_t gpu_backoff_until_us;
   int clear;  // window drawn on transparent ground (mb_render_set_clear)
   id<MTLTexture> ad_tex[2];
@@ -2550,6 +2551,59 @@ static id<MTLRenderPipelineState> kind_pipe(id<MTLRenderPipelineState> p, int ki
   return kinds_ready && kpipe[kind] ? kpipe[kind] : p;
 }
 
+// Bounded timeouts (ms) for `inflight` semaphore waits so a wedged or saturated GPU never
+// deadlocks `present_q` or triggers iOS SpringBoard Watchdog (`0x8badf00d`) on the main thread.
+// Native tests define `MB_RENDER_TEST_HOOKS` to override timeouts/backoff and inject Metal OOM.
+#ifdef MB_RENDER_TEST_HOOKS
+static int inflight_wait_frame_ms = 500;
+static int inflight_wait_tx_ms = 150;
+static int inflight_wait_drain_ms = 500;
+static int inflight_wait_atlas_ms = 1500;
+static int gpu_backoff_base_ms = 50;
+static int gpu_backoff_max_ms = 1000;
+static int mb_test_fail_alloc;
+#else
+static const int inflight_wait_frame_ms = 500;
+static const int inflight_wait_tx_ms = 150;
+static const int inflight_wait_drain_ms = 500;
+static const int inflight_wait_atlas_ms = 1500;
+static const int gpu_backoff_base_ms = 50;
+static const int gpu_backoff_max_ms = 1000;
+#endif
+
+static id<MTLTexture> mb_new_tex(MTLTextureDescriptor *td) {
+  if (!dev || !td) return nil;
+#ifdef MB_RENDER_TEST_HOOKS
+  if (mb_test_fail_alloc != 0) {
+    if (mb_test_fail_alloc > 0) mb_test_fail_alloc--;
+    return nil;
+  }
+#endif
+  return [dev newTextureWithDescriptor:td];
+}
+
+static id<MTLBuffer> mb_new_buf(size_t len, MTLResourceOptions opts) {
+  if (!dev || len == 0) return nil;
+#ifdef MB_RENDER_TEST_HOOKS
+  if (mb_test_fail_alloc != 0) {
+    if (mb_test_fail_alloc > 0) mb_test_fail_alloc--;
+    return nil;
+  }
+#endif
+  return [dev newBufferWithLength:len options:opts];
+}
+
+static id<MTLBuffer> mb_new_buf_bytes(const void *bytes, size_t len, MTLResourceOptions opts) {
+  if (!dev || !bytes || len == 0) return nil;
+#ifdef MB_RENDER_TEST_HOOKS
+  if (mb_test_fail_alloc != 0) {
+    if (mb_test_fail_alloc > 0) mb_test_fail_alloc--;
+    return nil;
+  }
+#endif
+  return [dev newBufferWithBytes:bytes length:len options:opts];
+}
+
 // An atlas of `pages` pages `side` texels square: the words' a byte a texel, colour glyphs' four. An array however
 // many pages, as the shader takes it.
 static id<MTLTexture> atlas_texture(int color, int side, int pages) {
@@ -2560,7 +2614,7 @@ static id<MTLTexture> atlas_texture(int color, int side, int pages) {
   td.arrayLength = (NSUInteger)(pages > 0 ? pages : 1);
   td.mipmapLevelCount = 1;
   td.usage = MTLTextureUsageShaderRead;
-  return [dev newTextureWithDescriptor:td];
+  return mb_new_tex(td);
 }
 
 // The device, the shaders compiled and the pipelines made: what drawing needs whatever it draws into, on a queue of its
@@ -2621,9 +2675,10 @@ static void prepare_gpu(void) {
                                                                                height:1
                                                                             mipmapped:NO];
   sd.usage = MTLTextureUsageShaderRead;
-  stand_tex = [dev newTextureWithDescriptor:sd];
+  stand_tex = mb_new_tex(sd);
   static const uint32_t clear_texel = 0;
-  [stand_tex replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&clear_texel bytesPerRow:4];
+  if (stand_tex)
+    [stand_tex replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&clear_texel bytesPerRow:4];
   dispatch_group_async(kinds_made, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     for (int k = 0; k < MB_KINDS; k++)
       if (has_own_pipe(k)) kpipe[k] = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", k);
@@ -2811,37 +2866,6 @@ static void atlas_pages_put(int color, id<MTLTexture> t) {
   atomic_store(&atlas_held[color], (int)t.arrayLength);
 }
 
-// Bounded timeouts (ms) for `inflight` semaphore waits so a wedged or saturated GPU never
-// deadlocks `present_q` or triggers iOS SpringBoard Watchdog (`0x8badf00d`) on the main thread.
-// Mutable static ints allow deterministic unit tests to run in milliseconds.
-static int inflight_wait_frame_ms = 500;
-static int inflight_wait_tx_ms = 150;
-static int inflight_wait_drain_ms = 500;
-static int inflight_wait_atlas_ms = 1500;
-static int gpu_backoff_base_ms = 50;
-static int gpu_backoff_max_ms = 1000;
-
-// Optional fault-injection counter for native tests (0 = normal, >0 = fail next N Metal allocs, -1 = fail all).
-static int mb_test_fail_alloc;
-
-static id<MTLTexture> mb_new_tex(MTLTextureDescriptor *td) {
-  if (!dev || !td) return nil;
-  if (mb_test_fail_alloc != 0) {
-    if (mb_test_fail_alloc > 0) mb_test_fail_alloc--;
-    return nil;
-  }
-  return [dev newTextureWithDescriptor:td];
-}
-
-static id<MTLBuffer> mb_new_buf(size_t len, MTLResourceOptions opts) {
-  if (!dev || len == 0) return nil;
-  if (mb_test_fail_alloc != 0) {
-    if (mb_test_fail_alloc > 0) mb_test_fail_alloc--;
-    return nil;
-  }
-  return [dev newBufferWithLength:len options:opts];
-}
-
 // Acquire `need` permits from `inflight` within `timeout_ms` total wall time, then immediately signal
 // back the exact number acquired. Returns 1 if all `need` permits were drained, 0 on timeout.
 static int inflight_drain_bounded(int need, int timeout_ms) {
@@ -2868,13 +2892,13 @@ static uint64_t gpu_backoff_delay_ms(int streak) {
 
 // The glyphs kept put into the atlases, in order, those numbered up to `upto`.
 // `held_permits`: how many permits of `inflight` the caller already holds (0 or 1). Before any upload that overwrites
-// previously occupied atlas texels, wait (bounded) for the remaining in-flight GPU command buffers to finish sampling
-// the old texels and invalidate cached glass slots. Returns 1 if flushed up to `upto`, 0 if an overwrite drain timed
-// out (leaving the unconsumed op at `atlas_puts_head` for the next frame).
+// previously occupied atlas texels, wait (bounded to `wait_ms`) for the remaining in-flight GPU command buffers to
+// finish sampling the old texels and invalidate cached glass slots. Returns 1 if flushed up to `upto`, 0 if an
+// overwrite drain timed out (leaving the unconsumed op at `atlas_puts_head` for the next frame).
 // Threading invariant: only serial `present_q` or the main thread after `present_drain()` may acquire `inflight`
 // permits or call `atlas_flush`, so no two CPU threads can hold permits simultaneously and draining `3 - held_permits`
 // is deadlock-free. Never call `atlas_flush` or wait on `inflight` from another thread.
-static int atlas_flush(uint64_t upto, int held_permits) {
+static int atlas_flush_budget(uint64_t upto, int held_permits, int wait_ms) {
   int drained = 0;
   for (;;) {
     os_unfair_lock_lock(&present_mu);
@@ -2885,7 +2909,7 @@ static int atlas_flush(uint64_t upto, int held_permits) {
     os_unfair_lock_unlock(&present_mu);
     if (!has) return 1;
     if (p.overwrite && !drained) {
-      if (!inflight_drain_bounded(3 - held_permits, inflight_wait_atlas_ms)) return 0;
+      if (!inflight_drain_bounded(3 - held_permits, wait_ms)) return 0;
       slots_invalidate();
       drained = 1;
       os_unfair_lock_lock(&present_mu);
@@ -2911,6 +2935,10 @@ static int atlas_flush(uint64_t upto, int held_permits) {
              withBytes:p.px bytesPerRow:(NSUInteger)p.w * (p.color ? 4 : 1) bytesPerImage:0];
     free(p.px);
   }
+}
+
+static int atlas_flush(uint64_t upto, int held_permits) {
+  return atlas_flush_budget(upto, held_permits, inflight_wait_atlas_ms);
 }
 
 // ---------------------------------------------------------------------------
@@ -3429,25 +3457,26 @@ static int blurs_made;
 
 // The blur's last pass written straight into `out` (the slot's own texture, slot_blur: its top left as the level it
 // would be left in, grab_blurred, holds it, the same texels to the byte), so no copy of it follows; a grab with no pass
-// at all (not halved, no Gaussian left) copied into it from the target at once.
-static void blur_into(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m, id<MTLTexture> out) {
-  if (!cb || !target || !out) return;
+// at all (not halved, no Gaussian left) copied into it from the target at once. Returns 1 when every pass ran, 0 if any
+// transient texture allocation failed (leaving `out` incomplete so the caller must not mark its slot valid).
+static int blur_into(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m, id<MTLTexture> out) {
+  if (!cb || !target || !out) return 0;
   blurs_made++;
   ensure_levels(m->w, m->h, (int)target.width, (int)target.height);
   int k = m->k;
   int raw_copy = !m->dual_scale && !m->progressive && !m->contained && k == 0 && m->sg <= 0.3f;
-  if (!raw_copy && !lv[0]) return;
+  if (!raw_copy && !lv[0]) return 0;
   id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
   [bl copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(m->px0, m->py0, 0)
            sourceSize:MTLSizeMake(m->w, m->h, 1) toTexture:(raw_copy ? out : lv[0]) destinationSlice:0
      destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
   [bl endEncoding];
-  if (raw_copy) return;
+  if (raw_copy) return 1;
   int lw[4], lh[4];
   grab_levels(m, lw, lh);
   if (m->dual_scale) {
     ensure_ltmp(lw[k], lh[k]);
-    if (!ltmp || !lv[1] || !lv[2] || !lv[3]) return;
+    if (!ltmp || !lv[1] || !lv[2] || !lv[3]) return 0;
     for (int j = 1; j <= 3; j++) {
       post_pass(cb, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);
     }
@@ -3476,11 +3505,11 @@ static void blur_into(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab
     } else {
       post_pass(cb, lv[k], lw[k], lh[k], out, lw[k], lh[k], 5, 0.0f, 0, 0, &dual);
     }
-    return;
+    return 1;
   }
   if (m->progressive) {
     ensure_ltmp(lw[0], lh[0]);
-    if (!ltmp || !lv[1] || !lv[2] || !lv[3]) return;
+    if (!ltmp || !lv[1] || !lv[2] || !lv[3]) return 0;
     float prev_var = 0.0f;
     for (int j = 1; j <= k; j++) {
       post_pass(cb, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);
@@ -3509,7 +3538,7 @@ static void blur_into(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab
     }
     MTLScissorRect sc_vis = {(NSUInteger)m->vis_x, (NSUInteger)m->vis_y, (NSUInteger)m->vis_w, (NSUInteger)m->vis_h};
     post_pass_ex(cb, lv[0], lw[0], lh[0], out, lw[0], lh[0], 4, 0, 0, 0, &prog, 0, &sc_vis);
-    return;
+    return 1;
   }
   // (each pass into the level it always wrote; the last one's into `out`)
   int contained = m->contained;
@@ -3517,25 +3546,31 @@ static void blur_into(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab
     ensure_ltmp(lw[0], lh[0]);
     if (k == 0 && m->sg <= 0.3f) {
       post_pass(cb, lv[0], lw[0], lh[0], out, lw[0], lh[0], 3, 0, 0, 0, &m->edge);
-      return;
+      return 1;
     }
-    if (!ltmp) return;
+    if (!ltmp) return 0;
     post_pass(cb, lv[0], lw[0], lh[0], ltmp, lw[0], lh[0], 3, 0, 0, 0, &m->edge);
   }
   if (m->sg <= 0.3f) {
     // (k > 0 here: the last halving the last pass)
     for (int j = 1; j < k; j++)
+      if (!lv[j]) return 0;
+    if (k > 1 && !lv[k - 1]) return 0;
+    for (int j = 1; j < k; j++)
       post_pass(cb, j == 1 && contained ? ltmp : lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);
     post_pass(cb, k == 1 && contained ? ltmp : lv[k - 1], lw[k - 1], lh[k - 1], out, lw[k], lh[k], 1, 0, 0, 0, NULL);
-    return;
+    return 1;
   }
+  for (int j = 1; j <= k; j++)
+    if (!lv[j]) return 0;
   for (int j = 1; j <= k; j++) post_pass(cb, j == 1 && contained ? ltmp : lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);
   id<MTLTexture> from = grab_blurred(m);
   if (!(contained && k == 0)) ensure_ltmp(lw[k], lh[k]);
   id<MTLTexture> tmp = contained && k == 0 ? lv[0] : ltmp;
-  if (!from || !tmp) return;
+  if (!from || !tmp) return 0;
   post_pass(cb, from, lw[k], lh[k], tmp, lw[k], lh[k], 2, m->sg, 1, 0, NULL);
   post_pass(cb, tmp, lw[k], lh[k], out, lw[k], lh[k], 2, m->sg, 0, 1, NULL);
+  return 1;
 }
 
 // The blurs kept, a slot each, as many as a window has groups of glass at once (a bar at the top, a composer and its
@@ -5028,7 +5063,11 @@ static int slot_blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab 
     return -1;
   }
   slots[i].tid = tid;
-  blur_into(cb, target, m, slot_bt[i]);
+  if (!blur_into(cb, target, m, slot_bt[i])) {
+    slots[i].valid = 0;
+    slots[i].tid = 0;
+    return -1;
+  }
   uint32_t was = lookahead_slot_mask;
   lookahead_slot_mask |= pinned;
   slots_evict_budget(i, frame_clock, 0);
@@ -5066,7 +5105,7 @@ static int32_t seg_base;
 // instance after the frame's, upload's), then every instance (what falls outside is cut away).
 // a picture the frame drawn last had none of yet (its texture not made: drawn without it): the next drawn whole, as
 // what it shows changes under the same numbers
-static int pictures_missing, encode_missing;
+static int pictures_missing, encode_missing, encode_degraded, draw_parts_degraded;
 static int sc_on;
 static MTLScissorRect sc;
 
@@ -5545,6 +5584,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
   if (at_win) at_win->ad_cur_mask = 0;
   ad_fill_gu(at_win);
   encode_missing = 0;
+  encode_degraded = 0;
   const float *f = (const float *)buf.contents;
   // (the frame's donors, worked out once a frame: draw_parts', else now)
   if (!donor_plan_ready) {
@@ -5727,6 +5767,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
       [enc endEncoding];
       ensure_blur_layer(bdepth, tw, th);
       if (!bl_tex[bdepth]) {
+        encode_degraded = 1;
         bstack[bdepth++] = (BlurFrame){px0, py0, bw, bh, 0, passthrough ? -1.0f : sigma};
         enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha);
         bound = 0;
@@ -5766,6 +5807,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
         float sp = L.sigma * sc_f;
         while (k < 3 && sp / (float)(1 << (k + 1)) >= 2.0f) k++;
         if (!lv[0] || !lv[k]) {
+          encode_degraded = 1;
           passthrough = 1;
         } else {
           float sk = sp / (float)(1 << k);
@@ -5790,6 +5832,8 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
             if (ltmp) {
               post_pass_clear(cb, lv[k], lw[k], lh[k], ltmp, lw[k], lh[k], 2, sg, 1, 0, NULL);
               post_pass_clear(cb, ltmp, lw[k], lh[k], lv[k], lw[k], lh[k], 2, sg, 0, 1, NULL);
+            } else {
+              encode_degraded = 1;
             }
           }
         }
@@ -5913,6 +5957,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
       [enc endEncoding];
       ensure_levels(pw, ph, max_dim_w, max_dim_h);
       if (!lv[0]) {
+        encode_degraded = 1;
         enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha);
         bound = 0;
         start++;
@@ -5966,6 +6011,8 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
           if (ltmp) {
             post_pass_ex(cb, lv[lk], lw[lk], lh[lk], ltmp, lw[lk], lh[lk], 2, sg, 1, 0, NULL, 0, NULL);
             post_pass_ex(cb, ltmp, lw[lk], lh[lk], lv[lk], lw[lk], lh[lk], 2, sg, 0, 1, NULL, 0, NULL);
+          } else {
+            encode_degraded = 1;
           }
         }
       } else {
@@ -6081,6 +6128,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
           [enc endEncoding];
           slot = slot_blur(cb, cur_target, &m, frame_clock, 0, tid);
           if (slot < 0 || !slot_bt[slot]) {
+            encode_degraded = 1;
             shows = 0;
             kept_ok = 0;
             gtex = stand_tex;
@@ -6212,13 +6260,16 @@ static int draw_parts(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLBuff
   MTLScissorRect parts[MB_PARTS];
   int n = take_parts(&expanded, (int)target.width, (int)target.height, kept, parts);
   int missing = 0;
+  draw_parts_degraded = 0;
   if (n < 0) {
     encode(cb, target, mpipe, buf, count, r, g, b, 1, NULL, ad_dt, ad_serial);
     missing = encode_missing;
+    draw_parts_degraded |= encode_degraded;
   }
   for (int i = 0; i < n; i++) {
     encode(cb, target, mpipe, buf, count, r, g, b, 1, &parts[i], ad_dt, ad_serial);
     missing |= encode_missing;
+    draw_parts_degraded |= encode_degraded;
   }
   if (n != 0) pictures_missing = missing;
   donor_plan_ready = 0;
@@ -6358,7 +6409,11 @@ static double present_ms[4];
 
 __attribute__((weak)) int mb_perf_on(void) { return 0; }
 __attribute__((weak)) void mb_perf_note(const char *line) { (void)line; }
+#ifdef MB_RENDER_TEST_HOOKS
+void mb_host_gpu_failed(void);
+#else
 __attribute__((weak)) void mb_host_gpu_failed(void) {}
+#endif
 
 static atomic_int render_bg;
 
@@ -6484,10 +6539,46 @@ void mb_render_foreground(void) {
   for (int i = 0; i < MB_WINS; i++) {
     atomic_store(&render_wins[i].gpu_fail_streak, 0);
     atomic_store(&render_wins[i].gpu_backoff_until_us, 0);
+    atomic_store(&render_wins[i].gpu_retry_due_us, 0);
+    atomic_fetch_add(&render_wins[i].gpu_retry_gen, 1);
     render_wins[i].cv_ok = 0;
     render_wins[i].win_shown_ok = 0;
     render_wins[i].said.told = 1;
     render_wins[i].said.whole = 1;
+  }
+}
+
+// Schedule a host redraw on the main queue at or after `now + delay_ms`, clamped past any active backoff deadline.
+// If a newer failure extends the deadline beyond an already-queued timer, a later timer is armed and `gpu_retry_gen`
+// supersedes the earlier callback so retries never fire prematurely inside a stretched backoff window.
+static void gpu_schedule_retry(MBRenderWin *win, uint64_t delay_ms) {
+  if (!win || atomic_load(&render_bg)) return;
+  uint64_t now_us = (uint64_t)(CACurrentMediaTime() * 1e6);
+  uint64_t target_us = now_us + delay_ms * 1000ULL;
+  uint64_t backoff_us = atomic_load(&win->gpu_backoff_until_us);
+  if (backoff_us > 0 && backoff_us + 1000ULL > target_us) target_us = backoff_us + 1000ULL;
+  uint64_t prev_due = atomic_load(&win->gpu_retry_due_us);
+  while (prev_due == 0 || target_us > prev_due) {
+    if (atomic_compare_exchange_weak(&win->gpu_retry_due_us, &prev_due, target_us)) {
+      uint32_t gen = atomic_fetch_add(&win->gpu_retry_gen, 1) + 1;
+      uint64_t wait_us = target_us > now_us ? target_us - now_us : 0;
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait_us * NSEC_PER_USEC)),
+                     dispatch_get_main_queue(), ^{
+        if (atomic_load(&win->gpu_retry_gen) != gen) return;
+        uint64_t expected = target_us;
+        atomic_compare_exchange_strong(&win->gpu_retry_due_us, &expected, 0);
+        if (atomic_load(&render_bg)) return;
+        uint64_t cur_us = (uint64_t)(CACurrentMediaTime() * 1e6);
+        uint64_t b_us = atomic_load(&win->gpu_backoff_until_us);
+        if (b_us > cur_us) {
+          uint64_t rem_ms = (b_us - cur_us + 1999ULL) / 1000ULL;
+          gpu_schedule_retry(win, rem_ms);
+          return;
+        }
+        mb_host_gpu_failed();
+      });
+      return;
+    }
   }
 }
 
@@ -6497,14 +6588,10 @@ static void gpu_record_failure(MBRenderWin *win) {
   int streak = atomic_fetch_add(&win->gpu_fail_streak, 1) + 1;
   uint64_t delay_ms = gpu_backoff_delay_ms(streak);
   uint64_t now_us = (uint64_t)(CACurrentMediaTime() * 1e6);
-  atomic_store(&win->gpu_backoff_until_us, now_us + delay_ms * 1000ULL);
-  if (!atomic_exchange(&win->gpu_retry_scheduled, 1)) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay_ms * NSEC_PER_MSEC)),
-                   dispatch_get_main_queue(), ^{
-      atomic_store(&win->gpu_retry_scheduled, 0);
-      if (!atomic_load(&render_bg)) mb_host_gpu_failed();
-    });
-  }
+  uint64_t until_us = now_us + delay_ms * 1000ULL;
+  uint64_t prev = atomic_load(&win->gpu_backoff_until_us);
+  while (until_us > prev && !atomic_compare_exchange_weak(&win->gpu_backoff_until_us, &prev, until_us)) {}
+  gpu_schedule_retry(win, delay_ms);
 }
 
 static void gpu_record_success(MBRenderWin *win) {
@@ -6532,6 +6619,26 @@ static int present_drawn;
 // or skipped under GPU contention/OOM (@hostapi.frames_dropped).
 static atomic_int present_dropped;
 
+// Unified dropped-frame exit: invalidates the retained canvas so any dirty rects from the dropped frame cannot be lost
+// on subsequent partial redraws, optionally frees transient caches on OOM, returns the held `inflight` permit when
+// `release_permit` is set, and schedules a host redraw so even an idle app recovers automatically.
+static int drop_frame(MBRenderWin *w, int release_permit, int oom) {
+  if (oom) {
+    glass_free();
+    glass_idle_frames = 0;
+    read_tex = nil;
+  }
+  at_texs = nil;
+  at_through_n = 0;
+  at_win = NULL;
+  w->cv_ok = 0;
+  atomic_store(&w->missed, 1);
+  atomic_fetch_add_explicit(&present_dropped, 1, memory_order_relaxed);
+  if (release_permit && inflight) dispatch_semaphore_signal(inflight);
+  gpu_schedule_retry(w, (uint64_t)(gpu_backoff_base_ms > 0 ? gpu_backoff_base_ms : 1));
+  return 0;
+}
+
 // Frame `fr` drawn for window `w` and presented: on present_q, or on the main thread once the queue is drained (`tx`:
 // presented with the main thread's Core Animation transaction, once its commands are scheduled, as Core Animation
 // asks; `check`: MBUI_PARTIAL_CHECK's comparison after). Returns whether it had a drawable.
@@ -6545,20 +6652,12 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   uint64_t backoff_until = atomic_load(&w->gpu_backoff_until_us);
   if (!tx && backoff_until > 0) {
     uint64_t now_us = (uint64_t)(CACurrentMediaTime() * 1e6);
-    if (now_us < backoff_until) {
-      atomic_store(&w->missed, 1);
-      atomic_fetch_add_explicit(&present_dropped, 1, memory_order_relaxed);
-      return 0;
-    }
+    if (now_us < backoff_until) return drop_frame(w, 0, 0);
   }
   double p0 = CACurrentMediaTime();
   int wait_ms = tx ? inflight_wait_tx_ms : inflight_wait_frame_ms;
   dispatch_time_t wait_dl = dispatch_time(DISPATCH_TIME_NOW, (int64_t)((uint64_t)(wait_ms > 0 ? wait_ms : 0) * NSEC_PER_MSEC));
-  if (inflight && dispatch_semaphore_wait(inflight, wait_dl) != 0) {
-    atomic_store(&w->missed, 1);
-    atomic_fetch_add_explicit(&present_dropped, 1, memory_order_relaxed);
-    return 0;
-  }
+  if (inflight && dispatch_semaphore_wait(inflight, wait_dl) != 0) return drop_frame(w, 0, 0);
   if (atomic_load(&render_bg)) {
     if (inflight) dispatch_semaphore_signal(inflight);
     return 0;
@@ -6572,12 +6671,8 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     fr->parts.whole = 1;
   }
   double p1 = CACurrentMediaTime();
-  if (!atlas_flush(fr->atlas_seq, 1)) {
-    atomic_store(&w->missed, 1);
-    atomic_fetch_add_explicit(&present_dropped, 1, memory_order_relaxed);
-    if (inflight) dispatch_semaphore_signal(inflight);
-    return 0;
-  }
+  if (!atlas_flush_budget(fr->atlas_seq, 1, tx ? inflight_wait_tx_ms : inflight_wait_atlas_ms))
+    return drop_frame(w, 1, 0);
   at_w = fr->w;
   at_h = fr->h;
   at_scale = fr->scale;
@@ -6592,18 +6687,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   double ga = fr->clear ? 0 : 1;
   if (fr->clear) r = g = b = 0;
   id<MTLBuffer> buf = ring_put(fr->inst, count, r, g, b, (float)ga);
-  if (!buf) {
-    glass_free();
-    glass_idle_frames = 0;
-    read_tex = nil;
-    at_texs = nil;
-    at_through_n = 0;
-    at_win = NULL;
-    atomic_store(&w->missed, 1);
-    atomic_fetch_add_explicit(&present_dropped, 1, memory_order_relaxed);
-    if (inflight) dispatch_semaphore_signal(inflight);
-    return 0;
-  }
+  if (!buf) return drop_frame(w, 1, 1);
   double e0 = CACurrentMediaTime();
   // A frame drawn whole (nothing said of its parts, all of it said, a picture missing from the last) with no glass in
   // it is drawn straight into the drawable once it is had: the canvas would only be drawn whole and copied again, a
@@ -6618,6 +6702,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   // waits on the swapchain and the drawable is held only for the final copy; a drawable of another size than the
   // canvas (a resize between) redraws the canvas at that size before copying
   int checked = 0;
+  int frame_degraded = 0;
   id<MTLCommandBuffer> cb = nil;
   // (the canvas's command buffer once committed: its failure is the frame's, though a resize draws the canvas again)
   id<MTLCommandBuffer> ccb = nil;
@@ -6626,29 +6711,19 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   } else if (tw > 0 && th > 0) {
     ensure_canvas(w, tw, th);
     if (!w->cv) {
-      if (fr->glass) {
-        // Glass requires a readable offscreen canvas (`framebufferOnly` drawable cannot be blitted): drop caches & skip.
-        glass_free();
-        glass_idle_frames = 0;
-        read_tex = nil;
-        at_texs = nil;
-        at_through_n = 0;
-        at_win = NULL;
-        atomic_store(&w->missed, 1);
-        atomic_fetch_add_explicit(&present_dropped, 1, memory_order_relaxed);
-        if (inflight) dispatch_semaphore_signal(inflight);
-        return 0;
-      }
+      if (fr->glass) return drop_frame(w, 1, 1);
       direct = 1;
       w->cv_ok = 0;
     } else {
       cb = [queue commandBuffer];
       if (!cb) {
+        if (fr->glass) return drop_frame(w, 1, 0);
         w->cv_ok = 0;
-        if (!fr->glass) direct = 1;
+        direct = 1;
       } else {
         checked = draw_parts(cb, w->cv, buf, count, r, g, b, w->cv_ok, &fr->parts, ad_dt, ad_serial);
-        w->cv_ok = 1;
+        frame_degraded |= draw_parts_degraded;
+        w->cv_ok = frame_degraded ? 0 : 1;
         if (checked != 0) {
           [cb commit];
           ccb = cb;
@@ -6660,28 +6735,23 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   id<CAMetalDrawable> drawable = [w->layer nextDrawable];
   double p3 = CACurrentMediaTime();
   id<MTLCommandBuffer> pcb = [queue commandBuffer];
-  if (!pcb) {
-    at_texs = nil;
-    at_through_n = 0;
-    at_win = NULL;
-    atomic_store(&w->missed, 1);
-    atomic_fetch_add_explicit(&present_dropped, 1, memory_order_relaxed);
-    if (inflight) dispatch_semaphore_signal(inflight);
-    return 0;
-  }
+  if (!pcb) return drop_frame(w, 1, 0);
   if (drawable && direct) {
     encode(pcb, drawable.texture, mpipe, buf, count, r, g, b, ga, NULL, ad_dt, ad_serial);
     pictures_missing = encode_missing;
+    frame_degraded |= encode_degraded;
   } else if (drawable) {
     int dw = (int)drawable.texture.width, dh = (int)drawable.texture.height;
     if (dw != tw || dh != th || !w->cv) {
       ensure_canvas(w, dw, dh);
       if (w->cv) {
         encode(pcb, w->cv, mpipe, buf, count, r, g, b, 1, NULL, ad_dt, ad_serial);
+        frame_degraded |= encode_degraded;
         w->cv_ok = 0;
         checked = 0;
       } else if (!fr->glass) {
         encode(pcb, drawable.texture, mpipe, buf, count, r, g, b, ga, NULL, ad_dt, ad_serial);
+        frame_degraded |= encode_degraded;
         w->cv_ok = 0;
         checked = 0;
         direct = 1;
@@ -6692,6 +6762,15 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
       }
     }
     if (drawable && !direct && w->cv) copy_to_drawable(pcb, w->cv, drawable.texture);
+  }
+  if (frame_degraded) {
+    w->cv_ok = 0;
+    slots_invalidate();
+    atomic_store(&w->missed, 1);
+    gpu_schedule_retry(w, (uint64_t)(gpu_backoff_base_ms > 0 ? gpu_backoff_base_ms : 1));
+  } else if (!drawable) {
+    atomic_store(&w->missed, 1);
+    gpu_schedule_retry(w, (uint64_t)(gpu_backoff_base_ms > 0 ? gpu_backoff_base_ms : 1));
   }
   ad_finalize_frame(w, direct || checked < 0, ad_serial);
   // (the state's read back after all the frame draws: pcb is committed after cb)
@@ -6992,6 +7071,8 @@ void mb_render_set_bands(double top, double bottom, uint32_t ground) {
 // ad_mode: 1 = update adaptive state (film/read), 0 = read-only (snapshot/drawn_pixels), -1 = stateless (pixels_of)
 static uint8_t *read_of(const float *f, int32_t count, const double bg[3], double alpha, double sw, double sh,
                         double scale, int ad_mode, int *pw, int *ph) {
+  if (pw) *pw = 0;
+  if (ph) *ph = 0;
   present_drain();
   if (!atlas_flush(UINT64_MAX, 0)) return NULL;
   at_w = sw;
@@ -7021,7 +7102,7 @@ static uint8_t *read_of(const float *f, int32_t count, const double bg[3], doubl
     at_win = NULL;
     return NULL;
   }
-  id<MTLBuffer> buf = [dev newBufferWithBytes:f length:(count > 0 ? count : 1) * MB_INST * sizeof(float) options:MTLResourceStorageModeShared];
+  id<MTLBuffer> buf = mb_new_buf_bytes(f, (size_t)(count > 0 ? count : 1) * MB_INST * sizeof(float), MTLResourceStorageModeShared);
   id<MTLCommandBuffer> cb = [queue commandBuffer];
   if (!buf || !cb) {
     at_win = NULL;
@@ -7042,15 +7123,18 @@ static uint8_t *read_of(const float *f, int32_t count, const double bg[3], doubl
   [cb waitUntilCompleted];
   size_t bpr = (size_t)w * 4;
   uint8_t *px = malloc(bpr * h);
+  if (!px) return NULL;
   [tex getBytes:px bytesPerRow:bpr fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
-  *pw = w;
-  *ph = h;
+  if (pw) *pw = w;
+  if (ph) *ph = h;
   return px;
 }
 
 // What a texture the GPU keeps (a canvas: private) holds, once what is drawn into it is done, read back as read_of
 // reads: the caller frees it.
 static uint8_t *read_texture(id<MTLTexture> src, int *pw, int *ph) {
+  if (pw) *pw = 0;
+  if (ph) *ph = 0;
   if (!src) return NULL;
   present_drain();
   int w = (int)src.width, h = (int)src.height;
@@ -7135,9 +7219,9 @@ int32_t mb_render_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonb
   if (!dev || !last_inst || w <= 0 || h <= 0 || x < 0 || y < 0) return 0;
   if ((size_t)Moonbit_array_length(out) < (size_t)w * h * 4) return 0;
   @autoreleasepool {
-    int fw, fh;
+    int fw = 0, fh = 0;
     uint8_t *px = read_last(&fw, &fh);
-    if (x + w > fw || y + h > fh) {
+    if (!px || x + w > fw || y + h > fh) {
       free(px);
       return 0;
     }
@@ -7168,13 +7252,14 @@ int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, double g
   @autoreleasepool {
     size_t n = (size_t)count * MB_INST;
     float *f = malloc((n > 0 ? n : MB_INST) * sizeof(float));
+    if (!f) return 0;
     if (n > 0) memcpy(f, inst, n * sizeof(float));
     double bg[3] = {r, g, b};
     // (drawn as a frame of that size is)
-    int fw, fh;
+    int fw = 0, fh = 0;
     uint8_t *px = read_of(f, count, bg, 1, w / scale, h / scale, scale, -1, &fw, &fh);
     free(f);
-    if (fw == w && fh == h) {
+    if (px && fw == w && fh == h) {
       for (int k = 0; k < h; k++) {
         const uint8_t *s = px + (size_t)k * fw * 4;
         uint8_t *d = out + (size_t)k * w * 4;
@@ -7494,7 +7579,7 @@ int mb_render_init_offscreen(double w, double h, double scale) {
                                mipmapped:NO];
   td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
   td.storageMode = MTLStorageModePrivate;
-  off_target = [dev newTextureWithDescriptor:td];
+  off_target = mb_new_tex(td);
   return off_target ? 1 : 0;
 }
 
@@ -7505,7 +7590,11 @@ int mb_render_init_offscreen(double w, double h, double scale) {
 void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, double b, double *out) {
   @autoreleasepool {
     present_drain();
-    dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+    dispatch_time_t dl = dispatch_time(DISPATCH_TIME_NOW, (int64_t)((uint64_t)(inflight_wait_atlas_ms > 0 ? inflight_wait_atlas_ms : 0) * NSEC_PER_MSEC));
+    if (inflight && dispatch_semaphore_wait(inflight, dl) != 0) {
+      out[0] = out[1] = 0.0;
+      return;
+    }
     double t0 = CACurrentMediaTime();
     float *f = next_room(count);
     count = mb_groups_floats(f, inst, count);
@@ -7585,7 +7674,7 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
                                    mipmapped:NO];
       td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
       td.storageMode = MTLStorageModePrivate;
-      tex = [dev newTextureWithDescriptor:td];
+      tex = mb_new_tex(td);
       if (!tex) return 0;
       layer_texs[key] = tex;
     }
@@ -7614,11 +7703,18 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
     if (count > 0) count = mb_groups_floats(tmp, inst, count);
     else memset(tmp, 0, nfloats * sizeof(float));
 
-    id<MTLBuffer> buf = [dev newBufferWithBytes:tmp
-                                         length:nfloats * sizeof(float)
-                                        options:MTLResourceStorageModeShared];
+    id<MTLBuffer> buf = mb_new_buf_bytes(tmp, nfloats * sizeof(float), MTLResourceStorageModeShared);
     free(tmp);
     id<MTLCommandBuffer> cb = [queue commandBuffer];
+    if (!buf || !cb) {
+      at_w = saved_w;
+      at_h = saved_h;
+      at_scale = saved_scale;
+      at_texs = saved_texs;
+      at_through_n = saved_through_n;
+      at_win = saved_win;
+      return 0;
+    }
     encode(cb, tex, rpipe_off, buf, count, 0.0, 0.0, 0.0, 0.0, NULL, -1.0, 0);
     [cb commit];
 
@@ -7686,10 +7782,11 @@ int32_t mb_host_layer_read_rgba(int32_t layer_id, uint8_t *out, int32_t max_len)
 #else
     td.storageMode = MTLStorageModeShared;
 #endif
-    id<MTLTexture> staging = [dev newTextureWithDescriptor:td];
+    id<MTLTexture> staging = mb_new_tex(td);
     if (!staging) return 0;
 
     id<MTLCommandBuffer> cb = [queue commandBuffer];
+    if (!cb) return 0;
     id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
     [bl copyFromTexture:src
               sourceSlice:0
@@ -7863,7 +7960,7 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
                                    mipmapped:NO];
       td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
       td.storageMode = MTLStorageModePrivate;
-      dst = [dev newTextureWithDescriptor:td];
+      dst = mb_new_tex(td);
       if (!dst) return 0;
       layer_texs[key] = dst;
     }
@@ -7891,6 +7988,7 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
 
     id<MTLCommandBuffer> cb = [queue commandBuffer];
+    if (!cb) return 0;
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
     [enc setViewport:(MTLViewport){0.0, 0.0, (double)phys_w, (double)phys_h, 0.0, 1.0}];
     [enc setRenderPipelineState:pipe];
