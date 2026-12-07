@@ -1,5 +1,5 @@
 // Pion WebAssembly (wasm32) Minimal Browser Runtime (Zero Node.js Dependencies)
-// Synced from AFK-surf/pion@0f842dc133 runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
+// Synced from AFK-surf/pion@6b23831d84 runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
 export const PION_WASM_RT_ABI = 3;
 const TAG_STRING = 1, TAG_BYTES = 2, TAG_ARRAY = 3, TAG_MAP = 7, TAG_CHANNEL = 8, TAG_MUTEX = 9, TAG_ATOMIC = 10, TAG_STRBUF = 11, TAG_SCOPE = 12, TAG_WORLD = 13;
 const FLAG_FROZEN = 1, FLAG_IMMORTAL = 2, HDR = 24, PAGE = 65536;
@@ -222,10 +222,33 @@ export function createPionRuntime(opts = {}) {
     } else if (c >= 0 && !hasSharedLargeFree && free[c].length) {
       const b = free[c].pop(); su32(b, FREE_CLASSES[c]); su32(b + 4, ALLOC_MAGIC); return b + 8;
     }
-    const asz = need > 512 && hasSharedLargeFree
-      ? (() => { const t = need - 16; let p = 512; while (p < t && p < 0x80000000) p *= 2; const tq = (p >>> 1) + (p >>> 2); return (t <= tq ? tq : p) + 16; })()
-      : (c >= 0 ? FREE_CLASSES[c] : roundLarge(need));
-    if (need > 512 && hasSharedLargeFree) {
+    const isHuge = need > 196624 && hasSharedLargeFree;
+    const asz = isHuge
+      ? (((need + 4095) & ~4095) >>> 0)
+      : (need > 512 && hasSharedLargeFree
+          ? (() => { const t = need - 16; let p = 512; while (p < t && p < 0x80000000) p *= 2; const tq = (p >>> 1) + (p >>> 2); return (t <= tq ? tq : p) + 16; })()
+          : (c >= 0 ? FREE_CLASSES[c] : roundLarge(need)));
+    if (isHuge) {
+      let prev = 0, cur = gu32(slabCtl + 276), bp = 0, bc = 0, bsz = 0xFFFFFFFF;
+      while (cur !== 0) {
+        const s = gu32(cur);
+        if (s >= asz && s < bsz) { bp = prev; bc = cur; bsz = s; if (s === asz) break; }
+        prev = cur; cur = gu32(cur + 8);
+      }
+      if (bc !== 0) {
+        const rem = (bsz - asz) >>> 0;
+        if (rem >= 200704) {
+          su32(bc, rem);
+          const ab = (bc + rem) >>> 0;
+          su32(ab, asz); su32(ab + 4, ALLOC_MAGIC);
+          return ab + 8;
+        }
+        const np = gu32(bc + 8);
+        if (bp !== 0) su32(bp + 8, np); else su32(slabCtl + 276, np);
+        su32(bc, bsz); su32(bc + 4, ALLOC_MAGIC);
+        return bc + 8;
+      }
+    } else if (need > 512 && hasSharedLargeFree) {
       const cp = (asz - 16) >>> 0, msb = 31 - Math.clz32(cp), bucket = ((msb - 9) << 1) | ((cp >>> (msb - 1)) & 1);
       const so = slabCtl + 96 + (bucket << 2), cur = gu32(so);
       if (cur !== 0) { su32(so, gu32(cur + 8)); su32(cur + 4, ALLOC_MAGIC); return cur + 8; }
@@ -239,10 +262,15 @@ export function createPionRuntime(opts = {}) {
       const missing = hp + asz - heapEnd;
       const curPages = heapEnd >>> 16;
       const minGrow = Math.ceil(missing / PAGE);
-      const expGrow = Math.min(curPages >>> 1, 512);
-      const maxAllowed = Math.max(0, 65535 - curPages);
-      const targetGrow = Math.max(16, minGrow, expGrow);
-      const growPages = minGrow > maxAllowed ? minGrow : Math.min(maxAllowed, targetGrow);
+      let growPages;
+      if (isHuge) {
+        growPages = minGrow;
+      } else {
+        const expGrow = Math.min(curPages >>> 1, 32);
+        const maxAllowed = Math.max(0, 65535 - curPages);
+        const targetGrow = Math.max(16, minGrow, expGrow);
+        growPages = minGrow > maxAllowed ? minGrow : Math.min(maxAllowed, targetGrow);
+      }
       memory.grow(growPages); sync();
     }
     const b = hp; setHp(hp + asz); su32(b, asz); su32(b + 4, ALLOC_MAGIC); return b + 8;
@@ -257,7 +285,42 @@ export function createPionRuntime(opts = {}) {
     const asz = gu32(b);
     if (asz < 16 || b + asz > hp) return;
     su32(b + 4, FREE_MAGIC);
-    if (b + asz === hp) { setHp(b); return; }
+    if (hasSharedLargeFree && asz >= 200704 && (asz & 4095) === 0) {
+      let mb = b >>> 0, ms = asz >>> 0, pprev = 0, prev = 0, cur = gu32(slabCtl + 276);
+      while (cur !== 0 && cur < mb) { pprev = prev; prev = cur; cur = gu32(cur + 8); }
+      let mp = false;
+      if (prev !== 0) {
+        const ps = gu32(prev);
+        if (((prev + ps) >>> 0) === mb) { mb = prev; ms = (ps + ms) >>> 0; mp = true; }
+      }
+      if (cur !== 0 && ((mb + ms) >>> 0) === cur) { ms = (ms + gu32(cur)) >>> 0; cur = gu32(cur + 8); }
+      if (((mb + ms) >>> 0) === hp) {
+        setHp(mb);
+        if (mp) { if (pprev !== 0) su32(pprev + 8, cur); else su32(slabCtl + 276, cur); }
+        else if (prev !== 0) su32(prev + 8, cur);
+        else su32(slabCtl + 276, cur);
+        return;
+      }
+      su32(mb, ms); su32(mb + 8, cur);
+      if (!mp) { if (prev !== 0) su32(prev + 8, mb); else su32(slabCtl + 276, mb); }
+      return;
+    }
+    if (b + asz === hp) {
+      let nhp = b >>> 0;
+      if (hasSharedLargeFree) {
+        let cur = gu32(slabCtl + 276);
+        if (cur !== 0) {
+          let prev = 0;
+          while (true) { const nxt = gu32(cur + 8); if (nxt === 0) break; prev = cur; cur = nxt; }
+          if (((cur + gu32(cur)) >>> 0) === nhp) {
+            nhp = cur;
+            if (prev !== 0) su32(prev + 8, 0); else su32(slabCtl + 276, 0);
+          }
+        }
+      }
+      setHp(nhp);
+      return;
+    }
     const c = FREE_CLASS_IDX.get(asz);
     if (c !== undefined && c < 9 && slabCtl > 0) {
       const so = slabCtl + c * 4; su32(b + 8, gu32(so)); su32(so, b);
