@@ -7481,6 +7481,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             Some(i) if i < all.length() => {
               if all.gap > 0.0 && all.has_gap_before(i) {
                 (false, dmax(0.0, all.top(i) - all.start - all.gap))
+              } else if all.gap > 0.0 && i > 0 {
+                // Continuation slice (`!has_gap_before(i)`) already carries `STYLE_NO_GAP_BEFORE`, so flex adds
+                // zero gap after `top_spacer`. Keep `no_gap = false` so `top_spacer` preserves flex `seen = 1.0`
+                // for settled keys mounted below entering slices.
+                (false, all.top(i) - all.start)
               } else {
                 (true, all.top(i) - all.start)
               }

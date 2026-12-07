@@ -1663,3 +1663,205 @@ test "scrolls_window gap: consecutive top entering keys and sole multi-slice key
   }
   t4.dispose()
 }
+
+///|
+test "list_window gap: mid-slice window start preserves top_spacer seen=1.0 for settled rows below entering slices" {
+  // Deterministic repro: scroll to the middle of a list, then transition to [104(1 slice), 111(4 slices, new),
+  // 105, 106] so the scroll clamps near the bottom and the mounted window `slot_keys[0]` begins on a
+  // continuation slice of entering key 111 (`i > 0 && !has_gap_before(i)`). `top_spacer` must keep
+  // `no_gap = false` (seen = 1.0) so settled key 105 keeps its full 14pt gap and `sc.most()` matches the
+  // last row's drawn bottom (and unvirtualized full list) across every frame of the enter animation.
+  {
+    let clock = signals::ref_new(0.0)
+    let keys = signals::signal([104, 105, 106, 200, 201, 202, 203, 204])
+    let sc_virt = Scroll::list()
+    let sc_full = Scroll::list()
+    let slice_cnt = fn(k : Int) -> Int { if k == 111 { 4 } else { 1 } }
+    let make_tree = fn(sc : Scroll, slop : Double) -> Tree {
+      Tree::new(
+        fn(root : View) {
+          root.transitions_only()
+          root.box(fn(p : View) {
+            p.width(Is(Some(300.0))).height(Is(Some(100.0)))
+            p.scrolls_window(
+              sc,
+              fn() { keys.get() },
+              fn(_slot : View, _k : Int) { () },
+              est=60.0,
+              gap=14.0,
+              slop=slop,
+              goes=fn(_) { false },
+              slices=slice_cnt,
+              make_slice=fn(slot : View, k : Int, sl : Int) {
+                slot.box(fn(b : View) {
+                  b.height(Is(Some(60.0)))
+                  b.words(Is("r_\{k}_\{sl}")) |> ignore
+                }) |> ignore
+              },
+              flips=false,
+              at_once=false,
+            ) |> ignore
+          }) |> ignore
+        },
+        time=fn() { clock.v },
+      )
+    }
+    let tv = make_tree(sc_virt, 0.0)
+    let tf = make_tree(sc_full, 10000.0)
+    tv.frame(300.0, 100.0, now=0.0)
+    tf.frame(300.0, 100.0, now=0.0)
+    // Scroll to 300 on vh=100 (slot window starts at top - 1*vh = 200).
+    // Transitioning to [104, 111(4 slices, new), 105, 106] deletes 200..204 (held_at == None) while
+    // 104(0..60), (111,0)(74..134), (111,1)(134..194) are above top-vh=200, so slot_keys[0] = (111, 2)!
+    clock.v = 16.0
+    sc_virt.put(300.0)
+    sc_full.put(300.0)
+    tv.frame(300.0, 100.0, now=clock.v)
+    tf.frame(300.0, 100.0, now=clock.v)
+    clock.v = 32.0
+    transition(fn() { keys.set([104, 111, 105, 106]) })
+    for step in 0..<6 {
+      if step > 0 {
+        clock.v = clock.v + 30.0
+      }
+      tv.frame(300.0, 100.0, now=clock.v)
+      tf.frame(300.0, 100.0, now=clock.v)
+      let mut bot_v = -1.0
+      let mut bot_f = -1.0
+      for d in tv.drawn() {
+        if d.words == "r_106_0" {
+          bot_v = d.y + d.h
+        }
+      }
+      for d in tf.drawn() {
+        if d.words == "r_106_0" {
+          bot_f = d.y + d.h
+        }
+      }
+      let actual_most_v = dmax(0.0, bot_v + sc_virt.drawn_now() - 100.0)
+      let actual_most_f = dmax(0.0, bot_f + sc_full.drawn_now() - 100.0)
+      debug_assert(bot_v > 0.0 && bot_f > 0.0, "last row r_106_0 must be visible at step \{step}")
+      debug_assert((sc_virt.most() - actual_most_v).abs() <= 0.5, "step \{step}: virt most=\{sc_virt.most()} vs actual_v=\{actual_most_v}")
+      debug_assert((sc_full.most() - actual_most_f).abs() <= 0.5, "step \{step}: full most=\{sc_full.most()} vs actual_f=\{actual_most_f}")
+    }
+    tv.dispose()
+    tf.dispose()
+  }
+  // 300-seed differential check: compare `sc.most()` against the last slot wrapper's drawn bottom
+  // whenever the last row is visible, across single-slice and multi-slice lists, mid-animation mutations,
+  // and vh=100 / vh=200 viewports.
+  let mut checked_frames = 0
+  let mut fails = 0
+  let mut first_fail = ""
+  for seed in 0..<300 {
+    let mut rng = seed * 1103515245 + 12345
+    let next_r = fn(m : Int) -> Int {
+      rng = (rng * 1103515245 + 12345) & 0x7FFFFFFF
+      rng % m
+    }
+    let multi = seed % 2 == 1
+    let vh = if (seed / 2) % 2 == 0 { 100.0 } else { 200.0 }
+    let slice_cnt = fn(k : Int) -> Int {
+      if multi && (k + seed) % 3 == 0 { 2 + ((k * 7 + seed) % 3) } else { 1 }
+    }
+    let clock = signals::ref_new(0.0)
+    let cur : Array[Int] = []
+    let n0 = 4 + next_r(8)
+    for i in 0..<n0 {
+      cur.push(100 + i)
+    }
+    let keys = signals::signal(cur.copy())
+    let sc = Scroll::list()
+    let t = Tree::new(
+      fn(root : View) {
+        root.transitions_only()
+        root.box(fn(p : View) {
+          p.width(Is(Some(300.0))).height(Is(Some(vh)))
+          p.scrolls_window(
+            sc,
+            fn() { keys.get() },
+            fn(_slot : View, _k : Int) { () },
+            est=60.0,
+            gap=14.0,
+            slop=0.0,
+            goes=fn(_) { false },
+            slices=slice_cnt,
+            make_slice=fn(slot : View, k : Int, sl : Int) {
+              slot.box(fn(b : View) {
+                b.height(Is(Some(60.0)))
+                b.words(Is("r_\{k}_\{sl}")) |> ignore
+              }) |> ignore
+            },
+            flips=false,
+            at_once=false,
+          ) |> ignore
+        }) |> ignore
+      },
+      time=fn() { clock.v },
+    )
+    t.frame(300.0, vh, now=0.0)
+    let mut next_id = 120
+    for round in 0..<3 {
+      let sc_pos = (next_r(500)).to_double()
+      sc.put(sc_pos)
+      clock.v = clock.v + 16.0
+      t.frame(300.0, vh, now=clock.v)
+      let nxt : Array[Int] = []
+      for k in cur {
+        if next_r(3) != 0 {
+          nxt.push(k)
+        }
+      }
+      let ins = 1 + next_r(3)
+      for _ in 0..<ins {
+        let pos = if nxt.is_empty() { 0 } else { next_r(nxt.length() + 1) }
+        nxt.push(next_id)
+        let mut j = nxt.length() - 1
+        while j > pos {
+          nxt[j] = nxt[j - 1]
+          j = j - 1
+        }
+        nxt[pos] = next_id
+        next_id = next_id + 1
+      }
+      if nxt.is_empty() {
+        nxt.push(next_id)
+        next_id = next_id + 1
+      }
+      cur.clear()
+      cur.extend(nxt)
+      transition(fn() { keys.set(cur.copy()) })
+      t.frame(300.0, vh, now=clock.v)
+      let last_k = cur[cur.length() - 1]
+      let last_tag = "r_\{last_k}_\{slice_cnt(last_k) - 1}"
+      for step in 0..<6 {
+        if step > 0 {
+          clock.v = clock.v + 30.0
+          t.frame(300.0, vh, now=clock.v)
+        }
+        let ds = t.drawn()
+        let mut bot = -1.0
+        for di in 2..<ds.length() {
+          if ds[di].words == last_tag {
+            // `ds[di - 2]` is the list slot wrapper (clipped/sized by come_fill); `ds[di]` is the inner fixed-height text box.
+            bot = ds[di - 2].y + ds[di - 2].h
+          }
+        }
+        if bot > 0.0 {
+          checked_frames = checked_frames + 1
+          let actual_most = dmax(0.0, bot + sc.drawn_now() - vh)
+          let diff = (sc.most() - actual_most).abs()
+          if diff > 1.0 {
+            fails = fails + 1
+            if first_fail == "" {
+              first_fail = "seed=\{seed} round=\{round} step=\{step} most=\{sc.most()} actual=\{actual_most} diff=\{diff}"
+            }
+          }
+        }
+      }
+    }
+    t.dispose()
+  }
+  debug_assert(checked_frames >= 300, "expected >= 300 checked frames, got \{checked_frames}")
+  debug_assert(fails == 0, "diff fuzz failed: \{fails} / \{checked_frames} :: \{first_fail}")
+}
