@@ -126,9 +126,9 @@ struct PerfAux {
   mut proj_memo_epoch : Int
   proj_memo_seen : Array[Int]
   proj_memo_v : Array[Double]
-  // cached next-interactive-node skip table for `inputs_only` walks (exact twin of `Tree.drawn_next`):
-  // `inputs_next[i]` is the smallest `j >= i` with `nodes[order[j]].inputs_in > 0` (or `order.length()`).
-  // Invalidated by bumping `inputs_rev` whenever `inputs_in` or `order` changes.
+  // cached next-interactive-node skip table for non-wheel `inputs_only` walks:
+  // `inputs_next[i]` is the smallest `j >= i` reachable through `order_holder` ancestors with `inputs_in > 0`
+  // (or `order.length()`). Invalidated by bumping `inputs_rev` whenever `inputs_in` or `order` changes.
   mut inputs_rev : Int
   mut inputs_next_rev : Int
   mut inputs_next : FixedArray[Int]

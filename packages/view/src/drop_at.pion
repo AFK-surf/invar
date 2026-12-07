@@ -75,7 +75,7 @@ pub fn Tree::drop_at(self : Tree, x : Double, y : Double) -> Option[DropOn] {
       let ly = (y - cy) / s
       if !self.allows_at(cid.at, held=false) {
         found.v = Some(DropOn::Shut(cid))
-      } else if n.input.takes is Option::None || (if signals::active_sub() is Option::None { self.takes_here(n, lx, ly, cw, ch, at) } else { signals::untracked(fn() { self.takes_here(n, lx, ly, cw, ch, at) }) }) {
+      } else if self.takes_here_mode(n, lx, ly, cw, ch, at, tracked=false) {
         found.v = Some(DropOn::OnOld(cid))
       }
     } else if self.node_draws_at(node_at) || n.input.on_press is Some(_) || n.input.on_drag is Some(_) {

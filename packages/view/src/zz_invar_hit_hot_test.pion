@@ -680,3 +680,67 @@ test "zero-Content event walks and point_in_input_bounds match Content semantics
   debug_assert(t.nodes[ring_id.v.at].content is Option::None, "topmost_at/node_draws_at do not materialize/cache n.content")
   t.dispose()
 }
+
+test "inputs_next does not hit a parked button under a now-plain holder before order_again runs" {
+  let p1_v : signals::Ref[Option[View]] = ref_new(Option::None)
+  let b_v : signals::Ref[Option[View]] = ref_new(Option::None)
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(300.0))).height(Is(Some(300.0))) |> ignore
+    root.box(fn(p1 : View) {
+      p1.width(Is(Some(200.0))).height(Is(Some(100.0))) |> ignore
+      p1_v.v = Some(p1)
+      p1.box(fn(b : View) {
+        b.width(Is(Some(100.0))).height(Is(Some(50.0))).on_press(fn() { () }) |> ignore
+        b_v.v = Some(b)
+      }) |> ignore
+    }) |> ignore
+    root.box(fn(p2 : View) {
+      p2.width(Is(Some(200.0))).height(Is(Some(100.0))).on_press(fn() { () }) |> ignore
+    }) |> ignore
+  })
+  t.frame(300.0, 300.0, now=0.0)
+  let (p1, b) = match (p1_v.v, b_v.v) {
+    (Some(p1), Some(b)) => (p1, b)
+    _ => panic("missing views")
+  }
+  debug_assert(t.target_at(20.0, 20.0) == Target::Pressed(b.id()), "button pressed before park")
+  let _wake = p1.park(b)
+  // Order has not been rebuilt yet (`order_due == true`), and `p1.inputs_in == 0` while `b.inputs_in == 1`.
+  debug_assert(t.target_at(20.0, 20.0) == Target::Nothing, "parked button must not be pressed before order_again")
+  t.dispose()
+}
+
+test "re-entrant target_at preserves prior outer hits via target_scratch_busy isolation" {
+  let tree_ref : signals::Ref[Option[Tree]] = ref_new(Option::None)
+  let pre_id : signals::Ref[NodeId] = ref_new(NodeId::{ at: -1, gen: 0 })
+  let reentered = ref_new(false)
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(200.0))).height(Is(Some(200.0))) |> ignore
+    // First pressable box already pushed into outer `sc.found` before `a.takes` re-enters `target_at`.
+    root.box(fn(pre : View) {
+      pre.width(Is(Some(200.0))).height(Is(Some(100.0))).on_press(fn() { () }) |> ignore
+      pre_id.v = pre.id()
+    }) |> ignore
+    // Overlapping box whose `takes` invokes nested `target_at` (which misses and clears its own scratch), then rejects.
+    root.box(fn(a : View) {
+      a.width(Is(Some(200.0))).height(Is(Some(100.0))).margin(Is((0.0, -100.0, 0.0, 0.0))).on_press(fn() { () }) |> ignore
+      a.takes(fn(_w, _h, _at) {
+        if !reentered.v {
+          reentered.v = true
+          match tree_ref.v {
+            Some(tt) => debug_assert(tt.target_at(199.0, 199.0) == Target::Nothing, "nested miss returns Nothing")
+            Option::None => ()
+          }
+        }
+        []
+      }) |> ignore
+    }) |> ignore
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  tree_ref.v = Some(t)
+  // If `target_scratch_busy` were ignored (`pooled = true`), the nested call would wipe `pre_id` from `sc.found`.
+  debug_assert(t.target_at(50.0, 50.0) == Target::Pressed(pre_id.v), "outer hit before re-entrant takes must survive")
+  debug_assert(reentered.v, "re-entrant takes ran")
+  debug_assert(!t.perf.target_scratch_busy && t.perf.target_scratch.found.is_empty(), "scratch released and emptied")
+  t.dispose()
+}

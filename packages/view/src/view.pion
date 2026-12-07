@@ -17152,11 +17152,18 @@ fn Tree::each_drawn_walk_dispatch(
           aux.inputs_next = FixedArray::make(len + len / 2 + 16, 0)
         }
         let arr = aux.inputs_next
-        let mut next = len
         let nodes = self.nodes
         let order = self.order
+        let order_holder = self.order_holder
+        // Forward reachability along `order_holder` mirrors subtree pruning (`inputs_in == 0` -> `order_end`),
+        // including while `order_due == true` (e.g. a parked interactive node whose former holder now has `inputs_in == 0`).
+        for j in 0..<len {
+          let h = order_holder[j]
+          { arr[j] = if nodes[order[j]].inputs_in > 0 && (h < 0 || arr[h] == 1) { 1 } else { 0 } }
+        }
+        let mut next = len
         for let mut j = len - 1; j >= 0; j = j - 1 {
-          if nodes[order[j]].inputs_in > 0 {
+          if arr[j] == 1 {
             next = j
           }
           { arr[j] = next }
@@ -19142,6 +19149,30 @@ pub fn Tree::target_at(self : Tree, x : Double, y : Double) -> Target {
 }
 
 ///|
+/// Evaluate `Tree::takes_here` either tracked or untracked, fast-pathing the common `!tracked && takes is None`
+/// case (zero signal reads, zero closure allocation) while always wrapping explicit `View::takes` callbacks in
+/// `signals::untracked` so `untracked_depth` stays non-zero even under active `on_untracked_read` hooks.
+fn Tree::takes_here_mode(
+  self : Tree,
+  n : Node,
+  lx : Double,
+  ly : Double,
+  cw : Double,
+  ch : Double,
+  at : Double,
+  tracked~ : Bool,
+) -> Bool {
+  if !tracked && n.input.takes is Option::None {
+    return true
+  }
+  if tracked {
+    self.takes_here(n, lx, ly, cw, ch, at)
+  } else {
+    signals::untracked(fn() { self.takes_here(n, lx, ly, cw, ch, at) })
+  }
+}
+
+///|
 /// Whether a finger at (x, y) in the window is on what content `c` draws (drawn at (cx, cy), `s` as big: as the scene is
 /// composed, Tree::projected) and is taken there: it is drawn there, takes presses (neither leaving nor held by what
 /// is, nor said to take none), and takes it where it is in its own terms (View::takes, read `tracked` or not, as of
@@ -19167,11 +19198,7 @@ fn Tree::finger_on_at(self : Tree, id : NodeId, cw : Double, ch : Double, cx : D
   }
   let lx = (x - cx) / s
   let ly = (y - cy) / s
-  if tracked || signals::active_sub() is Option::None {
-    self.takes_here(n, lx, ly, cw, ch, at)
-  } else {
-    signals::untracked(fn() { self.takes_here(n, lx, ly, cw, ch, at) })
-  }
+  self.takes_here_mode(n, lx, ly, cw, ch, at, tracked=tracked)
 }
 
 fn Tree::finger_on(self : Tree, c : Content, cx : Double, cy : Double, s : Double, x : Double, y : Double, at : Double, tracked~ : Bool, wheel~ : Bool = false) -> Bool {
@@ -19409,6 +19436,9 @@ fn Tree::chosen(self : Tree, found : Array[Target], x : Double, y : Double) -> T
 /// What hosts the tree tells what it found takes a finger at (x, y) in the window (the topmost of `found`, all that
 /// takes it there in the order they are drawn), and asks what takes it instead (one of `found`): for what one node
 /// hosted said of another (that it yields a point to what that one hosts takes there). Not said: what was found.
+///
+/// Callback contract: `found` is a transient per-call scratch buffer valid only during the invocation of `f`
+/// (cleared once hit-testing finishes); callers MUST NOT retain a reference to `found` past returning from `f`.
 pub fn Tree::on_target(self : Tree, f : (Target, Array[Target], Double, Double) -> Target) -> Unit {
   self.retarget = f
 }
