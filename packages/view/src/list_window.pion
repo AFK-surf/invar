@@ -2184,12 +2184,17 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   lefts.push(gap_left)
                   froms.push(i + 1)
                   lefts.push(h - now)
-                } else if all.has_gap_before(1) {
-                  froms.push(i + 1)
-                  lefts.push((h - now) + gap_left)
                 } else {
                   froms.push(i + 1)
                   lefts.push(h - now)
+                  let mut next_key = i + 1
+                  while next_key < n && !all.has_gap_before(next_key) {
+                    next_key = next_key + 1
+                  }
+                  if next_key < n {
+                    froms.push(next_key)
+                    lefts.push(gap_left)
+                  }
                 }
               } else {
                 froms.push(i + 1)
