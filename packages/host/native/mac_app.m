@@ -2589,7 +2589,7 @@ static int win_open(NSString *what) {
     [w center];
   }
   // (where the last of its role was left, if it was: set after its content is in, as the first's MainWindow)
-  if (!panel && !(has_x || has_y) && role.length && !same && in_bundle() && !looked_at_run() && !window_run() && !latency_run())
+  if (!panel && !(has_x || has_y) && role.length && !same && in_bundle() && !looked_at_run() && !window_run())
     [w setFrameAutosaveName:[@"MBWindow_" stringByAppendingString:role]];
   slot.observers = [NSMutableArray new];
   for (NSNotificationName name in @[ NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification ])
@@ -3795,10 +3795,10 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     w.contentView = box;
     // An app's bundle opens its window where it was last left, its size and place AppKit's to keep in the bundle's
     // defaults as it moves or is resized (its frame autosave). A run that stands for no one looking at it (scripted,
-    // driven, recorded, settled, a bench's, one taking pictures or told its size: looked_at_run), a window of its own
-    // (MBUI_WINDOW) or one measured keeps the size it is given. Set after the content is in, so the views follow the
-    // restored size.
-    if (in_bundle() && !looked_at_run() && !window_run() && !latency_run())
+    // driven, recorded, settled, latency-measured, a bench's, one taking pictures or told its size: looked_at_run) or
+    // a window of its own (MBUI_WINDOW) keeps the size it is given. Set after the content is in, so the views follow
+    // the restored size.
+    if (in_bundle() && !looked_at_run() && !window_run())
       [w setFrameAutosaveName:@"MainWindow"];
     // (the first window of the run's: win_use)
     if (!win_slots) win_slots = [NSMutableDictionary new];
@@ -4112,11 +4112,12 @@ static void wake_arm(double at) {
 }
 
 // Whether this run stands for someone looking at it, wherever its window is (a CI runner's is never shown): a scripted,
-// driven, recorded or settled one, a bench's (scripts/textdiff.sh's MBUI_BENCH), one that takes pictures
-// (MBUI_SHOT_DIR) or is given its window (MBUI_WIN). The app as people run it is none of these.
+// driven, recorded, settled or latency-measured one (MBUI_LATENCY), a bench's (scripts/textdiff.sh's MBUI_BENCH), one
+// that takes pictures (MBUI_SHOT_DIR) or is given its window (MBUI_WIN). The app as people run it is none of these.
 static int looked_at_run(void) {
   return script || settle || record_dir || shot_path || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64") ||
-         getenv("MBUI_BENCH") || getenv("MBUI_SHOT_DIR") || getenv("MBUI_WIN") || getenv("MBUI_RECORD");
+         getenv("MBUI_BENCH") || getenv("MBUI_SHOT_DIR") || getenv("MBUI_WIN") || getenv("MBUI_RECORD") ||
+         latency_run();
 }
 
 // A frame for what moves on by the clock that needs only `hz` frames a second (@hostapi.frames_paced, said in the
