@@ -986,6 +986,7 @@ jobs:
             nice -n 5 node scripts/test-host-present.mjs & PIDS+=($!)
             nice -n 5 node scripts/test-host-pdf.mjs & PIDS+=($!)
             nice -n 5 node scripts/test-http-bridge.mjs & PIDS+=($!)
+            nice -n 5 node scripts/test-clipboard-bridge.mjs & PIDS+=($!)
             (
               set -euo pipefail
               nice -n 5 javac -d target/android_java \

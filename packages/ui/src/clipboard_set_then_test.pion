@@ -1,0 +1,64 @@
+// ui::clipboard_set_then under a Tester: the host's answer told as the next frame begins (never at once), untracked,
+// the app not at rest until it is; a clipboard that refuses (Tester::clipboard_refuses) answers false and keeps what
+// it held.
+
+test "clipboard_set_then: taken, told true as the next frame begins" {
+  let said = signals::signal("none")
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::By(fn() { "copied=\{said.get()}" }), look=view::words_plain)
+  })
+  let told : Array[Bool] = []
+  clipboard_set_then("hello 世界", fn(ok : Bool) {
+    told.push(ok)
+    said.set(if ok { "yes" } else { "no" })
+  })
+  debug_assert(told.length() == 0, "never told before it returns")
+  debug_assert(t.clipboard() == "hello 世界", "the words are on the clipboard")
+  debug_assert(t.clipboard_writes() == 1, "one write asked the host's answer")
+  debug_assert(!t.at_rest(), "not at rest while the answer waits")
+  t.frame(ms=16.0)
+  debug_assert(told.length() == 1 && told[0], "told true once")
+  debug_assert(t.find("copied=yes").is_some(), "what reads it built again")
+  debug_assert(t.at_rest(), "at rest once told")
+  t.frame(ms=16.0)
+  debug_assert(told.length() == 1, "told once")
+  t.dispose()
+}
+
+test "clipboard_set_then: a clipboard that refuses, told false, what it held kept" {
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("x"), look=view::words_plain)
+  })
+  let told : Array[Bool] = []
+  clipboard_set_then("first", fn(ok : Bool) { told.push(ok) })
+  t.frame(ms=16.0)
+  t.clipboard_refuses(true)
+  clipboard_set_then("second", fn(ok : Bool) { told.push(ok) })
+  t.frame(ms=16.0)
+  debug_assert(told.length() == 2 && told[0] && !told[1], "taken, then refused")
+  debug_assert(t.clipboard() == "first", "a refused write leaves the clipboard as it was")
+  t.clipboard_refuses(false)
+  clipboard_set_then("third", fn(ok : Bool) { told.push(ok) })
+  t.frame(ms=16.0)
+  debug_assert(told.length() == 3 && told[2] && t.clipboard() == "third", "taken again")
+  debug_assert(t.clipboard_writes() == 3, "three writes asked")
+  // (plain clipboard_set: no answer asked, none counted)
+  hostapi::clipboard_set("plain")
+  debug_assert(t.clipboard() == "plain" && t.clipboard_writes() == 3, "clipboard_set unchanged")
+  t.dispose()
+}
+
+test "clipboard_set_then: answers come in order, each told once in its frame" {
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("x"), look=view::words_plain)
+  })
+  let told : Array[String] = []
+  clipboard_set_then("a", fn(ok : Bool) { told.push("a:\{ok}") })
+  t.clipboard_refuses(true)
+  clipboard_set_then("b", fn(ok : Bool) { told.push("b:\{ok}") })
+  t.clipboard_refuses(false)
+  t.frame(ms=16.0)
+  debug_assert(told.length() == 2 && told[0] == "a:true" && told[1] == "b:false", "both told, in order")
+  debug_assert(t.clipboard() == "a", "the refused write kept what the first put")
+  t.dispose()
+}

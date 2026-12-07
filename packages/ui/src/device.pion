@@ -85,6 +85,26 @@ pub fn clipboard_set(text : String, label? : String) -> Unit {
 }
 
 ///|
+/// Words put on the clipboard (as @hostapi.clipboard_set), `done` told once whether the system took them
+/// (@hostapi.clipboard_set_then: false where it refused, a page not allowed to write it). Told as a frame begins, never
+/// before this returns, whatever the host (a native one knows at once, a page later): untracked, in a batch, as a
+/// worker's events are; until then the app is not at rest. Under a Tester, taken unless the test says the clipboard
+/// refuses (Tester::clipboard_refuses).
+pub fn clipboard_set_then(text : String, done : (Bool) -> Unit) -> Unit {
+  let rt = runtime()
+  let ticket = rt.outside_start("the clipboard written")
+  hostapi::clipboard_set_then(text, fn(ok : Bool) {
+    let hook : signals::Ref[Int] = signals::ref_new(0)
+    hook.v = on_before_frame(fn() {
+      remove_before_frame(hook.v)
+      rt.outside_end(ticket, wake=false)
+      done(ok)
+    })
+    h_request_frame()
+  })
+}
+
+///|
 /// A picture (PNG's bytes) put on the clipboard (@hostapi.clip_set_png), in place of what it held.
 pub fn clipboard_set_png(png : Bytes, label? : String) -> Unit {
   let label = match label { Some(v) => v, None => "" }

@@ -1644,6 +1644,10 @@ test "native_host wires all 8 synced hooks cleanly" {
     Some(_) => ()
     None => assert(false, "clipboard_set_html must be wired")
   }
+  match h.clipboard_set_then {
+    Some(_) => ()
+    None => assert(false, "clipboard_set_then must be wired")
+  }
   let hz = (h.display_hz)()
   assert(hz >= 0.0, "display_hz must be non-negative, got \{hz}")
   let _sr = (h.screen_reader_on)()

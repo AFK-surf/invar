@@ -775,3 +775,28 @@ test "tilt_hooks_validation_save_restore_and_reset" {
   }
   set_host_ext(prev)
 }
+
+test "clipboard_set_then: a host's own answer, else clipboard_set and true" {
+  let put : Array[String] = []
+  let told : Array[Bool] = []
+  let h = Host::noop()
+  h.clipboard_set = fn(s : String) { put.push(s) }
+  set_host(h)
+  // (a host that says nothing of it: the words put as clipboard_set, said put)
+  clipboard_set_then("plain", fn(ok : Bool) { told.push(ok) })
+  debug_assert(put.length() == 1 && put[0] == "plain", "fallback puts through clipboard_set")
+  debug_assert(told.length() == 1 && told[0], "fallback says true")
+  // (a host that answers: its answer, clipboard_set not called)
+  h.clipboard_set_then = Some(fn(s : String, done : (Bool) -> Unit) {
+    put.push("then:" + s)
+    done(s != "refused")
+  })
+  clipboard_set_then("ok", fn(ok : Bool) { told.push(ok) })
+  clipboard_set_then("refused", fn(ok : Bool) { told.push(ok) })
+  debug_assert(put.length() == 3 && put[1] == "then:ok" && put[2] == "then:refused", "own host call used")
+  debug_assert(told.length() == 3 && told[1] && !told[2], "host's answers passed on")
+  // (clipboard_set itself unchanged)
+  clipboard_set("old")
+  debug_assert(put.length() == 4 && put[3] == "old", "clipboard_set unchanged")
+  set_host(Host::noop())
+}
