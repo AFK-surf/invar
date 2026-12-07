@@ -86,27 +86,40 @@ pub fn clipboard_set(text : String, label? : String) -> Unit {
 
 ///|
 /// Words put on the clipboard (as @hostapi.clipboard_set), `done` told once whether the system took them
-/// (@hostapi.clipboard_set_then: false where it refused, a page not allowed to write it). Told as a frame begins, never
-/// before this returns, whatever the host (a native one knows at once, a page later): untracked, in a batch, as a
-/// worker's events are; until then the app is not at rest. One that comes after the app was replaced (its window's
-/// state reset, a Tester disposed) is told to nobody. Under a Tester, taken unless the test says the clipboard
-/// refuses (Tester::clipboard_refuses).
+/// (@hostapi.clipboard_set_then: false where it refused, a page not allowed to write it). Told as a frame of the window
+/// that asked begins, never before this returns, whatever the host (a native one knows at once, a page later):
+/// untracked, in a batch, as a worker's events are; until then the app is not at rest. A frame of another window
+/// leaves it for that window's own (the hooks before a frame are the run's, every window's frame runs them). One that
+/// comes after the app was replaced (its window's state reset, a Tester disposed) or after the window beside the first
+/// that asked was closed is told to nobody. Under a Tester, taken unless the test says the clipboard refuses
+/// (Tester::clipboard_refuses).
 pub fn clipboard_set_then(text : String, done : (Bool) -> Unit) -> Unit {
   let rt = runtime()
   let ticket = rt.outside_start("the clipboard written")
-  // (an answer that comes after the app it was asked by is gone, its window's state reset: told to nobody)
+  // (the app and the window that asked: an answer after either is gone is told to nobody)
   let epoch = ui_ctx_epoch.v
+  let wid = window_now.now
+  let gen = window_active_gen.v
+  let gone = fn() { ui_ctx_epoch.v != epoch || (wid > 0 && !window_gen_is(wid, gen)) }
   hostapi::clipboard_set_then(text, fn(ok : Bool) {
-    if ui_ctx_epoch.v != epoch {
+    if gone() {
+      rt.outside_end(ticket, wake=false)
       return
     }
     let hook : signals::Ref[Int] = signals::ref_new(0)
     hook.v = on_before_frame(fn() {
+      if gone() {
+        remove_before_frame(hook.v)
+        rt.outside_end(ticket, wake=false)
+        return
+      }
+      // (another window's frame: kept for the asking window's own)
+      if window_now.now != wid {
+        return
+      }
       remove_before_frame(hook.v)
       rt.outside_end(ticket, wake=false)
-      if ui_ctx_epoch.v == epoch {
-        done(ok)
-      }
+      done(ok)
     })
     h_request_frame()
   })

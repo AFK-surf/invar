@@ -277,13 +277,24 @@ final class Device {
     /** What was last put there: a PNG still being kept is not put there once another came after it. */
     private static final AtomicInteger copies = new AtomicInteger();
 
+    /**
+     * A write to the clipboard of the app's other than clipSet's (Host's words with their answer, a secret): a PNG
+     * still being kept from before it is not put there after it.
+     */
+    static void noteClipboardWrite() {
+        copies.incrementAndGet();
+    }
+
     /** Words (`png` empty) or a PNG put on the clipboard, `label` the clip's. */
     static void clipSet(String text, byte[] png, String label) {
         Context c = Host.activity;
         if (c == null) return;
         int n = copies.incrementAndGet();
         if (png == null || png.length == 0) {
-            Host.main.post(() -> setClip(c, ClipData.newPlainText(label, text)));
+            // (posted: a write of the app's made after this one, set at once on the app's thread, stays)
+            Host.main.post(() -> {
+                if (n == copies.get()) setClip(c, ClipData.newPlainText(label, text));
+            });
             return;
         }
         new Thread(() -> {

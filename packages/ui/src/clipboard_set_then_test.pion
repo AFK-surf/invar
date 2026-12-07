@@ -88,3 +88,75 @@ test "clipboard_set_then: an answer that comes after the app was replaced is tol
   debug_assert(told.length() == 1 && told[0] == "new:true", "the new app's write told")
   t2.dispose()
 }
+
+///|
+/// A run with a window beside the first (Tester's windows_beside), each window's words its own.
+fn clip_two_windows() -> (Tester, Int) {
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("first"), look=view::words_plain)
+  }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      let _ = root.words(view::Live::Is("beside"), look=view::words_plain)
+    }
+  })
+  let w1 = window_open_here("beside")
+  t.draw()
+  (t, w1)
+}
+
+test "clipboard_set_then: asked in a window beside the first, told in that window's frame, not the first's" {
+  let (t, w1) = clip_two_windows()
+  debug_assert(w1 > 0, "a window beside the first opened")
+  let told : Array[(Bool, Int)] = []
+  t.in_window(w1, fn() {
+    clipboard_set_then("from beside", fn(ok : Bool) { told.push((ok, window_now.now)) })
+  })
+  debug_assert(t.clipboard() == "from beside", "the words on the clipboard")
+  // (the first's frame comes first in every frame the Tester draws: it leaves the answer for the window that asked)
+  t.frame(ms=16.0)
+  debug_assert(told.length() == 1, "told once, got \{told.length()}")
+  debug_assert(told[0].0 && told[0].1 == w1, "told true in the window that asked, got window \{told[0].1}")
+  t.frame(ms=16.0)
+  debug_assert(told.length() == 1, "told once only")
+  debug_assert(t.at_rest(), "at rest once told")
+  // (asked in the first: told in the first, as before)
+  clipboard_set_then("from the first", fn(ok : Bool) { told.push((ok, window_now.now)) })
+  t.frame(ms=16.0)
+  debug_assert(told.length() == 2 && told[1].0 && told[1].1 == 0, "the first's told in the first")
+  window_close_here(w1)
+  t.dispose()
+}
+
+test "clipboard_set_then: the window beside that asked closed before it is told, told to nobody and let go" {
+  let (t, w1) = clip_two_windows()
+  let told : Array[(Bool, Int)] = []
+  // (answered at once, its frame not yet come: the window closed between)
+  t.in_window(w1, fn() {
+    clipboard_set_then("then closed", fn(ok : Bool) { told.push((ok, window_now.now)) })
+  })
+  debug_assert(!t.at_rest(), "not at rest while the answer waits")
+  t.close_window_beside(w1)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  debug_assert(told.length() == 0, "the closed window's answer told to nobody, got \{told.length()}")
+  debug_assert(t.at_rest(), "let go: at rest")
+  // (a host answering later, as a page does: the window closed before the answer comes)
+  let (t2, w2) = (t, window_open_here("again"))
+  t2.draw()
+  let held : Array[(Bool) -> Unit] = []
+  let h = hostapi::host()
+  h.clipboard_set_then = Some(fn(_s : String, done : (Bool) -> Unit) { held.push(done) })
+  t2.in_window(w2, fn() {
+    clipboard_set_then("late", fn(ok : Bool) { told.push((ok, window_now.now)) })
+  })
+  debug_assert(held.length() == 1, "the host holds the write")
+  t2.close_window_beside(w2)
+  t2.frame(ms=16.0)
+  (held[0])(true)
+  t2.frame(ms=16.0)
+  t2.frame(ms=16.0)
+  debug_assert(told.length() == 0, "the late answer to a closed window told to nobody")
+  debug_assert(t2.at_rest(), "the late answer let go: at rest")
+  t2.dispose()
+}
