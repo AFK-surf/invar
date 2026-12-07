@@ -554,11 +554,34 @@ fn Ctx::across_targets(self : Ctx, n : Node, from : Int, alpha : Double) -> Unit
 
 ///|
 /// Bar `b` drawn as it shows now (none while hidden), its thumb a target for a mouse.
-fn Ctx::paint_bar(self : Ctx, b : BarAt, alpha : Double, target? : Bool, pointed? : Bool) -> Unit {
-  let target = target.unwrap_or(true)
-  let pointed = pointed.unwrap_or(false)
+fn Ctx::paint_bar(self : Ctx, b : BarAt, alpha : Double, target~ : Bool = true, pointed~ : Bool = false) -> Unit {
+  match self.lists.get(b.id) {
+    Some(st) => self.paint_bar_with(b, st.bar, st.shown_until(), st.theme, alpha, target, pointed, -1, 0, -1)
+    Option::None =>
+    match sideways.get(b.id) {
+      Some(s) => self.paint_bar_with(b, s.bar, s.bar_until(), s.theme, alpha, target, pointed, -1, 0, -1)
+      Option::None => ()
+    }
+  }
+}
 
-  guard self.bar_owner(b.id) is Some((bar, until, theme)) else { return }
+///|
+/// Zero-alloc variant of `paint_bar` for fields: avoids `bar_owner` tuple/Option boxing and only checks
+/// `tree_field_thumb_pointed` against the already-transformed `self.next_bars[tree_bar_idx]` when the bar is visible
+/// and not already lit.
+fn Ctx::paint_bar_ex(self : Ctx, b : BarAt, alpha : Double, target : Bool, tree_bar_at : Int, tree_bar_gen : Int, tree_bar_idx : Int) -> Unit {
+  match self.lists.get(b.id) {
+    Some(st) => self.paint_bar_with(b, st.bar, st.shown_until(), st.theme, alpha, target, false, tree_bar_at, tree_bar_gen, tree_bar_idx)
+    Option::None =>
+    match sideways.get(b.id) {
+      Some(s) => self.paint_bar_with(b, s.bar, s.bar_until(), s.theme, alpha, target, false, tree_bar_at, tree_bar_gen, tree_bar_idx)
+      Option::None => ()
+    }
+  }
+}
+
+///|
+fn Ctx::paint_bar_with(self : Ctx, b : BarAt, bar : Bar, until : Double, theme : Theme, alpha : Double, target : Bool, pointed : Bool, tree_bar_at : Int, tree_bar_gen : Int, tree_bar_idx : Int) -> Unit {
   // (the clock followed only while it fades in or out: shown or hidden, it is the same each frame, woken as it begins
   // to hide)
   let hide = bar.hides_at(until)
@@ -574,7 +597,13 @@ fn Ctx::paint_bar(self : Ctx, b : BarAt, alpha : Double, target? : Bool, pointed
   // (lit while held or pointed at: what the pointer is over read as the hand says it as the frame begins, followed, so
   // that it is drawn again as the pointer comes over it or leaves it, whatever moved it there: hand.pion)
   // (`pointed`: a field of the tree's thumb the pointer is on, as its field finds it, tree_field.pion)
-  let lit = bar.held || hand.over.has(b.thumb) || pointed
+  let lit = bar.held ||
+    hand.over.has(b.thumb) ||
+    pointed ||
+    (tree_bar_at >= 0 &&
+      tree_bar_idx >= 0 &&
+      tree_bar_idx < self.next_bars.length() &&
+      tree_field_thumb_pointed(view::NodeId::{ at: tree_bar_at, gen: tree_bar_gen }, self.next_bars[tree_bar_idx]))
   self.emit_rect(b.tx, b.ty, b.tw, b.th, scroll_bar_size / 2.0, theme.fg, 0.0, 0L, (if lit { 0.45 } else { 0.26 }) * shown)
   // (a target where it is drawn as placed; a field of the tree's finds its own where it is drawn: tree_field.pion)
   if target {
@@ -602,8 +631,14 @@ fn Ctx::bar_target(self : Ctx, b : BarAt) -> Unit {
 /// frame's moment as its targets are found; an input's, as it is pressed). Read for where the thumb is, not for how it
 /// looks: what fades it is paint_bar's, which follows the clock while it fades.
 fn Ctx::bar_shows(self : Ctx, b : BarAt, at : Double) -> Double {
-  guard self.bar_owner(b.id) is Some((bar, until, _)) else { return 0.0 }
-  bar.shown(at, until)
+  match self.lists.get(b.id) {
+    Some(st) => st.bar.shown(at, st.shown_until())
+    Option::None =>
+    match sideways.get(b.id) {
+      Some(s) => s.bar.shown(at, s.bar_until())
+      Option::None => 0.0
+    }
+  }
 }
 
 ///|

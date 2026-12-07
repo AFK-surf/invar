@@ -504,7 +504,22 @@ fn inst_in_round(a : FixedArray[Float], at : Int, radii : Int, px : Double, py :
     ((px >= x0 + margin && px <= x1 - margin) || (py >= y0 + margin && py <= y1 - margin)) {
     return true
   }
-  paint::sd_clip(px, py, x0, y0, x1, y1, (r0, r1, r2, r3), (a[radii + 4].to_double(), a[radii + 5].to_double(), a[radii + 6].to_double(), a[radii + 7].to_double())) <=
+  paint::sd_clip_raw(
+    px,
+    py,
+    x0,
+    y0,
+    x1,
+    y1,
+    r0,
+    r1,
+    r2,
+    r3,
+    a[radii + 4].to_double(),
+    a[radii + 5].to_double(),
+    a[radii + 6].to_double(),
+    a[radii + 7].to_double(),
+  ) <=
   0.0
 }
 

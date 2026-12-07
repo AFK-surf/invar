@@ -129,3 +129,112 @@ test "clip_scope_parity: push_clip_raw, clip_cut_depth_arr, and pop_clip truncat
     panic("clip_stack depth did not return to baseline")
   }
 }
+
+///|
+test "clip_scope_parity: in_round_rect, over/blend bit-exactness, and bar_drawn_at scalar parity" {
+  // 1. in_round_rect (sd_clip_raw) matches sd_clip across interior, corner cutout, and outside points.
+  let clips : Array[Double] = [
+    10.0, 20.0, 110.0, 120.0,
+    24.0, 16.0, 12.0, 8.0,
+    0.6, 0.4, 0.2, 0.0,
+  ]
+  let pts : Array[(Double, Double)] = [
+    (60.0, 70.0),
+    (11.0, 21.0),
+    (18.0, 28.0),
+    (109.0, 21.0),
+    (109.0, 119.0),
+    (11.0, 119.0),
+    (10.0, 70.0),
+    (110.0, 70.0),
+  ]
+  for pt in pts {
+    let got = in_round_rect(clips, 0, pt.0, pt.1)
+    let want = paint::sd_clip(
+      pt.0,
+      pt.1,
+      clips[0],
+      clips[1],
+      clips[2],
+      clips[3],
+      (clips[4], clips[5], clips[6], clips[7]),
+      (clips[8], clips[9], clips[10], clips[11]),
+    ) <= 0.0
+    if got != want {
+      panic("in_round_rect mismatch at (\{pt.0}, \{pt.1}): got=\{got} want=\{want}")
+    }
+  }
+  // 2. over() and blend() match exact channel formulas across opaque, translucent, and transparent pairs.
+  let colors : Array[Int64] = [
+    0x00000000L,
+    0x11223344L,
+    0xAABBCC80L,
+    0xFFFFFFFFL,
+    0x102030FFL,
+    0xF08040C0L,
+  ]
+  for under in colors {
+    for top in colors {
+      let a = (top & 0xFFL).to_double() / 255.0
+      let ua = (under & 0xFFL).to_double() / 255.0
+      let want_over = if ua < 1.0 {
+        let oa = a + ua * (1.0 - a)
+        if oa <= 0.0 {
+          0L
+        } else {
+          let mix = fn(sh : Int) -> Int64 {
+            let u = ((under >> sh) & 0xFFL).to_double()
+            let t = ((top >> sh) & 0xFFL).to_double()
+            ((t * a + u * ua * (1.0 - a)) / oa).round().to_int64() << sh
+          }
+          mix(24) | mix(16) | mix(8) | (oa * 255.0).round().to_int64()
+        }
+      } else {
+        let ch = fn(sh : Int) -> Int64 {
+          let u = ((under >> sh) & 0xFFL).to_double()
+          let t = ((top >> sh) & 0xFFL).to_double()
+          (u + (t - u) * a).round().to_int64() << sh
+        }
+        ch(24) | ch(16) | ch(8) | 0xFFL
+      }
+      if over(under, top) != want_over {
+        panic("over(\{under}, \{top}) mismatch: got=\{over(under, top)} want=\{want_over}")
+      }
+      for t in [-0.25, 0.0, 0.37, 1.0, 1.5] {
+        let k = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+        let ch = fn(sh : Int) -> Int64 {
+          let x = ((under >> sh) & 0xFFL).to_double()
+          let y = ((top >> sh) & 0xFFL).to_double()
+          (x + (y - x) * k).round().to_int64() << sh
+        }
+        let want_blend = ch(24) | ch(16) | ch(8) | ch(0)
+        if blend(under, top, t) != want_blend {
+          panic("blend(\{under}, \{top}, \{t}) mismatch")
+        }
+      }
+    }
+  }
+  // 3. bar_drawn_at scalar transform and clip clamping.
+  let b = BarAt::{
+    id: 7,
+    foot: false,
+    x0: 10.0,
+    y0: 20.0,
+    x1: 110.0,
+    y1: 220.0,
+    top_in: 4.0,
+    foot_in: 6.0,
+    tx: 102.0,
+    ty: 30.0,
+    tw: 6.0,
+    th: 40.0,
+    ratio: 0.5,
+    thumb: 99,
+  }
+  let d = bar_drawn_at(b, 10.0, 20.0, 50.0, 60.0, 2.0, 60.0, 50.0, 200.0, 400.0)
+  if d.x0 != 60.0 || d.y0 != 60.0 || d.x1 != 200.0 || d.y1 != 400.0 ||
+  d.top_in != 8.0 || d.foot_in != 12.0 || d.tx != 234.0 || d.ty != 80.0 ||
+  d.tw != 12.0 || d.th != 80.0 || d.ratio != 0.25 || d.thumb != 99 {
+    panic("bar_drawn_at mismatch")
+  }
+}

@@ -121,7 +121,7 @@ fn clip_into(k : Int, c : FixedArray[Double]) -> Unit {
   if beyond && !apart {
     let k1 = k + 12
     let d1 = clip_cut_depth_arr(s, k1, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3)
-    // (`k`'s outer as deep as `k`, chosen, where it cuts all `k` does: clip_cutting's rule)
+    // (`k`'s outer as deep as `k`, chosen, where it cuts all `k` does: clip_cutting_raw's rule)
     if d1 > clip_cut_least && (d1 > most || (from == k && d1 >= most - clip_cut_tie && clip_curves_of(s, k, k1))) {
       most = d1
       from = k1

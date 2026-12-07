@@ -96,7 +96,7 @@ fn Ctx::grow(self : Ctx) -> Unit {
 /// its own, exactly. Where one clip's edge cuts through another's curve, not at its corner (an image's rounded frame
 /// scrolled into a pane's corner, a band brushed across the frame's foot), the level keeps that other clip too, whole
 /// (its outer: 12 numbers more, instances' 40-51), and what is painted in it is cut by both. The outer is chosen by
-/// what cuts (clip_cutting): of the clip it is in and that one's outer, the one whose curves reach into it; none where
+/// what cuts (`clip_cutting_raw`): of the clip it is in and that one's outer, the one whose curves reach into it; none where
 /// neither does, so a pane's corners far off take no frame's place. Wrong only where two curves cut into one clip's
 /// shape at once (a band across a frame scrolled half past a pane's corner): the one that cuts more is kept; no
 /// stencil is kept.
@@ -199,7 +199,7 @@ fn clip_edge_near(a : Double, b : Double) -> Bool {
 }
 
 ///|
-/// Whether (`x`, `y`) is the clip `k`'s corner `corner` (clip_corner_r's).
+/// Whether (`x`, `y`) is the clip `k`'s corner `corner` (`clip_corner_radius` / `clip_corner_smooth`).
 fn clip_corner_is(k : Int, corner : Int, x : Double, y : Double) -> Bool {
   let s = clip_stack
   let cx = if corner == 0 || corner == 3 { s[k] } else { s[k + 2] }
@@ -208,7 +208,7 @@ fn clip_corner_is(k : Int, corner : Int, x : Double, y : Double) -> Bool {
 }
 
 ///|
-/// clip_corner_r's radius alone (a pair is an allocation each).
+/// Corner `corner`'s radius at clip `k` when (`x`, `y`) matches that corner, else `0.0`.
 fn clip_corner_radius(k : Int, corner : Int, x : Double, y : Double) -> Double {
   if clip_corner_is(k, corner, x, y) {
     clip_stack[k + 4 + corner]
@@ -218,7 +218,7 @@ fn clip_corner_radius(k : Int, corner : Int, x : Double, y : Double) -> Double {
 }
 
 ///|
-/// clip_corner_r's smoothness alone.
+/// Corner `corner`'s smoothness at clip `k` when (`x`, `y`) matches that corner, else `0.0`.
 fn clip_corner_smooth(k : Int, corner : Int, x : Double, y : Double) -> Double {
   if clip_corner_is(k, corner, x, y) {
     clip_stack[k + 8 + corner]
@@ -349,11 +349,12 @@ fn push_clip_raw(
 
 ///|
 /// A clip pushed: its rect (x0 y0 x1 y1), its corners' radii and how smooth each is (top left, then clockwise); its
-/// outer, of the clip it is in and that one's outer, the one whose curves cut into it (the most of it: clip_cutting),
-/// none where neither does: what does not reach it is no outer of it, however far out it is. `outer_kept`: the clip it
-/// is in's outer, whatever it cuts (a clip pushed where what it holds is laid out, not where it is drawn: a look's,
-/// draw.pion; that outer is where it is drawn, apart from it). `outer_whole`: the clip it is in, whole, its outer (a
-/// circle reaching past it: push_circle_clip).
+/// outer, of the clip it is in and that one's outer, the one whose curves cut into it (the most of it:
+/// `clip_cutting_raw`), none where neither does: what does not reach it is no outer of it, however far out it is.
+/// `outer_kept`: the clip it is in's outer, whatever it cuts (a clip pushed where what it holds is laid out, not where
+/// it is drawn: a look's, draw.pion; that outer is where it is drawn, apart from it). `outer_whole`: the clip it is in,
+/// whole, its outer (a circle reaching past it: push_circle_clip).
+/// Test-compatibility tuple wrapper delegating to `push_clip_raw`.
 fn push_clip_r(x0 : Double, y0 : Double, x1 : Double, y1 : Double, r : (Double, Double, Double, Double), sm : (Double, Double, Double, Double), outer_kept? : Bool, outer_whole? : Bool) -> Unit {
   push_clip_raw(
     x0,
@@ -519,14 +520,12 @@ fn clip_has_outer(k : Int) -> Bool {
 }
 
 ///|
-/// Of the clips that may be the outer of a clip of rect (x0 y0 x1 y1), its corners `r` as smooth as `sm` (`c0`, and `c1`
-/// unless that is -1: each at its offset in `at`, 12 numbers, a clip_stack level's or an instance's 40-51), the one whose curves cut into it the most
-/// (clip_cut_depth), none where none cuts any of it. Straight edges are no cut (it is cut to their rects already), nor
-/// a corner it shares, as round or rounder (sd_clip draws a corner where its box has it): only a curve that reaches
-/// into its shape where it is not that corner, a band brushed across a frame's foot, a frame scrolled into a pane's
-/// corner.
-///|
-/// Zero-allocation scalar counterpart to `clip_cutting`, returning `-1` when neither clip cuts.
+/// Of the clips that may be the outer of a clip of rect (x0 y0 x1 y1), its corners `r0..r3` as smooth as `s0..s3`
+/// (`c0`, and `c1` unless that is -1: each at its offset in `at`, 12 numbers, a clip_stack level's or an instance's
+/// 40-51), the one whose curves cut into it the most (`clip_cut_depth_arr`), returning `-1` where none cuts any of it.
+/// Straight edges are no cut (it is cut to their rects already), nor a corner it shares, as round or rounder (`sd_clip`
+/// draws a corner where its box has it): only a curve that reaches into its shape where it is not that corner, a band
+/// brushed across a frame's foot, a frame scrolled into a pane's corner.
 fn clip_cutting_raw(
   c0 : Int,
   c1 : Int,
@@ -562,12 +561,13 @@ fn clip_cutting_raw(
 // moved to 00_init_order.pion: clip_cut_least
 
 ///|
-/// How near two cuts' depths, or two clips' edges, are to be one: the same curve worked out two ways (clip_cutting,
-/// clip_curves_of).
+/// How near two cuts' depths, or two clips' edges, are to be one: the same curve worked out two ways
+/// (`clip_cutting_raw`, `clip_curves_of`).
 // moved to 00_init_order.pion: clip_cut_tie
 
 ///|
-/// The points a corner's curve is taken at (clip_cut_depth): its quarter in eight steps, each angle's cosine and sine.
+/// The points a corner's curve is taken at (`clip_cut_depth_raw`): its quarter in eight steps, each angle's cosine and
+/// sine.
 // moved to 00_init_order.pion: clip_arc_steps
 
 ///|
@@ -769,8 +769,8 @@ fn clip_cut_depth_fixed_raw(
 }
 
 ///|
-/// Zero-allocation scalar core for `clip_cut_depth`: the clip's rect `(ox0, oy0, ox1, oy1)`, its corners `or0..or3`
-/// as smooth as `os0..os3`.
+/// Zero-allocation scalar core measuring how deeply an outer clip's rounded corners cut into `(x0, y0, x1, y1)`: the
+/// outer clip's rect `(ox0, oy0, ox1, oy1)`, its corners `or0..or3` as smooth as `os0..os3`.
 fn clip_cut_depth_raw(
   ox0 : Double,
   oy0 : Double,

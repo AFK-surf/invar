@@ -37,11 +37,15 @@ fn EditorState::display(self : EditorState) -> String {
 }
 
 ///|
+// Shared immutable empty span list returned when a field has no custom look.
+let empty_editor_look_spans : Array[(Int, Int, Int64)] = []
+
+///|
 /// What its look makes of words `d` (`d` itself, no colours, with none): what shows (`d` where it would not keep
 /// their length) and the colours of its ranges; worked out once a build, kept for the same words.
 fn EditorState::look_of(self : EditorState, d : String) -> (String, Array[(Int, Int, Int64)]) {
   match self.look {
-    Option::None => (d, [])
+    Option::None => (d, empty_editor_look_spans)
     Some(f) =>
     match self.looked {
       Some((w, o, spans)) if w == d => (o, spans)
@@ -96,6 +100,9 @@ fn EditorState::sets_shown(self : EditorState) -> Array[WordsSet] {
 fn EditorState::shown(self : EditorState) -> String {
   let d = self.display()
   if !self.secret {
+    if self.look is Option::None {
+      return d
+    }
     return self.look_shown().0
   }
   let b = StringBuilder()
@@ -1460,7 +1467,8 @@ fn Ctx::paint_float_caret(self : Ctx, st : EditorState, f : FloatCaret, tl : Tex
   let fx = st.ox + f.x
   let fy = st.oy + f.y
   if f.let_go < 0.0 {
-    let (ax, ay) = (fx - lx, fy - ly)
+    let ax = fx - lx
+    let ay = fy - ly
     if ax * ax + ay * ay >= float_caret_apart * float_caret_apart {
       let ph = st.ph_shown()
       let grey = if (ph & 0xFFL) != 0L { ph } else { (st.color & 0xFFFFFF00L) | 0x66L }
@@ -1550,7 +1558,10 @@ fn Node::field_box(self : Node) -> FieldBox {
 fn EditorState::placed_in(self : EditorState, b : FieldBox) -> Unit {
   self.ox = b.x + b.pad_l - self.scroll_x
   self.oy = b.y + b.pad_t - self.scroll
-  self.room = (b.x, b.y, b.w, b.h)
+  self.room_x = b.x
+  self.room_y = b.y
+  self.room_w = b.w
+  self.room_h = b.h
 }
 
 ///|
@@ -1563,9 +1574,7 @@ fn Ctx::paint_editor(self : Ctx, n : Node, alpha : Double) -> Unit {
 /// The field placed as `fb` drawn (its words, what is picked, what is composed, its caret and handles; `bar`, where it
 /// is found as it is drawn, in its own clip: its scroll bar where it has one), at `alpha`: wherever it is held, as it is
 /// placed.
-fn Ctx::paint_field(self : Ctx, fb : FieldBox, bar : () -> Option[BarAt], alpha : Double, bar_targets? : Bool, bar_pointed? : (BarAt) -> Bool) -> Unit {
-  let bar_targets = bar_targets.unwrap_or(true)
-  let bar_pointed = match bar_pointed { Some(v) => v, None => fn(_) { false } }
+fn Ctx::paint_field(self : Ctx, fb : FieldBox, bar : () -> Option[BarAt], alpha : Double, bar_targets~ : Bool = true, tree_bar_at~ : Int = -1, tree_bar_gen~ : Int = 0, tree_bar_idx~ : Int = -1) -> Unit {
 
   let st = match self.editors.get(fb.id) {
     Some(s) => s
@@ -1655,12 +1664,12 @@ fn Ctx::paint_field(self : Ctx, fb : FieldBox, bar : () -> Option[BarAt], alpha 
       }
     }
     let spans = if st.secret {
-      []
+      empty_editor_look_spans
     } else if set.is_empty() {
-      st.look_shown().1
+      if st.look is Option::None { empty_editor_look_spans } else { st.look_shown().1 }
     } else {
       // (a stretch's own ink over the look's: a mark's, lighter)
-      let spans = st.look_shown().1.copy()
+      let spans = if st.look is Option::None { [] } else { st.look_shown().1.copy() }
       for s in set {
         if s.color != 0L {
           spans.push((s.from, s.to, s.color))
@@ -1741,7 +1750,7 @@ fn Ctx::paint_field(self : Ctx, fb : FieldBox, bar : () -> Option[BarAt], alpha 
     }
   }
   match bar {
-    Some(bar) => self.paint_bar(bar, alpha, target=bar_targets, pointed=bar_pointed(bar))
+    Some(bar) => self.paint_bar_ex(bar, alpha, bar_targets, tree_bar_at, tree_bar_gen, tree_bar_idx)
     Option::None => ()
   }
   pop_clip()
@@ -2135,7 +2144,10 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     focus_asked: false,
     placed_x: 0.0,
     placed_y: 0.0,
-    room: (0.0, 0.0, 0.0, 0.0),
+    room_x: 0.0,
+    room_y: 0.0,
+    room_w: 0.0,
+    room_h: 0.0,
     said_words: Option::None,
     said_composed: Option::None,
     said_composing: Option::None,

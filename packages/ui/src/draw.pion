@@ -1472,7 +1472,7 @@ fn inst_outer_chosen(a : FixedArray[Float], b : Int, here : Int) -> Unit {
   if beyond && !apart {
     let k1 = here + 12
     let d1 = clip_cut_depth_arr(clip_stack, k1, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3)
-    // (as deep as `here`, chosen, where it cuts all `here` does: clip_cutting's rule)
+    // (as deep as `here`, chosen, where it cuts all `here` does: clip_cutting_raw's rule)
     if d1 > clip_cut_least && (d1 > most || (from == here && d1 >= most - clip_cut_tie && clip_curves_of(clip_stack, here, k1))) {
       most = d1
       from = k1
@@ -1839,7 +1839,7 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
   let ox = n.x + d.x + look.ox * d.w
   let oy = n.y + d.y + look.oy * d.h
   // what it was clipped to is what cuts it now
-  self.transform_insts(i0, self.ninst, ox, oy, look.sx, look.sy, look.dx, look.dy, (-1.0e9, -1.0e9, 1.0e9, 1.0e9), (0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0))
+  self.transform_insts_raw(i0, self.ninst, ox, oy, look.sx, look.sy, look.dx, look.dy, -1.0e9, -1.0e9, 1.0e9, 1.0e9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
   // cut back from what has taken its place: each thing it drew cut at the band's edge on its own side of it (its
   // middle's), none of it drawn where it lies wholly in one
   for band in apart {
@@ -2105,9 +2105,8 @@ pub fn Ctx::still(self : Ctx) -> Bool {
 pub fn Field::words_at(self : Field) -> Option[((Double, Double), (Double, Double, Double, Double))] {
   let st = self.st
   guard st.tl is Some(_) else { return Option::None }
-  let (rx, ry, rw, rh) = st.room
   let (x, y, _, _) = st.drawn_box(st.ox, st.oy, 0.0, 0.0)
-  Some(((x, y), st.drawn_box(rx, ry, rw, rh)))
+  Some(((x, y), st.drawn_box(st.room_x, st.room_y, st.room_w, st.room_h)))
 }
 
 ///|
@@ -2145,7 +2144,6 @@ pub fn Field::lines(self : Field) -> Option[FieldLines] {
   guard st.tl is Some(tl) else { return Option::None }
   let n = tl.shaped.starts.length()
   let at = fn(c : Int) { if c < n { tl.shaped.starts[c] } else { utf16::len(tl.text) } }
-  let (rx, ry, rw, rh) = st.room
   let (x, y, _, _) = st.drawn_box(st.ox, st.oy, 0.0, 0.0)
   let scale = match st.drawn_now() {
     Some((_, _, _, _, s)) => s
@@ -2155,7 +2153,7 @@ pub fn Field::lines(self : Field) -> Option[FieldLines] {
     text: tl.text,
     starts: collections::arr_map(tl.line_start, at),
     ends: collections::arr_map(tl.line_end, at),
-    room: st.drawn_box(rx, ry, rw, rh),
+    room: st.drawn_box(st.room_x, st.room_y, st.room_w, st.room_h),
     layout: tl,
     x: x,
     y: y,
