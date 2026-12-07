@@ -15,6 +15,42 @@ import "view"
 // what holds it free to take a finger moving on over meanwhile (View::claims). What its words give up (Enter, where it sends) told once, at the moment of the
 // input that gave them (tree_field_said), never as a frame is drawn.
 
+let empty_field_text_runs : Array[TextRun] = []
+
+///|
+/// Cached unclipped local instances of an unfocused, non-scrolling, unchanged TreeField.
+struct FieldPaintCache {
+  drawn_rev : Int
+  measured_rev : Int
+  shaped_in : Int
+  glyph_moves : Int
+  text : String
+  hint : String
+  secret : Bool
+  words : Bool
+  w : Double
+  h : Double
+  pad_x : Double
+  pad_y : Double
+  font_size : Double
+  line_h : Double
+  wrap : Bool
+  trim : Bool
+  color : Int64
+  ph_shown : Int64
+  alpha : Double
+  scale : Double
+  ux : Double
+  uy : Double
+  ux_origin : Double
+  inst : FixedArray[Float]
+  kept : KeptGlyphs
+  cell_x0 : Array[Double]
+  cell_x1 : Array[Double]
+  has_runs : Bool
+  runs : Array[TextRun]
+}
+
 ///|
 /// A field of the window's tree's: its editor, how its words are set (as Ctx::editor is told them), what it says it is
 /// while empty, and what is told its words given up.
@@ -45,6 +81,11 @@ struct TreeField {
   track : view::Tracker
   mut handle : Int
   mut last_tap : (Double, Double, Double)
+  drawn : signals::Signal[Int]
+  mut drawn_rev : Int
+  mut measured_rev : Int
+  mut paint_cache : Option[FieldPaintCache]
+  mut enter_sends_auto : Bool
 }
 
 ///|
@@ -242,10 +283,14 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       }
       Option::None => ()
     }
+    let mut enter_sends_auto = false
     match enter_sends {
       Some(sends) => st.enter_sends = sends
       Option::None if ime_action != 0 || (max_lines_by is Option::None && max_lines <= 1) => st.enter_sends = true
-      Option::None => f.reacts(fn() { enter_sends_by(most(), ime_action) }, fn(sends) { st.enter_sends = sends })
+      Option::None => {
+        enter_sends_auto = true
+        st.enter_sends = signals::untracked(fn() { enter_sends_by(most(), ime_action) })
+      }
     }
     st.command_sends = command_sends
     st.leaves = leaves
@@ -296,6 +341,11 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       track: view::Tracker::new(),
       handle: 0,
       last_tap: (-1.0e9, 0.0, 0.0),
+      drawn: signals::signal(0),
+      drawn_rev: 0,
+      measured_rev: 0,
+      paint_cache: Option::None,
+      enter_sends_auto: enter_sends_auto,
     }
     // (its editor and the scroll of its words that window's too, g()'s there: in_tree_window)
     in_tree_window(f.tree, fn() {
@@ -309,12 +359,22 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
         sw.field = true
       }
     })
+    let sets_sig = match st.sets_sig {
+      Some(s) => s
+      Option::None => {
+        let s = signals::signal(0)
+        st.sets_sig = Some(s)
+        s
+      }
+    }
     f
     // (laid out as what it shows, a secret's dots, what its look makes of its words, worked out here anew as they or what
     // the look reads change: the one working out its layout and its drawing take (EditorState::look_of's, kept);
     // where only its look's colours change, drawn again all the same: View::measured)
     .measured(
       view::Live::By(fn() {
+        sets_sig.get() |> ignore
+        entry.measured_rev = entry.measured_rev + 1
         let laid = field.laid(font_size=size(), line=line_fn(), min_lines=min_lines, max_lines=most(), trim=trim)
         // (its words as written followed as well as with what is composed: what is composed put in as written shows
         // the same, its look's not, EditorState::look_shown)
@@ -563,7 +623,7 @@ fn tree_field_focus(id : view::NodeId) -> Unit {
     tf.st.focus_asked = false
     clear_pending_focus_field(tf.st)
     g().focus_moved(tree_said_id(id))
-    tree_field_redraw()
+    tf.redraw()
   } else if tree_field_kept_asked(tree, id) {
     tf.st.focus_asked = true
     tree_fields_asked.push(id)
@@ -610,7 +670,7 @@ fn tree_fields_asked_told() -> Unit {
   match give {
     Some(id) => {
       g().focus_moved(tree_said_id(id))
-      tree_field_redraw()
+      tree_field_redraw_id(id)
     }
     Option::None => ()
   }
@@ -664,6 +724,7 @@ pub fn field_focus_told(f : view::View, told : (Bool) -> Unit) -> Unit {
 /// followed (in place of `field`'s `enter_sends` and `command_sends`: a setting changed while it is made).
 pub fn field_sends_by(f : view::View, by : () -> (Bool, Bool)) -> Unit {
   guard tree_fields.get(f.id()) is Some(tf) else { return }
+  tf.enter_sends_auto = false
   // (said again as it changes: the next Enter goes by it)
   f.reacts(by, fn(now) {
     tf.st.enter_sends = now.0
@@ -854,7 +915,7 @@ pub fn field_edit_now(id : Int, what : Int) -> Unit {
       }
       Option::None => ()
     }
-    tree_field_redraw()
+    tree_field_redraw_said(id)
   } else {
     c.field_edit(id, what)
   }
@@ -962,7 +1023,7 @@ fn tree_field_down(id : view::NodeId, x : Double, y : Double, at : Double, press
     }
   }
   tf.editing = true
-  tree_field_redraw()
+  tf.redraw()
   true
 }
 
@@ -1023,7 +1084,7 @@ fn tree_field_held(id : view::NodeId) -> Unit {
   }
   view_down.v = None
   haptic(Haptic::LongPress)
-  tree_field_redraw()
+  tf.redraw()
 }
 
 ///|
@@ -1063,7 +1124,7 @@ fn tree_field_handle_down(x : Double, y : Double, at : Double) -> Bool {
   view_held.v = Some(ViewHeld::Node(id))
   view_down.v = None
   ignore(at)
-  tree_field_redraw()
+  tf.redraw()
   true
 }
 
@@ -1123,7 +1184,7 @@ fn tree_field_moved(id : view::NodeId, x : Double, y : Double, at : Double) -> B
       _ => ()
     }
   }
-  tree_field_redraw()
+  tf.redraw()
   true
 }
 
@@ -1162,7 +1223,7 @@ fn tree_field_tapped(id : view::NodeId) -> Unit {
     }
     tf.last_tap = (t, x, y)
   }
-  tree_field_redraw()
+  tf.redraw()
 }
 
 ///|
@@ -1184,11 +1245,11 @@ fn tree_field_let_go(id : view::NodeId, x : Double, y : Double, up : Bool) -> Un
     } else {
       st.menu = true
     }
-    tree_field_redraw()
+    tf.redraw()
   }
   if up && tf.word_drag {
     st.menu = true
-    tree_field_redraw()
+    tf.redraw()
   }
   // (its words scrolled by a finger, let go: flung on at its speed, as an old view's field's are, sideways_up)
   if tf.scrolling {
@@ -1221,17 +1282,35 @@ fn tree_field_let_go(id : view::NodeId, x : Double, y : Double, up : Bool) -> Un
 }
 
 ///|
-/// Told as a field of the tree's is changed by what is its own (its node's press, its wheel, its scrolling, a screen
-/// reader's words, a paste come): what its paint reads (Ctx::paint_tree_field), so the frame after paints it again,
-/// whatever else that frame does.
-// kept across runs: only counted on
-// moved to 00_init_order.pion: tree_fields_drawn
+/// Marks this field dirty so only its own signal notifies paint and invalidates its cached instances.
+fn TreeField::redraw(self : TreeField) -> Unit {
+  self.drawn_rev = self.drawn_rev + 1
+  self.drawn.set(self.drawn_rev)
+  h_frame_owed()
+}
 
 ///|
-/// A field of the tree's changed by what is its own: painted again from the next frame (tree_fields_drawn).
-fn tree_field_redraw() -> Unit {
-  tree_fields_drawn.v.set(tree_fields_drawn.v.untracked() + 1)
-  h_frame_owed()
+fn tree_field_redraw_id(id : view::NodeId) -> Unit {
+  match tree_fields.get(id) {
+    Some(tf) => tf.redraw()
+    Option::None => h_frame_owed()
+  }
+}
+
+///|
+fn tree_field_redraw_said(said : Int) -> Unit {
+  match tree_said_ids.get(said) {
+    Some(nid) => tree_field_redraw_id(nid)
+    Option::None => h_frame_owed()
+  }
+}
+
+///|
+fn tree_field_redraw_st(st : EditorState) -> Unit {
+  match st.tree_node {
+    Some(nid) => tree_field_redraw_id(nid)
+    Option::None => h_frame_owed()
+  }
 }
 
 ///|
@@ -1356,7 +1435,7 @@ fn tree_fields_pointed(over : Option[view::NodeId]) -> Unit {
     match id {
       Some(n) =>
       match tree_said_of.get(n) {
-        Option::Some(k) if collections::opt_map_or(sideways.get(k), false, fn(sw) { sw.max > 1.0 }) => tree_field_redraw()
+        Option::Some(k) if collections::opt_map_or(sideways.get(k), false, fn(sw) { sw.max > 1.0 }) => tree_field_redraw_id(n)
         _ => ()
       }
       Option::None => ()
@@ -1385,7 +1464,7 @@ fn tree_field_bar_down(id : view::NodeId, x : Double, y : Double, at : Double) -
   tf.editing = true
   tf.bar = true
   tf.last_y = (y, at)
-  tree_field_redraw()
+  tf.redraw()
   true
 }
 
@@ -1403,7 +1482,7 @@ fn tree_field_scrolls(id : Int) -> Bool {
 /// The wheel over field node `id`: its words scrolled while they can go that way (true), else what holds it's.
 fn tree_field_wheel(id : view::NodeId, w : view::Wheel) -> Bool {
   if sideways_wheel(tree_said_id(id), w.dx, w.dy) {
-    tree_field_redraw()
+    tree_field_redraw_id(id)
     true
   } else {
     false
@@ -1426,7 +1505,7 @@ fn tree_field_scroll_move(id : view::NodeId, tf : TreeField, x : Double, y : Dou
     tf.last_y = (y, at)
     if sw.x != was {
       c.sideways_scrolled(sw)
-      tree_field_redraw()
+      tf.redraw()
     }
     return true
   }
@@ -1445,7 +1524,7 @@ fn tree_field_scroll_move(id : view::NodeId, tf : TreeField, x : Double, y : Dou
   sw.x = dclamp(sw.x - past, 0.0, sw.max)
   tf.last_y = (y, at)
   c.sideways_scrolled(sw)
-  tree_field_redraw()
+  tf.redraw()
   true
 }
 
@@ -1465,7 +1544,7 @@ fn tree_field_asked(id : view::NodeId, action : view::Action) -> Bool {
       // (what it gave up by them (a paste's limit reached), told it at this input's moment)
       tree_field_told(tf)
       sync_ime_if_focused_outside_build(st)
-      tree_field_redraw()
+      tf.redraw()
       true
     }
     _ => false
@@ -1495,7 +1574,7 @@ fn tree_fields_pasting(now : Double) -> Unit {
             tf.st.bump_app_edit()
             tree_field_told(tf)
             sync_ime_if_focused_outside_build(tf.st)
-            tree_field_redraw()
+            tf.redraw()
           }
         }
       }
@@ -1577,6 +1656,65 @@ fn Ctx::tree_field_box(self : Ctx, id : view::NodeId, tf : TreeField, x : Double
   }
 }
 
+fn Ctx::paint_tree_field_clip(
+  self : Ctx,
+  i0 : Int,
+  i1 : Int,
+  ox : Double,
+  oy : Double,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  s : Double,
+  ck : Int,
+) -> Unit {
+  if i0 >= i1 {
+    return
+  }
+  if s == 1.0 && clip_tier(ck) == 0 && clip_out_top() < 0 {
+    let dx = x - ox
+    let dy = y - oy
+    let cs = clip_stack
+    let c0 = cs[ck]
+    let c1 = cs[ck + 1]
+    let c2 = cs[ck + 2]
+    let c3 = cs[ck + 3]
+    if dx == 0.0 && dy == 0.0 && c0 <= x && c1 <= y && c2 >= x + w && c3 >= y + h {
+      return
+    }
+    let ic0 = dmax(x, c0).to_float()
+    let ic1 = dmax(y, c1).to_float()
+    let ic2 = dmin(x + w, c2).to_float()
+    let ic3 = dmin(y + h, c3).to_float()
+    let a = self.inst
+    let mut b = i0 * inst_size
+    if dx == 0.0 && dy == 0.0 {
+      for _ in i0..<i1 {
+        a[b + 16] = ic0
+        a[b + 17] = ic1
+        a[b + 18] = ic2
+        a[b + 19] = ic3
+        b = b + inst_size
+      }
+    } else {
+      let dxf = dx.to_float()
+      let dyf = dy.to_float()
+      for _ in i0..<i1 {
+        a[b] = a[b] + dxf
+        a[b + 1] = a[b + 1] + dyf
+        a[b + 16] = ic0
+        a[b + 17] = ic1
+        a[b + 18] = ic2
+        a[b + 19] = ic3
+        b = b + inst_size
+      }
+    }
+    return
+  }
+  self.transform_insts_clip(i0, i1, ox, oy, s, s, x - ox, y - oy, ck)
+}
+
 ///|
 /// Field node `id` drawn this frame at (`x`, `y`), laid out `w` by `h` (in its own terms), `s` as big, `alpha` opaque:
 /// placed there, laid out and drawn as an old view's field is (Ctx::lay_out_field, Ctx::paint_field), then drawn as big
@@ -1586,10 +1724,10 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
   // it is drawn and made as big there: as the tree's own words are, view_blit; not placed on the pixels as a whole, as
   // an old view's field is with its old view, old_place)
   let (ux, uy) = laid
-  let fb = self.tree_field_box(id, tf, ux, uy, w, h)
+  let said = tree_said_id(id)
   let st = tf.st
-  // (painted again as what is its own changes it (tree_field_redraw), and with the clock while its words are flung on)
-  tree_fields_drawn.v.get()
+  // (painted again as what is its own changes it (tf.redraw), and with the clock while its words are flung on)
+  tf.drawn.get() |> ignore
   // (in its colours as they are now, as this frame's paint reads them: `colors_by`)
   match tf.view.lent(tree_field_colors_lent) {
     Some(colors) => {
@@ -1601,30 +1739,191 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
     }
     Option::None => ()
   }
+  let max_lines = (tf.max_lines)()
   // (more lines than it shows: its words' scroll brought to this frame as an old view's field's is as it is built
   // (Ctx::editor: Ctx::scroll_state, its fling stepped, its bar's and its fling's motion told), kept as this frame's;
   // painted again with the clock while it is flung)
-  if (tf.max_lines)() > 1 {
-    let sw = self.scroll_state(fb.id, true)
+  let mut sw_opt : Option[Sideways] = Option::None
+  if max_lines > 1 {
+    let sw = self.scroll_state(said, true)
     sw.field = true
     sw.theme = self.theme
     sw.built_frame = self.frame_no
     if sw.rest >= 0.0 {
       frame_clock.v.get() |> ignore
     }
+    sw_opt = Some(sw)
   }
-  st.placed_x = ux
-  st.placed_y = uy
-  self.lay_out_field(st, fb)
-  // (drawn where it is its own, cut by nothing it is drawn in but its own box (Ctx::paint_field's), then as big as it is
-  // about its top left and within what cuts it where it is drawn: as a block of the tree's is composed, view_blit)
   let ck = clip_top()
+  let focused = self.has_focus(said)
+  let parked = self.focus_parked(said)
+  let has_scroll = match sw_opt {
+    Some(sw) => sw.max > 1.0 || sw.rest >= 0.0 || sw.x != 0.0
+    Option::None => false
+  }
+  let shaped_in = words_shaped_in.get()
+  let keep_owners = inst_owners_kept()
+  let keep_runs = text_runs.on && inst_owners.tree_painting_at < 0
+  let cache_eligible = view_blocks_enabled.v &&
+    !focused &&
+    !parked &&
+    glass_paint.ink_r <= 0.0 &&
+    !glass_paint.ink_line &&
+    glyph_look.v is Option::None &&
+    words_zoom.v == 1.0 &&
+    !has_scroll &&
+    st.marked == "" &&
+    st.floating is Option::None &&
+    !st.menu &&
+    !st.handle &&
+    !st.sel_handles &&
+    st.scroll == 0.0 &&
+    st.scroll_x == 0.0 &&
+    tf.measured_rev > 0
+  let font_size = self.sp((tf.font_size)())
+  let raw_line = (tf.line)()
+  let line_h = if raw_line > 0.0 { self.sp(raw_line) } else { tree_theme().text_line * font_size }
+  let wrap = max_lines > 1
+  let is_empty = st.text == ""
+  let ph_shown = if is_empty { st.ph_shown() } else { 0L }
+  let ux_origin = ux - glyphs_carried[0]
+  if cache_eligible {
+    match tf.paint_cache {
+      Some(c) if c.drawn_rev == tf.drawn_rev &&
+        c.measured_rev == tf.measured_rev &&
+        c.shaped_in == shaped_in &&
+        c.text == st.text &&
+        c.secret == st.secret &&
+        c.words == st.words &&
+        (!is_empty || (c.hint == (tf.hint)() && c.ph_shown == ph_shown)) &&
+        c.w == w &&
+        c.h == h &&
+        c.font_size == font_size &&
+        c.line_h == line_h &&
+        c.wrap == wrap &&
+        c.trim == tf.trim &&
+        c.color == st.color &&
+        c.alpha == alpha &&
+        c.scale == self.scale &&
+        (!keep_owners || c.cell_x0.length() == c.inst.length() / inst_size) &&
+        (!keep_runs || c.has_runs) &&
+        ride_whole(ux_origin - c.ux_origin, self.scale) &&
+        ride_whole(uy - c.uy, self.scale) &&
+        (c.kept.is_empty() || (!glyphs_lost.v && c.glyph_moves == glyph_moves.v) || glyphs_still(c.kept, self.scale)) &&
+        st.tl is Some(_) &&
+        self.editors.contains(said) => {
+        st.placed_x = ux
+        st.placed_y = uy
+        st.ox = ux + c.pad_x
+        st.oy = uy + c.pad_y
+        st.room_x = ux
+        st.room_y = uy
+        st.room_w = w
+        st.room_h = h
+        if keep_runs && !c.runs.is_empty() {
+          let rdx = ux - c.ux
+          let rdy = uy - c.uy
+          for r in c.runs {
+            text_runs.runs.push(TextRun::{
+              text: r.text,
+              x0: r.x0 + rdx,
+              x1: r.x1 + rdx,
+              base: r.base + rdy,
+              top: r.top + rdy,
+              bottom: r.bottom + rdy,
+            })
+          }
+        }
+        let len = c.inst.length()
+        if len > 0 {
+          let n = len / inst_size
+          while (self.ninst + n) * inst_size > self.inst.length() {
+            self.grow()
+          }
+          let i0 = self.ninst
+          c.inst.blit_to(self.inst, len=len, dst_offset=i0 * inst_size)
+          self.ninst = i0 + n
+          if keep_owners {
+            let id_at = id.at
+            let id_gen = id.gen
+            let mcx0 = c.cell_x0
+            let mcx1 = c.cell_x1
+            let ncells = mcx0.length()
+            inst_owners.pad_to(i0)
+            let o = inst_owners.owner
+            let x0 = inst_owners.cell_x0
+            let x1 = inst_owners.cell_x1
+            let tat = inst_owners.tree_at
+            let tgen = inst_owners.tree_gen
+            let mk = inst_owners.mark
+            if o.length() == i0 {
+              for i in 0..<n {
+                o.push(-1)
+                x0.push(if i < ncells { mcx0[i] } else { 0.0 })
+                x1.push(if i < ncells { mcx1[i] } else { 1.0 })
+                tat.push(id_at)
+                tgen.push(id_gen)
+                mk.push(0)
+              }
+            } else {
+              inst_owners.pad_to(i0 + n)
+              for i in 0..<n {
+                let k = i0 + i
+                o[k] = -1
+                x0[k] = if i < ncells { mcx0[i] } else { 0.0 }
+                x1[k] = if i < ncells { mcx1[i] } else { 1.0 }
+                tat[k] = id_at
+                tgen[k] = id_gen
+                mk[k] = 0
+              }
+            }
+          }
+          self.paint_tree_field_clip(i0, self.ninst, c.ux, c.uy, x, y, w, h, s, ck)
+        }
+        return
+      }
+      _ => ()
+    }
+  } else if tf.paint_cache is Some(_) {
+    tf.paint_cache = Option::None
+  }
+  let fb = FieldBox::{
+    id: said,
+    x: ux,
+    y: uy,
+    w: w,
+    h: h,
+    pad_l: 0.0,
+    pad_t: 0.0,
+    pad_r: 0.0,
+    pad_b: 0.0,
+    font_size: font_size,
+    weight: weight_regular,
+    line_h: line_h,
+    wrap: wrap,
+    trim: tf.trim,
+    hint: (tf.hint)(),
+    shorter: tf.shorter,
+  }
   let c0 = clip_stack[ck]
   let c1 = clip_stack[ck + 1]
   let c2 = clip_stack[ck + 2]
   let c3 = clip_stack[ck + 3]
+  st.placed_x = ux
+  st.placed_y = uy
+  let sets = self.lay_out_field(st, fb)
+  // (drawn where it is its own, cut by nothing it is drawn in but its own box (Ctx::paint_field's), then as big as it is
+  // about its top left and within what cuts it where it is drawn: as a block of the tree's is composed, view_blit)
   let i0 = self.ninst
   let tops0 = dr.tops.length()
+  let runs0 = if keep_runs { text_runs.runs.length() } else { 0 }
+  let was_kept = glyphs_kept.v
+  let kept = if cache_eligible { KeptGlyphs::with_capacity(16) } else { empty_kept_glyphs }
+  let short_before = text_cache.short
+  if cache_eligible {
+    glyphs_kept.v = Some(kept)
+    text_cache.short = false
+  }
   push_unclipped()
   // (its bar, where its words scroll in it, found where it is drawn as an old view's field's is (Ctx::bar_at): kept for
   // the pointer with the frame's bars where those are found alone)
@@ -1643,10 +1942,83 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
     tree_c1=c1,
     tree_c2=c2,
     tree_c3=c3,
+    sets=Some(sets),
   )
   pop_clip()
+  let dropped_glyph = if cache_eligible { text_cache.short } else { false }
+  if cache_eligible {
+    text_cache.short = short_before || dropped_glyph
+    glyphs_kept.v = was_kept
+  }
   let body_end = if dr.tops.length() > tops0 { dr.tops[tops0].0 } else { self.ninst }
-  self.transform_insts_clip(i0, body_end, ux, uy, s, s, x - ux, y - uy, ck)
+  let still_no_scroll = match sw_opt {
+    Some(sw) => sw.max <= 1.0 && sw.rest < 0.0 && sw.x == 0.0
+    Option::None => true
+  }
+  if cache_eligible && still_no_scroll && !dropped_glyph && dr.tops.length() == tops0 && st.scroll == 0.0 && st.scroll_x == 0.0 {
+    let n_made = body_end - i0
+    let len = n_made * inst_size
+    let cached_inst = if len == 0 { empty_view_inst } else { inst_copy(self.inst, i0 * inst_size, len) }
+    let mut cell_x0 : Array[Double] = empty_cell_xs
+    let mut cell_x1 : Array[Double] = empty_cell_xs
+    if keep_owners && n_made > 0 {
+      cell_x0 = Array::with_capacity(n_made)
+      cell_x1 = Array::with_capacity(n_made)
+      let icx0 = inst_owners.cell_x0
+      let icx1 = inst_owners.cell_x1
+      let ncx = icx0.length()
+      for k in i0..<body_end {
+        cell_x0.push(if k < ncx { icx0[k] } else { 0.0 })
+        cell_x1.push(if k < ncx { icx1[k] } else { 1.0 })
+      }
+    }
+    let mut saved_runs : Array[TextRun] = empty_field_text_runs
+    if keep_runs && text_runs.runs.length() > runs0 {
+      let nr = text_runs.runs.length() - runs0
+      saved_runs = Array::with_capacity(nr)
+      for ri in runs0..<text_runs.runs.length() {
+        saved_runs.push(text_runs.runs[ri])
+      }
+    }
+    tf.paint_cache = Some(FieldPaintCache::{
+      drawn_rev: tf.drawn_rev,
+      measured_rev: tf.measured_rev,
+      shaped_in: shaped_in,
+      glyph_moves: glyph_moves.v,
+      text: st.text,
+      hint: fb.hint,
+      secret: st.secret,
+      words: st.words,
+      w: w,
+      h: h,
+      pad_x: fb.pad_l,
+      pad_y: fb.pad_t,
+      font_size: fb.font_size,
+      line_h: fb.line_h,
+      wrap: fb.wrap,
+      trim: fb.trim,
+      color: st.color,
+      ph_shown: ph_shown,
+      alpha: alpha,
+      scale: self.scale,
+      ux: ux,
+      uy: uy,
+      ux_origin: ux_origin,
+      inst: cached_inst,
+      kept: kept,
+      cell_x0: cell_x0,
+      cell_x1: cell_x1,
+      has_runs: keep_runs,
+      runs: saved_runs,
+    })
+  } else if tf.paint_cache is Some(_) {
+    tf.paint_cache = Option::None
+  }
+  if cache_eligible && still_no_scroll && dr.tops.length() == tops0 {
+    self.paint_tree_field_clip(i0, body_end, ux, uy, x, y, w, h, s, ck)
+  } else {
+    self.transform_insts_clip(i0, body_end, ux, uy, s, s, x - ux, y - uy, ck)
+  }
   if body_end < self.ninst {
     push_unclipped()
     self.transform_insts_raw(body_end, self.ninst, ux, uy, s, s, x - ux, y - uy, -1.0e9, -1.0e9, 1.0e9, 1.0e9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
@@ -1732,7 +2104,7 @@ fn placeholder_crossfade(f : view::View, field : Field, by : () -> String, shown
       from_v.v = 1.0
       to_v.v = 1.0
       ms.v = 0.0
-      tree_field_redraw()
+      tree_field_redraw_id(f.id())
       return
     }
     let at = f.cause_at()
@@ -1741,8 +2113,8 @@ fn placeholder_crossfade(f : view::View, field : Field, by : () -> String, shown
       off.v = fn() { }
       shown.set(signals::untracked(by))
       fade(f.cause_at(), 1.0, Ease::Out)
-      tree_field_redraw()
+      tree_field_redraw_id(f.id())
     })
-    tree_field_redraw()
+    tree_field_redraw_id(f.id())
   }, at_start=false)
 }

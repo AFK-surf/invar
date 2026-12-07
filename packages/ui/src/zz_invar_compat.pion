@@ -422,6 +422,14 @@ pub fn Field::is_focus_asked(self : Field) -> Bool {
 
 pub fn Field::set_enter_sends(self : Field, on : Bool) -> Unit {
   self.st.enter_sends = on
+  match self.st.tree_node {
+    Some(nid) =>
+      match tree_fields.get(nid) {
+        Some(tf) => tf.enter_sends_auto = false
+        Option::None => ()
+      }
+    Option::None => ()
+  }
 }
 
 pub fn Field::set_text_colors(self : Field, color : Int64, placeholder : Int64, caret : Int64) -> Unit {

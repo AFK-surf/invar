@@ -179,6 +179,8 @@ pub struct EditorState {
   priv mut said_composed : Option[signals::Signal[String]]
   priv mut said_composing : Option[signals::Signal[Bool]]
   priv written : signals::Signal[Int]
+  priv mut sets_fn : Option[(String) -> Array[WordsSet]]
+  priv mut sets_sig : Option[signals::Signal[Int]]
 }
 
 ///|

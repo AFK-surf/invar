@@ -78,9 +78,8 @@ fn EditorState::look_shown(self : EditorState) -> (String, Array[(Int, Int, Int6
 /// what is being composed moved along by it, one it is within grown over it: as look_shown moves its colours. None
 /// of a secret.
 fn EditorState::sets_shown(self : EditorState) -> Array[WordsSet] {
-  guard !field_sets.v.is_empty() && !self.secret else { return empty_words_set }
-  guard collections::arr_search_by(field_sets.v, fn(k) { physical_equal(k.0, self) }) is Some(at) else { return empty_words_set }
-  let f = field_sets.v[at].1
+  guard !self.secret else { return empty_words_set }
+  guard self.sets_fn is Some(f) else { return empty_words_set }
   let set = f(self.text)
   let ml = utf16::len(self.marked)
   if ml == 0 || set.is_empty() {
@@ -681,6 +680,15 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
     } else if code == key_enter {
       // (⌘Enter, Ctrl+Enter elsewhere, where Enter is a new line and that sends: `command_sends`)
       let command = (mods & (if h_keys() == 0 { mod_cmd } else { mod_ctrl })) != 0
+      match self.tree_node {
+        Some(nid) =>
+          match tree_fields.get(nid) {
+            Some(tf) if tf.enter_sends_auto =>
+              self.enter_sends = signals::untracked(fn() { enter_sends_by((tf.max_lines)(), self.ime_action) })
+            _ => ()
+          }
+        Option::None => ()
+      }
       if shift || !(self.enter_sends || (self.command_sends && command)) {
         if utf16::len(self.marked) > 0 {
           self.put_text(2, "", 0, 0, now)
@@ -1587,6 +1595,7 @@ fn Ctx::paint_field(
   tree_c1~ : Double = 0.0,
   tree_c2~ : Double = 0.0,
   tree_c3~ : Double = 0.0,
+  sets~ : Option[Array[WordsSet]] = Option::None,
 ) -> Unit {
 
   let st = match self.editors.get(fb.id) {
@@ -1700,7 +1709,10 @@ fn Ctx::paint_field(
       self.emit_text(fb.hint_shown(), st.ox, st.oy, ph, alpha)
     }
   } else {
-    let set = st.sets_shown()
+    let set = match sets {
+      Some(s) => s
+      Option::None => st.sets_shown()
+    }
     // (a stretch's ground behind its words, on each line it is on: under them, as what is picked is)
     for s in set {
       if s.ground == 0L || s.to <= s.from {
@@ -2207,6 +2219,8 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     said_composed: Option::None,
     said_composing: Option::None,
     written: signals::signal(0),
+    sets_fn: Option::None,
+    sets_sig: Option::None,
   }
 }
 
@@ -2270,22 +2284,16 @@ pub fn Field::new(text? : String) -> Field {
 /// same order, only how wide and in what face. What `set` reads (a signal) lays the field out again as it changes.
 /// Stretches in order and apart; none said, or none given of some words: all alike.
 pub fn Field::sets(self : Field, set : (String) -> Array[WordsSet]) -> Unit {
-  match collections::arr_search_by(field_sets.v, fn(k) { physical_equal(k.0, self.st) }) {
-    Some(at) => field_sets.v[at] = (self.st, set)
-    None => field_sets.v.push((self.st, set))
+  self.st.sets_fn = Some(set)
+  match self.st.sets_sig {
+    Some(s) => s.set(s.untracked() + 1)
+    Option::None => ()
   }
+  tree_field_redraw_st(self.st)
 }
 
 ///|
-/// The fields whose words are set in stretches (Field::sets), each with what says them: beside the fields, not in
-/// them (an editor's state as it is laid out in memory is what every unit that reads one was compiled with), and few
-/// (a composer's): looked up by which field it is.
-// kept across runs: put back as a run begins (fields_sets_forget, with the tree's fields)
-// moved to 00_init_order.pion: field_sets
-
-///|
 fn field_sets_forget() -> Unit {
-  field_sets.v = []
   field_rooms_forget()
 }
 
@@ -2896,7 +2904,7 @@ pub fn Ctx::field_edit(self : Ctx, id : Int, what : Int, paste? : String) -> Uni
         match tree_fields.get(nid) {
           Some(tf) => {
             tree_field_told(tf)
-            tree_field_redraw()
+            tf.redraw()
           }
           Option::None => ()
         }

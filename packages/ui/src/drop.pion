@@ -342,7 +342,7 @@ fn tree_words_into(c : Ctx, st : EditorState, words : String) -> Unit {
   st.text_input(text_paste, words, 0, 0, h_now())
   c.focus_visible = false
   c.focus_field(Field::{ st, })
-  tree_field_redraw()
+  tree_field_redraw_st(st)
 }
 
 ///|

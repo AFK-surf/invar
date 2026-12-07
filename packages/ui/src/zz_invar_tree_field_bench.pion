@@ -1,0 +1,62 @@
+// Benchmark for typing in 1 of 200 styled `TreeField` blocks (simulating a 200-block document editor):
+// measures per-field redraw + O(1) `EditorState.sets_fn` + single-pass `sets_shown()` + unfocused `FieldPaintCache`.
+
+import "view"
+
+bench "tree_field: 200 styled fields, 10 keystrokes in block 0" {
+  let n = 200
+  let fields : Array[Field] = []
+  for i in 0..<n {
+    let f = Field::new(text="Document paragraph block #\{i} with styled inline words for layout and paint")
+    f.sets(fn(s) {
+      let len = s.length()
+      if len < 24 {
+        []
+      } else {
+        [
+          WordsSet::{ from: 0, to: 8, weight: 700, style: 0, color: 0x225588FFL, ground: 0L, strike: false, leads: false },
+          WordsSet::{ from: 9, to: 18, weight: weight_regular, style: 0, color: 0x336699FFL, ground: 0xEEF4FF88L, strike: false, leads: false },
+        ]
+      }
+    })
+    fields.push(f)
+  }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(640.0))).height(view::Live::Is(Some(5000.0)))
+      for i in 0..<n {
+        field(root, fields[i], font_size=14.0, line=20.0, enter_sends=false, label="blk-\{i}") |> ignore
+      }
+    },
+    w=640.0,
+    h=5000.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+  )
+  let tracked = inst_owners.track
+  let runs = text_runs.on
+  let saved_look = frame_look.v
+  inst_owners.track = false
+  inst_owners_clear()
+  text_runs.on = false
+  text_runs.runs.clear()
+  frame_look.v = Option::None
+  t.draw()
+  fields[0].focus()
+  t.draw()
+  let mut step = 0
+  bench_loop {
+    for _ in 0..<10 {
+      if step % 20 < 10 {
+        on_text(0, "x", 0, 0)
+      } else {
+        on_key(key_backspace, 0)
+      }
+      step = step + 1
+      t.frame(ms=16.0)
+    }
+  }
+  frame_look.v = saved_look
+  inst_owners.track = tracked
+  text_runs.on = runs
+}
