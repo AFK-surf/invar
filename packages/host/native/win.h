@@ -42,7 +42,7 @@ enum {
 };
 
 // The windows of one run (win_app.c: mb_host_windows), the first 0: at most this many open at once
-#define MB_WINS 16
+#define MB_WINS 32
 
 typedef struct {
   mb_frame_fn frame;
@@ -69,6 +69,7 @@ void mb_embed_tick(void);
 // composition's device are all the windows'): window `wid`'s made for its HWND (1 made), put in place for the frames
 // drawn in it (mb_render_use: what mb_render_* do is of the window in place), let go of as it closes
 int mb_render_open(int wid, void *hwnd);
+int mb_render_open_ex(int wid, void *hwnd, int clear_bg);
 void mb_render_use(int wid);
 void mb_render_forget(int wid);
 // what drawing holds beyond its frames given back (a window minimized, hidden, or display/session suspended), made again as it draws

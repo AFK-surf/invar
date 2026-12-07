@@ -3266,6 +3266,14 @@ static DWORD WINAPI warm_make(LPVOID) {
 }
 static struct WarmStart {
   WarmStart() {
+    // Never spawn D3D11/DXGI init threads during DllMain (loader lock).
+    HMODULE self_mod = NULL;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)&warm_make, &self_mod) &&
+        self_mod && self_mod != GetModuleHandleW(NULL)) {
+      return;
+    }
     const wchar_t *no = mb_win_env(L"MBUI_NO_WARM");
     if (no && *no && *no != L'0') return;
     warm_thread = CreateThread(NULL, 0, warm_make, NULL, 0, NULL);
@@ -3356,7 +3364,7 @@ int mb_render_init(void *hwnd) {
 
 // Window `wid` of the run beside the first (win_app.c win_open), its HWND made: its swap chain as the first's is (in the
 // composition, the views under it, where the first's is), nothing drawn in it yet. Window 0 put back in place after.
-int mb_render_open(int wid, void *hwnd) {
+int mb_render_open_ex(int wid, void *hwnd, int clear_bg) {
   if (wid <= 0 || wid >= MB_WINS) return 0;
   if (!dev || !dxgi_factory) {
     // During TDR recovery backoff, still register the window slot so win_device_rebuild() creates its swap chain.
@@ -3365,6 +3373,7 @@ int mb_render_open(int wid, void *hwnd) {
       rw = &render_wins[wid];
       render_win_fresh(rw);
       target_hwnd = (HWND)hwnd;
+      rw->clear = clear_bg ? 1 : 0;
       rw = back;
       return 1;
     }
@@ -3374,17 +3383,27 @@ int mb_render_open(int wid, void *hwnd) {
   rw = &render_wins[wid];
   render_win_fresh(rw);
   target_hwnd = (HWND)hwnd;
+  rw->clear = clear_bg ? 1 : 0;
   int ok = 0;
   if (dcomp) {
     ok = make_composed(NULL, (HWND)hwnd);
     if (ok) fb_w = fb_h = 0;
   }
   if (!ok) {
-    ok = make_own_chain((HWND)hwnd);
+    // Transparent (clear_bg) surfaces require DirectComposition premultiplied-alpha
+    // swap chains on real DWM desktops; only allow opaque HWND swap-chain fallback
+    // on opaque surfaces or headless WARP software devices (no DComp available).
+    if (!clear_bg || initial_device_is_warp || using_warp_fallback) {
+      ok = make_own_chain((HWND)hwnd);
+    }
   }
   if (ok) dxgi_factory->MakeWindowAssociation((HWND)hwnd, DXGI_MWA_NO_ALT_ENTER);
   rw = back;
   return ok;
+}
+
+int mb_render_open(int wid, void *hwnd) {
+  return mb_render_open_ex(wid, hwnd, 0);
 }
 
 // What window `wid` kept let go of, as it closes (its views taken off it first: win_views.cpp mb_views_forget): the
@@ -8798,6 +8817,10 @@ static int win_device_rebuild(void) {
       }
       if (dxgi_factory && make_pipeline()) {
         flip_chain = 1;
+        const wchar_t *no_dc = mb_win_env(L"MBUI_NO_DCOMP");
+        if (!(no_dc && *no_dc && *no_dc != L'0') && !dcomp && xdev) {
+          (void)DCompositionCreateDevice(xdev, __uuidof(IDCompositionDevice), (void **)&dcomp);
+        }
         RenderWin *saved_rw = rw;
         int any_open = 0, any_ok = 0;
         for (int k = 0; k < MB_WINS; k++) {
@@ -8809,7 +8832,7 @@ static int win_device_rebuild(void) {
           if ((k == 0 || dcomp) && make_composed(dcomp ? NULL : xdev, h)) {
             fb_w = fb_h = 0;
             sw_ok = 1;
-          } else if (make_own_chain(h)) {
+          } else if ((!rw->clear || initial_device_is_warp || fell_back_to_warp) && make_own_chain(h)) {
             sw_ok = 1;
           }
           if (sw_ok) {
