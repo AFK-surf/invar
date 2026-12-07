@@ -114,6 +114,7 @@ extern "C" fn c_embed_start(
 extern "C" fn c_embed_attach(parent_view : Ptr, clear_bg : Int) -> Int = "pion_host_embed_attach"
 extern "C" fn c_embed_detach(wid : Int) -> Unit = "pion_host_embed_detach"
 extern "C" fn c_embed_view(wid : Int) -> Ptr = "pion_host_embed_view"
+extern "C" fn c_embed_container(wid : Int) -> Ptr = "pion_host_embed_container"
 extern "C" fn c_embed_tick() -> Unit = "pion_host_embed_tick"
 
 extern "C" fn c_now() -> Double = "mb_host_now"
@@ -602,6 +603,10 @@ fn embed_detach(wid : Int) -> Unit {
 
 fn embed_view(wid : Int) -> Ptr {
   c_embed_view(wid)
+}
+
+fn embed_container(wid : Int) -> Ptr {
+  c_embed_container(wid)
 }
 
 fn embed_tick() -> Unit {
