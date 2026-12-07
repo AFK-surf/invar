@@ -16,3 +16,47 @@ test "utf16: ASCII, CJK, and astral surrogate-pair offsets and slices" {
   debug_assert(trim("  hi\t\n") == "hi", "trim")
   debug_assert(replace_first("aba", old="a", new="X") == "Xba", "replace_first")
 }
+
+fn find_from_ref(s : String, sub : String, start : Int) -> Option[Int] {
+  match find(exact_view(s, start=start), sub) {
+    Some(i) => Some(i + start)
+    None => None
+  }
+}
+
+test "utf16: find_from searches in place from a UTF-16 offset" {
+  let s = "a中😀b中😀b"
+  // units: a0 中1 😀2,3 b4 中5 😀6,7 b8 => len 9
+  debug_assert(len(s) == 9, "len")
+  debug_assert(find_from(s, "b", 0) == Some(4), "start 0")
+  debug_assert(find_from(s, "b", -5) == Some(4), "negative start searches all")
+  debug_assert(find_from(s, "b", 4) == Some(4), "match at start")
+  debug_assert(find_from(s, "b", 5) == Some(8), "next match")
+  debug_assert(find_from(s, "中", 2) == Some(5), "CJK after astral")
+  debug_assert(find_from(s, "😀", 2) == Some(2), "astral at start")
+  debug_assert(find_from(s, "😀", 3) == Some(6), "start between surrogate halves skips the pair")
+  debug_assert(find_from(s, "", 3) == Some(4), "empty sub between halves moves to next scalar")
+  debug_assert(find_from(s, "", 4) == Some(4), "empty sub")
+  debug_assert(find_from(s, "", 9) == Some(9), "empty sub at end")
+  debug_assert(find_from(s, "b", 9) == None, "start at end")
+  debug_assert(find_from(s, "b", 10) == None, "start past end")
+  debug_assert(find_from(s, "", 10) == None, "empty sub past end")
+  debug_assert(find_from(s, "x", 1) == None, "missing")
+  debug_assert(find_from(s, "b中😀b!", 1) == None, "needle longer than rest")
+  debug_assert(find_from("", "", 0) == Some(0), "empty haystack")
+  // Agrees with the tail-copy form at every scalar boundary, for short and
+  // cached (>= 256 B, non-ASCII) strings.
+  let long = str_repeat("ab中，😀c", 40)
+  for t in [s, long, str_repeat("plain ascii, text ", 30)] {
+    let n = len(t)
+    for sub in ["b", "中", "😀", "，", "c", "ab中", "zz", ", t"] {
+      let mut i = 0
+      while i <= n {
+        if i == n || !is_trailing_cu(code_unit_at(t, i)) {
+          debug_assert(find_from(t, sub, i) == find_from_ref(t, sub, i), "parity \{sub} at \{i}")
+        }
+        i = i + 1
+      }
+    }
+  }
+}

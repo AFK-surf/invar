@@ -50,3 +50,102 @@ test "collections: str_iter strictly validates UTF-8 (rejects surrogates and ove
   let valid = str_iter("aé中😀").collect()
   debug_assert(valid == ['a', 'é', '中', '😀'], "valid 1/2/3/4-byte scalars preserved")
 }
+
+test "collections: pre-sized OrderedMap never rehashes and keeps map semantics" {
+  for n in [0, 1, 8, 9, 13, 100, 4271] {
+    let pairs : Array[(String, Int)] = []
+    let mut i = 0
+    while i < n {
+      pairs.push(("键\{i % (n / 2 + 1)}-\{i}", i))
+      i = i + 1
+    }
+    // Duplicates replace the value and keep the first position.
+    if n > 0 {
+      pairs.push((pairs[0].0, -1))
+    }
+    let m = ordered_map_from_array(pairs)
+    debug_assert(m.size() == n, "size \{n}")
+    // Sized for `pairs.length()` (duplicates included).
+    if pairs.length() > SMALL_MAP_CAP {
+      debug_assert(m.keys_tbl.slots.length() == table_cap_for(pairs.length() - 1), "pre-sized slot table \{n}")
+    } else {
+      debug_assert(m.keys_tbl.slots.length() == 0, "small maps stay linear \{n}")
+    }
+    let ks = m.keys()
+    i = 0
+    while i < n {
+      debug_assert(ks[i] == pairs[i].0, "insertion order \{n}")
+      let want = if i == 0 { -1 } else { i }
+      debug_assert(m.get(pairs[i].0) == Some(want), "lookup \{n} \{i}")
+      debug_assert(ordered_map_get_mapkey(m, pairs[i].0) == Some(want), "mapkey lookup \{n} \{i}")
+      i = i + 1
+    }
+  }
+  // Growing past the requested capacity, removing and clearing still work.
+  let g : OrderedMap[Int, Int] = ordered_map_with_capacity(10)
+  let slots0 = g.keys_tbl.slots.length()
+  let mut k = 0
+  while k < 10 {
+    g.set(k, k)
+    k = k + 1
+  }
+  debug_assert(g.keys_tbl.slots.length() == slots0, "no grow within capacity")
+  while k < 50 {
+    g.set(k, k)
+    k = k + 1
+  }
+  g.remove(3)
+  debug_assert(g.size() == 49 && g.get(3) == None && g.get(49) == Some(49), "grow + remove")
+  g.clear()
+  debug_assert(g.size() == 0 && g.get(1) == None, "clear")
+  let small : OrderedMap[String, Int] = ordered_map_with_capacity_str(3)
+  small.set("a", 1)
+  small.set("b", 2)
+  small.remove("a")
+  debug_assert(small.keys() == ["b"] && small.get("b") == Some(2), "small pre-sized map")
+  let c : OrderedMap[Int, Bool] = ordered_map_new_cap(20)
+  c.set(7, true)
+  debug_assert(c.get(7) == Some(true) && c.copy().get(7) == Some(true), "new_cap")
+  let neg : OrderedMap[Int, Int] = ordered_map_with_capacity(-4)
+  neg.set(1, 1)
+  debug_assert(neg.get(1) == Some(1), "negative capacity is empty map")
+}
+
+test "collections: table sizing has no Int overflow up to the core Map limit" {
+  let cases = [
+    (0, 8),
+    (4, 8),
+    (5, 16),
+    (8, 16),
+    (12, 32),
+    (536870911, 0x40000000),
+    (536870912, 0x40000000),
+    (805306368, 0x40000000),
+    (872415232, 0x40000000),
+    (2147483647, 0x40000000),
+  ]
+  for c in cases {
+    debug_assert(table_cap_for(c.0) == c.1, "table_cap_for(\{c.0}) = \{table_cap_for(c.0)}")
+  }
+  debug_assert(map_rebuild_entry_cap(0, 0x40000000) == 805306368, "entry cap at the largest table")
+  debug_assert(!map_needs_grow(4, 4, 8) && map_needs_grow(5, 5, 8), "3/4 load factor")
+  debug_assert(map_needs_grow(5, 2, 8), "tombstones count toward the load factor")
+  debug_assert(!map_needs_grow(805306367, 805306367, 0x40000000), "largest table fills past 3/4")
+  debug_assert(map_needs_grow(402653183, 402653183, 0x20000000), "2^29 table grows at 3/4 without overflow")
+  debug_assert(!map_needs_grow(402653182, 402653182, 0x20000000), "2^29 table below 3/4")
+  // Largest table: full of used slots but with tombstones rebuilds in place (no abort).
+  debug_assert(!map_needs_grow(872415231, 872415231, 0x40000000), "largest table: last live entry fits")
+  debug_assert(map_needs_grow(872415232, 1000, 0x40000000), "largest table with tombstones rebuilds")
+  debug_assert(map_needs_grow(872415232, 872415231, 0x40000000), "largest table, one tombstone: rebuild")
+  debug_assert(table_cap_for(872415231) == 0x40000000, "rebuild after tombstones keeps the largest table")
+  // `with_capacity` reserves at most MAX_MAP_ENTRIES.
+  debug_assert(!map_reserve_too_big(872415232) && map_reserve_too_big(872415233), "reserve limit")
+  debug_assert(!map_reserve_too_big(0) && !map_reserve_too_big(-1), "non-positive reserve")
+  // Hints up to the core limit stay legal and only reserve MAP_HINT_PRESIZE_MAX up front.
+  debug_assert(map_hint_presize(872415232) == MAP_HINT_PRESIZE_MAX && map_hint_presize(10) == 10, "hint clamp")
+  let big : OrderedMap[Int, Int] = ordered_map_new_cap(872415232)
+  big.set(1, 2)
+  debug_assert(big.get(1) == Some(2) && big.keys_tbl.slots.length() == table_cap_for(MAP_HINT_PRESIZE_MAX - 1), "large hint")
+  let fa = ordered_map_from_array_cap([(1, 1), (2, 2)], 872415232)
+  debug_assert(fa.size() == 2 && fa.get(2) == Some(2), "large hint from_array_cap")
+}

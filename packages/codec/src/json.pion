@@ -748,12 +748,12 @@ pub impl ToJson for Json {
 }
 
 pub fn ordered_map_to_json[V : ToJson](m : collections::OrderedMap[String, V]) -> Json {
-  let out : collections::OrderedMap[String, Json] = collections::ordered_map_new()
+  let out : collections::OrderedMap[String, Json] = collections::ordered_map_with_capacity_str(m.size())
   let mut i = 0
   let n = m.slot_len()
   while i < n {
     if m.slot_live(i) {
-      out.set(m.slot_key(i), m.slot_val(i).to_json())
+      collections::ordered_map_set_mapkey(out, m.slot_key(i), m.slot_val(i).to_json())
     }
     i = i + 1
   }

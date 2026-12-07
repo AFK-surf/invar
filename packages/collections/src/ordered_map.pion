@@ -656,7 +656,8 @@ fn empty_slots(cap : Int) -> Array[Int] {
 }
 
 fn map_rebuild_entry_cap(count : Int, cap : Int) -> Int {
-  let want = cap * 3 / 4
+  // `cap` is a power of two >= 8, so `cap / 4 * 3` is exact and cannot overflow.
+  let want = cap / 4 * 3
   if count > want { count } else { want }
 }
 
@@ -738,6 +739,91 @@ fn ordered_keys_new_raw[K](
   }
 }
 
+/// Empty key table sized for `cap` entries without any grow/rehash:
+/// `cap <= SMALL_MAP_CAP` stays in linear small mode (entry arrays reserved),
+/// larger capacities start in hash mode with a slot table that holds `cap`
+/// entries under the 3/4 load factor.
+fn ordered_keys_with_capacity[K](
+  hash : (K) -> Int,
+  eq : (K, K) -> Bool,
+  is_custom_by : Bool,
+  cap : Int,
+) -> OrderedKeys[K] {
+  if cap <= 0 {
+    return ordered_keys_new_raw(hash, eq, is_custom_by)
+  }
+  if cap <= SMALL_MAP_CAP {
+    return OrderedKeys::{
+      hash_fn: hash,
+      eq_fn: eq,
+      is_custom_by: is_custom_by,
+      ekeys: Array::with_capacity(cap),
+      ehash: [],
+      elive: Array::with_capacity(cap),
+      slots: [],
+      count: 0,
+      used: 0,
+    }
+  }
+  OrderedKeys::{
+    hash_fn: hash,
+    eq_fn: eq,
+    is_custom_by: is_custom_by,
+    ekeys: Array::with_capacity(cap),
+    ehash: Array::with_capacity(cap),
+    elive: Array::with_capacity(cap),
+    slots: empty_slots(table_cap_for(cap - 1)),
+    count: 0,
+    used: 0,
+  }
+}
+
+fn ordered_map_with_capacity_raw[K, V](
+  hash : (K) -> Int,
+  eq : (K, K) -> Bool,
+  is_custom_by : Bool,
+  cap : Int,
+) -> OrderedMap[K, V] {
+  OrderedMap::{
+    keys_tbl: ordered_keys_with_capacity(hash, eq, is_custom_by, cap),
+    evals: if cap > 0 { Array::with_capacity(cap) } else { [] },
+  }
+}
+
+/// True when `cap` entries exceed what any map can hold (`MAX_MAP_ENTRIES`).
+fn map_reserve_too_big(cap : Int) -> Bool {
+  cap > MAX_MAP_ENTRIES
+}
+
+/// Aborts like core `Map` before reserving more entries than a map can hold.
+fn map_reserve_check(cap : Int) -> Unit {
+  if map_reserve_too_big(cap) {
+    panic("abort: Map capacity overflow")
+  }
+}
+
+fn mapkey_hash[K : MapKey](k : K) -> Int {
+  k.key_hash()
+}
+
+fn mapkey_eq[K : MapKey](a : K, b : K) -> Bool {
+  a.key_eq(b)
+}
+
+/// Empty `MapKey` map pre-sized for `cap` entries: inserting up to `cap`
+/// distinct keys never grows or rehashes the table. `cap <= 0` is `ordered_map_new()`;
+/// aborts when `cap` exceeds the largest map (`872,415,232` entries).
+pub fn ordered_map_with_capacity[K : MapKey, V](cap : Int) -> OrderedMap[K, V] {
+  map_reserve_check(cap)
+  ordered_map_with_capacity_raw(mapkey_hash, mapkey_eq, false, cap)
+}
+
+/// `ordered_map_with_capacity` for `String` keys (same as `ordered_map_new_str` when `cap <= 0`).
+pub fn ordered_map_with_capacity_str[V](cap : Int) -> OrderedMap[String, V] {
+  map_reserve_check(cap)
+  ordered_map_with_capacity_raw(str_map_key_hash, str_map_key_eq, false, cap)
+}
+
 fn str_map_key_hash(k : String) -> Int {
   k.key_hash()
 }
@@ -805,10 +891,11 @@ pub fn ordered_map_new[K : MapKey, V]() -> OrderedMap[K, V] {
 }
 
 /// Free-function form of `OrderedMap::from_array()` (see `ordered_map_new`).
+/// Pre-sizes the table for `pairs.length()` entries, so building never rehashes.
 pub fn ordered_map_from_array[K : MapKey, V](
   pairs : Array[(K, V)],
 ) -> OrderedMap[K, V] {
-  let m : OrderedMap[K, V] = ordered_map_new()
+  let m : OrderedMap[K, V] = ordered_map_with_capacity(pairs.length())
   for p in pairs {
     ordered_map_set_mapkey(m, p.0, p.1)
   }
@@ -834,13 +921,20 @@ pub fn ordered_map_from_array_cap[K : MapKey, V](
   cap : Int,
 ) -> OrderedMap[K, V] {
   map_capacity_check(pairs.length(), cap)
-  ordered_map_from_array(pairs)
+  let n = pairs.length()
+  let hint = map_hint_presize(cap)
+  let m : OrderedMap[K, V] = ordered_map_with_capacity(if hint > n { hint } else { n })
+  for p in pairs {
+    ordered_map_set_mapkey(m, p.0, p.1)
+  }
+  m
 }
 
-/// `Map([], capacity=cap)`: the capacity checks, then an empty map.
+/// `Map([], capacity=cap)`: the capacity checks, then an empty map pre-sized for
+/// `cap` entries (at most `MAP_HINT_PRESIZE_MAX` of them up front).
 pub fn ordered_map_new_cap[K : MapKey, V](cap : Int) -> OrderedMap[K, V] {
   map_capacity_check(0, cap)
-  ordered_map_new()
+  ordered_map_with_capacity(map_hint_presize(cap))
 }
 
 /// Aborts exactly where `Map::Map(arr, capacity=cap)` does.
@@ -1143,7 +1237,7 @@ fn OrderedKeys::probe_or_insert[K](self : OrderedKeys[K], k : K) -> Int {
       i = (i + 1) & mask
     }
   }
-  if (self.used + 1) * 4 >= self.slots.length() * 3 {
+  if map_needs_grow(self.used, self.count, self.slots.length()) {
     return -2
   }
   let idx = self.ekeys.length()
@@ -1199,7 +1293,7 @@ fn OrderedKeys::probe_or_insert_mapkey[K : MapKey](self : OrderedKeys[K], k : K)
       i = (i + 1) & mask
     }
   }
-  if (self.used + 1) * 4 >= self.slots.length() * 3 {
+  if map_needs_grow(self.used, self.count, self.slots.length()) {
     return -2
   }
   let idx = self.ekeys.length()
@@ -1464,12 +1558,47 @@ fn OrderedKeys::clear_keys[K](self : OrderedKeys[K]) -> Int {
   mode
 }
 
+/// Largest slot table (`2^30`, as in core `Map`).
+let MAX_TABLE_CAP : Int = 0x40000000
+
+/// Smallest power-of-two slot count (>= 8, <= `MAX_TABLE_CAP`) that holds
+/// `count + 1` used slots under the 3/4 load factor. `Int64` arithmetic: the
+/// products overflow `Int` well inside the range `map_capacity_check` allows.
 fn table_cap_for(count : Int) -> Int {
+  let need = (count.to_int64() + 1L) * 4L
   let mut cap = 8
-  while cap * 3 <= (count + 1) * 4 {
+  while cap < MAX_TABLE_CAP && cap.to_int64() * 3L <= need {
     cap = cap * 2
   }
   cap
+}
+
+/// Most live entries a map can hold: core's 13/16 threshold of a
+/// `MAX_TABLE_CAP` table (`872,415,232`).
+let MAX_MAP_ENTRIES : Int = 872415232
+
+/// True when one more used slot (live + tombstones) would pass the 3/4 load
+/// factor (`Int64` arithmetic), so the caller rebuilds. A `MAX_TABLE_CAP`
+/// table cannot grow: past core's 13/16 threshold it rebuilds at the same size
+/// to drop tombstones, and aborts like core `Map` only once the live entries
+/// themselves are full.
+fn map_needs_grow(used : Int, count : Int, len : Int) -> Bool {
+  if len >= MAX_TABLE_CAP {
+    if count + 1 > MAX_MAP_ENTRIES {
+      panic("abort: Map capacity overflow")
+    }
+    return used + 1 > MAX_MAP_ENTRIES
+  }
+  (used.to_int64() + 1L) * 4L >= len.to_int64() * 3L
+}
+
+/// Capacity actually reserved for a size *hint* (`ordered_map_new_cap`, the
+/// `cap` of `ordered_map_from_array_cap` beyond the pairs): hints up to the
+/// core limit stay legal, but only this many entries are allocated up front.
+let MAP_HINT_PRESIZE_MAX : Int = 65536
+
+fn map_hint_presize(hint : Int) -> Int {
+  if hint > MAP_HINT_PRESIZE_MAX { MAP_HINT_PRESIZE_MAX } else { hint }
 }
 
 /// `m.set(k, v)` / `m[k] = v`.
