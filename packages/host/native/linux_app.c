@@ -483,11 +483,22 @@ static void gl_current(void) {
 }
 
 static int64_t linux_oom_solid_until_ns = 0;
+static guint linux_oom_timer_id = 0;
 
 static int64_t linux_monotonic_ns(void) {
   struct timespec ts;
   if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
   return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}
+
+static gboolean linux_oom_expiry_cb(gpointer data) {
+  (void)data;
+  linux_oom_timer_id = 0;
+  if (linux_oom_solid_until_ns > 0 && linux_monotonic_ns() >= linux_oom_solid_until_ns) {
+    linux_oom_solid_until_ns = 0;
+    schedule();
+  }
+  return G_SOURCE_REMOVE;
 }
 
 static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
@@ -536,6 +547,9 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
   if ((mb_render_take_gpu_error() & 1) != 0) {
     linux_oom_solid_until_ns = linux_monotonic_ns() + 15000000000LL;
     mb_render_trim();
+    if (linux_oom_timer_id) g_source_remove(linux_oom_timer_id);
+    linux_oom_timer_id = g_timeout_add(15050, linux_oom_expiry_cb, NULL);
+    schedule();
   }
   // (a scripted run's steps go by the first window's frames)
   if (win_active == 0) {
@@ -578,13 +592,15 @@ static void linux_try_software_reexec(const char *reason) {
   FILE *f = fopen("/proc/self/cmdline", "rb");
   if (!f) return;
   static char buf[65536];
-  size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+  size_t n = fread(buf, 1, sizeof(buf), f);
   fclose(f);
-  if (n == 0) return;
+  // Abort fallback if cmdline filled the whole buffer (possibly truncated) instead of exec'ing with mangled argv.
+  if (n == 0 || n >= sizeof(buf)) return;
   buf[n] = '\0';
   char *argv[256];
   int argc = 0;
-  for (size_t i = 0; i < n && argc < 255;) {
+  for (size_t i = 0; i < n;) {
+    if (argc >= 255) return;
     argv[argc++] = buf + i;
     while (i < n && buf[i] != '\0') i++;
     i++;
@@ -595,7 +611,7 @@ static void linux_try_software_reexec(const char *reason) {
           reason ? reason : "unknown");
   fflush(stderr);
   setenv("LIBGL_ALWAYS_SOFTWARE", "1", 1);
-  setenv("LP_NUM_THREADS", "1", 1);
+  setenv("LP_NUM_THREADS", "1", 0);
   setenv("INVAR_SW_FALLBACK", "1", 1);
   execv("/proc/self/exe", argv);
 }
@@ -1964,7 +1980,14 @@ void mb_host_over_done(int32_t open_app) { (void)open_app; }
 GAppLaunchContext *mb_linux_launch_context(void) {
   GtkWidget *w = ws && ws->win ? ws->win : (ws ? ws->area : NULL);
   GdkDisplay *display = w ? gtk_widget_get_display(w) : NULL;
-  return display ? G_APP_LAUNCH_CONTEXT(gdk_display_get_app_launch_context(display)) : NULL;
+  GAppLaunchContext *lctx = display ? G_APP_LAUNCH_CONTEXT(gdk_display_get_app_launch_context(display)) : NULL;
+  if (lctx && g_strcmp0(g_getenv("INVAR_SW_FALLBACK"), "1") == 0) {
+    g_app_launch_context_unsetenv(lctx, "INVAR_SW_FALLBACK");
+    g_app_launch_context_unsetenv(lctx, "LIBGL_ALWAYS_SOFTWARE");
+    g_app_launch_context_unsetenv(lctx, "GALLIUM_DRIVER");
+    g_app_launch_context_unsetenv(lctx, "LP_NUM_THREADS");
+  }
+  return lctx;
 }
 
 static int mb_linux_file_exists_gio(const char *path) {

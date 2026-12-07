@@ -6568,21 +6568,36 @@ void mb_render_memory_warning(void) {
   trim_gpu_buffers();
 }
 
+#ifdef MB_RENDER_TEST_HOOKS
+static uint64_t gpu_unhealthy_window_us = 15000000ULL;
+#else
+static const uint64_t gpu_unhealthy_window_us = 15000000ULL;
+#endif
 static _Atomic uint64_t gpu_unhealthy_until_us = 0;
+static atomic_uint gpu_unhealthy_timer_gen = 0;
 
 static void gpu_mark_unhealthy(void) {
   uint64_t now_us = (uint64_t)(CACurrentMediaTime() * 1e6);
-  uint64_t until_us = now_us + 15000000ULL;
+  uint64_t until_us = now_us + gpu_unhealthy_window_us;
   uint64_t prev = atomic_load_explicit(&gpu_unhealthy_until_us, memory_order_relaxed);
   while (until_us > prev &&
          !atomic_compare_exchange_weak_explicit(&gpu_unhealthy_until_us, &prev, until_us, memory_order_relaxed,
                                                 memory_order_relaxed)) {}
+  unsigned tgen = atomic_fetch_add_explicit(&gpu_unhealthy_timer_gen, 1, memory_order_relaxed) + 1;
+  uint64_t delay_ns = (gpu_unhealthy_window_us + 50000ULL) * 1000ULL;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)delay_ns), dispatch_get_main_queue(), ^{
+    if (atomic_load_explicit(&gpu_unhealthy_timer_gen, memory_order_relaxed) != tgen) return;
+    if (atomic_load(&render_bg)) return;
+    uint64_t cur_us = (uint64_t)(CACurrentMediaTime() * 1e6);
+    uint64_t exp_us = atomic_load_explicit(&gpu_unhealthy_until_us, memory_order_relaxed);
+    if (exp_us > 0 && cur_us >= exp_us) {
+      atomic_store_explicit(&gpu_unhealthy_until_us, 0, memory_order_relaxed);
+      mb_host_gpu_failed();
+    }
+  });
 }
 
 int mb_render_gpu_unhealthy(void) {
-  for (int i = 0; i < MB_WINS; i++) {
-    if (atomic_load_explicit(&render_wins[i].gpu_fail_streak, memory_order_relaxed) > 0) return 1;
-  }
   uint64_t until_us = atomic_load_explicit(&gpu_unhealthy_until_us, memory_order_relaxed);
   if (until_us == 0) return 0;
   uint64_t now_us = (uint64_t)(CACurrentMediaTime() * 1e6);
@@ -6594,6 +6609,7 @@ void mb_render_foreground(void) {
   present_drain();
   glass_forget();
   atomic_store_explicit(&gpu_unhealthy_until_us, 0, memory_order_relaxed);
+  atomic_fetch_add_explicit(&gpu_unhealthy_timer_gen, 1, memory_order_relaxed);
   for (int i = 0; i < MB_WINS; i++) {
     atomic_store(&render_wins[i].gpu_fail_streak, 0);
     atomic_store(&render_wins[i].drop_streak, 0);
@@ -6664,11 +6680,10 @@ static void gpu_record_failure(MBRenderWin *win) {
 }
 
 static void gpu_record_success(MBRenderWin *win) {
+  // Keep gpu_unhealthy_until_us active until its bounded window expires naturally (avoiding 1-frame solid->glass->OOM
+  // oscillation when a solid fallback frame succeeds only because glass textures were skipped).
   atomic_store(&win->gpu_fail_streak, 0);
   atomic_store(&win->gpu_backoff_until_us, 0);
-  if (atomic_load_explicit(&win->drop_streak, memory_order_relaxed) == 0) {
-    atomic_store_explicit(&gpu_unhealthy_until_us, 0, memory_order_relaxed);
-  }
 }
 
 // Copies `src` into `dst` (a drawable's texture) with a render pass so `mlayer.framebufferOnly` stays YES.
@@ -6860,12 +6875,16 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   at_win = NULL;
   __block dispatch_semaphore_t sem = inflight;
   MBRenderWin *win = w;
+  int cb_wid = (int)(w - render_wins);
+  unsigned cb_ep = (cb_wid >= 0 && cb_wid < MB_WINS) ? atomic_load_explicit(&win_ad_rb_epoch[cb_wid], memory_order_relaxed) : 0;
   [pcb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+    int slot_alive = (cb_wid >= 0 && cb_wid < MB_WINS &&
+                      atomic_load_explicit(&win_ad_rb_epoch[cb_wid], memory_order_relaxed) == cb_ep);
     if (done.status != MTLCommandBufferStatusCompleted ||
         (ccb && ccb.status != MTLCommandBufferStatusCompleted)) {
-      gpu_record_failure(win);
+      if (slot_alive) gpu_record_failure(win);
     } else {
-      gpu_record_success(win);
+      if (slot_alive) gpu_record_success(win);
     }
     double g0 = ccb && ccb.GPUEndTime > ccb.GPUStartTime ? ccb.GPUEndTime - ccb.GPUStartTime : 0;
     double g1 = done.GPUEndTime > done.GPUStartTime ? done.GPUEndTime - done.GPUStartTime : 0;
