@@ -18,11 +18,12 @@ static size_t g_test_str_len = 0;
 static inline size_t Moonbit_array_length(moonbit_string_t) { return g_test_str_len; }
 
 static std::vector<std::string> g_posted;
+static int g_test_wid = 0;
 extern "C" {
 void mb_post(const char *channel, const char *json, size_t len, const uint8_t *, size_t) {
   g_posted.push_back(std::string(channel) + ":" + std::string(json, len));
 }
-int mb_app_wid(void) { return 0; }
+int mb_app_wid(void) { return g_test_wid; }
 double mb_app_scale(void) { return 1.0; }
 void mb_app_call(void (*fn)(void *), void *arg) {
   if (fn) fn(arg);
@@ -178,8 +179,8 @@ int main() {
   c_frag->Release();
 
   // 5. Active descendant: Root::GetFocus() and HasKeyboardFocus resolve to active option 15 (single focus)
-  focused = 10;
-  Root *test_root = new Root();
+  slot_of(0).focused = 10;
+  Root *test_root = new Root(0);
   IRawElementProviderFragment *got_focus = NULL;
   if (FAILED(test_root->GetFocus(&got_focus)) || !got_focus)
     return fail("Root::GetFocus() must return active descendant fragment");
@@ -217,6 +218,54 @@ int main() {
   VariantClear(&cb_has);
   cb_foc->Release();
 
-  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor + Root::GetFocus + single focus)\n");
+  // 6. Per-window embedded UIA isolation (wid=1 sidebar vs wid=2 overlay Settings button + Invoke wid routing)
+  g_test_wid = 1;
+  send_tree(
+      L"T" + sep + L"1" + sep + L"0\n" +
+      L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep + L"240" + sep + L"800" + sep +
+      sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"20\n" +
+      L"N" + sep + L"20" + sep + L"Button" + sep + sep + L"10" + sep + L"10" + sep + L"60" + sep + L"28" + sep +
+      L"SidebarReload" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"201" + sep + L"\n");
+  g_test_wid = 2;
+  send_tree(
+      L"T" + sep + L"1" + sep + L"0\n" +
+      L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep + L"960" + sep + L"640" + sep +
+      sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"20\n" +
+      L"N" + sep + L"20" + sep + L"Button" + sep + sep + L"400" + sep + L"120" + sep + L"160" + sep + L"30" + sep +
+      L"Top Address Toolbar: Hidden" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"202" + sep + L"\n");
+  IRawElementProviderFragment *f_side = fragment_of(20, 1);
+  IRawElementProviderFragment *f_ov = fragment_of(20, 2);
+  if (!f_side || !f_ov) return fail("embedded wid=1/wid=2 UIA fragments must exist independently");
+  IRawElementProviderSimple *s_side = NULL, *s_ov = NULL;
+  f_side->QueryInterface(IID_PPV_ARGS(&s_side));
+  f_ov->QueryInterface(IID_PPV_ARGS(&s_ov));
+  VARIANT vn1, vn2;
+  VariantInit(&vn1);
+  VariantInit(&vn2);
+  if (FAILED(s_side->GetPropertyValue(UIA_NamePropertyId, &vn1)) || vn1.vt != VT_BSTR ||
+      wcscmp(vn1.bstrVal, L"SidebarReload") != 0)
+    return fail("wid=1 UIA button name mismatch");
+  if (FAILED(s_ov->GetPropertyValue(UIA_NamePropertyId, &vn2)) || vn2.vt != VT_BSTR ||
+      wcscmp(vn2.bstrVal, L"Top Address Toolbar: Hidden") != 0)
+    return fail("wid=2 UIA button name mismatch");
+  g_posted.clear();
+  IInvokeProvider *ov_inv = NULL;
+  if (FAILED(f_ov->QueryInterface(IID_PPV_ARGS(&ov_inv))) || !ov_inv) return fail("wid=2 InvokePattern missing");
+  if (FAILED(ov_inv->Invoke())) return fail("wid=2 Invoke failed");
+  if (g_posted.empty() || g_posted.back().find("\"wid\":2") == std::string::npos ||
+      g_posted.back().find("\"id\":202") == std::string::npos)
+    return fail("wid=2 Invoke must post wid=2 & id=202");
+  ov_inv->Release();
+  VariantClear(&vn1);
+  VariantClear(&vn2);
+  s_side->Release();
+  s_ov->Release();
+  f_side->Release();
+  f_ov->Release();
+  mb_a11y_forget(1);
+  mb_a11y_forget(2);
+  g_test_wid = 0;
+
+  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor + Root::GetFocus + single focus + embedded multi-wid UIA)\n");
   return 0;
 }

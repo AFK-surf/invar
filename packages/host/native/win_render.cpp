@@ -3364,6 +3364,11 @@ int mb_render_init(void *hwnd) {
 
 // Window `wid` of the run beside the first (win_app.c win_open), its HWND made: its swap chain as the first's is (in the
 // composition, the views under it, where the first's is), nothing drawn in it yet. Window 0 put back in place after.
+static int allow_opaque_clear_env(void) {
+  const wchar_t *v = mb_win_env(L"MBUI_ALLOW_OPAQUE_CLEAR");
+  return (v && *v && *v != L'0') ? 1 : 0;
+}
+
 int mb_render_open_ex(int wid, void *hwnd, int clear_bg) {
   if (wid <= 0 || wid >= MB_WINS) return 0;
   if (!dev || !dxgi_factory) {
@@ -3390,10 +3395,11 @@ int mb_render_open_ex(int wid, void *hwnd, int clear_bg) {
     if (ok) fb_w = fb_h = 0;
   }
   if (!ok) {
-    // Transparent (clear_bg) surfaces require DirectComposition premultiplied-alpha
-    // swap chains on real DWM desktops; only allow opaque HWND swap-chain fallback
-    // on opaque surfaces or headless WARP software devices (no DComp available).
-    if (!clear_bg || initial_device_is_warp || using_warp_fallback) {
+    // Transparent (clear_bg) surfaces strictly require a DirectComposition
+    // premultiplied-alpha swap chain (even on desktop WARP fallback). Only
+    // allow opaque HWND swap-chain fallback when clear_bg == 0 or an explicit
+    // headless test opt-in (`MBUI_ALLOW_OPAQUE_CLEAR=1`) is set.
+    if (!clear_bg || allow_opaque_clear_env()) {
       ok = make_own_chain((HWND)hwnd);
     }
   }
@@ -8822,7 +8828,7 @@ static int win_device_rebuild(void) {
           (void)DCompositionCreateDevice(xdev, __uuidof(IDCompositionDevice), (void **)&dcomp);
         }
         RenderWin *saved_rw = rw;
-        int any_open = 0, any_ok = 0;
+        int any_open = 0, all_ok = 1;
         for (int k = 0; k < MB_WINS; k++) {
           rw = &render_wins[k];
           HWND h = target_hwnd;
@@ -8832,7 +8838,7 @@ static int win_device_rebuild(void) {
           if ((k == 0 || dcomp) && make_composed(dcomp ? NULL : xdev, h)) {
             fb_w = fb_h = 0;
             sw_ok = 1;
-          } else if ((!rw->clear || initial_device_is_warp || fell_back_to_warp) && make_own_chain(h)) {
+          } else if ((!rw->clear || allow_opaque_clear_env()) && make_own_chain(h)) {
             sw_ok = 1;
           }
           if (sw_ok) {
@@ -8842,11 +8848,13 @@ static int win_device_rebuild(void) {
             int pw = rc.right > 0 ? (int)rc.right : (fb_w > 0 ? fb_w : 1);
             int ph = rc.bottom > 0 ? (int)rc.bottom : (fb_h > 0 ? fb_h : 1);
             mb_render_set_size(pw, ph, vw, vh, vscale);
-            if (rtv) any_ok = 1;
+            if (!rtv) all_ok = 0;
+          } else {
+            all_ok = 0;
           }
         }
         rw = saved_rw;
-        rebuilt = (!any_open || any_ok) ? 1 : 0;
+        rebuilt = (!any_open || all_ok) ? 1 : 0;
       }
       if (xdev) xdev->Release();
     }
