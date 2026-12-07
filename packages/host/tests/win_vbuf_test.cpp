@@ -2808,6 +2808,41 @@ int main(void) {
       if (t0) t0->Release();
       DestroyWindow(hs);
     }
+    // 26e. RDP connect clearing stale display_off + fail-open recovery on input and activation.
+    {
+      MbWinSuspend rdp;
+      memset(&rdp, 0, sizeof rdp);
+      // Physical console monitor off + RDP connect: display_off must clear while session_locked stays held until unlock.
+      CHECK(mb_win_suspend_on_display_state(&rdp, 0) == MB_WIN_SUSPEND_ENTERED);
+      CHECK(mb_win_suspend_on_wts_change(&rdp, MB_WIN_WTS_SESSION_LOCK) == MB_WIN_SUSPEND_UNCHANGED);
+      CHECK(mb_win_suspend_on_wts_change(&rdp, MB_WIN_WTS_REMOTE_CONNECT) == MB_WIN_SUSPEND_UNCHANGED);
+      CHECK(rdp.display_off == 0 && rdp.session_locked == 1 && mb_win_suspend_active(&rdp) == 1);
+      CHECK(mb_win_suspend_on_wts_change(&rdp, MB_WIN_WTS_SESSION_UNLOCK) == MB_WIN_SUSPEND_EXITED);
+      CHECK(mb_win_suspend_active(&rdp) == 0);
+
+      // Unlocked RDP connect directly exits stale display_off.
+      CHECK(mb_win_suspend_on_display_state(&rdp, 0) == MB_WIN_SUSPEND_ENTERED);
+      CHECK(mb_win_suspend_on_wts_change(&rdp, MB_WIN_WTS_REMOTE_CONNECT) == MB_WIN_SUSPEND_EXITED);
+      CHECK(mb_win_suspend_active(&rdp) == 0);
+
+      // Activation clears stale display_off / system_suspended / session_disconnected, keeps session_locked if WTS
+      // reports locked (1) or unknown (-1), and clears session_locked when WTS confirms unlocked (0).
+      CHECK(mb_win_suspend_on_power_event(&rdp, MB_WIN_PBT_APMSUSPEND) == MB_WIN_SUSPEND_ENTERED);
+      CHECK(mb_win_suspend_on_wts_change(&rdp, MB_WIN_WTS_SESSION_LOCK) == MB_WIN_SUSPEND_UNCHANGED);
+      CHECK(mb_win_suspend_on_activate(&rdp, 1) == MB_WIN_SUSPEND_UNCHANGED);
+      CHECK(rdp.system_suspended == 0 && rdp.session_locked == 1 && mb_win_suspend_active(&rdp) == 1);
+      CHECK(mb_win_suspend_on_activate(&rdp, -1) == MB_WIN_SUSPEND_UNCHANGED);
+      CHECK(rdp.session_locked == 1);
+      CHECK(mb_win_suspend_on_activate(&rdp, 0) == MB_WIN_SUSPEND_EXITED);
+      CHECK(mb_win_suspend_active(&rdp) == 0);
+
+      // Direct user input clears every stale flag unconditionally.
+      CHECK(mb_win_suspend_on_display_state(&rdp, 0) == MB_WIN_SUSPEND_ENTERED);
+      CHECK(mb_win_suspend_on_wts_change(&rdp, MB_WIN_WTS_SESSION_LOCK) == MB_WIN_SUSPEND_UNCHANGED);
+      CHECK(mb_win_suspend_clear_stale(&rdp) == MB_WIN_SUSPEND_EXITED);
+      CHECK(mb_win_suspend_active(&rdp) == 0);
+      CHECK(mb_win_suspend_clear_stale(&rdp) == MB_WIN_SUSPEND_UNCHANGED);
+    }
   }
 
   if (failed) return 1;

@@ -345,6 +345,10 @@ static void tell_state(void) {
 
 // ---- display-off / session-lock / system-suspend notifications ----
 
+// Prefer GUID_SESSION_DISPLAY_STATUS (Win8+, tracks the session's own display for both console and RDP) and fall back
+// to GUID_CONSOLE_DISPLAY_STATE only if registration fails on older systems.
+static const GUID mb_guid_session_display_status = {
+    0x2b84c20e, 0xad23, 0x4ddf, {0x93, 0xdb, 0x05, 0xff, 0xbd, 0x7e, 0xfc, 0xa5}};
 static const GUID mb_guid_console_display_state = {
     0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
 static HPOWERNOTIFY power_display_notify;
@@ -355,15 +359,39 @@ typedef BOOL(WINAPI *mb_wts_unreg_fn)(HWND);
 typedef BOOL(WINAPI *mb_wts_query_fn)(HANDLE, DWORD, WTS_INFO_CLASS, LPWSTR *, DWORD *);
 typedef void(WINAPI *mb_wts_free_fn)(PVOID);
 
+// Returns 1 if WTS reports the current session locked, 0 if unlocked, -1 if unavailable/unknown.
+static int win_wts_query_locked(void) {
+  if (!wts_mod) return -1;
+  mb_wts_query_fn query = (mb_wts_query_fn)GetProcAddress(wts_mod, "WTSQuerySessionInformationW");
+  mb_wts_free_fn free_mem = (mb_wts_free_fn)GetProcAddress(wts_mod, "WTSFreeMemory");
+  if (!query || !free_mem) return -1;
+  LPWSTR buf = NULL;
+  DWORD bytes = 0;
+  int res = -1;
+  if (query(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfoEx, &buf, &bytes) && buf) {
+    if (bytes >= sizeof(WTSINFOEXW)) {
+      const WTSINFOEXW *info = (const WTSINFOEXW *)buf;
+      if (info->Level == 1) {
+        if (info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK) res = 1;
+        else if (info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_UNLOCK) res = 0;
+      }
+    }
+    free_mem(buf);
+  }
+  return res;
+}
+
 static void win_on_suspend_edge(int edge) {
   if (edge == MB_WIN_SUSPEND_ENTERED) {
+    // Tell the app first so app_state_taken() runs trim_images_pressure() (releasing decoded GPU textures) before
+    // IDXGIDevice3::Trim(), and so its h_request_frame() is cleanly absorbed into deferred_frame below.
+    tell_state();
     for (int k = 0; k < MB_WINS; k++) {
       if (!win_slots[k].h) continue;
       mb_win_defer_frame_on_away(&win_slots[k].want_frame, &win_slots[k].paced_at, &win_slots[k].paced_margin,
                                  &win_slots[k].deferred_frame, mb_render_adaptive_settling(k));
     }
     if (!looked_at_run()) mb_render_trim_all();
-    tell_state();
   } else if (edge == MB_WIN_SUSPEND_EXITED) {
     for (int k = 0; k < MB_WINS; k++) {
       if (!win_slots[k].h) continue;
@@ -374,31 +402,31 @@ static void win_on_suspend_edge(int edge) {
   }
 }
 
+static void win_clear_stale_suspend_on_input(void) {
+  win_on_suspend_edge(mb_win_suspend_clear_stale(&win_suspend));
+}
+
+static void win_clear_stale_suspend_on_activate(void) {
+  win_on_suspend_edge(mb_win_suspend_on_activate(&win_suspend, win_wts_query_locked()));
+}
+
 static void life_suspend_start(void) {
   if (!hwnd) return;
   if (!power_display_notify) {
-    power_display_notify = RegisterPowerSettingNotification(hwnd, &mb_guid_console_display_state,
+    power_display_notify = RegisterPowerSettingNotification(hwnd, &mb_guid_session_display_status,
                                                             DEVICE_NOTIFY_WINDOW_HANDLE);
+    if (!power_display_notify) {
+      power_display_notify = RegisterPowerSettingNotification(hwnd, &mb_guid_console_display_state,
+                                                              DEVICE_NOTIFY_WINDOW_HANDLE);
+    }
   }
   if (!wts_mod) wts_mod = LoadLibraryW(L"wtsapi32.dll");
   if (wts_mod) {
     mb_wts_reg_fn reg = (mb_wts_reg_fn)GetProcAddress(wts_mod, "WTSRegisterSessionNotification");
     if (reg && !wts_registered && reg(hwnd, NOTIFY_FOR_THIS_SESSION)) wts_registered = 1;
-    // Detect already-locked session at startup (WTSRegisterSessionNotification does not send an initial event).
-    mb_wts_query_fn query = (mb_wts_query_fn)GetProcAddress(wts_mod, "WTSQuerySessionInformationW");
-    mb_wts_free_fn free_mem = (mb_wts_free_fn)GetProcAddress(wts_mod, "WTSFreeMemory");
-    if (query && free_mem) {
-      LPWSTR buf = NULL;
-      DWORD bytes = 0;
-      if (query(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfoEx, &buf, &bytes) && buf) {
-        if (bytes >= sizeof(WTSINFOEXW)) {
-          const WTSINFOEXW *info = (const WTSINFOEXW *)buf;
-          if (info->Level == 1 && info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK) {
-            win_suspend.session_locked = 1;
-          }
-        }
-        free_mem(buf);
-      }
+    // Only seed initial session_locked when WTS notifications are registered, so an unlock event is guaranteed.
+    if (wts_registered && win_wts_query_locked() == 1) {
+      win_suspend.session_locked = 1;
     }
   }
 }
@@ -1442,7 +1470,9 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
     case WM_POWERBROADCAST:
       if (wp == PBT_POWERSETTINGCHANGE && lp) {
         const POWERBROADCAST_SETTING *ps = (const POWERBROADCAST_SETTING *)lp;
-        if (IsEqualGUID(&ps->PowerSetting, &mb_guid_console_display_state) && ps->DataLength >= sizeof(DWORD)) {
+        if ((IsEqualGUID(&ps->PowerSetting, &mb_guid_session_display_status) ||
+             IsEqualGUID(&ps->PowerSetting, &mb_guid_console_display_state)) &&
+            ps->DataLength >= sizeof(DWORD)) {
           DWORD st = 1;
           memcpy(&st, ps->Data, sizeof(DWORD));
           win_on_suspend_edge(mb_win_suspend_on_display_state(&win_suspend, (unsigned long)st));

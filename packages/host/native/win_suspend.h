@@ -65,7 +65,7 @@ static inline int mb_win_suspend_edge(int was_active, int now_active) {
   return MB_WIN_SUSPEND_UNCHANGED;
 }
 
-// GUID_CONSOLE_DISPLAY_STATE payload: 0 = off, 1 = on, 2 = dimmed (still visible).
+// GUID_SESSION_DISPLAY_STATUS / GUID_CONSOLE_DISPLAY_STATE payload: 0 = off, 1 = on, 2 = dimmed (still visible).
 static inline int mb_win_suspend_on_display_state(MbWinSuspend *s, unsigned long state) {
   int was = mb_win_suspend_active(s);
   s->display_off = (state == 0UL) ? 1 : 0;
@@ -88,11 +88,36 @@ static inline int mb_win_suspend_on_wts_change(MbWinSuspend *s, unsigned long ev
       break;
     case MB_WIN_WTS_CONSOLE_CONNECT:
     case MB_WIN_WTS_REMOTE_CONNECT:
+      // Connecting to console or RDP means this session has an active display again; clear any stale
+      // display_off (e.g. physical monitor off while connecting via RDP), while keeping session_locked until unlock.
       s->session_disconnected = 0;
+      s->display_off = 0;
       break;
     default:
       break;
   }
+  return mb_win_suspend_edge(was, mb_win_suspend_active(s));
+}
+
+// Fail-open recovery on direct user input to one of our windows: clears any stale suspend flags left by a missed
+// or reordered OS resume/unlock/display-on notification.
+static inline int mb_win_suspend_clear_stale(MbWinSuspend *s) {
+  int was = mb_win_suspend_active(s);
+  s->display_off = 0;
+  s->session_locked = 0;
+  s->session_disconnected = 0;
+  s->system_suspended = 0;
+  return mb_win_suspend_edge(was, mb_win_suspend_active(s));
+}
+
+// Fail-open recovery on window activation/focus: clears stale display/disconnect/sleep flags, and clears
+// session_locked only when WTS confirms unlocked (`wts_locked == 0`; `1` locked, `-1` unknown).
+static inline int mb_win_suspend_on_activate(MbWinSuspend *s, int wts_locked) {
+  int was = mb_win_suspend_active(s);
+  s->display_off = 0;
+  s->session_disconnected = 0;
+  s->system_suspended = 0;
+  if (wts_locked == 0) s->session_locked = 0;
   return mb_win_suspend_edge(was, mb_win_suspend_active(s));
 }
 

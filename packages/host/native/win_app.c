@@ -446,6 +446,9 @@ static void draw_frame(void) {
     presenting = 0;
     mb_cb.frame(ws->frame_w, ws->frame_h, ws->scale, mb_now_ms());
     presenting = 1;
+    // Defer any motion/redraw asked by the offscreen frame until visible again so frames_round() does not spin DwmFlush.
+    mb_win_defer_frame_on_away(&ws->want_frame, &ws->paced_at, &ws->paced_margin, &ws->deferred_frame, 0);
+    ws->deferred_frame = 1;
     frame_counted();
     return;
   }
@@ -1231,6 +1234,15 @@ static int snap_rect_px(HWND h, RECT *out) {
 }
 
 static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  // Fail-open recovery if Windows dropped or reordered a resume/unlock/display-on notification.
+  if (mb_win_suspend_active(&win_suspend)) {
+    if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_POINTERDOWN ||
+        msg == WM_KEYDOWN || msg == WM_CHAR || msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) {
+      win_clear_stale_suspend_on_input();
+    } else if (msg == WM_SETFOCUS || (msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE)) {
+      win_clear_stale_suspend_on_activate();
+    }
+  }
   // the app's maximize button pressed (snap_held): the mouse the host's till it is let go, there or elsewhere
   if (ws->snap_held && (msg == WM_MOUSEMOVE || msg == WM_LBUTTONUP)) {
     POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -1376,7 +1388,8 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       BeginPaint(h, &ps);
       EndPaint(h, &ps);
       if (ws->backdrop && !mb_render_composed(win_active)) win_apply_backdrop(win_active, 0);
-      ws->want_frame = 1;
+      if (win_slot_away(ws)) ws->deferred_frame = 1;
+      else ws->want_frame = 1;
       return 0;
     }
     case WM_ERASEBKGND:
@@ -1429,7 +1442,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                                    mb_render_adaptive_settling(win_active));
         mb_render_trim_window(h);
       } else if (!IsIconic(h) && !win_render_suspended()) {
-        mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 0);
+        // Hidden windows had their swapchain trimmed to 16x16, so always schedule a fresh redraw on show.
+        mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 1);
+      } else {
+        ws->deferred_frame = 1;
       }
       break;
     case WM_SIZE:
@@ -1439,7 +1455,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         mb_win_defer_frame_on_away(&ws->want_frame, &ws->paced_at, &ws->paced_margin, &ws->deferred_frame,
                                    mb_render_adaptive_settling(win_active));
         mb_render_trim();
-      } else if (!win_render_suspended()) {
+      } else if (IsWindowVisible(h) && !win_render_suspended()) {
         mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 1);
       } else {
         ws->deferred_frame = 1;
@@ -1570,7 +1586,8 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_DISPLAYCHANGE:
       mb_render_display_changed();
-      ws->want_frame = 1;
+      if (win_slot_away(ws)) ws->deferred_frame = 1;
+      else ws->want_frame = 1;
       break;
     case WM_DPICHANGED: {
       RECT *r = (RECT *)lp;
@@ -1581,7 +1598,8 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         badge_worker_started = 1;
         mb_win_badge_dpi(h, badge_now_app, (unsigned)HIWORD(wp));
       }
-      ws->want_frame = 1;
+      if (win_slot_away(ws)) ws->deferred_frame = 1;
+      else ws->want_frame = 1;
       return 0;
     }
     case WM_GETOBJECT: {
