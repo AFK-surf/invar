@@ -7,7 +7,10 @@ license = "MIT"
 collections = { path = "../collections" }
 utf16 = { path = "../utf16" }
 dmath = { path = "../dmath" }
-zip = { path = "../zip" }
+png = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "png-v0.1.0", subdir = "packages/png" }
+thumbhash = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "thumbhash-v0.1.0", subdir = "packages/thumbhash" }
+webp = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "webp-v0.2.1", subdir = "packages/webp" }
 
 [dev-dependencies]
 halt = { path = "../halt" }
+zip = { path = "../zip" }

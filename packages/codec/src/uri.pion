@@ -1,3 +1,4 @@
+import "url"
 import "utf16"
 
 // A link's parts escaped and read back as JavaScript's encodeURIComponent and decodeURIComponent have them: each byte
@@ -5,30 +6,10 @@ import "utf16"
 // decodeURIComponent throws) or leniently (what makes no character kept as written).
 
 ///|
-/// As JavaScript's encodeURIComponent.
+/// As JavaScript's encodeURIComponent, delegated to official `url` (`url-v0.1.2`).
 pub fn encode_uri_component(s : String) -> String {
-  let sb = StringBuilder()
-  let bytes = utf16::encode_utf8(s)
-  { let buf = bytes; let mut byte_next = 0; while byte_next < buf.length() { let byte_at = byte_next; byte_next = byte_next + 1; let b = buf[byte_at];
-    let x = b.to_int()
-    let ch = x.unsafe_to_char()
-    if (x >= 0x30 && x <= 0x39) ||
-    (x >= 0x41 && x <= 0x5A) ||
-    (x >= 0x61 && x <= 0x7A) ||
-    utf16::contains_char("-_.!~*'()", ch) {
-      sb.write_char(ch)
-    } else {
-      sb.write_char('%')
-      sb.write_char(upper_hex[x / 16])
-      sb.write_char(upper_hex[x % 16])
-    }
-  } }
-  sb.to_string()
+  url::percent_encode(s, url::EncodeSet::Component)
 }
-
-///|
-// kept across runs: a table, never written
-// moved to 00_init_order.pion: upper_hex
 
 ///|
 /// A hex digit's value (-1: none).

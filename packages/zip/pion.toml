@@ -4,8 +4,9 @@ version = "0.1.0"
 
 license = "MIT"
 [dependencies]
-collections = { path = "../collections" }
-utf16 = { path = "../utf16" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "png-v0.1.0", subdir = "packages/flate" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.7.0", subdir = "packages/crypto" }
 
 [dev-dependencies]
+collections = { path = "../collections" }
 codec = { path = "../codec" }
