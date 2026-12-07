@@ -309,6 +309,9 @@ struct RenderWin {
   int present_pending;
   int present_drop_streak;
   ULONGLONG present_backoff_until_ms;
+  ID3D11Query *present_busy_q;
+  ID3D11Device *present_busy_q_dev;
+  int present_busy_in_flight;
   float *next_inst;
   size_t next_cap;
   int stream_glass_n;
@@ -349,6 +352,15 @@ static inline void render_win_invalidate_layer(RenderWin *w) {
   w->shown_ok = 0;
   w->canvas_ok = 0;
 }
+static inline void win_present_retry_reset(RenderWin *w) {
+  if (!w) return;
+  w->present_pending = 0;
+  w->present_drop_streak = 0;
+  w->present_backoff_until_ms = 0;
+  w->present_busy_in_flight = 0;
+}
+static void win_present_busy_free_win(RenderWin *w);
+static void win_present_busy_free_all(void);
 #define target_hwnd (rw->target_hwnd)
 #define chain (rw->chain)
 #define rtv (rw->rtv)
@@ -3214,6 +3226,7 @@ void mb_render_forget(int wid) {
   }
   free(last_inst);
   free(rw->next_inst);
+  win_present_busy_free_win(rw);
   // (the device's state left naming none of its views)
   if (ctx) {
     ctx->OMSetRenderTargets(0, NULL, NULL);
@@ -3284,11 +3297,10 @@ static size_t layer_vbuf_cap;
 static ID3D11Buffer *custom_cb;
 
 static void gpu_q_free(void);
-static void win_present_busy_free(void);
 
 static void release_pipeline(void) {
   gpu_q_free();
-  win_present_busy_free();
+  win_present_busy_free_all();
   if (finish_q) {
     finish_q->Release();
     finish_q = NULL;
@@ -3641,7 +3653,7 @@ void mb_render_set_size(int pw, int ph, double w, double h, double scale) {
     fb_h = ph;
     rw->shown_ok = 0;
     rw->swap_needs_full = 1;
-    rw->present_pending = 0;
+    win_present_retry_reset(rw);
     return;
   }
   int target_w = pw, target_h = ph;
@@ -3692,7 +3704,7 @@ void mb_render_set_size(int pw, int ph, double w, double h, double scale) {
   fb_h = ph;
   rw->shown_ok = 0;
   rw->swap_needs_full = 1;
-  rw->present_pending = 0;
+  win_present_retry_reset(rw);
   if (dcomp) {
     commit_after_present = true;
     rw->commit_owed = 1;
@@ -4794,9 +4806,8 @@ void mb_render_trim_window(void *hiding_hwnd) {
     vbuf_cap = 0;
     rw->shown_ok = 0;
     rw->swap_needs_full = 1;
-    rw->present_pending = 0;
-    rw->present_drop_streak = 0;
-    rw->present_backoff_until_ms = 0;
+    win_present_retry_reset(rw);
+    win_present_busy_free_win(rw);
     if (chain && dev && ctx && (fb_w > 16 || fb_h > 16 || chain_w > 16 || chain_h > 16)) {
       if (rtv) rtv->Release(), rtv = NULL;
       HRESULT hr_rb = chain->ResizeBuffers(0, 16, 16, DXGI_FORMAT_UNKNOWN, 0);
@@ -4834,7 +4845,7 @@ void mb_render_trim_window(void *hiding_hwnd) {
     // Drop in-flight D3D11 timestamp/event queries and reset last_gpu_ms before flushing & trimming so
     // query COM objects are released for zero-GPU residency and no query can straddle Trim()/sleep.
     gpu_q_free();
-    win_present_busy_free();
+    win_present_busy_free_all();
     if (ctx) {
       ctx->OMSetRenderTargets(0, NULL, NULL);
       ctx->Flush();
@@ -7173,44 +7184,50 @@ static int fill_vbuf(const float *f, int32_t count, const float *bg = NULL);
 // canvas, only the parts that differ where it holds the frame before; how many in `parts_out` (-1 all of it, 0 none),
 // the parts in `cuts`.
 static uint32_t submit_total_calls = 0;
+static int last_submit_parts = -1;
 
-// Non-blocking D3D11 event query lazily created only after DXGI_ERROR_WAS_STILL_DRAWING to avoid
+// Per-window non-blocking D3D11 event query lazily created only after DXGI_ERROR_WAS_STILL_DRAWING to avoid
 // piling additional submit()/CopyResource frames onto an already-saturated GPU/WARP queue.
-static ID3D11Query *present_busy_q = NULL;
-static ID3D11Device *present_busy_q_dev = NULL;
-static int present_busy_in_flight = 0;
+#ifndef MB_WIN_QUERY_GETDATA
+#define MB_WIN_QUERY_GETDATA(c, q, d, s, f) ((c)->GetData((q), (d), (s), (f)))
+#endif
 
-static void win_present_busy_free(void) {
-  if (present_busy_q) {
-    present_busy_q->Release();
-    present_busy_q = NULL;
+static void win_present_busy_free_win(RenderWin *w) {
+  if (!w) return;
+  if (w->present_busy_q) {
+    w->present_busy_q->Release();
+    w->present_busy_q = NULL;
   }
-  present_busy_q_dev = NULL;
-  present_busy_in_flight = 0;
+  w->present_busy_q_dev = NULL;
+  w->present_busy_in_flight = 0;
 }
 
-static void win_present_busy_mark(void) {
-  if (!dev || !ctx) return;
-  if (present_busy_q && present_busy_q_dev != dev) win_present_busy_free();
-  if (!present_busy_q) {
+static void win_present_busy_free_all(void) {
+  for (int k = 0; k < MB_WINS; k++) win_present_busy_free_win(&render_wins[k]);
+}
+
+static void win_present_busy_mark(RenderWin *w) {
+  if (!w || !dev || !ctx) return;
+  if (w->present_busy_q && w->present_busy_q_dev != dev) win_present_busy_free_win(w);
+  if (!w->present_busy_q) {
     D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0};
-    if (FAILED(dev->CreateQuery(&qd, &present_busy_q)) || !present_busy_q) return;
-    present_busy_q_dev = dev;
+    if (FAILED(dev->CreateQuery(&qd, &w->present_busy_q)) || !w->present_busy_q) return;
+    w->present_busy_q_dev = dev;
   }
-  ctx->End(present_busy_q);
+  ctx->End(w->present_busy_q);
   ctx->Flush();
-  present_busy_in_flight = 1;
+  w->present_busy_in_flight = 1;
 }
 
-static int win_present_busy_still_running(void) {
-  if (!present_busy_in_flight) return 0;
-  if (!ctx || !present_busy_q || present_busy_q_dev != dev) {
-    present_busy_in_flight = 0;
+static int win_present_busy_still_running(RenderWin *w) {
+  if (!w || !w->present_busy_in_flight) return 0;
+  if (!ctx || !w->present_busy_q || w->present_busy_q_dev != dev) {
+    w->present_busy_in_flight = 0;
     return 0;
   }
-  HRESULT hr = ctx->GetData(present_busy_q, NULL, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+  HRESULT hr = MB_WIN_QUERY_GETDATA(ctx, w->present_busy_q, NULL, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
   if (hr == S_FALSE) return 1;
-  present_busy_in_flight = 0;
+  w->present_busy_in_flight = 0;
   return 0;
 }
 
@@ -7223,10 +7240,27 @@ static double win_present_backoff_ms(int streak) {
   return 100.0;
 }
 
-static inline void win_present_retry_reset(RenderWin *w) {
-  w->present_pending = 0;
-  w->present_drop_streak = 0;
-  w->present_backoff_until_ms = 0;
+// Compares pre-veil compacted instances (`next`) against `last_inst` (which has run `veil_assign()`, rewriting
+// only slot 6 from `who > 0` to `-(slot + 1)` on bare adaptive words of kind 2 or 7 with `a[23] < 0`).
+static int win_inst_same_with_veil(const RenderWin *w, const float *next, const float *last, int32_t count) {
+  if (count <= 0) return 1;
+  if (!next || !last) return 0;
+  size_t total_bytes = (size_t)count * MB_INST * sizeof(float);
+  if (memcmp(next, last, total_bytes) == 0) return 1;
+  if (!w) return 0;
+  for (int32_t i = 0; i < count; i++) {
+    const float *a = next + (size_t)i * MB_INST;
+    const float *b = last + (size_t)i * MB_INST;
+    if (memcmp(a, b, MB_INST * sizeof(float)) == 0) continue;
+    int kind = (int)(a[5] + 0.5f);
+    if ((kind != 2 && kind != 7) || a[23] >= 0.0f || a[6] <= 0.0f || b[6] >= 0.0f) return 0;
+    if (memcmp(a, b, 6 * sizeof(float)) != 0) return 0;
+    if (memcmp(a + 7, b + 7, (MB_INST - 7) * sizeof(float)) != 0) return 0;
+    int sl = (int)(-b[6] + 0.5f) - 1;
+    if (sl < 0 || sl >= MB_VEIL_MAX) return 0;
+    if (b[6] != -(float)(sl + 1) || w->veil_slots[sl].who != a[6]) return 0;
+  }
+  return 1;
 }
 
 static int submit(const float *inst, int32_t count, double r, double g, double b, int *parts_out = NULL,
@@ -7300,6 +7334,7 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
       encode(rtv, fb_w, fb_h, count, last_bg, last_inst);
       pictures_missing = encode_missing;
       gpu_q_end(qslot);
+      last_submit_parts = -1;
       if (parts_out) *parts_out = -1;
       return 1;
     }
@@ -7309,6 +7344,7 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
       encode(rtv, fb_w, fb_h, count, last_bg, last_inst);
       pictures_missing = encode_missing;
       gpu_q_end(qslot);
+      last_submit_parts = -1;
       if (parts_out) *parts_out = -1;
       return 1;
     }
@@ -7333,6 +7369,7 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
   donor_plan_ready = 0;
   if (np != 0) pictures_missing = missing;
   *kept = 1;
+  last_submit_parts = np;
   if (parts_out) *parts_out = np;
   if (cuts) for (int i = 0; i < np; i++) cuts[i] = parts[i];
   if (chain) {
@@ -7479,6 +7516,7 @@ static void win_stream_glass_finish_step(RenderWin *w, LONG sbits, int committed
 static int win_adaptive_step_stale(const RenderWin *w) {
   if (!w) return 0;
   if (render_win_pictures_missing(w)) return 1;
+  if (w->dirty_n > 0 || w->dirty_whole) return 1;
   if (mb_atlas_gen_now() != w->last_atlas_gen) return 1;
   if (g_atlas_overwrite_seq != w->last_atlas_overwrite_seq) return 1;
   if (w->last_has_images && mb_image_free_generation() != w->last_image_free_seq) return 1;
@@ -7633,9 +7671,8 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
         int32_t out_count = mb_groups_floats(rw->next_inst, inst, count);
         preconverted = rw->next_inst;
         preconverted_count = out_count;
-        size_t out_bytes = (size_t)out_count * MB_INST * sizeof(float);
         if (out_count == last_count &&
-            (out_bytes == 0 || (last_inst && memcmp(rw->next_inst, last_inst, out_bytes) == 0)))
+            (out_count == 0 || win_inst_same_with_veil(rw, rw->next_inst, last_inst, out_count)))
           same = 1;
       }
     }
@@ -7691,7 +7728,6 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
       commit_presented();
       rw->commit_owed = 0;
       win_present_retry_reset(rw);
-      present_busy_in_flight = 0;
       int visible_ok = win_record_present_stats(hr);
       if (visible_ok) {
         rw->swap_needs_full = 0;
@@ -7709,26 +7745,30 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   }
 
   // Under sustained WAS_STILL_DRAWING backpressure (previous GPU submit still executing, or streak >= 2 inside
-  // exponential cooldown), do not pile another submit()/CopyResource onto ctx. Invalidate canvas_ok/shown_ok
-  // so the full updated scene draws cleanly once the GPU and backoff drain.
+  // exponential cooldown), do not pile another submit()/CopyResource onto ctx. Keep `canvas_ok`, `shown_*`, and
+  // `last_inst` intact so partial dirty rects accumulate across gated frames and recovery only shades their union
+  // instead of forcing a full-window re-encode storm.
   if (!must_present && (flip_chain || dcomp) && chain && rw->present_drop_streak > 0) {
-    int gpu_busy = win_present_busy_still_running();
+    int gpu_busy = win_present_busy_still_running(rw);
     ULONGLONG now_ms = GetTickCount64();
     int in_backoff = (rw->present_drop_streak >= 2 && now_ms < rw->present_backoff_until_ms);
     if (gpu_busy || in_backoff) {
       if (dirty_bits) InterlockedOr(&rw->stream_glass_dirty_mask, dirty_bits);
-      InterlockedIncrement(&win_frames_dropped);
+      if (!dirty_told || (float)r != last_bg[0] || (float)g != last_bg[1] || (float)b != last_bg[2]) {
+        dirty_told = 1;
+        dirty_whole = 1;
+      }
       rw->last_presented = 0;
-      rw->shown_ok = 0;
       rw->swap_needs_full = 1;
       rw->present_pending = 0;
-      canvas_ok = 0;
-      dirty_told = dirty_whole = dirty_n = 0;
       pace_owed = 0;
       double wake_ms;
       if (in_backoff) {
+        // Already counted the drop that entered cooldown: avoid inflating win_frames_dropped on intermediate
+        // compositor wakes while waiting for the backoff deadline.
         wake_ms = (double)(rw->present_backoff_until_ms - now_ms);
       } else {
+        InterlockedIncrement(&win_frames_dropped);
         rw->present_drop_streak++;
         wake_ms = win_present_backoff_ms(rw->present_drop_streak);
         rw->present_backoff_until_ms = now_ms + (ULONGLONG)wake_ms;
@@ -7870,7 +7910,7 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
     rw->present_drop_streak++;
     double backoff = win_present_backoff_ms(rw->present_drop_streak);
     rw->present_backoff_until_ms = GetTickCount64() + (ULONGLONG)backoff;
-    win_present_busy_mark();
+    win_present_busy_mark(rw);
     if (canvas_ok) {
       rw->shown_ok = 1;
       rw->shown_streams = streams;
@@ -7896,7 +7936,6 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   commit_presented();
   rw->commit_owed = 0;
   win_present_retry_reset(rw);
-  present_busy_in_flight = 0;
   if (measure_pres && pres_freq.QuadPart > 0) {
     LARGE_INTEGER pres_t1;
     QueryPerformanceCounter(&pres_t1);
@@ -7961,12 +8000,26 @@ int mb_render_adaptive_step(int wid) {
     rw = back;
     return -1;
   }
-  if (rw->present_drop_streak > 0 &&
-      (win_present_busy_still_running() || GetTickCount64() < rw->present_backoff_until_ms)) {
-    rw->last_presented = 0;
-    pace_owed = 0;
-    rw = back;
-    return 0;
+  if (rw->present_drop_streak > 0) {
+    int gpu_busy = win_present_busy_still_running(rw);
+    ULONGLONG now_ms = GetTickCount64();
+    int in_backoff = (now_ms < rw->present_backoff_until_ms);
+    if (gpu_busy || in_backoff) {
+      double wake_ms;
+      if (in_backoff) {
+        wake_ms = (double)(rw->present_backoff_until_ms - now_ms);
+      } else {
+        rw->present_drop_streak++;
+        wake_ms = win_present_backoff_ms(rw->present_drop_streak);
+        rw->present_backoff_until_ms = now_ms + (ULONGLONG)wake_ms;
+      }
+      if (wake_ms < 1.0) wake_ms = 1.0;
+      rw->last_presented = 0;
+      pace_owed = 0;
+      mb_host_wake_after(wake_ms);
+      rw = back;
+      return 0;
+    }
   }
   if (!vbuf && !fill_vbuf(last_inst, last_count, last_bg)) {
     int lost = device_lost_pending;
@@ -8061,14 +8114,13 @@ int mb_render_adaptive_step(int wid) {
     rw->present_drop_streak++;
     double backoff = win_present_backoff_ms(rw->present_drop_streak);
     rw->present_backoff_until_ms = GetTickCount64() + (ULONGLONG)backoff;
-    win_present_busy_mark();
+    win_present_busy_mark(rw);
     pace_owed = 0;
     mb_host_wake_after(backoff);
     rw = back;
     return 0;
   }
   win_present_retry_reset(rw);
-  present_busy_in_flight = 0;
   int visible_ok = win_record_present_stats(hr);
   if (visible_ok) {
     rw->swap_needs_full = 0;

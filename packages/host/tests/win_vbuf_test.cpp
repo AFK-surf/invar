@@ -58,6 +58,16 @@ static HRESULT test_dcomp_commit(void *) {
 }
 #define MB_WIN_DCOMP_COMMIT(dc) test_dcomp_commit((dc))
 
+static int force_query_busy_count = 0;
+static HRESULT test_query_getdata(ID3D11DeviceContext *c, ID3D11Asynchronous *q, void *data, UINT size, UINT flags) {
+  if (force_query_busy_count > 0) {
+    force_query_busy_count--;
+    return S_FALSE;
+  }
+  return c->GetData(q, data, size, flags);
+}
+#define MB_WIN_QUERY_GETDATA(c, q, d, s, f) test_query_getdata((c), (q), (d), (s), (f))
+
 static int32_t test_atlas_gen = 0;
 static uint64_t test_image_gen = 0;
 static uint64_t test_image_free_gen = 0;
@@ -2349,12 +2359,15 @@ int main(void) {
     CHECK((sc_res.present_full_calls + sc_res.present1_calls) == calls_before_retry + 1);
     CHECK(rw->swap_needs_full == 0 && canvas_ok == 1 && rw->present_pending == 0 && rw->present_drop_streak == 0);
 
-    // 23c2. Sustained saturation backoff spiral guard:
+    // 23c2. Sustained saturation backoff spiral guard + real GetData == S_FALSE GPU-busy gate:
     //       1) Pure backoff curve: 16 -> 32 -> 64 -> 100ms cap.
     //       2) Streak 1 -> streak 2 unchanged retry skips submit(), uses single DO_NOT_WAIT attempt, escalates wake to 32ms.
-    //       3) During streak >= 2 backoff window, an early unchanged wake skips both submit() and Present() without inflating drops,
-    //          while a CHANGED scene skips submit() (no GPU queue pileup), invalidates canvas_ok/present_pending, and wakes for backoff.
-    //       4) Once backoff expires and Present succeeds, full scene submits cleanly and resets streak/backoff to 0.
+    //       3) During streak >= 2 backoff window, an early unchanged wake skips submit() & Present() without inflating drops,
+    //          while a CHANGED scene skips submit(), preserves canvas_ok/shown_ok, marks dirty_whole when unspecified/bg changed,
+    //          and does NOT inflate win_frames_dropped on intermediate cooldown wakes.
+    //       4) When backoff expires while GPU event query still returns S_FALSE, gates submit(), counts +1 genuine busy drop,
+    //          and escalates streak 2 -> 3 (64ms).
+    //       5) Once backoff expires and GPU drains, scene submits cleanly and resets streak/backoff/busy to 0.
     CHECK(win_present_backoff_ms(1) == 16.0);
     CHECK(win_present_backoff_ms(2) == 32.0);
     CHECK(win_present_backoff_ms(3) == 64.0);
@@ -2378,19 +2391,213 @@ int main(void) {
     CHECK(submit_total_calls == sd_sub1);
     CHECK((sc_res.present_full_calls + sc_res.present1_calls) == sd_pres1 + 1);
     CHECK(mb_host_frames_dropped() == sd_drops0 + 2);
-    // Changed scene inside backoff: 0 submits (no GPU queue pileup), canvas_ok & present_pending cleared, +1 drop.
+    // Changed scene inside backoff: 0 submits, canvas_ok/shown_ok preserved, dirty_whole set (bg changed), 0 drop inflation.
     CHECK(mb_render_present_opts(inst, 4, 0.27, 0.35, 0.45, 0) == 0);
     CHECK(submit_total_calls == sd_sub1);
-    CHECK(canvas_ok == 0 && rw->shown_ok == 0 && rw->present_pending == 0 && rw->swap_needs_full == 1);
-    CHECK(mb_host_frames_dropped() == sd_drops0 + 3);
-    // Backoff expires & GPU drains: new scene submits once and clears streak/backoff.
+    CHECK(canvas_ok == 1 && rw->shown_ok == 1 && rw->present_pending == 0 && rw->swap_needs_full == 1);
+    CHECK(dirty_told == 1 && dirty_whole == 1);
+    CHECK(mb_host_frames_dropped() == sd_drops0 + 2);
+    // Backoff expires while GPU event query returns S_FALSE: gates submit(), +1 genuine busy drop, escalates to streak 3 (64ms).
     rw->present_backoff_until_ms = 0;
-    present_busy_in_flight = 0;
+    rw->present_busy_in_flight = 1;
+    force_query_busy_count = 1;
+    CHECK(mb_render_present_opts(inst, 4, 0.27, 0.35, 0.45, 0) == 0);
+    CHECK(submit_total_calls == sd_sub1);
+    CHECK(canvas_ok == 1 && rw->shown_ok == 1 && rw->present_drop_streak == 3 && test_last_wake_ms == 64.0);
+    CHECK(mb_host_frames_dropped() == sd_drops0 + 3);
+    // Backoff expires & GPU drains (real GetData == S_OK): new scene submits once and clears streak/backoff/busy.
+    rw->present_backoff_until_ms = 0;
     sc_res.persist_count = 0;
     CHECK(mb_render_present_opts(inst, 4, 0.27, 0.35, 0.45, 0) == 1);
     CHECK(submit_total_calls == sd_sub1 + 1);
     CHECK(rw->present_drop_streak == 0 && rw->present_pending == 0 && rw->present_backoff_until_ms == 0);
-    CHECK(rw->swap_needs_full == 0 && canvas_ok == 1);
+    CHECK(rw->present_busy_in_flight == 0 && rw->swap_needs_full == 0 && canvas_ok == 1);
+
+    // 23c3. Partial dirty-rect accumulation across gated frames: two consecutive distinct small dirty rects
+    //       gated under backoff keep canvas_ok == 1 and recover via partial redraw of ONLY their union
+    //       (last_submit_parts == 2, NOT -1 full-window) with byte-exact pixel parity against a full redraw.
+    {
+      const int w23 = fb_w, h23 = fb_h;
+      float sc_p[3 * MB_INST];
+      fill_p0_rect(sc_p + 0 * MB_INST, 10.0, 10.0, 20.0, 20.0, 0.0, 0.35, 0.35, 0.40, 1.0, 0.0);  // rect A
+      fill_p0_rect(sc_p + 1 * MB_INST, 76.0, 68.0, 24.0, 24.0, 0.0, 0.35, 0.35, 0.40, 1.0, 0.0);  // rect B
+      fill_p0_rect(sc_p + 2 * MB_INST, 42.0, 42.0, 20.0, 20.0, 0.0, 0.15, 0.80, 0.25, 1.0, 0.0);  // rect C (static)
+      dirty_told = dirty_whole = dirty_n = 0;
+      sc_res.persist_count = 0;
+      CHECK(mb_render_present_opts(sc_p, 3, 0.10, 0.15, 0.25, 0) == 1);
+      CHECK(canvas_ok == 1 && rw->shown_ok == 1);
+
+      // Enter streak 2 saturation backoff on an unchanged frame (keeping rect A/B/C in canvas).
+      sc_p[0 * MB_INST + 8] = 0.36f;
+      mb_host_render_dirty(10.0, 10.0, 20.0, 20.0);
+      sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
+      sc_res.persist_count = 10;
+      CHECK(mb_render_present_opts(sc_p, 3, 0.10, 0.15, 0.25, 0) == 0);  // streak 1
+      CHECK(mb_render_present_opts(sc_p, 3, 0.10, 0.15, 0.25, 0) == 0);  // streak 2
+      CHECK(rw->present_drop_streak == 2 && canvas_ok == 1);
+      rw->present_backoff_until_ms = GetTickCount64() + 5000ULL;
+      uint32_t sub_gate = submit_total_calls;
+
+      // Gated frame 1: change ONLY rect A to bright red.
+      fill_p0_rect(sc_p + 0 * MB_INST, 10.0, 10.0, 20.0, 20.0, 0.0, 0.95, 0.08, 0.08, 1.0, 0.0);
+      mb_host_render_dirty(10.0, 10.0, 20.0, 20.0);
+      CHECK(mb_render_present_opts(sc_p, 3, 0.10, 0.15, 0.25, 0) == 0);
+      CHECK(submit_total_calls == sub_gate && canvas_ok == 1 && rw->shown_ok == 1);
+      CHECK(dirty_told == 1 && dirty_whole == 0 && dirty_n == 1);
+
+      // Gated frame 2: keep rect A red, change ONLY rect B to bright yellow.
+      fill_p0_rect(sc_p + 1 * MB_INST, 76.0, 68.0, 24.0, 24.0, 0.0, 0.95, 0.88, 0.08, 1.0, 0.0);
+      mb_host_render_dirty(76.0, 68.0, 24.0, 24.0);
+      CHECK(mb_render_present_opts(sc_p, 3, 0.10, 0.15, 0.25, 0) == 0);
+      CHECK(submit_total_calls == sub_gate && canvas_ok == 1 && rw->shown_ok == 1);
+      CHECK(dirty_told == 1 && dirty_whole == 0 && dirty_n == 2);
+
+      // Recovery frame 3: backoff expires & GPU drains; UI emits empty dirty (0,0,0,0) as frame 3 == frame 2.
+      rw->present_backoff_until_ms = 0;
+      rw->present_busy_in_flight = 0;
+      sc_res.persist_count = 0;
+      mb_host_render_dirty(0.0, 0.0, 0.0, 0.0);
+      CHECK(mb_render_present_opts(sc_p, 3, 0.10, 0.15, 0.25, 0) == 1);
+      CHECK(submit_total_calls == sub_gate + 1);
+      CHECK(last_submit_parts == 2);  // partial redraw of ONLY {rect A, rect B}, NOT -1 full-window!
+      uint8_t *px_partial = read_offscreen_bgra(w23, h23);
+      CHECK(px_partial != NULL);
+
+      // Reference full-window redraw of the exact same final scene: pixels must match byte-for-byte.
+      canvas_ok = 0;
+      rw->shown_ok = 0;
+      rw->swap_needs_full = 1;
+      dirty_told = dirty_whole = dirty_n = 0;
+      CHECK(mb_render_present_opts(sc_p, 3, 0.10, 0.15, 0.25, 0) == 1);
+      CHECK(last_submit_parts == -1);
+      uint8_t *px_full = read_offscreen_bgra(w23, h23);
+      CHECK(px_full != NULL);
+      if (px_partial && px_full) {
+        CHECK(memcmp(px_partial, px_full, (size_t)w23 * (size_t)h23 * 4u) == 0);
+        // Spot-check rect A (red), rect B (yellow), rect C (untouched green).
+        const uint8_t *pA = px_partial + (20 * w23 + 20) * 4;
+        const uint8_t *pB = px_partial + (80 * w23 + 88) * 4;
+        const uint8_t *pC = px_partial + (52 * w23 + 52) * 4;
+        CHECK(pA[2] > 220 && pA[1] < 40 && pA[0] < 40);
+        CHECK(pB[2] > 220 && pB[1] > 200 && pB[0] < 40);
+        CHECK(pC[1] > 180 && pC[2] < 60);
+      }
+      free(px_partial);
+      free(px_full);
+    }
+
+    // 23c4. Bare adaptive text (kind == 7, a[23] < 0, a[6] = who > 0) rewritten by veil_assign() to -(slot + 1):
+    //       unchanged retry after WAS_STILL_DRAWING must match via win_inst_same_with_veil() with 0 submits.
+    {
+      float sc_v[2 * MB_INST];
+      fill_p0_rect(sc_v + 0 * MB_INST, 0.0, 0.0, 128.0, 128.0, 0.0, 0.90, 0.92, 0.95, 1.0, 0.0);
+      fill_p0_rect(sc_v + 1 * MB_INST, 12.0, 12.0, 16.0, 16.0, 7.0, 0.10, 0.10, 0.12, 1.0, 0.0);
+      sc_v[1 * MB_INST + 6] = 17.0f;
+      sc_v[1 * MB_INST + 14] = 16.0f;
+      sc_v[1 * MB_INST + 15] = 16.0f;
+      sc_v[1 * MB_INST + 21] = 20.0f;
+      sc_v[1 * MB_INST + 22] = 20.0f;
+      sc_v[1 * MB_INST + 23] = -(float)(8.0 * 4096.0 + 8.0);
+      dirty_told = dirty_whole = dirty_n = 0;
+      sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
+      sc_res.persist_count = 10;
+      CHECK(mb_render_present_opts(sc_v, 2, 0.12, 0.16, 0.22, 0) == 0);
+      CHECK(rw->present_pending == 1 && rw->ad_settling == 0 && last_count == 2);
+      // Confirm veil_assign() actually rewrote last_inst's slot 6 to negative -(slot + 1), breaking raw memcmp.
+      CHECK(last_inst[1 * MB_INST + 6] < 0.0f);
+      CHECK(memcmp(sc_v, last_inst, 2 * MB_INST * sizeof(float)) != 0);
+      int v_sl = (int)(-last_inst[1 * MB_INST + 6] + 0.5f) - 1;
+      CHECK(v_sl >= 0 && v_sl < MB_VEIL_MAX && rw->veil_slots[v_sl].who == 17.0f);
+      // Unchanged retry with caller's raw who == 17.0f must succeed with ZERO submit() calls.
+      uint32_t v_sub0 = submit_total_calls;
+      int v_pres0 = sc_res.present_full_calls + sc_res.present1_calls;
+      sc_res.persist_count = 0;
+      CHECK(mb_render_present_opts(sc_v, 2, 0.12, 0.16, 0.22, 0) == 1);
+      CHECK(submit_total_calls == v_sub0);
+      CHECK((sc_res.present_full_calls + sc_res.present1_calls) == v_pres0 + 1);
+      CHECK(rw->present_pending == 0 && rw->present_drop_streak == 0);
+    }
+
+    // 23c5. Resize clears present_drop_streak & present_backoff_until_ms on both bucketed and ResizeBuffers paths;
+    //       per-window present_busy_in_flight on window 1 is NOT cleared by window 0's successful Present.
+    {
+      // Bucketed live-resize path:
+      IDCompositionVisual *saved_dcanvas = dcanvas;
+      int saved_resizing = resizing_win;
+      dcanvas = (IDCompositionVisual *)1;
+      resizing_win = 0;
+      chain_w = 256;
+      chain_h = 256;
+      rw->present_pending = 1;
+      rw->present_drop_streak = 3;
+      rw->present_backoff_until_ms = GetTickCount64() + 5000ULL;
+      rw->present_busy_in_flight = 1;
+      mb_render_set_size(120, 120, 120.0, 120.0, 1.0);
+      CHECK(rw->present_pending == 0 && rw->present_drop_streak == 0 && rw->present_backoff_until_ms == 0 &&
+            rw->present_busy_in_flight == 0);
+      dcanvas = saved_dcanvas;
+      resizing_win = saved_resizing;
+
+      // Full ResizeBuffers path (restore rtv from off_target since FakeSwapChain1::GetBuffer returns E_FAIL):
+      chain_w = 64;
+      chain_h = 64;
+      rw->present_pending = 1;
+      rw->present_drop_streak = 4;
+      rw->present_backoff_until_ms = GetTickCount64() + 5000ULL;
+      rw->present_busy_in_flight = 1;
+      mb_render_set_size(128, 128, 128.0, 128.0, 1.0);
+      CHECK(rw->present_pending == 0 && rw->present_drop_streak == 0 && rw->present_backoff_until_ms == 0 &&
+            rw->present_busy_in_flight == 0);
+      if (!rtv && off_target) CHECK(SUCCEEDED(dev->CreateRenderTargetView(off_target, NULL, &rtv)) && rtv != NULL);
+      chain_w = fb_w;
+      chain_h = fb_h;
+      rw->commit_owed = 0;
+      commit_after_present = false;
+
+      // Per-window busy-query isolation: window 0 Present success must not clear window 1's busy flag/streak.
+      render_wins[1].present_drop_streak = 2;
+      render_wins[1].present_busy_in_flight = 1;
+      dirty_told = dirty_whole = dirty_n = 0;
+      sc_res.persist_count = 0;
+      CHECK(mb_render_present_opts(inst, 4, 0.28, 0.35, 0.45, 0) == 1);
+      CHECK(render_wins[0].present_busy_in_flight == 0 && render_wins[0].present_drop_streak == 0);
+      CHECK(render_wins[1].present_busy_in_flight == 1 && render_wins[1].present_drop_streak == 2);
+      win_present_retry_reset(&render_wins[1]);
+    }
+
+    // 23c6. mb_render_adaptive_step() saturation gate (GetData == S_FALSE + backoff) and clean recovery.
+    {
+      rw->ad_settling = 1;
+      memset(&rw->ad_slots[0], 0, sizeof rw->ad_slots[0]);
+      rw->ad_slots[0].active = 1;
+      rw->ad_slots[0].cx = 32.0f;
+      rw->ad_slots[0].cy = 32.0f;
+      rw->ad_slots[0].hx = 10.0f;
+      rw->ad_slots[0].hy = 10.0f;
+      rw->ad_slots[0].settle_left = 0.25;
+      rw->present_drop_streak = 1;
+      rw->present_backoff_until_ms = 0;
+      win_present_busy_mark(rw);
+      force_query_busy_count = 1;
+      int ad_pres0 = sc_res.present_full_calls + sc_res.present1_calls;
+      CHECK(mb_render_adaptive_step(0) == 0);
+      CHECK((sc_res.present_full_calls + sc_res.present1_calls) == ad_pres0);
+      CHECK(rw->present_drop_streak == 2 && test_last_wake_ms == 32.0);
+      // Inside backoff: skips without escalating streak or calling Present.
+      rw->present_backoff_until_ms = GetTickCount64() + 5000ULL;
+      CHECK(mb_render_adaptive_step(0) == 0);
+      CHECK((sc_res.present_full_calls + sc_res.present1_calls) == ad_pres0);
+      CHECK(rw->present_drop_streak == 2);
+      // Backoff expires & GPU drains: adaptive step presents cleanly and resets streak/backoff.
+      rw->present_backoff_until_ms = 0;
+      rw->present_busy_in_flight = 0;
+      sc_res.persist_count = 0;
+      CHECK(mb_render_adaptive_step(0) == 1);
+      CHECK((sc_res.present_full_calls + sc_res.present1_calls) == ad_pres0 + 1);
+      CHECK(rw->present_drop_streak == 0 && rw->present_backoff_until_ms == 0);
+      rw->ad_settling = 0;
+      memset(&rw->ad_slots[0], 0, sizeof rw->ad_slots[0]);
+    }
     drops0 = mb_host_frames_dropped() - 1;  // align expected baseline for 23d below
 
     // 23d. DXGI_ERROR_DEVICE_REMOVED on Present: triggers win_device_teardown() + WARP rebuild, notifies
