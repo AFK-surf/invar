@@ -1152,7 +1152,7 @@ export function createPionRuntime(opts = {}) {
       pion_fs_write_atomic_bytes: () => 0,
       pion_ptr_alloc: (b) => pBig(rawZero(Number(b))),
       pion_ptr_free: (p) => rawFree(pNum(p)),
-      pion_ptr_offset: (p, o) => BigInt.asIntN(64, BigInt(p) + BigInt(o)),
+      pion_ptr_offset: (p, o) => { const bp = BigInt(p); return bp === 0n ? 0n : BigInt.asIntN(64, bp + BigInt(o)); },
       pion_ptr_read_ptr: (p, o) => (sync(), g64(pNum(p) + Number(o))),
       pion_ptr_write_ptr: (p, o, v) => { sync(); s64(pNum(p) + Number(o), v); },
       pion_ptr_read_u8: (p, o) => (sync(), u8[pNum(p) + Number(o)]),

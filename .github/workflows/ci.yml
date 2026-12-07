@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  PION_SHA: 6b23831d8426b1854cabf6f6dab8a148f64ce8d2
+  PION_SHA: 0ca88ce44b053c340682477ba7d2a57e4ce2fae5
 
 jobs:
   macos-arm64:
@@ -51,6 +51,7 @@ jobs:
             .pion/out/pionc2
             .pion/out/qbe
             .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
           key: pion-v5-macos-arm64-${{ env.PION_SHA }}
 
@@ -86,6 +87,7 @@ jobs:
             .pion/out/pionc2
             .pion/out/qbe
             .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
@@ -98,6 +100,7 @@ jobs:
             .pion/out/qbe
             .pion/out/libpionrt.a
             .pion/out/libpionrt_cli.a
+            .pion/out/libpionrt_simd.a
           key: ${{ steps.qbe-rt-fp.outputs.key }}
 
       - name: Bootstrap pionc2 (Stage 0 -> Stage 2)
@@ -171,6 +174,7 @@ jobs:
             .pion/out/qbe
             .pion/out/libpionrt.a
             .pion/out/libpionrt_cli.a
+            .pion/out/libpionrt_simd.a
           key: ${{ steps.qbe-rt-fp.outputs.key }}
 
       - name: Save pion tree cache
@@ -181,6 +185,7 @@ jobs:
             .pion/out/pionc2
             .pion/out/qbe
             .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
@@ -192,6 +197,7 @@ jobs:
             .pion/out/pionc2
             .pion/out/qbe
             .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
           key: pion-v5-macos-arm64-${{ env.PION_SHA }}
 
@@ -579,6 +585,7 @@ jobs:
             .pion/out/pionc2
             .pion/out/qbe
             .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
           key: pion-v5-linux-x86_64-${{ env.PION_SHA }}
 
@@ -614,6 +621,7 @@ jobs:
             .pion/out/pionc2
             .pion/out/qbe
             .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
@@ -626,6 +634,7 @@ jobs:
             .pion/out/qbe
             .pion/out/libpionrt.a
             .pion/out/libpionrt_cli.a
+            .pion/out/libpionrt_simd.a
           key: ${{ steps.qbe-rt-fp.outputs.key }}
 
       - name: Install Linux dependencies & bootstrap pionc2 (parallel)
@@ -730,6 +739,7 @@ jobs:
             .pion/out/qbe
             .pion/out/libpionrt.a
             .pion/out/libpionrt_cli.a
+            .pion/out/libpionrt_simd.a
           key: ${{ steps.qbe-rt-fp.outputs.key }}
 
       - name: Save pion tree cache
@@ -740,6 +750,7 @@ jobs:
             .pion/out/pionc2
             .pion/out/qbe
             .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
@@ -751,6 +762,7 @@ jobs:
             .pion/out/pionc2
             .pion/out/qbe
             .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
           key: pion-v5-linux-x86_64-${{ env.PION_SHA }}
 
