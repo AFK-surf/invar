@@ -197,6 +197,11 @@ pub struct FakeHost {
   priv view_kinds : collections::OrderedMap[Int, Int]
   priv browsers : collections::OrderedMap[Int, FakeBrowser]
   priv browser_drops : Array[String]
+  // the partitions whose browsers' data is kept on the device (`persistent`), as a host keeps a store of them; those
+  // deleted from it, in the order they were (Tester::browser_kept, Tester::browser_deleted)
+  priv browser_kept : Array[String]
+  priv browser_deleted : Array[String]
+  priv browser_deleting : Array[String]
   priv view_at : collections::OrderedMap[Int, (Double, Double, Double, Double, Bool)]
   priv view_wids : collections::OrderedMap[Int, Int]
   priv view_touch : collections::OrderedMap[Int, (String, Double)]
@@ -1483,14 +1488,21 @@ fn browser_url_kept(u : String) -> String {
 }
 
 ///|
-/// What a record keeps of a browser's page's event: a link left by (`leave`) as browser_url_kept keeps it; anything else
-/// (none is expected of it) only what it is.
+/// What a record keeps of a browser's page's event: a link left by (`leave`), a new tab asked for (`open_tab`) and a link
+/// hovered (`hover`, "" kept as it is) as browser_url_kept keeps them; anything else (none is expected of it) only what
+/// it is.
 fn browser_event_kept(event : String) -> codec::Json {
   match (match codec::parse_json(event) { Ok(v) => Some(v), Err(_) => None }) {
     Some(.Object(m)) =>
-    match m.get("leave") {
-      Option::Some(String(u)) => {
-        let kept : Array[(String, codec::Json)] = [("leave", codec::Json::string(browser_url_kept(u)))]
+    match (m.get("leave"), m.get("open_tab"), m.get("hover")) {
+      (_, _, Option::Some(String(u))) => codec::Json::object(collections::ordered_map_from_array([("hover", codec::Json::string(if u == "" { "" } else { browser_url_kept(u) }))]))
+      (leave, tab, _) if leave is Option::Some(String(_)) || tab is Option::Some(String(_)) => {
+        let (key, u) = match (leave, tab) {
+          (Option::Some(String(u)), _) => ("leave", u)
+          (_, Option::Some(String(u))) => ("open_tab", u)
+          _ => ("leave", "")
+        }
+        let kept : Array[(String, codec::Json)] = [(key, codec::Json::string(browser_url_kept(u)))]
         match m.get("gesture") {
           Option::Some(.True) => kept.push(("gesture", codec::Json::boolean(true)))
           Option::Some(.False) => kept.push(("gesture", codec::Json::boolean(false)))

@@ -51,7 +51,9 @@ fn fake_browser_rule(url : String) -> String {
 /// followed, stopped or told to the app as its host's rule has it, a main frame going into one of its `leave_zones`
 /// told to the app as a link left by, not followed (each noted in Tester::views: "browser ID go|stop|leave URL", " new
 /// window", " gesture"). `user_gesture`: whether a person's click, tap or key set it off (default `false`: its page's
-/// script alone), as the host tells it with the link left by.
+/// script alone), as the host tells it with the link left by. A browser opened with `open_tab` has a new window's
+/// http(s) address told to the app (`{"open_tab":…}`, noted "browser ID tab URL") instead of followed, and one of
+/// `about:blank` stopped, as its host does.
 pub fn Tester::browser_follows(self : Tester, id : Int, url : String, new_window? : Bool, user_gesture? : Bool) -> Unit {
   let new_window = new_window.unwrap_or(false)
   let user_gesture = user_gesture.unwrap_or(false)
@@ -61,8 +63,16 @@ pub fn Tester::browser_follows(self : Tester, id : Int, url : String, new_window
     "go" if browser_in_zones(url, b.zones) => "leave"
     r => r
   }
+  // (a new window told to the app where it asked: an http(s) address alone, as its host has it)
+  let rule = if new_window && b.open_tab && rule == "go" {
+    if utf16::to_lower(url).starts_with("http") { "tab" } else { "stop" }
+  } else {
+    rule
+  }
   f.views.push("browser \{id} \{rule} \{url}" + (if new_window { " new window" } else { "" }) + (if user_gesture { " gesture" } else { "" }))
-  if rule == "go" {
+  if rule == "tab" {
+    fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("open_tab", codec::Json::string(url)), ("gesture", codec::Json::boolean(user_gesture))])).stringify())
+  } else if rule == "go" {
     b.go(url)
   } else if rule == "leave" {
     fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("leave", codec::Json::string(url)), ("gesture", codec::Json::boolean(user_gesture))])).stringify())
@@ -141,4 +151,94 @@ pub fn Tester::browser_reloads(self : Tester, id : Int) -> Int {
     Some(b) => b.reloads
     Option::None => 0
   }
+}
+
+///|
+/// The pointer over a link to `url` in browser view `id`'s page (`""`: over none now), as its host says it: told to the
+/// app only where it opened the browser with `hover_url` (a host is not asked to say it otherwise).
+pub fn Tester::browser_hovers(self : Tester, id : Int, url : String) -> Unit {
+  let f = self.fake
+  guard f.browsers.get(id) is Some(b) && b.hover else { return }
+  fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("hover", codec::Json::string(url))])).stringify())
+  f.wants = true
+  g().wants_frame = true
+}
+
+///|
+/// Browser view `id`'s page's load `p` of the way (0.0 to 1.0) as its host says it, loading.
+pub fn Tester::browser_progress(self : Tester, id : Int, p : Double) -> Unit {
+  let f = self.fake
+  guard f.browsers.get(id) is Some(b) else { return }
+  b.progress = p
+  b.loading = true
+  f.wants = true
+  g().wants_frame = true
+}
+
+///|
+/// Whether browser view `id` was opened with its partition kept on the device (`persistent`), as its host was told it.
+pub fn Tester::browser_persistent(self : Tester, id : Int) -> Bool {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.persistent
+    Option::None => false
+  }
+}
+
+///|
+/// The partitions whose browsers' data its fake host keeps on the device now (`persistent`), in the order first kept.
+pub fn Tester::browser_kept(self : Tester) -> Array[String] {
+  self.fake.browser_kept.copy()
+}
+
+///|
+/// The partitions whose store kept on the device was deleted from it (`browser_drop_partition`: at once, or as the last
+/// browser of it closed), in the order deleted.
+pub fn Tester::browser_deleted(self : Tester) -> Array[String] {
+  self.fake.browser_deleted.copy()
+}
+
+///|
+/// Browser view `id`'s background as its host was last told it (0xRRGGBBAA; -1 none: its host's white).
+pub fn Tester::browser_background(self : Tester, id : Int) -> Int64 {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.background
+    Option::None => -1L
+  }
+}
+
+///|
+/// What browser view `id`'s host was told to find in its page, in order (view_tell 9: "f" or "b" then the query; ""
+/// the find ended).
+pub fn Tester::browser_finds(self : Tester, id : Int) -> Array[String] {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.finds.copy()
+    Option::None => []
+  }
+}
+
+///|
+/// How many times browser view `id`'s load was stopped (NativeView::stop_loading).
+pub fn Tester::browser_stops(self : Tester, id : Int) -> Int {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.stops
+    Option::None => 0
+  }
+}
+
+///|
+/// Whether browser view `id` was opened with its new windows told to the app (`open_tab`) and its hovered links told
+/// (`hover_url`), as its host was told them.
+pub fn Tester::browser_tells(self : Tester, id : Int) -> (Bool, Bool) {
+  match self.fake.browsers.get(id) {
+    Some(b) => (b.open_tab, b.hover)
+    Option::None => (false, false)
+  }
+}
+
+///|
+/// Browser view `id`'s host says `event` (view_site_next's JSON) as it is, whatever it is: what a host that went wrong
+/// might say, for the app's own checks of it to be tested.
+pub fn Tester::browser_says(self : Tester, id : Int, event : String) -> Unit {
+  fake_site_push(self.fake, id, event)
+  g().wants_frame = true
 }
