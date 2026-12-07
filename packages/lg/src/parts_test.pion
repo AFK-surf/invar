@@ -414,6 +414,38 @@ test "lg_liquid_toggle_and_segmented_hold_in_scroll_box_keeps_press_while_quick_
   debug_assert((sc.drawn_now() - at3).abs() > 10.0, "quick vertical swipe across segmented must still scroll list")
   debug_assert(sel.untracked() == 1, "quick scroll swipe over unselected segment C must cancel without selecting C")
   t.dispose()
+
+  // (d) Slow tap (>= 150ms hold in place, including 250ms and 300ms near-end spring windows) and
+  //     drag-then-pause-300ms release must never strand the lens in pressing() == true.
+  for hold_ms in [160.0, 250.0, 300.0, 400.0] {
+    let seg_sel = signals::signal(0)
+    let dd_slow = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=1.0)
+    let ts = lg_case(fn(p) {
+      let _ = liquid_segmented_node(p, fn() { ["A", "B", "C"] }, fn() { seg_sel.get() }, fn(i) { seg_sel.set(i) }, width=240.0, drag=dd_slow)
+    })
+    let d_seg = match ts.drawn_by_name("Segmented Control") {
+      Some(d) => d
+      None => { debug_assert(false, "slow tap segmented control must be drawn"); ts.dispose(); return }
+    }
+    let sx = d_seg.x + d_seg.w * (5.0 / 6.0)
+    let sy = d_seg.y + d_seg.h / 2.0
+    ts.press_at(sx, sy)
+    ts.run_shown(hold_ms)
+    ts.release(sx, sy)
+    ts.run_shown(3000.0)
+    debug_assert(seg_sel.untracked() == 2, "slow tap on segment C must select C")
+    debug_assert(!dd_slow.pressing() && dd_slow.pressed_now() < 0.001, "slow tap must release lens completely")
+    // Also exercise settle_to (dragged) at the exact near-end window (pause 300ms after reaching A then release).
+    let ax = d_seg.x + d_seg.w * (1.0 / 6.0)
+    ts.press_at(sx, sy)
+    ts.move_to(ax, sy)
+    ts.run_shown(hold_ms)
+    ts.release(ax, sy)
+    ts.run_shown(3000.0)
+    debug_assert(seg_sel.untracked() == 0, "drag-and-pause to segment A must select A")
+    debug_assert(!dd_slow.pressing() && dd_slow.pressed_now() < 0.001, "drag-and-pause release must not strand lens")
+    ts.dispose()
+  }
 }
 
 test "lg_liquid_slider_keys_drag_and_track_tap" {

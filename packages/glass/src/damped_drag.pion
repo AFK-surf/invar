@@ -473,6 +473,9 @@ pub fn DampedDrag::release(self : DampedDrag, within_frac? : Double, relative_tr
   while t < end && !near(t) {
     t += 1.0
   }
+  if t > end {
+    t = end
+  }
   self.letting_go_scheduled += 1
   let stop = n.at_moment(t, fn() {
     self.letting_go.v = Option::None
