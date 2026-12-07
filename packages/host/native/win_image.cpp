@@ -42,6 +42,15 @@ struct Image {
   ID3D11ShaderResourceView *srv;
   uint64_t dev_gen;  // D3D11 device generation on which `srv` was created
   int untold;  // decoded (or failed), not yet told to the app (mb_images_tell)
+  int max_px;
+  wchar_t *src;
+  uint8_t *data;
+  size_t len;
+  Pdf *pdf;
+  int page;
+  int needs_reload;  // set on D3D11 device loss; re-queued on mb_image_device_restored()
+  int freed;
+  uint64_t reload_epoch;
 };
 
 struct Job {
@@ -51,11 +60,15 @@ struct Job {
   size_t len;
   Pdf *pdf;  // or a PDF's page (held while it is drawn)
   int page;
+  uint64_t reload_epoch;
+  uint64_t start_dev_gen;
 };
 
 static ID3D11ShaderResourceView *pdf_draw(IWICImagingFactory *wic, Pdf *p, int page, int max_px, int *w, int *h,
                                           int *ow, int *oh, uint64_t *dev_gen_out);
+static void pdf_addref(Pdf *p);
 static void pdf_let_go(Pdf *p);
+static VOID CALLBACK work(PTP_CALLBACK_INSTANCE, void *arg);
 
 // by id (ids are not reused); the UI thread grows it, workers fill entries in
 static Image *imgs;
@@ -84,34 +97,98 @@ static void setup(void) {
   log_times = b && atoi(b) != 0;
 }
 
-static void finish(int id, int state, int w, int h, int ow, int oh, ID3D11ShaderResourceView *srv, uint64_t dev_gen) {
-  if (srv && dev_gen != mb_render_device_gen()) {
-    srv->Release();
-    srv = NULL;
-    state = -1;
-    w = h = ow = oh = 0;
+static Job *clone_reload_job_locked(int id, Image *im) {
+  if (!im || im->freed || (!im->src && !im->data && !im->pdf)) return NULL;
+  Job *j = (Job *)calloc(1, sizeof(Job));
+  if (!j) return NULL;
+  j->id = id;
+  j->max_px = im->max_px;
+  j->page = im->page;
+  j->reload_epoch = ++im->reload_epoch;
+  j->start_dev_gen = mb_render_device_gen();
+  if (im->src) {
+    size_t n = wcslen(im->src);
+    j->src = (wchar_t *)malloc((n + 1) * sizeof(wchar_t));
+    if (!j->src) {
+      free(j);
+      return NULL;
+    }
+    memcpy(j->src, im->src, (n + 1) * sizeof(wchar_t));
+  } else if (im->data) {
+    j->len = im->len;
+    j->data = (uint8_t *)malloc(im->len ? im->len : 1);
+    if (!j->data) {
+      free(j);
+      return NULL;
+    }
+    if (im->len) memcpy(j->data, im->data, im->len);
+  } else if (im->pdf) {
+    pdf_addref(im->pdf);
+    j->pdf = im->pdf;
   }
+  im->needs_reload = 0;
+  im->state = 0;
+  return j;
+}
+
+static void finish(int id, int state, int w, int h, int ow, int oh, ID3D11ShaderResourceView *srv, uint64_t dev_gen,
+                   uint64_t job_epoch, uint64_t start_dev_gen) {
+  Job *retry = NULL;
+  int wake = 0;
   EnterCriticalSection(&lock);
-  Image *im = &imgs[id];
-  if (im->state == 0) {
-    if (srv && dev_gen != mb_render_device_gen()) {
-      state = -1;
-      w = h = ow = oh = 0;
-      *im = {state, w, h, ow, oh, NULL, 0, 1};
+  Image *im = (id > 0 && id < nimgs) ? &imgs[id] : NULL;
+  if (im && !im->freed && im->reload_epoch == job_epoch && im->state == 0) {
+    uint64_t cur_gen = mb_render_device_gen();
+    ID3D11Device *live = NULL;
+    int device_mismatch = 0;
+    if (srv && dev_gen != cur_gen) {
+      device_mismatch = 1;
+    } else if (!srv) {
+      live = (ID3D11Device *)mb_render_device_acquire(NULL);
+      // Only defer/retry a failed decode if the device actually changed or is currently torn down (not corrupt input).
+      if (!live || cur_gen != start_dev_gen) device_mismatch = 1;
+    }
+    if (device_mismatch && (im->src || im->data || im->pdf)) {
+      im->needs_reload = 1;
+      if (!live && srv) live = (ID3D11Device *)mb_render_device_acquire(NULL);
+      if (live) retry = clone_reload_job_locked(id, im);
     } else {
-      *im = {state, w, h, ow, oh, srv, dev_gen, 1};
+      im->state = state;
+      im->w = w;
+      im->h = h;
+      im->ow = ow;
+      im->oh = oh;
+      im->srv = srv;
+      im->dev_gen = dev_gen;
+      im->untold = 1;
+      im->needs_reload = 0;
       if (state == 1) InterlockedIncrement64(&g_image_gen);
       srv = NULL;
+      if (ndone >= done_cap) {
+        done_cap = done_cap ? done_cap * 2 : 64;
+        done_ids = (int *)realloc(done_ids, (size_t)done_cap * sizeof *done_ids);
+      }
+      if (done_ids) done_ids[ndone++] = id;
+      wake = 1;
     }
-    if (ndone >= done_cap) {
-      done_cap = done_cap ? done_cap * 2 : 64;
-      done_ids = (int *)realloc(done_ids, (size_t)done_cap * sizeof *done_ids);
-    }
-    done_ids[ndone++] = id;
+    if (live) live->Release();
   }
   LeaveCriticalSection(&lock);
-  if (srv) srv->Release();  // freed or device lost meanwhile
-  mb_app_wake();
+  if (srv) srv->Release();  // freed or superseded by device rebuild meanwhile
+  if (retry) {
+    if (!TrySubmitThreadpoolCallback(work, retry, &pool_env)) {
+      uint64_t ep = retry->reload_epoch;
+      uint64_t sgen = retry->start_dev_gen;
+      int rid = retry->id;
+      if (retry->pdf) pdf_let_go(retry->pdf);
+      free(retry->src);
+      free(retry->data);
+      free(retry);
+      finish(rid, -1, 0, 0, 0, 0, NULL, 0, ep, sgen);
+    }
+    return;
+  }
+  if (wake) mb_app_wake();
 }
 
 static UINT16 orientation(IWICBitmapFrameDecode *frame) {
@@ -400,7 +477,7 @@ static void CALLBACK work(PTP_CALLBACK_INSTANCE inst, void *arg) {
             (t1.QuadPart - t0.QuadPart) * 1000.0 / f.QuadPart, j->src ? j->src : L"(bytes)");
     fflush(stdout);
   }
-  finish(j->id, srv ? 1 : -1, w, h, ow, oh, srv, dev_gen);
+  finish(j->id, srv ? 1 : -1, w, h, ow, oh, srv, dev_gen, j->reload_epoch, j->start_dev_gen);
   if (j->pdf) pdf_let_go(j->pdf);
   free(j->src);
   free(j->data);
@@ -409,6 +486,22 @@ static void CALLBACK work(PTP_CALLBACK_INSTANCE inst, void *arg) {
 
 static int start(Job *j) {
   setup();
+  wchar_t *saved_src = NULL;
+  uint8_t *saved_data = NULL;
+  size_t saved_len = 0;
+  Pdf *saved_pdf = NULL;
+  if (j->src) {
+    size_t n = wcslen(j->src);
+    saved_src = (wchar_t *)malloc((n + 1) * sizeof(wchar_t));
+    if (saved_src) memcpy(saved_src, j->src, (n + 1) * sizeof(wchar_t));
+  } else if (j->data) {
+    saved_len = j->len;
+    saved_data = (uint8_t *)malloc(j->len ? j->len : 1);
+    if (saved_data && j->len) memcpy(saved_data, j->data, j->len);
+  } else if (j->pdf) {
+    pdf_addref(j->pdf);
+    saved_pdf = j->pdf;
+  }
   EnterCriticalSection(&lock);
   if (nimgs == 0) nimgs = 1;  // 0 is no image
   if (nimgs >= img_cap) {
@@ -416,10 +509,19 @@ static int start(Job *j) {
     imgs = (Image *)realloc(imgs, (size_t)img_cap * sizeof *imgs);
   }
   j->id = nimgs++;
+  j->reload_epoch = 1;
+  j->start_dev_gen = mb_render_device_gen();
   imgs[j->id] = {};
+  imgs[j->id].max_px = j->max_px;
+  imgs[j->id].src = saved_src;
+  imgs[j->id].data = saved_data;
+  imgs[j->id].len = saved_len;
+  imgs[j->id].pdf = saved_pdf;
+  imgs[j->id].page = j->page;
+  imgs[j->id].reload_epoch = 1;
   LeaveCriticalSection(&lock);
   if (!TrySubmitThreadpoolCallback(work, j, &pool_env)) {
-    finish(j->id, -1, 0, 0, 0, 0, NULL, 0);
+    finish(j->id, -1, 0, 0, 0, 0, NULL, 0, j->reload_epoch, j->start_dev_gen);
     int id = j->id;
     if (j->pdf) pdf_let_go(j->pdf);
     free(j->src);
@@ -473,11 +575,21 @@ void mb_host_image_free(int32_t id) {
   if (id <= 0 || id >= nimgs) return;
   EnterCriticalSection(&lock);
   ID3D11ShaderResourceView *srv = imgs[id].srv;
-  imgs[id] = {-1};
+  wchar_t *src = imgs[id].src;
+  uint8_t *data = imgs[id].data;
+  Pdf *pdf = imgs[id].pdf;
+  uint64_t next_ep = imgs[id].reload_epoch + 1;
+  imgs[id] = {};
+  imgs[id].state = -1;
+  imgs[id].freed = 1;
+  imgs[id].reload_epoch = next_ep;
   InterlockedIncrement64(&g_image_gen);
   InterlockedIncrement64(&g_image_free_gen);
   LeaveCriticalSection(&lock);
   if (srv) srv->Release();
+  free(src);
+  free(data);
+  if (pdf) pdf_let_go(pdf);
 }
 
 // A ready image's pixels read back from its texture through a staging copy (premultiplied BGRA there: RGBA here),
@@ -809,6 +921,10 @@ static Pdf **pdfs;
 static int npdfs, pdf_cap;
 static SRWLOCK pdfs_lock = SRWLOCK_INIT;
 
+static void pdf_addref(Pdf *p) {
+  if (p) InterlockedIncrement(&p->refs);
+}
+
 static void pdf_let_go(Pdf *p) {
   if (InterlockedDecrement(&p->refs) != 0) return;
   if (p->doc) p->doc->Release();
@@ -996,6 +1112,8 @@ void mb_image_device_lost(void) {
   int ndrop = 0, drop_cap = 0;
   EnterCriticalSection(&lock);
   for (int i = 1; i < nimgs; i++) {
+    if (imgs[i].freed) continue;
+    int had_srv = imgs[i].srv != NULL;
     if (imgs[i].srv) {
       if (ndrop >= drop_cap) {
         drop_cap = drop_cap ? drop_cap * 2 : 64;
@@ -1007,8 +1125,18 @@ void mb_image_device_lost(void) {
       else imgs[i].srv->Release();
       imgs[i].srv = NULL;
       imgs[i].dev_gen = 0;
+    }
+    int can_reload = (imgs[i].src || imgs[i].data || imgs[i].pdf) ? 1 : 0;
+    if ((had_srv || imgs[i].state == 0) && can_reload) {
+      // Keep the slot reloadable instead of permanently failing it; mb_image_device_restored() re-decodes onto the
+      // new D3D11 device and notifies the app once ready (matching Web host context-restore semantics).
+      imgs[i].state = 0;
+      imgs[i].needs_reload = 1;
+      imgs[i].reload_epoch++;
+    } else if (had_srv) {
       imgs[i].state = -1;
       imgs[i].untold = 1;
+      imgs[i].reload_epoch++;
       if (ndone >= done_cap) {
         done_cap = done_cap ? done_cap * 2 : 64;
         done_ids = (int *)realloc(done_ids, (size_t)done_cap * sizeof *done_ids);
@@ -1021,6 +1149,47 @@ void mb_image_device_lost(void) {
   LeaveCriticalSection(&lock);
   for (int i = 0; i < ndrop; i++) drop[i]->Release();
   free(drop);
+}
+
+void mb_image_device_restored(void) {
+  if (!pool) return;
+  Job **jobs = NULL;
+  int njobs = 0, job_cap = 0;
+  EnterCriticalSection(&lock);
+  for (int i = 1; i < nimgs; i++) {
+    if (imgs[i].freed || !imgs[i].needs_reload) continue;
+    Job *j = clone_reload_job_locked(i, &imgs[i]);
+    if (!j) continue;
+    if (njobs >= job_cap) {
+      job_cap = job_cap ? job_cap * 2 : 64;
+      Job **grown = (Job **)realloc(jobs, (size_t)job_cap * sizeof *jobs);
+      if (grown) jobs = grown;
+    }
+    if (jobs && njobs < job_cap) {
+      jobs[njobs++] = j;
+    } else {
+      if (j->pdf) pdf_let_go(j->pdf);
+      free(j->src);
+      free(j->data);
+      free(j);
+      imgs[i].needs_reload = 1;
+    }
+  }
+  LeaveCriticalSection(&lock);
+  for (int i = 0; i < njobs; i++) {
+    Job *j = jobs[i];
+    if (!TrySubmitThreadpoolCallback(work, j, &pool_env)) {
+      uint64_t ep = j->reload_epoch;
+      uint64_t sgen = j->start_dev_gen;
+      int id = j->id;
+      if (j->pdf) pdf_let_go(j->pdf);
+      free(j->src);
+      free(j->data);
+      free(j);
+      finish(id, -1, 0, 0, 0, 0, NULL, 0, ep, sgen);
+    }
+  }
+  free(jobs);
 }
 
 }  // extern "C"

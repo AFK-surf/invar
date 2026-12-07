@@ -95,12 +95,15 @@ static ID3D11Device *dev;
 static ID3D11DeviceContext *ctx;
 static SRWLOCK dev_lock = SRWLOCK_INIT;
 static volatile LONG64 g_device_gen = 0;
+static volatile LONG dev_dying = 0;
 static volatile LONG win_frames_dropped = 0;
 static uint32_t dev_rebuild_count = 0;
 static int dev_lost_streak = 0;
 static ULONGLONG dev_lost_until_ms = 0;
 static int is_offscreen_mode = 0;
+static int initial_device_is_warp = 0;
 static int dev_rebuilding = 0;
+static int device_lost_pending = 0;
 static ID3D11Query *finish_q;
 static ID3D11Device *finish_q_dev;
 
@@ -117,6 +120,36 @@ static uint64_t win_dev_backoff_ms(int streak) {
   int shift = streak > 5 ? 5 : streak - 1;
   uint64_t ms = 100ULL << shift;
   return ms > 2000ULL ? 2000ULL : ms;
+}
+
+// High-resolution short wait (avoids 15.6ms default Sleep granularity on Windows).
+static void win_sleep_short_ms(int ms) {
+  static HANDLE hi_timer;
+  if (ms <= 0) return;
+  if (!hi_timer) {
+    hi_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  }
+  if (hi_timer) {
+    LARGE_INTEGER due;
+    due.QuadPart = -(LONGLONG)ms * 10000LL;
+    if (SetWaitableTimer(hi_timer, &due, 0, NULL, NULL, FALSE)) {
+      WaitForSingleObject(hi_timer, (DWORD)(ms + 5));
+      return;
+    }
+  }
+  Sleep((DWORD)ms);
+}
+
+static double win_refresh_period_ms(void) {
+  DWM_TIMING_INFO ti = {};
+  ti.cbSize = sizeof ti;
+  LARGE_INTEGER freq = {};
+  if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0 &&
+      SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &ti)) && ti.qpcRefreshPeriod > 0) {
+    double ms = (double)ti.qpcRefreshPeriod * 1000.0 / (double)freq.QuadPart;
+    if (ms >= 2.0 && ms <= 50.0) return ms;
+  }
+  return 16.67;
 }
 
 static void win_device_teardown(void);
@@ -2976,12 +3009,24 @@ static int make_own_chain(HWND hwnd) {
 static bool make_pipeline(void);
 static void release_pipeline(void);
 
+static bool make_hardware_device(void) {
+  init_render_knobs();
+  if (video_support && SUCCEEDED(make_device(D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_VIDEO_SUPPORT))) return true;
+  return SUCCEEDED(make_device(D3D_DRIVER_TYPE_HARDWARE, 0));
+}
+
 // The device, with its video side where the GPU has one (a remote screen decoded and shown by the GPU, win_stream.cpp),
 // else without, else WARP's.
 static bool make_any_device(void) {
-  init_render_knobs();
-  if (video_support && SUCCEEDED(make_device(D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_VIDEO_SUPPORT))) return true;
-  return SUCCEEDED(make_device(D3D_DRIVER_TYPE_HARDWARE, 0)) || SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0));
+  if (make_hardware_device()) {
+    initial_device_is_warp = 0;
+    return true;
+  }
+  if (SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0))) {
+    initial_device_is_warp = 1;
+    return true;
+  }
+  return false;
 }
 
 // The device and its pipeline made as the program starts, on a thread of their own, while the window's thread runs the
@@ -3063,7 +3108,19 @@ int mb_render_init(void *hwnd) {
 // Window `wid` of the run beside the first (win_app.c win_open), its HWND made: its swap chain as the first's is (in the
 // composition, the views under it, where the first's is), nothing drawn in it yet. Window 0 put back in place after.
 int mb_render_open(int wid, void *hwnd) {
-  if (wid <= 0 || wid >= MB_WINS || !dev || !dxgi_factory) return 0;
+  if (wid <= 0 || wid >= MB_WINS) return 0;
+  if (!dev || !dxgi_factory) {
+    // During TDR recovery backoff, still register the window slot so win_device_rebuild() creates its swap chain.
+    if (dev_lost_streak > 0 || dev_lost_until_ms > 0) {
+      RenderWin *back = rw;
+      rw = &render_wins[wid];
+      render_win_fresh(rw);
+      target_hwnd = (HWND)hwnd;
+      rw = back;
+      return 1;
+    }
+    return 0;
+  }
   RenderWin *back = rw;
   rw = &render_wins[wid];
   render_win_fresh(rw);
@@ -3475,10 +3532,22 @@ static bool make_pipeline(void) {
 void *mb_render_device(void) { return dev; }
 void *mb_render_device_acquire(uint64_t *gen_out) {
   AcquireSRWLockShared(&dev_lock);
-  ID3D11Device *d = dev;
+  ID3D11Device *d = (!InterlockedCompareExchange(&dev_dying, 0, 0)) ? dev : NULL;
   if (d) d->AddRef();
   uint64_t gen = (uint64_t)InterlockedCompareExchange64(&g_device_gen, 0, 0);
   ReleaseSRWLockShared(&dev_lock);
+  if (gen_out) *gen_out = gen;
+  return d;
+}
+void *mb_render_device_and_context_acquire(void **ctx_out, uint64_t *gen_out) {
+  AcquireSRWLockShared(&dev_lock);
+  ID3D11Device *d = (!InterlockedCompareExchange(&dev_dying, 0, 0) && dev && ctx) ? dev : NULL;
+  ID3D11DeviceContext *c = d ? ctx : NULL;
+  if (d) d->AddRef();
+  if (c) c->AddRef();
+  uint64_t gen = (uint64_t)InterlockedCompareExchange64(&g_device_gen, 0, 0);
+  ReleaseSRWLockShared(&dev_lock);
+  if (ctx_out) *ctx_out = c;
   if (gen_out) *gen_out = gen;
   return d;
 }
@@ -6956,7 +7025,7 @@ static int ensure_vbuf(size_t room) {
   if (FAILED(hr_cb) || !vbuf) {
     vbuf = NULL;
     if (is_device_lost_hr(hr_cb)) {
-      win_handle_device_lost();
+      device_lost_pending = 1;
       return 0;
     }
     if (cap != room) {
@@ -6965,7 +7034,7 @@ static int ensure_vbuf(size_t room) {
       hr_cb = MB_WIN_CREATE_BUFFER(dev, &bd, NULL, &vbuf);
       if (FAILED(hr_cb) || !vbuf) {
         vbuf = NULL;
-        if (is_device_lost_hr(hr_cb)) win_handle_device_lost();
+        if (is_device_lost_hr(hr_cb)) device_lost_pending = 1;
         return 0;
       }
     } else {
@@ -7015,7 +7084,7 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
     vbuf->Release();
     vbuf = NULL;
     vbuf_cap = 0;
-    if (is_device_lost_hr(hr_map)) win_handle_device_lost();
+    if (is_device_lost_hr(hr_map)) device_lost_pending = 1;
     return 0;
   }
   float *f = (float *)m.pData;
@@ -7438,6 +7507,17 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   int measure_pres = rw_is_resizing(rw);
   if (measure_pres) last_present_ms_val = 0.0;
   int drawn = submit(inst, count, r, g, b, &n, parts, extra_damage, preconverted, preconverted_count);
+  if (device_lost_pending) {
+    device_lost_pending = 0;
+    InterlockedIncrement(&win_frames_dropped);
+    rw->last_presented = 0;
+    rw->shown_ok = 0;
+    rw->swap_needs_full = 1;
+    canvas_ok = 0;
+    win_handle_device_lost();
+    pace_owed = 0;
+    return 0;
+  }
   int streams = 0, has_images = 0;
   if (drawn) {
     for (int32_t i = 0; i < last_count; i++) {
@@ -7481,10 +7561,10 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   LARGE_INTEGER call_t0 = {}, call_t1 = {};
   QueryPerformanceCounter(&call_t0);
   HRESULT hr = S_OK;
-  for (int attempt = 0; attempt < 5; attempt++) {
+  for (int attempt = 0; attempt < 3; attempt++) {
     hr = use_p1 ? chain->Present1(sync_interval, pflags, &pp) : chain->Present(sync_interval, pflags);
-    if (hr != DXGI_ERROR_WAS_STILL_DRAWING || pflags == 0 || attempt == 4) break;
-    Sleep(4);
+    if (hr != DXGI_ERROR_WAS_STILL_DRAWING || pflags == 0 || attempt == 2) break;
+    win_sleep_short_ms(2);
   }
   QueryPerformanceCounter(&call_t1);
   double present_call_ms = pres_freq.QuadPart > 0
@@ -7501,11 +7581,30 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
     return 0;
   }
   if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+    // The canvas already holds the fully encoded frame: keep `canvas_ok` intact and record its metadata with
+    // `swap_needs_full = 1` so `same_as_shown` does not skip the retry frame, while the retry avoids re-encoding
+    // glass/blur under GPU saturation and simply blits + presents the retained canvas.
     InterlockedIncrement(&win_frames_dropped);
     rw->last_presented = 0;
-    rw->shown_ok = 0;
     rw->swap_needs_full = 1;
-    canvas_ok = 0;
+    if (canvas_ok) {
+      rw->shown_ok = 1;
+      rw->shown_streams = streams;
+      rw->shown_has_images = has_images;
+      rw->shown_w = vw;
+      rw->shown_h = vh;
+      rw->shown_scale = vscale;
+      rw->shown_fb_w = fb_w;
+      rw->shown_fb_h = fb_h;
+      rw->shown_clear = rw->clear;
+      rw->shown_light = light_now;
+      rw->shown_atlas_gen = atl_gen;
+      rw->shown_atlas_overwrite_seq = atl_overwrite;
+      rw->shown_image_gen = img_gen;
+      rw->shown_image_free_seq = img_free;
+    } else {
+      rw->shown_ok = 0;
+    }
     pace_owed = 0;
     mb_host_wake_after(16.0);
     return 0;
@@ -7538,7 +7637,7 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
     rw->shown_ok = 0;
     rw->swap_needs_full = 1;
   }
-  if (present_call_ms >= 20.0) {
+  if (present_call_ms >= win_refresh_period_ms()) {
     // Already blocked >= 1 refresh period inside Present: skip piling an extra DwmFlush on top.
     pace_owed = 0;
   } else {
@@ -7577,7 +7676,19 @@ int mb_render_adaptive_step(int wid) {
     return -1;
   }
   if (!vbuf && !fill_vbuf(last_inst, last_count, last_bg)) {
+    int lost = device_lost_pending;
+    device_lost_pending = 0;
     rw->last_presented = 0;
+    if (lost) {
+      InterlockedIncrement(&win_frames_dropped);
+      rw->shown_ok = 0;
+      rw->swap_needs_full = 1;
+      canvas_ok = 0;
+      rw = back;
+      win_handle_device_lost();
+      pace_owed = 0;
+      return 0;
+    }
     rw = back;
     return 0;
   }
@@ -7629,10 +7740,10 @@ int mb_render_adaptive_step(int wid) {
     pp.DirtyRectsCount = (UINT)np;
     pp.pDirtyRects = dr;
   }
-  for (int attempt = 0; attempt < 5; attempt++) {
+  for (int attempt = 0; attempt < 3; attempt++) {
     hr = use_p1 ? chain->Present1(sync_interval, pflags, &pp) : chain->Present(sync_interval, pflags);
-    if (hr != DXGI_ERROR_WAS_STILL_DRAWING || pflags == 0 || attempt == 4) break;
-    Sleep(4);
+    if (hr != DXGI_ERROR_WAS_STILL_DRAWING || pflags == 0 || attempt == 2) break;
+    win_sleep_short_ms(2);
   }
   if (is_device_lost_hr(hr)) {
     InterlockedIncrement(&win_frames_dropped);
@@ -7640,17 +7751,16 @@ int mb_render_adaptive_step(int wid) {
     rw->shown_ok = 0;
     rw->swap_needs_full = 1;
     canvas_ok = 0;
+    rw = back;
     win_handle_device_lost();
     pace_owed = 0;
-    rw = back;
     return 0;
   }
   if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+    // Keep canvas_ok intact on WAS_STILL_DRAWING so the retry presents without re-encoding glass/blur.
     InterlockedIncrement(&win_frames_dropped);
     rw->last_presented = 0;
-    rw->shown_ok = 0;
     rw->swap_needs_full = 1;
-    canvas_ok = 0;
     pace_owed = 0;
     mb_host_wake_after(16.0);
     rw = back;
@@ -7841,6 +7951,13 @@ extern "C" int mb_render_init_offscreen(double w, double h, double scale) {
 // per-window swap chains / DComp targets / canvases / vertex buffers, global DComp / DXGI factory, and ctx/dev)
 // while preserving each open window's HWND, logical dimensions, and cached instance buffers for immediate rebuild.
 static void win_device_teardown(void) {
+  // Bump generation and block new worker acquisitions FIRST so no worker thread can race with teardown and publish
+  // an SRV belonging to the dying device after mb_image_device_lost() / mb_stream_device_lost().
+  AcquireSRWLockExclusive(&dev_lock);
+  InterlockedExchange(&dev_dying, 1);
+  InterlockedIncrement64(&g_device_gen);
+  ReleaseSRWLockExclusive(&dev_lock);
+  mb_views_device_lost();
   mb_image_device_lost();
   mb_stream_device_lost();
   mb_atlas_lost();
@@ -7906,7 +8023,7 @@ static void win_device_teardown(void) {
   ID3D11Device *old_dev = dev;
   ctx = NULL;
   dev = NULL;
-  InterlockedIncrement64(&g_device_gen);
+  InterlockedExchange(&dev_dying, 0);
   ReleaseSRWLockExclusive(&dev_lock);
   if (old_ctx) {
     old_ctx->ClearState();
@@ -7958,7 +8075,8 @@ static int win_device_rebuild(void) {
       rw = saved_rw;
     }
   } else {
-    if (make_any_device() && dev && ctx) {
+    bool made_dev = initial_device_is_warp ? SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0)) : make_hardware_device();
+    if (made_dev && dev && ctx) {
       IDXGIDevice1 *xdev = NULL;
       IDXGIAdapter *adapter = NULL;
       if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice1), (void **)&xdev)) && xdev) {
@@ -8011,6 +8129,9 @@ static int win_device_rebuild(void) {
   dev_lost_streak = 0;
   dev_lost_until_ms = 0;
   dev_rebuild_count++;
+  mb_views_device_restored();
+  mb_stream_device_restored();
+  mb_image_device_restored();
   mb_host_request_frame();
   return 1;
 }
@@ -8127,7 +8248,7 @@ static int fill_vbuf(const float *f, int32_t count, const float *bg) {
     vbuf->Release();
     vbuf = NULL;
     vbuf_cap = 0;
-    if (is_device_lost_hr(hr_map)) win_handle_device_lost();
+    if (is_device_lost_hr(hr_map)) device_lost_pending = 1;
     return 0;
   }
   float *dst = (float *)m.pData;
@@ -8514,22 +8635,28 @@ extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, doub
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    if (FAILED(dev->CreateTexture2D(&td, NULL, &L->t)) || !L->t) {
+    HRESULT hr_lt = dev->CreateTexture2D(&td, NULL, &L->t);
+    if (FAILED(hr_lt) || !L->t) {
       L->t = NULL;
+      if (is_device_lost_hr(hr_lt)) win_handle_device_lost();
       return 0;
     }
-    if (FAILED(dev->CreateRenderTargetView(L->t, NULL, &L->rt)) || !L->rt) {
+    HRESULT hr_lrt = dev->CreateRenderTargetView(L->t, NULL, &L->rt);
+    if (FAILED(hr_lrt) || !L->rt) {
       L->t->Release();
       L->t = NULL;
       L->rt = NULL;
+      if (is_device_lost_hr(hr_lrt)) win_handle_device_lost();
       return 0;
     }
-    if (FAILED(dev->CreateShaderResourceView(L->t, NULL, &L->srv)) || !L->srv) {
+    HRESULT hr_lsrv = dev->CreateShaderResourceView(L->t, NULL, &L->srv);
+    if (FAILED(hr_lsrv) || !L->srv) {
       L->rt->Release();
       L->t->Release();
       L->rt = NULL;
       L->t = NULL;
       L->srv = NULL;
+      if (is_device_lost_hr(hr_lsrv)) win_handle_device_lost();
       return 0;
     }
     L->pw = pw;
@@ -8562,8 +8689,16 @@ extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, doub
   vbuf = saved_vbuf;
   vbuf_cap = saved_vbuf_cap;
   free(lf);
-  if (rtv) ctx->OMSetRenderTargets(1, &rtv, NULL);
-  else ctx->OMSetRenderTargets(0, NULL, NULL);
+  if (device_lost_pending) {
+    device_lost_pending = 0;
+    ok = 0;
+    InterlockedIncrement(&win_frames_dropped);
+    win_handle_device_lost();
+  }
+  if (ctx) {
+    if (rtv) ctx->OMSetRenderTargets(1, &rtv, NULL);
+    else ctx->OMSetRenderTargets(0, NULL, NULL);
+  }
   if (ok) {
     slots_invalidate_layer(id);
     for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
@@ -8776,22 +8911,28 @@ extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    if (FAILED(dev->CreateTexture2D(&td, NULL, &L->t)) || !L->t) {
+    HRESULT hr_lt = dev->CreateTexture2D(&td, NULL, &L->t);
+    if (FAILED(hr_lt) || !L->t) {
       L->t = NULL;
+      if (is_device_lost_hr(hr_lt)) win_handle_device_lost();
       return 0;
     }
-    if (FAILED(dev->CreateRenderTargetView(L->t, NULL, &L->rt)) || !L->rt) {
+    HRESULT hr_lrt = dev->CreateRenderTargetView(L->t, NULL, &L->rt);
+    if (FAILED(hr_lrt) || !L->rt) {
       L->t->Release();
       L->t = NULL;
       L->rt = NULL;
+      if (is_device_lost_hr(hr_lrt)) win_handle_device_lost();
       return 0;
     }
-    if (FAILED(dev->CreateShaderResourceView(L->t, NULL, &L->srv)) || !L->srv) {
+    HRESULT hr_lsrv = dev->CreateShaderResourceView(L->t, NULL, &L->srv);
+    if (FAILED(hr_lsrv) || !L->srv) {
       L->rt->Release();
       L->t->Release();
       L->rt = NULL;
       L->t = NULL;
       L->srv = NULL;
+      if (is_device_lost_hr(hr_lsrv)) win_handle_device_lost();
       return 0;
     }
     L->pw = pw;

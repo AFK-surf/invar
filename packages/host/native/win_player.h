@@ -1844,6 +1844,35 @@ static void win_player_placed(View *v, double pw, double ph) {
   win_player_layer_transform(p);
 }
 
+// Releases dead D3D11/DComp objects on device loss (TDR) while keeping the Media Foundation engine & playback state.
+static void win_player_device_lost_global(void) {
+  win_player_dxgi_mgr.Reset();
+  win_player_dxgi_state = 0;
+}
+
+static void win_player_device_lost(View *v) {
+  WinPlayer *p = v ? v->player : NULL;
+  if (!p) return;
+  if (p->pic) {
+    p->pic->SetContent(NULL);
+    if (v->content) v->content->RemoveVisual(p->pic.Get());
+    p->pic.Reset();
+  }
+  p->chain.Reset();
+  p->chain_w = 0;
+  p->chain_h = 0;
+}
+
+static void win_player_device_restored(View *v) {
+  WinPlayer *p = v ? v->player : NULL;
+  if (!p || !v->content) return;
+  IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
+  if (dc && SUCCEEDED(dc->CreateVisual(&p->pic)) && p->pic) {
+    v->content->AddVisual(p->pic.Get(), FALSE, NULL);
+    win_player_layer_transform(p);
+  }
+}
+
 static void win_player_set_visible(View *v, bool vis) {
   WinPlayer *p = v ? v->player : NULL;
   if (!p) return;

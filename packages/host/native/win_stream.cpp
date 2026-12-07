@@ -104,6 +104,7 @@ struct Gpu {
   // value once what it drew of it is done (given back to be copied into again)
   ID3D11Texture2D *dtex;
   UINT64 drawn;
+  uint64_t dev_gen;
 };
 
 struct StreamFrame {
@@ -111,6 +112,7 @@ struct StreamFrame {
   int w, h;
   ID3D11ShaderResourceView *srv;  // BGRA (JPEG, a frame decoded in software), or
   Gpu gpu;                        // NV12 on the GPU (gpu.tex NULL: none)
+  uint64_t dev_gen;
 };
 
 // A piece of a stream's work: a JPEG frame, a config (an avcC, an hvcC or an av1C, the picture's size), an access unit
@@ -205,6 +207,8 @@ struct Stream {
   volatile LONG layered;
   // its frames on the GPU not made BGRA there (vp_failed): its decoder in software from the next key frame
   volatile LONG no_gpu;
+  // device lost / restored: restart the stream's decoder on the next frame (re-binding to the rebuilt device)
+  volatile LONG reset_decoder;
   // adaptive VSync-aligned jitter buffer for routed frames (UI thread only; lazily allocated)
   StreamPace *pace;
   HANDLE pace_thread;
@@ -383,6 +387,10 @@ static ID3D11VideoDevice *vdev;
 static ID3D11VideoContext *vctx;
 static IMFDXGIDeviceManager *dxgi_manager;
 static int mf_started;
+static volatile LONG video_reset_pending = 0;
+static uint64_t video_dev_gen = 0;
+static void h264_kept_drop(void);
+static void video_teardown_globals_if_idle(void);
 
 // The decoders' device (decoding, above): it, its context, its fence (a frame's copy done: `copied` its last value);
 // the renderer's context and fence (shared, opened there too: what it drew of a texture done: `drawn` its last value).
@@ -408,8 +416,15 @@ static void decoding_drop(void) {
 
 // A texture w × h for frames copied off the decoder: made on the decoders' device, shared, opened on the renderer's
 // (*dtex and *tex), as the video processor takes it in (a decoder's surface: what NVIDIA's takes) or else plain.
-static HRESULT shared_nv12(int w, int h, ID3D11Texture2D **dtex, ID3D11Texture2D **tex) {
-  ID3D11Device *dev = (ID3D11Device *)mb_render_device();
+static HRESULT shared_nv12(int w, int h, ID3D11Texture2D **dtex, ID3D11Texture2D **tex, uint64_t *gen_out) {
+  if (gen_out) *gen_out = 0;
+  uint64_t gen = 0;
+  ID3D11Device *dev = (ID3D11Device *)mb_render_device_acquire(&gen);
+  *dtex = *tex = NULL;
+  if (!dev || !ddev) {
+    if (dev) dev->Release();
+    return E_FAIL;
+  }
   D3D11_TEXTURE2D_DESC td = {};
   td.Width = (UINT)w;
   td.Height = (UINT)h;
@@ -419,7 +434,6 @@ static HRESULT shared_nv12(int w, int h, ID3D11Texture2D **dtex, ID3D11Texture2D
   td.Usage = D3D11_USAGE_DEFAULT;
   td.BindFlags = D3D11_BIND_DECODER;
   td.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
-  *dtex = *tex = NULL;
   HRESULT hr = ddev->CreateTexture2D(&td, NULL, dtex);
   if (FAILED(hr)) {
     td.BindFlags = 0;
@@ -431,10 +445,13 @@ static HRESULT shared_nv12(int w, int h, ID3D11Texture2D **dtex, ID3D11Texture2D
   if (SUCCEEDED(hr)) hr = r->GetSharedHandle(&handle);
   if (SUCCEEDED(hr)) hr = dev->OpenSharedResource(handle, IID_PPV_ARGS(tex));
   if (r) r->Release();
+  dev->Release();
   if (FAILED(hr)) {
     if (*dtex) (*dtex)->Release();
     if (*tex) (*tex)->Release();
     *dtex = *tex = NULL;
+  } else if (gen_out) {
+    *gen_out = gen;
   }
   return hr;
 }
@@ -470,7 +487,7 @@ static void decoding_device(ID3D11Device *dev, ID3D11DeviceContext *ctx) {
   if (SUCCEEDED(hr)) hr = ddev5->OpenSharedFence(handle, IID_PPV_ARGS(&drawn_fence_d));
   if (SUCCEEDED(hr)) {
     ID3D11Texture2D *a = NULL, *b = NULL;
-    hr = shared_nv12(64, 64, &a, &b);
+    hr = shared_nv12(64, 64, &a, &b, NULL);
     if (a) a->Release();
     if (b) b->Release();
   }
@@ -489,7 +506,12 @@ static void decoding_device(ID3D11Device *dev, ID3D11DeviceContext *ctx) {
 }
 
 static int video_here(void) {
-  if (video_state) return video_state > 0;
+  video_teardown_globals_if_idle();
+  if (InterlockedCompareExchange(&video_reset_pending, 0, 0)) return 0;
+  if (video_state) {
+    if (video_state > 0 && video_dev_gen != mb_render_device_gen()) return 0;
+    return video_state > 0;
+  }
   ID3D11Device *dev = (ID3D11Device *)mb_render_device();
   ID3D11DeviceContext *ctx = (ID3D11DeviceContext *)mb_render_context();
   // (no device yet: asked again later)
@@ -519,6 +541,7 @@ static int video_here(void) {
     if (dxgi_manager) dxgi_manager->Release();
     dxgi_manager = NULL;
   }
+  video_dev_gen = mb_render_device_gen();
   video_state = 1;
   fprintf(stdout, "win: streams: on the GPU (its decoders %s)\n",
           !dxgi_manager ? "not: no device manager" : ddev ? "too, on a device of their own" : "too");
@@ -584,7 +607,7 @@ static Gpu gpu_take(Stream *s, int w, int h) {
   g.w = w;
   g.h = h;
   if (ddev) {
-    shared_nv12(w, h, &g.dtex, &g.tex);
+    shared_nv12(w, h, &g.dtex, &g.tex, &g.dev_gen);
     return g;
   }
   D3D11_TEXTURE2D_DESC td = {};
@@ -596,11 +619,15 @@ static Gpu gpu_take(Stream *s, int w, int h) {
   td.Usage = D3D11_USAGE_DEFAULT;
   // (as a decoder's surface: what the video processor takes in, which one bound for shaders alone is not, NVIDIA's)
   td.BindFlags = D3D11_BIND_DECODER;
-  ID3D11Device *dev = (ID3D11Device *)mb_render_device();
+  uint64_t gen = 0;
+  ID3D11Device *dev = (ID3D11Device *)mb_render_device_acquire(&gen);
+  if (!dev) return g;
   if (FAILED(dev->CreateTexture2D(&td, NULL, &g.tex))) {
     td.BindFlags = 0;
     if (FAILED(dev->CreateTexture2D(&td, NULL, &g.tex))) g.tex = NULL;
   }
+  dev->Release();
+  g.dev_gen = g.tex ? gen : 0;
   g.w = w;
   g.h = h;
   return g;
@@ -609,13 +636,20 @@ static Gpu gpu_take(Stream *s, int w, int h) {
 // A texture it no longer shows, kept to be copied into again (a few), else let go.
 static void gpu_give(Stream *s, Gpu *g) {
   if (!g->tex) return;
+  if (InterlockedCompareExchange(&video_reset_pending, 0, 0) ||
+      (g->dev_gen != 0 && g->dev_gen != mb_render_device_gen())) {
+    gpu_drop(g);
+    return;
+  }
   if (g->dtex) {
     // (copied into again only once what the renderer drew of it is done: its fence's value now, sent to the GPU)
     AcquireSRWLockExclusive(&fence_lock);
-    g->drawn = ++drawn;
-    rctx4->Signal(drawn_fence, g->drawn);
+    if (rctx4 && drawn_fence) {
+      g->drawn = ++drawn;
+      rctx4->Signal(drawn_fence, g->drawn);
+      rctx4->Flush();
+    }
     ReleaseSRWLockExclusive(&fence_lock);
-    rctx4->Flush();
   }
   EnterCriticalSection(&lock);
   int kept = !s->closed && s->npool < POOL;
@@ -683,7 +717,8 @@ static void let_go(Stream *s, double ts, uint64_t route, int hidden = 0) {
 
 // A frame decoded (srv or gpu its picture: neither, one that was not) kept till it is shown, and said: "f TS W H", or
 // "d TS".
-static void say_decoded(Stream *s, double ts, int w, int h, ID3D11ShaderResourceView *srv, Gpu *gpu) {
+static void say_decoded(Stream *s, double ts, int w, int h, ID3D11ShaderResourceView *srv, Gpu *gpu,
+                        uint64_t srv_gen = 0) {
   char tt[40], e[96];
   num(tt, sizeof tt, ts);
   int has = srv || (gpu && gpu->tex);
@@ -698,6 +733,7 @@ static void say_decoded(Stream *s, double ts, int w, int h, ID3D11ShaderResource
     f.w = w;
     f.h = h;
     f.srv = srv;
+    f.dev_gen = srv_gen;
     if (gpu) f.gpu = *gpu;
     s->decoded[s->ndecoded++] = f;
     snprintf(e, sizeof e, "f %s %d %d", tt, w, h);
@@ -714,7 +750,8 @@ static void say_decoded(Stream *s, double ts, int w, int h, ID3D11ShaderResource
 }
 
 // Premultiplied BGRA pixels, w × h, in a texture: its view (NULL: none made)
-static ID3D11ShaderResourceView *texture_of(const uint8_t *px, UINT w, UINT h) {
+static ID3D11ShaderResourceView *texture_of(const uint8_t *px, UINT w, UINT h, uint64_t *gen_out = NULL) {
+  if (gen_out) *gen_out = 0;
   D3D11_TEXTURE2D_DESC td = {};
   td.Width = w;
   td.Height = h;
@@ -724,12 +761,15 @@ static ID3D11ShaderResourceView *texture_of(const uint8_t *px, UINT w, UINT h) {
   td.Usage = D3D11_USAGE_IMMUTABLE;
   td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
   D3D11_SUBRESOURCE_DATA init = {px, w * 4, 0};
-  ID3D11Device *dev = (ID3D11Device *)mb_render_device();
+  uint64_t gen = 0;
+  ID3D11Device *dev = (ID3D11Device *)mb_render_device_acquire(&gen);
   if (!dev) return NULL;
   ID3D11Texture2D *tex = NULL;
   ID3D11ShaderResourceView *srv = NULL;
   if (FAILED(dev->CreateTexture2D(&td, &init, &tex)) || FAILED(dev->CreateShaderResourceView(tex, NULL, &srv))) srv = NULL;
   if (tex) tex->Release();
+  dev->Release();
+  if (srv && gen_out) *gen_out = gen;
   return srv;
 }
 
@@ -771,9 +811,9 @@ done:
 }
 
 // A JPEG's pixels as premultiplied BGRA in a texture: its view, NULL when it does not decode.
-static ID3D11ShaderResourceView *decode_jpeg(const uint8_t *data, size_t len, int *w, int *h) {
+static ID3D11ShaderResourceView *decode_jpeg(const uint8_t *data, size_t len, int *w, int *h, uint64_t *gen_out) {
   uint8_t *px = bgra_of_image(data, len, w, h);
-  ID3D11ShaderResourceView *srv = px ? texture_of(px, (UINT)*w, (UINT)*h) : NULL;
+  ID3D11ShaderResourceView *srv = px ? texture_of(px, (UINT)*w, (UINT)*h, gen_out) : NULL;
   free(px);
   return srv;
 }
@@ -1088,7 +1128,7 @@ static void direct_shown(void *arg) {
 
 // (the stream's work) a frame of route decoded: to the window's thread, to be paced and shown there
 static void direct_decoded(Stream *s, double ts, int w, int h, ID3D11ShaderResourceView *srv, Gpu *gpu, uint64_t route,
-                           uint64_t route_gen, double arrived_ms) {
+                           uint64_t route_gen, double arrived_ms, uint64_t srv_gen = 0) {
   if (!srv && !(gpu && gpu->tex)) return route_acked_wait(route, ts, 0);
   Direct *x = (Direct *)calloc(1, sizeof(Direct));
   if (!x) {
@@ -1105,6 +1145,7 @@ static void direct_decoded(Stream *s, double ts, int w, int h, ID3D11ShaderResou
   x->f.w = w;
   x->f.h = h;
   x->f.srv = srv;
+  x->f.dev_gen = srv_gen;
   if (gpu) x->f.gpu = *gpu;
   if (!mb_app_call(direct_shown, x)) {
     if (x->f.srv) x->f.srv->Release();
@@ -1188,12 +1229,27 @@ static int h264_kept_take(H264 *d, UINT32 w, UINT32 h) {
   return got;
 }
 
-static void h264_stop(H264 *d) {
-  if (d->dec && d->gpu && d->streaming) h264_keep(d);
-  else if (d->dec) d->dec->Release();
+static void h264_kept_drop(void) {
+  IMFTransform *drop[H264_KEPT];
+  int ndrop = 0;
+  AcquireSRWLockExclusive(&h264_kept_lock);
+  for (int i = 0; i < h264_nkept; i++) drop[ndrop++] = h264_kept[i].dec;
+  h264_nkept = 0;
+  ReleaseSRWLockExclusive(&h264_kept_lock);
+  for (int i = 0; i < ndrop; i++) {
+    if (drop[i]) drop[i]->Release();
+  }
+}
+
+static void h264_stop(H264 *d, int allow_keep = 1) {
+  if (allow_keep && !InterlockedCompareExchange(&video_reset_pending, 0, 0) && d->dec && d->gpu && d->streaming) {
+    h264_keep(d);
+  } else if (d->dec) {
+    d->dec->Release();
+  }
   d->dec = NULL;
-  d->streaming = 0;
   d->gpu = 0;
+  d->streaming = 0;
 }
 
 static void h264_free(Stream *s) {
@@ -1345,7 +1401,8 @@ static int h264_start(Stream *s, UINT32 w, UINT32 h) {
     if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) return 0;
     mf_started = 1;
   }
-  if (!InterlockedCompareExchange(&s->no_gpu, 0, 0) && h264_kept_take(d, w, h)) {
+  if (!InterlockedCompareExchange(&video_reset_pending, 0, 0) &&
+      !InterlockedCompareExchange(&s->no_gpu, 0, 0) && h264_kept_take(d, w, h)) {
     d->gpu = d->streaming = 1;
     fprintf(stdout, "win: stream %d: %s %ux%u decoded on the GPU (a decoder kept)\n", s->id, codec_name(d->codec), w,
             h);
@@ -1366,7 +1423,8 @@ static int h264_start(Stream *s, UINT32 w, UINT32 h) {
     at->SetUINT32(MF_LOW_LATENCY, TRUE);
     // on the GPU: its frames Direct3D surfaces, copied off by the GPU (h264_drain)
     UINT32 aware = 0;
-    if (video_state > 0 && dxgi_manager && !InterlockedCompareExchange(&s->no_gpu, 0, 0) &&
+    if (!InterlockedCompareExchange(&video_reset_pending, 0, 0) &&
+        video_state > 0 && dxgi_manager && !InterlockedCompareExchange(&s->no_gpu, 0, 0) &&
         SUCCEEDED(at->GetUINT32(MF_SA_D3D11_AWARE, &aware)) && aware &&
         SUCCEEDED(d->dec->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, (ULONG_PTR)dxgi_manager)))
       d->gpu = 1;
@@ -1419,7 +1477,7 @@ static void h264_broken(Stream *s, HRESULT hr) {
 
 // NV12 (its rows `stride` bytes apart, `rows` of them before the chroma's) into BGRA as its colours say: BT.709 or
 // BT.601, video range (16-235, 16-240) or full; a texture's view (NULL: none made)
-static ID3D11ShaderResourceView *bgra_of_nv12(H264 *d, const uint8_t *nv12, size_t len) {
+static ID3D11ShaderResourceView *bgra_of_nv12(H264 *d, const uint8_t *nv12, size_t len, uint64_t *gen_out) {
   UINT32 w = d->w, h = d->h, rows = d->rows;
   if (!rows || len < (size_t)rows * 3 / 2) return NULL;
   size_t stride = len * 2 / ((size_t)rows * 3);
@@ -1443,7 +1501,7 @@ static ID3D11ShaderResourceView *bgra_of_nv12(H264 *d, const uint8_t *nv12, size
       o += 4;
     }
   }
-  ID3D11ShaderResourceView *srv = texture_of(px, w, h);
+  ID3D11ShaderResourceView *srv = texture_of(px, w, h, gen_out);
   free(px);
   return srv;
 }
@@ -1489,10 +1547,19 @@ static Gpu gpu_copy_off(Stream *s, H264 *d, IMFSample *smp) {
       g.bt601 = d->bt601;
       g.full = d->full;
     } else if (g.tex) {
-      D3D11_BOX box = {0, 0, 0, (UINT)w, (UINT)h, 1};
-      ((ID3D11DeviceContext *)mb_render_context())->CopySubresourceRegion(g.tex, 0, 0, 0, 0, src, sub, &box);
-      g.bt601 = d->bt601;
-      g.full = d->full;
+      ID3D11DeviceContext *rctx = NULL;
+      uint64_t rgen = 0;
+      ID3D11Device *rdev = (ID3D11Device *)mb_render_device_and_context_acquire((void **)&rctx, &rgen);
+      if (rdev && rctx && (g.dev_gen == 0 || g.dev_gen == rgen)) {
+        D3D11_BOX box = {0, 0, 0, (UINT)w, (UINT)h, 1};
+        rctx->CopySubresourceRegion(g.tex, 0, 0, 0, 0, src, sub, &box);
+        g.bt601 = d->bt601;
+        g.full = d->full;
+      } else {
+        gpu_drop(&g);
+      }
+      if (rctx) rctx->Release();
+      if (rdev) rdev->Release();
     }
   }
   if (src) src->Release();
@@ -1560,6 +1627,7 @@ static void h264_drain(Stream *s) {
       continue;
     }
     ID3D11ShaderResourceView *srv = NULL;
+    uint64_t srv_gen = 0;
     Gpu gpu = {};
     if (ts >= 0 && d->gpu) {
       gpu = gpu_copy_off(s, d, o.pSample);
@@ -1568,7 +1636,7 @@ static void h264_drain(Stream *s) {
       BYTE *px = NULL;
       DWORD len = 0;
       if (SUCCEEDED(o.pSample->ConvertToContiguousBuffer(&cb)) && SUCCEEDED(cb->Lock(&px, NULL, &len))) {
-        srv = bgra_of_nv12(d, px, len);
+        srv = bgra_of_nv12(d, px, len, &srv_gen);
         cb->Unlock();
       }
       if (cb) cb->Release();
@@ -1576,10 +1644,10 @@ static void h264_drain(Stream *s) {
     o.pSample->Release();
     if (ts < 0) continue;
     if (route) {
-      direct_decoded(s, ts, (int)d->w, (int)d->h, srv, gpu.tex ? &gpu : NULL, route, route_gen, arrived_ms);
+      direct_decoded(s, ts, (int)d->w, (int)d->h, srv, gpu.tex ? &gpu : NULL, route, route_gen, arrived_ms, srv_gen);
       continue;
     }
-    say_decoded(s, ts, (int)d->w, (int)d->h, srv, gpu.tex ? &gpu : NULL);
+    say_decoded(s, ts, (int)d->w, (int)d->h, srv, gpu.tex ? &gpu : NULL, srv_gen);
   }
 }
 
@@ -1606,11 +1674,12 @@ static void h264_config(Stream *s, StreamJob *j) {
 // an access unit: made Annex B (a key frame after the config's parameter sets), fed, and what comes of it said
 static void h264_frame(Stream *s, StreamJob *j) {
   H264 *d = s->h264;
-  if (d && d->dec && d->gpu && InterlockedCompareExchange(&s->no_gpu, 0, 0)) {
-    // (its frames on the GPU cannot be shown: anew in software, from the next key frame, which "b" asks for)
+  int need_reset = InterlockedExchange(&s->reset_decoder, 0);
+  if (d && d->dec && (need_reset || (d->gpu && InterlockedCompareExchange(&s->no_gpu, 0, 0)))) {
+    // (device reset or GPU frames not convertible: restart decoder from the next key frame, which "b" asks for)
     fed_dropped(s);
     say(s, "b");
-    h264_stop(d);
+    h264_stop(d, need_reset ? 0 : 1);
     h264_start(s, d->cw, d->ch);
   }
   if (!d || !d->dec || (d->need_key && !j->key)) return let_go(s, j->ts, j->route, j->hidden);
@@ -1780,9 +1849,10 @@ static void CALLBACK work(PTP_CALLBACK_INSTANCE inst, void *arg) {
       continue;
     }
     int w = 0, h = 0;
-    ID3D11ShaderResourceView *srv = decode_jpeg(j.data, j.len, &w, &h);
+    uint64_t jgen = 0;
+    ID3D11ShaderResourceView *srv = decode_jpeg(j.data, j.len, &w, &h, &jgen);
     free(j.data);
-    say_decoded(s, j.ts, w, h, srv, NULL);
+    say_decoded(s, j.ts, w, h, srv, NULL, jgen);
   }
   CoUninitialize();
 }
@@ -1792,6 +1862,10 @@ static void CALLBACK work(PTP_CALLBACK_INSTANCE inst, void *arg) {
 // The processor for frames w × h (as large out), made again as their size changes (the views made for the one
 // before let go with it): 1 here.
 static int vp_ready(Stream *s, int w, int h) {
+  video_teardown_globals_if_idle();
+  if (InterlockedCompareExchange(&video_reset_pending, 0, 0)) return 0;
+  if (video_state == 0) video_here();
+  if (video_dev_gen != mb_render_device_gen()) return 0;
   if (s->vp && s->vpw == w && s->vph == h) return 1;
   if (!vdev || !vctx) return 0;
   if (s->vp) s->vp->Release();
@@ -2674,9 +2748,23 @@ void mb_host_stream_codec(int32_t id, moonbit_string_t cmd, moonbit_bytes_t data
 // What the app's renderer draws stream id with: a frame's own BGRA texture, or the GPU's frame made BGRA by the
 // video processor into a texture of the stream's (once for each frame drawn); NULL before a frame shows.
 void *mb_stream_srv(int id) {
+  video_teardown_globals_if_idle();
   Stream *s = stream_of(id);
   if (!s) return NULL;
-  if (s->cur.srv || !s->cur.gpu.tex) return s->cur.srv;
+  uint64_t cur_gen = mb_render_device_gen();
+  if (s->cur.srv) {
+    if (s->cur.dev_gen != 0 && s->cur.dev_gen != cur_gen) {
+      s->cur.srv->Release();
+      s->cur.srv = NULL;
+      return NULL;
+    }
+    return s->cur.srv;
+  }
+  if (!s->cur.gpu.tex) return NULL;
+  if (s->cur.gpu.dev_gen != 0 && s->cur.gpu.dev_gen != cur_gen) {
+    gpu_drop(&s->cur.gpu);
+    return NULL;
+  }
   if (s->drawn && s->drawn_ts == s->cur.ts) return s->bgra_srv;
   Gpu *g = &s->cur.gpu;
   if (!s->bgra || s->bgra_w != g->w || s->bgra_h != g->h) {
@@ -2716,8 +2804,48 @@ uint64_t mb_stream_frame_seq(int id) {
   return s ? s->frame_seq : 0;
 }
 
-void mb_stream_device_lost(void) {
+static void video_teardown_globals_if_idle(void) {
+  if (!InterlockedCompareExchange(&video_reset_pending, 0, 0)) return;
   int any_busy = 0;
+  if (pool) {
+    EnterCriticalSection(&lock);
+    for (int id = 1; id < nstreams; id++) {
+      if (streams[id] && streams[id]->busy) {
+        any_busy = 1;
+        break;
+      }
+    }
+    LeaveCriticalSection(&lock);
+  }
+  if (any_busy) return;
+  h264_kept_drop();
+  if (dxgi_manager) {
+    dxgi_manager->Release();
+    dxgi_manager = NULL;
+  }
+  if (vctx) {
+    vctx->Release();
+    vctx = NULL;
+  }
+  if (vdev) {
+    vdev->Release();
+    vdev = NULL;
+  }
+  decoding_drop();
+  video_state = 0;
+  video_dev_gen = 0;
+  InterlockedExchange(&video_reset_pending, 0);
+  for (int id = 1; id < nstreams; id++) {
+    Stream *s = streams[id];
+    if (!s) continue;
+    InterlockedExchange(&s->no_gpu, 0);
+    s->vp_said = 0;
+  }
+}
+
+void mb_stream_device_lost(void) {
+  InterlockedExchange(&video_reset_pending, 1);
+  h264_kept_drop();
   for (int id = 1; id < nstreams; id++) {
     Stream *s = streams[id];
     if (!s) continue;
@@ -2733,11 +2861,15 @@ void mb_stream_device_lost(void) {
     s->vp = NULL;
     s->vpe = NULL;
     s->drawn = 0;
-    frame_free(s, &s->cur);
+    if (s->cur.srv) {
+      s->cur.srv->Release();
+      s->cur.srv = NULL;
+    }
+    gpu_drop(&s->cur.gpu);
     s->frame_seq++;
     StreamFrame *left = NULL;
     int nleft = 0;
-    Gpu pool[POOL];
+    Gpu pool_tmp[POOL];
     int npool = 0;
     EnterCriticalSection(&lock);
     left = s->decoded;
@@ -2745,30 +2877,31 @@ void mb_stream_device_lost(void) {
     s->decoded = NULL;
     s->ndecoded = s->cap_decoded = 0;
     npool = s->npool;
-    memcpy(pool, s->pool, sizeof pool);
+    memcpy(pool_tmp, s->pool, sizeof pool_tmp);
     s->npool = 0;
-    if (s->busy) any_busy = 1;
     LeaveCriticalSection(&lock);
-    InterlockedExchange(&s->no_gpu, 1);
-    for (int i = 0; i < nleft; i++) frame_free(s, &left[i]);
+    InterlockedExchange(&s->reset_decoder, 1);
+    for (int i = 0; i < nleft; i++) {
+      if (left[i].srv) left[i].srv->Release();
+      gpu_drop(&left[i].gpu);
+    }
     free(left);
-    for (int i = 0; i < npool; i++) gpu_drop(&pool[i]);
+    for (int i = 0; i < npool; i++) gpu_drop(&pool_tmp[i]);
   }
-  if (!any_busy) {
-    if (dxgi_manager) {
-      dxgi_manager->Release();
-      dxgi_manager = NULL;
+  video_teardown_globals_if_idle();
+}
+
+void mb_stream_device_restored(void) {
+  video_teardown_globals_if_idle();
+  if (!InterlockedCompareExchange(&video_reset_pending, 0, 0)) {
+    video_here();
+    for (int id = 1; id < nstreams; id++) {
+      Stream *s = streams[id];
+      if (!s || s->closed) continue;
+      InterlockedExchange(&s->no_gpu, 0);
+      InterlockedExchange(&s->reset_decoder, 1);
+      s->vp_said = 0;
     }
-    if (vctx) {
-      vctx->Release();
-      vctx = NULL;
-    }
-    if (vdev) {
-      vdev->Release();
-      vdev = NULL;
-    }
-    decoding_drop();
-    video_state = 0;
   }
 }
 

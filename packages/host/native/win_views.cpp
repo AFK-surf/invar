@@ -2158,3 +2158,47 @@ extern "C" int mb_views_stream_of(int vid) {
   View *v = find(vid);
   return (v && v->kind == 4 && v->sid > 0) ? v->sid : 0;
 }
+
+// Detaches and releases all DComp visuals owned by live native views before D3D11/DComp device teardown (TDR).
+extern "C" void mb_views_device_lost(void) {
+  win_player_device_lost_global();
+  for (auto &kv : views) {
+    View *v = kv.second;
+    if (!v) continue;
+    if (v->comp) v->comp->put_RootVisualTarget(NULL);
+    if (v->kind == 4 && v->sid > 0) mb_stream_attach(v->sid, NULL);
+    if (v->kind == 1 && v->player) win_player_device_lost(v);
+    if (v->wid >= 0 && v->box) {
+      IDCompositionVisual *under = (IDCompositionVisual *)mb_render_views_visual_of(v->wid);
+      if (under) under->RemoveVisual(v->box.Get());
+    }
+    v->round.Reset();
+    v->content.Reset();
+    v->box.Reset();
+  }
+}
+
+// Recreates and reattaches DComp visuals for all live native views after D3D11/DComp device rebuild (TDR).
+extern "C" void mb_views_device_restored(void) {
+  IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
+  if (!dc) return;
+  for (auto &kv : views) {
+    View *v = kv.second;
+    if (!v || v->closed || v->wid < 0) continue;
+    IDCompositionVisual *under = (IDCompositionVisual *)mb_render_views_visual_of(v->wid);
+    if (!under) continue;
+    if (FAILED(dc->CreateVisual(&v->box)) || FAILED(dc->CreateVisual(&v->content))) {
+      v->box.Reset();
+      v->content.Reset();
+      continue;
+    }
+    v->box->AddVisual(v->content.Get(), FALSE, NULL);
+    v->box->SetClip(D2D_RECT_F{0, 0, 0, 0});
+    stack(v);
+    if (v->comp) v->comp->put_RootVisualTarget(v->content.Get());
+    if (v->kind == 4 && v->sid > 0) mb_stream_attach(v->sid, v->content.Get());
+    if (v->kind == 1 && v->player) win_player_device_restored(v);
+    if (v->placed) apply_place(v);
+  }
+  mb_render_commit();
+}
