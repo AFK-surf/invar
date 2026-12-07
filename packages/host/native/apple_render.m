@@ -6744,6 +6744,30 @@ static int drop_frame(MBRenderWin *w, int release_permit, int oom) {
 // Frame `fr` drawn for window `w` and presented: on present_q, or on the main thread once the queue is drained (`tx`:
 // presented with the main thread's Core Animation transaction, once its commands are scheduled, as Core Animation
 // asks; `check`: MBUI_PARTIAL_CHECK's comparison after). Returns whether it had a drawable.
+// Upper bound (60s) for a single completed Metal GPU command buffer duration, matching
+// `win_render.cpp` (`MB_WIN_GPU_MS_MAX`) and `packages/ui/src/hostcall.pion` (`gpu_ms_valid`).
+static const double MB_APPLE_GPU_SEC_MAX = 60.0;
+
+// Extracts a completed command buffer's GPU duration in seconds. Sets `*bad = 1` on corrupt
+// timestamps (half-populated `GPUStartTime <= 0 && GPUEndTime > 0`, reversed, non-finite, or >60s);
+// returns 0.0 with `*bad = 0` when `cb == nil` or both timestamps are 0 (timing unsupported).
+static double apple_cb_gpu_sec(id<MTLCommandBuffer> cb, int *bad) {
+  if (!cb) return 0.0;
+  double s = cb.GPUStartTime;
+  double e = cb.GPUEndTime;
+  if (!isfinite(s) || !isfinite(e) || (s <= 0.0 && e > 0.0) || (s > 0.0 && e < s)) {
+    *bad = 1;
+    return 0.0;
+  }
+  if (s <= 0.0) return 0.0;
+  double dt = e - s;
+  if (!isfinite(dt) || dt < 0.0 || dt > MB_APPLE_GPU_SEC_MAX) {
+    *bad = 1;
+    return 0.0;
+  }
+  return dt;
+}
+
 static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   // (a settle step's frame once all its glass has settled, read back as such since it was asked for: nothing of it
   // would differ from the frame on the screen, so nothing is drawn, the settling ended)
@@ -6897,24 +6921,11 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
       if (slot_alive) gpu_record_failure(win);
     } else {
       if (slot_alive) gpu_record_success(win);
-      // Reject corrupt/half-populated Metal timestamps (e.g. GPUStartTime == 0 with nonzero GPUEndTime, which
-      // would subtract 0 from system uptime, or reversed/out-of-range spans) without storing a fake 0ms sample.
-      int ccb_bad = ccb && ((ccb.GPUStartTime <= 0.0 && ccb.GPUEndTime > 0.0) ||
-                            (ccb.GPUStartTime > 0.0 && ccb.GPUEndTime < ccb.GPUStartTime));
-      int done_bad = (done.GPUStartTime <= 0.0 && done.GPUEndTime > 0.0) ||
-                     (done.GPUStartTime > 0.0 && done.GPUEndTime < done.GPUStartTime);
-      if (!ccb_bad && !done_bad) {
-        double g0 = (ccb && ccb.GPUStartTime > 0.0 && ccb.GPUEndTime > ccb.GPUStartTime)
-                        ? (ccb.GPUEndTime - ccb.GPUStartTime)
-                        : 0.0;
-        double g1 = (done.GPUStartTime > 0.0 && done.GPUEndTime > done.GPUStartTime)
-                        ? (done.GPUEndTime - done.GPUStartTime)
-                        : 0.0;
-        double g_sec = g0 + g1;
-        if (isfinite(g_sec) && g_sec >= 0.0 && g_sec <= 60.0) {
-          atomic_store_explicit(&last_gpu, g_sec * 1000.0, memory_order_relaxed);
-          if (g_sec > 0.0) atomic_fetch_add_explicit(&gpu_total_us, (uint64_t)(g_sec * 1e6 + 0.5), memory_order_relaxed);
-        }
+      int bad = 0;
+      double g_sec = apple_cb_gpu_sec(ccb, &bad) + apple_cb_gpu_sec(done, &bad);
+      if (!bad && isfinite(g_sec) && g_sec >= 0.0 && g_sec <= MB_APPLE_GPU_SEC_MAX) {
+        atomic_store_explicit(&last_gpu, g_sec * 1000.0, memory_order_relaxed);
+        if (g_sec > 0.0) atomic_fetch_add_explicit(&gpu_total_us, (uint64_t)(g_sec * 1e6 + 0.5), memory_order_relaxed);
       }
     }
     if (sem) dispatch_semaphore_signal(sem);
@@ -7765,10 +7776,9 @@ void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, 
     double t1 = CACurrentMediaTime();
     [cb waitUntilCompleted];
     out[0] = (t1 - t0) * 1000.0;
-    double gpu_sec = (cb.status == MTLCommandBufferStatusCompleted && cb.GPUStartTime > 0.0 && cb.GPUEndTime > cb.GPUStartTime)
-                         ? (cb.GPUEndTime - cb.GPUStartTime)
-                         : -1.0;
-    out[1] = (isfinite(gpu_sec) && gpu_sec >= 0.0 && gpu_sec <= 60.0) ? gpu_sec * 1000.0 : -1.0;
+    int gpu_bad = (cb.status != MTLCommandBufferStatusCompleted || cb.GPUStartTime <= 0.0);
+    double gpu_sec = gpu_bad ? -1.0 : apple_cb_gpu_sec(cb, &gpu_bad);
+    out[1] = (!gpu_bad && gpu_sec >= 0.0) ? gpu_sec * 1000.0 : -1.0;
     dispatch_semaphore_signal(inflight);
   }
 }

@@ -7001,13 +7001,14 @@ static int gpu_q_init_done = 0;
 static int gpu_q_ok = 0;
 static double last_gpu_ms = -1.0;
 
-// Upper bound (60s) for a single D3D11 GPU timestamp query span: accommodates multi-second software/WARP
-// frames while rejecting clock-domain glitches and zero-start uptime subtraction.
+// Upper bound (60s) for a single D3D11 GPU timestamp query span, matching `apple_render.m`
+// (`MB_APPLE_GPU_SEC_MAX`) and `packages/ui/src/hostcall.pion` (`gpu_ms_valid`): accommodates
+// multi-second software/WARP frames while rejecting clock-domain glitches and zero-start spans.
 static constexpr double MB_WIN_GPU_MS_MAX = 60000.0;
 
 // Converts a completed D3D11 timestamp disjoint query into milliseconds, or -1.0 when invalid.
-// Rejects disjoint intervals, zero frequency, zero begin timestamp (a known D3D11/WARP glitch where
-// `t1 - 0` produces full system uptime), reversed timestamps, NaN/Inf, and >60s spans.
+// Rejects disjoint intervals, zero frequency, zero begin timestamp (which turns `t1 - 0` into
+// uptime-sized values), reversed timestamps, NaN/Inf, and >60s spans.
 static double win_gpu_query_ms(const D3D11_QUERY_DATA_TIMESTAMP_DISJOINT *dj, UINT64 t0, UINT64 t1) {
   if (!dj || dj->Disjoint || dj->Frequency == 0 || t0 == 0 || t1 < t0) return -1.0;
   double ms = (double)(t1 - t0) * 1000.0 / (double)dj->Frequency;
