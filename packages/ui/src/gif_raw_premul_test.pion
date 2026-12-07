@@ -670,3 +670,42 @@ test "image_done recovers Failed (-1) ImageEntry when host restores decode to Re
   t.draw()
   t.dispose()
 }
+
+///|
+test "image_done evicts and re-uploads retained byte image on host TDR eviction (-2)" {
+  let t = Tester::new(fn(c) {
+    ignore(c.image("mem:tdr-evict", w=Size::Px(64.0), h=Size::Px(64.0), fit=Fit::FitFill))
+  }, w=200.0, h=200.0)
+  let px = FixedArray::make(8 * 4 * 4, 200.to_byte())
+  guard raw_premul_of(8, 4, px) is Some(raw) else {
+    debug_assert(false, "expected raw_premul")
+    t.dispose()
+    return
+  }
+  add_image("mem:tdr-evict", raw)
+  t.draw()
+  guard image_cache.get("mem:tdr-evict") is Some(list0) && list0.length() == 1 else {
+    debug_assert(false, "expected initial image_cache entry")
+    t.dispose()
+    return
+  }
+  let old_id = list0[0].id
+  let want_px = list0[0].px.to_double()
+  debug_assert(g().image_ready("mem:tdr-evict", want_px), "initially ready")
+  // Simulate host GPU device-loss eviction (-2) delivered after device restore
+  t.fake.images.set(old_id, FakeImage::{ state: -2, w: 0.0, h: 0.0, ow: 0.0, oh: 0.0 })
+  image_decoded(old_id, t.time())
+  debug_assert(!image_by_id.contains(old_id), "evicted host slot dropped from image_by_id")
+  debug_assert(!g().image_ready("mem:tdr-evict", want_px), "not ready before re-upload")
+  // Next draw must automatically re-upload the retained Bytes onto a fresh host image id
+  t.draw()
+  guard image_cache.get("mem:tdr-evict") is Some(list1) && list1.length() == 1 else {
+    debug_assert(false, "expected re-uploaded image_cache entry")
+    t.dispose()
+    return
+  }
+  let new_id = list1[0].id
+  debug_assert(new_id != old_id, "re-upload allocated a fresh host image id")
+  debug_assert(g().image_ready("mem:tdr-evict", want_px), "image_ready restored after re-upload")
+  t.dispose()
+}

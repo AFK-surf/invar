@@ -757,7 +757,7 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
     if e.state == 0 {
       e.poll(at)
     }
-    if e.state == -1 {
+    if e.state < 0 {
       failed = true
       continue
     }
@@ -1610,22 +1610,42 @@ fn image_done(src : String, e : ImageEntry, at : Double) -> Unit {
       return
     }
   } else if e.state < 0 {
-    // Host recovered a previously failed decode (e.g. WebGL context lost at request time and later restored).
+    // Host recovered a previously failed decode (e.g. WebGL context lost at request time and later restored),
+    // or e.poll() already observed TDR eviction (-2) before image_decoded() ran.
     let st = h_image_info(e.id, image_info_out)
-    if st != 1 {
+    if st == -2 {
+      e.state = -2
+    } else if st != 1 {
       return
+    } else {
+      e.state = 1
+      e.w = image_info_out[0]
+      e.h = image_info_out[1]
+      e.ow = image_info_out[2]
+      e.oh = image_info_out[3]
+      e.ready_at = at
+      image_bytes.v = image_bytes.v + e.w * e.h * 4.0
+      pixels_forget(src)
     }
-    e.state = 1
-    e.w = image_info_out[0]
-    e.h = image_info_out[1]
-    e.ow = image_info_out[2]
-    e.oh = image_info_out[3]
-    e.ready_at = at
-    image_bytes.v = image_bytes.v + e.w * e.h * 4.0
-    pixels_forget(src)
   }
   if e.state == 0 {
     return
+  }
+  if e.state == -2 {
+    if e.px > 0 && image_data.contains(src) {
+      // Host evicted this GPU texture on device loss (e.g. >2 MiB byte image on Windows TDR) and signaled after
+      // device restore: drop the dead slot so the next draw cleanly re-uploads our retained Pion Bytes.
+      e.w = 0.0
+      e.h = 0.0
+      pixels_forget(src)
+      h_image_free(e.id)
+      image_dropped(e)
+      if image_cache.get(src) is Some(list) {
+        collections::arr_retain(list, fn(x) { !physical_equal(x, e) })
+      }
+    } else {
+      e.state = -1
+    }
   }
   // (its size and its decodes' state told as one: what reads both sees both, never one)
   let said = image_said(src)

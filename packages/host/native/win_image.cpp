@@ -37,7 +37,7 @@
 struct Pdf;
 
 struct Image {
-  int state;  // 0 decoding, 1 ready, -1 failed or freed
+  int state;  // 0 decoding, 1 ready, -1 failed or freed, -2 evicted on GPU device loss (re-upload from caller bytes)
   int w, h, ow, oh;
   ID3D11ShaderResourceView *srv;
   uint64_t dev_gen;  // D3D11 device generation on which `srv` was created
@@ -48,7 +48,7 @@ struct Image {
   size_t len;
   Pdf *pdf;
   int page;
-  int needs_reload;  // set on D3D11 device loss; re-queued on mb_image_device_restored()
+  int needs_reload;  // 1: re-decode in host on restore; 2: evicted (>2 MiB bytes), notify -2 on restore
   int freed;
   uint64_t reload_epoch;
 };
@@ -1187,15 +1187,12 @@ void mb_image_device_lost(void) {
       imgs[i].state = 0;
       imgs[i].needs_reload = 1;
       imgs[i].reload_epoch++;
-    } else if (had_srv) {
-      imgs[i].state = -1;
-      imgs[i].untold = 1;
+    } else if (had_srv || imgs[i].state == 0) {
+      // Unretained >2 MiB byte-backed image: keep state == 0 while the device is still dead, then transition to
+      // evicted (-2) and notify inside mb_image_device_restored() so the caller re-uploads onto the live device.
+      imgs[i].state = 0;
+      imgs[i].needs_reload = 2;
       imgs[i].reload_epoch++;
-      if (ndone >= done_cap) {
-        done_cap = done_cap ? done_cap * 2 : 64;
-        done_ids = (int *)realloc(done_ids, (size_t)done_cap * sizeof *done_ids);
-      }
-      if (done_ids) done_ids[ndone++] = i;
     }
   }
   InterlockedIncrement64(&g_image_gen);
@@ -1212,6 +1209,17 @@ void mb_image_device_restored(void) {
   EnterCriticalSection(&lock);
   for (int i = 1; i < nimgs; i++) {
     if (imgs[i].freed || !imgs[i].needs_reload) continue;
+    if (imgs[i].needs_reload == 2) {
+      imgs[i].state = -2;
+      imgs[i].needs_reload = 0;
+      imgs[i].untold = 1;
+      if (ndone >= done_cap) {
+        done_cap = done_cap ? done_cap * 2 : 64;
+        done_ids = (int *)realloc(done_ids, (size_t)done_cap * sizeof *done_ids);
+      }
+      if (done_ids) done_ids[ndone++] = i;
+      continue;
+    }
     Job *j = clone_reload_job_locked(i, &imgs[i]);
     if (!j) continue;
     if (njobs >= job_cap) {

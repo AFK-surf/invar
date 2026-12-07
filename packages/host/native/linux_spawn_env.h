@@ -9,7 +9,6 @@ static inline char **mb_linux_clean_spawn_env(void) {
   char **env = g_get_environ();
   env = g_environ_unsetenv(env, "INVAR_SW_FALLBACK");
   env = g_environ_unsetenv(env, "LIBGL_ALWAYS_SOFTWARE");
-  env = g_environ_unsetenv(env, "GALLIUM_DRIVER");
   env = g_environ_unsetenv(env, "LP_NUM_THREADS");
   return env;
 }
