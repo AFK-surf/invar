@@ -2277,6 +2277,45 @@ void mb_stream_placed(int sid, double w, double h, double scale) {
   pointer_put(s, 0);
 }
 
+static void video_teardown_globals_if_idle(void) {
+  if (!InterlockedCompareExchange(&video_reset_pending, 0, 0)) return;
+  int any_busy = 0;
+  if (ready) {
+    EnterCriticalSection(&lock);
+    for (int id = 1; id < nstreams; id++) {
+      if (streams[id] && streams[id]->busy) {
+        any_busy = 1;
+        break;
+      }
+    }
+    LeaveCriticalSection(&lock);
+  }
+  if (any_busy) return;
+  h264_kept_drop();
+  if (dxgi_manager) {
+    dxgi_manager->Release();
+    dxgi_manager = NULL;
+  }
+  if (vctx) {
+    vctx->Release();
+    vctx = NULL;
+  }
+  if (vdev) {
+    vdev->Release();
+    vdev = NULL;
+  }
+  decoding_drop();
+  video_state = 0;
+  video_dev_gen = 0;
+  InterlockedExchange(&video_reset_pending, 0);
+  for (int id = 1; id < nstreams; id++) {
+    Stream *s = streams[id];
+    if (!s) continue;
+    InterlockedExchange(&s->no_gpu, 0);
+    s->vp_said = 0;
+  }
+}
+
 extern "C" {
 
 int32_t mb_host_stream_open(void) {
@@ -2802,45 +2841,6 @@ void *mb_stream_srv(int id) {
 uint64_t mb_stream_frame_seq(int id) {
   Stream *s = stream_of(id);
   return s ? s->frame_seq : 0;
-}
-
-static void video_teardown_globals_if_idle(void) {
-  if (!InterlockedCompareExchange(&video_reset_pending, 0, 0)) return;
-  int any_busy = 0;
-  if (pool) {
-    EnterCriticalSection(&lock);
-    for (int id = 1; id < nstreams; id++) {
-      if (streams[id] && streams[id]->busy) {
-        any_busy = 1;
-        break;
-      }
-    }
-    LeaveCriticalSection(&lock);
-  }
-  if (any_busy) return;
-  h264_kept_drop();
-  if (dxgi_manager) {
-    dxgi_manager->Release();
-    dxgi_manager = NULL;
-  }
-  if (vctx) {
-    vctx->Release();
-    vctx = NULL;
-  }
-  if (vdev) {
-    vdev->Release();
-    vdev = NULL;
-  }
-  decoding_drop();
-  video_state = 0;
-  video_dev_gen = 0;
-  InterlockedExchange(&video_reset_pending, 0);
-  for (int id = 1; id < nstreams; id++) {
-    Stream *s = streams[id];
-    if (!s) continue;
-    InterlockedExchange(&s->no_gpu, 0);
-    s->vp_said = 0;
-  }
 }
 
 void mb_stream_device_lost(void) {
