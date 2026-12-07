@@ -607,6 +607,8 @@ public final class Host {
     static boolean clipboardSetResult(String s) {
         MainActivity a = activity;
         if (a == null || s == null) return false;
+        // (a PNG still being kept from a copy before this one is not put there after it: Device.clipSet)
+        Device.noteClipboardWrite();
         try {
             ClipboardManager cm = (ClipboardManager) a.getApplicationContext().getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm == null) return false;
@@ -627,6 +629,8 @@ public final class Host {
      * systems pass over). The app takes it off `clearMs` later (clipboardSecretOff).
      */
     static void clipboardSecret(String s, double clearMs) {
+        // (as clipboardSetResult: a PNG still being kept from a copy before this one is not put there after it)
+        Device.noteClipboardWrite();
         main.post(() -> {
             if (activity == null) return;
             ClipboardManager cm = (ClipboardManager) activity.getApplicationContext().getSystemService(Context.CLIPBOARD_SERVICE);
