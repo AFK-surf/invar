@@ -705,17 +705,17 @@ static void run_browser_partitions(void) {
     CHECK(mb_host_view_open(5, u16([@"https://example.invalid/\n" stringByAppendingString:bad])) == 0);
   MBNative *va1 = views[@(a1)], *va2 = views[@(a2)], *vb = views[@(b1)], *vd = views[@(d)];
   WKWebsiteDataStore *alice = va1.web.configuration.websiteDataStore;
-  CHECK(alice == va2.web.configuration.websiteDataStore && alice == browser_store(@"alice"));
+  CHECK(alice == va2.web.configuration.websiteDataStore && alice == browser_store(@"alice", NO));
   CHECK(alice != vb.web.configuration.websiteDataStore && alice != vd.web.configuration.websiteDataStore);
   CHECK(vb.web.configuration.websiteDataStore != vd.web.configuration.websiteDataStore);
   CHECK(!alice.persistent && !vb.web.configuration.websiteDataStore.persistent);
   CHECK([vb.partition isEqualToString:@"bob"] && vb.zones.count == 1 && va1.zones.count == 0);
   // dropped: a browser of it opened after has a new store; the others' kept
-  WKWebsiteDataStore *bob = browser_store(@"bob");
+  WKWebsiteDataStore *bob = browser_store(@"bob", NO);
   mb_host_browser_drop_partition(u16(@"alice"));
   int32_t a3 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"alice\"}"));
   CHECK(a3 > 0 && views[@(a3)].web.configuration.websiteDataStore != alice);
-  CHECK(browser_store(@"bob") == bob);
+  CHECK(browser_store(@"bob", NO) == bob);
   // its zones: a main frame going into one (a link, a script, a redirect) left by, not loaded; another followed
   CHECK(!decide_nav(vb, @"https://login.app.example/cb?code=1", WKNavigationTypeLinkActivated));
   NSDictionary *e = last_said(vb);
@@ -751,7 +751,7 @@ static void run_browser_partitions(void) {
   // a partition dropped that no browser may have: ignored, the others' stores kept
   NSUInteger stores = browser_stores.count;
   mb_host_browser_drop_partition(u16(@"bob\n"));
-  CHECK(browser_stores.count == stores && browser_store(@"bob") == bob);
+  CHECK(browser_stores.count == stores && browser_store(@"bob", NO) == bob);
   // the default's (no zones) follows them
   CHECK(decide_nav(vd, @"https://app.example/", WKNavigationTypeLinkActivated));
   for (NSNumber *id_ in @[ @(a1), @(a2), @(a3), @(b1), @(d) ]) mb_host_view_close(id_.intValue);
@@ -791,8 +791,8 @@ static void run_browser(void) {
   CHECK(v.web.configuration.userContentController.userScripts.count == 0);
   CHECK(v.audioTok.length == 0);
   CHECK(v.web.UIDelegate == v && v.web.navigationDelegate == v);
-  CHECK(v.web.configuration.websiteDataStore == browser_store(@""));
-  CHECK(browser_store(@"") != page_store() && !browser_store(@"").persistent);
+  CHECK(v.web.configuration.websiteDataStore == browser_store(@"", NO));
+  CHECK(browser_store(@"", NO) != page_store() && !browser_store(@"", NO).persistent);
   // a script for its page refused
   mb_host_view_tell(b, 1, u16(@"window.webkit.messageHandlers.mbui.postMessage(document.cookie)"));
   CHECK(v.scripts.count == 0);
@@ -817,6 +817,212 @@ static void run_browser(void) {
   mb_views_forget(2);
 }
 
+// A cookie set in `store` (for example.invalid), waited on.
+static void set_cookie(WKWebsiteDataStore *store, NSString *name, NSString *value) {
+  NSHTTPCookie *c = [NSHTTPCookie cookieWithProperties:@{
+    NSHTTPCookieName : name,
+    NSHTTPCookieValue : value,
+    NSHTTPCookieDomain : @"example.invalid",
+    NSHTTPCookiePath : @"/",
+    NSHTTPCookieExpires : [NSDate dateWithTimeIntervalSinceNow:3600]
+  }];
+  __block BOOL done = NO;
+  [store.httpCookieStore setCookie:c completionHandler:^{
+    done = YES;
+  }];
+  for (int i = 0; i < 200 && !done; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  CHECK(done);
+}
+
+// How many cookies `store` has, waited on (-1: not told).
+static int cookies_of(WKWebsiteDataStore *store) {
+  __block int n = -1;
+  [store.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *all) {
+    n = (int)all.count;
+  }];
+  for (int i = 0; i < 200 && n < 0; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  return n;
+}
+
+// A new window its page asks for, as WebKit would hand it to the UI delegate: its request (`method`), the main frame.
+static void new_window(MBNative *v, NSString *url, NSString *method) {
+  MBFakeNavAction *a = [MBFakeNavAction new];
+  NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+  r.HTTPMethod = method;
+  a.fakeRequest = r;
+  a.fakeType = WKNavigationTypeLinkActivated;
+  WKWebViewConfiguration *c = [WKWebViewConfiguration new];
+  WKWindowFeatures *f = nil;
+  CHECK([v webView:v.web createWebViewWithConfiguration:c forNavigationAction:a windowFeatures:f] == nil);
+}
+
+// What a browser asks beyond its partition and zones: read as browser_settings.h reads it, its partition kept on the
+// device in a store of a hash's identifier, deleted when dropped (at once, or as its last browser closes), its new
+// windows told to the app (http(s) alone), its background, its load stopped, its progress said, find in its page.
+// Whether `partition`'s store kept on the device is being deleted (this run's word of it).
+static BOOL deleting(NSString *partition) { return [browser_deleting containsObject:browser_store_id(partition).UUIDString]; }
+
+static void run_browser_more(void) {
+  // (no tombstone of a run of this test before: what is checked is this run's)
+  // (this test's partitions' tombstones of a run of it before alone: never another program's)
+  NSArray<NSString *> *mine = @[ @"carol", @"dave", @"erin", @"frank", @"gina" ];
+  for (NSString *p in mine) browser_tombstone(browser_store_id(p).UUIDString, NO);
+  // (in a pool of its own: what WebKit hands back is let go of with it, as an app's run loop lets it go each turn,
+  // so the store deleted is no longer held when its deletion is waited on)
+  int32_t p1 = 0, p2 = 0, p3 = 0, p4 = 0, p6 = 0;
+  __block MBNative *v2 = nil, *v4 = nil;
+  @autoreleasepool {
+    for (NSString *bad in @[
+           @"{\"partition\":\"a\",\"persistent\":1}", @"{\"persistent\":\"true\"}", @"{\"open_tab\":null}",
+           @"{\"hover\":[]}", @"{\"bg\":-1}", @"{\"bg\":1.5}", @"{\"bg\":4294967296}", @"{\"bg\":\"#fff\"}",
+           @"{\"bg\":true}"
+         ])
+      CHECK(mb_host_view_open(5, u16([@"https://example.invalid/\n" stringByAppendingString:bad])) == 0);
+    // the identifier: a hash's (version 8, RFC 9562 variant), the same for the same partition, never another's
+    NSUUID *ia = browser_store_id(@"alice"), *ib = browser_store_id(@"bob");
+    uuid_t ua;
+    [ia getUUIDBytes:ua];
+    CHECK([ia isEqual:browser_store_id(@"alice")] && ![ia isEqual:ib]);
+    CHECK((ua[6] >> 4) == 8 && (ua[8] & 0xC0) == 0x80);
+    CHECK([ia.UUIDString rangeOfString:@"alice"].location == NSNotFound);
+    // persistent: a named partition's alone; its store not the run's one of the same partition
+    p1 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"carol\",\"persistent\":true,\"open_tab\":true,\"bg\":255}"));
+    p2 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"carol\"}"));
+    p3 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"persistent\":true}"));
+    CHECK(p1 > 0 && p2 > 0 && p3 > 0);
+    MBNative *v1 = views[@(p1)], *v3 = views[@(p3)];
+    v2 = views[@(p2)];
+    CHECK(v1.persistent && !v2.persistent && !v3.persistent && v1.openTab && !v2.openTab);
+    CHECK(v1.web.configuration.websiteDataStore != v2.web.configuration.websiteDataStore);
+    CHECK(!v2.web.configuration.websiteDataStore.persistent && !v3.web.configuration.websiteDataStore.persistent);
+    if (@available(macOS 14.0, *)) {
+      CHECK(v1.web.configuration.websiteDataStore.persistent);
+      CHECK([v1.web.configuration.websiteDataStore.identifier isEqual:browser_store_id(@"carol")]);
+    }
+    CHECK(v1.web.allowsBackForwardNavigationGestures);
+    // its new windows: http(s) told as tabs (with no gesture: WebKit says none), nothing loaded here; the rest never
+    new_window(v1, @"https://tab.example/x?y=1", @"GET");
+    NSDictionary *e = last_said(v1);
+    CHECK([e[@"open_tab"] isEqualToString:@"https://tab.example/x?y=1"] && e[@"gesture"] && ![e[@"gesture"] boolValue]);
+    for (NSString *bad in @[ @"about:blank", @"javascript:alert(1)", @"file:///etc/passwd", @"data:text/html,x" ]) {
+      new_window(v1, bad, @"GET");
+      CHECK(last_said(v1) == nil);
+    }
+    // (a form sent to a new window whose data WebKit does not hand over: not told, said why, as before)
+    new_window(v1, @"https://tab.example/form", @"POST");
+    CHECK(last_said(v1) == nil && v1.pageError.length > 0);
+    // a browser that asked for none: its new window in this view, as before (nothing told)
+    new_window(v2, @"https://tab.example/", @"GET");
+    CHECK(last_said(v2) == nil);
+    // its progress said with where it is; its load stopped; its background; find: none of them crash or run a script
+    // (its progress watched as its title is: a change of it a frame, read into its state; the test's strings carry none
+    // back to read)
+    CHECK([browser_watched() containsObject:@"estimatedProgress"]);
+    mb_host_view_control(p1, 12, 0);
+    mb_host_view_tell(p1, 8, u16(@"471604991"));
+  #if TARGET_OS_OSX
+    NSColor *set = v1.web.underPageBackgroundColor;
+    CHECK(set && fabs(set.alphaComponent - 1.0) < 1e-6 && fabs(set.redComponent - 0x1C / 255.0) < 1e-3);
+    // (words that are no colour change nothing: not black, not transparent)
+    for (NSString *bad in @[ @"-1", @"", @"garbage", @"123abc", @"4294967296", @"+5", @" 5", @"1.0", @"12345678901" ]) {
+      mb_host_view_tell(p1, 8, u16(bad));
+      CHECK([v1.web.underPageBackgroundColor isEqual:set]);
+    }
+  #endif
+    mb_host_view_tell(p1, 9, u16(@"fneedle"));
+    mb_host_view_tell(p1, 9, u16(@"bneedle"));
+    mb_host_view_tell(p1, 9, u16(@""));
+    CHECK(v1.scripts.count == 0 && v1.web.configuration.userContentController.userScripts.count == 0);
+    // a cookie in carol's store kept on the device: another browser of carol's (kept) has it, the run's store of carol
+    // and another partition's none
+    int32_t p5 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"carol\",\"persistent\":true}"));
+    p6 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"erin\",\"persistent\":true}"));
+    CHECK(p5 > 0 && p6 > 0);
+    WKWebsiteDataStore *carol = v1.web.configuration.websiteDataStore;
+    CHECK(views[@(p5)].web.configuration.websiteDataStore == carol);
+    set_cookie(carol, @"sid", @"carol-1");
+    CHECK(cookies_of(views[@(p5)].web.configuration.websiteDataStore) == 1);
+    CHECK(cookies_of(v2.web.configuration.websiteDataStore) == 0 && cookies_of(views[@(p6)].web.configuration.websiteDataStore) == 0);
+    // (erin's before carol's drop: kept whole by it)
+    set_cookie(views[@(p6)].web.configuration.websiteDataStore, @"sid", @"erin");
+    // dropped while its browsers are open: their data cleared at once, its store being deleted till the last closes
+    mb_host_browser_drop_partition(u16(@"carol"));
+    CHECK([browser_tombstones() containsObject:browser_store_id(@"carol").UUIDString]);
+    // (a file on the device, there before the drop returned)
+    CHECK(access(browser_tombstone_path(browser_store_id(@"carol").UUIDString).fileSystemRepresentation, F_OK) == 0);
+    CHECK(deleting(@"carol"));
+    CHECK(cookies_of(carol) == 0);
+    // a new sign-in meanwhile: the run's store of carol, never the one being deleted; its deletion goes on
+    p4 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"carol\",\"persistent\":true}"));
+    v4 = views[@(p4)];
+    CHECK(p4 > 0 && !v4.persistent && v4.web.configuration.websiteDataStore != carol);
+    CHECK(!v4.web.configuration.websiteDataStore.persistent && deleting(@"carol"));
+    set_cookie(v4.web.configuration.websiteDataStore, @"sid", @"carol-2");
+    // (the old browser's late writes stay in the old store, never the new sign-in's)
+    set_cookie(carol, @"late", @"old");
+    CHECK(cookies_of(v4.web.configuration.websiteDataStore) == 1);
+    mb_host_view_close(p1);
+    CHECK(deleting(@"carol"));
+    mb_host_view_close(p5);
+  }
+  // (deleted once WebKit has let go of it: waited on, not guessed)
+  for (int i = 0; i < 200 && deleting(@"carol"); i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  CHECK(!deleting(@"carol") && browser_stores[browser_store_key(@"carol", YES)] == nil);
+  @autoreleasepool {
+    // deleted: kept on the device anew, with nothing of the old sign-in's, the run's store of the new one untouched
+    int32_t p7 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"carol\",\"persistent\":true}"));
+    CHECK(p7 > 0 && views[@(p7)].persistent);
+    if (@available(macOS 14.0, *)) CHECK(views[@(p7)].web.configuration.websiteDataStore.persistent);
+    CHECK(cookies_of(views[@(p7)].web.configuration.websiteDataStore) == 0);
+    CHECK(cookies_of(v4.web.configuration.websiteDataStore) == 1);
+    // erin's (another partition) untouched by carol's drop and deletion
+    CHECK(cookies_of(views[@(p6)].web.configuration.websiteDataStore) == 1);
+    CHECK(![browser_tombstones() containsObject:browser_store_id(@"carol").UUIDString]);
+    CHECK(access(browser_tombstone_path(browser_store_id(@"carol").UUIDString).fileSystemRepresentation, F_OK) != 0);
+    for (NSNumber *id_ in @[ @(p4), @(p6), @(p7) ]) mb_host_view_close(id_.intValue);
+  }
+  // none open: deleted at once (none there is none to delete), WebKit's store of identifiers never touched before
+  // in this process aside
+  mb_host_browser_drop_partition(u16(@"dave"));
+  CHECK(deleting(@"dave"));
+  for (int i = 0; i < 200 && deleting(@"dave"); i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  CHECK(!deleting(@"dave"));
+  // dropped again while its deletion is under way: one deletion at a time, done again after (what it did may be what
+  // was before the second drop), then no longer being deleted
+  mb_host_browser_drop_partition(u16(@"frank"));
+  mb_host_browser_drop_partition(u16(@"frank"));
+  NSString *frank = browser_store_id(@"frank").UUIDString;
+  if (@available(macOS 14.0, *)) CHECK([browser_deleting_now containsObject:frank] && browser_drops_of[frank].intValue == 2);
+  for (int i = 0; i < 200 && deleting(@"frank"); i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  CHECK(!deleting(@"frank") && ![browser_deleting_now containsObject:frank] && ![browser_tombstones() containsObject:frank]);
+  // a run that ended before its deletion was done (its tombstone left, a cookie still in the store): the next run
+  // never takes it up again, deletes it as it starts using browsers, and keeps it anew once that is done
+  if (@available(macOS 14.0, *)) {
+    NSString *gina = browser_store_id(@"gina").UUIDString;
+    @autoreleasepool {
+      set_cookie([WKWebsiteDataStore dataStoreForIdentifier:browser_store_id(@"gina")], @"sid", @"gina-old");
+    }
+    browser_tombstone(gina, YES);
+    browser_swept = NO;  // (a new run, as far as the tombstones go)
+    int32_t g1 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"gina\",\"persistent\":true}"));
+    CHECK(g1 > 0 && !views[@(g1)].persistent && deleting(@"gina"));
+    mb_host_view_close(g1);
+    for (int i = 0; i < 200 && deleting(@"gina"); i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+    CHECK(!deleting(@"gina") && ![browser_tombstones() containsObject:gina]);
+    @autoreleasepool {
+      int32_t g2 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"gina\",\"persistent\":true}"));
+      CHECK(g2 > 0 && views[@(g2)].persistent && cookies_of(views[@(g2)].web.configuration.websiteDataStore) == 0);
+      mb_host_view_close(g2);
+    }
+  }
+  for (NSString *p in @[ @"carol", @"erin", @"gina" ]) mb_host_browser_drop_partition(u16(p));
+  for (int i = 0; i < 200 && browser_deleting.count; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  CHECK(browser_deleting.count == 0);
+  for (NSString *p in mine) CHECK(![browser_tombstones() containsObject:browser_store_id(p).UUIDString]);
+  mb_host_view_close(p2);
+  mb_host_view_close(p3);
+}
+
 int main(void) {
   @autoreleasepool {
     // (the views' own lines, vlog's on stdout, kept out of the check's)
@@ -827,6 +1033,7 @@ int main(void) {
     run();
     run_browser();
     run_browser_partitions();
+    run_browser_more();
     fflush(stdout);
     dup2(out, 1);
     close(out);

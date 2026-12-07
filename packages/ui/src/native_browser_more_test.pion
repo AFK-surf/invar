@@ -1,0 +1,339 @@
+import "hostapi"
+import "codec"
+import "collections"
+import "utf16"
+import "signals"
+import "view"
+
+// NativeView::browser's host abilities beyond its first ones: a partition kept on the device (`persistent`), its load's
+// progress and stopping it, its background, new windows told to the app (`open_tab`), links hovered (`hover_url`) and
+// find in its page; each opt-in, the settings of a browser that asks none byte for byte as before.
+
+///|
+fn open_browsers(urls : Array[String], make : (String) -> NativeView) -> (Tester, Array[NativeView]) {
+  let views : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    for u in urls {
+      let v = make(u)
+      views.push(v)
+      native(root, v).width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(120.0)))
+    }
+  })
+  t.frame()
+  (t, views)
+}
+
+///|
+fn browser_settings_line(t : Tester, id : Int) -> String {
+  last_line(t, "browser \{id} settings ")
+}
+
+test "browser more: nothing asked, nothing told (settings byte for byte as before)" {
+  let (t, vs) = open_browsers(["https://example.com/"], fn(u) { NativeView::browser(u, persistent=false) })
+  let id = vs[0].id()
+  debug_assert(t.views().contains("open \{id} 5 \{utf16::len("https://example.com/")}"), "its arg its address alone: \{t.views().join(" | ")}")
+  debug_assert(browser_settings_line(t, id) == "", "no settings told: \{browser_settings_line(t, id)}")
+  debug_assert(!t.browser_persistent(id) && t.browser_tells(id) == (false, false) && t.browser_background(id) == -1L, "nothing asked of its host")
+  // (a partition alone: its settings as before, no new key)
+  let (t2, vs2) = open_browsers(["https://example.com/"], fn(u) { NativeView::browser(u, partition="alice") })
+  debug_assert(browser_settings_line(t2, vs2[0].id()) == "browser \{vs2[0].id()} settings {\"partition\":\"alice\"}", "as before: \{browser_settings_line(t2, vs2[0].id())}")
+  t2.dispose()
+  t.dispose()
+}
+
+test "browser more: persistent is told only with a named partition" {
+  let (t, vs) = open_browsers(["https://example.com/", "https://example.com/"], fn(_) { NativeView::browser("https://example.com/", persistent=true) })
+  // (the default partition is never kept on the device: nothing told)
+  debug_assert(browser_settings_line(t, vs[0].id()) == "" && !t.browser_persistent(vs[0].id()), "default partition: not kept")
+  debug_assert(t.browser_kept().length() == 0, "nothing kept on the device")
+  t.dispose()
+  let (t2, vs2) = open_browsers(["https://example.com/"], fn(u) { NativeView::browser(u, partition="alice", persistent=true) })
+  let id = vs2[0].id()
+  debug_assert(browser_settings_line(t2, id) == "browser \{id} settings {\"partition\":\"alice\",\"persistent\":true}", "told: \{browser_settings_line(t2, id)}")
+  debug_assert(t2.browser_persistent(id) && t2.browser_kept() == ["alice"], "kept on the device")
+  t2.dispose()
+}
+
+test "browser more: a persistent partition dropped is deleted from the device, at once or as its last browser closes" {
+  let views : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    for pk in [("alice", true), ("alice", true), ("bob", true), ("carol", false)] {
+      let (p, keep) = pk
+      let v = NativeView::browser("https://example.com/", partition=p, persistent=keep)
+      views.push(v)
+      native(root, v).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
+    }
+  })
+  t.frame()
+  debug_assert(t.browser_kept() == ["alice", "bob"], "kept: \{t.browser_kept().join(",")}")
+  // alice's two browsers open: its data cleared at once, its store deleted once both are closed
+  browser_drop_partition("alice")
+  debug_assert(t.browser_cleared(views[0].id()) == 1 && t.browser_cleared(views[1].id()) == 1, "cleared at once")
+  debug_assert(t.browser_deleted().length() == 0, "not deleted while in use")
+  views[0].close()
+  debug_assert(t.browser_deleted().length() == 0, "one of alice's still open")
+  views[1].close()
+  debug_assert(t.browser_deleted() == ["alice"] && t.browser_kept() == ["bob"], "deleted as the last closed: \{t.browser_deleted().join(",")}")
+  // carol's is the run's alone: nothing on the device to delete
+  browser_drop_partition("carol")
+  debug_assert(t.browser_deleted() == ["alice"], "a per-run partition has nothing on the device")
+  // bob's closed first, then dropped: deleted at once
+  views[2].close()
+  debug_assert(t.browser_kept() == ["bob"], "closed, still kept on the device")
+  browser_drop_partition("bob")
+  debug_assert(t.browser_deleted() == ["alice", "bob"] && t.browser_kept().length() == 0, "deleted at once: \{t.browser_deleted().join(",")}")
+  t.dispose()
+}
+
+test "browser more: a persistent partition opened again while it is being deleted has the run's store, never the old one" {
+  let views : Array[NativeView] = []
+  let more = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser("https://example.com/", partition="alice", persistent=true)
+    views.push(v)
+    native(root, v).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
+    root.show(fn() { more.get() >= 1 }, fn(b : view::View) {
+      let w = NativeView::browser("https://example.com/", partition="alice", persistent=true)
+      views.push(w)
+      native(b, w).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
+    })
+    root.show(fn() { more.get() >= 2 }, fn(b : view::View) {
+      let w = NativeView::browser("https://example.com/", partition="alice", persistent=true)
+      views.push(w)
+      native(b, w).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
+    })
+  })
+  t.frame()
+  browser_drop_partition("alice")
+  // a new sign-in opens it again while the old browser is still open: the run's store of it, its deletion going on
+  more.set(1)
+  t.frame()
+  let again = views[1].id()
+  debug_assert(!t.browser_persistent(again), "not the old store: kept for the run alone")
+  debug_assert(count_lines(t, "browser \{again} kept for the run alone") == 1, "said: \{t.views().join(" | ")}")
+  debug_assert(t.browser_deleted().length() == 0, "not deleted under the old browser")
+  // the old browser closed: deleted, the new one's (the run's) no matter
+  views[0].close()
+  debug_assert(t.browser_deleted() == ["alice"] && t.browser_kept().length() == 0, "deleted as the old one closed: \{t.browser_deleted().join(",")}")
+  // deleted: one opened after keeps it on the device again, a new store
+  more.set(2)
+  t.frame()
+  debug_assert(t.browser_persistent(views[2].id()) && t.browser_kept() == ["alice"], "kept anew once deleted")
+  t.dispose()
+}
+
+test "browser more: settings a host cannot read as asked open none" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  for bad in [
+    "{\"partition\":\"a\",\"persistent\":\"yes\"}", "{\"persistent\":1}", "{\"open_tab\":\"true\"}", "{\"hover\":null}",
+    "{\"bg\":-1}", "{\"bg\":1.5}", "{\"bg\":1e3}", "{\"bg\":1.0}", "{\"bg\":1E3}", "{\"bg\":-0}", "{\"bg\":4294967296}", "{\"bg\":\"#000000ff\"}", "{\"bg\":true}",
+  ] {
+    debug_assert(hostapi::view_open(5, "https://example.com/\n" + bad) == 0, "refused: \{bad}")
+  }
+  // (a "bg" in a string is none: the top-level one alone read)
+  let other = hostapi::view_open(5, "https://example.com/\n{\"partition\":\"\\\"bg\\\":1\",\"bg\": 16}")
+  debug_assert(other > 0 && t.browser_background(other) == 16L, "the top-level bg read")
+  hostapi::view_close(other)
+  let ok = hostapi::view_open(5, "https://example.com/\n{\"open_tab\":true,\"hover\":false,\"bg\":4294967295}")
+  debug_assert(ok > 0 && t.browser_tells(ok) == (true, false) && t.browser_background(ok) == 0xFFFFFFFFL, "well-formed read")
+  // (persistent without a partition: none kept, as a host keeps the default's for the run alone)
+  let def = hostapi::view_open(5, "https://example.com/\n{\"persistent\":true}")
+  debug_assert(def > 0 && !t.browser_persistent(def) && t.browser_kept().length() == 0, "the default partition is never kept")
+  hostapi::view_close(ok)
+  hostapi::view_close(def)
+  t.dispose()
+}
+
+test "browser more: stop_loading and page_progress, told as its host says them" {
+  let (t, vs) = open_browsers(["https://example.com/"], fn(u) { NativeView::browser(u) })
+  let v = vs[0]
+  let id = v.id()
+  let seen : Array[Double] = []
+  let watcher = signals::effect(fn() { seen.push(v.page_progress()) })
+  debug_assert(v.page_progress() == 1.0, "not loading: 1.0, got \{v.page_progress()}")
+  t.browser_progress(id, 0.25)
+  t.frame()
+  debug_assert(v.page_at().3 && v.page_progress() == 0.25, "loading, a quarter: \{v.page_progress()}")
+  t.browser_progress(id, 0.7)
+  t.frame()
+  debug_assert(v.page_progress() == 0.7, "followed: \{v.page_progress()}")
+  // a host's number out of range kept in it
+  t.browser_progress(id, 1.7)
+  t.frame()
+  debug_assert(v.page_progress() == 1.0, "clamped high")
+  t.browser_progress(id, -0.3)
+  t.frame()
+  debug_assert(v.page_progress() == 0.0, "clamped low")
+  t.browser_progress(id, 0.4)
+  t.frame()
+  v.stop_loading()
+  t.frame()
+  debug_assert(t.views().contains("control \{id} 12 0") && t.browser_stops(id) == 1, "stopped: view_control 12")
+  debug_assert(!v.page_at().3 && v.page_progress() == 1.0, "not loading once stopped: \{v.page_progress()}")
+  debug_assert(seen.contains(0.25) && seen.contains(0.7) && seen.length() >= 5, "what reads it told as it changed: \{seen.length()}")
+  watcher()
+  // closed, and a view not opened: nothing asked
+  v.close()
+  v.stop_loading()
+  debug_assert(count_lines(t, "control \{id} 12") == 1, "nothing asked of a closed view")
+  let (t2, bad) = open_browsers(["file:///etc/passwd"], fn(u) { NativeView::browser(u) })
+  bad[0].stop_loading()
+  debug_assert(bad[0].page_progress() == 0.0 && count_lines(t2, "control") == 0, "no view: 0.0, nothing asked")
+  t2.dispose()
+  t.dispose()
+}
+
+test "browser more: a page's own progress is none of a page's or a player's views" {
+  let views : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let p = NativeView::page("<p>x</p>")
+    views.push(p)
+    native(root, p).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
+  })
+  t.frame()
+  views[0].stop_loading()
+  views[0].set_background(0x000000FFL)
+  views[0].find_in_page("x")
+  views[0].clear_find()
+  debug_assert(count_lines(t, "control") == 0 && count_lines(t, "background") == 0 && count_lines(t, "find") == 0, "a page's view is asked none of them: \{t.views().join(" | ")}")
+  t.dispose()
+}
+
+test "browser more: its background, at its opening and as it changes" {
+  let (t, vs) = open_browsers(["https://example.com/"], fn(u) { NativeView::browser(u, background=0x1C1C1EFFL) })
+  let v = vs[0]
+  let id = v.id()
+  debug_assert(browser_settings_line(t, id) == "browser \{id} settings {\"bg\":471604991}", "told as it opens: \{browser_settings_line(t, id)}")
+  debug_assert(t.browser_background(id) == 0x1C1C1EFFL, "its host has it")
+  // the same again: not told; another: told; one no colour is: never told
+  v.set_background(0x1C1C1EFFL)
+  debug_assert(count_lines(t, "background \{id}") == 0, "the same not told again")
+  v.set_background(0xFFFFFFFFL)
+  v.set_background(-5L)
+  v.set_background(0x1FFFFFFFFL)
+  debug_assert(count_lines(t, "background \{id}") == 1 && t.browser_background(id) == 0xFFFFFFFFL, "told once: \{t.views().join(" | ")}")
+  // (words that are no colour, told its host straight: nothing changed, as the hosts read them)
+  for bad in ["", "garbage", "123abc", "+5", " 5", "1.0", "1e3", "-1", "4294967296", "12345678901"] {
+    h_view_tell(id, 8, bad)
+    debug_assert(t.browser_background(id) == 0xFFFFFFFFL, "unchanged by \{bad}")
+  }
+  h_view_tell(id, 8, "255")
+  debug_assert(t.browser_background(id) == 255L, "digits read")
+  // (one given out of range at its opening: none told)
+  let (t2, vs2) = open_browsers(["https://example.com/"], fn(u) { NativeView::browser(u, background=-2L) })
+  debug_assert(browser_settings_line(t2, vs2[0].id()) == "", "out of range: none")
+  t2.dispose()
+  t.dispose()
+}
+
+test "browser more: open_tab is told a new window's http(s) address, never any other, and nothing opens in the view" {
+  let tabs : Array[(String, Bool)] = []
+  let left : Array[String] = []
+  let (t, vs) = open_browsers(["https://a.example/"], fn(u) {
+    NativeView::browser(u, leave=fn(l) { left.push(l) }, leave_zones=["app.example"], open_tab=fn(u, g) { tabs.push((u, g)) })
+  })
+  let v = vs[0]
+  let id = v.id()
+  debug_assert(browser_settings_line(t, id) == "browser \{id} settings {\"leave_zones\":[\"app.example\"],\"open_tab\":true}", "asked: \{browser_settings_line(t, id)}")
+  t.browser_follows(id, "https://b.example/popup", new_window=true, user_gesture=true)
+  t.browser_follows(id, "http://c.example/x?y=1", new_window=true)
+  t.frame()
+  debug_assert(tabs.length() == 2 && tabs[0] == ("https://b.example/popup", true) && tabs[1] == ("http://c.example/x?y=1", false), "told with their gestures")
+  debug_assert(v.page_at().0 == "https://a.example/" && !v.page_at().1, "nothing opened in the view: \{v.page_at().0}")
+  // a zone's: left by, not a tab; the rest stopped, told to none
+  t.browser_follows(id, "https://app.example/signin", new_window=true)
+  for bad in ["javascript:alert(document.cookie)", "file:///etc/passwd", "data:text/html,x", "blob:https://a.example/1", "about:blank"] {
+    t.browser_follows(id, bad, new_window=true)
+  }
+  t.frame()
+  debug_assert(tabs.length() == 2, "no other address told as a tab: \{tabs.length()}")
+  debug_assert(left == ["https://app.example/signin"], "a zone's left by: \{left.join(",")}")
+  debug_assert(v.page_at().0 == "https://a.example/", "still where it was")
+  // its own navigations go on as before
+  t.browser_follows(id, "https://d.example/")
+  t.frame()
+  debug_assert(v.page_at().0 == "https://d.example/" && tabs.length() == 2, "a link followed in the view")
+  t.dispose()
+}
+
+test "browser more: an open_tab a host says wrongly is checked again (fail-closed)" {
+  let tabs : Array[String] = []
+  let (t, vs) = open_browsers(["https://a.example/"], fn(u) {
+    NativeView::browser(u, leave_zones=["app.example"], open_tab=fn(u, _) { tabs.push(u) })
+  })
+  let id = vs[0].id()
+  for bad in [
+    "javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "about:blank", "https://app.example/x", "https://sub.app.example/",
+    "https://user:pw@b.example/", "mailto:a@b.example", "", "https://",
+  ] {
+    t.browser_says(id, codec::Json::object(collections::ordered_map_from_array([("open_tab", codec::Json::string(bad)), ("gesture", codec::Json::boolean(true))])).stringify())
+  }
+  t.browser_says(id, "{\"open_tab\":1}")
+  t.browser_says(id, "{\"open_tab\":\"https://ok.example/\"}")
+  t.frame()
+  debug_assert(tabs == ["https://ok.example/"], "only an address a browser may open, none of its zones: \{tabs.join(",")}")
+  // a browser that asked for no tabs is told none, whatever its host says
+  let (t2, vs2) = open_browsers(["https://a.example/"], fn(u) { NativeView::browser(u) })
+  t2.browser_says(vs2[0].id(), "{\"open_tab\":\"https://ok.example/\"}")
+  t2.frame()
+  debug_assert(tabs.length() == 1 && vs2[0].page_at().0 == "https://a.example/", "none told, nothing opened")
+  t2.dispose()
+  t.dispose()
+}
+
+test "browser more: without open_tab a new window opens in the view as before" {
+  let (t, vs) = open_browsers(["https://a.example/"], fn(u) { NativeView::browser(u) })
+  let id = vs[0].id()
+  t.browser_follows(id, "https://b.example/popup", new_window=true)
+  t.frame()
+  debug_assert(vs[0].page_at().0 == "https://b.example/popup", "followed in the view")
+  debug_assert(t.views().contains("browser \{id} go https://b.example/popup new window"), "noted as before")
+  t.dispose()
+}
+
+test "browser more: hover_url is told the link hovered as it changes, and only where asked" {
+  let hovered : Array[String] = []
+  let (t, vs) = open_browsers(["https://a.example/"], fn(u) { NativeView::browser(u, hover_url=fn(l) { hovered.push(l) }) })
+  let id = vs[0].id()
+  debug_assert(browser_settings_line(t, id) == "browser \{id} settings {\"hover\":true}", "asked: \{browser_settings_line(t, id)}")
+  t.browser_hovers(id, "https://a.example/docs")
+  t.browser_hovers(id, "https://a.example/docs")
+  t.browser_hovers(id, "mailto:x@a.example")
+  t.browser_hovers(id, "")
+  t.frame()
+  debug_assert(hovered == ["https://a.example/docs", "mailto:x@a.example", ""], "told as it changed: \{hovered.join(",")}")
+  let (t2, vs2) = open_browsers(["https://a.example/"], fn(u) { NativeView::browser(u) })
+  t2.browser_hovers(vs2[0].id(), "https://a.example/docs")
+  t2.browser_says(vs2[0].id(), "{\"hover\":\"https://a.example/x\"}")
+  t2.frame()
+  debug_assert(hovered.length() == 3, "a browser that asked none is told none")
+  t2.dispose()
+  t.dispose()
+}
+
+test "browser more: find in its page, next and before, and its end" {
+  let (t, vs) = open_browsers(["https://a.example/"], fn(u) { NativeView::browser(u) })
+  let v = vs[0]
+  let id = v.id()
+  v.clear_find()
+  debug_assert(t.browser_finds(id).length() == 0, "nothing to end: nothing told")
+  v.find_in_page("needle")
+  v.find_in_page("needle")
+  v.find_in_page("needle", forward=false)
+  v.find_in_page("other words")
+  v.find_in_page("")
+  v.find_in_page("x")
+  v.clear_find()
+  v.clear_find()
+  debug_assert(t.browser_finds(id) == ["fneedle", "fneedle", "bneedle", "fother words", "", "fx", ""], "told: \{t.browser_finds(id).join("|")}")
+  t.dispose()
+}
+
+test "browser more: a record keeps no more of a new tab's or a hovered link's address than its origin" {
+  let kept = fn(e : String) { browser_event_kept(e).stringify() }
+  debug_assert(kept("{\"open_tab\":\"https://u:p@a.example:8443/x?tok=1#f\",\"gesture\":true}") == "{\"open_tab\":\"https://a.example:8443\",\"gesture\":true}", "open_tab: \{kept("{\"open_tab\":\"https://u:p@a.example:8443/x?tok=1#f\",\"gesture\":true}")}")
+  debug_assert(kept("{\"hover\":\"https://a.example/reset?code=123\"}") == "{\"hover\":\"https://a.example\"}", "hover")
+  debug_assert(kept("{\"hover\":\"\"}") == "{\"hover\":\"\"}", "hover none")
+  debug_assert(kept("{\"hover\":\"mailto:me@a.example\"}") == "{\"hover\":\"mailto:-\"}", "hover mailto")
+  debug_assert(kept("{\"leave\":\"tel:+100\",\"gesture\":false}") == "{\"leave\":\"tel:-\",\"gesture\":false}", "leave as before")
+}
