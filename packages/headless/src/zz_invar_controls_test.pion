@@ -425,7 +425,7 @@ test "headless cross-tree TagGroup remove_tag and InputOtp root unmount respect 
     let _ = tag_group(
       root,
       fn() { "B" },
-      fn(v, tg) {
+      fn(v, tg : TagGroup[Int]) {
         tag_b.v = Some(tg.tag(v, 1, fn() { "b1" }, fn(_, _, _) { () }))
       },
     )
