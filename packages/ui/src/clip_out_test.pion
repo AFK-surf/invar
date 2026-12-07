@@ -271,3 +271,47 @@ test "ui: scaled children under View::clip_out keep exact unscaled cutout and re
 
   t2.dispose()
 }
+
+test "ui: View::clip_out alone (no clip, ring, lens nor glass) closes before its next sibling is drawn" {
+  // the only scope a node opens is its clip-out (its hole reaching past its own right edge, over its sibling): the
+  // sibling drawn after it is not cut by that hole
+  let t = Tester::tree(fn(root : view::View) {
+    root.row(view::Live::Is(true))
+    root.box(fn(a) {
+      a
+        .width(view::Live::Is(Some(100.0)))
+        .height(view::Live::Is(Some(80.0)))
+        .clip_out(view::Live::Is(Some((10.0, 10.0, 180.0, 60.0, 8.0))))
+      a.box(fn(fill) {
+        fill
+          .width(view::Live::Is(Some(100.0)))
+          .height(view::Live::Is(Some(80.0)))
+          .ground(view::Live::Is(rgba(230, 50, 50, 255)))
+          |> ignore
+      }) |> ignore
+    }) |> ignore
+    root.box(fn(b) {
+      b
+        .width(view::Live::Is(Some(100.0)))
+        .height(view::Live::Is(Some(80.0)))
+        .ground(view::Live::Is(rgba(50, 50, 230, 255)))
+        |> ignore
+    }) |> ignore
+  }, w=320.0, h=100.0)
+  let c = g()
+  let mut cut_a = 0
+  let mut cut_b = 0
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    if c.inst[b + 5] == 0.0 && c.inst[b + 44] < 0.0 {
+      if c.inst[b] < 100.0 {
+        cut_a = cut_a + 1
+      } else {
+        cut_b = cut_b + 1
+      }
+    }
+  }
+  cou_check(cut_a > 0, "what the node holds must carry its clip-out (negative orc)")
+  cou_check(cut_b == 0, "the sibling drawn after a clip-out-only node must not carry its hole, got \{cut_b}")
+  t.dispose()
+}

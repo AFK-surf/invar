@@ -1938,6 +1938,15 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
   }
   let close_to = fn(next : Option[view::NodeId]) {
+    // (each stack's top still open to `next`: nothing to close, asked before the three tests below are made, as it is
+    // for nearly every node drawn)
+    if (clipping.is_empty() || open(clipping[clipping.length() - 1], next)) &&
+    (lens_open.is_empty() || open(lens_open[lens_open.length() - 1].0, next)) &&
+    (rings.is_empty() || open(rings[rings.length() - 1].0, next)) &&
+    (clipping_out.is_empty() || open(clipping_out[clipping_out.length() - 1], next)) &&
+    (glass_open.is_empty() || open(glass_slots[glass_open[glass_open.length() - 1]].id, next)) {
+      return
+    }
     close_scopes_where(
       fn() { clipping.length() > 0 && !open(clipping[clipping.length() - 1], next) },
       fn() { lens_open.length() > 0 && !open(lens_open[lens_open.length() - 1].0, next) },
@@ -2466,7 +2475,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         close_nested_effects(fn(sid) { !tree.holds_in_order(sid, c.id) })
       }
     }
-    if !clipping.is_empty() || !rings.is_empty() || !lens_open.is_empty() || !glass_open.is_empty() {
+    if !clipping.is_empty() || !rings.is_empty() || !lens_open.is_empty() || !glass_open.is_empty() ||
+    !clipping_out.is_empty() {
       close_to(Some(c.id))
     }
     if rare_open.v != 0 {
@@ -7121,8 +7131,10 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
     }
     (1, None) => {
       // (a field of the tree's thumb pointed at or not as the pointer goes: tree_field.pion)
-      tree_fields_pointed(tree_field_at(x, y))
-      match tree.target_at(x, y) {
+      // (what the tree finds there walked for once, the field asked of it: tree_field_at's, the old frame's over it first)
+      let found = tree.target_at(x, y)
+      tree_fields_pointed(if tree_fields.is_empty() || old_layer_over(x, y) { Option::None } else { tree_field_of(found) })
+      match found {
         .Hosted(_) => {
           view_input_went(if old_whole.v { -1 } else { old_part_hit(g(), x, y) })
           false

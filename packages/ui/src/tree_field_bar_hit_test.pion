@@ -1,0 +1,222 @@
+// What the pointer finds of a field of the tree's and its bar (tree_field_at, tree_field_bar_near,
+// tree_field_thumb_pointed, the pointer's move): the same as the tree's own hit test finds it everywhere in the window,
+// whether or not that walk is made (no field, no bar near, not on the thumb), field by field, edge by edge; a shown
+// thumb pointed where it is drawn.
+
+import "halt"
+import "collections"
+import "view"
+
+fn tfb_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("tree_field_bar_hit_test: " + msg, loc="tree_field_bar_hit_test.pion")
+  }
+}
+
+///|
+/// The field found at (x, y) as the tree's hit test finds it, asked whatever else is there (tree_field_at's reference).
+fn tfb_field_ref(x : Double, y : Double) -> Option[view::NodeId] {
+  guard view_app.v is Some(tree) else { return Option::None }
+  if old_layer_over(x, y) {
+    return Option::None
+  }
+  match tree.target_at(x, y) {
+    .Pressed(id) if tree_fields.contains(id) => Some(id)
+    _ => Option::None
+  }
+}
+
+///|
+/// The bar near (x, y) as Ctx::bar_pointer reads it, the tree walked whatever else is there (tree_field_bar_near's
+/// reference, 0 for none).
+fn tfb_bar_near_ref(x : Double, y : Double) -> Int {
+  guard tfb_field_ref(x, y) is Some(id) else { return 0 }
+  match g().bar_drawn(tree_said_id(id)) {
+    Some(b) if b.near(x, y) => tree_said_id(id)
+    _ => 0
+  }
+}
+
+///|
+fn tfb_lines(n : Int) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<n {
+    if i > 0 {
+      sb.write_string("\n")
+    }
+    sb.write_string("line \{i} of a field that scrolls")
+  }
+  sb.to_string()
+}
+
+///|
+/// Hundreds of plain rows round two fields that scroll (each with its bar), one of them drawn half size inside a
+/// scaled holder, one under a box drawn over part of it.
+fn tfb_tree(fa : Field, fb : Field, ids : Array[view::NodeId]) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.box(fn(top) {
+      for _ in 0..<120 {
+        top.box(fn(r) { r.height(view::Live::Is(Some(1.0))).bg(0x446688FFL) |> ignore })
+      }
+    })
+    let a = field(root, fa, font_size=14.0, line=20.0, max_lines=3, trim=false, label="A")
+    ids.push(a.id())
+    root.box(fn(mid) {
+      for _ in 0..<160 {
+        mid.box(fn(r) { r.height(view::Live::Is(Some(0.5))).bg(0x668844FFL) |> ignore })
+      }
+    })
+    root.box(fn(holder) {
+      holder.scale(view::Live::Is(0.5))
+      let b = field(holder, fb, font_size=14.0, line=20.0, max_lines=4, trim=false, label="B")
+      ids.push(b.id())
+    })
+    for _ in 0..<200 {
+      root.box(fn(r) { r.height(view::Live::Is(Some(0.5))).bg(0x884466FFL) |> ignore })
+    }
+  }
+}
+
+test "ui: tree field hit and bar near match the tree's own hit test across the window, bars and edges included" {
+  let fa = Field::new(text=tfb_lines(24))
+  let fb = Field::new(text=tfb_lines(30))
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(tfb_tree(fa, fb, ids), w=320.0, h=480.0, platform=0, pointing=Pointing::Mouse)
+  t.draw()
+  tfb_check(ids.length() == 2, "two fields mounted")
+  tfb_check(tree_fields.contains(ids[0]) && tree_fields.contains(ids[1]), "both are fields of the tree's")
+  let c = g()
+  let bars : Array[BarAt] = []
+  for id in ids {
+    match c.bar_drawn(tree_said_id(id)) {
+      Some(b) => bars.push(b)
+      Option::None => tfb_check(false, "each field that scrolls draws its bar")
+    }
+  }
+  let mut on_field = 0
+  let mut near_bar = 0
+  // (every point of the window, 3pt apart, and every point 0.25pt apart round each bar's edge band and thumb)
+  let pts : Array[(Double, Double)] = []
+  for let mut y = 0.0; y < 480.0; y = y + 3.0 {
+    for let mut x = 0.0; x < 320.0; x = x + 3.0 {
+      pts.push((x, y))
+    }
+  }
+  for b in bars {
+    for let mut y = b.y0 - 2.0; y < b.y1 + 2.0; y = y + 0.5 {
+      for let mut x = b.x1 - scroll_bar_near - 2.0; x < b.x1 + 2.0; x = x + 0.25 {
+        pts.push((x, y))
+      }
+    }
+  }
+  for p in pts {
+    let (x, y) = p
+    let want = tfb_field_ref(x, y)
+    tfb_check(tree_field_at(x, y) == want, "tree_field_at(\{x}, \{y}) must be the hit test's field")
+    let want_bar = tfb_bar_near_ref(x, y)
+    tfb_check(tree_field_bar_near(x, y).unwrap_or(0) == want_bar, "tree_field_bar_near(\{x}, \{y}) must be \{want_bar}")
+    if want is Some(_) {
+      on_field = on_field + 1
+    }
+    if want_bar != 0 {
+      near_bar = near_bar + 1
+    }
+    // (on the thumb: tree_field_thumb_pointed with the pointer there, as the field's paint asks it)
+    view_point.v = Some((x, y))
+    for i in 0..<ids.length() {
+      let want_thumb = tfb_field_ref(x, y) == Some(ids[i]) && thumb_under(bars[i], x, y)
+      tfb_check(tree_field_thumb_pointed(ids[i], bars[i]) == want_thumb, "thumb pointed at (\{x}, \{y}) must be \{want_thumb}")
+    }
+  }
+  tfb_check(on_field > 100, "the sweep must find the fields (found \{on_field})")
+  tfb_check(near_bar > 10, "the sweep must find the fields' bars near (found \{near_bar})")
+  t.dispose()
+}
+
+test "ui: a shown bar's thumb is pointed exactly where the tree's hit test and the thumb as drawn say, each field" {
+  let fa = Field::new(text=tfb_lines(24))
+  let fb = Field::new(text=tfb_lines(30))
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(tfb_tree(fa, fb, ids), w=320.0, h=480.0, platform=0, pointing=Pointing::Mouse)
+  t.draw()
+  let c = g()
+  for i in 0..<ids.length() {
+    let said = tree_said_id(ids[i])
+    let b0 = collections::opt_unwrap(c.bar_drawn(said))
+    // (the pointer along its bar's edge, frames on till the bar shows: Ctx::bar_pointer, Bar::shown)
+    t.move_to(b0.x1 - 1.0, b0.ty + b0.th / 2.0)
+    for _ in 0..<40 {
+      t.frame(ms=16.0)
+    }
+    tfb_check(c.bar_near == said, "field \{i}: its bar is near the pointer along its edge, got \{c.bar_near}")
+    let b = collections::opt_unwrap(c.bar_drawn(said))
+    tfb_check(c.bar_shows(b, c.clock) > 0.002, "field \{i}: its bar shows")
+    let mut hits = 0
+    let mut checked = 0
+    // (round its thumb, scroll_bar_grab past it each way and more, 0.25pt apart)
+    for let mut y = b.ty - scroll_bar_grab - 2.0; y < b.ty + b.th + scroll_bar_grab + 2.0; y = y + 0.25 {
+      for let mut x = b.tx - scroll_bar_grab - 2.0; x < b.tx + b.tw + scroll_bar_grab + 2.0; x = x + 0.25 {
+        view_point.v = Some((x, y))
+        let want = tfb_field_ref(x, y) == Some(ids[i]) && thumb_under(b, x, y)
+        let got = tree_field_thumb_pointed(ids[i], b)
+        tfb_check(got == want, "field \{i}: thumb pointed at (\{x}, \{y}) must be \{want}")
+        if got {
+          hits = hits + 1
+        }
+        checked = checked + 1
+      }
+    }
+    tfb_check(hits > 0, "field \{i}: the shown thumb must be pointed somewhere (0 of \{checked})")
+    tfb_check(hits < checked, "field \{i}: and not everywhere round it (\{hits} of \{checked})")
+  }
+  t.dispose()
+}
+
+test "ui: the pointer's move tells the field it is over and lights its bar as before, one hit test for both" {
+  let fa = Field::new(text=tfb_lines(24))
+  let fb = Field::new(text=tfb_lines(30))
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(tfb_tree(fa, fb, ids), w=320.0, h=480.0, platform=0, pointing=Pointing::Mouse)
+  t.draw()
+  let c = g()
+  let ba = collections::opt_unwrap(c.bar_drawn(tree_said_id(ids[0])))
+  // (off every field: none over)
+  t.move_to(160.0, 1.0)
+  tfb_check(tree_field_hovered.v is Option::None, "over plain rows no field is pointed")
+  tfb_check(c.bar_near == 0, "over plain rows no bar is near")
+  // (in the field, far from its bar's edge)
+  let (mx, my) = (ba.x0 + 8.0, (ba.y0 + ba.y1) / 2.0)
+  t.move_to(mx, my)
+  tfb_check(tree_field_hovered.v == Some(ids[0]), "inside the field it is pointed")
+  tfb_check(c.bar_near == 0, "inside the field away from its edge its bar is not near")
+  // (along its bar's edge: its bar near, read by the frame's end with the pointer over the tree)
+  t.move_to(ba.x1 - 2.0, (ba.ty + ba.th / 2.0))
+  t.frame(ms=16.0)
+  tfb_check(tree_field_hovered.v == Some(ids[0]), "on its bar the field is still pointed")
+  tfb_check(c.bar_near == tree_said_id(ids[0]), "along its edge its bar is near, got \{c.bar_near}")
+  // (and away again)
+  // (none near once what moves has come to rest, Ctx::bars_frame_end)
+  t.move_to(160.0, 1.0)
+  tfb_check(tree_field_hovered.v is Option::None, "off the field again none pointed")
+  for _ in 0..<120 {
+    t.frame(ms=16.0)
+  }
+  tfb_check(c.bar_near == 0, "off the field, come to rest, no bar near, got \{c.bar_near}")
+  t.dispose()
+}
+
+test "ui: no field at all: tree_field_at finds none and walks none of the tree" {
+  let t = Tester::tree(fn(root : view::View) {
+    for _ in 0..<50 {
+      root.box(fn(r) { r.height(view::Live::Is(Some(4.0))).bg(0x446688FFL) |> ignore })
+    }
+  }, w=200.0, h=200.0, platform=0, pointing=Pointing::Mouse)
+  t.draw()
+  tfb_check(tree_fields.is_empty(), "no field mounted")
+  let tree = collections::opt_unwrap(view_app.v)
+  let before = tree.work().found_walked
+  tfb_check(tree_field_at(50.0, 50.0) is Option::None, "no field there")
+  tfb_check(tree_field_bar_near(50.0, 50.0) is Option::None, "no field bar there")
+  tfb_check(tree.work().found_walked == before, "nothing walked for a field when there is none")
+  t.dispose()
+}

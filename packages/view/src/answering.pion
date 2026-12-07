@@ -39,10 +39,23 @@ fn Tree::answer_holds(self : Tree, at : Int) -> Bool {
   let tid = self.phys_id
   let mut i = at
   while i >= 0 && i < self.nodes.length() {
-    if collections::arr_iter(answer_held.v).any(fn(e) { e.0 == tid && e.1 == i }) {
+    if answer_held_has(tid, i) {
       return true
     }
     i = self.nodes[i].parent
+  }
+  false
+}
+
+///|
+/// Whether node `at` of the tree whose phys_id is `tid` is one an answer told in the change being committed was told
+/// within (answer_held): a plain walk of the few held, nothing made for it (asked at each holder Tree::answer_holds
+/// walks up).
+fn answer_held_has(tid : Int, at : Int) -> Bool {
+  for e in answer_held.v {
+    if e.0 == tid && e.1 == at {
+      return true
+    }
   }
   false
 }
@@ -75,7 +88,7 @@ pub fn answering(f : () -> Unit, within? : View) -> Unit {
   // too, held till the change is told whole, Tree::at_cause; a list's block given another key, woken, its parts told as
   // they wake and as they are read anew. What is outside it is the change's as ever: an event in it makes its way)
   match within {
-    Some(v) if cause_open.v > 0 && !collections::arr_iter(answer_held.v).any(fn(e) { e.0 == v.tree.phys_id && e.1 == v.at }) =>
+    Some(v) if cause_open.v > 0 && !answer_held_has(v.tree.phys_id, v.at) =>
     answer_held.v = collections::arr_concat(answer_held.v, [(v.tree.phys_id, v.at)])
     _ => ()
   }
