@@ -82,6 +82,7 @@ members = [
   "examples/worker_app",
   "examples/worker_app/mt_stress",
   "examples/atlas_pages_check",
+  "examples/embed_host/guest",
 ]
 
 [workspace.dependencies]
