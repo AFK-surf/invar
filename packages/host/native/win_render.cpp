@@ -4739,7 +4739,9 @@ static uint32_t dxgi3_trim_count = 0;
 // transient shape-segment & layer vertex buffers, every hidden/minimized window's canvas/vbuf/swapchain, and
 // IDXGIDevice3::Trim() once no window remains visible on screen. `hiding_hwnd` (if non-NULL) is treated as hidden
 // even when WS_VISIBLE has not been cleared yet (Win32 sends WM_SHOWWINDOW(FALSE) before clearing WS_VISIBLE).
-void mb_render_trim_window(void *hiding_hwnd) {
+// When `force_all` is non-zero (display off / session locked / system suspended), every window's transient GPU
+// resources are trimmed without presenting a 16x16 clear frame so taskbar thumbnails remain intact.
+static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
   if (ctx) {
     // Unbind transient IA/VS/PS/OM slots before releasing COM pointers so D3D11 drops its internal references
     // immediately instead of holding GPU memory until the next frame rebinds those slots.
@@ -4776,7 +4778,7 @@ void mb_render_trim_window(void *hiding_hwnd) {
     }
     int hidden = (hiding_hwnd && target_hwnd == (HWND)hiding_hwnd) || !IsWindowVisible(target_hwnd);
     int iconic = IsIconic(target_hwnd) != 0;
-    if (!hidden && !iconic) {
+    if (!force_all && !hidden && !iconic) {
       any_visible = 1;
       continue;
     }
@@ -4805,7 +4807,8 @@ void mb_render_trim_window(void *hiding_hwnd) {
       chain_w = 16;
       chain_h = 16;
       // Hidden windows clear+present the 16x16 buffer to drop DComp's hold on the old full-size surface;
-      // minimized (iconic) windows skip clearing/presenting so DWM keeps the cached taskbar thumbnail intact.
+      // minimized (iconic) or display/session-suspended windows skip clearing/presenting so DWM keeps the cached
+      // taskbar thumbnail intact.
       if (hidden && rtv && ctx) {
         float clear[4] = {0, 0, 0, 0};
         ctx->ClearRenderTargetView(rtv, clear);
@@ -4834,8 +4837,16 @@ void mb_render_trim_window(void *hiding_hwnd) {
   }
 }
 
+void mb_render_trim_window(void *hiding_hwnd) {
+  win_render_trim_impl(hiding_hwnd, 0);
+}
+
 void mb_render_trim(void) {
-  mb_render_trim_window(NULL);
+  win_render_trim_impl(NULL, 0);
+}
+
+void mb_render_trim_all(void) {
+  win_render_trim_impl(NULL, 1);
 }
 
 static void post_pass(level *src, int sw, int sh, level *dst, int w, int h, int mode, float sg, float dx, float dy) {
@@ -7907,7 +7918,7 @@ static void render_pace_beats(int max_beats, int allow_skip_when_late) {
       }
     }
     if (FAILED(DwmFlush())) {
-      Sleep(1);
+      Sleep(16);
     } else if (beats > 1) {
       LARGE_INTEGER now;
       QueryPerformanceCounter(&now);

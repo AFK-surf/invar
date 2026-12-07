@@ -25,6 +25,7 @@
 #include "frame_late.h"
 #include "frame_pace.h"
 #include "win_reveal.h"
+#include "win_suspend.h"
 #include "term.h"
 #include "app_calls.h"  // the app's own calls
 #include "url_parts.h"  // what the log says of an address (mb_url_said)
@@ -137,6 +138,8 @@ typedef struct WinSlot {
   // mb_now_ms() of this window's next paced frame (-1: none) and its idle timer sleep margin (ms)
   double paced_at;
   double paced_margin;
+  // a visual frame or adaptive step deferred while this window was away (hidden/minimized/locked/display-off)
+  int deferred_frame;
   // whether this window visibly presented (S_OK) or succeeded in submitting (incl. OCCLUDED) in this frames_round()
   int presented_this;
   int submitted_this;
@@ -225,6 +228,16 @@ static int win_of(HWND h) {
 }
 void mb_host_request_frame(void);
 static void win_sr_invalidate(void);
+static int looked_at_run(void);
+static MbWinSuspend win_suspend;
+static int win_render_suspended(void) { return !looked_at_run() && mb_win_suspend_active(&win_suspend); }
+static int win_slot_away(const WinSlot *w) {
+  if (!w || !w->h) return 1;
+  RECT rc;
+  GetClientRect(w->h, &rc);
+  return mb_win_window_away(rc.right, rc.bottom, IsWindowVisible(w->h) != 0, IsIconic(w->h) != 0,
+                            win_render_suspended());
+}
 // Window `wid` put in place: its slot and its drawing.
 static void win_use(int wid) {
   if (wid == win_active || wid < 0 || wid >= MB_WINS || (wid > 0 && !win_slots[wid].h)) return;
@@ -419,11 +432,12 @@ static void draw_frame(void) {
   device_tell(outside_cb);
   update_tell(outside_cb);
   mb_mic_tell(outside_cb);
-  int away = pw <= 0 || ph <= 0 || !IsWindowVisible(ws->h) || IsIconic(ws->h);
+  int away = mb_win_window_away(pw, ph, IsWindowVisible(ws->h) != 0, IsIconic(ws->h) != 0, win_render_suspended());
   if (away) {
     if (window_hidden) update_commit_health_once();
     // (none drawn yet: nothing to build at)
     if ((!outside && !mb_post_pending()) || ws->frame_w <= 0) {
+      ws->deferred_frame = 1;
       ws->last_begin = -1.0;
       return;
     }
@@ -582,8 +596,12 @@ static void frames_paced(void) { frames_paced_with(mb_render_pace); }
 static void frames_paced_resize(void) { frames_paced_with(mb_render_pace_resize); }
 
 static int any_want_frame(void) {
-  for (int k = 0; k < MB_WINS; k++)
-    if (win_slots[k].h && (win_slots[k].want_frame || mb_render_adaptive_settling(k))) return 1;
+  for (int k = 0; k < MB_WINS; k++) {
+    if (!win_slots[k].h) continue;
+    if (win_slots[k].want_frame ||
+        mb_win_should_step_adaptive(mb_render_adaptive_settling(k), win_slot_away(&win_slots[k])))
+      return 1;
+  }
   return 0;
 }
 
@@ -605,19 +623,24 @@ static int frames_round(void) {
       win_put_back(back);
     } else {
       win_slots[k].last_begin = -1.0;
-      if (mb_render_adaptive_settling(k)) {
-        int step_res = mb_render_adaptive_step(k);
-        if (step_res > 0) {
-          any = 1;
-          win_slots[k].submitted_this = 1;
-          if (mb_render_last_presented(k)) win_slots[k].presented_this = 1;
-        } else if (step_res < 0) {
-          any = 1;
-          win_slots[k].want_frame = 1;
-          int back = win_active;
-          win_use(k);
-          draw_frame();
-          win_put_back(back);
+      int settling = mb_render_adaptive_settling(k);
+      if (settling) {
+        if (win_slot_away(&win_slots[k])) {
+          win_slots[k].deferred_frame = 1;
+        } else {
+          int step_res = mb_render_adaptive_step(k);
+          if (step_res > 0) {
+            any = 1;
+            win_slots[k].submitted_this = 1;
+            if (mb_render_last_presented(k)) win_slots[k].presented_this = 1;
+          } else if (step_res < 0) {
+            any = 1;
+            win_slots[k].want_frame = 1;
+            int back = win_active;
+            win_use(k);
+            draw_frame();
+            win_put_back(back);
+          }
         }
       }
     }
@@ -1398,15 +1421,29 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     // minimized or hidden: what drawing holds beyond its frames given back (glass's levels), made again as it draws
     case WM_SHOWWINDOW:
-      if (win_active >= 0) mb_views_window_visible(win_active, wp != 0 && !IsIconic(h));
+      if (win_active >= 0) mb_views_window_visible(win_active, wp != 0 && !IsIconic(h) && !win_render_suspended());
       // WM_SHOWWINDOW(FALSE) arrives before Win32 clears WS_VISIBLE, so pass `h` explicitly so mb_render_trim_window
       // treats `h` as hidden immediately without waiting for WS_VISIBLE to clear.
-      if (!wp) mb_render_trim_window(h);
+      if (!wp) {
+        mb_win_defer_frame_on_away(&ws->want_frame, &ws->paced_at, &ws->paced_margin, &ws->deferred_frame,
+                                   mb_render_adaptive_settling(win_active));
+        mb_render_trim_window(h);
+      } else if (!IsIconic(h) && !win_render_suspended()) {
+        mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 0);
+      }
       break;
     case WM_SIZE:
-      if (win_active >= 0) mb_views_window_visible(win_active, wp != SIZE_MINIMIZED && IsWindowVisible(h));
-      if (wp == SIZE_MINIMIZED) mb_render_trim();
-      ws->want_frame = 1;
+      if (win_active >= 0)
+        mb_views_window_visible(win_active, wp != SIZE_MINIMIZED && IsWindowVisible(h) && !win_render_suspended());
+      if (wp == SIZE_MINIMIZED) {
+        mb_win_defer_frame_on_away(&ws->want_frame, &ws->paced_at, &ws->paced_margin, &ws->deferred_frame,
+                                   mb_render_adaptive_settling(win_active));
+        mb_render_trim();
+      } else if (!win_render_suspended()) {
+        mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 1);
+      } else {
+        ws->deferred_frame = 1;
+      }
       if (sizing && win_active == sizing_win && wp != SIZE_MINIMIZED) {
         double now_ms = mb_now_ms();
         if (!ws->resized_in_loop) {
@@ -1494,9 +1531,13 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         mb_host_request_frame();
       }
       if (ws->paced_at >= 0.0 && mb_now_ms() >= ws->paced_at) {
-        ws->paced_at = -1.0;
-        ws->paced_margin = 0.0;
-        ws->want_frame = 1;
+        if (win_slot_away(ws)) {
+          mb_win_defer_frame_on_away(&ws->want_frame, &ws->paced_at, &ws->paced_margin, &ws->deferred_frame, 0);
+        } else {
+          ws->paced_at = -1.0;
+          ws->paced_margin = 0.0;
+          ws->want_frame = 1;
+        }
       }
       // While WM_SIZE is actively driving live-resize frames, defer WM_TIMER redraws and adaptive glass steps
       // so the 16 ms timer does not steal vblanks mid-drag; once dragging pauses (>= 50 ms) or ends, they resume.
@@ -1510,16 +1551,20 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (sizing && win_active == sizing_win) frames_paced_resize();
         else frames_paced();
       } else if (mb_render_adaptive_settling(win_active)) {
-        int step_res = mb_render_adaptive_step(win_active);
-        if (step_res > 0) {
-          if (sizing && win_active == sizing_win) frames_paced_resize();
-          else frames_paced();
-        } else if (step_res < 0) {
-          ws->want_frame = 1;
-          reset_all_last_begin();
-          draw_frame();
-          if (sizing && win_active == sizing_win) frames_paced_resize();
-          else frames_paced();
+        if (win_slot_away(ws)) {
+          ws->deferred_frame = 1;
+        } else {
+          int step_res = mb_render_adaptive_step(win_active);
+          if (step_res > 0) {
+            if (sizing && win_active == sizing_win) frames_paced_resize();
+            else frames_paced();
+          } else if (step_res < 0) {
+            ws->want_frame = 1;
+            reset_all_last_begin();
+            draw_frame();
+            if (sizing && win_active == sizing_win) frames_paced_resize();
+            else frames_paced();
+          }
         }
       }
       return 0;
@@ -1696,6 +1741,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (ws->marked_len) ime_compose(NULL, 0, 0);
       return 0;
     case WM_DESTROY:
+      life_suspend_stop();
       win_bg_free(&win_slots[0]);
       place_keep();
       update_on_quit();
@@ -1918,7 +1964,11 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
       mb_host_request_frame();
     }
     for (int k = 0; k < MB_WINS; k++) {
-      if (win_slots[k].h && win_slots[k].paced_at >= 0.0 && now >= win_slots[k].paced_at) {
+      if (!win_slots[k].h || win_slots[k].paced_at < 0.0) continue;
+      if (win_slot_away(&win_slots[k])) {
+        mb_win_defer_frame_on_away(&win_slots[k].want_frame, &win_slots[k].paced_at, &win_slots[k].paced_margin,
+                                   &win_slots[k].deferred_frame, 0);
+      } else if (now >= win_slots[k].paced_at) {
         win_slots[k].paced_at = -1.0;
         win_slots[k].paced_margin = 0.0;
         win_slots[k].want_frame = 1;
@@ -1935,10 +1985,14 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     reset_all_last_begin();
     double next_wake = wake_at;
     for (int k = 0; k < MB_WINS; k++) {
-      if (win_slots[k].h && win_slots[k].paced_at >= 0.0) {
-        double sleep_at = win_slots[k].paced_at + win_slots[k].paced_margin;
-        if (next_wake < 0.0 || sleep_at < next_wake) next_wake = sleep_at;
+      if (!win_slots[k].h || win_slots[k].paced_at < 0.0) continue;
+      if (win_slot_away(&win_slots[k])) {
+        mb_win_defer_frame_on_away(&win_slots[k].want_frame, &win_slots[k].paced_at, &win_slots[k].paced_margin,
+                                   &win_slots[k].deferred_frame, 0);
+        continue;
       }
+      double sleep_at = win_slots[k].paced_at + win_slots[k].paced_margin;
+      if (next_wake < 0.0 || sleep_at < next_wake) next_wake = sleep_at;
     }
     if (next_wake < 0.0) {
       MsgWaitForMultipleObjectsEx(0, NULL, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
@@ -2375,6 +2429,10 @@ static int looked_at_run(void) {
 // On pre-Win10-1803 where high-resolution waitable timers are unavailable, hz <= 30 falls back to system ms sleep.
 void mb_host_frames_paced(double hz) {
   if (ws->want_frame) return;
+  if (win_slot_away(ws)) {
+    ws->deferred_frame = 1;
+    return;
+  }
   if (looked_at_run() || building_for < 0.0 || (wake_timer == NULL && hz > 30.0)) {
     ws->want_frame = 1;
     return;
@@ -2383,7 +2441,16 @@ void mb_host_frames_paced(double hz) {
   memset(&ti, 0, sizeof ti);
   ti.cbSize = sizeof ti;
   if (FAILED(DwmGetCompositionTimingInfo(NULL, &ti)) || !ti.qpcRefreshPeriod) {
-    ws->want_frame = 1;
+    double fb_ms = mb_win_paced_fallback_ms(hz);
+    if (fb_ms > 0.0) {
+      double target = building_for + fb_ms;
+      if (ws->paced_at < 0.0 || target < ws->paced_at) {
+        ws->paced_at = target;
+        ws->paced_margin = 0.0;
+      }
+    } else {
+      ws->want_frame = 1;
+    }
     return;
   }
   double refresh_ms = qpc_ms((LONGLONG)ti.qpcRefreshPeriod);

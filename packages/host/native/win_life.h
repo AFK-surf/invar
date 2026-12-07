@@ -29,6 +29,7 @@
 #include <ws2ipdef.h>
 #include <iphlpapi.h>
 #include <netioapi.h>
+#include <wtsapi32.h>
 #include "mini_json.h"  // the menu the app gives (menu_setup)
 #include "hotkey_parse.h"
 #include "single_instance_env.h"
@@ -309,15 +310,16 @@ static void (*state_cb)(int32_t);
 static int state_told = -1;
 static unsigned long long windows_told = ~0ull;
 void mb_host_set_app_state(void (*f)(int32_t)) { state_cb = f; }
-// What the app is told of window `h` of the run (mb_host_windows' 8, tell_state): 1 while it is shown (not hidden nor
-// minimized), | 2 while it is also the foreground window (the one the keys go to).
+// What the app is told of window `h` of the run (mb_host_windows' 8, tell_state): 1 while it is shown (not hidden,
+// minimized, nor display/session suspended), | 2 while it is also the foreground window (the one the keys go to).
 static int win_state_bits(HWND h) {
-  if (!h || !IsWindowVisible(h) || IsIconic(h)) return 0;
-  return 1 | (GetForegroundWindow() == h ? 2 : 0);
+  return mb_win_state_bits_for(h != NULL, h ? (IsWindowVisible(h) != 0) : 0, h ? (IsIconic(h) != 0) : 0,
+                               h ? (GetForegroundWindow() == h) : 0, win_render_suspended());
 }
 static void tell_state(void) {
+  int susp = win_render_suspended();
   for (int k = 0; k < MB_WINS; k++)
-    if (win_slots[k].h) mb_views_window_visible(k, IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h));
+    if (win_slots[k].h) mb_views_window_visible(k, !susp && IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h));
   if (!state_cb || !hwnd) return;
   // (shown: any window of the run's, the first put away and another open among them; in front: any of them, a window
   // beside the first among them; each as win_state_bits has it, as op 8 tells it, and which of them is shown or in
@@ -339,6 +341,78 @@ static void tell_state(void) {
   state_told = s;
   if (prev >= 0 && ((!(prev & 1) && (s & 1)) || (!(prev & 2) && (s & 2)))) mb_win_notify_refresh();
   state_cb(s);
+}
+
+// ---- display-off / session-lock / system-suspend notifications ----
+
+static const GUID mb_guid_console_display_state = {
+    0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
+static HPOWERNOTIFY power_display_notify;
+static HMODULE wts_mod;
+static int wts_registered;
+typedef BOOL(WINAPI *mb_wts_reg_fn)(HWND, DWORD);
+typedef BOOL(WINAPI *mb_wts_unreg_fn)(HWND);
+typedef BOOL(WINAPI *mb_wts_query_fn)(HANDLE, DWORD, WTS_INFO_CLASS, LPWSTR *, DWORD *);
+typedef void(WINAPI *mb_wts_free_fn)(PVOID);
+
+static void win_on_suspend_edge(int edge) {
+  if (edge == MB_WIN_SUSPEND_ENTERED) {
+    for (int k = 0; k < MB_WINS; k++) {
+      if (!win_slots[k].h) continue;
+      mb_win_defer_frame_on_away(&win_slots[k].want_frame, &win_slots[k].paced_at, &win_slots[k].paced_margin,
+                                 &win_slots[k].deferred_frame, mb_render_adaptive_settling(k));
+    }
+    if (!looked_at_run()) mb_render_trim_all();
+    tell_state();
+  } else if (edge == MB_WIN_SUSPEND_EXITED) {
+    for (int k = 0; k < MB_WINS; k++) {
+      if (!win_slots[k].h) continue;
+      if (IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h))
+        mb_win_restore_frame_on_show(&win_slots[k].want_frame, &win_slots[k].deferred_frame, 1);
+    }
+    tell_state();
+  }
+}
+
+static void life_suspend_start(void) {
+  if (!hwnd) return;
+  if (!power_display_notify) {
+    power_display_notify = RegisterPowerSettingNotification(hwnd, &mb_guid_console_display_state,
+                                                            DEVICE_NOTIFY_WINDOW_HANDLE);
+  }
+  if (!wts_mod) wts_mod = LoadLibraryW(L"wtsapi32.dll");
+  if (wts_mod) {
+    mb_wts_reg_fn reg = (mb_wts_reg_fn)GetProcAddress(wts_mod, "WTSRegisterSessionNotification");
+    if (reg && !wts_registered && reg(hwnd, NOTIFY_FOR_THIS_SESSION)) wts_registered = 1;
+    // Detect already-locked session at startup (WTSRegisterSessionNotification does not send an initial event).
+    mb_wts_query_fn query = (mb_wts_query_fn)GetProcAddress(wts_mod, "WTSQuerySessionInformationW");
+    mb_wts_free_fn free_mem = (mb_wts_free_fn)GetProcAddress(wts_mod, "WTSFreeMemory");
+    if (query && free_mem) {
+      LPWSTR buf = NULL;
+      DWORD bytes = 0;
+      if (query(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfoEx, &buf, &bytes) && buf) {
+        if (bytes >= sizeof(WTSINFOEXW)) {
+          const WTSINFOEXW *info = (const WTSINFOEXW *)buf;
+          if (info->Level == 1 && info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK) {
+            win_suspend.session_locked = 1;
+          }
+        }
+        free_mem(buf);
+      }
+    }
+  }
+}
+
+static void life_suspend_stop(void) {
+  if (power_display_notify) {
+    UnregisterPowerSettingNotification(power_display_notify);
+    power_display_notify = NULL;
+  }
+  if (wts_registered && wts_mod && hwnd) {
+    mb_wts_unreg_fn unreg = (mb_wts_unreg_fn)GetProcAddress(wts_mod, "WTSUnRegisterSessionNotification");
+    if (unreg) unreg(hwnd);
+    wts_registered = 0;
+  }
 }
 
 // ---- light or dark ----
@@ -1291,6 +1365,7 @@ static void life_start(const WCHAR *title) {
   tray_put();
   atexit(tray_gone);
   atexit(hotkeys_clear_all);
+  atexit(life_suspend_stop);
   if (window_up) SetEvent(window_up);
   HANDLE watch = NULL;
   network_look();
@@ -1300,6 +1375,7 @@ static void life_start(const WCHAR *title) {
   if (link) say_link(link, (int)wcslen(link));
   title_dark();
   mb_win_notify_start();
+  life_suspend_start();
   tell_state();
 }
 
@@ -1364,12 +1440,25 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       }
       return 0;
     case WM_POWERBROADCAST:
-      if (wp == PBT_APMSUSPEND) asleep_at = GetTickCount64();
-      // (a sleep whose start was not seen taken as a minute's, as the Mac's)
-      if (wp == PBT_APMRESUMEAUTOMATIC) {
-        say_shown(asleep_at ? asleep_at : GetTickCount64() - 60000);
-        asleep_at = 0;
+      if (wp == PBT_POWERSETTINGCHANGE && lp) {
+        const POWERBROADCAST_SETTING *ps = (const POWERBROADCAST_SETTING *)lp;
+        if (IsEqualGUID(&ps->PowerSetting, &mb_guid_console_display_state) && ps->DataLength >= sizeof(DWORD)) {
+          DWORD st = 1;
+          memcpy(&st, ps->Data, sizeof(DWORD));
+          win_on_suspend_edge(mb_win_suspend_on_display_state(&win_suspend, (unsigned long)st));
+        }
+      } else {
+        if (wp == PBT_APMSUSPEND) asleep_at = GetTickCount64();
+        // (a sleep whose start was not seen taken as a minute's, as the Mac's)
+        if (wp == PBT_APMRESUMEAUTOMATIC) {
+          say_shown(asleep_at ? asleep_at : GetTickCount64() - 60000);
+          asleep_at = 0;
+        }
+        win_on_suspend_edge(mb_win_suspend_on_power_event(&win_suspend, (unsigned long)wp));
       }
+      return 0;
+    case WM_WTSSESSION_CHANGE:
+      win_on_suspend_edge(mb_win_suspend_on_wts_change(&win_suspend, (unsigned long)wp));
       return 0;
     case WM_QUERYENDSESSION:
       update_mark_powering_off();

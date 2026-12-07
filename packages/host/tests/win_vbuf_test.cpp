@@ -140,6 +140,7 @@ double mb_app_scale(void) { return 1.0; }
 }
 
 #include "win_reveal.h"
+#include "win_suspend.h"
 #include "win_render.cpp"
 #include "frame_late.h"
 
@@ -2627,6 +2628,186 @@ int main(void) {
     CHECK(submit(red_inst, 1, 0.0, 0.0, 0.0) == 1);
 
     test_hw_probe_fn = NULL;
+  }
+
+  // 26. Windows display-off / session-lock / system-suspend rendering gate (win_suspend.h + mb_render_trim_all):
+  //     (a) state transitions for GUID_CONSOLE_DISPLAY_STATE (off/on/dimmed), WM_WTSSESSION_CHANGE
+  //         (lock/unlock/console+remote disconnect+connect), and WM_POWERBROADCAST (suspend/resume),
+  //         including overlapping lock + display-off;
+  //     (b) visible window away/state-bits/adaptive-step gating while suspended, minimized, or hidden;
+  //     (c) dirty/paced frame deferral & restore on show, plus mb_win_paced_fallback_ms anti-spin;
+  //     (d) real D3D11 WARP + visible HWND verifying mb_render_trim_all() trims VRAM & calls IDXGIDevice3::Trim()
+  //         without presenting a 16x16 clear frame, while ordinary mb_render_trim() leaves visible windows intact.
+  {
+    // 26a. State transitions & overlapping reasons.
+    MbWinSuspend s;
+    memset(&s, 0, sizeof s);
+    CHECK(mb_win_suspend_active(&s) == 0);
+    // Display dimmed (2) stays active; display off (0) enters suspend; dimmed (2) exits; on (1) stays active.
+    CHECK(mb_win_suspend_on_display_state(&s, 2) == MB_WIN_SUSPEND_UNCHANGED);
+    CHECK(mb_win_suspend_active(&s) == 0);
+    CHECK(mb_win_suspend_on_display_state(&s, 0) == MB_WIN_SUSPEND_ENTERED);
+    CHECK(mb_win_suspend_active(&s) == 1);
+    CHECK(mb_win_suspend_on_display_state(&s, 0) == MB_WIN_SUSPEND_UNCHANGED);
+    CHECK(mb_win_suspend_on_display_state(&s, 2) == MB_WIN_SUSPEND_EXITED);
+    CHECK(mb_win_suspend_active(&s) == 0);
+    CHECK(mb_win_suspend_on_display_state(&s, 1) == MB_WIN_SUSPEND_UNCHANGED);
+
+    // Lock + display off overlap: waking the display while still locked must stay suspended until unlock.
+    CHECK(mb_win_suspend_on_wts_change(&s, MB_WIN_WTS_SESSION_LOCK) == MB_WIN_SUSPEND_ENTERED);
+    CHECK(mb_win_suspend_on_display_state(&s, 0) == MB_WIN_SUSPEND_UNCHANGED);
+    CHECK(mb_win_suspend_on_display_state(&s, 1) == MB_WIN_SUSPEND_UNCHANGED);
+    CHECK(mb_win_suspend_active(&s) == 1);
+    CHECK(mb_win_suspend_on_wts_change(&s, MB_WIN_WTS_SESSION_UNLOCK) == MB_WIN_SUSPEND_EXITED);
+    CHECK(mb_win_suspend_active(&s) == 0);
+
+    // Session disconnect / reconnect and system suspend / resume.
+    CHECK(mb_win_suspend_on_wts_change(&s, MB_WIN_WTS_REMOTE_DISCONNECT) == MB_WIN_SUSPEND_ENTERED);
+    CHECK(mb_win_suspend_on_power_event(&s, MB_WIN_PBT_APMSUSPEND) == MB_WIN_SUSPEND_UNCHANGED);
+    CHECK(mb_win_suspend_on_power_event(&s, MB_WIN_PBT_APMRESUMEAUTOMATIC) == MB_WIN_SUSPEND_UNCHANGED);
+    CHECK(mb_win_suspend_active(&s) == 1);
+    CHECK(mb_win_suspend_on_wts_change(&s, MB_WIN_WTS_REMOTE_CONNECT) == MB_WIN_SUSPEND_EXITED);
+    CHECK(mb_win_suspend_active(&s) == 0);
+    CHECK(mb_win_suspend_on_power_event(&s, MB_WIN_PBT_APMSUSPEND) == MB_WIN_SUSPEND_ENTERED);
+    CHECK(mb_win_suspend_on_power_event(&s, MB_WIN_PBT_APMRESUMESUSPEND) == MB_WIN_SUSPEND_EXITED);
+    CHECK(mb_win_suspend_active(&s) == 0);
+
+    // 26b. Visibility, app_state bits, and adaptive glass step gating.
+    CHECK(mb_win_window_away(1280, 720, 1, 0, 0) == 0);
+    CHECK(mb_win_window_away(1280, 720, 1, 0, 1) == 1);  // visible + non-iconic, but display/session suspended
+    CHECK(mb_win_window_away(1280, 720, 0, 0, 0) == 1);  // hidden
+    CHECK(mb_win_window_away(1280, 720, 1, 1, 0) == 1);  // minimized
+    CHECK(mb_win_state_bits_for(1, 1, 0, 1, 0) == 3);
+    CHECK(mb_win_state_bits_for(1, 1, 0, 1, 1) == 0);    // suspended => shown=0, front=0
+    CHECK(mb_win_should_step_adaptive(1, 0) == 1);
+    CHECK(mb_win_should_step_adaptive(1, 1) == 0);       // away/suspended => no adaptive GPU step
+
+    // 26c. Dirty/paced frame deferral & restore + DWM timing failure anti-spin fallback.
+    int wf = 0, def = 0;
+    double pa = 1234.5, pm = 0.5;
+    mb_win_defer_frame_on_away(&wf, &pa, &pm, &def, 0);
+    CHECK(wf == 0 && pa < 0.0 && pm == 0.0 && def == 1);
+    CHECK(mb_win_restore_frame_on_show(&wf, &def, 0) == 1);
+    CHECK(wf == 1 && def == 0);
+    // Adaptive settling alone also records deferred_frame when going away.
+    wf = 0; pa = -1.0; pm = 0.0; def = 0;
+    mb_win_defer_frame_on_away(&wf, &pa, &pm, &def, 1);
+    CHECK(def == 1);
+    CHECK(mb_win_paced_fallback_ms(10.0) == 100.0);
+    CHECK(mb_win_paced_fallback_ms(60.0) == 0.0);
+
+    // 26d. Real D3D11 WARP + visible HWND: mb_render_trim_all() trims even visible windows without presenting 16x16.
+    HWND hs = CreateWindowExW(0, L"STATIC", L"suspend_w0", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 64, 64,
+                              NULL, NULL, NULL, NULL);
+    CHECK(hs != NULL);
+    if (hs) {
+      int prev_off = is_offscreen_mode;
+      RenderWin *saved_rw = rw;
+      rw = &render_wins[0];
+      ID3D11RenderTargetView *saved_rtv = rtv;
+      int saved_fbw = fb_w, saved_fbh = fb_h, saved_cw = chain_w, saved_ch = chain_h;
+      HWND saved_hwnd = target_hwnd;
+      is_offscreen_mode = 0;
+
+      struct SuspendChain final : public IDXGISwapChain1 {
+        ID3D11Texture2D *tex = NULL;
+        int resize_calls = 0, present_calls = 0;
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **) override { return E_NOINTERFACE; }
+        ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+        ULONG STDMETHODCALLTYPE Release() override { return 1; }
+        HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT *, void *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetParent(REFIID, void **) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetDevice(REFIID, void **) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE Present(UINT, UINT) override { present_calls++; return S_OK; }
+        HRESULT STDMETHODCALLTYPE GetBuffer(UINT, REFIID, void **pp) override {
+          if (!tex) return E_FAIL;
+          tex->AddRef();
+          *pp = tex;
+          return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE SetFullscreenState(BOOL, IDXGIOutput *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetFullscreenState(BOOL *, IDXGIOutput **) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetDesc(DXGI_SWAP_CHAIN_DESC *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE ResizeBuffers(UINT, UINT, UINT, DXGI_FORMAT, UINT) override {
+          resize_calls++;
+          return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE ResizeTarget(const DXGI_MODE_DESC *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetContainingOutput(IDXGIOutput **) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetFrameStatistics(DXGI_FRAME_STATISTICS *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetLastPresentCount(UINT *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetDesc1(DXGI_SWAP_CHAIN_DESC1 *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetFullscreenDesc(DXGI_SWAP_CHAIN_FULLSCREEN_DESC *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetHwnd(HWND *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetCoreWindow(REFIID, void **) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE Present1(UINT, UINT, const DXGI_PRESENT_PARAMETERS *) override {
+          present_calls++;
+          return S_OK;
+        }
+        BOOL STDMETHODCALLTYPE IsTemporaryMonoSupported() override { return FALSE; }
+        HRESULT STDMETHODCALLTYPE GetRestrictToOutput(IDXGIOutput **) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE SetBackgroundColor(const DXGI_RGBA *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetBackgroundColor(DXGI_RGBA *) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE SetRotation(DXGI_MODE_ROTATION) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetRotation(DXGI_MODE_ROTATION *) override { return E_NOTIMPL; }
+      };
+
+      D3D11_TEXTURE2D_DESC td = {};
+      td.Width = 16;
+      td.Height = 16;
+      td.MipLevels = 1;
+      td.ArraySize = 1;
+      td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+      td.SampleDesc.Count = 1;
+      td.Usage = D3D11_USAGE_DEFAULT;
+      td.BindFlags = D3D11_BIND_RENDER_TARGET;
+      ID3D11Texture2D *t0 = NULL;
+      CHECK(SUCCEEDED(dev->CreateTexture2D(&td, NULL, &t0)));
+      SuspendChain sc;
+      sc.tex = t0;
+      target_hwnd = hs;
+      chain = &sc;
+      rtv = NULL;
+      fb_w = chain_w = 128;
+      fb_h = chain_h = 128;
+      rw->shown_ok = 1;
+      rw->swap_needs_full = 0;
+      D3D11_BUFFER_DESC bd = {};
+      bd.ByteWidth = 256;
+      bd.Usage = D3D11_USAGE_DYNAMIC;
+      bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+      bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+      if (vbuf) vbuf->Release(), vbuf = NULL;
+      CHECK(SUCCEEDED(dev->CreateBuffer(&bd, NULL, &vbuf)));
+      vbuf_cap = 256;
+
+      // Ordinary mb_render_trim() must NOT trim a visible non-iconic window.
+      uint32_t tr0 = dxgi3_trim_count;
+      mb_render_trim();
+      CHECK(vbuf != NULL && fb_w == 128 && sc.resize_calls == 0 && dxgi3_trim_count == tr0);
+
+      // Display-off / session-lock mb_render_trim_all() MUST trim it, call IDXGIDevice3::Trim(), and skip Present.
+      mb_render_trim_all();
+      CHECK(vbuf == NULL && fb_w == 16 && fb_h == 16 && sc.resize_calls == 1);
+      CHECK(sc.present_calls == 0);
+      CHECK(rw->shown_ok == 0 && rw->swap_needs_full == 1);
+      CHECK(dxgi3_trim_count == tr0 + 1);
+
+      if (rtv) rtv->Release();
+      chain = NULL;
+      rtv = saved_rtv;
+      fb_w = saved_fbw;
+      fb_h = saved_fbh;
+      chain_w = saved_cw;
+      chain_h = saved_ch;
+      target_hwnd = saved_hwnd;
+      rw = saved_rw;
+      is_offscreen_mode = prev_off;
+      if (t0) t0->Release();
+      DestroyWindow(hs);
+    }
   }
 
   if (failed) return 1;
