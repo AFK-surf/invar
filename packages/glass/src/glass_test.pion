@@ -770,10 +770,18 @@ test "liquid_toggle_node vertical slip inside hit target still toggles while sli
   t.drag(cx, cy, cx - 7.0, cy)
   t.run_for(glass_test_settle_ms)
   check_eq_b(on.untracked(), true, "short horizontal drag under half must keep toggle on")
-  // Clamped-direction right slip (+9pt while ON, inside switch) -> thumb never moved, toggles OFF.
+  // Deliberate clamped-end drag (+20pt right while ON) stays ON.
+  t.drag(r.0 + 6.0, cy, r.0 + 26.0, cy)
+  t.run_for(glass_test_settle_ms)
+  check_eq_b(on.untracked(), true, "deliberate +20pt right drag while ON must keep toggle on")
+  // Clamped-direction right micro-slip (+9pt < half while ON, inside switch) -> toggles OFF.
   t.drag(cx - 6.0, cy, cx + 3.0, cy)
   t.run_for(glass_test_settle_ms)
-  check_eq_b(on.untracked(), false, "clamped-direction right slip while ON must toggle off")
+  check_eq_b(on.untracked(), false, "clamped-direction right micro-slip while ON must toggle off")
+  // Deliberate clamped-end drag (-16pt left while OFF) stays OFF.
+  t.drag(r.0 + r.2 - 6.0, cy, r.0 + r.2 - 22.0, cy)
+  t.run_for(glass_test_settle_ms)
+  check_eq_b(on.untracked(), false, "deliberate -16pt left drag while OFF must keep toggle off")
   // Fast single-shot Down -> Up click with +8pt horizontal slip (< half, no Moved frames) inside switch -> toggles ON.
   t.press_at(cx - 4.0, cy)
   t.release(cx + 4.0, cy)

@@ -188,14 +188,22 @@ test "lg_liquid_toggle_vertical_slip_tap_cancel_overdrag_and_controlled" {
   t.release(cx + 25.0, cy)
   t.run_shown(springs_out)
   debug_assert(on.get(), "over-drag past end then partial pullback must still anchor to press origin and turn on")
-  // Clamped-direction horizontal slip (+9pt right while ON, staying inside switch) -> thumb never moved, toggles OFF.
+  // Deliberate clamped-end drag (+20pt right while ON) stays ON (never flips backwards).
+  t.drag(d.x + 6.0, cy, d.x + 26.0, cy)
+  t.run_shown(springs_out)
+  debug_assert(on.get(), "deliberate +20pt right drag while ON must keep toggle on")
+  // Clamped-direction micro-slip (+9pt < half right while ON, inside switch) -> toggles OFF.
   t.drag(cx - 6.0, cy, cx + 3.0, cy)
   t.run_shown(springs_out)
-  debug_assert(!on.get(), "clamped-direction right slip while ON inside toggle must toggle off")
-  // Clamped-direction horizontal slip (-9pt left while OFF, staying inside switch) -> thumb never moved, toggles ON.
+  debug_assert(!on.get(), "clamped-direction right micro-slip while ON inside toggle must toggle off")
+  // Deliberate clamped-end drag (-16pt left while OFF) stays OFF (never flips backwards).
+  t.drag(d.x + d.w - 6.0, cy, d.x + d.w - 22.0, cy)
+  t.run_shown(springs_out)
+  debug_assert(!on.get(), "deliberate -16pt left drag while OFF must keep toggle off")
+  // Clamped-direction micro-slip (-9pt < half left while OFF, inside switch) -> toggles ON.
   t.drag(cx + 6.0, cy, cx - 3.0, cy)
   t.run_shown(springs_out)
-  debug_assert(on.get(), "clamped-direction left slip while OFF inside toggle must toggle on")
+  debug_assert(on.get(), "clamped-direction left micro-slip while OFF inside toggle must toggle on")
   // Fast single-shot Down -> Up click with -8pt horizontal slip (< half, no Moved drag frames) inside switch -> toggles OFF.
   t.press_at(cx + 4.0, cy)
   t.release(cx - 4.0, cy)
