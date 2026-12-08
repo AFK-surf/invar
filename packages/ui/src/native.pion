@@ -87,6 +87,9 @@ pub struct NativeView {
   priv hover : Option[(String) -> Unit]
   // (who is told of a download its page set off, each cancelled by its host all the same: `download`)
   priv download : Option[(String, String) -> Unit]
+  // (who is told of a site media capture permission request (`media_ask`), and pending ask ids awaiting `media_answer`)
+  priv media_ask : Option[(Int, String, Bool, Array[String]) -> Unit]
+  priv media_asks : collections::OrderedMap[Int, Bool]
   priv mut progress : Double
   priv mut hovered : String
   priv mut told_background : Int64
@@ -215,7 +218,7 @@ pub fn SiteReply::when_gone(self : SiteReply, f : () -> Unit) -> Unit {
 // moved to 00_init_order.pion: read_out
 
 ///|
-fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], background? : Int64) -> NativeView {
+fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], media_ask? : Option[(Int, String, Bool, Array[String]) -> Unit], background? : Int64) -> NativeView {
   // (`refused`: why it is not opened at all, the host never asked: a browser's first address not http(s))
   let refused = match refused { Some(v) => v, None => "" }
   let serve = match serve { Some(v) => v, None => Option::None }
@@ -226,12 +229,15 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
   let open_tab = match open_tab { Some(v) => v, None => Option::None }
   let hover = match hover { Some(v) => v, None => Option::None }
   let download = match download { Some(v) => v, None => Option::None }
+  let media_ask = match media_ask { Some(v) => v, None => Option::None }
   let background = match background { Some(v) => v, None => -1L }
 
   let v = NativeView::{
     open_tab: open_tab,
     hover: hover,
     download: download,
+    media_ask: media_ask,
+    media_asks: collections::ordered_map_new(),
     progress: 0.0,
     hovered: "",
     told_background: background,
@@ -415,7 +421,15 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
 /// moves between the windows of a run (the same web view: its page, history and scroll as they were). A host with no
 /// such view (the browser's, whose frames most sites refuse; Windows without WebView2; Linux without WebKitGTK 6.0)
 /// opens none: `here` is false. An address not allowed opens none either: `here` false, `page_error` says why.
-pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, background? : Int64) -> NativeView {
+/// `media_ask`, where given, delegates site camera/microphone permission requests (`getUserMedia`) to the app instead
+/// of denying them immediately (fail-closed: without `media_ask`, hosts deny every media capture request without
+/// showing a system prompt). Its arguments are `(ask, url, main_frame, kinds)`: a positive request id `ask` answered
+/// via `NativeView::media_answer(ask, grant)`, the requesting `http:` / `https:` URL or origin (`browser_url_allowed`,
+/// checked again here), whether the request came from the main frame (`true`/`false` on Apple `WKFrameInfo.isMainFrame`;
+/// fail-closed `false` on Windows WebView2, Linux WebKitGTK, and Android WebView where the host API does not report
+/// frame level), and the requested capture kinds (`["audio"]`, `["video"]`, or `["audio", "video"]`). Pending requests
+/// are automatically denied if the view closes before `media_answer` is called.
+pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, media_ask? : (Int, String, Bool, Array[String]) -> Unit, background? : Int64) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let leave_gesture = match leave_gesture { Some(v) => v, None => fn(_, _) { } }
   let partition = match partition { Some(v) => v, None => "" }
@@ -433,8 +447,8 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
     leave(u)
     leave_gesture(u, gesture)
   }
-  let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), download: download is Some(_), background: background }
-  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, refused=refused, path=url, open_tab=open_tab, hover=hover_url, download=download, background=background)
+  let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), download: download is Some(_), media_ask: media_ask is Some(_), background: background }
+  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, refused=refused, path=url, open_tab=open_tab, hover=hover_url, download=download, media_ask=media_ask, background=background)
   for z in leave_zones {
     v.zones.push(z)
   }
@@ -444,12 +458,13 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
 ///|
 /// What a browser's host is asked beyond its partition and zones (`browser_settings`): its partition kept on the
 /// device, its new windows told to the app, the link the pointer is over told, its downloads told (each cancelled all
-/// the same), its background (-1 none).
+/// the same), site media capture requests delegated to the app (`media_ask`), its background (-1 none).
 struct BrowserOpts {
   persistent : Bool
   open_tab : Bool
   hover : Bool
   download : Bool
+  media_ask : Bool
   background : Int64
 }
 
@@ -529,7 +544,7 @@ fn browser_download_dropped(c : Int) -> Bool {
 /// line break and their JSON, its zones as `browser_zone` has them (those that are none left out); `persistent`,
 /// `open_tab`, `hover` and `download` there only where `true`, `bg` (0xRRGGBBAA as a number) only where given.
 fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOpts) -> String {
-  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, download: false, background: -1L } }
+  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, download: false, media_ask: false, background: -1L } }
   let kept : Array[codec::Json] = []
   for z in zones {
     let n = browser_zone(z)
@@ -537,7 +552,7 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
       kept.push(codec::Json::string(n))
     }
   }
-  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.download || opts.background >= 0L
+  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.download || opts.media_ask || opts.background >= 0L
   if partition == "" && kept.length() == 0 && !more {
     return ""
   }
@@ -559,6 +574,9 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
   }
   if opts.download {
     fields.push(("download", codec::Json::boolean(true)))
+  }
+  if opts.media_ask {
+    fields.push(("media_ask", codec::Json::boolean(true)))
   }
   if opts.background >= 0L {
     fields.push(("bg", codec::Json::number(opts.background.to_double())))
@@ -1096,6 +1114,18 @@ pub fn NativeView::clear_find(self : NativeView) -> Unit {
 }
 
 ///|
+/// Answers a pending site media capture permission request (`ask`, from `NativeView::browser`'s `media_ask` callback)
+/// via `view_tell 10` (`"<ask>:1"` to grant, `"<ask>:0"` to deny). Duplicate, unknown, or post-close answers are
+/// safely ignored.
+pub fn NativeView::media_answer(self : NativeView, ask : Int, grant : Bool) -> Unit {
+  if self.kind != 5 || self.id == 0 || self.closed || ask <= 0 || !self.media_asks.contains(ask) {
+    return
+  }
+  self.media_asks.remove(ask)
+  h_view_tell(self.id, 10, "\{ask}:" + (if grant { "1" } else { "0" }))
+}
+
+///|
 /// A browser asked to go somewhere it may (back, forward, again, an allowed address): an address refused before is let
 /// go of (`page_error` the host's from now on).
 fn NativeView::navigates(self : NativeView) -> Unit {
@@ -1180,6 +1210,7 @@ pub fn NativeView::close(self : NativeView) -> Unit {
     return
   }
   self.closed = true
+  self.media_asks.clear()
   // its reads under way stopped: nothing more of them is wanted
   let reading = self.reading.values()
   self.reading.clear()
@@ -2135,6 +2166,50 @@ fn NativeView::take_site(self : NativeView) -> Unit {
         match v.download {
           Some(f) if browser_url_allowed(u) => f(u, browser_download_name(str("name")))
           _ => ()
+        }
+        continue
+      }
+      // (a site media capture permission request: validated again here; unknown kinds, disallowed URLs, or missing
+      // handler immediately send a fail-closed deny so the host never leaks a pending deferral/callback)
+      .Object(m) if v.kind == 5 && m.contains("media_ask") => {
+        let ask = num("media_ask")
+        let u = str("url")
+        let main_frame = m.get("main_frame") is Option::Some(.True)
+        let mut has_audio = false
+        let mut has_video = false
+        let mut bad_kind = false
+        match m.get("kinds") {
+          Option::Some(.Array(ks)) => {
+            for k in ks {
+              match k {
+                codec::Json::String(s) if s == "audio" => has_audio = true
+                codec::Json::String(s) if s == "video" => has_video = true
+                _ => bad_kind = true
+              }
+            }
+          }
+          _ => bad_kind = true
+        }
+        let kinds : Array[String] = []
+        if has_audio {
+          kinds.push("audio")
+        }
+        if has_video {
+          kinds.push("video")
+        }
+        if ask > 0 && v.media_asks.contains(ask) {
+          // (duplicate ask id from host: ignore without clobbering the active pending prompt)
+          ()
+        } else if ask > 0 && !bad_kind && kinds.length() > 0 && browser_url_allowed(u) {
+          match v.media_ask {
+            Some(f) => {
+              v.media_asks.set(ask, true)
+              f(ask, u, main_frame, kinds)
+            }
+            Option::None => if !v.closed { h_view_tell(v.id, 10, "\{ask}:0") }
+          }
+        } else if ask > 0 && !v.closed {
+          h_view_tell(v.id, 10, "\{ask}:0")
         }
         continue
       }

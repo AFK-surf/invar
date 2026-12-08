@@ -720,6 +720,7 @@ public final class NativeViews {
         // a browser's settings past its address and a line break (ui's browser_settings: `partition`, `leave_zones`)
         String partition = "";
         String[] zones = new String[0];
+        boolean mediaAsk = false;
         if (kind == 5 && arg != null && arg.indexOf('\n') >= 0) {
             int nl = arg.indexOf('\n');
             // (read whole or refused, strict RFC 8259 JSON as the other hosts read it: BrowserSettings; anything else
@@ -731,6 +732,7 @@ public final class NativeViews {
             }
             partition = bs.partition;
             zones = bs.zones;
+            mediaAsk = bs.mediaAsk;
             arg = arg.substring(0, nl);
         }
         // a browser's first address: http(s) only, as the app checked (refused here too)
@@ -741,7 +743,7 @@ public final class NativeViews {
         int id = next.incrementAndGet();
         // a stream's picture on a layer of its own under the canvas (kind 4, `arg` the stream's id): StreamLayer's
         if (kind == 4) return StreamLayer.open(id, arg) ? id : 0;
-        NView v = kind == 1 ? new Video(id, arg) : kind == 2 ? new Page(id, arg) : kind == 5 ? new Browser(id, arg, partition, zones) : new Site(id, arg);
+        NView v = kind == 1 ? new Video(id, arg) : kind == 2 ? new Page(id, arg) : kind == 5 ? new Browser(id, arg, partition, zones, mediaAsk) : new Site(id, arg);
         // (its picture's SurfaceTexture made here, before the view is: attached to the GL context as it is first latched)
         v.picture = new Picture(id);
         v.picture.make();
@@ -1369,6 +1371,14 @@ public final class NativeViews {
         } else if (what == 6 && v instanceof Video) {
             // its reads from now on read by the host's own reader, where the app has one (Direct)
             if (direct != null && !text.isEmpty()) ((Video) v).direct = text;
+        } else if (what == 10 && v instanceof Browser) {
+            int[] ans = BrowserSettings.parseMediaAnswer(text);
+            if (ans != null) {
+                Browser br = (Browser) v;
+                int ask = ans[0];
+                boolean grant = ans[1] == 1;
+                Host.main.post(() -> br.answerMedia(ask, grant));
+            }
         } else if (what == 3 && v instanceof Site) {
             try {
                 org.json.JSONObject o = new org.json.JSONObject(text);
@@ -2514,6 +2524,7 @@ public final class NativeViews {
 
         @Override
         void destroy() {
+            denyPendingMedia();
             grab.close();
             Host.main.removeCallbacks(tick);
             // its readers and keepers woken: the view is closed (the app stops its reads as it closes it)
@@ -2790,6 +2801,7 @@ public final class NativeViews {
 
         @Override
         void destroy() {
+            denyPendingMedia();
             grab.close();
             if (web != null) {
                 clip.removeView(web);
@@ -3122,6 +3134,7 @@ public final class NativeViews {
 
         @Override
         void destroy() {
+            denyPendingMedia();
             grab.close();
             for (Req q : reqs.values()) {
                 synchronized (q) {
@@ -3160,6 +3173,11 @@ public final class NativeViews {
         final String start;
         final String partition;
         final String[] zones;
+        final boolean mediaAsk;
+        /** (main thread) Pending site camera/microphone permission requests awaiting view_tell 10. */
+        final java.util.HashMap<Integer, android.webkit.PermissionRequest> mediaAsks = new java.util.HashMap<>();
+        final java.util.HashMap<Integer, String[]> mediaAskRes = new java.util.HashMap<>();
+        int mediaAskSeq;
         /** (main thread) Its WebView profile's name (null: the app's WebView's own). */
         String profile;
         /** How many times its partition had been dropped as it was opened (dropGens): one dropped since makes none. */
@@ -3170,13 +3188,30 @@ public final class NativeViews {
         volatile boolean back, forward, loading = true;
         float scale = 1;
 
-        Browser(int id, String url, String partition, String[] zones) {
+        Browser(int id, String url, String partition, String[] zones, boolean mediaAsk) {
             super(id, 5);
             this.start = url;
             this.url = url;
             this.partition = partition == null ? "" : partition;
             this.zones = zones == null ? new String[0] : zones;
+            this.mediaAsk = mediaAsk;
             this.boundGen = dropGens.getOrDefault(this.partition, 0);
+        }
+
+        void answerMedia(int ask, boolean grant) {
+            android.webkit.PermissionRequest req = mediaAsks.remove(ask);
+            String[] res = mediaAskRes.remove(ask);
+            if (req == null) return;
+            if (grant && res != null && res.length > 0 && web != null) req.grant(res);
+            else req.deny();
+        }
+
+        void denyPendingMedia() {
+            if (mediaAsks.isEmpty()) return;
+            java.util.ArrayList<android.webkit.PermissionRequest> list = new java.util.ArrayList<>(mediaAsks.values());
+            mediaAsks.clear();
+            mediaAskRes.clear();
+            for (android.webkit.PermissionRequest req : list) req.deny();
         }
 
         /** Whether `p` may name a partition: UrlParts.partitionOk's. */
@@ -3323,6 +3358,77 @@ public final class NativeViews {
                 public void onReceivedTitle(WebView view, String t) {
                     moved(view, null);
                 }
+
+                @Override
+                public void onPermissionRequest(android.webkit.PermissionRequest request) {
+                    if (request == null) return;
+                    if (!mediaAsk || web == null || mediaAsks.size() >= 64 || mediaAskSeq >= Integer.MAX_VALUE) {
+                        request.deny();
+                        return;
+                    }
+                    Uri originUri = request.getOrigin();
+                    String origin = originUri == null ? "" : originUri.toString();
+                    if (!addressOk(origin)) {
+                        request.deny();
+                        return;
+                    }
+                    String[] raw = request.getResources();
+                    if (raw == null || raw.length == 0) {
+                        request.deny();
+                        return;
+                    }
+                    boolean hasAudio = false, hasVideo = false;
+                    for (String r : raw) {
+                        if (android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) hasAudio = true;
+                        else if (android.webkit.PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)) hasVideo = true;
+                        else {
+                            request.deny();
+                            return;
+                        }
+                    }
+                    if (!hasAudio && !hasVideo) {
+                        request.deny();
+                        return;
+                    }
+                    java.util.ArrayList<String> grantRes = new java.util.ArrayList<>(2);
+                    org.json.JSONArray kinds = new org.json.JSONArray();
+                    if (hasAudio) {
+                        grantRes.add(android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE);
+                        kinds.put("audio");
+                    }
+                    if (hasVideo) {
+                        grantRes.add(android.webkit.PermissionRequest.RESOURCE_VIDEO_CAPTURE);
+                        kinds.put("video");
+                    }
+                    int ask = ++mediaAskSeq;
+                    mediaAsks.put(ask, request);
+                    mediaAskRes.put(ask, grantRes.toArray(new String[0]));
+                    try {
+                        say(new org.json.JSONObject()
+                                .put("media_ask", ask)
+                                .put("url", origin)
+                                .put("main_frame", false)
+                                .put("kinds", kinds)
+                                .toString());
+                    } catch (org.json.JSONException e) {
+                        mediaAsks.remove(ask);
+                        mediaAskRes.remove(ask);
+                        request.deny();
+                    }
+                }
+
+                @Override
+                public void onPermissionRequestCanceled(android.webkit.PermissionRequest request) {
+                    if (request == null || mediaAsks.isEmpty()) return;
+                    java.util.Iterator<java.util.Map.Entry<Integer, android.webkit.PermissionRequest>> it = mediaAsks.entrySet().iterator();
+                    while (it.hasNext()) {
+                        java.util.Map.Entry<Integer, android.webkit.PermissionRequest> e = it.next();
+                        if (e.getValue() == request) {
+                            mediaAskRes.remove(e.getKey());
+                            it.remove();
+                        }
+                    }
+                }
             });
             web.setWebViewClient(new WebViewClient() {
                 @Override
@@ -3392,6 +3498,7 @@ public final class NativeViews {
                 @Override
                 public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
                     // (its page's process gone: said, not a blank page; this WebView is done for, the app closes it)
+                    denyPendingMedia();
                     failed("the page's process ended");
                     if (web == view) {
                         clip.removeView(view);
@@ -3451,6 +3558,7 @@ public final class NativeViews {
 
         @Override
         void destroy() {
+            denyPendingMedia();
             grab.close();
             if (web != null) {
                 clip.removeView(web);

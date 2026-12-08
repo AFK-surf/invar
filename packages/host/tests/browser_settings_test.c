@@ -93,7 +93,11 @@ int main(void) {
     CHECK(mb_browser_settings_opts("{\"partition\":\"alice\",\"persistent\":true,\"open_tab\":true,\"hover\":false,\"bg\":4294967295}", &pp, &zz, &nn, &o));
     CHECK(o.persistent == 1 && o.open_tab == 1 && o.hover == 0 && o.download == 0 && o.has_bg == 1 && o.bg == 0xFFFFFFFFul);
     mb_browser_settings_free(pp, zz, nn);
-    CHECK(mb_browser_settings_opts("{\"download\":true}", &pp, &zz, &nn, &o) && o.download == 1 && !o.open_tab);
+    CHECK(mb_browser_settings_opts("{\"download\":true}", &pp, &zz, &nn, &o) && o.download == 1 && !o.open_tab && !o.media_ask);
+    mb_browser_settings_free(pp, zz, nn);
+    CHECK(mb_browser_settings_opts("{\"media_ask\":true}", &pp, &zz, &nn, &o) && o.media_ask == 1 && !o.download);
+    mb_browser_settings_free(pp, zz, nn);
+    CHECK(mb_browser_settings_opts("{\"media_ask\":false}", &pp, &zz, &nn, &o) && o.media_ask == 0);
     mb_browser_settings_free(pp, zz, nn);
     CHECK(mb_browser_settings_opts("{\"bg\":0}", &pp, &zz, &nn, &o) && o.has_bg && o.bg == 0 && !o.persistent);
     mb_browser_settings_free(pp, zz, nn);
@@ -107,13 +111,24 @@ int main(void) {
     const char *bad_opts[] = {"{\"persistent\":1}", "{\"persistent\":\"true\"}", "{\"open_tab\":null}",
                               "{\"hover\":[]}", "{\"bg\":-1}", "{\"bg\":1.5}", "{\"bg\":1e3}", "{\"bg\":4294967296}",
                               "{\"bg\":99999999999}", "{\"bg\":\"#fff\"}", "{\"bg\":true}", "{\"bg\":+1}",
-                              "{\"download\":1}", "{\"download\":\"yes\"}", NULL};
+                              "{\"download\":1}", "{\"download\":\"yes\"}", "{\"media_ask\":1}", "{\"media_ask\":\"true\"}",
+                              "{\"media_ask\":null}", "{\"media_ask\":[]}", NULL};
     for (int i = 0; bad_opts[i]; i++) {
       int ok = mb_browser_settings_opts(bad_opts[i], &pp, &zz, &nn, &o);
       if (ok) fprintf(stderr, "read, should be refused: %s\n", bad_opts[i]), mb_browser_settings_free(pp, zz, nn);
-      CHECK(!ok && !pp && !zz && nn == 0 && !o.persistent && !o.open_tab && !o.hover && !o.download && !o.has_bg);
+      CHECK(!ok && !pp && !zz && nn == 0 && !o.persistent && !o.open_tab && !o.hover && !o.download && !o.media_ask && !o.has_bg);
       // (and refused by the reader that wants none of them too)
       CHECK(!reads(bad_opts[i]));
+    }
+    // media permission answers (view_tell 10): strict "<positive-int32>:0|1"
+    int ask = 0, grant = 0;
+    CHECK(mb_browser_media_answer_parse("1:0", &ask, &grant) && ask == 1 && grant == 0);
+    CHECK(mb_browser_media_answer_parse("42:1", &ask, &grant) && ask == 42 && grant == 1);
+    CHECK(mb_browser_media_answer_parse("2147483647:1", &ask, &grant) && ask == 2147483647 && grant == 1);
+    const char *bad_ans[] = {NULL, "", "0:1", "0:0", "-1:1", "01:1", "2147483648:1", "99999999999:1",
+                             "1:2", "1:", "1:true", "1:1 ", " 1:1", "1:0\n", ":1", "abc:1", NULL};
+    for (int i = 0; i < 16; i++) {
+      CHECK(!mb_browser_media_answer_parse(bad_ans[i], &ask, &grant) && ask == 0 && grant == 0);
     }
   }
   // downloads: only an http(s) address with a host told, none with a user in it, none of any other scheme

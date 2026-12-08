@@ -336,4 +336,73 @@ test "browser more: a record keeps no more of a new tab's or a hovered link's ad
   debug_assert(kept("{\"hover\":\"\"}") == "{\"hover\":\"\"}", "hover none")
   debug_assert(kept("{\"hover\":\"mailto:me@a.example\"}") == "{\"hover\":\"mailto:-\"}", "hover mailto")
   debug_assert(kept("{\"leave\":\"tel:+100\",\"gesture\":false}") == "{\"leave\":\"tel:-\",\"gesture\":false}", "leave as before")
+  debug_assert(
+    kept("{\"media_ask\":7,\"url\":\"https://u:p@meet.example:8443/room/abc?token=secret#x\",\"main_frame\":true,\"kinds\":[\"audio\",\"video\",\"bogus\"]}") ==
+      "{\"media_ask\":7,\"url\":\"https://meet.example:8443\",\"main_frame\":true,\"kinds\":[\"audio\",\"video\"]}",
+    "media_ask redacts URL to origin and filters kinds",
+  )
+}
+
+test "browser more: media_ask delegates audio/video permissions with media_answer, fail-closed defaults, and close cleanup" {
+  let seen : Array[(Int, String, Bool, Array[String])] = []
+  let (t, vs) = open_browsers(
+    ["https://meet.example/"],
+    fn(u) { NativeView::browser(u, media_ask=fn(ask, url, main_frame, kinds) { seen.push((ask, url, main_frame, kinds)) }) },
+  )
+  let v = vs[0]
+  let id = v.id()
+  debug_assert(t.browser_tells_media(id), "host told media_ask")
+  debug_assert(browser_settings_line(t, id) == "browser \{id} settings {\"media_ask\":true}", "settings: \{browser_settings_line(t, id)}")
+
+  // Ask 1: video + audio canonicalized to ["audio", "video"], main frame -> grant
+  let a1 = t.browser_asks_media(id, "https://meet.example/call", ["video", "audio", "audio"], main_frame=true)
+  // Ask 2: subframe audio only -> deny
+  let a2 = t.browser_asks_media(id, "https://embed.example/frame", ["audio"], main_frame=false)
+  // Ask 3: left pending until view closes -> host auto-denies on close
+  let a3 = t.browser_asks_media(id, "https://meet.example/cam", ["video"], main_frame=true)
+  // Disallowed URLs / unknown kinds auto-denied immediately at host
+  debug_assert(t.browser_asks_media(id, "file:///etc/passwd", ["audio"]) == 0, "file: auto-denied")
+  debug_assert(t.browser_asks_media(id, "https://u:p@meet.example/", ["video"]) == 0, "userinfo auto-denied")
+  debug_assert(t.browser_asks_media(id, "https://meet.example/", ["display"]) == 0, "non-audio/video kind auto-denied")
+  debug_assert(t.browser_asks_media(id, "https://meet.example/", []) == 0, "empty kinds auto-denied")
+  debug_assert(a1 == 1 && a2 == 2 && a3 == 3, "monotonic ask ids")
+  t.frame()
+  debug_assert(seen.length() == 3, "three valid asks delivered: \{seen.length()}")
+  debug_assert(seen[0] == (1, "https://meet.example/call", true, ["audio", "video"]), "ask 1 canonicalized")
+  debug_assert(seen[1] == (2, "https://embed.example/frame", false, ["audio"]), "ask 2 subframe")
+  debug_assert(seen[2] == (3, "https://meet.example/cam", true, ["video"]), "ask 3 video")
+  debug_assert(t.browser_media_pending(id) == [1, 2, 3], "all three pending")
+
+  // Answer 1 (grant) + duplicate answer (no-op) + unknown/invalid answer (no-op) + Answer 2 (deny)
+  v.media_answer(a1, true)
+  v.media_answer(a1, false)
+  v.media_answer(999, true)
+  v.media_answer(0, true)
+  v.media_answer(a2, false)
+  debug_assert(t.browser_media_answers(id) == [(1, true), (2, false)], "exact answers sent once")
+  debug_assert(t.browser_media_pending(id) == [3], "ask 3 still pending")
+
+  // Hostile host event with disallowed URL or unknown kind: Pion must NOT invoke callback and MUST auto-deny
+  t.browser_says(id, "{\"media_ask\":55,\"url\":\"javascript:alert(1)\",\"main_frame\":true,\"kinds\":[\"audio\"]}")
+  t.browser_says(id, "{\"media_ask\":56,\"url\":\"https://meet.example/\",\"main_frame\":true,\"kinds\":[\"audio\",\"geolocation\"]}")
+  t.frame()
+  debug_assert(seen.length() == 3, "hostile asks never delivered to callback")
+  debug_assert(t.browser_media_answers(id) == [(1, true), (2, false), (55, false), (56, false)], "hostile asks auto-denied")
+
+  // Closing view auto-denies remaining pending ask 3 and makes subsequent media_answer a no-op
+  v.close()
+  debug_assert(t.views().contains("browser \{id} media 3 deny closed"), "close auto-denied pending ask 3")
+  v.media_answer(a3, true)
+  debug_assert(!t.views().contains("browser \{id} media 3 grant"), "post-close media_answer ignored")
+
+  // Without media_ask callback: host auto-denies and hostile host event gets auto-denied by Pion
+  let (t2, vs2) = open_browsers(["https://a.example/"], fn(u) { NativeView::browser(u) })
+  let id2 = vs2[0].id()
+  debug_assert(!t2.browser_tells_media(id2), "default browser does not ask media")
+  debug_assert(t2.browser_asks_media(id2, "https://a.example/", ["audio"]) == 0, "auto-denied without media_ask")
+  t2.browser_says(id2, "{\"media_ask\":9,\"url\":\"https://a.example/\",\"main_frame\":true,\"kinds\":[\"audio\"]}")
+  t2.frame()
+  debug_assert(t2.browser_media_answers(id2) == [(9, false)], "unrequested host media_ask auto-denied by Pion")
+  t2.dispose()
+  t.dispose()
 }

@@ -297,4 +297,23 @@ static inline int mb_text_has_control(const char *s) {
   return 0;
 }
 
+// Parse a browser media capture permission answer (view_tell 10: "<ask>:1" or "<ask>:0", positive 32-bit decimal
+// ask id). Returns 1 with *ask > 0 and *grant in {0, 1}, else 0 (strict: no leading zero, sign, space or trailing).
+static inline int mb_browser_media_answer_parse(const char *s, int *ask, int *grant) {
+  if (ask) *ask = 0;
+  if (grant) *grant = 0;
+  if (!s || *s < '1' || *s > '9') return 0;
+  unsigned long long n = 0;
+  const char *p = s;
+  while (*p >= '0' && *p <= '9') {
+    n = n * 10 + (unsigned long long)(*p - '0');
+    if (n > 0x7FFFFFFFull) return 0;
+    p++;
+  }
+  if (*p != ':' || (p[1] != '0' && p[1] != '1') || p[2] != '\0') return 0;
+  if (ask) *ask = (int)n;
+  if (grant) *grant = p[1] == '1';
+  return 1;
+}
+
 #endif
