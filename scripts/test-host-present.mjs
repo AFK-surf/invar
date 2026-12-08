@@ -518,13 +518,18 @@ test('partial redraw clears the scissored dirty rect with gl.clear rather than d
   assert.ok(firstScissorIdx >= 0 && firstClearIdx > firstScissorIdx, 'partial redraw sets scissor before gl.clear');
   assert.ok(firstDrawIdx < 0 || (firstUseProgIdx >= 0 && firstUseProgIdx < firstDrawIdx),
     'partial redraw never invokes drawArraysInstanced before binding a shader program');
-  // Partial redraw with n=0 still clears the scissored dirty rect and disables SCISSOR_TEST before returning
+  // Partial redraw with n=0 still clears the scissored dirty rect in cv (before the final blit clear) and disables SCISSOR_TEST
   gl.reset();
   gl.recording(true);
   H.renderDirty(0, 150, W, 150);
   H.present(new Float64Array(0), 0, 18 / 255, 24 / 255, 26 / 255);
-  assert.ok(gl.ops.some((o) => o[0] === 'clear'), 'empty partial redraw still clears the dirty rect');
+  const emptyBlitIdx = gl.ops.findIndex((o) => o[0] === 'blitFramebuffer');
+  const emptyCvClearColorIdx = gl.ops.findIndex((o) => o[0] === 'clearColor' && Math.abs(o[1] - 18 / 255) < 1e-6 && Math.abs(o[4] - 1) < 1e-6);
+  const emptyCvClearIdx = gl.ops.findIndex((o, idx) => idx > emptyCvClearColorIdx && o[0] === 'clear');
+  const emptyScissorIdx = gl.ops.findIndex((o) => o[0] === 'scissor');
+  assert.ok(emptyScissorIdx >= 0 && emptyCvClearColorIdx > emptyScissorIdx && emptyCvClearIdx > emptyCvClearColorIdx && emptyCvClearIdx < emptyBlitIdx,
+    'empty partial redraw clears cv with ground color under scissor before blitting');
   const lastEnableScissor = gl.ops.findLastIndex((o) => o[0] === 'enable' && o[1] === gl.gl.SCISSOR_TEST);
   const lastDisableScissor = gl.ops.findLastIndex((o) => o[0] === 'disable' && o[1] === gl.gl.SCISSOR_TEST);
-  assert.ok(lastDisableScissor > lastEnableScissor, 'empty partial redraw disables SCISSOR_TEST');
+  assert.ok(lastDisableScissor > lastEnableScissor && lastDisableScissor < emptyBlitIdx, 'empty partial redraw disables SCISSOR_TEST before blitting');
 });

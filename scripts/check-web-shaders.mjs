@@ -2741,85 +2741,119 @@ function buildHtmlPage(programs) {
           const lpw = cw / dpr;
           const lph = ch / dpr;
           const gr = 18 / 255, gg = 24 / 255, gb = 26 / 255;
-          const makePartialFrame = (trailKind) => {
-            const buf = new Float64Array(3 * INST);
+          const makePartialFrame = (trailKind, withDirtyMarker = false) => {
+            const count = withDirtyMarker ? 4 : 3;
+            const buf = new Float64Array(count * INST);
             // 0: full-viewport ground rect matching (gr, gg, gb) so isRedundantClearRect skips it
             buf[0] = 0; buf[1] = 0; buf[2] = lpw; buf[3] = lph; buf[5] = 0;
             buf[8] = gr; buf[9] = gg; buf[10] = gb; buf[11] = 1.0;
             buf[18] = lpw; buf[19] = lph;
-            // 1: opaque marker in top-left quadrant (outside bottom-half dirty rect)
+            // 1: opaque red marker in top-left quadrant (outside bottom-half dirty rect)
             const o1 = INST;
             buf[o1 + 0] = 0; buf[o1 + 1] = 0; buf[o1 + 2] = lpw * 0.25; buf[o1 + 3] = lph * 0.25; buf[o1 + 5] = 0;
             buf[o1 + 8] = 220 / 255; buf[o1 + 9] = 64 / 255; buf[o1 + 10] = 48 / 255; buf[o1 + 11] = 1.0;
             buf[o1 + 18] = lpw; buf[o1 + 19] = lph;
-            // 2: trailing non-rect instance in bottom-right of dirty rect (leaves progs[trailKind] bound)
-            const o2 = 2 * INST;
-            buf[o2 + 0] = lpw * 0.65; buf[o2 + 1] = lph * 0.65; buf[o2 + 2] = 16; buf[o2 + 3] = 16; buf[o2 + 5] = trailKind;
-            buf[o2 + 8] = 1.0; buf[o2 + 9] = 1.0; buf[o2 + 10] = 1.0; buf[o2 + 11] = 1.0;
-            buf[o2 + 18] = lpw; buf[o2 + 19] = lph;
-            return { buf, n: 3 };
+            // 2: optional green marker covering the dirty-rect sample point so n=0 clear is genuinely observable
+            let trailIdx = 2;
+            if (withDirtyMarker) {
+              const om = 2 * INST;
+              buf[om + 0] = 0; buf[om + 1] = lph * 0.5; buf[om + 2] = lpw * 0.5; buf[om + 3] = lph * 0.5; buf[om + 5] = 0;
+              buf[om + 8] = 40 / 255; buf[om + 9] = 220 / 255; buf[om + 10] = 80 / 255; buf[om + 11] = 1.0;
+              buf[om + 18] = lpw; buf[om + 19] = lph;
+              trailIdx = 3;
+            }
+            // trailing non-rect instance in bottom-right of dirty rect (leaves progs[trailKind] bound)
+            const ot = trailIdx * INST;
+            buf[ot + 0] = lpw * 0.65; buf[ot + 1] = lph * 0.65; buf[ot + 2] = 16; buf[ot + 3] = 16; buf[ot + 5] = trailKind;
+            buf[ot + 8] = 1.0; buf[ot + 9] = 1.0; buf[ot + 10] = 1.0; buf[ot + 11] = 1.0;
+            buf[ot + 18] = lpw; buf[ot + 19] = lph;
+            return { buf, n: count };
           };
-          const fText = makePartialFrame(7);
-          const fShape = makePartialFrame(11);
+          const fText = makePartialFrame(7, false);
+          const fShape = makePartialFrame(11, false);
+          const fDirtyMarker = makePartialFrame(7, true);
           const readGl = (gx, gy) => {
             const p = new Uint8Array(4);
             hgl.bindFramebuffer(hgl.FRAMEBUFFER, null);
             hgl.readPixels(gx, gy, 1, 1, hgl.RGBA, hgl.UNSIGNED_BYTE, p);
             return [...p];
           };
-          const dirtyX = Math.floor(cw * 0.25);
-          const dirtyY = Math.floor(ch * 0.25); // bottom half (logical y in [0.5*lph, lph])
-          const markerX = Math.floor(cw * 0.125);
-          const markerY = Math.floor(ch * 0.875); // top-left (logical y in [0, 0.25*lph])
+          // Keep host E2E presents synchronous (matching offscreen render harness) so slow software WebGL2
+          // runners never defer first-seen shader kinds (7, 11) past synchronous readPixels.
+          const prevMbRender = globalThis.__mbrender;
+          globalThis.__mbrender = true;
+          try {
+            const dirtyX = Math.floor(cw * 0.25);
+            const dirtyY = Math.floor(ch * 0.25); // bottom half (logical y in [0.5*lph, lph])
+            const markerX = Math.floor(cw * 0.125);
+            const markerY = Math.floor(ch * 0.875); // top-left (logical y in [0, 0.25*lph])
 
-          // Seed whole frame, then build cv baseline via first dirty call (ends with text program bound)
-          H.renderDirty(0, 0, -1, -1);
-          H.present(fText.buf, fText.n, gr, gg, gb);
-          H.renderDirty(0, lph * 0.5, lpw, lph * 0.5);
-          H.present(fText.buf, fText.n, gr, gg, gb);
+            // Warm both kind=7 and kind=11 shaders on whole frames
+            H.renderDirty(0, 0, -1, -1);
+            H.present(fShape.buf, fShape.n, gr, gg, gb);
+            H.renderDirty(0, 0, -1, -1);
+            H.present(fText.buf, fText.n, gr, gg, gb);
 
-          // Partial redraw immediately after text program
-          H.renderDirty(0, lph * 0.5, lpw, lph * 0.5);
-          H.present(fText.buf, fText.n, gr, gg, gb);
-          const pxAfterText = readGl(dirtyX, dirtyY);
-          const markerAfterText = readGl(markerX, markerY);
+            // Build cv baseline via first dirty call (ends with text program bound)
+            H.renderDirty(0, lph * 0.5, lpw, lph * 0.5);
+            H.present(fText.buf, fText.n, gr, gg, gb);
 
-          // Partial redraw ending on vector shape program (kind=11), followed by another partial redraw
-          H.renderDirty(0, lph * 0.5, lpw, lph * 0.5);
-          H.present(fShape.buf, fShape.n, gr, gg, gb);
-          H.renderDirty(0, lph * 0.5, lpw, lph * 0.5);
-          H.present(fShape.buf, fShape.n, gr, gg, gb);
-          const pxAfterShape = readGl(dirtyX, dirtyY);
+            // Partial redraw immediately after text program
+            H.renderDirty(0, lph * 0.5, lpw, lph * 0.5);
+            H.present(fText.buf, fText.n, gr, gg, gb);
+            const pxAfterText = readGl(dirtyX, dirtyY);
+            const markerAfterText = readGl(markerX, markerY);
 
-          // Partial redraw with n=0 must clear dirty rect to ground, preserve outside marker, and leave SCISSOR_TEST off
-          H.renderDirty(0, lph * 0.5, lpw, lph * 0.5);
-          H.present(new Float64Array(0), 0, gr, gg, gb);
-          const pxEmptyDirty = readGl(dirtyX, dirtyY);
-          const markerEmpty = readGl(markerX, markerY);
-          const scissorAfterEmpty = hgl.isEnabled(hgl.SCISSOR_TEST);
+            // Partial redraw ending on vector shape program (kind=11), followed by another partial redraw
+            H.renderDirty(0, lph * 0.5, lpw, lph * 0.5);
+            H.present(fShape.buf, fShape.n, gr, gg, gb);
+            H.renderDirty(0, lph * 0.5, lpw, lph * 0.5);
+            H.present(fShape.buf, fShape.n, gr, gg, gb);
+            const pxAfterShape = readGl(dirtyX, dirtyY);
 
-          const errs = drainHostErr();
-          const expectedGround = [18, 24, 26, 255];
-          const expectedMarker = [220, 64, 48, 255];
-          const ok = errs.length === 0 &&
-            nearRgba(pxAfterText, expectedGround, 1) &&
-            nearRgba(markerAfterText, expectedMarker, 2) &&
-            nearRgba(pxAfterShape, expectedGround, 1) &&
-            nearRgba(pxEmptyDirty, expectedGround, 1) &&
-            nearRgba(markerEmpty, expectedMarker, 2) &&
-            scissorAfterEmpty === false;
-          if (ok) hostPassed++;
-          hostChecks.push({
-            name: 'host:partial_redraw_ground_clear',
-            ok,
-            pxAfterText,
-            markerAfterText,
-            pxAfterShape,
-            pxEmptyDirty,
-            markerEmpty,
-            scissorAfterEmpty,
-            glErrors: errs,
-          });
+            // Paint a green marker inside the dirty rect first so n=0 partial clear is genuinely verified
+            H.renderDirty(0, lph * 0.5, lpw, lph * 0.5);
+            H.present(fDirtyMarker.buf, fDirtyMarker.n, gr, gg, gb);
+            const pxBeforeEmpty = readGl(dirtyX, dirtyY);
+
+            // Partial redraw with n=0 must clear the green marker to ground, preserve outside red marker, and leave SCISSOR_TEST off
+            H.renderDirty(0, lph * 0.5, lpw, lph * 0.5);
+            H.present(new Float64Array(0), 0, gr, gg, gb);
+            const pxEmptyDirty = readGl(dirtyX, dirtyY);
+            const markerEmpty = readGl(markerX, markerY);
+            const scissorAfterEmpty = hgl.isEnabled(hgl.SCISSOR_TEST);
+
+            const errs = drainHostErr();
+            const expectedGround = [18, 24, 26, 255];
+            const expectedMarker = [220, 64, 48, 255];
+            const expectedDirtyMarker = [40, 220, 80, 255];
+            const ok = errs.length === 0 &&
+              nearRgba(pxAfterText, expectedGround, 1) &&
+              nearRgba(markerAfterText, expectedMarker, 2) &&
+              nearRgba(pxAfterShape, expectedGround, 1) &&
+              nearRgba(pxBeforeEmpty, expectedDirtyMarker, 2) &&
+              nearRgba(pxEmptyDirty, expectedGround, 1) &&
+              nearRgba(markerEmpty, expectedMarker, 2) &&
+              scissorAfterEmpty === false;
+            if (ok) hostPassed++;
+            hostChecks.push({
+              name: 'host:partial_redraw_ground_clear',
+              ok,
+              top: pxAfterText,
+              bot: pxEmptyDirty,
+              pxAfterText,
+              markerAfterText,
+              pxAfterShape,
+              pxBeforeEmpty,
+              pxEmptyDirty,
+              markerEmpty,
+              scissorAfterEmpty,
+              glErrors: errs,
+            });
+          } finally {
+            if (prevMbRender === undefined) delete globalThis.__mbrender;
+            else globalThis.__mbrender = prevMbRender;
+          }
         }
       }
     } catch (err) {
