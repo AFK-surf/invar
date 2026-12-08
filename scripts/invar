@@ -4041,7 +4041,10 @@ def _web_managed_non_wasm_paths(pkg_dir, out_dir, pkg_name, extra_rels=()):
 
 
 _WEB_BOOT_COLOR_RE = re.compile(
-    r"^(?:#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla|oklch|oklab)\([0-9a-zA-Z.,%\s/+-]+\))$"
+    r"^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})"
+    r"|(?:rgb|rgba|hsl|hsla|oklch|oklab)\([0-9a-zA-Z.,%\s/+-]+\)"
+    r"|var\(--[a-zA-Z0-9_-]+\)"
+    r"|transparent|currentColor|[a-zA-Z]{3,20})$"
 )
 _WEB_BOOT_ICON_EXTS = (".svg", ".png", ".webp", ".ico", ".jpg", ".jpeg")
 
@@ -4070,7 +4073,7 @@ def _resolve_web_boot(
     cli_bg_dark="",
     cli_delay_ms=None,
 ):
-    """Resolve Tier A (boot.json + CLI overrides) and Tier B (custom index.html) boot settings."""
+    """Resolve Tier 1 (boot.json + CLI overrides) and Tier 2 (custom index.html) boot settings."""
     cfg = {}
     cfg_path = ""
     if cli_boot_config:
@@ -4124,7 +4127,7 @@ def _resolve_web_boot(
     cfg_boot_title = (cfg.get("bootTitle") or "").strip()
     doc_title = cli_title or cfg_title or ("Invar — Pure Pion GPU UI" if pkg_name == "lg_web" else f"{pkg_name} — Invar")
     boot_title = cli_title or cfg_boot_title or cfg_title or ("Invar" if pkg_name == "lg_web" else pkg_name)
-    description = (cfg.get("description") or "").strip() or doc_title
+    description = (cfg.get("description") or "").strip() or ("Invar GPU UI" if pkg_name == "lg_web" and not cli_title and not cfg_title else doc_title)
     subtitle = cli_subtitle if cli_subtitle != "" else (cfg.get("subtitle") or "").strip()
     loading_text = (cfg.get("loadingText") or "").strip() or "Loading"
     starting_text = (cfg.get("startingText") or "").strip() or "Starting…"
@@ -4157,8 +4160,11 @@ def _resolve_web_boot(
         base_dir = os.path.dirname(cfg_path) if cfg_path else pkg_dir
         cand = os.path.realpath(os.path.join(base_dir, raw_icon))
         pkg_real = os.path.realpath(pkg_dir)
-        if os.path.commonpath([pkg_real, cand]) != pkg_real:
-            return False, f"boot.icon must resolve inside package directory: {raw_icon!r}", None
+        base_real = os.path.realpath(base_dir)
+        in_pkg = os.path.commonpath([pkg_real, cand]) == pkg_real
+        in_cfg_dir = os.path.commonpath([base_real, cand]) == base_real
+        if not (in_pkg or in_cfg_dir):
+            return False, f"boot.icon must resolve inside config or package directory: {raw_icon!r}", None
         icon_src = cand
     if icon_src:
         if not os.path.isfile(icon_src):
@@ -4203,7 +4209,40 @@ def _apply_web_boot_template(tpl_html, wasm_name, boot_cfg):
     esc_loading = html.escape(boot_cfg["loading_text"], quote=True)
     esc_retry = html.escape(boot_cfg["retry_text"], quote=True)
     esc_noscript = html.escape(boot_cfg["noscript_text"], quote=True)
+    wasm_href = f"./{wasm_name}"
+    icon_href = f"./{boot_cfg['icon_rel']}" if boot_cfg["icon_rel"] else "data:,"
 
+    # Tier 2 bespoke HTML template: single-pass substitution of explicit placeholders and wasm name only.
+    # Never rewrites arbitrary SEO meta tags, nested markup inside #boot-t, or custom <noscript>.
+    if boot_cfg.get("is_custom_html"):
+        custom_map = {
+            "{{TITLE}}": esc_doc_title,
+            "{{BOOT_TITLE}}": esc_boot_title,
+            "{{WASM_URL}}": wasm_href,
+            "{{BOOT_ICON}}": icon_href,
+            "./lg_web.wasm": wasm_href,
+            '"lg_web.wasm"': f'"{wasm_name}"',
+        }
+        pat_parts = [re.escape(k) for k in custom_map]
+        has_title_ph = "{{TITLE}}" in tpl_html
+        if not has_title_ph:
+            pat_parts.append(r"<title>.*?</title>")
+        custom_re = re.compile("|".join(pat_parts), flags=re.S)
+        title_done = [False]
+
+        def _custom_repl(m):
+            tok = m.group(0)
+            if tok in custom_map:
+                return custom_map[tok]
+            if not title_done[0]:
+                title_done[0] = True
+                return f"<title>{esc_doc_title}</title>"
+            return tok
+
+        return custom_re.sub(_custom_repl, tpl_html)
+
+    # Tier 1 default template: build theme CSS + JSON config and substitute every slot in ONE single pass
+    # over the original template so user-supplied values are never re-scanned (prevents secondary template injection).
     c = boot_cfg["colors"]
     dark_vars = []
     light_vars = []
@@ -4239,41 +4278,41 @@ def _apply_web_boot_template(tpl_html, wasm_name, boot_cfg):
         separators=(",", ":"),
     ).replace("</", "<\\/")
 
-    out = tpl_html
-    out = out.replace("{{TITLE}}", esc_doc_title)
-    out = out.replace("{{BOOT_TITLE}}", esc_boot_title)
-    out = out.replace("{{WASM_URL}}", f"./{wasm_name}")
-    out = out.replace("{{BOOT_ICON}}", f"./{boot_cfg['icon_rel']}" if boot_cfg["icon_rel"] else "data:,")
-    out = re.sub(r"<title>.*?</title>", lambda _m: f"<title>{esc_doc_title}</title>", out, count=1, flags=re.S)
-    out = re.sub(
-        r'<meta\s+name="description"\s+content="[^"]*">',
-        lambda _m: f'<meta name="description" content="{esc_desc}">',
-        out,
-        count=1,
-    )
+    exact_map = {
+        "/*__INVAR_BOOT_STYLE__*/": style_css,
+        "/*__INVAR_BOOT_CONFIG__*/{}": js_cfg,
+        "./lg_web.wasm": wasm_href,
+        '"lg_web.wasm"': f'"{wasm_name}"',
+    }
     if boot_cfg["icon_rel"]:
-        icon_href = f"./{boot_cfg['icon_rel']}"
-        out = out.replace('<link rel="icon" href="data:,">', f'<link rel="icon" href="{icon_href}">', 1)
-        out = out.replace(
-            '<div id="boot-m"></div>',
-            f'<div id="boot-m"><img src="{icon_href}" alt="" width="44" height="44"></div>',
-            1,
-        )
-    out = re.sub(r'(<div id="boot-t">).*?(</div>)', lambda m: f"{m.group(1)}{esc_boot_title}{m.group(2)}", out, count=1, flags=re.S)
-    out = re.sub(r'(<div id="boot-sub">).*?(</div>)', lambda m: f"{m.group(1)}{esc_sub}{m.group(2)}", out, count=1, flags=re.S)
-    out = re.sub(r'(<div id="boot-s">).*?(</div>)', lambda m: f"{m.group(1)}{esc_loading}{m.group(2)}", out, count=1, flags=re.S)
-    out = re.sub(
-        r'(<button id="boot-r" type="button">).*?(</button>)',
-        lambda m: f"{m.group(1)}{esc_retry}{m.group(2)}",
-        out,
-        count=1,
-        flags=re.S,
-    )
-    out = re.sub(r"<noscript>.*?</noscript>", lambda _m: f"<noscript>{esc_noscript}</noscript>", out, count=1, flags=re.S)
-    out = out.replace("/*__INVAR_BOOT_STYLE__*/", style_css)
-    out = out.replace("/*__INVAR_BOOT_CONFIG__*/{}", js_cfg)
-    out = out.replace("./lg_web.wasm", f"./{wasm_name}").replace('"lg_web.wasm"', f'"{wasm_name}"')
-    return out
+        exact_map['<link rel="icon" href="data:,">'] = f'<link rel="icon" href="{icon_href}">'
+        exact_map['<div id="boot-m"></div>'] = f'<div id="boot-m"><img src="{icon_href}" alt="" width="44" height="44"></div>'
+
+    slot_specs = [
+        ("title", r"<title>.*?</title>", f"<title>{esc_doc_title}</title>"),
+        ("desc", r'<meta\s+name="description"\s+content="[^"]*">', f'<meta name="description" content="{esc_desc}">'),
+        ("boot_t", r'<div id="boot-t">[^<]*</div>', f'<div id="boot-t">{esc_boot_title}</div>'),
+        ("boot_sub", r'<div id="boot-sub">[^<]*</div>', f'<div id="boot-sub">{esc_sub}</div>'),
+        ("boot_s", r'<div id="boot-s">[^<]*</div>', f'<div id="boot-s">{esc_loading}</div>'),
+        ("boot_r", r'<button id="boot-r" type="button">[^<]*</button>', f'<button id="boot-r" type="button">{esc_retry}</button>'),
+        ("noscript", r"<noscript>[^<]*</noscript>", f"<noscript>{esc_noscript}</noscript>"),
+    ]
+    slot_repl = {name: val for name, _pat, val in slot_specs}
+    parts = [re.escape(k) for k in exact_map] + [f"(?P<{name}>{pat})" for name, pat, _val in slot_specs]
+    default_re = re.compile("|".join(parts), flags=re.S)
+    seen_slots = set()
+
+    def _default_repl(m):
+        tok = m.group(0)
+        if tok in exact_map:
+            return exact_map[tok]
+        grp = m.lastgroup
+        if grp and grp not in seen_slots:
+            seen_slots.add(grp)
+            return slot_repl[grp]
+        return tok
+
+    return default_re.sub(_default_repl, tpl_html)
 
 
 def _is_exec_file(path, is_win=None):
@@ -4663,7 +4702,9 @@ def _web_build_impl(
                 "js_minify_ran": js_minify_ran,
             }
     if boot_cfg["icon_src"] and boot_cfg["icon_rel"]:
-        shutil.copy2(boot_cfg["icon_src"], os.path.join(out_dir, boot_cfg["icon_rel"]))
+        icon_dst = os.path.join(out_dir, boot_cfg["icon_rel"])
+        if os.path.realpath(boot_cfg["icon_src"]) != os.path.realpath(icon_dst):
+            shutil.copy2(boot_cfg["icon_src"], icon_dst)
         managed.add(boot_cfg["icon_rel"])
     tpl_html = open(boot_cfg["html_path"], "r", encoding="utf-8").read()
     tpl_html = _apply_web_boot_template(tpl_html, wasm_name, boot_cfg)

@@ -899,7 +899,7 @@ open(sys.argv[1], "wb").write(wasm)
   fi
   echo "OK: web build rejects missing/truncated/bad-import --prebuilt-wasm, conflicting --out-wasm (incl. LICENSES/*), and web dev --prebuilt-wasm"
 
-  # Web boot screen customization: --title escaping, Tier A web/boot.json + icon + CSS validation, Tier B custom index.html
+  # Web boot screen customization: --title escaping, Tier 1 web/boot.json + icon + CSS validation + secondary-injection guard, Tier 2 custom index.html
   BOOT_OUT="$TMP/boot-custom-out"
   mkdir -p "$WEB_DIR/web"
   printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#2563EB"/></svg>' > "$WEB_DIR/web/icon.svg"
@@ -936,34 +936,79 @@ assert '<div id=\"boot-s\">Fetching</div>' in idx and 'Warming GPU…' in idx, '
 assert '<button id=\"boot-r\" type=\"button\">Try again</button>' in idx, 'custom retry label'
 " "$TMP/boot_res.json" "$BOOT_OUT"
 
-  # CLI --title / --boot-accent override boot.json; invalid CSS color must fail closed without touching output.
+  # Secondary template injection guard: user title containing internal markers + XSS loadingText must stay escaped (single-pass).
+  cat > "$TMP/boot_xss.json" <<'EOF'
+{
+  "title": "/*__INVAR_BOOT_CONFIG__*/{}",
+  "loadingText": "<img src=x onerror=alert(1)></script>"
+}
+EOF
+  "$INVAR" web build --pkg "$WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --boot-config "$TMP/boot_xss.json" --json > "$TMP/boot_xss_res.json"
+  assert_py "
+import json, os, sys
+res = json.load(open(sys.argv[1]))
+assert res['ok'] is True, res
+idx = open(os.path.join(sys.argv[2], 'index.html'), encoding='utf-8').read()
+assert '<div id=\"boot-t\">/*__INVAR_BOOT_CONFIG__*/{}</div>' in idx, 'literal marker in title kept intact without re-expansion'
+assert '<div id=\"boot-s\">&lt;img src=x onerror=alert(1)&gt;&lt;/script&gt;</div>' in idx, 'XSS escaped in HTML slot'
+assert '<img src=x onerror=' not in idx.split('<script type=\"module\">')[0], 'no raw HTML injection before script'
+assert '</script>\"' not in idx, 'script breakout escaped in JSON config'
+" "$TMP/boot_xss_res.json" "$BOOT_OUT"
+
+  # CLI --title / --boot-accent override boot.json; invalid CSS colors (injection or 5-digit hex) must fail closed; valid CSS colors (transparent, var(--brand)) accepted; same-file --boot-icon & external --boot-config sibling icon both succeed.
   if "$INVAR" web build --pkg "$WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --boot-accent "red;body{display:none}" --json >/dev/null 2>&1; then
     echo "FAIL: invar web build should reject invalid --boot-accent CSS injection" >&2
     exit 1
   fi
-  "$INVAR" web build --pkg "$WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --title "Override App" --boot-accent "#10B981" --json > "$TMP/boot_override.json"
+  if "$INVAR" web build --pkg "$WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --boot-accent "#12345" --json >/dev/null 2>&1; then
+    echo "FAIL: invar web build should reject 5-digit hex #12345" >&2
+    exit 1
+  fi
+  "$INVAR" web build --pkg "$WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --title "Override App" --boot-accent "var(--brand)" --boot-bg-light "transparent" --json > "$TMP/boot_override.json"
   assert_py "
 import os, sys
 idx = open(os.path.join(sys.argv[1], 'index.html'), encoding='utf-8').read()
 assert '<title>Override App</title>' in idx and '<div id=\"boot-t\">Override App</div>' in idx
-assert '--ac:#10B981' in idx and '--ac:#2563EB' not in idx
+assert '--ac:var(--brand)' in idx and '--b:transparent' in idx
 " "$BOOT_OUT"
+  # Re-passing --boot-icon pointing at out_dir/boot-icon.svg must not crash with SameFileError.
+  "$INVAR" web build --pkg "$WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --boot-icon "$BOOT_OUT/boot-icon.svg" --json > "$TMP/boot_same_icon.json"
+  assert_py "import json,sys; r=json.load(open(sys.argv[1])); assert r['ok'] is True and r.get('boot_icon')=='boot-icon.svg', r" "$TMP/boot_same_icon.json"
+  # External --boot-config outside pkg_dir referencing sibling ./ext-logo.svg must resolve cleanly.
+  mkdir -p "$TMP/ext-boot"
+  cp "$WEB_DIR/web/icon.svg" "$TMP/ext-boot/ext-logo.svg"
+  printf '{"title":"External Cfg","icon":"./ext-logo.svg"}\n' > "$TMP/ext-boot/boot.json"
+  "$INVAR" web build --pkg "$WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --boot-config "$TMP/ext-boot/boot.json" --json > "$TMP/boot_ext_cfg.json"
+  assert_py "import json,sys; r=json.load(open(sys.argv[1])); assert r['ok'] is True and r.get('boot_icon')=='boot-icon.svg', r" "$TMP/boot_ext_cfg.json"
 
-  # Tier B: custom <pkg>/web/index.html auto-discovered and placeholders substituted cleanly.
+  # Tier 2: custom <pkg>/web/index.html only substitutes explicit placeholders + wasm name, never clobbering bespoke SEO meta, nested #boot-t, or custom <noscript>.
   cat > "$WEB_DIR/web/index.html" <<'EOF'
-<!doctype html><html><head><title>{{TITLE}}</title><link rel="icon" href="{{BOOT_ICON}}"></head><body><div data-wasm="{{WASM_URL}}">{{BOOT_TITLE}}</div></body></html>
+<!doctype html><html><head><title>{{TITLE}}</title><meta name="description" content="My bespoke SEO"><link rel="icon" href="{{BOOT_ICON}}"></head><body><div id="boot-t"><div class="logo"></div><span>{{BOOT_TITLE}}</span></div><div data-wasm="{{WASM_URL}}"></div><noscript><p>Please <a href="/help">enable JS</a></p></noscript></body></html>
 EOF
-  "$INVAR" web build --pkg "$WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --title "Custom Shell" --json > "$TMP/boot_custom_html.json"
+  "$INVAR" web build --pkg "$WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --title 'Custom "Shell" & Co' --json > "$TMP/boot_custom_html.json"
   assert_py "
 import json, os, sys
 res = json.load(open(sys.argv[1]))
 assert res['ok'] is True and res.get('boot_html', '').endswith('web/index.html'), res
 idx = open(os.path.join(sys.argv[2], 'index.html'), encoding='utf-8').read()
-assert '<title>Custom Shell</title>' in idx and 'href=\"./boot-icon.svg\"' in idx
-assert 'data-wasm=\"./my_web_app.wasm\">Custom Shell<' in idx
+assert '<title>Custom &quot;Shell&quot; &amp; Co</title>' in idx
+assert '<meta name=\"description\" content=\"My bespoke SEO\">' in idx, 'Tier 2 bespoke meta preserved'
+assert '<div id=\"boot-t\"><div class=\"logo\"></div><span>Custom &quot;Shell&quot; &amp; Co</span></div>' in idx, 'Tier 2 nested #boot-t preserved'
+assert '<noscript><p>Please <a href=\"/help\">enable JS</a></p></noscript>' in idx, 'Tier 2 bespoke noscript preserved'
+assert 'href=\"./boot-icon.svg\"' in idx and 'data-wasm=\"./my_web_app.wasm\"' in idx
 " "$TMP/boot_custom_html.json" "$BOOT_OUT"
   rm -rf "$WEB_DIR/web"
-  echo "OK: web boot customization (--title escaping, Tier A boot.json+icon+color guard, Tier B custom index.html)"
+  # web/index.html (with the 2 Tier 1 template markers stripped) must stay byte-identical to packages/site --shell-only.
+  SITE_PARITY_OUT="$TMP/site-parity-out"
+  "$PIONC" run "$ROOT/packages/site" -- --shell-only "$SITE_PARITY_OUT" >/dev/null
+  assert_py "
+import os, sys
+gen = open(os.path.join(sys.argv[1], 'index.html'), encoding='utf-8').read()
+tpl = open(sys.argv[2], encoding='utf-8').read()
+stripped = tpl.replace('/*__INVAR_BOOT_STYLE__*/', '').replace('/*__INVAR_BOOT_CONFIG__*/{},', '')
+assert gen == stripped, f'web/index.html drifted from packages/site ({len(stripped)} vs {len(gen)})'
+" "$SITE_PARITY_OUT" "$ROOT/web/index.html"
+  echo "OK: web boot customization (--title escaping, XSS guard, Tier 1 boot.json+icon+color guard, Tier 2 bespoke index.html, site parity)"
 
   # A file of the caller's own in the output dir: never invar's to remove.
   printf '\0asm\1\0\0\0' > "$SHARED_OUT/decoder.wasm"

@@ -10,7 +10,7 @@ import vm from 'node:vm';
 
 const source = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');
 
-function makeHost() {
+function makeHost(onMeasure = null) {
   const fonts = [];
   const docFonts = {
     add(f) { if (!fonts.includes(f)) fonts.push(f); },
@@ -25,7 +25,12 @@ function makeHost() {
   const element = () => ({ style: {}, setAttribute() {}, appendChild() {}, addEventListener() {} });
   const document = {
     title: '', fonts: docFonts, body: element(), head: element(), documentElement: element(),
-    createElement: () => ({ ...element(), getContext: () => ({ measureText: () => ({ width: 8 }) }) }),
+    createElement: () => ({
+      ...element(),
+      getContext: () => ({
+        measureText: (s) => (onMeasure ? onMeasure(s) : { width: 8 }),
+      }),
+    }),
     getElementById: () => element(),
     addEventListener() {},
   };
@@ -86,4 +91,28 @@ test('faceAddAsync answers once the face is drawn with, and a face cleared befor
   H.faceClear(12);
   assert.equal(await p, false, 'a file loaded after its face was let go of is not registered');
   assert.equal(ours(12).length, 0);
+});
+
+test('H.fontMetrics caches per font string and invalidates on faceAdd / faceClear', async () => {
+  let measures = 0;
+  let ascent = 12;
+  const { H } = makeHost(() => {
+    measures++;
+    return { fontBoundingBoxAscent: ascent, fontBoundingBoxDescent: 4, width: 10 };
+  });
+  const out = new Float64Array(6);
+  H.fontMetrics(16, 400, 0, out);
+  H.fontMetrics(16, 400, 0, out);
+  assert.equal(measures, 1, 'repeated fontMetrics hits cache');
+  assert.equal(out[0], 12);
+  ascent = 15;
+  await H.faceAddAsync(1, new ArrayBuffer(8), 400);
+  H.fontMetrics(16, 400, 0, out);
+  assert.equal(measures, 2, 'faceAddAsync invalidates fontMetricsCache');
+  assert.equal(out[0], 15);
+  ascent = 11;
+  H.faceClear(1);
+  H.fontMetrics(16, 400, 0, out);
+  assert.equal(measures, 3, 'faceClear invalidates fontMetricsCache');
+  assert.equal(out[0], 11);
 });
