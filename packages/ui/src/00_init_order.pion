@@ -2562,7 +2562,7 @@ let keeps_field_menus : view::Lent[Bool] = view::Lent::new()
 
 let tree_finger_read : signals::Ref[signals::Signal[Option[(Double, Double)]]] = signals::ref_new(signals::signal(None, same=fn(a, b) { a == b }))
 
-let field_menu_now_said : signals::Ref[signals::Signal[Option[FieldMenuNow]]] = signals::ref_new(signals::signal(None, same=fn(a, b) { a == b }))
+// moved to zz_invar_window_ctx.pion: field_menu_now_said (WindowSlot[Option[FieldMenuNow]])
 
 let tree_natives : collections::OrderedMap[view::NodeId, TreeNative] = collections::ordered_map_new()
 

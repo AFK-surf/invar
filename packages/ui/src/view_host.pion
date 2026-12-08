@@ -795,7 +795,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   signals::untracked(fn() {
     set_tree_theme_provider(None)
     tree_inset_said.v.set(None)
-    field_menu_now_said.v.set(None)
+    field_menu_now_said.set(None)
     tree_finger_read.v.set(None)
   })
   view_held.v = None

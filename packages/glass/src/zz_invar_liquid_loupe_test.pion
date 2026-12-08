@@ -246,9 +246,9 @@ test "liquid_loupe_node: immediate dismiss on field_menu_now prevents Glass::liq
 }
 
 test "liquid_loupe_node: secondary window loupe keeps fade-out when primary window has field_menu_now open" {
-  // Multi-window isolation: a loupe mounted in a secondary window must bind to its own
-  // window's `field_menu_signal()`, never cutting off its fade-out because the primary
-  // window currently has an editing menu open.
+  // Multi-window isolation: a loupe mounted (including dynamically via `show` driven from
+  // the primary window) in a secondary window reads its own logical window's `WindowSlot`
+  // `field_menu_now()`, never cutting off its fade-out because the primary window has a menu open.
   let init_sel : Option[ui::DocSelection] = Option::None
   let sel : signals::Signal[Option[ui::DocSelection]] = signals::signal(init_sel)
   let texts_b0 = signals::signal("Alpha beta gamma delta epsilon")
@@ -278,14 +278,21 @@ test "liquid_loupe_node: secondary window loupe keeps fade-out when primary wind
     windows_beside=true,
   )
   let panel_active = signals::signal(true)
+  let mount = signals::signal(false)
   ui::set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit {
     fn(sec : view::View) {
-      liquid_loupe_node(sec, fn() { panel_active.get() }, fn() { Some((140.0, 250.0)) })
+      sec.show(at_once=true, fn() { mount.get() }, fn(branch) {
+        liquid_loupe_node(branch, fn() { panel_active.get() }, fn() { Some((140.0, 250.0)) })
+      })
     }
   })
   let panel = ui::window_open_here("panel")
   ui::feel_as(1)
   t.draw()
+
+  // Dynamically mount the secondary window's loupe branch from primary window context.
+  mount.set(true)
+  t.run_for(glass_test_settle_ms)
 
   // Open field_menu_now() in primary window via long-press + release.
   let (x0, y0, _, h0) = collections::opt_unwrap(ds.block_rect("b0"))

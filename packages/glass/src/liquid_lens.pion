@@ -141,7 +141,6 @@ pub fn liquid_loupe_node(root : view::View, active : () -> Bool, target : () -> 
   let shadow_y = shadow_y.unwrap_or(5.0)
 
   let read : signals::Signal[Option[(Double, Double)]] = signals::signal(Option::None, same=fn(a, b) { a == b })
-  let window_menu = ui::field_menu_signal()
   let follow = motion::SpringFollow2D::new()
   root.box(made_for=loc, fn(l) {
     l
@@ -160,7 +159,7 @@ pub fn liquid_loupe_node(root : view::View, active : () -> Bool, target : () -> 
     }
     l.reacts(fn() {
       let pt = if active() { target() } else { None }
-      (pt, window_menu.get() is Some(_))
+      (pt, ui::field_menu_now() is Some(_))
     }, fn(st) {
       let (r, menu_open) = st
       match r {
