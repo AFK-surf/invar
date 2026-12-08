@@ -7082,13 +7082,19 @@ static void present_job(MBRenderWin *w) {
   }
 }
 
-void mb_render_present(const float *inst, int32_t count, double r, double g, double b) {
-  if (atomic_load(&render_bg)) {
+void mb_render_skip_hidden(void) {
+  if (rw) {
     shown_ok = 0;
     rw->said.told = 1;
     rw->said.whole = 1;
-    through_n = 0;
-    mb_text_flush_ahead();
+  }
+  through_n = 0;
+  mb_text_flush_ahead();
+}
+
+void mb_render_present(const float *inst, int32_t count, double r, double g, double b) {
+  if (atomic_load(&render_bg)) {
+    mb_render_skip_hidden();
     return;
   }
   // a frame that put a native view elsewhere (apple_views.m: a page in a message, as the list scrolls) presented in

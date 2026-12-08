@@ -152,6 +152,9 @@ static NSView *the_box;
 @property(nonatomic) BOOL panel;
 @property(nonatomic) BOOL noActivate;
 @property(nonatomic) BOOL hiddenByApp;
+// Set when `mb_host_window_set_visible(wid, 1)` orders a window front and cleared after its reveal frame or first
+// occlusion notification, so the immediate reveal frame draws even before WindowServer posts async occlusionState.
+@property(nonatomic) BOOL revealing;
 // Hardware keyCode -> exact framework key code dispatched to mb_cb.key on keyDown (paired for MB_OUTSIDE_KEY_UP).
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *heldKeys;
 @end
@@ -348,6 +351,7 @@ static int screens_asleep;    // 1 while the displays are asleep
 static int looked_at_run(void);
 static BOOL displays_off(void) { return asleep_at != 0 || screens_asleep != 0; }
 static BOOL sleep_holds_links(void) { return displays_off() && !looked_at_run(); }
+static BOOL view_window_shown(MBView *v);
 static const char *script;
 
 #ifndef MB_HOST_MEDIA_TIME
@@ -776,17 +780,20 @@ static double paced_hz, link_hz = -1;
 
 - (void)requestFrame {
   self.wantFrame = YES;
-  paced_hz = 0;
   if (settle) {
+    paced_hz = 0;
     app_wants = YES;
     pump_soon();
     return;
   }
   if (sleep_holds_links()) {
+    paced_hz = 0;
     self.link.paused = YES;
     self.linkAskedAt = 0;
     return;
   }
+  BOOL shown = view_window_shown(self);
+  if (shown) paced_hz = 0;
   if (!self.link && self.window) {
     rebind_all_links();
     return;
@@ -794,15 +801,20 @@ static double paced_hz, link_hz = -1;
   CFTimeInterval now = MB_HOST_MEDIA_TIME();
   // A display link wedged across display wake or monitor hotplug never ticks again on its old CALocalDisplay: replace
   // all links in the process (so their shared CA::Display::DisplayLink drops to zero) and draw the waiting frame now.
-  if (self.linkAskedAt > 0 && now - self.linkAskedAt > 0.25 && !in_app_frame && self.window.isVisible &&
-      (self.wid > 0 || window_seen || looked_at_run())) {
+  // Only arm/check the 0.25s watchdog while THIS window is shown: macOS legitimately stops ticking occluded windows, so
+  // leaving linkAskedAt armed across occlusion would either thrash rebind_all_links() every 250ms or fire on uncover.
+  if (shown && self.linkAskedAt > 0 && now - self.linkAskedAt > 0.25 && !in_app_frame) {
     rebind_all_links();
     frame_late = 0;
     self.lastTick = -1.0;
     [self drawFrame];
     return;
   }
-  if (self.linkAskedAt <= 0) self.linkAskedAt = now;
+  if (shown) {
+    if (self.linkAskedAt <= 0) self.linkAskedAt = now;
+  } else {
+    self.linkAskedAt = 0;
+  }
   self.link.paused = NO;
 }
 
@@ -846,7 +858,7 @@ static double record_t0 = -1;
   double scale = self.window.backingScaleFactor ?: 2.0;
   ((CAMetalLayer *)self.layer).contentsScale = scale;
   mb_text_set_scale(scale * window_content_zoom);
-  if (self.wid > 0 || window_seen || looked_at_run())
+  if (view_window_shown(self))
     mb_render_set_size(s.width / window_content_zoom, s.height / window_content_zoom, scale * window_content_zoom);
   self.wantFrame = NO;
   self.linkAskedAt = 0;
@@ -870,6 +882,8 @@ static double record_t0 = -1;
     return;
   }
   if (settle) app_wants = NO;
+  MBWinSlot *drawn_slot = win_slots[@(self.wid)];
+  BOOL was_revealing = (drawn_slot && drawn_slot.revealing);
   in_app_frame = YES;
   // one Core Animation transaction: the native views' moves (apple_views.m) and the drawable that shows their holes,
   // presented in it where a view moved (apple_render.m), committed together as the frame ends
@@ -885,6 +899,9 @@ static double record_t0 = -1;
   if (!settle && wake_for >= 0) wake_arm(wake_for);
   [CATransaction commit];
   in_app_frame = NO;
+  // Only clear revealing if it was already armed before mb_cb.frame: if the callback itself called
+  // mb_host_window_set_visible(wid, 1), keep revealing armed for the next frame that actually presents it.
+  if (was_revealing && drawn_slot) drawn_slot.revealing = NO;
   window_shown_now();
   update_commit_health_once();
 }
@@ -1025,14 +1042,16 @@ static void pump(void) {
   }
   if (!self.wantFrame) {
     self.lastTick = -1.0;
-    // (idle settle steps of adaptive glass at most 60 a second on a 120 Hz display: the ticks between them keep the
-    // link running while it still settles, and draw nothing)
-    double now_ms = l.targetTimestamp * 1000.0;
-    if (self.lastSettleMs >= 0 && now_ms - self.lastSettleMs < 15.0) {
-      if (mb_render_adaptive_settling_of(self.wid)) return;
-    } else if (mb_render_adaptive_step(self.wid)) {
-      self.lastSettleMs = now_ms;
-      return;
+    if (view_window_shown(self)) {
+      // (idle settle steps of adaptive glass at most 60 a second on a 120 Hz display: the ticks between them keep the
+      // link running while it still settles, and draw nothing)
+      double now_ms = l.targetTimestamp * 1000.0;
+      if (self.lastSettleMs >= 0 && now_ms - self.lastSettleMs < 15.0) {
+        if (mb_render_adaptive_settling_of(self.wid)) return;
+      } else if (mb_render_adaptive_step(self.wid)) {
+        self.lastSettleMs = now_ms;
+        return;
+      }
     }
     l.paused = YES;
     self.linkAskedAt = 0;
@@ -1048,7 +1067,7 @@ static void pump(void) {
   self.lastSettleMs = -1.0;
   frames_drawn++;
   if (script) run_script_step(frames_drawn);
-  if (!self.wantFrame && !mb_render_adaptive_settling_of(self.wid)) {
+  if (!self.wantFrame && (!view_window_shown(self) || !mb_render_adaptive_settling_of(self.wid))) {
     l.paused = YES;
     self.linkAskedAt = 0;
   }
@@ -2067,11 +2086,13 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   if (!slot || !slot.win) return;
   if (!visible) {
     slot.hiddenByApp = YES;
+    slot.revealing = NO;
     mb_views_set_window_visible(wid, 0);
     hide_window_safely(slot.win, slot, NO);
     return;
   }
   slot.hiddenByApp = NO;
+  slot.revealing = YES;
   cancel_pending_hide(slot);
   if (slot.view.held) {
     // Non-reentrant reveal: let the view's own frame pass run held_shown().
@@ -2546,10 +2567,15 @@ static int win_open(NSString *what) {
                                                                             usingBlock:^(NSNotification *n) {
                                                                               NSWindow *ww = weak_win;
                                                                               if (ww) mb_views_set_window_visible(wid, ww.isVisible && !ww.isMiniaturized ? 1 : 0);
-                                                                              if ([n.name isEqualToString:NSWindowDidChangeOcclusionStateNotification] &&
-                                                                                  (ww.occlusionState & NSWindowOcclusionStateVisible) != 0)
-                                                                                clear_stale_sleep_if_active(ww);
-                                                                              [seen requestFrame];
+                                                                              BOOL isOcc = [n.name isEqualToString:NSWindowDidChangeOcclusionStateNotification];
+                                                                              BOOL occVisible = isOcc && (ww.occlusionState & NSWindowOcclusionStateVisible) != 0;
+                                                                              if (isOcc) {
+                                                                                MBWinSlot *oslot = win_slots[@(wid)];
+                                                                                if (oslot) oslot.revealing = NO;
+                                                                              }
+                                                                              if (occVisible) clear_stale_sleep_if_active(ww);
+                                                                              if ([n.name isEqualToString:NSWindowDidDeminiaturizeNotification] || occVisible)
+                                                                                [seen requestFrame];
                                                                               tell_state();
                                                                             }]];
   [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidChangeScreenNotification
@@ -2604,8 +2630,26 @@ static void held_shown(MBView *v) {
   tell_state();
 }
 
-// Whether the active window's current frame is hidden / not presented (window op 7: frame_hidden).
-// Preserves scripted/offscreen runs (looked_at_run) and matches mb_host_present's primary-window gate.
+// Whether `v`'s window should render/present right now: excludes hidden, miniaturized, occluded, or asleep windows
+// even when another window in the process is visible (so an occluded window never blocks the shared Metal `present_q`
+// on `[CAMetalLayer nextDrawable]` or trips the 250 ms wedged-link rebind watchdog). Preserves scripted/offscreen runs
+// (`looked_at_run`) and first-frame reveal draws (`v.held`, or window 0 prior to `window_shown_now`).
+static BOOL view_window_shown(MBView *v) {
+  if (looked_at_run()) return YES;
+  if (!v) return NO;
+  if (v.held) return YES;
+  if (v.wid == 0 && window_to_show && !window_shown) return YES;
+  if (displays_off()) return NO;
+  if (v.wid == 0 && !window_seen) return NO;
+  NSWindow *w = v.window;
+  if (!w || !w.isVisible || w.isMiniaturized) return NO;
+  MBWinSlot *slot = win_slots[@(v.wid)];
+  if (slot && slot.revealing) return YES;
+  return (w.occlusionState & NSWindowOcclusionStateVisible) != 0;
+}
+
+// Whether the active window's current frame is hidden for journal/telemetry accounting (window op 7: frame_hidden).
+// Excludes render-only exemptions (`v.held`, `slot.revealing`, `slot.embedded`) handled by `view_window_shown()`.
 static int active_window_hidden(void) {
   if (looked_at_run()) return 0;
   if (displays_off()) return 1;
@@ -2642,6 +2686,8 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       MBWinSlot *slot = wid > 0 ? win_slots[@(wid)] : nil;
       if (!slot) return 0;
       if (slot.win.miniaturized) [slot.win deminiaturize:nil];
+      if (!slot.win.isVisible || slot.win.isMiniaturized || (slot.win.occlusionState & NSWindowOcclusionStateVisible) == 0)
+        slot.revealing = YES;
       [slot.win makeKeyAndOrderFront:nil];
       [NSApp activateIgnoringOtherApps:YES];
       return 1;
@@ -2767,7 +2813,7 @@ static void rebind_all_links(void) {
       [the_view.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
       BOOL active = !hold && (the_view.wantFrame || wake_for >= 0);
       the_view.link.paused = !active;
-      the_view.linkAskedAt = active ? now : 0;
+      the_view.linkAskedAt = (active && view_window_shown(the_view)) ? now : 0;
     }
     return;
   }
@@ -2778,7 +2824,7 @@ static void rebind_all_links(void) {
     [v.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     BOOL active = !hold && (v.wantFrame || wake_for >= 0);
     v.link.paused = !active;
-    v.linkAskedAt = active ? now : 0;
+    v.linkAskedAt = (active && view_window_shown(v)) ? now : 0;
   }
 }
 
@@ -2828,6 +2874,7 @@ static void finish_window_hide(NSWindow *w, MBWinSlot *slot, BOOL record_put_awa
   if (!w) return;
   int wid = slot ? slot.wid : win_of(w);
   cancel_pending_hide(slot);
+  if (slot) slot.revealing = NO;
   if (wid == 0 && !in_bundle() && !window_run() && win_slots.count <= 1 && !window_hidden) {
     [w close];
     return;
@@ -2939,6 +2986,8 @@ static void bring_back(void) {
   NSWindow *w = win_slots[@0].win ?: the_view.window;
   if (!w) return;
   cancel_pending_hide(win_slots[@0]);
+  if (win_slots[@0] && (!w.isVisible || w.isMiniaturized || (w.occlusionState & NSWindowOcclusionStateVisible) == 0))
+    win_slots[@0].revealing = YES;
   // (hidden by the app before, mb_host_window_hide: shown again now, as mb_host_window_show has it)
   window_hidden = 0;
   if (w.isMiniaturized) [w deminiaturize:nil];
@@ -3818,10 +3867,16 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                       if ([n.name isEqualToString:NSWindowDidBecomeKeyNotification] ||
                                                           [n.name isEqualToString:NSWindowDidResignKeyNotification])
                                                         window_modifiers(0, [n.name isEqualToString:NSWindowDidBecomeKeyNotification]);
+                                                      if ([name isEqualToString:NSWindowDidChangeOcclusionStateNotification] && win_slots[@0])
+                                                        win_slots[@0].revealing = NO;
                                                       if ([name isEqualToString:NSWindowDidBecomeKeyNotification] ||
                                                           ([name isEqualToString:NSWindowDidChangeOcclusionStateNotification] &&
                                                            (w.occlusionState & NSWindowOcclusionStateVisible) != 0))
                                                         clear_stale_sleep_if_active(w);
+                                                      if ([name isEqualToString:NSWindowDidDeminiaturizeNotification] ||
+                                                          ([name isEqualToString:NSWindowDidChangeOcclusionStateNotification] &&
+                                                           (w.occlusionState & NSWindowOcclusionStateVisible) != 0))
+                                                        [(win_slots[@0].view ?: the_view) requestFrame];
                                                       tell_state();
                                                     }];
     }
@@ -3947,9 +4002,9 @@ static void mb_post_wake(void) {
 static void wake_view_link(MBView *v) {
   if (!v) return;
   if (!v.link && v.window && !settle) rebind_all_links();
+  BOOL shown = view_window_shown(v);
   CFTimeInterval now = MB_HOST_MEDIA_TIME();
-  if (v.linkAskedAt > 0 && now - v.linkAskedAt > 0.25 && !in_app_frame && v.window.isVisible &&
-      (v.wid > 0 || window_seen || looked_at_run())) {
+  if (shown && v.linkAskedAt > 0 && now - v.linkAskedAt > 0.25 && !in_app_frame) {
     // (every window's wake let go of with it: each window draws its frame for it, and says its own again)
     wake_met();
     if (win_slots.count < 2) [v requestFrame];
@@ -3957,7 +4012,11 @@ static void wake_view_link(MBView *v) {
       for (NSNumber *k in win_slots) [win_slots[k].view requestFrame];
     return;
   }
-  if (v.linkAskedAt <= 0) v.linkAskedAt = now;
+  if (shown) {
+    if (v.linkAskedAt <= 0) v.linkAskedAt = now;
+  } else {
+    v.linkAskedAt = 0;
+  }
   v.link.paused = NO;
 }
 
@@ -4071,12 +4130,15 @@ void mb_host_frames_paced(double hz) {
 
 // (the frame as the app gave it, its groups' headers drawn out by the renderer as it takes it: groups.h)
 void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
-  // (a window nobody can see draws nothing: what drawing holds was given back as it went (mb_render_trim), and a
-  // frame drawn now would take it again, the GPU drawing it for nobody, a frame for each answer the core gives; shown
-  // again, tell_state asks a frame, which draws what it shows then, whole)
-  // (a window of the run beside the first draws each frame it is asked: what it presented is what the app compares the
-  // next with, @damage)
-  if (win_active == 0 && !window_seen && !looked_at_run()) return;
+  // Any window nobody can see (hidden, miniaturized, occluded, or displays off) skips presenting onto the shared Metal
+  // `present_q` so `[CAMetalLayer nextDrawable]` cannot block up to 1s and starve visible windows; `mb_render_skip_hidden`
+  // invalidates `shown_ok` and marks `said.whole = 1` so the next visible frame redraws whole cleanly for `@damage`.
+  MBWinSlot *slot = win_slots[@(win_active)];
+  MBView *v = slot ? slot.view : (win_active == 0 ? the_view : nil);
+  if (!view_window_shown(v)) {
+    mb_render_skip_hidden();
+    return;
+  }
   mb_render_present(buf, count, r, g, b);
 }
 
