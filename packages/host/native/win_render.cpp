@@ -313,6 +313,7 @@ struct RenderWin {
   ID3D11Query *present_busy_q;
   ID3D11Device *present_busy_q_dev;
   int present_busy_in_flight;
+  double present_busy_marked_ms;
   float *next_inst;
   size_t next_cap;
   int stream_glass_n;
@@ -361,6 +362,7 @@ static inline void win_present_retry_reset(RenderWin *w) {
   w->present_backoff_until_ms = 0.0;
   w->present_last_drop_ms = 0.0;
   w->present_busy_in_flight = 0;
+  w->present_busy_marked_ms = 0.0;
 }
 static void win_present_busy_free_win(RenderWin *w);
 static void win_present_busy_free_all(void);
@@ -7447,11 +7449,14 @@ static void win_present_busy_free_win(RenderWin *w) {
   }
   w->present_busy_q_dev = NULL;
   w->present_busy_in_flight = 0;
+  w->present_busy_marked_ms = 0.0;
 }
 
 static void win_present_busy_free_all(void) {
   for (int k = 0; k < MB_WINS; k++) win_present_busy_free_win(&render_wins[k]);
 }
+
+static double win_now_qpc_ms(void);
 
 static void win_present_busy_mark(RenderWin *w) {
   if (!w || !dev || !ctx) return;
@@ -7464,17 +7469,33 @@ static void win_present_busy_mark(RenderWin *w) {
   ctx->End(w->present_busy_q);
   ctx->Flush();
   w->present_busy_in_flight = 1;
+  w->present_busy_marked_ms = win_now_qpc_ms();
 }
 
 static int win_present_busy_still_running(RenderWin *w) {
   if (!w || !w->present_busy_in_flight) return 0;
   if (!ctx || !w->present_busy_q || w->present_busy_q_dev != dev) {
     w->present_busy_in_flight = 0;
+    w->present_busy_marked_ms = 0.0;
     return 0;
   }
   HRESULT hr = MB_WIN_QUERY_GETDATA(ctx, w->present_busy_q, NULL, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
-  if (hr == S_FALSE) return 1;
+  if (hr == S_FALSE) {
+    if (!using_warp_fallback && w->present_busy_marked_ms > 0.0) {
+      double beat = win_refresh_period_ms();
+      if (!isfinite(beat) || beat < 4.0) beat = 4.0;
+      if (beat > 33.4) beat = 16.0;
+      double elapsed = win_now_qpc_ms() - w->present_busy_marked_ms;
+      if (elapsed >= beat * 2.0) {
+        w->present_busy_in_flight = 0;
+        w->present_busy_marked_ms = 0.0;
+        return 0;
+      }
+    }
+    return 1;
+  }
   w->present_busy_in_flight = 0;
+  w->present_busy_marked_ms = 0.0;
   return 0;
 }
 
