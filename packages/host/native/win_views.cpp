@@ -50,8 +50,8 @@
 #include "WebView2.h"
 #include "mini_json.h"  // a browser's settings (view_open kind 5)
 #include "url_parts.h"  // a browser's zones (leave_zones)
-#include "browser_settings.h"
-#include "win_cookie_buf.h"  // a browser's settings (view_open kind 5)
+#include "browser_settings.h"  // a browser's settings (view_open kind 5)
+#include "win_cookie_buf.h"    // pre-open/ephemeral cookie buffer & flush policy
 #include "download_guard.h"  // a download its page sets off: cancelled, told only where asked
 #include "web_audio_hook.h"
 #include "win.h"

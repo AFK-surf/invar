@@ -1014,10 +1014,10 @@ fn cookie_same_site_norm(s : String) -> Option[String] {
 /// Injects HTTP cookies into the native browser (`view_open` kind 5) store for `(partition, persistent)`,
 /// applying both to currently open browsers of that partition and to browsers opened subsequently.
 /// Must be called on the main/render thread.
-/// Fails closed (returns `false` without injecting any cookie) if `partition` contains control characters,
-/// any cookie fails RFC 6265 validation (`name`, `cookie-octet` `value`, `domain` — IPv6 literals with `:`
-/// are rejected, `path`, finite `expires_unix_sec <= 253402300799.0`, `same_site` in `lax|strict|none` +
-/// `secure` when `none`), or the host does not support partitioned cookie injection (Android/Web/headless).
+/// Fails closed (returns `false` without injecting any cookie on validation failure) if `partition` contains control
+/// characters, any cookie fails RFC 6265 validation (`name`, `cookie-octet` `value`, `domain` — IPv6 literals with `:`
+/// are rejected, `path`, finite `expires_unix_sec <= 253402300799.0`, `same_site` in `lax|strict|none` + `secure` when
+/// `none`), or the host does not support partitioned cookie injection (Android/Web/headless).
 /// Platform notes:
 /// - `persistent=true` with empty `partition == ""` is normalized to ephemeral (`false`), matching `NativeView::browser`.
 /// - Apple (`WKHTTPCookieStore`) and Linux (`WebKitCookieManager`) enqueue writes asynchronously into the partition's
@@ -1026,8 +1026,10 @@ fn cookie_same_site_norm(s : String) -> Option[String] {
 ///   are buffered in memory and flushed once before the first view's initial `Navigate` (reaching disk when that first
 ///   view opens, never replayed onto subsequent views); ephemeral (`persistent=false`) cookies remain buffered across
 ///   close-all/reopen of that partition until `browser_drop_partition` (re-seeding only when no sibling view of the
-///   same `(partition, gen)` is alive so live InPrivate state is not overwritten, while server-set InPrivate cookies
-///   follow WebView2's InPrivate lifecycle when all views close).
+///   same `(partition, gen)` is alive so live InPrivate state is not overwritten, while closing all views of an
+///   ephemeral partition and reopening replays the last injected values rather than page-modified values — apps should
+///   call `browser_drop_partition` or re-inject updated cookies on logout/session invalidation for uniform cross-platform
+///   semantics).
 pub fn browser_set_cookies(partition : String, persistent : Bool, cookies : Array[BrowserCookie]) -> Bool {
   if cookie_has_ctl(partition) {
     return false
