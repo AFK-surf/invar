@@ -152,6 +152,9 @@ static NSView *the_box;
 @property(nonatomic) int cursorKind;
 @property(nonatomic) int backOn;
 @property(nonatomic) BOOL panel;
+@property(nonatomic) BOOL borderless;
+@property(nonatomic) int desiredLevel;
+@property(nonatomic) BOOL stepDownOnResign;
 @property(nonatomic) BOOL noActivate;
 @property(nonatomic) BOOL hiddenByApp;
 // Set when `mb_host_window_set_visible(wid, 1)` orders a window front and cleared after its reveal frame or first
@@ -2084,13 +2087,16 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
 }
 @implementation MBWindow
 - (BOOL)canBecomeKeyWindow { return self.styleMask == NSWindowStyleMaskBorderless || [super canBecomeKeyWindow]; }
+- (BOOL)canBecomeMainWindow { return self.styleMask == NSWindowStyleMaskBorderless || [super canBecomeMainWindow]; }
 - (void)sendEvent:(NSEvent *)e {
   if (mb_window_send_event_pre(self, e)) return;
   [super sendEvent:e];
 }
 // A scripted run's window keeps the size it was given (MBUI_WIN) on a screen shorter than it (a virtual machine's):
 // AppKit would shrink it to the screen, and the run's page would not be the one its test replays (a 390×844 phone's).
+// Borderless overlay windows also keep exact caller-specified coordinates (e.g. `screen_work_area()`).
 - (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s {
+  if (self.styleMask == NSWindowStyleMaskBorderless) return r;
   if (getenv("MBUI_WIN") && (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")))
     return r;
   return [super constrainFrameRect:r toScreen:s];
@@ -2291,12 +2297,89 @@ void mb_host_window_show(void) {
 
 void mb_host_set_window_close(mb_window_close_fn f) { window_close_cb = f; }
 
+static NSWindowLevel mac_ns_level(int lvl) {
+  switch (lvl) {
+    case 1: return NSFloatingWindowLevel;
+    case 2: return NSMainMenuWindowLevel;
+    case 3: return NSStatusWindowLevel;
+    default: return NSNormalWindowLevel;
+  }
+}
+
+static int parse_window_level(id v, int fallback) {
+  if ([v isKindOfClass:NSString.class]) {
+    NSString *s = [(NSString *)v lowercaseString];
+    if ([s isEqualToString:@"normal"]) return 0;
+    if ([s isEqualToString:@"floating"]) return 1;
+    if ([s isEqualToString:@"main_menu"] || [s isEqualToString:@"mainmenu"]) return 2;
+    if ([s isEqualToString:@"status"]) return 3;
+    return fallback;
+  }
+  if ([v isKindOfClass:NSNumber.class]) {
+    int n = [(NSNumber *)v intValue];
+    if (n >= 0 && n <= 3) return n;
+  }
+  return fallback;
+}
+
+static void mac_apply_slot_level(MBWinSlot *slot) {
+  if (!slot || !slot.win || slot.embedded) return;
+  int eff = (slot.stepDownOnResign && !MB_APP_IS_ACTIVE()) ? 0 : slot.desiredLevel;
+  slot.win.level = mac_ns_level(eff);
+}
+
+static void sync_resign_levels(BOOL active) {
+  if (!win_slots) return;
+  for (NSNumber *k in win_slots) {
+    MBWinSlot *slot = win_slots[k];
+    if (!slot || !slot.win || slot.embedded || !slot.stepDownOnResign) continue;
+    slot.win.level = mac_ns_level(active ? slot.desiredLevel : 0);
+  }
+}
+
+static void mac_ensure_resign_observers(void) {
+  static BOOL installed = NO;
+  if (installed) return;
+  installed = YES;
+  for (NSNotificationName name in @[ NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification ]) {
+    [[NSNotificationCenter defaultCenter] addObserverForName:name
+                                                      object:nil
+                                                       queue:nil
+                                                  usingBlock:^(NSNotification *n) {
+                                                    sync_resign_levels([n.name isEqualToString:NSApplicationDidBecomeActiveNotification]);
+                                                  }];
+  }
+}
+
 void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double h) {
   if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) || w <= 0 || h <= 0) return;
   MBWinSlot *slot = win_slots[@(wid)];
   if (!slot || !slot.win) return;
   [slot.win setFrame:top_left_to_cocoa(x, y, w, h) display:YES];
   [slot.view requestFrame];
+}
+
+int32_t mb_host_screen_work_area(int32_t wid, double *out4) {
+  if (wid < 0 || !out4) return 0;
+  MBWinSlot *slot = win_slots ? win_slots[@(wid)] : nil;
+  if (wid > 0 && (!slot || !slot.win)) return 0;
+  NSScreen *scr = (slot && slot.win && slot.win.screen) ? slot.win.screen
+                                                        : (NSScreen.mainScreen ?: NSScreen.screens.firstObject);
+  if (!scr) return 0;
+  NSRect wf = cocoa_to_top_left(scr.visibleFrame);
+  out4[0] = wf.origin.x;
+  out4[1] = wf.origin.y;
+  out4[2] = wf.size.width;
+  out4[3] = wf.size.height;
+  return 1;
+}
+
+void mb_host_window_set_level(int32_t wid, int32_t level) {
+  if (wid < 0 || level < 0 || level > 3 || !win_slots) return;
+  MBWinSlot *slot = win_slots[@(wid)];
+  if (!slot || !slot.win || slot.embedded) return;
+  slot.desiredLevel = level;
+  mac_apply_slot_level(slot);
 }
 
 void mb_host_window_set_visible(int32_t wid, int32_t visible) {
@@ -2319,13 +2402,14 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   cancel_pending_hide(slot);
   if (slot.view.held) {
     // Non-reentrant reveal: let the view's own frame pass run held_shown().
+    mac_apply_slot_level(slot);
     [slot.win orderFront:nil];
     [slot.view requestFrame];
     return;
   }
   mb_views_set_window_visible(wid, 1);
+  mac_apply_slot_level(slot);
   if (slot.panel) {
-    slot.win.level = NSStatusWindowLevel;
     if (slot.noActivate) {
       [slot.win orderFrontRegardless];
     } else {
@@ -2334,8 +2418,12 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     }
   } else {
     if (slot.win.miniaturized) [slot.win deminiaturize:nil];
-    [slot.win makeKeyAndOrderFront:nil];
-    [NSApp activateIgnoringOtherApps:YES];
+    if (slot.noActivate) {
+      [slot.win orderFrontRegardless];
+    } else {
+      [slot.win makeKeyAndOrderFront:nil];
+      [NSApp activateIgnoringOtherApps:YES];
+    }
   }
   [slot.view requestFrame];
   tell_state();
@@ -2670,12 +2758,17 @@ static int win_open(NSString *what) {
   double min_w = spec_num(spec, @"minW") > 0 ? spec_num(spec, @"minW") : setup_min_w;
   double min_h = spec_num(spec, @"minH") > 0 ? spec_num(spec, @"minH") : setup_min_h;
   BOOL panel = [spec[@"panel"] isEqual:@YES];
+  BOOL borderless = !panel && [spec[@"borderless"] isEqual:@YES];
+  int desired_level = parse_window_level(spec[@"level"], panel ? 3 : 0);
+  BOOL step_down = [spec[@"stepDownOnResign"] isEqual:@YES];
   BOOL clear = [spec[@"clear"] isKindOfClass:NSNumber.class] ? [spec[@"clear"] boolValue] : panel;
   BOOL no_activate = [spec[@"noActivate"] isEqual:@YES];
   BOOL want_visible = ![spec[@"visible"] isEqual:@NO];
   BOOL has_x = [spec[@"x"] isKindOfClass:NSNumber.class], has_y = [spec[@"y"] isKindOfClass:NSNumber.class];
   double spec_x = has_x ? [spec[@"x"] doubleValue] : 0.0, spec_y = has_y ? [spec[@"y"] doubleValue] : 0.0;
-  BOOL inset = panel ? NO : ([spec[@"inset"] isKindOfClass:NSNumber.class] ? [spec[@"inset"] boolValue] : setup_inset != 0);
+  BOOL inset = (panel || borderless)
+                   ? NO
+                   : ([spec[@"inset"] isKindOfClass:NSNumber.class] ? [spec[@"inset"] boolValue] : setup_inset != 0);
   // (the last opened of its role, open now)
   MBWinSlot *same = nil;
   if (role.length)
@@ -2702,9 +2795,14 @@ static int win_open(NSString *what) {
     p.floatingPanel = YES;
     p.becomesKeyOnlyIfNeeded = NO;
     p.hidesOnDeactivate = NO;
-    p.level = NSStatusWindowLevel;
+    p.level = mac_ns_level(desired_level);
     p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
     w = p;
+  } else if (borderless) {
+    w = [[MBWindow alloc] initWithContentRect:r
+                                    styleMask:NSWindowStyleMaskBorderless
+                                      backing:NSBackingStoreBuffered
+                                        defer:NO];
   } else {
     NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable |
                               NSWindowStyleMaskMiniaturizable;
@@ -2713,7 +2811,7 @@ static int win_open(NSString *what) {
   }
   w.releasedWhenClosed = NO;
   w.title = given_title.length ? given_title : (first.title ?: @"");
-  if (!panel && (min_w > 0 || min_h > 0)) w.contentMinSize = NSMakeSize(min_w, min_h);
+  if (!panel && !borderless && (min_w > 0 || min_h > 0)) w.contentMinSize = NSMakeSize(min_w, min_h);
   if (inset) {
     w.titlebarAppearsTransparent = YES;
     w.titleVisibility = NSWindowTitleHidden;
@@ -2747,19 +2845,24 @@ static int win_open(NSString *what) {
   slot.role = role;
   slot.inset = inset;
   slot.panel = panel;
+  slot.borderless = borderless;
+  slot.desiredLevel = desired_level;
+  slot.stepDownOnResign = step_down;
   slot.clearWindow = clear ? YES : NO;
   slot.noActivate = no_activate;
   slot.hiddenByApp = !want_visible;
   static int opened;
   slot.opened = ++opened;
   win_slots[@(wid)] = slot;
+  if (step_down) mac_ensure_resign_observers();
+  mac_apply_slot_level(slot);
   making_inset = -1;
   // (the app's delegate: windowShouldClose lets it close, the run going on)
   w.delegate = (id<NSWindowDelegate>)NSApp.delegate;
   if (has_x || has_y) {
     NSRect frame_r = [w frameRectForContentRect:r];
     [w setFrame:top_left_to_cocoa(spec_x, spec_y, frame_r.size.width, frame_r.size.height) display:NO];
-  } else if (panel) {
+  } else if (panel || borderless) {
     [w center];
   } else if (same) {
     [w setFrameTopLeftPoint:NSMakePoint(NSMinX(same.win.frame) + 28, NSMaxY(same.win.frame) - 28)];
@@ -2769,7 +2872,7 @@ static int win_open(NSString *what) {
     [w center];
   }
   // (where the last of its role was left, if it was: set after its content is in, as the first's MainWindow)
-  if (!panel && !(has_x || has_y) && role.length && !same && in_bundle() && !looked_at_run() && !window_run())
+  if (!panel && !borderless && !(has_x || has_y) && role.length && !same && in_bundle() && !looked_at_run() && !window_run())
     [w setFrameAutosaveName:[@"MBWindow_" stringByAppendingString:role]];
   slot.observers = [NSMutableArray new];
   for (NSNotificationName name in @[ NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification ])
@@ -2847,7 +2950,10 @@ static void held_shown(MBView *v) {
   }
   w.ignoresMouseEvents = NO;
   w.alphaValue = 1;
-  if (slot) mb_views_set_window_visible(slot.wid, 1);
+  if (slot) {
+    mac_apply_slot_level(slot);
+    mb_views_set_window_visible(slot.wid, 1);
+  }
   if (slot && slot.noActivate) {
     [w orderFrontRegardless];
   } else {

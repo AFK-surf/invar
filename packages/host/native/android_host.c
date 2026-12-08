@@ -3377,6 +3377,11 @@ void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double 
   (void)wid; (void)x; (void)y; (void)w; (void)h;
 }
 void mb_host_window_set_visible(int32_t wid, int32_t visible) { (void)wid; (void)visible; }
+int32_t mb_host_screen_work_area(int32_t wid, double *out4) {
+  (void)wid; (void)out4;
+  return 0;
+}
+void mb_host_window_set_level(int32_t wid, int32_t level) { (void)wid; (void)level; }
 
 void mb_images_upload(void) {
   JNIEnv *env = env_();

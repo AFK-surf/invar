@@ -93,6 +93,11 @@ struct TiltHooks {
   mut poll : (FixedArray[Double], Int) -> Int
 }
 
+struct WindowOverlayHooks {
+  mut screen_work_area : (Int) -> (Double, Double, Double, Double)
+  mut window_set_level : (Int, Int) -> Unit
+}
+
 fn tilt_hooks_noop() -> TiltHooks {
   TiltHooks::{
     start: fn() -> Bool { false },
@@ -289,6 +294,50 @@ pub fn restore_layer_read_hook() -> Unit {
   }
 }
 
+fn window_overlay_hooks_noop() -> WindowOverlayHooks {
+  WindowOverlayHooks::{
+    screen_work_area: fn(_wid : Int) -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
+    window_set_level: fn(_wid : Int, _level : Int) -> Unit { () },
+  }
+}
+
+let window_overlay_hooks : WindowOverlayHooks = window_overlay_hooks_noop()
+
+/// Installs desktop overlay window hooks (`screen_work_area`, `window_set_level`) alongside `HostExt`.
+pub fn set_window_overlay_hooks(
+  screen_work_area : (Int) -> (Double, Double, Double, Double),
+  window_set_level : (Int, Int) -> Unit,
+) -> Unit {
+  window_overlay_hooks.screen_work_area = screen_work_area
+  window_overlay_hooks.window_set_level = window_set_level
+}
+
+/// Resets desktop overlay window hooks to no-ops (called automatically by `set_host_ext`).
+pub fn reset_window_overlay_hooks() -> Unit {
+  let d = window_overlay_hooks_noop()
+  window_overlay_hooks.screen_work_area = d.screen_work_area
+  window_overlay_hooks.window_set_level = d.window_set_level
+}
+
+let saved_window_overlay_hooks : WindowOverlayHooks = window_overlay_hooks_noop()
+let has_saved_window_overlay_hooks : Array[Bool] = [false]
+
+/// Saves the currently installed desktop overlay window hooks so a test harness can restore them after `set_host_ext`.
+pub fn save_window_overlay_hooks() -> Unit {
+  saved_window_overlay_hooks.screen_work_area = window_overlay_hooks.screen_work_area
+  saved_window_overlay_hooks.window_set_level = window_overlay_hooks.window_set_level
+  has_saved_window_overlay_hooks[0] = true
+}
+
+/// Restores desktop overlay window hooks previously captured by `save_window_overlay_hooks` (if any).
+pub fn restore_window_overlay_hooks() -> Unit {
+  if has_saved_window_overlay_hooks[0] {
+    has_saved_window_overlay_hooks[0] = false
+    window_overlay_hooks.screen_work_area = saved_window_overlay_hooks.screen_work_area
+    window_overlay_hooks.window_set_level = saved_window_overlay_hooks.window_set_level
+  }
+}
+
 /// Installs the active device tilt/orientation hooks alongside `HostExt`.
 pub fn set_tilt_hooks(
   start : () -> Bool,
@@ -350,6 +399,7 @@ pub fn set_host_ext(ext : HostExt) -> Unit {
   reset_mic_hooks()
   reset_layer_read_hook()
   reset_tilt_hooks()
+  reset_window_overlay_hooks()
   current_host_ext.ext = ext
   let wf = ext.wake_now
   wake_owner_tid.store(pion_cur_tid().to_int())
@@ -550,6 +600,65 @@ pub fn window_set_visible(wid : Int, visible : Bool) -> Unit {
     return
   }
   (current_host_ext.ext.window_set_visible)(wid, visible)
+}
+
+/// Stacking tier for desktop windows (`window_set_level` and `window_open_id` JSON `"level"`).
+/// - `Normal`: regular application window (`NSNormalWindowLevel` / `HWND_NOTOPMOST`)
+/// - `Floating`: floating palette/utility tier (`NSFloatingWindowLevel` / `HWND_TOPMOST`)
+/// - `MainMenu`: fullscreen overlay tier above dock/normal windows (`NSMainMenuWindowLevel` / `HWND_TOPMOST`)
+/// - `Status`: menubar/status-item panel tier (`NSStatusWindowLevel` / `HWND_TOPMOST`)
+#derive(Eq)
+pub enum WindowLevel {
+  Normal
+  Floating
+  MainMenu
+  Status
+}
+
+/// Integer wire code for `WindowLevel` (`0=Normal, 1=Floating, 2=MainMenu, 3=Status`).
+pub fn WindowLevel::to_int(self : WindowLevel) -> Int {
+  match self {
+    Normal => 0
+    Floating => 1
+    MainMenu => 2
+    Status => 3
+  }
+}
+
+/// Returns the usable screen work area `(x, y, w, h)` for the display containing window `wid`
+/// (`0` = primary window, `> 0` = secondary window from `window_open_id`), in top-left logical
+/// coordinates:
+/// - macOS: `NSScreen.visibleFrame` in top-left points (excludes menu bar and Dock).
+/// - Windows: `MONITORINFO.rcWork` normalized by the DPI of `wid`'s monitor (excludes taskbar;
+///   intended for positioning windows on that same monitor under mixed-DPI setups).
+/// - Linux: X11 returns `gdk_x11_monitor_get_workarea`; Wayland has no work-area query and
+///   returns the full monitor geometry via `gdk_monitor_get_geometry`.
+/// Returns `(0.0, 0.0, 0.0, 0.0)` when unavailable (mobile/web/headless) or if `wid` is negative
+/// or an unknown/closed secondary window id.
+pub fn screen_work_area(wid : Int) -> (Double, Double, Double, Double) {
+  if wid < 0 {
+    return (0.0, 0.0, 0.0, 0.0)
+  }
+  let (x, y, w, h) = (window_overlay_hooks.screen_work_area)(wid)
+  if !(x - x == 0.0 && y - y == 0.0 && w - w == 0.0 && h - h == 0.0 && w > 0.0 && h > 0.0) {
+    return (0.0, 0.0, 0.0, 0.0)
+  }
+  (x, y, w, h)
+}
+
+/// Updates the desired OS stacking level of window `wid` (`0` = primary window, `> 0` = secondary
+/// window from `window_open_id`).
+/// - macOS: maps all four `WindowLevel` tiers to `NSWindowLevel` (`Normal`/`Floating`/`MainMenu`/`Status`).
+/// - Windows: maps `Normal` to `HWND_NOTOPMOST` and elevated tiers (`Floating`/`MainMenu`/`Status`) to `HWND_TOPMOST`.
+/// - Linux / iOS / Android / Web: currently a no-op.
+/// For windows opened with `"stepDownOnResign": true` on macOS/Windows, updates the desired active
+/// level immediately while keeping the window stepped down to `Normal` if the app is currently
+/// inactive, restoring the desired level when the app regains focus. No-op if `wid < 0`.
+pub fn window_set_level(wid : Int, level : WindowLevel) -> Unit {
+  if wid < 0 {
+    return
+  }
+  (window_overlay_hooks.window_set_level)(wid, level.to_int())
 }
 
 /// The browsers' (`view_open` kind 5) data kept under `partition` (their cookies, storage and cache; `""` the

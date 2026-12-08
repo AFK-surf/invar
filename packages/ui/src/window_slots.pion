@@ -222,6 +222,26 @@ pub fn window_open_spec(spec : WindowSpec) -> Int {
 }
 
 ///|
+/// Re-export of `hostapi::WindowLevel` for desktop overlay stacking control (`window_set_level`).
+pub use hostapi::WindowLevel
+
+///|
+/// Usable screen work area `(x, y, w, h)` for the display containing window `wid` (`0` = primary window),
+/// in top-left logical coordinates (macOS `NSScreen.visibleFrame`, Windows `MONITORINFO.rcWork` at `wid`'s
+/// monitor DPI for same-monitor positioning, Linux X11 `gdk_x11_monitor_get_workarea` / Wayland full monitor
+/// geometry). Returns `(0.0, 0.0, 0.0, 0.0)` when unavailable or when `wid` is unknown.
+pub fn screen_work_area(wid : Int) -> (Double, Double, Double, Double) {
+  hostapi::screen_work_area(wid)
+}
+
+///|
+/// Updates the desired OS stacking level of window `wid` (`0` = primary window, or a secondary window id;
+/// supported on macOS and Windows, no-op on Linux/mobile/web).
+pub fn window_set_level(wid : Int, level : hostapi::WindowLevel) -> Unit {
+  hostapi::window_set_level(wid, level)
+}
+
+///|
 /// The title the window in place last told the host it has (set_window_title): each window's own (window_kept.pion).
 // moved to 00_init_order.pion: window_title_said
 

@@ -1470,8 +1470,11 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       network_look();
       *r = 0;
       return 1;
-    case WM_ACTIVATE:
     case WM_ACTIVATEAPP:
+      win_sync_resign_levels(wp != 0);
+      PostMessageW(hwnd, WM_MB_STATE, 0, 0);
+      return 0;
+    case WM_ACTIVATE:
     case WM_SHOWWINDOW:
     case WM_SIZE:
       // (told after the window has it: what IsWindowVisible, IsIconic and the foreground say then)

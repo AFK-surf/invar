@@ -59,6 +59,26 @@ fn FakeHost::window_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
 }
 
 ///|
+/// Installs FakeHost desktop overlay window hooks (`screen_work_area`, `window_set_level`) after `set_host_ext`.
+fn FakeHost::install_window_overlay_hooks(self : FakeHost, work_w : Double, work_h : Double) -> Unit {
+  hostapi::set_window_overlay_hooks(
+    fn(wid : Int) -> (Double, Double, Double, Double) {
+      let open = wid == 0 || (wid > 0 && wid <= self.window_ids && !self.window_ids_closed.contains(wid))
+      if open && work_w > 0.0 && work_h > 0.0 {
+        (0.0, 0.0, work_w, work_h)
+      } else {
+        (0.0, 0.0, 0.0, 0.0)
+      }
+    },
+    fn(wid : Int, level : Int) -> Unit {
+      if wid >= 0 && level >= 0 && level <= 3 {
+        self.lifecycle_log.push("window_level:" + wid.to_string() + ":" + level.to_string())
+      }
+    },
+  )
+}
+
+///|
 fn FakeHost::auto_launch(self : FakeHost) -> Bool {
   self.auto_launch
 }

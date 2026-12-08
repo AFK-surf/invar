@@ -376,6 +376,7 @@ pub fn install() -> Unit {
   hostapi::set_mic_hooks(mic_start, mic_stop, mic_poll)
   hostapi::set_layer_read_hook(layer_read_rgba)
   hostapi::set_tilt_hooks(tilt_start, tilt_stop, tilt_poll)
+  hostapi::set_window_overlay_hooks(screen_work_area, window_set_level)
   hostapi::set_native_wake(wake_now_ptr())
 }
 

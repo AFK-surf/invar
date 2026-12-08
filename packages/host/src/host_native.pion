@@ -311,6 +311,8 @@ extern "C" fn c_window_center() -> Unit = "mb_host_window_center"
 extern "C" fn c_window_hide() -> Unit = "mb_host_window_hide"
 extern "C" fn c_window_set_frame(wid : Int, x : Double, y : Double, w : Double, h : Double) -> Unit = "mb_host_window_set_frame"
 extern "C" fn c_window_set_visible(wid : Int, visible : Int) -> Unit = "mb_host_window_set_visible"
+extern "C" fn c_screen_work_area(wid : Int, out : Ptr) -> Int = "mb_host_screen_work_area"
+extern "C" fn c_window_set_level(wid : Int, level : Int) -> Unit = "mb_host_window_set_level"
 extern "C" fn c_set_window_close(f : Ptr) -> Unit = "mb_host_set_window_close"
 extern "C" fn c_full_screen() -> Int = "mb_host_full_screen"
 extern "C" fn c_set_full_screen(on : Int) -> Unit = "mb_host_set_full_screen"
@@ -518,6 +520,16 @@ fn window_set_frame(wid : Int, x : Double, y : Double, w : Double, h : Double) -
 }
 fn window_set_visible(wid : Int, visible : Bool) -> Unit {
   c_window_set_visible(wid, if visible { 1 } else { 0 })
+}
+fn screen_work_area(wid : Int) -> (Double, Double, Double, Double) {
+  let out : FixedArray[Double] = FixedArray::make(4, 0.0)
+  if c_screen_work_area(wid, array_data_ptr(out)) == 0 {
+    return (0.0, 0.0, 0.0, 0.0)
+  }
+  (out[0], out[1], out[2], out[3])
+}
+fn window_set_level(wid : Int, level : Int) -> Unit {
+  c_window_set_level(wid, level)
 }
 fn window_inset() -> Bool { c_window_inset() != 0 }
 fn full_screen() -> Bool { c_full_screen() != 0 }
