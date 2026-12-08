@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <sys/resource.h>
 #include <time.h>
+#include "../../bench/compat/linux_vmhwm.h"
 
 #if defined(__APPLE__)
 #include <mach/mach.h>
@@ -15,6 +16,12 @@ double invar_bench_gpu_now_ms(void) {
 }
 
 int64_t invar_bench_gpu_rss_kb(void) {
+#if defined(__linux__)
+  int64_t hwm_kb = invar_read_linux_vmhwm_kb();
+  if (hwm_kb > 0) {
+    return hwm_kb;
+  }
+#endif
   int64_t peak_kb = 0;
   struct rusage ru;
   if (getrusage(RUSAGE_SELF, &ru) == 0) {
