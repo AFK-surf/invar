@@ -3,7 +3,9 @@
 #ifndef INVAR_WIN_COOKIE_BUF_H
 #define INVAR_WIN_COOKIE_BUF_H
 
+#include <cstdio>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -13,6 +15,83 @@ struct MbWinCookie {
   double expires = 0.0;
   int same_site = 2;  // 1: none, 2: lax, 3: strict
 };
+
+inline std::wstring mb_win_cookie_ascii_lower(const std::wstring &s) {
+  std::wstring out = s;
+  for (wchar_t &c : out) {
+    if (c >= L'A' && c <= L'Z') c = (wchar_t)(c + 32);
+  }
+  return out;
+}
+
+inline std::wstring mb_win_cookie_slot_key(const std::wstring &domain, const std::wstring &path,
+                                           const std::wstring &name) {
+  std::wstring out = mb_win_cookie_ascii_lower(domain);
+  out.push_back(L'\n');
+  out += path.empty() ? L"/" : path;
+  out.push_back(L'\n');
+  out += name;
+  return out;
+}
+
+inline void mb_win_json_append_quoted(std::string &out, const std::string &s) {
+  out.push_back('"');
+  for (unsigned char c : s) {
+    if (c == '"' || c == '\\') {
+      out.push_back('\\');
+      out.push_back((char)c);
+    } else if (c == '\b') {
+      out += "\\b";
+    } else if (c == '\f') {
+      out += "\\f";
+    } else if (c == '\n') {
+      out += "\\n";
+    } else if (c == '\r') {
+      out += "\\r";
+    } else if (c == '\t') {
+      out += "\\t";
+    } else if (c < 0x20) {
+      char buf[8];
+      std::snprintf(buf, sizeof buf, "\\u%04x", (unsigned)c);
+      out += buf;
+    } else {
+      out.push_back((char)c);
+    }
+  }
+  out.push_back('"');
+}
+
+// Strict fail-closed single-cookie setter pipeline shared by win_views.cpp and unit tests:
+// if creation or ANY security/expiry/SameSite attribute setter fails, commit() is NEVER called.
+template <typename Ops>
+inline bool mb_win_apply_one_cookie_fail_closed(const MbWinCookie &c, Ops &ops, std::string &err_out) {
+  if (!ops.create(c.name, c.value, c.domain, c.path)) {
+    err_out = "CreateCookie failed";
+    return false;
+  }
+  if (!ops.set_secure(c.secure)) {
+    err_out = "put_IsSecure failed";
+    return false;
+  }
+  if (!ops.set_http_only(c.http_only)) {
+    err_out = "put_IsHttpOnly failed";
+    return false;
+  }
+  if (c.expires > 0.0 && !ops.set_expires(c.expires)) {
+    err_out = "put_Expires failed";
+    return false;
+  }
+  if (!ops.set_same_site(c.same_site)) {
+    err_out = "put_SameSite failed";
+    return false;
+  }
+  if (!ops.commit()) {
+    err_out = "AddOrUpdateCookie failed";
+    return false;
+  }
+  err_out.clear();
+  return true;
+}
 
 struct MbWinCookieView {
   bool persistent = false;
@@ -38,9 +117,10 @@ struct MbWinCookieStore {
   void upsert(const std::string &key, const std::vector<MbWinCookie> &cookies) {
     auto &bucket = pending[key];
     for (const auto &c : cookies) {
+      std::wstring ck = mb_win_cookie_slot_key(c.domain, c.path, c.name);
       bool replaced = false;
       for (auto &ex : bucket) {
-        if (ex.name == c.name && ex.domain == c.domain && ex.path == c.path) {
+        if (mb_win_cookie_slot_key(ex.domain, ex.path, ex.name) == ck) {
           ex = c;
           replaced = true;
           break;

@@ -468,13 +468,20 @@ void invar_soup_abi_check(void) {
   a.soup_cookie_set_secure = soup_cookie_set_secure;
   a.soup_cookie_set_http_only = soup_cookie_set_http_only;
   a.soup_cookie_set_expires = soup_cookie_set_expires;
+  a.soup_cookie_get_name = soup_cookie_get_name;
+  a.soup_cookie_get_domain = soup_cookie_get_domain;
+  a.soup_cookie_get_path = soup_cookie_get_path;
+  a.soup_cookie_get_expires = soup_cookie_get_expires;
+  a.soup_cookie_get_secure = soup_cookie_get_secure;
+  a.soup_cookie_get_http_only = soup_cookie_get_http_only;
   a.soup_cookie_free = soup_cookie_free;
   SoupStatus (*fn_status)(SoupMessage *) = soup_message_get_status;
   SoupMessageHeaders *(*fn_hdrs_new)(SoupMessageHeadersType) = soup_message_headers_new;
   void (*fn_iter_init)(SoupMessageHeadersIter *, SoupMessageHeaders *) = soup_message_headers_iter_init;
   gboolean (*fn_iter_next)(SoupMessageHeadersIter *, const char **, const char **) = soup_message_headers_iter_next;
   void (*fn_same_site)(SoupCookie *, SoupSameSitePolicy) = soup_cookie_set_same_site_policy;
-  (void)a; (void)fn_status; (void)fn_hdrs_new; (void)fn_iter_init; (void)fn_iter_next; (void)fn_same_site;
+  SoupSameSitePolicy (*fn_get_same_site)(SoupCookie *) = soup_cookie_get_same_site_policy;
+  (void)a; (void)fn_status; (void)fn_hdrs_new; (void)fn_iter_init; (void)fn_iter_next; (void)fn_same_site; (void)fn_get_same_site;
 }
 EOF
   fi

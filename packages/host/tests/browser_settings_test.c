@@ -349,6 +349,49 @@ int main(void) {
     MbWinCookieView fresh_v{false, "ep", 2, true};
     CHECK(st.plan_flush(stale_v, 2, {}) == MB_WIN_COOKIE_FLUSH_NONE);
     CHECK(st.plan_flush(fresh_v, 2, {stale_v}) == MB_WIN_COOKIE_FLUSH_APPLY_KEEP);
+
+    // 7. Strict fail-closed security attribute setter guard: any setter failure MUST abort without calling commit().
+    struct FakeWinCookieOps {
+      int fail_at;  // 0=none, 1=create, 2=secure, 3=httpOnly, 4=expires, 5=sameSite, 6=commit
+      int commits = 0;
+      bool create(const std::wstring &, const std::wstring &, const std::wstring &, const std::wstring &) {
+        return fail_at != 1;
+      }
+      bool set_secure(bool) { return fail_at != 2; }
+      bool set_http_only(bool) { return fail_at != 3; }
+      bool set_expires(double) { return fail_at != 4; }
+      bool set_same_site(int) { return fail_at != 5; }
+      bool commit() {
+        if (fail_at == 6) return false;
+        commits++;
+        return true;
+      }
+    };
+    MbWinCookie exp_ck{L"sid", L"tok", L"example.invalid", L"/", true, true, 1900000000.0, 3};
+    std::string err;
+    for (int f = 1; f <= 6; f++) {
+      FakeWinCookieOps ops{f, 0};
+      err.clear();
+      CHECK(!mb_win_apply_one_cookie_fail_closed(exp_ck, ops, err));
+      CHECK(!err.empty());
+      CHECK(ops.commits == 0);  // NEVER commits a degraded cookie
+    }
+    {
+      FakeWinCookieOps ok_ops{0, 0};
+      CHECK(mb_win_apply_one_cookie_fail_closed(exp_ck, ok_ops, err));
+      CHECK(err.empty() && ok_ops.commits == 1);
+    }
+
+    // 8. Slot key normalization: ASCII case-insensitive domain, host-only vs .domain distinct, name/path case-sensitive.
+    CHECK(mb_win_cookie_slot_key(L"Example.COM", L"/app", L"Sid") ==
+          mb_win_cookie_slot_key(L"example.com", L"/app", L"Sid"));
+    CHECK(mb_win_cookie_slot_key(L"example.com", L"/", L"sid") !=
+          mb_win_cookie_slot_key(L".example.com", L"/", L"sid"));
+    CHECK(mb_win_cookie_slot_key(L"example.com", L"/", L"sid") !=
+          mb_win_cookie_slot_key(L"example.com", L"/", L"SID"));
+    std::string jq;
+    mb_win_json_append_quoted(jq, "a\"b\\c\n");
+    CHECK(jq == "\"a\\\"b\\\\c\\n\"");
   }
 #endif
   if (failed) return 1;

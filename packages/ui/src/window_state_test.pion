@@ -361,6 +361,71 @@ test "browser_set_cookies through Tester" {
   t.dispose()
 }
 
+test "browser_get_cookies & browser_set_cookies_async through Tester" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.words(view::Live::Is("cookies-async"))
+  })
+  t.draw()
+
+  let got_set1 : Array[Option[hostapi::BrowserCookieSetResult]] = [Option::None]
+  let c1 = hostapi::BrowserCookie::new("session", "v1", "example.com", secure=true, http_only=true, same_site="strict")
+  let id1 = browser_set_cookies_async("acct-b", [c1], fn(r) { got_set1[0] = Some(r) }, persistent=true, skip_existing=false)
+  debug_assert(id1 > 0, "async set returns positive req_id")
+  t.draw()
+  match got_set1[0] {
+    Some(r) => debug_assert(r.id == id1 && r.ok && r.written == 1 && r.skipped == 0 && r.failed == 0, "initial set wrote 1")
+    Option::None => debug_assert(false, "expected set1 callback")
+  }
+
+  // Query existing metadata (0 views open)
+  let got_list : Array[Option[hostapi::BrowserCookieListResult]] = [Option::None]
+  let id2 = browser_get_cookies("acct-b", fn(r) { got_list[0] = Some(r) }, persistent=true)
+  debug_assert(id2 > 0, "get_cookies returns positive req_id")
+  t.draw()
+  match got_list[0] {
+    Some(r) => {
+      debug_assert(r.id == id2 && r.ok && r.cookies.length() == 1, "list returned 1 cookie")
+      debug_assert(r.cookies[0].name == "session" && r.cookies[0].domain == "example.com" && r.cookies[0].host_only, "host_only metadata preserved")
+    }
+    Option::None => debug_assert(false, "expected list callback")
+  }
+
+  // skip_existing=true skips uppercase existing host-only cookie, writes .example.com domain cookie, fails invalid item.
+  let got_set2 : Array[Option[hostapi::BrowserCookieSetResult]] = [Option::None]
+  let c_dup = hostapi::BrowserCookie::new("session", "overwrite", "EXAMPLE.COM")
+  let c_dom = hostapi::BrowserCookie::new("session", "domv1", ".example.com")
+  let c_bad = hostapi::BrowserCookie::new("bad", "x", "example.com", secure=false, same_site="none")
+  let id3 = browser_set_cookies_async(
+    "acct-b",
+    [c_dup, c_dom, c_bad],
+    fn(r) { got_set2[0] = Some(r) },
+    persistent=true,
+    skip_existing=true,
+  )
+  debug_assert(id3 > 0, "mixed skip_existing set returns positive req_id")
+  t.draw()
+  match got_set2[0] {
+    Some(r) => {
+      debug_assert(r.id == id3 && r.ok && r.written == 1 && r.skipped == 1 && r.failed == 1, "mixed counts exact")
+      debug_assert(r.items[0].status == hostapi::BrowserCookieItemStatus::Skipped, "existing skipped")
+      debug_assert(r.items[1].status == hostapi::BrowserCookieItemStatus::Written, "domain cookie written")
+      debug_assert(r.items[2].status == hostapi::BrowserCookieItemStatus::Failed, "invalid item failed")
+    }
+    Option::None => debug_assert(false, "expected set2 callback")
+  }
+
+  // browser_drop_partition clears stored cookies
+  browser_drop_partition("acct-b")
+  let got_list2 : Array[Option[hostapi::BrowserCookieListResult]] = [Option::None]
+  let _ = browser_get_cookies("acct-b", fn(r) { got_list2[0] = Some(r) }, persistent=true)
+  t.draw()
+  match got_list2[0] {
+    Some(r) => debug_assert(r.ok && r.cookies.length() == 0, "drop cleared partition cookies")
+    Option::None => debug_assert(false, "expected post-drop list callback")
+  }
+  t.dispose()
+}
+
 test "display_capture_to_target reactive update and orphan cleanup through Tester" {
   let holder : Array[Option[ShaderTarget]] = [Option::None]
   let t = Tester::tree(fn(root : view::View) {

@@ -1092,3 +1092,70 @@ test "display capture hook: guards, system_display_capture parser, and save/rest
   debug_assert(system_display_capture("not-json") is None, "malformed json returns None")
   set_host_ext(prev)
 }
+
+test "browser_get_cookies & browser_set_cookies_async: per-item validation, parsers, and save/restore" {
+  let prev = host_ext()
+  set_host_ext(HostExt::noop())
+  let c0 = BrowserCookie::new("sid", "tok123", "example.com")
+  debug_assert(browser_get_cookies("acct", true) == 0, "noop get_cookies returns 0")
+  debug_assert(browser_set_cookies_async("acct", true, true, [c0]) == 0, "noop set_cookies_async returns 0")
+
+  let get_calls : Array[(String, Bool)] = []
+  let set_calls : Array[(String, Bool, Bool, String)] = []
+  set_browser_cookie_async_hooks(
+    fn(part : String, pers : Bool) -> Int {
+      get_calls.push((part, pers))
+      get_calls.length()
+    },
+    fn(part : String, pers : Bool, skip : Bool, json : String) -> Int {
+      set_calls.push((part, pers, skip, json))
+      100 + set_calls.length()
+    },
+  )
+
+  debug_assert(browser_get_cookies("bad\npart", true) == 0, "ctl partition rejected on get")
+  debug_assert(browser_set_cookies_async("bad\npart", true, true, [c0]) == 0, "ctl partition rejected on set_async")
+  debug_assert(browser_get_cookies("acct-1", true) == 1, "valid get_cookies dispatches")
+  debug_assert(browser_get_cookies("", true) == 2, "empty partition get normalizes persistent=false")
+  debug_assert(get_calls[0] == ("acct-1", true) && get_calls[1] == ("", false), "get args normalized")
+
+  // Mixed batch: invalid item gets `"err"` (without secret `"value"`) while valid sibling still serializes cleanly.
+  let bad = BrowserCookie::new("bad", "secret_must_not_leak", "example.com", secure=false, same_site="none")
+  let req = browser_set_cookies_async("acct-1", true, true, [c0, bad])
+  debug_assert(req == 101, "mixed batch dispatches")
+  debug_assert(set_calls[0].0 == "acct-1" && set_calls[0].1 && set_calls[0].2, "set_async args forwarded")
+  debug_assert(set_calls[0].3.contains("\"name\":\"sid\"") && set_calls[0].3.contains("\"value\":\"tok123\""), "valid item serialized")
+  debug_assert(set_calls[0].3.contains("\"err\":\"SameSite=None requires Secure\""), "invalid item carries err")
+  debug_assert(!set_calls[0].3.contains("secret_must_not_leak"), "invalid item omits value")
+
+  // system_browser_cookies_get parser
+  let get_json = "{\"browser_cookies_get\":{\"id\":7,\"ok\":true,\"error\":\"\",\"cookies\":[{\"name\":\"sid\",\"domain\":\"example.com\",\"path\":\"/\",\"hostOnly\":true,\"secure\":true,\"httpOnly\":true,\"expires\":1900000000,\"sameSite\":\"strict\"},{\"name\":\"dom\",\"domain\":\".example.com\",\"path\":\"/app\",\"hostOnly\":false,\"secure\":false,\"httpOnly\":false,\"expires\":0,\"sameSite\":\"lax\"}]}}"
+  match system_browser_cookies_get(get_json) {
+    Some(r) => {
+      debug_assert(r.id == 7 && r.ok && r.error == "" && r.cookies.length() == 2, "get parsed")
+      debug_assert(r.cookies[0].name == "sid" && r.cookies[0].host_only && r.cookies[0].same_site == "strict", "host_only cookie parsed")
+      debug_assert(r.cookies[1].name == "dom" && !r.cookies[1].host_only && r.cookies[1].domain == ".example.com", "domain cookie parsed")
+    }
+    None => debug_assert(false, "expected BrowserCookieListResult")
+  }
+  debug_assert(system_browser_cookies_get("{\"browser_cookies_get\":{\"id\":0,\"ok\":true,\"cookies\":[]}}") is None, "id<=0 rejected")
+
+  // system_browser_cookies_set parser
+  let set_json = "{\"browser_cookies_set\":{\"id\":9,\"ok\":true,\"error\":\"\",\"written\":1,\"skipped\":1,\"failed\":1,\"items\":[{\"i\":0,\"name\":\"a\",\"domain\":\"example.com\",\"path\":\"/\",\"status\":\"written\",\"error\":\"\"},{\"i\":1,\"name\":\"b\",\"domain\":\"example.com\",\"path\":\"/\",\"status\":\"skipped\",\"error\":\"\"},{\"i\":2,\"name\":\"c\",\"domain\":\"example.com\",\"path\":\"/\",\"status\":\"failed\",\"error\":\"put_IsSecure failed\"}]}}"
+  match system_browser_cookies_set(set_json) {
+    Some(r) => {
+      debug_assert(r.id == 9 && r.ok && r.written == 1 && r.skipped == 1 && r.failed == 1 && r.items.length() == 3, "set parsed")
+      debug_assert(r.items[0].status == BrowserCookieItemStatus::Written, "item 0 written")
+      debug_assert(r.items[1].status == BrowserCookieItemStatus::Skipped, "item 1 skipped")
+      debug_assert(r.items[2].status == BrowserCookieItemStatus::Failed && r.items[2].error == "put_IsSecure failed", "item 2 failed")
+    }
+    None => debug_assert(false, "expected BrowserCookieSetResult")
+  }
+
+  save_browser_cookie_hooks()
+  set_host_ext(HostExt::noop())
+  debug_assert(browser_get_cookies("acct-1", true) == 0 && browser_set_cookies_async("acct-1", true, false, [c0]) == 0, "set_host_ext resets async hooks")
+  restore_browser_cookie_hooks()
+  debug_assert(browser_get_cookies("acct-1", true) == 3 && browser_set_cookies_async("acct-1", true, false, [c0]) == 102, "restore restores async hooks")
+  set_host_ext(prev)
+}

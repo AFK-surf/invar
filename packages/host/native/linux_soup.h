@@ -53,6 +53,13 @@ enum { MB_SOUP_STATUS_OK = 200 };
   X(void, soup_cookie_set_http_only, (SoupCookie *, gboolean))                                             \
   X(void, soup_cookie_set_expires, (SoupCookie *, GDateTime *))                                            \
   X(void, soup_cookie_set_same_site_policy, (SoupCookie *, MbSoupSameSitePolicy))                          \
+  X(const char *, soup_cookie_get_name, (SoupCookie *))                                                    \
+  X(const char *, soup_cookie_get_domain, (SoupCookie *))                                                  \
+  X(const char *, soup_cookie_get_path, (SoupCookie *))                                                    \
+  X(GDateTime *, soup_cookie_get_expires, (SoupCookie *))                                                  \
+  X(gboolean, soup_cookie_get_secure, (SoupCookie *))                                                      \
+  X(gboolean, soup_cookie_get_http_only, (SoupCookie *))                                                   \
+  X(MbSoupSameSitePolicy, soup_cookie_get_same_site_policy, (SoupCookie *))                                \
   X(void, soup_cookie_free, (SoupCookie *))
 
 #define MB_SOUP_FIELD(ret, name, args) ret(*name) args;

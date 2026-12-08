@@ -63,6 +63,18 @@ fn system_took(json : String) -> Unit {
       Option::None => ()
     }
   }
+  if json.contains("\"browser_cookies_get\"") {
+    match hostapi::system_browser_cookies_get(json) {
+      Some(res) => browser_cookies_deliver_get(res)
+      Option::None => ()
+    }
+  }
+  if json.contains("\"browser_cookies_set\"") {
+    match hostapi::system_browser_cookies_set(json) {
+      Some(res) => browser_cookies_deliver_set(res)
+      Option::None => ()
+    }
+  }
   for said in hostapi::system_said(json) {
     match said {
       hostapi::SystemSaid::Bars(top, bottom, left, right) => {

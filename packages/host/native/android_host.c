@@ -3426,6 +3426,18 @@ int32_t mb_host_browser_set_cookies(moonbit_string_t partition, int32_t persiste
   (void)json;
   return 0;
 }
+int32_t mb_host_browser_get_cookies(moonbit_string_t partition, int32_t persistent) {
+  (void)partition;
+  (void)persistent;
+  return 0;
+}
+int32_t mb_host_browser_set_cookies_async(moonbit_string_t partition, int32_t persistent, int32_t skip_existing, moonbit_string_t json) {
+  (void)partition;
+  (void)persistent;
+  (void)skip_existing;
+  (void)json;
+  return 0;
+}
 
 void mb_images_upload(void) {
   JNIEnv *env = env_();
