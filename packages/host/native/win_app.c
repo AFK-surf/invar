@@ -3112,11 +3112,47 @@ static int clipboard_html(const char *html) {
   return 1;
 }
 
+// Process-unique per-copy identity token written in a private registered clipboard format alongside a timed secret.
+// Unlike GetClipboardSequenceNumber() (which Windows increments during CloseClipboard() when auto-synthesizing
+// CF_TEXT/CF_OEMTEXT/CF_LOCALE from CF_UNICODETEXT), a private format survives format synthesis untouched and is
+// guaranteed to be wiped by EmptyClipboard() on any subsequent copy (even of identical text).
+typedef struct {
+  uint64_t pid;
+  uint64_t gen;
+} secret_clip_token_t;
+static UINT secret_token_fmt;
+static uint64_t secret_token_gen;
+static secret_clip_token_t secret_token;
+static int secret_has_token;
+
+static UINT ensure_secret_token_fmt(void) {
+  if (!secret_token_fmt) secret_token_fmt = RegisterClipboardFormatW(L"dev.invar.SecretClipboardToken");
+  return secret_token_fmt;
+}
+
+static int clipboard_put_secret_token(const secret_clip_token_t *tok) {
+  UINT f = ensure_secret_token_fmt();
+  HGLOBAL h = f ? GlobalAlloc(GMEM_MOVEABLE, sizeof(*tok)) : NULL;
+  if (!h) return 0;
+  void *p = GlobalLock(h);
+  if (!p) {
+    GlobalFree(h);
+    return 0;
+  }
+  memcpy(p, tok, sizeof(*tok));
+  GlobalUnlock(h);
+  if (!SetClipboardData(f, h)) {
+    GlobalFree(h);
+    return 0;
+  }
+  return 1;
+}
+
 // words on the clipboard (and their HTML, where `html` is given: clipboard_html); a secret's kept out of the
 // clipboard's history and of the cloud's (Win+V, its sync to the person's other devices: all three protection formats
-// must succeed or the clipboard is emptied before closing so plaintext is never published unprotected). When `seq_out`
-// is non-NULL, the clipboard sequence number is captured while still holding OpenClipboard. 1: put there.
-static int clipboard_words_html_seq(moonbit_string_t s, int secret, const char *html, DWORD *seq_out) {
+// and, for timed secrets, the private identity token must succeed or the clipboard is emptied before closing so
+// plaintext is never published unprotected or untrackable). 1: put there.
+static int clipboard_words_html_token(moonbit_string_t s, int secret, const char *html, const secret_clip_token_t *tok) {
   int want_text = !html || Moonbit_array_length(s) > 0;
   int want_html = html && html[0] != 0;
   if (!want_text && !want_html) return 0;
@@ -3138,22 +3174,29 @@ static int clipboard_words_html_seq(moonbit_string_t s, int secret, const char *
     put_secret =
         clipboard_dword(L"ExcludeClipboardContentFromMonitorProcessing", 0) &&
         clipboard_dword(L"CanIncludeInClipboardHistory", 0) &&
-        clipboard_dword(L"CanUploadToCloudClipboard", 0);
+        clipboard_dword(L"CanUploadToCloudClipboard", 0) &&
+        (!tok || clipboard_put_secret_token(tok));
     if (!put_secret) EmptyClipboard();
   }
   int put_html = 1;
   if (put_text && put_secret && want_html) put_html = clipboard_html(html);
   int ok = put_text && put_secret && put_html;
-  if (ok && seq_out) *seq_out = GetClipboardSequenceNumber();
   CloseClipboard();
+  if (ok && !tok) {
+    secret_has_token = 0;
+    if (secret_off_pending && hwnd) {
+      KillTimer(hwnd, MB_SECRET_OFF_TIMER_ID);
+      secret_off_pending = 0;
+    }
+  }
   return ok;
 }
 
 static int clipboard_words_html(moonbit_string_t s, int secret, const char *html) {
-  return clipboard_words_html_seq(s, secret, html, NULL);
+  return clipboard_words_html_token(s, secret, html, NULL);
 }
 
-static int clipboard_words(moonbit_string_t s, int secret) { return clipboard_words_html_seq(s, secret, NULL, NULL); }
+static int clipboard_words(moonbit_string_t s, int secret) { return clipboard_words_html_token(s, secret, NULL, NULL); }
 
 void mb_host_clipboard_set(moonbit_string_t s) { clipboard_words(s, 0); }
 
@@ -3175,16 +3218,12 @@ void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
   (void)mb_host_clipboard_set_html_result(text, html);
 }
 
-// The secret this app put on the clipboard, to be taken off: the clipboard's sequence number just after (another
-// copy since, the app's or another program's, changes it), 0 for none
-static DWORD secret_seq;
-
 // the secret taken off, unless something else was copied since (at the app's end too: `quitting`, its window gone).
-// Acquires OpenClipboard before comparing the sequence number so a concurrent copy cannot slip in between check and
-// EmptyClipboard; if OpenClipboard fails while running, retains `secret_seq` and arms a 250 ms retry timer on `hwnd`
-// so contended locks clear automatically at runtime once the other window releases the clipboard.
+// Acquires OpenClipboard and verifies our private per-write token before calling EmptyClipboard, so neither
+// CloseClipboard() format synthesis nor a concurrent copy can confuse ownership; if OpenClipboard fails while running,
+// retains `secret_has_token` and arms a 250 ms retry timer on `hwnd`.
 static void secret_off(int quitting) {
-  if (!secret_seq) {
+  if (!secret_has_token) {
     if (!quitting && secret_off_pending && hwnd) {
       KillTimer(hwnd, MB_SECRET_OFF_TIMER_ID);
       secret_off_pending = 0;
@@ -3193,15 +3232,24 @@ static void secret_off(int quitting) {
   }
   if (!OpenClipboard(quitting ? NULL : hwnd)) {
     if (quitting) {
-      secret_seq = 0;
+      secret_has_token = 0;
       secret_off_pending = 0;
     } else if (hwnd && !secret_off_pending) {
       if (SetTimer(hwnd, MB_SECRET_OFF_TIMER_ID, 250, NULL)) secret_off_pending = 1;
     }
     return;
   }
-  int ours = GetClipboardSequenceNumber() == secret_seq;
-  secret_seq = 0;
+  UINT fmt = ensure_secret_token_fmt();
+  HANDLE h = fmt ? GetClipboardData(fmt) : NULL;
+  int ours = 0;
+  if (h && GlobalSize(h) >= sizeof(secret_clip_token_t)) {
+    const void *p = GlobalLock(h);
+    if (p) {
+      ours = memcmp(p, &secret_token, sizeof(secret_clip_token_t)) == 0;
+      GlobalUnlock(h);
+    }
+  }
+  secret_has_token = 0;
   if (ours) EmptyClipboard();
   CloseClipboard();
   if (!quitting && secret_off_pending && hwnd) {
@@ -3215,20 +3263,27 @@ static void secret_off_at_end(void) { secret_off(1); }
 
 // A secret on the clipboard (@hostapi.clipboard_set_secret / clipboard_set_secret_then): kept out of its history and
 // the cloud's; one to be taken off (clear_ms: the app does it then, mb_host_clipboard_secret_off) taken off as the app
-// ends before then. Retains any prior `secret_seq` if OpenClipboard or writing fails. 1 put there, 0 not.
+// ends before then. Retains any prior `secret_token` if OpenClipboard or writing fails. 1 put there, 0 not.
 int32_t mb_host_clipboard_secret_result(moonbit_string_t s, double clear_ms) {
   static int at_end;
-  DWORD seq = 0;
-  if (!clipboard_words_html_seq(s, 1, NULL, &seq)) return 0;
+  secret_clip_token_t tok = {0, 0};
+  const secret_clip_token_t *tok_ptr = NULL;
+  if (clear_ms > 0) {
+    tok.pid = (uint64_t)GetCurrentProcessId();
+    tok.gen = ++secret_token_gen;
+    tok_ptr = &tok;
+  }
+  if (!clipboard_words_html_token(s, 1, NULL, tok_ptr)) return 0;
   if (secret_off_pending && hwnd) {
     KillTimer(hwnd, MB_SECRET_OFF_TIMER_ID);
     secret_off_pending = 0;
   }
   if (clear_ms > 0) {
-    secret_seq = seq;
+    secret_token = tok;
+    secret_has_token = 1;
     if (!at_end) atexit(secret_off_at_end), at_end = 1;
   } else {
-    secret_seq = 0;
+    secret_has_token = 0;
   }
   return 1;
 }
