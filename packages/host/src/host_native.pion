@@ -478,6 +478,8 @@ extern "C" fn c_view_site_load(id : Int, path : Ptr, path_len : Int64) -> Unit =
 extern "C" fn c_view_tell(id : Int, what : Int, text : Ptr, text_len : Int64) -> Unit = "pion_host_view_tell"
 extern "C" fn c_browser_drop_partition(partition : Ptr, partition_len : Int64) -> Unit = "pion_host_browser_drop_partition"
 extern "C" fn c_browser_set_cookies(partition : Ptr, partition_len : Int64, persistent : Int, json : Ptr, json_len : Int64) -> Int = "pion_host_browser_set_cookies"
+extern "C" fn c_browser_get_cookies(partition : Ptr, partition_len : Int64, persistent : Int) -> Int = "pion_host_browser_get_cookies"
+extern "C" fn c_browser_set_cookies_async(partition : Ptr, partition_len : Int64, persistent : Int, skip_existing : Int, json : Ptr, json_len : Int64) -> Int = "pion_host_browser_set_cookies_async"
 
 extern "C" fn c_pdf_open(data : Ptr, data_len : Int64) -> Int = "pion_host_pdf_open"
 extern "C" fn c_pdf_pages(doc : Int) -> Int = "mb_host_pdf_pages"
@@ -1167,6 +1169,23 @@ fn browser_set_cookies(partition : String, persistent : Bool, json : String) -> 
     str_data_ptr(json),
     json.length().to_int64(),
   ) != 0
+}
+fn browser_get_cookies(partition : String, persistent : Bool) -> Int {
+  c_browser_get_cookies(
+    str_data_ptr(partition),
+    partition.length().to_int64(),
+    if persistent { 1 } else { 0 },
+  )
+}
+fn browser_set_cookies_async(partition : String, persistent : Bool, skip_existing : Bool, json : String) -> Int {
+  c_browser_set_cookies_async(
+    str_data_ptr(partition),
+    partition.length().to_int64(),
+    if persistent { 1 } else { 0 },
+    if skip_existing { 1 } else { 0 },
+    str_data_ptr(json),
+    json.length().to_int64(),
+  )
 }
 fn view_place(
   id : Int,

@@ -102,6 +102,8 @@ struct DesktopSystemHooks {
 
 struct BrowserCookieHooks {
   mut set_cookies : (String, Bool, String) -> Bool
+  mut get_cookies : (String, Bool) -> Int
+  mut set_cookies_async : (String, Bool, Bool, String) -> Int
 }
 
 struct DisplayCaptureHooks {
@@ -422,6 +424,8 @@ pub fn restore_desktop_system_hooks() -> Unit {
 fn browser_cookie_hooks_noop() -> BrowserCookieHooks {
   BrowserCookieHooks::{
     set_cookies: fn(_partition : String, _persistent : Bool, _json : String) -> Bool { false },
+    get_cookies: fn(_partition : String, _persistent : Bool) -> Int { 0 },
+    set_cookies_async: fn(_partition : String, _persistent : Bool, _skip_existing : Bool, _json : String) -> Int { 0 },
   }
 }
 
@@ -432,9 +436,22 @@ pub fn set_browser_cookie_hooks(set_cookies : (String, Bool, String) -> Bool) ->
   browser_cookie_hooks.set_cookies = set_cookies
 }
 
+/// Installs native async browser partition cookie query and persistence hooks
+/// (`browser_get_cookies`, `browser_set_cookies_async`) alongside `HostExt`.
+pub fn set_browser_cookie_async_hooks(
+  get_cookies : (String, Bool) -> Int,
+  set_cookies_async : (String, Bool, Bool, String) -> Int,
+) -> Unit {
+  browser_cookie_hooks.get_cookies = get_cookies
+  browser_cookie_hooks.set_cookies_async = set_cookies_async
+}
+
 /// Resets browser cookie hooks to no-ops (called automatically by `set_host_ext`).
 pub fn reset_browser_cookie_hooks() -> Unit {
-  browser_cookie_hooks.set_cookies = browser_cookie_hooks_noop().set_cookies
+  let noop = browser_cookie_hooks_noop()
+  browser_cookie_hooks.set_cookies = noop.set_cookies
+  browser_cookie_hooks.get_cookies = noop.get_cookies
+  browser_cookie_hooks.set_cookies_async = noop.set_cookies_async
 }
 
 let saved_browser_cookie_hooks : BrowserCookieHooks = browser_cookie_hooks_noop()
@@ -443,6 +460,8 @@ let has_saved_browser_cookie_hooks : Array[Bool] = [false]
 /// Saves the currently installed browser cookie hooks so a test harness can restore them after `set_host_ext`.
 pub fn save_browser_cookie_hooks() -> Unit {
   saved_browser_cookie_hooks.set_cookies = browser_cookie_hooks.set_cookies
+  saved_browser_cookie_hooks.get_cookies = browser_cookie_hooks.get_cookies
+  saved_browser_cookie_hooks.set_cookies_async = browser_cookie_hooks.set_cookies_async
   has_saved_browser_cookie_hooks[0] = true
 }
 
@@ -451,6 +470,8 @@ pub fn restore_browser_cookie_hooks() -> Unit {
   if has_saved_browser_cookie_hooks[0] {
     has_saved_browser_cookie_hooks[0] = false
     browser_cookie_hooks.set_cookies = saved_browser_cookie_hooks.set_cookies
+    browser_cookie_hooks.get_cookies = saved_browser_cookie_hooks.get_cookies
+    browser_cookie_hooks.set_cookies_async = saved_browser_cookie_hooks.set_cookies_async
   }
 }
 
@@ -1143,6 +1164,283 @@ pub fn browser_set_cookies(partition : String, persistent : Bool, cookies : Arra
   }
   let json = codec::Json::array(arr).stringify()
   (browser_cookie_hooks.set_cookies)(partition, eff_persistent, json)
+}
+
+/// Metadata for an existing HTTP cookie stored in a native browser partition (`browser_get_cookies`).
+/// Intentionally omits `value` so session secrets are not exposed when inspecting existing login state.
+/// `host_only` is `true` when `domain` has no leading `"."`, and `false` for domain cookies (`".example.com"`).
+#derive(Eq)
+pub struct BrowserCookieMeta {
+  pub name : String
+  pub domain : String
+  pub path : String
+  pub host_only : Bool
+  pub secure : Bool
+  pub http_only : Bool
+  pub expires_unix_sec : Double
+  pub same_site : String
+}
+
+/// Completion payload delivered on `system_channel` under `"browser_cookies_get"` for `browser_get_cookies`.
+#derive(Eq)
+pub struct BrowserCookieListResult {
+  pub id : Int
+  pub ok : Bool
+  pub error : String
+  pub cookies : Array[BrowserCookieMeta]
+}
+
+/// Per-cookie outcome status in `BrowserCookieSetResult`.
+#derive(Eq)
+pub enum BrowserCookieItemStatus {
+  Written
+  Skipped
+  Failed
+}
+
+/// Per-cookie outcome entry in `BrowserCookieSetResult`, aligned by `index` with input `cookies`.
+#derive(Eq)
+pub struct BrowserCookieItemResult {
+  pub index : Int
+  pub name : String
+  pub domain : String
+  pub path : String
+  pub status : BrowserCookieItemStatus
+  pub error : String
+}
+
+/// Completion payload delivered on `system_channel` under `"browser_cookies_set"` for `browser_set_cookies_async`.
+#derive(Eq)
+pub struct BrowserCookieSetResult {
+  pub id : Int
+  pub ok : Bool
+  pub error : String
+  pub written : Int
+  pub skipped : Int
+  pub failed : Int
+  pub items : Array[BrowserCookieItemResult]
+}
+
+fn cookie_validate_error(c : BrowserCookie) -> String {
+  if !cookie_name_ok(c.name) {
+    return "invalid cookie name"
+  }
+  if !cookie_value_ok(c.value) {
+    return "invalid cookie value"
+  }
+  if !cookie_domain_ok(c.domain) {
+    return "invalid cookie domain"
+  }
+  let path = if c.path == "" { "/" } else { c.path }
+  if !cookie_path_ok(path) {
+    return "invalid cookie path"
+  }
+  if !(c.expires_unix_sec - c.expires_unix_sec == 0.0) || c.expires_unix_sec > cookie_expires_max {
+    return "invalid cookie expires"
+  }
+  let ss = match cookie_same_site_norm(c.same_site) {
+    Some(v) => v
+    None => return "invalid cookie same_site"
+  }
+  if ss == "none" && !c.secure {
+    return "SameSite=None requires Secure"
+  }
+  ""
+}
+
+/// Asynchronously queries existing cookie metadata (without values) stored in the native browser
+/// partition store for `(partition, persistent)`, even when 0 browser views are currently open.
+/// Read-only queries on non-existent 0-tab persistent partitions return an empty list without
+/// creating on-disk partition directories. `same_site` reports `"none"`, `"lax"`, `"strict"`, or
+/// `"unspecified"` (when the native store omits an explicit SameSite policy, e.g. WebKit `nil`).
+/// Returns a positive request id (`> 0`) if dispatched, or `0` if `partition` is invalid or the
+/// active host does not support partitioned browser cookie queries.
+/// Delivers `{"browser_cookies_get": ...}` on `system_channel` (parse with `system_browser_cookies_get`).
+pub fn browser_get_cookies(partition : String, persistent : Bool) -> Int {
+  if cookie_has_ctl(partition) {
+    return 0
+  }
+  let eff_persistent = persistent && partition != ""
+  let req_id = (browser_cookie_hooks.get_cookies)(partition, eff_persistent)
+  if req_id > 0 { req_id } else { 0 }
+}
+
+/// Asynchronously injects HTTP cookies into the native browser partition store for `(partition, persistent)`
+/// — even when 0 browser views are currently open — and waits until the batch is committed to the
+/// partition's native cookie store (and verified via `GetCookies` readback on Windows) before
+/// delivering per-cookie outcomes on `system_channel` (`system_browser_cookies_set`). Note that
+/// WebKit and Chromium flush their underlying SQLite stores asynchronously on their own schedule.
+/// - Framework-initiated cookie operations (`browser_get_cookies`, `browser_set_cookies_async`) on
+///   the same `(partition, persistent)` are serialized FIFO; concurrent writes initiated by web
+///   pages (`document.cookie` / HTTP `Set-Cookie`) remain outside the framework queue.
+/// - When `skip_existing` is `true`, takes a pre-batch snapshot of the target partition's existing
+///   cookies first and skips any cookie whose `(ascii_lower(domain), path, name)` already exists
+///   (failing closed with `ok=false` and writing nothing if the existing store cannot be read).
+/// - Per-cookie validation or security-attribute setter failures fail closed for that item alone (never
+///   committing a degraded cookie) while continuing to process valid siblings in the same batch.
+/// - Returns a positive request id (`> 0`) if dispatched, or `0` if `partition` is invalid or unsupported.
+pub fn browser_set_cookies_async(
+  partition : String,
+  persistent : Bool,
+  skip_existing : Bool,
+  cookies : Array[BrowserCookie],
+) -> Int {
+  if cookie_has_ctl(partition) {
+    return 0
+  }
+  let eff_persistent = persistent && partition != ""
+  let arr : Array[codec::Json] = []
+  let mut idx = 0
+  for c in cookies {
+    let path = if c.path == "" { "/" } else { c.path }
+    let err = cookie_validate_error(c)
+    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    m.set("i", codec::Json::number(idx.to_double()))
+    m.set("name", codec::Json::string(c.name))
+    m.set("domain", codec::Json::string(c.domain))
+    m.set("path", codec::Json::string(path))
+    if err != "" {
+      m.set("err", codec::Json::string(err))
+    } else {
+      let ss = cookie_same_site_norm(c.same_site).unwrap_or("lax")
+      m.set("value", codec::Json::string(c.value))
+      m.set("secure", codec::Json::boolean(c.secure))
+      m.set("httpOnly", codec::Json::boolean(c.http_only))
+      if c.expires_unix_sec > 0.0 {
+        m.set("expires", codec::Json::number(c.expires_unix_sec))
+      }
+      m.set("sameSite", codec::Json::string(ss))
+    }
+    arr.push(codec::Json::object(m))
+    idx = idx + 1
+  }
+  let json = codec::Json::array(arr).stringify()
+  let req_id = (browser_cookie_hooks.set_cookies_async)(partition, eff_persistent, skip_existing, json)
+  if req_id > 0 { req_id } else { 0 }
+}
+
+fn ext_json_bool(o : collections::OrderedMap[String, codec::Json], k : String) -> Bool {
+  match o.get(k) {
+    Some(.True) => true
+    _ => false
+  }
+}
+
+/// Parses a `"browser_cookies_get"` completion event from a `system_channel` JSON payload, if present.
+pub fn system_browser_cookies_get(json : String) -> Option[BrowserCookieListResult] {
+  let v = match codec::parse_json(json) {
+    Ok(parsed) => parsed
+    Err(_) => return None
+  }
+  guard v is .Object(m) else { return None }
+  match m.get("browser_cookies_get") {
+    Some(.Object(o)) => {
+      let id = ext_json_num(o, "id").to_int()
+      if id <= 0 {
+        return None
+      }
+      let ok = ext_json_bool(o, "ok")
+      let err = ext_json_str(o, "error")
+      let cookies : Array[BrowserCookieMeta] = []
+      match o.get("cookies") {
+        Some(.Array(xs)) => {
+          for x in xs {
+            if x is .Object(co) {
+              let dom = ext_json_str(co, "domain")
+              let raw_path = ext_json_str(co, "path")
+              let path = if raw_path == "" { "/" } else { raw_path }
+              let host_only = match co.get("hostOnly") {
+                Some(.True) => true
+                Some(.False) => false
+                _ => !dom.starts_with(".")
+              }
+              let raw_ss = ext_json_str(co, "sameSite")
+              let ss = if raw_ss == "unspecified" || raw_ss == "UNSPECIFIED" || raw_ss == "Unspecified" {
+                "unspecified"
+              } else {
+                match cookie_same_site_norm(raw_ss) {
+                  Some(s) => s
+                  None => if raw_ss == "" { "unspecified" } else { "lax" }
+                }
+              }
+              cookies.push(BrowserCookieMeta::{
+                name: ext_json_str(co, "name"),
+                domain: dom,
+                path: path,
+                host_only: host_only,
+                secure: ext_json_bool(co, "secure"),
+                http_only: ext_json_bool(co, "httpOnly"),
+                expires_unix_sec: ext_json_num(co, "expires"),
+                same_site: ss,
+              })
+            }
+          }
+        }
+        _ => ()
+      }
+      Some(BrowserCookieListResult::{ id: id, ok: ok, error: err, cookies: cookies })
+    }
+    _ => None
+  }
+}
+
+/// Parses a `"browser_cookies_set"` completion event from a `system_channel` JSON payload, if present.
+pub fn system_browser_cookies_set(json : String) -> Option[BrowserCookieSetResult] {
+  let v = match codec::parse_json(json) {
+    Ok(parsed) => parsed
+    Err(_) => return None
+  }
+  guard v is .Object(m) else { return None }
+  match m.get("browser_cookies_set") {
+    Some(.Object(o)) => {
+      let id = ext_json_num(o, "id").to_int()
+      if id <= 0 {
+        return None
+      }
+      let ok = ext_json_bool(o, "ok")
+      let err = ext_json_str(o, "error")
+      let written = ext_json_num(o, "written").to_int()
+      let skipped = ext_json_num(o, "skipped").to_int()
+      let failed = ext_json_num(o, "failed").to_int()
+      let items : Array[BrowserCookieItemResult] = []
+      match o.get("items") {
+        Some(.Array(xs)) => {
+          for x in xs {
+            if x is .Object(io) {
+              let raw_st = ext_json_str(io, "status")
+              let st = if raw_st == "written" {
+                BrowserCookieItemStatus::Written
+              } else if raw_st == "skipped" {
+                BrowserCookieItemStatus::Skipped
+              } else {
+                BrowserCookieItemStatus::Failed
+              }
+              let raw_path = ext_json_str(io, "path")
+              items.push(BrowserCookieItemResult::{
+                index: ext_json_num(io, "i").to_int(),
+                name: ext_json_str(io, "name"),
+                domain: ext_json_str(io, "domain"),
+                path: if raw_path == "" { "/" } else { raw_path },
+                status: st,
+                error: ext_json_str(io, "error"),
+              })
+            }
+          }
+        }
+        _ => ()
+      }
+      Some(BrowserCookieSetResult::{
+        id: id,
+        ok: ok,
+        error: err,
+        written: written,
+        skipped: skipped,
+        failed: failed,
+        items: items,
+      })
+    }
+    _ => None
+  }
 }
 
 /// Result payload delivered on `system_channel` under `"display_capture"` when an async

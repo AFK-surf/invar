@@ -2923,3 +2923,8 @@ let native_view_hooks : signals::Ref[Option[NativeViewHooks]] = signals::ref_new
 let tree_native_painter : signals::Ref[Option[(Ctx, view::NodeId, TreeNative, Double, Double, Double, Double, Double, Option[(Double, Double, Double, Double)]) -> Unit]] = signals::ref_new(Option::None)
 
 let pdf_opened_hook : signals::Ref[Option[(Int, Int) -> Unit]] = signals::ref_new(Option::None)
+
+// origin: native.pion / fake_host.pion: async browser cookie callback registries & FakeHost in-memory store
+let browser_get_cookie_cbs : collections::OrderedMap[Int, (hostapi::BrowserCookieListResult) -> Unit] = collections::ordered_map_new()
+let browser_set_cookie_cbs : collections::OrderedMap[Int, (hostapi::BrowserCookieSetResult) -> Unit] = collections::ordered_map_new()
+let fake_browser_cookies : collections::OrderedMap[String, Array[hostapi::BrowserCookieMeta]] = collections::ordered_map_new()

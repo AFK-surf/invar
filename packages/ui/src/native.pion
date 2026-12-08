@@ -953,14 +953,23 @@ pub fn browser_drop_partition(partition : String) -> Unit {
 }
 
 ///|
-/// Re-export of `hostapi::BrowserCookie` for `browser_set_cookies`.
+/// Re-exports of `hostapi` browser cookie types for `browser_set_cookies`, `browser_get_cookies`,
+/// and `browser_set_cookies_async`.
 pub use hostapi::BrowserCookie
+pub use hostapi::BrowserCookieMeta
+pub use hostapi::BrowserCookieListResult
+pub use hostapi::BrowserCookieItemStatus
+pub use hostapi::BrowserCookieItemResult
+pub use hostapi::BrowserCookieSetResult
 
 ///|
 /// Injects HTTP cookies into the native browser (`NativeView::browser`) partition store for
 /// `(partition, persistent)`, applying both to open browsers of that partition and browsers opened
 /// afterwards. Must be called on the main/render thread. Returns `false` if `partition` or any cookie
 /// is invalid, or if the active host does not support partitioned cookie injection.
+/// For production cookie import requiring real async persistence receipts, per-cookie outcomes, or
+/// existing-session protection (`skip_existing`), prefer `browser_get_cookies` and
+/// `browser_set_cookies_async`.
 pub fn browser_set_cookies(
   partition : String,
   cookies : Array[hostapi::BrowserCookie],
@@ -970,6 +979,94 @@ pub fn browser_set_cookies(
     return false
   }
   hostapi::browser_set_cookies(partition, persistent.unwrap_or(false), cookies)
+}
+
+///|
+/// Parses a `"browser_cookies_get"` completion event from a `system_channel` JSON payload, if present.
+pub fn system_browser_cookies_get(json : String) -> Option[hostapi::BrowserCookieListResult] {
+  hostapi::system_browser_cookies_get(json)
+}
+
+///|
+/// Parses a `"browser_cookies_set"` completion event from a `system_channel` JSON payload, if present.
+pub fn system_browser_cookies_set(json : String) -> Option[hostapi::BrowserCookieSetResult] {
+  hostapi::system_browser_cookies_set(json)
+}
+
+fn browser_cookies_deliver_get(res : hostapi::BrowserCookieListResult) -> Unit {
+  match collections::ordered_map_get_mapkey(browser_get_cookie_cbs, res.id) {
+    Some(cb) => {
+      browser_get_cookie_cbs.remove(res.id)
+      cb(res)
+    }
+    Option::None => ()
+  }
+}
+
+fn browser_cookies_deliver_set(res : hostapi::BrowserCookieSetResult) -> Unit {
+  match collections::ordered_map_get_mapkey(browser_set_cookie_cbs, res.id) {
+    Some(cb) => {
+      browser_set_cookie_cbs.remove(res.id)
+      cb(res)
+    }
+    Option::None => ()
+  }
+}
+
+///|
+/// Asynchronously reads existing cookie metadata (intentionally omitting secret `value`s) from the
+/// native browser (`NativeView::browser`) partition store for `(partition, persistent)` — even when
+/// 0 browser views are currently open (without creating on-disk stores for missing partitions).
+/// Returns a positive request id (`> 0`) if dispatched, or `0` if `partition` is invalid or the
+/// active host does not support partitioned cookie queries. `on_done` runs on the UI thread when
+/// the native store query finishes.
+pub fn browser_get_cookies(
+  partition : String,
+  on_done : (hostapi::BrowserCookieListResult) -> Unit,
+  persistent? : Bool,
+) -> Int {
+  if !browser_partition_ok(partition) {
+    return 0
+  }
+  let req_id = hostapi::browser_get_cookies(partition, persistent.unwrap_or(false))
+  if req_id > 0 {
+    browser_get_cookie_cbs.set(req_id, on_done)
+  }
+  req_id
+}
+
+///|
+/// Asynchronously injects HTTP cookies into the native browser (`NativeView::browser`) partition
+/// store for `(partition, persistent)` — even when 0 browser views are currently open — waits until
+/// the batch is committed to the partition's native cookie store (and verified via `GetCookies`
+/// readback on Windows), and invokes `on_done` on the UI thread with per-cookie
+/// written/skipped/failed receipts.
+/// Framework-initiated cookie ops on the same `(partition, persistent)` are serialized FIFO;
+/// concurrent page JS / HTTP `Set-Cookie` writes are outside the framework queue.
+/// When `skip_existing=true`, takes a pre-batch snapshot of the target native store first and skips
+/// any cookie whose `(ascii_lower(domain), path, name)` already exists (failing closed without
+/// writing if the store cannot be read).
+/// Returns a positive request id (`> 0`) if dispatched, or `0` if `partition` is invalid or unsupported.
+pub fn browser_set_cookies_async(
+  partition : String,
+  cookies : Array[hostapi::BrowserCookie],
+  on_done : (hostapi::BrowserCookieSetResult) -> Unit,
+  persistent? : Bool,
+  skip_existing? : Bool,
+) -> Int {
+  if !browser_partition_ok(partition) {
+    return 0
+  }
+  let req_id = hostapi::browser_set_cookies_async(
+    partition,
+    persistent.unwrap_or(false),
+    skip_existing.unwrap_or(false),
+    cookies,
+  )
+  if req_id > 0 {
+    browser_set_cookie_cbs.set(req_id, on_done)
+  }
+  req_id
 }
 
 ///|

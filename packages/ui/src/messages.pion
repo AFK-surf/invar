@@ -167,6 +167,9 @@ fn messages_reset() -> Unit {
   system_nav_action_now.set(None)
   permission_rev.set(0)
   menu_window_said.v = -1
+  browser_get_cookie_cbs.clear()
+  browser_set_cookie_cbs.clear()
+  fake_browser_cookies.clear()
 }
 
 ///|

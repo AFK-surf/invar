@@ -301,54 +301,208 @@ int main(void) {
 #ifdef __cplusplus
   // Windows WebView2 cookie buffer & flush policy state machine (win_cookie_buf.h)
   {
-    MbWinCookieStore st;
-    MbWinCookie c1{L"sid", L"v1", L"example.invalid", L"/", true, true, 0.0, 2};
-    MbWinCookie c2{L"sid", L"v2", L"example.invalid", L"/", true, true, 0.0, 3};
+    // Windows WebView2 cookie buffer & unified commit_into/commit_for_view state machine (win_cookie_buf.h)
+    {
+      MbWinCookieStore st;
+      MbWinCookie c1{L"sid", L"v1", L"example.invalid", L"/", true, true, 0.0, 2};
+      MbWinCookie c2{L"sid", L"v2", L"example.invalid", L"/", true, true, 0.0, 3};
+      MbWinCookie c3{L"pref", L"p1", L"example.invalid", L"/", false, false, 0.0, 2};
+      std::vector<std::wstring> applied;
+      auto apply_ok = [&applied](const MbWinCookie &c, std::string &cerr) {
+        applied.push_back(c.name + L"=" + c.value);
+        cerr.clear();
+        return true;
+      };
+      auto apply_fail = [](const MbWinCookie &, std::string &cerr) {
+        cerr = "injected setter failure";
+        return false;
+      };
+      std::string cerr;
 
-    // 1. Persistent partition: pre-open -> first view APPLY_ERASE -> logout -> second view NONE (never resurrects).
-    st.record_set(true, "acct", false, {c1});
-    MbWinCookieView pv1{true, "acct", 0, true};
-    MbWinCookieView pv2{true, "acct", 0, true};
-    CHECK(st.plan_flush(pv1, 0, {}) == MB_WIN_COOKIE_FLUSH_APPLY_ERASE);
-    st.finish_flush(true, "acct", MB_WIN_COOKIE_FLUSH_APPLY_ERASE);
-    CHECK(st.plan_flush(pv2, 0, {pv1}) == MB_WIN_COOKIE_FLUSH_NONE);
-    CHECK(st.plan_flush(pv2, 0, {}) == MB_WIN_COOKIE_FLUSH_NONE);
+      // 1. Persistent partition: pre-open -> first view commits & erases -> logout -> second view no-op (never resurrects).
+      st.record_set(true, "acct", false, {c1});
+      MbWinCookieView pv1{true, "acct", 0, true};
+      MbWinCookieView pv2{true, "acct", 0, true};
+      applied.clear();
+      CHECK(st.commit_for_view(pv1, 0, {}, apply_ok, cerr) && applied.size() == 1 && applied[0] == L"sid=v1");
+      CHECK(!st.has_uncommitted(true, "acct") && !st.has_pending(true, "acct"));
+      applied.clear();
+      CHECK(st.commit_for_view(pv2, 0, {pv1}, apply_ok, cerr) && applied.empty());
+      CHECK(st.commit_for_view(pv2, 0, {}, apply_ok, cerr) && applied.empty());
 
-    // 2. Persistent concurrent open: pre-open -> v1 ready -> v2 opens with sibling v1 alive -> DROP_BUCKET.
-    st.record_set(true, "acct", false, {c1});
-    CHECK(st.plan_flush(pv2, 0, {pv1}) == MB_WIN_COOKIE_FLUSH_DROP_BUCKET);
-    st.finish_flush(true, "acct", MB_WIN_COOKIE_FLUSH_DROP_BUCKET);
-    CHECK(st.pending.find("p:acct") == st.pending.end());
+      // 2. Persistent setter failure on first view open MUST preserve uncommitted/pending for retry on next view/op.
+      st.record_set(true, "acct", false, {c1});
+      CHECK(!st.commit_for_view(pv1, 0, {}, apply_fail, cerr) && !cerr.empty());
+      CHECK(st.has_uncommitted(true, "acct") && st.has_pending(true, "acct"));
+      // Empty live sync batch must NOT wipe uncommitted!
+      st.record_set(true, "acct", true, {});
+      CHECK(st.has_uncommitted(true, "acct") && st.has_pending(true, "acct"));
+      // Second view retries and consumes it.
+      applied.clear();
+      CHECK(st.commit_for_view(pv2, 0, {pv1}, apply_ok, cerr) && applied.size() == 1 && applied[0] == L"sid=v1");
+      CHECK(!st.has_uncommitted(true, "acct") && !st.has_pending(true, "acct"));
 
-    // 3. Persistent live set drops any pending bucket.
-    st.record_set(true, "acct", false, {c1});
-    st.record_set(true, "acct", true, {c2});
-    CHECK(st.pending.find("p:acct") == st.pending.end());
+      // 2b. Queued bad item MUST NOT block a valid replacement of the same key via skip_keys;
+      //     unrelated failed items remain queued while superseded bad key is consumed on success.
+      MbWinCookie bad_pref{L"pref", L"bad_val", L"example.invalid", L"/", false, false, 0.0, 2};
+      MbWinCookie good_pref{L"pref", L"good_val", L"example.invalid", L"/", false, false, 0.0, 2};
+      MbWinCookie other_fail{L"other", L"fail_val", L"example.invalid", L"/", false, false, 0.0, 2};
+      st.record_set(true, "acct", false, {other_fail, bad_pref});
+      std::set<std::wstring> incoming{mb_win_cookie_slot_key(L"example.invalid", L"/", L"pref")};
+      auto apply_selective = [&applied](const MbWinCookie &c, std::string &e) {
+        if (c.value == L"bad_val" || c.value == L"fail_val") {
+          e = "rejected";
+          return false;
+        }
+        applied.push_back(c.name + L"=" + c.value);
+        e.clear();
+        return true;
+      };
+      applied.clear();
+      // Step 1: unrelated `other_fail` fails (stays queued), `bad_pref` skipped (not blocking replacement).
+      CHECK(!st.commit_into(true, "acct", false, apply_selective, cerr, &incoming));
+      // Step 2: valid `good_pref` succeeds and consumes `bad_pref`, while `other_fail` remains queued.
+      CHECK(apply_selective(good_pref, cerr));
+      st.record_set(true, "acct", true, {good_pref});
+      CHECK(st.has_uncommitted(true, "acct") && st.uncommitted["p:acct"].size() == 1 &&
+            st.uncommitted["p:acct"][0].name == L"other");
+      st.drop_partition("acct");
 
-    // 4. Ephemeral partition: pre-open -> v1 APPLY_KEEP -> v2 while v1 alive NONE (no overwrite) ->
-    //    close all -> v3 APPLY_KEEP (re-seeds recreated InPrivate profile).
-    st.record_set(false, "ep", false, {c1});
-    MbWinCookieView ev1{false, "ep", 1, true};
-    MbWinCookieView ev2{false, "ep", 1, true};
-    MbWinCookieView ev3{false, "ep", 1, true};
-    CHECK(st.plan_flush(ev1, 1, {}) == MB_WIN_COOKIE_FLUSH_APPLY_KEEP);
-    st.finish_flush(false, "ep", MB_WIN_COOKIE_FLUSH_APPLY_KEEP);
-    CHECK(st.plan_flush(ev2, 1, {ev1}) == MB_WIN_COOKIE_FLUSH_NONE);
-    CHECK(st.plan_flush(ev3, 1, {}) == MB_WIN_COOKIE_FLUSH_APPLY_KEEP);
+      // 3. Persistent live set drops superseded key from uncommitted/pending.
+      st.record_set(true, "acct", false, {c1});
+      st.record_set(true, "acct", true, {c2});
+      CHECK(st.pending.find("p:acct") == st.pending.end() && !st.has_uncommitted(true, "acct"));
 
-    // 5. Ephemeral live set upserts into bucket so close-all + reopen gets latest injected value.
-    st.record_set(false, "ep", true, {c2});
-    CHECK(st.pending["e:ep"].size() == 1 && st.pending["e:ep"][0].value == L"v2");
+      // 4. Ephemeral partition: pre-open -> v1 seeds & keeps reopen seed -> v2 while v1 alive no-op (no overwrite) ->
+      //    close all -> v3 re-seeds recreated InPrivate profile.
+      st.record_set(false, "ep", false, {c1});
+      MbWinCookieView ev1{false, "ep", 1, true};
+      MbWinCookieView ev2{false, "ep", 1, true};
+      MbWinCookieView ev3{false, "ep", 1, true};
+      applied.clear();
+      CHECK(st.commit_for_view(ev1, 1, {}, apply_ok, cerr) && applied.size() == 1 && applied[0] == L"sid=v1");
+      CHECK(!st.has_uncommitted(false, "ep") && st.has_pending(false, "ep"));
+      applied.clear();
+      CHECK(st.commit_for_view(ev2, 1, {ev1}, apply_ok, cerr) && applied.empty());
+      applied.clear();
+      CHECK(st.commit_for_view(ev3, 1, {}, apply_ok, cerr) && applied.size() == 1 && applied[0] == L"sid=v1");
 
-    // 6. Drop clears both buckets; stale pre-drop view (gen 1) never consumes post-drop (gen 2) bucket;
-    //    new view (gen 2) ignores surviving old-gen sibling (gen 1) and applies fresh cookies.
-    st.drop_partition("ep");
-    CHECK(st.pending.find("e:ep") == st.pending.end());
-    st.record_set(false, "ep", false, {c1});
-    MbWinCookieView stale_v{false, "ep", 1, true};
-    MbWinCookieView fresh_v{false, "ep", 2, true};
-    CHECK(st.plan_flush(stale_v, 2, {}) == MB_WIN_COOKIE_FLUSH_NONE);
-    CHECK(st.plan_flush(fresh_v, 2, {stale_v}) == MB_WIN_COOKIE_FLUSH_APPLY_KEEP);
+      // 4b. Ephemeral with sibling/anchor alive + uncommitted legacy write: MUST commit ONLY uncommitted
+      //     (never replaying already-committed reopen seed `sid=v1` over live state).
+      st.record_set(false, "ep", false, {c3});
+      applied.clear();
+      CHECK(st.commit_for_view(ev2, 1, {ev1}, apply_ok, cerr) && applied.size() == 1 && applied[0] == L"pref=p1");
+      CHECK(!st.has_uncommitted(false, "ep") && st.pending["e:ep"].size() == 2);
+
+      // 5. Ephemeral live set upserts into reopen seed so close-all + reopen gets latest injected value.
+      st.record_set(false, "ep", true, {c2});
+      CHECK(st.pending["e:ep"].size() == 2 && st.pending["e:ep"][0].value == L"v2");
+
+      // 6. Drop clears both buckets; stale pre-drop view (gen 1) never consumes post-drop (gen 2) bucket;
+      //    new view (gen 2) ignores surviving old-gen sibling (gen 1) and applies fresh cookies.
+      st.drop_partition("ep");
+      CHECK(st.pending.find("e:ep") == st.pending.end() && !st.has_uncommitted(false, "ep"));
+      st.record_set(false, "ep", false, {c1});
+      MbWinCookieView stale_v{false, "ep", 1, true};
+      MbWinCookieView fresh_v{false, "ep", 2, true};
+      applied.clear();
+      CHECK(st.commit_for_view(stale_v, 2, {}, apply_ok, cerr) && applied.empty() && st.has_uncommitted(false, "ep"));
+      CHECK(st.commit_for_view(fresh_v, 2, {stale_v}, apply_ok, cerr) && applied.size() == 1 &&
+            applied[0] == L"sid=v1" && !st.has_uncommitted(false, "ep"));
+    }
+
+    // 7. Strict fail-closed security attribute setter guard: any setter failure MUST abort without calling commit().
+    struct FakeWinCookieOps {
+      int fail_at;  // 0=none, 1=create, 2=secure, 3=httpOnly, 4=expires, 5=sameSite, 6=commit
+      int commits = 0;
+      bool create(const std::wstring &, const std::wstring &, const std::wstring &, const std::wstring &) {
+        return fail_at != 1;
+      }
+      bool set_secure(bool) { return fail_at != 2; }
+      bool set_http_only(bool) { return fail_at != 3; }
+      bool set_expires(double) { return fail_at != 4; }
+      bool set_same_site(int) { return fail_at != 5; }
+      bool commit() {
+        if (fail_at == 6) return false;
+        commits++;
+        return true;
+      }
+    };
+    MbWinCookie exp_ck{L"sid", L"tok", L"example.invalid", L"/", true, true, 1900000000.0, 3};
+    std::string err;
+    for (int f = 1; f <= 6; f++) {
+      FakeWinCookieOps ops{f, 0};
+      err.clear();
+      CHECK(!mb_win_apply_one_cookie_fail_closed(exp_ck, ops, err));
+      CHECK(!err.empty());
+      CHECK(ops.commits == 0);  // NEVER commits a degraded cookie
+    }
+    {
+      FakeWinCookieOps ok_ops{0, 0};
+      CHECK(mb_win_apply_one_cookie_fail_closed(exp_ck, ok_ops, err));
+      CHECK(err.empty() && ok_ops.commits == 1);
+    }
+
+    // 8. Slot key normalization: ASCII case-insensitive domain, host-only vs .domain distinct, name/path case-sensitive.
+    CHECK(mb_win_cookie_slot_key(L"Example.COM", L"/app", L"Sid") ==
+          mb_win_cookie_slot_key(L"example.com", L"/app", L"Sid"));
+    CHECK(mb_win_cookie_slot_key(L"example.com", L"/", L"sid") !=
+          mb_win_cookie_slot_key(L".example.com", L"/", L"sid"));
+    CHECK(mb_win_cookie_slot_key(L"example.com", L"/", L"sid") !=
+          mb_win_cookie_slot_key(L"example.com", L"/", L"SID"));
+
+    // 9. Post-write readback verifier: checks deletion, session, persistent (incl. 400d clamp), value & flags.
+    {
+      std::map<std::wstring, MbWinCookieReadback> obs;
+      std::string rerr;
+      CHECK(!mb_win_cookie_matches_readback(exp_ck, obs, 1700000000.0, rerr) && !rerr.empty());
+      MbWinCookieReadback rb;
+      rb.slot_key = mb_win_cookie_slot_key(exp_ck.domain, exp_ck.path, exp_ck.name);
+      rb.value = exp_ck.value;
+      rb.secure = false;  // downgraded security flag must be caught!
+      rb.http_only = exp_ck.http_only;
+      rb.is_session = false;
+      rb.expires = 1700000000.0 + 400.0 * 86400.0;
+      rb.same_site = exp_ck.same_site;
+      obs[rb.slot_key] = rb;
+      CHECK(!mb_win_cookie_matches_readback(exp_ck, obs, 1700000000.0, rerr) && !rerr.empty());
+      obs[rb.slot_key].secure = true;
+      // Value mismatch (silent update drop) MUST fail closed.
+      obs[rb.slot_key].value = L"old_tok";
+      CHECK(!mb_win_cookie_matches_readback(exp_ck, obs, 1700000000.0, rerr) && !rerr.empty());
+      obs[rb.slot_key].value = exp_ck.value;
+      // 1900000000 is >400 days beyond 1700000000; Chromium clamps to now + 400 days (1734560000).
+      CHECK(mb_win_cookie_matches_readback(exp_ck, obs, 1700000000.0, rerr) && rerr.empty());
+      // Degraded to session cookie (is_session=true / expires=0) MUST fail closed.
+      obs[rb.slot_key].is_session = true;
+      obs[rb.slot_key].expires = 0.0;
+      CHECK(!mb_win_cookie_matches_readback(exp_ck, obs, 1700000000.0, rerr) && !rerr.empty());
+      // Session cookie requested, but read back with future expiration -> MUST fail closed.
+      MbWinCookie sess_ck = exp_ck;
+      sess_ck.expires = 0.0;
+      obs[rb.slot_key].is_session = false;
+      obs[rb.slot_key].expires = 1700000000.0 + 86400.0;
+      CHECK(!mb_win_cookie_matches_readback(sess_ck, obs, 1700000000.0, rerr) && !rerr.empty());
+      obs[rb.slot_key].is_session = true;
+      obs[rb.slot_key].expires = 0.0;
+      CHECK(mb_win_cookie_matches_readback(sess_ck, obs, 1700000000.0, rerr) && rerr.empty());
+      // Within 400 days: exact persistent match succeeds.
+      MbWinCookie short_ck = exp_ck;
+      short_ck.expires = 1700000000.0 + 86400.0 * 30.0;
+      obs[rb.slot_key].is_session = false;
+      obs[rb.slot_key].expires = short_ck.expires;
+      CHECK(mb_win_cookie_matches_readback(short_ck, obs, 1700000000.0, rerr) && rerr.empty());
+      // Past-expiry deletion: STILL PRESENT -> MUST fail closed; ABSENT -> succeeds.
+      MbWinCookie past_ck = exp_ck;
+      past_ck.expires = 1600000000.0;
+      CHECK(!mb_win_cookie_matches_readback(past_ck, obs, 1700000000.0, rerr) && !rerr.empty());
+      obs.clear();
+      CHECK(mb_win_cookie_matches_readback(past_ck, obs, 1700000000.0, rerr) && rerr.empty());
+    }
+
+    std::string jq;
+    mb_win_json_append_quoted(jq, "a\"b\\c\n");
+    CHECK(jq == "\"a\\\"b\\\\c\\n\"");
   }
 #endif
   if (failed) return 1;

@@ -58,6 +58,16 @@ void mb_host_outside(int32_t kind, int32_t id, int32_t state) {
 }
 void mb_host_request_frame(void) { request_frame_count++; }
 
+static NSMutableArray<NSDictionary *> *posted_system_events;
+void mb_post(const char *channel, const char *json, size_t len, const uint8_t *bytes, size_t blen) {
+  (void)bytes, (void)blen;
+  if (!channel || strcmp(channel, "system") != 0 || !json || len == 0) return;
+  if (!posted_system_events) posted_system_events = [NSMutableArray new];
+  NSData *d = [NSData dataWithBytes:json length:len];
+  id obj = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+  if ([obj isKindOfClass:NSDictionary.class]) [posted_system_events addObject:(NSDictionary *)obj];
+}
+
 @interface MBFakeSnapshotWeb : NSObject
 @property(nonatomic, strong) NSMutableArray<void (^)(PImage *, NSError *)> *handlers;
 @end
@@ -1319,6 +1329,201 @@ static void run_browser_set_cookies(void) {
   CHECK(sawPsid);
   mb_host_browser_drop_partition(u16(ppart));
   mb_host_view_close(pb);
+
+  // 7. Async browser_set_cookies_async + browser_get_cookies with 0 open WKWebViews:
+  //    real completion receipt, metadata-only (no value), skip_existing protection, hostOnly vs .domain,
+  //    per-item failure isolation, and fail-closed on deleting persistent partition.
+  if (@available(macOS 14.0, *)) {
+    // 7a. Read-only browser_get_cookies on a nonexistent 0-tab persistent partition returns empty
+    //     without creating an on-disk WKWebsiteDataStore identifier.
+    NSString *noexist = [NSString stringWithFormat:@"cookie-noexist-%d", (int)getpid()];
+    [posted_system_events removeAllObjects];
+    int32_t get0 = mb_host_browser_get_cookies(u16(noexist), 1);
+    CHECK(get0 > 0);
+    NSDictionary *get0_ev = nil;
+    for (int i = 0; i < 250 && !get0_ev; i++) {
+      for (NSDictionary *ev in posted_system_events) {
+        if ([ev[@"browser_cookies_get"][@"id"] intValue] == get0) get0_ev = ev[@"browser_cookies_get"];
+      }
+      if (!get0_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK(get0_ev != nil && [get0_ev[@"ok"] boolValue] && ((NSArray *)get0_ev[@"cookies"]).count == 0);
+    __block BOOL fetched_ids = NO;
+    __block BOOL created_noexist = NO;
+    NSUUID *noexist_uuid = browser_store_id(noexist);
+    [WKWebsiteDataStore fetchAllDataStoreIdentifiers:^(NSArray<NSUUID *> *ids) {
+      created_noexist = [ids containsObject:noexist_uuid];
+      fetched_ids = YES;
+    }];
+    for (int i = 0; i < 250 && !fetched_ids; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    CHECK(fetched_ids && !created_noexist);
+
+    // 7b. Unspecified SameSite policy reports "unspecified" rather than silently claiming "lax".
+    NSHTTPCookie *unsetSS = [NSHTTPCookie cookieWithProperties:@{
+      NSHTTPCookieName : @"u",
+      NSHTTPCookieValue : @"1",
+      NSHTTPCookieDomain : @"example.invalid",
+      NSHTTPCookiePath : @"/",
+    }];
+    CHECK(unsetSS != nil && [apple_cookie_same_site_str(unsetSS) isEqualToString:@"unspecified"]);
+
+    NSString *apart = [NSString stringWithFormat:@"cookie-async-%d", (int)getpid()];
+    [posted_system_events removeAllObjects];
+    NSString *seed_json =
+        @"[{\"i\":0,\"name\":\"sess\",\"value\":\"orig-secret\",\"domain\":\"example.invalid\",\"path\":\"/\","
+        @"\"secure\":true,\"httpOnly\":true,\"expires\":1900000000,\"sameSite\":\"strict\"}]";
+    int32_t set1 = mb_host_browser_set_cookies_async(u16(apart), 1, 0, u16(seed_json));
+    CHECK(set1 > 0);
+    NSDictionary *set1_ev = nil;
+    for (int i = 0; i < 250 && !set1_ev; i++) {
+      for (NSDictionary *ev in posted_system_events) {
+        if ([ev[@"browser_cookies_set"][@"id"] intValue] == set1) set1_ev = ev[@"browser_cookies_set"];
+      }
+      if (!set1_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK(set1_ev != nil && [set1_ev[@"ok"] boolValue] && [set1_ev[@"written"] intValue] == 1 &&
+          [set1_ev[@"skipped"] intValue] == 0 && [set1_ev[@"failed"] intValue] == 0);
+
+    // Query with 0 open views: returns metadata (no value) with hostOnly=true.
+    int32_t get1 = mb_host_browser_get_cookies(u16(apart), 1);
+    CHECK(get1 > 0);
+    NSDictionary *get1_ev = nil;
+    for (int i = 0; i < 250 && !get1_ev; i++) {
+      for (NSDictionary *ev in posted_system_events) {
+        if ([ev[@"browser_cookies_get"][@"id"] intValue] == get1) get1_ev = ev[@"browser_cookies_get"];
+      }
+      if (!get1_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK(get1_ev != nil && [get1_ev[@"ok"] boolValue]);
+    NSArray *got_list = get1_ev[@"cookies"];
+    CHECK(got_list.count == 1);
+    NSDictionary *gm = got_list[0];
+    CHECK([gm[@"name"] isEqualToString:@"sess"] && [gm[@"domain"] isEqualToString:@"example.invalid"] &&
+          [gm[@"path"] isEqualToString:@"/"] && [gm[@"hostOnly"] boolValue] && [gm[@"secure"] boolValue] &&
+          [gm[@"httpOnly"] boolValue] && [gm[@"sameSite"] isEqualToString:@"strict"] && gm[@"value"] == nil);
+
+    // skip_existing=1 mixed batch:
+    //  i=0 existing host-only cookie (uppercase domain) -> skipped (orig-secret preserved!)
+    //  i=1 domain cookie ".example.invalid" (distinct from host-only) -> written
+    //  i=2 invalid pre-errored cookie -> failed (does not abort siblings)
+    //  i=3 new cookie -> written
+    NSString *mix_json =
+        @"[{\"i\":0,\"name\":\"sess\",\"value\":\"OVERWRITE\",\"domain\":\"EXAMPLE.INVALID\",\"path\":\"/\","
+        @"\"secure\":true,\"httpOnly\":true,\"sameSite\":\"strict\"},"
+        @"{\"i\":1,\"name\":\"sess\",\"value\":\"dom-v1\",\"domain\":\".example.invalid\",\"path\":\"/\","
+        @"\"secure\":true,\"httpOnly\":true,\"sameSite\":\"lax\"},"
+        @"{\"i\":2,\"name\":\"bad\",\"domain\":\"example.invalid\",\"path\":\"/\",\"err\":\"SameSite=None requires Secure\"},"
+        @"{\"i\":3,\"name\":\"fresh\",\"value\":\"f1\",\"domain\":\"example.invalid\",\"path\":\"/\","
+        @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"}]";
+    int32_t set2 = mb_host_browser_set_cookies_async(u16(apart), 1, 1, u16(mix_json));
+    CHECK(set2 > 0);
+    NSDictionary *set2_ev = nil;
+    for (int i = 0; i < 250 && !set2_ev; i++) {
+      for (NSDictionary *ev in posted_system_events) {
+        if ([ev[@"browser_cookies_set"][@"id"] intValue] == set2) set2_ev = ev[@"browser_cookies_set"];
+      }
+      if (!set2_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK(set2_ev != nil && [set2_ev[@"ok"] boolValue] && [set2_ev[@"written"] intValue] == 2 &&
+          [set2_ev[@"skipped"] intValue] == 1 && [set2_ev[@"failed"] intValue] == 1);
+    NSArray *its = set2_ev[@"items"];
+    CHECK(its.count == 4 && [its[0][@"status"] isEqualToString:@"skipped"] &&
+          [its[1][@"status"] isEqualToString:@"written"] && [its[2][@"status"] isEqualToString:@"failed"] &&
+          [its[3][@"status"] isEqualToString:@"written"]);
+
+    // Verify directly in WKHTTPCookieStore that host-only "sess" kept "orig-secret" and ".example.invalid" has "dom-v1".
+    WKWebsiteDataStore *as = browser_store(apart, YES);
+    BOOL keptOrig = NO, hasDom = NO, hasFresh = NO;
+    for (NSHTTPCookie *c in all_cookies_of(as)) {
+      if ([c.name isEqualToString:@"sess"] && [c.domain isEqualToString:@"example.invalid"] &&
+          [c.value isEqualToString:@"orig-secret"])
+        keptOrig = YES;
+      if ([c.name isEqualToString:@"sess"] && [c.domain isEqualToString:@".example.invalid"] &&
+          [c.value isEqualToString:@"dom-v1"])
+        hasDom = YES;
+      if ([c.name isEqualToString:@"fresh"] && [c.value isEqualToString:@"f1"]) hasFresh = YES;
+    }
+    CHECK(keptOrig && hasDom && hasFresh);
+
+    // Query again: hostOnly=false for ".example.invalid", hostOnly=true for "example.invalid".
+    int32_t get2 = mb_host_browser_get_cookies(u16(apart), 1);
+    NSDictionary *get2_ev = nil;
+    for (int i = 0; i < 250 && !get2_ev; i++) {
+      for (NSDictionary *ev in posted_system_events) {
+        if ([ev[@"browser_cookies_get"][@"id"] intValue] == get2) get2_ev = ev[@"browser_cookies_get"];
+      }
+      if (!get2_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK(get2_ev != nil && [get2_ev[@"ok"] boolValue]);
+    BOOL sawHostOnly = NO, sawDomain = NO;
+    for (NSDictionary *m in (NSArray *)get2_ev[@"cookies"]) {
+      CHECK(m[@"value"] == nil);
+      if ([m[@"name"] isEqualToString:@"sess"] && [m[@"domain"] isEqualToString:@"example.invalid"] &&
+          [m[@"hostOnly"] boolValue])
+        sawHostOnly = YES;
+      if ([m[@"name"] isEqualToString:@"sess"] && [m[@"domain"] isEqualToString:@".example.invalid"] &&
+          ![m[@"hostOnly"] boolValue])
+        sawDomain = YES;
+    }
+    CHECK(sawHostOnly && sawDomain);
+
+    // 7c. Two overlapping skip_existing=1 calls on the same partition must serialize FIFO:
+    //     first writes, second skips (never double-reports Written).
+    NSString *race_json =
+        @"[{\"i\":0,\"name\":\"pref\",\"value\":\"p1\",\"domain\":\"example.invalid\",\"path\":\"/\","
+        @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"}]";
+    int32_t race1 = mb_host_browser_set_cookies_async(u16(apart), 1, 1, u16(race_json));
+    int32_t race2 = mb_host_browser_set_cookies_async(u16(apart), 1, 1, u16(race_json));
+    CHECK(race1 > 0 && race2 > 0 && race1 != race2);
+    NSDictionary *race1_ev = nil, *race2_ev = nil;
+    for (int i = 0; i < 300 && (!race1_ev || !race2_ev); i++) {
+      for (NSDictionary *ev in posted_system_events) {
+        if ([ev[@"browser_cookies_set"][@"id"] intValue] == race1) race1_ev = ev[@"browser_cookies_set"];
+        if ([ev[@"browser_cookies_set"][@"id"] intValue] == race2) race2_ev = ev[@"browser_cookies_set"];
+      }
+      if (!race1_ev || !race2_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK(race1_ev != nil && [race1_ev[@"ok"] boolValue] && [race1_ev[@"written"] intValue] == 1 &&
+          [race1_ev[@"skipped"] intValue] == 0);
+    CHECK(race2_ev != nil && [race2_ev[@"ok"] boolValue] && [race2_ev[@"written"] intValue] == 0 &&
+          [race2_ev[@"skipped"] intValue] == 1);
+
+    // 7d. Same-batch duplicate keys apply in order (last write wins): both report written=2, failed=0.
+    NSString *dup_json =
+        @"[{\"i\":0,\"name\":\"theme\",\"value\":\"light\",\"domain\":\"example.invalid\",\"path\":\"/\","
+        @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"},"
+        @"{\"i\":1,\"name\":\"theme\",\"value\":\"dark\",\"domain\":\"example.invalid\",\"path\":\"/\","
+        @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"}]";
+    int32_t dup_req = mb_host_browser_set_cookies_async(u16(apart), 1, 0, u16(dup_json));
+    CHECK(dup_req > 0);
+    NSDictionary *dup_ev = nil;
+    for (int i = 0; i < 250 && !dup_ev; i++) {
+      for (NSDictionary *ev in posted_system_events) {
+        if ([ev[@"browser_cookies_set"][@"id"] intValue] == dup_req) dup_ev = ev[@"browser_cookies_set"];
+      }
+      if (!dup_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK(dup_ev != nil && [dup_ev[@"ok"] boolValue] && [dup_ev[@"written"] intValue] == 2 &&
+          [dup_ev[@"failed"] intValue] == 0);
+    BOOL sawDarkTheme = NO;
+    for (NSHTTPCookie *c in all_cookies_of(as)) {
+      if ([c.name isEqualToString:@"theme"] && [c.value isEqualToString:@"dark"]) sawDarkTheme = YES;
+    }
+    CHECK(sawDarkTheme);
+
+    // Dropping persistent partition makes subsequent persistent async op fail closed while deletion runs.
+    mb_host_browser_drop_partition(u16(apart));
+    int32_t set3 = mb_host_browser_set_cookies_async(u16(apart), 1, 0, u16(seed_json));
+    CHECK(set3 > 0);
+    NSDictionary *set3_ev = nil;
+    for (int i = 0; i < 250 && !set3_ev; i++) {
+      for (NSDictionary *ev in posted_system_events) {
+        if ([ev[@"browser_cookies_set"][@"id"] intValue] == set3) set3_ev = ev[@"browser_cookies_set"];
+      }
+      if (!set3_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK(set3_ev != nil && ![set3_ev[@"ok"] boolValue]);
+  }
 }
 
 int main(void) {
