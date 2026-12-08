@@ -2167,6 +2167,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         void invalidate() {
             invalidated = true;
             batch = 0;
+            pendingDelBefore = 0;
+            pendingDelAfter = 0;
             removeComposingSpans(ed);
             ed.clear();
             saidText = "";
@@ -2217,6 +2219,25 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             return batch > 0;
         }
 
+        int pendingDelBefore;
+        int pendingDelAfter;
+
+        private void forwardBoundaryDelete(int before, int after) {
+            if (before <= 0 && after <= 0) return;
+            if (batch > 0) {
+                pendingDelBefore += before;
+                pendingDelAfter += after;
+                return;
+            }
+            final int epoch = this.sessionEpoch;
+            final int vgen = this.viewGen;
+            final int fb = before, fa = after;
+            view.toApp(() -> {
+                if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                Native.text(4, "", fb, fa);
+            });
+        }
+
         /** The field's state after the input method's edits, to the app and to the input method, when it changed. */
         void edited() {
             if (isStale() || batch > 0) return;
@@ -2224,7 +2245,17 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             int a = Selection.getSelectionStart(ed), b = Selection.getSelectionEnd(ed);
             int cs = getComposingSpanStart(ed), ce = getComposingSpanEnd(ed);
             if (cs > ce) { int x = cs; cs = ce; ce = x; }
-            if (t.equals(saidText) && a == saidA && b == saidB && cs == saidCs && ce == saidCe) return;
+            if (t.equals(saidText) && a == saidA && b == saidB && cs == saidCs && ce == saidCe) {
+                if (pendingDelBefore > 0 || pendingDelAfter > 0) {
+                    int fb = pendingDelBefore, fa = pendingDelAfter;
+                    pendingDelBefore = 0;
+                    pendingDelAfter = 0;
+                    forwardBoundaryDelete(fb, fa);
+                }
+                return;
+            }
+            pendingDelBefore = 0;
+            pendingDelAfter = 0;
             saidText = t;
             saidA = a;
             saidB = b;
@@ -2264,6 +2295,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
         boolean acceptAppEdit(String text, int a, int b) {
             if (isStale() || matchesAppState(text, a, b)) return false;
+            pendingDelBefore = 0;
+            pendingDelAfter = 0;
             removeComposingSpans(ed);
             ed.replace(0, ed.length(), text);
             int n = text.length();
@@ -2329,24 +2362,52 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         @Override
         public boolean deleteSurroundingText(int before, int after) {
             if (isStale()) return false;
+            int cs = getComposingSpanStart(ed), ce = getComposingSpanEnd(ed);
+            boolean hasComposing = cs >= 0 && ce > cs;
+            int a = Selection.getSelectionStart(ed), b = Selection.getSelectionEnd(ed);
+            int len = ed.length();
+            int remBefore = ImeSession.boundaryDeleteBefore(hasComposing, a, b, before);
+            int remAfter = ImeSession.boundaryDeleteAfter(hasComposing, a, b, len, after);
             boolean r = super.deleteSurroundingText(before, after);
             edited();
+            if (!isStale()) forwardBoundaryDelete(remBefore, remAfter);
             return r;
         }
 
         @Override
         public boolean deleteSurroundingTextInCodePoints(int before, int after) {
             if (isStale()) return false;
+            int cs = getComposingSpanStart(ed), ce = getComposingSpanEnd(ed);
+            boolean hasComposing = cs >= 0 && ce > cs;
+            int a = Selection.getSelectionStart(ed), b = Selection.getSelectionEnd(ed);
+            int len = ed.length();
+            int remBefore = ImeSession.boundaryDeleteBefore(hasComposing, a, b, before);
+            int remAfter = ImeSession.boundaryDeleteAfter(hasComposing, a, b, len, after);
             boolean r = super.deleteSurroundingTextInCodePoints(before, after);
             edited();
+            if (!isStale()) forwardBoundaryDelete(remBefore, remAfter);
             return r;
         }
 
         /** Backspace (`back`) or Delete sent as a key by the input method: made here, as a TextView makes it. */
         void deleteKey(boolean back) {
             if (isStale()) return;
-            removeComposingSpans(ed);
+            int cs = getComposingSpanStart(ed), ce = getComposingSpanEnd(ed);
+            boolean hadComposing = cs >= 0 && ce > cs;
             int a = Selection.getSelectionStart(ed), b = Selection.getSelectionEnd(ed);
+            int boundaryKey = ImeSession.boundaryDeleteKeyCode(back, hadComposing, a, b, ed.length());
+            removeComposingSpans(ed);
+            if (boundaryKey != 0) {
+                edited();
+                final int epoch = this.sessionEpoch;
+                final int vgen = this.viewGen;
+                final int fk = boundaryKey;
+                view.toApp(() -> {
+                    if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                    Native.key(fk, 0);
+                });
+                return;
+            }
             if (a > b) { int x = a; a = b; b = x; }
             if (a == b) {
                 // a grapheme cluster (an emoji of several code points, a letter and its marks)

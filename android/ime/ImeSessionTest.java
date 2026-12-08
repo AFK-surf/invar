@@ -444,6 +444,37 @@ public final class ImeSessionTest {
             expectBool("let go of: nothing to start", s.needsReconnect(false, true), false);
         }
 
+        // 16. Boundary Backspace / Forward Delete / deleteSurroundingText forwarding for multi-block surfaces.
+        {
+            // Collapsed caret at block start -> Backspace forwards key 1; Forward Delete is local (0) unless text empty.
+            expectInt("backspace at start forwards key 1", ImeSession.boundaryDeleteKeyCode(true, false, 0, 0, 5), 1);
+            expectInt("backspace at start of empty text forwards key 1", ImeSession.boundaryDeleteKeyCode(true, false, 0, 0, 0), 1);
+            expectInt("forward delete at end of empty text forwards key 2", ImeSession.boundaryDeleteKeyCode(false, false, 0, 0, 0), 2);
+            expectInt("forward delete at end forwards key 2", ImeSession.boundaryDeleteKeyCode(false, false, 5, 5, 5), 2);
+            // Mid-text or non-collapsed selection or active composing -> handled locally (0).
+            expectInt("backspace mid-text stays local", ImeSession.boundaryDeleteKeyCode(true, false, 2, 2, 5), 0);
+            expectInt("forward delete mid-text stays local", ImeSession.boundaryDeleteKeyCode(false, false, 2, 2, 5), 0);
+            expectInt("backspace with active composing stays local", ImeSession.boundaryDeleteKeyCode(true, true, 0, 0, 5), 0);
+            expectInt("forward delete with active composing stays local", ImeSession.boundaryDeleteKeyCode(false, true, 5, 5, 5), 0);
+            expectInt("backspace with selection stays local", ImeSession.boundaryDeleteKeyCode(true, false, 0, 3, 5), 0);
+            expectInt("forward delete with selection stays local", ImeSession.boundaryDeleteKeyCode(false, false, 2, 5, 5), 0);
+            expectInt("uninitialized selection stays local", ImeSession.boundaryDeleteKeyCode(true, false, -1, -1, 0), 0);
+
+            // deleteSurroundingText* boundary counts.
+            expectInt("surrounding before at start forwards count", ImeSession.boundaryDeleteBefore(false, 0, 0, 1), 1);
+            expectInt("surrounding before mid-text stays local", ImeSession.boundaryDeleteBefore(false, 1, 1, 2), 0);
+            expectInt("surrounding before with composing stays local", ImeSession.boundaryDeleteBefore(true, 0, 0, 1), 0);
+            expectInt("surrounding before with selection stays local", ImeSession.boundaryDeleteBefore(false, 0, 2, 1), 0);
+            expectInt("surrounding before non-positive ignored", ImeSession.boundaryDeleteBefore(false, 0, 0, 0), 0);
+
+            expectInt("surrounding after at end forwards count", ImeSession.boundaryDeleteAfter(false, 5, 5, 5, 1), 1);
+            expectInt("surrounding after at empty end forwards count", ImeSession.boundaryDeleteAfter(false, 0, 0, 0, 2), 2);
+            expectInt("surrounding after mid-text stays local", ImeSession.boundaryDeleteAfter(false, 4, 4, 5, 2), 0);
+            expectInt("surrounding after with composing stays local", ImeSession.boundaryDeleteAfter(true, 5, 5, 5, 1), 0);
+            expectInt("surrounding after with selection stays local", ImeSession.boundaryDeleteAfter(false, 3, 5, 5, 1), 0);
+            expectInt("surrounding after non-positive ignored", ImeSession.boundaryDeleteAfter(false, 5, 5, 5, 0), 0);
+        }
+
         if (failures != 0) throw new AssertionError(failures + " ImeSession test(s) failed");
         System.out.println("IME session tests passed");
     }

@@ -104,6 +104,34 @@ final class ImeSession {
         return activeViewGen == vgen && (targetEpoch == 0 || appImeEpoch == targetEpoch);
     }
 
+    /**
+     * Framework key code to forward when a Backspace/Delete key hits the editable boundary with no active
+     * composing span (1 = Backspace at start, 2 = Forward Delete at end, 0 = handled locally inside Editable).
+     */
+    static int boundaryDeleteKeyCode(boolean back, boolean hasComposing, int selStart, int selEnd, int textLen) {
+        if (hasComposing || selStart < 0 || selEnd < 0 || selStart != selEnd) return 0;
+        if (back) return selStart == 0 ? 1 : 0;
+        return selEnd >= textLen ? 2 : 0;
+    }
+
+    /**
+     * Before-cursor delete count to forward via Native.text(4, "", before, after) when deleteSurroundingText*
+     * is called with a collapsed caret at offset 0 and no composing span.
+     */
+    static int boundaryDeleteBefore(boolean hasComposing, int selStart, int selEnd, int before) {
+        if (hasComposing || before <= 0 || selStart < 0 || selStart != selEnd) return 0;
+        return selStart == 0 ? before : 0;
+    }
+
+    /**
+     * After-cursor delete count to forward via Native.text(4, "", before, after) when deleteSurroundingText*
+     * is called with a collapsed caret at text end and no composing span.
+     */
+    static int boundaryDeleteAfter(boolean hasComposing, int selStart, int selEnd, int textLen, int after) {
+        if (hasComposing || after <= 0 || selStart < 0 || selStart != selEnd) return 0;
+        return selEnd >= textLen ? after : 0;
+    }
+
     boolean isInFlightInEpoch(int imeSent, int taken) {
         return imeSent != epochSentBase && taken != imeSent;
     }

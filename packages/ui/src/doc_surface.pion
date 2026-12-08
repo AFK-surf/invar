@@ -230,6 +230,8 @@ pub struct DocSurface {
   priv mut let_go : Bool
   priv mut marked : String
   priv mut marked_caret : Int
+  priv mut comp_a : Int
+  priv mut comp_b : Int
   priv mut blink0 : Double
   priv mut pref_x : Double
   priv mut last_ime_x : Double
@@ -436,6 +438,8 @@ pub fn DocSurface::new(model : DocModel) -> DocSurface {
     let_go: false,
     marked: "",
     marked_caret: 0,
+    comp_a: -1,
+    comp_b: -1,
     blink0: 0.0,
     pref_x: -1.0,
     last_ime_x: 0.0,
@@ -554,6 +558,8 @@ pub fn DocSurface::model_changed(self : DocSurface) -> Unit {
   self.app_edit_rev = self.app_edit_rev + 1
   self.cut_token = self.cut_token + 1
   self.paste_rev = Option::None
+  self.comp_a = -1
+  self.comp_b = -1
   self.retell = true
   // (the caret the app put somewhere (an undo, a jump): Up/Down go from where it is now, not a column kept from before)
   self.pref_x = -1.0
@@ -2114,6 +2120,8 @@ fn doc_surface_focus_went(was : Int) -> Unit {
   guard doc_surface_for_said(was) is Some(ds) else { return }
   ds.cut_token = ds.cut_token + 1
   ds.paste_rev = Option::None
+  ds.comp_a = -1
+  ds.comp_b = -1
   if utf16::len(ds.marked) > 0 {
     let m = ds.marked
     ds.marked = ""
@@ -2208,6 +2216,8 @@ fn doc_surface_sync_ime(c : Ctx, focus : Int, ds : DocSurface, next_ime_seq : ()
 
 ///|
 fn doc_surface_ime_resync(c : Ctx, ds : DocSurface) -> Unit {
+  ds.comp_a = -1
+  ds.comp_b = -1
   if utf16::len(ds.marked) > 0 {
     let m = ds.marked
     ds.marked = ""
@@ -3793,9 +3803,308 @@ fn doc_surface_key(c : Ctx, ds : DocSurface, code : Int, mods : Int) -> Bool {
 }
 
 ///|
+fn doc_is_high_surrogate(cu : Int) -> Bool {
+  cu >= 0xD800 && cu <= 0xDBFF
+}
+
+///|
+fn doc_is_low_surrogate(cu : Int) -> Bool {
+  cu >= 0xDC00 && cu <= 0xDFFF
+}
+
+///|
+/// UTF-16 surrogate-safe minimal diff between `old` and `committed`: returns `(pre, old_end, new_end)`
+/// such that replacing `old[pre..old_end]` with `committed[pre..new_end]` produces `committed` without
+/// ever splitting a surrogate pair. For pure inserts/deletes in repeated characters (e.g. `"aaa"`),
+/// slides the edit window left to align with a collapsed `target_a` so rich-text spans keep exact position.
+fn doc_diff_utf16(old : String, committed : String, target_a : Int, target_b : Int) -> (Int, Int, Int) {
+  let old_len = utf16::len(old)
+  let new_len = utf16::len(committed)
+  let min_len = imin(old_len, new_len)
+  let mut pre = 0
+  while pre < min_len && utf16::code_unit_at(old, pre) == utf16::code_unit_at(committed, pre) {
+    pre = pre + 1
+  }
+  let mut suf = 0
+  let max_suf = min_len - pre
+  while suf < max_suf && utf16::code_unit_at(old, old_len - 1 - suf) == utf16::code_unit_at(committed, new_len - 1 - suf) {
+    suf = suf + 1
+  }
+  let mut old_end = old_len - suf
+  let mut new_end = new_len - suf
+  if target_a == target_b {
+    if pre == old_end && new_end > pre {
+      let ins_len = new_end - pre
+      if target_a < new_end && target_a >= ins_len {
+        let want_pre = target_a - ins_len
+        while pre > want_pre && pre > 0 && utf16::code_unit_at(old, pre - 1) == utf16::code_unit_at(committed, new_end - 1) {
+          pre = pre - 1
+          old_end = old_end - 1
+          new_end = new_end - 1
+          suf = suf + 1
+        }
+      }
+    } else if pre == new_end && old_end > pre {
+      if target_a < pre {
+        while pre > target_a && pre > 0 && utf16::code_unit_at(old, pre - 1) == utf16::code_unit_at(old, old_end - 1) {
+          pre = pre - 1
+          old_end = old_end - 1
+          new_end = new_end - 1
+          suf = suf + 1
+        }
+      }
+    }
+  }
+  // Never split a UTF-16 surrogate pair at `pre`.
+  if pre > 0 {
+    let split_old = pre < old_len &&
+      doc_is_high_surrogate(utf16::code_unit_at(old, pre - 1)) &&
+      doc_is_low_surrogate(utf16::code_unit_at(old, pre))
+    let split_new = pre < new_len &&
+      doc_is_high_surrogate(utf16::code_unit_at(committed, pre - 1)) &&
+      doc_is_low_surrogate(utf16::code_unit_at(committed, pre))
+    if split_old || split_new {
+      pre = pre - 1
+    }
+  }
+  // Never split a UTF-16 surrogate pair at `old_end` / `new_end` (shrink shared suffix in lockstep).
+  if suf > 0 {
+    let split_old = old_end > 0 &&
+      doc_is_high_surrogate(utf16::code_unit_at(old, old_end - 1)) &&
+      doc_is_low_surrogate(utf16::code_unit_at(old, old_end))
+    let split_new = new_end > 0 &&
+      doc_is_high_surrogate(utf16::code_unit_at(committed, new_end - 1)) &&
+      doc_is_low_surrogate(utf16::code_unit_at(committed, new_end))
+    if split_old || split_new {
+      old_end = old_end + 1
+      new_end = new_end + 1
+    }
+  }
+  (pre, old_end, new_end)
+}
+
+///|
+/// Handle Android `MBInput` whole-buffer state snapshot (`kind == text_state`) paired with the preceding
+/// `kind == text_composing` range `(ds.comp_a, ds.comp_b)`.
+fn doc_surface_apply_text_state(c : Ctx, ds : DocSurface, s : String, a : Int, b : Int) -> Unit {
+  let n = utf16::len(s)
+  let ca = ds.comp_a
+  let cb = ds.comp_b
+  ds.comp_a = -1
+  ds.comp_b = -1
+  let sa_raw = doc_clamp_int(a, 0, n)
+  let sb_raw = doc_clamp_int(b, 0, n)
+  let has_comp = ca >= 0 && cb > ca && cb <= n && sa_raw == sb_raw && sa_raw >= ca && sa_raw <= cb
+  let (committed, target_a, target_b, new_marked, new_marked_caret) = if has_comp {
+    (sub(s, 0, ca) + sub(s, cb, n), ca, ca, sub(s, ca, cb), sa_raw - ca)
+  } else {
+    (s, sa_raw, sb_raw, "", 0)
+  }
+  guard (ds.model.selection)() is Some(sel) else {
+    if utf16::len(ds.marked) > 0 {
+      ds.marked = ""
+      ds.marked_caret = 0
+      ds.bump_marked()
+      ds.redraw()
+    }
+    return
+  }
+  let bk = sel.focus.block
+  let old = (ds.model.block_text)(bk)
+  let old_len = utf16::len(old)
+  if (ds.read_only)() {
+    if committed != old || utf16::len(new_marked) > 0 || utf16::len(ds.marked) > 0 {
+      if utf16::len(ds.marked) > 0 {
+        ds.marked = ""
+        ds.marked_caret = 0
+        ds.bump_marked()
+      }
+      ds.app_edit_rev = ds.app_edit_rev + 1
+      ds.retell = true
+      ds.let_go = true
+      ds.redraw()
+      if !building.v {
+        c.sync_ime()
+      }
+    }
+    return
+  }
+  let single_block = sel.anchor.block == sel.focus.block
+  let (pre, old_end, new_end) = doc_diff_utf16(old, committed, target_a, target_b)
+  let del_len = old_end - pre
+  let ins_len = new_end - pre
+
+  if !single_block {
+    if del_len == 0 && ins_len == 0 {
+      // Pure composing update or cursor movement over a cross-block selection.
+      let focus_off = doc_clamp_int(sel.focus.offset, 0, old_len)
+      let sel_moved = target_a != focus_off || target_b != focus_off
+      if sel_moved && !has_comp {
+        (ds.model.on_select)(DocSelection::range(DocPos::new(bk, target_a), DocPos::new(bk, target_b)))
+      }
+      let marked_changed = ds.marked != new_marked || ds.marked_caret != new_marked_caret
+      if marked_changed {
+        ds.marked = new_marked
+        ds.marked_caret = new_marked_caret
+        ds.bump_marked()
+        if utf16::len(new_marked) > 0 {
+          doc_reveal_if_unmounted(ds, bk)
+        }
+      }
+      if marked_changed || (sel_moved && !has_comp) {
+        ds.touch_sel_handles = false
+        ds.touch_caret_handle = false
+        ds.touch_menu = false
+        ds.pref_x = -1.0
+        ds.blink0 = view_moment()
+        ds.redraw()
+      }
+      return
+    }
+    // Cross-block selection replaced or deleted by committed text.
+    if utf16::len(ds.marked) > 0 {
+      ds.marked = ""
+      ds.marked_caret = 0
+      ds.bump_marked()
+    }
+    doc_reveal_if_unmounted(ds, bk)
+    ds.touch_sel_handles = false
+    ds.touch_caret_handle = false
+    ds.touch_menu = false
+    ds.pref_x = -1.0
+    ds.blink0 = view_moment()
+    let ins = sub(committed, pre, new_end)
+    if ins_len == 0 {
+      (ds.model.on_delete)(DocDelete::Selection)
+    } else if ins == "\n" || ins == "\r\n" || ins == "\r" {
+      (ds.model.on_split)()
+    } else if doc_str_contains_newline(ins) {
+      (ds.model.on_paste)(ins, "", [])
+    } else {
+      (ds.model.on_insert)(ins)
+    }
+    ds.cut_token = ds.cut_token + 1
+    ds.app_edit_rev = ds.app_edit_rev + 1
+    ds.retell = true
+    if utf16::len(new_marked) > 0 {
+      ds.let_go = true
+    }
+    ds.redraw()
+    if !building.v {
+      c.sync_ime()
+    }
+    return
+  }
+
+  // Single-block edit or composing/selection update.
+  if del_len == 0 && ins_len == 0 {
+    let old_a = doc_clamp_int(sel.anchor.offset, 0, old_len)
+    let old_b = doc_clamp_int(sel.focus.offset, 0, old_len)
+    let same_sel = (old_a == target_a && old_b == target_b) ||
+      (target_a < target_b && imin(old_a, old_b) == target_a && imax(old_a, old_b) == target_b)
+    if !same_sel {
+      (ds.model.on_select)(DocSelection::range(DocPos::new(bk, target_a), DocPos::new(bk, target_b)))
+    }
+    let marked_changed = ds.marked != new_marked || ds.marked_caret != new_marked_caret
+    if marked_changed {
+      ds.marked = new_marked
+      ds.marked_caret = new_marked_caret
+      ds.bump_marked()
+      if utf16::len(new_marked) > 0 {
+        doc_reveal_if_unmounted(ds, bk)
+      }
+    }
+    if marked_changed || !same_sel {
+      ds.touch_sel_handles = false
+      ds.touch_caret_handle = false
+      ds.touch_menu = false
+      ds.pref_x = -1.0
+      ds.blink0 = view_moment()
+      ds.redraw()
+    }
+    return
+  }
+
+  let had_marked = utf16::len(ds.marked) > 0
+  if had_marked {
+    ds.marked = ""
+    ds.marked_caret = 0
+    ds.bump_marked()
+  }
+  doc_reveal_if_unmounted(ds, bk)
+  ds.touch_sel_handles = false
+  ds.touch_caret_handle = false
+  ds.touch_menu = false
+  ds.pref_x = -1.0
+  ds.blink0 = view_moment()
+
+  let cur_a = doc_clamp_int(sel.anchor.offset, 0, old_len)
+  let cur_b = doc_clamp_int(sel.focus.offset, 0, old_len)
+  let sel_already_range = (cur_a == pre && cur_b == old_end) || (cur_a == old_end && cur_b == pre)
+  if !sel_already_range {
+    (ds.model.on_select)(DocSelection::range(DocPos::new(bk, pre), DocPos::new(bk, old_end)))
+  }
+  let ins = sub(committed, pre, new_end)
+  if ins_len == 0 {
+    (ds.model.on_delete)(DocDelete::Selection)
+  } else if ins == "\n" || ins == "\r\n" || ins == "\r" {
+    (ds.model.on_split)()
+  } else if doc_str_contains_newline(ins) {
+    (ds.model.on_paste)(ins, "", [])
+  } else {
+    (ds.model.on_insert)(ins)
+  }
+  ds.cut_token = ds.cut_token + 1
+
+  let after_sel = (ds.model.selection)()
+  let model_matches = match after_sel {
+    Some(asel) =>
+      if asel.anchor.block == bk && asel.focus.block == bk {
+        (ds.model.block_text)(bk) == committed
+      } else {
+        false
+      }
+    Option::None => false
+  }
+  if model_matches {
+    match after_sel {
+      Some(asel) => {
+        let clen = utf16::len(committed)
+        let ca0 = doc_clamp_int(asel.anchor.offset, 0, clen)
+        let cb0 = doc_clamp_int(asel.focus.offset, 0, clen)
+        if ca0 != target_a || cb0 != target_b {
+          (ds.model.on_select)(DocSelection::range(DocPos::new(bk, target_a), DocPos::new(bk, target_b)))
+        }
+      }
+      Option::None => ()
+    }
+    if utf16::len(new_marked) > 0 {
+      ds.marked = new_marked
+      ds.marked_caret = new_marked_caret
+      ds.bump_marked()
+    }
+    ds.redraw()
+  } else {
+    // Model transformed or split the block (e.g. Markdown shortcut, multi-block paste, or split):
+    // open a fresh IME epoch so Android's Editable resyncs immediately to the model's authoritative text.
+    ds.app_edit_rev = ds.app_edit_rev + 1
+    ds.retell = true
+    if had_marked || utf16::len(new_marked) > 0 {
+      ds.let_go = true
+    }
+    ds.redraw()
+    if !building.v {
+      c.sync_ime()
+    }
+  }
+}
+
+///|
 /// Handle text / IME / paste input (`on_text_now`) for focused `DocSurface`. Returns `true` if handled.
 fn doc_surface_text(c : Ctx, ds : DocSurface, kind : Int, s : String, a : Int, b : Int) -> Bool {
   if kind == text_keyboard_gone {
+    ds.comp_a = -1
+    ds.comp_b = -1
     if utf16::len(ds.marked) > 0 {
       let m = ds.marked
       ds.marked = ""
@@ -3815,9 +4124,15 @@ fn doc_surface_text(c : Ctx, ds : DocSurface, kind : Int, s : String, a : Int, b
     // code-unit counts, e.g. `a=2` for one surrogate-pair emoji): delete once per non-zero side
     // (or `DocDelete::Selection` once when a non-collapsed selection is active).
     if !(ds.read_only)() {
+      match (ds.model.selection)() {
+        Some(sel) => doc_reveal_if_unmounted(ds, sel.focus.block)
+        Option::None => ()
+      }
       ds.touch_sel_handles = false
       ds.touch_caret_handle = false
       ds.touch_menu = false
+      ds.pref_x = -1.0
+      ds.blink0 = view_moment()
       let collapsed = match (ds.model.selection)() {
         Some(sel) => sel.is_collapsed()
         Option::None => true
@@ -3833,7 +4148,11 @@ fn doc_surface_text(c : Ctx, ds : DocSurface, kind : Int, s : String, a : Int, b
         }
       }
       ds.app_edit_rev = ds.app_edit_rev + 1
+      ds.retell = true
       ds.redraw()
+      if !building.v {
+        c.sync_ime()
+      }
     }
     return true
   }
@@ -3860,8 +4179,18 @@ fn doc_surface_text(c : Ctx, ds : DocSurface, kind : Int, s : String, a : Int, b
     }
     return true
   }
-  if kind == 1 || kind == text_composing {
-    // IME preedit / marked text.
+  if kind == text_composing {
+    // Android `MBInput` announces the composing range `[a, b]` for the immediately following `text_state`.
+    ds.comp_a = a
+    ds.comp_b = b
+    return true
+  }
+  if kind == text_state {
+    doc_surface_apply_text_state(c, ds, s, a, b)
+    return true
+  }
+  if kind == 1 {
+    // IME preedit / marked text (macOS/iOS/Web/Windows/Linux).
     if !(ds.read_only)() {
       ds.touch_sel_handles = false
       ds.touch_caret_handle = false
@@ -3904,43 +4233,70 @@ fn doc_surface_text(c : Ctx, ds : DocSurface, kind : Int, s : String, a : Int, b
     return true
   }
   if kind == 3 {
-    // Cancel active IME composition.
-    if utf16::len(ds.marked) > 0 {
-      ds.marked = ""
-      ds.marked_caret = 0
-      ds.bump_marked()
+    // The input method moves the selection within the active focus block (iOS/Web/Android).
+    ds.touch_sel_handles = false
+    ds.touch_caret_handle = false
+    ds.touch_menu = false
+    ds.pref_x = -1.0
+    ds.blink0 = view_moment()
+    match (ds.model.selection)() {
+      Some(sel) => {
+        let bk = sel.focus.block
+        let n = doc_block_end(ds, bk)
+        let sa = doc_clamp_int(a, 0, n)
+        let sb = doc_clamp_int(b, 0, n)
+        (ds.model.on_select)(DocSelection::range(DocPos::new(bk, sa), DocPos::new(bk, sb)))
+      }
+      Option::None => ()
     }
     ds.redraw()
     return true
   }
   if kind == 0 {
-    // Direct typed text or committed text.
+    // Direct typed text or committed text (including empty string deleting active selection after kind=3).
     if utf16::len(ds.marked) > 0 {
       ds.marked = ""
       ds.marked_caret = 0
       ds.bump_marked()
     }
-    if s != "" && !(ds.read_only)() {
-      ds.touch_sel_handles = false
-      ds.touch_caret_handle = false
-      ds.touch_menu = false
-      match (ds.model.selection)() {
-        Some(sel) => doc_reveal_if_unmounted(ds, sel.focus.block)
-        Option::None => ()
-      }
-      ds.pref_x = -1.0
-      ds.blink0 = view_moment()
-      // Lone newline committed via IME (e.g. Android soft-keyboard Return) splits the block;
-      // multi-line text arriving via kind=0 (e.g. Web paste path) routes cleanly through on_paste.
-      if s == "\n" || s == "\r\n" || s == "\r" {
-        (ds.model.on_split)()
-      } else if doc_str_contains_newline(s) {
-        (ds.model.on_paste)(s, "", [])
+    if !(ds.read_only)() {
+      if s != "" {
+        ds.touch_sel_handles = false
+        ds.touch_caret_handle = false
+        ds.touch_menu = false
+        match (ds.model.selection)() {
+          Some(sel) => doc_reveal_if_unmounted(ds, sel.focus.block)
+          Option::None => ()
+        }
+        ds.pref_x = -1.0
+        ds.blink0 = view_moment()
+        // Lone newline committed via IME (e.g. Android soft-keyboard Return) splits the block;
+        // multi-line text arriving via kind=0 (e.g. Web paste path) routes cleanly through on_paste.
+        if s == "\n" || s == "\r\n" || s == "\r" {
+          (ds.model.on_split)()
+        } else if doc_str_contains_newline(s) {
+          (ds.model.on_paste)(s, "", [])
+        } else {
+          (ds.model.on_insert)(s)
+        }
+        ds.cut_token = ds.cut_token + 1
+        ds.redraw()
       } else {
-        (ds.model.on_insert)(s)
+        let non_collapsed = match (ds.model.selection)() {
+          Some(sel) => !sel.is_collapsed()
+          Option::None => false
+        }
+        if non_collapsed {
+          ds.touch_sel_handles = false
+          ds.touch_caret_handle = false
+          ds.touch_menu = false
+          ds.pref_x = -1.0
+          ds.blink0 = view_moment()
+          (ds.model.on_delete)(DocDelete::Selection)
+          ds.cut_token = ds.cut_token + 1
+          ds.redraw()
+        }
       }
-      ds.cut_token = ds.cut_token + 1
-      ds.redraw()
     }
     return true
   }
