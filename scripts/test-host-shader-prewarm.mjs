@@ -14,7 +14,7 @@ const source = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');
 const VERTEX_SHADER = 0x8b31;
 const FRAGMENT_SHADER = 0x8b30;
 
-function makeMockGl({ parallel, failLink = null, f16 = null, completionStatus = null }) {
+function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, completionStatus = null, syncStatus = null }) {
   let nextId = 1;
   let lost = false;
   let queuedErr = 0;
@@ -26,33 +26,73 @@ function makeMockGl({ parallel, failLink = null, f16 = null, completionStatus = 
   const createdVs = new Set();
   const deletedProgs = new Set();
   const deletedShaders = new Set();
+  const createdSyncs = new Set();
+  const deletedSyncs = new Set();
   const COMPLETION_STATUS_KHR = 0x91b1;
+  const SYNC_GPU_COMMANDS_COMPLETE = 0x9117;
+  const SYNC_STATUS = 0x9114;
+  const UNSIGNALED = 0x9118;
+  const SIGNALED = 0x9119;
+  const baseTarget = {
+    VERTEX_SHADER,
+    FRAGMENT_SHADER,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    NO_ERROR: 0,
+    OUT_OF_MEMORY: 0x0505,
+    INVALID_ENUM: 0x0500,
+    RGBA8: 0x8058,
+    RGBA16F: 0x881a,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    FLOAT: 0x1406,
+    READ_FRAMEBUFFER: 0x8ca8,
+    READ_FRAMEBUFFER_BINDING: 0x8caa,
+    PACK_ALIGNMENT: 0x0d05,
+    MAX_TEXTURE_SIZE: 0x0d33,
+    MAX_ARRAY_TEXTURE_LAYERS: 0x88ff,
+    FRAMEBUFFER_COMPLETE: 0x8cd5,
+    FRAMEBUFFER_UNSUPPORTED: 0x8cdd,
+    FRAMEBUFFER_BINDING: 0x8ca6,
+  };
+  if (fenceSync) {
+    baseTarget.SYNC_GPU_COMMANDS_COMPLETE = SYNC_GPU_COMMANDS_COMPLETE;
+    baseTarget.SYNC_STATUS = SYNC_STATUS;
+    baseTarget.UNSIGNALED = UNSIGNALED;
+    baseTarget.SIGNALED = SIGNALED;
+  }
   const gl = new Proxy(
-    {
-      VERTEX_SHADER,
-      FRAGMENT_SHADER,
-      COMPILE_STATUS: 0x8b81,
-      LINK_STATUS: 0x8b82,
-      NO_ERROR: 0,
-      OUT_OF_MEMORY: 0x0505,
-      INVALID_ENUM: 0x0500,
-      RGBA8: 0x8058,
-      RGBA16F: 0x881a,
-      RGBA: 0x1908,
-      UNSIGNED_BYTE: 0x1401,
-      FLOAT: 0x1406,
-      READ_FRAMEBUFFER: 0x8ca8,
-      READ_FRAMEBUFFER_BINDING: 0x8caa,
-      PACK_ALIGNMENT: 0x0d05,
-      MAX_TEXTURE_SIZE: 0x0d33,
-      MAX_ARRAY_TEXTURE_LAYERS: 0x88ff,
-      FRAMEBUFFER_COMPLETE: 0x8cd5,
-      FRAMEBUFFER_UNSUPPORTED: 0x8cdd,
-      FRAMEBUFFER_BINDING: 0x8ca6,
-    },
+    baseTarget,
     {
       get(target, name) {
         if (name in target) return target[name];
+        if (name === 'fenceSync') {
+          if (!fenceSync) return undefined;
+          return (cond, flags) => {
+            if (lost) return null;
+            const sy = { id: nextId++, cond, flags };
+            createdSyncs.add(sy.id);
+            ops.push(['fenceSync', sy.id, cond, flags]);
+            return sy;
+          };
+        }
+        if (name === 'getSyncParameter') {
+          if (!fenceSync) return undefined;
+          return (sy, pname) => {
+            ops.push(['getSyncParameter', sy?.id, pname]);
+            if (lost || !sy) return null;
+            if (pname === SYNC_STATUS) return (syncStatus ? syncStatus(sy) : true) ? SIGNALED : UNSIGNALED;
+            return null;
+          };
+        }
+        if (name === 'deleteSync') {
+          if (!fenceSync) return undefined;
+          return (sy) => {
+            if (sy) deletedSyncs.add(sy.id);
+            ops.push(['deleteSync', sy?.id]);
+          };
+        }
+        if (name === 'flush') return () => { ops.push(['flush']); };
         if (name === 'getExtension') {
           return (ext) => {
             if (ext === 'KHR_parallel_shader_compile') return parallel ? { COMPLETION_STATUS_KHR } : null;
@@ -145,6 +185,9 @@ function makeMockGl({ parallel, failLink = null, f16 = null, completionStatus = 
         if (name === 'deleteProgram') return (p) => { if (p) deletedProgs.add(p.id); ops.push(['deleteProgram', p?.id]); };
         if (name === 'getUniformLocation') return (p, u) => ({ p: p.id, u });
         if (name === 'useProgram') return (p) => { ops.push(['useProgram', p ? p.id : null]); };
+        if (name === 'drawArrays') return (...a) => { ops.push(['drawArrays', ...a]); };
+        if (name === 'drawArraysInstanced') return (...a) => { ops.push(['drawArraysInstanced', ...a]); };
+        if (name === 'blitFramebuffer') return (...a) => { ops.push(['blitFramebuffer', ...a]); };
         return () => ({});
       },
     },
@@ -158,12 +201,12 @@ function makeMockGl({ parallel, failLink = null, f16 = null, completionStatus = 
     .filter((op) => op[0] === 'shaderSource' && /^#version 300 es\n#define POST_MODE \d+\n/.test(op[2]))
     .map((op) => Number(op[2].match(/#define POST_MODE (\d+)/)[1]));
   return {
-    gl, ops, shaderSrc, progShaders, createdProgs, createdShaders, createdVs, deletedProgs, deletedShaders, count, oneKinds, postModes,
+    gl, ops, shaderSrc, progShaders, createdProgs, createdShaders, createdVs, deletedProgs, deletedShaders, createdSyncs, deletedSyncs, count, oneKinds, postModes,
     setLost(v) { lost = v; },
   };
 }
 
-function makeBrowser({ parallel = true, webdriver = false, search = '', failLink = null, onFrame = null, f16 = null, completionStatus = null, useIdle = true, nowRef = null } = {}) {
+function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, search = '', failLink = null, onFrame = null, f16 = null, completionStatus = null, syncStatus = null, useIdle = true, nowRef = null } = {}) {
   const element = () => ({
     style: {},
     attributes: [],
@@ -175,7 +218,7 @@ function makeBrowser({ parallel = true, webdriver = false, search = '', failLink
     removeEventListener(name, f) { this.listeners.set(name, (this.listeners.get(name) || []).filter((x) => x !== f)); },
     dispatch(name, e = {}) { for (const f of [...(this.listeners.get(name) || [])]) f(e); },
   });
-  const main = makeMockGl({ parallel, failLink, f16, completionStatus });
+  const main = makeMockGl({ parallel, fenceSync, failLink, f16, completionStatus, syncStatus });
   const canvas = {
     ...element(),
     width: 0,
@@ -319,8 +362,8 @@ function frameOf(...insts) {
 const flushMicrotasks = () => new Promise((r) => setImmediate(r));
 
 // Background idle prewarm plan: lightweight UI kinds first, then post modes 1-2, then glass/lens kinds.
-// Never prewarms the fallback uber-shader (-1) or rare modes (hole 9, post 3..6, adaptive).
-const PREWARM_KINDS = [0, 1, 2, 7, 11, 4, 10, 3, 5, 13, 6, 8];
+// Never prewarms the fallback uber-shader (-1) or rare modes (hole 9, bubble-tail 13, post 3..6, adaptive).
+const PREWARM_KINDS = [0, 1, 2, 7, 11, 4, 10, 3, 5, 18, 19, 6, 8];
 const PREWARM_POST_MODES = [1, 2];
 const PREWARM_TOTAL = PREWARM_KINDS.length + PREWARM_POST_MODES.length;
 
@@ -399,7 +442,7 @@ test('setupGL queries MAX_ARRAY_TEXTURE_LAYERS first and starts only rect + flat
   const linkChecks = after.map((op, i) => (op[0] === 'getProgramParameter' && op[2] === 0x8b82 ? i : -1)).filter((i) => i >= 0);
   assert.deepEqual(b.gl.oneKinds(), [0, 1], 'Frame 1 starts only the ONE_KIND programs it draws');
   assert.equal(links.length, 2, 'Frame 1 links kind 0 and kind 1 (rect already started at boot)');
-  assert.equal(linkChecks.length, 3, 'Frame 1 checks LINK_STATUS only on rect, kind 0, and kind 1');
+  assert.equal(linkChecks.length, 4, 'Frame 1 adopts rect, flat, kind 0, and kind 1 before drawing');
   assert.ok(linkChecks[0] > links[links.length - 1], 'all Frame 1 links are submitted before the first LINK_STATUS is read');
   const [instVs, instVsAd] = [...b.gl.createdVs];
   assert.ok(!b.gl.deletedShaders.has(instVs), 'the instances\' vertex shader is kept for programs linked later');
@@ -415,7 +458,7 @@ test('non-blocking async shader compile defers Frame 1 via COMPLETION_STATUS_KHR
   b.H.present(frameOf(round, makeInst(1), gLiq), 3, 1, 1, 1);
 
   assert.equal(b.H.isShaderWaiting(), true, 'Frame 1 deferred while shaders compile off-thread');
-  assert.deepEqual(b.gl.oneKinds(), [0, 1, 13], 'all Frame 1 kinds started in parallel');
+  assert.deepEqual(b.gl.oneKinds(), [0, 1, 18], 'all Frame 1 kinds started in parallel (regular liquid -> 18)');
   assert.deepEqual(b.gl.postModes(), [1, 2], 'needed post modes started in parallel');
   assert.equal(b.gl.ops.filter((op) => op[0] === 'getProgramParameter' && op[2] === 0x8b82).length, 0, 'ZERO blocking LINK_STATUS calls while compiling');
   assert.equal(b.pendingTasks().length, 0, 'prewarm does not arm before Frame 1 actually paints');
@@ -431,23 +474,95 @@ test('non-blocking async shader compile defers Frame 1 via COMPLETION_STATUS_KHR
   assert.equal(b.gl.ops.filter((op) => op[0] === 'getProgramParameter' && op[2] === 0x8b82).length, 0);
   assert.equal(firstPresentedFired, 0);
 
-  // Shaders finish compiling off-thread -> next rAF draws immediately and arms prewarm
+  // Shaders finish compiling off-thread -> next rAF adopts ALL programs before any draw/blit and arms prewarm
   complete = true;
   nowRef.now = 180;
+  const opsBeforeDraw = b.gl.ops.length;
   assert.equal(b.runNextRaf(), true);
   assert.equal(b.H.isShaderWaiting(), false, 'shader wait cleared once drawn');
   assert.equal(firstPresentedFired, 1, 'onFirstPresented fires once Frame 1 paints');
-  assert.ok(b.gl.ops.filter((op) => op[0] === 'getProgramParameter' && op[2] === 0x8b82).length >= 5, 'all Frame 1 programs adopted via LINK_STATUS after completion');
+  const drawSlice = b.gl.ops.slice(opsBeforeDraw);
+  const linkCheckIndices = drawSlice.map((op, i) => (op[0] === 'getProgramParameter' && op[2] === 0x8b82 ? i : -1)).filter((i) => i >= 0);
+  const firstDrawIdx = drawSlice.findIndex((op) => op[0] === 'drawArrays' || op[0] === 'drawArraysInstanced' || op[0] === 'blitFramebuffer');
+  assert.ok(linkCheckIndices.length >= 5, 'all Frame 1 programs adopted via LINK_STATUS after completion');
+  assert.ok(firstDrawIdx > linkCheckIndices[linkCheckIndices.length - 1], 'all LINK_STATUS checks complete BEFORE the first draw/blit call (no mid-frame pipeline stall)');
   assert.equal(b.pendingTasks().length, 1, 'deferred prewarm arms once Frame 1 paints');
 
-  // Safety timeout fallback: if a buggy driver never returns COMPLETION_STATUS_KHR=true, draws after 5s deadline
-  complete = false;
-  nowRef.now = 200;
-  b.H.present(frameOf(makeInst(5, 0, -2)), 1, 1, 1, 1);
-  assert.equal(b.H.isShaderWaiting(), true, 'new frosted shader defers cleanly');
-  nowRef.now = 5500;
+  // Progress resets deadline on slow GPUs, and 20s stuck deadline still forces draw cleanly
+  let readyLimit = 0;
+  const bSlow = makeBrowser({ parallel: true, completionStatus: (p) => p.id <= readyLimit, nowRef });
+  nowRef.now = 1000;
+  const frosted = makeInst(5, 0, -2);
+  const clrLiq = makeInst(6, 0, -3); clrLiq[11] = 0.0;
+  bSlow.H.present(frameOf(frosted, clrLiq), 2, 1, 1, 1);
+  assert.equal(bSlow.H.isShaderWaiting(), true);
+  // 15s later: one of the Frame 1 shaders completes -> resets 20s stall deadline
+  nowRef.now = 16000;
+  readyLimit = Math.max(...bSlow.gl.createdProgs) - 1;
+  assert.equal(bSlow.runNextRaf(), true);
+  assert.equal(bSlow.H.isShaderWaiting(), true, 'progress resets stall timer so slow FXC compiles are not interrupted');
+  // 15s after progress (31s total, only 15s since last completion): still waiting cleanly
+  nowRef.now = 31000;
+  assert.equal(bSlow.runNextRaf(), true);
+  assert.equal(bSlow.H.isShaderWaiting(), true, 'still within 20s window after last progress');
+  // 21s after last progress with zero further completions -> safety fallback draws
+  nowRef.now = 37000;
+  assert.equal(bSlow.runNextRaf(), true);
+  assert.equal(bSlow.H.isShaderWaiting(), false, '20s stall safety deadline forces draw instead of hanging forever');
+});
+
+test('WebGL2 fenceSync fallback defers Frame 1 without blocking LINK_STATUS and keeps idle prewarm off without KHR_parallel_shader_compile', async () => {
+  let signaled = false;
+  const nowRef = { now: 100 };
+  const b = makeBrowser({ parallel: false, fenceSync: true, syncStatus: () => signaled, nowRef });
+  const regLiq = makeInst(6, 0, -1); regLiq[7] = 10; regLiq[11] = 0.5;
+  b.H.present(frameOf(makeInst(0), regLiq), 2, 1, 1, 1);
+
+  assert.equal(b.H.isShaderWaiting(), true, 'Frame 1 defers via WebGL2 fenceSync when KHR_parallel_shader_compile is absent');
+  assert.equal(b.gl.count('fenceSync'), 1, 'attaches one shared fenceSync for the whole Frame 1 batch');
+  assert.equal(b.gl.count('flush'), 1, 'flushes command buffer right after fenceSync');
+  assert.equal(b.gl.ops.filter((op) => op[0] === 'getProgramParameter' && op[2] === 0x8b82).length, 0, 'ZERO blocking LINK_STATUS while UNSIGNALED');
+  assert.equal(b.gl.deletedSyncs.size, 0, 'sync stays alive while UNSIGNALED');
+
+  let firstPresented = 0;
+  b.H.setOnFirstPresented(() => { firstPresented++; });
+
+  // Poll on next rAF while still UNSIGNALED: no extra fenceSync, no LINK_STATUS
+  nowRef.now = 116;
   assert.equal(b.runNextRaf(), true);
-  assert.equal(b.H.isShaderWaiting(), false, '5s safety deadline forces draw instead of stalling forever');
+  assert.equal(b.H.isShaderWaiting(), true);
+  assert.equal(b.gl.count('fenceSync'), 1, 'does not allocate duplicate fences while polling');
+  assert.equal(b.gl.ops.filter((op) => op[0] === 'getProgramParameter' && op[2] === 0x8b82).length, 0);
+
+  // Fence signals -> deletes sync, draws Frame 1, fires onFirstPresented, does NOT arm speculative prewarm
+  signaled = true;
+  nowRef.now = 180;
+  assert.equal(b.runNextRaf(), true);
+  assert.equal(b.H.isShaderWaiting(), false, 'draws immediately once fence signals');
+  assert.equal(firstPresented, 1, 'onFirstPresented fires after fence-deferred paint');
+  assert.equal(b.gl.deletedSyncs.size, b.gl.createdSyncs.size, 'sync deleted cleanly on signal');
+  assert.equal(b.pendingTasks().length, 0, 'speculative idle prewarm stays off without KHR_parallel_shader_compile');
+
+  // Stuck fence uses shorter 5s deadline (not 20s) and context loss cleans up live syncs
+  signaled = false;
+  nowRef.now = 1000;
+  b.H.present(frameOf(makeInst(5, 0, -2)), 1, 1, 1, 1);
+  assert.equal(b.H.isShaderWaiting(), true);
+  nowRef.now = 4500;
+  assert.equal(b.runNextRaf(), true);
+  assert.equal(b.H.isShaderWaiting(), true, 'still waiting before 5s fence deadline');
+  nowRef.now = 6500;
+  assert.equal(b.runNextRaf(), true);
+  assert.equal(b.H.isShaderWaiting(), false, '5s fence deadline forces draw instead of stalling 20s');
+
+  // Context loss cleans up any live in-flight fences with zero leaks
+  signaled = false;
+  nowRef.now = 7000;
+  b.H.present(frameOf(makeInst(8, 0, 0)), 1, 1, 1, 1);
+  assert.equal(b.H.isShaderWaiting(), true);
+  b.gl.setLost(true);
+  b.canvas.dispatch('webglcontextlost', { preventDefault() {} });
+  assert.equal(b.gl.deletedSyncs.size, b.gl.createdSyncs.size, 'context loss deletes every live sync handle');
 });
 
 test('adSettling rAF cannot clobber a deferred frame into a partial redraw', () => {
@@ -605,17 +720,24 @@ test('prewarm yields while frames are actively presenting and stops cleanly if C
   b.runNextTask();
   assert.equal(b.gl.count('linkProgram'), links0 + 1, 'prewarm resumes once app is quiet');
 
-  // Stuck COMPLETION_STATUS_KHR=false backs off to 200ms and stops cleanly at poll cap
-  let ready = true;
-  const b2 = makeBrowser({ parallel: true, completionStatus: () => ready });
+  // Stuck COMPLETION_STATUS_KHR=false backs off to 200ms, skips timed-out item, and continues to next item
+  let watchPrewarm = false;
+  let stuckProgId = null;
+  const b2 = makeBrowser({
+    parallel: true,
+    completionStatus: (p) => {
+      if (!watchPrewarm) return true;
+      if (stuckProgId === null) stuckProgId = p.id;
+      return p.id !== stuckProgId;
+    },
+  });
   b2.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
+  watchPrewarm = true;
   const links2 = b2.gl.count('linkProgram');
-  ready = false;
-  const ticks = b2.drainTasks(300);
-  assert.ok(ticks > 50 && ticks <= 110, `bounded backoff poll cap stops prewarm (${ticks} ticks)`);
+  // Drain enough ticks for item 0 to hit 100 polls (skip) and item 1 to start & finish
+  b2.drainTasks(115);
   assert.ok(b2.scheduled.some((t) => t.kind === 'timeout' && t.delay === 200), 'backs off poll interval to 200ms for slow GPUs');
-  assert.equal(b2.gl.count('linkProgram'), links2 + 1, 'never piles up additional compiles when GPU stays busy');
-  assert.equal(b2.pendingTasks().length, 0, 'no dangling timer after poll cap');
+  assert.ok(b2.gl.count('linkProgram') >= links2 + 2, 'skips timed-out shader after poll cap and continues prewarm plan');
 });
 
 test('shader specialization strips dead droplet, bubble-tail, and post-mode GLSL and gives kind 9 its own program', () => {
@@ -643,13 +765,50 @@ test('shader specialization strips dead droplet, bubble-tail, and post-mode GLSL
   for (const k of [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11]) {
     assert.doesNotMatch(preprocess(body, k), /mb_droplet_snell/, `ONE_KIND ${k} has no droplet`);
   }
-  // Bubble-tail cubic Bezier SDF only in kinds 0, 5, 13, and -1
-  for (const k of [1, 2, 3, 4, 6, 7, 8, 9, 10, 11]) {
+  // Bubble-tail cubic Bezier SDF only in kinds 0, 5, 13, and -1 (NOT regular 18 or clear 19)
+  for (const k of [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 18, 19]) {
     assert.doesNotMatch(preprocess(body, k), /mb_cbez_dw|sd_bubble_shape/, `ONE_KIND ${k} has no bubble-tail SDF`);
   }
   for (const k of [-1, 0, 5, 13]) {
     assert.match(preprocess(body, k), /sd_bubble_shape/, `ONE_KIND ${k} keeps bubble-tail SDF`);
   }
+  // Dead helpers removed from all FS variants
+  assert.doesNotMatch(any, /mb_backdrop_luma_rect|mb_para_int/, 'dead FS helpers pruned');
+  // Regular single liquid (18) strips droplet & clear branches; clear single liquid (19) strips regular adaptive/overlay branches
+  const regLiq = preprocess(body, 18);
+  const clrLiq = preprocess(body, 19);
+  assert.doesNotMatch(regLiq, /mb_droplet_snell|mb_snell_intersect|if \(is_clear\)/, 'ONE_KIND 18 strips droplet & clear glass');
+  assert.doesNotMatch(clrLiq, /if \(overlayKnee|if \(darkAdGlareW|regDarkContour|extRimEnv = mix/, 'ONE_KIND 19 strips regular glass optics');
+  assert.ok(regLiq.length < single.length * 0.70, 'ONE_KIND 18 is >30% smaller than monolithic ONE_KIND 13');
+  assert.ok(clrLiq.length < single.length * 0.65, 'ONE_KIND 19 is >35% smaller than monolithic ONE_KIND 13');
+
+  // Dispatch routing: regular->18, clear->19 (plain VS), bubble-tail (slot 23 = -1/-2)->13, boundary 0.105->13, merged->6
+  const bd = makeBrowser({ parallel: false });
+  const rGlass = makeInst(6, 0, -1); rGlass[11] = 0.5;
+  const cGlass = makeInst(6, 0, -1); cGlass[11] = 0.0;
+  const bRight = makeInst(6, -1, -1); bRight[11] = 0.5;
+  const bLeft = makeInst(6, -2, -1); bLeft[11] = 0.102;
+  const mGlass = makeInst(6, 12, -2); mGlass[11] = 0.5;
+  bd.H.present(frameOf(rGlass, cGlass, bRight, bLeft, mGlass), 5, 1, 1, 1);
+  assert.deepEqual(bd.gl.oneKinds(), [18, 19, 13, 6], 'routes regular->18, clear->19, slot-23 bubble-tail (-1/-2)->13, merged->6');
+  // Boundary sliver alpha=0.105 also routes safely to 13
+  const bEdge = makeBrowser({ parallel: false });
+  const edgeLiq = makeInst(6, 0, -1); edgeLiq[11] = 0.105;
+  bEdge.H.present(frameOf(edgeLiq), 1, 1, 1, 1);
+  assert.deepEqual(bEdge.gl.oneKinds(), [13], 'alpha in [0.104..0.106] safety band routes to full single liquid 13');
+  // Bubble-tail alone (both regular alpha and clear-style 0.102 alpha) MUST route to 13, never 18 or 19
+  const bTailOnly = makeBrowser({ parallel: false });
+  const btReg = makeInst(6, -1, -1); btReg[11] = 0.5;
+  const btClr = makeInst(6, -2, -2); btClr[11] = 0.102;
+  bTailOnly.H.present(frameOf(btReg, btClr), 2, 1, 1, 1);
+  assert.deepEqual(bTailOnly.gl.oneKinds(), [13], 'slot-23 tail bubbles (regular and clear-style) compile only ONE_KIND=13');
+  // Clear-only frame (blur=0) compiles only VS (never VS_AD or PVS)
+  const bClrOnly = makeBrowser({ parallel: false });
+  const cOnly = makeInst(6, 0, -1); cOnly[11] = 0.0;
+  bClrOnly.H.present(frameOf(cOnly), 1, 1, 1, 1);
+  assert.deepEqual(bClrOnly.gl.oneKinds(), [19], 'clear-only liquid glass compiles ONE_KIND=19');
+  assert.equal(bClrOnly.gl.createdVs.size, 1, 'clear-only liquid glass compiles only base VS (never VS_AD)');
+
   // Hole (kind 9) has its own minimal program and never triggers ONE_KIND=-1
   assert.match(hole, /if \(kind == 9\)/, 'ONE_KIND 9 contains hole branch');
   const bh = makeBrowser({ parallel: false });
@@ -665,7 +824,7 @@ test('shader specialization strips dead droplet, bubble-tail, and post-mode GLSL
   }
   assert.doesNotMatch(preprocess(pfsBody, { POST_MODE: 1 }), /for \(int i = 1; i <= 64/, 'POST_MODE 1 (downsample) has no Gaussian loop');
 
-  assert.match(source, /const gkind = kind === 6 \? \(mergedLiquid \? 6 : MB_KIND_LIQUID_SINGLE\)/);
+  assert.match(source, /const gk = liquidKindFor\(rs \* INST\);/);
   assert.match(source, /const own = tid >= 0 && kind !== 6 && hasOwnProg\(kind\);/);
 });
 
@@ -687,7 +846,7 @@ test('a frame starts every kind, post-mode, adaptive and veil program it needs i
   const after = ops.slice(from);
   const linkAt = after.map((op, i) => (op[0] === 'linkProgram' ? i : -1)).filter((i) => i >= 0);
   const firstCheck = after.findIndex((op) => op[0] === 'getProgramParameter');
-  assert.deepEqual(b.gl.oneKinds(), [5, 13, 7, 8, 10, 4], 'all frame kinds started');
+  assert.deepEqual(b.gl.oneKinds(), [5, 18, 7, 8, 10, 4], 'all frame kinds started');
   assert.deepEqual(b.gl.postModes(), [1, 2], 'needed post modes 1 and 2 started in batch');
   // 6 kinds + 2 post modes + AD_FS + AD_PEAK_FS + VEIL_FS = 11 programs
   assert.equal(count('linkProgram'), links0 + 11, 'every needed kind, post, adaptive, peak and veil program started once');

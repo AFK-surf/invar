@@ -29,7 +29,9 @@
   let cb = null;
   let modifiersSaid = 0;
   const MB_KIND_LIQUID_SINGLE = 13;
-  const MB_KINDS = 14;
+  const MB_KIND_LIQUID_REG = 18;
+  const MB_KIND_LIQUID_CLEAR = 19;
+  const MB_KINDS = 20;
   const POST_MODES = 6;
   const GLASS_SLOTS = 32;
   // bare adaptive text (kind 7, slot 23 below 0): one box for the whole text, its centre in 21-22 and half its width and
@@ -54,8 +56,9 @@
   // glGen: the context's generation, moved on as it is lost or made again, so a prewarm or async frame wait scheduled
   // for one never runs in the next)
   let glGen = 0, prewarmQueued = false, prewarmTimer = 0, prewarmIsIdle = false, prewarmInFlight = null, prewarmCursor = 0, prewarmPolls = 0, prewarmNeedIdle = false;
-  let shaderWaitRaf = 0, shaderWaitStart = 0, shaderDeferred = false, presentedOnce = false, lastPresentAt = 0, onFirstPresented = null;
-  let startNeededGen = -1, startNeededPending = [];
+  let shaderWaitRaf = 0, shaderWaitStart = 0, shaderWaitReadyCount = 0, shaderDeferred = false, presentedOnce = false, lastPresentAt = 0, onFirstPresented = null;
+  let startNeededGen = -1, startNeededScale = 0, startNeededPending = [];
+  let pendingFences = [];
   let pendingProgs = new Array(MB_KINDS + 1).fill(null);
   let curW = 0, curH = 0, curScale = 1;
   const rtW = () => curW || canvas.width;
@@ -822,7 +825,7 @@ ${makeVSBody('', '')}`;
     return s + (s >= 1 ? 1 : 0) + (s >= 4 ? 1 : 0);
   }
   #endif
-  #if defined(ONE_KIND) && (ONE_KIND < 0 || ONE_KIND == 5 || ONE_KIND == 6 || ONE_KIND == 13)
+  #if defined(ONE_KIND) && (ONE_KIND < 0 || ONE_KIND == 5 || ONE_KIND == 6 || ONE_KIND == 13 || ONE_KIND == 18 || ONE_KIND == 19)
   // How far to move a smooth ground (glass's frost) at the pixel px (in pixels) before it is written to 8 bits a
   // channel, in steps of 1/255: Skia's ordered dither (GrDitherEffect, an 8x8 Bayer matrix by the pixel's place), never
   // half a step either way. Without it a slope of a few steps across a wide frost is written as flat bands, an edge where
@@ -1213,13 +1216,40 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   #ifndef ONE_KIND
   #define ONE_KIND -1
   #endif
-  // the droplet (an unmerged clear liquid lens: kind 6 with merge radius <= 0) lives only where an unmerged liquid
-  // can be drawn: the program of any kind and the single liquid's; merged liquid (ONE_KIND 6) is drawn only for a
-  // group (merge radius > 0, the draw loop's gkind), so its program carries neither the droplet nor the single shape
-  #if ONE_KIND < 0 || ONE_KIND == 13
+  // Liquid glass compile-time specialization:
+  //   ONE_KIND 6  : merged liquid group (sd_group, no single shape, no droplet, no bubble tail)
+  //   ONE_KIND 18 : regular single liquid glass (col.a > 0.106, no bubble tail, no droplet, no clear branch)
+  //   ONE_KIND 19 : clear / droplet single liquid glass (col.a <= 0.104, no bubble tail, no regular glass branches)
+  //   ONE_KIND 13 : full single liquid glass (bubble-tail liquid glass & full single-shape parity)
+  #if ONE_KIND < 0 || ONE_KIND == 6 || ONE_KIND == 13 || ONE_KIND == 18 || ONE_KIND == 19
+  #define MB_HAS_LIQUID 1
+  #else
+  #define MB_HAS_LIQUID 0
+  #endif
+  #if ONE_KIND == 13 || ONE_KIND == 18 || ONE_KIND == 19
+  #define MB_SINGLE_LIQUID 1
+  #else
+  #define MB_SINGLE_LIQUID 0
+  #endif
+  #if ONE_KIND < 0 || ONE_KIND == 13 || ONE_KIND == 19
   #define MB_HAS_DROPLET 1
   #else
   #define MB_HAS_DROPLET 0
+  #endif
+  #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 5 || ONE_KIND == 13
+  #define MB_HAS_BUBBLE 1
+  #else
+  #define MB_HAS_BUBBLE 0
+  #endif
+  #if ONE_KIND != 19
+  #define MB_HAS_REG_LIQUID 1
+  #else
+  #define MB_HAS_REG_LIQUID 0
+  #endif
+  #if ONE_KIND != 18
+  #define MB_HAS_CLEAR_LIQUID 1
+  #else
+  #define MB_HAS_CLEAR_LIQUID 0
   #endif
   flat in vec4 v_rot;
   flat in vec4 v_rect; flat in vec4 v_p; flat in vec4 v_color; flat in vec4 v_c2; flat in vec4 v_clip; flat in vec4 v_pad;
@@ -1332,7 +1362,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return textureGrad(u_img, uv, dudx, dudy);
   }
   #endif
-  #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 5 || ONE_KIND == 6 || ONE_KIND == 8 || ONE_KIND == 13
+  #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 5 || ONE_KIND == 8 || MB_HAS_LIQUID
   float sd_rr(vec2 p, vec4 r, vec4 rad) {
     vec2 hs = r.zw * 0.5;
     return mb_sd_box(p - r.xy - hs, hs, mb_corner_of(p - r.xy - hs, rad), 1e9);
@@ -1349,7 +1379,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return min(-f, max(d, b)) + length(u);
   }
   #endif
-  #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 5 || ONE_KIND == 13
+  #if MB_HAS_BUBBLE
   vec2 mb_cbez_dw(vec2 q, vec2 p0, vec2 p1, vec2 p2, vec2 p3, int n) {
     vec2 a = p0;
     float d2 = 1e20;
@@ -1413,6 +1443,17 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return d_smooth;
   }
   #endif
+  #if MB_HAS_LIQUID
+  #if MB_HAS_BUBBLE
+  #define MB_SD_SINGLE(p, r, rad, pw) sd_bubble_shape(p, r, rad, pw)
+  #else
+  float mb_sd_single_rr(vec2 p, vec4 r, vec4 rad) {
+    if (r.z <= 0.0 || r.w <= 0.0) return 1e6;
+    return sd_rr(p, r, rad);
+  }
+  #define MB_SD_SINGLE(p, r, rad, pw) mb_sd_single_rr(p, r, rad)
+  #endif
+  #endif
   #if ONE_KIND < 0 || ONE_KIND == 6
   float smin_k(float a, float b, float k) {
     if (k <= 0.0) return min(a, b);
@@ -1428,15 +1469,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return d;
   }
   #endif
-  #if ONE_KIND < 0 || ONE_KIND == 6 || ONE_KIND == 13
+  #if MB_HAS_LIQUID
   // Integral of linear ramp from 0 to w (contourOffset = 0, width w in device px)
   float mb_contour_int(float t, float w) {
     float u = clamp(t, 0.0, w);
     return u - u * u / (2.0 * w);
-  }
-  float mb_para_int(float t, float w) {
-    float u = clamp(t / max(w, 0.0001), 0.0, 1.0);
-    return w * (2.0 * u * u - (4.0 / 3.0) * u * u * u);
   }
   float mb_bevel_F(float t, float w0, float L) {
     if (t <= w0) return t;
@@ -1507,7 +1544,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return vec2(mb_snell_intersect(s_lip - s_cap, ior, H_opt), s_lip);
   }
   #endif
-  #if ONE_KIND < 0 || ONE_KIND == 5 || ONE_KIND == 6 || ONE_KIND == 13
+  #if ONE_KIND < 0 || ONE_KIND == 5 || MB_HAS_LIQUID
   vec4 backdrop4(vec2 p) {
     return textureLod(u_bd, clamp(p * u_map.xy + u_map.zw, u_uvc.xy, u_uvc.zw), 0.0);
   }
@@ -1515,32 +1552,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return backdrop4(p).rgb;
   }
   float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
-  float mb_ink_luma(vec3 c) { return dot(c * c, vec3(0.2126, 0.7152, 0.0722)); }
-  #endif
-  #if ONE_KIND < 0 || ONE_KIND == 6 || ONE_KIND == 13
-  float mb_backdrop_luma_rect(vec2 c, vec2 h, float hole_y) {
-    float sum = 0.0;
-    float mx1 = -1.0, mx2 = -1.0;
-    float mn1 = 2.0, mn2 = 2.0;
-    for (int iy = -1; iy <= 1; iy++) {
-      float py = c.y + float(iy) * (h.y * 0.60);
-      for (int ix = -2; ix <= 2; ix++) {
-        float px = c.x + float(ix) * (h.x * 0.38);
-        vec4 smp = backdrop4(vec2(px, py));
-        float a = (u_through > 0.5) ? clamp(smp.a, 0.0, 1.0) : 1.0;
-        float y = mb_ink_luma(clamp(smp.rgb + vec3((1.0 - a) * hole_y), 0.0, 1.0));
-        sum += y;
-        if (y > mx1) { mx2 = mx1; mx1 = y; } else if (y > mx2) { mx2 = y; }
-        if (y < mn1) { mn2 = mn1; mn1 = y; } else if (y < mn2) { mn2 = y; }
-      }
-    }
-    return (sum - mx1 - mx2 - mn1 - mn2) / 11.0;
-  }
-  float mb_unpack16(vec2 rg) {
-    float hi = floor(clamp(rg.x, 0.0, 1.0) * 255.0 + 0.5);
-    float lo = floor(clamp(rg.y, 0.0, 1.0) * 255.0 + 0.5);
-    return (hi * 256.0 + lo) / 65535.0;
-  }
   #endif
   // how much of the pixel at p its rounded clip keeps (r: the corners' radii, top left, then clockwise; s: how smooth
   // each is), its edge covered as a box's own (0.5 - d * scale), so what it cuts meets the ground of the box that cuts it
@@ -1614,7 +1625,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   #endif
   // what it shows at p, as if uncut
   void shade(vec2 p, float fade_r, float cover) {
-    int kind = ONE_KIND == 13 ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));
+    int kind = (MB_SINGLE_LIQUID != 0) ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));
     #if ONE_KIND < 0 || ONE_KIND == 9
     if (kind == 9) { vec2 hh = v_rect.zw * 0.5; float rr = min(mb_corner_of(p - v_rect.xy - hh, v_rr), min(hh.x, hh.y)); vec2 q = abs(p - v_rect.xy - hh) - hh + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard; o = vec4(0.0); return; }
     #endif
@@ -1677,7 +1688,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       return;
     }
     #endif
-    #if ONE_KIND < 0 || ONE_KIND == 6 || ONE_KIND == 13
+    #if MB_HAS_LIQUID
     if (kind == 6) {
       // Copyright 2025, Tim Lehmann for whynotmake.it. Adapted from flutter_liquid_glass
       // liquid_glass_final_render_core.glsl, Apache-2.0.
@@ -1690,7 +1701,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       vec2 extSpineVec = vec2(0.0, 0.0);
       bool analytic_grad = false;
       vec2 a_normal = vec2(0.0, 0.0);
-      #if ONE_KIND == 13
+      #if MB_SINGLE_LIQUID
       vec2 hs = v_rect.zw * 0.5;
       halfMinor = min(hs.x, hs.y);
       vec2 ct = v_rect.xy + hs;
@@ -1714,10 +1725,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         } else if (ap.x <= hs.x - reach && ap.y <= hs.y - reach) {
           d = max(dx, dy);
         } else {
-          d = sd_bubble_shape(p, v_rect, s_rr, v_pad.w);
+          d = MB_SD_SINGLE(p, v_rect, s_rr, v_pad.w);
         }
       } else {
-        d = sd_bubble_shape(p, v_rect, s_rr, v_pad.w);
+        d = MB_SD_SINGLE(p, v_rect, s_rr, v_pad.w);
       }
       #else
       #if ONE_KIND != 6
@@ -1784,15 +1795,31 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       float ext_cov = (outward > -0.5) ? (mb_contour_int(max(outward + 0.5, 0.0), edgeW)
                     - mb_contour_int(max(outward - 0.5, 0.0), edgeW)) : 0.0;
       if (materialAlpha < 0.01 && ext_cov < 0.01) discard;
+      #if !MB_HAS_REG_LIQUID
+      const float regMix = 0.0;
+      const bool is_clear = true;
+      bool is_adaptive = false;
+      float spot_raw = (v_c2.z < -0.5) ? (-v_c2.z - 1.0) : v_c2.z;
+      const bool is_dark = false;
+      float clearVeil = smoothstep(0.005, 0.102, col.a);
+      #elif !MB_HAS_CLEAR_LIQUID
+      float regMix = smoothstep(0.105, 0.305, col.a);
+      const bool is_clear = false;
+      bool is_adaptive = v_c2.z < -0.5;
+      float spot_raw = is_adaptive ? (-v_c2.z - 1.0) : v_c2.z;
+      bool is_dark = (luma(col.rgb) < 0.35);
+      const float clearVeil = 0.0;
+      #else
       float regMix = smoothstep(0.105, 0.305, col.a);
       bool is_clear = (regMix <= 0.0);
       bool is_adaptive = v_c2.z < -0.5;
       float spot_raw = is_adaptive ? (-v_c2.z - 1.0) : v_c2.z;
       bool is_dark = (!is_clear && luma(col.rgb) < 0.35);
       float clearVeil = is_clear ? smoothstep(0.005, 0.102, col.a) : 0.0;
+      #endif
       #if MB_HAS_DROPLET
       float droplet = is_clear ? (1.0 - clearVeil) : 0.0;
-      #if ONE_KIND == 13
+      #if MB_SINGLE_LIQUID
       bool is_drop = (droplet > 0.001);
       #else
       bool is_drop = (droplet > 0.001) && (k <= 0.0);
@@ -1827,10 +1854,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           shortening = 1.0;
         } else {
           float e = 0.5;
-          #if ONE_KIND == 13
+          #if MB_SINGLE_LIQUID
           vec2 grad = vec2(
-              sd_bubble_shape(p + vec2(e, 0.0), v_rect, s_rr, v_pad.w) - sd_bubble_shape(p - vec2(e, 0.0), v_rect, s_rr, v_pad.w),
-              sd_bubble_shape(p + vec2(0.0, e), v_rect, s_rr, v_pad.w) - sd_bubble_shape(p - vec2(0.0, e), v_rect, s_rr, v_pad.w)
+              MB_SD_SINGLE(p + vec2(e, 0.0), v_rect, s_rr, v_pad.w) - MB_SD_SINGLE(p - vec2(e, 0.0), v_rect, s_rr, v_pad.w),
+              MB_SD_SINGLE(p + vec2(0.0, e), v_rect, s_rr, v_pad.w) - MB_SD_SINGLE(p - vec2(0.0, e), v_rect, s_rr, v_pad.w)
             ) / (2.0 * e);
           #elif ONE_KIND == 6
           vec2 grad = vec2(
@@ -1876,7 +1903,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       float lensZoom = clamp(1.0 + rawZoomDelta, 1.0, 3.0);
       vec2 sampleBase = p;
       if (lensZoom > 1.0001) {
-        #if ONE_KIND == 13
+        #if MB_SINGLE_LIQUID
         vec2 zoomC = v_rect.xy + v_rect.zw * 0.5;
         #elif ONE_KIND == 6
         vec2 zoomC = (u_gb.xy + u_gb.zw) * 0.5;
@@ -1935,7 +1962,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (rimW > 0.0) {
           float rimHs = halfMinor / 36.6;
           float rimD = inward / max(rimHs, 0.001);
-          #if ONE_KIND == 13
+          #if MB_SINGLE_LIQUID
           vec2 rimLo = v_rect.xy;
           vec2 rimHi = v_rect.xy + v_rect.zw;
           #else
@@ -2041,6 +2068,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       float darkMixSaved = 0.0;
       float brightTSaved = 0.0;
       float regExtra = 0.0;
+      #if MB_HAS_CLEAR_LIQUID
       if (is_clear) {
         // iOS 27 clear liquid glass: col.a == 0.0 keeps crystal-clear zero-veil optical lens
         // (lifted tab-bar / toggle / slider thumb & loupe), while Glass::clear() (col.a ~ 0.102)
@@ -2055,7 +2083,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         glintLum = mix(1.85, 1.35, clearVeil);
         glintFaceGain = mix(0.14, 0.25, clearVeil);
         glintVib = mix(2.4, 1.5, clearVeil);
-      } else if (is_adaptive) {
+      }
+      #endif
+      #if MB_HAS_REG_LIQUID
+      #if MB_HAS_CLEAR_LIQUID
+      else if (is_adaptive) {
+      #else
+      if (is_adaptive) {
+      #endif
         bool is_inverting = (v_p.z < 0.0);
         float val = v_pad.x;
         bool ad_slotted = (v_p.y > 6.1);
@@ -2174,10 +2209,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         glintFaceGain = mix(0.25, glintFaceGain, regMix);
         glintVib = mix(1.5, glintVib, regMix);
       }
+      #endif
       vec3 rawRefractColor = refractColor;
       vec3 extRimEnv = refractColor;
       float extRimValid = 0.0;
       float extBlurT = 0.0;
+      #if MB_HAS_REG_LIQUID
       float extDensFade = 1.0 - smoothstep(0.35, 0.85, regExtra);
       float extRadLen = length(extSpineVec);
       vec2 extRadDir = extRadLen > 0.001 ? extSpineVec / extRadLen : vec2(0.0, 1.0);
@@ -2251,18 +2288,23 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       float regDarkContour = tintDarkEnv * max(is_dark ? 1.0 : darkMixSaved, smoothstep(0.08, 0.16, colChroma));
       float regExtContour = mix(0.34, 0.85, regDarkContour) * solidFade;
       contourStr = mix(contourStr, regExtContour, regMix);
+      #else
+      float tintDarkEnv = 0.0;
+      #endif
       float Y = luma(refractColor);
       float regDarkOpt = is_dark ? 1.0 : darkMixSaved;
       float transLum = clamp(Y * (1.0 + lift * (1.0 - Y)), 0.0, 1.0);
       float Lt = clamp(transLum * transmittance, 0.0, 1.0);
+      float baseLum = Lt;
+      float kneeScale = 1.0;
+      float darkKneeW = 0.0;
+      #if MB_HAS_REG_LIQUID
       // Symmetric monotonic p=4 gentle-knee for non-adaptive Regular overlays (extra > 0.09, e.g. 0x80 Menu/Alert, 0xCC Sheet/Drawer):
       // - Dark overlays (regDarkOpt=1): caps Lt at Lcap=0.295*(1-regExtra) (0x80 Lcap=0.247 -> pure white ~99/255, gray97 ~89/255 vs native 86) while softer chroma knee preserves vivid iOS 27.0 color bleed.
       // - Light overlays (regDarkOpt=0): floors darkness D=max(transmittance-Lt,0) at Dcap=0.205 -> pure black ~202/255 with continuous grayscale translucency.
       // Branchless C1 blend: strictly monotonic in Y and col.a, zero change to 0x67 controls (at frost=0, normal contrast) or adaptive glass.
       float overlayKnee = smoothstep(0.09, 0.16, regExtra) * regMix * (is_adaptive ? 0.0 : 1.0);
-      float darkKneeW = overlayKnee * regDarkOpt;
-      float baseLum = Lt;
-      float kneeScale = 1.0;
+      darkKneeW = overlayKnee * regDarkOpt;
       if (overlayKnee > 0.0) {
         float lightKneeW = overlayKnee * (1.0 - regDarkOpt) * bgA;
         float kt = transLum * 2.0;
@@ -2279,7 +2321,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         float darkKS = pow(kDenom, -0.075);
         kneeScale = 1.0 + (darkKS - 1.0) * darkKneeW + (dInv - 1.0) * lightKneeW;
       }
+      #endif
       vec3 chromaVec = (refractColor - vec3(Y)) * (chromaGain * abs(v_p.z) * kneeScale);
+      #if MB_HAS_REG_LIQUID
       if (darkAdGlareW > 0.001) {
         if (baseLum > 0.18) {
           float over = baseLum - 0.18;
@@ -2296,6 +2340,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           chromaVec *= mix(1.0, s, darkAdGlareW);
         }
       }
+      #endif
       vec3 transmittedColor = vec3(baseLum) + chromaVec;
       vec3 rawBase = emission + transmittedColor;
       // Exact Wave 3 legacy mapping for zero-veil lenses (col.a == 0); channel-clamped saturation for Clear glass
@@ -2309,6 +2354,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       legacyBase = clamp(legacyBase, 0.0, 1.0);
       float clearClampW = smoothstep(0.005, 0.102, col.a);
       vec3 baseColor = mix(legacyBase, clamp(rawBase, vec3(0.0), vec3(1.0)), clearClampW);
+      #if MB_HAS_REG_LIQUID
       if (regMix > 0.001 && (maxC > 1.0 || min(rawBase.r, min(rawBase.g, rawBase.b)) < 0.0)) {
         float lumR = clamp(luma(emission) + baseLum, 0.001, 0.999);
         vec3 dC = rawBase - vec3(lumR);
@@ -2324,10 +2370,15 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         vec3 regMapped = mix(clamp(rawBase, 0.0, 1.0), regProjected, projMix);
         baseColor = mix(baseColor, regMapped, regMix);
       }
+      #endif
       float holeTrans = is_dark ? min(transmittance, mix(0.295, 0.247, darkKneeW)) : transmittance;
       float ga = (u_through > 0.5) ? (1.0 - (1.0 - bgA) * clamp(holeTrans, 0.0, 1.0)) : 1.0;
       // Honor explicit chromatic tints (non-neutral) if a caller requests colored liquid glass
+      #if MB_HAS_BUBBLE
       bool isTailBubble = (v_pad.w < -0.5);
+      #else
+      const bool isTailBubble = false;
+      #endif
       float prominentT = smoothstep(0.81, 0.85, col.a);
       if (colChroma > 0.08 && col.a > 0.001) {
         float tintW = col.a <= 0.40
@@ -2335,6 +2386,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           : mix(0.46, 0.98, smoothstep(0.40, 0.58, col.a));
         vec3 prominentBase = mix(baseColor, col.rgb, tintW);
         float prominentGa = mix(ga, 1.0, tintW);
+        #if MB_HAS_BUBBLE
         if (isTailBubble && prominentT < 0.999) {
           float tClear = 1.0 - smoothstep(0.54, 0.60, col.a);
           vec3 refChroma = refractColor - vec3(Y);
@@ -2350,7 +2402,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           float glassGa = mix(ga, 1.0, clamp(mix(regTintW, col.a * 1.40, tClear), 0.0, 1.0));
           baseColor = mix(glassColor, prominentBase, prominentT);
           ga = mix(glassGa, prominentGa, prominentT);
-        } else {
+        } else
+        #endif
+        {
           baseColor = prominentBase;
           ga = prominentGa;
         }
@@ -2377,6 +2431,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         tangency = abs(rn.x);
       }
       vec3 result = baseColor;
+      #if MB_HAS_REG_LIQUID
       // (a) Inner bevel shadow (subtracts only transmittedColor; lightFacing = -rn.y)
       if (bevelShadowStr >= 0.001 && inward < 23.0) {
         float lightFacing = -rn.y;
@@ -2389,6 +2444,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         float bevelShadow = clamp(bevelLeading * bevelFalloff * bevelDir * bevelShadowStr, 0.0, 1.0);
         result = max(result - transmittedColor * bevelShadow, vec3(0.0));
       }
+      #endif
       // (b) Glint (clear glass top/bottom specular rim + unified bevel wall for Glass::clear)
       float clearVeilC = smoothstep(0.005, 0.102, col.a);
       if (v_c2.x > 0.01 && inward < 6.0 && regMix < 0.999) {
@@ -2425,6 +2481,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           result = mix(result, clrWall, clrHair * clrBrightGate);
         }
       }
+      #if MB_HAS_REG_LIQUID
       if (regMix > 0.001) {
         float regDark = is_dark ? 1.0 : darkMixSaved;
         float regDarkRim = regDark * tintDarkEnv;
@@ -2506,6 +2563,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
             vec3 rLin = pow(max(result, vec3(0.0)), vec3(2.2));
             float brightTint = smoothstep(0.40, 0.70, resY);
             vec3 tintLit = pow(clamp(rLin * (1.0 + mix(1.05, 0.65, brightTint) * tintRimAmt) + vec3(mix(0.007, 0.002, brightTint) * tintRimAmt), vec3(0.0), vec3(1.0)), vec3(1.0 / 2.2));
+            #if MB_HAS_BUBBLE
             if (stainedT > 0.001) {
               float tReg = smoothstep(0.54, 0.62, col.a);
               float outerDarkW = (1.0 - smoothstep(0.28, 0.58, inward)) * lightEnv * solidFade * regMix;
@@ -2518,6 +2576,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
               vec3 specCol = clamp(col.rgb * mix(1.65, 1.45, tReg) + vec3(mix(0.24, 0.12, tReg)), vec3(0.0), vec3(1.0));
               tintLit = mix(tintLit, specCol, rimAmt);
             }
+            #endif
             result = mix(neutralRimRes, tintLit, tintChroma);
             ga = mix(gaRim, mix(ga, 1.0, tintRimAmt), tintChroma);
           } else {
@@ -2526,6 +2585,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           }
         }
       }
+      #endif
       #if MB_HAS_DROPLET
       if (isModernDrop) {
         float backdropLuma = clamp(Y, 0.0, 1.0);
@@ -2666,6 +2726,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       // (c) External dark contour (iOS 27.0: Regular controls place their bevel contour strictly outside the silhouette so circles keep full geometric width)
       float extUseCov = ext_cov;
       float contourDir = mix(1.0, tangency, contourDirAmt);
+      #if MB_HAS_REG_LIQUID
       if (outward > -0.5 && regMix > 0.001 && solidFade > 0.001) {
         float extAcross = pow(max(1.0 - rn.y * rn.y, 0.0), mix(1.6, 2.2, regDarkContour));
         float extRegDir = mix(mix(0.30, 1.0, extAcross), extAcross, regDarkContour);
@@ -2675,6 +2736,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         extUseCov = mix(ext_cov, regExtCov, regMix);
         contourDir = mix(contourDir, extRegDir, regMix);
       }
+      #endif
       float extTintSuppress = isTailBubble ? mix(1.0 - smoothstep(0.08, 0.16, colChroma), 1.0, prominentT) : 1.0;
       float extA = extUseCov * contourStr * contourDir * extTintSuppress * v_c2.w;
       float visA = materialAlpha * v_c2.w;
@@ -2903,7 +2965,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (cover <= 0.0) discard;
     }
     // and faded out towards a cut, each pixel by where it is (scene.mbt 52-59)
-    int kind = ONE_KIND == 13 ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));
+    int kind = (MB_SINGLE_LIQUID != 0) ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));
     bool prog_glass = (kind == 5 && v_pad.z < -0.5);
     float fade_r = 1.0;
     if (kind != 17) {
@@ -3443,14 +3505,31 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     shaderWaitRaf = 0;
   }
 
+  function dropPendingFences(list, g = gl) {
+    if (!list || !list.length) return;
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      if (!f) continue;
+      if (f.sync && g && typeof g.deleteSync === 'function') {
+        try { g.deleteSync(f.sync); } catch (e) { /* context gone */ }
+      }
+      f.sync = null;
+      f.signaled = true;
+    }
+    list.length = 0;
+  }
+
   // (the context made again or lost: what was started in it is nothing now, and any scheduled prewarm/wait never runs)
   function resetPendingState() {
     glGen++;
     cancelPrewarm();
     cancelShaderWait();
+    dropPendingFences(pendingFences, gl);
     shaderWaitStart = 0;
+    shaderWaitReadyCount = 0;
     shaderDeferred = false;
     startNeededGen = -1;
+    startNeededScale = 0;
     startNeededPending = [];
     pendingProgs = new Array(MB_KINDS + 1).fill(null);
     pendingPostProgs = new Array(POST_MODES + 1).fill(null);
@@ -3460,10 +3539,25 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     pendingAdPeak = null;
   }
 
-  const hasOwnProg = (kind) => (kind >= 0 && kind <= 11) || kind === MB_KIND_LIQUID_SINGLE;
+  const hasOwnProg = (kind) => kind >= 0 && kind <= 11;
+  const isLiquidSpecKind = (kind) => kind === MB_KIND_LIQUID_SINGLE || kind === MB_KIND_LIQUID_REG || kind === MB_KIND_LIQUID_CLEAR;
+  // Specialize liquid glass (kind 6) into small, feature-pruned programs with a float32 safety band around col.a=0.105:
+  //   6  : merged liquid group (a_pad.w = f32[o + 23] > 0)
+  //   13 : bubble-tail single liquid glass (a_pad.w = f32[o + 23] < -0.5) or boundary sliver [0.104..0.106]
+  //   18 : regular single liquid glass (col.a > 0.106, no bubble tail -> no droplet, no clear branch, no Bezier tail)
+  //   19 : clear / droplet single liquid glass (col.a <= 0.104, no bubble tail -> no regular glass, no Bezier tail)
+  function liquidKindFor(o) {
+    const padW = f32[o + 23];
+    if (padW > 0) return 6;
+    if (padW < -0.5) return MB_KIND_LIQUID_SINGLE;
+    const a = f32[o + 11];
+    if (a > 0.106) return MB_KIND_LIQUID_REG;
+    if (a <= 0.104) return MB_KIND_LIQUID_CLEAR;
+    return MB_KIND_LIQUID_SINGLE;
+  }
   // Background idle prewarm order: lightweight UI kinds first, then basic blur passes (modes 1-2), then glass/lens.
-  // Never prewarms the fallback all-kinds uber-shader (ONE_KIND=-1) or rare modes (hole, contained, progressive,
-  // dual-scale, dark adaptive peak): those compile on demand in parallel if a frame ever draws them.
+  // Never prewarms the fallback all-kinds uber-shader (ONE_KIND=-1) or rare modes (hole, bubble-tail liquid, contained,
+  // progressive, dual-scale, dark adaptive peak): those compile on demand in parallel if a frame ever draws them.
   const PREWARM_PLAN = [
     { type: 'kind', idx: 0 },
     { type: 'kind', idx: 1 },
@@ -3476,7 +3570,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     { type: 'post', mode: 1 },
     { type: 'post', mode: 2 },
     { type: 'kind', idx: 5 },
-    { type: 'kind', idx: MB_KIND_LIQUID_SINGLE },
+    { type: 'kind', idx: MB_KIND_LIQUID_REG },
+    { type: 'kind', idx: MB_KIND_LIQUID_CLEAR },
     { type: 'kind', idx: 6 },
     { type: 'kind', idx: 8 },
   ];
@@ -3488,8 +3583,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const PREWARM_POLL_SLOW_MS = 200;
   const PREWARM_POLL_BACKOFF_AT = 20;
   const PREWARM_MAX_POLLS = 100;
-  const SHADER_WAIT_MAX_MS = 5000;
-  const ALL_OWN_KINDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, MB_KIND_LIQUID_SINGLE];
+  const SHADER_WAIT_MAX_MS = 20000;
+  const SHADER_WAIT_FENCE_MAX_MS = 5000;
+  const ALL_OWN_KINDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, MB_KIND_LIQUID_SINGLE, MB_KIND_LIQUID_REG, MB_KIND_LIQUID_CLEAR];
   const FS_BODY = FS.slice('#version 300 es\n'.length);
   const PFS_BODY = PFS.slice('#version 300 es\n'.length);
 
@@ -3504,13 +3600,17 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
 
   // program `idx` (MB_KINDS: of any kind) compiled and linked, not waited for
-  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 6 || kind === 7 || kind === 10 || kind === 11 || kind === 13;
+  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 6 || kind === 7 || kind === 10 || kind === 11 || kind === MB_KIND_LIQUID_SINGLE || kind === MB_KIND_LIQUID_REG;
   function startProg(idx) {
     const kind = idx === MB_KINDS ? -1 : idx;
-    return startLink(needsVsAd(kind) ? ensureVsAd() : vs, `#version 300 es\n#define ONE_KIND ${kind}\n` + FS_BODY, 'kind ' + kind);
+    const pend = startLink(needsVsAd(kind) ? ensureVsAd() : vs, `#version 300 es\n#define ONE_KIND ${kind}\n` + FS_BODY, 'kind ' + kind);
+    pend.kind = idx;
+    return pend;
   }
   function startPostMode(mode) {
-    return startLink(ensurePvs(), `#version 300 es\n#define POST_MODE ${mode}\n` + PFS_BODY, 'post ' + mode);
+    const pend = startLink(ensurePvs(), `#version 300 es\n#define POST_MODE ${mode}\n` + PFS_BODY, 'post ' + mode);
+    pend.postMode = mode;
+    return pend;
   }
 
   // a kind's program waited for and its samplers set, or null where its context is lost
@@ -3547,7 +3647,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return { p, u };
   }
 
-  const progIdx = (kind) => (kind >= 0 && hasOwnProg(kind) ? kind : MB_KINDS);
+  const progIdx = (kind) => (kind >= 0 && (hasOwnProg(kind) || isLiquidSpecKind(kind)) ? kind : MB_KINDS);
   // (one started adopted, else compiled now; null where the context is lost)
   function getProg(kind) {
     const idx = progIdx(kind);
@@ -3671,16 +3771,18 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
 
   // Starts every kind, post-blur mode and adaptive program frame `n` draws with that is neither linked nor pending,
-  // and returns the list of pending program handles this frame still needs (for non-blocking COMPLETION_STATUS_KHR).
-  // Cached per f32Gen so repeated polls, adaptive settle ticks, and multi-part dirty draws are O(1).
+  // and returns the list of pending program handles this frame still needs (for non-blocking async polling).
+  // Cached per (f32Gen, rtScale) so repeated polls, adaptive settle ticks, and multi-part dirty draws are O(1).
   function startNeeded(n) {
     if (n <= 0) return [];
+    const sc = rtScale();
     if (progsAll && progRect && progFlat && (!veil.pending || veil.prog)) {
       startNeededGen = f32Gen;
+      startNeededScale = sc;
       startNeededPending = [];
       return startNeededPending;
     }
-    if (startNeededGen === f32Gen) {
+    if (startNeededGen === f32Gen && startNeededScale === sc) {
       if (startNeededPending.length) {
         let j = 0;
         for (let i = 0; i < startNeededPending.length; i++) {
@@ -3727,7 +3829,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (!seenAdPeak) { seenAdPeak = true; track(pendingAdPeak); }
       }
     };
-    const sc = rtScale();
     for (let i = 0; i < n; i++) {
       const o = i * INST;
       const kind = Math.round(f32[o + 5]);
@@ -3760,7 +3861,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       } else if (kind === 15) {
         start(4);
       } else if (tid < 0) {
-        start(kind === 6 ? (f32[o + 23] > 0 ? 6 : MB_KIND_LIQUID_SINGLE) : kind);
+        start(kind === 6 ? liquidKindFor(o) : kind);
         if (kind === 5 || kind === 6) {
           const bp = glassBlurPlan(o, kind, sc);
           if (bp.isDual) {
@@ -3822,18 +3923,88 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (!missing) progsAll = true;
     }
     startNeededGen = f32Gen;
+    startNeededScale = sc;
     startNeededPending = needed;
     return needed;
   }
 
-  // Parallel off-thread compilation (async frame wait and paced idle prewarm) is used only where the driver exposes
-  // KHR_parallel_shader_compile, and never in deterministic test/screenshot/render capture modes.
+  const hasParallelExt = () => !!(extParallel && typeof extParallel.COMPLETION_STATUS_KHR === 'number');
+  const hasFenceSync = () => !!(gl && typeof gl.fenceSync === 'function' && typeof gl.getSyncParameter === 'function' &&
+    gl.SYNC_GPU_COMMANDS_COMPLETE === 0x9117 && gl.SYNC_STATUS === 0x9114 &&
+    gl.UNSIGNALED === 0x9118 && gl.SIGNALED === 0x9119);
+  // Attach one shared WebGL2 fenceSync to any unfenced pending programs when KHR_parallel_shader_compile is absent
+  // (e.g. Safari/WebKit, Firefox, software SwiftShader), so link completion is polled non-blockingly across rAF/timers.
+  function attachFence(pends) {
+    if (hasParallelExt() || !hasFenceSync() || !pends || !pends.length) return;
+    let unfenced = null;
+    for (let i = 0; i < pends.length; i++) {
+      const p = pends[i];
+      if (p && !p.done && !p.fence) {
+        if (!unfenced) unfenced = [];
+        unfenced.push(p);
+      }
+    }
+    if (!unfenced) return;
+    let sync = null;
+    try {
+      sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (sync && typeof gl.flush === 'function') gl.flush();
+    } catch (e) { sync = null; }
+    const f = sync ? { sync, signaled: false } : { sync: null, signaled: true };
+    if (sync) pendingFences.push(f);
+    for (let i = 0; i < unfenced.length; i++) unfenced[i].fence = f;
+  }
+  function isPendReady(pend) {
+    if (!pend || pend.done) return true;
+    if (hasParallelExt()) {
+      return !!gl.getProgramParameter(pend.p, extParallel.COMPLETION_STATUS_KHR);
+    }
+    const f = pend.fence;
+    if (!f || f.signaled) return true;
+    if (!f.sync) { f.signaled = true; return true; }
+    const st = gl.getSyncParameter(f.sync, gl.SYNC_STATUS);
+    if (st !== gl.UNSIGNALED) {
+      if (typeof gl.deleteSync === 'function') {
+        try { gl.deleteSync(f.sync); } catch (e) { /* context gone */ }
+      }
+      f.sync = null;
+      f.signaled = true;
+      const idx = pendingFences.indexOf(f);
+      if (idx >= 0) pendingFences.splice(idx, 1);
+      return true;
+    }
+    return false;
+  }
+
+  // Adopt all ready pending programs for the upcoming frame BEFORE the first draw/blit call,
+  // so gl.getProgramParameter(LINK_STATUS) never forces a mid-frame GPU pipeline stall behind earlier draw calls.
+  function adoptPending(list) {
+    if (!list || !list.length) return;
+    for (let i = 0; i < list.length; i++) {
+      const pend = list[i];
+      if (!pend || pend.done) continue;
+      if (pend.kind !== undefined) getProg(pend.kind === MB_KINDS ? -1 : pend.kind);
+      else if (pend.postMode !== undefined) getPostMode(pend.postMode);
+      else if (pend.label === 'rect') ensureProgRect();
+      else if (pend.label === 'flat') ensureProgFlat();
+      else if (pend.label === 'adaptive') ensureAdProg();
+      else if (pend.label === 'ad_peak') ensureAdPeakProg();
+      else if (pend.label === 'veil') ensureVeilProg();
+    }
+  }
+
+  // Speculative idle prewarm requires genuine driver parallel compilation (KHR_parallel_shader_compile) so browsers
+  // without it (Safari/WebKit, Firefox, software SwiftShader) never queue unused shaders ahead of interactive frames.
+  // Frame-needed async deferral (canAsyncShaders) also uses core WebGL2 fenceSync when KHR_parallel_shader_compile
+  // is absent, avoiding synchronous main-thread stalls for shaders the frame must already compile.
   function canPrewarm() {
-    return !!(extParallel && typeof extParallel.COMPLETION_STATUS_KHR === 'number' &&
+    return !!(hasParallelExt() &&
       shotAt < 0 && !globalThis.__mbrender && !(typeof navigator !== 'undefined' && navigator.webdriver));
   }
   function canAsyncShaders() {
-    return canPrewarm() && !rendering && refFrameName === null;
+    return !!((hasParallelExt() || hasFenceSync()) &&
+      shotAt < 0 && !globalThis.__mbrender && !(typeof navigator !== 'undefined' && navigator.webdriver) &&
+      !rendering && refFrameName === null);
   }
 
   function scheduleShaderWait(wid, gen) {
@@ -3847,6 +4018,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         shaderWaitRaf = 0;
         if (!gl || glGen !== gen || !lastKept || (gl.isContextLost && gl.isContextLost())) {
           shaderWaitStart = 0;
+          shaderWaitReadyCount = 0;
           return;
         }
         if (presentCached(true)) schedulePrewarm();
@@ -3879,8 +4051,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
 
   // Paced idle prewarm: strictly at most one program in flight at a time, yielding while the app is actively presenting
-  // frames, polling non-blocking COMPLETION_STATUS_KHR with backoff until completion, then waiting a cooldown gap and
-  // an idle slice (requestIdleCallback when available) before starting the next shader.
+  // frames, polling non-blocking completion (COMPLETION_STATUS_KHR or WebGL2 fenceSync) with backoff until completion,
+  // then waiting a cooldown gap and an idle slice (requestIdleCallback when available) before starting the next shader.
   function stepPrewarm(wid, gen) {
     if (!gl || glGen !== gen || !canPrewarm() || (gl.isContextLost && gl.isContextLost())) {
       cancelPrewarm();
@@ -3897,7 +4069,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (pend && pend === prewarmInFlight.pend && !pend.done) {
         let done = false;
         try {
-          done = !!gl.getProgramParameter(pend.p, extParallel.COMPLETION_STATUS_KHR);
+          done = isPendReady(pend);
         } catch (e) {
           cancelPrewarm();
           return;
@@ -3906,6 +4078,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           if (++prewarmPolls >= PREWARM_MAX_POLLS) {
             prewarmInFlight = null;
             prewarmPolls = 0;
+            if (prewarmCursor < PREWARM_PLAN.length) {
+              prewarmNeedIdle = typeof requestIdleCallback === 'function';
+              armPrewarmStep(wid, gen, PREWARM_GAP_MS);
+            }
             return;
           }
           armPrewarmStep(wid, gen, prewarmPolls >= PREWARM_POLL_BACKOFF_AT ? PREWARM_POLL_SLOW_MS : PREWARM_POLL_MS);
@@ -6373,6 +6549,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     } finally {
       f32 = savedF32;
       startNeededGen = -1;
+      startNeededScale = 0;
       target = savedTarget;
       adMode = savedAdMode;
       uploadedFor = -1;
@@ -7129,18 +7306,20 @@ void main() {
         ? typeof requestAnimationFrame === 'function'
         : !!(wins[winActive] && !wins[winActive].closed && typeof wins[winActive].win.requestAnimationFrame === 'function');
       if (hasRaf) {
+        attachFence(pendingProgsForFrame);
         const now = typeof performance !== 'undefined' && performance.now ? performance.now() : 0;
-        const timedOut = shaderWaitStart > 0 && now > shaderWaitStart && (now - shaderWaitStart >= SHADER_WAIT_MAX_MS);
-        if (!timedOut) {
-          let ready = true;
-          for (let i = 0; i < pendingProgsForFrame.length; i++) {
-            if (!gl.getProgramParameter(pendingProgsForFrame[i].p, extParallel.COMPLETION_STATUS_KHR)) {
-              ready = false;
-              break;
-            }
+        let readyCount = 0;
+        for (let i = 0; i < pendingProgsForFrame.length; i++) {
+          if (isPendReady(pendingProgsForFrame[i])) readyCount++;
+        }
+        if (readyCount < pendingProgsForFrame.length) {
+          if (!shaderWaitStart || readyCount > shaderWaitReadyCount) {
+            shaderWaitStart = now;
+            shaderWaitReadyCount = readyCount;
           }
-          if (!ready) {
-            if (!shaderWaitStart) shaderWaitStart = now;
+          const waitLimit = hasParallelExt() ? SHADER_WAIT_MAX_MS : SHADER_WAIT_FENCE_MAX_MS;
+          const timedOut = shaderWaitStart > 0 && now > shaderWaitStart && (now - shaderWaitStart >= waitLimit);
+          if (!timedOut) {
             shaderDeferred = true;
             dirtyWhole = true;
             scheduleShaderWait(winActive, glGen);
@@ -7151,6 +7330,8 @@ void main() {
     }
     cancelShaderWait();
     shaderWaitStart = 0;
+    shaderWaitReadyCount = 0;
+    adoptPending(pendingProgsForFrame);
     computeDonorPlan(n, canvas.width / dpr, canvas.height / dpr, dpr);
     donorPlanReady = true;
     const whole = !dirtyTold || dirtyWhole || missing || shaderDeferred;
@@ -7691,11 +7872,23 @@ void main() {
         }
         if (shows) {
           if (bstack.length === 0) adAdvanceCurMask(start, end, ggb, adFrameSerial, newCapture);
-          // merged liquid (merge > 0): the group as one shape, drawn once; unmerged liquid and frosted: each instance
+          // merged liquid (merge > 0): the group as one shape, drawn once; unmerged liquid: split by specialized kind
           const mergedLiquid = kind === 6 && f32[start * INST + 23] > 0;
-          const gkind = kind === 6 ? (mergedLiquid ? 6 : MB_KIND_LIQUID_SINGLE) : (hasOwnProg(kind) ? kind : -1);
-          useProg(gkind);
-          drawRun(start, mergedLiquid ? 1 : end - start);
+          if (kind === 6 && !mergedLiquid) {
+            let rs = start;
+            while (rs < end) {
+              const gk = liquidKindFor(rs * INST);
+              let re = rs + 1;
+              while (re < end && liquidKindFor(re * INST) === gk) re++;
+              useProg(gk);
+              drawRun(rs, re - rs);
+              rs = re;
+            }
+          } else {
+            const gkind = kind === 6 ? 6 : (hasOwnProg(kind) ? kind : -1);
+            useProg(gkind);
+            drawRun(start, mergedLiquid ? 1 : end - start);
+          }
         }
         start = end;
         continue;
@@ -12022,7 +12215,7 @@ void main() {
   function winSave(s) {
     Object.assign(s, {
       canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, ADU, ADPU,
-      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededPending, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
+      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
@@ -12033,7 +12226,7 @@ void main() {
   function winLoad(s) {
     ({
       canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, ADU, ADPU,
-      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededPending, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
+      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
@@ -12266,6 +12459,7 @@ void main() {
         for (const pend of s.pendingProgs || []) dropPending(pend, sg);
         for (const pend of s.pendingPostProgs || []) dropPending(pend, sg);
         // (and what was started and not yet drawn with, where it closes before a frame took them)
+        dropPendingFences(s.pendingFences, sg);
         for (const pend of [s.pendingFlat, s.pendingRect, s.pendingAd, s.pendingAdPeak]) dropPending(pend, sg);
         if (s.pvs) sg.deleteShader(s.pvs);
         if (s.progFlat) sg.deleteProgram(s.progFlat);
@@ -12289,7 +12483,7 @@ void main() {
     Object.assign(s, {
       gl: null, vs: null, vsAd: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null, ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null,
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
-      glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededPending: [], pendingProgs: new Array(MB_KINDS + 1).fill(null),
+      glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(MB_KINDS + 1).fill(null),
       progGen: 0, progNow: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, segsTex: null, segsHad: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
@@ -12412,7 +12606,7 @@ void main() {
       texs: new Map(),
       canvas: ccanvas, gl: null, vs: null, vsAd: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null,
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
-      glGen: 0, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededPending: [], pendingProgs: new Array(MB_KINDS + 1).fill(null),
+      glGen: 0, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(MB_KINDS + 1).fill(null),
       ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, progGen: 0, progNow: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, ta: cta, pw: cpw,
       U: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
       sizeDirty: true, sizeObserver: null,
