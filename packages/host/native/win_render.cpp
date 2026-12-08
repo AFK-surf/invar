@@ -5699,7 +5699,12 @@ static bool is_backdrop_stream(int tex) {
 // scene coordinates, UVs and clips while addressing this capture's slice of the canvas.
 static void draw_capture_streams(const float *f, int first, int end, const Grab *m, int pw, int ph) {
   main_state(lv[0].rt, pw, ph);
-  D3D11_VIEWPORT vp = {-(float)m->px0, -(float)m->py0, (float)pw, (float)ph, 0, 1};
+  const float sc = (float)vscale;
+  D3D11_VIEWPORT vp = {0, 0, (float)m->w, (float)m->h, 0, 1};
+  struct { float vp[2], scale, inv_atlas, origin[2], padding[2]; } u = {
+    {(float)m->w / sc, (float)m->h / sc}, sc, 1.0f / (float)mb_atlas_size,
+    {(float)m->px0 / sc, (float)m->py0 / sc}, {(float)mb_atlas_size, 0}};
+  ctx->UpdateSubresource(ubuf, 0, NULL, &u, 0, 0);
   D3D11_RECT slice = {0, 0, m->w, m->h};
   ctx->RSSetViewports(1, &vp);
   ctx->RSSetState(raster_cut);
@@ -5717,6 +5722,9 @@ static void draw_capture_streams(const float *f, int first, int end, const Grab 
   ID3D11ShaderResourceView *none = NULL;
   ctx->PSSetShaderResources(1, 1, &none);
   ctx->OMSetRenderTargets(0, NULL, NULL);
+  u.vp[0] = (float)vw; u.vp[1] = (float)vh;
+  u.origin[0] = u.origin[1] = 0;
+  ctx->UpdateSubresource(ubuf, 0, NULL, &u, 0, 0);
 }
 
 // Copy the target, composite stream inputs and blur the result in private GPU textures.

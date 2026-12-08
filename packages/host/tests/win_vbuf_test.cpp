@@ -1396,7 +1396,7 @@ static void test_stream_hole_glass_blur(void) {
   glass_free();
   // A capture-only donor overlapping an already painted sibling is visible
   // through the glass. Outside the glass the sibling and the canvas both survive.
-  test_stream_hooks[0] = {0, 1, red_srv, 1ULL};
+  test_stream_hooks[0] = {0, 1, split_rb_srv, 1ULL};
   test_stream_hook_n = 1;
   test_backdrop_sid = 1;
   float capture_only[3 * MB_INST];
@@ -1413,7 +1413,7 @@ static void test_stream_hole_glass_blur(void) {
     const uint8_t *inside = sample + (80 * PW + 120) * 2 * 4;
     const uint8_t *sibling = sample + (80 * PW + 50) * 2 * 4;
     const uint8_t *outside = sample + (80 * PW + 170) * 2 * 4;
-    CHECK(inside[0] > 200 && inside[1] < 60);
+    CHECK(inside[2] > 150 && inside[0] < 70);
     CHECK(sibling[1] > 250 && sibling[0] < 5 && sibling[3] == 255);
     CHECK(outside[0] < 5 && outside[3] == 255);
     free(sample);
