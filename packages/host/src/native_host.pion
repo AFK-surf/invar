@@ -378,6 +378,7 @@ pub fn install() -> Unit {
   hostapi::set_tilt_hooks(tilt_start, tilt_stop, tilt_poll)
   hostapi::set_window_overlay_hooks(screen_work_area, window_set_level)
   hostapi::set_desktop_system_hooks(set_dock_visible, permission_status, permission_request, permission_open_settings)
+  hostapi::set_browser_cookie_hooks(browser_set_cookies)
   hostapi::set_native_wake(wake_now_ptr())
 }
 

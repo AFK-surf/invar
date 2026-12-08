@@ -13,12 +13,19 @@
 typedef struct _SoupSession SoupSession;
 typedef struct _SoupMessage SoupMessage;
 typedef struct _SoupMessageHeaders SoupMessageHeaders;
+typedef struct _SoupCookie SoupCookie;
 
 typedef enum {
   MB_SOUP_HEADERS_REQUEST = 0,
   MB_SOUP_HEADERS_RESPONSE = 1,
   MB_SOUP_HEADERS_MULTIPART = 2,
 } MbSoupMessageHeadersType;
+
+typedef enum {
+  MB_SOUP_SAME_SITE_NONE = 0,
+  MB_SOUP_SAME_SITE_LAX = 1,
+  MB_SOUP_SAME_SITE_STRICT = 2,
+} MbSoupSameSitePolicy;
 
 // Matches libsoup-3.0's public opaque stack iterator layout (`gpointer dummy[3]`).
 typedef struct {
@@ -40,7 +47,13 @@ enum { MB_SOUP_STATUS_OK = 200 };
   X(void, soup_message_headers_append, (SoupMessageHeaders *, const char *, const char *))                 \
   X(void, soup_message_headers_set_range, (SoupMessageHeaders *, goffset, goffset))                        \
   X(void, soup_message_headers_iter_init, (MbSoupMessageHeadersIter *, SoupMessageHeaders *))              \
-  X(gboolean, soup_message_headers_iter_next, (MbSoupMessageHeadersIter *, const char **, const char **))
+  X(gboolean, soup_message_headers_iter_next, (MbSoupMessageHeadersIter *, const char **, const char **))  \
+  X(SoupCookie *, soup_cookie_new, (const char *, const char *, const char *, const char *, int))          \
+  X(void, soup_cookie_set_secure, (SoupCookie *, gboolean))                                                \
+  X(void, soup_cookie_set_http_only, (SoupCookie *, gboolean))                                             \
+  X(void, soup_cookie_set_expires, (SoupCookie *, GDateTime *))                                            \
+  X(void, soup_cookie_set_same_site_policy, (SoupCookie *, MbSoupSameSitePolicy))                          \
+  X(void, soup_cookie_free, (SoupCookie *))
 
 #define MB_SOUP_FIELD(ret, name, args) ret(*name) args;
 typedef struct {

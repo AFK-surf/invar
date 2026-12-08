@@ -1195,6 +1195,132 @@ static void run_browser_downloads(void) {
   mb_host_view_close(quiet);
 }
 
+static NSArray<NSHTTPCookie *> *all_cookies_of(WKWebsiteDataStore *store) {
+  __block NSArray<NSHTTPCookie *> *got = nil;
+  __block BOOL done = NO;
+  [store.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cs) {
+    got = [cs copy];
+    done = YES;
+  }];
+  NSDate *end = [NSDate dateWithTimeIntervalSinceNow:5];
+  while (!done && [end timeIntervalSinceNow] > 0) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+  return got ?: @[];
+}
+
+static void run_browser_set_cookies(void) {
+  // 1. Pre-open injection into ephemeral partition "cookie-inj" with Secure, HttpOnly, Strict, and future expiry.
+  NSString *json1 = @"[{\"name\":\"sid\",\"value\":\"v1\",\"domain\":\"example.invalid\",\"path\":\"/app\","
+                    @"\"secure\":true,\"httpOnly\":true,\"expires\":1900000000,\"sameSite\":\"strict\"},"
+                    @"{\"name\":\"prefs\",\"value\":\"dark\",\"domain\":\"example.invalid\",\"path\":\"/\","
+                    @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"}]";
+  CHECK(mb_host_browser_set_cookies(u16(@"cookie-inj"), 0, u16(json1)) == 1);
+
+  int32_t b1 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"cookie-inj\"}"));
+  int32_t b2 = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"cookie-other\"}"));
+  CHECK(b1 > 0 && b2 > 0);
+  WKWebsiteDataStore *s1 = views[@(b1)].web.configuration.websiteDataStore;
+  WKWebsiteDataStore *s2 = views[@(b2)].web.configuration.websiteDataStore;
+  NSArray<NSHTTPCookie *> *c1 = nil;
+  for (int i = 0; i < 100; i++) {
+    c1 = all_cookies_of(s1);
+    if (c1.count >= 2) break;
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  }
+  CHECK(c1.count == 2);
+  CHECK(all_cookies_of(s2).count == 0);
+  BOOL sawSid = NO, sawPrefs = NO;
+  for (NSHTTPCookie *c in c1) {
+    if ([c.name isEqualToString:@"sid"]) {
+      sawSid = [c.value isEqualToString:@"v1"] && [c.domain isEqualToString:@"example.invalid"] &&
+               [c.path isEqualToString:@"/app"] && c.isSecure && c.isHTTPOnly && c.expiresDate != nil;
+      if (@available(macOS 10.15, *)) sawSid = sawSid && [c.sameSitePolicy isEqualToString:NSHTTPCookieSameSiteStrict];
+    } else if ([c.name isEqualToString:@"prefs"]) {
+      sawPrefs = [c.value isEqualToString:@"dark"] && !c.isSecure && !c.isHTTPOnly && c.expiresDate == nil;
+    }
+  }
+  CHECK(sawSid && sawPrefs);
+
+  // 2. Live update while browser is open replaces cookie value.
+  NSString *json2 = @"[{\"name\":\"sid\",\"value\":\"v2\",\"domain\":\"example.invalid\",\"path\":\"/app\","
+                    @"\"secure\":true,\"httpOnly\":true,\"sameSite\":\"strict\"}]";
+  CHECK(mb_host_browser_set_cookies(u16(@"cookie-inj"), 0, u16(json2)) == 1);
+  BOOL updated = NO;
+  for (int i = 0; i < 100 && !updated; i++) {
+    for (NSHTTPCookie *c in all_cookies_of(s1)) {
+      if ([c.name isEqualToString:@"sid"] && [c.value isEqualToString:@"v2"]) updated = YES;
+    }
+    if (!updated) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  }
+  CHECK(updated);
+
+  // 3. Server-side deletion/logout is never resurrected when a second browser opens in the same partition.
+  NSHTTPCookie *sidCookie = nil;
+  for (NSHTTPCookie *c in all_cookies_of(s1)) {
+    if ([c.name isEqualToString:@"sid"]) sidCookie = c;
+  }
+  CHECK(sidCookie != nil);
+  __block BOOL deleted = NO;
+  [s1.httpCookieStore deleteCookie:sidCookie completionHandler:^{ deleted = YES; }];
+  for (int i = 0; i < 100 && !deleted; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  CHECK(deleted);
+  int32_t b1b = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"partition\":\"cookie-inj\"}"));
+  CHECK(b1b > 0);
+  WKWebsiteDataStore *s1b = views[@(b1b)].web.configuration.websiteDataStore;
+  CHECK(s1b == s1);
+  BOOL sidResurrected = NO;
+  for (NSHTTPCookie *c in all_cookies_of(s1b)) {
+    if ([c.name isEqualToString:@"sid"]) sidResurrected = YES;
+  }
+  CHECK(!sidResurrected);
+  mb_host_view_close(b1b);
+
+  // 4. Fail-closed validation rejects bad partition, bad JSON, out-of-range expires, empty sameSite, and SameSite=None without Secure.
+  CHECK(mb_host_browser_set_cookies(u16(@"bad\npart"), 0, u16(json2)) == 0);
+  CHECK(mb_host_browser_set_cookies(u16(@"cookie-inj"), 0, u16(@"not-json")) == 0);
+  NSString *badExp = @"[{\"name\":\"sid\",\"value\":\"v\",\"domain\":\"example.invalid\",\"path\":\"/\",\"expires\":1e20}]";
+  CHECK(mb_host_browser_set_cookies(u16(@"cookie-other"), 0, u16(badExp)) == 0);
+  NSString *badSS = @"[{\"name\":\"sid\",\"value\":\"v\",\"domain\":\"example.invalid\",\"path\":\"/\",\"sameSite\":\"\"}]";
+  CHECK(mb_host_browser_set_cookies(u16(@"cookie-other"), 0, u16(badSS)) == 0);
+  NSString *nullSS = @"[{\"name\":\"sid\",\"value\":\"v\",\"domain\":\"example.invalid\",\"path\":\"/\",\"sameSite\":null}]";
+  CHECK(mb_host_browser_set_cookies(u16(@"cookie-other"), 0, u16(nullSS)) == 0);
+  NSString *badPartial = @"[{\"name\":\"good\",\"value\":\"1\",\"domain\":\"example.invalid\",\"path\":\"/\"},"
+                         @"{\"name\":\"bad\",\"value\":\"2\",\"domain\":\"example.invalid\",\"path\":\"/\","
+                         @"\"secure\":false,\"sameSite\":\"none\"}]";
+  CHECK(mb_host_browser_set_cookies(u16(@"cookie-other"), 0, u16(badPartial)) == 0);
+  CHECK(all_cookies_of(s2).count == 0);
+
+  // 5. browser_drop_partition wipes injected cookies cleanly.
+  mb_host_browser_drop_partition(u16(@"cookie-inj"));
+  int left = (int)all_cookies_of(s1).count;
+  for (int i = 0; i < 200 && left > 0; i++) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+    left = (int)all_cookies_of(s1).count;
+  }
+  CHECK(left == 0);
+  mb_host_view_close(b1);
+  mb_host_view_close(b2);
+
+  // 6. Persistent partition pre-open injection + non-resurrection after delete + clean drop.
+  NSString *ppart = [NSString stringWithFormat:@"cookie-persist-%d", (int)getpid()];
+  NSString *pjson = @"[{\"name\":\"psid\",\"value\":\"pv1\",\"domain\":\"example.invalid\",\"path\":\"/\","
+                    @"\"secure\":true,\"httpOnly\":true,\"sameSite\":\"lax\"}]";
+  CHECK(mb_host_browser_set_cookies(u16(ppart), 1, u16(pjson)) == 1);
+  NSString *parg = [NSString stringWithFormat:@"https://example.invalid/\n{\"partition\":\"%@\",\"persistent\":true}", ppart];
+  int32_t pb = mb_host_view_open(5, u16(parg));
+  CHECK(pb > 0);
+  WKWebsiteDataStore *ps = views[@(pb)].web.configuration.websiteDataStore;
+  BOOL sawPsid = NO;
+  for (int i = 0; i < 100 && !sawPsid; i++) {
+    for (NSHTTPCookie *c in all_cookies_of(ps)) {
+      if ([c.name isEqualToString:@"psid"] && [c.value isEqualToString:@"pv1"]) sawPsid = YES;
+    }
+    if (!sawPsid) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  }
+  CHECK(sawPsid);
+  mb_host_browser_drop_partition(u16(ppart));
+  mb_host_view_close(pb);
+}
+
 int main(void) {
   @autoreleasepool {
     // (the views' own lines, vlog's on stdout, kept out of the check's)
@@ -1207,6 +1333,7 @@ int main(void) {
     run_browser_partitions();
     run_browser_more();
     run_browser_downloads();
+    run_browser_set_cookies();
     fflush(stdout);
     dup2(out, 1);
     close(out);

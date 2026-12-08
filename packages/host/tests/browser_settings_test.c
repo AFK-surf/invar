@@ -8,6 +8,9 @@
 #include "url_parts.h"
 #include "browser_settings.h"
 #include "download_guard.h"
+#ifdef __cplusplus
+#include "win_cookie_buf.h"
+#endif
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -295,6 +298,59 @@ int main(void) {
     CHECK(mb_download_url_ok("https://meet.example./call"));
     CHECK(mb_download_url_ok("https://meet.example/call"));
   }
+#ifdef __cplusplus
+  // Windows WebView2 cookie buffer & flush policy state machine (win_cookie_buf.h)
+  {
+    MbWinCookieStore st;
+    MbWinCookie c1{L"sid", L"v1", L"example.invalid", L"/", true, true, 0.0, 2};
+    MbWinCookie c2{L"sid", L"v2", L"example.invalid", L"/", true, true, 0.0, 3};
+
+    // 1. Persistent partition: pre-open -> first view APPLY_ERASE -> logout -> second view NONE (never resurrects).
+    st.record_set(true, "acct", false, {c1});
+    MbWinCookieView pv1{true, "acct", 0, true};
+    MbWinCookieView pv2{true, "acct", 0, true};
+    CHECK(st.plan_flush(pv1, 0, {}) == MB_WIN_COOKIE_FLUSH_APPLY_ERASE);
+    st.finish_flush(true, "acct", MB_WIN_COOKIE_FLUSH_APPLY_ERASE);
+    CHECK(st.plan_flush(pv2, 0, {pv1}) == MB_WIN_COOKIE_FLUSH_NONE);
+    CHECK(st.plan_flush(pv2, 0, {}) == MB_WIN_COOKIE_FLUSH_NONE);
+
+    // 2. Persistent concurrent open: pre-open -> v1 ready -> v2 opens with sibling v1 alive -> DROP_BUCKET.
+    st.record_set(true, "acct", false, {c1});
+    CHECK(st.plan_flush(pv2, 0, {pv1}) == MB_WIN_COOKIE_FLUSH_DROP_BUCKET);
+    st.finish_flush(true, "acct", MB_WIN_COOKIE_FLUSH_DROP_BUCKET);
+    CHECK(st.pending.find("p:acct") == st.pending.end());
+
+    // 3. Persistent live set drops any pending bucket.
+    st.record_set(true, "acct", false, {c1});
+    st.record_set(true, "acct", true, {c2});
+    CHECK(st.pending.find("p:acct") == st.pending.end());
+
+    // 4. Ephemeral partition: pre-open -> v1 APPLY_KEEP -> v2 while v1 alive NONE (no overwrite) ->
+    //    close all -> v3 APPLY_KEEP (re-seeds recreated InPrivate profile).
+    st.record_set(false, "ep", false, {c1});
+    MbWinCookieView ev1{false, "ep", 1, true};
+    MbWinCookieView ev2{false, "ep", 1, true};
+    MbWinCookieView ev3{false, "ep", 1, true};
+    CHECK(st.plan_flush(ev1, 1, {}) == MB_WIN_COOKIE_FLUSH_APPLY_KEEP);
+    st.finish_flush(false, "ep", MB_WIN_COOKIE_FLUSH_APPLY_KEEP);
+    CHECK(st.plan_flush(ev2, 1, {ev1}) == MB_WIN_COOKIE_FLUSH_NONE);
+    CHECK(st.plan_flush(ev3, 1, {}) == MB_WIN_COOKIE_FLUSH_APPLY_KEEP);
+
+    // 5. Ephemeral live set upserts into bucket so close-all + reopen gets latest injected value.
+    st.record_set(false, "ep", true, {c2});
+    CHECK(st.pending["e:ep"].size() == 1 && st.pending["e:ep"][0].value == L"v2");
+
+    // 6. Drop clears both buckets; stale pre-drop view (gen 1) never consumes post-drop (gen 2) bucket;
+    //    new view (gen 2) ignores surviving old-gen sibling (gen 1) and applies fresh cookies.
+    st.drop_partition("ep");
+    CHECK(st.pending.find("e:ep") == st.pending.end());
+    st.record_set(false, "ep", false, {c1});
+    MbWinCookieView stale_v{false, "ep", 1, true};
+    MbWinCookieView fresh_v{false, "ep", 2, true};
+    CHECK(st.plan_flush(stale_v, 2, {}) == MB_WIN_COOKIE_FLUSH_NONE);
+    CHECK(st.plan_flush(fresh_v, 2, {stale_v}) == MB_WIN_COOKIE_FLUSH_APPLY_KEEP);
+  }
+#endif
   if (failed) return 1;
   printf("browser_settings_test: ok\n");
   return 0;

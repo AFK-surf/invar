@@ -440,6 +440,10 @@ _Static_assert((int)MB_SOUP_HEADERS_REQUEST == (int)SOUP_MESSAGE_HEADERS_REQUEST
 _Static_assert((int)MB_SOUP_HEADERS_RESPONSE == (int)SOUP_MESSAGE_HEADERS_RESPONSE, "RESPONSE enum mismatch");
 _Static_assert((int)MB_SOUP_HEADERS_MULTIPART == (int)SOUP_MESSAGE_HEADERS_MULTIPART, "MULTIPART enum mismatch");
 _Static_assert((int)MB_SOUP_STATUS_OK == (int)SOUP_STATUS_OK, "STATUS_OK mismatch");
+_Static_assert(sizeof(MbSoupSameSitePolicy) == sizeof(SoupSameSitePolicy), "same-site size mismatch");
+_Static_assert((int)MB_SOUP_SAME_SITE_NONE == (int)SOUP_SAME_SITE_POLICY_NONE, "SAME_SITE_NONE mismatch");
+_Static_assert((int)MB_SOUP_SAME_SITE_LAX == (int)SOUP_SAME_SITE_POLICY_LAX, "SAME_SITE_LAX mismatch");
+_Static_assert((int)MB_SOUP_SAME_SITE_STRICT == (int)SOUP_SAME_SITE_POLICY_STRICT, "SAME_SITE_STRICT mismatch");
 void invar_soup_abi_check(void) {
   MbSoupApi a;
   a.soup_session_new = soup_session_new;
@@ -451,11 +455,17 @@ void invar_soup_abi_check(void) {
   a.soup_message_headers_unref = soup_message_headers_unref;
   a.soup_message_headers_append = soup_message_headers_append;
   a.soup_message_headers_set_range = soup_message_headers_set_range;
+  a.soup_cookie_new = soup_cookie_new;
+  a.soup_cookie_set_secure = soup_cookie_set_secure;
+  a.soup_cookie_set_http_only = soup_cookie_set_http_only;
+  a.soup_cookie_set_expires = soup_cookie_set_expires;
+  a.soup_cookie_free = soup_cookie_free;
   SoupStatus (*fn_status)(SoupMessage *) = soup_message_get_status;
   SoupMessageHeaders *(*fn_hdrs_new)(SoupMessageHeadersType) = soup_message_headers_new;
   void (*fn_iter_init)(SoupMessageHeadersIter *, SoupMessageHeaders *) = soup_message_headers_iter_init;
   gboolean (*fn_iter_next)(SoupMessageHeadersIter *, const char **, const char **) = soup_message_headers_iter_next;
-  (void)a; (void)fn_status; (void)fn_hdrs_new; (void)fn_iter_init; (void)fn_iter_next;
+  void (*fn_same_site)(SoupCookie *, SoupSameSitePolicy) = soup_cookie_set_same_site_policy;
+  (void)a; (void)fn_status; (void)fn_hdrs_new; (void)fn_iter_init; (void)fn_iter_next; (void)fn_same_site;
 }
 EOF
   fi

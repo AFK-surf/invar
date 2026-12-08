@@ -332,3 +332,20 @@ test "desktop dock visibility and system permissions through Tester" {
   debug_assert(t.find("perm:other:2") is Some(_), "regaining focus bumps reactive permission_revision")
   t.dispose()
 }
+
+test "browser_set_cookies through Tester" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.words(view::Live::Is("cookies"))
+  })
+  let c = hostapi::BrowserCookie::new("session", "xyz", "example.com")
+  debug_assert(browser_set_cookies("acct-a", [c], persistent=true), "valid cookie injection returns true")
+  debug_assert(!browser_set_cookies("bad\npart", [c]), "invalid partition rejected")
+  let mut saw_cookie_log = false
+  for entry in t.fake.lifecycle_log {
+    if entry.starts_with("browser_set_cookies:acct-a:1:") && entry.contains("\"name\":\"session\"") {
+      saw_cookie_log = true
+    }
+  }
+  debug_assert(saw_cookie_log, "FakeHost logged browser_set_cookies call")
+  t.dispose()
+}
