@@ -7508,11 +7508,20 @@ void main() {
     curW = tw; curH = th; curScale = sc;
     gl.bindFramebuffer(gl.FRAMEBUFFER, target);
     gl.viewport(0, 0, tw, th);
-    if (!part) {
+    if (part) {
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(cut[0], cut[1], cut[2], cut[3]);
+    } else {
       gl.disable(gl.SCISSOR_TEST);
-      gl.clearColor(r, g, b, clearA);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      if (n === 0) return;
+    }
+    gl.clearColor(r, g, b, clearA);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (n === 0) {
+      if (part) {
+        gl.disable(gl.SCISSOR_TEST);
+        cutOn = false;
+      }
+      return;
     }
     // (what the frame draws with and is not linked yet, started side by side before any is waited for)
     startNeeded(n);
@@ -7524,11 +7533,6 @@ void main() {
     gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
     if (uploadedFor !== n) frameUpload(n);
     mainState();
-    if (part) {
-      gl.disable(gl.BLEND);
-      drawRun(n, 1);
-      gl.enable(gl.BLEND);
-    }
     let pieces = n;
     while (pieces > 0 && Math.round(f32[(pieces - 1) * INST + 5]) === 12) pieces--;
     // (the frame's donors: presentCached's, else now)

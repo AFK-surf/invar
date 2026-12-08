@@ -490,3 +490,41 @@ test('cross-pane clipped progressive glass does not re-blur when adjacent pane s
     h6.H.layerDestroy(99);
   }
 });
+
+test('partial redraw clears the scissored dirty rect with gl.clear rather than drawing with a stale program', () => {
+  const W = 400, Hh = 300;
+  const f = { buf: new Float64Array(2 * INST), n: 2 };
+  const bg = inst(0, 0, W, Hh, 0);
+  bg[8] = 18 / 255; bg[9] = 24 / 255; bg[10] = 26 / 255; bg[11] = 1;
+  const glyph = inst(200, 180, 16, 16, 7);
+  glyph[8] = 1; glyph[9] = 1; glyph[10] = 1; glyph[11] = 1;
+  f.buf.set(bg, 0);
+  f.buf.set(glyph, INST);
+  const { H, gl } = makeHost({ w: W, h: Hh, dpr: 1, shadow: true });
+  // Whole baseline, then first dirty frame builds cv
+  H.present(f.buf, f.n, 18 / 255, 24 / 255, 26 / 255);
+  H.renderDirty(0, 150, W, 150);
+  H.present(f.buf, f.n, 18 / 255, 24 / 255, 26 / 255);
+  // Second dirty frame takes the partial redraw path into cv
+  gl.reset();
+  gl.recording(true);
+  H.renderDirty(0, 150, W, 150);
+  H.present(f.buf, f.n, 18 / 255, 24 / 255, 26 / 255);
+  // No draw call may occur before useProgram is called in the partial pass, and a scissored clear must precede draws
+  const firstDrawIdx = gl.ops.findIndex((o) => o[0] === 'drawArraysInstanced' || o[0] === 'drawArrays');
+  const firstUseProgIdx = gl.ops.findIndex((o) => o[0] === 'useProgram');
+  const firstClearIdx = gl.ops.findIndex((o) => o[0] === 'clear');
+  const firstScissorIdx = gl.ops.findIndex((o) => o[0] === 'scissor');
+  assert.ok(firstScissorIdx >= 0 && firstClearIdx > firstScissorIdx, 'partial redraw sets scissor before gl.clear');
+  assert.ok(firstDrawIdx < 0 || (firstUseProgIdx >= 0 && firstUseProgIdx < firstDrawIdx),
+    'partial redraw never invokes drawArraysInstanced before binding a shader program');
+  // Partial redraw with n=0 still clears the scissored dirty rect and disables SCISSOR_TEST before returning
+  gl.reset();
+  gl.recording(true);
+  H.renderDirty(0, 150, W, 150);
+  H.present(new Float64Array(0), 0, 18 / 255, 24 / 255, 26 / 255);
+  assert.ok(gl.ops.some((o) => o[0] === 'clear'), 'empty partial redraw still clears the dirty rect');
+  const lastEnableScissor = gl.ops.findLastIndex((o) => o[0] === 'enable' && o[1] === gl.gl.SCISSOR_TEST);
+  const lastDisableScissor = gl.ops.findLastIndex((o) => o[0] === 'disable' && o[1] === gl.gl.SCISSOR_TEST);
+  assert.ok(lastDisableScissor > lastEnableScissor, 'empty partial redraw disables SCISSOR_TEST');
+});
