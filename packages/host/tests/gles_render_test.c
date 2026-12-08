@@ -3970,46 +3970,54 @@ int main(void) {
     }
   }
 
-  // 24) bands.h mb_pieces parity for filled+bordered rects (regular border, negative-alpha cutout border, thick border)
-  //     and tailed speech bubbles (bottom-right pad_w=-1, bottom-left pad_w=-2, bordered tail, and rounded clip):
+  // 24) bands.h mb_pieces parity for filled+bordered rects (regular, translucent, negative-alpha cutout, thick)
+  //     and tailed speech bubbles (pad_w=-1/-2, bordered translucent @3x, a[4]-only fallback, ts=0.55 clamp):
   //     each must take the flat-interior path and match the non-piece reference bit-for-bit.
   {
     int f0 = failed;
     struct {
       const char *name;
-      float bw, ba, pad_w, rr, rc;
-    } cases[6] = {
-      {"regular_border", 2.0f, 0.85f, 0.0f, 18.0f, 0.0f},
-      {"cutout_border_r42", 1.0f, -1.0f, 0.0f, 42.0f, 0.0f},
-      {"thick_border", 10.0f, 1.0f, 0.0f, 20.0f, 0.0f},
-      {"tail_right_rc", 0.0f, 0.0f, -1.0f, 18.0f, 24.0f},
-      {"tail_left_border", 1.5f, 0.9f, -2.0f, 18.0f, 0.0f},
-      {"tail_right_only_a4", 0.0f, 0.0f, -1.0f, 16.0f, 0.0f},
+      float bw, ba, pad_w, rr, rc, fill_a, scale;
+      float w, h;
+      int only_a4;
+    } cases[8] = {
+      {"regular_border", 2.0f, 0.85f, 0.0f, 18.0f, 0.0f, 1.0f, 2.0f, 320.0f, 260.0f, 0},
+      {"cutout_border_r42", 1.0f, -1.0f, 0.0f, 42.0f, 0.0f, 1.0f, 2.0f, 320.0f, 260.0f, 0},
+      {"translucent_border_3x", 3.0f, 0.75f, 0.0f, 20.0f, 0.0f, 0.65f, 3.0f, 320.0f, 260.0f, 0},
+      {"thick_border", 10.0f, 1.0f, 0.0f, 20.0f, 0.0f, 1.0f, 2.0f, 320.0f, 260.0f, 0},
+      {"tail_right_rc", 0.0f, 0.0f, -1.0f, 18.0f, 24.0f, 1.0f, 2.0f, 320.0f, 260.0f, 0},
+      {"tail_left_border_3x", 1.5f, 0.9f, -2.0f, 18.0f, 0.0f, 0.72f, 3.0f, 320.0f, 260.0f, 0},
+      {"tail_right_only_a4", 0.0f, 0.0f, -1.0f, 16.0f, 0.0f, 1.0f, 2.0f, 320.0f, 260.0f, 1},
+      {"tail_ts_min_055", 0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 1.0f, 3.0f, 960.0f, 19.5f, 0},
     };
-    GLuint b_tex = 0, b_fb = 0;
-    int bw_px = 800, bh_px = 640;
-    glGenTextures(1, &b_tex);
-    glBindTexture(GL_TEXTURE_2D, b_tex);
-    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, bw_px, bh_px);
-    glGenFramebuffers(1, &b_fb);
-    glBindFramebuffer(GL_FRAMEBUFFER, b_fb);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, b_tex, 0);
     int save_fb_w = fb_w, save_fb_h = fb_h;
     double save_w = cur_w, save_h = cur_h, save_sc = cur_scale;
     GLuint save_target = target_fb;
-    fb_w = bw_px; fb_h = bh_px; cur_w = 400.0; cur_h = 320.0; cur_scale = 2.0; target_fb = b_fb;
-    size_t b_bytes = (size_t)bw_px * (size_t)bh_px * 4u;
-    MBStrip to = mb_strip(0, 0, fb_w, fb_h);
-    for (int ci = 0; ci < 6; ci++) {
+    for (int ci = 0; ci < 8; ci++) {
+      double sc = (double)cases[ci].scale;
+      double lw = cases[ci].w + 80.0;
+      double lh = cases[ci].h + 60.0;
+      int bw_px = (int)(lw * sc + 0.5), bh_px = (int)(lh * sc + 0.5);
+      GLuint b_tex = 0, b_fb = 0;
+      glGenTextures(1, &b_tex);
+      glBindTexture(GL_TEXTURE_2D, b_tex);
+      glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, bw_px, bh_px);
+      glGenFramebuffers(1, &b_fb);
+      glBindFramebuffer(GL_FRAMEBUFFER, b_fb);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, b_tex, 0);
+      fb_w = bw_px; fb_h = bh_px; cur_w = lw; cur_h = lh; cur_scale = sc; target_fb = b_fb;
+      size_t b_bytes = (size_t)bw_px * (size_t)bh_px * 4u;
+      MBStrip to = mb_strip(0, 0, fb_w, fb_h);
       float a[MB_INST], b[MB_INST];
-      rect_at(a, 30, 20, 320, 260, 0, 0.30, 0.62, 0.88, 0, cur_w, cur_h);
+      rect_at(a, 30, 20, cases[ci].w, cases[ci].h, 0, 0.30, 0.62, 0.88, 0, cur_w, cur_h);
+      a[11] = cases[ci].fill_a;
       a[4] = cases[ci].rr;
-      if (ci != 5) { a[36] = a[37] = a[38] = a[39] = cases[ci].rr; }
+      if (!cases[ci].only_a4) { a[36] = a[37] = a[38] = a[39] = cases[ci].rr; }
       a[6] = cases[ci].bw;
       a[12] = 0.15f; a[13] = 0.25f; a[14] = 0.35f; a[15] = cases[ci].ba;
       a[23] = cases[ci].pad_w;
       if (cases[ci].rc > 0.0f) {
-        a[16] = 20.0f; a[17] = 10.0f; a[18] = 380.0f; a[19] = 310.0f;
+        a[16] = 20.0f; a[17] = 10.0f; a[18] = (float)(lw - 20.0); a[19] = (float)(lh - 10.0);
         a[24] = a[25] = a[26] = a[27] = cases[ci].rc;
         a[28] = a[29] = a[30] = a[31] = 1.0f;
       }
@@ -4021,7 +4029,8 @@ int main(void) {
       CHECK(flat_n > 0);
       // Offscreen negative orc bypasses mb_pieces without affecting any viewport pixel.
       memcpy(b, a, sizeof b);
-      b[40] = 900.0f; b[41] = 900.0f; b[42] = 920.0f; b[43] = 920.0f;
+      b[40] = (float)(lw + 500.0); b[41] = (float)(lh + 500.0);
+      b[42] = (float)(lw + 520.0); b[43] = (float)(lh + 520.0);
       b[44] = b[45] = b[46] = b[47] = -4.0f;
       CHECK(mb_bands(b, 0, 1, (float)cur_scale, to, st) == -1);
       gl_present(a, 1, 0.95, 0.95, 0.96);
@@ -4031,22 +4040,23 @@ int main(void) {
       int md = max_pixel_diff(pa, pb, b_bytes);
       CHECK(md == 0);
       free(pa); free(pb);
+      glDeleteFramebuffers(1, &b_fb);
+      glDeleteTextures(1, &b_tex);
     }
     // Negative cases: hollow bordered tail bubble & bare-text adaptive kind-0 must NOT use mb_bands.
     {
       MBStrip st[MB_STRIPS];
+      MBStrip to = mb_strip(0, 0, 800, 640);
       float h[MB_INST];
-      rect_at(h, 30, 20, 320, 260, 0, 0.3, 0.6, 0.8, 0, cur_w, cur_h);
+      rect_at(h, 30, 20, 320, 260, 0, 0.3, 0.6, 0.8, 0, 400, 320);
       h[11] = 0.0f; h[6] = 1.5f; h[15] = 1.0f; h[23] = -1.0f;
-      CHECK(mb_bands(h, 0, 1, (float)cur_scale, to, st) == -1);
-      rect_at(h, 30, 20, 320, 260, 0, 0.3, 0.6, 0.8, 0, cur_w, cur_h);
+      CHECK(mb_bands(h, 0, 1, 2.0f, to, st) == -1);
+      rect_at(h, 30, 20, 320, 260, 0, 0.3, 0.6, 0.8, 0, 400, 320);
       h[21] = 60.0f; h[22] = 80.0f; h[23] = -(40.0f * 4096.0f + 20.0f);
-      CHECK(mb_bands(h, 0, 1, (float)cur_scale, to, st) == -1);
+      CHECK(mb_bands(h, 0, 1, 2.0f, to, st) == -1);
     }
     fb_w = save_fb_w; fb_h = save_fb_h; cur_w = save_w; cur_h = save_h; cur_scale = save_sc; target_fb = save_target;
     glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
-    glDeleteFramebuffers(1, &b_fb);
-    glDeleteTextures(1, &b_tex);
     CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
     if (failed == f0) {
       printf("gles_render: bands_border_and_tail_parity ok\n");

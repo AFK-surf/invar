@@ -175,7 +175,7 @@ static int mb_pieces(const float *a, float scale, MBStrip to, MBStrip out[MB_STR
       R[i] = (18.0f * ts + bw) * scale + m;
       continue;
     }
-    float r_raw = has_rr ? a[36 + i] : fmaxf(a[4], 0.0f);
+    float r_raw = (tail && !has_rr) ? fmaxf(a[4], 0.0f) : a[36 + i];
     float rr = fminf(r_raw, room);
     if (rr <= 0) {
       R[i] = 0;
@@ -290,10 +290,10 @@ static int mb_bands(const float *f, int32_t i, int32_t count, float scale, MBStr
       if (!mb_inside(a, a[13], 0, scale, &hole)) return -1;
     } else {
       // under the box drawn right after it, opaque: what it writes inside that box written over whole (alpha 1,
-      // cover 1: a clip of straight edges, no outer, nothing fading), its border as opaque, no notch
+      // cover 1: a clip of straight edges, no outer, nothing fading), its border as opaque, no notch, tail, or bare adaptive ink
       if (i + 1 >= count) return -1;
       const float *b = a + 60;
-      if ((int)(b[5] + 0.5f) != 0 || b[20] != 0 || b[11] != 1.0f || b[22] > 0) return -1;
+      if ((int)(b[5] + 0.5f) != 0 || b[20] != 0 || b[11] != 1.0f || b[22] > 0 || b[23] < 0) return -1;
       if (b[6] > 0 && b[15] != 1.0f) return -1;
       if (!mb_cut_alike(a, b)) return -1;
       for (int k = 0; k < 4; k++)

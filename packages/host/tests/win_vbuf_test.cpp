@@ -3665,6 +3665,77 @@ int main(void) {
     }
   }
 
+  // 27. bands.h mb_pieces D3D11 WARP bit-exact parity for filled+bordered rects (regular, translucent, cutout, thick)
+  //     and tailed bubbles (pad_w=-1/-2, bordered translucent @3x, a[4]-only fallback, ts=0.55 clamp).
+  {
+    struct {
+      float bw, ba, pad_w, rr, rc, fill_a, scale;
+      float w, h;
+      int only_a4;
+    } cases[8] = {
+      {2.0f, 0.85f, 0.0f, 18.0f, 0.0f, 1.0f, 2.0f, 320.0f, 260.0f, 0},
+      {1.0f, -1.0f, 0.0f, 42.0f, 0.0f, 1.0f, 2.0f, 320.0f, 260.0f, 0},
+      {3.0f, 0.75f, 0.0f, 20.0f, 0.0f, 0.65f, 3.0f, 320.0f, 260.0f, 0},
+      {10.0f, 1.0f, 0.0f, 20.0f, 0.0f, 1.0f, 2.0f, 320.0f, 260.0f, 0},
+      {0.0f, 0.0f, -1.0f, 18.0f, 24.0f, 1.0f, 2.0f, 320.0f, 260.0f, 0},
+      {1.5f, 0.9f, -2.0f, 18.0f, 0.0f, 0.72f, 3.0f, 320.0f, 260.0f, 0},
+      {0.0f, 0.0f, -1.0f, 16.0f, 0.0f, 1.0f, 2.0f, 320.0f, 260.0f, 1},
+      {0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 1.0f, 3.0f, 960.0f, 19.5f, 0},
+    };
+    int f0 = failed;
+    size_t saved_out_len = test_out_bytes_len;
+    for (int ci = 0; ci < 8; ci++) {
+      double sc = (double)cases[ci].scale;
+      double lw = (double)cases[ci].w + 80.0;
+      double lh = (double)cases[ci].h + 60.0;
+      int32_t pw = (int32_t)(lw * sc + 0.5);
+      int32_t ph = (int32_t)(lh * sc + 0.5);
+      size_t nbytes = (size_t)pw * (size_t)ph * 4u;
+      uint8_t *pa = (uint8_t *)malloc(nbytes);
+      uint8_t *pb = (uint8_t *)malloc(nbytes);
+      CHECK(pa != NULL && pb != NULL);
+      if (pa && pb) {
+        float a[MB_INST], b[MB_INST];
+        memset(a, 0, sizeof a);
+        a[0] = 30.0f; a[1] = 20.0f; a[2] = cases[ci].w; a[3] = cases[ci].h;
+        a[4] = cases[ci].rr;
+        a[5] = 0.0f;
+        a[6] = cases[ci].bw;
+        a[8] = 0.30f; a[9] = 0.62f; a[10] = 0.88f; a[11] = cases[ci].fill_a;
+        a[12] = 0.15f; a[13] = 0.25f; a[14] = 0.35f; a[15] = cases[ci].ba;
+        a[16] = 0.0f; a[17] = 0.0f; a[18] = (float)lw; a[19] = (float)lh;
+        a[23] = cases[ci].pad_w;
+        if (!cases[ci].only_a4) { a[36] = a[37] = a[38] = a[39] = cases[ci].rr; }
+        if (cases[ci].rc > 0.0f) {
+          a[16] = 20.0f; a[17] = 10.0f; a[18] = (float)(lw - 20.0); a[19] = (float)(lh - 10.0);
+          a[24] = a[25] = a[26] = a[27] = cases[ci].rc;
+          a[28] = a[29] = a[30] = a[31] = 1.0f;
+        }
+        MBStrip to = mb_strip(0, 0, pw, ph);
+        MBStrip st[MB_STRIPS];
+        int nb = mb_bands(a, 0, 1, cases[ci].scale, to, st);
+        CHECK(nb > 0);
+        int flat_n = 0;
+        for (int k = 0; k < nb; k++) if (st[k].flat) flat_n++;
+        CHECK(flat_n > 0);
+        // Offscreen negative orc bypasses mb_pieces without affecting any viewport pixel.
+        memcpy(b, a, sizeof b);
+        b[40] = (float)(lw + 500.0); b[41] = (float)(lh + 500.0);
+        b[42] = (float)(lw + 520.0); b[43] = (float)(lh + 520.0);
+        b[44] = b[45] = b[46] = b[47] = -4.0f;
+        CHECK(mb_bands(b, 0, 1, cases[ci].scale, to, st) == -1);
+        test_out_bytes_len = nbytes;
+        CHECK(mb_render_pixels_of(a, 1, 0.95, 0.95, 0.96, sc, pw, ph, pa) == 1);
+        CHECK(mb_render_pixels_of(b, 1, 0.95, 0.95, 0.96, sc, pw, ph, pb) == 1);
+        CHECK(memcmp(pa, pb, nbytes) == 0);
+      }
+      free(pa);
+      free(pb);
+    }
+    test_out_bytes_len = saved_out_len;
+    if (failed == f0) printf("win_vbuf: bands_border_and_tail_parity ok\n");
+  }
+
   // (last: both tear down the offscreen device)
   test_win_triple_buffer_headroom();
   test_render_init_no_dxgi();

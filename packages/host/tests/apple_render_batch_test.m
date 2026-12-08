@@ -949,37 +949,48 @@ static void test_rounded_clip_culling_parity(void) {
     free(pf); free(pr); free(s_flat.d); free(s_ref.d);
   }
 
-  // (d) bands.h mb_pieces parity for filled+bordered rects (regular & negative-alpha cutout) and tailed bubbles.
+  // (d) bands.h mb_pieces parity for filled+bordered rects (regular, translucent, cutout, thick) and tailed bubbles
+  //     (including @3x, a[4]-only fallback, and ts=0.55 clamp).
   {
     struct {
-      float bw, ba, pad_w, rr, rc;
-    } cases[5] = {
-      {2.0f, 0.85f, 0.0f, 18.0f, 0.0f},
-      {1.0f, -1.0f, 0.0f, 42.0f, 0.0f},
-      {10.0f, 1.0f, 0.0f, 20.0f, 0.0f},
-      {0.0f, 0.0f, -1.0f, 18.0f, 36.0f},
-      {1.5f, 0.9f, -2.0f, 18.0f, 0.0f},
+      float bw, ba, pad_w, rr, rc, fill_a, scale;
+      float w, h;
+      int only_a4;
+    } cases[8] = {
+      {2.0f, 0.85f, 0.0f, 18.0f, 0.0f, 1.0f, 2.0f, 320.0f, 260.0f, 0},
+      {1.0f, -1.0f, 0.0f, 42.0f, 0.0f, 1.0f, 2.0f, 320.0f, 260.0f, 0},
+      {3.0f, 0.75f, 0.0f, 20.0f, 0.0f, 0.65f, 3.0f, 320.0f, 260.0f, 0},
+      {10.0f, 1.0f, 0.0f, 20.0f, 0.0f, 1.0f, 2.0f, 320.0f, 260.0f, 0},
+      {0.0f, 0.0f, -1.0f, 18.0f, 36.0f, 1.0f, 2.0f, 320.0f, 260.0f, 0},
+      {1.5f, 0.9f, -2.0f, 18.0f, 0.0f, 0.72f, 3.0f, 320.0f, 260.0f, 0},
+      {0.0f, 0.0f, -1.0f, 16.0f, 0.0f, 1.0f, 2.0f, 320.0f, 260.0f, 1},
+      {0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 1.0f, 3.0f, 960.0f, 19.5f, 0},
     };
-    MBStrip to = mb_strip(0, 0, 800, 640);
-    for (int ci = 0; ci < 5; ci++) {
-      Scene sf = {.W = 400, .H = 320}, sr = {.W = 400, .H = 320};
-      float *a = add(&sf, 30, 20, 320, 260, 0, 0.30, 0.62, 0.88, 0);
-      a[4] = cases[ci].rr; a[36] = a[37] = a[38] = a[39] = cases[ci].rr;
+    for (int ci = 0; ci < 8; ci++) {
+      double lw = cases[ci].w + 80.0, lh = cases[ci].h + 60.0, sc = (double)cases[ci].scale;
+      mb_render_init_offscreen(lw, lh, sc);
+      MBStrip to = mb_strip(0, 0, (int)(lw * sc + 0.5), (int)(lh * sc + 0.5));
+      Scene sf = {.W = lw, .H = lh}, sr = {.W = lw, .H = lh};
+      float *a = add(&sf, 30, 20, cases[ci].w, cases[ci].h, 0, 0.30, 0.62, 0.88, 0);
+      a[11] = cases[ci].fill_a;
+      a[4] = cases[ci].rr;
+      if (!cases[ci].only_a4) { a[36] = a[37] = a[38] = a[39] = cases[ci].rr; }
       a[6] = cases[ci].bw;
       a[12] = 0.15f; a[13] = 0.25f; a[14] = 0.35f; a[15] = cases[ci].ba;
       a[23] = cases[ci].pad_w;
       if (cases[ci].rc > 0.0f) {
-        a[16] = 20; a[17] = 10; a[18] = 380; a[19] = 310;
+        a[16] = 20; a[17] = 10; a[18] = (float)(lw - 20.0); a[19] = (float)(lh - 10.0);
         a[24] = a[25] = a[26] = a[27] = cases[ci].rc;
         a[28] = a[29] = a[30] = a[31] = 1.0f;
       }
       MBStrip st[MB_STRIPS];
-      CHECK(mb_bands(sf.d, 0, 1, 2.0f, to, st) > 0);
-      float *b = add(&sr, 30, 20, 320, 260, 0, 0.30, 0.62, 0.88, 0);
+      CHECK(mb_bands(sf.d, 0, 1, cases[ci].scale, to, st) > 0);
+      float *b = add(&sr, 30, 20, cases[ci].w, cases[ci].h, 0, 0.30, 0.62, 0.88, 0);
       memcpy(b, a, MB_INST * sizeof(float));
-      b[40] = 900; b[41] = 900; b[42] = 920; b[43] = 920;
+      b[40] = (float)(lw + 500.0); b[41] = (float)(lh + 500.0);
+      b[42] = (float)(lw + 520.0); b[43] = (float)(lh + 520.0);
       b[44] = b[45] = b[46] = b[47] = -4.0f;
-      CHECK(mb_bands(sr.d, 0, 1, 2.0f, to, st) == -1);
+      CHECK(mb_bands(sr.d, 0, 1, cases[ci].scale, to, st) == -1);
       double tm[2];
       mb_render_draw_timed(sf.d, sf.n, 0.96, 0.95, 0.94, tm);
       int wf = 0, hf = 0, wr = 0, hr = 0;
@@ -989,6 +1000,7 @@ static void test_rounded_clip_culling_parity(void) {
       CHECK(wf == wr && hf == hr && memcmp(pf, pr, (size_t)wf * (size_t)hf * 4u) == 0);
       free(pf); free(pr); free(sf.d); free(sr.d);
     }
+    mb_render_init_offscreen(400, 320, 2);
   }
   if (failed == f0) printf("apple_render_batch_test: rounded_clip_culling_parity ok\n");
 }
