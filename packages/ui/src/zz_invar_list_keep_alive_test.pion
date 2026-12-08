@@ -1,0 +1,442 @@
+// End-to-end regression tests for `View::scrolls_window`, `View::scrolls_reused`, and
+// `View::list_reused` `keep_alive?` offscreen row preservation (focused `Field` / IME survival,
+// exact flex/gap/head flow parity, reuse-pool isolation, dynamic offscreen pin/unpin, deleted/unknown
+// keys, simultaneous scroll+pin batch, offscreen height growth anchor preservation, and slices).
+
+import "collections"
+import "signals"
+import "view"
+
+fn lka_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    abort("list_keep_alive_test: " + msg)
+  }
+}
+
+fn lka_make_keys(n : Int) -> Array[Int] {
+  let ks : Array[Int] = []
+  for i in 0..<n {
+    ks.push(i)
+  }
+  ks
+}
+
+test "list_window keep_alive: focused Field survives scrolling far offscreen above and below with exact layout parity" {
+  let keys = signals::signal(lka_make_keys(100))
+  let kept : signals::Signal[Array[Int]] = signals::signal([])
+  let f0 = Field::new(text="hi")
+  let mounts : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let unmounts : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let scroll = view::Scroll::list()
+
+  let t = Tester::tree(w=320.0, h=240.0, fn(root : view::View) {
+    let _ = root.scrolls_window(
+      scroll,
+      fn() { keys.get() },
+      fn(v : view::View, id : Int) {
+        mounts.set(id, collections::ordered_map_get_mapkey(mounts, id).unwrap_or(0) + 1)
+        v.owns(fn() {
+          unmounts.set(id, collections::ordered_map_get_mapkey(unmounts, id).unwrap_or(0) + 1)
+        })
+        let _ = v.height(view::Live::Is(Some(40.0))).box(fn(inner : view::View) {
+          if id == 0 {
+            let fv = field(inner, f0, font_size=14.0, line=20.0, label="Row0Field")
+            fv.reacts(fn() { fv.focus_within() }, fn(focused : Bool) {
+              if focused {
+                kept.set([0])
+              }
+            }, at_start=false)
+            |> ignore
+          } else {
+            let _ = inner.words(view::Live::Is("row-\{id}"), look=view::words_plain)
+          }
+        })
+      },
+      est=40.0,
+      gap=8.0,
+      at_once=true,
+      head=fn(h : view::View) {
+        let _ = h.height(view::Live::Is(Some(30.0))).words(view::Live::Is("Header"), look=view::words_plain)
+      },
+      keep_alive=fn() { kept.get() },
+    )
+  })
+  t.draw()
+
+  // Focus row 0's Field and verify typing works on screen.
+  t.press_at(40.0, 48.0)
+  t.draw()
+  lka_assert(kept.get() == [0], "focusing Row0Field sets keep_alive=[0]")
+  lka_assert(collections::ordered_map_get_mapkey(mounts, 0) == Some(1), "row 0 mounted once initially")
+  t.type_text("!")
+  t.draw()
+  lka_assert(f0.text() == "hi!", "typed on screen into row 0: got \{f0.text()}")
+
+  // Scroll 3000pt down — well past viewport (240pt) and slot margin so row 0 leaves slot_keys.
+  scroll.put(3000.0)
+  t.frame(ms=16.0)
+  t.draw()
+
+  // Row 0 must remain mounted, focused, and accept keystrokes while 3000pt offscreen!
+  lka_assert(collections::ordered_map_get_mapkey(mounts, 0) == Some(1), "row 0 never remounted while scrolled 3000pt down")
+  lka_assert(collections::ordered_map_get_mapkey(unmounts, 0).unwrap_or(0) == 0, "row 0 never unmounted while scrolled 3000pt down")
+  t.type_text("_offscreen")
+  t.draw()
+  lka_assert(f0.text() == "hi!_offscreen", "focused Field still receives keystrokes 3000pt offscreen: got \{f0.text()}")
+
+  // Visible rows at scroll=3000 must sit at exact natural coordinates (head=30 + i*(40+8) - 3000).
+  // Row 65 top = 30 + 65*48 = 3150 -> viewport top = 150.0 (center of 14pt words near ~157..170).
+  let y65_kept = match t.find("row-65") {
+    Some(r65) => r65.1
+    Option::None => {
+      lka_assert(false, "row-65 must be visible at scroll=3000")
+      0.0
+    }
+  }
+  lka_assert(y65_kept >= 150.0 && y65_kept <= 190.0, "row-65 viewport y must sit inside [150, 190] (zero oob spacer drift), got \{y65_kept}")
+  lka_assert(t.at_rest(), "list_window at rest while row 0 kept offscreen")
+
+  // Scroll back to top: row 0 seamlessly rejoins normal flex flow without remounting or losing focus.
+  scroll.put(0.0)
+  t.frame(ms=16.0)
+  t.draw()
+  lka_assert(collections::ordered_map_get_mapkey(mounts, 0) == Some(1), "row 0 rejoined flow without remounting")
+  lka_assert(collections::ordered_map_get_mapkey(unmounts, 0).unwrap_or(0) == 0, "row 0 still never unmounted on return")
+  t.type_text("_back")
+  t.draw()
+  lka_assert(f0.text() == "hi!_offscreen_back", "row 0 still focused after returning to viewport: got \{f0.text()}")
+  // Row 1 top = 30 + 48 = 78.0 -> words center inside [78, 118].
+  match t.find("row-1") {
+    Some(r1) =>
+      lka_assert(r1.1 >= 78.0 && r1.1 <= 118.0, "row-1 viewport y must remain in [78, 118] after row 0 rejoins flow, got \{r1.1}")
+    Option::None => lka_assert(false, "row-1 must be visible at scroll=0")
+  }
+
+  // Now scroll far down again and release keep_alive while row 0 is offscreen: row 0 must unmount cleanly.
+  scroll.put(3000.0)
+  t.frame(ms=16.0)
+  t.draw()
+  kept.set([])
+  t.frame(ms=16.0)
+  t.draw()
+  lka_assert(collections::ordered_map_get_mapkey(unmounts, 0) == Some(1), "releasing keep_alive while offscreen unmounts row 0 cleanly")
+  lka_assert(t.at_rest(), "list_window at rest after releasing offscreen keep_alive")
+  t.dispose()
+}
+
+test "list_window keep_alive: focused Field below viewport survives scrolling up and rejoins via ListPlace::bring" {
+  let keys = signals::signal(lka_make_keys(100))
+  let kept : signals::Signal[Array[Int]] = signals::signal([])
+  let f90 = Field::new(text="bot")
+  let mounts = [0]
+  let unmounts = [0]
+  let scroll = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+
+  let t = Tester::tree(w=320.0, h=200.0, fn(root : view::View) {
+    let _ = root.scrolls_window(
+      scroll,
+      fn() { keys.get() },
+      fn(v : view::View, id : Int) {
+        if id == 90 {
+          mounts[0] = mounts[0] + 1
+          v.owns(fn() { unmounts[0] = unmounts[0] + 1 })
+        }
+        let _ = v.height(view::Live::Is(Some(40.0))).box(fn(inner : view::View) {
+          if id == 90 {
+            let fv = field(inner, f90, font_size=14.0, line=20.0, label="Row90Field")
+            fv.reacts(fn() { fv.focus_within() }, fn(focused : Bool) {
+              if focused {
+                kept.set([90])
+              }
+            }, at_start=false)
+            |> ignore
+          } else {
+            let _ = inner.words(view::Live::Is("b-\{id}"), look=view::words_plain)
+          }
+        })
+      },
+      est=40.0,
+      at_once=true,
+      place=place,
+      keep_alive=fn() { kept.get() },
+    )
+  })
+  t.draw()
+
+  // Jump to row 90, focus its Field, and type on screen.
+  place.bring(90)
+  t.frame(ms=16.0)
+  t.draw()
+  lka_assert(mounts[0] == 1, "row 90 mounted when brought into view")
+  t.press_at(40.0, 20.0)
+  t.draw()
+  lka_assert(kept.get() == [90], "focusing Row90Field sets keep_alive=[90]")
+  t.type_text("1")
+  t.draw()
+  lka_assert(f90.text() == "bot1", "typed on screen into row 90: got \{f90.text()}")
+
+  // Scroll all the way back to top (row 90 is now ~3600pt BELOW viewport -> `after` branch of with_pinned).
+  scroll.put(0.0)
+  t.frame(ms=16.0)
+  t.draw()
+  lka_assert(mounts[0] == 1 && unmounts[0] == 0, "row 90 stayed mounted while 3600pt below viewport")
+  t.type_text("_below")
+  t.draw()
+  lka_assert(f90.text() == "bot1_below", "focused Field below viewport still receives keystrokes: got \{f90.text()}")
+
+  // Visible row 2 at scroll=0 must sit at exact y in [80, 120] (zero interference from `after` oob slot).
+  match t.find("b-2") {
+    Some(r2) =>
+      lka_assert(r2.1 >= 80.0 && r2.1 <= 120.0, "b-2 must remain at [80, 120] while row 90 is kept below, got \{r2.1}")
+    Option::None => lka_assert(false, "b-2 must be visible at scroll=0")
+  }
+
+  // Bring row 90 back into view via ListPlace::bring(90): rejoins normal flow without remount or focus loss.
+  place.bring(90)
+  t.frame(ms=16.0)
+  t.draw()
+  lka_assert(mounts[0] == 1 && unmounts[0] == 0, "ListPlace::bring(90) rejoined flow without remount")
+  t.type_text("_brought")
+  t.draw()
+  lka_assert(f90.text() == "bot1_below_brought", "row 90 still focused after ListPlace::bring: got \{f90.text()}")
+  lka_assert(t.at_rest(), "at rest after ListPlace::bring(90)")
+  t.dispose()
+}
+
+test "list_window keep_alive: scrolls_reused / list_reused never recycles or steals kept row block" {
+  let keys = signals::signal(lka_make_keys(80))
+  let kept : signals::Signal[Array[Int]] = signals::signal([0])
+  let fields : collections::OrderedMap[Int, Field] = collections::ordered_map_new()
+  let f0 = Field::new(text="keep")
+  fields.set(0, f0)
+  let block_created = [0]
+  let scroll = view::Scroll::list()
+
+  let t = Tester::tree(w=320.0, h=200.0, fn(root : view::View) {
+    let _ = root.list_reused(
+      fn() { keys.get() },
+      fn(v : view::View, key : () -> Int) {
+        block_created[0] = block_created[0] + 1
+        let init_k = signals::untracked(key)
+        let _ = v.height(view::Live::Is(Some(40.0))).box(fn(inner : view::View) {
+          if init_k == 0 {
+            let _ = field(inner, f0, font_size=14.0, line=20.0, label="ReusedRow0")
+          } else {
+            let _ = inner.words(view::Live::By(fn() { "reused-\{key()}" }), look=view::words_plain)
+          }
+        })
+      },
+      scroll=scroll,
+      est=40.0,
+      shape=fn(k : Int) { if k == 0 { 1 } else { 0 } },
+      at_once=true,
+      keep_alive=fn() { kept.get() },
+    )
+  })
+  t.draw()
+
+  // Focus row 0's Field.
+  t.press_at(40.0, 20.0)
+  t.draw()
+  t.type_text("1")
+  t.draw()
+  lka_assert(f0.text() == "keep1", "initial typing in list_reused row 0")
+
+  // Scroll through many screens so reused pool is heavily exercised.
+  scroll.put(800.0)
+  t.frame(ms=16.0)
+  scroll.put(1600.0)
+  t.frame(ms=16.0)
+  scroll.put(2400.0)
+  t.frame(ms=16.0)
+  t.draw()
+
+  // Row 0's kept block must NOT have been parked/stolen and still takes keystrokes.
+  t.type_text("2")
+  t.draw()
+  lka_assert(f0.text() == "keep12", "list_reused kept row 0 retains focus/input across deep scroll: got \{f0.text()}")
+
+  // Also test same-shape reuse (shape=0 for all rows): scrolling past must not steal kept row 0's block.
+  kept.set([])
+  t.frame(ms=16.0)
+  t.draw()
+  lka_assert(t.at_rest(), "list_reused at rest after releasing kept key")
+  t.dispose()
+
+  // Same-shape pool test where row 0 shares shape 0 with all other rows!
+  let kept2 : signals::Signal[Array[Int]] = signals::signal([0])
+  let scroll2 = view::Scroll::list()
+  let row0_rebound = [0]
+  let t2 = Tester::tree(w=320.0, h=200.0, fn(root : view::View) {
+    let _ = root.scrolls_reused(
+      scroll2,
+      fn() { keys.get() },
+      fn(v : view::View, key : () -> Int) {
+        let first_k = signals::untracked(key)
+        v.reacts(key, fn(cur_k : Int) {
+          if first_k == 0 && cur_k != 0 {
+            row0_rebound[0] = row0_rebound[0] + 1
+          }
+        }, at_start=false)
+        |> ignore
+        let _ = v.height(view::Live::Is(Some(40.0))).words(view::Live::By(fn() { "s-\{key()}" }), look=view::words_plain)
+      },
+      est=40.0,
+      at_once=true,
+      keep_alive=fn() { kept2.get() },
+    )
+  })
+  t2.draw()
+  scroll2.put(1200.0)
+  t2.frame(ms=16.0)
+  scroll2.put(2200.0)
+  t2.frame(ms=16.0)
+  t2.draw()
+  lka_assert(row0_rebound[0] == 0, "same-shape reused block for kept row 0 must NEVER be stolen for another key")
+  // Release while offscreen: block can now be cleanly parked/recycled when scrolling further.
+  kept2.set([])
+  t2.frame(ms=16.0)
+  scroll2.put(2600.0)
+  t2.frame(ms=16.0)
+  t2.draw()
+  lka_assert(t2.at_rest(), "same-shape scrolls_reused at rest after release")
+  t2.dispose()
+}
+
+test "list_window keep_alive: dynamic offscreen pin/unpin, unknown/deleted keys, batch scroll+pin, and offscreen growth" {
+  let keys = signals::signal(lka_make_keys(80))
+  let kept : signals::Signal[Array[Int]] = signals::signal([])
+  let row0_h = signals::signal(40.0)
+  let mounts : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let unmounts : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let scroll = view::Scroll::list()
+
+  let t = Tester::tree(w=320.0, h=200.0, fn(root : view::View) {
+    let _ = root.scrolls_window(
+      scroll,
+      fn() { keys.get() },
+      fn(v : view::View, id : Int) {
+        mounts.set(id, collections::ordered_map_get_mapkey(mounts, id).unwrap_or(0) + 1)
+        v.owns(fn() {
+          unmounts.set(id, collections::ordered_map_get_mapkey(unmounts, id).unwrap_or(0) + 1)
+        })
+        if id == 0 {
+          let _ = v.height(view::Live::By(fn() { Some(row0_h.get()) })).words(view::Live::Is("item-0"), look=view::words_plain)
+        } else {
+          let _ = v.height(view::Live::Is(Some(40.0))).words(view::Live::Is("item-\{id}"), look=view::words_plain)
+        }
+      },
+      est=40.0,
+      at_once=true,
+      keep_alive=fn() { kept.get() },
+    )
+  })
+  t.draw()
+
+  // 1. Unknown key (99999) + simultaneous batch scroll & pin of row 0 must keep row 0 mounted without unmounting!
+  lka_assert(collections::ordered_map_get_mapkey(mounts, 0) == Some(1), "row 0 initially mounted")
+  signals::batch(fn() {
+    kept.set([99999, 0, 0])
+    scroll.put(2000.0)
+  })
+  t.frame(ms=16.0)
+  t.draw()
+  lka_assert(collections::ordered_map_get_mapkey(mounts, 0) == Some(1), "batch scroll+pin kept row 0 without remount")
+  lka_assert(collections::ordered_map_get_mapkey(unmounts, 0).unwrap_or(0) == 0, "batch scroll+pin never unmounted row 0")
+  lka_assert(collections::ordered_map_get_mapkey(mounts, 99999).unwrap_or(0) == 0, "unknown key 99999 never mounted")
+
+  // 2. Grow offscreen kept row 0 by +60pt: visible row 52 must stay anchored (Scroll::grew_above).
+  let y52_before = match t.find("item-52") {
+    Some(r) => r.1
+    Option::None => {
+      lka_assert(false, "item-52 must be visible at scroll=2000")
+      0.0
+    }
+  }
+  row0_h.set(100.0)
+  t.frame(ms=16.0)
+  t.draw()
+  match t.find("item-52") {
+    Some(r) =>
+      lka_assert((r.1 - y52_before).abs() < 1.5, "offscreen row 0 growth keeps visible item-52 steady: before=\{y52_before} after=\{r.1}")
+    Option::None => lka_assert(false, "item-52 must remain visible after offscreen row 0 growth")
+  }
+
+  // 3. Dynamically pin an already-offscreen key (row 75 below viewport): mounts out-of-band without disturbing viewport.
+  lka_assert(collections::ordered_map_get_mapkey(mounts, 75).unwrap_or(0) == 0, "row 75 not mounted before keep_alive")
+  kept.set([0, 75])
+  t.frame(ms=16.0)
+  t.draw()
+  lka_assert(collections::ordered_map_get_mapkey(mounts, 75) == Some(1), "already-offscreen row 75 mounted on demand when added to keep_alive")
+  match t.find("item-52") {
+    Some(r) =>
+      lka_assert((r.1 - y52_before).abs() < 1.5, "pinning offscreen row 75 does not shift visible item-52")
+    Option::None => lka_assert(false, "item-52 still visible after pinning row 75")
+  }
+
+  // 4. Delete kept row 0 from keys() while offscreen: must unmount cleanly without crash.
+  let next_keys : Array[Int] = []
+  for i in 1..<80 {
+    next_keys.push(i)
+  }
+  keys.set(next_keys)
+  t.frame(ms=16.0)
+  t.draw()
+  lka_assert(collections::ordered_map_get_mapkey(unmounts, 0) == Some(1), "deleting kept row 0 from keys() unmounts it cleanly")
+  lka_assert(collections::ordered_map_get_mapkey(unmounts, 75).unwrap_or(0) == 0, "surviving kept row 75 stays mounted")
+
+  // 5. Clear keys() completely: row 75 unmounts cleanly and Tester rests.
+  keys.set([])
+  t.frame(ms=16.0)
+  t.draw()
+  lka_assert(collections::ordered_map_get_mapkey(unmounts, 75) == Some(1), "emptying keys() unmounts kept row 75 cleanly")
+  lka_assert(t.at_rest(), "list_window at rest after emptying keys")
+  t.dispose()
+}
+
+test "list_window keep_alive: multi-slice key keeps all slices mounted offscreen and unmounts cleanly" {
+  let keys = signals::signal(lka_make_keys(40))
+  let kept : signals::Signal[Array[Int]] = signals::signal([0])
+  let slice_mounts = [0, 0, 0]
+  let slice_unmounts = [0, 0, 0]
+  let scroll = view::Scroll::list()
+
+  let t = Tester::tree(w=320.0, h=200.0, fn(root : view::View) {
+    let _ = root.scrolls_window(
+      scroll,
+      fn() { keys.get() },
+      fn(v : view::View, id : Int) {
+        let _ = v.height(view::Live::Is(Some(40.0))).words(view::Live::Is("k-\{id}"), look=view::words_plain)
+      },
+      est=40.0,
+      gap=4.0,
+      at_once=true,
+      slices=fn(id : Int) { if id == 0 { 3 } else { 1 } },
+      make_slice=fn(v : view::View, id : Int, sl : Int) {
+        if id == 0 && sl >= 0 && sl < 3 {
+          slice_mounts[sl] = slice_mounts[sl] + 1
+          v.owns(fn() { slice_unmounts[sl] = slice_unmounts[sl] + 1 })
+        }
+        let _ = v.height(view::Live::Is(Some(40.0))).words(view::Live::Is("k-\{id}-s\{sl}"), look=view::words_plain)
+      },
+      keep_alive=fn() { kept.get() },
+    )
+  })
+  t.draw()
+  lka_assert(slice_mounts == [1, 1, 1], "all 3 slices of key 0 mounted initially")
+
+  // Scroll far away past slot margin.
+  scroll.put(1400.0)
+  t.frame(ms=16.0)
+  t.draw()
+  lka_assert(slice_unmounts == [0, 0, 0], "all 3 slices of kept key 0 stay mounted offscreen")
+
+  // Release keep_alive: all 3 slices unmount cleanly.
+  kept.set([])
+  t.frame(ms=16.0)
+  t.draw()
+  lka_assert(slice_unmounts == [1, 1, 1], "all 3 slices unmount cleanly when released")
+  lka_assert(t.at_rest(), "sliced list_window at rest after releasing keep_alive")
+  t.dispose()
+}
