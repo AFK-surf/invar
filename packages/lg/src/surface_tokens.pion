@@ -5,7 +5,6 @@
 
 import "headless"
 import "motion"
-import "paint"
 import "signals"
 import "text"
 import "ui"
@@ -163,18 +162,6 @@ pub let card_content_pad_x : Double = 20.0
 /// Default vertical padding (pt) for bare content inside a card (`16pt`).
 pub let card_content_pad_y : Double = 16.0
 
-/// Exact concentric outer corner radius for a card/panel holding standard 32pt capsule controls
-/// (`r = button_h / 2.0 == 16pt`) at `ctrl_pad` from its edges: `paint::concentric_out(button_h / 2.0, ctrl_pad)`
-/// (`ctrl_pad + 16.0`, so `12 -> 28`, `8 -> 24`, `4 -> 20`, `16 -> 32`). Edge-to-edge cards (`ctrl_pad <= 0`) keep
-/// `r_card` (`20pt`), matching standalone grouped lists.
-pub fn card_radius_for(ctrl_pad : Double) -> Double {
-  if ctrl_pad <= 0.0 {
-    r_card
-  } else {
-    paint::concentric_out(button_h / 2.0, ctrl_pad)
-  }
-}
-
 /// Exact concentric inner corner radius: `max(0.0, outer - inset)`.
 pub fn concentric(outer : Double, inset : Double) -> Double {
   if outer > inset {
@@ -211,16 +198,24 @@ let card_trailing_radius_lent : view::Lent[(view::NodeId, Double)] = view::Lent:
 /// Record a direct card child (`CardRow`, `CardControls`, borderless `List`) that sits on an outer concentric track
 /// (`edge_pad` from the card edge) so `surface_card_node` can automatically tighten its top/bottom padding to
 /// `edge_pad` when that child is the card's first or last body child.
-fn note_card_edge_track(parent : view::View, child : view::View, edge_pad : Double) -> Unit {
+fn note_card_edge_track(
+  parent : view::View,
+  child : view::View,
+  edge_pad : Double,
+  top~ : Bool = true,
+  bottom~ : Bool = true,
+) -> Unit {
   match parent.lent(card_edge_meta_lent) {
     Some(meta) if meta.owner == parent.id() => {
       let cid = child.id()
-      if meta.first_id is None {
+      if top && meta.first_id is None {
         meta.first_id = Some(cid)
         meta.first_pad = edge_pad
       }
-      meta.last_id = Some(cid)
-      meta.last_pad = edge_pad
+      if bottom {
+        meta.last_id = Some(cid)
+        meta.last_pad = edge_pad
+      }
     }
     _ => ()
   }
@@ -354,15 +349,15 @@ pub fn surface_card_node(
       (card_control_pad, ex, py)
     }
   }
-  // (standalone cards derive their outer corner directly from fixed standard control radius `button_h / 2` (16pt) +
-  // `ctrl_pad` via `card_radius_for(ctrl_pad)` so controls in corners are always exact concentric: e.g. default 12pt ->
-  // 28pt, 4pt -> 20pt, 8pt -> 24pt, 16pt -> 32pt, edge-to-edge 0pt -> 20pt; nested in a surface, concentric `max(R - pad, 12)`)
+  // (standalone cards use fixed `r_overlay = 28pt` — set once from fixed 32pt control radius `16pt` +
+  // `card_control_pad` `12pt` == `28pt`, never dynamically altered by `pad=`; nested in a surface, concentric
+  // `max(R - pad, 12)`)
   let radius = match radius {
     Some(r) => r
     None =>
     match enclosed_radius_in(parent) {
       Some(ir) => dmin(r_card, dmax(ir, r_block))
-      None => card_radius_for(ctrl_pad)
+      None => r_overlay
     }
   }
   let px = ctrl_pad + extra_x

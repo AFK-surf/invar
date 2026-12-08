@@ -24,11 +24,7 @@ test "lg_surface_palette_and_concentric_ladder" {
 
   debug_assert((concentric(r_overlay, 8.0) - r_card).abs() < 0.001, "concentric overlay -> card")
   debug_assert((concentric(r_card, 8.0) - r_block).abs() < 0.001, "concentric card -> block")
-  debug_assert((card_radius_for(0.0) - r_card).abs() < 0.001, "edge-to-edge card_radius_for(0) == 20")
-  debug_assert((card_radius_for(4.0) - 20.0).abs() < 0.001, "card_radius_for(4) == 4 + 16 == 20")
-  debug_assert((card_radius_for(8.0) - 24.0).abs() < 0.001, "card_radius_for(8) == 8 + 16 == 24")
-  debug_assert((card_radius_for(12.0) - 28.0).abs() < 0.001, "card_radius_for(12) == 12 + 16 == 28")
-  debug_assert((card_radius_for(16.0) - 32.0).abs() < 0.001, "card_radius_for(16) == 16 + 16 == 32")
+  debug_assert((button_h / 2.0 + card_control_pad - r_overlay).abs() < 0.001, "fixed card corner 16 + 12 == 28")
   debug_assert((concentric(8.0, 12.0) - 0.0).abs() < 0.001, "concentric clamps at 0")
 }
 
@@ -734,9 +730,9 @@ test "lg_surface_card_dual_track_content_inset_and_control_track" {
       Some(card_d) => debug_assert((card_d.radius - r_overlay).abs() < 0.01, "default SurfaceCard must use r=28 for exact 12+16 concentricity, got \{card_d.radius}")
       None => debug_assert(false, "expected Metrics SurfaceCard")
     }
-    // Zero-pad card stays compact r=20 (r_card)
+    // Zero-pad card keeps the same fixed r=28 card corner (never dynamically altered by `pad=`)
     match t.drawn_by_name("ZeroPadCard", role=view::Role::Group) {
-      Some(flat_d) => debug_assert((flat_d.radius - r_card).abs() < 0.01, "pad=0.0 SurfaceCard must stay r=20, got \{flat_d.radius}")
+      Some(flat_d) => debug_assert((flat_d.radius - r_overlay).abs() < 0.01, "pad=0.0 SurfaceCard must keep fixed r=28, got \{flat_d.radius}")
       None => debug_assert(false, "expected ZeroPadCard")
     }
 
@@ -843,14 +839,14 @@ test "lg_surface_card_nested_containers_do_not_inherit_negative_bleed" {
         </SurfaceSection>,
       )
 
-      // 5. Computed concentric card radius for explicit pad=8.0 (`8 + 16 == 24pt`) + 32pt Button in corner: 0 corner_faults
-      <SurfaceCard in={root} pad={8.0} label="Pad8Computed">
-        <Button label="Pad8Btn" on_press=>{ () } />
-      </SurfaceCard>
-
-      // 6. Custom radius=24.0 card holding a borderless List keeps R1 20pt capsule rows
+      // 5. Custom radius=24.0 card holding a borderless List keeps R1 20pt capsule rows
       <SurfaceCard in={root} radius={24.0} title="CustomR24">
         <List rows={fn() { [LiquidListRow::new(title="CapRow", on_press=fn() { () })] }} />
+      </SurfaceCard>
+
+      // 6. Trailing borderless List with its own header still tightens card bottom pad to 8pt (8+20==28)
+      <SurfaceCard in={root} title="HeaderedListCard" gap={8.0}>
+        <List header="ITEMS" rows={fn() { [LiquidListRow::new(title="HdrRow", on_press=fn() { () })] }} />
       </SurfaceCard>
     },
     w=560.0,
@@ -896,10 +892,6 @@ test "lg_surface_card_nested_containers_do_not_inherit_negative_bleed" {
     None => debug_assert(false, "expected LEGACY_PAD header")
   }
 
-  match t.drawn_by_name("Pad8Computed", role=view::Role::Group) {
-    Some(d) => debug_assert((d.radius - 24.0).abs() < 0.01, "pad=8.0 card must compute 8+16==24pt concentric radius, got \{d.radius}")
-    None => debug_assert(false, "expected Pad8Computed card")
-  }
   match t.drawn_by_name("CapRow", role=view::Role::Button) {
     Some(row) => {
       let row_r = match row.corners {
@@ -909,6 +901,11 @@ test "lg_surface_card_nested_containers_do_not_inherit_negative_bleed" {
       debug_assert((row_r - row_radius).abs() < 0.01, "borderless List in custom radius=24 card must stay a 20pt capsule (R1), got \{row_r}")
     }
     None => debug_assert(false, "expected CapRow list row")
+  }
+  match (t.drawn_by_name("HeaderedListCard", role=view::Role::Group), t.drawn_by_name("HdrRow", role=view::Role::Button)) {
+    (Some(hc), Some(hr)) =>
+    debug_assert(((hc.y + hc.h) - (hr.y + hr.h) - 8.0).abs() < 0.51, "headered trailing List row bottom must sit at 8pt, got \{(hc.y + hc.h) - (hr.y + hr.h)}")
+    _ => debug_assert(false, "expected HeaderedListCard and HdrRow")
   }
 
   assert_apple_ui(t, label="surface_card_nested_containers")

@@ -499,9 +499,8 @@ pub fn liquid_panel_node(
   label~ : () -> String = fn() { "Panel" },
   loc~ : String = "",
 ) -> view::View {
-  // (a floating panel is an overlay, 28 round, 12 in (its words `overlay_text_inset` more); a content panel derives
-  // its outer corner from `card_radius_for(ctrl_pad) == ctrl_pad + button_h / 2` so 32pt controls are always concentric:
-  // default 12pt -> 28pt, 4pt -> 20pt, 8pt -> 24pt, 0pt -> 20pt)
+  // (both floating and content panels use fixed `r_overlay = 28pt` — set from fixed 32pt control radius `16pt` +
+  // `12pt` control track == `28pt`, never dynamically altered by `pad=`)
   let (px, py, ctrl_pad, extra_x) = match pad {
     Some(p) => (p, p, p, 0.0)
     None =>
@@ -513,7 +512,7 @@ pub fn liquid_panel_node(
   }
   let radius = match radius {
     Some(r) => r
-    None => if floating { ovl_panel_floating_radius } else { card_radius_for(ctrl_pad) }
+    None => ovl_panel_floating_radius
   }
   parent.box(loc=loc, fn(panel : view::View) -> Unit {
     panel
@@ -842,8 +841,12 @@ pub fn liquid_list_node(
       })
     })
   })
-  if list_outer_inset > 0.0 && signals::untracked(header) == "" && signals::untracked(footer) == "" {
-    note_card_edge_track(parent, list_wrap, list_outer_inset)
+  if list_outer_inset > 0.0 {
+    let has_hdr = signals::untracked(header) != ""
+    let has_ftr = signals::untracked(footer) != ""
+    if !has_hdr || !has_ftr {
+      note_card_edge_track(parent, list_wrap, list_outer_inset, top=!has_hdr, bottom=!has_ftr)
+    }
   }
   list_wrap
 }

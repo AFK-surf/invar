@@ -1044,11 +1044,9 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
         // window's, a composer at a panel's foot, its corners all alike as that one; nor the window, round as the
         // system has it; nor one whose corners are linked, round as what they come from has them: a strip along the
         // window's edge, the window's less its inset all round)
-        let derived_around = round && even && (dmin(ra, room_a) - (dmax(dx, dy) + rb)).abs() <= 0.5
         if !round_a &&
         !on_ladder(active, ra / u) &&
         !off_ladder.contains(p) &&
-        !derived_around &&
         !c.follows_corner(ct, k, grounds) &&
         c.nodes[ct.ground].links is Option::None {
           off_ladder.insert(p)
