@@ -802,10 +802,12 @@ export function attachHostBridge(rt, perfHooks = {}) {
   // chunk's bytes beside it). Not EventSource: any method, request body and header (Authorization, Last-Event-ID) can
   // stream this way.
   const httpReqs = new Map();
-  function httpOpen(id, method, url, headersJson, body) {
+  // flags bit 0 (1): opt-in cross-origin credentials ("include"); 0 defaults to "same-origin".
+  function httpOpen(id, method, url, headersJson, body, flags = 0) {
     const doFetch = globalThis.fetch;
     if (typeof doFetch !== "function" || typeof AbortController === "undefined") return 0;
     if (id <= 0 || httpReqs.has(id) || !method || !url) return -1;
+    if (flags !== 0 && flags !== 1) return -1;
     // (no prototype: a "__proto__" header name is a header, not the object's prototype)
     const headers = Object.create(null);
     if (headersJson) {
@@ -829,7 +831,13 @@ export function attachHostBridge(rt, perfHooks = {}) {
       req.live = false;
       if (httpReqs.get(id) === req) httpReqs.delete(id);
     };
-    const init = { method, headers, signal: req.ac.signal, cache: "no-store" };
+    const init = {
+      method,
+      headers,
+      signal: req.ac.signal,
+      cache: "no-store",
+      credentials: (flags & 1) !== 0 ? "include" : "same-origin",
+    };
     const m = method.toUpperCase();
     if (body.length > 0 && m !== "GET" && m !== "HEAD") init.body = body;
     (async () => {
@@ -1811,6 +1819,17 @@ export function attachHostBridge(rt, perfHooks = {}) {
         rt.readUtf8(urlPtr, urlLen),
         rt.readUtf8(headersPtr, headersLen),
         u8Slice(bodyPtr, bodyLen),
+        0,
+      ) | 0;
+    },
+    mb_web_http_open_opts(id, methodPtr, methodLen, urlPtr, urlLen, headersPtr, headersLen, bodyPtr, bodyLen, flags) {
+      return httpOpen(
+        id | 0,
+        rt.readUtf8(methodPtr, methodLen),
+        rt.readUtf8(urlPtr, urlLen),
+        rt.readUtf8(headersPtr, headersLen),
+        u8Slice(bodyPtr, bodyLen),
+        flags,
       ) | 0;
     },
     mb_web_http_cancel(id) {
