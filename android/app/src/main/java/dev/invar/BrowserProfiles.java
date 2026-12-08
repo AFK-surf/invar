@@ -184,19 +184,33 @@ final class BrowserProfiles {
      * Whether it may be made: false where its mark could not be written (none made then).
      */
     boolean making(String name) {
+        if (broken.contains(name)) return false;
         if (!name.startsWith(KEEP) || unready.contains(name)) return true;
-        if (!marks.addUnready(name)) return false;
+        if (!marks.addUnready(name)) {
+            broken.add(name);
+            return false;
+        }
         unready.add(name);
         return true;
     }
+
+    /**
+     * The kept profiles whose unready mark could not be written or taken off in this process: neither made nor used
+     * again in it (what the device holds of them read anew by the next run).
+     */
+    final java.util.HashSet<String> broken = new java.util.HashSet<>();
 
     /**
      * Profile `name` cleared whole: no longer unready. Whether it may be used: false where its mark could not be
      * taken off the device (kept unready, cleared again by the next run; none loaded in it now).
      */
     boolean cleared(String name) {
+        if (broken.contains(name)) return false;
         if (!unready.contains(name)) return true;
-        if (!marks.removeUnready(java.util.Collections.singleton(name))) return false;
+        if (!marks.removeUnready(java.util.Collections.singleton(name))) {
+            broken.add(name);
+            return false;
+        }
         unready.remove(name);
         return true;
     }

@@ -3987,7 +3987,10 @@ public final class NativeViews {
                 return c == null ? null : c.getApplicationContext().getSharedPreferences(FILE, Context.MODE_PRIVATE);
             }
 
-            /** (one change at a time, from the app's thread and the main thread: none lost to the other's) */
+            /**
+             * (one change at a time, from the app's thread and the main thread: none lost to the other's; each written
+             * whether or not it changes what is read, SharedPreferences keeping a change in memory whose commit failed)
+             */
             static final Object LOCK = new Object();
 
             @Override
@@ -4003,7 +4006,8 @@ public final class NativeViews {
             public boolean add(String name) {
                 synchronized (LOCK) {
                     java.util.TreeSet<String> t = new java.util.TreeSet<>(load());
-                    boolean ok = t.add(name) ? write(t) : true;
+                    t.add(name);
+                    boolean ok = write(t);
                     if (!ok) Host.log("views: a browser partition's tombstone not written: its deletion kept for the run alone");
                     return ok;
                 }
@@ -4013,7 +4017,8 @@ public final class NativeViews {
             public boolean remove(java.util.Collection<String> names) {
                 synchronized (LOCK) {
                     java.util.TreeSet<String> t = new java.util.TreeSet<>(load());
-                    return t.removeAll(names) ? write(t) : true;
+                    t.removeAll(names);
+                    return write(t);
                 }
             }
 
@@ -4043,7 +4048,8 @@ public final class NativeViews {
             public boolean addUnready(String name) {
                 synchronized (LOCK) {
                     java.util.TreeSet<String> t = read(UNREADY);
-                    boolean ok = t.add(name) ? write(UNREADY, t) : true;
+                    t.add(name);
+                    boolean ok = write(UNREADY, t);
                     if (!ok) Host.log("views: a browser profile's unready mark not written");
                     return ok;
                 }
@@ -4053,7 +4059,8 @@ public final class NativeViews {
             public boolean removeUnready(java.util.Collection<String> names) {
                 synchronized (LOCK) {
                     java.util.TreeSet<String> t = read(UNREADY);
-                    return t.removeAll(names) ? write(UNREADY, t) : true;
+                    t.removeAll(names);
+                    return write(UNREADY, t);
                 }
             }
         }

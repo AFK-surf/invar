@@ -79,16 +79,15 @@ public final class BrowserProfilesTest {
 
         boolean refuseUnready;
 
+        // (as Android's SharedPreferences: the change kept in memory, its commit failed)
         public boolean addUnready(String name) {
-            if (refuseUnready) return false;
             unready.add(name);
-            return true;
+            return !refuseUnready;
         }
 
         public boolean removeUnready(java.util.Collection<String> names) {
-            if (refuseUnready) return false;
             unready.removeAll(names);
-            return true;
+            return !refuseUnready;
         }
     }
 
@@ -290,16 +289,28 @@ public final class BrowserProfilesTest {
         String k16 = run16.use("acct-a", true);
         mk16.refuseUnready = true;
         expect("unready not written: not made", run16.making(k16), false);
-        expect("unready not written: not unready in memory", run16.unready.contains(k16), false);
+        expect("unready not written: not unready in this run's memory", run16.unready.contains(k16), false);
+        // (its mark kept in the preferences' memory all the same: a retry in this process is refused still)
         mk16.refuseUnready = false;
-        expect("unready written: made", run16.making(k16), true);
+        expect("unready not written, retried in the process: still not made", run16.making(k16), false);
+        // a mark written, then not taken off: not used, and not on a retry in the process either
+        String k17 = run16.use("acct-b", true);
+        expect("unready written: made", run16.making(k17), true);
         mk16.refuseUnready = true;
-        expect("unready not taken off: not used", run16.cleared(k16), false);
-        expect("unready not taken off: still unready", run16.unready.contains(k16) && mk16.unready.contains(k16), true);
-        expect("still new", run16.isNew(k16), true);
+        expect("unready not taken off: not used", run16.cleared(k17), false);
+        expect("unready not taken off: still new", run16.isNew(k17), true);
         mk16.refuseUnready = false;
-        expect("unready taken off: used", run16.cleared(k16), true);
-        expect("taken off", mk16.unready.isEmpty() && !run16.unready.contains(k16), true);
+        expect("unready not taken off, retried in the process: still not used", run16.cleared(k17), false);
+        expect("retried making: refused too", run16.making(k17), false);
+        // the next run reads the device anew: still unready there, cleared again, then usable
+        mk16.unready.add(k17);
+        st16.write(k17, "");
+        st16.newProcess();
+        BrowserProfiles run17 = new BrowserProfiles(st16, mk16, "r17");
+        run17.sweep();
+        expect("next run: unready, cleared again", run17.isNew(k17), true);
+        expect("next run: taken off, used", run17.cleared(k17), true);
+        expect("taken off", mk16.unready.contains(k17), false);
         if (failures > 0) {
             System.err.println("BrowserProfilesTest: " + failures + " failed");
             System.exit(1);
