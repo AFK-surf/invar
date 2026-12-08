@@ -1,0 +1,341 @@
+// Regression tests for:
+// 1. `ui::field(..., mono? : Bool)` and `Ctx::editor(..., mono? : Bool)` (multiline monospace editing,
+//    placeholder shaping, `Field::size_at`, `Field::sets`, `Field::first_line_end`, `FieldPaintCache` parity).
+// 2. Inline text run stroked icons (`text::InlineStroke` + `text::span(..., drawing_strokes?=...)`),
+//    including pill capsules, mixed fill+stroke, per-stroke color override, dynamic ink inheritance,
+//    `View::words_runs` `ViewBlock` caching/invalidation, clip overhang, and invalid-input guards.
+
+fn fmis_approx(a : Double, b : Double, eps : Double) -> Bool {
+  (a - b).abs() <= eps
+}
+
+fn fmis_color_matches(inst : FixedArray[Float], idx : Int, color : Int64) -> Bool {
+  let r = ((color >> 24) & 0xFFL).to_double() / 255.0
+  let g = ((color >> 16) & 0xFFL).to_double() / 255.0
+  let b = ((color >> 8) & 0xFFL).to_double() / 255.0
+  let a = (color & 0xFFL).to_double() / 255.0
+  fmis_approx(inst[idx + 8].to_double(), r, 0.01) &&
+  fmis_approx(inst[idx + 9].to_double(), g, 0.01) &&
+  fmis_approx(inst[idx + 10].to_double(), b, 0.01) &&
+  fmis_approx(inst[idx + 11].to_double(), a, 0.01)
+}
+
+/// Collect all kind-11 vector shape band instances as `(hw, r, g, b, a, seg_count, x, y, w, h)`.
+fn fmis_shape_bands(c : Ctx) -> Array[(Double, Int, Double, Double, Double, Double)] {
+  let out : Array[(Double, Int, Double, Double, Double, Double)] = []
+  let inst = c.inst
+  for i in 0..<c.ninst {
+    let idx = i * inst_size
+    if inst[idx + 5].to_double() == 11.0 {
+      out.push((
+        inst[idx + 4].to_double(),
+        idx,
+        inst[idx + 13].to_double(),
+        inst[idx + 1].to_double(),
+        inst[idx + 3].to_double(),
+        inst[idx + 12].to_double(),
+      ))
+    }
+  }
+  out
+}
+
+test "ui::field mono=true shapes with style_mono, measures monospace width, and edits multiline text" {
+  let f_prop = Field::new(text="fn main()\nlet x = 1")
+  let f_mono = Field::new(text="fn main()\nlet x = 1")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, f_prop, font_size=14.0, min_lines=3, max_lines=10, enter_sends=false, label="PropField")
+      let _ = field(root, f_mono, font_size=14.0, min_lines=3, max_lines=10, enter_sends=false, mono=true, label="MonoField")
+    },
+    w=400.0,
+    h=320.0,
+  )
+  t.draw()
+  // FakeHost monospace Latin advance is 0.6 * size (8.4) vs proportional 0.5 * size (7.0).
+  // Longest line "fn main()" and "let x = 1" are both 9 chars: 75.6 vs 63.0.
+  debug_assert(t.fake.last_shape_style == hostapi::style_mono, "mono=true field shapes with style_mono, got \{t.fake.last_shape_style}")
+  let (w_prop, _) = f_prop.size_at(None, font_size=14.0, min_lines=3, max_lines=10)
+  let (w_mono, _) = f_mono.size_at(None, font_size=14.0, min_lines=3, max_lines=10)
+  debug_assert(fmis_approx(w_prop, 63.0, 0.01), "proportional width == 63.0, got \{w_prop}")
+  debug_assert(fmis_approx(w_mono, 75.6, 0.01), "monospace width == 75.6, got \{w_mono}")
+  debug_assert(w_mono > w_prop + 10.0, "mono width strictly wider than proportional (\{w_mono} > \{w_prop})")
+
+  // Real multiline editing in mono=true field: focus, type text, Enter inserts newline, Backspace deletes.
+  f_mono.focus()
+  t.draw()
+  t.type_text(";")
+  t.key(key_enter)
+  t.type_text("return x")
+  t.draw()
+  debug_assert(f_mono.text() == "fn main()\nlet x = 1;\nreturn x", "multiline mono typing + newline: got \{f_mono.text()}")
+  t.key(key_backspace)
+  t.draw()
+  debug_assert(f_mono.text() == "fn main()\nlet x = 1;\nreturn ", "backspace in mono field: got \{f_mono.text()}")
+
+  // `first_line_end` uses `laid_as_now` with `style_mono`: 10 chars at 8.4pt = 84pt fits in 400pt, wraps in 50pt.
+  let (end_all, _) = f_mono.first_line_end("0123456789")
+  debug_assert(end_all == 10, "first_line_end on wide mono field: got \{end_all}")
+  t.dispose()
+}
+
+test "ui::field mono=true takes precedence over words=true, preserves style_mono with sets, and shapes placeholder mono" {
+  let f_both = Field::new(text="ABCDEF")
+  f_both.sets(fn(_) {
+    [WordsSet::{ from: 0, to: 3, weight: 0, style: 0, color: 0x0A84FFFFL, ground: 0L, strike: false, leads: false }]
+  })
+  let f_empty = Field::new(text="")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, f_both, font_size=12.0, words=true, mono=true, max_lines=4, label="BothField")
+      let _ = field(root, f_empty, font_size=12.0, mono=true, placeholder="key: value", max_lines=4, label="EmptyMono")
+    },
+    w=300.0,
+    h=200.0,
+  )
+  t.draw()
+  // Placeholder on EmptyMono was painted last -> shaped with style_mono.
+  debug_assert(t.fake.last_shape_style == hostapi::style_mono, "empty mono field placeholder shapes with style_mono, got \{t.fake.last_shape_style}")
+  // 6 chars * (0.6 * 12.0) = 43.2 (proportional would be 36.0); sets preserve style_mono.
+  let (w_both, _) = f_both.size_at(None, font_size=12.0, max_lines=4)
+  debug_assert(fmis_approx(w_both, 43.2, 0.01), "mono+words+sets width == 43.2, got \{w_both}")
+  // Verify pure style_mono (no stray style_words bit) even when f_both is measured directly.
+  debug_assert(t.fake.last_shape_style == hostapi::style_mono, "mono+words shapes with pure style_mono, got \{t.fake.last_shape_style}")
+  t.dispose()
+}
+
+test "ui::field mono=true FieldPaintCache matches uncached bit-for-bit and invalidates when mono toggles" {
+  let fld = Field::new(text="const k = 42")
+  let is_mono : signals::Signal[Bool] = signals::signal(true)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.show(fn() { is_mono.get() }, fn(v) {
+        let _ = field(v, fld, font_size=15.0, max_lines=3, mono=true, label="ToggleMono")
+      })
+      root.show(fn() { !is_mono.get() }, fn(v) {
+        let _ = field(v, fld, font_size=15.0, max_lines=3, mono=false, label="ToggleMono")
+      })
+    },
+    w=320.0,
+    h=160.0,
+  )
+  // Frame 1 populates FieldPaintCache; Frame 2 hits FieldPaintCache.
+  t.draw()
+  t.draw()
+  let n_cached = t.ctx().ninst
+  let cached_snap = FixedArray::make(n_cached * inst_size, 0.0f)
+  t.ctx().inst.blit_to(cached_snap, len=n_cached * inst_size)
+  let (w_mono, _) = fld.size_at(None, font_size=15.0, max_lines=3)
+  debug_assert(fmis_approx(w_mono, 12.0 * 9.0, 0.01), "mono width == 108.0, got \{w_mono}")
+
+  // Compare bit-for-bit against uncached paint.
+  let prev = view_blocks_enabled.v
+  view_blocks_enabled.v = false
+  t.draw()
+  let n_uncached = t.ctx().ninst
+  view_blocks_enabled.v = prev
+  debug_assert(n_cached == n_uncached, "cached ninst (\{n_cached}) == uncached (\{n_uncached})")
+  for i in 0..<(n_cached * inst_size) {
+    debug_assert(cached_snap[i] == t.ctx().inst[i], "mono FieldPaintCache mismatch at float \{i}")
+  }
+
+  // Toggle mono -> false: remounts field on same Field, cache invalidates, proportional width restored.
+  is_mono.set(false)
+  t.draw()
+  let (w_prop, _) = fld.size_at(None, font_size=15.0, max_lines=3)
+  debug_assert(fmis_approx(w_prop, 12.0 * 7.5, 0.01), "toggled proportional width == 90.0, got \{w_prop}")
+  t.dispose()
+}
+
+test "Ctx::editor mono=true shapes and measures in monospace" {
+  let f_prop = Field::new(text="ABCDEFGH")
+  let f_mono = Field::new(text="ABCDEFGH")
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.editor("prop", field=f_prop, font_size=10.0, max_lines=2, plain=true)
+      let _ = c.editor("mono", field=f_mono, font_size=10.0, max_lines=2, plain=true, mono=true)
+    },
+    w=300.0,
+    h=200.0,
+  )
+  t.draw()
+  debug_assert(t.fake.last_shape_style == hostapi::style_mono, "Ctx::editor mono=true shapes with style_mono, got \{t.fake.last_shape_style}")
+  let (wp, _) = f_prop.size_at(None, font_size=10.0, max_lines=2)
+  let (wm, _) = f_mono.size_at(None, font_size=10.0, max_lines=2)
+  debug_assert(fmis_approx(wp, 40.0, 0.01) && fmis_approx(wm, 48.0, 0.01), "Ctx::editor widths (\{wp}, \{wm}) == (40, 48)")
+  t.dispose()
+}
+
+test "inline text run stroked icon inside unified capsule pill emits scaled stroke band inheriting run ink" {
+  let pill = Some(text::Ground::{ room: 0.4, height: 1.5, corner: 0.75, after: 0.0 })
+  let box_d = text::InlineDrawing::{ width: 0.9, height: 0.9, baseline: 0.72, paths: [], words: [] }
+  let check_stroke = text::inline_stroke([([0.15, 0.5, 0.4, 0.78, 0.85, 0.22], false)], 0.12)
+  let ink = 0x118844FFL
+  let bg = 0xE8F5E9FFL
+  let href = "https://example.com/task/42"
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.rich(
+        [
+          text::plain("See "),
+          text::span("", drawing=Some(box_d), drawing_strokes=[check_stroke], color=ink, bg=bg, ground=pill, link=href),
+          text::span("Task", color=ink, bg=bg, ground=pill, link=href),
+        ],
+        size=20.0,
+        wrap=true,
+      )
+    },
+    w=300.0,
+    h=120.0,
+  )
+  t.draw()
+  let bands = fmis_shape_bands(t.ctx())
+  debug_assert(bands.length() >= 1, "stroked inline icon emits >=1 kind-11 shape band, got \{bands.length()}")
+  // At size=20.0, width=0.12 em -> 2.4 pt -> hw == 1.2 pt.
+  for b in bands {
+    debug_assert(fmis_approx(b.0, 1.2, 0.01), "scaled stroke hw == 1.2, got \{b.0}")
+    debug_assert(b.2 > 0.0, "stroke band carries >=1 segment, got \{b.2}")
+    debug_assert(fmis_color_matches(t.ctx().inst, b.1, ink), "stroke band inherits run ink color")
+  }
+  t.dispose()
+}
+
+test "inline text run mixed filled+stroked drawing, per-stroke color override, and View::words_runs ViewBlock caching" {
+  let fill_dot : Array[(Array[Double], Bool)] = [([0.4, 0.4, 0.6, 0.4, 0.6, 0.6, 0.4, 0.6], true)]
+  let ring_outlines : Array[(Array[Double], Bool)] = [([0.1, 0.1, 0.9, 0.1, 0.9, 0.9, 0.1, 0.9], true)]
+  let slash_outlines : Array[(Array[Double], Bool)] = [([0.2, 0.8, 0.8, 0.2], false)]
+  let base_d = text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.8, paths: [fill_dot], words: [] }
+  let override_col = 0xEE3322FFL
+  let run_ink : signals::Signal[Int64] = signals::signal(0x2244AAFFL)
+  let stroke_w : signals::Signal[Double] = signals::signal(0.10)
+
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(n : view::View) {
+        let _ = n
+          .width(view::Live::Is(Some(240.0)))
+          .words_runs(
+            view::Live::By(fn() {
+              let ink = run_ink.get()
+              let sw = stroke_w.get()
+              [
+                text::span(
+                  "",
+                  drawing=Some(base_d),
+                  drawing_strokes=[
+                    text::inline_stroke(ring_outlines, sw),
+                    text::inline_stroke(slash_outlines, sw * 2.0, color=override_col),
+                  ],
+                  color=ink,
+                ),
+                text::span(" Status", color=ink),
+              ]
+            }),
+            look=view::WordsLook::{ ..view::words_plain, size: 16.0, line: 22.0 },
+          )
+      })
+    },
+    w=260.0,
+    h=120.0,
+  )
+  // Frame 1 builds ViewBlock; Frame 2 blits cached ViewBlock.
+  t.draw()
+  t.draw()
+  let bands1 = fmis_shape_bands(t.ctx())
+  let mut saw_fill = false
+  let mut saw_inherit_stroke = false
+  let mut saw_override_stroke = false
+  let mut first_fill_at = -1
+  let mut first_stroke_at = -1
+  for i, b in bands1 {
+    if fmis_approx(b.0, 0.0, 0.001) && fmis_color_matches(t.ctx().inst, b.1, 0x2244AAFFL) {
+      saw_fill = true
+      if first_fill_at < 0 { first_fill_at = i }
+    } else if fmis_approx(b.0, 0.8, 0.01) && fmis_color_matches(t.ctx().inst, b.1, 0x2244AAFFL) {
+      saw_inherit_stroke = true
+      if first_stroke_at < 0 { first_stroke_at = i }
+    } else if fmis_approx(b.0, 1.6, 0.01) && fmis_color_matches(t.ctx().inst, b.1, override_col) {
+      saw_override_stroke = true
+      if first_stroke_at < 0 { first_stroke_at = i }
+    }
+  }
+  debug_assert(saw_fill && saw_inherit_stroke && saw_override_stroke, "mixed fill + inherited stroke + override stroke drawn on cached ViewBlock")
+  debug_assert(first_fill_at >= 0 && first_stroke_at > first_fill_at, "filled paths paint before stroked paths")
+
+  // Update stroke width AND run ink dynamically: ViewBlock + RichKept must invalidate immediately.
+  run_ink.set(0x339966FFL)
+  stroke_w.set(0.20)
+  t.draw()
+  let bands2 = fmis_shape_bands(t.ctx())
+  let mut saw_new_inherit = false
+  let mut saw_new_override = false
+  for b in bands2 {
+    if fmis_approx(b.0, 1.6, 0.01) && fmis_color_matches(t.ctx().inst, b.1, 0x339966FFL) {
+      saw_new_inherit = true
+    } else if fmis_approx(b.0, 3.2, 0.01) && fmis_color_matches(t.ctx().inst, b.1, override_col) {
+      saw_new_override = true
+    }
+  }
+  debug_assert(saw_new_inherit && saw_new_override, "ViewBlock and RichKept invalidate on stroke width and run color changes")
+  t.dispose()
+}
+
+test "inline drawing_strokes guards invalid widths, empty outlines, drawing=None, transparent strokes, and truncation" {
+  let d = text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.8, paths: [], words: [] }
+  let line_pts : Array[(Array[Double], Bool)] = [([0.0, 0.5, 1.0, 0.5], false)]
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.rich(
+        [
+          // Invalid widths (0.0, negative, NaN), empty outlines, explicit transparent stroke -> 0 bands.
+          text::span(
+            "",
+            drawing=Some(d),
+            drawing_strokes=[
+              text::inline_stroke(line_pts, 0.0),
+              text::inline_stroke(line_pts, -0.5),
+              text::inline_stroke(line_pts, 0.0 / 0.0),
+              text::inline_stroke([], 0.15),
+              text::inline_stroke(line_pts, 0.15, color=0x11223300L),
+            ],
+            color=0x112233FFL,
+          ),
+          // drawing=None ignores drawing_strokes cleanly.
+          text::span("Plain", drawing_strokes=[text::inline_stroke(line_pts, 0.15)]),
+          // Transparent run with color=0L stroke -> 0 bands.
+          text::span("", drawing=Some(d), drawing_strokes=[text::inline_stroke(line_pts, 0.15)], color=0x11223300L),
+        ],
+        size=16.0,
+        wrap=true,
+      )
+    },
+    w=200.0,
+    h=100.0,
+  )
+  t.draw()
+  let bands = fmis_shape_bands(t.ctx())
+  debug_assert(bands.length() == 0, "all guarded/invalid/transparent strokes emit 0 bands, got \{bands.length()}")
+
+  // Truncated single-line paragraph with stroked drawing never leaks drawing_strokes onto the ellipsis run.
+  let t2 = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.rich(
+        [
+          text::span("Long prefix text that overflows ", color=0x112233FFL),
+          text::span("", drawing=Some(d), drawing_strokes=[text::inline_stroke(line_pts, 0.15)], color=0x112233FFL),
+          text::span("tail", color=0x112233FFL),
+        ],
+        size=16.0,
+        wrap=true,
+        max_lines=1,
+      )
+    },
+    w=80.0,
+    h=60.0,
+  )
+  t2.draw()
+  let bands2 = fmis_shape_bands(t2.ctx())
+  debug_assert(bands2.length() == 0, "truncated paragraph clears drawing_strokes on ellipsis run, got \{bands2.length()}")
+  t2.dispose()
+  t.dispose()
+}

@@ -119,6 +119,8 @@ fn link_starts(runs : Array[text::Run], k : Int) -> Bool {
   runs[k].link != "" && (k == 0 || runs[k - 1].link != runs[k].link)
 }
 
+let empty_inline_strokes : Array[text::InlineStroke] = []
+
 ///|
 /// A paragraph laid out: its clusters (from every run, in order), its
 /// lines, and each run's metrics.
@@ -134,6 +136,8 @@ pub struct RichLayout {
   run_ldesc : Array[Double]
   run_extra : Array[Double]
   drawings : Array[Option[text::InlineDrawing]]
+  /// Per-run scaled stroked paths alongside `drawings` (empty when no run in the paragraph has inline strokes).
+  drawing_strokes : Array[Array[text::InlineStroke]]
   /// Per-run flag (empty when none): whether a zero-length drawing run trails the cluster before it (e.g. a link's ↗,
   /// a capsule's divider/dot), distinct from a leading drawing (e.g. a capsule's globe) even after bidi padding shifts.
   run_trails : Array[Bool]
@@ -687,6 +691,7 @@ struct RichPrep {
   run_ldesc : Array[Double]
   run_extra : Array[Double]
   drawings : Array[Option[text::InlineDrawing]]
+  drawing_strokes : Array[Array[text::InlineStroke]]
   run_trails : Array[Bool]
   // each run no line may break before (empty: none): the words after a mention's lone `@` in the same link
   run_held : Array[Bool]
@@ -792,7 +797,7 @@ fn rich_geom_eq(a : Rich, b : Rich) -> Bool {
     if !physical_equal(x, y) && (x.text != y.text || x.weight != y.weight ||
     x.italic != y.italic || x.code != y.code || x.mono != y.mono || x.serif != y.serif ||
     x.scale != y.scale || x.leads() != y.leads() || x.face != y.face || x.ground != y.ground ||
-    x.drawing != y.drawing || x.tabular != y.tabular || x.diagonal_fractions != y.diagonal_fractions) {
+    x.drawing != y.drawing || x.drawing_strokes != y.drawing_strokes || x.tabular != y.tabular || x.diagonal_fractions != y.diagonal_fractions) {
       return false
     }
   }
@@ -849,6 +854,11 @@ fn rich_key(r : Rich) -> Int64 {
       Option::None => 0L
     })
     h = mix(h, if run.diagonal_fractions { 1L } else { 0L })
+    h = mix(h, run.drawing_strokes.length().to_int64())
+    for s in run.drawing_strokes {
+      h = mix(h, s.width.reinterpret_as_int64())
+      h = mix(h, s.color)
+    }
   }
   h
 }
@@ -1087,6 +1097,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
   let run_ldesc : Array[Double] = Array::with_capacity(total_runs)
   let run_extra : Array[Double] = Array::with_capacity(total_runs)
   let drawings : Array[Option[text::InlineDrawing]] = Array::with_capacity(total_runs)
+  let drawing_strokes : Array[Array[text::InlineStroke]] = []
   let run_trails : Array[Bool] = []
   let run_held : Array[Bool] = []
   let starts : Array[Int] = Array::with_capacity(est_clusters)
@@ -1279,6 +1290,26 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
           paths: collections::arr_map(d.paths, fn(path) { collections::arr_map(path, fn(p) { (collections::arr_map(p.0, fn(v) { v * size }), p.1) }) }),
           words: collections::arr_map(d.words, fn(w) { (w.0, w.1 * size, w.2 * size, w.3 * size) }),
         }; lit_1 })))
+        if !run.drawing_strokes.is_empty() {
+          let scaled : Array[text::InlineStroke] = []
+          for s in run.drawing_strokes {
+            if s.width > 0.0 && s.width < 1.0e6 && !s.outlines.is_empty() {
+              scaled.push(text::InlineStroke::{
+                outlines: collections::arr_map(s.outlines, fn(p) { (collections::arr_map(p.0, fn(v) { v * size }), p.1) }),
+                width: s.width * size,
+                color: s.color,
+              })
+            }
+          }
+          if !scaled.is_empty() {
+            if drawing_strokes.is_empty() {
+              for _ in 0..<total_runs {
+                drawing_strokes.push(empty_inline_strokes)
+              }
+            }
+            drawing_strokes[k] = scaled
+          }
+        }
         spaced_before = None
         k = k + 1
         continue
@@ -1455,6 +1486,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     run_ldesc: run_ldesc,
     run_extra: run_extra,
     drawings: drawings,
+    drawing_strokes: drawing_strokes,
     run_trails: run_trails,
     run_held: run_held,
     starts: starts,
@@ -1520,6 +1552,7 @@ fn rich_prep_one(r : Rich, run : text::Run, run_cjk : Bool, lh : Double, sc : Do
     run_ldesc: [l - lasc],
     run_extra: [if fit { rx } else { 0.0 }],
     drawings: [Option::None],
+    drawing_strokes: [],
     run_trails: [],
     run_held: [],
     starts: s.starts,
@@ -1644,6 +1677,7 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
     run_ldesc: run_ldesc,
     run_extra: run_extra,
     drawings: drawings,
+    drawing_strokes: p.drawing_strokes,
     run_trails: p.run_trails,
     starts: starts,
     lens: lens,
@@ -1944,7 +1978,7 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
       y = y + asc + desc
     }
   }
-  { let base_2 : RichLayout = lay; RichLayout::{ text: base_2.text, run_start: base_2.run_start, run_c0: base_2.run_c0, run_c1: base_2.run_c1, run_size: base_2.run_size, run_a: base_2.run_a, run_d: base_2.run_d, run_lasc: base_2.run_lasc, run_ldesc: base_2.run_ldesc, run_extra: base_2.run_extra, drawings: base_2.drawings, run_trails: base_2.run_trails, starts: base_2.starts, lens: base_2.lens, adv: adv_laid, pre: pre_laid, keys: base_2.keys, cu: base_2.cu, brk: brk, run_of: base_2.run_of, xs: base_2.xs, line_of: base_2.line_of, line_start: base_2.line_start, line_end: base_2.line_end, line_w: base_2.line_w, line_y: base_2.line_y, line_h: base_2.line_h, line_base: base_2.line_base, lv: base_2.lv, len: base_2.len, w: w_max, h: y + last_extra } }
+  RichLayout::{ ..lay, adv: adv_laid, pre: pre_laid, brk: brk, w: w_max, h: y + last_extra }
 }
 
 ///|
@@ -2235,7 +2269,7 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
     runs
   } else {
     match one_line(collections::arr_map(runs, fn(r) { r.text })) {
-      Some(texts) => collections::arr_mapi(runs, fn(k, r) { { let base_3 : text::Run = r; text::Run::{ text: texts[k], weight: base_3.weight, italic: base_3.italic, emph: base_3.emph, code: base_3.code, mono: base_3.mono, serif: base_3.serif, face: base_3.face, scale: base_3.scale, color: base_3.color, bg: base_3.bg, ground: base_3.ground, strike: base_3.strike, underline: base_3.underline, link: base_3.link, drawing: base_3.drawing, tabular: base_3.tabular, diagonal_fractions: base_3.diagonal_fractions } } })
+      Some(texts) => collections::arr_mapi(runs, fn(k, r) { text::Run::{ ..r, text: texts[k] } })
       Option::None => runs
     }
   }
@@ -2471,12 +2505,12 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double) -> Rich {
       } else if off + n <= cut {
         runs.push(run)
       } else if off < cut {
-        runs.push({ let base_4 : text::Run = run; text::Run::{ text: utf16::clamped_view(run.text, end=cut - off), weight: base_4.weight, italic: base_4.italic, emph: base_4.emph, code: base_4.code, mono: base_4.mono, serif: base_4.serif, face: base_4.face, scale: base_4.scale, color: base_4.color, bg: base_4.bg, ground: base_4.ground, strike: base_4.strike, underline: base_4.underline, link: base_4.link, drawing: base_4.drawing, tabular: base_4.tabular, diagonal_fractions: base_4.diagonal_fractions } })
+        runs.push(text::Run::{ ..run, text: utf16::clamped_view(run.text, end=cut - off) })
       }
       off = off + n
     }
     if dots {
-      runs.push(text::Run::{ ..last, text: "…", link: "", drawing: Option::None })
+      runs.push(text::Run::{ ..last, text: "…", link: "", drawing: Option::None, drawing_strokes: [] })
     }
     Rich::{ ..r, runs }
   }
@@ -2898,15 +2932,29 @@ fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy
           let x = ox + lay.xs[c] + lay.pre[c]
           let rise = if rises.is_empty() { 0.0 } else { rises[lay.run_of[c]] }
           let y = oy + lay.line_y[l] + lay.line_base[l] - d.baseline - rise
-          if y > cy1 || y + d.height < cy0 {
+          let strokes = if lay.drawing_strokes.is_empty() { empty_inline_strokes } else { lay.drawing_strokes[lay.run_of[c]] }
+          let mut max_hw = 0.0
+          for s in strokes {
+            let hw = s.width * 0.5
+            if hw > max_hw {
+              max_hw = hw
+            }
+          }
+          if y - max_hw > cy1 || y + d.height + max_hw < cy0 {
             left_out()
             continue
           }
           if rec_whole.v {
-            rec_line(self.ninst, y, d.height)
+            rec_line(self.ninst, y - max_hw, d.height + 2.0 * max_hw)
           }
           let color = colors[lay.run_of[c]]
           for path in d.paths { self.emit_shape(x, y, path, true, 0.0, false, color, alpha) }
+          for s in strokes {
+            let stroke_color = if s.color != 0L { s.color } else { color }
+            if (stroke_color & 0xFFL) != 0L {
+              self.emit_shape(x, y, s.outlines, false, s.width * 0.5, false, stroke_color, alpha)
+            }
+          }
           for word in d.words {
             let tl = layout_text(word.0, word.3, 400, 100000.0, false, style=hostapi::style_serif)
             self.emit_text(tl, x + word.1, y + word.2 - tl.ascent, color, alpha, font=(word.3, 400, hostapi::style_serif, 0.0), unplaced=unplaced.unwrap_or(empty_unplaced_glyphs))

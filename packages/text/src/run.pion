@@ -24,6 +24,8 @@ pub struct Run {
   pub underline : Bool
   pub link : String
   pub drawing : Option[InlineDrawing]
+  /// stroked vector paths drawn alongside `drawing` (in ems of the run's size; ignored when `drawing` is `None`)
+  pub drawing_strokes : Array[InlineStroke]
   /// its digits all one width (Some(true): OpenType tnum), proportional (Some(false): tnum off, though the paragraph's
   /// or the theme's say tabular), or as the paragraph's look says (None; the theme's not where its fractions are diagonal)
   pub tabular : Option[Bool]
@@ -55,7 +57,24 @@ pub struct InlineDrawing {
   pub words : Array[(String, Double, Double, Double)]
 }
 ///|
-pub fn span(text : String, weight? : Int, bold? : Bool, italic? : Bool, emph? : Bool, code? : Bool, mono? : Bool, serif? : Bool, face? : Option[Int], scale? : Double, color? : Int64, bg? : Int64, ground? : Option[Ground], strike? : Bool, underline? : Bool, link? : String, drawing? : Option[InlineDrawing], tabular? : Option[Bool], diagonal_fractions? : Bool) -> Run {
+/// A stroked vector path drawn inside an `InlineDrawing` (in ems of the run's size): `outlines` (polylines
+/// `(points, closed)` from the drawing's top left, y down), `width` (full stroke width in ems, > 0.0), and
+/// `color` (RRGGBBAA; 0L inherits the run's ink color).
+
+#derive(Eq)
+pub struct InlineStroke {
+  pub outlines : Array[(Array[Double], Bool)]
+  pub width : Double
+  pub color : Int64
+}
+///|
+/// A stroked vector path inside an inline drawing (see `InlineStroke`). `color` defaults to `0L` (the run's ink color).
+pub fn inline_stroke(outlines : Array[(Array[Double], Bool)], width : Double, color? : Int64) -> InlineStroke {
+  let color = color.unwrap_or(0L)
+  InlineStroke::{ outlines: outlines, width: width, color: color }
+}
+///|
+pub fn span(text : String, weight? : Int, bold? : Bool, italic? : Bool, emph? : Bool, code? : Bool, mono? : Bool, serif? : Bool, face? : Option[Int], scale? : Double, color? : Int64, bg? : Int64, ground? : Option[Ground], strike? : Bool, underline? : Bool, link? : String, drawing? : Option[InlineDrawing], drawing_strokes? : Array[InlineStroke], tabular? : Option[Bool], diagonal_fractions? : Bool) -> Run {
   let weight = weight.unwrap_or(0)
   let bold = bold.unwrap_or(false)
   let italic = italic.unwrap_or(false)
@@ -72,6 +91,7 @@ pub fn span(text : String, weight? : Int, bold? : Bool, italic? : Bool, emph? : 
   let underline = underline.unwrap_or(false)
   let link = match link { Some(v) => v, None => "" }
   let drawing = match drawing { Some(v) => v, None => Option::None }
+  let drawing_strokes = match drawing_strokes { Some(v) => v, None => [] }
   let tabular = match tabular { Some(v) => v, None => Option::None }
   let diagonal_fractions = diagonal_fractions.unwrap_or(false)
 
@@ -92,6 +112,7 @@ pub fn span(text : String, weight? : Int, bold? : Bool, italic? : Bool, emph? : 
     underline: underline,
     link: link,
     drawing: drawing,
+    drawing_strokes: drawing_strokes,
     tabular: tabular,
     diagonal_fractions: diagonal_fractions,
   }

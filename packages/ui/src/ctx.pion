@@ -158,6 +158,7 @@ pub struct EditorState {
   priv mut sel_color : Int64
   priv mut secret : Bool
   priv mut words : Bool
+  priv mut mono : Bool
   priv mut look : Option[(String) -> (String, Array[(Int, Int, Int64)])]
   priv mut looked : Option[(String, String, Array[(Int, Int, Int64)])]
   priv mut blink_again : Bool

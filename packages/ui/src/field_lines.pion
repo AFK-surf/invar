@@ -115,7 +115,7 @@ fn EditorState::laid_as_now(self : EditorState, text : String) -> Option[TextLay
       r.wrap,
       line=r.line_h,
       trim=r.trim,
-      style=faces_style(self.words, 0),
+      style=self.face_style(),
       set=set,
     ),
   )

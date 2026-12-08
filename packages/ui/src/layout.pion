@@ -324,7 +324,11 @@ fn leaf_size(n : Node, w : Double, wm : flex::MeasureMode, h : Double, hm : flex
     }
   } else if n.kind == kind_editor {
     // an editor takes the width it is offered
-    let (tw, th) = editor_words_laid(g().editor_display(n), n.font_size, n.weight, max_w, n.wrap, n.line_h, n.line_trim)
+    let style = match g().editors.get(n.id) {
+      Some(st) => st.face_style()
+      Option::None => 0
+    }
+    let (tw, th) = editor_words_laid(g().editor_display(n), n.font_size, n.weight, max_w, n.wrap, n.line_h, n.line_trim, style=style)
     (if wm == .Undefined { tw } else { w }, th)
   } else if n.kind == kind_image {
     image_leaf_size(n, w, wm, h, hm)
@@ -1426,7 +1430,7 @@ fn field_scroll_for(
 fn Ctx::lay_out_field(self : Ctx, st : EditorState, fb : FieldBox) -> Array[WordsSet] {
   let iw = dmax(fb.w - fb.pad_l - fb.pad_r, 0.0)
   let sets = st.sets_shown()
-  let tl = layout_text(st.shown(), fb.font_size, fb.weight, iw, fb.wrap, line=fb.line_h, trim=fb.trim, style=faces_style(st.words, 0), set=sets)
+  let tl = layout_text(st.shown(), fb.font_size, fb.weight, iw, fb.wrap, line=fb.line_h, trim=fb.trim, style=st.face_style(), set=sets)
   st.tl = Some(tl)
   field_room_said(st, fb, iw)
   // taller than the field: scrolled so that the caret's line shows; a field of more lines, where it was scrolled
