@@ -270,6 +270,9 @@ int main(void) {
     const char tag[] = "invar-browser-partition\nalice@example.com";
     mb_sha256_2((const unsigned char *)tag, sizeof tag - 1, NULL, 0, want1);
     CHECK(!memcmp(d1, want1, 32));
+    // WebView2 permission origin check accepts trailing DNS dot verbatim (not stripped via mb_url_said)
+    CHECK(mb_download_url_ok("https://meet.example./call"));
+    CHECK(mb_download_url_ok("https://meet.example/call"));
   }
   if (failed) return 1;
   printf("browser_settings_test: ok\n");

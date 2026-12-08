@@ -1358,9 +1358,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
               std::string u;
               if (SUCCEEDED(a->get_Uri(&uri)) && uri) u = utf8(uri);
               CoTaskMemFree(uri);
-              char origin[384];
-              if (u.empty() || !mb_download_url_ok(u.c_str()) || !mb_url_said(u.c_str(), origin, sizeof origin) ||
-                  !mb_download_url_ok(origin)) {
+              if (u.empty() || !mb_download_url_ok(u.c_str())) {
                 a->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
                 return S_OK;
               }
@@ -1374,7 +1372,9 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
               ma.args = a;
               ma.deferral = def;
               v->media_asks[ask] = ma;
-              std::wstring wu = uri_wide(origin);
+              // Pass WebView2's validated requesting URI straight to Pion's browser_media_origin without mb_url_said
+              // (mb_host_canon strips trailing DNS dots, which would conflate distinct Web origins like example.com.).
+              std::wstring wu = uri_wide(u);
               std::wstring e = L"{\"media_ask\":" + std::to_wstring(ask) + L",\"url\":";
               jstr(e, wu.c_str());
               e += L",\"main_frame\":false,\"kinds\":[\"";

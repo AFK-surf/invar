@@ -365,8 +365,8 @@ test "browser more: media_ask delegates audio/video permissions with media_answe
 
   // Ask 1: video + audio canonicalized to ["audio", "video"], URL normalized to origin (case, default :443, path/query stripped)
   let a1 = t.browser_asks_media(id, "HTTPS://MEET.EXAMPLE:443/call?tok=secret#x", ["video", "audio", "audio"], main_frame=true)
-  // Ask 2: subframe audio only, non-default port preserved -> deny
-  let a2 = t.browser_asks_media(id, "https://embed.example:8443/frame", ["audio"], main_frame=false)
+  // Ask 2: trailing DNS dot preserved as a distinct Web origin (RFC 6454 / WHATWG URL), non-default port preserved -> deny
+  let a2 = t.browser_asks_media(id, "https://meet.example.:8443/frame?x=1", ["audio"], main_frame=false)
   // Ask 3: IPv6 + trailing slash -> left pending until single cancel / close
   let a3 = t.browser_asks_media(id, "http://[::1]:80/cam/", ["video"], main_frame=true)
   // Disallowed URLs / unknown kinds auto-denied immediately at host
@@ -378,8 +378,9 @@ test "browser more: media_ask delegates audio/video permissions with media_answe
   t.frame()
   debug_assert(seen.length() == 3, "three valid asks delivered: \{seen.length()}")
   debug_assert(seen[0] == (1, "https://meet.example", true, ["audio", "video"]), "ask 1 normalized origin: \{seen[0].1}")
-  debug_assert(seen[1] == (2, "https://embed.example:8443", false, ["audio"]), "ask 2 port preserved: \{seen[1].1}")
+  debug_assert(seen[1] == (2, "https://meet.example.:8443", false, ["audio"]), "ask 2 trailing dot & port preserved: \{seen[1].1}")
   debug_assert(seen[2] == (3, "http://[::1]", true, ["video"]), "ask 3 ipv6 default port stripped: \{seen[2].1}")
+  debug_assert(browser_media_origin("https://meet.example./room") != browser_media_origin("https://meet.example/room"), "trailing DNS dot remains distinct origin")
   debug_assert(t.browser_media_pending(id) == [1, 2, 3], "all three pending")
 
   // Answer 1 (grant) + duplicate answer (no-op) + unknown/invalid answer (no-op) + Answer 2 (deny)
