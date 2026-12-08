@@ -654,9 +654,9 @@ fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool) -> 
   // (come to a field or document surface of the tree's: its caret blinking from this moment)
   if self.focus != was {
     tree_field_focus_went(was)
-    doc_surface_focus_went(was)
+    doc_surface_hook_focus_went(was)
     tree_field_focus_came(self)
-    doc_surface_focus_came(self)
+    doc_surface_hook_focus_came(self)
     if !building.v {
       let was_field = match tree_said_ids.get(was) {
         Some(id) => tree_fields.contains(id) || tree_doc_surfaces.contains(id)

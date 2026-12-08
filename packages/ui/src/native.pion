@@ -221,7 +221,28 @@ pub fn SiteReply::when_gone(self : SiteReply, f : () -> Unit) -> Unit {
 // moved to 00_init_order.pion: read_out
 
 ///|
+fn ensure_native_view_hooks() -> Unit {
+  if native_view_hooks.v is Some(_) {
+    return
+  }
+  native_view_hooks.v = Some(NativeViewHooks::{
+    sync_views: fn(c) { c.sync_views() },
+    view_asks: fn(id) {
+      for v in open_views.copy() {
+        if v.id == id {
+          v.take_reads()
+        }
+      }
+    },
+    view_stood: view_stood,
+    views_arrive: views_arrive,
+    sites_arrive: sites_arrive,
+  })
+}
+
+///|
 fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], media_ask? : Option[(Int, String, Bool, Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], background? : Int64) -> NativeView {
+  ensure_native_view_hooks()
   // (`refused`: why it is not opened at all, the host never asked: a browser's first address not http(s))
   let refused = match refused { Some(v) => v, None => "" }
   let serve = match serve { Some(v) => v, None => Option::None }
@@ -2511,10 +2532,18 @@ pub struct Pdf {
 // kept across runs: scratch the host writes into before each read, read at once: nothing is carried in it
 // moved to 00_init_order.pion: pdf_out
 
+fn ensure_pdf_opened_hook() -> Unit {
+  if pdf_opened_hook.v is Some(_) {
+    return
+  }
+  pdf_opened_hook.v = Some(pdf_opened)
+}
+
 ///|
 /// The PDF in `data`, opened. Asynchronous hosts return `pdf_pages(doc) == -2` while opening;
 /// `Pdf` keeps `pages = 0` and `sizes = []` until `outside_pdf` completes so callers never see `-2`.
 pub fn Pdf::open(data : Bytes) -> Pdf {
+  ensure_pdf_opened_hook()
   let doc = h_pdf_open(data)
   if doc == 0 {
     return Pdf::{ doc: 0, pages: -1, sizes: [], state_sig: signals::signal(PdfState::Failed) }

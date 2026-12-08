@@ -1985,11 +1985,7 @@ fn Ctx::sync_ime_resync(self : Ctx) -> Unit {
       signals::end_batch()
       st.typed_told(old_text, old_a, old_b, FieldEditBy::Typed)
     }
-    _ =>
-    match doc_surface_for_said(self.typing_allowed()) {
-      Some(ds) => doc_surface_ime_resync(self, ds)
-      Option::None => ()
-    }
+    _ => doc_surface_hook_ime_resync(self, self.typing_allowed())
   }
   self.ime_sig = "-"
   match self.editors.get(self.typing_allowed()) {
@@ -2083,12 +2079,8 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
     }
     return
   }
-  match doc_surface_for_said(focus) {
-    Some(ds) => {
-      doc_surface_sync_ime(self, focus, ds, next_ime_seq)
-      return
-    }
-    Option::None => ()
+  if doc_surface_hook_sync_ime(self, focus, next_ime_seq) {
+    return
   }
   match self.editors.get(focus) {
     Some(st) =>
@@ -2991,8 +2983,8 @@ fn Ctx::sync_edit_can(self : Ctx) -> Unit {
     (if st.undos.length() > 0 && st.marked == "" { hostapi::text_menu_undo } else { 0 }) |
     (if st.redos.length() > 0 && st.marked == "" { hostapi::text_menu_redo } else { 0 })
     Option::None =>
-    match doc_surface_for_said(self.focus) {
-      Some(ds) => doc_surface_can(ds) | pointer
+    match doc_surface_hook_can_for_said(self.focus) {
+      Some(ds_can) => ds_can | pointer
       Option::None =>
       pointer |
       (if self.dev.catchers.contains(self.typing_allowed()) {

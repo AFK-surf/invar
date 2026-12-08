@@ -1051,11 +1051,11 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   if !looks_ref_pass.v {
     text_frame_end(c)
   }
-  c.sync_views()
+  native_view_hook_sync(c)
   // what the paint said, where a Tester asks (said.pion)
   frame_said_told(c, 1)
   // the streams' frames taken in this frame said shown (stream.pion)
-  streams_after_paint()
+  stream_hook_after_paint()
   // back goes where the stack drawn now says (Ctx::nav, while building)
   c.back = c.back_next
   c.back_node = c.back_node_next
@@ -2762,7 +2762,7 @@ fn key_in(code : Int, mods : Int) -> Unit {
     return
   }
   // A focused DocSurface is already handled once in view_key before falling through to key_in.
-  if doc_surface_is_said(focus) {
+  if doc_surface_hook_is_said(focus) {
     desk_key(code, mods, false)
     h_request_frame()
     return
@@ -2956,12 +2956,9 @@ fn on_text_now(kind : Int, s : String, a : Int, b : Int) -> Unit {
   }
   // the keyboard put away by the person: what has the focus lets go of it (what is composed stays, as words)
   if kind == text_keyboard_gone {
-    match doc_surface_for_said(c.focus) {
-      Some(ds) => {
-        doc_surface_text(c, ds, kind, s, a, b) |> ignore
-        return
-      }
-      Option::None => ()
+    if doc_surface_hook_is_said(c.focus) {
+      doc_surface_hook_text(c, c.focus, kind, s, a, b) |> ignore
+      return
     }
     match c.editors.get(c.focus) {
       Some(st) if utf16::len(st.marked) > 0 => st.text_input(2, "", 0, 0, h_now())
@@ -2977,14 +2974,11 @@ fn on_text_now(kind : Int, s : String, a : Int, b : Int) -> Unit {
   if catcher_text(c, kind, s, a, b) {
     return
   }
-  match doc_surface_for_said(c.focus) {
-    Some(ds) => {
-      if doc_surface_text(c, ds, kind, s, a, b) {
-        h_request_frame()
-      }
-      return
+  if doc_surface_hook_is_said(c.focus) {
+    if doc_surface_hook_text(c, c.focus, kind, s, a, b) {
+      h_request_frame()
     }
-    Option::None => ()
+    return
   }
   // the input method deleting around the caret (`a` before, `b` after: Android's deleteSurroundingText): a field's
   // Backspace, its Delete

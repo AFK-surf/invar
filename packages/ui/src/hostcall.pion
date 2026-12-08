@@ -1184,7 +1184,7 @@ fn on_outside_now(kind : Int, id : Int, state : Int) -> Unit {
     return
   }
   if kind == outside_streamed {
-    streams_said(id)
+    stream_hook_said(id)
     return
   }
   if kind == outside_gallery && id == 0 {
@@ -1192,7 +1192,7 @@ fn on_outside_now(kind : Int, id : Int, state : Int) -> Unit {
     return
   }
   if kind == outside_stood {
-    view_stood(id, state)
+    native_view_hook_stood(id, state)
     return
   }
   // (the performance record written: what shows how much it holds follows it, perf.pion's perf_size; a frame only
@@ -1232,7 +1232,7 @@ fn on_outside_now(kind : Int, id : Int, state : Int) -> Unit {
     return
   }
   if kind == outside_pdf {
-    pdf_opened(id, state)
+    pdf_opened_hook_call(id, state)
     return
   }
   let woke0 = frame_owed_count.v
@@ -1278,11 +1278,7 @@ fn on_outside_now(kind : Int, id : Int, state : Int) -> Unit {
 /// View `id` waits on the app for its player's bytes: its reads taken now, not at a frame (none comes while the app's
 /// window is off the screen, and a read left untaken there failed the player: native.pion's take_reads).
 fn view_asks(id : Int) -> Unit {
-  for v in open_views.copy() {
-    if v.id == id {
-      v.take_reads()
-    }
-  }
+  native_view_hook_asks(id)
 }
 
 ///|

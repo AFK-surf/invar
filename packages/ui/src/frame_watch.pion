@@ -996,9 +996,9 @@ fn frame_drawn(c : Ctx, w : Double, h : Double, scale : Double, t : Double) -> D
   // (and what is taken as it comes, a pick's, a native call's: taken now into what reads it)
   takers_by_the_frame()
   // (what the host says of the streams and the native views, read of it each frame: what changed come from outside)
-  streams_arrive()
-  views_arrive()
-  sites_arrive()
+  stream_hook_arrive()
+  native_view_hook_views_arrive()
+  native_view_hook_sites_arrive()
   // (what the system said of its notifications, read of it so: what reads it built again as it came, notify.pion)
   notices_arrive()
   // (what came as the frame began told the window's tree: brought before what it does again is decided, where the old

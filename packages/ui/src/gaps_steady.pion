@@ -327,7 +327,7 @@ fn Tester::gaps_words(self : Tester) -> Array[(String, Double, Double, Double, D
             Some(tf) => (tf.hint)()
             Option::None =>
             match (if has_extras { tree_terminals.get(id) } else { Option::None }) {
-              Some(tt) => tt.visible_text()
+              Some(tt) => tree_terminal_hook_visible_text(tt)
               Option::None => if words_raw == "" { "" } else { view_words_set(words_raw, words_look, words_breaks) }
             }
           }

@@ -43,7 +43,17 @@ struct TreeNative {
 /// square). Let go with the node: closed, unless `kept` (the app keeps the view past it, and closes it itself; it is
 /// only hidden then). One view in one node: given to another while one holds it, a fault. The box made.
 
+fn ensure_tree_native_painter() -> Unit {
+  if tree_native_painter.v is Some(_) {
+    return
+  }
+  tree_native_painter.v = Some(fn(c, id, tn, x, y, w, h, s, ground_corners) {
+    c.paint_tree_native(id, tn, x, y, w, h, s, ground_corners=ground_corners)
+  })
+}
+
 pub fn native(parent : view::View, view : NativeView, corners? : () -> (Double, Double, Double, Double), kept? : Bool, loc~ : String = "") -> view::View {
+  ensure_tree_native_painter()
   let corners = match corners { Some(v) => v, None => fn() { (0.0, 0.0, 0.0, 0.0) } }
   let kept = kept.unwrap_or(false)
 

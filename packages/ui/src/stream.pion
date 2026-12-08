@@ -115,7 +115,19 @@ fn streams_reset() -> Unit {
 /// `latched(ts)`: the frame it shows from now on, told as the frame that shows it begins, before it is built (`shown`
 /// comes once it is painted): what the app places by the frame shown (a part of a screen over the whole) placed in
 /// that same frame, so a frame is never drawn where the one before it was.
+fn ensure_stream_hooks() -> Unit {
+  if stream_hooks.v is Some(_) {
+    return
+  }
+  stream_hooks.v = Some(StreamHooks::{
+    said: streams_said,
+    arrive: streams_arrive,
+    after_paint: streams_after_paint,
+  })
+}
+
 pub fn Stream::new(shown~ : (Double) -> Unit, broken~ : () -> Unit, layer? : Bool, quiet? : Option[(Double) -> Bool], latched? : Option[(Double) -> Unit]) -> Stream {
+  ensure_stream_hooks()
   let layer = layer.unwrap_or(false)
   let quiet = match quiet { Some(v) => v, None => Option::None }
   let latched = match latched { Some(v) => v, None => Option::None }

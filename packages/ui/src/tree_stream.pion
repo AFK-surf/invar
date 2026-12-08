@@ -42,7 +42,17 @@ struct TreeStream {
 /// video layer where it may be while `layer` says so, as each frame draws it (read as it is drawn, not followed). One
 /// stream in one node: given to another while one draws it, a fault. The box made.
 
+fn ensure_tree_stream_painter() -> Unit {
+  if tree_stream_painter.v is Some(_) {
+    return
+  }
+  tree_stream_painter.v = Some(fn(c, id, ts, x, y, w, h, radius, a) {
+    c.paint_tree_stream(id, ts, x, y, w, h, radius, a)
+  })
+}
+
 pub fn stream(parent : view::View, s : Stream, fit? : Fit, closes? : Bool, layer? : () -> Bool, loc~ : String = "") -> view::View {
+  ensure_tree_stream_painter()
   let fit = match fit { Some(v) => v, None => Fit::FitFill }
   let closes = closes.unwrap_or(true)
   let layer = match layer { Some(v) => v, None => fn() { false } }
