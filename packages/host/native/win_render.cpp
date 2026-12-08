@@ -8187,7 +8187,6 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
         mb_host_wake_after(rem >= 1.0 ? rem : 1.0);
         return 0;
       }
-      int retry_gpu_busy = win_present_busy_still_running(rw);
       UINT sync_interval = (dcomp && sizing_now) ? 0 : 1;
       LARGE_INTEGER pres_freq = {}, call_t0 = {}, call_t1 = {};
       QueryPerformanceFrequency(&pres_freq);
@@ -8210,6 +8209,7 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
       }
       if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
         double drop_now = win_now_qpc_ms();
+        int retry_gpu_busy = win_present_busy_still_running(rw);
         rw->last_presented = 0;
         double wake_ms = win_present_record_drop(rw, drop_now, retry_gpu_busy);
         pace_owed = 0;
