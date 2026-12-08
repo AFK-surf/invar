@@ -3219,8 +3219,9 @@ public final class NativeViews {
         /** (main thread) An address the app asked for before its WebView was made: loaded in place of `start`. */
         String pending;
         /**
-         * (main thread) Why it loads no page at all (its partition dropped before it opened, or none it may be kept in
-         * here), null while it may: said again, never cleared, whatever the app asks of it after (an address, a reload).
+         * (main thread) Why it loads no page at all (its partition dropped before it opened, none it may be kept in
+         * here, or its page's process gone with its WebView), null while it may: said again, never cleared, whatever
+         * the app asks of it after (an address, a reload).
          */
         String refused;
         volatile String url, title = "", error = "";
@@ -3661,7 +3662,10 @@ public final class NativeViews {
                 public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
                     // (its page's process gone: said, not a blank page; this WebView is done for, the app closes it)
                     denyPendingMedia(true);
-                    failed("the page's process ended");
+                    // (its own WebView's, for good: a reload or an address asked of it after says this again,
+                    // never a load that cannot come)
+                    if (web == view) refuse("the page's process ended");
+                    else failed("the page's process ended");
                     if (web == view) {
                         clip.removeView(view);
                         web = null;
