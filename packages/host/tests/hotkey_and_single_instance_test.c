@@ -131,6 +131,166 @@ int main(void) {
   CHECK(mb_hotkey_parse("Ctrl+F13", 1, &s) == 0);
   CHECK(mb_hotkey_parse("Ctrl+F0", 1, &s) == 0);
   CHECK(mb_hotkey_parse("Ctrl+UnknownKey", 1, &s) == 0);
+  CHECK(mb_hotkey_parse("Double", 1, &s) == 0);
+  CHECK(mb_hotkey_parse("DoubleUnknown", 1, &s) == 0);
+  CHECK(mb_hotkey_parse("DoubleMeta+K", 1, &s) == 0);
+  CHECK(mb_hotkey_parse("Ctrl+DoubleMeta", 1, &s) == 0);
+
+  // 3b. Global single-modifier double-tap tokens + platform mapping + state machine.
+  CHECK(mb_hotkey_parse("DoubleMeta", 1, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_CMD &&
+        mb_hotkey_double_tap_mask(s.mods) == MB_DT_META);
+  CHECK(mb_hotkey_parse("DoubleCmd", 1, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_CMD);
+  CHECK(mb_hotkey_parse("DoubleCommand", 1, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_CMD);
+  CHECK(mb_hotkey_parse("DoubleMeta", 0, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_SUPER &&
+        mb_hotkey_double_tap_mask(s.mods) == MB_DT_META);
+  CHECK(mb_hotkey_parse("DoubleCmdOrCtrl", 1, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_CMD &&
+        mb_hotkey_double_tap_mask(s.mods) == MB_DT_META);
+  CHECK(mb_hotkey_parse("DoubleCmdOrCtrl", 0, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_CTRL &&
+        mb_hotkey_double_tap_mask(s.mods) == MB_DT_CTRL);
+  CHECK(mb_hotkey_parse("  doublecontrol  ", 0, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_CTRL);
+  CHECK(mb_hotkey_parse("DoubleCtrl", 1, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_CTRL);
+  CHECK(mb_hotkey_parse("DoubleAlt", 1, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_ALT &&
+        mb_hotkey_double_tap_mask(s.mods) == MB_DT_ALT);
+  CHECK(mb_hotkey_parse("DoubleOption", 1, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_ALT);
+  CHECK(mb_hotkey_parse("DoubleShift", 0, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_SHIFT &&
+        mb_hotkey_double_tap_mask(s.mods) == MB_DT_SHIFT);
+  // Sentinel key must never be accepted by combo-only keycode mappers.
+  CHECK(mb_hotkey_mac_keycode(MB_HK_KEY_DOUBLE_TAP) == -1);
+  CHECK(mb_hotkey_win_vk(MB_HK_KEY_DOUBLE_TAP) == -1);
+
+  {
+    mb_dt_state st;
+    mb_dt_reset(&st);
+
+    // Clean solo double-tap fires once on 2nd release within 400ms window.
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, MB_DT_META, 1000) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, MB_DT_META, 1040) == 0);  // auto-repeat ignored
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, 0, 1080) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, MB_DT_META, 1250) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, 0, 1320) == 1);
+    // Triple tap must NOT double-fire (3rd tap starts a fresh 1st tap).
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, MB_DT_META, 1400) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, 0, 1450) == 0);
+
+    // Intervening key/click/scroll cancels between 1st and 2nd tap.
+    mb_dt_reset(&st);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, MB_DT_CTRL, 2000) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, 0, 2060) == 0);
+    mb_dt_cancel(&st);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, MB_DT_CTRL, 2150) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, 0, 2200) == 0);  // must NOT fire (was fresh 1st tap)
+    // Following tap within window completes the new pair and fires.
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, MB_DT_CTRL, 2320) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, 0, 2380) == 1);
+
+    // Intervening keydown while modifier is held (e.g. Cmd+C) cancels cleanly.
+    mb_dt_reset(&st);
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, MB_DT_META, 3000) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, 0, 3050) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, MB_DT_META, 3150) == 0);
+    mb_dt_cancel(&st);  // 'C' pressed while Cmd held
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, 0, 3220) == 0);
+
+    // Intervening second modifier (e.g. Cmd+Shift or Windows AltGr Ctrl+Alt) cancels and releasing one
+    // while the other remains held does NOT arm a fresh tap.
+    mb_dt_reset(&st);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, MB_DT_CTRL, 4000) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, MB_DT_CTRL | MB_DT_ALT, 4020) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, MB_DT_CTRL, 4080) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, 0, 4120) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, MB_DT_CTRL, 4200) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, 0, 4260) == 0);  // only 1 clean tap so far
+
+    // Expired gap (>400ms) rolls over into a fresh 1st tap, so the next tap fires.
+    mb_dt_reset(&st);
+    CHECK(mb_dt_on_mods(&st, MB_DT_SHIFT, MB_DT_SHIFT, 5000) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_SHIFT, 0, 5050) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_SHIFT, MB_DT_SHIFT, 5600) == 0);  // 550ms > 400ms
+    CHECK(mb_dt_on_mods(&st, MB_DT_SHIFT, 0, 5660) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_SHIFT, MB_DT_SHIFT, 5800) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_SHIFT, 0, 5860) == 1);
+
+    // Long hold (>400ms) on either 1st or 2nd tap does not fire.
+    mb_dt_reset(&st);
+    CHECK(mb_dt_on_mods(&st, MB_DT_ALT, MB_DT_ALT, 6000) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_ALT, 0, 6500) == 0);  // held 500ms
+    CHECK(mb_dt_on_mods(&st, MB_DT_ALT, MB_DT_ALT, 6600) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_ALT, 0, 6650) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_ALT, MB_DT_ALT, 6750) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_ALT, 0, 7250) == 0);  // 2nd tap held 500ms
+  }
+
+  // 3c. Windows dedicated-hook-thread pure-C tracker: DWORD wrap-safe clock, physical L/R modifier bits,
+  //     AltGr (LControl + RMenu) suppression, 5s idle UAC self-heal, and multi-slot dispatch.
+  {
+#ifdef _WIN32
+    CHECK(mb_dt_win_vk_bit(VK_LWIN) == 0 && mb_dt_win_vk_bit(VK_RWIN) == 1);
+    CHECK(mb_dt_win_vk_bit(VK_LCONTROL) == 2 && mb_dt_win_vk_bit(VK_RCONTROL) == 3);
+    CHECK(mb_dt_win_vk_bit(VK_LMENU) == 4 && mb_dt_win_vk_bit(VK_RMENU) == 5);
+    CHECK(mb_dt_win_vk_bit(VK_LSHIFT) == 6 && mb_dt_win_vk_bit(VK_RSHIFT) == 7);
+    CHECK(mb_dt_win_vk_bit(VK_CONTROL) == 2 && mb_dt_win_vk_bit(VK_MENU) == 4 && mb_dt_win_vk_bit(VK_SHIFT) == 6);
+#endif
+    mb_dt_win_tracker tr;
+    mb_dt_win_tracker_reset(&tr, 0);
+    mb_dt_slot slots[2];
+    memset(slots, 0, sizeof slots);
+    slots[0].used = 1; slots[0].num_id = 101; slots[0].dt_mask = MB_DT_CTRL;
+    slots[1].used = 1; slots[1].num_id = 102; slots[1].dt_mask = MB_DT_SHIFT;
+    int fired[2];
+
+    // DWORD rollover across 0xFFFFFFFF -> 0x00000050 still fires DoubleCtrl cleanly.
+    uint64_t t0 = mb_dt_clock32_advance(&tr.clk, 0xFFFFFF90u);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 1, 0, t0, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t t1 = mb_dt_clock32_advance(&tr.clk, 0xFFFFFFC0u);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 0, 1, t1, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t t2 = mb_dt_clock32_advance(&tr.clk, 0x00000010u);
+    CHECK(mb_dt_win_step(&tr, 0xA3u, 1, 0, t2, 0, 0, slots, 2, fired, 2) == 0);  // RControl as 2nd tap
+    uint64_t t3 = mb_dt_clock32_advance(&tr.clk, 0x00000040u);
+    CHECK(mb_dt_win_step(&tr, 0xA3u, 0, 1, t3, 0, 0, slots, 2, fired, 2) == 1 && fired[0] == 101);
+
+    // AltGr synthetic LControl + RMenu does not fire DoubleCtrl.
+    uint64_t a0 = mb_dt_clock32_advance(&tr.clk, 0x00000500u);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 1, 0, a0, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t a1 = mb_dt_clock32_advance(&tr.clk, 0x00000505u);
+    CHECK(mb_dt_win_step(&tr, 0xA5u, 1, 0, a1, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t a2 = mb_dt_clock32_advance(&tr.clk, 0x00000540u);
+    CHECK(mb_dt_win_step(&tr, 0xA5u, 0, 1, a2, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t a3 = mb_dt_clock32_advance(&tr.clk, 0x00000545u);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 0, 1, a3, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t a4 = mb_dt_clock32_advance(&tr.clk, 0x000005A0u);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 1, 0, a4, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t a5 = mb_dt_clock32_advance(&tr.clk, 0x000005E0u);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 0, 1, a5, 0, 0, slots, 2, fired, 2) == 0);
+
+    // Stuck Shift bit after a UAC-dropped key-up self-heals after >5000ms idle and lets DoubleCtrl succeed.
+    uint64_t s0 = mb_dt_clock32_advance(&tr.clk, 0x00000700u);
+    CHECK(mb_dt_win_step(&tr, 0xA0u, 1, 0, s0, 0, 0, slots, 2, fired, 2) == 0);  // LShift down, key-up dropped!
+    CHECK(tr.phys_bits == (1u << 6));
+    uint64_t h0 = mb_dt_clock32_advance(&tr.clk, 0x00002000u);  // +6400ms > 5000ms
+    CHECK(mb_dt_win_needs_resync(&tr, 1, h0) == 1);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 1, 0, h0, 1, 0u, slots, 2, fired, 2) == 0);
+    CHECK(tr.phys_bits == (1u << 2));
+    uint64_t h1 = mb_dt_clock32_advance(&tr.clk, 0x00002040u);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 0, 1, h1, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t h2 = mb_dt_clock32_advance(&tr.clk, 0x000020C0u);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 1, 0, h2, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t h3 = mb_dt_clock32_advance(&tr.clk, 0x00002100u);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 0, 1, h3, 0, 0, slots, 2, fired, 2) == 1 && fired[0] == 101);
+
+    // Non-modifier keydown and mouse cancel helper reset in-flight state cleanly.
+    uint64_t c0 = mb_dt_clock32_advance(&tr.clk, 0x00002200u);
+    CHECK(mb_dt_win_step(&tr, 0xA0u, 1, 0, c0, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t c1 = mb_dt_clock32_advance(&tr.clk, 0x00002230u);
+    CHECK(mb_dt_win_step(&tr, 0xA0u, 0, 1, c1, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t c2 = mb_dt_clock32_advance(&tr.clk, 0x00002260u);
+    CHECK(mb_dt_win_step(&tr, 'A', 1, 0, c2, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t c3 = mb_dt_clock32_advance(&tr.clk, 0x000022A0u);
+    CHECK(mb_dt_win_step(&tr, 0xA0u, 1, 0, c3, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t c4 = mb_dt_clock32_advance(&tr.clk, 0x000022D0u);
+    CHECK(mb_dt_win_step(&tr, 0xA0u, 0, 1, c4, 0, 0, slots, 2, fired, 2) == 0);
+    mb_dt_win_cancel_slots(slots, 2);
+    CHECK(slots[1].dt.phase == 0);
+  }
 
   // 4. Single-instance env flag predicates (MBUI_NO_SINGLE_INSTANCE / MBUI_SINGLE_INSTANCE).
   CHECK(mb_single_instance_disabled_str(NULL) == 0);

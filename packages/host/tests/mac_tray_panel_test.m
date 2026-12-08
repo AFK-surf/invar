@@ -964,6 +964,96 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
   fake_app_active = saved_fake_active;
 }
 
+static void test_double_tap_hotkeys(void) {
+  // 1. Save/restore MBUI_SCRIPT; scripted runs fail open without touching system CGEventTap or clobbering existing combos.
+  const char *prev_script_raw = getenv("MBUI_SCRIPT");
+  char *prev_script = prev_script_raw ? strdup(prev_script_raw) : NULL;
+  setenv("MBUI_SCRIPT", "1", 1);
+  CHECK(mb_host_hotkey_set(mb_string_from_ns(@"qc"), mb_string_from_ns(@"DoubleMeta")) == 0);
+  CHECK(mac_dt_tap == NULL);
+  CHECK(mb_host_hotkey_set(mb_string_from_ns(@"qc"), mb_string_from_ns(@"DoubleUnknown")) == 0);
+  CHECK(mb_host_hotkey_set(mb_string_from_ns(@"qc"), mb_string_from_ns(@"DoubleMeta+K")) == 0);
+
+  // Register a standard Carbon chord, verify replacing with unavailable DoubleMeta fails atomically keeping chord intact,
+  // and verify re-registering the identical chord succeeds as a no-op.
+  int chord_ok = mb_host_hotkey_set(mb_string_from_ns(@"qc"), mb_string_from_ns(@"Cmd+Alt+Shift+F12"));
+  if (chord_ok) {
+    CHECK(mb_host_hotkey_set(mb_string_from_ns(@"qc"), mb_string_from_ns(@"DoubleMeta")) == 0);
+    int found_chord = 0;
+    for (int i = 0; i < MB_HOTKEY_MAX; i++) {
+      if (mac_hotkeys[i].used && !mac_hotkeys[i].is_double_tap && mac_hotkeys[i].id &&
+          strcmp(mac_hotkeys[i].id, "qc") == 0) {
+        found_chord = 1;
+        break;
+      }
+    }
+    CHECK(found_chord == 1);
+    CHECK(mb_host_hotkey_set(mb_string_from_ns(@"qc"), mb_string_from_ns(@"Cmd+Alt+Shift+F12")) == 1);
+    mb_host_hotkey_clear(mb_string_from_ns(@"qc"));
+  }
+  if (prev_script) {
+    setenv("MBUI_SCRIPT", prev_script, 1);
+    free(prev_script);
+  } else {
+    unsetenv("MBUI_SCRIPT");
+  }
+
+  // 2. End-to-end dispatch through mac_dt_process_mods / mac_dt_cancel_all -> mbui.hotkey JSON posts.
+  (void)drain_posts_on(@"mbui.hotkey");
+  int s0 = -1, s1 = -1;
+  for (int i = 0; i < MB_HOTKEY_MAX; i++) {
+    if (!mac_hotkeys[i].used) {
+      if (s0 < 0) s0 = i;
+      else if (s1 < 0) { s1 = i; break; }
+    }
+  }
+  CHECK(s0 >= 0 && s1 >= 0);
+  mac_hotkeys[s0].used = 1;
+  mac_hotkeys[s0].is_double_tap = 1;
+  mac_hotkeys[s0].dt_mask = MB_DT_META;
+  mb_dt_reset(&mac_hotkeys[s0].dt);
+  mac_hotkeys[s0].id = strdup("quick_chat");
+
+  mac_hotkeys[s1].used = 1;
+  mac_hotkeys[s1].is_double_tap = 1;
+  mac_hotkeys[s1].dt_mask = MB_DT_SHIFT;
+  mb_dt_reset(&mac_hotkeys[s1].dt);
+  mac_hotkeys[s1].id = strdup("shift_action");
+
+  // Clean DoubleMeta fires only "quick_chat".
+  mac_dt_process_mods(MB_DT_META, 1000);
+  mac_dt_process_mods(0, 1060);
+  mac_dt_process_mods(MB_DT_META, 1180);
+  mac_dt_process_mods(0, 1240);
+  NSMutableArray<NSDictionary *> *hk = drain_posts_on(@"mbui.hotkey");
+  CHECK(hk.count == 1 && [hk[0][@"id"] isEqualToString:@"quick_chat"]);
+
+  // Intervening cancel (key/click/scroll/secure-input) suppresses fire.
+  mac_dt_process_mods(MB_DT_SHIFT, 2000);
+  mac_dt_process_mods(0, 2050);
+  mac_dt_cancel_all();
+  mac_dt_process_mods(MB_DT_SHIFT, 2150);
+  mac_dt_process_mods(0, 2200);
+  hk = drain_posts_on(@"mbui.hotkey");
+  CHECK(hk.count == 0);
+
+  // Second tap right after completes fresh DoubleShift pair and fires "shift_action".
+  mac_dt_process_mods(MB_DT_SHIFT, 2320);
+  mac_dt_process_mods(0, 2380);
+  hk = drain_posts_on(@"mbui.hotkey");
+  CHECK(hk.count == 1 && [hk[0][@"id"] isEqualToString:@"shift_action"]);
+
+  // Replacing a double-tap slot with a Carbon chord clears the double-tap flag and preserves slot cleanliness.
+  if (mb_host_hotkey_set(mb_string_from_ns(@"quick_chat"), mb_string_from_ns(@"Cmd+Alt+Shift+F11"))) {
+    CHECK(mac_hotkeys[s0].used == 1 && mac_hotkeys[s0].is_double_tap == 0 && mac_hotkeys[s0].ref != NULL);
+  }
+  // Clearing removes both slots cleanly and leaves no lingering event tap.
+  mb_host_hotkey_clear(mb_string_from_ns(@"quick_chat"));
+  mb_host_hotkey_clear(mb_string_from_ns(@"shift_action"));
+  CHECK(mac_hotkeys[s0].used == 0 && mac_hotkeys[s1].used == 0);
+  CHECK(mac_dt_tap == NULL);
+}
+
 static void test_desktop_dock_and_permissions(void) {
   int saved_embed = embed_mode;
   int saved_pending = dock_visible_pending;
@@ -2065,6 +2155,7 @@ int main(void) {
       test_away_frame(v0, s0);
       test_panel_a11y_isolation(v0, s0);
       test_desktop_overlay_primitives(v0, s0);
+      test_double_tap_hotkeys();
       test_desktop_dock_and_permissions();
       test_fallback_display_link(v0);
       test_mac_latency_type_and_looked_at(v0);

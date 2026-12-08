@@ -1,6 +1,8 @@
-// Shared desktop global hotkey accelerator parser (macOS Carbon & Win32 RegisterHotKey).
-// Parses strings like "CmdOrCtrl+Shift+Space", "Alt+,", "Ctrl+Alt+1", "Super+P" into
-// canonical modifier bits and key ids, rejecting bare keys (no modifier) or unknown tokens.
+// Shared desktop global hotkey accelerator parser (macOS Carbon/CGEventTap & Win32 RegisterHotKey/LL hooks).
+// Parses combo strings like "CmdOrCtrl+Shift+Space", "Alt+,", "Ctrl+Alt+1", "Super+P" AND
+// single-modifier double-tap tokens like "DoubleMeta", "DoubleCmd", "DoubleCtrl", "DoubleAlt",
+// "DoubleShift", "DoubleCmdOrCtrl" into canonical modifier bits and key ids, rejecting bare keys
+// or unknown tokens.
 // Note: punctuation keys map to physical US ANSI keycodes (kVK_ANSI_*) on macOS Carbon and
 // layout-dependent virtual keys (VK_OEM_*) on Win32, matching standard accelerator conventions.
 #ifndef MB_HOTKEY_PARSE_H
@@ -43,7 +45,241 @@ enum {
   MB_HK_KEY_RIGHT,
   MB_HK_KEY_BACKSPACE,
   MB_HK_KEY_DELETE,
+  // Sentinel key for single-modifier global double-tap hotkeys (e.g. "DoubleMeta", "DoubleCtrl").
+  // Intentionally maps to -1 in mb_hotkey_mac_keycode / mb_hotkey_win_vk so combo-only paths reject it.
+  MB_HK_KEY_DOUBLE_TAP = 1024,
 };
+
+// Canonical 4-bit modifier mask for global single-modifier double-tap detection.
+enum {
+  MB_DT_META  = 1u << 0,  // Command on macOS, Win/Super on Windows
+  MB_DT_CTRL  = 1u << 1,
+  MB_DT_ALT   = 1u << 2,
+  MB_DT_SHIFT = 1u << 3,
+};
+
+enum {
+  MB_DT_WINDOW_MS   = 400u,  // max ms between 1st tap release and 2nd tap press
+  MB_DT_HOLD_MAX_MS = 400u,  // max ms each modifier tap may be held down
+};
+
+typedef struct mb_dt_state {
+  int phase;           // 0: idle, 1: first down, 2: first up, 3: second down
+  uint32_t prev_mods;  // last observed 4-bit modifier mask
+  uint64_t t_ms;       // monotonic ms timestamp of current phase entry
+} mb_dt_state;
+
+static inline void mb_dt_reset(mb_dt_state *st) {
+  if (!st) return;
+  st->phase = 0;
+  st->prev_mods = 0;
+  st->t_ms = 0;
+}
+
+// Cancels any in-progress tap sequence (e.g. intervening keydown, mouse click, or scroll) while
+// preserving prev_mods so releasing an already-held modifier never falsely starts a new tap.
+static inline void mb_dt_cancel(mb_dt_state *st) {
+  if (!st) return;
+  st->phase = 0;
+  st->t_ms = 0;
+}
+
+static inline uint32_t mb_hotkey_double_tap_mask(uint32_t mods) {
+  if (mods & (MB_HK_CMD | MB_HK_SUPER)) return MB_DT_META;
+  if (mods & MB_HK_CTRL) return MB_DT_CTRL;
+  if (mods & MB_HK_ALT) return MB_DT_ALT;
+  if (mods & MB_HK_SHIFT) return MB_DT_SHIFT;
+  return 0;
+}
+
+// Advances a single-modifier double-tap detector on a modifier bitmask update at monotonic `now_ms`.
+// Returns 1 exactly once when the target modifier completes two clean solo taps within MB_DT_WINDOW_MS.
+static inline int mb_dt_on_mods(mb_dt_state *st, uint32_t target, uint32_t mods, uint64_t now_ms) {
+  if (!st || target == 0) return 0;
+  uint32_t prev = st->prev_mods;
+  st->prev_mods = mods;
+  if (mods == prev) return 0;  // ignore auto-repeat / unrelated flags with unchanged 4-mod mask
+  switch (st->phase) {
+    case 0:
+      if (prev == 0 && mods == target) {
+        st->phase = 1;
+        st->t_ms = now_ms;
+      }
+      return 0;
+    case 1:
+      if (mods == 0) {
+        if (now_ms >= st->t_ms && (now_ms - st->t_ms) <= (uint64_t)MB_DT_HOLD_MAX_MS) {
+          st->phase = 2;
+          st->t_ms = now_ms;
+        } else {
+          st->phase = 0;
+          st->t_ms = 0;
+        }
+      } else {
+        st->phase = 0;
+        st->t_ms = 0;
+      }
+      return 0;
+    case 2:
+      if (prev == 0 && mods == target) {
+        if (now_ms >= st->t_ms && (now_ms - st->t_ms) <= (uint64_t)MB_DT_WINDOW_MS) {
+          st->phase = 3;
+          st->t_ms = now_ms;
+        } else {
+          // Prior single tap expired: treat this clean press as a fresh first tap.
+          st->phase = 1;
+          st->t_ms = now_ms;
+        }
+      } else {
+        st->phase = 0;
+        st->t_ms = 0;
+      }
+      return 0;
+    case 3:
+      if (mods == 0) {
+        int fired = (now_ms >= st->t_ms && (now_ms - st->t_ms) <= (uint64_t)MB_DT_HOLD_MAX_MS) ? 1 : 0;
+        st->phase = 0;
+        st->t_ms = 0;
+        return fired;
+      }
+      st->phase = 0;
+      st->t_ms = 0;
+      return 0;
+    default:
+      st->phase = 0;
+      st->t_ms = 0;
+      return 0;
+  }
+}
+
+// Wrap-safe monotonic 64-bit millisecond clock extended from 32-bit OS event timestamps (e.g. Win32 KBDLLHOOKSTRUCT::time).
+typedef struct mb_dt_clock32 {
+  int init;
+  uint32_t last32;
+  uint64_t acc_ms;
+} mb_dt_clock32;
+
+static inline void mb_dt_clock32_reset(mb_dt_clock32 *c) {
+  if (!c) return;
+  c->init = 0;
+  c->last32 = 0;
+  c->acc_ms = 0;
+}
+
+static inline uint64_t mb_dt_clock32_advance(mb_dt_clock32 *c, uint32_t t32) {
+  if (!c) return (uint64_t)t32;
+  if (!c->init) {
+    c->init = 1;
+    c->last32 = t32;
+    c->acc_ms = (uint64_t)t32;
+    return c->acc_ms;
+  }
+  uint32_t delta = (uint32_t)(t32 - c->last32);
+  if (delta <= 0x80000000u) {
+    c->acc_ms += (uint64_t)delta;
+    c->last32 = t32;
+  }
+  return c->acc_ms;
+}
+
+// Pure-C Windows physical modifier bit tracker + multi-slot double-tap dispatcher (zero Win32 headers,
+// shared between win_life.h dedicated hook thread and cross-platform C unit tests).
+enum { MB_DT_IDLE_RESYNC_MS = 5000u };
+
+typedef struct mb_dt_slot {
+  int used;
+  int num_id;
+  uint32_t dt_mask;
+  mb_dt_state dt;
+} mb_dt_slot;
+
+typedef struct mb_dt_win_tracker {
+  uint32_t phys_bits;
+  uint64_t last_mod_ms;
+  mb_dt_clock32 clk;
+} mb_dt_win_tracker;
+
+static inline void mb_dt_win_tracker_reset(mb_dt_win_tracker *tr, uint32_t init_phys) {
+  if (!tr) return;
+  tr->phys_bits = init_phys;
+  tr->last_mod_ms = 0;
+  mb_dt_clock32_reset(&tr->clk);
+}
+
+// Maps Win32 virtual key codes (VK_LWIN=0x5B, VK_RWIN=0x5C, VK_LCONTROL=0xA2, VK_RCONTROL=0xA3,
+// VK_LMENU=0xA4, VK_RMENU=0xA5, VK_LSHIFT=0xA0, VK_RSHIFT=0xA1, generic VK_SHIFT=0x10/VK_CONTROL=0x11/VK_MENU=0x12)
+// to physical bit index 0..7, or -1 for non-modifier keys.
+static inline int mb_dt_win_vk_bit(uint32_t vk) {
+  switch (vk) {
+    case 0x5Bu: return 0;  // VK_LWIN
+    case 0x5Cu: return 1;  // VK_RWIN
+    case 0xA2u:
+    case 0x11u: return 2;  // VK_LCONTROL / VK_CONTROL
+    case 0xA3u: return 3;  // VK_RCONTROL
+    case 0xA4u:
+    case 0x12u: return 4;  // VK_LMENU / VK_MENU
+    case 0xA5u: return 5;  // VK_RMENU
+    case 0xA0u:
+    case 0x10u: return 6;  // VK_LSHIFT / VK_SHIFT
+    case 0xA1u: return 7;  // VK_RSHIFT
+    default: return -1;
+  }
+}
+
+static inline uint32_t mb_dt_win_mods_from_phys(uint32_t phys) {
+  uint32_t mods = 0;
+  if (phys & ((1u << 0) | (1u << 1))) mods |= MB_DT_META;
+  if (phys & ((1u << 2) | (1u << 3))) mods |= MB_DT_CTRL;
+  if (phys & ((1u << 4) | (1u << 5))) mods |= MB_DT_ALT;
+  if (phys & ((1u << 6) | (1u << 7))) mods |= MB_DT_SHIFT;
+  return mods;
+}
+
+static inline int mb_dt_win_needs_resync(const mb_dt_win_tracker *tr, int is_down, uint64_t now_ms) {
+  return (tr && is_down && tr->last_mod_ms != 0 && now_ms >= tr->last_mod_ms &&
+          (now_ms - tr->last_mod_ms) > (uint64_t)MB_DT_IDLE_RESYNC_MS) ? 1 : 0;
+}
+
+static inline void mb_dt_win_cancel_slots(mb_dt_slot *slots, int n_slots) {
+  for (int i = 0; i < n_slots; i++) {
+    if (slots[i].used) mb_dt_cancel(&slots[i].dt);
+  }
+}
+
+// Processes a single keyboard hook event against `slots`, returning the number of fired slot num_ids written to `fired`.
+static inline int mb_dt_win_step(mb_dt_win_tracker *tr, uint32_t vk, int is_down, int is_up, uint64_t now_ms,
+                                 int has_os_sync, uint32_t os_sync_phys, mb_dt_slot *slots, int n_slots,
+                                 int *fired, int max_fired) {
+  if (!tr || !slots || n_slots <= 0) return 0;
+  int bit = mb_dt_win_vk_bit(vk);
+  if (bit < 0) {
+    if (is_down) mb_dt_win_cancel_slots(slots, n_slots);
+    return 0;
+  }
+  if (!is_down && !is_up) return 0;
+  if (has_os_sync) {
+    tr->phys_bits = os_sync_phys & ~(1u << bit);
+    uint32_t healed_prev = mb_dt_win_mods_from_phys(tr->phys_bits);
+    for (int i = 0; i < n_slots; i++) {
+      if (slots[i].used) {
+        mb_dt_cancel(&slots[i].dt);
+        slots[i].dt.prev_mods = healed_prev;
+      }
+    }
+  }
+  tr->last_mod_ms = now_ms;
+  if (is_down) tr->phys_bits |= (1u << bit);
+  else tr->phys_bits &= ~(1u << bit);
+  uint32_t mods = mb_dt_win_mods_from_phys(tr->phys_bits);
+  int n = 0;
+  for (int i = 0; i < n_slots; i++) {
+    if (slots[i].used && mb_dt_on_mods(&slots[i].dt, slots[i].dt_mask, mods, now_ms)) {
+      if (fired && n < max_fired) fired[n] = slots[i].num_id;
+      n++;
+    }
+  }
+  return n;
+}
 
 typedef struct mb_hotkey_spec {
   uint32_t mods;
@@ -127,9 +363,36 @@ static int mb_hk_parse_key(const char *tok, size_t n) {
   return MB_HK_KEY_NONE;
 }
 
+static uint32_t mb_hk_parse_double_tap(const char *tok, size_t n, int is_macos) {
+  if (mb_hk_ieq(tok, n, "DoubleCmdOrCtrl") || mb_hk_ieq(tok, n, "DoubleCommandOrControl")) {
+    return is_macos ? MB_HK_CMD : MB_HK_CTRL;
+  }
+  if (mb_hk_ieq(tok, n, "DoubleMeta") || mb_hk_ieq(tok, n, "DoubleCmd") || mb_hk_ieq(tok, n, "DoubleCommand") ||
+      mb_hk_ieq(tok, n, "DoubleSuper") || mb_hk_ieq(tok, n, "DoubleWin")) {
+    return is_macos ? MB_HK_CMD : MB_HK_SUPER;
+  }
+  if (mb_hk_ieq(tok, n, "DoubleControl") || mb_hk_ieq(tok, n, "DoubleCtrl")) return MB_HK_CTRL;
+  if (mb_hk_ieq(tok, n, "DoubleAlt") || mb_hk_ieq(tok, n, "DoubleOption")) return MB_HK_ALT;
+  if (mb_hk_ieq(tok, n, "DoubleShift")) return MB_HK_SHIFT;
+  return 0;
+}
+
 // Parse accelerator string. Returns 1 on success, 0 if invalid or missing modifier/key.
 static int mb_hotkey_parse(const char *accel, int is_macos, mb_hotkey_spec *out) {
   if (!accel || !*accel || !out) return 0;
+  if (!strchr(accel, '+')) {
+    const char *s = accel;
+    const char *end = accel + strlen(accel);
+    while (s < end && isspace((unsigned char)*s)) s++;
+    while (end > s && isspace((unsigned char)end[-1])) end--;
+    uint32_t dm = mb_hk_parse_double_tap(s, (size_t)(end - s), is_macos);
+    if (dm != 0) {
+      out->mods = dm;
+      out->key = MB_HK_KEY_DOUBLE_TAP;
+      return 1;
+    }
+    return 0;
+  }
   uint32_t mods = 0;
   int key = MB_HK_KEY_NONE;
   const char *p = accel;
@@ -364,6 +627,19 @@ int main(void) {
   assert(mb_hotkey_parse("Ctrl+F13", 1, &s) == 0);
   assert(mb_hotkey_parse("Ctrl+F0", 1, &s) == 0);
   assert(mb_hotkey_parse("Ctrl+UnknownKey", 1, &s) == 0);
+
+  // Double-tap single-modifier tokens & state machine
+  assert(mb_hotkey_parse("DoubleMeta", 1, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP &&
+         mb_hotkey_double_tap_mask(s.mods) == MB_DT_META);
+  mb_dt_state dt;
+  mb_dt_reset(&dt);
+  assert(mb_dt_on_mods(&dt, MB_DT_META, MB_DT_META, 100) == 0);
+  assert(mb_dt_on_mods(&dt, MB_DT_META, 0, 150) == 0);
+  mb_dt_cancel(&dt);
+  assert(mb_dt_on_mods(&dt, MB_DT_META, MB_DT_META, 220) == 0);
+  assert(mb_dt_on_mods(&dt, MB_DT_META, 0, 260) == 0);
+  assert(mb_dt_on_mods(&dt, MB_DT_META, MB_DT_META, 350) == 0);
+  assert(mb_dt_on_mods(&dt, MB_DT_META, 0, 400) == 1);
 
   printf("hotkey_parse_test: all assertions passed\n");
   return 0;

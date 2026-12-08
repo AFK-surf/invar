@@ -39,7 +39,8 @@
 #pragma comment(lib, "iphlpapi.lib")
 
 // what the host posts that the window takes on its own thread
-enum { WM_MB_TRAY = WM_APP + 1, WM_MB_NETWORK = WM_APP + 2, WM_MB_STATE = WM_APP + 3, WM_MB_QUIT = WM_APP + 5 };
+enum { WM_MB_TRAY = WM_APP + 1, WM_MB_NETWORK = WM_APP + 2, WM_MB_STATE = WM_APP + 3, WM_MB_QUIT = WM_APP + 5,
+       WM_MB_DT_FIRE = WM_APP + 15 };
 // WM_COPYDATA's mark of one of this app's own, started again: what it was started with
 #define MB_HANDED 0x4D42484E
 
@@ -1307,20 +1308,175 @@ static void auto_launch_heal(void) {
 typedef struct {
   int used;
   int num_id;
+  int is_double_tap;
+  int vk;
+  UINT mods;
+  uint32_t dt_mask;
   char *id;
 } mb_win_hotkey;
 
 static mb_win_hotkey win_hotkeys[MB_WIN_HOTKEY_MAX];
 static int win_hotkey_next_id = 0x4D00;
 
+// Dedicated Win32 low-level hook thread so WH_KEYBOARD_LL / WH_MOUSE_LL callbacks never wait on the
+// UI/render thread's Present()/DwmFlush()/WaitForSingleObject() calls (preventing system-wide cursor
+// stutter and LowLevelHooksTimeout silent unhooking).
+static SRWLOCK win_dt_lock = SRWLOCK_INIT;
+static mb_dt_slot win_dt_slots[MB_WIN_HOTKEY_MAX];
+static mb_dt_win_tracker win_dt_tr;
+static HWND win_dt_hwnd;
+static HANDLE win_dt_thread;
+static DWORD win_dt_thread_id;
+static HANDLE win_dt_ready_evt;
+static int win_dt_init_ok;
+static HHOOK win_dt_kb_hook;
+static HHOOK win_dt_ms_hook;
+
+static uint32_t win_dt_sync_phys_from_os(void) {
+  uint32_t p = 0;
+  if (GetAsyncKeyState(VK_LWIN) & 0x8000) p |= (1u << 0);
+  if (GetAsyncKeyState(VK_RWIN) & 0x8000) p |= (1u << 1);
+  if (GetAsyncKeyState(VK_LCONTROL) & 0x8000) p |= (1u << 2);
+  if (GetAsyncKeyState(VK_RCONTROL) & 0x8000) p |= (1u << 3);
+  if (GetAsyncKeyState(VK_LMENU) & 0x8000) p |= (1u << 4);
+  if (GetAsyncKeyState(VK_RMENU) & 0x8000) p |= (1u << 5);
+  if (GetAsyncKeyState(VK_LSHIFT) & 0x8000) p |= (1u << 6);
+  if (GetAsyncKeyState(VK_RSHIFT) & 0x8000) p |= (1u << 7);
+  return p;
+}
+
+static LRESULT CALLBACK win_dt_kb_proc(int code, WPARAM wp, LPARAM lp) {
+  if (code == HC_ACTION && lp) {
+    const KBDLLHOOKSTRUCT *kb = (const KBDLLHOOKSTRUCT *)lp;
+    int is_down = (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN);
+    int is_up = (wp == WM_KEYUP || wp == WM_SYSKEYUP);
+    if (is_down || is_up) {
+      int fired[MB_WIN_HOTKEY_MAX];
+      HWND target = NULL;
+      int n_fired = 0;
+      AcquireSRWLockExclusive(&win_dt_lock);
+      uint64_t now_ms = mb_dt_clock32_advance(&win_dt_tr.clk, (uint32_t)kb->time);
+      int bit = mb_dt_win_vk_bit((uint32_t)kb->vkCode);
+      int need_sync = (bit >= 0) ? mb_dt_win_needs_resync(&win_dt_tr, is_down, now_ms) : 0;
+      uint32_t os_phys = need_sync ? win_dt_sync_phys_from_os() : 0u;
+      n_fired = mb_dt_win_step(&win_dt_tr, (uint32_t)kb->vkCode, is_down, is_up, now_ms, need_sync, os_phys,
+                               win_dt_slots, MB_WIN_HOTKEY_MAX, fired, MB_WIN_HOTKEY_MAX);
+      target = win_dt_hwnd;
+      ReleaseSRWLockExclusive(&win_dt_lock);
+      if (target) {
+        for (int i = 0; i < n_fired; i++) PostMessageW(target, WM_MB_DT_FIRE, (WPARAM)fired[i], 0);
+      }
+    }
+  }
+  return CallNextHookEx(win_dt_kb_hook, code, wp, lp);
+}
+
+static LRESULT CALLBACK win_dt_ms_proc(int code, WPARAM wp, LPARAM lp) {
+  if (code == HC_ACTION) {
+    if (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN || wp == WM_XBUTTONDOWN ||
+        wp == WM_MOUSEWHEEL || wp == WM_MOUSEHWHEEL) {
+      AcquireSRWLockExclusive(&win_dt_lock);
+      mb_dt_win_cancel_slots(win_dt_slots, MB_WIN_HOTKEY_MAX);
+      ReleaseSRWLockExclusive(&win_dt_lock);
+    }
+  }
+  return CallNextHookEx(win_dt_ms_hook, code, wp, lp);
+}
+
+static DWORD WINAPI win_dt_thread_proc(LPVOID arg) {
+  (void)arg;
+  MSG msg;
+  // Ensure this thread's message queue exists before signaling ready so PostThreadMessageW(WM_QUIT) cannot race.
+  PeekMessageW(&msg, NULL, WM_USER, WM_USER, PM_NOREMOVE);
+  HMODULE mod = GetModuleHandleW(NULL);
+  HHOOK kb = SetWindowsHookExW(WH_KEYBOARD_LL, win_dt_kb_proc, mod, 0);
+  HHOOK ms = kb ? SetWindowsHookExW(WH_MOUSE_LL, win_dt_ms_proc, mod, 0) : NULL;
+  if (!kb || !ms) {
+    if (ms) UnhookWindowsHookEx(ms);
+    if (kb) UnhookWindowsHookEx(kb);
+    win_dt_init_ok = 0;
+    if (win_dt_ready_evt) SetEvent(win_dt_ready_evt);
+    return 0;
+  }
+  win_dt_kb_hook = kb;
+  win_dt_ms_hook = ms;
+  AcquireSRWLockExclusive(&win_dt_lock);
+  mb_dt_win_tracker_reset(&win_dt_tr, win_dt_sync_phys_from_os());
+  ReleaseSRWLockExclusive(&win_dt_lock);
+  win_dt_init_ok = 1;
+  if (win_dt_ready_evt) SetEvent(win_dt_ready_evt);
+  while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+  }
+  UnhookWindowsHookEx(ms);
+  UnhookWindowsHookEx(kb);
+  win_dt_ms_hook = NULL;
+  win_dt_kb_hook = NULL;
+  return 0;
+}
+
+static void win_dt_hooks_stop(void) {
+  AcquireSRWLockExclusive(&win_dt_lock);
+  win_dt_hwnd = NULL;
+  memset(win_dt_slots, 0, sizeof win_dt_slots);
+  mb_dt_win_tracker_reset(&win_dt_tr, 0);
+  ReleaseSRWLockExclusive(&win_dt_lock);
+  if (win_dt_thread) {
+    if (win_dt_thread_id) PostThreadMessageW(win_dt_thread_id, WM_QUIT, 0, 0);
+    WaitForSingleObject(win_dt_thread, 500);
+    CloseHandle(win_dt_thread);
+    win_dt_thread = NULL;
+    win_dt_thread_id = 0;
+  }
+  if (win_dt_ready_evt) {
+    CloseHandle(win_dt_ready_evt);
+    win_dt_ready_evt = NULL;
+  }
+  win_dt_init_ok = 0;
+}
+
+static void win_dt_hooks_maybe_stop(void) {
+  if (!win_dt_thread) return;
+  for (int i = 0; i < MB_WIN_HOTKEY_MAX; i++) {
+    if (win_hotkeys[i].used && win_hotkeys[i].is_double_tap) return;
+  }
+  win_dt_hooks_stop();
+}
+
+static int win_dt_hooks_ensure(void) {
+  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
+  if (win_dt_thread) {
+    AcquireSRWLockExclusive(&win_dt_lock);
+    win_dt_hwnd = hwnd;
+    ReleaseSRWLockExclusive(&win_dt_lock);
+    return 1;
+  }
+  win_dt_ready_evt = CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (!win_dt_ready_evt) return 0;
+  win_dt_init_ok = 0;
+  AcquireSRWLockExclusive(&win_dt_lock);
+  win_dt_hwnd = hwnd;
+  ReleaseSRWLockExclusive(&win_dt_lock);
+  win_dt_thread = CreateThread(NULL, 0, win_dt_thread_proc, NULL, 0, &win_dt_thread_id);
+  if (!win_dt_thread) {
+    win_dt_hooks_stop();
+    return 0;
+  }
+  if (WaitForSingleObject(win_dt_ready_evt, 2000) != WAIT_OBJECT_0 || !win_dt_init_ok) {
+    win_dt_hooks_stop();
+    return 0;
+  }
+  return 1;
+}
+
 static void hotkeys_clear_all(void) {
   for (int i = 0; i < MB_WIN_HOTKEY_MAX; i++) {
     if (win_hotkeys[i].used) {
-      if (hwnd) UnregisterHotKey(hwnd, win_hotkeys[i].num_id);
+      if (hwnd && !win_hotkeys[i].is_double_tap) UnregisterHotKey(hwnd, win_hotkeys[i].num_id);
       free(win_hotkeys[i].id);
       memset(&win_hotkeys[i], 0, sizeof win_hotkeys[i]);
     }
   }
+  win_dt_hooks_stop();
 }
 
 static void hotkey_fired(int num_id) {
@@ -1365,26 +1521,57 @@ int32_t mb_host_hotkey_set(moonbit_string_t id_s, moonbit_string_t accel_s) {
     free(id_c);
     return 0;
   }
+  int existing = -1, free_slot = -1;
+  for (int i = 0; i < MB_WIN_HOTKEY_MAX; i++) {
+    if (win_hotkeys[i].used && win_hotkeys[i].id && strcmp(win_hotkeys[i].id, id_c) == 0) {
+      existing = i;
+      break;
+    }
+    if (!win_hotkeys[i].used && free_slot < 0) free_slot = i;
+  }
+  int slot = existing >= 0 ? existing : free_slot;
+  if (slot < 0) {
+    free(id_c);
+    return 0;
+  }
+  if (spec.key == MB_HK_KEY_DOUBLE_TAP) {
+    uint32_t dt_mask = mb_hotkey_double_tap_mask(spec.mods);
+    if (dt_mask == 0 || !win_dt_hooks_ensure()) {
+      free(id_c);
+      return 0;
+    }
+    if (existing >= 0) {
+      if (!win_hotkeys[slot].is_double_tap) UnregisterHotKey(hwnd, win_hotkeys[slot].num_id);
+      free(win_hotkeys[slot].id);
+      memset(&win_hotkeys[slot], 0, sizeof win_hotkeys[slot]);
+    }
+    int num_id = win_hotkey_next_id++;
+    if (win_hotkey_next_id >= 0xBFFF) win_hotkey_next_id = 0x4D00;
+    win_hotkeys[slot].used = 1;
+    win_hotkeys[slot].is_double_tap = 1;
+    win_hotkeys[slot].num_id = num_id;
+    win_hotkeys[slot].dt_mask = dt_mask;
+    win_hotkeys[slot].id = id_c;
+    AcquireSRWLockExclusive(&win_dt_lock);
+    win_dt_slots[slot].used = 1;
+    win_dt_slots[slot].num_id = num_id;
+    win_dt_slots[slot].dt_mask = dt_mask;
+    mb_dt_reset(&win_dt_slots[slot].dt);
+    win_dt_slots[slot].dt.prev_mods = mb_dt_win_mods_from_phys(win_dt_tr.phys_bits);
+    ReleaseSRWLockExclusive(&win_dt_lock);
+    return 1;
+  }
   int vk = mb_hotkey_win_vk(spec.key);
   UINT mods = (UINT)mb_hotkey_win_mods(spec.mods);
   if (vk < 0 || mods == 0) {
     free(id_c);
     return 0;
   }
-  int slot = -1;
-  for (int i = 0; i < MB_WIN_HOTKEY_MAX; i++) {
-    if (win_hotkeys[i].used && win_hotkeys[i].id && strcmp(win_hotkeys[i].id, id_c) == 0) {
-      UnregisterHotKey(hwnd, win_hotkeys[i].num_id);
-      free(win_hotkeys[i].id);
-      memset(&win_hotkeys[i], 0, sizeof win_hotkeys[i]);
-      slot = i;
-      break;
-    }
-    if (!win_hotkeys[i].used && slot < 0) slot = i;
-  }
-  if (slot < 0) {
+  // Identical chord already registered for this id: no-op success.
+  if (existing >= 0 && !win_hotkeys[slot].is_double_tap && win_hotkeys[slot].vk == vk &&
+      win_hotkeys[slot].mods == mods) {
     free(id_c);
-    return 0;
+    return 1;
   }
   int num_id = win_hotkey_next_id++;
   if (win_hotkey_next_id >= 0xBFFF) win_hotkey_next_id = 0x4D00;
@@ -1392,9 +1579,23 @@ int32_t mb_host_hotkey_set(moonbit_string_t id_s, moonbit_string_t accel_s) {
     free(id_c);
     return 0;
   }
+  int was_dt = (existing >= 0 && win_hotkeys[slot].is_double_tap);
+  if (existing >= 0) {
+    if (!was_dt) UnregisterHotKey(hwnd, win_hotkeys[slot].num_id);
+    free(win_hotkeys[slot].id);
+    memset(&win_hotkeys[slot], 0, sizeof win_hotkeys[slot]);
+  }
+  if (was_dt) {
+    AcquireSRWLockExclusive(&win_dt_lock);
+    memset(&win_dt_slots[slot], 0, sizeof win_dt_slots[slot]);
+    ReleaseSRWLockExclusive(&win_dt_lock);
+  }
   win_hotkeys[slot].used = 1;
+  win_hotkeys[slot].vk = vk;
+  win_hotkeys[slot].mods = mods;
   win_hotkeys[slot].num_id = num_id;
   win_hotkeys[slot].id = id_c;
+  if (was_dt) win_dt_hooks_maybe_stop();
   return 1;
 }
 
@@ -1404,15 +1605,23 @@ void mb_host_hotkey_clear(moonbit_string_t id_s) {
     free(id_c);
     return;
   }
+  int was_dt = 0;
   for (int i = 0; i < MB_WIN_HOTKEY_MAX; i++) {
     if (win_hotkeys[i].used && win_hotkeys[i].id && strcmp(win_hotkeys[i].id, id_c) == 0) {
-      if (hwnd) UnregisterHotKey(hwnd, win_hotkeys[i].num_id);
+      was_dt = win_hotkeys[i].is_double_tap;
+      if (hwnd && !was_dt) UnregisterHotKey(hwnd, win_hotkeys[i].num_id);
       free(win_hotkeys[i].id);
       memset(&win_hotkeys[i], 0, sizeof win_hotkeys[i]);
+      if (was_dt) {
+        AcquireSRWLockExclusive(&win_dt_lock);
+        memset(&win_dt_slots[i], 0, sizeof win_dt_slots[i]);
+        ReleaseSRWLockExclusive(&win_dt_lock);
+      }
       break;
     }
   }
   free(id_c);
+  if (was_dt) win_dt_hooks_maybe_stop();
 }
 
 // ---- as the window is made, and what it is told ----
@@ -1463,6 +1672,7 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       *r = 0;
       return 1;
     case WM_HOTKEY:
+    case WM_MB_DT_FIRE:
       hotkey_fired((int)wp);
       *r = 0;
       return 1;
