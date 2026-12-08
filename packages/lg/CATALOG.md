@@ -6,7 +6,7 @@
 > 3. **悬浮层单层玻璃**：下游业务代码严禁直接调用 `paint::Glass::liquid(...)`，所有悬浮导航、工具栏、弹层与交互控件必须 100% 从本目录选用 `lg::*` 组件，并在单测中调用 `lg::assert_apple_ui(t, label="...")`。
 > 4. **示例写法**：`View::*` 链式方法经 `into` 直接收裸值、`Some(...)`、`Signal` / `Computed` 或 `fn() { ... }` 闭包（`.width(360.0)`、`.words(status)`、`.ink(fn() { lg::surface_in(v).ink })`），不写 `view::Live::Is(...)`；非 `Result` 返回值直接作语句，不写 `let _ =`；焦点内快捷键挂在控件节点 `View::on_focused_key` / `on_focused_key_first` 上，不在全局 `on_key` 里手判焦点。
 
-> 5. **先抄实战样例**：[`packages/lg_pages/src/recipes.pion`](../lg_pages/src/recipes.pion) 是 6 个只用 `lg` 默认参数搭成的真实界面（侧栏浮岛 Drawer、设置页、分享 Popover、表单 Sheet、Menu + Select + Dialog、双栏工作台），由 `recipes_test.pion` 在浅/深色下跑 `assert_apple_ui` 守住。新界面先从最接近的样例改起，不手写 `radius=` / `pad=` / 控件高度。
+> 5. **先抄实战样例**：[`packages/lg_pages/src/recipes.pion`](../lg_pages/src/recipes.pion) 是 7 个只用 `lg` 默认参数搭成的真实界面（侧栏浮岛 Drawer、设置页、分享 Popover、表单 Sheet、Menu + Select + Dialog、双栏工作台、仪表盘双轨卡片 Dashboard Cards），由 `recipes_test.pion` 在浅/深色下跑 `assert_apple_ui` 守住。新界面先从最接近的样例改起，不手写 `radius=` / `pad=` / 控件高度。
 
 ---
 
@@ -73,21 +73,30 @@ root.ground(fn() { lg::surface_in(root).canvas }) // 闭包经 `into` 成为响�
 let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 ```
 
-### 0b. `lg::surface_card_node` / `<lg::SurfaceCard>`
-- **适用场景**：干净实色苹果内容卡片（`surface().card` 或 `secondary=true` 时 `surface().card_secondary` + `0.5pt` `surface().separator` 细边，零玻璃、零厚重外阴影）。
-- **签名**：`pub fn surface_card_node(parent : view::View, body : (view::View) -> Unit, radius~ : Double = r_card, pad~ : Double = 16.0, gap~ : Double = 0.0, secondary~ : Bool = false, label~ : () -> String = fn() { "" }, loc~ : String = "") -> view::View`
+### 0b. `lg::surface_card_node` / `<lg::SurfaceCard>`、`lg::card_row_node` / `<lg::CardRow>` & `lg::card_controls_node` / `<lg::CardControls>`
+- **适用场景**：干净实色苹果内容卡片（`surface().card` 或 `secondary=true` 时 `surface().card_secondary` + `0.5pt` `surface().separator` 细边，零玻璃、零厚重外阴影）。**默认双轨左右边距**：裸内容（状态点、标题、正文、指标、图表、进度条）距卡片左右边 **`20pt`**（`card_control_pad 12 + card_content_inset 8`），`trailing` 顶栏控件、`footer` 按钮条、`<lg::CardRow>` 右侧控件、`<lg::CardControls>` 满宽控件组及卡片内无框 `<lg::List>` 行高亮胶囊维持 **`12pt`** 控件轨道（控件不变，内容左右边距更大）。显式传 `pad=0.0` 可切回无内边距（如贴边表格），并自动清零内借 `card_content_inset_in`。
+- **签名**：`surface_card_node(parent, body, radius?, pad?, pad_y?, content_inset?, gap~=0.0, secondary~=false, label~, title?, header?, trailing?, footer?, loc~)`；`card_row_node(parent, leading, trailing?, gap~=12.0, align~=Middle, loc~)`；`card_controls_node(parent, body, row~=false, gap~=8.0, align~=Middle, loc~)`
 ```pion
-<lg::SurfaceCard pad={16.0} gap={12.0} label="Summary">
-  <ui::Text size={15.0} weight={600} color_by=>{lg::surface().ink} text="Overview" />
+<lg::SurfaceCard title="Live Traffic" trailing={fn(tr) { <lg::Segmented in={tr} ... /> }} gap={12.0}>
+  <ui::Text size={20.0} weight={700} color_by=>{lg::surface().ink} text="410 KB/s" />
+  <lg::CardRow label="Auto Sync">
+    <lg::Toggle label="Auto Sync" on_by=>{ sync.get() } on_change={fn(v) { sync.set(v) }} />
+  </lg::CardRow>
+  <lg::CardControls row gap={8.0}>
+    <lg::Button label="Export" on_press=>{ () } />
+    <lg::Button label="Inspect" prominent on_press=>{ () } />
+  </lg::CardControls>
 </lg::SurfaceCard>
 ```
 
 ### 0c. `lg::surface_section_node` / `<lg::SurfaceSection>`
-- **适用场景**：iOS 分组内容区块（可选顶部小标题 + 干净实色卡片 + 可选底部脚注）。
-- **签名**：`pub fn surface_section_node(parent : view::View, body : (view::View) -> Unit, header~ : () -> String = fn() { "" }, footer~ : () -> String = fn() { "" }, radius~ : Double = r_card, pad~ : Double = 0.0, loc~ : String = "") -> view::View`
+- **适用场景**：iOS 分组内容区块（可选顶部小标题 + 默认双轨实色卡片 + 可选底部脚注，外部标题/脚注水平对齐卡片内容轨道 `20pt`；贴边自定义行可显式传 `pad=0.0`）。
+- **签名**：`pub fn surface_section_node(parent : view::View, body : (view::View) -> Unit, header~ : () -> String = fn() { "" }, footer~ : () -> String = fn() { "" }, radius? : Double, pad? : Double, pad_y? : Double, content_inset? : Double, gap~ : Double = 0.0, loc~ : String = "") -> view::View`
 ```pion
-<lg::SurfaceSection header="GENERAL" footer="Changes apply immediately." pad={14.0}>
-  <ui::Text size={14.0} color_by=>{lg::surface().ink} text="Automatic Updates" />
+<lg::SurfaceSection header="PREFERENCES" footer="Changes apply immediately." gap={14.0}>
+  <lg::CardRow label="Automatic Updates">
+    <lg::Toggle label="Automatic Updates" on_by=>{ on.get() } on_change={fn(v) { on.set(v) }} />
+  </lg::CardRow>
 </lg::SurfaceSection>
 ```
 

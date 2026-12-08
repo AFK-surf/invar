@@ -500,23 +500,29 @@ pub fn liquid_panel_node(
   loc~ : String = "",
 ) -> view::View {
   // (a floating panel is an overlay, 28 round, 12 in (its words `overlay_text_inset` more); a content panel a card,
-  // 20 round, 16 in, as a surface card)
+  // 20 round, dual-track 20pt content / 12pt controls by default, matching `surface_card_node`)
   let radius = match radius {
     Some(r) => r
     None => if floating { ovl_panel_floating_radius } else { ovl_panel_radius }
   }
-  let pad = match pad {
-    Some(p) => p
-    None => if floating { ovl_popover_pad } else { ovl_panel_pad }
+  let (px, py, ctrl_pad, extra_x) = match pad {
+    Some(p) => (p, p, p, 0.0)
+    None =>
+    if floating {
+      (ovl_popover_pad, ovl_popover_pad, ovl_popover_pad, 0.0)
+    } else {
+      (card_content_pad_x, card_content_pad_y, card_control_pad, card_content_inset)
+    }
   }
   parent.box(loc=loc, fn(panel : view::View) -> Unit {
     panel
-    .padding(view::Live::Is((pad, pad, pad, pad)))
+    .padding(view::Live::Is((px, py, px, py)))
     .gap(view::Live::Is(gap))
     .radius(view::Live::Is(radius))
     .lends(surface_context_lent, SurfaceContext::Content)
+    .lends(card_content_inset_lent, extra_x)
     .says(view::Live::By(fn() { Some(view::said(view::Role::Group, label=label())) }))
-    lend_enclosed(panel, fn() { radius }, pad)
+    lend_enclosed(panel, fn() { radius }, ctrl_pad)
     if floating {
       lg_apply_glass_surface(panel, fn() { lg_panel_glass(is_dark_in(panel)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(panel)) })
     } else {
@@ -702,7 +708,11 @@ pub fn liquid_list_node(
     }
   }
   let meta_px = if bare { ovl_list_row_px } else { ovl_list_meta_px }
+  let card_bleed = if bare { card_content_inset_in(parent) } else { 0.0 }
   parent.box(loc=loc, fn(wrap : view::View) -> Unit {
+    if card_bleed > 0.0 {
+      wrap.margin(view::Live::Is((-card_bleed, 0.0, -card_bleed, 0.0))) |> ignore
+    }
     wrap.show(fn() { header() != "" }, fn(h : view::View) -> Unit {
       h.padding(view::Live::Is((meta_px, 0.0, meta_px, ovl_list_meta_py)))
       let _ = h.box(fn(w : view::View) -> Unit {

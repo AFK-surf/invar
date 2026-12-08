@@ -51,6 +51,10 @@ test "lg_pages_recipe_split_workspace_is_clean" {
   recipe_gate("split workspace", fn(root) { recipe_split_workspace(root) }, w=1000.0, h=700.0)
 }
 
+test "lg_pages_recipe_dashboard_cards_is_clean" {
+  recipe_gate("dashboard cards", fn(root) { recipe_dashboard_cards(root) }, w=960.0, h=640.0)
+}
+
 test "lg_pages_recipe_rows_follow_the_pick" {
   lg::set_dark(Some(false))
   let t = ui::Tester::tree(fn(root) { recipe_split_workspace(root) }, w=1000.0, h=700.0, theme=lg::ui_theme, platform=0, dark=false)

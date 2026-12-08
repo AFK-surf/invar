@@ -533,3 +533,218 @@ test "lg_surface_code_block_trims_trailing_newline_and_expands_tabs_preserving_c
   }
   set_dark(None)
 }
+
+test "lg_surface_card_dual_track_content_inset_and_control_track" {
+  let modes : Array[Bool] = [false, true]
+  for dark in modes {
+    set_dark(Some(dark))
+    let on = signals::signal(true)
+    let tab = signals::signal(0)
+    let card_ref : Array[view::View] = []
+    let hdr_title_ref : Array[view::View] = []
+    let hdr_ctrl_ref : Array[view::View] = []
+    let body_text_ref : Array[view::View] = []
+    let row_label_ref : Array[view::View] = []
+    let row_ctrl_ref : Array[view::View] = []
+    let ctrl_bar_ref : Array[view::View] = []
+    let footer_btn_ref : Array[view::View] = []
+    let flat_card_ref : Array[view::View] = []
+    let flat_ctrl_ref : Array[view::View] = []
+    let big_card_ref : Array[view::View] = []
+    let big_text_ref : Array[view::View] = []
+    let big_btn_ref : Array[view::View] = []
+    let list_card_ref : Array[view::View] = []
+    let panel_ref : Array[view::View] = []
+    let panel_text_ref : Array[view::View] = []
+    let panel_ctrl_ref : Array[view::View] = []
+
+    let t = ui::Tester::tree(
+      fn(root : view::View) -> Unit {
+        root.ground(fn() { surface_in(root).canvas }).padding((16.0, 16.0, 16.0, 16.0)).gap(12.0)
+
+        // 1. Default SurfaceCard (r=20): 20pt content track, 12pt control track
+        card_ref.push(
+          <SurfaceCard
+            in={root}
+            gap={12.0}
+            label="Metrics"
+            header={fn(h : view::View) -> Unit {
+              hdr_title_ref.push(h.box(fn(w : view::View) -> Unit {
+                w.words("Live Traffic", look=words_at(15.0, weight=600)).ink(fn() { surface_in(w).ink }) |> ignore
+              }))
+            }}
+            trailing={fn(tr : view::View) -> Unit {
+              hdr_ctrl_ref.push(
+                <Segmented in={tr} labels={["60s", "24h"]} selected_by=>{ tab.get() } on_select={fn(i : Int) { tab.set(i) }} width={116.0} />,
+              )
+            }}
+            footer={fn(ft : view::View) -> Unit {
+              let r = ft.box(fn(fr : view::View) -> Unit {
+                fr.row(true).gap(8.0).lines_up(Some(view::Along::Middle))
+                fr.box(fn(sp : view::View) -> Unit { sp.grow(1.0) |> ignore }) |> ignore
+                footer_btn_ref.push(<Button in={fr} label="Apply" prominent on_press=>{ () } />)
+              })
+              ignore(r)
+            }}
+            children={fn(c : view::View) -> Unit {
+              body_text_ref.push(c.box(fn(w : view::View) -> Unit {
+                w.words("410 KB/s throughput", look=words_at(14.0)).ink(fn() { surface_in(w).ink }) |> ignore
+              }))
+              card_row_node(
+                c,
+                fn(l : view::View) -> Unit {
+                  row_label_ref.push(l.box(fn(w : view::View) -> Unit {
+                    w.words("Auto Sync", look=words_at(14.0)).ink(fn() { surface_in(w).ink }) |> ignore
+                  }))
+                },
+                trailing=fn(tr : view::View) -> Unit {
+                  row_ctrl_ref.push(<Toggle in={tr} label="Auto Sync" on_by=>{ on.get() } on_change={fn(v : Bool) { on.set(v) }} />)
+                },
+              )
+              |> ignore
+              ctrl_bar_ref.push(
+                <CardControls in={c} row gap={8.0}>
+                  <Button label="Reset" on_press=>{ () } />
+                  <Button label="Export" on_press=>{ () } />
+                </CardControls>,
+              )
+            }}
+          />,
+        )
+
+        // 2. Large-radius card (r=28): controls at 12pt (12+16==28 exact concentric), content at 20pt
+        big_card_ref.push(
+          <SurfaceCard
+            in={root}
+            radius={r_overlay}
+            gap={10.0}
+            label="OverlayRadiusCard"
+            children={fn(c : view::View) -> Unit {
+              big_text_ref.push(c.box(fn(w : view::View) -> Unit {
+                w.words("Concentric corner card", look=words_at(14.0)).ink(fn() { surface_in(w).ink }) |> ignore
+              }))
+              <CardControls
+                in={c}
+                row
+                gap={8.0}
+                children={fn(bar : view::View) -> Unit {
+                  big_btn_ref.push(<Button in={bar} label="Confirm" prominent on_press=>{ () } />)
+                }}
+              />
+            }}
+          />,
+        )
+
+        // 3. Explicit pad=0.0 resets card_content_inset_in to 0.0 (zero negative-margin overflow)
+        flat_card_ref.push(
+          <SurfaceCard
+            in={root}
+            pad={0.0}
+            label="ZeroPadCard"
+            children={fn(c : view::View) -> Unit {
+              debug_assert(card_content_inset_in(c) == 0.0, "explicit pad=0.0 must reset card_content_inset_in to 0.0")
+              flat_ctrl_ref.push(
+                <CardControls in={c} row gap={8.0}>
+                  <Button label="EdgeBtn" on_press=>{ () } />
+                </CardControls>,
+              )
+            }}
+          />,
+        )
+
+        // 4. Borderless List inside default SurfaceCard bleeds hover capsule to 12pt control track
+        list_card_ref.push(
+          <SurfaceCard in={root} title="Pinned" gap={8.0}>
+            <List rows={fn() { [LiquidListRow::new(title="Primary Node", value="39 ms", on_press=fn() { () })] }} />
+          </SurfaceCard>,
+        )
+
+        // 5. Content Panel (floating=false) shares the same 20pt content / 12pt control track
+        panel_ref.push(
+          <Panel
+            in={root}
+            gap={8.0}
+            label="ContentPanel"
+            children={fn(p : view::View) -> Unit {
+              panel_text_ref.push(p.box(fn(w : view::View) -> Unit {
+                w.words("Panel copy", look=words_at(14.0)).ink(fn() { surface_in(w).ink }) |> ignore
+              }))
+              panel_ctrl_ref.push(
+                <CardControls in={p} row gap={8.0}>
+                  <Button label="PanelBtn" on_press=>{ () } />
+                </CardControls>,
+              )
+            }}
+          />,
+        )
+      },
+      w=520.0,
+      h=960.0,
+      scale=2.0,
+      theme=ui_theme,
+      dark=dark,
+    )
+    t.run_shown(springs_out)
+
+    let (cx, cy, cw, ch) = card_ref[0].rect()
+    let (htx, _, _, _) = hdr_title_ref[0].rect()
+    let (hcx, hcy, hcw, _) = hdr_ctrl_ref[0].rect()
+    let (btx, _, btw, _) = body_text_ref[0].rect()
+    let (rlx, _, _, _) = row_label_ref[0].rect()
+    let (rcx, _, rcw, _) = row_ctrl_ref[0].rect()
+    let (cbx, _, cbw, _) = ctrl_bar_ref[0].rect()
+    let (fbx, _, fbw, _) = footer_btn_ref[0].rect()
+    // `Button` wraps its 32pt visual capsule in a 36pt hit wrapper (-2pt vertical margin), so check the visual capsule's bottom edge
+    let (_, fpby, _, fpbh) = footer_btn_ref[0].kids()[0].rect()
+
+    // Content track = 20pt left & right
+    debug_assert((htx - (cx + 20.0)).abs() < 0.51, "header title left must sit at 20pt, got \{htx - cx}")
+    debug_assert((btx - (cx + 20.0)).abs() < 0.51, "body text left must sit at 20pt, got \{btx - cx}")
+    debug_assert(((cx + cw) - (btx + btw) - 20.0).abs() < 0.51, "body text right must sit at 20pt, got \{(cx + cw) - (btx + btw)}")
+    debug_assert((rlx - (cx + 20.0)).abs() < 0.51, "CardRow label left must sit at 20pt, got \{rlx - cx}")
+
+    // Control track = 12pt right/left/top/bottom
+    debug_assert(((cx + cw) - (hcx + hcw) - 12.0).abs() < 0.51, "header trailing control right must sit at 12pt, got \{(cx + cw) - (hcx + hcw)}")
+    debug_assert((hcy - (cy + 12.0)).abs() < 0.51, "header trailing control top must sit at 12pt, got \{hcy - cy}")
+    debug_assert(((cx + cw) - (rcx + rcw) - 12.0).abs() < 0.51, "CardRow trailing toggle right must sit at 12pt, got \{(cx + cw) - (rcx + rcw)}")
+    debug_assert((cbx - (cx + 12.0)).abs() < 0.51, "CardControls left must sit at 12pt, got \{cbx - cx}")
+    debug_assert(((cx + cw) - (cbx + cbw) - 12.0).abs() < 0.51, "CardControls right must sit at 12pt, got \{(cx + cw) - (cbx + cbw)}")
+    debug_assert(((cx + cw) - (fbx + fbw) - 12.0).abs() < 0.51, "footer button right must sit at 12pt, got \{(cx + cw) - (fbx + fbw)}")
+    debug_assert(((cy + ch) - (fpby + fpbh) - 12.0).abs() < 0.51, "footer button visual capsule bottom must sit at 12pt, got \{(cy + ch) - (fpby + fpbh)}")
+
+    // Overlay-radius card (r=28): content at 20pt, button at 12pt (12 + 16 == 28 concentric)
+    let (bcx, _, _, _) = big_card_ref[0].rect()
+    let (btx2, _, _, _) = big_text_ref[0].rect()
+    let (bbx2, _, _, _) = big_btn_ref[0].rect()
+    debug_assert((btx2 - (bcx + 20.0)).abs() < 0.51, "r=28 card content left must sit at 20pt, got \{btx2 - bcx}")
+    debug_assert((bbx2 - (bcx + 12.0)).abs() < 0.51, "r=28 card control left must sit at 12pt, got \{bbx2 - bcx}")
+
+    // Zero-pad card: no negative-margin bleed outside card
+    let (fcx, _, _, _) = flat_card_ref[0].rect()
+    let (fctrl_x, _, _, _) = flat_ctrl_ref[0].rect()
+    debug_assert((fctrl_x - fcx).abs() < 0.51, "pad=0.0 card must not negative-bleed CardControls, got \{fctrl_x - fcx}")
+
+    // Borderless List inside default SurfaceCard: row capsule aligns to 12pt control track
+    let (lcx, _, lcw, _) = list_card_ref[0].rect()
+    match t.drawn_by_name("Primary Node", role=view::Role::Button) {
+      Some(row) => {
+        debug_assert((row.x - (lcx + 12.0)).abs() < 0.51, "borderless List row left must sit at 12pt, got \{row.x - lcx}")
+        debug_assert(((lcx + lcw) - (row.x + row.w) - 12.0).abs() < 0.51, "borderless List row right must sit at 12pt, got \{(lcx + lcw) - (row.x + row.w)}")
+      }
+      None => debug_assert(false, "expected Primary Node list row")
+    }
+
+    // Content Panel matches SurfaceCard dual-track
+    let (px0, _, _, _) = panel_ref[0].rect()
+    let (ptx, _, _, _) = panel_text_ref[0].rect()
+    let (pcx, _, _, _) = panel_ctrl_ref[0].rect()
+    debug_assert((ptx - (px0 + 20.0)).abs() < 0.51, "content Panel text left must sit at 20pt, got \{ptx - px0}")
+    debug_assert((pcx - (px0 + 12.0)).abs() < 0.51, "content Panel CardControls left must sit at 12pt, got \{pcx - px0}")
+
+    debug_assert(count_liquid_glass(t) == 0, "cards must emit 0 Glass::liquid")
+    debug_assert(t.corner_faults().length() == 0, "dual-track cards must have 0 corner_faults")
+    assert_apple_ui(t, label="surface_card_dual_track_dark_\{dark}")
+    t.dispose()
+  }
+  set_dark(None)
+}

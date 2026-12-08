@@ -150,6 +150,17 @@ pub let hairline_w : Double = 0.5
 /// keeps its corner controls concentric: 12 + 8 == 20 from the edge, as a dialog's and a sheet's words. Never widen the
 /// overlay's inset for the words' sake: the 32pt controls in its corners would stop following its 28.
 pub let overlay_text_inset : Double = 8.0
+/// Outer edge inset (pt) for controls inside a card or overlay: keeps 32pt capsules concentric with `r_overlay = 28`
+/// (`12 + 16 == 28`) and balanced inside `r_card = 20`.
+pub let card_control_pad : Double = 12.0
+/// Extra horizontal inset (pt) for bare card content (titles, status dots, copy, metrics, charts, table text) beyond
+/// the control track: `12 + 8 == 20pt` from the card's left/right edges while controls stay on the `12pt` track,
+/// matching `overlay_text_inset` on dialogs, sheets and popovers.
+pub let card_content_inset : Double = 8.0
+/// Default horizontal padding (pt) for bare content inside a card (`card_control_pad + card_content_inset == 20pt`).
+pub let card_content_pad_x : Double = 20.0
+/// Default vertical padding (pt) for bare content inside a card (`16pt`).
+pub let card_content_pad_y : Double = 16.0
 
 /// Exact concentric inner corner radius: `max(0.0, outer - inset)`.
 pub fn concentric(outer : Double, inset : Double) -> Double {
@@ -169,6 +180,19 @@ pub enum SurfaceContext {
 }
 
 let surface_context_lent : view::Lent[SurfaceContext] = view::Lent::new()
+let card_content_inset_lent : view::Lent[Double] = view::Lent::new()
+
+/// Extra horizontal content inset (pt) lent by the nearest enclosing card (`surface_card_node`, `surface_section_node`,
+/// content `liquid_panel_node`): `card_content_inset` (`8.0`) inside default dual-track cards, `0.0` outside or when
+/// the card explicitly overrides uniform `pad=`. Used by `card_row_node`, `card_controls_node`, and borderless
+/// `liquid_list_node` to align interactive controls to the outer `12pt` control track while bare content stays on the
+/// wider `20pt` content track.
+pub fn card_content_inset_in(parent : view::View) -> Double {
+  match parent.lent(card_content_inset_lent) {
+    Some(v) => v
+    None => 0.0
+  }
+}
 
 /// Resolve whether a control should render as a solid Apple Content Layer control (`true`) or
 /// floating Liquid Glass (`false`). An explicit `flat=true` / `flat=false` always wins; when omitted
@@ -217,14 +241,28 @@ pub fn enclosed_radius_in(parent : view::View) -> Option[Double] {
 
 /// Clean solid Content Layer card (`surface().card` or `card_secondary` + `0.5pt` `surface().separator`).
 /// Zero `Glass::liquid`, zero heavy outer shadow. Automatically lends `SurfaceContext::Content` to children.
+///
+/// Default dual-track horizontal margins (when `pad` is omitted):
+/// - **Content track**: `20pt` left/right (`card_control_pad + card_content_inset = 12 + 8`), `16pt` top/bottom so bare
+///   titles, status dots, metrics, charts, and copy stay comfortably clear of the rounded corners.
+/// - **Control track**: `12pt` outer edge inset (`card_control_pad`) for `trailing` header controls, `footer` action
+///   bars, `card_row_node` trailing controls, `card_controls_node`, and borderless `liquid_list_node` rows.
+/// Passing an explicit `pad` overrides uniform outer padding (e.g. `pad=0.0` for edge-to-edge tables) and sets
+/// `content_inset` to `0.0` unless `content_inset` is also specified.
 pub fn surface_card_node(
   parent : view::View,
   body : (view::View) -> Unit,
   radius? : Double,
-  pad~ : Double = 16.0,
+  pad? : Double,
+  pad_y? : Double,
+  content_inset? : Double,
   gap~ : Double = 0.0,
   secondary~ : Bool = false,
   label~ : () -> String = fn() { "" },
+  title? : () -> String,
+  header? : (view::View) -> Unit,
+  trailing? : (view::View) -> Unit,
+  footer? : (view::View) -> Unit,
   loc~ : String = "",
 ) -> view::View {
   // (a card on a page is a card's 20; nested in a surface it is a block concentric with the corner that surface leaves
@@ -237,9 +275,45 @@ pub fn surface_card_node(
       None => r_card
     }
   }
+  let (ctrl_pad, extra_x, base_py) = match pad {
+    Some(p) => {
+      let ex = match content_inset {
+        Some(v) => dmax(0.0, v)
+        None => 0.0
+      }
+      let py = match pad_y {
+        Some(v) => v
+        None => p
+      }
+      (p, ex, py)
+    }
+    None => {
+      let ex = match content_inset {
+        Some(v) => dmax(0.0, v)
+        None => card_content_inset
+      }
+      let py = match pad_y {
+        Some(v) => v
+        None => card_content_pad_y
+      }
+      (card_control_pad, ex, py)
+    }
+  }
+  let px = ctrl_pad + extra_x
+  let has_trailing = trailing is Some(_)
+  let has_header = title is Some(_) || header is Some(_) || has_trailing
+  let has_footer = footer is Some(_)
+  let top_pad = match pad_y {
+    Some(v) => v
+    None => if has_trailing { ctrl_pad } else { base_py }
+  }
+  let bot_pad = match pad_y {
+    Some(v) => v
+    None => if has_footer { ctrl_pad } else { base_py }
+  }
   parent.box(loc=loc, fn(card : view::View) -> Unit {
     card
-    .padding(view::Live::Is((pad, pad, pad, pad)))
+    .padding(view::Live::Is((px, top_pad, px, bot_pad)))
     .gap(view::Live::Is(gap))
     .radius(view::Live::Is(radius))
     .ground(view::Live::By(fn() {
@@ -248,32 +322,174 @@ pub fn surface_card_node(
     }))
     .edge(view::Live::By(fn() { (hairline_w, surface_in(card).separator) }))
     .lends(surface_context_lent, SurfaceContext::Content)
+    .lends(card_content_inset_lent, extra_x)
     .says(view::Live::By(fn() {
       let l = label()
       if l != "" {
         Some(view::said(view::Role::Group, label=l))
       } else {
-        None
+        match title {
+          Some(tf) => {
+            let t = tf()
+            if t != "" { Some(view::said(view::Role::Group, label=t)) } else { None }
+          }
+          None => None
+        }
       }
     }))
-    lend_enclosed(card, fn() { radius }, pad)
+    lend_enclosed(card, fn() { radius }, ctrl_pad)
+    if has_header {
+      let _ = card.box(fn(hdr : view::View) -> Unit {
+        hdr
+        .row(view::Live::Is(true))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Between))
+        .gap(view::Live::Is(12.0))
+        if has_trailing && extra_x > 0.0 {
+          hdr.margin(view::Live::Is((0.0, 0.0, -extra_x, 0.0))) |> ignore
+        }
+        match header {
+          Some(draw_hdr) => {
+            let _ = hdr.box(fn(lead : view::View) -> Unit {
+              lead.shrink(view::Live::Is(1.0)).min_width(view::Live::Is(Some(0.0)))
+              draw_hdr(lead)
+            })
+          }
+          None =>
+          match title {
+            Some(tf) => {
+              let _ = hdr.box(fn(w : view::View) -> Unit {
+                let _ = w
+                .shrink(view::Live::Is(1.0))
+                .min_width(view::Live::Is(Some(0.0)))
+                .words(view::Live::By(tf), look=words_at(15.0, weight=600, wrap=true))
+                .ink(view::Live::By(fn() { surface_in(w).ink }))
+              })
+            }
+            None => {
+              let _ = hdr.box(fn(sp : view::View) -> Unit { sp.grow(view::Live::Is(1.0)) |> ignore })
+            }
+          }
+        }
+        match trailing {
+          Some(draw_tr) => {
+            let _ = hdr.box(fn(tr : view::View) -> Unit {
+              tr.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(8.0)).shrink(view::Live::Is(0.0))
+              draw_tr(tr)
+            })
+          }
+          None => ()
+        }
+      })
+    }
     body(card)
+    match footer {
+      Some(draw_footer) => {
+        let _ = card.box(fn(ft : view::View) -> Unit {
+          if extra_x > 0.0 {
+            ft.margin(view::Live::Is((-extra_x, 0.0, -extra_x, 0.0))) |> ignore
+          }
+          draw_footer(ft)
+        })
+      }
+      None => ()
+    }
+  })
+}
+
+/// Dual-track row inside a card: leading content (label, status dot, value) stays on the card's wider content track
+/// (`20pt` from the card's left edge by default), while the optional `trailing` interactive control (`Toggle`,
+/// `Segmented`, `Stepper`, `Select`, `Button`) aligns to the card's outer control track (`12pt` from the right edge).
+/// When `trailing` is omitted, both sides stay on the content track.
+pub fn card_row_node(
+  parent : view::View,
+  leading : (view::View) -> Unit,
+  trailing? : (view::View) -> Unit,
+  gap~ : Double = 12.0,
+  align~ : view::Along = view::Along::Middle,
+  loc~ : String = "",
+) -> view::View {
+  let extra_x = card_content_inset_in(parent)
+  let has_trailing = trailing is Some(_)
+  parent.box(loc=loc, fn(r : view::View) -> Unit {
+    r
+    .row(view::Live::Is(true))
+    .lines_up(view::Live::Is(Some(align)))
+    .lies_along(view::Live::Is(view::Lies::Between))
+    .gap(view::Live::Is(gap))
+    if has_trailing && extra_x > 0.0 {
+      r.margin(view::Live::Is((0.0, 0.0, -extra_x, 0.0))) |> ignore
+    }
+    let _ = r.box(fn(lead : view::View) -> Unit {
+      lead.shrink(view::Live::Is(1.0)).min_width(view::Live::Is(Some(0.0)))
+      leading(lead)
+    })
+    match trailing {
+      Some(draw_tr) => {
+        let _ = r.box(fn(tr : view::View) -> Unit {
+          tr.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(8.0)).shrink(view::Live::Is(0.0))
+          draw_tr(tr)
+        })
+      }
+      None => ()
+    }
+  })
+}
+
+/// Full-width control-track container inside a card: aligns controls (button bars, chip rows, `TextField`, `Slider`)
+/// to the card's outer control track (`12pt` left/right by default) while keeping sibling bare content on the wider
+/// `20pt` content track. Inside a card with uniform `pad=` (`card_content_inset_in == 0`), adds zero negative margin.
+pub fn card_controls_node(
+  parent : view::View,
+  body : (view::View) -> Unit,
+  row~ : Bool = false,
+  gap~ : Double = 8.0,
+  align~ : view::Along = view::Along::Middle,
+  loc~ : String = "",
+) -> view::View {
+  let extra_x = card_content_inset_in(parent)
+  parent.box(loc=loc, fn(c : view::View) -> Unit {
+    if row {
+      c.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(align))) |> ignore
+    }
+    c.gap(view::Live::Is(gap)) |> ignore
+    if extra_x > 0.0 {
+      c.margin(view::Live::Is((-extra_x, 0.0, -extra_x, 0.0))) |> ignore
+    }
+    body(c)
   })
 }
 
 /// iOS grouped content section: optional header, solid Content Layer card, optional footer.
+/// When `pad` is omitted, uses `surface_card_node`'s dual-track margins (`20pt` content / `12pt` controls) and aligns
+/// section header/footer horizontally to the card's content track; pass `pad=0.0` for edge-to-edge custom rows.
 pub fn surface_section_node(
   parent : view::View,
   body : (view::View) -> Unit,
   header~ : () -> String = fn() { "" },
   footer~ : () -> String = fn() { "" },
   radius? : Double,
-  pad~ : Double = 0.0,
+  pad? : Double,
+  pad_y? : Double,
+  content_inset? : Double,
+  gap~ : Double = 0.0,
   loc~ : String = "",
 ) -> view::View {
+  let meta_px = match pad {
+    Some(p) =>
+    match content_inset {
+      Some(v) => p + dmax(0.0, v)
+      None => if p > 0.0 { p } else { 16.0 }
+    }
+    None =>
+    card_control_pad + match content_inset {
+      Some(v) => dmax(0.0, v)
+      None => card_content_inset
+    }
+  }
   parent.box(loc=loc, fn(wrap : view::View) -> Unit {
     wrap.show(fn() { header() != "" }, fn(h : view::View) -> Unit {
-      h.padding(view::Live::Is((16.0, 0.0, 16.0, 6.0)))
+      h.padding(view::Live::Is((meta_px, 0.0, meta_px, 6.0)))
       let _ = h.box(fn(w : view::View) -> Unit {
         let _ = w
         .words(view::Live::By(header), look=words_at(12.0, weight=600))
@@ -284,12 +500,15 @@ pub fn surface_section_node(
       wrap,
       body,
       radius?=radius,
-      pad=pad,
+      pad?=pad,
+      pad_y?=pad_y,
+      content_inset?=content_inset,
+      gap=gap,
       label=header,
       loc=loc,
     )
     wrap.show(fn() { footer() != "" }, fn(f : view::View) -> Unit {
-      f.padding(view::Live::Is((16.0, 6.0, 16.0, 0.0)))
+      f.padding(view::Live::Is((meta_px, 6.0, meta_px, 0.0)))
       let _ = f.box(fn(w : view::View) -> Unit {
         let _ = w
         .words(view::Live::By(footer), look=words_at(12.0, wrap=true))
