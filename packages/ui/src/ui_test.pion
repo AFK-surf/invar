@@ -3230,10 +3230,20 @@ test "63 Field focus and blur sync host IME, frame request and tree focus at onc
   debug_assert(tree.focused_now().0 is Some(_), "tree focus on B")
   t.frame()
 
-  // Press on blank space keeps Field focused (view_press_unfocused); Field::let_go clears IME, requests frame and clears tree focus at once.
+  // Mouse press on blank space outside `words_picked` blurs Field, clears IME, requests frame and clears tree focus at once.
+  t.fake.wants = false
   on_pointer(0, 700.0, 550.0, 0)
   on_pointer(2, 700.0, 550.0, 0)
-  debug_assert(b.focused(), "B stays focused on blank press in pure-tree view")
+  debug_assert(!b.focused(), "B blurred on Mouse blank press")
+  debug_assert(!t.fake.ime_active, "host IME off on Mouse blank press")
+  debug_assert(t.fake.wants, "frame requested on Mouse blank press")
+  debug_assert(tree.focused_now().0 is None, "tree focus cleared on Mouse blank press")
+  t.frame()
+
+  // Re-focus B and verify explicit Field::let_go also clears IME, requests frame and clears tree focus at once.
+  b.focus()
+  t.frame()
+  debug_assert(b.focused() && t.fake.ime_active, "B refocused before let_go")
   t.fake.wants = false
   b.let_go()
   debug_assert(!b.focused(), "B blurred on Field::let_go")
