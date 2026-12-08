@@ -948,6 +948,48 @@ static void test_rounded_clip_culling_parity(void) {
     CHECK(wf == wr && hf == hr && memcmp(pf, pr, (size_t)wf * (size_t)hf * 4u) == 0);
     free(pf); free(pr); free(s_flat.d); free(s_ref.d);
   }
+
+  // (d) bands.h mb_pieces parity for filled+bordered rects (regular & negative-alpha cutout) and tailed bubbles.
+  {
+    struct {
+      float bw, ba, pad_w, rr, rc;
+    } cases[5] = {
+      {2.0f, 0.85f, 0.0f, 18.0f, 0.0f},
+      {1.0f, -1.0f, 0.0f, 42.0f, 0.0f},
+      {10.0f, 1.0f, 0.0f, 20.0f, 0.0f},
+      {0.0f, 0.0f, -1.0f, 18.0f, 36.0f},
+      {1.5f, 0.9f, -2.0f, 18.0f, 0.0f},
+    };
+    MBStrip to = mb_strip(0, 0, 800, 640);
+    for (int ci = 0; ci < 5; ci++) {
+      Scene sf = {.W = 400, .H = 320}, sr = {.W = 400, .H = 320};
+      float *a = add(&sf, 30, 20, 320, 260, 0, 0.30, 0.62, 0.88, 0);
+      a[4] = cases[ci].rr; a[36] = a[37] = a[38] = a[39] = cases[ci].rr;
+      a[6] = cases[ci].bw;
+      a[12] = 0.15f; a[13] = 0.25f; a[14] = 0.35f; a[15] = cases[ci].ba;
+      a[23] = cases[ci].pad_w;
+      if (cases[ci].rc > 0.0f) {
+        a[16] = 20; a[17] = 10; a[18] = 380; a[19] = 310;
+        a[24] = a[25] = a[26] = a[27] = cases[ci].rc;
+        a[28] = a[29] = a[30] = a[31] = 1.0f;
+      }
+      MBStrip st[MB_STRIPS];
+      CHECK(mb_bands(sf.d, 0, 1, 2.0f, to, st) > 0);
+      float *b = add(&sr, 30, 20, 320, 260, 0, 0.30, 0.62, 0.88, 0);
+      memcpy(b, a, MB_INST * sizeof(float));
+      b[40] = 900; b[41] = 900; b[42] = 920; b[43] = 920;
+      b[44] = b[45] = b[46] = b[47] = -4.0f;
+      CHECK(mb_bands(sr.d, 0, 1, 2.0f, to, st) == -1);
+      double tm[2];
+      mb_render_draw_timed(sf.d, sf.n, 0.96, 0.95, 0.94, tm);
+      int wf = 0, hf = 0, wr = 0, hr = 0;
+      uint8_t *pf = read_texture(off_target, &wf, &hf);
+      mb_render_draw_timed(sr.d, sr.n, 0.96, 0.95, 0.94, tm);
+      uint8_t *pr = read_texture(off_target, &wr, &hr);
+      CHECK(wf == wr && hf == hr && memcmp(pf, pr, (size_t)wf * (size_t)hf * 4u) == 0);
+      free(pf); free(pr); free(sf.d); free(sr.d);
+    }
+  }
   if (failed == f0) printf("apple_render_batch_test: rounded_clip_culling_parity ok\n");
 }
 

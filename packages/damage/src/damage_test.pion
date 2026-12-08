@@ -701,3 +701,38 @@ test "Damage::mark_tex_dirty scopes dirty rects to matching layer instances inst
   let p8 = d.next(frame5, 5, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
   check(p8.length() == 2 && p8[0].0 >= 495.0 && p8[1].0 >= 495.0, "window B must preserve its own tid_b dirty_tids")
 }
+
+test "damage: progressive scroll-edge blur uses zero blur margin and stays isolated from adjacent column" {
+  let check = fn(ok : Bool, msg : String) {
+    if !ok {
+      panic(msg)
+    }
+  }
+  let d = Damage::new()
+  // Frame 1: sidebar progressive blur at x=46..296, y=0..43 (kind=5, blur=8.5, a[22]=-1.0)
+  // plus a scrolling item in an adjacent column at x=306..900, y=10..50 (10pt right of sidebar).
+  let frame0 = make_floats(2 * 60, f0)
+  frame0[0] = 46.0; frame0[1] = 0.0; frame0[2] = 250.0; frame0[3] = 43.0
+  frame0[5] = 5.0; frame0[7] = 8.5; frame0[11] = 0.96; frame0[16] = 0.0; frame0[17] = 0.0; frame0[18] = 296.0; frame0[19] = 866.0
+  frame0[20] = -1.0; frame0[22] = -1.0
+  frame0[60 + 0] = 306.0; frame0[60 + 1] = 10.0; frame0[60 + 2] = 594.0; frame0[60 + 3] = 40.0
+  frame0[60 + 5] = 0.0; frame0[60 + 11] = 1.0; frame0[60 + 16] = 296.0; frame0[60 + 17] = 0.0; frame0[60 + 18] = 1024.0; frame0[60 + 19] = 866.0
+  let p0 = d.next(frame0, 2, 1470.0, 866.0, 2.0, 0.96, 0.96, 0.96)
+  check(p0.length() == 1 && p0[0].2 < 0.0, "initial frame is full")
+
+  // Frame 2: move the adjacent column item vertically by 12pt — must NOT pull in the sidebar progressive blur!
+  let frame1 = make_floats(2 * 60, f0)
+  frame0.blit_to(frame1, len=2 * 60, src_offset=0, dst_offset=0)
+  frame1[60 + 1] = 22.0
+  let p1 = d.next(frame1, 2, 1470.0, 866.0, 2.0, 0.96, 0.96, 0.96)
+  check(p1.length() == 1 && p1[0].2 > 0.0, "adjacent scroll must stay partial, got len=\{p1.length()}")
+  check(p1[0].0 >= 296.0, "adjacent scroll must not drag sidebar into dirty rect, got x0=\{p1[0].0}")
+
+  // Frame 3: change something under the progressive blur (x=100, y=15) -> expands to cover the progressive blur.
+  let frame2 = make_floats(3 * 60, f0)
+  frame1.blit_to(frame2, len=2 * 60, src_offset=0, dst_offset=0)
+  frame2[120 + 0] = 100.0; frame2[120 + 1] = 15.0; frame2[120 + 2] = 20.0; frame2[120 + 3] = 10.0
+  frame2[120 + 5] = 0.0; frame2[120 + 11] = 1.0; frame2[120 + 18] = 296.0; frame2[120 + 19] = 866.0
+  let p2 = d.next(frame2, 3, 1470.0, 866.0, 2.0, 0.96, 0.96, 0.96)
+  check(p2.length() == 1 && p2[0].0 <= 46.0 && p2[0].0 + p2[0].2 >= 296.0, "damage inside progressive blur must expand to full blur box")
+}

@@ -3970,6 +3970,89 @@ int main(void) {
     }
   }
 
+  // 24) bands.h mb_pieces parity for filled+bordered rects (regular border, negative-alpha cutout border, thick border)
+  //     and tailed speech bubbles (bottom-right pad_w=-1, bottom-left pad_w=-2, bordered tail, and rounded clip):
+  //     each must take the flat-interior path and match the non-piece reference bit-for-bit.
+  {
+    int f0 = failed;
+    struct {
+      const char *name;
+      float bw, ba, pad_w, rr, rc;
+    } cases[6] = {
+      {"regular_border", 2.0f, 0.85f, 0.0f, 18.0f, 0.0f},
+      {"cutout_border_r42", 1.0f, -1.0f, 0.0f, 42.0f, 0.0f},
+      {"thick_border", 10.0f, 1.0f, 0.0f, 20.0f, 0.0f},
+      {"tail_right_rc", 0.0f, 0.0f, -1.0f, 18.0f, 24.0f},
+      {"tail_left_border", 1.5f, 0.9f, -2.0f, 18.0f, 0.0f},
+      {"tail_right_only_a4", 0.0f, 0.0f, -1.0f, 16.0f, 0.0f},
+    };
+    GLuint b_tex = 0, b_fb = 0;
+    int bw_px = 800, bh_px = 640;
+    glGenTextures(1, &b_tex);
+    glBindTexture(GL_TEXTURE_2D, b_tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, bw_px, bh_px);
+    glGenFramebuffers(1, &b_fb);
+    glBindFramebuffer(GL_FRAMEBUFFER, b_fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, b_tex, 0);
+    int save_fb_w = fb_w, save_fb_h = fb_h;
+    double save_w = cur_w, save_h = cur_h, save_sc = cur_scale;
+    GLuint save_target = target_fb;
+    fb_w = bw_px; fb_h = bh_px; cur_w = 400.0; cur_h = 320.0; cur_scale = 2.0; target_fb = b_fb;
+    size_t b_bytes = (size_t)bw_px * (size_t)bh_px * 4u;
+    MBStrip to = mb_strip(0, 0, fb_w, fb_h);
+    for (int ci = 0; ci < 6; ci++) {
+      float a[MB_INST], b[MB_INST];
+      rect_at(a, 30, 20, 320, 260, 0, 0.30, 0.62, 0.88, 0, cur_w, cur_h);
+      a[4] = cases[ci].rr;
+      if (ci != 5) { a[36] = a[37] = a[38] = a[39] = cases[ci].rr; }
+      a[6] = cases[ci].bw;
+      a[12] = 0.15f; a[13] = 0.25f; a[14] = 0.35f; a[15] = cases[ci].ba;
+      a[23] = cases[ci].pad_w;
+      if (cases[ci].rc > 0.0f) {
+        a[16] = 20.0f; a[17] = 10.0f; a[18] = 380.0f; a[19] = 310.0f;
+        a[24] = a[25] = a[26] = a[27] = cases[ci].rc;
+        a[28] = a[29] = a[30] = a[31] = 1.0f;
+      }
+      MBStrip st[MB_STRIPS];
+      int nb = mb_bands(a, 0, 1, (float)cur_scale, to, st);
+      CHECK(nb > 0);
+      int flat_n = 0;
+      for (int k = 0; k < nb; k++) if (st[k].flat) flat_n++;
+      CHECK(flat_n > 0);
+      // Offscreen negative orc bypasses mb_pieces without affecting any viewport pixel.
+      memcpy(b, a, sizeof b);
+      b[40] = 900.0f; b[41] = 900.0f; b[42] = 920.0f; b[43] = 920.0f;
+      b[44] = b[45] = b[46] = b[47] = -4.0f;
+      CHECK(mb_bands(b, 0, 1, (float)cur_scale, to, st) == -1);
+      gl_present(a, 1, 0.95, 0.95, 0.96);
+      unsigned char *pa = pixels_of_fb(b_fb);
+      gl_present(b, 1, 0.95, 0.95, 0.96);
+      unsigned char *pb = pixels_of_fb(b_fb);
+      int md = max_pixel_diff(pa, pb, b_bytes);
+      CHECK(md == 0);
+      free(pa); free(pb);
+    }
+    // Negative cases: hollow bordered tail bubble & bare-text adaptive kind-0 must NOT use mb_bands.
+    {
+      MBStrip st[MB_STRIPS];
+      float h[MB_INST];
+      rect_at(h, 30, 20, 320, 260, 0, 0.3, 0.6, 0.8, 0, cur_w, cur_h);
+      h[11] = 0.0f; h[6] = 1.5f; h[15] = 1.0f; h[23] = -1.0f;
+      CHECK(mb_bands(h, 0, 1, (float)cur_scale, to, st) == -1);
+      rect_at(h, 30, 20, 320, 260, 0, 0.3, 0.6, 0.8, 0, cur_w, cur_h);
+      h[21] = 60.0f; h[22] = 80.0f; h[23] = -(40.0f * 4096.0f + 20.0f);
+      CHECK(mb_bands(h, 0, 1, (float)cur_scale, to, st) == -1);
+    }
+    fb_w = save_fb_w; fb_h = save_fb_h; cur_w = save_w; cur_h = save_h; cur_scale = save_sc; target_fb = save_target;
+    glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+    glDeleteFramebuffers(1, &b_fb);
+    glDeleteTextures(1, &b_tex);
+    CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+    if (failed == f0) {
+      printf("gles_render: bands_border_and_tail_parity ok\n");
+    }
+  }
+
   glass_free();
   glDeleteFramebuffers(1, &test_fb);
   glDeleteTextures(1, &test_tex);
