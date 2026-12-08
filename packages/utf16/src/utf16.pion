@@ -1,4 +1,4 @@
-// UTF-8/UTF-16 indexing and string utilities: zero-wrapper re-exports of official `AFK-surf/pion-packages` `utf16` (`utf16-v0.1.0`).
+// UTF-8/UTF-16 indexing and string utilities: zero-wrapper re-exports of official `AFK-surf/pion-packages` `utf16` (`utf16-v0.1.1`).
 // Every public symbol is the upstream one (same type, no wrapper); methods and impls come with their types.
 
 import "utf16_pkg"

@@ -74,8 +74,8 @@ subdir = "packages/url"
 [[package]]
 name = "utf16"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:utf16-v0.1.0"
-rev = "1810d97be2f8ab2a61c05554fd83060c594729b6"
+ref = "tag:utf16-v0.1.1"
+rev = "e8fb46d3bda3f43e993c8449a67f3e4db4e0f3d4"
 subdir = "packages/utf16"
 
 [[package]]
