@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.invar.e2e">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:label="Browser E2E" android:usesCleartextTraffic="true" android:extractNativeLibs="true">
+        <activity android:name="dev.invar.BrowserE2E" android:exported="true" />
+    </application>
+</manifest>
