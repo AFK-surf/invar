@@ -20,7 +20,8 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const HOST_JS_PATH = path.join(REPO_ROOT, 'web', 'host.js');
 
-const ONE_KINDS = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 13];
+const ONE_KINDS = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13];
+const POST_MODES = [1, 2, 3, 4, 5, 6];
 const JSON_MODE = process.argv.includes('--json');
 
 function isExecutable(p) {
@@ -142,6 +143,14 @@ function buildTestPrograms(shaders) {
       name: `FS(ONE_KIND=${kind})`,
       vs: needsVsAd(kind) ? shaders.VS_AD : shaders.VS,
       fs: `${fsHeader}#define ONE_KIND ${kind}\n${fsTail}`,
+    });
+  }
+  const pfsTail = shaders.PFS.slice(fsHeader.length);
+  for (const mode of POST_MODES) {
+    programs.push({
+      name: `PFS(POST_MODE=${mode})`,
+      vs: shaders.PVS,
+      fs: `${fsHeader}#define POST_MODE ${mode}\n${pfsTail}`,
     });
   }
   programs.push(

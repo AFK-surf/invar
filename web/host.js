@@ -30,6 +30,7 @@
   let modifiersSaid = 0;
   const MB_KIND_LIQUID_SINGLE = 13;
   const MB_KINDS = 14;
+  const POST_MODES = 6;
   const GLASS_SLOTS = 32;
   // bare adaptive text (kind 7, slot 23 below 0): one box for the whole text, its centre in 21-22 and half its width and
   // height packed in 23 as -(hw * 4096 + hh) (packages/ui glass.pion bare_text_ink; glass_damage.h mb_bare_text_box)
@@ -44,20 +45,22 @@
       under: null, underN: 0, picked: 0, grab: null, key: null, valid: false, used: 0, lastFrame: 0,
     }));
   }
-  let canvas, gl, vs, vsAd, prog, progs = new Array(MB_KINDS + 1).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, progGen = 0, progNow = null, post, vao, instBuf, atlasTex, standTex, ta, pw;
+  let canvas, gl, vs, vsAd, prog, progs = new Array(MB_KINDS + 1).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, progGen = 0, progNow = null, postProgs = new Array(POST_MODES + 1).fill(null), vao, instBuf, atlasTex, standTex, ta, pw;
   // the glyphs' atlas's pages, every window's texture of it as many (H.atlasPages), and how far each is filled
   let atlasPagesN = 1, atlasUsed = [[0, 0]], atlasLayersMost = 256;
-  let extParallel = null, pvs = null, progsAll = false, progsScans = 0;
-  let pendingFlat = null, pendingRect = null, pendingPost = null, pendingAd = null, pendingAdPeak = null;
-  // (the programs of PREWARM_KINDS linking in the background, pendingProgs, adopted as a frame first asks for one;
-  // glGen: the context's generation, moved on as it is lost or made again, so a prewarm queued for one never links in
-  // the next)
-  let glGen = 0, prewarmQueued = false, pendingProgs = new Array(MB_KINDS + 1).fill(null);
+  let extParallel = null, pvs = null, progsAll = false;
+  let pendingFlat = null, pendingRect = null, pendingPostProgs = new Array(POST_MODES + 1).fill(null), pendingAd = null, pendingAdPeak = null;
+  // (the programs linking in the background, pendingProgs/pendingPostProgs, adopted as a frame first asks for one;
+  // glGen: the context's generation, moved on as it is lost or made again, so a prewarm or async frame wait scheduled
+  // for one never runs in the next)
+  let glGen = 0, prewarmQueued = false, prewarmTimer = 0, prewarmIsIdle = false, prewarmInFlight = null, prewarmCursor = 0, prewarmPolls = 0;
+  let shaderWaitRaf = 0, shaderWaitStart = 0, presentedOnce = false, lastPresentAt = 0, onFirstPresented = null;
+  let pendingProgs = new Array(MB_KINDS + 1).fill(null);
   let curW = 0, curH = 0, curScale = 1;
   const rtW = () => curW || canvas.width;
   const rtH = () => curH || canvas.height;
   const rtScale = () => curScale || dpr;
-  let U = {}, PU = {};
+  let U = {};
   let cssW = 0, cssH = 0, dpr = 1;
   let rectLeft = 0, rectTop = 0, rectValid = false;
   // the document and window of the window drawn or handled now (winUse: the page's own, but while a window opened beside
@@ -1323,7 +1326,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     c.rgb = clamp(c.rgb, 0.0, c.a);
     return c;
   }
-  #else
+  #elif ONE_KIND < 0
   vec4 mb_sample_pic(vec2 uv, vec2 dudx, vec2 dudy) {
     return textureGrad(u_img, uv, dudx, dudy);
   }
@@ -1345,6 +1348,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return min(-f, max(d, b)) + length(u);
   }
   #endif
+  #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 5 || ONE_KIND == 13
   vec2 mb_cbez_dw(vec2 q, vec2 p0, vec2 p1, vec2 p2, vec2 p3, int n) {
     vec2 a = p0;
     float d2 = 1e20;
@@ -1407,6 +1411,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     return d_smooth;
   }
+  #endif
   #if ONE_KIND < 0 || ONE_KIND == 6
   float smin_k(float a, float b, float k) {
     if (k <= 0.0) return min(a, b);
@@ -1609,7 +1614,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // what it shows at p, as if uncut
   void shade(vec2 p, float fade_r, float cover) {
     int kind = ONE_KIND == 13 ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));
-    #if ONE_KIND < 0
+    #if ONE_KIND < 0 || ONE_KIND == 9
     if (kind == 9) { vec2 hh = v_rect.zw * 0.5; float rr = min(mb_corner_of(p - v_rect.xy - hh, v_rr), min(hh.x, hh.y)); vec2 q = abs(p - v_rect.xy - hh) - hh + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard; o = vec4(0.0); return; }
     #endif
     vec4 col = v_color;
@@ -2889,11 +2894,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (cover <= 0.0) discard;
     } else if (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w) discard;
     // and by the clip outside it, where it has one (positive orc: intersection; negative orc: rounded exclusion)
-    if (max(max(v_orc.x, v_orc.y), max(v_orc.z, v_orc.w)) > 0.0) {
-      cover *= clip_cover(cp, v_oclip, v_orc, v_ors, u_scale);
-      if (cover <= 0.0) discard;
-    } else if (min(min(v_orc.x, v_orc.y), min(v_orc.z, v_orc.w)) < 0.0) {
-      cover *= 1.0 - clip_cover(cp, v_oclip, -v_orc, v_ors, u_scale);
+    bool orc_pos = max(max(v_orc.x, v_orc.y), max(v_orc.z, v_orc.w)) > 0.0;
+    bool orc_neg = !orc_pos && min(min(v_orc.x, v_orc.y), min(v_orc.z, v_orc.w)) < 0.0;
+    if (orc_pos || orc_neg) {
+      float oc = clip_cover(cp, v_oclip, orc_pos ? v_orc : -v_orc, v_ors, u_scale);
+      cover *= orc_pos ? oc : (1.0 - oc);
       if (cover <= 0.0) discard;
     }
     // and faded out towards a cut, each pixel by where it is (scene.mbt 52-59)
@@ -2944,24 +2949,36 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0);
   }`;
   const PFS = `#version 300 es
+  #ifndef POST_MODE
+  #define POST_MODE 0
+  #endif
   precision highp float;
   precision highp int;
+  #if POST_MODE == 0 || POST_MODE == 3
   ${CORNERS}
   ${CONTAINED_GLSL}
+  #endif
   // The backdrop's passes: u_a.xy the source's texel, u_a.z 1 halving (dual Kawase's down), 2 a Gaussian along u_b.zw
   // of deviation u_a.w (texels); u_b.xy the last texel's centre of what the source holds
   uniform highp sampler2D u_src;
+  #if POST_MODE == 0 || POST_MODE == 4
   uniform highp sampler2D u_lv1;
   uniform highp sampler2D u_lv2;
+  #endif
+  #if POST_MODE == 0 || POST_MODE == 4 || POST_MODE == 5
   uniform highp sampler2D u_lv3;
+  #endif
   uniform vec4 u_a;
   uniform vec4 u_b;
+  #if POST_MODE == 0 || POST_MODE == 3 || POST_MODE == 4 || POST_MODE == 5
   uniform vec4 u_c[9];
+  #endif
   out vec4 o;
   void main() {
     vec2 ts = u_a.xy;
     vec2 lo = ts * 0.5, hi = u_b.xy;
-    if (u_a.z > 5.5) {
+    #if POST_MODE == 0 || POST_MODE == 6
+    if (POST_MODE == 6 || u_a.z > 5.5) {
       vec2 uv = gl_FragCoord.xy * ts;
       vec2 dir = u_b.zw * ts;
       float sg = u_a.w;
@@ -2989,7 +3006,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       o = vec4(mix(outS.rgb, outL, bw), outS.a);
       return;
     }
-    if (u_a.z > 4.5) {
+    #endif
+    #if POST_MODE == 0 || POST_MODE == 5
+    if (POST_MODE == 5 || u_a.z > 4.5) {
       vec4 cSharp;
       float sg = u_a.w;
       if (sg > 0.3) {
@@ -3023,7 +3042,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       o = mix(cWide, cSharp, u_c[4].z);
       return;
     }
-    if (u_a.z > 3.5) {
+    #endif
+    #if POST_MODE == 0 || POST_MODE == 4
+    if (POST_MODE == 4 || u_a.z > 3.5) {
       vec2 p = u_c[0].xy + gl_FragCoord.xy * u_c[0].zw;
       float ramp = 1.0;
       if (u_c[1].y > 0.0) ramp *= clamp((p.y - u_c[1].x) / u_c[1].y, 0.0, 1.0);
@@ -3119,13 +3140,17 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       o = mix(c0, c1, f);
       return;
     }
-    if (u_a.z > 2.5) {
+    #endif
+    #if POST_MODE == 0 || POST_MODE == 3
+    if (POST_MODE == 3 || u_a.z > 2.5) {
       vec2 p = u_c[0].xy + gl_FragCoord.xy * u_c[0].zw;
       p = mb_contained_point(p, u_c[1], u_c[2], u_c[3], u_c[4], u_c[5], u_c[6], u_c[7], u_c[8], u_c[0].z);
       o = texture(u_src, clamp((p - u_c[0].xy) / u_c[0].zw * ts, lo, hi));
       return;
     }
-    if (u_a.z < 1.5) {
+    #endif
+    #if POST_MODE == 0 || POST_MODE == 1
+    if (POST_MODE == 1 || u_a.z < 1.5) {
       vec2 uv = gl_FragCoord.xy * 2.0 * ts;
       vec4 s = texture(u_src, clamp(uv, lo, hi)) * 4.0;
       s += texture(u_src, clamp(uv - ts, lo, hi));
@@ -3135,6 +3160,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       o = s / 8.0;
       return;
     }
+    #endif
+    #if POST_MODE == 0 || POST_MODE == 2
     vec2 uv = gl_FragCoord.xy * ts;
     vec2 dir = u_b.zw * ts;
     float sg = u_a.w;
@@ -3151,6 +3178,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       wsum += 2.0 * w;
     }
     o = s / wsum;
+    #endif
   }`;
 
   const AD_PEAK_FS = `#version 300 es
@@ -3328,14 +3356,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     o = vec4(now, 0.0, 1.0);
   }`;
 
-  // ---- programs: each waited for only as a frame first draws with it ----
-  // Those nearly every frame draws with are started as the context is made (BOOT_KINDS, the rect's, the flat colour's,
-  // the glass passes', the adaptive ink's), linking while the program starts; a frame then starts every other program
-  // it draws with that is neither linked nor started (startNeeded, all of them before any is waited for, so a driver
-  // that compiles off the page's thread (KHR_parallel_shader_compile) links them side by side), and waits for each only
-  // as it first draws with it: never for one it does not draw with. Where the driver compiles off the page's thread,
-  // the rest are linked in the background once the first frame is shown (schedulePrewarm), never in a run to a
-  // declared moment, a rendering or a page a test drives.
+  // ---- programs: non-blocking parallel compile + paced idle prewarm ----
+  // setupGL starts only the two tiny fast-path programs (rect and flat, ~20 lines of GLSL) so context setup and resize
+  // never stall behind heavy compiles. Each frame's startNeeded() starts only the kinds, post-blur modes, and adaptive
+  // programs that frame draws with in one parallel batch. When KHR_parallel_shader_compile is available (and not in a
+  // test/screenshot/render capture), presentCached() checks non-blocking COMPLETION_STATUS_KHR and defers drawing via
+  // rAF while shaders compile off-thread, preventing multi-second main-thread freezes on cold load. Once the first frame
+  // paints, remaining common programs are warmed strictly one at a time in idle with cooldown gaps so the browser's
+  // shared GPU compiler process never saturates or hangs the browser.
   function compileRaw(type, src) {
     const s = gl.createShader(type);
     gl.shaderSource(s, src);
@@ -3381,37 +3409,100 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     try { if (pend.fs) g.deleteShader(pend.fs); } catch (e) { /* its context gone */ }
   }
 
-  // (the context made again or lost: what was started in it is nothing now, and a prewarm queued for it never runs)
+  function clearPrewarmTimer(id, isIdle) {
+    if (!id) return;
+    try {
+      if (isIdle && typeof cancelIdleCallback === 'function') cancelIdleCallback(id);
+      else if (typeof clearTimeout === 'function') clearTimeout(id);
+    } catch (e) { /* timer already fired or window gone */ }
+  }
+
+  function cancelPrewarm() {
+    clearPrewarmTimer(prewarmTimer, prewarmIsIdle);
+    prewarmTimer = 0;
+    prewarmIsIdle = false;
+    prewarmInFlight = null;
+    prewarmCursor = 0;
+    prewarmPolls = 0;
+    prewarmQueued = false;
+  }
+
+  function cancelShaderWaitSlot(id, winObj) {
+    if (!id) return;
+    try {
+      const caf = winObj ? winObj.cancelAnimationFrame : (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : null);
+      if (typeof caf === 'function') caf.call(winObj || globalThis, id);
+    } catch (e) { /* window gone */ }
+  }
+
+  function cancelShaderWait() {
+    cancelShaderWaitSlot(shaderWaitRaf, winActive === 0 ? null : wins[winActive]?.win);
+    shaderWaitRaf = 0;
+  }
+
+  // (the context made again or lost: what was started in it is nothing now, and any scheduled prewarm/wait never runs)
   function resetPendingState() {
     glGen++;
-    prewarmQueued = false;
+    cancelPrewarm();
+    cancelShaderWait();
+    shaderWaitStart = 0;
     pendingProgs = new Array(MB_KINDS + 1).fill(null);
+    pendingPostProgs = new Array(POST_MODES + 1).fill(null);
     pendingFlat = null;
     pendingRect = null;
-    pendingPost = null;
     pendingAd = null;
     pendingAdPeak = null;
   }
 
-  const hasOwnProg = (kind) => (kind >= 0 && kind <= 8) || kind === 10 || kind === 11 || kind === MB_KIND_LIQUID_SINGLE;
-  // The kinds' programs nearly every frame draws with (boxes, words, shadows, icons, glass): started as the context is
-  // made, so they link while the program starts; a frame waits only for those it draws with (getProg).
-  const BOOT_KINDS = [0, 1, 2, 7, 11, MB_KIND_LIQUID_SINGLE];
-  // Every program of a kind's (MB_KINDS: the one of any kind), heaviest glass first: those no frame has drawn with yet
-  // linked in the background once the first frame is presented (schedulePrewarm), so the first frame with a panel or
-  // a bar finds its program linked.
-  const PREWARM_KINDS = [6, 5, 8, MB_KINDS, 10, 4, 3, 0, 1, 2, 7, 11, MB_KIND_LIQUID_SINGLE];
-  // (the glass passes' vertex shader: made as the first of them is)
+  const hasOwnProg = (kind) => (kind >= 0 && kind <= 11) || kind === MB_KIND_LIQUID_SINGLE;
+  // Background idle prewarm order: lightweight UI kinds first, then basic blur passes (modes 1-2), then glass/lens.
+  // Never prewarms the fallback all-kinds uber-shader (ONE_KIND=-1) or rare modes (hole, contained, progressive,
+  // dual-scale, dark adaptive peak): those compile on demand in parallel if a frame ever draws them.
+  const PREWARM_PLAN = [
+    { type: 'kind', idx: 0 },
+    { type: 'kind', idx: 1 },
+    { type: 'kind', idx: 2 },
+    { type: 'kind', idx: 7 },
+    { type: 'kind', idx: 11 },
+    { type: 'kind', idx: 4 },
+    { type: 'kind', idx: 10 },
+    { type: 'kind', idx: 3 },
+    { type: 'post', mode: 1 },
+    { type: 'post', mode: 2 },
+    { type: 'kind', idx: 5 },
+    { type: 'kind', idx: MB_KIND_LIQUID_SINGLE },
+    { type: 'kind', idx: 6 },
+    { type: 'kind', idx: 8 },
+  ];
+  const PREWARM_DELAY_MS = 250;
+  const PREWARM_GAP_MS = 180;
+  const PREWARM_IDLE_QUIET_MS = 250;
+  const PREWARM_IDLE_TIMEOUT_MS = 300;
+  const PREWARM_POLL_MS = 50;
+  const PREWARM_MAX_POLLS = 40;
+  const SHADER_WAIT_MAX_MS = 10000;
+  const ALL_OWN_KINDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, MB_KIND_LIQUID_SINGLE];
+  const FS_BODY = FS.slice('#version 300 es\n'.length);
+  const PFS_BODY = PFS.slice('#version 300 es\n'.length);
+
+  // (the glass passes' vertex shader and adaptive instances' vertex shader: made as the first of them is)
   function ensurePvs() {
     if (!pvs) pvs = compileRaw(gl.VERTEX_SHADER, PVS);
     return pvs;
+  }
+  function ensureVsAd() {
+    if (!vsAd) vsAd = compileRaw(gl.VERTEX_SHADER, VS_AD);
+    return vsAd;
   }
 
   // program `idx` (MB_KINDS: of any kind) compiled and linked, not waited for
   const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 6 || kind === 7 || kind === 10 || kind === 11 || kind === 13;
   function startProg(idx) {
     const kind = idx === MB_KINDS ? -1 : idx;
-    return startLink(needsVsAd(kind) ? vsAd : vs, `#version 300 es\n#define ONE_KIND ${kind}\n` + FS.slice('#version 300 es\n'.length), 'kind ' + kind);
+    return startLink(needsVsAd(kind) ? ensureVsAd() : vs, `#version 300 es\n#define ONE_KIND ${kind}\n` + FS_BODY, 'kind ' + kind);
+  }
+  function startPostMode(mode) {
+    return startLink(ensurePvs(), `#version 300 es\n#define POST_MODE ${mode}\n` + PFS_BODY, 'post ' + mode);
   }
 
   // a kind's program waited for and its samplers set, or null where its context is lost
@@ -3434,6 +3525,20 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return { p, u, gen: progGen - 1, adCurSent: -1 };
   }
 
+  function finishPostMode(pend) {
+    const p = finishLink(pend);
+    if (!p) return null;
+    const u = {};
+    for (const n of ['u_src', 'u_lv1', 'u_lv2', 'u_lv3', 'u_a', 'u_b', 'u_c']) u[n] = gl.getUniformLocation(p, n);
+    gl.useProgram(p);
+    progNow = p;
+    if (u.u_src) gl.uniform1i(u.u_src, 0);
+    if (u.u_lv1) gl.uniform1i(u.u_lv1, 1);
+    if (u.u_lv2) gl.uniform1i(u.u_lv2, 2);
+    if (u.u_lv3) gl.uniform1i(u.u_lv3, 3);
+    return { p, u };
+  }
+
   const progIdx = (kind) => (kind >= 0 && hasOwnProg(kind) ? kind : MB_KINDS);
   // (one started adopted, else compiled now; null where the context is lost)
   function getProg(kind) {
@@ -3447,9 +3552,18 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return k;
   }
 
-  // the flat colour's program (a band's inside, drawBanded), the sharp rect's (isSimpleRect), the glass passes' and the
-  // adaptive ink's: each linked as it is first drawn with (or adopted from what was started); false where the context
-  // is lost
+  function getPostMode(mode) {
+    let pm = postProgs[mode];
+    if (pm) return pm;
+    const pend = pendingPostProgs[mode] || startPostMode(mode);
+    pendingPostProgs[mode] = null;
+    pm = finishPostMode(pend);
+    if (pm) postProgs[mode] = pm;
+    return pm;
+  }
+
+  // the flat colour's program (a band's inside, drawBanded), the sharp rect's (isSimpleRect), and the adaptive ink's:
+  // each linked as it is first drawn with (or adopted from what was started); false where the context is lost
   function ensureProgFlat() {
     if (progFlat) return true;
     const pend = pendingFlat || startLink(vs, FS_FLAT, 'flat');
@@ -3470,17 +3584,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     urVp = gl.getUniformLocation(p, 'u_vp');
     urScale = gl.getUniformLocation(p, 'u_scale');
     urTop = gl.getUniformLocation(p, 'u_top');
-    return true;
-  }
-  function ensurePost() {
-    if (post) return true;
-    const pend = pendingPost || startLink(ensurePvs(), PFS, 'post');
-    pendingPost = null;
-    const p = finishLink(pend);
-    if (!p) return false;
-    post = p;
-    PU = {};
-    for (const n of ['u_src', 'u_lv1', 'u_lv2', 'u_lv3', 'u_a', 'u_b', 'u_c']) PU[n] = gl.getUniformLocation(p, n);
     return true;
   }
   function ensureAdProg() {
@@ -3506,31 +3609,78 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return true;
   }
 
-  // Every kind's program the frame's `n` instances draw with (as drawFrame picks them) that is neither linked nor
-  // started, started, so what the frame waits for is linked side by side, not one after another as it is first drawn
-  // with (the rect's, the flat colour's, the glass passes' and the adaptive ink's are started with the context). Its
-  // first frames only: nothing once every program is linked or started, nor once frames have gone on a while asking
-  // for none (a later frame's first program then waits on its own).
+  function calcDualGlassW(o, kind, blur, isClearLiq) {
+    if (kind !== 6 || isClearLiq) return 0;
+    const colCh = Math.max(f32[o + 8], f32[o + 9], f32[o + 10]) - Math.min(f32[o + 8], f32[o + 9], f32[o + 10]);
+    let gLo = Math.min(Math.max((f32[o + 11] - 0.02) / 0.085, 0), 1); gLo = gLo * gLo * (3 - 2 * gLo);
+    let gNeu = Math.min(Math.max((f32[o + 11] - 0.405) / 0.095, 0), 1); gNeu = 1 - gNeu * gNeu * (3 - 2 * gNeu);
+    let gCh = Math.min(Math.max((colCh - 0.08) / 0.08, 0), 1); gCh = gCh * gCh * (3 - 2 * gCh);
+    let gTa = Math.min(Math.max((f32[o + 11] - 0.72) / 0.08, 0), 1); gTa = 1 - gTa * gTa * (3 - 2 * gTa);
+    let dualB = Math.min(Math.max((blur - 0.2) / 0.7, 0), 1); dualB = dualB * dualB * (3 - 2 * dualB);
+    let dualHi = Math.min(Math.max((blur - 3.5) / 1.0, 0), 1); dualHi = 1 - dualHi * dualHi * (3 - 2 * dualHi);
+    const minDim = Math.min(f32[o + 2], f32[o + 3]);
+    let dualSz = Math.min(Math.max((minDim - 16.0) / 12.0, 0), 1); dualSz = dualSz * dualSz * (3 - 2 * dualSz);
+    let tallT = Math.min(Math.max((minDim - 44.0) / 18.0, 0), 1); tallT = tallT * tallT * (3 - 2 * tallT);
+    const dualBase = 0.68 + 0.18 * tallT;
+    return dualBase * dualB * dualHi * dualSz * gLo * Math.max(gNeu, gCh * gTa);
+  }
+
+  // Starts every kind, post-blur mode and adaptive program frame `n` draws with that is neither linked nor pending,
+  // and returns the list of pending program handles this frame still needs (for non-blocking COMPLETION_STATUS_KHR).
   function startNeeded(n) {
-    if (progsAll) return;
-    let missing = false;
-    for (const i of PREWARM_KINDS) if (!progs[i] && !pendingProgs[i]) { missing = true; break; }
-    if (!missing || ++progsScans > 120) { progsAll = true; return; }
-    let started = false;
+    const needed = [];
+    if (n <= 0) return needed;
+    if (progsAll && progRect && progFlat && (!veil.pending || veil.prog)) return needed;
+    if (!veil.prog && veil.pending) needed.push(veil.pending);
+    let seenKinds = 0, seenPosts = 0, seenRect = false, seenFlat = false, seenAd = false, seenAdPeak = false;
+    const track = (pend) => { if (pend) needed.push(pend); };
     const start = (kind) => {
       const idx = progIdx(kind);
-      if (progs[idx] || pendingProgs[idx]) return;
-      pendingProgs[idx] = startProg(idx);
-      started = true;
+      if (progs[idx]) return;
+      const bit = 1 << idx;
+      if (!pendingProgs[idx]) pendingProgs[idx] = startProg(idx);
+      if (!(seenKinds & bit)) {
+        seenKinds |= bit;
+        track(pendingProgs[idx]);
+      }
     };
+    const startPost = (mode) => {
+      if (postProgs[mode]) return;
+      const bit = 1 << mode;
+      if (!pendingPostProgs[mode]) pendingPostProgs[mode] = startPostMode(mode);
+      if (!(seenPosts & bit)) {
+        seenPosts |= bit;
+        track(pendingPostProgs[mode]);
+      }
+    };
+    const startAd = (dark) => {
+      if (!adProg) {
+        if (!pendingAd) pendingAd = startLink(ensurePvs(), AD_FS, 'adaptive');
+        if (!seenAd) { seenAd = true; track(pendingAd); }
+      }
+      if (dark && !adPeakProg) {
+        if (!pendingAdPeak) pendingAdPeak = startLink(ensurePvs(), AD_PEAK_FS, 'ad_peak');
+        if (!seenAdPeak) { seenAdPeak = true; track(pendingAdPeak); }
+      }
+    };
+    const sc = rtScale();
     for (let i = 0; i < n; i++) {
       const o = i * INST;
       const kind = Math.round(f32[o + 5]);
       if (kind === 12 || kind === 14) continue;
       const tid = f32[o + 20] | 0;
       if (kind === 8) {
-        // a lens: its own program, and its children's as its first pass draws them (glass, holes and lenses not)
         start(8);
+        const sp = f32[o + 7] * sc;
+        if (sp > 0.25) {
+          let lk = 0;
+          if (sp >= 2.4) lk = 1;
+          while (lk < 2 && sp / (1 << (lk + 1)) >= 2) lk++;
+          if (lk >= 1) startPost(1);
+          const skF = sp / (1 << lk);
+          const pre = lk > 0 ? 0.75 * (1 - Math.pow(0.25, lk)) / 3 + 1 / 6 : 0;
+          if (Math.sqrt(Math.max(skF * skF - pre, 0)) > 0.3) startPost(2);
+        }
         const childN = lensChildren(i, n);
         for (let c = i + 1; c <= i + childN; c++) {
           const ck = Math.round(f32[c * INST + 5]);
@@ -3538,36 +3688,227 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           start(hasOwnProg(ck) ? ck : -1);
         }
         i += childN;
-      } else if (kind === 15) start(4);
-      else if (tid < 0) start(kind === 6 ? (f32[o + 23] > 0 ? 6 : MB_KIND_LIQUID_SINGLE) : kind);
-      else if (kind === 9 || kind === 6) start(-1);
-      else if (!(tid === 0 && kind === 0 && isSimpleRect(i))) start(kind);
+      } else if (kind === 15) {
+        start(4);
+        const sp = f32[o + 7] * sc;
+        if (sp > 0) {
+          let k = 0;
+          if (sp >= 2.4) k = 1;
+          while (k < 3 && sp / (1 << (k + 1)) >= 2) k++;
+          if (k >= 1) startPost(1);
+          const sk = sp / (1 << k);
+          const pre = k > 0 ? 0.75 * (1 - Math.pow(0.25, k)) / 3 + 1 / 6 : 0;
+          if (Math.sqrt(Math.max(sk * sk - pre, 0)) > 0.3) startPost(2);
+        }
+      } else if (tid < 0) {
+        start(kind === 6 ? (f32[o + 23] > 0 ? 6 : MB_KIND_LIQUID_SINGLE) : kind);
+        if (kind === 5 || kind === 6) {
+          const isContained = kind === 5 && f32[o + 7] < 0;
+          const isProgressive = kind === 5 && f32[o + 22] < -0.5;
+          const rawBlur = (kind === 6 && f32[o + 7] < 0) ? 0 : Math.abs(f32[o + 7]);
+          const isClearLiq = kind === 6 && f32[o + 7] >= -0.001 && f32[o + 7] <= 0.1 && f32[o + 11] < 0.12;
+          const blur = (isClearLiq && f32[o + 11] > 0.01 && rawBlur < 0.1) ? 1.2 : rawBlur;
+          const dualW = calcDualGlassW(o, kind, blur, isClearLiq);
+          let isDual = dualW > 0.005;
+          let sharpFade = Math.min(Math.max((blur - 1.5) / 1.5, 0), 1);
+          sharpFade = sharpFade * sharpFade * (3 - 2 * sharpFade);
+          const crisp = Math.min(dualW / 0.10, 1.0);
+          const sp = blur * (1.0 - crisp * (1.0 - sharpFade)) * sc;
+          let k = 0;
+          if (sp >= 2.4) k = 1;
+          while (k < 3 && sp / (1 << (k + 1)) >= 2) k++;
+          if (isDual && k === 0 && sc >= 2.0) k = 1;
+          if (isProgressive) {
+            if (sp >= 2.5 && k < 2) k = 2;
+            else if (k === 0 && sp > 0.5) k = 1;
+          }
+          if (k >= 3) isDual = false;
+          const sk = sp / (1 << k);
+          const pre = k > 0 ? 0.75 * (1 - Math.pow(0.25, k)) / 3 + 1 / 6 : 0;
+          const sg = Math.sqrt(Math.max(sk * sk - pre, 0));
+          if (isDual) {
+            startPost(1);
+            const wsk = (14.0 * sc) / 8.0;
+            const wpre = 0.75 * (1.0 - 1.0 / 64.0) / 3.0 + 1.0 / 6.0;
+            if (Math.sqrt(Math.max(wsk * wsk - wpre, 0)) > 0.3) startPost(6);
+            if (sg > (k > 0 ? 0.55 : 0.3)) startPost(2);
+            startPost(5);
+          } else if (isProgressive) {
+            let prevVar = 0;
+            for (let j = 1; j <= k; j++) {
+              startPost(1);
+              const targetPx = Math.pow(Math.max(sp, 1), j / k);
+              const haveVar = prevVar + 0.75 * (1 << (2 * j - 2));
+              const needVar = Math.max(targetPx * targetPx - haveVar, 0);
+              if (Math.sqrt(needVar) / (1 << j) > 0.3) startPost(2);
+              prevVar = Math.max(haveVar, targetPx * targetPx);
+            }
+            startPost(4);
+          } else {
+            const contained = isContained && (f32[o + 4] > 0 ||
+              f32[o + 24] > 0 || f32[o + 25] > 0 || f32[o + 26] > 0 || f32[o + 27] > 0 ||
+              f32[o + 44] > 0 || f32[o + 45] > 0 || f32[o + 46] > 0 || f32[o + 47] > 0);
+            if (contained) startPost(3);
+            if (k >= 1) startPost(1);
+            if (sg > 0.3) startPost(2);
+          }
+          if (adMode > 0 && kind === 6 && f32[o + 14] < -0.5 && !(f32[o + 7] <= 0.1 && f32[o + 11] < 0.12)) {
+            const lum = 0.2126 * f32[o + 8] + 0.7152 * f32[o + 9] + 0.0722 * f32[o + 10];
+            startAd(f32[o + 11] >= 0.05 && lum < 0.35);
+          }
+        }
+      } else if (kind === 6) {
+        start(-1);
+      } else if (tid === 0 && kind === 0 && isSimpleRect(i)) {
+        if (!progRect && !seenRect) {
+          seenRect = true;
+          if (!pendingRect) pendingRect = startLink(vs, FS_RECT, 'rect');
+          track(pendingRect);
+        }
+      } else {
+        start(kind);
+        if (tid === 0 && kind === 0 && !progFlat && !seenFlat) {
+          seenFlat = true;
+          if (!pendingFlat) pendingFlat = startLink(vs, FS_FLAT, 'flat');
+          track(pendingFlat);
+        }
+      }
     }
-    if (started) progsScans = 0;
+    if (!progsAll) {
+      let missing = !adProg || !adPeakProg;
+      if (!missing) {
+        for (const i of ALL_OWN_KINDS) if (!progs[i]) { missing = true; break; }
+      }
+      if (!missing) {
+        for (let m = 1; m <= POST_MODES; m++) if (!postProgs[m]) { missing = true; break; }
+      }
+      if (!missing) progsAll = true;
+    }
+    return needed;
   }
 
-  // Prewarm only where the driver compiles off the page's thread (KHR_parallel_shader_compile: taken as the sign it
-  // does; COMPLETION_STATUS_KHR is not polled, a frame needing a program before it is linked waits for that one only),
-  // and never in a run to a declared moment, a rendering, or a page a test drives: what they draw or measure does not
-  // wait on programs no frame asked for.
+  // Parallel off-thread compilation (async frame wait and paced idle prewarm) is used only where the driver exposes
+  // KHR_parallel_shader_compile, and never in deterministic test/screenshot/render capture modes.
   function canPrewarm() {
     return !!(extParallel && typeof extParallel.COMPLETION_STATUS_KHR === 'number' &&
       shotAt < 0 && !globalThis.__mbrender && !(typeof navigator !== 'undefined' && navigator.webdriver));
   }
+  function canAsyncShaders() {
+    return canPrewarm() && !rendering && refFrameName === null;
+  }
 
-  // (after a frame presented, once per context: in a microtask, the frame's own work done first)
+  function scheduleShaderWait(wid, gen) {
+    if (shaderWaitRaf) return;
+    const raf = wid === 0
+      ? (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null)
+      : (f) => (wins[wid] && !wins[wid].closed && typeof wins[wid].win.requestAnimationFrame === 'function' ? wins[wid].win.requestAnimationFrame(f) : 0);
+    if (!raf) return;
+    shaderWaitRaf = raf(() => {
+      inWin(wid, () => {
+        shaderWaitRaf = 0;
+        if (!gl || glGen !== gen || !lastKept || (gl.isContextLost && gl.isContextLost())) {
+          shaderWaitStart = 0;
+          return;
+        }
+        if (presentCached(true)) schedulePrewarm();
+      });
+    });
+  }
+
+  function armPrewarmStep(wid, gen, delayMs) {
+    if (prewarmTimer) return;
+    const run = () => {
+      inWin(wid, () => {
+        if (glGen !== gen) return;
+        prewarmTimer = 0;
+        prewarmIsIdle = false;
+        stepPrewarm(wid, gen);
+      });
+    };
+    if (delayMs > 0) {
+      if (typeof setTimeout === 'function') {
+        prewarmIsIdle = false;
+        prewarmTimer = setTimeout(run, delayMs);
+      }
+    } else if (typeof requestIdleCallback === 'function') {
+      prewarmIsIdle = true;
+      prewarmTimer = requestIdleCallback(run, { timeout: PREWARM_IDLE_TIMEOUT_MS });
+    } else if (typeof setTimeout === 'function') {
+      prewarmIsIdle = false;
+      prewarmTimer = setTimeout(run, PREWARM_POLL_MS);
+    }
+  }
+
+  // Paced idle prewarm: strictly at most one program in flight at a time, yielding while the app is actively presenting
+  // frames and polling non-blocking COMPLETION_STATUS_KHR + cooldown gap between shaders so the GPU compiler never
+  // saturates or stalls compositing.
+  function stepPrewarm(wid, gen) {
+    if (!gl || glGen !== gen || !canPrewarm() || (gl.isContextLost && gl.isContextLost())) {
+      cancelPrewarm();
+      return;
+    }
+    if (shaderWaitRaf) {
+      armPrewarmStep(wid, gen, PREWARM_IDLE_QUIET_MS);
+      return;
+    }
+    if (prewarmInFlight) {
+      const pend = prewarmInFlight.type === 'kind'
+        ? pendingProgs[prewarmInFlight.idx]
+        : pendingPostProgs[prewarmInFlight.mode];
+      if (pend && pend === prewarmInFlight.pend) {
+        let done = false;
+        try {
+          done = !!gl.getProgramParameter(pend.p, extParallel.COMPLETION_STATUS_KHR);
+        } catch (e) {
+          cancelPrewarm();
+          return;
+        }
+        if (!done) {
+          if (++prewarmPolls >= PREWARM_MAX_POLLS) {
+            prewarmInFlight = null;
+            prewarmPolls = 0;
+            return;
+          }
+          armPrewarmStep(wid, gen, PREWARM_POLL_MS);
+          return;
+        }
+      }
+      prewarmInFlight = null;
+      prewarmPolls = 0;
+    }
+    const now = typeof performance !== 'undefined' && performance.now ? performance.now() : 0;
+    const sincePresent = now - lastPresentAt;
+    if (sincePresent > 0 && sincePresent < PREWARM_IDLE_QUIET_MS) {
+      armPrewarmStep(wid, gen, Math.ceil(PREWARM_IDLE_QUIET_MS - sincePresent));
+      return;
+    }
+    while (prewarmCursor < PREWARM_PLAN.length) {
+      const item = PREWARM_PLAN[prewarmCursor++];
+      if (item.type === 'kind') {
+        if (progs[item.idx] || pendingProgs[item.idx]) continue;
+        const pend = startProg(item.idx);
+        pendingProgs[item.idx] = pend;
+        prewarmInFlight = { type: 'kind', idx: item.idx, pend };
+        prewarmPolls = 0;
+        armPrewarmStep(wid, gen, PREWARM_GAP_MS);
+        return;
+      } else {
+        if (postProgs[item.mode] || pendingPostProgs[item.mode]) continue;
+        const pend = startPostMode(item.mode);
+        pendingPostProgs[item.mode] = pend;
+        prewarmInFlight = { type: 'post', mode: item.mode, pend };
+        prewarmPolls = 0;
+        armPrewarmStep(wid, gen, PREWARM_GAP_MS);
+        return;
+      }
+    }
+  }
+
+  // (after a frame presented, once per context: deferred past first paint, then paced one program at a time)
   function schedulePrewarm() {
     if (prewarmQueued || !canPrewarm()) return;
     prewarmQueued = true;
-    const wid = winActive, gen = glGen;
-    queueMicrotask(() => {
-      inWin(wid, () => {
-        if (!gl || glGen !== gen || (gl.isContextLost && gl.isContextLost())) return;
-        for (const idx of PREWARM_KINDS) {
-          if (!progs[idx] && !pendingProgs[idx]) pendingProgs[idx] = startProg(idx);
-        }
-      });
-    });
+    armPrewarmStep(winActive, glGen, PREWARM_DELAY_MS);
   }
 
   let progCur = null;
@@ -3646,37 +3987,33 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     resetPendingState();
     extParallel = gl.getExtension('KHR_parallel_shader_compile');
+    // (as many layers as the context's arrays take, asked once before any shader compile queues behind it)
+    atlasLayersMost = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS) | 0 || 256;
     cv = null;
     cvOk = false;
     progs = new Array(MB_KINDS + 1).fill(null);
+    postProgs = new Array(POST_MODES + 1).fill(null);
     progsAll = false;
-    progsScans = 0;
     progFlat = null;
     ufVp = null;
     progRect = null;
     urVp = urScale = urTop = null;
-    post = null;
     adProg = null;
     adPeakProg = null;
     pvs = null;
+    vsAd = null;
     prog = null;
     progCur = null;
     U = {};
-    PU = {};
     ADU = {};
     ADPU = {};
     vs = compileRaw(gl.VERTEX_SHADER, VS);
-    vsAd = compileRaw(gl.VERTEX_SHADER, VS_AD);
-    // (the programs nearly every frame draws with, started now and linked while the program starts; none waited for
-    // here, each as a frame first draws with it, so a frame never waits on one it does not draw with)
+    // Start only the two tiny fast-path programs at context creation so resize() and Frame 1 never stall behind
+    // speculative heavy compiles; Frame 1's startNeeded() compiles only what Frame 1 actually draws in parallel.
     pendingRect = startLink(vs, FS_RECT, 'rect');
     pendingFlat = startLink(vs, FS_FLAT, 'flat');
-    pendingPost = startLink(ensurePvs(), PFS, 'post');
-    pendingAd = startLink(ensurePvs(), AD_FS, 'adaptive');
-    pendingAdPeak = startLink(ensurePvs(), AD_PEAK_FS, 'ad_peak');
     // (the bare words' state pass and its textures the old context's: made again as bare words first come)
     veil = makeVeil();
-    for (const k of BOOT_KINDS) pendingProgs[k] = startProg(k);
     progGen++;
     progNow = null;
     glassLost();
@@ -3704,8 +4041,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
-    // (as many layers as the context's arrays take, asked once as it is made)
-    atlasLayersMost = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS) | 0 || 256;
     atlasTex = atlasMake(gl, atlasPagesN);
     // (what stands in a sampler2D unit nothing is bound to: an instance with no picture, 1 texel, clear as WebGL
     // makes a texture's storage)
@@ -3879,13 +4214,16 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       // (f32 written: what the GPU holds of it is not this any more, frameUpload)
       uploadedFor = -1;
     }
-    if (any) { ensureVeilProg(); ensureVeilTex(); }
+    if (any) {
+      if (!veil.prog && !veil.pending) veil.pending = startLink(ensurePvs(), VEIL_FS, 'veil');
+      ensureVeilTex();
+    }
   }
   // The state of the bare words that come after the glass run starting at `start` (till the next glass),
   // seen through its capture (bdTex, as gmap and guvc place it), eased by dt: once a frame each, their frames asked for
   // while what is behind them moved lately or they are new.
   function veilRunUpdates(start, end, count, backdropChanged, dt, serial, donorOf = null) {
-    if (adMode <= 0 || !bdTex || !veil.tex[0] || !veil.prog) return;
+    if (adMode <= 0 || !bdTex || !veil.tex[0]) return;
     const tid = f32[start * INST + 20];
     let ran = false, past = false;
     for (let i = end; i < count; i++) {
@@ -3907,6 +4245,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       const v = veil.slots[sl];
       if (v.updated === serial) continue;
       if (!ran) {
+        if (!veil.prog) {
+          ensureVeilProg();
+          if (!veil.prog) return;
+        }
         gl.disable(gl.BLEND);
         gl.disable(gl.SCISSOR_TEST);
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, veil.fb[veil.cur]);
@@ -3916,6 +4258,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         gl.viewport(0, 0, VEIL_MAX, 1);
         gl.enable(gl.SCISSOR_TEST);
         gl.useProgram(veil.prog);
+        progNow = veil.prog;
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, bdTex);
         gl.uniform1i(veil.U.u_bd, 0);
@@ -4386,7 +4729,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     ];
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
-  function postPass(src, sw, sh, dst, w, h, mode, sg, dx, dy, clear) {
+  function postPass(src, sw, sh, dst, w, h, mode, sg, dx, dy, clear = false, cArr = null) {
+    const pm = getPostMode(mode);
+    if (!pm) return false;
+    if (progNow !== pm.p) {
+      progNow = pm.p;
+      gl.useProgram(pm.p);
+    }
+    const u = pm.u;
     gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fb);
     // Do not call gl.invalidateFramebuffer on pooled blur FBOs.
     // Safari WebKit stalls about 1 ms per call, and postPass writes only a sub-rect.
@@ -4397,10 +4747,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     gl.viewport(0, 0, w, h);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, src.t);
-    gl.uniform1i(PU.u_src, 0);
-    gl.uniform4f(PU.u_a, 1 / src.w, 1 / src.h, mode, sg);
-    gl.uniform4f(PU.u_b, (sw - 0.5) / src.w, (sh - 0.5) / src.h, dx, dy);
+    if (u.u_a) gl.uniform4f(u.u_a, 1 / src.w, 1 / src.h, mode, sg);
+    if (u.u_b) gl.uniform4f(u.u_b, (sw - 0.5) / src.w, (sh - 0.5) / src.h, dx, dy);
+    if (cArr && u.u_c) gl.uniform4fv(u.u_c, cArr);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    return true;
   }
   // The post program's other units (u_lv1..3) let go of the levels: a level still bound to an active sampler while a
   // later pass draws into it is a feedback loop (INVALID_OPERATION on WebGL2, the draw dropped).
@@ -4471,19 +4822,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const isProgressive = kind === 5 && f32[a + 22] < -0.5;
     const rawBlur = (kind === 6 && f32[a + 7] < 0) ? 0 : Math.abs(f32[a + 7]);
     const isClearLiq = kind === 6 && f32[a + 7] >= -0.001 && f32[a + 7] <= 0.1 && f32[a + 11] < 0.12;
-    const colCh = Math.max(f32[a + 8], f32[a + 9], f32[a + 10]) - Math.min(f32[a + 8], f32[a + 9], f32[a + 10]);
     const blur = (isClearLiq && f32[a + 11] > 0.01 && rawBlur < 0.1) ? 1.2 : rawBlur;
-    let gLo = Math.min(Math.max((f32[a + 11] - 0.02) / 0.085, 0), 1); gLo = gLo * gLo * (3 - 2 * gLo);
-    let gNeu = Math.min(Math.max((f32[a + 11] - 0.405) / 0.095, 0), 1); gNeu = 1 - gNeu * gNeu * (3 - 2 * gNeu);
-    let gCh = Math.min(Math.max((colCh - 0.08) / 0.08, 0), 1); gCh = gCh * gCh * (3 - 2 * gCh);
-    let gTa = Math.min(Math.max((f32[a + 11] - 0.72) / 0.08, 0), 1); gTa = 1 - gTa * gTa * (3 - 2 * gTa);
-    let dualB = Math.min(Math.max((blur - 0.2) / 0.7, 0), 1); dualB = dualB * dualB * (3 - 2 * dualB);
-    let dualHi = Math.min(Math.max((blur - 3.5) / 1.0, 0), 1); dualHi = 1 - dualHi * dualHi * (3 - 2 * dualHi);
-    const minDim = Math.min(f32[a + 2], f32[a + 3]);
-    let dualSz = Math.min(Math.max((minDim - 16.0) / 12.0, 0), 1); dualSz = dualSz * dualSz * (3 - 2 * dualSz);
-    let tallT = Math.min(Math.max((minDim - 44.0) / 18.0, 0), 1); tallT = tallT * tallT * (3 - 2 * tallT);
-    const dualBase = 0.68 + 0.18 * tallT;
-    let dualW = (kind === 6 && !isClearLiq) ? (dualBase * dualB * dualHi * dualSz * gLo * Math.max(gNeu, gCh * gTa)) : 0;
+    let dualW = calcDualGlassW(a, kind, blur, isClearLiq);
     let isDual = dualW > 0.005;
     let dualWsp = isDual ? 14.0 : 0.0;
     const mergedLiquid = kind === 6 && f32[a + 23] > 0;
@@ -4758,21 +5098,19 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, lv[0].fb);
     // Skip gl.invalidateFramebuffer here too (see postPass).
     gl.blitFramebuffer(m.px0, m.pb0, m.px0 + w, m.pb0 + h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-    if (!ensurePost()) return;
-    gl.useProgram(post);
     unbindPostExtra();
     const [lw, lh] = grabLevels(m);
     if (m.dualScale) {
       for (let j = 1; j <= 3; j++) {
-        postPass(lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0);
+        if (!postPass(lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0)) return;
       }
       const wsp = (m.dualWsp > 0 ? m.dualWsp : 14.0) * rtScale();
       const wsk = wsp / 8.0;
       const wpre = 0.75 * (1.0 - 1.0 / 64.0) / 3.0 + 1.0 / 6.0;
       const wsg = Math.sqrt(Math.max(wsk * wsk - wpre, 0.0));
       if (wsg > 0.3) {
-        postPass(lv[3], lw[3], lh[3], lv[4], lw[3], lh[3], 6, wsg, 1, 0);
-        postPass(lv[4], lw[3], lh[3], lv[3], lw[3], lh[3], 6, wsg, 0, 1);
+        if (!postPass(lv[3], lw[3], lh[3], lv[4], lw[3], lh[3], 6, wsg, 1, 0)) return;
+        if (!postPass(lv[4], lw[3], lh[3], lv[3], lw[3], lh[3], 6, wsg, 0, 1)) return;
       }
       const dual = blurParams;
       dual.fill(0);
@@ -4786,14 +5124,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       dual[22] = 1.0 / tw3;        dual[23] = 1.0 / th3;
       const dualCut = k > 0 ? 0.55 : 0.3;
       if (m.sg > dualCut) {
-        postPass(lv[k], lw[k], lh[k], lv[4], lw[k], lh[k], 2, m.sg, 1, 0);
-        gl.uniform4fv(PU.u_c, dual);
-        gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, lv[3].t); gl.uniform1i(PU.u_lv3, 3);
-        postPass(lv[4], lw[k], lh[k], lv[k], lw[k], lh[k], 5, m.sg, 0, 1);
+        if (!postPass(lv[k], lw[k], lh[k], lv[4], lw[k], lh[k], 2, m.sg, 1, 0)) return;
+        gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, lv[3].t);
+        postPass(lv[4], lw[k], lh[k], lv[k], lw[k], lh[k], 5, m.sg, 0, 1, false, dual);
       } else {
-        gl.uniform4fv(PU.u_c, dual);
-        gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, lv[3].t); gl.uniform1i(PU.u_lv3, 3);
-        postPass(lv[k], lw[k], lh[k], lv[4], lw[k], lh[k], 5, 0.0, 0, 0);
+        gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, lv[3].t);
+        postPass(lv[k], lw[k], lh[k], lv[4], lw[k], lh[k], 5, 0.0, 0, 0, false, dual);
       }
       unbindPostExtra();
       return;
@@ -4801,14 +5137,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (m.progressive) {
       let prevVar = 0;
       for (let j = 1; j <= k; j++) {
-        postPass(lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0);
+        if (!postPass(lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0)) return;
         const targetPx = Math.pow(Math.max(m.sp, 1), j / k);
         const haveVar = prevVar + 0.75 * (1 << (2 * j - 2));
         const needVar = Math.max(targetPx * targetPx - haveVar, 0);
         const sgJ = Math.sqrt(needVar) / (1 << j);
         if (sgJ > 0.3) {
-          postPass(lv[j], lw[j], lh[j], lv[4], lw[j], lh[j], 2, sgJ, 1, 0);
-          postPass(lv[4], lw[j], lh[j], lv[j], lw[j], lh[j], 2, sgJ, 0, 1);
+          if (!postPass(lv[j], lw[j], lh[j], lv[4], lw[j], lh[j], 2, sgJ, 1, 0)) return;
+          if (!postPass(lv[4], lw[j], lh[j], lv[j], lw[j], lh[j], 2, sgJ, 0, 1)) return;
         }
         prevVar = Math.max(haveVar, targetPx * targetPx);
       }
@@ -4826,27 +5162,25 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         prog[16 + j * 4 + 2] = (lw[j] - 0.5) / tw;
         prog[16 + j * 4 + 3] = (lh[j] - 0.5) / th;
       }
-      gl.uniform4fv(PU.u_c, prog);
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, lv[1].t); gl.uniform1i(PU.u_lv1, 1);
-      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, lv[2].t); gl.uniform1i(PU.u_lv2, 2);
-      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, lv[3].t); gl.uniform1i(PU.u_lv3, 3);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, lv[1].t);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, lv[2].t);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, lv[3].t);
       gl.enable(gl.SCISSOR_TEST);
       gl.scissor(m.visX, m.visY, m.visW, m.visH);
-      postPass(lv[0], w, h, lv[4], w, h, 4, 0, 0, 0);
+      postPass(lv[0], w, h, lv[4], w, h, 4, 0, 0, 0, false, prog);
       gl.disable(gl.SCISSOR_TEST);
       unbindPostExtra();
       return;
     }
     if (contained) {
-      gl.uniform4fv(PU.u_c, m.edge);
-      postPass(lv[0], w, h, lv[4], w, h, 3, 0, 0, 0);
+      if (!postPass(lv[0], w, h, lv[4], w, h, 3, 0, 0, 0, false, m.edge)) return;
     }
     for (let j = 1; j <= k; j++) {
-      postPass(j === 1 && contained ? lv[4] : lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0);
+      if (!postPass(j === 1 && contained ? lv[4] : lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0)) return;
     }
     if (m.sg > 0.3) {
       const from = grabBlurred(m), tmp = contained && k === 0 ? lv[0] : lv[4];
-      postPass(from, lw[k], lh[k], tmp, lw[k], lh[k], 2, m.sg, 1, 0);
+      if (!postPass(from, lw[k], lh[k], tmp, lw[k], lh[k], 2, m.sg, 1, 0)) return;
       postPass(tmp, lw[k], lh[k], from, lw[k], lh[k], 2, m.sg, 0, 1);
     }
   }
@@ -6725,18 +7059,65 @@ void main() {
     return 5;
   };
 
+  function finishPresent() {
+    lastPresentAt = typeof performance !== 'undefined' && performance.now ? performance.now() : 0;
+    if (!presentedOnce) {
+      presentedOnce = true;
+      if (winActive === 0 && onFirstPresented) {
+        const fn = onFirstPresented;
+        onFirstPresented = null;
+        fn();
+      }
+    }
+    return true;
+  }
+
+  H.isShaderWaiting = () => shaderWaitRaf !== 0;
+  H.setOnFirstPresented = (fn) => {
+    if (presentedOnce) { if (fn) fn(); }
+    else onFirstPresented = fn || null;
+  };
+
   // The frame last presented (in f32) drawn: whole, or where it was told changed (H.renderDirty) into cv and that shown.
-  // `fromCache`: drawn again as it was, for adaptive glass easing (scheduleAdRaf): f32 and what the GPU holds of it
-  // (frameUpload) as they are, nothing copied or uploaded again.
+  // `fromCache`: drawn again as it was, for adaptive glass easing (scheduleAdRaf) or async shader readiness
+  // (scheduleShaderWait): f32 and what the GPU holds of it (frameUpload) as they are, nothing copied or uploaded again.
+  // Returns true if the frame was drawn, or false if deferred waiting for off-thread shader compilation.
   function presentCached(fromCache = false) {
     const n = lastN, r = lastR, g = lastG, b = lastB;
-    if (fromCache && !lastKept) return;
+    if (fromCache && !lastKept) return false;
     adMode = 1;
     adCurDt = adNextDt();
     adFrameSerial++;
     // (the bare words' slots in their place, and the frame's donors, once a frame: before it is uploaded, the damage
     // closed over them below and every part drawn use the same)
     veilAssign(n, adFrameSerial);
+    const pendingProgsForFrame = startNeeded(n);
+    if (n > 0 && pendingProgsForFrame.length > 0 && canAsyncShaders() && !(gl.isContextLost && gl.isContextLost())) {
+      const hasRaf = winActive === 0
+        ? typeof requestAnimationFrame === 'function'
+        : !!(wins[winActive] && !wins[winActive].closed && typeof wins[winActive].win.requestAnimationFrame === 'function');
+      if (hasRaf) {
+        const now = typeof performance !== 'undefined' && performance.now ? performance.now() : 0;
+        const timedOut = shaderWaitStart > 0 && now > shaderWaitStart && (now - shaderWaitStart >= SHADER_WAIT_MAX_MS);
+        if (!timedOut) {
+          let ready = true;
+          for (let i = 0; i < pendingProgsForFrame.length; i++) {
+            if (!gl.getProgramParameter(pendingProgsForFrame[i].p, extParallel.COMPLETION_STATUS_KHR)) {
+              ready = false;
+              break;
+            }
+          }
+          if (!ready) {
+            if (!shaderWaitStart) shaderWaitStart = now;
+            dirtyWhole = true;
+            scheduleShaderWait(winActive, glGen);
+            return false;
+          }
+        }
+      }
+    }
+    cancelShaderWait();
+    shaderWaitStart = 0;
     computeDonorPlan(n, canvas.width / dpr, canvas.height / dpr, dpr);
     donorPlanReady = true;
     const whole = !dirtyTold || dirtyWhole || missing;
@@ -6764,7 +7145,7 @@ void main() {
       missing = drewMissing;
       adFinalizeFrame(true, adFrameSerial);
       glassIdleTick();
-      return;
+      return finishPresent();
     }
     ensureCanvas();
     if (!cv) {
@@ -6780,7 +7161,7 @@ void main() {
       missing = drewMissing;
       adFinalizeFrame(true, adFrameSerial);
       glassIdleTick();
-      return;
+      return finishPresent();
     }
     const parts = takeParts(cvOk);
     if (parts && adaptiveDamage) closeAdaptiveParts(parts, n, n > 0 ? donorOfBuf : null);
@@ -6815,6 +7196,7 @@ void main() {
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.blitFramebuffer(0, 0, cv.w, cv.h, 0, 0, cv.w, cv.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return finishPresent();
   }
 
   // A frame presented: whole-screen frames straight onto the default framebuffer (null); once the app reports partial
@@ -6842,8 +7224,7 @@ void main() {
     f32Gen++;
     uploadedFor = -1;
     lastN = n; lastR = r; lastG = g; lastB = b; lastKept = true;
-    presentCached(false);
-    schedulePrewarm();
+    if (presentCached(false)) schedulePrewarm();
   };
   // Whether the frame being presented draws nothing again (h_present told it of no part: render_dirty(0, 0, 0, 0))
   // over a picture kept whole in cv, the size of the canvas, nothing in it drawn short (missing) and no adaptive
@@ -7033,18 +7414,15 @@ void main() {
           gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, blPy[0].fb);
           gl.blitFramebuffer(L.px0, L.pb0, L.px0 + L.w, L.pb0 + L.h, 0, 0, L.w, L.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
           // (no passes where the context is lost: the copy shown as it is)
-          if (ensurePost()) {
-            gl.useProgram(post);
-            for (let j = 1; j <= k; j++) {
-              postPass(blPy[j - 1], lw[j - 1], lh[j - 1], blPy[j], lw[j], lh[j], 1, 0, 0, 0, true);
-            }
-            if (sg > 0.3) {
-              postPass(blPy[k], lw[k], lh[k], blPy[4], lw[k], lh[k], 2, sg, 1, 0, true);
-              postPass(blPy[4], lw[k], lh[k], blPy[k], lw[k], lh[k], 2, sg, 0, 1, true);
-            }
-          } else {
-            k = 0;
+          let postOk = true;
+          for (let j = 1; j <= k && postOk; j++) {
+            postOk = postPass(blPy[j - 1], lw[j - 1], lh[j - 1], blPy[j], lw[j], lh[j], 1, 0, 0, 0, true);
           }
+          if (postOk && sg > 0.3) {
+            postOk = postPass(blPy[k], lw[k], lh[k], blPy[4], lw[k], lh[k], 2, sg, 1, 0, true) &&
+              postPass(blPy[4], lw[k], lh[k], blPy[k], lw[k], lh[k], 2, sg, 0, 1, true);
+          }
+          if (!postOk) k = 0;
         }
         let parent = bstack.length - 1;
         while (parent >= 0 && !bstack[parent].active) parent--;
@@ -7219,17 +7597,18 @@ void main() {
         const skF = sp / (1 << lk);
         const pre = lk > 0 ? 0.75 * (1 - Math.pow(0.25, lk)) / 3 + 1 / 6 : 0;
         const sg = Math.sqrt(Math.max(skF * skF - pre, 0));
-        if (sp > 0.25 && ensurePost()) {
+        if (sp > 0.25) {
           gl.disable(gl.BLEND);
-          gl.useProgram(post);
           unbindPostExtra();
-          for (let j = 1; j <= lk; j++) {
-            postPass(lensLv[j - 1], lw[j - 1], lh[j - 1], lensLv[j], lw[j], lh[j], 1, 0, 0, 0);
+          let postOk = true;
+          for (let j = 1; j <= lk && postOk; j++) {
+            postOk = postPass(lensLv[j - 1], lw[j - 1], lh[j - 1], lensLv[j], lw[j], lh[j], 1, 0, 0, 0);
           }
-          if (sg > 0.3) {
-            postPass(lensLv[lk], lw[lk], lh[lk], lensLv[3], lw[lk], lh[lk], 2, sg, 1, 0);
-            postPass(lensLv[3], lw[lk], lh[lk], lensLv[lk], lw[lk], lh[lk], 2, sg, 0, 1);
+          if (postOk && sg > 0.3) {
+            postOk = postPass(lensLv[lk], lw[lk], lh[lk], lensLv[3], lw[lk], lh[lk], 2, sg, 1, 0) &&
+              postPass(lensLv[3], lw[lk], lh[lk], lensLv[lk], lw[lk], lh[lk], 2, sg, 0, 1);
           }
+          if (!postOk) lk = 0;
         } else {
           lk = 0;
         }
@@ -7253,7 +7632,7 @@ void main() {
       }
       const h = kind === 9;
       // (liquid outside a capture keeps the program of any kind: the merged liquid's has no single shape or droplet)
-      const own = tid >= 0 && !h && kind !== 6 && hasOwnProg(kind);
+      const own = tid >= 0 && kind !== 6 && hasOwnProg(kind);
       const simple = tid === 0 && kind === 0 && isSimpleRect(start) && ensureProgRect();
       // (bare adaptive words a donor serves (donorOf below 0) a run of their own, drawn over its capture)
       const runDonor = (donorOf && tid >= 0) ? donorOf[start] : 0;
@@ -11615,8 +11994,8 @@ void main() {
   const rolesKept = new Map();
   function winSave(s) {
     Object.assign(s, {
-      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU, ADPU,
-      extParallel, pvs, progsAll, progsScans, glGen, prewarmQueued, pendingProgs, pendingFlat, pendingRect, pendingPost, pendingAd, pendingAdPeak,
+      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, ADU, ADPU,
+      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, shaderWaitRaf, shaderWaitStart, presentedOnce, lastPresentAt, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
@@ -11626,8 +12005,8 @@ void main() {
   }
   function winLoad(s) {
     ({
-      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU, ADPU,
-      extParallel, pvs, progsAll, progsScans, glGen, prewarmQueued, pendingProgs, pendingFlat, pendingRect, pendingPost, pendingAd, pendingAdPeak,
+      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, ADU, ADPU,
+      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, shaderWaitRaf, shaderWaitStart, presentedOnce, lastPresentAt, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
@@ -11856,13 +12235,14 @@ void main() {
         if (s.blCompBuf) sg.deleteBuffer(s.blCompBuf);
         if (s.blCompVao) sg.deleteVertexArray(s.blCompVao);
         for (const kp of s.progs || []) if (kp && kp.p) sg.deleteProgram(kp.p);
+        for (const pm of s.postProgs || []) if (pm && pm.p) sg.deleteProgram(pm.p);
         for (const pend of s.pendingProgs || []) dropPending(pend, sg);
+        for (const pend of s.pendingPostProgs || []) dropPending(pend, sg);
         // (and what was started and not yet drawn with, where it closes before a frame took them)
-        for (const pend of [s.pendingFlat, s.pendingRect, s.pendingPost, s.pendingAd, s.pendingAdPeak]) dropPending(pend, sg);
+        for (const pend of [s.pendingFlat, s.pendingRect, s.pendingAd, s.pendingAdPeak]) dropPending(pend, sg);
         if (s.pvs) sg.deleteShader(s.pvs);
         if (s.progFlat) sg.deleteProgram(s.progFlat);
         if (s.progRect) sg.deleteProgram(s.progRect);
-        if (s.post) sg.deleteProgram(s.post);
         if (s.adProg) sg.deleteProgram(s.adProg);
         if (s.adPeakProg) sg.deleteProgram(s.adPeakProg);
         if (s.veil) {
@@ -11877,11 +12257,13 @@ void main() {
         if (loser) loser.loseContext();
       } catch (err) { /* its context gone */ }
     }
+    clearPrewarmTimer(s.prewarmTimer, s.prewarmIsIdle);
+    cancelShaderWaitSlot(s.shaderWaitRaf, s.win);
     Object.assign(s, {
-      gl: null, vs: null, vsAd: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), progFlat: null, ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null,
-      extParallel: null, pvs: null, progsAll: false, progsScans: 0, pendingFlat: null, pendingRect: null, pendingPost: null, pendingAd: null, pendingAdPeak: null,
-      glGen: (s.glGen || 0) + 1, prewarmQueued: false, pendingProgs: new Array(MB_KINDS + 1).fill(null),
-      progGen: 0, progNow: null, post: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, segsTex: null, segsHad: null,
+      gl: null, vs: null, vsAd: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null, ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null,
+      extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
+      glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, shaderWaitRaf: 0, shaderWaitStart: 0, presentedOnce: false, lastPresentAt: 0, pendingProgs: new Array(MB_KINDS + 1).fill(null),
+      progGen: 0, progNow: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, segsTex: null, segsHad: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
@@ -12001,11 +12383,11 @@ void main() {
     const s = {
       wid, win: child, role, minW, minH, closed: false, closing: false, pending: false, raf: 0, wake: { at: -1 },
       texs: new Map(),
-      canvas: ccanvas, gl: null, vs: null, vsAd: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), progFlat: null,
-      extParallel: null, pvs: null, progsAll: false, progsScans: 0, pendingFlat: null, pendingRect: null, pendingPost: null, pendingAd: null, pendingAdPeak: null,
-      glGen: 0, prewarmQueued: false, pendingProgs: new Array(MB_KINDS + 1).fill(null),
-      ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, progGen: 0, progNow: null, post: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, ta: cta, pw: cpw,
-      U: {}, PU: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
+      canvas: ccanvas, gl: null, vs: null, vsAd: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null,
+      extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
+      glGen: 0, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, shaderWaitRaf: 0, shaderWaitStart: 0, presentedOnce: false, lastPresentAt: 0, pendingProgs: new Array(MB_KINDS + 1).fill(null),
+      ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, progGen: 0, progNow: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, ta: cta, pw: cpw,
+      U: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
       sizeDirty: true, sizeObserver: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
