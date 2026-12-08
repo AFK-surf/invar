@@ -70,7 +70,14 @@ pub fn field_menu_dismiss() -> Unit {
       st.menu = false
       tree_field_redraw_st(st)
     }
-    _ => ()
+    _ =>
+    match doc_surface_for_said(c.focus) {
+      Some(ds) if ds.touch_menu => {
+        ds.touch_menu = false
+        ds.redraw()
+      }
+      _ => ()
+    }
   }
 }
 
@@ -125,7 +132,28 @@ fn Ctx::field_menu_compute(self : Ctx) -> (Option[FieldMenuNow], Bool) {
       }
       Option::None => (Option::None, false)
     }
-    _ => (Option::None, false)
+    _ =>
+    match doc_surface_for_said(self.focus) {
+      Some(ds) if ds.touch_menu && utf16::len(ds.marked) == 0 =>
+      match doc_surface_menu_rect(ds) {
+        Some((mx, my, mw, mh, selected)) =>
+        (
+          Some(FieldMenuNow::{
+            field: self.focus,
+            node: ds.surface_node,
+            x: mx,
+            y: my,
+            w: mw,
+            h: mh,
+            can: doc_surface_can(ds),
+            selected,
+          }),
+          doc_surface_menu_bar_own(ds),
+        )
+        Option::None => (Option::None, false)
+      }
+      _ => (Option::None, false)
+    }
   }
 }
 
@@ -142,22 +170,43 @@ fn Ctx::sync_field_menu_now(self : Ctx) -> Unit {
 /// focused field itself.
 fn tree_field_menu_dismiss_if_outside(tree : view::Tree, x : Double, y : Double) -> Unit {
   let c = g()
-  guard c.editors.get(c.focus) is Some(st) && st.menu else { return }
-  if tree_keeps_field_menu_at(tree, x, y) {
-    return
-  }
-  match (tree.target_at(x, y), st.tree_node) {
-    (.Pressed(id), Some(fid)) if tree_field_target_of(id) == Some(fid) => return
-    // (an old view's editor pressed itself: its own tap shows or puts away its menu, app.pion's editor_tap)
-    // (an old view's editor pressed itself: its own tap shows or puts away its menu, app.pion's editor_tap)
-    (.Hosted(_), None) => {
-      let k = hit_at(c.hit_ids, c.hit_rects, c.hit_clips, x, y)
-      if k >= 0 && c.hit_ids[k] == c.focus {
+  match c.editors.get(c.focus) {
+    Some(st) if st.menu => {
+      if tree_keeps_field_menu_at(tree, x, y) {
         return
       }
+      match (tree.target_at(x, y), st.tree_node) {
+        (.Pressed(id), Some(fid)) if tree_field_target_of(id) == Some(fid) => return
+        // (an old view's editor pressed itself: its own tap shows or puts away its menu, app.pion's editor_tap)
+        (.Hosted(_), None) => {
+          let k = hit_at(c.hit_ids, c.hit_rects, c.hit_clips, x, y)
+          if k >= 0 && c.hit_ids[k] == c.focus {
+            return
+          }
+        }
+        _ => ()
+      }
+      st.menu = false
+      tree_field_redraw_st(st)
     }
-    _ => ()
+    _ =>
+    match doc_surface_for_said(c.focus) {
+      Some(ds) if ds.touch_menu => {
+        if tree_keeps_field_menu_at(tree, x, y) {
+          return
+        }
+        match (tree.target_at(x, y), ds.surface_node) {
+          (.Pressed(id), Some(sid)) =>
+          match doc_surface_of_node(id) {
+            Some(hit_ds) if physical_equal(hit_ds, ds) => return
+            _ => if id == sid { return }
+          }
+          _ => ()
+        }
+        ds.touch_menu = false
+        ds.redraw()
+      }
+      _ => ()
+    }
   }
-  st.menu = false
-  tree_field_redraw_st(st)
 }
