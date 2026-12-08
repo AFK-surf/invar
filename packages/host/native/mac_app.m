@@ -4365,6 +4365,7 @@ static atomic_int post_woken;
 // mb_host_present), as win_app.c's told_between builds it: one for each telling, so what a frame asks of itself (a
 // motion's frames, its timers) still waits till a window is shown.
 static void away_frame(void) {
+  if (embed_mode || !mb_cb.frame) return;
   MBView *v = win_slots[@0].view ?: the_view;
   if (settle || record_dir || looked_at_run() || window_seen || in_app_frame || !v || !v.wantFrame || v.held) return;
   if (window_held && !window_shown) return;
@@ -4928,8 +4929,9 @@ static NSArray *a11y_children_of_view(void) {
     } else {
       [the_view requestFrame];
     }
-  } else if (embed_mode && a11y_nodes.count == 0) {
-    [the_view requestFrame];
+  } else if (a11y_nodes.count == 0) {
+    MBWinSlot *cur = win_slots ? win_slots[@(win_active)] : nil;
+    if (!cur || !cur.hiddenByApp) [the_view requestFrame];
   }
   return a11y_elements_of(a11y_shown_kids(0));
 }

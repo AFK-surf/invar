@@ -726,6 +726,12 @@ static void test_away_frame(MBView *v0, MBWinSlot *s0) {
   away_frame();
   in_app_frame = NO;
   CHECK(frame_calls == 1);
+  // (embedded host mode: never falls back to an embedded view as wid 0)
+  embed_mode = YES;
+  v0.wantFrame = YES;
+  away_frame();
+  embed_mode = NO;
+  CHECK(frame_calls == 1);
 
   v0.wantFrame = NO;
   if (was_on) [real orderFront:nil];
@@ -734,6 +740,79 @@ static void test_away_frame(MBView *v0, MBWinSlot *s0) {
   mb_cb.frame = saved_frame;
   the_view = saved_view;
   s0.win = saved_w0;
+}
+
+// 10. Non-embedded tray MBPanel AX tree stays isolated per wid, requests a frame when queried empty even after
+// primary window already set a11y_asked, routes actions with panel wid, and invalidates stale elements on close.
+static void test_panel_a11y_isolation(MBView *v0, MBWinSlot *s0) {
+  (void)s0;
+  BOOL saved_asked = a11y_asked;
+  BOOL saved_embed = embed_mode;
+  embed_mode = NO;
+  a11y_asked = NO;
+  win_use(0);
+  NSString *mainWire =
+      @"T\x1f" "1\x1f" "0\n"
+      @"N\x1f" "0\x1f" "Group\x1f" "\x1f" "0\x1f" "0\x1f" "400\x1f" "300\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "0\x1f" "1\n"
+      @"N\x1f" "1\x1f" "Button\x1f" "\x1f" "10\x1f" "10\x1f" "100\x1f" "32\x1f" "MainWinBtn\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "a\x1f" "101\x1f" "";
+  mb_host_a11y_tree(mb_string_from_ns(mainWire));
+  NSArray *mainKids = [v0 accessibilityChildren];
+  CHECK(a11y_asked == YES);
+  CHECK(mainKids.count == 1);
+  CHECK([((NSAccessibilityElement *)mainKids.firstObject).accessibilityLabel isEqualToString:@"MainWinBtn"]);
+
+  // Open a visible tray MBPanel while a11y_asked is already YES and embed_mode is NO.
+  int pwid = mb_host_windows(1, 0, mb_string_from_ns(@"{\"panel\":true,\"visible\":true,\"w\":360,\"h\":470}"));
+  CHECK(pwid > 0);
+  MBWinSlot *ps = win_slots[@(pwid)];
+  CHECK(ps != nil && ps.view != nil && ps.panel == YES);
+  ps.view.wantFrame = NO;
+  // Querying panel AX before its first AX frame must NOT return wid=0's children and MUST request a panel frame.
+  NSArray *emptyPanelKids = [ps.view accessibilityChildren];
+  CHECK(emptyPanelKids.count == 0);
+  CHECK(ps.view.wantFrame == YES);
+
+  // Hidden panel queried empty must NOT spuriously request frames while hiddenByApp.
+  ps.hiddenByApp = YES;
+  ps.view.wantFrame = NO;
+  CHECK([ps.view accessibilityChildren].count == 0);
+  CHECK(ps.view.wantFrame == NO);
+  ps.hiddenByApp = NO;
+
+  // Populate panel's own AX tree under win_use(pwid), then restore wid=0.
+  win_use(pwid);
+  NSString *panelWire =
+      @"T\x1f" "1\x1f" "0\n"
+      @"N\x1f" "0\x1f" "Group\x1f" "\x1f" "0\x1f" "0\x1f" "360\x1f" "470\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "0\x1f" "1\n"
+      @"N\x1f" "1\x1f" "Button\x1f" "\x1f" "12\x1f" "12\x1f" "120\x1f" "36\x1f" "TrayPanelBtn\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "a\x1f" "202\x1f" "";
+  mb_host_a11y_tree(mb_string_from_ns(panelWire));
+  win_use(0);
+
+  NSArray *mainKidsAfter = [v0 accessibilityChildren];
+  NSArray *panelKidsAfter = [ps.view accessibilityChildren];
+  CHECK(mainKidsAfter.count == 1);
+  CHECK([((NSAccessibilityElement *)mainKidsAfter.firstObject).accessibilityLabel isEqualToString:@"MainWinBtn"]);
+  CHECK(panelKidsAfter.count == 1);
+  MBA11yElement *panelBtn = panelKidsAfter.firstObject;
+  CHECK([panelBtn.accessibilityLabel isEqualToString:@"TrayPanelBtn"]);
+  CHECK(panelBtn.wid == pwid);
+
+  // Closing the panel invalidates stale panel AX elements and keeps main window AX intact.
+  mb_host_windows(3, pwid, mb_string_from_ns(@""));
+  pump_until(^BOOL { return win_slots[@(pwid)] == nil; }, 1.0);
+  CHECK(win_slots[@(pwid)] == nil);
+  CHECK(panelBtn.isAccessibilityElement == NO);
+  CHECK(panelBtn.accessibilityLabel == nil);
+  NSArray *mainKidsStill = [v0 accessibilityChildren];
+  CHECK(mainKidsStill.count == 1);
+  CHECK([((NSAccessibilityElement *)mainKidsStill.firstObject).accessibilityLabel isEqualToString:@"MainWinBtn"]);
+
+  // Restore clean AX state.
+  win_use(0);
+  [a11y_nodes removeAllObjects];
+  [a11y_elements removeAllObjects];
+  a11y_asked = saved_asked;
+  embed_mode = saved_embed;
 }
 
 static void test_fallback_display_link(MBView *v0) {
@@ -1701,6 +1780,7 @@ int main(void) {
       crash_stage = 8;
       test_multiwindow_phase2a(v0, s0);
       test_away_frame(v0, s0);
+      test_panel_a11y_isolation(v0, s0);
       test_fallback_display_link(v0);
       test_mac_latency_type_and_looked_at(v0);
     }
