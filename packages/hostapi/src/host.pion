@@ -1659,19 +1659,22 @@ pub fn clipboard_set_secret(s : String, clear_ms~ : Double) -> Unit {
 ///|
 /// A secret put on the system's clipboard as `clipboard_set_secret`, `done` told once whether the system accepted the
 /// write (false where refused, no clipboard service/pasteboard, or page not allowed to write it). Timed auto-clear
-/// (`clear_ms > 0`) is OS-enforced on iOS, verified by per-write identity on native hosts, and best-effort on Web
-/// (requires `navigator.clipboard.readText` permission; guards against registered same-page writes, though the browser
-/// Clipboard API has no atomic compare-and-clear against an external application writing between async `readText` and
-/// `writeText`). An app built on ui takes it through `ui::clipboard_secret_then`, which arms auto-clear only on
-/// success and hands the answer on as a frame of the asking window begins.
+/// (`clear_ms > 0`) is OS-enforced on iOS, atomic under the OS clipboard lock on Windows, provider-matched on Linux,
+/// identity-checked on macOS (`changeCount`) and Android (`ClipDescription` extras) where check and clear are two
+/// separate OS calls (so an external process writing in the narrow window between check and clear can be cleared),
+/// and best-effort on Web (requires `navigator.clipboard.readText` permission; guards against registered same-page
+/// writes, without atomic compare-and-clear against external apps writing between async `readText` and `writeText`).
+/// An app built on ui takes it through `ui::clipboard_secret_then`, which arms auto-clear only on success and hands
+/// the answer on as a frame of the asking window begins.
 pub fn clipboard_set_secret_then(s : String, clear_ms~ : Double, done : (Bool) -> Unit) -> Unit {
   current.v.clipboard_set_secret_then(s, clear_ms, done)
 }
 
 ///|
-/// The last secret put on the clipboard (clipboard_set_secret) taken off, unless something else was copied since
-/// (the app's or another's: the system says whether the clipboard changed). As the app ends before then, a desktop
-/// host takes it off itself (Windows).
+/// The last secret put on the clipboard (clipboard_set_secret) taken off, unless something else was copied before the
+/// host checks ownership (Windows holds OpenClipboard atomically across check and clear; macOS `changeCount` and
+/// Android `ClipDescription` check and clear are separate OS calls without cross-process atomicity; Web `readText` and
+/// `writeText` are separate async calls). As the app ends before then, Windows takes it off itself.
 pub fn clipboard_secret_off() -> Unit {
   (current.v.clipboard_secret_off)()
 }

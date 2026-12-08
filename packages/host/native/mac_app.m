@@ -4617,7 +4617,9 @@ void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
   (void)mb_host_clipboard_secret_result(s, clear_ms);
 }
 
-// The last secret copied taken off (@hostapi.clipboard_secret_off), unless something else was copied since.
+// The last secret copied taken off (@hostapi.clipboard_secret_off), unless something else was copied before the
+// changeCount check. AppKit has no cross-process atomic compare-and-clear, so another process writing in the narrow
+// window between reading pb.changeCount and calling [pb clearContents] cannot be prevented atomically.
 void mb_host_clipboard_secret_off(void) {
   NSPasteboard *pb = [NSPasteboard generalPasteboard];
   if (secret_count >= 0 && pb.changeCount == secret_count) [pb clearContents];

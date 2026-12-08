@@ -642,11 +642,16 @@ public final class Host {
     static long secretWriteGen;
     static volatile boolean secretClearPending;
 
-    private static String clipSecretId(ClipData c) {
-        if (c == null || c.getItemCount() == 0) return null;
-        android.os.PersistableBundle extras = c.getDescription() != null ? c.getDescription().getExtras() : null;
+    private static String clipDescSecretId(android.content.ClipDescription desc) {
+        if (desc == null) return null;
+        android.os.PersistableBundle extras = desc.getExtras();
         String gotId = extras != null ? extras.getString(SECRET_WRITE_ID_EXTRA, null) : null;
         return (gotId != null && gotId.startsWith(SECRET_PROC_PREFIX)) ? gotId : null;
+    }
+
+    private static String clipSecretId(ClipData c) {
+        if (c == null || c.getItemCount() == 0) return null;
+        return clipDescSecretId(c.getDescription());
     }
 
     private static boolean clipMatchesSecret(ClipData c, String expectedText, String expectedId) {
@@ -660,9 +665,9 @@ public final class Host {
      * A secret on the clipboard, and whether the clipboard service took it (@hostapi.clipboard_set_secret_then):
      * marked sensitive (Android 13+ masks its preview via EXTRA_IS_SENSITIVE) and tagged with a process-unique
      * per-write ID so silent AppOps refusals (even for identical text or across process restarts) are detected.
-     * Rejects unfocused writes before touching the clipboard; if a focused write runs setPrimaryClip but immediate
-     * read-back is denied, arms `secretClearPending` without storing plaintext or disturbing `protectedSecretId`,
-     * and returns false.
+     * Checks ClipDescription first so a silent refusal over another app's clip never reads foreign full data;
+     * rejects unfocused writes before touching the clipboard; if immediate read-back is denied, arms
+     * `secretClearPending` without storing plaintext or disturbing `protectedSecretId`, and returns false.
      */
     static boolean clipboardSecretResult(String s, double clearMs) {
         MainActivity a = activity;
@@ -681,8 +686,23 @@ public final class Host {
                 extras.putString(SECRET_WRITE_ID_EXTRA, writeId);
                 clip.getDescription().setExtras(extras);
                 cm.setPrimaryClip(clip);
-                // Android 10+ ClipboardService may silently ignore setPrimaryClip when AppOps denies access, or may
-                // allow write while denying immediate read-back.
+                // Inspect ClipDescription first (does not trigger Android 12+ clipboard-access toast on foreign clips).
+                android.content.ClipDescription checkDesc;
+                try {
+                    checkDesc = cm.getPrimaryClipDescription();
+                } catch (RuntimeException readErr) {
+                    secretClearPending = true;
+                    return false;
+                }
+                if (checkDesc == null) {
+                    secretClearPending = true;
+                    return false;
+                }
+                if (!writeId.equals(clipDescSecretId(checkDesc))) return false;
+                android.os.PersistableBundle descExtras = checkDesc.getExtras();
+                if (descExtras == null || !descExtras.getBoolean("android.content.extra.IS_SENSITIVE", false)) {
+                    return false;
+                }
                 ClipData check;
                 try {
                     check = cm.getPrimaryClip();
@@ -691,16 +711,10 @@ public final class Host {
                     return false;
                 }
                 if (check == null) {
-                    // Read-back returned null (read denied after write landed, or empty after silent refusal):
-                    // arm lightweight retry without touching protectedSecretId or retaining plaintext.
                     secretClearPending = true;
                     return false;
                 }
                 if (!clipMatchesSecret(check, s, writeId)) return false;
-                android.os.PersistableBundle gotExtras = check.getDescription() != null ? check.getDescription().getExtras() : null;
-                if (gotExtras == null || !gotExtras.getBoolean("android.content.extra.IS_SENSITIVE", false)) {
-                    return false;
-                }
                 protectedSecretId = writeId;
                 protectedTimed = clearMs > 0;
                 secretClearPending = false;
@@ -721,9 +735,12 @@ public final class Host {
 
     /**
      * Clears any clipboard item written by this process (`SECRET_PROC_PREFIX`) that is no longer protected by
-     * `protectedSecretId` (i.e. expired or unconfirmed). Never wipes another app's clip, a plain clip, or a still
-     * protected secret. Whenever `getPrimaryClip()` returns `null` (before OR after `clearPrimaryClip()`) or throws,
-     * retains `secretClearPending = true` because AOSP returns `null` on read AppOps denial even while focused.
+     * `protectedSecretId` (i.e. expired or unconfirmed). Uses `getPrimaryClipDescription()` (never full-data
+     * `getPrimaryClip()`) so returning to the app after clearing never triggers Android 12+ clipboard-access toasts
+     * on another app's clip. Note that Android has no cross-process atomic check-and-clear API, so an external app
+     * writing in the narrow window between `getPrimaryClipDescription()` and `clearPrimaryClip()` can be cleared.
+     * Whenever `getPrimaryClipDescription()` returns `null` (before OR after `clearPrimaryClip()`) or throws, retains
+     * `secretClearPending = true` because AOSP returns `null` on read AppOps denial even while focused.
      */
     private static void retryDueSecretClear() {
         MainActivity a = activity;
@@ -731,19 +748,19 @@ public final class Host {
             if (!secretClearPending || a == null) return;
             ClipboardManager cm = (ClipboardManager) a.getApplicationContext().getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm == null) return;
-            ClipData c;
+            android.content.ClipDescription desc;
             try {
-                c = cm.getPrimaryClip();
+                desc = cm.getPrimaryClipDescription();
             } catch (RuntimeException e) {
                 secretClearPending = true;
                 return;
             }
-            if (c == null) {
+            if (desc == null) {
                 // Indistinguishable from AppOps read denial: retain lightweight retry flag.
                 secretClearPending = true;
                 return;
             }
-            String gotId = clipSecretId(c);
+            String gotId = clipDescSecretId(desc);
             if (gotId == null || gotId.equals(protectedSecretId)) {
                 // Clipboard holds another app's/plain clip or our still-protected secret: nothing due to clear.
                 secretClearPending = false;
@@ -751,10 +768,10 @@ public final class Host {
             }
             try {
                 cm.clearPrimaryClip();
-                ClipData after = cm.getPrimaryClip();
-                if (after == null || gotId.equals(clipSecretId(after))) {
-                    // Post-clear read returned null (cannot distinguish cleared vs read-denied after silent ignore)
-                    // or still holds the same secret ID (clearPrimaryClip silently ignored): keep lightweight retry.
+                android.content.ClipDescription after = cm.getPrimaryClipDescription();
+                if (after == null || gotId.equals(clipDescSecretId(after))) {
+                    // Post-clear metadata read returned null (cannot distinguish cleared vs read-denied after silent
+                    // ignore) or still holds the same secret ID (clearPrimaryClip silently ignored): keep retry.
                     secretClearPending = true;
                     return;
                 }

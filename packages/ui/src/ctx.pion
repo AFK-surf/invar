@@ -2748,11 +2748,13 @@ fn secret_finish_write(cid : Int, host_ep : Int, seq : Int, clear_ms : Double, o
 /// wrappers over one clipboard supersede each other, independent clipboard backends keep independent expiries, idle
 /// entries are pruned immediately on settle/clear (never retaining temporary hosts), and out-of-order settlements,
 /// stalled earlier writes, refused writes, `set_view_app`, and `set_host` never lose an auto-clear obligation. Timed
-/// auto-clear (`clear_ms > 0`) is OS-enforced on iOS, verified by per-write identity on macOS/Windows/Linux/Android,
-/// and best-effort on Web (browser Clipboard API has no OS-enforced expiry or atomic compare-and-clear against
-/// external apps writing between async `readText` and `writeText`; Web guards registered same-page writes and clears
-/// only when `readText` is available and permitted). `done` is told on the asking window's next frame (same
-/// frame-boundary and window-lifetime rules as `clipboard_set_then`).
+/// auto-clear (`clear_ms > 0`) is OS-enforced on iOS, atomic under OpenClipboard on Windows, provider-matched on
+/// Linux, identity-checked via separate check/clear OS calls on macOS (`changeCount`) and Android (`ClipDescription`,
+/// so an external app writing between check and clear is not cross-process atomic), and best-effort on Web (browser
+/// Clipboard API has no OS-enforced expiry or atomic compare-and-clear against external apps writing between async
+/// `readText` and `writeText`; Web guards registered same-page writes and clears only when `readText` is available
+/// and permitted). `done` is told on the asking window's next frame (same frame-boundary and window-lifetime rules as
+/// `clipboard_set_then`).
 pub fn clipboard_secret_then(s : String, clear_ms~ : Double, done : (Bool) -> Unit) -> Unit {
   let host_ep = secret_host_epoch.v
   let writing_host = hostapi::host()
