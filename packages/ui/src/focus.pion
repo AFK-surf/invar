@@ -672,9 +672,10 @@ fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool) -> 
     }
   } else if !building.v &&
     self.focus != 0 &&
-    (self.ime_sig == "" || self.ime_sig == "tap" || self.ime_session_told == 0 || self.ime_session_focus != self.focus) {
-    // Re-focusing a field/catcher whose IME was not activated yet (e.g. first focused while unlaid/suppressed, or
-    // re-tapped) must re-run sync_ime() immediately so hosts gating WM_CHAR on ime_active accept input.
+    (self.ime_sig == "" || self.ime_session_told == 0 || self.ime_session_focus != self.focus) {
+    // Re-focusing a field/catcher whose IME was not activated yet (e.g. first focused while unlaid/suppressed)
+    // must re-run sync_ime() immediately so hosts gating WM_CHAR on ime_active accept input.
+    // Note: keep `ime_sig == "tap"` deferred to the next frame so tree_field_tapped updates the caret first.
     let now_field = match tree_said_ids.get(self.focus) {
       Some(id) => tree_fields.contains(id)
       None => self.editors.contains(self.focus)

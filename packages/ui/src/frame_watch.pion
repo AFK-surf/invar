@@ -921,18 +921,24 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
     // again and the next never)
     looks_apply(c)
   }
-  // Keep host IME state in sync on looks-only frames when focus/IME diverged (e.g. after view_focus_lost or
-  // unlaid->laid focus), without re-emitting h_set_ime on steady-state idle frames.
-  let ime_raw = c.typing_allowed()
-  let ime_focus = if c.ime_held_by_sheet(ime_raw) { 0 } else { ime_raw }
-  let ime_desync = if ime_focus == 0 {
-    c.ime_sig != "" || c.ime_session_told != 0 || c.ime_action_told != 0
-  } else {
-    (c.editors.contains(ime_focus) || c.dev.catchers.contains(ime_focus)) &&
-    (c.ime_sig == "" || c.ime_sig == "tap" || c.ime_session_told == 0 || c.ime_session_focus != ime_focus)
-  }
-  if ime_desync {
-    c.sync_ime()
+  // Reconcile host IME state on looks-only frames when focus/IME diverged (e.g. after view_focus_lost), without
+  // re-emitting h_set_ime on steady-state idle frames or repeatedly poking unlaid editors (`st.tl == None`).
+  if c.focus != 0 || c.ime_sig != "" || c.ime_session_told != 0 || c.ime_action_told != 0 {
+    let ime_raw = c.typing_allowed()
+    let ime_focus = if c.ime_held_by_sheet(ime_raw) { 0 } else { ime_raw }
+    let ime_desync = if ime_focus == 0 {
+      c.ime_sig != "" || c.ime_session_told != 0 || c.ime_action_told != 0
+    } else if c.dev.catchers.contains(ime_focus) {
+      c.ime_sig == "" || c.ime_session_told == 0 || c.ime_session_focus != ime_focus
+    } else {
+      match c.editors.get(ime_focus) {
+        Some(st) => st.tl is Some(_) && (c.ime_sig == "" || c.ime_session_told == 0 || c.ime_session_focus != ime_focus)
+        Option::None => false
+      }
+    }
+    if ime_desync {
+      c.sync_ime()
+    }
   }
   probe_msgs_ms.v = 0.0
   c.t_build = 0.0

@@ -660,6 +660,15 @@ test "ime focus sync: clicking field after direct tree.focus_to restores ime_act
   let _ = view_pointer(0, cx, cy, 0)
   let _ = view_pointer(2, cx, cy, 0)
   debug_assert(t.fake.ime_active, "re-clicking already-focused field with inactive IME restores ime_active")
+
+  // 6. Touch re-tap on an already-focused field (ime_sig == "tap") must NOT emit a premature stale-caret set_ime
+  //    inside focus_moved before tap_caret_at moves the caret; the next frame emits set_ime once with the new caret.
+  let trace_before_tap = t.fake.ime_trace.length()
+  g().ime_sig = "tap"
+  g().focus_moved(g().focus)
+  debug_assert(t.fake.ime_trace.length() == trace_before_tap, "ime_sig=tap defers sync_ime until caret moves and frame paints")
+  t.frame()
+  debug_assert(t.fake.ime_trace.length() > trace_before_tap && t.fake.ime_active, "next frame re-emits set_ime after tap")
   t.dispose()
 }
 
