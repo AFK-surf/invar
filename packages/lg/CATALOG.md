@@ -74,7 +74,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 ```
 
 ### 0b. `lg::surface_card_node` / `<lg::SurfaceCard>`、`lg::card_row_node` / `<lg::CardRow>` & `lg::card_controls_node` / `<lg::CardControls>`
-- **适用场景**：干净实色苹果内容卡片（`surface().card` 或 `secondary=true` 时 `surface().card_secondary` + `0.5pt` `surface().separator` 细边，零玻璃、零厚重外阴影）。**默认双轨左右边距**：裸内容（状态点、标题、正文、指标、图表、进度条）距卡片左右边 **`20pt`**（`card_control_pad 12 + card_content_inset 8`），`trailing` 顶栏控件、`footer` 按钮条、`<lg::CardRow>` 右侧控件、`<lg::CardControls>` 满宽控件组及卡片内无框 `<lg::List>` 行高亮胶囊维持 **`12pt`** 控件轨道（控件不变，内容左右边距更大）。显式传 `pad=0.0` 可切回无内边距（如贴边表格），并自动清零内借 `card_content_inset_in`。
+- **适用场景**：干净实色苹果内容卡片（`surface().card` 或 `secondary=true` 时 `surface().card_secondary` + `0.5pt` `surface().separator` 细边，零玻璃、零厚重外阴影）。**默认 `r_overlay = 28pt` 精确同心圆 + 双轨左右边距**：裸内容（状态点、标题、正文、指标、图表、进度条）距卡片左右边 **`20pt`**（`card_control_pad 12 + card_content_inset 8`）；`32pt` 控件（`trailing` 顶栏控件、`footer` 按钮条、`<lg::CardRow>` 右侧控件、`<lg::CardControls>` 满宽控件组）维持 **`12pt`** 控件轨道（`12 + 16 == 28pt` 严格同心）；卡片内无框 `<lg::List>` `40pt` 胶囊行自动落于 **`8pt`** 精确同心位（`8 + 20 == 28pt`）并保持 `12pt` 行内左右边距（文字 `8 + 12 == 20pt` 与卡片标题严丝合缝齐平）。显式传 `pad < 12`（如 `pad=0.0` 贴边表格）自动回退紧凑 `r_card = 20pt` 并清零内借 `card_content_inset_in`。
 - **签名**：`surface_card_node(parent, body, radius?, pad?, pad_y?, content_inset?, gap~=0.0, secondary~=false, label~, title?, header?, trailing?, footer?, loc~)`；`card_row_node(parent, leading, trailing?, gap~=12.0, align~=Middle, loc~)`；`card_controls_node(parent, body, row~=false, gap~=8.0, align~=Middle, loc~)`
 ```pion
 <lg::SurfaceCard title="Live Traffic" trailing={fn(tr) { <lg::Segmented in={tr} ... /> }} gap={12.0}>

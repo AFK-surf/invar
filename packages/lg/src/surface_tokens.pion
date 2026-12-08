@@ -150,8 +150,8 @@ pub let hairline_w : Double = 0.5
 /// keeps its corner controls concentric: 12 + 8 == 20 from the edge, as a dialog's and a sheet's words. Never widen the
 /// overlay's inset for the words' sake: the 32pt controls in its corners would stop following its 28.
 pub let overlay_text_inset : Double = 8.0
-/// Outer edge inset (pt) for controls inside a card or overlay: keeps 32pt capsules concentric with `r_overlay = 28`
-/// (`12 + 16 == 28`) and balanced inside `r_card = 20`.
+/// Outer edge inset (pt) for controls inside a card or overlay: keeps 32pt capsules (`r = 16pt`) exactly concentric
+/// with `r_overlay = 28pt` (`12 + 16 == 28`).
 pub let card_control_pad : Double = 12.0
 /// Extra horizontal inset (pt) for bare card content (titles, status dots, copy, metrics, charts, table text) beyond
 /// the control track: `12 + 8 == 20pt` from the card's left/right edges while controls stay on the `12pt` track,
@@ -266,16 +266,6 @@ pub fn surface_card_node(
   footer? : (view::View) -> Unit,
   loc~ : String = "",
 ) -> view::View {
-  // (a card on a page is a card's 20; nested in a surface it is a block concentric with the corner that surface leaves
-  // it, at least a block's: `max(R - pad, 12)`)
-  let radius = match radius {
-    Some(r) => r
-    None =>
-    match enclosed_radius_in(parent) {
-      Some(ir) => dmin(r_card, dmax(ir, r_block))
-      None => r_card
-    }
-  }
   let (ctrl_pad, extra_x, base_py) = match pad {
     Some(p) => {
       let ex = match content_inset {
@@ -298,6 +288,17 @@ pub fn surface_card_node(
         None => card_content_pad_y
       }
       (card_control_pad, ex, py)
+    }
+  }
+  // (standalone cards with >=12pt control inset take `r_overlay = 28` so 32pt capsule controls (`r = 16`) sit
+  // exactly concentric at `12 + 16 == 28`, matching drawers/sheets/dialogs/popovers; compact `pad < 12` cards
+  // such as `pad=0` tables or `pad=4` rows take `r_card = 20`; nested in a surface, concentric `max(R - pad, 12)`)
+  let radius = match radius {
+    Some(r) => r
+    None =>
+    match enclosed_radius_in(parent) {
+      Some(ir) => dmin(r_card, dmax(ir, r_block))
+      None => if ctrl_pad >= card_control_pad { r_overlay } else { r_card }
     }
   }
   let px = ctrl_pad + extra_x
@@ -346,8 +347,11 @@ pub fn surface_card_node(
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Between))
         .gap(view::Live::Is(12.0))
-        if has_trailing && extra_x > 0.0 {
-          hdr.margin(view::Live::Is((0.0, 0.0, -extra_x, 0.0))) |> ignore
+        if has_trailing {
+          hdr.min_height(view::Live::Is(Some(button_h))) |> ignore
+          if extra_x > 0.0 {
+            hdr.margin(view::Live::Is((0.0, 0.0, -extra_x, 0.0))) |> ignore
+          }
         }
         match header {
           Some(draw_hdr) => {
@@ -418,8 +422,11 @@ pub fn card_row_node(
     .lines_up(view::Live::Is(Some(align)))
     .lies_along(view::Live::Is(view::Lies::Between))
     .gap(view::Live::Is(gap))
-    if has_trailing && extra_x > 0.0 {
-      r.margin(view::Live::Is((0.0, 0.0, -extra_x, 0.0))) |> ignore
+    if has_trailing {
+      r.min_height(view::Live::Is(Some(button_h))) |> ignore
+      if extra_x > 0.0 {
+        r.margin(view::Live::Is((0.0, 0.0, -extra_x, 0.0))) |> ignore
+      }
     }
     let _ = r.box(fn(lead : view::View) -> Unit {
       lead.shrink(view::Live::Is(1.0)).min_width(view::Live::Is(Some(0.0)))
@@ -488,6 +495,10 @@ pub fn surface_section_node(
       None => card_content_inset
     }
   }
+  let sec_pad_y = match (pad, pad_y) {
+    (None, None) => Some(card_control_pad)
+    _ => pad_y
+  }
   parent.box(loc=loc, fn(wrap : view::View) -> Unit {
     wrap.show(fn() { header() != "" }, fn(h : view::View) -> Unit {
       h.padding(view::Live::Is((meta_px, 0.0, meta_px, 6.0)))
@@ -502,7 +513,7 @@ pub fn surface_section_node(
       body,
       radius?=radius,
       pad?=pad,
-      pad_y?=pad_y,
+      pad_y?=sec_pad_y,
       content_inset?=content_inset,
       gap=gap,
       label=header,

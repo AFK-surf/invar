@@ -562,7 +562,7 @@ test "lg_surface_card_dual_track_content_inset_and_control_track" {
       fn(root : view::View) -> Unit {
         root.ground(fn() { surface_in(root).canvas }).padding((16.0, 16.0, 16.0, 16.0)).gap(12.0)
 
-        // 1. Default SurfaceCard (r=20): 20pt content track, 12pt control track
+        // 1. Default SurfaceCard (r=28): 20pt content track, 12pt control track (12 + 16 == 28 exact concentric)
         card_ref.push(
           <SurfaceCard
             in={root}
@@ -724,13 +724,29 @@ test "lg_surface_card_dual_track_content_inset_and_control_track" {
     let (fctrl_x, _, _, _) = flat_ctrl_ref[0].rect()
     debug_assert((fctrl_x - fcx).abs() < 0.51, "pad=0.0 card must not negative-bleed CardControls, got \{fctrl_x - fcx}")
 
-    // Borderless List inside default SurfaceCard: row capsule aligns to 12pt control track,
-    // and row text aligns flush with the card's 20pt content track (`12 + 8 == 20`)
+    // Default SurfaceCard radius = 28pt (exact concentric: 12pt control track + 16pt 32pt-capsule == 28pt)
+    match t.drawn_by_name("Metrics", role=view::Role::Group) {
+      Some(card_d) => debug_assert((card_d.radius - r_overlay).abs() < 0.01, "default SurfaceCard must use r=28 for exact 12+16 concentricity, got \{card_d.radius}")
+      None => debug_assert(false, "expected Metrics SurfaceCard")
+    }
+    // Zero-pad card stays compact r=20 (r_card)
+    match t.drawn_by_name("ZeroPadCard", role=view::Role::Group) {
+      Some(flat_d) => debug_assert((flat_d.radius - r_card).abs() < 0.01, "pad=0.0 SurfaceCard must stay r=20, got \{flat_d.radius}")
+      None => debug_assert(false, "expected ZeroPadCard")
+    }
+
+    // Borderless List inside default SurfaceCard (r=28): 40pt capsule row (r=20) sits at exact concentric
+    // 8pt inset (`8 + 20 == 28`), and its 12pt inner padding aligns row text flush to 20pt (`8 + 12 == 20`)
     let (lcx, _, lcw, _) = list_card_ref[0].rect()
     match t.drawn_by_name("Primary Node", role=view::Role::Button) {
       Some(row) => {
-        debug_assert((row.x - (lcx + 12.0)).abs() < 0.51, "borderless List row left must sit at 12pt, got \{row.x - lcx}")
-        debug_assert(((lcx + lcw) - (row.x + row.w) - 12.0).abs() < 0.51, "borderless List row right must sit at 12pt, got \{(lcx + lcw) - (row.x + row.w)}")
+        debug_assert((row.x - (lcx + 8.0)).abs() < 0.51, "borderless List row left must sit at 8pt (8+20==28 concentric), got \{row.x - lcx}")
+        debug_assert(((lcx + lcw) - (row.x + row.w) - 8.0).abs() < 0.51, "borderless List row right must sit at 8pt (8+20==28 concentric), got \{(lcx + lcw) - (row.x + row.w)}")
+        let row_r = match row.corners {
+          Some((a, _, _, _)) => a
+          None => row.radius
+        }
+        debug_assert((row_r - row_radius).abs() < 0.01, "borderless List row must keep 20pt capsule radius, got \{row_r}")
       }
       None => debug_assert(false, "expected Primary Node list row")
     }
@@ -740,7 +756,11 @@ test "lg_surface_card_dual_track_content_inset_and_control_track" {
       None => debug_assert(false, "expected Primary Node title text")
     }
 
-    // Content Panel matches SurfaceCard dual-track
+    // Content Panel matches SurfaceCard dual-track and r=28 exact concentricity
+    match t.drawn_by_name("ContentPanel", role=view::Role::Group) {
+      Some(pd) => debug_assert((pd.radius - r_overlay).abs() < 0.01, "default content Panel must use r=28, got \{pd.radius}")
+      None => debug_assert(false, "expected ContentPanel")
+    }
     let (px0, _, _, _) = panel_ref[0].rect()
     let (ptx, _, _, _) = panel_text_ref[0].rect()
     let (pcx, _, _, _) = panel_ctrl_ref[0].rect()

@@ -1,10 +1,10 @@
 // Reference recipes: real screens built only from `lg` defaults. Copy these instead of inventing geometry.
 //
 // Every recipe uses the components' own defaults: no `radius=`, no `pad=`, no literal control heights. The defaults
-// carry the grammar (packages/lg/DESIGN.md Law 3): controls are 32pt capsules, overlays are 28 round with a 12pt
-// inset (bare words `overlay_text_inset` more), cards are 20 with dual-track horizontal margins (20pt content / 12pt
-// controls via `CardRow`, `CardControls`, `trailing`/`footer`), blocks are 12, separators are 0.5pt hairlines, and a
-// list inside a surface is borderless.
+// carry the grammar (packages/lg/DESIGN.md Law 3): controls are 32pt capsules, overlays and default dual-track cards
+// are 28 round with a 12pt control inset (`12 + 16 == 28` exact concentric, bare content `8pt` further in at 20pt;
+// borderless 40pt list rows in cards at `8pt` inset `8 + 20 == 28` with `12pt` text pad == 20pt), compact cards and
+// grouped lists are 20, blocks are 12, separators are 0.5pt hairlines, and a list inside a surface is borderless.
 //
 //   1. recipe_sidebar_drawer   floating sidebar drawer: search, tool buttons, borderless lists, footer action
 //   2. recipe_settings_page    settings page: page shell, grouped lists, a one-row destructive group, controls
@@ -122,9 +122,14 @@ pub fn recipe_settings_page(root : view::View) -> Unit {
         }}
       />
       <lg::SurfaceSection header="PREFERENCES" footer="Changes apply on every device." gap={14.0}>
-        <lg::CardRow label="Sync">
-          <lg::Toggle label="Sync" on_by=>{ sync.get() } on_change={fn(v : Bool) { sync.set(v) }} />
-        </lg::CardRow>
+        <lg::CardRow
+          label="Sync"
+          trailing={fn(r : view::View) -> Unit {
+            // (28pt switch stands 14 in from top/right, concentric with the 28pt card: 14 + 14 == 28)
+            r.padding((0.0, 0.0, 2.0, 0.0)) |> ignore
+            <lg::Toggle in={r} label="Sync" on_by=>{ sync.get() } on_change={fn(v : Bool) { sync.set(v) }} />
+          }}
+        />
         <lg::CardRow label="Text size">
           <lg::Stepper label="Text size" value_by=>{ font.get() } on_change={fn(v : Int) { font.set(v) }} min={10} max={24} />
         </lg::CardRow>
@@ -369,6 +374,8 @@ pub fn recipe_dashboard_cards(root : view::View) -> Unit {
             </ui::Row>
           }}
           trailing={fn(tr : view::View) -> Unit {
+            // (28pt switch stands 14 in from top/right, concentric with the 28pt card: 14 + 14 == 28)
+            tr.padding((0.0, 0.0, 2.0, 0.0)) |> ignore
             <ui::Text in={tr} text="Engine" size={12.0} color_by=>{ lg::surface_in(tr).ink_secondary } />
             <lg::Toggle in={tr} label="Engine" on_by=>{ engine.get() } on_change={fn(v : Bool) { engine.set(v) }} />
           }}
@@ -388,9 +395,14 @@ pub fn recipe_dashboard_cards(root : view::View) -> Unit {
               width={198.0}
             />
           </lg::CardRow>
-          <lg::CardRow label="TUN" subtitle="Route all apps">
-            <lg::Toggle label="TUN" on_by=>{ tun.get() } on_change={fn(v : Bool) { tun.set(v) }} />
-          </lg::CardRow>
+          <lg::CardRow
+            label="TUN"
+            subtitle="Route all apps"
+            trailing={fn(tr : view::View) -> Unit {
+              tr.padding((0.0, 0.0, 2.0, 0.0)) |> ignore
+              <lg::Toggle in={tr} label="TUN" on_by=>{ tun.get() } on_change={fn(v : Bool) { tun.set(v) }} />
+            }}
+          />
         </lg::SurfaceCard>
 
         <lg::SurfaceCard title="Pinned Groups" gap={8.0}>
