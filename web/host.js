@@ -53,8 +53,9 @@
   // (the programs linking in the background, pendingProgs/pendingPostProgs, adopted as a frame first asks for one;
   // glGen: the context's generation, moved on as it is lost or made again, so a prewarm or async frame wait scheduled
   // for one never runs in the next)
-  let glGen = 0, prewarmQueued = false, prewarmTimer = 0, prewarmIsIdle = false, prewarmInFlight = null, prewarmCursor = 0, prewarmPolls = 0;
-  let shaderWaitRaf = 0, shaderWaitStart = 0, presentedOnce = false, lastPresentAt = 0, onFirstPresented = null;
+  let glGen = 0, prewarmQueued = false, prewarmTimer = 0, prewarmIsIdle = false, prewarmInFlight = null, prewarmCursor = 0, prewarmPolls = 0, prewarmNeedIdle = false;
+  let shaderWaitRaf = 0, shaderWaitStart = 0, shaderDeferred = false, presentedOnce = false, lastPresentAt = 0, onFirstPresented = null;
+  let startNeededGen = -1, startNeededPending = [];
   let pendingProgs = new Array(MB_KINDS + 1).fill(null);
   let curW = 0, curH = 0, curScale = 1;
   const rtW = () => curW || canvas.width;
@@ -3398,6 +3399,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       gl.deleteProgram(p);
       throw new Error(`${label}: ${vlog}${flog}${plog || 'link failed'}`);
     } finally {
+      pend.done = true;
       if (fs) gl.deleteShader(fs);
     }
   }
@@ -3424,6 +3426,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     prewarmInFlight = null;
     prewarmCursor = 0;
     prewarmPolls = 0;
+    prewarmNeedIdle = false;
     prewarmQueued = false;
   }
 
@@ -3446,6 +3449,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     cancelPrewarm();
     cancelShaderWait();
     shaderWaitStart = 0;
+    shaderDeferred = false;
+    startNeededGen = -1;
+    startNeededPending = [];
     pendingProgs = new Array(MB_KINDS + 1).fill(null);
     pendingPostProgs = new Array(POST_MODES + 1).fill(null);
     pendingFlat = null;
@@ -3479,8 +3485,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const PREWARM_IDLE_QUIET_MS = 250;
   const PREWARM_IDLE_TIMEOUT_MS = 300;
   const PREWARM_POLL_MS = 50;
-  const PREWARM_MAX_POLLS = 40;
-  const SHADER_WAIT_MAX_MS = 10000;
+  const PREWARM_POLL_SLOW_MS = 200;
+  const PREWARM_POLL_BACKOFF_AT = 20;
+  const PREWARM_MAX_POLLS = 100;
+  const SHADER_WAIT_MAX_MS = 5000;
   const ALL_OWN_KINDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, MB_KIND_LIQUID_SINGLE];
   const FS_BODY = FS.slice('#version 300 es\n'.length);
   const PFS_BODY = PFS.slice('#version 300 es\n'.length);
@@ -3625,15 +3633,71 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return dualBase * dualB * dualHi * dualSz * gLo * Math.max(gNeu, gCh * gTa);
   }
 
+  function blurDownsamplePlan(sp, maxK, thresh24) {
+    let k = 0;
+    if (thresh24 && sp >= 2.4) k = 1;
+    while (k < maxK && sp / (1 << (k + 1)) >= 2) k++;
+    const sk = sp / (1 << k);
+    const pre = k > 0 ? 0.75 * (1 - Math.pow(0.25, k)) / 3 + 1 / 6 : 0;
+    return { k, sg: Math.sqrt(Math.max(sk * sk - pre, 0)) };
+  }
+
+  function glassBlurPlan(o, kind, sc) {
+    const isContained = kind === 5 && f32[o + 7] < 0;
+    const isProgressive = kind === 5 && f32[o + 22] < -0.5;
+    const rawBlur = (kind === 6 && f32[o + 7] < 0) ? 0 : Math.abs(f32[o + 7]);
+    const isClearLiq = kind === 6 && f32[o + 7] >= -0.001 && f32[o + 7] <= 0.1 && f32[o + 11] < 0.12;
+    const blur = (isClearLiq && f32[o + 11] > 0.01 && rawBlur < 0.1) ? 1.2 : rawBlur;
+    let dualW = calcDualGlassW(o, kind, blur, isClearLiq);
+    let isDual = dualW > 0.005;
+    let dualWsp = isDual ? 14.0 : 0.0;
+    let sharpFade = Math.min(Math.max((blur - 1.5) / 1.5, 0), 1);
+    sharpFade = sharpFade * sharpFade * (3 - 2 * sharpFade);
+    const crisp = Math.min(dualW / 0.10, 1.0);
+    const sp = blur * (1.0 - crisp * (1.0 - sharpFade)) * sc;
+    let k = 0;
+    if (sp >= 2.4) k = 1;
+    while (k < 3 && sp / (1 << (k + 1)) >= 2) k++;
+    if (isDual && k === 0 && sc >= 2.0) k = 1;
+    if (isProgressive) {
+      if (sp >= 2.5 && k < 2) k = 2;
+      else if (k === 0 && sp > 0.5) k = 1;
+    }
+    if (k >= 3) { isDual = false; dualW = 0; dualWsp = 0; }
+    const sk = sp / (1 << k);
+    const pre = k > 0 ? 0.75 * (1 - Math.pow(0.25, k)) / 3 + 1 / 6 : 0;
+    const sg = Math.sqrt(Math.max(sk * sk - pre, 0));
+    return { isContained, isProgressive, isClearLiq, blur, dualW, isDual, dualWsp, sp, k, sg };
+  }
+
   // Starts every kind, post-blur mode and adaptive program frame `n` draws with that is neither linked nor pending,
   // and returns the list of pending program handles this frame still needs (for non-blocking COMPLETION_STATUS_KHR).
+  // Cached per f32Gen so repeated polls, adaptive settle ticks, and multi-part dirty draws are O(1).
   function startNeeded(n) {
+    if (n <= 0) return [];
+    if (progsAll && progRect && progFlat && (!veil.pending || veil.prog)) {
+      startNeededGen = f32Gen;
+      startNeededPending = [];
+      return startNeededPending;
+    }
+    if (startNeededGen === f32Gen) {
+      if (startNeededPending.length) {
+        let j = 0;
+        for (let i = 0; i < startNeededPending.length; i++) {
+          const p = startNeededPending[i];
+          if (p && !p.done) startNeededPending[j++] = p;
+        }
+        startNeededPending.length = j;
+      }
+      if (!veil.prog && veil.pending && !veil.pending.done && !startNeededPending.includes(veil.pending)) {
+        startNeededPending.push(veil.pending);
+      }
+      return startNeededPending;
+    }
     const needed = [];
-    if (n <= 0) return needed;
-    if (progsAll && progRect && progFlat && (!veil.pending || veil.prog)) return needed;
-    if (!veil.prog && veil.pending) needed.push(veil.pending);
+    if (!veil.prog && veil.pending && !veil.pending.done) needed.push(veil.pending);
     let seenKinds = 0, seenPosts = 0, seenRect = false, seenFlat = false, seenAd = false, seenAdPeak = false;
-    const track = (pend) => { if (pend) needed.push(pend); };
+    const track = (pend) => { if (pend && !pend.done) needed.push(pend); };
     const start = (kind) => {
       const idx = progIdx(kind);
       if (progs[idx]) return;
@@ -3667,19 +3731,24 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     for (let i = 0; i < n; i++) {
       const o = i * INST;
       const kind = Math.round(f32[o + 5]);
-      if (kind === 12 || kind === 14) continue;
+      if (kind === 12) continue;
+      if (kind === 14) {
+        const sigma = Math.abs(f32[o + 7]);
+        if (sigma > 0) {
+          const { k, sg } = blurDownsamplePlan(sigma * sc, 3, false);
+          if (k >= 1) startPost(1);
+          if (sg > 0.3) startPost(2);
+        }
+        continue;
+      }
       const tid = f32[o + 20] | 0;
       if (kind === 8) {
         start(8);
         const sp = f32[o + 7] * sc;
         if (sp > 0.25) {
-          let lk = 0;
-          if (sp >= 2.4) lk = 1;
-          while (lk < 2 && sp / (1 << (lk + 1)) >= 2) lk++;
+          const { k: lk, sg } = blurDownsamplePlan(sp, 2, true);
           if (lk >= 1) startPost(1);
-          const skF = sp / (1 << lk);
-          const pre = lk > 0 ? 0.75 * (1 - Math.pow(0.25, lk)) / 3 + 1 / 6 : 0;
-          if (Math.sqrt(Math.max(skF * skF - pre, 0)) > 0.3) startPost(2);
+          if (sg > 0.3) startPost(2);
         }
         const childN = lensChildren(i, n);
         for (let c = i + 1; c <= i + childN; c++) {
@@ -3690,54 +3759,22 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         i += childN;
       } else if (kind === 15) {
         start(4);
-        const sp = f32[o + 7] * sc;
-        if (sp > 0) {
-          let k = 0;
-          if (sp >= 2.4) k = 1;
-          while (k < 3 && sp / (1 << (k + 1)) >= 2) k++;
-          if (k >= 1) startPost(1);
-          const sk = sp / (1 << k);
-          const pre = k > 0 ? 0.75 * (1 - Math.pow(0.25, k)) / 3 + 1 / 6 : 0;
-          if (Math.sqrt(Math.max(sk * sk - pre, 0)) > 0.3) startPost(2);
-        }
       } else if (tid < 0) {
         start(kind === 6 ? (f32[o + 23] > 0 ? 6 : MB_KIND_LIQUID_SINGLE) : kind);
         if (kind === 5 || kind === 6) {
-          const isContained = kind === 5 && f32[o + 7] < 0;
-          const isProgressive = kind === 5 && f32[o + 22] < -0.5;
-          const rawBlur = (kind === 6 && f32[o + 7] < 0) ? 0 : Math.abs(f32[o + 7]);
-          const isClearLiq = kind === 6 && f32[o + 7] >= -0.001 && f32[o + 7] <= 0.1 && f32[o + 11] < 0.12;
-          const blur = (isClearLiq && f32[o + 11] > 0.01 && rawBlur < 0.1) ? 1.2 : rawBlur;
-          const dualW = calcDualGlassW(o, kind, blur, isClearLiq);
-          let isDual = dualW > 0.005;
-          let sharpFade = Math.min(Math.max((blur - 1.5) / 1.5, 0), 1);
-          sharpFade = sharpFade * sharpFade * (3 - 2 * sharpFade);
-          const crisp = Math.min(dualW / 0.10, 1.0);
-          const sp = blur * (1.0 - crisp * (1.0 - sharpFade)) * sc;
-          let k = 0;
-          if (sp >= 2.4) k = 1;
-          while (k < 3 && sp / (1 << (k + 1)) >= 2) k++;
-          if (isDual && k === 0 && sc >= 2.0) k = 1;
-          if (isProgressive) {
-            if (sp >= 2.5 && k < 2) k = 2;
-            else if (k === 0 && sp > 0.5) k = 1;
-          }
-          if (k >= 3) isDual = false;
-          const sk = sp / (1 << k);
-          const pre = k > 0 ? 0.75 * (1 - Math.pow(0.25, k)) / 3 + 1 / 6 : 0;
-          const sg = Math.sqrt(Math.max(sk * sk - pre, 0));
-          if (isDual) {
+          const bp = glassBlurPlan(o, kind, sc);
+          if (bp.isDual) {
             startPost(1);
-            const wsk = (14.0 * sc) / 8.0;
+            const wsk = ((bp.dualWsp > 0 ? bp.dualWsp : 14.0) * sc) / 8.0;
             const wpre = 0.75 * (1.0 - 1.0 / 64.0) / 3.0 + 1.0 / 6.0;
             if (Math.sqrt(Math.max(wsk * wsk - wpre, 0)) > 0.3) startPost(6);
-            if (sg > (k > 0 ? 0.55 : 0.3)) startPost(2);
+            if (bp.sg > (bp.k > 0 ? 0.55 : 0.3)) startPost(2);
             startPost(5);
-          } else if (isProgressive) {
+          } else if (bp.isProgressive) {
             let prevVar = 0;
-            for (let j = 1; j <= k; j++) {
+            for (let j = 1; j <= bp.k; j++) {
               startPost(1);
-              const targetPx = Math.pow(Math.max(sp, 1), j / k);
+              const targetPx = Math.pow(Math.max(bp.sp, 1), j / bp.k);
               const haveVar = prevVar + 0.75 * (1 << (2 * j - 2));
               const needVar = Math.max(targetPx * targetPx - haveVar, 0);
               if (Math.sqrt(needVar) / (1 << j) > 0.3) startPost(2);
@@ -3745,12 +3782,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
             }
             startPost(4);
           } else {
-            const contained = isContained && (f32[o + 4] > 0 ||
+            const contained = bp.isContained && (f32[o + 4] > 0 ||
               f32[o + 24] > 0 || f32[o + 25] > 0 || f32[o + 26] > 0 || f32[o + 27] > 0 ||
               f32[o + 44] > 0 || f32[o + 45] > 0 || f32[o + 46] > 0 || f32[o + 47] > 0);
             if (contained) startPost(3);
-            if (k >= 1) startPost(1);
-            if (sg > 0.3) startPost(2);
+            if (bp.k >= 1) startPost(1);
+            if (bp.sg > 0.3) startPost(2);
           }
           if (adMode > 0 && kind === 6 && f32[o + 14] < -0.5 && !(f32[o + 7] <= 0.1 && f32[o + 11] < 0.12)) {
             const lum = 0.2126 * f32[o + 8] + 0.7152 * f32[o + 9] + 0.0722 * f32[o + 10];
@@ -3784,6 +3821,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
       if (!missing) progsAll = true;
     }
+    startNeededGen = f32Gen;
+    startNeededPending = needed;
     return needed;
   }
 
@@ -3840,8 +3879,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
 
   // Paced idle prewarm: strictly at most one program in flight at a time, yielding while the app is actively presenting
-  // frames and polling non-blocking COMPLETION_STATUS_KHR + cooldown gap between shaders so the GPU compiler never
-  // saturates or stalls compositing.
+  // frames, polling non-blocking COMPLETION_STATUS_KHR with backoff until completion, then waiting a cooldown gap and
+  // an idle slice (requestIdleCallback when available) before starting the next shader.
   function stepPrewarm(wid, gen) {
     if (!gl || glGen !== gen || !canPrewarm() || (gl.isContextLost && gl.isContextLost())) {
       cancelPrewarm();
@@ -3855,7 +3894,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       const pend = prewarmInFlight.type === 'kind'
         ? pendingProgs[prewarmInFlight.idx]
         : pendingPostProgs[prewarmInFlight.mode];
-      if (pend && pend === prewarmInFlight.pend) {
+      if (pend && pend === prewarmInFlight.pend && !pend.done) {
         let done = false;
         try {
           done = !!gl.getProgramParameter(pend.p, extParallel.COMPLETION_STATUS_KHR);
@@ -3869,12 +3908,24 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
             prewarmPolls = 0;
             return;
           }
-          armPrewarmStep(wid, gen, PREWARM_POLL_MS);
+          armPrewarmStep(wid, gen, prewarmPolls >= PREWARM_POLL_BACKOFF_AT ? PREWARM_POLL_SLOW_MS : PREWARM_POLL_MS);
           return;
         }
       }
       prewarmInFlight = null;
       prewarmPolls = 0;
+      if (prewarmCursor < PREWARM_PLAN.length) {
+        prewarmNeedIdle = typeof requestIdleCallback === 'function';
+        armPrewarmStep(wid, gen, PREWARM_GAP_MS);
+      }
+      return;
+    }
+    if (prewarmNeedIdle) {
+      prewarmNeedIdle = false;
+      if (typeof requestIdleCallback === 'function') {
+        armPrewarmStep(wid, gen, 0);
+        return;
+      }
     }
     const now = typeof performance !== 'undefined' && performance.now ? performance.now() : 0;
     const sincePresent = now - lastPresentAt;
@@ -3890,7 +3941,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         pendingProgs[item.idx] = pend;
         prewarmInFlight = { type: 'kind', idx: item.idx, pend };
         prewarmPolls = 0;
-        armPrewarmStep(wid, gen, PREWARM_GAP_MS);
+        armPrewarmStep(wid, gen, PREWARM_POLL_MS);
         return;
       } else {
         if (postProgs[item.mode] || pendingPostProgs[item.mode]) continue;
@@ -3898,7 +3949,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         pendingPostProgs[item.mode] = pend;
         prewarmInFlight = { type: 'post', mode: item.mode, pend };
         prewarmPolls = 0;
-        armPrewarmStep(wid, gen, PREWARM_GAP_MS);
+        armPrewarmStep(wid, gen, PREWARM_POLL_MS);
         return;
       }
     }
@@ -4573,6 +4624,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       inWin(wid, () => {
         adRaf = 0;
         if (!adSettling || lastN <= 0) return;
+        if (shaderWaitRaf || shaderDeferred) return;
         if (wid === 0 ? pending : wins[wid]?.pending) {
           scheduleAdRaf(wid);
           return;
@@ -4818,14 +4870,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const a = start * INST;
     // For frosted glass (kind 5), negative slot 7 is contained; for liquid glass (kind 6), negative slot 7 encodes clear-lens zoom.
     const kind = Math.round(f32[a + 5]);
-    const isContained = kind === 5 && f32[a + 7] < 0;
-    const isProgressive = kind === 5 && f32[a + 22] < -0.5;
-    const rawBlur = (kind === 6 && f32[a + 7] < 0) ? 0 : Math.abs(f32[a + 7]);
-    const isClearLiq = kind === 6 && f32[a + 7] >= -0.001 && f32[a + 7] <= 0.1 && f32[a + 11] < 0.12;
-    const blur = (isClearLiq && f32[a + 11] > 0.01 && rawBlur < 0.1) ? 1.2 : rawBlur;
-    let dualW = calcDualGlassW(a, kind, blur, isClearLiq);
-    let isDual = dualW > 0.005;
-    let dualWsp = isDual ? 14.0 : 0.0;
+    const sc = rtScale();
+    const bp = glassBlurPlan(a, kind, sc);
+    const { isContained, isProgressive, blur, dualW, isDual, dualWsp, sp, k, sg } = bp;
     const mergedLiquid = kind === 6 && f32[a + 23] > 0;
     const unmergedLiquid = kind === 6 && !mergedLiquid;
     const clearRefractScale = (kind === 6 && Math.abs(f32[a + 7]) < 0.01 && f32[a + 11] > 0.005 && f32[a + 11] < 0.31) ? 2.20 : 1.0;
@@ -4911,7 +4958,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
       i++;
     }
-    const W = rtW(), Hh = rtH(), sc = rtScale();
+    const W = rtW(), Hh = rtH();
     // in the canvas's pixels, from its foot (GL's way up)
     const px0 = Math.max(0, Math.floor((capX0 - margin) * sc)), px1 = Math.min(W, Math.ceil((capX1 + margin) * sc));
     const pb0 = Math.max(0, Hh - Math.ceil((capY1 + margin) * sc)), pb1 = Math.min(Hh, Hh - Math.floor((capY0 - margin) * sc));
@@ -4933,22 +4980,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         edge[24 + i] = f32[a + 40 + i]; edge[28 + i] = f32[a + 44 + i]; edge[32 + i] = f32[a + 48 + i];
       }
     }
-    let sharpFade = Math.min(Math.max((blur - 1.5) / 1.5, 0), 1);
-    sharpFade = sharpFade * sharpFade * (3 - 2 * sharpFade);
-    const crisp = Math.min(dualW / 0.10, 1.0);
-    const sp = blur * (1.0 - crisp * (1.0 - sharpFade)) * sc;
-    let k = 0;
-    if (sp >= 2.4) k = 1;
-    while (k < 3 && sp / (1 << (k + 1)) >= 2) k++;
-    if (isDual && k === 0 && sc >= 2.0) k = 1;
-    if (isProgressive) {
-      if (sp >= 2.5 && k < 2) k = 2;
-      else if (k === 0 && sp > 0.5) k = 1;
-    }
-    if (k >= 3) { isDual = false; dualW = 0; dualWsp = 0; }
-    const sk = sp / (1 << k);
-    const pre = k > 0 ? 0.75 * (1 - Math.pow(0.25, k)) / 3 + 1 / 6 : 0;
-    const sg = Math.sqrt(Math.max(sk * sk - pre, 0));
     const fade = isProgressive ? [f32[a + 52], f32[a + 53], f32[a + 54], f32[a + 55]] : null;
     const fadex = isProgressive ? [f32[a + 56], f32[a + 57], f32[a + 58], f32[a + 59]] : null;
     let visX = 0, visY = 0, visW = w, visH = h;
@@ -6341,6 +6372,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       drawFrame(count, 0, 0, 0, false, 0, physW, physH, scale);
     } finally {
       f32 = savedF32;
+      startNeededGen = -1;
       target = savedTarget;
       adMode = savedAdMode;
       uploadedFor = -1;
@@ -7109,6 +7141,7 @@ void main() {
           }
           if (!ready) {
             if (!shaderWaitStart) shaderWaitStart = now;
+            shaderDeferred = true;
             dirtyWhole = true;
             scheduleShaderWait(winActive, glGen);
             return false;
@@ -7120,7 +7153,8 @@ void main() {
     shaderWaitStart = 0;
     computeDonorPlan(n, canvas.width / dpr, canvas.height / dpr, dpr);
     donorPlanReady = true;
-    const whole = !dirtyTold || dirtyWhole || missing;
+    const whole = !dirtyTold || dirtyWhole || missing || shaderDeferred;
+    shaderDeferred = false;
     const adaptiveDamage = !whole && adSettling;
     if (adaptiveDamage) {
       for (let i = 0; i < AD_MAX; i++) {
@@ -7395,11 +7429,9 @@ void main() {
         let k = 0;
         if (!passthrough) {
           ensureBlurPy(L.w, L.h);
-          const sp = L.sigma * sc;
-          while (k < 3 && sp / (1 << (k + 1)) >= 2) k++;
-          const sk = sp / (1 << k);
-          const pre = k > 0 ? 0.75 * (1 - Math.pow(0.25, k)) / 3 + 1 / 6 : 0;
-          const sg = Math.sqrt(Math.max(sk * sk - pre, 0));
+          const bp = blurDownsamplePlan(L.sigma * sc, 3, false);
+          k = bp.k;
+          const sg = bp.sg;
           const lw = [L.w, 0, 0, 0], lh = [L.h, 0, 0, 0];
           for (let j = 1; j <= 3; j++) {
             lw[j] = (lw[j - 1] + 1) >> 1;
@@ -7591,12 +7623,7 @@ void main() {
         const lw = [pw, (pw + 1) >> 1, (((pw + 1) >> 1) + 1) >> 1];
         const lh = [ph, (ph + 1) >> 1, (((ph + 1) >> 1) + 1) >> 1];
         const sp = blurPt * scF;
-        let lk = 0;
-        if (sp >= 2.4) lk = 1;
-        while (lk < 2 && sp / (1 << (lk + 1)) >= 2) lk++;
-        const skF = sp / (1 << lk);
-        const pre = lk > 0 ? 0.75 * (1 - Math.pow(0.25, lk)) / 3 + 1 / 6 : 0;
-        const sg = Math.sqrt(Math.max(skF * skF - pre, 0));
+        let { k: lk, sg } = blurDownsamplePlan(sp, 2, true);
         if (sp > 0.25) {
           gl.disable(gl.BLEND);
           unbindPostExtra();
@@ -11995,7 +12022,7 @@ void main() {
   function winSave(s) {
     Object.assign(s, {
       canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, ADU, ADPU,
-      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, shaderWaitRaf, shaderWaitStart, presentedOnce, lastPresentAt, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
+      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededPending, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
@@ -12006,7 +12033,7 @@ void main() {
   function winLoad(s) {
     ({
       canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, ADU, ADPU,
-      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, shaderWaitRaf, shaderWaitStart, presentedOnce, lastPresentAt, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
+      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededPending, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
@@ -12262,7 +12289,7 @@ void main() {
     Object.assign(s, {
       gl: null, vs: null, vsAd: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null, ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null,
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
-      glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, shaderWaitRaf: 0, shaderWaitStart: 0, presentedOnce: false, lastPresentAt: 0, pendingProgs: new Array(MB_KINDS + 1).fill(null),
+      glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededPending: [], pendingProgs: new Array(MB_KINDS + 1).fill(null),
       progGen: 0, progNow: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, segsTex: null, segsHad: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
@@ -12385,7 +12412,7 @@ void main() {
       texs: new Map(),
       canvas: ccanvas, gl: null, vs: null, vsAd: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null,
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
-      glGen: 0, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, shaderWaitRaf: 0, shaderWaitStart: 0, presentedOnce: false, lastPresentAt: 0, pendingProgs: new Array(MB_KINDS + 1).fill(null),
+      glGen: 0, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededPending: [], pendingProgs: new Array(MB_KINDS + 1).fill(null),
       ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, progGen: 0, progNow: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, ta: cta, pw: cpw,
       U: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
       sizeDirty: true, sizeObserver: null,

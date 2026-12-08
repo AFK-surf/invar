@@ -440,14 +440,91 @@ test('non-blocking async shader compile defers Frame 1 via COMPLETION_STATUS_KHR
   assert.ok(b.gl.ops.filter((op) => op[0] === 'getProgramParameter' && op[2] === 0x8b82).length >= 5, 'all Frame 1 programs adopted via LINK_STATUS after completion');
   assert.equal(b.pendingTasks().length, 1, 'deferred prewarm arms once Frame 1 paints');
 
-  // Safety timeout fallback: if a buggy driver never returns COMPLETION_STATUS_KHR=true, draws after 10s deadline
+  // Safety timeout fallback: if a buggy driver never returns COMPLETION_STATUS_KHR=true, draws after 5s deadline
   complete = false;
   nowRef.now = 200;
   b.H.present(frameOf(makeInst(5, 0, -2)), 1, 1, 1, 1);
   assert.equal(b.H.isShaderWaiting(), true, 'new frosted shader defers cleanly');
-  nowRef.now = 10500;
+  nowRef.now = 5500;
   assert.equal(b.runNextRaf(), true);
-  assert.equal(b.H.isShaderWaiting(), false, '10s safety deadline forces draw instead of stalling forever');
+  assert.equal(b.H.isShaderWaiting(), false, '5s safety deadline forces draw instead of stalling forever');
+});
+
+test('adSettling rAF cannot clobber a deferred frame into a partial redraw', () => {
+  let complete = true;
+  const nowRef = { now: 100 };
+  const b = makeBrowser({ parallel: true, completionStatus: () => complete, nowRef });
+  // Frame 1: adaptive liquid glass -> sets up cv baseline and starts adSettling + adRaf
+  const adLiq = makeInst(6, 0, -1);
+  adLiq[7] = 10; adLiq[8] = 0.9; adLiq[9] = 0.9; adLiq[10] = 0.9; adLiq[11] = 0.5; adLiq[14] = -1.0;
+  b.H.present(frameOf(makeInst(0), adLiq), 2, 1, 1, 1);
+  // Second frame with a dirty rect so cv is allocated and adSettling arms adRaf (due to backdrop change)
+  nowRef.now = 116;
+  b.H.renderDirty(0, 0, 100, 100);
+  const bgMoved = makeInst(0); bgMoved[8] = 0.1; bgMoved[9] = 0.2; bgMoved[10] = 0.3;
+  b.H.present(frameOf(bgMoved, adLiq), 2, 1, 1, 1);
+  const rafsBefore = b.mainRafs.filter((r) => !r.cancelled && !r.ran).length;
+  assert.ok(rafsBefore >= 1, 'adRaf is armed while adaptive glass is settling');
+
+  // Frame B introduces a brand-new shader (frosted glass kind 5) while compiling -> deferred!
+  complete = false;
+  nowRef.now = 132;
+  b.H.renderDirty(10, 10, 40, 40);
+  const frosted = makeInst(5, 0, -2); frosted[7] = 10;
+  b.H.present(frameOf(bgMoved, adLiq, frosted), 3, 1, 1, 1);
+  assert.equal(b.H.isShaderWaiting(), true, 'Frame B deferred waiting on frosted glass shader');
+
+  // Shader finishes before next tick; adRaf fires FIRST, followed by shaderWaitRaf
+  complete = true;
+  nowRef.now = 148;
+  const opsBefore = b.gl.ops.length;
+  // Drain both queued rAFs (adRaf first, then shaderWaitRaf; do not spin indefinitely on next adRaf)
+  assert.equal(b.runNextRaf(), true, 'first queued rAF (adRaf) ran and was guarded');
+  assert.equal(b.H.isShaderWaiting(), true, 'adRaf did not clear or clobber pending shaderWaitRaf');
+  assert.equal(b.runNextRaf(), true, 'second queued rAF (shaderWaitRaf) ran and drew Frame B');
+  assert.equal(b.H.isShaderWaiting(), false, 'Frame B finished drawing');
+  // Whole-frame redraw does NOT blit cv to default framebuffer (it draws straight into target = null)
+  const drawsAfter = b.gl.ops.slice(opsBefore);
+  const linkChecks = drawsAfter.filter((op) => op[0] === 'getProgramParameter' && op[2] === 0x8b82);
+  assert.ok(linkChecks.length >= 1, 'deferred frosted shader was adopted and drawn');
+  // Verify the frame drew whole-screen (not dropped by adRaf setting dirtyWhole=false)
+  // On whole-screen draw, cvOk is cleared and subsequent empty dirty rect does NOT trigger presentQuiet
+  b.H.renderDirty(0, 0, 0, 0);
+  const opsQuietCheck = b.gl.ops.length;
+  b.H.present(frameOf(bgMoved, adLiq, frosted), 3, 1, 1, 1);
+  assert.ok(b.gl.ops.length > opsQuietCheck, 'deferred frame drew whole-screen (cvOk=false), not partial cv blit');
+});
+
+test('startNeeded matches drawFrame blur plans (kind 14/15, lens, dual-scale, contained, progressive): zero unpolled LINK_STATUS after deferral', () => {
+  let complete = false;
+  const b = makeBrowser({ parallel: true, completionStatus: () => complete });
+  const blurBegin = makeInst(14); blurBegin[7] = 1.5; // sp = 3.0 @2x: thresh24=false -> k=0, sg>0.3 -> post 2 only (NOT post 1)
+  const blurEnd = makeInst(15);
+  const contained = makeInst(5, 0, -1); contained[7] = -6; contained[4] = 12;
+  const progGlass = makeInst(5, 0, -2); progGlass[7] = 8; progGlass[22] = -1;
+  const dualLiq = makeInst(6, 0, -3); dualLiq[7] = 1.5; dualLiq[8] = 0.95; dualLiq[9] = 0.95; dualLiq[10] = 0.95; dualLiq[11] = 0.35; dualLiq[14] = -1.0;
+  const lens = makeInst(8); lens[7] = 4; lens[12] = 0;
+
+  // Test blur layer (kind 14/15) alone first to verify it does NOT spuriously compile POST_MODE=1 for sp=3.0
+  const bBlur = makeBrowser({ parallel: true, webdriver: true });
+  bBlur.H.present(frameOf(blurBegin, makeInst(0), blurEnd), 3, 1, 1, 1);
+  assert.deepEqual(bBlur.gl.postModes(), [2], 'kind 14/15 with sp=3.0 compiles POST_MODE=2 only, matching drawFrame');
+
+  // Now test full glass/lens/blur-layer mix under async deferral
+  const from = b.gl.ops.length;
+  b.H.present(frameOf(blurBegin, makeInst(0), blurEnd, contained, progGlass, dualLiq, lens), 7, 1, 1, 1);
+  assert.equal(b.H.isShaderWaiting(), true);
+  // Every program started in this frame must be polled by COMPLETION_STATUS_KHR before drawFrame calls LINK_STATUS
+  complete = true;
+  assert.equal(b.runNextRaf(), true);
+  assert.equal(b.H.isShaderWaiting(), false);
+  const slice = b.gl.ops.slice(from);
+  const polledIds = new Set(slice.filter((op) => op[0] === 'getProgramParameter' && op[2] === 0x91b1).map((op) => op[1]));
+  const linkedIds = slice.filter((op) => op[0] === 'getProgramParameter' && op[2] === 0x8b82).map((op) => op[1]);
+  assert.ok(linkedIds.length >= 6, 'drew all glass, lens, post and adaptive programs');
+  for (const id of linkedIds) {
+    assert.ok(polledIds.has(id), `program ${id} was polled by COMPLETION_STATUS_KHR before finishLink`);
+  }
 });
 
 test('prewarm is deferred past first paint, paced strictly one program at a time via COMPLETION_STATUS_KHR, and never compiles uber-shader -1', async () => {
@@ -480,14 +557,20 @@ test('prewarm is deferred past first paint, paced strictly one program at a time
   assert.equal(pollOpsAfter, pollOpsBefore + 1, 'polled non-blocking COMPLETION_STATUS_KHR');
   assert.equal(b.gl.ops.filter((op) => op[0] === 'getProgramParameter' && op[2] === 0x8b82).length, linkStatusBefore, 'never called blocking LINK_STATUS during prewarm');
 
-  // Once first completes, next tick starts the 2nd program only
+  // Once first completes, waits cooldown gap + requestIdleCallback before starting the 2nd program
   completeNow = true;
-  b.runNextTask();
-  assert.equal(count('linkProgram'), linksAfterFrame1 + 2, 'starts 1 next program once previous completes');
+  b.runNextTask(); // detects completion -> schedules 180ms cooldown gap
+  assert.equal(count('linkProgram'), linksAfterFrame1 + 1, 'waits cooldown gap after completion before next shader');
+  assert.equal(b.pendingTasks()[0].kind, 'timeout');
+  assert.ok(b.pendingTasks()[0].delay >= 150, 'real cooldown gap between completed shader and next');
+  b.runNextTask(); // cooldown expires -> schedules requestIdleCallback
+  assert.equal(b.pendingTasks()[0].kind, 'idle', 'schedules next compile via requestIdleCallback');
+  b.runNextTask(); // idle slice starts the 2nd program only
+  assert.equal(count('linkProgram'), linksAfterFrame1 + 2, 'starts 1 next program in idle slice after cooldown');
   assert.deepEqual(b.gl.oneKinds(), [0, 1]);
 
   // Drain remaining idle ticks
-  b.drainTasks();
+  b.drainTasks(400);
   assert.deepEqual(b.gl.oneKinds(), PREWARM_KINDS, 'prewarms common UI + glass kinds in order, never -1 or 9');
   assert.deepEqual(b.gl.postModes(), PREWARM_POST_MODES, 'prewarms basic blur post modes 1 and 2 only');
   assert.equal(count('linkProgram'), linksAfterFrame1 + PREWARM_TOTAL);
@@ -522,14 +605,15 @@ test('prewarm yields while frames are actively presenting and stops cleanly if C
   b.runNextTask();
   assert.equal(b.gl.count('linkProgram'), links0 + 1, 'prewarm resumes once app is quiet');
 
-  // Stuck COMPLETION_STATUS_KHR=false stops cleanly at poll cap
+  // Stuck COMPLETION_STATUS_KHR=false backs off to 200ms and stops cleanly at poll cap
   let ready = true;
   const b2 = makeBrowser({ parallel: true, completionStatus: () => ready });
   b2.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
   const links2 = b2.gl.count('linkProgram');
   ready = false;
-  const ticks = b2.drainTasks(200);
-  assert.ok(ticks < 100, `bounded poll cap stops prewarm (${ticks} ticks)`);
+  const ticks = b2.drainTasks(300);
+  assert.ok(ticks > 50 && ticks <= 110, `bounded backoff poll cap stops prewarm (${ticks} ticks)`);
+  assert.ok(b2.scheduled.some((t) => t.kind === 'timeout' && t.delay === 200), 'backs off poll interval to 200ms for slow GPUs');
   assert.equal(b2.gl.count('linkProgram'), links2 + 1, 'never piles up additional compiles when GPU stays busy');
   assert.equal(b2.pendingTasks().length, 0, 'no dangling timer after poll cap');
 });
@@ -656,7 +740,7 @@ test('a lost context cancels scheduled prewarm and shader wait, and the context 
   assert.equal(count('linkProgram'), linksAfterFastRestore, 'a prewarm scheduled for an older context never links');
 
   b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
-  b.drainTasks();
+  b.drainTasks(400);
   assert.equal(count('linkProgram'), linksAfterFastRestore + PREWARM_TOTAL, 'the restored context prewarms all planned programs');
 });
 
@@ -689,7 +773,7 @@ test('a failed link says its program\'s and shader\'s logs and lets go of both; 
   b.H.requestFrame();
   assert.ok(popup.rafs.length > 0, 'the window\'s frame asked for');
   while (popup.rafs.length) popup.rafs.shift()(16);
-  b.drainTasks();
+  b.drainTasks(400);
   assert.equal(popup.gl.createdProgs.size, 2 + PREWARM_TOTAL, 'the window prewarmed its own plan');
   assert.equal(b.gl.oneKinds().length, 0, 'the page\'s context prewarmed nothing for the window');
   b.H.windows(3, wid, '');
