@@ -108,6 +108,32 @@ int main(void) {
     CHECK(mb_glass_damage_expand(g, 1, s, &sn, 300, 600, 2.0, NULL));
     CHECK(sn == 1 && s[0][0] == 10.0 && s[0][1] == 100.0 && s[0][2] == 35.0 && s[0][3] == 30.0);
   }
+  // 6) progressive (kind 5, a[22] < -0.5) and contained (kind 5, a[7] < 0) glass use zero blur margin
+  //    (matching grab_of), so a dirty rect in an adjacent column does not chain-react into the sidebar's blur.
+  {
+    float f[2 * MB_INST];
+    // Sidebar progressive blur at x=46..296, y=0..43 (blur=8.5, a[22]=-1.0)
+    inst(f, 46.0f, 0.0f, 250.0f, 43.0f, 5, -1.0f);
+    f[7] = 8.5f;
+    f[22] = -1.0f;
+    // Adjacent column dirty rect at x=303..1022, y=0..817 (7pt right of sidebar)
+    double r[4][4] = {{303.0, 0.0, 719.0, 817.0}};
+    int rn = 1;
+    CHECK(mb_glass_damage_expand(f, 1, r, &rn, 1470.0, 866.0, 2.0, NULL));
+    CHECK(rn == 1 && r[0][0] == 303.0 && r[0][2] == 719.0);
+    // A dirty rect actually inside the progressive blur still expands to the full progressive blur box
+    double r2[4][4] = {{100.0, 10.0, 20.0, 20.0}};
+    int rn2 = 1;
+    CHECK(mb_glass_damage_expand(f, 1, r2, &rn2, 1470.0, 866.0, 2.0, NULL));
+    CHECK(rn2 == 1 && r2[0][0] <= 46.0 && r2[0][0] >= 40.0 && r2[0][0] + r2[0][2] >= 296.0 && r2[0][0] + r2[0][2] <= 300.0);
+    // Contained frosted glass (kind 5, a[7] = -12.0) also uses zero blur margin
+    inst(f, 46.0f, 0.0f, 250.0f, 43.0f, 5, -1.0f);
+    f[7] = -12.0f;
+    double r3[4][4] = {{303.0, 0.0, 719.0, 817.0}};
+    int rn3 = 1;
+    CHECK(mb_glass_damage_expand(f, 1, r3, &rn3, 1470.0, 866.0, 2.0, NULL));
+    CHECK(rn3 == 1 && r3[0][0] == 303.0 && r3[0][2] == 719.0);
+  }
   if (!failed) printf("glass_damage_test: OK\n");
   return failed;
 }

@@ -77,7 +77,11 @@ static int mb_glass_damage_expand(const float *f, int32_t count, double rects[][
         i++;
         continue;
       }
-      double blur = kind == 6 && a[7] < 0.0f ? 0.0 : fabs(a[7]);
+      // Contained (kind 5, a[7] < 0) and progressive (kind 5, a[22] < -0.5) glass capture only their own box
+      // (grab_of uses margin = 0), so do not inflate them by 3*blur into adjacent columns.
+      int is_contained = (kind == 5 && a[7] < 0.0f);
+      int is_progressive = (kind == 5 && a[22] < -0.5f);
+      double blur = (is_contained || is_progressive || (kind == 6 && a[7] < 0.0f)) ? 0.0 : fabs(a[7]);
       double refract = kind == 6 ? fmax(0.0, a[21] * (1.0 + fabs(a[22]))) : 0.0;
       double rim = kind == 6 ? fmax(a[23], 0.0) : 0.0;
       int k = 0;
