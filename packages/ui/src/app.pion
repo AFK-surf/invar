@@ -2761,6 +2761,12 @@ fn key_in(code : Int, mods : Int) -> Unit {
   if catcher_key(c, code, mods) {
     return
   }
+  // A focused DocSurface is already handled once in view_key before falling through to key_in.
+  if doc_surface_is_said(focus) {
+    desk_key(code, mods, false)
+    h_request_frame()
+    return
+  }
   // (a field with the focus under a layer the keys go to, modal, a menu with the focus in it, Ctx::keys_reach: its keys
   // not its; that layer's to read as the frame takes them, Ctx::key_pressed)
   let under = c.editors.contains(focus) && !c.keys_reach(focus)
@@ -2950,6 +2956,13 @@ fn on_text_now(kind : Int, s : String, a : Int, b : Int) -> Unit {
   }
   // the keyboard put away by the person: what has the focus lets go of it (what is composed stays, as words)
   if kind == text_keyboard_gone {
+    match doc_surface_for_said(c.focus) {
+      Some(ds) => {
+        doc_surface_text(c, ds, kind, s, a, b) |> ignore
+        return
+      }
+      Option::None => ()
+    }
     match c.editors.get(c.focus) {
       Some(st) if utf16::len(st.marked) > 0 => st.text_input(2, "", 0, 0, h_now())
       _ => ()
@@ -2963,6 +2976,15 @@ fn on_text_now(kind : Int, s : String, a : Int, b : Int) -> Unit {
   // a key catcher's while it has the focus (device.pion)
   if catcher_text(c, kind, s, a, b) {
     return
+  }
+  match doc_surface_for_said(c.focus) {
+    Some(ds) => {
+      if doc_surface_text(c, ds, kind, s, a, b) {
+        h_request_frame()
+      }
+      return
+    }
+    Option::None => ()
   }
   // the input method deleting around the caret (`a` before, `b` after: Android's deleteSurroundingText): a field's
   // Backspace, its Delete

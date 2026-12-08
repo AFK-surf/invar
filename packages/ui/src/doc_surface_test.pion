@@ -1,0 +1,1115 @@
+// Comprehensive tests for ui::DocSurface + ui::doc_block + ui::doc_atom (Phase 1).
+
+struct TestDocHarness {
+  keys : signals::Signal[Array[String]]
+  texts : collections::OrderedMap[String, signals::Signal[String]]
+  sel : signals::Signal[Option[DocSelection]]
+  inserts : Array[String]
+  deletes : Array[DocDelete]
+  splits : signals::Ref[Int]
+  pastes : Array[(String, String, Int)]
+  reveals : Array[String]
+  focuses : Array[Bool]
+  keys_seen : Array[(Int, Int)]
+}
+
+fn TestDocHarness::new(initial : Array[(String, String)]) -> TestDocHarness {
+  let ks : Array[String] = []
+  let texts : collections::OrderedMap[String, signals::Signal[String]] = collections::ordered_map_new()
+  for pair in initial {
+    let (k, v) = pair
+    ks.push(k)
+    texts.set(k, signals::signal(v))
+  }
+  TestDocHarness::{
+    keys: signals::signal(ks),
+    texts,
+    sel: signals::signal(if ks.is_empty() { Option::None } else { Some(DocSelection::caret(ks[0], 0)) }),
+    inserts: [],
+    deletes: [],
+    splits: signals::ref_new(0),
+    pastes: [],
+    reveals: [],
+    focuses: [],
+    keys_seen: [],
+  }
+}
+
+fn TestDocHarness::text_of(self : TestDocHarness, k : String) -> String {
+  match self.texts.get(k) {
+    Some(s) => s.get()
+    Option::None => ""
+  }
+}
+
+fn TestDocHarness::set_text(self : TestDocHarness, k : String, v : String) -> Unit {
+  match self.texts.get(k) {
+    Some(s) => s.set(v)
+    Option::None => self.texts.set(k, signals::signal(v))
+  }
+}
+
+fn TestDocHarness::make_model(
+  self : TestDocHarness,
+  copy_text? : (DocSelection) -> (String, String),
+  on_key? : (Int, Int) -> Bool,
+) -> DocModel {
+  DocModel::new(
+    block_keys=fn() { self.keys.get() },
+    block_text=fn(k) { self.text_of(k) },
+    selection=fn() { self.sel.get() },
+    on_select=fn(s) { self.sel.set(Some(s)) },
+    on_insert=fn(s) {
+      self.inserts.push(s)
+      match self.sel.untracked() {
+        Some(cur) => {
+          let k = cur.focus.block
+          let old = self.text_of(k)
+          let n = utf16::len(old)
+          if cur.anchor.block == k {
+            let p0 = doc_clamp_int(cur.anchor.offset, 0, n)
+            let p1 = doc_clamp_int(cur.focus.offset, 0, n)
+            let lo = if p0 <= p1 { p0 } else { p1 }
+            let hi = if p0 <= p1 { p1 } else { p0 }
+            self.set_text(k, sub(old, 0, lo) + s + sub(old, hi, n))
+            self.sel.set(Some(DocSelection::caret(k, lo + utf16::len(s))))
+          } else {
+            let off = doc_clamp_int(cur.focus.offset, 0, n)
+            self.set_text(k, sub(old, 0, off) + s + sub(old, off, n))
+            self.sel.set(Some(DocSelection::caret(k, off + utf16::len(s))))
+          }
+        }
+        Option::None => ()
+      }
+    },
+    on_delete=fn(dk) { self.deletes.push(dk) },
+    on_split=fn() { self.splits.v = self.splits.v + 1 },
+    on_paste=fn(plain, html, files) { self.pastes.push((plain, html, files.length())) },
+    copy_text?=copy_text,
+    on_key?=on_key,
+    on_reveal=fn(k) { self.reveals.push(k) },
+    on_focus=fn(on) { self.focuses.push(on) },
+  )
+}
+
+test "doc_surface_single_focus_single_ime_and_blur_rules" {
+  let h = TestDocHarness::new([("b0", "Hello world"), ("b1", "Second paragraph"), ("a0", ""), ("b2", "Third line here")])
+  let ds = DocSurface::new(h.make_model())
+  let toolbar_clicks = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((16.0, 16.0, 16.0, 16.0)).gap(12.0)
+      // Sibling toolbar button outside DocSurface
+      root.box(fn(tb : view::View) -> Unit {
+        tb.width(Some(80.0)).height(Some(28.0)).says(Some(view::said(.Button, label="Bold"))).on_press(fn() { toolbar_clicks.v = toolbar_clicks.v + 1 }) |> ignore
+      })
+      // Document surface container
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds, label=fn() { "Editor" }) |> ignore
+        doc.gap(8.0)
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b1", fn() { h.text_of("b1") }) |> ignore })
+        doc.box(fn(a : view::View) -> Unit {
+          a.height(Some(16.0))
+          doc_atom(a, ds, "a0") |> ignore
+        })
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b2", fn() { h.text_of("b2") }) |> ignore })
+      })
+    },
+    w=420.0,
+    h=400.0,
+  )
+  t.draw()
+
+  debug_assert(!ds.focused(), "initially unfocused")
+  debug_assert(!t.fake.ime_active, "IME initially inactive")
+
+  // 1. Click block 0 -> single focus + single IME session started
+  let (b0x, b0y, _, b0h) = collections::opt_unwrap(ds.block_rect("b0"))
+  t.tap(b0x + 20.0, b0y + b0h / 2.0)
+  debug_assert(ds.focused(), "DocSurface focused after clicking b0")
+  debug_assert(field_has_focus(), "field_has_focus() true while DocSurface focused")
+  debug_assert(h.focuses == [true], "on_focus(true) fired once, got \{h.focuses.length()}")
+  debug_assert(t.fake.ime_active, "host IME active")
+  let sess0 = t.fake.dev.ime_field_session
+  debug_assert(sess0 > 0, "positive IME session started, got \{sess0}")
+  let ime_y0 = t.fake.ime_rect.1
+
+  // 2. Click block 2 -> STILL focused, NO blur/refocus, SAME IME session, caret rect moved down
+  let (b2x, b2y, _, b2h) = collections::opt_unwrap(ds.block_rect("b2"))
+  t.tap(b2x + 20.0, b2y + b2h / 2.0)
+  debug_assert(ds.focused(), "DocSurface stays focused moving b0 -> b2")
+  debug_assert(h.focuses == [true], "no spurious blur/refocus across blocks, got \{h.focuses.length()}")
+  debug_assert(t.fake.ime_active, "IME stays active across blocks")
+  debug_assert(t.fake.dev.ime_field_session == sess0, "single IME session preserved across blocks: \{t.fake.dev.ime_field_session} vs \{sess0}")
+  debug_assert(t.fake.ime_rect.1 > ime_y0 + 20.0, "IME caret rect moved to b2: \{t.fake.ime_rect.1} vs \{ime_y0}")
+
+  // 3. Click sibling toolbar button -> fires press AND preserves DocSurface focus
+  t.tap(40.0, 28.0)
+  debug_assert(toolbar_clicks.v == 1, "toolbar button clicked")
+  debug_assert(ds.focused(), "toolbar press preserves DocSurface focus")
+  debug_assert(t.fake.ime_active, "IME remains active after toolbar press")
+
+  // 4. Click blank canvas outside DocSurface -> desktop Mouse blurs cleanly & disables IME
+  t.tap(390.0, 380.0)
+  debug_assert(!ds.focused(), "blank canvas click blurs DocSurface")
+  debug_assert(!t.fake.ime_active, "host IME disabled on blur")
+  debug_assert(h.focuses == [true, false], "on_focus(false) fired on blur")
+
+  t.dispose()
+}
+
+test "doc_surface_cross_block_drag_shift_click_double_triple_click_and_atom" {
+  let h = TestDocHarness::new([("b0", "alpha beta gamma"), ("b1", "delta epsilon"), ("a0", ""), ("b2", "zeta eta theta")])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((16.0, 16.0, 16.0, 16.0))
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.gap(8.0)
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b1", fn() { h.text_of("b1") }) |> ignore })
+        doc.box(fn(a : view::View) -> Unit {
+          a.height(Some(14.0))
+          doc_atom(a, ds, "a0") |> ignore
+        })
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b2", fn() { h.text_of("b2") }) |> ignore })
+      })
+    },
+    w=420.0,
+    h=360.0,
+  )
+  t.draw()
+
+  // 1. Cross-block mouse drag from b0 across b1 and a0 into b2
+  let (b0x, b0y, _, b0h) = collections::opt_unwrap(ds.block_rect("b0"))
+  let (b2x, b2y, _, b2h) = collections::opt_unwrap(ds.block_rect("b2"))
+  t.drag(b0x + 12.0, b0y + b0h / 2.0, b2x + 35.0, b2y + b2h / 2.0, steps=6)
+  let s1 = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(s1.anchor.block == "b0" && s1.focus.block == "b2", "cross-block drag selected b0..b2, got \{s1.anchor.block}..\{s1.focus.block}")
+  debug_assert(!s1.is_collapsed(), "cross-block drag is non-collapsed")
+
+  // 2. Shift+Click back onto b1 extends from anchor b0 to b1
+  let (b1x, b1y, _, b1h) = collections::opt_unwrap(ds.block_rect("b1"))
+  t.hold_mods(mod_shift)
+  on_pointer(0, b1x + 24.0, b1y + b1h / 2.0, 0)
+  on_pointer(2, b1x + 24.0, b1y + b1h / 2.0, 0)
+  t.hold_mods(0)
+  t.draw()
+  let s2 = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(s2.anchor == s1.anchor && s2.focus.block == "b1", "Shift+Click preserves anchor b0 and moves focus to b1")
+
+  // 3. Double-click on "beta" in b0 selects word "beta" (6..10), and dragging to b1 extends by whole word
+  t.fake.time = t.fake.time + 1000.0
+  let beta_x = b0x + 58.0
+  let beta_y = b0y + b0h / 2.0
+  on_pointer(0, beta_x, beta_y, 0)
+  on_pointer(2, beta_x, beta_y, 0)
+  t.fake.time = t.fake.time + 80.0
+  on_pointer(0, beta_x, beta_y, 0)
+  t.draw()
+  let s_dbl = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(s_dbl.anchor.block == "b0" && s_dbl.focus.block == "b0" && s_dbl.focus.offset > s_dbl.anchor.offset, "double-click selects a word")
+  // Drag while holding 2nd click down to b1 -> extends whole word in b1
+  on_pointer(1, b1x + 15.0, b1y + b1h / 2.0, 0)
+  on_pointer(2, b1x + 15.0, b1y + b1h / 2.0, 0)
+  t.draw()
+  let s_dbl_drag = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(s_dbl_drag.anchor.block == "b0" && s_dbl_drag.focus.block == "b1" && s_dbl_drag.focus.offset == 5, "word-drag selects through end of 'delta' (5), got \{s_dbl_drag.focus.offset}")
+
+  // 4. Triple-click on b0 selects entire b0 (0..16)
+  t.fake.time = t.fake.time + 1000.0
+  on_pointer(0, b0x + 12.0, b0y + b0h / 2.0, 0)
+  on_pointer(2, b0x + 12.0, b0y + b0h / 2.0, 0)
+  t.fake.time = t.fake.time + 60.0
+  on_pointer(0, b0x + 12.0, b0y + b0h / 2.0, 0)
+  on_pointer(2, b0x + 12.0, b0y + b0h / 2.0, 0)
+  t.fake.time = t.fake.time + 60.0
+  on_pointer(0, b0x + 12.0, b0y + b0h / 2.0, 0)
+  on_pointer(2, b0x + 12.0, b0y + b0h / 2.0, 0)
+  t.draw()
+  let s_tri = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(s_tri == DocSelection::range(DocPos::new("b0", 0), DocPos::new("b0", 16)), "triple-click selects entire block b0")
+
+  // 5. Clicking atomic block a0 selects (a0, 0)..(a0, 1) and Backspace emits DocDelete::Selection
+  t.fake.time = t.fake.time + 1000.0
+  let (ax, ay, aw, ah) = collections::opt_unwrap(ds.block_rect("a0"))
+  t.tap(ax + aw / 2.0, ay + ah / 2.0)
+  let s_atom = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(s_atom == DocSelection::range(DocPos::new("a0", 0), DocPos::new("a0", 1)), "clicking atom selects whole atom")
+  t.backspace()
+  debug_assert(h.deletes.length() == 1 && h.deletes[0] == DocDelete::Selection, "Backspace on selected atom emits DocDelete::Selection")
+
+  t.dispose()
+}
+
+test "doc_surface_keyboard_cross_block_arrows_and_pref_x" {
+  let h = TestDocHarness::new([
+    ("b0", "one two three four five six seven eight nine ten"),
+    ("b1", "second block with plenty of words here"),
+  ])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((10.0, 10.0, 10.0, 10.0))
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.width(Some(180.0)).gap(8.0)
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b1", fn() { h.text_of("b1") }) |> ignore })
+      })
+    },
+    w=220.0,
+    h=320.0,
+  )
+  t.draw()
+  ds.focus()
+  t.draw()
+
+  // Caret at end of b0 -> Right moves to ("b1", 0); Left moves back to ("b0", end)
+  let len0 = utf16::len(h.text_of("b0"))
+  h.sel.set(Some(DocSelection::caret("b0", len0)))
+  t.key(key_right)
+  debug_assert(h.sel.untracked() == Some(DocSelection::caret("b1", 0)), "Right at end of b0 enters b1:0")
+  t.key(key_left)
+  debug_assert(h.sel.untracked() == Some(DocSelection::caret("b0", len0)), "Left at start of b1 returns to b0:end")
+
+  // Shift+Right crosses into b1 keeping anchor at b0:len0
+  t.key(key_right, mods=mod_shift)
+  debug_assert(h.sel.untracked() == Some(DocSelection::range(DocPos::new("b0", len0), DocPos::new("b1", 0))), "Shift+Right extends across block boundary")
+
+  // Up/Down with pref_x: start mid-line on b0, step Down until reaching b1 first line with x > 0
+  h.sel.set(Some(DocSelection::caret("b0", 8)))
+  t.draw()
+  let start_x = collections::opt_unwrap(ds.caret_rect()).0
+  debug_assert(start_x > 30.0, "starting caret x > 30, got \{start_x}")
+  let mut steps = 0
+  while collections::opt_unwrap(h.sel.untracked()).focus.block == "b0" && steps < 10 {
+    t.key(key_down)
+    steps = steps + 1
+  }
+  let landed = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(landed.focus.block == "b1" && landed.focus.offset > 0, "Down crossed into b1 preserving pref_x (offset=\{landed.focus.offset})")
+  // Step Up once -> returns to last line of b0 preserving pref_x
+  t.key(key_up)
+  let back = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(back.focus.block == "b0" && back.focus.offset > 8, "Up returned to last line of b0 (offset=\{back.focus.offset})")
+
+  t.dispose()
+}
+
+test "doc_surface_editing_ime_clipboard_menu_and_on_key_once" {
+  let h = TestDocHarness::new([("b0", "Hello"), ("b1", "World")])
+  let custom_copied = signals::ref_new(0)
+  let ancestor_esc = signals::ref_new(0)
+  let model = h.make_model(
+    copy_text=fn(sel) {
+      custom_copied.v = custom_copied.v + 1
+      ("MD:\{sel.anchor.block}:\{sel.focus.block}", "<p>MD</p>")
+    },
+    on_key=fn(code, mods) {
+      h.keys_seen.push((code, mods))
+      // Intercept Cmd+B and Tab; leave Escape unhandled to test single-dispatch & bubbling
+      (code == key_of_char('b') && (mods & mod_cmd) != 0) || code == key_tab
+    },
+  )
+  let ds = DocSurface::new(model)
+  let menus : Array[(Int, Int)] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((12.0, 12.0, 12.0, 12.0))
+      root.on_key(fn(e) {
+        if e.code == key_escape {
+          ancestor_esc.v = ancestor_esc.v + 1
+          true
+        } else {
+          false
+        }
+      })
+      |> ignore
+      on_field_menu(root, fn(id, _x, _y, can) { menus.push((id, can)) })
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.gap(8.0)
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b1", fn() { h.text_of("b1") }) |> ignore })
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t.draw()
+  ds.focus()
+  t.draw()
+
+  // 1. on_key pre-hook intercepts Cmd+B & Tab cleanly (once each)
+  t.key(key_of_char('b'), mods=mod_cmd)
+  t.key(key_tab)
+  debug_assert(h.keys_seen.length() == 2, "Cmd+B and Tab each reached on_key once, got \{h.keys_seen.length()}")
+
+  // 2. Unhandled Escape calls on_key ONCE (no double-dispatch!) and bubbles to ancestor
+  t.key(key_escape)
+  debug_assert(h.keys_seen.length() == 3, "Escape reached on_key exactly once, got \{h.keys_seen.length()}")
+  debug_assert(ancestor_esc.v == 1, "Escape bubbled to ancestor on_key")
+
+  // 3. IME compose -> suppresses on_key -> commit -> on_insert
+  t.compose("nihao")
+  debug_assert(ds.is_composing() && ds.marked_text() == "nihao", "IME marked text active")
+  on_text(2, "", 0, 0)
+  t.draw()
+  debug_assert(!ds.is_composing() && ds.marked_text() == "", "IME composition committed")
+  let b0t = h.text_of("b0")
+  debug_assert(b0t == "nihaoHello", "IME committed into b0, got \{b0t}")
+
+  // 4. Enter -> on_split; Shift+Enter -> soft newline on_insert("\n")
+  t.enter()
+  debug_assert(h.splits.v == 1, "Enter invoked on_split")
+  t.key(key_enter, mods=mod_shift)
+  debug_assert(h.inserts[h.inserts.length() - 1] == "\n", "Shift+Enter inserts soft newline by default")
+
+  // 5. Cmd+A -> selects whole doc -> Cmd+C invokes copy_text -> Cmd+X copies & deletes Selection
+  t.key(key_of_char('a'), mods=mod_cmd)
+  debug_assert(h.sel.untracked() == Some(DocSelection::range(DocPos::new("b0", 0), DocPos::new("b1", 5))), "Cmd+A selects entire document")
+  t.key(key_of_char('c'), mods=mod_cmd)
+  debug_assert(custom_copied.v == 1 && t.fake.clipboard == "MD:b0:b1", "Cmd+C used custom copy_text, got \{t.fake.clipboard}")
+  t.key(key_of_char('x'), mods=mod_cmd)
+  debug_assert(custom_copied.v == 2 && h.deletes.length() == 1 && h.deletes[0] == DocDelete::Selection, "Cmd+X copied and deleted selection")
+
+  // 6. Native paste (Tester::paste) and Web multi-line kind=0 paste both route to on_paste
+  t.paste("p1\np2")
+  t.type_text("web1\nweb2")
+  debug_assert(h.pastes.length() == 2, "both native and Web multi-line paste routed to on_paste, got \{h.pastes.length()}")
+  debug_assert(h.pastes[0].0 == "p1\np2" && h.pastes[1].0 == "web1\nweb2", "paste payloads intact")
+
+  // 7. Right-click context menu fires on_field_menu & field_edit_now executes Copy
+  let (b0x, b0y, _, b0h) = collections::opt_unwrap(ds.block_rect("b0"))
+  t.right_click(b0x + 10.0, b0y + b0h / 2.0)
+  debug_assert(menus.length() == 1, "right-click opened field menu")
+  let (menu_id, can) = menus[0]
+  debug_assert((can & hostapi::text_menu_copy) != 0 && (can & hostapi::text_menu_paste) != 0, "menu can flags include copy & paste")
+  field_edit_now(menu_id, hostapi::text_menu_copy)
+  debug_assert(custom_copied.v == 3, "field_edit_now Copy executed on DocSurface")
+
+  t.dispose()
+}
+
+test "doc_surface_virtualization_offscreen_unmount_keeps_ime_and_reveals" {
+  let h = TestDocHarness::new([("b0", "Top block"), ("b1", "Bottom block")])
+  let show_b0 = signals::signal(true)
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((12.0, 12.0, 12.0, 12.0))
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.gap(8.0)
+        doc.show(fn() { show_b0.get() }, fn(s : view::View) -> Unit {
+          s.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore }) |> ignore
+        })
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b1", fn() { h.text_of("b1") }) |> ignore })
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t.draw()
+  ds.focus()
+  t.draw()
+  let sess = t.fake.dev.ime_field_session
+  debug_assert(ds.focused() && t.fake.ime_active && sess > 0, "focused with active IME on b0")
+
+  // Unmount b0 (simulating scrolls_window virtualizing active block offscreen)
+  show_b0.set(false)
+  t.draw()
+  debug_assert(ds.block_rect("b0") is Option::None, "b0 unmounted")
+  debug_assert(ds.focused(), "DocSurface stays focused when active block unmounts")
+  debug_assert(t.fake.ime_active && t.fake.dev.ime_field_session == sess, "single IME session stays alive while active block is offscreen")
+
+  // Typing while active block is unmounted triggers on_reveal("b0") and on_insert("X")
+  t.type_text("X")
+  debug_assert(h.reveals == ["b0"], "on_reveal('b0') invoked when editing unmounted block")
+  debug_assert(h.text_of("b0") == "XTop block", "typed text inserted into offscreen block")
+
+  // Remounting b0 restores caret_rect and updates host IME immediately
+  show_b0.set(true)
+  t.draw()
+  debug_assert(ds.caret_rect() is Some(_), "caret_rect restored on remount")
+  debug_assert(t.fake.dev.ime_field_session == sess, "same IME session kept across unmount & remount")
+
+  t.dispose()
+}
+
+test "doc_surface_sets_runs_placeholder_paint_cache_and_zero_relayout_on_caret_move" {
+  let h = TestDocHarness::new([("b0", "Active block"), ("b1", "Styled bold block"), ("b2", "")])
+  let ds = DocSurface::new(h.make_model())
+  let b1_node_ref : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((12.0, 12.0, 12.0, 12.0))
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.gap(8.0)
+        doc.box(fn(b : view::View) -> Unit {
+          doc_block(
+            b,
+            ds,
+            "b0",
+            fn() { h.text_of("b0") },
+            sets=fn() { [WordsSet::{ from: 0, to: 6, weight: 700, style: 0, color: 0x2266CCFFL, ground: 0xEEF4FFFFL, strike: false, leads: false }] },
+          )
+          |> ignore
+        })
+        doc.box(fn(b : view::View) -> Unit {
+          b1_node_ref.push(b.id())
+          doc_block(
+            b,
+            ds,
+            "b1",
+            fn() { h.text_of("b1") },
+            runs=fn() {
+              [
+                text::plain("Styled "),
+                text::Run::{ ..text::plain("bold"), weight: 700, color: 0xCC2244FFL },
+                text::plain(" block"),
+              ]
+            },
+          )
+          |> ignore
+        })
+        doc.box(fn(b : view::View) -> Unit {
+          doc_block(b, ds, "b2", fn() { h.text_of("b2") }, placeholder=fn() { "Type something..." }) |> ignore
+        })
+      })
+    },
+    w=420.0,
+    h=320.0,
+  )
+  t.draw()
+  ds.focus()
+  t.draw()
+
+  // b1 is unfocused/unselected -> must populate paint_cache
+  let b1_blk = collections::opt_unwrap(tree_doc_blocks.get(b1_node_ref[0]))
+  debug_assert(b1_blk.paint_cache is Some(_), "unselected block b1 populates DocBlockPaintCache")
+  let rev_before = b1_blk.measured_rev
+
+  // Move caret inside b0 multiple times -> b1 must NOT re-measure (0 relayout) and keeps its paint_cache
+  t.key(key_right)
+  t.key(key_right)
+  t.key(key_left)
+  debug_assert(b1_blk.measured_rev == rev_before, "caret movement in b0 must not re-measure b1: \{b1_blk.measured_rev} vs \{rev_before}")
+  debug_assert(b1_blk.paint_cache is Some(_), "b1 keeps paint_cache across caret moves in b0")
+
+  t.dispose()
+}
+
+test "doc_surface_read_only_and_default_copy_join" {
+  let h = TestDocHarness::new([("b0", "First line"), ("b1", "Second line")])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((12.0, 12.0, 12.0, 12.0))
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds, read_only=fn() { true }) |> ignore
+        doc.gap(8.0)
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b1", fn() { h.text_of("b1") }) |> ignore })
+      })
+    },
+    w=400.0,
+    h=260.0,
+  )
+  t.draw()
+  ds.focus()
+  t.draw()
+
+  // Read-only blocks mutations
+  t.type_text("abc")
+  t.enter()
+  t.backspace()
+  t.paste("xyz")
+  debug_assert(h.inserts.is_empty() && h.deletes.is_empty() && h.splits.v == 0 && h.pastes.is_empty(), "read_only blocks all mutations")
+
+  // Read-only still allows Select All + Copy with default newline join
+  t.key(key_of_char('a'), mods=mod_cmd)
+  t.key(key_of_char('c'), mods=mod_cmd)
+  debug_assert(t.fake.clipboard == "First line\nSecond line", "default copy joins blocks with newline, got \{t.fake.clipboard}")
+
+  t.dispose()
+}
+
+test "doc_surface_10k_keys_windowed_and_drag_edge_autoscroll" {
+  // 10k-key document with 25 mounted blocks inside a scrolling column
+  let all_keys : Array[String] = []
+  let mounted : Array[(String, String)] = []
+  for i in 0..<10000 {
+    all_keys.push("k\{i}")
+    if i < 25 {
+      mounted.push(("k\{i}", "Paragraph line number \{i} with text"))
+    }
+  }
+  let texts : collections::OrderedMap[String, String] = collections::ordered_map_new()
+  for p in mounted {
+    texts.set(p.0, p.1)
+  }
+  let sel = signals::signal(Some(DocSelection::caret("k0", 0)))
+  let model = DocModel::new(
+    block_keys=fn() { all_keys },
+    block_text=fn(k) { texts.get(k).unwrap_or("") },
+    selection=fn() { sel.get() },
+    on_select=fn(s) { sel.set(Some(s)) },
+    on_insert=fn(_) { () },
+    on_delete=fn(_) { () },
+    on_split=fn() { () },
+    on_paste=fn(_, _, _) { () },
+  )
+  let ds = DocSurface::new(model)
+  let sc = view::Scroll::new()
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.scrolls(sc, fn(inner : view::View) -> Unit {
+        inner.box(fn(doc : view::View) -> Unit {
+          doc_surface(doc, ds) |> ignore
+          doc.padding((12.0, 12.0, 12.0, 12.0)).gap(8.0)
+          for p in mounted {
+            let k = p.0
+            doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, k, fn() { texts.get(k).unwrap_or("") }) |> ignore }) |> ignore
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=360.0,
+    h=160.0,
+  )
+  t.draw()
+
+  // Drag from k0 down past bottom of 160pt viewport and hold across frames -> edge auto-scroll advances sc.at
+  let (x0, y0, _, h0) = collections::opt_unwrap(ds.block_rect("k0"))
+  on_pointer(0, x0 + 10.0, y0 + h0 / 2.0, 0)
+  on_pointer(1, x0 + 10.0, 190.0, 0)
+  for _ in 0..<12 {
+    t.frame(ms=32.0)
+  }
+  on_pointer(2, x0 + 10.0, 190.0, 0)
+  t.draw()
+  let scrolled = sc.at(collections::opt_unwrap(view_app.v))
+  debug_assert(scrolled > 20.0, "drag past bottom edge auto-scrolled column, offset=\{scrolled}")
+  let final_sel = collections::opt_unwrap(sel.untracked())
+  debug_assert(final_sel.anchor.block == "k0", "anchor stayed on k0")
+  // Verify the focus landed on a real block near y=190 (NOT stale offscreen k0/k1)
+  let (_, fy, _, fh) = collections::opt_unwrap(ds.block_rect(final_sel.focus.block))
+  debug_assert(final_sel.focus.block != "k0" && final_sel.focus.block != "k1" && fy + fh >= 140.0, "selection extended into live scrolled block \{final_sel.focus.block} at y=\{fy}..\{fy + fh}")
+
+  t.dispose()
+}
+
+test "doc_surface_scroll_live_rects_and_click_after_scroll" {
+  // P0 #1: After scrolling a long document, block_rect() and hit-testing must use live tree layout rects
+  // (never stale paint-time coordinates from blocks clipped offscreen).
+  let pairs : Array[(String, String)] = []
+  for i in 0..<30 {
+    pairs.push(("k\{i}", "Paragraph number \{i} here"))
+  }
+  let h = TestDocHarness::new(pairs)
+  let ds = DocSurface::new(h.make_model())
+  let sc = view::Scroll::new()
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.scrolls(sc, fn(inner : view::View) -> Unit {
+        inner.box(fn(doc : view::View) -> Unit {
+          doc_surface(doc, ds) |> ignore
+          doc.padding((12.0, 12.0, 12.0, 12.0)).gap(8.0)
+          for p in pairs {
+            let k = p.0
+            doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, k, fn() { h.text_of(k) }) |> ignore }) |> ignore
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t.draw()
+  let (x1, y1, _, h1) = collections::opt_unwrap(ds.block_rect("k1"))
+  t.wheel(100.0, 100.0, 400.0)
+  for _ in 0..<5 {
+    t.frame(ms=16.0)
+  }
+  let at = sc.at(collections::opt_unwrap(view_app.v))
+  debug_assert(at > 300.0, "wheel scrolled document, offset=\{at}")
+  let (_, y1_after, _, _) = collections::opt_unwrap(ds.block_rect("k1"))
+  debug_assert((y1_after - (y1 - at)).abs() < 1.0, "offscreen k1 live rect moved by scroll: got \{y1_after}, expected \{y1 - at}")
+
+  // Click at old y1 position where a freshly scrolled block now lives -> must hit that visible block, NOT k1!
+  on_pointer(0, x1 + 20.0, y1 + h1 / 2.0, 0)
+  on_pointer(2, x1 + 20.0, y1 + h1 / 2.0, 0)
+  t.draw()
+  let clicked = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(clicked.focus.block != "k0" && clicked.focus.block != "k1", "click after scroll hit visible block, got \{clicked.focus.block}")
+  let (_, cy, _, ch) = collections::opt_unwrap(ds.block_rect(clicked.focus.block))
+  let click_y = y1 + h1 / 2.0
+  debug_assert(click_y >= cy && click_y <= cy + ch, "clicked block \{clicked.focus.block} rect [\{cy}, \{cy + ch}] contains click_y=\{click_y}")
+
+  // Drag across two currently-visible blocks after scrolling
+  let (vx, vy, _, vh) = collections::opt_unwrap(ds.block_rect(clicked.focus.block))
+  on_pointer(0, vx + 4.0, vy + vh / 2.0, 0)
+  on_pointer(1, vx + 60.0, vy + vh + 35.0, 0)
+  on_pointer(2, vx + 60.0, vy + vh + 35.0, 0)
+  t.draw()
+  let dragged = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(dragged.anchor.block == clicked.focus.block && dragged.focus.block != clicked.focus.block && dragged.focus.block != "k1", "drag after scroll selected visible blocks: \{dragged.anchor.block} -> \{dragged.focus.block}")
+  t.dispose()
+}
+
+test "doc_surface_touch_finger_scroll_tap_double_tap_and_long_press" {
+  // P0 #2: Under Pointing::Finger, dragging must scroll the enclosing scroller (not focus/select);
+  // tapping focuses & places caret; double-tapping selects word; long-press selects word & drags.
+  let pairs : Array[(String, String)] = []
+  for i in 0..<30 {
+    pairs.push(("k\{i}", "Paragraph number \{i} alpha beta"))
+  }
+  let h = TestDocHarness::new(pairs)
+  let ds = DocSurface::new(h.make_model())
+  let sc = view::Scroll::new()
+  let menus : Array[Int] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      on_field_menu(root, fn(id, _x, _y, _can) { menus.push(id) })
+      root.scrolls(sc, fn(inner : view::View) -> Unit {
+        inner.box(fn(doc : view::View) -> Unit {
+          doc_surface(doc, ds) |> ignore
+          doc.padding((12.0, 12.0, 12.0, 12.0)).gap(8.0)
+          for p in pairs {
+            let k = p.0
+            doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, k, fn() { h.text_of(k) }) |> ignore }) |> ignore
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=360.0,
+    h=300.0,
+    pointing=Pointing::Finger,
+  )
+  t.draw()
+
+  // 1. Finger drag 200pt -> scrolls cleanly, does NOT focus or select
+  t.drag(150.0, 260.0, 150.0, 60.0, steps=12)
+  for _ in 0..<30 {
+    t.frame(ms=100.0)
+  }
+  let at = sc.at(collections::opt_unwrap(view_app.v))
+  debug_assert(at > 150.0, "finger drag scrolled document, offset=\{at}")
+  debug_assert(!ds.focused() && !t.fake.ime_active, "finger scroll must not focus or open keyboard")
+  debug_assert(collections::opt_unwrap(h.sel.untracked()) == DocSelection::caret("k0", 0), "finger scroll must leave selection untouched")
+
+  // 2. Finger tap on a visible block (after momentum settles) -> focuses, opens IME, places caret on tapped block
+  let mut tap_k = ""
+  let mut tap_x = 0.0
+  let mut tap_y = 0.0
+  for p in pairs {
+    match ds.block_rect(p.0) {
+      Some((bx, by, _, bh)) if by >= 20.0 && by + bh <= 260.0 => {
+        tap_k = p.0
+        tap_x = bx + 36.0
+        tap_y = by + bh / 2.0
+        break
+      }
+      _ => ()
+    }
+  }
+  debug_assert(tap_k != "", "found visible block after finger scroll")
+  on_pointer(0, tap_x, tap_y, 0)
+  on_pointer(2, tap_x, tap_y, 0)
+  t.draw()
+  debug_assert(ds.focused() && t.fake.ime_active, "finger tap focused surface and opened IME")
+  let tapped_sel = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(tapped_sel.is_collapsed() && tapped_sel.focus.block == tap_k && tapped_sel.focus.offset > 0, "finger tap placed caret in \{tap_k}, got \{tapped_sel.focus.block}:\{tapped_sel.focus.offset}")
+
+  // 3. Second tap shortly after (double-tap) -> selects word
+  t.frame(ms=80.0)
+  on_pointer(0, tap_x, tap_y, 0)
+  on_pointer(2, tap_x, tap_y, 0)
+  t.draw()
+  let dt_sel = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(!dt_sel.is_collapsed() && dt_sel.anchor.block == tap_k && dt_sel.focus.block == tap_k, "finger double-tap selected word in \{tap_k}")
+
+  // 4. Long-press starting from a strictly collapsed caret on a DIFFERENT block (k0:0) ->
+  // must focus, select the word in tap_k (non-collapsed word range, NOT stolen by on_menu!),
+  // allow word-drag while held (0 menus while dragging), and offer the edit menu upon release.
+  h.sel.set(Some(DocSelection::caret("k0", 0)))
+  ds.blur()
+  t.draw()
+  t.frame(ms=600.0)
+  let m0 = menus.length()
+  on_pointer(0, tap_x, tap_y, 0)
+  for _ in 0..<40 {
+    t.frame(ms=16.0)
+  }
+  debug_assert(ds.focused(), "finger long-press focused surface")
+  let lp_sel = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(!lp_sel.is_collapsed() && lp_sel.anchor.block == tap_k && lp_sel.focus.block == tap_k && lp_sel.focus.offset > lp_sel.anchor.offset, "finger long-press from collapsed selected word in \{tap_k}, got \{lp_sel.anchor.block}:\{lp_sel.anchor.offset}..\{lp_sel.focus.block}:\{lp_sel.focus.offset}")
+  debug_assert(menus.length() == m0, "no context menu pops while finger still held for word-drag")
+  // Drag right across next word -> extends word selection
+  on_pointer(1, tap_x + 70.0, tap_y, 0)
+  t.draw()
+  let lp_drag = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(lp_drag.focus.offset > lp_sel.focus.offset, "long-press word-drag extended selection: \{lp_sel.focus.offset} -> \{lp_drag.focus.offset}")
+  on_pointer(2, tap_x + 70.0, tap_y, 0)
+  t.draw()
+  debug_assert(menus.length() == m0 + 1, "releasing long-press word-drag offered editing menu once, got \{menus.length() - m0}")
+
+  t.dispose()
+}
+
+test "doc_surface_focus_before_mount_and_deferred_in_use" {
+  // P1 #3: focus() called before mount (e.g. new document auto-focus) and focus() while in_use(false)
+  // must both take effect automatically once wired/usable.
+  let h = TestDocHarness::new([("b0", "New document")])
+  let ds = DocSurface::new(h.make_model())
+  ds.focus()
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore }) |> ignore
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t.draw()
+  debug_assert(ds.focused() && t.fake.ime_active, "focus() called before mount took effect on first frame")
+  t.dispose()
+
+  // Also verify in_use(false) -> in_use(true) transition
+  let active = signals::signal(false)
+  let h2 = TestDocHarness::new([("b0", "Deferred")])
+  let ds2 = DocSurface::new(h2.make_model())
+  let t2 = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(wrap : view::View) -> Unit {
+        wrap.in_use(view::Live::By(fn() { active.get() }))
+        wrap.box(fn(doc : view::View) -> Unit {
+          doc_surface(doc, ds2) |> ignore
+          doc.box(fn(b : view::View) -> Unit { doc_block(b, ds2, "b0", fn() { h2.text_of("b0") }) |> ignore }) |> ignore
+        })
+        |> ignore
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t2.draw()
+  ds2.focus()
+  t2.draw()
+  debug_assert(!ds2.focused(), "cannot focus while in_use(false)")
+  active.set(true)
+  t2.draw()
+  debug_assert(ds2.focused() && t2.fake.ime_active, "queued focus() took effect once in_use became true")
+  t2.dispose()
+}
+
+test "doc_surface_android_delete_around_newline_model_changed_and_a11y_set_text" {
+  // P1 #4 (surrogate delete_around), P1 #5 (SetText focus-block scope), P2 #9 (kind=0 "\n" -> on_split & model_changed)
+  let h = TestDocHarness::new([("k0", "First block"), ("k1", "Second block"), ("k2", "Third block")])
+  h.sel.set(Some(DocSelection::caret("k1", 6)))
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        for k in ["k0", "k1", "k2"] {
+          let kk = k
+          doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, kk, fn() { h.text_of(kk) }) |> ignore }) |> ignore
+        }
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t.draw()
+  ds.focus()
+  t.draw()
+
+  // 1. Android deleteSurroundingText(2, 0) for surrogate-pair emoji -> single BackwardChar (NOT 2!)
+  on_text(text_delete_around, "", 2, 0)
+  t.draw()
+  debug_assert(h.deletes.length() == 1 && h.deletes[0] == DocDelete::BackwardChar, "delete_around(2,0) emitted single BackwardChar, got \{h.deletes.length()}")
+
+  // 2. Android IME committing lone "\n" via kind=0 -> on_split (NOT on_paste!)
+  on_text(0, "\n", 0, 0)
+  t.draw()
+  debug_assert(h.splits.v == 1 && h.pastes.is_empty(), "kind=0 lone newline routed to on_split, splits=\{h.splits.v} pastes=\{h.pastes.length()}")
+
+  // 3. A11y SetText replaces ONLY focus block (k1), preserving k0 and k2 intact
+  h.sel.set(Some(DocSelection::caret("k1", 2)))
+  t.draw()
+  let sid = collections::opt_unwrap(ds.surface_node)
+  doc_surface_asked(sid, .SetText("Updated second")) |> ignore
+  t.draw()
+  debug_assert(h.text_of("k0") == "First block", "SetText preserved k0: \{h.text_of("k0")}")
+  debug_assert(h.text_of("k1") == "Updated second", "SetText updated k1: \{h.text_of("k1")}")
+  debug_assert(h.text_of("k2") == "Third block", "SetText preserved k2: \{h.text_of("k2")}")
+
+  // 4. model_changed() advances app_edit_rev & notifies IME
+  let rev_before = ds.app_edit_rev
+  let ime_before = t.fake.ime_told
+  ds.model_changed()
+  t.draw()
+  debug_assert(ds.app_edit_rev > rev_before && t.fake.ime_told > ime_before, "model_changed() synced IME: rev \{rev_before}->\{ds.app_edit_rev}, ime_told \{ime_before}->\{t.fake.ime_told}")
+  t.dispose()
+}
+
+test "doc_surface_compose_per_block_measure_mid_compose_keys_and_scoped_keymap" {
+  // P1 #6 (composition only re-measures composing block, siblings keep paint_cache),
+  // P2 #8 (mid-composition Left/Backspace blocked + scoped In("Offers") keymap runs before DocSurface)
+  let pairs : Array[(String, String)] = []
+  for i in 0..<6 {
+    pairs.push(("k\{i}", "Paragraph number \{i} here"))
+  }
+  let h = TestDocHarness::new(pairs)
+  h.sel.set(Some(DocSelection::caret("k0", 5)))
+  let ds = DocSurface::new(h.make_model())
+  let offers_open = signals::signal(false)
+  let offers_down = signals::ref_new(0)
+  let offers_enter = signals::ref_new(0)
+  let km = view::Keymap::new([
+    view::Binding::{ keys: [view::Stroke::{ code: key_code_down, mods: 0 }], action: "offers.down", when: view::KeyWhen::In("Offers") },
+    view::Binding::{ keys: [view::Stroke::{ code: key_code_enter, mods: 0 }], action: "offers.take", when: view::KeyWhen::In("Offers") },
+  ])
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.keymap(km) |> ignore
+      root.box(fn(doc : view::View) -> Unit {
+        doc.key_context("Offers")
+          .on_action("offers.down", fn(_a : view::ActionAt) { offers_down.v = offers_down.v + 1; true }, can=fn() { offers_open.get() })
+          .on_action("offers.take", fn(_a : view::ActionAt) { offers_enter.v = offers_enter.v + 1; true }, can=fn() { offers_open.get() })
+          |> ignore
+        doc_surface(doc, ds) |> ignore
+        for p in pairs {
+          let kk = p.0
+          doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, kk, fn() { h.text_of(kk) }) |> ignore }) |> ignore
+        }
+      })
+      |> ignore
+    },
+    w=360.0,
+    h=400.0,
+  )
+  t.draw()
+  ds.focus()
+  t.draw()
+
+  let revs0 : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  tree_doc_blocks.each(fn(_, b) { revs0.set(b.key, b.measured_rev) })
+
+  // 1. 3 preedit updates in k0 -> ONLY k0 re-measures; k1..k5 keep measured_rev and paint_cache!
+  t.compose("n")
+  t.compose("ni")
+  t.compose("nih")
+  tree_doc_blocks.each(fn(_, b) {
+    let before = revs0.get(b.key).unwrap_or(0)
+    if b.key == "k0" {
+      debug_assert(b.measured_rev == before + 3, "composing block k0 re-measured 3 times: \{before} -> \{b.measured_rev}")
+    } else {
+      debug_assert(b.measured_rev == before, "sibling block \{b.key} must not re-measure on k0 compose: \{before} -> \{b.measured_rev}")
+      debug_assert(b.paint_cache is Some(_), "sibling block \{b.key} must keep paint_cache during k0 compose")
+    }
+  })
+
+  // 2. Mid-composition Left & Backspace must NOT move caret or delete committed text
+  t.key(key_left)
+  t.backspace()
+  let sel_mid = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(sel_mid == DocSelection::caret("k0", 5), "Left mid-compose did not move caret: \{sel_mid.focus.block}:\{sel_mid.focus.offset}")
+  debug_assert(h.deletes.is_empty() && ds.marked_text() == "nih", "Backspace mid-compose did not delete committed text")
+
+  // Cancel composition, then test scoped In("Offers") keymap priority over DocSurface Down/Enter
+  on_text(3, "", 0, 0)
+  t.draw()
+  offers_open.set(true)
+  t.draw()
+  t.key(key_code_down)
+  t.key(key_code_enter)
+  debug_assert(offers_down.v == 1 && offers_enter.v == 1 && h.splits.v == 0, "scoped In(Offers) took Down/Enter before DocSurface: down=\{offers_down.v} enter=\{offers_enter.v} splits=\{h.splits.v}")
+
+  // Close offers -> DocSurface receives Down/Enter normally
+  offers_open.set(false)
+  t.draw()
+  t.key(key_code_enter)
+  debug_assert(h.splits.v == 1, "after closing Offers, Enter splits DocSurface block")
+
+  t.dispose()
+}
+
+test "doc_surface_selection_paint_cost_and_right_click_and_columns" {
+  // P2 #7 (O(1) per-mounted-block selection paint cost on 10k keys),
+  // Nit #1 (right-click inside vs outside selection), Nit #2 (side-by-side column horizontal hit-test).
+  let all_keys : Array[String] = []
+  let texts : collections::OrderedMap[String, signals::Signal[String]] = collections::ordered_map_new()
+  let mounted : Array[String] = []
+  for i in 0..<10000 {
+    all_keys.push("k\{i}")
+    if i < 25 {
+      mounted.push("k\{i}")
+      texts.set("k\{i}", signals::signal("Paragraph \{i} text body"))
+    }
+  }
+  let calls = signals::ref_new(0)
+  let sel = signals::signal(Some(DocSelection::caret("k0", 0)))
+  let model = DocModel::new(
+    block_keys=fn() { calls.v = calls.v + 1; all_keys },
+    block_text=fn(k) { match texts.get(k) { Some(s) => s.get(); Option::None => "" } },
+    selection=fn() { sel.get() },
+    on_select=fn(s) { sel.set(Some(s)) },
+    on_insert=fn(_) { () },
+    on_delete=fn(_) { () },
+    on_split=fn() { () },
+    on_paste=fn(_, _, _) { () },
+  )
+  let ds = DocSurface::new(model)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.padding((12.0, 12.0, 12.0, 12.0)).gap(4.0)
+        for k in mounted {
+          let kk = k
+          doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, kk, fn() { collections::opt_unwrap(texts.get(kk)).get() }) |> ignore }) |> ignore
+        }
+      })
+    },
+    w=360.0,
+    h=900.0,
+  )
+  t.draw()
+  ds.focus()
+  t.draw()
+
+  // 1. Cross-block Cmd+A across 10k keys x 25 mounted blocks: O(1) w.r.t. mounted count (<= 6 calls, not 53!)
+  calls.v = 0
+  t.key(key_of_char('a'), mods=mod_cmd)
+  t.draw()
+  debug_assert(calls.v <= 6, "Cmd+A + paint must not scan block_keys per mounted block, got \{calls.v} calls")
+
+  // 2. Single-block Shift+Right: 0 block_keys() calls during paint
+  sel.set(Some(DocSelection::caret("k0", 0)))
+  t.draw()
+  calls.v = 0
+  t.key(key_right, mods=mod_shift)
+  t.draw()
+  debug_assert(calls.v <= 3, "single-block selection paint must avoid block_keys scans, got \{calls.v} calls")
+
+  // 3. Right-click inside selection preserves it; right-click outside moves caret
+  sel.set(Some(DocSelection::range(DocPos::new("k0", 0), DocPos::new("k1", 5))))
+  t.draw()
+  let (x0, y0, _, h0) = collections::opt_unwrap(ds.block_rect("k0"))
+  let (x3, y3, _, h3) = collections::opt_unwrap(ds.block_rect("k3"))
+  on_pointer(0, x0 + 10.0, y0 + h0 / 2.0, 2)
+  on_pointer(2, x0 + 10.0, y0 + h0 / 2.0, 2)
+  t.draw()
+  debug_assert(!collections::opt_unwrap(sel.untracked()).is_collapsed(), "right-click inside selection preserves selection")
+  on_pointer(0, x3 + 10.0, y3 + h3 / 2.0, 2)
+  on_pointer(2, x3 + 10.0, y3 + h3 / 2.0, 2)
+  t.draw()
+  let after_rc = collections::opt_unwrap(sel.untracked())
+  debug_assert(after_rc.is_collapsed() && after_rc.focus.block == "k3", "right-click outside selection moves caret to k3, got \{after_rc.focus.block}")
+  t.dispose()
+
+  // 4. Side-by-side 2-column horizontal hit-testing
+  let ch = TestDocHarness::new([("left", "Left column"), ("right", "Right column")])
+  let cds = DocSurface::new(ch.make_model())
+  let ct = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, cds) |> ignore
+        doc.box(fn(r : view::View) -> Unit {
+          r.row(true).gap(16.0)
+          r.box(fn(b : view::View) -> Unit { b.width(Some(180.0)); doc_block(b, cds, "left", fn() { ch.text_of("left") }) |> ignore }) |> ignore
+          r.box(fn(b : view::View) -> Unit { b.width(Some(180.0)); doc_block(b, cds, "right", fn() { ch.text_of("right") }) |> ignore }) |> ignore
+        })
+        |> ignore
+      })
+    },
+    w=400.0,
+    h=120.0,
+  )
+  ct.draw()
+  let (lx, ly, lw, lh) = collections::opt_unwrap(cds.block_rect("left"))
+  let (rx, ry, rw, rh) = collections::opt_unwrap(cds.block_rect("right"))
+  on_pointer(0, rx + 12.0, ry + rh / 2.0, 0)
+  on_pointer(2, rx + 12.0, ry + rh / 2.0, 0)
+  ct.draw()
+  let col_sel = collections::opt_unwrap(ch.sel.untracked())
+  debug_assert(col_sel.focus.block == "right", "clicking right column hit right block, got \{col_sel.focus.block} (left=\{lx},\{ly},\{lw},\{lh}; right=\{rx},\{ry},\{rw},\{rh})")
+  ct.dispose()
+}
+
+test "doc_surface_unmount_while_focused_blurs_and_disables_ime" {
+  let h = TestDocHarness::new([("b0", "Page content")])
+  let mounted = signals::signal(true)
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.show(fn() { mounted.get() }, fn(s : view::View) -> Unit {
+        s.box(fn(doc : view::View) -> Unit {
+          doc_surface(doc, ds) |> ignore
+          doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore }) |> ignore
+        })
+        |> ignore
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t.draw()
+  ds.focus()
+  t.draw()
+  debug_assert(ds.focused() && t.fake.ime_active, "focused with active IME before unmount")
+  mounted.set(false)
+  t.draw()
+  debug_assert(!ds.focused(), "unmounting focused DocSurface clears focused()")
+  debug_assert(!t.fake.ime_active, "unmounting focused DocSurface disables host IME")
+  debug_assert(h.focuses == [true, false], "on_focus(false) fired cleanly on unmount, got \{h.focuses.length()}")
+  t.dispose()
+}
+
+test "doc_surface_cmd_v_clipboard_files_and_png_paste" {
+  let h = TestDocHarness::new([("b0", "Body")])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore }) |> ignore
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t.draw()
+  ds.focus()
+  t.draw()
+
+  // Queue a clipboard read answer containing a pasted PNG image and press Cmd+V
+  let png_bytes = Bytes::new(4)
+  t.clipboard_gives_png(png_bytes)
+  t.key(key_of_char('v'), mods=mod_cmd)
+  t.draw()
+  debug_assert(h.pastes.length() == 1 && h.pastes[0].2 == 1, "Cmd+V with PNG delivered 1 file to on_paste, got \{h.pastes.length()}")
+
+  // Queue clipboard files and press Cmd+V
+  t.clipboard_gives_files([("a.txt", png_bytes), ("b.txt", png_bytes)])
+  t.key(key_of_char('v'), mods=mod_cmd)
+  t.draw()
+  debug_assert(h.pastes.length() == 2 && h.pastes[1].2 == 2, "Cmd+V with 2 files delivered 2 files to on_paste, got \{h.pastes.length()}")
+  t.dispose()
+}
+

@@ -1965,7 +1965,11 @@ fn Ctx::sync_ime_resync(self : Ctx) -> Unit {
       signals::end_batch()
       st.typed_told(old_text, old_a, old_b, FieldEditBy::Typed)
     }
-    _ => ()
+    _ =>
+    match doc_surface_for_said(self.typing_allowed()) {
+      Some(ds) => doc_surface_ime_resync(self, ds)
+      Option::None => ()
+    }
   }
   self.ime_sig = "-"
   match self.editors.get(self.typing_allowed()) {
@@ -2058,6 +2062,13 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
       h_set_ime(true, x, y, 1.0, h, "", 0, 0)
     }
     return
+  }
+  match doc_surface_for_said(focus) {
+    Some(ds) => {
+      doc_surface_sync_ime(self, focus, ds, next_ime_seq)
+      return
+    }
+    Option::None => ()
   }
   match self.editors.get(focus) {
     Some(st) =>
@@ -2959,14 +2970,18 @@ fn Ctx::sync_edit_can(self : Ctx) -> Unit {
     (if st.undos.length() > 0 && st.marked == "" { hostapi::text_menu_undo } else { 0 }) |
     (if st.redos.length() > 0 && st.marked == "" { hostapi::text_menu_redo } else { 0 })
     Option::None =>
-    pointer |
-    (if self.dev.catchers.contains(self.typing_allowed()) {
-      hostapi::text_menu_paste
-    } else if tree_select_all_can() {
-      hostapi::text_menu_select_all
-    } else {
-      0
-    })
+    match doc_surface_for_said(self.focus) {
+      Some(ds) => doc_surface_can(ds) | pointer
+      Option::None =>
+      pointer |
+      (if self.dev.catchers.contains(self.typing_allowed()) {
+        hostapi::text_menu_paste
+      } else if tree_select_all_can() {
+        hostapi::text_menu_select_all
+      } else {
+        0
+      })
+    }
   }
   if can == self.edit_can_told {
     return

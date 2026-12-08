@@ -24,6 +24,8 @@ fn tree_draws_overlay_at(at : Int, gen : Int) -> Bool {
   if tree_draw_fallback.v {
     // A shot temporarily hides the window's fields and native views.
     return tree_fields.contains_at(at, gen) ||
+      tree_doc_blocks.contains_at(at, gen) ||
+      tree_doc_atoms.contains_at(at, gen) ||
       tree_streams.contains_at(at, gen) ||
       tree_terminals.contains_at(at, gen) ||
       (!tree_natives.is_empty() && tree_natives.contains(view::NodeId::{ at, gen }))
@@ -112,6 +114,8 @@ fn tree_draw_clear() -> Unit {
 fn tree_draw_rebuild() -> Unit {
   tree_draw_clear()
   tree_fields.each(fn(id, _) { tree_draw_attach(id) })
+  tree_doc_blocks.each(fn(id, _) { tree_draw_attach(id) })
+  tree_doc_atoms.each(fn(id, _) { tree_draw_attach(id) })
   tree_streams.each(fn(id, _) { tree_draw_attach(id) })
   tree_terminals.each(fn(id, _) { tree_draw_attach(id) })
   for id in collections::ordered_map_keys_iter(tree_natives).collect() {

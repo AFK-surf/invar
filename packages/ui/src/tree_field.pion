@@ -135,9 +135,16 @@ fn view_words_found(d : view::Drawn) -> String {
   match tree_fields.get(d.id) {
     Some(tf) => (tf.hint)()
     Option::None =>
-    match tree_terminals.get(d.id) {
-      Some(tt) => tt.visible_text()
-      Option::None => view_words_set(d.words, d.words_look, d.words_breaks)
+    match tree_doc_blocks.get(d.id) {
+      Some(blk) => {
+        let t = (blk.text)()
+        if t != "" { t } else { (blk.placeholder)() }
+      }
+      Option::None =>
+      match tree_terminals.get(d.id) {
+        Some(tt) => tt.visible_text()
+        Option::None => view_words_set(d.words, d.words_look, d.words_breaks)
+      }
     }
   }
 }
@@ -753,7 +760,7 @@ pub fn field_has_focus() -> Bool {
   sync_ctx_focus_from_tree()
   hand.focus_id.get()
   let c = g()
-  c.focus != 0 && c.editors.contains(c.focus)
+  c.focus != 0 && (c.editors.contains(c.focus) || doc_surface_is_said(c.focus))
 }
 
 ///|
@@ -918,6 +925,9 @@ pub fn Field::open_menu(self : Field, x : Double, y : Double) -> Unit {
 /// frame's build): Paste reads the clipboard as ⌘V does (files, picture, or text); Cut, Copy and Select All act on the
 /// editor directly and repaint it.
 pub fn field_edit_now(id : Int, what : Int) -> Unit {
+  if doc_surface_edit_now(id, what) {
+    return
+  }
   let c = g()
   if what == hostapi::text_menu_paste {
     c.field_paste(id)
@@ -1576,6 +1586,9 @@ fn tree_fields_pasting(now : Double) -> Unit {
     match r.got() {
       Some(got) => {
         desk.pasting = None
+        if doc_surface_apply_clipboard(pid, got) {
+          return
+        }
         guard tree_said_ids.get(pid) is Some(id) && tree_fields.get(id) is Some(tf) else { return }
         match (tf.files, got.files, got.picture) {
           (Some(told), fs, _) if fs.length() >= 1 => told(fs)
