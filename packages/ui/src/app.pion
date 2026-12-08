@@ -928,6 +928,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   frame_failed_images.clear()
   cycle_looks_begin()
   dr.tops.clear()
+  dr.raised_tops.clear()
   c.segs_cut(0)
   text_runs.runs.clear()
   words_alpha.v = 1.0
@@ -997,7 +998,15 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       let saved_handed = view_paint_work.handed
       let saved_blocks = view_blocks_enabled.v
       let saved_spans = ride_spans.copy()
+      let saved_list_heads = list_heads.copy()
+      let saved_offsets_flat = offsets_flat.copy()
+      let saved_tops = dr.tops.copy()
+      let saved_raised_tops = dr.raised_tops.copy()
       ride_spans.clear()
+      list_heads.clear()
+      offsets_flat.clear()
+      dr.tops.clear()
+      dr.raised_tops.clear()
       in_frame_looks_hook.v = Option::None
       view_blocks_enabled.v = false
       let saved_dry = dry_run_glyphs.v
@@ -1009,6 +1018,14 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       dry_run_glyphs.v = saved_dry
       ride_spans.clear()
       for sp in saved_spans { ride_spans.push(sp) }
+      list_heads.clear()
+      for h in saved_list_heads { list_heads.push(h) }
+      offsets_flat.clear()
+      for ob in saved_offsets_flat { offsets_flat.push(ob) }
+      dr.tops.clear()
+      for tp in saved_tops { dr.tops.push(tp) }
+      dr.raised_tops.clear()
+      for rt in saved_raised_tops { dr.raised_tops.push(rt) }
       view_blocks_enabled.v = saved_blocks
       in_frame_looks_hook.v = Some(hook)
       view_paint_work.made = saved_made

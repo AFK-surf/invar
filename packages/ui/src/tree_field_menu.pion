@@ -51,7 +51,7 @@ pub fn field_menu_bar(v : view::View) -> view::View {
 /// Reads the focused text field's floating editing bar state reactively. Returns `None` when no field editing menu is
 /// open or while IME composition is active.
 pub fn field_menu_now() -> Option[FieldMenuNow] {
-  field_menu_now_said.v.get()
+  field_menu_now_said.get()
 }
 
 ///|
@@ -134,7 +134,7 @@ fn Ctx::field_menu_compute(self : Ctx) -> (Option[FieldMenuNow], Bool) {
 /// so the bar renders on the same frame with zero lag and never mutates signals at frame end).
 fn Ctx::sync_field_menu_now(self : Ctx) -> Unit {
   let (field_want, _) = self.field_menu_compute()
-  field_menu_now_said.v.set(field_want)
+  field_menu_now_said.set(field_want)
 }
 
 ///|

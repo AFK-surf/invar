@@ -1504,3 +1504,10 @@ fn init_invar_window_reactive_ctx() -> Bool {
 }
 
 let _invar_window_reactive_ctx_init : Bool = init_invar_window_reactive_ctx()
+
+/// Per-window floating text-field editing menu state backing `field_menu_now()`, isolated per
+/// logical window instance so cross-window reactive writes and dynamic mounts never leak menu state.
+let field_menu_now_said : WindowSlot[Option[FieldMenuNow]] = WindowSlot::new(
+  fn() { Option::None },
+  same=fn(a, b) { a == b },
+)

@@ -158,19 +158,27 @@ pub fn liquid_loupe_node(root : view::View, active : () -> Bool, target : () -> 
       )
     }
     l.reacts(fn() {
-      if active() {
-        target()
-      } else {
-        None
-      }
-    }, fn(r) {
+      let pt = if active() { target() } else { None }
+      (pt, ui::field_menu_now() is Some(_))
+    }, fn(st) {
+      let (r, menu_open) = st
       match r {
         Some(p) => {
           let (tx, ty) = goal(p)
           follow.chase(l, tx, ty)
           read.set(Some(p))
         }
-        None => follow.release(l)
+        None =>
+          if menu_open {
+            // Dismiss immediately when a text editing menu opens so a fading loupe never
+            // overlaps the floating Liquid Glass edit bar (Law 2: zero glass-on-glass).
+            if read.untracked() is Some(_) {
+              follow.dismiss()
+              read.set(Option::None)
+            }
+          } else if read.untracked() is Some(_) {
+            follow.release(l)
+          }
       }
     })
     l.show(at_once=true, fn() { read.get() is Some(_) && follow.active(l) }, fn(at) {
