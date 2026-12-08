@@ -174,7 +174,10 @@ c_sources = [
   "native/film_none.c",
 ]
 cc_flags = ["-O2", "-Icompat", "-Inative", "-Inative/webview2/1.0.4258.31/build/native/include"]
-flags = ["-mwindows"]
+# Use `/SUBSYSTEM:WINDOWS` without `/ENTRY:mainCRTStartup` (win_app.c provides
+# `WinMain` forwarding to `main` via `/ALTERNATENAME`, so standalone GUI EXEs
+# automatically use `WinMainCRTStartup` while `--emit-cdylib` DLLs keep `_DllMainCRTStartup`).
+flags = ["-Wl,/SUBSYSTEM:WINDOWS"]
 libs = ["d3d11", "dxgi", "d3dcompiler", "dwrite", "d2d1", "windowscodecs", "ole32", "oleaut32", "user32", "gdi32", "shell32", "dwmapi", "shlwapi", "ws2_32", "winhttp", "bcrypt", "webauthn", "uiautomationcore", "mfplat", "mfreadwrite", "mfuuid", "xinput"]
 
 [link.amd64_win]
