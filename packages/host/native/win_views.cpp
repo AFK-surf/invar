@@ -248,6 +248,7 @@ struct View {
   std::string html;    // a page's
   std::wstring start;  // a site's first path; a browser's first address
   std::wstring error;  // a browser's (kind 5): why its last page did not load (empty: none)
+  std::wstring icon;   // a browser's (kind 5): validated http(s) favicon URL from ICoreWebView2_15 (empty: none)
   // a browser's partition and the zones it leaves by (leave_zones); the profile it was given as it was opened and the
   // generation of its partition then (browser_gen_of: a partition dropped before its web view is made, it is made
   // in none); whether a person's gesture set off each main-frame navigation under way, by WebView2's NavigationId
@@ -273,6 +274,8 @@ struct View {
   };
   EventRegistrationToken perm_tok = {};
   bool perm_watched = false;
+  EventRegistrationToken fav_tok = {};
+  bool fav_watched = false;
   int media_ask_seq = 0;
   std::map<int, MediaAsk> media_asks;
   std::map<UINT64, bool> nav_gestures;
@@ -1016,7 +1019,10 @@ static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
     if (rule == 'l') leave_by(v, u.c_str(), gesture);
     if (!ok && have_nav) v->nav_gestures.erase(nav);
     if (!ok) vlog("view %d: browser navigation to a %s address stopped", v->vid, rule == 'f' ? "file" : "refused");
-    else v->error.clear();
+    else {
+      v->error.clear();
+      v->icon.clear();
+    }
   } else if (v->kind == 3) {
     ok = about || !path_of(u.c_str(), kSite).empty();
     bool quiet = _wcsnicmp(u.c_str(), L"data:", 5) == 0 || _wcsnicmp(u.c_str(), L"blob:", 5) == 0 ||
@@ -1174,6 +1180,19 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
     s->put_AreHostObjectsAllowed(FALSE);
     // the page's way to the app (mbuiHost.post), its own messages, nothing else of the app's; a browser's page none
     s->put_IsWebMessageEnabled(v->kind == 5 ? FALSE : TRUE);
+    if (v->kind == 5 && v->opts.user_agent_app[0]) {
+      ComPtr<ICoreWebView2Settings2> s2;
+      if (SUCCEEDED(s.As(&s2)) && s2) {
+        LPWSTR base_ua = NULL;
+        if (SUCCEEDED(s2->get_UserAgent(&base_ua)) && base_ua) {
+          std::wstring ua(base_ua);
+          CoTaskMemFree(base_ua);
+          if (!ua.empty()) ua += L' ';
+          ua += uri_wide(v->opts.user_agent_app);
+          s2->put_UserAgent(ua.c_str());
+        }
+      }
+    }
   }
   int vid = v->vid;
   EventRegistrationToken tok;
@@ -1405,6 +1424,34 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
       return;
     }
     v->perm_watched = true;
+    // Best-effort native favicon URI tracking (ICoreWebView2_15, validated strictly as http(s) <= 2048 bytes).
+    ComPtr<ICoreWebView2_15> w15;
+    if (SUCCEEDED(v->web.As(&w15)) && w15) {
+      if (SUCCEEDED(w15->add_FaviconChanged(
+              Callback<ICoreWebView2FaviconChangedEventHandler>(
+                  [vid](ICoreWebView2 *sender, IUnknown *) -> HRESULT {
+                    View *v = find(vid);
+                    if (!v || v->closed || v->kind != 5 || !sender) return S_OK;
+                    ComPtr<ICoreWebView2_15> s15;
+                    LPWSTR uri = NULL;
+                    std::wstring next;
+                    if (SUCCEEDED(sender->QueryInterface(IID_PPV_ARGS(&s15))) && s15 &&
+                        SUCCEEDED(s15->get_FaviconUri(&uri)) && uri && *uri) {
+                      std::string u = utf8(uri);
+                      if (u.size() <= 2048 && mb_download_url_ok(u.c_str())) next = uri;
+                    }
+                    CoTaskMemFree(uri);
+                    if (v->icon != next) {
+                      v->icon = std::move(next);
+                      mb_host_request_frame();
+                    }
+                    return S_OK;
+                  })
+                  .Get(),
+              &v->fav_tok))) {
+        v->fav_watched = true;
+      }
+    }
   }
   // has get_Uri, put_/get_NewWindow, put_/get_Handled, get_IsUserInitiated, GetDeferral and get_WindowFeatures, its
   // ...Args2 get_Name, its ...Args3 get_OriginalSourceFrameInfo: no method, no body. A form sent to a new window is
@@ -2238,6 +2285,11 @@ extern "C" void mb_host_view_close(int32_t vid) {
     v->web->remove_PermissionRequested(v->perm_tok);
     v->perm_watched = false;
   }
+  if (v->fav_watched && v->web) {
+    ComPtr<ICoreWebView2_15> w15;
+    if (SUCCEEDED(v->web.As(&w15)) && w15) w15->remove_FaviconChanged(v->fav_tok);
+    v->fav_watched = false;
+  }
   deny_pending_media(v, false);
   if (v->ctl) v->ctl->Close();
   // (a stream's layer taken off it first)
@@ -2637,6 +2689,8 @@ extern "C" moonbit_string_t mb_host_view_site_state(int32_t vid) {
   e += L",\"title\":";
   jstr(e, title.c_str());
   if (v->kind == 5) {
+    e += L",\"icon\":";
+    jstr(e, v->icon.c_str());
     e += L",\"error\":";
     jstr(e, v->error.c_str());
     // (in 0..1, none that is no number, in ten-thousandths: written as JSON has it whatever the locale's decimal

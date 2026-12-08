@@ -67,6 +67,7 @@ pub struct NativeView {
   priv mut can_forward : Bool
   priv mut loading : Bool
   priv mut title : String
+  priv mut icon : String
   priv mut error : String
   priv mut refused : String
   priv mut scale : Double
@@ -269,6 +270,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     can_forward: false,
     loading: (kind == 3 || kind == 5) && refused == "",
     title: "",
+    icon: "",
     error: "",
     refused: refused,
     scale: 1.0,
@@ -447,17 +449,24 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
 /// `media_gone`, where given, is called with each pending `ask` id withdrawn by the host (main-frame navigation commit,
 /// render-process termination, or Android `onPermissionRequestCanceled`) so the app can dismiss stale prompts; pending
 /// requests are also denied automatically when the view closes.
-pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, media_ask? : (Int, String, Bool, Array[String]) -> Unit, media_gone? : (Int) -> Unit, background? : Int64) -> NativeView {
+/// `user_agent_app`, where given (non-empty printable ASCII `0x20..0x7E`, at most 256 bytes, e.g.
+/// `"Version/18.4 Safari/605.1.15"`), appends that application identifier to the platform WebView's default User-Agent
+/// (Apple `applicationNameForUserAgent`, WebView2 `put_UserAgent`, WebKitGTK `webkit_settings_set_user_agent`,
+/// Android `WebSettings.setUserAgentString`). Invalid strings refuse the view with `page_error`.
+pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, media_ask? : (Int, String, Bool, Array[String]) -> Unit, media_gone? : (Int) -> Unit, background? : Int64, user_agent_app? : String) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let leave_gesture = match leave_gesture { Some(v) => v, None => fn(_, _) { } }
   let partition = match partition { Some(v) => v, None => "" }
   let leave_zones = match leave_zones { Some(v) => v, None => [] }
   let persistent = persistent.unwrap_or(false)
   let background = match background { Some(c) if c >= 0L && c <= 0xFFFFFFFFL => c, _ => -1L }
+  let user_agent_app = match user_agent_app { Some(v) => v, None => "" }
   let refused = if !browser_url_allowed(url) {
     browser_refused(url)
   } else if !browser_partition_ok(partition) {
     "blocked: a partition with a control character in it"
+  } else if !browser_user_agent_app_ok(user_agent_app) {
+    "blocked: a user agent application name with an invalid character"
   } else {
     ""
   }
@@ -465,7 +474,7 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
     leave(u)
     leave_gesture(u, gesture)
   }
-  let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), download: download is Some(_), media_ask: media_ask is Some(_), background: background }
+  let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), download: download is Some(_), media_ask: media_ask is Some(_), background: background, user_agent_app: user_agent_app }
   let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, refused=refused, path=url, open_tab=open_tab, hover=hover_url, download=download, media_ask=media_ask, media_gone=media_gone, background=background)
   for z in leave_zones {
     v.zones.push(z)
@@ -476,7 +485,8 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
 ///|
 /// What a browser's host is asked beyond its partition and zones (`browser_settings`): its partition kept on the
 /// device, its new windows told to the app, the link the pointer is over told, its downloads told (each cancelled all
-/// the same), site media capture requests delegated to the app (`media_ask`), its background (-1 none).
+/// the same), site media capture requests delegated to the app (`media_ask`), its background (-1 none), and its
+/// optional User-Agent application suffix (`user_agent_app`, "" none).
 struct BrowserOpts {
   persistent : Bool
   open_tab : Bool
@@ -484,6 +494,25 @@ struct BrowserOpts {
   download : Bool
   media_ask : Bool
   background : Int64
+  user_agent_app : String
+}
+
+///|
+/// Whether `user_agent_app` may be appended to a browser's User-Agent: printable ASCII (`0x20..0x7E`) at most 256
+/// bytes (empty allowed). Rejects control characters (CR/LF/NUL header injection) and non-ASCII values identically
+/// across all native hosts.
+pub fn browser_user_agent_app_ok(user_agent_app : String) -> Bool {
+  let n = utf16::len(user_agent_app)
+  if n > 256 {
+    return false
+  }
+  for i in 0..<n {
+    let c = utf16::code_unit_at(user_agent_app, i).to_int()
+    if c < 0x20 || c >= 0x7F {
+      return false
+    }
+  }
+  true
 }
 
 ///|
@@ -562,7 +591,7 @@ fn browser_download_dropped(c : Int) -> Bool {
 /// line break and their JSON, its zones as `browser_zone` has them (those that are none left out); `persistent`,
 /// `open_tab`, `hover` and `download` there only where `true`, `bg` (0xRRGGBBAA as a number) only where given.
 fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOpts) -> String {
-  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, download: false, media_ask: false, background: -1L } }
+  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, download: false, media_ask: false, background: -1L, user_agent_app: "" } }
   let kept : Array[codec::Json] = []
   for z in zones {
     let n = browser_zone(z)
@@ -570,7 +599,7 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
       kept.push(codec::Json::string(n))
     }
   }
-  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.download || opts.media_ask || opts.background >= 0L
+  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.download || opts.media_ask || opts.background >= 0L || opts.user_agent_app != ""
   if partition == "" && kept.length() == 0 && !more {
     return ""
   }
@@ -598,6 +627,9 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
   }
   if opts.background >= 0L {
     fields.push(("bg", codec::Json::number(opts.background.to_double())))
+  }
+  if opts.user_agent_app != "" {
+    fields.push(("user_agent_app", codec::Json::string(opts.user_agent_app)))
   }
   "\n" + codec::Json::object(collections::ordered_map_from_array(fields)).stringify()
 }
@@ -1240,6 +1272,14 @@ pub fn NativeView::set_scale(self : NativeView, k : Double) -> Unit {
 pub fn NativeView::page_at(self : NativeView) -> (String, Bool, Bool, Bool, String) {
   self.page_told.get()
   (self.path, self.can_back, self.can_forward, self.loading, self.title)
+}
+
+///|
+/// A browser's page's favicon URL (`http://` or `https://`, max 2048 chars; `""` where none, while navigating to a new
+/// page, or on non-browser views), updated reactively alongside `page_at`.
+pub fn NativeView::page_icon(self : NativeView) -> String {
+  self.page_told.get()
+  self.icon
 }
 
 ///|
@@ -2388,7 +2428,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
     match (match codec::parse_json(st) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Object(m)) => {
         let flag = fn(k : String) { m.get(k) is Option::Some(.True) }
-        let was = (v.path, v.can_back, v.can_forward, v.loading, v.title, v.framed, v.error, v.progress)
+        let was = (v.path, v.can_back, v.can_forward, v.loading, v.title, v.icon, v.framed, v.error, v.progress)
         match m.get("path") {
           Option::Some(String(p)) if p != "" => v.path = p
           _ => ()
@@ -2406,6 +2446,11 @@ fn NativeView::take_site(self : NativeView) -> Unit {
           Option::Some(String(t)) => v.title = t
           _ => ()
         }
+        match m.get("icon") {
+          Option::Some(String(ic)) if v.kind == 5 =>
+          v.icon = if ic == "" || (utf16::len(ic) <= 2048 && browser_url_allowed(ic)) { ic } else { "" }
+          _ => ()
+        }
         // (a browser's: why its last page did not load, as its host says it; an address refused here (`refused`) is
         // the app's own, kept apart till it asks to go elsewhere)
         match m.get("error") {
@@ -2416,7 +2461,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
           v.refused = ""
           v.page_told.set(v.page_told.untracked() + 1)
         }
-        if was != (v.path, v.can_back, v.can_forward, v.loading, v.title, v.framed, v.error, v.progress) {
+        if was != (v.path, v.can_back, v.can_forward, v.loading, v.title, v.icon, v.framed, v.error, v.progress) {
           g().read_changed("view \{v.id}'s page (where it is, its title, whether it loads)")
           v.page_told.set(v.page_told.untracked() + 1)
         }

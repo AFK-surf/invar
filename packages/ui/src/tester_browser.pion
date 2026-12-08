@@ -117,8 +117,8 @@ pub fn Tester::browser_cleared(self : Tester, id : Int) -> Int {
 }
 
 ///|
-/// Browser view `id`'s page as its host says it is: titled `title`, loading or not.
-pub fn Tester::browser_page(self : Tester, id : Int, title? : String, loading? : Bool) -> Unit {
+/// Browser view `id`'s page as its host says it is: titled `title`, loading or not, with favicon URL `icon`.
+pub fn Tester::browser_page(self : Tester, id : Int, title? : String, loading? : Bool, icon? : String) -> Unit {
   let f = self.fake
   guard f.browsers.get(id) is Some(b) else { return }
   match title {
@@ -129,8 +129,21 @@ pub fn Tester::browser_page(self : Tester, id : Int, title? : String, loading? :
     Some(l) => b.loading = l
     Option::None => ()
   }
+  match icon {
+    Some(ic) => b.icon = ic
+    Option::None => ()
+  }
   f.wants = true
   g().wants_frame = true
+}
+
+///|
+/// User-Agent application suffix browser view `id` was opened with (`NativeView::browser`'s `user_agent_app`; `""` none).
+pub fn Tester::browser_user_agent_app(self : Tester, id : Int) -> String {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.user_agent_app
+    Option::None => ""
+  }
 }
 
 ///|

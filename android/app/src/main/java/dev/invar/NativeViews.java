@@ -3224,8 +3224,18 @@ public final class NativeViews {
          * the app asks of it after (an address, a reload).
          */
         String refused;
-        volatile String url, title = "", error = "";
+        volatile String url, title = "", icon = "", error = "";
+        int iconGen;
         volatile boolean back, forward, loading = true;
+
+        private static final String ICON_JS =
+                "(function(){try{var l=document.querySelectorAll('link[rel]'),b='',r=0;"
+                + "for(var i=0;i<l.length;i++){var t=(l[i].getAttribute('rel')||'').toLowerCase().split(/\\s+/),k=0;"
+                + "if(t.indexOf('icon')>=0)k=t.indexOf('shortcut')>=0?2:3;"
+                + "else if(t.indexOf('apple-touch-icon')>=0)k=1;"
+                + "if(k>r){var h=(l[i].getAttribute('href')||'').trim();"
+                + "if(h){var u=new URL(h,document.baseURI).href;if(/^https?:\\/\\//i.test(u)){b=u;r=k;}}}}"
+                + "return b;}catch(e){return '';}})()";
         float scale = 1;
 
         Browser(int id, String url, BrowserSettings settings) {
@@ -3398,7 +3408,8 @@ public final class NativeViews {
         String state() {
             try {
                 return new org.json.JSONObject().put("path", url).put("back", back).put("forward", forward)
-                        .put("loading", loading).put("title", title).put("error", error).put("progress", progress)
+                        .put("loading", loading).put("title", title).put("icon", icon).put("error", error)
+                        .put("progress", progress)
                         .toString();
             } catch (org.json.JSONException e) {
                 return null;
@@ -3418,6 +3429,8 @@ public final class NativeViews {
         }
 
         void failed(String why) {
+            icon = "";
+            iconGen++;
             error = why == null || why.isEmpty() ? "the page could not be loaded" : why;
             loading = false;
             Host.log("view " + id + ": browser page failed: " + error);
@@ -3481,6 +3494,12 @@ public final class NativeViews {
             if (android.os.Build.VERSION.SDK_INT >= 26) st.setSafeBrowsingEnabled(true);
             // (all of its page drawn, as a page's: its picture is moved by the canvas)
             st.setOffscreenPreRaster(true);
+            if (!settings.userAgentApp.isEmpty()) {
+                String baseUa = st.getUserAgentString();
+                st.setUserAgentString((baseUa == null || baseUa.isEmpty())
+                        ? settings.userAgentApp
+                        : (baseUa + " " + settings.userAgentApp));
+            }
             web.setWebChromeClient(new android.webkit.WebChromeClient() {
                 @Override
                 public void onReceivedTitle(WebView view, String t) {
@@ -3625,6 +3644,8 @@ public final class NativeViews {
                         return;
                     }
                     denyPendingMedia(true);
+                    icon = "";
+                    iconGen++;
                     pageStarted();
                     error = "";
                     moved(view, true);
@@ -3642,6 +3663,16 @@ public final class NativeViews {
                     stood();
                     pageReady(view);
                     moved(view, false);
+                    final int gen = ++iconGen;
+                    view.evaluateJavascript(ICON_JS, value -> {
+                        if (closed || gen != iconGen) return;
+                        String raw = BrowserSettings.parseJsonString(value);
+                        String next = (raw.length() <= 2048 && addressOk(raw)) ? raw : "";
+                        if (!next.equals(icon)) {
+                            icon = next;
+                            Host.requestFrame();
+                        }
+                    });
                 }
 
                 @Override
