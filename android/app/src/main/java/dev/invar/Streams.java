@@ -1122,7 +1122,7 @@ final class Streams {
         private int gen;
         private boolean hevc, released;
         private byte[] config;
-        private int lengthSize = -1, width, height;
+        private int lengthSize = -1, width, height, outWidth, outHeight;
         private boolean needKey = true;
         /** the decoder's free input buffers; frames waiting for one (annex B, time, key); frames inside it, not out */
         private final ArrayDeque<Integer> inputs = new ArrayDeque<>();
@@ -1167,6 +1167,8 @@ final class Streams {
                 lengthSize = hevc ? hvccLengthSize(config) : avcLengthSize(config);
                 width = w;
                 height = h;
+                outWidth = w;
+                outHeight = h;
                 start();
             });
         }
@@ -1469,12 +1471,15 @@ final class Streams {
                     }
                     continue;
                 }
+                android.graphics.Rect crop = im.getCropRect();
+                int fw = crop != null && crop.width() > 0 ? crop.width() : (outWidth > 0 ? outWidth : width);
+                int fh = crop != null && crop.height() > 0 ? crop.height() : (outHeight > 0 ? outHeight : height);
                 synchronized (images) {
                     images.put(ts, im);
                     // (no more held than leaves the reader room for the one shown and those the system lets go of)
                     while (images.size() > IMAGES_HELD) images.pollFirstEntry().getValue().close();
                 }
-                stream.say("f " + num(ts) + " " + width + " " + height);
+                stream.say("f " + num(ts) + " " + fw + " " + fh);
             }
         }
 
@@ -1728,7 +1733,9 @@ final class Streams {
                         }
                     }
                     decoded.put(ts, index);
-                    stream.say("f " + num(ts) + " " + width + " " + height);
+                    int fw = outWidth > 0 ? outWidth : width;
+                    int fh = outHeight > 0 ? outHeight : height;
+                    stream.say("f " + num(ts) + " " + fw + " " + fh);
                 }
 
                 @Override
@@ -1738,7 +1745,20 @@ final class Streams {
                 }
 
                 @Override
-                public void onOutputFormatChanged(MediaCodec c, MediaFormat f) {}
+                public void onOutputFormatChanged(MediaCodec c, MediaFormat f) {
+                    if (g != gen || c != codec) return;
+                    int w = f.getInteger(MediaFormat.KEY_WIDTH), h = f.getInteger(MediaFormat.KEY_HEIGHT);
+                    if (f.containsKey("crop-right") && f.containsKey("crop-left")) {
+                        w = f.getInteger("crop-right") - f.getInteger("crop-left") + 1;
+                    }
+                    if (f.containsKey("crop-bottom") && f.containsKey("crop-top")) {
+                        h = f.getInteger("crop-bottom") - f.getInteger("crop-top") + 1;
+                    }
+                    if (w > 0 && h > 0) {
+                        outWidth = w;
+                        outHeight = h;
+                    }
+                }
             };
         }
     }
