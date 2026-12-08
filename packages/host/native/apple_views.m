@@ -382,6 +382,10 @@ static PView *views_root_made(CGRect frame) {
 #if TARGET_OS_OSX
   MBFlipView *v = [[MBFlipView alloc] initWithFrame:NSRectFromCGRect(frame)];
   v.wantsLayer = YES;
+  if (v.layer) {
+    v.layer.opaque = NO;
+    v.layer.backgroundColor = NULL;
+  }
 #else
   UIView *v = [[UIView alloc] initWithFrame:frame];
   v.backgroundColor = nil;

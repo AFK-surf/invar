@@ -1387,7 +1387,48 @@ int main(void) {
     CHECK((ps.win.collectionBehavior & NSWindowCollectionBehaviorFullScreenAuxiliary) != 0);
     CHECK(ps.win.opaque == NO);
     CHECK(ps.win.hasShadow == NO);
+    CHECK(ps.win.animationBehavior == NSWindowAnimationBehaviorNone);
+    CHECK(ps.box.layer != nil && ps.box.layer.opaque == NO && ps.box.layer.backgroundColor == NULL);
+    CHECK(ps.view.layer != nil && ps.view.layer.opaque == NO);
+    for (NSView *sub in ps.box.subviews) {
+      if (sub != ps.view && sub.layer) {
+        CHECK(sub.layer.opaque == NO);
+        CHECK(sub.layer.backgroundColor == NULL);
+      }
+    }
     CHECK(render_clear_calls >= 1 && render_clear_last_wid == wid && render_clear_last_on == 1);
+
+    // Clear borderless overlay windows also disable close/hide WindowServer animations and clear all layer opacity;
+    // normal opaque titled windows keep default animationBehavior.
+    {
+      int ov = mb_host_windows(1, 0, mb_string_from_ns(@"{\"borderless\":true,\"clear\":true,\"visible\":false,\"w\":240,\"h\":160}"));
+      CHECK(ov > 0);
+      MBWinSlot *os = win_slots[@(ov)];
+      CHECK(os != nil && os.win != nil);
+      CHECK(os.win.opaque == NO && os.win.hasShadow == NO);
+      CHECK(os.win.animationBehavior == NSWindowAnimationBehaviorNone);
+      CHECK(os.box.layer != nil && os.box.layer.opaque == NO && os.box.layer.backgroundColor == NULL);
+      CHECK(os.view.layer != nil && os.view.layer.opaque == NO);
+      for (NSView *sub in os.box.subviews) {
+        if (sub != os.view && sub.layer) {
+          CHECK(sub.layer.opaque == NO && sub.layer.backgroundColor == NULL);
+        }
+      }
+      [os.win close];
+
+      int norm = mb_host_windows(1, 0, mb_string_from_ns(@"{\"title\":\"Normal\",\"visible\":false,\"w\":320,\"h\":240}"));
+      CHECK(norm > 0);
+      MBWinSlot *ns = win_slots[@(norm)];
+      CHECK(ns != nil && ns.win != nil);
+      CHECK(ns.win.animationBehavior == NSWindowAnimationBehaviorDefault);
+      // App-managed clear/round helpers also opt into NSWindowAnimationBehaviorNone and clear box/under layer opacity.
+      mb_app_window_round(norm, 14.0);
+      CHECK(ns.win.opaque == NO && ns.win.animationBehavior == NSWindowAnimationBehaviorNone);
+      CHECK(ns.box.layer != nil && ns.box.layer.opaque == NO && ns.box.layer.backgroundColor == NULL);
+      CHECK(ns.view.layer != nil && ns.view.layer.opaque == NO && ns.view.layer.masksToBounds == YES);
+      [ns.win close];
+      render_forget_calls = 0;
+    }
 
     // Verify top-left <-> Cocoa frame round-trip on open.
     NSRect got = cocoa_to_top_left(ps.win.frame);
