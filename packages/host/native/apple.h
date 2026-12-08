@@ -39,6 +39,9 @@ void mb_render_set_clear(int wid, int on);
 id<MTLDevice> mb_render_device(void);
 void mb_render_set_size(double w, double h, double scale);
 void mb_render_present(const float *inst, int32_t count, double r, double g, double b);
+// Marks the active window's retained canvas/damage dirty without submitting to `present_q` (used when a hidden,
+// miniaturized, or occluded window skips presenting so the next visible frame redraws whole without blocking `present_q`).
+void mb_render_skip_hidden(void);
 // adaptive liquid glass temporal smoothing: fixed dt (> 0 for deterministic film/tests, 0 for wall clock),
 // reset slots (instant snap on next frame), query settling state, and lightweight idle step without layout
 void mb_render_set_fixed_dt(double dt);

@@ -999,6 +999,41 @@ int main(void) {
       atomic_fetch_add(&gpu_unhealthy_timer_gen, 1);
     }
     printf("apple_render_sleep_test: wave_g6_gpu_unhealthy_keepalive_and_recovery ok\n");
+
+    // 12. mb_render_skip_hidden(): invalidates active window's shown_ok and marks whole redraw without submitting to
+    //     present_q or incrementing present_dropped/present_drawn, so an occluded window recovers cleanly for @damage.
+    {
+      mb_render_use(0);
+      mb_render_set_size(400, 300, 2.0);
+      shown_ok = 0;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(shown_ok == 1);
+      int drawn_before = present_drawn;
+      int32_t drop_before = mb_host_frames_dropped();
+
+      // Simulate partial dirty rect + through-hole state followed by hidden-window skip:
+      mb_host_render_dirty(10, 10, 40, 40);
+      through_n = 1;
+      mb_render_skip_hidden();
+      CHECK(shown_ok == 0);
+      CHECK(rw->said.told == 1 && rw->said.whole == 1);
+      CHECK(through_n == 0);
+      CHECK(present_drawn == drawn_before);
+      CHECK(mb_host_frames_dropped() == drop_before);
+
+      // Next present with identical instances must NOT be skipped by same_as_shown and must redraw whole:
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(present_drawn == drawn_before + 1);
+      CHECK(mb_host_frames_dropped() == drop_before);
+      CHECK(shown_ok == 1);
+      CHECK(canvas_as_whole());
+    }
+    printf("apple_render_sleep_test: mb_render_skip_hidden_damage_invalidation ok\n");
   }
   if (!failed) printf("apple_render_sleep_test: OK\n");
   return failed;
