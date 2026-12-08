@@ -79,6 +79,31 @@ fn FakeHost::install_window_overlay_hooks(self : FakeHost, work_w : Double, work
 }
 
 ///|
+/// Installs FakeHost desktop presence & system permission hooks after `set_host_ext`.
+fn FakeHost::install_desktop_system_hooks(self : FakeHost) -> Unit {
+  hostapi::set_desktop_system_hooks(
+    fn(visible : Bool) -> Unit {
+      self.lifecycle_log.push(if visible { "dock_visible:1" } else { "dock_visible:0" })
+    },
+    fn(_kind : Int, _target : String) -> Int { 0 },
+    fn(kind : Int, target : String) -> Bool {
+      if kind < 0 || kind > 4 {
+        return false
+      }
+      self.lifecycle_log.push("permission_request:" + kind.to_string() + ":" + target)
+      true
+    },
+    fn(kind : Int) -> Bool {
+      if kind < 0 || kind > 4 {
+        return false
+      }
+      self.lifecycle_log.push("permission_settings:" + kind.to_string())
+      true
+    },
+  )
+}
+
+///|
 fn FakeHost::auto_launch(self : FakeHost) -> Bool {
   self.auto_launch
 }

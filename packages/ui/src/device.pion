@@ -77,6 +77,67 @@ pub fn keep_awake(on : Bool) -> Unit {
 }
 
 ///|
+/// Shows or hides the macOS Dock icon (`NSApplicationActivationPolicyRegular` ↔ `Accessory`),
+/// preserving active window focus. Must be called on the main/render thread.
+/// No-op on non-macOS hosts and in embedded host mode.
+pub fn set_dock_visible(visible : Bool) -> Unit {
+  hostapi::set_dock_visible(visible)
+}
+
+///|
+/// Re-exports of `hostapi::SystemPermission` and `hostapi::PermissionStatus`.
+pub use hostapi::SystemPermission
+
+pub use hostapi::PermissionStatus
+
+///|
+/// Monotonic reactive revision bumped whenever an OS permission prompt/probe finishes
+/// (`{"permission_changed":...}` on `hostapi::system_channel`) or the app regains focus
+/// (e.g. returning from System Settings). `permission_status` and `permission_status_for`
+/// subscribe to this signal automatically.
+pub fn permission_revision() -> Int {
+  permission_rev.get()
+}
+
+///|
+/// Queries the real OS authorization status for `kind` without blocking the render thread.
+/// Subscribes reactively to `permission_revision()`. Must be called on the main/render thread.
+pub fn permission_status(kind : hostapi::SystemPermission) -> hostapi::PermissionStatus {
+  let _ = permission_rev.get()
+  hostapi::permission_status(kind)
+}
+
+///|
+/// Queries the real OS authorization status for `kind` with an optional target identifier
+/// (e.g. macOS bundle identifier for `Automation`). Subscribes reactively to `permission_revision()`.
+/// Must be called on the main/render thread.
+pub fn permission_status_for(kind : hostapi::SystemPermission, target : String) -> hostapi::PermissionStatus {
+  let _ = permission_rev.get()
+  hostapi::permission_status_for(kind, target)
+}
+
+///|
+/// Requests OS permission for `kind` (native prompt when `NotDetermined` and usage description is declared,
+/// or OS privacy settings pane otherwise). Returns `true` if initiated. Must be called on the main/render thread.
+pub fn permission_request(kind : hostapi::SystemPermission) -> Bool {
+  hostapi::permission_request(kind)
+}
+
+///|
+/// Requests OS permission for `kind` targeting `target` (e.g. macOS bundle identifier for `Automation`).
+/// Must be called on the main/render thread.
+pub fn permission_request_for(kind : hostapi::SystemPermission, target : String) -> Bool {
+  hostapi::permission_request_for(kind, target)
+}
+
+///|
+/// Opens the OS system privacy settings pane for `kind`. Returns `true` if accepted by the OS.
+/// Must be called on the main/render thread.
+pub fn permission_open_settings(kind : hostapi::SystemPermission) -> Bool {
+  hostapi::permission_open_settings(kind)
+}
+
+///|
 /// Words put on the clipboard, `label` what the system shows of where they came from (a screen's title).
 pub fn clipboard_set(text : String, label? : String) -> Unit {
   let label = match label { Some(v) => v, None => "" }

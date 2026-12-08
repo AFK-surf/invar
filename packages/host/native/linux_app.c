@@ -2492,6 +2492,22 @@ void mb_host_window_set_level(int32_t wid, int32_t level) {
   (void)level;
 }
 
+void mb_host_set_dock_visible(int32_t visible) { (void)visible; }
+int32_t mb_host_permission_status(int32_t kind, moonbit_string_t target) {
+  (void)kind;
+  (void)target;
+  return 0;
+}
+int32_t mb_host_permission_request(int32_t kind, moonbit_string_t target) {
+  (void)kind;
+  (void)target;
+  return 0;
+}
+int32_t mb_host_permission_open_settings(int32_t kind) {
+  (void)kind;
+  return 0;
+}
+
 void mb_host_set_window_close(mb_window_close_fn f) { window_close_cb = f; }
 
 // The window as the app wants it, asked before `run` (@hostapi.window_setup): with `inset`, no title bar of the

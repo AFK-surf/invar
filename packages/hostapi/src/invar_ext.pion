@@ -98,6 +98,13 @@ struct WindowOverlayHooks {
   mut window_set_level : (Int, Int) -> Unit
 }
 
+struct DesktopSystemHooks {
+  mut set_dock_visible : (Bool) -> Unit
+  mut permission_status : (Int, String) -> Int
+  mut permission_request : (Int, String) -> Bool
+  mut permission_open_settings : (Int) -> Bool
+}
+
 fn tilt_hooks_noop() -> TiltHooks {
   TiltHooks::{
     start: fn() -> Bool { false },
@@ -338,6 +345,62 @@ pub fn restore_window_overlay_hooks() -> Unit {
   }
 }
 
+fn desktop_system_hooks_noop() -> DesktopSystemHooks {
+  DesktopSystemHooks::{
+    set_dock_visible: fn(_visible : Bool) -> Unit { () },
+    permission_status: fn(_kind : Int, _target : String) -> Int { 0 },
+    permission_request: fn(_kind : Int, _target : String) -> Bool { false },
+    permission_open_settings: fn(_kind : Int) -> Bool { false },
+  }
+}
+
+let desktop_system_hooks : DesktopSystemHooks = desktop_system_hooks_noop()
+
+/// Installs desktop OS presence and permission hooks (`set_dock_visible`, `permission_*`) alongside `HostExt`.
+pub fn set_desktop_system_hooks(
+  set_dock_visible : (Bool) -> Unit,
+  permission_status : (Int, String) -> Int,
+  permission_request : (Int, String) -> Bool,
+  permission_open_settings : (Int) -> Bool,
+) -> Unit {
+  desktop_system_hooks.set_dock_visible = set_dock_visible
+  desktop_system_hooks.permission_status = permission_status
+  desktop_system_hooks.permission_request = permission_request
+  desktop_system_hooks.permission_open_settings = permission_open_settings
+}
+
+/// Resets desktop OS presence and permission hooks to no-ops (called automatically by `set_host_ext`).
+pub fn reset_desktop_system_hooks() -> Unit {
+  let d = desktop_system_hooks_noop()
+  desktop_system_hooks.set_dock_visible = d.set_dock_visible
+  desktop_system_hooks.permission_status = d.permission_status
+  desktop_system_hooks.permission_request = d.permission_request
+  desktop_system_hooks.permission_open_settings = d.permission_open_settings
+}
+
+let saved_desktop_system_hooks : DesktopSystemHooks = desktop_system_hooks_noop()
+let has_saved_desktop_system_hooks : Array[Bool] = [false]
+
+/// Saves the currently installed desktop system hooks so a test harness can restore them after `set_host_ext`.
+pub fn save_desktop_system_hooks() -> Unit {
+  saved_desktop_system_hooks.set_dock_visible = desktop_system_hooks.set_dock_visible
+  saved_desktop_system_hooks.permission_status = desktop_system_hooks.permission_status
+  saved_desktop_system_hooks.permission_request = desktop_system_hooks.permission_request
+  saved_desktop_system_hooks.permission_open_settings = desktop_system_hooks.permission_open_settings
+  has_saved_desktop_system_hooks[0] = true
+}
+
+/// Restores desktop system hooks previously captured by `save_desktop_system_hooks` (if any).
+pub fn restore_desktop_system_hooks() -> Unit {
+  if has_saved_desktop_system_hooks[0] {
+    has_saved_desktop_system_hooks[0] = false
+    desktop_system_hooks.set_dock_visible = saved_desktop_system_hooks.set_dock_visible
+    desktop_system_hooks.permission_status = saved_desktop_system_hooks.permission_status
+    desktop_system_hooks.permission_request = saved_desktop_system_hooks.permission_request
+    desktop_system_hooks.permission_open_settings = saved_desktop_system_hooks.permission_open_settings
+  }
+}
+
 /// Installs the active device tilt/orientation hooks alongside `HostExt`.
 pub fn set_tilt_hooks(
   start : () -> Bool,
@@ -400,6 +463,7 @@ pub fn set_host_ext(ext : HostExt) -> Unit {
   reset_layer_read_hook()
   reset_tilt_hooks()
   reset_window_overlay_hooks()
+  reset_desktop_system_hooks()
   current_host_ext.ext = ext
   let wf = ext.wake_now
   wake_owner_tid.store(pion_cur_tid().to_int())
@@ -659,6 +723,96 @@ pub fn window_set_level(wid : Int, level : WindowLevel) -> Unit {
     return
   }
   (window_overlay_hooks.window_set_level)(wid, level.to_int())
+}
+
+/// Shows or hides the macOS Dock icon by switching `NSApplicationActivationPolicy` between
+/// `Regular` (`true`) and `Accessory` (`false`) while preserving active window focus.
+/// When called before `ui::run()`, takes effect on `mb_host_run()` startup (never mutates an
+/// embedding host's `NSApp`). Must be called on the main/render thread.
+/// No-op in macOS embedded host mode, latency runs, and on Windows / Linux / iOS / Android / Web.
+pub fn set_dock_visible(visible : Bool) -> Unit {
+  (desktop_system_hooks.set_dock_visible)(visible)
+}
+
+/// OS privacy permission category queried or requested via `permission_status*` / `permission_request*`.
+#derive(Eq)
+pub enum SystemPermission {
+  Microphone
+  Camera
+  ScreenRecording
+  Accessibility
+  Automation
+}
+
+/// Integer wire code for `SystemPermission` (`0=Microphone, 1=Camera, 2=ScreenRecording, 3=Accessibility, 4=Automation`).
+pub fn SystemPermission::to_int(self : SystemPermission) -> Int {
+  match self {
+    Microphone => 0
+    Camera => 1
+    ScreenRecording => 2
+    Accessibility => 3
+    Automation => 4
+  }
+}
+
+/// Result of querying a `SystemPermission`.
+/// - `Unsupported`: OS does not enforce/expose a queryable runtime gate for this permission (or
+///   an `Automation` target application is not currently running on macOS).
+/// - `NotDetermined`: user has not yet been prompted.
+/// - `Denied`: user denied access or process is not trusted.
+/// - `Restricted`: restricted by OS policy / parental controls / MDM.
+/// - `Granted`: authorized / trusted.
+#derive(Eq)
+pub enum PermissionStatus {
+  Unsupported
+  NotDetermined
+  Denied
+  Restricted
+  Granted
+}
+
+/// Decodes a host wire status code (`0..4`) into `PermissionStatus` (unknown codes map to `Unsupported`).
+pub fn PermissionStatus::from_int(code : Int) -> PermissionStatus {
+  match code {
+    1 => NotDetermined
+    2 => Denied
+    3 => Restricted
+    4 => Granted
+    _ => Unsupported
+  }
+}
+
+/// Queries the current OS authorization status for `kind` without prompting the user.
+/// For `Automation`, queries the default target (`com.apple.systemevents` on macOS); use
+/// `permission_status_for` to query a specific target bundle identifier.
+pub fn permission_status(kind : SystemPermission) -> PermissionStatus {
+  PermissionStatus::from_int((desktop_system_hooks.permission_status)(kind.to_int(), ""))
+}
+
+/// Queries the current OS authorization status for `kind` with an optional platform target
+/// (e.g. a macOS bundle identifier such as `"com.apple.systemevents"` for `Automation`).
+pub fn permission_status_for(kind : SystemPermission, target : String) -> PermissionStatus {
+  PermissionStatus::from_int((desktop_system_hooks.permission_status)(kind.to_int(), target))
+}
+
+/// Requests OS permission for `kind` (triggers native system consent prompt when `NotDetermined`
+/// and required usage descriptions are declared, or opens the OS privacy settings pane otherwise).
+/// Returns `true` if the host initiated a prompt or settings navigation, `false` if unsupported.
+pub fn permission_request(kind : SystemPermission) -> Bool {
+  (desktop_system_hooks.permission_request)(kind.to_int(), "")
+}
+
+/// Requests OS permission for `kind` targeting `target` (e.g. a bundle identifier for macOS `Automation`).
+/// On macOS, `Automation` consent runs off the main thread to avoid blocking the UI event loop.
+pub fn permission_request_for(kind : SystemPermission, target : String) -> Bool {
+  (desktop_system_hooks.permission_request)(kind.to_int(), target)
+}
+
+/// Opens the OS system privacy settings pane for `kind` (macOS Privacy & Security panes,
+/// Windows `ms-settings:privacy-microphone`/`webcam`, iOS app Settings for Microphone/Camera).
+/// Returns `true` if accepted by the OS, `false` if unsupported.
+pub fn permission_open_settings(kind : SystemPermission) -> Bool {
+  (desktop_system_hooks.permission_open_settings)(kind.to_int())
 }
 
 /// The browsers' (`view_open` kind 5) data kept under `partition` (their cookies, storage and cache; `""` the

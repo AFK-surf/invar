@@ -3,6 +3,7 @@
 // methods through UITextInput. Built by scripts/ios.sh, not by moon. Under
 // it, as big, the native views' view (apple_views.m).
 #import <UIKit/UIKit.h>
+#import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIGestureRecognizerSubclass.h>
 #import <GameController/GameController.h>
 #import <Network/Network.h>
@@ -3591,6 +3592,53 @@ int32_t mb_host_screen_work_area(int32_t wid, double *out4) {
   return 0;
 }
 void mb_host_window_set_level(int32_t wid, int32_t level) { (void)wid; (void)level; }
+void mb_host_set_dock_visible(int32_t visible) { (void)visible; }
+int32_t mb_host_permission_status(int32_t kind, moonbit_string_t target) {
+  (void)target;
+  if (kind != 0 && kind != 1) return 0;
+  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
+  AVMediaType media = (kind == 0) ? AVMediaTypeAudio : AVMediaTypeVideo;
+  switch ([AVCaptureDevice authorizationStatusForMediaType:media]) {
+    case AVAuthorizationStatusNotDetermined: return 1;
+    case AVAuthorizationStatusDenied: return 2;
+    case AVAuthorizationStatusRestricted: return 3;
+    case AVAuthorizationStatusAuthorized: return 4;
+    default: return 0;
+  }
+}
+int32_t mb_host_permission_open_settings(int32_t kind) {
+  if (kind != 0 && kind != 1) return 0;
+  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 1;
+  NSURL *url = [NSURL URLWithString:UIApplicationOpenSettingsURLString];
+  if (!url) return 0;
+  [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+  return 1;
+}
+int32_t mb_host_permission_request(int32_t kind, moonbit_string_t target) {
+  (void)target;
+  if (kind != 0 && kind != 1) return 0;
+  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 1;
+  AVMediaType media = (kind == 0) ? AVMediaTypeAudio : AVMediaTypeVideo;
+  AVAuthorizationStatus st = [AVCaptureDevice authorizationStatusForMediaType:media];
+  if (st == AVAuthorizationStatusAuthorized) return 1;
+  NSString *usageKey = (kind == 0) ? @"NSMicrophoneUsageDescription" : @"NSCameraUsageDescription";
+  id descVal = [NSBundle.mainBundle objectForInfoDictionaryKey:usageKey];
+  BOOL hasUsage = [descVal isKindOfClass:NSString.class] && ((NSString *)descVal).length > 0;
+  if (st == AVAuthorizationStatusNotDetermined && hasUsage) {
+    [AVCaptureDevice requestAccessForMediaType:media
+                             completionHandler:^(BOOL granted) {
+                               (void)granted;
+                               dispatch_async(dispatch_get_main_queue(), ^{
+                                 char buf[64];
+                                 int n = snprintf(buf, sizeof buf, "{\"permission_changed\":%d}", kind);
+                                 if (n > 0 && (size_t)n < sizeof buf) mb_post("system", buf, (size_t)n, NULL, 0);
+                                 mb_host_request_frame();
+                               });
+                             }];
+    return 1;
+  }
+  return mb_host_permission_open_settings(kind);
+}
 void mb_host_set_window_close(int32_t (*f)(void)) { (void)f; }
 
 void mb_host_window_setup(double min_w, double min_h, double w, double h, int32_t inset) {

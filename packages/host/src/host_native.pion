@@ -313,6 +313,10 @@ extern "C" fn c_window_set_frame(wid : Int, x : Double, y : Double, w : Double, 
 extern "C" fn c_window_set_visible(wid : Int, visible : Int) -> Unit = "mb_host_window_set_visible"
 extern "C" fn c_screen_work_area(wid : Int, out : Ptr) -> Int = "mb_host_screen_work_area"
 extern "C" fn c_window_set_level(wid : Int, level : Int) -> Unit = "mb_host_window_set_level"
+extern "C" fn c_set_dock_visible(visible : Int) -> Unit = "mb_host_set_dock_visible"
+extern "C" fn c_permission_status(kind : Int, target : Ptr, target_len : Int64) -> Int = "pion_host_permission_status"
+extern "C" fn c_permission_request(kind : Int, target : Ptr, target_len : Int64) -> Int = "pion_host_permission_request"
+extern "C" fn c_permission_open_settings(kind : Int) -> Int = "mb_host_permission_open_settings"
 extern "C" fn c_set_window_close(f : Ptr) -> Unit = "mb_host_set_window_close"
 extern "C" fn c_full_screen() -> Int = "mb_host_full_screen"
 extern "C" fn c_set_full_screen(on : Int) -> Unit = "mb_host_set_full_screen"
@@ -1228,3 +1232,19 @@ fn hotkey_set(id : String, accel : String) -> Bool {
 }
 
 fn hotkey_clear(id : String) -> Unit { c_hotkey_clear(str_data_ptr(id), id.length().to_int64()) }
+
+fn set_dock_visible(visible : Bool) -> Unit {
+  c_set_dock_visible(if visible { 1 } else { 0 })
+}
+
+fn permission_status(kind : Int, target : String) -> Int {
+  c_permission_status(kind, str_data_ptr(target), target.length().to_int64())
+}
+
+fn permission_request(kind : Int, target : String) -> Bool {
+  c_permission_request(kind, str_data_ptr(target), target.length().to_int64()) != 0
+}
+
+fn permission_open_settings(kind : Int) -> Bool {
+  c_permission_open_settings(kind) != 0
+}
