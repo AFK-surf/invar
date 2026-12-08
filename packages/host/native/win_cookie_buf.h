@@ -103,7 +103,8 @@ struct MbWinCookieReadback {
 };
 
 // Verifies that a written cookie is present in the post-write GetCookies readback with matching
-// security attributes (explicit past-expiry cookies are treated as intentional evictions).
+// security attributes (explicit past-expiry cookies are treated as intentional evictions; long
+// future expiries account for RFC 6265bis / Chromium's 400-day maximum lifetime clamp).
 inline bool mb_win_cookie_matches_readback(const MbWinCookie &want,
                                            const std::map<std::wstring, MbWinCookieReadback> &observed,
                                            double now_unix_sec,
@@ -123,9 +124,15 @@ inline bool mb_win_cookie_matches_readback(const MbWinCookie &want,
     err_out = "cookie attributes mismatched in post-write readback";
     return false;
   }
-  if (want.expires > 0.0 && (got.expires <= 0.0 || std::fabs(got.expires - want.expires) > 2.0)) {
-    err_out = "cookie expires mismatched in post-write readback";
-    return false;
+  if (want.expires > 0.0) {
+    constexpr double kMaxLifetimeSec = 400.0 * 86400.0;
+    double capped = (now_unix_sec > 0.0 && want.expires > now_unix_sec + kMaxLifetimeSec)
+                        ? (now_unix_sec + kMaxLifetimeSec)
+                        : want.expires;
+    if (got.expires <= 0.0 || std::fabs(got.expires - capped) > 60.0) {
+      err_out = "cookie expires mismatched in post-write readback";
+      return false;
+    }
   }
   err_out.clear();
   return true;

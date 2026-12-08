@@ -404,7 +404,17 @@ int main(void) {
       obs[rb.slot_key] = rb;
       CHECK(!mb_win_cookie_matches_readback(exp_ck, obs, 1700000000.0, rerr) && !rerr.empty());
       obs[rb.slot_key].secure = true;
+      // 1900000000 is >400 days beyond 1700000000; Chromium clamps to now + 400 days (1734560000).
+      obs[rb.slot_key].expires = 1700000000.0 + 400.0 * 86400.0;
       CHECK(mb_win_cookie_matches_readback(exp_ck, obs, 1700000000.0, rerr) && rerr.empty());
+      // Degraded to session cookie (expires=0) MUST still fail closed.
+      obs[rb.slot_key].expires = 0.0;
+      CHECK(!mb_win_cookie_matches_readback(exp_ck, obs, 1700000000.0, rerr) && !rerr.empty());
+      // Within 400 days: exact match succeeds.
+      MbWinCookie short_ck = exp_ck;
+      short_ck.expires = 1700000000.0 + 86400.0 * 30.0;
+      obs[rb.slot_key].expires = short_ck.expires;
+      CHECK(mb_win_cookie_matches_readback(short_ck, obs, 1700000000.0, rerr) && rerr.empty());
       MbWinCookie past_ck = exp_ck;
       past_ck.expires = 1600000000.0;
       obs.clear();

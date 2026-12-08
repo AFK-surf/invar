@@ -108,20 +108,27 @@ static void drain_calls_and_messages(void) {
   }
 }
 
-static const std::string *wait_for_msg(const std::string &needle, DWORD timeout_ms) {
+static bool wait_for_msg(const std::string &needle, DWORD timeout_ms, std::string &out) {
+  out.clear();
   ULONGLONG deadline = GetTickCount64() + timeout_ms;
   while (GetTickCount64() < deadline) {
     drain_calls_and_messages();
     for (const auto &s : g_posted_system) {
-      if (s.find(needle) != std::string::npos) return &s;
+      if (s.find(needle) != std::string::npos) {
+        out = s;
+        return true;
+      }
     }
     Sleep(10);
   }
   drain_calls_and_messages();
   for (const auto &s : g_posted_system) {
-    if (s.find(needle) != std::string::npos) return &s;
+    if (s.find(needle) != std::string::npos) {
+      out = s;
+      return true;
+    }
   }
-  return NULL;
+  return false;
 }
 
 // ---- Part 1: Deterministic COM doubles for ICoreWebView2Cookie* ----
@@ -429,9 +436,10 @@ static void test_com_double_invariants(void) {
     g_posted_system.clear();
     int32_t req = mb_host_browser_get_cookies(pu.ptr(), 1);
     CHECK(req > 0);
-    const std::string *m = wait_for_msg("\"id\":" + std::to_string(req), 2000);
-    CHECK(m != NULL && m->find("\"ok\":true") != std::string::npos &&
-          m->find("\"cookies\":[]") != std::string::npos);
+    std::string m;
+    CHECK(wait_for_msg("\"id\":" + std::to_string(req), 2000, m) &&
+          m.find("\"ok\":true") != std::string::npos &&
+          m.find("\"cookies\":[]") != std::string::npos);
     std::wstring dir = kept_dir(p);
     CHECK(!dir.empty() && GetFileAttributesW(dir.c_str()) == INVALID_FILE_ATTRIBUTES);
   }
@@ -450,54 +458,59 @@ static void test_live_webview2_e2e(void) {
 
   std::string ppart = "win-e2e-persist-" + std::to_string((unsigned)GetCurrentProcessId());
   U16Arg ppu(ppart);
+  long long exp_30d = (long long)win_cookie_now_unix_sec() + 30LL * 86400LL;
 
-  // A. 0-tab persistent write: BOTH host-only ("example.com") and domain (".example.com") cookies.
+  // A. 0-tab persistent write: BOTH host-only ("example.com", >400d expiry clamped by Chromium)
+  //    and domain (".example.com", 30d expiry) cookies.
   std::string seed =
       "[{\"i\":0,\"name\":\"sess\",\"value\":\"SECRET_HOST\",\"domain\":\"example.com\",\"path\":\"/\","
       "\"secure\":true,\"httpOnly\":true,\"expires\":1900000000,\"sameSite\":\"strict\"},"
       "{\"i\":1,\"name\":\"sess\",\"value\":\"SECRET_DOM\",\"domain\":\".example.com\",\"path\":\"/\","
-      "\"secure\":true,\"httpOnly\":true,\"expires\":1900000000,\"sameSite\":\"lax\"}]";
+      "\"secure\":true,\"httpOnly\":true,\"expires\":" + std::to_string(exp_30d) + ",\"sameSite\":\"lax\"}]";
   U16Arg seed_u(seed);
   g_posted_system.clear();
   int32_t set1 = mb_host_browser_set_cookies_async(ppu.ptr(), 1, 0, seed_u.ptr());
   CHECK(set1 > 0);
-  const std::string *m_set1 = wait_for_msg("\"id\":" + std::to_string(set1), 20000);
-  if (m_set1) printf("  live set1: %s\n", m_set1->c_str());
-  CHECK(m_set1 != NULL && m_set1->find("\"ok\":true") != std::string::npos &&
-        m_set1->find("\"written\":2") != std::string::npos && m_set1->find("\"failed\":0") != std::string::npos &&
-        m_set1->find("SECRET_HOST") == std::string::npos);
+  std::string m_set1;
+  bool got_set1 = wait_for_msg("\"id\":" + std::to_string(set1), 20000, m_set1);
+  printf("  live set1: %s\n", m_set1.c_str());
+  CHECK(got_set1 && m_set1.find("\"ok\":true") != std::string::npos &&
+        m_set1.find("\"written\":2") != std::string::npos && m_set1.find("\"failed\":0") != std::string::npos &&
+        m_set1.find("SECRET_HOST") == std::string::npos);
 
   // B. 0-tab persistent query: verify metadata returned without secret values and observe exact hostOnly semantics.
   g_posted_system.clear();
   int32_t get1 = mb_host_browser_get_cookies(ppu.ptr(), 1);
   CHECK(get1 > 0);
-  const std::string *m_get1 = wait_for_msg("\"id\":" + std::to_string(get1), 15000);
-  if (m_get1) printf("  live get1: %s\n", m_get1->c_str());
-  CHECK(m_get1 != NULL && m_get1->find("\"ok\":true") != std::string::npos &&
-        m_get1->find("SECRET_HOST") == std::string::npos && m_get1->find("\"value\"") == std::string::npos &&
-        m_get1->find("\"hostOnly\":true") != std::string::npos &&
-        m_get1->find("\"hostOnly\":false") != std::string::npos);
+  std::string m_get1;
+  bool got_get1 = wait_for_msg("\"id\":" + std::to_string(get1), 15000, m_get1);
+  printf("  live get1: %s\n", m_get1.c_str());
+  CHECK(got_get1 && m_get1.find("\"ok\":true") != std::string::npos &&
+        m_get1.find("SECRET_HOST") == std::string::npos && m_get1.find("\"value\"") == std::string::npos &&
+        m_get1.find("\"hostOnly\":true") != std::string::npos &&
+        m_get1.find("\"hostOnly\":false") != std::string::npos);
 
   // C. Two overlapping skip_existing=1 calls on the same 0-tab persistent partition MUST serialize FIFO:
-  //    1st writes ("pref"), 2nd skips ("pref"), and existing ("sess") is skipped in both.
+  //    1st writes persistent ("pref"), 2nd skips ("pref"), and existing ("sess") is skipped in both.
   std::string race =
       "[{\"i\":0,\"name\":\"sess\",\"value\":\"OVERWRITE\",\"domain\":\"EXAMPLE.COM\",\"path\":\"/\","
-      "\"secure\":true,\"httpOnly\":true,\"sameSite\":\"strict\"},"
+      "\"secure\":true,\"httpOnly\":true,\"expires\":" + std::to_string(exp_30d) + ",\"sameSite\":\"strict\"},"
       "{\"i\":1,\"name\":\"pref\",\"value\":\"p1\",\"domain\":\"example.com\",\"path\":\"/\","
-      "\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"}]";
+      "\"secure\":false,\"httpOnly\":false,\"expires\":" + std::to_string(exp_30d) + ",\"sameSite\":\"lax\"}]";
   U16Arg race_u(race);
   g_posted_system.clear();
   int32_t r1 = mb_host_browser_set_cookies_async(ppu.ptr(), 1, 1, race_u.ptr());
   int32_t r2 = mb_host_browser_set_cookies_async(ppu.ptr(), 1, 1, race_u.ptr());
   CHECK(r1 > 0 && r2 > 0 && r1 != r2);
-  const std::string *mr1 = wait_for_msg("\"id\":" + std::to_string(r1), 20000);
-  const std::string *mr2 = wait_for_msg("\"id\":" + std::to_string(r2), 20000);
-  if (mr1) printf("  live race1: %s\n", mr1->c_str());
-  if (mr2) printf("  live race2: %s\n", mr2->c_str());
-  CHECK(mr1 != NULL && mr1->find("\"ok\":true") != std::string::npos &&
-        mr1->find("\"written\":1") != std::string::npos && mr1->find("\"skipped\":1") != std::string::npos);
-  CHECK(mr2 != NULL && mr2->find("\"ok\":true") != std::string::npos &&
-        mr2->find("\"written\":0") != std::string::npos && mr2->find("\"skipped\":2") != std::string::npos);
+  std::string mr1, mr2;
+  bool got_r1 = wait_for_msg("\"id\":" + std::to_string(r1), 20000, mr1);
+  bool got_r2 = wait_for_msg("\"id\":" + std::to_string(r2), 20000, mr2);
+  printf("  live race1: %s\n", mr1.c_str());
+  printf("  live race2: %s\n", mr2.c_str());
+  CHECK(got_r1 && mr1.find("\"ok\":true") != std::string::npos &&
+        mr1.find("\"written\":1") != std::string::npos && mr1.find("\"skipped\":1") != std::string::npos);
+  CHECK(got_r2 && mr2.find("\"ok\":true") != std::string::npos &&
+        mr2.find("\"written\":0") != std::string::npos && mr2.find("\"skipped\":2") != std::string::npos);
 
   // D. 0-tab ephemeral InPrivate anchor: write executes real WebView2 setters + readback -> get sees it -> drop clears it.
   std::string epart = "win-e2e-eph-" + std::to_string((unsigned)GetCurrentProcessId());
@@ -509,24 +522,27 @@ static void test_live_webview2_e2e(void) {
   g_posted_system.clear();
   int32_t eset = mb_host_browser_set_cookies_async(epu.ptr(), 0, 0, eseed_u.ptr());
   CHECK(eset > 0);
-  const std::string *m_eset = wait_for_msg("\"id\":" + std::to_string(eset), 20000);
-  if (m_eset) printf("  live eph set: %s\n", m_eset->c_str());
-  CHECK(m_eset != NULL && m_eset->find("\"ok\":true") != std::string::npos &&
-        m_eset->find("\"written\":1") != std::string::npos);
+  std::string m_eset;
+  bool got_eset = wait_for_msg("\"id\":" + std::to_string(eset), 20000, m_eset);
+  printf("  live eph set: %s\n", m_eset.c_str());
+  CHECK(got_eset && m_eset.find("\"ok\":true") != std::string::npos &&
+        m_eset.find("\"written\":1") != std::string::npos);
 
   g_posted_system.clear();
   int32_t eget = mb_host_browser_get_cookies(epu.ptr(), 0);
-  const std::string *m_eget = wait_for_msg("\"id\":" + std::to_string(eget), 15000);
-  if (m_eget) printf("  live eph get: %s\n", m_eget->c_str());
-  CHECK(m_eget != NULL && m_eget->find("\"ok\":true") != std::string::npos &&
-        m_eget->find("\"ephtok\"") != std::string::npos && m_eget->find("EPHSEC") == std::string::npos);
+  std::string m_eget;
+  bool got_eget = wait_for_msg("\"id\":" + std::to_string(eget), 15000, m_eget);
+  printf("  live eph get: %s\n", m_eget.c_str());
+  CHECK(got_eget && m_eget.find("\"ok\":true") != std::string::npos &&
+        m_eget.find("\"ephtok\"") != std::string::npos && m_eget.find("EPHSEC") == std::string::npos);
 
   mb_host_browser_drop_partition(epu.ptr());
   g_posted_system.clear();
   int32_t eget2 = mb_host_browser_get_cookies(epu.ptr(), 0);
-  const std::string *m_eget2 = wait_for_msg("\"id\":" + std::to_string(eget2), 5000);
-  CHECK(m_eget2 != NULL && m_eget2->find("\"ok\":true") != std::string::npos &&
-        m_eget2->find("\"cookies\":[]") != std::string::npos);
+  std::string m_eget2;
+  CHECK(wait_for_msg("\"id\":" + std::to_string(eget2), 5000, m_eget2) &&
+        m_eget2.find("\"ok\":true") != std::string::npos &&
+        m_eget2.find("\"cookies\":[]") != std::string::npos);
 
   // E. Cleanup persistent test partition.
   mb_host_browser_drop_partition(ppu.ptr());
