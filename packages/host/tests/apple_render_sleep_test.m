@@ -1014,6 +1014,7 @@ int main(void) {
         }
         for (int k = 0; k < 3; k++) dispatch_semaphore_signal(inflight);
         inflight_wait_frame_ms = sv_wait_ms;
+        pump_main_ms(60);
         CHECK(atomic_load(&present_dropped) >= dropped_before + 3);
         CHECK(atomic_load(&render_wins[0].drop_streak) >= 3);
         CHECK(atomic_load(&gpu_retry_calls) > retry_before);
