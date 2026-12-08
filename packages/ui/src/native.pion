@@ -423,8 +423,10 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
 /// (`set_background` changes it).
 /// Android keeps a browser's in a WebView profile of its own where the app's AndroidX WebKit and the system's WebView
 /// have them and can delete all of one's data (`MULTI_PROFILE`, `DELETE_BROWSING_DATA`: a profile new to a run is
-/// cleared, service workers and Cache Storage too, before its first page loads); where they do not, a browser of the default partition keeps its with the app's sites'
-/// (one store for an app), and one of any other partition loads no page at all (fail-closed: `page_error` says why). Where it is, its title, whether it loads and can go back
+/// cleared, service workers and Cache Storage too, before its first page loads); where they have no profiles at all, a
+/// browser of the default partition keeps its with the app's sites' (one store for an app), and one of any other
+/// partition loads no page at all (fail-closed: `page_error` says why); where they have profiles but cannot clear one
+/// whole, none loads a page, the default partition's neither. Where it is, its title, whether it loads and can go back
 /// or forward: `page_at`; why its last page did not load (offline, a certificate, refused): `page_error`. Driven as a site is: `go_back`,
 /// `go_forward`, `reload`, `load` (`load` of an address not allowed changes nothing but `page_error`). Kept whole as it
 /// moves between the windows of a run (the same web view: its page, history and scroll as they were). A host with no

@@ -57,6 +57,30 @@ final class BrowserProfiles {
 
         /** `names` taken out of them, written at once (from any thread): whether they were. */
         boolean remove(java.util.Collection<String> names);
+
+        /** The kept profiles made and not yet cleared whole (prepare): kept apart from the tombstones. */
+        java.util.Set<String> loadUnready();
+
+        /** `name` added to the unready, written at once: whether it was. */
+        boolean addUnready(String name);
+
+        /** `names` taken out of the unready, written at once: whether they were. */
+        boolean removeUnready(java.util.Collection<String> names);
+    }
+
+    /** What a browser of `partition` is opened in: a profile of its own, the app's own WebView store, or none. */
+    enum Where { PROFILE, APP_STORE, REFUSED }
+
+    /**
+     * Where a browser of `partition` opens, as the system's WebView can (`profiles`: MULTI_PROFILE; `clears`:
+     * DELETE_BROWSING_DATA, a new profile cleared whole before its first page): in a profile where it can do both; in
+     * the app's own WebView store, the default partition's alone, where it has no profiles at all (as before them);
+     * else none (profiles that cannot be cleared whole keep none apart, the default partition's neither).
+     */
+    static Where where(boolean profiles, boolean clears, String partition) {
+        if (profiles && clears) return Where.PROFILE;
+        if (!profiles && (partition == null || partition.isEmpty())) return Where.APP_STORE;
+        return Where.REFUSED;
     }
 
     /**
@@ -134,11 +158,37 @@ final class BrowserProfiles {
             deleting.add(n);
         }
         if (!gone.isEmpty()) marks.remove(gone);
+        // (the unready: those still there; one gone, deleted, needs clearing no more)
+        java.util.ArrayList<String> stale = new java.util.ArrayList<>();
+        for (String n : marks.loadUnready()) {
+            if (listed.contains(n)) unready.add(n);
+            else stale.add(n);
+        }
+        if (!stale.isEmpty()) marks.removeUnready(stale);
     }
 
-    /** Whether profile `name` was not listed as this run started: one made in this run, cleared before it is used. */
+    /** The kept profiles made and not yet cleared whole, in a run before or this one (Marks' unready). */
+    final java.util.HashSet<String> unready = new java.util.HashSet<>();
+
+    /**
+     * Whether profile `name` is to be cleared before it is used: not listed as this run started (made in this run, or
+     * in a folder of one the system lost), or a kept one made and never cleared whole (a run killed, or its clearing
+     * failed, after the system wrote it down).
+     */
     boolean isNew(String name) {
-        return !listed.contains(name);
+        return !listed.contains(name) || unready.contains(name);
+    }
+
+    /** The kept profile `name` about to be made: unready (on the device, before it is) till cleared() says it is not. */
+    void making(String name) {
+        if (!name.startsWith(KEEP) || unready.contains(name)) return;
+        unready.add(name);
+        marks.addUnready(name);
+    }
+
+    /** Profile `name` cleared whole: no longer unready. */
+    void cleared(String name) {
+        if (unready.remove(name)) marks.removeUnready(java.util.Collections.singleton(name));
     }
 
     /**

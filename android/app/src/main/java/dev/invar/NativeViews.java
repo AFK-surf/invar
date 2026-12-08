@@ -3428,9 +3428,10 @@ public final class NativeViews {
                 failed("its partition was dropped before it opened");
                 return;
             }
-            boolean apart = Profiles.here();
-            if (!apart && partition.isEmpty()) defaultOpened = true;
-            if (!apart && !partition.isEmpty()) {
+            BrowserProfiles.Where where = Profiles.where(partition);
+            boolean apart = where == BrowserProfiles.Where.PROFILE;
+            if (where == BrowserProfiles.Where.APP_STORE) defaultOpened = true;
+            if (where == BrowserProfiles.Where.REFUSED) {
                 Host.log("view " + id + ": browser refused: this system's WebView cannot keep a partition apart");
                 failed("this system's WebView cannot keep the browser's data apart from the app's other web views");
                 return;
@@ -3761,6 +3762,21 @@ public final class NativeViews {
         static Boolean here;
         static BrowserProfiles core;
 
+        /** Where a browser of `partition` opens, as this system's WebView can (BrowserProfiles.where). */
+        static BrowserProfiles.Where where(String partition) {
+            boolean profiles, clears;
+            try {
+                profiles = androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE);
+                clears = profiles && clearsAll();
+            } catch (Throwable t) {
+                // (no AndroidX WebKit in the app, or one older than its profiles)
+                profiles = clears = false;
+            }
+            BrowserProfiles.Where w = BrowserProfiles.where(profiles, clears, partition);
+            // (profiles there but not set up: none opened, never the app's own store in their place)
+            return w == BrowserProfiles.Where.PROFILE && !here() ? BrowserProfiles.Where.REFUSED : w;
+        }
+
         static boolean here() {
             if (here != null) return here;
             try {
@@ -3786,6 +3802,9 @@ public final class NativeViews {
         static String use(WebView w, String partition, boolean keep) {
             String name = core.use(partition, keep);
             try {
+                // (a kept one new to the device marked unready on it before it is made: cleared whole by whichever run
+                // first gets to, whatever the system writes down of it meanwhile)
+                if (core.isNew(name) && !ready.contains(name)) core.making(name);
                 androidx.webkit.ProfileStore.getInstance().getOrCreateProfile(name);
                 androidx.webkit.WebViewCompat.setProfile(w, name);
             } catch (Throwable t) {
@@ -3800,7 +3819,7 @@ public final class NativeViews {
 
         /** The profiles new in this run cleared (prepare), and those being cleared with what waits on each. */
         static final java.util.HashSet<String> ready = new java.util.HashSet<>();
-        static final java.util.HashMap<String, java.util.ArrayList<Runnable[]>> readying = new java.util.HashMap<>();
+        static final java.util.HashMap<String, Attempt> readying = new java.util.HashMap<>();
 
         /**
          * `then` run (main thread) once profile `name` may load a page in `w`: at once for one the system's WebView
@@ -3815,14 +3834,14 @@ public final class NativeViews {
                 then.run();
                 return;
             }
-            java.util.ArrayList<Runnable[]> waiting = readying.get(name);
+            Attempt waiting = readying.get(name);
             if (waiting != null) {
-                waiting.add(new Runnable[] {then, refused});
+                waiting.waiters.add(new Runnable[] {then, refused});
                 return;
             }
-            java.util.ArrayList<Runnable[]> list = new java.util.ArrayList<>();
-            list.add(new Runnable[] {then, refused});
-            readying.put(name, list);
+            Attempt at = new Attempt(name);
+            at.waiters.add(new Runnable[] {then, refused});
+            readying.put(name, at);
             try {
                 androidx.webkit.Profile p = androidx.webkit.ProfileStore.getInstance().getProfile(name);
                 if (p == null) throw new IllegalStateException("no profile");
@@ -3832,13 +3851,11 @@ public final class NativeViews {
                 w.clearCache(true);
                 int[] left = {2};
                 Runnable one = () -> {
-                    if (--left[0] == 0) readied(name, true);
+                    if (--left[0] == 0) readied(at, true);
                 };
-                androidx.webkit.WebStorageCompat.deleteBrowsingData(p.getWebStorage(), Host.main::post, one);
                 // (neither said done in time: refused, never loaded half cleared)
-                Host.main.postDelayed(() -> {
-                    if (left[0] > 0 && readying.containsKey(name)) readied(name, false);
-                }, PREPARE_MS);
+                Host.main.postDelayed(at.timeout, PREPARE_MS);
+                androidx.webkit.WebStorageCompat.deleteBrowsingData(p.getWebStorage(), Host.main::post, one);
                 CookieManager cm = p.getCookieManager();
                 cm.removeAllCookies(v -> {
                     cm.flush();
@@ -3846,7 +3863,20 @@ public final class NativeViews {
                 });
             } catch (Throwable t) {
                 Host.log("views: a new browser profile not cleared (" + t.getClass().getSimpleName() + ")");
-                Host.main.post(() -> readied(name, false));
+                Host.main.post(() -> readied(at, false));
+            }
+        }
+
+        /** One clearing of a profile (prepare): settled once, by its end, its failure or its timeout, whichever first. */
+        static final class Attempt {
+            final String name;
+            final java.util.ArrayList<Runnable[]> waiters = new java.util.ArrayList<>();
+            final Runnable timeout;
+            boolean settled;
+
+            Attempt(String name) {
+                this.name = name;
+                this.timeout = () -> readied(this, false);
             }
         }
 
@@ -3858,11 +3888,20 @@ public final class NativeViews {
             return androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DELETE_BROWSING_DATA);
         }
 
-        /** Profile `name` cleared (`ok`) or not: what waited on it run, or refused. */
-        static void readied(String name, boolean ok) {
-            if (ok) ready.add(name);
-            java.util.ArrayList<Runnable[]> l = readying.remove(name);
-            if (l != null) for (Runnable[] r : l) r[ok ? 0 : 1].run();
+        /**
+         * Clearing `at` ended (`ok`: cleared whole) or not: what waited on it run, or refused; once, and only while it is
+         * its profile's clearing under way (a late word of one settled, or of one before, changes nothing).
+         */
+        static void readied(Attempt at, boolean ok) {
+            if (at.settled || readying.get(at.name) != at) return;
+            at.settled = true;
+            Host.main.removeCallbacks(at.timeout);
+            readying.remove(at.name);
+            if (ok) {
+                ready.add(at.name);
+                if (core != null) core.cleared(at.name);
+            }
+            for (Runnable[] r : at.waiters) r[ok ? 0 : 1].run();
         }
 
         /** `w`, just made, put in the profile `name` there is already (a new window's of a browser in it). */
@@ -3932,7 +3971,7 @@ public final class NativeViews {
 
         /** The tombstones: the app's SharedPreferences (written at once, before a deletion goes on). */
         static final class PrefMarks implements BrowserProfiles.Marks {
-            static final String FILE = "invar.browser.profiles", KEY = "deleting";
+            static final String FILE = "invar.browser.profiles", KEY = "deleting", UNREADY = "unready";
 
             static android.content.SharedPreferences prefs() {
                 Context c = layer != null ? layer.getContext() : Host.urlAppCtx;
@@ -3970,8 +4009,43 @@ public final class NativeViews {
             }
 
             static boolean write(java.util.Set<String> names) {
+                return write(KEY, names);
+            }
+
+            static boolean write(String key, java.util.Set<String> names) {
                 android.content.SharedPreferences sp = prefs();
-                return sp != null && sp.edit().putStringSet(KEY, names).commit();
+                return sp != null && sp.edit().putStringSet(key, names).commit();
+            }
+
+            static java.util.TreeSet<String> read(String key) {
+                android.content.SharedPreferences sp = prefs();
+                java.util.Set<String> v = sp == null ? null : sp.getStringSet(key, null);
+                return v == null ? new java.util.TreeSet<>() : new java.util.TreeSet<>(v);
+            }
+
+            @Override
+            public java.util.Set<String> loadUnready() {
+                synchronized (LOCK) {
+                    return read(UNREADY);
+                }
+            }
+
+            @Override
+            public boolean addUnready(String name) {
+                synchronized (LOCK) {
+                    java.util.TreeSet<String> t = read(UNREADY);
+                    boolean ok = t.add(name) ? write(UNREADY, t) : true;
+                    if (!ok) Host.log("views: a browser profile's unready mark not written");
+                    return ok;
+                }
+            }
+
+            @Override
+            public boolean removeUnready(java.util.Collection<String> names) {
+                synchronized (LOCK) {
+                    java.util.TreeSet<String> t = read(UNREADY);
+                    return t.removeAll(names) ? write(UNREADY, t) : true;
+                }
             }
         }
     }

@@ -68,6 +68,8 @@ public class BrowserE2E extends Activity {
             out("dropPartition(acct-a) before the first focus; tombstones " + t + "; process killed now");
             if (check(t.contains(BrowserProfiles.keepName("acct-a")), "no tombstone written before the focus"))
                 out("phase " + phase + " done");
+            // (its task gone first: the system starts it again otherwise, and drops again)
+            finishAndRemoveTask();
             android.os.Process.killProcess(android.os.Process.myPid());
             return;
         }

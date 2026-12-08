@@ -70,6 +70,21 @@ public final class BrowserProfilesTest {
             saved.removeAll(names);
             return true;
         }
+
+        final java.util.TreeSet<String> unready = new java.util.TreeSet<>();
+
+        public java.util.Set<String> loadUnready() {
+            return new java.util.TreeSet<>(unready);
+        }
+
+        public boolean addUnready(String name) {
+            return unready.add(name) || true;
+        }
+
+        public boolean removeUnready(java.util.Collection<String> names) {
+            unready.removeAll(names);
+            return true;
+        }
     }
 
     public static void main(String[] args) {
@@ -224,6 +239,45 @@ public final class BrowserProfilesTest {
         mk11.saved.add(ka);
         new BrowserProfiles(st11, mk11, "r11").sweep();
         expect("concurrent tombstone kept", mk11.saved, new java.util.TreeSet<>(java.util.Arrays.asList(kb)));
+
+        // where a browser opens: a profile where the system's WebView has them and clears one whole; the app's own
+        // store for the default partition alone where it has no profiles at all; else none, the default's neither
+        expect("profiles, cleared whole: a profile", BrowserProfiles.where(true, true, ""), BrowserProfiles.Where.PROFILE);
+        expect("profiles, cleared whole, named", BrowserProfiles.where(true, true, "a"), BrowserProfiles.Where.PROFILE);
+        expect("profiles not cleared whole: default refused", BrowserProfiles.where(true, false, ""), BrowserProfiles.Where.REFUSED);
+        expect("profiles not cleared whole: named refused", BrowserProfiles.where(true, false, "a"), BrowserProfiles.Where.REFUSED);
+        expect("no profiles: default in the app's store", BrowserProfiles.where(false, false, ""), BrowserProfiles.Where.APP_STORE);
+        expect("no profiles: named refused", BrowserProfiles.where(false, false, "a"), BrowserProfiles.Where.REFUSED);
+
+        // a kept profile marked unready before it is made, the system writing it down and the process killed before
+        // its clearing ended: the next run clears it again though it is listed; once cleared, not again
+        FakeStore st12 = new FakeStore();
+        FakeMarks mk12 = new FakeMarks();
+        BrowserProfiles run12 = new BrowserProfiles(st12, mk12, "r12");
+        String k12 = run12.use("acct-a", true);
+        expect("new kept one: new", run12.isNew(k12), true);
+        run12.making(k12);
+        expect("unready written before it is made", mk12.unready.contains(k12), true);
+        st12.write(k12, "");
+        st12.newProcess();
+        BrowserProfiles run13 = new BrowserProfiles(st12, mk12, "r13");
+        run13.sweep();
+        expect("listed but unready: cleared again", run13.isNew(k12), true);
+        run13.cleared(k12);
+        expect("cleared: no longer unready", mk12.unready.isEmpty(), true);
+        st12.newProcess();
+        BrowserProfiles run14 = new BrowserProfiles(st12, mk12, "r14");
+        run14.sweep();
+        expect("listed and cleared: not new", run14.isNew(k12), false);
+        // an unready one deleted meanwhile (gone from the list): its mark let go of
+        mk12.unready.add(kb);
+        BrowserProfiles run15 = new BrowserProfiles(st12, mk12, "r15");
+        run15.sweep();
+        expect("stale unready let go", mk12.unready.contains(kb), false);
+        // a run's own profile is never marked (its name never used again)
+        String t15 = run15.use("x", false);
+        run15.making(t15);
+        expect("run-only never unready", mk12.unready.contains(t15), false);
         if (failures > 0) {
             System.err.println("BrowserProfilesTest: " + failures + " failed");
             System.exit(1);
