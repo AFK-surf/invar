@@ -224,6 +224,37 @@ static int go_back(void) {
   return 1;
 }
 
+// Configures transparent window + Core Animation layers for clear/panel windows and disables AppKit's default
+// utility/window close animation (`NSWindowAnimationBehaviorNone`) when requested, preventing WindowServer from
+// snapshotting and compositing transparent `(0,0,0,0)` corner pixels outside rounded panels as solid black on hide/close.
+static void mac_apply_clear_surface(NSWindow *w, NSView *box, NSView *under, MBView *v, BOOL disable_animation) {
+  if (w) {
+    w.opaque = NO;
+    w.backgroundColor = NSColor.clearColor;
+    if (disable_animation) w.animationBehavior = NSWindowAnimationBehaviorNone;
+  }
+  if (box) {
+    box.wantsLayer = YES;
+    if (box.layer) {
+      box.layer.opaque = NO;
+      box.layer.backgroundColor = NULL;
+    }
+    if (!under) {
+      for (NSView *sub in box.subviews) {
+        if (sub != v && sub.layer) {
+          sub.layer.opaque = NO;
+          sub.layer.backgroundColor = NULL;
+        }
+      }
+    }
+  }
+  if (under && under.layer) {
+    under.layer.opaque = NO;
+    under.layer.backgroundColor = NULL;
+  }
+  if (v && v.layer) v.layer.opaque = NO;
+}
+
 // App-managed window helpers (borderless floating bars, transparent overlays, rounded panels).
 NSWindow *mb_app_window_of(int wid) { return win_slots[@(wid)].win; }
 void mb_app_manage_window(int wid) { win_slots[@(wid)].view.held = NO; }
@@ -233,9 +264,7 @@ void mb_app_window_clear(int wid) {
   if (!w) return;
   slot.clearWindow = YES;
   mb_render_set_clear(wid, 1);
-  w.opaque = NO;
-  w.backgroundColor = NSColor.clearColor;
-  slot.view.layer.opaque = NO;
+  mac_apply_clear_surface(w, slot.box, nil, slot.view, YES);
 }
 void mb_app_window_round(int wid, double radius) {
   MBWinSlot *slot = win_slots[@(wid)];
@@ -243,8 +272,7 @@ void mb_app_window_round(int wid, double radius) {
   slot.clearWindow = YES;
   NSWindow *w = slot.win;
   mb_render_set_clear(wid, 1);
-  w.opaque = NO;
-  w.backgroundColor = NSColor.clearColor;
+  mac_apply_clear_surface(w, slot.box, nil, slot.view, YES);
   CALayer *vl = slot.view.layer;
   if (vl) {
     vl.opaque = NO;
@@ -255,6 +283,8 @@ void mb_app_window_round(int wid, double radius) {
   if (w.contentView && w.contentView != slot.view) {
     w.contentView.wantsLayer = YES;
     CALayer *cl = w.contentView.layer;
+    cl.opaque = NO;
+    cl.backgroundColor = NULL;
     cl.cornerRadius = radius;
     cl.cornerCurve = kCACornerCurveContinuous;
     cl.masksToBounds = YES;
@@ -2806,6 +2836,9 @@ static int win_open(NSString *what) {
     p.hidesOnDeactivate = NO;
     p.level = mac_ns_level(desired_level);
     p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    // Disable default utility-panel open/close WindowServer animations so transparent CAMetalLayer panels disappear
+    // atomically without compositing `(0,0,0,0)` outer corners into solid black during orderOut:/close transitions.
+    p.animationBehavior = NSWindowAnimationBehaviorNone;
     w = p;
   } else if (borderless) {
     w = [[MBWindow alloc] initWithContentRect:r
@@ -2825,9 +2858,16 @@ static int win_open(NSString *what) {
     w.titlebarAppearsTransparent = YES;
     w.titleVisibility = NSWindowTitleHidden;
   }
+  if (clear) {
+    w.opaque = NO;
+    w.backgroundColor = NSColor.clearColor;
+    w.hasShadow = NO;
+    w.animationBehavior = NSWindowAnimationBehaviorNone;
+  }
   NSView *box = [[NSView alloc] initWithFrame:r];
   box.wantsLayer = YES;
   box.layer.backgroundColor = clear ? NULL : the_box.layer.backgroundColor;
+  if (clear) box.layer.opaque = NO;
   NSView *under = mb_views_root_of(wid, NSRectToCGRect(r));
   under.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   [box addSubview:under];
@@ -2839,10 +2879,7 @@ static int win_open(NSString *what) {
   w.contentView = box;
   if (clear) {
     mb_render_set_clear(wid, 1);
-    w.opaque = NO;
-    w.backgroundColor = NSColor.clearColor;
-    w.hasShadow = NO;
-    v.layer.opaque = NO;
+    mac_apply_clear_surface(w, box, under, v, YES);
   }
   MBWinSlot *slot = [MBWinSlot new];
   slot.wid = wid;
@@ -4107,8 +4144,8 @@ int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg) {
   win_slots[@(wid)] = slot;
 
   mb_render_set_clear(wid, clear_bg ? 1 : 0);
-  if (clear_bg && v.layer) {
-    v.layer.opaque = NO;
+  if (clear_bg) {
+    mac_apply_clear_surface(nil, box, under, v, NO);
   }
 
   __weak MBView *wv = v;
