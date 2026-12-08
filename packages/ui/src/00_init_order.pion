@@ -164,7 +164,7 @@ let code_clears : Array[String] = []
 
 let code_clears_said : signals::Ref[signals::Signal[Int]] = signals::ref_new(signals::signal(0))
 
-let code_room : Style = css("w=Full align=ACenter")
+let code_room : Style = style(w=Len::Full, align=ACenter)
 
 pub let code_inks : CodeInks = CodeInks::{
   digits: 0x1D1D1FFFL,
@@ -1460,7 +1460,7 @@ let aside_why : signals::Ref[String] = signals::ref_new("")
 
 let kept_census_names : Array[String] = ["a layer opened", "a layer opened as laid out", "a cover", "a list's place read back", "a row read back", "words read back", "words' shape read back", "what shows across read back", "a move", "an action asked", "what it tells outside", "a shot", "what dismisses", "where the focus returns", "a list of its own", "a field of its own", "what it owns", "a focus group", "a cover", "a spring", "a native view", "a stream", "what is drawn over", "what is raised", "a scrim", "words to pick", "what a package keeps of it"]
 
-let part_flowing : Style = css("w=Full")
+let part_flowing : Style = style(w=Len::Full)
 
 let parts_run : PartsRun = PartsRun::{ ctx: Option::None }
 
@@ -1775,7 +1775,7 @@ let stacks_said : signals::Ref[signals::Signal[Int]] = signals::ref_new(signals:
 
 let back_far : Double = 120.0
 
-let flat_in_place : Style = css("w=Full h=Full clip")
+let flat_in_place : Style = style(w=Len::Full, h=Len::Full, clip=true)
 
 let nav_veils : ByNode[(Double, Double, Double, Double, Double) -> Option[(Double, Double, Double, Double, Int64)]] = ByNode::new()
 
@@ -1787,7 +1787,7 @@ let nav_views : Array[(Int, (Ctx) -> Unit)] = []
 
 let nav_views_made : signals::Ref[Int] = signals::ref_new(0)
 
-let nav_page_whole : Style = css("w=Full h=Full")
+let nav_page_whole : Style = style(w=Len::Full, h=Len::Full)
 
 let kind_box : Int = 0
 
@@ -1908,7 +1908,7 @@ let reveal : Reveal = Reveal::{
   h: 0.0,
 }
 
-let reveal_view : Style = css("w=Full h=Full")
+let reveal_view : Style = style(w=Len::Full, h=Len::Full)
 
 pub let reveal_ms : Double = 620.0
 
@@ -2724,7 +2724,7 @@ pub let old_fault_shown : signals::Ref[(Ctx, String) -> Unit] = signals::ref_new
   c.box(style=old_fault_room, fn() { c.text("This part could not be shown", style=old_fault_words) |> ignore }) |> ignore
 })
 
-let old_fault_room : Style = css("w=Full h=Full align=ACenter justify=JCenter p=S4")
+let old_fault_room : Style = style(w=Len::Full, h=Len::Full, align=ACenter, justify=JCenter, p=Space::S4)
 
 let old_fault_words : TextStyle = text_style(size=Meta, color=Muted)
 

@@ -165,3 +165,13 @@ test "css_read fails as the reader it replaced did, on every cut and edit of the
   }
   debug_assert(n > 20000, "css edits: \{n}")
 }
+
+///|
+test "init_order static styles match their original css() strings" {
+  debug_assert(code_room == css("w=Full align=ACenter"), "code_room parity")
+  debug_assert(part_flowing == css("w=Full"), "part_flowing parity")
+  debug_assert(flat_in_place == css("w=Full h=Full clip"), "flat_in_place parity")
+  debug_assert(nav_page_whole == css("w=Full h=Full"), "nav_page_whole parity")
+  debug_assert(reveal_view == css("w=Full h=Full"), "reveal_view parity")
+  debug_assert(old_fault_room == css("w=Full h=Full align=ACenter justify=JCenter p=S4"), "old_fault_room parity")
+}

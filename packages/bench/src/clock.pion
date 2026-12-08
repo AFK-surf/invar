@@ -2,6 +2,7 @@
 
 extern "C" fn c_bench_now_ms() -> Double = "invar_bench_now_ms"
 extern "C" fn c_bench_rss_kb() -> Int64 = "invar_bench_rss_kb"
+extern "C" fn c_bench_parse_vmhwm_kb(buf : Ptr, len : Int64) -> Int64 = "invar_bench_parse_vmhwm_kb"
 
 pub fn now_ms() -> Double {
   c_bench_now_ms()
@@ -9,6 +10,10 @@ pub fn now_ms() -> Double {
 
 pub fn rss_peak_kb() -> Int64 {
   c_bench_rss_kb()
+}
+
+fn parse_linux_vmhwm_kb(status_text : String) -> Int64 {
+  c_bench_parse_vmhwm_kb(str_data_ptr(status_text), status_text.length().to_int64())
 }
 
 // Zero-privilege hardware instruction / cycle counters (macOS proc_pid_rusage,

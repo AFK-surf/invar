@@ -170,3 +170,18 @@ test "bench: format_cpu_json/table with and without hardware counters" {
   debug_assert(ui::str_contains(t1, "           1100  9"), "inst value right-aligned before checksum: " + t1)
   debug_assert(ui::str_contains(t1, "              -  7"), "missing inst shown as '-': " + t1)
 }
+
+test "bench: Linux /proc/self/status VmHWM parser" {
+  let sample = "Name:\tinvar-bench\nState:\tR (running)\nVmPeak:\t   18432 kB\nVmHWM:\t    3144 kB\nVmRSS:\t    3020 kB\n"
+  debug_assert(parse_linux_vmhwm_kb(sample) == 3144L, "standard VmHWM line")
+  debug_assert(parse_linux_vmhwm_kb("VmHWM: 98765 kB") == 98765L, "no trailing newline")
+  debug_assert(parse_linux_vmhwm_kb("VmHWM:\t4200\r\n") == 4200L, "CRLF without unit")
+  debug_assert(parse_linux_vmhwm_kb("Groups:\t1 2 3 VmHWM: 99999 kB\nVmHWM:\t1850 kB\n") == 1850L, "ignore mid-line VmHWM")
+  debug_assert(parse_linux_vmhwm_kb("VmHWM:\t0 kB\n") == 0L, "zero falls back")
+  debug_assert(parse_linux_vmhwm_kb("VmHWM:\t-12 kB\n") == 0L, "negative rejected")
+  debug_assert(parse_linux_vmhwm_kb("VmHWM:\t123 mB\n") == 0L, "non-kB unit rejected")
+  debug_assert(parse_linux_vmhwm_kb("VmHWM:\t123abc\n") == 0L, "trailing garbage rejected")
+  debug_assert(parse_linux_vmhwm_kb("VmHWM:\t999999999999999999999999 kB\n") == 0L, "overflow rejected")
+  debug_assert(parse_linux_vmhwm_kb("Name:\tfoo\nVmRSS:\t2048 kB\n") == 0L, "missing VmHWM returns 0")
+  debug_assert(parse_linux_vmhwm_kb("") == 0L, "empty input returns 0")
+}

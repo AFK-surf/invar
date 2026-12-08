@@ -13,6 +13,7 @@
 #endif
 
 #include <stdint.h>
+#include "linux_vmhwm.h"
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -52,6 +53,12 @@ double invar_bench_now_ms(void) {
 }
 
 int64_t invar_bench_rss_kb(void) {
+#if defined(__linux__)
+  int64_t hwm_kb = invar_read_linux_vmhwm_kb();
+  if (hwm_kb > 0) {
+    return hwm_kb;
+  }
+#endif
   int64_t peak_kb = 0;
   struct rusage ru;
   if (getrusage(RUSAGE_SELF, &ru) == 0) {
@@ -74,6 +81,13 @@ int64_t invar_bench_rss_kb(void) {
   return peak_kb;
 }
 #endif
+
+int64_t invar_bench_parse_vmhwm_kb(const char *buf, int64_t len) {
+  if (!buf || len <= 0) {
+    return 0;
+  }
+  return invar_parse_proc_status_vmhwm_kb(buf, (size_t)len);
+}
 
 // ── Hardware instruction / cycle counters ──────────────────────────────
 

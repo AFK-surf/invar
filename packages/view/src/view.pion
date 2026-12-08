@@ -4800,6 +4800,7 @@ pub fn Tree::kept_away_band(self : Tree) -> Bool {
 }
 
 ///|
+/// Position over its parent (`position: absolute`); `edges` is `(left, top, right, bottom)` insets (`None` = auto).
 /// Laid out over what holds it (true), filling all of its room whatever else it holds, or in its turn among them: what
 /// lies one over another (a stack's pages, what floats over them) said so, drawn in the order they are held.
 /// `from_top`: over it from its top across all of its width, as tall as what it holds rather than as tall as it (a page
@@ -4843,6 +4844,7 @@ pub fn View::over(self : View, into on : Live[Bool], from_top? : Bool, edges? : 
 }
 
 ///|
+/// Position over its parent at live `edges` `(left, top, right, bottom)` insets (`None` = auto).
 /// Laid over what holds it where `edges` says as it changes (View::over's `edges`, bound: a bead of an abacus where its
 /// rod's figure sets it): so far in from its left, top, right and foot, each said none of left to its size and the
 /// others, laid out again where it comes out otherwise, nothing made again for it.
