@@ -12,6 +12,7 @@
 #include <windows.h>
 #include <objbase.h>
 #include <d3d11.h>
+#include <d3d11_1.h>
 #include <dxgi1_3.h>
 #include <dcomp.h>
 #include <dwmapi.h>
@@ -6921,6 +6922,8 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
       while (start < pieces && is_redundant_clear_rect(f, start, cw, ch, bg[0], bg[1], bg[2])) start++;
     }
     int bound = 0, shows = 0;
+    int has_bd_rect = 0;
+    D3D11_RECT bd_rect = {0, 0, 0, 0};
     WinDonorLive donors[MB_MAX_DONORS];
     int n_donors = 0;
     donor_slot_mask = 0;
@@ -7129,6 +7132,28 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
             n_donors++;
           }
           main_state(cur_rtv, pw, ph);
+          if (has_bd_rect) {
+            D3D11_RECT cr = bd_rect;
+            if (cr.left < 0) cr.left = 0;
+            if (cr.top < 0) cr.top = 0;
+            if (cr.right > pw) cr.right = pw;
+            if (cr.bottom > ph) cr.bottom = ph;
+            if (cut_on) {
+              if (cr.left < cut.left) cr.left = cut.left;
+              if (cr.top < cut.top) cr.top = cut.top;
+              if (cr.right > cut.right) cr.right = cut.right;
+              if (cr.bottom > cut.bottom) cr.bottom = cut.bottom;
+            }
+            if (cr.left < cr.right && cr.top < cr.bottom) {
+              ID3D11DeviceContext1 *ctx1 = NULL;
+              if (SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void **)&ctx1)) && ctx1) {
+                const float zero[4] = {0, 0, 0, 0};
+                ctx1->ClearView(cur_rtv, zero, &cr, 1);
+                ctx1->Release();
+              }
+            }
+            has_bd_rect = 0;
+          }
         }
         // merged liquid (merge > 0): the group as one shape, drawn once; unmerged liquid and frosted: each instance
         int gkind_raw = (int)(f[start * MB_INST + 5] + 0.5f);
@@ -7362,6 +7387,22 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
       if (!hole && tid > MB_STREAM_TEX && !t) {
         start = end;
         continue;
+      }
+      if (!hole && tid > MB_STREAM_TEX && tid <= MB_LAYER_TEX && mb_stream_is_backdrop_only(tid - MB_STREAM_TEX)) {
+        for (int32_t bi = start; bi < end; bi++) {
+          const float *bf = f + (size_t)bi * MB_INST;
+          LONG bx0 = (LONG)floorf(bf[0] * sx), by0 = (LONG)floorf(bf[1] * sy);
+          LONG bx1 = (LONG)ceilf((bf[0] + bf[2]) * sx), by1 = (LONG)ceilf((bf[1] + bf[3]) * sy);
+          if (!has_bd_rect) {
+            bd_rect.left = bx0; bd_rect.top = by0; bd_rect.right = bx1; bd_rect.bottom = by1;
+            has_bd_rect = 1;
+          } else {
+            if (bx0 < bd_rect.left) bd_rect.left = bx0;
+            if (by0 < bd_rect.top) bd_rect.top = by0;
+            if (bx1 > bd_rect.right) bd_rect.right = bx1;
+            if (by1 > bd_rect.bottom) bd_rect.bottom = by1;
+          }
+        }
       }
       if (!hole && tid > 0 && tid <= MB_STREAM_TEX && !t) encode_missing = 1;
       ID3D11PixelShader *run = fast_rect ? rect_ps : own ? kind_ps(kind) : ps;
@@ -9086,6 +9127,16 @@ extern "C" void mb_render_draw_timed(const float *inst, int32_t count, double r,
 }
 
 static int write_png(const wchar_t *path, const uint8_t *bgra, int w, int h, int stride) {
+  size_t plen = wcslen(path);
+  if (plen > 4 && _wcsicmp(path + plen - 4, L".raw") == 0) {
+    FILE *f = _wfopen(path, L"wb");
+    if (!f) return 0;
+    int32_t hd[2] = {w, h};
+    fwrite(hd, 4, 2, f);
+    for (int y = 0; y < h; y++) fwrite(bgra + (size_t)y * stride, 4, (size_t)w, f);
+    fclose(f);
+    return 1;
+  }
   IWICImagingFactory *wic = NULL;
   IWICStream *stream = NULL;
   IWICBitmapEncoder *enc = NULL;

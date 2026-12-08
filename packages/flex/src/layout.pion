@@ -3389,7 +3389,8 @@ fn flow_children(node : Node) -> Array[Node] {
     }
   }
   if plain {
-    return kids
+    // A child's measure callback may rebuild its parent's children during this pass.
+    return kids.copy()
   }
   let out = []
   for i in 0..<n {
