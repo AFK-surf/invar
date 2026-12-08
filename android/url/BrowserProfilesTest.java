@@ -77,11 +77,16 @@ public final class BrowserProfilesTest {
             return new java.util.TreeSet<>(unready);
         }
 
+        boolean refuseUnready;
+
         public boolean addUnready(String name) {
-            return unready.add(name) || true;
+            if (refuseUnready) return false;
+            unready.add(name);
+            return true;
         }
 
         public boolean removeUnready(java.util.Collection<String> names) {
+            if (refuseUnready) return false;
             unready.removeAll(names);
             return true;
         }
@@ -278,6 +283,23 @@ public final class BrowserProfilesTest {
         String t15 = run15.use("x", false);
         run15.making(t15);
         expect("run-only never unready", mk12.unready.contains(t15), false);
+        // its mark not written: not made; its mark not taken off: not used (kept unready, cleared again next run)
+        FakeStore st16 = new FakeStore();
+        FakeMarks mk16 = new FakeMarks();
+        BrowserProfiles run16 = new BrowserProfiles(st16, mk16, "r16");
+        String k16 = run16.use("acct-a", true);
+        mk16.refuseUnready = true;
+        expect("unready not written: not made", run16.making(k16), false);
+        expect("unready not written: not unready in memory", run16.unready.contains(k16), false);
+        mk16.refuseUnready = false;
+        expect("unready written: made", run16.making(k16), true);
+        mk16.refuseUnready = true;
+        expect("unready not taken off: not used", run16.cleared(k16), false);
+        expect("unready not taken off: still unready", run16.unready.contains(k16) && mk16.unready.contains(k16), true);
+        expect("still new", run16.isNew(k16), true);
+        mk16.refuseUnready = false;
+        expect("unready taken off: used", run16.cleared(k16), true);
+        expect("taken off", mk16.unready.isEmpty() && !run16.unready.contains(k16), true);
         if (failures > 0) {
             System.err.println("BrowserProfilesTest: " + failures + " failed");
             System.exit(1);

@@ -3764,13 +3764,19 @@ public final class NativeViews {
 
         /** Where a browser of `partition` opens, as this system's WebView can (BrowserProfiles.where). */
         static BrowserProfiles.Where where(String partition) {
-            boolean profiles, clears;
+            boolean profiles, clears = false;
             try {
                 profiles = androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE);
-                clears = profiles && clearsAll();
             } catch (Throwable t) {
                 // (no AndroidX WebKit in the app, or one older than its profiles)
-                profiles = clears = false;
+                profiles = false;
+            }
+            // (asked apart: an AndroidX WebKit too old to know DELETE_BROWSING_DATA keeps the profiles there, and so
+            // none opens, never the app's own store)
+            try {
+                clears = profiles && clearsAll();
+            } catch (Throwable t) {
+                clears = false;
             }
             BrowserProfiles.Where w = BrowserProfiles.where(profiles, clears, partition);
             // (profiles there but not set up: none opened, never the app's own store in their place)
@@ -3804,7 +3810,11 @@ public final class NativeViews {
             try {
                 // (a kept one new to the device marked unready on it before it is made: cleared whole by whichever run
                 // first gets to, whatever the system writes down of it meanwhile)
-                if (core.isNew(name) && !ready.contains(name)) core.making(name);
+                if (core.isNew(name) && !ready.contains(name) && !core.making(name)) {
+                    Host.log("views: browser profile not made (its unready mark not written)");
+                    core.unuse(name);
+                    return null;
+                }
                 androidx.webkit.ProfileStore.getInstance().getOrCreateProfile(name);
                 androidx.webkit.WebViewCompat.setProfile(w, name);
             } catch (Throwable t) {
@@ -3897,11 +3907,10 @@ public final class NativeViews {
             at.settled = true;
             Host.main.removeCallbacks(at.timeout);
             readying.remove(at.name);
-            if (ok) {
-                ready.add(at.name);
-                if (core != null) core.cleared(at.name);
-            }
-            for (Runnable[] r : at.waiters) r[ok ? 0 : 1].run();
+            // (cleared, and its unready mark taken off the device: else none loaded in it)
+            boolean done = ok && (core == null || core.cleared(at.name));
+            if (done) ready.add(at.name);
+            for (Runnable[] r : at.waiters) r[done ? 0 : 1].run();
         }
 
         /** `w`, just made, put in the profile `name` there is already (a new window's of a browser in it). */

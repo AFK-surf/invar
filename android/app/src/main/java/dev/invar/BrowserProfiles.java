@@ -179,16 +179,26 @@ final class BrowserProfiles {
         return !listed.contains(name) || unready.contains(name);
     }
 
-    /** The kept profile `name` about to be made: unready (on the device, before it is) till cleared() says it is not. */
-    void making(String name) {
-        if (!name.startsWith(KEEP) || unready.contains(name)) return;
+    /**
+     * The kept profile `name` about to be made: unready (on the device, before it is) till cleared() says it is not.
+     * Whether it may be made: false where its mark could not be written (none made then).
+     */
+    boolean making(String name) {
+        if (!name.startsWith(KEEP) || unready.contains(name)) return true;
+        if (!marks.addUnready(name)) return false;
         unready.add(name);
-        marks.addUnready(name);
+        return true;
     }
 
-    /** Profile `name` cleared whole: no longer unready. */
-    void cleared(String name) {
-        if (unready.remove(name)) marks.removeUnready(java.util.Collections.singleton(name));
+    /**
+     * Profile `name` cleared whole: no longer unready. Whether it may be used: false where its mark could not be
+     * taken off the device (kept unready, cleared again by the next run; none loaded in it now).
+     */
+    boolean cleared(String name) {
+        if (!unready.contains(name)) return true;
+        if (!marks.removeUnready(java.util.Collections.singleton(name))) return false;
+        unready.remove(name);
+        return true;
     }
 
     /**
