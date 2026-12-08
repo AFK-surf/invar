@@ -562,8 +562,10 @@ void mb_views_forget(int wid) {
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, MBSiteReq *> *reqs;
 @property(nonatomic) int32_t nextReq;
 @property(nonatomic) double scale;
-// a browser's (kind 5): why its last page did not load ("" none), and whether its web view is watched (KVO)
+// a browser's (kind 5): why its last page did not load ("" none), its favicon URL ("" none), and whether its web view is watched (KVO)
 @property(nonatomic, copy) NSString *pageError;
+@property(nonatomic, copy) NSString *pageIcon;
+@property(nonatomic) int iconGen;
 @property(nonatomic) BOOL browserWatched;
 // a browser's partition (its data store's: browser_store) and the zones it leaves by (leave_zones)
 @property(nonatomic, copy) NSString *partition;
@@ -1520,6 +1522,8 @@ static void refuse_download(MBNative *v, WKDownload *d) {
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)wv {
   if (self.kind != 5 || self.closed) return;
   [self denyPendingMediaNotify:YES];
+  self.pageIcon = @"";
+  self.iconGen++;
   self.pageError = @"the page's process ended";
   vlog(@"view %d: browser page's process ended", self.vid);
   mb_host_request_frame();
@@ -1537,10 +1541,52 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   mb_host_request_frame();
 }
 
-// A new document: scripts wait for it, and any pending site media prompt from the previous document is cancelled.
+static BOOL browser_addr_ok(NSString *s);
+
+// Read-only favicon <link rel~="icon"> URL lookup for kind-5 browsers, run in WKContentWorld.defaultClientWorld
+// (isolated JS realm, host-owned constant query, zero app bridge, validated strictly via browser_addr_ok).
+static NSString *const kBrowserIconJS =
+    @"(function(){try{var l=document.querySelectorAll('link[rel]'),b='',r=0;"
+     "for(var i=0;i<l.length;i++){var t=(l[i].getAttribute('rel')||'').toLowerCase().split(/\\s+/),k=0;"
+     "if(t.indexOf('icon')>=0)k=t.indexOf('shortcut')>=0?2:3;"
+     "else if(t.indexOf('apple-touch-icon')>=0)k=1;"
+     "if(k>r){var h=(l[i].getAttribute('href')||'').trim();"
+     "if(h){var u=new URL(h,document.baseURI).href;if(/^https?:\\/\\//i.test(u)){b=u;r=k;}}}}"
+     "return b;}catch(e){return '';}})()";
+
+// A new document: scripts wait for it, stale page icon clears, and any pending site media prompt is cancelled.
 - (void)webView:(WKWebView *)wv didCommitNavigation:(WKNavigation *)n {
   self.there = NO;
-  if (self.kind == 5 && !self.closed) [self denyPendingMediaNotify:YES];
+  if (self.kind == 5 && !self.closed) {
+    self.pageIcon = @"";
+    self.iconGen++;
+    [self denyPendingMediaNotify:YES];
+  }
+}
+
+- (void)fetchPageIcon {
+  if (self.kind != 5 || self.closed || !self.web) return;
+  if (@available(macOS 11.0, iOS 14.0, *)) {
+    int gen = ++self.iconGen;
+    __weak MBNative *me = self;
+    [self.web evaluateJavaScript:kBrowserIconJS
+                         inFrame:nil
+                  inContentWorld:WKContentWorld.defaultClientWorld
+               completionHandler:^(id res, NSError *err) {
+                 (void)err;
+                 MBNative *v = me;
+                 if (!v || v.closed || v.iconGen != gen) return;
+                 NSString *next = @"";
+                 if ([res isKindOfClass:NSString.class]) {
+                   NSString *s = (NSString *)res;
+                   if (s.length <= 2048 && browser_addr_ok(s)) next = s;
+                 }
+                 if (![next isEqualToString:(v.pageIcon ?: @"")]) {
+                   v.pageIcon = next;
+                   mb_host_request_frame();
+                 }
+               }];
+  }
 }
 
 - (void)runScripts {
@@ -1610,7 +1656,10 @@ static NSString *new_audio_token(void) {
   }
   [self runScripts];
   if (self.kind == 3 || self.kind == 5) {
-    if (self.kind == 5) self.pageError = @"";
+    if (self.kind == 5) {
+      self.pageError = @"";
+      [self fetchPageIcon];
+    }
     [self refreshSnap];
     mb_host_request_frame();
     if (!self.loaded) vlog(@"view %d: %@ page loaded (%@)", self.vid, self.kind == 5 ? @"browser" : @"site", wv.URL.path);
@@ -1663,6 +1712,8 @@ static NSString *new_audio_token(void) {
     if (self.closed || ([e.domain isEqualToString:NSURLErrorDomain] && e.code == NSURLErrorCancelled) ||
         ([e.domain isEqualToString:@"WebKitErrorDomain"] && e.code == 102))
       return;
+    self.pageIcon = @"";
+    self.iconGen++;
     self.pageError = e.localizedDescription ?: @"the page could not be loaded";
     vlog(@"view %d: browser page failed: %@", self.vid, self.pageError);
     [self tell:1];
@@ -2395,10 +2446,21 @@ void mb_host_browser_drop_partition(moonbit_string_t s) {
 // Whether `x` is a JSON true or false (NSJSONSerialization's: a CFBoolean), or not there.
 static BOOL browser_flag_ok(id x) { return !x || (x == (id)kCFBooleanTrue || x == (id)kCFBooleanFalse); }
 
+// Whether `s` is printable ASCII (0x20..0x7E) at most 256 bytes (browser_settings.h's mb_bs_ua_app_ok).
+static BOOL browser_ua_app_ok(NSString *s) {
+  if (!s || s.length > 256) return NO;
+  for (NSUInteger i = 0; i < s.length; i++) {
+    unichar c = [s characterAtIndex:i];
+    if (c < 0x20 || c >= 0x7f) return NO;
+  }
+  return YES;
+}
+
 // What a browser asks beyond its partition and zones (browser_settings.h's mb_browser_opts, read as it reads them).
 typedef struct {
   BOOL persistent, openTab, hover, download, mediaAsk, hasBg;
   uint32_t bg;
+  char userAgentApp[257];
 } MBBrowserOpts;
 
 static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSString *> **zones, MBBrowserOpts *opts) {
@@ -2420,8 +2482,9 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
   }
   // (`persistent`, `open_tab`, `hover`, `download`, `media_ask` true or false; `bg` a whole number from 0 to
   // 0xFFFFFFFF, no fraction nor exponent: anything else refuses the view, as browser_settings.h has it)
-  id keep = o[@"persistent"], tab = o[@"open_tab"], hover = o[@"hover"], dl = o[@"download"], ma = o[@"media_ask"], bg = o[@"bg"];
+  id keep = o[@"persistent"], tab = o[@"open_tab"], hover = o[@"hover"], dl = o[@"download"], ma = o[@"media_ask"], bg = o[@"bg"], ua = o[@"user_agent_app"];
   if (!browser_flag_ok(keep) || !browser_flag_ok(tab) || !browser_flag_ok(hover) || !browser_flag_ok(dl) || !browser_flag_ok(ma)) return nil;
+  if (ua && (![ua isKindOfClass:NSString.class] || !browser_ua_app_ok(ua))) return nil;
   if (bg) {
     if (![bg isKindOfClass:NSNumber.class] || bg == (id)kCFBooleanTrue || bg == (id)kCFBooleanFalse) return nil;
     const char *t = [bg objCType];
@@ -2430,6 +2493,11 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
     if (n < 0 || n > 0xFFFFFFFFll) return nil;
     opts->hasBg = YES;
     opts->bg = (uint32_t)n;
+  }
+  if (ua && [(NSString *)ua length]) {
+    const char *utf8 = [(NSString *)ua UTF8String];
+    if (!utf8 || strlen(utf8) > 256) return nil;
+    memcpy(opts->userAgentApp, utf8, strlen(utf8) + 1);
   }
   if (p) *partition = p;
   *zones = zs;
@@ -2486,6 +2554,9 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   c.websiteDataStore = browser_store(partition, keep);
   c.defaultWebpagePreferences.allowsContentJavaScript = YES;
   c.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+  if (opts.userAgentApp[0]) {
+    c.applicationNameForUserAgent = [NSString stringWithUTF8String:opts.userAgentApp];
+  }
 #if TARGET_OS_IOS
   c.allowsInlineMediaPlayback = YES;
 #endif
@@ -2495,6 +2566,7 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   v.headWaitMs = 60000;
   v.scale = 1;
   v.pageError = @"";
+  v.pageIcon = @"";
   v.partition = partition;
   v.zones = zones;
   v.persistent = keep;
@@ -3300,6 +3372,7 @@ moonbit_string_t mb_host_view_site_state(int32_t vid) {
       @"forward" : @(v.web.canGoForward),
       @"loading" : @(v.web.isLoading),
       @"title" : v.web.title ?: @"",
+      @"icon" : v.pageIcon ?: @"",
       @"error" : v.pageError ?: @"",
       @"progress" : @(v.web.estimatedProgress)
     };

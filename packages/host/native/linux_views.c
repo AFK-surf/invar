@@ -49,7 +49,7 @@ static const char *site_scheme = "mbui-preview", *site_root = "mbui-preview://sv
 // ---- WebKitGTK 6.0, as it is there ----
 
 // its enums' values
-enum { WK_LOAD_STARTED = 0, WK_LOAD_REDIRECTED = 1, WK_LOAD_FINISHED = 3 };
+enum { WK_LOAD_STARTED = 0, WK_LOAD_REDIRECTED = 1, WK_LOAD_COMMITTED = 2, WK_LOAD_FINISHED = 3 };
 enum { WK_POLICY_NAVIGATION = 0, WK_POLICY_NEW_WINDOW = 1, WK_POLICY_RESPONSE = 2 };
 enum { WK_NAV_LINK = 0, WK_NAV_FORM = 1, WK_NAV_FORM_AGAIN = 4 };
 enum { WK_NETWORK_ERROR_CANCELLED = 302, WK_POLICY_ERROR_INTERRUPTED = 102 };
@@ -147,6 +147,10 @@ static gboolean (*wk_hit_is_link)(void *);
 static const char *(*wk_hit_link_uri)(void *);
 static GType (*wk_user_media_req_type)(void);
 static void (*wk_perm_deny)(void *);
+static const char *(*wk_settings_get_ua)(void *);
+static void (*wk_settings_set_ua)(void *, const char *);
+static void *(*wk_eval_finish)(void *, GAsyncResult *, GError **);
+static gboolean (*wk_jsc_is_string)(void *);
 enum { WK_FIND_CASE_INSENSITIVE = 1 << 0, WK_FIND_BACKWARDS = 1 << 3, WK_FIND_WRAP_AROUND = 1 << 4 };
 enum { WK_WEBSITE_DATA_ALL = (1 << 12) - 1 };
 static int wk_state;  // 0 not looked for, 1 here, -1 not
@@ -224,6 +228,10 @@ static int wk_here(void) {
   *(void **)&wk_hit_link_uri = dlsym(h, "webkit_hit_test_result_get_link_uri");
   *(void **)&wk_user_media_req_type = dlsym(h, "webkit_user_media_permission_request_get_type");
   *(void **)&wk_perm_deny = dlsym(h, "webkit_permission_request_deny");
+  *(void **)&wk_settings_get_ua = dlsym(h, "webkit_settings_get_user_agent");
+  *(void **)&wk_settings_set_ua = dlsym(h, "webkit_settings_set_user_agent");
+  *(void **)&wk_eval_finish = dlsym(h, "webkit_web_view_evaluate_javascript_finish");
+  *(void **)&wk_jsc_is_string = dlsym(h, "jsc_value_is_string");
   void *ctx = wk.webkit_web_context_get_default();
   // (a WebKitGTK that says its sandbox is off: so taken, whatever turned it off)
   gboolean (*sandboxed)(void *) = NULL;
@@ -436,6 +444,8 @@ typedef struct View {
   int html_len;
   char *start;  // a site's first path; a browser's first address
   char *error;  // a browser's (kind 5): why its last page did not load (NULL none)
+  char *icon;   // a browser's (kind 5): validated http(s) favicon URL (NULL none)
+  unsigned int icon_gen;
   // a browser's partition (its network session's: browser_session_of) and the zones it leaves by (leave_zones)
   char *partition;
   char **zones;
@@ -1121,6 +1131,57 @@ static void grab_page(View *v) {
   wk.webkit_web_view_get_snapshot(v->web, WK_SNAPSHOT_VISIBLE, WK_SNAPSHOT_NONE, NULL, grab_done, req);
 }
 
+// Read-only favicon <link rel~="icon"> URL lookup for kind-5 browsers, run in isolated world "invar-icon".
+static const char kBrowserIconJs[] =
+    "(function(){try{var l=document.querySelectorAll('link[rel]'),b='',r=0;"
+    "for(var i=0;i<l.length;i++){var t=(l[i].getAttribute('rel')||'').toLowerCase().split(/\\s+/),k=0;"
+    "if(t.indexOf('icon')>=0)k=t.indexOf('shortcut')>=0?2:3;"
+    "else if(t.indexOf('apple-touch-icon')>=0)k=1;"
+    "if(k>r){var h=(l[i].getAttribute('href')||'').trim();"
+    "if(h){var u=new URL(h,document.baseURI).href;if(/^https?:\\/\\//i.test(u)){b=u;r=k;}}}}"
+    "return b;}catch(e){return '';}})()";
+
+static void set_icon(View *v, const char *u) {
+  const char *next = (u && *u) ? u : "";
+  const char *cur = v->icon ? v->icon : "";
+  if (strcmp(cur, next) == 0) return;
+  g_free(v->icon);
+  v->icon = *next ? g_strdup(next) : NULL;
+  mb_host_request_frame();
+}
+
+typedef struct {
+  int vid;
+  unsigned int gen;
+} IconReq;
+
+static void on_icon_done(GObject *src, GAsyncResult *res, gpointer data) {
+  IconReq *req = (IconReq *)data;
+  View *v = find(req->vid);
+  unsigned int gen = req->gen;
+  g_free(req);
+  if (!wk_eval_finish || !wk_jsc_is_string) return;
+  GError *err = NULL;
+  void *val = wk_eval_finish(src, res, &err);
+  if (err) g_error_free(err);
+  if (!val) return;
+  if (v && v->kind == 5 && v->icon_gen == gen && wk_jsc_is_string(val)) {
+    char *s = wk.jsc_value_to_string(val);
+    if (s && strlen(s) <= 2048 && mb_download_url_ok(s)) set_icon(v, s);
+    else set_icon(v, NULL);
+    g_free(s);
+  }
+  g_object_unref(val);
+}
+
+static void fetch_page_icon(View *v) {
+  if (!v || v->kind != 5 || !v->web || !wk_eval_finish || !wk_jsc_is_string) return;
+  IconReq *req = g_new(IconReq, 1);
+  req->vid = v->vid;
+  req->gen = ++v->icon_gen;
+  wk.webkit_web_view_evaluate_javascript(v->web, kBrowserIconJs, -1, "invar-icon", NULL, NULL, on_icon_done, req);
+}
+
 static void on_load(GtkWidget *web, int event, gpointer data) {
   (void)web;
   View *v = find(GPOINTER_TO_INT(data));
@@ -1160,12 +1221,24 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
     }
     return;
   }
+  // Clear stale page icon on document commit (matching Apple didCommitNavigation), never on provisional start,
+  // so downloads, 204 responses, or stopped loads never erase the current page's icon.
+  if (event == WK_LOAD_COMMITTED) {
+    if (v->kind == 5) {
+      v->icon_gen++;
+      set_icon(v, NULL);
+    }
+    return;
+  }
   if (event != WK_LOAD_FINISHED) return;
   v->loading = 0;
   // (one that failed said so: load-failed, before this)
   if (v->load_broke) return;
   // (a browser's page that loaded: whatever failed before is past)
-  if (v->kind == 5) set_error(v, NULL);
+  if (v->kind == 5) {
+    set_error(v, NULL);
+    fetch_page_icon(v);
+  }
   v->there = 1;
   if (v->muted && v->web) {
     eval_page_audio(v, "suspend");
@@ -1194,6 +1267,8 @@ static gboolean on_load_failed(GtkWidget *web, int event, const char *uri, GErro
   if (v->kind == 5) {
     vlog("view %d: browser page could not be loaded: %s", v->vid, e->message);
     v->loading = 0;
+    v->icon_gen++;
+    set_icon(v, NULL);
     set_error(v, e->message && *e->message ? e->message : "the page could not be loaded");
     tell(v, 1);
     return TRUE;
@@ -1209,7 +1284,11 @@ static void on_web_gone(GtkWidget *web, int reason, gpointer data) {
   View *v = find(GPOINTER_TO_INT(data));
   if (!v) return;
   vlog("view %d: its page's process ended (%d)", v->vid, reason);
-  if (v->kind == 5) set_error(v, "the page's process ended");
+  if (v->kind == 5) {
+    v->icon_gen++;
+    set_icon(v, NULL);
+    set_error(v, "the page's process ended");
+  }
 }
 
 // Site camera/microphone/display permission requests on kind-5 browsers (WebKitUserMediaPermissionRequest):
@@ -1619,7 +1698,15 @@ static void make_web(View *v) {
   v->web = g_object_new(wk.webkit_web_view_get_type(), "network-session", v->kind == 5 ? browser_session_of(v->partition, v->opts.persistent) : session,
                         "user-content-manager", ucm, NULL);
   g_object_unref(ucm);
-  wk.webkit_settings_set_enable_developer_extras(wk.webkit_web_view_get_settings(v->web), FALSE);
+  void *settings = wk.webkit_web_view_get_settings(v->web);
+  wk.webkit_settings_set_enable_developer_extras(settings, FALSE);
+  if (v->kind == 5 && v->opts.user_agent_app[0] && wk_settings_get_ua && wk_settings_set_ua) {
+    const char *base_ua = wk_settings_get_ua(settings);
+    char *full_ua = (base_ua && *base_ua) ? g_strconcat(base_ua, " ", v->opts.user_agent_app, NULL)
+                                          : g_strdup(v->opts.user_agent_app);
+    wk_settings_set_ua(settings, full_ua);
+    g_free(full_ua);
+  }
   // (a browser's background, before its first page is drawn: the app's where it gave one, else white)
   GdkRGBA bg = {1, 1, 1, 1};
   if (v->kind == 5 && v->opts.has_bg)
@@ -1783,6 +1870,7 @@ void mb_host_view_close(int32_t vid) {
   g_free(v->html);
   g_free(v->start);
   g_free(v->error);
+  g_free(v->icon);
   g_free(v->find);
   g_free(v->hovered);
   // (the last browser keeping a partition dropped while it was open: its session cleared again (what it wrote since)
@@ -2098,6 +2186,8 @@ moonbit_string_t mb_host_view_site_state(int32_t vid) {
     g_string_append_printf(e, ",\"back\":%s,\"forward\":%s,\"loading\":%s,\"title\":", back ? "true" : "false",
                            fwd ? "true" : "false", v->loading ? "true" : "false");
     jquote(e, title ? title : "");
+    g_string_append(e, ",\"icon\":");
+    jquote(e, v->icon ? v->icon : "");
     g_string_append(e, ",\"error\":");
     jquote(e, v->error ? v->error : "");
     // (in 0..1, none that is no number; written as JSON has it whatever the locale: GTK sets LC_NUMERIC, and a

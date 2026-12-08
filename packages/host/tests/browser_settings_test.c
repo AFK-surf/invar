@@ -99,6 +99,24 @@ int main(void) {
     mb_browser_settings_free(pp, zz, nn);
     CHECK(mb_browser_settings_opts("{\"media_ask\":false}", &pp, &zz, &nn, &o) && o.media_ask == 0);
     mb_browser_settings_free(pp, zz, nn);
+    CHECK(mb_browser_settings_opts("{\"user_agent_app\":\"Version/18.4 Safari/605.1.15\"}", &pp, &zz, &nn, &o) &&
+          !strcmp(o.user_agent_app, "Version/18.4 Safari/605.1.15"));
+    mb_browser_settings_free(pp, zz, nn);
+    CHECK(mb_browser_settings_opts("{\"user_agent_app\":\"\"}", &pp, &zz, &nn, &o) && o.user_agent_app[0] == 0);
+    mb_browser_settings_free(pp, zz, nn);
+    // Exact 256-byte printable ASCII user_agent_app accepted; 257-byte rejected
+    {
+      char ua256[300], ua257[300];
+      strcpy(ua256, "{\"user_agent_app\":\"");
+      memset(ua256 + 19, 'a', 256);
+      strcpy(ua256 + 19 + 256, "\"}");
+      CHECK(mb_browser_settings_opts(ua256, &pp, &zz, &nn, &o) && strlen(o.user_agent_app) == 256);
+      mb_browser_settings_free(pp, zz, nn);
+      strcpy(ua257, "{\"user_agent_app\":\"");
+      memset(ua257 + 19, 'a', 257);
+      strcpy(ua257 + 19 + 257, "\"}");
+      CHECK(!mb_browser_settings_opts(ua257, &pp, &zz, &nn, &o) && o.user_agent_app[0] == 0);
+    }
     CHECK(mb_browser_settings_opts("{\"bg\":0}", &pp, &zz, &nn, &o) && o.has_bg && o.bg == 0 && !o.persistent);
     mb_browser_settings_free(pp, zz, nn);
     CHECK(mb_browser_settings_opts("{\"leave_zones\":[\"a.example\"]}", &pp, &zz, &nn, &o) && !o.has_bg && !o.open_tab);
@@ -112,11 +130,14 @@ int main(void) {
                               "{\"hover\":[]}", "{\"bg\":-1}", "{\"bg\":1.5}", "{\"bg\":1e3}", "{\"bg\":4294967296}",
                               "{\"bg\":99999999999}", "{\"bg\":\"#fff\"}", "{\"bg\":true}", "{\"bg\":+1}",
                               "{\"download\":1}", "{\"download\":\"yes\"}", "{\"media_ask\":1}", "{\"media_ask\":\"true\"}",
-                              "{\"media_ask\":null}", "{\"media_ask\":[]}", NULL};
+                              "{\"media_ask\":null}", "{\"media_ask\":[]}", "{\"user_agent_app\":123}",
+                              "{\"user_agent_app\":null}", "{\"user_agent_app\":[\"Safari\"]}",
+                              "{\"user_agent_app\":\"Bad\\nHeader\"}", "{\"user_agent_app\":\"Bad\\rHeader\"}",
+                              "{\"user_agent_app\":\"Caf\\u00e9/1.0\"}", "{\"user_agent_app\":\"a\\u007fb\"}", NULL};
     for (int i = 0; bad_opts[i]; i++) {
       int ok = mb_browser_settings_opts(bad_opts[i], &pp, &zz, &nn, &o);
       if (ok) fprintf(stderr, "read, should be refused: %s\n", bad_opts[i]), mb_browser_settings_free(pp, zz, nn);
-      CHECK(!ok && !pp && !zz && nn == 0 && !o.persistent && !o.open_tab && !o.hover && !o.download && !o.media_ask && !o.has_bg);
+      CHECK(!ok && !pp && !zz && nn == 0 && !o.persistent && !o.open_tab && !o.hover && !o.download && !o.media_ask && !o.has_bg && !o.user_agent_app[0]);
       // (and refused by the reader that wants none of them too)
       CHECK(!reads(bad_opts[i]));
     }

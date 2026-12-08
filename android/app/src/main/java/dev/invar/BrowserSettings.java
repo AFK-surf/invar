@@ -22,9 +22,11 @@ final class BrowserSettings {
     /** Whether a background was given, and it (0xRRGGBBAA). */
     final boolean hasBg;
     final long bg;
+    /** Optional printable-ASCII User-Agent application suffix (<= 256 chars; "" none). */
+    final String userAgentApp;
 
     private BrowserSettings(String partition, String[] zones, boolean persistent, boolean openTab, boolean hover,
-            boolean download, boolean mediaAsk, boolean hasBg, long bg) {
+            boolean download, boolean mediaAsk, boolean hasBg, long bg, String userAgentApp) {
         this.partition = partition;
         this.zones = zones;
         this.persistent = persistent;
@@ -34,6 +36,17 @@ final class BrowserSettings {
         this.mediaAsk = mediaAsk;
         this.hasBg = hasBg;
         this.bg = bg;
+        this.userAgentApp = userAgentApp;
+    }
+
+    /** Printable ASCII (0x20..0x7E) at most 256 chars (empty allowed), matching browser_settings.h's mb_bs_ua_app_ok. */
+    static boolean uaAppOk(String s) {
+        if (s == null || s.length() > 256) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x20 || c >= 0x7f) return false;
+        }
+        return true;
     }
 
     /** Parse view_tell 10 ("<ask>:0" or "<ask>:1"): returns {ask, grant(0|1)}, or null if invalid. */
@@ -80,6 +93,10 @@ final class BrowserSettings {
             bg = colour(o.get("bg"));
             if (bg < 0) return null;
         }
+        Object uao = o.get("user_agent_app");
+        if (o.containsKey("user_agent_app") && !(uao instanceof String)) return null;
+        String userAgentApp = uao == null ? "" : (String) uao;
+        if (!uaAppOk(userAgentApp)) return null;
         String partition = p == null ? "" : (String) p;
         if (!UrlParts.partitionOk(partition)) return null;
         java.util.ArrayList<String> zones = new java.util.ArrayList<>();
@@ -93,7 +110,8 @@ final class BrowserSettings {
         boolean persistent = Boolean.TRUE.equals(o.get("persistent")) && !partition.isEmpty();
         return new BrowserSettings(partition, zones.toArray(new String[0]), persistent,
                 Boolean.TRUE.equals(o.get("open_tab")), Boolean.TRUE.equals(o.get("hover")),
-                Boolean.TRUE.equals(o.get("download")), Boolean.TRUE.equals(o.get("media_ask")), hasBg, bg);
+                Boolean.TRUE.equals(o.get("download")), Boolean.TRUE.equals(o.get("media_ask")), hasBg, bg,
+                userAgentApp);
     }
 
     /** `v` a whole number from 0 to 0xFFFFFFFF in digits alone (no sign, point or exponent): it, else -1. */

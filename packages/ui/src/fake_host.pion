@@ -1580,6 +1580,7 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
       hist: [arg],
       at: 0,
       title: "",
+      icon: "",
       loading: false,
       error: "",
       reloads: 0,
@@ -1596,6 +1597,7 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
       media_asks: collections::ordered_map_new(),
       media_answers: [],
       background: set.background,
+      user_agent_app: set.user_agent_app,
       progress: 0.0,
       finds: [],
       stops: 0,
@@ -1618,6 +1620,7 @@ struct FakeBrowser {
   hist : Array[String]
   mut at : Int
   mut title : String
+  mut icon : String
   mut loading : Bool
   mut error : String
   mut reloads : Int
@@ -1634,6 +1637,7 @@ struct FakeBrowser {
   media_asks : collections::OrderedMap[Int, Bool]
   media_answers : Array[(Int, Bool)]
   mut background : Int64
+  user_agent_app : String
   mut progress : Double
   finds : Array[String]
   mut stops : Int
@@ -1650,11 +1654,12 @@ struct FakeBrowserSettings {
   download : Bool
   media_ask : Bool
   background : Int64
+  user_agent_app : String
 }
 
 ///|
 fn fake_browser_settings_none() -> FakeBrowserSettings {
-  FakeBrowserSettings::{ partition: "", zones: [], persistent: false, open_tab: false, hover: false, download: false, media_ask: false, background: -1L }
+  FakeBrowserSettings::{ partition: "", zones: [], persistent: false, open_tab: false, hover: false, download: false, media_ask: false, background: -1L, user_agent_app: "" }
 }
 
 ///|
@@ -1708,7 +1713,12 @@ fn fake_browser_settings(settings : String) -> Option[FakeBrowserSettings] {
     Option::Some(.Number(n, _)) if n >= 0.0 && n <= 4294967295.0 && n.floor() == n && fake_bg_digits(settings) => n.to_int64()
     _ => return None
   }
-  Some(FakeBrowserSettings::{ partition: partition, zones: zones, persistent: persistent && partition != "", open_tab: open_tab, hover: hover, download: download, media_ask: media_ask, background: background })
+  let user_agent_app = match m.get("user_agent_app") {
+    Option::None => ""
+    Option::Some(codec::Json::String(ua)) if browser_user_agent_app_ok(ua) => ua
+    _ => return None
+  }
+  Some(FakeBrowserSettings::{ partition: partition, zones: zones, persistent: persistent && partition != "", open_tab: open_tab, hover: hover, download: download, media_ask: media_ask, background: background, user_agent_app: user_agent_app })
 }
 
 ///|
@@ -1817,6 +1827,7 @@ fn FakeBrowser::go(self : FakeBrowser, url : String) -> Unit {
   self.hist.push(url)
   self.at = self.hist.length() - 1
   self.title = ""
+  self.icon = ""
   self.error = ""
 }
 
@@ -1829,6 +1840,7 @@ fn FakeBrowser::state(self : FakeBrowser) -> String {
     ("forward", codec::Json::boolean(self.at + 1 < self.hist.length())),
     ("loading", codec::Json::boolean(self.loading)),
     ("title", codec::Json::string(self.title)),
+    ("icon", codec::Json::string(self.icon)),
     ("error", codec::Json::string(self.error)),
     ("progress", codec::Json::number(self.progress)),
   ])).stringify()
@@ -1904,12 +1916,15 @@ fn FakeHost::view_control(self : FakeHost, id : Int, op : Int, value : Double) -
     Some(b) =>
     if op == 5 && b.at > 0 {
       b.at -= 1
+      b.icon = ""
       b.error = ""
     } else if op == 6 && b.at + 1 < b.hist.length() {
       b.at += 1
+      b.icon = ""
       b.error = ""
     } else if op == 7 {
       b.reloads += 1
+      b.icon = ""
       b.error = ""
     } else if op == 12 {
       b.stops += 1

@@ -26,7 +26,16 @@ public final class BrowserSettingsTest {
         o = BrowserSettings.parse("{\"leave_zones\":[\"a.example\"]}");
         expect("no opts", o != null && !o.hasBg && !o.openTab && !o.hover && !o.download, true);
         o = BrowserSettings.parse("{\"media_ask\":true,\"open_tab\":true}");
-        expect("media_ask with the rest", o != null && o.mediaAsk && o.openTab && !o.download, true);
+        expect("media_ask with the rest", o != null && o.mediaAsk && o.openTab && !o.download && o.userAgentApp.isEmpty(), true);
+        o = BrowserSettings.parse("{\"user_agent_app\":\"Version/18.4 Safari/605.1.15\"}");
+        expect("user_agent_app read", o != null && "Version/18.4 Safari/605.1.15".equals(o.userAgentApp), true);
+        o = BrowserSettings.parse("{\"user_agent_app\":\"\"}");
+        expect("user_agent_app empty", o != null && o.userAgentApp.isEmpty(), true);
+        StringBuilder sb256 = new StringBuilder();
+        for (int i = 0; i < 256; i++) sb256.append('a');
+        o = BrowserSettings.parse("{\"user_agent_app\":\"" + sb256 + "\"}");
+        expect("user_agent_app 256", o != null && o.userAgentApp.length() == 256, true);
+        expect("user_agent_app 257 refused", BrowserSettings.parse("{\"user_agent_app\":\"" + sb256 + "a\"}"), null);
         o = BrowserSettings.parse("{\"hover\":true}");
         expect("hover read", o != null && o.hover, true);
         // persistent: a named partition's alone
@@ -38,7 +47,9 @@ public final class BrowserSettingsTest {
                 "{\"hover\":[]}", "{\"bg\":-1}", "{\"bg\":1.5}", "{\"bg\":1e3}", "{\"bg\":4294967296}",
                 "{\"bg\":99999999999}", "{\"bg\":\"#fff\"}", "{\"bg\":true}", "{\"bg\":+1}", "{\"download\":1}",
                 "{\"download\":\"yes\"}", "{\"bg\":null}", "{\"bg\":01}", "{\"bg\":-0}", "{\"open_tab\":0}",
-                "{\"hover\":\"false\"}", "{\"persistent\":null}", "{\"media_ask\":1}", "{\"media_ask\":\"true\"}"})
+                "{\"hover\":\"false\"}", "{\"persistent\":null}", "{\"media_ask\":1}", "{\"media_ask\":\"true\"}",
+                "{\"user_agent_app\":1}", "{\"user_agent_app\":null}", "{\"user_agent_app\":[\"Safari\"]}",
+                "{\"user_agent_app\":\"Caf\\u00e9/1.0\"}", "{\"user_agent_app\":\"Bad\\nUA\"}"})
             expect("opts refused: " + bad, BrowserSettings.parse(bad), null);
         // a control character anywhere, raw or escaped (mb_text_has_control): in any field, between tokens too
         for (String bad : new String[] {"{\"leave_zones\":[\"a\\nb\"]}", "{\"x\":\"\\u0001\"}", "{\"x\":\"\\u007F\"}",

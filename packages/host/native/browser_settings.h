@@ -1,10 +1,12 @@
 // A browser's settings (@hostapi.view_open kind 5: what its `arg` holds past its address and a line break, ui's
-// browser_settings: `partition`, `leave_zones`, `persistent`, `open_tab`, `hover`, `download`, `media_ask`, `bg`),
+// browser_settings: `partition`, `leave_zones`, `persistent`, `open_tab`, `hover`, `download`, `media_ask`, `bg`,
+// `user_agent_app`),
 // read as Linux's and Windows' hosts read them (C; Apple's host reads them with NSJSONSerialization, Android's with
 // BrowserSettings.java, the same rules). Read whole or refused: one JSON object and nothing after it, `partition` (if there) a
 // string with no control character in it, `leave_zones` (if there) an array of strings, `persistent`, `open_tab`,
 // `hover`, `download` and `media_ask` (if there) true or false, `bg` (if there) a whole number from 0 to 0xFFFFFFFF
-// written in digits alone (0xRRGGBBAA); anything else refuses the view, never opened with what was not asked (a
+// written in digits alone (0xRRGGBBAA), `user_agent_app` (if there) printable ASCII (0x20..0x7E) at most 256 bytes;
+// anything else refuses the view, never opened with what was not asked (a
 // default partition, no zones). `persistent` is the partition's alone: none for the default (""). Also the SHA-256 a
 // partition kept on the device is named by (mb_browser_partition_hash), never the partition itself. Needs mini_json.h
 // and url_parts.h included before it.
@@ -26,14 +28,28 @@ static inline void mb_browser_settings_free(char *partition, char **zones, size_
   free(zones);
 }
 
+#define MB_BROWSER_UA_APP_MAX 256
+
 // What a browser asks of its host beyond its partition and zones: its partition kept on the device, its new windows
 // told to the app, the link the pointer is over told, its downloads told (each cancelled all the same:
 // download_guard.h), site media capture permission prompts delegated to the app (`media_ask`), its background
-// (`has_bg`: given; `bg` 0xRRGGBBAA).
+// (`has_bg`: given; `bg` 0xRRGGBBAA), and an optional application suffix appended to the WebView User-Agent
+// (`user_agent_app`, printable ASCII <= 256 bytes).
 typedef struct {
   int persistent, open_tab, hover, download, media_ask, has_bg;
   unsigned long bg;
+  char user_agent_app[MB_BROWSER_UA_APP_MAX + 1];
 } mb_browser_opts;
+
+// `s` printable ASCII (0x20..0x7E) and at most MB_BROWSER_UA_APP_MAX bytes (empty allowed): 1, else 0.
+static inline int mb_bs_ua_app_ok(const char *s) {
+  if (!s) return 0;
+  size_t n = 0;
+  for (const unsigned char *p = (const unsigned char *)s; *p; p++, n++) {
+    if (*p < 0x20 || *p >= 0x7f || n >= MB_BROWSER_UA_APP_MAX) return 0;
+  }
+  return 1;
+}
 
 // `v` a true or false (or not there: `*out` 0): 1, else 0.
 static inline int mb_bs_flag(const jv *v, int *out) {
@@ -84,10 +100,13 @@ static inline int mb_browser_settings_opts(const char *json, char **partition, c
     if (zv->at[i].kind != 's') ok = 0;
   if (ok) {
     const jv *bg = jget(&o, "bg");
+    const jv *ua = jget(&o, "user_agent_app");
     ok = mb_bs_flag(jget(&o, "persistent"), &opts->persistent) && mb_bs_flag(jget(&o, "open_tab"), &opts->open_tab) &&
          mb_bs_flag(jget(&o, "hover"), &opts->hover) && mb_bs_flag(jget(&o, "download"), &opts->download) &&
-         mb_bs_flag(jget(&o, "media_ask"), &opts->media_ask) && (!bg || mb_bs_colour(bg, &opts->bg));
+         mb_bs_flag(jget(&o, "media_ask"), &opts->media_ask) && (!bg || mb_bs_colour(bg, &opts->bg)) &&
+         (!ua || (ua->kind == 's' && mb_bs_ua_app_ok(ua->s)));
     opts->has_bg = ok && bg;
+    if (ok && ua && ua->s && *ua->s) memcpy(opts->user_agent_app, ua->s, strlen(ua->s) + 1);
     // (the default partition is never kept on the device)
     if (ok && !(pv && *pv->s)) opts->persistent = 0;
     if (!ok) memset(opts, 0, sizeof *opts);

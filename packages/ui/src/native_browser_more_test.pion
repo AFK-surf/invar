@@ -469,3 +469,112 @@ test "browser more: media_ask delegates audio/video permissions with media_answe
   t2.dispose()
   t.dispose()
 }
+
+test "browser more: user_agent_app validation, serialization, and reactive page_icon lifecycle" {
+  // 1. Valid user_agent_app serialized in settings JSON and passed to host; empty omitted
+  let (t, vs) = open_browsers(
+    ["https://accounts.example/"],
+    fn(u) { NativeView::browser(u, user_agent_app="Version/18.4 Safari/605.1.15") },
+  )
+  let v = vs[0]
+  let id = v.id()
+  debug_assert(id > 0 && v.page_error() == "", "valid user_agent_app opened cleanly")
+  debug_assert(t.browser_user_agent_app(id) == "Version/18.4 Safari/605.1.15", "host received user_agent_app: \{t.browser_user_agent_app(id)}")
+  debug_assert(
+    browser_settings_line(t, id) == "browser \{id} settings {\"user_agent_app\":\"Version/18.4 Safari/605.1.15\"}",
+    "settings json: \{browser_settings_line(t, id)}",
+  )
+
+  // 2. Reactive page_icon() tracks validated http(s) favicon URL, clears on navigation, and rejects hostile URLs
+  let icon_seen : Array[String] = []
+  let stop_icon = signals::effect(fn() { icon_seen.push(v.page_icon()) })
+  debug_assert(v.page_icon() == "", "initial page_icon empty")
+  t.browser_page(id, title="Sign in", loading=false, icon="https://accounts.example/static/favicon.png")
+  t.frame()
+  debug_assert(v.page_icon() == "https://accounts.example/static/favicon.png", "page_icon updated reactively: \{v.page_icon()}")
+  debug_assert(icon_seen.length() == 2 && icon_seen[1] == "https://accounts.example/static/favicon.png", "page_icon effect fired")
+
+  // Navigating to a new page / back / forward / reload clears stale icon
+  v.load("https://other.example/")
+  t.frame()
+  debug_assert(v.page_icon() == "", "page_icon cleared on load(): \{v.page_icon()}")
+  t.browser_page(id, icon="https://other.example/icon.ico")
+  t.frame()
+  debug_assert(v.page_icon() == "https://other.example/icon.ico", "new page icon set")
+  v.go_back()
+  t.frame()
+  debug_assert(v.page_icon() == "", "page_icon cleared on go_back()")
+  t.browser_page(id, icon="https://accounts.example/icon2.ico")
+  t.frame()
+  v.go_forward()
+  t.frame()
+  debug_assert(v.page_icon() == "", "page_icon cleared on go_forward()")
+  t.browser_page(id, icon="https://other.example/icon3.ico")
+  t.frame()
+  v.reload()
+  t.frame()
+  debug_assert(v.page_icon() == "", "page_icon cleared on reload()")
+  t.browser_page(id, icon="https://other.example/icon4.ico")
+  t.frame()
+  debug_assert(v.page_icon() == "https://other.example/icon4.ico", "icon set before failure")
+  t.browser_fails(id, "offline")
+  t.frame()
+  debug_assert(v.page_icon() == "", "page_icon cleared on load failure / process exit")
+
+  // Hostile or oversized icon URLs from a misbehaving host are sanitized to ""
+  t.browser_page(id, icon="javascript:alert(1)")
+  t.frame()
+  debug_assert(v.page_icon() == "", "javascript: icon rejected")
+  t.browser_page(id, icon="data:image/svg+xml,<svg/>")
+  t.frame()
+  debug_assert(v.page_icon() == "", "data: icon rejected")
+  t.browser_page(id, icon="https://user:pw@evil.example/a.ico")
+  t.frame()
+  debug_assert(v.page_icon() == "", "userinfo icon rejected")
+  let mut long_path = "https://a.example/"
+  for _ in 0..<2050 {
+    long_path = long_path + "x"
+  }
+  t.browser_page(id, icon=long_path)
+  t.frame()
+  debug_assert(v.page_icon() == "", "oversized (>2048) icon rejected")
+  stop_icon()
+  t.dispose()
+
+  // 3. Invalid user_agent_app (CR/LF header injection, non-ASCII, >256 bytes) refused cleanly before view_open
+  debug_assert(browser_user_agent_app_ok(""), "empty ok")
+  debug_assert(browser_user_agent_app_ok("Version/18.4 Safari/605.1.15"), "safari suffix ok")
+  debug_assert(!browser_user_agent_app_ok("Bad\r\nX-Injected: 1"), "CRLF rejected")
+  debug_assert(!browser_user_agent_app_ok("Café/1.0"), "non-ASCII rejected")
+  let mut s256 = ""
+  for _ in 0..<256 {
+    s256 = s256 + "a"
+  }
+  debug_assert(browser_user_agent_app_ok(s256), "256 ASCII ok")
+  debug_assert(!browser_user_agent_app_ok(s256 + "a"), "257 ASCII rejected")
+
+  let (t_bad, vs_bad) = open_browsers(
+    ["https://a.example/"],
+    fn(u) { NativeView::browser(u, user_agent_app="Bad\nHeader") },
+  )
+  debug_assert(vs_bad[0].id() == 0 && vs_bad[0].page_error() != "", "invalid user_agent_app refused with page_error")
+  t_bad.dispose()
+
+  // 4. Non-browser (kind 3 site) views ignore any "icon" field in view_site_state and return ""
+  let site_ref : Array[NativeView] = []
+  let t_site = Tester::tree(
+    fn(root : view::View) {
+      let s = NativeView::site("/home", fn(_req, _rep) { () })
+      site_ref.push(s)
+      native(root, s).width(Some(200.0)).height(Some(100.0)) |> ignore
+    },
+    w=200.0,
+    h=100.0,
+  )
+  t_site.draw()
+  let sv = site_ref[0]
+  t_site.fake.site_states.set(sv.id(), "{\"path\":\"/home\",\"back\":false,\"forward\":false,\"loading\":false,\"title\":\"Home\",\"icon\":\"https://a.example/f.ico\"}")
+  t_site.frame()
+  debug_assert(sv.page_icon() == "", "kind-3 site view ignores icon field: \{sv.page_icon()}")
+  t_site.dispose()
+}

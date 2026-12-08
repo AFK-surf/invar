@@ -3224,7 +3224,7 @@ public final class NativeViews {
          * the app asks of it after (an address, a reload).
          */
         String refused;
-        volatile String url, title = "", error = "";
+        volatile String url, title = "", icon = "", error = "";
         volatile boolean back, forward, loading = true;
         float scale = 1;
 
@@ -3398,7 +3398,8 @@ public final class NativeViews {
         String state() {
             try {
                 return new org.json.JSONObject().put("path", url).put("back", back).put("forward", forward)
-                        .put("loading", loading).put("title", title).put("error", error).put("progress", progress)
+                        .put("loading", loading).put("title", title).put("icon", icon).put("error", error)
+                        .put("progress", progress)
                         .toString();
             } catch (org.json.JSONException e) {
                 return null;
@@ -3418,6 +3419,7 @@ public final class NativeViews {
         }
 
         void failed(String why) {
+            icon = "";
             error = why == null || why.isEmpty() ? "the page could not be loaded" : why;
             loading = false;
             Host.log("view " + id + ": browser page failed: " + error);
@@ -3481,10 +3483,26 @@ public final class NativeViews {
             if (android.os.Build.VERSION.SDK_INT >= 26) st.setSafeBrowsingEnabled(true);
             // (all of its page drawn, as a page's: its picture is moved by the canvas)
             st.setOffscreenPreRaster(true);
+            if (!settings.userAgentApp.isEmpty()) {
+                String baseUa = st.getUserAgentString();
+                st.setUserAgentString((baseUa == null || baseUa.isEmpty())
+                        ? settings.userAgentApp
+                        : (baseUa + " " + settings.userAgentApp));
+            }
             web.setWebChromeClient(new android.webkit.WebChromeClient() {
                 @Override
                 public void onReceivedTitle(WebView view, String t) {
                     moved(view, null);
+                }
+
+                @Override
+                public void onReceivedTouchIconUrl(WebView view, String u, boolean precomposed) {
+                    if (closed || u == null) return;
+                    String next = (u.length() <= 2048 && addressOk(u)) ? u : "";
+                    if (!next.equals(icon)) {
+                        icon = next;
+                        Host.requestFrame();
+                    }
                 }
 
                 @Override
@@ -3625,6 +3643,7 @@ public final class NativeViews {
                         return;
                     }
                     denyPendingMedia(true);
+                    icon = "";
                     pageStarted();
                     error = "";
                     moved(view, true);
