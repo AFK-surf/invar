@@ -78,10 +78,10 @@ ARTIFACTS = (
     (
         "androidx.webkit",
         "webkit",
-        "1.12.1",
+        "1.14.0",
         "aar",
-        "18a0a51ad129e0c8563f031d46c8a7e61169f56ae84e562a0d75686941262111",
-        "b03291b19348fdb4e7c5a97b316a19d71a583f45e68fd2b9ea2ea0a867e25cad",
+        "265604786ea1c9679e3f860f7f13072375c141f46db9092ed8ef5ecd599a516d",
+        "7ab072324a84b56a23fdbf31040adb6d0f97c64fb5ad0965ff7834849ffea5ce",
     ),
     (
         "androidx.media3",
