@@ -400,6 +400,131 @@ int main() {
   g_test_scales[2] = 1.0;
   g_test_wid = 0;
 
-  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor + Root::GetFocus + single focus + embedded multi-wid UIA + stale slot-reuse invalidation + multi-DPI scale)\n");
+  // 9. Paint-order overlap: smaller background node (id=40, 20x20) listed BEFORE larger foreground
+  //    node (id=41, 60x60) in root's kids. Point (10, 10) inside both MUST resolve to frontmost id=41.
+  g_test_wid = 1;
+  send_tree(
+      L"T" + sep + L"1" + sep + L"0\n" +
+      L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep + L"200" + sep + L"200" + sep +
+      sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"40,41\n" +
+      L"N" + sep + L"40" + sep + L"Button" + sep + sep + L"0" + sep + L"0" + sep + L"20" + sep + L"20" + sep +
+      L"BackSmall" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"601" + sep + L"\n" +
+      L"N" + sep + L"41" + sep + L"Button" + sep + sep + L"0" + sep + L"0" + sep + L"60" + sep + L"60" + sep +
+      L"FrontLarge" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"602" + sep + L"\n");
+  Root *z_root = new Root(1, slot_of(1).generation);
+  slot_of(1).root = z_root;
+  IRawElementProviderFragment *z_hit = NULL;
+  if (FAILED(z_root->ElementProviderFromPoint(10.0, 10.0, &z_hit)) || !z_hit)
+    return fail("test 9: ElementProviderFromPoint missed overlapping nodes");
+  IRawElementProviderSimple *z_hit_s = NULL;
+  z_hit->QueryInterface(IID_PPV_ARGS(&z_hit_s));
+  VARIANT z_name;
+  VariantInit(&z_name);
+  if (!z_hit_s || FAILED(z_hit_s->GetPropertyValue(UIA_NamePropertyId, &z_name)) || z_name.vt != VT_BSTR ||
+      wcscmp(z_name.bstrVal, L"FrontLarge") != 0)
+    return fail("test 9: ElementProviderFromPoint must return frontmost node FrontLarge over smaller BackSmall");
+  VariantClear(&z_name);
+  z_hit_s->Release();
+  z_hit->Release();
+  mb_a11y_forget(1);
+
+  // 10. Plain scroll_box viewport clipping (wire field 19 `clip` on virtual `v` ScrollArea):
+  //     matches real `a11y.pion` output where node 52 is the translated content holder (`y=0, h=300`)
+  //     carrying fixed outer viewport clip `0,50,200,100`. Scrolled-off row 53 at (0,0,120,30) MUST NOT
+  //     shadow earlier header button 50 at (20,15), while visible row 54 wins at (20,75).
+  g_test_wid = 1;
+  send_tree(
+      L"T" + sep + L"1" + sep + L"0\n" +
+      L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep + L"200" + sep + L"200" + sep +
+      sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"50,52\n" +
+      L"N" + sep + L"50" + sep + L"Button" + sep + sep + L"0" + sep + L"0" + sep + L"120" + sep + L"30" + sep +
+      L"HeaderBtn" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"701" + sep + L"\n" +
+      // Virtual ScrollArea content holder shifted up by scroll: own rect y=0..300, fixed viewport clip y=50..150 (field 19)
+      L"N" + sep + L"52" + sep + L"ScrollArea" + sep + L"v" + sep + L"0" + sep + L"0" + sep + L"200" + sep + L"300" + sep +
+      sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"53,54" + sep + sep + sep + L"0,50,200,100\n" +
+      // 53: scrolled above viewport -> absolute y=[0,30), completely outside clip y=[50,150)
+      L"N" + sep + L"53" + sep + L"Button" + sep + sep + L"0" + sep + L"0" + sep + L"120" + sep + L"30" + sep +
+      L"ClippedRow" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"703" + sep + L"\n" +
+      // 54: visible inside viewport -> absolute y=[60,90)
+      L"N" + sep + L"54" + sep + L"Button" + sep + sep + L"0" + sep + L"60" + sep + L"120" + sep + L"30" + sep +
+      L"VisibleRow" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"704" + sep + L"\n");
+  Root *clip_root = new Root(1, slot_of(1).generation);
+  slot_of(1).root = clip_root;
+  IRawElementProviderFragment *hdr_hit = NULL;
+  if (FAILED(clip_root->ElementProviderFromPoint(20.0, 15.0, &hdr_hit)) || !hdr_hit)
+    return fail("test 10: ElementProviderFromPoint(20, 15) missed HeaderBtn");
+  IRawElementProviderSimple *hdr_s = NULL;
+  hdr_hit->QueryInterface(IID_PPV_ARGS(&hdr_s));
+  VARIANT hdr_name;
+  VariantInit(&hdr_name);
+  if (!hdr_s || FAILED(hdr_s->GetPropertyValue(UIA_NamePropertyId, &hdr_name)) || hdr_name.vt != VT_BSTR ||
+      wcscmp(hdr_name.bstrVal, L"HeaderBtn") != 0)
+    return fail("test 10: ClippedRow outside ScrollArea must not shadow HeaderBtn");
+  VariantClear(&hdr_name);
+  hdr_s->Release();
+  hdr_hit->Release();
+
+  IRawElementProviderFragment *vis_hit = NULL;
+  if (FAILED(clip_root->ElementProviderFromPoint(20.0, 75.0, &vis_hit)) || !vis_hit)
+    return fail("test 10: ElementProviderFromPoint(20, 75) missed VisibleRow");
+  IRawElementProviderSimple *vis_s = NULL;
+  vis_hit->QueryInterface(IID_PPV_ARGS(&vis_s));
+  VARIANT vis_name;
+  VariantInit(&vis_name);
+  if (!vis_s || FAILED(vis_s->GetPropertyValue(UIA_NamePropertyId, &vis_name)) || vis_name.vt != VT_BSTR ||
+      wcscmp(vis_name.bstrVal, L"VisibleRow") != 0)
+    return fail("test 10: ElementProviderFromPoint(20, 75) must resolve to VisibleRow");
+  VariantClear(&vis_name);
+  vis_s->Release();
+  vis_hit->Release();
+
+  // 10b. Semantic Role::List scroll holder carrying field 19 `clip` still clips scrolled-off row 53.
+  send_tree(
+      L"T" + sep + L"1" + sep + L"0\n" +
+      L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep + L"200" + sep + L"200" + sep +
+      sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"50,52\n" +
+      L"N" + sep + L"50" + sep + L"Button" + sep + sep + L"0" + sep + L"0" + sep + L"120" + sep + L"30" + sep +
+      L"HeaderBtn" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"701" + sep + L"\n" +
+      L"N" + sep + L"52" + sep + L"List" + sep + sep + L"0" + sep + L"0" + sep + L"200" + sep + L"300" + sep +
+      L"Rows" + sep + sep + sep + sep + sep + sep + sep + L"702" + sep + L"53,54" + sep + sep + sep + L"0,50,200,100\n" +
+      L"N" + sep + L"53" + sep + L"Button" + sep + sep + L"0" + sep + L"0" + sep + L"120" + sep + L"30" + sep +
+      L"ClippedRow" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"703" + sep + L"\n" +
+      L"N" + sep + L"54" + sep + L"Button" + sep + sep + L"0" + sep + L"60" + sep + L"120" + sep + L"30" + sep +
+      L"VisibleRow" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"704" + sep + L"\n");
+  IRawElementProviderFragment *list_hdr_hit = NULL;
+  if (FAILED(clip_root->ElementProviderFromPoint(20.0, 15.0, &list_hdr_hit)) || !list_hdr_hit)
+    return fail("test 10b: ElementProviderFromPoint(20, 15) missed HeaderBtn with List scroll holder");
+  IRawElementProviderSimple *list_hdr_s = NULL;
+  list_hdr_hit->QueryInterface(IID_PPV_ARGS(&list_hdr_s));
+  VARIANT list_hdr_name;
+  VariantInit(&list_hdr_name);
+  if (!list_hdr_s || FAILED(list_hdr_s->GetPropertyValue(UIA_NamePropertyId, &list_hdr_name)) ||
+      list_hdr_name.vt != VT_BSTR || wcscmp(list_hdr_name.bstrVal, L"HeaderBtn") != 0)
+    return fail("test 10b: semantic List scroll holder failed to clip ClippedRow");
+  VariantClear(&list_hdr_name);
+  list_hdr_s->Release();
+  list_hdr_hit->Release();
+
+  // 10c. Collapsed 0-height viewport clip `0,50,200,0` MUST reject all hits inside the scrolled content.
+  send_tree(
+      L"T" + sep + L"1" + sep + L"0\n" +
+      L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep + L"200" + sep + L"200" + sep +
+      sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"50,52\n" +
+      L"N" + sep + L"50" + sep + L"Button" + sep + sep + L"0" + sep + L"0" + sep + L"120" + sep + L"30" + sep +
+      L"HeaderBtn" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"701" + sep + L"\n" +
+      L"N" + sep + L"52" + sep + L"ScrollArea" + sep + L"v" + sep + L"0" + sep + L"0" + sep + L"200" + sep + L"300" + sep +
+      sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"53,54" + sep + sep + sep + L"0,50,200,0\n" +
+      L"N" + sep + L"53" + sep + L"Button" + sep + sep + L"0" + sep + L"0" + sep + L"120" + sep + L"30" + sep +
+      L"ClippedRow" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"703" + sep + L"\n" +
+      L"N" + sep + L"54" + sep + L"Button" + sep + sep + L"0" + sep + L"60" + sep + L"120" + sep + L"30" + sep +
+      L"VisibleRow" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"704" + sep + L"\n");
+  IRawElementProviderFragment *empty_hit = NULL;
+  if (FAILED(clip_root->ElementProviderFromPoint(20.0, 75.0, &empty_hit)) || empty_hit != NULL)
+    return fail("test 10c: empty 0-height viewport clip must reject VisibleRow at (20, 75)");
+
+  mb_a11y_forget(1);
+  g_test_wid = 0;
+
+  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor + Root::GetFocus + single focus + embedded multi-wid UIA + stale slot-reuse invalidation + multi-DPI scale + paint-order z-index + ScrollArea clip)\n");
   return 0;
 }

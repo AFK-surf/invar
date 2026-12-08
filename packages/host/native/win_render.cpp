@@ -350,6 +350,7 @@ static inline int chain_overallocated(const RenderWin *w) {
   return w->chain_w > 0 && w->chain_h > 0 && (w->chain_w != w->fb_w || w->chain_h != w->fb_h);
 }
 static int sizing_now;
+static int embed_mode_render;
 static int resizing_win = -1;
 static uint32_t resize_buffers_total;
 static double last_present_ms_val;
@@ -7967,6 +7968,16 @@ int mb_frame_beats(void) {
 static int pace_owed;
 
 void mb_render_set_sizing(int on) { sizing_now = on != 0; }
+void mb_render_set_embed_mode(int on) { embed_mode_render = on != 0; }
+
+static inline UINT win_present_sync_interval(void) {
+  return (embed_mode_render || (dcomp && sizing_now)) ? 0 : 1;
+}
+
+static inline int win_present_max_attempts(UINT pflags, int drop_streak) {
+  if (embed_mode_render) return 1;
+  return (pflags != 0 && drop_streak >= 2) ? 1 : (pflags != 0 && drop_streak == 1) ? 2 : 3;
+}
 
 void mb_render_set_resizing(int wid) {
   int next = (wid >= 0 && wid < MB_WINS) ? wid : -1;
@@ -8250,7 +8261,7 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
         mb_host_wake_after(rem >= 1.0 ? rem : 1.0);
         return 0;
       }
-      UINT sync_interval = (dcomp && sizing_now) ? 0 : 1;
+      UINT sync_interval = win_present_sync_interval();
       LARGE_INTEGER pres_freq = {}, call_t0 = {}, call_t1 = {};
       QueryPerformanceFrequency(&pres_freq);
       QueryPerformanceCounter(&call_t0);
@@ -8425,7 +8436,7 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   }
   // Present with `DXGI_PRESENT_DO_NOT_WAIT` on flip-model / DComp swap chains (with bounded short retries on
   // `DXGI_ERROR_WAS_STILL_DRAWING`) so GPU/DWM saturation cannot block the Win32 UI thread for multi-second hangs.
-  UINT sync_interval = (dcomp && sizing_now) ? 0 : 1;
+  UINT sync_interval = win_present_sync_interval();
   // Present1 with DirtyRects is only valid on FLIP_SEQUENTIAL (per-window DComp composed swap chain);
   // FLIP_DISCARD (make_own_chain) rejects non-empty DirtyRects with DXGI_ERROR_INVALID_CALL.
   int use_p1 = flip_chain && dcomp && render_win_composed(rw) && n >= 0 && !rw->swap_needs_full && !chain_overallocated(rw);
@@ -8437,8 +8448,8 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
     pp.DirtyRectsCount = (UINT)n;
     pp.pDirtyRects = dr;
   }
-  UINT pflags = (!must_present && (flip_chain || dcomp)) ? DXGI_PRESENT_DO_NOT_WAIT : 0;
-  int max_attempts = (pflags != 0 && rw->present_drop_streak >= 2) ? 1 : (pflags != 0 && rw->present_drop_streak == 1) ? 2 : 3;
+  UINT pflags = ((!must_present || embed_mode_render) && (flip_chain || dcomp)) ? DXGI_PRESENT_DO_NOT_WAIT : 0;
+  int max_attempts = win_present_max_attempts(pflags, rw->present_drop_streak);
   LARGE_INTEGER call_t0 = {}, call_t1 = {};
   QueryPerformanceCounter(&call_t0);
   HRESULT hr = S_OK;
@@ -8657,7 +8668,7 @@ int mb_render_adaptive_step(int wid) {
   }
   ad_finalize_frame(rw, np < 0, rw->ad_frame_serial);
   HRESULT hr = S_OK;
-  UINT sync_interval = (dcomp && sizing_now) ? 0 : 1;
+  UINT sync_interval = win_present_sync_interval();
   UINT pflags = (flip_chain || dcomp) ? DXGI_PRESENT_DO_NOT_WAIT : 0;
   int use_p1 = flip_chain && dcomp && render_win_composed(rw) && np >= 0 && !rw->swap_needs_full && !chain_overallocated(rw);
   RECT dr[MB_PARTS];
@@ -8668,7 +8679,7 @@ int mb_render_adaptive_step(int wid) {
     pp.DirtyRectsCount = (UINT)np;
     pp.pDirtyRects = dr;
   }
-  int max_attempts = (pflags != 0 && rw->present_drop_streak >= 2) ? 1 : (pflags != 0 && rw->present_drop_streak == 1) ? 2 : 3;
+  int max_attempts = win_present_max_attempts(pflags, rw->present_drop_streak);
   for (int attempt = 0; attempt < max_attempts; attempt++) {
     hr = use_p1 ? chain->Present1(sync_interval, pflags, &pp) : chain->Present(sync_interval, pflags);
     if (hr != DXGI_ERROR_WAS_STILL_DRAWING || pflags == 0 || attempt + 1 >= max_attempts) break;

@@ -63,7 +63,11 @@ int main(int argc, const char **argv) {
   has_str_fn guest_has_ime = (has_str_fn)GetProcAddress(lib, "guest_embed_has_ime_text");
   has_str_fn guest_has_submit = (has_str_fn)GetProcAddress(lib, "guest_embed_has_submitted_text");
   has_str_fn guest_has_label = (has_str_fn)GetProcAddress(lib, "guest_embed_has_label");
-  if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime || !guest_has_submit || !guest_has_label) {
+  frames_fn guest_btn_pressed = (frames_fn)GetProcAddress(lib, "guest_embed_btn_pressed");
+  frames_fn guest_btn_clicks = (frames_fn)GetProcAddress(lib, "guest_embed_btn_clicks");
+  frames_fn guest_btn_cx = (frames_fn)GetProcAddress(lib, "guest_embed_btn_center_x");
+  frames_fn guest_btn_cy = (frames_fn)GetProcAddress(lib, "guest_embed_btn_center_y");
+  if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime || !guest_has_submit || !guest_has_label || !guest_btn_pressed || !guest_btn_clicks || !guest_btn_cx || !guest_btn_cy) {
     fprintf(stderr, "FAIL: missing guest_embed_* exports\n");
     return 1;
   }
@@ -129,6 +133,61 @@ int main(int argc, const char **argv) {
   int fB_after = guest_frames(widB);
   if (fB_after <= fB_before) {
     fprintf(stderr, "FAIL: Surface B stopped rendering after detach A (%d -> %d)\n", fB_before, fB_after);
+    return 1;
+  }
+
+  // Gate 6: WM_DPICHANGED_AFTERPARENT (0x02E3) redraws Surface B, real Win32
+  // SetCapture(winB) capture transfer cancels a held button press cleanly (0 stuck
+  // pressed state, 0 bogus click), and L-down + M-down + L-up retains capture for M!
+  int fB_pre_dpi = guest_frames(widB);
+  SendMessageW(childB, 0x02E3, 0, 0);
+  pump_ms(120);
+  int fB_post_dpi = guest_frames(widB);
+  if (fB_post_dpi <= fB_pre_dpi) {
+    fprintf(stderr, "FAIL: Gate 6 WM_DPICHANGED_AFTERPARENT did not redraw Surface B (%d -> %d)\n",
+            fB_pre_dpi, fB_post_dpi);
+    return 1;
+  }
+  // Press down on CaptureBtn using its actual placed layout center scaled by childB DPI.
+  int btn_cx = guest_btn_cx(widB);
+  int btn_cy = guest_btn_cy(widB);
+  if (btn_cx <= 0 || btn_cy <= 0) {
+    fprintf(stderr, "FAIL: Gate 6 CaptureBtn has empty layout rect on wid=%d (cx=%d cy=%d)\n", widB, btn_cx, btn_cy);
+    return 1;
+  }
+  UINT dpiB = GetDpiForWindow(childB);
+  double scaleB = dpiB > 0 ? (double)dpiB / 96.0 : 1.0;
+  int btn_px = (int)(btn_cx * scaleB + 0.5);
+  int btn_py = (int)(btn_cy * scaleB + 0.5);
+  LPARAM lpBtn = MAKELPARAM(btn_px, btn_py);
+  SendMessageW(childB, WM_LBUTTONDOWN, MK_LBUTTON, lpBtn);
+  pump_ms(60);
+  if (guest_btn_pressed(widB) != 1) {
+    fprintf(stderr,
+            "FAIL: Gate 6 CaptureBtn not pressed after WM_LBUTTONDOWN (wid=%d dip=(%d,%d) px=(%d,%d) dpi=%u pressed=%d clicks=%d)\n",
+            widB, btn_cx, btn_cy, btn_px, btn_py, dpiB, guest_btn_pressed(widB), guest_btn_clicks(widB));
+    return 1;
+  }
+  // Steal capture via real Win32 SetCapture(winB) -> triggers real WM_CAPTURECHANGED on childB.
+  SetCapture(winB);
+  ReleaseCapture();
+  pump_ms(60);
+  if (guest_btn_pressed(widB) != 0 || guest_btn_clicks(widB) != 0) {
+    fprintf(stderr, "FAIL: Gate 6 capture transfer did not cancel press cleanly (pressed=%d clicks=%d)\n",
+            guest_btn_pressed(widB), guest_btn_clicks(widB));
+    return 1;
+  }
+  // Dual-button capture order: L-down -> M-down -> L-up must keep capture on childB until M-up.
+  SendMessageW(childB, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(40, 40));
+  SendMessageW(childB, WM_MBUTTONDOWN, MK_LBUTTON | MK_MBUTTON, MAKELPARAM(40, 40));
+  SendMessageW(childB, WM_LBUTTONUP, MK_MBUTTON, MAKELPARAM(40, 40));
+  if (GetCapture() != childB) {
+    fprintf(stderr, "FAIL: Gate 6 L-up released capture while middle button was still held\n");
+    return 1;
+  }
+  SendMessageW(childB, WM_MBUTTONUP, 0, MAKELPARAM(40, 40));
+  if (GetCapture() == childB) {
+    fprintf(stderr, "FAIL: Gate 6 M-up did not release capture after both buttons released\n");
     return 1;
   }
 

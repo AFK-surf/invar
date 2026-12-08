@@ -18739,6 +18739,19 @@ pub fn Tree::drawn_bounds(self : Tree, id : NodeId, drawn? : Bool) -> Option[(Do
 }
 
 ///|
+/// Drawn viewport bounds `(x, y, w, h)` of the scroll container owning `scroll_held` node `id`, if `id` is a scroll content holder.
+pub fn Tree::scroll_viewport_bounds(self : Tree, id : NodeId) -> Option[(Double, Double, Double, Double)] {
+  if id.at < 0 || id.at >= self.nodes.length() {
+    return Option::None
+  }
+  let n = self.nodes[id.at]
+  guard n.live && n.gen == id.gen && n.parent >= 0 && n.parent < self.nodes.length() else { return Option::None }
+  let p = self.nodes[n.parent]
+  guard p.live && p.scroll_held == id.at else { return Option::None }
+  self.drawn_bounds(NodeId::{ at: n.parent, gen: p.gen }, drawn=true)
+}
+
+///|
 /// Where node `at` is drawn in the window, how opaque and how big (its scale and its holders'), as it was last placed:
 /// composed from the window down as each_drawn_scaled composes it (a slot adds nothing of its own). The one way the
 /// window's terms and a node's are told apart: where it is drawn, where it takes a finger, where it is read out.
