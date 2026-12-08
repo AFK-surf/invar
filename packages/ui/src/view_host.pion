@@ -7447,7 +7447,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
         }
         .Nothing => {
           if button != 2 {
-            view_press_unfocused(g())
+            view_press_nothing(tree, g(), x, y)
           }
           view_held.v = Some(Nowhere)
           view_nothing_down.v = (if button != 2 { Some((x, y)) } else { None })
@@ -11028,13 +11028,33 @@ fn view_tab_ours(c : Ctx, mods : Int) -> Bool {
 }
 
 ///|
-/// A press of the primary button going down on a node of the window's tree, or on nothing (view_pointer), as one on an
-/// old widget that takes no focus does (Ctx::focus_on_press): the focus let go of from anything but a field or a key
-/// catcher (what is pressed beside a field, a send button, does not take its keys), not shown; one a modal layer keeps
-/// from input kept.
+/// A press of the primary button going down on a node of the window's tree (view_pointer: `.Pressed` / `.Dragged` /
+/// caught scroll), as one on an old widget that takes no focus does (Ctx::focus_on_press): the focus let go of from
+/// anything but a field or a key catcher (what is pressed beside a field, a send button, does not take its keys), not
+/// shown; one a modal layer keeps from input kept.
 fn view_press_unfocused(c : Ctx) -> Unit {
   let focus = c.focus_allowed()
   if focus != 0 && !c.editors.contains(focus) && !c.dev.catchers.contains(focus) {
+    c.focus_moved(0, visible=false)
+  } else {
+    c.focus_moved(c.focus, visible=false, returned=c.focus_returned)
+  }
+}
+
+///|
+/// A press of the primary button going down on nothing of the window's tree (blank canvas / non-interactive background,
+/// not selectable `words_picked` words, not a control): matches `app.pion`'s mouse-on-nothing rule while preserving
+/// `words_select_all` document panes (`words_select_all_test`). Under `Pointing::Mouse` outside a `words_select_all`
+/// document pane, lets go of a focused field (and any other non-catcher, non-modal-protected focus) so clicking blank
+/// space on desktop blurs `ui::field`, hides the caret, clears `Tree.focused`/`focus_within`, and turns off host IME;
+/// under `Pointing::Finger` or inside a `words_select_all` document pane, preserves a focused field so touch taps do
+/// not dismiss the soft keyboard and clicking beside selectable document words keeps an adjacent composer focused.
+fn view_press_nothing(tree : view::Tree, c : Ctx, x : Double, y : Double) -> Unit {
+  let focus = c.focus_allowed()
+  if focus != 0 &&
+  !(pointing() is Pointing::Finger && c.editors.contains(focus)) &&
+  !(c.editors.contains(focus) && tree_front_document(tree, at=(x, y)) is Some(_)) &&
+  !c.dev.catchers.contains(focus) {
     c.focus_moved(0, visible=false)
   } else {
     c.focus_moved(c.focus, visible=false, returned=c.focus_returned)

@@ -35,45 +35,113 @@ test "Tester::tree and Tester::new default windows_beside to false" {
   t3.dispose()
 }
 
-test "view_pointer on non-interactive text keeps focused Field under Mouse and Finger" {
+test "view_pointer on blank or non-selectable text blurs Field under Mouse, preserves under Finger and beside buttons" {
   let fld = Field::new(text="hi")
+  let sends = ref_new(0)
+  let card_wrap : signals::Ref[Option[view::View]] = ref_new(Option::None)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(col : view::View) {
-        col.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(200.0)))
-        field(col, fld, max_lines=1, label="Composer")
-        let _ = col.box(fn(lbl : view::View) {
-          let _ = lbl.width(view::Live::Is(Some(200.0)))
-            .height(view::Live::Is(Some(40.0)))
-            .words(view::Live::Is("StaticLabel"), ink=Theme::light().on_accent, look=view::words_plain)
-            .says(view::Live::Is(Some(view::said(view::Role::Text, label="StaticLabel"))))
-        })
+      let sc = scroll_box(root, fn(col : view::View) {
+        col.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(220.0)))
+        card_wrap.v = Some(col.box(fn(card : view::View) {
+          field(card, fld, max_lines=1, label="Composer")
+          let _ = card.box(fn(btn : view::View) {
+            let _ = btn.width(view::Live::Is(Some(80.0)))
+              .height(view::Live::Is(Some(36.0)))
+              .presses(view::Live::Is(true))
+              .on_press(fn() { sends.v = sends.v + 1 })
+              .says(view::Live::Is(Some(view::said(view::Role::Button, label="SendBtn"))))
+          })
+          let _ = card.box(fn(lbl : view::View) {
+            let _ = lbl.width(view::Live::Is(Some(200.0)))
+              .height(view::Live::Is(Some(40.0)))
+              .words(view::Live::Is("StaticLabel"), ink=Theme::light().on_accent, look=view::words_plain)
+              .says(view::Live::Is(Some(view::said(view::Role::Text, label="StaticLabel"))))
+          })
+        }))
       })
+      ignore(sc)
     },
     w=320.0,
     h=240.0,
     platform=0,
   )
+  let tree = match view_tree() {
+    Some(tr) => tr
+    Option::None => { debug_assert(false, "tree exists"); return }
+  }
   fld.focus()
   t.frame()
-  debug_assert(fld.focused(), "Field focused initially")
+  debug_assert(fld.focused() && t.fake.ime_active, "Field focused and IME active initially")
+  match card_wrap.v {
+    Some(cw) => debug_assert(signals::untracked(fn() { cw.focus_within() }), "card reports focus_within while Field focused")
+    Option::None => debug_assert(false, "card_wrap set")
+  }
 
-  // Mouse click on non-interactive text must NOT blur the focused Field (view_press_unfocused preserves fields).
+  // 1. Mouse click on a non-focus-taking button (e.g. Send beside a composer) keeps Field focused.
+  let btn_r = match t.drawn_by_name("SendBtn", role=view::Role::Button) {
+    Some(d) => d
+    Option::None => { debug_assert(false, "SendBtn drawn"); return }
+  }
+  on_pointer(0, btn_r.x + btn_r.w * 0.5, btn_r.y + btn_r.h * 0.5, 0)
+  on_pointer(2, btn_r.x + btn_r.w * 0.5, btn_r.y + btn_r.h * 0.5, 0)
+  debug_assert(sends.v == 1, "SendBtn pressed")
+  debug_assert(fld.focused() && t.fake.ime_active, "Mouse press on SendBtn must keep Field focused")
+
+  // 2. Mouse right-click (button 2) on blank space must NOT blur the focused Field.
+  on_pointer(0, 310.0, 230.0, 2)
+  on_pointer(2, 310.0, 230.0, 2)
+  debug_assert(fld.focused(), "Mouse right-click on blank space must keep Field focused")
+
+  // 3. Mouse primary click on non-selectable static text inside scroll_box blurs the focused Field immediately.
   let lbl_r = match t.drawn_by_name("StaticLabel") {
     Some(d) => d
     Option::None => { debug_assert(false, "StaticLabel drawn"); return }
   }
+  t.fake.wants = false
   on_pointer(0, lbl_r.x + lbl_r.w * 0.5, lbl_r.y + lbl_r.h * 0.5, 0)
   on_pointer(2, lbl_r.x + lbl_r.w * 0.5, lbl_r.y + lbl_r.h * 0.5, 0)
-  debug_assert(fld.focused(), "Mouse click on non-interactive text must keep Field focused")
+  debug_assert(!fld.focused(), "Mouse click on non-selectable text must blur Field")
+  debug_assert(!t.fake.ime_active, "Mouse click blur must turn off host IME")
+  debug_assert(tree.focused_now().0 is None, "Mouse click blur must clear tree focus")
+  debug_assert(t.fake.wants, "Mouse click blur must request redraw")
+  match card_wrap.v {
+    Some(cw) => debug_assert(!signals::untracked(fn() { cw.focus_within() }), "card focus_within clears on blur")
+    Option::None => ()
+  }
   t.type_text("!")
-  debug_assert(fld.text() == "hi!", "typing still goes to Field after click on static text, got \{fld.text()}")
+  debug_assert(fld.text() == "hi", "typing after Mouse blank-click blur must not reach Field, got \{fld.text()}")
 
-  // Direct view_pointer miss must not unilaterally blur either.
+  // 4. Direct view_pointer miss under Mouse also blurs Field.
+  fld.focus()
+  t.frame()
+  debug_assert(fld.focused(), "Field refocused")
   view_pointer(0, 310.0, 230.0, 0)
   view_pointer(2, 310.0, 230.0, 0)
-  debug_assert(fld.focused(), "view_pointer miss must not directly blur focused Field")
+  debug_assert(!fld.focused() && !t.fake.ime_active, "view_pointer miss under Mouse must blur focused Field")
   t.dispose()
+
+  // 5. Under Pointing::Finger (touch), tapping blank/non-selectable space preserves Field focus (no soft-keyboard jump).
+  let fld_touch = Field::new(text="mob")
+  let tm = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(col : view::View) {
+        col.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(200.0)))
+        field(col, fld_touch, max_lines=1, label="MobComposer")
+      })
+    },
+    w=320.0,
+    h=240.0,
+    platform=2,
+    pointing=Pointing::Finger,
+  )
+  fld_touch.focus()
+  tm.frame()
+  debug_assert(fld_touch.focused(), "Touch Field focused initially")
+  on_pointer(0, 310.0, 230.0, 0)
+  on_pointer(2, 310.0, 230.0, 0)
+  debug_assert(fld_touch.focused(), "Finger tap on blank space must keep Field focused")
+  tm.dispose()
 }
 
 test "Field::focus blocked by modal overlay does not blur modal or report focused" {
