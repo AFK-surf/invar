@@ -4,8 +4,12 @@
 // `hiwater_rss` across `fork`/`execve`, clamping small child processes to the
 // launcher's RSS. The kernel resets `VmHWM` on `execve`, so reading `VmHWM:`
 // from `/proc/self/status` gives the child process's true peak RSS.
-#ifndef INVAR_BENCH_LINUX_VMHWM_H
-#define INVAR_BENCH_LINUX_VMHWM_H
+//
+// Vendored identically in `packages/bench/compat/linux_vmhwm.h` and
+// `packages/bench_gpu/compat/linux_vmhwm.h` (verified byte-for-byte by CI) so
+// each package stays free of undeclared cross-package C includes.
+#ifndef INVAR_LINUX_VMHWM_H
+#define INVAR_LINUX_VMHWM_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -96,4 +100,4 @@ static inline int64_t invar_read_linux_vmhwm_kb(void) {
 }
 #endif
 
-#endif // INVAR_BENCH_LINUX_VMHWM_H
+#endif // INVAR_LINUX_VMHWM_H

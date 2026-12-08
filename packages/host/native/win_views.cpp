@@ -1507,7 +1507,10 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                                      View *v = find(vid);
                                      if (v && !v->closed) {
                                        deny_pending_media(v, true);
-                                       sync_win_icon(v);
+                                       if (!v->icon.empty()) {
+                                         v->icon.clear();
+                                         mb_host_request_frame();
+                                       }
                                      }
                                      if (v && v->loading && v->progress < 0.5) v->progress = 0.5, mb_host_request_frame();
                                      return S_OK;
