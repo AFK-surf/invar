@@ -49,7 +49,7 @@ static const char *site_scheme = "mbui-preview", *site_root = "mbui-preview://sv
 // ---- WebKitGTK 6.0, as it is there ----
 
 // its enums' values
-enum { WK_LOAD_STARTED = 0, WK_LOAD_REDIRECTED = 1, WK_LOAD_FINISHED = 3 };
+enum { WK_LOAD_STARTED = 0, WK_LOAD_REDIRECTED = 1, WK_LOAD_COMMITTED = 2, WK_LOAD_FINISHED = 3 };
 enum { WK_POLICY_NAVIGATION = 0, WK_POLICY_NEW_WINDOW = 1, WK_POLICY_RESPONSE = 2 };
 enum { WK_NAV_LINK = 0, WK_NAV_FORM = 1, WK_NAV_FORM_AGAIN = 4 };
 enum { WK_NETWORK_ERROR_CANCELLED = 302, WK_POLICY_ERROR_INTERRUPTED = 102 };
@@ -1207,10 +1207,6 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
     v->loading = 1;
     v->there = 0;
     v->load_broke = 0;
-    if (v->kind == 5) {
-      v->icon_gen++;
-      set_icon(v, NULL);
-    }
     return;
   }
   // (a browser's main frame redirected into its zones: stopped, left by with the gesture of the navigation it
@@ -1222,6 +1218,15 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
       leave_by(v, u, 0);
       vlog("view %d: browser page redirected into a zone: stopped", v->vid);
       wk.webkit_web_view_stop_loading(v->web);
+    }
+    return;
+  }
+  // Clear stale page icon on document commit (matching Apple didCommitNavigation), never on provisional start,
+  // so downloads, 204 responses, or stopped loads never erase the current page's icon.
+  if (event == WK_LOAD_COMMITTED) {
+    if (v->kind == 5) {
+      v->icon_gen++;
+      set_icon(v, NULL);
     }
     return;
   }

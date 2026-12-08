@@ -49,20 +49,6 @@ final class BrowserSettings {
         return true;
     }
 
-    /** Parse a JSON string returned by WebView.evaluateJavascript ("" on null / non-string / invalid JSON). */
-    static String parseJsonString(String json) {
-        if (json == null || json.isEmpty()) return "";
-        try {
-            Reader r = new Reader(json);
-            Object v = r.value(0);
-            r.ws();
-            if (r.at != json.length() || !(v instanceof String)) return "";
-            return (String) v;
-        } catch (IllegalArgumentException e) {
-            return "";
-        }
-    }
-
     /** Parse view_tell 10 ("<ask>:0" or "<ask>:1"): returns {ask, grant(0|1)}, or null if invalid. */
     static int[] parseMediaAnswer(String s) {
         if (s == null || s.length() < 3) return null;

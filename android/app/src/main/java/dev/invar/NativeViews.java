@@ -3225,17 +3225,7 @@ public final class NativeViews {
          */
         String refused;
         volatile String url, title = "", icon = "", error = "";
-        int iconGen;
         volatile boolean back, forward, loading = true;
-
-        private static final String ICON_JS =
-                "(function(){try{var l=document.querySelectorAll('link[rel]'),b='',r=0;"
-                + "for(var i=0;i<l.length;i++){var t=(l[i].getAttribute('rel')||'').toLowerCase().split(/\\s+/),k=0;"
-                + "if(t.indexOf('icon')>=0)k=t.indexOf('shortcut')>=0?2:3;"
-                + "else if(t.indexOf('apple-touch-icon')>=0)k=1;"
-                + "if(k>r){var h=(l[i].getAttribute('href')||'').trim();"
-                + "if(h){var u=new URL(h,document.baseURI).href;if(/^https?:\\/\\//i.test(u)){b=u;r=k;}}}}"
-                + "return b;}catch(e){return '';}})()";
         float scale = 1;
 
         Browser(int id, String url, BrowserSettings settings) {
@@ -3430,7 +3420,6 @@ public final class NativeViews {
 
         void failed(String why) {
             icon = "";
-            iconGen++;
             error = why == null || why.isEmpty() ? "the page could not be loaded" : why;
             loading = false;
             Host.log("view " + id + ": browser page failed: " + error);
@@ -3504,6 +3493,16 @@ public final class NativeViews {
                 @Override
                 public void onReceivedTitle(WebView view, String t) {
                     moved(view, null);
+                }
+
+                @Override
+                public void onReceivedTouchIconUrl(WebView view, String u, boolean precomposed) {
+                    if (closed || u == null) return;
+                    String next = (u.length() <= 2048 && addressOk(u)) ? u : "";
+                    if (!next.equals(icon)) {
+                        icon = next;
+                        Host.requestFrame();
+                    }
                 }
 
                 @Override
@@ -3645,7 +3644,6 @@ public final class NativeViews {
                     }
                     denyPendingMedia(true);
                     icon = "";
-                    iconGen++;
                     pageStarted();
                     error = "";
                     moved(view, true);
@@ -3663,16 +3661,6 @@ public final class NativeViews {
                     stood();
                     pageReady(view);
                     moved(view, false);
-                    final int gen = ++iconGen;
-                    view.evaluateJavascript(ICON_JS, value -> {
-                        if (closed || gen != iconGen) return;
-                        String raw = BrowserSettings.parseJsonString(value);
-                        String next = (raw.length() <= 2048 && addressOk(raw)) ? raw : "";
-                        if (!next.equals(icon)) {
-                            icon = next;
-                            Host.requestFrame();
-                        }
-                    });
                 }
 
                 @Override

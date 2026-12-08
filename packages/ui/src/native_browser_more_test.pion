@@ -506,9 +506,20 @@ test "browser more: user_agent_app validation, serialization, and reactive page_
   debug_assert(v.page_icon() == "", "page_icon cleared on go_back()")
   t.browser_page(id, icon="https://accounts.example/icon2.ico")
   t.frame()
+  v.go_forward()
+  t.frame()
+  debug_assert(v.page_icon() == "", "page_icon cleared on go_forward()")
+  t.browser_page(id, icon="https://other.example/icon3.ico")
+  t.frame()
   v.reload()
   t.frame()
   debug_assert(v.page_icon() == "", "page_icon cleared on reload()")
+  t.browser_page(id, icon="https://other.example/icon4.ico")
+  t.frame()
+  debug_assert(v.page_icon() == "https://other.example/icon4.ico", "icon set before failure")
+  t.browser_fails(id, "offline")
+  t.frame()
+  debug_assert(v.page_icon() == "", "page_icon cleared on load failure / process exit")
 
   // Hostile or oversized icon URLs from a misbehaving host are sanitized to ""
   t.browser_page(id, icon="javascript:alert(1)")
@@ -548,4 +559,22 @@ test "browser more: user_agent_app validation, serialization, and reactive page_
   )
   debug_assert(vs_bad[0].id() == 0 && vs_bad[0].page_error() != "", "invalid user_agent_app refused with page_error")
   t_bad.dispose()
+
+  // 4. Non-browser (kind 3 site) views ignore any "icon" field in view_site_state and return ""
+  let site_ref : Array[NativeView] = []
+  let t_site = Tester::tree(
+    fn(root : view::View) {
+      let s = NativeView::site("/home", fn(_req, _rep) { () })
+      site_ref.push(s)
+      native(root, s).width(Some(200.0)).height(Some(100.0)) |> ignore
+    },
+    w=200.0,
+    h=100.0,
+  )
+  t_site.draw()
+  let sv = site_ref[0]
+  t_site.fake.site_states.set(sv.id(), "{\"path\":\"/home\",\"back\":false,\"forward\":false,\"loading\":false,\"title\":\"Home\",\"icon\":\"https://a.example/f.ico\"}")
+  t_site.frame()
+  debug_assert(sv.page_icon() == "", "kind-3 site view ignores icon field: \{sv.page_icon()}")
+  t_site.dispose()
 }

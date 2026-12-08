@@ -986,6 +986,22 @@ static void run_scripts(View *v) {
   for (auto &js : pending) v->web->ExecuteScript(js.c_str(), NULL);
 }
 
+static void sync_win_icon(View *v) {
+  if (!v || v->closed || v->kind != 5 || !v->web) return;
+  ComPtr<ICoreWebView2_15> s15;
+  LPWSTR uri = NULL;
+  std::wstring next;
+  if (SUCCEEDED(v->web.As(&s15)) && s15 && SUCCEEDED(s15->get_FaviconUri(&uri)) && uri && *uri) {
+    std::string u = utf8(uri);
+    if (u.size() <= 2048 && mb_download_url_ok(u.c_str())) next = uri;
+  }
+  CoTaskMemFree(uri);
+  if (v->icon != next) {
+    v->icon = std::move(next);
+    mb_host_request_frame();
+  }
+}
+
 static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
   LPWSTR uri = NULL;
   a->get_Uri(&uri);
@@ -1019,10 +1035,7 @@ static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
     if (rule == 'l') leave_by(v, u.c_str(), gesture);
     if (!ok && have_nav) v->nav_gestures.erase(nav);
     if (!ok) vlog("view %d: browser navigation to a %s address stopped", v->vid, rule == 'f' ? "file" : "refused");
-    else {
-      v->error.clear();
-      v->icon.clear();
-    }
+    else v->error.clear();
   } else if (v->kind == 3) {
     ok = about || !path_of(u.c_str(), kSite).empty();
     bool quiet = _wcsnicmp(u.c_str(), L"data:", 5) == 0 || _wcsnicmp(u.c_str(), L"blob:", 5) == 0 ||
@@ -1119,7 +1132,10 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
     if (v->kind == 3 || v->kind == 5) {
       tell(v, 1);
     }
-    if (v->kind == 5) v->error.clear();
+    if (v->kind == 5) {
+      v->error.clear();
+      sync_win_icon(v);
+    }
     if (v->loaded) {
       apply_visibility(v);
       return;
@@ -1136,6 +1152,7 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
   if (st == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) return;
   // a browser's: said (offline, a certificate refused, a host not found), the view kept for the next
   if (v->kind == 5) {
+    v->icon.clear();
     v->error = web_error_words(st);
     vlog("view %d: browser page failed: %s", v->vid, utf8(v->error.c_str()).c_str());
     tell(v, 1);
@@ -1429,22 +1446,8 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
     if (SUCCEEDED(v->web.As(&w15)) && w15) {
       if (SUCCEEDED(w15->add_FaviconChanged(
               Callback<ICoreWebView2FaviconChangedEventHandler>(
-                  [vid](ICoreWebView2 *sender, IUnknown *) -> HRESULT {
-                    View *v = find(vid);
-                    if (!v || v->closed || v->kind != 5 || !sender) return S_OK;
-                    ComPtr<ICoreWebView2_15> s15;
-                    LPWSTR uri = NULL;
-                    std::wstring next;
-                    if (SUCCEEDED(sender->QueryInterface(IID_PPV_ARGS(&s15))) && s15 &&
-                        SUCCEEDED(s15->get_FaviconUri(&uri)) && uri && *uri) {
-                      std::string u = utf8(uri);
-                      if (u.size() <= 2048 && mb_download_url_ok(u.c_str())) next = uri;
-                    }
-                    CoTaskMemFree(uri);
-                    if (v->icon != next) {
-                      v->icon = std::move(next);
-                      mb_host_request_frame();
-                    }
+                  [vid](ICoreWebView2 *, IUnknown *) -> HRESULT {
+                    sync_win_icon(find(vid));
                     return S_OK;
                   })
                   .Get(),
@@ -1579,11 +1582,13 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
               deny_pending_media(bv, true);
               if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED ||
                   kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE) {
+                bv->icon.clear();
                 bv->error = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED ? L"the page's process ended"
                                                                                           : L"the page stopped answering";
                 bv->loading = false;
                 mb_host_request_frame();
               } else if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
+                bv->icon.clear();
                 bv->error = L"the browser's process ended: close the view and open it again";
                 bv->loaded = false;
                 fail(bv, "the browser's process ended", E_FAIL);

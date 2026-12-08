@@ -36,13 +36,6 @@ public final class BrowserSettingsTest {
         o = BrowserSettings.parse("{\"user_agent_app\":\"" + sb256 + "\"}");
         expect("user_agent_app 256", o != null && o.userAgentApp.length() == 256, true);
         expect("user_agent_app 257 refused", BrowserSettings.parse("{\"user_agent_app\":\"" + sb256 + "a\"}"), null);
-        // parseJsonString for WebView.evaluateJavascript return values
-        expect("parseJsonString url", BrowserSettings.parseJsonString("\"https://example.com/favicon.ico\""), "https://example.com/favicon.ico");
-        expect("parseJsonString escaped", BrowserSettings.parseJsonString("\"https:\\/\\/example.com\\/a.png\""), "https://example.com/a.png");
-        expect("parseJsonString empty", BrowserSettings.parseJsonString("\"\""), "");
-        expect("parseJsonString null", BrowserSettings.parseJsonString("null"), "");
-        expect("parseJsonString num", BrowserSettings.parseJsonString("123"), "");
-        expect("parseJsonString bad", BrowserSettings.parseJsonString("{\"a\":1}"), "");
         o = BrowserSettings.parse("{\"hover\":true}");
         expect("hover read", o != null && o.hover, true);
         // persistent: a named partition's alone

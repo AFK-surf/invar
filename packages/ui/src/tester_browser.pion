@@ -152,6 +152,7 @@ pub fn Tester::browser_fails(self : Tester, id : Int, error : String) -> Unit {
   let f = self.fake
   guard f.browsers.get(id) is Some(b) else { return }
   b.loading = false
+  b.icon = ""
   b.error = error
   f.wants = true
   g().wants_frame = true
