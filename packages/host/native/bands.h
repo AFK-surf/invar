@@ -125,10 +125,15 @@ static int mb_cut_alike(const float *a, const float *b) {
   return 1;
 }
 
+// Whether kind-0 instance `a` is a speech-bubble shape with a corner tail (slots 21-23: 0, 0, -1 or -2).
+static inline int mb_is_tail_bubble(const float *a) {
+  return a[23] < -0.5f && a[23] > -2.5f && a[21] == 0.0f && a[22] == 0.0f;
+}
+
 // The quad of instance `a` as the vertex shader grows it (src/host: `grow`), in whole pixels, cut to `to` and to its
 // clip's rect (where it is not turned).
 static MBStrip mb_whole(const float *a, int kind, float scale, MBStrip to) {
-  float grow = kind == 2 ? a[7] * 3.0f + 2.0f : 1.0f;
+  float grow = kind == 2 ? a[7] * 3.0f + 2.0f : (kind == 0 && mb_is_tail_bubble(a)) ? 9.0f : 1.0f;
   MBStrip whole = mb_strip((int)floorf((a[0] - grow) * scale), (int)floorf((a[1] - grow) * scale),
                            (int)ceilf((a[0] + a[2] + grow) * scale), (int)ceilf((a[1] + a[3] + grow) * scale));
   if (a[35] < 0.5f) {
@@ -142,22 +147,36 @@ static MBStrip mb_whole(const float *a, int kind, float scale, MBStrip to) {
   return mb_strip_meet(whole, to);
 }
 
-// A ground of one colour (kind 0, no border, no notch) in nine pieces: where it is certainly covered whole and none of
-// its corners' or rounded clips' curves reaches (its cover 1: the rows between the corners, the columns between them,
-// within its edges and clips by MB_BAND_MARGIN), what the shader writes is its colour alone, (col.rgb, 1) col.a: that
-// cross drawn flat (the flat pipeline: the same colour, nothing worked out), the eight pieces round it as before
-// (MyGo's gpu/corners.go). Into `out` as mb_bands.
+// A ground of one colour (kind 0, no notch, with or without a border or bubble tail) in up to eleven pieces: where it
+// is certainly covered whole and none of its corners', border's, tail's or rounded clips' curves reaches (its cover 1
+// and inner 1: the rows between the corners, the columns between them, within its edges/border and clips by
+// MB_BAND_MARGIN), what the shader writes is its fill colour alone, (col.rgb, 1) col.a (both regular borders and
+// negative-alpha cutout borders evaluate to `fill` when a == 1, inner == 1, cover == 1): that cross drawn flat (the
+// flat pipeline: the same colour, nothing worked out), the outer pieces round it as before (MyGo's gpu/corners.go).
+// Into `out` as mb_bands.
 static int mb_pieces(const float *a, float scale, MBStrip to, MBStrip out[MB_STRIPS]) {
   // Reject negative outer clip radii (clip_out rounded exclusion), fades, and external clip from rotated ancestor (slot 35).
   if (a[44] < 0.0f || a[45] < 0.0f || a[46] < 0.0f || a[47] < 0.0f) return -1;
   if (a[53] > 0 || a[55] > 0 || a[57] > 0 || a[59] > 0 || a[35] > 0.5f) return -1;
   int has_rc = (a[24] > 0.0f || a[25] > 0.0f || a[26] > 0.0f || a[27] > 0.0f);
   int has_orc = (a[44] > 0.0f || a[45] > 0.0f || a[46] > 0.0f || a[47] > 0.0f);
+  int tail = mb_is_tail_bubble(a);
+  // sd_bubble_shape places the tail at bottom-right (corner 2) for pad_w == -1, bottom-left (corner 3) for pad_w == -2.
+  int tail_c = tail ? (a[23] > -1.5f ? 2 : 3) : -1;
+  float bw = a[6] > 0.0f ? a[6] : 0.0f;
+  const float m = MB_BAND_MARGIN;
   MBStrip whole = mb_whole(a, 0, scale, to);
-  // each corner's reach, R (mb_inside), in pixels: wholly smooth or square
+  // each corner's reach, R (mb_inside), in pixels: wholly smooth or square (tail corner uses its 18*ts tail box)
   float hw = a[2] * 0.5f, hh = a[3] * 0.5f, room = fminf(hw, hh), R[4];
+  int has_rr = (a[36] > 0.0f || a[37] > 0.0f || a[38] > 0.0f || a[39] > 0.0f);
+  float ts = tail ? fminf(fmaxf(fminf(a[2], a[3]) / 36.0f, 0.55f), 1.0f) : 0.0f;
   for (int i = 0; i < 4; i++) {
-    float rr = fminf(a[36 + i], room);
+    if (i == tail_c) {
+      R[i] = (18.0f * ts + bw) * scale + m;
+      continue;
+    }
+    float r_raw = (tail && !has_rr) ? fmaxf(a[4], 0.0f) : a[36 + i];
+    float rr = fminf(r_raw, room);
     if (rr <= 0) {
       R[i] = 0;
       continue;
@@ -165,7 +184,6 @@ static int mb_pieces(const float *a, float scale, MBStrip to, MBStrip out[MB_STR
     if (room - rr < 0.25f * rr) return -1;
     R[i] = fminf(rr * 1.25f, room) * scale;
   }
-  const float m = MB_BAND_MARGIN;
   float x0 = a[0] * scale, y0 = a[1] * scale, x1 = (a[0] + a[2]) * scale, y1 = (a[1] + a[3]) * scale;
   // within its clip (its pixels' middles strictly inside by margin) and `to`
   float cpad = has_rc ? m : 1.0f;
@@ -178,8 +196,10 @@ static int mb_pieces(const float *a, float scale, MBStrip to, MBStrip out[MB_STR
                            (int)floorf(fminf(a[42] * scale, 1e8f) - m), (int)floorf(fminf(a[43] * scale, 1e8f) - m));
     in = mb_strip_meet(in, oin);
   }
+  float edge_in = bw * scale + m;
   int c0 = whole.x0, c5 = whole.x1, r0 = whole.y0, r5 = whole.y1;
-  int c1 = (int)ceilf(x0 + m), c4 = (int)floorf(x1 - m), r1 = (int)ceilf(y0 + m), r4 = (int)floorf(y1 - m);
+  int c1 = (int)ceilf(x0 + edge_in), c4 = (int)floorf(x1 - edge_in), r1 = (int)ceilf(y0 + edge_in),
+      r4 = (int)floorf(y1 - edge_in);
   if (c1 < in.x0) c1 = in.x0;
   if (c4 > in.x1) c4 = in.x1;
   if (r1 < in.y0) r1 = in.y0;
@@ -258,8 +278,9 @@ static int mb_bands(const float *f, int32_t i, int32_t count, float scale, MBStr
   if (off) return -1;
   const float *a = f + (size_t)i * 60;
   int kind = (int)(a[5] + 0.5f);
-  // (nothing turned: its strips are where it is laid out; no ground under bare words or tailed bubbles, slot 23 < 0)
-  if (a[32] != 0 || a[20] != 0 || a[23] < 0) return -1;
+  // (nothing turned: its strips are where it is laid out; no ground under bare adaptive words, slot 23 < 0 except tail bubbles)
+  int tail = (kind == 0) && mb_is_tail_bubble(a);
+  if (a[32] != 0 || a[20] != 0 || (a[23] < 0 && !tail)) return -1;
   MBRound hole;
   if (kind == 2) {
     // (inside its box alone, an inset shadow: drawn whole)
@@ -269,10 +290,10 @@ static int mb_bands(const float *f, int32_t i, int32_t count, float scale, MBStr
       if (!mb_inside(a, a[13], 0, scale, &hole)) return -1;
     } else {
       // under the box drawn right after it, opaque: what it writes inside that box written over whole (alpha 1,
-      // cover 1: a clip of straight edges, no outer, nothing fading), its border as opaque, no notch
+      // cover 1: a clip of straight edges, no outer, nothing fading), its border as opaque, no notch, tail, or bare adaptive ink
       if (i + 1 >= count) return -1;
       const float *b = a + 60;
-      if ((int)(b[5] + 0.5f) != 0 || b[20] != 0 || b[11] != 1.0f || b[22] > 0) return -1;
+      if ((int)(b[5] + 0.5f) != 0 || b[20] != 0 || b[11] != 1.0f || b[22] > 0 || b[23] < 0) return -1;
       if (b[6] > 0 && b[15] != 1.0f) return -1;
       if (!mb_cut_alike(a, b)) return -1;
       for (int k = 0; k < 4; k++)
@@ -281,14 +302,14 @@ static int mb_bands(const float *f, int32_t i, int32_t count, float scale, MBStr
       if (!mb_inside(b, 0, 0, scale, &hole)) return -1;
     }
   } else if (kind == 0) {
-    if (a[22] > 0 || a[23] < 0) return -1;
-    // a ground of one colour: in pieces, its middle flat (mb_pieces)
-    if (a[11] > 0 && a[6] <= 0) {
+    if (a[22] > 0 || (a[23] < 0 && !tail)) return -1;
+    // a ground of one colour (with or without a border or bubble tail): in pieces, its middle flat (mb_pieces)
+    if (a[11] > 0) {
       if ((double)fabsf(a[2]) * (double)fabsf(a[3]) * (double)scale * (double)scale < (double)MB_PIECE_COST) return -1;
       return mb_pieces(a, scale, to, out);
     }
     // only its border: nothing between its edges (fill 0, its border's cover whole)
-    if (a[11] != 0 || a[6] <= 0) return -1;
+    if (a[11] != 0 || a[6] <= 0 || tail) return -1;
     if (!mb_inside(a, 0, a[6], scale, &hole)) return -1;
   } else {
     return -1;
