@@ -185,14 +185,26 @@ const text = (u8) => new TextDecoder().decode(u8);
   assert.equal(openOpts(9, "GET", "https://api.example.com/stream", "", new Uint8Array(0), 0), 1, "flags=0 same-origin");
   await settle();
   assert.equal(calls[calls.length - 1].init.credentials, "same-origin", "flags=0 sets same-origin");
+  assert.equal(calls[calls.length - 1].init.redirect, undefined, "flags=0 preserves default browser redirect behavior");
 
   const body = new TextEncoder().encode('{"hello":true}');
   assert.equal(openOpts(10, "POST", "https://api.example.com/session", '{"Content-Type":"application/json"}', body, 1), 1, "flags=1 include");
   await settle();
   const c = calls[calls.length - 1];
   assert.equal(c.init.credentials, "include", "flags=1 sets credentials: include");
+  assert.equal(c.init.redirect, "error", "flags=1 fails closed on redirects");
   assert.equal(text(c.init.body), '{"hello":true}', "body preserved with credentials: include");
   assert.deepEqual(of(10).map((p) => p.msg.t), ["meta", "chunk", "end"]);
+
+  // Redirect failure on credentialed request (fetch with redirect: "error" rejects on 3xx) posts a clean error event.
+  answer = (_url, init) => {
+    assert.equal(init.credentials, "include");
+    assert.equal(init.redirect, "error");
+    return Promise.reject(new TypeError("redirect mode is set to error"));
+  };
+  assert.equal(openOpts(11, "GET", "https://api.example.com/bounce", "", new Uint8Array(0), 1), 1, "flags=1 redirect reject");
+  await settle();
+  assert.deepEqual(of(11).map((p) => p.msg), [{ id: 11, t: "error", message: "redirect mode is set to error" }]);
 }
 
 await settle();

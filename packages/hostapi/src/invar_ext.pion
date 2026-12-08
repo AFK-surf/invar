@@ -96,6 +96,8 @@ struct TiltHooks {
 struct WindowOverlayHooks {
   mut screen_work_area : (Int) -> (Double, Double, Double, Double)
   mut window_set_level : (Int, Int) -> Unit
+  mut screen_full_bounds : (Int) -> (Double, Double, Double, Double)
+  mut window_set_ignores_mouse : (Int, Bool) -> Unit
 }
 
 struct DesktopSystemHooks {
@@ -309,6 +311,8 @@ fn window_overlay_hooks_noop() -> WindowOverlayHooks {
   WindowOverlayHooks::{
     screen_work_area: fn(_wid : Int) -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
     window_set_level: fn(_wid : Int, _level : Int) -> Unit { () },
+    screen_full_bounds: fn(_wid : Int) -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
+    window_set_ignores_mouse: fn(_wid : Int, _ignores : Bool) -> Unit { () },
   }
 }
 
@@ -323,11 +327,23 @@ pub fn set_window_overlay_hooks(
   window_overlay_hooks.window_set_level = window_set_level
 }
 
+/// Installs extended desktop overlay window hooks (`screen_full_bounds`, `window_set_ignores_mouse`)
+/// alongside `set_window_overlay_hooks` and `HostExt`.
+pub fn set_window_overlay_ext_hooks(
+  screen_full_bounds : (Int) -> (Double, Double, Double, Double),
+  window_set_ignores_mouse : (Int, Bool) -> Unit,
+) -> Unit {
+  window_overlay_hooks.screen_full_bounds = screen_full_bounds
+  window_overlay_hooks.window_set_ignores_mouse = window_set_ignores_mouse
+}
+
 /// Resets desktop overlay window hooks to no-ops (called automatically by `set_host_ext`).
 pub fn reset_window_overlay_hooks() -> Unit {
   let d = window_overlay_hooks_noop()
   window_overlay_hooks.screen_work_area = d.screen_work_area
   window_overlay_hooks.window_set_level = d.window_set_level
+  window_overlay_hooks.screen_full_bounds = d.screen_full_bounds
+  window_overlay_hooks.window_set_ignores_mouse = d.window_set_ignores_mouse
 }
 
 let saved_window_overlay_hooks : WindowOverlayHooks = window_overlay_hooks_noop()
@@ -337,6 +353,8 @@ let has_saved_window_overlay_hooks : Array[Bool] = [false]
 pub fn save_window_overlay_hooks() -> Unit {
   saved_window_overlay_hooks.screen_work_area = window_overlay_hooks.screen_work_area
   saved_window_overlay_hooks.window_set_level = window_overlay_hooks.window_set_level
+  saved_window_overlay_hooks.screen_full_bounds = window_overlay_hooks.screen_full_bounds
+  saved_window_overlay_hooks.window_set_ignores_mouse = window_overlay_hooks.window_set_ignores_mouse
   has_saved_window_overlay_hooks[0] = true
 }
 
@@ -346,6 +364,8 @@ pub fn restore_window_overlay_hooks() -> Unit {
     has_saved_window_overlay_hooks[0] = false
     window_overlay_hooks.screen_work_area = saved_window_overlay_hooks.screen_work_area
     window_overlay_hooks.window_set_level = saved_window_overlay_hooks.window_set_level
+    window_overlay_hooks.screen_full_bounds = saved_window_overlay_hooks.screen_full_bounds
+    window_overlay_hooks.window_set_ignores_mouse = saved_window_overlay_hooks.window_set_ignores_mouse
   }
 }
 
@@ -763,6 +783,41 @@ pub fn window_set_level(wid : Int, level : WindowLevel) -> Unit {
     return
   }
   (window_overlay_hooks.window_set_level)(wid, level.to_int())
+}
+
+/// Returns the full physical display bounds `(x, y, w, h)` in top-left logical coordinates for the
+/// screen containing window `wid` (`0` = primary window, `> 0` = secondary window from `window_open_id`),
+/// including menu bar, Dock, and taskbar areas.
+/// - macOS: `NSScreen.frame` converted to top-left points (anchored to `NSScreen.screens[0]`).
+/// - Windows: `MONITORINFO.rcMonitor` normalized by the DPI of `wid`'s monitor (intended for
+///   positioning windows on that same monitor under mixed-DPI setups).
+/// - Linux: `gdk_monitor_get_geometry` on both X11 and Wayland.
+/// Returns `(0.0, 0.0, 0.0, 0.0)` when unavailable (mobile/web/headless) or if `wid` is negative
+/// or an unknown/closed secondary window id.
+pub fn screen_full_bounds(wid : Int) -> (Double, Double, Double, Double) {
+  if wid < 0 {
+    return (0.0, 0.0, 0.0, 0.0)
+  }
+  let (x, y, w, h) = (window_overlay_hooks.screen_full_bounds)(wid)
+  if !(x - x == 0.0 && y - y == 0.0 && w - w == 0.0 && h - h == 0.0 && w > 0.0 && h > 0.0) {
+    return (0.0, 0.0, 0.0, 0.0)
+  }
+  (x, y, w, h)
+}
+
+/// Toggles OS-level mouse click-through on window `wid` (`0` = primary window, `> 0` = secondary
+/// window from `window_open_id`; also configurable at open time via `window_open_id` JSON
+/// `"ignoresMouseEvents": true`).
+/// - macOS: sets `NSWindow.ignoresMouseEvents` (no-op for embedded host views).
+/// - Windows: toggles `WS_EX_LAYERED | WS_EX_TRANSPARENT` on top-level windows (calling
+///   `SetLayeredWindowAttributes(..., 255, LWA_ALPHA)` when GDI-redirected and preserving any
+///   pre-existing `WS_EX_LAYERED`; no-op for embedded `WS_CHILD` windows).
+/// - Linux / iOS / Android / Web: currently a no-op. No-op if `wid < 0`.
+pub fn window_set_ignores_mouse(wid : Int, ignores : Bool) -> Unit {
+  if wid < 0 {
+    return
+  }
+  (window_overlay_hooks.window_set_ignores_mouse)(wid, ignores)
 }
 
 /// Shows or hides the macOS Dock icon by switching `NSApplicationActivationPolicy` between

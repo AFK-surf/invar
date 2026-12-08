@@ -138,7 +138,7 @@ pub fn set_http_host(h : HttpHost) -> Unit {
 
 ///|
 /// Registers or clears the optional host hook for `http_open_with_credentials(..., true)` (browser
-/// `fetch(..., { credentials: "include" })`). Always call after `set_http_host`.
+/// `fetch(..., { credentials: "include", redirect: "error" })`). Always call after `set_http_host`.
 pub fn set_http_open_with_credentials(open : Option[(Int, String, String, String, Bytes, Bool) -> Int]) -> Unit {
   current_http_host.open_with_credentials = open
 }
@@ -207,7 +207,9 @@ pub fn http_open(req_id : Int, method : String, url : String, headers_json : Str
 
 ///|
 /// Like `http_open`, with explicit opt-in `credentials`: pass `true` ONLY for trusted origins that require browser
-/// cross-origin cookies (`fetch(..., { credentials: "include" })`); `false` behaves identically to `http_open`
+/// cross-origin cookies (`fetch(..., { credentials: "include", redirect: "error" })` — any 3xx redirect fails closed
+/// as a network error so an open redirect on a trusted origin cannot turn a credentialed request into an
+/// ambient-credentialed request to an unintended target origin); `false` behaves identically to `http_open`
 /// (`"same-origin"`). Answers `http_unsupported` (0) when `credentials` is `true` and the active host has not
 /// registered `set_http_open_with_credentials`.
 pub fn http_open_with_credentials(

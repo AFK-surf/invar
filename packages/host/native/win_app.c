@@ -149,8 +149,9 @@ typedef struct WinSlot {
   int touch_moving;
   // a window beside the first, out of sight (cloaked) till its first frame is presented (win_open, held_shown)
   int held;
-  // transparent borderless child window (win_open clear), floating panel mode, overlay level & resign step-down, and app-managed visibility/cloak override
-  int clear, panel, borderless, desired_level, step_down_on_resign, no_activate, hidden_by_app, keep_cloaked;
+  // transparent borderless child window (win_open clear), floating panel mode, overlay level, resign step-down, click-through, and app-managed visibility/cloak override
+  int clear, panel, borderless, desired_level, step_down_on_resign, no_activate, ignores_mouse, layered_by_ignores,
+      hidden_by_app, keep_cloaked;
   // created with WS_EX_NOREDIRECTIONBITMAP (no GDI redirection bitmap; DWM backdrop needs no -1 frame extension)
   int no_redir;
   // native DWM system backdrop material active on this window (0: none, 1..5: WindowBackdrop)
@@ -331,7 +332,7 @@ static int win_apply_backdrop(int wid, int kind);
 enum { WM_MB_DRAG = WM_APP + 6, WM_MB_POSTED = WM_APP + 7, WM_MB_STREAMED = WM_APP + 8, WM_MB_CALL = WM_APP + 9,
        WM_MB_CAUGHT_KEY = WM_APP + 10, WM_MB_PICKED = WM_APP + 11, WM_MB_TOLD = WM_APP + 12,
        WM_MB_CAUGHT_KEY_UP = WM_APP + 13,
-       WM_MB_RESIZE_PACE = WM_APP + 14 };  // (win_life.h has 1 to 5, win.h 4)
+       WM_MB_RESIZE_PACE = WM_APP + 14 };  // (win_life.h has 1 to 5 and 15, win.h 4)
 #define WM_MB_CAUGHT_KEY_UP WM_MB_CAUGHT_KEY_UP
 static void mb_app_picked(void);  // a pick read on its thread: the app told between frames (WM_MB_PICKED)
 static int frames_drawn;
@@ -2668,6 +2669,27 @@ static void win_sync_resign_levels(int active) {
   }
 }
 
+static void win_apply_ignores_mouse(WinSlot *s) {
+  if (!s || !s->h) return;
+  if ((GetWindowLongW(s->h, GWL_STYLE) & WS_CHILD) != 0) return;
+  LONG_PTR cur = GetWindowLongPtrW(s->h, GWL_EXSTYLE);
+  int need_lwa = 0;
+  uint32_t next_u = mb_win_ignores_mouse_ex_style(
+      (uint32_t)cur, s->ignores_mouse, &s->layered_by_ignores, s->no_redir, &need_lwa);
+  LONG_PTR next = (cur & ~(LONG_PTR)(WS_EX_LAYERED | WS_EX_TRANSPARENT)) |
+                  ((LONG_PTR)next_u & (LONG_PTR)(WS_EX_LAYERED | WS_EX_TRANSPARENT));
+  if (next != cur) {
+    SetWindowLongPtrW(s->h, GWL_EXSTYLE, next);
+    if (need_lwa) SetLayeredWindowAttributes(s->h, 0, 255, LWA_ALPHA);
+    SetWindowPos(s->h, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  }
+  if (s->ignores_mouse && GetCapture() == s->h) {
+    s->mouse_captured_mask = 0;
+    ReleaseCapture();
+  }
+}
+
 static int win_open(moonbit_string_t what) {
   int clear = next_win_clear;
   int no_activate = next_win_no_activate;
@@ -2703,6 +2725,8 @@ static int win_open(moonbit_string_t what) {
   else if (panel) clear = 1;
   const jv *no_act_v = jget(&spec, "noActivate");
   if (no_act_v && (no_act_v->kind == 't' || no_act_v->kind == 'f')) no_activate = no_act_v->kind == 't';
+  const jv *ign_v = jget(&spec, "ignoresMouseEvents");
+  int ignores_mouse = ign_v && ign_v->kind == 't';
   const jv *vis_v = jget(&spec, "visible");
   int want_visible = !(vis_v && vis_v->kind == 'f');
   const jv *x_v = jget(&spec, "x"), *y_v = jget(&spec, "y");
@@ -2780,6 +2804,7 @@ static int win_open(moonbit_string_t what) {
   w->desired_level = desired_level;
   w->step_down_on_resign = step_down;
   w->no_activate = no_activate;
+  w->ignores_mouse = ignores_mouse;
   w->hidden_by_app = !want_visible;
   if (!clear && !panel && !borderless) allow_taskbar_button_msg(h);
   w->scale = GetDpiForWindow(h) / 96.0;
@@ -2790,6 +2815,8 @@ static int win_open(moonbit_string_t what) {
     SetWindowPos(h, NULL, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
   if (w->desired_level > 0 || w->panel || w->step_down_on_resign)
     win_apply_slot_level(w);
+  if (w->ignores_mouse)
+    win_apply_ignores_mouse(w);
   ImmAssociateContextEx(h, NULL, 0);
   if (!mb_render_open(wid, h)) {
     win_slot_fresh(w);
@@ -2875,7 +2902,7 @@ void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double 
   s->want_frame = 1;
 }
 
-int32_t mb_host_screen_work_area(int32_t wid, double *out4) {
+static int32_t win_monitor_bounds(int32_t wid, int work_area, double *out4) {
   if (wid < 0 || wid >= MB_WINS || !out4) return 0;
   if (wid > 0 && !win_slots[wid].h) return 0;
   HWND ref = win_slots[wid].h ? win_slots[wid].h : hwnd;
@@ -2887,11 +2914,20 @@ int32_t mb_host_screen_work_area(int32_t wid, double *out4) {
   if (!mon || !GetMonitorInfoW(mon, &mi)) return 0;
   double k = monitor_scale(mon);
   if (k <= 0.0) k = 1.0;
-  out4[0] = (double)mi.rcWork.left / k;
-  out4[1] = (double)mi.rcWork.top / k;
-  out4[2] = (double)(mi.rcWork.right - mi.rcWork.left) / k;
-  out4[3] = (double)(mi.rcWork.bottom - mi.rcWork.top) / k;
+  RECT r = work_area ? mi.rcWork : mi.rcMonitor;
+  out4[0] = (double)r.left / k;
+  out4[1] = (double)r.top / k;
+  out4[2] = (double)(r.right - r.left) / k;
+  out4[3] = (double)(r.bottom - r.top) / k;
   return 1;
+}
+
+int32_t mb_host_screen_work_area(int32_t wid, double *out4) {
+  return win_monitor_bounds(wid, 1, out4);
+}
+
+int32_t mb_host_screen_full_bounds(int32_t wid, double *out4) {
+  return win_monitor_bounds(wid, 0, out4);
 }
 
 void mb_host_window_set_level(int32_t wid, int32_t level) {
@@ -2899,6 +2935,14 @@ void mb_host_window_set_level(int32_t wid, int32_t level) {
   WinSlot *s = &win_slots[wid];
   s->desired_level = level;
   win_apply_slot_level(s);
+}
+
+void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
+  if (wid < 0 || wid >= MB_WINS || !win_slots[wid].h) return;
+  WinSlot *s = &win_slots[wid];
+  if ((GetWindowLongW(s->h, GWL_STYLE) & WS_CHILD) != 0) return;
+  s->ignores_mouse = ignores ? 1 : 0;
+  win_apply_ignores_mouse(s);
 }
 
 void mb_host_window_set_visible(int32_t wid, int32_t visible) {
@@ -3768,8 +3812,11 @@ void mb_host_set_full_screen(int32_t on) {
                  mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
   } else {
     ws->full_screen = 0;
+    LONG_PTR live_ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    LONG_PTR restored_ex = (ws->saved_ex_style & ~(LONG_PTR)(WS_EX_LAYERED | WS_EX_TRANSPARENT)) |
+                           (live_ex & (LONG_PTR)(WS_EX_LAYERED | WS_EX_TRANSPARENT));
     SetWindowLongPtrW(h, GWL_STYLE, ws->saved_style);
-    SetWindowLongPtrW(h, GWL_EXSTYLE, ws->saved_ex_style);
+    SetWindowLongPtrW(h, GWL_EXSTYLE, restored_ex);
     SetWindowPlacement(h, &ws->saved_place);
     SetWindowPos(h, NULL, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);

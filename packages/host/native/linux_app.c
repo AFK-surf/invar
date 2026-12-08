@@ -2447,7 +2447,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   schedule_all();
 }
 
-int32_t mb_host_screen_work_area(int32_t wid, double *out4) {
+static int32_t linux_monitor_bounds(int32_t wid, int work_area, double *out4) {
   if (wid < 0 || wid >= MB_WINS || !out4) return 0;
   if (wid > 0 && !win_slots[wid].win) return 0;
   GdkDisplay *disp = gdk_display_get_default();
@@ -2469,13 +2469,14 @@ int32_t mb_host_screen_work_area(int32_t wid, double *out4) {
   if (!mon) return 0;
   GdkRectangle geom;
 #ifdef GDK_WINDOWING_X11
-  if (GDK_IS_X11_MONITOR(mon)) {
+  if (work_area && GDK_IS_X11_MONITOR(mon)) {
     G_GNUC_BEGIN_IGNORE_DEPRECATIONS
     gdk_x11_monitor_get_workarea(mon, &geom);
     G_GNUC_END_IGNORE_DEPRECATIONS
   } else
 #endif
   {
+    (void)work_area;
     gdk_monitor_get_geometry(mon, &geom);
   }
   if (unref_mon) g_object_unref(mon);
@@ -2487,9 +2488,22 @@ int32_t mb_host_screen_work_area(int32_t wid, double *out4) {
   return 1;
 }
 
+int32_t mb_host_screen_work_area(int32_t wid, double *out4) {
+  return linux_monitor_bounds(wid, 1, out4);
+}
+
+int32_t mb_host_screen_full_bounds(int32_t wid, double *out4) {
+  return linux_monitor_bounds(wid, 0, out4);
+}
+
 void mb_host_window_set_level(int32_t wid, int32_t level) {
   (void)wid;
   (void)level;
+}
+
+void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
+  (void)wid;
+  (void)ignores;
 }
 
 void mb_host_set_dock_visible(int32_t visible) { (void)visible; }

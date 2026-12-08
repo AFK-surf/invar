@@ -3381,7 +3381,12 @@ int32_t mb_host_screen_work_area(int32_t wid, double *out4) {
   (void)wid; (void)out4;
   return 0;
 }
+int32_t mb_host_screen_full_bounds(int32_t wid, double *out4) {
+  (void)wid; (void)out4;
+  return 0;
+}
 void mb_host_window_set_level(int32_t wid, int32_t level) { (void)wid; (void)level; }
+void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) { (void)wid; (void)ignores; }
 void mb_host_set_dock_visible(int32_t visible) { (void)visible; }
 int32_t mb_host_permission_status(int32_t kind, moonbit_string_t target) {
   (void)kind;

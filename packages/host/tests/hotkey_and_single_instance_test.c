@@ -336,7 +336,9 @@ int main(void) {
 
   // Verify Win32 SDK extended-style constants match win_backdrop.h literals.
   CHECK(MB_WIN_EX_TOPMOST == (uint32_t)WS_EX_TOPMOST);
+  CHECK(MB_WIN_EX_TRANSPARENT == (uint32_t)WS_EX_TRANSPARENT);
   CHECK(MB_WIN_EX_TOOLWINDOW == (uint32_t)WS_EX_TOOLWINDOW);
+  CHECK(MB_WIN_EX_LAYERED == (uint32_t)WS_EX_LAYERED);
 #ifdef WS_EX_NOREDIRECTIONBITMAP
   CHECK(MB_WIN_EX_NOREDIRECTIONBITMAP == (uint32_t)WS_EX_NOREDIRECTIONBITMAP);
 #endif
@@ -375,6 +377,52 @@ int main(void) {
   // Legacy GDI-redirected fallback still extends -1 when active and resets to 0 when cleared.
   CHECK(mb_win_backdrop_frame_margin(0, 1) == -1);
   CHECK(mb_win_backdrop_frame_margin(0, 0) == 0);
+
+  // 5. Win32 click-through (ignoresMouseEvents) extended-style state machine (win_backdrop.h).
+  {
+    // DirectComposition / WS_EX_NOREDIRECTIONBITMAP window: adds WS_EX_LAYERED | WS_EX_TRANSPARENT, never requests LWA.
+    int owned = 0, need_lwa = -1;
+    uint32_t ex = MB_WIN_EX_NOREDIRECTIONBITMAP | MB_WIN_EX_TOOLWINDOW;
+    ex = mb_win_ignores_mouse_ex_style(ex, 1, &owned, 1, &need_lwa);
+    CHECK(ex == (MB_WIN_EX_NOREDIRECTIONBITMAP | MB_WIN_EX_TOOLWINDOW | MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT));
+    CHECK(owned == 1 && need_lwa == 0);
+    // Idempotent second enable.
+    ex = mb_win_ignores_mouse_ex_style(ex, 1, &owned, 1, &need_lwa);
+    CHECK(ex == (MB_WIN_EX_NOREDIRECTIONBITMAP | MB_WIN_EX_TOOLWINDOW | MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT));
+    CHECK(owned == 1 && need_lwa == 0);
+    // Disable clears both WS_EX_TRANSPARENT and the WS_EX_LAYERED we added.
+    ex = mb_win_ignores_mouse_ex_style(ex, 0, &owned, 1, &need_lwa);
+    CHECK(ex == (MB_WIN_EX_NOREDIRECTIONBITMAP | MB_WIN_EX_TOOLWINDOW));
+    CHECK(owned == 0 && need_lwa == 0);
+
+    // GDI-redirected window (no_redir=0): adding WS_EX_LAYERED must request SetLayeredWindowAttributes(255, LWA_ALPHA).
+    owned = 0;
+    need_lwa = 0;
+    ex = 0u;
+    ex = mb_win_ignores_mouse_ex_style(ex, 1, &owned, 0, &need_lwa);
+    CHECK(ex == (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT));
+    CHECK(owned == 1 && need_lwa == 1);
+    // Repeated enable does not re-trigger LWA.
+    ex = mb_win_ignores_mouse_ex_style(ex, 1, &owned, 0, &need_lwa);
+    CHECK(ex == (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT));
+    CHECK(owned == 1 && need_lwa == 0);
+    // Disable removes owned WS_EX_LAYERED; re-enabling requests LWA again.
+    ex = mb_win_ignores_mouse_ex_style(ex, 0, &owned, 0, &need_lwa);
+    CHECK(ex == 0u && owned == 0 && need_lwa == 0);
+    ex = mb_win_ignores_mouse_ex_style(ex, 1, &owned, 0, &need_lwa);
+    CHECK(ex == (MB_WIN_EX_LAYERED | MB_WIN_EX_TRANSPARENT) && owned == 1 && need_lwa == 1);
+
+    // Pre-existing WS_EX_LAYERED is preserved across enable/disable and never re-triggers LWA.
+    owned = 0;
+    need_lwa = 1;
+    ex = MB_WIN_EX_LAYERED | MB_WIN_EX_TOPMOST;
+    ex = mb_win_ignores_mouse_ex_style(ex, 1, &owned, 0, &need_lwa);
+    CHECK(ex == (MB_WIN_EX_LAYERED | MB_WIN_EX_TOPMOST | MB_WIN_EX_TRANSPARENT));
+    CHECK(owned == 0 && need_lwa == 0);
+    ex = mb_win_ignores_mouse_ex_style(ex, 0, &owned, 0, &need_lwa);
+    CHECK(ex == (MB_WIN_EX_LAYERED | MB_WIN_EX_TOPMOST));
+    CHECK(owned == 0 && need_lwa == 0);
+  }
 
   if (failed) return 1;
   printf("hotkey_and_single_instance_test: ok\n");

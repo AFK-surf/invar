@@ -876,25 +876,34 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
   int saved_fake_active = fake_app_active;
   fake_app_active = 1;
 
-  // 1. screen_work_area: valid for wid=0, rejects negative, NULL, and unknown secondary wid.
+  // 1. screen_work_area & screen_full_bounds: valid for wid=0, rejects negative, NULL, and unknown secondary wid.
   double wa0[4] = {-1.0, -1.0, -1.0, -1.0};
+  double fb0[4] = {-1.0, -1.0, -1.0, -1.0};
   CHECK(mb_host_screen_work_area(0, wa0) == 1);
+  CHECK(mb_host_screen_full_bounds(0, fb0) == 1);
   CHECK(isfinite(wa0[0]) && isfinite(wa0[1]) && wa0[2] > 0.0 && wa0[3] > 0.0);
+  CHECK(isfinite(fb0[0]) && isfinite(fb0[1]) && fb0[2] >= wa0[2] - 0.5 && fb0[3] >= wa0[3] - 0.5);
   NSScreen *scr0 = (s0 && s0.win && s0.win.screen) ? s0.win.screen : (NSScreen.mainScreen ?: NSScreen.screens.firstObject);
   if (scr0) {
     NSRect exp = cocoa_to_top_left(scr0.visibleFrame);
     CHECK(fabs(wa0[0] - exp.origin.x) < 0.5 && fabs(wa0[1] - exp.origin.y) < 0.5);
     CHECK(fabs(wa0[2] - exp.size.width) < 0.5 && fabs(wa0[3] - exp.size.height) < 0.5);
+    NSRect exp_full = cocoa_to_top_left(scr0.frame);
+    CHECK(fabs(fb0[0] - exp_full.origin.x) < 0.5 && fabs(fb0[1] - exp_full.origin.y) < 0.5);
+    CHECK(fabs(fb0[2] - exp_full.size.width) < 0.5 && fabs(fb0[3] - exp_full.size.height) < 0.5);
   }
   double waBad[4] = {1.0, 2.0, 3.0, 4.0};
   CHECK(mb_host_screen_work_area(-1, waBad) == 0);
   CHECK(mb_host_screen_work_area(99, waBad) == 0);
   CHECK(mb_host_screen_work_area(0, NULL) == 0);
+  CHECK(mb_host_screen_full_bounds(-1, waBad) == 0);
+  CHECK(mb_host_screen_full_bounds(99, waBad) == 0);
+  CHECK(mb_host_screen_full_bounds(0, NULL) == 0);
 
-  // 2. Activatable borderless transparent overlay window with MainMenu level and stepDownOnResign.
+  // 2. Activatable borderless transparent overlay window with MainMenu level, stepDownOnResign, and ignoresMouseEvents.
   NSString *spec = [NSString stringWithFormat:
       @"{\"borderless\":true,\"clear\":true,\"level\":\"main_menu\",\"stepDownOnResign\":true,"
-      @"\"visible\":true,\"x\":%.1f,\"y\":%.1f,\"w\":%.1f,\"h\":%.1f}",
+      @"\"ignoresMouseEvents\":true,\"visible\":true,\"x\":%.1f,\"y\":%.1f,\"w\":%.1f,\"h\":%.1f}",
       wa0[0], wa0[1], wa0[2], wa0[3]];
   int owid = mb_host_windows(1, 0, mb_string_from_ns(spec));
   CHECK(owid > 0);
@@ -909,14 +918,31 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
   CHECK(os.win.canBecomeMainWindow == YES);
   CHECK(os.win.isOpaque == NO && os.win.hasShadow == NO);
   CHECK(os.win.level == NSMainMenuWindowLevel);
+  CHECK(os.win.ignoresMouseEvents == YES);
+  // Runtime toggle of ignoresMouseEvents (plus embedded guard & invalid wid no-op).
+  mb_host_window_set_ignores_mouse(owid, 0);
+  CHECK(os.win.ignoresMouseEvents == NO);
+  mb_host_window_set_ignores_mouse(owid, 1);
+  CHECK(os.win.ignoresMouseEvents == YES);
+  mb_host_window_set_ignores_mouse(-1, 0);
+  mb_host_window_set_ignores_mouse(99, 0);
+  os.embedded = YES;
+  mb_host_window_set_ignores_mouse(owid, 0);
+  CHECK(os.win.ignoresMouseEvents == YES);
+  os.embedded = NO;
+  mb_host_window_set_ignores_mouse(owid, 0);
+  CHECK(os.win.ignoresMouseEvents == NO);
   // constrainFrameRect:toScreen: must preserve exact coordinates for borderless overlay windows.
   NSRect exactReq = NSMakeRect(wa0[0], 0.0, wa0[2] + 40.0, wa0[3] + 60.0);
   NSRect constrained = [os.win constrainFrameRect:exactReq toScreen:scr0];
   CHECK(NSEqualRects(constrained, exactReq));
 
   double waO[4] = {0};
+  double fbO[4] = {0};
   CHECK(mb_host_screen_work_area(owid, waO) == 1);
   CHECK(waO[2] > 0.0 && waO[3] > 0.0);
+  CHECK(mb_host_screen_full_bounds(owid, fbO) == 1);
+  CHECK(fbO[2] >= waO[2] - 0.5 && fbO[3] >= waO[3] - 0.5);
 
   // 3. Dynamic window_set_level transitions + invalid level rejection.
   mb_host_window_set_level(owid, 1);
@@ -954,12 +980,13 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
   CHECK(os.win.level == NSStatusWindowLevel);
   CHECK(ps.win.level == NSStatusWindowLevel);
 
-  // 7. Close both windows and confirm closed wid returns 0 from screen_work_area.
+  // 7. Close both windows and confirm closed wid returns 0 from screen_work_area and screen_full_bounds.
   mb_host_windows(3, owid, mb_string_from_ns(@""));
   mb_host_windows(3, pwid, mb_string_from_ns(@""));
   pump_until(^BOOL { return win_slots[@(owid)] == nil && win_slots[@(pwid)] == nil; }, 1.0);
   CHECK(win_slots[@(owid)] == nil && win_slots[@(pwid)] == nil);
   CHECK(mb_host_screen_work_area(owid, waBad) == 0);
+  CHECK(mb_host_screen_full_bounds(owid, waBad) == 0);
 
   fake_app_active = saved_fake_active;
 }

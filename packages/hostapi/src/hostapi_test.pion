@@ -860,8 +860,11 @@ test "window overlay hooks: WindowLevel, screen_work_area sanitization, window_s
   debug_assert(WindowLevel::MainMenu.to_int() == 2, "MainMenu == 2")
   debug_assert(WindowLevel::Status.to_int() == 3, "Status == 3")
   debug_assert(screen_work_area(0) == (0.0, 0.0, 0.0, 0.0), "noop screen_work_area is zero")
+  debug_assert(screen_full_bounds(0) == (0.0, 0.0, 0.0, 0.0), "noop screen_full_bounds is zero")
   let calls : Array[(Int, Int)] = []
   let asked : Array[Int] = []
+  let full_asked : Array[Int] = []
+  let ign_calls : Array[(Int, Bool)] = []
   let nan = 0.0 / 0.0
   set_window_overlay_hooks(
     fn(wid : Int) -> (Double, Double, Double, Double) {
@@ -878,11 +881,31 @@ test "window overlay hooks: WindowLevel, screen_work_area sanitization, window_s
     },
     fn(wid : Int, lvl : Int) -> Unit { calls.push((wid, lvl)) },
   )
+  set_window_overlay_ext_hooks(
+    fn(wid : Int) -> (Double, Double, Double, Double) {
+      full_asked.push(wid)
+      if wid == 0 {
+        (0.0, 0.0, 1440.0, 900.0)
+      } else if wid == 1 {
+        (0.0, nan, 1440.0, 900.0)
+      } else if wid == 2 {
+        (0.0, 0.0, 1440.0, -1.0)
+      } else {
+        (0.0, 0.0, 0.0, 0.0)
+      }
+    },
+    fn(wid : Int, ign : Bool) -> Unit { ign_calls.push((wid, ign)) },
+  )
   debug_assert(screen_work_area(-1) == (0.0, 0.0, 0.0, 0.0), "negative wid short-circuits")
   debug_assert(asked.length() == 0, "negative wid does not invoke hook")
   debug_assert(screen_work_area(0) == (0.0, 25.0, 1440.0, 875.0), "valid work area forwarded")
   debug_assert(screen_work_area(1) == (0.0, 0.0, 0.0, 0.0), "NaN work area sanitized to zero")
   debug_assert(screen_work_area(2) == (0.0, 0.0, 0.0, 0.0), "non-positive width sanitized to zero")
+  debug_assert(screen_full_bounds(-1) == (0.0, 0.0, 0.0, 0.0), "negative wid short-circuits full bounds")
+  debug_assert(full_asked.length() == 0, "negative wid does not invoke full bounds hook")
+  debug_assert(screen_full_bounds(0) == (0.0, 0.0, 1440.0, 900.0), "valid full bounds forwarded")
+  debug_assert(screen_full_bounds(1) == (0.0, 0.0, 0.0, 0.0), "NaN full bounds sanitized to zero")
+  debug_assert(screen_full_bounds(2) == (0.0, 0.0, 0.0, 0.0), "non-positive height sanitized to zero")
   window_set_level(-1, WindowLevel::Floating)
   window_set_level(0, WindowLevel::Normal)
   window_set_level(2, WindowLevel::Floating)
@@ -890,15 +913,25 @@ test "window overlay hooks: WindowLevel, screen_work_area sanitization, window_s
   window_set_level(4, WindowLevel::Status)
   debug_assert(calls.length() == 4, "negative wid ignored; 4 valid calls forwarded")
   debug_assert(calls[0] == (0, 0) && calls[1] == (2, 1) && calls[2] == (3, 2) && calls[3] == (4, 3), "levels forwarded")
+  window_set_ignores_mouse(-1, true)
+  window_set_ignores_mouse(0, true)
+  window_set_ignores_mouse(2, false)
+  debug_assert(ign_calls.length() == 2, "negative wid ignored for ignores_mouse")
+  debug_assert(ign_calls[0] == (0, true) && ign_calls[1] == (2, false), "ignores_mouse calls forwarded")
   save_window_overlay_hooks()
   set_host_ext(HostExt::noop())
   debug_assert(screen_work_area(0) == (0.0, 0.0, 0.0, 0.0), "set_host_ext resets overlay hooks")
+  debug_assert(screen_full_bounds(0) == (0.0, 0.0, 0.0, 0.0), "set_host_ext resets full bounds hook")
   window_set_level(0, WindowLevel::MainMenu)
-  debug_assert(calls.length() == 4, "reset hook does not call previous closure")
+  window_set_ignores_mouse(0, true)
+  debug_assert(calls.length() == 4 && ign_calls.length() == 2, "reset hooks do not call previous closures")
   restore_window_overlay_hooks()
   debug_assert(screen_work_area(0) == (0.0, 25.0, 1440.0, 875.0), "restore_window_overlay_hooks restores hooks")
+  debug_assert(screen_full_bounds(0) == (0.0, 0.0, 1440.0, 900.0), "restore_window_overlay_hooks restores full bounds")
   window_set_level(5, WindowLevel::MainMenu)
+  window_set_ignores_mouse(5, true)
   debug_assert(calls.length() == 5 && calls[4] == (5, 2), "restored level hook works")
+  debug_assert(ign_calls.length() == 3 && ign_calls[2] == (5, true), "restored ignores_mouse hook works")
   set_host_ext(prev)
 }
 

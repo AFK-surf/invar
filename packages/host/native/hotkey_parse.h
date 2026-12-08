@@ -641,6 +641,27 @@ int main(void) {
   assert(mb_dt_on_mods(&dt, MB_DT_META, MB_DT_META, 350) == 0);
   assert(mb_dt_on_mods(&dt, MB_DT_META, 0, 400) == 1);
 
+  // 32-bit wrap-safe clock + Windows physical-modifier double-tap tracker
+  mb_dt_clock32 clk;
+  mb_dt_clock32_reset(&clk);
+  assert(mb_dt_clock32_advance(&clk, 0xFFFFFFF0u) == 0xFFFFFFF0ULL);
+  assert(mb_dt_clock32_advance(&clk, 0x00000010u) == 0x100000010ULL);
+  mb_dt_win_tracker tr;
+  mb_dt_win_tracker_reset(&tr, 0u);
+  mb_dt_slot slots[1];
+  memset(slots, 0, sizeof slots);
+  slots[0].used = 1;
+  slots[0].num_id = 7;
+  slots[0].dt_mask = MB_DT_CTRL;
+  mb_dt_reset(&slots[0].dt);
+  int fired[1] = {0};
+  assert(mb_dt_win_step(&tr, 0xA2u, 1, 0, 100u, 0, 0u, slots, 1, fired, 1) == 0);
+  assert(mb_dt_win_step(&tr, 0xA2u, 0, 1, 140u, 0, 0u, slots, 1, fired, 1) == 0);
+  assert(mb_dt_win_needs_resync(&tr, 1, 1000u) == 0);
+  assert(mb_dt_win_needs_resync(&tr, 1, 7000u) == 1);
+  assert(mb_dt_win_step(&tr, 0xA2u, 1, 0, 220u, 0, 0u, slots, 1, fired, 1) == 0);
+  assert(mb_dt_win_step(&tr, 0xA2u, 0, 1, 260u, 0, 0u, slots, 1, fired, 1) == 1 && fired[0] == 7);
+
   printf("hotkey_parse_test: all assertions passed\n");
   return 0;
 }
