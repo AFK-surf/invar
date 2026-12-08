@@ -28,7 +28,6 @@ test "http stream: Worker::inline opens it, posted meta/chunks/end shown frame b
       log.asked.push(method + " " + url + " " + headers)
       hostapi::http_started
     },
-    open_with_credentials: Option::None,
     cancel: fn(wire : Int) -> Unit { log.cancelled.push(wire) },
   })
   // the wire id the host was given at its last open (what its messages carry)

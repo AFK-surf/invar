@@ -62,13 +62,10 @@ pub fn HttpEvent::id(self : HttpEvent) -> Int {
 ///|
 /// What a host does for `http_open` and `http_cancel`. `open(wire, method, url, headers_json, body)` answers 1 when it
 /// started the request (its messages then come on `http_channel`, each with `wire` as its id), 0 when the host has no
-/// HTTP of its own, -1 when it refused the request (a malformed URL or headers); `open_with_credentials`, when set,
-/// handles requests that opt into sending ambient credentials across origins (browser `fetch(..., { credentials: "include" })`);
-/// `cancel(wire)` stops a request and posts nothing more of it. `wire` is new at each open (never the app's own id):
-/// the host knows nothing of those.
+/// HTTP of its own, -1 when it refused the request (a malformed URL or headers); `cancel(wire)` stops a request and
+/// posts nothing more of it. `wire` is new at each open (never the app's own id): the host knows nothing of those.
 pub struct HttpHost {
   pub mut open : (Int, String, String, String, Bytes) -> Int
-  pub mut open_with_credentials : Option[(Int, String, String, String, Bytes, Bool) -> Int]
   pub mut cancel : (Int) -> Unit
 }
 
@@ -77,7 +74,6 @@ pub struct HttpHost {
 pub fn HttpHost::none() -> HttpHost {
   HttpHost::{
     open: fn(_id : Int, _method : String, _url : String, _headers : String, _body : Bytes) -> Int { 0 },
-    open_with_credentials: Option::None,
     cancel: fn(_id : Int) -> Unit { () },
   }
 }
@@ -85,10 +81,11 @@ pub fn HttpHost::none() -> HttpHost {
 ///|
 struct HttpHostBox {
   mut host : HttpHost
+  mut open_with_credentials : Option[(Int, String, String, String, Bytes, Bool) -> Int]
 }
 
 ///|
-let current_http_host : HttpHostBox = HttpHostBox::{ host: HttpHost::none() }
+let current_http_host : HttpHostBox = HttpHostBox::{ host: HttpHost::none(), open_with_credentials: Option::None }
 
 ///|
 /// Each request open now, by its wire id (what the host is given and says in its messages, a new one each open):
@@ -132,9 +129,24 @@ pub let http_refused : Int = -1
 
 ///|
 /// Installs the host's HTTP (the browser host does as it starts; a test may give a fake). Requests open before stay
-/// open: their messages are still taken.
+/// open: their messages are still taken. Resets any previously registered cross-origin credentials hook so a replaced
+/// host never inherits a stale one.
 pub fn set_http_host(h : HttpHost) -> Unit {
   current_http_host.host = h
+  current_http_host.open_with_credentials = Option::None
+}
+
+///|
+/// Registers or clears the optional host hook for `http_open_with_credentials(..., true)` (browser
+/// `fetch(..., { credentials: "include" })`). Always call after `set_http_host`.
+pub fn set_http_open_with_credentials(open : Option[(Int, String, String, String, Bytes, Bool) -> Int]) -> Unit {
+  current_http_host.open_with_credentials = open
+}
+
+///|
+/// The currently registered cross-origin credentials hook, if any.
+pub fn http_open_with_credentials_hook() -> Option[(Int, String, String, String, Bytes, Bool) -> Int] {
+  current_http_host.open_with_credentials
 }
 
 ///|
@@ -144,28 +156,16 @@ pub fn http_host() -> HttpHost {
 }
 
 ///|
-/// Opens request `req_id` (any positive number the app picks, not open now): `method` ("GET", "POST", ...) on `url`,
-/// with `headers_json` a JSON object of header names to values ("" or "{}": none; `Authorization`, `Last-Event-ID`,
-/// `Content-Type` and any other) and `body` (empty: none). Pass `credentials=true` ONLY for trusted origins that
-/// require browser cross-origin cookies (`fetch` `credentials: "include"`); omitted/`false` defaults to `"same-origin"`.
-/// Answers `http_started` (1: its messages come on `http_channel`), `http_unsupported` (0: this host has no HTTP of
-/// its own, or does not support `credentials=true`), or `http_refused` (-1). The host is given a wire id of its own
-/// for it, new at each open, so what it said of an earlier request opened under the same app id (cancelled, its
-/// messages still queued) is never taken as this one's.
-pub fn http_open(
+fn http_open_inner(
   req_id : Int,
   method : String,
   url : String,
   headers_json : String,
   body : Bytes,
-  credentials? : Bool,
+  want_credentials : Bool,
 ) -> Int {
   if req_id <= 0 || method.length() == 0 || url.length() == 0 {
     return http_refused
-  }
-  let want_credentials = match credentials {
-    Some(v) => v
-    Option::None => false
   }
   let wire = http_wires.with_lock(fn(m : Map[Int, (Int, Int)]) -> Int {
     if http_wire_of(m, req_id) != 0 {
@@ -179,7 +179,7 @@ pub fn http_open(
     return http_refused
   }
   let got = if want_credentials {
-    match current_http_host.host.open_with_credentials {
+    match current_http_host.open_with_credentials {
       Some(f) => f(wire, method, url, headers_json, body, true)
       Option::None => http_unsupported
     }
@@ -191,6 +191,34 @@ pub fn http_open(
     return if got == http_unsupported { http_unsupported } else { http_refused }
   }
   http_started
+}
+
+///|
+/// Opens request `req_id` (any positive number the app picks, not open now): `method` ("GET", "POST", ...) on `url`,
+/// with `headers_json` a JSON object of header names to values ("" or "{}": none; `Authorization`, `Last-Event-ID`,
+/// `Content-Type` and any other) and `body` (empty: none). Defaults to `"same-origin"` credentials on browsers.
+/// Answers `http_started` (1: its messages come on `http_channel`), `http_unsupported` (0: this host has no HTTP of
+/// its own) or `http_refused` (-1). The host is given a wire id of its own for it, new at each open, so what it said
+/// of an earlier request opened under the same app id (cancelled, its messages still queued) is never taken as this
+/// one's.
+pub fn http_open(req_id : Int, method : String, url : String, headers_json : String, body : Bytes) -> Int {
+  http_open_inner(req_id, method, url, headers_json, body, false)
+}
+
+///|
+/// Like `http_open`, with explicit opt-in `credentials`: pass `true` ONLY for trusted origins that require browser
+/// cross-origin cookies (`fetch(..., { credentials: "include" })`); `false` behaves identically to `http_open`
+/// (`"same-origin"`). Answers `http_unsupported` (0) when `credentials` is `true` and the active host has not
+/// registered `set_http_open_with_credentials`.
+pub fn http_open_with_credentials(
+  req_id : Int,
+  method : String,
+  url : String,
+  headers_json : String,
+  body : Bytes,
+  credentials : Bool,
+) -> Int {
+  http_open_inner(req_id, method, url, headers_json, body, credentials)
 }
 
 ///|

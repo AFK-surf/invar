@@ -807,7 +807,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     const doFetch = globalThis.fetch;
     if (typeof doFetch !== "function" || typeof AbortController === "undefined") return 0;
     if (id <= 0 || httpReqs.has(id) || !method || !url) return -1;
-    if (typeof flags !== "number" || !Number.isInteger(flags) || (flags & ~1) !== 0) return -1;
+    if (flags !== 0 && flags !== 1) return -1;
     // (no prototype: a "__proto__" header name is a header, not the object's prototype)
     const headers = Object.create(null);
     if (headersJson) {
@@ -1829,7 +1829,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
         rt.readUtf8(urlPtr, urlLen),
         rt.readUtf8(headersPtr, headersLen),
         u8Slice(bodyPtr, bodyLen),
-        flags | 0,
+        flags,
       ) | 0;
     },
     mb_web_http_cancel(id) {

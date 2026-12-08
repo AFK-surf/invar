@@ -177,6 +177,9 @@ const text = (u8) => new TextDecoder().decode(u8);
   const n0 = calls.length;
   assert.equal(openOpts(9, "GET", "https://api.example.com/stream", "", new Uint8Array(0), 2), -1, "unknown flag bit 1 refused");
   assert.equal(openOpts(9, "GET", "https://api.example.com/stream", "", new Uint8Array(0), -1), -1, "negative flags refused");
+  assert.equal(openOpts(9, "GET", "https://api.example.com/stream", "", new Uint8Array(0), 1.5), -1, "non-integer flags refused");
+  assert.equal(openOpts(9, "GET", "https://api.example.com/stream", "", new Uint8Array(0), "1"), -1, "string flags refused");
+  assert.equal(openOpts(9, "GET", "https://api.example.com/stream", "", new Uint8Array(0), NaN), -1, "NaN flags refused");
   assert.equal(calls.length, n0, "refused flags do not call fetch");
 
   assert.equal(openOpts(9, "GET", "https://api.example.com/stream", "", new Uint8Array(0), 0), 1, "flags=0 same-origin");

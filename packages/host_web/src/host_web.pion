@@ -1018,18 +1018,26 @@ fn web_http_host() -> hostapi::HttpHost {
         bytes_data_ptr(body), body.length().to_int64(),
       )
     },
-    open_with_credentials: Some(fn(id : Int, method : String, url : String, headers : String, body : Bytes, credentials : Bool) -> Int {
-      mb_web_http_open_opts(
-        id,
-        str_data_ptr(method), method.length().to_int64(),
-        str_data_ptr(url), url.length().to_int64(),
-        str_data_ptr(headers), headers.length().to_int64(),
-        bytes_data_ptr(body), body.length().to_int64(),
-        if credentials { 1 } else { 0 },
-      )
-    }),
     cancel: fn(id : Int) -> Unit { mb_web_http_cancel(id) },
   }
+}
+
+fn web_http_open_with_credentials(
+  id : Int,
+  method : String,
+  url : String,
+  headers : String,
+  body : Bytes,
+  credentials : Bool,
+) -> Int {
+  mb_web_http_open_opts(
+    id,
+    str_data_ptr(method), method.length().to_int64(),
+    str_data_ptr(url), url.length().to_int64(),
+    str_data_ptr(headers), headers.length().to_int64(),
+    bytes_data_ptr(body), body.length().to_int64(),
+    if credentials { 1 } else { 0 },
+  )
 }
 
 /// Connects the browser's WebSocket to `hostapi::ws_channel` via the outside-message queue.
@@ -1108,5 +1116,6 @@ pub fn install() -> Unit {
     },
   )
   hostapi::set_http_host(web_http_host())
+  hostapi::set_http_open_with_credentials(Some(web_http_open_with_credentials))
   hostapi::set_ws_host(web_ws_host())
 }

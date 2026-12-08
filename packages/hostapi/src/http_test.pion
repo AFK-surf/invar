@@ -16,7 +16,6 @@ fn fake_http(answer : Int) -> FakeHttp {
       f.opened.push((wire, method, url, headers, body))
       f.answer
     },
-    open_with_credentials: Option::None,
     cancel: fn(wire : Int) -> Unit { f.cancelled.push(wire) },
   })
   f
@@ -235,36 +234,45 @@ test "http_message: wire format, binary chunks kept byte for byte" {
   http_assert(http_channel == "http", "channel")
 }
 
-test "http_open: credentials opt-in requires open_with_credentials and keeps default same-origin on open" {
+test "http_open_with_credentials: preserves 5-arg http_open and 2-field HttpHost, resets hook on set_http_host" {
+  // Compile-time source-compatibility checks for existing downstream callers.
+  let open5 : (Int, String, String, String, Bytes) -> Int = http_open
   let plain_calls : Array[Int] = []
   let cred_calls : Array[(Int, Bool)] = []
-  let h = HttpHost::none()
-  h.open = fn(wire : Int, _m : String, _u : String, _h : String, _b : Bytes) -> Int {
-    plain_calls.push(wire)
-    http_started
+  let h = HttpHost::{
+    open: fn(wire : Int, _m : String, _u : String, _h : String, _b : Bytes) -> Int {
+      plain_calls.push(wire)
+      http_started
+    },
+    cancel: fn(_wire : Int) -> Unit { () },
   }
   set_http_host(h)
-  // Without open_with_credentials, credentials=true must report http_unsupported and leave no open wire.
-  http_assert(http_open(601, "GET", "https://api.example.com/session", "", "".to_bytes(), credentials=true) == http_unsupported, "unsupported without cred hook")
+  // Without set_http_open_with_credentials, credentials=true reports http_unsupported and leaves no open wire.
+  http_assert(http_open_with_credentials(601, "GET", "https://api.example.com/session", "", "".to_bytes(), true) == http_unsupported, "unsupported without cred hook")
   http_assert(!http_is_open(601) && plain_calls.is_empty(), "must not silently downgrade credentialed request")
-  // Default (omitted / credentials=false) uses open.
-  http_assert(http_open(601, "GET", "https://api.example.com/public", "", "".to_bytes()) == http_started, "default open")
-  http_assert(plain_calls.length() == 1 && http_cancel(601), "default open used h.open")
-  // With open_with_credentials installed, credentials=true routes through it while default stays on h.open.
-  h.open_with_credentials = Some(fn(wire : Int, _m : String, _u : String, _h : String, _b : Bytes, creds : Bool) -> Int {
+  // Default 5-arg http_open and credentials=false both route through h.open.
+  http_assert(open5(601, "GET", "https://api.example.com/public", "", "".to_bytes()) == http_started, "5-arg http_open")
+  http_assert(plain_calls.length() == 1 && http_cancel(601), "5-arg http_open used h.open")
+  http_assert(http_open_with_credentials(601, "GET", "https://api.example.com/public", "", "".to_bytes(), false) == http_started, "credentials=false")
+  http_assert(plain_calls.length() == 2 && http_cancel(601), "credentials=false used h.open")
+  // Registering explicit credentials hook routes credentials=true through it.
+  set_http_open_with_credentials(Some(fn(wire : Int, _m : String, _u : String, _h : String, _b : Bytes, creds : Bool) -> Int {
     cred_calls.push((wire, creds))
     http_started
-  })
-  set_http_host(h)
-  http_assert(http_open(602, "GET", "https://api.example.com/events", "", "".to_bytes(), credentials=true) == http_started, "cred open")
-  http_assert(cred_calls.length() == 1 && cred_calls[0].1 && plain_calls.length() == 1, "routed with credentials=true")
+  }))
+  http_assert(http_open_with_credentials(602, "GET", "https://api.example.com/events", "", "".to_bytes(), true) == http_started, "cred open")
+  http_assert(cred_calls.length() == 1 && cred_calls[0].1 && plain_calls.length() == 2, "routed with credentials=true")
   http_assert(http_cancel(602), "cancel cred req")
-  // Saving and restoring http_host() preserves open_with_credentials.
-  let saved = http_host()
-  set_http_host(HttpHost::none())
-  http_assert(http_open(603, "GET", "https://api.example.com/events", "", "".to_bytes(), credentials=true) == http_unsupported, "reset clears cred hook")
-  set_http_host(saved)
-  http_assert(http_open(603, "GET", "https://api.example.com/events", "", "".to_bytes(), credentials=true) == http_started, "restored host keeps cred hook")
+  // Replacing the host via set_http_host clears the prior credentials hook automatically.
+  let saved_host = http_host()
+  let saved_hook = http_open_with_credentials_hook()
+  set_http_host(HttpHost::{ open: h.open, cancel: h.cancel })
+  http_assert(http_open_with_credentials_hook() is Option::None, "set_http_host clears stale credentials hook")
+  http_assert(http_open_with_credentials(603, "GET", "https://api.example.com/events", "", "".to_bytes(), true) == http_unsupported, "replaced host does not inherit stale cred hook")
+  // Restoring host + hook works cleanly.
+  set_http_host(saved_host)
+  set_http_open_with_credentials(saved_hook)
+  http_assert(http_open_with_credentials(603, "GET", "https://api.example.com/events", "", "".to_bytes(), true) == http_started, "restored cred hook works")
   http_assert(cred_calls.length() == 2 && http_cancel(603), "restored cred hook invoked")
   set_http_host(HttpHost::none())
 }
