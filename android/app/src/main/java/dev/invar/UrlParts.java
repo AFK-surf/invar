@@ -184,11 +184,18 @@ final class UrlParts {
         return scheme + "://" + host + (hp[1].isEmpty() ? "" : ":" + hp[1]);
     }
 
-    /** Whether `p` may name a browser's partition: no control character in it (ui's browser_partition_ok). */
+    /**
+     * Whether `p` may name a browser's partition: no control character in it (ui's browser_partition_ok), and no
+     * surrogate alone (one of a pair is none of a character: its UTF-8 would be a "?", so that two partitions, each
+     * with another such, would be one profile on the device).
+     */
     static boolean partitionOk(String p) {
         for (int i = 0; i < p.length(); i++) {
             char c = p.charAt(i);
             if (c < 0x20 || c == 0x7f) return false;
+            // (a surrogate alone, no character: its UTF-8 would be "?", two partitions one name on the device)
+            if (Character.isHighSurrogate(c) && i + 1 < p.length() && Character.isLowSurrogate(p.charAt(i + 1))) i++;
+            else if (Character.isSurrogate(c)) return false;
         }
         return true;
     }

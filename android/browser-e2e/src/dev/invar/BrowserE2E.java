@@ -1,0 +1,553 @@
+package dev.invar;
+
+import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.MotionEvent;
+import android.webkit.WebView;
+import android.widget.FrameLayout;
+
+/**
+ * End-to-end harness: drives NativeViews as android_host.c does (open kind 5 with its settings, place, control, tell,
+ * siteNext, siteState, dropPartition, close) against e2e.sh's loopback server, one phase a process (`phase` extra; what
+ * a read phase is to find in `expect`, "a=acct-a,b=" for instance). Every check that fails says "phase NAME FAILED:
+ * why" and ends the phase (e2e.sh then exits non-zero); "phase NAME done" only where all passed.
+ */
+public class BrowserE2E extends Activity {
+    static final String BASE = "http://localhost:8765";
+    static final String KEEP_A = "{\"partition\":\"acct-a\",\"persistent\":true}";
+    static final String KEEP_B = "{\"partition\":\"acct-b\",\"persistent\":true}";
+
+    FrameLayout root;
+    String phase;
+    final java.util.HashMap<String, String> expect = new java.util.HashMap<>();
+    final java.util.ArrayDeque<Step> steps = new java.util.ArrayDeque<>();
+    boolean started, failed;
+
+    interface Step {
+        /** Done (go on to the next step) or not yet (asked again 200 ms on). */
+        boolean run();
+    }
+
+    static void out(String s) {
+        Log.i("E2E", s);
+    }
+
+    /** `ok`, or the phase failed (said, and nothing more of it run). */
+    boolean check(boolean ok, String what) {
+        if (ok || failed) return ok;
+        failed = true;
+        steps.clear();
+        out("phase " + phase + " FAILED: " + what);
+        return false;
+    }
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        phase = getIntent().getStringExtra("phase");
+        String e = getIntent().getStringExtra("expect");
+        if (e != null) {
+            for (String kv : e.split(",")) {
+                int eq = kv.indexOf('=');
+                if (eq > 0) expect.put(kv.substring(0, eq), kv.substring(eq + 1));
+            }
+        }
+        root = new FrameLayout(this);
+        setContentView(root);
+        NativeViews.layer = root;
+        Host.view = new MBView(this);
+        if ("drop_early".equals(phase)) {
+            // a drop before the window has the focus (and before anything asked for the system's WebView), the
+            // process killed at once: its tombstone must already be on the device
+            NativeViews.dropPartition("acct-a");
+            String t = tombstones(this);
+            out("dropPartition(acct-a) before the first focus; tombstones " + t + "; process killed now");
+            if (check(t.contains(BrowserProfiles.keepName("acct-a")), "no tombstone written before the focus"))
+                out("phase " + phase + " done");
+            // (its task gone first: the system starts it again otherwise, and drops again)
+            finishAndRemoveTask();
+            android.os.Process.killProcess(android.os.Process.myPid());
+            return;
+        }
+        String before = androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE)
+                ? profileNames() : "(no MULTI_PROFILE)";
+        out("phase " + phase + " start; WebView " + android.webkit.WebView.getCurrentWebViewPackage().versionName
+                + "; DELETE_BROWSING_DATA "
+                + androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DELETE_BROWSING_DATA)
+                + "; profiles on the device before the sweep: " + before);
+        out("profiles here=" + NativeViews.Profiles.here() + "; after the sweep: " + profileNames() + "; tombstones "
+                + tombstones(this));
+        plan();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean f) {
+        super.onWindowFocusChanged(f);
+        if (f) NativeViews.focused();
+        if (f && !started) {
+            started = true;
+            Host.main.postDelayed(this::tick, 300);
+        }
+    }
+
+    void tick() {
+        while (!steps.isEmpty()) {
+            Step s = steps.peek();
+            boolean done;
+            try {
+                done = s.run();
+            } catch (Throwable e) {
+                check(false, "step threw " + e);
+                return;
+            }
+            if (!done) break;
+            steps.poll();
+        }
+        if (failed) return;
+        if (steps.isEmpty()) {
+            out("phase " + phase + " done");
+            return;
+        }
+        Host.main.postDelayed(this::tick, 200);
+    }
+
+    static String profileNames() {
+        try {
+            java.util.List<String> n = new java.util.ArrayList<>(androidx.webkit.ProfileStore.getInstance().getAllProfileNames());
+            java.util.Collections.sort(n);
+            return n.toString();
+        } catch (Throwable e) {
+            return "(" + e + ")";
+        }
+    }
+
+    static String tombstones(Activity a) {
+        java.util.Set<String> s = a.getSharedPreferences("invar.browser.profiles", MODE_PRIVATE).getStringSet("deleting", null);
+        return s == null ? "[]" : new java.util.TreeSet<>(s).toString();
+    }
+
+    // ---- over NativeViews' static entry points (what android_host.c calls) ----
+
+    final java.util.HashMap<String, Integer> ids = new java.util.HashMap<>();
+    final java.util.HashMap<String, java.util.ArrayList<String>> saids = new java.util.HashMap<>();
+
+    void open(String key, String url, String json) {
+        steps.add(() -> {
+            int id = NativeViews.open(5, url + (json == null ? "" : "\n" + json));
+            ids.put(key, id);
+            out(key + " open id=" + id + " settings=" + json);
+            if (!check(id != 0, key + " not opened")) return true;
+            float w = root.getWidth() / Host.view.density, h = root.getHeight() / Host.view.density;
+            NativeViews.place(id, 0, 0, w, h, 0, 0, w, h, 0, 0, 0, 0, true);
+            return true;
+        });
+    }
+
+    NativeViews.Browser br(String key) {
+        Integer id = ids.get(key);
+        NativeViews.NView v = id == null ? null : NativeViews.views.get(id);
+        return v instanceof NativeViews.Browser ? (NativeViews.Browser) v : null;
+    }
+
+    String state(String key) {
+        Integer id = ids.get(key);
+        return id == null ? null : NativeViews.siteState(id);
+    }
+
+    String title(String key) {
+        NativeViews.Browser b = br(key);
+        return b == null ? "" : b.title;
+    }
+
+    String profile(String key) {
+        NativeViews.Browser b = br(key);
+        return b == null ? null : b.profile;
+    }
+
+    /** Waits for its page to load (its title one starting `prefix`, where given), then logs its state and profile. */
+    void loaded(String key, String prefix) {
+        long[] until = {0};
+        steps.add(() -> {
+            if (until[0] == 0) until[0] = SystemClock.uptimeMillis() + 20000;
+            NativeViews.Browser b = br(key);
+            boolean ok = b != null && b.web != null && !b.loading && !b.title.isEmpty() && b.progress >= 1.0
+                    && (prefix == null || b.title.startsWith(prefix));
+            if (!ok && SystemClock.uptimeMillis() < until[0]) return false;
+            out(key + " state " + state(key) + " profile=" + (b == null ? null : b.profile));
+            check(ok, key + " did not load in 20 s (" + state(key) + ")");
+            return true;
+        });
+    }
+
+    /** What a read or set page's title says of one account `who` ("" none). */
+    static String has(String verb, String who) {
+        return verb + " cookie=" + (who.isEmpty() ? "" : "who=" + who) + " ls=" + who + " cache=" + who + " sw="
+                + (who.isEmpty() ? "0" : "1");
+    }
+
+    void titleIs(String key, String want) {
+        steps.add(() -> {
+            check(want.equals(title(key)), key + " read \"" + title(key) + "\", not \"" + want + "\"");
+            return true;
+        });
+    }
+
+    void sleep(long ms) {
+        long[] until = {0};
+        steps.add(() -> {
+            if (until[0] == 0) until[0] = SystemClock.uptimeMillis() + ms;
+            return SystemClock.uptimeMillis() >= until[0];
+        });
+    }
+
+    void close(String key) {
+        steps.add(() -> {
+            Integer id = ids.remove(key);
+            if (id != null) NativeViews.close(id);
+            out(key + " closed");
+            return true;
+        });
+    }
+
+    void log(String what, java.util.function.Supplier<String> s) {
+        steps.add(() -> {
+            out(what + " " + s.get());
+            return true;
+        });
+    }
+
+    void that(String what, java.util.function.BooleanSupplier ok) {
+        steps.add(() -> {
+            check(ok.getAsBoolean(), what);
+            return true;
+        });
+    }
+
+    void run(Runnable r) {
+        steps.add(() -> {
+            r.run();
+            return true;
+        });
+    }
+
+    /** What the browser said to the app since (siteNext), kept for its checks. */
+    void drain(String key) {
+        steps.add(() -> {
+            Integer id = ids.get(key);
+            if (id == null) return true;
+            java.util.ArrayList<String> l = saids.computeIfAbsent(key, k -> new java.util.ArrayList<>());
+            for (String m; (m = NativeViews.siteNext(id)) != null && !m.isEmpty(); ) {
+                out(key + " said " + m);
+                l.add(m);
+            }
+            return true;
+        });
+    }
+
+    boolean said(String key, String json) {
+        java.util.ArrayList<String> l = saids.get(key);
+        return l != null && l.contains(json);
+    }
+
+    void tap(String key, float fx, float fy) {
+        steps.add(() -> {
+            NativeViews.Browser b = br(key);
+            WebView w = b == null ? null : b.web;
+            if (!check(w != null, key + " has no WebView to tap")) return true;
+            float x = w.getWidth() * fx, y = w.getHeight() * fy;
+            long t = SystemClock.uptimeMillis();
+            MotionEvent d = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0);
+            MotionEvent u = MotionEvent.obtain(t, t + 60, MotionEvent.ACTION_UP, x, y, 0);
+            d.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            u.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            w.dispatchTouchEvent(d);
+            w.dispatchTouchEvent(u);
+            d.recycle();
+            u.recycle();
+            out(key + " tapped at " + (int) x + "," + (int) y + " of " + w.getWidth() + "x" + w.getHeight());
+            return true;
+        });
+    }
+
+    int centrePixel(String key) {
+        NativeViews.Browser b = br(key);
+        WebView w = b == null ? null : b.web;
+        if (w == null || w.getWidth() == 0) return 0;
+        Bitmap bm = Bitmap.createBitmap(w.getWidth(), w.getHeight(), Bitmap.Config.ARGB_8888);
+        w.draw(new Canvas(bm));
+        return bm.getPixel(w.getWidth() / 2, w.getHeight() / 2);
+    }
+
+    void pixelIs(String key, int want, String what) {
+        steps.add(() -> {
+            int p = centrePixel(key);
+            out(key + " centre pixel " + what + " " + String.format("#%08X", p));
+            check(p == want, key + " centre pixel " + String.format("#%08X", p) + ", not " + String.format("#%08X", want));
+            return true;
+        });
+    }
+
+    static String files(java.io.File d) {
+        StringBuilder s = new StringBuilder();
+        walk(d, s);
+        return s.toString();
+    }
+
+    static void walk(java.io.File f, StringBuilder s) {
+        java.io.File[] k = f.listFiles();
+        if (k == null) return;
+        for (java.io.File c : k) {
+            if (c.isDirectory()) walk(c, s);
+            else if (!c.getPath().contains("/app_webview") && !c.getPath().contains("/shared_prefs")
+                    && !c.getPath().contains("/cache/") && !c.getPath().contains("/code_cache/")
+                    && !c.getPath().contains("/app_textures"))
+                s.append(c.getPath()).append(" ");
+        }
+    }
+
+    String allFiles() {
+        return files(getFilesDir().getParentFile()) + "|"
+                + files(android.os.Environment.getExternalStoragePublicDirectory("Download"));
+    }
+
+    /** A read of acct-a (`a`) and acct-b (`b`), each kept on the device, against `expect`. */
+    void readBoth() {
+        open("a", BASE + "/read", KEEP_A);
+        open("b", BASE + "/read", KEEP_B);
+        loaded("a", "read ");
+        loaded("b", "read ");
+        if (expect.containsKey("a")) titleIs("a", has("read", expect.get("a")));
+        if (expect.containsKey("b")) titleIs("b", has("read", expect.get("b")));
+        log("profiles", BrowserE2E::profileNames);
+        log("tombstones", () -> tombstones(this));
+    }
+
+    void plan() {
+        String keepA = BrowserProfiles.keepName("acct-a");
+        switch (String.valueOf(phase)) {
+            case "write":
+            case "write_quick":
+                open("a", BASE + "/set?a=acct-a", KEEP_A);
+                open("b", BASE + "/set?a=acct-b", KEEP_B);
+                loaded("a", "set ");
+                loaded("b", "set ");
+                titleIs("a", has("set", "acct-a"));
+                titleIs("b", has("set", "acct-b"));
+                that("a kept on the device", () -> keepA.equals(profile("a")));
+                if ("write_quick".equals(phase)) break;
+                // (each sees its own, none the other's; the same partition for the run alone sees none of either)
+                open("a2", BASE + "/read", KEEP_A);
+                open("b2", BASE + "/read", KEEP_B);
+                open("t", BASE + "/read", "{\"partition\":\"acct-a\"}");
+                loaded("a2", "read ");
+                loaded("b2", "read ");
+                loaded("t", "read ");
+                titleIs("a2", has("read", "acct-a"));
+                titleIs("b2", has("read", "acct-b"));
+                titleIs("t", has("read", ""));
+                log("profiles", BrowserE2E::profileNames);
+                // (signed in and used for a while: the system's WebView writes its list of profiles ~10 s on)
+                sleep(12000);
+                break;
+            case "read":
+                readBoth();
+                break;
+            case "drop_active":
+                open("a", BASE + "/read", KEEP_A);
+                loaded("a", "read ");
+                titleIs("a", has("read", "acct-a"));
+                run(() -> {
+                    NativeViews.dropPartition("acct-a");
+                    out("dropPartition(acct-a) with a browser of it open");
+                });
+                that("tombstone written at once", () -> tombstones(this).contains(keepA));
+                sleep(1500);
+                log("profiles while open", BrowserE2E::profileNames);
+                run(() -> br("a").web.reload());
+                sleep(300);
+                loaded("a", "read ");
+                titleIs("a", has("read", ""));
+                open("a_again", BASE + "/read", KEEP_A);
+                loaded("a_again", "read ");
+                titleIs("a_again", has("read", ""));
+                that("a_again in the run's profile", () -> profile("a_again").startsWith("invar-browser-tmp-"));
+                open("b", BASE + "/read", KEEP_B);
+                loaded("b", "read ");
+                titleIs("b", has("read", "acct-b"));
+                close("a");
+                sleep(1500);
+                log("profiles after the old one closed", BrowserE2E::profileNames);
+                that("tombstone kept for the run", () -> tombstones(this).contains(keepA));
+                break;
+            case "drop_cold":
+                log("profiles before (none opened)", BrowserE2E::profileNames);
+                run(() -> {
+                    NativeViews.dropPartition("acct-a");
+                    out("dropPartition(acct-a) cold, no browser of it opened in this run");
+                });
+                sleep(1500);
+                log("profiles after", BrowserE2E::profileNames);
+                that("deleted at once", () -> !profileNames().contains(keepA));
+                that("tombstone written", () -> tombstones(this).contains(keepA));
+                break;
+            case "idle":
+                // (a run that lives past the system's WebView's write of its list of profiles: about 10 s)
+                sleep(15000);
+                log("profiles", BrowserE2E::profileNames);
+                break;
+            case "tmp":
+                open("t", BASE + "/set?a=tmp", "{\"partition\":\"acct-a\"}");
+                loaded("t", "set ");
+                titleIs("t", has("set", "tmp"));
+                break;
+            case "tmpread":
+                open("t", BASE + "/read", "{\"partition\":\"acct-a\"}");
+                loaded("t", "read ");
+                titleIs("t", has("read", ""));
+                break;
+            case "prepare_stop":
+                // stop_loading and a drop while a new profile is being cleared: nothing loaded in it
+                open("s", BASE + "/read", "{\"partition\":\"stop-me\"}");
+                run(() -> NativeViews.control(ids.get("s"), 12, 0));
+                sleep(2000);
+                that("stopped before its first load: none begun", () -> {
+                    NativeViews.Browser b = br("s");
+                    return b != null && !b.loading && b.web != null && b.web.getUrl() == null;
+                });
+                log("s state", () -> state("s"));
+                open("d", BASE + "/read", "{\"partition\":\"drop-me\"}");
+                run(() -> NativeViews.dropPartition("drop-me"));
+                sleep(2000);
+                that("dropped before its first load: refused", () -> {
+                    NativeViews.Browser b = br("d");
+                    return b != null && b.error.contains("dropped") && (b.web == null || b.web.getUrl() == null);
+                });
+                log("d state", () -> state("d"));
+                break;
+            case "features":
+                features();
+                break;
+            default:
+                check(false, "no such phase");
+        }
+    }
+
+    void features() {
+        // progress and stop_loading
+        open("slow", BASE + "/slow", "{\"partition\":\"f\"}");
+        double[] most = {0}, least = {1};
+        for (int i = 0; i < 6; i++) {
+            sleep(500);
+            steps.add(() -> {
+                String s = state("slow");
+                out("slow state " + s);
+                NativeViews.Browser b = br("slow");
+                // (0 till its new profile is cleared and its load begins)
+                if (b != null && b.loading && b.progress > 0) {
+                    most[0] = Math.max(most[0], b.progress);
+                    least[0] = Math.min(least[0], b.progress);
+                }
+                return true;
+            });
+        }
+        that("progress said between 0 and 1 as it loads", () -> least[0] > 0 && most[0] < 1 && most[0] > least[0]);
+        run(() -> {
+            NativeViews.control(ids.get("slow"), 12, 0);
+            out("slow stop_loading (control 12)");
+        });
+        sleep(400);
+        that("loading no more after stop_loading", () -> !br("slow").loading);
+        log("slow state after stop", () -> state("slow"));
+        close("slow");
+        // background: the settings' bg, view_tell 8, one out of range let be
+        open("bg", BASE + "/clear", "{\"partition\":\"f\",\"bg\":471604991}");
+        loaded("bg", null);
+        pixelIs("bg", 0xFF1C1C1E, "(bg 0x1C1C1EFF)");
+        run(() -> NativeViews.tell(ids.get("bg"), 8, Long.toString(0x204080FFL)));
+        sleep(500);
+        pixelIs("bg", 0xFF204080, "after tell 8 (0x204080FF)");
+        run(() -> NativeViews.tell(ids.get("bg"), 8, "4294967296"));
+        sleep(300);
+        pixelIs("bg", 0xFF204080, "after an out-of-range tell 8 (let be)");
+        close("bg");
+        // find in page: the WebView's own count (its listener the harness's, the host's logging it as well)
+        open("find", BASE + "/find", "{\"partition\":\"f\"}");
+        loaded("find", null);
+        int[] found = {-1};
+        run(() -> br("find").web.setFindListener((at, n, done) -> {
+            if (done) found[0] = n;
+        }));
+        run(() -> NativeViews.tell(ids.get("find"), 9, "fneedle"));
+        sleep(800);
+        that("find: 3 found, case not minded", () -> found[0] == 3);
+        run(() -> {
+            found[0] = -1;
+            NativeViews.tell(ids.get("find"), 9, "fneedle");
+        });
+        sleep(500);
+        that("find again: the next of the 3", () -> found[0] == 3 || found[0] == -1);
+        run(() -> NativeViews.tell(ids.get("find"), 9, "fnothing-like-it"));
+        sleep(800);
+        that("find of none: 0", () -> found[0] == 0);
+        run(() -> NativeViews.tell(ids.get("find"), 9, ""));
+        close("find");
+        // open_tab: a link (gesture), a script's in a click (gesture), one into a zone (left by), a data: one (none),
+        // one with no gesture (blocked)
+        open("tab", BASE + "/tab", "{\"partition\":\"f\",\"open_tab\":true,\"leave_zones\":[\"zone.example\"]}");
+        loaded("tab", null);
+        sleep(800);
+        that("window.open with no gesture blocked", () -> "nogesture=blocked".equals(title("tab")));
+        for (float y : new float[] {0.125f, 0.375f, 0.625f, 0.875f}) {
+            tap("tab", 0.5f, y);
+            sleep(1500);
+            drain("tab");
+        }
+        that("link told as a tab", () -> said("tab", "{\"open_tab\":\"" + BASE.replace("/", "\\/") + "\\/popped?from=link\",\"gesture\":true}"));
+        that("script's window told as a tab", () -> said("tab", "{\"open_tab\":\"" + BASE.replace("/", "\\/") + "\\/opened?from=script\",\"gesture\":true}"));
+        that("zone left by", () -> said("tab", "{\"leave\":\"https:\\/\\/app.zone.example\\/cb?code=1\",\"gesture\":true}"));
+        that("nothing else told (data: none)", () -> saids.get("tab").size() == 3);
+        that("the page itself not moved", () -> state("tab").contains("\\/tab\""));
+        that("no window's WebView left", () -> br("tab").windows.live.isEmpty());
+        close("tab");
+        // open_tab not asked: the window loads in the view itself
+        open("tab_off", BASE + "/tab", "{\"partition\":\"f\"}");
+        loaded("tab_off", null);
+        tap("tab_off", 0.5f, 0.125f);
+        sleep(2000);
+        that("followed in the view", () -> state("tab_off").contains("popped?from=link"));
+        close("tab_off");
+        // downloads: told where asked, never written
+        String[] before = {null};
+        run(() -> {
+            before[0] = allFiles();
+            out("files before downloads: " + before[0]);
+        });
+        open("dl", BASE + "/dl", "{\"partition\":\"f\",\"download\":true}");
+        sleep(3000);
+        drain("dl");
+        that("download told with its name made safe", () -> said("dl",
+                "{\"download\":\"" + BASE.replace("/", "\\/") + "\\/file?k=secret\",\"name\":\"invoicegpj.exe\"}")
+                && saids.get("dl").size() == 1);
+        close("dl");
+        open("dl_off", BASE + "/dl", "{\"partition\":\"f\"}");
+        sleep(3000);
+        drain("dl_off");
+        that("download not asked: nothing told", () -> saids.get("dl_off") == null || saids.get("dl_off").isEmpty());
+        close("dl_off");
+        that("no file written", () -> {
+            String after = allFiles();
+            out("files after downloads: " + after);
+            return after.equals(before[0]);
+        });
+        // settings refused (fail-closed): no view opened
+        for (String bad : new String[] {"{\"persistent\":1}", "{\"bg\":-1}", "{\"bg\":1.5}", "{\"hover\":null}",
+                "{\"open_tab\":\"yes\"}", "{\"partition\":\"a\",\"leave_zones\":[\"x\\ny\"]}",
+                "{\"partition\":\"a\\ud800\"}"}) {
+            that("settings refused: " + bad, () -> NativeViews.open(5, BASE + "/read\n" + bad) == 0);
+        }
+    }
+}

@@ -2,9 +2,9 @@
 // attachment, a `blob:` or `data:` address, a redirect to any of them): never written anywhere by any host, each
 // cancelled as the system's web view says it begins; told to the app (a browser's `download`, ui's
 // NativeView::browser) only where it asked, and only for an http(s) address, with the name its server or its address
-// suggests made safe to show (mb_download_name_clean). C, as Apple's, Linux's and Windows' hosts read it; ui's
-// native.pion has the same rules in Pion (browser_download_name), checked again there. Needs url_parts.h included
-// before it.
+// suggests made safe to show (mb_download_name_clean). C, as Apple's, Linux's and Windows' hosts read it; Android's
+// DownloadNames.java and ui's native.pion (browser_download_name, checked again there) have the same rules. Needs
+// url_parts.h included before it.
 #ifndef MB_DOWNLOAD_GUARD_H
 #define MB_DOWNLOAD_GUARD_H
 #include <stddef.h>
