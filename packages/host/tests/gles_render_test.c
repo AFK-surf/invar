@@ -386,7 +386,7 @@ int main(void) {
     int none = 1;
     for (int k = 0; k < MB_PROGS; k++) none &= progs[k].p == 0;
     CHECK(none && prog_flat == 0 && prog_rect == 0 && post == 0 && ad_prog == 0 && veil_prog == 0);
-    CHECK(vs_main == 0 && vs_main_ad == 0 && vs_post == 0);
+    CHECK(vs_main == 0 && vs_main_ad == 0 && vs_main_glass == 0 && vs_post == 0);
     printf("gles_render: lazy_setup_compiles_none ok\n");
   }
 
@@ -1807,13 +1807,16 @@ int main(void) {
     CHECK(prog_group_of(6, 12.0f) == MB_PROG_LIQUID_MERGED && prog_group_of(6, 0.0f) == MB_PROG_LIQUID_SINGLE &&
           prog_group_of(6, -1.0f) == MB_PROG_LIQUID_SINGLE && prog_group_of(13, 0.0f) == MB_PROG_LIQUID_SINGLE);
     CHECK(prog_group_of(8, 0.0f) == MB_PROG_LENS);
-    // (each group's head: the kinds it can draw, the adaptive vertex shader where it inks)
+    // (each group's head: the kinds it can draw, the adaptive vertex shader where it inks or samples liquid state)
     for (int g = 0; g < MB_PROGS; g++) {
       char head[MB_FS_HEAD];
       prog_src ps = prog_src_of(g, head, sizeof head);
       int ad = g == MB_PROG_UI_AD || g == MB_PROG_PATH_AD;
+      int gls = g == MB_PROG_LIQUID_SINGLE || g == MB_PROG_LIQUID_MERGED;
+      int want_vs = gls ? 3 : (ad ? 1 : 0);
+      const char *want_def = gls ? "MB_VS_ADAPTIVE 2" : (ad ? "MB_VS_ADAPTIVE 1" : "MB_VS_ADAPTIVE 0");
       CHECK(strlen(head) < sizeof head - 1 && strstr(head, "#define MB_HAS(K)") && ps.fs_body == FS && ps.vs_body == VS);
-      CHECK(ps.vs == (ad ? 1 : 0) && strstr(ps.vs_head, ad ? "MB_VS_ADAPTIVE 1" : "MB_VS_ADAPTIVE 0"));
+      CHECK(ps.vs == want_vs && strstr(ps.vs_head, want_def));
       CHECK(strstr(head, g == MB_PROG_LIQUID_SINGLE ? "MB_HAS_DROPLET 1" : "MB_HAS_DROPLET 0"));
     }
     printf("gles_render: program_groups ok\n");
@@ -2048,7 +2051,7 @@ int main(void) {
       for (int mode = 0; mode < 3; mode++) {
         if (mode == 2) {
           gl_setup();
-          CHECK(vs_main == 0 && vs_main_ad == 0 && vs_post == 0 && progs[MB_PROG_UI_AD].p == 0);
+          CHECK(vs_main == 0 && vs_main_ad == 0 && vs_main_glass == 0 && vs_post == 0 && progs[MB_PROG_UI_AD].p == 0);
         }
         if (mode != 1) {
           // two glyphs: page 0 and page 1 of the words' atlas

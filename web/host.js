@@ -1116,6 +1116,51 @@ ${makeVSBody('', '')}`;
   // (the state of bare words whose slot the host put in p.z, as -(slot + 1); none: a = 0)
   vec4 mb_bare_state(float pz) {
     return pz < 0.0 ? texelFetch(u_veil, ivec2(int(-pz + 0.5) - 1, 0), 0) : vec4(0.0);
+  }
+  vec2 ad_sample(vec2 ac, float fallback_r, bool is_dark_glass, float tint_a) {
+    if (u_ad_n > 0) {
+      int best = -1;
+      float best_d = 1e9;
+      vec4 best_px = vec4(0.0);
+      for (int i = 0; i < 16; i++) {
+        if (i >= u_ad_n) break;
+        float d = length(ac - u_ad_box[i].xy);
+        if (d <= 2.0 && d < best_d) {
+          vec4 px = texelFetch(u_ad, ivec2(i, 0), 0);
+          int code = int(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));
+          bool slot_dark = (code >= 48 && code <= 95);
+          if (slot_dark != is_dark_glass) continue;
+          best = i; best_d = d; best_px = px;
+        }
+      }
+      if (best < 0) {
+        best_d = 1e9;
+        for (int i = 0; i < 16; i++) {
+          if (i >= u_ad_n) break;
+          vec2 diff = abs(ac - u_ad_box[i].xy);
+          if (diff.x <= u_ad_box[i].z + 2.0 && diff.y <= u_ad_box[i].w + 2.0) {
+            float d = length(diff);
+            if (d < best_d) {
+              vec4 px = texelFetch(u_ad, ivec2(i, 0), 0);
+              int code = int(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));
+              bool slot_dark = (code >= 48 && code <= 95);
+              if (slot_dark != is_dark_glass) continue;
+              best = i; best_d = d; best_px = px;
+            }
+          }
+        }
+      }
+      if (best >= 0) {
+        return vec2(mb_unpack16(best_px.rg), 1.0);
+      }
+    }
+    float bgL = mb_backdrop_luma_rect(ac, vec2(max(fallback_r, 1.0)), is_dark_glass ? 0.0 : 1.0);
+    float baseDens = mix(0.404, tint_a, smoothstep(0.405, 0.46, tint_a));
+    float extra = clamp((baseDens - 0.404) / (1.0 - 0.404), 0.0, 1.0);
+    if (is_dark_glass) return vec2(smoothstep(0.08, 0.42, bgL) * (1.0 - extra), 0.0);
+    float c_eq = mix(sqrt(max(bgL, 0.0)), 0.992, pow(extra, 1.35));
+    float effBgL = c_eq * c_eq;
+    return vec2((1.0 - smoothstep(0.06, 0.34, effBgL)) * (1.0 - extra), 0.0);
   }`;
   const VS_AD_BODY = `
     if (vid == 2 || vid == 5) {
@@ -1144,6 +1189,16 @@ ${makeVSBody('', '')}`;
           col.a = mix(col.a, (col.a >= 0.75) ? col.a : min(col.a * 1.45, 0.36), darkT);
         }
         v_color = col;
+      } else if (kind == 6 && a_c2.z < -0.5) {
+        if (smoothstep(0.105, 0.305, a_color.a) > 0.0) {
+          bool is_dark_v = (luma(a_color.rgb) < 0.35);
+          bool merged_v = (a_pad.w > 0.0);
+          vec2 ac = merged_v ? ((u_gb.xy + u_gb.zw) * 0.5) : (a_rect.xy + a_rect.zw * 0.5);
+          float ar = (merged_v ? max(min(u_gb.z - u_gb.x, u_gb.w - u_gb.y) * 0.5, 1.0) : max(min(a_rect.z, a_rect.w) * 0.5, 1.0)) * 0.5;
+          vec2 ad = ad_sample(ac, ar, is_dark_v, a_color.a);
+          v_pad.x = ad.x;
+          v_p.y = 6.0 + ad.y * 0.25;
+        }
       }
     }`;
   const VS_AD = `#version 300 es
@@ -1480,51 +1535,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     float lo = floor(clamp(rg.y, 0.0, 1.0) * 255.0 + 0.5);
     return (hi * 256.0 + lo) / 65535.0;
   }
-  vec2 ad_sample(vec2 ac, float fallback_r, bool is_dark_glass, float tint_a) {
-    if (u_ad_n > 0) {
-      int best = -1;
-      float best_d = 1e9;
-      vec4 best_px = vec4(0.0);
-      for (int i = 0; i < 16; i++) {
-        if (i >= u_ad_n) break;
-        float d = length(ac - u_ad_box[i].xy);
-        if (d <= 2.0 && d < best_d) {
-          vec4 px = texelFetch(u_ad, ivec2(i, 0), 0);
-          int code = int(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));
-          bool slot_dark = (code >= 48 && code <= 95);
-          if (slot_dark != is_dark_glass) continue;
-          best = i; best_d = d; best_px = px;
-        }
-      }
-      if (best < 0) {
-        best_d = 1e9;
-        for (int i = 0; i < 16; i++) {
-          if (i >= u_ad_n) break;
-          vec2 diff = abs(ac - u_ad_box[i].xy);
-          if (diff.x <= u_ad_box[i].z + 2.0 && diff.y <= u_ad_box[i].w + 2.0) {
-            float d = length(diff);
-            if (d < best_d) {
-              vec4 px = texelFetch(u_ad, ivec2(i, 0), 0);
-              int code = int(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));
-              bool slot_dark = (code >= 48 && code <= 95);
-              if (slot_dark != is_dark_glass) continue;
-              best = i; best_d = d; best_px = px;
-            }
-          }
-        }
-      }
-      if (best >= 0) {
-        return vec2(mb_unpack16(best_px.rg), 1.0);
-      }
-    }
-    float bgL = mb_backdrop_luma_rect(ac, vec2(max(fallback_r, 1.0)), is_dark_glass ? 0.0 : 1.0);
-    float baseDens = mix(0.404, tint_a, smoothstep(0.405, 0.46, tint_a));
-    float extra = clamp((baseDens - 0.404) / (1.0 - 0.404), 0.0, 1.0);
-    if (is_dark_glass) return vec2(smoothstep(0.08, 0.42, bgL) * (1.0 - extra), 0.0);
-    float c_eq = mix(sqrt(max(bgL, 0.0)), 0.992, pow(extra, 1.35));
-    float effBgL = c_eq * c_eq;
-    return vec2((1.0 - smoothstep(0.06, 0.34, effBgL)) * (1.0 - extra), 0.0);
-  }
   #endif
   // how much of the pixel at p its rounded clip keeps (r: the corners' radii, top left, then clockwise; s: how smooth
   // each is), its edge covered as a box's own (0.5 - d * scale), so what it cuts meets the ground of the box that cuts it
@@ -1672,22 +1682,68 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       float d;
       float halfMinor = 1e9;
       vec2 extSpineVec = vec2(0.0, 0.0);
+      bool analytic_grad = false;
+      vec2 a_normal = vec2(0.0, 0.0);
       #if ONE_KIND == 13
-      d = sd_bubble_shape(p, v_rect, s_rr, v_pad.w);
       vec2 hs = v_rect.zw * 0.5;
       halfMinor = min(hs.x, hs.y);
       vec2 ct = v_rect.xy + hs;
       vec2 ch = max(hs - vec2(halfMinor, halfMinor), vec2(0.0, 0.0));
       extSpineVec = p - clamp(p, ct - ch, ct + ch);
+      if (v_pad.w >= -0.5 && v_rect.z > 0.0 && v_rect.w > 0.0) {
+        float rmax = min(max(max(s_rr.x, s_rr.y), max(s_rr.z, s_rr.w)), halfMinor);
+        float reach = ((rmax <= 0.8 * halfMinor) ? (rmax * 1.25) : min(rmax * 1.75, halfMinor * 1.4)) + 0.51;
+        vec2 rel = p - ct;
+        vec2 ap = abs(rel);
+        float dx = ap.x - hs.x;
+        float dy = ap.y - hs.y;
+        if (ap.x <= hs.x - reach && dy >= dx + 0.51 && ap.y >= 0.51) {
+          d = dy;
+          a_normal = vec2(0.0, rel.y >= 0.0 ? 1.0 : -1.0);
+          analytic_grad = true;
+        } else if (ap.y <= hs.y - reach && dx >= dy + 0.51 && ap.x >= 0.51) {
+          d = dx;
+          a_normal = vec2(rel.x >= 0.0 ? 1.0 : -1.0, 0.0);
+          analytic_grad = true;
+        } else if (ap.x <= hs.x - reach && ap.y <= hs.y - reach) {
+          d = max(dx, dy);
+        } else {
+          d = sd_bubble_shape(p, v_rect, s_rr, v_pad.w);
+        }
+      } else {
+        d = sd_bubble_shape(p, v_rect, s_rr, v_pad.w);
+      }
       #else
       #if ONE_KIND != 6
       if (k <= 0.0) {
-        d = sd_bubble_shape(p, v_rect, s_rr, v_pad.w);
         vec2 hs = v_rect.zw * 0.5;
         halfMinor = min(hs.x, hs.y);
         vec2 ct = v_rect.xy + hs;
         vec2 ch = max(hs - vec2(halfMinor, halfMinor), vec2(0.0, 0.0));
         extSpineVec = p - clamp(p, ct - ch, ct + ch);
+        if (v_pad.w >= -0.5 && v_rect.z > 0.0 && v_rect.w > 0.0) {
+          float rmax = min(max(max(s_rr.x, s_rr.y), max(s_rr.z, s_rr.w)), halfMinor);
+          float reach = ((rmax <= 0.8 * halfMinor) ? (rmax * 1.25) : min(rmax * 1.75, halfMinor * 1.4)) + 0.51;
+          vec2 rel = p - ct;
+          vec2 ap = abs(rel);
+          float dx = ap.x - hs.x;
+          float dy = ap.y - hs.y;
+          if (ap.x <= hs.x - reach && dy >= dx + 0.51 && ap.y >= 0.51) {
+            d = dy;
+            a_normal = vec2(0.0, rel.y >= 0.0 ? 1.0 : -1.0);
+            analytic_grad = true;
+          } else if (ap.y <= hs.y - reach && dx >= dy + 0.51 && ap.x >= 0.51) {
+            d = dx;
+            a_normal = vec2(rel.x >= 0.0 ? 1.0 : -1.0, 0.0);
+            analytic_grad = true;
+          } else if (ap.x <= hs.x - reach && ap.y <= hs.y - reach) {
+            d = max(dx, dy);
+          } else {
+            d = sd_bubble_shape(p, v_rect, s_rr, v_pad.w);
+          }
+        } else {
+          d = sd_bubble_shape(p, v_rect, s_rr, v_pad.w);
+        }
       } else
       #endif
       {
@@ -1719,8 +1775,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       float materialAlpha = clamp(sd_px + 0.5, 0.0, 1.0);
       float edgeW = max(0.90 * u_scale, 2.6);
       float outward = -sd_px;
-      float ext_cov = mb_contour_int(max(outward + 0.5, 0.0), edgeW)
-                    - mb_contour_int(max(outward - 0.5, 0.0), edgeW);
+      float ext_cov = (outward > -0.5) ? (mb_contour_int(max(outward + 0.5, 0.0), edgeW)
+                    - mb_contour_int(max(outward - 0.5, 0.0), edgeW)) : 0.0;
       if (materialAlpha < 0.01 && ext_cov < 0.01) discard;
       float regMix = smoothstep(0.105, 0.305, col.a);
       bool is_clear = (regMix <= 0.0);
@@ -1760,31 +1816,36 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       bool need_grad = (inward < max(bevel, 23.0)) || (ext_cov > 0.0);
       #endif
       if (need_grad) {
-        float e = 0.5;
-        #if ONE_KIND == 13
-        vec2 grad = vec2(
-            sd_bubble_shape(p + vec2(e, 0.0), v_rect, s_rr, v_pad.w) - sd_bubble_shape(p - vec2(e, 0.0), v_rect, s_rr, v_pad.w),
-            sd_bubble_shape(p + vec2(0.0, e), v_rect, s_rr, v_pad.w) - sd_bubble_shape(p - vec2(0.0, e), v_rect, s_rr, v_pad.w)
-          ) / (2.0 * e);
-        #elif ONE_KIND == 6
-        vec2 grad = vec2(
-            sd_group(p + vec2(e, 0.0), k) - sd_group(p - vec2(e, 0.0), k),
-            sd_group(p + vec2(0.0, e), k) - sd_group(p - vec2(0.0, e), k)
-          ) / (2.0 * e);
-        #else
-        vec2 grad = k <= 0.0
-          ? vec2(
+        if (analytic_grad) {
+          surfaceNormal = a_normal;
+          shortening = 1.0;
+        } else {
+          float e = 0.5;
+          #if ONE_KIND == 13
+          vec2 grad = vec2(
               sd_bubble_shape(p + vec2(e, 0.0), v_rect, s_rr, v_pad.w) - sd_bubble_shape(p - vec2(e, 0.0), v_rect, s_rr, v_pad.w),
               sd_bubble_shape(p + vec2(0.0, e), v_rect, s_rr, v_pad.w) - sd_bubble_shape(p - vec2(0.0, e), v_rect, s_rr, v_pad.w)
-            ) / (2.0 * e)
-          : vec2(
+            ) / (2.0 * e);
+          #elif ONE_KIND == 6
+          vec2 grad = vec2(
               sd_group(p + vec2(e, 0.0), k) - sd_group(p - vec2(e, 0.0), k),
               sd_group(p + vec2(0.0, e), k) - sd_group(p - vec2(0.0, e), k)
             ) / (2.0 * e);
-        #endif
-        float gradLen = length(grad);
-        surfaceNormal = gradLen > 0.0001 ? grad / gradLen : vec2(0.0, 0.0);
-        shortening = sqrt(clamp(gradLen, 0.0, 1.0));
+          #else
+          vec2 grad = k <= 0.0
+            ? vec2(
+                sd_bubble_shape(p + vec2(e, 0.0), v_rect, s_rr, v_pad.w) - sd_bubble_shape(p - vec2(e, 0.0), v_rect, s_rr, v_pad.w),
+                sd_bubble_shape(p + vec2(0.0, e), v_rect, s_rr, v_pad.w) - sd_bubble_shape(p - vec2(0.0, e), v_rect, s_rr, v_pad.w)
+              ) / (2.0 * e)
+            : vec2(
+                sd_group(p + vec2(e, 0.0), k) - sd_group(p - vec2(e, 0.0), k),
+                sd_group(p + vec2(0.0, e), k) - sd_group(p - vec2(0.0, e), k)
+              ) / (2.0 * e);
+          #endif
+          float gradLen = length(grad);
+          surfaceNormal = gradLen > 0.0001 ? grad / gradLen : vec2(0.0, 0.0);
+          shortening = sqrt(clamp(gradLen, 0.0, 1.0));
+        }
         if (!convexDome && inward < bevel && bevel > 0.001 && amount > 0.0) {
           float bevelX = 1.0 - clamp(inward / bevel, 0.0, 1.0);
           // iOS 27.0 Glass::clear() inverted-refraction caustic spans ~73% of 14pt bevel (2.20x rawAmount).
@@ -1990,19 +2051,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         glintVib = mix(2.4, 1.5, clearVeil);
       } else if (is_adaptive) {
         bool is_inverting = (v_p.z < 0.0);
-        #if ONE_KIND == 13
-        vec2 ac = v_rect.xy + v_rect.zw * 0.5;
-        float ar = max(min(v_rect.z, v_rect.w) * 0.5, 1.0) * 0.5;
-        #elif ONE_KIND == 6
-        vec2 ac = (u_gb.xy + u_gb.zw) * 0.5;
-        float ar = max(min(u_gb.z - u_gb.x, u_gb.w - u_gb.y) * 0.5, 1.0) * 0.5;
-        #else
-        vec2 ac = (k <= 0.0) ? (v_rect.xy + v_rect.zw * 0.5) : ((u_gb.xy + u_gb.zw) * 0.5);
-        float ar = ((k <= 0.0) ? max(min(v_rect.z, v_rect.w) * 0.5, 1.0) : max(min(u_gb.z - u_gb.x, u_gb.w - u_gb.y) * 0.5, 1.0)) * 0.5;
-        #endif
-        vec2 ad = ad_sample(ac, ar, is_dark, col.a);
-        float val = ad.x;
-        bool ad_slotted = (ad.y > 0.5);
+        float val = v_pad.x;
+        bool ad_slotted = (v_p.y > 6.1);
         if (u_through > 0.5) val *= bgA;
         float baseDens = mix(0.404, col.a, smoothstep(0.405, 0.46, col.a));
         if (is_dark) {
@@ -2205,20 +2255,24 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       // Branchless C1 blend: strictly monotonic in Y and col.a, zero change to 0x67 controls (at frost=0, normal contrast) or adaptive glass.
       float overlayKnee = smoothstep(0.09, 0.16, regExtra) * regMix * (is_adaptive ? 0.0 : 1.0);
       float darkKneeW = overlayKnee * regDarkOpt;
-      float lightKneeW = overlayKnee * (1.0 - regDarkOpt) * bgA;
-      float kt = transLum * 2.0;
-      float kt2 = kt * kt;
-      float kDenom = 1.0 + kt2 * kt2;
-      float kInv = pow(kDenom, -0.25);
-      float Lc = Lt * kInv;
-      float D = max(transmittance - Lt, 0.0);
-      float dt = D / 0.205;
-      float dt2 = dt * dt;
-      float dInv = pow(1.0 + dt2 * dt2, -0.25);
-      float Dc = D * dInv;
-      float baseLum = Lt + (Lc - Lt) * darkKneeW + (max(transmittance - Dc, 0.0) - Lt) * lightKneeW;
-      float darkKS = pow(kDenom, -0.075);
-      float kneeScale = 1.0 + (darkKS - 1.0) * darkKneeW + (dInv - 1.0) * lightKneeW;
+      float baseLum = Lt;
+      float kneeScale = 1.0;
+      if (overlayKnee > 0.0) {
+        float lightKneeW = overlayKnee * (1.0 - regDarkOpt) * bgA;
+        float kt = transLum * 2.0;
+        float kt2 = kt * kt;
+        float kDenom = 1.0 + kt2 * kt2;
+        float kInv = pow(kDenom, -0.25);
+        float Lc = Lt * kInv;
+        float D = max(transmittance - Lt, 0.0);
+        float dt = D / 0.205;
+        float dt2 = dt * dt;
+        float dInv = pow(1.0 + dt2 * dt2, -0.25);
+        float Dc = D * dInv;
+        baseLum = Lt + (Lc - Lt) * darkKneeW + (max(transmittance - Dc, 0.0) - Lt) * lightKneeW;
+        float darkKS = pow(kDenom, -0.075);
+        kneeScale = 1.0 + (darkKS - 1.0) * darkKneeW + (dInv - 1.0) * lightKneeW;
+      }
       vec3 chromaVec = (refractColor - vec3(Y)) * (chromaGain * abs(v_p.z) * kneeScale);
       if (darkAdGlareW > 0.001) {
         if (baseLum > 0.18) {
@@ -2249,7 +2303,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       legacyBase = clamp(legacyBase, 0.0, 1.0);
       float clearClampW = smoothstep(0.005, 0.102, col.a);
       vec3 baseColor = mix(legacyBase, clamp(rawBase, vec3(0.0), vec3(1.0)), clearClampW);
-      if (regMix > 0.001) {
+      if (regMix > 0.001 && (maxC > 1.0 || min(rawBase.r, min(rawBase.g, rawBase.b)) < 0.0)) {
         float lumR = clamp(luma(emission) + baseLum, 0.001, 0.999);
         vec3 dC = rawBase - vec3(lumR);
         float s = 1.0;
@@ -2351,7 +2405,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         ga = mix(ga, 1.0, glint);
       }
       float clrWallW = clearVeilC * (1.0 - regMix);
-      if (clrWallW > 0.001) {
+      if (clrWallW > 0.001 && inward < 4.0) {
         float clrAcross = pow(max(1.0 - rn.y * rn.y, 0.0), 1.8);
         float clrInvS = 1.0 / max(u_scale, 1.0);
         float clrW0 = mix(max(0.20, 0.50 * clrInvS), max(0.28, 0.75 * clrInvS), clrAcross);
@@ -2606,7 +2660,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       // (c) External dark contour (iOS 27.0: Regular controls place their bevel contour strictly outside the silhouette so circles keep full geometric width)
       float extUseCov = ext_cov;
       float contourDir = mix(1.0, tangency, contourDirAmt);
-      if (regMix > 0.001 && solidFade > 0.001) {
+      if (outward > -0.5 && regMix > 0.001 && solidFade > 0.001) {
         float extAcross = pow(max(1.0 - rn.y * rn.y, 0.0), mix(1.6, 2.2, regDarkContour));
         float extRegDir = mix(mix(0.30, 1.0, extAcross), extAcross, regDarkContour);
         float extW0 = mix(0.28, 0.36, extAcross);
@@ -3354,7 +3408,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
 
   // program `idx` (MB_KINDS: of any kind) compiled and linked, not waited for
-  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 7 || kind === 10 || kind === 11;
+  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 6 || kind === 7 || kind === 10 || kind === 11 || kind === 13;
   function startProg(idx) {
     const kind = idx === MB_KINDS ? -1 : idx;
     return startLink(needsVsAd(kind) ? vsAd : vs, `#version 300 es\n#define ONE_KIND ${kind}\n` + FS.slice('#version 300 es\n'.length), 'kind ' + kind);
