@@ -6854,7 +6854,7 @@ static int drop_frame(MBRenderWin *w, int release_permit, int oom) {
   atomic_fetch_add_explicit(&present_dropped, 1, memory_order_relaxed);
   if (release_permit && inflight) dispatch_semaphore_signal(inflight);
   int ds = atomic_fetch_add(&w->drop_streak, 1) + 1;
-  if (oom || ds >= 2) gpu_mark_unhealthy();
+  if (oom) gpu_mark_unhealthy();
   gpu_schedule_retry(w, gpu_backoff_delay_ms(ds));
   return 0;
 }
@@ -7018,7 +7018,6 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     slots_invalidate();
     atomic_store(&w->missed, 1);
     int ds = atomic_fetch_add(&w->drop_streak, 1) + 1;
-    if (ds >= 2) gpu_mark_unhealthy();
     gpu_schedule_retry(w, gpu_backoff_delay_ms(ds));
   } else {
     atomic_store(&w->drop_streak, 0);

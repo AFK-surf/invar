@@ -701,12 +701,13 @@ fn h_reduce_transparency() -> Bool {
 }
 
 ///|
-/// Whether glass is drawn solid as the system has it: it asks for less transparency, slows the device down for its
-/// heat (@hostapi.thermal_throttled), or the GPU is currently detected as congested (`gpu_congested`), when the blur's
-/// copies and passes each frame of glass costs are let go until headroom returns. A tape keeps it as one ("glass":
-/// envrec.pion), so a run is drawn again as it was.
+/// Whether glass is drawn solid as the system has it: it asks for less transparency, or the host signals thermal
+/// throttling / native GPU error / OOM / software fallback (@hostapi.thermal_throttled), when the blur's copies and
+/// passes each frame of glass costs are let go until headroom returns. Frame-time/drop congestion never automatically
+/// downgrades liquid glass (degradation is for crash/OOM/TDR safety; material choice belongs in user settings).
+/// A tape keeps it as one ("glass": envrec.pion), so a run is drawn again as it was.
 fn h_glass_solid() -> Bool {
-  h_reduce_transparency() || hostapi::thermal_throttled() || gpu_congested()
+  h_reduce_transparency() || hostapi::thermal_throttled()
 }
 
 ///|
@@ -719,7 +720,7 @@ fn h_increase_contrast() -> Bool {
 /// Validates a host-reported GPU frame duration in milliseconds (matches the 60s upper bound in
 /// `packages/host/native/win_render.cpp` `MB_WIN_GPU_MS_MAX` and `apple_render.m` `MB_APPLE_GPU_SEC_MAX`).
 /// Rejects NaN, +/-Inf, negatives, and implausible >60s spans so they cannot poison telemetry,
-/// probe/bench averages, `gpu_page_counts` tenths, or GPU congestion degradation.
+/// probe/bench averages, or `gpu_page_counts` tenths.
 fn gpu_ms_valid(gms : Double) -> Bool {
   !gms.is_nan() && !gms.is_inf() && gms >= 0.0 && gms <= 60000.0
 }

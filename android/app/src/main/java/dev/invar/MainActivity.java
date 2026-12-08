@@ -310,7 +310,7 @@ public class MainActivity extends Activity {
     private android.os.PowerManager.OnThermalStatusChangedListener thermal;
 
     private static boolean thermalHot(int status) {
-        return status >= android.os.PowerManager.THERMAL_STATUS_MODERATE;
+        return status >= android.os.PowerManager.THERMAL_STATUS_SEVERE;
     }
 
     private static void thermalSaid(int status) {
