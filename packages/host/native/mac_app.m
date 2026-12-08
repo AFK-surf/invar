@@ -843,6 +843,7 @@ static double paced_hz, link_hz = -1;
     return;
   }
   if (sleep_holds_links()) {
+    paced_hz = 0;
     self.link.paused = YES;
     self.linkAskedAt = 0;
     return;
@@ -950,6 +951,8 @@ static double record_t0 = -1;
     return;
   }
   if (settle) app_wants = NO;
+  MBWinSlot *drawn_slot = win_slots[@(self.wid)];
+  BOOL was_revealing = (drawn_slot && drawn_slot.revealing);
   in_app_frame = YES;
   // one Core Animation transaction: the native views' moves (apple_views.m) and the drawable that shows their holes,
   // presented in it where a view moved (apple_render.m), committed together as the frame ends
@@ -965,8 +968,9 @@ static double record_t0 = -1;
   if (!settle && wake_for >= 0) wake_arm(wake_for);
   [CATransaction commit];
   in_app_frame = NO;
-  MBWinSlot *drawn_slot = win_slots[@(self.wid)];
-  if (drawn_slot) drawn_slot.revealing = NO;
+  // Only clear revealing if it was already armed before mb_cb.frame: if the callback itself called
+  // mb_host_window_set_visible(wid, 1), keep revealing armed for the next frame that actually presents it.
+  if (was_revealing && drawn_slot) drawn_slot.revealing = NO;
   if (!embed_mode) {
     window_shown_now();
     update_commit_health_once();
@@ -2787,16 +2791,14 @@ static int win_open(NSString *what) {
                                                                             usingBlock:^(NSNotification *n) {
                                                                               NSWindow *ww = weak_win;
                                                                               if (ww) mb_views_set_window_visible(wid, ww.isVisible && !ww.isMiniaturized ? 1 : 0);
-                                                                              if ([n.name isEqualToString:NSWindowDidChangeOcclusionStateNotification]) {
+                                                                              BOOL isOcc = [n.name isEqualToString:NSWindowDidChangeOcclusionStateNotification];
+                                                                              BOOL occVisible = isOcc && (ww.occlusionState & NSWindowOcclusionStateVisible) != 0;
+                                                                              if (isOcc) {
                                                                                 MBWinSlot *oslot = win_slots[@(wid)];
                                                                                 if (oslot) oslot.revealing = NO;
                                                                               }
-                                                                              if ([n.name isEqualToString:NSWindowDidChangeOcclusionStateNotification] &&
-                                                                                  (ww.occlusionState & NSWindowOcclusionStateVisible) != 0)
-                                                                                clear_stale_sleep_if_active(ww);
-                                                                              if ([n.name isEqualToString:NSWindowDidDeminiaturizeNotification] ||
-                                                                                  ([n.name isEqualToString:NSWindowDidChangeOcclusionStateNotification] &&
-                                                                                   (ww.occlusionState & NSWindowOcclusionStateVisible) != 0))
+                                                                              if (occVisible) clear_stale_sleep_if_active(ww);
+                                                                              if ([n.name isEqualToString:NSWindowDidDeminiaturizeNotification] || occVisible)
                                                                                 [seen requestFrame];
                                                                               tell_state();
                                                                             }]];
@@ -2870,8 +2872,8 @@ static BOOL view_window_shown(MBView *v) {
   return (w.occlusionState & NSWindowOcclusionStateVisible) != 0;
 }
 
-// Whether the active window's current frame is hidden / not presented (window op 7: frame_hidden).
-// Preserves scripted/offscreen runs (looked_at_run) and matches mb_host_present's per-window gate.
+// Whether the active window's current frame is hidden for journal/telemetry accounting (window op 7: frame_hidden).
+// Excludes render-only exemptions (`v.held`, `slot.revealing`, `slot.embedded`) handled by `view_window_shown()`.
 static int active_window_hidden(void) {
   if (looked_at_run()) return 0;
   if (displays_off()) return 1;
@@ -4244,7 +4246,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                       if ([name isEqualToString:NSWindowDidDeminiaturizeNotification] ||
                                                           ([name isEqualToString:NSWindowDidChangeOcclusionStateNotification] &&
                                                            (w.occlusionState & NSWindowOcclusionStateVisible) != 0))
-                                                        [the_view requestFrame];
+                                                        [(win_slots[@0].view ?: the_view) requestFrame];
                                                       tell_state();
                                                     }];
     }

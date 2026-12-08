@@ -484,8 +484,6 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
     MBWinSlot *s5 = win_slots[@5];
     MBView *v0 = s0.view;
     MBView *v5 = s5.view;
-    NSWindow *m0_prev_content_win = m0;
-    (void)m0_prev_content_win;
     // Attach v0 to m0 and v5 to m5 so v.window reflects mockVisible/mockMini/mockCovered accurately.
     NSView *saved_v0_super = v0.superview;
     NSView *saved_v5_super = v5.superview;
@@ -555,6 +553,30 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
     CHECK(render_present_calls == 1);
     CHECK(render_skip_hidden_calls == 0);
     v5.held = NO;
+
+    // One-shot slot.revealing allows presenting before WindowServer posts async occlusionState, and clears after
+    // drawFrameHere (while preserving a re-entrant revealing set inside mb_cb.frame).
+    s5.revealing = YES;
+    render_present_calls = 0;
+    render_skip_hidden_calls = 0;
+    win_use(5);
+    mb_host_present(dummy_inst, 1, 0.0, 0.0, 0.0);
+    CHECK(render_present_calls == 1 && render_skip_hidden_calls == 0);
+    [v5 drawFrameHere];
+    CHECK(s5.revealing == NO);
+
+    // rebind_all_links() must only arm linkAskedAt on visible windows, leaving occluded v5 with linkAskedAt == 0.
+    v0.wantFrame = YES;
+    v5.wantFrame = YES;
+    rebind_all_links();
+    CHECK(v0.linkAskedAt > 0);
+    CHECK(v5.linkAskedAt == 0);
+    [v0.link invalidate];
+    [v5.link invalidate];
+    v0.link = [[MBFallbackDisplayLink alloc] initWithView:v0 target:v0 selector:@selector(tick:)];
+    v5.link = [[MBFallbackDisplayLink alloc] initWithView:v5 target:v5 selector:@selector(tick:)];
+    saved_l0 = v0.link;
+    saved_l5 = v5.link;
 
     // Minimized and hidden secondary window also skip present & watchdog:
     m5.mockCovered = NO;
