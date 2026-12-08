@@ -93,3 +93,49 @@ test "layered quiet stream coalesces repeated broken events in one batch" {
   s.close()
   t.dispose()
 }
+
+test "routed stream waits for decoded new-size frame before re-arming direct video route" {
+  let cell : signals::Ref[Option[Stream]] = signals::ref_new(None)
+  let t = Tester::new(
+    fn(c) {
+      match cell.v {
+        Some(s) => c.stream(s, w=Size::Px(320.0), h=Size::Px(180.0), layer=true) |> ignore
+        None => ()
+      }
+    },
+    h264=true,
+  )
+  t.set_stream_layers(true)
+  let s = Stream::new(
+    shown=fn(_) { () },
+    broken=fn() { () },
+    layer=true,
+    quiet=Some(fn(_) { true }),
+  )
+  cell.v = Some(s)
+  // Initial desktop-aspect H.264 stream (1280x814) becomes live and routable.
+  s.h264(stream_test_avcc(), 1280, 814)
+  t.draw()
+  s.frame(stream_test_nal(0x65), true, 1.0)
+  t.stream_shows(s.id(), 1.0, 1280, 814)
+  t.draw()
+  debug_assert(s.size() == Some((1280, 814)), "initial size should be 1280x814")
+  debug_assert(s.routable(), "live stream should be routable after first frame latches")
+  s.route(1, 1.0, video=true, audio=false)
+  debug_assert(s.routed.1, "video route should be active before resolution change")
+  // Resolution switches to portrait (822x1770) and the first keyframe arrives before decoding finishes.
+  s.h264(stream_test_avcc(), 822, 1770)
+  s.frame(stream_test_nal(0x65), true, 2.0)
+  debug_assert(!s.routable(), "stream must not be routable while Stream.size still holds stale 1280x814")
+  s.route(1, 2.0, video=true, audio=false)
+  debug_assert(!s.routed.1, "video route must stay off until a decoded frame updates Stream.size")
+  // Once the new-size frame decodes and latches, Stream.size updates and direct routing can re-arm.
+  t.stream_shows(s.id(), 2.0, 822, 1770)
+  t.draw()
+  debug_assert(s.size() == Some((822, 1770)), "size should update to 822x1770 after decoded frame")
+  debug_assert(s.routable(), "stream should become routable again once size matches config")
+  s.route(1, 2.0, video=true, audio=false)
+  debug_assert(s.routed.1, "video route should re-arm after new size latches")
+  s.close()
+  t.dispose()
+}
