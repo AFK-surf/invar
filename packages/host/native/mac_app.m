@@ -853,8 +853,21 @@ static double paced_hz, link_hz = -1;
     [self drawFrame];
     return;
   }
-  if (self.linkAskedAt <= 0) self.linkAskedAt = now;
+  BOOL newlyAsked = (self.linkAskedAt <= 0);
+  if (newlyAsked) self.linkAskedAt = now;
   self.link.paused = NO;
+  if (embed_mode && self.wid > 0 && newlyAsked) {
+    CFTimeInterval asked = self.linkAskedAt;
+    __weak MBView *wv = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(100 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+                     MBView *sv = wv;
+                     if (sv && sv.wantFrame && sv.linkAskedAt == asked && !in_app_frame &&
+                         sv.window && win_slots[@(sv.wid)].view == sv) {
+                       [sv drawFrame];
+                     }
+                   });
+  }
 }
 
 - (void)setFrameSize:(NSSize)s {
@@ -1461,6 +1474,12 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
   });
 }
 
+static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
+
+- (void)keyUp:(NSEvent *)e {
+  mac_handle_key_up_event(e, self.window);
+}
+
 - (void)handleKeyDown:(NSEvent *)e {
   clear_stale_sleep_if_active(self.window);
   if (e.keyCode == 49 && !e.isARepeat && !self.imeActive) {
@@ -1925,7 +1944,13 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin) {
   if (e == mac_last_handled_keyup) return;
   mac_last_handled_keyup = e;
   NSWindow *w = e.window ?: fallbackWin ?: NSApp.keyWindow;
-  MBWinSlot *slot = slot_of_window(w);
+  MBWinSlot *slot = nil;
+  if (w && [w.firstResponder isKindOfClass:MBView.class]) {
+    MBView *fv = (MBView *)w.firstResponder;
+    MBWinSlot *cand = win_slots[@(fv.wid)];
+    if (cand && cand.view == fv) slot = cand;
+  }
+  if (!slot) slot = slot_of_window(w);
   if (!slot) return;
   int back = win_active;
   win_use(slot.wid);
@@ -3827,6 +3852,7 @@ void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel,
   window_content_zoom = 1.0;
   app_cb = (mb_callbacks){frame, pointer, wheel, key, text};
   mb_cb = (mb_callbacks){frame, win_pointer, win_wheel, win_key, win_text};
+  mac_install_key_up_monitor();
   if (!win_slots) win_slots = [NSMutableDictionary new];
   if (!win_slots[@0]) {
     // Virtual sentinel slot 0 (no OS NSWindow) so embedded surfaces allocate wid >= 1
@@ -4286,7 +4312,9 @@ static void wake_recount(void) {
   double at = -1;
   if (win_slots.count == 0) at = the_view ? the_view.wakeFor : -1;
   for (NSNumber *k in win_slots) {
-    double w = win_slots[k].view.wakeFor;
+    MBView *v = win_slots[k].view;
+    if (!v) continue;
+    double w = v.wakeFor;
     if (w >= 0 && (at < 0 || w < at)) at = w;
   }
   wake_for = at;
@@ -4317,6 +4345,7 @@ static void wake_after_due(double at) {
     } else {
       for (NSNumber *k in win_slots) {
         MBView *v = win_slots[k].view;
+        if (!v) continue;
         v.wantFrame = YES;
         v.link.paused = YES;
         v.linkAskedAt = 0;
