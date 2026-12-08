@@ -10,17 +10,20 @@ import "signals"
 import "view"
 
 ///|
-fn gc_glass_tree(tick : signals::Signal[Int]) -> Tester {
-  let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(b : view::View) {
-      let _ = b.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
-      let _ = b.box(fn(p : view::View) {
-        let _ = p.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(48.0)))
-        let _ = p.glass(view::Live::Is(Some(paint::Glass::liquid(blur=3.0, rim=0.5, solid=0x223344FFL, layer=1))))
-        let _ = p.words(view::Live::By(fn() { "tick \{tick.get()}" }))
+fn gc_glass_tree(tick : signals::Signal[Int], platform? : Int) -> Tester {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        let _ = b.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+        let _ = b.box(fn(p : view::View) {
+          let _ = p.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(48.0)))
+          let _ = p.glass(view::Live::Is(Some(paint::Glass::liquid(blur=3.0, rim=0.5, solid=0x223344FFL, layer=1))))
+          let _ = p.words(view::Live::By(fn() { "tick \{tick.get()}" }))
+        })
       })
-    })
-  })
+    },
+    platform=platform.unwrap_or(0),
+  )
   t.check_looks(false)
   t
 }
@@ -37,8 +40,7 @@ test "glass_degrade 01: slow gpu_ms, dropped frames, and stalled present never a
   set_glass_solid(None)
   for plat in 0..<6 {
     let tick = signals::signal(0)
-    let t = gc_glass_tree(tick)
-    t.fake.platform = plat
+    let t = gc_glass_tree(tick, platform=plat)
     t.draw()
     debug_assert(!glass_solid(), "platform \{plat}: initial state must be liquid")
     debug_assert(t.drawn_glass().length() > 0, "platform \{plat}: initial glass must render")
