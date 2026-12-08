@@ -298,6 +298,7 @@ extern void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t h
 extern int32_t mb_host_clipboard_set_html_result(moonbit_string_t text, moonbit_string_t html);
 extern void mb_host_clipboard_image(moonbit_bytes_t data);
 extern void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms);
+extern int32_t mb_host_clipboard_secret_result(moonbit_string_t s, double clear_ms);
 extern void mb_host_log(moonbit_string_t s);
 extern void mb_host_frame_awaiting(int32_t awaiting, moonbit_string_t what);
 extern void mb_host_perf_line(moonbit_string_t line);
@@ -879,8 +880,18 @@ void pion_host_clipboard_image(const uint8_t *data, int64_t len) {
 
 void pion_host_clipboard_secret(const char *s, int64_t len, double clear_ms) {
   moonbit_string_t ms = pion_mb_str_from_utf8(s, len);
+  if (!ms) return;
   mb_host_clipboard_secret(ms, clear_ms);
   moonbit_decref(ms);
+}
+
+// A secret on the clipboard, and whether the host put it there (@hostapi.clipboard_set_secret_then): 1 put, 0 not.
+int32_t pion_host_clipboard_secret_result(const char *s, int64_t len, double clear_ms) {
+  moonbit_string_t ms = pion_mb_str_from_utf8(s, len);
+  if (!ms) return 0;
+  int32_t put = mb_host_clipboard_secret_result(ms, clear_ms);
+  moonbit_decref(ms);
+  return put ? 1 : 0;
 }
 
 void pion_host_log(const char *s, int64_t len) {

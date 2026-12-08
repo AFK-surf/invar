@@ -1249,6 +1249,9 @@ static void wheel(WPARAM wp, LPARAM lp, int horizontal) {
 }
 
 static void win_closed(int wid);
+#define MB_SECRET_OFF_TIMER_ID 901
+static int secret_off_pending;
+static void secret_off(int quitting);
 
 // A message of window `h`'s, handled with that window in place (win_use), the one in place before put back after.
 static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp);
@@ -1639,6 +1642,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (h == hwnd) place_keep();
       return 0;
     case WM_TIMER:
+      if (wp == MB_SECRET_OFF_TIMER_ID) {
+        if (secret_off_pending) secret_off(0);
+        return 0;
+      }
       // (inside the system's move or size loop, its window's frames: the others' as the loop ends)
       if (wake_at >= 0 && mb_now_ms() >= wake_at) {
         wake_at = -1;
@@ -2808,14 +2815,23 @@ void mb_host_text_menu_own(moonbit_string_t words) { (void)words; }
 // no menu bar of the app's here
 void mb_host_edit_can(int32_t can) { (void)can; }
 
-// a DWORD put on the open clipboard in the format named so
-static void clipboard_dword(const WCHAR *format, DWORD v) {
+// a DWORD put on the open clipboard in the format named so; 1 put there, 0 not
+static int clipboard_dword(const WCHAR *format, DWORD v) {
   UINT f = RegisterClipboardFormatW(format);
   HGLOBAL h = f ? GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD)) : NULL;
-  if (!h) return;
-  *(DWORD *)GlobalLock(h) = v;
+  if (!h) return 0;
+  DWORD *p = (DWORD *)GlobalLock(h);
+  if (!p) {
+    GlobalFree(h);
+    return 0;
+  }
+  *p = v;
   GlobalUnlock(h);
-  if (!SetClipboardData(f, h)) GlobalFree(h);
+  if (!SetClipboardData(f, h)) {
+    GlobalFree(h);
+    return 0;
+  }
+  return 1;
 }
 
 // `html` (UTF-8, a fragment) on the open clipboard as "HTML Format" (CF_HTML): a header of byte offsets, then the
@@ -2851,9 +2867,10 @@ static int clipboard_html(const char *html) {
 }
 
 // words on the clipboard (and their HTML, where `html` is given: clipboard_html); a secret's kept out of the
-// clipboard's history and of the cloud's (Win+V, its sync to the person's other devices: the formats Windows reads
-// for that, which other programs' secrets carry too). 1: put there
-static int clipboard_words_html(moonbit_string_t s, int secret, const char *html) {
+// clipboard's history and of the cloud's (Win+V, its sync to the person's other devices: all three protection formats
+// must succeed or the clipboard is emptied before closing so plaintext is never published unprotected). When `seq_out`
+// is non-NULL, the clipboard sequence number is captured while still holding OpenClipboard. 1: put there.
+static int clipboard_words_html_seq(moonbit_string_t s, int secret, const char *html, DWORD *seq_out) {
   int want_text = !html || Moonbit_array_length(s) > 0;
   int want_html = html && html[0] != 0;
   if (!want_text && !want_html) return 0;
@@ -2870,18 +2887,27 @@ static int clipboard_words_html(moonbit_string_t s, int secret, const char *html
     put_text = SetClipboardData(CF_UNICODETEXT, h) != NULL;
     if (!put_text) GlobalFree(h);
   }
+  int put_secret = 1;
   if (put_text && secret) {
-    clipboard_dword(L"ExcludeClipboardContentFromMonitorProcessing", 0);
-    clipboard_dword(L"CanIncludeInClipboardHistory", 0);
-    clipboard_dword(L"CanUploadToCloudClipboard", 0);
+    put_secret =
+        clipboard_dword(L"ExcludeClipboardContentFromMonitorProcessing", 0) &&
+        clipboard_dword(L"CanIncludeInClipboardHistory", 0) &&
+        clipboard_dword(L"CanUploadToCloudClipboard", 0);
+    if (!put_secret) EmptyClipboard();
   }
   int put_html = 1;
-  if (want_html) put_html = clipboard_html(html);
+  if (put_text && put_secret && want_html) put_html = clipboard_html(html);
+  int ok = put_text && put_secret && put_html;
+  if (ok && seq_out) *seq_out = GetClipboardSequenceNumber();
   CloseClipboard();
-  return put_text && put_html;
+  return ok;
 }
 
-static int clipboard_words(moonbit_string_t s, int secret) { return clipboard_words_html(s, secret, NULL); }
+static int clipboard_words_html(moonbit_string_t s, int secret, const char *html) {
+  return clipboard_words_html_seq(s, secret, html, NULL);
+}
+
+static int clipboard_words(moonbit_string_t s, int secret) { return clipboard_words_html_seq(s, secret, NULL, NULL); }
 
 void mb_host_clipboard_set(moonbit_string_t s) { clipboard_words(s, 0); }
 
@@ -2907,28 +2933,62 @@ void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
 // copy since, the app's or another program's, changes it), 0 for none
 static DWORD secret_seq;
 
-// the secret taken off, unless something else was copied since (at the app's end too: `quitting`, its window gone)
+// the secret taken off, unless something else was copied since (at the app's end too: `quitting`, its window gone).
+// Acquires OpenClipboard before comparing the sequence number so a concurrent copy cannot slip in between check and
+// EmptyClipboard; if OpenClipboard fails while running, retains `secret_seq` and arms a 250 ms retry timer on `hwnd`
+// so contended locks clear automatically at runtime once the other window releases the clipboard.
 static void secret_off(int quitting) {
-  if (!secret_seq) return;
+  if (!secret_seq) {
+    if (!quitting && secret_off_pending && hwnd) {
+      KillTimer(hwnd, MB_SECRET_OFF_TIMER_ID);
+      secret_off_pending = 0;
+    }
+    return;
+  }
+  if (!OpenClipboard(quitting ? NULL : hwnd)) {
+    if (quitting) {
+      secret_seq = 0;
+      secret_off_pending = 0;
+    } else if (hwnd && !secret_off_pending) {
+      if (SetTimer(hwnd, MB_SECRET_OFF_TIMER_ID, 250, NULL)) secret_off_pending = 1;
+    }
+    return;
+  }
   int ours = GetClipboardSequenceNumber() == secret_seq;
   secret_seq = 0;
-  if (ours && OpenClipboard(quitting ? NULL : hwnd)) {
-    EmptyClipboard();
-    CloseClipboard();
+  if (ours) EmptyClipboard();
+  CloseClipboard();
+  if (!quitting && secret_off_pending && hwnd) {
+    KillTimer(hwnd, MB_SECRET_OFF_TIMER_ID);
+    secret_off_pending = 0;
   }
   fputs(ours ? "win: the secret copied taken off the clipboard\n" : "win: the secret copied left: something else copied since\n", stdout);
   fflush(stdout);
 }
 static void secret_off_at_end(void) { secret_off(1); }
 
-// A secret on the clipboard (@hostapi.clipboard_set_secret): kept out of its history and the cloud's; one to be taken
-// off (clear_ms: the app does it then, mb_host_clipboard_secret_off) taken off as the app ends before then.
-void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
+// A secret on the clipboard (@hostapi.clipboard_set_secret / clipboard_set_secret_then): kept out of its history and
+// the cloud's; one to be taken off (clear_ms: the app does it then, mb_host_clipboard_secret_off) taken off as the app
+// ends before then. Retains any prior `secret_seq` if OpenClipboard or writing fails. 1 put there, 0 not.
+int32_t mb_host_clipboard_secret_result(moonbit_string_t s, double clear_ms) {
   static int at_end;
-  secret_seq = 0;
-  if (!clipboard_words(s, 1) || clear_ms <= 0) return;
-  secret_seq = GetClipboardSequenceNumber();
-  if (!at_end) atexit(secret_off_at_end), at_end = 1;
+  DWORD seq = 0;
+  if (!clipboard_words_html_seq(s, 1, NULL, &seq)) return 0;
+  if (secret_off_pending && hwnd) {
+    KillTimer(hwnd, MB_SECRET_OFF_TIMER_ID);
+    secret_off_pending = 0;
+  }
+  if (clear_ms > 0) {
+    secret_seq = seq;
+    if (!at_end) atexit(secret_off_at_end), at_end = 1;
+  } else {
+    secret_seq = 0;
+  }
+  return 1;
+}
+
+void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
+  (void)mb_host_clipboard_secret_result(s, clear_ms);
 }
 
 // The last secret copied taken off (@hostapi.clipboard_secret_off), unless something else was copied since.

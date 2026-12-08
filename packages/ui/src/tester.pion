@@ -198,6 +198,10 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   inputs_since.v = false
   inputs_taken.v = false
   secret_copies.v = 0
+  secret_next_seq.v = 0
+  secret_clipboards.clear()
+  secret_host_epoch.v += 1
+  clipboard_pending_tickets.clear()
   in_frame.v = false
   building.v = false
   messages_reset()
@@ -533,6 +537,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     clipboard_html: "",
     clipboard_refuses: false,
     clipboard_writes: 0,
+    clipboard_id: hostapi::next_clipboard_id(),
     back_on: false,
     wheel_kept: false,
     window_shows: 0,

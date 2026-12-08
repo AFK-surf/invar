@@ -2229,12 +2229,21 @@ void mb_host_clipboard_image(moonbit_bytes_t data) {
   if (img) UIPasteboard.generalPasteboard.image = img;
 }
 
-// A secret on the clipboard (@hostapi.clipboard_set_secret, as Android's sensitive clip cleared later): kept to this
-// device (not handed to the person's other devices' universal clipboard), and gone from it `clear_ms` later.
-void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
+// A secret on the clipboard (@hostapi.clipboard_set_secret / clipboard_set_secret_then, as Android's sensitive clip
+// cleared later): kept to this device (not handed to the person's other devices' universal clipboard), and gone from
+// it `clear_ms` later. 1 put, 0 not (no words to put, no pasteboard).
+int32_t mb_host_clipboard_secret_result(moonbit_string_t s, double clear_ms) {
+  NSString *ns = mb_ns_from_string(s);
+  UIPasteboard *pb = UIPasteboard.generalPasteboard;
+  if (!ns || !pb) return 0;
   NSMutableDictionary *opts = [@{UIPasteboardOptionLocalOnly : @YES} mutableCopy];
   if (clear_ms > 0) opts[UIPasteboardOptionExpirationDate] = [NSDate dateWithTimeIntervalSinceNow:clear_ms / 1000.0];
-  [UIPasteboard.generalPasteboard setItems:@[ @{UTTypeUTF8PlainText.identifier : mb_ns_from_string(s)} ] options:opts];
+  [pb setItems:@[ @{UTTypeUTF8PlainText.identifier : ns} ] options:opts];
+  return 1;
+}
+
+void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
+  (void)mb_host_clipboard_secret_result(s, clear_ms);
 }
 
 // The secret copied taken off (@hostapi.clipboard_secret_off): the system has, at its expiration date.

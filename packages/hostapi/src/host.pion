@@ -97,7 +97,9 @@ pub struct Host {
   pub mut clipboard_set_html : Option[(String, String) -> Unit]
   pub mut clipboard_set_html_then : Option[(String, String, (Bool) -> Unit) -> Unit]
   pub mut clipboard_set_secret : (String, Double) -> Unit
+  pub mut clipboard_set_secret_then : Option[(String, Double, (Bool) -> Unit) -> Unit]
   pub mut clipboard_secret_off : () -> Unit
+  pub mut clipboard_id : Int
   pub mut clipboard_set_image : (Bytes) -> Unit
   pub mut log : (String) -> Unit
   pub mut bench_mode : () -> Int
@@ -431,7 +433,9 @@ pub fn Host::noop() -> Host {
     clipboard_set_html: Option::None,
     clipboard_set_html_then: Option::None,
     clipboard_set_secret: fn(_, _) { () },
+    clipboard_set_secret_then: Option::None,
     clipboard_secret_off: fn() { () },
+    clipboard_id: next_clipboard_id(),
     clipboard_set_image: fn(_) { () },
     log: fn(_) { () },
     bench_mode: fn() { 0 },
@@ -782,6 +786,26 @@ pub fn Host::clipboard_set_then(self : Host, s : String, done : (Bool) -> Unit) 
       (self.clipboard_set)(s)
       done(true)
     }
+  }
+}
+
+///|
+/// Allocates a unique clipboard backend identity for a `Host` or test backend (`1` native OS, `2` web, `>= 3` custom/fake).
+pub fn next_clipboard_id() -> Int {
+  next_clip_id.v += 1
+  next_clip_id.v
+}
+
+///|
+/// A secret put on the clipboard (as clipboard_set_secret), `done` told once whether the host accepted the write:
+/// only reports true when an explicit confirming hook (`clipboard_set_secret_then`) confirms the write; hosts without
+/// confirmation (including `Host::noop()`) report false without modifying the clipboard. On hosts whose clipboard API
+/// lacks OS-enforced expiry or atomic compare-and-clear (Web), `done(true)` confirms the write itself while timed
+/// auto-clear (`clear_ms > 0`) is best-effort via `clipboard_secret_off`.
+pub fn Host::clipboard_set_secret_then(self : Host, s : String, clear_ms : Double, done : (Bool) -> Unit) -> Unit {
+  match self.clipboard_set_secret_then {
+    Some(f) => f(s, clear_ms, done)
+    Option::None => done(false)
   }
 }
 
@@ -1633,9 +1657,24 @@ pub fn clipboard_set_secret(s : String, clear_ms~ : Double) -> Unit {
 }
 
 ///|
-/// The last secret put on the clipboard (clipboard_set_secret) taken off, unless something else was copied since
-/// (the app's or another's: the system says whether the clipboard changed). As the app ends before then, a desktop
-/// host takes it off itself (Windows).
+/// A secret put on the system's clipboard as `clipboard_set_secret`, `done` told once whether the system accepted the
+/// write (false where refused, no clipboard service/pasteboard, or page not allowed to write it). Timed auto-clear
+/// (`clear_ms > 0`) is OS-enforced on iOS, atomic under the OS clipboard lock on Windows, provider-matched on Linux,
+/// identity-checked on macOS (`changeCount`) and Android (`ClipDescription` extras) where check and clear are two
+/// separate OS calls (so an external process writing in the narrow window between check and clear can be cleared),
+/// and best-effort on Web (requires `navigator.clipboard.readText` permission; guards against registered same-page
+/// writes, without atomic compare-and-clear against external apps writing between async `readText` and `writeText`).
+/// An app built on ui takes it through `ui::clipboard_secret_then`, which arms auto-clear only on success and hands
+/// the answer on as a frame of the asking window begins.
+pub fn clipboard_set_secret_then(s : String, clear_ms~ : Double, done : (Bool) -> Unit) -> Unit {
+  current.v.clipboard_set_secret_then(s, clear_ms, done)
+}
+
+///|
+/// The last secret put on the clipboard (clipboard_set_secret) taken off, unless something else was copied before the
+/// host checks ownership (Windows holds OpenClipboard atomically across check and clear; macOS `changeCount` and
+/// Android `ClipDescription` check and clear are separate OS calls without cross-process atomicity; Web `readText` and
+/// `writeText` are separate async calls). As the app ends before then, Windows takes it off itself.
 pub fn clipboard_secret_off() -> Unit {
   (current.v.clipboard_secret_off)()
 }

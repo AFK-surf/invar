@@ -24,6 +24,8 @@ test "web_host populates desktop hostapi::Host platform and slots" {
   debug_assert((h.platform)() == 4, "web platform is 4")
   debug_assert((h.keyboard)() == -1, "browser keyboard is -1")
   debug_assert(!(h.rows_on_pixels)(), "browser rows_on_pixels is false")
+  debug_assert(h.clipboard_set_then is Some(_), "clipboard_set_then must be wired")
+  debug_assert(h.clipboard_set_secret_then is Some(_), "clipboard_set_secret_then must be wired")
 }
 
 test "clipboard_set_then: each write's done told once by web_clipboard_set_done, then let go" {

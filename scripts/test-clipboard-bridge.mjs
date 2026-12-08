@@ -180,4 +180,259 @@ assert.equal(state.lastClipboardText, "B", "Copy B remains intact on clipboard")
 if (prevClipboardItem === undefined) delete globalThis.ClipboardItem;
 else globalThis.ClipboardItem = prevClipboardItem;
 
+// Secret clipboard write & conditional clear (mb_web_clipboard_secret_then / mb_web_clipboard_secret_off).
+delete globalThis.__mbhost.clipboardSetThen;
+delete globalThis.__mbhost.clipboardSecretOff;
+const setSecret = (s, ms, id) => bridge.mb_web_clipboard_secret_then(...put(s), ms, id);
+assert.equal(typeof rt.imports.pion_rt.mb_web_clipboard_secret_then, "function", "secret_then import attached");
+assert.equal(typeof rt.imports.pion_rt.mb_web_clipboard_secret_off, "function", "secret_off import attached");
+let simClip = "prior";
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      writeText: (s) => { simClip = s; return Promise.resolve(); },
+      readText: () => Promise.resolve(simClip),
+    },
+  },
+  configurable: true,
+});
+state.lastClipboardText = "prior";
+setSecret("secret-phrase", 60000, 18);
+await settle();
+assert.deepEqual(done.at(-1), [18, 1], "secret write reports 1");
+assert.equal(simClip, "secret-phrase", "secret written to browser clipboard");
+assert.notEqual(state.lastClipboardText, "secret-phrase", "secret must not leak into state.lastClipboardText");
+bridge.mb_web_clipboard_secret_off();
+await settle();
+assert.equal(simClip, "", "secret_off clears matching secret from clipboard");
+// If user copied something else before secret_off fires, secret_off must NOT overwrite newer clipboard text.
+setSecret("secret-two", 60000, 19);
+await settle();
+simClip = "user-copied-later";
+bridge.mb_web_clipboard_secret_off();
+await settle();
+assert.equal(simClip, "user-copied-later", "secret_off preserves non-matching newer clipboard content");
+
+// Delayed readText() from A's expiry must NOT wipe newer B written while readText() was pending.
+let deliverReadA;
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      writeText: (s) => { simClip = s; return Promise.resolve(); },
+      readText: () => new Promise((resolve) => { deliverReadA = resolve; }),
+    },
+  },
+  configurable: true,
+});
+setSecret("secret-A", 60000, 20);
+await settle();
+bridge.mb_web_clipboard_secret_off();
+set("plain-B", 21);
+await settle();
+assert.equal(simClip, "plain-B");
+deliverReadA("secret-A");
+await settle();
+assert.equal(simClip, "plain-B", "delayed readText from expired A must not wipe newer B");
+
+// Earlier plain write settling AFTER newer secret A must NOT drop secretCopied; refused legacy clipboardSet must NOT drop it either.
+let resolveOldPlain;
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      writeText: (s) => {
+        if (s === "old-plain") return new Promise((r) => { resolveOldPlain = () => { simClip = s; r(); }; });
+        simClip = s;
+        return Promise.resolve();
+      },
+      readText: () => Promise.resolve(simClip),
+    },
+  },
+  configurable: true,
+});
+set("old-plain", 22);
+setSecret("secret-C", 60000, 23);
+await settle();
+resolveOldPlain();
+await settle();
+simClip = "secret-C";
+globalThis.__mbhost.clipboardSet = () => false;
+bridge.mb_web_clipboard_set(...put("refused-legacy"));
+delete globalThis.__mbhost.clipboardSet;
+bridge.mb_web_clipboard_secret_off();
+await settle();
+assert.equal(simClip, "", "stale plain write and refused legacy set must not drop secret-C expiry");
+
+// Transient readText rejection at expiry retains secretCopied so a subsequent retry clears it.
+let allowRead = false;
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      writeText: (s) => { simClip = s; return Promise.resolve(); },
+      readText: () => (allowRead ? Promise.resolve(simClip) : Promise.reject(new Error("NotAllowedError"))),
+    },
+  },
+  configurable: true,
+});
+setSecret("secret-D", 60000, 24);
+await settle();
+bridge.mb_web_clipboard_secret_off();
+await settle();
+assert.equal(simClip, "secret-D", "denied readText leaves secret untouched without blindly clearing");
+allowRead = true;
+bridge.mb_web_clipboard_secret_off();
+await settle();
+assert.equal(simClip, "", "subsequent secret_off clears secret-D once readText succeeds");
+
+// mb_web_cl_set (ui::clipboard_set) during pending readText() from A's expiry must NOT wipe newer B.
+let deliverReadCl;
+let readCalls = 0;
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      writeText: (s) => { simClip = s; return Promise.resolve(); },
+      readText: () => {
+        readCalls++;
+        if (readCalls === 1) return new Promise((resolve) => { deliverReadCl = resolve; });
+        return Promise.resolve(simClip);
+      },
+    },
+  },
+  configurable: true,
+});
+setSecret("secret-E", 60000, 25);
+await settle();
+bridge.mb_web_clipboard_secret_off();
+globalThis.__mbhost.clipSet = (text) => { simClip = text; };
+bridge.mb_web_cl_set(...put("cl-B"), 0n, 0n, ...put(""));
+delete globalThis.__mbhost.clipSet;
+deliverReadCl("secret-E");
+await settle();
+assert.equal(simClip, "cl-B", "mb_web_cl_set during pending readText must not be wiped by expired secret-E");
+
+// A expires while plain B is in-flight, then B is refused -> bridge must retry clearing A automatically.
+let rejectPlainB;
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      writeText: (s) => {
+        if (s === "plain-fail") return new Promise((_, rej) => { rejectPlainB = rej; });
+        simClip = s;
+        return Promise.resolve();
+      },
+      readText: () => Promise.resolve(simClip),
+    },
+  },
+  configurable: true,
+});
+setSecret("secret-F", 60000, 26);
+await settle();
+set("plain-fail", 27);
+bridge.mb_web_clipboard_secret_off();
+await settle();
+assert.equal(simClip, "secret-F", "deferred while plain-fail is in-flight");
+rejectPlainB(new Error("NotAllowedError"));
+await settle();
+assert.equal(simClip, "", "once plain-fail is refused, deferred clear retries and wipes secret-F");
+
+// Void H.clipboardSet returning undefined (swallowing rejection) must not drop secretCopied.
+globalThis.__mbhost.clipboardSet = () => undefined;
+setSecret("secret-G", 60000, 28);
+await settle();
+bridge.mb_web_clipboard_set(...put("ignored-void"));
+delete globalThis.__mbhost.clipboardSet;
+bridge.mb_web_clipboard_secret_off();
+await settle();
+assert.equal(simClip, "", "void H.clipboardSet returning undefined must not drop secret-G clear");
+
+// A's clear writeText("") fails WHILE plain B is in-flight, then B also fails -> A must be retained & cleared on retry.
+let rejectClearH, rejectPlainH;
+let clearAttempts = 0;
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      writeText: (s) => {
+        if (s === "") {
+          clearAttempts++;
+          if (clearAttempts === 1) return new Promise((_, rej) => { rejectClearH = rej; });
+          simClip = "";
+          return Promise.resolve();
+        }
+        if (s === "plain-H") return new Promise((_, rej) => { rejectPlainH = rej; });
+        simClip = s;
+        return Promise.resolve();
+      },
+      readText: () => Promise.resolve(simClip),
+    },
+  },
+  configurable: true,
+});
+setSecret("secret-H", 60000, 29);
+await settle();
+bridge.mb_web_clipboard_secret_off();
+await settle();
+set("plain-H", 30);
+rejectClearH(new Error("clear denied"));
+await settle();
+rejectPlainH(new Error("plain denied"));
+await settle();
+assert.equal(simClip, "", "when both clear and overlapping in-flight plain write fail, secret-H is restored and retried");
+
+// Missing H.clipSet / H.clipboardSet hooks must NOT claim a successful write or drop secretCopied.
+delete globalThis.__mbhost.clipSet;
+delete globalThis.__mbhost.clipboardSet;
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      writeText: (s) => { simClip = s; return Promise.resolve(); },
+      readText: () => Promise.resolve(simClip),
+    },
+  },
+  configurable: true,
+});
+setSecret("secret-I", 60000, 31);
+await settle();
+bridge.mb_web_cl_set(...put("no-hook-cl"), 0n, 0n, ...put(""));
+bridge.mb_web_clipboard_set(...put("no-hook-set"));
+bridge.mb_web_clipboard_secret_off();
+await settle();
+assert.equal(simClip, "", "missing H.clipSet/H.clipboardSet hooks must not drop secret-I clear");
+
+// A's expiry readText() rejects WHILE plain B is in-flight, then B also rejects -> restoring permissions & focus clears A.
+let rejectReadJ, rejectPlainJ;
+let allowReadJ = false;
+const prevWin = globalThis.window;
+const focusWin = new EventTarget();
+globalThis.window = focusWin;
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      writeText: (s) => {
+        if (s === "plain-J") return new Promise((_, rej) => { rejectPlainJ = rej; });
+        simClip = s;
+        return Promise.resolve();
+      },
+      readText: () => {
+        if (!allowReadJ && !rejectReadJ) return new Promise((_, rej) => { rejectReadJ = rej; });
+        return allowReadJ ? Promise.resolve(simClip) : Promise.reject(new Error("read denied"));
+      },
+    },
+  },
+  configurable: true,
+});
+setSecret("secret-J", 60000, 32);
+await settle();
+bridge.mb_web_clipboard_secret_off();
+set("plain-J", 33);
+rejectReadJ(new Error("read denied"));
+await settle();
+rejectPlainJ(new Error("write denied"));
+await settle();
+assert.equal(simClip, "secret-J", "still present while read remains denied");
+allowReadJ = true;
+focusWin.dispatchEvent(new Event("focus"));
+await settle();
+assert.equal(simClip, "", "focus retry clears secret-J after overlapping readText and plain write both rejected");
+if (prevWin === undefined) delete globalThis.window;
+else globalThis.window = prevWin;
+
 console.log("clipboard bridge: ok");

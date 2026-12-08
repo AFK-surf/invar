@@ -831,3 +831,23 @@ test "clipboard_set_html_then: requires explicit confirmation hook, degrades to 
   debug_assert(told.length() == 6 && told[4] && !told[5], "own html_then answers passed on")
   set_host(Host::noop())
 }
+
+test "clipboard_set_secret_then: requires explicit confirmation hook, noop reports false without writing" {
+  let put : Array[(String, Double)] = []
+  let told : Array[Bool] = []
+  let h = Host::noop()
+  h.clipboard_set_secret = fn(s : String, ms : Double) { put.push((s, ms)) }
+  set_host(h)
+  clipboard_set_secret_then("seed", clear_ms=60000.0, fn(ok : Bool) { told.push(ok) })
+  debug_assert(put.is_empty(), "unconfirmed host must not write via fallback")
+  debug_assert(told.length() == 1 && !told[0], "Host::noop / unconfirmed host reports false")
+  h.clipboard_set_secret_then = Some(fn(s : String, ms : Double, done : (Bool) -> Unit) {
+    put.push(("then:" + s, ms))
+    done(s != "refused")
+  })
+  clipboard_set_secret_then("ok", clear_ms=30000.0, fn(ok : Bool) { told.push(ok) })
+  clipboard_set_secret_then("refused", clear_ms=0.0, fn(ok : Bool) { told.push(ok) })
+  debug_assert(put.length() == 2 && put[0] == ("then:ok", 30000.0) && put[1] == ("then:refused", 0.0), "own secret_then used")
+  debug_assert(told.length() == 3 && told[1] && !told[2], "own secret_then answers passed on")
+  set_host(Host::noop())
+}
