@@ -618,23 +618,36 @@ public final class Host {
 
     /**
      * Words on the clipboard, and whether the clipboard service took them (@hostapi.clipboard_set_then): set here, on
-     * the app's thread (one call to the system's service), not posted, so its answer is known. False with no activity
-     * or service yet, or where the system refused them (SecurityException, a dead service).
+     * the app's thread (one call to the system's service), not posted, so its answer is known. Rejects unfocused writes
+     * and tags ClipDescription extras with a process-unique write ID (`PLAIN_WRITE_ID_EXTRA`, distinct from
+     * `SECRET_WRITE_ID_EXTRA` so plain clips are never cleared by secret expiry) and verifies `getPrimaryClipDescription()`
+     * immediately after `setPrimaryClip` so silent AppOps refusals return false.
      */
     static boolean clipboardSetResult(String s) {
         MainActivity a = activity;
         if (a == null || s == null) return false;
+        if (a.getWindow() != null && !a.hasWindowFocus()) return false;
         // (a PNG still being kept from a copy before this one is not put there after it: Device.clipSet)
         Device.noteClipboardWrite();
         try {
             ClipboardManager cm = (ClipboardManager) a.getApplicationContext().getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm == null) return false;
             synchronized (secretLock) {
-                cm.setPrimaryClip(ClipData.newPlainText("text", s));
-                // Do not clear trackedSecrets here: plain clips carry no SECRET_WRITE_ID_EXTRA, so a successful plain
-                // write is already distinguished on expiry while a silently refused plain write leaves secret expiry intact.
+                String writeId = SECRET_PROC_PREFIX + (++secretWriteGen);
+                ClipData clip = ClipData.newPlainText("text", s);
+                android.os.PersistableBundle extras = new android.os.PersistableBundle();
+                extras.putString(PLAIN_WRITE_ID_EXTRA, writeId);
+                clip.getDescription().setExtras(extras);
+                cm.setPrimaryClip(clip);
+                // Do not clear protectedSecretId here: plain clips carry PLAIN_WRITE_ID_EXTRA (not
+                // SECRET_WRITE_ID_EXTRA), so a successful plain write is already distinguished on expiry while a
+                // silently refused plain write leaves secret expiry intact.
+                android.content.ClipDescription checkDesc = cm.getPrimaryClipDescription();
+                if (checkDesc == null) return false;
+                android.os.PersistableBundle descExtras = checkDesc.getExtras();
+                String gotId = descExtras != null ? descExtras.getString(PLAIN_WRITE_ID_EXTRA, null) : null;
+                return writeId.equals(gotId);
             }
-            return true;
         } catch (RuntimeException e) {
             log("clipboard: not set: " + e);
             return false;
@@ -651,6 +664,7 @@ public final class Host {
      *   it clears that clip without storing any historical plaintexts or losing earlier unconfirmed writes.
      */
     static final Object secretLock = new Object();
+    private static final String PLAIN_WRITE_ID_EXTRA = "dev.invar.plain_write_id";
     private static final String SECRET_WRITE_ID_EXTRA = "dev.invar.secret_write_id";
     private static final String SECRET_PROC_PREFIX = java.util.UUID.randomUUID().toString() + ":";
     static String protectedSecretId;
