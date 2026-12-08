@@ -1529,6 +1529,13 @@ public final class NativeViews {
             }
             Host.main.post(() -> {
                 if (b.closed) return;
+                // (one that loads no page at all: the address asked for shown, its refusal said again, never a page
+                // waiting for a load that cannot come)
+                if (b.refused != null) {
+                    b.url = path;
+                    b.failed(b.refused);
+                    return;
+                }
                 b.error = "";
                 // (its WebView not made yet (made once the window has had the focus), or its profile not yet cleared
                 // (Profiles.prepare): the latest address kept for it)
@@ -3199,6 +3206,12 @@ public final class NativeViews {
         boolean loadStopped;
         /** (main thread) An address the app asked for before its WebView was made: loaded in place of `start`. */
         String pending;
+        /**
+         * (main thread) Why it loads no page at all (its partition dropped before it opened, none it may be kept in
+         * here, or its page's process gone with its WebView), null while it may: said again, never cleared, whatever
+         * the app asks of it after (an address, a reload).
+         */
+        String refused;
         volatile String url, title = "", error = "";
         volatile boolean back, forward, loading = true;
         float scale = 1;
@@ -3369,6 +3382,12 @@ public final class NativeViews {
             Host.requestFrame();
         }
 
+        /** It loads no page at all (`why`): said as its error, and again whatever the app asks of it after. */
+        void refuse(String why) {
+            refused = why;
+            failed(why);
+        }
+
         @SuppressLint("SetJavaScriptEnabled")
         @Override
         void make(Context c) {
@@ -3378,7 +3397,7 @@ public final class NativeViews {
             // cookies of a run cleared): made in none, neither the old data's nor the new's)
             if (dropGens.getOrDefault(partition, 0) != boundGen) {
                 Host.log("view " + id + ": browser refused: its partition was dropped before it opened");
-                failed("its partition was dropped before it opened");
+                refuse("its partition was dropped before it opened");
                 return;
             }
             BrowserProfiles.Where where = Profiles.where(partition);
@@ -3386,7 +3405,7 @@ public final class NativeViews {
             if (where == BrowserProfiles.Where.APP_STORE) defaultOpened = true;
             if (where == BrowserProfiles.Where.REFUSED) {
                 Host.log("view " + id + ": browser refused: this system's WebView cannot keep a partition apart");
-                failed("this system's WebView cannot keep the browser's data apart from the app's other web views");
+                refuse("this system's WebView cannot keep the browser's data apart from the app's other web views");
                 return;
             }
             web = new WebView(c);
@@ -3397,7 +3416,7 @@ public final class NativeViews {
                 if (profile == null) {
                     web.destroy();
                     web = null;
-                    failed("this system's WebView cannot keep the browser's data apart from the app's other web views");
+                    refuse("this system's WebView cannot keep the browser's data apart from the app's other web views");
                     return;
                 }
             }
@@ -3512,7 +3531,10 @@ public final class NativeViews {
                 @Override
                 public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
                     // (its page's process gone: said, not a blank page; this WebView is done for, the app closes it)
-                    failed("the page's process ended");
+                    // (its own WebView's, for good: a reload or an address asked of it after says this again,
+                    // never a load that cannot come)
+                    if (web == view) refuse("the page's process ended");
+                    else failed("the page's process ended");
                     if (web == view) {
                         clip.removeView(view);
                         web = null;
@@ -3528,7 +3550,7 @@ public final class NativeViews {
                 if (closed || web != w) return;
                 // (its partition dropped while its profile was being cleared: nothing loaded in it)
                 if (dropGens.getOrDefault(partition, 0) != boundGen) {
-                    failed("its partition was dropped before it opened");
+                    refuse("its partition was dropped before it opened");
                     return;
                 }
                 loadable = true;
@@ -3543,7 +3565,7 @@ public final class NativeViews {
             if (profile != null) {
                 Profiles.prepare(profile, w, load, () -> {
                     if (!closed && web == w)
-                        failed("this system's WebView cannot keep the browser's data apart from the app's other web views");
+                        refuse("this system's WebView cannot keep the browser's data apart from the app's other web views");
                 });
             } else {
                 load.run();
@@ -3578,6 +3600,20 @@ public final class NativeViews {
                 cancelGrab();
                 return;
             }
+            // (one that loads no page at all: a reload says its refusal again, nothing else done)
+            if (refused != null) {
+                if (op == 7) failed(refused);
+                return;
+            }
+            // (a reload before its first load could begin (its WebView not made, or its profile being cleared): its
+            // stop let go of, its first load begun as soon as it can be)
+            if (op == 7 && (web == null || !loadable)) {
+                loadStopped = false;
+                error = "";
+                loading = true;
+                Host.requestFrame();
+                return;
+            }
             // (its load stopped: what came of it stays; one not begun yet (its WebView not made, or its profile being
             // cleared), never begun)
             if (op == 12 && (web == null || !loadable)) {
@@ -3590,7 +3626,13 @@ public final class NativeViews {
             switch (op) {
                 case 5: if (web.canGoBack()) web.goBack(); break;
                 case 6: if (web.canGoForward()) web.goForward(); break;
-                case 7: error = ""; web.reload(); break;
+                case 7:
+                    error = "";
+                    // (no page in it yet, its first load stopped before it began: the address last asked for loaded,
+                    // as a WebView's reload of no page loads nothing)
+                    if (web.getUrl() == null && addressOk(url)) web.loadUrl(url);
+                    else web.reload();
+                    break;
                 case 12:
                     web.stopLoading();
                     moved(web, false);
