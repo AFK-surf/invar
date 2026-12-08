@@ -1000,3 +1000,78 @@ test "lg_surface_card_nested_containers_do_not_inherit_negative_bleed" {
   t2.dispose()
   set_dark(None)
 }
+
+test "code_block_default_copy_clipboard_safety_and_dynamic_reset" {
+  let code_sig = signals::signal("")
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding(view::Live::Is((16.0, 16.0, 16.0, 16.0))).gap(view::Live::Is(12.0)) |> ignore
+      <CodeBlock in={root} code_by={fn() { code_sig.get() }} lang="text" /> |> ignore
+      <CodeBlock in={root} code="no-copy-block" lang="text" show_copy={false} /> |> ignore
+    },
+    w=480.0,
+    h=320.0,
+    scale=2.0,
+  )
+  t.draw()
+
+  // 1. show_copy=false renders no second Copy button (only the first CodeBlock has one).
+  let first_copy = t.find("Copy")
+  let last_copy = t.find_last("Copy")
+  if first_copy is None || first_copy != last_copy {
+    abort("expected exactly 1 Copy button (show_copy=false hides second)")
+  }
+  let (cx, cy) = match first_copy {
+    Some(p) => p
+    None => abort("missing Copy button")
+  }
+
+  // 2. Empty code_by ("") must not clobber existing clipboard or transition to "Copied".
+  ui::clipboard_set("existing-clip")
+  t.tap(cx, cy)
+  t.draw()
+  if t.clipboard() != "existing-clip" || t.clipboard_writes() != 0 {
+    abort("empty CodeBlock copy must be a no-op (clip=\{t.clipboard()}, writes=\{t.clipboard_writes()})")
+  }
+  if t.find("Copied") is Some(_) {
+    abort("empty CodeBlock copy must not display Copied")
+  }
+
+  // 3. Refused clipboard write must NOT display fake "Copied" or overwrite clipboard.
+  code_sig.set("https://example.com/auth/1")
+  t.draw()
+  t.clipboard_refuses(true)
+  t.tap(cx, cy)
+  t.draw()
+  if t.clipboard_writes() != 1 || t.clipboard() != "existing-clip" {
+    abort("refused CodeBlock copy must keep existing clipboard")
+  }
+  if t.find("Copied") is Some(_) {
+    abort("refused CodeBlock copy must NOT show fake Copied")
+  }
+
+  // 4. Allowed default copy writes code_by() to clipboard and transitions to "Copied".
+  t.clipboard_refuses(false)
+  t.tap(cx, cy)
+  t.draw()
+  if t.clipboard() != "https://example.com/auth/1" {
+    abort("default CodeBlock copy must write code_by() to clipboard, got \{t.clipboard()}")
+  }
+  if t.find("Copied") is None {
+    abort("allowed CodeBlock copy must display Copied")
+  }
+
+  // 5. Dynamic code_by change resets "Copied" -> "Copy", and returning to old text stays "Copy".
+  code_sig.set("https://example.com/auth/2")
+  t.draw()
+  if t.find("Copied") is Some(_) || t.find("Copy") is None {
+    abort("dynamic code_by change must reset Copied back to Copy")
+  }
+  code_sig.set("https://example.com/auth/1")
+  t.draw()
+  if t.find("Copied") is Some(_) || t.find("Copy") is None {
+    abort("returning code_by to previous string must remain Copy, not stale Copied")
+  }
+
+  t.dispose()
+}

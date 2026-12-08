@@ -223,6 +223,8 @@ pub struct DocSurface {
   priv mut marked_rev : Int
   priv mut marked_block : String
   priv mut app_edit_rev : Int
+  priv mut cut_token : Int
+  priv mut paste_rev : Option[Int]
   priv mut retell : Bool
   priv mut let_go : Bool
   priv mut marked : String
@@ -426,6 +428,8 @@ pub fn DocSurface::new(model : DocModel) -> DocSurface {
     marked_rev: 0,
     marked_block: "",
     app_edit_rev: 0,
+    cut_token: 0,
+    paste_rev: Option::None,
     retell: false,
     let_go: false,
     marked: "",
@@ -546,6 +550,8 @@ fn DocSurface::bump_marked(self : DocSurface) -> Unit {
 /// new place (the remembered `pref_x` column is dropped).
 pub fn DocSurface::model_changed(self : DocSurface) -> Unit {
   self.app_edit_rev = self.app_edit_rev + 1
+  self.cut_token = self.cut_token + 1
+  self.paste_rev = Option::None
   self.retell = true
   // (the caret the app put somewhere (an undo, a jump): Up/Down go from where it is now, not a column kept from before)
   self.pref_x = -1.0
@@ -1119,6 +1125,8 @@ pub fn doc_surface(
 ///|
 fn doc_surface_gone(id : view::NodeId, ds : DocSurface) -> Unit {
   doc_surface_ask_drop(id)
+  ds.cut_token = ds.cut_token + 1
+  ds.paste_rev = Option::None
   let had_finger_read = ds.touch_word_drag || ds.handle_drag != 0
   (ds.touch_hold_off)()
   ds.touch_hold_off = fn() { }
@@ -2102,6 +2110,8 @@ fn doc_surface_focus_came(c : Ctx) -> Unit {
 ///|
 fn doc_surface_focus_went(was : Int) -> Unit {
   guard doc_surface_for_said(was) is Some(ds) else { return }
+  ds.cut_token = ds.cut_token + 1
+  ds.paste_rev = Option::None
   if utf16::len(ds.marked) > 0 {
     let m = ds.marked
     ds.marked = ""
@@ -3116,18 +3126,57 @@ fn doc_surface_copy(ds : DocSurface) -> Bool {
 }
 
 ///|
-fn doc_surface_cut(ds : DocSurface) -> Bool {
-  if !doc_surface_copy(ds) {
-    return false
+fn doc_surface_start_paste(ds : DocSurface, said : Int) -> Unit {
+  match clipboard_read() {
+    Some(r) => {
+      ds.paste_rev = Some(ds.app_edit_rev)
+      desk.pasting = Some((said, r))
+    }
+    Option::None => ()
   }
-  if !(ds.read_only)() {
+}
+
+///|
+fn doc_surface_cut(ds : DocSurface) -> Bool {
+  guard (ds.model.selection)() is Some(sel) && !sel.is_collapsed() else { return false }
+  let (plain, html) = doc_surface_serialize_selection(ds, sel)
+  if (ds.read_only)() {
+    if html != "" {
+      h_clipboard_set_html(plain, html)
+    } else {
+      h_clipboard_set(plain)
+    }
+    return true
+  }
+  ds.cut_token = ds.cut_token + 1
+  let token = ds.cut_token
+  let rev = ds.app_edit_rev
+  let mount_node = ds.surface_node
+  clipboard_set_then(plain, fn(ok : Bool) {
+    if !ok {
+      return
+    }
+    if ds.cut_token != token || ds.app_edit_rev != rev || ds.surface_node != mount_node || ds.surface_node is Option::None {
+      return
+    }
+    if (ds.read_only)() {
+      return
+    }
+    if (ds.model.selection)() != Some(sel) {
+      return
+    }
+    if html != "" {
+      h_clipboard_set_html(plain, html)
+    }
     ds.touch_sel_handles = false
     ds.touch_caret_handle = false
     ds.touch_menu = false
     (ds.model.on_delete)(DocDelete::Selection)
     ds.app_edit_rev = ds.app_edit_rev + 1
+    ds.cut_token = ds.cut_token + 1
+    ds.paste_rev = Option::None
     ds.redraw()
-  }
+  })
   true
 }
 
@@ -3268,10 +3317,7 @@ fn doc_surface_edit_now(said : Int, what : Int) -> Bool {
     ds.touch_sel_handles = false
     ds.touch_caret_handle = false
     if !(ds.read_only)() {
-      match clipboard_read() {
-        Some(r) => desk.pasting = Some((said, r))
-        Option::None => ()
-      }
+      doc_surface_start_paste(ds, said)
     }
     ds.redraw()
     true
@@ -3283,6 +3329,15 @@ fn doc_surface_edit_now(said : Int, what : Int) -> Bool {
 ///|
 fn doc_surface_apply_clipboard(said : Int, got : Clipboard) -> Bool {
   guard doc_surface_for_said(said) is Some(ds) else { return false }
+  let valid = match ds.paste_rev {
+    Some(rev) => rev == ds.app_edit_rev
+    Option::None => false
+  }
+  ds.paste_rev = Option::None
+  if !valid {
+    return true
+  }
+  ds.cut_token = ds.cut_token + 1
   ds.touch_menu = false
   ds.touch_sel_handles = false
   ds.touch_caret_handle = false
@@ -3539,10 +3594,7 @@ fn doc_surface_key(c : Ctx, ds : DocSurface, code : Int, mods : Int) -> Bool {
     if !ro {
       let said = doc_surface_said_of(ds)
       if said != 0 {
-        match clipboard_read() {
-          Some(r) => desk.pasting = Some((said, r))
-          Option::None => ()
-        }
+        doc_surface_start_paste(ds, said)
       }
     }
     return true
@@ -3854,6 +3906,7 @@ fn doc_surface_text(c : Ctx, ds : DocSurface, kind : Int, s : String, a : Int, b
       } else {
         (ds.model.on_insert)(s)
       }
+      ds.cut_token = ds.cut_token + 1
       ds.redraw()
     }
     return true

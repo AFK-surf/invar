@@ -827,19 +827,23 @@ fn code_block_visual_runs(
 /// Visually trims at most one trailing newline (`trim_trailing_newline=true`) and expands `\t` to column-aligned
 /// spaces (`tab_size=4`, pass `<= 0` to keep raw `\t`; columns advance by Unicode scalar count rather than East Asian
 /// display width or grapheme clusters) without mutating `code()` or `on_copy`.
+/// When `on_copy` is omitted (`None`) and `show_copy` is `true`, clicking Copy writes `code()` to the system clipboard
+/// via `ui::clipboard_set_then` (skipping empty text) and only transitions to `"Copied"` after the host confirms the
+/// write while the block is still mounted with the same text; dynamic changes to `code()` automatically reset `"Copied"`
+/// back to `"Copy"`.
 pub fn surface_code_block_node(
   parent : view::View,
   code : () -> String,
   lang~ : () -> String = fn() { "" },
   runs? : () -> Array[text::Run],
   on_copy? : () -> Unit,
+  show_copy~ : Bool = true,
   max_height? : Double,
   radius~ : Double = r_block,
   trim_trailing_newline~ : Bool = true,
   tab_size~ : Int = 4,
   loc~ : String = "",
 ) -> view::View {
-  let copied = signals::signal(false)
   parent.box(loc=loc, fn(block : view::View) -> Unit {
     block
     .min_width(view::Live::Is(Some(0.0)))
@@ -874,54 +878,80 @@ pub fn surface_code_block_node(
         .ink(view::Live::By(fn() { surface_in(lbl).ink_secondary }))
       })
       // (a control: a capsule, half its 24pt height)
-      let copy_r = 12.0
-      let _ = headless::button(
-        hdr,
-        fn() { if copied.get() { "Copied" } else { "Copy" } },
-        fn(_e) -> Unit {
-          copied.set(true)
-          match on_copy {
-            Some(cb) => cb()
-            None => ()
+      if show_copy {
+        let copied_text : signals::Signal[Option[String]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+        let alive = signals::ref_new(true)
+        let _ = block.reacts(at_start=false, code, fn(_cur : String) -> Unit {
+          copied_text.set(Option::None)
+        })
+        let _ = block.owns(fn() { alive.v = false })
+        let is_copied = fn() -> Bool {
+          match copied_text.get() {
+            Some(t) => t == code()
+            None => false
           }
-        },
-        loc=loc,
-        fn(b : view::View, btn : headless::Button) -> Unit {
-          let hover_t = motion::hover_fade(b, fn() { btn.hovered() })
-          let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
-          b
-          .row(view::Live::Is(true))
-          .lines_up(view::Live::Is(Some(view::Along::Middle)))
-          .lies_along(view::Live::Is(view::Lies::Middle))
-          .height(view::Live::Is(Some(36.0)))
-          .shrink(view::Live::Is(0.0))
-          let _ = b.box(fn(pill : view::View) -> Unit {
-            pill
+        }
+        let copy_r = 12.0
+        let _ = headless::button(
+          hdr,
+          fn() { if is_copied() { "Copied" } else { "Copy" } },
+          fn(_e) -> Unit {
+            let text = signals::untracked(code)
+            match on_copy {
+              Some(cb) => {
+                cb()
+                copied_text.set(Some(text))
+              }
+              None => {
+                if text == "" {
+                  return
+                }
+                ui::clipboard_set_then(text, fn(ok : Bool) {
+                  if ok && alive.v && signals::untracked(code) == text {
+                    copied_text.set(Some(text))
+                  }
+                })
+              }
+            }
+          },
+          loc=loc,
+          fn(b : view::View, btn : headless::Button) -> Unit {
+            let hover_t = motion::hover_fade(b, fn() { btn.hovered() })
+            let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
+            b
             .row(view::Live::Is(true))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .lies_along(view::Live::Is(view::Lies::Middle))
-            .height(view::Live::Is(Some(24.0)))
-            .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
-            .radius(view::Live::Is(copy_r))
-            .ground(view::Live::By(fn() {
-              let h = hover_t()
-              let p = press_t()
-              let s = surface_in(pill)
-              let with_h = if h > 0.001 { alpha(s.row_hover, h) } else { clear }
-              if p > 0.001 { over(with_h, alpha(s.row_selected, p)) } else { with_h }
-            }))
-            lg_focus_ring(pill, fn() { btn.focus_shown() })
-            let _ = pill.box(fn(w : view::View) -> Unit {
-              let _ = w
-              .words(
-                view::Live::By(fn() { if copied.get() { "Copied" } else { "Copy" } }),
-                look=words_at(12.0, weight=500),
-              )
-              .ink(view::Live::By(fn() { surface_in(w).ink_secondary }))
+            .height(view::Live::Is(Some(36.0)))
+            .shrink(view::Live::Is(0.0))
+            let _ = b.box(fn(pill : view::View) -> Unit {
+              pill
+              .row(view::Live::Is(true))
+              .lines_up(view::Live::Is(Some(view::Along::Middle)))
+              .lies_along(view::Live::Is(view::Lies::Middle))
+              .height(view::Live::Is(Some(24.0)))
+              .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+              .radius(view::Live::Is(copy_r))
+              .ground(view::Live::By(fn() {
+                let h = hover_t()
+                let p = press_t()
+                let s = surface_in(pill)
+                let with_h = if h > 0.001 { alpha(s.row_hover, h) } else { clear }
+                if p > 0.001 { over(with_h, alpha(s.row_selected, p)) } else { with_h }
+              }))
+              lg_focus_ring(pill, fn() { btn.focus_shown() })
+              let _ = pill.box(fn(w : view::View) -> Unit {
+                let _ = w
+                .words(
+                  view::Live::By(fn() { if is_copied() { "Copied" } else { "Copy" } }),
+                  look=words_at(12.0, weight=500),
+                )
+                .ink(view::Live::By(fn() { surface_in(w).ink_secondary }))
+              })
             })
-          })
-        },
-      )
+          },
+        )
+      }
     })
 
     // 0.5pt hairline divider between header and code viewport
