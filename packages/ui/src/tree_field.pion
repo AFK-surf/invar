@@ -1578,6 +1578,20 @@ fn tree_field_asked(id : view::NodeId, action : view::Action) -> Bool {
 }
 
 ///|
+/// Replaces the active pending clipboard read (`desk.pasting`), retaining any superseded still-pending read in
+/// `desk.stale_pasting` so its host handle and `outside_clip` ticket are drained and released when it completes.
+fn desk_start_pasting(said : Int, r : ClipboardRead) -> Unit {
+  match desk.pasting {
+    Some((_, prev)) =>
+      if prev.got() is Option::None {
+        desk.stale_pasting.push(prev)
+      }
+    Option::None => ()
+  }
+  desk.pasting = Some((said, r))
+}
+
+///|
 /// ⌘V's words read from the clipboard for a field of the tree's (key_in: desk.pasting, its node's said id), taken as
 /// they come (ClipboardRead::got: the host's answer told, a Tester's by the frame), once: in place of what is picked, as
 /// a paste, before the frame they come with is laid out (its height, what comes after it, where its caret is told all
@@ -1585,6 +1599,18 @@ fn tree_field_asked(id : view::NodeId, action : view::Action) -> Bool {
 /// that input's moment (the frame's, or the host's answer's), what its caret blinks from.
 fn tree_fields_pasting(now : Double) -> Unit {
   let check_here = fn() {
+    if !desk.stale_pasting.is_empty() {
+      let keep : Array[ClipboardRead] = []
+      for stale in desk.stale_pasting {
+        if stale.got() is Option::None {
+          keep.push(stale)
+        }
+      }
+      desk.stale_pasting.clear()
+      for stale in keep {
+        desk.stale_pasting.push(stale)
+      }
+    }
     guard desk.pasting is Some((pid, r)) else { return }
     match r.got() {
       Some(got) => {

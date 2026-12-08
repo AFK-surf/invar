@@ -1542,6 +1542,47 @@ export function attachHostBridge(rt, perfHooks = {}) {
         if (exp && exp.web_clipboard_set_done) exp.web_clipboard_set_done(id | 0, ok ? 1 : 0);
       });
     },
+    mb_web_clipboard_set_html_then(textPtr, textLen, htmlPtr, htmlLen, id) {
+      const H = host();
+      const text = rt.readUtf8(textPtr, textLen);
+      const html = rt.readUtf8(htmlPtr, htmlLen);
+      const hasText = text.length > 0;
+      const hasHtml = html.length > 0;
+      let p;
+      try {
+        if (!hasText && !hasHtml) {
+          p = Promise.resolve(false);
+        } else if (H && H.clipboardSetHtmlThen) {
+          p = Promise.resolve(H.clipboardSetHtmlThen(text, html));
+        } else {
+          const nav = typeof navigator !== "undefined" ? navigator : null;
+          const cl = nav && nav.clipboard ? nav.clipboard : null;
+          if (!cl) {
+            p = Promise.resolve(false);
+          } else if (hasHtml && cl.write && typeof ClipboardItem !== "undefined") {
+            const items = { "text/html": new Blob([html], { type: "text/html" }) };
+            if (hasText) items["text/plain"] = new Blob([text], { type: "text/plain" });
+            p = Promise.resolve(cl.write([new ClipboardItem(items)])).then(
+              () => true,
+              () => (hasText && cl.writeText ? Promise.resolve(cl.writeText(text)).then(() => true, () => false) : false)
+            );
+          } else if (hasText && cl.writeText) {
+            p = Promise.resolve(cl.writeText(text)).then(() => true, () => false);
+          } else {
+            p = Promise.resolve(false);
+          }
+        }
+      } catch (e) {
+        p = Promise.resolve(false);
+      }
+      p.then((ok) => !!ok, () => false).then((ok) => {
+        if (ok && hasText) state.lastClipboardText = text;
+        if ((id | 0) !== 0) {
+          const exp = rt.getExports();
+          if (exp && exp.web_clipboard_set_done) exp.web_clipboard_set_done(id | 0, ok ? 1 : 0);
+        }
+      });
+    },
     mb_web_cl_read() {
       const H = host();
       return H && H.clipRead ? (H.clipRead() | 0) : 0;

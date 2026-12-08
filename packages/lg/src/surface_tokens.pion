@@ -879,17 +879,20 @@ pub fn surface_code_block_node(
       })
       // (a control: a capsule, half its 24pt height)
       if show_copy {
-        let copied_text : signals::Signal[Option[String]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+        let copied_gen : signals::Signal[Int] = signals::signal(0)
+        let copy_gen : signals::Ref[Int] = signals::ref_new(0)
         let alive = signals::ref_new(true)
         let _ = block.reacts(at_start=false, code, fn(_cur : String) -> Unit {
-          copied_text.set(Option::None)
+          copy_gen.v = copy_gen.v + 1
+          copied_gen.set(0)
         })
-        let _ = block.owns(fn() { alive.v = false })
+        let _ = block.owns(fn() {
+          alive.v = false
+          copy_gen.v = copy_gen.v + 1
+        })
         let is_copied = fn() -> Bool {
-          match copied_text.get() {
-            Some(t) => t == code()
-            None => false
-          }
+          let g = copied_gen.get()
+          g != 0 && g == copy_gen.v
         }
         let copy_r = 12.0
         let _ = headless::button(
@@ -897,18 +900,28 @@ pub fn surface_code_block_node(
           fn() { if is_copied() { "Copied" } else { "Copy" } },
           fn(_e) -> Unit {
             let text = signals::untracked(code)
+            copy_gen.v = copy_gen.v + 1
+            let g = copy_gen.v
             match on_copy {
               Some(cb) => {
                 cb()
-                copied_text.set(Some(text))
+                if alive.v && copy_gen.v == g {
+                  copied_gen.set(g)
+                }
               }
               None => {
+                copied_gen.set(0)
                 if text == "" {
                   return
                 }
                 ui::clipboard_set_then(text, fn(ok : Bool) {
-                  if ok && alive.v && signals::untracked(code) == text {
-                    copied_text.set(Some(text))
+                  if !alive.v || copy_gen.v != g {
+                    return
+                  }
+                  if ok && signals::untracked(code) == text {
+                    copied_gen.set(g)
+                  } else {
+                    copied_gen.set(0)
                   }
                 })
               }

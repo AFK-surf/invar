@@ -103,4 +103,44 @@ set("no export", 10);
 await settle();
 assert.equal(done.length, 9);
 
+// Atomic HTML + plain write (mb_web_clipboard_set_html_then).
+rt.getExports = () => ({ web_clipboard_set_done: (id, ok) => done.push([id, ok]) });
+delete globalThis.__mbhost.clipboardSetHtmlThen;
+const setHtml = (text, html, id) => bridge.mb_web_clipboard_set_html_then(...put(text), ...put(html), id);
+assert.equal(typeof rt.imports.pion_rt.mb_web_clipboard_set_html_then, "function", "html import attached");
+
+// Empty plain + empty HTML: immediately false without touching clipboard.
+const htmlCalls = [];
+setClipboard((s) => { htmlCalls.push(["writeText", s]); return Promise.resolve(); });
+setHtml("", "", 11);
+await settle();
+assert.deepEqual(done.at(-1), [11, 0], "empty html write returns false");
+assert.deepEqual(htmlCalls, [], "empty html write does not call clipboard");
+
+// HTML-only without ClipboardItem: false without writing empty text.
+setHtml("", "<p>only</p>", 12);
+await settle();
+assert.deepEqual(done.at(-1), [12, 0], "html-only without ClipboardItem returns false");
+assert.deepEqual(htmlCalls, [], "html-only without ClipboardItem does not write empty string");
+
+// Plain + HTML without ClipboardItem falls back to writeText(plain).
+setHtml("Alpha", "<p>Alpha</p>", 13);
+await settle();
+assert.deepEqual(done.at(-1), [13, 1], "plain+html falls back to writeText");
+assert.deepEqual(htmlCalls, [["writeText", "Alpha"]]);
+assert.equal(state.lastClipboardText, "Alpha");
+
+// Host's own clipboardSetHtmlThen is invoked synchronously and controls result.
+const hostHtmlCalls = [];
+globalThis.__mbhost.clipboardSetHtmlThen = (t, h) => {
+  hostHtmlCalls.push([t, h]);
+  return Promise.resolve(h.includes("ok"));
+};
+setHtml("Beta", "<p>ok</p>", 14);
+setHtml("Gamma", "<p>no</p>", 15);
+assert.deepEqual(hostHtmlCalls, [["Beta", "<p>ok</p>"], ["Gamma", "<p>no</p>"]], "host html write begun synchronously");
+await settle();
+assert.deepEqual(done.slice(-2), [[14, 1], [15, 0]]);
+assert.equal(state.lastClipboardText, "Beta", "refused html write preserves lastClipboardText");
+
 console.log("clipboard bridge: ok");

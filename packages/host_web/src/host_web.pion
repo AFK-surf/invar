@@ -234,6 +234,7 @@ extern "C" fn mb_web_text_menu(shown : Int, x : Double, y : Double, w : Double, 
 extern "C" fn mb_web_text_menu_own(words : Ptr, words_len : Int64) -> Unit = "mb_web_text_menu_own"
 extern "C" fn mb_web_clipboard_set(s : Ptr, s_len : Int64) -> Unit = "mb_web_clipboard_set"
 extern "C" fn mb_web_clipboard_set_then(s : Ptr, s_len : Int64, id : Int) -> Unit = "mb_web_clipboard_set_then"
+extern "C" fn mb_web_clipboard_set_html_then(text : Ptr, text_len : Int64, html : Ptr, html_len : Int64, id : Int) -> Unit = "mb_web_clipboard_set_html_then"
 extern "C" fn mb_web_log(s : Ptr, s_len : Int64) -> Unit = "mb_web_log"
 extern "C" fn mb_web_bench_mode() -> Int = "mb_web_bench_mode"
 extern "C" fn mb_web_exit(code : Int) -> Unit = "mb_web_exit"
@@ -644,6 +645,12 @@ pub fn web_host() -> hostapi::Host {
   }
   h.clipboard_set_then = Some(fn(s : String, done : (Bool) -> Unit) -> Unit {
     mb_web_clipboard_set_then(str_data_ptr(s), s.length().to_int64(), clip_set_wait(done))
+  })
+  h.clipboard_set_html = Some(fn(text : String, html : String) -> Unit {
+    mb_web_clipboard_set_html_then(str_data_ptr(text), text.length().to_int64(), str_data_ptr(html), html.length().to_int64(), 0)
+  })
+  h.clipboard_set_html_then = Some(fn(text : String, html : String, done : (Bool) -> Unit) -> Unit {
+    mb_web_clipboard_set_html_then(str_data_ptr(text), text.length().to_int64(), str_data_ptr(html), html.length().to_int64(), clip_set_wait(done))
   })
   h.clipboard_set_secret = fn(s : String, _clear_ms : Double) -> Unit {
     mb_web_clipboard_set(str_data_ptr(s), s.length().to_int64())

@@ -11317,11 +11317,37 @@ void main() {
       return Promise.resolve(false);
     }
   };
+  // words and HTML on the clipboard in one atomic write (@hostapi.clipboard_set_html_then): false when both are empty,
+  // no Clipboard API, write refused, or HTML-only without ClipboardItem support
+  H.clipboardSetHtmlThen = (text, html) => {
+    const hasText = typeof text === 'string' && text.length > 0;
+    const hasHtml = typeof html === 'string' && html.length > 0;
+    if (!hasText && !hasHtml) return Promise.resolve(false);
+    const cl = navigator.clipboard;
+    if (!cl) return Promise.resolve(false);
+    try {
+      if (hasHtml && cl.write && typeof ClipboardItem !== 'undefined') {
+        const items = { 'text/html': new Blob([html], { type: 'text/html' }) };
+        if (hasText) items['text/plain'] = new Blob([text], { type: 'text/plain' });
+        return cl.write([new ClipboardItem(items)]).then(
+          () => true,
+          () => (hasText && cl.writeText ? cl.writeText(text).then(() => true, () => false) : false)
+        );
+      }
+      if (hasText && cl.writeText) {
+        return cl.writeText(text).then(() => true, () => false);
+      }
+      return Promise.resolve(false);
+    } catch (e) {
+      return Promise.resolve(false);
+    }
+  };
   // The floating text menu over words picked by a finger (@hostapi.text_menu: a field's, or the page's words a finger
   // held, as Android's ActionMode and iOS's edit menu): a small bar of the page's own over the rectangle given (under
   // it where there is no room over it), offering what `can` says (1 cut, 2 copy, 4 paste, 8 select all), each done as
-  // the native hosts' menus do (the field's keys 14, 13, 12; the clipboard's words put in as typed), in the
-  // browser's language; put away when not shown, and as one of it is pressed.
+  // the native hosts' menus do (the field's keys 14, 13, 12 and ⌘V / Ctrl+V for paste, so async clipboard reads stay
+  // bound to the field/document version that initiated them), in the browser's language; put away when not shown, and
+  // as one of it is pressed.
   let menuEl = null;
   // the words of the app's own items, a line each in their order (@hostapi.text_menu_own), offered where `can` says 64,
   // after the others; the k-th chosen, the key 60 + k (8 at most)
@@ -11346,7 +11372,7 @@ void main() {
     const items = [
       [1, zh ? '剪切' : 'Cut', () => cb.key(14, 0)],
       [2, zh ? '复制' : 'Copy', () => cb.key(13, 0)],
-      [4, zh ? '粘贴' : 'Paste', () => navigator.clipboard?.readText().then((t) => { if (t) { cb.text(0, t, 0, 0); H.requestFrame(); } }).catch(() => {})],
+      [4, zh ? '粘贴' : 'Paste', () => cb.key(1000 + 'v'.charCodeAt(0), keysCmd())],
       [8, zh ? '全选' : 'Select all', () => cb.key(12, 0)],
       ...menuOwn.map((label, k) => [64, label, () => cb.key(60 + k, 0)]),
     ];
@@ -12909,7 +12935,7 @@ void main() {
   // what the browser's last paste had of files, for the app's read of the clipboard it set off (setupInput's `pasted`)
   let pasteHeld = null;
   // the command key of the system the page is on, as the app's ⌘V is said (@hostapi.keys_platform: ⌘ on Apple's)
-  const keysCmd = () => (/mac|iphone|ipad|ipod/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '') ? 8 : 2);
+  const keysCmd = () => (/mac|iphone|ipad|ipod|ios/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '') ? 8 : 2);
   async function asPng(blob) {
     if (blob.type === 'image/png') return blob.size <= PNG_MAX ? [1, new Uint8Array(await blob.arrayBuffer())] : [2, null];
     if (blob.size > SOURCE_MAX) return [2, null];

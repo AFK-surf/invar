@@ -2800,7 +2800,7 @@ fn key_in(code : Int, mods : Int) -> Unit {
   // the field focused (Ctx::editor: them where it takes files, its words where it does not)
   if code == key_of_char('v') && (mods & (mod_cmd | mod_ctrl)) != 0 && c.editors.contains(focus) {
     match clipboard_read() {
-      Some(r) => desk.pasting = Some((focus, r))
+      Some(r) => desk_start_pasting(focus, r)
       Option::None => ()
     }
   }

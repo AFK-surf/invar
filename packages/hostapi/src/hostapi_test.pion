@@ -800,3 +800,27 @@ test "clipboard_set_then: a host's own answer, else clipboard_set and true" {
   debug_assert(put.length() == 4 && put[3] == "old", "clipboard_set unchanged")
   set_host(Host::noop())
 }
+
+test "clipboard_set_html_then: own hook, plain fallback, and false for HTML-only without HTML hook" {
+  let put : Array[String] = []
+  let told : Array[Bool] = []
+  let h = Host::noop()
+  h.clipboard_set = fn(s : String) { put.push("plain:" + s) }
+  set_host(h)
+  // Plain-only host: HTML-only write is refused without clobbering clipboard.
+  clipboard_set_html_then("", "<p>only</p>", fn(ok : Bool) { told.push(ok) })
+  debug_assert(put.is_empty() && told.length() == 1 && !told[0], "HTML-only must report false on plain-only host")
+  // Plain+HTML on plain-only host falls back to clipboard_set_then(text).
+  clipboard_set_html_then("hi", "<p>hi</p>", fn(ok : Bool) { told.push(ok) })
+  debug_assert(put.length() == 1 && put[0] == "plain:hi" && told.length() == 2 && told[1], "plain fallback")
+  // Host with its own clipboard_set_html_then uses it directly.
+  h.clipboard_set_html_then = Some(fn(t : String, html : String, done : (Bool) -> Unit) {
+    put.push("html_then:" + t + "|" + html)
+    done(t != "refused")
+  })
+  clipboard_set_html_then("ok", "<b>ok</b>", fn(ok : Bool) { told.push(ok) })
+  clipboard_set_html_then("refused", "<b>no</b>", fn(ok : Bool) { told.push(ok) })
+  debug_assert(put.length() == 3 && put[1] == "html_then:ok|<b>ok</b>" && put[2] == "html_then:refused|<b>no</b>", "own html_then hook used")
+  debug_assert(told.length() == 4 && told[2] && !told[3], "own html_then answers passed on")
+  set_host(Host::noop())
+}

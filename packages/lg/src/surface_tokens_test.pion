@@ -1,6 +1,7 @@
 // Unit tests for Apple Two-Layer Content Surface tokens, zero-glass default containers,
 // `surface_code_block_node` horizontal scrolling (640pt & 320pt), JSX wrappers, and `audit_glass` / `assert_apple_ui`.
 
+import "hostapi"
 import "signals"
 import "text"
 import "ui"
@@ -1073,5 +1074,72 @@ test "code_block_default_copy_clipboard_safety_and_dynamic_reset" {
     abort("returning code_by to previous string must remain Copy, not stale Copied")
   }
 
+  // 6. Retry while showing "Copied" with clipboard refused immediately clears stale "Copied".
+  t.clipboard_refuses(false)
+  t.tap(cx, cy)
+  t.draw()
+  if t.find("Copied") is None {
+    abort("expected Copied before retry refusal test")
+  }
+  ui::clipboard_set("other")
+  t.clipboard_refuses(true)
+  t.tap(cx, cy)
+  t.draw()
+  if t.find("Copied") is Some(_) || t.clipboard() != "other" {
+    abort("refused retry must clear stale Copied and preserve clipboard")
+  }
+
+  t.dispose()
+}
+
+test "lg_code_block_delayed_aba_and_unmount_ignore_stale_ack" {
+  let code = signals::signal("Alpha")
+  let mounted = signals::signal(true)
+  let calls = signals::ref_new(0)
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.show(fn() { mounted.get() }, fn(p : view::View) -> Unit {
+        let _ = surface_code_block_node(
+          p,
+          fn() {
+            calls.v = calls.v + 1
+            code.get()
+          },
+          lang=fn() { "text" },
+        )
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t.draw()
+  let done : Array[(Bool) -> Unit] = []
+  let host = hostapi::host()
+  host.clipboard_set_then = Some(fn(_s : String, f : (Bool) -> Unit) { done.push(f) })
+
+  let (cx, cy) = match t.find("Copy") {
+    Some(p) => p
+    None => abort("missing Copy button")
+  }
+  t.tap(cx, cy)
+  code.set("Bravo")
+  t.draw()
+  code.set("Alpha")
+  t.draw()
+  done[0](true)
+  t.draw()
+  if t.find("Copied") is Some(_) {
+    abort("delayed ack from before Alpha -> Bravo -> Alpha must not display Copied")
+  }
+
+  t.tap(cx, cy)
+  mounted.set(false)
+  t.draw()
+  let before = calls.v
+  done[1](true)
+  t.draw()
+  if calls.v != before {
+    abort("delayed ack after unmount must not re-evaluate code_by")
+  }
   t.dispose()
 }

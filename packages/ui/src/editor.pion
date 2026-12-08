@@ -2618,7 +2618,7 @@ fn Ctx::put_editor_text(self : Ctx, key : String, text : String) -> Unit {
 pub fn Ctx::field_paste(self : Ctx, id : Int) -> Unit {
   match clipboard_read() {
     Some(r) => {
-      desk.pasting = Some((id, r))
+      desk_start_pasting(id, r)
       self.focus_on(id)
     }
     Option::None => ()

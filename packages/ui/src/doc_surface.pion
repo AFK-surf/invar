@@ -225,6 +225,7 @@ pub struct DocSurface {
   priv mut app_edit_rev : Int
   priv mut cut_token : Int
   priv mut paste_rev : Option[Int]
+  priv mut paste_seq : Int
   priv mut retell : Bool
   priv mut let_go : Bool
   priv mut marked : String
@@ -430,6 +431,7 @@ pub fn DocSurface::new(model : DocModel) -> DocSurface {
     app_edit_rev: 0,
     cut_token: 0,
     paste_rev: Option::None,
+    paste_seq: 0,
     retell: false,
     let_go: false,
     marked: "",
@@ -3117,6 +3119,9 @@ fn doc_surface_serialize_selection(ds : DocSurface, sel : DocSelection) -> (Stri
 fn doc_surface_copy(ds : DocSurface) -> Bool {
   guard (ds.model.selection)() is Some(sel) && !sel.is_collapsed() else { return false }
   let (plain, html) = doc_surface_serialize_selection(ds, sel)
+  if plain == "" && html == "" {
+    return false
+  }
   if html != "" {
     h_clipboard_set_html(plain, html)
   } else {
@@ -3129,8 +3134,9 @@ fn doc_surface_copy(ds : DocSurface) -> Bool {
 fn doc_surface_start_paste(ds : DocSurface, said : Int) -> Unit {
   match clipboard_read() {
     Some(r) => {
+      ds.paste_seq = ds.paste_seq + 1
       ds.paste_rev = Some(ds.app_edit_rev)
-      desk.pasting = Some((said, r))
+      desk_start_pasting(said, r)
     }
     Option::None => ()
   }
@@ -3140,6 +3146,9 @@ fn doc_surface_start_paste(ds : DocSurface, said : Int) -> Unit {
 fn doc_surface_cut(ds : DocSurface) -> Bool {
   guard (ds.model.selection)() is Some(sel) && !sel.is_collapsed() else { return false }
   let (plain, html) = doc_surface_serialize_selection(ds, sel)
+  if plain == "" && html == "" {
+    return false
+  }
   if (ds.read_only)() {
     if html != "" {
       h_clipboard_set_html(plain, html)
@@ -3148,11 +3157,26 @@ fn doc_surface_cut(ds : DocSurface) -> Bool {
     }
     return true
   }
+  let h = hostapi::host()
+  let use_html = if html != "" {
+    if h.clipboard_set_html_then is Some(_) {
+      true
+    } else if plain != "" && h.clipboard_set_then is Some(_) {
+      false
+    } else {
+      return false
+    }
+  } else if h.clipboard_set_then is Some(_) {
+    false
+  } else {
+    return false
+  }
   ds.cut_token = ds.cut_token + 1
   let token = ds.cut_token
   let rev = ds.app_edit_rev
+  let cut_paste_seq = ds.paste_seq
   let mount_node = ds.surface_node
-  clipboard_set_then(plain, fn(ok : Bool) {
+  let finish = fn(ok : Bool) {
     if !ok {
       return
     }
@@ -3165,18 +3189,23 @@ fn doc_surface_cut(ds : DocSurface) -> Bool {
     if (ds.model.selection)() != Some(sel) {
       return
     }
-    if html != "" {
-      h_clipboard_set_html(plain, html)
-    }
     ds.touch_sel_handles = false
     ds.touch_caret_handle = false
     ds.touch_menu = false
     (ds.model.on_delete)(DocDelete::Selection)
     ds.app_edit_rev = ds.app_edit_rev + 1
     ds.cut_token = ds.cut_token + 1
-    ds.paste_rev = Option::None
+    match ds.paste_rev {
+      Some(pr) if pr == rev && ds.paste_seq > cut_paste_seq => ds.paste_rev = Some(ds.app_edit_rev)
+      _ => ds.paste_rev = Option::None
+    }
     ds.redraw()
-  })
+  }
+  if use_html {
+    clipboard_set_html_then(plain, html, finish)
+  } else {
+    clipboard_set_then(plain, finish)
+  }
   true
 }
 
@@ -3591,12 +3620,16 @@ fn doc_surface_key(c : Ctx, ds : DocSurface, code : Int, mods : Int) -> Bool {
     return true
   }
   if primary_held && !shift && code == key_of_char('v') {
+    ds.touch_menu = false
+    ds.touch_sel_handles = false
+    ds.touch_caret_handle = false
     if !ro {
       let said = doc_surface_said_of(ds)
       if said != 0 {
         doc_surface_start_paste(ds, said)
       }
     }
+    ds.redraw()
     return true
   }
 
