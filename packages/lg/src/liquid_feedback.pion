@@ -680,21 +680,22 @@ pub fn liquid_list_node(
     Some(v) => v
     None => !is_flat
   }
-  // A grouped card: a card (20) on a page; nested in a surface, concentric with the corner it leaves it, at least a
-  // block's (`max(R - pad, 12)`, never rounder than a card).
+  // A grouped card on a page shares the exact same fixed 28pt card corner as `SurfaceCard` / `SurfaceSection` /
+  // `Panel` (`16 + 12 == 28`; a single-row 40pt group stays a 20pt capsule `row_cap`); nested in a surface,
+  // concentric with the corner it leaves it (`max(R - pad, 12)`).
+  let row_cap = ovl_list_row_min_h / 2.0
   let card_r = fn() -> Double {
     match enclosed {
       Some(ir) => dmin(ovl_list_radius, dmax(ir(), r_block))
-      None => ovl_list_radius
+      None => if rows().length() <= 1 { row_cap } else { r_overlay }
     }
   }
   let base_bleed = if bare { card_content_inset_in(parent) } else { 0.0 }
-  let row_cap = ovl_list_row_min_h / 2.0
   // When a borderless list is a direct child of a dual-track card (e.g. R=28pt, 20pt content track, 12pt control
   // track), keep its 40pt capsule rows (`row_radius = 20pt`, R1) and place them at exact concentric inset
   // `max(8, R - row_radius)` (8pt in an R=28 card: `8 + 20 == 28` exact concentric!), keeping `row_px = 12pt`
-  // (`8 + 12 == 20pt` flush with card title). Also register `outer_inset` with the card so a trailing `List`
-  // tightens the card's bottom padding to match `outer_inset` (`8pt` on all sides).
+  // (`8 + 12 == 20pt` flush with card title). Standalone page grouped cards align their rows and headers to
+  // `card_content_pad_x` (`20pt`) to sit flush with sibling `SurfaceCard` / `SurfaceSection` cards.
   let (card_bleed, row_px, list_outer_inset) = if base_bleed > 0.0 {
     match card_edge_meta_in(parent) {
       Some(m) => {
@@ -709,6 +710,8 @@ pub fn liquid_list_node(
         (base_bleed, px, 0.0)
       }
     }
+  } else if !bare && enclosed is None {
+    (0.0, card_content_pad_x, 0.0)
   } else {
     (0.0, ovl_list_row_px, 0.0)
   }
@@ -717,7 +720,21 @@ pub fn liquid_list_node(
       Some(r) => Some((r, r, r, r))
       None =>
       if bare {
-        Some((row_cap, row_cap, row_cap, row_cap))
+        let ir_now = match enclosed {
+          Some(f) => f()
+          None => 0.0
+        }
+        if base_bleed == 0.0 && ir_now > row_cap + 0.5 {
+          // Edge-to-edge card (`pad=0`): rows flush against the card take its outer corners (`28 - 0 == 28`),
+          // matching a standalone grouped list on the page.
+          let n = rows().length()
+          let cr = if n <= 1 { row_cap } else { ir_now }
+          let top = if idx == 0 { cr } else { 0.0 }
+          let foot = if idx == n - 1 { cr } else { 0.0 }
+          Some((top, top, foot, foot))
+        } else {
+          Some((row_cap, row_cap, row_cap, row_cap))
+        }
       } else {
         let cr = card_r()
         let n = rows().length()
@@ -727,7 +744,13 @@ pub fn liquid_list_node(
       }
     }
   }
-  let meta_px = if bare { row_px } else { ovl_list_meta_px }
+  let meta_px = if bare {
+    row_px
+  } else if enclosed is None {
+    card_content_pad_x
+  } else {
+    ovl_list_meta_px
+  }
   let list_wrap = parent.box(loc=loc, fn(wrap : view::View) -> Unit {
     if card_bleed > 0.0 {
       wrap.margin(view::Live::Is((-card_bleed, 0.0, -card_bleed, 0.0))) |> ignore

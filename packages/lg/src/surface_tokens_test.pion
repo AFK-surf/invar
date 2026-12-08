@@ -848,9 +848,19 @@ test "lg_surface_card_nested_containers_do_not_inherit_negative_bleed" {
       <SurfaceCard in={root} title="HeaderedListCard" gap={8.0}>
         <List header="ITEMS" rows={fn() { [LiquidListRow::new(title="HdrRow", on_press=fn() { () })] }} />
       </SurfaceCard>
+
+      // 7. Edge-to-edge SurfaceCard(pad=0.0) + List passes assert_apple_ui & corner_faults (rows follow card's 28pt corners)
+      <SurfaceCard in={root} pad={0.0} label="ZeroPadListCard">
+        <List rows={fn() {
+          [
+            LiquidListRow::new(title="EdgeRow1", on_press=fn() { () }),
+            LiquidListRow::new(title="EdgeRow2", on_press=fn() { () }),
+          ]
+        }} />
+      </SurfaceCard>
     },
     w=560.0,
-    h=780.0,
+    h=900.0,
     scale=2.0,
     theme=ui_theme,
     dark=false,
@@ -906,6 +916,14 @@ test "lg_surface_card_nested_containers_do_not_inherit_negative_bleed" {
     (Some(hc), Some(hr)) =>
     debug_assert(((hc.y + hc.h) - (hr.y + hr.h) - 8.0).abs() < 0.51, "headered trailing List row bottom must sit at 8pt, got \{(hc.y + hc.h) - (hr.y + hr.h)}")
     _ => debug_assert(false, "expected HeaderedListCard and HdrRow")
+  }
+
+  match (t.drawn_by_name("EdgeRow1", role=view::Role::Button), t.drawn_by_name("EdgeRow2", role=view::Role::Button)) {
+    (Some(r1), Some(r2)) => {
+      debug_assert(r1.corners == Some((r_overlay, r_overlay, 0.0, 0.0)), "pad=0 card first row must take 28pt top corners")
+      debug_assert(r2.corners == Some((0.0, 0.0, r_overlay, r_overlay)), "pad=0 card last row must take 28pt foot corners")
+    }
+    _ => debug_assert(false, "expected EdgeRow1 and EdgeRow2 in ZeroPadListCard")
   }
 
   assert_apple_ui(t, label="surface_card_nested_containers")
