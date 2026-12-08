@@ -1,5 +1,5 @@
 // Pion WebAssembly (wasm32) Minimal Browser Runtime (Zero Node.js Dependencies)
-// Synced from AFK-surf/pion@bc8c130b96 runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
+// Synced from AFK-surf/pion@47991b90fc runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
 export const PION_WASM_RT_ABI = 4;
 const TAG_STRING = 1, TAG_BYTES = 2, TAG_ARRAY = 3, TAG_MAP = 7, TAG_CHANNEL = 8, TAG_MUTEX = 9, TAG_ATOMIC = 10, TAG_STRBUF = 11, TAG_SCOPE = 12, TAG_WORLD = 13;
 const FLAG_FROZEN = 1, FLAG_IMMORTAL = 2, HDR = 24, PAGE = 65536;
@@ -628,6 +628,28 @@ export function createPionRuntime(opts = {}) {
     const n = Number(lb), o = pion_bytes_new(lb), src = pNum(ptr); sync();
     if (n && src) u8.copyWithin(Number(g64(pNum(o) + 16)), src, src + n); return o;
   }
+  function pion_bytes_to_imm(b) {
+    const p = pNum(b); if (!p) return pion_bytes_new(0n);
+    sync(); if (g64(p + 8) < 0n) { pion_rc_inc(b); return b; }
+    return pion_bytes_from_ptr(g64(p + 16), g64(p));
+  }
+  function pion_bytes_take_imm(b) {
+    const p = pNum(b); if (!p) return pion_bytes_new(0n);
+    sync();
+    const h = p - HDR, f = dv.getUint16(h + 14, true), lrc = dv.getUint32(h + 4, true), src = dv.getUint32(h + 8, true);
+    const uniq = !(f & (FLAG_IMMORTAL | FLAG_FROZEN)) && lrc === 1 && src === 0;
+    const len = g64(p), cap = g64(p + 8), dp = g64(p + 16);
+    if (cap < 0n) pionDie("cannot mutate read-only mmap Bytes");
+    if (uniq && len > 0n && dp !== 0n && cap > 0n && !(cap > 64n && cap > len * 2n)) {
+      const o = pion_alloc_uninit(24, TAG_BYTES, 0n), po = pNum(o); sync();
+      s64(po, len); s64(po + 8, cap); s64(po + 16, dp);
+      s64(p, 0n); s64(p + 8, 0n); s64(p + 16, 0n);
+      return o;
+    }
+    const o = pion_bytes_from_ptr(dp, len); sync();
+    if (!(f & FLAG_IMMORTAL)) s64(p, 0n);
+    return o;
+  }
   function pion_bytes_copy_to_ptr(b, off, dp0, len) {
     const pb = pNum(b), dst = pNum(dp0), n = Math.max(0, Number(len)), o = Math.max(0, Number(off)); sync();
     const src = Number(g64(pb + 16)); if (n && dst && src) u8.copyWithin(dst, src + o, src + o + n);
@@ -779,6 +801,9 @@ export function createPionRuntime(opts = {}) {
     const po = pNum(o); sync(); const src = Number(g64(p + 24)), dst = Number(g64(po + 24));
     if (l) { u8.copyWithin(dst, src, src + l * esz); arrRcAll(dst, l, isObj, st, true); }
     s64(po, l); return o;
+  }
+  function pion_arr_take_imm(a) {
+    const o = pion_arr_copy(a); pion_arr_clear(a); return o;
   }
   function pion_arr_extend(dst, src) {
     const pd = pNum(dst), ps = pNum(src); sync();
@@ -1000,6 +1025,23 @@ export function createPionRuntime(opts = {}) {
     su32(p + 8, (hd + 1) & (bc - 1)); su32(p, len - 1);
     if (op) s64(op, v); return 1;
   }
+  function pion_chan_try_drain(ch, a, maxN) {
+    const p = pNum(ch), mx = BigInt(maxN); sync();
+    if (!p || mx <= 0n) return 0;
+    const len = gu32(p); if (len === 0) return g32(p + 20) !== 0 ? -1 : 0;
+    const n = mx < BigInt(len) ? Number(mx) : len, ap = pNum(a);
+    for (let i = 0; i < n; i++) {
+      sync(); const bc = gu32(p + 4), hd = gu32(p + 8), v = g64(gu32(p + 16) + (hd << 3));
+      su32(p + 8, (hd + 1) & (bc - 1)); su32(p, len - 1 - i);
+      const st = g32(ap + 20); if (st < 16) { pion_arr_push_owned(a, v); continue; }
+      const l = Number(g64(ap)); arrEnsure(ap, l + 1); sync();
+      const ep = Number(g64(ap + 24)) + l * st, sp = pNum(v), mask = g32(ap + 16);
+      u8.copyWithin(ep, sp, sp + st); s64(ap, l + 1);
+      for (let k = 0; k < st >> 3; k++) { const f = g64(ep + k * 8); if (((mask >> k) & 1) && f !== 0n) pion_rc_inc(f); }
+      pion_rc_dec(v);
+    }
+    return n;
+  }
   function pion_chan_close(ch) { const p = pNum(ch); if (p) { sync(); s32(p + 20, 1); } }
   function pion_mutex_new(initVal, valIsObj) {
     const o = pion_alloc(16, TAG_MUTEX, 0n), p = pNum(o);
@@ -1123,17 +1165,17 @@ export function createPionRuntime(opts = {}) {
       pion_str_starts_with, pion_str_ends_with, pion_str_contains, pion_str_index_of,
       pion_str_trim, pion_str_split, pion_str_replace, pion_str_to_bytes, pion_bytes_to_str,
       pion_bytes_new, pion_bytes_len, pion_bytes_get, pion_bytes_set,
-      pion_bytes_slice, pion_bytes_concat, pion_bytes_from_ptr, pion_bytes_copy_to_ptr, pion_bytes_blit,
+      pion_bytes_slice, pion_bytes_concat, pion_bytes_from_ptr, pion_bytes_to_imm, pion_bytes_take_imm, pion_bytes_copy_to_ptr, pion_bytes_blit,
       pion_strbuf_new, pion_strbuf_push_str, pion_strbuf_push_slice, pion_strbuf_push_byte, pion_strbuf_push_char,
       pion_strbuf_push_int, pion_strbuf_reset, pion_strbuf_to_str, pion_strbuf_to_bytes, pion_strbuf_take_bytes, pion_strbuf_push_buf,
       pion_arr_new, pion_arr_len, pion_arr_push, pion_arr_push_owned, pion_arr_push_flat_grow, pion_arr_get,
-      pion_arr_set, pion_arr_pop, pion_arr_copy, pion_arr_extend, pion_arr_clear, pion_arr_truncate, pion_arr_reverse,
+      pion_arr_set, pion_arr_pop, pion_arr_copy, pion_arr_take_imm, pion_arr_extend, pion_arr_clear, pion_arr_truncate, pion_arr_reverse,
       pion_arr_join, pion_arr_sort_int, pion_arr_sort_str,
       pion_simd_i8_dot, pion_simd_i8_mv, pion_simd_f32,
       pion_map_new, pion_map_new_int, pion_map_len, pion_map_set, pion_map_has,
       pion_map_get, pion_map_try_get, pion_map_remove, pion_map_clear, pion_map_copy, pion_map_keys,
       pion_scope_begin, pion_scope_spawn, pion_scope_end,
-      pion_chan_new, pion_chan_send, pion_chan_recv, pion_chan_recv_timeout, pion_chan_close,
+      pion_chan_new, pion_chan_send, pion_chan_recv, pion_chan_recv_timeout, pion_chan_try_drain, pion_chan_close,
       pion_tcp_shutdown_write: () => -1,
       pion_poll_wakeup_open: () => -1n,
       pion_poll_wakeup_signal: () => 0,
