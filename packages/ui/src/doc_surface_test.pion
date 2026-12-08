@@ -931,9 +931,8 @@ test "doc_surface_compose_per_block_measure_mid_compose_keys_and_scoped_keymap" 
   debug_assert(sel_mid == DocSelection::caret("k0", 5), "Left mid-compose did not move caret: \{sel_mid.focus.block}:\{sel_mid.focus.offset}")
   debug_assert(h.deletes.is_empty() && ds.marked_text() == "nih", "Backspace mid-compose did not delete committed text")
 
-  // Cancel composition, then test scoped In("Offers") keymap priority over DocSurface Down/Enter
-  on_text(3, "", 0, 0)
-  t.draw()
+  // Cancel composition (kind=1 with empty string), then test scoped In("Offers") keymap priority over DocSurface Down/Enter
+  t.compose("")
   offers_open.set(true)
   t.draw()
   t.key(key_code_down)
@@ -2575,5 +2574,440 @@ test "doc_surface_capture_node_snapshot_preserves_live_list_heads" {
   let snap = capture_node_snapshot(refs[0])
   debug_assert(snap is Some(_), "capture_node_snapshot must succeed")
   debug_assert(list_heads.length() == before, "capture_node_snapshot must preserve live list_heads (\{before} -> \{list_heads.length()})")
+  t.dispose()
+}
+
+///|
+/// Stateful multi-block model helper for end-to-end Android `MBInput` (`text_composing` + `text_state`),
+/// boundary merge, cross-block replacement, and model-rewrite resync tests.
+struct StatefulDoc {
+  keys : signals::Signal[Array[String]]
+  texts : collections::OrderedMap[String, signals::Signal[String]]
+  sel : signals::Signal[Option[DocSelection]]
+  select_log : Array[DocSelection]
+  insert_log : Array[String]
+  delete_log : Array[DocDelete]
+  rewrite_dash_list : signals::Ref[Bool]
+  rewritten_blocks : Array[String]
+}
+
+fn StatefulDoc::new(initial : Array[(String, String)]) -> StatefulDoc {
+  let ks : Array[String] = []
+  let texts : collections::OrderedMap[String, signals::Signal[String]] = collections::ordered_map_new()
+  for pair in initial {
+    ks.push(pair.0)
+    texts.set(pair.0, signals::signal(pair.1))
+  }
+  StatefulDoc::{
+    keys: signals::signal(ks),
+    texts,
+    sel: signals::signal(if ks.is_empty() { Option::None } else { Some(DocSelection::caret(ks[0], 0)) }),
+    select_log: [],
+    insert_log: [],
+    delete_log: [],
+    rewrite_dash_list: signals::ref_new(false),
+    rewritten_blocks: [],
+  }
+}
+
+fn StatefulDoc::text_of(self : StatefulDoc, k : String) -> String {
+  match self.texts.get(k) {
+    Some(s) => s.get()
+    Option::None => ""
+  }
+}
+
+fn StatefulDoc::set_text(self : StatefulDoc, k : String, v : String) -> Unit {
+  match self.texts.get(k) {
+    Some(s) => s.set(v)
+    Option::None => self.texts.set(k, signals::signal(v))
+  }
+}
+
+fn StatefulDoc::block_idx(self : StatefulDoc, k : String) -> Int {
+  let ks = self.keys.untracked()
+  for i in 0..<ks.length() {
+    if ks[i] == k {
+      return i
+    }
+  }
+  -1
+}
+
+fn StatefulDoc::replace_selection(self : StatefulDoc, ins : String) -> Unit {
+  guard self.sel.untracked() is Some(cur) else { return }
+  let ks = self.keys.untracked()
+  let ai = self.block_idx(cur.anchor.block)
+  let fi = self.block_idx(cur.focus.block)
+  if ai < 0 || fi < 0 {
+    return
+  }
+  let (lo, hi) = if ai < fi || (ai == fi && cur.anchor.offset <= cur.focus.offset) {
+    (cur.anchor, cur.focus)
+  } else {
+    (cur.focus, cur.anchor)
+  }
+  let lo_idx = self.block_idx(lo.block)
+  let hi_idx = self.block_idx(hi.block)
+  let t0 = self.text_of(lo.block)
+  let t1 = self.text_of(hi.block)
+  let n0 = utf16::len(t0)
+  let n1 = utf16::len(t1)
+  let o0 = doc_clamp_int(lo.offset, 0, n0)
+  let o1 = doc_clamp_int(hi.offset, 0, n1)
+  let merged = sub(t0, 0, o0) + ins + sub(t1, o1, n1)
+  if self.rewrite_dash_list.v && merged == "- " {
+    self.set_text(lo.block, "")
+    self.rewritten_blocks.push(lo.block)
+    self.sel.set(Some(DocSelection::caret(lo.block, 0)))
+  } else {
+    self.set_text(lo.block, merged)
+    self.sel.set(Some(DocSelection::caret(lo.block, o0 + utf16::len(ins))))
+  }
+  if hi_idx > lo_idx {
+    let next_ks : Array[String] = []
+    for i in 0..<ks.length() {
+      if i <= lo_idx || i > hi_idx {
+        next_ks.push(ks[i])
+      }
+    }
+    self.keys.set(next_ks)
+  }
+}
+
+fn StatefulDoc::make_model(self : StatefulDoc) -> DocModel {
+  DocModel::new(
+    block_keys=fn() { self.keys.get() },
+    block_text=fn(k) { self.text_of(k) },
+    selection=fn() { self.sel.get() },
+    on_select=fn(s) {
+      self.select_log.push(s)
+      self.sel.set(Some(s))
+    },
+    on_insert=fn(s) {
+      self.insert_log.push(s)
+      self.replace_selection(s)
+    },
+    on_delete=fn(dk) {
+      self.delete_log.push(dk)
+      guard self.sel.untracked() is Some(cur) else { return }
+      match dk {
+        DocDelete::Selection => self.replace_selection("")
+        DocDelete::BackwardChar => {
+          if !cur.is_collapsed() {
+            self.replace_selection("")
+            return
+          }
+          let idx = self.block_idx(cur.focus.block)
+          let t = self.text_of(cur.focus.block)
+          let off = doc_clamp_int(cur.focus.offset, 0, utf16::len(t))
+          if off > 0 {
+            self.set_text(cur.focus.block, sub(t, 0, off - 1) + sub(t, off, utf16::len(t)))
+            self.sel.set(Some(DocSelection::caret(cur.focus.block, off - 1)))
+          } else if idx > 0 {
+            let ks = self.keys.untracked()
+            let prev_k = ks[idx - 1]
+            let prev_t = self.text_of(prev_k)
+            let join_off = utf16::len(prev_t)
+            self.set_text(prev_k, prev_t + t)
+            let next_ks : Array[String] = []
+            for i in 0..<ks.length() {
+              if i != idx {
+                next_ks.push(ks[i])
+              }
+            }
+            self.keys.set(next_ks)
+            self.sel.set(Some(DocSelection::caret(prev_k, join_off)))
+          }
+        }
+        DocDelete::ForwardChar => {
+          if !cur.is_collapsed() {
+            self.replace_selection("")
+            return
+          }
+          let ks = self.keys.untracked()
+          let idx = self.block_idx(cur.focus.block)
+          let t = self.text_of(cur.focus.block)
+          let n = utf16::len(t)
+          let off = doc_clamp_int(cur.focus.offset, 0, n)
+          if off < n {
+            self.set_text(cur.focus.block, sub(t, 0, off) + sub(t, off + 1, n))
+          } else if idx >= 0 && idx + 1 < ks.length() {
+            let next_k = ks[idx + 1]
+            let next_t = self.text_of(next_k)
+            self.set_text(cur.focus.block, t + next_t)
+            let next_ks : Array[String] = []
+            for i in 0..<ks.length() {
+              if i != idx + 1 {
+                next_ks.push(ks[i])
+              }
+            }
+            self.keys.set(next_ks)
+          }
+        }
+        _ => ()
+      }
+    },
+    on_split=fn() { },
+    on_paste=fn(plain, _, _) { self.replace_selection(plain) },
+  )
+}
+
+test "doc_surface_android_text_state_typing_pinyin_backspace_autocorrect_and_surrogates" {
+  let doc = StatefulDoc::new([("b0", "hello"), ("b1", "second")])
+  doc.sel.set(Some(DocSelection::caret("b0", 5)))
+  let ds = DocSurface::new(doc.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(box : view::View) -> Unit {
+        doc_surface(box, ds) |> ignore
+        box.each(
+          fn() { doc.keys.get() },
+          fn(k) { k },
+          fn(item : view::View, ks : signals::Signal[String]) -> Unit {
+            let k = ks.untracked()
+            doc_block(item, ds, k, fn() { doc.text_of(k) }) |> ignore
+          },
+        )
+        |> ignore
+      })
+    },
+    w=360.0,
+    h=240.0,
+  )
+  t.draw()
+  ds.focus()
+  t.draw()
+  let sess0 = t.fake.dev.ime_field_session
+  debug_assert(t.fake.ime_text == "hello" && t.fake.ime_sel == (5, 5), "initial IME synced: \{t.fake.ime_text}")
+
+  // 1. Android English typing via kind=6 (-1,-1) + kind=5 ("hello!", 6, 6) keeps SAME IME session.
+  t.ime_state("hello!", 6, 6)
+  debug_assert(doc.text_of("b0") == "hello!", "Android English typing committed: got \{doc.text_of("b0")}")
+  debug_assert(doc.sel.untracked() == Some(DocSelection::caret("b0", 6)), "caret moved to 6")
+  debug_assert(t.fake.dev.ime_field_session == sess0, "normal typing must not restart IME session")
+
+  // 2. Android Pinyin composing ("n" -> "ni") does NOT pollute model, then committing "你" commits cleanly.
+  t.ime_state("hello!n", 7, 7, ca=6, cb=7)
+  debug_assert(doc.text_of("b0") == "hello!", "preedit 'n' stays uncommitted in model")
+  debug_assert(ds.is_composing() && ds.marked_text() == "n", "marked text is 'n', got '\{ds.marked_text()}'")
+  t.ime_state("hello!ni", 8, 8, ca=6, cb=8)
+  debug_assert(doc.text_of("b0") == "hello!" && ds.marked_text() == "ni", "marked text updated to 'ni'")
+  t.ime_state("hello!你", 7, 7)
+  debug_assert(doc.text_of("b0") == "hello!你", "Pinyin candidate committed: got \{doc.text_of("b0")}")
+  debug_assert(!ds.is_composing() && ds.marked_text() == "", "marked text cleared on commit")
+  debug_assert(t.fake.dev.ime_field_session == sess0, "Pinyin commit preserves IME session")
+
+  // 3. Android Backspace via text_state removes "你" cleanly.
+  t.ime_state("hello!", 6, 6)
+  debug_assert(doc.text_of("b0") == "hello!", "Android Backspace deleted '你': got \{doc.text_of("b0")}")
+  debug_assert(doc.sel.untracked() == Some(DocSelection::caret("b0", 6)), "caret at 6 after backspace")
+
+  // 4. Autocorrect replacing a word mid-block ("hello!" -> "world!")
+  t.ime_state("world!", 5, 5)
+  debug_assert(doc.text_of("b0") == "world!", "autocorrect replaced prefix: got \{doc.text_of("b0")}")
+  debug_assert(doc.sel.untracked() == Some(DocSelection::caret("b0", 5)), "caret at 5 after autocorrect")
+
+  // 5. Cursor-guided diff in repeated characters ("aaa" insert 'a' at offset 1 -> selects (1,1) NOT (3,3)).
+  doc.set_text("b0", "aaa")
+  doc.sel.set(Some(DocSelection::caret("b0", 1)))
+  ds.model_changed()
+  t.draw()
+  doc.select_log.clear()
+  t.ime_state("aaaa", 2, 2)
+  debug_assert(doc.text_of("b0") == "aaaa", "repeated-char insert succeeded")
+  debug_assert(doc.sel.untracked() == Some(DocSelection::caret("b0", 2)), "caret at 2 after repeated-char insert")
+  debug_assert(doc.select_log.is_empty(), "cursor-guided insert at offset 1 needed no spurious reposition")
+
+  // 6. UTF-16 surrogate-pair safety: replacing "😀" (D83D DE00) with "😁" (D83D DE01) never splits surrogates.
+  doc.set_text("b0", "a😀b")
+  doc.sel.set(Some(DocSelection::caret("b0", 3)))
+  ds.model_changed()
+  t.draw()
+  doc.insert_log.clear()
+  t.ime_state("a😁b", 3, 3)
+  debug_assert(doc.text_of("b0") == "a😁b", "emoji replaced cleanly without surrogate split: got \{doc.text_of("b0")}")
+  debug_assert(doc.insert_log.length() == 1 && doc.insert_log[0] == "😁", "inserted full surrogate pair '😁'")
+
+  // 7. Starting Pinyin composition over a single-block selection replaces selected text and starts marked.
+  doc.set_text("b0", "abcdef")
+  doc.sel.set(Some(DocSelection::range(DocPos::new("b0", 2), DocPos::new("b0", 5))))
+  ds.model_changed()
+  t.draw()
+  t.ime_state("abnf", 3, 3, ca=2, cb=3)
+  debug_assert(doc.text_of("b0") == "abf", "selection 'cde' deleted when composition started: got \{doc.text_of("b0")}")
+  debug_assert(ds.marked_text() == "n" && doc.sel.untracked() == Some(DocSelection::caret("b0", 2)), "marked 'n' at offset 2")
+
+  t.dispose()
+}
+
+test "doc_surface_android_cross_block_model_rewrite_boundary_merge_and_kind3_selection" {
+  let doc = StatefulDoc::new([("b0", "First"), ("b1", "Second"), ("b2", "Third")])
+  doc.sel.set(Some(DocSelection::range(DocPos::new("b0", 2), DocPos::new("b1", 3))))
+  let ds = DocSurface::new(doc.make_model())
+  let ro = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(box : view::View) -> Unit {
+        doc_surface(box, ds, read_only=fn() { ro.get() }) |> ignore
+        box.each(
+          fn() { doc.keys.get() },
+          fn(k) { k },
+          fn(item : view::View, ks : signals::Signal[String]) -> Unit {
+            let k = ks.untracked()
+            doc_block(item, ds, k, fn() { doc.text_of(k) }) |> ignore
+          },
+        )
+        |> ignore
+      })
+    },
+    w=360.0,
+    h=240.0,
+  )
+  t.draw()
+  ds.focus()
+  t.draw()
+
+  // 1. Cross-block selection replaced via Android text_state typing "X" merges b0..b1 and advances IME epoch.
+  let sess_before_cross = t.fake.dev.ime_field_session
+  t.ime_state("SecXond", 4, 4)
+  debug_assert(doc.text_of("b0") == "FiXond", "cross-block selection replaced by 'X': got \{doc.text_of("b0")}")
+  debug_assert(doc.keys.untracked() == ["b0", "b2"], "b1 merged into b0")
+  debug_assert(t.fake.dev.ime_field_session > sess_before_cross, "IME epoch advanced after cross-block replacement")
+  debug_assert(t.fake.ime_text == "FiXond" && t.fake.ime_sel == (3, 3), "IME resynced to merged block: \{t.fake.ime_text}")
+
+  // 2. Boundary Backspace (kind=4 from MBInput.deleteSurroundingText at offset 0 of b2) merges b2 into b0.
+  doc.sel.set(Some(DocSelection::caret("b2", 0)))
+  ds.model_changed()
+  t.draw()
+  let sess_before_merge = t.fake.dev.ime_field_session
+  t.ime_delete(1, 0)
+  debug_assert(doc.keys.untracked() == ["b0"] && doc.text_of("b0") == "FiXondThird", "boundary delete merged b2 into b0: got \{doc.text_of("b0")}")
+  debug_assert(t.fake.dev.ime_field_session > sess_before_merge, "IME epoch advanced after boundary merge")
+  debug_assert(t.fake.ime_text == "FiXondThird" && t.fake.ime_sel == (6, 6), "IME resynced after merge: \{t.fake.ime_text}")
+
+  // 3. Model rewrite (e.g. Markdown "- " -> empty list block) triggers app_edit_rev bump & IME resync.
+  doc.rewrite_dash_list.v = true
+  doc.set_text("b0", "-")
+  doc.sel.set(Some(DocSelection::caret("b0", 1)))
+  ds.model_changed()
+  t.draw()
+  let sess_before_md = t.fake.dev.ime_field_session
+  t.ime_state("- ", 2, 2)
+  debug_assert(doc.text_of("b0") == "" && doc.rewritten_blocks == ["b0"], "model rewrote '- ' to ''")
+  debug_assert(t.fake.dev.ime_field_session > sess_before_md, "IME epoch advanced on model rewrite")
+  debug_assert(t.fake.ime_text == "" && t.fake.ime_sel == (0, 0), "IME resynced to rewritten empty block")
+  doc.rewrite_dash_list.v = false
+
+  // 4. kind=3 (iOS/Web setSelection) + kind=0 range replace & empty-string range delete match EditorState.
+  doc.set_text("b0", "hello")
+  doc.sel.set(Some(DocSelection::caret("b0", 5)))
+  ds.model_changed()
+  t.draw()
+  on_text(3, "", 1, 4)
+  on_text(0, "a", 0, 0)
+  t.draw()
+  debug_assert(doc.text_of("b0") == "hao", "kind=3 (1,4) + kind=0 'a' -> 'hao', got \{doc.text_of("b0")}")
+  on_text(3, "", 1, 3)
+  on_text(0, "", 0, 0)
+  t.draw()
+  debug_assert(doc.text_of("b0") == "h", "kind=3 (1,3) + kind=0 '' -> 'h', got \{doc.text_of("b0")}")
+
+  // 5. Read-only DocSurface rejects text_state edits and resyncs IME back to authoritative text.
+  ro.set(true)
+  t.draw()
+  let sess_before_ro = t.fake.dev.ime_field_session
+  t.ime_state("hacked", 6, 6)
+  debug_assert(doc.text_of("b0") == "h", "read-only rejected text_state mutation")
+  debug_assert(t.fake.dev.ime_field_session > sess_before_ro && t.fake.ime_text == "h", "read-only resynced IME to 'h'")
+
+  t.dispose()
+}
+
+test "doc_surface_android_recompose_region_sync_key_epoch_and_post_commit_enter" {
+  // Regression tests for Gboard setComposingRegion over existing word (P1-1),
+  // synchronous IME epoch advance on key_backspace / key_enter / text_paste (P1-2),
+  // and post-commit Enter after batch-ordered state snapshot (P1-3).
+  let doc = StatefulDoc::new([("b0", "hello world"), ("b1", "second")])
+  doc.sel.set(Some(DocSelection::caret("b0", 8)))
+  let splits = signals::ref_new(0)
+  let base_model = doc.make_model()
+  let model = DocModel::new(
+    block_keys=base_model.block_keys,
+    block_text=base_model.block_text,
+    selection=base_model.selection,
+    on_select=base_model.on_select,
+    on_insert=base_model.on_insert,
+    on_delete=base_model.on_delete,
+    on_split=fn() { splits.v = splits.v + 1 },
+    on_paste=base_model.on_paste,
+  )
+  let ds = DocSurface::new(model)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(box : view::View) -> Unit {
+        doc_surface(box, ds) |> ignore
+        box.each(
+          fn() { doc.keys.get() },
+          fn(k) { k },
+          fn(item : view::View, ks : signals::Signal[String]) -> Unit {
+            let k = ks.untracked()
+            doc_block(item, ds, k, fn() { doc.text_of(k) }) |> ignore
+          },
+        )
+        |> ignore
+      })
+    },
+    w=360.0,
+    h=240.0,
+  )
+  t.draw()
+  ds.focus()
+  t.draw()
+
+  // 1. P1-1: Gboard setComposingRegion(6, 11) when tapping inside existing "world" must NOT delete or re-insert.
+  doc.delete_log.clear()
+  doc.insert_log.clear()
+  t.ime_state("hello world", 8, 8, ca=6, cb=11)
+  debug_assert(doc.text_of("b0") == "hello world", "recompose kept text intact")
+  debug_assert(doc.delete_log.is_empty() && doc.insert_log.is_empty(), "recompose caused 0 deletes & 0 inserts")
+  debug_assert(!ds.is_composing(), "existing word stays in-place rather than stripping into marked")
+  // Typing 's' inside the re-composed word inserts ONLY 's' at offset 8 (never wipes/re-inserts "world").
+  t.ime_state("hello worsld", 9, 9, ca=6, cb=12)
+  debug_assert(doc.text_of("b0") == "hello worsld", "in-place edit inside recompose succeeded: got \{doc.text_of("b0")}")
+  debug_assert(doc.delete_log.is_empty() && doc.insert_log == ["s"], "only 's' inserted: \{doc.insert_log.length()}")
+  // Caret leaving the word clears composing region with 0 mutations.
+  doc.insert_log.clear()
+  t.ime_state("hello worsld", 2, 2)
+  debug_assert(doc.delete_log.is_empty() && doc.insert_log.is_empty(), "leaving recompose region caused 0 edits")
+
+  // 2. P1-2: Forwarded boundary key_backspace at b1:0 advances IME session epoch SYNCHRONOUSLY before next frame
+  // so Android's Host.appImeEpoch guard immediately drops any stale Editable snapshot from b1.
+  doc.sel.set(Some(DocSelection::caret("b1", 0)))
+  ds.model_changed()
+  t.draw()
+  let sess_before_bs = t.fake.dev.ime_field_session
+  on_key(key_backspace, 0)
+  debug_assert(t.fake.dev.ime_field_session > sess_before_bs, "key_backspace advanced IME epoch synchronously")
+  debug_assert(t.fake.ime_text == "hello worsldsecond", "IME synced merged block synchronously: \{t.fake.ime_text}")
+  debug_assert(doc.keys.untracked() == ["b0"], "b1 merged into b0 via forwarded key_backspace")
+  t.draw()
+
+  // 3. P1-3: Batch-ordered finishComposingText snapshot followed by Enter splits cleanly.
+  doc.set_text("b0", "")
+  doc.sel.set(Some(DocSelection::caret("b0", 0)))
+  ds.model_changed()
+  t.draw()
+  t.ime_state("hello", 5, 5, ca=0, cb=5)
+  debug_assert(ds.marked_text() == "hello", "fresh word composing in marked")
+  // MBInput InputQueue flushes text_composing(-1,-1)+text_state("hello",5,5) strictly BEFORE key_enter.
+  let sess_before_enter = t.fake.dev.ime_field_session
+  on_text(text_composing, "", -1, -1)
+  on_text(text_state, "hello", 5, 5)
+  on_key(key_enter, 0)
+  debug_assert(splits.v == 1 && doc.text_of("b0") == "hello", "post-commit Enter split cleanly: splits=\{splits.v} b0=\{doc.text_of("b0")}")
+  debug_assert(t.fake.dev.ime_field_session > sess_before_enter, "key_enter advanced IME epoch synchronously")
+  t.draw()
+
   t.dispose()
 }

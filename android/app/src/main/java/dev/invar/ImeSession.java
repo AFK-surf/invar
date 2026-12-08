@@ -104,6 +104,152 @@ final class ImeSession {
         return activeViewGen == vgen && (targetEpoch == 0 || appImeEpoch == targetEpoch);
     }
 
+    /**
+     * Pure-JDK event ordering queue for Android MBInput: ensures any key or boundary-delete event
+     * emitted during an active beginBatchEdit()..endBatchEdit() block is delivered strictly AFTER
+     * the batch's edited() text_composing/text_state snapshot (never jumping ahead of finishComposingText).
+     */
+    static final class InputQueue {
+        interface Sink {
+            void sendState(String text, int a, int b, int cs, int ce);
+            void sendKey(int keyCode, int mods);
+            void sendDeleteAround(int before, int after);
+        }
+
+        private static final int KIND_KEY = 1;
+        private static final int KIND_DELETE_AROUND = 2;
+
+        private int batchDepth;
+        private int[] pendingKinds = new int[4];
+        private int[] pendingArg1 = new int[4];
+        private int[] pendingArg2 = new int[4];
+        private int pendingCount;
+
+        int batchDepth() {
+            return batchDepth;
+        }
+
+        void beginBatch() {
+            batchDepth++;
+        }
+
+        boolean endBatch() {
+            if (batchDepth > 0) batchDepth--;
+            return batchDepth > 0;
+        }
+
+        void reset() {
+            batchDepth = 0;
+            pendingCount = 0;
+        }
+
+        void clearPending() {
+            pendingCount = 0;
+        }
+
+        private void enqueue(int kind, int a1, int a2) {
+            if (pendingCount == pendingKinds.length) {
+                int next = pendingKinds.length * 2;
+                pendingKinds = java.util.Arrays.copyOf(pendingKinds, next);
+                pendingArg1 = java.util.Arrays.copyOf(pendingArg1, next);
+                pendingArg2 = java.util.Arrays.copyOf(pendingArg2, next);
+            }
+            pendingKinds[pendingCount] = kind;
+            pendingArg1[pendingCount] = a1;
+            pendingArg2[pendingCount] = a2;
+            pendingCount++;
+        }
+
+        void emitOrQueueKey(int keyCode, int mods, Sink sink) {
+            if (batchDepth > 0) {
+                enqueue(KIND_KEY, keyCode, mods);
+            } else {
+                sink.sendKey(keyCode, mods);
+            }
+        }
+
+        void emitOrQueueDeleteAround(int before, int after, Sink sink) {
+            if (before <= 0 && after <= 0) return;
+            if (batchDepth > 0) {
+                enqueue(KIND_DELETE_AROUND, before, after);
+            } else {
+                sink.sendDeleteAround(before, after);
+            }
+        }
+
+        void flush(boolean stateChanged, String text, int a, int b, int cs, int ce, Sink sink) {
+            if (batchDepth > 0) return;
+            if (stateChanged) {
+                sink.sendState(text, a, b, cs, ce);
+            }
+            if (pendingCount == 0) return;
+            int n = pendingCount;
+            int[] kinds = java.util.Arrays.copyOf(pendingKinds, n);
+            int[] a1 = java.util.Arrays.copyOf(pendingArg1, n);
+            int[] a2 = java.util.Arrays.copyOf(pendingArg2, n);
+            pendingCount = 0;
+            for (int i = 0; i < n; i++) {
+                if (kinds[i] == KIND_KEY) {
+                    sink.sendKey(a1[i], a2[i]);
+                } else if (kinds[i] == KIND_DELETE_AROUND) {
+                    sink.sendDeleteAround(a1[i], a2[i]);
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether an app-reported (appText, appA, appB) matches MBInput's last sent Editable state,
+     * either directly (including in-place setComposingRegion over existing words) or with the active
+     * composing span stripped (out-of-band marked text in EditorState / DocSurface Pinyin).
+     */
+    static boolean matchesAppState(String saidText, int saidA, int saidB, int saidCs, int saidCe,
+                                   String appText, int appA, int appB) {
+        String s = saidText == null ? "" : saidText;
+        String t = appText == null ? "" : appText;
+        int minApp = Math.min(appA, appB), maxApp = Math.max(appA, appB);
+        if (t.equals(s) && minApp == Math.min(saidA, saidB) && maxApp == Math.max(saidA, saidB)) {
+            return true;
+        }
+        boolean comp = saidCs >= 0 && saidCe > saidCs && saidCe <= s.length()
+                && saidA == saidB && saidA >= saidCs && saidA <= saidCe;
+        if (comp) {
+            String stripped = s.substring(0, saidCs) + s.substring(saidCe);
+            return t.equals(stripped) && minApp == saidCs && maxApp == saidCs;
+        }
+        return false;
+    }
+
+    /**
+     * Framework key code to forward when a Backspace/Delete key hits the editable boundary
+     * (1 = Backspace at start, 2 = Forward Delete at end, 0 = handled locally inside Editable).
+     * Even if a composing span covers text on the other side of the caret (e.g. Gboard spell-check
+     * region [0, n] with caret at 0), there is nothing on the deleted side to delete locally.
+     */
+    static int boundaryDeleteKeyCode(boolean back, int selStart, int selEnd, int textLen) {
+        if (selStart < 0 || selEnd < 0 || selStart != selEnd) return 0;
+        if (back) return selStart == 0 ? 1 : 0;
+        return selEnd >= textLen ? 2 : 0;
+    }
+
+    /**
+     * Before-cursor delete count to forward via Native.text(4, "", before, after) when deleteSurroundingText*
+     * is called with a collapsed caret already at offset 0 (nothing before caret for super to delete).
+     */
+    static int boundaryDeleteBefore(int selStart, int selEnd, int before) {
+        if (before <= 0 || selStart < 0 || selStart != selEnd) return 0;
+        return selStart == 0 ? before : 0;
+    }
+
+    /**
+     * After-cursor delete count to forward via Native.text(4, "", before, after) when deleteSurroundingText*
+     * is called with a collapsed caret already at text end (nothing after caret for super to delete).
+     */
+    static int boundaryDeleteAfter(int selStart, int selEnd, int textLen, int after) {
+        if (after <= 0 || selStart < 0 || selStart != selEnd) return 0;
+        return selEnd >= textLen ? after : 0;
+    }
+
     boolean isInFlightInEpoch(int imeSent, int taken) {
         return imeSent != epochSentBase && taken != imeSent;
     }
