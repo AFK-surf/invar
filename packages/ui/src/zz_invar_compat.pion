@@ -424,10 +424,10 @@ pub fn Field::set_enter_sends(self : Field, on : Bool) -> Unit {
   self.st.enter_sends = on
   match self.st.tree_node {
     Some(nid) =>
-      match tree_fields.get(nid) {
-        Some(tf) => tf.enter_sends_auto = false
-        Option::None => ()
-      }
+    match tree_fields.get(nid) {
+      Some(tf) => tf.enter_sends_auto = false
+      Option::None => ()
+    }
     Option::None => ()
   }
 }
@@ -569,16 +569,16 @@ pub fn Field::perform_edit_action(self : Field, action : EditAction) -> Unit {
     EditAction::Paste => {
       match clipboard_read() {
         Some(r) =>
-          match r.got() {
-            Some(got) if got.text != "" => {
-              self.st.ime_let_go_owed()
-              self.st.text_input(text_paste, got.text, 0, 0, now)
-              self.st.bump_app_edit()
-              self.st.words_told()
-              sync_ime_if_focused_outside_build(self.st)
-            }
-            _ => ()
+        match r.got() {
+          Some(got) if got.text != "" => {
+            self.st.ime_let_go_owed()
+            self.st.text_input(text_paste, got.text, 0, 0, now)
+            self.st.bump_app_edit()
+            self.st.words_told()
+            sync_ime_if_focused_outside_build(self.st)
           }
+          _ => ()
+        }
         Option::None => ()
       }
       self.st.menu = false
@@ -780,10 +780,10 @@ pub fn Tester::drawn_by_name(self : Tester, name : String, role? : view::Role) -
         if ok_name {
           match role {
             Some(r) =>
-              match tr.said_of(d.id) {
-                Some(s) if s.role == r => return Some(d)
-                _ => ()
-              }
+            match tr.said_of(d.id) {
+              Some(s) if s.role == r => return Some(d)
+              _ => ()
+            }
             None => return Some(d)
           }
         }
@@ -1400,6 +1400,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     increase_contrast: false,
     thermal_throttled: false,
     gpu_ms: -1.0,
+    gpu_timing_flags: 2,
     frames_dropped: 0,
     reduce_motion: false,
     display_hz: 0.0,

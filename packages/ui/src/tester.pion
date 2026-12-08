@@ -555,6 +555,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     increase_contrast: false,
     thermal_throttled: false,
     gpu_ms: -1.0,
+    gpu_timing_flags: 2,
     frames_dropped: 0,
     reduce_motion: false,
     display_hz: 0.0,
@@ -1046,7 +1047,6 @@ fn Tester::motion_period(self : Tester) -> Double {
 /// What a run at a frame rate holds of a motion (test_motion_judged): only results, the default's; how it goes frame to
 /// frame on run_for's way too, a fault failing its test; or that, each fault said and none failing.
 // Judge is made by tester_fps.pion, a file of every target but wasm
-
 
 #derive(Eq)
 pub enum MotionJudged {
@@ -2936,6 +2936,12 @@ pub fn Tester::set_thermal_throttled(self : Tester, on : Bool) -> Unit {
 /// Simulate the host's last completed GPU frame duration (`@hostapi.gpu_ms`, in ms; `-1.0` for unknown).
 pub fn Tester::set_gpu_ms(self : Tester, ms : Double) -> Unit {
   self.fake.gpu_ms = ms
+}
+
+///|
+/// Simulate the host's GPU timing measurement flags (`@hostapi.gpu_timing_flags`: bit 0 = paced/CPU-only, bit 1 = swap measured).
+pub fn Tester::set_gpu_timing_flags(self : Tester, flags : Int) -> Unit {
+  self.fake.gpu_timing_flags = flags
 }
 
 ///|

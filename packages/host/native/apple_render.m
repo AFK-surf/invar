@@ -7938,6 +7938,13 @@ uint64_t mb_host_gpu_total_us(void) { return atomic_load_explicit(&gpu_total_us,
 
 int32_t mb_host_frames_dropped(void) { return atomic_load_explicit(&present_dropped, memory_order_relaxed); }
 
+int32_t mb_host_gpu_sample(double *out) {
+  out[0] = mb_host_gpu_ms();
+  out[1] = (double)mb_host_frames_dropped();
+  out[2] = 2.0;
+  return out[0] >= 0.0 ? 1 : 0;
+}
+
 int32_t mb_host_layer_supported(void) {
   dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
   return dev != nil ? 1 : 0;

@@ -296,6 +296,10 @@ final class FramePacer {
         return FrameTelemetry.isStalePacedPeriod(framePeriodNs, topRate);
     }
 
+    static boolean isPacedTiming(boolean framePaced, long framePeriodNs, float topRate) {
+        return FrameTelemetry.isPacedTiming(framePaced, framePeriodNs, topRate);
+    }
+
     static GlTiming measureGl(long d0, long drawEnd, long swapEnd, long cpuDeltaNs, boolean paced, boolean swapMeasured) {
         return FrameTelemetry.measureGl(d0, drawEnd, swapEnd, cpuDeltaNs, paced, swapMeasured);
     }
@@ -329,6 +333,10 @@ final class FramePacer {
 
     boolean isPacedActive() {
         return rateVoter.isPacedActive();
+    }
+
+    boolean consumePacedExit() {
+        return rateVoter.consumePacedExit();
     }
 
     boolean sayRate(boolean on) {
