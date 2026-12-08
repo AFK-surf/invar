@@ -424,6 +424,12 @@ pub fn surface_card_node(
             hdr.margin(view::Live::Is((0.0, 0.0, -extra_x, 0.0))) |> ignore
           }
         }
+        if px < card_control_pad {
+          let h_l = dmax(0.0, card_content_pad_x - px)
+          let h_r = dmax(0.0, (if has_trailing { card_control_pad } else { card_content_pad_x }) - px)
+          let h_t = dmax(0.0, (if has_trailing { card_control_pad } else { card_content_pad_y }) - top_pad)
+          hdr.padding(view::Live::Is((h_l, h_t, h_r, 0.0))) |> ignore
+        }
         match header {
           Some(draw_hdr) => {
             let _ = hdr.box(fn(lead : view::View) -> Unit {

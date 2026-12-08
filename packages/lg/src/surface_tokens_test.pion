@@ -849,18 +849,43 @@ test "lg_surface_card_nested_containers_do_not_inherit_negative_bleed" {
         <List header="ITEMS" rows={fn() { [LiquidListRow::new(title="HdrRow", on_press=fn() { () })] }} />
       </SurfaceCard>
 
-      // 7. Edge-to-edge SurfaceCard(pad=0.0) + List passes assert_apple_ui & corner_faults (rows follow card's 28pt corners)
+      // 7. SurfaceCard(pad=0.0) + active List rows auto-inset to 8pt with 20pt capsules (`8 + 20 == 28` exact concentric)
       <SurfaceCard in={root} pad={0.0} label="ZeroPadListCard">
         <List rows={fn() {
           [
-            LiquidListRow::new(title="EdgeRow1", on_press=fn() { () }),
-            LiquidListRow::new(title="EdgeRow2", on_press=fn() { () }),
+            LiquidListRow::new(title="EdgeRow1", active=true, on_press=fn() { () }),
+            LiquidListRow::new(title="EdgeRow2", active=true, on_press=fn() { () }),
           ]
         }} />
       </SurfaceCard>
+
+      // 8. SurfaceCard(pad=0.0, title=...) + active List rows passes assert_apple_ui & corner_faults
+      <SurfaceCard in={root} pad={0.0} title="ZeroPadTitled">
+        <List rows={fn() {
+          [
+            LiquidListRow::new(title="TitleRow1", active=true, on_press=fn() { () }),
+            LiquidListRow::new(title="TitleRow2", active=true, on_press=fn() { () }),
+          ]
+        }} />
+      </SurfaceCard>
+
+      // 9. SurfaceSection(pad=0.0) + active List rows passes assert_apple_ui & corner_faults
+      <SurfaceSection in={root} header="ZERO_PAD_SEC" pad={0.0}>
+        <List rows={fn() {
+          [
+            LiquidListRow::new(title="SecRow1", active=true, on_press=fn() { () }),
+            LiquidListRow::new(title="SecRow2", active=true, on_press=fn() { () }),
+          ]
+        }} />
+      </SurfaceSection>
+
+      // 10. SurfaceCard(pad=0.0) + single-row active List passes assert_apple_ui & corner_faults
+      <SurfaceCard in={root} pad={0.0} label="ZeroPadOneRow">
+        <List rows={fn() { [LiquidListRow::new(title="OnlyZeroRow", active=true, on_press=fn() { () })] }} />
+      </SurfaceCard>
     },
     w=560.0,
-    h=900.0,
+    h=1400.0,
     scale=2.0,
     theme=ui_theme,
     dark=false,
@@ -918,15 +943,51 @@ test "lg_surface_card_nested_containers_do_not_inherit_negative_bleed" {
     _ => debug_assert(false, "expected HeaderedListCard and HdrRow")
   }
 
-  match (t.drawn_by_name("EdgeRow1", role=view::Role::Button), t.drawn_by_name("EdgeRow2", role=view::Role::Button)) {
-    (Some(r1), Some(r2)) => {
-      debug_assert(r1.corners == Some((r_overlay, r_overlay, 0.0, 0.0)), "pad=0 card first row must take 28pt top corners")
-      debug_assert(r2.corners == Some((0.0, 0.0, r_overlay, r_overlay)), "pad=0 card last row must take 28pt foot corners")
+  match (t.drawn_by_name("ZeroPadListCard", role=view::Role::Group), t.drawn_by_name("EdgeRow1", role=view::Role::Button), t.drawn_by_name("EdgeRow2", role=view::Role::Button)) {
+    (Some(zc), Some(r1), Some(r2)) => {
+      debug_assert(r1.corners == Some((row_radius, row_radius, row_radius, row_radius)), "pad=0 card first row must be a 20pt capsule")
+      debug_assert(r2.corners == Some((row_radius, row_radius, row_radius, row_radius)), "pad=0 card last row must be a 20pt capsule")
+      debug_assert((r1.x - (zc.x + 8.0)).abs() < 0.51 && (r1.y - (zc.y + 8.0)).abs() < 0.51, "pad=0 card first row must auto-inset 8pt (8+20==28)")
+      debug_assert(((zc.y + zc.h) - (r2.y + r2.h) - 8.0).abs() < 0.51, "pad=0 card last row must auto-inset 8pt (8+20==28)")
     }
-    _ => debug_assert(false, "expected EdgeRow1 and EdgeRow2 in ZeroPadListCard")
+    _ => debug_assert(false, "expected ZeroPadListCard, EdgeRow1 and EdgeRow2")
   }
 
   assert_apple_ui(t, label="surface_card_nested_containers")
   t.dispose()
+
+  // 11. Standalone page List transitioning 1 -> 3 -> 1 rows with active first/last rows passes assert_apple_ui at every step
+  let n = signals::signal(1)
+  let t2 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.ground(fn() { surface_in(root).canvas }).padding((16.0, 16.0, 16.0, 16.0))
+      liquid_list_node(
+        root,
+        fn() {
+          let k = n.get()
+          let out : Array[LiquidListRow] = []
+          for i = 0; i < k; i = i + 1 {
+            out.push(LiquidListRow::new(title="DynRow\{i}", active=i == 0 || i == k - 1, on_press=fn() { () }))
+          }
+          out
+        },
+      )
+      |> ignore
+    },
+    w=480.0,
+    h=400.0,
+    scale=2.0,
+    theme=ui_theme,
+    dark=false,
+  )
+  t2.run_shown(springs_out)
+  assert_apple_ui(t2, label="page_list_grow_1")
+  n.set(3)
+  t2.run_shown(springs_out)
+  assert_apple_ui(t2, label="page_list_grow_3")
+  n.set(1)
+  t2.run_shown(springs_out)
+  assert_apple_ui(t2, label="page_list_grow_1b")
+  t2.dispose()
   set_dark(None)
 }
