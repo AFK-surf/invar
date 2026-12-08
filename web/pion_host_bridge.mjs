@@ -1064,7 +1064,14 @@ export function attachHostBridge(rt, perfHooks = {}) {
           if (frameTimes.length > 240) frameTimes.shift();
           if (!firstFrameReported) {
             firstFrameReported = true;
-            if (perfHooks.onFirstFrame) perfHooks.onFirstFrame(dt);
+            if (perfHooks.onFirstFrame) {
+              if (H && typeof H.isShaderWaiting === "function" && H.isShaderWaiting() && typeof H.setOnFirstPresented === "function") {
+                const startT = t0;
+                H.setOnFirstPresented(() => perfHooks.onFirstFrame(performance.now() - startT));
+              } else {
+                perfHooks.onFirstFrame(dt);
+              }
+            }
           }
           if (perfHooks.onFrame) perfHooks.onFrame(dt);
         },

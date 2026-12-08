@@ -20,7 +20,8 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const HOST_JS_PATH = path.join(REPO_ROOT, 'web', 'host.js');
 
-const ONE_KINDS = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 13];
+const ONE_KINDS = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13];
+const POST_MODES = [1, 2, 3, 4, 5, 6];
 const JSON_MODE = process.argv.includes('--json');
 
 function isExecutable(p) {
@@ -142,6 +143,14 @@ function buildTestPrograms(shaders) {
       name: `FS(ONE_KIND=${kind})`,
       vs: needsVsAd(kind) ? shaders.VS_AD : shaders.VS,
       fs: `${fsHeader}#define ONE_KIND ${kind}\n${fsTail}`,
+    });
+  }
+  const pfsTail = shaders.PFS.slice(fsHeader.length);
+  for (const mode of POST_MODES) {
+    programs.push({
+      name: `PFS(POST_MODE=${mode})`,
+      vs: shaders.PVS,
+      fs: `${fsHeader}#define POST_MODE ${mode}\n${pfsTail}`,
     });
   }
   programs.push(
@@ -323,6 +332,55 @@ function buildHtmlPage(programs) {
         const ok = errs.length === 0 && near(center, expected, 2) && near(corner, [0, 0, 0, 0], 0);
         if (ok) drawPassed++;
         drawChecks.push({ name: 'draw:FS_RECT', ok, center, corner, expected, glErrors: errs });
+      }
+
+      // 2b. FS(ONE_KIND=9) rounded hole bit-exact parity with FS(ONE_KIND=-1)
+      {
+        const renderHole = (progName) => {
+          const p = linkProg(progName);
+          gl.useProgram(p);
+          const loc = (n) => gl.getUniformLocation(p, n);
+          gl.uniform2f(loc('u_vp'), W, H);
+          gl.uniform2f(loc('u_origin'), 0, 0);
+          gl.uniform1f(loc('u_scale'), 1.0);
+          gl.uniform1f(loc('u_top'), H);
+          if (loc('u_ad_n')) gl.uniform1i(loc('u_ad_n'), 0);
+          if (loc('u_img')) gl.uniform1i(loc('u_img'), 1);
+          if (loc('u_bd')) gl.uniform1i(loc('u_bd'), 2);
+          if (loc('u_segs')) gl.uniform1i(loc('u_segs'), 3);
+          if (loc('u_ad')) gl.uniform1i(loc('u_ad'), 4);
+          if (loc('u_veil')) gl.uniform1i(loc('u_veil'), 5);
+          if (loc('u_atlas')) gl.uniform1i(loc('u_atlas'), 6);
+          if (loc('u_ad_cur')) gl.uniform1i(loc('u_ad_cur'), 7);
+          const inst = new Float32Array(INST);
+          inst.set([2, 2, 12, 12], 0);
+          inst.set([4, 9, 0, 0], 4);
+          inst.set([1, 1, 1, 1], 8);
+          inst.set([0, 0, 0, 1], 12);
+          inst.set([0, 0, W, H], 16);
+          inst.set([4, 4, 4, 4], 36);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+          gl.clearColor(200 / 255, 100 / 255, 50 / 255, 1.0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.disable(gl.BLEND);
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+          gl.enable(gl.BLEND);
+          const buf = new Uint8Array(W * H * 4);
+          gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+          return buf;
+        };
+        const px9 = renderHole('FS(ONE_KIND=9)');
+        const pxAny = renderHole('FS(ONE_KIND=-1)');
+        let maxDiff = 0;
+        for (let i = 0; i < px9.length; i++) maxDiff = Math.max(maxDiff, Math.abs(px9[i] - pxAny[i]));
+        const centerIdx = ((H - 1 - 8) * W + 8) * 4;
+        const cornerIdx = ((H - 1 - 2) * W + 2) * 4;
+        const center = [px9[centerIdx], px9[centerIdx + 1], px9[centerIdx + 2], px9[centerIdx + 3]];
+        const corner = [px9[cornerIdx], px9[cornerIdx + 1], px9[cornerIdx + 2], px9[cornerIdx + 3]];
+        const errs = drainErr();
+        const ok = errs.length === 0 && maxDiff === 0 && near(center, [0, 0, 0, 0], 0) && near(corner, [200, 100, 50, 255], 2);
+        if (ok) drawPassed++;
+        drawChecks.push({ name: 'draw:FS(ONE_KIND=9)==FS(-1)', ok, center, corner, maxDiff, glErrors: errs });
       }
 
       // 3. FS(ONE_KIND=0) rounded solid rect (0.2, 0.5, 0.9, 1.0, radius=6) -> center matches, rounded corner transparent
