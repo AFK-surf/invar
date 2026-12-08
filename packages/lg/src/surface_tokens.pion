@@ -132,19 +132,19 @@ pub fn surface() -> SurfacePalette {
 /// The three container corners (pt), `corner_ladder`: an overlay's (drawer, sheet, dialog, popover, floating panel,
 /// action sheet), a card's (surface card, grouped list, content panel, disclosure, menu, toast), a block's (code
 /// block, media, the least a nested block takes: `max(R - pad, r_block)`). Controls are capsules: half their height.
-pub let r_overlay : Double = 26.0
+pub let r_overlay : Double = 28.0
 pub let r_card : Double = 20.0
 pub let r_block : Double = 12.0
 /// A list row's highlight: a capsule, half a one-line row (40 / 2).
 pub let row_radius : Double = 20.0
 /// Deprecated: `r_overlay`.
-pub let r_sheet : Double = 26.0
+pub let r_sheet : Double = 28.0
 /// Deprecated: `r_overlay`.
-pub let r_panel : Double = 26.0
+pub let r_panel : Double = 28.0
 /// Deprecated: rows are capsules, `row_radius`.
 pub let r_row : Double = 20.0
-/// Deprecated: chips are capsules, half their 30pt height.
-pub let r_chip : Double = 15.0
+/// Deprecated: chips are capsules, half their 32pt height.
+pub let r_chip : Double = 16.0
 pub let hairline_w : Double = 0.5
 
 /// Exact concentric inner corner radius: `max(0.0, outer - inset)`.

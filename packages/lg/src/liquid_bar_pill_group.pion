@@ -8,13 +8,13 @@ import "ui"
 import "view"
 
 /// A single-layer liquid glass pill container in `parent` for a group of top bar controls built by `body`:
-/// `height` tall (default `34.0`, full capsule radius `r = height / 2.0 = 17.0`), padded `pad` all around
+/// `height` tall (default `36.0`, full capsule radius `r = height / 2.0 = 18.0`), padded `pad` all around
 /// (default `2.0`, strictly concentric with 30pt circular icon buttons or flat capsule buttons `r = 15.0`:
 /// `17 - 2 = 15`), children `gap` apart (default `2.0`). Never nest inside another glass surface.
 pub fn liquid_bar_pill_group_node(
   parent : view::View,
   body : (view::View) -> Unit,
-  height~ : Double = 34.0,
+  height~ : Double = 36.0,
   pad~ : Double = 2.0,
   gap~ : Double = 2.0,
   label~ : () -> String = fn() { "" },

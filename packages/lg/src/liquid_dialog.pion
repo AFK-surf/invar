@@ -94,9 +94,9 @@ pub fn liquid_dialog_shell_node(
   })
 }
 
-/// Alert geometry: 24pt card radius, 30pt capsule buttons (r=15pt) inside 9pt padding -> 9 + 15 = 24pt exact concentric.
+/// Alert geometry: an overlay's 28pt card, 32pt capsule buttons (r=16pt) 12pt in -> 12 + 16 = 28pt exact concentric.
 let dialog_card_radius : Double = dialog_radius
-let dialog_button_h : Double = 30.0
+let dialog_button_h : Double = button_h
 /// 36pt hit target: the button reaches 3pt past the capsule above and below (zero visual shift).
 let dialog_button_hit_h : Double = 36.0
 let dialog_button_hit_out : Double = (dialog_button_hit_h - dialog_button_h) / 2.0

@@ -266,7 +266,7 @@ pub fn liquid_drawer_node(
                       btn_v
                       .width(view::Live::Is(Some(36.0)))
                       .height(view::Live::Is(Some(36.0)))
-                      .margin(view::Live::Is((-3.0, -3.0, -3.0, -3.0)))
+                      .margin(view::Live::Is((-(36.0 - ovl_close_btn_size) / 2.0, -(36.0 - ovl_close_btn_size) / 2.0, -(36.0 - ovl_close_btn_size) / 2.0, -(36.0 - ovl_close_btn_size) / 2.0)))
                       .shrink(view::Live::Is(0.0))
                       .radius(view::Live::Is(18.0))
                       .lines_up(view::Live::Is(Some(view::Along::Middle)))

@@ -77,7 +77,9 @@ fn sheet_header_icon_btn(
     btn_v
     .width(view::Live::By(fn() { Some(if compact() { ovl_sheet_compact_btn_size } else { 36.0 }) }))
     .height(view::Live::By(fn() { Some(if compact() { ovl_sheet_compact_btn_size } else { 36.0 }) }))
-    .margin(view::Live::By(fn() { if compact() { (0.0, 0.0, 0.0, 0.0) } else { (-3.0, -3.0, -3.0, -3.0) } }))
+    .margin(view::Live::By(fn() { if compact() { (0.0, 0.0, 0.0, 0.0) } else { let o = -(36.0 - ovl_close_btn_size) / 2.0
+      (o, o, o, o)
+    } }))
     .shrink(view::Live::Is(0.0))
     .radius(view::Live::By(fn() { if compact() { ovl_sheet_compact_btn_size / 2.0 } else { 18.0 } }))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))

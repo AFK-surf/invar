@@ -712,8 +712,8 @@ fn optics_inspector(
       .padding(view::Live::Is((13.0, 12.0, 13.0, 13.0)))
       .gap(view::Live::Is(8.0))
       build_header_and_sliders(body, true)
-      // Merged compact bottom row: Grid toggle left, Reset + Publish right, capsules in the panel's 26 corner, each at
-      // least concentric with it (26 - 13 <= 14, 15 <= 26)
+      // Merged compact bottom row: Grid toggle left, Reset + Publish right, capsules in the panel's 28 corner, each at
+      // least concentric with it (28 - 13 <= 14, 16 <= 28)
       let _ = body.box(fn(foot) {
         let _ = foot
         .row(view::Live::Is(true))
@@ -795,7 +795,7 @@ fn optics_inspector(
     let _ = insp
     .width(view::Live::Is(Some(348.0)))
     .shrink(view::Live::Is(0.0))
-    // (an overlay's 26: its 30pt buttons 19 in, capsules rounder than concentric 7, no rounder than 26)
+    // (an overlay's 28: its 32pt buttons 19 in, capsules rounder than concentric 9, no rounder than 28)
     .radius(view::Live::Is(lg::r_overlay))
     .padding(view::Live::Is((19.0, 18.0, 19.0, 19.0)))
     .gap(view::Live::Is(9.0))
@@ -1010,7 +1010,7 @@ fn optics_stage(
           let max_y = lg::clamp((rh() - prism_h) / 2.0 - 8.0, 0.0, 400.0)
           (lg::clamp(p.0, -max_x, max_x), lg::clamp(p.1, -max_y, max_y))
         }
-        let pad = if stacked { 14.0 } else { 20.0 }
+        let pad = if stacked { 16.0 } else { 20.0 }
         let _ = prism
         .over(view::Live::Is(true))
         .width(view::Live::By(fn() { Some(prism_w()) }))

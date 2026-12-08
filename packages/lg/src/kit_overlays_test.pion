@@ -437,11 +437,11 @@ test "liquid_toolbar_concentric_flat_menu_and_popover_buttons_zero_nested_glass"
   t.set_a11y(true)
   t.run_shown(springs_out)
   let tb_rect = require_drawn(t, "Toolbar", view::Role::Toolbar)
-  debug_assert((tb_rect.h - 36.0).abs() < 0.01, "toolbar default height must be 36pt for 18-3=15 concentricity")
+  debug_assert((tb_rect.h - 38.0).abs() < 0.01, "toolbar default height must be 38pt for 19-3=16 concentricity")
   let shapes_btn = require_drawn(t, "Shapes", view::Role::Button)
   let stroke_btn = require_drawn(t, "Stroke", view::Role::Button)
   let insp_btn = require_drawn(t, "Inspector", view::Role::Button)
-  debug_assert((shapes_btn.h - 30.0).abs() < 0.01 && (stroke_btn.h - 30.0).abs() < 0.01, "flat toolbar triggers must be 30pt")
+  debug_assert((shapes_btn.h - button_h).abs() < 0.01 && (stroke_btn.h - button_h).abs() < 0.01, "flat toolbar triggers must be 32pt")
   assert_no_nested_glass(t, label="toolbar flat menu+popover closed")
 
   t.tap(shapes_btn.x + shapes_btn.w * 0.5, shapes_btn.y + shapes_btn.h * 0.5)

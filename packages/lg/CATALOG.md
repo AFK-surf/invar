@@ -65,7 +65,7 @@ pub fn build_page(root : view::View, field : ui::Field, on_send : () -> Unit) ->
 ### 0a. `lg::surface_in(v)` / `lg::surface()` & `lg::SurfacePalette` & 圆角语法
 - **适用场景**：页面底色与内容层语义配色唯一权威来源（`canvas` / `grouped_bg` / `sidebar` / `card` / `card_secondary` / `ink` / `ink_secondary` / `ink_tertiary` / `separator` / `separator_strong` / `row_hover` / `row_selected` / `accent` / `accent_tint` / `positive` / `warning` / `danger` / `code_bg` / `code_header`）。
 - **子树主题优先**：自定义业务节点优先调用 `lg::surface_in(v)` / `lg::colors_in(v)` / `lg::is_dark_in(v)`，使节点自动跟随最近的 `<lg::Theme>` / `provide_dark(_by)`（且跨 `View::show_scoped` Portal 继承）；仅在无 `View` 上下文时使用全局 `lg::surface()` / `lg::colors()` / `lg::is_dark()` 或显式 `lg::surface_for(dark)` / `lg::colors_for(dark)`。
-- **圆角与分割线常量**（R1–R5，见 DESIGN.md Law 3）：容器三档 `r_overlay = 26.0`（浮层）、`r_card = 20.0`（卡片）、`r_block = 12.0`（内容块）；控件与行高亮一律胶囊（`h / 2`，行 `row_radius = 20.0`）；嵌套块 `max(R − pad, 12)`；`hairline_w = 0.5`、`lg::concentric(outer, inset)`；`r_sheet` / `r_panel` / `r_row` / `r_chip` 为兼容别名（26 / 26 / 20 / 15，deprecated）。
+- **圆角与分割线常量**（R1–R5，见 DESIGN.md Law 3）：容器三档 `r_overlay = 28.0`（浮层）、`r_card = 20.0`（卡片）、`r_block = 12.0`（内容块）；标准控件统一 32pt 高（胶囊 `r = 16`），行高亮一律胶囊（`row_radius = 20.0`）；嵌套块 `max(R − pad, 12)`；`hairline_w = 0.5`、`lg::concentric(outer, inset)`；`r_sheet` / `r_panel` / `r_row` / `r_chip` 为兼容别名（28 / 28 / 20 / 16，deprecated）。
 ```pion
 root.ground(fn() { lg::surface_in(root).canvas }) // 闭包经 `into` 成为响应式 Live，换主题自动重取
 let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
@@ -132,7 +132,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 ## 一、按钮与操作（Buttons & Actions）
 
 ### 1. `lg::liquid_button_node` / `<lg::Button>`
-- **适用场景**：独立液态玻璃胶囊按钮（默认 `height=30.0`、`pad_x=12.0`，自动扩展 `36pt` 热区），主操作传 `prominent=true`，玻璃容器内部传 `flat=true`、`ghost=true`。多激活工具栏按钮传 `neutral_active=true` 可使用中性半透明选中底，避免同时泛蓝。
+- **适用场景**：独立液态玻璃胶囊按钮（默认 `height=32.0`（胶囊 `r=16`）、`pad_x=12.0`，自动扩展 `36pt` 热区），主操作传 `prominent=true`，玻璃容器内部传 `flat=true`、`ghost=true`。多激活工具栏按钮传 `neutral_active=true` 可使用中性半透明选中底，避免同时泛蓝。
 - **签名**：`pub fn liquid_button_node(parent : view::View, label : () -> String, press : () -> Unit, content? : (view::View) -> Unit, tint~ : Int64 = clear, surface~ : Int64 = clear, flat~ : Bool = false, prominent~ : Bool = false, interactive~ : Bool = true, disabled~ : () -> Bool = fn() { false }, ghost~ : Bool = false, height~ : Double = button_h, pad_x~ : Double = button_px, active~ : () -> Bool = fn() { false }, neutral_active~ : Bool = false, loc~ : String = "") -> view::View`
 
 ### 2. `lg::liquid_icon_button_node` / `<lg::IconButton>` & `lg::LiquidButtonSize`
@@ -149,7 +149,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 ## 二、工具栏与导航（Toolbars & Navigation）
 
 ### 5. `lg::liquid_toolbar_node` / `<lg::Toolbar>` & `lg::liquid_toolbar_divider` / `<lg::ToolbarDivider>`
-- **适用场景**：单层液态玻璃浮动工具栏容器（`height=36.0, r=18.0`，内放 `flat=true, ghost=true` 按钮与分割线）。
+- **适用场景**：单层液态玻璃浮动工具栏容器（`height=38.0, r=19.0, pad=3`，内放 32pt `flat=true, ghost=true` 按钮与分割线）。
 
 ### 5b. `lg::liquid_bar_pill_group_node` / `<lg::BarPillGroup>`
 - **适用场景**：顶栏悬浮液态玻璃药丸操作组（紧凑外阴影 `lg_bar_pill_shadow()`，防止相邻 6pt 间距药丸互相渗出光晕；内部按钮一律 `flat=true, ghost=true`）。
@@ -184,7 +184,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 
 ### 14–16. 悬浮弹层与模态容器（单层液态玻璃）
 - `lg::liquid_popover_node`、`lg::liquid_popover_button_node`、`lg::liquid_tooltip_node`
-- `lg::liquid_dialog_node` / `<lg::Dialog>`（70% 对称密度，`r=26, inset=12 -> 30pt 胶囊按钮 r=15`）
+- `lg::liquid_dialog_node` / `<lg::Dialog>`（70% 对称密度，`r=28, inset=12 -> 32pt 胶囊按钮 r=16`）
 - `lg::liquid_sheet_node` / `<lg::Sheet>`（80%→86% 双档 detent 响应）与 `lg::liquid_action_sheet_node`
 - `lg::liquid_drawer_node` / `<lg::Drawer>`（80% 浮岛侧栏抽屉，`DrawerSide::Leading | Trailing`）
 

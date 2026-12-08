@@ -372,14 +372,14 @@ let ovl_select_radius : Double = 16.0
 let ovl_select_gap : Double = 7.0
 let ovl_select_chevron : Double = 13.0
 
-let ovl_popover_radius : Double = 26.0
+let ovl_popover_radius : Double = 28.0
 let ovl_popover_pad : Double = 12.0
 
-let ovl_dialog_radius : Double = 26.0
+let ovl_dialog_radius : Double = 28.0
 
 /// A content panel: a card. A floating panel is an overlay, `ovl_panel_floating_radius`.
 let ovl_panel_radius : Double = 20.0
-let ovl_panel_floating_radius : Double = 26.0
+let ovl_panel_floating_radius : Double = 28.0
 let ovl_panel_pad : Double = 12.0
 
 let ovl_tooltip_px : Double = 12.0
@@ -388,8 +388,8 @@ let ovl_tooltip_py : Double = 6.0
 let ovl_tooltip_radius : Double = ovl_tooltip_py + ovl_type_sub * 1.4 / 2.0
 let ovl_tooltip_max_w : Double = 260.0
 
-let ovl_sheet_radius : Double = 26.0
-let ovl_sheet_expanded_top_radius : Double = 26.0
+let ovl_sheet_radius : Double = 28.0
+let ovl_sheet_expanded_top_radius : Double = 28.0
 let ovl_sheet_compact_w : Double = 600.0
 let ovl_sheet_compact_hdr_pad : Double = 16.0
 let ovl_sheet_compact_btn_size : Double = 44.0
@@ -398,7 +398,7 @@ let ovl_sheet_compact_grabber_w : Double = 58.0
 let ovl_sheet_inset : Double = 10.0
 
 /// A compact (phone) sheet stands `ovl_sheet_inset` in from the screen's edges: its corner follows the screen's,
-/// concentric with it, at least an overlay's 26.
+/// concentric with it, at least an overlay's 28.
 fn ovl_sheet_compact_r() -> Double {
   dmax(ui::window_corner() - ovl_sheet_inset, r_overlay)
 }
@@ -415,7 +415,7 @@ let ovl_sheet_drag_vel : Double = 450.0
 let ovl_sheet_overpull_max : Double = 20.0
 
 let ovl_drawer_inset : Double = 10.0
-let ovl_drawer_radius : Double = 26.0
+let ovl_drawer_radius : Double = 28.0
 let ovl_drawer_pad : Double = 12.0
 let ovl_drawer_hdr_pl : Double = 16.0
 let ovl_drawer_scrim_alpha : Double = 0.18
@@ -424,11 +424,11 @@ let ovl_drawer_dismiss_ratio : Double = 0.32
 let ovl_drawer_dismiss_vel : Double = 450.0
 let ovl_drawer_leave_ms : Double = 320.0
 
-let ovl_close_btn_size : Double = 30.0
+let ovl_close_btn_size : Double = 32.0
 let ovl_close_icon_size : Double = 12.0
 
-let ovl_action_radius : Double = 26.0
-let ovl_action_pad : Double = 6.0
+let ovl_action_radius : Double = 28.0
+let ovl_action_pad : Double = 8.0
 let ovl_action_item_h : Double = 40.0
 let ovl_action_gap : Double = 8.0
 let ovl_action_hdr_px : Double = 14.0
@@ -454,7 +454,6 @@ let ovl_toolbar_gap : Double = 2.0
 
 /// A grouped list card on a page: a card (20) whose rows run edge to edge (pad 0), its first and last rows taking its
 /// corners, a single row a 40pt capsule (as Settings' Sign Out).
-/// (`18 - 6 == 12`) and a one-row card reads as a rounded card, not a pill.
 let ovl_list_radius : Double = 20.0
 let ovl_list_pad : Double = 0.0
 let ovl_list_row_min_h : Double = 40.0

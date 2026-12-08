@@ -59,14 +59,14 @@ let ctrl_stepper_btn_w : Double = 38.0
 let ctrl_stepper_gap : Double = 8.0
 let ctrl_stepper_val_min_w : Double = 26.0
 let ctrl_stepper_icon_size : Double = 12.0
-let ctrl_chip_h : Double = 30.0
+let ctrl_chip_h : Double = 32.0
 
 /// The least press target of a control on a desktop (ui::room_least's mouse rule): what is drawn smaller takes presses
 /// this far round it.
 let ctrl_hit_least : Double = 36.0
-let ctrl_chip_r : Double = 15.0
+let ctrl_chip_r : Double = 16.0
 let ctrl_chip_px : Double = 12.0
-let ctrl_chip_pad_rm : Double = 4.0
+let ctrl_chip_pad_rm : Double = 5.0
 let ctrl_chip_rm_size : Double = 22.0
 let ctrl_chip_gap : Double = 5.0
 let ctrl_badge_h : Double = 20.0

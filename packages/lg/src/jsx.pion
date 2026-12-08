@@ -227,7 +227,7 @@ pub fn Card(
 /// 8. Floating single-layer Liquid Glass toolbar.
 pub fn Toolbar(
   parent : view::View,
-  height~ : Double = 36.0,
+  height~ : Double = 38.0,
   pad_x~ : Double = ovl_toolbar_px,
   gap~ : Double = ovl_toolbar_gap,
   children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
@@ -252,10 +252,10 @@ pub fn ToolbarDivider(
   liquid_toolbar_divider(parent, height=height, loc=loc)
 }
 
-/// 10. Floating bar pill action group (`34pt` capsule, `30pt` flat/ghost buttons inside).
+/// 10. Floating bar pill action group (`36pt` capsule, `32pt` flat/ghost buttons 2pt in).
 pub fn BarPillGroup(
   parent : view::View,
-  height~ : Double = 34.0,
+  height~ : Double = 36.0,
   pad~ : Double = 2.0,
   gap~ : Double = 2.0,
   into label~ : view::Live[String] = .Is(""),
@@ -419,7 +419,7 @@ pub fn Segmented(
   selected_by? : () -> Int,
   on_select~ : (Int) -> Unit = fn(_i : Int) -> Unit { () },
   width? : Double,
-  height~ : Double = 30.0,
+  height~ : Double = 32.0,
   drag? : DampedDrag,
   flat? : Bool,
   loc~ : String = "",

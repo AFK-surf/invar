@@ -112,11 +112,11 @@ test "lg_list_in_drawer_is_borderless_with_concentric_rows" {
       debug_assert(g.edge.0 == 0.0 || (g.edge.1 & 0xFFL) == 0L, "\{label}: \{name} list draws no edge inside the drawer")
     }
     // Row highlights are capsules, half a one-line row (20), a subtitled row's too: at least the drawer's concentric
-    // 26 - 12 == 14, no rounder than its 26 (R1, R4).
+    // 28 - 12 == 16, no rounder than its 28 (R1, R4).
     for name in ["Personal", "Team Space", "Notifications", "Security"] {
       let (a, b, c, d) = corners_of(row_drawn(t, name))
       debug_assert(a == row_radius && b == row_radius && c == row_radius && d == row_radius, "\{label}: row '\{name}' is a 20 capsule, got \{a} \{b} \{c} \{d}")
-      debug_assert(row_radius >= concentric(ovl_drawer_radius, ovl_drawer_pad) && row_radius <= ovl_drawer_radius, "\{label}: 14 <= 20 <= 26")
+      debug_assert(row_radius >= concentric(ovl_drawer_radius, ovl_drawer_pad) && row_radius <= ovl_drawer_radius, "\{label}: 16 <= 20 <= 28")
     }
     debug_assert(t.corner_faults().length() == 0, "\{label}: corner faults\{said_all(t.corner_faults())}")
     assert_apple_ui(t, label="drawer list \{label}", allow_large_overlay=true)
@@ -313,18 +313,18 @@ fn corner_gate_case(holder : (Double, Double), outer : Double, pad : Double, inn
 }
 
 test "lg_theme_corner_ladder_gate_is_live" {
-  debug_assert(ui_theme().corner_ladder == [26.0, 20.0, 12.0], "lg::ui_theme() carries the three container corners")
-  // a block nested 12 in an overlay's 26: max(26 - 12, 12) == 14
-  let ok = corner_gate_case((r_overlay, 6.0), r_card, 6.0, r_block + 2.0)
-  debug_assert(ok.length() == 0, "26 / 6 / 20 holding a 14 block 6 in is concentric:\{said_all(ok)}")
+  debug_assert(ui_theme().corner_ladder == [28.0, 20.0, 12.0], "lg::ui_theme() carries the three container corners")
+  // a card 8 in an overlay's 28 (28 - 8 == 20), holding a 14 block 6 in (20 - 6)
+  let ok = corner_gate_case((r_overlay, 8.0), r_card, 6.0, r_block + 2.0)
+  debug_assert(ok.length() == 0, "28 / 8 / 20 holding a 14 block 6 in is concentric:\{said_all(ok)}")
   // a block deep in a corner is a block's 12 at least, not squarer: 20 - 16 == 4 asks 12
-  let floor_ok = corner_gate_case((r_overlay, 6.0), r_card, 16.0, r_block)
+  let floor_ok = corner_gate_case((r_overlay, 8.0), r_card, 16.0, r_block)
   debug_assert(floor_ok.length() == 0, "a 12 block 16 in a card's 20 is at the block floor:\{said_all(floor_ok)}")
   // an 18pt block 6pt inside a 20pt card: a box is concentric (14), not rounder: a fault
-  let nested = corner_gate_case((r_overlay, 6.0), r_card, 6.0, 18.0)
+  let nested = corner_gate_case((r_overlay, 8.0), r_card, 6.0, 18.0)
   debug_assert(nested.length() > 0, "an 18pt block 6pt inside a 20pt card must be a corner fault")
-  // squarer than concentric: an 8pt block 6 in a 26 (wants 20)
-  let square = corner_gate_case((r_overlay, 6.0), r_card, 6.0, 8.0)
+  // squarer than concentric: an 8pt block where 14 is asked
+  let square = corner_gate_case((r_overlay, 8.0), r_card, 6.0, 8.0)
   debug_assert(square.length() > 0, "an 8pt block where 14 is asked must be a corner fault")
   // a 23pt card holding a concentric 12 block (23 - 11), standing in no corner it follows: 23 is not one of lg's
   // container corners

@@ -22,7 +22,7 @@ test "lg_surface_palette_and_concentric_ladder" {
   debug_assert(d.code_bg == 0x141519FFL, "dark code_bg token")
   set_dark(None)
 
-  debug_assert((concentric(r_overlay, 6.0) - r_card).abs() < 0.001, "concentric overlay -> card")
+  debug_assert((concentric(r_overlay, 8.0) - r_card).abs() < 0.001, "concentric overlay -> card")
   debug_assert((concentric(r_card, 8.0) - r_block).abs() < 0.001, "concentric card -> block")
   debug_assert((concentric(8.0, 12.0) - 0.0).abs() < 0.001, "concentric clamps at 0")
 }
