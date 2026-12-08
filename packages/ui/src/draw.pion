@@ -1765,9 +1765,14 @@ fn Ctx::raise_ranges(self : Ctx, ranges : Array[(Int, Int)]) -> Unit {
   }
   let from = ranges[0].0
   self.flat_from(from)
-  // Any `ListHead` whose span overlaps `[from, self.ninst)` was flattened above and its instances
-  // are about to be reordered/shifted; drop it so `list_looks` never re-stamps a stale pre-raise
-  // group header over shifted instances.
+  // For each `ListHead` with span `[h.at, hend)`:
+  // - Disjoint prefix (`hend <= from`): untouched.
+  // - Overlapping any raised range: flattened above and broken apart; drop from `list_heads`
+  //   and register its scroll offset in `offsets_flat` (plus wake any active glide) so later
+  //   host clock ticks still repaint it at its scrolled offset.
+  // - Disjoint trailing (`h.at >= from`, no overlap with any raised range): flattened above
+  //   and shifted intact as a contiguous block by `shift`; relocate `h.at` so `list_looks`
+  //   re-stamps its intact `kind 13` header at the exact shifted index.
   if !list_heads.is_empty() {
     let mut write = 0
     for i in 0..<list_heads.length() {
@@ -1779,6 +1784,37 @@ fn Ctx::raise_ranges(self : Ctx, ranges : Array[(Int, Int)]) -> Unit {
           list_heads[write] = h
         }
         write += 1
+      } else {
+        let mut overlaps = false
+        let mut shift = 0
+        for r in ranges {
+          if !(hend <= r.0 || h.at >= r.1) {
+            overlaps = true
+            break
+          }
+          if r.1 <= h.at {
+            shift += r.1 - r.0
+          }
+        }
+        if overlaps {
+          match view_app.v {
+            Some(tree) => {
+              let by = tree.scroll_off_by(h.id)
+              offsets_flat.push(by)
+              match tree.glide_end_of(by) {
+                Some(end) => self.now_before(end, loc="draw.pion:raise_ranges") |> ignore
+                Option::None => ()
+              }
+            }
+            Option::None => ()
+          }
+        } else {
+          h.at = h.at - shift
+          if write != i {
+            list_heads[write] = h
+          }
+          write += 1
+        }
       }
     }
     list_heads.truncate(write)

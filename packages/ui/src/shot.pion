@@ -286,6 +286,8 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
   let ninst = self.ninst
   // (the frame's headers where they are in its instances, none in a shot's: Ctx::ride_copy)
   let spans = ride_spans.copy()
+  let saved_list_heads = list_heads.copy()
+  let saved_offsets_flat = offsets_flat.copy()
   ride_spans.clear()
   let segs_n = self.nsegs
   let segs = FixedArray::make(if segs_n > 0 { segs_n } else { 1 }, 0.0)
@@ -311,6 +313,9 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
     self.inst = if s.inst.length() >= inst_size * 64 { s.inst } else { FixedArray::make(inst_size * 1024, 0.0f) }
     self.ninst = 0
     self.segs_cut(0)
+    ride_spans.clear()
+    list_heads.clear()
+    offsets_flat.clear()
     dr.tops.clear()
     dr.raised_tops.clear()
     shooting.v = true
@@ -340,6 +345,10 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
   self.ninst = ninst
   ride_spans.clear()
   ride_spans.extend(spans)
+  list_heads.clear()
+  list_heads.extend(saved_list_heads)
+  offsets_flat.clear()
+  offsets_flat.extend(saved_offsets_flat)
   self.segs_cut(0)
   self.segs_append_fixed(segs, segs_n)
   seg_runs.extend(runs)

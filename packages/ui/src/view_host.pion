@@ -2851,10 +2851,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
         close_all()
         raise_close(Option::None)
-        paint_layers_under(stack)
-        if !is_hits {
+        if !is_hits && !dr.tops.is_empty() {
+          let raised_ranges = dr.tops.copy()
           self.raise_tops()
+          remap_glass_slots_after_raise(glass_slots, raised_ranges, self.ninst)
         }
+        paint_layers_under(stack)
         if !finger_ends_done.v && picked.finger {
           match picked.layer {
             TreeScope(sel_stack, _) if stack > sel_stack => self.paint_finger_ends()

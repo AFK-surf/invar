@@ -2113,14 +2113,14 @@ test "doc_surface_scroll_box_tops_preserve_over_sibling_and_paint_handles_below_
       fn(root : view::View) -> Unit {
         field_menu_bar(root) |> ignore
         root.box(fn(shell : view::View) -> Unit {
-          shell.fill().clips(view::Live::Is(true)).ground(view::Live::Is(0xFFFFFFFFL))
+          shell.fill().clips(true).ground(0xFFFFFFFFL)
           scroll_box(
             shell,
             fn(content : view::View) -> Unit {
-              content.padding(view::Live::Is((16.0, 60.0, 16.0, 16.0)))
+              content.padding((16.0, 60.0, 16.0, 16.0))
               content.box(fn(doc : view::View) -> Unit {
                 doc_surface(doc, ds) |> ignore
-                doc.width(view::Live::Is(Some(350.0))).gap(view::Live::Is(12.0))
+                doc.width(Some(350.0)).gap(12.0)
                 doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
                 doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b1", fn() { h.text_of("b1") }) |> ignore })
               })
@@ -2131,55 +2131,55 @@ test "doc_surface_scroll_box_tops_preserve_over_sibling_and_paint_handles_below_
         // Non-over_all `.over(true)` sibling on root after scroll container.
         root.box(fn(sib : view::View) -> Unit {
           sib
-          .over(view::Live::Is(true))
-          .offset(view::Live::Is((260.0, 14.0)))
-          .width(view::Live::Is(Some(110.0)))
-          .height(view::Live::Is(Some(32.0)))
-          .radius(view::Live::Is(16.0))
-          .ground(view::Live::Is(0xEEEEEEFFL))
+          .over(true)
+          .offset((260.0, 14.0))
+          .width(Some(110.0))
+          .height(Some(32.0))
+          .radius(16.0)
+          .ground(0xEEEEEEFFL)
           |> ignore
         }) |> ignore
         // `over_all` floating edit bar shown on release.
         root.box(fn(bar_host : view::View) -> Unit {
           bar_host
-          .over(view::Live::Is(true))
-          .over_all(view::Live::Is(true))
-          .points(view::Live::Is(false))
-          .presses(view::Live::Is(false))
+          .over(true)
+          .over_all(true)
+          .points(false)
+          .presses(false)
           |> ignore
           bar_host.show(at_once=true, fn() { field_menu_now() is Some(_) }, fn(at : view::View) -> Unit {
             at
-            .over(view::Live::Is(true))
-            .offset(view::Live::Is((20.0, 20.0)))
-            .width(view::Live::Is(Some(160.0)))
-            .height(view::Live::Is(Some(38.0)))
-            .radius(view::Live::Is(19.0))
-            .glass(view::Live::Is(Some(paint::Glass::liquid(blur=12.0, tint=0xFFFFFF88L, solid=0xFFFFFFFFL))))
-            .words(view::Live::Is("COPYBAR"))
+            .over(true)
+            .offset((20.0, 20.0))
+            .width(Some(160.0))
+            .height(Some(38.0))
+            .radius(19.0)
+            .glass(Some(paint::Glass::liquid(blur=12.0, tint=0xFFFFFF88L, solid=0xFFFFFFFFL)))
+            .words("COPYBAR")
             |> ignore
           })
         }) |> ignore
         // `over_all` magnifying loupe active while finger_reads() is Some.
         root.box(fn(l : view::View) -> Unit {
           l
-          .over(view::Live::Is(true))
-          .over_all(view::Live::Is(true))
-          .points(view::Live::Is(false))
-          .presses(view::Live::Is(false))
+          .over(true)
+          .over_all(true)
+          .points(false)
+          .presses(false)
           |> ignore
           l.show(at_once=true, fn() { finger_reads() is Some(_) }, fn(at : view::View) -> Unit {
             at
-            .over(view::Live::Is(true))
+            .over(true)
             .offset(view::Live::By(fn() {
               match finger_reads() {
                 Some(p) => (p.0 - 57.5, dmax(8.0, p.1 - 75.0 - 42.5))
                 Option::None => (0.0, 0.0)
               }
             }))
-            .width(view::Live::Is(Some(115.0)))
-            .height(view::Live::Is(Some(85.0)))
-            .radius(view::Live::Is(42.5))
-            .ground(view::Live::Is(0xFFFFFFFFL))
+            .width(Some(115.0))
+            .height(Some(85.0))
+            .radius(42.5)
+            .ground(0xFFFFFFFFL)
             .magnifies(view::Live::By(fn() {
               match finger_reads() {
                 Some(p) => Some((p.0, p.1, 1.25))
@@ -2342,9 +2342,11 @@ test "flat_from_and_raise_ranges_flatten_overlapping_span_and_prune_list_heads" 
   // Raise range [(4, 6)] (straddles group 9992 at [3, 7), disjoint from group 9991 at [0, 3), precedes trailing [8, 10)).
   c.raise_ranges([(4, 6)])
 
-  // Group 9991 at 0 (`end = 3 <= 4`) stays intact in both `ride_spans` and `list_heads`.
+  // Group 9991 at 0 (`end = 3 <= 4`) stays intact in both `ride_spans` and `list_heads`;
+  // overlapping group 9992 at [3, 7) is flattened and dropped from `list_heads`;
+  // disjoint trailing ListHead at [8, 10) is relocated left by 2 to index 6.
   debug_assert(ride_spans.length() == 1 && ride_spans[0] == 0, "disjoint prefix ride_span at 0 must stay intact")
-  debug_assert(list_heads.length() == 1 && list_heads[0].at == 0, "only disjoint prefix list_head at 0 must remain")
+  debug_assert(list_heads.length() == 2 && list_heads[0].at == 0 && list_heads[1].at == 6, "prefix list_head must stay at 0 and disjoint trailing list_head must relocate from 8 to 6")
   // Group 9992 was flattened before raise_ranges: index 3 must hold original rect x=30,
   // indices 4..7 must hold shifted rects x=60, 70, 80, 90, and indices 8..9 must hold raised x=40, 50.
   let xs : Array[Int] = []
@@ -2361,5 +2363,217 @@ test "flat_from_and_raise_ranges_flatten_overlapping_span_and_prune_list_heads" 
   ride_groups.clear()
   saved_groups.each(fn(k, v) { ride_groups.set(k, v) })
   c.ninst = saved_ninst
+  t.dispose()
+}
+
+test "doc_surface_independent_grouped_list_scrolls_after_handle_raise" {
+  // Raising DocSurface handles before `over_all` must relocate disjoint trailing `list_heads`
+  // so an independent grouped `Scroll::list` still scrolls on host clock frames (`frame_at`).
+  let other = view::Scroll::list()
+  let h = TestDocHarness::new([
+    ("b0", "Alpha beta gamma delta epsilon"),
+    ("b1", "Second paragraph for selection testing"),
+  ])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      field_menu_bar(root) |> ignore
+      root.box(fn(shell : view::View) -> Unit {
+        shell.fill().clips(true).ground(0xFFFFFFFFL)
+        scroll_box(
+          shell,
+          fn(content : view::View) -> Unit {
+            content.padding((16.0, 60.0, 16.0, 16.0))
+            content.box(fn(doc : view::View) -> Unit {
+              doc_surface(doc, ds) |> ignore
+              doc.width(Some(350.0)).gap(12.0)
+              doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+              doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b1", fn() { h.text_of("b1") }) |> ignore })
+            })
+          },
+          fill=true,
+        ) |> ignore
+      }) |> ignore
+      root.box(fn(col : view::View) {
+        col.over(true).offset((5.0, 360.0)).width(260.0).height(100.0).clips(true)
+        col.scrolls(other, fn(held) {
+          held.box(fn(r) { r.width(218.0).height(72.0).shrink(0.0).ground(0x112233FFL) })
+          held.box(fn(r) { r.width(230.0).height(400.0).shrink(0.0).ground(0x99AA99FFL) })
+        })
+      }) |> ignore
+      root.box(fn(bar_host : view::View) -> Unit {
+        bar_host.over(true).over_all(true).points(false).presses(false) |> ignore
+        bar_host.show(at_once=true, fn() { field_menu_now() is Some(_) }, fn(at : view::View) -> Unit {
+          at.over(true).offset((20.0, 20.0)).width(Some(160.0)).height(Some(38.0)).radius(19.0)
+            .glass(Some(paint::Glass::liquid(blur=12.0, tint=0xFFFFFF88L, solid=0xFFFFFFFFL)))
+            .words("COPYBAR")
+            |> ignore
+        })
+      }) |> ignore
+    },
+    w=390.0,
+    h=844.0,
+    pointing=Pointing::Finger,
+  )
+  t.set_groups(true)
+  t.check_looks(false)
+  feel_as(1)
+  t.draw()
+
+  let (x0, y0, _, h0) = collections::opt_unwrap(ds.block_rect("b0"))
+  on_pointer(0, x0 + 24.0, y0 + h0 / 2.0, 0)
+  for _ in 0..<35 {
+    t.frame(ms=16.0)
+  }
+  on_pointer(2, x0 + 24.0, y0 + h0 / 2.0, 0)
+  for _ in 0..<4 {
+    t.frame(ms=16.0)
+  }
+  debug_assert(field_menu_now() is Some(_), "field_menu_now() must open on release")
+  let marker_y = fn() -> Double {
+    for inst in t.drawn_instances() {
+      if inst[5] == 0.0 && (inst[2] - 218.0).abs() < 0.1 {
+        return inst[1]
+      }
+    }
+    -9999.0
+  }
+  let y1 = marker_y()
+  debug_assert((y1 - 360.0).abs() < 0.5, "expected initial marker y=360, got \{y1}")
+  other.put(20.0)
+  t.frame_at(t.time() + 16.0)
+  let y2 = marker_y()
+  debug_assert((y1 - y2 - 20.0).abs() < 0.1, "independent grouped list must scroll by 20pt on frame_at (y1=\{y1}, y2=\{y2})")
+  t.dispose()
+}
+
+test "doc_surface_handles_preserve_sibling_liquid_glass_fusion" {
+  // Raising DocSurface handles before `over_all` must remap `glass_slots` indices so sibling
+  // same-layer Liquid Glass pills keep fusing cleanly in `merge_liquid_layers`.
+  set_glass_solid(None)
+  let h = TestDocHarness::new([
+    ("b0", "Alpha beta gamma delta epsilon"),
+    ("b1", "Second paragraph for selection testing"),
+  ])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      field_menu_bar(root) |> ignore
+      root.box(fn(shell : view::View) -> Unit {
+        shell.fill().clips(true).ground(0xFFFFFFFFL)
+        scroll_box(
+          shell,
+          fn(content : view::View) -> Unit {
+            content.padding((16.0, 60.0, 16.0, 16.0))
+            content.box(fn(doc : view::View) -> Unit {
+              doc_surface(doc, ds) |> ignore
+              doc.width(Some(350.0)).gap(12.0)
+              doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+              doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b1", fn() { h.text_of("b1") }) |> ignore })
+            })
+          },
+          fill=true,
+        ) |> ignore
+      }) |> ignore
+      for pos in [10.0, 51.0] {
+        root.box(fn(pill : view::View) {
+          pill.over(true).offset((pos, 350.0)).width(40.0).height(30.0).radius(15.0)
+            .glass(paint::Glass::liquid(blur=8.0, layer=1, merge=28.0, break_gap=3.2))
+          pill.box(fn(icon) { icon.width(8.0).height(8.0).ground(0xCC3311FFL) }) |> ignore
+        }) |> ignore
+      }
+      root.box(fn(l : view::View) -> Unit {
+        l.over(true).over_all(true).points(false).presses(false) |> ignore
+        l.show(at_once=true, fn() { finger_reads() is Some(_) }, fn(at : view::View) -> Unit {
+          at.over(true).offset((100.0, 20.0)).width(Some(115.0)).height(Some(85.0)).radius(42.5).ground(0xFFFFFFFFL) |> ignore
+        })
+      }) |> ignore
+    },
+    w=390.0,
+    h=844.0,
+    pointing=Pointing::Finger,
+  )
+  feel_as(1)
+  t.draw()
+
+  let fused = fn() -> Bool {
+    let gs = gl_liquid_insts(t)
+    gs.length() == 2 && gs[1].0 == gs[0].0 + 1 && gs[0].2 > 0.0 && gs[1].2 > 0.0 && gs[0].1 == gs[1].1
+  }
+  debug_assert(fused(), "fixture must start with fused same-layer glass pills")
+  let (x0, y0, _, h0) = collections::opt_unwrap(ds.block_rect("b0"))
+  on_pointer(0, x0 + 24.0, y0 + h0 / 2.0, 0)
+  for _ in 0..<35 {
+    t.frame(ms=16.0)
+  }
+  debug_assert(finger_reads() is Some(_), "loupe must be active on long-press")
+  on_pointer(1, x0 + 64.0, y0 + h0 / 2.0, 0)
+  for _ in 0..<4 {
+    t.frame(ms=16.0)
+  }
+  debug_assert(fused(), "sibling same-layer glass pills must remain fused while DocSurface handles raise")
+  t.dispose()
+}
+
+test "doc_surface_capture_node_snapshot_preserves_live_list_heads" {
+  // Offscreen `capture_node_snapshot` raising handles inside its temporary buffer must not
+  // mutate or prune the live window's `list_heads` / `offsets_flat`.
+  let refs : Array[view::View] = []
+  let scroll = view::Scroll::list()
+  let h = TestDocHarness::new([
+    ("b0", "Alpha beta gamma delta epsilon"),
+    ("b1", "Second paragraph for selection testing"),
+  ])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      field_menu_bar(root) |> ignore
+      root.box(fn(col : view::View) {
+        col.width(260.0).height(100.0).clips(true)
+        col.scrolls(scroll, fn(held) {
+          for _ in 0..<80 {
+            held.box(fn(r) { r.width(200.0).height(5.0).shrink(0.0).ground(0x112233FFL) }) |> ignore
+          }
+        })
+      }) |> ignore
+      root.box(fn(shell : view::View) -> Unit {
+        shell.fill().clips(true).ground(0xFFFFFFFFL)
+        scroll_box(
+          shell,
+          fn(content : view::View) -> Unit {
+            content.padding((16.0, 60.0, 16.0, 16.0))
+            content.box(fn(doc : view::View) -> Unit {
+              doc_surface(doc, ds) |> ignore
+              doc.width(Some(350.0)).gap(12.0)
+              doc.box(fn(b : view::View) -> Unit {
+                refs.push(b)
+                doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore
+              })
+              doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b1", fn() { h.text_of("b1") }) |> ignore })
+            })
+          },
+          fill=true,
+        ) |> ignore
+      }) |> ignore
+    },
+    w=390.0,
+    h=844.0,
+    pointing=Pointing::Finger,
+  )
+  t.set_groups(true)
+  t.check_looks(false)
+  feel_as(1)
+  t.draw()
+
+  let (x0, y0, _, h0) = collections::opt_unwrap(ds.block_rect("b0"))
+  on_pointer(0, x0 + 24.0, y0 + h0 / 2.0, 0)
+  for _ in 0..<35 {
+    t.frame(ms=16.0)
+  }
+  let before = list_heads.length()
+  debug_assert(before > 0, "expected active grouped list_head before capture_node_snapshot")
+  let snap = capture_node_snapshot(refs[0])
+  debug_assert(snap is Some(_), "capture_node_snapshot must succeed")
+  debug_assert(list_heads.length() == before, "capture_node_snapshot must preserve live list_heads (\{before} -> \{list_heads.length()})")
   t.dispose()
 }

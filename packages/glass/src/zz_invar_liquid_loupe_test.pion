@@ -126,14 +126,14 @@ test "liquid_loupe_node: immediate dismiss on field_menu_now prevents Glass::liq
     fn(root : view::View) -> Unit {
       ui::field_menu_bar(root) |> ignore
       root.box(fn(shell : view::View) -> Unit {
-        shell.fill().clips(view::Live::Is(true)).ground(view::Live::Is(0xFFFFFFFFL))
+        shell.fill().clips(true).ground(0xFFFFFFFFL)
         ui::scroll_box(
           shell,
           fn(content : view::View) -> Unit {
-            content.padding(view::Live::Is((16.0, 60.0, 16.0, 16.0)))
+            content.padding((16.0, 60.0, 16.0, 16.0))
             content.box(fn(doc : view::View) -> Unit {
               ui::doc_surface(doc, ds) |> ignore
-              doc.width(view::Live::Is(Some(350.0))).gap(view::Live::Is(12.0))
+              doc.width(Some(350.0)).gap(12.0)
               doc.box(fn(b : view::View) -> Unit { ui::doc_block(b, ds, "b0", fn() { texts_b0.get() }) |> ignore })
               doc.box(fn(b : view::View) -> Unit { ui::doc_block(b, ds, "b1", fn() { texts_b1.get() }) |> ignore })
             })
@@ -144,24 +144,24 @@ test "liquid_loupe_node: immediate dismiss on field_menu_now prevents Glass::liq
       // Floating Liquid Glass edit bar positioned above the selection (where the loupe sat).
       root.box(fn(bar_host : view::View) -> Unit {
         bar_host
-        .over(view::Live::Is(true))
-        .over_all(view::Live::Is(true))
-        .points(view::Live::Is(false))
-        .presses(view::Live::Is(false))
+        .over(true)
+        .over_all(true)
+        .points(false)
+        .presses(false)
         |> ignore
         bar_host.show(at_once=true, fn() { ui::field_menu_now() is Some(_) }, fn(at : view::View) -> Unit {
           at
-          .over(view::Live::Is(true))
+          .over(true)
           .offset(view::Live::By(fn() {
             match ui::field_menu_now() {
               Some(fm) => (fm.x, dmax(8.0, fm.y - 48.0))
               Option::None => (0.0, 0.0)
             }
           }))
-          .width(view::Live::Is(Some(160.0)))
-          .height(view::Live::Is(Some(38.0)))
-          .radius(view::Live::Is(19.0))
-          .glass(view::Live::Is(Some(paint::Glass::liquid(blur=12.0, tint=0xFFFFFF88L, solid=0xFFFFFFFFL))))
+          .width(Some(160.0))
+          .height(Some(38.0))
+          .radius(19.0)
+          .glass(Some(paint::Glass::liquid(blur=12.0, tint=0xFFFFFF88L, solid=0xFFFFFFFFL)))
           |> ignore
         })
       }) |> ignore
@@ -242,5 +242,72 @@ test "liquid_loupe_node: immediate dismiss on field_menu_now prevents Glass::liq
   loupe_glass_check(t.drawn_glass().length() == 1, "non-menu release keeps smooth fade-out on frame 1")
   t.run_for(glass_test_settle_ms)
   loupe_glass_check(t.drawn_glass().length() == 0, "non-menu release settles cleanly to 0 glass")
+  t.dispose()
+}
+
+test "liquid_loupe_node: secondary window loupe keeps fade-out when primary window has field_menu_now open" {
+  // Multi-window isolation: a loupe mounted in a secondary window must bind to its own
+  // window's `field_menu_signal()`, never cutting off its fade-out because the primary
+  // window currently has an editing menu open.
+  let init_sel : Option[ui::DocSelection] = Option::None
+  let sel : signals::Signal[Option[ui::DocSelection]] = signals::signal(init_sel)
+  let texts_b0 = signals::signal("Alpha beta gamma delta epsilon")
+  let model = ui::DocModel::new(
+    block_keys=fn() { ["b0"] },
+    block_text=fn(_) { texts_b0.get() },
+    selection=fn() { sel.get() },
+    on_select=fn(s) { sel.set(Some(s)) },
+    on_insert=fn(_s) { () },
+    on_delete=fn(_d) { () },
+    on_split=fn() { () },
+    on_paste=fn(_t, _h, _f) { () },
+  )
+  let ds = ui::DocSurface::new(model)
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      ui::field_menu_bar(root) |> ignore
+      root.box(fn(doc : view::View) -> Unit {
+        ui::doc_surface(doc, ds) |> ignore
+        doc.padding((16.0, 60.0, 16.0, 16.0)).width(Some(350.0))
+        doc.box(fn(b : view::View) -> Unit { ui::doc_block(b, ds, "b0", fn() { texts_b0.get() }) |> ignore })
+      }) |> ignore
+    },
+    w=390.0,
+    h=844.0,
+    pointing=ui::Pointing::Finger,
+    windows_beside=true,
+  )
+  let panel_active = signals::signal(true)
+  ui::set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit {
+    fn(sec : view::View) {
+      liquid_loupe_node(sec, fn() { panel_active.get() }, fn() { Some((140.0, 250.0)) })
+    }
+  })
+  let panel = ui::window_open_here("panel")
+  ui::feel_as(1)
+  t.draw()
+
+  // Open field_menu_now() in primary window via long-press + release.
+  let (x0, y0, _, h0) = collections::opt_unwrap(ds.block_rect("b0"))
+  t.press_at(x0 + 24.0, y0 + h0 / 2.0)
+  for _ in 0..<35 {
+    t.frame(ms=16.0)
+  }
+  t.release(x0 + 24.0, y0 + h0 / 2.0)
+  loupe_glass_check(ui::field_menu_now() is Some(_), "primary window field menu must be open")
+  t.in_window(panel, fn() {
+    loupe_glass_check(ui::field_menu_now() is None && t.drawn_glass().length() == 1, "secondary loupe active with no local menu")
+  })
+
+  // Release secondary loupe from primary window context -> secondary window must keep its fade-out!
+  panel_active.set(false)
+  t.frame(ms=16.0)
+  t.in_window(panel, fn() {
+    loupe_glass_check(t.drawn_glass().length() == 1, "secondary loupe must keep fade-out frame despite primary window menu")
+  })
+  t.run_for(glass_test_settle_ms)
+  t.in_window(panel, fn() {
+    loupe_glass_check(t.drawn_glass().length() == 0, "secondary loupe settles cleanly to 0 glass")
+  })
   t.dispose()
 }

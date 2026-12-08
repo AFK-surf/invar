@@ -55,6 +55,14 @@ pub fn field_menu_now() -> Option[FieldMenuNow] {
 }
 
 ///|
+/// Returns the current window's `Signal[Option[FieldMenuNow]]` handle so nodes mounted in a
+/// specific window can subscribe to their own window's editing-menu state even when reactive
+/// writes flush while another window is active.
+pub fn field_menu_signal() -> signals::Signal[Option[FieldMenuNow]] {
+  field_menu_now_said.v
+}
+
+///|
 /// A press on node `v` or what it holds keeps the focused text field's editing bar from being dismissed on pointer down.
 /// Returns `v`.
 pub fn keeps_field_menu(v : view::View) -> view::View {

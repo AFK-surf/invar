@@ -15,9 +15,9 @@ struct GlassSlot {
   layer : Int
   nav_scope : Int
   id : view::NodeId
-  glass_idx : Int
-  shadow_idx : Int
-  sub_start : Int
+  mut glass_idx : Int
+  mut shadow_idx : Int
+  mut sub_start : Int
   mut sub_end : Int
   x0 : Double
   y0 : Double
@@ -58,6 +58,72 @@ fn glass_slot_break_gap(a : GlassSlot, b : GlassSlot) -> Double {
     dmin(a.break_gap, b.break_gap)
   } else {
     dmax(a.break_gap, b.break_gap)
+  }
+}
+
+///|
+/// Keep `glass_slots` instance indices synchronized when `raise_ranges(ranges)` runs mid-`view_paint`
+/// (e.g. raising page handles before a higher-stack `PAINT_ROOT_STACK` layer).
+fn remap_glass_slots_after_raise(slots : Array[GlassSlot], ranges : Array[(Int, Int)], ninst : Int) -> Unit {
+  if slots.is_empty() || ranges.is_empty() {
+    return
+  }
+  let from = ranges[0].0
+  let mut total_raised = 0
+  for r in ranges {
+    if r.1 > r.0 {
+      total_raised += r.1 - r.0
+    }
+  }
+  if total_raised <= 0 {
+    return
+  }
+  let tail_base = ninst - total_raised
+  let remap_idx = fn(k : Int) -> Int {
+    if k < from {
+      return k
+    }
+    let mut before = 0
+    for r in ranges {
+      if k >= r.0 && k < r.1 {
+        return tail_base + before + (k - r.0)
+      }
+      if k < r.0 {
+        return k - before
+      }
+      if r.1 > r.0 {
+        before += r.1 - r.0
+      }
+    }
+    k - total_raised
+  }
+  let shift_end = fn(end_idx : Int) -> Int {
+    if end_idx <= from {
+      return end_idx
+    }
+    let mut before = 0
+    for r in ranges {
+      if r.1 <= end_idx {
+        if r.1 > r.0 {
+          before += r.1 - r.0
+        }
+      } else if r.0 < end_idx {
+        before += end_idx - r.0
+      }
+    }
+    end_idx - before
+  }
+  for i in 0..<slots.length() {
+    let s = slots[i]
+    if s.sub_end <= from {
+      continue
+    }
+    s.glass_idx = remap_idx(s.glass_idx)
+    if s.shadow_idx >= 0 {
+      s.shadow_idx = remap_idx(s.shadow_idx)
+    }
+    s.sub_start = remap_idx(s.sub_start)
+    s.sub_end = shift_end(s.sub_end)
   }
 }
 
