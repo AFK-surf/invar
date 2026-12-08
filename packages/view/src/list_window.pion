@@ -705,7 +705,12 @@ fn flip_row_drawn_span(ay : Double, ah : Double, dy : Double, dh : Double, is_gr
 /// (never before the first item, never between `head` and the first item, never between slices of the same key when
 /// `slices` is used, and never after the last item; non-positive, NaN, or infinite values clamp to `0.0`). `gap_by`
 /// takes precedence over `gap` when provided.
-pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, K) -> Unit, est? : Double, est_by? : () -> Double, gap? : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (K) -> Option[Int], make_reused? : (View, () -> K) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), slices? : (K) -> Int, make_slice? : (View, K, Int) -> Unit, reused_slice? : (K, Int) -> Option[Int], make_reused_slice? : (View, () -> K, () -> Int) -> Unit, keep_first_slice? : (K) -> Bool) -> View {
+/// `keep_alive`: optional reactive list of keys whose slots and inner views stay mounted out-of-band (positioned at
+/// their natural scroll-space offset without taking flex flow room or entering the reuse pool) even after scrolling
+/// past the viewport and margin, so focused editors / IME sessions survive scrolling out of view and seamlessly rejoin
+/// normal flex flow when scrolled back in; keys not present in `keys()` are ignored, and removing a key from
+/// `keep_alive()` or `keys()` unmounts/parks it cleanly.
+pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, K) -> Unit, est? : Double, est_by? : () -> Double, gap? : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (K) -> Option[Int], make_reused? : (View, () -> K) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), slices? : (K) -> Int, make_slice? : (View, K, Int) -> Unit, reused_slice? : (K, Int) -> Option[Int], make_reused_slice? : (View, () -> K, () -> Int) -> Unit, keep_first_slice? : (K) -> Bool, keep_alive? : () -> Array[K]) -> View {
   let est = est.unwrap_or(80.0)
   let gap = gap.unwrap_or(0.0)
   let heights_version = match heights_version { Some(v) => v, None => fn() { 0 } }
@@ -766,7 +771,30 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
   }), keep_first?=match (sliced, keep_first_slice) {
     (true, Some(f)) => Some(fn(i : Int) { f(k(i)) })
     _ => Option::None
-  }, slice_ends?=if sliced { Some(fn(i : Int) { sl.ends_of(i) }) } else { Option::None })
+  }, slice_ends?=if sliced { Some(fn(i : Int) { sl.ends_of(i) }) } else { Option::None }, keep_alive?=collections::opt_map(keep_alive, fn(f) {
+    fn() -> Array[Int] {
+      let raw = f()
+      let out : Array[Int] = []
+      for key in raw {
+        match ids.find(key) {
+          Some(kid) =>
+            if sliced {
+              let cnt = sl.count_of(kid)
+              for s in 0..<cnt {
+                match sl.sids.get((kid, s)) {
+                  Some(sid) => out.push(sid)
+                  Option::None => ()
+                }
+              }
+            } else {
+              out.push(kid)
+            }
+          Option::None => ()
+        }
+      }
+      out
+    }
+  }))
 }
 
 ///|
@@ -792,7 +820,7 @@ pub fn View::reused_kind(self : View) -> Option[Int] {
 /// more shows. So a list's rows are the same make put by and taken, never made and let go as the list is scrolled, and
 /// a page writes no second make for it. The rest is View::scrolls_window's. Over View::scrolls_window_ids as that is,
 /// so compiled once whatever its keys.
-pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, () -> K) -> Unit, shape? : (K) -> Int, reuses? : (K) -> Bool, est? : Double, est_by? : () -> Double, gap? : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit)) -> View {
+pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, () -> K) -> Unit, shape? : (K) -> Int, reuses? : (K) -> Bool, est? : Double, est_by? : () -> Double, gap? : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), keep_alive? : () -> Array[K]) -> View {
   let shape = match shape { Some(v) => v, None => fn(_) { 0 } }
   let reuses = match reuses { Some(v) => v, None => fn(_) { true } }
   let est = est.unwrap_or(80.0)
@@ -837,6 +865,17 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
     }, make_reused=fn(v, i) { make(v, fn() { k(i()) }) }, head?=head, foot?=foot, foot_clear=foot_clear, end_room=end_room, bands?=collections::opt_map(bands, fn(b) {
       let (all, look) = b
       (fn() { collections::arr_map(all(), band_ids) }, fn(v, band : () -> ListBand[Int]) { look(v, fn() { band_keys(band()) }) })
+  }), keep_alive?=collections::opt_map(keep_alive, fn(f) {
+    fn() -> Array[Int] {
+      let raw = f()
+      let out : Array[Int] = []
+      for key in raw {
+        if ids.find(key) is Some(kid) {
+          out.push(kid)
+        }
+      }
+      out
+    }
   }))
 }
 
@@ -845,7 +884,7 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
 /// `Scroll::list()` when `scroll` is omitted and applies `View::fill()` by default (`fill=true`) so the list fills
 /// remaining flex room without overflowing its parent. Optional `gap` / `gap_by` sets vertical spacing between adjacent
 /// item blocks (zero before the first item and zero after the last).
-pub fn View::list_reused[K : collections::Hash + Eq + collections::MapKey](self : View, keys : () -> Array[K], make : (View, () -> K) -> Unit, scroll? : Scroll, est? : Double, gap? : Double, gap_by? : () -> Double, shape? : (K) -> Int, bar? : ScrollBar, at_once? : Bool, fill? : Bool, head? : (View) -> Unit, foot? : (View) -> Unit, place? : ListPlace[K], loc~ : String = "") -> View {
+pub fn View::list_reused[K : collections::Hash + Eq + collections::MapKey](self : View, keys : () -> Array[K], make : (View, () -> K) -> Unit, scroll? : Scroll, est? : Double, gap? : Double, gap_by? : () -> Double, shape? : (K) -> Int, bar? : ScrollBar, at_once? : Bool, fill? : Bool, head? : (View) -> Unit, foot? : (View) -> Unit, place? : ListPlace[K], keep_alive? : () -> Array[K], loc~ : String = "") -> View {
   let est = est.unwrap_or(44.0)
   let gap = gap.unwrap_or(0.0)
   let shape = match shape { Some(v) => v, None => fn(_) { 0 } }
@@ -860,13 +899,13 @@ pub fn View::list_reused[K : collections::Hash + Eq + collections::MapKey](self 
     Some(s) => s
     Option::None => Scroll::list()
   }
-  self.scrolls_reused(s, keys, make, shape=shape, est=est, gap=gap, gap_by?=gap_by, bar?=bar, at_once=at_once, place?=place, head?=head, foot?=foot)
+  self.scrolls_reused(s, keys, make, shape=shape, est=est, gap=gap, gap_by?=gap_by, bar?=bar, at_once=at_once, place?=place, head?=head, foot?=foot, keep_alive?=keep_alive)
 }
 
 ///|
 /// View::scrolls_window's work, of its keys by their numbers (ListKeys): compiled once, not once for every type of key
 /// a page's list holds (11 of it were 26 MB of a program's C).
-fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], make : (View, Int) -> Unit, est~ : Double, est_by? : () -> Double, gap~ : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, top_covered~ : () -> Double, bar_clear? : () -> (Double, Double), holds~ : (Int) -> Bool, follows~ : () -> Bool, from_end~ : Bool, comes~ : (Int) -> Bool, goes~ : (Int) -> Bool, leaves_room~ : (Int) -> Bool, comes_whole~ : (Int) -> Bool, comes_way~ : (Int) -> Option[(Double, (Double) -> Double)], reorders~ : (Int) -> Bool, at_once~ : Bool, flips~ : Bool, place~ : PlaceAt, near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (Int) -> Option[Int], make_reused? : (View, () -> Int) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear~ : () -> Double, end_room~ : () -> Double, bands? : (() -> Array[ListBand[Int]], (View, () -> ListBand[Int]) -> Unit), keep_first? : (Int) -> Bool, slice_ends? : (Int) -> (Int, Int)) -> View {
+fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], make : (View, Int) -> Unit, est~ : Double, est_by? : () -> Double, gap~ : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, top_covered~ : () -> Double, bar_clear? : () -> (Double, Double), holds~ : (Int) -> Bool, follows~ : () -> Bool, from_end~ : Bool, comes~ : (Int) -> Bool, goes~ : (Int) -> Bool, leaves_room~ : (Int) -> Bool, comes_whole~ : (Int) -> Bool, comes_way~ : (Int) -> Option[(Double, (Double) -> Double)], reorders~ : (Int) -> Bool, at_once~ : Bool, flips~ : Bool, place~ : PlaceAt, near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (Int) -> Option[Int], make_reused? : (View, () -> Int) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear~ : () -> Double, end_room~ : () -> Double, bands? : (() -> Array[ListBand[Int]], (View, () -> ListBand[Int]) -> Unit), keep_first? : (Int) -> Bool, slice_ends? : (Int) -> (Int, Int), keep_alive? : () -> Array[Int]) -> View {
   let heights_version = match heights_version { Some(v) => v, None => fn() { 0 } }
 
   guard self.live() is Some(_) else { return self }
@@ -1411,6 +1450,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let members_ver : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
   let config_ver : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
   let pinned_sections : signals::Signal[Array[Int]] = signals::signal([], same=fn(a, b) { a == b })
+  let pinned_kept : signals::Signal[Array[Int]] = signals::signal([], same=fn(a, b) { a == b })
   let section_pin : signals::Ref[Option[(Int, Double, Double, Double, Double, Bool)]] = signals::ref_new(Option::None)
   let section_pin_active = signals::ref_new(false)
   let section_pin_span0 : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
@@ -3109,8 +3149,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // over where it rests, taking no room, so the slots stay one run and what lies between them and it has none. Only of
   // a key that shows: one in the slots' margin alone keeps nothing more)
   let pinned_key : signals::Signal[Option[Int]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+  let slot_keys : signals::Signal[Array[Int]] = signals::signal([], same=fn(a, b) { physical_equal(a, b) })
   // (first-slice slots made while not yet pinned: bound to `.over`/`.offset` lazily when pinned_key first names them)
   let pin_unbound : collections::OrderedMap[Int, () -> Unit] = collections::ordered_map_new()
+  let slot_oob_bind : collections::OrderedMap[Int, () -> Unit] = collections::ordered_map_new()
   // (a block's own as it is made in what shows it (`v`), `key` its key as it is now: as tall as what it holds,
   // whatever its slot is counted as till that is told; how tall it is told as it is laid out, kept by its key, told
   // again as it is another's)
@@ -3504,8 +3546,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     guard now != shown_now else { return }
     let p = pinned_key.untracked()
     let ps = pinned_sections.untracked()
+    let pk = pinned_kept.untracked()
     for k in shown_now {
-      if !now.contains(k) && Option::Some(k) != p && !ps.contains(k) && collections::ordered_map_get_mapkey(shown, k) is Some(c) {
+      if !now.contains(k) && Option::Some(k) != p && !ps.contains(k) && !pk.contains(k) && collections::ordered_map_get_mapkey(shown, k) is Some(c) {
         c.set(false, loc="ui/src/view/list_window.pion:3333:9")
       }
     }
@@ -3593,13 +3636,16 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     guard anchor.v is Some((a, a_off)) else { return }
     let pk = pinned_key.untracked()
     let secs = pinned_sections.untracked()
+    let kept_oob = pinned_kept.untracked()
+    let cur_slots = slot_keys.untracked()
+    let is_oob_kept = fn(k : Int) { !kept_oob.is_empty() && kept_oob.contains(k) && !cur_slots.contains(k) }
     let vh = anchor_vh.v
     // (the anchor and those that showed with it, as they are drawn in sight now (a way going draws them off where
     // they were laid out), but what is pinned: each with how far under the top of what shows it is drawn)
     let cands : Array[(Int, Double, Option[Double], Double)] = []
     let mut has_anchor = false
     for j, o in anchor_else {
-      guard pk != Some(o.0) && !secs.contains(o.0) else { continue }
+      guard pk != Some(o.0) && !secs.contains(o.0) && !is_oob_kept(o.0) else { continue }
       let y = (drawn_dy.v)(o.0) - o.1
       guard y < vh && y + collections::arr_get(anchor_else_h, j).unwrap_or(0.0) > 0.0 else { continue }
       if o.0 == a {
@@ -3607,7 +3653,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       cands.push((o.0, o.1, collections::arr_get(anchor_else_start, j).unwrap_or(Option::None), y))
     }
-    if !has_anchor && pk != Some(a) && !secs.contains(a) && !collections::arr_iter(anchor_else).any(fn(o) { o.0 == a }) {
+    if !has_anchor && pk != Some(a) && !secs.contains(a) && !is_oob_kept(a) && !collections::arr_iter(anchor_else).any(fn(o) { o.0 == a }) {
       cands.push((a, a_off, anchor_start.v, (drawn_dy.v)(a) - a_off))
     }
     guard cands.length() > 0 else { return }
@@ -3689,11 +3735,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // under it, found again only as what shows comes within `slots_near` of their ends or is more than `slots_far` from
   // them (a wheel going back and forth over where they end makes and lets go nothing), and as the keys change among
   // them; the rest have no node, the column holding a spacer over them and one under, as tall as they are counted)
-  let slot_keys : signals::Signal[Array[Int]] = signals::signal([], same=fn(a, b) { physical_equal(a, b) })
   let with_pinned = fn(ks : Array[Int]) -> Array[Int] {
     let p = pinned_key.get()
     let secs = pinned_sections.get()
-    if p is Option::None && secs.is_empty() {
+    let kept = pinned_kept.get()
+    if p is Option::None && secs.is_empty() && kept.is_empty() {
       return ks
     }
     let first_idx = match collections::arr_get(ks, 0) {
@@ -3722,6 +3768,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     for sk in secs {
       push_oob(sk)
+    }
+    for kk in kept {
+      push_oob(kk)
+    }
+    if before.is_empty() && after.is_empty() {
+      return ks
     }
     if before.length() > 1 {
       collections::arr_sort_by(before, fn(a, b) { (if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { 0 }) })
@@ -3760,6 +3812,65 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         keep_from(bl.0, bk)
       }
     }
+  }
+  let compute_pinned_kept = fn() -> Array[Int] {
+    match keep_alive {
+      Option::None => []
+      Option::Some(get_kept) => {
+        laid.get() |> ignore
+        let raw = get_kept()
+        let out : Array[Int] = []
+        for k in raw {
+          if collections::ordered_map_contains_mapkey(laid_at, k) && !out.contains(k) {
+            out.push(k)
+          }
+        }
+        out
+      }
+    }
+  }
+  let apply_pinned_kept = fn(next_kept : Array[Int]) {
+    let prev_kept = pinned_kept.untracked()
+    guard next_kept != prev_kept else { return }
+    for k in next_kept {
+      if !prev_kept.contains(k) {
+        if collections::ordered_map_get_mapkey(slot_oob_bind, k) is Some(bind) {
+          bind()
+        }
+        if collections::ordered_map_get_mapkey(shown, k) is Some(c) {
+          c.set(true, loc="ui/src/view/list_window.pion:kept_on")
+        }
+      }
+    }
+    let pk = pinned_key.untracked()
+    let secs = pinned_sections.untracked()
+    for old in prev_kept {
+      if !next_kept.contains(old) && !shown_now.contains(old) && Option::Some(old) != pk && !secs.contains(old) {
+        if collections::ordered_map_get_mapkey(shown, old) is Some(c) {
+          c.set(false, loc="ui/src/view/list_window.pion:kept_off")
+        }
+      }
+    }
+    let next_mounted = slot_keys.untracked().copy()
+    match pk {
+      Some(x) => next_mounted.push(x)
+      Option::None => ()
+    }
+    for x in secs {
+      next_mounted.push(x)
+    }
+    for x in next_kept {
+      next_mounted.push(x)
+    }
+    keep_leaving(next_mounted)
+    pinned_kept.set(next_kept, loc="ui/src/view/list_window.pion:kept_set")
+  }
+  let sync_pinned_kept = fn() {
+    guard keep_alive is Some(_) else { return }
+    apply_pinned_kept(signals::untracked(compute_pinned_kept))
+  }
+  if keep_alive is Some(_) {
+    self.reacts(compute_pinned_kept, apply_pinned_kept, at_start=false) |> ignore
   }
   // (`pin`: the first slice kept worked out anew, only where what shows is settled: as the list scrolls, and as a fill
   // ends; not as the slots are brought up to keys changed, nor at each pass of a fill still measuring its way up, where
@@ -3815,7 +3926,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       pinned_key.set(pinned, loc="ui/src/view/list_window.pion:3640:7")
       match was {
-        Some(old) if !shown_now.contains(old) && !pinned_sections.untracked().contains(old) =>
+        Some(old) if !shown_now.contains(old) && !pinned_sections.untracked().contains(old) && !pinned_kept.untracked().contains(old) =>
         if collections::ordered_map_get_mapkey(shown, old) is Some(c) {
           c.set(false, loc="ui/src/view/list_window.pion:3644:11")
         }
@@ -3829,6 +3940,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       slots_found.v = Option::None
       if !pinned_sections.untracked().is_empty() {
         pinned_sections.set([], loc="ui/src/view/list_window.pion:3655:9")
+      }
+      if !pinned_kept.untracked().is_empty() {
+        keep_leaving([])
+        pinned_kept.set([], loc="ui/src/view/list_window.pion:kept_empty")
       }
       if slot_keys.untracked().length() > 0 {
         keep_leaving([])
@@ -3937,7 +4052,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         pinned_sections.set(next_secs, loc="ui/src/view/list_window.pion:3761:9")
         let pk = pinned_key.untracked()
         for old in prev_secs {
-          if !next_secs.contains(old) && !shown_now.contains(old) && Option::Some(old) != pk {
+          if !next_secs.contains(old) && !shown_now.contains(old) && Option::Some(old) != pk && !pinned_kept.untracked().contains(old) {
             if collections::ordered_map_get_mapkey(shown, old) is Some(c) {
               c.set(false, loc="ui/src/view/list_window.pion:3766:15")
             }
@@ -3947,6 +4062,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     if covered {
       sync_pinned_sections()
+      sync_pinned_kept()
       return
     }
     let (a, b) = if vh > 0.0 {
@@ -4034,6 +4150,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       i.v = i.v + 1
     }
     sync_pinned_sections()
+    sync_pinned_kept()
     keep_leaving(with_pinned(ks))
     slots_found.v = if !has_tails && a <= b { Some((all.col, all.col.refills, a)) } else { Option::None }
     slot_keys.set(ks, loc="ui/src/view/list_window.pion:3863:5")
@@ -5028,6 +5145,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         now
       }
       found = now
+      sync_pinned_kept()
       // (most often what showed is what shows: nothing to add, nothing told)
       if now == showed {
         show_only(now)
@@ -5393,8 +5511,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     // as it shows, not a frame later)
     let pinned_was = pinned_key.untracked()
     let pinned_secs_was = pinned_sections.untracked()
+    let pinned_kept_was = pinned_kept.untracked()
     slots_cover(places(laid.untracked()), found, top, vh, true)
-    if pinned_key.untracked() != pinned_was || pinned_sections.untracked() != pinned_secs_was {
+    if pinned_key.untracked() != pinned_was || pinned_sections.untracked() != pinned_secs_was || pinned_kept.untracked() != pinned_kept_was {
       self.tree.room_bindings_run()
     }
     let live = collections::arr_filter(blocks, fn(b) { b.0.alive() })
@@ -5836,7 +5955,6 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // there or gone at once. One that makes its way kept among its ways (Places) till that ends.
   // (the slot of key `k`, by its key while it is made: as tall as it is now)
   let slot_views : collections::OrderedMap[Int, View] = collections::ordered_map_new()
-  let slot_oob_bind : collections::OrderedMap[Int, () -> Unit] = collections::ordered_map_new()
   curtain_rebind.v = fn(k, run, idx) {
     match collections::ordered_map_get_mapkey(slot_views, k) {
       Some(sv) if sv.live() is Some(m) && m.left_at >= 0.0 => {
@@ -7429,7 +7547,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               let mut off = 0.0
               { let iter_34 = collections::ordered_map_iter_lazy(slot_views); while true { match (iter_34.next)() { Some((k, sv)) => {
                 match collections::ordered_map_get_mapkey(laid_at, k) {
-                  Some(at) if sv.alive() && at < n => {
+                  Some(at) if sv.alive() && at < n && slot_keys.untracked().contains(k) => {
                     off = nodes[sv.at].ly - all.top(at)
                     break
                   }
@@ -7537,17 +7655,17 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     held.each_by(fn() { with_pinned(slot_keys.get()) }, fn(k) { k }, way_of=way_of, from_of=from_of, splits=splits, fn(slot, item) {
       let k = item.untracked()
-      let cell = signals::signal(shown_now.contains(k) || pinned_key.untracked() == Some(k) || pinned_sections.untracked().contains(k), same=fn(a, b) { a == b })
+      let cell = signals::signal(shown_now.contains(k) || pinned_key.untracked() == Some(k) || pinned_sections.untracked().contains(k) || pinned_kept.untracked().contains(k), same=fn(a, b) { a == b })
       shown.set(k, cell)
       slot.owns(fn() { if collections::ordered_map_get_mapkey(shown, k) is Some(c) && physical_equal(c, cell) { shown.remove(k) } })
-      // (unified out-of-band positioning for both `pinned_sections` and `keep_first`: bound at most once per slot so
-      // `keep_first` and `pinned_sections` never overwrite each other's `.over`/`.offset` bindings)
+      // (unified out-of-band positioning for `pinned_sections`, `keep_first`, and `keep_alive`: bound at most once per
+      // slot so callers never overwrite each other's `.over`/`.offset` bindings)
       let oob_bound = signals::ref_new(false)
       let bind_oob = fn() {
         guard !oob_bound.v && slot.alive() else { return }
         oob_bound.v = true
         let oob_now = fn() {
-          (pinned_key.get() == Some(k) || pinned_sections.get().contains(k)) && !slot_keys.get().contains(k)
+          (pinned_key.get() == Some(k) || pinned_sections.get().contains(k) || pinned_kept.get().contains(k)) && !slot_keys.get().contains(k)
         }
         slot
         .over(Live::By(oob_now), from_top=true)
@@ -7577,6 +7695,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           slot_oob_bind.remove(k)
         }
       })
+      if pinned_kept.untracked().contains(k) {
+        bind_oob()
+      }
       // (section heading slot: registered for the dedicated foreground pass and positioned out-of-band without
       // taking flex flow room whenever it is pinned outside the contiguous natural slot window)
       let sat = slot.at
@@ -8286,6 +8407,11 @@ struct ListKeys[K] {
 ///|
 fn ListKeys::new[K : collections::Hash + Eq + collections::MapKey]() -> ListKeys[K] {
   ListKeys::{ ids: collections::ordered_map_new(), keys: [], last: Option::None }
+}
+
+///|
+fn ListKeys::find[K : collections::Hash + Eq + collections::MapKey](self : ListKeys[K], k : K) -> Option[Int] {
+  self.ids.get(k)
 }
 
 ///|
