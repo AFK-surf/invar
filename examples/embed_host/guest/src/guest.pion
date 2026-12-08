@@ -11,6 +11,10 @@ import "view"
 let frames_by_wid : Map[Int, Int] = Map::new()
 let fields_by_wid : Map[Int, ui::Field] = Map::new()
 let submits_by_wid : Map[Int, String] = Map::new()
+let key_down_by_wid : Map[Int, Int] = Map::new()
+let key_up_by_wid : Map[Int, Int] = Map::new()
+let space_on_by_wid : Map[Int, Int] = Map::new()
+let space_off_by_wid : Map[Int, Int] = Map::new()
 let started : signals::Ref[Bool] = signals::ref_new(false)
 
 fn ensure_started() -> Unit {
@@ -25,6 +29,10 @@ fn ensure_started() -> Unit {
       fields_by_wid[wid] = f
       frames_by_wid[wid] = 0
       submits_by_wid[wid] = ""
+      key_down_by_wid[wid] = 0
+      key_up_by_wid[wid] = 0
+      space_on_by_wid[wid] = 0
+      space_off_by_wid[wid] = 0
       let label_title = what
       fn(root : view::View) -> Unit {
         root.ground(fn() { lg::surface_in(root).canvas })
@@ -35,6 +43,36 @@ fn ensure_started() -> Unit {
             None => 0
           }
           frames_by_wid[wid] = cur + 1
+        })
+        let prev_space = signals::ref_new(false)
+        root.reacts(
+          fn() -> Bool { ui::space_held() },
+          fn(held : Bool) -> Unit {
+            if held && !prev_space.v {
+              let n = match space_on_by_wid.get(wid) { Some(v) => v; None => 0 }
+              space_on_by_wid[wid] = n + 1
+            } else if !held && prev_space.v {
+              let n = match space_off_by_wid.get(wid) { Some(v) => v; None => 0 }
+              space_off_by_wid[wid] = n + 1
+            }
+            prev_space.v = held
+          },
+        )
+        let _ = root.on_key(fn(ev : view::Key) -> Bool {
+          if ev.code == ui::key_space {
+            let n = match key_down_by_wid.get(wid) { Some(v) => v; None => 0 }
+            key_down_by_wid[wid] = n + 1
+            return true
+          }
+          false
+        })
+        let _ = ui::on_key_up(root, fn(ev : view::Key) -> Bool {
+          if ev.code == ui::key_space {
+            let n = match key_up_by_wid.get(wid) { Some(v) => v; None => 0 }
+            key_up_by_wid[wid] = n + 1
+            return true
+          }
+          false
         })
         <ui::Col in={root} fill pad={16.0} gap={10.0}>
           <ui::Text
@@ -76,6 +114,10 @@ pub extern "C" fn guest_embed_detach(wid : Int) -> Unit {
   ui::embed_detach(wid)
   fields_by_wid.remove(wid)
   submits_by_wid.remove(wid)
+  key_down_by_wid.remove(wid)
+  key_up_by_wid.remove(wid)
+  space_on_by_wid.remove(wid)
+  space_off_by_wid.remove(wid)
 }
 
 pub extern "C" fn guest_embed_view(wid : Int) -> Ptr {
@@ -103,4 +145,20 @@ pub extern "C" fn guest_embed_has_submitted_text(wid : Int, expected_cstr : Ptr)
     Some(s) => if s == expected { 1 } else { 0 }
     None => 0
   }
+}
+
+pub extern "C" fn guest_embed_key_down_count(wid : Int) -> Int {
+  match key_down_by_wid.get(wid) { Some(n) => n; None => 0 }
+}
+
+pub extern "C" fn guest_embed_key_up_count(wid : Int) -> Int {
+  match key_up_by_wid.get(wid) { Some(n) => n; None => 0 }
+}
+
+pub extern "C" fn guest_embed_space_on_count(wid : Int) -> Int {
+  match space_on_by_wid.get(wid) { Some(n) => n; None => 0 }
+}
+
+pub extern "C" fn guest_embed_space_off_count(wid : Int) -> Int {
+  match space_off_by_wid.get(wid) { Some(n) => n; None => 0 }
 }

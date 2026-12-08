@@ -78,7 +78,13 @@ int main(int argc, const char **argv) {
     frames_fn guest_frames = (frames_fn)dlsym(lib, "guest_embed_frames");
     has_ime_fn guest_has_ime = (has_ime_fn)dlsym(lib, "guest_embed_has_ime_text");
     has_ime_fn guest_has_submitted = (has_ime_fn)dlsym(lib, "guest_embed_has_submitted_text");
-    if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime || !guest_has_submitted) {
+    frames_fn guest_key_down = (frames_fn)dlsym(lib, "guest_embed_key_down_count");
+    frames_fn guest_key_up = (frames_fn)dlsym(lib, "guest_embed_key_up_count");
+    frames_fn guest_space_on = (frames_fn)dlsym(lib, "guest_embed_space_on_count");
+    frames_fn guest_space_off = (frames_fn)dlsym(lib, "guest_embed_space_off_count");
+    if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames ||
+        !guest_has_ime || !guest_has_submitted || !guest_key_down || !guest_key_up ||
+        !guest_space_on || !guest_space_off) {
       fprintf(stderr, "FAIL: missing guest_embed_* symbols\n");
       return 1;
     }
@@ -135,8 +141,64 @@ int main(int argc, const char **argv) {
       return 1;
     }
 
-    // Gate 3: Focus TextField in Surface A and commit Chinese IME text via NSTextInputClient.
+    // Gate 2b: Idle surfaces MUST stop ticking once settled (zero 60fps spin on slot 0 sentinel),
+    // and then wake on demand when resized!
+    pump_runloop_ms(300);
+    int fA_idle0 = guest_frames(widA);
+    int fB_idle0 = guest_frames(widB);
+    pump_runloop_ms(600);
+    int fA_idle_delta = guest_frames(widA) - fA_idle0;
+    int fB_idle_delta = guest_frames(widB) - fB_idle0;
+    if (fA_idle_delta > 1 || fB_idle_delta > 1) {
+      fprintf(stderr, "FAIL: Gate 2b — idle surfaces kept spinning (deltaA=%d deltaB=%d)\n",
+              fA_idle_delta, fB_idle_delta);
+      return 1;
+    }
+    [winA setContentSize:NSMakeSize(310, 500)];
+    pump_runloop_ms(120);
+    if (guest_frames(widA) <= fA_idle0 + fA_idle_delta) {
+      fprintf(stderr, "FAIL: Gate 2b — surface A did not wake on demand after idle\n");
+      return 1;
+    }
+
+    // Gate 2c: Space press + release through host NSWindow event dispatch on embedded MBView as
+    // firstResponder MUST deliver both keyDown/keyUp and space_on/space_off once each (no stuck hold state)!
     NSView *viewA = (__bridge NSView *)guest_view(widA);
+    [winA makeFirstResponder:viewA];
+    NSEvent *spDown = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                       location:NSZeroPoint
+                                  modifierFlags:0
+                                      timestamp:0.05
+                                   windowNumber:winA.windowNumber
+                                        context:nil
+                                     characters:@" "
+                    charactersIgnoringModifiers:@" "
+                                      isARepeat:NO
+                                        keyCode:49];
+    NSEvent *spUp = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                     location:NSZeroPoint
+                                modifierFlags:0
+                                    timestamp:0.08
+                                 windowNumber:winA.windowNumber
+                                      context:nil
+                                   characters:@" "
+                  charactersIgnoringModifiers:@" "
+                                    isARepeat:NO
+                                      keyCode:49];
+    [winA sendEvent:spDown];
+    [winA sendEvent:spUp];
+    pump_runloop_ms(80);
+    int spKd = guest_key_down(widA);
+    int spKu = guest_key_up(widA);
+    int spOn = guest_space_on(widA);
+    int spOff = guest_space_off(widA);
+    if (spKd != 1 || spKu != 1 || spOn != 1 || spOff != 1) {
+      fprintf(stderr, "FAIL: Gate 2c — Space key/release mismatch (kd=%d ku=%d on=%d off=%d)\n",
+              spKd, spKu, spOn, spOff);
+      return 1;
+    }
+
+    // Gate 3: Focus TextField in Surface A and commit Chinese IME text via NSTextInputClient.
     if (!viewA || ![viewA conformsToProtocol:@protocol(NSTextInputClient)]) {
       fprintf(stderr, "FAIL: Gate 3 — embedded view does not conform to NSTextInputClient\n");
       return 1;
@@ -166,9 +228,9 @@ int main(int argc, const char **argv) {
     id<NSTextInputClient> imeA = (id<NSTextInputClient>)viewA;
     [imeA setMarkedText:@"nihao" selectedRange:NSMakeRange(5, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
     pump_runloop_ms(40);
-    [imeA insertText:@"你好Zan" replacementRange:NSMakeRange(NSNotFound, 0)];
+    [imeA insertText:@"你好Invar" replacementRange:NSMakeRange(NSNotFound, 0)];
     pump_runloop_ms(120);
-    int imeOk = guest_has_ime(widA, "你好Zan");
+    int imeOk = guest_has_ime(widA, "你好Invar");
 
     // Gate 3a: Press Return while focused and verify lg::TextField on_submit fires!
     NSEvent *retEv = [NSEvent keyEventWithType:NSEventTypeKeyDown
@@ -183,7 +245,7 @@ int main(int argc, const char **argv) {
                                        keyCode:36];
     [viewA keyDown:retEv];
     pump_runloop_ms(100);
-    int submitOk = guest_has_submitted(widA, "你好Zan");
+    int submitOk = guest_has_submitted(widA, "你好Invar");
     if (!submitOk) {
       fprintf(stderr, "FAIL: Gate 3a — lg::TextField on_submit did not fire on Return!\n");
       return 1;
@@ -221,8 +283,20 @@ int main(int argc, const char **argv) {
       return 1;
     }
 
-    // Gate 4: Detach FIRST surface (widA) and verify surface B keeps rendering fresh frames!
+    // Gate 4: Detach FIRST surface (widA), verify stale AX element is isolated across slot reuse,
+    // and verify surface B keeps rendering fresh frames!
+    id staleAxA = axKidsA.firstObject;
     guest_detach(widA);
+    int widA2 = guest_attach((__bridge void *)winA.contentView, "Recycled-A", 0);
+    pump_runloop_ms(120);
+    NSView *viewA2 = (__bridge NSView *)guest_view(widA2);
+    (void)[viewA2 accessibilityChildren];
+    pump_runloop_ms(80);
+    if (ax_tree_contains(staleAxA, @"Recycled-A") || ax_tree_contains(staleAxA, @"Sidebar-A")) {
+      fprintf(stderr, "FAIL: Gate 4a — stale AX element leaked across slot reuse!\n");
+      return 1;
+    }
+    guest_detach(widA2);
     int fB_before = guest_frames(widB);
     // Trigger resize on winB to force fresh frame on Surface B.
     [winB setContentSize:NSMakeSize(340, 520)];
