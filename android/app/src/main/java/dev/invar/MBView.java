@@ -195,6 +195,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     @Override
     public void onResume() {
         mail.resumeWait();
+        mail.takeDropped();
         setPreserveEGLContextOnPause(true);
         if (ONE) {
             pacer.resetContinuity(System.nanoTime());
@@ -335,7 +336,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     private void glUploadsDue() {
         uploadDrainScheduled.set(false);
-        if (paused || !glCurrent() || imageUploads.isEmpty()) return;
+        if (paused || swapPending || !glCurrent() || imageUploads.isEmpty()) return;
         // If an app frame is already waiting to draw, finishSwap() will drain the single post-swap slice.
         if (mail.pending()) return;
         long now = System.nanoTime();
@@ -450,6 +451,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         NativeViews.textureMostRead();
         mine = ++setUp;
         glAlive = true;
+        swapPending = false;
+        mail.takeDropped();
         lastSwapNs = 0L;
         lastUploadNs = 0L;
         if (ONE) {
@@ -507,7 +510,11 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             trimPending = false;
             Native.trim();
         }
-        if (!wasAlive) pacer.resetContinuity(System.nanoTime());
+        if (!wasAlive) {
+            swapPending = false;
+            mail.takeDropped();
+            pacer.resetContinuity(System.nanoTime());
+        }
         Native.resize(w, h);
         // (a new surface, told after it is made, or the same at another size: whatever was said of the rate, nothing said)
         if (ONE) {
@@ -747,7 +754,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             boolean pacedBefore = pacer.isPacedActive();
             notePictureActivity();
             pacer.recheckRate();
-            if (mail.redrawAsked(at[1], pacedBefore || tk.picturedPaced)) requestRender();
+            boolean pacedExit = pacer.consumePacedExit();
+            if (mail.redrawAsked(at[1], pacedBefore || pacedExit || tk.picturedPaced)) requestRender();
             NativeViews.framed(false);
             pacer.redrawn();
             return;
@@ -765,7 +773,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         StreamLayer.frameEnded();
         boolean pacedBefore = pacer.isPacedActive();
         boolean pacedNow = pacer.applyRate(more, later, b.following, pacedRate, b.externalDemand);
-        handOver(b.shows, pacedBefore || pacedNow || tk.picturedPaced);
+        boolean pacedExit = pacer.consumePacedExit();
+        handOver(b.shows, pacedBefore || pacedNow || pacedExit || tk.picturedPaced);
         pacer.scheduleNext(more || later);
         NativeViews.framed(more || later);
         frameWorked(System.nanoTime() - began, glWorked.getAndSet(0L));
@@ -865,12 +874,19 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (!swapPending) return;
         swapPending = false;
         if (swapHadApp) notifyFirstFrame();
-        if (paused || mine != swapCtx || !glCurrent()) return;
+        if (paused || !glAlive || mine != swapCtx || !glCurrent()) {
+            mail.takeDropped();
+            if (!paused && !imageUploads.isEmpty()) scheduleImageUploadNextVsync();
+            return;
+        }
         long s1 = System.nanoTime();
         long cpu1 = android.os.Debug.threadCpuTimeNanos();
+        // Attribute frames overwritten during eglSwapBuffers() to this swap rather than spilling them onto the next frame.
+        int dropped = swapDropped + mail.takeDropped();
+        boolean paced = FramePacer.isPacedTiming(swapPaced, pacer.framePeriod, pacer.topRate);
         FramePacer.GlTiming timing = FramePacer.measureGl(
-                swapD0, swapEnd, s1, FramePacer.cpuDeltaNanos(swapCpu0, cpu1), swapPaced, true);
-        recordGlTiming(timing, swapDropped);
+                swapD0, swapEnd, s1, FramePacer.cpuDeltaNanos(swapCpu0, cpu1), paced, true);
+        recordGlTiming(timing, dropped);
         lastSwapNs = s1;
         drainImageUploads();
     }
@@ -892,10 +908,14 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (swapPending) {
             swapPending = false;
             if (swapHadApp) notifyFirstFrame();
-            if (!paused && mine == swapCtx) {
+            if (!paused && glAlive && mine == swapCtx) {
+                int dropped = swapDropped + mail.takeDropped();
+                boolean paced = FramePacer.isPacedTiming(swapPaced, pacer.framePeriod, pacer.topRate);
                 FramePacer.GlTiming timing = FramePacer.measureGl(
-                        swapD0, swapEnd, swapEnd, FramePacer.cpuDeltaNanos(swapCpu0, swapCpuEnd), swapPaced, false);
-                recordGlTiming(timing, swapDropped);
+                        swapD0, swapEnd, swapEnd, FramePacer.cpuDeltaNanos(swapCpu0, swapCpuEnd), paced, false);
+                recordGlTiming(timing, dropped);
+            } else {
+                mail.takeDropped();
             }
         }
         if (mine != setUp) {
@@ -917,7 +937,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         long cpu0 = android.os.Debug.threadCpuTimeNanos();
         boolean pacedAtStart = pacer.isPacedActive();
         FrameMail.Taken<MBText.Placed> t = mail.take();
-        boolean framePaced = (t.took || t.redraw) ? t.paced : pacedAtStart;
+        boolean framePaced = FramePacer.isPacedTiming(
+                (t.took || t.redraw) ? t.paced : pacedAtStart, pacer.framePeriod, pacer.topRate);
         // what the app asked of the context before this frame: done first (a stream's frame latched, a texture made)
         if (t.took) mail.runTasks(t.seq);
         // the native views' pictures come since the last frame, for this one to draw where it shows them

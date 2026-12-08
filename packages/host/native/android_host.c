@@ -1745,15 +1745,15 @@ JNIEXPORT void JNICALL Java_dev_invar_MBView_glDrawn(
   int64_t raw_us = (int64_t)(raw_wall_ms * 1000.0);
   int32_t flags = (paced ? 1 : 0) | (swap_measured ? 2 : 0);
   pthread_mutex_lock(&gl_drawn_mu);
-  __atomic_store_n(&gl_drawn_us, work_us, __ATOMIC_RELAXED);
+  if (dropped > 0) __atomic_add_fetch(&gl_dropped, (int32_t)dropped, __ATOMIC_RELAXED);
   gl_drawn_raw_wall_us = raw_us;
   gl_drawn_flags = flags;
+  __atomic_store_n(&gl_drawn_us, work_us, __ATOMIC_RELEASE);
   pthread_mutex_unlock(&gl_drawn_mu);
-  if (dropped > 0) __atomic_add_fetch(&gl_dropped, (int32_t)dropped, __ATOMIC_RELAXED);
 }
 
 double mb_host_gpu_ms(void) {
-  int64_t us = __atomic_load_n(&gl_drawn_us, __ATOMIC_RELAXED);
+  int64_t us = __atomic_load_n(&gl_drawn_us, __ATOMIC_ACQUIRE);
   return us < 0 ? -1 : (double)us / 1000.0;
 }
 
@@ -1771,6 +1771,20 @@ int32_t mb_host_gpu_timing(double *work_ms, double *raw_wall_ms, int32_t *flags)
 }
 
 int32_t mb_host_frames_dropped(void) { return __atomic_load_n(&gl_dropped, __ATOMIC_RELAXED); }
+
+// Coherent snapshot of (work_ms, dropped, flags) under gl_drawn_mu so the app thread cannot
+// observe a stall's dropped-frame burst on one frame and its gpu_ms on the next.
+int32_t mb_host_gpu_sample(double *out) {
+  pthread_mutex_lock(&gl_drawn_mu);
+  int64_t work_us = __atomic_load_n(&gl_drawn_us, __ATOMIC_RELAXED);
+  int32_t dropped = __atomic_load_n(&gl_dropped, __ATOMIC_RELAXED);
+  int32_t flags = gl_drawn_flags;
+  pthread_mutex_unlock(&gl_drawn_mu);
+  out[0] = work_us < 0 ? -1.0 : (double)work_us / 1000.0;
+  out[1] = (double)dropped;
+  out[2] = (double)flags;
+  return work_us >= 0 ? 1 : 0;
+}
 
 // The CPU's time the whole process has had, every thread's (@hostapi.cpu_ms: MBUI_PROBE's share of a CPU), in ms.
 double mb_host_cpu_ms(void) {

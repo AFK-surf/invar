@@ -140,6 +140,16 @@ final class FrameTelemetry {
         return framePeriodNs > threshold;
     }
 
+    /**
+     * Whether a GL frame swap should strip intentional low-rate display vsync sleep (via thread CPU time /
+     * draw-only fallback): true while paced voting is active/exiting or while the display timeline is still
+     * on a stale low-rate LTPO period (e.g. 20-30 Hz -> 120 Hz ramp). Interactive 60/90/120 Hz frames keep
+     * full swap-inclusive wall time so real GPU backpressure is preserved.
+     */
+    static boolean isPacedTiming(boolean framePaced, long framePeriodNs, float topRate) {
+        return framePaced || isStalePacedPeriod(framePeriodNs, topRate);
+    }
+
     /** Minimal ADPF hint session interface (plain Java, no Android dependency). */
     interface AdpfSession {
         void updateTargetWorkDuration(long nanos);

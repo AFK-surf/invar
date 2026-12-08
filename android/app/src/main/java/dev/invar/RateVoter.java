@@ -37,6 +37,8 @@ final class RateVoter {
     private float rateSaid;
     /** Whether the current rate vote is a low-rate paced vote (drawing thread). */
     private boolean pacedSaid;
+    /** Whether a low-rate paced vote was exited before the next frame handed over (drawing thread). */
+    private boolean pacedExitPending;
     /** Read-only mirror of {@link #pacedSaid} for the GL thread to check without a data race. */
     private volatile boolean pacedActive;
     /** Surface generation counter: invalidates stale stillFor countdowns across surface recreation (drawing thread). */
@@ -78,6 +80,7 @@ final class RateVoter {
             moved = drawn;
             if (sayRate(paced)) {
                 pacedSaid = true;
+                pacedExitPending = false;
                 pacedActive = true;
                 // Dekker barrier recheck: if GL thread set nonPacedActive just as pacedActive became true, lift now.
                 if (nonPacedActive()) recheckRate();
@@ -118,11 +121,22 @@ final class RateVoter {
         float topRate = probe.topRate();
         if (on && topRate <= 0) return false;
         if (sayRate(on ? topRate : 0)) {
+            if (pacedSaid) pacedExitPending = true;
             pacedSaid = false;
             pacedActive = false;
             return true;
         }
         return false;
+    }
+
+    /**
+     * Returns and clears whether a low-rate paced vote was exited before the current frame handed over
+     * (e.g. via touch boost, typing, or settling recheck) so the transition swap strips LTPO ramp sleep.
+     */
+    boolean consumePacedExit() {
+        boolean was = pacedExitPending;
+        pacedExitPending = false;
+        return was;
     }
 
     /** The surface says the display's rate {@code rate} (drawing thread; 0 nothing). */
@@ -165,6 +179,7 @@ final class RateVoter {
         surfaceGen++;
         rateSaid = 0;
         pacedSaid = false;
+        pacedExitPending = false;
         pacedActive = false;
         stillFrom = -1;
     }

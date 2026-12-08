@@ -1358,7 +1358,7 @@ pub struct GpuFrames {
 /// Active host signals per platform:
 /// - macOS / iOS: `gpu_ms`, `frames_dropped`, `h_present`
 /// - Windows: `gpu_ms`, `h_present` (plus `frames_dropped` when the host reports drops)
-/// - Android: `frames_dropped`, swap-aware `gpu_ms` (`>= 50 ms` / `<= 22 ms`), `h_present`
+/// - Android: swap-aware `gpu_ms` (`>= 50 ms` / `<= 22 ms`), `frames_dropped` (exempting 1..2 frame drops only when a live non-paced swap-measured sample is `<= 16 ms`), `h_present`
 /// - Linux: `h_present`
 /// - Web: no-op unless the host supplies blocking `present` or `gpu_ms`
 /// Disable via `set_gpu_degrade_enabled(false)` or `MBUI_GPU_DEGRADE=0`.
@@ -1464,6 +1464,7 @@ fn gpu_take_last_present_ms() -> Double {
 fn gpu_congestion_observe(
   gms : Double,
   fresh_gms : Bool,
+  sample_measures_gpu : Bool,
   dropped_delta : Int,
   present_ms : Double,
   now_ms : Double,
@@ -1483,20 +1484,26 @@ fn gpu_congestion_observe(
   let amber_gpu_ms = if is_android { 25.0 } else { 16.0 }
   let recover_gpu_ms = if is_android { 22.0 } else { 12.0 }
   let bad_gpu = fresh_gms && gms >= bad_gpu_ms
-  // On Windows (platform == 3), `frames_dropped` counts DWM/DXGI `WAS_STILL_DRAWING` backpressure in addition
-  // to GPU overload. When a hardware GPU is actively completing distinct frames well within budget
-  // (<= 12ms / >= 83 FPS GPU headroom, intentionally fixed rather than tied to 144Hz/6.94ms so brief 7..12ms
-  // high-refresh frames do not trigger a 120s solid-glass lockout) within the last 500ms, 1..2 frame compositor
-  // drops cannot be cured by stripping liquid glass; Android/macOS/iOS/Linux keep `dropped_delta > 0` unchanged.
+  // On Windows (platform == 3) and Android (platform == 2), `frames_dropped` counts compositor/mailbox
+  // overwrite backpressure in addition to GPU overload:
+  // - Windows: DWM/DXGI `WAS_STILL_DRAWING` backpressure while hardware GPU completes well within budget (<= 12ms).
+  // - Android: two-thread 120Hz `askAhead` mailbox overwrites (`FrameMail.handOver`) while a non-paced,
+  //   swap-measured (`paced == 0 && swap_measured == 1`) `draw + eglSwapBuffers` completes strictly faster than
+  //   60 FPS (<= 16ms). Paced/CPU-only and draw-only samples are never treated as proof of GPU headroom.
+  // When a live distinct GPU sample within the last 500ms confirms healthy GPU headroom, 1..2 frame drops cannot be
+  // cured by stripping liquid glass; severe drop bursts (>= 3), stale timestamps (> 500ms), or over-60Hz Android frames
+  // (> 16ms, e.g. 20ms swap-inclusive) still trigger solid fallback. macOS/iOS/Linux keep `dropped_delta > 0` unchanged.
+  let live_healthy_gpu_ms = if is_android { 16.0 } else { recover_gpu_ms }
   let live_healthy_gpu =
-  is_windows &&
+  (is_windows || is_android) &&
+  sample_measures_gpu &&
   gms >= 0.0 &&
-  gms <= recover_gpu_ms &&
+  gms <= live_healthy_gpu_ms &&
   gpu_distinct_sample_t.v >= 0.0 &&
   now_ms >= gpu_distinct_sample_t.v &&
   (now_ms - gpu_distinct_sample_t.v) <= 500.0 &&
   gpu_distinct_sample_ms.v >= 0.0 &&
-  gpu_distinct_sample_ms.v <= recover_gpu_ms
+  gpu_distinct_sample_ms.v <= live_healthy_gpu_ms
   let bad_drop = dropped_delta > 0 && (!live_healthy_gpu || dropped_delta >= 3)
   let bad_present = present_ms >= 50.0
   if (bad_gpu || bad_drop || bad_present || gpu_congested_active.v) && h_env("MBUI_GPU_DEGRADE") == "0" {
@@ -1652,9 +1659,12 @@ fn gpu_congestion_observe(
 ///|
 /// A frame drawn, the GPU's time of the last the host finished `gms` (-1: not known) and the frames it never drew in
 /// all `dropped` (called at the start of `on_frame`, right before `host_settings_arrive`).
-fn gpu_frames_count(gms : Double, dropped : Int, present_ms? : Double, now_ms? : Double) -> Unit {
+fn gpu_frames_count(gms : Double, dropped : Int, gpu_flags? : Int, present_ms? : Double, now_ms? : Double) -> Unit {
+  let gpu_flags = gpu_flags.unwrap_or(2)
   let present_ms = present_ms.unwrap_or(0.0)
   let now_ms = now_ms.unwrap_or(0.0)
+  let is_android = h_platform() == 2
+  let sample_measures_gpu = !is_android || ((gpu_flags & 1) == 0 && (gpu_flags & 2) != 0)
   let away = (journal_away.v && !journal_hidden.v) || hostapi::frame_hidden()
   if away {
     gpu_prev_raw_ms.v = gms
@@ -1695,7 +1705,7 @@ fn gpu_frames_count(gms : Double, dropped : Int, present_ms? : Double, now_ms? :
       let distinct_gms = gpu_prev_sample_t.v < 0.0 ||
       now_ms < gpu_prev_sample_t.v ||
       gms != gpu_prev_raw_ms.v
-      if distinct_gms {
+      if distinct_gms && sample_measures_gpu {
         gpu_distinct_sample_t.v = now_ms
         gpu_distinct_sample_ms.v = gms
       }
@@ -1753,7 +1763,7 @@ fn gpu_frames_count(gms : Double, dropped : Int, present_ms? : Double, now_ms? :
     gpu_frame_dropped.v += delta
     gpu_frame_slow.v = true
   }
-  gpu_congestion_observe(eff_gms, fresh_gms, dropped_delta, present_ms, now_ms)
+  gpu_congestion_observe(eff_gms, fresh_gms, sample_measures_gpu, dropped_delta, present_ms, now_ms)
 }
 
 ///|

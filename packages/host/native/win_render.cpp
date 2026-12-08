@@ -9219,6 +9219,13 @@ extern "C" int32_t mb_host_frames_dropped(void) {
   return (int32_t)InterlockedCompareExchange(&win_frames_dropped, 0, 0);
 }
 
+extern "C" int32_t mb_host_gpu_sample(double *out) {
+  out[0] = mb_host_gpu_ms();
+  out[1] = (double)mb_host_frames_dropped();
+  out[2] = 2.0;
+  return out[0] >= 0.0 ? 1 : 0;
+}
+
 extern "C" int32_t mb_host_layer_supported(void) { return dev != NULL ? 1 : 0; }
 
 static uint8_t mb_win_half_to_u8(uint16_t h) {

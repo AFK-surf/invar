@@ -112,7 +112,9 @@ pub struct Host {
   pub mut increase_contrast : () -> Bool
   pub mut thermal_throttled : () -> Bool
   pub mut gpu_ms : () -> Double
+  pub mut gpu_timing_flags : () -> Int
   pub mut frames_dropped : () -> Int
+  pub mut gpu_sample : Option[() -> (Double, Int, Int)]
   pub mut cpu_ms : () -> Double
   pub mut thread_cpu_ms : () -> Double
   pub mut display_hz : () -> Double
@@ -439,7 +441,9 @@ pub fn Host::noop() -> Host {
     increase_contrast: fn() { false },
     thermal_throttled: fn() { false },
     gpu_ms: fn() { -1.0 },
+    gpu_timing_flags: fn() { 2 },
     frames_dropped: fn() { 0 },
+    gpu_sample: None,
     cpu_ms: fn() { -1.0 },
     thread_cpu_ms: fn() { -1.0 },
     display_hz: fn() { 0.0 },
@@ -1657,11 +1661,30 @@ pub fn gpu_ms() -> Double {
 }
 
 ///|
+/// Measurement flags for the last completed GPU frame sample: bit 0 = paced/CPU-only
+/// timing (swap wait stripped), bit 1 = swap completion measured (0 = draw-only fallback).
+/// Hosts without paced/swap-split timing default to `2` (non-paced, swap/GPU measured).
+pub fn gpu_timing_flags() -> Int {
+  (current.v.gpu_timing_flags)()
+}
+
+///|
 /// How many frames the app made were never drawn, each's place taken by a newer one while it waited for a drawing
 /// thread slower than the app's (Android's GL thread: FrameMail), since the run began (0: none, or a host that draws
 /// each frame on the app's own thread).
 pub fn frames_dropped() -> Int {
   (current.v.frames_dropped)()
+}
+
+///|
+/// Coherent snapshot of `(gpu_ms, frames_dropped, gpu_timing_flags)` for the last completed GPU frame.
+/// Native hosts with an asynchronous GL thread (Android) read all three under one lock so a single stall
+/// and its dropped-frame burst cannot tear across two app frames.
+pub fn gpu_sample() -> (Double, Int, Int) {
+  match current.v.gpu_sample {
+    Some(f) => f()
+    None => ((current.v.gpu_ms)(), (current.v.frames_dropped)(), (current.v.gpu_timing_flags)())
+  }
 }
 
 ///|

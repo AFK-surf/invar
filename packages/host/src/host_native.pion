@@ -221,6 +221,7 @@ extern "C" fn c_increase_contrast() -> Int = "mb_host_increase_contrast"
 extern "C" fn c_thermal_throttled() -> Int = "mb_host_thermal_throttled"
 extern "C" fn c_gpu_ms() -> Double = "mb_host_gpu_ms"
 extern "C" fn c_frames_dropped() -> Int = "mb_host_frames_dropped"
+extern "C" fn c_gpu_sample(out : Ptr) -> Int = "mb_host_gpu_sample"
 extern "C" fn c_cpu_ms() -> Double = "mb_host_cpu_ms"
 extern "C" fn c_thread_cpu_ms() -> Double = "mb_host_thread_cpu_ms"
 extern "C" fn c_display_hz() -> Double = "mb_host_display_hz"
@@ -848,6 +849,11 @@ fn increase_contrast() -> Bool { c_increase_contrast() != 0 }
 fn thermal_throttled() -> Bool { c_thermal_throttled() != 0 }
 fn gpu_ms() -> Double { c_gpu_ms() }
 fn frames_dropped() -> Int { c_frames_dropped() }
+let gpu_sample_buf : FixedArray[Double] = FixedArray::make(3, 0.0)
+fn gpu_sample() -> (Double, Int, Int) {
+  let _ = c_gpu_sample(array_data_ptr(gpu_sample_buf))
+  (gpu_sample_buf[0], gpu_sample_buf[1].to_int(), gpu_sample_buf[2].to_int())
+}
 fn cpu_ms() -> Double { c_cpu_ms() }
 fn thread_cpu_ms() -> Double { c_thread_cpu_ms() }
 fn display_hz() -> Double { c_display_hz() }

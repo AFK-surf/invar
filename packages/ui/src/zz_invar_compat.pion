@@ -1379,6 +1379,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     increase_contrast: false,
     thermal_throttled: false,
     gpu_ms: -1.0,
+    gpu_timing_flags: 2,
     frames_dropped: 0,
     reduce_motion: false,
     display_hz: 0.0,
