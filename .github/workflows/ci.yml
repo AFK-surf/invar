@@ -334,9 +334,8 @@ jobs:
           track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
           progress "start pipelined checks (macos-arm64)"
 
-          # Platform-independent checks (Node host unit tests, Android Java/AAR, invar audit,
-          # ws-check, web-check, reactive-audit, platform-neutral CLI E2E groups) run once on
-          # linux-x86_64; macos-arm64 keeps all Apple/Metal-specific gates (ANGLE Metal WebGL
+          # Platform-independent Web/Node/Android checks run in linux-web-android and Pion/CLI/audit
+          # checks run once on linux-x86_64; macos-arm64 keeps all Apple/Metal-specific gates (ANGLE Metal WebGL
           # shaders, Metal invar shot, scaffolded jsx-app [link.macos] test, Apple/iOS native,
           # workspace tests, MT stress, examples/jsx_app).
           (
@@ -915,13 +914,6 @@ jobs:
             ${{ steps.pion-env.outputs.mesa_shader_base }}-
             ${{ steps.pion-env.outputs.mesa_shader_prefix }}-
 
-      - name: Restore Android compile jars cache (AndroidX Window + Media3)
-        id: android-jars-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ runner.temp }}/android-compile-jars
-          key: android-compile-jars-v1-${{ hashFiles('scripts/fetch-android-compile-jars.py') }}
-
       - name: Record Mesa shader cache size before run
         id: mesa-cache-before
         run: |
@@ -960,116 +952,11 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "web-java ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-java (${SECONDS}s, rc=$rc)"' EXIT
-            mkdir -p target/android_java
-            PIDS=()
-            # Keep check-web-shaders at normal priority on Linux so headless Chromium + SwiftShader is not starved past WEB_SHADER_TIMEOUT_MS under 4-core saturation.
-            WEB_SHADER_TIMEOUT_MS=140000 node scripts/check-web-shaders.mjs & PIDS+=($!)
-            nice -n 5 node scripts/test-a11y-bridge.mjs & PIDS+=($!)
-            nice -n 5 node scripts/test-host-ime.mjs & PIDS+=($!)
-            nice -n 5 node scripts/test-host-shape.mjs & PIDS+=($!)
-            nice -n 5 node scripts/test-host-web-perf.mjs & PIDS+=($!)
-            nice -n 5 node scripts/test-host-raw-premul.mjs & PIDS+=($!)
-            nice -n 5 node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
-            nice -n 5 node scripts/test-host-stream-error.mjs & PIDS+=($!)
-            nice -n 5 node scripts/test-host-fonts.mjs & PIDS+=($!)
-            nice -n 5 node scripts/test-host-bare-ink.mjs & PIDS+=($!)
-            nice -n 5 node scripts/test-host-bridge-telemetry.mjs & PIDS+=($!)
-            nice -n 5 node scripts/test-host-present.mjs & PIDS+=($!)
-            nice -n 5 node scripts/test-host-pdf.mjs & PIDS+=($!)
-            nice -n 5 node scripts/test-http-bridge.mjs & PIDS+=($!)
-            nice -n 5 node scripts/test-clipboard-bridge.mjs & PIDS+=($!)
-            (
-              set -euo pipefail
-              nice -n 5 javac -d target/android_java \
-                android/app/src/main/java/dev/invar/RawPremul.java android/mail/RawPremulTest.java \
-                android/app/src/main/java/dev/invar/FramePacer.java android/app/src/main/java/dev/invar/FrameScheduler.java android/app/src/main/java/dev/invar/RateVoter.java android/app/src/main/java/dev/invar/FrameTelemetry.java android/pacer/FramePacerTest.java android/pacer/FrameSchedulerPropertyTest.java \
-                android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java \
-                android/app/src/main/java/dev/invar/GlyphsAhead.java android/app/src/main/java/dev/invar/TextPieces.java android/app/src/main/java/dev/invar/TextFaces.java android/text/GlyphsAheadTest.java android/text/TextPiecesTest.java android/text/TextFacesTest.java \
-                android/app/src/main/java/dev/invar/UrlOpener.java android/url/UrlOpenerTest.java android/app/src/main/java/dev/invar/UrlParts.java android/app/src/main/java/dev/invar/BrowserSettings.java android/url/UrlPartsTest.java \
-                android/app/src/main/java/dev/invar/DownloadNames.java android/app/src/main/java/dev/invar/BrowserProfiles.java android/url/BrowserSettingsTest.java android/url/DownloadNamesTest.java android/url/BrowserProfilesTest.java \
-                android/app/src/main/java/dev/invar/FrameMail.java android/mail/FrameMailTest.java \
-                android/app/src/main/java/dev/invar/UrlLaunchQueue.java android/url/UrlLaunchQueueTest.java \
-                android/app/src/main/java/dev/invar/UpdatesQueue.java android/updates/UpdatesQueueTest.java \
-                android/app/src/main/java/dev/invar/NoticesQueue.java android/notices/NoticesQueueTest.java \
-                android/app/src/main/java/dev/invar/ThemePrefs.java android/theme/ThemePrefsTest.java
-              mkdir -p target/android_api_java
-              nice -n 5 javac -d target/android_api_java \
-                android/app/src/main/java/dev/invar/Natives.java \
-                android/app/src/main/java/dev/invar/Loopback.java \
-                android/api/stubs/dev/invar/Host.java \
-                android/api/stubs/dev/invar/Native.java \
-                android/api/stubs/dev/invar/LoginService.java \
-                android/api/NativesTestBridge.java \
-                android/api/ExternalNativesRuntimeTest.java \
-                android/api/ExternalLoopbackRuntimeTest.java
-              JPIDS=()
-              # Run short pure-JDK unit tests across 3 parallel queues with TieredStopAtLevel=1 instead of 7 concurrent C2-JIT queues to cut thread thrashing on 4 cores.
-              (
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.RawPremulTest
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.FramePacerTest
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.FrameSchedulerPropertyTest
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.ImeRequestTest
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.ImeSessionTest
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.GlyphsAheadTest
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.TextPiecesTest
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.TextFacesTest
-              ) & JPIDS+=($!)
-              (
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.UrlOpenerTest
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.UrlPartsTest
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.FrameMailTest
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.UrlLaunchQueueTest
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.UpdatesQueueTest
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.NoticesQueueTest
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.ThemePrefsTest
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.BrowserSettingsTest
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.DownloadNamesTest
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.BrowserProfilesTest
-              ) & JPIDS+=($!)
-              (
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_api_java com.example.app.ExternalNativesRuntimeTest
-                nice -n 5 java -XX:TieredStopAtLevel=1 -cp target/android_api_java com.example.app.ExternalLoopbackRuntimeTest
-              ) & JPIDS+=($!)
-              JFAIL=0
-              for jp in "${JPIDS[@]}"; do wait "$jp" || JFAIL=1; done
-              exit "$JFAIL"
-            ) & PIDS+=($!)
-            WJ_FAIL=0
-            for p in "${PIDS[@]}"; do wait "$p" || WJ_FAIL=1; done
-            exit "$WJ_FAIL"
-          ) > "${{ runner.temp }}/ci-logs/web-java.log" 2>&1 &
-          PID_WEB_JAVA=$!; track_pid "$PID_WEB_JAVA"
-
-          (
-            set -euo pipefail
             SECONDS=0; trap 'rc=$?; { printf "%s\n" "$rc" > "$CI_JSON_DIR/audit.ready.tmp" && mv -f "$CI_JSON_DIR/audit.ready.tmp" "$CI_JSON_DIR/audit.ready"; } || true; echo "audit-json ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done audit-json (${SECONDS}s, rc=$rc)"' EXIT
             python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json.tmp"
             mv "$CI_JSON_DIR/audit.json.tmp" "$CI_JSON_DIR/audit.json"
           ) > "${{ runner.temp }}/ci-logs/audit-json.log" 2>&1 &
           PID_AUDIT_JSON=$!; track_pid "$PID_AUDIT_JSON"
-
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "android-static ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done android-static (${SECONDS}s, rc=$rc)"' EXIT
-            AG_LOGS="${{ runner.temp }}/ci-logs/android-static"
-            mkdir -p "$AG_LOGS"
-            nice -n 2 bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
-            PID_AG_APT=$!
-            (
-              set -euo pipefail
-              nice -n 2 bash scripts/test-fetch-android-compile-jars.sh
-              nice -n 2 python3 scripts/fetch-android-compile-jars.py --out "${{ runner.temp }}/android-compile-jars"
-              INVAR_ANDROID_JARS_DIR="${{ runner.temp }}/android-compile-jars" nice -n 2 bash scripts/check-android-host.sh --ci --require-aars
-            ) > "$AG_LOGS/android-static.log" 2>&1 &
-            PID_AG_AND=$!
-            AG_FAIL=0
-            wait "$PID_AG_APT" || AG_FAIL=1
-            wait "$PID_AG_AND" || AG_FAIL=1
-            cat "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/android-static.log"
-            exit "$AG_FAIL"
-          ) > "${{ runner.temp }}/ci-logs/android-static.log" 2>&1 &
-          PID_AUDIT=$!; track_pid "$PID_AUDIT"
 
           (
             set -euo pipefail
@@ -1240,10 +1127,8 @@ jobs:
             fi
             FAIL=1
           }
-          wait "$PID_AUDIT" || { echo "::error::Static/Android host checks failed"; FAIL=1; }
           wait "$PID_REACTIVE" || { echo "::error::Reactive audit tests failed"; FAIL=1; }
           wait "$PID_DAMAGE_REL" || { echo "::error::packages/damage/parity (debug + --release) tests failed"; FAIL=1; }
-          wait "$PID_WEB_JAVA" || { echo "::error::Web/Java checks failed"; FAIL=1; }
           wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
           if [ -n "$PID_DOCTOR" ]; then
             wait "$PID_DOCTOR" || { echo "::error::invar doctor failed"; FAIL=1; }
@@ -1267,7 +1152,6 @@ jobs:
           if [ -f "${{ runner.temp }}/ci-logs/audit-json.log" ]; then
             cat "${{ runner.temp }}/ci-logs/audit-json.log"
           fi
-          cat "${{ runner.temp }}/ci-logs/android-static.log"
           echo "=== Workspace type-check ==="
           cat "${{ runner.temp }}/ci-logs/ws-check.log"
           echo "=== Reactive audit tests ==="
@@ -1276,8 +1160,6 @@ jobs:
           cat "${{ runner.temp }}/ci-logs/damage-parity-rel.log"
           echo "=== Web check (lg_web) ==="
           cat "${{ runner.temp }}/ci-logs/web-check.log"
-          echo "=== Web & Java checks ==="
-          cat "${{ runner.temp }}/ci-logs/web-java.log"
           echo "=== MT stress ==="
           cat "${{ runner.temp }}/ci-logs/mt-stress.log"
           if [ -f "${{ runner.temp }}/ci-logs/linux-host.log" ]; then
@@ -1332,13 +1214,6 @@ jobs:
             ${{ runner.temp }}/pion-cas/obj/cstub_*.o
             ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
           key: ${{ steps.pion-env.outputs.cstub_key }}
-
-      - name: Save Android compile jars cache
-        if: ${{ success() && steps.android-jars-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ runner.temp }}/android-compile-jars
-          key: android-compile-jars-v1-${{ hashFiles('scripts/fetch-android-compile-jars.py') }}
 
       - name: Check if Mesa shader cache grew
         id: mesa-cache-after
@@ -1413,4 +1288,166 @@ jobs:
           fi
           if [ "$ELAPSED" -ge 165 ]; then
             echo "::warning title=CI near 180s hard timeout::linux-x86_64 script elapsed ${ELAPSED}s (with ~5-8s setup/post, near 180s cap)"
+          fi
+
+  linux-web-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Record job start
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout invar
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Restore Android compile jars cache (AndroidX Window + Media3)
+        id: android-jars-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/android-compile-jars
+          key: android-compile-jars-v1-${{ hashFiles('scripts/fetch-android-compile-jars.py') }}
+
+      - name: Run WebGL2 shader, JS bridge, pure-JDK & Android static checks (parallel)
+        run: |
+          set -euo pipefail
+          exec 3>&1
+          STEP_START=$(date +%s)
+          progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
+          mkdir -p "${{ runner.temp }}/ci-logs" target
+          progress "start parallel checks (linux-web-android)"
+
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; echo "web-java ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-java (${SECONDS}s, rc=$rc)"' EXIT
+            mkdir -p target/android_java
+            PIDS=()
+            WEB_SHADER_TIMEOUT_MS=140000 node scripts/check-web-shaders.mjs & PIDS+=($!)
+            node scripts/test-a11y-bridge.mjs & PIDS+=($!)
+            node scripts/test-host-ime.mjs & PIDS+=($!)
+            node scripts/test-host-shape.mjs & PIDS+=($!)
+            node scripts/test-host-web-perf.mjs & PIDS+=($!)
+            node scripts/test-host-raw-premul.mjs & PIDS+=($!)
+            node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
+            node scripts/test-host-stream-error.mjs & PIDS+=($!)
+            node scripts/test-host-fonts.mjs & PIDS+=($!)
+            node scripts/test-host-bare-ink.mjs & PIDS+=($!)
+            node scripts/test-host-bridge-telemetry.mjs & PIDS+=($!)
+            node scripts/test-host-present.mjs & PIDS+=($!)
+            node scripts/test-host-pdf.mjs & PIDS+=($!)
+            node scripts/test-http-bridge.mjs & PIDS+=($!)
+            node scripts/test-clipboard-bridge.mjs & PIDS+=($!)
+            (
+              set -euo pipefail
+              javac -d target/android_java \
+                android/app/src/main/java/dev/invar/RawPremul.java android/mail/RawPremulTest.java \
+                android/app/src/main/java/dev/invar/FramePacer.java android/app/src/main/java/dev/invar/FrameScheduler.java android/app/src/main/java/dev/invar/RateVoter.java android/app/src/main/java/dev/invar/FrameTelemetry.java android/pacer/FramePacerTest.java android/pacer/FrameSchedulerPropertyTest.java \
+                android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java \
+                android/app/src/main/java/dev/invar/GlyphsAhead.java android/app/src/main/java/dev/invar/TextPieces.java android/app/src/main/java/dev/invar/TextFaces.java android/text/GlyphsAheadTest.java android/text/TextPiecesTest.java android/text/TextFacesTest.java \
+                android/app/src/main/java/dev/invar/UrlOpener.java android/url/UrlOpenerTest.java android/app/src/main/java/dev/invar/UrlParts.java android/app/src/main/java/dev/invar/BrowserSettings.java android/url/UrlPartsTest.java \
+                android/app/src/main/java/dev/invar/DownloadNames.java android/app/src/main/java/dev/invar/BrowserProfiles.java android/url/BrowserSettingsTest.java android/url/DownloadNamesTest.java android/url/BrowserProfilesTest.java \
+                android/app/src/main/java/dev/invar/FrameMail.java android/mail/FrameMailTest.java \
+                android/app/src/main/java/dev/invar/UrlLaunchQueue.java android/url/UrlLaunchQueueTest.java \
+                android/app/src/main/java/dev/invar/UpdatesQueue.java android/updates/UpdatesQueueTest.java \
+                android/app/src/main/java/dev/invar/NoticesQueue.java android/notices/NoticesQueueTest.java \
+                android/app/src/main/java/dev/invar/ThemePrefs.java android/theme/ThemePrefsTest.java
+              mkdir -p target/android_api_java
+              javac -d target/android_api_java \
+                android/app/src/main/java/dev/invar/Natives.java \
+                android/app/src/main/java/dev/invar/Loopback.java \
+                android/api/stubs/dev/invar/Host.java \
+                android/api/stubs/dev/invar/Native.java \
+                android/api/stubs/dev/invar/LoginService.java \
+                android/api/NativesTestBridge.java \
+                android/api/ExternalNativesRuntimeTest.java \
+                android/api/ExternalLoopbackRuntimeTest.java
+              JPIDS=()
+              (
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.RawPremulTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.FramePacerTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.FrameSchedulerPropertyTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.ImeRequestTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.ImeSessionTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.GlyphsAheadTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.TextPiecesTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.TextFacesTest
+              ) & JPIDS+=($!)
+              (
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.UrlOpenerTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.UrlPartsTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.FrameMailTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.UrlLaunchQueueTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.UpdatesQueueTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.NoticesQueueTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.ThemePrefsTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.BrowserSettingsTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.DownloadNamesTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.BrowserProfilesTest
+              ) & JPIDS+=($!)
+              (
+                java -XX:TieredStopAtLevel=1 -cp target/android_api_java com.example.app.ExternalNativesRuntimeTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_api_java com.example.app.ExternalLoopbackRuntimeTest
+              ) & JPIDS+=($!)
+              JFAIL=0
+              for jp in "${JPIDS[@]}"; do wait "$jp" || JFAIL=1; done
+              exit "$JFAIL"
+            ) & PIDS+=($!)
+            WJ_FAIL=0
+            for p in "${PIDS[@]}"; do wait "$p" || WJ_FAIL=1; done
+            exit "$WJ_FAIL"
+          ) > "${{ runner.temp }}/ci-logs/web-java.log" 2>&1 &
+          PID_WEB_JAVA=$!
+
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; echo "android-static ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done android-static (${SECONDS}s, rc=$rc)"' EXIT
+            AG_LOGS="${{ runner.temp }}/ci-logs/android-static"
+            mkdir -p "$AG_LOGS"
+            bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
+            PID_AG_APT=$!
+            (
+              set -euo pipefail
+              bash scripts/test-fetch-android-compile-jars.sh
+              python3 scripts/fetch-android-compile-jars.py --out "${{ runner.temp }}/android-compile-jars"
+              INVAR_ANDROID_JARS_DIR="${{ runner.temp }}/android-compile-jars" bash scripts/check-android-host.sh --ci --require-aars
+            ) > "$AG_LOGS/android-static.log" 2>&1 &
+            PID_AG_AND=$!
+            AG_FAIL=0
+            wait "$PID_AG_APT" || AG_FAIL=1
+            wait "$PID_AG_AND" || AG_FAIL=1
+            cat "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/android-static.log"
+            exit "$AG_FAIL"
+          ) > "${{ runner.temp }}/ci-logs/android-static.log" 2>&1 &
+          PID_ANDROID_STATIC=$!
+
+          FAIL=0
+          wait "$PID_WEB_JAVA" || { echo "::error::Web/Java checks failed"; FAIL=1; }
+          wait "$PID_ANDROID_STATIC" || { echo "::error::Static/Android host checks failed"; FAIL=1; }
+
+          echo "=== Static & Android host checks ==="
+          cat "${{ runner.temp }}/ci-logs/android-static.log"
+          echo "=== Web & Java checks ==="
+          cat "${{ runner.temp }}/ci-logs/web-java.log"
+          exec 3>&-
+          exit "$FAIL"
+
+      - name: Save Android compile jars cache
+        if: ${{ success() && steps.android-jars-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/android-compile-jars
+          key: android-compile-jars-v1-${{ hashFiles('scripts/fetch-android-compile-jars.py') }}
+
+      - name: Timing report
+        if: always()
+        run: python3 scripts/ci-timing-report.py
+
+      - name: Check 60s duration target
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Job linux-web-android duration: ${ELAPSED}s (script elapsed; runner setup/post adds ~5-8s)"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::linux-web-android took ${ELAPSED}s (target <= 60s, hard timeout 180s; excl. ~5-8s setup/post)"
           fi
