@@ -275,7 +275,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 3
     env:
-      PION_SHA: c7161167462cbeef18a64dec0a6bdfae7a395417
+      PION_SHA: 7ed2ec9dcd001f5be73b0b95ef5aa16fe1e4edd6
     steps:
       - name: Record job start
         shell: pwsh
@@ -344,17 +344,13 @@ jobs:
           trap 'rm -rf "$TMP_DIR"' EXIT
           mkdir -p "$OUT_DIR"
           CC=gcc sh .pion/scripts/build-qbe.sh "$OUT_DIR/qbe.exe"
-          gcc -std=c11 -O2 -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident \
-            -Wall -Wextra -Werror -c "$RT_DIR/pion_rt.c" -o "$OUT_DIR/pion_rt.o"
-          gcc -std=c11 -O2 -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident \
-            -Wall -Wextra -Werror -c "$RT_DIR/pion_cli.c" -o "$OUT_DIR/pion_cli.o"
-          ar rcs "$OUT_DIR/libpionrt_cli.a" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
+          CC=gcc sh .pion/scripts/build-runtime.sh --out-dir "$OUT_DIR" --cli
           gzip -dc .pion/bootstrap/pionc-seed.ssa.gz > "$TMP_DIR/seed.ssa"
-          "$OUT_DIR/qbe.exe" -t amd64_win -o "$TMP_DIR/pionc0.s" "$TMP_DIR/seed.ssa"
-          gcc -Wa,-mbig-obj -c "$TMP_DIR/pionc0.s" -o "$TMP_DIR/pionc0.o"
+          "$OUT_DIR/qbe.exe" -t amd64_win --obj -o "$TMP_DIR/pionc0.o" "$TMP_DIR/seed.ssa"
           gcc "$TMP_DIR/pionc0.o" "$OUT_DIR/libpionrt_cli.a" -lm -lws2_32 -Wl,--stack,16777216 -o "$TMP_DIR/pionc0.exe"
           (cd .pion && PION_QBE="$OUT_DIR/qbe.exe" PION_TARGET=amd64_win PION_CACHE_DIR="$TMP_DIR/cas" \
-            "$TMP_DIR/pionc0.exe" build --emit-ssa "$TMP_DIR/s3.ssa" --emit-obj "$TMP_DIR/s3.o" compiler/src/core compiler/src/cli)
+            "$TMP_DIR/pionc0.exe" build --emit-ssa "$TMP_DIR/s3.ssa" compiler/src/core compiler/src/cli)
+          "$OUT_DIR/qbe.exe" --strict-jnz -t amd64_win --obj -o "$TMP_DIR/s3.o" "$TMP_DIR/s3.ssa"
           test -s "$TMP_DIR/s3.o"
           gcc "$TMP_DIR/s3.o" "$OUT_DIR/libpionrt_cli.a" -lm -lws2_32 -Wl,--stack,16777216 -o "$OUT_DIR/pionc_win_s3.exe"
           "$OUT_DIR/pionc_win_s3.exe" --version

@@ -35,6 +35,13 @@ test "range tables decode to the same starts, values, Latin-1 table and CJK valu
   for c in 0..<256 {
     debug_assert(line_table.low[c] == line_table.search(c) && grapheme_table.low[c] == grapheme_table.search(c), "low \{c}")
   }
-  // Compile-time Send proof for Mutex::lock() safety across threads.
-  let _ : Channel[RangeTable] = Channel::new(1)
+  // Real non-move Channel::send() compile-time Send proof + runtime shared identity check.
+  let bidi = bidi_table()
+  let ch_bidi : Channel[RangeTable] = Channel::new(1)
+  debug_assert(ch_bidi.send(bidi), "send bidi RangeTable")
+  debug_assert(bidi.starts.length() == 1272, "bidi still readable after Send")
+  match ch_bidi.recv() {
+    Some(got) => debug_assert(physical_equal(got.starts, bidi.starts), "bidi shared across channel")
+    None => abort("missing bidi from channel")
+  }
 }

@@ -47,9 +47,22 @@ test "Arabic and Indic tables decode on first use to the same numbers, once" {
   debug_assert(packed_imm_table_sum(t.eof_trans) == "140:3237716172554378318", "indic_machine_eof_trans")
   debug_assert(physical_equal(arabic_joining_u8(), arabic_joining_u8()), "arabic_joining_u8 kept")
   debug_assert(physical_equal(indic_tables().indices, t.indices), "indic tables kept")
-  // Compile-time Send proof for Mutex::lock() safety across threads.
-  let _ : Channel[ImmArray[Int]] = Channel::new(1)
-  let _ : Channel[IndicTables] = Channel::new(1)
+  // Real non-move Channel::send() compile-time Send proof + runtime shared identity check.
+  let arabic = arabic_joining_u8()
+  let ch_arabic : Channel[ImmArray[Int]] = Channel::new(1)
+  debug_assert(ch_arabic.send(arabic), "send arabic_joining_u8")
+  debug_assert(arabic.length() == 749, "arabic still readable after Send")
+  match ch_arabic.recv() {
+    Some(got) => debug_assert(physical_equal(got, arabic), "arabic shared across channel")
+    None => abort("missing arabic from channel")
+  }
+  let ch_indic : Channel[IndicTables] = Channel::new(1)
+  debug_assert(ch_indic.send(t), "send IndicTables")
+  debug_assert(t.indices.length() == 2146, "indic still readable after Send")
+  match ch_indic.recv() {
+    Some(got) => debug_assert(physical_equal(got.indices, t.indices), "indic shared across channel")
+    None => abort("missing indic from channel")
+  }
 }
 
 ///|
