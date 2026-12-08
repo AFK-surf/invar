@@ -536,9 +536,19 @@ static void test_live_webview2_e2e(void) {
   }
 }
 
+static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
+  if (ep && ep->ExceptionRecord) {
+    fprintf(stderr, "win_views_cookie_test: UNHANDLED EXCEPTION 0x%08lx at %p\n",
+            (unsigned long)ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress);
+    fflush(stderr);
+  }
+  return EXCEPTION_EXECUTE_HANDLER;
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   setvbuf(stderr, NULL, _IONBF, 0);
+  SetUnhandledExceptionFilter(crash_filter);
   HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   CHECK(SUCCEEDED(hr));
   printf("win_views_cookie_test: running Part 1 (COM doubles)...\n");
