@@ -133,7 +133,7 @@ pub fn liquid_sheet_node(
   footer? : (view::View) -> Unit,
   on_back? : () -> Unit,
   can_back~ : () -> Bool = fn() { true },
-  width~ : Double = 520.0,
+  width~ : Double = ovl_sheet_w,
   max_height~ : Double = 560.0,
   detents~ : Bool = false,
   expanded~ : () -> Bool = fn() { false },

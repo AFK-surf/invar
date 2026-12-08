@@ -95,11 +95,10 @@ pub fn liquid_dialog_shell_node(
 }
 
 /// Alert geometry: an overlay's 28pt card, 32pt capsule buttons (r=16pt) 12pt in -> 12 + 16 = 28pt exact concentric.
-let dialog_card_radius : Double = dialog_radius
-let dialog_button_h : Double = button_h
 /// 36pt hit target: the button reaches 3pt past the capsule above and below (zero visual shift).
 let dialog_button_hit_h : Double = 36.0
-let dialog_button_hit_out : Double = (dialog_button_hit_h - dialog_button_h) / 2.0
+/// (`button_h`, 32, as a literal: a global read across files at init is not ordered)
+let dialog_button_hit_out : Double = (dialog_button_hit_h - 32.0) / 2.0
 
 fn dialog_button(
   parent : view::View,
@@ -110,7 +109,7 @@ fn dialog_button(
   loc~ : String = "",
 ) -> view::View {
   headless::button(loc=loc, parent, label, fn(_e) -> Unit { press() }, fn(b : view::View, btn : headless::Button) -> Unit {
-    let btn_r = dialog_button_h / 2.0
+    let btn_r = button_h / 2.0
     let hover_t = motion::hover_fade(b, fn() { btn.hovered() })
     let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
     // 36pt hit area around the 30pt visual capsule: -3pt vertical margins keep layout height and the 9 + 15 = 24 concentric edge.
@@ -127,7 +126,7 @@ fn dialog_button(
       .row(view::Live::Is(true))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .lies_along(view::Live::Is(view::Lies::Middle))
-      .height(view::Live::Is(Some(dialog_button_h)))
+      .height(view::Live::Is(Some(button_h)))
       .padding(view::Live::Is((button_px, 0.0, button_px, 0.0)))
       .radius(view::Live::Is(btn_r))
       .ground(
@@ -186,7 +185,7 @@ pub fn liquid_dialog_node(
         .padding(view::Live::Is((dialog_inset, dialog_inset, dialog_inset, dialog_inset)))
         let _ = headless::dialog(room, title, open, on_close, description=text, fn(card : view::View, _dlg : headless::Dialog) -> Unit {
           card
-          .radius(view::Live::Is(dialog_card_radius))
+          .radius(view::Live::Is(dialog_radius))
           .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(card)) }))
           .shadow_outside(view::Live::Is(true))
           .glass(view::Live::By(fn() { Some(liquid_dialog_glass(dark=is_dark_in(card))) }))

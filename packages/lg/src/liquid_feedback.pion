@@ -493,16 +493,20 @@ pub fn liquid_panel_node(
   parent : view::View,
   body : (view::View) -> Unit,
   radius? : Double,
-  pad~ : Double = ovl_panel_pad,
+  pad? : Double,
   gap~ : Double = 0.0,
   floating~ : Bool = false,
   label~ : () -> String = fn() { "Panel" },
   loc~ : String = "",
 ) -> view::View {
-  // (a floating panel is an overlay, 26; a content panel a card, 20)
+  // (a floating panel is an overlay, 28 round, 20 in; a content panel a card, 20 round, 16 in, as a surface card)
   let radius = match radius {
     Some(r) => r
     None => if floating { ovl_panel_floating_radius } else { ovl_panel_radius }
+  }
+  let pad = match pad {
+    Some(p) => p
+    None => if floating { ovl_popover_pad } else { ovl_panel_pad }
   }
   parent.box(loc=loc, fn(panel : view::View) -> Unit {
     panel

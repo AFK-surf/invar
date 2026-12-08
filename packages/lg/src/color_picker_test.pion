@@ -108,7 +108,7 @@ test "liquid_color_picker_inside_popover_interactions_external_sync_and_gates" {
             },
           )
         },
-        width=248.0,
+        width=224.0 + 2.0 * ovl_popover_pad,
       )
     },
     w=700.0,

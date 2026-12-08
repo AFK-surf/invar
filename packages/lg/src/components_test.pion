@@ -891,7 +891,7 @@ test "lg_inputs_floating_glass_zero_resting_edge" {
       if d.glass.is_some() {
         glass_inputs += 1
         debug_assert(d.edge.0 == 0.0, "floating glass text_field/search_bar at rest must have edge width 0.0, got \{d.edge.0}")
-      } else if (d.edge.0 - ctrl_hairline_w).abs() < 0.01 && (d.h - ctrl_input_h).abs() < 0.01 {
+      } else if (d.edge.0 - hairline_w).abs() < 0.01 && (d.h - ctrl_input_h).abs() < 0.01 {
         flat_edged += 1
       }
     }

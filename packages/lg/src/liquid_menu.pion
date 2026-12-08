@@ -128,7 +128,8 @@ pub fn liquid_menu_node(
   entries : () -> Array[LiquidMenuEntry],
   menu_label~ : () -> String = fn() { "Menu" },
   placement~ : headless::Placement = headless::Placement::BelowStart,
-  min_width~ : Double = 212.0,
+  min_width~ : Double = ovl_menu_min_w,
+  max_width~ : Double = ovl_menu_max_w,
   anchor_size~ : (Double, Double) = (36.0, 36.0),
   trigger_face? : (view::View) -> Unit,
   loc~ : String = "",
@@ -156,7 +157,7 @@ pub fn liquid_menu_node(
       let _ = headless::menu(
         v,
         fn(panel : view::View, menu : headless::Menu) -> Unit {
-          panel.min_width(view::Live::Is(Some(min_width)))
+          panel.min_width(view::Live::Is(Some(min_width))).max_width(view::Live::Is(Some(dmax(min_width, max_width))))
           let _ = ovl_attach_liquid_morph(v, panel, side, along, ovl_menu_radius, handoff, fn(content_box : view::View) -> Unit {
             content_box
             .padding(view::Live::Is((ovl_menu_pad, ovl_menu_pad, ovl_menu_pad, ovl_menu_pad)))
@@ -371,7 +372,8 @@ pub fn liquid_menu_panel_node(
   on_close : () -> Unit,
   header~ : () -> String = fn() { "" },
   menu_label~ : () -> String = fn() { "Menu" },
-  min_width~ : Double = 212.0,
+  min_width~ : Double = ovl_menu_min_w,
+  max_width~ : Double = ovl_menu_max_w,
   highlighted~ : () -> Int = fn() { -1 },
   loc~ : String = "",
 ) -> view::View {
@@ -382,6 +384,7 @@ pub fn liquid_menu_panel_node(
     fn(panel : view::View, menu : headless::Menu) -> Unit {
       panel
       .min_width(view::Live::Is(Some(min_width)))
+      .max_width(view::Live::Is(Some(dmax(min_width, max_width))))
       .padding(view::Live::Is((ovl_menu_pad, ovl_menu_pad, ovl_menu_pad, ovl_menu_pad)))
       .gap(view::Live::Is(ovl_menu_item_gap_y))
       .radius(view::Live::Is(ovl_menu_radius))
@@ -573,7 +576,8 @@ pub fn liquid_menu_button_node(
   pad_x~ : Double = 12.0,
   menu_label~ : () -> String = fn() { "Menu" },
   placement~ : headless::Placement = headless::Placement::BelowStart,
-  min_width~ : Double = 212.0,
+  min_width~ : Double = ovl_menu_min_w,
+  max_width~ : Double = ovl_menu_max_w,
   loc~ : String = "",
 ) -> view::View {
   let r = height / 2.0
@@ -732,6 +736,7 @@ pub fn liquid_menu_button_node(
       menu_label=menu_label,
       placement=placement,
       min_width=min_width,
+      max_width=max_width,
       anchor_size=(if show_label { 96.0 } else { height }, height),
       loc=loc,
     )
@@ -758,6 +763,7 @@ pub fn liquid_menu_button_node(
       menu_label=menu_label,
       placement=placement,
       min_width=min_width,
+      max_width=max_width,
       anchor_size=(if show_label { 96.0 } else { height }, height),
       trigger_face=draw_face,
       loc=loc,
@@ -924,7 +930,8 @@ pub fn liquid_select_node(
         roving=true,
         loc=loc,
         fn(panel : view::View, menu : headless::Menu) -> Unit {
-          panel.min_width(view::Live::Is(Some(width)))
+          // (a list as wide as its button, up to a menu's most unless the button is wider)
+          panel.min_width(view::Live::Is(Some(width))).max_width(view::Live::Is(Some(dmax(width, ovl_menu_max_w))))
           let _ = ovl_attach_liquid_morph(v, panel, view::Side::Bottom, view::Along::Start, ovl_menu_radius, handoff, fn(content_box : view::View) -> Unit {
             content_box
             .padding(view::Live::Is((ovl_menu_pad, ovl_menu_pad, ovl_menu_pad, ovl_menu_pad)))

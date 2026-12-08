@@ -186,7 +186,7 @@ pub fn Chip(
 pub fn Panel(
   parent : view::View,
   radius? : Double,
-  pad~ : Double = ovl_panel_pad,
+  pad? : Double,
   gap~ : Double = 0.0,
   floating~ : Bool = false,
   into label~ : view::Live[String] = .Is(""),
@@ -198,7 +198,7 @@ pub fn Panel(
     parent,
     children,
     radius?=radius,
-    pad=pad,
+    pad?=pad,
     gap=gap,
     floating=floating,
     label=live_getter(label, label_by),
@@ -519,6 +519,7 @@ pub fn SearchBar(
   placeholder~ : String = "Search",
   into label~ : view::Live[String] = .Is("Search"),
   label_by? : () -> String,
+  flat? : Bool,
   loc~ : String = "",
 ) -> view::View {
   liquid_search_bar_node(
@@ -526,6 +527,7 @@ pub fn SearchBar(
     field,
     placeholder=placeholder,
     label=live_getter(label, label_by),
+    flat?=flat,
     loc=loc,
   )
 }
@@ -622,7 +624,7 @@ pub fn Sheet(
   footer? : (view::View) -> Unit,
   on_back? : () -> Unit,
   can_back_by? : () -> Bool,
-  width~ : Double = 520.0,
+  width~ : Double = ovl_sheet_w,
   max_height~ : Double = 560.0,
   detents~ : Bool = false,
   expanded_by? : () -> Bool,

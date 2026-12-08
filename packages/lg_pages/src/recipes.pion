@@ -1,0 +1,333 @@
+// Reference recipes: real screens built only from `lg` defaults. Copy these instead of inventing geometry.
+//
+// Every recipe uses the components' own defaults: no `radius=`, no `pad=`, no literal control heights. The defaults
+// carry the grammar (packages/lg/DESIGN.md Law 3): controls are 32pt capsules, overlays are 28 round with a 20pt
+// inset, cards are 20, blocks are 12, separators are 0.5pt hairlines, and a list inside a surface is borderless.
+//
+//   1. recipe_sidebar_drawer   floating sidebar drawer: search, tool buttons, borderless lists, footer action
+//   2. recipe_settings_page    settings page: page shell, grouped lists, a one-row destructive group, controls
+//   3. recipe_share_popover    share popover from a top-bar pill: title, switch row, link capsule, action
+//   4. recipe_form_sheet       compact form sheet: title, text field, borderless options, footer buttons
+//   5. recipe_menu_dialog      compact menu, a select, and a confirm dialog
+//   6. recipe_split_workspace  two-column workspace: solid sidebar, page shell with code block and composer
+
+import "lg"
+import "signals"
+import "ui"
+import "view"
+
+fn recipe_icon(kind : lg::IconKind) -> (view::View, () -> Int64) -> Unit {
+  fn(v : view::View, ink : () -> Int64) -> Unit { lg::icon_node(v, kind, size=18.0, ink=ink) |> ignore }
+}
+
+/// 1. A floating sidebar drawer: a search bar beside two tool buttons, borderless lists whose highlights are
+/// capsules, and a footer action. Inside the drawer every control is flat by itself (no `flat=` needed).
+pub fn recipe_sidebar_drawer(root : view::View, open? : signals::Signal[Bool]) -> Unit {
+  let open = match open {
+    Some(o) => o
+    None => signals::signal(true)
+  }
+  let search = ui::Field::new()
+  let picked = signals::signal("Inbox")
+  let row = fn(title : String, kind : lg::IconKind, value : String) -> lg::LiquidListRow {
+    lg::LiquidListRow::new(
+      title~,
+      value~,
+      icon=recipe_icon(kind),
+      active=picked.untracked() == title,
+      on_press=fn() { picked.set(title) },
+    )
+  }
+  root.ground(fn() { lg::surface_in(root).canvas })
+  <lg::Drawer
+    in={root}
+    open_by={fn() { open.get() }}
+    on_close={fn() { open.set(false) }}
+    title="Library"
+    footer={fn(f : view::View) -> Unit {
+      <ui::Row in={f} gap={8.0} align={.Middle}>
+        <ui::Spacer />
+        <lg::Button label="New document" prominent on_press=>{ () } />
+      </ui::Row>
+    }}
+  >
+    <ui::Col gap={12.0}>
+      <ui::Row gap={4.0} align={.Middle}>
+        <ui::Col fill>
+          <lg::SearchBar field={search} placeholder="Filter or search" />
+        </ui::Col>
+        <lg::Button label="Sort" flat ghost on_press=>{ () }>
+          <lg::Icon kind={.Filter} size={15.0} />
+        </lg::Button>
+        <lg::Button label="Add" flat ghost on_press=>{ () }>
+          <lg::Icon kind={.Plus} size={15.0} />
+        </lg::Button>
+      </ui::Row>
+      <lg::List
+        header="WORKSPACES"
+        rows={fn() { [row("Inbox", .Home, "12"), row("Team space", .Users, ""), row("Archive", .Layers, "")] }}
+      />
+      <lg::List header="ACCOUNT" rows={fn() { [row("Notifications", .Bell, "3"), row("Settings", .Settings, "")] }} />
+    </ui::Col>
+  </lg::Drawer>
+}
+
+/// 2. A settings page: a scroll-under page shell with a pill group, a grouped list (a card with edge-to-edge rows and
+/// hairline separators), a one-row destructive group (a 40pt capsule), and a section holding a switch, a select and
+/// a stepper.
+pub fn recipe_settings_page(root : view::View) -> Unit {
+  let sync = signals::signal(true)
+  let font = signals::signal(14)
+  let theme = signals::signal(0)
+  let themes = [lg::LiquidSelectOption::new(label="Automatic"), lg::LiquidSelectOption::new(label="Light"), lg::LiquidSelectOption::new(label="Dark")]
+  root.ground(fn() { lg::surface_in(root).canvas })
+  <lg::PageShell
+    in={root}
+    title="Settings"
+    trailing={fn(tr : view::View) -> Unit {
+      <lg::BarPillGroup in={tr} label="Actions">
+        <lg::Button label="Search" flat ghost on_press=>{ () }>
+          <lg::Icon kind={.Search} size={15.0} />
+        </lg::Button>
+        <lg::Button label="More" flat ghost on_press=>{ () }>
+          <lg::Icon kind={.More} size={15.0} />
+        </lg::Button>
+      </lg::BarPillGroup>
+    }}
+  >
+    <ui::Col pad={16.0} gap={20.0}>
+      <lg::List
+        header="GENERAL"
+        rows={fn() {
+          [
+            lg::LiquidListRow::new(title="Account", icon=recipe_icon(.User), chevron=true, on_press=fn() { () }),
+            lg::LiquidListRow::new(title="Notifications", value="On", icon=recipe_icon(.Bell), chevron=true, on_press=fn() { () }),
+            lg::LiquidListRow::new(
+              title="Privacy",
+              subtitle="Data, permissions and tracking",
+              icon=recipe_icon(.Lock),
+              chevron=true,
+              on_press=fn() { () },
+            ),
+          ]
+        }}
+      />
+      <lg::SurfaceSection header="PREFERENCES" footer="Changes apply on every device.">
+        <ui::Col pad={16.0} gap={14.0}>
+          <ui::Row gap={12.0} align={.Middle}>
+            <ui::Text text="Sync" size={14.0} />
+            <ui::Spacer />
+            <lg::Toggle label="Sync" on_by=>{ sync.get() } on_change={fn(v : Bool) { sync.set(v) }} />
+          </ui::Row>
+          <ui::Row gap={12.0} align={.Middle}>
+            <ui::Text text="Text size" size={14.0} />
+            <ui::Spacer />
+            <lg::Stepper label="Text size" value_by=>{ font.get() } on_change={fn(v : Int) { font.set(v) }} min={10} max={24} />
+          </ui::Row>
+          <ui::Row
+            gap={12.0}
+            align={.Middle}
+            children={fn(r : view::View) -> Unit {
+              <ui::Text in={r} text="Appearance" size={14.0} />
+              <ui::Spacer in={r} />
+              lg::liquid_select_node(r, root, fn() { themes }, fn() { theme.get() }, fn(i : Int) { theme.set(i) }, label=fn() { "Appearance" }) |> ignore
+            }}
+          />
+        </ui::Col>
+      </lg::SurfaceSection>
+      <lg::List rows={fn() { [lg::LiquidListRow::new(title="Sign Out", destructive=true, on_press=fn() { () })] }} />
+    </ui::Col>
+  </lg::PageShell>
+}
+
+/// 3. A share popover opened from a top-bar pill: its content 20 in from the 28 corner, a title, a switch row, a link
+/// field (a 44pt capsule holding a 32pt round copy button) and a 32pt action.
+pub fn recipe_share_popover(root : view::View, open? : signals::Signal[Bool]) -> Unit {
+  let open = match open {
+    Some(o) => o
+    None => signals::signal(true)
+  }
+  let public = signals::signal(true)
+  let link = ui::Field::new(text="example.com/d/7f3a")
+  root.ground(fn() { lg::surface_in(root).canvas })
+  <ui::Col in={root} fill pad={16.0} gap={12.0}>
+    <ui::Row
+      gap={8.0}
+      align={.Middle}
+      children={fn(bar : view::View) -> Unit {
+        <ui::Spacer in={bar} />
+        lg::liquid_popover_button_node(
+          bar,
+          root,
+          fn() { open.get() },
+          fn(v : Bool) { open.set(v) },
+          fn() { "Share" },
+          fn(c : view::View) -> Unit {
+            <ui::Col
+              in={c}
+              gap={14.0}
+              children={fn(col : view::View) -> Unit {
+                <ui::Text in={col} text="Share document" size={15.0} weight={600} />
+                <ui::Row in={col} gap={12.0} align={.Middle}>
+                  <ui::Col fill gap={2.0}>
+                    <ui::Text text="Anyone with the link" size={14.0} />
+                    <ui::Text text="Can view and comment" size={12.0} color_by=>{ lg::surface_in(col).ink_secondary } />
+                  </ui::Col>
+                  <lg::Toggle label="Public link" on_by=>{ public.get() } on_change={fn(v : Bool) { public.set(v) }} />
+                </ui::Row>
+                // (the link: a read-only field, a 44pt capsule, holding a round 32pt copy button)
+                lg::liquid_text_field_node(
+                  col,
+                  link,
+                  label=fn() { "Link" },
+                  read_only=fn() { true },
+                  height_by=fn() { 44.0 },
+                  trail=fn(tr : view::View, _ink : () -> Int64) -> Unit {
+                    <lg::Button in={tr} label="Copy link" flat on_press=>{ () }>
+                      <lg::Icon kind={.Copy} size={15.0} />
+                    </lg::Button>
+                  },
+                )
+                |> ignore
+                <ui::Row in={col} gap={8.0} align={.Middle}>
+                  <ui::Spacer />
+                  <lg::Button label="Done" prominent on_press=>{ open.set(false) } />
+                </ui::Row>
+              }}
+            />
+          },
+          icon=recipe_icon(.Share),
+          show_label=false,
+          content_label=fn() { "Share document" },
+        )
+        |> ignore
+      }}
+    />
+  </ui::Col>
+}
+
+/// 4. A compact form sheet (380 wide by default): a title, a text field, borderless options, footer buttons.
+pub fn recipe_form_sheet(root : view::View, open? : signals::Signal[Bool]) -> Unit {
+  let open = match open {
+    Some(o) => o
+    None => signals::signal(true)
+  }
+  let name = ui::Field::new(text="Q4 roadmap")
+  let keep = signals::signal(true)
+  root.ground(fn() { lg::surface_in(root).canvas })
+  <lg::Sheet
+    in={root}
+    open_by={fn() { open.get() }}
+    on_close={fn() { open.set(false) }}
+    title="Rename"
+    footer={fn(f : view::View) -> Unit {
+      <ui::Row in={f} gap={8.0} align={.Middle}>
+        <ui::Spacer />
+        <lg::Button label="Cancel" on_press=>{ open.set(false) } />
+        <lg::Button label="Save" prominent on_press=>{ open.set(false) } />
+      </ui::Row>
+    }}
+  >
+    <ui::Col gap={12.0}>
+      <lg::TextField field={name} placeholder="Name" clearable />
+      <lg::List
+        header="OPTIONS"
+        rows={fn() {
+          [
+            lg::LiquidListRow::new(title="Keep a copy", icon=recipe_icon(.Copy), active=keep.get(), on_press=fn() { keep.toggle() }),
+            lg::LiquidListRow::new(title="Share link", value="On", icon=recipe_icon(.Share), chevron=true, on_press=fn() { () }),
+          ]
+        }}
+      />
+    </ui::Col>
+  </lg::Sheet>
+}
+
+/// 5. A compact menu (212 to 280 wide: icons, a check, a separator, a destructive item), a select, and a confirm
+/// dialog.
+pub fn recipe_menu_dialog(root : view::View, menu_open? : signals::Signal[Bool], dialog_open? : signals::Signal[Bool]) -> Unit {
+  let menu_open = match menu_open {
+    Some(o) => o
+    None => signals::signal(true)
+  }
+  let dialog_open = match dialog_open {
+    Some(o) => o
+    None => signals::signal(false)
+  }
+  let pinned = signals::signal(true)
+  let sort = signals::signal(0)
+  let sorts = [lg::LiquidSelectOption::new(label="Last modified"), lg::LiquidSelectOption::new(label="Name"), lg::LiquidSelectOption::new(label="Size")]
+  let entries = fn() -> Array[lg::LiquidMenuEntry] {
+    [
+      lg::LiquidMenuEntry::item(label="Rename", icon=recipe_icon(.Edit), on_select=fn() { () }),
+      lg::LiquidMenuEntry::item(label="Duplicate", icon=recipe_icon(.Copy), shortcut="⌘D", on_select=fn() { () }),
+      lg::LiquidMenuEntry::check(label="Pinned", checked=fn() { pinned.get() }, on_toggle=fn() { pinned.toggle() }),
+      lg::LiquidMenuEntry::separator(),
+      lg::LiquidMenuEntry::item(label="Delete", icon=recipe_icon(.Trash), destructive=true, on_select=fn() { dialog_open.set(true) }),
+    ]
+  }
+  root.ground(fn() { lg::surface_in(root).canvas })
+  <ui::Col in={root} fill pad={16.0} gap={12.0}>
+    <ui::Row
+      gap={8.0}
+      align={.Middle}
+      children={fn(r : view::View) -> Unit {
+        lg::liquid_select_node(r, root, fn() { sorts }, fn() { sort.get() }, fn(i : Int) { sort.set(i) }, label=fn() { "Sort by" }) |> ignore
+        <ui::Spacer in={r} />
+        lg::liquid_menu_button_node(
+          r,
+          root,
+          fn() { menu_open.get() },
+          fn(v : Bool) { menu_open.set(v) },
+          fn() { "Actions" },
+          entries,
+          icon=recipe_icon(.More),
+          show_label=false,
+          placement=.BelowEnd,
+        )
+        |> ignore
+      }}
+    />
+  </ui::Col>
+  <lg::Dialog
+    in={root}
+    open_by={fn() { dialog_open.get() }}
+    on_close={fn() { dialog_open.set(false) }}
+    title="Delete document?"
+    text="This removes it for everyone with access."
+    action="Delete"
+    on_action={fn() { dialog_open.set(false) }}
+  />
+}
+
+/// 6. A two-column workspace: a solid sidebar beside a scroll-under page with a code block and a composer.
+pub fn recipe_split_workspace(root : view::View) -> Unit {
+  let message = ui::Field::new()
+  let picked = signals::signal("Overview")
+  let nav = fn(title : String, kind : lg::IconKind) -> lg::LiquidListRow {
+    lg::LiquidListRow::new(title~, icon=recipe_icon(kind), active=picked.untracked() == title, on_press=fn() { picked.set(title) })
+  }
+  root.ground(fn() { lg::surface_in(root).canvas })
+  <lg::SplitShell
+    in={root}
+    sidebar={fn(side : view::View) -> Unit {
+      <ui::Col in={side} pad={12.0} gap={12.0}>
+        <lg::List header="PROJECT" flat rows={fn() { [nav("Overview", .Home), nav("Files", .Layers), nav("People", .Users)] }} />
+      </ui::Col>
+    }}
+    detail={fn(main : view::View) -> Unit {
+      <lg::PageShell
+        in={main}
+        title="Overview"
+        bottom={fn(b : view::View) -> Unit {
+          <lg::ComposerBar in={b} field={message} placeholder="Message" on_send=>{ message.set("") } />
+        }}
+      >
+        <ui::Col pad={16.0} gap={12.0}>
+          <ui::Text text="Build the view from lg defaults; every corner follows from them." size={14.0} wrap />
+          <lg::CodeBlock lang="pion" code="<lg::List header=\"GENERAL\" rows={fn() { rows }} />" />
+        </ui::Col>
+      </lg::PageShell>
+    }}
+  />
+}

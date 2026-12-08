@@ -6,6 +6,8 @@
 > 3. **悬浮层单层玻璃**：下游业务代码严禁直接调用 `paint::Glass::liquid(...)`，所有悬浮导航、工具栏、弹层与交互控件必须 100% 从本目录选用 `lg::*` 组件，并在单测中调用 `lg::assert_apple_ui(t, label="...")`。
 > 4. **示例写法**：`View::*` 链式方法经 `into` 直接收裸值、`Some(...)`、`Signal` / `Computed` 或 `fn() { ... }` 闭包（`.width(360.0)`、`.words(status)`、`.ink(fn() { lg::surface_in(v).ink })`），不写 `view::Live::Is(...)`；非 `Result` 返回值直接作语句，不写 `let _ =`；焦点内快捷键挂在控件节点 `View::on_focused_key` / `on_focused_key_first` 上，不在全局 `on_key` 里手判焦点。
 
+> 5. **先抄实战样例**：[`packages/lg_pages/src/recipes.pion`](../lg_pages/src/recipes.pion) 是 6 个只用 `lg` 默认参数搭成的真实界面（侧栏浮岛 Drawer、设置页、分享 Popover、表单 Sheet、Menu + Select + Dialog、双栏工作台），由 `recipes_test.pion` 在浅/深色下跑 `assert_apple_ui` 守住。新界面先从最接近的样例改起，不手写 `radius=` / `pad=` / 控件高度。
+
 ---
 
 ## Standard Apple App Shells, Vector Icons & Composer (Start Here)
@@ -24,10 +26,10 @@ pub fn build_page(root : view::View, field : ui::Field, on_send : () -> Unit) ->
     title="Messages"
     trailing={fn(tr : view::View) -> Unit {
       <lg::BarPillGroup in={tr} label="Actions">
-        <lg::Button flat ghost height={30.0} pad_x={7.0} label="Search" on_press=>{ () }>
+        <lg::Button flat ghost label="Search" on_press=>{ () }>
           <lg::Icon kind={.Search} size={15.0} />
         </lg::Button>
-        <lg::Button flat ghost height={30.0} pad_x={7.0} label="Info" on_press=>{ () }>
+        <lg::Button flat ghost label="Info" on_press=>{ () }>
           <lg::Icon kind={.Info} size={15.0} />
         </lg::Button>
       </lg::BarPillGroup>
@@ -65,7 +67,7 @@ pub fn build_page(root : view::View, field : ui::Field, on_send : () -> Unit) ->
 ### 0a. `lg::surface_in(v)` / `lg::surface()` & `lg::SurfacePalette` & 圆角语法
 - **适用场景**：页面底色与内容层语义配色唯一权威来源（`canvas` / `grouped_bg` / `sidebar` / `card` / `card_secondary` / `ink` / `ink_secondary` / `ink_tertiary` / `separator` / `separator_strong` / `row_hover` / `row_selected` / `accent` / `accent_tint` / `positive` / `warning` / `danger` / `code_bg` / `code_header`）。
 - **子树主题优先**：自定义业务节点优先调用 `lg::surface_in(v)` / `lg::colors_in(v)` / `lg::is_dark_in(v)`，使节点自动跟随最近的 `<lg::Theme>` / `provide_dark(_by)`（且跨 `View::show_scoped` Portal 继承）；仅在无 `View` 上下文时使用全局 `lg::surface()` / `lg::colors()` / `lg::is_dark()` 或显式 `lg::surface_for(dark)` / `lg::colors_for(dark)`。
-- **圆角与分割线常量**（R1–R5，见 DESIGN.md Law 3）：容器三档 `r_overlay = 28.0`（浮层）、`r_card = 20.0`（卡片）、`r_block = 12.0`（内容块）；标准控件统一 32pt 高（胶囊 `r = 16`），行高亮一律胶囊（`row_radius = 20.0`）；嵌套块 `max(R − pad, 12)`；`hairline_w = 0.5`、`lg::concentric(outer, inset)`；`r_sheet` / `r_panel` / `r_row` / `r_chip` 为兼容别名（28 / 28 / 20 / 16，deprecated）。
+- **圆角与分割线常量**（R1–R5，见 DESIGN.md Law 3）：容器三档 `r_overlay = 28.0`（浮层，内边距 20）、`r_card = 20.0`（卡片）、`r_block = 12.0`（内容块）；标准控件统一 32pt 高（胶囊 `r = 16`），行高亮一律胶囊（`row_radius = 20.0`）；嵌套块 `max(R − pad, 12)`；`hairline_w = 0.5`、`lg::concentric(outer, inset)`；`r_sheet` / `r_panel` / `r_row` / `r_chip` 为兼容别名（28 / 28 / 20 / 16，deprecated）。
 ```pion
 root.ground(fn() { lg::surface_in(root).canvas }) // 闭包经 `into` 成为响应式 Live，换主题自动重取
 let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0

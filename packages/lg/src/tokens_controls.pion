@@ -17,7 +17,8 @@ let ctrl_btn_lg : Double = 36.0
 let ctrl_group_pad : Double = 3.0
 let ctrl_group_item_gap : Double = 2.0
 let ctrl_divider_ratio : Double = 0.48
-let ctrl_hairline_w : Double = 1.0
+/// A checkbox's or a radio's own outline: an interactive box's border, kept at 1pt.
+let ctrl_check_border_w : Double = 1.0
 
 // ---------------------------------------------------------------------------
 // Segmented control sizes (pt)
@@ -41,7 +42,6 @@ let ctrl_clear_size : Double = 18.0
 let ctrl_clear_icon_size : Double = 10.0
 let ctrl_search_icon_size : Double = 14.0
 let ctrl_search_trailing_gap : Double = 8.0
-let ctrl_input_focus_edge_w : Double = 1.5
 
 // ---------------------------------------------------------------------------
 // Selection controls sizes (pt)
@@ -116,10 +116,6 @@ fn ctrl_placeholder_ink(d : Bool) -> Int64 {
   if d { 0x8E8E93FFL } else { 0x6E6E73FFL }
 }
 
-fn ctrl_input_edge_ink(d : Bool) -> Int64 {
-  if d { 0xFFFFFF26L } else { 0x0000001CL }
-}
-
 fn ctrl_clear_bg(d : Bool) -> Int64 {
   if d { 0xFFFFFF29L } else { 0x0000001CL }
 }
@@ -159,7 +155,7 @@ fn ctrl_seg_flat_track_fill(d : Bool) -> Int64 {
 
 /// Unified Apple Content Layer recessed track 0.5pt hairline edge.
 fn ctrl_recessed_edge(d : Bool) -> (Double, Int64) {
-  if d { (0.5, 0xFFFFFF1AL) } else { (0.5, 0x00000014L) }
+  if d { (hairline_w, 0xFFFFFF16L) } else { (hairline_w, 0x00000010L) }
 }
 
 /// Unified Apple Content Layer tactile solid control fill (`Button` / `Chip` unselected / `Stepper` / `Select`).

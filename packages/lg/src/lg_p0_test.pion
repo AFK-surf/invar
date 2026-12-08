@@ -1655,7 +1655,8 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
               })
             },
             placement=headless::Placement::RightEnd,
-            width=150.0,
+            // (its body 126 wide inside the overlay inset, as the fixture was made)
+            width=126.0 + 2.0 * ovl_popover_pad,
           )
           tr_ref.v = Some(op)
         },
@@ -1752,7 +1753,8 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
                 })
               },
               placement=headless::Placement::BelowEnd,
-              width=180.0,
+              // (its body 156 wide inside the overlay inset, as the fixture was made)
+              width=156.0 + 2.0 * ovl_popover_pad,
             )
           },
           pad=0.0,
@@ -1803,7 +1805,7 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
             })
           },
           placement=headless::Placement::RightStart,
-          width=150.0,
+          width=126.0 + 2.0 * ovl_popover_pad,
         )
       })
     })
@@ -1918,7 +1920,7 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
               })
             },
             placement=headless::Placement::BelowEnd,
-            width=150.0,
+            width=126.0 + 2.0 * ovl_popover_pad,
           )
         },
         direction=PillDirection::Horizontal,
@@ -1992,7 +1994,7 @@ test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
               })
             },
             placement=headless::Placement::BelowEnd,
-            width=150.0,
+            width=126.0 + 2.0 * ovl_popover_pad,
           )
         },
         direction=PillDirection::Horizontal,

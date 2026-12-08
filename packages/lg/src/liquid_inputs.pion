@@ -283,9 +283,10 @@ pub fn liquid_search_bar_node(
   on_escape? : () -> Unit,
   leading? : (view::View, () -> Int64) -> Unit,
   trailing? : (view::View) -> Unit,
-  flat~ : Bool = false,
+  flat? : Bool,
   loc~ : String = "",
 ) -> view::View {
+  let is_flat = is_flat_in(parent, flat)
   let tf = headless::TextField::new(label, disabled=disabled)
   parent.box(loc=loc, fn(row : view::View) -> Unit {
     row.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(ctrl_search_trailing_gap))
@@ -323,21 +324,12 @@ pub fn liquid_search_bar_node(
         None => view::Live::Is(ctrl_input_r)
       })
       .alpha(view::Live::By(fn() { if tf.disabled() { ctrl_disabled_alpha } else { 1.0 } }))
-      if flat {
-        let focus_way = motion::NodeWay::new(if signals::untracked(fn() { tf.focused() }) { 1.0 } else { 0.0 })
-        cap.reacts(at_start=false, fn() { tf.focused() }, fn(on : Bool) -> Unit {
-          focus_way.go(cap, if on { 1.0 } else { 0.0 }, motion::snappy_damped)
-        })
+      if is_flat {
+        // (the same recessed well as a flat TextField: soft fill, a faint 0.5pt edge, the focus ring on focus)
         let _ = cap
-        .ground(view::Live::By(fn() { if is_dark_in(cap) { 0xFFFFFF18L } else { 0x0000000DL } }))
-        .edge(view::Live::By(fn() {
-          let d = is_dark_in(cap)
-          let t = clamp(focus_way.shown(cap), 0.0, 1.0)
-          (
-            lerp(ctrl_hairline_w, ctrl_input_focus_edge_w, t),
-            lerp_color(ctrl_input_edge_ink(d), colors_for(d).accent, t),
-          )
-        }))
+        .ground(view::Live::By(fn() { ctrl_recessed_fill(is_dark_in(cap)) }))
+        .edge(view::Live::By(fn() { ctrl_recessed_edge(is_dark_in(cap)) }))
+        lg_focus_ring(cap, fn() { tf.focused() })
       } else {
         cap.edge(view::Live::By(fn() { if cap.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(cap)) } else { (0.0, clear) } }))
         lg_apply_glass_surface(cap, fn() { lg_capsule_glass(is_dark_in(cap)) })

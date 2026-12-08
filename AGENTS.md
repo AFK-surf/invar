@@ -29,6 +29,7 @@ The dual-thread template is [`examples/worker_app/`](examples/worker_app/) (a co
 - Downstream repos must enforce two automated gates:
   1. Static grep gate: `grep -rn "Glass::liquid" src/` must return **0 hits** outside `invar/packages/lg` and `invar/packages/glass`.
   2. Runtime/layout test gate: every UI test suite must run `lg::assert_no_nested_glass(t, label="...")` (exported from `packages/lg/src/audit.pion`).
+- Start a new screen from the closest reference recipe in [`packages/lg_pages/src/recipes.pion`](packages/lg_pages/src/recipes.pion): they use only `lg` defaults (no `radius=`, `pad=` or literal control heights) and are held to `lg::assert_apple_ui` in light and dark.
 
 ### 1.3 Upstream missing primitives to `AFK-surf/invar` first
 - If `packages/lg` lacks a desktop size, variant, or reusable glass primitive, **add it to `AFK-surf/invar` (`packages/lg`) first** with full unit tests and offscreen verification. Never degrade or hand-roll a one-off glass surface in downstream business code.

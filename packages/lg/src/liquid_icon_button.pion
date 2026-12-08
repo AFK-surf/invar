@@ -617,7 +617,7 @@ pub fn liquid_button_group_node(
         if idx > 0 {
           let _ = slot.box(fn(div : view::View) -> Unit {
             let _ = div
-            .width(view::Live::Is(Some(ctrl_hairline_w)))
+            .width(view::Live::Is(Some(hairline_w)))
             .height(view::Live::Is(Some(div_h)))
             .shrink(view::Live::Is(0.0))
             .margin(view::Live::Is((ctrl_group_item_gap, 0.0, ctrl_group_item_gap, 0.0)))

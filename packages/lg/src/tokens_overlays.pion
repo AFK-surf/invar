@@ -272,12 +272,12 @@ pub fn liquid_scroll_edge_glass(bg~ : Int64 = clear, dark? : Bool) -> paint::Gla
   )
 }
 
-/// 1pt hairline border used when solid-glass fallback degrades a floating glass overlay to opaque solid, for an explicit `dark` flag.
+/// 0.5pt hairline border used when solid-glass fallback degrades a floating glass overlay to opaque solid, for an explicit `dark` flag.
 pub fn liquid_overlay_solid_edge_for(d : Bool) -> (Double, Int64) {
-  if d { (1.0, 0xFFFFFF24L) } else { (1.0, 0x00000018L) }
+  if d { (hairline_w, 0xFFFFFF24L) } else { (hairline_w, 0x00000018L) }
 }
 
-/// 1pt hairline border used when solid-glass fallback degrades a floating glass overlay to opaque solid.
+/// 0.5pt hairline border used when solid-glass fallback degrades a floating glass overlay to opaque solid.
 pub fn liquid_overlay_solid_edge() -> (Double, Int64) {
   liquid_overlay_solid_edge_for(is_dark())
 }
@@ -313,8 +313,9 @@ fn ovl_action_pill_ground(d : Bool) -> Int64 {
   if d { 0xFFFFFF22L } else { 0x00000016L }
 }
 
+/// A separator's ink: the content layer's `surface_for(d).separator`, so dividers and 0.5pt card edges are one weight.
 fn ovl_hairline(d : Bool) -> Int64 {
-  if d { 0xFFFFFF1FL } else { 0x0000001AL }
+  surface_for(d).separator
 }
 
 fn ovl_grabber_color(d : Bool) -> Int64 {
@@ -349,13 +350,18 @@ fn ovl_status_color(status : LiquidStatus, d : Bool) -> Int64 {
 let ovl_disabled_alpha : Double = 0.45
 let ovl_focus_stroke : Double = 2.0
 let ovl_focus_outset : Double = 3.0
-let ovl_hairline_h : Double = 1.0
+/// A divider is a hairline, the 0.5pt of a card's edge (`hairline_w`; a literal: a global read across files at init
+/// is not ordered).
+let ovl_hairline_h : Double = 0.5
 let ovl_float_gap : Double = 8.0
 let ovl_float_pad : Double = 8.0
 
 /// A menu: a card (20) whose 32pt items are capsules 4 in, concentric with it (20 - 4 == 16 == 32 / 2).
 let ovl_menu_radius : Double = 20.0
 let ovl_menu_pad : Double = 4.0
+/// A menu is compact: 212 to 280 wide, never a bar across the window.
+let ovl_menu_min_w : Double = 212.0
+let ovl_menu_max_w : Double = 280.0
 let ovl_menu_item_h : Double = 32.0
 let ovl_menu_item_px : Double = 10.0
 let ovl_menu_item_py : Double = 5.0
@@ -373,24 +379,25 @@ let ovl_select_gap : Double = 7.0
 let ovl_select_chevron : Double = 13.0
 
 let ovl_popover_radius : Double = 28.0
-let ovl_popover_pad : Double = 12.0
+/// An overlay's breathing room: 20 in from its 28 corner, as a dialog's and a sheet's.
+let ovl_popover_pad : Double = 20.0
 
 let ovl_dialog_radius : Double = 28.0
 
 /// A content panel: a card. A floating panel is an overlay, `ovl_panel_floating_radius`.
 let ovl_panel_radius : Double = 20.0
 let ovl_panel_floating_radius : Double = 28.0
-let ovl_panel_pad : Double = 12.0
+let ovl_panel_pad : Double = 16.0
 
 let ovl_tooltip_px : Double = 12.0
 let ovl_tooltip_py : Double = 6.0
-/// A tooltip is a control-sized capsule: half its one-line height, kept as it wraps.
-let ovl_tooltip_radius : Double = ovl_tooltip_py + ovl_type_sub * 1.4 / 2.0
 let ovl_tooltip_max_w : Double = 260.0
 
 let ovl_sheet_radius : Double = 28.0
 let ovl_sheet_expanded_top_radius : Double = 28.0
 let ovl_sheet_compact_w : Double = 600.0
+/// A sheet's width on a wide window: compact, as an action sheet's; wide forms pass their own.
+let ovl_sheet_w : Double = 380.0
 let ovl_sheet_compact_hdr_pad : Double = 16.0
 let ovl_sheet_compact_btn_size : Double = 44.0
 let ovl_sheet_compact_icon_size : Double = 16.0
@@ -487,6 +494,9 @@ let ovl_type_sub : Double = 13.0
 let ovl_type_meta : Double = 12.0
 let ovl_weight_semibold : Int = 600
 let ovl_text_gap : Double = 2.0
+
+/// A tooltip is a control-sized capsule: half its one-line height, kept as it wraps.
+let ovl_tooltip_radius : Double = ovl_tooltip_py + ovl_type_sub * 1.4 / 2.0
 
 /// A list row's first line box (body words at `words_at`'s 1.4 line height): 19.6pt.
 let ovl_list_first_line_h : Double = ovl_type_body * 1.4

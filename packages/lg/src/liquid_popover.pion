@@ -1988,7 +1988,7 @@ pub fn liquid_popover_button_node(
   pad_x~ : Double = 12.0,
   content_label~ : () -> String = fn() { "Popover" },
   placement~ : headless::Placement = headless::Placement::BelowCenter,
-  width~ : Double = 240.0,
+  width~ : Double = 280.0,
   radius~ : Double = ovl_popover_radius,
   pad~ : Double = ovl_popover_pad,
   close_on_outside~ : Bool = true,
