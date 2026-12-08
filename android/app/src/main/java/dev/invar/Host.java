@@ -342,7 +342,7 @@ public final class Host {
      * ("IME owed: show" asked now, "waiting" on the keyboard's window, "none"; scripts/android-keyboard.sh's word). */
     static void windowFocused(boolean has) {
         if (!has) return;
-        if (secretClearPending) clipboardSecretOff();
+        if (secretClearPending) retryDueSecretClear();
         boolean owed = imeOwed;
         showOwedIme();
         log("IME owed: " + (!owed ? "none" : imeOwed ? "waiting" : "show"));
@@ -625,11 +625,19 @@ public final class Host {
         }
     }
 
-    /** Guard and identity map (writeId -> text) of timed/unconfirmed secrets pending expiry or cleanup. */
+    /**
+     * Guard and bounded O(1) secret clipboard identity state:
+     * - activeSecretId/Text: at most one confirmed unexpired timed secret (only moved to due on clipboardSecretOff).
+     * - dueSecretId/Text: at most one expired or read-unconfirmed secret pending clear (never prematurely clears
+     *   activeSecretId on windowFocused retry, and never accumulates unbounded plaintext across repeated failures).
+     */
     static final Object secretLock = new Object();
     private static final String SECRET_WRITE_ID_EXTRA = "dev.invar.secret_write_id";
     private static final String SECRET_PROC_ID = java.util.UUID.randomUUID().toString();
-    static final java.util.LinkedHashMap<String, String> trackedSecrets = new java.util.LinkedHashMap<>();
+    static String activeSecretId;
+    static String activeSecretText;
+    static String dueSecretId;
+    static String dueSecretText;
     static long secretWriteGen;
     static volatile boolean secretClearPending;
 
@@ -641,23 +649,13 @@ public final class Host {
         return extras != null && expectedId.equals(extras.getString(SECRET_WRITE_ID_EXTRA, null));
     }
 
-    private static String matchingTrackedSecretId(ClipData c) {
-        if (c == null || c.getItemCount() == 0) return null;
-        android.os.PersistableBundle extras = c.getDescription() != null ? c.getDescription().getExtras() : null;
-        String gotId = extras != null ? extras.getString(SECRET_WRITE_ID_EXTRA, null) : null;
-        if (gotId == null) return null;
-        String expectedText = trackedSecrets.get(gotId);
-        if (expectedText == null) return null;
-        CharSequence text = c.getItemAt(0).getText();
-        return (text != null && expectedText.equals(text.toString())) ? gotId : null;
-    }
-
     /**
      * A secret on the clipboard, and whether the clipboard service took it (@hostapi.clipboard_set_secret_then):
      * marked sensitive (Android 13+ masks its preview via EXTRA_IS_SENSITIVE) and tagged with a process-unique
      * per-write ID so silent AppOps refusals (even for identical text or across process restarts) are detected.
-     * Rejects unfocused writes before touching the clipboard; if a focused write succeeds in setPrimaryClip but
-     * immediate read-back is denied, records the write ID as pending cleanup while returning false.
+     * Rejects unfocused writes before touching the clipboard; if a focused write runs setPrimaryClip but immediate
+     * read-back is denied, records only that single latest unconfirmed write as due cleanup without disturbing any
+     * prior confirmed unexpired secret, and returns false.
      */
     static boolean clipboardSecretResult(String s, double clearMs) {
         MainActivity a = activity;
@@ -682,14 +680,17 @@ public final class Host {
                 try {
                     check = cm.getPrimaryClip();
                 } catch (RuntimeException readErr) {
-                    trackedSecrets.put(writeId, s);
+                    dueSecretId = writeId;
+                    dueSecretText = s;
                     secretClearPending = true;
                     return false;
                 }
                 if (check == null) {
-                    // Read-back returned null (either read denied after write landed, or empty after silent refusal):
-                    // register this writeId for cleanup without dropping any prior tracked secret, and return false.
-                    trackedSecrets.put(writeId, s);
+                    // Read-back returned null (read denied after write landed, or empty after silent refusal):
+                    // keep only this latest unconfirmed writeId as due cleanup (bounded O(1)) without touching
+                    // any still-valid activeSecretId, and return false.
+                    dueSecretId = writeId;
+                    dueSecretText = s;
                     secretClearPending = true;
                     return false;
                 }
@@ -698,10 +699,10 @@ public final class Host {
                 if (gotExtras == null || !gotExtras.getBoolean("android.content.extra.IS_SENSITIVE", false)) {
                     return false;
                 }
-                trackedSecrets.clear();
-                if (clearMs > 0) {
-                    trackedSecrets.put(writeId, s);
-                }
+                activeSecretId = clearMs > 0 ? writeId : null;
+                activeSecretText = clearMs > 0 ? s : null;
+                dueSecretId = null;
+                dueSecretText = null;
                 secretClearPending = false;
             }
             return true;
@@ -719,15 +720,16 @@ public final class Host {
     }
 
     /**
-     * The last secret copied taken off (@hostapi.clipboard_secret_off) only if the clipboard still holds one of our
-     * tracked secret writes (verified by text + process-unique per-write ID, never wiping a newer clip). Retains
-     * tracking and retries on next focus regain (`windowFocused(true)`) if read or clearPrimaryClip is transiently
-     * denied or silently ignored by ClipboardService.
+     * Retries clearing only the already-due secret (`dueSecretId`, never an unexpired `activeSecretId`).
+     * On Android 10+, both `getPrimaryClip() == null` and `hasPrimaryClip() == false` can result from read AppOps
+     * denial even while focused, so a null read before clearing never drops `dueSecretId` (retains for retry).
      */
-    static void clipboardSecretOff() {
+    private static void retryDueSecretClear() {
         MainActivity a = activity;
         synchronized (secretLock) {
-            if (trackedSecrets.isEmpty() || a == null) return;
+            String expectedId = dueSecretId;
+            String expectedText = dueSecretText;
+            if (expectedId == null || expectedText == null || a == null) return;
             ClipboardManager cm = (ClipboardManager) a.getApplicationContext().getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm == null) return;
             ClipData c;
@@ -738,30 +740,21 @@ public final class Host {
                 return;
             }
             if (c == null) {
-                boolean unreadable = (a.getWindow() != null && !a.hasWindowFocus());
-                if (!unreadable) {
-                    try {
-                        unreadable = cm.hasPrimaryClip();
-                    } catch (RuntimeException ignored) {
-                        unreadable = true;
-                    }
-                }
-                if (unreadable) {
-                    secretClearPending = true;
-                    return;
-                }
-                trackedSecrets.clear();
-                secretClearPending = false;
+                // Indistinguishable from AppOps read denial (AOSP returns null from getPrimaryClip() and false from
+                // hasPrimaryClip() when read is denied even while focused): keep due cleanup for retry.
+                secretClearPending = true;
                 return;
             }
-            String matchedId = matchingTrackedSecretId(c);
-            if (matchedId != null) {
-                String expectedText = trackedSecrets.get(matchedId);
+            if (clipMatchesSecret(c, expectedText, expectedId)) {
                 try {
                     cm.clearPrimaryClip();
-                    // Verify clearPrimaryClip was not silently ignored by AppOps write denial.
+                    if (a.getWindow() != null && !a.hasWindowFocus()) {
+                        secretClearPending = true;
+                        return;
+                    }
                     ClipData after = cm.getPrimaryClip();
-                    if (clipMatchesSecret(after, expectedText, matchedId)) {
+                    if (clipMatchesSecret(after, expectedText, expectedId)) {
+                        // Service silently ignored clearPrimaryClip: retain due cleanup for retry.
                         secretClearPending = true;
                         return;
                     }
@@ -771,9 +764,27 @@ public final class Host {
                     return;
                 }
             }
-            trackedSecrets.clear();
+            dueSecretId = null;
+            dueSecretText = null;
             secretClearPending = false;
         }
+    }
+
+    /**
+     * The last timed secret copied taken off (@hostapi.clipboard_secret_off) only if the clipboard still holds our
+     * exact secret write (verified by text + process-unique per-write ID, never wiping a newer clip). Moves the
+     * active secret into the due cleanup slot and clears it (retaining for retry if read or clear is denied).
+     */
+    static void clipboardSecretOff() {
+        synchronized (secretLock) {
+            if (activeSecretId != null && activeSecretText != null) {
+                dueSecretId = activeSecretId;
+                dueSecretText = activeSecretText;
+                activeSecretId = null;
+                activeSecretText = null;
+            }
+        }
+        retryDueSecretClear();
     }
 
     /**

@@ -4156,6 +4156,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.clipboard_set_secret = fn(a0, a1) { self.clipboard_set_secret(a0, a1) }
   h.clipboard_set_secret_then = Some(fn(a0, a1, a2) { self.clipboard_set_secret_then(a0, a1, a2) })
   h.clipboard_secret_off = fn() { self.clipboard_secret_off() }
+  h.clipboard_id = self.clipboard_id
   h.clipboard_set_image = fn(a0) { self.clipboard_set_image(a0) }
   h.present = fn(a0, a1, a2, a3, a4) { self.present(a0, a1, a2, a3, a4) }
   h.over_done = fn(a0) { self.over_done(a0) }

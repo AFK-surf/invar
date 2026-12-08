@@ -1583,7 +1583,9 @@ export function attachHostBridge(rt, perfHooks = {}) {
           finishClipWrite(seq, false, onOk);
         }
       } else {
-        finishClipWrite(seq, true, onOk);
+        // No host clipboardSet hook installed: nothing wrote to the browser clipboard, so do not drop secretCopied.
+        clipWriteAttempt--;
+        state.lastClipboardText = s;
       }
     },
     // Words put on the clipboard, the browser's answer told to `web_clipboard_set_done(id, ok)` as its write settles
@@ -1700,11 +1702,11 @@ export function attachHostBridge(rt, perfHooks = {}) {
               return Promise.resolve(cl.writeText("")).then(
                 () => {},
                 () => {
-                  if (clipSettledSeq === expectedSeq && !hasNewerClipInFlight(expectedSeq)) {
+                  if (clipSettledSeq === expectedSeq) {
                     secretCopied = s;
                     secretSeq = expectedSeq;
                     secretClearPending = true;
-                    armSecretRetryOnFocus();
+                    if (!hasNewerClipInFlight(expectedSeq)) armSecretRetryOnFocus();
                   }
                 },
               );
@@ -1836,7 +1838,9 @@ export function attachHostBridge(rt, perfHooks = {}) {
           finishClipWrite(seq, false, onOk);
         }
       } else {
-        finishClipWrite(seq, true, onOk);
+        // No host clipSet hook installed: nothing wrote to the browser clipboard, so do not drop secretCopied.
+        clipWriteAttempt--;
+        if (text) state.lastClipboardText = text;
       }
     },
 

@@ -364,14 +364,16 @@ test "clipboard_secret_then: out-of-order settlement, in-flight guard, legacy re
   hostapi::set_host(host_a)
   t8.dispose()
 
-  // 9. Two Host wrappers over the same underlying clipboard: wrapper 1 writes A(100ms), wrapper 2 writes B(1000ms) ->
-  //    A's 100ms timer must NOT clear B at 200ms, and B clears at 1000ms.
+  // 9. Two Host wrappers sharing one clipboard_id (as two wrappers over one FakeHost or native_host()):
+  //    wrapper 1 writes A(100ms), wrapper 2 writes B(1000ms) -> A's 100ms timer must NOT clear B at 200ms, B clears at 1000ms.
   let t9 = Tester::tree(fn(root : view::View) -> Unit {
     let _ = root.words(view::Live::Is("w"), look=view::words_plain)
   })
+  let shared_cid = hostapi::next_clipboard_id()
   let shared_clip : signals::Ref[String] = signals::ref_new("")
   let make_wrapper = fn() -> hostapi::Host {
     let h = hostapi::Host::noop()
+    h.clipboard_id = shared_cid
     h.clipboard_set_secret_then = Some(fn(s : String, _ms : Double, done : (Bool) -> Unit) {
       shared_clip.v = s
       done(true)
@@ -388,6 +390,33 @@ test "clipboard_secret_then: out-of-order settlement, in-flight guard, legacy re
   debug_assert(shared_clip.v == "B-wrap", "wrapper 1's A(100ms) must not clear wrapper 2's B(1000ms)")
   t9.frame(ms=900.0)
   debug_assert(shared_clip.v == "", "wrapper 2's B clears after 1000ms")
+
+  // 10. Two independent clipboard backends (distinct clipboard_id): A(100ms) on host A, B(1000ms) on host B ->
+  //     A clears at 200ms while B stays until 1000ms.
+  let clip_a : signals::Ref[String] = signals::ref_new("")
+  let clip_b : signals::Ref[String] = signals::ref_new("")
+  let ind_a = hostapi::Host::noop()
+  ind_a.clipboard_set_secret_then = Some(fn(s : String, _ms : Double, done : (Bool) -> Unit) { clip_a.v = s; done(true) })
+  ind_a.clipboard_secret_off = fn() { clip_a.v = "" }
+  let ind_b = hostapi::Host::noop()
+  ind_b.clipboard_set_secret_then = Some(fn(s : String, _ms : Double, done : (Bool) -> Unit) { clip_b.v = s; done(true) })
+  ind_b.clipboard_secret_off = fn() { clip_b.v = "" }
+  hostapi::set_host(ind_a)
+  clipboard_secret_then("ind-A", clear_ms=100.0, fn(_) { () })
+  hostapi::set_host(ind_b)
+  clipboard_secret_then("ind-B", clear_ms=1000.0, fn(_) { () })
+  t9.frame(ms=200.0)
+  debug_assert(clip_a.v == "" && clip_b.v == "ind-B", "independent host A must clear at 100ms while host B stays")
+  t9.frame(ms=900.0)
+  debug_assert(clip_b.v == "", "independent host B clears at 1000ms")
+
+  // 11. 24 temporary noop hosts doing refused writes must leave zero retained entries in secret_clipboards.
+  for _ in 0..<24 {
+    hostapi::set_host(hostapi::Host::noop())
+    clipboard_secret_then("refused-temp", clear_ms=100.0, fn(_) { () })
+  }
+  t9.frame(ms=16.0)
+  debug_assert(secret_clipboards.length() == 0, "idle/refused hosts must be pruned immediately from secret_clipboards")
   hostapi::set_host(orig_host)
   t9.dispose()
 }

@@ -344,4 +344,57 @@ bridge.mb_web_clipboard_secret_off();
 await settle();
 assert.equal(simClip, "", "void H.clipboardSet returning undefined must not drop secret-G clear");
 
+// A's clear writeText("") fails WHILE plain B is in-flight, then B also fails -> A must be retained & cleared on retry.
+let rejectClearH, rejectPlainH;
+let clearAttempts = 0;
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      writeText: (s) => {
+        if (s === "") {
+          clearAttempts++;
+          if (clearAttempts === 1) return new Promise((_, rej) => { rejectClearH = rej; });
+          simClip = "";
+          return Promise.resolve();
+        }
+        if (s === "plain-H") return new Promise((_, rej) => { rejectPlainH = rej; });
+        simClip = s;
+        return Promise.resolve();
+      },
+      readText: () => Promise.resolve(simClip),
+    },
+  },
+  configurable: true,
+});
+setSecret("secret-H", 60000, 29);
+await settle();
+bridge.mb_web_clipboard_secret_off();
+await settle();
+set("plain-H", 30);
+rejectClearH(new Error("clear denied"));
+await settle();
+rejectPlainH(new Error("plain denied"));
+await settle();
+assert.equal(simClip, "", "when both clear and overlapping in-flight plain write fail, secret-H is restored and retried");
+
+// Missing H.clipSet / H.clipboardSet hooks must NOT claim a successful write or drop secretCopied.
+delete globalThis.__mbhost.clipSet;
+delete globalThis.__mbhost.clipboardSet;
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      writeText: (s) => { simClip = s; return Promise.resolve(); },
+      readText: () => Promise.resolve(simClip),
+    },
+  },
+  configurable: true,
+});
+setSecret("secret-I", 60000, 31);
+await settle();
+bridge.mb_web_cl_set(...put("no-hook-cl"), 0n, 0n, ...put(""));
+bridge.mb_web_clipboard_set(...put("no-hook-set"));
+bridge.mb_web_clipboard_secret_off();
+await settle();
+assert.equal(simClip, "", "missing H.clipSet/H.clipboardSet hooks must not drop secret-I clear");
+
 console.log("clipboard bridge: ok");
