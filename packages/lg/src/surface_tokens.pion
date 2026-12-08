@@ -180,17 +180,18 @@ pub enum SurfaceContext {
 }
 
 let surface_context_lent : view::Lent[SurfaceContext] = view::Lent::new()
-let card_content_inset_lent : view::Lent[Double] = view::Lent::new()
+let card_content_inset_lent : view::Lent[(view::NodeId, Double)] = view::Lent::new()
 
-/// Extra horizontal content inset (pt) lent by the nearest enclosing card (`surface_card_node`, `surface_section_node`,
-/// content `liquid_panel_node`): `card_content_inset` (`8.0`) inside default dual-track cards, `0.0` outside or when
-/// the card explicitly overrides uniform `pad=`. Used by `card_row_node`, `card_controls_node`, and borderless
-/// `liquid_list_node` to align interactive controls to the outer `12pt` control track while bare content stays on the
-/// wider `20pt` content track.
+/// Extra horizontal content inset (pt) lent by a card (`surface_card_node`, `surface_section_node`, content
+/// `liquid_panel_node`) to its **direct** children: returns `card_content_inset` (`8.0`) only when `parent` is the
+/// card container itself, and `0.0` inside any nested container (`Row`, `Col`, `Disclosure`, nested `SurfaceCard`,
+/// etc.) or when the card explicitly overrides uniform `pad=`. Used by `card_row_node`, `card_controls_node`, and
+/// borderless `liquid_list_node` to align interactive controls to the outer `12pt` control track without ever
+/// bleeding negative margins out of nested containers.
 pub fn card_content_inset_in(parent : view::View) -> Double {
   match parent.lent(card_content_inset_lent) {
-    Some(v) => v
-    None => 0.0
+    Some((owner, v)) if owner == parent.id() => v
+    _ => 0.0
   }
 }
 
@@ -322,7 +323,7 @@ pub fn surface_card_node(
     }))
     .edge(view::Live::By(fn() { (hairline_w, surface_in(card).separator) }))
     .lends(surface_context_lent, SurfaceContext::Content)
-    .lends(card_content_inset_lent, extra_x)
+    .lends(card_content_inset_lent, (card.id(), extra_x))
     .says(view::Live::By(fn() {
       let l = label()
       if l != "" {
@@ -479,7 +480,7 @@ pub fn surface_section_node(
     Some(p) =>
     match content_inset {
       Some(v) => p + dmax(0.0, v)
-      None => if p > 0.0 { p } else { 16.0 }
+      None => 16.0
     }
     None =>
     card_control_pad + match content_inset {

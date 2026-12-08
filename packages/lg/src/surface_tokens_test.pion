@@ -724,7 +724,8 @@ test "lg_surface_card_dual_track_content_inset_and_control_track" {
     let (fctrl_x, _, _, _) = flat_ctrl_ref[0].rect()
     debug_assert((fctrl_x - fcx).abs() < 0.51, "pad=0.0 card must not negative-bleed CardControls, got \{fctrl_x - fcx}")
 
-    // Borderless List inside default SurfaceCard: row capsule aligns to 12pt control track
+    // Borderless List inside default SurfaceCard: row capsule aligns to 12pt control track,
+    // and row text aligns flush with the card's 20pt content track (`12 + 8 == 20`)
     let (lcx, _, lcw, _) = list_card_ref[0].rect()
     match t.drawn_by_name("Primary Node", role=view::Role::Button) {
       Some(row) => {
@@ -732,6 +733,11 @@ test "lg_surface_card_dual_track_content_inset_and_control_track" {
         debug_assert(((lcx + lcw) - (row.x + row.w) - 12.0).abs() < 0.51, "borderless List row right must sit at 12pt, got \{(lcx + lcw) - (row.x + row.w)}")
       }
       None => debug_assert(false, "expected Primary Node list row")
+    }
+    match t.rect_of("Primary Node") {
+      Some((tx, _, _, _)) =>
+      debug_assert((tx - (lcx + 20.0)).abs() < 0.51, "borderless List row text must align to 20pt content track, got \{tx - lcx}")
+      None => debug_assert(false, "expected Primary Node title text")
     }
 
     // Content Panel matches SurfaceCard dual-track
@@ -746,5 +752,115 @@ test "lg_surface_card_dual_track_content_inset_and_control_track" {
     assert_apple_ui(t, label="surface_card_dual_track_dark_\{dark}")
     t.dispose()
   }
+  set_dark(None)
+}
+
+test "lg_surface_card_nested_containers_do_not_inherit_negative_bleed" {
+  set_dark(Some(false))
+  let disc_open = signals::signal(true)
+  let left_col_ref : Array[view::View] = []
+  let right_col_ref : Array[view::View] = []
+  let disc_ref : Array[view::View] = []
+  let nested_box_ref : Array[view::View] = []
+  let nested_ctrl_ref : Array[view::View] = []
+  let sec_explicit_ref : Array[view::View] = []
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.ground(fn() { surface_in(root).canvas }).padding((16.0, 16.0, 16.0, 16.0)).gap(12.0)
+
+      // 1. Two-column Row inside a default SurfaceCard: borderless List in left column must stay within its column
+      <SurfaceCard
+        in={root}
+        gap={12.0}
+        label="SplitCard"
+        children={fn(c : view::View) -> Unit {
+          let row = c.box(fn(r : view::View) -> Unit {
+            r.row(true).gap(4.0).lines_up(Some(view::Along::Start))
+            left_col_ref.push(r.box(fn(lc : view::View) -> Unit {
+              lc.grow(1.0).shrink(1.0).basis(Some(0.0)).min_width(Some(0.0))
+              debug_assert(card_content_inset_in(lc) == 0.0, "nested column inside card must see card_content_inset_in == 0")
+              <List in={lc} rows={fn() { [LiquidListRow::new(title="LeftItem", on_press=fn() { () })] }} />
+            }))
+            right_col_ref.push(r.box(fn(rc : view::View) -> Unit {
+              rc.grow(1.0).shrink(1.0).basis(Some(0.0)).min_width(Some(0.0))
+              rc.box(fn(w : view::View) -> Unit {
+                w.words("RightCol", look=words_at(14.0)).ink(fn() { surface_in(w).ink }) |> ignore
+              }) |> ignore
+            }))
+          })
+          ignore(row)
+
+          // 2. Disclosure inside a default SurfaceCard: borderless List inside Disclosure must not bleed
+          disc_ref.push(
+            <Disclosure in={c} title="More" open_by=>{ disc_open.get() } on_toggle={fn(v : Bool) { disc_open.set(v) }}>
+              <List rows={fn() { [LiquidListRow::new(title="DiscItem", on_press=fn() { () })] }} />
+            </Disclosure>,
+          )
+
+          // 3. CardControls inside a nested padded box must not negative-margin out of that box
+          nested_box_ref.push(c.box(fn(nb : view::View) -> Unit {
+            nb.padding((16.0, 0.0, 16.0, 0.0))
+            nested_ctrl_ref.push(
+              <CardControls in={nb} row gap={8.0}>
+                <Button label="NestedBtn" on_press=>{ () } />
+              </CardControls>,
+            )
+          }))
+        }}
+      />
+
+      // 4. Explicit SurfaceSection(pad=12.0) keeps original 16pt external header inset
+      sec_explicit_ref.push(
+        <SurfaceSection in={root} header="LEGACY_PAD" pad={12.0}>
+          <ui::Text text="Row" size={14.0} />
+        </SurfaceSection>,
+      )
+    },
+    w=560.0,
+    h=640.0,
+    scale=2.0,
+    theme=ui_theme,
+    dark=false,
+  )
+  t.run_shown(springs_out)
+
+  // Left column list row stays strictly inside left_col and never overlaps right_col
+  let (lx, _, lw, _) = left_col_ref[0].rect()
+  let (rx, _, _, _) = right_col_ref[0].rect()
+  match t.drawn_by_name("LeftItem", role=view::Role::Button) {
+    Some(row) => {
+      debug_assert((row.x - lx).abs() < 0.51, "nested column List row must not bleed left: row.x=\{row.x}, col.x=\{lx}")
+      debug_assert(((row.x + row.w) - (lx + lw)).abs() < 0.51, "nested column List row must not bleed right: row.right=\{row.x + row.w}, col.right=\{lx + lw}")
+      debug_assert(row.x + row.w <= rx - 3.5, "nested column List row must not intrude into sibling column")
+    }
+    None => debug_assert(false, "expected LeftItem list row")
+  }
+
+  // Disclosure inner list row keeps Disclosure's own 16pt inset (4pt pad + 12pt body px), never bleeding to 8pt
+  let (dx, _, dw, _) = disc_ref[0].rect()
+  match t.drawn_by_name("DiscItem", role=view::Role::Button) {
+    Some(row) => {
+      debug_assert((row.x - (dx + 16.0)).abs() < 0.51, "Disclosure List row must stay at 16pt inside Disclosure, got \{row.x - dx}")
+      debug_assert(((dx + dw) - (row.x + row.w) - 16.0).abs() < 0.51, "Disclosure List row right must stay at 16pt, got \{(dx + dw) - (row.x + row.w)}")
+    }
+    None => debug_assert(false, "expected DiscItem list row")
+  }
+
+  // Nested padded box CardControls stays at box.x + 16pt (no -8pt bleed)
+  let (nbx, _, _, _) = nested_box_ref[0].rect()
+  let (ncx, _, _, _) = nested_ctrl_ref[0].rect()
+  debug_assert((ncx - (nbx + 16.0)).abs() < 0.51, "CardControls in nested padded box must not bleed, got \{ncx - nbx}")
+
+  // Explicit SurfaceSection(pad=12.0) keeps 16pt external header inset
+  let (sx, _, _, _) = sec_explicit_ref[0].rect()
+  match t.rect_of("LEGACY_PAD") {
+    Some((hx, _, _, _)) =>
+    debug_assert((hx - (sx + 16.0)).abs() < 0.51, "explicit SurfaceSection(pad=12) header must stay at 16pt, got \{hx - sx}")
+    None => debug_assert(false, "expected LEGACY_PAD header")
+  }
+
+  assert_apple_ui(t, label="surface_card_nested_containers")
+  t.dispose()
   set_dark(None)
 }
