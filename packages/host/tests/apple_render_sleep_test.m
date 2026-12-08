@@ -993,6 +993,41 @@ int main(void) {
       CHECK(atomic_load(&win_forget_epoch[0]) == fep0_before);
       CHECK(atomic_load(&render_wins[0].gpu_fail_streak) == 0);
 
+      // 11e. Non-OOM frame drop / in-flight timeout streak retries with backoff WITHOUT marking GPU unhealthy
+      // (solid-glass fallback is reserved for OOM / Metal command-buffer errors, never compositor/frame stutter).
+      {
+        int sv_wait_ms = inflight_wait_frame_ms;
+        inflight_wait_frame_ms = 5;
+        gpu_unhealthy_window_us = 10000000ULL;
+        atomic_store(&gpu_unhealthy_until_us, 0);
+        atomic_store(&render_wins[0].drop_streak, 0);
+        atomic_store(&render_wins[0].gpu_backoff_until_us, 0);
+        int dropped_before = atomic_load(&present_dropped);
+        int retry_before = atomic_load(&gpu_retry_calls);
+        for (int k = 0; k < 3; k++) dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+        for (int attempt = 0; attempt < 3; attempt++) {
+          atomic_store(&render_wins[0].gpu_backoff_until_us, 0);
+          shown_ok = 0;
+          mb_host_render_dirty(0, 0, 400, 300);
+          mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+          present_drain();
+        }
+        for (int k = 0; k < 3; k++) dispatch_semaphore_signal(inflight);
+        inflight_wait_frame_ms = sv_wait_ms;
+        CHECK(atomic_load(&present_dropped) >= dropped_before + 3);
+        CHECK(atomic_load(&render_wins[0].drop_streak) >= 3);
+        CHECK(atomic_load(&gpu_retry_calls) > retry_before);
+        CHECK(mb_render_gpu_unhealthy() == 0);
+        atomic_store(&render_wins[0].gpu_backoff_until_us, 0);
+        shown_ok = 0;
+        mb_host_render_dirty(0, 0, 400, 300);
+        mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+        present_drain();
+        CHECK(inflight_drain_bounded(3, 3000) == 1);
+        CHECK(atomic_load(&render_wins[0].drop_streak) == 0);
+        CHECK(mb_render_gpu_unhealthy() == 0);
+      }
+
       gpu_backoff_base_ms = sv_base_ms;
       gpu_unhealthy_window_us = sv_win_us;
       atomic_store(&gpu_unhealthy_until_us, 0);
