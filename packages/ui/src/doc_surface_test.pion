@@ -2923,3 +2923,91 @@ test "doc_surface_android_cross_block_model_rewrite_boundary_merge_and_kind3_sel
 
   t.dispose()
 }
+
+test "doc_surface_android_recompose_region_sync_key_epoch_and_post_commit_enter" {
+  // Regression tests for Gboard setComposingRegion over existing word (P1-1),
+  // synchronous IME epoch advance on key_backspace / key_enter / text_paste (P1-2),
+  // and post-commit Enter after batch-ordered state snapshot (P1-3).
+  let doc = StatefulDoc::new([("b0", "hello world"), ("b1", "second")])
+  doc.sel.set(Some(DocSelection::caret("b0", 8)))
+  let splits = signals::ref_new(0)
+  let base_model = doc.make_model()
+  let model = DocModel::new(
+    block_keys=base_model.block_keys,
+    block_text=base_model.block_text,
+    selection=base_model.selection,
+    on_select=base_model.on_select,
+    on_insert=base_model.on_insert,
+    on_delete=base_model.on_delete,
+    on_split=fn() { splits.v = splits.v + 1 },
+    on_paste=base_model.on_paste,
+  )
+  let ds = DocSurface::new(model)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(box : view::View) -> Unit {
+        doc_surface(box, ds) |> ignore
+        box.each(
+          fn() { doc.keys.get() },
+          fn(k) { k },
+          fn(item : view::View, ks : signals::Signal[String]) -> Unit {
+            let k = ks.untracked()
+            doc_block(item, ds, k, fn() { doc.text_of(k) }) |> ignore
+          },
+        )
+        |> ignore
+      })
+    },
+    w=360.0,
+    h=240.0,
+  )
+  t.draw()
+  ds.focus()
+  t.draw()
+
+  // 1. P1-1: Gboard setComposingRegion(6, 11) when tapping inside existing "world" must NOT delete or re-insert.
+  doc.delete_log.clear()
+  doc.insert_log.clear()
+  t.ime_state("hello world", 8, 8, ca=6, cb=11)
+  debug_assert(doc.text_of("b0") == "hello world", "recompose kept text intact")
+  debug_assert(doc.delete_log.is_empty() && doc.insert_log.is_empty(), "recompose caused 0 deletes & 0 inserts")
+  debug_assert(!ds.is_composing(), "existing word stays in-place rather than stripping into marked")
+  // Typing 's' inside the re-composed word inserts ONLY 's' at offset 8 (never wipes/re-inserts "world").
+  t.ime_state("hello worsld", 9, 9, ca=6, cb=12)
+  debug_assert(doc.text_of("b0") == "hello worsld", "in-place edit inside recompose succeeded: got \{doc.text_of("b0")}")
+  debug_assert(doc.delete_log.is_empty() && doc.insert_log == ["s"], "only 's' inserted: \{doc.insert_log.length()}")
+  // Caret leaving the word clears composing region with 0 mutations.
+  doc.insert_log.clear()
+  t.ime_state("hello worsld", 2, 2)
+  debug_assert(doc.delete_log.is_empty() && doc.insert_log.is_empty(), "leaving recompose region caused 0 edits")
+
+  // 2. P1-2: Forwarded boundary key_backspace at b1:0 advances IME session epoch SYNCHRONOUSLY before next frame
+  // so Android's Host.appImeEpoch guard immediately drops any stale Editable snapshot from b1.
+  doc.sel.set(Some(DocSelection::caret("b1", 0)))
+  ds.model_changed()
+  t.draw()
+  let sess_before_bs = t.fake.dev.ime_field_session
+  on_key(key_backspace, 0)
+  debug_assert(t.fake.dev.ime_field_session > sess_before_bs, "key_backspace advanced IME epoch synchronously")
+  debug_assert(t.fake.ime_text == "hello worsldsecond", "IME synced merged block synchronously: \{t.fake.ime_text}")
+  debug_assert(doc.keys.untracked() == ["b0"], "b1 merged into b0 via forwarded key_backspace")
+  t.draw()
+
+  // 3. P1-3: Batch-ordered finishComposingText snapshot followed by Enter splits cleanly.
+  doc.set_text("b0", "")
+  doc.sel.set(Some(DocSelection::caret("b0", 0)))
+  ds.model_changed()
+  t.draw()
+  t.ime_state("hello", 5, 5, ca=0, cb=5)
+  debug_assert(ds.marked_text() == "hello", "fresh word composing in marked")
+  // MBInput InputQueue flushes text_composing(-1,-1)+text_state("hello",5,5) strictly BEFORE key_enter.
+  let sess_before_enter = t.fake.dev.ime_field_session
+  on_text(text_composing, "", -1, -1)
+  on_text(text_state, "hello", 5, 5)
+  on_key(key_enter, 0)
+  debug_assert(splits.v == 1 && doc.text_of("b0") == "hello", "post-commit Enter split cleanly: splits=\{splits.v} b0=\{doc.text_of("b0")}")
+  debug_assert(t.fake.dev.ime_field_session > sess_before_enter, "key_enter advanced IME epoch synchronously")
+  t.draw()
+
+  t.dispose()
+}

@@ -2132,7 +2132,6 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         final int sessionEpoch;
         final int viewGen;
         final Editable ed;
-        private int batch;
         private boolean invalidated;
         /** What the app was last told, or last told this: the state it has (once it has taken what it was sent). */
         String saidText;
@@ -2166,9 +2165,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
         void invalidate() {
             invalidated = true;
-            batch = 0;
-            pendingDelBefore = 0;
-            pendingDelAfter = 0;
+            inputQueue.reset();
             removeComposingSpans(ed);
             ed.clear();
             saidText = "";
@@ -2181,16 +2178,16 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         boolean hasOpenBatchOrComposing() {
             if (isStale()) return false;
             int cs = getComposingSpanStart(ed), ce = getComposingSpanEnd(ed);
-            return batch > 0 || (cs >= 0 && ce > cs);
+            return inputQueue.batchDepth() > 0 || (cs >= 0 && ce > cs);
         }
 
         void flushForReconnect(ImeSession session) {
             if (isStale()) return;
             int cs = getComposingSpanStart(ed), ce = getComposingSpanEnd(ed);
             boolean hasComposing = cs >= 0 && ce > cs;
-            if (batch > 0 || hasComposing) {
+            if (inputQueue.batchDepth() > 0 || hasComposing) {
                 if (hasComposing) removeComposingSpans(ed);
-                batch = 0;
+                inputQueue.reset();
                 edited();
             }
             String t = ed.toString();
@@ -2207,73 +2204,76 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         @Override
         public boolean beginBatchEdit() {
             if (isStale()) return false;
-            batch++;
+            inputQueue.beginBatch();
             return true;
         }
 
         @Override
         public boolean endBatchEdit() {
             if (isStale()) return false;
-            if (batch > 0) batch--;
-            if (batch == 0) edited();
-            return batch > 0;
+            boolean stillInBatch = inputQueue.endBatch();
+            if (!stillInBatch) edited();
+            return stillInBatch;
         }
 
-        int pendingDelBefore;
-        int pendingDelAfter;
-
-        private void forwardBoundaryDelete(int before, int after) {
-            if (before <= 0 && after <= 0) return;
-            if (batch > 0) {
-                pendingDelBefore += before;
-                pendingDelAfter += after;
-                return;
+        final ImeSession.InputQueue inputQueue = new ImeSession.InputQueue();
+        final ImeSession.InputQueue.Sink inputSink = new ImeSession.InputQueue.Sink() {
+            @Override
+            public void sendState(String t, int a, int b, int cs, int ce) {
+                final int epoch = MBInput.this.sessionEpoch;
+                final int vgen = MBInput.this.viewGen;
+                Host.imeSession.recordLocalEdit(epoch, t, a, b);
+                final int seq = ++Host.imeSent;
+                final int fa = a, fb = b, fcs = cs, fce = ce;
+                if (Host.imeLog()) Host.log("ime: edited " + a + "," + b + " composing " + cs + "," + ce + " (" + t.length() + ")");
+                view.toApp(() -> {
+                    Host.imeTaken = seq;
+                    if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                    Native.text(6, "", fcs, fce);
+                    Native.text(5, t, fa, fb);
+                });
+                imm().updateSelection(view, a, b, cs, ce);
             }
-            final int epoch = this.sessionEpoch;
-            final int vgen = this.viewGen;
-            final int fb = before, fa = after;
-            view.toApp(() -> {
-                if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
-                Native.text(4, "", fb, fa);
-            });
-        }
+
+            @Override
+            public void sendKey(int keyCode, int mods) {
+                final int epoch = MBInput.this.sessionEpoch;
+                final int vgen = MBInput.this.viewGen;
+                final int fk = keyCode, fm = mods;
+                view.toApp(() -> {
+                    if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                    Native.key(fk, fm);
+                });
+            }
+
+            @Override
+            public void sendDeleteAround(int before, int after) {
+                final int epoch = MBInput.this.sessionEpoch;
+                final int vgen = MBInput.this.viewGen;
+                final int fb = before, fa = after;
+                view.toApp(() -> {
+                    if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                    Native.text(4, "", fb, fa);
+                });
+            }
+        };
 
         /** The field's state after the input method's edits, to the app and to the input method, when it changed. */
         void edited() {
-            if (isStale() || batch > 0) return;
+            if (isStale() || inputQueue.batchDepth() > 0) return;
             String t = ed.toString();
             int a = Selection.getSelectionStart(ed), b = Selection.getSelectionEnd(ed);
             int cs = getComposingSpanStart(ed), ce = getComposingSpanEnd(ed);
             if (cs > ce) { int x = cs; cs = ce; ce = x; }
-            if (t.equals(saidText) && a == saidA && b == saidB && cs == saidCs && ce == saidCe) {
-                if (pendingDelBefore > 0 || pendingDelAfter > 0) {
-                    int fb = pendingDelBefore, fa = pendingDelAfter;
-                    pendingDelBefore = 0;
-                    pendingDelAfter = 0;
-                    forwardBoundaryDelete(fb, fa);
-                }
-                return;
+            boolean changed = !(t.equals(saidText) && a == saidA && b == saidB && cs == saidCs && ce == saidCe);
+            if (changed) {
+                saidText = t;
+                saidA = a;
+                saidB = b;
+                saidCs = cs;
+                saidCe = ce;
             }
-            pendingDelBefore = 0;
-            pendingDelAfter = 0;
-            saidText = t;
-            saidA = a;
-            saidB = b;
-            saidCs = cs;
-            saidCe = ce;
-            final int epoch = this.sessionEpoch;
-            final int vgen = this.viewGen;
-            Host.imeSession.recordLocalEdit(epoch, t, a, b);
-            final int seq = ++Host.imeSent;
-            final int fa = a, fb = b, fcs = cs, fce = ce;
-            if (Host.imeLog()) Host.log("ime: edited " + a + "," + b + " composing " + cs + "," + ce + " (" + t.length() + ")");
-            view.toApp(() -> {
-                Host.imeTaken = seq;
-                if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
-                Native.text(6, "", fcs, fce);
-                Native.text(5, t, fa, fb);
-            });
-            imm().updateSelection(view, a, b, cs, ce);
+            inputQueue.flush(changed, t, a, b, cs, ce, inputSink);
         }
 
         InputMethodManager imm() {
@@ -2281,22 +2281,12 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
 
         boolean matchesAppState(String text, int a, int b) {
-            int cs = saidCs, ce = saidCe;
-            String has = saidText;
-            int ha = saidA, hb = saidB;
-            boolean comp = cs >= 0 && ce > cs && ha == hb && ha >= cs && ha <= ce;
-            if (comp) {
-                has = saidText.substring(0, cs) + saidText.substring(ce);
-                ha = cs;
-                hb = cs;
-            }
-            return text.equals(has) && Math.min(a, b) == Math.min(ha, hb) && Math.max(a, b) == Math.max(ha, hb);
+            return ImeSession.matchesAppState(saidText, saidA, saidB, saidCs, saidCe, text, a, b);
         }
 
         boolean acceptAppEdit(String text, int a, int b) {
             if (isStale() || matchesAppState(text, a, b)) return false;
-            pendingDelBefore = 0;
-            pendingDelAfter = 0;
+            inputQueue.clearPending();
             removeComposingSpans(ed);
             ed.replace(0, ed.length(), text);
             int n = text.length();
@@ -2314,14 +2304,9 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             if (isStale()) return false;
             if (Host.imeLog()) Host.log("ime: commitText " + text);
             if (text.toString().equals("\n")) {
-                // Enter: the field's to decide (a new line, or sent), after what is composed is in
+                // Enter: the field's to decide (a new line, or sent), strictly after what is composed is committed
                 finishComposingText();
-                final int epoch = this.sessionEpoch;
-                final int vgen = this.viewGen;
-                view.toApp(() -> {
-                    if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
-                    Native.key(7, 0);
-                });
+                if (!isStale()) inputQueue.emitOrQueueKey(7, 0, inputSink);
                 return true;
             }
             return super.commitText(text, pos);
@@ -2362,50 +2347,38 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         @Override
         public boolean deleteSurroundingText(int before, int after) {
             if (isStale()) return false;
-            int cs = getComposingSpanStart(ed), ce = getComposingSpanEnd(ed);
-            boolean hasComposing = cs >= 0 && ce > cs;
             int a = Selection.getSelectionStart(ed), b = Selection.getSelectionEnd(ed);
             int len = ed.length();
-            int remBefore = ImeSession.boundaryDeleteBefore(hasComposing, a, b, before);
-            int remAfter = ImeSession.boundaryDeleteAfter(hasComposing, a, b, len, after);
+            int remBefore = ImeSession.boundaryDeleteBefore(a, b, before);
+            int remAfter = ImeSession.boundaryDeleteAfter(a, b, len, after);
             boolean r = super.deleteSurroundingText(before, after);
             edited();
-            if (!isStale()) forwardBoundaryDelete(remBefore, remAfter);
+            if (!isStale()) inputQueue.emitOrQueueDeleteAround(remBefore, remAfter, inputSink);
             return r;
         }
 
         @Override
         public boolean deleteSurroundingTextInCodePoints(int before, int after) {
             if (isStale()) return false;
-            int cs = getComposingSpanStart(ed), ce = getComposingSpanEnd(ed);
-            boolean hasComposing = cs >= 0 && ce > cs;
             int a = Selection.getSelectionStart(ed), b = Selection.getSelectionEnd(ed);
             int len = ed.length();
-            int remBefore = ImeSession.boundaryDeleteBefore(hasComposing, a, b, before);
-            int remAfter = ImeSession.boundaryDeleteAfter(hasComposing, a, b, len, after);
+            int remBefore = ImeSession.boundaryDeleteBefore(a, b, before);
+            int remAfter = ImeSession.boundaryDeleteAfter(a, b, len, after);
             boolean r = super.deleteSurroundingTextInCodePoints(before, after);
             edited();
-            if (!isStale()) forwardBoundaryDelete(remBefore, remAfter);
+            if (!isStale()) inputQueue.emitOrQueueDeleteAround(remBefore, remAfter, inputSink);
             return r;
         }
 
         /** Backspace (`back`) or Delete sent as a key by the input method: made here, as a TextView makes it. */
         void deleteKey(boolean back) {
             if (isStale()) return;
-            int cs = getComposingSpanStart(ed), ce = getComposingSpanEnd(ed);
-            boolean hadComposing = cs >= 0 && ce > cs;
             int a = Selection.getSelectionStart(ed), b = Selection.getSelectionEnd(ed);
-            int boundaryKey = ImeSession.boundaryDeleteKeyCode(back, hadComposing, a, b, ed.length());
+            int boundaryKey = ImeSession.boundaryDeleteKeyCode(back, a, b, ed.length());
             removeComposingSpans(ed);
             if (boundaryKey != 0) {
                 edited();
-                final int epoch = this.sessionEpoch;
-                final int vgen = this.viewGen;
-                final int fk = boundaryKey;
-                view.toApp(() -> {
-                    if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
-                    Native.key(fk, 0);
-                });
+                if (!isStale()) inputQueue.emitOrQueueKey(boundaryKey, 0, inputSink);
                 return;
             }
             if (a > b) { int x = a; a = b; b = x; }
@@ -2436,15 +2409,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 deleteKey(e.getKeyCode() == KeyEvent.KEYCODE_DEL);
                 return true;
             }
-            final int epoch = this.sessionEpoch;
-            final int vgen = this.viewGen;
             int k = keyCode(e.getKeyCode());
             if (k != 0) {
                 int mods = Device.keyMods(e);
-                view.toApp(() -> {
-                    if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
-                    Native.key(k, mods);
-                });
+                inputQueue.emitOrQueueKey(k, mods, inputSink);
                 return true;
             }
             int ch = e.getUnicodeChar();
@@ -2468,12 +2436,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         public boolean performEditorAction(int action) {
             if (isStale()) return false;
             finishComposingText();
-            final int epoch = this.sessionEpoch;
-            final int vgen = this.viewGen;
-            view.toApp(() -> {
-                if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
-                Native.key(7, 0);
-            });
+            if (!isStale()) inputQueue.emitOrQueueKey(7, 0, inputSink);
             return true;
         }
 

@@ -444,35 +444,95 @@ public final class ImeSessionTest {
             expectBool("let go of: nothing to start", s.needsReconnect(false, true), false);
         }
 
-        // 16. Boundary Backspace / Forward Delete / deleteSurroundingText forwarding for multi-block surfaces.
+        // 16. Boundary Backspace / Forward Delete / deleteSurroundingText forwarding, matchesAppState, and InputQueue ordering.
         {
-            // Collapsed caret at block start -> Backspace forwards key 1; Forward Delete is local (0) unless text empty.
-            expectInt("backspace at start forwards key 1", ImeSession.boundaryDeleteKeyCode(true, false, 0, 0, 5), 1);
-            expectInt("backspace at start of empty text forwards key 1", ImeSession.boundaryDeleteKeyCode(true, false, 0, 0, 0), 1);
-            expectInt("forward delete at end of empty text forwards key 2", ImeSession.boundaryDeleteKeyCode(false, false, 0, 0, 0), 2);
-            expectInt("forward delete at end forwards key 2", ImeSession.boundaryDeleteKeyCode(false, false, 5, 5, 5), 2);
-            // Mid-text or non-collapsed selection or active composing -> handled locally (0).
-            expectInt("backspace mid-text stays local", ImeSession.boundaryDeleteKeyCode(true, false, 2, 2, 5), 0);
-            expectInt("forward delete mid-text stays local", ImeSession.boundaryDeleteKeyCode(false, false, 2, 2, 5), 0);
-            expectInt("backspace with active composing stays local", ImeSession.boundaryDeleteKeyCode(true, true, 0, 0, 5), 0);
-            expectInt("forward delete with active composing stays local", ImeSession.boundaryDeleteKeyCode(false, true, 5, 5, 5), 0);
-            expectInt("backspace with selection stays local", ImeSession.boundaryDeleteKeyCode(true, false, 0, 3, 5), 0);
-            expectInt("forward delete with selection stays local", ImeSession.boundaryDeleteKeyCode(false, false, 2, 5, 5), 0);
-            expectInt("uninitialized selection stays local", ImeSession.boundaryDeleteKeyCode(true, false, -1, -1, 0), 0);
+            // Collapsed caret at block start/end -> forwards key 1/2 even when a spell-check composing region covers the word.
+            expectInt("backspace at start forwards key 1", ImeSession.boundaryDeleteKeyCode(true, 0, 0, 5), 1);
+            expectInt("backspace at start of empty text forwards key 1", ImeSession.boundaryDeleteKeyCode(true, 0, 0, 0), 1);
+            expectInt("forward delete at end of empty text forwards key 2", ImeSession.boundaryDeleteKeyCode(false, 0, 0, 0), 2);
+            expectInt("forward delete at end forwards key 2", ImeSession.boundaryDeleteKeyCode(false, 5, 5, 5), 2);
+            // Mid-text or non-collapsed selection -> handled locally (0).
+            expectInt("backspace mid-text stays local", ImeSession.boundaryDeleteKeyCode(true, 2, 2, 5), 0);
+            expectInt("forward delete mid-text stays local", ImeSession.boundaryDeleteKeyCode(false, 2, 2, 5), 0);
+            expectInt("backspace with selection stays local", ImeSession.boundaryDeleteKeyCode(true, 0, 3, 5), 0);
+            expectInt("forward delete with selection stays local", ImeSession.boundaryDeleteKeyCode(false, 2, 5, 5), 0);
+            expectInt("uninitialized selection stays local", ImeSession.boundaryDeleteKeyCode(true, -1, -1, 0), 0);
 
-            // deleteSurroundingText* boundary counts.
-            expectInt("surrounding before at start forwards count", ImeSession.boundaryDeleteBefore(false, 0, 0, 1), 1);
-            expectInt("surrounding before mid-text stays local", ImeSession.boundaryDeleteBefore(false, 1, 1, 2), 0);
-            expectInt("surrounding before with composing stays local", ImeSession.boundaryDeleteBefore(true, 0, 0, 1), 0);
-            expectInt("surrounding before with selection stays local", ImeSession.boundaryDeleteBefore(false, 0, 2, 1), 0);
-            expectInt("surrounding before non-positive ignored", ImeSession.boundaryDeleteBefore(false, 0, 0, 0), 0);
+            // deleteSurroundingText* boundary counts (independent of spell-check composing region on the other side).
+            expectInt("surrounding before at start forwards count", ImeSession.boundaryDeleteBefore(0, 0, 1), 1);
+            expectInt("surrounding before mid-text stays local", ImeSession.boundaryDeleteBefore(1, 1, 2), 0);
+            expectInt("surrounding before with selection stays local", ImeSession.boundaryDeleteBefore(0, 2, 1), 0);
+            expectInt("surrounding before non-positive ignored", ImeSession.boundaryDeleteBefore(0, 0, 0), 0);
 
-            expectInt("surrounding after at end forwards count", ImeSession.boundaryDeleteAfter(false, 5, 5, 5, 1), 1);
-            expectInt("surrounding after at empty end forwards count", ImeSession.boundaryDeleteAfter(false, 0, 0, 0, 2), 2);
-            expectInt("surrounding after mid-text stays local", ImeSession.boundaryDeleteAfter(false, 4, 4, 5, 2), 0);
-            expectInt("surrounding after with composing stays local", ImeSession.boundaryDeleteAfter(true, 5, 5, 5, 1), 0);
-            expectInt("surrounding after with selection stays local", ImeSession.boundaryDeleteAfter(false, 3, 5, 5, 1), 0);
-            expectInt("surrounding after non-positive ignored", ImeSession.boundaryDeleteAfter(false, 5, 5, 5, 0), 0);
+            expectInt("surrounding after at end forwards count", ImeSession.boundaryDeleteAfter(5, 5, 5, 1), 1);
+            expectInt("surrounding after at empty end forwards count", ImeSession.boundaryDeleteAfter(0, 0, 0, 2), 2);
+            expectInt("surrounding after mid-text stays local", ImeSession.boundaryDeleteAfter(4, 4, 5, 2), 0);
+            expectInt("surrounding after with selection stays local", ImeSession.boundaryDeleteAfter(3, 5, 5, 1), 0);
+            expectInt("surrounding after non-positive ignored", ImeSession.boundaryDeleteAfter(5, 5, 5, 0), 0);
+
+            // matchesAppState accepts BOTH out-of-band marked (stripped) AND in-place setComposingRegion (full text).
+            expectBool("matchesAppState accepts out-of-band Pinyin stripped state",
+                    ImeSession.matchesAppState("hello ni", 8, 8, 6, 8, "hello ", 6, 6), true);
+            expectBool("matchesAppState accepts in-place setComposingRegion state",
+                    ImeSession.matchesAppState("hello world", 8, 8, 6, 11, "hello world", 8, 8), true);
+            expectBool("matchesAppState rejects diverged text",
+                    ImeSession.matchesAppState("hello world", 8, 8, 6, 11, "hello earth", 8, 8), false);
+
+            // InputQueue guarantees batch-end state snapshot is emitted STRICTLY BEFORE queued Enter / boundary deletes.
+            final java.util.ArrayList<String> events = new java.util.ArrayList<>();
+            ImeSession.InputQueue q = new ImeSession.InputQueue();
+            ImeSession.InputQueue.Sink sink = new ImeSession.InputQueue.Sink() {
+                @Override
+                public void sendState(String text, int a, int b, int cs, int ce) {
+                    events.add("state:" + text + ":" + a + "," + b + ":" + cs + "," + ce);
+                }
+                @Override
+                public void sendKey(int keyCode, int mods) {
+                    events.add("key:" + keyCode + ":" + mods);
+                }
+                @Override
+                public void sendDeleteAround(int before, int after) {
+                    events.add("del:" + before + "," + after);
+                }
+            };
+
+            // Case A: batch { finishComposingText(); commitText("\n"); } -> state("hello") MUST precede key(7,0).
+            q.beginBatch();
+            q.flush(true, "hello", 5, 5, -1, -1, sink); // deferred while batch > 0
+            q.emitOrQueueKey(7, 0, sink);               // deferred while batch > 0
+            expectInt("nothing sent before endBatch", events.size(), 0);
+            expectBool("endBatch returns false at depth 0", q.endBatch(), false);
+            q.flush(true, "hello", 5, 5, -1, -1, sink);
+            expectInt("2 ordered events emitted at endBatch", events.size(), 2);
+            expectEq("state precedes Enter key", events.get(0), "state:hello:5,5:-1,-1");
+            expectEq("Enter key emitted after state", events.get(1), "key:7:0");
+
+            // Case B: batch { finishComposingText(); deleteSurroundingText(1, 0) at offset 0; } -> state THEN del(1,0) (never dropped).
+            events.clear();
+            q.beginBatch();
+            q.emitOrQueueDeleteAround(1, 0, sink);
+            q.endBatch();
+            q.flush(true, "world", 0, 0, -1, -1, sink);
+            expectInt("state + boundary delete both delivered", events.size(), 2);
+            expectEq("state delivered first", events.get(0), "state:world:0,0:-1,-1");
+            expectEq("boundary delete delivered after state", events.get(1), "del:1,0");
+
+            // Case C: batch with unchanged text + boundary delete still flushes del(1,0).
+            events.clear();
+            q.beginBatch();
+            q.emitOrQueueDeleteAround(1, 0, sink);
+            q.endBatch();
+            q.flush(false, "world", 0, 0, -1, -1, sink);
+            expectInt("unchanged-state batch still delivers boundary delete", events.size(), 1);
+            expectEq("boundary delete delivered", events.get(0), "del:1,0");
+
+            // Case D: reset/clearPending drops queued actions on invalidate / acceptAppEdit.
+            events.clear();
+            q.beginBatch();
+            q.emitOrQueueKey(1, 0, sink);
+            q.reset();
+            q.flush(false, "", 0, 0, -1, -1, sink);
+            expectInt("reset clears pending queued events", events.size(), 0);
         }
 
         if (failures != 0) throw new AssertionError(failures + " ImeSession test(s) failed");

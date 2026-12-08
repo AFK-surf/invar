@@ -3674,7 +3674,11 @@ fn doc_surface_key(c : Ctx, ds : DocSurface, code : Int, mods : Int) -> Bool {
         (ds.model.on_split)()
       }
       ds.app_edit_rev = ds.app_edit_rev + 1
+      ds.retell = true
       ds.redraw()
+      if !building.v {
+        c.sync_ime()
+      }
     }
     return true
   }
@@ -3722,7 +3726,11 @@ fn doc_surface_key(c : Ctx, ds : DocSurface, code : Int, mods : Int) -> Bool {
         ds.blink0 = view_moment()
         (ds.model.on_delete)(if collapsed { dk } else { DocDelete::Selection })
         ds.app_edit_rev = ds.app_edit_rev + 1
+        ds.retell = true
         ds.redraw()
+        if !building.v {
+          c.sync_ime()
+        }
       }
       return true
     }
@@ -3894,12 +3902,6 @@ fn doc_surface_apply_text_state(c : Ctx, ds : DocSurface, s : String, a : Int, b
   ds.comp_b = -1
   let sa_raw = doc_clamp_int(a, 0, n)
   let sb_raw = doc_clamp_int(b, 0, n)
-  let has_comp = ca >= 0 && cb > ca && cb <= n && sa_raw == sb_raw && sa_raw >= ca && sa_raw <= cb
-  let (committed, target_a, target_b, new_marked, new_marked_caret) = if has_comp {
-    (sub(s, 0, ca) + sub(s, cb, n), ca, ca, sub(s, ca, cb), sa_raw - ca)
-  } else {
-    (s, sa_raw, sb_raw, "", 0)
-  }
   guard (ds.model.selection)() is Some(sel) else {
     if utf16::len(ds.marked) > 0 {
       ds.marked = ""
@@ -3912,6 +3914,39 @@ fn doc_surface_apply_text_state(c : Ctx, ds : DocSurface, s : String, a : Int, b
   let bk = sel.focus.block
   let old = (ds.model.block_text)(bk)
   let old_len = utf16::len(old)
+  let single_block = sel.anchor.block == sel.focus.block
+  let has_comp = ca >= 0 && cb > ca && cb <= n && sa_raw == sb_raw && sa_raw >= ca && sa_raw <= cb
+  // Distinguish fresh uncommitted IME preedit (Pinyin/CJK/new word) from an in-place composing region
+  // over existing text (e.g. Gboard `setComposingRegion` when tapping into an existing word). Only
+  // strip `[ca, cb]` into `ds.marked` when it would not delete uncommitted/existing model text.
+  let use_marked = if !has_comp {
+    false
+  } else if s == old && utf16::len(ds.marked) == 0 {
+    false
+  } else if single_block {
+    let stripped = sub(s, 0, ca) + sub(s, cb, n)
+    if stripped == old {
+      true
+    } else if !sel.is_collapsed() {
+      let s0 = doc_clamp_int(sel.anchor.offset, 0, old_len)
+      let s1 = doc_clamp_int(sel.focus.offset, 0, old_len)
+      let slo = imin(s0, s1)
+      let shi = imax(s0, s1)
+      ca == slo && stripped == sub(old, 0, slo) + sub(old, shi, old_len)
+    } else if utf16::len(ds.marked) > 0 {
+      let (dpre, dold_end, _) = doc_diff_utf16(old, stripped, ca, ca)
+      dold_end == dpre
+    } else {
+      false
+    }
+  } else {
+    true
+  }
+  let (committed, target_a, target_b, new_marked, new_marked_caret) = if use_marked {
+    (sub(s, 0, ca) + sub(s, cb, n), ca, ca, sub(s, ca, cb), sa_raw - ca)
+  } else {
+    (s, sa_raw, sb_raw, "", 0)
+  }
   if (ds.read_only)() {
     if committed != old || utf16::len(new_marked) > 0 || utf16::len(ds.marked) > 0 {
       if utf16::len(ds.marked) > 0 {
@@ -3929,7 +3964,6 @@ fn doc_surface_apply_text_state(c : Ctx, ds : DocSurface, s : String, a : Int, b
     }
     return
   }
-  let single_block = sel.anchor.block == sel.focus.block
   let (pre, old_end, new_end) = doc_diff_utf16(old, committed, target_a, target_b)
   let del_len = old_end - pre
   let ins_len = new_end - pre
@@ -4175,7 +4209,11 @@ fn doc_surface_text(c : Ctx, ds : DocSurface, kind : Int, s : String, a : Int, b
       ds.blink0 = view_moment()
       (ds.model.on_paste)(s, "", [])
       ds.app_edit_rev = ds.app_edit_rev + 1
+      ds.retell = true
       ds.redraw()
+      if !building.v {
+        c.sync_ime()
+      }
     }
     return true
   }
