@@ -30,6 +30,8 @@ let shader_next_layer_id : signals::Ref[Int] = signals::ref_new(4000001)
 let shader_target_entries : collections::OrderedMap[String, ImageEntry] = collections::ordered_map_new()
 let shader_target_ids : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 let shader_target_windows : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+let shader_targets_by_lid : collections::OrderedMap[Int, ShaderTarget] = collections::ordered_map_new()
+let shader_target_capture_reqs : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
 
 fn is_shader_target_src(src : String) -> Bool {
   src.starts_with(shader_target_src_prefix)
@@ -123,6 +125,8 @@ pub fn shader_clear_all() -> Unit {
     shader_target_entries.clear()
     shader_target_ids.clear()
     shader_target_windows.clear()
+    shader_targets_by_lid.clear()
+    shader_target_capture_reqs.clear()
     for id in ids {
       clear_layer_tex_rev(hostapi::layer_tex_base + id)
       hostapi::layer_destroy(id)
@@ -164,6 +168,7 @@ fn shader_clear_window(wid : Int) -> Unit {
     shader_target_windows.remove(k)
   }
   for id in ids {
+    shader_targets_by_lid.remove(id)
     clear_layer_tex_rev(hostapi::layer_tex_base + id)
     hostapi::layer_destroy(id)
   }
@@ -228,7 +233,7 @@ pub fn ShaderTarget::new(phys_w : Int, phys_h : Int, float16~ : Bool = false) ->
     shader_target_ids.set(key, lid)
     shader_target_windows.set(key, window_now.now)
   }
-  ShaderTarget::{
+  let target = ShaderTarget::{
     lid,
     pw: w,
     ph: h,
@@ -237,6 +242,10 @@ pub fn ShaderTarget::new(phys_w : Int, phys_h : Int, float16~ : Bool = false) ->
     rev_sig: signals::signal(0, same=fn(a, b) { a == b }),
     alive,
   }
+  if alive {
+    shader_targets_by_lid.set(lid, target)
+  }
+  target
 }
 
 pub fn ShaderTarget::layer_id(self : ShaderTarget) -> Int {
@@ -352,9 +361,79 @@ pub fn ShaderTarget::destroy(self : ShaderTarget) -> Unit {
     shader_target_entries.remove(key)
     shader_target_ids.remove(key)
     shader_target_windows.remove(key)
+    shader_targets_by_lid.remove(id)
     clear_layer_tex_rev(hostapi::layer_tex_base + id)
     hostapi::layer_destroy(id)
     snapshot_notify_gone(key)
+  }
+}
+
+/// Re-export of `hostapi::DisplayCaptureResult` for desktop display backdrop capture completion events.
+pub use hostapi::DisplayCaptureResult
+
+/// Parses a `"display_capture"` completion event from a `system_channel` JSON payload, if present.
+pub fn system_display_capture(json : String) -> Option[hostapi::DisplayCaptureResult] {
+  hostapi::system_display_capture(json)
+}
+
+/// Starts an asynchronous single-frame capture of the display containing window `wid` (`0` = primary
+/// window, `> 0` = secondary window from `window_open_here` / `window_open_id`) directly into `target`
+/// (an existing non-float16 `ShaderTarget` usable with `CustomShader::run`, `GpuPass`, `PingPongTarget`,
+/// or `ui::shader_view`).
+/// When the capture completes on `hostapi::system_channel`, `target` automatically resizes to the
+/// captured physical pixel dimensions and bumps its reactive revision so dependent views repaint.
+/// Returns a positive request id (`> 0`) when started, or `0` if `target` is destroyed or `float16=true`,
+/// arguments are invalid, another capture is already in flight for `target`, OS screen-recording
+/// permission is missing, or the host does not support display capture.
+pub fn display_capture_to_target(wid : Int, target : ShaderTarget, max_dim~ : Int = 0) -> Int {
+  if !target.alive || target.lid <= 0 || target.f16 || wid < 0 || max_dim < 0 {
+    return 0
+  }
+  let req_id = hostapi::display_capture_to_layer(wid, target.lid, max_dim=max_dim)
+  if req_id > 0 {
+    shader_target_capture_reqs.set(req_id, target.lid)
+  }
+  req_id
+}
+
+/// Applies an async `display_capture` completion event from `system_channel` to the owning `ShaderTarget`
+/// (strictly for requests started via `display_capture_to_target`, never touching caller-managed layers
+/// opened directly through `hostapi::display_capture_to_layer`).
+fn shader_target_apply_display_capture(res : hostapi::DisplayCaptureResult) -> Unit {
+  let expected_lid = match shader_target_capture_reqs.get(res.id) {
+    Some(lid) => {
+      shader_target_capture_reqs.remove(res.id)
+      lid
+    }
+    Option::None => return
+  }
+  if expected_lid != res.layer_id {
+    return
+  }
+  match shader_targets_by_lid.get(res.layer_id) {
+    Some(target) =>
+      if target.alive && target.lid == res.layer_id {
+        if res.ok && res.width > 0 && res.height > 0 {
+          target.resize(res.width, res.height)
+          target.rev_n = target.rev_n + 1
+          target.rev_sig.set(target.rev_n)
+          let key = shader_target_src_prefix + target.lid.to_string()
+          shader_target_notify_changed(key)
+          let tid = hostapi::layer_tex_base + target.lid
+          bump_layer_tex_rev(tid)
+          let owner_wid = match shader_target_windows.get(key) {
+            Some(w) => w
+            Option::None => window_now.now
+          }
+          mark_window_tex_dirty(owner_wid, tid)
+        }
+      } else if res.ok && res.layer_id > 0 {
+        hostapi::layer_destroy(res.layer_id)
+      }
+    Option::None =>
+      if res.ok && res.layer_id > 0 {
+        hostapi::layer_destroy(res.layer_id)
+      }
   }
 }
 

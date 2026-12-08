@@ -89,6 +89,9 @@ int mb_render_pictures_missing(void);
 void mb_render_finish(void);
 // snapshot of a specific window `wid` as PNG (1 on success)
 int mb_render_snap_win(int wid, const wchar_t *path);
+// Internal BGRA8 texture upload & single-consumer layer-destroy hook for host display backdrop capture (win_render.cpp).
+int32_t mb_render_layer_upload_bgra(int32_t id, int32_t pw, int32_t ph, const uint8_t *bgra, int32_t row_bytes);
+void mb_render_set_layer_destroy_hook(void (*fn)(int32_t));
 // optional startup knobs (call before mb_render_init, or set MBUI_ATLAS_SIZE / MBUI_NO_VIDEO)
 void mb_render_set_atlas_size(int size);
 void mb_render_set_video_support(int on);

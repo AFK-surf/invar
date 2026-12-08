@@ -28,6 +28,10 @@
 #include "win_suspend.h"
 #include "win_backdrop.h"
 #include "win_embed_sched.h"
+#include "display_capture_math.h"
+#ifndef WDA_EXCLUDEFROMCAPTURE
+#define WDA_EXCLUDEFROMCAPTURE 0x00000011u
+#endif
 #ifndef WM_DPICHANGED_BEFOREPARENT
 #define WM_DPICHANGED_BEFOREPARENT 0x02E2
 #endif
@@ -2727,6 +2731,8 @@ static int win_open(moonbit_string_t what) {
   if (no_act_v && (no_act_v->kind == 't' || no_act_v->kind == 'f')) no_activate = no_act_v->kind == 't';
   const jv *ign_v = jget(&spec, "ignoresMouseEvents");
   int ignores_mouse = ign_v && ign_v->kind == 't';
+  const jv *excl_v = jget(&spec, "excludeFromCapture");
+  int exclude_capture = excl_v && excl_v->kind == 't';
   const jv *vis_v = jget(&spec, "visible");
   int want_visible = !(vis_v && vis_v->kind == 'f');
   const jv *x_v = jget(&spec, "x"), *y_v = jget(&spec, "y");
@@ -2817,6 +2823,8 @@ static int win_open(moonbit_string_t what) {
     win_apply_slot_level(w);
   if (w->ignores_mouse)
     win_apply_ignores_mouse(w);
+  if (exclude_capture)
+    SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
   ImmAssociateContextEx(h, NULL, 0);
   if (!mb_render_open(wid, h)) {
     win_slot_fresh(w);
@@ -2943,6 +2951,161 @@ void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
   if ((GetWindowLongW(s->h, GWL_STYLE) & WS_CHILD) != 0) return;
   s->ignores_mouse = ignores ? 1 : 0;
   win_apply_ignores_mouse(s);
+}
+
+typedef void *(WINAPI *mb_get_thread_dpi_ctx_fn)(void);
+typedef void *(WINAPI *mb_set_thread_dpi_ctx_fn)(void *);
+
+typedef struct WinDisplayCaptureJob {
+  int32_t req_id;
+  int32_t layer_id;
+  int32_t sx;
+  int32_t sy;
+  int32_t sw;
+  int32_t sh;
+  int32_t dw;
+  int32_t dh;
+  void *dpi_ctx;
+  mb_set_thread_dpi_ctx_fn set_thread_dpi_ctx;
+  uint8_t *bgra;
+} WinDisplayCaptureJob;
+
+static mb_capture_inflight win_captures;
+static int win_captures_inited;
+
+static void win_display_capture_on_layer_destroy(int32_t layer_id) {
+  if (win_captures_inited) mb_capture_inflight_cancel_layer(&win_captures, layer_id);
+}
+
+static void win_display_capture_finish(void *arg) {
+  WinDisplayCaptureJob *job = (WinDisplayCaptureJob *)arg;
+  if (!job) return;
+  int32_t slot_lid = 0;
+  int live = mb_capture_inflight_finish(&win_captures, job->req_id, &slot_lid);
+  int uploaded = 0;
+  if (live && job->bgra && job->dw > 0 && job->dh > 0) {
+    uploaded = mb_render_layer_upload_bgra(job->layer_id, job->dw, job->dh, job->bgra, job->dw * 4);
+  }
+  free(job->bgra);
+  char buf[160];
+  int n = snprintf(buf, sizeof buf,
+                   "{\"display_capture\":{\"id\":%d,\"layer\":%d,\"ok\":%s,\"w\":%d,\"h\":%d}}",
+                   job->req_id, job->layer_id, uploaded ? "true" : "false",
+                   uploaded ? job->dw : 0, uploaded ? job->dh : 0);
+  if (n > 0 && (size_t)n < sizeof buf) mb_post("system", buf, (size_t)n, NULL, 0);
+  free(job);
+}
+
+static DWORD WINAPI win_display_capture_thread(LPVOID param) {
+  WinDisplayCaptureJob *job = (WinDisplayCaptureJob *)param;
+  if (!job) return 0;
+  // Inherit the UI thread's DPI awareness context so GetDC(NULL)/BitBlt uses the same physical
+  // coordinates as MonitorFromWindow/GetMonitorInfoW even when embedded without process-wide DPI awareness.
+  if (job->dpi_ctx && job->set_thread_dpi_ctx) job->set_thread_dpi_ctx(job->dpi_ctx);
+  HDC screen_dc = GetDC(NULL);
+  HDC mem_dc = screen_dc ? CreateCompatibleDC(screen_dc) : NULL;
+  BITMAPINFO bmi;
+  memset(&bmi, 0, sizeof bmi);
+  bmi.bmiHeader.biSize = sizeof bmi.bmiHeader;
+  bmi.bmiHeader.biWidth = job->sw;
+  bmi.bmiHeader.biHeight = -job->sh;  // top-down BGRA32 DIB
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+  void *dib_bits = NULL;
+  HBITMAP dib = mem_dc ? CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &dib_bits, NULL, 0) : NULL;
+  if (screen_dc && mem_dc && dib && dib_bits) {
+    HGDIOBJ old = SelectObject(mem_dc, dib);
+    if (BitBlt(mem_dc, 0, 0, job->sw, job->sh, screen_dc, job->sx, job->sy, SRCCOPY | CAPTUREBLT)) {
+      size_t out_bytes = (size_t)job->dw * (size_t)job->dh * 4u;
+      uint8_t *out = (uint8_t *)malloc(out_bytes);
+      if (out) {
+        if (job->dw == job->sw && job->dh == job->sh) {
+          memcpy(out, dib_bits, out_bytes);
+          mb_capture_force_opaque_bgra(out, job->dw, job->dh, job->dw * 4);
+          job->bgra = out;
+        } else if (mb_capture_downscale_bgra_box((const uint8_t *)dib_bits, job->sw, job->sh, job->sw * 4,
+                                                 out, job->dw, job->dh, job->dw * 4)) {
+          job->bgra = out;
+        } else {
+          free(out);
+        }
+      }
+    }
+    SelectObject(mem_dc, old);
+  }
+  if (dib) DeleteObject(dib);
+  if (mem_dc) DeleteDC(mem_dc);
+  if (screen_dc) ReleaseDC(NULL, screen_dc);
+  if (!mb_app_call(win_display_capture_finish, job)) {
+    free(job->bgra);
+    free(job);
+  }
+  return 0;
+}
+
+int32_t mb_host_display_capture(int32_t wid, int32_t layer_id, int32_t max_dim) {
+  if (wid < 0 || wid >= MB_WINS || layer_id <= 0 || max_dim < 0) return 0;
+  if (looked_at_run() || getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
+  if (!hwnd || !mb_host_layer_supported()) return 0;
+  if (wid > 0 && !win_slots[wid].h) return 0;
+  HWND ref = win_slots[wid].h ? win_slots[wid].h : hwnd;
+  HMONITOR mon = ref ? MonitorFromWindow(ref, MONITOR_DEFAULTTONEAREST)
+                     : MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  MONITORINFO mi;
+  memset(&mi, 0, sizeof mi);
+  mi.cbSize = sizeof mi;
+  if (!mon || !GetMonitorInfoW(mon, &mi)) return 0;
+  int32_t sw = (int32_t)(mi.rcMonitor.right - mi.rcMonitor.left);
+  int32_t sh = (int32_t)(mi.rcMonitor.bottom - mi.rcMonitor.top);
+  if (sw <= 0 || sh <= 0 || sw > 16384 || sh > 16384) return 0;
+  int32_t dw = 0, dh = 0;
+  if (!mb_capture_fit_dims(sw, sh, max_dim, &dw, &dh)) return 0;
+
+  if (!win_captures_inited) {
+    mb_capture_inflight_reset(&win_captures);
+    mb_render_set_layer_destroy_hook(win_display_capture_on_layer_destroy);
+    win_captures_inited = 1;
+  }
+  int32_t req_id = mb_capture_inflight_begin(&win_captures, layer_id);
+  if (req_id <= 0) return 0;
+
+  WinDisplayCaptureJob *job = (WinDisplayCaptureJob *)calloc(1, sizeof *job);
+  if (!job) {
+    int32_t drop = 0;
+    (void)mb_capture_inflight_finish(&win_captures, req_id, &drop);
+    return 0;
+  }
+  static int dpi_api_loaded;
+  static mb_get_thread_dpi_ctx_fn get_thread_dpi_ctx;
+  static mb_set_thread_dpi_ctx_fn set_thread_dpi_ctx;
+  if (!dpi_api_loaded) {
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    if (u32) {
+      get_thread_dpi_ctx = (mb_get_thread_dpi_ctx_fn)(void *)GetProcAddress(u32, "GetThreadDpiAwarenessContext");
+      set_thread_dpi_ctx = (mb_set_thread_dpi_ctx_fn)(void *)GetProcAddress(u32, "SetThreadDpiAwarenessContext");
+    }
+    dpi_api_loaded = 1;
+  }
+  job->req_id = req_id;
+  job->layer_id = layer_id;
+  job->sx = (int32_t)mi.rcMonitor.left;
+  job->sy = (int32_t)mi.rcMonitor.top;
+  job->sw = sw;
+  job->sh = sh;
+  job->dw = dw;
+  job->dh = dh;
+  job->dpi_ctx = get_thread_dpi_ctx ? get_thread_dpi_ctx() : NULL;
+  job->set_thread_dpi_ctx = set_thread_dpi_ctx;
+  HANDLE th = CreateThread(NULL, 0, win_display_capture_thread, job, 0, NULL);
+  if (!th) {
+    int32_t drop = 0;
+    (void)mb_capture_inflight_finish(&win_captures, req_id, &drop);
+    free(job);
+    return 0;
+  }
+  CloseHandle(th);
+  return req_id;
 }
 
 void mb_host_window_set_visible(int32_t wid, int32_t visible) {

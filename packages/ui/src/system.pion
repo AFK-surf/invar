@@ -57,6 +57,12 @@ fn system_took(json : String) -> Unit {
       _ => ()
     }
   }
+  if json.contains("\"display_capture\"") {
+    match hostapi::system_display_capture(json) {
+      Some(res) => shader_target_apply_display_capture(res)
+      Option::None => ()
+    }
+  }
   for said in hostapi::system_said(json) {
     match said {
       hostapi::SystemSaid::Bars(top, bottom, left, right) => {

@@ -2506,6 +2506,13 @@ void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
   (void)ignores;
 }
 
+int32_t mb_host_display_capture(int32_t wid, int32_t layer_id, int32_t max_dim) {
+  (void)wid;
+  (void)layer_id;
+  (void)max_dim;
+  return 0;
+}
+
 void mb_host_set_dock_visible(int32_t visible) { (void)visible; }
 int32_t mb_host_permission_status(int32_t kind, moonbit_string_t target) {
   (void)kind;

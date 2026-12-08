@@ -76,6 +76,13 @@ static void pixel_at_px(int px_x, int px_y, int rgb[3]) {
   free(px);
 }
 
+static int test_layer_destroy_hook_calls;
+static int32_t test_layer_destroy_hook_last_id;
+static void test_on_layer_destroy(int32_t lid) {
+  test_layer_destroy_hook_calls++;
+  test_layer_destroy_hook_last_id = lid;
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -1248,6 +1255,46 @@ int main(void) {
       if (failed == f0) {
         printf("apple_render_veil_test: convex_dome_wide_capsule_no_kink ok (186x44 h_kink=%dpx v_bow=%dpx @2x)\n",
                max_h_kink_px, max_v_bow_px);
+      }
+    }
+
+    // Display backdrop GPU upload path: mb_render_layer_upload_bgra (tight & padded stride) ->
+    // mb_host_layer_read_rgba channel parity + mb_render_set_layer_destroy_hook on mb_host_layer_destroy.
+    {
+      int f0 = failed;
+      const int32_t ULID = 4000777;
+      test_layer_destroy_hook_calls = 0;
+      test_layer_destroy_hook_last_id = 0;
+      mb_render_set_layer_destroy_hook(test_on_layer_destroy);
+      // Destroying an uncreated layer_id still fires the destroy hook (cancels first-capture races).
+      mb_host_layer_destroy(ULID);
+      CHECK(test_layer_destroy_hook_calls == 1 && test_layer_destroy_hook_last_id == ULID);
+
+      // Padded stride (2x2 BGRA with stride=12): top-left=(B=10,G=20,R=240,A=255), top-right=(B=230,G=30,R=15,A=255),
+      // bottom-left=(B=40,G=220,R=50,A=255), bottom-right=(B=200,G=190,R=180,A=255).
+      uint8_t src[2 * 12];
+      memset(src, 0xAB, sizeof src);
+      src[0] = 10; src[1] = 20; src[2] = 240; src[3] = 255;
+      src[4] = 230; src[5] = 30; src[6] = 15; src[7] = 255;
+      src[12] = 40; src[13] = 220; src[14] = 50; src[15] = 255;
+      src[16] = 200; src[17] = 190; src[18] = 180; src[19] = 255;
+      CHECK(mb_render_layer_upload_bgra(ULID, 2, 2, src, 12) == 1);
+      CHECK(mb_render_layer_upload_bgra(0, 2, 2, src, 12) == 0);
+      CHECK(mb_render_layer_upload_bgra(ULID, 2, 2, src, 4) == 0);  // row_bytes < pw * 4 rejected
+
+      uint8_t rgba[2 * 2 * 4] = {0};
+      CHECK(mb_host_layer_read_rgba(ULID, rgba, (int32_t)sizeof rgba) == (int32_t)sizeof rgba);
+      // RGBA readback must match R,G,B,A in exact top-down order.
+      CHECK(rgba[0] == 240 && rgba[1] == 20 && rgba[2] == 10 && rgba[3] == 255);
+      CHECK(rgba[4] == 15 && rgba[5] == 30 && rgba[6] == 230 && rgba[7] == 255);
+      CHECK(rgba[8] == 50 && rgba[9] == 220 && rgba[10] == 40 && rgba[11] == 255);
+      CHECK(rgba[12] == 180 && rgba[13] == 190 && rgba[14] == 200 && rgba[15] == 255);
+
+      mb_host_layer_destroy(ULID);
+      CHECK(test_layer_destroy_hook_calls == 2 && test_layer_destroy_hook_last_id == ULID);
+      mb_render_set_layer_destroy_hook(NULL);
+      if (failed == f0) {
+        printf("apple_render_veil_test: layer_upload_bgra ok\n");
       }
     }
   }

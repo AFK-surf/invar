@@ -1097,6 +1097,7 @@ pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit 
       hostapi::restore_window_overlay_hooks()
       hostapi::restore_desktop_system_hooks()
       hostapi::restore_browser_cookie_hooks()
+      hostapi::restore_display_capture_hook()
     }
     Option::None => ()
   }
@@ -1605,6 +1606,7 @@ pub fn FakeHost::install(self : FakeHost) -> hostapi::Host {
   self.install_window_overlay_hooks(ww, wh)
   self.install_desktop_system_hooks()
   self.install_browser_cookie_hooks()
+  self.install_display_capture_hook()
   prev
 }
 

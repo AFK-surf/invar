@@ -32,6 +32,7 @@
 #include "update_delta.h"  // (the Updates' delta)
 #include "app_calls.h"  // the app's own calls
 #include "hotkey_parse.h"
+#include "display_capture_math.h"
 
 // (Network's path monitor, below: the framework asked of the linker by this file, as an app of mbui's links what its
 // own moon.pkg names, which need not be Network)
@@ -160,6 +161,7 @@ static NSView *the_box;
 @property(nonatomic) int desiredLevel;
 @property(nonatomic) BOOL stepDownOnResign;
 @property(nonatomic) BOOL noActivate;
+@property(nonatomic) BOOL excludeFromCapture;
 @property(nonatomic) BOOL hiddenByApp;
 // Set when `mb_host_window_set_visible(wid, 1)` orders a window front and cleared after its reveal frame or first
 // occlusion notification, so the immediate reveal frame draws even before WindowServer posts async occlusionState.
@@ -2398,12 +2400,17 @@ void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double 
   [slot.view requestFrame];
 }
 
+static NSScreen *mac_screen_for_wid(int32_t wid) {
+  MBWinSlot *slot = win_slots ? win_slots[@(wid)] : nil;
+  if (wid > 0 && (!slot || !slot.win)) return nil;
+  if (slot && slot.win && slot.win.screen) return slot.win.screen;
+  if (wid == 0 && the_view && the_view.window && the_view.window.screen) return the_view.window.screen;
+  return NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+}
+
 static int32_t mac_screen_rect_for_wid(int32_t wid, BOOL visible_only, double *out4) {
   if (wid < 0 || !out4) return 0;
-  MBWinSlot *slot = win_slots ? win_slots[@(wid)] : nil;
-  if (wid > 0 && (!slot || !slot.win)) return 0;
-  NSScreen *scr = (slot && slot.win && slot.win.screen) ? slot.win.screen
-                                                        : (NSScreen.mainScreen ?: NSScreen.screens.firstObject);
+  NSScreen *scr = mac_screen_for_wid(wid);
   if (!scr) return 0;
   NSRect r = cocoa_to_top_left(visible_only ? scr.visibleFrame : scr.frame);
   out4[0] = r.origin.x;
@@ -2434,6 +2441,231 @@ void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
   MBWinSlot *slot = win_slots[@(wid)];
   if (!slot || !slot.win || slot.embedded) return;
   slot.win.ignoresMouseEvents = ignores ? YES : NO;
+}
+
+// Runtime-loaded ScreenCaptureKit protocols (zero link-time ScreenCaptureKit.framework dependency;
+// compiles cleanly with -mmacosx-version-min=13.0 and runs single-frame capture on macOS 14.0+).
+@protocol MBSCDisplay <NSObject>
+@property(readonly) CGDirectDisplayID displayID;
+@property(readonly) NSInteger width;
+@property(readonly) NSInteger height;
+@end
+
+@protocol MBSCWindow <NSObject>
+@property(readonly) CGWindowID windowID;
+@end
+
+@protocol MBSCShareableContent <NSObject>
+@property(readonly) NSArray<id<MBSCDisplay>> *displays;
+@property(readonly) NSArray<id<MBSCWindow>> *windows;
++ (void)getShareableContentExcludingDesktopWindows:(BOOL)excludeDesktopWindows
+                               onScreenWindowsOnly:(BOOL)onScreenWindowsOnly
+                                 completionHandler:(void (^)(id<MBSCShareableContent> content, NSError *error))handler;
+@end
+
+@protocol MBSCContentFilter <NSObject>
+- (instancetype)initWithDisplay:(id<MBSCDisplay>)display
+               excludingWindows:(NSArray<id<MBSCWindow>> *)excluded;
+@end
+
+@protocol MBSCStreamConfiguration <NSObject>
+@property(nonatomic, assign) size_t width;
+@property(nonatomic, assign) size_t height;
+@property(nonatomic, assign) OSType pixelFormat;
+@property(nonatomic, assign) BOOL scalesToFit;
+@property(nonatomic, assign) BOOL showsCursor;
+@property(nonatomic, assign) BOOL capturesAudio;
+@end
+
+@protocol MBSCScreenshotManager <NSObject>
++ (void)captureImageWithFilter:(id<MBSCContentFilter>)filter
+                 configuration:(id<MBSCStreamConfiguration>)config
+             completionHandler:(void (^)(CGImageRef image, NSError *error))handler;
+@end
+
+static mb_capture_inflight mac_captures;
+static int mac_captures_inited;
+
+static void mac_display_capture_on_layer_destroy(int32_t layer_id) {
+  if (mac_captures_inited) mb_capture_inflight_cancel_layer(&mac_captures, layer_id);
+}
+
+static void say_system(NSDictionary *said);
+
+static void mac_display_capture_post_result(int32_t req_id, int32_t layer_id, int ok, int32_t w, int32_t h) {
+  say_system(@{
+    @"display_capture" : @{
+      @"id" : @(req_id),
+      @"layer" : @(layer_id),
+      @"ok" : ok ? @YES : @NO,
+      @"w" : @(ok ? w : 0),
+      @"h" : @(ok ? h : 0),
+    }
+  });
+}
+
+int32_t mb_host_display_capture(int32_t wid, int32_t layer_id, int32_t max_dim) {
+  if (wid < 0 || layer_id <= 0 || max_dim < 0) return 0;
+  if (looked_at_run() || getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
+  if (!mb_host_layer_supported()) return 0;
+  if (!CGPreflightScreenCaptureAccess()) return 0;
+  NSScreen *scr = mac_screen_for_wid(wid);
+  if (!scr) return 0;
+  NSNumber *scr_num = scr.deviceDescription[@"NSScreenNumber"];
+  CGDirectDisplayID target_did = scr_num ? (CGDirectDisplayID)[scr_num unsignedIntValue] : kCGNullDirectDisplay;
+  if (target_did == kCGNullDirectDisplay) return 0;
+  double scale = scr.backingScaleFactor > 0.0 ? scr.backingScaleFactor : 1.0;
+  int32_t fallback_w = (int32_t)llround(scr.frame.size.width * scale);
+  int32_t fallback_h = (int32_t)llround(scr.frame.size.height * scale);
+
+  // Snapshot per-display backing scales and explicit `excludeFromCapture` window numbers on main thread.
+  NSMutableDictionary<NSNumber *, NSNumber *> *screen_scales = [NSMutableDictionary new];
+  for (NSScreen *s in NSScreen.screens) {
+    NSNumber *sn = s.deviceDescription[@"NSScreenNumber"];
+    if (sn) {
+      double sc = s.backingScaleFactor > 0.0 ? s.backingScaleFactor : 1.0;
+      screen_scales[sn] = @(sc);
+    }
+  }
+  NSMutableSet<NSNumber *> *excluded_win_ids = [NSMutableSet new];
+  if (win_slots) {
+    for (NSNumber *k in win_slots) {
+      MBWinSlot *s = win_slots[k];
+      if (s && s.excludeFromCapture && s.win && s.win.windowNumber > 0) {
+        [excluded_win_ids addObject:@((uint32_t)s.win.windowNumber)];
+      }
+    }
+  }
+
+  static dispatch_once_t sck_once;
+  static Class sc_content_cls = Nil;
+  static Class sc_filter_cls = Nil;
+  static Class sc_cfg_cls = Nil;
+  static Class sc_shot_cls = Nil;
+  dispatch_once(&sck_once, ^{
+    (void)dlopen("/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit", RTLD_LAZY);
+    sc_content_cls = NSClassFromString(@"SCShareableContent");
+    sc_filter_cls = NSClassFromString(@"SCContentFilter");
+    sc_cfg_cls = NSClassFromString(@"SCStreamConfiguration");
+    sc_shot_cls = NSClassFromString(@"SCScreenshotManager");
+  });
+  if (!sc_content_cls || !sc_filter_cls || !sc_cfg_cls || !sc_shot_cls) return 0;
+  if (![sc_content_cls respondsToSelector:@selector(getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:)] ||
+      ![sc_shot_cls respondsToSelector:@selector(captureImageWithFilter:configuration:completionHandler:)]) {
+    return 0;
+  }
+
+  if (!mac_captures_inited) {
+    mb_capture_inflight_reset(&mac_captures);
+    mb_render_set_layer_destroy_hook(mac_display_capture_on_layer_destroy);
+    mac_captures_inited = 1;
+  }
+  int32_t req_id = mb_capture_inflight_begin(&mac_captures, layer_id);
+  if (req_id <= 0) return 0;
+
+  [(id<MBSCShareableContent>)sc_content_cls
+      getShareableContentExcludingDesktopWindows:NO
+                             onScreenWindowsOnly:YES
+                               completionHandler:^(id<MBSCShareableContent> content, NSError *err) {
+    if (err || !content || content.displays.count == 0) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        int32_t slot_lid = 0;
+        (void)mb_capture_inflight_finish(&mac_captures, req_id, &slot_lid);
+        mac_display_capture_post_result(req_id, layer_id, 0, 0, 0);
+      });
+      return;
+    }
+    id<MBSCDisplay> chosen = nil;
+    for (id<MBSCDisplay> d in content.displays) {
+      if (d.displayID == target_did) {
+        chosen = d;
+        break;
+      }
+    }
+    if (!chosen) chosen = content.displays.firstObject;
+    NSMutableArray<id<MBSCWindow>> *excl_wins = [NSMutableArray new];
+    if (excluded_win_ids.count > 0) {
+      for (id<MBSCWindow> cw in content.windows) {
+        if ([excluded_win_ids containsObject:@((uint32_t)cw.windowID)]) {
+          [excl_wins addObject:cw];
+        }
+      }
+    }
+    id<MBSCContentFilter> filter =
+        [(id<MBSCContentFilter>)[sc_filter_cls alloc] initWithDisplay:chosen excludingWindows:excl_wins];
+    NSNumber *chosen_sc_num = screen_scales[@((uint32_t)chosen.displayID)];
+    double chosen_scale = (chosen_sc_num && [chosen_sc_num doubleValue] > 0.0) ? [chosen_sc_num doubleValue] : scale;
+    int32_t src_w = (int32_t)llround((double)chosen.width * chosen_scale);
+    int32_t src_h = (int32_t)llround((double)chosen.height * chosen_scale);
+    if (src_w <= 0 || src_h <= 0) {
+      src_w = fallback_w;
+      src_h = fallback_h;
+    }
+    int32_t dst_w = 0, dst_h = 0;
+    if (!filter || !mb_capture_fit_dims(src_w, src_h, max_dim, &dst_w, &dst_h)) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        int32_t slot_lid = 0;
+        (void)mb_capture_inflight_finish(&mac_captures, req_id, &slot_lid);
+        mac_display_capture_post_result(req_id, layer_id, 0, 0, 0);
+      });
+      return;
+    }
+    id<MBSCStreamConfiguration> cfg = [sc_cfg_cls new];
+    cfg.width = (size_t)dst_w;
+    cfg.height = (size_t)dst_h;
+    cfg.pixelFormat = (OSType)0x42475241u;  // 'BGRA'
+    cfg.scalesToFit = YES;
+    cfg.showsCursor = NO;
+    if ([cfg respondsToSelector:@selector(setCapturesAudio:)]) cfg.capturesAudio = NO;
+
+    [(id<MBSCScreenshotManager>)sc_shot_cls
+        captureImageWithFilter:filter
+                 configuration:cfg
+             completionHandler:^(CGImageRef img, NSError *shot_err) {
+      uint8_t *bgra = NULL;
+      int32_t pw = 0, ph = 0;
+      if (img && !shot_err) {
+        int32_t iw = (int32_t)CGImageGetWidth(img);
+        int32_t ih = (int32_t)CGImageGetHeight(img);
+        if (mb_capture_fit_dims(iw, ih, max_dim, &pw, &ph)) {
+          size_t bpr = (size_t)pw * 4u;
+          size_t total = bpr * (size_t)ph;
+          bgra = (uint8_t *)malloc(total);
+          if (bgra) {
+            // Pre-fill opaque black BGRA (0, 0, 0, 255) so NoneSkipFirst / BGRX sources end with A=255.
+            uint32_t *px32 = (uint32_t *)bgra;
+            size_t n_px = (size_t)pw * (size_t)ph;
+            for (size_t i = 0; i < n_px; i++) px32[i] = 0xFF000000u;
+            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            CGContextRef cg_ctx =
+                CGBitmapContextCreate(bgra, (size_t)pw, (size_t)ph, 8, bpr, cs,
+                                      kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+            if (cs) CGColorSpaceRelease(cs);
+            if (cg_ctx) {
+              CGContextDrawImage(cg_ctx, CGRectMake(0.0, 0.0, (CGFloat)pw, (CGFloat)ph), img);
+              CGContextRelease(cg_ctx);
+              mb_capture_force_opaque_bgra(bgra, pw, ph, (int32_t)bpr);
+            } else {
+              free(bgra);
+              bgra = NULL;
+              pw = ph = 0;
+            }
+          }
+        }
+      }
+      dispatch_async(dispatch_get_main_queue(), ^{
+        int32_t slot_lid = 0;
+        int live = mb_capture_inflight_finish(&mac_captures, req_id, &slot_lid);
+        int uploaded = 0;
+        if (live && bgra && pw > 0 && ph > 0) {
+          uploaded = mb_render_layer_upload_bgra(layer_id, pw, ph, bgra, pw * 4);
+        }
+        free(bgra);
+        mac_display_capture_post_result(req_id, layer_id, uploaded != 0, pw, ph);
+      });
+    }];
+  }];
+  return req_id;
 }
 
 void mb_host_window_set_visible(int32_t wid, int32_t visible) {
@@ -2818,6 +3050,7 @@ static int win_open(NSString *what) {
   BOOL clear = [spec[@"clear"] isKindOfClass:NSNumber.class] ? [spec[@"clear"] boolValue] : panel;
   BOOL no_activate = [spec[@"noActivate"] isEqual:@YES];
   BOOL ignores_mouse = [spec[@"ignoresMouseEvents"] isEqual:@YES];
+  BOOL exclude_capture = [spec[@"excludeFromCapture"] isEqual:@YES];
   BOOL want_visible = ![spec[@"visible"] isEqual:@NO];
   BOOL has_x = [spec[@"x"] isKindOfClass:NSNumber.class], has_y = [spec[@"y"] isKindOfClass:NSNumber.class];
   double spec_x = has_x ? [spec[@"x"] doubleValue] : 0.0, spec_y = has_y ? [spec[@"y"] doubleValue] : 0.0;
@@ -2881,6 +3114,7 @@ static int win_open(NSString *what) {
     w.animationBehavior = NSWindowAnimationBehaviorNone;
   }
   if (ignores_mouse) w.ignoresMouseEvents = YES;
+  if (exclude_capture) w.sharingType = NSWindowSharingNone;
   NSView *box = [[NSView alloc] initWithFrame:r];
   box.wantsLayer = YES;
   box.layer.backgroundColor = clear ? NULL : the_box.layer.backgroundColor;
@@ -2913,6 +3147,7 @@ static int win_open(NSString *what) {
   slot.stepDownOnResign = step_down;
   slot.clearWindow = clear ? YES : NO;
   slot.noActivate = no_activate;
+  slot.excludeFromCapture = exclude_capture;
   slot.hiddenByApp = !want_visible;
   static int opened;
   slot.opened = ++opened;
