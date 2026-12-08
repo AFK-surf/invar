@@ -1639,6 +1639,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (h == hwnd) place_keep();
       return 0;
     case WM_TIMER:
+      if (wp == MB_SECRET_OFF_TIMER_ID) {
+        secret_off(0);
+        return 0;
+      }
       // (inside the system's move or size loop, its window's frames: the others' as the loop ends)
       if (wake_at >= 0 && mb_now_ms() >= wake_at) {
         wake_at = -1;
@@ -2924,21 +2928,39 @@ void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
 
 // The secret this app put on the clipboard, to be taken off: the clipboard's sequence number just after (another
 // copy since, the app's or another program's, changes it), 0 for none
+#define MB_SECRET_OFF_TIMER_ID 901
 static DWORD secret_seq;
+static int secret_off_pending;
 
 // the secret taken off, unless something else was copied since (at the app's end too: `quitting`, its window gone).
 // Acquires OpenClipboard before comparing the sequence number so a concurrent copy cannot slip in between check and
-// EmptyClipboard; if OpenClipboard fails while running, retains `secret_seq` so exit/retry can still clear it.
+// EmptyClipboard; if OpenClipboard fails while running, retains `secret_seq` and arms a 250 ms retry timer on `hwnd`
+// so contended locks clear automatically at runtime once the other window releases the clipboard.
 static void secret_off(int quitting) {
-  if (!secret_seq) return;
+  if (!secret_seq) {
+    if (!quitting && secret_off_pending && hwnd) {
+      KillTimer(hwnd, MB_SECRET_OFF_TIMER_ID);
+      secret_off_pending = 0;
+    }
+    return;
+  }
   if (!OpenClipboard(quitting ? NULL : hwnd)) {
-    if (quitting) secret_seq = 0;
+    if (quitting) {
+      secret_seq = 0;
+      secret_off_pending = 0;
+    } else if (hwnd && !secret_off_pending) {
+      if (SetTimer(hwnd, MB_SECRET_OFF_TIMER_ID, 250, NULL)) secret_off_pending = 1;
+    }
     return;
   }
   int ours = GetClipboardSequenceNumber() == secret_seq;
   secret_seq = 0;
   if (ours) EmptyClipboard();
   CloseClipboard();
+  if (!quitting && secret_off_pending && hwnd) {
+    KillTimer(hwnd, MB_SECRET_OFF_TIMER_ID);
+    secret_off_pending = 0;
+  }
   fputs(ours ? "win: the secret copied taken off the clipboard\n" : "win: the secret copied left: something else copied since\n", stdout);
   fflush(stdout);
 }
@@ -2951,6 +2973,10 @@ int32_t mb_host_clipboard_secret_result(moonbit_string_t s, double clear_ms) {
   static int at_end;
   DWORD seq = 0;
   if (!clipboard_words_html_seq(s, 1, NULL, &seq)) return 0;
+  if (secret_off_pending && hwnd) {
+    KillTimer(hwnd, MB_SECRET_OFF_TIMER_ID);
+    secret_off_pending = 0;
+  }
   if (clear_ms > 0) {
     secret_seq = seq;
     if (!at_end) atexit(secret_off_at_end), at_end = 1;

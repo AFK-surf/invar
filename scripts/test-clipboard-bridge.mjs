@@ -213,4 +213,74 @@ bridge.mb_web_clipboard_secret_off();
 await settle();
 assert.equal(simClip, "user-copied-later", "secret_off preserves non-matching newer clipboard content");
 
+// Delayed readText() from A's expiry must NOT wipe newer B written while readText() was pending.
+let deliverReadA;
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      writeText: (s) => { simClip = s; return Promise.resolve(); },
+      readText: () => new Promise((resolve) => { deliverReadA = resolve; }),
+    },
+  },
+  configurable: true,
+});
+setSecret("secret-A", 60000, 20);
+await settle();
+bridge.mb_web_clipboard_secret_off();
+set("plain-B", 21);
+await settle();
+assert.equal(simClip, "plain-B");
+deliverReadA("secret-A");
+await settle();
+assert.equal(simClip, "plain-B", "delayed readText from expired A must not wipe newer B");
+
+// Earlier plain write settling AFTER newer secret A must NOT drop secretCopied; refused legacy clipboardSet must NOT drop it either.
+let resolveOldPlain;
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      writeText: (s) => {
+        if (s === "old-plain") return new Promise((r) => { resolveOldPlain = () => { simClip = s; r(); }; });
+        simClip = s;
+        return Promise.resolve();
+      },
+      readText: () => Promise.resolve(simClip),
+    },
+  },
+  configurable: true,
+});
+set("old-plain", 22);
+setSecret("secret-C", 60000, 23);
+await settle();
+resolveOldPlain();
+await settle();
+simClip = "secret-C";
+globalThis.__mbhost.clipboardSet = () => false;
+bridge.mb_web_clipboard_set(...put("refused-legacy"));
+delete globalThis.__mbhost.clipboardSet;
+bridge.mb_web_clipboard_secret_off();
+await settle();
+assert.equal(simClip, "", "stale plain write and refused legacy set must not drop secret-C expiry");
+
+// Transient readText rejection at expiry retains secretCopied so a subsequent retry clears it.
+let allowRead = false;
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      writeText: (s) => { simClip = s; return Promise.resolve(); },
+      readText: () => (allowRead ? Promise.resolve(simClip) : Promise.reject(new Error("NotAllowedError"))),
+    },
+  },
+  configurable: true,
+});
+setSecret("secret-D", 60000, 24);
+await settle();
+bridge.mb_web_clipboard_secret_off();
+await settle();
+assert.equal(simClip, "secret-D", "denied readText leaves secret untouched without blindly clearing");
+allowRead = true;
+bridge.mb_web_clipboard_secret_off();
+await settle();
+assert.equal(simClip, "", "subsequent secret_off clears secret-D once readText succeeds");
+
 console.log("clipboard bridge: ok");

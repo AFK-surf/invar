@@ -1221,13 +1221,19 @@ let presented_ms : signals::Ref[Double] = signals::ref_new(0.0)
 
 let presented_parts : signals::Ref[Int] = signals::ref_new(0)
 
+struct SecretHostSlot {
+  host : hostapi::Host
+  mut highest_confirmed_seq : Int
+  mut active_seq : Int
+  mut active_expired : Bool
+  in_flight_seqs : Array[Int]
+}
+
 let secret_copies : signals::Ref[Int] = signals::ref_new(0)
 let secret_next_seq : signals::Ref[Int] = signals::ref_new(0)
-let secret_active_seq : signals::Ref[Int] = signals::ref_new(0)
-let secret_active_expired : signals::Ref[Bool] = signals::ref_new(false)
-let secret_in_flight : signals::Ref[Int] = signals::ref_new(0)
+let secret_host_slots : Array[SecretHostSlot] = []
 let secret_host_epoch : signals::Ref[Int] = signals::ref_new(0)
-let clipboard_pending_tickets : Array[Int] = []
+let clipboard_pending_tickets : Array[(Int, signals::Ref[Bool])] = []
 
 let outside_image : Int = 1
 

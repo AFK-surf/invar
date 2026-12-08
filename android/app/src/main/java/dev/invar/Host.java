@@ -342,6 +342,7 @@ public final class Host {
      * ("IME owed: show" asked now, "waiting" on the keyboard's window, "none"; scripts/android-keyboard.sh's word). */
     static void windowFocused(boolean has) {
         if (!has) return;
+        if (secretClearPending) clipboardSecretOff();
         boolean owed = imeOwed;
         showOwedIme();
         log("IME owed: " + (!owed ? "none" : imeOwed ? "waiting" : "show"));
@@ -615,6 +616,8 @@ public final class Host {
             synchronized (secretLock) {
                 cm.setPrimaryClip(ClipData.newPlainText("text", s));
                 secretCopied = null;
+                secretCopiedId = 0L;
+                secretClearPending = false;
             }
             return true;
         } catch (RuntimeException e) {
@@ -623,38 +626,52 @@ public final class Host {
         }
     }
 
-    /** Guard and last secret put on the clipboard (clipboardSecretResult), till taken off (clipboardSecretOff). */
+    /** Guard and identity of the last timed secret put on the clipboard until taken off (clipboardSecretOff). */
     static final Object secretLock = new Object();
+    private static final String SECRET_WRITE_ID_EXTRA = "dev.invar.secret_write_id";
     static String secretCopied;
+    static long secretCopiedId;
+    static long secretWriteGen;
+    static volatile boolean secretClearPending;
 
     /**
      * A secret on the clipboard, and whether the clipboard service took it (@hostapi.clipboard_set_secret_then):
-     * marked sensitive (Android 13+ masks its preview via EXTRA_IS_SENSITIVE), executed synchronously on the calling
-     * thread like clipboardSetResult so its result is known and write ordering is preserved.
+     * marked sensitive (Android 13+ masks its preview via EXTRA_IS_SENSITIVE) and tagged with a unique per-write ID
+     * so silent AppOps refusals (even for identical text) are detected. Rejects unfocused writes before touching the
+     * clipboard so write-allowed/read-denied background states cannot leak an unconfirmed secret onto the clipboard.
      */
     static boolean clipboardSecretResult(String s, double clearMs) {
         MainActivity a = activity;
         if (a == null || s == null) return false;
+        if (a.getWindow() != null && !a.hasWindowFocus()) return false;
         // (as clipboardSetResult: a PNG still being kept from a copy before this one is not put there after it)
         Device.noteClipboardWrite();
         try {
             ClipboardManager cm = (ClipboardManager) a.getApplicationContext().getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm == null) return false;
-            ClipData clip = ClipData.newPlainText("text", s);
-            android.os.PersistableBundle extras = new android.os.PersistableBundle();
-            extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
-            clip.getDescription().setExtras(extras);
             synchronized (secretLock) {
+                long writeId = ++secretWriteGen;
+                ClipData clip = ClipData.newPlainText("text", s);
+                android.os.PersistableBundle extras = new android.os.PersistableBundle();
+                extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+                extras.putLong(SECRET_WRITE_ID_EXTRA, writeId);
+                clip.getDescription().setExtras(extras);
                 cm.setPrimaryClip(clip);
                 // Android 10+ ClipboardService may silently ignore setPrimaryClip when AppOps denies access;
-                // read back the clip and verify both text and EXTRA_IS_SENSITIVE took effect before reporting true.
+                // read back the clip and verify text, EXTRA_IS_SENSITIVE, and this call's unique writeId.
                 ClipData check = cm.getPrimaryClip();
                 if (check == null || check.getItemCount() == 0) return false;
                 CharSequence got = check.getItemAt(0).getText();
                 if (got == null || !s.equals(got.toString())) return false;
                 android.os.PersistableBundle gotExtras = check.getDescription() != null ? check.getDescription().getExtras() : null;
-                if (gotExtras == null || !gotExtras.getBoolean("android.content.extra.IS_SENSITIVE", false)) return false;
+                if (gotExtras == null
+                        || !gotExtras.getBoolean("android.content.extra.IS_SENSITIVE", false)
+                        || gotExtras.getLong(SECRET_WRITE_ID_EXTRA, 0L) != writeId) {
+                    return false;
+                }
                 secretCopied = clearMs > 0 ? s : null;
+                secretCopiedId = clearMs > 0 ? writeId : 0L;
+                secretClearPending = false;
             }
             return true;
         } catch (RuntimeException e) {
@@ -671,36 +688,63 @@ public final class Host {
     }
 
     /**
-     * The last secret copied taken off (@hostapi.clipboard_secret_off) unless something else was copied since (including
-     * non-text clips such as URI images; when the clipboard cannot be read at all because the app is not in front, it
-     * is taken off all the same: a secret left there is worse).
+     * The last secret copied taken off (@hostapi.clipboard_secret_off) only if the clipboard still holds our exact
+     * secret write (verified by text + per-write ID, never wiping a newer clip). If the app is unfocused or clipboard
+     * read fails transiently (AOSP returns null or throws when backgrounded), retains tracking and retries on next
+     * focus regain (`windowFocused(true)`).
      */
     static void clipboardSecretOff() {
         MainActivity a = activity;
         synchronized (secretLock) {
             String s = secretCopied;
-            secretCopied = null;
-            if (s == null || a == null) return;
+            long expectedId = secretCopiedId;
+            if (s == null || expectedId == 0L || a == null) return;
             ClipboardManager cm = (ClipboardManager) a.getApplicationContext().getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm == null) return;
-            boolean shouldClear = false;
+            ClipData c;
             try {
-                ClipData c = cm.getPrimaryClip();
-                if (c != null && c.getItemCount() > 0) {
-                    CharSequence text = c.getItemAt(0).getText();
-                    shouldClear = text != null && s.equals(text.toString());
-                }
+                c = cm.getPrimaryClip();
             } catch (RuntimeException e) {
-                // not readable now (the app not in front)
-                shouldClear = true;
+                secretClearPending = true;
+                return;
             }
-            if (shouldClear) {
+            if (c == null) {
+                boolean unreadable = (a.getWindow() != null && !a.hasWindowFocus());
+                if (!unreadable) {
+                    try {
+                        unreadable = cm.hasPrimaryClip();
+                    } catch (RuntimeException ignored) {
+                        unreadable = true;
+                    }
+                }
+                if (unreadable) {
+                    secretClearPending = true;
+                    return;
+                }
+                secretCopied = null;
+                secretCopiedId = 0L;
+                secretClearPending = false;
+                return;
+            }
+            boolean ours = false;
+            if (c.getItemCount() > 0) {
+                CharSequence text = c.getItemAt(0).getText();
+                android.os.PersistableBundle extras = c.getDescription() != null ? c.getDescription().getExtras() : null;
+                long gotId = extras != null ? extras.getLong(SECRET_WRITE_ID_EXTRA, 0L) : 0L;
+                ours = text != null && s.equals(text.toString()) && gotId == expectedId;
+            }
+            if (ours) {
                 try {
                     cm.clearPrimaryClip();
                 } catch (RuntimeException e) {
                     log("clipboard: not cleared: " + e);
+                    secretClearPending = true;
+                    return;
                 }
             }
+            secretCopied = null;
+            secretCopiedId = 0L;
+            secretClearPending = false;
         }
     }
 

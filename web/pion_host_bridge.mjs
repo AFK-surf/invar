@@ -100,8 +100,30 @@ export function a11yRoleSpec(role) {
 export function attachHostBridge(rt, perfHooks = {}) {
   const host = () => globalThis.__mbhost;
   let secretCopied = null;
-  let secretWriteSeq = 0;
-  let secretSettledSeq = 0;
+  let secretSeq = 0;
+  let secretClearPending = false;
+  let secretRetryArmed = false;
+  let clipWriteSeq = 0;
+  let clipSettledSeq = 0;
+  const clipInFlight = new Set();
+  const hasNewerClipInFlight = (seq) => {
+    for (const s of clipInFlight) {
+      if (s > seq) return true;
+    }
+    return false;
+  };
+  const armSecretRetryOnFocus = () => {
+    if (secretRetryArmed || typeof window === "undefined" || !window.addEventListener) return;
+    secretRetryArmed = true;
+    window.addEventListener(
+      "focus",
+      () => {
+        secretRetryArmed = false;
+        if (secretClearPending) bridge.mb_web_clipboard_secret_off();
+      },
+      { once: true },
+    );
+  };
   const f64View = (ptr, count) => {
     const mem = rt.getMemory();
     const p = Number(ptr);
@@ -1524,9 +1546,32 @@ export function attachHostBridge(rt, perfHooks = {}) {
     mb_web_clipboard_set(sPtr, sLen) {
       const H = host();
       const s = rt.readUtf8(sPtr, sLen);
-      secretCopied = null;
-      state.lastClipboardText = s;
-      if (H && H.clipboardSet) H.clipboardSet(s);
+      const seq = ++clipWriteSeq;
+      const finish = (ok) => {
+        clipInFlight.delete(seq);
+        if (ok && seq >= clipSettledSeq) {
+          clipSettledSeq = seq;
+          secretCopied = null;
+          secretSeq = 0;
+          secretClearPending = false;
+          state.lastClipboardText = s;
+        }
+      };
+      if (H && H.clipboardSet) {
+        try {
+          const r = H.clipboardSet(s);
+          if (r && typeof r.then === "function") {
+            clipInFlight.add(seq);
+            Promise.resolve(r).then((v) => v !== false, () => false).then(finish);
+          } else {
+            finish(r !== false);
+          }
+        } catch (e) {
+          clipInFlight.delete(seq);
+        }
+      } else {
+        finish(true);
+      }
     },
     // Words put on the clipboard, the browser's answer told to `web_clipboard_set_done(id, ok)` as its write settles
     // (@hostapi.clipboard_set_then). The write starts here, at once, within the press that asked for it (Safari and
@@ -1536,6 +1581,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
     mb_web_clipboard_set_then(sPtr, sLen, id) {
       const H = host();
       const s = rt.readUtf8(sPtr, sLen);
+      const seq = ++clipWriteSeq;
+      clipInFlight.add(seq);
       let p;
       try {
         if (H && H.clipboardSetThen) {
@@ -1549,21 +1596,27 @@ export function attachHostBridge(rt, perfHooks = {}) {
         p = Promise.resolve(false);
       }
       p.then((ok) => !!ok, () => false).then((ok) => {
-        if (ok) {
+        clipInFlight.delete(seq);
+        if (ok && seq >= clipSettledSeq) {
+          clipSettledSeq = seq;
           secretCopied = null;
+          secretSeq = 0;
+          secretClearPending = false;
           state.lastClipboardText = s;
         }
         const exp = rt.getExports();
         if (id > 0 && exp && exp.web_clipboard_set_done) exp.web_clipboard_set_done(id | 0, ok ? 1 : 0);
       });
     },
-    // A secret put on the clipboard (@hostapi.clipboard_set_secret_then): never cached in `state.lastClipboardText`,
-    // kept privately only for `mb_web_clipboard_secret_off` when `clearMs > 0`. Starts synchronously inside the user
-    // gesture like `mb_web_clipboard_set_then`.
+    // A secret put on the clipboard (@hostapi.clipboard_set_secret_then): confirms the browser write itself and never
+    // caches the secret in `state.lastClipboardText`. Timed auto-clear (`clearMs > 0`) is best-effort on Web because
+    // the browser Clipboard API has no OS-enforced expiry or atomic compare-and-clear; `secretCopied` is retained
+    // privately for `mb_web_clipboard_secret_off`. Starts synchronously inside the user gesture.
     mb_web_clipboard_secret_then(sPtr, sLen, clearMs, id) {
       const H = host();
       const s = rt.readUtf8(sPtr, sLen);
-      const seq = ++secretWriteSeq;
+      const seq = ++clipWriteSeq;
+      clipInFlight.add(seq);
       let p;
       try {
         if (H && H.clipboardSetThen) {
@@ -1577,26 +1630,34 @@ export function attachHostBridge(rt, perfHooks = {}) {
         p = Promise.resolve(false);
       }
       p.then((ok) => !!ok, () => false).then((ok) => {
+        clipInFlight.delete(seq);
         if (ok) {
           if (state.lastClipboardText === s) state.lastClipboardText = "";
-          if (seq >= secretSettledSeq) {
-            secretSettledSeq = seq;
+          if (seq >= clipSettledSeq) {
+            clipSettledSeq = seq;
             secretCopied = clearMs > 0 ? s : null;
+            secretSeq = clearMs > 0 ? seq : 0;
+            secretClearPending = false;
           }
         }
         const exp = rt.getExports();
         if (id > 0 && exp && exp.web_clipboard_set_done) exp.web_clipboard_set_done(id | 0, ok ? 1 : 0);
       });
     },
-    // Clears the last timed secret copied via `mb_web_clipboard_secret_then` when the clipboard can be verified to
-    // still hold that exact secret (never blindly overwrites a newer non-matching clipboard value).
+    // Best-effort clear of the last timed secret copied via `mb_web_clipboard_secret_then`: only clears when
+    // `readText()` is available, succeeds, still matches `s`, and no newer page clipboard write has settled or is
+    // currently in-flight since `expectedSeq` (never overwrites a newer write). Transient read/write failures keep
+    // `secretCopied` for retry.
     mb_web_clipboard_secret_off() {
       const H = host();
       const s = secretCopied;
-      secretCopied = null;
-      if (!s) return;
+      const expectedSeq = secretSeq;
+      if (!s || !expectedSeq) return;
       try {
         if (H && H.clipboardSecretOff) {
+          secretCopied = null;
+          secretSeq = 0;
+          secretClearPending = false;
           H.clipboardSecretOff(s);
           return;
         }
@@ -1605,15 +1666,37 @@ export function attachHostBridge(rt, perfHooks = {}) {
         if (!cl || !cl.writeText || !cl.readText) return;
         Promise.resolve(cl.readText()).then(
           (now) => {
+            if (secretSeq !== expectedSeq || clipSettledSeq !== expectedSeq || hasNewerClipInFlight(expectedSeq)) return;
+            secretCopied = null;
+            secretSeq = 0;
+            secretClearPending = false;
             if (now === s) {
               if (state.lastClipboardText === s) state.lastClipboardText = "";
-              return Promise.resolve(cl.writeText("")).catch(() => {});
+              return Promise.resolve(cl.writeText("")).then(
+                () => {},
+                () => {
+                  if (clipSettledSeq === expectedSeq && !hasNewerClipInFlight(expectedSeq)) {
+                    secretCopied = s;
+                    secretSeq = expectedSeq;
+                    secretClearPending = true;
+                    armSecretRetryOnFocus();
+                  }
+                },
+              );
             }
           },
-          () => {},
+          () => {
+            if (secretSeq === expectedSeq && clipSettledSeq === expectedSeq && !hasNewerClipInFlight(expectedSeq)) {
+              secretClearPending = true;
+              armSecretRetryOnFocus();
+            }
+          },
         );
       } catch (e) {
-        // best-effort clear
+        if (secretSeq === expectedSeq && clipSettledSeq === expectedSeq && !hasNewerClipInFlight(expectedSeq)) {
+          secretClearPending = true;
+          armSecretRetryOnFocus();
+        }
       }
     },
     mb_web_clipboard_set_html_then(textPtr, textLen, htmlPtr, htmlLen, id) {
@@ -1622,6 +1705,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const html = rt.readUtf8(htmlPtr, htmlLen);
       const hasText = text.length > 0;
       const hasHtml = html.length > 0;
+      const seq = ++clipWriteSeq;
+      clipInFlight.add(seq);
       let p;
       try {
         if (!hasText && !hasHtml) {
@@ -1647,8 +1732,14 @@ export function attachHostBridge(rt, perfHooks = {}) {
         p = Promise.resolve(false);
       }
       p.then((ok) => !!ok, () => false).then((ok) => {
-        if (ok) secretCopied = null;
-        if (ok && hasText) state.lastClipboardText = text;
+        clipInFlight.delete(seq);
+        if (ok && seq >= clipSettledSeq) {
+          clipSettledSeq = seq;
+          secretCopied = null;
+          secretSeq = 0;
+          secretClearPending = false;
+          if (hasText) state.lastClipboardText = text;
+        }
         if ((id | 0) !== 0) {
           const exp = rt.getExports();
           if (exp && exp.web_clipboard_set_done) exp.web_clipboard_set_done(id | 0, ok ? 1 : 0);

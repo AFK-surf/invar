@@ -788,9 +788,11 @@ pub fn Host::clipboard_set_then(self : Host, s : String, done : (Bool) -> Unit) 
 }
 
 ///|
-/// A secret put on the clipboard (as clipboard_set_secret), `done` told once whether the host put it there: only
-/// reports true when an explicit confirming hook (`clipboard_set_secret_then`) confirms the write; hosts without
-/// confirmation (including `Host::noop()`) report false without modifying the clipboard.
+/// A secret put on the clipboard (as clipboard_set_secret), `done` told once whether the host accepted the write:
+/// only reports true when an explicit confirming hook (`clipboard_set_secret_then`) confirms the write; hosts without
+/// confirmation (including `Host::noop()`) report false without modifying the clipboard. On hosts whose clipboard API
+/// lacks OS-enforced expiry or atomic compare-and-clear (Web), `done(true)` confirms the write itself while timed
+/// auto-clear (`clear_ms > 0`) is best-effort via `clipboard_secret_off`.
 pub fn Host::clipboard_set_secret_then(self : Host, s : String, clear_ms : Double, done : (Bool) -> Unit) -> Unit {
   match self.clipboard_set_secret_then {
     Some(f) => f(s, clear_ms, done)
@@ -1646,10 +1648,12 @@ pub fn clipboard_set_secret(s : String, clear_ms~ : Double) -> Unit {
 }
 
 ///|
-/// A secret put on the system's clipboard as `clipboard_set_secret`, `done` told once whether the system took it
-/// (false where refused, no clipboard service/pasteboard, or page not allowed to write it). An app built on ui takes
-/// it through `ui::clipboard_secret_then`, which arms auto-clear only on success and hands the answer on as a frame
-/// of the asking window begins.
+/// A secret put on the system's clipboard as `clipboard_set_secret`, `done` told once whether the system accepted the
+/// write (false where refused, no clipboard service/pasteboard, or page not allowed to write it). Timed auto-clear
+/// (`clear_ms > 0`) is OS-enforced on iOS, verified by per-write identity on native hosts, and best-effort on Web
+/// (requires `navigator.clipboard.readText` permission; never overwrites a newer clipboard value). An app built on ui
+/// takes it through `ui::clipboard_secret_then`, which arms auto-clear only on success and hands the answer on as a
+/// frame of the asking window begins.
 pub fn clipboard_set_secret_then(s : String, clear_ms~ : Double, done : (Bool) -> Unit) -> Unit {
   current.v.clipboard_set_secret_then(s, clear_ms, done)
 }

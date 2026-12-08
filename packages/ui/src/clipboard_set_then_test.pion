@@ -304,4 +304,63 @@ test "clipboard_secret_then: out-of-order settlement, in-flight guard, legacy re
   t5.frame(ms=432_001_000.0)
   debug_assert(t5.clipboard() == "", "30-day secret must clear after day 30")
   t5.dispose()
+
+  // 6. Earlier unsettled write A must NOT block newer confirmed B(100ms) from auto-clearing at 100ms,
+  //    and stale A settling after B already cleared must not re-arm or hijack state.
+  let t6 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("e"), look=view::words_plain)
+  })
+  let held6 : Array[(Bool) -> Unit] = []
+  let cleared6 : Array[Bool] = []
+  let h6 = hostapi::host()
+  h6.clipboard_set_secret_then = Some(fn(_s : String, _ms : Double, done : (Bool) -> Unit) { held6.push(done) })
+  h6.clipboard_secret_off = fn() { cleared6.push(true) }
+  clipboard_secret_then("A-stalled", clear_ms=500.0, fn(_) { () })
+  clipboard_secret_then("B-fast", clear_ms=100.0, fn(_) { () })
+  (held6[1])(true)
+  t6.frame(ms=16.0)
+  t6.frame(ms=150.0)
+  debug_assert(cleared6.length() == 1, "stalled earlier A must not block newer B(100ms) from clearing")
+  (held6[0])(true)
+  t6.frame(ms=600.0)
+  debug_assert(cleared6.length() == 1, "stale A settling after B already cleared must not arm a second clear")
+  t6.dispose()
+
+  // 7. Root view replaced (set_view_app) BEFORE host callback arrives: new view is immediately at_rest.
+  let t7 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("v1"), look=view::words_plain)
+  })
+  let held7 : Array[(Bool) -> Unit] = []
+  let h7 = hostapi::host()
+  h7.clipboard_set_secret_then = Some(fn(_s : String, _ms : Double, done : (Bool) -> Unit) { held7.push(done) })
+  clipboard_secret_then("unsettled", clear_ms=100.0, fn(_) { () })
+  t7.frame(ms=16.0)
+  debug_assert(!t7.at_rest(), "off rest while write is pending")
+  set_view_app(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("v2"), look=view::words_plain)
+  })
+  t7.frame(ms=16.0)
+  debug_assert(t7.at_rest(), "new view must be at_rest immediately after set_view_app even before stale host callback")
+  (held7[0])(true)
+  t7.frame(ms=16.0)
+  debug_assert(t7.at_rest(), "stale host callback after set_view_app must not break rest state")
+  t7.dispose()
+
+  // 8. Switching host via hostapi::set_host(hostB) after writing on hostA must send expiry off to hostA, never hostB.
+  let t8 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("h"), look=view::words_plain)
+  })
+  let cleared_a : Array[Bool] = []
+  let cleared_b : Array[Bool] = []
+  let host_a = hostapi::host()
+  host_a.clipboard_set_secret_then = Some(fn(_s : String, _ms : Double, done : (Bool) -> Unit) { done(true) })
+  host_a.clipboard_secret_off = fn() { cleared_a.push(true) }
+  clipboard_secret_then("on-host-a", clear_ms=100.0, fn(_) { () })
+  let host_b = hostapi::Host::noop()
+  host_b.clipboard_secret_off = fn() { cleared_b.push(true) }
+  hostapi::set_host(host_b)
+  t8.frame(ms=200.0)
+  debug_assert(cleared_a.length() == 1 && cleared_b.length() == 0, "expiry must clear writing host A, never switched host B")
+  hostapi::set_host(host_a)
+  t8.dispose()
 }

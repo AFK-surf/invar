@@ -4591,7 +4591,10 @@ static NSInteger secret_count = -1;
 
 // A secret on the clipboard (@hostapi.clipboard_set_secret / clipboard_set_secret_then): atomically publishes both
 // plain text and org.nspasteboard.ConcealedType on one NSPasteboardItem so plaintext is never published without its
-// concealed marker. 1 taken, 0 not.
+// concealed marker. Captures the ownership changeCount returned directly by [pb clearContents] (which AppKit keeps
+// across [pb writeObjects:]) so an interleaved writer cannot be adopted as our secret_count. Note that AppKit
+// requires clearContents before writeObjects: (item preparation failures preserve prior content; a writeObjects:
+// failure leaves the pasteboard cleared and returns 0). 1 taken, 0 not.
 int32_t mb_host_clipboard_secret_result(moonbit_string_t s, double clear_ms) {
   NSString *ns = mb_ns_from_string(s);
   NSPasteboard *pb = [NSPasteboard generalPasteboard];
@@ -4601,12 +4604,12 @@ int32_t mb_host_clipboard_secret_result(moonbit_string_t s, double clear_ms) {
       ![item setString:@"" forType:@"org.nspasteboard.ConcealedType"]) {
     return 0;
   }
-  [pb clearContents];
+  NSInteger expected = [pb clearContents];
   if (![pb writeObjects:@[ item ]]) {
     secret_count = -1;
     return 0;
   }
-  secret_count = clear_ms > 0 ? pb.changeCount : -1;
+  secret_count = clear_ms > 0 ? expected : -1;
   return 1;
 }
 

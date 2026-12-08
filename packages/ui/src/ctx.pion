@@ -2622,17 +2622,56 @@ pub fn clipboard_secret(s : String, clear_ms~ : Double) -> Unit {
   secret_put(s, clear_ms)
 }
 
-fn secret_try_clear_expired() -> Unit {
-  if secret_active_expired.v && secret_in_flight.v == 0 && secret_active_seq.v > 0 {
-    secret_active_expired.v = false
-    secret_active_seq.v = 0
-    h_clipboard_secret_off()
+fn secret_slot_for(h : hostapi::Host) -> SecretHostSlot {
+  for slot in secret_host_slots {
+    if physical_equal(slot.host, h) {
+      return slot
+    }
+  }
+  let slot = SecretHostSlot::{
+    host: h,
+    highest_confirmed_seq: 0,
+    active_seq: 0,
+    active_expired: false,
+    in_flight_seqs: [],
+  }
+  secret_host_slots.push(slot)
+  slot
+}
+
+fn secret_has_newer_in_flight(slot : SecretHostSlot, seq : Int) -> Bool {
+  for s in slot.in_flight_seqs {
+    if s > seq {
+      return true
+    }
+  }
+  false
+}
+
+fn secret_remove_in_flight(slot : SecretHostSlot, seq : Int) -> Unit {
+  let mut i = 0
+  while i < slot.in_flight_seqs.length() {
+    if slot.in_flight_seqs[i] == seq {
+      let last = slot.in_flight_seqs.length() - 1
+      slot.in_flight_seqs[i] = slot.in_flight_seqs[last]
+      let _ = slot.in_flight_seqs.pop()
+      return
+    }
+    i += 1
   }
 }
 
-/// Schedules auto-clear for secret write `seq` in <= 2e9 ms chunks so durations > 24.85 days (32-bit Int limit)
-/// never overflow or fire early.
-fn schedule_secret_clear(seq : Int, remaining_ms : Double) -> Unit {
+fn secret_try_clear_expired(slot : SecretHostSlot) -> Unit {
+  if slot.active_expired && slot.active_seq > 0 && !secret_has_newer_in_flight(slot, slot.active_seq) {
+    slot.active_expired = false
+    slot.active_seq = 0
+    (slot.host.clipboard_secret_off)()
+  }
+}
+
+/// Schedules auto-clear for secret write `seq` on `slot`'s writing host in <= 2e9 ms chunks so durations > 24.85 days
+/// (32-bit Int limit) never overflow or fire early.
+fn schedule_secret_clear(slot : SecretHostSlot, host_ep : Int, seq : Int, remaining_ms : Double) -> Unit {
   let max_step = 2_000_000_000.0
   let step = if remaining_ms > max_step { max_step } else { remaining_ms }
   let rest = remaining_ms - step
@@ -2641,19 +2680,19 @@ fn schedule_secret_clear(seq : Int, remaining_ms : Double) -> Unit {
   fx.v.after(
     delay,
     fn() {
-      if secret_active_seq.v != seq {
+      if secret_host_epoch.v != host_ep || slot.active_seq != seq {
         return
       }
       if rest > 0.0 {
-        schedule_secret_clear(seq, rest)
-      } else if secret_in_flight.v > 0 {
-        // A newer secret write is in-flight: defer clearing until it settles so we never wipe a newer secret
-        // before its callback lands, yet still clear this secret if the newer write is refused.
-        secret_active_expired.v = true
+        schedule_secret_clear(slot, host_ep, seq, rest)
+      } else if secret_has_newer_in_flight(slot, seq) {
+        // A strictly newer secret write on this host is in-flight: defer clearing until it settles so we never wipe a
+        // newer secret before its callback lands, yet still clear this secret if the newer write is refused.
+        slot.active_expired = true
       } else {
-        secret_active_seq.v = 0
-        secret_active_expired.v = false
-        h_clipboard_secret_off()
+        slot.active_seq = 0
+        slot.active_expired = false
+        (slot.host.clipboard_secret_off)()
       }
     },
     later=true,
@@ -2661,37 +2700,41 @@ fn schedule_secret_clear(seq : Int, remaining_ms : Double) -> Unit {
   )
 }
 
-fn secret_finish_write(seq : Int, clear_ms : Double, ok : Bool) -> Unit {
-  if secret_in_flight.v > 0 {
-    secret_in_flight.v -= 1
-  }
-  if ok && seq >= secret_active_seq.v {
-    secret_active_seq.v = seq
-    secret_active_expired.v = false
+fn secret_finish_write(slot : SecretHostSlot, host_ep : Int, seq : Int, clear_ms : Double, ok : Bool) -> Unit {
+  secret_remove_in_flight(slot, seq)
+  if ok && seq >= slot.highest_confirmed_seq {
+    slot.highest_confirmed_seq = seq
+    slot.active_seq = seq
+    slot.active_expired = false
     secret_copies.v = seq
     if clear_ms > 0.0 {
-      schedule_secret_clear(seq, clear_ms)
+      schedule_secret_clear(slot, host_ep, seq, clear_ms)
     }
   }
-  secret_try_clear_expired()
+  secret_try_clear_expired(slot)
 }
 
 ///|
-/// A secret put on the system's clipboard (as `clipboard_secret`), `done` told once whether the system took it
-/// (@hostapi.clipboard_set_secret_then). Call-order sequence numbers ensure out-of-order async settlements, refused
-/// writes, and root-view replacements (`set_view_app` on the same host) never lose an active auto-clear obligation or
-/// wipe a newer in-flight secret. `done` is told on the asking window's next frame (same frame-boundary and
-/// window-lifetime rules as `clipboard_set_then`).
+/// A secret put on the system's clipboard (as `clipboard_secret`), `done` told once whether the host accepted the
+/// write (@hostapi.clipboard_set_secret_then). Per-host call-order sequence numbers ensure out-of-order async
+/// settlements, earlier stalled writes, refused writes, root-view replacements (`set_view_app`), and `set_host`
+/// switches never lose an active auto-clear obligation, wipe a newer secret, or clear the wrong host. Timed auto-clear
+/// (`clear_ms > 0`) is enforced by the OS on iOS, by per-write identity checks on macOS/Windows/Linux/Android, and is
+/// best-effort on Web (browser Clipboard API has no OS-enforced expiry or atomic compare-and-clear; clearing runs only
+/// when `readText` is available and permitted). `done` is told on the asking window's next frame (same frame-boundary
+/// and window-lifetime rules as `clipboard_set_then`).
 pub fn clipboard_secret_then(s : String, clear_ms~ : Double, done : (Bool) -> Unit) -> Unit {
   let host_ep = secret_host_epoch.v
+  let writing_host = hostapi::host()
+  let slot = secret_slot_for(writing_host)
   secret_next_seq.v += 1
   let seq = secret_next_seq.v
-  secret_in_flight.v += 1
+  slot.in_flight_seqs.push(seq)
   clipboard_write_then(
     fn(cb) {
-      hostapi::clipboard_set_secret_then(s, clear_ms=clear_ms, fn(ok : Bool) {
+      writing_host.clipboard_set_secret_then(s, clear_ms, fn(ok : Bool) {
         if secret_host_epoch.v == host_ep {
-          secret_finish_write(seq, clear_ms, ok)
+          secret_finish_write(slot, host_ep, seq, clear_ms, ok)
         }
         cb(ok)
       })
@@ -2705,19 +2748,21 @@ pub fn clipboard_secret_then(s : String, clear_ms~ : Double, done : (Bool) -> Un
 /// confirming hook when present so a refused write never cancels an earlier active auto-clear timer.
 fn secret_put(s : String, clear_ms : Double) -> Unit {
   let host_ep = secret_host_epoch.v
+  let writing_host = hostapi::host()
+  let slot = secret_slot_for(writing_host)
   secret_next_seq.v += 1
   let seq = secret_next_seq.v
-  secret_in_flight.v += 1
-  match hostapi::host().clipboard_set_secret_then {
+  slot.in_flight_seqs.push(seq)
+  match writing_host.clipboard_set_secret_then {
     Some(f) => f(s, clear_ms, fn(ok : Bool) {
       if secret_host_epoch.v == host_ep {
-        secret_finish_write(seq, clear_ms, ok)
+        secret_finish_write(slot, host_ep, seq, clear_ms, ok)
       }
     })
     Option::None => {
-      h_clipboard_secret(s, clear_ms)
+      (writing_host.clipboard_set_secret)(s, clear_ms)
       if secret_host_epoch.v == host_ep {
-        secret_finish_write(seq, clear_ms, true)
+        secret_finish_write(slot, host_ep, seq, clear_ms, true)
       }
     }
   }
