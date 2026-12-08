@@ -476,29 +476,54 @@ function buildHtmlPage(programs) {
         drawChecks.push({ name: 'draw:FS(ONE_KIND=13)', ok, center: blueCenter, redCenter, glErrors: errs });
       }
 
-      // 4b. Bit-exact parity: FS(ONE_KIND=18) regular single liquid == FS(ONE_KIND=13),
-      //     and FS(ONE_KIND=19) clear/droplet single liquid == FS(ONE_KIND=13)
+      // 4b. Bit-exact 64x64 patterned-backdrop parity:
+      //     FS(ONE_KIND=18) regular single liquid == FS(ONE_KIND=13) across light/transitional/dark-adaptive/overlay/tinted+spot
+      //     FS(ONE_KIND=19) clear/droplet single liquid == FS(ONE_KIND=13) across slider-droplet/tab-dispersion/clear-veil
       {
-        const renderLiquid = (progName, inst, bdTex) => {
+        const PW = 64, PH = 64;
+        const patData = new Uint8Array(PW * PH * 4);
+        for (let y = 0; y < PH; y++) {
+          for (let x = 0; x < PW; x++) {
+            const idx = (y * PW + x) * 4;
+            const stripe = (((x >> 2) + (y >> 2)) & 1) ? 220 : 40;
+            patData[idx] = Math.round((x / (PW - 1)) * 255);
+            patData[idx + 1] = Math.round((y / (PH - 1)) * 255);
+            patData[idx + 2] = stripe;
+            patData[idx + 3] = 255;
+          }
+        }
+        const bdPatTex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, bdPatTex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, PW, PH, 0, gl.RGBA, gl.UNSIGNED_BYTE, patData);
+
+        canvas.width = PW;
+        canvas.height = PH;
+        gl.viewport(0, 0, PW, PH);
+
+        const renderLiquid = (progName, inst) => {
           const p = linkProg(progName);
           gl.useProgram(p);
           const loc = (n) => gl.getUniformLocation(p, n);
-          gl.uniform2f(loc('u_vp'), W, H);
+          gl.uniform2f(loc('u_vp'), PW, PH);
           gl.uniform2f(loc('u_origin'), 0, 0);
           gl.uniform1f(loc('u_scale'), 1.0);
-          gl.uniform1f(loc('u_top'), H);
+          gl.uniform1f(loc('u_top'), PH);
           if (loc('u_atlas')) gl.uniform1i(loc('u_atlas'), 0);
           if (loc('u_bd')) gl.uniform1i(loc('u_bd'), 2);
           if (loc('u_ad')) gl.uniform1i(loc('u_ad'), 4);
           gl.activeTexture(gl.TEXTURE0);
           gl.bindTexture(gl.TEXTURE_2D, whiteTex);
           gl.activeTexture(gl.TEXTURE2);
-          gl.bindTexture(gl.TEXTURE_2D, bdTex);
+          gl.bindTexture(gl.TEXTURE_2D, bdPatTex);
           gl.activeTexture(gl.TEXTURE4);
           gl.bindTexture(gl.TEXTURE_2D, whiteTex);
-          if (loc('u_map')) gl.uniform4f(loc('u_map'), 1.0 / W, -1.0 / H, 0.0, 1.0);
+          if (loc('u_map')) gl.uniform4f(loc('u_map'), 1.0 / PW, -1.0 / PH, 0.0, 1.0);
           if (loc('u_uvc')) gl.uniform4f(loc('u_uvc'), 0.0, 0.0, 1.0, 1.0);
-          if (loc('u_gb')) gl.uniform4f(loc('u_gb'), 0.0, 0.0, W, H);
+          if (loc('u_gb')) gl.uniform4f(loc('u_gb'), 0.0, 0.0, PW, PH);
           if (loc('u_n')) gl.uniform1i(loc('u_n'), 0);
           if (loc('u_glight')) gl.uniform2f(loc('u_glight'), 0.7071, 0.7071);
           if (loc('u_ad_n')) gl.uniform1i(loc('u_ad_n'), 0);
@@ -506,8 +531,8 @@ function buildHtmlPage(programs) {
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
-          const buf = new Uint8Array(W * H * 4);
-          gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+          const buf = new Uint8Array(PW * PH * 4);
+          gl.readPixels(0, 0, PW, PH, gl.RGBA, gl.UNSIGNED_BYTE, buf);
           return buf;
         };
         const maxByteDiff = (a, b) => {
@@ -515,45 +540,55 @@ function buildHtmlPage(programs) {
           for (let i = 0; i < a.length; i++) m = Math.max(m, Math.abs(a[i] - b[i]));
           return m;
         };
-        // Regular single liquid (light + dark adaptive)
-        const regLight = new Float32Array(INST);
-        regLight.set([2, 2, 12, 12], 0);
-        regLight.set([4.0, 6.0, 1.3, 2.0], 4);
-        regLight.set([1.0, 1.0, 1.0, 0.30], 8);
-        regLight.set([0.55, 4.0, 0.0, 1.0], 12);
-        regLight.set([0, 0, W, H], 16);
-        regLight.set([-1.0, 4.0, 0.15, 0.0], 20);
-        const regDarkAd = new Float32Array(regLight);
-        regDarkAd.set([0.08, 0.08, 0.09, 0.50], 8);
-        regDarkAd[14] = -1.0;
-        const dReg = Math.max(
-          maxByteDiff(renderLiquid('FS(ONE_KIND=18)', regLight, bdBlueTex), renderLiquid('FS(ONE_KIND=13)', regLight, bdBlueTex)),
-          maxByteDiff(renderLiquid('FS(ONE_KIND=18)', regDarkAd, bdRedTex), renderLiquid('FS(ONE_KIND=13)', regDarkAd, bdRedTex)),
-        );
+        const mkLiq = (fn) => {
+          const inst = new Float32Array(INST);
+          inst.set([4, 4, 56, 56], 0);
+          inst.set([16.0, 6.0, 1.3, 6.0], 4);
+          inst.set([1.0, 1.0, 1.0, 0.40], 8);
+          inst.set([0.55, 8.0, 0.0, 1.0], 12);
+          inst.set([0, 0, PW, PH], 16);
+          inst.set([-1.0, 8.0, 0.15, 0.0], 20);
+          inst.set([16.0, 16.0, 16.0, 16.0], 36);
+          fn(inst);
+          return inst;
+        };
+
+        // 5 Regular single liquid cases (light, transitional 0<regMix<1, dark adaptive, 0xCC overlay, tinted+spot)
+        const regCases = [
+          mkLiq((i) => { i[11] = 0.30; }),
+          mkLiq((i) => { i[11] = 0.15; }),
+          mkLiq((i) => { i.set([0.08, 0.08, 0.09, 0.50], 8); i[14] = -1.0; }),
+          mkLiq((i) => { i.set([0.96, 0.96, 0.98, 0.80], 8); }),
+          mkLiq((i) => { i.set([0.10, 0.48, 0.95, 0.55], 8); i[14] = 1.0 + 256.0 * 4096.0 + 256.0; }),
+        ];
+        let dReg = 0;
+        for (const inst of regCases) {
+          dReg = Math.max(dReg, maxByteDiff(renderLiquid('FS(ONE_KIND=18)', inst), renderLiquid('FS(ONE_KIND=13)', inst)));
+        }
         const regErrs = drainErr();
         const regOk = regErrs.length === 0 && dReg === 0;
         if (regOk) drawPassed++;
-        drawChecks.push({ name: 'draw:FS(ONE_KIND=18)==FS(13)', ok: regOk, maxDiff: dReg, glErrors: regErrs });
+        drawChecks.push({ name: 'draw:FS(ONE_KIND=18)==FS(13)', ok: regOk, maxDiff: dReg, cases: regCases.length, glErrors: regErrs });
 
-        // Clear / droplet single liquid (pure droplet role 1 + clear veil 0.102)
-        const clrDrop = new Float32Array(INST);
-        clrDrop.set([2, 2, 12, 12], 0);
-        clrDrop.set([4.0, 6.0, 1.0, -16.0], 4);
-        clrDrop.set([1.0, 1.0, 1.0, 0.0], 8);
-        clrDrop.set([0.85, 6.0, 0.0, 1.0], 12);
-        clrDrop.set([0, 0, W, H], 16);
-        clrDrop.set([-1.0, 6.0, 0.06, 0.0], 20);
-        const clrVeil = new Float32Array(clrDrop);
-        clrVeil[7] = 0.0;
-        clrVeil[11] = 0.102;
-        const dClr = Math.max(
-          maxByteDiff(renderLiquid('FS(ONE_KIND=19)', clrDrop, bdBlueTex), renderLiquid('FS(ONE_KIND=13)', clrDrop, bdBlueTex)),
-          maxByteDiff(renderLiquid('FS(ONE_KIND=19)', clrVeil, bdRedTex), renderLiquid('FS(ONE_KIND=13)', clrVeil, bdRedTex)),
-        );
+        // 3 Clear/droplet single liquid cases (slider role 1, lifted tab wide dispersion role 4, clear veil 0.102)
+        const clrCases = [
+          mkLiq((i) => { i[7] = -16.0; i.set([1, 1, 1, 0.0], 8); i[12] = 0.85; i[13] = 8.0; i[21] = 9.0; i[22] = 0.06; }),
+          mkLiq((i) => { i[7] = -64.16; i.set([1, 1, 1, 0.0], 8); i[12] = 1.0; i[13] = 8.0; i[21] = 9.0; i[22] = 0.16; }),
+          mkLiq((i) => { i[7] = 0.0; i.set([1, 1, 1, 0.102], 8); i[12] = 0.70; i[13] = 8.0; i[21] = 6.0; i[22] = 0.0; }),
+        ];
+        let dClr = 0;
+        for (const inst of clrCases) {
+          dClr = Math.max(dClr, maxByteDiff(renderLiquid('FS(ONE_KIND=19)', inst), renderLiquid('FS(ONE_KIND=13)', inst)));
+        }
         const clrErrs = drainErr();
         const clrOk = clrErrs.length === 0 && dClr === 0;
         if (clrOk) drawPassed++;
-        drawChecks.push({ name: 'draw:FS(ONE_KIND=19)==FS(13)', ok: clrOk, maxDiff: dClr, glErrors: clrErrs });
+        drawChecks.push({ name: 'draw:FS(ONE_KIND=19)==FS(13)', ok: clrOk, maxDiff: dClr, cases: clrCases.length, glErrors: clrErrs });
+
+        gl.deleteTexture(bdPatTex);
+        canvas.width = W;
+        canvas.height = H;
+        gl.viewport(0, 0, W, H);
       }
 
       // 5. Atlas pages: an 8-texel two-page array (page 0 red, page 1 blue); a colour glyph (kind 3) whose v is 0 is
@@ -2645,13 +2680,66 @@ function buildHtmlPage(programs) {
             glErrors: errs,
           });
         }
+        // Check 7: real web/host.js bubble-tail liquid glass routing (slot 23 = -1 / -2 -> ONE_KIND=13, never 18/19).
+        {
+          const BW = 96, BH = 64;
+          const drawBubble = (lid, padW, alpha) => {
+            const buf = new Float64Array(2 * INST);
+            // Solid dark background
+            buf[0] = 0; buf[1] = 0; buf[2] = BW; buf[3] = BH; buf[5] = 0;
+            buf[8] = 16 / 255; buf[9] = 20 / 255; buf[10] = 28 / 255; buf[11] = 1.0;
+            buf[18] = BW; buf[19] = BH;
+            // Liquid bubble at x=12, y=12, w=52, h=36 (right tail protrudes to x~67, y~47; left tail to x~9, y~47)
+            const o = INST;
+            buf[o + 0] = 12; buf[o + 1] = 12; buf[o + 2] = 52; buf[o + 3] = 36;
+            buf[o + 4] = 14; buf[o + 5] = 6; buf[o + 6] = 1.2; buf[o + 7] = 4.0;
+            buf[o + 8] = 1.0; buf[o + 9] = 1.0; buf[o + 10] = 1.0; buf[o + 11] = alpha;
+            buf[o + 12] = 0.6; buf[o + 13] = 6.0; buf[o + 14] = 0.0; buf[o + 15] = 1.0;
+            buf[o + 18] = BW; buf[o + 19] = BH;
+            buf[o + 20] = -1; buf[o + 21] = 4.0; buf[o + 22] = 0.0; buf[o + 23] = padW;
+            buf[o + 36] = 14; buf[o + 37] = 14; buf[o + 38] = 14; buf[o + 39] = 14;
+            const rOk = H.layerRender(lid, BW, BH, 1.0, buf, 2);
+            const rgba = new Uint8Array(BW * BH * 4);
+            H.layerReadRgba(lid, rgba);
+            H.layerDestroy(lid);
+            return { rOk, rgba };
+          };
+          const noTail = drawBubble(8, 0.0, 0.50);
+          const regRightTail = drawBubble(9, -1.0, 0.50);
+          const clrRightTail = drawBubble(10, -1.0, 0.102);
+          const regLeftTail = drawBubble(11, -2.0, 0.50);
+          const bgRight = pxAt(noTail.rgba, BW, 66, 47);
+          const tailRegR = pxAt(regRightTail.rgba, BW, 66, 47);
+          const tailClrR = pxAt(clrRightTail.rgba, BW, 66, 47);
+          const bgLeft = pxAt(noTail.rgba, BW, 9, 47);
+          const tailRegL = pxAt(regLeftTail.rgba, BW, 9, 47);
+          const errs = drainHostErr();
+          const ok = noTail.rOk === 1 && regRightTail.rOk === 1 && clrRightTail.rOk === 1 && regLeftTail.rOk === 1 &&
+            errs.length === 0 &&
+            nearRgba(bgRight, [16, 20, 28, 255], 4) &&
+            nearRgba(bgLeft, [16, 20, 28, 255], 4) &&
+            tailRegR[0] > bgRight[0] + 60 &&
+            tailClrR[0] > bgRight[0] + 20 &&
+            tailRegL[0] > bgLeft[0] + 60;
+          if (ok) hostPassed++;
+          hostChecks.push({
+            name: 'host:liquid_bubble_tail_routing',
+            ok,
+            bgRight,
+            tailRegR,
+            tailClrR,
+            bgLeft,
+            tailRegL,
+            glErrors: errs,
+          });
+        }
       }
     } catch (err) {
       hostChecks.push({ name: 'host:exception', ok: false, error: String(err && err.stack || err) });
     }
 
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 6,
+      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 7,
       passed,
       total: programs.length,
       drawPassed,

@@ -3542,13 +3542,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const hasOwnProg = (kind) => kind >= 0 && kind <= 11;
   const isLiquidSpecKind = (kind) => kind === MB_KIND_LIQUID_SINGLE || kind === MB_KIND_LIQUID_REG || kind === MB_KIND_LIQUID_CLEAR;
   // Specialize liquid glass (kind 6) into small, feature-pruned programs with a float32 safety band around col.a=0.105:
-  //   6  : merged liquid group
+  //   6  : merged liquid group (a_pad.w = f32[o + 23] > 0)
+  //   13 : bubble-tail single liquid glass (a_pad.w = f32[o + 23] < -0.5) or boundary sliver [0.104..0.106]
   //   18 : regular single liquid glass (col.a > 0.106, no bubble tail -> no droplet, no clear branch, no Bezier tail)
   //   19 : clear / droplet single liquid glass (col.a <= 0.104, no bubble tail -> no regular glass, no Bezier tail)
-  //   13 : bubble-tail single liquid glass (pad_w < -0.5) or boundary sliver [0.104..0.106]
   function liquidKindFor(o) {
-    if (f32[o + 23] > 0) return 6;
-    if (f32[o + 47] < -0.5) return MB_KIND_LIQUID_SINGLE;
+    const padW = f32[o + 23];
+    if (padW > 0) return 6;
+    if (padW < -0.5) return MB_KIND_LIQUID_SINGLE;
     const a = f32[o + 11];
     if (a > 0.106) return MB_KIND_LIQUID_REG;
     if (a <= 0.104) return MB_KIND_LIQUID_CLEAR;
@@ -3583,6 +3584,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const PREWARM_POLL_BACKOFF_AT = 20;
   const PREWARM_MAX_POLLS = 100;
   const SHADER_WAIT_MAX_MS = 20000;
+  const SHADER_WAIT_FENCE_MAX_MS = 5000;
   const ALL_OWN_KINDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, MB_KIND_LIQUID_SINGLE, MB_KIND_LIQUID_REG, MB_KIND_LIQUID_CLEAR];
   const FS_BODY = FS.slice('#version 300 es\n'.length);
   const PFS_BODY = PFS.slice('#version 300 es\n'.length);
@@ -3991,14 +3993,18 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
   }
 
-  // Parallel off-thread compilation (async frame wait and paced idle prewarm) is used whenever the driver supports
-  // either KHR_parallel_shader_compile or core WebGL2 fenceSync, and never in deterministic test/screenshot modes.
+  // Speculative idle prewarm requires genuine driver parallel compilation (KHR_parallel_shader_compile) so browsers
+  // without it (Safari/WebKit, Firefox, software SwiftShader) never queue unused shaders ahead of interactive frames.
+  // Frame-needed async deferral (canAsyncShaders) also uses core WebGL2 fenceSync when KHR_parallel_shader_compile
+  // is absent, avoiding synchronous main-thread stalls for shaders the frame must already compile.
   function canPrewarm() {
-    return !!((hasParallelExt() || hasFenceSync()) &&
+    return !!(hasParallelExt() &&
       shotAt < 0 && !globalThis.__mbrender && !(typeof navigator !== 'undefined' && navigator.webdriver));
   }
   function canAsyncShaders() {
-    return canPrewarm() && !rendering && refFrameName === null;
+    return !!((hasParallelExt() || hasFenceSync()) &&
+      shotAt < 0 && !globalThis.__mbrender && !(typeof navigator !== 'undefined' && navigator.webdriver) &&
+      !rendering && refFrameName === null);
   }
 
   function scheduleShaderWait(wid, gen) {
@@ -4070,13 +4076,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         }
         if (!done) {
           if (++prewarmPolls >= PREWARM_MAX_POLLS) {
-            if (pend.fence && pend.fence.sync && typeof gl.deleteSync === 'function') {
-              try { gl.deleteSync(pend.fence.sync); } catch (e) { /* context gone */ }
-              const fi = pendingFences.indexOf(pend.fence);
-              if (fi >= 0) pendingFences.splice(fi, 1);
-              pend.fence.sync = null;
-              pend.fence.signaled = true;
-            }
             prewarmInFlight = null;
             prewarmPolls = 0;
             if (prewarmCursor < PREWARM_PLAN.length) {
@@ -4116,7 +4115,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (progs[item.idx] || pendingProgs[item.idx]) continue;
         const pend = startProg(item.idx);
         pendingProgs[item.idx] = pend;
-        attachFence([pend]);
         prewarmInFlight = { type: 'kind', idx: item.idx, pend };
         prewarmPolls = 0;
         armPrewarmStep(wid, gen, PREWARM_POLL_MS);
@@ -4125,7 +4123,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (postProgs[item.mode] || pendingPostProgs[item.mode]) continue;
         const pend = startPostMode(item.mode);
         pendingPostProgs[item.mode] = pend;
-        attachFence([pend]);
         prewarmInFlight = { type: 'post', mode: item.mode, pend };
         prewarmPolls = 0;
         armPrewarmStep(wid, gen, PREWARM_POLL_MS);
@@ -7320,7 +7317,8 @@ void main() {
             shaderWaitStart = now;
             shaderWaitReadyCount = readyCount;
           }
-          const timedOut = shaderWaitStart > 0 && now > shaderWaitStart && (now - shaderWaitStart >= SHADER_WAIT_MAX_MS);
+          const waitLimit = hasParallelExt() ? SHADER_WAIT_MAX_MS : SHADER_WAIT_FENCE_MAX_MS;
+          const timedOut = shaderWaitStart > 0 && now > shaderWaitStart && (now - shaderWaitStart >= waitLimit);
           if (!timedOut) {
             shaderDeferred = true;
             dirtyWhole = true;

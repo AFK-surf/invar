@@ -511,7 +511,7 @@ test('non-blocking async shader compile defers Frame 1 via COMPLETION_STATUS_KHR
   assert.equal(bSlow.H.isShaderWaiting(), false, '20s stall safety deadline forces draw instead of hanging forever');
 });
 
-test('WebGL2 fenceSync fallback defers Frame 1 and paces prewarm without KHR_parallel_shader_compile (Safari/Firefox/SwiftShader)', async () => {
+test('WebGL2 fenceSync fallback defers Frame 1 without blocking LINK_STATUS and keeps idle prewarm off without KHR_parallel_shader_compile', async () => {
   let signaled = false;
   const nowRef = { now: 100 };
   const b = makeBrowser({ parallel: false, fenceSync: true, syncStatus: () => signaled, nowRef });
@@ -534,26 +534,32 @@ test('WebGL2 fenceSync fallback defers Frame 1 and paces prewarm without KHR_par
   assert.equal(b.gl.count('fenceSync'), 1, 'does not allocate duplicate fences while polling');
   assert.equal(b.gl.ops.filter((op) => op[0] === 'getProgramParameter' && op[2] === 0x8b82).length, 0);
 
-  // Fence signals -> deletes sync, draws Frame 1, fires onFirstPresented, arms prewarm
+  // Fence signals -> deletes sync, draws Frame 1, fires onFirstPresented, does NOT arm speculative prewarm
   signaled = true;
   nowRef.now = 180;
   assert.equal(b.runNextRaf(), true);
   assert.equal(b.H.isShaderWaiting(), false, 'draws immediately once fence signals');
   assert.equal(firstPresented, 1, 'onFirstPresented fires after fence-deferred paint');
   assert.equal(b.gl.deletedSyncs.size, b.gl.createdSyncs.size, 'sync deleted cleanly on signal');
-  assert.equal(b.pendingTasks().length, 1, 'prewarm armed in fenceSync mode');
+  assert.equal(b.pendingTasks().length, 0, 'speculative idle prewarm stays off without KHR_parallel_shader_compile');
 
-  // Prewarm paces strictly 1 shader at a time via fenceSync
+  // Stuck fence uses shorter 5s deadline (not 20s) and context loss cleans up live syncs
   signaled = false;
-  nowRef.now = 600;
-  const linksBefore = b.gl.count('linkProgram');
-  b.runNextTask();
-  assert.equal(b.gl.count('linkProgram'), linksBefore + 1, 'prewarm starts strictly 1 shader via fenceSync');
-  assert.equal(b.gl.count('fenceSync'), 2, 'attaches fenceSync to prewarmed shader');
-  b.runNextTask();
-  assert.equal(b.gl.count('linkProgram'), linksBefore + 1, 'waits while prewarm fenceSync is UNSIGNALED');
+  nowRef.now = 1000;
+  b.H.present(frameOf(makeInst(5, 0, -2)), 1, 1, 1, 1);
+  assert.equal(b.H.isShaderWaiting(), true);
+  nowRef.now = 4500;
+  assert.equal(b.runNextRaf(), true);
+  assert.equal(b.H.isShaderWaiting(), true, 'still waiting before 5s fence deadline');
+  nowRef.now = 6500;
+  assert.equal(b.runNextRaf(), true);
+  assert.equal(b.H.isShaderWaiting(), false, '5s fence deadline forces draw instead of stalling 20s');
 
-  // Context loss cleans up all in-flight fences with zero leaks
+  // Context loss cleans up any live in-flight fences with zero leaks
+  signaled = false;
+  nowRef.now = 7000;
+  b.H.present(frameOf(makeInst(8, 0, 0)), 1, 1, 1, 1);
+  assert.equal(b.H.isShaderWaiting(), true);
   b.gl.setLost(true);
   b.canvas.dispatch('webglcontextlost', { preventDefault() {} });
   assert.equal(b.gl.deletedSyncs.size, b.gl.createdSyncs.size, 'context loss deletes every live sync handle');
@@ -776,14 +782,26 @@ test('shader specialization strips dead droplet, bubble-tail, and post-mode GLSL
   assert.ok(regLiq.length < single.length * 0.70, 'ONE_KIND 18 is >30% smaller than monolithic ONE_KIND 13');
   assert.ok(clrLiq.length < single.length * 0.65, 'ONE_KIND 19 is >35% smaller than monolithic ONE_KIND 13');
 
-  // Dispatch routing: regular->18, clear->19 (plain VS), bubble-tail->13, merged->6, mixed run under same tid=-1
+  // Dispatch routing: regular->18, clear->19 (plain VS), bubble-tail (slot 23 = -1/-2)->13, boundary 0.105->13, merged->6
   const bd = makeBrowser({ parallel: false });
   const rGlass = makeInst(6, 0, -1); rGlass[11] = 0.5;
   const cGlass = makeInst(6, 0, -1); cGlass[11] = 0.0;
-  const bGlass = makeInst(6, 0, -1); bGlass[11] = 0.5; bGlass[47] = -1.0;
+  const bRight = makeInst(6, -1, -1); bRight[11] = 0.5;
+  const bLeft = makeInst(6, -2, -1); bLeft[11] = 0.102;
   const mGlass = makeInst(6, 12, -2); mGlass[11] = 0.5;
-  bd.H.present(frameOf(rGlass, cGlass, bGlass, mGlass), 4, 1, 1, 1);
-  assert.deepEqual(bd.gl.oneKinds(), [18, 19, 13, 6], 'routes regular->18, clear->19, bubble-tail->13, merged->6 even within shared tid=-1');
+  bd.H.present(frameOf(rGlass, cGlass, bRight, bLeft, mGlass), 5, 1, 1, 1);
+  assert.deepEqual(bd.gl.oneKinds(), [18, 19, 13, 6], 'routes regular->18, clear->19, slot-23 bubble-tail (-1/-2)->13, merged->6');
+  // Boundary sliver alpha=0.105 also routes safely to 13
+  const bEdge = makeBrowser({ parallel: false });
+  const edgeLiq = makeInst(6, 0, -1); edgeLiq[11] = 0.105;
+  bEdge.H.present(frameOf(edgeLiq), 1, 1, 1, 1);
+  assert.deepEqual(bEdge.gl.oneKinds(), [13], 'alpha in [0.104..0.106] safety band routes to full single liquid 13');
+  // Bubble-tail alone (both regular alpha and clear-style 0.102 alpha) MUST route to 13, never 18 or 19
+  const bTailOnly = makeBrowser({ parallel: false });
+  const btReg = makeInst(6, -1, -1); btReg[11] = 0.5;
+  const btClr = makeInst(6, -2, -2); btClr[11] = 0.102;
+  bTailOnly.H.present(frameOf(btReg, btClr), 2, 1, 1, 1);
+  assert.deepEqual(bTailOnly.gl.oneKinds(), [13], 'slot-23 tail bubbles (regular and clear-style) compile only ONE_KIND=13');
   // Clear-only frame (blur=0) compiles only VS (never VS_AD or PVS)
   const bClrOnly = makeBrowser({ parallel: false });
   const cOnly = makeInst(6, 0, -1); cOnly[11] = 0.0;
