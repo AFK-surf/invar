@@ -1217,10 +1217,19 @@ def check_worker_non_send_spawn_rejected():
     assert "E_NOT_SEND" in codes, f"worker_non_send_spawn_rejected: expected E_NOT_SEND, got {codes}: {p.stdout}"
     return [f"[PASS] worker_non_send_spawn_rejected: codes={codes}"]
 
+def check_linux_vmhwm_header_parity():
+    p1 = os.path.join(root_dir, "packages", "bench", "compat", "linux_vmhwm.h")
+    p2 = os.path.join(root_dir, "packages", "bench_gpu", "compat", "linux_vmhwm.h")
+    with open(p1, "rb") as f1, open(p2, "rb") as f2:
+        b1, b2 = f1.read(), f2.read()
+    assert b1 == b2, f"linux_vmhwm_header_parity: {p1} and {p2} diverged ({len(b1)} vs {len(b2)} bytes)"
+    return [f"[PASS] linux_vmhwm_header_parity: identical ({len(b1)} bytes)"]
+
 # Run ONE consolidated workspace audit (loading packages/{glass,ui,view,signals} once instead of 4x)
-# in parallel with the 4 lightweight degradation checks and the Worker non-Send compile-fail gate.
+# in parallel with the 4 lightweight degradation checks, Worker non-Send gate, and vmhwm header parity gate.
 tasks = [
     ("all_ws", check_all_ws),
+    ("linux_vmhwm_header_parity", check_linux_vmhwm_header_parity),
     ("worker_non_send_spawn_rejected", check_worker_non_send_spawn_rejected),
     ("degrade_no_reactive_flag", lambda: check_degraded("degrade_no_reactive_flag", ["--no-reactive"], "degraded")),
     ("degrade_legacy_pionc", lambda: check_degraded("degrade_legacy_pionc", [], "degraded", pionc_override=fake_pionc)),
