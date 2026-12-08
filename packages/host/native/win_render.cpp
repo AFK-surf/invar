@@ -3043,6 +3043,44 @@ static HRESULT make_device(D3D_DRIVER_TYPE type, UINT flags) {
   return FAILED(hr) ? hr : E_FAIL;
 }
 
+// Flip-model triple buffering: DWM holds the scanned-out/composing front buffer during VSync, leaving 2 writable
+// backbuffers so brief DWM release jitter (mixed-refresh multi-monitor / VRR / MPO) does not trigger premature
+// DXGI_ERROR_WAS_STILL_DRAWING drops. Device frame latency stays at 1 so input-to-photon latency stays bounded
+// at 1 frame and WARP/RDP saturation backpressure remains intact.
+static const UINT MB_WIN_FLIP_BUFFER_COUNT = 3;
+
+static DXGI_SWAP_CHAIN_DESC1 win_composed_chain_desc(UINT w, UINT h) {
+  DXGI_SWAP_CHAIN_DESC1 sd = {};
+  sd.Width = w > 0 ? w : 1;
+  sd.Height = h > 0 ? h : 1;
+  sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  sd.SampleDesc.Count = 1;
+  sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+  sd.BufferCount = MB_WIN_FLIP_BUFFER_COUNT;
+  sd.Scaling = DXGI_SCALING_STRETCH;
+  sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+  sd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+  return sd;
+}
+
+static DXGI_SWAP_CHAIN_DESC1 win_own_chain_desc(int flip) {
+  DXGI_SWAP_CHAIN_DESC1 sd = {};
+  sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  sd.SampleDesc.Count = 1;
+  sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+  if (flip) {
+    sd.BufferCount = MB_WIN_FLIP_BUFFER_COUNT;
+    sd.Scaling = DXGI_SCALING_NONE;
+    sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+  } else {
+    // before Windows 10
+    sd.BufferCount = 1;
+    sd.Scaling = DXGI_SCALING_STRETCH;
+    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+  }
+  return sd;
+}
+
 // The window in place's canvas as a composition swap chain (premultiplied alpha) on top of a DirectComposition tree whose
 // other visual, under it, holds the native views, the composition's device made with the first; 0 (nothing made) where
 // that cannot be had. MBUI_NO_DCOMP=1: not tried.
@@ -3051,16 +3089,8 @@ static int make_composed(IDXGIDevice1 *xdev, HWND hwnd) {
   if (no && *no && *no != L'0') return 0;
   RECT rc;
   GetClientRect(hwnd, &rc);
-  DXGI_SWAP_CHAIN_DESC1 sd = {};
-  sd.Width = rc.right > 0 ? (UINT)rc.right : 1;
-  sd.Height = rc.bottom > 0 ? (UINT)rc.bottom : 1;
-  sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-  sd.SampleDesc.Count = 1;
-  sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-  sd.BufferCount = 2;
-  sd.Scaling = DXGI_SCALING_STRETCH;
-  sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-  sd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+  DXGI_SWAP_CHAIN_DESC1 sd =
+      win_composed_chain_desc(rc.right > 0 ? (UINT)rc.right : 1, rc.bottom > 0 ? (UINT)rc.bottom : 1);
   int made_device = !dcomp;
   HRESULT hr = dcomp ? S_OK : DCompositionCreateDevice(xdev, __uuidof(IDCompositionDevice), (void **)&dcomp);
   if (SUCCEEDED(hr)) hr = dcomp->CreateTargetForHwnd(hwnd, TRUE, &dtarget);
@@ -3096,20 +3126,11 @@ static int make_composed(IDXGIDevice1 *xdev, HWND hwnd) {
 // The window in place's swap chain, its own where there is no composition: a flip model's, or before Windows 10 a
 // blit model's (flip_chain says which, the first window's for all)
 static int make_own_chain(HWND hwnd) {
-  DXGI_SWAP_CHAIN_DESC1 sd = {};
-  sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-  sd.SampleDesc.Count = 1;
-  sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-  sd.BufferCount = 2;
-  sd.Scaling = DXGI_SCALING_NONE;
-  sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+  DXGI_SWAP_CHAIN_DESC1 sd = win_own_chain_desc(1);
   if (flip_chain && SUCCEEDED(dxgi_factory->CreateSwapChainForHwnd(dev, hwnd, &sd, NULL, NULL, &chain))) {
     return 1;
   }
-  // before Windows 10
-  sd.Scaling = DXGI_SCALING_STRETCH;
-  sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-  sd.BufferCount = 1;
+  sd = win_own_chain_desc(0);
   flip_chain = 0;
   if (SUCCEEDED(dxgi_factory->CreateSwapChainForHwnd(dev, hwnd, &sd, NULL, NULL, &chain))) {
     return 1;
@@ -7777,7 +7798,7 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   // Fast-path no-op present skip (flip+DComp only) OR zero-submit retry of an already-copied backbuffer
   // after DXGI_ERROR_WAS_STILL_DRAWING: check cheap scalars before converting instances.
   // shown_image_gen == img_gen is included in the predicate so any newly decoded or freed image falls through.
-  int can_noop_skip = (flip_chain && dcomp && !rw->swap_needs_full);
+  int can_noop_skip = (flip_chain && dcomp && render_win_composed(rw) && !rw->swap_needs_full);
   int can_pending_retry = (rw->present_pending && canvas_ok && (flip_chain || dcomp));
   if ((can_noop_skip || can_pending_retry) && chain && rtv && dev && ctx && count >= 0 &&
       !must_present && !rw->ad_settling && !rw->commit_owed && !pictures_missing &&
@@ -8005,7 +8026,9 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   // Present with `DXGI_PRESENT_DO_NOT_WAIT` on flip-model / DComp swap chains (with bounded short retries on
   // `DXGI_ERROR_WAS_STILL_DRAWING`) so GPU/DWM saturation cannot block the Win32 UI thread for multi-second hangs.
   UINT sync_interval = (dcomp && sizing_now) ? 0 : 1;
-  int use_p1 = flip_chain && n >= 0 && !rw->swap_needs_full && !chain_overallocated(rw);
+  // Present1 with DirtyRects is only valid on FLIP_SEQUENTIAL (per-window DComp composed swap chain);
+  // FLIP_DISCARD (make_own_chain) rejects non-empty DirtyRects with DXGI_ERROR_INVALID_CALL.
+  int use_p1 = flip_chain && dcomp && render_win_composed(rw) && n >= 0 && !rw->swap_needs_full && !chain_overallocated(rw);
   RECT dr[MB_PARTS];
   DXGI_PRESENT_PARAMETERS pp = {};
   if (use_p1) {
@@ -8227,7 +8250,7 @@ int mb_render_adaptive_step(int wid) {
   HRESULT hr = S_OK;
   UINT sync_interval = (dcomp && sizing_now) ? 0 : 1;
   UINT pflags = (flip_chain || dcomp) ? DXGI_PRESENT_DO_NOT_WAIT : 0;
-  int use_p1 = flip_chain && np >= 0 && !rw->swap_needs_full && !chain_overallocated(rw);
+  int use_p1 = flip_chain && dcomp && render_win_composed(rw) && np >= 0 && !rw->swap_needs_full && !chain_overallocated(rw);
   RECT dr[MB_PARTS];
   DXGI_PRESENT_PARAMETERS pp = {};
   if (use_p1) {
