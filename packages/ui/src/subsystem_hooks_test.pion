@@ -38,6 +38,7 @@ test "lazy subsystem hooks are safe no-ops when uninstalled and activate on firs
   debug_assert(!doc_surface_hook_wants_tab(1), "wants_tab false when uninstalled")
   doc_surface_hook_forget()
   stream_hook_said(0)
+  stream_hook_frame_start()
   stream_hook_arrive()
   stream_hook_after_paint()
   native_view_hook_sync(c)
@@ -96,12 +97,12 @@ test "lazy subsystem hooks are safe no-ops when uninstalled and activate on firs
   debug_assert(tree_native_painter.v is Some(_), "ui::native installs tree_native_painter")
   tree.dispose()
 
-  // Restore saved hooks if any were already set before this test.
-  if saved_doc is Some(_) { doc_surface_hooks.v = saved_doc }
-  if saved_term is Some(_) { tree_terminal_hooks.v = saved_term }
-  if saved_stream is Some(_) { stream_hooks.v = saved_stream }
-  if saved_stream_paint is Some(_) { tree_stream_painter.v = saved_stream_paint }
-  if saved_native is Some(_) { native_view_hooks.v = saved_native }
-  if saved_native_paint is Some(_) { tree_native_painter.v = saved_native_paint }
-  if saved_pdf is Some(_) { pdf_opened_hook.v = saved_pdf }
+  // Restore all seven saved hooks unconditionally so test execution leaves no residual hook state.
+  doc_surface_hooks.v = saved_doc
+  tree_terminal_hooks.v = saved_term
+  stream_hooks.v = saved_stream
+  tree_stream_painter.v = saved_stream_paint
+  native_view_hooks.v = saved_native
+  tree_native_painter.v = saved_native_paint
+  pdf_opened_hook.v = saved_pdf
 }

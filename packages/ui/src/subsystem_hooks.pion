@@ -8,8 +8,9 @@ import "view"
 // `editor.pion`, `tree_field.pion`, `tree_field_menu.pion`, `tree_select.pion`, `gaps_steady.pion`)
 // dispatch through these `Option[...]` hooks instead of calling subsystem functions directly.
 // Each subsystem installs its hook table on first construction (`DocSurface::new`, `terminal_grid`,
-// `Stream::new`, `ui::stream`, `NativeView::make`, `ui::native`), so applications that never
-// construct an optional subsystem let whole-program DCE strip its implementation completely.
+// `Stream::new`, `ui::stream`, `NativeView::make`, `ui::native`, `Pdf::open`), so applications that
+// never construct an optional subsystem let whole-program DCE strip its unreachable implementation
+// paths from native and Wasm32 builds.
 
 ///|
 struct DocSurfaceHooks {
@@ -40,6 +41,7 @@ struct DocSurfaceHooks {
   key : (Ctx, DocSurface, Int, Int) -> Bool
   asked : (view::NodeId, view::Action) -> Bool
   focus_within : (DocSurface) -> Option[(Double, Double)]
+  caret_rect : (DocSurface) -> Option[(Double, Double, Double, Double)]
   wants_tab : (Int) -> Bool
 }
 
@@ -52,6 +54,7 @@ struct TreeTerminalHooks {
 ///|
 struct StreamHooks {
   said : (Int) -> Unit
+  frame_start : () -> Unit
   arrive : () -> Unit
   after_paint : () -> Unit
 }
@@ -303,6 +306,14 @@ fn doc_surface_hook_focus_within(ds : DocSurface) -> Option[(Double, Double)] {
 }
 
 ///|
+fn doc_surface_hook_caret_rect(ds : DocSurface) -> Option[(Double, Double, Double, Double)] {
+  match doc_surface_hooks.v {
+    Some(h) => (h.caret_rect)(ds)
+    Option::None => Option::None
+  }
+}
+
+///|
 fn doc_surface_hook_wants_tab(focus : Int) -> Bool {
   match doc_surface_hooks.v {
     Some(h) => (h.wants_tab)(focus)
@@ -341,6 +352,14 @@ fn tree_terminal_hook_visible_text(tt : TreeTerminal) -> String {
 fn stream_hook_said(id : Int) -> Unit {
   match stream_hooks.v {
     Some(hk) => (hk.said)(id)
+    Option::None => ()
+  }
+}
+
+///|
+fn stream_hook_frame_start() -> Unit {
+  match stream_hooks.v {
+    Some(hk) => (hk.frame_start)()
     Option::None => ()
   }
 }

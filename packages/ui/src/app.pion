@@ -722,7 +722,7 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
     // the press as this frame sees it (press.pion): every build of it the same; followed by what reads it, not by this
     signals::untracked(fn() { c.press() |> ignore })
     // each stream's events since the last frame (a frame decoded, let go, a decoder broken), the frame it shows from now
-    streams_frame_start()
+    stream_hook_frame_start()
   }
   // built and laid out; built again, at once, while what the view read in it changed as it was built or laid out
   // (Ctx::read_changed: the focus given, a layer dismissed, a list scrolled, words laid out elsewhere): what is drawn

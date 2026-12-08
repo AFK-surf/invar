@@ -9184,7 +9184,7 @@ fn view_key(code : Int, mods : Int) -> Bool {
           Option::None =>
             match doc_ed {
               Some(ds) =>
-                match ds.caret_rect() {
+                match doc_surface_hook_caret_rect(ds) {
                   Some((bx, by, _bw, bh)) if bh > 0.0 => Some((bx, by + bh))
                   _ => Option::None
                 }

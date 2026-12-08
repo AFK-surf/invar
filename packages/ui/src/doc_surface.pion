@@ -400,6 +400,7 @@ fn ensure_doc_surface_hooks() -> Unit {
     key: doc_surface_key,
     asked: doc_surface_asked,
     focus_within: doc_surface_focus_within,
+    caret_rect: fn(ds) { ds.caret_rect() },
     wants_tab: fn(focus) {
       match doc_surface_for_said(focus) {
         Some(ds) if ds.model.on_key is Some(_) => true
