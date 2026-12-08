@@ -50,3 +50,22 @@ test "lg_pages_recipe_menu_dialog_is_clean" {
 test "lg_pages_recipe_split_workspace_is_clean" {
   recipe_gate("split workspace", fn(root) { recipe_split_workspace(root) }, w=1000.0, h=700.0)
 }
+
+test "lg_pages_recipe_rows_follow_the_pick" {
+  lg::set_dark(Some(false))
+  let t = ui::Tester::tree(fn(root) { recipe_split_workspace(root) }, w=1000.0, h=700.0, theme=lg::ui_theme, platform=0, dark=false)
+  t.run_shown(600.0)
+  let ground_of = fn(name : String) -> Int64 {
+    match t.drawn_by_name(name, role=view::Role::Button) {
+      Some(d) => d.ground
+      None => 0L
+    }
+  }
+  debug_assert((ground_of("Overview") & 0xFFL) != 0L, "the picked row starts highlighted")
+  t.tap_by_name("Files")
+  t.run_shown(600.0)
+  // (the row left behind drops its highlight: the rows are rebuilt from the pick, read tracked)
+  debug_assert((ground_of("Overview") & 0xFFL) == 0L, "the row no longer picked drops its highlight")
+  t.dispose()
+  lg::set_dark(None)
+}

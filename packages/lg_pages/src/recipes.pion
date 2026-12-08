@@ -29,12 +29,12 @@ pub fn recipe_sidebar_drawer(root : view::View, open? : signals::Signal[Bool]) -
   }
   let search = ui::Field::new()
   let picked = signals::signal("Inbox")
-  let row = fn(title : String, kind : lg::IconKind, value : String) -> lg::LiquidListRow {
+  let row = fn(cur : String, title : String, kind : lg::IconKind, value : String) -> lg::LiquidListRow {
     lg::LiquidListRow::new(
       title~,
       value~,
       icon=recipe_icon(kind),
-      active=picked.untracked() == title,
+      active=cur == title,
       on_press=fn() { picked.set(title) },
     )
   }
@@ -65,9 +65,15 @@ pub fn recipe_sidebar_drawer(root : view::View, open? : signals::Signal[Bool]) -
       </ui::Row>
       <lg::List
         header="WORKSPACES"
-        rows={fn() { [row("Inbox", .Home, "12"), row("Team space", .Users, ""), row("Archive", .Layers, "")] }}
+        rows={fn() {
+          let cur = picked.get()
+          [row(cur, "Inbox", .Home, "12"), row(cur, "Team space", .Users, ""), row(cur, "Archive", .Layers, "")]
+        }}
       />
-      <lg::List header="ACCOUNT" rows={fn() { [row("Notifications", .Bell, "3"), row("Settings", .Settings, "")] }} />
+      <lg::List header="ACCOUNT" rows={fn() {
+        let cur = picked.get()
+        [row(cur, "Notifications", .Bell, "3"), row(cur, "Settings", .Settings, "")]
+      }} />
     </ui::Col>
   </lg::Drawer>
 }
@@ -304,15 +310,18 @@ pub fn recipe_menu_dialog(root : view::View, menu_open? : signals::Signal[Bool],
 pub fn recipe_split_workspace(root : view::View) -> Unit {
   let message = ui::Field::new()
   let picked = signals::signal("Overview")
-  let nav = fn(title : String, kind : lg::IconKind) -> lg::LiquidListRow {
-    lg::LiquidListRow::new(title~, icon=recipe_icon(kind), active=picked.untracked() == title, on_press=fn() { picked.set(title) })
+  let nav = fn(cur : String, title : String, kind : lg::IconKind) -> lg::LiquidListRow {
+    lg::LiquidListRow::new(title~, icon=recipe_icon(kind), active=cur == title, on_press=fn() { picked.set(title) })
   }
   root.ground(fn() { lg::surface_in(root).canvas })
   <lg::SplitShell
     in={root}
     sidebar={fn(side : view::View) -> Unit {
       <ui::Col in={side} pad={12.0} gap={12.0}>
-        <lg::List header="PROJECT" flat rows={fn() { [nav("Overview", .Home), nav("Files", .Layers), nav("People", .Users)] }} />
+        <lg::List header="PROJECT" flat rows={fn() {
+          let cur = picked.get()
+          [nav(cur, "Overview", .Home), nav(cur, "Files", .Layers), nav(cur, "People", .Users)]
+        }} />
       </ui::Col>
     }}
     detail={fn(main : view::View) -> Unit {
