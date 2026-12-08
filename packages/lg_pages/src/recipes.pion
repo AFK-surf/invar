@@ -174,7 +174,7 @@ pub fn recipe_share_popover(root : view::View, open? : signals::Signal[Bool]) ->
               gap={14.0}
               children={fn(col : view::View) -> Unit {
                 <ui::Text in={col} text="Share document" size={15.0} weight={600} />
-                <ui::Row in={col} gap={12.0} align={.Middle}>
+                <ui::Row in={col} gap={12.0} align={.Start}>
                   <ui::Col fill gap={2.0}>
                     <ui::Text text="Anyone with the link" size={14.0} />
                     <ui::Text text="Can view and comment" size={12.0} color_by=>{ lg::surface_in(col).ink_secondary } />
