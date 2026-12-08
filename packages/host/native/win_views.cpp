@@ -2368,6 +2368,8 @@ extern "C" void mb_host_browser_drop_partition(moonbit_string_t s) {
   vlog("views: browser partition dropped (%u bytes)", (unsigned)partition.size());
 }
 
+static const double kBrowserCookieMaxExpires = 253402300799.0;
+
 static bool win_cookie_has_ctl(const char *s) {
   for (; s && *s; s++) {
     unsigned char c = (unsigned char)*s;
@@ -2376,30 +2378,52 @@ static bool win_cookie_has_ctl(const char *s) {
   return false;
 }
 
-static void apply_cookies_to_webview(ICoreWebView2 *web, const std::vector<BrowserPendingCookie> &list) {
-  if (!web || list.empty()) return;
+static bool apply_cookies_to_webview(ICoreWebView2 *web, const std::vector<BrowserPendingCookie> &list) {
+  if (!web) return false;
+  if (list.empty()) return true;
   ComPtr<ICoreWebView2_2> w2;
   ComPtr<ICoreWebView2CookieManager> cm;
-  if (FAILED(web->QueryInterface(IID_PPV_ARGS(&w2))) || !w2 || FAILED(w2->get_CookieManager(&cm)) || !cm) return;
+  if (FAILED(web->QueryInterface(IID_PPV_ARGS(&w2))) || !w2 || FAILED(w2->get_CookieManager(&cm)) || !cm)
+    return false;
+  bool ok = true;
   for (const auto &c : list) {
     ComPtr<ICoreWebView2Cookie> ck;
-    if (FAILED(cm->CreateCookie(c.name.c_str(), c.value.c_str(), c.domain.c_str(), c.path.c_str(), &ck)) || !ck)
+    if (FAILED(cm->CreateCookie(c.name.c_str(), c.value.c_str(), c.domain.c_str(), c.path.c_str(), &ck)) || !ck) {
+      ok = false;
       continue;
-    ck->put_IsSecure(c.secure ? TRUE : FALSE);
-    ck->put_IsHttpOnly(c.http_only ? TRUE : FALSE);
-    if (c.expires > 0.0) ck->put_Expires(c.expires);
-    if (c.same_site == 1) ck->put_SameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE);
-    else if (c.same_site == 2) ck->put_SameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX);
-    else if (c.same_site == 3) ck->put_SameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT);
-    cm->AddOrUpdateCookie(ck.Get());
+    }
+    if (FAILED(ck->put_IsSecure(c.secure ? TRUE : FALSE))) ok = false;
+    if (FAILED(ck->put_IsHttpOnly(c.http_only ? TRUE : FALSE))) ok = false;
+    if (c.expires > 0.0 && FAILED(ck->put_Expires(c.expires))) ok = false;
+    COREWEBVIEW2_COOKIE_SAME_SITE_KIND ss = COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX;
+    if (c.same_site == 1) ss = COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE;
+    else if (c.same_site == 3) ss = COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT;
+    if (FAILED(ck->put_SameSite(ss))) ok = false;
+    if (FAILED(cm->AddOrUpdateCookie(ck.Get()))) ok = false;
   }
+  return ok;
 }
 
+// Flushes pre-open buffered cookies once into the partition's profile before initial Navigate, then clears the bucket
+// so subsequent views in the same partition never replay stale cookies over server-rotated or logged-out state.
 static void flush_pending_cookies(View *v) {
   if (!v || v->kind != 5 || v->closed || !v->web) return;
+  if (!v->opts.persistent && v->gen != browser_gen_of(v->partition)) return;
   std::string key = std::string(v->opts.persistent ? "p:" : "e:") + v->partition;
   auto it = browser_pending_cookies.find(key);
-  if (it != browser_pending_cookies.end()) apply_cookies_to_webview(v->web.Get(), it->second);
+  if (it == browser_pending_cookies.end()) return;
+  bool sibling_alive = false;
+  for (auto &kv : views) {
+    View *o = kv.second;
+    if (o == v || o->kind != 5 || o->closed || !o->web) continue;
+    if (o->partition == v->partition && (o->opts.persistent != 0) == (v->opts.persistent != 0) &&
+        (v->opts.persistent || o->gen == v->gen)) {
+      sibling_alive = true;
+      break;
+    }
+  }
+  if (!sibling_alive) apply_cookies_to_webview(v->web.Get(), it->second);
+  browser_pending_cookies.erase(it);
 }
 
 extern "C" int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t persistent, moonbit_string_t json_s) {
@@ -2407,7 +2431,7 @@ extern "C" int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t 
   for (wchar_t c : pw)
     if (c < 0x20 || c == 0x7f) return 0;
   std::string partition = utf8(pw.c_str(), (int)pw.size());
-  bool eff_persistent = (persistent != 0) && !partition.empty() && !kept_deleting.count(kept_hex(partition));
+  bool eff_persistent = (persistent != 0) && !partition.empty() && !kept_being_deleted(partition);
   std::wstring jw = wstr(json_s);
   std::string js = utf8(jw.c_str(), (int)jw.size());
   const char *p = js.c_str();
@@ -2451,13 +2475,17 @@ extern "C" int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t 
     double expires = 0.0;
     if (ev && ev->kind == 'n') {
       expires = strtod(ev->s, NULL);
-      if (!isfinite(expires)) {
+      if (!isfinite(expires) || expires > kBrowserCookieMaxExpires) {
         jv_free(&root);
         return 0;
       }
     }
-    int ss = 0;
-    if (ssv && ssv->kind == 's' && ssv->s && *ssv->s) {
+    int ss = 2;  // default Lax when omitted
+    if (ssv) {
+      if (ssv->kind != 's' || !ssv->s || !*ssv->s) {
+        jv_free(&root);
+        return 0;
+      }
       if (!_stricmp(ssv->s, "lax")) ss = 2;
       else if (!_stricmp(ssv->s, "strict")) ss = 3;
       else if (!_stricmp(ssv->s, "none")) {
@@ -2485,6 +2513,21 @@ extern "C" int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t 
   jv_free(&root);
 
   std::string key = std::string(eff_persistent ? "p:" : "e:") + partition;
+  unsigned cur_gen = eff_persistent ? 0 : browser_gen_of(partition);
+  View *live = NULL;
+  for (auto &kv : views) {
+    View *v = kv.second;
+    if (v->kind == 5 && !v->closed && v->web && v->partition == partition &&
+        (v->opts.persistent != 0) == eff_persistent && (eff_persistent || v->gen == cur_gen)) {
+      live = v;
+      break;
+    }
+  }
+  if (live) {
+    // All views of the same (partition, persistent, gen) share one WebView2 profile/CookieManager.
+    browser_pending_cookies.erase(key);
+    return apply_cookies_to_webview(live->web.Get(), parsed) ? 1 : 0;
+  }
   auto &bucket = browser_pending_cookies[key];
   for (const auto &c : parsed) {
     bool replaced = false;
@@ -2496,11 +2539,6 @@ extern "C" int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t 
       }
     }
     if (!replaced) bucket.push_back(c);
-  }
-  for (auto &kv : views) {
-    View *v = kv.second;
-    if (v->kind == 5 && !v->closed && v->web && v->partition == partition && (v->opts.persistent != 0) == eff_persistent)
-      apply_cookies_to_webview(v->web.Get(), parsed);
   }
   return 1;
 }

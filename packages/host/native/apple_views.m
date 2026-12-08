@@ -2447,6 +2447,8 @@ static BOOL cookie_str_has_ctl(NSString *s) {
   return NO;
 }
 
+static const double kBrowserCookieMaxExpires = 253402300799.0;
+
 int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t persistent, moonbit_string_t json_s) {
   NSString *partition = mb_ns_from_string(part_s) ?: @"";
   if (!browser_partition_ok(partition)) return 0;
@@ -2483,11 +2485,12 @@ int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t persistent,
     id exp_v = d[@"expires"];
     if ([exp_v isKindOfClass:NSNumber.class]) {
       double exp = [(NSNumber *)exp_v doubleValue];
-      if (!isfinite(exp)) return 0;
+      if (!isfinite(exp) || exp > kBrowserCookieMaxExpires) return 0;
       if (exp > 0.0) props[NSHTTPCookieExpires] = [NSDate dateWithTimeIntervalSince1970:exp];
     }
     id ss_v = d[@"sameSite"];
-    if ([ss_v isKindOfClass:NSString.class] && ((NSString *)ss_v).length) {
+    if (ss_v && ss_v != [NSNull null]) {
+      if (![ss_v isKindOfClass:NSString.class] || !((NSString *)ss_v).length) return 0;
       NSString *ss = [(NSString *)ss_v lowercaseString];
       if (@available(macOS 10.15, iOS 13.0, *)) {
         if ([ss isEqualToString:@"lax"]) {
@@ -2501,6 +2504,8 @@ int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t persistent,
           return 0;
         }
       }
+    } else if (@available(macOS 10.15, iOS 13.0, *)) {
+      props[NSHTTPCookieSameSitePolicy] = NSHTTPCookieSameSiteLax;
     }
     NSHTTPCookie *c = [NSHTTPCookie cookieWithProperties:props];
     if (!c) return 0;

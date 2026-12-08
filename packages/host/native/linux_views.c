@@ -1660,32 +1660,7 @@ void mb_host_browser_drop_partition(moonbit_string_t s) {
   g_free(partition);
 }
 
-typedef struct {
-  void *(*cookie_new)(const char *, const char *, const char *, const char *, int);
-  void (*cookie_set_secure)(void *, gboolean);
-  void (*cookie_set_http_only)(void *, gboolean);
-  void (*cookie_set_expires)(void *, GDateTime *);
-  void (*cookie_set_same_site)(void *, int);
-  void (*cookie_free)(void *);
-} MbSoupCookieApi;
-
-static const MbSoupCookieApi *mb_soup_cookie_api(void) {
-  static MbSoupCookieApi api;
-  static int state = 0;  // 0: uninit, 1: ok, -1: unavailable
-  if (state == 0) {
-    void *h = dlopen("libsoup-3.0.so.0", RTLD_LAZY | RTLD_LOCAL);
-    if (h) {
-      *(void **)&api.cookie_new = dlsym(h, "soup_cookie_new");
-      *(void **)&api.cookie_set_secure = dlsym(h, "soup_cookie_set_secure");
-      *(void **)&api.cookie_set_http_only = dlsym(h, "soup_cookie_set_http_only");
-      *(void **)&api.cookie_set_expires = dlsym(h, "soup_cookie_set_expires");
-      *(void **)&api.cookie_set_same_site = dlsym(h, "soup_cookie_set_same_site_policy");
-      *(void **)&api.cookie_free = dlsym(h, "soup_cookie_free");
-    }
-    state = (api.cookie_new && api.cookie_set_secure && api.cookie_set_http_only && api.cookie_free) ? 1 : -1;
-  }
-  return state == 1 ? &api : NULL;
-}
+static const double kBrowserCookieMaxExpires = 253402300799.0;
 
 static int linux_cookie_has_ctl(const char *s) {
   for (; s && *s; s++) {
@@ -1699,8 +1674,8 @@ int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t persistent,
   for (int32_t i = 0; part_s && i < Moonbit_array_length(part_s); i++)
     if (part_s[i] < 0x20 || part_s[i] == 0x7f) return 0;
   if (!wk_here() || !wk_cookie_manager || !wk_cookie_add) return 0;
-  const MbSoupCookieApi *sc_api = mb_soup_cookie_api();
-  if (!sc_api) return 0;
+  const MbSoupApi *soup = mb_soup_load();
+  if (!soup) return 0;
   char *partition = utf8(part_s);
   char *js = utf8(json_s);
   const char *p = js ? js : "";
@@ -1718,7 +1693,7 @@ int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t persistent,
     g_free(js);
     return 0;
   }
-  void **built = root.n > 0 ? g_new0(void *, (gsize)root.n) : NULL;
+  SoupCookie **built = root.n > 0 ? g_new0(SoupCookie *, (gsize)root.n) : NULL;
   int ok = 1;
   for (int i = 0; i < root.n; i++) {
     const jv *item = &root.at[i];
@@ -1742,32 +1717,36 @@ int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t persistent,
     double expires = 0.0;
     if (ev && ev->kind == 'n') {
       expires = strtod(ev->s, NULL);
-      if (!isfinite(expires)) { ok = 0; break; }
+      if (!isfinite(expires) || expires > kBrowserCookieMaxExpires) { ok = 0; break; }
     }
-    int ss = -1;  // SoupSameSitePolicy: 0=NONE, 1=LAX, 2=STRICT
-    if (ssv && ssv->kind == 's' && ssv->s && *ssv->s) {
-      if (!g_ascii_strcasecmp(ssv->s, "lax")) ss = 1;
-      else if (!g_ascii_strcasecmp(ssv->s, "strict")) ss = 2;
+    MbSoupSameSitePolicy ss = MB_SOUP_SAME_SITE_LAX;
+    if (ssv) {
+      if (ssv->kind != 's' || !ssv->s || !*ssv->s) { ok = 0; break; }
+      if (!g_ascii_strcasecmp(ssv->s, "lax")) ss = MB_SOUP_SAME_SITE_LAX;
+      else if (!g_ascii_strcasecmp(ssv->s, "strict")) ss = MB_SOUP_SAME_SITE_STRICT;
       else if (!g_ascii_strcasecmp(ssv->s, "none")) {
         if (!secure) { ok = 0; break; }
-        ss = 0;
+        ss = MB_SOUP_SAME_SITE_NONE;
       } else {
         ok = 0;
         break;
       }
     }
-    void *ck = sc_api->cookie_new(name, val, dom, path, -1);
+    SoupCookie *ck = soup->soup_cookie_new(name, val, dom, path, -1);
     if (!ck) { ok = 0; break; }
-    sc_api->cookie_set_secure(ck, secure ? TRUE : FALSE);
-    sc_api->cookie_set_http_only(ck, http_only ? TRUE : FALSE);
-    if (expires > 0.0 && sc_api->cookie_set_expires) {
+    soup->soup_cookie_set_secure(ck, secure ? TRUE : FALSE);
+    soup->soup_cookie_set_http_only(ck, http_only ? TRUE : FALSE);
+    if (expires > 0.0) {
       GDateTime *dt = g_date_time_new_from_unix_utc((gint64)llround(expires));
-      if (dt) {
-        sc_api->cookie_set_expires(ck, dt);
-        g_date_time_unref(dt);
+      if (!dt) {
+        soup->soup_cookie_free(ck);
+        ok = 0;
+        break;
       }
+      soup->soup_cookie_set_expires(ck, dt);
+      g_date_time_unref(dt);
     }
-    if (ss >= 0 && sc_api->cookie_set_same_site) sc_api->cookie_set_same_site(ck, ss);
+    soup->soup_cookie_set_same_site_policy(ck, ss);
     built[i] = ck;
   }
   const char *part = partition ? partition : "";
@@ -1778,7 +1757,7 @@ int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t persistent,
   for (int i = 0; i < root.n; i++) {
     if (!built[i]) continue;
     if (ok) wk_cookie_add(cm, built[i], NULL, NULL, NULL);
-    sc_api->cookie_free(built[i]);
+    soup->soup_cookie_free(built[i]);
   }
   g_free(built);
   jv_free(&root);

@@ -983,16 +983,29 @@ test "browser_set_cookies: validation, serialization, normalization, and save/re
   debug_assert(browser_set_cookies("", true, [c0]), "empty partition accepted as ephemeral")
   debug_assert(calls.length() == 2 && calls[1].0 == "" && !calls[1].1, "empty partition forces persistent=false")
 
-  // Validation rejects bad partition, bad name/value/domain/path, NaN expires, SameSite=None without Secure.
+  // Validation rejects bad partition, bad name/value/domain/path, NaN/overflow expires, empty/unknown SameSite, SameSite=None without Secure.
   let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
   debug_assert(!browser_set_cookies("bad\npart", false, [c0]), "ctl partition rejected")
   debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("", "v", "example.com")]), "empty name rejected")
   debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a;b", "v", "example.com")]), "semicolon in name rejected")
   debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v;x", "example.com")]), "semicolon in value rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v x", "example.com")]), "space in value rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v,x", "example.com")]), "comma in value rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v\"x", "example.com")]), "quote in value rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v\\x", "example.com")]), "backslash in value rejected")
   debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "")]), "empty domain rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", ".")]), "bare dot domain rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "..")]), "double dot domain rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com.")]), "trailing dot domain rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "a..example.com")]), "empty label domain rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "::1")]), "IPv6 literal domain rejected")
   debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com/path")]), "slash in domain rejected")
   debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com", path="rel")]), "non-slash path rejected")
   debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com", expires_unix_sec=nan)]), "NaN expires rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com", expires_unix_sec=inf)]), "Inf expires rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com", expires_unix_sec=1.0e20)]), "out-of-range expires rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com", same_site="")]), "empty SameSite rejected")
   debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com", secure=false, same_site="none")]), "SameSite=None without Secure rejected")
   debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com", same_site="bogus")]), "unknown SameSite rejected")
   debug_assert(calls.length() == 2, "invalid calls never invoke host hook")
