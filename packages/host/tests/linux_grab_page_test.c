@@ -562,24 +562,18 @@ static void test_linux_async_cookies(void) {
   g_free(r1);
 
   // 1b. Unreadable parent directory (EACCES) MUST fail closed (ok:false), NOT report an empty list.
+  //     (Note: GLib caches g_get_user_data_dir() on first call, so lock tmp_root itself briefly.)
   if (geteuid() != 0) {
-    char locked_root[] = "/tmp/invar-linux-cookie-eacces-XXXXXX";
-    assert(g_mkdtemp(locked_root) != NULL);
-    char *sub = g_build_filename(locked_root, "data", NULL);
-    assert(g_mkdir_with_parents(sub, 0700) == 0);
-    g_setenv("XDG_DATA_HOME", sub, TRUE);
-    assert(chmod(locked_root, 0000) == 0);
+    assert(chmod(tmp_root, 0000) == 0);
     void *rl = NULL;
     moonbit_string_t p_locked = make_u16_str("locked-part", &rl);
     g_ptr_array_set_size(posted_system, 0);
     int32_t gl = mb_host_browser_get_cookies(p_locked, 1);
     assert(gl > 0);
     pump_glib_main();
+    assert(chmod(tmp_root, 0700) == 0);
     assert(posted_system->len == 1 && strstr(g_ptr_array_index(posted_system, 0), "\"ok\":false"));
-    assert(chmod(locked_root, 0700) == 0);
-    g_setenv("XDG_DATA_HOME", tmp_root, TRUE);
     g_free(rl);
-    g_free(sub);
   }
 
   // 2. Ephemeral fallback cached under "\n"+part MUST be rejected fail-closed by persistent cookie ops.
