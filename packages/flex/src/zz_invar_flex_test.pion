@@ -518,3 +518,18 @@ test "flex 29: layout_static_absolute handles re-entrant shrink of node.children
   debug_assert(root.children.length() == 1, "root.children shrunk to 1")
   check_rect(first, 10.0, 10.0, 80.0, 30.0, "first absolute child laid out cleanly")
 }
+
+test "a flex measurement can remove a later sibling" {
+  let root = Node::new()
+  root.style.set_width(pt(300.0))
+  root.style.set_height(pt(200.0))
+  let first = Node::new()
+  first.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+    if root.children.length() == 2 { let _ = root.children.pop() }
+    (80.0, 30.0)
+  })
+  root.add(first)
+  root.add(Node::new())
+  compute(root)
+  debug_assert(root.children.length() == 1, "sibling was removed during layout")
+}

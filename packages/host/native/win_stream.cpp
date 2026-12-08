@@ -231,6 +231,7 @@ struct Stream {
   int bgra_w, bgra_h;
   double drawn_ts;
   int drawn;
+  int backdrop_only;
   // its layer (the UI thread's): the view's content visual it is in, its picture's visual and swap chain (the frame's
   // size), the processor's view of its buffer; the view's rect (device pixels) and the window's scale
   IDCompositionVisual *content, *pic, *ptr;
@@ -2873,6 +2874,68 @@ void *mb_stream_srv(int id) {
   s->drawn = 1;
   s->drawn_ts = s->cur.ts;
   return s->bgra_srv;
+}
+
+extern "C" void *mb_stream_external_bgra(int32_t id, int32_t w, int32_t h) {
+  Stream *s = stream_of(id);
+  if (!s || s->closed || w <= 0 || h <= 0) return NULL;
+  ID3D11Device *dev = (ID3D11Device *)mb_render_device();
+  if (!dev) return NULL;
+  if (!s->bgra || s->bgra_w != w || s->bgra_h != h) {
+    frame_free(s, &s->cur);
+    if (s->bgra_out) s->bgra_out->Release();
+    if (s->bgra_srv) s->bgra_srv->Release();
+    if (s->bgra) s->bgra->Release();
+    s->bgra_out = NULL;
+    s->bgra_srv = NULL;
+    s->bgra = NULL;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w;
+    td.Height = (UINT)h;
+    td.MipLevels = td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(dev->CreateTexture2D(&td, NULL, &s->bgra)) ||
+        FAILED(dev->CreateShaderResourceView(s->bgra, NULL, &s->bgra_srv))) {
+      if (s->bgra) s->bgra->Release();
+      s->bgra = NULL;
+      s->bgra_srv = NULL;
+      return NULL;
+    }
+    s->bgra_w = w;
+    s->bgra_h = h;
+  }
+  if (s->cur.srv != s->bgra_srv) {
+    frame_free(s, &s->cur);
+    s->bgra_srv->AddRef();
+    s->cur.srv = s->bgra_srv;
+  }
+  return s->bgra;
+}
+
+extern "C" void mb_stream_external_wake(int32_t id, double ts, int32_t w, int32_t h) {
+  Stream *s = stream_of(id);
+  if (!s || s->closed) return;
+  s->cur.ts = ts;
+  s->cur.w = w;
+  s->cur.h = h;
+  s->drawn = 0;
+  s->frame_seq++;
+  mb_app_wake();
+}
+
+extern "C" void mb_stream_set_backdrop_only(int32_t id, int32_t on) {
+  Stream *s = stream_of(id);
+  if (!s || s->closed) return;
+  s->backdrop_only = on ? 1 : 0;
+}
+
+extern "C" int32_t mb_stream_is_backdrop_only(int32_t id) {
+  Stream *s = stream_of(id);
+  if (!s || s->closed) return 0;
+  return s->backdrop_only;
 }
 
 uint64_t mb_stream_frame_seq(int id) {

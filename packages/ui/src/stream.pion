@@ -416,6 +416,17 @@ pub fn Stream::id(self : Stream) -> Int {
   self.id
 }
 
+pub fn Stream::set_external_size(self : Stream, w : Int, h : Int) -> Unit {
+  self.size = Some((w, h))
+}
+
+pub fn Stream::open_external(self : Stream) -> Int {
+  if !self.closed {
+    self.open()
+  }
+  self.id
+}
+
 ///|
 /// Gone: its decoder stopped, its frames let go and not said (nothing more is), nothing of it drawn.
 pub fn Stream::close(self : Stream) -> Unit {

@@ -571,6 +571,33 @@ pub fn liquid_floating_glass(
   )
 }
 
+/// Floating glass with every optical parameter given: for tuning a surface against a reference (an app's glass lab)
+/// before the values become a preset here.
+pub fn liquid_tuned_glass(
+  blur~ : Double,
+  tint~ : Int64,
+  saturation~ : Double,
+  rim~ : Double,
+  bezel~ : Double,
+  refraction~ : Double,
+  chroma~ : Double,
+  adaptive~ : Bool = true,
+) -> paint::Glass {
+  let sol = if is_dark() { 0x1E1F24FFL } else { 0xFAFAFAFFL }
+  paint::Glass::liquid(
+    blur=blur,
+    tint=tint,
+    solid=sol,
+    saturation=saturation,
+    rim=rim,
+    bezel=bezel,
+    refraction=refraction,
+    chroma=chroma,
+    merge=0.0,
+    adaptive=adaptive,
+  )
+}
+
 /// Calibrated regular Liquid Glass for bottom tab bars (56pt controls) with optional capillary merge.
 pub fn liquid_tab_bar_glass(
   spot? : (Double, Double),

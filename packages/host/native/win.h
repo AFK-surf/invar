@@ -195,6 +195,10 @@ void mb_host_tilt_stop(void);
 int32_t mb_host_tilt_poll(double *out, int32_t max_len);
 void *mb_stream_srv(int id);
 uint64_t mb_stream_frame_seq(int id);
+void *mb_stream_external_bgra(int32_t id, int32_t w, int32_t h);
+void mb_stream_external_wake(int32_t id, double ts, int32_t w, int32_t h);
+void mb_stream_set_backdrop_only(int32_t id, int32_t on);
+int32_t mb_stream_is_backdrop_only(int32_t id);
 // the frame stream id shows, whole, read back for an app's own native code (win_stream.cpp): `done` is handed its
 // BGRA rows on a thread of its own (NULL: not read), let go as it returns; 1 asked, 0 none shown
 typedef void (*mb_stream_grabbed_fn)(void *arg, const unsigned char *rows, int w, int h, int pitch, double ts);

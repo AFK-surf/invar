@@ -120,9 +120,11 @@ struct TestStreamHook {
 };
 static TestStreamHook test_stream_hooks[24];
 static int test_stream_hook_n = 0;
+static int test_backdrop_sid = 0;
 
 static void test_stream_hooks_reset(void) {
   test_stream_hook_n = 0;
+  test_backdrop_sid = 0;
   memset(test_stream_hooks, 0, sizeof test_stream_hooks);
 }
 
@@ -172,6 +174,7 @@ uint64_t mb_stream_frame_seq(int id) {
   }
   return 0;
 }
+int32_t mb_stream_is_backdrop_only(int32_t id) { return id > 0 && id == test_backdrop_sid; }
 void mb_text_set_scale(double) {}
 void mb_text_flush_ahead(void) {}
 int32_t mb_atlas_gen_now(void) { return test_atlas_gen; }
@@ -189,6 +192,8 @@ double mb_app_scale(void) { return 1.0; }
 
 #include "win_reveal.h"
 #include "win_suspend.h"
+static double test_present_time_ms = 0.0;
+#define MB_WIN_TEST_PRESENT_TIME_MS test_present_time_ms
 #include "win_render.cpp"
 #include "frame_late.h"
 
@@ -1389,6 +1394,32 @@ static void test_stream_hole_glass_blur(void) {
     render_wins[0].stream_glass_dirty_mask = 0;
   }
 
+  test_stream_hooks_reset();
+  glass_free();
+  // A capture-only donor overlapping an already painted sibling is visible
+  // through the glass. Outside the glass the sibling and the canvas both survive.
+  test_stream_hooks[0] = {0, 1, split_rb_srv, 1ULL};
+  test_stream_hook_n = 1;
+  test_backdrop_sid = 1;
+  float capture_only[3 * MB_INST];
+  fill_p0_rect(capture_only, 30, 30, 38, 90, 0, 0, 1, 0, 1, 0);
+  float *pic = capture_only + MB_INST;
+  fill_p0_rect(pic, 10, 10, 200, 180, 4, 1, 1, 1, 1, MB_STREAM_TEX + 1);
+  pic[14] = pic[15] = 1;
+  float *lens = pic + MB_INST;
+  fill_p0_rect(lens, 90, 50, 60, 60, 5, 0, 0, 0, 0, -570);
+  lens[6] = 1; lens[7] = 4; lens[15] = 1;
+  uint8_t *sample = render_rgba_pixels_of(capture_only, 3, 0, 0, 0, 2, PW, PH);
+  CHECK(sample != NULL);
+  if (sample) {
+    const uint8_t *inside = sample + (80 * PW + 120) * 2 * 4;
+    const uint8_t *sibling = sample + (80 * PW + 50) * 2 * 4;
+    const uint8_t *outside = sample + (80 * PW + 170) * 2 * 4;
+    CHECK(inside[2] > 150 && inside[0] < 70);
+    CHECK(sibling[1] > 250 && sibling[0] < 5 && sibling[3] == 255);
+    CHECK(outside[0] < 5 && outside[3] == 255);
+    free(sample);
+  }
   test_stream_hooks_reset();
   glass_free();
   stripe_srv->Release();
@@ -2765,6 +2796,9 @@ int main(void) {
     CHECK(fabs(win_present_backoff_for_period_ms(10, 6.94, 0) - 27.76) < 0.01);
     cached_refresh_ms = 16.67;
     cached_refresh_at_ms = GetTickCount64();
+    // The early wakes below are inside one refresh beat, even if WARP or CI
+    // suspends the test thread between calls.
+    test_present_time_ms = 10000.0;
     int32_t sd_drops0 = mb_host_frames_dropped();
     sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
     sc_res.persist_count = 20;
@@ -2848,6 +2882,7 @@ int main(void) {
     CHECK(rw->present_drop_streak == 0 && rw->present_pending == 0 && rw->present_backoff_until_ms == 0);
     CHECK(rw->present_busy_in_flight == 0 && rw->swap_needs_full == 0 && canvas_ok == 1);
 
+    test_present_time_ms = 0.0;
     // 23c3. Partial dirty-rect accumulation across gated frames: two consecutive distinct small dirty rects
     //       gated under backoff keep canvas_ok == 1 and recover via partial redraw of ONLY their union
     //       (last_submit_parts == 2, NOT -1 full-window) with byte-exact pixel parity against a full redraw.
