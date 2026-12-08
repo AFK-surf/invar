@@ -288,12 +288,12 @@ static void dummy_frame(double w, double h, double scale, double t) {
 }
 static void dummy_key(int32_t k, int32_t m) { (void)k, (void)m; }
 
-static NSMutableArray<NSDictionary *> *drain_system_posts(void) {
+static NSMutableArray<NSDictionary *> *drain_posts_on(NSString *want_ch) {
   NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
   while (mb_host_post_take()) {
     NSString *ch = mb_ns_from_string(mb_host_post_next());
     NSString *js = mb_ns_from_string(mb_host_post_json());
-    if ([ch isEqualToString:@"system"]) {
+    if ([ch isEqualToString:want_ch]) {
       NSData *d = [js dataUsingEncoding:NSUTF8StringEncoding];
       id parsed = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL] : nil;
       if ([parsed isKindOfClass:NSDictionary.class]) [out addObject:parsed];
@@ -301,6 +301,8 @@ static NSMutableArray<NSDictionary *> *drain_system_posts(void) {
   }
   return out;
 }
+
+static NSMutableArray<NSDictionary *> *drain_system_posts(void) { return drain_posts_on(@"system"); }
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -678,6 +680,194 @@ static void pump_until(BOOL (^cond)(void), double timeoutSec) {
   do {
     [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
   } while (!cond() && CACurrentMediaTime() < deadline);
+}
+
+static int stale_consume_calls;
+static int stale_consume_repost;
+static int stale_consume_taken;
+static void consume_without_frame(int32_t kind, int32_t id, int32_t state) {
+  (void)id, (void)state;
+  if (kind != MB_OUTSIDE_POSTED) return;
+  stale_consume_calls++;
+  stale_consume_taken += (int)drain_system_posts().count;
+  if (stale_consume_repost > 0) {
+    stale_consume_repost--;
+    say_system(@{@"signal_only_second" : @YES});
+  }
+}
+
+// 9. No window of the run on the screen (the first put away, its panel not opened yet): what is posted still has the
+// frame that hands it on, built off the display link, one for each telling; with a window shown the frame is the
+// link's, a consumed post without a frame request must not drive pre-existing animation wantFrame, and a frame that
+// asked for nothing is not drawn again.
+static void test_away_frame(MBView *v0, MBWinSlot *s0) {
+  void (*saved_frame)(double, double, double, double) = mb_cb.frame;
+  MBView *saved_view = the_view;
+  NSWindow *saved_w0 = s0.win;
+  mb_outside_fn saved_outside = outside_cb;
+  int saved_seen = window_seen;
+  NSRect r = NSMakeRect(0, 0, 400, 300);
+  MockStateWindow *m0 = [[MockStateWindow alloc] initWithContentRect:r styleMask:NSWindowStyleMaskTitled
+                                                             backing:NSBackingStoreBuffered defer:YES];
+  m0.mockVisible = NO;
+  s0.win = m0;
+  the_view = v0;
+  mb_cb.frame = dummy_frame;
+  outside_cb = NULL;
+  // (the view's own window off the screen too: its display link draws nothing meanwhile)
+  NSWindow *real = v0.window;
+  BOOL was_on = real.isVisible;
+  [real orderOut:nil];
+  pump_until(^BOOL { return NO; }, 0.3);
+  (void)drain_system_posts();
+
+  window_seen = 0;
+  v0.wantFrame = NO;
+  frame_calls = 0;
+  say_system(@{@"tray_activate" : @{@"kind" : @"primary"}});
+  pump_until(^BOOL { return frame_calls > 0; }, 2.0);
+  CHECK(frame_calls == 1);
+  CHECK(v0.wantFrame == NO);
+  CHECK(drain_system_posts().count == 1);
+  // (nothing asked for: nothing built)
+  away_frame(NO);
+  CHECK(frame_calls == 1);
+  away_frame(YES);
+  CHECK(frame_calls == 1);
+  // (already-consumed post with pre-existing animation wantFrame must NOT drive a background frame and must keep wantFrame)
+  outside_cb = consume_without_frame;
+  stale_consume_calls = 0;
+  stale_consume_repost = 0;
+  stale_consume_taken = 0;
+  v0.wantFrame = YES;
+  say_system(@{@"signal_only" : @YES});
+  pump_until(^BOOL { return stale_consume_calls > 0; }, 2.0);
+  pump_until(^BOOL { return NO; }, 0.05);
+  CHECK(stale_consume_calls == 1);
+  CHECK(stale_consume_taken == 1);
+  CHECK(frame_calls == 1);
+  CHECK(v0.wantFrame == YES);
+  // (overlapping second signal-only post queued during first outside_cb must be handled by its own wake with 0 frames)
+  stale_consume_calls = 0;
+  stale_consume_repost = 1;
+  stale_consume_taken = 0;
+  v0.wantFrame = NO;
+  say_system(@{@"signal_only_first" : @YES});
+  pump_until(^BOOL { return stale_consume_calls >= 2; }, 2.0);
+  pump_until(^BOOL { return NO; }, 0.05);
+  CHECK(stale_consume_calls == 2);
+  CHECK(stale_consume_taken == 2);
+  CHECK(frame_calls == 1);
+  CHECK(v0.wantFrame == NO);
+  outside_cb = NULL;
+  // (a window shown: the frame is its display link's)
+  window_seen = 1;
+  v0.wantFrame = YES;
+  away_frame(YES);
+  CHECK(frame_calls == 1);
+  // (the app's own frame being built: not built again inside it)
+  window_seen = 0;
+  in_app_frame = YES;
+  away_frame(YES);
+  in_app_frame = NO;
+  CHECK(frame_calls == 1);
+  // (embedded host mode: never falls back to an embedded view as wid 0)
+  embed_mode = YES;
+  v0.wantFrame = YES;
+  away_frame(YES);
+  embed_mode = NO;
+  CHECK(frame_calls == 1);
+
+  v0.wantFrame = NO;
+  if (was_on) [real orderFront:nil];
+  window_seen = saved_seen;
+  outside_cb = saved_outside;
+  mb_cb.frame = saved_frame;
+  the_view = saved_view;
+  s0.win = saved_w0;
+}
+
+// 10. Non-embedded tray MBPanel AX tree stays isolated per wid, requests a frame when queried empty even after
+// primary window already set a11y_asked, routes actions with panel wid, and invalidates stale elements on close.
+static void test_panel_a11y_isolation(MBView *v0, MBWinSlot *s0) {
+  (void)s0;
+  BOOL saved_asked = a11y_asked;
+  BOOL saved_embed = embed_mode;
+  embed_mode = NO;
+  a11y_asked = NO;
+  win_use(0);
+  NSString *mainWire =
+      @"T\x1f" "1\x1f" "0\n"
+      @"N\x1f" "0\x1f" "Group\x1f" "\x1f" "0\x1f" "0\x1f" "400\x1f" "300\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "0\x1f" "1\n"
+      @"N\x1f" "1\x1f" "Button\x1f" "\x1f" "10\x1f" "10\x1f" "100\x1f" "32\x1f" "MainWinBtn\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "a\x1f" "101\x1f" "";
+  mb_host_a11y_tree(mb_string_from_ns(mainWire));
+  NSArray *mainKids = [v0 accessibilityChildren];
+  CHECK(a11y_asked == YES);
+  CHECK(mainKids.count == 1);
+  CHECK([((NSAccessibilityElement *)mainKids.firstObject).accessibilityLabel isEqualToString:@"MainWinBtn"]);
+
+  // Open a visible tray MBPanel while a11y_asked is already YES and embed_mode is NO.
+  int pwid = mb_host_windows(1, 0, mb_string_from_ns(@"{\"panel\":true,\"visible\":true,\"w\":360,\"h\":470}"));
+  CHECK(pwid > 0);
+  MBWinSlot *ps = win_slots[@(pwid)];
+  CHECK(ps != nil && ps.view != nil && ps.panel == YES);
+  ps.view.wantFrame = NO;
+  // Querying panel AX before its first AX frame must NOT return wid=0's children and MUST request a panel frame.
+  NSArray *emptyPanelKids = [ps.view accessibilityChildren];
+  CHECK(emptyPanelKids.count == 0);
+  CHECK(ps.view.wantFrame == YES);
+
+  // Hidden panel queried empty must NOT spuriously request frames while hiddenByApp.
+  ps.hiddenByApp = YES;
+  ps.view.wantFrame = NO;
+  CHECK([ps.view accessibilityChildren].count == 0);
+  CHECK(ps.view.wantFrame == NO);
+  ps.hiddenByApp = NO;
+
+  // Populate panel's own AX tree under win_use(pwid), then restore wid=0.
+  win_use(pwid);
+  NSString *panelWire =
+      @"T\x1f" "1\x1f" "0\n"
+      @"N\x1f" "0\x1f" "Group\x1f" "\x1f" "0\x1f" "0\x1f" "360\x1f" "470\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "0\x1f" "1\n"
+      @"N\x1f" "1\x1f" "Button\x1f" "\x1f" "12\x1f" "12\x1f" "120\x1f" "36\x1f" "TrayPanelBtn\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "a\x1f" "202\x1f" "";
+  mb_host_a11y_tree(mb_string_from_ns(panelWire));
+  win_use(0);
+
+  NSArray *mainKidsAfter = [v0 accessibilityChildren];
+  NSArray *panelKidsAfter = [ps.view accessibilityChildren];
+  CHECK(mainKidsAfter.count == 1);
+  CHECK([((NSAccessibilityElement *)mainKidsAfter.firstObject).accessibilityLabel isEqualToString:@"MainWinBtn"]);
+  CHECK(panelKidsAfter.count == 1);
+  MBA11yElement *panelBtn = panelKidsAfter.firstObject;
+  CHECK([panelBtn.accessibilityLabel isEqualToString:@"TrayPanelBtn"]);
+  CHECK(panelBtn.wid == pwid);
+
+  // Triggering an AX press on the panel button must emit an "a11y" post carrying wid=pwid and id=202.
+  (void)drain_posts_on(@"a11y");
+  CHECK([panelBtn accessibilityPerformPress] == YES);
+  NSArray<NSDictionary *> *a11yPosts = drain_posts_on(@"a11y");
+  CHECK(a11yPosts.count == 1);
+  NSDictionary *ap = a11yPosts.firstObject;
+  CHECK([ap[@"id"] intValue] == 202);
+  CHECK([ap[@"wid"] intValue] == pwid);
+  CHECK([ap[@"action"] isEqualToString:@"activate"]);
+
+  // Closing the panel invalidates stale panel AX elements and keeps main window AX intact.
+  mb_host_windows(3, pwid, mb_string_from_ns(@""));
+  pump_until(^BOOL { return win_slots[@(pwid)] == nil; }, 1.0);
+  CHECK(win_slots[@(pwid)] == nil);
+  CHECK(panelBtn.isAccessibilityElement == NO);
+  CHECK(panelBtn.accessibilityLabel == nil);
+  NSArray *mainKidsStill = [v0 accessibilityChildren];
+  CHECK(mainKidsStill.count == 1);
+  CHECK([((NSAccessibilityElement *)mainKidsStill.firstObject).accessibilityLabel isEqualToString:@"MainWinBtn"]);
+
+  // Restore clean AX state.
+  win_use(0);
+  [a11y_nodes removeAllObjects];
+  [a11y_elements removeAllObjects];
+  a11y_asked = saved_asked;
+  embed_mode = saved_embed;
 }
 
 static void test_fallback_display_link(MBView *v0) {
@@ -1644,6 +1834,8 @@ int main(void) {
       mb_host_set_outside(NULL);
       crash_stage = 8;
       test_multiwindow_phase2a(v0, s0);
+      test_away_frame(v0, s0);
+      test_panel_a11y_isolation(v0, s0);
       test_fallback_display_link(v0);
       test_mac_latency_type_and_looked_at(v0);
     }

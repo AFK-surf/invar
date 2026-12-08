@@ -372,6 +372,7 @@ static void update_log(NSString *s);
 void mb_host_update_mark_ready(void);
 // Whether the window can be seen now (tell_state's `shown`: not hidden, minimized, covered or asleep).
 static int window_seen = 1;
+static BOOL outside_frame_asked;
 static uint64_t put_away_at;  // CLOCK_MONOTONIC's ns as the window was closed (0: it is out)
 static uint64_t asleep_at;    // as the Mac went to sleep (0: awake)
 static uint64_t woke_said_at; // when say_shown was already said on wake (0: none)
@@ -2263,6 +2264,8 @@ void mb_host_window_hide(void) {
   mb_views_set_window_visible(0, 0);
   if (w) {
     hide_window_safely(w, win_slots[@0], NO);
+  } else {
+    window_seen = 0;
   }
 }
 
@@ -2934,6 +2937,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       return 1;
     }
     case 6: {
+      outside_frame_asked = YES;
       MBWinSlot *slot = win_slots[@(win_active)];
       MBView *v = slot ? slot.view : the_view;
       if (!v) return 0;
@@ -4216,6 +4220,8 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
       if (latency_run()) [w orderFrontRegardless];
       else [w makeKeyAndOrderFront:nil];
       [w makeFirstResponder:the_view];
+    } else {
+      window_seen = 0;
     }
     mb_views_set_window_visible(0, !window_hidden);
     // full screen lifecycle is observed via MBAppDelegate's NSWindowDelegate methods
@@ -4327,6 +4333,7 @@ int32_t mb_host_platform(void) { return 0; }
 // A frame asked for: of every window of the run where there are several (what changed may be any's: each draws only
 // what changed of its own), else the one.
 void mb_host_request_frame(void) {
+  outside_frame_asked = YES;
   if (win_slots.count < 2) {
     [the_view requestFrame];
     return;
@@ -4358,14 +4365,34 @@ void mb_host_wake_now(void) {
 // taken, so a post after the take finds it clear and asks again), as Linux's (linux_app.c posting): a burst of posts
 // from a core's thread, each the first since a frame took the last, queues one block, not one each.
 static atomic_int post_woken;
+
+// No window of the run is on the screen (put away, minimized, covered, the app hidden): no display link ticks, so the
+// frame that hands on what was posted waited until a window was shown again, and a tray's click (`tray_activate`)
+// never opened its panel. Built here instead, at the first window's last size and nothing presented (drawFrameHere,
+// mb_host_present), as win_app.c's told_between builds it: one for each telling, so what a frame asks of itself (a
+// motion's frames, its timers) still waits till a window is shown.
+static void away_frame(BOOL asked) {
+  if (!asked || embed_mode || !mb_cb.frame) return;
+  MBView *v = win_slots[@0].view ?: the_view;
+  if (settle || record_dir || looked_at_run() || window_seen || in_app_frame || !v || !v.wantFrame || v.held) return;
+  if (window_held && !window_shown) return;
+  frame_late = 0;
+  v.lastTick = -1.0;
+  [v drawFrame];
+}
+
 static void mb_post_wake(void) {
   if (atomic_exchange_explicit(&post_woken, 1, memory_order_acq_rel)) return;
   // the app told what came (ui's messages_between): it takes what changes only signals now, and asks for a frame only
   // where something is left for one
   dispatch_async(dispatch_get_main_queue(), ^{
     atomic_store_explicit(&post_woken, 0, memory_order_release);
+    outside_frame_asked = NO;
     if (outside_cb) outside_cb(MB_OUTSIDE_POSTED, 0, 0);
     else mb_host_request_frame();
+    BOOL asked = outside_frame_asked;
+    outside_frame_asked = NO;
+    away_frame(asked);
   });
 }
 
@@ -4912,8 +4939,9 @@ static NSArray *a11y_children_of_view(void) {
     } else {
       [the_view requestFrame];
     }
-  } else if (embed_mode && a11y_nodes.count == 0) {
-    [the_view requestFrame];
+  } else if (a11y_nodes.count == 0) {
+    MBWinSlot *cur = win_slots ? win_slots[@(win_active)] : nil;
+    if (!cur || !cur.hiddenByApp) [the_view requestFrame];
   }
   return a11y_elements_of(a11y_shown_kids(0));
 }
