@@ -524,6 +524,7 @@ fn build_secondary_tree_here(
     } else {
       view_wire_tree(tree, wid)
       window_trees.set(wid, tree)
+      doc_surfaces_asked_told()
       g_view.v = (match window_tree_around.v {
         Some(f) => f
         Option::None => old_frame

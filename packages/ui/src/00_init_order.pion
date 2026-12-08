@@ -2530,6 +2530,8 @@ let doc_surface_active_drag : signals::Ref[Option[view::NodeId]] = signals::ref_
 
 let tree_fields_asked : Array[view::NodeId] = []
 
+let doc_surfaces_asked : Array[view::NodeId] = []
+
 let tree_field_colors_lent : view::Lent[() -> (Int64, Int64, Int64)] = view::Lent::new()
 
 let tree_fields_rev : signals::Ref[Int] = signals::ref_new(0)

@@ -176,6 +176,7 @@ struct DocBlock {
   line : () -> Double
   placeholder : () -> String
   colors : Option[() -> (Int64, Int64, Int64)]
+  marked_sig : signals::Signal[Int]
   mut tl : Option[TextLayout]
   mut ox : Double
   mut oy : Double
@@ -184,6 +185,8 @@ struct DocBlock {
   mut font_size_last : Double
   mut line_h_last : Double
   mut measured_rev : Int
+  mut order_idx : Int
+  mut order_gen : Int
   mut paint_cache : Option[DocBlockPaintCache]
 }
 
@@ -199,6 +202,8 @@ struct DocAtom {
   mut oy : Double
   mut w : Double
   mut h : Double
+  mut order_idx : Int
+  mut order_gen : Int
 }
 
 ///|
@@ -206,13 +211,14 @@ struct DocAtom {
 pub struct DocSurface {
   priv model : DocModel
   priv mut surface_node : Option[view::NodeId]
+  priv mut surface_view : Option[view::View]
   priv mut tree : Option[view::Tree]
   priv mut read_only : () -> Bool
   priv focused_sig : signals::Signal[Bool]
   priv drawn : signals::Signal[Int]
-  priv marked_sig : signals::Signal[Int]
   priv mut drawn_rev : Int
   priv mut marked_rev : Int
+  priv mut marked_block : String
   priv mut app_edit_rev : Int
   priv mut retell : Bool
   priv mut let_go : Bool
@@ -233,25 +239,41 @@ pub struct DocSurface {
   priv mut drag_mode : Int
   priv mut drag_anchor_a : Option[DocPos]
   priv mut drag_anchor_b : Option[DocPos]
+  priv mut touch_down : Option[(Double, Double)]
+  priv mut touch_strayed : Bool
+  priv mut touch_hold_off : () -> Unit
+  priv mut last_tap : (Double, Double, Double)
   priv mut last_click_at : Double
   priv mut last_click_x : Double
   priv mut last_click_y : Double
   priv mut clicks : Int
   priv mut focus_asked : Bool
+  priv mut sel_cache_gen : Int
+  priv mut sel_cache_valid : Bool
+  priv mut sel_cache_frame : Int
+  priv mut sel_cache_drawn_rev : Int
+  priv mut sel_cache_blocks_rev : Int
+  priv mut sel_cache_sel : Option[DocSelection]
+  priv mut sel_cache_lo : DocPos
+  priv mut sel_cache_hi : DocPos
+  priv mut sel_cache_lo_idx : Int
+  priv mut sel_cache_hi_idx : Int
 }
 
 ///|
 pub fn DocSurface::new(model : DocModel) -> DocSurface {
+  let empty_pos = DocPos::new("", 0)
   DocSurface::{
     model,
     surface_node: Option::None,
+    surface_view: Option::None,
     tree: Option::None,
     read_only: fn() { false },
     focused_sig: signals::signal(false, same=fn(a, b) { a == b }),
     drawn: signals::signal(0),
-    marked_sig: signals::signal(0),
     drawn_rev: 0,
     marked_rev: 0,
+    marked_block: "",
     app_edit_rev: 0,
     retell: false,
     let_go: false,
@@ -272,11 +294,25 @@ pub fn DocSurface::new(model : DocModel) -> DocSurface {
     drag_mode: 0,
     drag_anchor_a: Option::None,
     drag_anchor_b: Option::None,
+    touch_down: Option::None,
+    touch_strayed: false,
+    touch_hold_off: fn() { },
+    last_tap: (-1.0e9, 0.0, 0.0),
     last_click_at: -10000.0,
     last_click_x: 0.0,
     last_click_y: 0.0,
     clicks: 0,
     focus_asked: false,
+    sel_cache_gen: 0,
+    sel_cache_valid: false,
+    sel_cache_frame: -1,
+    sel_cache_drawn_rev: -1,
+    sel_cache_blocks_rev: -1,
+    sel_cache_sel: Option::None,
+    sel_cache_lo: empty_pos,
+    sel_cache_hi: empty_pos,
+    sel_cache_lo_idx: -1,
+    sel_cache_hi_idx: -1,
   }
 }
 
@@ -306,36 +342,150 @@ pub fn DocSurface::marked_text(self : DocSurface) -> String {
 
 ///|
 fn DocSurface::bump_marked(self : DocSurface) -> Unit {
+  let prev_key = self.marked_block
+  let cur_key = if utf16::len(self.marked) > 0 {
+    match signals::untracked(fn() { (self.model.selection)() }) {
+      Some(sel) => sel.focus.block
+      Option::None => ""
+    }
+  } else {
+    ""
+  }
+  self.marked_block = cur_key
   self.marked_rev = self.marked_rev + 1
-  self.marked_sig.set(self.marked_rev)
+  if prev_key != "" && prev_key != cur_key {
+    match self.mounted_blocks.get(prev_key) {
+      Some(pblk) => pblk.marked_sig.set(self.marked_rev)
+      Option::None => ()
+    }
+  }
+  if cur_key != "" {
+    match self.mounted_blocks.get(cur_key) {
+      Some(cblk) => cblk.marked_sig.set(self.marked_rev)
+      Option::None => ()
+    }
+  }
+}
+
+///|
+/// Notify `DocSurface` that an authoritative app-side mutation occurred outside built-in typing
+/// (e.g. Undo/Redo, collaborative edit, or an `on_key`-consumed edit) so a fresh IME session epoch
+/// is opened and selection/paint caches refresh cleanly.
+pub fn DocSurface::model_changed(self : DocSurface) -> Unit {
+  self.app_edit_rev = self.app_edit_rev + 1
+  self.retell = true
+  self.sel_cache_valid = false
+  self.redraw()
+  match (self.surface_node, self.tree) {
+    (Some(id), Some(tr)) =>
+    in_tree_window(tr, fn() {
+      let c = g()
+      let said = tree_said_id(id)
+      if c.focus == said && !building.v {
+        c.sync_ime()
+      }
+    })
+    _ => ()
+  }
 }
 
 ///|
 /// Schedule a repaint of the document surface's mounted blocks.
 pub fn DocSurface::redraw(self : DocSurface) -> Unit {
   self.drawn_rev = self.drawn_rev + 1
+  self.sel_cache_valid = false
   self.drawn.set(self.drawn_rev)
   h_frame_owed()
 }
 
 ///|
-/// Give keyboard & IME focus to this document surface (or queue until mounted).
+fn doc_surface_ask_drop(id : view::NodeId) -> Unit {
+  match collections::arr_search(doc_surfaces_asked, id) {
+    Option::Some(i) => collections::arr_remove(doc_surfaces_asked, i) |> ignore
+    Option::None => ()
+  }
+}
+
+///|
+fn doc_surface_focus_node(id : view::NodeId) -> Unit {
+  guard tree_doc_surfaces.get(id) is Some(ds) else { return }
+  doc_surface_ask_drop(id)
+  match view_app.v {
+    Some(tree) =>
+    if tree.can_focus(id) {
+      ds.focus_asked = false
+      g().focus_moved(tree_said_id(id))
+      ds.redraw()
+      if !building.v {
+        g().sync_ime()
+      }
+    } else if tree.holds(tree.root().id(), id) && tree.presses_here(id) && !tree.in_use(id) {
+      ds.focus_asked = true
+      doc_surfaces_asked.push(id)
+    } else if !tree.holds(tree.root().id(), id) {
+      // Still being attached during tree construction.
+      ds.focus_asked = true
+      doc_surfaces_asked.push(id)
+    } else {
+      ds.focus_asked = false
+    }
+    Option::None => {
+      // `view_build_tree` has not wired `view_app.v` yet; retry in `doc_surfaces_asked_told`.
+      ds.focus_asked = true
+      doc_surfaces_asked.push(id)
+    }
+  }
+}
+
+///|
+/// Flush queued `DocSurface::focus()` calls once the window tree is wired or modals/in_use settle.
+fn doc_surfaces_asked_told() -> Unit {
+  if doc_surfaces_asked.is_empty() {
+    return
+  }
+  guard view_app.v is Some(tree) else { return }
+  let root = tree.root().id()
+  let mut give : Option[view::NodeId] = Option::None
+  let kept : Array[view::NodeId] = []
+  for id in doc_surfaces_asked {
+    match tree_doc_surfaces.get(id) {
+      Some(ds) if ds.focus_asked =>
+      if tree.can_focus(id) {
+        ds.focus_asked = false
+        give = Some(id)
+      } else if tree.holds(root, id) && tree.presses_here(id) && !tree.in_use(id) {
+        kept.push(id)
+      } else {
+        ds.focus_asked = false
+      }
+      _ => ()
+    }
+  }
+  doc_surfaces_asked.clear()
+  doc_surfaces_asked.extend(kept)
+  match give {
+    Some(id) => {
+      g().focus_moved(tree_said_id(id))
+      match tree_doc_surfaces.get(id) {
+        Some(ds) => ds.redraw()
+        Option::None => ()
+      }
+      if !building.v {
+        g().sync_ime()
+      }
+    }
+    Option::None => ()
+  }
+}
+
+///|
+/// Give keyboard & IME focus to this document surface (or queue until mounted / in_use).
 pub fn DocSurface::focus(self : DocSurface) -> Unit {
   match (self.surface_node, self.tree) {
     (Some(id), Some(tr)) =>
     in_tree_window(tr, fn() {
       if tree_doc_surfaces.contains(id) {
-        guard view_app.v is Some(tree) else {
-          self.focus_asked = true
-          return
-        }
-        if tree.can_focus(id) {
-          self.focus_asked = false
-          g().focus_moved(tree_said_id(id))
-          self.redraw()
-        } else {
-          self.focus_asked = true
-        }
+        doc_surface_focus_node(id)
       } else {
         self.focus_asked = true
       }
@@ -351,6 +501,7 @@ pub fn DocSurface::blur(self : DocSurface) -> Unit {
   match (self.surface_node, self.tree) {
     (Some(id), Some(tr)) =>
     in_tree_window(tr, fn() {
+      doc_surface_ask_drop(id)
       let c = g()
       let said = tree_said_id(id)
       if c.focus == said {
@@ -362,13 +513,48 @@ pub fn DocSurface::blur(self : DocSurface) -> Unit {
 }
 
 ///|
-/// Last painted window-space rectangle `(x, y, w, h)` of mounted block/atom `key`, if mounted.
+fn doc_block_live_rect(blk : DocBlock) -> (Double, Double, Double, Double) {
+  let (rx, ry, rw, rh) = blk.view.rect()
+  if rw > 0.0 || rh > 0.0 {
+    (rx, ry, rw, rh)
+  } else {
+    (blk.ox, blk.oy, blk.w, blk.h)
+  }
+}
+
+///|
+fn doc_atom_live_rect(atom : DocAtom) -> (Double, Double, Double, Double) {
+  let (rx, ry, rw, rh) = atom.view.rect()
+  if rw > 0.0 || rh > 0.0 {
+    (rx, ry, rw, rh)
+  } else {
+    (atom.ox, atom.oy, atom.w, atom.h)
+  }
+}
+
+///|
+fn doc_block_ensure_tl(blk : DocBlock, w : Double) -> TextLayout {
+  match blk.tl {
+    Some(tl) => tl
+    Option::None => {
+      let c = g()
+      let (base_text, base_sets) = signals::untracked(fn() { doc_block_content(blk) })
+      let (font_size, line_h, wt, style) = signals::untracked(fn() { doc_block_font_metrics(c, blk) })
+      let tl = layout_text(base_text, font_size, wt, dmax(w, 1.0), blk.look.wrap, line=line_h, style=style, set=base_sets)
+      blk.tl = Some(tl)
+      tl
+    }
+  }
+}
+
+///|
+/// Current live window-space rectangle `(x, y, w, h)` of mounted block/atom `key`, if mounted.
 pub fn DocSurface::block_rect(self : DocSurface, key : String) -> Option[(Double, Double, Double, Double)] {
   match self.mounted_blocks.get(key) {
-    Some(blk) => Some((blk.ox, blk.oy, blk.w, blk.h))
+    Some(blk) => Some(doc_block_live_rect(blk))
     Option::None =>
     match self.mounted_atoms.get(key) {
-      Some(atom) => Some((atom.ox, atom.oy, atom.w, atom.h))
+      Some(atom) => Some(doc_atom_live_rect(atom))
       Option::None => Option::None
     }
   }
@@ -382,19 +568,20 @@ pub fn DocSurface::caret_rect(self : DocSurface) -> Option[(Double, Double, Doub
     Option::None => return Option::None
   }
   match self.mounted_blocks.get(sel.focus.block) {
-    Some(blk) =>
-    match blk.tl {
-      Some(tl) => {
-        let base_len = utf16::len(signals::untracked(fn() { (blk.text)() }))
-        let off = doc_clamp_int(sel.focus.offset, 0, base_len) + self.marked_caret
-        let (cx, cl) = tl.caret(off)
-        Some((blk.ox + cx, blk.oy + cl.to_double() * tl.line_h, caret_w, tl.line_h))
-      }
-      Option::None => Option::None
+    Some(blk) => {
+      let (ox, oy, w, _) = doc_block_live_rect(blk)
+      let tl = doc_block_ensure_tl(blk, w)
+      let base_len = utf16::len(signals::untracked(fn() { (blk.text)() }))
+      let off = doc_clamp_int(sel.focus.offset, 0, base_len) + (if self.marked_block == sel.focus.block { self.marked_caret } else { 0 })
+      let (cx, cl) = tl.caret(off)
+      Some((ox + cx, oy + cl.to_double() * tl.line_h, caret_w, tl.line_h))
     }
     Option::None =>
     match self.mounted_atoms.get(sel.focus.block) {
-      Some(atom) => Some((atom.ox, atom.oy, caret_w, dmax(atom.h, 20.0)))
+      Some(atom) => {
+        let (ox, oy, _, h) = doc_atom_live_rect(atom)
+        Some((ox, oy, caret_w, dmax(h, 20.0)))
+      }
       Option::None => Option::None
     }
   }
@@ -404,18 +591,19 @@ pub fn DocSurface::caret_rect(self : DocSurface) -> Option[(Double, Double, Doub
 /// Hit-test window point `(x, y)` against mounted block `key`, returning a UTF-16 code-unit offset.
 pub fn DocSurface::block_offset_at(self : DocSurface, key : String, x : Double, y : Double) -> Option[Int] {
   match self.mounted_blocks.get(key) {
-    Some(blk) =>
-    match blk.tl {
-      Some(tl) => {
-        let base_len = utf16::len(signals::untracked(fn() { (blk.text)() }))
-        let off = tl.offset_at(x - blk.ox, y - blk.oy)
-        Some(doc_clamp_int(off, 0, base_len))
-      }
-      Option::None => Some(0)
+    Some(blk) => {
+      let (ox, oy, w, _) = doc_block_live_rect(blk)
+      let tl = doc_block_ensure_tl(blk, w)
+      let base_len = utf16::len(signals::untracked(fn() { (blk.text)() }))
+      let off = tl.offset_at(x - ox, y - oy)
+      Some(doc_clamp_int(off, 0, base_len))
     }
     Option::None =>
     match self.mounted_atoms.get(key) {
-      Some(atom) => Some(if x < atom.ox + atom.w / 2.0 { 0 } else { 1 })
+      Some(atom) => {
+        let (ox, _, w, _) = doc_atom_live_rect(atom)
+        Some(if x < ox + w / 2.0 { 0 } else { 1 })
+      }
       Option::None => Option::None
     }
   }
@@ -688,14 +876,15 @@ pub fn doc_surface(
 ) -> view::View {
   let id = v.id()
   surface.surface_node = Some(id)
+  surface.surface_view = Some(v)
   surface.tree = Some(v.tree)
   surface.read_only = read_only
   in_tree_window(v.tree, fn() {
     tree_doc_surfaces.put(id, surface)
   })
   v
-  .focusable(view::Live::Is(true), keys=0)
-  .cursor(view::Live::Is(Some(view::Cursor::IBeam)))
+  .focusable(true, keys=0)
+  .cursor(Some(view::Cursor::IBeam))
   .says(view::Live::By(fn() {
     let cur_val = match (surface.model.selection)() {
       Some(s) => (surface.model.block_text)(s.focus.block)
@@ -703,7 +892,7 @@ pub fn doc_surface(
     }
     Some(view::said(.TextField, label=label(), value=cur_val, actions=[.SetText("")]))
   }))
-  .on_press(fn() { () })
+  .on_press(fn() { doc_surface_tapped(surface) })
   .on_menu(fn(m) { doc_surface_right_clicked(surface, m.wx, m.wy) })
   .owns(fn() {
     in_tree_window(v.tree, fn() {
@@ -711,14 +900,18 @@ pub fn doc_surface(
     })
   })
   if surface.focus_asked {
-    surface.focus_asked = false
-    in_tree_window(v.tree, fn() { surface.focus() })
+    in_tree_window(v.tree, fn() { doc_surface_focus_node(id) })
   }
   v
 }
 
 ///|
 fn doc_surface_gone(id : view::NodeId, ds : DocSurface) -> Unit {
+  doc_surface_ask_drop(id)
+  (ds.touch_hold_off)()
+  ds.touch_hold_off = fn() { }
+  ds.touch_down = Option::None
+  ds.touch_strayed = false
   if doc_surface_active_drag.v == Some(id) {
     doc_surface_active_drag.v = Option::None
     tree_edge_stop()
@@ -733,9 +926,13 @@ fn doc_surface_gone(id : view::NodeId, ds : DocSurface) -> Unit {
   }
   if ds.surface_node == Some(id) {
     ds.surface_node = Option::None
+    ds.surface_view = Option::None
     ds.tree = Option::None
-    ds.marked = ""
-    ds.marked_caret = 0
+    if utf16::len(ds.marked) > 0 {
+      ds.marked = ""
+      ds.marked_caret = 0
+      ds.bump_marked()
+    }
     if was_focused {
       if ds.focused_sig.untracked() {
         ds.focused_sig.set(false)
@@ -788,6 +985,7 @@ pub fn doc_block(
     line,
     placeholder,
     colors,
+    marked_sig: signals::signal(0),
     tl: Option::None,
     ox: 0.0,
     oy: 0.0,
@@ -796,6 +994,8 @@ pub fn doc_block(
     font_size_last: 15.0,
     line_h_last: 21.0,
     measured_rev: 0,
+    order_idx: -1,
+    order_gen: -1,
     paint_cache: Option::None,
   }
   in_tree_window(v.tree, fn() {
@@ -804,16 +1004,17 @@ pub fn doc_block(
     surface.mounted_blocks.set(key, blk)
   })
   // Measure height reactively using the exact same TextLayout engine as ui::field.
-  // Subscribes ONLY to content + `marked_sig` (NEVER `surface.drawn`) so caret blink, caret movement,
-  // and cross-block selection drags cause ZERO flexbox relayouts across mounted blocks.
+  // Subscribes ONLY to this block's content + per-block `blk.marked_sig` (NEVER `surface.drawn` or a
+  // surface-wide composition signal) so caret blink, caret movement, selection drag, AND IME preedit
+  // in another block cause ZERO flexbox relayouts and ZERO paint-cache invalidation on sibling blocks.
   v
   .measured(
     view::Live::By(fn() {
-      surface.marked_sig.get() |> ignore
+      blk.marked_sig.get() |> ignore
       let (base_text, base_sets) = doc_block_content(blk)
-      let ml = utf16::len(surface.marked)
+      let ml = if surface.marked_block == key { utf16::len(surface.marked) } else { 0 }
       let shown = if ml > 0 {
-        match (surface.model.selection)() {
+        match signals::untracked(fn() { (surface.model.selection)() }) {
           Some(sel) if sel.focus.block == key => doc_insert_marked(base_text, sel.focus.offset, surface.marked)
           _ => base_text
         }
@@ -821,7 +1022,7 @@ pub fn doc_block(
         base_text
       }
       let shown_sets = if ml > 0 {
-        match (surface.model.selection)() {
+        match signals::untracked(fn() { (surface.model.selection)() }) {
           Some(sel) if sel.focus.block == key => doc_shift_sets_for_marked(base_sets, sel.focus.offset, ml)
           _ => base_sets
         }
@@ -842,6 +1043,7 @@ pub fn doc_block(
       }
       let wt = if look.weight > 0 { look.weight } else { weight_regular }
       blk.measured_rev = blk.measured_rev + 1
+      blk.tl = Option::None
       (shown, shown_sets, fs, lh, wt, look.wrap, tree_theme().text_line)
     }),
     fn(k, avail_w) {
@@ -864,7 +1066,7 @@ pub fn doc_block(
       }
     },
   )
-  .cursor(view::Live::Is(Some(view::Cursor::IBeam)))
+  .cursor(Some(view::Cursor::IBeam))
   .owns(fn() {
     in_tree_window(v.tree, fn() {
       doc_block_gone(id, blk)
@@ -909,6 +1111,8 @@ pub fn doc_atom(
     oy: 0.0,
     w: 0.0,
     h: 0.0,
+    order_idx: -1,
+    order_gen: -1,
   }
   in_tree_window(v.tree, fn() {
     tree_doc_blocks_rev.v = tree_doc_blocks_rev.v + 1
@@ -940,28 +1144,93 @@ fn doc_atom_gone(id : view::NodeId, atom : DocAtom) -> Unit {
 // ── selection range mapping per block / atom ───────────────────────────────────────────────────────────────────
 
 ///|
-/// Returns `Some((a, b, trailing_newline))` if block `key` has a visible selection highlight, else `None`.
-fn doc_block_selection_slice(ds : DocSurface, key : String, text_len : Int, sel : DocSelection) -> Option[(Int, Int, Bool)] {
+/// Populate the per-frame cross-block selection cache ONCE per frame/selection (O(total_keys) once per
+/// paint pass rather than O(mounted_blocks * total_keys)), stamping `order_idx` onto mounted blocks/atoms.
+fn doc_ensure_sel_cache(ds : DocSurface, frame_no : Int, sel : DocSelection) -> Unit {
+  if ds.sel_cache_valid &&
+    ds.sel_cache_frame == frame_no &&
+    ds.sel_cache_drawn_rev == ds.drawn_rev &&
+    ds.sel_cache_blocks_rev == tree_doc_blocks_rev.v &&
+    ds.sel_cache_sel == Some(sel) {
+    return
+  }
+  let keys = (ds.model.block_keys)()
+  ds.sel_cache_gen = ds.sel_cache_gen + 1
+  let gen = ds.sel_cache_gen
+  let mut ai = -1
+  let mut fi = -1
+  let n = keys.length()
+  for i in 0..<n {
+    let k = keys[i]
+    if ai < 0 && k == sel.anchor.block {
+      ai = i
+    }
+    if fi < 0 && k == sel.focus.block {
+      fi = i
+    }
+    match ds.mounted_blocks.get(k) {
+      Some(b) => {
+        b.order_idx = i
+        b.order_gen = gen
+      }
+      Option::None =>
+      match ds.mounted_atoms.get(k) {
+        Some(a) => {
+          a.order_idx = i
+          a.order_gen = gen
+        }
+        Option::None => ()
+      }
+    }
+  }
+  let (lo, hi, lo_idx, hi_idx) = if ai < 0 || fi < 0 {
+    (sel.anchor, sel.focus, -1, -1)
+  } else if ai < fi || (ai == fi && sel.anchor.offset <= sel.focus.offset) {
+    (sel.anchor, sel.focus, ai, fi)
+  } else {
+    (sel.focus, sel.anchor, fi, ai)
+  }
+  ds.sel_cache_valid = true
+  ds.sel_cache_frame = frame_no
+  ds.sel_cache_drawn_rev = ds.drawn_rev
+  ds.sel_cache_blocks_rev = tree_doc_blocks_rev.v
+  ds.sel_cache_sel = Some(sel)
+  ds.sel_cache_lo = lo
+  ds.sel_cache_hi = hi
+  ds.sel_cache_lo_idx = lo_idx
+  ds.sel_cache_hi_idx = hi_idx
+}
+
+///|
+/// Returns `Some((a, b, trailing_newline))` if block `blk` has a visible selection highlight, else `None`.
+/// O(1) per mounted block: single-block selections make ZERO `block_keys()` calls; cross-block selections
+/// share a single cached pass per frame across all mounted blocks.
+fn doc_block_selection_slice(ds : DocSurface, frame_no : Int, blk : DocBlock, text_len : Int, sel : DocSelection) -> Option[(Int, Int, Bool)] {
   if sel.is_collapsed() {
     return Option::None
   }
-  let keys = (ds.model.block_keys)()
-  let (lo, hi) = doc_sel_ordered(keys, sel)
-  let bi = doc_block_index(keys, key)
-  let li = doc_block_index(keys, lo.block)
-  let hi_i = doc_block_index(keys, hi.block)
+  // Fast path: single-block selection (0 `block_keys()` calls).
+  if sel.anchor.block == sel.focus.block {
+    if blk.key != sel.anchor.block {
+      return Option::None
+    }
+    let p0 = doc_clamp_int(sel.anchor.offset, 0, text_len)
+    let p1 = doc_clamp_int(sel.focus.offset, 0, text_len)
+    let (a, b) = if p0 <= p1 { (p0, p1) } else { (p1, p0) }
+    return if a == b { Option::None } else { Some((a, b, false)) }
+  }
+  doc_ensure_sel_cache(ds, frame_no, sel)
+  let li = ds.sel_cache_lo_idx
+  let hi_i = ds.sel_cache_hi_idx
+  let bi = if blk.order_gen == ds.sel_cache_gen { blk.order_idx } else { -1 }
   if bi < 0 || li < 0 || hi_i < 0 || bi < li || bi > hi_i {
     return Option::None
   }
-  if bi == li && bi == hi_i {
-    let a = doc_clamp_int(lo.offset, 0, text_len)
-    let b = doc_clamp_int(hi.offset, 0, text_len)
-    if a == b { Option::None } else { Some((a, b, false)) }
-  } else if bi == li {
-    let a = doc_clamp_int(lo.offset, 0, text_len)
+  if bi == li {
+    let a = doc_clamp_int(ds.sel_cache_lo.offset, 0, text_len)
     Some((a, text_len, true))
   } else if bi == hi_i {
-    let b = doc_clamp_int(hi.offset, 0, text_len)
+    let b = doc_clamp_int(ds.sel_cache_hi.offset, 0, text_len)
     Some((0, b, false))
   } else {
     Some((0, text_len, true))
@@ -969,24 +1238,27 @@ fn doc_block_selection_slice(ds : DocSurface, key : String, text_len : Int, sel 
 }
 
 ///|
-fn doc_atom_is_selected(ds : DocSurface, key : String, sel : DocSelection) -> Bool {
+fn doc_atom_is_selected(ds : DocSurface, frame_no : Int, atom : DocAtom, sel : DocSelection) -> Bool {
   if sel.is_collapsed() {
     return false
   }
-  let keys = (ds.model.block_keys)()
-  let (lo, hi) = doc_sel_ordered(keys, sel)
-  let bi = doc_block_index(keys, key)
-  let li = doc_block_index(keys, lo.block)
-  let hi_i = doc_block_index(keys, hi.block)
+  if sel.anchor.block == sel.focus.block {
+    if atom.key != sel.anchor.block {
+      return false
+    }
+    return sel.anchor.offset != sel.focus.offset
+  }
+  doc_ensure_sel_cache(ds, frame_no, sel)
+  let li = ds.sel_cache_lo_idx
+  let hi_i = ds.sel_cache_hi_idx
+  let bi = if atom.order_gen == ds.sel_cache_gen { atom.order_idx } else { -1 }
   if bi < 0 || li < 0 || hi_i < 0 || bi < li || bi > hi_i {
     return false
   }
-  if bi == li && bi == hi_i {
-    lo.offset < hi.offset
-  } else if bi == li {
-    lo.offset < 1
+  if bi == li {
+    ds.sel_cache_lo.offset < 1
   } else if bi == hi_i {
-    hi.offset > 0
+    ds.sel_cache_hi.offset > 0
   } else {
     true
   }
@@ -1025,7 +1297,7 @@ fn Ctx::paint_doc_block(
   let has_marked = focused && is_focus_block && ml > 0
   let local_sel = if (focused || parked) && !has_marked {
     match sel_opt {
-      Some(sel) => doc_block_selection_slice(ds, blk.key, base_len, sel)
+      Some(sel) => doc_block_selection_slice(ds, self.frame_no, blk, base_len, sel)
       Option::None => Option::None
     }
   } else {
@@ -1369,7 +1641,7 @@ fn Ctx::paint_doc_atom(
     return
   }
   match (ds.model.selection)() {
-    Some(sel) if doc_atom_is_selected(ds, atom.key, sel) => {
+    Some(sel) if doc_atom_is_selected(ds, self.frame_no, atom, sel) => {
       let col = match atom.sel_color {
         Some(cf) => cf()
         Option::None => (tree_theme().accent & 0xFFFFFF00L) | 0x40L
@@ -1384,6 +1656,22 @@ fn Ctx::paint_doc_atom(
 }
 
 // ── focus & single 6-platform IME synchronization ──────────────────────────────────────────────────────────────
+
+///|
+/// Vertical slice `(top, bottom)` in `DocSurface`-local coordinates to keep in sight on focus/keyboard
+/// appearance (`Tree::focus_to` / `Tree::show_in_sight`), so focusing a tall scrolled document never
+/// yanks the viewport back to block 0 and soft-keyboard avoidance follows the active caret.
+fn doc_surface_focus_within(ds : DocSurface) -> Option[(Double, Double)] {
+  guard ds.surface_view is Some(sv) else { return Option::None }
+  let (_, ty, _, _) = sv.rect()
+  match ds.caret_rect() {
+    Some((_, cy, _, ch)) => Some((cy - ty, cy + ch - ty))
+    Option::None => {
+      let stay = dmax(0.0, -ty)
+      Some((stay, stay))
+    }
+  }
+}
 
 ///|
 fn doc_surface_focus_came(c : Ctx) -> Unit {
@@ -1407,6 +1695,7 @@ fn doc_surface_focus_went(was : Int) -> Unit {
     ds.marked = ""
     ds.marked_caret = 0
     ds.let_go = true
+    ds.bump_marked()
     if !(ds.read_only)() {
       (ds.model.on_insert)(m)
     }
@@ -1489,6 +1778,7 @@ fn doc_surface_ime_resync(c : Ctx, ds : DocSurface) -> Unit {
     ds.marked = ""
     ds.marked_caret = 0
     ds.let_go = true
+    ds.bump_marked()
     if !(ds.read_only)() {
       (ds.model.on_insert)(m)
     }
@@ -1506,10 +1796,20 @@ fn doc_mounted_entries(ds : DocSurface) -> Array[(String, Double, Double, Double
   let out : Array[(String, Double, Double, Double, Double, Bool)] = []
   for k in keys {
     match ds.mounted_blocks.get(k) {
-      Some(blk) => out.push((k, blk.ox, blk.oy, blk.w, blk.h, false))
+      Some(blk) => {
+        let (ox, oy, w, h) = doc_block_live_rect(blk)
+        if w > 0.0 || h > 0.0 {
+          out.push((k, ox, oy, w, h, false))
+        }
+      }
       Option::None =>
       match ds.mounted_atoms.get(k) {
-        Some(atom) => out.push((k, atom.ox, atom.oy, atom.w, atom.h, true))
+        Some(atom) => {
+          let (ox, oy, w, h) = doc_atom_live_rect(atom)
+          if w > 0.0 || h > 0.0 {
+            out.push((k, ox, oy, w, h, true))
+          }
+        }
         Option::None => ()
       }
     }
@@ -1518,7 +1818,10 @@ fn doc_mounted_entries(ds : DocSurface) -> Array[(String, Double, Double, Double
 }
 
 ///|
-/// Hit-test `(x, y)` in window space across all mounted blocks/atoms of `ds`.
+/// Hit-test `(x, y)` in window space across all mounted blocks/atoms of `ds` using live tree layout
+/// coordinates (`View::rect()`), so scrolled-out / clipped blocks never retain stale rects.
+/// Among blocks whose vertical span contains `y`, prefers horizontal containment `[ox, ox + w]` and
+/// otherwise picks the nearest horizontally (supporting side-by-side column layouts cleanly).
 /// Returns `(DocPos, is_atom)` with zero dead zones in inter-block gaps or page margins.
 fn doc_hit_at(ds : DocSurface, x : Double, y : Double) -> Option[(DocPos, Bool)] {
   let entries = doc_mounted_entries(ds)
@@ -1529,19 +1832,39 @@ fn doc_hit_at(ds : DocSurface, x : Double, y : Double) -> Option[(DocPos, Bool)]
     }
     return Some((DocPos::new(keys[0], 0), ds.mounted_atoms.contains(keys[0])))
   }
-  // 1. Direct vertical containment match.
-  for e in entries {
-    let (k, ox, oy, w, h, is_atom) = e
+  // 1. Direct vertical containment match (preferring horizontal containment, then nearest horizontally).
+  let mut hit_idx = -1
+  let mut hit_x_dist = 1.0e18
+  for i in 0..<entries.length() {
+    let (_, ox, oy, w, h, _) = entries[i]
     if y >= oy && y <= oy + h {
-      if is_atom {
-        return Some((DocPos::new(k, if x < ox + w / 2.0 { 0 } else { 1 }), true))
+      let xd = if x < ox { ox - x } else if x > ox + w { x - (ox + w) } else { 0.0 }
+      if hit_idx < 0 || xd < hit_x_dist {
+        hit_idx = i
+        hit_x_dist = xd
       }
-      let off = ds.block_offset_at(k, x, y).unwrap_or(0)
-      return Some((DocPos::new(k, off), false))
     }
   }
-  // 2. Above first mounted block -> clamp to first mounted block's top line at `x`.
-  let first = entries[0]
+  if hit_idx >= 0 {
+    let (k, ox, _, w, _, is_atom) = entries[hit_idx]
+    if is_atom {
+      return Some((DocPos::new(k, if x < ox + w / 2.0 { 0 } else { 1 }), true))
+    }
+    let off = ds.block_offset_at(k, x, y).unwrap_or(0)
+    return Some((DocPos::new(k, off), false))
+  }
+  // 2. Above topmost mounted block -> clamp to topmost block's top line at `x`.
+  let mut top_idx = 0
+  let mut bot_idx = 0
+  for i in 1..<entries.length() {
+    if entries[i].2 < entries[top_idx].2 {
+      top_idx = i
+    }
+    if entries[i].2 + entries[i].4 > entries[bot_idx].2 + entries[bot_idx].4 {
+      bot_idx = i
+    }
+  }
+  let first = entries[top_idx]
   if y < first.2 {
     if first.5 {
       return Some((DocPos::new(first.0, 0), true))
@@ -1549,8 +1872,8 @@ fn doc_hit_at(ds : DocSurface, x : Double, y : Double) -> Option[(DocPos, Bool)]
     let off = ds.block_offset_at(first.0, x, first.2 + 1.0).unwrap_or(0)
     return Some((DocPos::new(first.0, off), false))
   }
-  // 3. Below last mounted block -> clamp to last mounted block's bottom line at `x`.
-  let last = entries[entries.length() - 1]
+  // 3. Below bottommost mounted block -> clamp to bottommost block's bottom line at `x`.
+  let last = entries[bot_idx]
   if y > last.2 + last.4 {
     if last.5 {
       return Some((DocPos::new(last.0, 1), true))
@@ -1558,14 +1881,17 @@ fn doc_hit_at(ds : DocSurface, x : Double, y : Double) -> Option[(DocPos, Bool)]
     let off = ds.block_offset_at(last.0, x, last.2 + dmax(last.4 - 1.0, 0.0)).unwrap_or(doc_block_end(ds, last.0))
     return Some((DocPos::new(last.0, off), false))
   }
-  // 4. Inside gap between two adjacent mounted blocks -> pick nearest vertically.
+  // 4. Inside gap between mounted blocks -> pick nearest vertically (tie-break horizontally).
   let mut best_idx = 0
-  let mut best_dist = 1.0e18
+  let mut best_dy = 1.0e18
+  let mut best_dx = 1.0e18
   for i in 0..<entries.length() {
-    let (_, _, oy, _, h, _) = entries[i]
-    let d = if y < oy { oy - y } else if y > oy + h { y - (oy + h) } else { 0.0 }
-    if d < best_dist {
-      best_dist = d
+    let (_, ox, oy, w, h, _) = entries[i]
+    let dy = if y < oy { oy - y } else if y > oy + h { y - (oy + h) } else { 0.0 }
+    let dx = if x < ox { ox - x } else if x > ox + w { x - (ox + w) } else { 0.0 }
+    if dy < best_dy || (dy == best_dy && dx < best_dx) {
+      best_dy = dy
+      best_dx = dx
       best_idx = i
     }
   }
@@ -1626,12 +1952,31 @@ fn doc_extend_drag_selection(ds : DocSurface, x : Double, y : Double) -> Unit {
 fn doc_surface_down(pressed_id : view::NodeId, x : Double, y : Double, at : Double, mods : Int) -> Bool {
   guard doc_surface_of_node(pressed_id) is Some(ds) else { return false }
   guard ds.surface_node is Some(sid) else { return false }
+  (ds.touch_hold_off)()
+  ds.touch_hold_off = fn() { }
+  ds.touch_down = Option::None
+  ds.touch_strayed = false
+  // Touch / Finger mode (matching `tree_field_down`): do NOT claim pointer-down so finger drags
+  // scroll the enclosing `scrolls` naturally; tap places caret on release (`doc_surface_tapped`),
+  // and holding still for `long_press_ms` selects the word under the finger (`doc_surface_held`).
+  if field_touch_feel() {
+    ds.touch_down = Some((x, y))
+    ds.touch_strayed = false
+    ds.dragging = false
+    match ds.surface_view {
+      Some(sv) =>
+      ds.touch_hold_off = sv.at_moment(at + long_press_ms, fn() { pointed_edits(fn() { doc_surface_held(sid) }) })
+      Option::None => ()
+    }
+    return false
+  }
   // Commit any active IME composition before moving the caret.
   if utf16::len(ds.marked) > 0 {
     let m = ds.marked
     ds.marked = ""
     ds.marked_caret = 0
     ds.let_go = true
+    ds.bump_marked()
     if !(ds.read_only)() {
       (ds.model.on_insert)(m)
     }
@@ -1710,8 +2055,120 @@ fn doc_surface_down(pressed_id : view::NodeId, x : Double, y : Double, at : Doub
 }
 
 ///|
+/// Long-press on a touch `DocSurface` (`long_press_ms` without straying): focus, select word under finger,
+/// take over drag selection, and trigger long-press haptic.
+fn doc_surface_held(sid : view::NodeId) -> Unit {
+  guard tree_doc_surfaces.get(sid) is Some(ds) else { return }
+  guard ds.surface_view is Some(sv) && sv.pressed() else {
+    doc_surface_let_go(sid)
+    return
+  }
+  guard !ds.touch_strayed && !ds.dragging && ds.touch_down is Some((x, y)) else { return }
+  if utf16::len(ds.marked) > 0 {
+    let m = ds.marked
+    ds.marked = ""
+    ds.marked_caret = 0
+    ds.let_go = true
+    ds.bump_marked()
+    if !(ds.read_only)() {
+      (ds.model.on_insert)(m)
+    }
+  }
+  let c = g()
+  let said = tree_said_id(sid)
+  c.focus_moved(said, visible=false)
+  ds.drag_x = x
+  ds.drag_y = y
+  c.px = x
+  c.py = y
+  ds.blink0 = view_moment()
+  ds.pref_x = -1.0
+  match doc_hit_at(ds, x, y) {
+    Some((hit, is_atom)) => {
+      let (ua, ub) = doc_unit_range_at(ds, hit, is_atom, 1)
+      ds.drag_mode = 1
+      ds.drag_anchor_a = Some(ua)
+      ds.drag_anchor_b = Some(ub)
+      ds.dragging = true
+      doc_surface_active_drag.v = Some(sid)
+      tree_edge_from_node(sid)
+      (ds.model.on_select)(DocSelection::range(ua, ub))
+    }
+    Option::None => ()
+  }
+  view_down.v = None
+  haptic(Haptic::LongPress)
+  ds.redraw()
+  if !building.v {
+    c.sync_ime()
+  }
+}
+
+///|
+/// Touch tap released cleanly on `DocSurface` (not strayed into scroll, not taken by long-press):
+/// focus, open/re-open keyboard, and place caret (or double-tap to select word).
+fn doc_surface_tapped(ds : DocSurface) -> Unit {
+  guard !ds.dragging && !ds.touch_strayed && ds.touch_down is Some((x, y)) else { return }
+  guard ds.surface_node is Some(sid) else { return }
+  (ds.touch_hold_off)()
+  ds.touch_hold_off = fn() { }
+  ds.touch_down = Option::None
+  if utf16::len(ds.marked) > 0 {
+    let m = ds.marked
+    ds.marked = ""
+    ds.marked_caret = 0
+    ds.let_go = true
+    ds.bump_marked()
+    if !(ds.read_only)() {
+      (ds.model.on_insert)(m)
+    }
+  }
+  let c = g()
+  let said = tree_said_id(sid)
+  if c.focus == said {
+    ds.retell = true
+  }
+  c.focus_moved(said, visible=false)
+  let t = view_moment()
+  ds.blink0 = t
+  ds.pref_x = -1.0
+  let (was, lx, ly) = ds.last_tap
+  match doc_hit_at(ds, x, y) {
+    Some((hit, is_atom)) =>
+    if t <= was + double_tap_ms && (x - lx).abs() <= 2.0 * touch_slop() && (y - ly).abs() <= 2.0 * touch_slop() {
+      let (ua, ub) = doc_unit_range_at(ds, hit, is_atom, 1)
+      (ds.model.on_select)(DocSelection::range(ua, ub))
+      ds.last_tap = (-1.0e9, 0.0, 0.0)
+    } else {
+      if is_atom {
+        (ds.model.on_select)(DocSelection::range(DocPos::new(hit.block, 0), DocPos::new(hit.block, 1)))
+      } else {
+        (ds.model.on_select)(DocSelection::caret(hit.block, hit.offset))
+      }
+      ds.last_tap = (t, x, y)
+    }
+    Option::None => ()
+  }
+  ds.redraw()
+  if !building.v {
+    c.sync_ime()
+  }
+}
+
+///|
 fn doc_surface_moved(pressed_id : view::NodeId, x : Double, y : Double) -> Bool {
-  guard doc_surface_of_node(pressed_id) is Some(ds) && ds.dragging else { return false }
+  guard doc_surface_of_node(pressed_id) is Some(ds) else { return false }
+  if !ds.dragging {
+    match ds.touch_down {
+      Some((x0, y0)) if (x - x0).abs() > touch_slop() || (y - y0).abs() > touch_slop() => {
+        ds.touch_strayed = true
+        (ds.touch_hold_off)()
+        ds.touch_hold_off = fn() { }
+      }
+      _ => ()
+    }
+    return false
+  }
   ds.drag_x = x
   ds.drag_y = y
   let c = g()
@@ -1735,14 +2192,20 @@ fn doc_surface_drag_tick() -> Unit {
 ///|
 fn doc_surface_let_go(pressed_id : view::NodeId) -> Unit {
   match doc_surface_of_node(pressed_id) {
-    Some(ds) if ds.dragging => {
-      ds.dragging = false
-      if doc_surface_active_drag.v == ds.surface_node {
-        doc_surface_active_drag.v = Option::None
-        tree_edge_stop()
+    Some(ds) => {
+      (ds.touch_hold_off)()
+      ds.touch_hold_off = fn() { }
+      ds.touch_down = Option::None
+      ds.touch_strayed = false
+      if ds.dragging {
+        ds.dragging = false
+        if doc_surface_active_drag.v == ds.surface_node {
+          doc_surface_active_drag.v = Option::None
+          tree_edge_stop()
+        }
       }
     }
-    _ => ()
+    Option::None => ()
   }
 }
 
@@ -1751,7 +2214,13 @@ fn doc_surface_cancel_drag() -> Unit {
   match doc_surface_active_drag.v {
     Some(sid) => {
       match tree_doc_surfaces.get(sid) {
-        Some(ds) => ds.dragging = false
+        Some(ds) => {
+          (ds.touch_hold_off)()
+          ds.touch_hold_off = fn() { }
+          ds.touch_down = Option::None
+          ds.touch_strayed = false
+          ds.dragging = false
+        }
         Option::None => ()
       }
       doc_surface_active_drag.v = Option::None
@@ -1860,21 +2329,26 @@ fn doc_surface_right_clicked(ds : DocSurface, x : Double, y : Double) -> Unit {
   if c.focus != said {
     ds.focus()
   }
-  // If no non-collapsed selection exists, place caret at the right-clicked location.
-  let has_sel = match (ds.model.selection)() {
-    Some(s) => !s.is_collapsed()
-    Option::None => false
-  }
-  if !has_sel {
-    match doc_hit_at(ds, x, y) {
-      Some((hit, is_atom)) =>
-      if is_atom {
-        (ds.model.on_select)(DocSelection::range(DocPos::new(hit.block, 0), DocPos::new(hit.block, 1)))
-      } else {
-        (ds.model.on_select)(DocSelection::caret(hit.block, hit.offset))
+  // Keep an existing selection only if the right-click lands inside it; otherwise move caret to the clicked point.
+  match doc_hit_at(ds, x, y) {
+    Some((hit, is_atom)) => {
+      let inside_sel = match (ds.model.selection)() {
+        Some(sel) if !sel.is_collapsed() => {
+          let keys = (ds.model.block_keys)()
+          let (lo, hi) = doc_sel_ordered(keys, sel)
+          doc_pos_cmp(keys, lo, hit) <= 0 && doc_pos_cmp(keys, hit, hi) <= 0
+        }
+        _ => false
       }
-      Option::None => ()
+      if !inside_sel {
+        if is_atom {
+          (ds.model.on_select)(DocSelection::range(DocPos::new(hit.block, 0), DocPos::new(hit.block, 1)))
+        } else {
+          (ds.model.on_select)(DocSelection::caret(hit.block, hit.offset))
+        }
+      }
     }
+    Option::None => ()
   }
   desk.mutable_menus.push(([said], x, y))
   notify_field_menu(said, x, y, doc_surface_can(ds))
@@ -1915,6 +2389,7 @@ fn doc_surface_apply_clipboard(said : Int, got : Clipboard) -> Bool {
     ds.marked = ""
     ds.marked_caret = 0
     ds.let_go = true
+    ds.bump_marked()
   }
   match (got.files, got.picture) {
     (fs, _) if fs.length() >= 1 => (ds.model.on_paste)(got.text, "", fs)
@@ -2043,27 +2518,25 @@ fn doc_move_vertical(ds : DocSurface, dir : Int, doc_end : Bool, ext : Bool) -> 
   let mut px = ds.pref_x
   // 1. Try moving within the current mounted text block's visual lines first.
   match ds.mounted_blocks.get(cur.focus.block) {
-    Some(blk) =>
-    match blk.tl {
-      Some(tl) => {
-        let base_len = utf16::len((ds.model.block_text)(cur.focus.block))
-        let off = doc_clamp_int(cur.focus.offset, 0, base_len)
-        let (cx, cl) = tl.caret(off)
-        if px < 0.0 {
-          px = blk.ox + cx
-          ds.pref_x = px
-        }
-        let target_line = cl + dir
-        if target_line >= 0 && target_line < tl.line_start.length() {
-          let (noff, _) = tl.offset_on(px - blk.ox, target_line)
-          let dest = DocPos::new(cur.focus.block, doc_clamp_int(noff, 0, base_len))
-          let next_sel = if ext { DocSelection::range(cur.anchor, dest) } else { DocSelection::caret(dest.block, dest.offset) }
-          (ds.model.on_select)(next_sel)
-          ds.redraw()
-          return
-        }
+    Some(blk) => {
+      let (box_x, _, box_w, _) = doc_block_live_rect(blk)
+      let tl = doc_block_ensure_tl(blk, box_w)
+      let base_len = utf16::len((ds.model.block_text)(cur.focus.block))
+      let off = doc_clamp_int(cur.focus.offset, 0, base_len)
+      let (cx, cl) = tl.caret(off)
+      if px < 0.0 {
+        px = box_x + cx
+        ds.pref_x = px
       }
-      Option::None => ()
+      let target_line = cl + dir
+      if target_line >= 0 && target_line < tl.line_start.length() {
+        let (noff, _) = tl.offset_on(px - box_x, target_line)
+        let dest = DocPos::new(cur.focus.block, doc_clamp_int(noff, 0, base_len))
+        let next_sel = if ext { DocSelection::range(cur.anchor, dest) } else { DocSelection::caret(dest.block, dest.offset) }
+        (ds.model.on_select)(next_sel)
+        ds.redraw()
+        return
+      }
     }
     Option::None => ()
   }
@@ -2086,16 +2559,14 @@ fn doc_move_vertical(ds : DocSurface, dir : Int, doc_end : Bool, ext : Bool) -> 
   }
   let tk = keys[next_idx]
   let dest = match ds.mounted_blocks.get(tk) {
-    Some(tblk) =>
-    match tblk.tl {
-      Some(tl) => {
-        let tlen = utf16::len((ds.model.block_text)(tk))
-        let target_line = if dir < 0 { imax(0, tl.line_start.length() - 1) } else { 0 }
-        let local_x = if px >= 0.0 { px - tblk.ox } else { 0.0 }
-        let (noff, _) = tl.offset_on(local_x, target_line)
-        DocPos::new(tk, doc_clamp_int(noff, 0, tlen))
-      }
-      Option::None => DocPos::new(tk, if dir < 0 { doc_block_end(ds, tk) } else { 0 })
+    Some(tblk) => {
+      let (tbox_x, _, tbox_w, _) = doc_block_live_rect(tblk)
+      let tl = doc_block_ensure_tl(tblk, tbox_w)
+      let tlen = utf16::len((ds.model.block_text)(tk))
+      let target_line = if dir < 0 { imax(0, tl.line_start.length() - 1) } else { 0 }
+      let local_x = if px >= 0.0 { px - tbox_x } else { 0.0 }
+      let (noff, _) = tl.offset_on(local_x, target_line)
+      DocPos::new(tk, doc_clamp_int(noff, 0, tlen))
     }
     Option::None =>
     if ds.mounted_atoms.contains(tk) {
@@ -2113,17 +2584,21 @@ fn doc_move_vertical(ds : DocSurface, dir : Int, doc_end : Bool, ext : Bool) -> 
 ///|
 /// Handle a key event on focused `DocSurface`. Returns `true` if consumed.
 fn doc_surface_key(c : Ctx, ds : DocSurface, code : Int, mods : Int) -> Bool {
+  // While IME composition is active, block editing/navigation keys (matching `Field`'s `field_composing`
+  // guard) so host-forwarded arrows/Backspace/Delete/Enter never corrupt committed text or move the caret
+  // out from under active preedit.
+  if utf16::len(ds.marked) > 0 {
+    return field_key(code) || code == key_tab
+  }
   // 1. Pre-hook (Shift+Enter, code-block Enter, Cmd+Enter, Cmd+B, Cmd+Z, Tab, etc.) unless mid-IME-composition.
-  if utf16::len(ds.marked) == 0 {
-    match ds.model.on_key {
-      Some(cb) =>
-      if cb(code, mods) {
-        ds.blink0 = view_moment()
-        ds.redraw()
-        return true
-      }
-      Option::None => ()
+  match ds.model.on_key {
+    Some(cb) =>
+    if cb(code, mods) {
+      ds.blink0 = view_moment()
+      ds.redraw()
+      return true
     }
+    Option::None => ()
   }
   // Tab fallback if on_key didn't consume it.
   if code == key_tab && (mods | mod_shift_key) == mod_shift_key {
@@ -2331,6 +2806,7 @@ fn doc_surface_text(c : Ctx, ds : DocSurface, kind : Int, s : String, a : Int, b
       ds.marked = ""
       ds.marked_caret = 0
       ds.let_go = true
+      ds.bump_marked()
       if !(ds.read_only)() {
         (ds.model.on_insert)(m)
       }
@@ -2340,12 +2816,23 @@ fn doc_surface_text(c : Ctx, ds : DocSurface, kind : Int, s : String, a : Int, b
     return true
   }
   if kind == text_delete_around {
+    // Match `app.pion:2991` (Android `deleteSurroundingText(beforeUtf16, afterUtf16)` passes UTF-16
+    // code-unit counts, e.g. `a=2` for one surrogate-pair emoji): delete once per non-zero side
+    // (or `DocDelete::Selection` once when a non-collapsed selection is active).
     if !(ds.read_only)() {
-      for _ in 0..<a {
-        (ds.model.on_delete)(DocDelete::BackwardChar)
+      let collapsed = match (ds.model.selection)() {
+        Some(sel) => sel.is_collapsed()
+        Option::None => true
       }
-      for _ in 0..<b {
-        (ds.model.on_delete)(DocDelete::ForwardChar)
+      if !collapsed && (a > 0 || b > 0) {
+        (ds.model.on_delete)(DocDelete::Selection)
+      } else {
+        if a > 0 {
+          (ds.model.on_delete)(DocDelete::BackwardChar)
+        }
+        if b > 0 {
+          (ds.model.on_delete)(DocDelete::ForwardChar)
+        }
       }
       ds.app_edit_rev = ds.app_edit_rev + 1
       ds.redraw()
@@ -2358,6 +2845,7 @@ fn doc_surface_text(c : Ctx, ds : DocSurface, kind : Int, s : String, a : Int, b
         ds.marked = ""
         ds.marked_caret = 0
         ds.let_go = true
+        ds.bump_marked()
       }
       match (ds.model.selection)() {
         Some(sel) => doc_reveal_if_unmounted(ds, sel.focus.block)
@@ -2432,8 +2920,11 @@ fn doc_surface_text(c : Ctx, ds : DocSurface, kind : Int, s : String, a : Int, b
       }
       ds.pref_x = -1.0
       ds.blink0 = view_moment()
-      // Multi-line text arriving via kind=0 (e.g. Web paste path) routes cleanly through on_paste.
-      if doc_str_contains_newline(s) {
+      // Lone newline committed via IME (e.g. Android soft-keyboard Return) splits the block;
+      // multi-line text arriving via kind=0 (e.g. Web paste path) routes cleanly through on_paste.
+      if s == "\n" || s == "\r\n" || s == "\r" {
+        (ds.model.on_split)()
+      } else if doc_str_contains_newline(s) {
         (ds.model.on_paste)(s, "", [])
       } else {
         (ds.model.on_insert)(s)
@@ -2446,7 +2937,8 @@ fn doc_surface_text(c : Ctx, ds : DocSurface, kind : Int, s : String, a : Int, b
 }
 
 ///|
-/// Accessibility `SetText` action on a `DocSurface` node.
+/// Accessibility `SetText` action on a `DocSurface` node: scoped strictly to the active focus block
+/// (matching `says.value`), never wiping sibling blocks across the document.
 fn doc_surface_asked(id : view::NodeId, action : view::Action) -> Bool {
   guard tree_doc_surfaces.get(id) is Some(ds) else { return false }
   match action {
@@ -2456,13 +2948,27 @@ fn doc_surface_asked(id : view::NodeId, action : view::Action) -> Bool {
           ds.marked = ""
           ds.marked_caret = 0
           ds.let_go = true
+          ds.bump_marked()
         }
-        doc_surface_select_all(ds) |> ignore
-        (ds.model.on_insert)(t)
-        ds.app_edit_rev = ds.app_edit_rev + 1
-        ds.redraw()
-        if !building.v {
-          g().sync_ime()
+        let target_block = match (ds.model.selection)() {
+          Some(sel) => Some(sel.focus.block)
+          Option::None => {
+            let ks = (ds.model.block_keys)()
+            if ks.is_empty() { Option::None } else { Some(ks[0]) }
+          }
+        }
+        match target_block {
+          Some(bk) => {
+            let end_off = doc_block_end(ds, bk)
+            (ds.model.on_select)(DocSelection::range(DocPos::new(bk, 0), DocPos::new(bk, end_off)))
+            (ds.model.on_insert)(t)
+            ds.app_edit_rev = ds.app_edit_rev + 1
+            ds.redraw()
+            if !building.v {
+              g().sync_ime()
+            }
+          }
+          Option::None => ()
         }
       }
       true
@@ -2475,6 +2981,7 @@ fn doc_surface_asked(id : view::NodeId, action : view::Action) -> Bool {
 /// Clear all document surface state when the window tree is torn down (`view_forget_inner`).
 fn doc_surfaces_forget() -> Unit {
   doc_surface_active_drag.v = Option::None
+  doc_surfaces_asked.clear()
   for id in tree_doc_surfaces.keys() {
     match tree_doc_surfaces.get(id) {
       Some(ds) => doc_surface_gone(id, ds)
