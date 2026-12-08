@@ -2518,6 +2518,16 @@ let words_shapes : view::Lent[() -> WordsShape] = view::Lent::new()
 
 let tree_fields : ByNode[TreeField] = ByNode::new()
 
+let tree_doc_surfaces : ByNode[DocSurface] = ByNode::new()
+
+let tree_doc_blocks : ByNode[DocBlock] = ByNode::new()
+
+let tree_doc_atoms : ByNode[DocAtom] = ByNode::new()
+
+let tree_doc_blocks_rev : signals::Ref[Int] = signals::ref_new(0)
+
+let doc_surface_active_drag : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+
 let tree_fields_asked : Array[view::NodeId] = []
 
 let tree_field_colors_lent : view::Lent[() -> (Int64, Int64, Int64)] = view::Lent::new()

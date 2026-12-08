@@ -651,17 +651,19 @@ fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool) -> 
   if self.focus == 0 {
     self.focus_returned = false
   }
-  // (come to a field of the tree's: its caret blinking from this moment, tree_field_focus_came)
+  // (come to a field or document surface of the tree's: its caret blinking from this moment)
   if self.focus != was {
     tree_field_focus_went(was)
+    doc_surface_focus_went(was)
     tree_field_focus_came(self)
+    doc_surface_focus_came(self)
     if !building.v {
       let was_field = match tree_said_ids.get(was) {
-        Some(id) => tree_fields.contains(id)
+        Some(id) => tree_fields.contains(id) || tree_doc_surfaces.contains(id)
         None => self.editors.contains(was)
       }
       let now_field = match tree_said_ids.get(self.focus) {
-        Some(id) => tree_fields.contains(id)
+        Some(id) => tree_fields.contains(id) || tree_doc_surfaces.contains(id)
         None => self.editors.contains(self.focus)
       }
       let was_catcher = self.dev.catchers.contains(was)
@@ -673,11 +675,11 @@ fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool) -> 
   } else if !building.v &&
     self.focus != 0 &&
     (self.ime_sig == "" || self.ime_session_told == 0 || self.ime_session_focus != self.focus) {
-    // Re-focusing a field/catcher whose IME was not activated yet (e.g. first focused while unlaid/suppressed)
+    // Re-focusing a field/catcher/doc_surface whose IME was not activated yet (e.g. first focused while unlaid/suppressed)
     // must re-run sync_ime() immediately so hosts gating WM_CHAR on ime_active accept input.
     // Note: keep `ime_sig == "tap"` deferred to the next frame so tree_field_tapped updates the caret first.
     let now_field = match tree_said_ids.get(self.focus) {
-      Some(id) => tree_fields.contains(id)
+      Some(id) => tree_fields.contains(id) || tree_doc_surfaces.contains(id)
       None => self.editors.contains(self.focus)
     }
     let now_catcher = self.dev.catchers.contains(self.focus)
