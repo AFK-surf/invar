@@ -593,3 +593,110 @@ test "ime causal epoch: text_static_menu_action copies static selection without 
   debug_assert(t.clipboard() == "sentinel", "stale static menu action dropped instead of copying focused field")
   t.dispose()
 }
+
+test "ime focus sync: clicking field after direct tree.focus_to restores ime_active and accepts typed text" {
+  let f = Field::new(text="")
+  let btn_ref : Array[view::View] = []
+  let field_ref : Array[view::View] = []
+  let focus_events : Array[Bool] = []
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = r.box(fn(col : view::View) {
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(160.0))).gap(view::Live::Is(8.0))
+      let btn = col.box(fn(b : view::View) {
+        let _ = b
+          .width(view::Live::Is(Some(120.0)))
+          .height(view::Live::Is(Some(32.0)))
+          .focusable(view::Live::Is(true))
+          .says(view::Live::Is(Some(view::said(.Button, label="Option"))))
+          .on_press(fn() { () })
+      })
+      btn_ref.push(btn)
+      let tf = field(col, f, label="Other", max_lines=1)
+      let _ = tf.width(view::Live::Is(Some(220.0))).height(view::Live::Is(Some(32.0))).focusable(view::Live::Is(true), keys=0)
+      field_focus_told(tf, fn(on) { focus_events.push(on) })
+      field_ref.push(tf)
+    })
+  })
+  t.frame()
+  let btn = btn_ref[0]
+  let tf = field_ref[0]
+
+  // 1. Focus the field normally -> IME becomes active.
+  f.focus()
+  t.frame()
+  debug_assert(t.fake.ime_active, "field focus activates IME")
+
+  // 2. Move tree focus directly to the option button (without going through Ctx::focus_moved), and clear IME as if
+  //    blur/suppression turned host IME off while c.focus remained stale on the field.
+  let _ = btn.tree.focus_to(Some(btn.id()))
+  g().ime_sig = ""
+  g().ime_session_told = 0
+  t.fake.ime_active = false
+  focus_events.clear()
+
+  // 3. Click the field directly before the next frame: view_pointer_now must sync_ctx_focus_from_tree() first so
+  //    focus_moved sees the transition and re-activates IME immediately (critical on Windows where !ime_active drops WM_CHAR).
+  let cx = f.st.room_x + f.st.room_w * 0.5
+  let cy = f.st.room_y + f.st.room_h * 0.5
+  let _ = view_pointer(0, cx, cy, 0)
+  let _ = view_pointer(2, cx, cy, 0)
+  debug_assert(t.fake.ime_active, "clicking field after tree.focus_to immediately restores ime_active")
+  debug_assert(focus_events == [false, true], "blur + refocus callbacks both fired on pointer down")
+  on_text_now(0, "hello", 0, 0)
+  debug_assert(f.text() == "hello", "typed text lands in field immediately: \{f.text()}")
+
+  // 4. Direct tree.focus_to(field) from button followed immediately by on_text_now (before next frame) routes text cleanly.
+  let _ = btn.tree.focus_to(Some(btn.id()))
+  t.frame()
+  debug_assert(!t.fake.ime_active, "button focus deactivates IME on frame")
+  let _ = tf.tree.focus_to(Some(tf.id()))
+  on_text_now(0, "!", 0, 0)
+  debug_assert(f.text() == "hello!", "on_text_now syncs tree focus before routing text: \{f.text()}")
+
+  // 5. Re-clicking an already-c.focus field whose host IME was cleared still re-activates IME immediately.
+  g().ime_sig = ""
+  g().ime_session_told = 0
+  t.fake.ime_active = false
+  let _ = view_pointer(0, cx, cy, 0)
+  let _ = view_pointer(2, cx, cy, 0)
+  debug_assert(t.fake.ime_active, "re-clicking already-focused field with inactive IME restores ime_active")
+
+  // 6. Touch re-tap on an already-focused field (ime_sig == "tap") must NOT emit a premature stale-caret set_ime
+  //    inside focus_moved before tap_caret_at moves the caret; the next frame emits set_ime once with the new caret.
+  let trace_before_tap = t.fake.ime_trace.length()
+  g().ime_sig = "tap"
+  g().focus_moved(g().focus)
+  debug_assert(t.fake.ime_trace.length() == trace_before_tap, "ime_sig=tap defers sync_ime until caret moves and frame paints")
+  t.frame()
+  debug_assert(t.fake.ime_trace.length() > trace_before_tap && t.fake.ime_active, "next frame re-emits set_ime after tap")
+  t.dispose()
+}
+
+test "ime focus sync: looks-only frame reconciles IME desync after view_focus_lost without re-emitting on steady idle frames" {
+  let f = Field::new(text="abc")
+  let field_ref : Array[view::View] = []
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = r.box(fn(col : view::View) {
+      col.width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(80.0)))
+      let tf = field(col, f, label="Input", max_lines=1)
+      let _ = tf.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(32.0)))
+      field_ref.push(tf)
+    })
+  })
+  t.frame()
+  f.focus()
+  t.frame()
+  debug_assert(t.fake.ime_active, "IME active while field focused")
+
+  // Steady-state looks_frame must NOT spuriously re-emit set_ime.
+  let calls_before = t.fake.ime_trace.length()
+  let _ = looks_frame(g(), t.time() + 16.0)
+  debug_assert(t.fake.ime_trace.length() == calls_before, "steady looks_frame does not re-emit set_ime")
+
+  // If view_focus_lost cleared c.focus without immediate sync_ime(), a looks-only frame must reconcile IME off.
+  view_focus_lost(field_ref[0].id())
+  debug_assert(t.fake.ime_active, "view_focus_lost itself defers sync_ime")
+  let _ = looks_frame(g(), t.time() + 32.0)
+  debug_assert(!t.fake.ime_active, "looks_frame reconciles stale active IME to false after view_focus_lost")
+  t.dispose()
+}

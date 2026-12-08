@@ -2922,6 +2922,7 @@ fn on_text_now(kind : Int, s : String, a : Int, b : Int) -> Unit {
   let typed = typed_text_part(kind)
   took_input("text", h_now(), [kind.to_double(), a.to_double(), b.to_double()], text=s, typed=typed)
   typed_event(typed)
+  sync_ctx_focus_from_tree()
   let c = g()
   // (words for a focus a modal layer of the window's tree keeps from input: none's, island_allows; but a field it
   // leaves what is typed to, its: Ctx::typing_allowed)
