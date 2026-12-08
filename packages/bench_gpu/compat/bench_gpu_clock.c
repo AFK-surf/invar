@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <sys/resource.h>
 #include <time.h>
-#include "../../bench/compat/linux_vmhwm.h"
+#include "linux_vmhwm.h"
 
 #if defined(__APPLE__)
 #include <mach/mach.h>

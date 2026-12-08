@@ -10,7 +10,6 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <string.h>
 
 static inline int64_t invar_parse_vmhwm_line(const char *line, size_t len) {
   if (!line || len < 6 || line[0] != 'V' || line[1] != 'm' ||
@@ -77,35 +76,23 @@ static inline int64_t invar_parse_proc_status_vmhwm_kb(const char *buf,
   return 0;
 }
 
-static inline int64_t invar_read_vmhwm_stream_kb(FILE *f) {
-  if (!f) {
-    return 0;
-  }
-  char line[256];
-  int at_line_start = 1;
-  while (fgets(line, sizeof(line), f) != NULL) {
-    size_t n = strlen(line);
-    int has_nl = (n > 0 && line[n - 1] == '\n');
-    if (at_line_start) {
-      int64_t v = invar_parse_vmhwm_line(line, n);
-      if (v > 0) {
-        return v;
-      }
-    }
-    at_line_start = has_nl;
-  }
-  return 0;
-}
-
 #if defined(__linux__)
 static inline int64_t invar_read_linux_vmhwm_kb(void) {
   FILE *f = fopen("/proc/self/status", "r");
   if (!f) {
     return 0;
   }
-  int64_t kb = invar_read_vmhwm_stream_kb(f);
+  char buf[16384];
+  size_t total = 0;
+  while (total < sizeof(buf)) {
+    size_t n = fread(buf + total, 1, sizeof(buf) - total, f);
+    if (n == 0) {
+      break;
+    }
+    total += n;
+  }
   fclose(f);
-  return kb;
+  return invar_parse_proc_status_vmhwm_kb(buf, total);
 }
 #endif
 

@@ -1279,12 +1279,13 @@ pub fn NativeView::page_at(self : NativeView) -> (String, Bool, Bool, Bool, Stri
 /// commit/load failure/process exit, or on non-browser views), updated reactively alongside `page_at`.
 ///
 /// Platform discovery (zero JS executed in the untrusted page's main world on all four hosts):
-/// - **Windows (WebView2 `ICoreWebView2_15`)**: live `FaviconChanged` + `on_nav_done` `get_FaviconUri` sync (tracks
-///   dynamic SPA icon updates and Chromium's `/favicon.ico` fallback).
+/// - **Windows (WebView2 `ICoreWebView2_15`)**: live `FaviconChanged` + `ContentLoading` / `on_nav_done`
+///   `get_FaviconUri` sync (tracks dynamic SPA icon updates and Chromium's `/favicon.ico` fallback).
 /// - **Apple (`WKContentWorld.defaultClientWorld`) & Linux (WebKitGTK isolated `"invar-icon"` world)**: read-only
 ///   `<link rel~="icon">` lookup on main-frame load finish (`""` if no `<link>` icon is declared; post-load SPA
 ///   mutations are not observed).
-/// - **Android (`WebChromeClient.onReceivedTouchIconUrl`)**: native callback delivering `apple-touch-icon` URLs.
+/// - **Android (`WebChromeClient.onReceivedTouchIconUrl`)**: native callback delivering valid `http(s)`
+///   `apple-touch-icon` URLs (malformed or non-`http(s)` candidates are ignored without clearing an existing icon).
 ///
 /// **Security**: the returned URL is controlled by the untrusted web page and may point to any `http(s)` host,
 /// including loopback or private-network addresses. Never fetch it with an app HTTP client carrying app credentials

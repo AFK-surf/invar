@@ -339,3 +339,72 @@ test "inline drawing_strokes guards invalid widths, empty outlines, drawing=None
   t2.dispose()
   t.dispose()
 }
+
+test "Ctx::editor mono=true leaf_size wraps strictly taller than proportional at fixed narrow width" {
+  // 10 ASCII chars at font_size=10.0: proportional advance is 50.0 (fits in 54.0 -> 1 line),
+  // monospace advance is 60.0 (exceeds 54.0 -> wraps to 2 lines).
+  let f_prop = Field::new(text="0123456789")
+  let f_mono = Field::new(text="0123456789")
+  let mut id_prop = -1
+  let mut id_mono = -1
+  let t = Tester::new(
+    fn(c : Ctx) {
+      id_prop = c.box(style=style(w=Fixed(54.0)), fn() {
+        let _ = c.editor("prop_wrap", field=f_prop, font_size=10.0, max_lines=4, plain=true)
+      })
+      id_mono = c.box(style=style(w=Fixed(54.0)), fn() {
+        let _ = c.editor("mono_wrap", field=f_mono, font_size=10.0, max_lines=4, plain=true, mono=true)
+      })
+    },
+    w=200.0,
+    h=200.0,
+  )
+  t.draw()
+  let (_, _, _, h_prop) = t.ctx().drawn_rect(id_prop)
+  let (_, _, _, h_mono) = t.ctx().drawn_rect(id_mono)
+  debug_assert(h_prop > 0.0 && h_mono > h_prop + 5.0, "mono Ctx::editor wraps taller than prop (h_mono=\{h_mono}, h_prop=\{h_prop})")
+  t.dispose()
+}
+
+test "inline drawing_strokes invalidates RichKept and ViewBlock when only outlines geometry changes" {
+  let d = text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.8, paths: [], words: [] }
+  let line1 : Array[(Array[Double], Bool)] = [([0.1, 0.5, 0.9, 0.5], false)]
+  let box4 : Array[(Array[Double], Bool)] = [([0.1, 0.1, 0.9, 0.1, 0.9, 0.9, 0.1, 0.9], true)]
+  let use_box : signals::Signal[Bool] = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(n : view::View) {
+        let _ = n
+          .width(view::Live::Is(Some(200.0)))
+          .words_runs(
+            view::Live::By(fn() {
+              let pts = if use_box.get() { box4 } else { line1 }
+              // Same width (0.12), same color (0L -> inherited ink), same drawing & text; ONLY outlines differ.
+              [
+                text::span("", drawing=Some(d), drawing_strokes=[text::inline_stroke(pts, 0.12)], color=0x112233FFL),
+                text::span(" X", color=0x112233FFL),
+              ]
+            }),
+            look=view::WordsLook::{ ..view::words_plain, size: 16.0, line: 22.0 },
+          )
+      })
+    },
+    w=220.0,
+    h=100.0,
+  )
+  t.draw()
+  t.draw()
+  let b1 = fmis_shape_bands(t.ctx())
+  debug_assert(b1.length() >= 1, "initial 1-segment stroke band emitted")
+  let mut segs1 = 0.0
+  for b in b1 { segs1 = segs1 + b.2 }
+
+  use_box.set(true)
+  t.draw()
+  let b2 = fmis_shape_bands(t.ctx())
+  debug_assert(b2.length() >= 1, "updated 4-segment stroke band emitted")
+  let mut segs2 = 0.0
+  for b in b2 { segs2 = segs2 + b.2 }
+  debug_assert(segs2 > segs1 + 1.5, "outlines-only change must invalidate cache and emit more segments (segs1=\{segs1}, segs2=\{segs2})")
+  t.dispose()
+}

@@ -3497,10 +3497,9 @@ public final class NativeViews {
 
                 @Override
                 public void onReceivedTouchIconUrl(WebView view, String u, boolean precomposed) {
-                    if (closed || u == null) return;
-                    String next = (u.length() <= 2048 && addressOk(u)) ? u : "";
-                    if (!next.equals(icon)) {
-                        icon = next;
+                    if (closed || u == null || u.length() > 2048 || !addressOk(u)) return;
+                    if (!u.equals(icon)) {
+                        icon = u;
                         Host.requestFrame();
                     }
                 }
