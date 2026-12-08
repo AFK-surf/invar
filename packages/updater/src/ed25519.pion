@@ -1,4 +1,4 @@
-// Thin re-export adapter over official `AFK-surf/pion-packages` `crypto` (`crypto-v0.7.0`).
+// Thin re-export adapter over official `AFK-surf/pion-packages` `crypto` (`crypto-v0.7.1`).
 
 import "crypto"
 
