@@ -120,9 +120,11 @@ struct TestStreamHook {
 };
 static TestStreamHook test_stream_hooks[24];
 static int test_stream_hook_n = 0;
+static int test_backdrop_sid = 0;
 
 static void test_stream_hooks_reset(void) {
   test_stream_hook_n = 0;
+  test_backdrop_sid = 0;
   memset(test_stream_hooks, 0, sizeof test_stream_hooks);
 }
 
@@ -172,7 +174,7 @@ uint64_t mb_stream_frame_seq(int id) {
   }
   return 0;
 }
-int32_t mb_stream_is_backdrop_only(int32_t id) { (void)id; return 0; }
+int32_t mb_stream_is_backdrop_only(int32_t id) { return id > 0 && id == test_backdrop_sid; }
 void mb_text_set_scale(double) {}
 void mb_text_flush_ahead(void) {}
 int32_t mb_atlas_gen_now(void) { return test_atlas_gen; }
@@ -1390,6 +1392,32 @@ static void test_stream_hole_glass_blur(void) {
     render_wins[0].stream_glass_dirty_mask = 0;
   }
 
+  test_stream_hooks_reset();
+  glass_free();
+  // A capture-only donor overlapping an already painted sibling is visible
+  // through the glass. Outside the glass the sibling and the canvas both survive.
+  test_stream_hooks[0] = {0, 1, red_srv, 1ULL};
+  test_stream_hook_n = 1;
+  test_backdrop_sid = 1;
+  float capture_only[3 * MB_INST];
+  fill_p0_rect(capture_only, 30, 30, 38, 90, 0, 0, 1, 0, 1, 0);
+  float *pic = capture_only + MB_INST;
+  fill_p0_rect(pic, 10, 10, 200, 180, 4, 1, 1, 1, 1, MB_STREAM_TEX + 1);
+  pic[14] = pic[15] = 1;
+  float *lens = pic + MB_INST;
+  fill_p0_rect(lens, 90, 50, 60, 60, 5, 0, 0, 0, 0, -570);
+  lens[6] = 1; lens[7] = 4; lens[15] = 1;
+  uint8_t *sample = render_rgba_pixels_of(capture_only, 3, 0, 0, 0, 2, PW, PH);
+  CHECK(sample != NULL);
+  if (sample) {
+    const uint8_t *inside = sample + (80 * PW + 120) * 2 * 4;
+    const uint8_t *sibling = sample + (80 * PW + 50) * 2 * 4;
+    const uint8_t *outside = sample + (80 * PW + 170) * 2 * 4;
+    CHECK(inside[0] > 200 && inside[1] < 60);
+    CHECK(sibling[1] > 250 && sibling[0] < 5 && sibling[3] == 255);
+    CHECK(outside[0] < 5 && outside[3] == 255);
+    free(sample);
+  }
   test_stream_hooks_reset();
   glass_free();
   stripe_srv->Release();

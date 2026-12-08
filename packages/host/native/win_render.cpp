@@ -12,7 +12,6 @@
 #include <windows.h>
 #include <objbase.h>
 #include <d3d11.h>
-#include <d3d11_1.h>
 #include <dxgi1_3.h>
 #include <dcomp.h>
 #include <dwmapi.h>
@@ -5690,9 +5689,39 @@ static int glass_blurs;  // captures copied and blurred (blur_grab), not shown f
 
 extern "C" int invar_win_glass_blurs(void) { return glass_blurs; }
 
-// Capture m copied out of target, its stream holes' pictures put in, and blurred (into one of the levels: the one
-// returned); NULL when the levels cannot be had.
-static level *blur_grab(ID3D11RenderTargetView *target, const Grab *m, int pw, int ph) {
+static void main_state(ID3D11RenderTargetView *target, int pw, int ph);
+
+static bool is_backdrop_stream(int tex) {
+  return tex > MB_STREAM_TEX && tex < MB_VIEW_TEX && mb_stream_is_backdrop_only(tex - MB_STREAM_TEX);
+}
+
+// Draw capture-only streams into the blur input. The viewport keeps their original
+// scene coordinates, UVs and clips while addressing this capture's slice of the canvas.
+static void draw_capture_streams(const float *f, int first, int end, const Grab *m, int pw, int ph) {
+  main_state(lv[0].rt, pw, ph);
+  D3D11_VIEWPORT vp = {-(float)m->px0, -(float)m->py0, (float)pw, (float)ph, 0, 1};
+  D3D11_RECT slice = {0, 0, m->w, m->h};
+  ctx->RSSetViewports(1, &vp);
+  ctx->RSSetState(raster_cut);
+  ctx->RSSetScissorRects(1, &slice);
+  for (int i = first; i < end; ++i) {
+    const float *b = f + (size_t)i * MB_INST;
+    int tex = (int)b[20];
+    if (!is_backdrop_stream(tex)) continue;
+    auto *srv = (ID3D11ShaderResourceView *)mb_stream_srv(tex - MB_STREAM_TEX);
+    if (!srv) continue;
+    ctx->PSSetShaderResources(1, 1, &srv);
+    ctx->PSSetShader(kind_ps((int)(b[5] + 0.5f)), NULL, 0);
+    ctx->DrawInstanced(6, 1, 0, (UINT)i);
+  }
+  ID3D11ShaderResourceView *none = NULL;
+  ctx->PSSetShaderResources(1, 1, &none);
+  ctx->OMSetRenderTargets(0, NULL, NULL);
+}
+
+// Copy the target, composite stream inputs and blur the result in private GPU textures.
+static level *blur_grab(ID3D11RenderTargetView *target, const Grab *m, int pw, int ph,
+                        const float *f, int first_stream, int end_stream) {
   glass_blurs++;
   int px0 = m->px0, py0 = m->py0, w = m->w, h = m->h, k = m->k;
   float sc = (float)vscale;
@@ -5754,6 +5783,7 @@ static level *blur_grab(ID3D11RenderTargetView *target, const Grab *m, int pw, i
     ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
     ctx->RSSetState(raster);
   }
+  if (first_stream >= 0) draw_capture_streams(f, first_stream, end_stream, m, pw, ph);
   ctx->VSSetShader(pvs, NULL, 0);
   ctx->PSSetShader(pps, NULL, 0);
   ctx->IASetInputLayout(NULL);
@@ -6630,7 +6660,7 @@ static void slot_keep(int i, const Grab *m, const double key[7]) {
 // layer's), so its blur may be kept in a slot and shown again (`pieces`: where the frame's shapes' pieces start, `bg`
 // and `clear` its ground).
 static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *f, int32_t start, int32_t end,
-                   int32_t count, int own_target, int32_t pieces, const float *bg, int clear, const int *donor_of) {
+                   int32_t count, int own_target, int32_t pieces, const float *bg, int clear, const int *donor_of, int first_stream) {
   Grab m;
   last_captured_slot = -1;
   int shows = grab_of_with_donors(&m, f, start, end, count, pw, ph, donor_of);
@@ -6650,7 +6680,7 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
     if (tid != 0) gslots[slot].tid = tid;
     slot_show(&m, slot);
   } else {
-    level *L = blur_grab(target, &m, pw, ph);
+    level *L = blur_grab(target, &m, pw, ph, f, first_stream, start);
     if (!L) return 0;
     // (an image drawn under it that had no texture yet: it comes under the same instances, so this blur is not kept
     // to be shown again as theirs; nor one that cannot be known again, shown from its level as it is)
@@ -6922,14 +6952,14 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
       while (start < pieces && is_redundant_clear_rect(f, start, cw, ch, bg[0], bg[1], bg[2])) start++;
     }
     int bound = 0, shows = 0;
-    int has_bd_rect = 0;
-    D3D11_RECT bd_rect = {0, 0, 0, 0};
+    int first_backdrop_stream = -1;
     WinDonorLive donors[MB_MAX_DONORS];
     int n_donors = 0;
     donor_slot_mask = 0;
     while (start < count) {
       int tid = (int)f[start * MB_INST + 20];
       int kind0 = (int)(f[start * MB_INST + 5] + 0.5f);
+      if (kind0 == 14 || kind0 == 15) first_backdrop_stream = -1;
       if (kind0 == 14) {
         if (bdepth >= MB_BLUR_LAYERS) {
           bover++;
@@ -7115,7 +7145,8 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         int new_capture = (tid != bound);
         glass_drawn = 1;
         if (tid != bound) {
-          shows = capture(cur_rtv, pw, ph, f, start, end, count, cur_rtv == target, pieces, bg, clear_win, donor_of);
+          shows = capture(cur_rtv, pw, ph, f, start, end, count, cur_rtv == target, pieces, bg, clear_win, donor_of, first_backdrop_stream);
+          first_backdrop_stream = -1;
           bound = tid;
           // (a donor's capture kept for the bare words it serves further on, its slot pinned till the pass is done)
           if (shows && last_captured_slot >= 0 && last_captured_slot < MB_GLASS_SLOTS && is_donor_elig_tid(tid) &&
@@ -7132,28 +7163,6 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
             n_donors++;
           }
           main_state(cur_rtv, pw, ph);
-          if (has_bd_rect) {
-            D3D11_RECT cr = bd_rect;
-            if (cr.left < 0) cr.left = 0;
-            if (cr.top < 0) cr.top = 0;
-            if (cr.right > pw) cr.right = pw;
-            if (cr.bottom > ph) cr.bottom = ph;
-            if (cut_on) {
-              if (cr.left < cut.left) cr.left = cut.left;
-              if (cr.top < cut.top) cr.top = cut.top;
-              if (cr.right > cut.right) cr.right = cut.right;
-              if (cr.bottom > cut.bottom) cr.bottom = cut.bottom;
-            }
-            if (cr.left < cr.right && cr.top < cr.bottom) {
-              ID3D11DeviceContext1 *ctx1 = NULL;
-              if (SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void **)&ctx1)) && ctx1) {
-                const float zero[4] = {0, 0, 0, 0};
-                ctx1->ClearView(cur_rtv, zero, &cr, 1);
-                ctx1->Release();
-              }
-            }
-            has_bd_rect = 0;
-          }
         }
         // merged liquid (merge > 0): the group as one shape, drawn once; unmerged liquid and frosted: each instance
         int gkind_raw = (int)(f[start * MB_INST + 5] + 0.5f);
@@ -7388,21 +7397,11 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         start = end;
         continue;
       }
-      if (!hole && tid > MB_STREAM_TEX && tid <= MB_LAYER_TEX && mb_stream_is_backdrop_only(tid - MB_STREAM_TEX)) {
-        for (int32_t bi = start; bi < end; bi++) {
-          const float *bf = f + (size_t)bi * MB_INST;
-          LONG bx0 = (LONG)floorf(bf[0] * sx), by0 = (LONG)floorf(bf[1] * sy);
-          LONG bx1 = (LONG)ceilf((bf[0] + bf[2]) * sx), by1 = (LONG)ceilf((bf[1] + bf[3]) * sy);
-          if (!has_bd_rect) {
-            bd_rect.left = bx0; bd_rect.top = by0; bd_rect.right = bx1; bd_rect.bottom = by1;
-            has_bd_rect = 1;
-          } else {
-            if (bx0 < bd_rect.left) bd_rect.left = bx0;
-            if (by0 < bd_rect.top) bd_rect.top = by0;
-            if (bx1 > bd_rect.right) bd_rect.right = bx1;
-            if (by1 > bd_rect.bottom) bd_rect.bottom = by1;
-          }
-        }
+      if (!hole && is_backdrop_stream(tid)) {
+        if (first_backdrop_stream < 0) first_backdrop_stream = start;
+        bound = 0;
+        start = end;
+        continue;
       }
       if (!hole && tid > 0 && tid <= MB_STREAM_TEX && !t) encode_missing = 1;
       ID3D11PixelShader *run = fast_rect ? rect_ps : own ? kind_ps(kind) : ps;
