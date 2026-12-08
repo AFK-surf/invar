@@ -1501,7 +1501,17 @@ fn gpu_congestion_observe(
   let amber_gpu_ms = if is_android { 25.0 } else { 16.0 }
   let recover_gpu_ms = if is_android { 22.0 } else { 12.0 }
   let bad_gpu = fresh_gms && gms >= bad_gpu_ms
-  let bad_drop = dropped_delta > 0
+  // When the GPU is actively completing distinct frames well within budget (<= recover_gpu_ms within the last
+  // 500ms) and present did not block, 1..2 frame compositor/DWM drops cannot be cured by stripping liquid glass.
+  let live_healthy_gpu =
+  gms >= 0.0 &&
+  gms <= recover_gpu_ms &&
+  gpu_distinct_sample_t.v >= 0.0 &&
+  now_ms >= gpu_distinct_sample_t.v &&
+  (now_ms - gpu_distinct_sample_t.v) <= 500.0 &&
+  gpu_distinct_sample_ms.v >= 0.0 &&
+  gpu_distinct_sample_ms.v <= recover_gpu_ms
+  let bad_drop = dropped_delta > 0 && (!live_healthy_gpu || dropped_delta >= 3)
   let bad_present = present_ms >= 50.0
   if (bad_gpu || bad_drop || bad_present || gpu_congested_active.v) && h_env("MBUI_GPU_DEGRADE") == "0" {
     gpu_congested_active.v = false
@@ -1609,7 +1619,7 @@ fn gpu_congestion_observe(
     }
     return
   }
-  let amber = (gms > amber_gpu_ms) || (present_ms >= 25.0)
+  let amber = (gms > amber_gpu_ms) || (present_ms >= 25.0) || (dropped_delta > 0)
   if amber {
     if gpu_congested_active.v {
       gpu_good_streak.v = 0
@@ -1663,6 +1673,8 @@ fn gpu_frames_count(gms : Double, dropped : Int, present_ms? : Double, now_ms? :
   if away {
     gpu_prev_raw_ms.v = gms
     gpu_prev_sample_t.v = now_ms
+    gpu_distinct_sample_t.v = -1.0
+    gpu_distinct_sample_ms.v = -1.0
     gpu_frames_since_sample.v = 0
     if dropped > gpu_dropped_seen.v {
       gpu_dropped_seen.v = dropped
@@ -1694,9 +1706,14 @@ fn gpu_frames_count(gms : Double, dropped : Int, present_ms? : Double, now_ms? :
       gpu_frame_ms.v = gms
       eff_gms = gms
       gpu_frames_since_sample.v += 1
-      fresh_gms = gpu_prev_sample_t.v < 0.0 ||
+      let distinct_gms = gpu_prev_sample_t.v < 0.0 ||
       now_ms < gpu_prev_sample_t.v ||
-      gms != gpu_prev_raw_ms.v ||
+      gms != gpu_prev_raw_ms.v
+      if distinct_gms {
+        gpu_distinct_sample_t.v = now_ms
+        gpu_distinct_sample_ms.v = gms
+      }
+      fresh_gms = distinct_gms ||
       (gpu_frames_since_sample.v >= 2 && (now_ms - gpu_prev_sample_t.v) >= 200.0)
       if fresh_gms {
         gpu_prev_raw_ms.v = gms
@@ -1736,6 +1753,8 @@ fn gpu_frames_count(gms : Double, dropped : Int, present_ms? : Double, now_ms? :
     gpu_last_seen_ms.v = -1.0
     gpu_prev_raw_ms.v = -1.0
     gpu_prev_sample_t.v = -1.0
+    gpu_distinct_sample_t.v = -1.0
+    gpu_distinct_sample_ms.v = -1.0
     gpu_frames_since_sample.v = 0
   }
   let mut dropped_delta = 0
@@ -1824,6 +1843,8 @@ fn gpu_frames_reset() -> Unit {
   gpu_latch_backoff_ms.v = 120000.0
   gpu_prev_raw_ms.v = -1.0
   gpu_prev_sample_t.v = -1.0
+  gpu_distinct_sample_t.v = -1.0
+  gpu_distinct_sample_ms.v = -1.0
   gpu_frames_since_sample.v = 0
   gpu_last_present_ms.v = 0.0
 }

@@ -2738,11 +2738,17 @@ int main(void) {
     //       4) When backoff expires while GPU event query still returns S_FALSE, gates submit(), counts +1 genuine busy drop,
     //          and escalates streak 2 -> 3 (64ms).
     //       5) Once backoff expires and GPU drains, scene submits cleanly and resets streak/backoff/busy to 0.
-    CHECK(win_present_backoff_ms(1) == 16.0);
-    CHECK(win_present_backoff_ms(2) == 32.0);
-    CHECK(win_present_backoff_ms(3) == 64.0);
-    CHECK(win_present_backoff_ms(4) == 100.0);
-    CHECK(win_present_backoff_ms(10) == 100.0);
+    CHECK(win_device_max_frame_latency(0) == 2u);
+    CHECK(win_device_max_frame_latency(1) == 1u);
+    CHECK(win_present_backoff_for_period_ms(1, 16.67) == 16.0);
+    CHECK(win_present_backoff_for_period_ms(2, 16.67) == 32.0);
+    CHECK(win_present_backoff_for_period_ms(3, 16.67) == 64.0);
+    CHECK(win_present_backoff_for_period_ms(4, 16.67) == 100.0);
+    CHECK(win_present_backoff_for_period_ms(10, 16.67) == 100.0);
+    CHECK(fabs(win_present_backoff_for_period_ms(1, 6.94) - 6.94) < 0.01);
+    CHECK(fabs(win_present_backoff_for_period_ms(2, 6.94) - 13.88) < 0.01);
+    CHECK(fabs(win_present_backoff_for_period_ms(3, 6.94) - 27.76) < 0.01);
+    CHECK(win_present_backoff_for_period_ms(4, 6.94) == 100.0);
     int32_t sd_drops0 = mb_host_frames_dropped();
     sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
     sc_res.persist_count = 10;
@@ -2761,12 +2767,33 @@ int main(void) {
     CHECK(submit_total_calls == sd_sub1);
     CHECK((sc_res.present_full_calls + sc_res.present1_calls) == sd_pres1 + 1);
     CHECK(mb_host_frames_dropped() == sd_drops0 + 2);
-    // Changed scene inside backoff: 0 submits, canvas_ok/shown_ok preserved, dirty_whole set (bg changed), +1 drop.
+    // Sub-VBlank changed scene inside backoff: 0 submits, canvas_ok/shown_ok preserved, dirty_whole set, 0 inflated drops.
     CHECK(mb_render_present_opts(inst, 4, 0.27, 0.35, 0.45, 0) == 0);
     CHECK(submit_total_calls == sd_sub1);
     CHECK(canvas_ok == 1 && rw->shown_ok == 1 && rw->present_pending == 0 && rw->swap_needs_full == 1);
     CHECK(dirty_told == 1 && dirty_whole == 1);
+    CHECK(mb_host_frames_dropped() == sd_drops0 + 2);
+    // After >= 1 display beat elapses during backoff, a changed scene ticks +1 genuine beat drop (not per-input).
+    { ULONGLONG t_now = GetTickCount64(); rw->present_last_drop_ms = t_now > 50ULL ? t_now - 50ULL : 0ULL; }
+    CHECK(mb_render_present_opts(inst, 4, 0.28, 0.35, 0.45, 0) == 0);
+    CHECK(submit_total_calls == sd_sub1);
     CHECK(mb_host_frames_dropped() == sd_drops0 + 3);
+    // Immediate follow-up changed scene within the same beat still adds 0 drops.
+    CHECK(mb_render_present_opts(inst, 4, 0.29, 0.35, 0.45, 0) == 0);
+    CHECK(mb_host_frames_dropped() == sd_drops0 + 3);
+    // Streak == 1 early wake before deadline while GPU is still finishing: gates without escalating streak to 2.
+    {
+      rw->present_drop_streak = 1;
+      rw->present_backoff_until_ms = GetTickCount64() + 5000ULL;
+      rw->present_last_drop_ms = GetTickCount64();
+      rw->present_busy_in_flight = 1;
+      force_query_busy_count = 1;
+      CHECK(mb_render_present_opts(inst, 4, 0.27, 0.35, 0.45, 0) == 0);
+      CHECK(submit_total_calls == sd_sub1);
+      CHECK(rw->present_drop_streak == 1);
+      CHECK(mb_host_frames_dropped() == sd_drops0 + 3);
+      rw->present_drop_streak = 2;
+    }
     // Backoff expires while GPU event query returns S_FALSE: gates submit(), +1 drop, escalates to streak 3 (64ms).
     rw->present_backoff_until_ms = 0;
     rw->present_busy_in_flight = 1;

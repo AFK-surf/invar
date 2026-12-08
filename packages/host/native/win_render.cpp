@@ -312,6 +312,7 @@ struct RenderWin {
   int present_pending;
   int present_drop_streak;
   ULONGLONG present_backoff_until_ms;
+  ULONGLONG present_last_drop_ms;
   ID3D11Query *present_busy_q;
   ID3D11Device *present_busy_q_dev;
   int present_busy_in_flight;
@@ -361,6 +362,7 @@ static inline void win_present_retry_reset(RenderWin *w) {
   w->present_pending = 0;
   w->present_drop_streak = 0;
   w->present_backoff_until_ms = 0;
+  w->present_last_drop_ms = 0;
   w->present_busy_in_flight = 0;
 }
 static void win_present_busy_free_win(RenderWin *w);
@@ -3185,9 +3187,14 @@ static HRESULT make_device(D3D_DRIVER_TYPE type, UINT flags) {
 
 // Flip-model triple buffering: DWM holds the scanned-out/composing front buffer during VSync, leaving 2 writable
 // backbuffers so brief DWM release jitter (mixed-refresh multi-monitor / VRR / MPO) does not trigger premature
-// DXGI_ERROR_WAS_STILL_DRAWING drops. Device frame latency stays at 1 so input-to-photon latency stays bounded
-// at 1 frame and WARP/RDP saturation backpressure remains intact.
+// DXGI_ERROR_WAS_STILL_DRAWING drops. On hardware GPUs we pair BufferCount = 3 with SetMaximumFrameLatency(2) so
+// DXGI actually allows a 2nd queued Present during a 1-beat DWM jitter (steady-state latency remains 1 frame
+// because win_app.c paces each round with DwmFlush, and win_stream uses its own per-swapchain waitable latency 1).
+// WARP keeps latency 1 so software/RDP saturation backpressure engages immediately.
 static const UINT MB_WIN_FLIP_BUFFER_COUNT = 3;
+static UINT win_device_max_frame_latency(int is_warp) {
+  return is_warp ? 1u : 2u;
+}
 
 static DXGI_SWAP_CHAIN_DESC1 win_composed_chain_desc(UINT w, UINT h) {
   DXGI_SWAP_CHAIN_DESC1 sd = {};
@@ -3371,7 +3378,7 @@ int mb_render_init(void *hwnd) {
     win_device_teardown();
     return 0;
   }
-  xdev->SetMaximumFrameLatency(1);  // input to photon over throughput
+  xdev->SetMaximumFrameLatency(win_device_max_frame_latency(initial_device_is_warp || using_warp_fallback));
   if (FAILED(xdev->GetAdapter(&adapter)) || !adapter) {
     fprintf(stderr, "win_render: no DXGI adapter\n");
     xdev->Release();
@@ -7645,13 +7652,22 @@ static int win_present_busy_still_running(RenderWin *w) {
   return 0;
 }
 
-// Exponential retry backoff (ms) for sustained DXGI_ERROR_WAS_STILL_DRAWING backpressure:
-// 1 -> 16ms (1 beat at 60Hz), 2 -> 32ms, 3 -> 64ms, >=4 -> 100ms (10 Hz cap).
+// Refresh-aware exponential retry backoff (ms) for sustained DXGI_ERROR_WAS_STILL_DRAWING backpressure:
+// 1 -> 1 beat (clamped 4..16ms: 6.94ms @144Hz, 8.33ms @120Hz, 16ms @60Hz), 2 -> 2x, 3 -> 4x, >=4 -> 100ms cap.
+static double win_present_backoff_for_period_ms(int streak, double refresh_ms) {
+  double base = refresh_ms;
+  if (!isfinite(base) || base <= 0.0) base = 16.0;
+  if (base < 4.0) base = 4.0;
+  if (base > 16.0) base = 16.0;
+  double ms = base;
+  if (streak == 2) ms = base * 2.0;
+  else if (streak == 3) ms = base * 4.0;
+  else if (streak >= 4) ms = 100.0;
+  if (ms > 100.0) ms = 100.0;
+  return ms;
+}
 static double win_present_backoff_ms(int streak) {
-  if (streak <= 1) return 16.0;
-  if (streak == 2) return 32.0;
-  if (streak == 3) return 64.0;
-  return 100.0;
+  return win_present_backoff_for_period_ms(streak, win_refresh_period_ms());
 }
 
 // Compares pre-veil compacted instances (`next`) against `last_inst` (which has run `veil_assign()`, rewriting
@@ -8130,11 +8146,13 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
         return 0;
       }
       if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+        ULONGLONG drop_now = GetTickCount64();
         InterlockedIncrement(&win_frames_dropped);
+        rw->present_last_drop_ms = drop_now;
         rw->last_presented = 0;
         rw->present_drop_streak++;
         double backoff = win_present_backoff_ms(rw->present_drop_streak);
-        ULONGLONG next_until = GetTickCount64() + (ULONGLONG)backoff;
+        ULONGLONG next_until = drop_now + (ULONGLONG)backoff;
         if (next_until > rw->present_backoff_until_ms) rw->present_backoff_until_ms = next_until;
         pace_owed = 0;
         mb_host_wake_after(backoff);
@@ -8166,22 +8184,30 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   if (!must_present && (flip_chain || dcomp) && chain && rw->present_drop_streak > 0) {
     int gpu_busy = win_present_busy_still_running(rw);
     ULONGLONG now_ms = GetTickCount64();
-    int in_backoff = (rw->present_drop_streak >= 2 && now_ms < rw->present_backoff_until_ms);
+    int before_deadline = (rw->present_backoff_until_ms > 0 && now_ms < rw->present_backoff_until_ms);
+    int in_backoff = (rw->present_drop_streak >= 2 && before_deadline);
     if (gpu_busy || in_backoff) {
       if (dirty_bits) InterlockedOr(&rw->stream_glass_dirty_mask, dirty_bits);
       if (!dirty_told || (float)r != last_bg[0] || (float)g != last_bg[1] || (float)b != last_bg[2]) {
         dirty_told = 1;
         dirty_whole = 1;
       }
-      // Count every changed frame the app produced that the host could not present so congestion fallback
-      // (`gpu_congestion_observe`) still sees consecutive drops even when gpu_ms sits in the 16..33ms band.
-      InterlockedIncrement(&win_frames_dropped);
+      // Count gated changed frames at most once per display refresh period (and always when a backoff
+      // deadline expired with GPU still busy) so sub-VBlank input wakeups cannot fabricate a burst of drops,
+      // while sustained 16..33ms saturation still reports drops on every display beat.
+      double beat_ms = win_refresh_period_ms();
+      ULONGLONG min_gap_ms = (beat_ms >= 1.0 && beat_ms < 1000.0) ? (ULONGLONG)beat_ms : 16ULL;
+      if (!before_deadline || rw->present_last_drop_ms == 0 ||
+          (now_ms >= rw->present_last_drop_ms && (now_ms - rw->present_last_drop_ms) >= min_gap_ms)) {
+        InterlockedIncrement(&win_frames_dropped);
+        rw->present_last_drop_ms = now_ms;
+      }
       rw->last_presented = 0;
       rw->swap_needs_full = 1;
       rw->present_pending = 0;
       pace_owed = 0;
       double wake_ms;
-      if (in_backoff) {
+      if (before_deadline) {
         wake_ms = (double)(rw->present_backoff_until_ms - now_ms);
       } else {
         rw->present_drop_streak++;
@@ -8292,7 +8318,7 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
     pp.pDirtyRects = dr;
   }
   UINT pflags = (!must_present && (flip_chain || dcomp)) ? DXGI_PRESENT_DO_NOT_WAIT : 0;
-  int max_attempts = (pflags != 0 && rw->present_drop_streak > 0) ? 1 : 3;
+  int max_attempts = (pflags != 0 && rw->present_drop_streak >= 2) ? 1 : (pflags != 0 && rw->present_drop_streak == 1) ? 2 : 3;
   LARGE_INTEGER call_t0 = {}, call_t1 = {};
   QueryPerformanceCounter(&call_t0);
   HRESULT hr = S_OK;
@@ -8320,13 +8346,15 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
     // The canvas and swap-chain backbuffer already hold the fully encoded frame: keep `canvas_ok` intact and
     // record `present_pending = 1` + exponential backoff so unchanged retries Present directly with zero
     // submit()/CopyResource pileup and changed frames wait for the saturated GPU/compositor to drain.
+    ULONGLONG drop_now = GetTickCount64();
     InterlockedIncrement(&win_frames_dropped);
+    rw->present_last_drop_ms = drop_now;
     rw->last_presented = 0;
     rw->swap_needs_full = 1;
     rw->present_pending = canvas_ok ? 1 : 0;
     rw->present_drop_streak++;
     double backoff = win_present_backoff_ms(rw->present_drop_streak);
-    rw->present_backoff_until_ms = GetTickCount64() + (ULONGLONG)backoff;
+    rw->present_backoff_until_ms = drop_now + (ULONGLONG)backoff;
     win_present_busy_mark(rw);
     if (canvas_ok) {
       rw->shown_ok = 1;
@@ -8513,7 +8541,7 @@ int mb_render_adaptive_step(int wid) {
     pp.DirtyRectsCount = (UINT)np;
     pp.pDirtyRects = dr;
   }
-  int max_attempts = (pflags != 0 && rw->present_drop_streak > 0) ? 1 : 3;
+  int max_attempts = (pflags != 0 && rw->present_drop_streak >= 2) ? 1 : (pflags != 0 && rw->present_drop_streak == 1) ? 2 : 3;
   for (int attempt = 0; attempt < max_attempts; attempt++) {
     hr = use_p1 ? chain->Present1(sync_interval, pflags, &pp) : chain->Present(sync_interval, pflags);
     if (hr != DXGI_ERROR_WAS_STILL_DRAWING || pflags == 0 || attempt + 1 >= max_attempts) break;
@@ -8534,13 +8562,15 @@ int mb_render_adaptive_step(int wid) {
   if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
     // Keep canvas_ok intact on WAS_STILL_DRAWING and back off exponentially so adaptive settle steps do not
     // pile extra work onto a saturated GPU/compositor.
+    ULONGLONG drop_now = GetTickCount64();
     InterlockedIncrement(&win_frames_dropped);
+    rw->present_last_drop_ms = drop_now;
     rw->last_presented = 0;
     rw->swap_needs_full = 1;
     rw->present_pending = canvas_ok ? 1 : 0;
     rw->present_drop_streak++;
     double backoff = win_present_backoff_ms(rw->present_drop_streak);
-    rw->present_backoff_until_ms = GetTickCount64() + (ULONGLONG)backoff;
+    rw->present_backoff_until_ms = drop_now + (ULONGLONG)backoff;
     win_present_busy_mark(rw);
     pace_owed = 0;
     mb_host_wake_after(backoff);
@@ -8878,7 +8908,7 @@ static int win_device_rebuild(void) {
       IDXGIDevice1 *xdev = NULL;
       IDXGIAdapter *adapter = NULL;
       if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice1), (void **)&xdev)) && xdev) {
-        xdev->SetMaximumFrameLatency(1);
+        xdev->SetMaximumFrameLatency(win_device_max_frame_latency(initial_device_is_warp || fell_back_to_warp));
         if (SUCCEEDED(xdev->GetAdapter(&adapter)) && adapter) {
           adapter->GetParent(__uuidof(IDXGIFactory2), (void **)&dxgi_factory);
           adapter->Release();
