@@ -1,0 +1,66 @@
+package dev.invar;
+
+/**
+ * Runs on a JVM without Android; see scripts/check-android-host.sh. BrowserSettings: as browser_settings.h
+ * (packages/host/tests/browser_settings_test.c, the same cases) and ui's browser_settings.
+ */
+public final class BrowserSettingsTest {
+    private static int failures;
+
+    private static void expect(String name, Object actual, Object expected) {
+        if (!java.util.Objects.equals(actual, expected)) {
+            System.err.println("FAIL " + name + ": got " + actual + ", expected " + expected);
+            failures++;
+        }
+    }
+
+    public static void main(String[] args) {
+        BrowserSettings o = BrowserSettings.parse(
+                "{\"partition\":\"alice\",\"persistent\":true,\"open_tab\":true,\"hover\":false,\"bg\":4294967295}");
+        expect("opts read", o != null && o.persistent && o.openTab && !o.hover && !o.download && o.hasBg
+                && o.bg == 0xFFFFFFFFL, true);
+        o = BrowserSettings.parse("{\"download\":true}");
+        expect("download read", o != null && o.download && !o.openTab && !o.persistent && !o.hasBg, true);
+        o = BrowserSettings.parse("{\"bg\":0}");
+        expect("bg 0", o != null && o.hasBg && o.bg == 0 && !o.persistent, true);
+        o = BrowserSettings.parse("{\"leave_zones\":[\"a.example\"]}");
+        expect("no opts", o != null && !o.hasBg && !o.openTab && !o.hover && !o.download, true);
+        o = BrowserSettings.parse("{\"media_ask\":true,\"open_tab\":true}");
+        expect("media_ask with the rest", o != null && o.mediaAsk && o.openTab && !o.download, true);
+        o = BrowserSettings.parse("{\"hover\":true}");
+        expect("hover read", o != null && o.hover, true);
+        // persistent: a named partition's alone
+        expect("persistent, no partition", BrowserSettings.parse("{\"persistent\":true}").persistent, false);
+        expect("persistent, default partition",
+                BrowserSettings.parse("{\"partition\":\"\",\"persistent\":true}").persistent, false);
+        expect("persistent false", BrowserSettings.parse("{\"partition\":\"a\",\"persistent\":false}").persistent, false);
+        for (String bad : new String[] {"{\"persistent\":1}", "{\"persistent\":\"true\"}", "{\"open_tab\":null}",
+                "{\"hover\":[]}", "{\"bg\":-1}", "{\"bg\":1.5}", "{\"bg\":1e3}", "{\"bg\":4294967296}",
+                "{\"bg\":99999999999}", "{\"bg\":\"#fff\"}", "{\"bg\":true}", "{\"bg\":+1}", "{\"download\":1}",
+                "{\"download\":\"yes\"}", "{\"bg\":null}", "{\"bg\":01}", "{\"bg\":-0}", "{\"open_tab\":0}",
+                "{\"hover\":\"false\"}", "{\"persistent\":null}", "{\"media_ask\":1}", "{\"media_ask\":\"true\"}"})
+            expect("opts refused: " + bad, BrowserSettings.parse(bad), null);
+        // a control character anywhere, raw or escaped (mb_text_has_control): in any field, between tokens too
+        for (String bad : new String[] {"{\"leave_zones\":[\"a\\nb\"]}", "{\"x\":\"\\u0001\"}", "{\"x\":\"\\u007F\"}",
+                "{\"x\":\"\\t\"}", "{\n}", "{\"partition\":\"a\"}\r", "{\"x\":\"\\b\"}", "{\"x\":\"\\f\"}",
+                "{\"x\":\"a\u007fb\"}"})
+            expect("control refused: " + bad.replace("\n", "\\n").replace("\r", "\\r"), BrowserSettings.parse(bad), null);
+        // an escaped backslash is no escape of a control character
+        expect("escaped backslash then n", BrowserSettings.parse("{\"x\":\"\\\\n\"}") != null, true);
+        expect("u0080 kept", BrowserSettings.parse("{\"partition\":\"\\u0080\"}") != null, true);
+        // colours: 0xRRGGBBAA as Android's 0xAARRGGBB
+        expect("argb white", BrowserSettings.argb(0xFFFFFFFFL), 0xFFFFFFFF);
+        expect("argb dark", BrowserSettings.argb(0x1C1C1EFFL), 0xFF1C1C1E);
+        expect("argb clear red", BrowserSettings.argb(0xFF000000L), 0x00FF0000);
+        expect("colour digits", BrowserSettings.colour(new BrowserSettings.Num("471604479")), 471604479L);
+        expect("colour too long", BrowserSettings.colour(new BrowserSettings.Num("00000000001")), -1L);
+        expect("colour empty", BrowserSettings.colour(new BrowserSettings.Num("")), -1L);
+        expect("colour sign", BrowserSettings.colour(new BrowserSettings.Num("-1")), -1L);
+        expect("colour not a number", BrowserSettings.colour("12"), -1L);
+        if (failures > 0) {
+            System.err.println("BrowserSettingsTest: " + failures + " failed");
+            System.exit(1);
+        }
+        System.out.println("BrowserSettingsTest: ok");
+    }
+}
