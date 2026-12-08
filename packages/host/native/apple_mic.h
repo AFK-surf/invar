@@ -13,10 +13,16 @@ static AVAudioEngine *g_mic_engine = nil;
 static id g_mic_cfg_observer = nil;
 #if TARGET_OS_IPHONE
 static id g_mic_intr_observer = nil;
-static BOOL g_mic_ios_session_active = NO;
 #endif
 
 static void mb_mic_begin_engine_on_queue(uint64_t gen);
+
+// (its queue) its claim on the audio session let go (iOS)
+static void mb_mic_unclaim(void) {
+#if TARGET_OS_IPHONE
+  mb_audio_session_mic(NO);
+#endif
+}
 
 static dispatch_queue_t mb_mic_queue(void) {
   static dispatch_once_t once;
@@ -70,12 +76,8 @@ static void mb_mic_teardown_engine_on_queue(BOOL deactivate_session) {
     g_mic_engine = nil;
   }
 #if TARGET_OS_IPHONE
-  if (deactivate_session && g_mic_ios_session_active) {
-    g_mic_ios_session_active = NO;
-    [[AVAudioSession sharedInstance] setActive:NO
-                                   withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
-                                         error:nil];
-  }
+  // (its claim let go: media still playing has the session set for itself again)
+  if (deactivate_session) mb_audio_session_mic(NO);
 #else
   (void)deactivate_session;
 #endif
@@ -90,35 +92,28 @@ static void mb_mic_begin_engine_on_queue(uint64_t gen) {
   mb_mic_teardown_engine_on_queue(NO);
 
 #if TARGET_OS_IPHONE
-  {
-    NSError *sessErr = nil;
-    AVAudioSession *sess = [AVAudioSession sharedInstance];
-    AVAudioSessionCategoryOptions opts =
-        AVAudioSessionCategoryOptionDefaultToSpeaker | AVAudioSessionCategoryOptionAllowBluetooth;
-    [sess setCategory:AVAudioSessionCategoryPlayAndRecord withOptions:opts error:&sessErr];
-    if (!sessErr) {
-      [sess setActive:YES error:&sessErr];
-      if (!sessErr) g_mic_ios_session_active = YES;
-    }
-    if (sessErr) {
-      mb_mic_set_state_and_notify(gen, MB_MIC_STATE_ERROR);
-      return;
-    }
+  if (!mb_audio_session_mic(YES)) {
+    mb_mic_unclaim();
+    mb_mic_set_state_and_notify(gen, MB_MIC_STATE_ERROR);
+    return;
   }
 #endif
 
   AVAudioEngine *engine = [[AVAudioEngine alloc] init];
   if (!engine) {
+    mb_mic_unclaim();
     mb_mic_set_state_and_notify(gen, MB_MIC_STATE_UNAVAILABLE);
     return;
   }
   AVAudioInputNode *input = engine.inputNode;
   if (!input) {
+    mb_mic_unclaim();
     mb_mic_set_state_and_notify(gen, MB_MIC_STATE_UNAVAILABLE);
     return;
   }
   AVAudioFormat *fmt = [input outputFormatForBus:0];
   if (!fmt || fmt.sampleRate <= 0.0 || fmt.channelCount == 0) {
+    mb_mic_unclaim();
     mb_mic_set_state_and_notify(gen, MB_MIC_STATE_UNAVAILABLE);
     return;
   }
@@ -174,6 +169,7 @@ static void mb_mic_begin_engine_on_queue(uint64_t gen) {
   NSError *startErr = nil;
   if (![engine startAndReturnError:&startErr]) {
     [input removeTapOnBus:0];
+    mb_mic_unclaim();
     mb_mic_set_state_and_notify(gen, MB_MIC_STATE_ERROR);
     return;
   }
