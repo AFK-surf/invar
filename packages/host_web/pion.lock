@@ -9,8 +9,29 @@ rev = "33b590922eac405a1e8b61f50734ba027316342d"
 subdir = "packages/base64"
 
 [[package]]
+name = "dmath"
+git = "https://github.com/AFK-surf/pion-packages.git"
+ref = "tag:dmath-v0.1.0"
+rev = "1810d97be2f8ab2a61c05554fd83060c594729b6"
+subdir = "packages/dmath"
+
+[[package]]
+name = "ordered_collections"
+git = "https://github.com/AFK-surf/pion-packages.git"
+ref = "tag:ordered_collections-v0.1.0"
+rev = "1810d97be2f8ab2a61c05554fd83060c594729b6"
+subdir = "packages/ordered_collections"
+
+[[package]]
 name = "url"
 git = "https://github.com/AFK-surf/pion-packages.git"
 ref = "tag:url-v0.1.2"
 rev = "312dbe9a74c47daf3425acc0ec07e12e9be03050"
 subdir = "packages/url"
+
+[[package]]
+name = "utf16"
+git = "https://github.com/AFK-surf/pion-packages.git"
+ref = "tag:utf16-v0.1.0"
+rev = "1810d97be2f8ab2a61c05554fd83060c594729b6"
+subdir = "packages/utf16"

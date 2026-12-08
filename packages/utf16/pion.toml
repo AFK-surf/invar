@@ -3,3 +3,6 @@ name = "utf16"
 version = "0.1.0"
 
 license = "MIT"
+
+[dependencies]
+utf16_pkg = { package = "utf16", git = "https://github.com/AFK-surf/pion-packages.git", tag = "utf16-v0.1.0", subdir = "packages/utf16" }
