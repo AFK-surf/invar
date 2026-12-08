@@ -23,7 +23,7 @@ import "collections"
 // moved to 00_init_order.pion: arabic_state_table
 
 ///|
-fn arabic_joining_type(table : FixedArray[Int], u : Int, gc : Int) -> Int {
+fn arabic_joining_type(table : ImmArray[Int], u : Int, gc : Int) -> Int {
   let t = arabic_joining_type_raw(table, u)
   if t != 7 {
     return t

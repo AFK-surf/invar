@@ -21,23 +21,49 @@ fn packed_table_sum64(t : FixedArray[Int64]) -> String {
 }
 
 ///|
+fn packed_imm_table_sum(t : ImmArray[Int]) -> String {
+  let mut h = 0xcbf29ce484222325L
+  for i in 0..<t.length() {
+    h = (h ^ t[i].to_int64()) * 0x100000001b3L
+  }
+  "\{t.length()}:\{h}"
+}
+
+///|
 test "Arabic and Indic tables decode on first use to the same numbers, once" {
-  debug_assert(packed_table_sum(arabic_joining_u8()) == "749:-2840575047839301854", "arabic_joining_u8")
+  debug_assert(packed_imm_table_sum(arabic_joining_u8()) == "749:-2840575047839301854", "arabic_joining_u8")
   let t = indic_tables()
-  debug_assert(packed_table_sum(t.values) == "42:-5867315840482581900", "indic_values")
-  debug_assert(packed_table_sum(t.u8) == "1224:6362627241054518655", "indic_u8")
-  debug_assert(packed_table_sum(t.trans_keys) == "278:-4545567743204163201", "indic_machine_trans_keys")
-  debug_assert(packed_table_sum(t.char_class) == "59:169318395097690711", "indic_machine_char_class")
-  debug_assert(packed_table_sum(t.index_offsets) == "140:-7570018578653106708", "indic_machine_index_offsets")
-  debug_assert(packed_table_sum(t.indices) == "2146:-3572122294561239664", "indic_machine_indices")
-  debug_assert(packed_table_sum(t.index_defaults) == "140:6599132051803954067", "indic_machine_index_defaults")
-  debug_assert(packed_table_sum(t.cond_targs) == "154:7070382550519204109", "indic_machine_cond_targs")
-  debug_assert(packed_table_sum(t.cond_actions) == "154:-5761342485135241293", "indic_machine_cond_actions")
-  debug_assert(packed_table_sum(t.to_state_actions) == "140:-1557419701283201174", "indic_machine_to_state_actions")
-  debug_assert(packed_table_sum(t.from_state_actions) == "140:5206296046698620455", "indic_machine_from_state_actions")
-  debug_assert(packed_table_sum(t.eof_trans) == "140:3237716172554378318", "indic_machine_eof_trans")
+  debug_assert(packed_imm_table_sum(t.values) == "42:-5867315840482581900", "indic_values")
+  debug_assert(packed_imm_table_sum(t.u8) == "1224:6362627241054518655", "indic_u8")
+  debug_assert(packed_imm_table_sum(t.trans_keys) == "278:-4545567743204163201", "indic_machine_trans_keys")
+  debug_assert(packed_imm_table_sum(t.char_class) == "59:169318395097690711", "indic_machine_char_class")
+  debug_assert(packed_imm_table_sum(t.index_offsets) == "140:-7570018578653106708", "indic_machine_index_offsets")
+  debug_assert(packed_imm_table_sum(t.indices) == "2146:-3572122294561239664", "indic_machine_indices")
+  debug_assert(packed_imm_table_sum(t.index_defaults) == "140:6599132051803954067", "indic_machine_index_defaults")
+  debug_assert(packed_imm_table_sum(t.cond_targs) == "154:7070382550519204109", "indic_machine_cond_targs")
+  debug_assert(packed_imm_table_sum(t.cond_actions) == "154:-5761342485135241293", "indic_machine_cond_actions")
+  debug_assert(packed_imm_table_sum(t.to_state_actions) == "140:-1557419701283201174", "indic_machine_to_state_actions")
+  debug_assert(packed_imm_table_sum(t.from_state_actions) == "140:5206296046698620455", "indic_machine_from_state_actions")
+  debug_assert(packed_imm_table_sum(t.eof_trans) == "140:3237716172554378318", "indic_machine_eof_trans")
   debug_assert(physical_equal(arabic_joining_u8(), arabic_joining_u8()), "arabic_joining_u8 kept")
   debug_assert(physical_equal(indic_tables().indices, t.indices), "indic tables kept")
+  // Real non-move Channel::send() compile-time Send proof + runtime shared identity check.
+  // Keep side-effecting send() outside debug_assert so --release builds never deadlock in recv().
+  let arabic = arabic_joining_u8()
+  let ch_arabic : Channel[ImmArray[Int]] = Channel::new(1)
+  if !ch_arabic.send(arabic) { abort("send arabic_joining_u8") }
+  if arabic.length() != 749 { abort("arabic still readable after Send") }
+  match ch_arabic.recv() {
+    Some(got) => if !physical_equal(got, arabic) { abort("arabic shared across channel") }
+    None => abort("missing arabic from channel")
+  }
+  let ch_indic : Channel[IndicTables] = Channel::new(1)
+  if !ch_indic.send(t) { abort("send IndicTables") }
+  if t.indices.length() != 2146 { abort("indic still readable after Send") }
+  match ch_indic.recv() {
+    Some(got) => if !physical_equal(got.indices, t.indices) { abort("indic shared across channel") }
+    None => abort("missing indic from channel")
+  }
 }
 
 ///|

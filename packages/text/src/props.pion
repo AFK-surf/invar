@@ -6,9 +6,9 @@ import "utf16"
 
 ///|
 struct RangeTable {
-  starts : FixedArray[Int]
-  vals : FixedArray[Int]
-  low : FixedArray[Int]
+  starts : ImmArray[Int]
+  vals : ImmArray[Int]
+  low : ImmArray[Int]
   cjk_val : Int
 }
 
@@ -65,18 +65,20 @@ fn RangeTable::decode(data : String) -> RangeTable {
       shift = 0
     }
   }
-  let st = FixedArray::from_array(starts)
-  let vs = FixedArray::from_array(vals)
-  let t = RangeTable::{ starts: st, vals: vs, low: FixedArray::make(256, 0), cjk_val: -1 }
+  let st = starts.take_imm()
+  let vs = vals.take_imm()
+  let probe = RangeTable::{ starts: st, vals: vs, low: FixedArray::make(0, 0).to_imm(), cjk_val: -1 }
+  let low_mut = FixedArray::make(256, 0)
   for c in 0..<256 {
-    t.low[c] = t.search(c)
+    low_mut[c] = probe.search(c)
   }
-  let cjk = t.search(0x4E00)
-  if t.range_uniform(0x4E00, 0x9FFF, cjk) && t.range_uniform(0x3400, 0x4DBF, cjk) {
-    RangeTable::{ ..t, cjk_val: cjk }
+  let cjk = probe.search(0x4E00)
+  let cjk_val = if probe.range_uniform(0x4E00, 0x9FFF, cjk) && probe.range_uniform(0x3400, 0x4DBF, cjk) {
+    cjk
   } else {
-    t
+    -1
   }
+  RangeTable::{ starts: st, vals: vs, low: low_mut.to_imm(), cjk_val }
 }
 
 ///|

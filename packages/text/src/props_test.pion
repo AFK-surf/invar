@@ -3,10 +3,10 @@
 // at the start.
 
 ///|
-fn range_part_sum(t : FixedArray[Int]) -> String {
+fn range_part_sum(t : ImmArray[Int]) -> String {
   let mut h = 0xcbf29ce484222325L
-  for v in t {
-    h = (h ^ v.to_int64()) * 0x100000001b3L
+  for i in 0..<t.length() {
+    h = (h ^ t[i].to_int64()) * 0x100000001b3L
   }
   "\{t.length()}:\{h}"
 }
@@ -34,5 +34,15 @@ test "range tables decode to the same starts, values, Latin-1 table and CJK valu
   // the Latin-1 table is what a search finds
   for c in 0..<256 {
     debug_assert(line_table.low[c] == line_table.search(c) && grapheme_table.low[c] == grapheme_table.search(c), "low \{c}")
+  }
+  // Real non-move Channel::send() compile-time Send proof + runtime shared identity check.
+  // Keep side-effecting send() outside debug_assert so --release builds never deadlock in recv().
+  let bidi = bidi_table()
+  let ch_bidi : Channel[RangeTable] = Channel::new(1)
+  if !ch_bidi.send(bidi) { abort("send bidi RangeTable") }
+  if bidi.starts.length() != 1272 { abort("bidi still readable after Send") }
+  match ch_bidi.recv() {
+    Some(got) => if !physical_equal(got.starts, bidi.starts) { abort("bidi shared across channel") }
+    None => abort("missing bidi from channel")
   }
 }
