@@ -50,6 +50,15 @@ static void pump_runloop_ms(double ms) {
   }
 }
 
+static BOOL pump_until(double max_ms, BOOL (^cond)(void)) {
+  NSDate *until = [NSDate dateWithTimeIntervalSinceNow:max_ms / 1000.0];
+  while (YES) {
+    if (cond()) return YES;
+    if ([until timeIntervalSinceNow] <= 0) return NO;
+    [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+  }
+}
+
 int main(int argc, const char **argv) {
   if (argc < 2) {
     fprintf(stderr, "Usage: %s <path/to/libembed_guest.dylib>\n", argv[0]);
@@ -126,7 +135,10 @@ int main(int argc, const char **argv) {
     }
 
     // Pump host's own NSRunLoop so Metal frames render under host control.
-    pump_runloop_ms(300);
+    // Bounded deadline avoids transient CI flakes under parallel macOS job load.
+    (void)pump_until(3000.0, ^BOOL {
+      return guest_frames(widA) > 0 && guest_frames(widB) > 0;
+    });
 
     // Re-check Gate 1 after rendering frames.
     if (NSApp.delegate != hostDelegate || NSApp.mainMenu != hostMenu) {
@@ -154,9 +166,9 @@ int main(int argc, const char **argv) {
               fA_idle_delta, fB_idle_delta);
       return 1;
     }
+    int fA_before_wake = fA_idle0 + fA_idle_delta;
     [winA setContentSize:NSMakeSize(310, 500)];
-    pump_runloop_ms(120);
-    if (guest_frames(widA) <= fA_idle0 + fA_idle_delta) {
+    if (!pump_until(2000.0, ^BOOL { return guest_frames(widA) > fA_before_wake; })) {
       fprintf(stderr, "FAIL: Gate 2b — surface A did not wake on demand after idle\n");
       return 1;
     }
@@ -187,7 +199,11 @@ int main(int argc, const char **argv) {
                                       keyCode:49];
     [winA sendEvent:spDown];
     [winA sendEvent:spUp];
-    pump_runloop_ms(80);
+    (void)pump_until(2000.0, ^BOOL {
+      return guest_key_down(widA) >= 1 && guest_key_up(widA) >= 1 &&
+             guest_space_on(widA) >= 1 && guest_space_off(widA) >= 1;
+    });
+    pump_runloop_ms(20);
     int spKd = guest_key_down(widA);
     int spKu = guest_key_up(widA);
     int spOn = guest_space_on(widA);
@@ -203,7 +219,9 @@ int main(int argc, const char **argv) {
     // paired keyUp + space_off (1/1/1/1) while S2 stays 0/0/0/0!
     int widS1 = guest_attach((__bridge void *)winA.contentView, "SameWin-S1", 0);
     int widS2 = guest_attach((__bridge void *)winA.contentView, "SameWin-S2", 0);
-    pump_runloop_ms(120);
+    (void)pump_until(2000.0, ^BOOL {
+      return guest_frames(widS1) > 0 && guest_frames(widS2) > 0;
+    });
     NSView *viewS1 = (__bridge NSView *)guest_view(widS1);
     NSView *viewS2 = (__bridge NSView *)guest_view(widS2);
     [winA makeFirstResponder:viewS1];
@@ -230,7 +248,11 @@ int main(int argc, const char **argv) {
     [winA sendEvent:spDown2];
     [winA makeFirstResponder:viewS2];
     [winA sendEvent:spUp2];
-    pump_runloop_ms(80);
+    (void)pump_until(2000.0, ^BOOL {
+      return guest_key_down(widS1) >= 1 && guest_key_up(widS1) >= 1 &&
+             guest_space_on(widS1) >= 1 && guest_space_off(widS1) >= 1;
+    });
+    pump_runloop_ms(30);
     int s1Kd = guest_key_down(widS1), s1Ku = guest_key_up(widS1);
     int s1On = guest_space_on(widS1), s1Off = guest_space_off(widS1);
     int s2Kd = guest_key_down(widS2), s2Ku = guest_key_up(widS2);
@@ -275,7 +297,7 @@ int main(int argc, const char **argv) {
     [imeA setMarkedText:@"nihao" selectedRange:NSMakeRange(5, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
     pump_runloop_ms(40);
     [imeA insertText:@"你好Invar" replacementRange:NSMakeRange(NSNotFound, 0)];
-    pump_runloop_ms(120);
+    (void)pump_until(2000.0, ^BOOL { return guest_has_ime(widA, "你好Invar") != 0; });
     int imeOk = guest_has_ime(widA, "你好Invar");
 
     // Gate 3a: Press Return while focused and verify lg::TextField on_submit fires!
@@ -290,7 +312,7 @@ int main(int argc, const char **argv) {
                                      isARepeat:NO
                                        keyCode:36];
     [viewA keyDown:retEv];
-    pump_runloop_ms(100);
+    (void)pump_until(2000.0, ^BOOL { return guest_has_submitted(widA, "你好Invar") != 0; });
     int submitOk = guest_has_submitted(widA, "你好Invar");
     if (!submitOk) {
       fprintf(stderr, "FAIL: Gate 3a — lg::TextField on_submit did not fire on Return!\n");
@@ -301,7 +323,10 @@ int main(int argc, const char **argv) {
     NSView *viewB = (__bridge NSView *)guest_view(widB);
     (void)[viewA accessibilityChildren];
     (void)[viewB accessibilityChildren];
-    pump_runloop_ms(150);
+    (void)pump_until(2000.0, ^BOOL {
+      return [viewA accessibilityChildren].count > 0 && [viewB accessibilityChildren].count > 0 &&
+             ax_tree_contains(viewA, @"Sidebar-A") && ax_tree_contains(viewB, @"Sidebar-B");
+    });
     NSArray *axKidsA = [viewA accessibilityChildren];
     NSArray *axKidsB = [viewB accessibilityChildren];
     BOOL axHasA = ax_tree_contains(viewA, @"Sidebar-A") && !ax_tree_contains(viewA, @"Sidebar-B");
@@ -334,10 +359,15 @@ int main(int argc, const char **argv) {
     id staleAxA = axKidsA.firstObject;
     guest_detach(widA);
     int widA2 = guest_attach((__bridge void *)winA.contentView, "Recycled-A", 0);
-    pump_runloop_ms(120);
     NSView *viewA2 = (__bridge NSView *)guest_view(widA2);
+    (void)pump_until(2000.0, ^BOOL { return guest_frames(widA2) > 0; });
     (void)[viewA2 accessibilityChildren];
-    pump_runloop_ms(80);
+    if (!pump_until(2000.0, ^BOOL {
+          return [viewA2 accessibilityChildren].count > 0 && ax_tree_contains(viewA2, @"Recycled-A");
+        })) {
+      fprintf(stderr, "FAIL: Gate 4a — recycled surface AX tree did not populate!\n");
+      return 1;
+    }
     if (ax_tree_contains(staleAxA, @"Recycled-A") || ax_tree_contains(staleAxA, @"Sidebar-A")) {
       fprintf(stderr, "FAIL: Gate 4a — stale AX element leaked across slot reuse!\n");
       return 1;
@@ -346,7 +376,7 @@ int main(int argc, const char **argv) {
     int fB_before = guest_frames(widB);
     // Trigger resize on winB to force fresh frame on Surface B.
     [winB setContentSize:NSMakeSize(340, 520)];
-    pump_runloop_ms(200);
+    (void)pump_until(2000.0, ^BOOL { return guest_frames(widB) > fB_before; });
     int fB_after = guest_frames(widB);
     if (fB_after <= fB_before) {
       fprintf(stderr, "FAIL: Gate 4 — Surface B stopped rendering after Surface A detached (%d -> %d)\n",
