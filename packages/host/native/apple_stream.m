@@ -43,6 +43,7 @@
 #include <stdatomic.h>
 #include "avc.h"
 #include "stream_pace.h"
+#include "apple_audio_session.h"
 
 // (linked wherever this is, whatever the app's own link flags say)
 __asm__(".linker_option \"-framework\", \"VideoToolbox\"");
@@ -135,6 +136,8 @@ typedef struct {
 @property int lengthSize, w, h;
 @property VTDecompressionSessionRef session;
 @property AVAudioEngine *audioEngine;
+// whether its sound engine holds a claim on the audio session (its audio queue; apple_audio_session.h)
+@property BOOL audioClaimed;
 @property AVAudioPlayerNode *audioPlayer;
 // Published under audio_state_lock ONLY while started & not stopping/starting, for main-thread clock queries.
 @property AVAudioEngine *audioActiveEngine;
@@ -218,11 +221,16 @@ static void say(MBStream *s, NSString *e) {
 }
 
 // (from any thread: the decoder's output looks its stream up where it comes, not on the main thread)
-static NSLock *streams_lock;
+static NSLock *streams_lock_get(void) {
+  static dispatch_once_t once;
+  static NSLock *lock;
+  dispatch_once(&once, ^{ lock = [NSLock new]; });
+  return lock;
+}
 static MBStream *stream_of(int32_t sid) {
-  [streams_lock lock];
+  [streams_lock_get() lock];
   MBStream *s = streams[@(sid)];
-  [streams_lock unlock];
+  [streams_lock_get() unlock];
   return s;
 }
 static void display(MBStream *s, CVPixelBufferRef px);
@@ -744,10 +752,9 @@ int32_t mb_host_stream_open(void) {
   s.directAt = s.directToldAt = -1;
   s.audioVolume = 1.0f;
   s.needKey = YES;
-  if (!streams_lock) streams_lock = [NSLock new];
-  [streams_lock lock];
+  [streams_lock_get() lock];
   streams[@(s.sid)] = s;
-  [streams_lock unlock];
+  [streams_lock_get() unlock];
   return s.sid;
 }
 
@@ -1228,9 +1235,9 @@ void mb_host_stream_close(int32_t sid) {
   }
   if (s.srgbPool) CVPixelBufferPoolRelease(s.srgbPool);
   s.srgbPool = NULL;
-  [streams_lock lock];
+  [streams_lock_get() lock];
   [streams removeObjectForKey:@(sid)];
-  [streams_lock unlock];
+  [streams_lock_get() unlock];
   dispatch_async(s.queue, ^{
     stop(s);
     if (s.format) CFRelease(s.format);
@@ -1428,6 +1435,17 @@ static void fold_player_frames_locked(MBStream *s, double floorFrames) {
   s.audioBuffersDone = 0;
 }
 
+// (its audio queue) its sound engine's claim on the audio session let go
+static void audio_unclaim(MBStream *s) {
+#if TARGET_OS_IPHONE
+  if (!s.audioClaimed) return;
+  s.audioClaimed = NO;
+  mb_audio_session_stream(NO);
+#else
+  (void)s;
+#endif
+}
+
 // (its audio queue) what is queued let go, the player stopped.
 // audio_state_lock is never held across CoreAudio start/stop/teardown so the main render thread never blocks.
 static void audio_stop(MBStream *s) {
@@ -1441,6 +1459,7 @@ static void audio_stop(MBStream *s) {
   os_unfair_lock_unlock(&audio_state_lock);
   [s.audioPlayer stop];
   [s.audioEngine stop];
+  audio_unclaim(s);
 }
 
 // (its audio queue) the engine and its player let go, what is queued with them: the next packet makes them anew
@@ -1460,6 +1479,7 @@ static void audio_drop(MBStream *s) {
   }
   s.audioPlayer = nil;
   s.audioEngine = nil;
+  audio_unclaim(s);
 }
 
 static void audio_packet(MBStream *s, NSData *data, NSUInteger expectedGen, BOOL counted);
@@ -1535,10 +1555,12 @@ static void audio_packet(MBStream *s, NSData *data, NSUInteger expectedGen, BOOL
 
     [s.audioPlayer stop];
 #if TARGET_OS_IPHONE
-    AVAudioSession *session = AVAudioSession.sharedInstance;
-    NSError *sessionError = nil;
-    if (![session setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:&sessionError] ||
-        ![session setActive:YES error:&sessionError]) {
+    // the claim is made before the engine starts, so it covers the hardware's cold start; one held already (the
+    // engine stopped by an interruption, which ended the session's activation) has the session set again
+    BOOL held = s.audioClaimed;
+    s.audioClaimed = YES;
+    if (!(held ? mb_audio_session_apply() : mb_audio_session_stream(YES))) {
+      audio_unclaim(s);
       if (counted) {
         os_unfair_lock_lock(&audio_state_lock);
         if (s.audioGeneration == expectedGen && s.audioPending > 0) s.audioPending--;
@@ -1549,6 +1571,7 @@ static void audio_packet(MBStream *s, NSData *data, NSUInteger expectedGen, BOOL
 #endif
     NSError *error = nil;
     if (![s.audioEngine startAndReturnError:&error]) {
+      audio_unclaim(s);
       if (counted) {
         os_unfair_lock_lock(&audio_state_lock);
         if (s.audioGeneration == expectedGen && s.audioPending > 0) s.audioPending--;

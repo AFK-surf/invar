@@ -399,6 +399,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     build_one midi_buf_test "$OUT_DIR/midi_buf_test" \
       cc -std=c99 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/midi_buf_test.c \
       -o "$OUT_DIR/midi_buf_test"
+    build_one audio_session_test "$OUT_DIR/audio_session_test" \
+      cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/audio_session_test.c \
+      -o "$OUT_DIR/audio_session_test"
     build_one present_settle_test "$OUT_DIR/present_settle_test" \
       cc -std=c11 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/present_settle_test.c \
       -lm -o "$OUT_DIR/present_settle_test"
@@ -414,6 +417,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/hotkey_and_single_instance_test"
     run_t "$OUT_DIR/mic_dsp_test"
     run_t "$OUT_DIR/midi_buf_test"
+    run_t "$OUT_DIR/audio_session_test"
     run_t "$OUT_DIR/present_settle_test"
     run_t "$OUT_DIR/compat_int32_stride_test"
   ) > "$TEST_LOG_DIR/raw-premul.log" 2>&1 &

@@ -526,6 +526,10 @@ void mb_views_forget(int wid) {
 @property(nonatomic) int64_t z;
 // a player's
 @property(nonatomic, strong) AVPlayer *player;
+// bumped when a play is asked, or undone (pause, close): a play waiting for the audio session (playPending, which
+// counts as playing for it) is dropped if it moved
+@property(nonatomic) NSUInteger playGen;
+@property(nonatomic) BOOL playPending;
 @property(nonatomic, strong) AVPlayerItem *item;
 @property(nonatomic, strong) AVPlayerLayer *playerLayer;
 @property(nonatomic, strong) AVPlayerItemVideoOutput *output;
@@ -656,6 +660,8 @@ void mb_views_forget(int wid) {
 int32_t mb_host_view_info(int32_t vid, double *out);
 
 static NSMutableDictionary<NSNumber *, MBNative *> *views;
+// The audio session follows the media views that play (iOS: apple_audio_session.h; the Mac needs none).
+static void media_session_sync(MBNative *starting);
 // a site's own scheme, `<the app's site name>-preview` (@hostapi.set_site_name, "mbui" till it says): nothing else
 // answers it
 static NSString *kSiteScheme = @"mbui-preview";
@@ -1217,6 +1223,8 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   dispatch_async(dispatch_get_main_queue(), ^{
     if (self.closed || self.webVideo || !self.observing) return;
     [self logState];
+    // (it may have played to its end; not at each loaded range)
+    if ([path isEqualToString:@"timeControlStatus"] || [path isEqualToString:@"status"]) media_session_sync(nil);
     if (self.decidingCodec) {
       [self stood];
       mb_host_request_frame();
@@ -3771,6 +3779,42 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   }
 }
 
+#if TARGET_OS_IOS
+// from apple_stream.m (apple_audio_session.h): the media views playing now are told to the one owner of the audio
+// session, which sets it for the microphone, the stream sound and these together (a call on its own queue, never here).
+// `done` runs here once the session lets the sound past the Ring/Silent switch.
+void mb_audio_session_media(int audible, int running, void (^done)(void));
+
+// Decided from the live views, not a count that an interruption can desync: playing (a view about to play counts),
+// not failed; aloud when its volume is above 0.
+static void media_session_post(MBNative *starting, void (^done)(void)) {
+  int audible = 0, running = 0;
+  for (MBNative *o in views.allValues) {
+    if (o.kind != 1 || o.item.status == AVPlayerItemStatusFailed) continue;
+    if (o != starting && !o.playPending && o.player.rate <= 0) continue;
+    running = 1;
+    if (o.player.volume > 0) audible = 1;
+  }
+  mb_audio_session_media(audible, running, done);
+}
+static void media_session_sync(MBNative *starting) { media_session_post(starting, nil); }
+// the view plays once the session is ready (at once when it is); a pause, close or another play first drops it
+static void media_session_play(MBNative *v, void (^play)(void)) {
+  NSUInteger gen = ++v.playGen;
+  v.playPending = YES;
+  __weak MBNative *weak = v;
+  media_session_post(v, ^{
+    MBNative *s = weak;
+    if (!s || s.closed || s.playGen != gen) return;
+    s.playPending = NO;
+    play();
+  });
+}
+#else
+static void media_session_sync(MBNative *starting) { (void)starting; }
+static void media_session_play(MBNative *v, void (^play)(void)) { (void)v; play(); }
+#endif
+
 void mb_host_view_close(int32_t vid) {
   MBNative *v = views[@(vid)];
   if (!v) return;
@@ -3781,6 +3825,8 @@ void mb_host_view_close(int32_t vid) {
     if (v.webVideo) {
       [v.webVideo close];
     } else {
+      v.playGen++;
+      v.playPending = NO;
       [v stopObserving];
       [v.player pause];
       for (MBLoad *l in [v.loads copy]) [v end:l error:YES];
@@ -3788,6 +3834,7 @@ void mb_host_view_close(int32_t vid) {
       [v.taken removeAllObjects];
       [v.player replaceCurrentItemWithPlayerItem:nil];
       v.playerLayer.player = nil;
+      media_session_sync(nil);  // (once its item is let go: the claim is read from the live views)
       vlog(@"view %d: closed (%.0f bytes read)", vid, v.answered);
     }
     v.scrubGen++;
@@ -3888,18 +3935,24 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
       double at = (v.seeking || v.chasing) ? (v.chasing ? v.chaseMs : v.seekMs)
                                            : (CMTIME_IS_NUMERIC(t) ? CMTimeGetSeconds(t) * 1000.0 : 0);
       if (dur > 0 && at >= dur - 50) [v seekTo:0 near:NO];
-      // Starting at 1x and immediately changing to 2x can leave a paused VP9 track at the seek position.
-      if (@available(macOS 13.0, iOS 16.0, *)) {
-        v.player.defaultRate = (float)v.speed;
-        [v.player play];
-      } else {
-        v.player.rate = (float)v.speed;
-      }
-      [v stood];
+      // (a session not ready yet is set first, off the main thread: the Silent switch must not mute it)
+      media_session_play(v, ^{
+        // Starting at 1x and immediately changing to 2x can leave a paused VP9 track at the seek position.
+        if (@available(macOS 13.0, iOS 16.0, *)) {
+          v.player.defaultRate = (float)v.speed;
+          [v.player play];
+        } else {
+          v.player.rate = (float)v.speed;
+        }
+        [v stood];
+      });
       break;
     }
     case 2:
+      v.playGen++;
+      v.playPending = NO;
       [v.player pause];
+      media_session_sync(nil);
       [v stood];
       break;
     case 3: [v seekTo:value]; break;
@@ -3913,7 +3966,10 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
       if (v.player.rate > 0) v.player.rate = (float)value;
       break;
     // how loud, 0 to 1 (NativeView::volume)
-    case 10: v.player.volume = (float)fmax(0.0, fmin(1.0, value)); break;
+    case 10:
+      v.player.volume = (float)fmax(0.0, fmin(1.0, value));
+      media_session_sync(nil);
+      break;
     case 20: [v readFrames]; break;
     case 21: [v grabAt:value]; break;
     case 22: [v grabShown:value]; break;
@@ -3985,7 +4041,8 @@ int32_t mb_host_view_info(int32_t vid, double *out) {
   if (v.seeking || v.chasing) out[1] = v.chasing ? v.chaseMs : v.seekMs;
   // shown from the frames kept for a finger on its timeline: where they show
   if (v.scrubServed) out[1] = v.scrubShownMs;
-  out[2] = v.player.rate > 0 ? 1 : 0;
+  // (playing from the moment it is asked, while the audio session is set: a second tap pauses)
+  out[2] = (v.player.rate > 0 || v.playPending) ? 1 : 0;
   CGSize s = it.presentationSize;
   out[3] = s.width;
   out[4] = s.height;
