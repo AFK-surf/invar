@@ -62,7 +62,8 @@ int main(int argc, const char **argv) {
   frames_fn guest_frames = (frames_fn)GetProcAddress(lib, "guest_embed_frames");
   has_str_fn guest_has_ime = (has_str_fn)GetProcAddress(lib, "guest_embed_has_ime_text");
   has_str_fn guest_has_submit = (has_str_fn)GetProcAddress(lib, "guest_embed_has_submitted_text");
-  if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime || !guest_has_submit) {
+  has_str_fn guest_has_label = (has_str_fn)GetProcAddress(lib, "guest_embed_has_label");
+  if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime || !guest_has_submit || !guest_has_label) {
     fprintf(stderr, "FAIL: missing guest_embed_* exports\n");
     return 1;
   }
@@ -166,15 +167,17 @@ int main(int argc, const char **argv) {
   DestroyWindow(winTemp);
   pump_ms(80);
   int widReused = guest_attach((void *)winA, "ReusedAfterHostDestroy", 0);
-  if (widReused <= 0) {
-    fprintf(stderr, "FAIL: Gate 5b reuse attach failed\n");
+  if (widReused <= 0 || widReused != widTemp) {
+    fprintf(stderr, "FAIL: Gate 5b expected slot reuse widReused=%d == widTemp=%d\n", widReused, widTemp);
     return 1;
   }
   pump_ms(200);
   int fReused = guest_frames(widReused);
+  int reusedLabelOk = guest_has_label(widReused, "ReusedAfterHostDestroy");
   guest_detach(widReused);
-  if (fReused <= 0) {
-    fprintf(stderr, "FAIL: Gate 5b reused slot rendered 0 frames after host HWND destroy\n");
+  if (fReused <= 0 || !reusedLabelOk) {
+    fprintf(stderr, "FAIL: Gate 5b reused slot did not build fresh tree (frames=%d labelOk=%d)\n",
+            fReused, reusedLabelOk);
     return 1;
   }
 
