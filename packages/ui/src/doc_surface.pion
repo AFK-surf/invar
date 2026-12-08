@@ -372,10 +372,13 @@ fn DocSurface::bump_marked(self : DocSurface) -> Unit {
 ///|
 /// Notify `DocSurface` that an authoritative app-side mutation occurred outside built-in typing
 /// (e.g. Undo/Redo, collaborative edit, or an `on_key`-consumed edit) so a fresh IME session epoch
-/// is opened and selection/paint caches refresh cleanly.
+/// is opened, selection/paint caches refresh cleanly, and vertical caret moves start from the caret's
+/// new place (the remembered `pref_x` column is dropped).
 pub fn DocSurface::model_changed(self : DocSurface) -> Unit {
   self.app_edit_rev = self.app_edit_rev + 1
   self.retell = true
+  // (the caret the app put somewhere (an undo, a jump): Up/Down go from where it is now, not a column kept from before)
+  self.pref_x = -1.0
   self.sel_cache_valid = false
   self.redraw()
   match (self.surface_node, self.tree) {
@@ -1343,6 +1346,9 @@ fn Ctx::paint_doc_block(
     glyph_look.v is Option::None &&
     words_zoom.v == 1.0 &&
     blk.measured_rev > 0
+  // A paint is kept only when the whole block lies within its clip: `emit_text` culls the lines the clip cuts off, and
+  // a paint kept without them would be blitted as it is once the block is scrolled wholly into sight.
+  let cache_store = cache_eligible && uy >= clip_stack[ck + 1] && uy + h <= clip_stack[ck + 3]
 
   if cache_eligible {
     match blk.paint_cache {
@@ -1448,7 +1454,7 @@ fn Ctx::paint_doc_block(
   let runs0 = text_runs.runs.length()
   let prev_glyphs_kept = glyphs_kept.v
   let kept_local : KeptGlyphs = KeptGlyphs::new()
-  if cache_eligible {
+  if cache_store {
     glyphs_kept.v = Some(kept_local)
   }
 
@@ -1577,7 +1583,7 @@ fn Ctx::paint_doc_block(
     }
   }
 
-  if cache_eligible {
+  if cache_store {
     glyphs_kept.v = prev_glyphs_kept
     let n = self.ninst - i0
     let saved_inst = FixedArray::make(n * inst_size, 0.0f)

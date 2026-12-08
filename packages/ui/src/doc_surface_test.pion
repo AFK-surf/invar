@@ -1113,3 +1113,104 @@ test "doc_surface_cmd_v_clipboard_files_and_png_paste" {
   t.dispose()
 }
 
+
+test "doc_surface_paint_cache_never_keeps_lines_the_clip_culled" {
+  // A block painted while its lower lines lie past the scroller's clip (emit_text culls them) must not cache that
+  // culled paint: scrolled wholly into sight, every line of it is drawn.
+  let words = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo"
+  let mut letters = 0
+  for i in 0..<words.length() {
+    if words[i] != 32 {
+      letters = letters + 1
+    }
+  }
+  let pairs : Array[(String, String)] = [("k0", "Top"), ("k1", "Spacer one"), ("k2", "Spacer two"), ("k3", words), ("k4", "After")]
+  let h = TestDocHarness::new(pairs)
+  let ds = DocSurface::new(h.make_model())
+  let sc = view::Scroll::new()
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.scrolls(sc, fn(inner : view::View) -> Unit {
+        inner.box(fn(doc : view::View) -> Unit {
+          doc_surface(doc, ds) |> ignore
+          doc.padding((12.0, 12.0, 12.0, 12.0)).gap(40.0)
+          for p in pairs {
+            let k = p.0
+            doc.box(fn(b : view::View) -> Unit { b.width(Some(150.0)); doc_block(b, ds, k, fn() { h.text_of(k) }) |> ignore }) |> ignore
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=200.0,
+    h=200.0,
+  )
+  t.draw()
+  let in_block = fn(r : (Double, Double, Double, Double)) -> Int {
+    let (bx, by, bw, bh) = collections::opt_unwrap(ds.block_rect("k3"))
+    let mut n = 0
+    for g in t.glyphs_shown() {
+      let (x0, y0, x1, y1) = g
+      let cx = (x0 + x1) / 2.0
+      let cy = (y0 + y1) / 2.0
+      if cx >= bx && cx <= bx + bw && cy >= by && cy <= by + bh {
+        n = n + 1
+      }
+    }
+    ignore(r)
+    n
+  }
+  let (_, y3, _, h3) = collections::opt_unwrap(ds.block_rect("k3"))
+  debug_assert(y3 < 200.0 && y3 + h3 > 200.0, "k3 straddles the clip's bottom: \{y3}..\{y3 + h3}")
+  t.frame(ms=16.0)
+  // Wheel it wholly into sight.
+  t.wheel(100.0, 100.0, y3 + h3 - 180.0)
+  for _ in 0..<10 {
+    t.frame(ms=16.0)
+  }
+  let (_, y3b, _, h3b) = collections::opt_unwrap(ds.block_rect("k3"))
+  debug_assert(y3b >= 0.0 && y3b + h3b <= 200.0, "k3 wholly in sight: \{y3b}..\{y3b + h3b}")
+  let shown = in_block((0.0, 0.0, 0.0, 0.0))
+  debug_assert(shown == letters, "every glyph of k3 drawn once it is in sight: \{shown} of \{letters}")
+  t.dispose()
+}
+
+test "doc_surface_model_changed_drops_the_remembered_column" {
+  // Up/Down keep the caret's column (`pref_x`) across moves; the app putting the caret elsewhere (an undo, a jump)
+  // and saying so (`model_changed`) makes the next Up/Down go from the new place.
+  let h = TestDocHarness::new([
+    ("b0", "one two three four five six seven eight nine ten"),
+    ("b1", "second block with plenty of words here to wrap"),
+  ])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((10.0, 10.0, 10.0, 10.0))
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.width(Some(180.0)).gap(8.0)
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b1", fn() { h.text_of("b1") }) |> ignore })
+      })
+    },
+    w=220.0,
+    h=320.0,
+  )
+  t.draw()
+  ds.focus()
+  t.draw()
+  // A Down from near the start of the first line remembers a column near the left.
+  h.sel.set(Some(DocSelection::caret("b0", 1)))
+  t.draw()
+  t.key(key_down)
+  // The app puts the caret far right on the first line and says so.
+  h.sel.set(Some(DocSelection::caret("b0", 12)))
+  ds.model_changed()
+  t.draw()
+  let x_new = collections::opt_unwrap(ds.caret_rect()).0
+  t.key(key_down)
+  let x_after = collections::opt_unwrap(ds.caret_rect()).0
+  debug_assert((x_after - x_new).abs() < 16.0, "Down went from the caret's new column: \{x_new} -> \{x_after}")
+  t.dispose()
+}
