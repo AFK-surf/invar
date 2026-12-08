@@ -788,15 +788,13 @@ pub fn Host::clipboard_set_then(self : Host, s : String, done : (Bool) -> Unit) 
 }
 
 ///|
-/// A secret put on the clipboard (as clipboard_set_secret), `done` told once whether the host put it there: a host
-/// that says nothing of it (`clipboard_set_secret_then` None) puts it as clipboard_set_secret and says true.
+/// A secret put on the clipboard (as clipboard_set_secret), `done` told once whether the host put it there: only
+/// reports true when an explicit confirming hook (`clipboard_set_secret_then`) confirms the write; hosts without
+/// confirmation (including `Host::noop()`) report false without modifying the clipboard.
 pub fn Host::clipboard_set_secret_then(self : Host, s : String, clear_ms : Double, done : (Bool) -> Unit) -> Unit {
   match self.clipboard_set_secret_then {
     Some(f) => f(s, clear_ms, done)
-    Option::None => {
-      (self.clipboard_set_secret)(s, clear_ms)
-      done(true)
-    }
+    Option::None => done(false)
   }
 }
 

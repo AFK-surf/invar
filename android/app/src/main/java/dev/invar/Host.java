@@ -646,6 +646,14 @@ public final class Host {
             clip.getDescription().setExtras(extras);
             synchronized (secretLock) {
                 cm.setPrimaryClip(clip);
+                // Android 10+ ClipboardService may silently ignore setPrimaryClip when AppOps denies access;
+                // read back the clip and verify both text and EXTRA_IS_SENSITIVE took effect before reporting true.
+                ClipData check = cm.getPrimaryClip();
+                if (check == null || check.getItemCount() == 0) return false;
+                CharSequence got = check.getItemAt(0).getText();
+                if (got == null || !s.equals(got.toString())) return false;
+                android.os.PersistableBundle gotExtras = check.getDescription() != null ? check.getDescription().getExtras() : null;
+                if (gotExtras == null || !gotExtras.getBoolean("android.content.extra.IS_SENSITIVE", false)) return false;
                 secretCopied = clearMs > 0 ? s : null;
             }
             return true;
@@ -663,8 +671,9 @@ public final class Host {
     }
 
     /**
-     * The last secret copied taken off (@hostapi.clipboard_secret_off) unless something else was copied since (when the
-     * clipboard cannot be read, the app not in front, it is taken off all the same: a secret left there is worse).
+     * The last secret copied taken off (@hostapi.clipboard_secret_off) unless something else was copied since (including
+     * non-text clips such as URI images; when the clipboard cannot be read at all because the app is not in front, it
+     * is taken off all the same: a secret left there is worse).
      */
     static void clipboardSecretOff() {
         MainActivity a = activity;
@@ -674,14 +683,18 @@ public final class Host {
             if (s == null || a == null) return;
             ClipboardManager cm = (ClipboardManager) a.getApplicationContext().getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm == null) return;
-            String now = null;
+            boolean shouldClear = false;
             try {
                 ClipData c = cm.getPrimaryClip();
-                if (c != null && c.getItemCount() > 0 && c.getItemAt(0).getText() != null) now = c.getItemAt(0).getText().toString();
+                if (c != null && c.getItemCount() > 0) {
+                    CharSequence text = c.getItemAt(0).getText();
+                    shouldClear = text != null && s.equals(text.toString());
+                }
             } catch (RuntimeException e) {
                 // not readable now (the app not in front)
+                shouldClear = true;
             }
-            if (now == null || now.equals(s)) {
+            if (shouldClear) {
                 try {
                     cm.clearPrimaryClip();
                 } catch (RuntimeException e) {

@@ -2622,28 +2622,76 @@ pub fn clipboard_secret(s : String, clear_ms~ : Double) -> Unit {
   secret_put(s, clear_ms)
 }
 
+fn secret_try_clear_expired() -> Unit {
+  if secret_active_expired.v && secret_in_flight.v == 0 && secret_active_seq.v > 0 {
+    secret_active_expired.v = false
+    secret_active_seq.v = 0
+    h_clipboard_secret_off()
+  }
+}
+
+/// Schedules auto-clear for secret write `seq` in <= 2e9 ms chunks so durations > 24.85 days (32-bit Int limit)
+/// never overflow or fire early.
+fn schedule_secret_clear(seq : Int, remaining_ms : Double) -> Unit {
+  let max_step = 2_000_000_000.0
+  let step = if remaining_ms > max_step { max_step } else { remaining_ms }
+  let rest = remaining_ms - step
+  let ms_i = step.to_int()
+  let delay = if ms_i < 1 { 1 } else { ms_i }
+  fx.v.after(
+    delay,
+    fn() {
+      if secret_active_seq.v != seq {
+        return
+      }
+      if rest > 0.0 {
+        schedule_secret_clear(seq, rest)
+      } else if secret_in_flight.v > 0 {
+        // A newer secret write is in-flight: defer clearing until it settles so we never wipe a newer secret
+        // before its callback lands, yet still clear this secret if the newer write is refused.
+        secret_active_expired.v = true
+      } else {
+        secret_active_seq.v = 0
+        secret_active_expired.v = false
+        h_clipboard_secret_off()
+      }
+    },
+    later=true,
+    who="clipboard: a secret taken off",
+  )
+}
+
+fn secret_finish_write(seq : Int, clear_ms : Double, ok : Bool) -> Unit {
+  if secret_in_flight.v > 0 {
+    secret_in_flight.v -= 1
+  }
+  if ok && seq >= secret_active_seq.v {
+    secret_active_seq.v = seq
+    secret_active_expired.v = false
+    secret_copies.v = seq
+    if clear_ms > 0.0 {
+      schedule_secret_clear(seq, clear_ms)
+    }
+  }
+  secret_try_clear_expired()
+}
+
 ///|
 /// A secret put on the system's clipboard (as `clipboard_secret`), `done` told once whether the system took it
-/// (@hostapi.clipboard_set_secret_then). Only when taken (`ok == true`) is `secret_copies` advanced and auto-clear
-/// after `clear_ms` armed (`clear_ms > 0.0`); a refused write leaves the clipboard and any active auto-clear timer
-/// untouched. `done` is told on the asking window's next frame (same frame-boundary and window-lifetime rules as
-/// `clipboard_set_then`).
+/// (@hostapi.clipboard_set_secret_then). Call-order sequence numbers ensure out-of-order async settlements, refused
+/// writes, and root-view replacements (`set_view_app` on the same host) never lose an active auto-clear obligation or
+/// wipe a newer in-flight secret. `done` is told on the asking window's next frame (same frame-boundary and
+/// window-lifetime rules as `clipboard_set_then`).
 pub fn clipboard_secret_then(s : String, clear_ms~ : Double, done : (Bool) -> Unit) -> Unit {
-  let epoch = ui_ctx_epoch.v
+  let host_ep = secret_host_epoch.v
+  secret_next_seq.v += 1
+  let seq = secret_next_seq.v
+  secret_in_flight.v += 1
   clipboard_write_then(
     fn(cb) {
       hostapi::clipboard_set_secret_then(s, clear_ms=clear_ms, fn(ok : Bool) {
-        if ok && ui_ctx_epoch.v == epoch {
-          secret_copies.v += 1
-          let copy = secret_copies.v
-          if clear_ms > 0.0 {
-            fx.v.after(
-              clear_ms.to_int(),
-              fn() { if copy == secret_copies.v { h_clipboard_secret_off() } },
-              later=true,
-              who="clipboard: a secret taken off",
-            )
-          }
+        if secret_host_epoch.v == host_ep {
+          secret_finish_write(seq, clear_ms, ok)
         }
         cb(ok)
       })
@@ -2653,13 +2701,25 @@ pub fn clipboard_secret_then(s : String, clear_ms~ : Double, done : (Bool) -> Un
 }
 
 ///|
-/// A secret put on the clipboard and taken off `clear_ms` later (copy_secret's, clipboard_secret's).
+/// A secret put on the clipboard and taken off `clear_ms` later (copy_secret's, clipboard_secret's). Uses the host's
+/// confirming hook when present so a refused write never cancels an earlier active auto-clear timer.
 fn secret_put(s : String, clear_ms : Double) -> Unit {
-  h_clipboard_secret(s, clear_ms)
-  secret_copies.v += 1
-  let copy = secret_copies.v
-  if clear_ms > 0.0 {
-    fx.v.after(clear_ms.to_int(), fn() { if copy == secret_copies.v { h_clipboard_secret_off() } }, later=true, who="clipboard: a secret taken off")
+  let host_ep = secret_host_epoch.v
+  secret_next_seq.v += 1
+  let seq = secret_next_seq.v
+  secret_in_flight.v += 1
+  match hostapi::host().clipboard_set_secret_then {
+    Some(f) => f(s, clear_ms, fn(ok : Bool) {
+      if secret_host_epoch.v == host_ep {
+        secret_finish_write(seq, clear_ms, ok)
+      }
+    })
+    Option::None => {
+      h_clipboard_secret(s, clear_ms)
+      if secret_host_epoch.v == host_ep {
+        secret_finish_write(seq, clear_ms, true)
+      }
+    }
   }
 }
 

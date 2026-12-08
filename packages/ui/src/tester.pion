@@ -198,6 +198,12 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   inputs_since.v = false
   inputs_taken.v = false
   secret_copies.v = 0
+  secret_next_seq.v = 0
+  secret_active_seq.v = 0
+  secret_active_expired.v = false
+  secret_in_flight.v = 0
+  secret_host_epoch.v += 1
+  clipboard_pending_tickets.clear()
   in_frame.v = false
   building.v = false
   messages_reset()

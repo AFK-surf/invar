@@ -180,4 +180,37 @@ assert.equal(state.lastClipboardText, "B", "Copy B remains intact on clipboard")
 if (prevClipboardItem === undefined) delete globalThis.ClipboardItem;
 else globalThis.ClipboardItem = prevClipboardItem;
 
+// Secret clipboard write & conditional clear (mb_web_clipboard_secret_then / mb_web_clipboard_secret_off).
+delete globalThis.__mbhost.clipboardSetThen;
+delete globalThis.__mbhost.clipboardSecretOff;
+const setSecret = (s, ms, id) => bridge.mb_web_clipboard_secret_then(...put(s), ms, id);
+assert.equal(typeof rt.imports.pion_rt.mb_web_clipboard_secret_then, "function", "secret_then import attached");
+assert.equal(typeof rt.imports.pion_rt.mb_web_clipboard_secret_off, "function", "secret_off import attached");
+let simClip = "prior";
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      writeText: (s) => { simClip = s; return Promise.resolve(); },
+      readText: () => Promise.resolve(simClip),
+    },
+  },
+  configurable: true,
+});
+state.lastClipboardText = "prior";
+setSecret("secret-phrase", 60000, 18);
+await settle();
+assert.deepEqual(done.at(-1), [18, 1], "secret write reports 1");
+assert.equal(simClip, "secret-phrase", "secret written to browser clipboard");
+assert.notEqual(state.lastClipboardText, "secret-phrase", "secret must not leak into state.lastClipboardText");
+bridge.mb_web_clipboard_secret_off();
+await settle();
+assert.equal(simClip, "", "secret_off clears matching secret from clipboard");
+// If user copied something else before secret_off fires, secret_off must NOT overwrite newer clipboard text.
+setSecret("secret-two", 60000, 19);
+await settle();
+simClip = "user-copied-later";
+bridge.mb_web_clipboard_secret_off();
+await settle();
+assert.equal(simClip, "user-copied-later", "secret_off preserves non-matching newer clipboard content");
+
 console.log("clipboard bridge: ok");

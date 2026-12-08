@@ -1944,16 +1944,25 @@ void mb_host_edit_can(int32_t can) { (void)can; }
 // app's still: gdk_clipboard_is_local)
 static int secret_on;
 
-// Words on the clipboard, and whether they were put there (@hostapi.clipboard_set_then): 0 with no window's clipboard
-// yet.
-int32_t mb_host_clipboard_set_result(moonbit_string_t s) {
+// Words on the clipboard, and whether GTK's clipboard claim succeeded (@hostapi.clipboard_set_then): 0 with no
+// window's clipboard yet or if gdk_clipboard_set_content refused the claim (prior content and secret_on preserved).
+static int32_t clipboard_set_text_checked(moonbit_string_t s, int set_secret, double clear_ms) {
   GdkClipboard *cb = ws && ws->area ? gtk_widget_get_clipboard(ws->area) : NULL;
   if (!cb) return 0;
   char *u = utf8(s);
-  gdk_clipboard_set_text(cb, u);
+  if (!u) return 0;
+  GdkContentProvider *prov = gdk_content_provider_new_typed(G_TYPE_STRING, u);
   g_free(u);
-  secret_on = 0;
+  if (!prov) return 0;
+  gboolean ok = gdk_clipboard_set_content(cb, prov);
+  g_object_unref(prov);
+  if (!ok) return 0;
+  secret_on = set_secret ? (clear_ms > 0) : 0;
   return 1;
+}
+
+int32_t mb_host_clipboard_set_result(moonbit_string_t s) {
+  return clipboard_set_text_checked(s, 0, 0.0);
 }
 
 void mb_host_clipboard_set(moonbit_string_t s) { (void)mb_host_clipboard_set_result(s); }
@@ -1971,11 +1980,9 @@ void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
 }
 
 // A secret on the clipboard (@hostapi.clipboard_set_secret / clipboard_set_secret_then): as any words here (no
-// sensitive mark); 1 put, 0 with no window's clipboard yet.
+// sensitive mark); 1 if claimed, 0 with no window's clipboard or if GTK refused the claim.
 int32_t mb_host_clipboard_secret_result(moonbit_string_t s, double clear_ms) {
-  if (!mb_host_clipboard_set_result(s)) return 0;
-  secret_on = clear_ms > 0;
-  return 1;
+  return clipboard_set_text_checked(s, 1, clear_ms);
 }
 
 void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {

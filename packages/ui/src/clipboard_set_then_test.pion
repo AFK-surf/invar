@@ -218,3 +218,90 @@ test "clipboard_secret_then: closed secondary window drops callback but still au
   debug_assert(cleared.length() == 1, "secret still auto-cleared even after asking window closed")
   t.dispose()
 }
+
+test "clipboard_secret_then: out-of-order settlement, in-flight guard, legacy refusal, set_view_app, and 30-day clear_ms" {
+  // 1. Out-of-order settlement: A(0ms), B(100ms), settle B then A -> B still clears at 100ms.
+  let t1 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("a"), look=view::words_plain)
+  })
+  let held1 : Array[(Bool) -> Unit] = []
+  let cleared1 : Array[Bool] = []
+  let h1 = hostapi::host()
+  h1.clipboard_set_secret_then = Some(fn(_s : String, _ms : Double, done : (Bool) -> Unit) { held1.push(done) })
+  h1.clipboard_secret_off = fn() { cleared1.push(true) }
+  clipboard_secret_then("A", clear_ms=0.0, fn(_) { () })
+  clipboard_secret_then("B", clear_ms=100.0, fn(_) { () })
+  (held1[1])(true)
+  (held1[0])(true)
+  t1.frame(ms=16.0)
+  t1.frame(ms=200.0)
+  debug_assert(cleared1.length() == 1, "stale A(0ms) settling after B(100ms) must not cancel B's auto-clear")
+  t1.dispose()
+
+  // 2. Expiring A(100ms) while B is in-flight: must not clear B early if B succeeds, must clear A if B fails.
+  let t2 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("b"), look=view::words_plain)
+  })
+  let held2 : Array[(Bool) -> Unit] = []
+  let cleared2 : Array[Bool] = []
+  let h2 = hostapi::host()
+  h2.clipboard_set_secret_then = Some(fn(_s : String, _ms : Double, done : (Bool) -> Unit) { held2.push(done) })
+  h2.clipboard_secret_off = fn() { cleared2.push(true) }
+  clipboard_secret_then("A", clear_ms=100.0, fn(_) { () })
+  (held2[0])(true)
+  t2.frame(ms=50.0)
+  clipboard_secret_then("B", clear_ms=500.0, fn(_) { () })
+  t2.frame(ms=100.0)
+  debug_assert(cleared2.length() == 0, "A's timer must not wipe in-flight B before B settles")
+  (held2[1])(false)
+  debug_assert(cleared2.length() == 1, "when B is refused after A's timer expired, A is cleared immediately")
+  t2.dispose()
+
+  // 3. Refused legacy clipboard_secret(B, 0) must not cancel confirmed A(100ms).
+  let t3 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("c"), look=view::words_plain)
+  })
+  clipboard_secret_then("A", clear_ms=100.0, fn(_) { () })
+  t3.frame(ms=16.0)
+  t3.clipboard_refuses(true)
+  clipboard_secret("B", clear_ms=0.0)
+  t3.frame(ms=200.0)
+  debug_assert(t3.clipboard() == "", "refused legacy clipboard_secret must not cancel prior A(100ms) clear")
+  t3.dispose()
+
+  // 4. set_view_app on same host: stale callback dropped, outside ticket released, auto-clear still fires.
+  let t4 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("v1"), look=view::words_plain)
+  })
+  let held4 : Array[(Bool) -> Unit] = []
+  let cleared4 : Array[Bool] = []
+  let told4 : Array[Bool] = []
+  let h4 = hostapi::host()
+  h4.clipboard_set_secret_then = Some(fn(_s : String, _ms : Double, done : (Bool) -> Unit) { held4.push(done) })
+  h4.clipboard_secret_off = fn() { cleared4.push(true) }
+  clipboard_secret_then("A", clear_ms=100.0, fn(ok : Bool) { told4.push(ok) })
+  // Also test a synchronously answered write whose before_frame hook is queued when set_view_app clears hooks.
+  clipboard_set_then("queued", fn(ok : Bool) { told4.push(ok) })
+  set_view_app(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("v2"), look=view::words_plain)
+  })
+  (held4[0])(true)
+  t4.frame(ms=16.0)
+  debug_assert(told4.length() == 0, "callbacks from replaced root view are not invoked")
+  debug_assert(t4.at_rest(), "outside ticket from cleared before_frame hook must be released by set_view_app")
+  t4.frame(ms=200.0)
+  debug_assert(cleared4.length() == 1, "secret written before set_view_app still auto-clears on same host")
+  t4.dispose()
+
+  // 5. 30-day clear_ms (> 2^31 - 1 ms) must not overflow 32-bit Int and clear early at day 25.
+  let t5 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("d"), look=view::words_plain)
+  })
+  clipboard_secret_then("long-lived", clear_ms=2_592_000_000.0, fn(_) { () })
+  t5.frame(ms=16.0)
+  t5.frame(ms=2_160_000_000.0)
+  debug_assert(t5.clipboard() == "long-lived", "30-day secret must still be present at day 25")
+  t5.frame(ms=432_001_000.0)
+  debug_assert(t5.clipboard() == "", "30-day secret must clear after day 30")
+  t5.dispose()
+}

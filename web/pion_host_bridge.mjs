@@ -99,6 +99,9 @@ export function a11yRoleSpec(role) {
 
 export function attachHostBridge(rt, perfHooks = {}) {
   const host = () => globalThis.__mbhost;
+  let secretCopied = null;
+  let secretWriteSeq = 0;
+  let secretSettledSeq = 0;
   const f64View = (ptr, count) => {
     const mem = rt.getMemory();
     const p = Number(ptr);
@@ -1521,6 +1524,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     mb_web_clipboard_set(sPtr, sLen) {
       const H = host();
       const s = rt.readUtf8(sPtr, sLen);
+      secretCopied = null;
       state.lastClipboardText = s;
       if (H && H.clipboardSet) H.clipboardSet(s);
     },
@@ -1545,10 +1549,72 @@ export function attachHostBridge(rt, perfHooks = {}) {
         p = Promise.resolve(false);
       }
       p.then((ok) => !!ok, () => false).then((ok) => {
-        if (ok) state.lastClipboardText = s;
+        if (ok) {
+          secretCopied = null;
+          state.lastClipboardText = s;
+        }
         const exp = rt.getExports();
-        if (exp && exp.web_clipboard_set_done) exp.web_clipboard_set_done(id | 0, ok ? 1 : 0);
+        if (id > 0 && exp && exp.web_clipboard_set_done) exp.web_clipboard_set_done(id | 0, ok ? 1 : 0);
       });
+    },
+    // A secret put on the clipboard (@hostapi.clipboard_set_secret_then): never cached in `state.lastClipboardText`,
+    // kept privately only for `mb_web_clipboard_secret_off` when `clearMs > 0`. Starts synchronously inside the user
+    // gesture like `mb_web_clipboard_set_then`.
+    mb_web_clipboard_secret_then(sPtr, sLen, clearMs, id) {
+      const H = host();
+      const s = rt.readUtf8(sPtr, sLen);
+      const seq = ++secretWriteSeq;
+      let p;
+      try {
+        if (H && H.clipboardSetThen) {
+          p = Promise.resolve(H.clipboardSetThen(s));
+        } else {
+          const nav = typeof navigator !== "undefined" ? navigator : null;
+          const w = nav && nav.clipboard && nav.clipboard.writeText ? nav.clipboard.writeText(s) : null;
+          p = w ? Promise.resolve(w).then(() => true) : Promise.resolve(false);
+        }
+      } catch (e) {
+        p = Promise.resolve(false);
+      }
+      p.then((ok) => !!ok, () => false).then((ok) => {
+        if (ok) {
+          if (state.lastClipboardText === s) state.lastClipboardText = "";
+          if (seq >= secretSettledSeq) {
+            secretSettledSeq = seq;
+            secretCopied = clearMs > 0 ? s : null;
+          }
+        }
+        const exp = rt.getExports();
+        if (id > 0 && exp && exp.web_clipboard_set_done) exp.web_clipboard_set_done(id | 0, ok ? 1 : 0);
+      });
+    },
+    // Clears the last timed secret copied via `mb_web_clipboard_secret_then` when the clipboard can be verified to
+    // still hold that exact secret (never blindly overwrites a newer non-matching clipboard value).
+    mb_web_clipboard_secret_off() {
+      const H = host();
+      const s = secretCopied;
+      secretCopied = null;
+      if (!s) return;
+      try {
+        if (H && H.clipboardSecretOff) {
+          H.clipboardSecretOff(s);
+          return;
+        }
+        const nav = typeof navigator !== "undefined" ? navigator : null;
+        const cl = nav && nav.clipboard ? nav.clipboard : null;
+        if (!cl || !cl.writeText || !cl.readText) return;
+        Promise.resolve(cl.readText()).then(
+          (now) => {
+            if (now === s) {
+              if (state.lastClipboardText === s) state.lastClipboardText = "";
+              return Promise.resolve(cl.writeText("")).catch(() => {});
+            }
+          },
+          () => {},
+        );
+      } catch (e) {
+        // best-effort clear
+      }
     },
     mb_web_clipboard_set_html_then(textPtr, textLen, htmlPtr, htmlLen, id) {
       const H = host();
@@ -1581,6 +1647,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
         p = Promise.resolve(false);
       }
       p.then((ok) => !!ok, () => false).then((ok) => {
+        if (ok) secretCopied = null;
         if (ok && hasText) state.lastClipboardText = text;
         if ((id | 0) !== 0) {
           const exp = rt.getExports();
