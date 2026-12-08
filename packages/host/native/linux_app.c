@@ -2645,6 +2645,13 @@ int32_t mb_host_thermal_throttled(void) {
 
 double mb_host_gpu_ms(void) { return -1; }
 
+int32_t mb_host_gpu_sample(double *out) {
+  out[0] = -1.0;
+  out[1] = 0.0;
+  out[2] = 2.0;
+  return 0;
+}
+
 // what the process keeps in memory (its resident pages)
 // The CPU's time the whole process has had, every thread's (@hostapi.cpu_ms: MBUI_PROBE's share of a CPU), in ms.
 double mb_host_cpu_ms(void) {

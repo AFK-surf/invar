@@ -472,7 +472,7 @@ test "gpu_congestion 09: idle probe backs off under amber/present-only load and 
   debug_assert(gpu_congested() && glass_solid(), "hidden scenario enters congestion")
   tc.set_gpu_ms(5.0)
   tc.app_state(false, false)
-  let _ = tc.frame_as_host()  // drain the hide state-change frame
+  let _ = tc.frame_as_host() // drain the hide state-change frame
   debug_assert(gpu_degrade_due(tc.fake.time) < 0.0, "gpu_degrade_due must return -1 while hidden")
   let mut drawn_hidden = 0
   for _ in 0..<3600 {
@@ -692,7 +692,7 @@ test "gpu_congestion 14: Windows stale healthy gpu_ms (>500ms), >=3 drop burst, 
   }
   debug_assert(gpu_congested() && glass_solid(), "Android 20ms + 1-frame drops must still trigger solid fallback")
 
-  // (d) macOS (platform == 0): 5ms gpu_ms with 1-frame drops MUST still trigger solid fallback (Windows-only exemption).
+  // (d) macOS (platform == 0): 5ms gpu_ms with 1-frame drops MUST still trigger solid fallback (Windows/Android exemption only).
   set_glass_solid(None)
   let tick_m = signals::signal(0)
   let tm = gc_glass_tree_on(tick_m, 0)
@@ -704,5 +704,93 @@ test "gpu_congestion 14: Windows stale healthy gpu_ms (>500ms), >=3 drop burst, 
     gc_step(tm, tick_m, 16.67)
   }
   debug_assert(gpu_congested() && glass_solid(), "macOS live gpu_ms + 1-frame drops must keep existing drop trigger")
+  set_glass_solid(None)
+}
+
+///|
+test "gpu_congestion 15: Android 120Hz healthy gpu_ms (<=16ms) + 1-2 drops and single transient stall stay liquid, while stale/severe drops still trigger" {
+  set_glass_solid(None)
+  let tick = signals::signal(0)
+  let t = gc_glass_tree_on(tick, 2)
+  t.draw()
+  let _ = gpu_frames_take()
+
+  // (a) Android 120Hz: GPU swap-inclusive times are healthy (6..15ms, live distinct samples) while two-thread
+  // FrameMail occasionally overwrites 1..2 pending frames -> must stay in liquid glass (zero false fallback).
+  let mut drops = 0
+  for i in 0..<10 {
+    t.set_gpu_ms(6.0 + (i % 5).to_double() * 2.1)
+    drops += if i % 3 == 0 { 2 } else { 1 }
+    t.set_frames_dropped(drops)
+    gc_step(t, tick, 8.33)
+    debug_assert(!gpu_congested() && !glass_solid(), "Android healthy <=16ms GPU with 1..2 FrameMail drops must stay liquid at frame \{i}")
+  }
+
+  // (b) Single transient stall (435ms + 20 overwritten frames attributed to the same swap) followed by a healthy 6ms
+  // frame with 0 drops must NOT trigger solid fallback and must clear bad streak cleanly.
+  t.set_gpu_ms(435.0)
+  drops += 20
+  t.set_frames_dropped(drops)
+  gc_step(t, tick, 8.33)
+  debug_assert(!gpu_congested() && !glass_solid(), "single combined 435ms + drop-burst frame must not trigger alone")
+  t.set_gpu_ms(6.2)
+  gc_step(t, tick, 8.33)
+  debug_assert(!gpu_congested() && gpu_bad_streak.v == 0, "healthy frame after single stall clears streak")
+
+  // (c) Android stale >500ms healthy gpu_ms + 1-frame drops MUST still trigger solid fallback.
+  t.set_gpu_ms(8.0)
+  gc_step(t, tick, 8.33)
+  t.fake.time += 600.0
+  for _ in 0..<4 {
+    drops += 1
+    t.set_frames_dropped(drops)
+    gc_step(t, tick, 8.33)
+  }
+  debug_assert(gpu_congested() && glass_solid(), "Android stale >500ms gpu_ms + drops must still trigger solid fallback")
+
+  // (d) Recover cleanly, then verify severe >=3 drop bursts across 2 distinct frames STILL trigger solid fallback.
+  t.fake.time += 10000.0
+  for i in 0..<3 {
+    t.set_gpu_ms(7.0 + i.to_double() * 0.2)
+    gc_step(t, tick, 8.33)
+  }
+  debug_assert(!gpu_congested(), "Android recovered cleanly")
+  t.set_gpu_ms(7.9)
+  drops += 3
+  t.set_frames_dropped(drops)
+  gc_step(t, tick, 8.33)
+  t.set_gpu_ms(8.1)
+  drops += 3
+  t.set_frames_dropped(drops)
+  gc_step(t, tick, 8.33)
+  debug_assert(gpu_congested() && glass_solid(), "Android severe >=3 drop bursts across 2 frames must still trigger solid fallback")
+
+  // (e) Android paced/CPU-only samples (flags = 3: paced=1, swap_measured=1) MUST NOT exempt 1-frame drops even when gpu_ms <= 16ms.
+  set_glass_solid(None)
+  let tick_p = signals::signal(0)
+  let tp = gc_glass_tree_on(tick_p, 2)
+  tp.draw()
+  let _ = gpu_frames_take()
+  tp.set_gpu_timing_flags(3)
+  for i in 0..<4 {
+    tp.set_gpu_ms(3.0 + (i % 3).to_double() * 0.4)
+    tp.set_frames_dropped(i + 1)
+    gc_step(tp, tick_p, 16.67)
+  }
+  debug_assert(gpu_congested() && glass_solid(), "Android paced/CPU-only <=16ms sample + 1-frame drops must still trigger solid fallback")
+
+  // (f) Android draw-only fallback samples (flags = 0: paced=0, swap_measured=0) MUST NOT exempt 1-frame drops either.
+  set_glass_solid(None)
+  let tick_d = signals::signal(0)
+  let td = gc_glass_tree_on(tick_d, 2)
+  td.draw()
+  let _ = gpu_frames_take()
+  td.set_gpu_timing_flags(0)
+  for i in 0..<4 {
+    td.set_gpu_ms(4.0 + (i % 3).to_double() * 0.4)
+    td.set_frames_dropped(i + 1)
+    gc_step(td, tick_d, 16.67)
+  }
+  debug_assert(gpu_congested() && glass_solid(), "Android draw-only fallback <=16ms sample + 1-frame drops must still trigger solid fallback")
   set_glass_solid(None)
 }

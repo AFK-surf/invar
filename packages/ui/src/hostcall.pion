@@ -55,6 +55,7 @@ pub struct FakeHost {
   priv mut increase_contrast : Bool
   priv mut thermal_throttled : Bool
   priv mut gpu_ms : Double
+  priv mut gpu_timing_flags : Int
   priv mut frames_dropped : Int
   priv mut reduce_motion : Bool
   priv mut display_hz : Double
@@ -735,6 +736,13 @@ fn h_gpu_ms() -> Double {
   } else {
     -1.0
   }
+}
+
+///|
+fn h_gpu_sample() -> (Double, Int, Int) {
+  let (raw_gms, dropped, flags) = hostapi::gpu_sample()
+  let gms = if gpu_ms_valid(raw_gms) { raw_gms } else { -1.0 }
+  (gms, dropped, flags)
 }
 
 ///|

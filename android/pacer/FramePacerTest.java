@@ -2489,6 +2489,65 @@ public final class FramePacerTest {
                         + "/" + wallNow + ", tokens=" + tk1.dispatchToken + "->" + tk2.dispatchToken);
     }
 
+    /** 33. Early paced exit (ACTION_DOWN / typing / recheckRate) and stale LTPO periods keep paced timing for swap sleep stripping. */
+    static void pacedExitAndStaleLtpoTimingCase() {
+        Phone ph = new Phone(120, 3, true, 200_000);
+        ph.ltpo = true;
+        // Enter 20 Hz paced mode.
+        ph.pacer.applyRate(false, false, false, 20f, false);
+        boolean enteredPaced = ph.pacer.isPacedActive() && !ph.pacer.consumePacedExit();
+
+        // Touch down calls sayRate(true) BEFORE frameOnApp(): pacedActive flips false, but consumePacedExit() is true once.
+        ph.pacer.sayRate(true);
+        boolean touchExit = !ph.pacer.isPacedActive()
+                && ph.pacer.consumePacedExit()
+                && !ph.pacer.consumePacedExit();
+
+        // Re-enter paced mode, then exit via typingChanged(): consumePacedExit() is true once.
+        ph.pacer.applyRate(false, false, false, 20f, false);
+        ph.typing = true;
+        ph.pacer.typingChanged();
+        boolean typingExit = !ph.pacer.isPacedActive()
+                && ph.pacer.consumePacedExit()
+                && !ph.pacer.consumePacedExit();
+        ph.typing = false;
+
+        // Re-enter paced mode, then exit via recheckRate() on settling: consumePacedExit() is true once.
+        ph.pacer.applyRate(false, false, false, 20f, false);
+        ph.glSettling = true;
+        ph.pacer.recheckRate();
+        boolean recheckExit = !ph.pacer.isPacedActive()
+                && ph.pacer.consumePacedExit()
+                && !ph.pacer.consumePacedExit();
+        ph.glSettling = false;
+
+        // Exiting a non-paced high-rate vote (120 -> 0) must NOT set pacedExitPending.
+        ph.pacer.sayRate(true);
+        ph.pacer.sayRate(false);
+        boolean nonPacedNoFlag = !ph.pacer.consumePacedExit();
+
+        // surfaceReset() clears any pending paced exit flag.
+        ph.pacer.applyRate(false, false, false, 20f, false);
+        ph.pacer.sayRate(true);
+        ph.pacer.surfaceReset();
+        boolean resetClears = !ph.pacer.consumePacedExit();
+
+        // isPacedTiming: true for explicit paced or stale LTPO (50ms / 33ms on 120Hz), false for interactive 60/90/120Hz.
+        boolean timingMatrix = FramePacer.isPacedTiming(true, 8_333_333L, 120f)
+                && FramePacer.isPacedTiming(false, 50_000_000L, 120f)
+                && FramePacer.isPacedTiming(false, 33_333_333L, 120f)
+                && !FramePacer.isPacedTiming(false, 16_666_667L, 120f)
+                && !FramePacer.isPacedTiming(false, 8_333_333L, 120f)
+                && !FramePacer.isPacedTiming(false, 16_666_667L, 60f)
+                && FramePacer.isPacedTiming(false, 50_000_000L, 60f);
+
+        check("paced exit and stale LTPO period preserve paced GL timing without masking interactive 60/120Hz swaps",
+                enteredPaced && touchExit && typingExit && recheckExit && nonPacedNoFlag && resetClears && timingMatrix,
+                "entered=" + enteredPaced + ", touch=" + touchExit + ", typing=" + typingExit
+                        + ", recheck=" + recheckExit + ", nonPaced=" + nonPacedNoFlag
+                        + ", reset=" + resetClears + ", matrix=" + timingMatrix);
+    }
+
     public static void main(String[] args) throws IOException {
         motionCase("a motion of 1 ms CPU and 1 ms GPU a frame shows a new frame at every refresh", 1, 1, true);
         motionCase("a motion of 0.5 ms CPU and 7 ms GPU a frame (the GPU under a refresh) shows a new frame at every refresh", 0.5, 7, true);
@@ -2539,6 +2598,7 @@ public final class FramePacerTest {
         askReadsNanoTimeInsideLockAndRejectsStaleOrNegativeAheadCase();
         dispatchTokenMonotonicAndBackwardVsyncFailOpenCase();
         wantImmediateFramePreservesFrameNowWallClockDedupCase();
+        pacedExitAndStaleLtpoTimingCase();
         if (args.length > 0) {
             replay(args[0], 1);
             replay(args[0], 7);

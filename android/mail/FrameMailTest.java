@@ -427,6 +427,36 @@ public final class FrameMailTest {
                 "resumed awaitFresh woke on handOver: elapsed=" + elapsed2[0] + "ms");
     }
 
+    /**
+     * Frames overwritten during eglSwapBuffers() are drained by finishSwap() and attributed to the stalled swap
+     * rather than spilling onto the next healthy frame.
+     */
+    static void swapPhaseDropsAttributedToSameFrame() {
+        List<String> log = new ArrayList<>();
+        Native n = new Native(log);
+        FrameMail<String> m = new FrameMail<>(n);
+        m.contextTold(m.contextMade());
+
+        // Frame 1 handed over and taken by GL thread (drawOnGl drains pre-swap drops -> 0).
+        check(frame(m, n, 10, "f1"), "frame 1 handed over");
+        FrameMail.Taken<String> t1 = m.take();
+        check(t1.took && m.takeDropped() == 0, "frame 1 starts with 0 pre-swap drops");
+
+        // While Frame 1 blocks in eglSwapBuffers(), app thread hands over 5 frames (4 overwrites).
+        for (int i = 2; i <= 6; i++) {
+            check(frame(m, n, i * 10L, "f" + i), "swap-phase frame " + i + " handed over");
+        }
+        // finishSwap() drains swap-phase overwrites into Frame 1's single glDrawn() report.
+        int frame1Dropped = m.takeDropped();
+        check(frame1Dropped == 4, "all 4 swap-phase overwrites attributed to Frame 1: " + frame1Dropped);
+
+        // Next healthy frame (Frame 6) draws cleanly with 0 spilled drops.
+        FrameMail.Taken<String> t6 = m.take();
+        check(t6.took && t6.shows == 60L, "newest pending frame 6 taken next");
+        int frame6Dropped = m.takeDropped();
+        check(frame6Dropped == 0, "next healthy frame sees 0 spilled drops: " + frame6Dropped);
+    }
+
     public static void main(String[] args) {
         newestDrawn();
         droppedCounted();
@@ -436,6 +466,7 @@ public final class FrameMailTest {
         pacedOwnership();
         glyphsAlone();
         cancelAwaitFresh();
+        swapPhaseDropsAttributedToSameFrame();
         if (failed > 0) {
             System.err.println("FrameMailTest: " + failed + " failed");
             System.exit(1);
