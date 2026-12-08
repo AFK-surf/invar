@@ -342,6 +342,32 @@ int main(void) {
       CHECK(st.commit_for_view(pv2, 0, {pv1}, apply_ok, cerr) && applied.size() == 1 && applied[0] == L"sid=v1");
       CHECK(!st.has_uncommitted(true, "acct") && !st.has_pending(true, "acct"));
 
+      // 2b. Queued bad item MUST NOT block a valid replacement of the same key via skip_keys;
+      //     unrelated failed items remain queued while superseded bad key is consumed on success.
+      MbWinCookie bad_pref{L"pref", L"bad_val", L"example.invalid", L"/", false, false, 0.0, 2};
+      MbWinCookie good_pref{L"pref", L"good_val", L"example.invalid", L"/", false, false, 0.0, 2};
+      MbWinCookie other_fail{L"other", L"fail_val", L"example.invalid", L"/", false, false, 0.0, 2};
+      st.record_set(true, "acct", false, {other_fail, bad_pref});
+      std::set<std::wstring> incoming{mb_win_cookie_slot_key(L"example.invalid", L"/", L"pref")};
+      auto apply_selective = [&applied](const MbWinCookie &c, std::string &e) {
+        if (c.value == L"bad_val" || c.value == L"fail_val") {
+          e = "rejected";
+          return false;
+        }
+        applied.push_back(c.name + L"=" + c.value);
+        e.clear();
+        return true;
+      };
+      applied.clear();
+      // Step 1: unrelated `other_fail` fails (stays queued), `bad_pref` skipped (not blocking replacement).
+      CHECK(!st.commit_into(true, "acct", false, apply_selective, cerr, &incoming));
+      // Step 2: valid `good_pref` succeeds and consumes `bad_pref`, while `other_fail` remains queued.
+      CHECK(apply_selective(good_pref, cerr));
+      st.record_set(true, "acct", true, {good_pref});
+      CHECK(st.has_uncommitted(true, "acct") && st.uncommitted["p:acct"].size() == 1 &&
+            st.uncommitted["p:acct"][0].name == L"other");
+      st.drop_partition("acct");
+
       // 3. Persistent live set drops superseded key from uncommitted/pending.
       st.record_set(true, "acct", false, {c1});
       st.record_set(true, "acct", true, {c2});

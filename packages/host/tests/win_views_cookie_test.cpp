@@ -270,6 +270,7 @@ class FakeCookieManager : public ICoreWebView2CookieManager {
   bool drop_on_add = false;
   std::wstring drop_value_on_add;
   bool fail_on_add = false;
+  std::wstring fail_value_on_add;
   bool corrupt_secure_on_add = false;
   bool force_persistent_on_add = false;
   bool fail_get_secure_on_read = false;
@@ -315,6 +316,7 @@ class FakeCookieManager : public ICoreWebView2CookieManager {
     if (fail_on_add) return E_FAIL;
     if (drop_on_add) return S_OK;  // Simulates silent drop!
     FakeCookie *fc = static_cast<FakeCookie *>(cookie);
+    if (!fail_value_on_add.empty() && fc->value == fail_value_on_add) return E_FAIL;
     if (!drop_value_on_add.empty() && fc->value == drop_value_on_add) return S_OK;
     if (corrupt_secure_on_add) fc->secure = FALSE;
     if (force_persistent_on_add) {
@@ -520,6 +522,32 @@ static void test_com_double_invariants(void) {
     CHECK(g_posted_system.size() == 1 && g_posted_system[0].find("\"written\":1") != std::string::npos &&
           g_posted_system[0].find("\"failed\":1") != std::string::npos);
     CHECK(unrelated->get_value_calls == 0);
+  }
+
+  // 1f. Legacy sync batch with a failing middle item MUST try 3/3 (committing 1st and 3rd while keeping
+  //     2nd fail-closed), AND a queued broken item MUST NOT block a valid same-key replacement.
+  {
+    ComPtr<FakeCookieManager> cm;
+    cm.Attach(new FakeCookieManager());
+    cm->fail_value_on_add = L"BAD";
+    MbWinCookie k1{L"k1", L"OK1", L"example.invalid", L"/", true, true, 0.0, 2};
+    MbWinCookie k2{L"k2", L"BAD", L"example.invalid", L"/", true, true, 0.0, 2};
+    MbWinCookie k3{L"k3", L"OK3", L"example.invalid", L"/", true, true, 0.0, 2};
+    MbWinCookie k2_good{L"k2", L"GOOD", L"example.invalid", L"/", true, true, 0.0, 2};
+
+    // Exercise real production win_cookie_apply_legacy_sync_live(): tries 3/3, commits k1 & k3,
+    // keeps k2 fail-closed, records only succeeded items, and returns false.
+    CHECK(!win_cookie_apply_legacy_sync_live(false, "sync-mix", cm.Get(), {k1, k2, k3}));
+    CHECK(cm->jar.size() == 2 && cm->jar[0]->name == L"k1" && cm->jar[1]->name == L"k3");
+    CHECK(win_cookie_store.pending["e:sync-mix"].size() == 2);
+
+    // Queued broken item k2="BAD" replaced by valid k2="GOOD": MUST succeed & consume queued k2="BAD".
+    win_cookie_store.record_set(true, "sync-repl", false, {k2});
+    CHECK(win_cookie_store.has_uncommitted(true, "sync-repl"));
+    CHECK(win_cookie_apply_legacy_sync_live(true, "sync-repl", cm.Get(), {k2_good}));
+    CHECK(!win_cookie_store.has_uncommitted(true, "sync-repl") && !win_cookie_store.has_pending(true, "sync-repl"));
+    win_cookie_store.drop_partition("sync-mix");
+    win_cookie_store.drop_partition("sync-repl");
   }
 
   // 2b. Silent update drop (old value stays with identical attributes) + session/deletion mismatch all fail closed.

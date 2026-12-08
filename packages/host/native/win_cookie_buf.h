@@ -259,7 +259,8 @@ struct MbWinCookieStore {
   //   with any remaining failed items.
   template <typename ApplyFn>
   bool commit_into(bool persistent, const std::string &partition, bool is_new_ephemeral_profile,
-                   ApplyFn &&apply_fn, std::string &err_out) {
+                   ApplyFn &&apply_fn, std::string &err_out,
+                   const std::set<std::wstring> *skip_keys = nullptr) {
     std::string key = key_of(persistent, partition);
     std::vector<MbWinCookie> to_apply;
     auto uit = uncommitted.find(key);
@@ -293,8 +294,13 @@ struct MbWinCookieStore {
 
     std::set<std::wstring> succeeded_keys;
     std::vector<MbWinCookie> failed_items;
+    std::vector<MbWinCookie> skipped_items;
     std::string first_err;
     for (const auto &c : to_apply) {
+      if (skip_keys && skip_keys->count(mb_win_cookie_slot_key(c.domain, c.path, c.name))) {
+        skipped_items.push_back(c);
+        continue;
+      }
       std::string cerr;
       if (apply_fn(c, cerr)) {
         succeeded_keys.insert(mb_win_cookie_slot_key(c.domain, c.path, c.name));
@@ -328,12 +334,14 @@ struct MbWinCookieStore {
       if (rem.empty()) uncommitted.erase(key);
       else uncommitted[key] = std::move(rem);
     } else {
-      if (failed_items.empty()) {
+      std::vector<MbWinCookie> rem = std::move(skipped_items);
+      rem.insert(rem.end(), failed_items.begin(), failed_items.end());
+      if (rem.empty()) {
         uncommitted.erase(key);
         if (persistent) pending.erase(key);
       } else {
-        uncommitted[key] = failed_items;
-        if (persistent) pending[key] = failed_items;
+        uncommitted[key] = rem;
+        if (persistent) pending[key] = rem;
       }
     }
 

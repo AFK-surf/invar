@@ -2423,10 +2423,12 @@ static bool apply_one_cookie_to_cm(ICoreWebView2CookieManager *cm, const MbWinCo
 
 static bool win_cookie_commit_pending_to_cm(bool persistent, const std::string &partition,
                                             bool is_new_ephemeral_profile, ICoreWebView2CookieManager *cm,
-                                            std::string &err_out) {
+                                            std::string &err_out,
+                                            const std::set<std::wstring> *skip_keys = NULL) {
   return win_cookie_store.commit_into(
       persistent, partition, is_new_ephemeral_profile,
-      [cm](const MbWinCookie &c, std::string &cerr) { return apply_one_cookie_to_cm(cm, c, cerr); }, err_out);
+      [cm](const MbWinCookie &c, std::string &cerr) { return apply_one_cookie_to_cm(cm, c, cerr); }, err_out,
+      skip_keys);
 }
 
 // Flushes buffered cookies before initial Navigate using the same unified commit_into() pipeline as
@@ -2465,6 +2467,28 @@ static void flush_pending_cookies(View *v) {
           ferr)) {
     vlog("view %d: %s", v->vid, ferr.c_str());
   }
+}
+
+static bool win_cookie_apply_legacy_sync_live(bool eff_persistent, const std::string &partition,
+                                              ICoreWebView2CookieManager *cm, const std::vector<MbWinCookie> &parsed) {
+  if (!cm) return false;
+  std::set<std::wstring> incoming_keys;
+  for (const auto &c : parsed) incoming_keys.insert(mb_win_cookie_slot_key(c.domain, c.path, c.name));
+  std::string ferr;
+  bool ok = win_cookie_commit_pending_to_cm(eff_persistent, partition, false, cm, ferr,
+                                            incoming_keys.empty() ? NULL : &incoming_keys);
+  std::vector<MbWinCookie> succeeded;
+  succeeded.reserve(parsed.size());
+  for (const auto &c : parsed) {
+    std::string err;
+    if (apply_one_cookie_to_cm(cm, c, err)) {
+      succeeded.push_back(c);
+    } else {
+      ok = false;
+    }
+  }
+  win_cookie_store.record_set(eff_persistent, partition, true, succeeded);
+  return ok;
 }
 
 extern "C" int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t persistent, moonbit_string_t json_s) {
@@ -2557,19 +2581,16 @@ extern "C" int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t 
   ICoreWebView2 *live_web = win_cookie_find_live_web(partition, eff_persistent, cur_gen);
   if (live_web) {
     // All views (and any hidden ephemeral anchor) of the same (partition, persistent, gen) share one
-    // WebView2 profile/CookieManager. Commit any previously uncommitted legacy items first, then apply.
+    // WebView2 profile/CookieManager. Retry unrelated uncommitted items first (so a broken queued key
+    // cannot block a valid replacement of the same key), then apply every item in `parsed` fail-closed
+    // without short-circuiting siblings, and record ONLY items that succeeded.
     ComPtr<ICoreWebView2_2> w2;
     ComPtr<ICoreWebView2CookieManager> cm;
     if (FAILED(live_web->QueryInterface(IID_PPV_ARGS(&w2))) || !w2 || FAILED(w2->get_CookieManager(&cm)) || !cm)
       return 0;
-    std::string ferr;
-    if (!win_cookie_commit_pending_to_cm(eff_persistent, partition, false, cm.Get(), ferr)) return 0;
-    for (const auto &c : parsed) {
-      std::string err;
-      if (!apply_one_cookie_to_cm(cm.Get(), c, err)) return 0;
-    }
+    return win_cookie_apply_legacy_sync_live(eff_persistent, partition, cm.Get(), parsed) ? 1 : 0;
   }
-  win_cookie_store.record_set(eff_persistent, partition, live_web != NULL, parsed);
+  win_cookie_store.record_set(eff_persistent, partition, false, parsed);
   return 1;
 }
 
