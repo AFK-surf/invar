@@ -7303,7 +7303,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
     }
     // (a handle of the focused field of the tree's under it (Android's), before what is under it: that field's)
     // (a handle of the focused field of the tree's under it (Android's), before what is under it: that field's)
-    (0, _) if button != 2 && tree_field_handle_down(x, y, at) => true
+    (0, _) if button != 2 && (tree_field_handle_down(x, y, at) || doc_surface_handle_down(x, y, at)) => true
     // (a handle of words a finger picked with the pointer, the tree's or an old view's, over everything: the old frame's,
     // which moves that end, finger_select.pion)
     // (a handle of words a finger picked with the pointer, the tree's or an old view's, over everything: the old frame's,

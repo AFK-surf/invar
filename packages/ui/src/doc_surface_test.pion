@@ -1214,3 +1214,312 @@ test "doc_surface_model_changed_drops_the_remembered_column" {
   debug_assert((x_after - x_new).abs() < 16.0, "Down went from the caret's new column: \{x_new} -> \{x_after}")
   t.dispose()
 }
+
+test "doc_surface_phase2_android_and_ios_handles_cross_block_drag_crossover_loupe_and_menu" {
+  // Exercise both Android (feel=2, bottom teardrops) and iOS (feel=1, top/bottom knobs):
+  // - Long-press selects word, shows dual handles, activates `finger_reads()` loupe during word-drag,
+  //   clears loupe on release, and publishes `field_menu_now()` (`selected=true`).
+  // - Grabbing end handle drags across text block -> atom -> text block with live `finger_reads()` loupe
+  //   and `Haptic::TextHandleMove`, dismissing menu during drag and restoring it on release.
+  // - Grabbing start handle and dragging past end performs smooth crossover without collapsing to empty.
+  for feel in [2, 1] {
+    let h = TestDocHarness::new([
+      ("b0", "Alpha beta gamma"),
+      ("atom1", "\u{FFFC}"),
+      ("b2", "Delta epsilon zeta"),
+    ])
+    let ds = DocSurface::new(h.make_model())
+    let t = Tester::tree(
+      fn(root : view::View) -> Unit {
+        root.padding((16.0, 24.0, 16.0, 16.0))
+        field_menu_bar(root) |> ignore
+        root.box(fn(doc : view::View) -> Unit {
+          doc_surface(doc, ds) |> ignore
+          doc.width(Some(320.0)).gap(10.0)
+          doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+          doc.box(fn(a : view::View) -> Unit {
+            a.width(Some(320.0)).height(Some(24.0))
+            doc_atom(a, ds, "atom1") |> ignore
+          })
+          doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b2", fn() { h.text_of("b2") }) |> ignore })
+        })
+      },
+      w=360.0,
+      h=320.0,
+      pointing=Pointing::Finger,
+    )
+    feel_as(feel)
+    t.draw()
+
+    let (x0, y0, _, h0) = collections::opt_unwrap(ds.block_rect("b0"))
+    let (x2, y2, _, h2) = collections::opt_unwrap(ds.block_rect("b2"))
+
+    // 1. Long-press on "Alpha" in b0 -> selects word, shows handles, activates finger_reads() loupe.
+    let lp_x = x0 + 18.0
+    let lp_y = y0 + h0 / 2.0
+    on_pointer(0, lp_x, lp_y, 0)
+    for _ in 0..<35 {
+      t.frame(ms=16.0)
+    }
+    let s1 = collections::opt_unwrap(h.sel.untracked())
+    debug_assert(!s1.is_collapsed() && s1.anchor.block == "b0" && s1.focus.block == "b0", "feel=\{feel}: long-press selected word")
+    debug_assert(ds.touch_sel_handles, "feel=\{feel}: touch_sel_handles enabled")
+    debug_assert(finger_reads() is Some(_), "feel=\{feel}: finger_reads() active during long-press word drag")
+    on_pointer(2, lp_x, lp_y, 0)
+    t.draw()
+    debug_assert(finger_reads() is Option::None, "feel=\{feel}: finger_reads() cleared after release")
+    debug_assert(ds.sel_a_frame == t.ctx().frame_no && ds.sel_b_frame == t.ctx().frame_no, "feel=\{feel}: both start and end handles painted")
+    let fm1 = collections::opt_unwrap(field_menu_now())
+    debug_assert(fm1.selected && (fm1.can & hostapi::text_menu_copy) != 0, "feel=\{feel}: field_menu_now() published with Copy")
+
+    // 2. Grab end handle and drag down into b2 across atom1.
+    let (eh_x, eh_y) = if feel == 1 {
+      (ds.sel_bx, ds.sel_by + 5.0)
+    } else {
+      (ds.sel_bx + handle_r, ds.sel_by + handle_r)
+    }
+    let haptics_before = t.fake.dev.haptics.length()
+    on_pointer(0, eh_x, eh_y, 0)
+    t.draw()
+    debug_assert(ds.handle_drag == 3, "feel=\{feel}: grabbed end handle (3), got \{ds.handle_drag}")
+    debug_assert(field_menu_now() is Option::None, "feel=\{feel}: menu dismissed while dragging handle")
+    debug_assert(finger_reads() is Some(_), "feel=\{feel}: loupe active while dragging end handle")
+
+    let drag_end_x = x2 + 65.0
+    let drag_end_y = y2 + h2 / 2.0 + ds.handle_dy
+    on_pointer(1, drag_end_x, drag_end_y, 0)
+    t.draw()
+    let s2 = collections::opt_unwrap(h.sel.untracked())
+    debug_assert(s2.anchor.block == "b0" && s2.focus.block == "b2" && s2.focus.offset > 0, "feel=\{feel}: end handle crossed atom into b2, got \{s2.anchor.block}:\{s2.anchor.offset}..\{s2.focus.block}:\{s2.focus.offset}")
+    debug_assert(finger_reads() is Some(_), "feel=\{feel}: loupe tracks moved end handle")
+    let mut saw_handle_haptic = false
+    for idx in haptics_before..<t.fake.dev.haptics.length() {
+      if t.fake.dev.haptics[idx] == Haptic::TextHandleMove {
+        saw_handle_haptic = true
+      }
+    }
+    debug_assert(saw_handle_haptic, "feel=\{feel}: Haptic::TextHandleMove emitted on handle step")
+    on_pointer(2, drag_end_x, drag_end_y, 0)
+    t.draw()
+    debug_assert(finger_reads() is Option::None, "feel=\{feel}: loupe cleared on handle release")
+    debug_assert(field_menu_now() is Some(_), "feel=\{feel}: menu reopened on handle release")
+    debug_assert(ds.sel_a_frame == t.ctx().frame_no && ds.sel_b_frame == t.ctx().frame_no, "feel=\{feel}: cross-block handles both painted")
+
+    // 3. Grab start handle (on b0) and drag past end handle (into b2 tail) -> smooth crossover, never collapses.
+    let (sh_x, sh_y) = if feel == 1 {
+      (ds.sel_ax, ds.sel_ay - ds.sel_a_lh - 5.0)
+    } else {
+      (ds.sel_ax - handle_r, ds.sel_ay + handle_r)
+    }
+    on_pointer(0, sh_x, sh_y, 0)
+    t.draw()
+    debug_assert(ds.handle_drag == 2, "feel=\{feel}: grabbed start handle (2), got \{ds.handle_drag}")
+    // First drag right onto the fixed end -> must NOT collapse to empty!
+    let onto_fixed_y = if feel == 1 { y2 + ds.handle_dy } else { y2 + h2 + ds.handle_dy }
+    on_pointer(1, drag_end_x, onto_fixed_y, 0)
+    t.draw()
+    let s_non_empty = collections::opt_unwrap(h.sel.untracked())
+    debug_assert(!s_non_empty.is_collapsed(), "feel=\{feel}: dragging handle onto fixed end never collapses selection")
+    // Now drag past fixed end to the right end of b2 -> smooth crossover!
+    on_pointer(1, x2 + 260.0, onto_fixed_y, 0)
+    t.draw()
+    let s3 = collections::opt_unwrap(h.sel.untracked())
+    debug_assert(!s3.is_collapsed() && s3.anchor.block == "b2" && s3.focus.block == "b2" && s3.focus.offset > s3.anchor.offset, "feel=\{feel}: start handle crossed past end cleanly: \{s3.anchor.block}:\{s3.anchor.offset}..\{s3.focus.block}:\{s3.focus.offset}")
+    on_pointer(2, x2 + 260.0, onto_fixed_y, 0)
+    t.draw()
+
+    // 4. field_menu_dismiss() hides menu cleanly.
+    field_menu_dismiss()
+    t.draw()
+    debug_assert(field_menu_now() is Option::None, "feel=\{feel}: field_menu_dismiss() cleared menu")
+    feel_as(-1)
+    t.dispose()
+  }
+}
+
+test "doc_surface_phase2_android_caret_handle_drag_and_typing_hides_handles" {
+  let h = TestDocHarness::new([
+    ("b0", "First line here"),
+    ("b1", "Second line here"),
+  ])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((16.0, 20.0, 16.0, 16.0))
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.width(Some(320.0)).gap(10.0)
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b1", fn() { h.text_of("b1") }) |> ignore })
+      })
+    },
+    w=360.0,
+    h=240.0,
+    pointing=Pointing::Finger,
+  )
+  feel_as(2)
+  t.draw()
+
+  let (x0, y0, _, h0) = collections::opt_unwrap(ds.block_rect("b0"))
+  let (x1, y1, _, h1) = collections::opt_unwrap(ds.block_rect("b1"))
+  // Tap b0 -> places collapsed caret and shows Android caret teardrop handle.
+  on_pointer(0, x0 + 25.0, y0 + h0 / 2.0, 0)
+  on_pointer(2, x0 + 25.0, y0 + h0 / 2.0, 0)
+  t.draw()
+  debug_assert(ds.touch_caret_handle && ds.caret_h_frame == t.ctx().frame_no, "tap showed Android caret handle")
+
+  // Grab caret handle and drag down into b1.
+  let ch_x = ds.caret_hx
+  let ch_y = ds.caret_hy + handle_r
+  on_pointer(0, ch_x, ch_y, 0)
+  t.draw()
+  debug_assert(ds.handle_drag == 1, "grabbed caret handle (1)")
+  debug_assert(finger_reads() is Some(_), "loupe active while dragging caret handle")
+  on_pointer(1, x1 + 48.0, y1 + h1 + ds.handle_dy, 0)
+  t.draw()
+  let moved = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(moved.is_collapsed() && moved.focus.block == "b1" && moved.focus.offset > 0, "caret handle dragged into b1: \{moved.focus.block}:\{moved.focus.offset}")
+  on_pointer(2, x1 + 48.0, y1 + h1 + ds.handle_dy, 0)
+  t.draw()
+  debug_assert(finger_reads() is Option::None, "loupe cleared on caret handle release")
+
+  // Typing immediately hides the touch caret handle.
+  on_text(0, "!", 0, 0)
+  t.draw()
+  debug_assert(!ds.touch_caret_handle, "typing hid caret handle")
+  feel_as(-1)
+  t.dispose()
+}
+
+test "doc_surface_phase2_long_press_inside_selection_and_on_whitespace" {
+  let h = TestDocHarness::new([
+    ("b0", "Hello   world"),
+    ("b1", "Second paragraph"),
+  ])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((16.0, 20.0, 16.0, 16.0))
+      field_menu_bar(root) |> ignore
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.width(Some(320.0)).gap(10.0)
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b1", fn() { h.text_of("b1") }) |> ignore })
+      })
+    },
+    w=360.0,
+    h=240.0,
+    pointing=Pointing::Finger,
+  )
+  feel_as(1)
+  t.draw()
+  ds.focus()
+  // 1. Pre-existing cross-block selection: long-press inside it must KEEP the selection and open menu.
+  let wide = DocSelection::range(DocPos::new("b0", 0), DocPos::new("b1", 6))
+  h.sel.set(Some(wide))
+  t.draw()
+  let (x0, y0, _, h0) = collections::opt_unwrap(ds.block_rect("b0"))
+  on_pointer(0, x0 + 20.0, y0 + h0 / 2.0, 0)
+  for _ in 0..<35 {
+    t.frame(ms=16.0)
+  }
+  let after_lp = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(after_lp == wide, "long-press inside existing selection preserved it, got \{after_lp.anchor.block}:\{after_lp.anchor.offset}..\{after_lp.focus.block}:\{after_lp.focus.offset}")
+  debug_assert(ds.touch_sel_handles && !ds.touch_word_drag, "long-press inside selection kept handles without word-drag")
+  debug_assert(field_menu_now() is Some(_), "long-press inside selection opened edit menu")
+  on_pointer(2, x0 + 20.0, y0 + h0 / 2.0, 0)
+  t.draw()
+
+  // 2. Long-press on whitespace ("   " between "Hello" and "world"): must NOT select bare space; places caret + menu.
+  h.sel.set(Some(DocSelection::caret("b1", 0)))
+  ds.touch_menu = false
+  t.draw()
+  // Find exact screen X of space at offset 6 in "Hello   world".
+  let blk0 = collections::opt_unwrap(ds.mounted_blocks.get("b0"))
+  let tl0 = doc_block_ensure_tl(blk0, 320.0)
+  let (sx_sp, _) = tl0.caret(6)
+  let (sx_sp_end, _) = tl0.caret(7)
+  let sp_x = x0 + (sx_sp + sx_sp_end) / 2.0
+  on_pointer(0, sp_x, y0 + h0 / 2.0, 0)
+  for _ in 0..<35 {
+    t.frame(ms=16.0)
+  }
+  let ws_sel = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(ws_sel.is_collapsed() && ws_sel.focus.block == "b0", "long-press on whitespace placed collapsed caret (no bare-space selection), got \{ws_sel.anchor.offset}..\{ws_sel.focus.offset}")
+  debug_assert(!ds.touch_sel_handles, "long-press on whitespace did not enable selection handles")
+  let fm_ws = collections::opt_unwrap(field_menu_now())
+  debug_assert(!fm_ws.selected && (fm_ws.can & hostapi::text_menu_paste) != 0, "long-press on whitespace offered Paste menu")
+  on_pointer(2, sp_x, y0 + h0 / 2.0, 0)
+  t.draw()
+  feel_as(-1)
+  t.dispose()
+}
+
+test "doc_surface_phase2_offscreen_clipped_handle_not_hittable_while_visible_end_drags" {
+  let pairs : Array[(String, String)] = []
+  for i in 0..<12 {
+    pairs.push(("k\{i}", "Line \{i} scrollable text content here"))
+  }
+  let h = TestDocHarness::new(pairs)
+  let ds = DocSurface::new(h.make_model())
+  let sc_ctl = view::Scroll::new()
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.scrolls(sc_ctl, fn(sc : view::View) -> Unit {
+        sc.padding((10.0, 10.0, 10.0, 10.0))
+        sc.box(fn(doc : view::View) -> Unit {
+          doc_surface(doc, ds) |> ignore
+          doc.width(Some(300.0)).gap(8.0)
+          for p in pairs {
+            let kk = p.0
+            doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, kk, fn() { h.text_of(kk) }) |> ignore })
+          }
+        })
+      })
+    },
+    w=340.0,
+    h=160.0,
+    pointing=Pointing::Finger,
+  )
+  feel_as(2)
+  t.draw()
+  ds.focus()
+  // Finger-scroll down so k0 is clipped above viewport while a middle block stays visible.
+  t.drag(150.0, 145.0, 150.0, 15.0, steps=10)
+  for _ in 0..<25 {
+    t.frame(ms=50.0)
+  }
+  let scrolled_at = sc_ctl.at(collections::opt_unwrap(view_app.v))
+  debug_assert(scrolled_at > 60.0, "finger drag scrolled viewport: \{scrolled_at}")
+  let mut vis_k = ""
+  for p in pairs {
+    if p.0 == "k0" { continue }
+    match ds.block_rect(p.0) {
+      Some((_, by, _, bh)) if by >= 12.0 && by + bh <= 145.0 => {
+        vis_k = p.0
+        break
+      }
+      _ => ()
+    }
+  }
+  debug_assert(vis_k != "", "found visible block below clipped k0")
+  h.sel.set(Some(DocSelection::range(DocPos::new("k0", 2), DocPos::new(vis_k, 10))))
+  ds.touch_sel_handles = true
+  t.draw()
+  debug_assert(ds.sel_a_frame != t.ctx().frame_no, "clipped-off start handle (k0) must NOT be painted or hittable")
+  debug_assert(ds.sel_b_frame == t.ctx().frame_no, "visible end handle (\{vis_k}) must still be painted")
+  // Grab visible end handle and drag right within vis_k.
+  on_pointer(0, ds.sel_bx + handle_r, ds.sel_by + handle_r, 0)
+  t.draw()
+  debug_assert(ds.handle_drag == 3, "visible end handle grabbed even while start handle is offscreen")
+  on_pointer(1, ds.sel_bx + 50.0, ds.sel_by + handle_r, 0)
+  t.draw()
+  let moved = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(moved.anchor == DocPos::new("k0", 2) && moved.focus.block == vis_k && moved.focus.offset > 10, "end handle extended selection while start remained anchored at offscreen k0:2")
+  on_pointer(2, ds.sel_bx + 50.0, ds.sel_by + handle_r, 0)
+  t.draw()
+  debug_assert(finger_reads() is Option::None, "loupe cleared cleanly on release")
+  feel_as(-1)
+  t.dispose()
+}
