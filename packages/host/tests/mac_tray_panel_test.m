@@ -964,6 +964,99 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
   fake_app_active = saved_fake_active;
 }
 
+static void test_desktop_dock_and_permissions(void) {
+  int saved_embed = embed_mode;
+  int saved_pending = dock_visible_pending;
+  BOOL saved_started = host_run_started;
+  NSApplicationActivationPolicy saved_policy = NSApp.activationPolicy;
+
+  // 1a. Before mb_host_run() starts (host_run_started == NO), set_dock_visible only records pending
+  //     and MUST NOT mutate an embedding host's NSApp.activationPolicy.
+  embed_mode = 0;
+  host_run_started = NO;
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+  mb_host_set_dock_visible(0);
+  CHECK(dock_visible_pending == 0);
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular);
+
+  // 1b. Once host_run_started == YES, Dock visibility toggles Regular <-> Accessory; no-op in embed_mode.
+  host_run_started = YES;
+  mb_host_set_dock_visible(0);
+  CHECK(dock_visible_pending == 0);
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyAccessory);
+  mb_host_set_dock_visible(1);
+  CHECK(dock_visible_pending == 1);
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular);
+
+  embed_mode = 1;
+  mb_host_set_dock_visible(0);
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular);
+  embed_mode = saved_embed;
+  host_run_started = saved_started;
+  [NSApp setActivationPolicy:saved_policy];
+  dock_visible_pending = saved_pending;
+
+  // 2. Permission status queries for all 5 kinds return valid wire codes (0..4) without blocking the main thread;
+  //    Automation query for com.apple.Safari MUST return immediately (< 50 ms) via async background cache.
+  moonbit_string_t empty = mb_string_from_ns(@"");
+  for (int32_t k = 0; k <= 4; k++) {
+    int32_t st = mb_host_permission_status(k, empty);
+    CHECK(st >= 0 && st <= 4);
+  }
+  double t0 = mb_now_ms();
+  int32_t autoSt = mb_host_permission_status(4, mb_string_from_ns(@"com.apple.Safari"));
+  double elapsedMs = mb_now_ms() - t0;
+  CHECK(autoSt >= 0 && autoSt <= 4);
+  CHECK(elapsedMs < 50.0);
+  CHECK(mb_host_permission_status(-1, empty) == 0);
+  CHECK(mb_host_permission_status(5, empty) == 0);
+  CHECK(mb_host_permission_status(4, mb_string_from_ns(@"bad\nbundle")) == 0);
+
+  // 2b. ScreenRecording & Accessibility distinguish NotDetermined (1) vs Denied (2) via NSUserDefaults when ungranted.
+  NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+  id savedSR = [ud objectForKey:@"invar.perm_asked.screen_recording"];
+  id savedAX = [ud objectForKey:@"invar.perm_asked.accessibility"];
+  [ud removeObjectForKey:@"invar.perm_asked.screen_recording"];
+  if (!CGPreflightScreenCaptureAccess()) {
+    CHECK(mb_host_permission_status(2, empty) == 1);
+    [ud setBool:YES forKey:@"invar.perm_asked.screen_recording"];
+    CHECK(mb_host_permission_status(2, empty) == 2);
+  }
+  [ud removeObjectForKey:@"invar.perm_asked.accessibility"];
+  if (!AXIsProcessTrusted()) {
+    CHECK(mb_host_permission_status(3, empty) == 1);
+    [ud setBool:YES forKey:@"invar.perm_asked.accessibility"];
+    CHECK(mb_host_permission_status(3, empty) == 2);
+  }
+  if (savedSR) [ud setObject:savedSR forKey:@"invar.perm_asked.screen_recording"];
+  else [ud removeObjectForKey:@"invar.perm_asked.screen_recording"];
+  if (savedAX) [ud setObject:savedAX forKey:@"invar.perm_asked.accessibility"];
+  else [ud removeObjectForKey:@"invar.perm_asked.accessibility"];
+
+  // 3. Under MBUI_SCRIPT=1, permission_status deterministically returns 0 (Unsupported), while
+  //    permission_open_settings and permission_request return 1 for 0..4 and 0 for invalid kinds/targets
+  //    without launching System Settings or popping modal OS consent dialogs.
+  const char *saved_script_env = getenv("MBUI_SCRIPT");
+  char *saved_script_copy = saved_script_env ? strdup(saved_script_env) : NULL;
+  setenv("MBUI_SCRIPT", "1", 1);
+  for (int32_t k = 0; k <= 4; k++) {
+    CHECK(mb_host_permission_status(k, empty) == 0);
+    CHECK(mb_host_permission_open_settings(k) == 1);
+    CHECK(mb_host_permission_request(k, empty) == 1);
+  }
+  CHECK(mb_host_permission_open_settings(-1) == 0);
+  CHECK(mb_host_permission_open_settings(5) == 0);
+  CHECK(mb_host_permission_request(-1, empty) == 0);
+  CHECK(mb_host_permission_request(5, empty) == 0);
+  CHECK(mb_host_permission_request(4, mb_string_from_ns(@"bad\nbundle")) == 0);
+  if (saved_script_copy) {
+    setenv("MBUI_SCRIPT", saved_script_copy, 1);
+    free(saved_script_copy);
+  } else {
+    unsetenv("MBUI_SCRIPT");
+  }
+}
+
 static void test_fallback_display_link(MBView *v0) {
   __weak MBFallbackLinkProbe *weakProbe = nil;
   @autoreleasepool {
@@ -1931,6 +2024,7 @@ int main(void) {
       test_away_frame(v0, s0);
       test_panel_a11y_isolation(v0, s0);
       test_desktop_overlay_primitives(v0, s0);
+      test_desktop_dock_and_permissions();
       test_fallback_display_link(v0);
       test_mac_latency_type_and_looked_at(v0);
     }

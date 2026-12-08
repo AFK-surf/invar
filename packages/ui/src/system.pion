@@ -47,6 +47,16 @@ fn system_took(json : String) -> Unit {
       _ => ()
     }
   }
+  if json.contains("\"permission_changed\"") {
+    match (match codec::parse_json(json) { Ok(v) => Some(v), Err(_) => None }) {
+      Some(.Object(m)) =>
+        match m.get("permission_changed") {
+          Some(.Number(_, _)) | Some(.True) => permission_rev.set(permission_rev.untracked() + 1)
+          _ => ()
+        }
+      _ => ()
+    }
+  }
   for said in hostapi::system_said(json) {
     match said {
       hostapi::SystemSaid::Bars(top, bottom, left, right) => {

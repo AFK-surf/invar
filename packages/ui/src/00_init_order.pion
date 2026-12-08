@@ -72,6 +72,8 @@ let app_front_said : signals::Signal[Bool] = signals::signal(true, same=fn(a, b)
 
 let app_on_said : signals::Signal[Bool] = signals::signal(true, same=fn(a, b) { a == b })
 
+let permission_rev : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+
 let app_change : signals::Ref[Option[(Bool, Bool) -> Unit]] = signals::ref_new(None)
 
 pub let bench_app : Int = 3

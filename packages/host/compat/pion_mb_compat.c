@@ -391,6 +391,8 @@ extern moonbit_string_t mb_host_view_site_state(int32_t id);
 extern void mb_host_view_site_load(int32_t id, moonbit_string_t path);
 extern void mb_host_view_tell(int32_t id, int32_t what, moonbit_string_t text);
 extern void mb_host_browser_drop_partition(moonbit_string_t partition);
+extern int32_t mb_host_permission_status(int32_t kind, moonbit_string_t target);
+extern int32_t mb_host_permission_request(int32_t kind, moonbit_string_t target);
 extern int32_t mb_host_pdf_open(moonbit_bytes_t data);
 extern moonbit_string_t mb_host_view_text(int32_t id, int32_t what);
 extern moonbit_bytes_t mb_host_view_still(int32_t id);
@@ -1364,6 +1366,20 @@ void pion_host_browser_drop_partition(const char *partition, int64_t len) {
   moonbit_string_t mp = pion_mb_str_from_utf8(partition, len);
   mb_host_browser_drop_partition(mp);
   moonbit_decref(mp);
+}
+
+int32_t pion_host_permission_status(int32_t kind, const char *target, int64_t len) {
+  moonbit_string_t mt = pion_mb_str_from_utf8(target, len);
+  int32_t r = mb_host_permission_status(kind, mt);
+  moonbit_decref(mt);
+  return r;
+}
+
+int32_t pion_host_permission_request(int32_t kind, const char *target, int64_t len) {
+  moonbit_string_t mt = pion_mb_str_from_utf8(target, len);
+  int32_t r = mb_host_permission_request(kind, mt);
+  moonbit_decref(mt);
+  return r;
 }
 
 int32_t pion_host_pdf_open(const uint8_t *data, int64_t len) {

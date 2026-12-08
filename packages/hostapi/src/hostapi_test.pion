@@ -901,3 +901,62 @@ test "window overlay hooks: WindowLevel, screen_work_area sanitization, window_s
   debug_assert(calls.length() == 5 && calls[4] == (5, 2), "restored level hook works")
   set_host_ext(prev)
 }
+
+test "desktop system hooks: set_dock_visible, SystemPermission/PermissionStatus, save/restore" {
+  let prev = host_ext()
+  set_host_ext(HostExt::noop())
+  debug_assert(SystemPermission::Microphone.to_int() == 0, "Microphone == 0")
+  debug_assert(SystemPermission::Camera.to_int() == 1, "Camera == 1")
+  debug_assert(SystemPermission::ScreenRecording.to_int() == 2, "ScreenRecording == 2")
+  debug_assert(SystemPermission::Accessibility.to_int() == 3, "Accessibility == 3")
+  debug_assert(SystemPermission::Automation.to_int() == 4, "Automation == 4")
+  debug_assert(PermissionStatus::from_int(0) == PermissionStatus::Unsupported, "0 -> Unsupported")
+  debug_assert(PermissionStatus::from_int(1) == PermissionStatus::NotDetermined, "1 -> NotDetermined")
+  debug_assert(PermissionStatus::from_int(2) == PermissionStatus::Denied, "2 -> Denied")
+  debug_assert(PermissionStatus::from_int(3) == PermissionStatus::Restricted, "3 -> Restricted")
+  debug_assert(PermissionStatus::from_int(4) == PermissionStatus::Granted, "4 -> Granted")
+  debug_assert(PermissionStatus::from_int(99) == PermissionStatus::Unsupported, "unknown -> Unsupported")
+  debug_assert(permission_status(SystemPermission::Microphone) == PermissionStatus::Unsupported, "noop status")
+  debug_assert(!permission_request(SystemPermission::Accessibility), "noop request")
+  debug_assert(!permission_open_settings(SystemPermission::ScreenRecording), "noop settings")
+
+  let dock_calls : Array[Bool] = []
+  let req_calls : Array[(Int, String)] = []
+  let set_calls : Array[Int] = []
+  set_desktop_system_hooks(
+    fn(v : Bool) -> Unit { dock_calls.push(v) },
+    fn(k : Int, target : String) -> Int {
+      if k == 4 && target == "com.apple.Finder" { 4 } else if k == 0 { 1 } else if k == 3 { 2 } else { 3 }
+    },
+    fn(k : Int, target : String) -> Bool {
+      req_calls.push((k, target))
+      true
+    },
+    fn(k : Int) -> Bool {
+      set_calls.push(k)
+      true
+    },
+  )
+  set_dock_visible(false)
+  set_dock_visible(true)
+  debug_assert(dock_calls.length() == 2 && !dock_calls[0] && dock_calls[1], "dock calls forwarded")
+  debug_assert(permission_status(SystemPermission::Microphone) == PermissionStatus::NotDetermined, "mic status")
+  debug_assert(permission_status(SystemPermission::Accessibility) == PermissionStatus::Denied, "ax status")
+  debug_assert(permission_status_for(SystemPermission::Automation, "com.apple.Finder") == PermissionStatus::Granted, "auto target status")
+  debug_assert(permission_request(SystemPermission::ScreenRecording), "screen request")
+  debug_assert(permission_request_for(SystemPermission::Automation, "com.apple.Safari"), "auto request target")
+  debug_assert(permission_open_settings(SystemPermission::Camera), "camera settings")
+  debug_assert(req_calls.length() == 2 && req_calls[0] == (2, "") && req_calls[1] == (4, "com.apple.Safari"), "req log")
+  debug_assert(set_calls.length() == 1 && set_calls[0] == 1, "settings log")
+
+  save_desktop_system_hooks()
+  set_host_ext(HostExt::noop())
+  debug_assert(permission_status(SystemPermission::Microphone) == PermissionStatus::Unsupported, "reset clears status")
+  set_dock_visible(false)
+  debug_assert(dock_calls.length() == 2, "reset clears dock hook")
+  restore_desktop_system_hooks()
+  debug_assert(permission_status(SystemPermission::Microphone) == PermissionStatus::NotDetermined, "restore works")
+  set_dock_visible(false)
+  debug_assert(dock_calls.length() == 3, "restored dock hook works")
+  set_host_ext(prev)
+}

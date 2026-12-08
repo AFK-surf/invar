@@ -3251,6 +3251,28 @@ int32_t mb_host_open_url(moonbit_string_t s) {
   return ok;
 }
 
+void mb_host_set_dock_visible(int32_t visible) { (void)visible; }
+
+int32_t mb_host_permission_status(int32_t kind, moonbit_string_t target) {
+  (void)kind;
+  (void)target;
+  return 0;
+}
+
+int32_t mb_host_permission_open_settings(int32_t kind) {
+  const WCHAR *u = NULL;
+  if (kind == 0) u = L"ms-settings:privacy-microphone";
+  else if (kind == 1) u = L"ms-settings:privacy-webcam";
+  else return 0;
+  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 1;
+  return mb_win_launch_url(u);
+}
+
+int32_t mb_host_permission_request(int32_t kind, moonbit_string_t target) {
+  (void)target;
+  return mb_host_permission_open_settings(kind);
+}
+
 // The word around an offset (@hostapi.word_at): none from the host here yet (the app's own rule, words.pion).
 double mb_host_word_at(moonbit_string_t text, int32_t off) {
   (void)text; (void)off;

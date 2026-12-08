@@ -3,6 +3,8 @@
 // through NSTextInputClient. The window's content is a plain view holding
 // the native views' (apple_views.m) and, over them, the canvas's.
 #import <Cocoa/Cocoa.h>
+#import <AVFoundation/AVFoundation.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import <UserNotifications/UserNotifications.h>
 #import <Network/Network.h>
 #import <GameController/GameController.h>
@@ -36,6 +38,8 @@
 __asm__(".linker_option \"-framework\", \"Network\"");
 // (game controllers, mb_host_gamepads: GameController's, asked of the linker the same way)
 __asm__(".linker_option \"-framework\", \"GameController\"");
+__asm__(".linker_option \"-framework\", \"AVFoundation\"");
+__asm__(".linker_option \"-framework\", \"ApplicationServices\"");
 
 mb_callbacks mb_cb;
 
@@ -2250,6 +2254,11 @@ int32_t mb_host_set_window_backdrop(int32_t kind) {
 static BOOL window_held, window_shown, window_to_show;
 static int window_center_pending = 0;
 static int window_hidden = 0;
+static int dock_visible_pending = -1;
+static BOOL host_run_started = NO;
+static NSMutableDictionary<NSString *, NSNumber *> *mac_auto_perm_cache;
+static NSMutableDictionary<NSString *, NSNumber *> *mac_auto_perm_ts;
+static NSMutableSet<NSString *> *mac_auto_perm_inflight;
 typedef int32_t (*mb_window_close_fn)(void);
 static mb_window_close_fn window_close_cb = NULL;
 static int dark_pending = -1;
@@ -4189,8 +4198,11 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     mac_install_key_up_monitor();
     // (a run measuring input to the screen, mac_latency.h: out of the way of whoever works here, its window shown
     // without the app made active, and its wakes as the app in front's: App Nap would put them off by milliseconds)
-    BOOL accessory = [[NSBundle.mainBundle objectForInfoDictionaryKey:@"LSUIElement"] boolValue];
+    BOOL accessory = dock_visible_pending >= 0
+                         ? (dock_visible_pending == 0)
+                         : [[NSBundle.mainBundle objectForInfoDictionaryKey:@"LSUIElement"] boolValue];
     [NSApp setActivationPolicy:(latency_run() || accessory) ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
+    host_run_started = YES;
     if (latency_run())
       [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical
                                                    reason:@"measuring input latency"];
@@ -4377,6 +4389,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                                [name isEqualToString:NSApplicationDidBecomeActiveNotification])
                                                         mb_views_set_app_hidden(0);
                                                       if ([name isEqualToString:NSApplicationDidBecomeActiveNotification]) {
+                                                        if (mac_auto_perm_ts) [mac_auto_perm_ts removeAllObjects];
                                                         clear_stale_sleep_if_active(nil);
                                                         if (system_powering_off && (mb_now_ms() - system_powering_off_at) >= 5000.0) {
                                                           system_powering_off = NO;
@@ -4812,9 +4825,8 @@ void mb_host_hold_words(moonbit_string_t channel, moonbit_string_t title, moonbi
   [NSWorkspace.sharedWorkspace openURL:(u) configuration:[NSWorkspaceOpenConfiguration configuration]               \
                      completionHandler:(cb)]
 #endif
-int32_t mb_host_open_url(moonbit_string_t s) {
-  NSString *u = mb_ns_from_string(s);
-  NSURL *url = [NSURL URLWithString:u];
+static int32_t mac_open_url_ns(NSString *u) {
+  NSURL *url = u ? [NSURL URLWithString:u] : nil;
   // (its scheme and host alone on the log: its path, query and fragment may carry a code or a token)
   char said[320];
   mb_url_said(u.UTF8String, said, sizeof said);
@@ -4837,6 +4849,235 @@ int32_t mb_host_open_url(moonbit_string_t s) {
     return 1;
   }
   return [NSWorkspace.sharedWorkspace openURL:url] ? 1 : 0;
+}
+
+int32_t mb_host_open_url(moonbit_string_t s) {
+  return mac_open_url_ns(mb_ns_from_string(s));
+}
+
+void mb_host_set_dock_visible(int32_t visible) {
+  if (embed_mode || latency_run()) return;
+  dock_visible_pending = visible ? 1 : 0;
+  // Never mutate an embedding host's NSApp before mb_host_run() claims standalone app ownership.
+  if (!host_run_started || !NSApp) return;
+  NSApplicationActivationPolicy want =
+      visible ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
+  if (NSApp.activationPolicy == want) return;
+  BOOL wasActive = MB_APP_IS_ACTIVE();
+  NSWindow *prevKey = NSApp.keyWindow;
+  [NSApp setActivationPolicy:want];
+  if (wasActive) {
+    [NSApp activateIgnoringOtherApps:YES];
+    if (prevKey && prevKey.isVisible && !prevKey.isMiniaturized) {
+      [prevKey makeKeyAndOrderFront:nil];
+    }
+  }
+}
+
+static NSString *mac_permission_settings_url(int32_t kind) {
+  switch (kind) {
+    case 0: return @"x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
+    case 1: return @"x-apple.systempreferences:com.apple.preference.security?Privacy_Camera";
+    case 2: return @"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+    case 3: return @"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+    case 4: return @"x-apple.systempreferences:com.apple.preference.security?Privacy_Automation";
+    default: return nil;
+  }
+}
+
+static int32_t mac_av_status_code(AVAuthorizationStatus st) {
+  switch (st) {
+    case AVAuthorizationStatusNotDetermined: return 1;
+    case AVAuthorizationStatusDenied: return 2;
+    case AVAuthorizationStatusRestricted: return 3;
+    case AVAuthorizationStatusAuthorized: return 4;
+    default: return 0;
+  }
+}
+
+static int32_t mac_ae_status_code(OSStatus err) {
+  if (err == noErr) return 4;
+  if (err == errAEEventWouldRequireUserConsent) return 1;
+  if (err == errAEEventNotPermitted) return 2;
+  return 0;
+}
+
+static void mac_perm_notify_changed(int32_t kind) {
+  char buf[64];
+  int n = snprintf(buf, sizeof buf, "{\"permission_changed\":%d}", kind);
+  if (n > 0 && (size_t)n < sizeof buf) mb_post("system", buf, (size_t)n, NULL, 0);
+  mb_host_request_frame();
+}
+
+static NSString *mac_automation_target_bundle(moonbit_string_t target) {
+  NSString *b = target ? mb_ns_from_string(target) : @"";
+  if (!b.length) return @"com.apple.systemevents";
+  for (NSUInteger i = 0; i < b.length; i++) {
+    unichar c = [b characterAtIndex:i];
+    if (c < 0x20 || c == 0x7f) return nil;
+  }
+  return b;
+}
+
+static NSString *mac_perm_asked_key(int32_t kind) {
+  if (kind == 2) return @"invar.perm_asked.screen_recording";
+  if (kind == 3) return @"invar.perm_asked.accessibility";
+  return nil;
+}
+
+static void mac_auto_perm_refresh_async(NSString *bundle) {
+  if (!mac_auto_perm_cache) mac_auto_perm_cache = [NSMutableDictionary new];
+  if (!mac_auto_perm_ts) mac_auto_perm_ts = [NSMutableDictionary new];
+  if (!mac_auto_perm_inflight) mac_auto_perm_inflight = [NSMutableSet new];
+  if ([mac_auto_perm_inflight containsObject:bundle]) return;
+  [mac_auto_perm_inflight addObject:bundle];
+  NSString *bundleCopy = [bundle copy];
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    int32_t code = 0;
+    const char *utf8 = bundleCopy.UTF8String;
+    if (utf8 && *utf8) {
+      AEAddressDesc desc = {typeNull, NULL};
+      if (AECreateDesc(typeApplicationBundleID, utf8, (Size)strlen(utf8), &desc) == noErr) {
+        OSStatus err = AEDeterminePermissionToAutomateTarget(&desc, typeWildCard, typeWildCard, false);
+        AEDisposeDesc(&desc);
+        code = mac_ae_status_code(err);
+      }
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [mac_auto_perm_inflight removeObject:bundleCopy];
+      NSNumber *prev = mac_auto_perm_cache[bundleCopy];
+      mac_auto_perm_cache[bundleCopy] = @(code);
+      mac_auto_perm_ts[bundleCopy] = @(mb_now_ms());
+      if (!prev || prev.intValue != code) mac_perm_notify_changed(4);
+    });
+  });
+}
+
+int32_t mb_host_permission_open_settings(int32_t kind) {
+  NSString *u = mac_permission_settings_url(kind);
+  return u ? mac_open_url_ns(u) : 0;
+}
+
+int32_t mb_host_permission_status(int32_t kind, moonbit_string_t target) {
+  if (kind < 0 || kind > 4) return 0;
+  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
+  switch (kind) {
+    case 0:
+      return mac_av_status_code([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]);
+    case 1:
+      return mac_av_status_code([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo]);
+    case 2:
+      if (CGPreflightScreenCaptureAccess()) return 4;
+      return [NSUserDefaults.standardUserDefaults boolForKey:mac_perm_asked_key(2)] ? 2 : 1;
+    case 3:
+      if (AXIsProcessTrusted()) return 4;
+      return [NSUserDefaults.standardUserDefaults boolForKey:mac_perm_asked_key(3)] ? 2 : 1;
+    case 4: {
+      NSString *bundle = mac_automation_target_bundle(target);
+      if (!bundle) return 0;
+      NSNumber *cached = mac_auto_perm_cache[bundle];
+      NSNumber *ts = mac_auto_perm_ts[bundle];
+      double now = mb_now_ms();
+      if (!cached || !ts || (now - ts.doubleValue) >= 2000.0) {
+        mac_auto_perm_refresh_async(bundle);
+      }
+      return cached ? cached.intValue : 0;
+    }
+    default:
+      return 0;
+  }
+}
+
+int32_t mb_host_permission_request(int32_t kind, moonbit_string_t target) {
+  if (kind < 0 || kind > 4) return 0;
+  if (kind == 4 && !mac_automation_target_bundle(target)) return 0;
+  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 1;
+  switch (kind) {
+    case 0:
+    case 1: {
+      AVMediaType media = (kind == 0) ? AVMediaTypeAudio : AVMediaTypeVideo;
+      AVAuthorizationStatus st = [AVCaptureDevice authorizationStatusForMediaType:media];
+      if (st == AVAuthorizationStatusAuthorized) return 1;
+      NSString *usageKey = (kind == 0) ? @"NSMicrophoneUsageDescription" : @"NSCameraUsageDescription";
+      id descVal = [NSBundle.mainBundle objectForInfoDictionaryKey:usageKey];
+      BOOL hasUsage = [descVal isKindOfClass:NSString.class] && ((NSString *)descVal).length > 0;
+      if (st == AVAuthorizationStatusNotDetermined && hasUsage) {
+        [AVCaptureDevice requestAccessForMediaType:media
+                                 completionHandler:^(BOOL granted) {
+                                   (void)granted;
+                                   dispatch_async(dispatch_get_main_queue(), ^{
+                                     mac_perm_notify_changed(kind);
+                                   });
+                                 }];
+        return 1;
+      }
+      return mb_host_permission_open_settings(kind);
+    }
+    case 2: {
+      if (CGPreflightScreenCaptureAccess()) return 1;
+      NSString *k = mac_perm_asked_key(2);
+      if ([NSUserDefaults.standardUserDefaults boolForKey:k]) {
+        return mb_host_permission_open_settings(2);
+      }
+      [NSUserDefaults.standardUserDefaults setBool:YES forKey:k];
+      (void)CGRequestScreenCaptureAccess();
+      mac_perm_notify_changed(2);
+      return 1;
+    }
+    case 3: {
+      if (AXIsProcessTrusted()) return 1;
+      NSString *k = mac_perm_asked_key(3);
+      if ([NSUserDefaults.standardUserDefaults boolForKey:k]) {
+        return mb_host_permission_open_settings(3);
+      }
+      [NSUserDefaults.standardUserDefaults setBool:YES forKey:k];
+      NSDictionary *opts = @{(__bridge id)kAXTrustedCheckOptionPrompt : @YES};
+      (void)AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+      mac_perm_notify_changed(3);
+      return 1;
+    }
+    case 4: {
+      NSString *bundle = mac_automation_target_bundle(target);
+      if (!bundle) return 0;
+      id descVal = [NSBundle.mainBundle objectForInfoDictionaryKey:@"NSAppleEventsUsageDescription"];
+      BOOL hasUsage = [descVal isKindOfClass:NSString.class] && ((NSString *)descVal).length > 0;
+      if (!hasUsage) return mb_host_permission_open_settings(4);
+      NSString *bundleCopy = [bundle copy];
+      dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        int32_t code = 0;
+        BOOL openSettings = YES;
+        const char *utf8 = bundleCopy.UTF8String;
+        if (utf8 && *utf8) {
+          AEAddressDesc desc = {typeNull, NULL};
+          if (AECreateDesc(typeApplicationBundleID, utf8, (Size)strlen(utf8), &desc) == noErr) {
+            OSStatus pre = AEDeterminePermissionToAutomateTarget(&desc, typeWildCard, typeWildCard, false);
+            if (pre == noErr) {
+              code = 4;
+              openSettings = NO;
+            } else if (pre == errAEEventWouldRequireUserConsent) {
+              OSStatus res = AEDeterminePermissionToAutomateTarget(&desc, typeWildCard, typeWildCard, true);
+              code = mac_ae_status_code(res);
+              openSettings = NO;
+            } else {
+              code = mac_ae_status_code(pre);
+            }
+            AEDisposeDesc(&desc);
+          }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (!mac_auto_perm_cache) mac_auto_perm_cache = [NSMutableDictionary new];
+          if (!mac_auto_perm_ts) mac_auto_perm_ts = [NSMutableDictionary new];
+          mac_auto_perm_cache[bundleCopy] = @(code);
+          mac_auto_perm_ts[bundleCopy] = @(mb_now_ms());
+          mac_perm_notify_changed(4);
+          if (openSettings) (void)mb_host_permission_open_settings(4);
+        });
+      });
+      return 1;
+    }
+    default:
+      return 0;
+  }
 }
 
 // The ground under MBUI_SAFE's bands: the dark page's or the light one's (MBUI_GROUND, as the Android host takes them

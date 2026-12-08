@@ -294,3 +294,41 @@ test "desktop overlay primitives: ui::screen_work_area and ui::window_set_level 
   debug_assert(screen_work_area(ow) == (0.0, 0.0, 0.0, 0.0), "closed secondary window returns zero work area")
   t.dispose()
 }
+
+test "desktop dock visibility and system permissions through Tester" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.words(view::Live::By(fn() {
+      let st = permission_status(hostapi::SystemPermission::Microphone)
+      let label = match st {
+        hostapi::PermissionStatus::Granted => "granted"
+        hostapi::PermissionStatus::Denied => "denied"
+        _ => "other"
+      }
+      "perm:\{label}:\{permission_revision()}"
+    }))
+  })
+  set_dock_visible(false)
+  set_dock_visible(true)
+  debug_assert(t.fake.lifecycle_log.contains("dock_visible:0"), "dock hide logged")
+  debug_assert(t.fake.lifecycle_log.contains("dock_visible:1"), "dock show logged")
+  debug_assert(t.find("perm:other:0") is Some(_), "initial reactive permission status rendered")
+  debug_assert(permission_status(hostapi::SystemPermission::Microphone) == hostapi::PermissionStatus::Unsupported, "fake status unsupported")
+  debug_assert(permission_status_for(hostapi::SystemPermission::Automation, "com.apple.systemevents") == hostapi::PermissionStatus::Unsupported, "fake automation status")
+  debug_assert(permission_request(hostapi::SystemPermission::Accessibility), "fake request returns true")
+  debug_assert(permission_request_for(hostapi::SystemPermission::Automation, "com.apple.Finder"), "fake automation request returns true")
+  debug_assert(permission_open_settings(hostapi::SystemPermission::ScreenRecording), "fake open settings returns true")
+  debug_assert(t.fake.lifecycle_log.contains("permission_request:3:"), "ax request logged")
+  debug_assert(t.fake.lifecycle_log.contains("permission_request:4:com.apple.Finder"), "automation request logged")
+  debug_assert(t.fake.lifecycle_log.contains("permission_settings:2"), "screen settings logged")
+  // Reactive invalidation on host permission_changed message and on app refocus.
+  t.post(hostapi::system_channel, "{\"permission_changed\":0}")
+  t.draw()
+  debug_assert(t.find("perm:other:1") is Some(_), "permission_changed bumps reactive permission_revision")
+  t.set_window_state(0, true, false)
+  t.draw()
+  debug_assert(t.find("perm:other:1") is Some(_), "losing focus does not spuriously bump revision")
+  t.set_window_state(0, true, true)
+  t.draw()
+  debug_assert(t.find("perm:other:2") is Some(_), "regaining focus bumps reactive permission_revision")
+  t.dispose()
+}

@@ -3155,12 +3155,16 @@ pub fn Ctx::focus_editor(self : Ctx, key : String) -> Unit {
 ///|
 /// The app's state is `s` from now on (1 shown, 2 in front, 4 going on not shown), its signals set with it.
 fn app_state_is(s : Int) -> Unit {
+  let prev = app_state.v
   app_state.v = s
   // (one change: what reads two of them told once)
   signals::start_batch()
   app_shown_said.set((s & 1) != 0)
   app_front_said.set((s & 2) != 0)
   app_on_said.set((s & (1 | 4)) != 0)
+  if (s & 2) != 0 && (prev & 2) == 0 {
+    permission_rev.set(permission_rev.untracked() + 1)
+  }
   signals::end_batch()
 }
 
