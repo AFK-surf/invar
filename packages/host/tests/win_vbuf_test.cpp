@@ -845,6 +845,101 @@ static void test_donor_survives_glass_free(void) {
   printf("win_vbuf: donor capture survives glass_free ok\n");
 }
 
+// Flip-model triple buffering: verify descriptors, real mb_render_init(), ResizeBuffers(0, ...) preservation,
+// win_device_rebuild() preservation, MaxFrameLatency == 1 invariant, and MBUI_NO_DCOMP=1 FLIP_DISCARD path.
+static void test_win_triple_buffer_headroom(void) {
+  CHECK(MB_WIN_FLIP_BUFFER_COUNT == 3);
+
+  DXGI_SWAP_CHAIN_DESC1 cd = win_composed_chain_desc(320, 240);
+  CHECK(cd.Width == 320 && cd.Height == 240);
+  CHECK(cd.BufferCount == MB_WIN_FLIP_BUFFER_COUNT);
+  CHECK(cd.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL);
+  CHECK(cd.AlphaMode == DXGI_ALPHA_MODE_PREMULTIPLIED);
+  DXGI_SWAP_CHAIN_DESC1 cd_zero = win_composed_chain_desc(0, 0);
+  CHECK(cd_zero.Width == 1 && cd_zero.Height == 1 && cd_zero.BufferCount == MB_WIN_FLIP_BUFFER_COUNT);
+
+  DXGI_SWAP_CHAIN_DESC1 od_flip = win_own_chain_desc(1);
+  CHECK(od_flip.BufferCount == MB_WIN_FLIP_BUFFER_COUNT);
+  CHECK(od_flip.SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD);
+  CHECK(od_flip.Scaling == DXGI_SCALING_NONE);
+  DXGI_SWAP_CHAIN_DESC1 od_legacy = win_own_chain_desc(0);
+  CHECK(od_legacy.BufferCount == 1);
+  CHECK(od_legacy.SwapEffect == DXGI_SWAP_EFFECT_DISCARD);
+  CHECK(od_legacy.Scaling == DXGI_SCALING_STRETCH);
+
+  // Real Win32 HWND + real D3D11 device: verify mb_render_init(), ResizeBuffers(0, ...), rebuild, and FLIP_DISCARD.
+  win_device_teardown();
+  rw = &render_wins[0];
+  render_win_fresh(rw);
+  HWND hw = CreateWindowExW(0, L"STATIC", L"win_triple_buf_test", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 160, 160,
+                            NULL, NULL, NULL, NULL);
+  CHECK(hw != NULL);
+  if (hw) {
+    auto check_device_and_chain = [&](int expect_dcomp_off) {
+      IDXGIDevice1 *xdev = NULL;
+      UINT lat = 0;
+      CHECK(dev != NULL && SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice1), (void **)&xdev)) && xdev != NULL);
+      if (xdev) {
+        CHECK(SUCCEEDED(xdev->GetMaximumFrameLatency(&lat)) && lat == 1);
+        xdev->Release();
+      }
+      DXGI_SWAP_CHAIN_DESC1 sd = {};
+      CHECK(chain != NULL && SUCCEEDED(chain->GetDesc1(&sd)));
+      CHECK(flip_chain == 1);
+      CHECK(sd.BufferCount == MB_WIN_FLIP_BUFFER_COUNT);
+      if (expect_dcomp_off) {
+        CHECK(dcomp == NULL && render_win_composed(rw) == 0);
+        CHECK(sd.SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD);
+      } else {
+        CHECK(render_win_composed(rw) == (dcomp != NULL ? 1 : 0));
+        CHECK(sd.SwapEffect == (dcomp ? DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL : DXGI_SWAP_EFFECT_FLIP_DISCARD));
+      }
+    };
+
+    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+    CHECK(mb_render_init(hw) == 1);
+    check_device_and_chain(0);
+    printf("win_vbuf: real hwnd init dcomp=%d flip=%d\n", dcomp != NULL ? 1 : 0, flip_chain);
+
+    // ResizeBuffers(0, ...) must preserve BufferCount == 3.
+    const int W = 128, H = 128;
+    mb_render_set_size(W, H, (double)W, (double)H, 1.0);
+    check_device_and_chain(0);
+
+    // Device-loss rebuild must preserve MaxFrameLatency == 1 and BufferCount == 3.
+    win_device_teardown();
+    dev_lost_until_ms = 0;
+    CHECK(win_device_rebuild() == 1);
+    check_device_and_chain(0);
+
+    // MBUI_NO_DCOMP=1 (make_own_chain -> FLIP_DISCARD): must preserve MaxFrameLatency == 1, BufferCount == 3,
+    // and present partial redraws via Present() (not Present1 DirtyRects, which fails on FLIP_DISCARD).
+    win_device_teardown();
+    rw = &render_wins[0];
+    render_win_fresh(rw);
+    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", L"1");
+    int no_dcomp_ok = mb_render_init(hw);
+    SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
+    CHECK(no_dcomp_ok == 1);
+    check_device_and_chain(1);
+    mb_render_set_size(W, H, (double)W, (double)H, 1.0);
+    float sc[MB_INST];
+    fill_p0_rect(sc, 8.0, 8.0, 24.0, 24.0, 0.0, 0.25, 0.25, 0.30, 1.0, 0.0);
+    dirty_told = dirty_whole = dirty_n = 0;
+    CHECK(mb_render_present_opts(sc, 1, 0.10, 0.12, 0.18, 1) == 1);
+    fill_p0_rect(sc, 8.0, 8.0, 24.0, 24.0, 0.0, 0.90, 0.85, 0.10, 1.0, 0.0);
+    mb_host_render_dirty(8.0, 8.0, 24.0, 24.0);
+    CHECK(mb_render_present_opts(sc, 1, 0.10, 0.12, 0.18, 1) == 1);
+    CHECK(last_submit_parts == 1);
+
+    win_device_teardown();
+    rw = &render_wins[0];
+    target_hwnd = NULL;
+    DestroyWindow(hw);
+  }
+  printf("win_vbuf: flip-model triple-buffer ok\n");
+}
+
 // mb_render_init on a device that answers no IDXGIDevice1 (a driver reset left it half made): 0, everything let go
 // (no NULL called through), and a device made again after
 static void test_render_init_no_dxgi(void) {
@@ -2088,6 +2183,7 @@ int main(void) {
   flip_chain = 1;
 
   mb_render_use(0);
+  dtarget = (IDCompositionTarget *)1;
   chain = &fake_sc0;
   rw->shown_ok = 0;
   rw->swap_needs_full = 0;
@@ -2136,6 +2232,7 @@ int main(void) {
   CHECK(SUCCEEDED(dev->CreateRenderTargetView(w1_tex, NULL, &w1_rtv)) && w1_rtv != NULL);
   mb_render_use(1);
   render_win_fresh(rw);
+  dtarget = (IDCompositionTarget *)1;
   chain = &fake_sc1;
   rtv = w1_rtv;
   fb_w = 128; fb_h = 128; vw = 128.0; vh = 128.0; vscale = 1.0;
@@ -2543,12 +2640,14 @@ int main(void) {
 
   // Clean up mock swapchain/dcomp before mb_render_forget(1).
   mb_render_use(1);
+  dtarget = NULL;
   chain = NULL;
   dcomp = saved_dcomp;
   flip_chain = saved_flip;
   mb_render_forget(1);
   if (w1_tex) w1_tex->Release();
   mb_render_use(0);
+  dtarget = NULL;
   chain = NULL;
 
   // 19. Partial redraws cull on the CPU what cannot reach their parts and draw the same pixels as a whole frame.
@@ -2594,6 +2693,7 @@ int main(void) {
     dcomp = (IDCompositionDevice *)1;
     flip_chain = 1;
     mb_render_use(0);
+    dtarget = (IDCompositionTarget *)1;
     chain = &sc_res;
     rw->shown_ok = 0;
     rw->swap_needs_full = 1;
@@ -2878,13 +2978,60 @@ int main(void) {
       rw->ad_settling = 0;
       memset(&rw->ad_slots[0], 0, sizeof rw->ad_slots[0]);
     }
+
+    // 23c7. Per-window FLIP_DISCARD gating: both (a) dcomp == NULL and (b) global dcomp != NULL with per-window
+    //       dtarget == NULL (multi-window fallback to make_own_chain) must NOT pass DirtyRects via Present1 (which
+    //       returns DXGI_ERROR_INVALID_CALL on FLIP_DISCARD) and must NOT no-op skip identical frames.
+    {
+      // (a) Global dcomp == NULL:
+      dcomp = NULL;
+      dtarget = NULL;
+      flip_chain = 1;
+      rw->swap_needs_full = 0;
+      sc_res.persist_count = 0;
+      int pfull0 = sc_res.present_full_calls;
+      int p10 = sc_res.present1_calls;
+      mb_host_render_dirty(8.0, 8.0, 24.0, 24.0);
+      CHECK(mb_render_present_opts(inst, 4, 0.28, 0.35, 0.45, 0) == 1);
+      CHECK(last_submit_parts == 1);
+      CHECK(sc_res.present_full_calls == pfull0 + 1 && sc_res.present1_calls == p10);
+
+      // (b) Global dcomp != NULL, per-window dtarget == NULL (another window composed, this window FLIP_DISCARD):
+      dcomp = (IDCompositionDevice *)1;
+      dtarget = NULL;
+      rw->swap_needs_full = 0;
+      CHECK(render_win_composed(rw) == 0);
+      int pfull1 = sc_res.present_full_calls;
+      int p11 = sc_res.present1_calls;
+      mb_host_render_dirty(8.0, 8.0, 24.0, 24.0);
+      CHECK(mb_render_present_opts(inst, 4, 0.28, 0.35, 0.45, 0) == 1);
+      CHECK(last_submit_parts == 1);
+      CHECK(sc_res.present_full_calls == pfull1 + 1 && sc_res.present1_calls == p11);
+
+      // (c) Composed window (dcomp != NULL && dtarget != NULL): Present1 with DirtyRects runs and identical frame skips.
+      dtarget = (IDCompositionTarget *)1;
+      rw->swap_needs_full = 0;
+      CHECK(render_win_composed(rw) == 1);
+      float inst2[4 * MB_INST];
+      memcpy(inst2, inst, sizeof inst2);
+      inst2[8] = inst[8] < 0.5f ? 0.85f : 0.15f;
+      int pfull2 = sc_res.present_full_calls;
+      int p12 = sc_res.present1_calls;
+      mb_host_render_dirty(8.0, 8.0, 24.0, 24.0);
+      CHECK(mb_render_present_opts(inst2, 4, 0.28, 0.35, 0.45, 0) == 1);
+      CHECK(last_submit_parts == 1);
+      CHECK(sc_res.present_full_calls == pfull2 && sc_res.present1_calls == p12 + 1);
+      CHECK(mb_render_present_opts(inst2, 4, 0.28, 0.35, 0.45, 0) == 0);
+      CHECK(sc_res.present_full_calls == pfull2 && sc_res.present1_calls == p12 + 1);
+    }
     drops0 = mb_host_frames_dropped() - 1;  // align expected baseline for 23d below
 
     // 23d. DXGI_ERROR_DEVICE_REMOVED on Present: triggers win_device_teardown() + WARP rebuild, notifies
     //      mb_views/image/stream_device_lost + restored & mb_atlas_lost, bumps g_device_gen, requests frame,
     //      and subsequent offscreen submit() + pixel readback works cleanly on the rebuilt device.
-    //      (Clear fake dcomp pointer first so win_device_teardown does not invoke COM methods on sentinel (void*)1.)
+    //      (Clear fake dcomp/dtarget pointers first so win_device_teardown does not call COM Release on sentinels.)
     dcomp = NULL;
+    dtarget = NULL;
     int img_lost0 = test_image_lost_calls;
     int img_rest0 = test_image_restored_calls;
     int stm_lost0 = test_stream_lost_calls;
@@ -3518,7 +3665,8 @@ int main(void) {
     }
   }
 
-  // (last: it tears the device down)
+  // (last: both tear down the offscreen device)
+  test_win_triple_buffer_headroom();
   test_render_init_no_dxgi();
 
   if (failed) return 1;
