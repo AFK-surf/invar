@@ -883,9 +883,18 @@ test "lg_surface_card_nested_containers_do_not_inherit_negative_bleed" {
       <SurfaceCard in={root} pad={0.0} label="ZeroPadOneRow">
         <List rows={fn() { [LiquidListRow::new(title="OnlyZeroRow", active=true, on_press=fn() { () })] }} />
       </SurfaceCard>
+
+      // 11. Default SurfaceCard holding a CodeBlock (r=12) or plain r=12 block as sole/first/last child passes corner_faults
+      <SurfaceCard in={root} label="CodeBlockCard">
+        <CodeBlock lang="pion" code="let x = 1" />
+      </SurfaceCard>
+      <SurfaceCard in={root} label="PlainBlockCard" gap={12.0}>
+        <ui::Box height={44.0} radius={r_block} bg_by=>{ surface_in(root).card_secondary } />
+        <ui::Box height={44.0} radius={r_block} bg_by=>{ surface_in(root).card_secondary } />
+      </SurfaceCard>
     },
     w=560.0,
-    h=1400.0,
+    h=1700.0,
     scale=2.0,
     theme=ui_theme,
     dark=false,

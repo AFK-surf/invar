@@ -159,8 +159,10 @@ pub let card_control_pad : Double = 12.0
 pub let card_content_inset : Double = 8.0
 /// Default horizontal padding (pt) for bare content inside a card (`card_control_pad + card_content_inset == 20pt`).
 pub let card_content_pad_x : Double = 20.0
-/// Default vertical padding (pt) for bare content inside a card (`16pt`).
-pub let card_content_pad_y : Double = 16.0
+/// Default vertical padding (pt) for bare content inside a card (`20pt`, symmetric with `card_content_pad_x` so
+/// `r_block = 12pt` blocks like `CodeBlock` or media at the first/last row sit at exact symmetric `(20, 20)` inset
+/// inside the `28pt` card corner: `max(28 - 20, 12) == 12`).
+pub let card_content_pad_y : Double = 20.0
 
 /// Exact concentric inner corner radius: `max(0.0, outer - inset)`.
 pub fn concentric(outer : Double, inset : Double) -> Double {
@@ -302,9 +304,10 @@ pub fn enclosed_radius_in(parent : view::View) -> Option[Double] {
 /// Clean solid Content Layer card (`surface().card` or `card_secondary` + `0.5pt` `surface().separator`).
 /// Zero `Glass::liquid`, zero heavy outer shadow. Automatically lends `SurfaceContext::Content` to children.
 ///
-/// Default dual-track horizontal margins (when `pad` is omitted):
-/// - **Content track**: `20pt` left/right (`card_control_pad + card_content_inset = 12 + 8`), `16pt` top/bottom so bare
-///   titles, status dots, metrics, charts, and copy stay comfortably clear of the rounded corners.
+/// Default dual-track margins (when `pad` is omitted):
+/// - **Content track**: `20pt` on all sides (`card_control_pad + card_content_inset = 12 + 8`) so bare titles,
+///   status dots, metrics, charts, copy, and `r_block = 12pt` blocks (`CodeBlock`, media) sit symmetrically clear
+///   of the `28pt` rounded corners (`max(28 - 20, 12) == 12`).
 /// - **Control track**: `12pt` outer edge inset (`card_control_pad`) for `trailing` header controls, `footer` action
 ///   bars, `card_row_node` trailing controls, `card_controls_node`, and borderless `liquid_list_node` rows.
 /// Passing an explicit `pad` overrides uniform outer padding (e.g. `pad=0.0` for edge-to-edge tables) and sets
