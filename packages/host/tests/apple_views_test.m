@@ -1281,6 +1281,8 @@ static void run_browser_set_cookies(void) {
   CHECK(mb_host_browser_set_cookies(u16(@"cookie-other"), 0, u16(badExp)) == 0);
   NSString *badSS = @"[{\"name\":\"sid\",\"value\":\"v\",\"domain\":\"example.invalid\",\"path\":\"/\",\"sameSite\":\"\"}]";
   CHECK(mb_host_browser_set_cookies(u16(@"cookie-other"), 0, u16(badSS)) == 0);
+  NSString *nullSS = @"[{\"name\":\"sid\",\"value\":\"v\",\"domain\":\"example.invalid\",\"path\":\"/\",\"sameSite\":null}]";
+  CHECK(mb_host_browser_set_cookies(u16(@"cookie-other"), 0, u16(nullSS)) == 0);
   NSString *badPartial = @"[{\"name\":\"good\",\"value\":\"1\",\"domain\":\"example.invalid\",\"path\":\"/\"},"
                          @"{\"name\":\"bad\",\"value\":\"2\",\"domain\":\"example.invalid\",\"path\":\"/\","
                          @"\"secure\":false,\"sameSite\":\"none\"}]";

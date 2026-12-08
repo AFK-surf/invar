@@ -2489,7 +2489,7 @@ int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t persistent,
       if (exp > 0.0) props[NSHTTPCookieExpires] = [NSDate dateWithTimeIntervalSince1970:exp];
     }
     id ss_v = d[@"sameSite"];
-    if (ss_v && ss_v != [NSNull null]) {
+    if (ss_v) {
       if (![ss_v isKindOfClass:NSString.class] || !((NSString *)ss_v).length) return 0;
       NSString *ss = [(NSString *)ss_v lowercaseString];
       if (@available(macOS 10.15, iOS 13.0, *)) {

@@ -863,6 +863,8 @@ pub fn browser_drop_partition(partition : String) -> Unit {
 }
 
 /// A single HTTP cookie injected into a native browser partition (`browser_set_cookies`).
+/// `value` must consist of unquoted US-ASCII RFC 6265 `cookie-octet` bytes (`0x21..0x7E` excluding `"`, `,`, `;`, `\`;
+/// percent-encode spaces, quotes, commas, backslashes, or non-ASCII bytes before calling).
 /// `expires_unix_sec <= 0.0` creates a session cookie; positive values must be finite and
 /// `<= 253402300799.0` (9999-12-31T23:59:59Z). `same_site` must be `"lax"`, `"strict"`, or `"none"`
 /// (case-insensitive; when `"none"`, `secure` must be `true` per RFC 6265bis).
@@ -1020,9 +1022,12 @@ fn cookie_same_site_norm(s : String) -> Option[String] {
 /// - `persistent=true` with empty `partition == ""` is normalized to ephemeral (`false`), matching `NativeView::browser`.
 /// - Apple (`WKHTTPCookieStore`) and Linux (`WebKitCookieManager`) enqueue writes asynchronously into the partition's
 ///   network process store (ordered ahead of subsequent navigations on that store, without a completion callback).
-/// - Windows WebView2 writes directly when a view of `(partition, persistent)` is open; pre-open cookies are buffered
-///   in memory and flushed once into the profile's `ICoreWebView2CookieManager` before the first view's initial `Navigate`
-///   (so pre-open persistent cookies reach disk when the first view of that partition opens in the run).
+/// - Windows WebView2 writes directly when a view of `(partition, persistent)` is open; pre-open persistent cookies
+///   are buffered in memory and flushed once before the first view's initial `Navigate` (reaching disk when that first
+///   view opens, never replayed onto subsequent views); ephemeral (`persistent=false`) cookies remain buffered across
+///   close-all/reopen of that partition until `browser_drop_partition` (re-seeding only when no sibling view of the
+///   same `(partition, gen)` is alive so live InPrivate state is not overwritten, while server-set InPrivate cookies
+///   follow WebView2's InPrivate lifecycle when all views close).
 pub fn browser_set_cookies(partition : String, persistent : Bool, cookies : Array[BrowserCookie]) -> Bool {
   if cookie_has_ctl(partition) {
     return false

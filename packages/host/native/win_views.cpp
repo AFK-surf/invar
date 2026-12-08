@@ -50,7 +50,8 @@
 #include "WebView2.h"
 #include "mini_json.h"  // a browser's settings (view_open kind 5)
 #include "url_parts.h"  // a browser's zones (leave_zones)
-#include "browser_settings.h"  // a browser's settings (view_open kind 5)
+#include "browser_settings.h"
+#include "win_cookie_buf.h"  // a browser's settings (view_open kind 5)
 #include "download_guard.h"  // a download its page sets off: cancelled, told only where asked
 #include "web_audio_hook.h"
 #include "win.h"
@@ -2329,14 +2330,7 @@ extern "C" void mb_host_view_close(int32_t vid) {
   delete v;
 }
 
-struct BrowserPendingCookie {
-  std::wstring name, value, domain, path;
-  bool secure, http_only;
-  double expires;
-  int same_site;  // 0: unset, 1: none, 2: lax, 3: strict
-};
-
-static std::map<std::string, std::vector<BrowserPendingCookie>> browser_pending_cookies;
+static MbWinCookieStore win_cookie_store;
 
 extern "C" void mb_host_browser_drop_partition(moonbit_string_t s) {
   std::wstring w = wstr(s);
@@ -2363,8 +2357,7 @@ extern "C" void mb_host_browser_drop_partition(moonbit_string_t s) {
   if (!partition.empty()) {
     kept_drop(partition);
   }
-  browser_pending_cookies.erase(std::string("e:") + partition);
-  browser_pending_cookies.erase(std::string("p:") + partition);
+  win_cookie_store.drop_partition(partition);
   vlog("views: browser partition dropped (%u bytes)", (unsigned)partition.size());
 }
 
@@ -2378,7 +2371,7 @@ static bool win_cookie_has_ctl(const char *s) {
   return false;
 }
 
-static bool apply_cookies_to_webview(ICoreWebView2 *web, const std::vector<BrowserPendingCookie> &list) {
+static bool apply_cookies_to_webview(ICoreWebView2 *web, const std::vector<MbWinCookie> &list) {
   if (!web) return false;
   if (list.empty()) return true;
   ComPtr<ICoreWebView2_2> w2;
@@ -2404,26 +2397,29 @@ static bool apply_cookies_to_webview(ICoreWebView2 *web, const std::vector<Brows
   return ok;
 }
 
-// Flushes pre-open buffered cookies once into the partition's profile before initial Navigate, then clears the bucket
-// so subsequent views in the same partition never replay stale cookies over server-rotated or logged-out state.
+// Flushes buffered cookies before initial Navigate according to MbWinCookieStore policy:
+// persistent partitions flush once and erase (disk owns state); ephemeral partitions seed fresh InPrivate
+// profiles when no sibling of (partition, gen) is alive and keep the bucket across close-all/reopen until drop.
 static void flush_pending_cookies(View *v) {
   if (!v || v->kind != 5 || v->closed || !v->web) return;
-  if (!v->opts.persistent && v->gen != browser_gen_of(v->partition)) return;
-  std::string key = std::string(v->opts.persistent ? "p:" : "e:") + v->partition;
-  auto it = browser_pending_cookies.find(key);
-  if (it == browser_pending_cookies.end()) return;
-  bool sibling_alive = false;
+  bool persistent = v->opts.persistent != 0;
+  unsigned cur_gen = persistent ? 0 : browser_gen_of(v->partition);
+  MbWinCookieView self_v{persistent, v->partition, v->gen, true};
+  std::vector<MbWinCookieView> siblings;
   for (auto &kv : views) {
     View *o = kv.second;
     if (o == v || o->kind != 5 || o->closed || !o->web) continue;
-    if (o->partition == v->partition && (o->opts.persistent != 0) == (v->opts.persistent != 0) &&
-        (v->opts.persistent || o->gen == v->gen)) {
-      sibling_alive = true;
-      break;
+    siblings.push_back(MbWinCookieView{o->opts.persistent != 0, o->partition, o->gen, true});
+  }
+  MbWinCookieFlushAction action = win_cookie_store.plan_flush(self_v, cur_gen, siblings);
+  if (action == MB_WIN_COOKIE_FLUSH_APPLY_KEEP || action == MB_WIN_COOKIE_FLUSH_APPLY_ERASE) {
+    std::string key = MbWinCookieStore::key_of(persistent, v->partition);
+    auto it = win_cookie_store.pending.find(key);
+    if (it != win_cookie_store.pending.end() && !apply_cookies_to_webview(v->web.Get(), it->second)) {
+      vlog("view %d: browser cookie flush failed", v->vid);
     }
   }
-  if (!sibling_alive) apply_cookies_to_webview(v->web.Get(), it->second);
-  browser_pending_cookies.erase(it);
+  win_cookie_store.finish_flush(persistent, v->partition, action);
 }
 
 extern "C" int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t persistent, moonbit_string_t json_s) {
@@ -2445,7 +2441,7 @@ extern "C" int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t 
     jv_free(&root);
     return 0;
   }
-  std::vector<BrowserPendingCookie> parsed;
+  std::vector<MbWinCookie> parsed;
   parsed.reserve((size_t)root.n);
   for (int i = 0; i < root.n; i++) {
     const jv *item = &root.at[i];
@@ -2499,7 +2495,7 @@ extern "C" int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t 
         return 0;
       }
     }
-    BrowserPendingCookie ck;
+    MbWinCookie ck;
     ck.name = uri_wide(name);
     ck.value = uri_wide(val);
     ck.domain = uri_wide(dom);
@@ -2512,7 +2508,6 @@ extern "C" int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t 
   }
   jv_free(&root);
 
-  std::string key = std::string(eff_persistent ? "p:" : "e:") + partition;
   unsigned cur_gen = eff_persistent ? 0 : browser_gen_of(partition);
   View *live = NULL;
   for (auto &kv : views) {
@@ -2525,21 +2520,9 @@ extern "C" int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t 
   }
   if (live) {
     // All views of the same (partition, persistent, gen) share one WebView2 profile/CookieManager.
-    browser_pending_cookies.erase(key);
-    return apply_cookies_to_webview(live->web.Get(), parsed) ? 1 : 0;
+    if (!apply_cookies_to_webview(live->web.Get(), parsed)) return 0;
   }
-  auto &bucket = browser_pending_cookies[key];
-  for (const auto &c : parsed) {
-    bool replaced = false;
-    for (auto &ex : bucket) {
-      if (ex.name == c.name && ex.domain == c.domain && ex.path == c.path) {
-        ex = c;
-        replaced = true;
-        break;
-      }
-    }
-    if (!replaced) bucket.push_back(c);
-  }
+  win_cookie_store.record_set(eff_persistent, partition, live != NULL, parsed);
   return 1;
 }
 
