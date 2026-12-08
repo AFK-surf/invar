@@ -609,33 +609,52 @@ test "gpu_congestion 12: amber 20ms gpu_ms with consecutive 1-frame drops reache
 }
 
 ///|
-test "gpu_congestion 13: live healthy gpu_ms (<=12ms) with 1-2 frame compositor drops never triggers solid fallback" {
+fn gc_glass_tree_on(tick : signals::Signal[Int], platform : Int) -> Tester {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        let _ = b.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+        let _ = b.box(fn(p : view::View) {
+          let _ = p.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(48.0)))
+          let _ = p.glass(view::Live::Is(Some(paint::Glass::liquid(blur=3.0, rim=0.5, solid=0x223344FFL, layer=1))))
+          let _ = p.words(view::Live::By(fn() { "tick \{tick.get()}" }))
+        })
+      })
+    },
+    platform=platform,
+  )
+  t.check_looks(false)
+  t
+}
+
+///|
+test "gpu_congestion 13: Windows live healthy gpu_ms (<=12ms) with 1-2 frame compositor drops stays liquid" {
   set_glass_solid(None)
   let tick = signals::signal(0)
-  let t = gc_glass_tree(tick)
+  let t = gc_glass_tree_on(tick, 3)
   t.draw()
   let _ = gpu_frames_take()
 
-  // High-refresh desktop (144Hz / 120Hz): GPU finishes in 3..6ms with live distinct timestamps,
+  // Windows high-refresh desktop (144Hz / 120Hz): GPU finishes in 3..6ms with live distinct timestamps,
   // while compositor/DWM occasionally drops 1..2 frames. Must stay in liquid glass (never solid fallback).
   for i in 0..<10 {
     t.set_gpu_ms(3.0 + (i % 4).to_double() * 0.7)
     t.set_frames_dropped(i + 1)
     gc_step(t, tick, 6.94)
-    debug_assert(!gpu_congested() && !glass_solid(), "healthy 3..6ms GPU with 1-frame compositor drop must stay liquid at frame \{i}")
+    debug_assert(!gpu_congested() && !glass_solid(), "Windows healthy 3..6ms GPU with 1-frame DWM drop must stay liquid at frame \{i}")
   }
   set_glass_solid(None)
 }
 
 ///|
-test "gpu_congestion 14: stale repeated healthy gpu_ms (>500ms) or severe >=3 drop burst still triggers solid fallback" {
+test "gpu_congestion 14: Windows stale healthy gpu_ms (>500ms), >=3 drop burst, and non-Windows drops still trigger" {
   set_glass_solid(None)
   let tick = signals::signal(0)
-  let t = gc_glass_tree(tick)
+  let t = gc_glass_tree_on(tick, 3)
   t.draw()
   let _ = gpu_frames_take()
 
-  // (a) Frozen/stale 3.0ms timestamp repeated past 500ms without a distinct GPU completion + drops -> triggers.
+  // (a) Windows: frozen/stale 3.0ms timestamp repeated past 500ms without a distinct GPU completion + drops -> triggers.
   t.set_gpu_ms(3.0)
   gc_step(t, tick, 16.67)
   t.fake.time += 600.0
@@ -645,7 +664,7 @@ test "gpu_congestion 14: stale repeated healthy gpu_ms (>500ms) or severe >=3 dr
   }
   debug_assert(gpu_congested() && glass_solid(), "stale >500ms healthy gpu_ms + drops must still trigger solid fallback")
 
-  // (b) Reset and verify severe drop burst (>=3) still triggers even with live healthy 3ms timestamps.
+  // (b) Windows: reset and verify severe drop burst (>=3) still triggers even with live healthy 3ms timestamps.
   t.fake.time += 10000.0
   for i in 0..<3 {
     t.set_gpu_ms(3.0 + i.to_double() * 0.2)
@@ -659,5 +678,31 @@ test "gpu_congestion 14: stale repeated healthy gpu_ms (>500ms) or severe >=3 dr
   t.set_frames_dropped(13)
   gc_step(t, tick, 16.67)
   debug_assert(gpu_congested() && glass_solid(), "severe >=3 drop bursts must still trigger solid fallback")
+
+  // (c) Android (platform == 2): 20ms swap-inclusive gpu_ms with 1-frame drops MUST still trigger solid fallback.
+  set_glass_solid(None)
+  let tick_a = signals::signal(0)
+  let ta = gc_glass_tree_on(tick_a, 2)
+  ta.draw()
+  let _ = gpu_frames_take()
+  for i in 0..<4 {
+    ta.set_gpu_ms(19.5 + (i % 3).to_double() * 0.4)
+    ta.set_frames_dropped(i + 1)
+    gc_step(ta, tick_a, 16.67)
+  }
+  debug_assert(gpu_congested() && glass_solid(), "Android 20ms + 1-frame drops must still trigger solid fallback")
+
+  // (d) macOS (platform == 0): 5ms gpu_ms with 1-frame drops MUST still trigger solid fallback (Windows-only exemption).
+  set_glass_solid(None)
+  let tick_m = signals::signal(0)
+  let tm = gc_glass_tree_on(tick_m, 0)
+  tm.draw()
+  let _ = gpu_frames_take()
+  for i in 0..<4 {
+    tm.set_gpu_ms(4.5 + (i % 3).to_double() * 0.3)
+    tm.set_frames_dropped(i + 1)
+    gc_step(tm, tick_m, 16.67)
+  }
+  debug_assert(gpu_congested() && glass_solid(), "macOS live gpu_ms + 1-frame drops must keep existing drop trigger")
   set_glass_solid(None)
 }

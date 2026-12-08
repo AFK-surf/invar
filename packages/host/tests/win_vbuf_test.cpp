@@ -880,7 +880,15 @@ static void test_win_triple_buffer_headroom(void) {
       UINT lat = 0;
       CHECK(dev != NULL && SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice1), (void **)&xdev)) && xdev != NULL);
       if (xdev) {
-        CHECK(SUCCEEDED(xdev->GetMaximumFrameLatency(&lat)) && lat == 1);
+        IDXGIAdapter *adp = NULL;
+        int is_sw = (initial_device_is_warp || using_warp_fallback);
+        if (SUCCEEDED(xdev->GetAdapter(&adp)) && adp) {
+          if (win_adapter_is_software(adp)) is_sw = 1;
+          adp->Release();
+        } else {
+          is_sw = 1;
+        }
+        CHECK(SUCCEEDED(xdev->GetMaximumFrameLatency(&lat)) && lat == win_device_max_frame_latency(is_sw));
         xdev->Release();
       }
       DXGI_SWAP_CHAIN_DESC1 sd = {};
@@ -2708,6 +2716,8 @@ int main(void) {
     // 23c. Sustained DXGI_ERROR_WAS_STILL_DRAWING (all 3 attempts): use distinct bg so same_as_shown does not skip;
     //      drops cleanly, increments frames_dropped, preserves canvas_ok == 1 (no re-encode storm under saturation),
     //      sets swap_needs_full == 1 (so retry is not skipped), and schedules non-blocking 16ms wake_after.
+    cached_refresh_ms = 16.67;
+    cached_refresh_at_ms = GetTickCount64();
     int wake0 = test_wake_after_calls;
     sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
     sc_res.persist_count = 10;
@@ -2740,30 +2750,49 @@ int main(void) {
     //       5) Once backoff expires and GPU drains, scene submits cleanly and resets streak/backoff/busy to 0.
     CHECK(win_device_max_frame_latency(0) == 2u);
     CHECK(win_device_max_frame_latency(1) == 1u);
-    CHECK(win_present_backoff_for_period_ms(1, 16.67) == 16.0);
-    CHECK(win_present_backoff_for_period_ms(2, 16.67) == 32.0);
-    CHECK(win_present_backoff_for_period_ms(3, 16.67) == 64.0);
-    CHECK(win_present_backoff_for_period_ms(4, 16.67) == 100.0);
-    CHECK(win_present_backoff_for_period_ms(10, 16.67) == 100.0);
-    CHECK(fabs(win_present_backoff_for_period_ms(1, 6.94) - 6.94) < 0.01);
-    CHECK(fabs(win_present_backoff_for_period_ms(2, 6.94) - 13.88) < 0.01);
-    CHECK(fabs(win_present_backoff_for_period_ms(3, 6.94) - 27.76) < 0.01);
-    CHECK(win_present_backoff_for_period_ms(4, 6.94) == 100.0);
+    CHECK(win_adapter_is_software(NULL) == 1);
+    CHECK(win_present_backoff_for_period_ms(1, 16.67, 1) == 16.0);
+    CHECK(win_present_backoff_for_period_ms(2, 16.67, 1) == 32.0);
+    CHECK(win_present_backoff_for_period_ms(3, 16.67, 1) == 64.0);
+    CHECK(win_present_backoff_for_period_ms(4, 16.67, 1) == 100.0);
+    CHECK(win_present_backoff_for_period_ms(10, 16.67, 1) == 100.0);
+    CHECK(fabs(win_present_backoff_for_period_ms(1, 6.94, 1) - 6.94) < 0.01);
+    CHECK(fabs(win_present_backoff_for_period_ms(2, 6.94, 1) - 13.88) < 0.01);
+    CHECK(fabs(win_present_backoff_for_period_ms(3, 6.94, 1) - 27.76) < 0.01);
+    CHECK(win_present_backoff_for_period_ms(4, 6.94, 1) == 100.0);
+    // When GPU is already idle (compositor/DWM stall only), 144Hz backoff stays capped at 4 beats (27.76ms), never 100ms.
+    CHECK(fabs(win_present_backoff_for_period_ms(4, 6.94, 0) - 27.76) < 0.01);
+    CHECK(fabs(win_present_backoff_for_period_ms(10, 6.94, 0) - 27.76) < 0.01);
+    cached_refresh_ms = 16.67;
+    cached_refresh_at_ms = GetTickCount64();
     int32_t sd_drops0 = mb_host_frames_dropped();
     sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
-    sc_res.persist_count = 10;
+    sc_res.persist_count = 20;
     CHECK(mb_render_present_opts(inst, 4, 0.26, 0.35, 0.45, 0) == 0);  // streak 1 (16ms)
     CHECK(rw->present_drop_streak == 1 && rw->present_pending == 1 && test_last_wake_ms == 16.0);
+    // Early wake BEFORE streak-1 deadline while GPU is already idle (gpu_busy == 0):
+    // neither unchanged retry nor changed-scene retry may escalate streak 1 -> 2 or inflate drops.
+    rw->present_backoff_until_ms = win_now_qpc_ms() + 5000.0;
+    rw->present_busy_in_flight = 0;
+    CHECK(mb_render_present_opts(inst, 4, 0.26, 0.35, 0.45, 0) == 0);
+    CHECK(rw->present_drop_streak == 1 && rw->present_pending == 1);
+    CHECK(mb_host_frames_dropped() == sd_drops0 + 1);
+    rw->present_busy_in_flight = 0;
+    CHECK(mb_render_present_opts(inst, 4, 0.265, 0.35, 0.45, 0) == 0);
+    CHECK(rw->present_drop_streak == 1 && rw->present_pending == 1);
+    CHECK(mb_host_frames_dropped() == sd_drops0 + 1);
+    // Now expire streak-1 deadline: unchanged scene retries Present once directly (0 submits), escalates 1 -> 2 (32ms).
+    rw->present_backoff_until_ms = 0.0;
     uint32_t sd_sub1 = submit_total_calls;
     int sd_pres1 = sc_res.present_full_calls + sc_res.present1_calls;
-    CHECK(mb_render_present_opts(inst, 4, 0.26, 0.35, 0.45, 0) == 0);  // streak 2 (32ms), 0 submits, 1 Present
+    CHECK(mb_render_present_opts(inst, 4, 0.265, 0.35, 0.45, 0) == 0);  // streak 2 (32ms), 0 submits, 1 Present
     CHECK(submit_total_calls == sd_sub1);
     CHECK((sc_res.present_full_calls + sc_res.present1_calls) == sd_pres1 + 1);
     CHECK(rw->present_drop_streak == 2 && rw->present_pending == 1 && test_last_wake_ms == 32.0);
     CHECK(mb_host_frames_dropped() == sd_drops0 + 2);
     // Early unchanged wake inside 32ms backoff: 0 submits, 0 Presents, 0 extra drops.
-    rw->present_backoff_until_ms = GetTickCount64() + 5000ULL;
-    CHECK(mb_render_present_opts(inst, 4, 0.26, 0.35, 0.45, 0) == 0);
+    rw->present_backoff_until_ms = win_now_qpc_ms() + 5000.0;
+    CHECK(mb_render_present_opts(inst, 4, 0.265, 0.35, 0.45, 0) == 0);
     CHECK(submit_total_calls == sd_sub1);
     CHECK((sc_res.present_full_calls + sc_res.present1_calls) == sd_pres1 + 1);
     CHECK(mb_host_frames_dropped() == sd_drops0 + 2);
@@ -2773,19 +2802,27 @@ int main(void) {
     CHECK(canvas_ok == 1 && rw->shown_ok == 1 && rw->present_pending == 0 && rw->swap_needs_full == 1);
     CHECK(dirty_told == 1 && dirty_whole == 1);
     CHECK(mb_host_frames_dropped() == sd_drops0 + 2);
-    // After >= 1 display beat elapses during backoff, a changed scene ticks +1 genuine beat drop (not per-input).
-    { ULONGLONG t_now = GetTickCount64(); rw->present_last_drop_ms = t_now > 50ULL ? t_now - 50ULL : 0ULL; }
+    // 144Hz sub-ms QPC rate-limit check: 2ms elapsed adds 0 drops, 6.94ms (1 beat, <15.6ms GetTickCount64 step) adds +1 drop.
+    cached_refresh_ms = 6.94;
+    cached_refresh_at_ms = GetTickCount64();
+    rw->present_last_drop_ms = win_now_qpc_ms() - 2.0;
+    CHECK(mb_render_present_opts(inst, 4, 0.275, 0.35, 0.45, 0) == 0);
+    CHECK(submit_total_calls == sd_sub1);
+    CHECK(mb_host_frames_dropped() == sd_drops0 + 2);
+    rw->present_last_drop_ms = win_now_qpc_ms() - 6.94;
     CHECK(mb_render_present_opts(inst, 4, 0.28, 0.35, 0.45, 0) == 0);
     CHECK(submit_total_calls == sd_sub1);
     CHECK(mb_host_frames_dropped() == sd_drops0 + 3);
     // Immediate follow-up changed scene within the same beat still adds 0 drops.
     CHECK(mb_render_present_opts(inst, 4, 0.29, 0.35, 0.45, 0) == 0);
     CHECK(mb_host_frames_dropped() == sd_drops0 + 3);
+    cached_refresh_ms = 16.67;
+    cached_refresh_at_ms = GetTickCount64();
     // Streak == 1 early wake before deadline while GPU is still finishing: gates without escalating streak to 2.
     {
       rw->present_drop_streak = 1;
-      rw->present_backoff_until_ms = GetTickCount64() + 5000ULL;
-      rw->present_last_drop_ms = GetTickCount64();
+      rw->present_backoff_until_ms = win_now_qpc_ms() + 5000.0;
+      rw->present_last_drop_ms = win_now_qpc_ms();
       rw->present_busy_in_flight = 1;
       force_query_busy_count = 1;
       CHECK(mb_render_present_opts(inst, 4, 0.27, 0.35, 0.45, 0) == 0);
@@ -2795,7 +2832,7 @@ int main(void) {
       rw->present_drop_streak = 2;
     }
     // Backoff expires while GPU event query returns S_FALSE: gates submit(), +1 drop, escalates to streak 3 (64ms).
-    rw->present_backoff_until_ms = 0;
+    rw->present_backoff_until_ms = 0.0;
     rw->present_busy_in_flight = 1;
     force_query_busy_count = 1;
     CHECK(mb_render_present_opts(inst, 4, 0.27, 0.35, 0.45, 0) == 0);
@@ -2803,7 +2840,7 @@ int main(void) {
     CHECK(canvas_ok == 1 && rw->shown_ok == 1 && rw->present_drop_streak == 3 && test_last_wake_ms == 64.0);
     CHECK(mb_host_frames_dropped() == sd_drops0 + 4);
     // Backoff expires & GPU drains (real GetData == S_OK): new scene submits once and clears streak/backoff/busy.
-    rw->present_backoff_until_ms = 0;
+    rw->present_backoff_until_ms = 0.0;
     sc_res.persist_count = 0;
     CHECK(wait_present_busy_drain(rw) == 1);
     CHECK(mb_render_present_opts(inst, 4, 0.27, 0.35, 0.45, 0) == 1);
@@ -2831,9 +2868,10 @@ int main(void) {
       sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
       sc_res.persist_count = 10;
       CHECK(mb_render_present_opts(sc_p, 3, 0.10, 0.15, 0.25, 0) == 0);  // streak 1
+      rw->present_backoff_until_ms = 0.0;
       CHECK(mb_render_present_opts(sc_p, 3, 0.10, 0.15, 0.25, 0) == 0);  // streak 2
       CHECK(rw->present_drop_streak == 2 && canvas_ok == 1);
-      rw->present_backoff_until_ms = GetTickCount64() + 5000ULL;
+      rw->present_backoff_until_ms = win_now_qpc_ms() + 5000.0;
       uint32_t sub_gate = submit_total_calls;
 
       // Gated frame 1: change ONLY rect A to bright red.
@@ -2931,7 +2969,7 @@ int main(void) {
       chain_h = 256;
       rw->present_pending = 1;
       rw->present_drop_streak = 3;
-      rw->present_backoff_until_ms = GetTickCount64() + 5000ULL;
+      rw->present_backoff_until_ms = win_now_qpc_ms() + 5000.0;
       rw->present_busy_in_flight = 1;
       mb_render_set_size(120, 120, 120.0, 120.0, 1.0);
       CHECK(rw->present_pending == 0 && rw->present_drop_streak == 0 && rw->present_backoff_until_ms == 0 &&
@@ -2944,7 +2982,7 @@ int main(void) {
       chain_h = 64;
       rw->present_pending = 1;
       rw->present_drop_streak = 4;
-      rw->present_backoff_until_ms = GetTickCount64() + 5000ULL;
+      rw->present_backoff_until_ms = win_now_qpc_ms() + 5000.0;
       rw->present_busy_in_flight = 1;
       mb_render_set_size(128, 128, 128.0, 128.0, 1.0);
       CHECK(rw->present_pending == 0 && rw->present_drop_streak == 0 && rw->present_backoff_until_ms == 0 &&
@@ -2976,8 +3014,10 @@ int main(void) {
       rw->ad_slots[0].hx = 10.0f;
       rw->ad_slots[0].hy = 10.0f;
       rw->ad_slots[0].settle_left = 0.25;
+      cached_refresh_ms = 16.67;
+      cached_refresh_at_ms = GetTickCount64();
       rw->present_drop_streak = 1;
-      rw->present_backoff_until_ms = 0;
+      rw->present_backoff_until_ms = 0.0;
       win_present_busy_mark(rw);
       force_query_busy_count = 1;
       int ad_pres0 = sc_res.present_full_calls + sc_res.present1_calls;
@@ -2986,7 +3026,7 @@ int main(void) {
       CHECK(rw->present_drop_streak == 2 && test_last_wake_ms == 32.0);
       // Inside backoff with pending dirty rects: backoff gate runs BEFORE dirty check (returns 0, not -1, preserving dirty_n).
       mb_host_render_dirty(8.0, 8.0, 12.0, 12.0);
-      rw->present_backoff_until_ms = GetTickCount64() + 5000ULL;
+      rw->present_backoff_until_ms = win_now_qpc_ms() + 5000.0;
       CHECK(mb_render_adaptive_step(0) == 0);
       CHECK((sc_res.present_full_calls + sc_res.present1_calls) == ad_pres0);
       CHECK(rw->present_drop_streak == 2 && dirty_n == 1);
