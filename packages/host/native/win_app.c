@@ -1249,6 +1249,9 @@ static void wheel(WPARAM wp, LPARAM lp, int horizontal) {
 }
 
 static void win_closed(int wid);
+#define MB_SECRET_OFF_TIMER_ID 901
+static int secret_off_pending;
+static void secret_off(int quitting);
 
 // A message of window `h`'s, handled with that window in place (win_use), the one in place before put back after.
 static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp);
@@ -1640,7 +1643,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_TIMER:
       if (wp == MB_SECRET_OFF_TIMER_ID) {
-        secret_off(0);
+        if (secret_off_pending) secret_off(0);
         return 0;
       }
       // (inside the system's move or size loop, its window's frames: the others' as the loop ends)
@@ -2928,9 +2931,7 @@ void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
 
 // The secret this app put on the clipboard, to be taken off: the clipboard's sequence number just after (another
 // copy since, the app's or another program's, changes it), 0 for none
-#define MB_SECRET_OFF_TIMER_ID 901
 static DWORD secret_seq;
-static int secret_off_pending;
 
 // the secret taken off, unless something else was copied since (at the app's end too: `quitting`, its window gone).
 // Acquires OpenClipboard before comparing the sequence number so a concurrent copy cannot slip in between check and

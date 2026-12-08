@@ -1651,9 +1651,10 @@ pub fn clipboard_set_secret(s : String, clear_ms~ : Double) -> Unit {
 /// A secret put on the system's clipboard as `clipboard_set_secret`, `done` told once whether the system accepted the
 /// write (false where refused, no clipboard service/pasteboard, or page not allowed to write it). Timed auto-clear
 /// (`clear_ms > 0`) is OS-enforced on iOS, verified by per-write identity on native hosts, and best-effort on Web
-/// (requires `navigator.clipboard.readText` permission; never overwrites a newer clipboard value). An app built on ui
-/// takes it through `ui::clipboard_secret_then`, which arms auto-clear only on success and hands the answer on as a
-/// frame of the asking window begins.
+/// (requires `navigator.clipboard.readText` permission; guards against registered same-page writes, though the browser
+/// Clipboard API has no atomic compare-and-clear against an external application writing between async `readText` and
+/// `writeText`). An app built on ui takes it through `ui::clipboard_secret_then`, which arms auto-clear only on
+/// success and hands the answer on as a frame of the asking window begins.
 pub fn clipboard_set_secret_then(s : String, clear_ms~ : Double, done : (Bool) -> Unit) -> Unit {
   current.v.clipboard_set_secret_then(s, clear_ms, done)
 }

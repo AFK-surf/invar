@@ -283,4 +283,65 @@ bridge.mb_web_clipboard_secret_off();
 await settle();
 assert.equal(simClip, "", "subsequent secret_off clears secret-D once readText succeeds");
 
+// mb_web_cl_set (ui::clipboard_set) during pending readText() from A's expiry must NOT wipe newer B.
+let deliverReadCl;
+let readCalls = 0;
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      writeText: (s) => { simClip = s; return Promise.resolve(); },
+      readText: () => {
+        readCalls++;
+        if (readCalls === 1) return new Promise((resolve) => { deliverReadCl = resolve; });
+        return Promise.resolve(simClip);
+      },
+    },
+  },
+  configurable: true,
+});
+setSecret("secret-E", 60000, 25);
+await settle();
+bridge.mb_web_clipboard_secret_off();
+globalThis.__mbhost.clipSet = (text) => { simClip = text; };
+bridge.mb_web_cl_set(...put("cl-B"), 0n, 0n, ...put(""));
+delete globalThis.__mbhost.clipSet;
+deliverReadCl("secret-E");
+await settle();
+assert.equal(simClip, "cl-B", "mb_web_cl_set during pending readText must not be wiped by expired secret-E");
+
+// A expires while plain B is in-flight, then B is refused -> bridge must retry clearing A automatically.
+let rejectPlainB;
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      writeText: (s) => {
+        if (s === "plain-fail") return new Promise((_, rej) => { rejectPlainB = rej; });
+        simClip = s;
+        return Promise.resolve();
+      },
+      readText: () => Promise.resolve(simClip),
+    },
+  },
+  configurable: true,
+});
+setSecret("secret-F", 60000, 26);
+await settle();
+set("plain-fail", 27);
+bridge.mb_web_clipboard_secret_off();
+await settle();
+assert.equal(simClip, "secret-F", "deferred while plain-fail is in-flight");
+rejectPlainB(new Error("NotAllowedError"));
+await settle();
+assert.equal(simClip, "", "once plain-fail is refused, deferred clear retries and wipes secret-F");
+
+// Void H.clipboardSet returning undefined (swallowing rejection) must not drop secretCopied.
+globalThis.__mbhost.clipboardSet = () => undefined;
+setSecret("secret-G", 60000, 28);
+await settle();
+bridge.mb_web_clipboard_set(...put("ignored-void"));
+delete globalThis.__mbhost.clipboardSet;
+bridge.mb_web_clipboard_secret_off();
+await settle();
+assert.equal(simClip, "", "void H.clipboardSet returning undefined must not drop secret-G clear");
+
 console.log("clipboard bridge: ok");

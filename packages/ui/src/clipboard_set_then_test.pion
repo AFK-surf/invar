@@ -363,4 +363,31 @@ test "clipboard_secret_then: out-of-order settlement, in-flight guard, legacy re
   debug_assert(cleared_a.length() == 1 && cleared_b.length() == 0, "expiry must clear writing host A, never switched host B")
   hostapi::set_host(host_a)
   t8.dispose()
+
+  // 9. Two Host wrappers over the same underlying clipboard: wrapper 1 writes A(100ms), wrapper 2 writes B(1000ms) ->
+  //    A's 100ms timer must NOT clear B at 200ms, and B clears at 1000ms.
+  let t9 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("w"), look=view::words_plain)
+  })
+  let shared_clip : signals::Ref[String] = signals::ref_new("")
+  let make_wrapper = fn() -> hostapi::Host {
+    let h = hostapi::Host::noop()
+    h.clipboard_set_secret_then = Some(fn(s : String, _ms : Double, done : (Bool) -> Unit) {
+      shared_clip.v = s
+      done(true)
+    })
+    h.clipboard_secret_off = fn() { shared_clip.v = "" }
+    h
+  }
+  let orig_host = hostapi::host()
+  hostapi::set_host(make_wrapper())
+  clipboard_secret_then("A-wrap", clear_ms=100.0, fn(_) { () })
+  hostapi::set_host(make_wrapper())
+  clipboard_secret_then("B-wrap", clear_ms=1000.0, fn(_) { () })
+  t9.frame(ms=200.0)
+  debug_assert(shared_clip.v == "B-wrap", "wrapper 1's A(100ms) must not clear wrapper 2's B(1000ms)")
+  t9.frame(ms=900.0)
+  debug_assert(shared_clip.v == "", "wrapper 2's B clears after 1000ms")
+  hostapi::set_host(orig_host)
+  t9.dispose()
 }
