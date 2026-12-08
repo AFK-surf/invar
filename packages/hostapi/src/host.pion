@@ -97,6 +97,7 @@ pub struct Host {
   pub mut clipboard_set_html : Option[(String, String) -> Unit]
   pub mut clipboard_set_html_then : Option[(String, String, (Bool) -> Unit) -> Unit]
   pub mut clipboard_set_secret : (String, Double) -> Unit
+  pub mut clipboard_set_secret_then : Option[(String, Double, (Bool) -> Unit) -> Unit]
   pub mut clipboard_secret_off : () -> Unit
   pub mut clipboard_set_image : (Bytes) -> Unit
   pub mut log : (String) -> Unit
@@ -431,6 +432,7 @@ pub fn Host::noop() -> Host {
     clipboard_set_html: Option::None,
     clipboard_set_html_then: Option::None,
     clipboard_set_secret: fn(_, _) { () },
+    clipboard_set_secret_then: Option::None,
     clipboard_secret_off: fn() { () },
     clipboard_set_image: fn(_) { () },
     log: fn(_) { () },
@@ -780,6 +782,19 @@ pub fn Host::clipboard_set_then(self : Host, s : String, done : (Bool) -> Unit) 
     Some(f) => f(s, done)
     Option::None => {
       (self.clipboard_set)(s)
+      done(true)
+    }
+  }
+}
+
+///|
+/// A secret put on the clipboard (as clipboard_set_secret), `done` told once whether the host put it there: a host
+/// that says nothing of it (`clipboard_set_secret_then` None) puts it as clipboard_set_secret and says true.
+pub fn Host::clipboard_set_secret_then(self : Host, s : String, clear_ms : Double, done : (Bool) -> Unit) -> Unit {
+  match self.clipboard_set_secret_then {
+    Some(f) => f(s, clear_ms, done)
+    Option::None => {
+      (self.clipboard_set_secret)(s, clear_ms)
       done(true)
     }
   }
@@ -1630,6 +1645,15 @@ pub fn clipboard_set_html_then(text : String, html : String, done : (Bool) -> Un
 /// (Ctx::copy_secret: clipboard_secret_off).
 pub fn clipboard_set_secret(s : String, clear_ms~ : Double) -> Unit {
   (current.v.clipboard_set_secret)(s, clear_ms)
+}
+
+///|
+/// A secret put on the system's clipboard as `clipboard_set_secret`, `done` told once whether the system took it
+/// (false where refused, no clipboard service/pasteboard, or page not allowed to write it). An app built on ui takes
+/// it through `ui::clipboard_secret_then`, which arms auto-clear only on success and hands the answer on as a frame
+/// of the asking window begins.
+pub fn clipboard_set_secret_then(s : String, clear_ms~ : Double, done : (Bool) -> Unit) -> Unit {
+  current.v.clipboard_set_secret_then(s, clear_ms, done)
 }
 
 ///|

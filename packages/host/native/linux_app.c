@@ -1970,16 +1970,22 @@ void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
   (void)mb_host_clipboard_set_html_result(text, html);
 }
 
-// A secret on the clipboard (@hostapi.clipboard_set_secret): as any words here (no sensitive mark).
-void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
-  mb_host_clipboard_set(s);
+// A secret on the clipboard (@hostapi.clipboard_set_secret / clipboard_set_secret_then): as any words here (no
+// sensitive mark); 1 put, 0 with no window's clipboard yet.
+int32_t mb_host_clipboard_secret_result(moonbit_string_t s, double clear_ms) {
+  if (!mb_host_clipboard_set_result(s)) return 0;
   secret_on = clear_ms > 0;
+  return 1;
+}
+
+void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
+  (void)mb_host_clipboard_secret_result(s, clear_ms);
 }
 
 // The last secret copied taken off (@hostapi.clipboard_secret_off), unless something else was copied since.
 void mb_host_clipboard_secret_off(void) {
-  GdkClipboard *cb = gtk_widget_get_clipboard(ws->area);
-  if (secret_on && gdk_clipboard_is_local(cb)) gdk_clipboard_set_content(cb, NULL);
+  GdkClipboard *cb = ws && ws->area ? gtk_widget_get_clipboard(ws->area) : NULL;
+  if (cb && secret_on && gdk_clipboard_is_local(cb)) gdk_clipboard_set_content(cb, NULL);
   secret_on = 0;
 }
 

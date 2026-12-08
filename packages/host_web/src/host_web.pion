@@ -663,6 +663,9 @@ pub fn web_host() -> hostapi::Host {
   h.clipboard_set_secret = fn(s : String, _clear_ms : Double) -> Unit {
     mb_web_clipboard_set(str_data_ptr(s), s.length().to_int64())
   }
+  h.clipboard_set_secret_then = Some(fn(s : String, _clear_ms : Double, done : (Bool) -> Unit) -> Unit {
+    mb_web_clipboard_set_then(str_data_ptr(s), s.length().to_int64(), clip_set_wait(done))
+  })
   h.clipboard_set_image = fn(data : Bytes) -> Unit {
     mb_web_cl_set(str_data_ptr(""), 0L, bytes_data_ptr(data), data.length().to_int64(), str_data_ptr(""), 0L)
   }

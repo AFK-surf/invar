@@ -4589,14 +4589,24 @@ void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
 // The pasteboard's change count once a secret was put there, to be taken off (another copy since changes it), -1 none
 static NSInteger secret_count = -1;
 
-// A secret on the clipboard (@hostapi.clipboard_set_secret): marked concealed, as clipboard managers read it
-// (nspasteboard.org: not shown, not kept in their history).
-void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
+// A secret on the clipboard (@hostapi.clipboard_set_secret / clipboard_set_secret_then): marked concealed, as
+// clipboard managers read it (nspasteboard.org: not shown, not kept in their history). 1 taken, 0 not.
+int32_t mb_host_clipboard_secret_result(moonbit_string_t s, double clear_ms) {
+  NSString *ns = mb_ns_from_string(s);
   NSPasteboard *pb = [NSPasteboard generalPasteboard];
+  if (!ns || !pb) return 0;
   [pb clearContents];
-  [pb setString:mb_ns_from_string(s) forType:NSPasteboardTypeString];
+  if (![pb setString:ns forType:NSPasteboardTypeString]) {
+    secret_count = -1;
+    return 0;
+  }
   [pb setString:@"" forType:@"org.nspasteboard.ConcealedType"];
   secret_count = clear_ms > 0 ? pb.changeCount : -1;
+  return 1;
+}
+
+void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
+  (void)mb_host_clipboard_secret_result(s, clear_ms);
 }
 
 // The last secret copied taken off (@hostapi.clipboard_secret_off), unless something else was copied since.

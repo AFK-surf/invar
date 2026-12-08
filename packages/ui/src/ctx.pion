@@ -2623,6 +2623,36 @@ pub fn clipboard_secret(s : String, clear_ms~ : Double) -> Unit {
 }
 
 ///|
+/// A secret put on the system's clipboard (as `clipboard_secret`), `done` told once whether the system took it
+/// (@hostapi.clipboard_set_secret_then). Only when taken (`ok == true`) is `secret_copies` advanced and auto-clear
+/// after `clear_ms` armed (`clear_ms > 0.0`); a refused write leaves the clipboard and any active auto-clear timer
+/// untouched. `done` is told on the asking window's next frame (same frame-boundary and window-lifetime rules as
+/// `clipboard_set_then`).
+pub fn clipboard_secret_then(s : String, clear_ms~ : Double, done : (Bool) -> Unit) -> Unit {
+  let epoch = ui_ctx_epoch.v
+  clipboard_write_then(
+    fn(cb) {
+      hostapi::clipboard_set_secret_then(s, clear_ms=clear_ms, fn(ok : Bool) {
+        if ok && ui_ctx_epoch.v == epoch {
+          secret_copies.v += 1
+          let copy = secret_copies.v
+          if clear_ms > 0.0 {
+            fx.v.after(
+              clear_ms.to_int(),
+              fn() { if copy == secret_copies.v { h_clipboard_secret_off() } },
+              later=true,
+              who="clipboard: a secret taken off",
+            )
+          }
+        }
+        cb(ok)
+      })
+    },
+    done,
+  )
+}
+
+///|
 /// A secret put on the clipboard and taken off `clear_ms` later (copy_secret's, clipboard_secret's).
 fn secret_put(s : String, clear_ms : Double) -> Unit {
   h_clipboard_secret(s, clear_ms)

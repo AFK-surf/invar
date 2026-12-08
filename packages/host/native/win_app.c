@@ -2921,14 +2921,22 @@ static void secret_off(int quitting) {
 }
 static void secret_off_at_end(void) { secret_off(1); }
 
-// A secret on the clipboard (@hostapi.clipboard_set_secret): kept out of its history and the cloud's; one to be taken
-// off (clear_ms: the app does it then, mb_host_clipboard_secret_off) taken off as the app ends before then.
-void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
+// A secret on the clipboard (@hostapi.clipboard_set_secret / clipboard_set_secret_then): kept out of its history and
+// the cloud's; one to be taken off (clear_ms: the app does it then, mb_host_clipboard_secret_off) taken off as the app
+// ends before then. 1 put there, 0 not.
+int32_t mb_host_clipboard_secret_result(moonbit_string_t s, double clear_ms) {
   static int at_end;
   secret_seq = 0;
-  if (!clipboard_words(s, 1) || clear_ms <= 0) return;
-  secret_seq = GetClipboardSequenceNumber();
-  if (!at_end) atexit(secret_off_at_end), at_end = 1;
+  if (!clipboard_words(s, 1)) return 0;
+  if (clear_ms > 0) {
+    secret_seq = GetClipboardSequenceNumber();
+    if (!at_end) atexit(secret_off_at_end), at_end = 1;
+  }
+  return 1;
+}
+
+void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
+  (void)mb_host_clipboard_secret_result(s, clear_ms);
 }
 
 // The last secret copied taken off (@hostapi.clipboard_secret_off), unless something else was copied since.

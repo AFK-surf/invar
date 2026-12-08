@@ -160,3 +160,61 @@ test "clipboard_set_then: the window beside that asked closed before it is told,
   debug_assert(t2.at_rest(), "the late answer let go: at rest")
   t2.dispose()
 }
+
+test "clipboard_secret_then: taken arms auto-clear, refused leaves prior secret and timer intact" {
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("x"), look=view::words_plain)
+  })
+  let told : Array[Bool] = []
+  clipboard_secret_then("phrase-one", clear_ms=1000.0, fn(ok : Bool) { told.push(ok) })
+  debug_assert(told.length() == 0, "never told before it returns")
+  debug_assert(t.clipboard() == "phrase-one", "secret placed on clipboard")
+  debug_assert(t.clipboard_secret() == Some(1000.0), "secret clear_ms recorded")
+  debug_assert(t.clipboard_writes() == 1, "counted as confirmed clipboard write")
+  debug_assert(!t.at_rest(), "not at rest while answer waits")
+  t.frame(ms=16.0)
+  debug_assert(told.length() == 1 && told[0], "told true on next frame")
+  debug_assert(t.at_rest(), "at rest after answer (auto-clear is later=true)")
+  // Refused second write must not overwrite clipboard, must report false, and must not cancel first auto-clear timer.
+  t.clipboard_refuses(true)
+  clipboard_secret_then("phrase-two", clear_ms=5000.0, fn(ok : Bool) { told.push(ok) })
+  t.frame(ms=16.0)
+  debug_assert(told.length() == 2 && !told[1], "refused write reports false")
+  debug_assert(t.clipboard() == "phrase-one", "refused write leaves previous secret intact")
+  debug_assert(t.clipboard_secret() == Some(1000.0), "refused write keeps previous secret metadata")
+  // Advancing past 1000 ms clears phrase-one via its still-active auto-clear timer.
+  t.frame(ms=1100.0)
+  debug_assert(t.clipboard() == "" && t.clipboard_secret() is Option::None, "first secret auto-clears after 1000 ms")
+  // Clear_ms=0.0 succeeds without scheduling auto-clear and supersedes prior timer.
+  t.clipboard_refuses(false)
+  clipboard_secret_then("keep-forever", clear_ms=0.0, fn(ok : Bool) { told.push(ok) })
+  t.frame(ms=16.0)
+  debug_assert(told.length() == 3 && told[2], "zero clear_ms reports true")
+  debug_assert(t.clipboard() == "keep-forever" && t.clipboard_secret() == Some(0.0), "zero clear_ms recorded")
+  t.frame(ms=5000.0)
+  debug_assert(t.clipboard() == "keep-forever", "zero clear_ms stays on clipboard")
+  t.dispose()
+}
+
+test "clipboard_secret_then: closed secondary window drops callback but still auto-clears written secret" {
+  let (t, w1) = clip_two_windows()
+  let held : Array[(Bool) -> Unit] = []
+  let cleared : Array[Bool] = []
+  let h = hostapi::host()
+  h.clipboard_set_secret_then = Some(fn(_s : String, _ms : Double, done : (Bool) -> Unit) { held.push(done) })
+  h.clipboard_secret_off = fn() { cleared.push(true) }
+  let told : Array[Bool] = []
+  t.in_window(w1, fn() {
+    clipboard_secret_then("ephemeral", clear_ms=500.0, fn(ok : Bool) { told.push(ok) })
+  })
+  debug_assert(held.length() == 1, "host holds async secret write")
+  t.close_window_beside(w1)
+  t.frame(ms=16.0)
+  (held[0])(true)
+  t.frame(ms=16.0)
+  debug_assert(told.length() == 0, "closed window callback not invoked")
+  debug_assert(t.at_rest(), "ticket released on closed window")
+  t.frame(ms=600.0)
+  debug_assert(cleared.length() == 1, "secret still auto-cleared even after asking window closed")
+  t.dispose()
+}

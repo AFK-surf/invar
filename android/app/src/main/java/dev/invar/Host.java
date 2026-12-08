@@ -612,7 +612,10 @@ public final class Host {
         try {
             ClipboardManager cm = (ClipboardManager) a.getApplicationContext().getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm == null) return false;
-            cm.setPrimaryClip(ClipData.newPlainText("text", s));
+            synchronized (secretLock) {
+                cm.setPrimaryClip(ClipData.newPlainText("text", s));
+                secretCopied = null;
+            }
             return true;
         } catch (RuntimeException e) {
             log("clipboard: not set: " + e);
@@ -620,27 +623,43 @@ public final class Host {
         }
     }
 
-    /** The last secret put on the clipboard (clipboardSecret), till it is taken off (clipboardSecretOff). */
+    /** Guard and last secret put on the clipboard (clipboardSecretResult), till taken off (clipboardSecretOff). */
+    static final Object secretLock = new Object();
     static String secretCopied;
 
     /**
-     * A secret on the clipboard (@hostapi.clipboard_set_secret): marked sensitive (the
-     * system's preview of it masked, Android 13 on: ClipDescription.EXTRA_IS_SENSITIVE, by its value, which older
-     * systems pass over). The app takes it off `clearMs` later (clipboardSecretOff).
+     * A secret on the clipboard, and whether the clipboard service took it (@hostapi.clipboard_set_secret_then):
+     * marked sensitive (Android 13+ masks its preview via EXTRA_IS_SENSITIVE), executed synchronously on the calling
+     * thread like clipboardSetResult so its result is known and write ordering is preserved.
      */
-    static void clipboardSecret(String s, double clearMs) {
+    static boolean clipboardSecretResult(String s, double clearMs) {
+        MainActivity a = activity;
+        if (a == null || s == null) return false;
         // (as clipboardSetResult: a PNG still being kept from a copy before this one is not put there after it)
         Device.noteClipboardWrite();
-        main.post(() -> {
-            if (activity == null) return;
-            ClipboardManager cm = (ClipboardManager) activity.getApplicationContext().getSystemService(Context.CLIPBOARD_SERVICE);
+        try {
+            ClipboardManager cm = (ClipboardManager) a.getApplicationContext().getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) return false;
             ClipData clip = ClipData.newPlainText("text", s);
             android.os.PersistableBundle extras = new android.os.PersistableBundle();
             extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
             clip.getDescription().setExtras(extras);
-            cm.setPrimaryClip(clip);
-            secretCopied = s;
-        });
+            synchronized (secretLock) {
+                cm.setPrimaryClip(clip);
+                secretCopied = clearMs > 0 ? s : null;
+            }
+            return true;
+        } catch (RuntimeException e) {
+            log("clipboard: secret not set: " + e);
+            return false;
+        }
+    }
+
+    /**
+     * A secret on the clipboard (@hostapi.clipboard_set_secret): delegates synchronously to clipboardSecretResult.
+     */
+    static void clipboardSecret(String s, double clearMs) {
+        clipboardSecretResult(s, clearMs);
     }
 
     /**
@@ -648,11 +667,13 @@ public final class Host {
      * clipboard cannot be read, the app not in front, it is taken off all the same: a secret left there is worse).
      */
     static void clipboardSecretOff() {
-        main.post(() -> {
+        MainActivity a = activity;
+        synchronized (secretLock) {
             String s = secretCopied;
             secretCopied = null;
-            if (s == null || activity == null) return;
-            ClipboardManager cm = (ClipboardManager) activity.getApplicationContext().getSystemService(Context.CLIPBOARD_SERVICE);
+            if (s == null || a == null) return;
+            ClipboardManager cm = (ClipboardManager) a.getApplicationContext().getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) return;
             String now = null;
             try {
                 ClipData c = cm.getPrimaryClip();
@@ -667,7 +688,7 @@ public final class Host {
                     log("clipboard: not cleared: " + e);
                 }
             }
-        });
+        }
     }
 
     /**
