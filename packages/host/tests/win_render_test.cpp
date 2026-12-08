@@ -68,6 +68,7 @@ void mb_views_device_lost(void) {}
 void mb_views_device_restored(void) {}
 void *mb_stream_srv(int id) { (void)id; return NULL; }
 uint64_t mb_stream_frame_seq(int id) { (void)id; return 0; }
+int32_t mb_stream_is_backdrop_only(int32_t id) { (void)id; return 0; }
 void mb_text_set_scale(double scale) { (void)scale; }
 void mb_text_flush_ahead(void) {}
 int mb_views_count(void) { return 0; }

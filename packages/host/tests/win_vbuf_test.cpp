@@ -172,6 +172,7 @@ uint64_t mb_stream_frame_seq(int id) {
   }
   return 0;
 }
+int32_t mb_stream_is_backdrop_only(int32_t id) { (void)id; return 0; }
 void mb_text_set_scale(double) {}
 void mb_text_flush_ahead(void) {}
 int32_t mb_atlas_gen_now(void) { return test_atlas_gen; }
