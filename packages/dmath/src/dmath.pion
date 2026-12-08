@@ -1,6 +1,38 @@
-// The same numbers on every machine: sin, cos, exp, ln, pow and the rest worked out in MoonBit itself (MoonBit core's
-// own ports of FreeBSD's msun / musl, its non-JS implementations: the files beside this one, their copyright kept),
-// on every target. On js, @math's are the engine's Math.sin, Math.exp…: ECMAScript leaves their last bits to the
-// engine, and an arm64 Mac's V8 and an x86 Linux's differ there; a picture or a motion worked out from them is not the
-// same on two machines (an app's waiting pages' spinners). What a frame draws or a motion's value is
-// made of takes these; sqrt, floor and the four operations are IEEE's own and the same anywhere.
+// Deterministic IEEE-754 math: zero-wrapper re-exports of official `AFK-surf/pion-packages` `dmath` (`dmath-v0.1.0`).
+// Every public symbol is the upstream one (same type, no wrapper); methods and impls come with their types.
+
+import "dmath_pkg"
+
+pub use dmath_pkg::exp
+pub use dmath_pkg::expm1
+pub use dmath_pkg::format_float_shortest
+pub use dmath_pkg::format_double_shortest
+pub use dmath_pkg::ln
+pub use dmath_pkg::log2
+pub use dmath_pkg::log10
+pub use dmath_pkg::ln_1p
+pub use dmath_pkg::parse_double_result
+pub use dmath_pkg::parse_double
+pub use dmath_pkg::pow
+pub use dmath_pkg::round_half_up
+pub use dmath_pkg::scalbn
+pub use dmath_pkg::sin
+pub use dmath_pkg::cos
+pub use dmath_pkg::tan
+pub use dmath_pkg::asin
+pub use dmath_pkg::acos
+pub use dmath_pkg::atan
+pub use dmath_pkg::atan2
+pub use dmath_pkg::inf
+pub use dmath_pkg::neg_inf
+pub use dmath_pkg::nan
+pub use dmath_pkg::is_nan
+pub use dmath_pkg::is_inf
+pub use dmath_pkg::sqrt
+pub use dmath_pkg::floor
+pub use dmath_pkg::ceil
+pub use dmath_pkg::round
+pub use dmath_pkg::min
+pub use dmath_pkg::max
+pub use dmath_pkg::clamp
+pub use dmath_pkg::pi_over_2_const

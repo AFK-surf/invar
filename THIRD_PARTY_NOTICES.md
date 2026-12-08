@@ -138,7 +138,9 @@ EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## 7. MoonBit core `math` & FreeBSD `msun` / SunPro `fdlibm` / `musl`
 
-- **Files**: `packages/dmath/src/{exp,log,pow,scalbn,sincos,trig,utils}.pion`.
+- **Files**: `packages/dmath/src/{exp,log,pow,scalbn,sincos,trig,utils}.pion` in
+  `AFK-surf/pion-packages` (tag `dmath-v0.1.0`); Invar's `packages/dmath` re-exports
+  that package, so every Invar build links this code.
 - **Source**: <https://github.com/moonbitlang/core> (`math/`), derived from
   FreeBSD `msun`, SunPro `fdlibm`, and `musl`.
 - **License**: Apache-2.0 (full text in [`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt)),

@@ -23,11 +23,25 @@ rev = "21d4220c2f352624c6698d1abf515d1df6e5787d"
 subdir = "packages/diff"
 
 [[package]]
+name = "dmath"
+git = "https://github.com/AFK-surf/pion-packages.git"
+ref = "tag:dmath-v0.1.0"
+rev = "1810d97be2f8ab2a61c05554fd83060c594729b6"
+subdir = "packages/dmath"
+
+[[package]]
 name = "flate"
 git = "https://github.com/AFK-surf/pion-packages.git"
 ref = "tag:png-v0.1.0"
 rev = "58c8c672a1c462129aad381c709dcc1d1a0d1a22"
 subdir = "packages/flate"
+
+[[package]]
+name = "ordered_collections"
+git = "https://github.com/AFK-surf/pion-packages.git"
+ref = "tag:ordered_collections-v0.1.0"
+rev = "1810d97be2f8ab2a61c05554fd83060c594729b6"
+subdir = "packages/ordered_collections"
 
 [[package]]
 name = "png"
@@ -56,6 +70,13 @@ git = "https://github.com/AFK-surf/pion-packages.git"
 ref = "tag:url-v0.1.2"
 rev = "312dbe9a74c47daf3425acc0ec07e12e9be03050"
 subdir = "packages/url"
+
+[[package]]
+name = "utf16"
+git = "https://github.com/AFK-surf/pion-packages.git"
+ref = "tag:utf16-v0.1.0"
+rev = "1810d97be2f8ab2a61c05554fd83060c594729b6"
+subdir = "packages/utf16"
 
 [[package]]
 name = "webp"
