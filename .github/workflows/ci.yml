@@ -649,15 +649,21 @@ jobs:
           set -euo pipefail
           mkdir -p "${{ runner.temp }}/ci-logs"
 
-          (
-            set -eu
-            SECONDS=0; trap 'echo "apt ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            bash scripts/ci-install-linux-deps.sh \
-              --cache-hit "${{ steps.apt-cache.outputs.cache-hit }}" \
-              --debs-dir /tmp/apt-debs
-            touch "${{ runner.temp }}/apt-installed"
-          ) > "${{ runner.temp }}/ci-logs/apt.log" 2>&1 &
-          PID_APT=$!
+          PID_APT=""
+          # When qbe-rt-cache hits, bootstrap finishes in ~10s while apt takes ~28s; defer apt to the
+          # pipelined linux-ci step (which already handles missing apt-installed with --nice -5) so
+          # non-apt checks/audits/web/mt-stress saturate all 4 cores during dpkg unpack instead of idling.
+          if [ "${{ steps.qbe-rt-cache.outputs.cache-hit }}" != "true" ]; then
+            (
+              set -eu
+              SECONDS=0; trap 'echo "apt ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+              bash scripts/ci-install-linux-deps.sh \
+                --cache-hit "${{ steps.apt-cache.outputs.cache-hit }}" \
+                --debs-dir /tmp/apt-debs
+              touch "${{ runner.temp }}/apt-installed"
+            ) > "${{ runner.temp }}/ci-logs/apt.log" 2>&1 &
+            PID_APT=$!
+          fi
 
           (
             set -euo pipefail
@@ -723,15 +729,19 @@ jobs:
           PID_BOOT=$!
 
           FAIL=0
-          if wait "$PID_APT"; then
-            echo "apt_ready=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::error::Linux apt dependency install failed"
-            FAIL=1
+          if [ -n "$PID_APT" ]; then
+            if wait "$PID_APT"; then
+              echo "apt_ready=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::error::Linux apt dependency install failed"
+              FAIL=1
+            fi
           fi
           wait "$PID_BOOT" || { echo "::error::Bootstrap pionc2 failed"; FAIL=1; }
-          echo "=== Linux apt dependencies ==="
-          cat "${{ runner.temp }}/ci-logs/apt.log"
+          if [ -n "$PID_APT" ]; then
+            echo "=== Linux apt dependencies ==="
+            cat "${{ runner.temp }}/ci-logs/apt.log"
+          fi
           echo "=== Bootstrap pionc2 ==="
           cat "${{ runner.temp }}/ci-logs/bootstrap.log"
           exit "$FAIL"
