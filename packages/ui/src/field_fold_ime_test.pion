@@ -1,0 +1,51 @@
+// A field's focus and the host's input method across what a foldable phone does to a window: its width changed between
+// two layouts, its view made anew, its keyboard put away and asked for again by a finger.
+
+import "signals"
+import "view"
+
+test "fold ime: one field kept across a resize stays the input method's, and takes what is typed" {
+  let f = Field::new(text="")
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = field(r, f, label="Message", max_lines=4)
+  }, w=360.0, h=780.0, platform=2, native=.Finger)
+  t.frame()
+  t.tap(100.0, 10.0)
+  debug_assert(t.ime().0 && t.ime_field_session() > 0, "a finger's tap gives the field the input method")
+  t.resize(840.0, 780.0)
+  debug_assert(t.ime().0 && t.ime_field_session() > 0, "opened, it keeps it")
+  t.ime_state("hello", 5, 5)
+  debug_assert(f.text() == "hello", "typed after the fold opened: \{f.text()}")
+  // the keyboard put away, then the field tapped again
+  t.keyboard_gone()
+  debug_assert(!t.ime().0, "let go as the keyboard goes")
+  t.tap(100.0, 10.0)
+  debug_assert(t.ime().0 && t.ime_field_session() > 0, "tapped again, it has it again")
+  t.ime_state("hello!", 6, 6)
+  debug_assert(f.text() == "hello!", "typed after the keyboard came back: \{f.text()}")
+  t.dispose()
+}
+
+test "fold ime: a field built anew by the other layout has the input method once tapped" {
+  let f = Field::new(text="")
+  let wide = signals::signal(false)
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = r.pick(fn() { wide.get() }, fn(p : view::View, _ : Bool) {
+      let _ = field(p, f, label="Message", max_lines=4)
+    })
+  }, w=360.0, h=780.0, platform=2, native=.Finger)
+  t.frame()
+  for k in 0..<4 {
+    t.tap(100.0, 10.0)
+    debug_assert(t.ime().0 && t.ime_field_session() > 0, "fold \{k}: tapped, the input method's")
+    let s = "n\{k}"
+    t.ime_state(s, 2, 2)
+    debug_assert(f.text() == s, "fold \{k}: typed lands: \{f.text()}")
+    // the view made anew: what it has is told again whole
+    on_text(text_ime_resync, "", k + 2, 0)
+    debug_assert(t.ime().0 && t.ime().1 == s, "fold \{k}: told again to the new view")
+    wide.set(!wide.untracked())
+    t.resize(if wide.untracked() { 840.0 } else { 360.0 }, 780.0)
+  }
+  t.dispose()
+}

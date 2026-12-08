@@ -31,7 +31,7 @@ public final class ImeSessionTest {
             ImeSession s = new ImeSession();
             ImeSession.Decision d = s.apply(
                     new ImeSession.Snapshot(true, false, 0, 1, false, "hello", 2, 5, 0),
-                    0, false, false, false, false, false, false, false, false
+                    0, false, false, false, false, false, false
             );
             expectEq("focus editor action", d.action, ImeSession.Action.SHOW_KEYBOARD);
             expectBool("focus editor invalidates conn", d.invalidateConnection, true);
@@ -48,10 +48,10 @@ public final class ImeSessionTest {
         {
             ImeSession s = new ImeSession();
             s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "abc", 3, 3, 0),
-                    0, false, false, false, false, false, true, false, false);
+                    0, false, false, false, false, false, true);
             ImeSession.Decision dSwitch = s.apply(
                     new ImeSession.Snapshot(true, false, 0, 2, false, "abc", 3, 3, 2),
-                    5, true, false, false, false, false, true, false, false
+                    5, true, false, false, false, false, true
             );
             expectEq("same-text switch restarts input", dSwitch.action, ImeSession.Action.RESTART_INPUT);
             expectBool("same-text switch invalidates conn", dSwitch.invalidateConnection, true);
@@ -61,7 +61,7 @@ public final class ImeSessionTest {
 
             ImeSession.Decision dSel = s.apply(
                     new ImeSession.Snapshot(true, false, 0, 2, false, "abc", 1, 2, 2),
-                    5, true, true, false, false, false, true, false, false
+                    5, true, true, false, false, false, true
             );
             expectEq("new epoch selection update succeeds", dSel.action, ImeSession.Action.UPDATE_SELECTION);
             expectBool("new epoch selection syncEditableInPlace", dSel.syncEditableInPlace, true);
@@ -73,10 +73,10 @@ public final class ImeSessionTest {
         {
             ImeSession s = new ImeSession();
             s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "draft", 5, 5, 0),
-                    0, false, false, false, false, false, true, false, false);
+                    0, false, false, false, false, false, true);
             ImeSession.Decision d = s.apply(
                     new ImeSession.Snapshot(true, false, 0, 2, false, "", 0, 0, 1),
-                    3, true, true, true, false, false, true, false, false
+                    3, true, true, true, false, false, true
             );
             expectEq("app edit epoch bump restarts input", d.action, ImeSession.Action.RESTART_INPUT);
             expectBool("app edit epoch bump invalidates conn", d.invalidateConnection, true);
@@ -92,12 +92,12 @@ public final class ImeSessionTest {
             // 4a. In-flight edit (taken < imeSent), preserveLocalOnActionChange = true
             ImeSession s = new ImeSession();
             s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "hi", 2, 2, 0),
-                    0, false, false, false, false, false, true, false, false);
+                    0, false, false, false, false, false, true);
             ImeSession.Snapshot actionSnap = new ImeSession.Snapshot(true, false, 1, 1, false, "hi", 2, 2, 0);
             expectBool("detects same-epoch action restart (in-flight)",
                     s.willRestartSameEpochEditorForActionChange(actionSnap), true);
             s.recordLocalEdit(1, "hix", 3, 3);
-            ImeSession.Decision d = s.apply(actionSnap, 2, true, true, false, true, false, true, false, false);
+            ImeSession.Decision d = s.apply(actionSnap, 2, true, true, false, true, false, true);
             expectEq("normal action change restarts input (in-flight)", d.action, ImeSession.Action.RESTART_INPUT);
             expectBool("normal action change invalidates conn", d.invalidateConnection, true);
             expectInt("normal action change updates mainImeAction", s.mainImeAction, 1);
@@ -108,12 +108,12 @@ public final class ImeSessionTest {
             //     preserveLocalOnActionChange = true
             ImeSession s2 = new ImeSession();
             s2.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "hi", 2, 2, 0),
-                    0, false, false, false, false, false, true, false, false);
+                    0, false, false, false, false, false, true);
             ImeSession.Snapshot actionSnap2 = new ImeSession.Snapshot(true, false, 1, 1, false, "hi", 2, 2, 2);
             expectBool("detects same-epoch action restart (confirmed composing)",
                     s2.willRestartSameEpochEditorForActionChange(actionSnap2), true);
             s2.recordLocalEdit(1, "hini", 4, 4);
-            ImeSession.Decision d2 = s2.apply(actionSnap2, 2, true, true, false, true, false, true, false, false);
+            ImeSession.Decision d2 = s2.apply(actionSnap2, 2, true, true, false, true, false, true);
             expectEq("normal action change restarts input (confirmed)", d2.action, ImeSession.Action.RESTART_INPUT);
             expectEq("confirmed composing text preserved across action change", s2.mainText, "hini");
             expectInt("confirmed composing selStart preserved", s2.mainSelStart, 4);
@@ -122,9 +122,9 @@ public final class ImeSessionTest {
             //     hardware Backspace deleted "abc" -> "ab" on same frame as action 0 -> 1.
             ImeSession s3 = new ImeSession();
             s3.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "abc", 3, 3, 0),
-                    0, false, false, false, false, false, true, false, false);
+                    0, false, false, false, false, false, true);
             ImeSession.Snapshot actionSnap3 = new ImeSession.Snapshot(true, false, 1, 1, false, "ab", 2, 2, 0);
-            ImeSession.Decision d3 = s3.apply(actionSnap3, 0, true, true, false, false, false, true, false, false);
+            ImeSession.Decision d3 = s3.apply(actionSnap3, 0, true, true, false, false, false, true);
             expectEq("clean action change restarts input", d3.action, ImeSession.Action.RESTART_INPUT);
             expectEq("clean action change adopts authoritative app text", s3.mainText, "ab");
             expectInt("clean action change adopts authoritative selStart", s3.mainSelStart, 2);
@@ -135,10 +135,10 @@ public final class ImeSessionTest {
         {
             ImeSession s = new ImeSession();
             s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "plain", 5, 5, 0),
-                    0, false, false, false, false, false, true, false, false);
+                    0, false, false, false, false, false, true);
             ImeSession.Decision dEnter = s.apply(
                     new ImeSession.Snapshot(true, false, 4, 1, false, "s3cr3t", 6, 6, 0),
-                    0, true, true, false, false, false, true, false, false
+                    0, true, true, false, false, false, true
             );
             expectEq("enter secret restarts input", dEnter.action, ImeSession.Action.RESTART_INPUT);
             expectBool("enter secret invalidates conn", dEnter.invalidateConnection, true);
@@ -146,14 +146,14 @@ public final class ImeSessionTest {
 
             ImeSession.Decision dExit = s.apply(
                     new ImeSession.Snapshot(true, false, 0, 1, false, "plain2", 6, 6, 0),
-                    0, true, true, false, false, false, true, false, false
+                    0, true, true, false, false, false, true
             );
             expectEq("exit secret restarts input", dExit.action, ImeSession.Action.RESTART_INPUT);
             expectBool("exit secret invalidates conn", dExit.invalidateConnection, true);
 
             ImeSession.Decision dHide = s.apply(
                     new ImeSession.Snapshot(false, false, 0, 0, false, "stale", 0, 0, 0),
-                    0, true, false, false, false, false, true, false, false
+                    0, true, false, false, false, false, true
             );
             expectEq("unfocus hides keyboard", dHide.action, ImeSession.Action.HIDE_KEYBOARD);
             expectBool("unfocus invalidates conn", dHide.invalidateConnection, true);
@@ -165,11 +165,11 @@ public final class ImeSessionTest {
         {
             ImeSession s = new ImeSession();
             s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "secret-draft", 12, 12, 0),
-                    0, false, false, false, false, false, true, false, false);
+                    0, false, false, false, false, false, true);
             int gen0 = s.mainCatcherGen;
             ImeSession.Decision dCatch = s.apply(
                     new ImeSession.Snapshot(true, true, 0, -2, false, "should-be-ignored", 5, 5, 0),
-                    0, true, false, false, false, false, true, false, false
+                    0, true, false, false, false, false, true
             );
             expectEq("editor -> catcher restarts input", dCatch.action, ImeSession.Action.RESTART_INPUT);
             expectBool("editor -> catcher invalidates conn", dCatch.invalidateConnection, true);
@@ -180,7 +180,7 @@ public final class ImeSessionTest {
 
             ImeSession.Decision dBack = s.apply(
                     new ImeSession.Snapshot(true, false, 0, 3, false, "back", 4, 4, 0),
-                    0, false, false, false, false, false, true, false, false
+                    0, false, false, false, false, false, true
             );
             expectEq("catcher -> editor restarts input", dBack.action, ImeSession.Action.RESTART_INPUT);
             expectBool("catcher -> editor invalidates conn", dBack.invalidateConnection, true);
@@ -193,26 +193,26 @@ public final class ImeSessionTest {
         {
             ImeSession s = new ImeSession();
             s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "hello", 5, 5, 0),
-                    0, false, false, false, false, false, true, false, false);
+                    0, false, false, false, false, false, true);
             ImeSession.Decision dSel = s.apply(
                     new ImeSession.Snapshot(true, false, 0, 1, false, "hello", 1, 3, 0),
-                    0, true, true, false, false, false, true, false, false
+                    0, true, true, false, false, false, true
             );
             expectEq("same-epoch selection update", dSel.action, ImeSession.Action.UPDATE_SELECTION);
             expectBool("same-epoch selection syncEditableInPlace", dSel.syncEditableInPlace, true);
 
             ImeSession.Decision dClr = s.apply(
                     new ImeSession.Snapshot(true, false, 0, 1, false, "", 0, 0, 0),
-                    0, true, true, true, false, false, true, false, false
+                    0, true, true, true, false, false, true
             );
             expectEq("same-epoch clear restarts input", dClr.action, ImeSession.Action.RESTART_INPUT);
             expectBool("same-epoch clear invalidates conn", dClr.invalidateConnection, true);
 
             s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "typing", 6, 6, 4),
-                    4, true, true, false, false, false, true, false, false);
+                    4, true, true, false, false, false, true);
             ImeSession.Decision dInFlight = s.apply(
                     new ImeSession.Snapshot(true, false, 0, 1, false, "stale", 5, 5, 2),
-                    5, true, true, false, false, false, true, false, false
+                    5, true, true, false, false, false, true
             );
             expectEq("same-epoch in-flight suppressed", dInFlight.action, ImeSession.Action.NONE);
             expectBool("same-epoch in-flight no invalidate", dInFlight.invalidateConnection, false);
@@ -223,10 +223,10 @@ public final class ImeSessionTest {
         {
             ImeSession s = new ImeSession();
             s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "abc", 3, 3, 0),
-                    0, false, false, false, false, false, true, false, false);
+                    0, false, false, false, false, false, true);
             ImeSession.Decision d = s.apply(
                     new ImeSession.Snapshot(true, false, 0, 1, true, "abc", 3, 3, 0),
-                    0, true, false, false, false, false, true, false, false
+                    0, true, false, false, false, false, true
             );
             expectEq("letGo forces RESTART_INPUT", d.action, ImeSession.Action.RESTART_INPUT);
             expectBool("letGo invalidates conn", d.invalidateConnection, true);
@@ -237,21 +237,21 @@ public final class ImeSessionTest {
             ImeSession s = new ImeSession();
             ImeSession.Decision d1 = s.apply(
                     new ImeSession.Snapshot(false, false, 0, 0, false, "", 0, 0, 0),
-                    0, false, false, false, false, false, false, false, false
+                    0, false, false, false, false, false, false
             );
             expectEq("initial unfocus is NONE", d1.action, ImeSession.Action.NONE);
             expectBool("initial unfocus no invalidate", d1.invalidateConnection, false);
 
             s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "x", 1, 1, 0),
-                    0, false, false, false, false, false, true, false, false);
+                    0, false, false, false, false, false, true);
             ImeSession.Decision dHide = s.apply(
                     new ImeSession.Snapshot(false, false, 0, 0, false, "", 0, 0, 0),
-                    0, true, false, false, false, false, true, false, false
+                    0, true, false, false, false, false, true
             );
             expectEq("first unfocus hides", dHide.action, ImeSession.Action.HIDE_KEYBOARD);
             ImeSession.Decision dAgain = s.apply(
                     new ImeSession.Snapshot(false, false, 0, 0, false, "", 0, 0, 0),
-                    0, false, false, false, false, false, false, false, false
+                    0, false, false, false, false, false, false
             );
             expectEq("second unfocus is NONE", dAgain.action, ImeSession.Action.NONE);
             expectBool("second unfocus no invalidate", dAgain.invalidateConnection, false);
@@ -261,7 +261,7 @@ public final class ImeSessionTest {
         {
             ImeSession s = new ImeSession();
             s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "x", 1, 1, 0),
-                    0, false, false, false, false, false, true, false, false);
+                    0, false, false, false, false, false, true);
             s.recordLocalEdit(1, "xy", 2, 2);
             expectEq("reconnect sees live local text", s.mainText, "xy");
             expectInt("reconnect sees live selStart", s.mainSelStart, 2);
@@ -275,17 +275,17 @@ public final class ImeSessionTest {
         {
             ImeSession s = new ImeSession();
             s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "x", 1, 1, 0, 1),
-                    0, false, false, false, false, false, true, false, false);
+                    0, false, false, false, false, false, true);
             s.recordLocalEdit(1, "xy", 2, 2);  // imeSent = 1 (already applied on app thread before switch)
             s.recordLocalEdit(1, "xyz", 3, 3); // imeSent = 2 (will be dropped by viewGen on app thread)
 
-            s.onViewSwitched(2, 2);
+            s.onViewSwitched(2, 2, false);
             expectBool("awaiting view sync immediately after switch", s.isAwaitingViewSync(), true);
 
             // Stale viewGen=1 snapshot queued before switch is fenced (does not release view sync).
             ImeSession.Decision dOld = s.apply(
                     new ImeSession.Snapshot(true, false, 0, 1, false, "x", 1, 1, 0, 1),
-                    2, false, false, false, false, false, true, false, false
+                    2, false, false, false, false, false, true
             );
             expectEq("stale viewGen=1 snapshot returns NONE", dOld.action, ImeSession.Action.NONE);
             expectBool("still awaiting view sync after stale viewGen=1", s.isAwaitingViewSync(), true);
@@ -293,7 +293,7 @@ public final class ImeSessionTest {
             // Authoritative resync snapshot with viewGen=2 arrives carrying app-applied "xy".
             ImeSession.Decision dResync = s.apply(
                     new ImeSession.Snapshot(true, false, 0, 1, false, "xy", 2, 2, 1, 2),
-                    2, false, false, false, false, false, true, false, false
+                    2, false, false, false, false, false, true
             );
             expectBool("view sync cleared on viewGen=2 resync", s.isAwaitingViewSync(), false);
             expectEq("resync triggers RESTART_INPUT", dResync.action, ImeSession.Action.RESTART_INPUT);
@@ -307,17 +307,17 @@ public final class ImeSessionTest {
             // Subsequent app-side selection update on viewGen=2 works cleanly.
             ImeSession.Decision dSel = s.apply(
                     new ImeSession.Snapshot(true, false, 0, 1, false, "xy", 0, 2, 1, 2),
-                    2, true, true, false, false, false, true, false, false
+                    2, true, true, false, false, false, true
             );
             expectEq("new view accepts app selection update", dSel.action, ImeSession.Action.UPDATE_SELECTION);
             expectBool("new view syncEditableInPlace", dSel.syncEditableInPlace, true);
 
             // Switching to viewGen=3 when app is now unfocused hides keyboard on resync.
-            s.onViewSwitched(3, 2);
+            s.onViewSwitched(3, 2, false);
             expectBool("awaiting view sync for viewGen=3", s.isAwaitingViewSync(), true);
             ImeSession.Decision dHide = s.apply(
                     new ImeSession.Snapshot(false, false, 0, 0, false, "", 0, 0, 1, 3),
-                    2, false, false, false, false, false, true, false, false
+                    2, false, false, false, false, false, true
             );
             expectBool("viewGen=3 unfocused resync clears fence", s.isAwaitingViewSync(), false);
             expectEq("viewGen=3 unfocused resync hides keyboard", dHide.action, ImeSession.Action.HIDE_KEYBOARD);
@@ -341,17 +341,17 @@ public final class ImeSessionTest {
         {
             ImeSession s = new ImeSession();
             s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "hi", 2, 2, 0, 1),
-                    0, false, false, false, false, false, true, false, false);
+                    0, false, false, false, false, false, true);
             s.recordLocalEdit(1, "hini", 4, 4);
             // Rapid switch A(1) -> B(2) -> C(3) before app thread catches up.
-            s.onViewSwitched(2, 1);
-            s.onViewSwitched(3, 1);
+            s.onViewSwitched(2, 1, false);
+            s.onViewSwitched(3, 1, false);
             expectBool("awaiting view sync for C(3)", s.isAwaitingViewSync(), true);
 
             // Stale viewGen=1 snapshot from A is fenced.
             ImeSession.Decision d1 = s.apply(
                     new ImeSession.Snapshot(true, false, 0, 1, false, "hi", 2, 2, 0, 1),
-                    1, false, false, false, false, false, true, false, false
+                    1, false, false, false, false, false, true
             );
             expectEq("stale viewGen=1 fenced", d1.action, ImeSession.Action.NONE);
             expectBool("still awaiting C(3) after viewGen=1", s.isAwaitingViewSync(), true);
@@ -359,7 +359,7 @@ public final class ImeSessionTest {
             // Intermediate viewGen=2 snapshot from B is also fenced.
             ImeSession.Decision d2 = s.apply(
                     new ImeSession.Snapshot(true, false, 0, 2, false, "hini", 4, 4, 1, 2),
-                    1, false, false, false, false, false, true, false, false
+                    1, false, false, false, false, false, true
             );
             expectEq("intermediate viewGen=2 fenced", d2.action, ImeSession.Action.NONE);
             expectBool("still awaiting C(3) after viewGen=2", s.isAwaitingViewSync(), true);
@@ -367,7 +367,7 @@ public final class ImeSessionTest {
             // Authoritative viewGen=3 resync snapshot from C releases fence with committed "hini".
             ImeSession.Decision d3 = s.apply(
                     new ImeSession.Snapshot(true, false, 0, 2, false, "hini", 4, 4, 1, 3),
-                    1, false, false, false, false, false, true, false, false
+                    1, false, false, false, false, false, true
             );
             expectBool("viewGen=3 releases viewSync fence", s.isAwaitingViewSync(), false);
             expectEq("viewGen=3 triggers RESTART_INPUT", d3.action, ImeSession.Action.RESTART_INPUT);
@@ -383,7 +383,7 @@ public final class ImeSessionTest {
             expectBool("staleB rejected by willRestartSameEpochEditorForActionChange",
                     s.willRestartSameEpochEditorForActionChange(staleB), false);
             ImeSession.Decision dLate = s.apply(
-                    staleB, 1, true, true, false, false, false, true, false, false
+                    staleB, 1, true, true, false, false, false, true
             );
             expectEq("staleB apply returns NONE", dLate.action, ImeSession.Action.NONE);
             expectEq("staleB does not overwrite mainText", s.mainText, "hini");
@@ -392,6 +392,56 @@ public final class ImeSessionTest {
             // First edit on C produces "hiniw" cleanly.
             s.recordLocalEdit(2, "hiniw", 5, 5);
             expectEq("first edit on C produces hiniw", s.mainText, "hiniw");
+        }
+
+        // 14. A view made anew where the keyboard was up (a fold's activity made again): the field's again, the keyboard
+        // asked for with it, once; not where it was away, nor once nothing has the focus.
+        {
+            ImeSession s = new ImeSession();
+            s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "hi", 2, 2, 0, 1),
+                    0, false, false, false, false, false, false);
+            s.onViewSwitched(2, 0, true);
+            // (made again before the app answered: the new view's own keyboard is not up yet)
+            s.onViewSwitched(3, 0, false);
+            expectBool("nothing started while the app has not answered", s.needsReconnect(false, true), false);
+            ImeSession.Decision d = s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "hi", 2, 2, 0, 3),
+                    0, false, false, false, false, false, false);
+            expectEq("the new view's input started", d.action, ImeSession.Action.RESTART_INPUT);
+            expectBool("the keyboard asked for again", d.retryShowOnTap, true);
+            s.onViewSwitched(4, 0, false);
+            d = s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "hi", 2, 2, 0, 4),
+                    0, false, false, false, false, false, false);
+            expectBool("not asked for where it was away", d.retryShowOnTap, false);
+            s.onViewSwitched(5, 0, false);
+            d = s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "hi", 2, 2, 0, 5),
+                    0, false, false, false, false, true, false);
+            expectBool("a tap on the new view before the app answered is not lost", d.retryShowOnTap, true);
+            s.apply(new ImeSession.Snapshot(false, false, 0, 0, false, "", 0, 0, 0, 5),
+                    0, false, false, false, false, false, false);
+            s.onViewSwitched(6, 0, true);
+            d = s.apply(new ImeSession.Snapshot(true, false, 0, 2, false, "", 0, 0, 0, 6),
+                    0, false, false, false, false, false, false);
+            expectEq("focused as the view came: shown as any", d.action, ImeSession.Action.SHOW_KEYBOARD);
+            expectBool("nothing owed from no field", d.retryShowOnTap, false);
+        }
+
+        // 15. The field focused and its connection gone: started again, its words kept, whether or not a keyboard shows.
+        {
+            ImeSession s = new ImeSession();
+            expectBool("no field: nothing to start", s.needsReconnect(false, true), false);
+            s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "a", 1, 1, 0),
+                    0, false, false, false, false, false, true);
+            s.recordLocalEdit(1, "ab", 2, 2);
+            ImeSession.Decision d = s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "a", 1, 1, 0),
+                    1, false, false, false, false, true, true);
+            expectEq("the tap itself starts nothing", d.action, ImeSession.Action.NONE);
+            expectBool("keyboard up, no connection: started again", s.needsReconnect(false, false), true);
+            expectEq("what was typed is what it is started with", s.mainText, "ab");
+            expectBool("keyboard up, connected: left as it is", s.needsReconnect(true, false), false);
+            expectBool("tapped with the keyboard away: started again", s.needsReconnect(true, true), true);
+            s.apply(new ImeSession.Snapshot(false, false, 0, 0, false, "", 0, 0, 1),
+                    1, false, false, false, false, false, true);
+            expectBool("let go of: nothing to start", s.needsReconnect(false, true), false);
         }
 
         if (failures != 0) throw new AssertionError(failures + " ImeSession test(s) failed");
