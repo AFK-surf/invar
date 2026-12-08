@@ -8185,7 +8185,7 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   // after DXGI_ERROR_WAS_STILL_DRAWING: check cheap scalars before converting instances.
   // shown_image_gen == img_gen is included in the predicate so any newly decoded or freed image falls through.
   int can_noop_skip = (flip_chain && dcomp && render_win_composed(rw) && !rw->swap_needs_full);
-  int can_pending_retry = (rw->present_pending && canvas_ok && (flip_chain || dcomp));
+  int can_pending_retry = (rw->present_pending && canvas_ok && (flip_chain || dcomp) && rw->shown_stream_n == 0);
   int shown_streams_same = !rw->shown_streams;
   if (shown_streams_same) {
     for (int j = 0; j < rw->shown_stream_n; j++) {
