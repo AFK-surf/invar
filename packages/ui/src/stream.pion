@@ -497,9 +497,15 @@ pub fn Stream::route(self : Stream, route : Int, after : Double, video~ : Bool, 
 
 ///|
 /// Whether a route's frames may be shown by the host as they come: it shows itself, a frame of it shown, its H.264 or
-/// H.265 past a key frame.
+/// H.265 past a key frame, and its displayed size has already caught up to the active config (so a resolution switch
+/// cannot bypass `Stream.size` update via direct routing).
 fn Stream::routable(self : Stream) -> Bool {
-  self.shows_itself() && self.h264 && self.at is Some(_) && !self.need_key
+  let sized = if self.cw > 0 && self.ch > 0 {
+    self.size == Some((self.cw, self.ch))
+  } else {
+    true
+  }
+  self.shows_itself() && self.h264 && self.at is Some(_) && !self.need_key && sized
 }
 
 ///|
