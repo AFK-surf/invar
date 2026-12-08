@@ -12,6 +12,7 @@ pub fn rss_peak_kb() -> Int64 {
   c_bench_rss_kb()
 }
 
+// Package-private test hook exercising `invar_parse_proc_status_vmhwm_kb` in `bench_test.pion`.
 fn parse_linux_vmhwm_kb(status_text : String) -> Int64 {
   c_bench_parse_vmhwm_kb(str_data_ptr(status_text), status_text.length().to_int64())
 }

@@ -1505,7 +1505,10 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
     v->web->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>(
                                    [vid](ICoreWebView2 *, ICoreWebView2ContentLoadingEventArgs *) -> HRESULT {
                                      View *v = find(vid);
-                                     if (v && !v->closed) deny_pending_media(v, true);
+                                     if (v && !v->closed) {
+                                       deny_pending_media(v, true);
+                                       sync_win_icon(v);
+                                     }
                                      if (v && v->loading && v->progress < 0.5) v->progress = 0.5, mb_host_request_frame();
                                      return S_OK;
                                    }).Get(),

@@ -1191,10 +1191,37 @@ def check_degraded(label, extra_args, mode, pionc_override=None):
         assert mode in codes, f"{label}: expected {mode}, got {codes}"
     return [f"[PASS] {label}: ok={data.get('ok')} errors={data.get('error_count')} codes={codes} reactive={ra}"]
 
+def check_worker_non_send_spawn_rejected():
+    pkg_dir = os.path.join(tmp_dir, "worker_send_neg")
+    os.makedirs(os.path.join(pkg_dir, "src"), exist_ok=True)
+    with open(os.path.join(pkg_dir, "pion.toml"), "w", encoding="utf-8") as f:
+        f.write(
+            '[package]\nname = "worker_send_neg"\nversion = "0.1.0"\n\n'
+            '[dependencies]\n'
+            f'ui = {{ path = "{os.path.join(root_dir, "packages", "ui")}" }}\n'
+        )
+    with open(os.path.join(pkg_dir, "src", "main.pion"), "w", encoding="utf-8") as f:
+        f.write(
+            'import "ui"\n\n'
+            'pub fn bad_spawn(w : World) -> Unit {\n'
+            '  let (_worker, ctx) : (ui::Worker[Array[Int], Int], ui::WorkerCtx[Array[Int], Int]) = ui::Worker::pair()\n'
+            '  scope(w, fn(s : Scope) -> Unit {\n'
+            '    spawn(s, fn() -> Unit { ignore(ctx.recv()) })\n'
+            '  })\n'
+            '}\n'
+        )
+    p = subprocess.run([os.environ["PIONC"], "check", "--json"], cwd=pkg_dir, capture_output=True, text=True)
+    assert p.returncode != 0, f"worker_non_send_spawn_rejected: expected check failure, got rc=0: {p.stdout}"
+    data = json.loads(p.stdout)
+    codes = [d.get("code") for d in data.get("diagnostics", [])]
+    assert "E_NOT_SEND" in codes, f"worker_non_send_spawn_rejected: expected E_NOT_SEND, got {codes}: {p.stdout}"
+    return [f"[PASS] worker_non_send_spawn_rejected: codes={codes}"]
+
 # Run ONE consolidated workspace audit (loading packages/{glass,ui,view,signals} once instead of 4x)
-# in parallel with the 4 lightweight degradation checks.
+# in parallel with the 4 lightweight degradation checks and the Worker non-Send compile-fail gate.
 tasks = [
     ("all_ws", check_all_ws),
+    ("worker_non_send_spawn_rejected", check_worker_non_send_spawn_rejected),
     ("degrade_no_reactive_flag", lambda: check_degraded("degrade_no_reactive_flag", ["--no-reactive"], "degraded")),
     ("degrade_legacy_pionc", lambda: check_degraded("degrade_legacy_pionc", [], "degraded", pionc_override=fake_pionc)),
     ("require_reactive_no_reactive", lambda: check_degraded("require_reactive_no_reactive", ["--no-reactive", "--require-reactive"], "INVAR_E007_REACTIVE_AUDIT_SKIPPED")),
