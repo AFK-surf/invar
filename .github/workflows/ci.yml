@@ -1297,6 +1297,11 @@ jobs:
       - name: Record job start
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
+      - name: Sample CPU use for the timing report
+        run: |
+          nohup bash -c 'while :; do echo "$(date +%s) $(head -n 1 /proc/stat)"; sleep 2; done' \
+            > "$RUNNER_TEMP/cpu.log" 2>&1 < /dev/null &
+
       - name: Checkout invar
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

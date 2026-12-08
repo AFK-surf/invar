@@ -456,7 +456,10 @@ with tempfile.TemporaryDirectory() as td:
         '[package]\nname = "pkg_bad"\nversion = "0.1.0"\n\n[ dependencies ]\ndep_a = { path = "../dep_a" }\ndep_b = { path = "../dep_b" }\ndep_c.path = "../dep_c"\n\n[ dev-dependencies ]\ndep_d = { path = "../dep_d" }\n'
     )
     open(os.path.join(ws, "packages", "pkg_bad", "src", "lib.pion"), "w").write(
-        'import "dep_a"\n/*\nimport "dep_b"\n*/\npub fn ok() -> Int { dep_a::v() }\n'
+        'import "dep_a"\n/*\nimport "dep_b"\n*/\n'
+        'let _ = 1*/*\nimport "dep_b"\n*/2\n'
+        'let _ = 1*// import "dep_b"\n'
+        'pub fn ok() -> Int { dep_a::v() }\n'
     )
     open(os.path.join(ws, "packages", "pkg_bad", "src", "foo_test.pion"), "w").write('import "dep_b"\ntest "t" { let _ = dep_b::v() }\n')
     open(os.path.join(ws, "packages", "pkg_bad", "tools", "gen.pion"), "w").write('import "dep_b"\n')
@@ -955,7 +958,7 @@ PID_STEP7_8B=$!
   set -euo pipefail
   SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step8c ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
   echo "=== 8c. invar web build --opt (no double wasm-opt, fallback, accurate status) & optional esbuild JS minification ==="
-  python3 -B - "$INVAR" "$ROOT" <<'PY'
+  nice -n 10 python3 -B - "$INVAR" "$ROOT" <<'PY'
 import hashlib, json, os, shutil, stat, subprocess, sys, tempfile
 
 invar_cli, invar_root = sys.argv[1], sys.argv[2]

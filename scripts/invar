@@ -2733,7 +2733,7 @@ def _check_win_baked_shaders():
     }
 
 
-_PION_COMMENT_TOK_RE = re.compile(r'"(?:\\[\s\S]|[^"\\])*(?:"|$)|//[^\n]*|/\*|\*/')
+_PION_COMMENT_TOK_RE = re.compile(r'"(?:\\[\s\S]?|[^"\\])*"?|//[^\n]*|/\*')
 _PION_BLOCK_COMMENT_RE = re.compile(r'/\*|\*/|\n')
 
 
@@ -2758,7 +2758,7 @@ def _strip_pion_comments(src):
             pos = end
         elif tok.startswith("//"):
             pos = end
-        elif tok == "/*":
+        else:
             depth = 1
             pos = end
             while pos < n and depth > 0:
@@ -2774,9 +2774,6 @@ def _strip_pion_comments(src):
                     depth -= 1
                 else:
                     out.append("\n")
-        else:
-            out.append(tok)
-            pos = end
     return "".join(out)
 
 
