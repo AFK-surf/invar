@@ -38,10 +38,24 @@
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "powrprof.lib")
-// Note: `/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup` is declared in
-// `packages/host/pion.toml` (`[link.windows] flags = ["-mwindows"]`) rather
-// than a `.drectve` pragma here, so embedded Windows DLLs (`--emit-cdylib`)
-// can cleanly override `/ENTRY:_DllMainCRTStartup` without pulling `exe_main.obj`.
+// Standalone GUI EXEs link with `-Wl,/SUBSYSTEM:WINDOWS` (no `/ENTRY:` flag) so
+// `WinMainCRTStartup` enters `WinMain` below and forwards to Pion's `main`.
+// Embedded `--no-main --emit-cdylib` DLLs automatically get `_DllMainCRTStartup`
+// and resolve `main` weakly via `/ALTERNATENAME` without pulling `exe_main.obj`.
+extern int main(int argc, char **argv);
+int mb_win_no_main_stub(int argc, char **argv) {
+  (void)argc;
+  (void)argv;
+  return 0;
+}
+#pragma comment(linker, "/ALTERNATENAME:main=mb_win_no_main_stub")
+int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
+  (void)inst;
+  (void)prev;
+  (void)cmd;
+  (void)show;
+  return main(__argc, __argv);
+}
 
 mb_callbacks mb_cb;
 
@@ -2278,11 +2292,15 @@ int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg) {
   return wid;
 }
 
+static int embed_detaching_wid;
+
 void mb_embed_detach(int32_t wid) {
   if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots[wid].h) return;
   HWND h = win_slots[wid].h;
+  embed_detaching_wid = wid;
   win_closed(wid);
   DestroyWindow(h);
+  embed_detaching_wid = 0;
 }
 
 void *mb_embed_view(int32_t wid) {
@@ -2366,7 +2384,15 @@ static void win_closed(int wid) {
   mb_render_forget(wid);
   mb_win_badge_closed(closed_h);
   win_slot_fresh(&win_slots[wid]);
-  if (embed_mode) return;
+  if (embed_mode) {
+    // If the host destroyed the parent/child HWND directly (not via mb_embed_detach),
+    // notify Pion synchronously before this wid can be reused so window_trees[wid]
+    // is cleanly disposed instead of leaking into the next attach on the same slot.
+    if (wid != embed_detaching_wid && outside_cb) {
+      outside_cb(MB_OUTSIDE_WINDOW, wid, 0);
+    }
+    return;
+  }
   // (a bare run whose first was hidden as it closed ends as the last window beside it closes: none is left to be seen)
   int beside = 0;
   for (int k = 1; k < MB_WINS; k++)

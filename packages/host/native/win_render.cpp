@@ -282,6 +282,9 @@ struct RenderWin {
   int pictures_missing;
   // transparent ground for borderless composed child windows (mb_render_set_clear)
   int clear;
+  // strict premultiplied-alpha DComp requirement (set only for embedded clear_bg surfaces;
+  // standalone panels preserve their original opaque swap-chain fallback on DComp failure)
+  int strict_clear;
   level ad_tex[2];
   level ad_peak_tex;
   int ad_cur;
@@ -3379,6 +3382,7 @@ int mb_render_open_ex(int wid, void *hwnd, int clear_bg) {
       render_win_fresh(rw);
       target_hwnd = (HWND)hwnd;
       rw->clear = clear_bg ? 1 : 0;
+      rw->strict_clear = clear_bg ? 1 : 0;
       rw = back;
       return 1;
     }
@@ -3389,6 +3393,7 @@ int mb_render_open_ex(int wid, void *hwnd, int clear_bg) {
   render_win_fresh(rw);
   target_hwnd = (HWND)hwnd;
   rw->clear = clear_bg ? 1 : 0;
+  rw->strict_clear = clear_bg ? 1 : 0;
   int ok = 0;
   if (dcomp) {
     ok = make_composed(NULL, (HWND)hwnd);
@@ -8828,17 +8833,22 @@ static int win_device_rebuild(void) {
           (void)DCompositionCreateDevice(xdev, __uuidof(IDCompositionDevice), (void **)&dcomp);
         }
         RenderWin *saved_rw = rw;
-        int any_open = 0, all_ok = 1;
+        int any_open = 0, any_ok = 0, any_required = 0, required_ok = 1;
         for (int k = 0; k < MB_WINS; k++) {
           rw = &render_wins[k];
           HWND h = target_hwnd;
           if (!h || !IsWindow(h)) continue;
           any_open = 1;
+          // Primary standalone window (k == 0) and embedded strict transparent
+          // surfaces must rebuild cleanly; standalone secondary panels keep
+          // their original opaque fallback and cannot tear down window 0.
+          int is_required = (k == 0 || rw->strict_clear != 0);
+          if (is_required) any_required = 1;
           int sw_ok = 0;
           if ((k == 0 || dcomp) && make_composed(dcomp ? NULL : xdev, h)) {
             fb_w = fb_h = 0;
             sw_ok = 1;
-          } else if ((!rw->clear || allow_opaque_clear_env()) && make_own_chain(h)) {
+          } else if ((!rw->strict_clear || allow_opaque_clear_env()) && make_own_chain(h)) {
             sw_ok = 1;
           }
           if (sw_ok) {
@@ -8848,13 +8858,14 @@ static int win_device_rebuild(void) {
             int pw = rc.right > 0 ? (int)rc.right : (fb_w > 0 ? fb_w : 1);
             int ph = rc.bottom > 0 ? (int)rc.bottom : (fb_h > 0 ? fb_h : 1);
             mb_render_set_size(pw, ph, vw, vh, vscale);
-            if (!rtv) all_ok = 0;
-          } else {
-            all_ok = 0;
+            if (rtv) any_ok = 1;
+            else if (is_required) required_ok = 0;
+          } else if (is_required) {
+            required_ok = 0;
           }
         }
         rw = saved_rw;
-        rebuilt = (!any_open || all_ok) ? 1 : 0;
+        rebuilt = !any_open ? 1 : (any_required ? required_ok : (any_ok ? 1 : 0));
       }
       if (xdev) xdev->Release();
     }

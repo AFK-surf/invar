@@ -34,7 +34,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: build_win_shaders/bin
-          key: win-shaders-bin-v2-${{ steps.win-env.outputs.env_fp }}-${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tools/bake_win_shaders.c', 'packages/host/tests/win_*.cpp', 'packages/host/tests/win_*.c', 'packages/host/tests/win_*.h', 'packages/host/tests/raw_premul_test.c', 'packages/host/tests/bands_test.c', 'packages/host/tests/hotkey_and_single_instance_test.c', 'packages/host/tests/mic_dsp_test.c', 'packages/film/native/film_bridge.c', 'packages/film/native/film_bridge.h', 'packages/film/tests/win_film_bridge_test.c', '.github/workflows/win-shaders.yml') }}
+          key: win-shaders-bin-v2-${{ steps.win-env.outputs.env_fp }}-${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/pion.toml', 'packages/host/tools/bake_win_shaders.c', 'packages/host/tests/win_*.cpp', 'packages/host/tests/win_*.c', 'packages/host/tests/win_*.h', 'packages/host/tests/raw_premul_test.c', 'packages/host/tests/bands_test.c', 'packages/host/tests/hotkey_and_single_instance_test.c', 'packages/host/tests/mic_dsp_test.c', 'packages/film/native/film_bridge.c', 'packages/film/native/film_bridge.h', 'packages/film/tests/win_film_bridge_test.c', 'examples/embed_host/host_win.c', '.github/workflows/win-shaders.yml') }}
 
       - name: Setup MSVC Developer Environment
         if: steps.bin-cache.outputs.cache-hit != 'true'
@@ -72,6 +72,7 @@ jobs:
             @{ Name = 'win_a11y_test'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_a11y_test.cpp','/Fo:build_win_shaders\obj\win_a11y_test\','/Fe:build_win_shaders\bin\win_a11y_test.exe','/link','ole32.lib','oleaut32.lib','uiautomationcore.lib','runtimeobject.lib','user32.lib') },
             @{ Name = 'win_views_compile'; Args = @('/nologo','/c','/O2','/EHsc','/W3','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','/Ipackages\host\native\webview2\1.0.4258.31\build\native\include','packages\host\native\win_views.cpp','/Fo:build_win_shaders\obj\win_views_compile\') },
             @{ Name = 'win_stream_compile'; Args = @('/nologo','/c','/O2','/EHsc','/W3','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','packages\host\native\win_stream.cpp','/Fo:build_win_shaders\obj\win_stream_compile\') },
+            @{ Name = 'win_embed_host_compile'; Args = @('/nologo','/O2','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','examples\embed_host\host_win.c','/Fo:build_win_shaders\obj\win_embed_host_compile\','/Fe:build_win_shaders\bin\host_win.exe','/link','user32.lib','gdi32.lib') },
             @{ Name = 'win_film_bridge_compile'; Exe = 'clang'; Args = @('--target=x86_64-pc-windows-msvc','-c','-O2','-Wall','-Werror','-D_CRT_SECURE_NO_WARNINGS','-Ipackages/film/native','packages/film/native/film_bridge.c','-o','build_win_shaders/obj/win_film_bridge_compile/film_bridge.obj') }
           )
           $procs = @()
@@ -98,7 +99,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: build_win_shaders/bin
-          key: win-shaders-bin-v2-${{ steps.win-env.outputs.env_fp }}-${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tools/bake_win_shaders.c', 'packages/host/tests/win_*.cpp', 'packages/host/tests/win_*.c', 'packages/host/tests/win_*.h', 'packages/host/tests/raw_premul_test.c', 'packages/host/tests/bands_test.c', 'packages/host/tests/hotkey_and_single_instance_test.c', 'packages/host/tests/mic_dsp_test.c', 'packages/film/native/film_bridge.c', 'packages/film/native/film_bridge.h', 'packages/film/tests/win_film_bridge_test.c', '.github/workflows/win-shaders.yml') }}
+          key: win-shaders-bin-v2-${{ steps.win-env.outputs.env_fp }}-${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/pion.toml', 'packages/host/tools/bake_win_shaders.c', 'packages/host/tests/win_*.cpp', 'packages/host/tests/win_*.c', 'packages/host/tests/win_*.h', 'packages/host/tests/raw_premul_test.c', 'packages/host/tests/bands_test.c', 'packages/host/tests/hotkey_and_single_instance_test.c', 'packages/host/tests/mic_dsp_test.c', 'packages/film/native/film_bridge.c', 'packages/film/native/film_bridge.h', 'packages/film/tests/win_film_bridge_test.c', 'examples/embed_host/host_win.c', '.github/workflows/win-shaders.yml') }}
 
       - name: Run unit tests, Pass 1 fresh D3DCompile WARP smoke, and Pass 2 baked verification (parallel)
         shell: pwsh
@@ -207,6 +208,58 @@ jobs:
           CSO_COUNT=$(find build_win_shaders/empty_verify -name '*.cso' | wc -l)
           echo "Pass 2 runtime .cso count: $CSO_COUNT"
           test "$CSO_COUNT" -eq 0
+
+      - name: Verify Windows GUI EXE & cdylib DLL entry-point contracts (no mainCRTStartup in DLL)
+        if: steps.bin-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $toml = (Get-Content packages/host/pion.toml | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+          if ($toml -match '-mwindows' -or $toml -match 'mainCRTStartup') {
+            throw "packages/host/pion.toml must not force -mwindows / mainCRTStartup onto Windows cdylibs"
+          }
+          $tmp = Join-Path (Get-Location).Path "build_win_shaders\pe_entry_check"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          @"
+          #include <windows.h>
+          #include <stdlib.h>
+          extern int main(int argc, char **argv);
+          int mb_win_no_main_stub(int argc, char **argv) { (void)argc; (void)argv; return 0; }
+          #pragma comment(linker, "/ALTERNATENAME:main=mb_win_no_main_stub")
+          int WINAPI WinMain(HINSTANCE i, HINSTANCE p, LPSTR c, int s) { (void)i;(void)p;(void)c;(void)s; return main(__argc, __argv); }
+          __declspec(dllexport) int probe_ping(void) { return 42; }
+          "@ | Set-Content -Encoding utf8 "$tmp\entry_host.c"
+          @"
+          int main(int argc, char **argv) { (void)argc; (void)argv; return 0; }
+          "@ | Set-Content -Encoding utf8 "$tmp\app_main.c"
+          @"
+          #include <windows.h>
+          #include <stdio.h>
+          typedef int (*ping_fn)(void);
+          int main(int argc, char **argv) {
+            HMODULE m = LoadLibraryA(argv[1]);
+            if (!m) { fprintf(stderr, "LoadLibrary failed: %lu\n", (unsigned long)GetLastError()); return 1; }
+            ping_fn fn = (ping_fn)GetProcAddress(m, "probe_ping");
+            if (!fn || fn() != 42) return 2;
+            FreeLibrary(m);
+            return 0;
+          }
+          "@ | Set-Content -Encoding utf8 "$tmp\dll_loader.c"
+          clang --target=x86_64-pc-windows-msvc -fuse-ld=lld -O2 '-Wl,/SUBSYSTEM:WINDOWS' "$tmp\entry_host.c" "$tmp\app_main.c" -o "$tmp\standalone_gui.exe"
+          if ($LASTEXITCODE -ne 0) { throw "standalone_gui.exe link failed" }
+          clang --target=x86_64-pc-windows-msvc -fuse-ld=lld -O2 -shared '-Wl,/SUBSYSTEM:WINDOWS' "$tmp\entry_host.c" -o "$tmp\embedded_guest.dll"
+          if ($LASTEXITCODE -ne 0) { throw "embedded_guest.dll link failed" }
+          clang --target=x86_64-pc-windows-msvc -fuse-ld=lld -O2 "$tmp\dll_loader.c" -o "$tmp\dll_loader.exe"
+          if ($LASTEXITCODE -ne 0) { throw "dll_loader.exe link failed" }
+          $exeHdr = (llvm-readobj --file-headers "$tmp\standalone_gui.exe") -join "`n"
+          $dllHdr = (llvm-readobj --file-headers "$tmp\embedded_guest.dll") -join "`n"
+          if ($exeHdr -notmatch 'IMAGE_SUBSYSTEM_WINDOWS_GUI') { throw "standalone_gui.exe is not WINDOWS_GUI" }
+          if ($dllHdr -notmatch 'IMAGE_FILE_DLL') { throw "embedded_guest.dll is not IMAGE_FILE_DLL" }
+          & "$tmp\standalone_gui.exe"
+          if ($LASTEXITCODE -ne 0) { throw "standalone_gui.exe exited $LASTEXITCODE" }
+          & "$tmp\dll_loader.exe" "$tmp\embedded_guest.dll"
+          if ($LASTEXITCODE -ne 0) { throw "dll_loader failed with $LASTEXITCODE" }
+          Write-Host "WIN_PE_ENTRY_CHECK_OK (standalone GUI EXE + LoadLibrary DLL verified)"
 
       - name: Check 60s duration target
         if: always()
