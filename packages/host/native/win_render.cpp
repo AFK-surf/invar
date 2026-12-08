@@ -8452,6 +8452,49 @@ static void render_pace_beats(int max_beats, int allow_skip_when_late) {
   else if (dcomp) {
     static LARGE_INTEGER last_beat;
     int beats = max_beats > 0 ? max_beats : 1;
+    // On high-refresh displays (>= 167 Hz, period < 6 ms) when uncapped to 1 beat (e.g. MBUI_FRAMES_MOST=0),
+    // DwmFlush() routinely blocks 5.7-6.6 ms (~1.5 vblanks), capping 240 Hz overlays to ~130 FPS.
+    // Pace against the exact QPC refresh period using a high-resolution waitable timer instead.
+    if (allow_skip_when_late && beats == 1) {
+      static LARGE_INTEGER qpc_freq = {};
+      static HANDLE pace_timer = NULL;
+      if (qpc_freq.QuadPart <= 0) QueryPerformanceFrequency(&qpc_freq);
+      DWM_TIMING_INFO ti = {};
+      ti.cbSize = sizeof ti;
+      if (qpc_freq.QuadPart > 0 && SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &ti)) && ti.qpcRefreshPeriod > 0) {
+        double period_ms = (double)ti.qpcRefreshPeriod * 1000.0 / (double)qpc_freq.QuadPart;
+        if (period_ms > 0.5 && period_ms < 6.0) {
+          LARGE_INTEGER now = {};
+          QueryPerformanceCounter(&now);
+          if (last_beat.QuadPart > 0 && now.QuadPart > last_beat.QuadPart) {
+            ULONGLONG elapsed = (ULONGLONG)(now.QuadPart - last_beat.QuadPart);
+            if (elapsed < ti.qpcRefreshPeriod) {
+              if (!pace_timer) {
+                pace_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+              }
+              if (pace_timer) {
+                LONGLONG rem_hns = (LONGLONG)(((double)(ti.qpcRefreshPeriod - elapsed) * 10000000.0) / (double)qpc_freq.QuadPart);
+                if (rem_hns > 2000) {
+                  LARGE_INTEGER due = {};
+                  due.QuadPart = -rem_hns;
+                  if (SetWaitableTimer(pace_timer, &due, 0, NULL, NULL, FALSE)) {
+                    WaitForSingleObject(pace_timer, 10);
+                  }
+                }
+                QueryPerformanceCounter(&last_beat);
+                return;
+              }
+            } else {
+              last_beat = now;
+              return;
+            }
+          } else {
+            last_beat = now;
+            return;
+          }
+        }
+      }
+    }
     if (allow_skip_when_late && last_beat.QuadPart > 0) {
       LARGE_INTEGER now;
       QueryPerformanceCounter(&now);
