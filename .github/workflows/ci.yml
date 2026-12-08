@@ -1338,6 +1338,7 @@ jobs:
             node scripts/test-host-stream-error.mjs & PIDS+=($!)
             node scripts/test-host-fonts.mjs & PIDS+=($!)
             node scripts/test-host-bare-ink.mjs & PIDS+=($!)
+            node scripts/test-host-boot.mjs & PIDS+=($!)
             node scripts/test-host-bridge-telemetry.mjs & PIDS+=($!)
             node scripts/test-host-present.mjs & PIDS+=($!)
             node scripts/test-host-pdf.mjs & PIDS+=($!)

@@ -964,6 +964,12 @@ assert '</script>\"' not in idx, 'script breakout escaped in JSON config'
     echo "FAIL: invar web build should reject 5-digit hex #12345" >&2
     exit 1
   fi
+  for bad_color in inherit unset initial revert notacolor; do
+    if "$INVAR" web build --pkg "$WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --boot-bg-dark "$bad_color" --json >/dev/null 2>&1; then
+      echo "FAIL: invar web build should reject CSS-wide/unknown color $bad_color" >&2
+      exit 1
+    fi
+  done
   "$INVAR" web build --pkg "$WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --title "Override App" --boot-accent "var(--brand)" --boot-bg-light "transparent" --json > "$TMP/boot_override.json"
   assert_py "
 import os, sys
@@ -1000,7 +1006,12 @@ assert 'href=\"./boot-icon.svg\"' in idx and 'data-wasm=\"./my_web_app.wasm\"' i
   rm -rf "$WEB_DIR/web"
   # web/index.html (with the 2 Tier 1 template markers stripped) must stay byte-identical to packages/site --shell-only.
   SITE_PARITY_OUT="$TMP/site-parity-out"
-  "$PIONC" run "$ROOT/packages/site" -- --shell-only "$SITE_PARITY_OUT" >/dev/null
+  SITE_PIONC="${PIONC:-$(command -v pionc || true)}"
+  if [ -z "$SITE_PIONC" ]; then
+    echo "FAIL: pionc not found (set PIONC or put pionc on PATH)" >&2
+    exit 1
+  fi
+  "$SITE_PIONC" run "$ROOT/packages/site" -- --shell-only "$SITE_PARITY_OUT" >/dev/null
   assert_py "
 import os, sys
 gen = open(os.path.join(sys.argv[1], 'index.html'), encoding='utf-8').read()

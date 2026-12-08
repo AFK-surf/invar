@@ -2187,7 +2187,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             boolean hasComposing = cs >= 0 && ce > cs;
             if (inputQueue.batchDepth() > 0 || hasComposing) {
                 if (hasComposing) removeComposingSpans(ed);
-                inputQueue.reset();
+                inputQueue.clearBatchDepth();
                 edited();
             }
             String t = ed.toString();
@@ -2286,7 +2286,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
         boolean acceptAppEdit(String text, int a, int b) {
             if (isStale() || matchesAppState(text, a, b)) return false;
-            inputQueue.clearPending();
+            inputQueue.clearPendingDeletes();
             removeComposingSpans(ed);
             ed.replace(0, ed.length(), text);
             int n = text.length();
