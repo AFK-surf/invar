@@ -193,6 +193,7 @@ struct DrawState {
   mut scrims : Array[Int]
   mut raising : Bool
   mut tops : Array[(Int, Int)]
+  mut raised_tops : Array[(Int, Int)]
   mut covers : Array[Int]
   mut over_cover : Array[(Int, Double, Double, Double)]
   mut covering : Bool
@@ -271,6 +272,7 @@ fn reset_drawing() -> Unit {
   dr.scrims.clear()
   dr.raising = false
   dr.tops.clear()
+  dr.raised_tops.clear()
   dr.moves.clear()
   dr.covers.clear()
   dr.over_cover.clear()
@@ -1725,6 +1727,13 @@ fn Ctx::paint_raised(self : Ctx) -> Unit {
 fn Ctx::paint_top(self : Ctx, from : Int) -> Unit {
   if dr.mode != mode_hits && self.ninst > from {
     dr.tops.push((from, self.ninst))
+    // Instances raised out of their container by `raise_tops` cannot stay cached inside a
+    // `RideKept` or `ListRiding` host group (`kind 13`).
+    ride_spoil()
+    match list_riding.v {
+      Some(l) => l.spoiled = true
+      Option::None => ()
+    }
   }
 }
 
@@ -1735,14 +1744,45 @@ fn Ctx::raise_tops(self : Ctx) -> Unit {
   if dr.tops.is_empty() {
     return
   }
+  let mut raised_count = 0
+  for r in dr.tops {
+    if r.1 > r.0 {
+      raised_count += r.1 - r.0
+    }
+  }
   self.raise_ranges(dr.tops)
+  if raised_count > 0 {
+    dr.raised_tops.push((self.ninst - raised_count, self.ninst))
+  }
   dr.tops.clear()
 }
 
 ///|
 /// Instances in `ranges` (in order, apart) moved after all the rest painted so far, the rest closed up in its order.
 fn Ctx::raise_ranges(self : Ctx, ranges : Array[(Int, Int)]) -> Unit {
-  self.flat_from(ranges[0].0)
+  if ranges.is_empty() {
+    return
+  }
+  let from = ranges[0].0
+  self.flat_from(from)
+  // Any `ListHead` whose span overlaps `[from, self.ninst)` was flattened above and its instances
+  // are about to be reordered/shifted; drop it so `list_looks` never re-stamps a stale pre-raise
+  // group header over shifted instances.
+  if !list_heads.is_empty() {
+    let mut write = 0
+    for i in 0..<list_heads.length() {
+      let h = list_heads[i]
+      let hn = h.head[14].to_double().to_int()
+      let hend = if hn > 1 { h.at + hn } else { h.at + 1 }
+      if hend <= from {
+        if write != i {
+          list_heads[write] = h
+        }
+        write += 1
+      }
+    }
+    list_heads.truncate(write)
+  }
   let a = self.inst
   let raised : Array[Float] = []
   for r in ranges {

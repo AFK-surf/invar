@@ -277,6 +277,7 @@ fn snapshot_paint_tree_to_layer(
   }
   let saved_runs = seg_runs.copy()
   let saved_tops = dr.tops.copy()
+  let saved_raised_tops = dr.raised_tops.copy()
   let saved_scale = c.scale
   let saved_words_zoom = words_zoom.v
   let saved_shooting = shooting.v
@@ -287,6 +288,7 @@ fn snapshot_paint_tree_to_layer(
   ride_spans.clear()
   c.segs_cut(0)
   dr.tops.clear()
+  dr.raised_tops.clear()
   shooting.v = true
   shot_waits.v = false
   let base_scale = if saved_scale > 0.0 { saved_scale } else { sc }
@@ -345,6 +347,8 @@ fn snapshot_paint_tree_to_layer(
   seg_runs.extend(saved_runs)
   dr.tops.clear()
   dr.tops.extend(saved_tops)
+  dr.raised_tops.clear()
+  dr.raised_tops.extend(saved_raised_tops)
   c.scale = saved_scale
   words_zoom.v = saved_words_zoom
   shooting.v = saved_shooting

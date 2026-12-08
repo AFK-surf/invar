@@ -70,6 +70,14 @@ pub fn SpringFollow2D::release(self : SpringFollow2D, v : view::View, spec? : Sp
 }
 
 ///|
+/// Immediately dismiss engagement (`held = 0.0` at rest) and stop any in-flight spring timers.
+pub fn SpringFollow2D::dismiss(self : SpringFollow2D) -> Unit {
+  self.ax.put(self.ax.target())
+  self.ay.put(self.ay.target())
+  self.held.put(0.0)
+}
+
+///|
 /// Whether the controller is engaged or still animating out (`held.target() > 0.0 || held.goes(v)`).
 pub fn SpringFollow2D::active(self : SpringFollow2D, v : view::View) -> Bool {
   self.held.target() > 0.0 || self.held.goes(v)

@@ -177,6 +177,7 @@ fn window_kept_ui_1() -> Array[WindowKept] {
     scrims: [],
     raising: false,
     tops: [],
+    raised_tops: [],
     covers: [],
     over_cover: [],
     covering: false,
@@ -456,6 +457,7 @@ fn DrawState::window_put(self : DrawState, o : DrawState) -> Unit {
   self.scrims = o.scrims
   self.raising = o.raising
   self.tops = o.tops
+  self.raised_tops = o.raised_tops
   self.covers = o.covers
   self.over_cover = o.over_cover
   self.covering = o.covering

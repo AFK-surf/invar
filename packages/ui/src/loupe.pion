@@ -61,9 +61,15 @@ fn caret_read(st : Option[EditorState], which : Int, x : Double, y : Double) -> 
 }
 
 ///|
-/// Whether instance `k` is among what was painted over everything and is not yet raised (DrawState's `tops`).
+/// Whether instance `k` is among what was painted over everything (either pending in `dr.tops` or already raised before
+/// an overlay layer in `dr.raised_tops`).
 fn in_tops(k : Int) -> Bool {
   for r in dr.tops {
+    if k >= r.0 && k < r.1 {
+      return true
+    }
+  }
+  for r in dr.raised_tops {
     if k >= r.0 && k < r.1 {
       return true
     }
@@ -103,6 +109,8 @@ fn Ctx::view_magnified(self : Ctx, c : view::Content, x : Double, y : Double, s 
   let qx1f = qx1.to_float()
   let qy1f = qy1.to_float()
   let af = a.to_float()
+  // Flatten any cached group headers (`kind 13`) before `own` so magnification reads real screen-space instances.
+  self.flat_from(0)
   let i0 = self.ninst
   for k in 0..<own {
     let b = k * inst_size

@@ -536,6 +536,7 @@ let dr : DrawState = DrawState::{
   scrims: [],
   raising: false,
   tops: [],
+  raised_tops: [],
   covers: [],
   over_cover: [],
   covering: false,
