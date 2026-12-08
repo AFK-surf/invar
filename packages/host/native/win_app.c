@@ -26,6 +26,10 @@
 #include "frame_pace.h"
 #include "win_reveal.h"
 #include "win_suspend.h"
+#include "win_backdrop.h"
+#ifndef WS_EX_NOREDIRECTIONBITMAP
+#define WS_EX_NOREDIRECTIONBITMAP MB_WIN_EX_NOREDIRECTIONBITMAP
+#endif
 #include "term.h"
 #include "app_calls.h"  // the app's own calls
 #include "url_parts.h"  // what the log says of an address (mb_url_said)
@@ -140,6 +144,8 @@ typedef struct WinSlot {
   int held;
   // transparent borderless child window (win_open clear), floating panel mode, and app-managed visibility/cloak override
   int clear, panel, no_activate, hidden_by_app, keep_cloaked;
+  // created with WS_EX_NOREDIRECTIONBITMAP (no GDI redirection bitmap; DWM backdrop needs no -1 frame extension)
+  int no_redir;
   // native DWM system backdrop material active on this window (0: none, 1..5: WindowBackdrop)
   int backdrop;
   // what the app opened it as (mb_host_windows' 1, its spec; the first's, window_setup): its role (its place and size
@@ -300,6 +306,7 @@ static double setup_w, setup_h, setup_min_w, setup_min_h;
 // window's buttons the app's to draw (@ui's window_keys_own; each window's: WinSlot's snap_*)
 static int setup_inset;
 static int setup_backdrop;
+static int win_supports_backdrop(void);
 static int win_apply_backdrop(int wid, int kind);
 // a message posted from outside (mb_post_wake), a stream shown by its layer that said something (mb_app_streamed:
 // wParam its id), each told the app between frames, which asks for a frame only where something is left for one
@@ -1479,6 +1486,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
     case WM_ERASEBKGND:
+      if (ws->no_redir) return 1;
       if (ws->backdrop && !ws->clear) {
         RECT rc;
         if (GetClipBox((HDC)wp, &rc) != ERROR && !IsRectEmpty(&rc)) {
@@ -1998,8 +2006,10 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   win_slots[0].inset = setup_inset;
   win_slots[0].min_w = setup_min_w;
   win_slots[0].min_h = setup_min_h;
+  DWORD ex = (DWORD)mb_win_toplevel_ex_style(0, 0, win_supports_backdrop());
+  win_slots[0].no_redir = (ex & WS_EX_NOREDIRECTIONBITMAP) != 0 ? 1 : 0;
   win_making = 0;
-  hwnd = CreateWindowExW(0, cls, t, style, CW_USEDEFAULT, CW_USEDEFAULT, (int)ww, (int)wh, NULL, NULL,
+  hwnd = CreateWindowExW(ex, cls, t, style, CW_USEDEFAULT, CW_USEDEFAULT, (int)ww, (int)wh, NULL, NULL,
                          wc.hInstance, NULL);
   win_making = -1;
   allow_taskbar_button_msg(hwnd);
@@ -2246,10 +2256,6 @@ void mb_embed_tick(void) {
   }
 }
 
-#ifndef WS_EX_NOREDIRECTIONBITMAP
-#define WS_EX_NOREDIRECTIONBITMAP 0x00200000L
-#endif
-
 int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg) {
   if (!embed_mode || !render_ready || !*win_class || !embed_msg_hwnd) return -1;
   int wid = 0;
@@ -2430,9 +2436,6 @@ static char *utf8_of(const WCHAR *s, int n) {
 // spec says; one of a role where the last of the role was left as it closed (roles_kept), a second of a role open
 // beside the first of it down and to the right of the last one opened, never over it. Out of sight (cloaked) till its
 // first frame, drawn in the round of frames under way or the next, is on the screen (held_shown_now).
-#ifndef WS_EX_NOREDIRECTIONBITMAP
-#define WS_EX_NOREDIRECTIONBITMAP 0x00200000L
-#endif
 static int next_win_clear, next_win_no_activate;
 void mb_app_next_clear(void) {
   next_win_clear = 1;
@@ -2549,10 +2552,9 @@ static int win_open(moonbit_string_t what) {
   }
   jv_free(&spec);
   free(u);
-  DWORD ex = 0;
-  if (panel) ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | (clear ? WS_EX_NOREDIRECTIONBITMAP : 0);
-  else if (clear) ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW;
+  DWORD ex = (DWORD)mb_win_toplevel_ex_style(panel, clear, win_supports_backdrop());
   DWORD st = (panel || clear) ? WS_POPUP : WS_OVERLAPPEDWINDOW;
+  w->no_redir = (ex & WS_EX_NOREDIRECTIONBITMAP) != 0 ? 1 : 0;
   win_making = wid;
   HWND h = CreateWindowExW(ex, win_class, title, st, x, y, cx, cy, NULL, NULL, GetModuleHandleW(NULL),
                            NULL);
@@ -3257,17 +3259,10 @@ void mb_host_window_setup(double min_w, double min_h, double w, double h, int32_
   setup_h = h;
 }
 
-#ifndef MB_DWMWA_SYSTEMBACKDROP_TYPE
-#define MB_DWMWA_SYSTEMBACKDROP_TYPE 38
-#endif
-#define MB_DWMSBT_NONE 1
-#define MB_DWMSBT_MAINWINDOW 2
-#define MB_DWMSBT_TRANSIENTWINDOW 3
-#define MB_DWMSBT_TABBEDWINDOW 4
-
 static int win_supports_backdrop(void) {
   const wchar_t *no = mb_win_env(L"MBUI_NO_DCOMP");
-  if (no && *no && *no != L'0') return 0;
+  int dcomp_disabled = (no && *no && *no != L'0') ? 1 : 0;
+  if (dcomp_disabled) return 0;
   typedef LONG(WINAPI * RtlGetVersionFn)(OSVERSIONINFOW *);
   HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
   if (!ntdll) return 0;
@@ -3276,7 +3271,7 @@ static int win_supports_backdrop(void) {
   OSVERSIONINFOW vi = {sizeof vi};
   if (fn(&vi) != 0) return 0;
   // Windows 11 22H2 (build 22621) introduced DWMWA_SYSTEMBACKDROP_TYPE (attribute 38).
-  return (vi.dwMajorVersion > 10 || (vi.dwMajorVersion == 10 && vi.dwBuildNumber >= 22621)) ? 1 : 0;
+  return mb_win_backdrop_build_supported((uint32_t)vi.dwMajorVersion, (uint32_t)vi.dwBuildNumber, dcomp_disabled);
 }
 
 static int win_apply_backdrop(int wid, int kind) {
@@ -3286,10 +3281,12 @@ static int win_apply_backdrop(int wid, int kind) {
   if (!w->h || w->clear) return kind == 0 ? 1 : 0;
   if (kind == 0) {
     if (w->backdrop != 0) {
-      DWORD bt = MB_DWMSBT_NONE;
+      DWORD bt = (DWORD)MB_DWMSBT_NONE;
       DwmSetWindowAttribute(w->h, MB_DWMWA_SYSTEMBACKDROP_TYPE, &bt, sizeof bt);
-      MARGINS zero = {0, 0, 0, 0};
-      DwmExtendFrameIntoClientArea(w->h, &zero);
+      if (!w->no_redir) {
+        MARGINS zero = {0, 0, 0, 0};
+        DwmExtendFrameIntoClientArea(w->h, &zero);
+      }
       w->backdrop = 0;
       mb_render_set_clear(wid, 0);
       InvalidateRect(w->h, NULL, TRUE);
@@ -3298,12 +3295,19 @@ static int win_apply_backdrop(int wid, int kind) {
     return 1;
   }
   if (!win_supports_backdrop() || !mb_render_composed(wid)) return 0;
-  DWORD bt = kind == 3 ? MB_DWMSBT_MAINWINDOW : (kind == 4 ? MB_DWMSBT_TABBEDWINDOW : MB_DWMSBT_TRANSIENTWINDOW);
-  MARGINS sheet = {-1, -1, -1, -1};
-  if (FAILED(DwmExtendFrameIntoClientArea(w->h, &sheet))) return 0;
+  DWORD bt = (DWORD)mb_win_backdrop_dwm_type(kind);
+  int m = mb_win_backdrop_frame_margin(w->no_redir, 1);
+  MARGINS margins = {m, m, m, m};
+  if (m != 0) {
+    if (FAILED(DwmExtendFrameIntoClientArea(w->h, &margins))) return 0;
+  } else {
+    (void)DwmExtendFrameIntoClientArea(w->h, &margins);
+  }
   if (FAILED(DwmSetWindowAttribute(w->h, MB_DWMWA_SYSTEMBACKDROP_TYPE, &bt, sizeof bt))) {
-    MARGINS zero = {0, 0, 0, 0};
-    DwmExtendFrameIntoClientArea(w->h, &zero);
+    if (m != 0) {
+      MARGINS zero = {0, 0, 0, 0};
+      DwmExtendFrameIntoClientArea(w->h, &zero);
+    }
     return 0;
   }
   w->backdrop = kind;
