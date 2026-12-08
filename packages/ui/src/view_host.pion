@@ -7555,7 +7555,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
         }
       }
       tree_field_let_go(fid, x, y, true)
-      doc_surface_let_go(id)
+      doc_surface_let_go(id, up=true)
       h_frame_owed()
       true
     }

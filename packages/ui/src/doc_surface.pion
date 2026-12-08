@@ -241,6 +241,7 @@ pub struct DocSurface {
   priv mut drag_anchor_b : Option[DocPos]
   priv mut touch_down : Option[(Double, Double)]
   priv mut touch_strayed : Bool
+  priv mut touch_word_drag : Bool
   priv mut touch_hold_off : () -> Unit
   priv mut last_tap : (Double, Double, Double)
   priv mut last_click_at : Double
@@ -296,6 +297,7 @@ pub fn DocSurface::new(model : DocModel) -> DocSurface {
     drag_anchor_b: Option::None,
     touch_down: Option::None,
     touch_strayed: false,
+    touch_word_drag: false,
     touch_hold_off: fn() { },
     last_tap: (-1.0e9, 0.0, 0.0),
     last_click_at: -10000.0,
@@ -539,8 +541,19 @@ fn doc_block_ensure_tl(blk : DocBlock, w : Double) -> TextLayout {
     Option::None => {
       let c = g()
       let (base_text, base_sets) = signals::untracked(fn() { doc_block_content(blk) })
+      let ds = blk.surface
+      let ml = if ds.marked_block == blk.key { utf16::len(ds.marked) } else { 0 }
+      let (shown_text, shown_sets) = if ml > 0 {
+        match signals::untracked(fn() { (ds.model.selection)() }) {
+          Some(sel) if sel.focus.block == blk.key =>
+          (doc_insert_marked(base_text, sel.focus.offset, ds.marked), doc_shift_sets_for_marked(base_sets, sel.focus.offset, ml))
+          _ => (base_text, base_sets)
+        }
+      } else {
+        (base_text, base_sets)
+      }
       let (font_size, line_h, wt, style) = signals::untracked(fn() { doc_block_font_metrics(c, blk) })
-      let tl = layout_text(base_text, font_size, wt, dmax(w, 1.0), blk.look.wrap, line=line_h, style=style, set=base_sets)
+      let tl = layout_text(shown_text, font_size, wt, dmax(w, 1.0), blk.look.wrap, line=line_h, style=style, set=shown_sets)
       blk.tl = Some(tl)
       tl
     }
@@ -912,6 +925,7 @@ fn doc_surface_gone(id : view::NodeId, ds : DocSurface) -> Unit {
   ds.touch_hold_off = fn() { }
   ds.touch_down = Option::None
   ds.touch_strayed = false
+  ds.touch_word_drag = false
   if doc_surface_active_drag.v == Some(id) {
     doc_surface_active_drag.v = Option::None
     tree_edge_stop()
@@ -1956,6 +1970,7 @@ fn doc_surface_down(pressed_id : view::NodeId, x : Double, y : Double, at : Doub
   ds.touch_hold_off = fn() { }
   ds.touch_down = Option::None
   ds.touch_strayed = false
+  ds.touch_word_drag = false
   // Touch / Finger mode (matching `tree_field_down`): do NOT claim pointer-down so finger drags
   // scroll the enclosing `scrolls` naturally; tap places caret on release (`doc_surface_tapped`),
   // and holding still for `long_press_ms` selects the word under the finger (`doc_surface_held`).
@@ -2090,6 +2105,7 @@ fn doc_surface_held(sid : view::NodeId) -> Unit {
       ds.drag_anchor_a = Some(ua)
       ds.drag_anchor_b = Some(ub)
       ds.dragging = true
+      ds.touch_word_drag = true
       doc_surface_active_drag.v = Some(sid)
       tree_edge_from_node(sid)
       (ds.model.on_select)(DocSelection::range(ua, ub))
@@ -2190,18 +2206,30 @@ fn doc_surface_drag_tick() -> Unit {
 }
 
 ///|
-fn doc_surface_let_go(pressed_id : view::NodeId) -> Unit {
+fn doc_surface_let_go(pressed_id : view::NodeId, up~ : Bool = false) -> Unit {
   match doc_surface_of_node(pressed_id) {
     Some(ds) => {
+      let was_touch_word_drag = ds.touch_word_drag
       (ds.touch_hold_off)()
       ds.touch_hold_off = fn() { }
       ds.touch_down = Option::None
       ds.touch_strayed = false
+      ds.touch_word_drag = false
       if ds.dragging {
         ds.dragging = false
         if doc_surface_active_drag.v == ds.surface_node {
           doc_surface_active_drag.v = Option::None
           tree_edge_stop()
+        }
+      }
+      if up && was_touch_word_drag {
+        match ds.surface_node {
+          Some(sid) => {
+            let said = tree_said_id(sid)
+            desk.mutable_menus.push(([said], ds.drag_x, ds.drag_y))
+            notify_field_menu(said, ds.drag_x, ds.drag_y, doc_surface_can(ds))
+          }
+          Option::None => ()
         }
       }
     }
@@ -2219,6 +2247,7 @@ fn doc_surface_cancel_drag() -> Unit {
           ds.touch_hold_off = fn() { }
           ds.touch_down = Option::None
           ds.touch_strayed = false
+          ds.touch_word_drag = false
           ds.dragging = false
         }
         Option::None => ()

@@ -676,8 +676,10 @@ test "doc_surface_touch_finger_scroll_tap_double_tap_and_long_press" {
   let h = TestDocHarness::new(pairs)
   let ds = DocSurface::new(h.make_model())
   let sc = view::Scroll::new()
+  let menus : Array[Int] = []
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
+      on_field_menu(root, fn(id, _x, _y, _can) { menus.push(id) })
       root.scrolls(sc, fn(inner : view::View) -> Unit {
         inner.box(fn(doc : view::View) -> Unit {
           doc_surface(doc, ds) |> ignore
@@ -738,17 +740,30 @@ test "doc_surface_touch_finger_scroll_tap_double_tap_and_long_press" {
   let dt_sel = collections::opt_unwrap(h.sel.untracked())
   debug_assert(!dt_sel.is_collapsed() && dt_sel.anchor.block == tap_k && dt_sel.focus.block == tap_k, "finger double-tap selected word in \{tap_k}")
 
-  // 4. Long-press on another visible block -> selects word and allows word-drag
+  // 4. Long-press starting from a strictly collapsed caret on a DIFFERENT block (k0:0) ->
+  // must focus, select the word in tap_k (non-collapsed word range, NOT stolen by on_menu!),
+  // allow word-drag while held (0 menus while dragging), and offer the edit menu upon release.
+  h.sel.set(Some(DocSelection::caret("k0", 0)))
   ds.blur()
   t.draw()
   t.frame(ms=600.0)
+  let m0 = menus.length()
   on_pointer(0, tap_x, tap_y, 0)
-  t.frame(ms=long_press_ms + 40.0)
+  for _ in 0..<40 {
+    t.frame(ms=16.0)
+  }
   debug_assert(ds.focused(), "finger long-press focused surface")
   let lp_sel = collections::opt_unwrap(h.sel.untracked())
-  debug_assert(!lp_sel.is_collapsed() && lp_sel.anchor.block == tap_k, "finger long-press selected word in \{tap_k}")
-  on_pointer(2, tap_x, tap_y, 0)
+  debug_assert(!lp_sel.is_collapsed() && lp_sel.anchor.block == tap_k && lp_sel.focus.block == tap_k && lp_sel.focus.offset > lp_sel.anchor.offset, "finger long-press from collapsed selected word in \{tap_k}, got \{lp_sel.anchor.block}:\{lp_sel.anchor.offset}..\{lp_sel.focus.block}:\{lp_sel.focus.offset}")
+  debug_assert(menus.length() == m0, "no context menu pops while finger still held for word-drag")
+  // Drag right across next word -> extends word selection
+  on_pointer(1, tap_x + 70.0, tap_y, 0)
   t.draw()
+  let lp_drag = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(lp_drag.focus.offset > lp_sel.focus.offset, "long-press word-drag extended selection: \{lp_sel.focus.offset} -> \{lp_drag.focus.offset}")
+  on_pointer(2, tap_x + 70.0, tap_y, 0)
+  t.draw()
+  debug_assert(menus.length() == m0 + 1, "releasing long-press word-drag offered editing menu once, got \{menus.length() - m0}")
 
   t.dispose()
 }
