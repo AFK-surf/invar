@@ -67,7 +67,7 @@ pub fn build_page(root : view::View, field : ui::Field, on_send : () -> Unit) ->
 ### 0a. `lg::surface_in(v)` / `lg::surface()` & `lg::SurfacePalette` & 圆角语法
 - **适用场景**：页面底色与内容层语义配色唯一权威来源（`canvas` / `grouped_bg` / `sidebar` / `card` / `card_secondary` / `ink` / `ink_secondary` / `ink_tertiary` / `separator` / `separator_strong` / `row_hover` / `row_selected` / `accent` / `accent_tint` / `positive` / `warning` / `danger` / `code_bg` / `code_header`）。
 - **子树主题优先**：自定义业务节点优先调用 `lg::surface_in(v)` / `lg::colors_in(v)` / `lg::is_dark_in(v)`，使节点自动跟随最近的 `<lg::Theme>` / `provide_dark(_by)`（且跨 `View::show_scoped` Portal 继承）；仅在无 `View` 上下文时使用全局 `lg::surface()` / `lg::colors()` / `lg::is_dark()` 或显式 `lg::surface_for(dark)` / `lg::colors_for(dark)`。
-- **圆角与分割线常量**（R1–R5，见 DESIGN.md Law 3）：容器三档 `r_overlay = 28.0`（浮层，内边距 20）、`r_card = 20.0`（卡片）、`r_block = 12.0`（内容块）；标准控件统一 32pt 高（胶囊 `r = 16`），行高亮一律胶囊（`row_radius = 20.0`）；嵌套块 `max(R − pad, 12)`；`hairline_w = 0.5`、`lg::concentric(outer, inset)`；`r_sheet` / `r_panel` / `r_row` / `r_chip` 为兼容别名（28 / 28 / 20 / 16，deprecated）。
+- **圆角与分割线常量**（R1–R5，见 DESIGN.md Law 3）：容器三档 `r_overlay = 28.0`（浮层：外边距固定 12 保四角 32pt 控件同心，`28 - 12 = 16`；仅裸文字/标题块再内缩 `lg::overlay_text_inset = 8.0`，距外边 20，绝不靠撑大外边距牺牲同心）、`r_card = 20.0`（卡片）、`r_block = 12.0`（内容块）；标准控件统一 32pt 高（胶囊 `r = 16`），行高亮一律胶囊（`row_radius = 20.0`）；嵌套块 `max(R − pad, 12)`；`hairline_w = 0.5`、`lg::concentric(outer, inset)`；`r_sheet` / `r_panel` / `r_row` / `r_chip` 为兼容别名（28 / 28 / 20 / 16，deprecated）。
 ```pion
 root.ground(fn() { lg::surface_in(root).canvas }) // 闭包经 `into` 成为响应式 Live，换主题自动重取
 let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0

@@ -1,8 +1,8 @@
 // Reference recipes: real screens built only from `lg` defaults. Copy these instead of inventing geometry.
 //
 // Every recipe uses the components' own defaults: no `radius=`, no `pad=`, no literal control heights. The defaults
-// carry the grammar (packages/lg/DESIGN.md Law 3): controls are 32pt capsules, overlays are 28 round with a 20pt
-// inset, cards are 20, blocks are 12, separators are 0.5pt hairlines, and a list inside a surface is borderless.
+// carry the grammar (packages/lg/DESIGN.md Law 3): controls are 32pt capsules, overlays are 28 round with a 12pt
+// inset (bare words `overlay_text_inset` more), cards are 20, blocks are 12, separators are 0.5pt hairlines, and a list inside a surface is borderless.
 //
 //   1. recipe_sidebar_drawer   floating sidebar drawer: search, tool buttons, borderless lists, footer action
 //   2. recipe_settings_page    settings page: page shell, grouped lists, a one-row destructive group, controls
@@ -146,8 +146,9 @@ pub fn recipe_settings_page(root : view::View) -> Unit {
   </lg::PageShell>
 }
 
-/// 3. A share popover opened from a top-bar pill: its content 20 in from the 28 corner, a title, a switch row, a link
-/// field (a 44pt capsule holding a 32pt round copy button) and a 32pt action.
+/// 3. A share popover opened from a top-bar pill: its controls on the overlay's 12pt track (concentric with its 28
+/// corner), its title and words `lg::overlay_text_inset` further in (20 from the edge), a switch row, a link field (a
+/// 44pt capsule holding a 32pt round copy button) and a 32pt action.
 pub fn recipe_share_popover(root : view::View, open? : signals::Signal[Bool]) -> Unit {
   let open = match open {
     Some(o) => o
@@ -173,19 +174,25 @@ pub fn recipe_share_popover(root : view::View, open? : signals::Signal[Bool]) ->
               in={c}
               gap={14.0}
               children={fn(col : view::View) -> Unit {
-                <ui::Text in={col} text="Share document" size={15.0} weight={600} />
-                <ui::Row in={col} gap={12.0} align={.Start}>
-                  <ui::Col fill gap={2.0}>
-                    <ui::Text text="Anyone with the link" size={14.0} />
-                    <ui::Text text="Can view and comment" size={12.0} color_by=>{ lg::surface_in(col).ink_secondary } />
-                  </ui::Col>
-                  <lg::Toggle label="Public link" on_by=>{ public.get() } on_change={fn(v : Bool) { public.set(v) }} />
-                </ui::Row>
-                // (the link: a read-only field, a 44pt capsule, holding a round 32pt copy button)
+                // (the overlay's 12pt inset keeps the controls in its corners concentric with its 28; bare words stand
+                // `overlay_text_inset` further in, 20 from the edge)
+                let title = <ui::Col in={col} />
+                title.padding((lg::overlay_text_inset, lg::overlay_text_inset, lg::overlay_text_inset, 0.0))
+                <ui::Text in={title} text="Share document" size={15.0} weight={600} />
+                let switch_row = <ui::Row in={col} gap={12.0} align={.Start} />
+                // (the words 20 in; the 28pt switch 14 in from the side, its capsule's end concentric with the corner)
+                switch_row.padding((lg::overlay_text_inset, 0.0, 2.0, 0.0))
+                <ui::Col in={switch_row} fill gap={2.0}>
+                  <ui::Text text="Anyone with the link" size={14.0} />
+                  <ui::Text text="Can view and comment" size={12.0} color_by=>{ lg::surface_in(col).ink_secondary } />
+                </ui::Col>
+                <lg::Toggle in={switch_row} label="Public link" on_by=>{ public.get() } on_change={fn(v : Bool) { public.set(v) }} />
+                // (the link: a read-only field, a 44pt capsule on the 12pt track, holding a round 32pt copy button)
                 lg::liquid_text_field_node(
                   col,
                   link,
                   label=fn() { "Link" },
+                  show_label=false,
                   read_only=fn() { true },
                   height_by=fn() { 44.0 },
                   trail=fn(tr : view::View, _ink : () -> Int64) -> Unit {

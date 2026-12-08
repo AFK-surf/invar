@@ -499,7 +499,8 @@ pub fn liquid_panel_node(
   label~ : () -> String = fn() { "Panel" },
   loc~ : String = "",
 ) -> view::View {
-  // (a floating panel is an overlay, 28 round, 20 in; a content panel a card, 20 round, 16 in, as a surface card)
+  // (a floating panel is an overlay, 28 round, 12 in (its words `overlay_text_inset` more); a content panel a card,
+  // 20 round, 16 in, as a surface card)
   let radius = match radius {
     Some(r) => r
     None => if floating { ovl_panel_floating_radius } else { ovl_panel_radius }

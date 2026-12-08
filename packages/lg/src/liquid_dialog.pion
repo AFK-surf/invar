@@ -62,7 +62,7 @@ pub fn liquid_dialog_surface_decorate(
   shell
 }
 
-/// Composable single-layer dense Liquid Glass dialog shell (`r=24pt` by default) with symmetric
+/// Composable single-layer dense Liquid Glass dialog shell (an overlay's `r=28pt` by default) with symmetric
 /// `liquid_dialog_glass`, `glass_overlay_shadow`, `shadow_outside(Is(true))`, solid-mode 1pt hairline
 /// fallback, and `clips(Is(true))`. Lets callers such as centered panels, confirm dialogs, and command
 /// switchers own their routing, scroll body, and footer layout while reusing calibrated dialog optics.
@@ -112,7 +112,7 @@ fn dialog_button(
     let btn_r = button_h / 2.0
     let hover_t = motion::hover_fade(b, fn() { btn.hovered() })
     let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
-    // 36pt hit area around the 30pt visual capsule: -3pt vertical margins keep layout height and the 9 + 15 = 24 concentric edge.
+    // 36pt hit area around the 32pt visual capsule: -2pt vertical margins keep layout height and the 12 + 16 = 28 concentric edge.
     b
     .grow(view::Live::Is(1.0))
     .row(view::Live::Is(true))
@@ -152,7 +152,7 @@ fn dialog_button(
 }
 
 /// A LiquidDialog in `parent` (the window's root, or a layer over all of it), open while `open` says.
-/// Compact iOS 26/27 Alert proportions (`width=320pt`, `r=34pt`, concentric `40pt` buttons inside `14pt` padding).
+/// Compact iOS 26/27 Alert proportions (`width=320pt`, an overlay's `r=28pt`, concentric 32pt capsule buttons 12pt in).
 pub fn liquid_dialog_node(
   parent : view::View,
   open : () -> Bool,

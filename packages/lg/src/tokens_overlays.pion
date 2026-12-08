@@ -379,8 +379,9 @@ let ovl_select_gap : Double = 7.0
 let ovl_select_chevron : Double = 13.0
 
 let ovl_popover_radius : Double = 28.0
-/// An overlay's breathing room: 20 in from its 28 corner, as a dialog's and a sheet's.
-let ovl_popover_pad : Double = 20.0
+/// An overlay's inset: 12 in from its 28 corner, so the 32pt controls in its corners stay concentric (28 - 12 == 16).
+/// Bare words and title blocks take `overlay_text_inset` more (20 from the edge, as a dialog's and a sheet's).
+let ovl_popover_pad : Double = 12.0
 
 let ovl_dialog_radius : Double = 28.0
 

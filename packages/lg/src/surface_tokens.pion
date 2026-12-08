@@ -146,6 +146,10 @@ pub let r_row : Double = 20.0
 /// Deprecated: chips are capsules, half their 32pt height.
 pub let r_chip : Double = 16.0
 pub let hairline_w : Double = 0.5
+/// What bare words and title blocks stand further in inside an overlay (popover, floating panel), whose own 12pt inset
+/// keeps its corner controls concentric: 12 + 8 == 20 from the edge, as a dialog's and a sheet's words. Never widen the
+/// overlay's inset for the words' sake: the 32pt controls in its corners would stop following its 28.
+pub let overlay_text_inset : Double = 8.0
 
 /// Exact concentric inner corner radius: `max(0.0, outer - inset)`.
 pub fn concentric(outer : Double, inset : Double) -> Double {
