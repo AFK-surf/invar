@@ -3,10 +3,10 @@
 // at the start.
 
 ///|
-fn range_part_sum(t : FixedArray[Int]) -> String {
+fn range_part_sum(t : ImmArray[Int]) -> String {
   let mut h = 0xcbf29ce484222325L
-  for v in t {
-    h = (h ^ v.to_int64()) * 0x100000001b3L
+  for i in 0..<t.length() {
+    h = (h ^ t[i].to_int64()) * 0x100000001b3L
   }
   "\{t.length()}:\{h}"
 }
@@ -35,4 +35,6 @@ test "range tables decode to the same starts, values, Latin-1 table and CJK valu
   for c in 0..<256 {
     debug_assert(line_table.low[c] == line_table.search(c) && grapheme_table.low[c] == grapheme_table.search(c), "low \{c}")
   }
+  // Compile-time Send proof for Mutex::lock() safety across threads.
+  let _ : Channel[RangeTable] = Channel::new(1)
 }

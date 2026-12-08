@@ -24,18 +24,18 @@ fn indic_categories(t : IndicTables, u : Int) -> (Int, Int) {
 ///|
 /// The Indic shaper's tables (each `indic_<name>` or `indic_machine_<name>` of 00_init_order.pion's texts, decoded).
 struct IndicTables {
-  values : FixedArray[Int]
-  u8 : FixedArray[Int]
-  trans_keys : FixedArray[Int]
-  char_class : FixedArray[Int]
-  index_offsets : FixedArray[Int]
-  indices : FixedArray[Int]
-  index_defaults : FixedArray[Int]
-  cond_targs : FixedArray[Int]
-  cond_actions : FixedArray[Int]
-  to_state_actions : FixedArray[Int]
-  from_state_actions : FixedArray[Int]
-  eof_trans : FixedArray[Int]
+  values : ImmArray[Int]
+  u8 : ImmArray[Int]
+  trans_keys : ImmArray[Int]
+  char_class : ImmArray[Int]
+  index_offsets : ImmArray[Int]
+  indices : ImmArray[Int]
+  index_defaults : ImmArray[Int]
+  cond_targs : ImmArray[Int]
+  cond_actions : ImmArray[Int]
+  to_state_actions : ImmArray[Int]
+  from_state_actions : ImmArray[Int]
+  eof_trans : ImmArray[Int]
 }
 
 ///|
@@ -47,18 +47,18 @@ fn indic_tables() -> IndicTables {
     Some(t) => t
     None => {
       let t = IndicTables::{
-        values: packed_ints(indic_values_text),
-        u8: packed_ints(indic_u8_text),
-        trans_keys: packed_ints(indic_machine_trans_keys_text),
-        char_class: packed_ints(indic_machine_char_class_text),
-        index_offsets: packed_ints(indic_machine_index_offsets_text),
-        indices: packed_ints(indic_machine_indices_text),
-        index_defaults: packed_ints(indic_machine_index_defaults_text),
-        cond_targs: packed_ints(indic_machine_cond_targs_text),
-        cond_actions: packed_ints(indic_machine_cond_actions_text),
-        to_state_actions: packed_ints(indic_machine_to_state_actions_text),
-        from_state_actions: packed_ints(indic_machine_from_state_actions_text),
-        eof_trans: packed_ints(indic_machine_eof_trans_text),
+        values: packed_ints(indic_values_text).to_imm(),
+        u8: packed_ints(indic_u8_text).to_imm(),
+        trans_keys: packed_ints(indic_machine_trans_keys_text).to_imm(),
+        char_class: packed_ints(indic_machine_char_class_text).to_imm(),
+        index_offsets: packed_ints(indic_machine_index_offsets_text).to_imm(),
+        indices: packed_ints(indic_machine_indices_text).to_imm(),
+        index_defaults: packed_ints(indic_machine_index_defaults_text).to_imm(),
+        cond_targs: packed_ints(indic_machine_cond_targs_text).to_imm(),
+        cond_actions: packed_ints(indic_machine_cond_actions_text).to_imm(),
+        to_state_actions: packed_ints(indic_machine_to_state_actions_text).to_imm(),
+        from_state_actions: packed_ints(indic_machine_from_state_actions_text).to_imm(),
+        eof_trans: packed_ints(indic_machine_eof_trans_text).to_imm(),
       }
       indic_tables_once.set(Some(t))
       t

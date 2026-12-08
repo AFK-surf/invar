@@ -57,7 +57,7 @@ let arabic_joining_u8_text : String = (
 )
 
 /// arabic_joining_u8, decoded the first time Arabic or Syriac is shaped (arabic_joining_u8()).
-let arabic_joining_u8_once : Mutex[Option[FixedArray[Int]]] = Mutex::new(Option::None)
+let arabic_joining_u8_once : Mutex[Option[ImmArray[Int]]] = Mutex::new(Option::None)
 
 let UPROPS_GENERAL_CATEGORY : Int = 0x001F
 
