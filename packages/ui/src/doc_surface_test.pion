@@ -1690,3 +1690,121 @@ test "doc_surface_atom_outer_handles_and_menu_cache_and_deleted_fixed_block" {
   feel_as(-1)
   t.dispose()
 }
+
+///|
+test "doc_surface_android_native_key_copy_and_scaled_hit_caret_and_double_tap_blank" {
+  // 1. Android native toolbar sends Native.key(key_copy=13, 0) directly (without field_menu_bar).
+  let h = TestDocHarness::new([("b0", "alpha    beta"), ("atom1", "\u{FFFC}")])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.width(view::Live::Is(Some(320.0))).gap(6.0) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+        doc.box(fn(a : view::View) -> Unit {
+          a.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(28.0))) |> ignore
+          doc_atom(a, ds, "atom1", radius=6.0) |> ignore
+        })
+      })
+    },
+    w=340.0,
+    h=180.0,
+    pointing=Pointing::Finger,
+  )
+  feel_as(2)
+  t.draw()
+  let (bx, by, _, bh) = collections::opt_unwrap(ds.block_rect("b0"))
+  let beta_off = 9
+  // Long-press "beta" -> release -> open native menu -> invoke Native.key(key_copy, 0).
+  let (ax, _, aw, _) = collections::opt_unwrap(ds.block_rect("atom1"))
+  let mut beta_x = bx + 85.0
+  for probe in 50..<180 {
+    let px = bx + probe.to_double()
+    if ds.block_offset_at("b0", px, by + bh / 2.0).unwrap_or(-1) >= beta_off {
+      beta_x = px + 6.0
+      break
+    }
+  }
+  on_pointer(0, beta_x, by + bh / 2.0, 0)
+  t.frame(ms=long_press_ms + 30.0)
+  on_pointer(2, beta_x, by + bh / 2.0, 0)
+  t.draw()
+  debug_assert(ds.touch_menu && ds.touch_sel_handles, "long-press opened native touch menu and handles")
+  on_key(key_copy, 0)
+  t.draw()
+  debug_assert(t.fake.clipboard == "beta", "Android Native.key(13,0) copied beta: \{t.fake.clipboard}")
+  debug_assert(!ds.touch_menu && !ds.touch_sel_handles && !ds.touch_caret_handle, "Android Native.key(13,0) dismissed menu and handles")
+  let after_kcopy = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(after_kcopy == DocSelection::caret("b0", 13), "Android Native.key(13,0) collapsed caret to hi: \{after_kcopy.focus.block}:\{after_kcopy.focus.offset}")
+
+  // 2. Double-tap on whitespace gap ("    ") places collapsed caret AND opens paste/select-all menu.
+  let mut space_x = bx + 48.0
+  for probe in 20..<120 {
+    let px = bx + probe.to_double()
+    let off = ds.block_offset_at("b0", px, by + bh / 2.0).unwrap_or(-1)
+    if off >= 6 && off <= 8 {
+      space_x = px
+      break
+    }
+  }
+  t.frame(ms=double_tap_ms + 100.0)
+  on_pointer(0, space_x, by + bh / 2.0, 0)
+  on_pointer(2, space_x, by + bh / 2.0, 0)
+  t.frame(ms=40.0)
+  on_pointer(0, space_x, by + bh / 2.0, 0)
+  on_pointer(2, space_x, by + bh / 2.0, 0)
+  t.draw()
+  let dt_sel = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(dt_sel.is_collapsed() && ds.touch_menu && !ds.touch_sel_handles, "double-tap on blank gap placed caret and opened touch menu")
+
+  // 3. Collapsed caret at atom1:1 reports right edge of atom1.
+  h.sel.set(Some(DocSelection::caret("atom1", 1)))
+  t.draw()
+  let (cx_a1, _, _, _) = collections::opt_unwrap(ds.caret_rect())
+  debug_assert((cx_a1 - (ax + aw)).abs() < 1.0, "caret_rect at atom1:1 must be at atom right edge: \{cx_a1} vs \{ax + aw}")
+  feel_as(-1)
+  t.dispose()
+
+  // 4. Parent scale 2x: hit-testing, painted handle, collapsed caret_rect, menu rect, and loupe all agree.
+  let h2 = TestDocHarness::new([("b0", "0123456789abcdef")])
+  let ds2 = DocSurface::new(h2.make_model())
+  let t2 = Tester::tree(
+    fn(root : view::View) -> Unit {
+      field_menu_bar(root) |> ignore
+      root.padding((120.0, 40.0, 0.0, 0.0)) |> ignore
+      root.box(fn(scaled : view::View) -> Unit {
+        scaled.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(40.0))).scale(view::Live::Is(2.0)) |> ignore
+        scaled.box(fn(doc : view::View) -> Unit {
+          doc_surface(doc, ds2) |> ignore
+          doc.width(view::Live::Is(Some(200.0))) |> ignore
+          doc.box(fn(b : view::View) -> Unit { doc_block(b, ds2, "b0", fn() { h2.text_of("b0") }) |> ignore })
+        })
+      })
+    },
+    w=500.0,
+    h=200.0,
+    pointing=Pointing::Finger,
+  )
+  feel_as(2)
+  t2.draw()
+  ds2.focus()
+  h2.sel.set(Some(DocSelection::range(DocPos::new("b0", 0), DocPos::new("b0", 6))))
+  ds2.touch_sel_handles = true
+  t2.draw()
+  let handle_x = ds2.sel_bx
+  let (s_bx, s_by, _, s_bh) = collections::opt_unwrap(ds2.block_rect("b0"))
+  let hit_off = ds2.block_offset_at("b0", handle_x, s_by + s_bh / 2.0).unwrap_or(-1)
+  debug_assert(hit_off == 6, "2x scaled block_offset_at at painted handle_x=\{handle_x} must hit offset 6, got \{hit_off} (bx=\{s_bx})")
+  // Collapsed caret at offset 6 must match handle_x and open menu at the same scaled x.
+  h2.sel.set(Some(DocSelection::caret("b0", 6)))
+  ds2.touch_menu = true
+  ds2.redraw()
+  t2.draw()
+  let (cr_x, _, _, _) = collections::opt_unwrap(ds2.caret_rect())
+  let fm_s = collections::opt_unwrap(field_menu_now())
+  debug_assert((cr_x - handle_x).abs() < 1.5, "2x scaled caret_rect x=\{cr_x} must match painted handle_x=\{handle_x}")
+  debug_assert((fm_s.x - handle_x).abs() < 1.5, "2x scaled collapsed field_menu_now x=\{fm_s.x} must match handle_x=\{handle_x}")
+  feel_as(-1)
+  t2.dispose()
+}
