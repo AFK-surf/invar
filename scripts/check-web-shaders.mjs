@@ -135,7 +135,7 @@ function buildTestPrograms(shaders) {
     throw new Error('FS does not start with #version 300 es');
   }
   const fsTail = shaders.FS.slice(fsHeader.length);
-  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 7 || kind === 10 || kind === 11;
+  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 6 || kind === 7 || kind === 10 || kind === 11 || kind === 13;
   const programs = [];
   for (const kind of ONE_KINDS) {
     programs.push({
