@@ -37,13 +37,23 @@ struct TreeNative {
 // moved to 00_init_order.pion: tree_natives_rev
 
 ///|
+fn ensure_tree_native_painter() -> Unit {
+  if tree_native_painter.v is Some(_) {
+    return
+  }
+  tree_native_painter.v = Some(fn(c, id, tn, x, y, w, h, s, ground_corners) {
+    c.paint_tree_native(id, tn, x, y, w, h, s, ground_corners=ground_corners)
+  })
+}
+
+///|
 /// Native view `view` in a box of `parent`'s, as big as the box is said to be (its height the app's: a page's said
 /// height, a placeholder's till it has drawn), seen within it and what clips it, its content's corners round by
 /// `corners` as it is drawn (each frame: a visualization's the placeholder's while it waits, square once shown; none:
 /// square). Let go with the node: closed, unless `kept` (the app keeps the view past it, and closes it itself; it is
 /// only hidden then). One view in one node: given to another while one holds it, a fault. The box made.
-
 pub fn native(parent : view::View, view : NativeView, corners? : () -> (Double, Double, Double, Double), kept? : Bool, loc~ : String = "") -> view::View {
+  ensure_tree_native_painter()
   let corners = match corners { Some(v) => v, None => fn() { (0.0, 0.0, 0.0, 0.0) } }
   let kept = kept.unwrap_or(false)
 

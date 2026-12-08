@@ -828,9 +828,23 @@ fn tree_terminal_gone(id : view::NodeId) -> Unit {
 }
 
 ///|
+fn ensure_tree_terminal_hooks() -> Unit {
+  if tree_terminal_hooks.v is Some(_) {
+    return
+  }
+  tree_terminal_hooks.v = Some(TreeTerminalHooks::{
+    paint: fn(c, id, tt, x, y, w, h, s, a, laid) {
+      c.paint_tree_terminal(id, tt, x, y, w, h, s, a, laid=laid)
+    },
+    visible_text: fn(tt) { tt.visible_text() },
+  })
+}
+
+///|
 /// Dedicated monospace grid node for a `@hostapi.Terminal`.
 
 pub fn terminal_grid(parent : view::View, term : () -> Option[hostapi::Terminal], rev : () -> Int, size : () -> Double, line_h : () -> Double, pad : () -> (Double, Double), focused : () -> Bool, composing : () -> String, default_fg? : Int64, default_bg? : Int64, cursor_color? : Int64, selection_bg? : Int64, on_cursor? : (Double, Double, Double) -> Unit, loc~ : String = "") -> view::View {
+  ensure_tree_terminal_hooks()
   let default_fg = match default_fg { Some(v) => v, None => 0xD8D9DBFFL }
   let default_bg = match default_bg { Some(v) => v, None => 0x16171AFFL }
   let cursor_color = match cursor_color { Some(v) => v, None => 0xE68A3EFFL }

@@ -1,0 +1,108 @@
+import "view"
+
+///|
+test "lazy subsystem hooks are safe no-ops when uninstalled and activate on first construction" {
+  let saved_doc = doc_surface_hooks.v
+  let saved_term = tree_terminal_hooks.v
+  let saved_stream = stream_hooks.v
+  let saved_stream_paint = tree_stream_painter.v
+  let saved_native = native_view_hooks.v
+  let saved_native_paint = tree_native_painter.v
+  let saved_pdf = pdf_opened_hook.v
+
+  doc_surface_hooks.v = Option::None
+  tree_terminal_hooks.v = Option::None
+  stream_hooks.v = Option::None
+  tree_stream_painter.v = Option::None
+  native_view_hooks.v = Option::None
+  tree_native_painter.v = Option::None
+  pdf_opened_hook.v = Option::None
+
+  let c = Ctx::new()
+  let nid = view::NodeId::{ at: 0, gen: 0 }
+  debug_assert(!doc_surface_hook_is_said(1), "is_said false when uninstalled")
+  debug_assert(doc_surface_hook_for_said(1) is Option::None, "for_said None when uninstalled")
+  debug_assert(!doc_surface_hook_of_node_some(nid), "of_node_some false when uninstalled")
+  debug_assert(!doc_surface_hook_text(c, 1, 0, "a", 0, 0), "text false when uninstalled")
+  doc_surface_hook_focus_went(1)
+  doc_surface_hook_focus_came(c)
+  doc_surface_hook_asked_told()
+  debug_assert(!doc_surface_hook_edit_now(1, 0), "edit_now false when uninstalled")
+  debug_assert(doc_surface_hook_can_for_said(1) is Option::None, "can_for_said None when uninstalled")
+  debug_assert(!doc_surface_hook_drag_tick(), "drag_tick false when uninstalled")
+  debug_assert(!doc_surface_hook_handle_down(0.0, 0.0, 0.0), "handle_down false when uninstalled")
+  debug_assert(!doc_surface_hook_down(nid, 0.0, 0.0, 0.0, 0), "down false when uninstalled")
+  debug_assert(!doc_surface_hook_moved(nid, 0.0, 0.0), "moved false when uninstalled")
+  doc_surface_hook_let_go(nid)
+  doc_surface_hook_cancel_drag()
+  debug_assert(!doc_surface_hook_wants_tab(1), "wants_tab false when uninstalled")
+  doc_surface_hook_forget()
+  stream_hook_said(0)
+  stream_hook_frame_start()
+  stream_hook_arrive()
+  stream_hook_after_paint()
+  native_view_hook_sync(c)
+  native_view_hook_asks(0)
+  native_view_hook_stood(0, 0)
+  native_view_hook_views_arrive()
+  native_view_hook_sites_arrive()
+  pdf_opened_hook_call(999999, -1)
+
+  // First construction of DocSurface installs doc_surface_hooks.
+  let _ds = DocSurface::new(DocModel::new(
+    block_keys=fn() { [] },
+    block_text=fn(_) { "" },
+    selection=fn() { Option::None },
+    on_select=fn(_) { () },
+    on_insert=fn(_) { () },
+    on_delete=fn(_) { () },
+    on_split=fn() { () },
+    on_paste=fn(_, _, _) { () },
+  ))
+  debug_assert(doc_surface_hooks.v is Some(_), "DocSurface::new installs doc_surface_hooks")
+
+  // First construction of Stream installs stream_hooks.
+  let s = Stream::new(shown=fn(_) { () }, broken=fn() { () })
+  debug_assert(stream_hooks.v is Some(_), "Stream::new installs stream_hooks")
+  s.close()
+
+  // First construction of NativeView installs native_view_hooks.
+  let nv = NativeView::page("<p>ok</p>")
+  debug_assert(native_view_hooks.v is Some(_), "NativeView::page installs native_view_hooks")
+  nv.close()
+
+  // First Pdf::open installs pdf_opened_hook.
+  let _pdf = Pdf::open(Bytes::new(0))
+  debug_assert(pdf_opened_hook.v is Some(_), "Pdf::open installs pdf_opened_hook")
+
+  // First terminal_grid, ui::stream, and ui::native mount install their tree hooks.
+  let tree = view::Tree::new(fn(root) {
+    terminal_grid(
+      root,
+      fn() { Option::None },
+      fn() { 0 },
+      fn() { 14.0 },
+      fn() { 18.0 },
+      fn() { (0.0, 0.0) },
+      fn() { false },
+      fn() { "" },
+    ) |> ignore
+    let s2 = Stream::new(shown=fn(_) { () }, broken=fn() { () })
+    stream(root, s2) |> ignore
+    let nv2 = NativeView::page("<p>tree</p>")
+    native(root, nv2) |> ignore
+  })
+  debug_assert(tree_terminal_hooks.v is Some(_), "terminal_grid installs tree_terminal_hooks")
+  debug_assert(tree_stream_painter.v is Some(_), "ui::stream installs tree_stream_painter")
+  debug_assert(tree_native_painter.v is Some(_), "ui::native installs tree_native_painter")
+  tree.dispose()
+
+  // Restore all seven saved hooks unconditionally so test execution leaves no residual hook state.
+  doc_surface_hooks.v = saved_doc
+  tree_terminal_hooks.v = saved_term
+  stream_hooks.v = saved_stream
+  tree_stream_painter.v = saved_stream_paint
+  native_view_hooks.v = saved_native
+  tree_native_painter.v = saved_native_paint
+  pdf_opened_hook.v = saved_pdf
+}

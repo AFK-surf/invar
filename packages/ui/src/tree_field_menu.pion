@@ -70,14 +70,7 @@ pub fn field_menu_dismiss() -> Unit {
       st.menu = false
       tree_field_redraw_st(st)
     }
-    _ =>
-    match doc_surface_for_said(c.focus) {
-      Some(ds) if ds.touch_menu => {
-        ds.touch_menu = false
-        ds.redraw()
-      }
-      _ => ()
-    }
+    _ => doc_surface_hook_dismiss_menu(c.focus)
   }
 }
 
@@ -132,28 +125,7 @@ fn Ctx::field_menu_compute(self : Ctx) -> (Option[FieldMenuNow], Bool) {
       }
       Option::None => (Option::None, false)
     }
-    _ =>
-    match doc_surface_for_said(self.focus) {
-      Some(ds) if ds.touch_menu && utf16::len(ds.marked) == 0 =>
-      match doc_surface_menu_rect(ds) {
-        Some((mx, my, mw, mh, selected)) =>
-        (
-          Some(FieldMenuNow::{
-            field: self.focus,
-            node: ds.surface_node,
-            x: mx,
-            y: my,
-            w: mw,
-            h: mh,
-            can: doc_surface_can(ds),
-            selected,
-          }),
-          doc_surface_menu_bar_own(ds),
-        )
-        Option::None => (Option::None, false)
-      }
-      _ => (Option::None, false)
-    }
+    _ => doc_surface_hook_menu_compute(self.focus)
   }
 }
 
@@ -189,24 +161,6 @@ fn tree_field_menu_dismiss_if_outside(tree : view::Tree, x : Double, y : Double)
       st.menu = false
       tree_field_redraw_st(st)
     }
-    _ =>
-    match doc_surface_for_said(c.focus) {
-      Some(ds) if ds.touch_menu => {
-        if tree_keeps_field_menu_at(tree, x, y) {
-          return
-        }
-        match (tree.target_at(x, y), ds.surface_node) {
-          (.Pressed(id), Some(sid)) =>
-          match doc_surface_of_node(id) {
-            Some(hit_ds) if physical_equal(hit_ds, ds) => return
-            _ => if id == sid { return }
-          }
-          _ => ()
-        }
-        ds.touch_menu = false
-        ds.redraw()
-      }
-      _ => ()
-    }
+    _ => doc_surface_hook_dismiss_menu_if_outside(tree, x, y, c.focus)
   }
 }

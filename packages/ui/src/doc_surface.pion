@@ -285,7 +285,134 @@ pub struct DocSurface {
 }
 
 ///|
+fn ensure_doc_surface_hooks() -> Unit {
+  if doc_surface_hooks.v is Some(_) {
+    return
+  }
+  doc_surface_hooks.v = Some(DocSurfaceHooks::{
+    is_said: doc_surface_is_said,
+    for_said: doc_surface_for_said,
+    of_node_some: fn(id) { doc_surface_of_node(id) is Some(_) },
+    text: fn(c, focus, kind, s, a, b) {
+      match doc_surface_for_said(focus) {
+        Some(ds) => doc_surface_text(c, ds, kind, s, a, b)
+        Option::None => false
+      }
+    },
+    focus_went: doc_surface_focus_went,
+    focus_came: doc_surface_focus_came,
+    asked_told: doc_surfaces_asked_told,
+    edit_now: doc_surface_edit_now,
+    apply_clipboard: doc_surface_apply_clipboard,
+    dismiss_menu: fn(focus) {
+      match doc_surface_for_said(focus) {
+        Some(ds) if ds.touch_menu => {
+          ds.touch_menu = false
+          ds.redraw()
+        }
+        _ => ()
+      }
+    },
+    menu_compute: fn(focus) {
+      match doc_surface_for_said(focus) {
+        Some(ds) if ds.touch_menu && utf16::len(ds.marked) == 0 =>
+        match doc_surface_menu_rect(ds) {
+          Some((mx, my, mw, mh, selected)) =>
+          (
+            Some(FieldMenuNow::{
+              field: focus,
+              node: ds.surface_node,
+              x: mx,
+              y: my,
+              w: mw,
+              h: mh,
+              can: doc_surface_can(ds),
+              selected,
+            }),
+            doc_surface_menu_bar_own(ds),
+          )
+          Option::None => (Option::None, false)
+        }
+        _ => (Option::None, false)
+      }
+    },
+    dismiss_menu_if_outside: fn(tree, x, y, focus) {
+      match doc_surface_for_said(focus) {
+        Some(ds) if ds.touch_menu => {
+          if tree_keeps_field_menu_at(tree, x, y) {
+            return
+          }
+          match (tree.target_at(x, y), ds.surface_node) {
+            (.Pressed(id), Some(sid)) =>
+            match doc_surface_of_node(id) {
+              Some(hit_ds) if physical_equal(hit_ds, ds) => return
+              _ => if id == sid { return }
+            }
+            _ => ()
+          }
+          ds.touch_menu = false
+          ds.redraw()
+        }
+        _ => ()
+      }
+    },
+    ime_resync: fn(c, focus) {
+      match doc_surface_for_said(focus) {
+        Some(ds) => doc_surface_ime_resync(c, ds)
+        Option::None => ()
+      }
+    },
+    sync_ime: fn(c, focus, next_ime_seq) {
+      match doc_surface_for_said(focus) {
+        Some(ds) => {
+          doc_surface_sync_ime(c, focus, ds, next_ime_seq)
+          true
+        }
+        Option::None => false
+      }
+    },
+    can_for_said: fn(focus) {
+      match doc_surface_for_said(focus) {
+        Some(ds) => Some(doc_surface_can(ds))
+        Option::None => Option::None
+      }
+    },
+    forget: doc_surfaces_forget,
+    drag_tick: fn() {
+      if doc_surface_dragging_active() {
+        doc_surface_drag_tick()
+        true
+      } else {
+        false
+      }
+    },
+    paint_block: fn(c, id, blk, x, y, cw, ch, s, a, laid) {
+      c.paint_doc_block(id, blk, x, y, cw, ch, s, a, laid=laid)
+    },
+    paint_atom: fn(c, atom, x, y, cw, ch, s, a, laid) {
+      c.paint_doc_atom(atom, x, y, cw, ch, s, a, laid=laid)
+    },
+    handle_down: doc_surface_handle_down,
+    down: doc_surface_down,
+    moved: doc_surface_moved,
+    let_go: fn(id, up) { doc_surface_let_go(id, up=up) },
+    cancel_drag: doc_surface_cancel_drag,
+    key: doc_surface_key,
+    asked: doc_surface_asked,
+    focus_within: doc_surface_focus_within,
+    caret_rect: fn(ds) { ds.caret_rect() },
+    wants_tab: fn(focus) {
+      match doc_surface_for_said(focus) {
+        Some(ds) if ds.model.on_key is Some(_) => true
+        _ => false
+      }
+    },
+  })
+}
+
+///|
 pub fn DocSurface::new(model : DocModel) -> DocSurface {
+  ensure_doc_surface_hooks()
   let empty_pos = DocPos::new("", 0)
   DocSurface::{
     model,

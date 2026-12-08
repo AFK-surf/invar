@@ -1,0 +1,465 @@
+import "signals"
+import "view"
+
+// Lazy process-wide dispatch tables for optional UI subsystems (`DocSurface`, `TreeTerminal`,
+// `Stream`/`TreeStream`, `NativeView`/`TreeNative`).
+//
+// Core frame/input/paint paths (`app.pion`, `view_host.pion`, `hostcall.pion`, `focus.pion`,
+// `editor.pion`, `tree_field.pion`, `tree_field_menu.pion`, `tree_select.pion`, `gaps_steady.pion`)
+// dispatch through these `Option[...]` hooks instead of calling subsystem functions directly.
+// Each subsystem installs its hook table on first construction (`DocSurface::new`, `terminal_grid`,
+// `Stream::new`, `ui::stream`, `NativeView::make`, `ui::native`, `Pdf::open`), so applications that
+// never construct an optional subsystem let whole-program DCE strip its unreachable implementation
+// paths from native and Wasm32 builds.
+
+///|
+struct DocSurfaceHooks {
+  is_said : (Int) -> Bool
+  for_said : (Int) -> Option[DocSurface]
+  of_node_some : (view::NodeId) -> Bool
+  text : (Ctx, Int, Int, String, Int, Int) -> Bool
+  focus_went : (Int) -> Unit
+  focus_came : (Ctx) -> Unit
+  asked_told : () -> Unit
+  edit_now : (Int, Int) -> Bool
+  apply_clipboard : (Int, Clipboard) -> Bool
+  dismiss_menu : (Int) -> Unit
+  menu_compute : (Int) -> (Option[FieldMenuNow], Bool)
+  dismiss_menu_if_outside : (view::Tree, Double, Double, Int) -> Unit
+  ime_resync : (Ctx, Int) -> Unit
+  sync_ime : (Ctx, Int, () -> Int) -> Bool
+  can_for_said : (Int) -> Option[Int]
+  forget : () -> Unit
+  drag_tick : () -> Bool
+  paint_block : (Ctx, view::NodeId, DocBlock, Double, Double, Double, Double, Double, Double, (Double, Double)) -> Unit
+  paint_atom : (Ctx, DocAtom, Double, Double, Double, Double, Double, Double, (Double, Double)) -> Unit
+  handle_down : (Double, Double, Double) -> Bool
+  down : (view::NodeId, Double, Double, Double, Int) -> Bool
+  moved : (view::NodeId, Double, Double) -> Bool
+  let_go : (view::NodeId, Bool) -> Unit
+  cancel_drag : () -> Unit
+  key : (Ctx, DocSurface, Int, Int) -> Bool
+  asked : (view::NodeId, view::Action) -> Bool
+  focus_within : (DocSurface) -> Option[(Double, Double)]
+  caret_rect : (DocSurface) -> Option[(Double, Double, Double, Double)]
+  wants_tab : (Int) -> Bool
+}
+
+///|
+struct TreeTerminalHooks {
+  paint : (Ctx, view::NodeId, TreeTerminal, Double, Double, Double, Double, Double, Double, (Double, Double)) -> Unit
+  visible_text : (TreeTerminal) -> String
+}
+
+///|
+struct StreamHooks {
+  said : (Int) -> Unit
+  frame_start : () -> Unit
+  arrive : () -> Unit
+  after_paint : () -> Unit
+}
+
+///|
+struct NativeViewHooks {
+  sync_views : (Ctx) -> Unit
+  view_asks : (Int) -> Unit
+  view_stood : (Int, Int) -> Unit
+  views_arrive : () -> Unit
+  sites_arrive : () -> Unit
+}
+
+///|
+fn doc_surface_hook_is_said(said : Int) -> Bool {
+  match doc_surface_hooks.v {
+    Some(h) => (h.is_said)(said)
+    Option::None => false
+  }
+}
+
+///|
+fn doc_surface_hook_for_said(said : Int) -> Option[DocSurface] {
+  match doc_surface_hooks.v {
+    Some(h) => (h.for_said)(said)
+    Option::None => Option::None
+  }
+}
+
+///|
+fn doc_surface_hook_of_node_some(id : view::NodeId) -> Bool {
+  match doc_surface_hooks.v {
+    Some(h) => (h.of_node_some)(id)
+    Option::None => false
+  }
+}
+
+///|
+fn doc_surface_hook_text(c : Ctx, focus : Int, kind : Int, s : String, a : Int, b : Int) -> Bool {
+  match doc_surface_hooks.v {
+    Some(h) => (h.text)(c, focus, kind, s, a, b)
+    Option::None => false
+  }
+}
+
+///|
+fn doc_surface_hook_focus_went(was : Int) -> Unit {
+  match doc_surface_hooks.v {
+    Some(h) => (h.focus_went)(was)
+    Option::None => ()
+  }
+}
+
+///|
+fn doc_surface_hook_focus_came(c : Ctx) -> Unit {
+  match doc_surface_hooks.v {
+    Some(h) => (h.focus_came)(c)
+    Option::None => ()
+  }
+}
+
+///|
+fn doc_surface_hook_asked_told() -> Unit {
+  match doc_surface_hooks.v {
+    Some(h) => (h.asked_told)()
+    Option::None => ()
+  }
+}
+
+///|
+fn doc_surface_hook_edit_now(said : Int, what : Int) -> Bool {
+  match doc_surface_hooks.v {
+    Some(h) => (h.edit_now)(said, what)
+    Option::None => false
+  }
+}
+
+///|
+fn doc_surface_hook_apply_clipboard(said : Int, got : Clipboard) -> Bool {
+  match doc_surface_hooks.v {
+    Some(h) => (h.apply_clipboard)(said, got)
+    Option::None => false
+  }
+}
+
+///|
+fn doc_surface_hook_dismiss_menu(focus : Int) -> Unit {
+  match doc_surface_hooks.v {
+    Some(h) => (h.dismiss_menu)(focus)
+    Option::None => ()
+  }
+}
+
+///|
+fn doc_surface_hook_menu_compute(focus : Int) -> (Option[FieldMenuNow], Bool) {
+  match doc_surface_hooks.v {
+    Some(h) => (h.menu_compute)(focus)
+    Option::None => (Option::None, false)
+  }
+}
+
+///|
+fn doc_surface_hook_dismiss_menu_if_outside(tree : view::Tree, x : Double, y : Double, focus : Int) -> Unit {
+  match doc_surface_hooks.v {
+    Some(h) => (h.dismiss_menu_if_outside)(tree, x, y, focus)
+    Option::None => ()
+  }
+}
+
+///|
+fn doc_surface_hook_ime_resync(c : Ctx, focus : Int) -> Unit {
+  match doc_surface_hooks.v {
+    Some(h) => (h.ime_resync)(c, focus)
+    Option::None => ()
+  }
+}
+
+///|
+fn doc_surface_hook_sync_ime(c : Ctx, focus : Int, next_ime_seq : () -> Int) -> Bool {
+  match doc_surface_hooks.v {
+    Some(h) => (h.sync_ime)(c, focus, next_ime_seq)
+    Option::None => false
+  }
+}
+
+///|
+fn doc_surface_hook_can_for_said(focus : Int) -> Option[Int] {
+  match doc_surface_hooks.v {
+    Some(h) => (h.can_for_said)(focus)
+    Option::None => Option::None
+  }
+}
+
+///|
+fn doc_surface_hook_forget() -> Unit {
+  match doc_surface_hooks.v {
+    Some(h) => (h.forget)()
+    Option::None => ()
+  }
+}
+
+///|
+fn doc_surface_hook_drag_tick() -> Bool {
+  match doc_surface_hooks.v {
+    Some(h) => (h.drag_tick)()
+    Option::None => false
+  }
+}
+
+///|
+fn doc_surface_hook_paint_block(
+  c : Ctx,
+  id : view::NodeId,
+  blk : DocBlock,
+  x : Double,
+  y : Double,
+  cw : Double,
+  ch : Double,
+  s : Double,
+  a : Double,
+  laid : (Double, Double),
+) -> Unit {
+  match doc_surface_hooks.v {
+    Some(h) => (h.paint_block)(c, id, blk, x, y, cw, ch, s, a, laid)
+    Option::None => ()
+  }
+}
+
+///|
+fn doc_surface_hook_paint_atom(
+  c : Ctx,
+  atom : DocAtom,
+  x : Double,
+  y : Double,
+  cw : Double,
+  ch : Double,
+  s : Double,
+  a : Double,
+  laid : (Double, Double),
+) -> Unit {
+  match doc_surface_hooks.v {
+    Some(h) => (h.paint_atom)(c, atom, x, y, cw, ch, s, a, laid)
+    Option::None => ()
+  }
+}
+
+///|
+fn doc_surface_hook_handle_down(x : Double, y : Double, at : Double) -> Bool {
+  match doc_surface_hooks.v {
+    Some(h) => (h.handle_down)(x, y, at)
+    Option::None => false
+  }
+}
+
+///|
+fn doc_surface_hook_down(id : view::NodeId, x : Double, y : Double, at : Double, mods : Int) -> Bool {
+  match doc_surface_hooks.v {
+    Some(h) => (h.down)(id, x, y, at, mods)
+    Option::None => false
+  }
+}
+
+///|
+fn doc_surface_hook_moved(id : view::NodeId, x : Double, y : Double) -> Bool {
+  match doc_surface_hooks.v {
+    Some(h) => (h.moved)(id, x, y)
+    Option::None => false
+  }
+}
+
+///|
+fn doc_surface_hook_let_go(id : view::NodeId, up~ : Bool = false) -> Unit {
+  match doc_surface_hooks.v {
+    Some(h) => (h.let_go)(id, up)
+    Option::None => ()
+  }
+}
+
+///|
+fn doc_surface_hook_cancel_drag() -> Unit {
+  match doc_surface_hooks.v {
+    Some(h) => (h.cancel_drag)()
+    Option::None => ()
+  }
+}
+
+///|
+fn doc_surface_hook_key(c : Ctx, ds : DocSurface, code : Int, mods : Int) -> Bool {
+  match doc_surface_hooks.v {
+    Some(h) => (h.key)(c, ds, code, mods)
+    Option::None => false
+  }
+}
+
+///|
+fn doc_surface_hook_asked(nid : view::NodeId, action : view::Action) -> Bool {
+  match doc_surface_hooks.v {
+    Some(h) => (h.asked)(nid, action)
+    Option::None => false
+  }
+}
+
+///|
+fn doc_surface_hook_focus_within(ds : DocSurface) -> Option[(Double, Double)] {
+  match doc_surface_hooks.v {
+    Some(h) => (h.focus_within)(ds)
+    Option::None => Option::None
+  }
+}
+
+///|
+fn doc_surface_hook_caret_rect(ds : DocSurface) -> Option[(Double, Double, Double, Double)] {
+  match doc_surface_hooks.v {
+    Some(h) => (h.caret_rect)(ds)
+    Option::None => Option::None
+  }
+}
+
+///|
+fn doc_surface_hook_wants_tab(focus : Int) -> Bool {
+  match doc_surface_hooks.v {
+    Some(h) => (h.wants_tab)(focus)
+    Option::None => false
+  }
+}
+
+///|
+fn tree_terminal_hook_paint(
+  c : Ctx,
+  id : view::NodeId,
+  tt : TreeTerminal,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  s : Double,
+  a : Double,
+  laid : (Double, Double),
+) -> Unit {
+  match tree_terminal_hooks.v {
+    Some(hk) => (hk.paint)(c, id, tt, x, y, w, h, s, a, laid)
+    Option::None => ()
+  }
+}
+
+///|
+fn tree_terminal_hook_visible_text(tt : TreeTerminal) -> String {
+  match tree_terminal_hooks.v {
+    Some(hk) => (hk.visible_text)(tt)
+    Option::None => ""
+  }
+}
+
+///|
+fn stream_hook_said(id : Int) -> Unit {
+  match stream_hooks.v {
+    Some(hk) => (hk.said)(id)
+    Option::None => ()
+  }
+}
+
+///|
+fn stream_hook_frame_start() -> Unit {
+  match stream_hooks.v {
+    Some(hk) => (hk.frame_start)()
+    Option::None => ()
+  }
+}
+
+///|
+fn stream_hook_arrive() -> Unit {
+  match stream_hooks.v {
+    Some(hk) => (hk.arrive)()
+    Option::None => ()
+  }
+}
+
+///|
+fn stream_hook_after_paint() -> Unit {
+  match stream_hooks.v {
+    Some(hk) => (hk.after_paint)()
+    Option::None => ()
+  }
+}
+
+///|
+fn tree_stream_hook_paint(
+  c : Ctx,
+  id : view::NodeId,
+  ts : TreeStream,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  radius : Double,
+  a : Double,
+) -> Unit {
+  match tree_stream_painter.v {
+    Some(f) => f(c, id, ts, x, y, w, h, radius, a)
+    Option::None => ()
+  }
+}
+
+///|
+fn native_view_hook_sync(c : Ctx) -> Unit {
+  match native_view_hooks.v {
+    Some(hk) => (hk.sync_views)(c)
+    Option::None => ()
+  }
+}
+
+///|
+fn native_view_hook_asks(id : Int) -> Unit {
+  match native_view_hooks.v {
+    Some(hk) => (hk.view_asks)(id)
+    Option::None => ()
+  }
+}
+
+///|
+fn native_view_hook_stood(id : Int, state : Int) -> Unit {
+  match native_view_hooks.v {
+    Some(hk) => (hk.view_stood)(id, state)
+    Option::None => ()
+  }
+}
+
+///|
+fn native_view_hook_views_arrive() -> Unit {
+  match native_view_hooks.v {
+    Some(hk) => (hk.views_arrive)()
+    Option::None => ()
+  }
+}
+
+///|
+fn native_view_hook_sites_arrive() -> Unit {
+  match native_view_hooks.v {
+    Some(hk) => (hk.sites_arrive)()
+    Option::None => ()
+  }
+}
+
+///|
+fn tree_native_hook_paint(
+  c : Ctx,
+  id : view::NodeId,
+  tn : TreeNative,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  s : Double,
+  ground_corners : Option[(Double, Double, Double, Double)],
+) -> Unit {
+  match tree_native_painter.v {
+    Some(f) => f(c, id, tn, x, y, w, h, s, ground_corners)
+    Option::None => ()
+  }
+}
+
+///|
+fn pdf_opened_hook_call(doc : Int, state : Int) -> Unit {
+  match pdf_opened_hook.v {
+    Some(f) => f(doc, state)
+    Option::None => outside_end(outside_pdf, doc)
+  }
+}

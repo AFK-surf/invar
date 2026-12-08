@@ -449,7 +449,7 @@ pub fn set_view_app(make : (view::View) -> Unit, around? : (Ctx) -> Unit, theme?
   view_wire_tree(tree, window_now.now)
   // (the focus on a node of the tree before: none's now, its id nobody's)
   focus_told_tree(g())
-  doc_surfaces_asked_told()
+  doc_surface_hook_asked_told()
   // (the old frame: the old views in the tree, where they are placed; or what is built around them, which puts them
   // where it says: old_views_here)
   g_view.v = (match around {
@@ -764,7 +764,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   for id in tree_fields.keys() {
     tree_field_gone(id)
   }
-  doc_surfaces_forget()
+  doc_surface_hook_forget()
   tree_fields_asked.clear()
   tree_natives.clear()
   tree_streams.clear()
@@ -1290,10 +1290,7 @@ pub fn view_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   if tree_picking() && picked.dragging && c.down {
     c.select_to(c.px, c.py)
   }
-  let doc_drag = doc_surface_dragging_active()
-  if doc_drag {
-    doc_surface_drag_tick()
-  }
+  let doc_drag = doc_surface_hook_drag_tick()
   tree_edge_to(c, (picked.dragging && c.down) || doc_drag)
 }
 
@@ -4013,7 +4010,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     Some(blk) if bones == 0L && physical_equal(blk.view.tree, tree) => {
       ride_spoil()
       list_drawn_anew()
-      self.paint_doc_block(cid, blk, x, y, cw, ch, s, a, laid=(ux, uy))
+      doc_surface_hook_paint_block(self, cid, blk, x, y, cw, ch, s, a, (ux, uy))
     }
     _ => ()
   }
@@ -4021,7 +4018,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     Some(atom) if bones == 0L && physical_equal(atom.view.tree, tree) => {
       ride_spoil()
       list_drawn_anew()
-      self.paint_doc_atom(atom, x, y, cw, ch, s, a, laid=(ux, uy))
+      doc_surface_hook_paint_atom(self, atom, x, y, cw, ch, s, a, (ux, uy))
     }
     _ => ()
   }
@@ -4040,7 +4037,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       let ny = y + ground_drawn.dy * s
       let nw = dmax(0.0, cw + ground_drawn.dw) * s
       let nh = dmax(0.0, ch + ground_drawn.dh) * s
-      self.paint_tree_native(cid, tn, nx, ny, nw, nh, s, ground_corners=ground_drawn.corners)
+      tree_native_hook_paint(self, cid, tn, nx, ny, nw, nh, s, ground_drawn.corners)
     }
     _ => ()
   }
@@ -4055,7 +4052,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       let sy = y + ground_drawn.dy * s
       let sw = dmax(0.0, cw + ground_drawn.dw) * s
       let sh = dmax(0.0, ch + ground_drawn.dh) * s
-      self.paint_tree_stream(cid, ts, sx, sy, sw, sh, p.radius * s, a)
+      tree_stream_hook_paint(self, cid, ts, sx, sy, sw, sh, p.radius * s, a)
     }
     _ => ()
   }
@@ -4063,7 +4060,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     Some(tt) if bones == 0L => {
       ride_spoil()
       list_drawn_anew()
-      self.paint_tree_terminal(cid, tt, x, y, cw, ch, s, a, laid=(ux, uy))
+      tree_terminal_hook_paint(self, cid, tt, x, y, cw, ch, s, a, (ux, uy))
     }
     _ => ()
   }
@@ -6769,7 +6766,7 @@ fn view_claimed(tree : view::Tree, x : Double, y : Double, at : Double) -> Bool 
       tree.press_held(n)
       // (a field's press taken over: nothing of it kept)
       tree_field_let_go(tree_field_pressing(n), x, y, false)
-      doc_surface_let_go(n)
+      doc_surface_hook_let_go(n)
     }
     Some(ViewHeld::Old(part, _)) => {
       view_input_went(part)
@@ -7303,7 +7300,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
     }
     // (a handle of the focused field of the tree's under it (Android's), before what is under it: that field's)
     // (a handle of the focused field of the tree's under it (Android's), before what is under it: that field's)
-    (0, _) if button != 2 && (tree_field_handle_down(x, y, at) || doc_surface_handle_down(x, y, at)) => true
+    (0, _) if button != 2 && (tree_field_handle_down(x, y, at) || doc_surface_hook_handle_down(x, y, at)) => true
     // (a handle of words a finger picked with the pointer, the tree's or an old view's, over everything: the old frame's,
     // which moves that end, finger_select.pion)
     // (a handle of words a finger picked with the pointer, the tree's or an old view's, over everything: the old frame's,
@@ -7410,7 +7407,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
               view_down.v = None
               view_down_slot0.v = false
               view_down_extra.clear()
-            } else if doc_surface_down(id, x, y, at, mods) {
+            } else if doc_surface_hook_down(id, x, y, at, mods) {
               if pointing() is Pointing::Mouse && picked.from.base != SelKey::NoSel {
                 select_none()
               }
@@ -7502,7 +7499,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
     // (a field of the tree's the press went down on: what is picked dragged on, where it took it as it went down; how far
     // a finger went, where it waits for a tap: tree_field_moved)
     (1, Some(ViewHeld::Node(id))) if tree_field_moved(tree_field_pressing(id), x, y, at) => true
-    (1, Some(ViewHeld::Node(id))) if doc_surface_moved(id, x, y) => true
+    (1, Some(ViewHeld::Node(id))) if doc_surface_hook_moved(id, x, y) => true
     (1, Some(ViewHeld::Node(_))) | (1, Some(Nowhere)) if view_claimed(tree, x, y, at) => true
     // (held by a gesture waiting on a tap, a hold or its own slop: taken over as a press is, Tree::yields; what holds it
     // asked first, at the same move)
@@ -7555,7 +7552,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
         }
       }
       tree_field_let_go(fid, x, y, true)
-      doc_surface_let_go(id, up=true)
+      doc_surface_hook_let_go(id, up=true)
       h_frame_owed()
       true
     }
@@ -7625,7 +7622,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
       }
       // (a second finger on a press: called off, the rest nobody's; a field's, nothing of it kept)
       tree_field_let_go(tree_field_pressing(id), x, y, false)
-      doc_surface_let_go(id)
+      doc_surface_hook_let_go(id)
       view_held.v = Some(Nowhere)
       tree.event(at, fn() { tree.hold_lost_in(0) })
       true
@@ -7673,7 +7670,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
       view_held.v = None
       tree.press_held(id)
       tree_field_let_go(tree_field_pressing(id), x, y, false)
-      doc_surface_let_go(id)
+      doc_surface_hook_let_go(id)
       true
     }
     (2, Some(held)) | (3, Some(held)) => {
@@ -8225,9 +8222,9 @@ fn view_hold_lost() -> Unit {
       match view_held.v {
         Some(ViewHeld::Node(n)) => {
           tree_field_let_go(tree_field_pressing(n), 0.0, 0.0, false)
-          doc_surface_let_go(n)
+          doc_surface_hook_let_go(n)
         }
-        _ => doc_surface_cancel_drag()
+        _ => doc_surface_hook_cancel_drag()
       }
       view_held.v = Some(Nowhere)
       tree.event(view_moment(), fn() { tree.hold_lost_in(0) })
@@ -8674,7 +8671,7 @@ fn view_modals_told() -> Unit {
   view_captures_off(view_moment(), fn(owner) { !old_owner_open(owner) }, back_gone=fn(owner) { !held_back_open(owner) })
   nav_focus_due_told()
   tree_fields_asked_told()
-  doc_surfaces_asked_told()
+  doc_surface_hook_asked_told()
   match (modal_parked_field.v, view_app.v) {
     (Some((fnid, vis)), Some(tree)) =>
     if tree.can_focus(fnid) {
@@ -9029,7 +9026,7 @@ fn view_key(code : Int, mods : Int) -> Bool {
   // (its undo and redo, paste, the app's shortcuts: key_in) the old frame's, as ever; what it takes not (Escape) the
   // layers', of the tree's what holds it alone, by the stack as any focus's)
   let (field_ed, field_multiline_raw) = view_key_editor(c, focus)
-  let doc_ed = doc_surface_for_said(focus)
+  let doc_ed = doc_surface_hook_for_said(focus)
   let field = field_ed is Some(_) || doc_ed is Some(_)
   let field_multiline = field_multiline_raw || doc_ed is Some(_)
   let field_composing = match field_ed {
@@ -9094,7 +9091,7 @@ fn view_key(code : Int, mods : Int) -> Bool {
       }
       match doc_ed {
         Some(ds) =>
-        if doc_surface_key(c, ds, code, mods) {
+        if doc_surface_hook_key(c, ds, code, mods) {
           h_frame_owed()
           return true
         }
@@ -9127,7 +9124,7 @@ fn view_key(code : Int, mods : Int) -> Bool {
       }
       match doc_ed {
         Some(ds) =>
-        if doc_surface_key(c, ds, code, mods) {
+        if doc_surface_hook_key(c, ds, code, mods) {
           h_frame_owed()
           return true
         }
@@ -9136,7 +9133,7 @@ fn view_key(code : Int, mods : Int) -> Bool {
     } else {
       match doc_ed {
         Some(ds) =>
-        if doc_surface_key(c, ds, code, mods) {
+        if doc_surface_hook_key(c, ds, code, mods) {
           h_frame_owed()
           return true
         }
@@ -9187,7 +9184,7 @@ fn view_key(code : Int, mods : Int) -> Bool {
           Option::None =>
             match doc_ed {
               Some(ds) =>
-                match ds.caret_rect() {
+                match doc_surface_hook_caret_rect(ds) {
                   Some((bx, by, _bw, bh)) if bh > 0.0 => Some((bx, by + bh))
                   _ => Option::None
                 }
@@ -9935,7 +9932,7 @@ fn tree_said_action(id : Int, action : view::Action) -> Bool {
           let ok = (tree.allows_as_its_own(nid) && tree.keys_own(nid)) || (tree.typing_left_under() && tree.keys_own(nid) && g().focus == id)
           if ok {
             if !tree_field_asked(nid, action) {
-              doc_surface_asked(nid, action) |> ignore
+              doc_surface_hook_asked(nid, action) |> ignore
             }
           }
         })
@@ -10276,7 +10273,7 @@ fn focus_told_tree(c : Ctx) -> Unit {
   match tree_said_ids.get(c.focus) {
     Some(nid) => {
       let within : Option[() -> Option[(Double, Double)]] = match tree_doc_surfaces.get(nid) {
-        Some(ds) => Some(fn() { doc_surface_focus_within(ds) })
+        Some(ds) => Some(fn() { doc_surface_hook_focus_within(ds) })
         Option::None => Option::None
       }
       if !tree.focus_to(Some(nid), visible=c.focus_visible, within?=within) {
@@ -11095,7 +11092,7 @@ fn view_focus_lost(n : view::NodeId) -> Unit {
           _ => ()
         }
       }
-      doc_surface_focus_went(k)
+      doc_surface_hook_focus_went(k)
       c.focus = 0
       c.focus_returned = false
       if tree_doc_surfaces.contains(n) && !building.v {
@@ -11117,9 +11114,8 @@ fn view_tab_ours(c : Ctx, mods : Int) -> Bool {
   if c.dev.catchers.contains(focus) {
     return false
   }
-  match doc_surface_for_said(focus) {
-    Some(ds) if ds.model.on_key is Some(_) => return false
-    _ => ()
+  if doc_surface_hook_wants_tab(focus) {
+    return false
   }
   match c.editors.get(focus) {
     Some(st) => !(mods == 0 && st.leaves.contains(key_tab))
@@ -11134,7 +11130,7 @@ fn view_tab_ours(c : Ctx, mods : Int) -> Bool {
 /// shown; one a modal layer keeps from input kept.
 fn view_press_unfocused(c : Ctx) -> Unit {
   let focus = c.focus_allowed()
-  if focus != 0 && !c.editors.contains(focus) && !c.dev.catchers.contains(focus) && !doc_surface_is_said(focus) {
+  if focus != 0 && !c.editors.contains(focus) && !c.dev.catchers.contains(focus) && !doc_surface_hook_is_said(focus) {
     c.focus_moved(0, visible=false)
   } else {
     c.focus_moved(c.focus, visible=false, returned=c.focus_returned)
@@ -11151,7 +11147,7 @@ fn view_press_unfocused(c : Ctx) -> Unit {
 /// not dismiss the soft keyboard and clicking beside selectable document words keeps an adjacent composer focused.
 fn view_press_nothing(tree : view::Tree, c : Ctx, x : Double, y : Double) -> Unit {
   let focus = c.focus_allowed()
-  let is_editor = c.editors.contains(focus) || doc_surface_is_said(focus)
+  let is_editor = c.editors.contains(focus) || doc_surface_hook_is_said(focus)
   if focus != 0 &&
   !(pointing() is Pointing::Finger && is_editor) &&
   !(is_editor && tree_front_document(tree, at=(x, y)) is Some(_)) &&

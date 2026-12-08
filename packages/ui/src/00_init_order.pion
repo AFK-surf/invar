@@ -2928,3 +2928,18 @@ let outside_gpu_reset : Int = 22
 
 // origin: hostcall.pion: outside-event kind (23) posted when an async PDF open finishes (id = doc, state = 1 ready / -1 failed)
 let outside_pdf : Int = 23
+
+// origin: subsystem_hooks.pion: lazy process-wide dispatch tables for optional subsystems
+let doc_surface_hooks : signals::Ref[Option[DocSurfaceHooks]] = signals::ref_new(Option::None)
+
+let tree_terminal_hooks : signals::Ref[Option[TreeTerminalHooks]] = signals::ref_new(Option::None)
+
+let stream_hooks : signals::Ref[Option[StreamHooks]] = signals::ref_new(Option::None)
+
+let tree_stream_painter : signals::Ref[Option[(Ctx, view::NodeId, TreeStream, Double, Double, Double, Double, Double, Double) -> Unit]] = signals::ref_new(Option::None)
+
+let native_view_hooks : signals::Ref[Option[NativeViewHooks]] = signals::ref_new(Option::None)
+
+let tree_native_painter : signals::Ref[Option[(Ctx, view::NodeId, TreeNative, Double, Double, Double, Double, Double, Option[(Double, Double, Double, Double)]) -> Unit]] = signals::ref_new(Option::None)
+
+let pdf_opened_hook : signals::Ref[Option[(Int, Int) -> Unit]] = signals::ref_new(Option::None)
