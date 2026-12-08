@@ -3043,13 +3043,11 @@ static HRESULT make_device(D3D_DRIVER_TYPE type, UINT flags) {
   return FAILED(hr) ? hr : E_FAIL;
 }
 
-// Flip-model triple buffering + 2-frame DXGI queue headroom: steady-state latency stays 1 frame because
-// mb_render_pace() still calls DwmFlush() after each presented round, while one spare backbuffer absorbs < 1
-// VBlank phase jitter (mixed-refresh multi-monitor / VRR / MPO) and brief shared-GPU contention without
-// triggering premature DXGI_ERROR_WAS_STILL_DRAWING drops; genuine >= 2-frame GPU saturation still returns
-// WAS_STILL_DRAWING immediately via DXGI_PRESENT_DO_NOT_WAIT.
+// Flip-model triple buffering: DWM holds the scanned-out/composing front buffer during VSync, leaving 2 writable
+// backbuffers so brief DWM release jitter (mixed-refresh multi-monitor / VRR / MPO) does not trigger premature
+// DXGI_ERROR_WAS_STILL_DRAWING drops. Device frame latency stays at 1 so input-to-photon latency stays bounded
+// at 1 frame and WARP/RDP saturation backpressure remains intact.
 static const UINT MB_WIN_FLIP_BUFFER_COUNT = 3;
-static const UINT MB_WIN_MAX_FRAME_LATENCY = 2;
 
 static DXGI_SWAP_CHAIN_DESC1 win_composed_chain_desc(UINT w, UINT h) {
   DXGI_SWAP_CHAIN_DESC1 sd = {};
@@ -3225,7 +3223,7 @@ int mb_render_init(void *hwnd) {
     win_device_teardown();
     return 0;
   }
-  xdev->SetMaximumFrameLatency(MB_WIN_MAX_FRAME_LATENCY);
+  xdev->SetMaximumFrameLatency(1);  // input to photon over throughput
   if (FAILED(xdev->GetAdapter(&adapter)) || !adapter) {
     fprintf(stderr, "win_render: no DXGI adapter\n");
     xdev->Release();
@@ -7800,7 +7798,7 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   // Fast-path no-op present skip (flip+DComp only) OR zero-submit retry of an already-copied backbuffer
   // after DXGI_ERROR_WAS_STILL_DRAWING: check cheap scalars before converting instances.
   // shown_image_gen == img_gen is included in the predicate so any newly decoded or freed image falls through.
-  int can_noop_skip = (flip_chain && dcomp && !rw->swap_needs_full);
+  int can_noop_skip = (flip_chain && dcomp && render_win_composed(rw) && !rw->swap_needs_full);
   int can_pending_retry = (rw->present_pending && canvas_ok && (flip_chain || dcomp));
   if ((can_noop_skip || can_pending_retry) && chain && rtv && dev && ctx && count >= 0 &&
       !must_present && !rw->ad_settling && !rw->commit_owed && !pictures_missing &&
@@ -8028,9 +8026,9 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   // Present with `DXGI_PRESENT_DO_NOT_WAIT` on flip-model / DComp swap chains (with bounded short retries on
   // `DXGI_ERROR_WAS_STILL_DRAWING`) so GPU/DWM saturation cannot block the Win32 UI thread for multi-second hangs.
   UINT sync_interval = (dcomp && sizing_now) ? 0 : 1;
-  // Present1 with DirtyRects is only valid on FLIP_SEQUENTIAL (DComp composed swap chain); FLIP_DISCARD
-  // (make_own_chain) rejects non-empty DirtyRects with DXGI_ERROR_INVALID_CALL.
-  int use_p1 = flip_chain && dcomp && n >= 0 && !rw->swap_needs_full && !chain_overallocated(rw);
+  // Present1 with DirtyRects is only valid on FLIP_SEQUENTIAL (per-window DComp composed swap chain);
+  // FLIP_DISCARD (make_own_chain) rejects non-empty DirtyRects with DXGI_ERROR_INVALID_CALL.
+  int use_p1 = flip_chain && dcomp && render_win_composed(rw) && n >= 0 && !rw->swap_needs_full && !chain_overallocated(rw);
   RECT dr[MB_PARTS];
   DXGI_PRESENT_PARAMETERS pp = {};
   if (use_p1) {
@@ -8252,7 +8250,7 @@ int mb_render_adaptive_step(int wid) {
   HRESULT hr = S_OK;
   UINT sync_interval = (dcomp && sizing_now) ? 0 : 1;
   UINT pflags = (flip_chain || dcomp) ? DXGI_PRESENT_DO_NOT_WAIT : 0;
-  int use_p1 = flip_chain && dcomp && np >= 0 && !rw->swap_needs_full && !chain_overallocated(rw);
+  int use_p1 = flip_chain && dcomp && render_win_composed(rw) && np >= 0 && !rw->swap_needs_full && !chain_overallocated(rw);
   RECT dr[MB_PARTS];
   DXGI_PRESENT_PARAMETERS pp = {};
   if (use_p1) {
@@ -8626,7 +8624,7 @@ static int win_device_rebuild(void) {
       IDXGIDevice1 *xdev = NULL;
       IDXGIAdapter *adapter = NULL;
       if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice1), (void **)&xdev)) && xdev) {
-        xdev->SetMaximumFrameLatency(MB_WIN_MAX_FRAME_LATENCY);
+        xdev->SetMaximumFrameLatency(1);
         if (SUCCEEDED(xdev->GetAdapter(&adapter)) && adapter) {
           adapter->GetParent(__uuidof(IDXGIFactory2), (void **)&dxgi_factory);
           adapter->Release();
