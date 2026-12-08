@@ -20,13 +20,16 @@ const put = (s) => {
 
 let onFrameCb = null;
 let gpuMsAnswer = null;
+let requestFrameCalls = 0;
 const glyphCalls = [];
 const shaderRunCalls = [];
 globalThis.__mbhost = {
   run(_title, onFrame) {
     onFrameCb = onFrame;
   },
-  requestFrame() {},
+  requestFrame() {
+    requestFrameCalls++;
+  },
   gpuMs: () => (gpuMsAnswer === null ? -1 : gpuMsAnswer),
   glyph(key, _out) {
     glyphCalls.push(key);
@@ -123,6 +126,11 @@ try {
     assert.deepEqual(a11yRoleSpec("ListItem"), { tag: "div", role: "listitem" });
     assert.deepEqual(a11yRoleSpec("Alert"), { tag: "div", role: "alert" });
     assert.deepEqual(a11yRoleSpec("Timer"), { tag: "div", role: "timer" });
+  }
+  {
+    const before = requestFrameCalls;
+    bridge.invar_hostapi_call_native_wake();
+    assert.equal(requestFrameCalls, before + 1, "invar_hostapi_call_native_wake forwards to H.requestFrame()");
   }
 } finally {
   performance.now = origPerfNow;

@@ -252,6 +252,7 @@ pub struct FakeHost {
   priv mut last_shape_style : Int
   priv mut back_enabled_calls : Int
   priv mut wake_count : Int
+  priv mut seen_wake_seq : Int
   priv opened_urls : Array[String]
   priv open_view_ids : Array[Int]
   priv open_stream_ids : Array[Int]

@@ -738,6 +738,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     last_shape_style: 0,
     back_enabled_calls: 0,
     wake_count: 0,
+    seen_wake_seq: hostapi::wake_count(),
     opened_urls: [],
     open_view_ids: [],
     open_stream_ids: [],
@@ -764,10 +765,6 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   // (what the app asks of its host directly, the fake's too: fake_host.pion)
   hostapi::set_host(f.as_host())
   let ext = hostapi::HostExt::noop()
-  ext.wake_now = fn() {
-    f.wants = true
-    f.wake_count = f.wake_count + 1
-  }
   f.atlas_pages_ext(ext)
   f.ime_ext(ext)
   f.layer_ext(ext)
@@ -1152,6 +1149,7 @@ pub fn Tester::frame_as_host(self : Tester) -> Bool {
 /// draws (Tester::run_as_host's `skip_unasked`): it would draw what the last one did.
 fn Tester::frame_unasked(self : Tester, at : Double) -> Bool {
   let c = g()
+  self.fake.sync_wakes()
   let hair = at + due_hair
   self.frames > 0 &&
   driver.v is Option::None &&
@@ -1454,6 +1452,7 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   if fake_posted.length() > 0 {
     on_outside(outside_posted, 0, 0)
   }
+  self.fake.sync_wakes()
   self.fake.wants = false
   self.fake.non_clock_requested = false
   self.fake.clock_frame_wanted = false

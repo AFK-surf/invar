@@ -117,6 +117,10 @@ pub fn on_frame_take(take : () -> Unit) -> Unit {
 /// the take itself, which asks for the frame after). Said in an offscreen frame, which asks the host for nothing, the
 /// frame is asked for the next time it is said elsewhere, and taken by the next drawn all the same.
 pub fn wake_frame() -> Unit {
+  match fake.v {
+    Some(f) => f.sync_wakes()
+    Option::None => ()
+  }
   frame_woken.v = true
   if frame_wake_asked.v || offscreen_frame() {
     return

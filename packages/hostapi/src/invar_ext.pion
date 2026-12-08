@@ -10,6 +10,8 @@ import "halt"
 /// Extension callbacks installed alongside `hostapi::Host` by Invar host backends
 /// (`host`, `host_web`) and test harnesses (`ui::FakeHost`).
 pub struct HostExt {
+  /// Retained for `HostExt` struct compatibility; `hostapi::wake_now()` dispatches lock-free via
+  /// `set_native_wake` (native C) / `invar_hostapi_call_native_wake` (Web) and `wake_count()`.
   pub mut wake_now : () -> Unit
   pub mut back_enabled_for : (Int, Bool) -> Unit
   pub mut layer_supported : () -> Bool
@@ -59,16 +61,11 @@ pub fn HostExt::noop() -> HostExt {
   }
 }
 
-extern "C" fn pion_cur_tid() -> Int64 = "pion_cur_tid"
 extern "C" fn c_set_native_wake(fn_ptr : Ptr) -> Unit = "invar_hostapi_set_native_wake"
 extern "C" fn c_call_native_wake() -> Unit = "invar_hostapi_call_native_wake"
 
 struct HostExtBox {
   mut ext : HostExt
-}
-
-struct WakeSlot {
-  mut f : () -> Unit
 }
 
 struct ShaderHooks {
@@ -156,10 +153,7 @@ fn shader_hooks_noop() -> ShaderHooks {
 }
 
 let current_host_ext : HostExtBox = HostExtBox::{ ext: HostExt::noop() }
-let wake_lock : Mutex[Int] = Mutex::new(0)
-let wake_slot : WakeSlot = WakeSlot::{ f: fn() -> Unit { () } }
 let wake_seq : AtomicInt = AtomicInt::new(0)
-let wake_owner_tid : AtomicInt = AtomicInt::new(0)
 let shader_hooks : ShaderHooks = shader_hooks_noop()
 let mic_hooks : MicHooks = mic_hooks_noop()
 let layer_read_hooks : LayerReadHooks = layer_read_hooks_noop()
@@ -552,8 +546,7 @@ pub fn host_ext() -> HostExt {
 }
 
 /// Installs the active Invar host extension table.
-/// Clears any previously registered native wake callback, resets custom shader hooks,
-/// and updates the owning thread's `wake_slot.f` closure under `wake_lock`.
+/// Clears any previously registered native wake callback and resets extension hooks.
 pub fn set_host_ext(ext : HostExt) -> Unit {
   c_set_native_wake(ptr_null())
   reset_shader_hooks()
@@ -565,11 +558,6 @@ pub fn set_host_ext(ext : HostExt) -> Unit {
   reset_browser_cookie_hooks()
   reset_display_capture_hook()
   current_host_ext.ext = ext
-  let wf = ext.wake_now
-  wake_owner_tid.store(pion_cur_tid().to_int())
-  wake_lock.with_lock(fn(_v : Int) -> Unit {
-    wake_slot.f = wf
-  })
 }
 
 /// Returns the total number of `wake_now()` calls recorded across all threads.
@@ -582,18 +570,13 @@ pub fn reset_wake_count() -> Unit {
   wake_seq.store(0)
 }
 
-/// Thread-safe frame wake-up callable from any background OS thread.
-/// Atomically increments `wake_seq`, invokes the registered native C wake callback
-/// (zero Pion closures, zero RC, lock-free across all OS threads), and invokes the
-/// extension closure `wake_slot.f` only on the owning thread that called `set_host_ext`.
+/// Thread-safe, lock-free frame wake-up callable from any background OS thread (`Send`-clean).
+/// Atomically increments `wake_seq` (observed by `Tester`/`FakeHost`) and invokes the registered
+/// native C / Web bridge wake callback (`set_native_wake` / `invar_hostapi_call_native_wake`)
+/// without touching any mutable `!Send` Pion globals or closures.
 pub fn wake_now() -> Unit {
   let _ = wake_seq.fetch_add(1)
   c_call_native_wake()
-  if pion_cur_tid().to_int() == wake_owner_tid.load() {
-    wake_lock.with_lock(fn(_v : Int) -> Unit {
-      (wake_slot.f)()
-    })
-  }
 }
 
 pub fn back_enabled_for(wid : Int, on : Bool) -> Unit {
