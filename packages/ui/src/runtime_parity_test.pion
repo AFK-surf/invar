@@ -156,14 +156,14 @@ test "d1: on_frame_take, wake_frame coalescing, FrameOutbox[T], and app_said/app
     most=2,
   )
 
-  let wakes_before = t.fake.wake_count
+  let wakes_before = t.fake.wakes()
   outbox.tell(10)
   outbox.tell(20)
   outbox.tell(30)
   wake_frame()
   wake_frame()
   debug_assert(outbox.wakes() == 1, "3 tells coalesce to 1 outbox wake")
-  debug_assert(t.fake.wake_count == wakes_before + 1, "multi-source wake_frame coalesces to 1 host wake")
+  debug_assert(t.fake.wakes() == wakes_before + 1, "multi-source wake_frame coalesces to 1 host wake")
   debug_assert(outbox.waiting() == 3, "3 items waiting before frame")
 
   // Frame 1 takes 2 items (bounded by most=2) and automatically requests next frame for the 3rd

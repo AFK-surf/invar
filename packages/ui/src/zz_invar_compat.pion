@@ -759,11 +759,11 @@ pub fn Tester::scene(self : Tester) -> Scene {
 }
 
 pub fn Tester::frame_requested(self : Tester) -> Bool {
-  self.fake.wants
+  self.fake.wanted()
 }
 
 pub fn Tester::set_frame_requested(self : Tester, on : Bool) -> Unit {
-  self.fake.wants = on
+  self.fake.set_wanted(on)
 }
 
 pub fn Tester::set_time(self : Tester, ms : Double) -> Unit {
@@ -1583,6 +1583,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     last_shape_style: 0,
     back_enabled_calls: 0,
     wake_count: 0,
+    seen_wake_seq: hostapi::wake_count(),
     opened_urls: [],
     open_view_ids: [],
     open_stream_ids: [],
@@ -1594,7 +1595,7 @@ pub fn FakeHost::install(self : FakeHost) -> hostapi::Host {
   let prev = hostapi::host()
   hostapi::set_host(self.as_host())
   let ext = hostapi::HostExt::noop()
-  ext.wake_now = fn() { self.wants = true }
+  self.seen_wake_seq = hostapi::wake_count()
   self.atlas_pages_ext(ext)
   self.ime_ext(ext)
   self.window_ext(ext)

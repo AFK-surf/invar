@@ -148,7 +148,7 @@ pub fn Tester::run_as_host(self : Tester, ms : Double, skip_unasked? : Bool) -> 
     let asked = if first {
       self.wanted_after() == 0.0 || woken
     } else {
-      self.fake.wants || self.fake.clock_frame_wanted || self.fake.frames_on != on || woken
+      self.fake.wanted() || self.fake.clock_frame_wanted || self.fake.frames_on != on || woken
     }
     first = false
     if woken {

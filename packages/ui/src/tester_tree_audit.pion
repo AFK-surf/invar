@@ -244,7 +244,7 @@ fn Tester::hold_fanout(self : Tester) -> Unit {
 
 ///|
 fn Tester::hold_unseen_press_said(self : Tester) -> Option[String] {
-  if !unseen_press_hold.v || !g().frame_rest || self.fake.wants || posted_left() != "" {
+  if !unseen_press_hold.v || !g().frame_rest || self.fake.wanted() || posted_left() != "" {
     return Option::None
   }
   let faults = self.unseen_press_faults()
@@ -288,7 +288,7 @@ fn Tester::hold_untracked_read(self : Tester) -> Unit {
 
 ///|
 fn Tester::hold_unnamed_press_said(self : Tester) -> Option[String] {
-  if !unnamed_press_hold.v || !g().frame_rest || self.fake.wants || posted_left() != "" {
+  if !unnamed_press_hold.v || !g().frame_rest || self.fake.wanted() || posted_left() != "" {
     return Option::None
   }
   let faults = self.unnamed_press_faults()

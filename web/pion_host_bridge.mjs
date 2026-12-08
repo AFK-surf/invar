@@ -1179,7 +1179,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
       if (H && H.requestFrame) H.requestFrame();
     },
     invar_hostapi_set_native_wake() {},
-    invar_hostapi_call_native_wake() {},
+    invar_hostapi_call_native_wake() {
+      const H = host();
+      if (H && H.requestFrame) H.requestFrame();
+    },
     mb_web_frames_paced(hz) {
       const H = host();
       if (!H) return;

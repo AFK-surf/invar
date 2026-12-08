@@ -348,7 +348,6 @@ pub fn native_host() -> hostapi::Host {
 /// Builds the Invar-specific native `hostapi::HostExt` extension table.
 pub fn native_host_ext() -> hostapi::HostExt {
   let ext = hostapi::HostExt::noop()
-  ext.wake_now = fn() -> Unit { () }
   ext.back_enabled_for = back_enabled_for
   ext.layer_supported = layer_supported
   ext.layer_render = layer_render

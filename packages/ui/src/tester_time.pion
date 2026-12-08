@@ -132,7 +132,7 @@ fn Tester::draw_owed_said(self : Tester, n : Int) -> Option[String] {
 /// motion said that starts at the next frame, the host's events, a frame asked for. A motion going on is not.
 fn Tester::owed_now(self : Tester) -> Bool {
   let c = g()
-  c.took_input || c.read_back_moved || c.motion_unstarted || self.fake.wants || !frame_afters.v.is_empty() || c.frame_by is Some(_)
+  c.took_input || c.read_back_moved || c.motion_unstarted || self.fake.wanted() || !frame_afters.v.is_empty() || c.frame_by is Some(_)
 }
 
 ///|
@@ -357,7 +357,7 @@ pub fn Tester::run_for(self : Tester, ms : Double) -> Unit {
 /// between frames, a message posted that no frame took (Tester::rest_why says which). Where run_for draws the frames
 /// on its way (MBUI_TEST_FPS): none while it asks none.
 fn Tester::asks_frames(self : Tester) -> Bool {
-  !g().frame_unasked || self.fake.wants || posted_left() != ""
+  !g().frame_unasked || self.fake.wanted() || posted_left() != ""
 }
 
 ///|
@@ -578,7 +578,7 @@ pub fn Tester::idle_said(self : Tester) -> Option[String] {
     why.push("a frame asked for to lay out (" +
       (if layout_said.v != "" { layout_said.v } else { "what a part or a list's row read changed: (\{nodes_run.told_by.0}, \{nodes_run.told_by.1})" }) +
       ")")
-  } else if self.fake.wants && !c.wants_frame {
+  } else if self.fake.wanted() && !c.wants_frame {
     why.push("a frame asked for between frames")
   }
   if paint_left() {
@@ -683,7 +683,7 @@ fn Ctx::rest_why(self : Ctx) -> String {
 /// end): no loop, `until` or run goes on until it is (detlint's at-rest-wait).
 pub fn Tester::at_rest(self : Tester) -> Bool {
   self.reads_own()
-  g().frame_rest && !self.fake.wants && posted_left() == ""
+  g().frame_rest && !self.fake.wanted() && posted_left() == ""
 }
 
 ///|
@@ -695,7 +695,7 @@ pub fn Tester::rest_why(self : Tester) -> String {
   if !c.frame_rest {
     why.push(c.rest_why())
   }
-  if self.fake.wants {
+  if self.fake.wanted() {
     why.push("a frame asked for between frames")
   }
   let posted = posted_left()

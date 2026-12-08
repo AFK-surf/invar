@@ -297,3 +297,60 @@ test "worker propagates causal CauseId from send through run_loop to drain" {
   t.dispose()
   debug_assert(!ring.is_enabled() && ring.entries().length() == 0, "Tester::dispose resets causal ring")
 }
+
+test "worker wake_now immediately reflects across Tester rest/owed/run_as_host predicates" {
+  let sum = signals::signal(0)
+  let worker : Worker[TestCmd, TestEv] = Worker::inline(fn(cmd : TestCmd, emit : (TestEv) -> Unit) -> Unit {
+    match cmd {
+      TestCmd::Add(n) => emit(TestEv::Added(n))
+      TestCmd::Tag(_) => ()
+    }
+  })
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    worker.bind(fn(ev : TestEv) -> Unit {
+      match ev {
+        TestEv::Added(v) => sum.set(sum.untracked() + v)
+        TestEv::Tagged(_) => ()
+      }
+    })
+    let _ = root.words(view::Live::By(fn() { "s=\{sum.get()}" }), look=view::words_plain)
+  })
+  debug_assert(t.at_rest(), "initial tree at rest")
+  debug_assert(t.rest_why() == "", "initial rest_why empty")
+
+  // 1. at_rest / rest_why / asks_frames / wanted_after / wanted_why / frames_owed
+  let _ = worker.send(TestCmd::Add(1))
+  debug_assert(!t.at_rest(), "wake_now marks Tester not at_rest")
+  debug_assert(t.rest_why() != "", "rest_why reports between-frame wake")
+  debug_assert(t.asks_frames(), "asks_frames sees wake_now")
+  debug_assert(t.wanted_after() == 0.0, "wanted_after sees wake_now")
+  debug_assert(t.wanted_why() != "", "wanted_why reports between-frame wake")
+  let frames_before = t.frames
+  t.frames_owed()
+  debug_assert(t.frames > frames_before && sum.get() == 1, "frames_owed draws frame and drains worker event")
+  debug_assert(t.at_rest(), "back at rest after frames_owed")
+
+  // 2. run_as_host(skip_unasked=true) draws and drains when woken between frames
+  let _ = worker.send(TestCmd::Add(2))
+  t.run_as_host(50.0, skip_unasked=true)
+  debug_assert(sum.get() == 3, "run_as_host(skip_unasked=true) drains woken worker event")
+  debug_assert(t.at_rest(), "at rest after run_as_host")
+
+  // 3. draw() drains when woken between frames
+  let _ = worker.send(TestCmd::Add(4))
+  t.draw()
+  debug_assert(sum.get() == 7, "draw() drains woken worker event")
+  debug_assert(t.at_rest(), "at rest after draw()")
+
+  // 4. Direct hostapi::wake_now() after set_host_ext is observed by frame_requested & fake.wakes()
+  let before = t.fake.wakes()
+  hostapi::set_host_ext(hostapi::HostExt::noop())
+  hostapi::wake_now()
+  debug_assert(t.frame_requested(), "frame_requested observes wake_now after set_host_ext")
+  debug_assert(t.fake.wakes() == before + 1, "fake.wakes() increments after wake_now")
+  t.set_frame_requested(false)
+  debug_assert(!t.frame_requested(), "set_frame_requested(false) clears synced wake")
+
+  worker.close()
+  t.dispose()
+}

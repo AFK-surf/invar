@@ -12,6 +12,35 @@ import "text"
 // answers (hostapi's defaults). A test's program has no other host: it links no host's code.
 
 ///|
+/// Syncs lock-free `hostapi::wake_now()` atomic increments into `FakeHost.wants` and `wake_count`.
+fn FakeHost::sync_wakes(self : FakeHost) -> Unit {
+  let cur = hostapi::wake_count()
+  if cur != self.seen_wake_seq {
+    let delta = if cur > self.seen_wake_seq { cur - self.seen_wake_seq } else { cur }
+    self.seen_wake_seq = cur
+    if delta > 0 {
+      self.wants = true
+      self.wake_count = self.wake_count + delta
+    }
+  }
+}
+
+fn FakeHost::wanted(self : FakeHost) -> Bool {
+  self.sync_wakes()
+  self.wants
+}
+
+fn FakeHost::set_wanted(self : FakeHost, on : Bool) -> Unit {
+  self.sync_wakes()
+  self.wants = on
+}
+
+fn FakeHost::wakes(self : FakeHost) -> Int {
+  self.sync_wakes()
+  self.wake_count
+}
+
+///|
 /// A package handed to the system's installer: kept by its name (Tester::installs).
 fn FakeHost::install_package(self : FakeHost, name : String, _ : Bytes) -> Unit {
   self.installs.push(name)
