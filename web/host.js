@@ -4208,9 +4208,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     // with alpha: native views (below) show through the holes the app paints (kind 9), and default-FB glass blits to RGBA8
     gl = canvas.getContext('webgl2', { premultipliedAlpha: true, antialias: false, alpha: true });
     if (!gl) {
-      const bootEl = typeof document !== 'undefined' ? document.getElementById('boot') : null;
-      if (bootEl) bootEl.textContent = 'WebGL2 is required to run Invar.';
-      throw new Error('WebGL2 context unavailable');
+      throw new Error('WebGL2 is required to run this application.');
     }
     resetPendingState();
     extParallel = gl.getExtension('KHR_parallel_shader_compile');
@@ -9600,6 +9598,7 @@ void main() {
   const FONT_STATES_MOST = 512;
   const WORD_CACHE_MAX = 64;
   const fontStates = new Map();
+  const fontMetricsCache = new Map();
   const faceColorState = new Map();
   let advTotal = 0;
   let boundsGen = 0;
@@ -9710,6 +9709,7 @@ void main() {
   const textChanged = () => {
     mctxFont = rctxFont = '';
     fontStates.clear();
+    fontMetricsCache.clear();
     faceColorState.clear();
     advTotal = 0;
     boundsGen++;
@@ -9722,6 +9722,7 @@ void main() {
     if (face >= FACE_TRY && face < 32) {
       mctxFont = rctxFont = '';
       fontStates.clear();
+      fontMetricsCache.clear();
       faceColorState.delete(face);
       advTotal = 0;
       boundsGen++;
@@ -9991,14 +9992,21 @@ void main() {
   };
 
   H.fontMetrics = (size, weight, style, out) => {
-    setMFont(font(size, weight, style));
-    const m = mctx.measureText('Hg国');
-    out[0] = m.fontBoundingBoxAscent;
-    out[1] = m.fontBoundingBoxDescent;
-    out[2] = Math.round(size * 1.42);
+    const f = font(size, weight, style);
+    let c = fontMetricsCache.get(f);
+    if (c === undefined) {
+      setMFont(f);
+      const m = mctx.measureText('Hg国');
+      c = [m.fontBoundingBoxAscent, m.fontBoundingBoxDescent, Math.round(size * 1.42)];
+      if (fontMetricsCache.size > 256) fontMetricsCache.clear();
+      fontMetricsCache.set(f, c);
+    }
+    out[0] = c[0];
+    out[1] = c[1];
+    out[2] = c[2];
     // the Han font's: a canvas tells only the first face's box, so the font's own
-    out[3] = out[0];
-    out[4] = out[1];
+    out[3] = c[0];
+    out[4] = c[1];
     // lines as asked, not on whole pixels
     out[5] = 0;
   };

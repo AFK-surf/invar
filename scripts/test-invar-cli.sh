@@ -899,6 +899,72 @@ open(sys.argv[1], "wb").write(wasm)
   fi
   echo "OK: web build rejects missing/truncated/bad-import --prebuilt-wasm, conflicting --out-wasm (incl. LICENSES/*), and web dev --prebuilt-wasm"
 
+  # Web boot screen customization: --title escaping, Tier A web/boot.json + icon + CSS validation, Tier B custom index.html
+  BOOT_OUT="$TMP/boot-custom-out"
+  mkdir -p "$WEB_DIR/web"
+  printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#2563EB"/></svg>' > "$WEB_DIR/web/icon.svg"
+  cat > "$WEB_DIR/web/boot.json" <<'EOF'
+{
+  "title": "Acme <Studio> & Co",
+  "subtitle": "Workspace",
+  "icon": "./icon.svg",
+  "accent": "#2563EB",
+  "bgLight": "#FFFFFF",
+  "bgDark": "#0B0D12",
+  "loadingText": "Fetching",
+  "startingText": "Warming GPU…",
+  "errorTitle": "Launch failed",
+  "retryText": "Try again"
+}
+EOF
+  "$INVAR" web build --pkg "$WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --json > "$TMP/boot_res.json"
+  assert_py "
+import json, os, sys
+res = json.load(open(sys.argv[1]))
+assert res['ok'] is True, res
+assert res.get('boot_icon') == 'boot-icon.svg', res
+out = sys.argv[2]
+assert os.path.isfile(os.path.join(out, 'boot-icon.svg')), 'boot-icon.svg copied'
+idx = open(os.path.join(out, 'index.html'), encoding='utf-8').read()
+assert '<title>Acme &lt;Studio&gt; &amp; Co</title>' in idx, 'escaped <title>'
+assert '<div id=\"boot-t\">Acme &lt;Studio&gt; &amp; Co</div>' in idx, 'escaped #boot-t'
+assert '<div id=\"boot-sub\">Workspace</div>' in idx, '#boot-sub injected'
+assert '<div id=\"boot-m\"><img src=\"./boot-icon.svg\"' in idx, '#boot-m icon img'
+assert '<link rel=\"icon\" href=\"./boot-icon.svg\">' in idx, 'favicon updated'
+assert '--ac:#2563EB' in idx and '--b:#FFFFFF' in idx and '--b:#0B0D12' in idx, 'CSS theme vars injected'
+assert '<div id=\"boot-s\">Fetching</div>' in idx and 'Warming GPU…' in idx, 'custom stage labels'
+assert '<button id=\"boot-r\" type=\"button\">Try again</button>' in idx, 'custom retry label'
+" "$TMP/boot_res.json" "$BOOT_OUT"
+
+  # CLI --title / --boot-accent override boot.json; invalid CSS color must fail closed without touching output.
+  if "$INVAR" web build --pkg "$WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --boot-accent "red;body{display:none}" --json >/dev/null 2>&1; then
+    echo "FAIL: invar web build should reject invalid --boot-accent CSS injection" >&2
+    exit 1
+  fi
+  "$INVAR" web build --pkg "$WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --title "Override App" --boot-accent "#10B981" --json > "$TMP/boot_override.json"
+  assert_py "
+import os, sys
+idx = open(os.path.join(sys.argv[1], 'index.html'), encoding='utf-8').read()
+assert '<title>Override App</title>' in idx and '<div id=\"boot-t\">Override App</div>' in idx
+assert '--ac:#10B981' in idx and '--ac:#2563EB' not in idx
+" "$BOOT_OUT"
+
+  # Tier B: custom <pkg>/web/index.html auto-discovered and placeholders substituted cleanly.
+  cat > "$WEB_DIR/web/index.html" <<'EOF'
+<!doctype html><html><head><title>{{TITLE}}</title><link rel="icon" href="{{BOOT_ICON}}"></head><body><div data-wasm="{{WASM_URL}}">{{BOOT_TITLE}}</div></body></html>
+EOF
+  "$INVAR" web build --pkg "$WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --title "Custom Shell" --json > "$TMP/boot_custom_html.json"
+  assert_py "
+import json, os, sys
+res = json.load(open(sys.argv[1]))
+assert res['ok'] is True and res.get('boot_html', '').endswith('web/index.html'), res
+idx = open(os.path.join(sys.argv[2], 'index.html'), encoding='utf-8').read()
+assert '<title>Custom Shell</title>' in idx and 'href=\"./boot-icon.svg\"' in idx
+assert 'data-wasm=\"./my_web_app.wasm\">Custom Shell<' in idx
+" "$TMP/boot_custom_html.json" "$BOOT_OUT"
+  rm -rf "$WEB_DIR/web"
+  echo "OK: web boot customization (--title escaping, Tier A boot.json+icon+color guard, Tier B custom index.html)"
+
   # A file of the caller's own in the output dir: never invar's to remove.
   printf '\0asm\1\0\0\0' > "$SHARED_OUT/decoder.wasm"
   "$INVAR" web build --pkg "$WEB_DIR" --out "$SHARED_OUT" --prebuilt-wasm "$MY_WEB_WASM" --json >/dev/null

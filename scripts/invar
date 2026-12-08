@@ -11,6 +11,7 @@ import functools
 import glob
 import gzip
 import hashlib
+import html
 import http.server
 import json
 import math
@@ -4007,7 +4008,7 @@ def _web_dist_reconcile(out_dir, managed):
     return sorted(removed)
 
 
-def _web_managed_non_wasm_relpaths(pkg_dir, pkg_name):
+def _web_managed_non_wasm_relpaths(pkg_dir, pkg_name, extra_rels=()):
     """Single source of truth for all non-wasm files/dirs packaged into a web dist dir."""
     rels = ["index.html"]
     rels.extend(WEB_DIST_RUNTIME_FILES)
@@ -4029,11 +4030,250 @@ def _web_managed_non_wasm_relpaths(pkg_dir, pkg_name):
         for fn in sorted(os.listdir(lic_dir_src)):
             if os.path.isfile(os.path.join(lic_dir_src, fn)):
                 rels.append(os.path.join("LICENSES", fn))
+    for rel in extra_rels:
+        if rel and rel not in rels:
+            rels.append(rel)
     return rels
 
 
-def _web_managed_non_wasm_paths(pkg_dir, out_dir, pkg_name):
-    return [os.path.join(out_dir, rel) for rel in _web_managed_non_wasm_relpaths(pkg_dir, pkg_name)]
+def _web_managed_non_wasm_paths(pkg_dir, out_dir, pkg_name, extra_rels=()):
+    return [os.path.join(out_dir, rel) for rel in _web_managed_non_wasm_relpaths(pkg_dir, pkg_name, extra_rels=extra_rels)]
+
+
+_WEB_BOOT_COLOR_RE = re.compile(
+    r"^(?:#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla|oklch|oklab)\([0-9a-zA-Z.,%\s/+-]+\))$"
+)
+_WEB_BOOT_ICON_EXTS = (".svg", ".png", ".webp", ".ico", ".jpg", ".jpeg")
+
+
+def _validate_boot_color(field, val):
+    if not isinstance(val, str):
+        return False, f"Invalid boot.{field}: expected CSS color string"
+    v = val.strip()
+    if not v:
+        return True, ""
+    if not _WEB_BOOT_COLOR_RE.match(v):
+        return False, f"Invalid boot.{field} CSS color: {val!r}"
+    return True, v
+
+
+def _resolve_web_boot(
+    pkg_dir,
+    pkg_name,
+    cli_title="",
+    cli_html="",
+    cli_boot_config="",
+    cli_subtitle="",
+    cli_icon="",
+    cli_accent="",
+    cli_bg_light="",
+    cli_bg_dark="",
+    cli_delay_ms=None,
+):
+    """Resolve Tier A (boot.json + CLI overrides) and Tier B (custom index.html) boot settings."""
+    cfg = {}
+    cfg_path = ""
+    if cli_boot_config:
+        cfg_path = os.path.abspath(cli_boot_config)
+        if not os.path.isfile(cfg_path):
+            return False, f"Boot config file not found: {cli_boot_config}", None
+    else:
+        auto_cfg = os.path.join(pkg_dir, "web", "boot.json")
+        if os.path.isfile(auto_cfg):
+            cfg_path = auto_cfg
+    if cfg_path:
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+        except Exception as e:
+            return False, f"Failed to parse boot config {cfg_path}: {e}", None
+        if not isinstance(loaded, dict):
+            return False, f"Boot config {cfg_path} must be a JSON object", None
+        cfg = loaded
+
+    is_custom_html = False
+    if cli_html:
+        html_path = os.path.abspath(cli_html)
+        if not os.path.isfile(html_path):
+            return False, f"Custom HTML template not found: {cli_html}", None
+        is_custom_html = True
+    else:
+        auto_html = os.path.join(pkg_dir, "web", "index.html")
+        if os.path.isfile(auto_html):
+            html_path = auto_html
+            is_custom_html = True
+        else:
+            html_path = os.path.join(INVAR_ROOT, "web", "index.html")
+            if not os.path.isfile(html_path):
+                return False, "Missing required web asset: web/index.html", None
+
+    def _str_field(key, default=""):
+        v = cfg.get(key, default)
+        if v is None:
+            return True, default
+        if not isinstance(v, str):
+            return False, f"Invalid boot.{key}: expected string"
+        return True, v
+
+    for k in ("title", "bootTitle", "description", "subtitle", "icon", "loadingText", "startingText", "errorTitle", "retryText", "noscriptText"):
+        ok_s, err_s = _str_field(k)
+        if not ok_s:
+            return False, err_s, None
+
+    cfg_title = (cfg.get("title") or "").strip()
+    cfg_boot_title = (cfg.get("bootTitle") or "").strip()
+    doc_title = cli_title or cfg_title or ("Invar — Pure Pion GPU UI" if pkg_name == "lg_web" else f"{pkg_name} — Invar")
+    boot_title = cli_title or cfg_boot_title or cfg_title or ("Invar" if pkg_name == "lg_web" else pkg_name)
+    description = (cfg.get("description") or "").strip() or doc_title
+    subtitle = cli_subtitle if cli_subtitle != "" else (cfg.get("subtitle") or "").strip()
+    loading_text = (cfg.get("loadingText") or "").strip() or "Loading"
+    starting_text = (cfg.get("startingText") or "").strip() or "Starting…"
+    error_title = (cfg.get("errorTitle") or "").strip() or "Failed to load"
+    retry_text = (cfg.get("retryText") or "").strip() or "Reload"
+    noscript_text = (cfg.get("noscriptText") or "").strip() or f"{boot_title} requires JavaScript and WebGL2."
+
+    colors = {}
+    color_inputs = {
+        "bgLight": cli_bg_light if cli_bg_light != "" else cfg.get("bgLight", ""),
+        "bgDark": cli_bg_dark if cli_bg_dark != "" else cfg.get("bgDark", ""),
+        "fgLight": cfg.get("fgLight", ""),
+        "fgDark": cfg.get("fgDark", ""),
+        "accent": cli_accent if cli_accent != "" else cfg.get("accent", ""),
+        "accentLight": "" if cli_accent != "" else cfg.get("accentLight", ""),
+        "accentDark": "" if cli_accent != "" else cfg.get("accentDark", ""),
+    }
+    for ck, cv in color_inputs.items():
+        ok_c, val_or_err = _validate_boot_color(ck, "" if cv is None else cv)
+        if not ok_c:
+            return False, val_or_err, None
+        colors[ck] = val_or_err
+
+    icon_src = ""
+    icon_rel = ""
+    if cli_icon:
+        icon_src = os.path.abspath(cli_icon)
+    elif cfg.get("icon"):
+        raw_icon = cfg["icon"].strip()
+        base_dir = os.path.dirname(cfg_path) if cfg_path else pkg_dir
+        cand = os.path.realpath(os.path.join(base_dir, raw_icon))
+        pkg_real = os.path.realpath(pkg_dir)
+        if os.path.commonpath([pkg_real, cand]) != pkg_real:
+            return False, f"boot.icon must resolve inside package directory: {raw_icon!r}", None
+        icon_src = cand
+    if icon_src:
+        if not os.path.isfile(icon_src):
+            return False, f"Boot icon file not found: {icon_src}", None
+        ext = os.path.splitext(icon_src)[1].lower()
+        if ext not in _WEB_BOOT_ICON_EXTS:
+            return False, f"Unsupported boot icon extension {ext!r}; allowed: {', '.join(_WEB_BOOT_ICON_EXTS)}", None
+        icon_rel = f"boot-icon{ext}"
+
+    show_delay_ms = None
+    raw_delay = cli_delay_ms if cli_delay_ms is not None else cfg.get("showDelayMs", None)
+    if raw_delay is not None:
+        if isinstance(raw_delay, bool) or not isinstance(raw_delay, int) or raw_delay < 0 or raw_delay > 5000:
+            return False, f"Invalid boot.showDelayMs: expected integer 0..5000, got {raw_delay!r}", None
+        show_delay_ms = raw_delay
+
+    return True, "", {
+        "html_path": html_path,
+        "is_custom_html": is_custom_html,
+        "config_path": cfg_path,
+        "doc_title": doc_title,
+        "boot_title": boot_title,
+        "description": description,
+        "subtitle": subtitle,
+        "loading_text": loading_text,
+        "starting_text": starting_text,
+        "error_title": error_title,
+        "retry_text": retry_text,
+        "noscript_text": noscript_text,
+        "colors": colors,
+        "show_delay_ms": show_delay_ms,
+        "icon_src": icon_src,
+        "icon_rel": icon_rel,
+    }
+
+
+def _apply_web_boot_template(tpl_html, wasm_name, boot_cfg):
+    esc_doc_title = html.escape(boot_cfg["doc_title"], quote=True)
+    esc_boot_title = html.escape(boot_cfg["boot_title"], quote=True)
+    esc_desc = html.escape(boot_cfg["description"], quote=True)
+    esc_sub = html.escape(boot_cfg["subtitle"], quote=True)
+    esc_loading = html.escape(boot_cfg["loading_text"], quote=True)
+    esc_retry = html.escape(boot_cfg["retry_text"], quote=True)
+    esc_noscript = html.escape(boot_cfg["noscript_text"], quote=True)
+
+    c = boot_cfg["colors"]
+    dark_vars = []
+    light_vars = []
+    if c["bgDark"]:
+        dark_vars.append(f"--b:{c['bgDark']}")
+    if c["fgDark"]:
+        dark_vars.append(f"--f:{c['fgDark']}")
+    if c["accentDark"] or c["accent"]:
+        dark_vars.append(f"--ac:{c['accentDark'] or c['accent']}")
+    if boot_cfg.get("show_delay_ms") is not None:
+        dark_vars.append(f"--bdly:{boot_cfg['show_delay_ms']}ms")
+    if c["bgLight"]:
+        light_vars.append(f"--b:{c['bgLight']}")
+    if c["fgLight"]:
+        light_vars.append(f"--f:{c['fgLight']}")
+    if c["accentLight"] or c["accent"]:
+        light_vars.append(f"--ac:{c['accentLight'] or c['accent']}")
+    style_parts = []
+    if dark_vars:
+        style_parts.append(f":root{{{';'.join(dark_vars)}}}")
+    if light_vars:
+        lv = ";".join(light_vars)
+        style_parts.append(f"@media(prefers-color-scheme:light){{:root:not(.d){{{lv}}}}}:root.l{{{lv}}}")
+    style_css = "".join(style_parts)
+
+    js_cfg = json.dumps(
+        {
+            "loading": boot_cfg["loading_text"],
+            "starting": boot_cfg["starting_text"],
+            "errorTitle": boot_cfg["error_title"],
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).replace("</", "<\\/")
+
+    out = tpl_html
+    out = out.replace("{{TITLE}}", esc_doc_title)
+    out = out.replace("{{BOOT_TITLE}}", esc_boot_title)
+    out = out.replace("{{WASM_URL}}", f"./{wasm_name}")
+    out = out.replace("{{BOOT_ICON}}", f"./{boot_cfg['icon_rel']}" if boot_cfg["icon_rel"] else "data:,")
+    out = re.sub(r"<title>.*?</title>", lambda _m: f"<title>{esc_doc_title}</title>", out, count=1, flags=re.S)
+    out = re.sub(
+        r'<meta\s+name="description"\s+content="[^"]*">',
+        lambda _m: f'<meta name="description" content="{esc_desc}">',
+        out,
+        count=1,
+    )
+    if boot_cfg["icon_rel"]:
+        icon_href = f"./{boot_cfg['icon_rel']}"
+        out = out.replace('<link rel="icon" href="data:,">', f'<link rel="icon" href="{icon_href}">', 1)
+        out = out.replace(
+            '<div id="boot-m"></div>',
+            f'<div id="boot-m"><img src="{icon_href}" alt="" width="44" height="44"></div>',
+            1,
+        )
+    out = re.sub(r'(<div id="boot-t">).*?(</div>)', lambda m: f"{m.group(1)}{esc_boot_title}{m.group(2)}", out, count=1, flags=re.S)
+    out = re.sub(r'(<div id="boot-sub">).*?(</div>)', lambda m: f"{m.group(1)}{esc_sub}{m.group(2)}", out, count=1, flags=re.S)
+    out = re.sub(r'(<div id="boot-s">).*?(</div>)', lambda m: f"{m.group(1)}{esc_loading}{m.group(2)}", out, count=1, flags=re.S)
+    out = re.sub(
+        r'(<button id="boot-r" type="button">).*?(</button>)',
+        lambda m: f"{m.group(1)}{esc_retry}{m.group(2)}",
+        out,
+        count=1,
+        flags=re.S,
+    )
+    out = re.sub(r"<noscript>.*?</noscript>", lambda _m: f"<noscript>{esc_noscript}</noscript>", out, count=1, flags=re.S)
+    out = out.replace("/*__INVAR_BOOT_STYLE__*/", style_css)
+    out = out.replace("/*__INVAR_BOOT_CONFIG__*/{}", js_cfg)
+    out = out.replace("./lg_web.wasm", f"./{wasm_name}").replace('"lg_web.wasm"', f'"{wasm_name}"')
+    return out
 
 
 def _is_exec_file(path, is_win=None):
@@ -4237,6 +4477,7 @@ def _web_build_impl(
     minify_js=False,
     require_minify_js=False,
     js_minify_skip_reason=None,
+    boot_cfg=None,
 ):
     pkg_name = _pkg_name_from_toml(pkg_dir)
     wasm_name = f"{pkg_name}.wasm"
@@ -4410,19 +4651,22 @@ def _web_build_impl(
             if os.path.isfile(fsrc):
                 shutil.copy2(fsrc, os.path.join(lic_dir_dst, fn))
 
-    # Write clean index.html tailored to wasm_name & title
-    tpl_path = os.path.join(INVAR_ROOT, "web", "index.html")
-    if not os.path.isfile(tpl_path):
-        return {
-            "ok": False,
-            "error": "Missing required web asset: web/index.html",
-            "wasm_opt_ran": wasm_opt_ran,
-            "wasm_opt_by": wasm_opt_by,
-            "js_minify_ran": js_minify_ran,
-        }
-    tpl_html = open(tpl_path, "r", encoding="utf-8").read()
-    tpl_html = re.sub(r"<title>.*?</title>", f"<title>{title}</title>", tpl_html, count=1, flags=re.S)
-    tpl_html = tpl_html.replace("./lg_web.wasm", f"./{wasm_name}").replace('"lg_web.wasm"', f'"{wasm_name}"')
+    # Write clean index.html tailored to wasm_name & boot config (default or external custom template)
+    if boot_cfg is None:
+        ok_boot, err_boot, boot_cfg = _resolve_web_boot(pkg_dir, pkg_name, cli_title=title)
+        if not ok_boot:
+            return {
+                "ok": False,
+                "error": err_boot,
+                "wasm_opt_ran": wasm_opt_ran,
+                "wasm_opt_by": wasm_opt_by,
+                "js_minify_ran": js_minify_ran,
+            }
+    if boot_cfg["icon_src"] and boot_cfg["icon_rel"]:
+        shutil.copy2(boot_cfg["icon_src"], os.path.join(out_dir, boot_cfg["icon_rel"]))
+        managed.add(boot_cfg["icon_rel"])
+    tpl_html = open(boot_cfg["html_path"], "r", encoding="utf-8").read()
+    tpl_html = _apply_web_boot_template(tpl_html, wasm_name, boot_cfg)
     with open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8") as f:
         f.write(tpl_html)
     # Files an earlier build here wrote and this one did not (another package's .wasm, its
@@ -4486,13 +4730,37 @@ def _web_build_impl(
         result["wasm_opt_skipped"] = wasm_opt_skipped
     if js_minify_skipped:
         result["js_minify_skipped"] = js_minify_skipped
+    if boot_cfg["is_custom_html"]:
+        result["boot_html"] = boot_cfg["html_path"]
+    if boot_cfg["config_path"]:
+        result["boot_config"] = boot_cfg["config_path"]
+    if boot_cfg["icon_rel"]:
+        result["boot_icon"] = boot_cfg["icon_rel"]
     return result
 
 
 def cmd_web(args):
     pkg_dir = resolve_pkg_dir(args.pkg) if args.pkg else os.path.join(INVAR_ROOT, "packages", "lg_web")
     pkg_name = _pkg_name_from_toml(pkg_dir)
-    title = args.title or f"Invar · {pkg_name} (Pion WASM)"
+    ok_boot, err_boot, boot_cfg = _resolve_web_boot(
+        pkg_dir,
+        pkg_name,
+        cli_title=args.title or "",
+        cli_html=getattr(args, "html", "") or "",
+        cli_boot_config=getattr(args, "boot_config", "") or "",
+        cli_subtitle=getattr(args, "boot_subtitle", "") or "",
+        cli_icon=getattr(args, "boot_icon", "") or "",
+        cli_accent=getattr(args, "boot_accent", "") or "",
+        cli_bg_light=getattr(args, "boot_bg_light", "") or "",
+        cli_bg_dark=getattr(args, "boot_bg_dark", "") or "",
+        cli_delay_ms=getattr(args, "boot_delay_ms", None),
+    )
+    if not ok_boot:
+        res = {"ok": False, "error": err_boot}
+        emit_json(res) if args.json else print(f"invar web {args.web_action} FAILED: {err_boot}", file=sys.stderr)
+        return 1
+    title = boot_cfg["doc_title"]
+    extra_managed_rels = (boot_cfg["icon_rel"],) if boot_cfg["icon_rel"] else ()
     prebuilt_wasm = getattr(args, "prebuilt_wasm", "") or ""
     out_wasm = getattr(args, "out_wasm", "") or ""
     release = True if args.release or not args.debug else False
@@ -4501,7 +4769,7 @@ def cmd_web(args):
 
     if args.web_action == "build":
         out_dir = os.path.abspath(args.out) if args.out else os.path.join(INVAR_ROOT, "target", "web-dist")
-        forbidden = _web_managed_non_wasm_paths(pkg_dir, out_dir, pkg_name)
+        forbidden = _web_managed_non_wasm_paths(pkg_dir, out_dir, pkg_name, extra_rels=extra_managed_rels)
         if out_wasm:
             exp_ok, exp_err = _validate_export_dst(out_wasm, forbidden_paths=forbidden)
             if not exp_ok:
@@ -4520,9 +4788,10 @@ def cmd_web(args):
             minify_js=minify_js,
             require_minify_js=bool(opt_minify_js),
             js_minify_skip_reason=js_skip_reason,
+            boot_cfg=boot_cfg,
         )
         if res.get("ok") and out_wasm and os.path.isfile(res["wasm_file"]):
-            forbidden_post = _web_managed_non_wasm_paths(pkg_dir, out_dir, pkg_name)
+            forbidden_post = _web_managed_non_wasm_paths(pkg_dir, out_dir, pkg_name, extra_rels=extra_managed_rels)
             exp_ok, exp_err = _export_artifact_file(res["wasm_file"], out_wasm, forbidden_paths=forbidden_post)
             if not exp_ok:
                 res["ok"] = False
@@ -4562,6 +4831,7 @@ def cmd_web(args):
                 prebuilt_wasm=prebuilt_wasm,
                 minify_js=bool(opt_minify_js),
                 require_minify_js=bool(opt_minify_js),
+                boot_cfg=boot_cfg,
             )
             if node and res.get("ok") and res.get("js_minify_ran"):
                 for wf in WEB_DIST_RUNTIME_FILES:
@@ -4601,6 +4871,7 @@ def cmd_web(args):
         args.opt,
         minify_js=bool(opt_minify_js),
         require_minify_js=bool(opt_minify_js),
+        boot_cfg=boot_cfg,
     )
     if not res["ok"]:
         emit_json(res) if args.json else print(f"Build failed: {res.get('error')}", file=sys.stderr)
@@ -6491,7 +6762,15 @@ def build_parser():
     sp.add_argument("--out-wasm", default="", help="Copy the resulting .wasm binary to this path")
     sp.add_argument("--prebuilt-wasm", default="", help="Reuse a prebuilt .wasm file (skip pionc build and wasm-opt)")
     sp.add_argument("--port", type=int, default=8080, help="Dev server port (default: 8080)")
-    sp.add_argument("--title", default="", help="HTML document title")
+    sp.add_argument("--title", default="", help="HTML document and boot screen title")
+    sp.add_argument("--html", default="", help="Custom HTML template file (auto-discovers <pkg>/web/index.html)")
+    sp.add_argument("--boot-config", default="", help="Declarative boot JSON config (auto-discovers <pkg>/web/boot.json)")
+    sp.add_argument("--boot-subtitle", default="", help="Optional boot screen subtitle below the app title")
+    sp.add_argument("--boot-icon", default="", help="Optional boot screen & favicon image (.svg/.png/.webp/.ico)")
+    sp.add_argument("--boot-accent", default="", help="Optional CSS color for the boot progress bar & focus accent")
+    sp.add_argument("--boot-bg-light", default="", help="Optional CSS background color for light mode boot screen")
+    sp.add_argument("--boot-bg-dark", default="", help="Optional CSS background color for dark mode boot screen")
+    sp.add_argument("--boot-delay-ms", type=int, default=None, help="Delay in ms (0..5000, default 180) before showing loading UI so fast loads never flash")
     sp.add_argument("--release", action="store_true", help="Build in release mode (default)")
     sp.add_argument("--debug", action="store_true", help="Build in debug mode")
     sp.add_argument(
