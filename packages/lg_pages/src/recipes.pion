@@ -122,14 +122,9 @@ pub fn recipe_settings_page(root : view::View) -> Unit {
         }}
       />
       <lg::SurfaceSection header="PREFERENCES" footer="Changes apply on every device." gap={14.0}>
-        <lg::CardRow
-          label="Sync"
-          trailing={fn(r : view::View) -> Unit {
-            // (28pt switch stands 14 in from top/right, concentric with the 28pt card: 14 + 14 == 28)
-            r.padding((0.0, 0.0, 2.0, 0.0)) |> ignore
-            <lg::Toggle in={r} label="Sync" on_by=>{ sync.get() } on_change={fn(v : Bool) { sync.set(v) }} />
-          }}
-        />
+        <lg::CardRow label="Sync">
+          <lg::Toggle label="Sync" on_by=>{ sync.get() } on_change={fn(v : Bool) { sync.set(v) }} />
+        </lg::CardRow>
         <lg::CardRow label="Text size">
           <lg::Stepper label="Text size" value_by=>{ font.get() } on_change={fn(v : Int) { font.set(v) }} min={10} max={24} />
         </lg::CardRow>
@@ -374,8 +369,6 @@ pub fn recipe_dashboard_cards(root : view::View) -> Unit {
             </ui::Row>
           }}
           trailing={fn(tr : view::View) -> Unit {
-            // (28pt switch stands 14 in from top/right, concentric with the 28pt card: 14 + 14 == 28)
-            tr.padding((0.0, 0.0, 2.0, 0.0)) |> ignore
             <ui::Text in={tr} text="Engine" size={12.0} color_by=>{ lg::surface_in(tr).ink_secondary } />
             <lg::Toggle in={tr} label="Engine" on_by=>{ engine.get() } on_change={fn(v : Bool) { engine.set(v) }} />
           }}
@@ -387,6 +380,9 @@ pub fn recipe_dashboard_cards(root : view::View) -> Unit {
             </ui::Col>
             <ui::Text text="39 ms" size={16.0} weight={600} color_by=>{ lg::surface_in(root).positive } />
           </ui::Row>
+          <lg::CardRow label="TUN" subtitle="Route all apps">
+            <lg::Toggle label="TUN" on_by=>{ tun.get() } on_change={fn(v : Bool) { tun.set(v) }} />
+          </lg::CardRow>
           <lg::CardRow label="Outbound mode">
             <lg::Segmented
               labels={["Rule", "Global", "Direct"]}
@@ -395,14 +391,6 @@ pub fn recipe_dashboard_cards(root : view::View) -> Unit {
               width={198.0}
             />
           </lg::CardRow>
-          <lg::CardRow
-            label="TUN"
-            subtitle="Route all apps"
-            trailing={fn(tr : view::View) -> Unit {
-              tr.padding((0.0, 0.0, 2.0, 0.0)) |> ignore
-              <lg::Toggle in={tr} label="TUN" on_by=>{ tun.get() } on_change={fn(v : Bool) { tun.set(v) }} />
-            }}
-          />
         </lg::SurfaceCard>
 
         <lg::SurfaceCard title="Pinned Groups" gap={8.0}>

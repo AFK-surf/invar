@@ -24,6 +24,11 @@ test "lg_surface_palette_and_concentric_ladder" {
 
   debug_assert((concentric(r_overlay, 8.0) - r_card).abs() < 0.001, "concentric overlay -> card")
   debug_assert((concentric(r_card, 8.0) - r_block).abs() < 0.001, "concentric card -> block")
+  debug_assert((card_radius_for(0.0) - r_card).abs() < 0.001, "edge-to-edge card_radius_for(0) == 20")
+  debug_assert((card_radius_for(4.0) - 20.0).abs() < 0.001, "card_radius_for(4) == 4 + 16 == 20")
+  debug_assert((card_radius_for(8.0) - 24.0).abs() < 0.001, "card_radius_for(8) == 8 + 16 == 24")
+  debug_assert((card_radius_for(12.0) - 28.0).abs() < 0.001, "card_radius_for(12) == 12 + 16 == 28")
+  debug_assert((card_radius_for(16.0) - 32.0).abs() < 0.001, "card_radius_for(16) == 16 + 16 == 32")
   debug_assert((concentric(8.0, 12.0) - 0.0).abs() < 0.001, "concentric clamps at 0")
 }
 
@@ -706,7 +711,7 @@ test "lg_surface_card_dual_track_content_inset_and_control_track" {
     // Control track = 12pt right/left/top/bottom
     debug_assert(((cx + cw) - (hcx + hcw) - 12.0).abs() < 0.51, "header trailing control right must sit at 12pt, got \{(cx + cw) - (hcx + hcw)}")
     debug_assert((hcy - (cy + 12.0)).abs() < 0.51, "header trailing control top must sit at 12pt, got \{hcy - cy}")
-    debug_assert(((cx + cw) - (rcx + rcw) - 12.0).abs() < 0.51, "CardRow trailing toggle right must sit at 12pt, got \{(cx + cw) - (rcx + rcw)}")
+    debug_assert(((cx + cw) - (rcx + rcw) - 14.0).abs() < 0.51, "CardRow trailing 28pt Toggle right must auto-offset to 14pt (14+14==28 concentric), got \{(cx + cw) - (rcx + rcw)}")
     debug_assert((cbx - (cx + 12.0)).abs() < 0.51, "CardControls left must sit at 12pt, got \{cbx - cx}")
     debug_assert(((cx + cw) - (cbx + cbw) - 12.0).abs() < 0.51, "CardControls right must sit at 12pt, got \{(cx + cw) - (cbx + cbw)}")
     debug_assert(((cx + cw) - (fbx + fbw) - 12.0).abs() < 0.51, "footer button right must sit at 12pt, got \{(cx + cw) - (fbx + fbw)}")
@@ -736,12 +741,13 @@ test "lg_surface_card_dual_track_content_inset_and_control_track" {
     }
 
     // Borderless List inside default SurfaceCard (r=28): 40pt capsule row (r=20) sits at exact concentric
-    // 8pt inset (`8 + 20 == 28`), and its 12pt inner padding aligns row text flush to 20pt (`8 + 12 == 20`)
-    let (lcx, _, lcw, _) = list_card_ref[0].rect()
+    // 8pt inset on left, right, and bottom (`8 + 20 == 28`), and its 12pt inner padding aligns row text flush to 20pt (`8 + 12 == 20`)
+    let (lcx, lcy, lcw, lch) = list_card_ref[0].rect()
     match t.drawn_by_name("Primary Node", role=view::Role::Button) {
       Some(row) => {
         debug_assert((row.x - (lcx + 8.0)).abs() < 0.51, "borderless List row left must sit at 8pt (8+20==28 concentric), got \{row.x - lcx}")
         debug_assert(((lcx + lcw) - (row.x + row.w) - 8.0).abs() < 0.51, "borderless List row right must sit at 8pt (8+20==28 concentric), got \{(lcx + lcw) - (row.x + row.w)}")
+        debug_assert(((lcy + lch) - (row.y + row.h) - 8.0).abs() < 0.51, "trailing borderless List row bottom must sit at 8pt (8+20==28 concentric), got \{(lcy + lch) - (row.y + row.h)}")
         let row_r = match row.corners {
           Some((a, _, _, _)) => a
           None => row.radius
@@ -836,9 +842,19 @@ test "lg_surface_card_nested_containers_do_not_inherit_negative_bleed" {
           <ui::Text text="Row" size={14.0} />
         </SurfaceSection>,
       )
+
+      // 5. Computed concentric card radius for explicit pad=8.0 (`8 + 16 == 24pt`) + 32pt Button in corner: 0 corner_faults
+      <SurfaceCard in={root} pad={8.0} label="Pad8Computed">
+        <Button label="Pad8Btn" on_press=>{ () } />
+      </SurfaceCard>
+
+      // 6. Custom radius=24.0 card holding a borderless List keeps R1 20pt capsule rows
+      <SurfaceCard in={root} radius={24.0} title="CustomR24">
+        <List rows={fn() { [LiquidListRow::new(title="CapRow", on_press=fn() { () })] }} />
+      </SurfaceCard>
     },
     w=560.0,
-    h=640.0,
+    h=780.0,
     scale=2.0,
     theme=ui_theme,
     dark=false,
@@ -878,6 +894,21 @@ test "lg_surface_card_nested_containers_do_not_inherit_negative_bleed" {
     Some((hx, _, _, _)) =>
     debug_assert((hx - (sx + 16.0)).abs() < 0.51, "explicit SurfaceSection(pad=12) header must stay at 16pt, got \{hx - sx}")
     None => debug_assert(false, "expected LEGACY_PAD header")
+  }
+
+  match t.drawn_by_name("Pad8Computed", role=view::Role::Group) {
+    Some(d) => debug_assert((d.radius - 24.0).abs() < 0.01, "pad=8.0 card must compute 8+16==24pt concentric radius, got \{d.radius}")
+    None => debug_assert(false, "expected Pad8Computed card")
+  }
+  match t.drawn_by_name("CapRow", role=view::Role::Button) {
+    Some(row) => {
+      let row_r = match row.corners {
+        Some((a, _, _, _)) => a
+        None => row.radius
+      }
+      debug_assert((row_r - row_radius).abs() < 0.01, "borderless List in custom radius=24 card must stay a 20pt capsule (R1), got \{row_r}")
+    }
+    None => debug_assert(false, "expected CapRow list row")
   }
 
   assert_apple_ui(t, label="surface_card_nested_containers")

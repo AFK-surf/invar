@@ -499,9 +499,9 @@ pub fn liquid_panel_node(
   label~ : () -> String = fn() { "Panel" },
   loc~ : String = "",
 ) -> view::View {
-  // (a floating panel is an overlay, 28 round, 12 in (its words `overlay_text_inset` more); a default content panel
-  // matches `surface_card_node`: 28 round with dual-track 20pt content / 12pt controls (`12 + 16 == 28` concentric),
-  // while compact `pad < 12` panels stay 20 round)
+  // (a floating panel is an overlay, 28 round, 12 in (its words `overlay_text_inset` more); a content panel derives
+  // its outer corner from `card_radius_for(ctrl_pad) == ctrl_pad + button_h / 2` so 32pt controls are always concentric:
+  // default 12pt -> 28pt, 4pt -> 20pt, 8pt -> 24pt, 0pt -> 20pt)
   let (px, py, ctrl_pad, extra_x) = match pad {
     Some(p) => (p, p, p, 0.0)
     None =>
@@ -513,7 +513,7 @@ pub fn liquid_panel_node(
   }
   let radius = match radius {
     Some(r) => r
-    None => if floating || ctrl_pad >= card_control_pad { ovl_panel_floating_radius } else { ovl_panel_radius }
+    None => if floating { ovl_panel_floating_radius } else { card_radius_for(ctrl_pad) }
   }
   parent.box(loc=loc, fn(panel : view::View) -> Unit {
     panel
@@ -690,34 +690,35 @@ pub fn liquid_list_node(
     }
   }
   let base_bleed = if bare { card_content_inset_in(parent) } else { 0.0 }
+  let row_cap = ovl_list_row_min_h / 2.0
   // When a borderless list is a direct child of a dual-track card (e.g. R=28pt, 20pt content track, 12pt control
-  // track), position its 40pt capsule rows (`row_radius = 20pt`) at exact concentric inset `R - row_radius` (8pt in
-  // an R=28 card: `8 + 20 == 28` exact concentric!) and keep `row_px = 12pt` (`8 + 12 == 20pt` flush with card title).
-  let (card_bleed, row_px, bare_row_r) = if base_bleed > 0.0 {
-    let ir = match enclosed {
-      Some(f) => signals::untracked(f)
-      None => 0.0
-    }
-    let row_cap = ovl_list_row_min_h / 2.0
-    if ir >= row_cap - 4.0 && ir <= row_cap {
-      let extra_row = row_cap - ir
-      let total_bleed = base_bleed + extra_row
-      let px = dmax(8.0, dmin(ovl_list_row_px, total_bleed))
-      (total_bleed, px, row_cap)
-    } else {
-      let px = dmax(8.0, dmin(ovl_list_row_px, base_bleed))
-      let r = if ir > 0.0 { dmax(r_block, dmin(row_cap, ir)) } else { row_cap }
-      (base_bleed, px, r)
+  // track), keep its 40pt capsule rows (`row_radius = 20pt`, R1) and place them at exact concentric inset
+  // `max(8, R - row_radius)` (8pt in an R=28 card: `8 + 20 == 28` exact concentric!), keeping `row_px = 12pt`
+  // (`8 + 12 == 20pt` flush with card title). Also register `outer_inset` with the card so a trailing `List`
+  // tightens the card's bottom padding to match `outer_inset` (`8pt` on all sides).
+  let (card_bleed, row_px, list_outer_inset) = if base_bleed > 0.0 {
+    match card_edge_meta_in(parent) {
+      Some(m) => {
+        let desired_outer = dmax(8.0, m.radius - row_cap)
+        let bleed = dmax(0.0, dmin(m.px - 8.0, m.px - desired_outer))
+        let actual_outer = m.px - bleed
+        let px = dmax(8.0, dmin(ovl_list_row_px, bleed))
+        (bleed, px, actual_outer)
+      }
+      None => {
+        let px = dmax(8.0, dmin(ovl_list_row_px, base_bleed))
+        (base_bleed, px, 0.0)
+      }
     }
   } else {
-    (0.0, ovl_list_row_px, ovl_list_row_min_h / 2.0)
+    (0.0, ovl_list_row_px, 0.0)
   }
   let row_corners = fn(idx : Int) -> Option[(Double, Double, Double, Double)] {
     match radius {
       Some(r) => Some((r, r, r, r))
       None =>
       if bare {
-        Some((bare_row_r, bare_row_r, bare_row_r, bare_row_r))
+        Some((row_cap, row_cap, row_cap, row_cap))
       } else {
         let cr = card_r()
         let n = rows().length()
@@ -728,7 +729,7 @@ pub fn liquid_list_node(
     }
   }
   let meta_px = if bare { row_px } else { ovl_list_meta_px }
-  parent.box(loc=loc, fn(wrap : view::View) -> Unit {
+  let list_wrap = parent.box(loc=loc, fn(wrap : view::View) -> Unit {
     if card_bleed > 0.0 {
       wrap.margin(view::Live::Is((-card_bleed, 0.0, -card_bleed, 0.0))) |> ignore
     }
@@ -841,6 +842,10 @@ pub fn liquid_list_node(
       })
     })
   })
+  if list_outer_inset > 0.0 && signals::untracked(header) == "" && signals::untracked(footer) == "" {
+    note_card_edge_track(parent, list_wrap, list_outer_inset)
+  }
+  list_wrap
 }
 
 pub fn liquid_disclosure_node(
