@@ -990,7 +990,8 @@ static void test_win_triple_buffer_headroom(void) {
     CHECK(last_submit_parts == 1 && mb_host_frames_dropped() == drops1);
 
     win_device_teardown();
-    render_wins[0].target_hwnd = NULL;
+    rw = &render_wins[0];
+    target_hwnd = NULL;
     DestroyWindow(hw);
   }
   printf("win_vbuf: flip-model triple-buffer headroom ok\n");
