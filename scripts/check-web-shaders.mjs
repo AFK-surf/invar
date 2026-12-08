@@ -20,7 +20,7 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const HOST_JS_PATH = path.join(REPO_ROOT, 'web', 'host.js');
 
-const ONE_KINDS = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13];
+const ONE_KINDS = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 18, 19];
 const POST_MODES = [1, 2, 3, 4, 5, 6];
 const JSON_MODE = process.argv.includes('--json');
 
@@ -136,7 +136,7 @@ function buildTestPrograms(shaders) {
     throw new Error('FS does not start with #version 300 es');
   }
   const fsTail = shaders.FS.slice(fsHeader.length);
-  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 6 || kind === 7 || kind === 10 || kind === 11 || kind === 13;
+  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 6 || kind === 7 || kind === 10 || kind === 11 || kind === 13 || kind === 18;
   const programs = [];
   for (const kind of ONE_KINDS) {
     programs.push({
@@ -474,6 +474,86 @@ function buildHtmlPage(programs) {
         const ok = errs.length === 0 && blueOk && redOk;
         if (ok) drawPassed++;
         drawChecks.push({ name: 'draw:FS(ONE_KIND=13)', ok, center: blueCenter, redCenter, glErrors: errs });
+      }
+
+      // 4b. Bit-exact parity: FS(ONE_KIND=18) regular single liquid == FS(ONE_KIND=13),
+      //     and FS(ONE_KIND=19) clear/droplet single liquid == FS(ONE_KIND=13)
+      {
+        const renderLiquid = (progName, inst, bdTex) => {
+          const p = linkProg(progName);
+          gl.useProgram(p);
+          const loc = (n) => gl.getUniformLocation(p, n);
+          gl.uniform2f(loc('u_vp'), W, H);
+          gl.uniform2f(loc('u_origin'), 0, 0);
+          gl.uniform1f(loc('u_scale'), 1.0);
+          gl.uniform1f(loc('u_top'), H);
+          if (loc('u_atlas')) gl.uniform1i(loc('u_atlas'), 0);
+          if (loc('u_bd')) gl.uniform1i(loc('u_bd'), 2);
+          if (loc('u_ad')) gl.uniform1i(loc('u_ad'), 4);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, whiteTex);
+          gl.activeTexture(gl.TEXTURE2);
+          gl.bindTexture(gl.TEXTURE_2D, bdTex);
+          gl.activeTexture(gl.TEXTURE4);
+          gl.bindTexture(gl.TEXTURE_2D, whiteTex);
+          if (loc('u_map')) gl.uniform4f(loc('u_map'), 1.0 / W, -1.0 / H, 0.0, 1.0);
+          if (loc('u_uvc')) gl.uniform4f(loc('u_uvc'), 0.0, 0.0, 1.0, 1.0);
+          if (loc('u_gb')) gl.uniform4f(loc('u_gb'), 0.0, 0.0, W, H);
+          if (loc('u_n')) gl.uniform1i(loc('u_n'), 0);
+          if (loc('u_glight')) gl.uniform2f(loc('u_glight'), 0.7071, 0.7071);
+          if (loc('u_ad_n')) gl.uniform1i(loc('u_ad_n'), 0);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+          const buf = new Uint8Array(W * H * 4);
+          gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+          return buf;
+        };
+        const maxByteDiff = (a, b) => {
+          let m = 0;
+          for (let i = 0; i < a.length; i++) m = Math.max(m, Math.abs(a[i] - b[i]));
+          return m;
+        };
+        // Regular single liquid (light + dark adaptive)
+        const regLight = new Float32Array(INST);
+        regLight.set([2, 2, 12, 12], 0);
+        regLight.set([4.0, 6.0, 1.3, 2.0], 4);
+        regLight.set([1.0, 1.0, 1.0, 0.30], 8);
+        regLight.set([0.55, 4.0, 0.0, 1.0], 12);
+        regLight.set([0, 0, W, H], 16);
+        regLight.set([-1.0, 4.0, 0.15, 0.0], 20);
+        const regDarkAd = new Float32Array(regLight);
+        regDarkAd.set([0.08, 0.08, 0.09, 0.50], 8);
+        regDarkAd[14] = -1.0;
+        const dReg = Math.max(
+          maxByteDiff(renderLiquid('FS(ONE_KIND=18)', regLight, bdBlueTex), renderLiquid('FS(ONE_KIND=13)', regLight, bdBlueTex)),
+          maxByteDiff(renderLiquid('FS(ONE_KIND=18)', regDarkAd, bdRedTex), renderLiquid('FS(ONE_KIND=13)', regDarkAd, bdRedTex)),
+        );
+        const regErrs = drainErr();
+        const regOk = regErrs.length === 0 && dReg === 0;
+        if (regOk) drawPassed++;
+        drawChecks.push({ name: 'draw:FS(ONE_KIND=18)==FS(13)', ok: regOk, maxDiff: dReg, glErrors: regErrs });
+
+        // Clear / droplet single liquid (pure droplet role 1 + clear veil 0.102)
+        const clrDrop = new Float32Array(INST);
+        clrDrop.set([2, 2, 12, 12], 0);
+        clrDrop.set([4.0, 6.0, 1.0, -16.0], 4);
+        clrDrop.set([1.0, 1.0, 1.0, 0.0], 8);
+        clrDrop.set([0.85, 6.0, 0.0, 1.0], 12);
+        clrDrop.set([0, 0, W, H], 16);
+        clrDrop.set([-1.0, 6.0, 0.06, 0.0], 20);
+        const clrVeil = new Float32Array(clrDrop);
+        clrVeil[7] = 0.0;
+        clrVeil[11] = 0.102;
+        const dClr = Math.max(
+          maxByteDiff(renderLiquid('FS(ONE_KIND=19)', clrDrop, bdBlueTex), renderLiquid('FS(ONE_KIND=13)', clrDrop, bdBlueTex)),
+          maxByteDiff(renderLiquid('FS(ONE_KIND=19)', clrVeil, bdRedTex), renderLiquid('FS(ONE_KIND=13)', clrVeil, bdRedTex)),
+        );
+        const clrErrs = drainErr();
+        const clrOk = clrErrs.length === 0 && dClr === 0;
+        if (clrOk) drawPassed++;
+        drawChecks.push({ name: 'draw:FS(ONE_KIND=19)==FS(13)', ok: clrOk, maxDiff: dClr, glErrors: clrErrs });
       }
 
       // 5. Atlas pages: an 8-texel two-page array (page 0 red, page 1 blue); a colour glyph (kind 3) whose v is 0 is
