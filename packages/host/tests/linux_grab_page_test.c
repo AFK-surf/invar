@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "../native/linux_views.c"
 
@@ -559,6 +560,27 @@ static void test_linux_async_cookies(void) {
   g_free(d_noexist);
   g_free(c_noexist);
   g_free(r1);
+
+  // 1b. Unreadable parent directory (EACCES) MUST fail closed (ok:false), NOT report an empty list.
+  if (geteuid() != 0) {
+    char locked_root[] = "/tmp/invar-linux-cookie-eacces-XXXXXX";
+    assert(g_mkdtemp(locked_root) != NULL);
+    char *sub = g_build_filename(locked_root, "data", NULL);
+    assert(g_mkdir_with_parents(sub, 0700) == 0);
+    g_setenv("XDG_DATA_HOME", sub, TRUE);
+    assert(chmod(locked_root, 0000) == 0);
+    void *rl = NULL;
+    moonbit_string_t p_locked = make_u16_str("locked-part", &rl);
+    g_ptr_array_set_size(posted_system, 0);
+    int32_t gl = mb_host_browser_get_cookies(p_locked, 1);
+    assert(gl > 0);
+    pump_glib_main();
+    assert(posted_system->len == 1 && strstr(g_ptr_array_index(posted_system, 0), "\"ok\":false"));
+    assert(chmod(locked_root, 0700) == 0);
+    g_setenv("XDG_DATA_HOME", tmp_root, TRUE);
+    g_free(rl);
+    g_free(sub);
+  }
 
   // 2. Ephemeral fallback cached under "\n"+part MUST be rejected fail-closed by persistent cookie ops.
   if (!browser_sessions) browser_sessions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);

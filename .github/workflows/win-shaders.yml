@@ -170,7 +170,7 @@ jobs:
             (Start-TestProc 'win_film_bridge_test' "$binDir\win_film_bridge_test.exe" @() @{}),
             (Start-TestProc 'win_a11y_test' "$binDir\win_a11y_test.exe" @() @{}),
             (Start-TestProc 'win_embed_sched_test' "$binDir\win_embed_sched_test.exe" @() @{}),
-            (Start-TestProc 'win_views_cookie_test' "$binDir\win_views_cookie_test.exe" @() @{})
+            (Start-TestProc 'win_views_cookie_test' "$binDir\win_views_cookie_test.exe" @() @{ INVAR_REQUIRE_WEBVIEW2 = '1' })
           )
           $failed = $false
           foreach ($r in $tests) {

@@ -96,40 +96,57 @@ inline bool mb_win_apply_one_cookie_fail_closed(const MbWinCookie &c, Ops &ops, 
 
 struct MbWinCookieReadback {
   std::wstring slot_key;
+  std::wstring value;  // internal post-write verification only; never serialized to get_cookies or logs
   bool secure = false;
   bool http_only = false;
+  bool is_session = true;
   double expires = 0.0;
   int same_site = 2;  // 1: none, 2: lax, 3: strict
 };
 
-// Verifies that a written cookie is present in the post-write GetCookies readback with matching
-// security attributes (explicit past-expiry cookies are treated as intentional evictions; long
-// future expiries account for RFC 6265bis / Chromium's 400-day maximum lifetime clamp).
+// Verifies the final observed state in post-write GetCookies readback across all three modes:
+//   - Past-expiry deletion (`0 < expires <= now`): cookie MUST be absent from `observed`.
+//   - Session cookie (`expires <= 0`): MUST be present with `is_session == true`, matching value & security flags.
+//   - Persistent cookie (`expires > now`): MUST be present with `is_session == false`, matching value,
+//     security flags, and expiry (accounting for RFC 6265bis / Chromium's 400-day maximum lifetime clamp).
 inline bool mb_win_cookie_matches_readback(const MbWinCookie &want,
                                            const std::map<std::wstring, MbWinCookieReadback> &observed,
                                            double now_unix_sec,
                                            std::string &err_out) {
+  std::wstring key = mb_win_cookie_slot_key(want.domain, want.path, want.name);
+  auto it = observed.find(key);
   if (want.expires > 0.0 && want.expires <= now_unix_sec) {
+    if (it != observed.end()) {
+      err_out = "expired cookie still present in post-write readback";
+      return false;
+    }
     err_out.clear();
     return true;
   }
-  std::wstring key = mb_win_cookie_slot_key(want.domain, want.path, want.name);
-  auto it = observed.find(key);
   if (it == observed.end()) {
     err_out = "cookie missing from post-write readback";
     return false;
   }
   const MbWinCookieReadback &got = it->second;
+  if (got.value != want.value) {
+    err_out = "cookie value mismatched in post-write readback";
+    return false;
+  }
   if (got.secure != want.secure || got.http_only != want.http_only || got.same_site != want.same_site) {
     err_out = "cookie attributes mismatched in post-write readback";
     return false;
   }
-  if (want.expires > 0.0) {
+  if (want.expires <= 0.0) {
+    if (!got.is_session || got.expires > 0.0) {
+      err_out = "session cookie read back with expiration";
+      return false;
+    }
+  } else {
     constexpr double kMaxLifetimeSec = 400.0 * 86400.0;
     double capped = (now_unix_sec > 0.0 && want.expires > now_unix_sec + kMaxLifetimeSec)
                         ? (now_unix_sec + kMaxLifetimeSec)
                         : want.expires;
-    if (got.expires <= 0.0 || std::fabs(got.expires - capped) > 60.0) {
+    if (got.is_session || got.expires <= 0.0 || std::fabs(got.expires - capped) > 60.0) {
       err_out = "cookie expires mismatched in post-write readback";
       return false;
     }
@@ -153,14 +170,19 @@ enum MbWinCookieFlushAction {
 };
 
 struct MbWinCookieStore {
+  // Reopen seed / pre-open legacy buffer used by flush_pending_cookies() when a view opens.
   std::map<std::string, std::vector<MbWinCookie>> pending;
+  // Strictly uncommitted legacy sync writes (recorded only when has_live_view == false) that
+  // have not yet been applied to any live CookieManager.
+  std::map<std::string, std::vector<MbWinCookie>> uncommitted;
 
   static std::string key_of(bool persistent, const std::string &partition) {
     return std::string(persistent ? "p:" : "e:") + partition;
   }
 
-  void upsert(const std::string &key, const std::vector<MbWinCookie> &cookies) {
-    auto &bucket = pending[key];
+  static void upsert_into(std::map<std::string, std::vector<MbWinCookie>> &m, const std::string &key,
+                          const std::vector<MbWinCookie> &cookies) {
+    auto &bucket = m[key];
     for (const auto &c : cookies) {
       std::wstring ck = mb_win_cookie_slot_key(c.domain, c.path, c.name);
       bool replaced = false;
@@ -175,22 +197,37 @@ struct MbWinCookieStore {
     }
   }
 
+  void upsert(const std::string &key, const std::vector<MbWinCookie> &cookies) { upsert_into(pending, key, cookies); }
+
+  bool has_uncommitted(bool persistent, const std::string &partition) const {
+    auto it = uncommitted.find(key_of(persistent, partition));
+    return it != uncommitted.end() && !it->second.empty();
+  }
+
   void drop_partition(const std::string &partition) {
     pending.erase(key_of(false, partition));
     pending.erase(key_of(true, partition));
+    uncommitted.erase(key_of(false, partition));
+    uncommitted.erase(key_of(true, partition));
   }
 
-  // Persistent + live view: disk profile now owns state, drop any pending buffer.
-  // Persistent + no live view: buffer in "p:" until the first view of that partition opens.
-  // Ephemeral (live or pre-open): upsert into "e:" so closing all views of an InPrivate profile
-  // and reopening later still seeds the recreated InPrivate profile until drop_partition().
+  // Persistent + live view: disk profile owns state, drop any pending/uncommitted buffer.
+  // Persistent + no live view: buffer in both pending & uncommitted until first view or async op commits it.
+  // Ephemeral + live view: already applied live (clear uncommitted), keep pending as reopen seed only.
+  // Ephemeral + no live view: buffer in both pending & uncommitted until first view or async op commits it.
   void record_set(bool persistent, const std::string &partition, bool has_live_view,
                   const std::vector<MbWinCookie> &cookies) {
     std::string key = key_of(persistent, partition);
-    if (persistent && has_live_view) {
-      pending.erase(key);
+    if (has_live_view) {
+      uncommitted.erase(key);
+      if (persistent) {
+        pending.erase(key);
+      } else {
+        upsert_into(pending, key, cookies);
+      }
     } else {
-      upsert(key, cookies);
+      upsert_into(pending, key, cookies);
+      upsert_into(uncommitted, key, cookies);
     }
   }
 
@@ -218,8 +255,12 @@ struct MbWinCookieStore {
   }
 
   void finish_flush(bool persistent, const std::string &partition, MbWinCookieFlushAction action) {
+    std::string key = key_of(persistent, partition);
+    if (action != MB_WIN_COOKIE_FLUSH_NONE) {
+      uncommitted.erase(key);
+    }
     if (action == MB_WIN_COOKIE_FLUSH_APPLY_ERASE || action == MB_WIN_COOKIE_FLUSH_DROP_BUCKET) {
-      pending.erase(key_of(persistent, partition));
+      pending.erase(key);
     }
   }
 };

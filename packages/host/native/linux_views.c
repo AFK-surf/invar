@@ -1877,12 +1877,26 @@ static void *linux_cookie_open_session(const char *part, int want_persistent, in
     if (err_out) *err_out = "failed to resolve persistent cookie store directory";
     return NULL;
   }
-  if (!create_if_missing && (!data || !g_file_test(data, G_FILE_TEST_EXISTS))) {
-    g_free(data);
-    g_free(cache);
-    g_free(key);
-    if (empty_out) *empty_out = 1;
-    return NULL;
+  if (!create_if_missing) {
+    if (!data) {
+      g_free(cache);
+      g_free(key);
+      if (err_out) *err_out = "failed to resolve persistent cookie store directory";
+      return NULL;
+    }
+    GStatBuf st;
+    if (g_stat(data, &st) != 0) {
+      int st_err = errno;
+      g_free(data);
+      g_free(cache);
+      g_free(key);
+      if (st_err == ENOENT || st_err == ENOTDIR) {
+        if (empty_out) *empty_out = 1;
+        return NULL;
+      }
+      if (err_out) *err_out = "persistent cookie store directory inaccessible";
+      return NULL;
+    }
   }
   if (g_mkdir_with_parents(data, 0700) == 0 && g_mkdir_with_parents(cache, 0700) == 0) {
     s = browser_kept_session(data, cache);
@@ -2655,6 +2669,7 @@ void mb_host_view_close(int32_t vid) {
     if (old) {
       browser_clear(old, vhex);
       g_hash_table_remove(browser_sessions, key);
+      if (browser_sessions_kept) g_hash_table_remove(browser_sessions_kept, key);
     } else {
       browser_delete_hex(vhex);
     }

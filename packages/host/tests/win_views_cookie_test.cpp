@@ -264,7 +264,9 @@ class FakeCookieManager : public ICoreWebView2CookieManager {
   std::atomic<ULONG> refs{1};
   std::vector<ComPtr<FakeCookie>> jar;
   bool drop_on_add = false;
+  bool fail_on_add = false;
   bool corrupt_secure_on_add = false;
+  bool force_persistent_on_add = false;
   bool fail_get_secure_on_read = false;
 
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
@@ -305,9 +307,14 @@ class FakeCookieManager : public ICoreWebView2CookieManager {
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE AddOrUpdateCookie(ICoreWebView2Cookie *cookie) override {
+    if (fail_on_add) return E_FAIL;
     if (drop_on_add) return S_OK;  // Simulates silent drop!
     FakeCookie *fc = static_cast<FakeCookie *>(cookie);
     if (corrupt_secure_on_add) fc->secure = FALSE;
+    if (force_persistent_on_add) {
+      fc->is_session = FALSE;
+      fc->expires = win_cookie_now_unix_sec() + 86400.0;
+    }
     std::wstring key = mb_win_cookie_slot_key(fc->domain, fc->path, fc->name);
     for (auto it = jar.begin(); it != jar.end(); ++it) {
       if (mb_win_cookie_slot_key((*it)->domain, (*it)->path, (*it)->name) == key) {
@@ -346,8 +353,131 @@ static void test_com_double_invariants(void) {
     g_posted_system.clear();
     win_cookie_run_on_cm(job, cm);
     CHECK(cm->jar.size() == 1 && cm->jar[0]->name == L"legacy_sid");
+    CHECK(!win_cookie_store.has_uncommitted(true, "legacy-part"));
     CHECK(win_cookie_store.pending.count(MbWinCookieStore::key_of(true, "legacy-part")) == 0);
     CHECK(g_posted_system.size() == 1 && g_posted_system[0].find("\"ok\":true") != std::string::npos);
+  }
+
+  // 1b. Ephemeral already-committed reopen seed ("light") MUST NOT be replayed over live cookie ("dark") on get_cookies!
+  {
+    ComPtr<FakeCookieManager> cm;
+    cm.Attach(new FakeCookieManager());
+    FakeCookie *live_pref = new FakeCookie();
+    live_pref->name = L"pref";
+    live_pref->value = L"dark";
+    live_pref->domain = L"example.invalid";
+    live_pref->path = L"/";
+    ComPtr<FakeCookie> ref;
+    ref.Attach(live_pref);
+    cm->jar.push_back(ref);
+
+    MbWinCookie old_seed{L"pref", L"light", L"example.invalid", L"/", false, false, 0.0, 2};
+    win_cookie_store.record_set(false, "eph-live-part", true /* has_live_view */, {old_seed});
+    CHECK(!win_cookie_store.has_uncommitted(false, "eph-live-part"));
+
+    auto job = std::make_shared<WinCookieJob>();
+    job->req_id = win_cookie_alloc_req();
+    job->is_set = false;
+    job->partition = "eph-live-part";
+    job->want_persistent = false;
+    job->req_gen = browser_gen_of("eph-live-part");
+    g_posted_system.clear();
+    win_cookie_run_on_cm(job, cm);
+    CHECK(g_posted_system.size() == 1 && g_posted_system[0].find("\"ok\":true") != std::string::npos);
+    CHECK(cm->jar.size() == 1 && cm->jar[0]->value == L"dark");  // NEVER overwritten with "light"!
+  }
+
+  // 1c. Failed flush of uncommitted legacy persistent cookie MUST fail closed AND preserve uncommitted entry.
+  {
+    ComPtr<FakeCookieManager> cm;
+    cm.Attach(new FakeCookieManager());
+    cm->fail_on_add = true;
+    MbWinCookie legacy{L"keep_me", L"v1", L"example.invalid", L"/", true, true, 0.0, 2};
+    win_cookie_store.record_set(true, "legacy-fail-part", false, {legacy});
+    CHECK(win_cookie_store.has_uncommitted(true, "legacy-fail-part"));
+
+    auto job = std::make_shared<WinCookieJob>();
+    job->req_id = win_cookie_alloc_req();
+    job->is_set = false;
+    job->partition = "legacy-fail-part";
+    job->want_persistent = true;
+    job->req_gen = browser_gen_of("legacy-fail-part");
+    g_posted_system.clear();
+    win_cookie_run_on_cm(job, cm);
+    CHECK(g_posted_system.size() == 1 && g_posted_system[0].find("\"ok\":false") != std::string::npos);
+    CHECK(win_cookie_store.has_uncommitted(true, "legacy-fail-part"));  // NOT dropped!
+    win_cookie_store.drop_partition("legacy-fail-part");
+  }
+
+  // 2b. Silent update drop (old value stays with identical attributes) + session/deletion mismatch all fail closed.
+  {
+    ComPtr<FakeCookieManager> cm;
+    cm.Attach(new FakeCookieManager());
+    FakeCookie *old_ck = new FakeCookie();
+    old_ck->name = L"tok";
+    old_ck->value = L"old_val";
+    old_ck->domain = L"example.invalid";
+    old_ck->path = L"/";
+    old_ck->secure = TRUE;
+    old_ck->http_only = TRUE;
+    old_ck->is_session = TRUE;
+    old_ck->same_site = COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT;
+    ComPtr<FakeCookie> ref;
+    ref.Attach(old_ck);
+    cm->jar.push_back(ref);
+    cm->drop_on_add = true;
+
+    auto job = std::make_shared<WinCookieJob>();
+    job->req_id = win_cookie_alloc_req();
+    job->is_set = true;
+    job->partition = "update-drop-part";
+    job->want_persistent = true;
+    job->req_gen = browser_gen_of("update-drop-part");
+    WinCookieSetItem it;
+    it.index = 0;
+    it.name_utf8 = "tok";
+    it.domain_utf8 = "example.invalid";
+    it.path_utf8 = "/";
+    it.cookie = MbWinCookie{L"tok", L"new_val", L"example.invalid", L"/", true, true, 0.0, 3};
+    it.slot_key = mb_win_cookie_slot_key(L"example.invalid", L"/", L"tok");
+    job->items.push_back(it);
+    g_posted_system.clear();
+    win_cookie_run_on_cm(job, cm);
+    CHECK(g_posted_system.size() == 1 && g_posted_system[0].find("\"written\":0") != std::string::npos &&
+          g_posted_system[0].find("\"failed\":1") != std::string::npos &&
+          g_posted_system[0].find("value mismatched") != std::string::npos);
+
+    // Past-expiry deletion that was NOT removed from jar MUST fail closed.
+    auto del_job = std::make_shared<WinCookieJob>();
+    del_job->req_id = win_cookie_alloc_req();
+    del_job->is_set = true;
+    del_job->partition = "update-drop-part";
+    del_job->want_persistent = true;
+    del_job->req_gen = browser_gen_of("update-drop-part");
+    WinCookieSetItem dit = it;
+    dit.cookie.expires = 1600000000.0;
+    del_job->items.push_back(dit);
+    g_posted_system.clear();
+    win_cookie_run_on_cm(del_job, cm);
+    CHECK(g_posted_system.size() == 1 && g_posted_system[0].find("\"written\":0") != std::string::npos &&
+          g_posted_system[0].find("\"failed\":1") != std::string::npos &&
+          g_posted_system[0].find("still present") != std::string::npos);
+
+    // Session cookie requested, readback returns persistent cookie -> MUST fail closed.
+    cm->drop_on_add = false;
+    cm->force_persistent_on_add = true;
+    auto sess_job = std::make_shared<WinCookieJob>();
+    sess_job->req_id = win_cookie_alloc_req();
+    sess_job->is_set = true;
+    sess_job->partition = "update-drop-part";
+    sess_job->want_persistent = true;
+    sess_job->req_gen = browser_gen_of("update-drop-part");
+    sess_job->items.push_back(it);
+    g_posted_system.clear();
+    win_cookie_run_on_cm(sess_job, cm);
+    CHECK(g_posted_system.size() == 1 && g_posted_system[0].find("\"written\":0") != std::string::npos &&
+          g_posted_system[0].find("\"failed\":1") != std::string::npos &&
+          g_posted_system[0].find("with expiration") != std::string::npos);
   }
 
   // 2. Post-write GetCookies readback catches silent drop -> downgrades Written to Failed.
@@ -449,7 +579,13 @@ static void test_live_webview2_e2e(void) {
   LPWSTR ver = NULL;
   HRESULT hr = GetAvailableCoreWebView2BrowserVersionString(runtime_dir(), &ver);
   if (FAILED(hr) || !ver || !*ver) {
-    printf("win_views_cookie_test: WebView2 runtime not installed on this machine (skipped live E2E)\n");
+    const char *req_env = getenv("INVAR_REQUIRE_WEBVIEW2");
+    if (req_env && strcmp(req_env, "1") == 0) {
+      fprintf(stderr, "win_views_cookie_test: INVAR_REQUIRE_WEBVIEW2=1 but WebView2 runtime is missing!\n");
+      g_failed = 1;
+    } else {
+      printf("win_views_cookie_test: WebView2 runtime not installed on this machine (skipped live E2E)\n");
+    }
     if (ver) CoTaskMemFree(ver);
     return;
   }
@@ -543,6 +679,88 @@ static void test_live_webview2_e2e(void) {
   CHECK(wait_for_msg("\"id\":" + std::to_string(eget2), 5000, m_eget2) &&
         m_eget2.find("\"ok\":true") != std::string::npos &&
         m_eget2.find("\"cookies\":[]") != std::string::npos);
+
+  // D2. Open live ephemeral view -> import via browser_set_cookies_async -> close last live view ->
+  //     query MUST STILL observe the imported cookie (InPrivate anchor keeps profile alive until drop).
+  {
+    std::string epart2 = "win-e2e-eph-live-" + std::to_string((unsigned)GetCurrentProcessId());
+    U16Arg epu2(epart2);
+    unsigned gen2 = browser_gen_of(epart2);
+    HWND live_hwnd = win_cookie_create_hidden_hwnd();
+    CHECK(live_hwnd != NULL);
+    ComPtr<ICoreWebView2Environment10> e10;
+    ComPtr<ICoreWebView2ControllerOptions> opts;
+    CHECK(env != NULL && SUCCEEDED(env.As(&e10)) && SUCCEEDED(e10->CreateCoreWebView2ControllerOptions(&opts)) &&
+          SUCCEEDED(opts->put_IsInPrivateModeEnabled(TRUE)) &&
+          SUCCEEDED(opts->put_ProfileName(browser_profile(gen2).c_str())));
+    ComPtr<ICoreWebView2Controller> live_ctrl;
+    ComPtr<ICoreWebView2> live_web;
+    bool created_done = false;
+    CHECK(SUCCEEDED(e10->CreateCoreWebView2ControllerWithOptions(
+        live_hwnd, opts.Get(),
+        Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+            [&live_ctrl, &live_web, &created_done](HRESULT r, ICoreWebView2Controller *c) -> HRESULT {
+              if (SUCCEEDED(r) && c) {
+                live_ctrl = c;
+                c->get_CoreWebView2(&live_web);
+              }
+              created_done = true;
+              return S_OK;
+            }).Get())));
+    ULONGLONG dl = GetTickCount64() + 15000;
+    while (!created_done && GetTickCount64() < dl) {
+      drain_calls_and_messages();
+      Sleep(10);
+    }
+    CHECK(created_done && live_ctrl != NULL && live_web != NULL);
+
+    // Register a live ephemeral View in `views` so win_cookie_find_live_view() sees it.
+    View *lv = new View();
+    lv->vid = 99901;
+    lv->kind = 5;
+    lv->partition = epart2;
+    lv->opts.persistent = 0;
+    lv->gen = gen2;
+    lv->web = live_web;
+    views[lv->vid] = lv;
+
+    std::string live_seed =
+        "[{\"i\":0,\"name\":\"live_eph\",\"value\":\"LIVEV1\",\"domain\":\"example.com\",\"path\":\"/\","
+        "\"secure\":true,\"httpOnly\":true,\"sameSite\":\"lax\"}]";
+    U16Arg ls_u(live_seed);
+    g_posted_system.clear();
+    int32_t lset = mb_host_browser_set_cookies_async(epu2.ptr(), 0, 0, ls_u.ptr());
+    std::string m_lset;
+    CHECK(wait_for_msg("\"id\":" + std::to_string(lset), 20000, m_lset) &&
+          m_lset.find("\"ok\":true") != std::string::npos && m_lset.find("\"written\":1") != std::string::npos);
+
+    // Close the last visible ephemeral view completely.
+    views.erase(lv->vid);
+    lv->web.Reset();
+    delete lv;
+    live_web.Reset();
+    live_ctrl->Close();
+    live_ctrl.Reset();
+    DestroyWindow(live_hwnd);
+    drain_calls_and_messages();
+
+    // Query after closing the last tab MUST still see "live_eph"!
+    g_posted_system.clear();
+    int32_t lget = mb_host_browser_get_cookies(epu2.ptr(), 0);
+    std::string m_lget;
+    bool got_lget = wait_for_msg("\"id\":" + std::to_string(lget), 15000, m_lget);
+    printf("  live eph-after-close get: %s\n", m_lget.c_str());
+    CHECK(got_lget && m_lget.find("\"ok\":true") != std::string::npos &&
+          m_lget.find("\"live_eph\"") != std::string::npos && m_lget.find("LIVEV1") == std::string::npos);
+
+    mb_host_browser_drop_partition(epu2.ptr());
+    g_posted_system.clear();
+    int32_t lget2 = mb_host_browser_get_cookies(epu2.ptr(), 0);
+    std::string m_lget2;
+    CHECK(wait_for_msg("\"id\":" + std::to_string(lget2), 5000, m_lget2) &&
+          m_lget2.find("\"ok\":true") != std::string::npos &&
+          m_lget2.find("\"cookies\":[]") != std::string::npos);
+  }
 
   // E. Cleanup persistent test partition.
   mb_host_browser_drop_partition(ppu.ptr());

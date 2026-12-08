@@ -1354,9 +1354,14 @@ pub fn system_browser_cookies_get(json : String) -> Option[BrowserCookieListResu
                 Some(.False) => false
                 _ => !dom.starts_with(".")
               }
-              let ss = match cookie_same_site_norm(ext_json_str(co, "sameSite")) {
-                Some(s) => s
-                None => "lax"
+              let raw_ss = ext_json_str(co, "sameSite")
+              let ss = if raw_ss == "unspecified" || raw_ss == "UNSPECIFIED" || raw_ss == "Unspecified" {
+                "unspecified"
+              } else {
+                match cookie_same_site_norm(raw_ss) {
+                  Some(s) => s
+                  None => if raw_ss == "" { "unspecified" } else { "lax" }
+                }
               }
               cookies.push(BrowserCookieMeta::{
                 name: ext_json_str(co, "name"),

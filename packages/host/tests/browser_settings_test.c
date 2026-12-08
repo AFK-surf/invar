@@ -390,33 +390,51 @@ int main(void) {
     CHECK(mb_win_cookie_slot_key(L"example.com", L"/", L"sid") !=
           mb_win_cookie_slot_key(L"example.com", L"/", L"SID"));
 
-    // 9. Post-write readback verifier: missing cookie or downgraded security attributes fail closed.
+    // 9. Post-write readback verifier: checks deletion, session, persistent (incl. 400d clamp), value & flags.
     {
       std::map<std::wstring, MbWinCookieReadback> obs;
       std::string rerr;
       CHECK(!mb_win_cookie_matches_readback(exp_ck, obs, 1700000000.0, rerr) && !rerr.empty());
       MbWinCookieReadback rb;
       rb.slot_key = mb_win_cookie_slot_key(exp_ck.domain, exp_ck.path, exp_ck.name);
+      rb.value = exp_ck.value;
       rb.secure = false;  // downgraded security flag must be caught!
       rb.http_only = exp_ck.http_only;
-      rb.expires = exp_ck.expires;
+      rb.is_session = false;
+      rb.expires = 1700000000.0 + 400.0 * 86400.0;
       rb.same_site = exp_ck.same_site;
       obs[rb.slot_key] = rb;
       CHECK(!mb_win_cookie_matches_readback(exp_ck, obs, 1700000000.0, rerr) && !rerr.empty());
       obs[rb.slot_key].secure = true;
+      // Value mismatch (silent update drop) MUST fail closed.
+      obs[rb.slot_key].value = L"old_tok";
+      CHECK(!mb_win_cookie_matches_readback(exp_ck, obs, 1700000000.0, rerr) && !rerr.empty());
+      obs[rb.slot_key].value = exp_ck.value;
       // 1900000000 is >400 days beyond 1700000000; Chromium clamps to now + 400 days (1734560000).
-      obs[rb.slot_key].expires = 1700000000.0 + 400.0 * 86400.0;
       CHECK(mb_win_cookie_matches_readback(exp_ck, obs, 1700000000.0, rerr) && rerr.empty());
-      // Degraded to session cookie (expires=0) MUST still fail closed.
+      // Degraded to session cookie (is_session=true / expires=0) MUST fail closed.
+      obs[rb.slot_key].is_session = true;
       obs[rb.slot_key].expires = 0.0;
       CHECK(!mb_win_cookie_matches_readback(exp_ck, obs, 1700000000.0, rerr) && !rerr.empty());
-      // Within 400 days: exact match succeeds.
+      // Session cookie requested, but read back with future expiration -> MUST fail closed.
+      MbWinCookie sess_ck = exp_ck;
+      sess_ck.expires = 0.0;
+      obs[rb.slot_key].is_session = false;
+      obs[rb.slot_key].expires = 1700000000.0 + 86400.0;
+      CHECK(!mb_win_cookie_matches_readback(sess_ck, obs, 1700000000.0, rerr) && !rerr.empty());
+      obs[rb.slot_key].is_session = true;
+      obs[rb.slot_key].expires = 0.0;
+      CHECK(mb_win_cookie_matches_readback(sess_ck, obs, 1700000000.0, rerr) && rerr.empty());
+      // Within 400 days: exact persistent match succeeds.
       MbWinCookie short_ck = exp_ck;
       short_ck.expires = 1700000000.0 + 86400.0 * 30.0;
+      obs[rb.slot_key].is_session = false;
       obs[rb.slot_key].expires = short_ck.expires;
       CHECK(mb_win_cookie_matches_readback(short_ck, obs, 1700000000.0, rerr) && rerr.empty());
+      // Past-expiry deletion: STILL PRESENT -> MUST fail closed; ABSENT -> succeeds.
       MbWinCookie past_ck = exp_ck;
       past_ck.expires = 1600000000.0;
+      CHECK(!mb_win_cookie_matches_readback(past_ck, obs, 1700000000.0, rerr) && !rerr.empty());
       obs.clear();
       CHECK(mb_win_cookie_matches_readback(past_ck, obs, 1700000000.0, rerr) && rerr.empty());
     }

@@ -1128,13 +1128,14 @@ test "browser_get_cookies & browser_set_cookies_async: per-item validation, pars
   debug_assert(set_calls[0].3.contains("\"err\":\"SameSite=None requires Secure\""), "invalid item carries err")
   debug_assert(!set_calls[0].3.contains("secret_must_not_leak"), "invalid item omits value")
 
-  // system_browser_cookies_get parser
-  let get_json = "{\"browser_cookies_get\":{\"id\":7,\"ok\":true,\"error\":\"\",\"cookies\":[{\"name\":\"sid\",\"domain\":\"example.com\",\"path\":\"/\",\"hostOnly\":true,\"secure\":true,\"httpOnly\":true,\"expires\":1900000000,\"sameSite\":\"strict\"},{\"name\":\"dom\",\"domain\":\".example.com\",\"path\":\"/app\",\"hostOnly\":false,\"secure\":false,\"httpOnly\":false,\"expires\":0,\"sameSite\":\"lax\"}]}}"
+  // system_browser_cookies_get parser (including "unspecified" SameSite preservation)
+  let get_json = "{\"browser_cookies_get\":{\"id\":7,\"ok\":true,\"error\":\"\",\"cookies\":[{\"name\":\"sid\",\"domain\":\"example.com\",\"path\":\"/\",\"hostOnly\":true,\"secure\":true,\"httpOnly\":true,\"expires\":1900000000,\"sameSite\":\"strict\"},{\"name\":\"dom\",\"domain\":\".example.com\",\"path\":\"/app\",\"hostOnly\":false,\"secure\":false,\"httpOnly\":false,\"expires\":0,\"sameSite\":\"lax\"},{\"name\":\"unset\",\"domain\":\"example.com\",\"path\":\"/\",\"hostOnly\":true,\"secure\":false,\"httpOnly\":false,\"expires\":0,\"sameSite\":\"unspecified\"}]}}"
   match system_browser_cookies_get(get_json) {
     Some(r) => {
-      debug_assert(r.id == 7 && r.ok && r.error == "" && r.cookies.length() == 2, "get parsed")
+      debug_assert(r.id == 7 && r.ok && r.error == "" && r.cookies.length() == 3, "get parsed")
       debug_assert(r.cookies[0].name == "sid" && r.cookies[0].host_only && r.cookies[0].same_site == "strict", "host_only cookie parsed")
       debug_assert(r.cookies[1].name == "dom" && !r.cookies[1].host_only && r.cookies[1].domain == ".example.com", "domain cookie parsed")
+      debug_assert(r.cookies[2].name == "unset" && r.cookies[2].same_site == "unspecified", "unspecified same_site preserved")
     }
     None => debug_assert(false, "expected BrowserCookieListResult")
   }
