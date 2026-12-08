@@ -1488,6 +1488,29 @@ static void run_browser_set_cookies(void) {
     CHECK(race2_ev != nil && [race2_ev[@"ok"] boolValue] && [race2_ev[@"written"] intValue] == 0 &&
           [race2_ev[@"skipped"] intValue] == 1);
 
+    // 7d. Same-batch duplicate keys apply in order (last write wins): both report written=2, failed=0.
+    NSString *dup_json =
+        @"[{\"i\":0,\"name\":\"theme\",\"value\":\"light\",\"domain\":\"example.invalid\",\"path\":\"/\","
+        @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"},"
+        @"{\"i\":1,\"name\":\"theme\",\"value\":\"dark\",\"domain\":\"example.invalid\",\"path\":\"/\","
+        @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"}]";
+    int32_t dup_req = mb_host_browser_set_cookies_async(u16(apart), 1, 0, u16(dup_json));
+    CHECK(dup_req > 0);
+    NSDictionary *dup_ev = nil;
+    for (int i = 0; i < 250 && !dup_ev; i++) {
+      for (NSDictionary *ev in posted_system_events) {
+        if ([ev[@"browser_cookies_set"][@"id"] intValue] == dup_req) dup_ev = ev[@"browser_cookies_set"];
+      }
+      if (!dup_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK(dup_ev != nil && [dup_ev[@"ok"] boolValue] && [dup_ev[@"written"] intValue] == 2 &&
+          [dup_ev[@"failed"] intValue] == 0);
+    BOOL sawDarkTheme = NO;
+    for (NSHTTPCookie *c in all_cookies_of(as)) {
+      if ([c.name isEqualToString:@"theme"] && [c.value isEqualToString:@"dark"]) sawDarkTheme = YES;
+    }
+    CHECK(sawDarkTheme);
+
     // Dropping persistent partition makes subsequent persistent async op fail closed while deletion runs.
     mb_host_browser_drop_partition(u16(apart));
     int32_t set3 = mb_host_browser_set_cookies_async(u16(apart), 1, 0, u16(seed_json));

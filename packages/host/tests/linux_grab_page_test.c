@@ -637,6 +637,21 @@ static void test_linux_async_cookies(void) {
   assert(strstr(mrc1, "\"written\":1") && strstr(mrc1, "\"skipped\":0"));
   assert(strstr(mrc2, "\"written\":0") && strstr(mrc2, "\"skipped\":1"));
 
+  // Same-batch duplicate keys apply in order (last write wins): written=2, failed=0.
+  void *rj_dup = NULL;
+  moonbit_string_t j_dup = make_u16_str(
+      "[{\"i\":0,\"name\":\"theme\",\"value\":\"light\",\"domain\":\"example.com\",\"path\":\"/\"},"
+      "{\"i\":1,\"name\":\"theme\",\"value\":\"dark\",\"domain\":\"example.com\",\"path\":\"/\"}]",
+      &rj_dup);
+  g_ptr_array_set_size(posted_system, 0);
+  int32_t sdup = mb_host_browser_set_cookies_async(p_ok, 1, 0, j_dup);
+  assert(sdup > 0);
+  pump_glib_main();
+  assert(posted_system->len == 1);
+  const char *mdup = g_ptr_array_index(posted_system, 0);
+  assert(strstr(mdup, "\"ok\":true") && strstr(mdup, "\"written\":2") && strstr(mdup, "\"failed\":0"));
+  g_free(rj_dup);
+
   // 4. In-flight drop fails queued op with ok:false.
   g_ptr_array_set_size(posted_system, 0);
   int32_t sd = mb_host_browser_set_cookies_async(p_ok, 1, 0, j_race);

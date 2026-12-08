@@ -162,18 +162,12 @@ struct MbWinCookieView {
   bool ready = false;
 };
 
-enum MbWinCookieFlushAction {
-  MB_WIN_COOKIE_FLUSH_NONE = 0,
-  MB_WIN_COOKIE_FLUSH_APPLY_KEEP = 1,
-  MB_WIN_COOKIE_FLUSH_APPLY_ERASE = 2,
-  MB_WIN_COOKIE_FLUSH_DROP_BUCKET = 3,
-};
-
 struct MbWinCookieStore {
-  // Reopen seed / pre-open legacy buffer used by flush_pending_cookies() when a view opens.
+  // Reopen seed / pre-open legacy buffer for ephemeral close-all/reopen (and mirrored uncommitted items
+  // for persistent partitions).
   std::map<std::string, std::vector<MbWinCookie>> pending;
-  // Strictly uncommitted legacy sync writes (recorded only when has_live_view == false) that
-  // have not yet been applied to any live CookieManager.
+  // Strictly uncommitted legacy sync writes (recorded when no live WebView2 existed, or kept on
+  // setter failure) that have not yet been successfully applied to any live CookieManager.
   std::map<std::string, std::vector<MbWinCookie>> uncommitted;
 
   static std::string key_of(bool persistent, const std::string &partition) {
@@ -182,6 +176,7 @@ struct MbWinCookieStore {
 
   static void upsert_into(std::map<std::string, std::vector<MbWinCookie>> &m, const std::string &key,
                           const std::vector<MbWinCookie> &cookies) {
+    if (cookies.empty()) return;
     auto &bucket = m[key];
     for (const auto &c : cookies) {
       std::wstring ck = mb_win_cookie_slot_key(c.domain, c.path, c.name);
@@ -199,6 +194,11 @@ struct MbWinCookieStore {
 
   void upsert(const std::string &key, const std::vector<MbWinCookie> &cookies) { upsert_into(pending, key, cookies); }
 
+  bool has_pending(bool persistent, const std::string &partition) const {
+    auto it = pending.find(key_of(persistent, partition));
+    return it != pending.end() && !it->second.empty();
+  }
+
   bool has_uncommitted(bool persistent, const std::string &partition) const {
     auto it = uncommitted.find(key_of(persistent, partition));
     return it != uncommitted.end() && !it->second.empty();
@@ -211,37 +211,153 @@ struct MbWinCookieStore {
     uncommitted.erase(key_of(true, partition));
   }
 
-  // Persistent + live view: disk profile owns state, drop any pending/uncommitted buffer.
-  // Persistent + no live view: buffer in both pending & uncommitted until first view or async op commits it.
-  // Ephemeral + live view: already applied live (clear uncommitted), keep pending as reopen seed only.
-  // Ephemeral + no live view: buffer in both pending & uncommitted until first view or async op commits it.
+  // Records a legacy synchronous browser_set_cookies write:
+  // - `has_live_view == true`: the caller already committed these cookies directly to a live
+  //   CookieManager. Never blindly wipe unrelated/failed `uncommitted` entries (an empty batch
+  //   must be a no-op on `uncommitted`); only drop `uncommitted` entries superseded by keys just
+  //   written live, keep persistent `pending` synced with remaining `uncommitted`, and upsert
+  //   non-empty ephemeral writes into `pending` as the close-all/reopen seed.
+  // - `has_live_view == false`: buffer non-empty writes in both `pending` and `uncommitted`.
   void record_set(bool persistent, const std::string &partition, bool has_live_view,
                   const std::vector<MbWinCookie> &cookies) {
     std::string key = key_of(persistent, partition);
     if (has_live_view) {
-      uncommitted.erase(key);
+      if (!cookies.empty()) {
+        auto uit = uncommitted.find(key);
+        if (uit != uncommitted.end()) {
+          std::set<std::wstring> written_keys;
+          for (const auto &c : cookies) written_keys.insert(mb_win_cookie_slot_key(c.domain, c.path, c.name));
+          std::vector<MbWinCookie> rem;
+          for (const auto &c : uit->second) {
+            if (!written_keys.count(mb_win_cookie_slot_key(c.domain, c.path, c.name))) rem.push_back(c);
+          }
+          if (rem.empty()) uncommitted.erase(uit);
+          else uit->second = std::move(rem);
+        }
+      }
       if (persistent) {
-        pending.erase(key);
-      } else {
+        auto u2 = uncommitted.find(key);
+        if (u2 == uncommitted.end() || u2->second.empty()) pending.erase(key);
+        else pending[key] = u2->second;
+      } else if (!cookies.empty()) {
         upsert_into(pending, key, cookies);
       }
-    } else {
+    } else if (!cookies.empty()) {
       upsert_into(pending, key, cookies);
       upsert_into(uncommitted, key, cookies);
     }
   }
 
-  // Plans what flush_pending_cookies() should do for newly ready view `v` given currently ready sibling views:
-  // - Stale ephemeral view (`!v.persistent && v.gen != cur_gen`): NONE (never touch post-drop bucket).
-  // - Persistent: DROP_BUCKET if a sibling is already alive in that persistent partition, else APPLY_ERASE.
-  // - Ephemeral: NONE if a sibling of the same (partition, gen) is alive (live InPrivate profile owns state),
-  //   else APPLY_KEEP (recreated empty InPrivate profile; keep bucket for future close-all/reopen).
-  MbWinCookieFlushAction plan_flush(const MbWinCookieView &v, unsigned cur_gen,
-                                    const std::vector<MbWinCookieView> &siblings) const {
-    if (!v.ready) return MB_WIN_COOKIE_FLUSH_NONE;
-    if (!v.persistent && v.gen != cur_gen) return MB_WIN_COOKIE_FLUSH_NONE;
-    std::string key = key_of(v.persistent, v.partition);
-    if (pending.find(key) == pending.end()) return MB_WIN_COOKIE_FLUSH_NONE;
+  // Single unified commit pipeline shared by visible-view open, legacy sync write, and async ops:
+  // - If `!persistent && is_new_ephemeral_profile`: seeds the freshly created empty InPrivate profile
+  //   from `pending[key]` overlaid with `uncommitted[key]` (latest uncommitted overrides same slot key),
+  //   consumes ONLY succeeded items from `uncommitted[key]`, keeps `pending[key]` as reopen seed, and
+  //   records any failed seed items into `uncommitted[key]` so subsequent ops retry them.
+  // - Otherwise (persistent, or ephemeral whose InPrivate profile is already alive):
+  //   applies ONLY `uncommitted[key]` (never replaying already-committed reopen seeds over live state),
+  //   consumes ONLY succeeded items from `uncommitted[key]`, and keeps persistent `pending[key]` synced
+  //   with any remaining failed items.
+  template <typename ApplyFn>
+  bool commit_into(bool persistent, const std::string &partition, bool is_new_ephemeral_profile,
+                   ApplyFn &&apply_fn, std::string &err_out) {
+    std::string key = key_of(persistent, partition);
+    std::vector<MbWinCookie> to_apply;
+    auto uit = uncommitted.find(key);
+    if (!persistent && is_new_ephemeral_profile) {
+      auto pit = pending.find(key);
+      if (pit != pending.end()) to_apply = pit->second;
+      if (uit != uncommitted.end()) {
+        for (const auto &c : uit->second) {
+          std::wstring ck = mb_win_cookie_slot_key(c.domain, c.path, c.name);
+          bool replaced = false;
+          for (auto &ex : to_apply) {
+            if (mb_win_cookie_slot_key(ex.domain, ex.path, ex.name) == ck) {
+              ex = c;
+              replaced = true;
+              break;
+            }
+          }
+          if (!replaced) to_apply.push_back(c);
+        }
+      }
+    } else if (uit != uncommitted.end()) {
+      to_apply = uit->second;
+    }
+
+    if (to_apply.empty()) {
+      if (uit != uncommitted.end()) uncommitted.erase(uit);
+      if (persistent) pending.erase(key);
+      err_out.clear();
+      return true;
+    }
+
+    std::set<std::wstring> succeeded_keys;
+    std::vector<MbWinCookie> failed_items;
+    std::string first_err;
+    for (const auto &c : to_apply) {
+      std::string cerr;
+      if (apply_fn(c, cerr)) {
+        succeeded_keys.insert(mb_win_cookie_slot_key(c.domain, c.path, c.name));
+      } else {
+        if (first_err.empty()) first_err = cerr.empty() ? "cookie flush failed" : cerr;
+        failed_items.push_back(c);
+      }
+    }
+
+    if (!persistent && is_new_ephemeral_profile) {
+      std::vector<MbWinCookie> rem;
+      if (uit != uncommitted.end()) {
+        for (const auto &c : uit->second) {
+          if (!succeeded_keys.count(mb_win_cookie_slot_key(c.domain, c.path, c.name))) {
+            rem.push_back(c);
+          }
+        }
+      }
+      for (const auto &c : failed_items) {
+        std::wstring ck = mb_win_cookie_slot_key(c.domain, c.path, c.name);
+        bool exists = false;
+        for (auto &ex : rem) {
+          if (mb_win_cookie_slot_key(ex.domain, ex.path, ex.name) == ck) {
+            ex = c;
+            exists = true;
+            break;
+          }
+        }
+        if (!exists) rem.push_back(c);
+      }
+      if (rem.empty()) uncommitted.erase(key);
+      else uncommitted[key] = std::move(rem);
+    } else {
+      if (failed_items.empty()) {
+        uncommitted.erase(key);
+        if (persistent) pending.erase(key);
+      } else {
+        uncommitted[key] = failed_items;
+        if (persistent) pending[key] = failed_items;
+      }
+    }
+
+    if (failed_items.empty()) {
+      err_out.clear();
+      return true;
+    }
+    err_out = "legacy queued browser cookie flush failed: " + first_err;
+    return false;
+  }
+
+  // Commits queued/reopen cookies for a newly ready view `v` given currently ready sibling views
+  // (including any live hidden InPrivate anchor for ephemeral partitions):
+  // - Stale ephemeral view (`!v.persistent && v.gen != cur_gen`): no-op (never touch post-drop bucket).
+  // - Computes `is_new_ephemeral_profile = !v.persistent && !sibling_alive` and delegates directly to
+  //   `commit_into()`, so failed items are ALWAYS preserved for retry and uncommitted writes are
+  //   ALWAYS committed before initial navigation even when a sibling/anchor is already alive.
+  template <typename ApplyFn>
+  bool commit_for_view(const MbWinCookieView &v, unsigned cur_gen,
+                       const std::vector<MbWinCookieView> &siblings, ApplyFn &&apply_fn, std::string &err_out) {
+    if (!v.ready || (!v.persistent && v.gen != cur_gen)) {
+      err_out.clear();
+      return true;
+    }
     bool sibling_alive = false;
     for (const auto &o : siblings) {
       if (!o.ready) continue;
@@ -250,18 +366,8 @@ struct MbWinCookieStore {
         break;
       }
     }
-    if (v.persistent) return sibling_alive ? MB_WIN_COOKIE_FLUSH_DROP_BUCKET : MB_WIN_COOKIE_FLUSH_APPLY_ERASE;
-    return sibling_alive ? MB_WIN_COOKIE_FLUSH_NONE : MB_WIN_COOKIE_FLUSH_APPLY_KEEP;
-  }
-
-  void finish_flush(bool persistent, const std::string &partition, MbWinCookieFlushAction action) {
-    std::string key = key_of(persistent, partition);
-    if (action != MB_WIN_COOKIE_FLUSH_NONE) {
-      uncommitted.erase(key);
-    }
-    if (action == MB_WIN_COOKIE_FLUSH_APPLY_ERASE || action == MB_WIN_COOKIE_FLUSH_DROP_BUCKET) {
-      pending.erase(key);
-    }
+    bool is_new_ephemeral_profile = !v.persistent && !sibling_alive;
+    return commit_into(v.persistent, v.partition, is_new_ephemeral_profile, apply_fn, err_out);
   }
 };
 
