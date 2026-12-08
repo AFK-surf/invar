@@ -1453,10 +1453,16 @@ int32_t mb_host_clipboard_set_result(moonbit_string_t s) {
 // with an answer asked is never overwritten by this one landing later.
 void mb_host_clipboard_set(moonbit_string_t s) { (void)mb_host_clipboard_set_result(s); }
 
-// Words on the clipboard with their HTML (clipboard_set_html): plain text fallback here.
-void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
+// Words on the clipboard with their HTML (@hostapi.clipboard_set_html / clipboard_set_html_then): plain text fallback
+// here; HTML-only payloads return 0 without overwriting the clipboard because this host only stores plain text.
+int32_t mb_host_clipboard_set_html_result(moonbit_string_t text, moonbit_string_t html) {
   (void)html;
-  mb_host_clipboard_set(text);
+  if (Moonbit_array_length(text) == 0) return 0;
+  return mb_host_clipboard_set_result(text);
+}
+
+void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
+  (void)mb_host_clipboard_set_html_result(text, html);
 }
 
 // A secret on the clipboard (Host.clipboardSecret): marked sensitive; taken off as the app asks.

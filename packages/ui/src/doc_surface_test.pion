@@ -1808,3 +1808,289 @@ test "doc_surface_android_native_key_copy_and_scaled_hit_caret_and_double_tap_bl
   feel_as(-1)
   t2.dispose()
 }
+
+test "doc_surface_cut_preserves_document_when_clipboard_refused_and_aborts_stale_cut" {
+  let h = TestDocHarness::new([("b0", "Hello world")])
+  let ds = DocSurface::new(h.make_model())
+  let show_surface = signals::signal(true)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.show(fn() { show_surface.get() }, fn(host : view::View) -> Unit {
+        host.box(fn(doc : view::View) -> Unit {
+          doc_surface(doc, ds) |> ignore
+          doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+        })
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t.draw()
+  ds.focus()
+  t.draw()
+
+  // 1. Refused clipboard write on Cmd+X must leave document text and existing clipboard untouched.
+  h_clipboard_set("keep-me")
+  h.sel.set(Some(DocSelection::range(DocPos::new("b0", 0), DocPos::new("b0", 5))))
+  t.draw()
+  t.clipboard_refuses(true)
+  t.key(key_of_char('x'), mods=mod_cmd)
+  debug_assert(t.clipboard_writes() == 1, "Cmd+X must ask clipboard_set_then")
+  debug_assert(t.clipboard() == "keep-me", "refused cut must preserve existing clipboard")
+  debug_assert(h.deletes.length() == 0, "refused cut must NOT delete document selection")
+
+  // 2. Stale pending cut invalidated by model_changed() before next frame must not delete new document.
+  t.clipboard_refuses(false)
+  let sid = collections::opt_unwrap(ds.surface_node)
+  let said = tree_said_id(sid)
+  field_edit_now(said, hostapi::text_menu_cut)
+  ds.model_changed()
+  t.draw()
+  debug_assert(h.deletes.length() == 0, "cut invalidated by model_changed() before frame must abort delete")
+
+  // 3. Stale pending cut invalidated by surface unmount before next frame must not delete.
+  field_edit_now(said, hostapi::text_menu_cut)
+  show_surface.set(false)
+  t.draw()
+  debug_assert(h.deletes.length() == 0, "cut invalidated by surface unmount must abort delete")
+
+  // 4. Remounted surface with allowed clipboard performs Cut cleanly.
+  show_surface.set(true)
+  t.draw()
+  ds.focus()
+  t.draw()
+  h.sel.set(Some(DocSelection::range(DocPos::new("b0", 0), DocPos::new("b0", 5))))
+  t.draw()
+  t.key(key_of_char('x'), mods=mod_cmd)
+  debug_assert(t.clipboard() == "Hello", "allowed cut writes selected text to clipboard, got \{t.clipboard()}")
+  debug_assert(h.deletes.length() == 1 && h.deletes[0] == DocDelete::Selection, "allowed cut deletes selection once")
+
+  t.dispose()
+}
+
+test "doc_surface_async_paste_invalidated_by_model_changed_drains_host_buffer" {
+  let h = TestDocHarness::new([("b0", "Doc A")])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t.draw()
+  ds.focus()
+  t.draw()
+
+  // 1. Start async clipboard read via Cmd+V on Doc A.
+  t.key(key_of_char('v'), mods=mod_cmd)
+  debug_assert(t.clipboard_reads() == 1, "Cmd+V must initiate async clipboard_read")
+  debug_assert(desk.pasting is Some(_), "pending paste must be armed before host answers")
+
+  // 2. Switch reused DocSurface to Doc B via model_changed() before host clipboard reply arrives.
+  collections::opt_unwrap(h.texts.get("b0")).set("Doc B")
+  h.sel.set(Some(DocSelection::caret("b0", 0)))
+  ds.model_changed()
+  t.draw()
+
+  // 3. Host delivers stale clipboard payload; it must be drained without mutating Doc B.
+  t.clipboard_gives("stale-from-doc-a")
+  t.draw()
+  debug_assert(h.pastes.length() == 0, "stale async paste after model_changed() must NOT mutate new document")
+  debug_assert(desk.pasting is Option::None, "stale async paste must still drain and clear desk.pasting")
+  debug_assert(outside_tickets.is_empty(), "stale async paste must release outside_clip ticket")
+
+  // 4. Subsequent fresh paste on Doc B succeeds normally.
+  t.key(key_of_char('v'), mods=mod_cmd)
+  debug_assert(t.clipboard_reads() == 2, "fresh Cmd+V must start second clipboard_read")
+  t.clipboard_gives("fresh-for-doc-b")
+  t.draw()
+  debug_assert(h.pastes.length() == 1 && h.pastes[0].0 == "fresh-for-doc-b", "fresh async paste after switch must apply normally")
+  debug_assert(desk.pasting is Option::None && outside_tickets.is_empty(), "fresh async paste cleans up ticket")
+
+  t.dispose()
+}
+
+test "doc_surface_rich_cut_atomic_no_clobber_and_html_only_host_contract" {
+  // 1. Rich cut writes plain+HTML atomically on invocation so a later copy before ack is never overwritten.
+  let h = TestDocHarness::new([("b0", "Alpha")])
+  let ds = DocSurface::new(h.make_model(copy_text=fn(_) { ("Alpha", "<p>Alpha</p>") }))
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t.draw()
+  ds.focus()
+  h.sel.set(Some(DocSelection::range(DocPos::new("b0", 0), DocPos::new("b0", 5))))
+  t.draw()
+  let sid = tree_said_id(collections::opt_unwrap(ds.surface_node))
+  field_edit_now(sid, hostapi::text_menu_cut)
+  debug_assert(t.clipboard() == "Alpha" && t.clipboard_html() == "<p>Alpha</p>", "rich cut must write plain and HTML atomically at invocation")
+  h_clipboard_set("newer")
+  t.draw()
+  debug_assert(t.clipboard() == "newer", "rich cut ack must not overwrite a newer clipboard copy")
+  debug_assert(h.deletes.length() == 1, "rich cut deletes selection after atomic confirmation")
+  t.dispose()
+
+  // 2. HTML-only selection on a plain-only host (no clipboard_set_html_then) must NOT clobber clipboard or delete.
+  let h2 = TestDocHarness::new([("b0", "Alpha")])
+  let ds2 = DocSurface::new(h2.make_model(copy_text=fn(_) { ("", "<hr/>") }))
+  let t2 = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds2) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds2, "b0", fn() { h2.text_of("b0") }) |> ignore })
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t2.draw()
+  ds2.focus()
+  h2.sel.set(Some(DocSelection::range(DocPos::new("b0", 0), DocPos::new("b0", 5))))
+  h_clipboard_set("keep-me")
+  let host2 = hostapi::host()
+  host2.clipboard_set_html_then = Option::None
+  t2.key(key_of_char('x'), mods=mod_cmd)
+  t2.draw()
+  debug_assert(t2.clipboard() == "keep-me" && h2.deletes.length() == 0, "HTML-only cut without HTML confirmation must preserve clipboard and selection")
+  t2.dispose()
+}
+
+test "doc_surface_cut_empty_atom_and_unconfirmable_host_preserve_state" {
+  // 1. Empty-serialization doc_atom cut must neither clobber clipboard nor delete selection.
+  let h = TestDocHarness::new([("atom", "")])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_atom(b, ds, "atom") |> ignore })
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t.draw()
+  ds.focus()
+  h.sel.set(Some(DocSelection::range(DocPos::new("atom", 0), DocPos::new("atom", 1))))
+  h_clipboard_set("previous")
+  t.key(key_of_char('x'), mods=mod_cmd)
+  t.draw()
+  debug_assert(t.clipboard() == "previous" && h.deletes.length() == 0, "empty atom cut must preserve clipboard and selection")
+  t.dispose()
+
+  // 2. Host lacking confirmation hook (clipboard_set_then == None) must not run destructive cut delete.
+  let h2 = TestDocHarness::new([("b0", "Alpha")])
+  let ds2 = DocSurface::new(h2.make_model())
+  let t2 = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds2) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds2, "b0", fn() { h2.text_of("b0") }) |> ignore })
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t2.draw()
+  ds2.focus()
+  h2.sel.set(Some(DocSelection::range(DocPos::new("b0", 0), DocPos::new("b0", 5))))
+  t2.draw()
+  let host2 = hostapi::host()
+  host2.clipboard_set_then = Option::None
+  host2.clipboard_set = fn(_) { () }
+  let sid2 = tree_said_id(collections::opt_unwrap(ds2.surface_node))
+  field_edit_now(sid2, hostapi::text_menu_cut)
+  t2.draw()
+  debug_assert(h2.deletes.length() == 0, "legacy/custom host without clipboard_set_then must not delete on Cut")
+  t2.dispose()
+}
+
+test "doc_surface_cut_then_paste_fifo_and_overlapping_paste_drains_stale_tickets" {
+  // 1. Cut followed immediately by Paste before Cut ack runs both Cut delete and subsequent Paste in order.
+  let h = TestDocHarness::new([("b0", "Alpha")])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t.draw()
+  ds.focus()
+  h.sel.set(Some(DocSelection::range(DocPos::new("b0", 0), DocPos::new("b0", 5))))
+  t.draw()
+  let sid = tree_said_id(collections::opt_unwrap(ds.surface_node))
+  field_edit_now(sid, hostapi::text_menu_cut)
+  field_edit_now(sid, hostapi::text_menu_paste)
+  t.draw()
+  t.clipboard_gives("Alpha")
+  t.draw()
+  debug_assert(h.deletes.length() == 1 && h.pastes.length() == 1 && h.pastes[0].0 == "Alpha", "Cut followed by Paste must preserve later Paste")
+
+  // 2. Overlapping Paste across model_changed() drains superseded host read and releases all outside_clip tickets.
+  t.key(key_of_char('v'), mods=mod_cmd)
+  collections::opt_unwrap(h.texts.get("b0")).set("Bravo")
+  ds.model_changed()
+  t.key(key_of_char('v'), mods=mod_cmd)
+  t.clipboard_gives("A payload")
+  t.draw()
+  t.clipboard_gives("B payload")
+  t.draw()
+  debug_assert(outside_tickets.is_empty(), "superseded overlapping paste must drain and release outside_clip ticket")
+  debug_assert(h.pastes.length() == 2 && h.pastes[1].0 == "B payload", "only B payload must be applied after switch")
+  t.dispose()
+}
+
+test "doc_surface_secondary_window_close_drains_overlapping_pastes_and_releases_host_handles" {
+  let h2 = TestDocHarness::new([("b0", "Beside")])
+  let ds2 = DocSurface::new(h2.make_model())
+  let t = Tester::tree(fn(_root : view::View) -> Unit { () }, w=360.0, h=200.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds2) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds2, "b0", fn() { h2.text_of("b0") }) |> ignore })
+      })
+    }
+  })
+  let ended : Array[Int] = []
+  let host = hostapi::host()
+  let orig_cl_end = host.cl_end
+  host.cl_end = fn(id : Int) {
+    ended.push(id)
+    orig_cl_end(id)
+  }
+  let w1 = window_open_here("beside")
+  debug_assert(w1 > 0, "expected secondary window to open")
+  t.draw()
+  t.in_window(w1, fn() {
+    ds2.focus()
+    let sid = tree_said_id(collections::opt_unwrap(ds2.surface_node))
+    field_edit_now(sid, hostapi::text_menu_paste)
+    field_edit_now(sid, hostapi::text_menu_paste)
+  })
+  debug_assert(t.clipboard_reads() == 2, "expected 2 overlapping reads in secondary window")
+  t.close_window_beside(w1)
+  t.clipboard_gives("first-from-closed-win")
+  t.clipboard_gives("second-from-closed-win")
+  t.draw()
+  debug_assert(outside_tickets.is_empty(), "closing secondary window must still drain all outside_clip tickets")
+  debug_assert(ended.length() == 2, "closing secondary window must still release both host cl_end handles, got \{ended.length()}")
+  debug_assert(h2.pastes.is_empty(), "closed secondary window must not apply pasted text")
+  t.dispose()
+}

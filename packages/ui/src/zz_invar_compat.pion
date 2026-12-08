@@ -392,7 +392,7 @@ pub fn Field::handle_key(self : Field, code : Int, mods : Int) -> Bool {
       Option::Some(nid) => {
         match clipboard_read() {
           Some(r) => {
-            desk.pasting = Some((tree_said_id(nid), r))
+            desk_start_pasting(tree_said_id(nid), r)
             tree_fields_pasting(h_now())
             return true
           }

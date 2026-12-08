@@ -154,6 +154,7 @@ fn window_kept_ui_1() -> Array[WindowKept] {
     shown: 0,
     old_shape: 0,
     pasting: Option::None,
+    stale_pasting: [],
     pasted: collections::ordered_map_new(),
     next_mouse_drags: [],
     mouse_drags: true,
@@ -429,6 +430,7 @@ fn Desk::window_put(self : Desk, o : Desk) -> Unit {
   self.shown = o.shown
   self.old_shape = o.old_shape
   self.pasting = o.pasting
+  self.stale_pasting = o.stale_pasting
   self.pasted = o.pasted
   self.next_mouse_drags = o.next_mouse_drags
   self.mouse_drags = o.mouse_drags

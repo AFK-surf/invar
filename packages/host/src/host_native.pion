@@ -216,6 +216,7 @@ extern "C" fn c_set_ime(
 extern "C" fn c_clipboard_set(s : Ptr, s_len : Int64) -> Unit = "pion_host_clipboard_set"
 extern "C" fn c_clipboard_set_result(s : Ptr, s_len : Int64) -> Int = "pion_host_clipboard_set_result"
 extern "C" fn c_clipboard_set_html(text : Ptr, text_len : Int64, html : Ptr, html_len : Int64) -> Unit = "pion_host_clipboard_set_html"
+extern "C" fn c_clipboard_set_html_result(text : Ptr, text_len : Int64, html : Ptr, html_len : Int64) -> Int = "pion_host_clipboard_set_html_result"
 extern "C" fn c_clipboard_image(data : Ptr, data_len : Int64) -> Unit = "pion_host_clipboard_image"
 extern "C" fn c_clipboard_secret(s : Ptr, s_len : Int64, clear_ms : Double) -> Unit = "pion_host_clipboard_secret"
 extern "C" fn c_clipboard_secret_off() -> Unit = "mb_host_clipboard_secret_off"
@@ -849,6 +850,9 @@ fn clipboard_set_then(s : String, done : (Bool) -> Unit) -> Unit {
 }
 fn clipboard_set_html(text : String, html : String) -> Unit {
   c_clipboard_set_html(str_data_ptr(text), text.length().to_int64(), str_data_ptr(html), html.length().to_int64())
+}
+fn clipboard_set_html_then(text : String, html : String, done : (Bool) -> Unit) -> Unit {
+  done(c_clipboard_set_html_result(str_data_ptr(text), text.length().to_int64(), str_data_ptr(html), html.length().to_int64()) != 0)
 }
 fn clipboard_set_image(data : Bytes) -> Unit { c_clipboard_image(bytes_data_ptr(data), data.length().to_int64()) }
 fn clipboard_set_secret(s : String, clear_ms : Double) -> Unit {

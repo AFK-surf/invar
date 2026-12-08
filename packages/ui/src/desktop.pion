@@ -213,6 +213,7 @@ struct Desk {
   mut shown : Int
   mut old_shape : Int
   mut pasting : Option[(Int, ClipboardRead)]
+  mut stale_pasting : Array[ClipboardRead]
   mut pasted : collections::OrderedMap[Int, Array[(String, Bytes)]]
   mut next_mouse_drags : Array[Bool]
   mut mouse_drags : Bool
@@ -402,6 +403,8 @@ fn desk_reset() -> Unit {
   desk.shown = 0
   desk.old_shape = 0
   desk.pasting = None
+  desk.stale_pasting.clear()
+  orphaned_pasting.clear()
   desk.pasted.clear()
   desk.next_mouse_drags.clear()
   desk.mouse_drags = true

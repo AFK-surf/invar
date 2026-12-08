@@ -2203,13 +2203,24 @@ int32_t mb_host_clipboard_set_result(moonbit_string_t s) {
 
 void mb_host_clipboard_set(moonbit_string_t s) { (void)mb_host_clipboard_set_result(s); }
 
-// Words on the clipboard with their HTML (clipboard_set_html): one item, as plain text and as public.html
-// for what pastes them with their shape (Notes, Mail).
+// Words on the clipboard with their HTML (@hostapi.clipboard_set_html / clipboard_set_html_then):
+// one atomic pasteboard item with plain text and/or public.html; 1 taken, 0 not.
+int32_t mb_host_clipboard_set_html_result(moonbit_string_t text, moonbit_string_t html) {
+  NSString *ns_text = mb_ns_from_string(text);
+  NSString *ns_html = mb_ns_from_string(html);
+  BOOL has_text = ns_text && ns_text.length > 0;
+  BOOL has_html = ns_html && ns_html.length > 0;
+  UIPasteboard *pb = UIPasteboard.generalPasteboard;
+  if ((!has_text && !has_html) || !pb) return 0;
+  NSMutableDictionary *item = [NSMutableDictionary dictionaryWithCapacity:2];
+  if (has_text) item[@"public.utf8-plain-text"] = ns_text;
+  if (has_html) item[@"public.html"] = [NSString stringWithFormat:@"<meta charset=\"utf-8\">%@", ns_html];
+  pb.items = @[ item ];
+  return 1;
+}
+
 void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
-  UIPasteboard.generalPasteboard.items = @[ @{
-    @"public.utf8-plain-text" : mb_ns_from_string(text) ?: @"",
-    @"public.html" : [NSString stringWithFormat:@"<meta charset=\"utf-8\">%@", mb_ns_from_string(html) ?: @""],
-  } ];
+  (void)mb_host_clipboard_set_html_result(text, html);
 }
 
 // A picture on the clipboard (@hostapi.clipboard_set_image): the image the bytes are, as other apps paste one.

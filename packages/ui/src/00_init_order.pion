@@ -431,6 +431,7 @@ let desk : Desk = Desk::{
   shown: 0,
   old_shape: 0,
   pasting: Option::None,
+  stale_pasting: [],
   pasted: collections::ordered_map_new(),
   next_mouse_drags: [],
   mouse_drags: true,
@@ -439,6 +440,8 @@ let desk : Desk = Desk::{
   next_sels: [],
   sels: [],
 }
+
+let orphaned_pasting : Array[ClipboardRead] = []
 
 let mark_takes : Int = 1
 

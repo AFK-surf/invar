@@ -95,6 +95,7 @@ pub struct Host {
   pub mut clipboard_set : (String) -> Unit
   pub mut clipboard_set_then : Option[(String, (Bool) -> Unit) -> Unit]
   pub mut clipboard_set_html : Option[(String, String) -> Unit]
+  pub mut clipboard_set_html_then : Option[(String, String, (Bool) -> Unit) -> Unit]
   pub mut clipboard_set_secret : (String, Double) -> Unit
   pub mut clipboard_secret_off : () -> Unit
   pub mut clipboard_set_image : (Bytes) -> Unit
@@ -428,6 +429,7 @@ pub fn Host::noop() -> Host {
     clipboard_set: fn(_) { () },
     clipboard_set_then: Option::None,
     clipboard_set_html: Option::None,
+    clipboard_set_html_then: Option::None,
     clipboard_set_secret: fn(_, _) { () },
     clipboard_secret_off: fn() { () },
     clipboard_set_image: fn(_) { () },
@@ -787,7 +789,26 @@ pub fn Host::clipboard_set_then(self : Host, s : String, done : (Bool) -> Unit) 
 pub fn Host::clipboard_set_html(self : Host, text : String, html : String) -> Unit {
   match self.clipboard_set_html {
     Some(f) => f(text, html)
-    Option::None => (self.clipboard_set)(text)
+    Option::None => if text != "" { (self.clipboard_set)(text) }
+  }
+}
+
+///|
+/// Words and HTML put on the clipboard in one atomic write, `done` told once whether the host put them there.
+/// Only reports true when an explicit confirming hook (`clipboard_set_html_then`, or `clipboard_set_then` when
+/// `text` is non-empty) confirms the write; hosts without confirmation report false without modifying the clipboard.
+pub fn Host::clipboard_set_html_then(self : Host, text : String, html : String, done : (Bool) -> Unit) -> Unit {
+  match self.clipboard_set_html_then {
+    Some(f) => f(text, html, done)
+    Option::None =>
+      if text != "" {
+        match self.clipboard_set_then {
+          Some(f) => f(text, done)
+          Option::None => done(false)
+        }
+      } else {
+        done(false)
+      }
   }
 }
 
@@ -1593,6 +1614,13 @@ pub fn clipboard_set_then(s : String, done : (Bool) -> Unit) -> Unit {
 /// no HTML there puts the words alone, as clipboard_set.
 pub fn clipboard_set_html(text : String, html : String) -> Unit {
   current.v.clipboard_set_html(text, html)
+}
+
+///|
+/// Words and HTML put on the system's clipboard in one atomic write, `done` told once whether the system took
+/// them (false where refused, empty, or HTML-only on a host that does not accept HTML).
+pub fn clipboard_set_html_then(text : String, html : String, done : (Bool) -> Unit) -> Unit {
+  current.v.clipboard_set_html_then(text, html, done)
 }
 
 ///|

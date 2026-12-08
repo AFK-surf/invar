@@ -2819,8 +2819,8 @@ static void clipboard_dword(const WCHAR *format, DWORD v) {
 }
 
 // `html` (UTF-8, a fragment) on the open clipboard as "HTML Format" (CF_HTML): a header of byte offsets, then the
-// fragment between its marks in a page of its own, as browsers put what is copied of a page
-static void clipboard_html(const char *html) {
+// fragment between its marks in a page of its own, as browsers put what is copied of a page. 1: put there.
+static int clipboard_html(const char *html) {
   static const char pre[] = "<html><head><meta charset=\"utf-8\"></head><body>\r\n<!--StartFragment-->";
   static const char post[] = "<!--EndFragment-->\r\n</body></html>";
   static const char head[] = "Version:0.9\r\nStartHTML:%010d\r\nEndHTML:%010d\r\nStartFragment:%010d\r\nEndFragment:%010d\r\n";
@@ -2831,11 +2831,11 @@ static void clipboard_html(const char *html) {
   int end = frag_to + (int)(sizeof post - 1);
   UINT f = RegisterClipboardFormatW(L"HTML Format");
   HGLOBAL h = f ? GlobalAlloc(GMEM_MOVEABLE, (size_t)end + 1) : NULL;
-  if (!h) return;
+  if (!h) return 0;
   char *p = (char *)GlobalLock(h);
   if (!p) {
     GlobalFree(h);
-    return;
+    return 0;
   }
   snprintf(p, (size_t)head_len + 1, head, head_len, end, frag_from, frag_to);
   memcpy(p + head_len, pre, sizeof pre - 1);
@@ -2843,31 +2843,42 @@ static void clipboard_html(const char *html) {
   memcpy(p + frag_to, post, sizeof post - 1);
   p[end] = 0;
   GlobalUnlock(h);
-  if (!SetClipboardData(f, h)) GlobalFree(h);
+  if (!SetClipboardData(f, h)) {
+    GlobalFree(h);
+    return 0;
+  }
+  return 1;
 }
 
 // words on the clipboard (and their HTML, where `html` is given: clipboard_html); a secret's kept out of the
 // clipboard's history and of the cloud's (Win+V, its sync to the person's other devices: the formats Windows reads
 // for that, which other programs' secrets carry too). 1: put there
 static int clipboard_words_html(moonbit_string_t s, int secret, const char *html) {
+  int want_text = !html || Moonbit_array_length(s) > 0;
+  int want_html = html && html[0] != 0;
+  if (!want_text && !want_html) return 0;
   // other Windows programs expect CR LF
-  HGLOBAL h = clipboard_utf16_crlf((const WCHAR *)s, Moonbit_array_length(s));
-  if (!h) return 0;
+  HGLOBAL h = want_text ? clipboard_utf16_crlf((const WCHAR *)s, Moonbit_array_length(s)) : NULL;
+  if (want_text && !h) return 0;
   if (!OpenClipboard(hwnd)) {
-    GlobalFree(h);
+    if (h) GlobalFree(h);
     return 0;
   }
   EmptyClipboard();
-  int put = SetClipboardData(CF_UNICODETEXT, h) != NULL;
-  if (!put) GlobalFree(h);
-  if (put && secret) {
+  int put_text = 1;
+  if (want_text) {
+    put_text = SetClipboardData(CF_UNICODETEXT, h) != NULL;
+    if (!put_text) GlobalFree(h);
+  }
+  if (put_text && secret) {
     clipboard_dword(L"ExcludeClipboardContentFromMonitorProcessing", 0);
     clipboard_dword(L"CanIncludeInClipboardHistory", 0);
     clipboard_dword(L"CanUploadToCloudClipboard", 0);
   }
-  if (put && html) clipboard_html(html);
+  int put_html = 1;
+  if (want_html) put_html = clipboard_html(html);
   CloseClipboard();
-  return put;
+  return put_text && put_html;
 }
 
 static int clipboard_words(moonbit_string_t s, int secret) { return clipboard_words_html(s, secret, NULL); }
@@ -2878,12 +2889,18 @@ void mb_host_clipboard_set(moonbit_string_t s) { clipboard_words(s, 0); }
 // opened (another program holds it) or did not take them.
 int32_t mb_host_clipboard_set_result(moonbit_string_t s) { return clipboard_words(s, 0) ? 1 : 0; }
 
-// Words on the clipboard with their HTML (@hostapi.clipboard_set_html): as text, and as "HTML Format" for what pastes
-// them with their shape (Word, Outlook, a browser's editors).
-void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
+// Words on the clipboard with their HTML (@hostapi.clipboard_set_html / clipboard_set_html_then): atomically as text
+// and/or "HTML Format"; 1 put there, 0 not.
+int32_t mb_host_clipboard_set_html_result(moonbit_string_t text, moonbit_string_t html) {
+  if (Moonbit_array_length(text) == 0 && Moonbit_array_length(html) == 0) return 0;
   char *u = utf8_of((const WCHAR *)html, Moonbit_array_length(html));
-  clipboard_words_html(text, 0, u);
+  int put = u ? clipboard_words_html(text, 0, u) : 0;
   free(u);
+  return put ? 1 : 0;
+}
+
+void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
+  (void)mb_host_clipboard_set_html_result(text, html);
 }
 
 // The secret this app put on the clipboard, to be taken off: the clipboard's sequence number just after (another

@@ -84,16 +84,7 @@ pub fn clipboard_set(text : String, label? : String) -> Unit {
   hostapi::clip_set_text(text, label)
 }
 
-///|
-/// Words put on the clipboard (as @hostapi.clipboard_set), `done` told once whether the system took them
-/// (@hostapi.clipboard_set_then: false where it refused, a page not allowed to write it). Told as a frame of the window
-/// that asked begins, never before this returns, whatever the host (a native one knows at once, a page later):
-/// untracked, in a batch, as a worker's events are; until then the app is not at rest. A frame of another window
-/// leaves it for that window's own (the hooks before a frame are the run's, every window's frame runs them). One that
-/// comes after the app was replaced (its window's state reset, a Tester disposed) or after the window beside the first
-/// that asked was closed is told to nobody. Under a Tester, taken unless the test says the clipboard refuses
-/// (Tester::clipboard_refuses).
-pub fn clipboard_set_then(text : String, done : (Bool) -> Unit) -> Unit {
+fn clipboard_write_then(start : ((Bool) -> Unit) -> Unit, done : (Bool) -> Unit) -> Unit {
   let rt = runtime()
   let ticket = rt.outside_start("the clipboard written")
   // (the app and the window that asked: an answer after either is gone is told to nobody)
@@ -101,7 +92,7 @@ pub fn clipboard_set_then(text : String, done : (Bool) -> Unit) -> Unit {
   let wid = window_now.now
   let gen = window_active_gen.v
   let gone = fn() { ui_ctx_epoch.v != epoch || (wid > 0 && !window_gen_is(wid, gen)) }
-  hostapi::clipboard_set_then(text, fn(ok : Bool) {
+  start(fn(ok : Bool) {
     if gone() {
       rt.outside_end(ticket, wake=false)
       return
@@ -123,6 +114,27 @@ pub fn clipboard_set_then(text : String, done : (Bool) -> Unit) -> Unit {
     })
     h_request_frame()
   })
+}
+
+///|
+/// Words put on the clipboard (as @hostapi.clipboard_set), `done` told once whether the system took them
+/// (@hostapi.clipboard_set_then: false where it refused, a page not allowed to write it). Told as a frame of the window
+/// that asked begins, never before this returns, whatever the host (a native one knows at once, a page later):
+/// untracked, in a batch, as a worker's events are; until then the app is not at rest. A frame of another window
+/// leaves it for that window's own (the hooks before a frame are the run's, every window's frame runs them). One that
+/// comes after the app was replaced (its window's state reset, a Tester disposed) or after the window beside the first
+/// that asked was closed is told to nobody. Under a Tester, taken unless the test says the clipboard refuses
+/// (Tester::clipboard_refuses).
+pub fn clipboard_set_then(text : String, done : (Bool) -> Unit) -> Unit {
+  clipboard_write_then(fn(cb) { hostapi::clipboard_set_then(text, cb) }, done)
+}
+
+///|
+/// Words and HTML put on the clipboard in one atomic write (@hostapi.clipboard_set_html_then), `done` told once
+/// whether the system took them on the asking window's next frame (same frame-boundary and window-lifetime rules as
+/// `clipboard_set_then`).
+pub fn clipboard_set_html_then(text : String, html : String, done : (Bool) -> Unit) -> Unit {
+  clipboard_write_then(fn(cb) { hostapi::clipboard_set_html_then(text, html, cb) }, done)
 }
 
 ///|

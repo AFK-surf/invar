@@ -4560,14 +4560,30 @@ int32_t mb_host_clipboard_set_result(moonbit_string_t s) {
 
 void mb_host_clipboard_set(moonbit_string_t s) { (void)mb_host_clipboard_set_result(s); }
 
-// Words on the clipboard with their HTML (clipboard_set_html): as a string, and as public.html for what
-// pastes them with their shape (Pages, Mail, browser editors).
-void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
+// Words on the clipboard with their HTML (@hostapi.clipboard_set_html / clipboard_set_html_then):
+// atomically publishes plain text and/or public.html via a single NSPasteboardItem writeObjects: call; 1 taken, 0 not.
+int32_t mb_host_clipboard_set_html_result(moonbit_string_t text, moonbit_string_t html) {
+  NSString *ns_text = mb_ns_from_string(text);
+  NSString *ns_html = mb_ns_from_string(html);
+  BOOL has_text = ns_text && ns_text.length > 0;
+  BOOL has_html = ns_html && ns_html.length > 0;
+  if (!has_text && !has_html) return 0;
   NSPasteboard *pb = [NSPasteboard generalPasteboard];
+  if (!pb) return 0;
+  NSPasteboardItem *item = [[NSPasteboardItem alloc] init];
+  BOOL ok = YES;
+  if (has_text) ok = [item setString:ns_text forType:NSPasteboardTypeString] && ok;
+  if (has_html) {
+    NSString *page = [NSString stringWithFormat:@"<meta charset=\"utf-8\">%@", ns_html];
+    ok = [item setString:page forType:NSPasteboardTypeHTML] && ok;
+  }
+  if (!ok) return 0;
   [pb clearContents];
-  [pb setString:(mb_ns_from_string(text) ?: @"") forType:NSPasteboardTypeString];
-  NSString *page = [NSString stringWithFormat:@"<meta charset=\"utf-8\">%@", mb_ns_from_string(html) ?: @""];
-  [pb setString:page forType:NSPasteboardTypeHTML];
+  return [pb writeObjects:@[ item ]] ? 1 : 0;
+}
+
+void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
+  (void)mb_host_clipboard_set_html_result(text, html);
 }
 
 // The pasteboard's change count once a secret was put there, to be taken off (another copy since changes it), -1 none

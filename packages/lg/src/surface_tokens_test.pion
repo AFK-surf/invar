@@ -1,6 +1,7 @@
 // Unit tests for Apple Two-Layer Content Surface tokens, zero-glass default containers,
 // `surface_code_block_node` horizontal scrolling (640pt & 320pt), JSX wrappers, and `audit_glass` / `assert_apple_ui`.
 
+import "hostapi"
 import "signals"
 import "text"
 import "ui"
@@ -999,4 +1000,146 @@ test "lg_surface_card_nested_containers_do_not_inherit_negative_bleed" {
   assert_apple_ui(t2, label="page_list_grow_1b")
   t2.dispose()
   set_dark(None)
+}
+
+test "code_block_default_copy_clipboard_safety_and_dynamic_reset" {
+  let code_sig = signals::signal("")
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding(view::Live::Is((16.0, 16.0, 16.0, 16.0))).gap(view::Live::Is(12.0)) |> ignore
+      <CodeBlock in={root} code_by={fn() { code_sig.get() }} lang="text" /> |> ignore
+      <CodeBlock in={root} code="no-copy-block" lang="text" show_copy={false} /> |> ignore
+    },
+    w=480.0,
+    h=320.0,
+    scale=2.0,
+  )
+  t.draw()
+
+  // 1. show_copy=false renders no second Copy button (only the first CodeBlock has one).
+  let first_copy = t.find("Copy")
+  let last_copy = t.find_last("Copy")
+  if first_copy is None || first_copy != last_copy {
+    abort("expected exactly 1 Copy button (show_copy=false hides second)")
+  }
+  let (cx, cy) = match first_copy {
+    Some(p) => p
+    None => abort("missing Copy button")
+  }
+
+  // 2. Empty code_by ("") must not clobber existing clipboard or transition to "Copied".
+  ui::clipboard_set("existing-clip")
+  t.tap(cx, cy)
+  t.draw()
+  if t.clipboard() != "existing-clip" || t.clipboard_writes() != 0 {
+    abort("empty CodeBlock copy must be a no-op (clip=\{t.clipboard()}, writes=\{t.clipboard_writes()})")
+  }
+  if t.find("Copied") is Some(_) {
+    abort("empty CodeBlock copy must not display Copied")
+  }
+
+  // 3. Refused clipboard write must NOT display fake "Copied" or overwrite clipboard.
+  code_sig.set("https://example.com/auth/1")
+  t.draw()
+  t.clipboard_refuses(true)
+  t.tap(cx, cy)
+  t.draw()
+  if t.clipboard_writes() != 1 || t.clipboard() != "existing-clip" {
+    abort("refused CodeBlock copy must keep existing clipboard")
+  }
+  if t.find("Copied") is Some(_) {
+    abort("refused CodeBlock copy must NOT show fake Copied")
+  }
+
+  // 4. Allowed default copy writes code_by() to clipboard and transitions to "Copied".
+  t.clipboard_refuses(false)
+  t.tap(cx, cy)
+  t.draw()
+  if t.clipboard() != "https://example.com/auth/1" {
+    abort("default CodeBlock copy must write code_by() to clipboard, got \{t.clipboard()}")
+  }
+  if t.find("Copied") is None {
+    abort("allowed CodeBlock copy must display Copied")
+  }
+
+  // 5. Dynamic code_by change resets "Copied" -> "Copy", and returning to old text stays "Copy".
+  code_sig.set("https://example.com/auth/2")
+  t.draw()
+  if t.find("Copied") is Some(_) || t.find("Copy") is None {
+    abort("dynamic code_by change must reset Copied back to Copy")
+  }
+  code_sig.set("https://example.com/auth/1")
+  t.draw()
+  if t.find("Copied") is Some(_) || t.find("Copy") is None {
+    abort("returning code_by to previous string must remain Copy, not stale Copied")
+  }
+
+  // 6. Retry while showing "Copied" with clipboard refused immediately clears stale "Copied".
+  t.clipboard_refuses(false)
+  t.tap(cx, cy)
+  t.draw()
+  if t.find("Copied") is None {
+    abort("expected Copied before retry refusal test")
+  }
+  ui::clipboard_set("other")
+  t.clipboard_refuses(true)
+  t.tap(cx, cy)
+  t.draw()
+  if t.find("Copied") is Some(_) || t.clipboard() != "other" {
+    abort("refused retry must clear stale Copied and preserve clipboard")
+  }
+
+  t.dispose()
+}
+
+test "lg_code_block_delayed_aba_and_unmount_ignore_stale_ack" {
+  let code = signals::signal("Alpha")
+  let mounted = signals::signal(true)
+  let calls = signals::ref_new(0)
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.show(fn() { mounted.get() }, fn(p : view::View) -> Unit {
+        let _ = surface_code_block_node(
+          p,
+          fn() {
+            calls.v = calls.v + 1
+            code.get()
+          },
+          lang=fn() { "text" },
+        )
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t.draw()
+  let done : Array[(Bool) -> Unit] = []
+  let host = hostapi::host()
+  host.clipboard_set_then = Some(fn(_s : String, f : (Bool) -> Unit) { done.push(f) })
+
+  let (cx, cy) = match t.find("Copy") {
+    Some(p) => p
+    None => abort("missing Copy button")
+  }
+  t.tap(cx, cy)
+  code.set("Bravo")
+  t.draw()
+  code.set("Alpha")
+  t.draw()
+  done[0](true)
+  t.draw()
+  if t.find("Copied") is Some(_) {
+    abort("delayed ack from before Alpha -> Bravo -> Alpha must not display Copied")
+  }
+
+  t.tap(cx, cy)
+  mounted.set(false)
+  t.draw()
+  let before = calls.v
+  done[1](true)
+  t.draw()
+  if calls.v != before {
+    abort("delayed ack after unmount must not re-evaluate code_by")
+  }
+  t.dispose()
 }
