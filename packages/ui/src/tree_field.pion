@@ -1578,6 +1578,48 @@ fn tree_field_asked(id : view::NodeId, action : view::Action) -> Bool {
 }
 
 ///|
+/// Drains any completed reads from `reads`, keeping only those still awaiting a host answer.
+fn drain_pasting_list(reads : Array[ClipboardRead]) -> Unit {
+  if reads.is_empty() {
+    return
+  }
+  let keep : Array[ClipboardRead] = []
+  for r in reads {
+    if r.got() is Option::None {
+      keep.push(r)
+    }
+  }
+  reads.clear()
+  for r in keep {
+    reads.push(r)
+  }
+}
+
+///|
+/// Hands off all active and superseded clipboard reads of the closing window to the app-wide
+/// `orphaned_pasting` list so their host handles and `outside_clip` tickets are still drained
+/// and released when their replies arrive after the window is destroyed.
+fn desk_orphan_pasting() -> Unit {
+  match desk.pasting {
+    Some((_, r)) => {
+      desk.pasting = Option::None
+      if r.got() is Option::None {
+        orphaned_pasting.push(r)
+      }
+    }
+    Option::None => ()
+  }
+  if !desk.stale_pasting.is_empty() {
+    for r in desk.stale_pasting {
+      if r.got() is Option::None {
+        orphaned_pasting.push(r)
+      }
+    }
+    desk.stale_pasting.clear()
+  }
+}
+
+///|
 /// Replaces the active pending clipboard read (`desk.pasting`), retaining any superseded still-pending read in
 /// `desk.stale_pasting` so its host handle and `outside_clip` ticket are drained and released when it completes.
 fn desk_start_pasting(said : Int, r : ClipboardRead) -> Unit {
@@ -1598,19 +1640,9 @@ fn desk_start_pasting(said : Int, r : ClipboardRead) -> Unit {
 /// of them) and whether it is drawn or not; as an old view's editor takes them as it is built (Ctx::editor). `now`:
 /// that input's moment (the frame's, or the host's answer's), what its caret blinks from.
 fn tree_fields_pasting(now : Double) -> Unit {
+  drain_pasting_list(orphaned_pasting)
   let check_here = fn() {
-    if !desk.stale_pasting.is_empty() {
-      let keep : Array[ClipboardRead] = []
-      for stale in desk.stale_pasting {
-        if stale.got() is Option::None {
-          keep.push(stale)
-        }
-      }
-      desk.stale_pasting.clear()
-      for stale in keep {
-        desk.stale_pasting.push(stale)
-      }
-    }
+    drain_pasting_list(desk.stale_pasting)
     guard desk.pasting is Some((pid, r)) else { return }
     match r.got() {
       Some(got) => {

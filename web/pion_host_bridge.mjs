@@ -1562,10 +1562,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
           } else if (hasHtml && cl.write && typeof ClipboardItem !== "undefined") {
             const items = { "text/html": new Blob([html], { type: "text/html" }) };
             if (hasText) items["text/plain"] = new Blob([text], { type: "text/plain" });
-            p = Promise.resolve(cl.write([new ClipboardItem(items)])).then(
-              () => true,
-              () => (hasText && cl.writeText ? Promise.resolve(cl.writeText(text)).then(() => true, () => false) : false)
-            );
+            p = Promise.resolve(cl.write([new ClipboardItem(items)])).then(() => true, () => false);
           } else if (hasText && cl.writeText) {
             p = Promise.resolve(cl.writeText(text)).then(() => true, () => false);
           } else {

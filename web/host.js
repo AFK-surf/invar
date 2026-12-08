@@ -11329,10 +11329,7 @@ void main() {
       if (hasHtml && cl.write && typeof ClipboardItem !== 'undefined') {
         const items = { 'text/html': new Blob([html], { type: 'text/html' }) };
         if (hasText) items['text/plain'] = new Blob([text], { type: 'text/plain' });
-        return cl.write([new ClipboardItem(items)]).then(
-          () => true,
-          () => (hasText && cl.writeText ? cl.writeText(text).then(() => true, () => false) : false)
-        );
+        return cl.write([new ClipboardItem(items)]).then(() => true, () => false);
       }
       if (hasText && cl.writeText) {
         return cl.writeText(text).then(() => true, () => false);

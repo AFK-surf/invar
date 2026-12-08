@@ -2055,3 +2055,42 @@ test "doc_surface_cut_then_paste_fifo_and_overlapping_paste_drains_stale_tickets
   debug_assert(h.pastes.length() == 2 && h.pastes[1].0 == "B payload", "only B payload must be applied after switch")
   t.dispose()
 }
+
+test "doc_surface_secondary_window_close_drains_overlapping_pastes_and_releases_host_handles" {
+  let h2 = TestDocHarness::new([("b0", "Beside")])
+  let ds2 = DocSurface::new(h2.make_model())
+  let t = Tester::tree(fn(_root : view::View) -> Unit { () }, w=360.0, h=200.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds2) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds2, "b0", fn() { h2.text_of("b0") }) |> ignore })
+      })
+    }
+  })
+  let ended : Array[Int] = []
+  let host = hostapi::host()
+  let orig_cl_end = host.cl_end
+  host.cl_end = fn(id : Int) {
+    ended.push(id)
+    orig_cl_end(id)
+  }
+  let w1 = window_open_here("beside")
+  debug_assert(w1 > 0, "expected secondary window to open")
+  t.draw()
+  t.in_window(w1, fn() {
+    ds2.focus()
+    let sid = tree_said_id(collections::opt_unwrap(ds2.surface_node))
+    field_edit_now(sid, hostapi::text_menu_paste)
+    field_edit_now(sid, hostapi::text_menu_paste)
+  })
+  debug_assert(t.clipboard_reads() == 2, "expected 2 overlapping reads in secondary window")
+  t.close_window_beside(w1)
+  t.clipboard_gives("first-from-closed-win")
+  t.clipboard_gives("second-from-closed-win")
+  t.draw()
+  debug_assert(outside_tickets.is_empty(), "closing secondary window must still drain all outside_clip tickets")
+  debug_assert(ended.length() == 2, "closing secondary window must still release both host cl_end handles, got \{ended.length()}")
+  debug_assert(h2.pastes.is_empty(), "closed secondary window must not apply pasted text")
+  t.dispose()
+}

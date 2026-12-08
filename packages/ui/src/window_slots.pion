@@ -359,6 +359,7 @@ fn window_gone(wid : Int) -> Unit {
   let back = window_now.now
   if window_slots.contains(wid) || back == wid {
     window_put_in(wid)
+    desk_orphan_pasting()
     run_let_go()
     the_ctx.v.let_go()
     window_put_in(0)

@@ -794,29 +794,20 @@ pub fn Host::clipboard_set_html(self : Host, text : String, html : String) -> Un
 }
 
 ///|
-/// Words and HTML put on the clipboard in one write, `done` told once whether the host put them there.
-/// A host without `clipboard_set_html_then` falls back to `clipboard_set_html` (when present and non-empty),
-/// else `clipboard_set_then(text, done)` when `text` is non-empty, else `done(false)` so HTML-only content is
-/// never confirmed on a plain-text-only host.
+/// Words and HTML put on the clipboard in one atomic write, `done` told once whether the host put them there.
+/// Only reports true when an explicit confirming hook (`clipboard_set_html_then`, or `clipboard_set_then` when
+/// `text` is non-empty) confirms the write; hosts without confirmation report false without modifying the clipboard.
 pub fn Host::clipboard_set_html_then(self : Host, text : String, html : String, done : (Bool) -> Unit) -> Unit {
   match self.clipboard_set_html_then {
     Some(f) => f(text, html, done)
     Option::None =>
-      if text == "" && html == "" {
-        done(false)
-      } else {
-        match self.clipboard_set_html {
-          Some(f) => {
-            f(text, html)
-            done(true)
-          }
-          Option::None =>
-            if text != "" {
-              self.clipboard_set_then(text, done)
-            } else {
-              done(false)
-            }
+      if text != "" {
+        match self.clipboard_set_then {
+          Some(f) => f(text, done)
+          Option::None => done(false)
         }
+      } else {
+        done(false)
       }
   }
 }

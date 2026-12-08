@@ -762,6 +762,7 @@ pub fn in_window(wid : Int, body : () -> Unit) -> Unit {
 }
 
 fn dispose_secondary_window_runtime() -> Unit {
+  desk_orphan_pasting()
   set_tree_theme_provider(None)
   made_forget()
   targets_forget()

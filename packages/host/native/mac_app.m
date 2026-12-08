@@ -4561,7 +4561,7 @@ int32_t mb_host_clipboard_set_result(moonbit_string_t s) {
 void mb_host_clipboard_set(moonbit_string_t s) { (void)mb_host_clipboard_set_result(s); }
 
 // Words on the clipboard with their HTML (@hostapi.clipboard_set_html / clipboard_set_html_then):
-// atomically as a string and/or public.html in one pasteboard write; 1 taken, 0 not.
+// atomically publishes plain text and/or public.html via a single NSPasteboardItem writeObjects: call; 1 taken, 0 not.
 int32_t mb_host_clipboard_set_html_result(moonbit_string_t text, moonbit_string_t html) {
   NSString *ns_text = mb_ns_from_string(text);
   NSString *ns_html = mb_ns_from_string(html);
@@ -4570,14 +4570,16 @@ int32_t mb_host_clipboard_set_html_result(moonbit_string_t text, moonbit_string_
   if (!has_text && !has_html) return 0;
   NSPasteboard *pb = [NSPasteboard generalPasteboard];
   if (!pb) return 0;
-  [pb clearContents];
+  NSPasteboardItem *item = [[NSPasteboardItem alloc] init];
   BOOL ok = YES;
-  if (has_text) ok = [pb setString:ns_text forType:NSPasteboardTypeString] && ok;
+  if (has_text) ok = [item setString:ns_text forType:NSPasteboardTypeString] && ok;
   if (has_html) {
     NSString *page = [NSString stringWithFormat:@"<meta charset=\"utf-8\">%@", ns_html];
-    ok = [pb setString:page forType:NSPasteboardTypeHTML] && ok;
+    ok = [item setString:page forType:NSPasteboardTypeHTML] && ok;
   }
-  return ok ? 1 : 0;
+  if (!ok) return 0;
+  [pb clearContents];
+  return [pb writeObjects:@[ item ]] ? 1 : 0;
 }
 
 void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {

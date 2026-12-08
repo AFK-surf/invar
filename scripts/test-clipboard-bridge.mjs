@@ -143,4 +143,41 @@ await settle();
 assert.deepEqual(done.slice(-2), [[14, 1], [15, 0]]);
 assert.equal(state.lastClipboardText, "Beta", "refused html write preserves lastClipboardText");
 
+// Rejected ClipboardItem write must NOT issue a delayed fallback writeText that could overwrite a newer Copy B.
+delete globalThis.__mbhost.clipboardSetThen;
+delete globalThis.__mbhost.clipboardSetHtmlThen;
+const order = [];
+let rejectRichA;
+const prevClipboardItem = globalThis.ClipboardItem;
+globalThis.ClipboardItem = class {
+  constructor(items) { this.items = items; }
+};
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      write: () => {
+        order.push("rich(A)");
+        return new Promise((_, rej) => { rejectRichA = rej; });
+      },
+      writeText: (s) => {
+        order.push(`plain(${s})`);
+        return Promise.resolve();
+      },
+    },
+  },
+  configurable: true,
+});
+setHtml("A", "<p>A</p>", 16);
+set("B", 17);
+await settle();
+assert.deepEqual(done.at(-1), [17, 1], "Copy B settles ok");
+assert.equal(state.lastClipboardText, "B");
+rejectRichA(new Error("NotAllowedError"));
+await settle();
+assert.deepEqual(done.at(-1), [16, 0], "Rejected rich write reports false");
+assert.deepEqual(order, ["rich(A)", "plain(B)"], "No delayed plain(A) fallback after rich(A) rejection");
+assert.equal(state.lastClipboardText, "B", "Copy B remains intact on clipboard");
+if (prevClipboardItem === undefined) delete globalThis.ClipboardItem;
+else globalThis.ClipboardItem = prevClipboardItem;
+
 console.log("clipboard bridge: ok");

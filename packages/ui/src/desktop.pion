@@ -404,6 +404,7 @@ fn desk_reset() -> Unit {
   desk.old_shape = 0
   desk.pasting = None
   desk.stale_pasting.clear()
+  orphaned_pasting.clear()
   desk.pasted.clear()
   desk.next_mouse_drags.clear()
   desk.mouse_drags = true
