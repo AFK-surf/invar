@@ -70,14 +70,19 @@ fi
 PIONC="${PIONC:-$(command -v pionc2 || true)}"
 PID_PARITY=""
 PARITY_WAITED=0
-cleanup_parity() {
+PID_GLES=""
+GLES_WAITED=0
+cleanup_bg() {
   local rc=$?
   if [ -n "${PID_PARITY:-}" ] && [ "$PARITY_WAITED" -eq 0 ]; then
     wait "$PID_PARITY" 2>/dev/null || true
   fi
+  if [ -n "${PID_GLES:-}" ] && [ "$GLES_WAITED" -eq 0 ]; then
+    wait "$PID_GLES" 2>/dev/null || true
+  fi
   return "$rc"
 }
-trap cleanup_parity EXIT
+trap cleanup_bg EXIT
 if [ -n "$PIONC" ] && [ "$SKIP_DAMAGE_PARITY" != "1" ]; then
   (
     set -euo pipefail
@@ -88,6 +93,25 @@ if [ -n "$PIONC" ] && [ "$SKIP_DAMAGE_PARITY" != "1" ]; then
   ) > "$TEST_LOG_DIR/damage_parity.log" 2>&1 &
   PID_PARITY=$!
 fi
+
+# gles_render_test is the longest single-core llvmpipe test (~25-33s) and does not link against
+# libinvar_host_linux.a; start it before the 11-file archive build so cache misses overlap both.
+if [ "$REUSE_OK" -ne 1 ]; then
+  EPOXY_ZLIB_FLAGS="$(pkg-config --cflags --libs epoxy zlib)"
+fi
+(
+  set -euo pipefail
+  SECONDS=0
+  echo "==> GLES3 renderer (gles_render.h) llvmpipe regression test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -O2 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
+      -Ipackages/host/compat -Ipackages/host/native \
+      packages/host/tests/gles_render_test.c -o "$OUT_DIR/gles_render_test" $EPOXY_ZLIB_FLAGS -lm
+  fi
+  LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS="${LP_NUM_THREADS:-1}" "$OUT_DIR/gles_render_test"
+  echo "  [timing] gles_render_test: ${SECONDS}s"
+) > "$TEST_LOG_DIR/gles_render_test.log" 2>&1 &
+PID_GLES=$!
 
 if [ "$REUSE_OK" -eq 1 ]; then
   echo "==> Reusing cached Linux host archive + native C tests ($LIB)"
@@ -257,7 +281,6 @@ if [ "$REUSE_OK" -eq 1 ]; then
   echo "==> Running cached Linux native C tests in parallel"
 else
   echo "==> Building & running Linux native C tests in parallel"
-  EPOXY_ZLIB_FLAGS="$(pkg-config --cflags --libs epoxy zlib)"
 fi
 
 (
@@ -367,20 +390,6 @@ PID_SI=$!
 
 (
   set -euo pipefail
-  SECONDS=0
-  echo "==> GLES3 renderer (gles_render.h) llvmpipe regression test"
-  if [ "$REUSE_OK" -ne 1 ]; then
-    $CC -O2 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
-      -Ipackages/host/compat -Ipackages/host/native \
-      packages/host/tests/gles_render_test.c -o "$OUT_DIR/gles_render_test" $EPOXY_ZLIB_FLAGS -lm
-  fi
-  LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS="${LP_NUM_THREADS:-1}" "$OUT_DIR/gles_render_test"
-  echo "  [timing] gles_render_test: ${SECONDS}s"
-) > "$TEST_LOG_DIR/gles_render_test.log" 2>&1 &
-PID_GLES=$!
-
-(
-  set -euo pipefail
   echo "==> Pure-UTF-8 app_calls & post (app_calls_api.h / post.h) unit test"
   printf '#include "app_calls_api.h"\n#include "post_api.h"\nint invar_hdr_ok(void) { return 0; }\n' \
     | $CC -x c -std=c99 -Wall -Wextra -Werror -Ipackages/host/native -fsyntax-only -
@@ -487,6 +496,7 @@ wait "$PID_GROUPS" || C_TEST_FAIL=1
 wait "$PID_PREMUL" || C_TEST_FAIL=1
 wait "$PID_SI" || C_TEST_FAIL=1
 wait "$PID_GLES" || C_TEST_FAIL=1
+GLES_WAITED=1
 wait "$PID_APP_CALLS" || C_TEST_FAIL=1
 wait "$PID_TEXT" || C_TEST_FAIL=1
 wait "$PID_PACE" || C_TEST_FAIL=1

@@ -39,6 +39,31 @@ wait_native_cas() {
   fi
 }
 
+wait_ready_file() {
+  local sentinel="$1"
+  local timing_name="$2"
+  local label="$3"
+  if [ -z "$sentinel" ]; then
+    return 0
+  fi
+  local w_start="$SECONDS"
+  local w_deadline=$((w_start + 150))
+  while [ ! -f "$sentinel" ] && [ "$SECONDS" -lt "$w_deadline" ]; do
+    sleep 0.1
+  done
+  if [ -n "${RUNNER_TEMP:-}" ]; then
+    echo "$timing_name $((SECONDS - w_start))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+  fi
+  if [ -f "$sentinel" ]; then
+    local w_rc
+    w_rc="$(tr -d '[:space:]' < "$sentinel" || true)"
+    if [ -n "$w_rc" ] && [ "$w_rc" != "0" ]; then
+      echo "FAIL: precomputed $label failed (rc=$w_rc); skipping duplicate run" >&2
+      exit 1
+    fi
+  fi
+}
+
 check_ws_test_json() {
   assert_py "
 import json, sys
@@ -254,6 +279,7 @@ print('OK: doctor (os=%s, pionc=%s)' % (d['os'], d['pionc']['path']))
 " "$DOC_JSON"
 
   echo "=== 3. invar audit --json ==="
+  wait_ready_file "${INVAR_CLI_WAIT_AUDIT_FILE:-}" "cli-wait-audit" "audit"
   if [ -n "${INVAR_CLI_TEST_AUDIT_JSON:-}" ] && [ -f "$INVAR_CLI_TEST_AUDIT_JSON" ]; then
     AUD_JSON="$(cat "$INVAR_CLI_TEST_AUDIT_JSON")"
   else
@@ -570,6 +596,7 @@ assert chk_reals == ws_members, (
 print('OK: pion.toml [workspace] members matches discover_workspace_pkgs(\"check\") (%d packages)' % len(ws_members))
 " "$INVAR"
 
+  wait_ready_file "${INVAR_CLI_WAIT_WS_CHECK_FILE:-}" "cli-wait-ws-check" "ws-check"
   if [ -n "${INVAR_CLI_TEST_WS_CHECK_JSON:-}" ] && [ -f "$INVAR_CLI_TEST_WS_CHECK_JSON" ]; then
     WS_CHK_JSON="$(cat "$INVAR_CLI_TEST_WS_CHECK_JSON")"
   else
@@ -665,7 +692,11 @@ PID_S6_CHK=$!
 
 (
   set -euo pipefail
-  run_step6_jsx_test "$JSX_DIR"
+  if [ "${INVAR_CLI_TEST_SKIP_JSX_TEST:-0}" = "1" ]; then
+    echo "SKIP: jsx-app native test (INVAR_CLI_TEST_SKIP_JSX_TEST=1; covered by macOS native CLI gate + workspace tests)"
+  else
+    run_step6_jsx_test "$JSX_DIR"
+  fi
 ) > "$TMP/log_step6_tst.txt" 2>&1 &
 PID_S6_TST=$!
 
@@ -746,23 +777,7 @@ PID_S7=$!
 
 (
   set -euo pipefail
-  if [ -n "${INVAR_CLI_WAIT_WEB_CHECK_FILE:-}" ]; then
-    w_start="$SECONDS"
-    w_deadline=$((w_start + 150))
-    while [ ! -f "$INVAR_CLI_WAIT_WEB_CHECK_FILE" ] && [ "$SECONDS" -lt "$w_deadline" ]; do
-      sleep 0.1
-    done
-    if [ -n "${RUNNER_TEMP:-}" ]; then
-      echo "cli-wait-web $((SECONDS - w_start))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
-    fi
-    if [ -f "$INVAR_CLI_WAIT_WEB_CHECK_FILE" ]; then
-      w_rc="$(tr -d '[:space:]' < "$INVAR_CLI_WAIT_WEB_CHECK_FILE" || true)"
-      if [ -n "$w_rc" ] && [ "$w_rc" != "0" ]; then
-        echo "FAIL: precomputed web check failed (rc=$w_rc); skipping duplicate lg_web build" >&2
-        exit 1
-      fi
-    fi
-  fi
+  wait_ready_file "${INVAR_CLI_WAIT_WEB_CHECK_FILE:-}" "cli-wait-web" "web check"
   SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step8 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
   echo "=== 8. invar web check --json (packages/lg_web) ==="
   if [ -n "${INVAR_CLI_TEST_WEB_CHECK_JSON:-}" ] && [ -f "$INVAR_CLI_TEST_WEB_CHECK_JSON" ]; then
@@ -930,12 +945,20 @@ assert not os.path.exists(os.path.join(out, '_redirects')), 'untouched stale _re
 assert not os.path.exists(os.path.join(out, 'lg_web.wasm')), 'untouched stale lg_web.wasm still removed'
 print('OK: a rewritten _headers is kept; untouched stale files are removed')
 " "$SHARED_OUT"
+)
+) > "$TMP/log_step7_8b.txt" 2>&1 &
+PID_STEP7_8B=$!
 
+# Step 8c tests tiny_wasm --opt & optional esbuild minification independently of step 7's my_web_app
+# build so it never extends the post-step7 critical path.
+(
+  set -euo pipefail
+  SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step8c ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
   echo "=== 8c. invar web build --opt (no double wasm-opt, fallback, accurate status) & optional esbuild JS minification ==="
-  python3 -B - "$INVAR" "$ROOT" "$MY_WEB_WASM" <<'PY'
+  python3 -B - "$INVAR" "$ROOT" <<'PY'
 import hashlib, json, os, shutil, stat, subprocess, sys, tempfile
 
-invar_cli, invar_root, my_web_wasm = sys.argv[1], sys.argv[2], sys.argv[3]
+invar_cli, invar_root = sys.argv[1], sys.argv[2]
 orig_js_files = ("host.js", "pion_host_bridge.mjs", "pion_wasm_rt_web.min.mjs")
 orig_js_bytes = {f: open(os.path.join(invar_root, "web", f), "rb").read() for f in orig_js_files}
 orig_js_total = sum(len(v) for v in orig_js_bytes.values())
@@ -1039,6 +1062,7 @@ shutil.copy2(args[out_i - 1], args[out_i + 1])
     rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_rel_def"), "--no-minify-js", "--json"], e2)
     assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is True and d["wasm_opt_by"] == "pionc", f"default release wasm_opt status wrong: {d}"
     assert len(open(wopt_log, encoding="utf-8").read().splitlines()) == 1
+    my_web_wasm = os.path.join(td, "out_rel_def", "tiny_wasm.wasm")
 
     # 3. PION_NO_WASM_OPT=1 disables wasm-opt uniformly (default and --opt)
     open(wopt_log, "w").close()
@@ -1224,9 +1248,8 @@ open(out, 'w', encoding='utf-8').write('/*partial*/\\n')
 
 print("OK: web build --opt (single wasm-opt, fallback, status) & optional esbuild JS minification")
 PY
-)
-) > "$TMP/log_step7_8b.txt" 2>&1 &
-PID_STEP7_8B=$!
+) > "$TMP/log_step8c.txt" 2>&1 &
+PID_STEP8C=$!
 
 (
 set -euo pipefail
@@ -1241,14 +1264,45 @@ set -euo pipefail
 SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step13 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
 echo "=== 13. invar docs (topics/catalog/design/symbols/search/misses) ==="
 python3 -B - "$INVAR" <<'PY'
-import json, re, subprocess, sys
+import contextlib, importlib.machinery, importlib.util, io, json, re, subprocess, sys
 
 invar_cli = sys.argv[1]
 LOC = re.compile(r"^[^:\s]+:\d+$")
 
+# Verify real CLI subprocess entrypoint across all modes (topics, topic, symbol, search, miss exit 1),
+# then run the full assertion matrix in-process with a read-only symbol-scan cache to avoid spawning
+# 36 cold Python interpreters that each rescan all 58 packages on disk.
+_SUBPROC_CASES = {
+    (),
+    ("desktop",),
+    ("catalog",),
+    ("PageShell",),
+    ("search", "liquid", "bottom", "tabs"),
+    ("keyd",),
+}
+_loader = importlib.machinery.SourceFileLoader("invar_cli_docs_test", invar_cli)
+_spec = importlib.util.spec_from_loader("invar_cli_docs_test", _loader)
+_mod = importlib.util.module_from_spec(_spec)
+_loader.exec_module(_mod)
+_parser = _mod.build_parser()
+_orig_scan_symbols = _mod._docs_scan_symbols
+_sym_cache = {}
+def _cached_scan_symbols(pkgs):
+    key = tuple(pkgs)
+    if key not in _sym_cache:
+        _sym_cache[key] = _orig_scan_symbols(pkgs)
+    return _sym_cache[key]
+_mod._docs_scan_symbols = _cached_scan_symbols
+
 def docs(*argv):
-    r = subprocess.run([sys.executable, invar_cli, "docs", *argv, "--json"], capture_output=True, text=True)
-    return r.returncode, json.loads(r.stdout)
+    if argv in _SUBPROC_CASES:
+        r = subprocess.run([sys.executable, invar_cli, "docs", *argv, "--json"], capture_output=True, text=True)
+        return r.returncode, json.loads(r.stdout)
+    ns = _parser.parse_args(["docs", *argv, "--json"])
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = _mod.cmd_docs(ns)
+    return rc, json.loads(buf.getvalue())
 
 rc, d = docs()
 names = {t["name"] for t in d["topics"]}
@@ -1773,11 +1827,12 @@ CLI_PAR_FAIL=0
 wait "$PID_STEP1_5B" || CLI_PAR_FAIL=1
 wait "$PID_STEP6" || CLI_PAR_FAIL=1
 wait "$PID_STEP7_8B" || CLI_PAR_FAIL=1
+wait "$PID_STEP8C" || CLI_PAR_FAIL=1
 wait "$PID_STEP9_10_12" || CLI_PAR_FAIL=1
 wait "$PID_STEP11" || CLI_PAR_FAIL=1
 wait "$PID_STEP13" || CLI_PAR_FAIL=1
 
-cat "$TMP/log_step1_5b.txt" "$TMP/log_step6.txt" "$TMP/log_step7_8b.txt" "$TMP/log_step9_10_12.txt" "$TMP/log_step11.txt" "$TMP/log_step13.txt"
+cat "$TMP/log_step1_5b.txt" "$TMP/log_step6.txt" "$TMP/log_step7_8b.txt" "$TMP/log_step8c.txt" "$TMP/log_step9_10_12.txt" "$TMP/log_step11.txt" "$TMP/log_step13.txt"
 if [ "$CLI_PAR_FAIL" -ne 0 ]; then
   echo "FAIL: one or more invar CLI E2E test groups failed" >&2
   exit 1

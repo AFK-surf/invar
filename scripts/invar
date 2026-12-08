@@ -2196,45 +2196,48 @@ def _run_m2p_artifact_audit(target_dir, add_diag):
         violations += 1
         add_diag("INVAR_E011_FORBIDDEN_M2P_ARTIFACT", "error", rel, line, msg, fixit)
 
-    def _scan_m2p_residue(fp, rel, is_pion):
+    def _scan_m2p_residue(rel, is_pion, text):
         # Machine-translation residue in hand-maintained sources: `__mbt_*` temporaries and `// origin:` transpiler
         # provenance / line-span comments (.pion); `.mbt` file references, `mbt2pion` mentions and `INVAR-EXT`
         # patch markers (any source file).
-        try:
-            with open(fp, "r", encoding="utf-8-sig", errors="ignore") as fh:
-                lines = fh.readlines()
-        except OSError:
+        has_mbt_ident = is_pion and ("__mbt_" in text)
+        has_origin = is_pion and ("origin:" in text)
+        has_mbt_ref = ".mbt" in text
+        has_mbt2pion = "mbt2pion" in text
+        has_invar_ext = "INVAR-EXT" in text
+        if not (has_mbt_ident or has_origin or has_mbt_ref or has_mbt2pion or has_invar_ext):
             return
-        for idx, ln in enumerate(lines, start=1):
-            if is_pion and _MBT_IDENT_RE.search(ln):
+        for idx, ln in enumerate(text.split("\n"), start=1):
+            if has_mbt_ident and _MBT_IDENT_RE.search(ln):
                 _flag_m2p(
                     rel,
                     idx,
                     "Machine-translated `__mbt_*` identifier is forbidden: Invar packages are hand-maintained native Pion.",
                     "Rename it to a descriptive Pion name (or rewrite the expression idiomatically).",
                 )
-            if is_pion and _MBT_ORIGIN_RE.search(ln):
+            origin_hit = has_origin and bool(_MBT_ORIGIN_RE.search(ln))
+            if origin_hit:
                 _flag_m2p(
                     rel,
                     idx,
                     "Legacy `// origin: <file>.mbt` / transpiler line-span provenance comment is forbidden.",
                     "Delete the provenance comment; git history keeps where code came from.",
                 )
-            if _MBT_FILE_REF_RE.search(ln) and not (is_pion and _MBT_ORIGIN_RE.search(ln)):
+            if has_mbt_ref and _MBT_FILE_REF_RE.search(ln) and not origin_hit:
                 _flag_m2p(
                     rel,
                     idx,
                     "Legacy `.mbt` source reference is forbidden: name the `.pion` file (or the concept) it now lives in.",
                     "Point the reference at the current `.pion` file, or reword it without the old file name.",
                 )
-            if _MBT2PION_RE.search(ln) and not (is_pion and idx <= 10 and _M2P_HEADER_RE.match(ln)):
+            if has_mbt2pion and _MBT2PION_RE.search(ln) and not (is_pion and idx <= 10 and _M2P_HEADER_RE.match(ln)):
                 _flag_m2p(
                     rel,
                     idx,
                     "Legacy `mbt2pion` mention is forbidden: Invar packages are hand-maintained native Pion.",
                     "Describe the current native Pion code instead of the retired transpiler.",
                 )
-            if _INVAR_EXT_RE.search(ln):
+            if has_invar_ext and _INVAR_EXT_RE.search(ln):
                 _flag_m2p(
                     rel,
                     idx,
@@ -2272,6 +2275,8 @@ def _run_m2p_artifact_audit(target_dir, add_diag):
         for fn in sorted(files):
             fp = os.path.join(root, fn)
             rel = os.path.relpath(fp, base_dir).replace(os.sep, "/")
+            is_pion = fn.endswith(".pion")
+            need_residue = rel.startswith("packages/") and fn.endswith(_M2P_RESIDUE_SOURCE_EXTS)
             if fn == "mbt2pion_abi.json":
                 _flag_m2p(
                     rel,
@@ -2282,43 +2287,55 @@ def _run_m2p_artifact_audit(target_dir, add_diag):
             elif fn == "pion.toml":
                 try:
                     with open(fp, "r", encoding="utf-8-sig", errors="ignore") as fh:
-                        for idx, ln in enumerate(fh, start=1):
-                            if _MBT_COMPAT_TOML_RE.match(ln):
-                                _flag_m2p(
-                                    rel,
-                                    idx,
-                                    "Legacy `mbt_compat` manifest reference is forbidden: `packages/mbt_compat` is retired.",
-                                    "Remove `mbt_compat` from `pion.toml` and use native Layer-0 packages (`collections`, `utf16`, `dmath`, `halt`, `codec`, `signals`).",
-                                )
-                                break
+                        txt = fh.read()
                 except OSError:
                     continue
-            elif fn.endswith(".pion"):
+                if "mbt_compat" in txt:
+                    for idx, ln in enumerate(txt.split("\n"), start=1):
+                        if _MBT_COMPAT_TOML_RE.match(ln):
+                            _flag_m2p(
+                                rel,
+                                idx,
+                                "Legacy `mbt_compat` manifest reference is forbidden: `packages/mbt_compat` is retired.",
+                                "Remove `mbt_compat` from `pion.toml` and use native Layer-0 packages (`collections`, `utf16`, `dmath`, `halt`, `codec`, `signals`).",
+                            )
+                            break
+            elif is_pion:
                 try:
                     with open(fp, "r", encoding="utf-8-sig", errors="ignore") as fh:
-                        lines = fh.readlines()
+                        txt = fh.read()
                 except OSError:
                     continue
-                for idx, ln in enumerate(lines[:10]):
-                    if _M2P_HEADER_RE.match(ln):
-                        _flag_m2p(
-                            rel,
-                            idx + 1,
-                            "Legacy `mbt2pion` provenance header is forbidden: all packages in Invar are native Pion.",
-                            "Remove the legacy `mbt2pion` provenance header block.",
-                        )
-                        break
-                for idx, ln in enumerate(lines):
-                    if _MBT_COMPAT_IMPORT_RE.match(ln):
-                        _flag_m2p(
-                            rel,
-                            idx + 1,
-                            "Legacy `import \"mbt_compat\"` is forbidden: `packages/mbt_compat` is retired.",
-                            "Replace `mbt_compat` imports with native Layer-0 packages (`collections`, `utf16`, `dmath`, `halt`, `codec`, `signals`).",
-                        )
-                        break
-            if rel.startswith("packages/") and fn.endswith(_M2P_RESIDUE_SOURCE_EXTS):
-                _scan_m2p_residue(fp, rel, fn.endswith(".pion"))
+                if "mbt2pion" in txt or "abi-sha256:" in txt:
+                    for idx, ln in enumerate(txt.split("\n")[:10], start=1):
+                        if _M2P_HEADER_RE.match(ln):
+                            _flag_m2p(
+                                rel,
+                                idx,
+                                "Legacy `mbt2pion` provenance header is forbidden: all packages in Invar are native Pion.",
+                                "Remove the legacy `mbt2pion` provenance header block.",
+                            )
+                            break
+                if "mbt_compat" in txt:
+                    for idx, ln in enumerate(txt.split("\n"), start=1):
+                        if _MBT_COMPAT_IMPORT_RE.match(ln):
+                            _flag_m2p(
+                                rel,
+                                idx,
+                                "Legacy `import \"mbt_compat\"` is forbidden: `packages/mbt_compat` is retired.",
+                                "Replace `mbt_compat` imports with native Layer-0 packages (`collections`, `utf16`, `dmath`, `halt`, `codec`, `signals`).",
+                            )
+                            break
+                if need_residue:
+                    _scan_m2p_residue(rel, True, txt)
+                continue
+            if need_residue:
+                try:
+                    with open(fp, "r", encoding="utf-8-sig", errors="ignore") as fh:
+                        txt = fh.read()
+                except OSError:
+                    continue
+                _scan_m2p_residue(rel, False, txt)
     return {
         "ran": True,
         "packages_checked": pkgs_checked,
@@ -2716,45 +2733,50 @@ def _check_win_baked_shaders():
     }
 
 
+_PION_COMMENT_TOK_RE = re.compile(r'"(?:\\[\s\S]|[^"\\])*(?:"|$)|//[^\n]*|/\*|\*/')
+_PION_BLOCK_COMMENT_RE = re.compile(r'/\*|\*/|\n')
+
+
 def _strip_pion_comments(src):
-    """Strip `/* ... */` and `// ...` comments while preserving string literals and newlines."""
+    """Strip `/* ... */` (including nested) and `// ...` comments while preserving string literals and newlines."""
+    if "//" not in src and "/*" not in src:
+        return src
     out = []
-    i = 0
+    pos = 0
     n = len(src)
-    while i < n:
-        ch = src[i]
-        if ch == '"':
-            out.append(ch)
-            i += 1
-            while i < n:
-                c = src[i]
-                out.append(c)
-                i += 1
-                if c == "\\" and i < n:
-                    out.append(src[i])
-                    i += 1
-                elif c == '"':
-                    break
-        elif ch == "/" and i + 1 < n and src[i + 1] == "/":
-            while i < n and src[i] != "\n":
-                i += 1
-        elif ch == "/" and i + 1 < n and src[i + 1] == "*":
+    while pos < n:
+        m = _PION_COMMENT_TOK_RE.search(src, pos)
+        if not m:
+            out.append(src[pos:])
+            break
+        start, end = m.span()
+        tok = m.group(0)
+        if start > pos:
+            out.append(src[pos:start])
+        if tok.startswith('"'):
+            out.append(tok)
+            pos = end
+        elif tok.startswith("//"):
+            pos = end
+        elif tok == "/*":
             depth = 1
-            i += 2
-            while i < n and depth > 0:
-                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+            pos = end
+            while pos < n and depth > 0:
+                bm = _PION_BLOCK_COMMENT_RE.search(src, pos)
+                if not bm:
+                    pos = n
+                    break
+                bt = bm.group(0)
+                pos = bm.end()
+                if bt == "/*":
                     depth += 1
-                    i += 2
-                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                elif bt == "*/":
                     depth -= 1
-                    i += 2
                 else:
-                    if src[i] == "\n":
-                        out.append("\n")
-                    i += 1
+                    out.append("\n")
         else:
-            out.append(ch)
-            i += 1
+            out.append(tok)
+            pos = end
     return "".join(out)
 
 
@@ -2909,10 +2931,14 @@ def _run_dep_hygiene_audit(target_dir, add_diag):
         test_imports = set()
         for fp in prod_files:
             raw_src = open(fp, "r", encoding="utf-8", errors="replace").read()
+            if "import" not in raw_src:
+                continue
             cleaned = _strip_pion_comments(raw_src)
             prod_imports |= {m.group(1).split("/", 1)[0] for m in import_pat.finditer(cleaned)}
         for fp in test_files:
             raw_src = open(fp, "r", encoding="utf-8", errors="replace").read()
+            if "import" not in raw_src:
+                continue
             cleaned = _strip_pion_comments(raw_src)
             test_imports |= {m.group(1).split("/", 1)[0] for m in import_pat.finditer(cleaned)}
 
@@ -2970,6 +2996,65 @@ def cmd_audit(args):
         if os.path.isfile(os.path.join(target_dir, "pion.toml")) and not in_invar_pkgs:
             is_external_app = True
 
+    # Start E007-E010 (pionc query analyze) and E011 (legacy m2p artifact guard) immediately so
+    # pionc's typecheck/analyze overlaps the lightweight static checks below; diagnostics are still
+    # appended in deterministic order after E001..W006 complete.
+    no_reactive_flag = bool(getattr(args, "no_reactive", False))
+    reactive_diags = []
+    m2p_diags = []
+
+    def _collect(bucket):
+        def _add(code, severity, file_path, line, message, fixit):
+            bucket.append({
+                "code": code,
+                "severity": severity,
+                "file": file_path,
+                "line": line,
+                "message": message,
+                "fixit": fixit,
+            })
+        return _add
+
+    audit_pool = ThreadPoolExecutor(max_workers=2)
+    fut_reactive = audit_pool.submit(
+        _run_reactive_audit,
+        target_dir,
+        no_reactive_flag,
+        _collect(reactive_diags),
+    )
+    fut_m2p = audit_pool.submit(
+        _run_m2p_artifact_audit,
+        target_dir,
+        _collect(m2p_diags),
+    )
+
+    try:
+        return _cmd_audit_body(
+            args,
+            target_dir,
+            is_external_app,
+            diags,
+            add_diag,
+            fut_reactive,
+            fut_m2p,
+            reactive_diags,
+            m2p_diags,
+        )
+    finally:
+        audit_pool.shutdown(wait=True)
+
+
+def _cmd_audit_body(
+    args,
+    target_dir,
+    is_external_app,
+    diags,
+    add_diag,
+    fut_reactive,
+    fut_m2p,
+    reactive_diags,
+    m2p_diags,
+):
     # E001: Hand-rolled Glass::liquid outside packages/lg/ and packages/glass/
     lg_dir = os.path.realpath(os.path.join(INVAR_ROOT, "packages", "lg"))
     glass_dir = os.path.realpath(os.path.join(INVAR_ROOT, "packages", "glass"))
@@ -2991,31 +3076,34 @@ def cmd_audit(args):
                     continue
                 fp = os.path.join(r_d, fn)
                 with open(fp, "r", encoding="utf-8", errors="replace") as f:
-                    for ln, text in enumerate(f, 1):
-                        if "Glass::liquid" in text:
-                            # Ignore pure comments explaining the rule
-                            stripped = text.lstrip()
-                            if stripped.startswith("//"):
-                                continue
-                            # Allow inside Invar's own primitive/encoder/optical-showcase/microbench packages
-                            rel = os.path.relpath(fp, INVAR_ROOT) if fp.startswith(INVAR_ROOT) else fp
-                            if rel.startswith((
-                                "packages/paint/",
-                                "packages/ui/",
-                                "packages/view/",
-                                "packages/lg_pages/",
-                                "packages/bench_gpu/",
-                                "packages/layer1a_check/",
-                            )):
-                                continue
-                            add_diag(
-                                "INVAR_E001_HAND_ROLLED_GLASS",
-                                "error",
-                                rel,
-                                ln,
-                                "Direct `Glass::liquid` call outside `packages/lg` or `packages/glass`",
-                                "Use a component from `packages/lg` (`lg::Panel`, `lg::Button`, `lg::liquid_*_node`) or `packages/glass` instead.",
-                            )
+                    raw_txt = f.read()
+                if "Glass::liquid" not in raw_txt:
+                    continue
+                for ln, text in enumerate(raw_txt.split("\n"), 1):
+                    if "Glass::liquid" in text:
+                        # Ignore pure comments explaining the rule
+                        stripped = text.lstrip()
+                        if stripped.startswith("//"):
+                            continue
+                        # Allow inside Invar's own primitive/encoder/optical-showcase/microbench packages
+                        rel = os.path.relpath(fp, INVAR_ROOT) if fp.startswith(INVAR_ROOT) else fp
+                        if rel.startswith((
+                            "packages/paint/",
+                            "packages/ui/",
+                            "packages/view/",
+                            "packages/lg_pages/",
+                            "packages/bench_gpu/",
+                            "packages/layer1a_check/",
+                        )):
+                            continue
+                        add_diag(
+                            "INVAR_E001_HAND_ROLLED_GLASS",
+                            "error",
+                            rel,
+                            ln,
+                            "Direct `Glass::liquid` call outside `packages/lg` or `packages/glass`",
+                            "Use a component from `packages/lg` (`lg::Panel`, `lg::Button`, `lg::liquid_*_node`) or `packages/glass` instead.",
+                        )
 
     # E002: 4-backend renderer lockstep + Windows manifest sources + baked shaders
     renderers = [
@@ -3247,40 +3335,43 @@ def cmd_audit(args):
                 if not fn.endswith(".pion") or fn.endswith("_test.pion"):
                     continue
                 fp_gate = os.path.join(r_d, fn)
+                with open(fp_gate, "r", encoding="utf-8", errors="replace") as f:
+                    raw_gate = f.read()
+                if "debug_assert" not in raw_gate:
+                    continue
                 rel_gate = os.path.relpath(fp_gate, e014_root).replace(os.sep, "/")
                 in_block_comment = False
-                with open(fp_gate, "r", encoding="utf-8", errors="replace") as f:
-                    for ln, raw_line in enumerate(f, 1):
-                        # Strip string literals, /* ... */ block comments, and // line comments
-                        s = str_lit_pat.sub('""', raw_line)
-                        out_chars = []
-                        i = 0
-                        n = len(s)
-                        while i < n:
-                            if in_block_comment:
-                                if i + 1 < n and s[i] == "*" and s[i + 1] == "/":
-                                    in_block_comment = False
-                                    i += 2
-                                else:
-                                    i += 1
-                            elif i + 1 < n and s[i] == "/" and s[i + 1] == "/":
-                                break
-                            elif i + 1 < n and s[i] == "/" and s[i + 1] == "*":
-                                in_block_comment = True
+                for ln, raw_line in enumerate(raw_gate.split("\n"), 1):
+                    # Strip string literals, /* ... */ block comments, and // line comments
+                    s = str_lit_pat.sub('""', raw_line)
+                    out_chars = []
+                    i = 0
+                    n = len(s)
+                    while i < n:
+                        if in_block_comment:
+                            if i + 1 < n and s[i] == "*" and s[i + 1] == "/":
+                                in_block_comment = False
                                 i += 2
                             else:
-                                out_chars.append(s[i])
                                 i += 1
-                        code_part = "".join(out_chars)
-                        if debug_assert_pat.search(code_part):
-                            add_diag(
-                                "INVAR_E014_RELEASE_ELIDED_AUDIT_GATE",
-                                "error",
-                                rel_gate,
-                                ln,
-                                f"Framework source `{rel_gate}` uses `debug_assert(...)`, which is stripped under `--release` builds",
-                                "Replace `debug_assert(...)` with `if !cond { panic(msg) }` so gates remain enforced in `--release`.",
-                            )
+                        elif i + 1 < n and s[i] == "/" and s[i + 1] == "/":
+                            break
+                        elif i + 1 < n and s[i] == "/" and s[i + 1] == "*":
+                            in_block_comment = True
+                            i += 2
+                        else:
+                            out_chars.append(s[i])
+                            i += 1
+                    code_part = "".join(out_chars)
+                    if debug_assert_pat.search(code_part):
+                        add_diag(
+                            "INVAR_E014_RELEASE_ELIDED_AUDIT_GATE",
+                            "error",
+                            rel_gate,
+                            ln,
+                            f"Framework source `{rel_gate}` uses `debug_assert(...)`, which is stripped under `--release` builds",
+                            "Replace `debug_assert(...)` with `if !cond { panic(msg) }` so gates remain enforced in `--release`.",
+                        )
 
     # W005: Stale brand & internal host leak check across tracked repository files
     w005_skip_dirs = {".git", ".pion", "target", ".pion_cache", "out", "LICENSES", "node_modules", "__pycache__", "build"}
@@ -3307,7 +3398,7 @@ def cmd_audit(args):
             "youdid" + r"\." + "wtf",
             "cue" + r"\." + "surf",
         ]),
-        re.IGNORECASE,
+        re.IGNORECASE | re.ASCII,
     )
     w005_rel_files = []
     rc_ls, ls_out, _, _ = run_cmd(["git", "ls-files", "-z"], cwd=INVAR_ROOT)
@@ -3351,10 +3442,11 @@ def cmd_audit(args):
                 raw = fb.read()
             if b"\x00" in raw[:2048]:
                 continue
-            if raw.isascii():
-                low = raw.lower()
-                if not any(needle in low for needle in w005_needles):
-                    continue
+            # All W005 needles are pure ASCII; UTF-8 never emits ASCII bytes inside multi-byte sequences,
+            # so bytes.lower() pre-filtering is exact for both ASCII and UTF-8 files.
+            low = raw.lower()
+            if not any(needle in low for needle in w005_needles):
+                continue
             with open(fp, "r", encoding="utf-8", errors="replace") as f:
                 for ln, text in enumerate(f, 1):
                     # Narrow exemption: hygiene rule pattern definition line only
@@ -3420,38 +3512,10 @@ def cmd_audit(args):
                 "Assert `t.scroll_faults().length() == 0` in `src/*_test.pion`.",
             )
 
-    # E007-E010 (reactive static audit) and E011 (legacy m2p artifact guard) run independently;
-    # overlap them and merge diagnostics in deterministic order.
-    no_reactive_flag = bool(getattr(args, "no_reactive", False))
-    reactive_diags = []
-    m2p_diags = []
-
-    def _collect(bucket):
-        def _add(code, severity, file_path, line, message, fixit):
-            bucket.append({
-                "code": code,
-                "severity": severity,
-                "file": file_path,
-                "line": line,
-                "message": message,
-                "fixit": fixit,
-            })
-        return _add
-
-    with ThreadPoolExecutor(max_workers=2) as audit_pool:
-        fut_reactive = audit_pool.submit(
-            _run_reactive_audit,
-            target_dir,
-            no_reactive_flag,
-            _collect(reactive_diags),
-        )
-        fut_m2p = audit_pool.submit(
-            _run_m2p_artifact_audit,
-            target_dir,
-            _collect(m2p_diags),
-        )
-        reactive_report = fut_reactive.result()
-        m2p_artifact_report = fut_m2p.result()
+    # Collect overlapped E007-E010 (reactive static audit) and E011 (legacy m2p artifact guard)
+    # results and append diagnostics in deterministic order.
+    reactive_report = fut_reactive.result()
+    m2p_artifact_report = fut_m2p.result()
 
     diags.extend(reactive_diags)
     if bool(getattr(args, "require_reactive", False)) and not reactive_report.get("ran"):
