@@ -1836,6 +1836,12 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         catchInput = null;
     }
 
+    /** Whether what the input method was last given here still reaches the app. */
+    boolean hasLiveInputConnection() {
+        return Host.imeSession.mainCatching ? catchInput != null && !catchInput.isStale()
+                : input != null && !input.isStale();
+    }
+
     @Override
     public InputConnection onCreateInputConnection(EditorInfo out) {
         if (!Host.imeSession.mainActive || Host.imeSession.isAwaitingViewSync()) {
@@ -1853,6 +1859,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 input = null;
             }
             catchInput = new CatchInput(this, Host.imeSession.mainSession, Host.imeSession.mainCatcherGen);
+            Host.inputConnected();
             return catchInput;
         }
         catchInput = null;
@@ -1899,6 +1906,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         out.initialSelStart = initA;
         out.initialSelEnd = initB;
         input = new MBInput(this, Host.imeSession.mainSession, initText, initA, initB);
+        Host.inputConnected();
         return input;
     }
 

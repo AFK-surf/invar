@@ -1,6 +1,6 @@
 package dev.invar;
 
-/** Runs on a JVM without Android; see scripts/ime_request_test.sh. */
+/** Runs on a JVM without Android; see scripts/check-android-host.sh. */
 public final class ImeRequestTest {
     private static int failures;
 
@@ -11,33 +11,58 @@ public final class ImeRequestTest {
         }
     }
 
-    public static void main(String[] args) {
-        expect("focused split window without IME control requests it",
-                ImeRequest.showNow(34, true, true, false, true), true);
-        expect("API 30 split window requests without IME control",
-                ImeRequest.showNow(30, true, true, false, true), true);
-        expect("API 36 split window requests without IME control",
-                ImeRequest.showNow(36, true, true, false, true), true);
-        expect("tap retries a pending split-window request",
-                ImeRequest.retryOnTap(true, false, true, true), true);
+    /** A window and its input method: a show is taken only for the view it serves. */
+    private static final class Window implements ImeRequest.Port {
+        boolean focused, served;
+        int asked, shown;
 
-        for (int api : new int[] {29, 30, 34}) {
-            for (boolean focused : new boolean[] {false, true}) {
-                for (boolean controllable : new boolean[] {false, true}) {
-                    for (boolean owed : new boolean[] {false, true}) {
-                        expect("full screen api=" + api + " focused=" + focused + " controllable=" + controllable + " owed=" + owed,
-                                ImeRequest.showNow(api, focused, false, controllable, owed),
-                                owed && focused && (api < 30 || controllable));
-                    }
-                }
-            }
+        @Override public boolean windowFocused() { return focused; }
+
+        @Override public boolean show() {
+            asked++;
+            if (served) shown++;
+            return served;
         }
-        expect("split window waits without focus", ImeRequest.showNow(34, false, true, false, true), false);
-        expect("split window does not request without an owed show", ImeRequest.showNow(34, true, true, false, false), false);
-        expect("tap without pending show still retries", ImeRequest.retryOnTap(true, false, false, false), true);
-        expect("full screen keeps waiting for a pending show", ImeRequest.retryOnTap(true, false, true, false), false);
-        expect("no tap does not retry", ImeRequest.retryOnTap(false, false, true, true), false);
-        expect("visible keyboard does not retry", ImeRequest.retryOnTap(true, true, true, true), false);
+    }
+
+    public static void main(String[] args) {
+        // A focused window whose view is served: shown at once, whoever controls the keyboard's insets, and once.
+        {
+            ImeRequest r = new ImeRequest();
+            Window w = new Window();
+            w.focused = w.served = true;
+            expect("nothing owed asks nothing", r.ask(w), false);
+            r.want();
+            expect("asked for in a focused window, taken", r.ask(w), true);
+            expect("taken, no longer owed", r.owed(), false);
+            r.ask(w);
+            expect("asked once", w.asked == 1, true);
+        }
+        // Asked for before the window has the focus, then before the view is served: kept until it is taken.
+        {
+            ImeRequest r = new ImeRequest();
+            Window w = new Window();
+            r.want();
+            expect("no focus: not asked", r.ask(w) || w.asked != 0, false);
+            w.focused = true;
+            expect("the view not served: refused", r.ask(w), false);
+            expect("refused, still owed", r.owed(), true);
+            w.served = true;
+            expect("served, taken", r.ask(w), true);
+            expect("shown once", w.shown == 1, true);
+        }
+        // Let go of while it waits: not asked for afterwards.
+        {
+            ImeRequest r = new ImeRequest();
+            Window w = new Window();
+            r.want();
+            r.drop();
+            w.focused = w.served = true;
+            expect("let go of, not asked", r.ask(w) || w.asked != 0, false);
+        }
+        expect("a tap with the keyboard away asks again", ImeRequest.retryOnTap(true, false), true);
+        expect("a tap with it up does not", ImeRequest.retryOnTap(true, true), false);
+        expect("no tap, no asking", ImeRequest.retryOnTap(false, false), false);
         if (failures != 0) throw new AssertionError(failures + " IME request test(s) failed");
         System.out.println("IME request tests passed");
     }
