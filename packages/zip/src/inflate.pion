@@ -1,7 +1,6 @@
 import "flate"
 
-// Thin re-export adapter over official `AFK-surf/pion-packages` `flate`
-// (currently pinned via tag `png-v0.1.0` for `zlib_decompress_sized`; to be switched once `flate-v0.1.2` is tagged).
+// Thin re-export adapter over official `AFK-surf/pion-packages` `flate` (`flate-v0.1.2`).
 
 ///|
 /// The bytes `data` deflated (raw: no zlib or gzip head) from `start`, made whole; `size`: how many they are said to

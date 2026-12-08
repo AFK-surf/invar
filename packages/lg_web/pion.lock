@@ -9,6 +9,13 @@ rev = "33b590922eac405a1e8b61f50734ba027316342d"
 subdir = "packages/base64"
 
 [[package]]
+name = "crypto"
+git = "https://github.com/AFK-surf/pion-packages.git"
+ref = "tag:crypto-v0.7.1"
+rev = "84a5f7296d753d4e832a24ac250117d70444787c"
+subdir = "packages/crypto"
+
+[[package]]
 name = "diff"
 git = "https://github.com/AFK-surf/pion-packages.git"
 ref = "tag:diff-v0.2.0"
@@ -21,6 +28,13 @@ git = "https://github.com/AFK-surf/pion-packages.git"
 ref = "tag:dmath-v0.1.0"
 rev = "1810d97be2f8ab2a61c05554fd83060c594729b6"
 subdir = "packages/dmath"
+
+[[package]]
+name = "flate"
+git = "https://github.com/AFK-surf/pion-packages.git"
+ref = "tag:flate-v0.1.2"
+rev = "74e989c4400eab539460d204c254ed7a8bb86ca0"
+subdir = "packages/flate"
 
 [[package]]
 name = "ordered_collections"

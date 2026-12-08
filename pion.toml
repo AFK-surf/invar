@@ -135,10 +135,10 @@ textdiff = { path = "packages/textdiff" }
 runfs = { path = "packages/runfs" }
 
 # Official AFK-surf/pion-packages dependencies (pinned by exact tag)
-flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "png-v0.1.0", subdir = "packages/flate" }
-crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.7.0", subdir = "packages/crypto" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.2", subdir = "packages/flate" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.7.1", subdir = "packages/crypto" }
 diff = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "diff-v0.2.0", subdir = "packages/diff" }
-updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.1.0", subdir = "packages/updater" }
+updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.1.1", subdir = "packages/updater" }
 png = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "png-v0.1.0", subdir = "packages/png" }
 thumbhash = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "thumbhash-v0.1.0", subdir = "packages/thumbhash" }
 webp = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "webp-v0.2.1", subdir = "packages/webp" }

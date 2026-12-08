@@ -11,8 +11,8 @@ subdir = "packages/base64"
 [[package]]
 name = "crypto"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:crypto-v0.7.0"
-rev = "a69bb315da26be203b2eba80aa4846216d6fcce9"
+ref = "tag:crypto-v0.7.1"
+rev = "84a5f7296d753d4e832a24ac250117d70444787c"
 subdir = "packages/crypto"
 
 [[package]]
@@ -32,8 +32,8 @@ subdir = "packages/dmath"
 [[package]]
 name = "flate"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:png-v0.1.0"
-rev = "58c8c672a1c462129aad381c709dcc1d1a0d1a22"
+ref = "tag:flate-v0.1.2"
+rev = "74e989c4400eab539460d204c254ed7a8bb86ca0"
 subdir = "packages/flate"
 
 [[package]]
@@ -60,8 +60,8 @@ subdir = "packages/thumbhash"
 [[package]]
 name = "updater"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:updater-v0.1.0"
-rev = "8b7421264bc257fd50f6f0f7b9366fa2fac400d9"
+ref = "tag:updater-v0.1.1"
+rev = "0e3bce13d9596525af3f907135eb968cac0f1088"
 subdir = "packages/updater"
 
 [[package]]
