@@ -200,6 +200,13 @@ pub fn Worker::inline[Cmd, Ev](handle : (Cmd, (Ev) -> Unit) -> Unit) -> Worker[C
   }
 }
 
+// Forward a generic `(CauseId, Cmd)` item to `Channel::send` as a single `TParam`:
+// `WorkerCtx[Cmd, Ev]` holds `Channel[(causal::CauseId, Cmd)]`, which is only `Send`
+// when `Cmd : Send`, so `spawn` still statically enforces `Cmd : Send` on background workers.
+fn channel_send_forwarded[T](ch : Channel[T], item : T) -> Bool {
+  ch.send(move item)
+}
+
 /// Send a command to the worker. Returns `false` if the worker has already been closed.
 /// Captures `ui::causal_ring().current_cause()` when causal tracing is enabled (zero overhead when disabled).
 pub fn Worker::send[Cmd, Ev](self : Worker[Cmd, Ev], cmd : Cmd) -> Bool {
@@ -218,7 +225,7 @@ pub fn Worker::send[Cmd, Ev](self : Worker[Cmd, Ev], cmd : Cmd) -> Bool {
     }
     None => {
       let pkg = (cid, cmd)
-      self.cmds.send(move pkg)
+      channel_send_forwarded(self.cmds, pkg)
     }
   }
 }
