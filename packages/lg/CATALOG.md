@@ -6,7 +6,7 @@
 > 3. **悬浮层单层玻璃**：下游业务代码严禁直接调用 `paint::Glass::liquid(...)`，所有悬浮导航、工具栏、弹层与交互控件必须 100% 从本目录选用 `lg::*` 组件，并在单测中调用 `lg::assert_apple_ui(t, label="...")`。
 > 4. **示例写法**：`View::*` 链式方法经 `into` 直接收裸值、`Some(...)`、`Signal` / `Computed` 或 `fn() { ... }` 闭包（`.width(360.0)`、`.words(status)`、`.ink(fn() { lg::surface_in(v).ink })`），不写 `view::Live::Is(...)`；非 `Result` 返回值直接作语句，不写 `let _ =`；焦点内快捷键挂在控件节点 `View::on_focused_key` / `on_focused_key_first` 上，不在全局 `on_key` 里手判焦点。
 
-> 5. **先抄实战样例**：[`packages/lg_pages/src/recipes.pion`](../lg_pages/src/recipes.pion) 是 6 个只用 `lg` 默认参数搭成的真实界面（侧栏浮岛 Drawer、设置页、分享 Popover、表单 Sheet、Menu + Select + Dialog、双栏工作台），由 `recipes_test.pion` 在浅/深色下跑 `assert_apple_ui` 守住。新界面先从最接近的样例改起，不手写 `radius=` / `pad=` / 控件高度。
+> 5. **先抄实战样例**：[`packages/lg_pages/src/recipes.pion`](../lg_pages/src/recipes.pion) 是 7 个只用 `lg` 默认参数搭成的真实界面（侧栏浮岛 Drawer、设置页、分享 Popover、表单 Sheet、Menu + Select + Dialog、双栏工作台、仪表盘双轨卡片 Dashboard Cards），由 `recipes_test.pion` 在浅/深色下跑 `assert_apple_ui` 守住。新界面先从最接近的样例改起，不手写 `radius=` / `pad=` / 控件高度。
 
 ---
 
@@ -73,21 +73,30 @@ root.ground(fn() { lg::surface_in(root).canvas }) // 闭包经 `into` 成为响�
 let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 ```
 
-### 0b. `lg::surface_card_node` / `<lg::SurfaceCard>`
-- **适用场景**：干净实色苹果内容卡片（`surface().card` 或 `secondary=true` 时 `surface().card_secondary` + `0.5pt` `surface().separator` 细边，零玻璃、零厚重外阴影）。
-- **签名**：`pub fn surface_card_node(parent : view::View, body : (view::View) -> Unit, radius~ : Double = r_card, pad~ : Double = 16.0, gap~ : Double = 0.0, secondary~ : Bool = false, label~ : () -> String = fn() { "" }, loc~ : String = "") -> view::View`
+### 0b. `lg::surface_card_node` / `<lg::SurfaceCard>`、`lg::card_row_node` / `<lg::CardRow>` & `lg::card_controls_node` / `<lg::CardControls>`
+- **适用场景**：干净实色苹果内容卡片（`surface().card` 或 `secondary=true` 时 `surface().card_secondary` + `0.5pt` `surface().separator` 细边，零玻璃、零厚重外阴影）。**固定 `28pt` 同心圆角 + 双轨左右边距**：卡片外圆角按固定 `32pt` 控件圆角（`16pt`）+ 固定控件轨道边距（`12pt`）定死为 **`28pt`**（`r_overlay`，不随 `pad=` 动态变形）；裸内容距左右边 **`20pt`**（`12 + 8`）；`32pt` 控件维持 **`12pt`** 控件轨道（`12 + 16 == 28pt`）；`28pt` `Toggle` 在顶栏 / `<lg::CardRow>` 控件轨道内自动补 `2pt` 到 **`14pt`**（`14 + 14 == 28pt`）；卡片首/末直接子节点为 `<lg::CardRow>` / `<lg::CardControls>` / 无框 `<lg::List>` 时自动收敛顶/底边距至严格同心位（`List` 胶囊行 `r=20` 落 `8pt`、`8+20==28pt`，行内左右 `12pt`、`8+12==20pt` 与标题齐平），**无需手写任何 `radius=` / `pad=` / `padding(2)`**（注意 `List` / `CardRow` / `CardControls` 须作为卡片直接子节点，否则不会误借负边距）。
+- **签名**：`surface_card_node(parent, body, radius?, pad?, pad_y?, content_inset?, gap~=0.0, secondary~=false, label~, title?, header?, trailing?, footer?, loc~)`；`card_row_node(parent, leading, trailing?, gap~=12.0, align~=Middle, loc~)`；`card_controls_node(parent, body, row~=false, gap~=8.0, align~=Middle, loc~)`
 ```pion
-<lg::SurfaceCard pad={16.0} gap={12.0} label="Summary">
-  <ui::Text size={15.0} weight={600} color_by=>{lg::surface().ink} text="Overview" />
+<lg::SurfaceCard title="Live Traffic" trailing={fn(tr) { <lg::Segmented in={tr} ... /> }} gap={12.0}>
+  <ui::Text size={20.0} weight={700} color_by=>{lg::surface().ink} text="410 KB/s" />
+  <lg::CardRow label="Auto Sync">
+    <lg::Toggle label="Auto Sync" on_by=>{ sync.get() } on_change={fn(v) { sync.set(v) }} />
+  </lg::CardRow>
+  <lg::CardControls row gap={8.0}>
+    <lg::Button label="Export" on_press=>{ () } />
+    <lg::Button label="Inspect" prominent on_press=>{ () } />
+  </lg::CardControls>
 </lg::SurfaceCard>
 ```
 
 ### 0c. `lg::surface_section_node` / `<lg::SurfaceSection>`
-- **适用场景**：iOS 分组内容区块（可选顶部小标题 + 干净实色卡片 + 可选底部脚注）。
-- **签名**：`pub fn surface_section_node(parent : view::View, body : (view::View) -> Unit, header~ : () -> String = fn() { "" }, footer~ : () -> String = fn() { "" }, radius~ : Double = r_card, pad~ : Double = 0.0, loc~ : String = "") -> view::View`
+- **适用场景**：iOS 分组内容区块（可选顶部小标题 + 默认双轨实色卡片 + 可选底部脚注，外部标题/脚注水平对齐卡片内容轨道 `20pt`；贴边自定义行可显式传 `pad=0.0`）。
+- **签名**：`pub fn surface_section_node(parent : view::View, body : (view::View) -> Unit, header~ : () -> String = fn() { "" }, footer~ : () -> String = fn() { "" }, radius? : Double, pad? : Double, pad_y? : Double, content_inset? : Double, gap~ : Double = 0.0, loc~ : String = "") -> view::View`
 ```pion
-<lg::SurfaceSection header="GENERAL" footer="Changes apply immediately." pad={14.0}>
-  <ui::Text size={14.0} color_by=>{lg::surface().ink} text="Automatic Updates" />
+<lg::SurfaceSection header="PREFERENCES" footer="Changes apply immediately." gap={14.0}>
+  <lg::CardRow label="Automatic Updates">
+    <lg::Toggle label="Automatic Updates" on_by=>{ on.get() } on_change={fn(v) { on.set(v) }} />
+  </lg::CardRow>
 </lg::SurfaceSection>
 ```
 
@@ -176,7 +185,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 - **签名**：`pub fn liquid_card_node(parent : view::View, w : Double, h : Double, label : () -> String, content~ : (view::View) -> Unit = fn(_v) { () }, radius~ : Double = tile_size / 2.0, angle~ : Double = 45.0, floating~ : Bool = false, press? : () -> Unit, light? : InteractiveHighlight, loc~ : String = "") -> view::View`
 
 ### 12. `lg::liquid_list_node` & `lg::LiquidListRow`
-- **适用场景**：设置页与分组列表容器。页面画布上是卡片（`r_card = 20`，`pad = 0`）：行贴边铺满，首行带卡片上两角、末行带下两角、中间行直角，单行分组（如 Sign Out）自然成为 40pt 胶囊；分隔线从文字起点缩进到卡片右边缘。在 Drawer / Sheet / Dialog / Popover / Panel / SurfaceCard / Disclosure 内省略 `flat` 即无外框（杜绝卡片套卡片），行高亮一律胶囊 `row_radius = 20`（多行也是 20），默认无分割线、行距 2pt；显式 `flat=false` 时卡片取 `max(R − pad, 12)` 同心块。仅悬浮弹层独立列表显式传 `glass=true`。
+- **适用场景**：设置页与分组列表容器。页面画布上多行分组列表与 `SurfaceCard` / `SurfaceSection` / `Panel` 统一为固定 **`28pt`** 圆角卡片（`pad = 8`，40pt 行为 **`20pt` 胶囊**，`8 + 20 == 28pt` 四角严格同心，含首末行 hover/active 高亮；行内左右 `12pt`，文字齐平 **`20pt`** 且顶底距 **`18.2pt`** 与 `SurfaceSection` 一致；分隔线从文字起点缩进至行尾 `20pt` 齐平）；单行分组（如 Sign Out）保持 40pt / `20pt` 胶囊（`pad = 0`、左右 `20pt`）。在 Drawer / Sheet / Dialog / Popover / Panel / SurfaceCard / Disclosure 内省略 `flat` 即无外框（杜绝卡片套卡片），行高亮一律胶囊 `row_radius = 20`（在 `pad=0` 的 `28pt` 卡片内自动补 `8pt` 同心内距，`8 + 20 == 28`），默认无分割线、行距 2pt；显式 `flat=false` 时卡片取 `max(R − pad, 12)` 同心块。仅悬浮弹层独立列表显式传 `glass=true`。
 - **行对齐**：行最小高 40pt，`py = (40 - 19.6) / 2 = 10.2`，单行严格上下居中；`Along::Start` 让折行标题与 `subtitle` 多行行的 icon / value / chevron 对齐首行（icon `0.8`、chevron `2.8`、value 按 `ui::line_baseline` 落在标题基线上）。
 - **签名**：`pub fn liquid_list_node(parent : view::View, rows : () -> Array[LiquidListRow], header~ : () -> String = fn() { "" }, footer~ : () -> String = fn() { "" }, dividers? : Bool, flat? : Bool, glass~ : Bool = false, radius? : Double, loc~ : String = "") -> view::View`；JSX：`<lg::List rows={...} header="..." flat? dividers? radius? />`
 

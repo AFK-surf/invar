@@ -204,7 +204,7 @@ pub fn liquid_progress_bar_node(
   label~ : () -> String = fn() { "" },
   show_value~ : Bool = false,
   tint~ : Int64 = clear,
-  height~ : Double = 8.0,
+  height~ : Double = 5.0,
   loc~ : String = "",
 ) -> view::View {
   headless::progress(
@@ -499,24 +499,30 @@ pub fn liquid_panel_node(
   label~ : () -> String = fn() { "Panel" },
   loc~ : String = "",
 ) -> view::View {
-  // (a floating panel is an overlay, 28 round, 12 in (its words `overlay_text_inset` more); a content panel a card,
-  // 20 round, 16 in, as a surface card)
+  // (both floating and content panels use fixed `r_overlay = 28pt` — set from fixed 32pt control radius `16pt` +
+  // `12pt` control track == `28pt`, never dynamically altered by `pad=`)
+  let (px, py, ctrl_pad, extra_x) = match pad {
+    Some(p) => (p, p, p, 0.0)
+    None =>
+    if floating {
+      (ovl_popover_pad, ovl_popover_pad, ovl_popover_pad, 0.0)
+    } else {
+      (card_content_pad_x, card_content_pad_y, card_control_pad, card_content_inset)
+    }
+  }
   let radius = match radius {
     Some(r) => r
-    None => if floating { ovl_panel_floating_radius } else { ovl_panel_radius }
-  }
-  let pad = match pad {
-    Some(p) => p
-    None => if floating { ovl_popover_pad } else { ovl_panel_pad }
+    None => ovl_panel_floating_radius
   }
   parent.box(loc=loc, fn(panel : view::View) -> Unit {
     panel
-    .padding(view::Live::Is((pad, pad, pad, pad)))
+    .padding(view::Live::Is((px, py, px, py)))
     .gap(view::Live::Is(gap))
     .radius(view::Live::Is(radius))
     .lends(surface_context_lent, SurfaceContext::Content)
+    .lends(card_content_inset_lent, (panel.id(), extra_x))
     .says(view::Live::By(fn() { Some(view::said(view::Role::Group, label=label())) }))
-    lend_enclosed(panel, fn() { radius }, pad)
+    lend_enclosed(panel, fn() { radius }, ctrl_pad)
     if floating {
       lg_apply_glass_surface(panel, fn() { lg_panel_glass(is_dark_in(panel)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(panel)) })
     } else {
@@ -674,24 +680,71 @@ pub fn liquid_list_node(
     Some(v) => v
     None => !is_flat
   }
-  // A grouped card: a card (20) on a page; nested in a surface, concentric with the corner it leaves it, at least a
-  // block's (`max(R - pad, 12)`, never rounder than a card).
+  // A grouped card on a page shares the exact same fixed 28pt card corner as `SurfaceCard` / `SurfaceSection` /
+  // `Panel` (`16 + 12 == 28`), with `8pt` card padding and `20pt` capsule rows (`8 + 20 == 28` exact concentric on
+  // all 4 corners even when first/last rows are hovered/active, `8 + 12 == 20pt` horizontal text alignment, and
+  // `8 + 10.2 == 18.2pt` top/bottom vertical alignment matching `SurfaceSection` / `SurfaceCard`). A single-row 40pt
+  // group (e.g. `Sign Out`) stays a 40pt/20r capsule (`pad 0`, `row_px 20`). Nested `flat=false` lists in a surface
+  // stay concentric with the corner it leaves (`max(R - pad, 12) <= 20`), with edge-to-edge rows.
+  let row_cap = ovl_list_row_min_h / 2.0
   let card_r = fn() -> Double {
     match enclosed {
       Some(ir) => dmin(ovl_list_radius, dmax(ir(), r_block))
-      None => ovl_list_radius
+      None => if rows().length() <= 1 { row_cap } else { r_overlay }
     }
   }
-  // Rows. Borderless in a surface: the highlight a capsule, half a one-line row (kept as a subtitle grows it). In a
-  // card: edge to edge (pad 0), the first row taking the card's top corners, the last its foot's, those between square,
-  // so a one-row group is a capsule. `radius` overrides both.
+  let base_bleed = if bare { card_content_inset_in(parent) } else { 0.0 }
+  // When a borderless list is a direct child of a dual-track card (R=28pt, 20pt content track, 12pt control track),
+  // keep its 40pt capsule rows (`row_radius = 20pt`, R1) and place them at exact concentric inset `max(8, R - 20)`
+  // (`8pt` in an R=28 card: `8 + 20 == 28` exact concentric!), keeping `row_px = 12pt` (`8 + 12 == 20pt` flush with
+  // card title). Inside a uniform-pad card whose inner corner exceeds `row_cap` (e.g. `SurfaceCard(pad=0.0)` with
+  // fixed `R=28pt`), add `ir - row_cap` (`8pt`) inner padding on the list box so every capsule row still sits at
+  // exact concentric `8pt` inset (`8 + 20 == 28`) and text stays at `8 + 12 == 20pt`.
+  let (card_bleed, base_row_px, list_outer_inset) = if base_bleed > 0.0 {
+    match card_edge_meta_in(parent) {
+      Some(m) => {
+        let desired_outer = dmax(8.0, m.radius - row_cap)
+        let bleed = dmax(0.0, dmin(m.px - 8.0, m.px - desired_outer))
+        let actual_outer = m.px - bleed
+        let px = dmax(8.0, dmin(ovl_list_row_px, bleed))
+        (bleed, px, actual_outer)
+      }
+      None => {
+        let px = dmax(8.0, dmin(ovl_list_row_px, base_bleed))
+        (base_bleed, px, 0.0)
+      }
+    }
+  } else {
+    (0.0, ovl_list_row_px, 0.0)
+  }
+  let list_card_pad = fn() -> Double {
+    if bare {
+      if base_bleed == 0.0 {
+        match enclosed {
+          Some(ir) => dmax(0.0, ir() - row_cap)
+          None => 0.0
+        }
+      } else {
+        0.0
+      }
+    } else {
+      dmax(ovl_list_pad, card_r() - row_cap)
+    }
+  }
+  let row_px_by = fn() -> Double {
+    if !bare && enclosed is None {
+      dmax(ovl_list_row_px, card_content_pad_x - list_card_pad())
+    } else {
+      base_row_px
+    }
+  }
+  let use_capsule_rows = fn() -> Bool { bare || card_r() > row_cap + 0.5 }
   let row_corners = fn(idx : Int) -> Option[(Double, Double, Double, Double)] {
     match radius {
       Some(r) => Some((r, r, r, r))
       None =>
-      if bare {
-        let r = ovl_list_row_min_h / 2.0
-        Some((r, r, r, r))
+      if use_capsule_rows() {
+        Some((row_cap, row_cap, row_cap, row_cap))
       } else {
         let cr = card_r()
         let n = rows().length()
@@ -701,10 +754,24 @@ pub fn liquid_list_node(
       }
     }
   }
-  let meta_px = if bare { ovl_list_row_px } else { ovl_list_meta_px }
-  parent.box(loc=loc, fn(wrap : view::View) -> Unit {
+  let meta_px_by = fn() -> Double {
+    if bare {
+      list_card_pad() + base_row_px
+    } else if enclosed is None {
+      card_content_pad_x
+    } else {
+      ovl_list_meta_px
+    }
+  }
+  let list_wrap = parent.box(loc=loc, fn(wrap : view::View) -> Unit {
+    if card_bleed > 0.0 {
+      wrap.margin(view::Live::Is((-card_bleed, 0.0, -card_bleed, 0.0))) |> ignore
+    }
     wrap.show(fn() { header() != "" }, fn(h : view::View) -> Unit {
-      h.padding(view::Live::Is((meta_px, 0.0, meta_px, ovl_list_meta_py)))
+      h.padding(view::Live::By(fn() {
+        let mp = meta_px_by()
+        (mp, 0.0, mp, ovl_list_meta_py)
+      }))
       let _ = h.box(fn(w : view::View) -> Unit {
         let _ = w
         .words(view::Live::By(header), look=words_at(ovl_type_meta, weight=ovl_weight_semibold))
@@ -712,11 +779,13 @@ pub fn liquid_list_node(
       })
     })
     wrap.box(fn(card : view::View) -> Unit {
+      card.padding(view::Live::By(fn() {
+        let p = list_card_pad()
+        (p, p, p, p)
+      }))
+      |> ignore
       if !bare {
-        card
-        .padding(view::Live::Is((ovl_list_pad, ovl_list_pad, ovl_list_pad, ovl_list_pad)))
-        .radius(view::Live::By(card_r))
-        |> ignore
+        card.radius(view::Live::By(card_r)) |> ignore
       }
       card
       .lends(surface_context_lent, SurfaceContext::Content)
@@ -739,11 +808,12 @@ pub fn liquid_list_node(
       card.each(fn() { ovl_list_items(rows()) }, fn(it : LiquidListItem) -> String { it.key }, fn(slot : view::View, item_sig : signals::Signal[LiquidListItem]) -> Unit {
         if show_dividers {
           slot.show(fn() { item_sig.get().idx > 0 }, at_once=true, fn(sep : view::View) -> Unit {
-            // (from where the row's words start to the card's edge, rows touching either side of it in a card)
+            // (from where the row's words start to the row's trailing edge in capsule lists, or to the card edge in edge-to-edge <=20pt cards)
             sep.padding(view::Live::By(fn() {
-              let lead = if item_sig.get().has_icon { ovl_list_row_px + ovl_toast_icon_size + ovl_list_row_gap } else { ovl_list_row_px }
-              if bare {
-                (lead, ovl_list_sep_py, ovl_list_row_px, ovl_list_sep_py)
+              let rpx = row_px_by()
+              let lead = if item_sig.get().has_icon { rpx + ovl_toast_icon_size + ovl_list_row_gap } else { rpx }
+              if use_capsule_rows() {
+                (lead, ovl_list_sep_py, rpx, ovl_list_sep_py)
               } else {
                 (lead, 0.0, 0.0, 0.0)
               }
@@ -774,7 +844,10 @@ pub fn liquid_list_node(
               .row(view::Live::Is(true))
               .lines_up(view::Live::Is(Some(view::Along::Start)))
               .min_height(view::Live::Is(Some(ovl_list_row_min_h)))
-              .padding(view::Live::Is((ovl_list_row_px, ovl_list_row_py, ovl_list_row_px, ovl_list_row_py)))
+              .padding(view::Live::By(fn() {
+                let rpx = row_px_by()
+                (rpx, ovl_list_row_py, rpx, ovl_list_row_py)
+              }))
               .gap(view::Live::Is(ovl_list_row_gap))
               .corners(view::Live::By(fn() { row_corners(item_sig.get().idx) }))
               .alpha(view::Live::By(fn() { if btn.disabled() { ovl_disabled_alpha } else { 1.0 } }))
@@ -795,7 +868,10 @@ pub fn liquid_list_node(
             .row(view::Live::Is(true))
             .lines_up(view::Live::Is(Some(view::Along::Start)))
             .min_height(view::Live::Is(Some(ovl_list_row_min_h)))
-            .padding(view::Live::Is((ovl_list_row_px, ovl_list_row_py, ovl_list_row_px, ovl_list_row_py)))
+            .padding(view::Live::By(fn() {
+              let rpx = row_px_by()
+              (rpx, ovl_list_row_py, rpx, ovl_list_row_py)
+            }))
             .gap(view::Live::Is(ovl_list_row_gap))
             .corners(view::Live::By(fn() { row_corners(item_sig.get().idx) }))
             .ground(view::Live::By(fn() { if item_sig.get().row.active { ovl_row_selected(is_dark_in(r)) } else { clear } }))
@@ -806,12 +882,23 @@ pub fn liquid_list_node(
       })
     })
     wrap.show(fn() { footer() != "" }, fn(f : view::View) -> Unit {
-      f.padding(view::Live::Is((ovl_list_meta_px, ovl_list_meta_py, ovl_list_meta_px, 0.0)))
+      f.padding(view::Live::By(fn() {
+        let mp = meta_px_by()
+        (mp, ovl_list_meta_py, mp, 0.0)
+      }))
       let _ = f.box(fn(w : view::View) -> Unit {
         let _ = w.words(view::Live::By(footer), look=words_at(ovl_type_meta, wrap=true)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(w)) }))
       })
     })
   })
+  if list_outer_inset > 0.0 {
+    let has_hdr = signals::untracked(header) != ""
+    let has_ftr = signals::untracked(footer) != ""
+    if !has_hdr || !has_ftr {
+      note_card_edge_track(parent, list_wrap, list_outer_inset, top=!has_hdr, bottom=!has_ftr)
+    }
+  }
+  list_wrap
 }
 
 pub fn liquid_disclosure_node(

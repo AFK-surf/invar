@@ -849,28 +849,113 @@ pub fn Disclosure(
   )
 }
 
-/// 26. Zero-glass Apple Content Layer card (`surface().card` + `0.5pt` `surface().separator`).
+/// 26. Zero-glass Apple Content Layer card (`surface().card` + `0.5pt` `surface().separator`) with dual-track
+/// horizontal margins by default (`20pt` content track, `12pt` control track for `trailing`/`footer`/`CardRow`/`CardControls`).
 pub fn SurfaceCard(
   parent : view::View,
   radius? : Double,
-  pad~ : Double = 16.0,
+  pad? : Double,
+  pad_y? : Double,
+  content_inset? : Double,
   gap~ : Double = 0.0,
   secondary~ : Bool = false,
   into label~ : view::Live[String] = .Is(""),
   label_by? : () -> String,
+  into title? : view::Live[String],
+  title_by? : () -> String,
+  header? : (view::View) -> Unit,
+  trailing? : (view::View) -> Unit,
+  footer? : (view::View) -> Unit,
   children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
   loc~ : String = "",
 ) -> view::View {
+  let title_opt : Option[() -> String] = match title_by {
+    Some(f) => Some(f)
+    None =>
+    match title {
+      Some(lv) => Some(lv.to_getter())
+      None => None
+    }
+  }
   surface_card_node(
     parent,
     children,
     radius?=radius,
-    pad=pad,
+    pad?=pad,
+    pad_y?=pad_y,
+    content_inset?=content_inset,
     gap=gap,
     secondary=secondary,
     label=live_getter(label, label_by),
+    title?=title_opt,
+    header?=header,
+    trailing?=trailing,
+    footer?=footer,
     loc=loc,
   )
+}
+
+/// 26b. Dual-track row inside a card: leading content stays on the card's wider `20pt` content track while the
+/// trailing control (`trailing` or `children`) aligns to the card's `12pt` control track.
+pub fn CardRow(
+  parent : view::View,
+  into label~ : view::Live[String] = .Is(""),
+  label_by? : () -> String,
+  into subtitle~ : view::Live[String] = .Is(""),
+  subtitle_by? : () -> String,
+  leading? : (view::View) -> Unit,
+  trailing? : (view::View) -> Unit,
+  gap~ : Double = 12.0,
+  align~ : view::Along = view::Along::Middle,
+  children? : (view::View) -> Unit,
+  loc~ : String = "",
+) -> view::View {
+  let lbl = live_getter(label, label_by)
+  let sub = live_getter(subtitle, subtitle_by)
+  let draw_leading = match leading {
+    Some(f) => f
+    None =>
+    fn(lead : view::View) -> Unit {
+      lead.gap(view::Live::Is(2.0)) |> ignore
+      let _ = lead.box(fn(w : view::View) -> Unit {
+        let _ = w
+        .words(view::Live::By(lbl), look=words_at(14.0, wrap=true))
+        .ink(view::Live::By(fn() { surface_in(w).ink }))
+      })
+      lead.show(fn() { sub() != "" }, fn(s : view::View) -> Unit {
+        let _ = s.box(fn(w : view::View) -> Unit {
+          let _ = w
+          .words(view::Live::By(sub), look=words_at(12.0, wrap=true))
+          .ink(view::Live::By(fn() { surface_in(w).ink_secondary }))
+        })
+      })
+    }
+  }
+  let draw_trailing = match trailing {
+    Some(f) => Some(f)
+    None => children
+  }
+  card_row_node(
+    parent,
+    draw_leading,
+    trailing?=draw_trailing,
+    gap=gap,
+    align=align,
+    loc=loc,
+  )
+}
+
+/// 26c. Control-track container inside a card: aligns full-width controls (button bars, chips, inputs, sliders)
+/// to the card's `12pt` outer control track while sibling bare content stays on the `20pt` content track.
+pub fn CardControls(
+  parent : view::View,
+  row~ : Bool = false,
+  gap~ : Double = 8.0,
+  align~ : view::Along = view::Along::Middle,
+  children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
+  loc~ : String = "",
+) -> view::View {
+  card_controls_node(parent, children, row=row, gap=gap, align=align, loc=loc)
 }
 
 /// 27. Zero-glass iOS grouped Content Layer section with optional header and footer.
@@ -881,7 +966,10 @@ pub fn SurfaceSection(
   into footer~ : view::Live[String] = .Is(""),
   footer_by? : () -> String,
   radius? : Double,
-  pad~ : Double = 0.0,
+  pad? : Double,
+  pad_y? : Double,
+  content_inset? : Double,
+  gap~ : Double = 0.0,
   children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
   loc~ : String = "",
 ) -> view::View {
@@ -891,7 +979,10 @@ pub fn SurfaceSection(
     header=live_getter(header, header_by),
     footer=live_getter(footer, footer_by),
     radius?=radius,
-    pad=pad,
+    pad?=pad,
+    pad_y?=pad_y,
+    content_inset?=content_inset,
+    gap=gap,
     loc=loc,
   )
 }

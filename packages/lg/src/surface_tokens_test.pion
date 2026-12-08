@@ -24,6 +24,7 @@ test "lg_surface_palette_and_concentric_ladder" {
 
   debug_assert((concentric(r_overlay, 8.0) - r_card).abs() < 0.001, "concentric overlay -> card")
   debug_assert((concentric(r_card, 8.0) - r_block).abs() < 0.001, "concentric card -> block")
+  debug_assert((button_h / 2.0 + card_control_pad - r_overlay).abs() < 0.001, "fixed card corner 16 + 12 == 28")
   debug_assert((concentric(8.0, 12.0) - 0.0).abs() < 0.001, "concentric clamps at 0")
 }
 
@@ -531,5 +532,471 @@ test "lg_surface_code_block_trims_trailing_newline_and_expands_tabs_preserving_c
     assert_apple_ui(t, label="code_block_trim_tabs_dark_\{dark}")
     t.dispose()
   }
+  set_dark(None)
+}
+
+test "lg_surface_card_dual_track_content_inset_and_control_track" {
+  let modes : Array[Bool] = [false, true]
+  for dark in modes {
+    set_dark(Some(dark))
+    let on = signals::signal(true)
+    let tab = signals::signal(0)
+    let card_ref : Array[view::View] = []
+    let hdr_title_ref : Array[view::View] = []
+    let hdr_ctrl_ref : Array[view::View] = []
+    let body_text_ref : Array[view::View] = []
+    let row_label_ref : Array[view::View] = []
+    let row_ctrl_ref : Array[view::View] = []
+    let ctrl_bar_ref : Array[view::View] = []
+    let footer_btn_ref : Array[view::View] = []
+    let flat_card_ref : Array[view::View] = []
+    let flat_ctrl_ref : Array[view::View] = []
+    let big_card_ref : Array[view::View] = []
+    let big_text_ref : Array[view::View] = []
+    let big_btn_ref : Array[view::View] = []
+    let list_card_ref : Array[view::View] = []
+    let panel_ref : Array[view::View] = []
+    let panel_text_ref : Array[view::View] = []
+    let panel_ctrl_ref : Array[view::View] = []
+
+    let t = ui::Tester::tree(
+      fn(root : view::View) -> Unit {
+        root.ground(fn() { surface_in(root).canvas }).padding((16.0, 16.0, 16.0, 16.0)).gap(12.0)
+
+        // 1. Default SurfaceCard (r=28): 20pt content track, 12pt control track (12 + 16 == 28 exact concentric)
+        card_ref.push(
+          <SurfaceCard
+            in={root}
+            gap={12.0}
+            label="Metrics"
+            header={fn(h : view::View) -> Unit {
+              hdr_title_ref.push(h.box(fn(w : view::View) -> Unit {
+                w.words("Live Traffic", look=words_at(15.0, weight=600)).ink(fn() { surface_in(w).ink }) |> ignore
+              }))
+            }}
+            trailing={fn(tr : view::View) -> Unit {
+              hdr_ctrl_ref.push(
+                <Segmented in={tr} labels={["60s", "24h"]} selected_by=>{ tab.get() } on_select={fn(i : Int) { tab.set(i) }} width={116.0} />,
+              )
+            }}
+            footer={fn(ft : view::View) -> Unit {
+              let r = ft.box(fn(fr : view::View) -> Unit {
+                fr.row(true).gap(8.0).lines_up(Some(view::Along::Middle))
+                fr.box(fn(sp : view::View) -> Unit { sp.grow(1.0) |> ignore }) |> ignore
+                footer_btn_ref.push(<Button in={fr} label="Apply" prominent on_press=>{ () } />)
+              })
+              ignore(r)
+            }}
+            children={fn(c : view::View) -> Unit {
+              body_text_ref.push(c.box(fn(w : view::View) -> Unit {
+                w.words("410 KB/s throughput", look=words_at(14.0)).ink(fn() { surface_in(w).ink }) |> ignore
+              }))
+              card_row_node(
+                c,
+                fn(l : view::View) -> Unit {
+                  row_label_ref.push(l.box(fn(w : view::View) -> Unit {
+                    w.words("Auto Sync", look=words_at(14.0)).ink(fn() { surface_in(w).ink }) |> ignore
+                  }))
+                },
+                trailing=fn(tr : view::View) -> Unit {
+                  row_ctrl_ref.push(<Toggle in={tr} label="Auto Sync" on_by=>{ on.get() } on_change={fn(v : Bool) { on.set(v) }} />)
+                },
+              )
+              |> ignore
+              ctrl_bar_ref.push(
+                <CardControls in={c} row gap={8.0}>
+                  <Button label="Reset" on_press=>{ () } />
+                  <Button label="Export" on_press=>{ () } />
+                </CardControls>,
+              )
+            }}
+          />,
+        )
+
+        // 2. Large-radius card (r=28): controls at 12pt (12+16==28 exact concentric), content at 20pt
+        big_card_ref.push(
+          <SurfaceCard
+            in={root}
+            radius={r_overlay}
+            gap={10.0}
+            label="OverlayRadiusCard"
+            children={fn(c : view::View) -> Unit {
+              big_text_ref.push(c.box(fn(w : view::View) -> Unit {
+                w.words("Concentric corner card", look=words_at(14.0)).ink(fn() { surface_in(w).ink }) |> ignore
+              }))
+              <CardControls
+                in={c}
+                row
+                gap={8.0}
+                children={fn(bar : view::View) -> Unit {
+                  big_btn_ref.push(<Button in={bar} label="Confirm" prominent on_press=>{ () } />)
+                }}
+              />
+            }}
+          />,
+        )
+
+        // 3. Explicit pad=0.0 resets card_content_inset_in to 0.0 (zero negative-margin overflow)
+        flat_card_ref.push(
+          <SurfaceCard
+            in={root}
+            pad={0.0}
+            label="ZeroPadCard"
+            children={fn(c : view::View) -> Unit {
+              debug_assert(card_content_inset_in(c) == 0.0, "explicit pad=0.0 must reset card_content_inset_in to 0.0")
+              flat_ctrl_ref.push(
+                <CardControls in={c} row gap={8.0}>
+                  <Button label="EdgeBtn" on_press=>{ () } />
+                </CardControls>,
+              )
+            }}
+          />,
+        )
+
+        // 4. Borderless List inside default SurfaceCard bleeds hover capsule to 12pt control track
+        list_card_ref.push(
+          <SurfaceCard in={root} title="Pinned" gap={8.0}>
+            <List rows={fn() { [LiquidListRow::new(title="Primary Node", value="39 ms", on_press=fn() { () })] }} />
+          </SurfaceCard>,
+        )
+
+        // 5. Content Panel (floating=false) shares the same 20pt content / 12pt control track
+        panel_ref.push(
+          <Panel
+            in={root}
+            gap={8.0}
+            label="ContentPanel"
+            children={fn(p : view::View) -> Unit {
+              panel_text_ref.push(p.box(fn(w : view::View) -> Unit {
+                w.words("Panel copy", look=words_at(14.0)).ink(fn() { surface_in(w).ink }) |> ignore
+              }))
+              panel_ctrl_ref.push(
+                <CardControls in={p} row gap={8.0}>
+                  <Button label="PanelBtn" on_press=>{ () } />
+                </CardControls>,
+              )
+            }}
+          />,
+        )
+      },
+      w=520.0,
+      h=960.0,
+      scale=2.0,
+      theme=ui_theme,
+      dark=dark,
+    )
+    t.run_shown(springs_out)
+
+    let (cx, cy, cw, ch) = card_ref[0].rect()
+    let (htx, _, _, _) = hdr_title_ref[0].rect()
+    let (hcx, hcy, hcw, _) = hdr_ctrl_ref[0].rect()
+    let (btx, _, btw, _) = body_text_ref[0].rect()
+    let (rlx, _, _, _) = row_label_ref[0].rect()
+    let (rcx, _, rcw, _) = row_ctrl_ref[0].rect()
+    let (cbx, _, cbw, _) = ctrl_bar_ref[0].rect()
+    let (fbx, _, fbw, _) = footer_btn_ref[0].rect()
+    // `Button` wraps its 32pt visual capsule in a 36pt hit wrapper (-2pt vertical margin), so check the visual capsule's bottom edge
+    let (_, fpby, _, fpbh) = footer_btn_ref[0].kids()[0].rect()
+
+    // Content track = 20pt left & right
+    debug_assert((htx - (cx + 20.0)).abs() < 0.51, "header title left must sit at 20pt, got \{htx - cx}")
+    debug_assert((btx - (cx + 20.0)).abs() < 0.51, "body text left must sit at 20pt, got \{btx - cx}")
+    debug_assert(((cx + cw) - (btx + btw) - 20.0).abs() < 0.51, "body text right must sit at 20pt, got \{(cx + cw) - (btx + btw)}")
+    debug_assert((rlx - (cx + 20.0)).abs() < 0.51, "CardRow label left must sit at 20pt, got \{rlx - cx}")
+
+    // Control track = 12pt right/left/top/bottom
+    debug_assert(((cx + cw) - (hcx + hcw) - 12.0).abs() < 0.51, "header trailing control right must sit at 12pt, got \{(cx + cw) - (hcx + hcw)}")
+    debug_assert((hcy - (cy + 12.0)).abs() < 0.51, "header trailing control top must sit at 12pt, got \{hcy - cy}")
+    debug_assert(((cx + cw) - (rcx + rcw) - 14.0).abs() < 0.51, "CardRow trailing 28pt Toggle right must auto-offset to 14pt (14+14==28 concentric), got \{(cx + cw) - (rcx + rcw)}")
+    debug_assert((cbx - (cx + 12.0)).abs() < 0.51, "CardControls left must sit at 12pt, got \{cbx - cx}")
+    debug_assert(((cx + cw) - (cbx + cbw) - 12.0).abs() < 0.51, "CardControls right must sit at 12pt, got \{(cx + cw) - (cbx + cbw)}")
+    debug_assert(((cx + cw) - (fbx + fbw) - 12.0).abs() < 0.51, "footer button right must sit at 12pt, got \{(cx + cw) - (fbx + fbw)}")
+    debug_assert(((cy + ch) - (fpby + fpbh) - 12.0).abs() < 0.51, "footer button visual capsule bottom must sit at 12pt, got \{(cy + ch) - (fpby + fpbh)}")
+
+    // Overlay-radius card (r=28): content at 20pt, button at 12pt (12 + 16 == 28 concentric)
+    let (bcx, _, _, _) = big_card_ref[0].rect()
+    let (btx2, _, _, _) = big_text_ref[0].rect()
+    let (bbx2, _, _, _) = big_btn_ref[0].rect()
+    debug_assert((btx2 - (bcx + 20.0)).abs() < 0.51, "r=28 card content left must sit at 20pt, got \{btx2 - bcx}")
+    debug_assert((bbx2 - (bcx + 12.0)).abs() < 0.51, "r=28 card control left must sit at 12pt, got \{bbx2 - bcx}")
+
+    // Zero-pad card: no negative-margin bleed outside card
+    let (fcx, _, _, _) = flat_card_ref[0].rect()
+    let (fctrl_x, _, _, _) = flat_ctrl_ref[0].rect()
+    debug_assert((fctrl_x - fcx).abs() < 0.51, "pad=0.0 card must not negative-bleed CardControls, got \{fctrl_x - fcx}")
+
+    // Default SurfaceCard radius = 28pt (exact concentric: 12pt control track + 16pt 32pt-capsule == 28pt)
+    match t.drawn_by_name("Metrics", role=view::Role::Group) {
+      Some(card_d) => debug_assert((card_d.radius - r_overlay).abs() < 0.01, "default SurfaceCard must use r=28 for exact 12+16 concentricity, got \{card_d.radius}")
+      None => debug_assert(false, "expected Metrics SurfaceCard")
+    }
+    // Zero-pad card keeps the same fixed r=28 card corner (never dynamically altered by `pad=`)
+    match t.drawn_by_name("ZeroPadCard", role=view::Role::Group) {
+      Some(flat_d) => debug_assert((flat_d.radius - r_overlay).abs() < 0.01, "pad=0.0 SurfaceCard must keep fixed r=28, got \{flat_d.radius}")
+      None => debug_assert(false, "expected ZeroPadCard")
+    }
+
+    // Borderless List inside default SurfaceCard (r=28): 40pt capsule row (r=20) sits at exact concentric
+    // 8pt inset on left, right, and bottom (`8 + 20 == 28`), and its 12pt inner padding aligns row text flush to 20pt (`8 + 12 == 20`)
+    let (lcx, lcy, lcw, lch) = list_card_ref[0].rect()
+    match t.drawn_by_name("Primary Node", role=view::Role::Button) {
+      Some(row) => {
+        debug_assert((row.x - (lcx + 8.0)).abs() < 0.51, "borderless List row left must sit at 8pt (8+20==28 concentric), got \{row.x - lcx}")
+        debug_assert(((lcx + lcw) - (row.x + row.w) - 8.0).abs() < 0.51, "borderless List row right must sit at 8pt (8+20==28 concentric), got \{(lcx + lcw) - (row.x + row.w)}")
+        debug_assert(((lcy + lch) - (row.y + row.h) - 8.0).abs() < 0.51, "trailing borderless List row bottom must sit at 8pt (8+20==28 concentric), got \{(lcy + lch) - (row.y + row.h)}")
+        let row_r = match row.corners {
+          Some((a, _, _, _)) => a
+          None => row.radius
+        }
+        debug_assert((row_r - row_radius).abs() < 0.01, "borderless List row must keep 20pt capsule radius, got \{row_r}")
+      }
+      None => debug_assert(false, "expected Primary Node list row")
+    }
+    match t.rect_of("Primary Node") {
+      Some((tx, _, _, _)) =>
+      debug_assert((tx - (lcx + 20.0)).abs() < 0.51, "borderless List row text must align to 20pt content track, got \{tx - lcx}")
+      None => debug_assert(false, "expected Primary Node title text")
+    }
+
+    // Content Panel matches SurfaceCard dual-track and r=28 exact concentricity
+    match t.drawn_by_name("ContentPanel", role=view::Role::Group) {
+      Some(pd) => debug_assert((pd.radius - r_overlay).abs() < 0.01, "default content Panel must use r=28, got \{pd.radius}")
+      None => debug_assert(false, "expected ContentPanel")
+    }
+    let (px0, _, _, _) = panel_ref[0].rect()
+    let (ptx, _, _, _) = panel_text_ref[0].rect()
+    let (pcx, _, _, _) = panel_ctrl_ref[0].rect()
+    debug_assert((ptx - (px0 + 20.0)).abs() < 0.51, "content Panel text left must sit at 20pt, got \{ptx - px0}")
+    debug_assert((pcx - (px0 + 12.0)).abs() < 0.51, "content Panel CardControls left must sit at 12pt, got \{pcx - px0}")
+
+    debug_assert(count_liquid_glass(t) == 0, "cards must emit 0 Glass::liquid")
+    debug_assert(t.corner_faults().length() == 0, "dual-track cards must have 0 corner_faults")
+    assert_apple_ui(t, label="surface_card_dual_track_dark_\{dark}")
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+test "lg_surface_card_nested_containers_do_not_inherit_negative_bleed" {
+  set_dark(Some(false))
+  let disc_open = signals::signal(true)
+  let left_col_ref : Array[view::View] = []
+  let right_col_ref : Array[view::View] = []
+  let disc_ref : Array[view::View] = []
+  let nested_box_ref : Array[view::View] = []
+  let nested_ctrl_ref : Array[view::View] = []
+  let sec_explicit_ref : Array[view::View] = []
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.ground(fn() { surface_in(root).canvas }).padding((16.0, 16.0, 16.0, 16.0)).gap(12.0)
+
+      // 1. Two-column Row inside a default SurfaceCard: borderless List in left column must stay within its column
+      <SurfaceCard
+        in={root}
+        gap={12.0}
+        label="SplitCard"
+        children={fn(c : view::View) -> Unit {
+          let row = c.box(fn(r : view::View) -> Unit {
+            r.row(true).gap(4.0).lines_up(Some(view::Along::Start))
+            left_col_ref.push(r.box(fn(lc : view::View) -> Unit {
+              lc.grow(1.0).shrink(1.0).basis(Some(0.0)).min_width(Some(0.0))
+              debug_assert(card_content_inset_in(lc) == 0.0, "nested column inside card must see card_content_inset_in == 0")
+              <List in={lc} rows={fn() { [LiquidListRow::new(title="LeftItem", on_press=fn() { () })] }} />
+            }))
+            right_col_ref.push(r.box(fn(rc : view::View) -> Unit {
+              rc.grow(1.0).shrink(1.0).basis(Some(0.0)).min_width(Some(0.0))
+              rc.box(fn(w : view::View) -> Unit {
+                w.words("RightCol", look=words_at(14.0)).ink(fn() { surface_in(w).ink }) |> ignore
+              }) |> ignore
+            }))
+          })
+          ignore(row)
+
+          // 2. Disclosure inside a default SurfaceCard: borderless List inside Disclosure must not bleed
+          disc_ref.push(
+            <Disclosure in={c} title="More" open_by=>{ disc_open.get() } on_toggle={fn(v : Bool) { disc_open.set(v) }}>
+              <List rows={fn() { [LiquidListRow::new(title="DiscItem", on_press=fn() { () })] }} />
+            </Disclosure>,
+          )
+
+          // 3. CardControls inside a nested padded box must not negative-margin out of that box
+          nested_box_ref.push(c.box(fn(nb : view::View) -> Unit {
+            nb.padding((16.0, 0.0, 16.0, 0.0))
+            nested_ctrl_ref.push(
+              <CardControls in={nb} row gap={8.0}>
+                <Button label="NestedBtn" on_press=>{ () } />
+              </CardControls>,
+            )
+          }))
+        }}
+      />
+
+      // 4. Explicit SurfaceSection(pad=12.0) keeps original 16pt external header inset
+      sec_explicit_ref.push(
+        <SurfaceSection in={root} header="LEGACY_PAD" pad={12.0}>
+          <ui::Text text="Row" size={14.0} />
+        </SurfaceSection>,
+      )
+
+      // 5. Custom radius=24.0 card holding a borderless List keeps R1 20pt capsule rows
+      <SurfaceCard in={root} radius={24.0} title="CustomR24">
+        <List rows={fn() { [LiquidListRow::new(title="CapRow", on_press=fn() { () })] }} />
+      </SurfaceCard>
+
+      // 6. Trailing borderless List with its own header still tightens card bottom pad to 8pt (8+20==28)
+      <SurfaceCard in={root} title="HeaderedListCard" gap={8.0}>
+        <List header="ITEMS" rows={fn() { [LiquidListRow::new(title="HdrRow", on_press=fn() { () })] }} />
+      </SurfaceCard>
+
+      // 7. SurfaceCard(pad=0.0) + active List rows auto-inset to 8pt with 20pt capsules (`8 + 20 == 28` exact concentric)
+      <SurfaceCard in={root} pad={0.0} label="ZeroPadListCard">
+        <List rows={fn() {
+          [
+            LiquidListRow::new(title="EdgeRow1", active=true, on_press=fn() { () }),
+            LiquidListRow::new(title="EdgeRow2", active=true, on_press=fn() { () }),
+          ]
+        }} />
+      </SurfaceCard>
+
+      // 8. SurfaceCard(pad=0.0, title=...) + active List rows passes assert_apple_ui & corner_faults
+      <SurfaceCard in={root} pad={0.0} title="ZeroPadTitled">
+        <List rows={fn() {
+          [
+            LiquidListRow::new(title="TitleRow1", active=true, on_press=fn() { () }),
+            LiquidListRow::new(title="TitleRow2", active=true, on_press=fn() { () }),
+          ]
+        }} />
+      </SurfaceCard>
+
+      // 9. SurfaceSection(pad=0.0) + active List rows passes assert_apple_ui & corner_faults
+      <SurfaceSection in={root} header="ZERO_PAD_SEC" pad={0.0}>
+        <List rows={fn() {
+          [
+            LiquidListRow::new(title="SecRow1", active=true, on_press=fn() { () }),
+            LiquidListRow::new(title="SecRow2", active=true, on_press=fn() { () }),
+          ]
+        }} />
+      </SurfaceSection>
+
+      // 10. SurfaceCard(pad=0.0) + single-row active List passes assert_apple_ui & corner_faults
+      <SurfaceCard in={root} pad={0.0} label="ZeroPadOneRow">
+        <List rows={fn() { [LiquidListRow::new(title="OnlyZeroRow", active=true, on_press=fn() { () })] }} />
+      </SurfaceCard>
+
+      // 11. Default SurfaceCard holding a CodeBlock (r=12) or plain r=12 block as sole/first/last child passes corner_faults
+      <SurfaceCard in={root} label="CodeBlockCard">
+        <CodeBlock lang="pion" code="let x = 1" />
+      </SurfaceCard>
+      <SurfaceCard in={root} label="PlainBlockCard" gap={12.0}>
+        <ui::Box height={44.0} radius={r_block} bg_by=>{ surface_in(root).card_secondary } />
+        <ui::Box height={44.0} radius={r_block} bg_by=>{ surface_in(root).card_secondary } />
+      </SurfaceCard>
+    },
+    w=560.0,
+    h=1700.0,
+    scale=2.0,
+    theme=ui_theme,
+    dark=false,
+  )
+  t.run_shown(springs_out)
+
+  // Left column list row stays strictly inside left_col and never overlaps right_col
+  let (lx, _, lw, _) = left_col_ref[0].rect()
+  let (rx, _, _, _) = right_col_ref[0].rect()
+  match t.drawn_by_name("LeftItem", role=view::Role::Button) {
+    Some(row) => {
+      debug_assert((row.x - lx).abs() < 0.51, "nested column List row must not bleed left: row.x=\{row.x}, col.x=\{lx}")
+      debug_assert(((row.x + row.w) - (lx + lw)).abs() < 0.51, "nested column List row must not bleed right: row.right=\{row.x + row.w}, col.right=\{lx + lw}")
+      debug_assert(row.x + row.w <= rx - 3.5, "nested column List row must not intrude into sibling column")
+    }
+    None => debug_assert(false, "expected LeftItem list row")
+  }
+
+  // Disclosure inner list row keeps Disclosure's own 16pt inset (4pt pad + 12pt body px), never bleeding to 8pt
+  let (dx, _, dw, _) = disc_ref[0].rect()
+  match t.drawn_by_name("DiscItem", role=view::Role::Button) {
+    Some(row) => {
+      debug_assert((row.x - (dx + 16.0)).abs() < 0.51, "Disclosure List row must stay at 16pt inside Disclosure, got \{row.x - dx}")
+      debug_assert(((dx + dw) - (row.x + row.w) - 16.0).abs() < 0.51, "Disclosure List row right must stay at 16pt, got \{(dx + dw) - (row.x + row.w)}")
+    }
+    None => debug_assert(false, "expected DiscItem list row")
+  }
+
+  // Nested padded box CardControls stays at box.x + 16pt (no -8pt bleed)
+  let (nbx, _, _, _) = nested_box_ref[0].rect()
+  let (ncx, _, _, _) = nested_ctrl_ref[0].rect()
+  debug_assert((ncx - (nbx + 16.0)).abs() < 0.51, "CardControls in nested padded box must not bleed, got \{ncx - nbx}")
+
+  // Explicit SurfaceSection(pad=12.0) keeps 16pt external header inset
+  let (sx, _, _, _) = sec_explicit_ref[0].rect()
+  match t.rect_of("LEGACY_PAD") {
+    Some((hx, _, _, _)) =>
+    debug_assert((hx - (sx + 16.0)).abs() < 0.51, "explicit SurfaceSection(pad=12) header must stay at 16pt, got \{hx - sx}")
+    None => debug_assert(false, "expected LEGACY_PAD header")
+  }
+
+  match t.drawn_by_name("CapRow", role=view::Role::Button) {
+    Some(row) => {
+      let row_r = match row.corners {
+        Some((a, _, _, _)) => a
+        None => row.radius
+      }
+      debug_assert((row_r - row_radius).abs() < 0.01, "borderless List in custom radius=24 card must stay a 20pt capsule (R1), got \{row_r}")
+    }
+    None => debug_assert(false, "expected CapRow list row")
+  }
+  match (t.drawn_by_name("HeaderedListCard", role=view::Role::Group), t.drawn_by_name("HdrRow", role=view::Role::Button)) {
+    (Some(hc), Some(hr)) =>
+    debug_assert(((hc.y + hc.h) - (hr.y + hr.h) - 8.0).abs() < 0.51, "headered trailing List row bottom must sit at 8pt, got \{(hc.y + hc.h) - (hr.y + hr.h)}")
+    _ => debug_assert(false, "expected HeaderedListCard and HdrRow")
+  }
+
+  match (t.drawn_by_name("ZeroPadListCard", role=view::Role::Group), t.drawn_by_name("EdgeRow1", role=view::Role::Button), t.drawn_by_name("EdgeRow2", role=view::Role::Button)) {
+    (Some(zc), Some(r1), Some(r2)) => {
+      debug_assert(r1.corners == Some((row_radius, row_radius, row_radius, row_radius)), "pad=0 card first row must be a 20pt capsule")
+      debug_assert(r2.corners == Some((row_radius, row_radius, row_radius, row_radius)), "pad=0 card last row must be a 20pt capsule")
+      debug_assert((r1.x - (zc.x + 8.0)).abs() < 0.51 && (r1.y - (zc.y + 8.0)).abs() < 0.51, "pad=0 card first row must auto-inset 8pt (8+20==28)")
+      debug_assert(((zc.y + zc.h) - (r2.y + r2.h) - 8.0).abs() < 0.51, "pad=0 card last row must auto-inset 8pt (8+20==28)")
+    }
+    _ => debug_assert(false, "expected ZeroPadListCard, EdgeRow1 and EdgeRow2")
+  }
+
+  assert_apple_ui(t, label="surface_card_nested_containers")
+  t.dispose()
+
+  // 11. Standalone page List transitioning 1 -> 3 -> 1 rows with active first/last rows passes assert_apple_ui at every step
+  let n = signals::signal(1)
+  let t2 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.ground(fn() { surface_in(root).canvas }).padding((16.0, 16.0, 16.0, 16.0))
+      liquid_list_node(
+        root,
+        fn() {
+          let k = n.get()
+          let out : Array[LiquidListRow] = []
+          for i = 0; i < k; i = i + 1 {
+            out.push(LiquidListRow::new(title="DynRow\{i}", active=i == 0 || i == k - 1, on_press=fn() { () }))
+          }
+          out
+        },
+      )
+      |> ignore
+    },
+    w=480.0,
+    h=400.0,
+    scale=2.0,
+    theme=ui_theme,
+    dark=false,
+  )
+  t2.run_shown(springs_out)
+  assert_apple_ui(t2, label="page_list_grow_1")
+  n.set(3)
+  t2.run_shown(springs_out)
+  assert_apple_ui(t2, label="page_list_grow_3")
+  n.set(1)
+  t2.run_shown(springs_out)
+  assert_apple_ui(t2, label="page_list_grow_1b")
+  t2.dispose()
   set_dark(None)
 }

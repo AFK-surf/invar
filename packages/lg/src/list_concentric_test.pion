@@ -185,41 +185,47 @@ test "lg_list_rows_centre_one_line_and_hang_multi_line_from_the_first" {
   t.dispose()
 }
 
-test "lg_page_list_is_a_card_with_edge_to_edge_rows" {
+test "lg_page_list_is_a_card_with_concentric_capsule_rows" {
   let t = lg_case(
     fn(page : view::View) -> Unit {
       liquid_list_node(
         page,
         fn() {
           [
-            LiquidListRow::new(title="General", chevron=true, on_press=fn() { () }),
+            LiquidListRow::new(title="General", chevron=true, active=true, on_press=fn() { () }),
             LiquidListRow::new(title="Privacy", chevron=true, on_press=fn() { () }),
-            LiquidListRow::new(title="About", chevron=true, on_press=fn() { () }),
+            LiquidListRow::new(title="About", chevron=true, active=true, on_press=fn() { () }),
           ]
         },
         header=fn() { "SETTINGS" },
       )
       |> ignore
-      liquid_list_node(page, fn() { [LiquidListRow::new(title="Sign Out", on_press=fn() { () }, destructive=true)] }) |> ignore
+      liquid_list_node(page, fn() { [LiquidListRow::new(title="Sign Out", active=true, on_press=fn() { () }, destructive=true)] }) |> ignore
     },
     w=420.0,
     h=420.0,
   )
   t.run_shown(springs_out)
   let g = group_drawn(t, "SETTINGS")
-  debug_assert((g.radius - r_card).abs() < 0.01, "a grouped card on the page is a card, 20, got \{g.radius}")
+  debug_assert((g.radius - r_overlay).abs() < 0.01, "a multi-row grouped card on the page shares the 28pt card corner, got \{g.radius}")
   debug_assert((g.ground & 0xFFL) != 0L, "a grouped card on the page keeps its ground")
-  // rows edge to edge (pad 0): the first takes the card's top corners, the last its foot's, the middle is square
+  // pad 8 + 20pt capsule rows (`8 + 20 == 28` exact concentric on all 4 corners even when active/hovered)
   let first = row_drawn(t, "General")
   let mid = row_drawn(t, "Privacy")
   let last = row_drawn(t, "About")
-  debug_assert((first.x - g.x).abs() < 0.51 && (first.w - g.w).abs() < 0.51, "rows run edge to edge")
-  debug_assert(corners_of(first) == (r_card, r_card, 0.0, 0.0), "first row takes the card's top corners")
-  debug_assert(corners_of(mid) == (0.0, 0.0, 0.0, 0.0), "a middle row is square")
-  debug_assert(corners_of(last) == (0.0, 0.0, r_card, r_card), "last row takes the card's foot corners")
+  debug_assert((first.x - (g.x + 8.0)).abs() < 0.51 && ((g.x + g.w) - (first.x + first.w) - 8.0).abs() < 0.51, "multi-row capsule rows sit 8pt in horizontally")
+  debug_assert((first.y - (g.y + 8.0)).abs() < 0.51, "first row sits 8pt from card top (8 + 20 == 28 exact concentric)")
+  debug_assert(((g.y + g.h) - (last.y + last.h) - 8.0).abs() < 0.51, "last row sits 8pt from card bottom (8 + 20 == 28 exact concentric)")
+  debug_assert(corners_of(first) == (row_radius, row_radius, row_radius, row_radius), "first row is a 20pt capsule")
+  debug_assert(corners_of(mid) == (row_radius, row_radius, row_radius, row_radius), "middle row is a 20pt capsule")
+  debug_assert(corners_of(last) == (row_radius, row_radius, row_radius, row_radius), "last row is a 20pt capsule")
+  match t.rect_of("General") {
+    Some((tx, _, _, _)) => debug_assert((tx - (g.x + 20.0)).abs() < 0.51, "row text sits 20pt from card left (8 + 12 == 20), got \{tx - g.x}")
+    None => debug_assert(false, "expected General title")
+  }
   // a one-row group is a 40pt capsule, as Settings' Sign Out
   let so = row_drawn(t, "Sign Out")
-  debug_assert((so.h - ovl_list_row_min_h).abs() < 0.51 && corners_of(so) == (r_card, r_card, r_card, r_card), "Sign Out is a 40pt capsule")
+  debug_assert((so.h - ovl_list_row_min_h).abs() < 0.51 && corners_of(so) == (row_radius, row_radius, row_radius, row_radius), "Sign Out is a 40pt capsule")
   debug_assert(t.corner_faults().length() == 0, "page list corner faults\{said_all(t.corner_faults())}")
   assert_apple_ui(t, label="page list")
   t.dispose()

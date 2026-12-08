@@ -29,6 +29,7 @@ pub fn liquid_toggle_node(
   let hit_h = dmax(height, 36.0)
   let hit_x = (hit_w - width) / 2.0
   let hit_y = (hit_h - height) / 2.0
+  let trail_extra = card_trailing_extra_in(parent, height)
   let was_on = signals::untracked(on)
   let dd = match drag {
     Some(d) => d
@@ -62,8 +63,8 @@ pub fn liquid_toggle_node(
     .lies_along(view::Live::Is(view::Lies::Middle))
     .shrink(view::Live::Is(0.0))
     .alpha(view::Live::By(fn() { if sw.disabled() { 0.5 } else { 1.0 } }))
-    if hit_x > 0.0 || hit_y > 0.0 {
-      let _ = v.margin(view::Live::Is((-hit_x, -hit_y, -hit_x, -hit_y)))
+    if hit_x > 0.0 || hit_y > 0.0 || trail_extra > 0.0 {
+      let _ = v.margin(view::Live::Is((-hit_x, -hit_y, trail_extra - hit_x, -hit_y)))
     }
     v.reacts(at_start=false, on, fn(now : Bool) -> Unit {
       let target = if now { 1.0 } else { 0.0 }

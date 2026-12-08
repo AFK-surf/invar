@@ -51,6 +51,68 @@ test "lg_pages_recipe_split_workspace_is_clean" {
   recipe_gate("split workspace", fn(root) { recipe_split_workspace(root) }, w=1000.0, h=700.0)
 }
 
+fn assert_cards_strict_concentric(t : ui::Tester, label : String) -> Int {
+  let all = t.drawn()
+  let mut checked = 0
+  for c in all {
+    let cr = c.radius
+    if cr >= 27.5 && c.w > 200.0 && c.h > 80.0 && (c.ground & 0xFFL) != 0L {
+      for d in all {
+        let r = match d.corners {
+          Some((a, _, _, _)) => a
+          None => d.radius
+        }
+        if r <= 0.0 || d.id == c.id { continue }
+        if d.x < c.x - 0.1 || d.y < c.y - 0.1 || d.x + d.w > c.x + c.w + 0.1 || d.y + d.h > c.y + c.h + 0.1 { continue }
+        if d.w > c.w - 1.0 && d.h > c.h - 1.0 { continue }
+        // Skip tiny marks/dots (< 12pt) and inner sub-parts (e.g. switch thumb / segmented active pill)
+        if d.h < 12.0 || d.w < 12.0 { continue }
+        let l = d.x - c.x
+        let rr = c.x + c.w - (d.x + d.w)
+        let tp = d.y - c.y
+        let bt = c.y + c.h - (d.y + d.h)
+        let hx = if l < rr { l } else { rr }
+        let vy = if tp < bt { tp } else { bt }
+        if hx < cr - 0.5 && vy < cr - 0.5 {
+          let ok = (hx + r - cr).abs() < 0.6 && (vy + r - cr).abs() < 0.6
+          debug_assert(ok, "\{label}: corner item r=\{r} (\{d.w}x\{d.h}) at h_in=\{hx} v_in=\{vy} inside card R=\{cr} is not exact concentric")
+          checked += 1
+        }
+      }
+    }
+  }
+  checked
+}
+
+test "lg_pages_recipe_dashboard_cards_is_clean" {
+  recipe_gate("dashboard cards", fn(root) { recipe_dashboard_cards(root) }, w=960.0, h=640.0)
+  // Strict concentricity gate: every corner control (Toggle r=14 @ 14, Segmented/Button r=16 @ 12,
+  // and bottom List row r=20 @ 8 when selected) must satisfy h_in + r == R && v_in + r == R.
+  for dark in [false, true] {
+    let t = recipe_case(fn(root) { recipe_dashboard_cards(root) }, dark~, w=960.0, h=640.0)
+    let n1 = assert_cards_strict_concentric(t, "dashboard initial dark=\{dark}")
+    debug_assert(n1 >= 6, "expected at least 6 corner controls (including Pinned Groups bottom row) verified concentric on dashboard, got \{n1}")
+    // Also activate the last row in Pinned Groups (`compute`) to verify bottom-left/bottom-right list row concentricity (8 + 20 == 28)
+    t.tap_by_name("compute")
+    t.run_shown(600.0)
+    match t.drawn_by_name("compute", role=view::Role::Button) {
+      Some(d) => debug_assert((d.ground & 0xFFL) != 0L, "expected compute row to become highlighted after tap")
+      None => debug_assert(false, "expected compute list row")
+    }
+    let n2 = assert_cards_strict_concentric(t, "dashboard bottom-row-active dark=\{dark}")
+    debug_assert(n2 >= 6, "expected all corner controls verified concentric when compute row is active, got \{n2}")
+    t.dispose()
+  }
+  // Settings PREFERENCES card: top Toggle (14 + 14 == 28) and bottom Select (12 + 16 == 28)
+  for dark in [false, true] {
+    let ts = recipe_case(fn(root) { recipe_settings_page(root) }, dark~, w=420.0, h=860.0)
+    let ns = assert_cards_strict_concentric(ts, "settings preferences dark=\{dark}")
+    debug_assert(ns >= 2, "expected top Toggle and bottom Select verified concentric in PREFERENCES, got \{ns}")
+    ts.dispose()
+  }
+  lg::set_dark(None)
+}
+
 test "lg_pages_recipe_rows_follow_the_pick" {
   lg::set_dark(Some(false))
   let t = ui::Tester::tree(fn(root) { recipe_split_workspace(root) }, w=1000.0, h=700.0, theme=lg::ui_theme, platform=0, dark=false)

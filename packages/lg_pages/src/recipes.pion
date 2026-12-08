@@ -1,8 +1,10 @@
 // Reference recipes: real screens built only from `lg` defaults. Copy these instead of inventing geometry.
 //
 // Every recipe uses the components' own defaults: no `radius=`, no `pad=`, no literal control heights. The defaults
-// carry the grammar (packages/lg/DESIGN.md Law 3): controls are 32pt capsules, overlays are 28 round with a 12pt
-// inset (bare words `overlay_text_inset` more), cards are 20, blocks are 12, separators are 0.5pt hairlines, and a list inside a surface is borderless.
+// carry the grammar (packages/lg/DESIGN.md Law 3): controls are 32pt capsules, overlays and default dual-track cards
+// are 28 round with a 12pt control inset (`12 + 16 == 28` exact concentric, bare content `8pt` further in at 20pt;
+// borderless 40pt list rows in cards at `8pt` inset `8 + 20 == 28` with `12pt` text pad == 20pt), compact cards and
+// grouped lists are 20, blocks are 12, separators are 0.5pt hairlines, and a list inside a surface is borderless.
 //
 //   1. recipe_sidebar_drawer   floating sidebar drawer: search, tool buttons, borderless lists, footer action
 //   2. recipe_settings_page    settings page: page shell, grouped lists, a one-row destructive group, controls
@@ -10,6 +12,7 @@
 //   4. recipe_form_sheet       compact form sheet: title, text field, borderless options, footer buttons
 //   5. recipe_menu_dialog      compact menu, a select, and a confirm dialog
 //   6. recipe_split_workspace  two-column workspace: solid sidebar, page shell with code block and composer
+//   7. recipe_dashboard_cards  dashboard cards: dual-track SurfaceCard (20pt content / 12pt controls)
 
 import "lg"
 import "signals"
@@ -118,28 +121,19 @@ pub fn recipe_settings_page(root : view::View) -> Unit {
           ]
         }}
       />
-      <lg::SurfaceSection header="PREFERENCES" footer="Changes apply on every device.">
-        <ui::Col pad={16.0} gap={14.0}>
-          <ui::Row gap={12.0} align={.Middle}>
-            <ui::Text text="Sync" size={14.0} />
-            <ui::Spacer />
-            <lg::Toggle label="Sync" on_by=>{ sync.get() } on_change={fn(v : Bool) { sync.set(v) }} />
-          </ui::Row>
-          <ui::Row gap={12.0} align={.Middle}>
-            <ui::Text text="Text size" size={14.0} />
-            <ui::Spacer />
-            <lg::Stepper label="Text size" value_by=>{ font.get() } on_change={fn(v : Int) { font.set(v) }} min={10} max={24} />
-          </ui::Row>
-          <ui::Row
-            gap={12.0}
-            align={.Middle}
-            children={fn(r : view::View) -> Unit {
-              <ui::Text in={r} text="Appearance" size={14.0} />
-              <ui::Spacer in={r} />
-              lg::liquid_select_node(r, root, fn() { themes }, fn() { theme.get() }, fn(i : Int) { theme.set(i) }, label=fn() { "Appearance" }) |> ignore
-            }}
-          />
-        </ui::Col>
+      <lg::SurfaceSection header="PREFERENCES" footer="Changes apply on every device." gap={14.0}>
+        <lg::CardRow label="Sync">
+          <lg::Toggle label="Sync" on_by=>{ sync.get() } on_change={fn(v : Bool) { sync.set(v) }} />
+        </lg::CardRow>
+        <lg::CardRow label="Text size">
+          <lg::Stepper label="Text size" value_by=>{ font.get() } on_change={fn(v : Int) { font.set(v) }} min={10} max={24} />
+        </lg::CardRow>
+        <lg::CardRow
+          label="Appearance"
+          trailing={fn(r : view::View) -> Unit {
+            lg::liquid_select_node(r, root, fn() { themes }, fn() { theme.get() }, fn(i : Int) { theme.set(i) }, label=fn() { "Appearance" }) |> ignore
+          }}
+        />
       </lg::SurfaceSection>
       <lg::List rows={fn() { [lg::LiquidListRow::new(title="Sign Out", destructive=true, on_press=fn() { () })] }} />
     </ui::Col>
@@ -346,4 +340,140 @@ pub fn recipe_split_workspace(root : view::View) -> Unit {
       </lg::PageShell>
     }}
   />
+}
+
+/// 7. Dashboard cards using `SurfaceCard`'s default dual-track horizontal margins: bare content (status dots, titles,
+/// KPI numbers, charts, progress bars) stays on the wider 20pt content track while interactive controls (`Toggle`,
+/// `Segmented`, `Button`, borderless `List` highlights) stay on the 12pt outer control track.
+pub fn recipe_dashboard_cards(root : view::View) -> Unit {
+  let engine = signals::signal(true)
+  let tun = signals::signal(false)
+  let mode = signals::signal(0)
+  let span = signals::signal(0)
+  let tab = signals::signal(0)
+  let picked = signals::signal("primary")
+  let bar_heights : Array[Double] = [14.0, 12.0, 16.0, 12.0, 44.0, 44.0, 14.0, 24.0, 14.0, 12.0, 42.0, 42.0, 14.0, 12.0, 24.0, 14.0, 42.0, 14.0]
+  root.ground(fn() { lg::surface_in(root).canvas })
+  <ui::Col in={root} fill pad={20.0} gap={16.0}>
+    <ui::Text text="Overview" size={22.0} weight={700} color_by=>{ lg::surface_in(root).ink } />
+    <ui::Row gap={16.0} align={.Start}>
+      <ui::Col fill gap={16.0}>
+        <lg::SurfaceCard
+          gap={14.0}
+          label="Connection Status"
+          header={fn(h : view::View) -> Unit {
+            <ui::Row in={h} gap={8.0} align={.Middle}>
+              <ui::Box width={9.0} height={9.0} radius={4.5} bg_by=>{ lg::surface_in(h).positive } />
+              <ui::Text text="Connected" size={15.0} weight={600} color_by=>{ lg::surface_in(h).ink } />
+              <ui::Text text="Work" size={13.0} color_by=>{ lg::surface_in(h).ink_tertiary } />
+            </ui::Row>
+          }}
+          trailing={fn(tr : view::View) -> Unit {
+            <ui::Text in={tr} text="Engine" size={12.0} color_by=>{ lg::surface_in(tr).ink_secondary } />
+            <lg::Toggle in={tr} label="Engine" on_by=>{ engine.get() } on_change={fn(v : Bool) { engine.set(v) }} />
+          }}
+        >
+          <ui::Row gap={12.0} align={.Middle}>
+            <ui::Col fill gap={2.0}>
+              <ui::Text text="Routed via primary" size={12.0} color_by=>{ lg::surface_in(root).ink_secondary } />
+              <ui::Text text="edge-east-01" size={18.0} weight={700} color_by=>{ lg::surface_in(root).ink } />
+            </ui::Col>
+            <ui::Text text="39 ms" size={16.0} weight={600} color_by=>{ lg::surface_in(root).positive } />
+          </ui::Row>
+          <lg::CardRow label="TUN" subtitle="Route all apps">
+            <lg::Toggle label="TUN" on_by=>{ tun.get() } on_change={fn(v : Bool) { tun.set(v) }} />
+          </lg::CardRow>
+          <lg::CardRow label="Outbound mode">
+            <lg::Segmented
+              labels={["Rule", "Global", "Direct"]}
+              selected_by=>{ mode.get() }
+              on_select={fn(i : Int) { mode.set(i) }}
+              width={198.0}
+            />
+          </lg::CardRow>
+        </lg::SurfaceCard>
+
+        <lg::SurfaceCard title="Pinned Groups" gap={8.0}>
+          <lg::List
+            rows={fn() {
+              let cur = picked.get()
+              [
+                lg::LiquidListRow::new(title="primary", subtitle="edge-east-01", value="39 ms", active=cur == "primary", chevron=true, on_press=fn() { picked.set("primary") }),
+                lg::LiquidListRow::new(title="streaming", subtitle="edge-west-02", value="161 ms", active=cur == "streaming", chevron=true, on_press=fn() { picked.set("streaming") }),
+                lg::LiquidListRow::new(title="compute", subtitle="edge-central-01", value="~149 ms", active=cur == "compute", chevron=true, on_press=fn() { picked.set("compute") }),
+              ]
+            }}
+          />
+        </lg::SurfaceCard>
+      </ui::Col>
+
+      <ui::Col fill gap={16.0}>
+        <lg::SurfaceCard
+          title="Live Traffic"
+          gap={14.0}
+          trailing={fn(tr : view::View) -> Unit {
+            <lg::Segmented
+              in={tr}
+              labels={["60 s", "24 h"]}
+              selected_by=>{ span.get() }
+              on_select={fn(i : Int) { span.set(i) }}
+              width={120.0}
+            />
+          }}
+        >
+          <ui::Row gap={24.0} align={.Start}>
+            <ui::Col gap={2.0}>
+              <ui::Text text="410 KB/s" size={20.0} weight={700} color_by=>{ lg::surface_in(root).ink } />
+              <ui::Text text="41.4 MB down" size={12.0} color_by=>{ lg::surface_in(root).ink_secondary } />
+            </ui::Col>
+            <ui::Col gap={2.0}>
+              <ui::Text text="47.4 KB/s" size={15.0} weight={600} color_by=>{ lg::surface_in(root).ink } />
+              <ui::Text text="5.4 MB up" size={12.0} color_by=>{ lg::surface_in(root).ink_secondary } />
+            </ui::Col>
+          </ui::Row>
+          <ui::Col gap={6.0}>
+            <ui::Row gap={4.0} align={.End}>
+              for h in bar_heights {
+                <ui::Box fill height={h} radius={2.0} bg_by=>{ lg::surface_in(root).accent } />
+              }
+            </ui::Row>
+            <ui::Row align={.Middle}>
+              <ui::Text text="60s ago" size={11.0} color_by=>{ lg::surface_in(root).ink_tertiary } />
+              <ui::Spacer />
+              <ui::Text text="30s" size={11.0} color_by=>{ lg::surface_in(root).ink_tertiary } />
+              <ui::Spacer />
+              <ui::Text text="Now" size={11.0} color_by=>{ lg::surface_in(root).ink_tertiary } />
+            </ui::Row>
+          </ui::Col>
+        </lg::SurfaceCard>
+
+        <lg::SurfaceCard
+          title="Active Flows"
+          gap={12.0}
+          trailing={fn(tr : view::View) -> Unit {
+            <lg::Segmented
+              in={tr}
+              labels={["Host", "Rule", "Exit"]}
+              selected_by=>{ tab.get() }
+              on_select={fn(i : Int) { tab.set(i) }}
+              width={168.0}
+            />
+          }}
+          footer={fn(ft : view::View) -> Unit {
+            <ui::Row in={ft} gap={8.0} align={.Middle}>
+              <ui::Spacer />
+              <lg::Button label="Export" on_press=>{ () } />
+              <lg::Button label="Inspect" prominent on_press=>{ () } />
+            </ui::Row>
+          }}
+        >
+          <ui::Col gap={10.0}>
+            <lg::ProgressBar value={0.78} label="nas.corp.example" show_value />
+            <lg::ProgressBar value={0.54} label="video.stream.example" show_value />
+            <lg::ProgressBar value={0.18} label="cdn.assets.example" show_value />
+          </ui::Col>
+        </lg::SurfaceCard>
+      </ui::Col>
+    </ui::Row>
+  </ui::Col>
 }
