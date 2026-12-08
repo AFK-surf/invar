@@ -160,3 +160,263 @@ test "clipboard_set_then: the window beside that asked closed before it is told,
   debug_assert(t2.at_rest(), "the late answer let go: at rest")
   t2.dispose()
 }
+
+test "clipboard_secret_then: taken arms auto-clear, refused leaves prior secret and timer intact" {
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("x"), look=view::words_plain)
+  })
+  let told : Array[Bool] = []
+  clipboard_secret_then("phrase-one", clear_ms=1000.0, fn(ok : Bool) { told.push(ok) })
+  debug_assert(told.length() == 0, "never told before it returns")
+  debug_assert(t.clipboard() == "phrase-one", "secret placed on clipboard")
+  debug_assert(t.clipboard_secret() == Some(1000.0), "secret clear_ms recorded")
+  debug_assert(t.clipboard_writes() == 1, "counted as confirmed clipboard write")
+  debug_assert(!t.at_rest(), "not at rest while answer waits")
+  t.frame(ms=16.0)
+  debug_assert(told.length() == 1 && told[0], "told true on next frame")
+  debug_assert(t.at_rest(), "at rest after answer (auto-clear is later=true)")
+  // Refused second write must not overwrite clipboard, must report false, and must not cancel first auto-clear timer.
+  t.clipboard_refuses(true)
+  clipboard_secret_then("phrase-two", clear_ms=5000.0, fn(ok : Bool) { told.push(ok) })
+  t.frame(ms=16.0)
+  debug_assert(told.length() == 2 && !told[1], "refused write reports false")
+  debug_assert(t.clipboard() == "phrase-one", "refused write leaves previous secret intact")
+  debug_assert(t.clipboard_secret() == Some(1000.0), "refused write keeps previous secret metadata")
+  // Advancing past 1000 ms clears phrase-one via its still-active auto-clear timer.
+  t.frame(ms=1100.0)
+  debug_assert(t.clipboard() == "" && t.clipboard_secret() is Option::None, "first secret auto-clears after 1000 ms")
+  // Clear_ms=0.0 succeeds without scheduling auto-clear and supersedes prior timer.
+  t.clipboard_refuses(false)
+  clipboard_secret_then("keep-forever", clear_ms=0.0, fn(ok : Bool) { told.push(ok) })
+  t.frame(ms=16.0)
+  debug_assert(told.length() == 3 && told[2], "zero clear_ms reports true")
+  debug_assert(t.clipboard() == "keep-forever" && t.clipboard_secret() == Some(0.0), "zero clear_ms recorded")
+  t.frame(ms=5000.0)
+  debug_assert(t.clipboard() == "keep-forever", "zero clear_ms stays on clipboard")
+  t.dispose()
+}
+
+test "clipboard_secret_then: closed secondary window drops callback but still auto-clears written secret" {
+  let (t, w1) = clip_two_windows()
+  let held : Array[(Bool) -> Unit] = []
+  let cleared : Array[Bool] = []
+  let h = hostapi::host()
+  h.clipboard_set_secret_then = Some(fn(_s : String, _ms : Double, done : (Bool) -> Unit) { held.push(done) })
+  h.clipboard_secret_off = fn() { cleared.push(true) }
+  let told : Array[Bool] = []
+  t.in_window(w1, fn() {
+    clipboard_secret_then("ephemeral", clear_ms=500.0, fn(ok : Bool) { told.push(ok) })
+  })
+  debug_assert(held.length() == 1, "host holds async secret write")
+  t.close_window_beside(w1)
+  t.frame(ms=16.0)
+  (held[0])(true)
+  t.frame(ms=16.0)
+  debug_assert(told.length() == 0, "closed window callback not invoked")
+  debug_assert(t.at_rest(), "ticket released on closed window")
+  t.frame(ms=600.0)
+  debug_assert(cleared.length() == 1, "secret still auto-cleared even after asking window closed")
+  t.dispose()
+}
+
+test "clipboard_secret_then: out-of-order settlement, in-flight guard, legacy refusal, set_view_app, and 30-day clear_ms" {
+  // 1. Out-of-order settlement: A(0ms), B(100ms), settle B then A -> B still clears at 100ms.
+  let t1 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("a"), look=view::words_plain)
+  })
+  let held1 : Array[(Bool) -> Unit] = []
+  let cleared1 : Array[Bool] = []
+  let h1 = hostapi::host()
+  h1.clipboard_set_secret_then = Some(fn(_s : String, _ms : Double, done : (Bool) -> Unit) { held1.push(done) })
+  h1.clipboard_secret_off = fn() { cleared1.push(true) }
+  clipboard_secret_then("A", clear_ms=0.0, fn(_) { () })
+  clipboard_secret_then("B", clear_ms=100.0, fn(_) { () })
+  (held1[1])(true)
+  (held1[0])(true)
+  t1.frame(ms=16.0)
+  t1.frame(ms=200.0)
+  debug_assert(cleared1.length() == 1, "stale A(0ms) settling after B(100ms) must not cancel B's auto-clear")
+  t1.dispose()
+
+  // 2. Expiring A(100ms) while B is in-flight: must not clear B early if B succeeds, must clear A if B fails.
+  let t2 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("b"), look=view::words_plain)
+  })
+  let held2 : Array[(Bool) -> Unit] = []
+  let cleared2 : Array[Bool] = []
+  let h2 = hostapi::host()
+  h2.clipboard_set_secret_then = Some(fn(_s : String, _ms : Double, done : (Bool) -> Unit) { held2.push(done) })
+  h2.clipboard_secret_off = fn() { cleared2.push(true) }
+  clipboard_secret_then("A", clear_ms=100.0, fn(_) { () })
+  (held2[0])(true)
+  t2.frame(ms=50.0)
+  clipboard_secret_then("B", clear_ms=500.0, fn(_) { () })
+  t2.frame(ms=100.0)
+  debug_assert(cleared2.length() == 0, "A's timer must not wipe in-flight B before B settles")
+  (held2[1])(false)
+  debug_assert(cleared2.length() == 1, "when B is refused after A's timer expired, A is cleared immediately")
+  t2.dispose()
+
+  // 3. Refused legacy clipboard_secret(B, 0) must not cancel confirmed A(100ms).
+  let t3 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("c"), look=view::words_plain)
+  })
+  clipboard_secret_then("A", clear_ms=100.0, fn(_) { () })
+  t3.frame(ms=16.0)
+  t3.clipboard_refuses(true)
+  clipboard_secret("B", clear_ms=0.0)
+  t3.frame(ms=200.0)
+  debug_assert(t3.clipboard() == "", "refused legacy clipboard_secret must not cancel prior A(100ms) clear")
+  t3.dispose()
+
+  // 4. set_view_app on same host: stale callback dropped, outside ticket released, auto-clear still fires.
+  let t4 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("v1"), look=view::words_plain)
+  })
+  let held4 : Array[(Bool) -> Unit] = []
+  let cleared4 : Array[Bool] = []
+  let told4 : Array[Bool] = []
+  let h4 = hostapi::host()
+  h4.clipboard_set_secret_then = Some(fn(_s : String, _ms : Double, done : (Bool) -> Unit) { held4.push(done) })
+  h4.clipboard_secret_off = fn() { cleared4.push(true) }
+  clipboard_secret_then("A", clear_ms=100.0, fn(ok : Bool) { told4.push(ok) })
+  // Also test a synchronously answered write whose before_frame hook is queued when set_view_app clears hooks.
+  clipboard_set_then("queued", fn(ok : Bool) { told4.push(ok) })
+  set_view_app(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("v2"), look=view::words_plain)
+  })
+  (held4[0])(true)
+  t4.frame(ms=16.0)
+  debug_assert(told4.length() == 0, "callbacks from replaced root view are not invoked")
+  debug_assert(t4.at_rest(), "outside ticket from cleared before_frame hook must be released by set_view_app")
+  t4.frame(ms=200.0)
+  debug_assert(cleared4.length() == 1, "secret written before set_view_app still auto-clears on same host")
+  t4.dispose()
+
+  // 5. 30-day clear_ms (> 2^31 - 1 ms) must not overflow 32-bit Int and clear early at day 25.
+  let t5 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("d"), look=view::words_plain)
+  })
+  clipboard_secret_then("long-lived", clear_ms=2_592_000_000.0, fn(_) { () })
+  t5.frame(ms=16.0)
+  t5.frame(ms=2_160_000_000.0)
+  debug_assert(t5.clipboard() == "long-lived", "30-day secret must still be present at day 25")
+  t5.frame(ms=432_001_000.0)
+  debug_assert(t5.clipboard() == "", "30-day secret must clear after day 30")
+  t5.dispose()
+
+  // 6. Earlier unsettled write A must NOT block newer confirmed B(100ms) from auto-clearing at 100ms,
+  //    and stale A settling after B already cleared must not re-arm or hijack state.
+  let t6 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("e"), look=view::words_plain)
+  })
+  let held6 : Array[(Bool) -> Unit] = []
+  let cleared6 : Array[Bool] = []
+  let h6 = hostapi::host()
+  h6.clipboard_set_secret_then = Some(fn(_s : String, _ms : Double, done : (Bool) -> Unit) { held6.push(done) })
+  h6.clipboard_secret_off = fn() { cleared6.push(true) }
+  clipboard_secret_then("A-stalled", clear_ms=500.0, fn(_) { () })
+  clipboard_secret_then("B-fast", clear_ms=100.0, fn(_) { () })
+  (held6[1])(true)
+  t6.frame(ms=16.0)
+  t6.frame(ms=150.0)
+  debug_assert(cleared6.length() == 1, "stalled earlier A must not block newer B(100ms) from clearing")
+  (held6[0])(true)
+  t6.frame(ms=600.0)
+  debug_assert(cleared6.length() == 1, "stale A settling after B already cleared must not arm a second clear")
+  t6.dispose()
+
+  // 7. Root view replaced (set_view_app) BEFORE host callback arrives: new view is immediately at_rest.
+  let t7 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("v1"), look=view::words_plain)
+  })
+  let held7 : Array[(Bool) -> Unit] = []
+  let h7 = hostapi::host()
+  h7.clipboard_set_secret_then = Some(fn(_s : String, _ms : Double, done : (Bool) -> Unit) { held7.push(done) })
+  clipboard_secret_then("unsettled", clear_ms=100.0, fn(_) { () })
+  t7.frame(ms=16.0)
+  debug_assert(!t7.at_rest(), "off rest while write is pending")
+  set_view_app(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("v2"), look=view::words_plain)
+  })
+  t7.frame(ms=16.0)
+  debug_assert(t7.at_rest(), "new view must be at_rest immediately after set_view_app even before stale host callback")
+  (held7[0])(true)
+  t7.frame(ms=16.0)
+  debug_assert(t7.at_rest(), "stale host callback after set_view_app must not break rest state")
+  t7.dispose()
+
+  // 8. Switching host via hostapi::set_host(hostB) after writing on hostA must send expiry off to hostA, never hostB.
+  let t8 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("h"), look=view::words_plain)
+  })
+  let cleared_a : Array[Bool] = []
+  let cleared_b : Array[Bool] = []
+  let host_a = hostapi::host()
+  host_a.clipboard_set_secret_then = Some(fn(_s : String, _ms : Double, done : (Bool) -> Unit) { done(true) })
+  host_a.clipboard_secret_off = fn() { cleared_a.push(true) }
+  clipboard_secret_then("on-host-a", clear_ms=100.0, fn(_) { () })
+  let host_b = hostapi::Host::noop()
+  host_b.clipboard_secret_off = fn() { cleared_b.push(true) }
+  hostapi::set_host(host_b)
+  t8.frame(ms=200.0)
+  debug_assert(cleared_a.length() == 1 && cleared_b.length() == 0, "expiry must clear writing host A, never switched host B")
+  hostapi::set_host(host_a)
+  t8.dispose()
+
+  // 9. Two Host wrappers sharing one clipboard_id (as two wrappers over one FakeHost or native_host()):
+  //    wrapper 1 writes A(100ms), wrapper 2 writes B(1000ms) -> A's 100ms timer must NOT clear B at 200ms, B clears at 1000ms.
+  let t9 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("w"), look=view::words_plain)
+  })
+  let shared_cid = hostapi::next_clipboard_id()
+  let shared_clip : signals::Ref[String] = signals::ref_new("")
+  let make_wrapper = fn() -> hostapi::Host {
+    let h = hostapi::Host::noop()
+    h.clipboard_id = shared_cid
+    h.clipboard_set_secret_then = Some(fn(s : String, _ms : Double, done : (Bool) -> Unit) {
+      shared_clip.v = s
+      done(true)
+    })
+    h.clipboard_secret_off = fn() { shared_clip.v = "" }
+    h
+  }
+  let orig_host = hostapi::host()
+  hostapi::set_host(make_wrapper())
+  clipboard_secret_then("A-wrap", clear_ms=100.0, fn(_) { () })
+  hostapi::set_host(make_wrapper())
+  clipboard_secret_then("B-wrap", clear_ms=1000.0, fn(_) { () })
+  t9.frame(ms=200.0)
+  debug_assert(shared_clip.v == "B-wrap", "wrapper 1's A(100ms) must not clear wrapper 2's B(1000ms)")
+  t9.frame(ms=900.0)
+  debug_assert(shared_clip.v == "", "wrapper 2's B clears after 1000ms")
+
+  // 10. Two independent clipboard backends (distinct clipboard_id): A(100ms) on host A, B(1000ms) on host B ->
+  //     A clears at 200ms while B stays until 1000ms.
+  let clip_a : signals::Ref[String] = signals::ref_new("")
+  let clip_b : signals::Ref[String] = signals::ref_new("")
+  let ind_a = hostapi::Host::noop()
+  ind_a.clipboard_set_secret_then = Some(fn(s : String, _ms : Double, done : (Bool) -> Unit) { clip_a.v = s; done(true) })
+  ind_a.clipboard_secret_off = fn() { clip_a.v = "" }
+  let ind_b = hostapi::Host::noop()
+  ind_b.clipboard_set_secret_then = Some(fn(s : String, _ms : Double, done : (Bool) -> Unit) { clip_b.v = s; done(true) })
+  ind_b.clipboard_secret_off = fn() { clip_b.v = "" }
+  hostapi::set_host(ind_a)
+  clipboard_secret_then("ind-A", clear_ms=100.0, fn(_) { () })
+  hostapi::set_host(ind_b)
+  clipboard_secret_then("ind-B", clear_ms=1000.0, fn(_) { () })
+  t9.frame(ms=200.0)
+  debug_assert(clip_a.v == "" && clip_b.v == "ind-B", "independent host A must clear at 100ms while host B stays")
+  t9.frame(ms=900.0)
+  debug_assert(clip_b.v == "", "independent host B clears at 1000ms")
+
+  // 11. 24 temporary noop hosts doing refused writes must leave zero retained entries in secret_clipboards.
+  for _ in 0..<24 {
+    hostapi::set_host(hostapi::Host::noop())
+    clipboard_secret_then("refused-temp", clear_ms=100.0, fn(_) { () })
+  }
+  t9.frame(ms=16.0)
+  debug_assert(secret_clipboards.length() == 0, "idle/refused hosts must be pruned immediately from secret_clipboards")
+  hostapi::set_host(orig_host)
+  t9.dispose()
+}

@@ -62,7 +62,7 @@ static jmethodID m_request_frame, m_wake_after, m_frames_paced, m_set_ime, m_cli
     m_v_control, m_v_info, m_v_read_next, m_v_read_answer, m_v_site_next, m_v_site_body, m_v_site_head,
     m_v_site_chunk, m_v_site_end, m_v_site_state, m_v_site_load, m_v_tell, m_pdf_open, m_pdf_pages, m_pdf_size, m_pdf_load, m_pdf_close,
     m_save, m_system_dark, m_font_scale, m_native_pointing, m_keyboard, m_a11y_tree, m_set_dark, m_nt_show, m_nt_cancel, m_nt_state, m_nt_text, m_set_sideways, m_set_turnable, m_word_at,
-    m_open_url, m_open_tab, m_hold_words, m_clipboard_secret, m_clipboard_secret_off, m_over_done, m_text_scale, m_img_hold, m_img_pump, m_display_hz;
+    m_open_url, m_open_tab, m_hold_words, m_clipboard_secret_result, m_clipboard_secret_off, m_over_done, m_text_scale, m_img_hold, m_img_pump, m_display_hz;
 static jclass updates_cls, shares_cls, keeps_cls, holds_cls;
 static jclass gallery_cls, marks_cls;
 static void device_init(JNIEnv *env);  // android_device.h
@@ -130,7 +130,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_clipboard_result = (*env)->GetStaticMethodID(env, host_cls, "clipboardSetResult", "(Ljava/lang/String;)Z");
   m_text_menu = (*env)->GetStaticMethodID(env, host_cls, "textMenu", "(ZDDDDI)V");
   m_text_menu_own = (*env)->GetStaticMethodID(env, host_cls, "textMenuOwn", "(Ljava/lang/String;)V");
-  m_clipboard_secret = (*env)->GetStaticMethodID(env, host_cls, "clipboardSecret", "(Ljava/lang/String;D)V");
+  m_clipboard_secret_result = (*env)->GetStaticMethodID(env, host_cls, "clipboardSecretResult", "(Ljava/lang/String;D)Z");
   m_clipboard_secret_off = (*env)->GetStaticMethodID(env, host_cls, "clipboardSecretOff", "()V");
   m_log = (*env)->GetStaticMethodID(env, host_cls, "log", "(Ljava/lang/String;)V");
   m_bench = (*env)->GetStaticMethodID(env, host_cls, "benchMode", "()I");
@@ -1459,18 +1459,39 @@ void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
   mb_host_clipboard_set(text);
 }
 
-// A secret on the clipboard (Host.clipboardSecret): marked sensitive; taken off as the app asks.
-void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
+// A secret on the clipboard, and whether the clipboard service took it (Host.clipboardSecretResult,
+// @hostapi.clipboard_set_secret_then): marked sensitive; taken off as the app asks. 0 with no activity or service, or
+// where it refused it.
+int32_t mb_host_clipboard_secret_result(moonbit_string_t s, double clear_ms) {
   JNIEnv *env = env_();
+  if (!env || !m_clipboard_secret_result) return 0;
   jstring j = jstr(env, s);
-  (*env)->CallStaticVoidMethod(env, host_cls, m_clipboard_secret, j, clear_ms);
+  if (!j || (*env)->ExceptionCheck(env)) {
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (j) (*env)->DeleteLocalRef(env, j);
+    return 0;
+  }
+  jboolean put = (*env)->CallStaticBooleanMethod(env, host_cls, m_clipboard_secret_result, j, clear_ms);
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+    put = JNI_FALSE;
+  }
   (*env)->DeleteLocalRef(env, j);
+  return put ? 1 : 0;
+}
+
+// A secret on the clipboard (Host.clipboardSecretResult): on the same thread as clipboard_secret_result so ordering
+// against later copies is preserved.
+void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
+  (void)mb_host_clipboard_secret_result(s, clear_ms);
 }
 
 // The last secret copied taken off unless something else was copied since (Host.clipboardSecretOff).
 void mb_host_clipboard_secret_off(void) {
   JNIEnv *env = env_();
+  if (!env || !m_clipboard_secret_off) return;
   (*env)->CallStaticVoidMethod(env, host_cls, m_clipboard_secret_off);
+  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
 }
 
 // The last lines the program said that a crash's report says again (wasm_shell.c report_depth): its PERF lines and its

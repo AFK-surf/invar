@@ -99,6 +99,41 @@ export function a11yRoleSpec(role) {
 
 export function attachHostBridge(rt, perfHooks = {}) {
   const host = () => globalThis.__mbhost;
+  let secretCopied = null;
+  let secretSeq = 0;
+  let secretClearPending = false;
+  let secretRetryArmed = false;
+  let clipWriteAttempt = 0;
+  let clipWriteSeq = 0;
+  let clipSettledSeq = 0;
+  const clipInFlight = new Set();
+  const hasNewerClipInFlight = (seq) => {
+    for (const s of clipInFlight) {
+      if (s > seq) return true;
+    }
+    return false;
+  };
+  const armSecretRetryOnFocus = () => {
+    if (secretRetryArmed || typeof window === "undefined" || !window.addEventListener) return;
+    secretRetryArmed = true;
+    window.addEventListener(
+      "focus",
+      () => {
+        secretRetryArmed = false;
+        if (secretClearPending) bridge.mb_web_clipboard_secret_off();
+      },
+      { once: true },
+    );
+  };
+  const finishClipWrite = (seq, ok, onOk) => {
+    clipInFlight.delete(seq);
+    if (ok && seq >= clipSettledSeq) {
+      clipSettledSeq = seq;
+      onOk();
+    } else if (!ok && secretClearPending && secretSeq > 0 && clipSettledSeq === secretSeq && !hasNewerClipInFlight(secretSeq)) {
+      bridge.mb_web_clipboard_secret_off();
+    }
+  };
   const f64View = (ptr, count) => {
     const mem = rt.getMemory();
     const p = Number(ptr);
@@ -1506,8 +1541,37 @@ export function attachHostBridge(rt, perfHooks = {}) {
     mb_web_clipboard_set(sPtr, sLen) {
       const H = host();
       const s = rt.readUtf8(sPtr, sLen);
-      state.lastClipboardText = s;
-      if (H && H.clipboardSet) H.clipboardSet(s);
+      clipWriteAttempt++;
+      const seq = ++clipWriteSeq;
+      const onOk = () => {
+        secretCopied = null;
+        secretSeq = 0;
+        secretClearPending = false;
+        state.lastClipboardText = s;
+      };
+      if (H && H.clipboardSet) {
+        try {
+          const r = H.clipboardSet(s);
+          if (r && typeof r.then === "function") {
+            clipInFlight.add(seq);
+            Promise.resolve(r).then((v) => v !== false, () => false).then((ok) => finishClipWrite(seq, ok, onOk));
+          } else if (r === true) {
+            finishClipWrite(seq, true, onOk);
+          } else if (r === false) {
+            finishClipWrite(seq, false, onOk);
+          } else {
+            // Void legacy hook (undefined): cannot confirm whether write succeeded or was refused, so update
+            // lastClipboardText without blindly dropping secretCopied (secret_off still checks now === s).
+            state.lastClipboardText = s;
+          }
+        } catch (e) {
+          finishClipWrite(seq, false, onOk);
+        }
+      } else {
+        // No host clipboardSet hook installed: nothing wrote to the browser clipboard, so do not drop secretCopied.
+        clipWriteAttempt--;
+        state.lastClipboardText = s;
+      }
     },
     // Words put on the clipboard, the browser's answer told to `web_clipboard_set_done(id, ok)` as its write settles
     // (@hostapi.clipboard_set_then). The write starts here, at once, within the press that asked for it (Safari and
@@ -1517,6 +1581,9 @@ export function attachHostBridge(rt, perfHooks = {}) {
     mb_web_clipboard_set_then(sPtr, sLen, id) {
       const H = host();
       const s = rt.readUtf8(sPtr, sLen);
+      clipWriteAttempt++;
+      const seq = ++clipWriteSeq;
+      clipInFlight.add(seq);
       let p;
       try {
         if (H && H.clipboardSetThen) {
@@ -1530,10 +1597,119 @@ export function attachHostBridge(rt, perfHooks = {}) {
         p = Promise.resolve(false);
       }
       p.then((ok) => !!ok, () => false).then((ok) => {
-        if (ok) state.lastClipboardText = s;
+        finishClipWrite(seq, ok, () => {
+          secretCopied = null;
+          secretSeq = 0;
+          secretClearPending = false;
+          state.lastClipboardText = s;
+        });
         const exp = rt.getExports();
-        if (exp && exp.web_clipboard_set_done) exp.web_clipboard_set_done(id | 0, ok ? 1 : 0);
+        if (id > 0 && exp && exp.web_clipboard_set_done) exp.web_clipboard_set_done(id | 0, ok ? 1 : 0);
       });
+    },
+    // A secret put on the clipboard (@hostapi.clipboard_set_secret_then): confirms the browser write itself and never
+    // caches the secret in `state.lastClipboardText`. Timed auto-clear (`clearMs > 0`) is best-effort on Web because
+    // the browser Clipboard API has no OS-enforced expiry or atomic compare-and-clear against external apps;
+    // `secretCopied` is retained privately for `mb_web_clipboard_secret_off`. Starts synchronously inside the user gesture.
+    mb_web_clipboard_secret_then(sPtr, sLen, clearMs, id) {
+      const H = host();
+      const s = rt.readUtf8(sPtr, sLen);
+      clipWriteAttempt++;
+      const seq = ++clipWriteSeq;
+      clipInFlight.add(seq);
+      let p;
+      try {
+        if (H && H.clipboardSetThen) {
+          p = Promise.resolve(H.clipboardSetThen(s));
+        } else {
+          const nav = typeof navigator !== "undefined" ? navigator : null;
+          const w = nav && nav.clipboard && nav.clipboard.writeText ? nav.clipboard.writeText(s) : null;
+          p = w ? Promise.resolve(w).then(() => true) : Promise.resolve(false);
+        }
+      } catch (e) {
+        p = Promise.resolve(false);
+      }
+      p.then((ok) => !!ok, () => false).then((ok) => {
+        if (ok && state.lastClipboardText === s) state.lastClipboardText = "";
+        finishClipWrite(seq, ok, () => {
+          secretCopied = clearMs > 0 ? s : null;
+          secretSeq = clearMs > 0 ? seq : 0;
+          secretClearPending = false;
+        });
+        const exp = rt.getExports();
+        if (id > 0 && exp && exp.web_clipboard_set_done) exp.web_clipboard_set_done(id | 0, ok ? 1 : 0);
+      });
+    },
+    // Best-effort clear of the last timed secret copied via `mb_web_clipboard_secret_then`: only clears when
+    // `readText()` is available, succeeds, still matches `s`, and no registered page clipboard write has started,
+    // settled, or remained in-flight since `expectedSeq`. If a newer page write is in-flight when expiry fires, defers
+    // via `secretClearPending` so a refused newer write still retries clearing this secret. Transient read/write
+    // failures retain `secretCopied` and arm a one-shot window focus retry.
+    mb_web_clipboard_secret_off() {
+      const H = host();
+      const s = secretCopied;
+      const expectedSeq = secretSeq;
+      if (!s || !expectedSeq) return;
+      if (hasNewerClipInFlight(expectedSeq)) {
+        secretClearPending = true;
+        return;
+      }
+      try {
+        if (H && H.clipboardSecretOff) {
+          secretCopied = null;
+          secretSeq = 0;
+          secretClearPending = false;
+          H.clipboardSecretOff(s);
+          return;
+        }
+        const nav = typeof navigator !== "undefined" ? navigator : null;
+        const cl = nav && nav.clipboard ? nav.clipboard : null;
+        if (!cl || !cl.writeText || !cl.readText) return;
+        const attemptBeforeRead = clipWriteAttempt;
+        Promise.resolve(cl.readText()).then(
+          (now) => {
+            if (secretSeq !== expectedSeq || clipSettledSeq !== expectedSeq) return;
+            if (hasNewerClipInFlight(expectedSeq)) {
+              secretClearPending = true;
+              return;
+            }
+            if (clipWriteAttempt !== attemptBeforeRead) {
+              // A page write ran while readText() was pending (e.g. mb_web_cl_set or a refused async write):
+              // discard the stale readText() value and re-verify against fresh clipboard state once.
+              bridge.mb_web_clipboard_secret_off();
+              return;
+            }
+            secretCopied = null;
+            secretSeq = 0;
+            secretClearPending = false;
+            if (now === s) {
+              if (state.lastClipboardText === s) state.lastClipboardText = "";
+              return Promise.resolve(cl.writeText("")).then(
+                () => {},
+                () => {
+                  if (clipSettledSeq === expectedSeq) {
+                    secretCopied = s;
+                    secretSeq = expectedSeq;
+                    secretClearPending = true;
+                    if (!hasNewerClipInFlight(expectedSeq)) armSecretRetryOnFocus();
+                  }
+                },
+              );
+            }
+          },
+          () => {
+            if (secretSeq === expectedSeq && clipSettledSeq === expectedSeq) {
+              secretClearPending = true;
+              if (!hasNewerClipInFlight(expectedSeq)) armSecretRetryOnFocus();
+            }
+          },
+        );
+      } catch (e) {
+        if (secretSeq === expectedSeq && clipSettledSeq === expectedSeq) {
+          secretClearPending = true;
+          if (!hasNewerClipInFlight(expectedSeq)) armSecretRetryOnFocus();
+        }
+      }
     },
     mb_web_cl_read() {
       const H = host();
@@ -1576,8 +1752,35 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const text = rt.readUtf8(textPtr, textLen);
       const png = u8Slice(pngPtr, pngLen);
       const label = rt.readUtf8(labelPtr, labelLen);
-      if (text) state.lastClipboardText = text;
-      if (H && H.clipSet) H.clipSet(text, png, label);
+      clipWriteAttempt++;
+      const seq = ++clipWriteSeq;
+      const onOk = () => {
+        secretCopied = null;
+        secretSeq = 0;
+        secretClearPending = false;
+        if (text) state.lastClipboardText = text;
+      };
+      if (H && H.clipSet) {
+        try {
+          const r = H.clipSet(text, png, label);
+          if (r && typeof r.then === "function") {
+            clipInFlight.add(seq);
+            Promise.resolve(r).then((v) => v !== false, () => false).then((ok) => finishClipWrite(seq, ok, onOk));
+          } else if (r === true) {
+            finishClipWrite(seq, true, onOk);
+          } else if (r === false) {
+            finishClipWrite(seq, false, onOk);
+          } else if (text) {
+            state.lastClipboardText = text;
+          }
+        } catch (e) {
+          finishClipWrite(seq, false, onOk);
+        }
+      } else {
+        // No host clipSet hook installed: nothing wrote to the browser clipboard, so do not drop secretCopied.
+        clipWriteAttempt--;
+        if (text) state.lastClipboardText = text;
+      }
     },
 
     // File picker

@@ -60,6 +60,8 @@ pub let haptic_reject : Int = 4
 
 pub let haptic_keyboard_tap : Int = 5
 
+let next_clip_id : collections::Cell[Int] = collections::cell(2)
+
 // initialize startup host via startup_default_host() (invar_ext.pion) so process getenv
 // is wired by data dependency before any intra-package or downstream init_consts reads hostapi::env.
 let current : collections::Cell[Host] = collections::cell(startup_default_host())

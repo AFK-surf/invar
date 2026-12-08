@@ -1942,18 +1942,34 @@ void mb_host_edit_can(int32_t can) { (void)can; }
 
 // whether the clipboard's words are the last secret this app copied, to be taken off (while the clipboard is the
 // app's still: gdk_clipboard_is_local)
-static int secret_on;
+static GdkContentProvider *secret_prov = NULL;
 
-// Words on the clipboard, and whether they were put there (@hostapi.clipboard_set_then): 0 with no window's clipboard
-// yet.
-int32_t mb_host_clipboard_set_result(moonbit_string_t s) {
+// Words on the clipboard, and whether GTK's clipboard claim succeeded (@hostapi.clipboard_set_then): 0 with no
+// window's clipboard yet or if gdk_clipboard_set_content refused the claim (prior content and secret_prov preserved).
+static int32_t clipboard_set_text_checked(moonbit_string_t s, int set_secret, double clear_ms) {
   GdkClipboard *cb = ws && ws->area ? gtk_widget_get_clipboard(ws->area) : NULL;
   if (!cb) return 0;
   char *u = utf8(s);
-  gdk_clipboard_set_text(cb, u);
+  if (!u) return 0;
+  GdkContentProvider *prov = gdk_content_provider_new_typed(G_TYPE_STRING, u);
   g_free(u);
-  secret_on = 0;
+  if (!prov) return 0;
+  gboolean ok = gdk_clipboard_set_content(cb, prov);
+  if (!ok) {
+    g_object_unref(prov);
+    return 0;
+  }
+  g_clear_object(&secret_prov);
+  if (set_secret && clear_ms > 0) {
+    secret_prov = prov;
+  } else {
+    g_object_unref(prov);
+  }
   return 1;
+}
+
+int32_t mb_host_clipboard_set_result(moonbit_string_t s) {
+  return clipboard_set_text_checked(s, 0, 0.0);
 }
 
 void mb_host_clipboard_set(moonbit_string_t s) { (void)mb_host_clipboard_set_result(s); }
@@ -1964,17 +1980,24 @@ void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
   mb_host_clipboard_set(text);
 }
 
-// A secret on the clipboard (@hostapi.clipboard_set_secret): as any words here (no sensitive mark).
-void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
-  mb_host_clipboard_set(s);
-  secret_on = clear_ms > 0;
+// A secret on the clipboard (@hostapi.clipboard_set_secret / clipboard_set_secret_then): as any words here (no
+// sensitive mark); 1 if claimed, 0 with no window's clipboard or if GTK refused the claim.
+int32_t mb_host_clipboard_secret_result(moonbit_string_t s, double clear_ms) {
+  return clipboard_set_text_checked(s, 1, clear_ms);
 }
 
-// The last secret copied taken off (@hostapi.clipboard_secret_off), unless something else was copied since.
+void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
+  (void)mb_host_clipboard_secret_result(s, clear_ms);
+}
+
+// The last secret copied taken off (@hostapi.clipboard_secret_off), only if the clipboard still holds the exact
+// GdkContentProvider we published (never wipes a newer local or remote provider).
 void mb_host_clipboard_secret_off(void) {
-  GdkClipboard *cb = gtk_widget_get_clipboard(ws->area);
-  if (secret_on && gdk_clipboard_is_local(cb)) gdk_clipboard_set_content(cb, NULL);
-  secret_on = 0;
+  GdkClipboard *cb = ws && ws->area ? gtk_widget_get_clipboard(ws->area) : NULL;
+  if (cb && secret_prov && gdk_clipboard_get_content(cb) == secret_prov) {
+    gdk_clipboard_set_content(cb, NULL);
+  }
+  g_clear_object(&secret_prov);
 }
 
 // A picture on the clipboard (@hostapi.clipboard_set_image): a PNG's, as a picture GTK offers in the formats other
@@ -1985,7 +2008,7 @@ void mb_host_clipboard_image(moonbit_bytes_t data) {
   g_bytes_unref(b);
   if (!t) return;
   gdk_clipboard_set_texture(gtk_widget_get_clipboard(ws->area), t);
-  secret_on = 0;
+  g_clear_object(&secret_prov);
   g_object_unref(t);
 }
 

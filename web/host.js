@@ -10707,7 +10707,7 @@ void main() {
   const cursors = ['default', 'pointer', 'text', 'ew-resize', 'ns-resize', 'grab', 'grabbing', 'crosshair', 'not-allowed', 'nwse-resize', 'nesw-resize'];
   // (the page's, which all that takes presses inherits)
   H.setCursor = (k) => { doc.body.style.cursor = cursors[k] || 'default'; };
-  H.clipboardSet = (s) => { navigator.clipboard?.writeText(s).catch(() => {}); };
+  H.clipboardSet = (s) => H.clipboardSetThen(s);
   // the same, answering whether the browser took them (@hostapi.clipboard_set_then): false with no Clipboard API (not a
   // secure context) or where the write is refused (the page not focused, no leave to write)
   H.clipboardSetThen = (s) => {
@@ -12387,11 +12387,17 @@ void main() {
   H.clipEnd = (id) => { clips.delete(id); };
   H.clipSet = (text, png, label) => {
     const cl = navigator.clipboard;
-    if (!cl) return;
-    if (png && png.length && typeof ClipboardItem !== 'undefined') {
-      cl.write([new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })]).catch(() => {});
-    } else {
-      cl.writeText(text).catch(() => {});
+    if (!cl) return Promise.resolve(false);
+    try {
+      if (png && png.length && typeof ClipboardItem !== 'undefined' && cl.write) {
+        return cl.write([new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })]).then(() => true, () => false);
+      }
+      if (cl.writeText) {
+        return cl.writeText(text).then(() => true, () => false);
+      }
+      return Promise.resolve(false);
+    } catch (e) {
+      return Promise.resolve(false);
     }
   };
   let wake = null, wakeWanted = false;

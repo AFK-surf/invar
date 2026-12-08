@@ -84,6 +84,79 @@ pub fn clipboard_set(text : String, label? : String) -> Unit {
   hostapi::clip_set_text(text, label)
 }
 
+fn clipboard_drop_pending_ticket(ticket : Int) -> Unit {
+  let mut i = 0
+  while i < clipboard_pending_tickets.length() {
+    let (t, _) = clipboard_pending_tickets[i]
+    if t == ticket {
+      let last = clipboard_pending_tickets.length() - 1
+      clipboard_pending_tickets[i] = clipboard_pending_tickets[last]
+      let _ = clipboard_pending_tickets.pop()
+      return
+    }
+    i += 1
+  }
+}
+
+/// Releases outside tickets held by in-flight or queued clipboard writes when the root view is replaced (for example
+/// during `set_view_app`), so the new view is immediately `at_rest` even before a stale host callback arrives.
+fn clipboard_clear_pending_tickets() -> Unit {
+  if clipboard_pending_tickets.is_empty() {
+    return
+  }
+  let rt = runtime()
+  let snap = clipboard_pending_tickets.copy()
+  clipboard_pending_tickets.clear()
+  for entry in snap {
+    let (ticket, ended) = entry
+    if !ended.v {
+      ended.v = true
+      rt.outside_end(ticket, wake=false)
+    }
+  }
+}
+
+fn clipboard_write_then(start : ((Bool) -> Unit) -> Unit, done : (Bool) -> Unit) -> Unit {
+  let rt = runtime()
+  let ticket = rt.outside_start("the clipboard written")
+  let ended : signals::Ref[Bool] = signals::ref_new(false)
+  let release_ticket = fn() {
+    if !ended.v {
+      ended.v = true
+      clipboard_drop_pending_ticket(ticket)
+      rt.outside_end(ticket, wake=false)
+    }
+  }
+  clipboard_pending_tickets.push((ticket, ended))
+  // (the app and the window that asked: an answer after either is gone is told to nobody)
+  let epoch = ui_ctx_epoch.v
+  let wid = window_now.now
+  let gen = window_active_gen.v
+  let gone = fn() { ui_ctx_epoch.v != epoch || (wid > 0 && !window_gen_is(wid, gen)) }
+  start(fn(ok : Bool) {
+    if gone() {
+      release_ticket()
+      return
+    }
+    let hook : signals::Ref[Int] = signals::ref_new(0)
+    hook.v = on_before_frame(fn() {
+      if gone() {
+        remove_before_frame(hook.v)
+        release_ticket()
+        return
+      }
+      // (another window's frame: kept for the asking window's own)
+      if window_now.now != wid {
+        return
+      }
+      remove_before_frame(hook.v)
+      release_ticket()
+      done(ok)
+    })
+    h_request_frame()
+  })
+}
+
 ///|
 /// Words put on the clipboard (as @hostapi.clipboard_set), `done` told once whether the system took them
 /// (@hostapi.clipboard_set_then: false where it refused, a page not allowed to write it). Told as a frame of the window
@@ -94,35 +167,7 @@ pub fn clipboard_set(text : String, label? : String) -> Unit {
 /// that asked was closed is told to nobody. Under a Tester, taken unless the test says the clipboard refuses
 /// (Tester::clipboard_refuses).
 pub fn clipboard_set_then(text : String, done : (Bool) -> Unit) -> Unit {
-  let rt = runtime()
-  let ticket = rt.outside_start("the clipboard written")
-  // (the app and the window that asked: an answer after either is gone is told to nobody)
-  let epoch = ui_ctx_epoch.v
-  let wid = window_now.now
-  let gen = window_active_gen.v
-  let gone = fn() { ui_ctx_epoch.v != epoch || (wid > 0 && !window_gen_is(wid, gen)) }
-  hostapi::clipboard_set_then(text, fn(ok : Bool) {
-    if gone() {
-      rt.outside_end(ticket, wake=false)
-      return
-    }
-    let hook : signals::Ref[Int] = signals::ref_new(0)
-    hook.v = on_before_frame(fn() {
-      if gone() {
-        remove_before_frame(hook.v)
-        rt.outside_end(ticket, wake=false)
-        return
-      }
-      // (another window's frame: kept for the asking window's own)
-      if window_now.now != wid {
-        return
-      }
-      remove_before_frame(hook.v)
-      rt.outside_end(ticket, wake=false)
-      done(ok)
-    })
-    h_request_frame()
-  })
+  clipboard_write_then(fn(cb) { hostapi::clipboard_set_then(text, cb) }, done)
 }
 
 ///|
