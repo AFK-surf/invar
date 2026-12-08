@@ -8415,6 +8415,8 @@ int mb_render_adaptive_step(int wid) {
     rw = back;
     return 0;
   }
+  commit_presented();
+  rw->commit_owed = 0;
   win_present_retry_reset(rw);
   int visible_ok = win_record_present_stats(hr);
   if (visible_ok) {
@@ -8457,7 +8459,7 @@ static void render_pace_beats(int max_beats, int allow_skip_when_late) {
       ti.cbSize = sizeof ti;
       if (now.QuadPart > last_beat.QuadPart &&
           SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &ti)) && ti.qpcRefreshPeriod > 0 &&
-          (ULONGLONG)(now.QuadPart - last_beat.QuadPart) >= ti.qpcRefreshPeriod) {
+          (ULONGLONG)(now.QuadPart - last_beat.QuadPart) >= ti.qpcRefreshPeriod * (ULONGLONG)beats) {
         last_beat = now;
         return;
       }
@@ -8480,7 +8482,7 @@ static void render_pace_beats(int max_beats, int allow_skip_when_late) {
   }
 }
 
-void mb_render_pace(void) { render_pace_beats(mb_frame_beats(), 0); }
+void mb_render_pace(void) { render_pace_beats(mb_frame_beats(), 1); }
 
 // Single-beat compositor sync for interactive live resize: keeps VBlank-aligned DwmFlush by default
 // (matching #612's zero-jitter alignment); set MBUI_RESIZE_PACE=skip to opt into skipping an extra
