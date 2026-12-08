@@ -537,10 +537,24 @@ static void test_live_webview2_e2e(void) {
 }
 
 int main(void) {
+  setvbuf(stdout, NULL, _IONBF, 0);
+  setvbuf(stderr, NULL, _IONBF, 0);
   HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   CHECK(SUCCEEDED(hr));
+  printf("win_views_cookie_test: running Part 1 (COM doubles)...\n");
   test_com_double_invariants();
+  printf("win_views_cookie_test: Part 1 done (failed=%d), running Part 2 (live WebView2)...\n", g_failed);
   test_live_webview2_e2e();
+  printf("win_views_cookie_test: Part 2 done (failed=%d), tearing down COM...\n", g_failed);
+  // Release all static WebView2 ComPtrs BEFORE CoUninitialize() so process exit destructors
+  // never call Release() on COM proxies after COM teardown.
+  for (auto &kv : win_ephemeral_anchors) kv.second.close();
+  win_ephemeral_anchors.clear();
+  win_cookie_queues.clear();
+  kept_cookie_waiters.clear();
+  ephemeral_cookie_waiters.clear();
+  kept_envs.clear();
+  env.Reset();
   CoUninitialize();
   if (g_failed) return 1;
   printf("win_views_cookie_test: ok\n");

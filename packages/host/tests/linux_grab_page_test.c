@@ -485,7 +485,7 @@ static GList *fake_wk_cookie_get_all_finish(void *cm, GAsyncResult *res, GError 
   }
   return out;
 }
-static void fake_wk_cookie_add(void *cm, SoupCookie *ck, GCancellable *c, GAsyncReadyCallback cb, gpointer ud) {
+static void fake_wk_cookie_add(void *cm, void *ck, GCancellable *c, GAsyncReadyCallback cb, gpointer ud) {
   (void)c;
   FakeCookieAsyncCall *call = g_new0(FakeCookieAsyncCall, 1);
   call->cm = cm;
