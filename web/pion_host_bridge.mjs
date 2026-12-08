@@ -1713,16 +1713,16 @@ export function attachHostBridge(rt, perfHooks = {}) {
             }
           },
           () => {
-            if (secretSeq === expectedSeq && clipSettledSeq === expectedSeq && !hasNewerClipInFlight(expectedSeq)) {
+            if (secretSeq === expectedSeq && clipSettledSeq === expectedSeq) {
               secretClearPending = true;
-              armSecretRetryOnFocus();
+              if (!hasNewerClipInFlight(expectedSeq)) armSecretRetryOnFocus();
             }
           },
         );
       } catch (e) {
-        if (secretSeq === expectedSeq && clipSettledSeq === expectedSeq && !hasNewerClipInFlight(expectedSeq)) {
+        if (secretSeq === expectedSeq && clipSettledSeq === expectedSeq) {
           secretClearPending = true;
-          armSecretRetryOnFocus();
+          if (!hasNewerClipInFlight(expectedSeq)) armSecretRetryOnFocus();
         }
       }
     },

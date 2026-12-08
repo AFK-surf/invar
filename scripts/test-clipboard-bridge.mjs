@@ -397,4 +397,42 @@ bridge.mb_web_clipboard_secret_off();
 await settle();
 assert.equal(simClip, "", "missing H.clipSet/H.clipboardSet hooks must not drop secret-I clear");
 
+// A's expiry readText() rejects WHILE plain B is in-flight, then B also rejects -> restoring permissions & focus clears A.
+let rejectReadJ, rejectPlainJ;
+let allowReadJ = false;
+const prevWin = globalThis.window;
+const focusWin = new EventTarget();
+globalThis.window = focusWin;
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      writeText: (s) => {
+        if (s === "plain-J") return new Promise((_, rej) => { rejectPlainJ = rej; });
+        simClip = s;
+        return Promise.resolve();
+      },
+      readText: () => {
+        if (!allowReadJ && !rejectReadJ) return new Promise((_, rej) => { rejectReadJ = rej; });
+        return allowReadJ ? Promise.resolve(simClip) : Promise.reject(new Error("read denied"));
+      },
+    },
+  },
+  configurable: true,
+});
+setSecret("secret-J", 60000, 32);
+await settle();
+bridge.mb_web_clipboard_secret_off();
+set("plain-J", 33);
+rejectReadJ(new Error("read denied"));
+await settle();
+rejectPlainJ(new Error("write denied"));
+await settle();
+assert.equal(simClip, "secret-J", "still present while read remains denied");
+allowReadJ = true;
+focusWin.dispatchEvent(new Event("focus"));
+await settle();
+assert.equal(simClip, "", "focus retry clears secret-J after overlapping readText and plain write both rejected");
+if (prevWin === undefined) delete globalThis.window;
+else globalThis.window = prevWin;
+
 console.log("clipboard bridge: ok");
