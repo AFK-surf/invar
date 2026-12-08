@@ -2200,6 +2200,13 @@ void mb_host_request_frame(void) {
   if (embed_mode && embed_msg_hwnd) PostMessageW(embed_msg_hwnd, WM_APP, 0, 0);
 }
 
+void mb_host_request_frame_win(int wid) {
+  if (wid >= 0 && wid < MB_WINS && !(embed_mode && wid == 0) && (wid == 0 || win_slots[wid].h)) {
+    win_slots[wid].want_frame = 1;
+  }
+  if (embed_mode && embed_msg_hwnd) PostMessageW(embed_msg_hwnd, WM_APP, 0, 0);
+}
+
 void mb_app_wake(void) {
   if (hwnd) PostMessageW(hwnd, WM_APP, 1, 0);
 }

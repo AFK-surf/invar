@@ -8370,10 +8370,16 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   }
   int streams = 0, has_images = 0;
   if (drawn) {
+    win_track_stream_glass(rw, last_inst, last_count);
     for (int32_t i = 0; i < last_count; i++) {
       float tid = last_inst[(size_t)i * MB_INST + 20];
       if (tid > (float)MB_STREAM_TEX && tid < (float)MB_VIEW_TEX) {
-        streams = 1;
+        int32_t sid = (int32_t)(tid - (float)MB_STREAM_TEX);
+        int tracked = 0;
+        for (int j = 0; j < rw->stream_glass_n; j++) {
+          if (rw->stream_glass_sids[j] == sid) { tracked = 1; break; }
+        }
+        if (!tracked) streams = 1;
       } else if (tid > 0.0f && tid <= (float)MB_STREAM_TEX) {
         has_images = 1;
       }
@@ -8383,7 +8389,6 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
     rw->last_image_free_seq = img_free;
     rw->last_has_images = has_images;
     if (n != 0) rw->has_glass = (chain != NULL && glass_drawn) ? 1 : 0;
-    win_track_stream_glass(rw, last_inst, last_count);
     ad_finalize_frame(rw, n < 0, rw->ad_frame_serial);
   } else if (dirty_bits) {
     InterlockedOr(&rw->stream_glass_dirty_mask, dirty_bits);
