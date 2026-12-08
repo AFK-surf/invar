@@ -288,12 +288,12 @@ static void dummy_frame(double w, double h, double scale, double t) {
 }
 static void dummy_key(int32_t k, int32_t m) { (void)k, (void)m; }
 
-static NSMutableArray<NSDictionary *> *drain_system_posts(void) {
+static NSMutableArray<NSDictionary *> *drain_posts_on(NSString *want_ch) {
   NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
   while (mb_host_post_take()) {
     NSString *ch = mb_ns_from_string(mb_host_post_next());
     NSString *js = mb_ns_from_string(mb_host_post_json());
-    if ([ch isEqualToString:@"system"]) {
+    if ([ch isEqualToString:want_ch]) {
       NSData *d = [js dataUsingEncoding:NSUTF8StringEncoding];
       id parsed = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL] : nil;
       if ([parsed isKindOfClass:NSDictionary.class]) [out addObject:parsed];
@@ -301,6 +301,8 @@ static NSMutableArray<NSDictionary *> *drain_system_posts(void) {
   }
   return out;
 }
+
+static NSMutableArray<NSDictionary *> *drain_system_posts(void) { return drain_posts_on(@"system"); }
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -680,9 +682,18 @@ static void pump_until(BOOL (^cond)(void), double timeoutSec) {
   } while (!cond() && CACurrentMediaTime() < deadline);
 }
 
+static int stale_consume_calls;
+static void consume_without_frame(int32_t kind, int32_t id, int32_t state) {
+  (void)id, (void)state;
+  if (kind != MB_OUTSIDE_POSTED) return;
+  stale_consume_calls++;
+  (void)drain_system_posts();
+}
+
 // 9. No window of the run on the screen (the first put away, its panel not opened yet): what is posted still has the
 // frame that hands it on, built off the display link, one for each telling; with a window shown the frame is the
-// link's, and a frame that asked for nothing is not drawn again.
+// link's, a consumed post without a frame request must not drive pre-existing animation wantFrame, and a frame that
+// asked for nothing is not drawn again.
 static void test_away_frame(MBView *v0, MBWinSlot *s0) {
   void (*saved_frame)(double, double, double, double) = mb_cb.frame;
   MBView *saved_view = the_view;
@@ -713,23 +724,36 @@ static void test_away_frame(MBView *v0, MBWinSlot *s0) {
   CHECK(v0.wantFrame == NO);
   CHECK(drain_system_posts().count == 1);
   // (nothing asked for: nothing built)
-  away_frame();
+  away_frame(NO);
   CHECK(frame_calls == 1);
+  away_frame(YES);
+  CHECK(frame_calls == 1);
+  // (already-consumed post with pre-existing animation wantFrame must NOT drive a background frame and must keep wantFrame)
+  outside_cb = consume_without_frame;
+  stale_consume_calls = 0;
+  v0.wantFrame = YES;
+  say_system(@{@"signal_only" : @YES});
+  pump_until(^BOOL { return stale_consume_calls > 0; }, 2.0);
+  pump_until(^BOOL { return NO; }, 0.05);
+  CHECK(stale_consume_calls == 1);
+  CHECK(frame_calls == 1);
+  CHECK(v0.wantFrame == YES);
+  outside_cb = NULL;
   // (a window shown: the frame is its display link's)
   window_seen = 1;
   v0.wantFrame = YES;
-  away_frame();
+  away_frame(YES);
   CHECK(frame_calls == 1);
   // (the app's own frame being built: not built again inside it)
   window_seen = 0;
   in_app_frame = YES;
-  away_frame();
+  away_frame(YES);
   in_app_frame = NO;
   CHECK(frame_calls == 1);
   // (embedded host mode: never falls back to an embedded view as wid 0)
   embed_mode = YES;
   v0.wantFrame = YES;
-  away_frame();
+  away_frame(YES);
   embed_mode = NO;
   CHECK(frame_calls == 1);
 
@@ -796,6 +820,16 @@ static void test_panel_a11y_isolation(MBView *v0, MBWinSlot *s0) {
   MBA11yElement *panelBtn = panelKidsAfter.firstObject;
   CHECK([panelBtn.accessibilityLabel isEqualToString:@"TrayPanelBtn"]);
   CHECK(panelBtn.wid == pwid);
+
+  // Triggering an AX press on the panel button must emit an "a11y" post carrying wid=pwid and id=202.
+  (void)drain_posts_on(@"a11y");
+  CHECK([panelBtn accessibilityPerformPress] == YES);
+  NSArray<NSDictionary *> *a11yPosts = drain_posts_on(@"a11y");
+  CHECK(a11yPosts.count == 1);
+  NSDictionary *ap = a11yPosts.firstObject;
+  CHECK([ap[@"id"] intValue] == 202);
+  CHECK([ap[@"wid"] intValue] == pwid);
+  CHECK([ap[@"action"] isEqualToString:@"activate"]);
 
   // Closing the panel invalidates stale panel AX elements and keeps main window AX intact.
   mb_host_windows(3, pwid, mb_string_from_ns(@""));
