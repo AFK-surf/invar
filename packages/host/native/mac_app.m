@@ -161,6 +161,9 @@ static NSView *the_box;
 @property(nonatomic, strong) NSColor *savedBgColor;
 // Hardware keyCode -> exact framework key code dispatched to mb_cb.key on keyDown (paired for MB_OUTSIDE_KEY_UP).
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *heldKeys;
+// Tracks whether MB_OUTSIDE_SPACE=1 was delivered to this surface so keyUp pairs
+// back to the exact originating surface even if firstResponder moved within the same window.
+@property(nonatomic) BOOL spaceHeld;
 @end
 static uint64_t a11y_next_gen = 1;
 @implementation MBWinSlot
@@ -331,8 +334,10 @@ static void window_modifiers(int wid, BOOL active) {
   int back = win_active;
   win_use(wid);
   if (!active) {
+    MBWinSlot *s = win_slots[@(wid)];
+    if (s) s.spaceHeld = NO;
     mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
-    mac_held_release_all(win_slots[@(wid)]);
+    mac_held_release_all(s);
   }
   app_cb.key(0, mods);
   win_use(back);
@@ -1483,6 +1488,8 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
 - (void)handleKeyDown:(NSEvent *)e {
   clear_stale_sleep_if_active(self.window);
   if (e.keyCode == 49 && !e.isARepeat && !self.imeActive) {
+    MBWinSlot *s = win_slots[@(self.wid)];
+    if (s) s.spaceHeld = YES;
     IN_EVENT_WINDOW(mb_host_outside(MB_OUTSIDE_SPACE, 0, 1));
   }
   // a key catcher's focus (apple_device.h): its keys (a composition under way keeps them)
@@ -1943,26 +1950,46 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin) {
   if (!e || e.type != NSEventTypeKeyUp) return;
   if (e == mac_last_handled_keyup) return;
   mac_last_handled_keyup = e;
-  NSWindow *w = e.window ?: fallbackWin ?: NSApp.keyWindow;
-  MBWinSlot *slot = nil;
-  if (w && [w.firstResponder isKindOfClass:MBView.class]) {
-    MBView *fv = (MBView *)w.firstResponder;
-    MBWinSlot *cand = win_slots[@(fv.wid)];
-    if (cand && cand.view == fv) slot = cand;
-  }
-  if (!slot) slot = slot_of_window(w);
-  if (!slot) return;
+  NSEventModifierFlags m = e.modifierFlags;
+  int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
+             ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
   int back = win_active;
-  win_use(slot.wid);
-  if (e.keyCode == 49) mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
-  int32_t code = mac_held_take(slot, e.keyCode);
-  if (code) {
-    NSEventModifierFlags m = e.modifierFlags;
-    int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
-               ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
-    mb_host_outside(MB_OUTSIDE_KEY_UP, code, mods);
+  BOOL deliveredAny = NO;
+  // Pair keyUp back to EVERY surface slot that recorded this keyDown / Space press
+  // so switching firstResponder between two embedded surfaces in the same NSWindow
+  // between keyDown and keyUp can never leave the originating surface stuck held.
+  NSArray<NSNumber *> *keys = [win_slots.allKeys copy];
+  for (NSNumber *k in keys) {
+    MBWinSlot *slot = win_slots[k];
+    if (!slot || !slot.view) continue;
+    BOOL hasSpace = (e.keyCode == 49 && slot.spaceHeld);
+    int32_t code = mac_held_take(slot, e.keyCode);
+    if (!hasSpace && !code) continue;
+    deliveredAny = YES;
+    win_use(slot.wid);
+    if (hasSpace) {
+      slot.spaceHeld = NO;
+      mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
+    }
+    if (code) mb_host_outside(MB_OUTSIDE_KEY_UP, code, mods);
+    win_use(back);
   }
-  win_use(back);
+  if (!deliveredAny && e.keyCode == 49) {
+    NSWindow *w = e.window ?: fallbackWin ?: NSApp.keyWindow;
+    MBWinSlot *slot = nil;
+    if (w && [w.firstResponder isKindOfClass:MBView.class]) {
+      MBView *fv = (MBView *)w.firstResponder;
+      MBWinSlot *cand = win_slots[@(fv.wid)];
+      if (cand && cand.view == fv) slot = cand;
+    }
+    if (!slot) slot = slot_of_window(w);
+    if (slot) {
+      win_use(slot.wid);
+      slot.spaceHeld = NO;
+      mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
+      win_use(back);
+    }
+  }
 }
 
 // AppKit's [NSApplication sendEvent:] swallows NSEventTypeKeyUp while Command is held before
