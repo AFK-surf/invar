@@ -176,7 +176,10 @@ int main(int argc, const char **argv) {
     // Gate 2c: Space press + release through host NSWindow event dispatch on embedded MBView as
     // firstResponder MUST deliver both keyDown/keyUp and space_on/space_off once each (no stuck hold state)!
     NSView *viewA = (__bridge NSView *)guest_view(widA);
-    [winA makeFirstResponder:viewA];
+    if (!viewA || ![winA makeFirstResponder:viewA] || winA.firstResponder != viewA) {
+      fprintf(stderr, "FAIL: Gate 2c — could not make viewA firstResponder\n");
+      return 1;
+    }
     NSEvent *spDown = [NSEvent keyEventWithType:NSEventTypeKeyDown
                                        location:NSZeroPoint
                                   modifierFlags:0
@@ -199,11 +202,13 @@ int main(int argc, const char **argv) {
                                       keyCode:49];
     [winA sendEvent:spDown];
     [winA sendEvent:spUp];
+    NSDate *gate2cStart = [NSDate date];
     (void)pump_until(2000.0, ^BOOL {
       return guest_key_down(widA) >= 1 && guest_key_up(widA) >= 1 &&
              guest_space_on(widA) >= 1 && guest_space_off(widA) >= 1;
     });
-    pump_runloop_ms(20);
+    double rem2c = 80.0 - (-[gate2cStart timeIntervalSinceNow] * 1000.0);
+    pump_runloop_ms(rem2c > 20.0 ? rem2c : 20.0);
     int spKd = guest_key_down(widA);
     int spKu = guest_key_up(widA);
     int spOn = guest_space_on(widA);
@@ -219,12 +224,24 @@ int main(int argc, const char **argv) {
     // paired keyUp + space_off (1/1/1/1) while S2 stays 0/0/0/0!
     int widS1 = guest_attach((__bridge void *)winA.contentView, "SameWin-S1", 0);
     int widS2 = guest_attach((__bridge void *)winA.contentView, "SameWin-S2", 0);
-    (void)pump_until(2000.0, ^BOOL {
-      return guest_frames(widS1) > 0 && guest_frames(widS2) > 0;
-    });
+    if (!pump_until(2000.0, ^BOOL {
+          return guest_frames(widS1) > 0 && guest_frames(widS2) > 0;
+        })) {
+      fprintf(stderr, "FAIL: Gate 2d — same-window surfaces did not render (fS1=%d fS2=%d)\n",
+              guest_frames(widS1), guest_frames(widS2));
+      return 1;
+    }
     NSView *viewS1 = (__bridge NSView *)guest_view(widS1);
     NSView *viewS2 = (__bridge NSView *)guest_view(widS2);
-    [winA makeFirstResponder:viewS1];
+    if (!viewS1 || !viewS2 || viewS1 == viewS2) {
+      fprintf(stderr, "FAIL: Gate 2d — bad same-window views (viewS1=%p viewS2=%p)\n",
+              (__bridge void *)viewS1, (__bridge void *)viewS2);
+      return 1;
+    }
+    if (![winA makeFirstResponder:viewS1] || winA.firstResponder != viewS1) {
+      fprintf(stderr, "FAIL: Gate 2d — could not make viewS1 firstResponder\n");
+      return 1;
+    }
     NSEvent *spDown2 = [NSEvent keyEventWithType:NSEventTypeKeyDown
                                         location:NSZeroPoint
                                    modifierFlags:0
@@ -246,13 +263,18 @@ int main(int argc, const char **argv) {
                                      isARepeat:NO
                                        keyCode:49];
     [winA sendEvent:spDown2];
-    [winA makeFirstResponder:viewS2];
+    if (![winA makeFirstResponder:viewS2] || winA.firstResponder != viewS2) {
+      fprintf(stderr, "FAIL: Gate 2d — could not switch firstResponder to viewS2\n");
+      return 1;
+    }
     [winA sendEvent:spUp2];
+    NSDate *gate2dStart = [NSDate date];
     (void)pump_until(2000.0, ^BOOL {
       return guest_key_down(widS1) >= 1 && guest_key_up(widS1) >= 1 &&
              guest_space_on(widS1) >= 1 && guest_space_off(widS1) >= 1;
     });
-    pump_runloop_ms(30);
+    double rem2d = 80.0 - (-[gate2dStart timeIntervalSinceNow] * 1000.0);
+    pump_runloop_ms(rem2d > 30.0 ? rem2d : 30.0);
     int s1Kd = guest_key_down(widS1), s1Ku = guest_key_up(widS1);
     int s1On = guest_space_on(widS1), s1Off = guest_space_off(widS1);
     int s2Kd = guest_key_down(widS2), s2Ku = guest_key_up(widS2);
