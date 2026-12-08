@@ -379,7 +379,7 @@ test('the merged liquid program carries no droplet GLSL; the single liquid and a
     ['the droplet Snell profile', /float mb_snell_intersect|vec2 mb_droplet_snell/, true],
     ['the droplet roles', /bool isModernDrop|bool isRoleTab|float dropHairline|bool is_drop\b/, true],
     ['the droplet look', /if \(isModernDrop\) \{\s+float backdropLuma/, true],
-    ['the choice of the single shape', /if \(k <= 0\.0\) \{\s+d = sd_bubble_shape\(p, v_rect, s_rr, v_pad\.w\);/, false],
+    ['the choice of the single shape', /if \(k <= 0\.0\) \{\s+vec2 hs = v_rect\.zw \* 0\.5;/, false],
     ['the single shape\'s corners', /vec4 s_rr = /, true],
   ]) {
     assert.doesNotMatch(merged, re, `merged liquid (ONE_KIND 6) has no ${name}`);
