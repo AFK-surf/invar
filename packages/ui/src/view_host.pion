@@ -7074,6 +7074,9 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
   // it goes down, before anything closes for it: what of the old frame's layers it is outside of where the tree takes
   // it, Ctx::layer_keys)
   if kind == 0 {
+    // Sync Ctx.focus from Tree.focused before pointer-down focus handling (view_press_unfocused / tree_field_down)
+    // so direct tree.focus_to(...) transitions never leave a stale c.focus == was that skips sync_ime().
+    sync_ctx_focus_from_tree()
     let c = g()
     c.press_tree_stack = signals::untracked(fn() {
       let on = tree.stack_takes(x, y)

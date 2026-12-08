@@ -670,6 +670,19 @@ fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool) -> 
         self.sync_ime()
       }
     }
+  } else if !building.v &&
+    self.focus != 0 &&
+    (self.ime_sig == "" || self.ime_sig == "tap" || self.ime_session_told == 0 || self.ime_session_focus != self.focus) {
+    // Re-focusing a field/catcher whose IME was not activated yet (e.g. first focused while unlaid/suppressed, or
+    // re-tapped) must re-run sync_ime() immediately so hosts gating WM_CHAR on ime_active accept input.
+    let now_field = match tree_said_ids.get(self.focus) {
+      Some(id) => tree_fields.contains(id)
+      None => self.editors.contains(self.focus)
+    }
+    let now_catcher = self.dev.catchers.contains(self.focus)
+    if now_field || now_catcher {
+      self.sync_ime()
+    }
   }
   // (what of the old views reads it told now, with the tree's, in a build too: what read it as it was before (a field
   // read without it, given it back in the same build) built again from it, nothing else; between builds, the host owing

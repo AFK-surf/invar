@@ -115,6 +115,8 @@ typedef struct WinSlot {
   int clear, panel, no_activate, hidden_by_app, keep_cloaked;
   // native DWM system backdrop material active on this window (0: none, 1..5: WindowBackdrop)
   int backdrop;
+  // whether win_apply_backdrop stripped WS_CAPTION on an inset window to prevent DWM ghost caption buttons
+  int backdrop_no_caption;
   // what the app opened it as (mb_host_windows' 1, its spec; the first's, window_setup): its role (its place and size
   // kept under it as it closes, a second of the role set down and to the right of the one before), when it opened,
   // its least size (points) and whether its top row is the app's (an inset window: WM_NCCALCSIZE and the rest)
@@ -2995,6 +2997,11 @@ void mb_host_window_setup(double min_w, double min_h, double w, double h, int32_
   setup_h = h;
 }
 
+#ifndef MB_DWMWA_WINDOW_CORNER_PREFERENCE
+#define MB_DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
+#define MB_DWMWCP_DEFAULT 0
+#define MB_DWMWCP_ROUND 2
 #ifndef MB_DWMWA_SYSTEMBACKDROP_TYPE
 #define MB_DWMWA_SYSTEMBACKDROP_TYPE 38
 #endif
@@ -3002,6 +3009,45 @@ void mb_host_window_setup(double min_w, double min_h, double w, double h, int32_
 #define MB_DWMSBT_MAINWINDOW 2
 #define MB_DWMSBT_TRANSIENTWINDOW 3
 #define MB_DWMSBT_TABBEDWINDOW 4
+
+// On Windows 11, an inset window extending its DWM frame into the client area for Acrylic/Mica
+// (`DwmExtendFrameIntoClientArea({-1})`) while keeping `WS_CAPTION` causes DWM to render unclickable ghost caption
+// buttons (`— □ ×`) in the top-right behind the translucent swap chain. Stripping `WS_CAPTION` while keeping
+// `WS_THICKFRAME` and pinning `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND` eliminates those ghost buttons while
+// keeping rounded corners, shadows, resize borders, and `HTMAXBUTTON` Snap Layouts intact.
+static void win_set_inset_caption_hidden(WinSlot *w, int hide) {
+  if (!w || !w->h || !w->inset) return;
+  if (hide) {
+    if (w->full_screen) {
+      if (w->saved_style & WS_CAPTION) {
+        w->saved_style &= ~(LONG_PTR)WS_CAPTION;
+        w->backdrop_no_caption = 1;
+      }
+      return;
+    }
+    LONG_PTR style = GetWindowLongPtrW(w->h, GWL_STYLE);
+    if (style & WS_CAPTION) {
+      SetWindowLongPtrW(w->h, GWL_STYLE, style & ~(LONG_PTR)WS_CAPTION);
+      w->backdrop_no_caption = 1;
+      DWORD corner = MB_DWMWCP_ROUND;
+      DwmSetWindowAttribute(w->h, MB_DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof corner);
+      SetWindowPos(w->h, NULL, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+  } else if (w->backdrop_no_caption) {
+    w->backdrop_no_caption = 0;
+    DWORD corner = MB_DWMWCP_DEFAULT;
+    DwmSetWindowAttribute(w->h, MB_DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof corner);
+    if (w->full_screen) {
+      w->saved_style |= (LONG_PTR)WS_CAPTION;
+      return;
+    }
+    LONG_PTR style = GetWindowLongPtrW(w->h, GWL_STYLE);
+    SetWindowLongPtrW(w->h, GWL_STYLE, style | (LONG_PTR)WS_CAPTION);
+    SetWindowPos(w->h, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  }
+}
 
 static int win_supports_backdrop(void) {
   const wchar_t *no = mb_win_env(L"MBUI_NO_DCOMP");
@@ -3028,6 +3074,7 @@ static int win_apply_backdrop(int wid, int kind) {
       DwmSetWindowAttribute(w->h, MB_DWMWA_SYSTEMBACKDROP_TYPE, &bt, sizeof bt);
       MARGINS zero = {0, 0, 0, 0};
       DwmExtendFrameIntoClientArea(w->h, &zero);
+      win_set_inset_caption_hidden(w, 0);
       w->backdrop = 0;
       mb_render_set_clear(wid, 0);
       InvalidateRect(w->h, NULL, TRUE);
@@ -3044,6 +3091,7 @@ static int win_apply_backdrop(int wid, int kind) {
     DwmExtendFrameIntoClientArea(w->h, &zero);
     return 0;
   }
+  win_set_inset_caption_hidden(w, 1);
   w->backdrop = kind;
   mb_render_set_clear(wid, 1);
   InvalidateRect(w->h, NULL, TRUE);
@@ -3094,6 +3142,10 @@ void mb_host_set_full_screen(int32_t on) {
     ws->saved_style = GetWindowLongPtrW(h, GWL_STYLE);
     ws->saved_ex_style = GetWindowLongPtrW(h, GWL_EXSTYLE);
     ws->full_screen = 1;
+    if (ws->backdrop_no_caption) {
+      DWORD corner = MB_DWMWCP_DEFAULT;
+      DwmSetWindowAttribute(h, MB_DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof corner);
+    }
     SetWindowLongPtrW(h, GWL_STYLE, ws->saved_style & ~(LONG_PTR)(WS_CAPTION | WS_THICKFRAME));
     SetWindowLongPtrW(h, GWL_EXSTYLE,
                       ws->saved_ex_style & ~(LONG_PTR)(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE |
@@ -3104,6 +3156,10 @@ void mb_host_set_full_screen(int32_t on) {
     ws->full_screen = 0;
     SetWindowLongPtrW(h, GWL_STYLE, ws->saved_style);
     SetWindowLongPtrW(h, GWL_EXSTYLE, ws->saved_ex_style);
+    if (ws->backdrop_no_caption) {
+      DWORD corner = MB_DWMWCP_ROUND;
+      DwmSetWindowAttribute(h, MB_DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof corner);
+    }
     SetWindowPlacement(h, &ws->saved_place);
     SetWindowPos(h, NULL, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
