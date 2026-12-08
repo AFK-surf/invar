@@ -2182,8 +2182,6 @@ int main(void) {
   dcomp = (IDCompositionDevice *)1;
   flip_chain = 1;
 
-  mb_render_use(1);
-  dtarget = (IDCompositionTarget *)1;
   mb_render_use(0);
   dtarget = (IDCompositionTarget *)1;
   chain = &fake_sc0;
@@ -2234,6 +2232,7 @@ int main(void) {
   CHECK(SUCCEEDED(dev->CreateRenderTargetView(w1_tex, NULL, &w1_rtv)) && w1_rtv != NULL);
   mb_render_use(1);
   render_win_fresh(rw);
+  dtarget = (IDCompositionTarget *)1;
   chain = &fake_sc1;
   rtv = w1_rtv;
   fb_w = 128; fb_h = 128; vw = 128.0; vh = 128.0; vscale = 1.0;
