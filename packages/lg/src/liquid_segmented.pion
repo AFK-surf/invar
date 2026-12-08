@@ -488,8 +488,10 @@ pub fn liquid_segmented_node(
                     let _ = ring
                     .over(view::Live::Is(true))
                     .points(view::Live::Is(false))
+                    // (the ring hugs the thumb's capsule, `pad` in from the track's top and foot as from its ends:
+                    // concentric with the track, never a squarer box the track's full height)
                     .margin(view::Live::By(fn() {
-                      let out = seg_hit_out()
+                      let out = seg_hit_out() + pad
                       (0.0, out, 0.0, out)
                     }))
                     .radius(view::Live::By(fn() { inner_h() / 2.0 }))

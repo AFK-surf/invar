@@ -402,7 +402,7 @@ pub fn liquid_nav_bar_node(
 pub fn liquid_toolbar_node(
   parent : view::View,
   body : (view::View) -> Unit,
-  height~ : Double = 36.0,
+  height~ : Double = 38.0,
   pad_x~ : Double = ovl_toolbar_px,
   pad? : Double,
   gap~ : Double = ovl_toolbar_gap,
@@ -449,7 +449,7 @@ pub fn liquid_toolbar_node(
 pub fn liquid_toolbar_with_node(
   parent : view::View,
   body : (view::View, headless::Toolbar) -> Unit,
-  height~ : Double = 36.0,
+  height~ : Double = 38.0,
   pad_x~ : Double = ovl_toolbar_px,
   pad? : Double,
   gap~ : Double = ovl_toolbar_gap,
@@ -492,13 +492,23 @@ pub fn liquid_toolbar_divider(
 pub fn liquid_panel_node(
   parent : view::View,
   body : (view::View) -> Unit,
-  radius~ : Double = ovl_panel_radius,
-  pad~ : Double = ovl_panel_pad,
+  radius? : Double,
+  pad? : Double,
   gap~ : Double = 0.0,
   floating~ : Bool = false,
   label~ : () -> String = fn() { "Panel" },
   loc~ : String = "",
 ) -> view::View {
+  // (a floating panel is an overlay, 28 round, 12 in (its words `overlay_text_inset` more); a content panel a card,
+  // 20 round, 16 in, as a surface card)
+  let radius = match radius {
+    Some(r) => r
+    None => if floating { ovl_panel_floating_radius } else { ovl_panel_radius }
+  }
+  let pad = match pad {
+    Some(p) => p
+    None => if floating { ovl_popover_pad } else { ovl_panel_pad }
+  }
   parent.box(loc=loc, fn(panel : view::View) -> Unit {
     panel
     .padding(view::Live::Is((pad, pad, pad, pad)))
@@ -506,6 +516,7 @@ pub fn liquid_panel_node(
     .radius(view::Live::Is(radius))
     .lends(surface_context_lent, SurfaceContext::Content)
     .says(view::Live::By(fn() { Some(view::said(view::Role::Group, label=label())) }))
+    lend_enclosed(panel, fn() { radius }, pad)
     if floating {
       lg_apply_glass_surface(panel, fn() { lg_panel_glass(is_dark_in(panel)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(panel)) })
     } else {
@@ -588,6 +599,13 @@ fn ovl_list_items(rows : Array[LiquidListRow]) -> Array[LiquidListItem] {
   out
 }
 
+/// Top margin that puts a row's 13pt trailing value on its 14pt title's baseline: the difference of the two line
+/// boxes' baselines as the host sets them (`ui::line_baseline`), else the line-box centring `ovl_first_line_sub_pt`.
+fn ovl_value_baseline_pt() -> Double {
+  let d = ui::line_baseline(ovl_list_first_line_h, size=ovl_type_body) - ui::line_baseline(ovl_type_sub * 1.4, size=ovl_type_sub)
+  if d >= 0.0 && d <= ovl_list_first_line_h - ovl_type_sub * 1.4 { d } else { ovl_first_line_sub_pt }
+}
+
 fn ovl_list_row_inner(r : view::View, item_sig : signals::Signal[LiquidListItem], loc~ : String = "") -> Unit {
   let row = fn() -> LiquidListRow { item_sig.get().row }
   let title_ink = fn() -> Int64 {
@@ -617,8 +635,9 @@ fn ovl_list_row_inner(r : view::View, item_sig : signals::Signal[LiquidListItem]
     })
   })
   r.show(fn() { row().value != "" }, fn(v : view::View) -> Unit {
+    // (on the title's baseline: the two sizes' baselines as the host sets them, the line-box centring where it says none)
     let _ = v
-    .margin(view::Live::Is((0.0, ovl_first_line_sub_pt, 0.0, 0.0)))
+    .margin(view::Live::By(fn() { (0.0, ovl_value_baseline_pt(), 0.0, 0.0) }))
     .words(view::Live::By(fn() { row().value }), look=words_at(ovl_type_sub))
     .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(v)) }))
   })
@@ -637,14 +656,55 @@ pub fn liquid_list_node(
   rows : () -> Array[LiquidListRow],
   header~ : () -> String = fn() { "" },
   footer~ : () -> String = fn() { "" },
-  dividers~ : Bool = true,
-  flat~ : Bool = false,
+  dividers? : Bool,
+  flat? : Bool,
   glass~ : Bool = false,
+  radius? : Double,
   loc~ : String = "",
 ) -> view::View {
+  let enclosed = enclosed_radius_by(parent)
+  // Inside a drawer / sheet / dialog / popover / panel / card the enclosing surface is the card: the list goes
+  // borderless by default, never a card inside a card. On a page's own canvas it stays a grouped card.
+  let is_flat = match flat {
+    Some(v) => v
+    None => !glass && enclosed is Some(_)
+  }
+  let bare = is_flat && !glass
+  let show_dividers = match dividers {
+    Some(v) => v
+    None => !is_flat
+  }
+  // A grouped card: a card (20) on a page; nested in a surface, concentric with the corner it leaves it, at least a
+  // block's (`max(R - pad, 12)`, never rounder than a card).
+  let card_r = fn() -> Double {
+    match enclosed {
+      Some(ir) => dmin(ovl_list_radius, dmax(ir(), r_block))
+      None => ovl_list_radius
+    }
+  }
+  // Rows. Borderless in a surface: the highlight a capsule, half a one-line row (kept as a subtitle grows it). In a
+  // card: edge to edge (pad 0), the first row taking the card's top corners, the last its foot's, those between square,
+  // so a one-row group is a capsule. `radius` overrides both.
+  let row_corners = fn(idx : Int) -> Option[(Double, Double, Double, Double)] {
+    match radius {
+      Some(r) => Some((r, r, r, r))
+      None =>
+      if bare {
+        let r = ovl_list_row_min_h / 2.0
+        Some((r, r, r, r))
+      } else {
+        let cr = card_r()
+        let n = rows().length()
+        let top = if idx == 0 { cr } else { 0.0 }
+        let foot = if idx == n - 1 { cr } else { 0.0 }
+        Some((top, top, foot, foot))
+      }
+    }
+  }
+  let meta_px = if bare { ovl_list_row_px } else { ovl_list_meta_px }
   parent.box(loc=loc, fn(wrap : view::View) -> Unit {
     wrap.show(fn() { header() != "" }, fn(h : view::View) -> Unit {
-      h.padding(view::Live::Is((ovl_list_meta_px, 0.0, ovl_list_meta_px, ovl_list_meta_py)))
+      h.padding(view::Live::Is((meta_px, 0.0, meta_px, ovl_list_meta_py)))
       let _ = h.box(fn(w : view::View) -> Unit {
         let _ = w
         .words(view::Live::By(header), look=words_at(ovl_type_meta, weight=ovl_weight_semibold))
@@ -652,9 +712,13 @@ pub fn liquid_list_node(
       })
     })
     wrap.box(fn(card : view::View) -> Unit {
+      if !bare {
+        card
+        .padding(view::Live::Is((ovl_list_pad, ovl_list_pad, ovl_list_pad, ovl_list_pad)))
+        .radius(view::Live::By(card_r))
+        |> ignore
+      }
       card
-      .padding(view::Live::Is((ovl_list_pad, ovl_list_pad, ovl_list_pad, ovl_list_pad)))
-      .radius(view::Live::Is(ovl_list_radius))
       .lends(surface_context_lent, SurfaceContext::Content)
       .says(view::Live::By(fn() {
         let h = header()
@@ -662,22 +726,28 @@ pub fn liquid_list_node(
       }))
       if glass {
         lg_apply_glass_surface(card, fn() { lg_panel_glass(is_dark_in(card)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(card)) })
-      } else if flat {
-        let _ = card
-        .ground(view::Live::By(fn() { if is_dark_in(card) { 0xFFFFFF12L } else { 0x0000000AL } }))
-        .edge(view::Live::By(fn() { (hairline_w, ovl_hairline(is_dark_in(card))) }))
+      } else if bare {
+        ()
       } else {
         let _ = card
         .ground(view::Live::By(fn() { surface_in(card).card }))
         .edge(view::Live::By(fn() { (hairline_w, surface_in(card).separator) }))
       }
-      if !dividers {
-        let _ = card.gap(view::Live::Is(ovl_list_gap_nodiv))
+      if !show_dividers {
+        card.gap(view::Live::Is(if bare { ovl_list_gap_flat } else { ovl_list_gap_nodiv })) |> ignore
       }
       card.each(fn() { ovl_list_items(rows()) }, fn(it : LiquidListItem) -> String { it.key }, fn(slot : view::View, item_sig : signals::Signal[LiquidListItem]) -> Unit {
-        if dividers {
+        if show_dividers {
           slot.show(fn() { item_sig.get().idx > 0 }, at_once=true, fn(sep : view::View) -> Unit {
-            sep.padding(view::Live::Is((ovl_list_sep_inset, ovl_list_sep_py, ovl_list_sep_inset, ovl_list_sep_py)))
+            // (from where the row's words start to the card's edge, rows touching either side of it in a card)
+            sep.padding(view::Live::By(fn() {
+              let lead = if item_sig.get().has_icon { ovl_list_row_px + ovl_toast_icon_size + ovl_list_row_gap } else { ovl_list_row_px }
+              if bare {
+                (lead, ovl_list_sep_py, ovl_list_row_px, ovl_list_sep_py)
+              } else {
+                (lead, 0.0, 0.0, 0.0)
+              }
+            }))
             let _ = sep.box(fn(line : view::View) -> Unit {
               let _ = line.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(fn() { ovl_hairline(is_dark_in(line)) }))
             })
@@ -706,7 +776,7 @@ pub fn liquid_list_node(
               .min_height(view::Live::Is(Some(ovl_list_row_min_h)))
               .padding(view::Live::Is((ovl_list_row_px, ovl_list_row_py, ovl_list_row_px, ovl_list_row_py)))
               .gap(view::Live::Is(ovl_list_row_gap))
-              .radius(view::Live::Is(ovl_list_row_radius))
+              .corners(view::Live::By(fn() { row_corners(item_sig.get().idx) }))
               .alpha(view::Live::By(fn() { if btn.disabled() { ovl_disabled_alpha } else { 1.0 } }))
               ovl_attach_row_ground(
                 r,
@@ -727,7 +797,7 @@ pub fn liquid_list_node(
             .min_height(view::Live::Is(Some(ovl_list_row_min_h)))
             .padding(view::Live::Is((ovl_list_row_px, ovl_list_row_py, ovl_list_row_px, ovl_list_row_py)))
             .gap(view::Live::Is(ovl_list_row_gap))
-            .radius(view::Live::Is(ovl_list_row_radius))
+            .corners(view::Live::By(fn() { row_corners(item_sig.get().idx) }))
             .ground(view::Live::By(fn() { if item_sig.get().row.active { ovl_row_selected(is_dark_in(r)) } else { clear } }))
             .alpha(view::Live::By(fn() { if item_sig.get().row.disabled { ovl_disabled_alpha } else { 1.0 } }))
             ovl_list_row_inner(r, item_sig)
@@ -787,7 +857,8 @@ pub fn liquid_disclosure_node(
         .lies_along(view::Live::Is(view::Lies::Between))
         .padding(view::Live::Is((ovl_disc_hdr_px, ovl_disc_hdr_py, ovl_disc_hdr_px, ovl_disc_hdr_py)))
         .gap(view::Live::Is(ovl_list_row_gap))
-        .radius(view::Live::Is(ovl_disc_hdr_radius))
+        // (a capsule: half its one-line height, kept as a subtitle grows it)
+        .radius(view::Live::Is((ovl_disc_hdr_py * 2.0 + ovl_list_first_line_h) / 2.0))
         .alpha(view::Live::By(fn() { if d.disabled() { ovl_disabled_alpha } else { 1.0 } }))
         ovl_attach_row_ground(
           hdr,
@@ -830,6 +901,7 @@ pub fn liquid_disclosure_node(
       })
       let _ = body.box(fn(inner : view::View) -> Unit {
         inner.padding(view::Live::Is((ovl_disc_body_px, ovl_disc_body_py, ovl_disc_body_px, ovl_disc_body_py)))
+        lend_enclosed(inner, fn() { ovl_disc_radius }, ovl_disc_pad + ovl_disc_body_px)
         content(inner)
       })
     })

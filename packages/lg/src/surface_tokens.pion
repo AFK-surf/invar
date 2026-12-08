@@ -129,13 +129,27 @@ pub fn surface() -> SurfacePalette {
   surface_for(is_dark())
 }
 
-/// Concentric corner ladder (pt).
-pub let r_sheet : Double = 34.0
-pub let r_panel : Double = 26.0
+/// The three container corners (pt), `corner_ladder`: an overlay's (drawer, sheet, dialog, popover, floating panel,
+/// action sheet), a card's (surface card, grouped list, content panel, disclosure, menu, toast), a block's (code
+/// block, media, the least a nested block takes: `max(R - pad, r_block)`). Controls are capsules: half their height.
+pub let r_overlay : Double = 28.0
 pub let r_card : Double = 20.0
-pub let r_row : Double = 12.0
-pub let r_chip : Double = 8.0
+pub let r_block : Double = 12.0
+/// A list row's highlight: a capsule, half a one-line row (40 / 2).
+pub let row_radius : Double = 20.0
+/// Deprecated: `r_overlay`.
+pub let r_sheet : Double = 28.0
+/// Deprecated: `r_overlay`.
+pub let r_panel : Double = 28.0
+/// Deprecated: rows are capsules, `row_radius`.
+pub let r_row : Double = 20.0
+/// Deprecated: chips are capsules, half their 32pt height.
+pub let r_chip : Double = 16.0
 pub let hairline_w : Double = 0.5
+/// What bare words and title blocks stand further in inside an overlay (popover, floating panel), whose own 12pt inset
+/// keeps its corner controls concentric: 12 + 8 == 20 from the edge, as a dialog's and a sheet's words. Never widen the
+/// overlay's inset for the words' sake: the 32pt controls in its corners would stop following its 28.
+pub let overlay_text_inset : Double = 8.0
 
 /// Exact concentric inner corner radius: `max(0.0, outer - inset)`.
 pub fn concentric(outer : Double, inset : Double) -> Double {
@@ -171,18 +185,58 @@ pub fn is_flat_in(parent : view::View, flat : Option[Bool]) -> Bool {
   }
 }
 
+/// Say `v` is a surface enclosing what it holds: `radius` round, its content `inset` in from its edges. Content
+/// built under it (a `liquid_list_node`, a nested card) reads the inner concentric corner `radius - inset` through
+/// `enclosed_radius_in` and goes borderless instead of drawing a card inside the card. Rides on
+/// `View::corner_scope` (the tree's container-relative corner), so `View::concentric_radius` sees it too.
+pub fn lend_enclosed(v : view::View, radius : () -> Double, inset : Double) -> Unit {
+  v.corner_scope(radius, inset=fn() { inset }) |> ignore
+}
+
+/// The inner concentric corner left by the nearest enclosing surface (`lend_enclosed`: a drawer, sheet, dialog,
+/// popover, panel, card or disclosure), followed as it changes; `None` on a page's own canvas.
+fn enclosed_radius_by(parent : view::View) -> Option[() -> Double] {
+  match parent.container_corner() {
+    Some(_) =>
+    match parent.concentric_radius(fn() { 0.0 }) {
+      view::Live::By(f) => Some(f)
+      view::Live::Is(r) => Some(fn() { r })
+    }
+    None => None
+  }
+}
+
+/// The inner concentric corner (`concentric(outer_r, pad)`) left by the nearest enclosing surface
+/// (`lend_enclosed`), as it is now; `None` on a page's own canvas.
+pub fn enclosed_radius_in(parent : view::View) -> Option[Double] {
+  match enclosed_radius_by(parent) {
+    Some(f) => Some(signals::untracked(f))
+    None => None
+  }
+}
+
 /// Clean solid Content Layer card (`surface().card` or `card_secondary` + `0.5pt` `surface().separator`).
 /// Zero `Glass::liquid`, zero heavy outer shadow. Automatically lends `SurfaceContext::Content` to children.
 pub fn surface_card_node(
   parent : view::View,
   body : (view::View) -> Unit,
-  radius~ : Double = r_card,
+  radius? : Double,
   pad~ : Double = 16.0,
   gap~ : Double = 0.0,
   secondary~ : Bool = false,
   label~ : () -> String = fn() { "" },
   loc~ : String = "",
 ) -> view::View {
+  // (a card on a page is a card's 20; nested in a surface it is a block concentric with the corner that surface leaves
+  // it, at least a block's: `max(R - pad, 12)`)
+  let radius = match radius {
+    Some(r) => r
+    None =>
+    match enclosed_radius_in(parent) {
+      Some(ir) => dmin(r_card, dmax(ir, r_block))
+      None => r_card
+    }
+  }
   parent.box(loc=loc, fn(card : view::View) -> Unit {
     card
     .padding(view::Live::Is((pad, pad, pad, pad)))
@@ -202,6 +256,7 @@ pub fn surface_card_node(
         None
       }
     }))
+    lend_enclosed(card, fn() { radius }, pad)
     body(card)
   })
 }
@@ -212,7 +267,7 @@ pub fn surface_section_node(
   body : (view::View) -> Unit,
   header~ : () -> String = fn() { "" },
   footer~ : () -> String = fn() { "" },
-  radius~ : Double = r_card,
+  radius? : Double,
   pad~ : Double = 0.0,
   loc~ : String = "",
 ) -> view::View {
@@ -228,7 +283,7 @@ pub fn surface_section_node(
     surface_card_node(
       wrap,
       body,
-      radius=radius,
+      radius?=radius,
       pad=pad,
       label=header,
       loc=loc,
@@ -415,7 +470,7 @@ pub fn surface_code_block_node(
   runs? : () -> Array[text::Run],
   on_copy? : () -> Unit,
   max_height? : Double,
-  radius~ : Double = r_row,
+  radius~ : Double = r_block,
   trim_trailing_newline~ : Bool = true,
   tab_size~ : Int = 4,
   loc~ : String = "",
@@ -454,7 +509,8 @@ pub fn surface_code_block_node(
         )
         .ink(view::Live::By(fn() { surface_in(lbl).ink_secondary }))
       })
-      let copy_r = concentric(radius, 6.0)
+      // (a control: a capsule, half its 24pt height)
+      let copy_r = 12.0
       let _ = headless::button(
         hdr,
         fn() { if copied.get() { "Copied" } else { "Copy" } },

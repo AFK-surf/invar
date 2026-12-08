@@ -61,7 +61,7 @@ pub fn lg_edit_bar(
   parent : view::View,
   items : Array[EditBarItem],
   height~ : Double = edit_bar_height,
-  pad_x~ : Double = 5.0,
+  pad_x? : Double,
   item_pad_x~ : Double = 12.0,
   font_size~ : Double = 13.0,
   label~ : String = "Edit bar",
@@ -71,11 +71,17 @@ pub fn lg_edit_bar(
     let r = height * 0.5
     let inner_h = dmath::max(24.0, height - 6.0)
     let inner_r = inner_h * 0.5
+    // (the items' capsules concentric with the bar's: as far in from its ends as from its top and foot)
+    let inset = (height - inner_h) / 2.0
+    let px = match pad_x {
+      Some(p) => p
+      None => inset
+    }
     bar
     .row(view::Live::Is(true))
     .height(view::Live::Is(Some(height)))
     .radius(view::Live::Is(r))
-    .padding(view::Live::Is((pad_x, 3.0, pad_x, 3.0)))
+    .padding(view::Live::Is((px, inset, px, inset)))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .shrink(view::Live::Is(0.0))
     .clips(view::Live::Is(true))
@@ -171,7 +177,7 @@ pub fn EditBar(
   parent : view::View,
   items~ : Array[EditBarItem] = [],
   height~ : Double = edit_bar_height,
-  pad_x~ : Double = 5.0,
+  pad_x? : Double,
   item_pad_x~ : Double = 12.0,
   font_size~ : Double = 13.0,
   label~ : String = "Edit bar",
@@ -181,7 +187,7 @@ pub fn EditBar(
     parent,
     items,
     height=height,
-    pad_x=pad_x,
+    pad_x?=pad_x,
     item_pad_x=item_pad_x,
     font_size=font_size,
     label=label,

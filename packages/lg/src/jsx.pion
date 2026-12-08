@@ -185,8 +185,8 @@ pub fn Chip(
 /// 6. Adaptive-height panel (solid Apple content card by default; pass `floating` for glass inspector).
 pub fn Panel(
   parent : view::View,
-  radius~ : Double = ovl_panel_radius,
-  pad~ : Double = ovl_panel_pad,
+  radius? : Double,
+  pad? : Double,
   gap~ : Double = 0.0,
   floating~ : Bool = false,
   into label~ : view::Live[String] = .Is(""),
@@ -197,8 +197,8 @@ pub fn Panel(
   liquid_panel_node(
     parent,
     children,
-    radius=radius,
-    pad=pad,
+    radius?=radius,
+    pad?=pad,
     gap=gap,
     floating=floating,
     label=live_getter(label, label_by),
@@ -227,7 +227,7 @@ pub fn Card(
 /// 8. Floating single-layer Liquid Glass toolbar.
 pub fn Toolbar(
   parent : view::View,
-  height~ : Double = 36.0,
+  height~ : Double = 38.0,
   pad_x~ : Double = ovl_toolbar_px,
   gap~ : Double = ovl_toolbar_gap,
   children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
@@ -252,10 +252,10 @@ pub fn ToolbarDivider(
   liquid_toolbar_divider(parent, height=height, loc=loc)
 }
 
-/// 10. Floating bar pill action group (`34pt` capsule, `30pt` flat/ghost buttons inside).
+/// 10. Floating bar pill action group (`36pt` capsule, `32pt` flat/ghost buttons 2pt in).
 pub fn BarPillGroup(
   parent : view::View,
-  height~ : Double = 34.0,
+  height~ : Double = 36.0,
   pad~ : Double = 2.0,
   gap~ : Double = 2.0,
   into label~ : view::Live[String] = .Is(""),
@@ -419,7 +419,7 @@ pub fn Segmented(
   selected_by? : () -> Int,
   on_select~ : (Int) -> Unit = fn(_i : Int) -> Unit { () },
   width? : Double,
-  height~ : Double = 30.0,
+  height~ : Double = 32.0,
   drag? : DampedDrag,
   flat? : Bool,
   loc~ : String = "",
@@ -496,6 +496,7 @@ pub fn TextField(
   into disabled~ : view::Live[Bool] = .Is(false),
   disabled_by? : () -> Bool,
   flat? : Bool,
+  radius? : Double,
   loc~ : String = "",
 ) -> view::View {
   liquid_text_field_node(
@@ -506,6 +507,7 @@ pub fn TextField(
     clearable=clearable,
     disabled=live_getter(disabled, disabled_by),
     flat?=flat,
+    radius?=radius,
     loc=loc,
   )
 }
@@ -517,6 +519,7 @@ pub fn SearchBar(
   placeholder~ : String = "Search",
   into label~ : view::Live[String] = .Is("Search"),
   label_by? : () -> String,
+  flat? : Bool,
   loc~ : String = "",
 ) -> view::View {
   liquid_search_bar_node(
@@ -524,6 +527,7 @@ pub fn SearchBar(
     field,
     placeholder=placeholder,
     label=live_getter(label, label_by),
+    flat?=flat,
     loc=loc,
   )
 }
@@ -620,7 +624,7 @@ pub fn Sheet(
   footer? : (view::View) -> Unit,
   on_back? : () -> Unit,
   can_back_by? : () -> Bool,
-  width~ : Double = 520.0,
+  width~ : Double = ovl_sheet_w,
   max_height~ : Double = 560.0,
   detents~ : Bool = false,
   expanded_by? : () -> Bool,
@@ -846,7 +850,7 @@ pub fn Disclosure(
 /// 26. Zero-glass Apple Content Layer card (`surface().card` + `0.5pt` `surface().separator`).
 pub fn SurfaceCard(
   parent : view::View,
-  radius~ : Double = r_card,
+  radius? : Double,
   pad~ : Double = 16.0,
   gap~ : Double = 0.0,
   secondary~ : Bool = false,
@@ -858,7 +862,7 @@ pub fn SurfaceCard(
   surface_card_node(
     parent,
     children,
-    radius=radius,
+    radius?=radius,
     pad=pad,
     gap=gap,
     secondary=secondary,
@@ -874,7 +878,7 @@ pub fn SurfaceSection(
   header_by? : () -> String,
   into footer~ : view::Live[String] = .Is(""),
   footer_by? : () -> String,
-  radius~ : Double = r_card,
+  radius? : Double,
   pad~ : Double = 0.0,
   children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
   loc~ : String = "",
@@ -884,7 +888,7 @@ pub fn SurfaceSection(
     children,
     header=live_getter(header, header_by),
     footer=live_getter(footer, footer_by),
-    radius=radius,
+    radius?=radius,
     pad=pad,
     loc=loc,
   )
@@ -900,7 +904,7 @@ pub fn CodeBlock(
   runs_by? : () -> Array[text::Run],
   on_copy? : () -> Unit,
   max_height? : Double,
-  radius~ : Double = r_row,
+  radius~ : Double = r_block,
   trim_trailing_newline~ : Bool = true,
   tab_size~ : Int = 4,
   loc~ : String = "",
@@ -1085,4 +1089,33 @@ pub fn Theme(
   loc~ : String = "",
 ) -> view::View {
   theme_node(parent, children, dark?=dark, dark_by?=dark_by, loc=loc)
+}
+
+/// 35. Grouped list of rows (`LiquidListRow`: icon, title, subtitle, trailing value, chevron). A grouped card on a
+/// page's canvas; borderless (`flat`) by default inside a drawer, sheet, dialog, popover, panel or card, its rows
+/// concentric with that surface's inner corner.
+pub fn List(
+  parent : view::View,
+  rows~ : () -> Array[LiquidListRow],
+  into header~ : view::Live[String] = .Is(""),
+  header_by? : () -> String,
+  into footer~ : view::Live[String] = .Is(""),
+  footer_by? : () -> String,
+  dividers? : Bool,
+  flat? : Bool,
+  glass~ : Bool = false,
+  radius? : Double,
+  loc~ : String = "",
+) -> view::View {
+  liquid_list_node(
+    parent,
+    rows,
+    header=live_getter(header, header_by),
+    footer=live_getter(footer, footer_by),
+    dividers?=dividers,
+    flat?=flat,
+    glass=glass,
+    radius?=radius,
+    loc=loc,
+  )
 }

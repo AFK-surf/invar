@@ -1075,7 +1075,7 @@ fn lib_navigation_section(
             wide,
             wide,
             fn() { "Library deck" },
-            radius=lg::tile_inner / 2.0 + lg::tile_gap,
+            radius=lg::r_overlay,
             floating=true,
             press=fn() { },
             content=fn(c) {
@@ -2374,10 +2374,11 @@ fn library_page(
                   .ink(view::Live::By(fn() { lg::alpha(lg::colors_in(w).content, 0.72) }))
                 })
                 let _ = headless::button(f, fn() { "Done" }, fn(_e) -> Unit { drawer_open.set(false) }, fn(bv, btn) {
+                  // (a standard 32pt capsule: 12 in from the drawer's 28 corner, concentric with it)
                   let _ = bv
-                  .height(view::Live::Is(Some(32.0)))
+                  .height(view::Live::Is(Some(lg::button_h)))
                   .padding(view::Live::Is((16.0, 0.0, 16.0, 0.0)))
-                  .radius(view::Live::Is(16.0))
+                  .radius(view::Live::Is(lg::button_h / 2.0))
                   .lines_up(view::Live::Is(Some(view::Along::Middle)))
                   .lies_along(view::Live::Is(view::Lies::Middle))
                   .ground(view::Live::Is(lib_cobalt))
@@ -2437,10 +2438,11 @@ fn library_page(
                   sheet_expanded.set(false)
                 },
                 fn(bv, btn) {
+                  // (a standard 32pt capsule: 12 in from the sheet's 28 corner, concentric with it)
                   let _ = bv
-                  .height(view::Live::Is(Some(32.0)))
+                  .height(view::Live::Is(Some(lg::button_h)))
                   .padding(view::Live::Is((16.0, 0.0, 16.0, 0.0)))
-                  .radius(view::Live::Is(16.0))
+                  .radius(view::Live::Is(lg::button_h / 2.0))
                   .lines_up(view::Live::Is(Some(view::Along::Middle)))
                   .lies_along(view::Live::Is(view::Lies::Middle))
                   .ground(view::Live::Is(lib_vermilion))

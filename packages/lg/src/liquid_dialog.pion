@@ -62,14 +62,14 @@ pub fn liquid_dialog_surface_decorate(
   shell
 }
 
-/// Composable single-layer dense Liquid Glass dialog shell (`r=24pt` by default) with symmetric
+/// Composable single-layer dense Liquid Glass dialog shell (an overlay's `r=28pt` by default) with symmetric
 /// `liquid_dialog_glass`, `glass_overlay_shadow`, `shadow_outside(Is(true))`, solid-mode 1pt hairline
 /// fallback, and `clips(Is(true))`. Lets callers such as centered panels, confirm dialogs, and command
 /// switchers own their routing, scroll body, and footer layout while reusing calibrated dialog optics.
 pub fn liquid_dialog_shell_node(
   parent : view::View,
   body : (view::View) -> Unit,
-  radius~ : Double = 24.0,
+  radius~ : Double = dialog_radius,
   solid? : () -> Int64,
   tint_light? : Int64,
   shadow? : () -> (Double, Double, Int64),
@@ -79,6 +79,8 @@ pub fn liquid_dialog_shell_node(
 ) -> view::View {
   parent.box(loc=loc, fn(shell : view::View) -> Unit {
     shell.lends(surface_context_lent, SurfaceContext::Content)
+    // (the body lays itself out: what it holds starts at the shell's edge)
+    lend_enclosed(shell, fn() { radius }, 0.0)
     liquid_dialog_surface_decorate(
       shell,
       radius?=Some(radius),
@@ -92,12 +94,11 @@ pub fn liquid_dialog_shell_node(
   })
 }
 
-/// Alert geometry: 24pt card radius, 30pt capsule buttons (r=15pt) inside 9pt padding -> 9 + 15 = 24pt exact concentric.
-let dialog_card_radius : Double = 24.0
-let dialog_button_h : Double = 30.0
+/// Alert geometry: an overlay's 28pt card, 32pt capsule buttons (r=16pt) 12pt in -> 12 + 16 = 28pt exact concentric.
 /// 36pt hit target: the button reaches 3pt past the capsule above and below (zero visual shift).
 let dialog_button_hit_h : Double = 36.0
-let dialog_button_hit_out : Double = (dialog_button_hit_h - dialog_button_h) / 2.0
+/// (`button_h`, 32, as a literal: a global read across files at init is not ordered)
+let dialog_button_hit_out : Double = (dialog_button_hit_h - 32.0) / 2.0
 
 fn dialog_button(
   parent : view::View,
@@ -108,10 +109,10 @@ fn dialog_button(
   loc~ : String = "",
 ) -> view::View {
   headless::button(loc=loc, parent, label, fn(_e) -> Unit { press() }, fn(b : view::View, btn : headless::Button) -> Unit {
-    let btn_r = dialog_button_h / 2.0
+    let btn_r = button_h / 2.0
     let hover_t = motion::hover_fade(b, fn() { btn.hovered() })
     let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
-    // 36pt hit area around the 30pt visual capsule: -3pt vertical margins keep layout height and the 9 + 15 = 24 concentric edge.
+    // 36pt hit area around the 32pt visual capsule: -2pt vertical margins keep layout height and the 12 + 16 = 28 concentric edge.
     b
     .grow(view::Live::Is(1.0))
     .row(view::Live::Is(true))
@@ -125,7 +126,7 @@ fn dialog_button(
       .row(view::Live::Is(true))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .lies_along(view::Live::Is(view::Lies::Middle))
-      .height(view::Live::Is(Some(dialog_button_h)))
+      .height(view::Live::Is(Some(button_h)))
       .padding(view::Live::Is((button_px, 0.0, button_px, 0.0)))
       .radius(view::Live::Is(btn_r))
       .ground(
@@ -151,7 +152,7 @@ fn dialog_button(
 }
 
 /// A LiquidDialog in `parent` (the window's root, or a layer over all of it), open while `open` says.
-/// Compact iOS 26/27 Alert proportions (`width=320pt`, `r=34pt`, concentric `40pt` buttons inside `14pt` padding).
+/// Compact iOS 26/27 Alert proportions (`width=320pt`, an overlay's `r=28pt`, concentric 32pt capsule buttons 12pt in).
 pub fn liquid_dialog_node(
   parent : view::View,
   open : () -> Bool,
@@ -184,7 +185,7 @@ pub fn liquid_dialog_node(
         .padding(view::Live::Is((dialog_inset, dialog_inset, dialog_inset, dialog_inset)))
         let _ = headless::dialog(room, title, open, on_close, description=text, fn(card : view::View, _dlg : headless::Dialog) -> Unit {
           card
-          .radius(view::Live::Is(dialog_card_radius))
+          .radius(view::Live::Is(dialog_radius))
           .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(card)) }))
           .shadow_outside(view::Live::Is(true))
           .glass(view::Live::By(fn() { Some(liquid_dialog_glass(dark=is_dark_in(card))) }))
@@ -217,7 +218,7 @@ pub fn liquid_dialog_node(
             .row(view::Live::Is(true))
             .gap(view::Live::Is(10.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
-            .padding(view::Live::Is((9.0, 0.0, 9.0, 9.0)))
+            .padding(view::Live::Is((dialog_btn_inset, 0.0, dialog_btn_inset, dialog_btn_inset)))
             dialog_button(r, cancel, on_close, fn() { cancel_ground(is_dark_in(r)) }, fn() { colors_in(r).content })
             let _ = dialog_button(r, action, on_action, fn() { dialog_action_ground(is_dark_in(r)) }, fn() { white })
           })

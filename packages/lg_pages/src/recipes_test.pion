@@ -1,0 +1,71 @@
+// The reference recipes hold the grammar they teach: light and dark, zero glass, scroll, corner and craft faults.
+
+import "lg"
+import "signals"
+import "ui"
+import "view"
+
+fn recipe_case(make : (view::View) -> Unit, dark~ : Bool, w~ : Double = 900.0, h~ : Double = 700.0) -> ui::Tester {
+  lg::set_dark(Some(dark))
+  let t = ui::Tester::tree(make, w~, h~, theme=lg::ui_theme, platform=0, dark~)
+  t.run_shown(1500.0)
+  t
+}
+
+fn recipe_gate(name : String, make : (view::View) -> Unit, overlay~ : Bool = false, w~ : Double = 900.0, h~ : Double = 700.0) -> Unit {
+  for dark in [false, true] {
+    let t = recipe_case(make, dark~, w~, h~)
+    let label = "\{name} dark=\{dark}"
+    let faults = t.corner_faults()
+    debug_assert(faults.length() == 0, "\{label}: \{faults.length()} corner faults: \{if faults.length() > 0 { faults[0] } else { "" }}")
+    lg::assert_apple_ui(t, label~, allow_large_overlay=overlay)
+    t.dispose()
+  }
+  lg::set_dark(None)
+}
+
+test "lg_pages_recipe_sidebar_drawer_is_clean" {
+  recipe_gate("sidebar drawer", fn(root) { recipe_sidebar_drawer(root) }, overlay=true, w=420.0, h=760.0)
+}
+
+test "lg_pages_recipe_settings_page_is_clean" {
+  recipe_gate("settings page", fn(root) { recipe_settings_page(root) }, w=420.0, h=860.0)
+}
+
+test "lg_pages_recipe_share_popover_is_clean" {
+  recipe_gate("share popover", fn(root) { recipe_share_popover(root) }, w=480.0, h=420.0)
+}
+
+test "lg_pages_recipe_form_sheet_is_clean" {
+  recipe_gate("form sheet", fn(root) { recipe_form_sheet(root) }, overlay=true, w=720.0, h=560.0)
+}
+
+test "lg_pages_recipe_menu_dialog_is_clean" {
+  recipe_gate("menu and select", fn(root) { recipe_menu_dialog(root) }, w=480.0, h=420.0)
+  let dialog_open = signals::signal(true)
+  let menu_open = signals::signal(false)
+  recipe_gate("confirm dialog", fn(root) { recipe_menu_dialog(root, menu_open~, dialog_open~) }, overlay=true, w=480.0, h=420.0)
+}
+
+test "lg_pages_recipe_split_workspace_is_clean" {
+  recipe_gate("split workspace", fn(root) { recipe_split_workspace(root) }, w=1000.0, h=700.0)
+}
+
+test "lg_pages_recipe_rows_follow_the_pick" {
+  lg::set_dark(Some(false))
+  let t = ui::Tester::tree(fn(root) { recipe_split_workspace(root) }, w=1000.0, h=700.0, theme=lg::ui_theme, platform=0, dark=false)
+  t.run_shown(600.0)
+  let ground_of = fn(name : String) -> Int64 {
+    match t.drawn_by_name(name, role=view::Role::Button) {
+      Some(d) => d.ground
+      None => 0L
+    }
+  }
+  debug_assert((ground_of("Overview") & 0xFFL) != 0L, "the picked row starts highlighted")
+  t.tap_by_name("Files")
+  t.run_shown(600.0)
+  // (the row left behind drops its highlight: the rows are rebuilt from the pick, read tracked)
+  debug_assert((ground_of("Overview") & 0xFFL) == 0L, "the row no longer picked drops its highlight")
+  t.dispose()
+  lg::set_dark(None)
+}

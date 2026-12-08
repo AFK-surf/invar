@@ -188,7 +188,6 @@ fn build_benchmark_im_scene(
                 let _ = liquid_button_node(acts, fn() { "Revise" }, fn() -> Unit { () }, flat=true)
               })
             },
-            radius=27.0,
             pad=12.0,
             gap=8.0,
             label=fn() { "Decision" },

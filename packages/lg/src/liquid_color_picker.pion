@@ -178,6 +178,15 @@ pub fn liquid_color_picker_node(
   label~ : () -> String = fn() { "Color Picker" },
   loc~ : String = "",
 ) -> view::View {
+  // (the colour field is a block: 12, or in a popover, a sheet or a card concentric with the corner it leaves it, at
+  // least a block's: `max(R - pad, 12)`)
+  let enclosed = enclosed_radius_in(parent)
+  let corner = fn(_own : Double) -> Double {
+    match enclosed {
+      Some(ir) => dmin(r_card, dmax(ir, r_block))
+      None => r_block
+    }
+  }
   let init_c = signals::untracked(color)
   let (init_h, init_s, init_v, init_a) = rgba_to_hsva(init_c)
   let hue_sig = signals::signal(init_h)
@@ -261,12 +270,12 @@ pub fn liquid_color_picker_node(
       .width(view::Live::Is(Some(width)))
       .height(view::Live::Is(Some(canvas_height)))
       .shrink(view::Live::Is(0.0))
-      .radius(view::Live::Is(10.0))
+      .radius(view::Live::Is(corner(10.0)))
 
       sv_wrap.box(fn(sv_grad : view::View) -> Unit {
         sv_grad
         .over(view::Live::Is(true))
-        .radius(view::Live::Is(10.0))
+        .radius(view::Live::Is(corner(10.0)))
         .clips(view::Live::Is(true))
         .ground(view::Live::By(fn() { hsva_to_rgba(hue_sig.get(), 1.0, 1.0, 1.0) }))
 
@@ -291,7 +300,7 @@ pub fn liquid_color_picker_node(
           let _ = bd
           .over(view::Live::Is(true))
           .points(view::Live::Is(false))
-          .radius(view::Live::Is(10.0))
+          .radius(view::Live::Is(corner(10.0)))
           .edge(view::Live::By(fn() { (1.0, cp_hairline(is_dark_in(bd))) }))
         })
       })
@@ -597,10 +606,9 @@ pub fn liquid_color_picker_node(
             hex_wrap,
             hex_field,
             placeholder="#000000",
-            height_by=fn() { 28.0 },
+            height_by=fn() { button_h },
             label=fn() { "Hex Color" },
             flat=true,
-            radius=8.0,
             show_label=false,
             lead=fn(slot : view::View, _ink : () -> Int64) -> Unit {
               let _ = slot.box(fn(sw : view::View) -> Unit {
@@ -716,10 +724,9 @@ pub fn liquid_color_picker_node(
                 alpha_wrap,
                 alpha_field,
                 placeholder="100",
-                height_by=fn() { 28.0 },
+                height_by=fn() { button_h },
                 label=fn() { "Opacity" },
                 flat=true,
-                radius=8.0,
                 show_label=false,
                 leaves=[ui::key_code_up, ui::key_code_down, ui::key_code_page_up, ui::key_code_page_down, ui::key_code_home, ui::key_code_end],
                 trail=fn(slot : view::View, ink : () -> Int64) -> Unit {

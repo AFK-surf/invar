@@ -709,10 +709,11 @@ fn optics_inspector(
   if stacked {
     let build_mobile_body = fn(body : view::View) {
       let _ = body
-      .padding(view::Live::Is((14.0, 12.0, 14.0, 12.0)))
+      .padding(view::Live::Is((13.0, 12.0, 13.0, 13.0)))
       .gap(view::Live::Is(8.0))
       build_header_and_sliders(body, true)
-      // Merged compact bottom row: Grid toggle left, Reset + Publish right (concentric 28 - 12 = 16 with 32pt buttons)
+      // Merged compact bottom row: Grid toggle left, Reset + Publish right, capsules in the panel's 28 corner, each at
+      // least concentric with it (28 - 13 <= 14, 16 <= 28)
       let _ = body.box(fn(foot) {
         let _ = foot
         .row(view::Live::Is(true))
@@ -763,19 +764,25 @@ fn optics_inspector(
       let _ = slot.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0)))
       let _ = slot.box(fn(insp) {
         if short_scr {
-          let _ = insp.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0))).clips(view::Live::Is(true))
+          // (as tall as what it holds, shrinking to the room left and scrolling past that: never taller than its
+          // content, so its foot row stays as far in from its foot corners as from its sides)
+          let _ = insp.shrink(view::Live::Is(1.0)).min_height(view::Live::Is(Some(0.0))).clips(view::Live::Is(true))
         }
         let _ = insp
-        .radius(view::Live::Is(28.0))
+        .radius(view::Live::Is(lg::r_overlay))
         .shadow(view::Live::Is(lg::shadow_default))
         .shadow_outside(view::Live::Is(true))
         .glass(view::Live::By(fn() { Some(inspector_glass(lg::is_dark_in(insp))) }))
         .says(view::Live::Is(Some(view::said(view::Role::Group, label="Optical Parameters"))))
         if short_scr {
-          let sc = insp.scrolls(insp_scroll, fn(inner) {
-            build_mobile_body(inner)
-          }, slop=ui::touch_slop(), bar=ui::tree_scroll_bar())
-          let _ = sc.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0)))
+          // (the panel holds a port that scrolls, never scrolls itself: what scrolls passes its corners)
+          let _ = insp.box(fn(port) {
+            let _ = port.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0)))
+            let sc = port.scrolls(insp_scroll, fn(inner) {
+              build_mobile_body(inner)
+            }, slop=ui::touch_slop(), bar=ui::tree_scroll_bar())
+            let _ = sc.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0)))
+          })
         } else {
           build_mobile_body(insp)
         }
@@ -788,8 +795,9 @@ fn optics_inspector(
     let _ = insp
     .width(view::Live::Is(Some(348.0)))
     .shrink(view::Live::Is(0.0))
-    .radius(view::Live::Is(44.0))
-    .padding(view::Live::Is((20.0, 18.0, 20.0, 20.0)))
+    // (an overlay's 28: its 32pt buttons 19 in, capsules rounder than concentric 9, no rounder than 28)
+    .radius(view::Live::Is(lg::r_overlay))
+    .padding(view::Live::Is((19.0, 18.0, 19.0, 19.0)))
     .gap(view::Live::Is(9.0))
     .shadow(view::Live::Is(lg::shadow_default))
     .shadow_outside(view::Live::Is(true))
@@ -1002,12 +1010,12 @@ fn optics_stage(
           let max_y = lg::clamp((rh() - prism_h) / 2.0 - 8.0, 0.0, 400.0)
           (lg::clamp(p.0, -max_x, max_x), lg::clamp(p.1, -max_y, max_y))
         }
-        let pad = if stacked { 13.0 } else { 20.0 }
+        let pad = if stacked { 16.0 } else { 20.0 }
         let _ = prism
         .over(view::Live::Is(true))
         .width(view::Live::By(fn() { Some(prism_w()) }))
         .height(view::Live::Is(Some(prism_h)))
-        .radius(view::Live::Is(if stacked { 26.0 } else { 32.0 }))
+        .radius(view::Live::Is(lg::r_overlay))
         .padding(view::Live::Is((pad, pad, pad, pad)))
         .lies_along(view::Live::Is(view::Lies::Between))
         .shadow(view::Live::Is(lg::shadow_default))
@@ -1215,7 +1223,7 @@ fn deck_scene(
             wide,
             wide,
             fn() { "Studio controls" },
-            radius=lg::tile_inner / 2.0 + lg::tile_gap,
+            radius=lg::r_overlay,
             floating=true,
             light?=held_tile(held),
             press=fn() { },
@@ -1386,7 +1394,7 @@ fn deck_scene(
         let _ = right
         .width(view::Live::Is(Some(440.0)))
         .shrink(view::Live::Is(0.0))
-        .radius(view::Live::Is(44.0))
+        .radius(view::Live::Is(lg::r_overlay))
         .padding(view::Live::Is((20.0, 20.0, 20.0, 20.0)))
         .gap(view::Live::Is(14.0))
         inspector_surface(right)
@@ -1419,7 +1427,7 @@ fn deck_scene(
             let _ = b
             .width(view::Live::Is(Some(192.0)))
             .height(view::Live::Is(Some(184.0)))
-            .radius(view::Live::Is(24.0))
+            .radius(view::Live::Is(lg::r_block))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .lies_along(view::Live::Is(view::Lies::Middle))
             .ground(view::Live::By(fn() { lg::lerp_color(0x14151BFFL, 0xF5F3EEFFL, lg::clamp(live_lum.get() / 100.0, 0.0, 1.0)) }))
@@ -1437,7 +1445,7 @@ fn deck_scene(
             let _ = b
             .width(view::Live::Is(Some(192.0)))
             .height(view::Live::Is(Some(184.0)))
-            .radius(view::Live::Is(24.0))
+            .radius(view::Live::Is(lg::r_block))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .lies_along(view::Live::Is(view::Lies::Middle))
             .ground(view::Live::Is(0x14151BFFL))
@@ -1467,7 +1475,7 @@ fn loupe_content(parent : view::View, compact : Bool) -> Unit {
         .ink(view::Live::By(fn() { lg::alpha(lg::colors_in(lbl).content, 0.60) }))
       })
       let _ = sec1.box(fn(b) {
-        let _ = b.radius(view::Live::Is(24.0)).clips(view::Live::Is(true))
+        let _ = b.radius(view::Live::Is(lg::r_block)).clips(view::Live::Is(true))
         let _ = b.box(fn(text) {
           let _ = text
           .padding(view::Live::Is(if compact { (16.0, 16.0, 16.0, 16.0) } else { (22.0, 20.0, 22.0, 20.0) }))
@@ -1566,7 +1574,7 @@ fn merge_inspector(
       let _ = insp.width(view::Live::Is(Some(348.0))).shrink(view::Live::Is(0.0))
     }
     let _ = insp
-    .radius(view::Live::Is(if stacked { 40.0 } else { 44.0 }))
+    .radius(view::Live::Is(lg::r_overlay))
     .padding(view::Live::Is(if stacked { (16.0, 16.0, 16.0, 16.0) } else { (20.0, 18.0, 20.0, 20.0) }))
     .gap(view::Live::Is(12.0))
     .shadow(view::Live::Is(lg::shadow_default))
@@ -1691,6 +1699,8 @@ fn merge_inspector(
           fn() { merge_ctrl.set_separated(!merge_ctrl.is_separated(), at=cause_at()) },
           tint=accent_vermilion,
           flat=true,
+          // (as tall as the Reset pill beside it: both 48pt capsules concentric with the panel's foot corners)
+          height=48.0,
         )
       })
       let _ = headless::button(
@@ -1736,7 +1746,7 @@ fn merge_inspector(
 fn merge_stage(parent : view::View, merge_ctrl : lg::LiquidMerge, stacked : Bool) -> Unit {
   let _ = parent.box(fn(stage_host) {
     if stacked {
-      let _ = stage_host.height(view::Live::Is(Some(300.0))).clips(view::Live::Is(true)).radius(view::Live::Is(24.0))
+      let _ = stage_host.height(view::Live::Is(Some(300.0))).clips(view::Live::Is(true)).radius(view::Live::Is(lg::r_card))
     } else {
       let _ = stage_host.grow(view::Live::Is(1.0)).fills_across(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::Middle))
     }
@@ -1808,7 +1818,7 @@ fn merge_stage(parent : view::View, merge_ctrl : lg::LiquidMerge, stacked : Bool
         let _ = hud_wrap
         .over(view::Live::Is(true))
         .points(view::Live::Is(false))
-        .padding(view::Live::Is((10.0, 10.0, 0.0, 0.0)))
+        .padding(view::Live::Is((12.0, 12.0, 0.0, 0.0)))
         .lines_up(view::Live::Is(Some(view::Along::Start)))
         let _ = hud_wrap.box(fn(pill) {
           let _ = pill

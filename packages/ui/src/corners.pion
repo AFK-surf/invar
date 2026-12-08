@@ -800,6 +800,8 @@ fn Ctx::corner_faults(self : Ctx) -> Array[String] {
 ///|
 fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
   let c = self
+  // (asked between frames too, a Tester's own audit: the window's tree's theme says the ladder as a frame's build has it)
+  c.corners_from_tree_theme()
   // the corners said `Inner` that could not be worked out (corners_after_layout), first
   let out : Array[String] = c.inner_faults.copy()
   let grounds = c.layer_grounds()
@@ -853,21 +855,6 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
     let t = b.y - a.y
     let r = a.x + a.fw - (b.x + b.fw)
     let d = a.y + a.fh - (b.y + b.fh)
-    // (where one of its corners lies in a container's corner off the ladder, one following the window's, it stands
-    // where that corner has it: its corners in the ladder's at that place concentric with them, and nothing more: a
-    // composer across a panel's foot, 6.5 in to follow its corner in the window's, 28.8 round in its other, 34)
-    let mut off_at : Option[Double] = Option::None
-    if ladder.length() > 0 {
-      for k in 0..<4 {
-        let ra = c.container_r(ct, k)
-        if !on_ladder(ladder, ra / u) {
-          match c.corner_inset_at(i, p, k, ra) {
-            Some(e) => off_at = Some(e)
-            Option::None => ()
-          }
-        }
-      }
-    }
     // each corner by the container's corner it lies in, each its own (a panel's in the window's corners following
     // them, the others standing alone)
     for k in 0..<4 {
@@ -953,10 +940,20 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
       // a round one at a corner: it is the container whose corner follows it (its distance and its half, the
       // container's by the radius as given), the fault the container's when it does not
       let room_a = c.container_room(ct)
+      // (where the theme says a ladder, concentric is a floor, never an equation: a circle or a capsule follows the
+      // corner by its radius anywhere from concentric up to the corner itself, rounder but never squarer; a smooth box
+      // by concentric, or the ladder's least where concentric would be squarer than that. Where it says none, exactly
+      // concentric, as before)
+      let least = c.ladder_least()
       let in_step = if round {
-        (dmin(ra, room_a) - (dmax(dx, dy) + rb)).abs() <= 0.5
+        let ra_r = dmin(ra, room_a)
+        if least > 0.0 {
+          rb >= paint::concentric(ra_r, dmax(dx, dy)) - 0.5 && rb <= ra_r + 0.5
+        } else {
+          (ra_r - (dmax(dx, dy) + rb)).abs() <= 0.5
+        }
       } else {
-        (rb - paint::concentric(ra, dmax(dx, dy))).abs() <= 0.5
+        (rb - dmax(paint::concentric(ra, dmax(dx, dy)), dmin(least, ra))).abs() <= 0.5
       }
       let corner = corner_names[k]
       // none of the theme's ranges makes it concentric there (Theme::corner_fit: the container too square for it, or
@@ -1055,17 +1052,12 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
           off_ladder.insert(p)
           out.push("\{c.named(p)} (corner \{ra.to_string()}\{scaled_said(ra, u)}): something lies in its \{corner}, and its corner is not one of the ladder's \{list_text(active)}",)
         }
-        let placed_off = match off_at {
-          Some(e) => (e - dmax(dx, dy)).abs() <= 0.5
-          Option::None => false
-        }
-        // (the window's corner is the system's, never the ladder's, though it may come near one of its steps: a Mac's 16
-        // zoomed out to 0.9, 17.78; what lies in it follows it, not the ladder)
-        if !round && !ct.window && on_ladder(active, ra / u) && !on_ladder(active, rb / u) && !placed_off {
-          out.push("\{c.named(i)} (corner \{rb.to_string()}\{scaled_said(rb, u)}) in the \{corner} of \{c.named(p)} (corner \{ra.to_string()}): \{dx.to_string()} from its edges, so a corner not one of the ladder's \{list_text(active)} (\{ladder_in(active, ra / u)})",)
-        }
+        // (what lies in it is held by the rule above alone: its corner worked out from the container's, concentric or
+        // the ladder's least, is never asked to be one of the ladder's own steps)
       }
-      if !(even && in_step) {
+      // (where the theme says a ladder, a circle or a capsule follows a corner by its radius alone, as far in from either
+      // edge as it stands: a lead icon in a field's capsule end, a button a little nearer a bar's top than its end)
+      if !((even || (round && least > 0.0)) && in_step) {
         out.push(if round && even {
           "\{c.named(p)} (corner \{ra.to_string()}): wants corner \{dmin(dmax(dx, dy) + rb, room_a).to_string()}, for \{c.named(i)} (round, corner \{rb.to_string()}) in its \{corner}, \{dx.to_string()} from both edges"
         } else {
@@ -1085,6 +1077,19 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
     }
   }
   out
+}
+
+///|
+/// The least of the theme's ladder (Theme::corner_ladder): what a smooth box following a corner is at least round,
+/// however far in it stands; 0 where the theme says no ladder.
+fn Ctx::ladder_least(self : Ctx) -> Double {
+  let mut least = 0.0
+  for x in self.corner_ladder {
+    if least == 0.0 || x < least {
+      least = x
+    }
+  }
+  least
 }
 
 ///|
@@ -1730,7 +1735,7 @@ fn Ctx::follows_corner_at(self : Ctx, p : Int, k : Int, ra : Double, grounds : c
     Some(ct) => {
       let rq = self.container_r(ct, k)
       match self.corner_inset_at(p, ct.node, k, rq) {
-        Some(e) => (ra - paint::concentric(rq, e)).abs() <= 0.5
+        Some(e) => (ra - dmax(paint::concentric(rq, e), dmin(self.ladder_least(), rq))).abs() <= 0.5
         Option::None => {
           let a = self.nodes[ct.node]
           let b = self.nodes[p]

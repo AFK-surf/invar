@@ -202,7 +202,7 @@ pub let shadow_none : (Double, Double, Int64) = (0.0, 0.0, 0x00000000L)
 // Sizes (pt), calibrated for refined desktop & mobile density.
 
 /// LiquidButton: 30 high (regular capsule), 12 in at each side, 6 between what it holds.
-pub let button_h : Double = 30.0
+pub let button_h : Double = 32.0
 pub let button_px : Double = 12.0
 pub let button_gap : Double = 6.0
 
@@ -228,10 +228,10 @@ pub let tab_lens_h : Double = 52.0
 pub let tab_lens_held_scale : Double = 60.0 / 52.0
 pub let tab_held_scale : Double = 1.0
 
-/// DialogContent: 20 round it, its corners 24, footer button inset 9 (24 - 9 = 15 concentric with 30pt buttons).
+/// DialogContent: 20 round it, its corners an overlay's 28, footer button inset 12 (28 - 12 = 16 concentric with 32pt buttons).
 pub let dialog_inset : Double = 20.0
-pub let dialog_radius : Double = 24.0
-pub let dialog_btn_inset : Double = 9.0
+pub let dialog_radius : Double = 28.0
+pub let dialog_btn_inset : Double = 12.0
 
 /// ControlCenterContent: a tile 46 across, 10 apart, its corners half of it; what a tile holds 36 across.
 pub let tile_size : Double = 46.0
@@ -249,7 +249,7 @@ pub let magnifier_over : Double = 80.0
 pub let cursor_w : Double = 4.0
 pub let cursor_h : Double = 24.0
 pub let page_pad : Double = 24.0
-pub let page_radius : Double = 32.0
+pub let page_radius : Double = 28.0
 
 /// ProgressiveBlurContent: its band 128 high, blurred 8, the tint over 56% of it.
 pub let blur_band_h : Double = 128.0
@@ -288,8 +288,15 @@ pub let type_tab : Double = 11.0
 /// Compose's medium weight.
 pub let weight_medium : Int = 500
 
-/// UI theme in the catalog's look: its words and accent, no corner ladder (the catalog's corners are its own:
-/// capsules, a dialog's 48, a tile's 34).
+/// The container corners `packages/lg` draws: an overlay's 28, a card's 20, a block's 12 (`r_overlay`, `r_card`,
+/// `r_block`). The rest follow from them: a control is a capsule (half its one-line height, rounder than the corner
+/// it stands in leaves it is fine, squarer is not), a nested block `max(R - pad, 12)`. The window's tree holds every
+/// frame a `ui::Tester` draws under `ui_theme()` to that (`ui::Tester::corner_faults`): a container off these three,
+/// or anything in a container's corner squarer than concentric, fails the test that draws it.
+pub let corner_ladder : Array[Double] = [28.0, 20.0, 12.0]
+
+/// UI theme in the catalog's look: its words and accent, and `lg`'s corner ladder (`corner_ladder`; capsules and
+/// circles are round by their shape and stand outside it).
 pub fn ui_theme() -> ui::Theme {
   // (not is_dark(): with no say of the app's, that reads the tree's theme, which is this; the system's light or dark is
   // the window's then)
@@ -349,7 +356,7 @@ pub fn ui_theme() -> ui::Theme {
     text: base.text,
     leading: base.leading,
     radii: base.radii,
-    corner_ladder: [],
+    corner_ladder: corner_ladder.copy(),
     corner_fit: None,
     lit_apart: base.lit_apart,
     lit_reach: base.lit_reach,

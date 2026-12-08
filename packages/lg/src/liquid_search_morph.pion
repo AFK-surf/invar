@@ -263,6 +263,7 @@ pub fn liquid_search_morph_node(
                 field,
                 placeholder=placeholder,
                 font_size=type_body,
+                line=type_body * 1.4,
                 max_lines=1,
                 enter_sends=true,
                 label=signals::untracked(label),

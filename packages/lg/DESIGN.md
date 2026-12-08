@@ -60,17 +60,24 @@ At rest (non-dragged steady state):
 
 ---
 
-## Law 3 — Concentric Corner Ladder
+## Law 3 — Corner Grammar (controls are capsules, containers have three corners)
 
-Every nested rounded surface obeys exact concentric geometry via `lg::concentric(outer, inset)`:
+A shape follows from what a thing **is**, never from where it stands:
 
-```
-R_inner = lg::concentric(R_outer, pad) = max(0.0, R_outer - pad)
-```
+| # | Role | Shape | Rule |
+|---|---|---|---|
+| R1 | **Control**: Button, IconButton, Segmented, Toggle, Slider, Stepper, Chip, Badge, Select, **one-line input (TextField, SearchBar)**, **a row's selected / hover / pressed highlight**, tab lens, tooltip | **capsule** | `r = h_min / 2`, `h_min` its one-line height; kept as content grows it (a multi-line input, a subtitled row) |
+| R2 | **Container**: Drawer, Sheet, Dialog, Popover, Menu, Panel, ActionSheet, Toast, SurfaceCard, grouped card, Disclosure, CodeBlock | **three corners** | `r_overlay = 28` (drawer, sheet, dialog, popover, floating panel, action sheet), `r_card = 20` (surface card, grouped list, content panel, disclosure, menu, toast), `r_block = 12` (code block, media) |
+| R3 | **Nested block** (a grounded block inside a container) | concentric | `r = max(R - pad, 12)` (`surface_card_node` / a carded list / a colour field nested in a surface take it by themselves) |
+| R4 | **In a container's corner** (the only thing the gate checks) | floor, not equation | a capsule `R - pad <= r <= R` (rounder than concentric is fine, squarer is not); a block `r = max(R - pad, 12)` |
+| R5 | **No card inside a card** | — | inside a surface a list is borderless, its rows' highlights capsules (R1) |
 
-- **Standard ladder (`packages/lg/src/surface_tokens.pion`)**: `r_sheet = 34.0`, `r_panel = 26.0`, `r_card = 20.0`, `r_row = 12.0`, `r_chip = 8.0`, `hairline_w = 0.5`.
-- **Component examples**: `Menu` (`r=18, pad=6 -> item r=12`), `List` (`r=24, pad=6 -> row r=18`), `Disclosure` (`r=22, pad=6 -> header r=16`), `ActionSheet` (`r=22, pad=6 -> item r=16`), `Sheet` (`r=28, inset=12 -> close / 32pt footer button r=16`), `Drawer` (`r=28, pad=12 -> close / 32pt button r=16`), `Dialog` (`r=28, inset=12 -> 32pt button r=16`), `Toolbar` (`h=36 r=18, pad=3 -> 30pt button r=15`), `BarPillGroup` (`h=34 r=17, pad=2 -> 30pt button r=15`), `SegmentedControl` (`h=30 r=15, pad=2.5 -> thumb h=25 r=12.5`), `BottomTabs` (`h=50 r=25, pad=4 -> lens h=42 r=21`).
-- **Enforcement**: `lg::assert_apple_ui` runs `ui::Tester::assert_ui_craft()` and `unasked_faults()` with **0 faults** across Light and Dark themes.
+- **Tokens**: `lg::r_overlay`, `lg::r_card`, `lg::r_block`, `lg::row_radius` (a list row's capsule, 20). `r_sheet` / `r_panel` / `r_row` / `r_chip` remain as deprecated aliases (28 / 28 / 20 / 16).
+- **Component values**: every standard control is **32pt tall, a 16 capsule** (Button, TextField, SearchBar, Select, Stepper, Segmented, Chip, menu item, close button); compact indicators keep their own capsule (Badge 20, CountBadge 18, Toggle 28, an inline Copy 24). Drawer / Sheet / Dialog / Popover `28` (controls 12 in, `28 - 12 == 16`: the 32pt buttons and close button exactly concentric; bare words and title blocks 20 in, as a dialog's and a sheet's: inside a popover or a floating panel, whose own inset is 12, they take `lg::overlay_text_inset` (8) more); ActionSheet `28`, pad 8, items 40pt capsules (`20 == 28 - 8`); Menu `20`, pad 4, items 32pt capsules (`16 == 20 - 4`); Toolbar 38, pad 3 (`19 - 3 == 16`); BarPillGroup 36, pad 2 (`18 - 2 == 16`); Disclosure `20`, pad 4, header a capsule; grouped list on a page `20`, **pad 0**, rows edge to edge (first row the card's top corners, last its foot's, a one-row group a 40pt capsule, separators from the words' start); Toast `20`; Panel `20` pad 16, floating `28` pad 12; compact sheet follows the screen corner (`max(window_corner - inset, 28)`). The ladder steps by 8 (28 / 20 / 12), the control's 16 sitting exactly 12 in from an overlay's 28 and 4 in from a card's 20.
+- **Enclosing surfaces lend their inner corner**: drawers, sheets, action sheets, dialog shells, popovers, panels, surface cards and disclosure bodies call `lend_enclosed(v, radius, inset)` (riding on `View::corner_scope`, the tree's container-relative corner); content reads `lg::enclosed_radius_in(parent)` for R3 and R5. A page's own canvas (`page_shell_node`'s scrolling body) lends none.
+- **The overlay inset is fixed at 12** so every 32pt control in an overlay's corner follows its 28 (`28 - 12 == 16`). Words are given room by indenting the words (`lg::overlay_text_inset`, 12 + 8 == 20 from the edge; a 28pt switch at a corner stands 14 in), never by widening the overlay's inset, which would push its corner controls off concentric.
+- **Hairlines**: separators and every resting edge are `hairline_w = 0.5` in `surface().separator` ink; a recessed field (TextField and SearchBar alike, flat by themselves inside a surface) is a soft fill with a faint 0.5pt edge and the focus ring on focus. Sheets default to 380 wide, menus to 212–280.
+- **The gate**: `lg::ui_theme()` carries `lg::corner_ladder = [28, 20, 12]`. Every frame a `ui::Tester` draws under it is held to R4 (`ui::Tester::corner_faults`); a container off the three corners with something in its corner fails too, unless its corner is derived (it follows the corner it stands in). Run lg scenes in tests under `theme=lg::ui_theme` (`lg::assert_apple_ui` then checks the same grammar).
 
 ---
 

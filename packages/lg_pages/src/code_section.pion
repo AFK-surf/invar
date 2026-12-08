@@ -209,7 +209,7 @@ fn lib_code_section(
         // Opaque high-contrast editor card (single crisp 1pt border, r=16pt, horizontal scroll fallback)
         let _ = left.box(fn(card) {
           let _ = card
-          .radius(view::Live::Is(16.0))
+          .radius(view::Live::Is(lg::r_block))
           .clips(view::Live::Is(true))
           .ground(view::Live::Is(code_field::CodePalette::dark().bg))
           .edge(view::Live::By(fn() {
@@ -292,7 +292,7 @@ fn lib_code_section(
 
         let _ = right.box(fn(card) {
           let _ = card
-          .radius(view::Live::Is(16.0))
+          .radius(view::Live::Is(lg::r_block))
           .clips(view::Live::Is(true))
           .ground(view::Live::Is(terminal::TermPalette::dark().bg))
           .edge(view::Live::By(fn() {
@@ -358,7 +358,7 @@ fn lib_code_section(
 
       let _ = diff_sec.box(fn(card) {
         let _ = card
-        .radius(view::Live::Is(16.0))
+        .radius(view::Live::Is(lg::r_block))
         .clips(view::Live::Is(true))
         .ground(view::Live::Is(0x14171FFFL))
         .edge(view::Live::By(fn() {

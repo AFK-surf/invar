@@ -94,7 +94,7 @@ test "exported_liquid_glass_recipes_match_symmetric_density_solid_override_and_s
     debug_assert(seg_custom.solid == 0x223344FFL && seg_custom.tint == alpha(0x223344FFL, 0.50), "scroll edge custom bg")
     let (ew, ec) = liquid_overlay_solid_edge()
     let expected_edge = if dark { 0xFFFFFF24L } else { 0x00000018L }
-    debug_assert((ew - 1.0).abs() < 0.01 && ec == expected_edge, "overlay solid edge 1pt hairline")
+    debug_assert((ew - hairline_w).abs() < 0.01 && ec == expected_edge, "overlay solid edge 0.5pt hairline")
     let (sb, sy, sc) = glass_overlay_shadow()
     let expected_sb = if dark { 16.0 } else { 14.0 }
     let expected_sc = if dark { 0x00000048L } else { 0x00000018L }
@@ -360,11 +360,11 @@ test "liquid_dialog_ios27_compact_geometry_and_concentric_buttons" {
     let action_btn = require_drawn(t, "Publish", view::Role::Button)
     debug_assert((rect.w - 320.0).abs() < 1.0, "expected compact dialog default width 320")
     debug_assert((cancel_btn.h - 36.0).abs() < 0.01 && (action_btn.h - 36.0).abs() < 0.01, "dialog buttons must hit 36pt tall")
-    // The 30pt visual capsule sits centred in the 36pt hit area, still 9pt above the card's bottom edge.
-    let cancel_gap = rect.y + rect.h - (cancel_btn.y + cancel_btn.h) + (cancel_btn.h - dialog_button_h) * 0.5
-    let action_gap = rect.y + rect.h - (action_btn.y + action_btn.h) + (action_btn.h - dialog_button_h) * 0.5
-    debug_assert((cancel_gap - 9.0).abs() < 0.01 && (action_gap - 9.0).abs() < 0.01, "dialog capsules must stay 9pt above the card edge")
-    debug_assert((dialog_card_radius - (9.0 + dialog_button_h / 2.0)).abs() < 0.01, "dialog concentric: 9 + 15 == 24")
+    // The 32pt visual capsule sits centred in the 36pt hit area, `dialog_btn_inset` (12) above the card's bottom edge.
+    let cancel_gap = rect.y + rect.h - (cancel_btn.y + cancel_btn.h) + (cancel_btn.h - button_h) * 0.5
+    let action_gap = rect.y + rect.h - (action_btn.y + action_btn.h) + (action_btn.h - button_h) * 0.5
+    debug_assert((cancel_gap - dialog_btn_inset).abs() < 0.01 && (action_gap - dialog_btn_inset).abs() < 0.01, "dialog capsules must stay 12pt above the card edge")
+    debug_assert(button_h / 2.0 >= dialog_radius - dialog_btn_inset && button_h / 2.0 <= dialog_radius, "dialog buttons: 26 - 12 <= 15 <= 26")
     t.assert_rooms(label="liquid_dialog_ios27")
     assert_no_nested_glass(t, label="liquid_dialog_ios27")
     assert_clean_tester(t, "liquid_dialog_ios27")
@@ -437,11 +437,11 @@ test "liquid_toolbar_concentric_flat_menu_and_popover_buttons_zero_nested_glass"
   t.set_a11y(true)
   t.run_shown(springs_out)
   let tb_rect = require_drawn(t, "Toolbar", view::Role::Toolbar)
-  debug_assert((tb_rect.h - 36.0).abs() < 0.01, "toolbar default height must be 36pt for 18-3=15 concentricity")
+  debug_assert((tb_rect.h - 38.0).abs() < 0.01, "toolbar default height must be 38pt for 19-3=16 concentricity")
   let shapes_btn = require_drawn(t, "Shapes", view::Role::Button)
   let stroke_btn = require_drawn(t, "Stroke", view::Role::Button)
   let insp_btn = require_drawn(t, "Inspector", view::Role::Button)
-  debug_assert((shapes_btn.h - 30.0).abs() < 0.01 && (stroke_btn.h - 30.0).abs() < 0.01, "flat toolbar triggers must be 30pt")
+  debug_assert((shapes_btn.h - button_h).abs() < 0.01 && (stroke_btn.h - button_h).abs() < 0.01, "flat toolbar triggers must be 32pt")
   assert_no_nested_glass(t, label="toolbar flat menu+popover closed")
 
   t.tap(shapes_btn.x + shapes_btn.w * 0.5, shapes_btn.y + shapes_btn.h * 0.5)

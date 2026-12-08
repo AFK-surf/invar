@@ -3595,7 +3595,7 @@ pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
     }}
   >
     <ui::Col pad={16.0} gap={12.0}>
-      <lg::SurfaceCard radius={27.0} pad={12.0} gap={10.0} label="Status">
+      <lg::SurfaceCard pad={12.0} gap={10.0} label="Status">
         <ui::Row gap={8.0} align={.Middle}>
           <lg::Icon kind={.Sparkles} size={16.0} color_by=>{ lg::surface().accent } />
           <ui::Text text="Apple Two-Layer Surface" size={15.0} weight={600} color_by=>{ lg::surface().ink } />

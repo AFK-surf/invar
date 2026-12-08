@@ -592,12 +592,12 @@ test "lg_dark_ctx_real_jsx_theme_syntax" {
   let t = lg_case(
     fn(page : view::View) -> Unit {
       <Theme in={page} dark>
-        <SurfaceCard pad={8.0} label="JsxStaticCard">
+        <SurfaceCard pad={5.0} label="JsxStaticCard">
           <Button label="JsxStaticDark" />
         </SurfaceCard>
       </Theme>
       <Theme in={page} dark_by={fn() { dyn_mode.get() }}>
-        <SurfaceCard pad={8.0} label="JsxDynCard">
+        <SurfaceCard pad={5.0} label="JsxDynCard">
           <Button label="JsxDynMode" />
         </SurfaceCard>
       </Theme>

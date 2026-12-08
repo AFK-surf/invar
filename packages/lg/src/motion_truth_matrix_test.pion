@@ -58,7 +58,7 @@ test "lg_motion_truth_controls_press_hover_check_radio_chip_toggle_slider" {
       root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0)).gap(view::Live::Is(12.0))
       liquid_button_node(root, fn() { "Submit" }, fn() { clicks.v = clicks.v + 1 }, flat=true)
       let _ = liquid_button_node(root, fn() { "GlassAction" }, fn() { clicks.v = clicks.v + 1 })
-    }, w=320.0, h=180.0)
+    }, w=320.0, h=180.0, theme=ui_theme)
     t.run_for(ui::move_most_ms)
     t.assert_idle()
     let (bx, by) = mt_center(t, "Submit", view::Role::Button)
@@ -110,7 +110,7 @@ test "lg_motion_truth_controls_press_hover_check_radio_chip_toggle_slider" {
         fn(v : view::View, ink : () -> Int64) { let _ = icon_node(v, IconKind::Search, size=16.0, ink=ink) },
         fn() { clicks.v = clicks.v + 1 },
       )
-    }, w=240.0, h=140.0)
+    }, w=240.0, h=140.0, theme=ui_theme)
     t.run_for(ui::move_most_ms)
     t.assert_idle()
     let (bx, by) = mt_center(t, "Search", view::Role::Button)
@@ -146,7 +146,7 @@ test "lg_motion_truth_controls_press_hover_check_radio_chip_toggle_slider" {
     let t = ui::Tester::tree(fn(root : view::View) {
       root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
       let _ = liquid_checkbox_node(root, fn() { checked.get() }, fn(v) { checked.set(v) }, fn() { "Enable alerts" })
-    }, w=320.0, h=140.0)
+    }, w=320.0, h=140.0, theme=ui_theme)
     t.run_for(ui::move_most_ms)
     t.assert_idle()
     let (bx, by) = mt_center(t, "Enable alerts", view::Role::Checkbox)
@@ -174,7 +174,7 @@ test "lg_motion_truth_controls_press_hover_check_radio_chip_toggle_slider" {
     let t = ui::Tester::tree(fn(root : view::View) {
       root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
       let _ = liquid_radio_group_node(root, fn() { ["Daily", "Weekly", "Monthly"] }, fn() { chosen.get() }, fn(i) { chosen.set(i) })
-    }, w=320.0, h=220.0)
+    }, w=320.0, h=220.0, theme=ui_theme)
     t.run_for(ui::move_most_ms)
     t.assert_idle()
     let (bx, by) = mt_center(t, "Weekly", view::Role::Radio)
@@ -199,7 +199,7 @@ test "lg_motion_truth_controls_press_hover_check_radio_chip_toggle_slider" {
     let t = ui::Tester::tree(fn(root : view::View) {
       root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
       let _ = liquid_chip_node(root, fn() { "Errors" }, fn() { active.set(!active.get()) }, selected=fn() { active.get() })
-    }, w=260.0, h=140.0)
+    }, w=260.0, h=140.0, theme=ui_theme)
     t.run_for(ui::move_most_ms)
     t.assert_idle()
     let (bx, by) = mt_center(t, "Errors", view::Role::Button)
@@ -227,7 +227,7 @@ test "lg_motion_truth_controls_press_hover_check_radio_chip_toggle_slider" {
     let t = ui::Tester::tree(fn(root : view::View) {
       root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(24.0))
       let _ = liquid_toggle_node(root, fn() { on.get() }, fn(v) { on.set(v) }, fn() { "Airplane" })
-    }, w=260.0, h=140.0)
+    }, w=260.0, h=140.0, theme=ui_theme)
     t.run_for(ui::move_most_ms)
     t.assert_idle()
     let (bx, by) = mt_center(t, "Airplane", view::Role::Switch)
@@ -254,7 +254,7 @@ test "lg_motion_truth_controls_press_hover_check_radio_chip_toggle_slider" {
         slot.width(view::Live::Is(Some(220.0)))
         let _ = liquid_slider_node(slot, fn() { vol.get() }, fn(v) { vol.set(v) }, fn() { "Volume" })
       })
-    }, w=320.0, h=140.0)
+    }, w=320.0, h=140.0, theme=ui_theme)
     t.run_for(ui::move_most_ms)
     t.assert_idle()
     let sl = match t.drawn_by_name("Volume", role=view::Role::Slider) {
@@ -302,7 +302,7 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
         },
         content_label=fn() { "Filter Popover" },
       )
-    }, w=420.0, h=320.0)
+    }, w=420.0, h=320.0, theme=ui_theme)
     t.run_for(ui::move_most_ms)
     t.assert_idle()
     open.set(true)
@@ -347,7 +347,7 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
           ]
         },
       )
-    }, w=420.0, h=320.0)
+    }, w=420.0, h=320.0, theme=ui_theme)
     t.run_for(ui::move_most_ms)
     t.assert_idle()
     open.set(true)
@@ -387,7 +387,7 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
         fn() { "Reset all settings to defaults." },
         on_action=fn() { open.set(false) },
       )
-    }, w=420.0, h=460.0)
+    }, w=420.0, h=460.0, theme=ui_theme)
     t.run_for(ui::move_most_ms)
     t.assert_idle()
     open.set(true)
@@ -429,7 +429,7 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
           })
         },
       )
-    }, w=760.0, h=560.0)
+    }, w=760.0, h=560.0, theme=ui_theme)
     t.run_for(ui::move_most_ms)
     t.assert_idle()
     open.set(true)
@@ -472,7 +472,7 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
           })
         },
       )
-    }, w=420.0, h=640.0)
+    }, w=420.0, h=640.0, theme=ui_theme)
     t.run_for(ui::move_most_ms)
     t.assert_idle()
     open.set(true)
@@ -505,7 +505,7 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
     let t = ui::Tester::tree(fn(root : view::View) {
       root.fill().ground(view::Live::By(fn() { surface().canvas }))
       let _ = liquid_toast_node(root, fn() { open.get() }, fn() { "Saved changes" })
-    }, w=420.0, h=260.0)
+    }, w=420.0, h=260.0, theme=ui_theme)
     t.run_for(ui::move_most_ms)
     t.assert_idle()
     open.set(true)
@@ -545,7 +545,7 @@ test "lg_motion_truth_overlays_popover_menu_dialog_drawer_sheet_toast_tooltip" {
         },
         shortcut=fn() { "⌘F" },
       )
-    }, w=360.0, h=220.0)
+    }, w=360.0, h=220.0, theme=ui_theme)
     t.run_for(ui::move_most_ms)
     t.assert_idle()
     let (bx, by) = mt_center(t, "Find", view::Role::Button)
@@ -603,7 +603,7 @@ test "lg_motion_truth_disclosure_segmented_and_tabs" {
           })
         },
       )
-    }, w=360.0, h=240.0)
+    }, w=360.0, h=240.0, theme=ui_theme)
     t.run_for(ui::move_most_ms)
     t.assert_idle()
     let (bx, by) = mt_center(t, "Network", view::Role::Button)
@@ -631,7 +631,7 @@ test "lg_motion_truth_disclosure_segmented_and_tabs" {
     let t = ui::Tester::tree(fn(root : view::View) {
       root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(20.0))
       let _ = liquid_segmented_node(root, fn() { ["Day", "Week", "Month"] }, fn() { sel.get() }, fn(i) { sel.set(i) })
-    }, w=360.0, h=140.0)
+    }, w=360.0, h=140.0, theme=ui_theme)
     t.run_for(ui::move_most_ms)
     t.assert_idle()
     let (bx, by) = mt_center(t, "Month", view::Role::Tab)
@@ -656,7 +656,7 @@ test "lg_motion_truth_disclosure_segmented_and_tabs" {
     let t = ui::Tester::tree(fn(root : view::View) {
       root.fill().ground(view::Live::By(fn() { surface().canvas })).pad(view::Live::Is(20.0))
       let _ = liquid_bottom_tabs_node(root, ["Home", "Search", "Settings"], fn() { sel.get() }, fn(i) { sel.set(i) }, label="MainTabs")
-    }, w=390.0, h=180.0)
+    }, w=390.0, h=180.0, theme=ui_theme)
     t.run_for(ui::move_most_ms)
     t.assert_idle()
     let (bx, by) = mt_center(t, "Settings", view::Role::Tab)
@@ -690,7 +690,7 @@ test "lg_motion_truth_disclosure_segmented_and_tabs" {
         fn() { min.set(false) },
         fn() { () },
       )
-    }, w=390.0, h=220.0)
+    }, w=390.0, h=220.0, theme=ui_theme)
     t.run_for(ui::move_most_ms)
     t.assert_idle()
     min.set(true)

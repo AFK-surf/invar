@@ -1203,6 +1203,24 @@ fn tells_once(tells : Array[(Int, () -> Unit)]) -> Array[() -> Unit] {
 // moved to 00_init_order.pion: building
 
 ///|
+/// A window's tree drawn in a theme of its own (set_tree_theme, Tester::tree's `theme`): the corner rule goes by its
+/// ladder and ranges, where it says them, as Ctx::with_theme has an old view's.
+fn Ctx::corners_from_tree_theme(self : Ctx) -> Unit {
+  match signals::untracked(fn() { tree_theme_of.v.get() }) {
+    Some(provider) => {
+      let t = signals::untracked(fn() { provider.get() })
+      if t.corner_ladder.length() > 0 {
+        self.corner_ladder = t.corner_ladder
+      }
+      if t.corner_fit is Some(_) {
+        self.corner_fit = t.corner_fit
+      }
+    }
+    Option::None => ()
+  }
+}
+
+///|
 /// The view built (a pass of frame_body): what each build collects begins from nothing; the root, the window's size.
 fn frame_build(c : Ctx, w : Double, h : Double) -> Int {
   // (who each node the last pass made is, where it is, before the rows' are taken out of the frame's: Ctx::node_known)
@@ -1214,6 +1232,7 @@ fn frame_build(c : Ctx, w : Double, h : Double) -> Int {
   c.moves_build_start()
   c.corner_ladder = c.theme.corner_ladder
   c.corner_fit = c.theme.corner_fit
+  c.corners_from_tree_theme()
   c.lit_asked.clear()
   c.hand_chooses.clear()
   c.lit_apart = c.theme.lit_apart

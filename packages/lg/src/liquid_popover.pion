@@ -1868,6 +1868,7 @@ fn popover_attach_pill_trigger_morph(
         }
       }),
     )
+    lend_enclosed(content_box, fn() { radius }, pad)
     content_look(content_box)
   })
 }
@@ -1961,6 +1962,7 @@ pub fn liquid_popover_node(
           content_box
           .padding(view::Live::Is((pad, pad, pad, pad)))
           .lends(surface_context_lent, SurfaceContext::Content)
+          lend_enclosed(content_box, fn() { radius }, pad)
           content_look(content_box)
         })
       }
@@ -1986,7 +1988,7 @@ pub fn liquid_popover_button_node(
   pad_x~ : Double = 12.0,
   content_label~ : () -> String = fn() { "Popover" },
   placement~ : headless::Placement = headless::Placement::BelowCenter,
-  width~ : Double = 240.0,
+  width~ : Double = 280.0,
   radius~ : Double = ovl_popover_radius,
   pad~ : Double = ovl_popover_pad,
   close_on_outside~ : Bool = true,
@@ -2229,7 +2231,8 @@ pub fn liquid_tooltip_bubble_node(
       kbd
       .shrink(view::Live::Is(0.0))
       .padding(view::Live::Is((6.0, 2.0, 6.0, 2.0)))
-      .radius(view::Live::Is(ovl_tooltip_radius - ovl_tooltip_py))
+      // (a capsule: half its one-line height)
+      .radius(view::Live::Is((ovl_type_meta * 1.4 + 4.0) / 2.0))
       .ground(view::Live::By(fn() { ovl_close_ground(is_dark_in(kbd)) }))
       let _ = kbd.box(fn(kw : view::View) -> Unit {
         let _ = kw.words(view::Live::By(shortcut), look=words_at(ovl_type_meta, weight=weight_medium)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(kw)) }))
