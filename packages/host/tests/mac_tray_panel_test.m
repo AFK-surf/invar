@@ -683,11 +683,17 @@ static void pump_until(BOOL (^cond)(void), double timeoutSec) {
 }
 
 static int stale_consume_calls;
+static int stale_consume_repost;
+static int stale_consume_taken;
 static void consume_without_frame(int32_t kind, int32_t id, int32_t state) {
   (void)id, (void)state;
   if (kind != MB_OUTSIDE_POSTED) return;
   stale_consume_calls++;
-  (void)drain_system_posts();
+  stale_consume_taken += (int)drain_system_posts().count;
+  if (stale_consume_repost > 0) {
+    stale_consume_repost--;
+    say_system(@{@"signal_only_second" : @YES});
+  }
 }
 
 // 9. No window of the run on the screen (the first put away, its panel not opened yet): what is posted still has the
@@ -731,13 +737,28 @@ static void test_away_frame(MBView *v0, MBWinSlot *s0) {
   // (already-consumed post with pre-existing animation wantFrame must NOT drive a background frame and must keep wantFrame)
   outside_cb = consume_without_frame;
   stale_consume_calls = 0;
+  stale_consume_repost = 0;
+  stale_consume_taken = 0;
   v0.wantFrame = YES;
   say_system(@{@"signal_only" : @YES});
   pump_until(^BOOL { return stale_consume_calls > 0; }, 2.0);
   pump_until(^BOOL { return NO; }, 0.05);
   CHECK(stale_consume_calls == 1);
+  CHECK(stale_consume_taken == 1);
   CHECK(frame_calls == 1);
   CHECK(v0.wantFrame == YES);
+  // (overlapping second signal-only post queued during first outside_cb must be handled by its own wake with 0 frames)
+  stale_consume_calls = 0;
+  stale_consume_repost = 1;
+  stale_consume_taken = 0;
+  v0.wantFrame = NO;
+  say_system(@{@"signal_only_first" : @YES});
+  pump_until(^BOOL { return stale_consume_calls >= 2; }, 2.0);
+  pump_until(^BOOL { return NO; }, 0.05);
+  CHECK(stale_consume_calls == 2);
+  CHECK(stale_consume_taken == 2);
+  CHECK(frame_calls == 1);
+  CHECK(v0.wantFrame == NO);
   outside_cb = NULL;
   // (a window shown: the frame is its display link's)
   window_seen = 1;

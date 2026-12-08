@@ -4388,12 +4388,8 @@ static void mb_post_wake(void) {
   dispatch_async(dispatch_get_main_queue(), ^{
     atomic_store_explicit(&post_woken, 0, memory_order_release);
     outside_frame_asked = NO;
-    if (outside_cb) {
-      outside_cb(MB_OUTSIDE_POSTED, 0, 0);
-      if (mb_post_pending()) mb_host_request_frame();
-    } else {
-      mb_host_request_frame();
-    }
+    if (outside_cb) outside_cb(MB_OUTSIDE_POSTED, 0, 0);
+    else mb_host_request_frame();
     BOOL asked = outside_frame_asked;
     outside_frame_asked = NO;
     away_frame(asked);
