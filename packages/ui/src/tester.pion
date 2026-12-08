@@ -1149,7 +1149,6 @@ pub fn Tester::frame_as_host(self : Tester) -> Bool {
 /// draws (Tester::run_as_host's `skip_unasked`): it would draw what the last one did.
 fn Tester::frame_unasked(self : Tester, at : Double) -> Bool {
   let c = g()
-  self.fake.sync_wakes()
   let hair = at + due_hair
   self.frames > 0 &&
   driver.v is Option::None &&
@@ -1160,7 +1159,7 @@ fn Tester::frame_unasked(self : Tester, at : Double) -> Bool {
   c.frame_by is Option::None &&
   !c.motion_left &&
   !c.wants_frame &&
-  !self.fake.wants &&
+  !self.fake.wanted() &&
   !self.fake.clock_frame_wanted &&
   self.fake.frames_on == frames_on_seen.v &&
   !(self.fake.wake > self.fake.time + due_hair && self.fake.wake <= hair) &&
@@ -1452,8 +1451,7 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   if fake_posted.length() > 0 {
     on_outside(outside_posted, 0, 0)
   }
-  self.fake.sync_wakes()
-  self.fake.wants = false
+  self.fake.set_wanted(false)
   self.fake.non_clock_requested = false
   self.fake.clock_frame_wanted = false
   if self.fake.wake >= 0.0 && self.fake.wake <= at + due_hair {

@@ -10,9 +10,6 @@ import "halt"
 /// Extension callbacks installed alongside `hostapi::Host` by Invar host backends
 /// (`host`, `host_web`) and test harnesses (`ui::FakeHost`).
 pub struct HostExt {
-  /// Retained for `HostExt` struct compatibility; `hostapi::wake_now()` dispatches lock-free via
-  /// `set_native_wake` (native C) / `invar_hostapi_call_native_wake` (Web) and `wake_count()`.
-  pub mut wake_now : () -> Unit
   pub mut back_enabled_for : (Int, Bool) -> Unit
   pub mut layer_supported : () -> Bool
   pub mut layer_render : (Int, Int, Int, Double, FixedArray[Float], Int) -> Bool
@@ -33,7 +30,6 @@ pub struct HostExt {
 /// Default no-op extension callbacks.
 pub fn HostExt::noop() -> HostExt {
   HostExt::{
-    wake_now: fn() -> Unit { () },
     back_enabled_for: fn(_wid : Int, _on : Bool) -> Unit { () },
     layer_supported: fn() -> Bool { false },
     layer_render: fn(

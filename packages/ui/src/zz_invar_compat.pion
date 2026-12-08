@@ -759,13 +759,11 @@ pub fn Tester::scene(self : Tester) -> Scene {
 }
 
 pub fn Tester::frame_requested(self : Tester) -> Bool {
-  self.fake.sync_wakes()
-  self.fake.wants
+  self.fake.wanted()
 }
 
 pub fn Tester::set_frame_requested(self : Tester, on : Bool) -> Unit {
-  self.fake.sync_wakes()
-  self.fake.wants = on
+  self.fake.set_wanted(on)
 }
 
 pub fn Tester::set_time(self : Tester, ms : Double) -> Unit {

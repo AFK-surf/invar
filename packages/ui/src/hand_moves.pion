@@ -209,7 +209,7 @@ pub fn Tester::hand_moves(self : Tester) -> Array[String] {
   c.lit_all = true
   // (how it is drawn changed by the test: built whole, as the frame after it is, frame_watch.pion)
   test_stepped()
-  self.fake.wants = false
+  self.fake.set_wanted(false)
   self.fake_pages_run()
   on_frame(self.w, self.h, self.fake.scale, self.fake.time)
   self.frames = self.frames + 1

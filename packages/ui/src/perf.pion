@@ -200,7 +200,7 @@ pub fn Tester::wanted_after(self : Tester) -> Double {
 /// (Tester::frame_at_said).
 fn Tester::wanted_next(self : Tester) -> Double {
   let c = g()
-  if self.fake.wants ||
+  if self.fake.wanted() ||
   c.wants_frame ||
   c.took_input ||
   paint_left() ||
@@ -239,7 +239,7 @@ pub fn Tester::wanted_why(self : Tester) -> String {
   self.reads_own()
   let c = g()
   let why = []
-  if self.fake.wants {
+  if self.fake.wanted() {
     why.push("a frame asked for between frames")
   }
   if c.wants_frame {

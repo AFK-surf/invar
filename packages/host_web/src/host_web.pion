@@ -135,7 +135,6 @@ extern "C" fn mb_web_wall_ms() -> Double = "mb_web_wall_ms"
 extern "C" fn mb_web_utc_offset_min(ms : Double) -> Int = "mb_web_utc_offset_min"
 extern "C" fn mb_web_event_time() -> Double = "mb_web_event_time"
 extern "C" fn mb_web_request_frame() -> Unit = "mb_web_request_frame"
-extern "C" fn mb_web_wake_now() -> Unit = "mb_web_wake_now"
 extern "C" fn mb_web_frames_paced(hz : Double) -> Unit = "mb_web_frames_paced"
 extern "C" fn mb_web_wake_after(ms : Double) -> Unit = "mb_web_wake_after"
 extern "C" fn mb_web_own_clock() -> Int = "mb_web_own_clock"
@@ -995,7 +994,6 @@ pub fn web_host() -> hostapi::Host {
 /// Builds the Invar-specific browser `hostapi::HostExt` extension table.
 pub fn web_host_ext() -> hostapi::HostExt {
   let ext = hostapi::HostExt::noop()
-  ext.wake_now = fn() -> Unit { mb_web_wake_now() }
   ext.back_enabled_for = fn(wid : Int, on : Bool) -> Unit { mb_web_back_enabled_for(wid, if on { 1 } else { 0 }) }
   ext.layer_supported = fn() -> Bool { web_layer_supported() != 0 }
   ext.layer_render = fn(id : Int, phys_w : Int, phys_h : Int, scale : Double, inst : FixedArray[Float], count : Int) -> Bool {

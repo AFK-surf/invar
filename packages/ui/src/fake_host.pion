@@ -25,6 +25,16 @@ fn FakeHost::sync_wakes(self : FakeHost) -> Unit {
   }
 }
 
+fn FakeHost::wanted(self : FakeHost) -> Bool {
+  self.sync_wakes()
+  self.wants
+}
+
+fn FakeHost::set_wanted(self : FakeHost, on : Bool) -> Unit {
+  self.sync_wakes()
+  self.wants = on
+}
+
 fn FakeHost::wakes(self : FakeHost) -> Int {
   self.sync_wakes()
   self.wake_count
