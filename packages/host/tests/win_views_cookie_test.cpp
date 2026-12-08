@@ -34,10 +34,13 @@ void *mb_app_hwnd_now(void) { return NULL; }
 void *mb_app_hwnd_of(int) { return NULL; }
 double mb_app_scale(void) { return 1.0; }
 int mb_app_wid(void) { return 0; }
+void *mb_render_device(void) { return NULL; }
+void *mb_render_context(void) { return NULL; }
 void *mb_render_dcomp(void) { return NULL; }
 void *mb_render_views_visual_of(int) { return NULL; }
 void mb_render_commit(void) {}
 void mb_render_commit_with_frame(void) {}
+void mb_render_commit_soon(void) {}
 int mb_stream_layers_here(void) { return 0; }
 void mb_stream_attach(int, void *) {}
 void mb_stream_placed(int, double, double, double) {}
