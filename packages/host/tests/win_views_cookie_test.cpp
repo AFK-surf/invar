@@ -1,0 +1,545 @@
+// Windows WebView2 browser cookie async query, verified persistence, and fail-closed tests.
+// Directly includes ../native/win_views.cpp and exercises BOTH:
+//   Part 1: Deterministic COM-double tests (legacy sync buffer preservation, post-write GetCookies
+//           readback verification downgrade, fail-closed get_cookies enumeration, FIFO queue).
+//   Part 2: Live Edge WebView2 Runtime E2E tests (0-tab persistent write/get/hostOnly vs .domain,
+//           overlapping skip_existing serialization, 0-side-effect get on nonexistent partition,
+//           0-tab ephemeral InPrivate anchor write/get/drop).
+#include "../native/win_views.cpp"
+
+#include <atomic>
+#include <cassert>
+
+// ---- Minimal host stubs matching win.h / moonbit.h ----
+struct PendingAppCall {
+  void (*fn)(void *);
+  void *arg;
+};
+static std::deque<PendingAppCall> g_calls;
+static std::vector<std::string> g_posted_system;
+
+extern "C" {
+mb_callbacks mb_cb = {NULL, NULL, NULL, NULL, NULL};
+void mb_host_request_frame(void) {}
+int32_t mb_host_window_key(int32_t, int32_t) { return 0; }
+int32_t mb_host_mods_held(void) { return 0; }
+void mb_win_log_utf8(const char *, size_t) {}
+const wchar_t *mb_win_app_id(void) { return L"invar.win.cookie.test"; }
+int mb_app_call(void (*fn)(void *), void *arg) {
+  g_calls.push_back(PendingAppCall{fn, arg});
+  return 1;
+}
+void *mb_app_hwnd(void) { return NULL; }
+void *mb_app_hwnd_now(void) { return NULL; }
+void *mb_app_hwnd_of(int) { return NULL; }
+double mb_app_scale(void) { return 1.0; }
+int mb_app_wid(void) { return 0; }
+void *mb_render_dcomp(void) { return NULL; }
+void *mb_render_views_visual_of(int) { return NULL; }
+void mb_render_commit(void) {}
+void mb_render_commit_with_frame(void) {}
+int mb_stream_layers_here(void) { return 0; }
+void mb_stream_attach(int, void *) {}
+void mb_stream_placed(int, double, double, double) {}
+void mb_post(const char *channel, const char *json, size_t len, const uint8_t *, size_t) {
+  if (channel && !strcmp(channel, "system") && json) {
+    g_posted_system.emplace_back(json, len);
+  }
+}
+moonbit_string_t moonbit_make_string_raw(int32_t len) {
+  if (len < 0) len = 0;
+  uint32_t *raw = (uint32_t *)calloc(1, 8 + ((size_t)len + 1) * sizeof(uint16_t));
+  raw[0] = (uint32_t)len;
+  raw[1] = 1;
+  return (moonbit_string_t)(raw + 2);
+}
+moonbit_bytes_t moonbit_make_bytes(int32_t len, int fill) {
+  if (len < 0) len = 0;
+  uint32_t *raw = (uint32_t *)calloc(1, 8 + (size_t)len + 1);
+  raw[0] = (uint32_t)len;
+  raw[1] = 1;
+  uint8_t *p = (uint8_t *)(raw + 2);
+  if (len > 0) memset(p, fill, (size_t)len);
+  return p;
+}
+}
+
+struct U16Arg {
+  std::vector<uint32_t> buf;
+  explicit U16Arg(const std::string &ascii) {
+    size_t n = ascii.size();
+    buf.assign(2 + (n + 2) / 2, 0);
+    buf[0] = (uint32_t)n;
+    buf[1] = 1;
+    uint16_t *u = (uint16_t *)(buf.data() + 2);
+    for (size_t i = 0; i < n; i++) u[i] = (uint16_t)(unsigned char)ascii[i];
+  }
+  moonbit_string_t ptr() { return (moonbit_string_t)(buf.data() + 2); }
+};
+
+static int g_failed = 0;
+#define CHECK(cond)                                                                      \
+  do {                                                                                   \
+    if (!(cond)) {                                                                       \
+      fprintf(stderr, "win_views_cookie_test:%d: FAILED: %s\n", __LINE__, #cond);        \
+      g_failed = 1;                                                                      \
+    }                                                                                    \
+  } while (0)
+
+static void drain_calls_and_messages(void) {
+  for (int i = 0; i < 64; i++) {
+    bool did = false;
+    while (!g_calls.empty()) {
+      PendingAppCall c = g_calls.front();
+      g_calls.pop_front();
+      if (c.fn) c.fn(c.arg);
+      did = true;
+    }
+    MSG msg;
+    while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+      did = true;
+    }
+    if (!did) break;
+  }
+}
+
+static const std::string *wait_for_msg(const std::string &needle, DWORD timeout_ms) {
+  ULONGLONG deadline = GetTickCount64() + timeout_ms;
+  while (GetTickCount64() < deadline) {
+    drain_calls_and_messages();
+    for (const auto &s : g_posted_system) {
+      if (s.find(needle) != std::string::npos) return &s;
+    }
+    Sleep(10);
+  }
+  drain_calls_and_messages();
+  for (const auto &s : g_posted_system) {
+    if (s.find(needle) != std::string::npos) return &s;
+  }
+  return NULL;
+}
+
+// ---- Part 1: Deterministic COM doubles for ICoreWebView2Cookie* ----
+static LPWSTR dup_cotask_wstr(const std::wstring &s) {
+  size_t bytes = (s.size() + 1) * sizeof(wchar_t);
+  LPWSTR p = (LPWSTR)CoTaskMemAlloc(bytes);
+  if (p) memcpy(p, s.c_str(), bytes);
+  return p;
+}
+
+class FakeCookie : public ICoreWebView2Cookie {
+ public:
+  std::atomic<ULONG> refs{1};
+  std::wstring name, value, domain, path;
+  double expires = 0.0;
+  BOOL http_only = FALSE;
+  BOOL secure = FALSE;
+  BOOL is_session = TRUE;
+  COREWEBVIEW2_COOKIE_SAME_SITE_KIND same_site = COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX;
+  bool fail_get_secure = false;
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+    if (!ppv) return E_POINTER;
+    if (riid == IID_IUnknown || riid == __uuidof(ICoreWebView2Cookie)) {
+      *ppv = static_cast<ICoreWebView2Cookie *>(this);
+      AddRef();
+      return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG r = --refs;
+    if (r == 0) delete this;
+    return r;
+  }
+  HRESULT STDMETHODCALLTYPE get_Name(LPWSTR *v) override {
+    *v = dup_cotask_wstr(name);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_Value(LPWSTR *v) override {
+    *v = dup_cotask_wstr(value);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE put_Value(LPCWSTR v) override {
+    value = v ? v : L"";
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_Domain(LPWSTR *v) override {
+    *v = dup_cotask_wstr(domain);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_Path(LPWSTR *v) override {
+    *v = dup_cotask_wstr(path);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_Expires(double *v) override {
+    *v = expires;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE put_Expires(double v) override {
+    expires = v;
+    is_session = (v <= 0.0) ? TRUE : FALSE;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_IsHttpOnly(BOOL *v) override {
+    *v = http_only;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE put_IsHttpOnly(BOOL v) override {
+    http_only = v;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_SameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND *v) override {
+    *v = same_site;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE put_SameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND v) override {
+    same_site = v;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_IsSecure(BOOL *v) override {
+    if (fail_get_secure) return E_FAIL;
+    *v = secure;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE put_IsSecure(BOOL v) override {
+    secure = v;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_IsSession(BOOL *v) override {
+    *v = is_session;
+    return S_OK;
+  }
+};
+
+class FakeCookieList : public ICoreWebView2CookieList {
+ public:
+  std::atomic<ULONG> refs{1};
+  std::vector<ComPtr<ICoreWebView2Cookie>> items;
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+    if (!ppv) return E_POINTER;
+    if (riid == IID_IUnknown || riid == __uuidof(ICoreWebView2CookieList)) {
+      *ppv = static_cast<ICoreWebView2CookieList *>(this);
+      AddRef();
+      return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG r = --refs;
+    if (r == 0) delete this;
+    return r;
+  }
+  HRESULT STDMETHODCALLTYPE get_Count(UINT32 *value) override {
+    *value = (UINT32)items.size();
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GetValueAtIndex(UINT32 index, ICoreWebView2Cookie **value) override {
+    if (index >= items.size()) return E_INVALIDARG;
+    *value = items[index].Get();
+    (*value)->AddRef();
+    return S_OK;
+  }
+};
+
+class FakeCookieManager : public ICoreWebView2CookieManager {
+ public:
+  std::atomic<ULONG> refs{1};
+  std::vector<ComPtr<FakeCookie>> jar;
+  bool drop_on_add = false;
+  bool corrupt_secure_on_add = false;
+  bool fail_get_secure_on_read = false;
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+    if (!ppv) return E_POINTER;
+    if (riid == IID_IUnknown || riid == __uuidof(ICoreWebView2CookieManager)) {
+      *ppv = static_cast<ICoreWebView2CookieManager *>(this);
+      AddRef();
+      return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG r = --refs;
+    if (r == 0) delete this;
+    return r;
+  }
+  HRESULT STDMETHODCALLTYPE CreateCookie(LPCWSTR name, LPCWSTR value, LPCWSTR domain, LPCWSTR path,
+                                         ICoreWebView2Cookie **cookie) override {
+    FakeCookie *c = new FakeCookie();
+    c->name = name ? name : L"";
+    c->value = value ? value : L"";
+    c->domain = domain ? domain : L"";
+    c->path = (path && *path) ? path : L"/";
+    *cookie = c;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE CopyCookie(ICoreWebView2Cookie *, ICoreWebView2Cookie **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE GetCookies(LPCWSTR, ICoreWebView2GetCookiesCompletedHandler *handler) override {
+    ComPtr<FakeCookieList> list;
+    list.Attach(new FakeCookieList());
+    for (auto &c : jar) {
+      if (fail_get_secure_on_read) c->fail_get_secure = true;
+      list->items.push_back(c);
+    }
+    if (handler) handler->Invoke(S_OK, list.Get());
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE AddOrUpdateCookie(ICoreWebView2Cookie *cookie) override {
+    if (drop_on_add) return S_OK;  // Simulates silent drop!
+    FakeCookie *fc = static_cast<FakeCookie *>(cookie);
+    if (corrupt_secure_on_add) fc->secure = FALSE;
+    std::wstring key = mb_win_cookie_slot_key(fc->domain, fc->path, fc->name);
+    for (auto it = jar.begin(); it != jar.end(); ++it) {
+      if (mb_win_cookie_slot_key((*it)->domain, (*it)->path, (*it)->name) == key) {
+        jar.erase(it);
+        break;
+      }
+    }
+    ComPtr<FakeCookie> ref = fc;
+    jar.push_back(ref);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE DeleteCookie(ICoreWebView2Cookie *) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE DeleteCookies(LPCWSTR, LPCWSTR) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE DeleteCookiesWithDomainAndPath(LPCWSTR, LPCWSTR, LPCWSTR) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE DeleteAllCookies(void) override {
+    jar.clear();
+    return S_OK;
+  }
+};
+
+static void test_com_double_invariants(void) {
+  // 1. Legacy sync buffer is flushed into cm on empty async batch instead of silently dropped.
+  {
+    ComPtr<FakeCookieManager> cm;
+    cm.Attach(new FakeCookieManager());
+    MbWinCookie legacy{L"legacy_sid", L"lv1", L"example.invalid", L"/", true, true, 0.0, 2};
+    win_cookie_store.record_set(true, "legacy-part", false, {legacy});
+    CHECK(win_cookie_store.pending.count(MbWinCookieStore::key_of(true, "legacy-part")) == 1);
+
+    auto job = std::make_shared<WinCookieJob>();
+    job->req_id = win_cookie_alloc_req();
+    job->is_set = true;
+    job->partition = "legacy-part";
+    job->want_persistent = true;
+    job->req_gen = browser_gen_of("legacy-part");
+    g_posted_system.clear();
+    win_cookie_run_on_cm(job, cm);
+    CHECK(cm->jar.size() == 1 && cm->jar[0]->name == L"legacy_sid");
+    CHECK(win_cookie_store.pending.count(MbWinCookieStore::key_of(true, "legacy-part")) == 0);
+    CHECK(g_posted_system.size() == 1 && g_posted_system[0].find("\"ok\":true") != std::string::npos);
+  }
+
+  // 2. Post-write GetCookies readback catches silent drop -> downgrades Written to Failed.
+  {
+    ComPtr<FakeCookieManager> cm;
+    cm.Attach(new FakeCookieManager());
+    cm->drop_on_add = true;
+    auto job = std::make_shared<WinCookieJob>();
+    job->req_id = win_cookie_alloc_req();
+    job->is_set = true;
+    job->partition = "drop-part";
+    job->want_persistent = true;
+    job->req_gen = browser_gen_of("drop-part");
+    WinCookieSetItem it;
+    it.index = 0;
+    it.name_utf8 = "sid";
+    it.domain_utf8 = "example.invalid";
+    it.path_utf8 = "/";
+    it.cookie = MbWinCookie{L"sid", L"tok", L"example.invalid", L"/", true, true, 0.0, 3};
+    it.slot_key = mb_win_cookie_slot_key(L"example.invalid", L"/", L"sid");
+    job->items.push_back(it);
+    g_posted_system.clear();
+    win_cookie_run_on_cm(job, cm);
+    CHECK(g_posted_system.size() == 1);
+    CHECK(g_posted_system[0].find("\"written\":0") != std::string::npos &&
+          g_posted_system[0].find("\"failed\":1") != std::string::npos &&
+          g_posted_system[0].find("missing from post-write readback") != std::string::npos);
+  }
+
+  // 3. Post-write GetCookies readback catches security attribute degradation -> downgrades to Failed.
+  {
+    ComPtr<FakeCookieManager> cm;
+    cm.Attach(new FakeCookieManager());
+    cm->corrupt_secure_on_add = true;
+    auto job = std::make_shared<WinCookieJob>();
+    job->req_id = win_cookie_alloc_req();
+    job->is_set = true;
+    job->partition = "corrupt-part";
+    job->want_persistent = true;
+    job->req_gen = browser_gen_of("corrupt-part");
+    WinCookieSetItem it;
+    it.index = 0;
+    it.name_utf8 = "sid";
+    it.domain_utf8 = "example.invalid";
+    it.path_utf8 = "/";
+    it.cookie = MbWinCookie{L"sid", L"tok", L"example.invalid", L"/", true, true, 0.0, 3};
+    it.slot_key = mb_win_cookie_slot_key(L"example.invalid", L"/", L"sid");
+    job->items.push_back(it);
+    g_posted_system.clear();
+    win_cookie_run_on_cm(job, cm);
+    CHECK(g_posted_system.size() == 1);
+    CHECK(g_posted_system[0].find("\"written\":0") != std::string::npos &&
+          g_posted_system[0].find("\"failed\":1") != std::string::npos &&
+          g_posted_system[0].find("attributes mismatched") != std::string::npos);
+  }
+
+  // 4. browser_get_cookies fails closed when any cookie attribute getter returns FAILED(hr).
+  {
+    ComPtr<FakeCookieManager> cm;
+    cm.Attach(new FakeCookieManager());
+    FakeCookie *fc = new FakeCookie();
+    fc->name = L"sid";
+    fc->domain = L"example.invalid";
+    fc->path = L"/";
+    fc->secure = TRUE;
+    ComPtr<FakeCookie> ref;
+    ref.Attach(fc);
+    cm->jar.push_back(ref);
+    cm->fail_get_secure_on_read = true;
+    auto job = std::make_shared<WinCookieJob>();
+    job->req_id = win_cookie_alloc_req();
+    job->is_set = false;
+    job->partition = "getter-fail-part";
+    job->want_persistent = true;
+    job->req_gen = browser_gen_of("getter-fail-part");
+    g_posted_system.clear();
+    win_cookie_run_on_cm(job, cm);
+    CHECK(g_posted_system.size() == 1 && g_posted_system[0].find("\"ok\":false") != std::string::npos);
+  }
+
+  // 5. Read-only browser_get_cookies on nonexistent persistent partition returns ok:true, cookies:[]
+  //    without creating any folder on disk.
+  {
+    std::string p = "win-noexist-" + std::to_string((unsigned)GetCurrentProcessId());
+    U16Arg pu(p);
+    g_posted_system.clear();
+    int32_t req = mb_host_browser_get_cookies(pu.ptr(), 1);
+    CHECK(req > 0);
+    const std::string *m = wait_for_msg("\"id\":" + std::to_string(req), 2000);
+    CHECK(m != NULL && m->find("\"ok\":true") != std::string::npos &&
+          m->find("\"cookies\":[]") != std::string::npos);
+    std::wstring dir = kept_dir(p);
+    CHECK(!dir.empty() && GetFileAttributesW(dir.c_str()) == INVALID_FILE_ATTRIBUTES);
+  }
+}
+
+static void test_live_webview2_e2e(void) {
+  LPWSTR ver = NULL;
+  HRESULT hr = GetAvailableCoreWebView2BrowserVersionString(runtime_dir(), &ver);
+  if (FAILED(hr) || !ver || !*ver) {
+    printf("win_views_cookie_test: WebView2 runtime not installed on this machine (skipped live E2E)\n");
+    if (ver) CoTaskMemFree(ver);
+    return;
+  }
+  wprintf(L"win_views_cookie_test: live WebView2 runtime %ls\n", ver);
+  CoTaskMemFree(ver);
+
+  std::string ppart = "win-e2e-persist-" + std::to_string((unsigned)GetCurrentProcessId());
+  U16Arg ppu(ppart);
+
+  // A. 0-tab persistent write: BOTH host-only ("example.com") and domain (".example.com") cookies.
+  std::string seed =
+      "[{\"i\":0,\"name\":\"sess\",\"value\":\"SECRET_HOST\",\"domain\":\"example.com\",\"path\":\"/\","
+      "\"secure\":true,\"httpOnly\":true,\"expires\":1900000000,\"sameSite\":\"strict\"},"
+      "{\"i\":1,\"name\":\"sess\",\"value\":\"SECRET_DOM\",\"domain\":\".example.com\",\"path\":\"/\","
+      "\"secure\":true,\"httpOnly\":true,\"expires\":1900000000,\"sameSite\":\"lax\"}]";
+  U16Arg seed_u(seed);
+  g_posted_system.clear();
+  int32_t set1 = mb_host_browser_set_cookies_async(ppu.ptr(), 1, 0, seed_u.ptr());
+  CHECK(set1 > 0);
+  const std::string *m_set1 = wait_for_msg("\"id\":" + std::to_string(set1), 20000);
+  if (m_set1) printf("  live set1: %s\n", m_set1->c_str());
+  CHECK(m_set1 != NULL && m_set1->find("\"ok\":true") != std::string::npos &&
+        m_set1->find("\"written\":2") != std::string::npos && m_set1->find("\"failed\":0") != std::string::npos &&
+        m_set1->find("SECRET_HOST") == std::string::npos);
+
+  // B. 0-tab persistent query: verify metadata returned without secret values and observe exact hostOnly semantics.
+  g_posted_system.clear();
+  int32_t get1 = mb_host_browser_get_cookies(ppu.ptr(), 1);
+  CHECK(get1 > 0);
+  const std::string *m_get1 = wait_for_msg("\"id\":" + std::to_string(get1), 15000);
+  if (m_get1) printf("  live get1: %s\n", m_get1->c_str());
+  CHECK(m_get1 != NULL && m_get1->find("\"ok\":true") != std::string::npos &&
+        m_get1->find("SECRET_HOST") == std::string::npos && m_get1->find("\"value\"") == std::string::npos &&
+        m_get1->find("\"hostOnly\":true") != std::string::npos &&
+        m_get1->find("\"hostOnly\":false") != std::string::npos);
+
+  // C. Two overlapping skip_existing=1 calls on the same 0-tab persistent partition MUST serialize FIFO:
+  //    1st writes ("pref"), 2nd skips ("pref"), and existing ("sess") is skipped in both.
+  std::string race =
+      "[{\"i\":0,\"name\":\"sess\",\"value\":\"OVERWRITE\",\"domain\":\"EXAMPLE.COM\",\"path\":\"/\","
+      "\"secure\":true,\"httpOnly\":true,\"sameSite\":\"strict\"},"
+      "{\"i\":1,\"name\":\"pref\",\"value\":\"p1\",\"domain\":\"example.com\",\"path\":\"/\","
+      "\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"}]";
+  U16Arg race_u(race);
+  g_posted_system.clear();
+  int32_t r1 = mb_host_browser_set_cookies_async(ppu.ptr(), 1, 1, race_u.ptr());
+  int32_t r2 = mb_host_browser_set_cookies_async(ppu.ptr(), 1, 1, race_u.ptr());
+  CHECK(r1 > 0 && r2 > 0 && r1 != r2);
+  const std::string *mr1 = wait_for_msg("\"id\":" + std::to_string(r1), 20000);
+  const std::string *mr2 = wait_for_msg("\"id\":" + std::to_string(r2), 20000);
+  if (mr1) printf("  live race1: %s\n", mr1->c_str());
+  if (mr2) printf("  live race2: %s\n", mr2->c_str());
+  CHECK(mr1 != NULL && mr1->find("\"ok\":true") != std::string::npos &&
+        mr1->find("\"written\":1") != std::string::npos && mr1->find("\"skipped\":1") != std::string::npos);
+  CHECK(mr2 != NULL && mr2->find("\"ok\":true") != std::string::npos &&
+        mr2->find("\"written\":0") != std::string::npos && mr2->find("\"skipped\":2") != std::string::npos);
+
+  // D. 0-tab ephemeral InPrivate anchor: write executes real WebView2 setters + readback -> get sees it -> drop clears it.
+  std::string epart = "win-e2e-eph-" + std::to_string((unsigned)GetCurrentProcessId());
+  U16Arg epu(epart);
+  std::string eseed =
+      "[{\"i\":0,\"name\":\"ephtok\",\"value\":\"EPHSEC\",\"domain\":\"example.com\",\"path\":\"/\","
+      "\"secure\":true,\"httpOnly\":true,\"sameSite\":\"lax\"}]";
+  U16Arg eseed_u(eseed);
+  g_posted_system.clear();
+  int32_t eset = mb_host_browser_set_cookies_async(epu.ptr(), 0, 0, eseed_u.ptr());
+  CHECK(eset > 0);
+  const std::string *m_eset = wait_for_msg("\"id\":" + std::to_string(eset), 20000);
+  if (m_eset) printf("  live eph set: %s\n", m_eset->c_str());
+  CHECK(m_eset != NULL && m_eset->find("\"ok\":true") != std::string::npos &&
+        m_eset->find("\"written\":1") != std::string::npos);
+
+  g_posted_system.clear();
+  int32_t eget = mb_host_browser_get_cookies(epu.ptr(), 0);
+  const std::string *m_eget = wait_for_msg("\"id\":" + std::to_string(eget), 15000);
+  if (m_eget) printf("  live eph get: %s\n", m_eget->c_str());
+  CHECK(m_eget != NULL && m_eget->find("\"ok\":true") != std::string::npos &&
+        m_eget->find("\"ephtok\"") != std::string::npos && m_eget->find("EPHSEC") == std::string::npos);
+
+  mb_host_browser_drop_partition(epu.ptr());
+  g_posted_system.clear();
+  int32_t eget2 = mb_host_browser_get_cookies(epu.ptr(), 0);
+  const std::string *m_eget2 = wait_for_msg("\"id\":" + std::to_string(eget2), 5000);
+  CHECK(m_eget2 != NULL && m_eget2->find("\"ok\":true") != std::string::npos &&
+        m_eget2->find("\"cookies\":[]") != std::string::npos);
+
+  // E. Cleanup persistent test partition.
+  mb_host_browser_drop_partition(ppu.ptr());
+  for (int i = 0; i < 40; i++) {
+    drain_calls_and_messages();
+    Sleep(25);
+  }
+}
+
+int main(void) {
+  HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+  CHECK(SUCCEEDED(hr));
+  test_com_double_invariants();
+  test_live_webview2_e2e();
+  CoUninitialize();
+  if (g_failed) return 1;
+  printf("win_views_cookie_test: ok\n");
+  return 0;
+}

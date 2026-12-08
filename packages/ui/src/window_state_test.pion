@@ -368,9 +368,12 @@ test "browser_get_cookies & browser_set_cookies_async through Tester" {
   t.draw()
 
   let got_set1 : Array[Option[hostapi::BrowserCookieSetResult]] = [Option::None]
-  let c1 = hostapi::BrowserCookie::new("session", "v1", "example.com", secure=true, http_only=true, same_site="strict")
+  let c1 = hostapi::BrowserCookie::new("session", "secret-token-v1", "example.com", secure=true, http_only=true, same_site="strict")
   let id1 = browser_set_cookies_async("acct-b", [c1], fn(r) { got_set1[0] = Some(r) }, persistent=true, skip_existing=false)
   debug_assert(id1 > 0, "async set returns positive req_id")
+  for entry in t.window_lifecycle() {
+    debug_assert(!entry.contains("secret-token-v1"), "FakeHost lifecycle log must never leak secret cookie values")
+  }
   t.draw()
   match got_set1[0] {
     Some(r) => debug_assert(r.id == id1 && r.ok && r.written == 1 && r.skipped == 0 && r.failed == 0, "initial set wrote 1")

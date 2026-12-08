@@ -1334,6 +1334,39 @@ static void run_browser_set_cookies(void) {
   //    real completion receipt, metadata-only (no value), skip_existing protection, hostOnly vs .domain,
   //    per-item failure isolation, and fail-closed on deleting persistent partition.
   if (@available(macOS 14.0, *)) {
+    // 7a. Read-only browser_get_cookies on a nonexistent 0-tab persistent partition returns empty
+    //     without creating an on-disk WKWebsiteDataStore identifier.
+    NSString *noexist = [NSString stringWithFormat:@"cookie-noexist-%d", (int)getpid()];
+    [posted_system_events removeAllObjects];
+    int32_t get0 = mb_host_browser_get_cookies(u16(noexist), 1);
+    CHECK(get0 > 0);
+    NSDictionary *get0_ev = nil;
+    for (int i = 0; i < 250 && !get0_ev; i++) {
+      for (NSDictionary *ev in posted_system_events) {
+        if ([ev[@"browser_cookies_get"][@"id"] intValue] == get0) get0_ev = ev[@"browser_cookies_get"];
+      }
+      if (!get0_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK(get0_ev != nil && [get0_ev[@"ok"] boolValue] && ((NSArray *)get0_ev[@"cookies"]).count == 0);
+    __block BOOL fetched_ids = NO;
+    __block BOOL created_noexist = NO;
+    NSUUID *noexist_uuid = browser_store_id(noexist);
+    [WKWebsiteDataStore fetchAllDataStoreIdentifiers:^(NSArray<NSUUID *> *ids) {
+      created_noexist = [ids containsObject:noexist_uuid];
+      fetched_ids = YES;
+    }];
+    for (int i = 0; i < 250 && !fetched_ids; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    CHECK(fetched_ids && !created_noexist);
+
+    // 7b. Unspecified SameSite policy reports "unspecified" rather than silently claiming "lax".
+    NSHTTPCookie *unsetSS = [NSHTTPCookie cookieWithProperties:@{
+      NSHTTPCookieName : @"u",
+      NSHTTPCookieValue : @"1",
+      NSHTTPCookieDomain : @"example.invalid",
+      NSHTTPCookiePath : @"/",
+    }];
+    CHECK(unsetSS != nil && [apple_cookie_same_site_str(unsetSS) isEqualToString:@"unspecified"]);
+
     NSString *apart = [NSString stringWithFormat:@"cookie-async-%d", (int)getpid()];
     [posted_system_events removeAllObjects];
     NSString *seed_json =
@@ -1433,6 +1466,27 @@ static void run_browser_set_cookies(void) {
         sawDomain = YES;
     }
     CHECK(sawHostOnly && sawDomain);
+
+    // 7c. Two overlapping skip_existing=1 calls on the same partition must serialize FIFO:
+    //     first writes, second skips (never double-reports Written).
+    NSString *race_json =
+        @"[{\"i\":0,\"name\":\"pref\",\"value\":\"p1\",\"domain\":\"example.invalid\",\"path\":\"/\","
+        @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"}]";
+    int32_t race1 = mb_host_browser_set_cookies_async(u16(apart), 1, 1, u16(race_json));
+    int32_t race2 = mb_host_browser_set_cookies_async(u16(apart), 1, 1, u16(race_json));
+    CHECK(race1 > 0 && race2 > 0 && race1 != race2);
+    NSDictionary *race1_ev = nil, *race2_ev = nil;
+    for (int i = 0; i < 300 && (!race1_ev || !race2_ev); i++) {
+      for (NSDictionary *ev in posted_system_events) {
+        if ([ev[@"browser_cookies_set"][@"id"] intValue] == race1) race1_ev = ev[@"browser_cookies_set"];
+        if ([ev[@"browser_cookies_set"][@"id"] intValue] == race2) race2_ev = ev[@"browser_cookies_set"];
+      }
+      if (!race1_ev || !race2_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK(race1_ev != nil && [race1_ev[@"ok"] boolValue] && [race1_ev[@"written"] intValue] == 1 &&
+          [race1_ev[@"skipped"] intValue] == 0);
+    CHECK(race2_ev != nil && [race2_ev[@"ok"] boolValue] && [race2_ev[@"written"] intValue] == 0 &&
+          [race2_ev[@"skipped"] intValue] == 1);
 
     // Dropping persistent partition makes subsequent persistent async op fail closed while deletion runs.
     mb_host_browser_drop_partition(u16(apart));

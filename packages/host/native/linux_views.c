@@ -140,6 +140,7 @@ static gboolean (*wk_cookie_add_finish)(void *, GAsyncResult *, GError **);
 static void (*wk_cookie_get_all)(void *, GCancellable *, GAsyncReadyCallback, gpointer);
 static GList *(*wk_cookie_get_all_finish)(void *, GAsyncResult *, GError **);
 static void (*wk_credentials_kept)(void *, gboolean);
+static gboolean (*wk_session_is_ephemeral)(void *);
 enum { WK_COOKIE_STORAGE_SQLITE = 1 };
 static double (*wk_progress)(void *);
 static void *(*wk_find_controller)(void *);
@@ -167,6 +168,7 @@ static void *session;  // the views' network session (ephemeral)
 // session (cleared, one session to a folder) and its folders are deleted as the last of them closes
 // (browser_deleting); else at once
 static GHashTable *browser_sessions;
+static GHashTable *browser_sessions_kept;
 static GHashTable *browser_deleting;
 
 static void on_scheme(void *request, gpointer data);
@@ -226,6 +228,7 @@ static int wk_here(void) {
   *(void **)&wk_cookie_get_all = dlsym(h, "webkit_cookie_manager_get_all_cookies");
   *(void **)&wk_cookie_get_all_finish = dlsym(h, "webkit_cookie_manager_get_all_cookies_finish");
   *(void **)&wk_credentials_kept = dlsym(h, "webkit_network_session_set_persistent_credential_storage_enabled");
+  *(void **)&wk_session_is_ephemeral = dlsym(h, "webkit_network_session_is_ephemeral");
   *(void **)&wk_progress = dlsym(h, "webkit_web_view_get_estimated_load_progress");
   *(void **)&wk_find_controller = dlsym(h, "webkit_web_view_get_find_controller");
   *(void **)&wk_find_search = dlsym(h, "webkit_find_controller_search");
@@ -975,7 +978,8 @@ static void on_download(void *session, void *dl, gpointer data) {
 
 // `session`'s downloads watched, once, as it is made (its handler goes with it, its views' found as each begins).
 static void watch_downloads(void *session) {
-  if (session) g_signal_connect(session, "download-started", G_CALLBACK(on_download), NULL);
+  if (session && g_signal_lookup("download-started", G_OBJECT_TYPE(session)))
+    g_signal_connect(session, "download-started", G_CALLBACK(on_download), NULL);
 }
 
 // Whether the response `resp` is sent as an attachment (its Content-Disposition's: mb_download_is_attachment); 0
@@ -1574,15 +1578,22 @@ static void *browser_session_of(const char *partition, int persistent) {
   void *s = g_hash_table_lookup(browser_sessions, key);
   if (!s) {
     char *data = NULL, *cache = NULL;
+    int is_kept = 0;
     if (persistent && browser_kept_dirs(p, &data, &cache) && g_mkdir_with_parents(data, 0700) == 0 &&
-        g_mkdir_with_parents(cache, 0700) == 0)
+        g_mkdir_with_parents(cache, 0700) == 0) {
       s = browser_kept_session(data, cache);
+      if (s) is_kept = 1;
+    }
     if (persistent && !s)
       vlog("views: a browser's partition kept for the run alone (no network session on the device here, as asked)");
     g_free(data), g_free(cache);
     if (!s) s = wk.webkit_network_session_new_ephemeral();
     // (its downloads watched once, as it is made: the session's own handler, let go of with it)
     watch_downloads(s);
+    if (is_kept) {
+      if (!browser_sessions_kept) browser_sessions_kept = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+      g_hash_table_add(browser_sessions_kept, g_strdup(key));
+    }
     g_hash_table_insert(browser_sessions, key, s);
   } else {
     g_free(key);
@@ -1665,7 +1676,10 @@ void mb_host_browser_drop_partition(moonbit_string_t s) {
       // (what its browsers still open hold cleared: their cookies, storage and cache; the session theirs till they
       // close; the run's let go of, a browser opened after has a new one)
       browser_clear(old, delete_now ? hex : NULL);
-      if (!keep || delete_now) g_hash_table_remove(browser_sessions, key);
+      if (!keep || delete_now) {
+        g_hash_table_remove(browser_sessions, key);
+        if (browser_sessions_kept) g_hash_table_remove(browser_sessions_kept, key);
+      }
     } else if (delete_now) {
       browser_delete_hex(hex);
     }
@@ -1786,9 +1800,15 @@ extern void mb_post(const char *channel, const char *json, size_t len, const uin
 static int32_t linux_cookie_next_req = 1;
 
 static int32_t linux_cookie_alloc_req(void) {
-  int32_t id = linux_cookie_next_req++;
-  if (linux_cookie_next_req <= 0) linux_cookie_next_req = 1;
+  int32_t id = linux_cookie_next_req;
+  linux_cookie_next_req = (linux_cookie_next_req >= INT32_MAX || linux_cookie_next_req <= 0) ? 1 : (linux_cookie_next_req + 1);
   return id;
+}
+
+static const MbSoupApi *linux_cookie_soup_override = NULL;
+
+static const MbSoupApi *linux_cookie_soup(void) {
+  return linux_cookie_soup_override ? linux_cookie_soup_override : mb_soup_load();
 }
 
 static char *linux_cookie_slot_key(const char *domain, const char *path, const char *name) {
@@ -1808,14 +1828,26 @@ static char *linux_cookie_slot_key(const char *domain, const char *path, const c
   return out;
 }
 
-static void *linux_cookie_open_session(const char *part, int want_persistent, const char **err_out) {
+static void *linux_cookie_open_session(const char *part, int want_persistent, int create_if_missing,
+                                       int *empty_out, const char **err_out) {
+  if (empty_out) *empty_out = 0;
   if (!wk_here() || !wk_cookie_manager) {
     if (err_out) *err_out = "WebKitGTK cookie manager unavailable";
     return NULL;
   }
   const char *p = part ? part : "";
   int eff_persistent = (want_persistent != 0) && *p;
-  if (!eff_persistent) return browser_session_of(p, 0);
+  if (!eff_persistent) {
+    if (!create_if_missing) {
+      void *cached = browser_sessions ? g_hash_table_lookup(browser_sessions, p) : NULL;
+      if (!cached) {
+        if (empty_out) *empty_out = 1;
+        return NULL;
+      }
+      return cached;
+    }
+    return browser_session_of(p, 0);
+  }
   if (browser_being_deleted(p)) {
     if (err_out) *err_out = "persistent partition is being deleted";
     return NULL;
@@ -1828,12 +1860,31 @@ static void *linux_cookie_open_session(const char *part, int want_persistent, co
   char *key = g_strconcat("\n", p, NULL);
   void *s = g_hash_table_lookup(browser_sessions, key);
   if (s) {
+    int is_kept = (browser_sessions_kept != NULL && g_hash_table_contains(browser_sessions_kept, key));
+    if (wk_session_is_ephemeral && wk_session_is_ephemeral(s)) is_kept = 0;
     g_free(key);
+    if (!is_kept) {
+      if (err_out) *err_out = "persistent cookie store unavailable (session is ephemeral)";
+      return NULL;
+    }
     return s;
   }
   char *data = NULL, *cache = NULL;
-  if (browser_kept_dirs(p, &data, &cache) && g_mkdir_with_parents(data, 0700) == 0 &&
-      g_mkdir_with_parents(cache, 0700) == 0) {
+  if (!browser_kept_dirs(p, &data, &cache)) {
+    g_free(data);
+    g_free(cache);
+    g_free(key);
+    if (err_out) *err_out = "failed to resolve persistent cookie store directory";
+    return NULL;
+  }
+  if (!create_if_missing && (!data || !g_file_test(data, G_FILE_TEST_EXISTS))) {
+    g_free(data);
+    g_free(cache);
+    g_free(key);
+    if (empty_out) *empty_out = 1;
+    return NULL;
+  }
+  if (g_mkdir_with_parents(data, 0700) == 0 && g_mkdir_with_parents(cache, 0700) == 0) {
     s = browser_kept_session(data, cache);
   }
   g_free(data);
@@ -1844,28 +1895,10 @@ static void *linux_cookie_open_session(const char *part, int want_persistent, co
     return NULL;
   }
   watch_downloads(s);
+  if (!browser_sessions_kept) browser_sessions_kept = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  g_hash_table_add(browser_sessions_kept, g_strdup(key));
   g_hash_table_insert(browser_sessions, key, s);
   return s;
-}
-
-typedef struct {
-  int32_t req_id;
-  char *json;
-} LinuxCookiePostIdle;
-
-static gboolean linux_cookie_post_idle_cb(gpointer data) {
-  LinuxCookiePostIdle *p = data;
-  if (p->json) mb_post("system", p->json, strlen(p->json), NULL, 0);
-  g_free(p->json);
-  g_free(p);
-  return G_SOURCE_REMOVE;
-}
-
-static void linux_cookie_post_deferred(int32_t req_id, char *json) {
-  LinuxCookiePostIdle *p = g_new0(LinuxCookiePostIdle, 1);
-  p->req_id = req_id;
-  p->json = json;
-  g_idle_add(linux_cookie_post_idle_cb, p);
 }
 
 static char *linux_cookie_build_get_err(int32_t req_id, const char *err) {
@@ -1876,119 +1909,8 @@ static char *linux_cookie_build_get_err(int32_t req_id, const char *err) {
   return g_string_free(o, FALSE);
 }
 
-typedef struct {
-  int32_t req_id;
-  char *partition;
-  int want_persistent;
-  guint drop_gen;
-  void *session;
-  void *cm;
-  const MbSoupApi *soup;
-} LinuxCookieGetJob;
-
-static void linux_cookie_get_job_free(LinuxCookieGetJob *job) {
-  if (!job) return;
-  if (job->cm) g_object_unref(job->cm);
-  if (job->session) g_object_unref(job->session);
-  g_free(job->partition);
-  g_free(job);
-}
-
-static void linux_on_get_all_cookies(GObject *src, GAsyncResult *res, gpointer data) {
-  (void)src;
-  LinuxCookieGetJob *job = data;
-  GError *err = NULL;
-  GList *list = wk_cookie_get_all_finish(job->cm, res, &err);
-  if (browser_drop_gen_of(job->partition) != job->drop_gen ||
-      (job->want_persistent && browser_being_deleted(job->partition))) {
-    if (err) g_error_free(err);
-    if (list) g_list_free_full(list, (GDestroyNotify)job->soup->soup_cookie_free);
-    char *msg = linux_cookie_build_get_err(job->req_id, "partition dropped");
-    mb_post("system", msg, strlen(msg), NULL, 0);
-    g_free(msg);
-    linux_cookie_get_job_free(job);
-    return;
-  }
-  if (err) {
-    char *msg = linux_cookie_build_get_err(job->req_id, err->message ? err->message : "get_all_cookies failed");
-    g_error_free(err);
-    if (list) g_list_free_full(list, (GDestroyNotify)job->soup->soup_cookie_free);
-    mb_post("system", msg, strlen(msg), NULL, 0);
-    g_free(msg);
-    linux_cookie_get_job_free(job);
-    return;
-  }
-  GString *o = g_string_new(NULL);
-  g_string_append_printf(o, "{\"browser_cookies_get\":{\"id\":%d,\"ok\":true,\"error\":\"\",\"cookies\":[", job->req_id);
-  int first = 1;
-  for (GList *l = list; l; l = l->next) {
-    SoupCookie *ck = (SoupCookie *)l->data;
-    if (!ck) continue;
-    const char *name = job->soup->soup_cookie_get_name(ck);
-    const char *dom = job->soup->soup_cookie_get_domain(ck);
-    const char *path = job->soup->soup_cookie_get_path(ck);
-    if (!name) name = "";
-    if (!dom) dom = "";
-    if (!path || !*path) path = "/";
-    int host_only = dom[0] != '.';
-    int secure = job->soup->soup_cookie_get_secure(ck) ? 1 : 0;
-    int http_only = job->soup->soup_cookie_get_http_only(ck) ? 1 : 0;
-    GDateTime *dt = job->soup->soup_cookie_get_expires(ck);
-    double exp = dt ? (double)g_date_time_to_unix(dt) : 0.0;
-    if (!isfinite(exp) || exp < 0.0) exp = 0.0;
-    MbSoupSameSitePolicy ssp = job->soup->soup_cookie_get_same_site_policy(ck);
-    const char *ss = ssp == MB_SOUP_SAME_SITE_STRICT ? "strict" : (ssp == MB_SOUP_SAME_SITE_NONE ? "none" : "lax");
-    if (!first) g_string_append_c(o, ',');
-    first = 0;
-    g_string_append(o, "{\"name\":");
-    jquote(o, name);
-    g_string_append(o, ",\"domain\":");
-    jquote(o, dom);
-    g_string_append(o, ",\"path\":");
-    jquote(o, path);
-    g_string_append_printf(o, ",\"hostOnly\":%s,\"secure\":%s,\"httpOnly\":%s,\"expires\":%.0f,\"sameSite\":\"%s\"}",
-                           host_only ? "true" : "false", secure ? "true" : "false", http_only ? "true" : "false", exp, ss);
-  }
-  g_string_append(o, "]}}");
-  if (list) g_list_free_full(list, (GDestroyNotify)job->soup->soup_cookie_free);
-  mb_post("system", o->str, o->len, NULL, 0);
-  g_string_free(o, TRUE);
-  linux_cookie_get_job_free(job);
-}
-
-int32_t mb_host_browser_get_cookies(moonbit_string_t part_s, int32_t persistent) {
-  for (int32_t i = 0; part_s && i < Moonbit_array_length(part_s); i++)
-    if (part_s[i] < 0x20 || part_s[i] == 0x7f) return 0;
-  char *partition = utf8(part_s);
-  const char *p = partition ? partition : "";
-  int32_t req_id = linux_cookie_alloc_req();
-  int want_persistent = (persistent != 0) && *p;
-  const MbSoupApi *soup = mb_soup_load();
-  const char *err = NULL;
-  void *sess = NULL;
-  if (!soup) {
-    err = "libsoup-3.0 unavailable";
-  } else if (!wk_here() || !wk_cookie_manager || !wk_cookie_get_all || !wk_cookie_get_all_finish) {
-    err = "webkit_cookie_manager_get_all_cookies unavailable";
-  } else {
-    sess = linux_cookie_open_session(p, want_persistent, &err);
-  }
-  void *cm = sess ? wk_cookie_manager(sess) : NULL;
-  if (!cm) {
-    g_free(partition);
-    linux_cookie_post_deferred(req_id, linux_cookie_build_get_err(req_id, err ? err : "cookie manager unavailable"));
-    return req_id;
-  }
-  LinuxCookieGetJob *job = g_new0(LinuxCookieGetJob, 1);
-  job->req_id = req_id;
-  job->partition = partition;
-  job->want_persistent = want_persistent;
-  job->drop_gen = browser_drop_gen_of(p);
-  job->session = g_object_ref(sess);
-  job->cm = g_object_ref(cm);
-  job->soup = soup;
-  wk_cookie_get_all(cm, NULL, linux_on_get_all_cookies, job);
-  return req_id;
+static char *linux_cookie_build_get_empty(int32_t req_id) {
+  return g_strdup_printf("{\"browser_cookies_get\":{\"id\":%d,\"ok\":true,\"error\":\"\",\"cookies\":[]}}", req_id);
 }
 
 typedef struct {
@@ -2002,9 +1924,11 @@ typedef struct {
   char *error;
 } LinuxCookieItem;
 
-typedef struct {
+typedef struct LinuxCookieOp {
   int32_t req_id;
+  int is_set;
   char *partition;
+  char *qkey;
   int want_persistent;
   int skip_existing;
   guint drop_gen;
@@ -2013,43 +1937,47 @@ typedef struct {
   const MbSoupApi *soup;
   LinuxCookieItem *items;
   int count;
+  int valid_count;
   int remaining;
-} LinuxCookieSetJob;
+} LinuxCookieOp;
 
-static void linux_cookie_set_job_free(LinuxCookieSetJob *job) {
-  if (!job) return;
-  for (int i = 0; i < job->count; i++) {
-    if (job->items[i].cookie && job->soup) job->soup->soup_cookie_free(job->items[i].cookie);
-    g_free(job->items[i].name);
-    g_free(job->items[i].domain);
-    g_free(job->items[i].path);
-    g_free(job->items[i].slot_key);
-    g_free(job->items[i].error);
+static GHashTable *linux_cookie_queues;
+
+static void linux_cookie_op_free(LinuxCookieOp *op) {
+  if (!op) return;
+  for (int i = 0; i < op->count; i++) {
+    if (op->items[i].cookie && op->soup) op->soup->soup_cookie_free(op->items[i].cookie);
+    g_free(op->items[i].name);
+    g_free(op->items[i].domain);
+    g_free(op->items[i].path);
+    g_free(op->items[i].slot_key);
+    g_free(op->items[i].error);
   }
-  g_free(job->items);
-  if (job->cm) g_object_unref(job->cm);
-  if (job->session) g_object_unref(job->session);
-  g_free(job->partition);
-  g_free(job);
+  g_free(op->items);
+  if (op->cm) g_object_unref(op->cm);
+  if (op->session) g_object_unref(op->session);
+  g_free(op->partition);
+  g_free(op->qkey);
+  g_free(op);
 }
 
-static char *linux_cookie_build_set_result(LinuxCookieSetJob *job, int ok, const char *err) {
+static char *linux_cookie_build_set_result(LinuxCookieOp *op, int ok, const char *err) {
   GString *o = g_string_new(NULL);
   int written = 0, skipped = 0, failed = 0;
   if (ok) {
-    for (int i = 0; i < job->count; i++) {
-      if (job->items[i].status == 0) written++;
-      else if (job->items[i].status == 1) skipped++;
+    for (int i = 0; i < op->count; i++) {
+      if (op->items[i].status == 0) written++;
+      else if (op->items[i].status == 1) skipped++;
       else failed++;
     }
   }
-  g_string_append_printf(o, "{\"browser_cookies_set\":{\"id\":%d,\"ok\":%s,\"error\":", job->req_id,
+  g_string_append_printf(o, "{\"browser_cookies_set\":{\"id\":%d,\"ok\":%s,\"error\":", op->req_id,
                          ok ? "true" : "false");
   jquote(o, err ? err : "");
   g_string_append_printf(o, ",\"written\":%d,\"skipped\":%d,\"failed\":%d,\"items\":[", written, skipped, failed);
   if (ok) {
-    for (int i = 0; i < job->count; i++) {
-      const LinuxCookieItem *it = &job->items[i];
+    for (int i = 0; i < op->count; i++) {
+      const LinuxCookieItem *it = &op->items[i];
       const char *st = it->status == 0 ? "written" : (it->status == 1 ? "skipped" : "failed");
       if (i > 0) g_string_append_c(o, ',');
       g_string_append_printf(o, "{\"i\":%d,\"name\":", it->index);
@@ -2067,98 +1995,187 @@ static char *linux_cookie_build_set_result(LinuxCookieSetJob *job, int ok, const
   return g_string_free(o, FALSE);
 }
 
-static void linux_cookie_set_finish(LinuxCookieSetJob *job, int ok, const char *err) {
-  char *msg = linux_cookie_build_set_result(job, ok, err);
+static void linux_cookie_pump_queue(const char *qkey);
+
+static gboolean linux_cookie_pump_idle_cb(gpointer data) {
+  char *qkey = data;
+  linux_cookie_pump_queue(qkey);
+  g_free(qkey);
+  return G_SOURCE_REMOVE;
+}
+
+static void linux_cookie_op_done(LinuxCookieOp *op) {
+  char *qkey = g_strdup(op->qkey);
+  GQueue *q = linux_cookie_queues ? g_hash_table_lookup(linux_cookie_queues, qkey) : NULL;
+  if (q && g_queue_peek_head(q) == op) {
+    g_queue_pop_head(q);
+  }
+  linux_cookie_op_free(op);
+  if (q && !g_queue_is_empty(q)) {
+    g_idle_add(linux_cookie_pump_idle_cb, qkey);
+  } else {
+    if (q && linux_cookie_queues) {
+      g_hash_table_remove(linux_cookie_queues, qkey);
+      g_queue_free(q);
+    }
+    g_free(qkey);
+  }
+}
+
+static void linux_cookie_finish_get_msg(LinuxCookieOp *op, char *msg) {
   mb_post("system", msg, strlen(msg), NULL, 0);
   g_free(msg);
-  linux_cookie_set_job_free(job);
+  linux_cookie_op_done(op);
+}
+
+static void linux_cookie_finish_set(LinuxCookieOp *op, int ok, const char *err) {
+  char *msg = linux_cookie_build_set_result(op, ok, err);
+  mb_post("system", msg, strlen(msg), NULL, 0);
+  g_free(msg);
+  linux_cookie_op_done(op);
+}
+
+static void linux_on_get_all_cookies(GObject *src, GAsyncResult *res, gpointer data) {
+  (void)src;
+  LinuxCookieOp *op = data;
+  GError *err = NULL;
+  GList *list = wk_cookie_get_all_finish(op->cm, res, &err);
+  if (browser_drop_gen_of(op->partition) != op->drop_gen ||
+      (op->want_persistent && browser_being_deleted(op->partition))) {
+    if (err) g_error_free(err);
+    if (list) g_list_free_full(list, (GDestroyNotify)op->soup->soup_cookie_free);
+    linux_cookie_finish_get_msg(op, linux_cookie_build_get_err(op->req_id, "partition dropped"));
+    return;
+  }
+  if (err) {
+    char *msg = linux_cookie_build_get_err(op->req_id, err->message ? err->message : "get_all_cookies failed");
+    g_error_free(err);
+    if (list) g_list_free_full(list, (GDestroyNotify)op->soup->soup_cookie_free);
+    linux_cookie_finish_get_msg(op, msg);
+    return;
+  }
+  GString *o = g_string_new(NULL);
+  g_string_append_printf(o, "{\"browser_cookies_get\":{\"id\":%d,\"ok\":true,\"error\":\"\",\"cookies\":[", op->req_id);
+  int first = 1;
+  for (GList *l = list; l; l = l->next) {
+    SoupCookie *ck = (SoupCookie *)l->data;
+    if (!ck) continue;
+    const char *name = op->soup->soup_cookie_get_name(ck);
+    const char *dom = op->soup->soup_cookie_get_domain(ck);
+    const char *path = op->soup->soup_cookie_get_path(ck);
+    if (!name) name = "";
+    if (!dom) dom = "";
+    if (!path || !*path) path = "/";
+    int host_only = dom[0] != '.';
+    int secure = op->soup->soup_cookie_get_secure(ck) ? 1 : 0;
+    int http_only = op->soup->soup_cookie_get_http_only(ck) ? 1 : 0;
+    GDateTime *dt = op->soup->soup_cookie_get_expires(ck);
+    double exp = dt ? (double)g_date_time_to_unix(dt) : 0.0;
+    if (!isfinite(exp) || exp < 0.0) exp = 0.0;
+    MbSoupSameSitePolicy ssp = op->soup->soup_cookie_get_same_site_policy(ck);
+    const char *ss = ssp == MB_SOUP_SAME_SITE_STRICT ? "strict" : (ssp == MB_SOUP_SAME_SITE_NONE ? "none" : "lax");
+    if (!first) g_string_append_c(o, ',');
+    first = 0;
+    g_string_append(o, "{\"name\":");
+    jquote(o, name);
+    g_string_append(o, ",\"domain\":");
+    jquote(o, dom);
+    g_string_append(o, ",\"path\":");
+    jquote(o, path);
+    g_string_append_printf(o, ",\"hostOnly\":%s,\"secure\":%s,\"httpOnly\":%s,\"expires\":%.0f,\"sameSite\":\"%s\"}",
+                           host_only ? "true" : "false", secure ? "true" : "false", http_only ? "true" : "false", exp, ss);
+  }
+  g_string_append(o, "]}}");
+  if (list) g_list_free_full(list, (GDestroyNotify)op->soup->soup_cookie_free);
+  char *msg = g_string_free(o, FALSE);
+  linux_cookie_finish_get_msg(op, msg);
 }
 
 typedef struct {
-  LinuxCookieSetJob *job;
+  LinuxCookieOp *op;
   int pos;
 } LinuxCookieAddCtx;
 
 static void linux_on_add_one(GObject *src, GAsyncResult *res, gpointer data) {
   (void)src;
   LinuxCookieAddCtx *ctx = data;
-  LinuxCookieSetJob *job = ctx->job;
+  LinuxCookieOp *op = ctx->op;
   int pos = ctx->pos;
   g_free(ctx);
   GError *err = NULL;
-  gboolean added = wk_cookie_add_finish(job->cm, res, &err);
+  gboolean added = wk_cookie_add_finish(op->cm, res, &err);
   if (!added || err) {
-    job->items[pos].status = 2;
-    g_free(job->items[pos].error);
-    job->items[pos].error = g_strdup((err && err->message) ? err->message : "webkit_cookie_manager_add_cookie failed");
+    op->items[pos].status = 2;
+    g_free(op->items[pos].error);
+    op->items[pos].error = g_strdup((err && err->message) ? err->message : "webkit_cookie_manager_add_cookie failed");
     if (err) g_error_free(err);
   } else {
-    job->items[pos].status = 0;
+    op->items[pos].status = 0;
   }
-  job->remaining--;
-  if (job->remaining == 0) {
-    if (browser_drop_gen_of(job->partition) != job->drop_gen ||
-        (job->want_persistent && browser_being_deleted(job->partition))) {
-      linux_cookie_set_finish(job, 0, "partition dropped");
+  op->remaining--;
+  if (op->remaining == 0) {
+    if (browser_drop_gen_of(op->partition) != op->drop_gen ||
+        (op->want_persistent && browser_being_deleted(op->partition))) {
+      linux_cookie_finish_set(op, 0, "partition dropped");
     } else {
-      linux_cookie_set_finish(job, 1, "");
+      linux_cookie_finish_set(op, 1, "");
     }
   }
 }
 
-static void linux_cookie_set_dispatch(LinuxCookieSetJob *job, GHashTable *existing) {
-  if (browser_drop_gen_of(job->partition) != job->drop_gen ||
-      (job->want_persistent && browser_being_deleted(job->partition))) {
-    linux_cookie_set_finish(job, 0, "partition dropped");
+static void linux_cookie_set_dispatch(LinuxCookieOp *op, GHashTable *existing) {
+  if (browser_drop_gen_of(op->partition) != op->drop_gen ||
+      (op->want_persistent && browser_being_deleted(op->partition))) {
+    linux_cookie_finish_set(op, 0, "partition dropped");
     return;
   }
   int to_send = 0;
-  for (int i = 0; i < job->count; i++) {
-    LinuxCookieItem *it = &job->items[i];
+  for (int i = 0; i < op->count; i++) {
+    LinuxCookieItem *it = &op->items[i];
     if (it->status != 0 || !it->cookie) continue;
     if (existing && it->slot_key && g_hash_table_contains(existing, it->slot_key)) {
       it->status = 1;
-      job->soup->soup_cookie_free(it->cookie);
+      op->soup->soup_cookie_free(it->cookie);
       it->cookie = NULL;
     } else {
       to_send++;
     }
   }
   if (to_send == 0) {
-    linux_cookie_set_finish(job, 1, "");
+    linux_cookie_finish_set(op, 1, "");
     return;
   }
-  job->remaining = to_send;
-  for (int i = 0; i < job->count; i++) {
-    LinuxCookieItem *it = &job->items[i];
+  op->remaining = to_send;
+  for (int i = 0; i < op->count; i++) {
+    LinuxCookieItem *it = &op->items[i];
     if (it->status != 0 || !it->cookie) continue;
     SoupCookie *ck = it->cookie;
     it->cookie = NULL;
     LinuxCookieAddCtx *ctx = g_new0(LinuxCookieAddCtx, 1);
-    ctx->job = job;
+    ctx->op = op;
     ctx->pos = i;
-    wk_cookie_add(job->cm, ck, NULL, linux_on_add_one, ctx);
-    job->soup->soup_cookie_free(ck);
+    wk_cookie_add(op->cm, ck, NULL, linux_on_add_one, ctx);
+    op->soup->soup_cookie_free(ck);
   }
 }
 
 static void linux_on_set_existing(GObject *src, GAsyncResult *res, gpointer data) {
   (void)src;
-  LinuxCookieSetJob *job = data;
+  LinuxCookieOp *op = data;
   GError *err = NULL;
-  GList *list = wk_cookie_get_all_finish(job->cm, res, &err);
-  if (browser_drop_gen_of(job->partition) != job->drop_gen ||
-      (job->want_persistent && browser_being_deleted(job->partition))) {
+  GList *list = wk_cookie_get_all_finish(op->cm, res, &err);
+  if (browser_drop_gen_of(op->partition) != op->drop_gen ||
+      (op->want_persistent && browser_being_deleted(op->partition))) {
     if (err) g_error_free(err);
-    if (list) g_list_free_full(list, (GDestroyNotify)job->soup->soup_cookie_free);
-    linux_cookie_set_finish(job, 0, "partition dropped");
+    if (list) g_list_free_full(list, (GDestroyNotify)op->soup->soup_cookie_free);
+    linux_cookie_finish_set(op, 0, "partition dropped");
     return;
   }
   if (err) {
     char *emsg = g_strdup(err->message ? err->message : "get_all_cookies failed before skip_existing write");
     g_error_free(err);
-    if (list) g_list_free_full(list, (GDestroyNotify)job->soup->soup_cookie_free);
-    linux_cookie_set_finish(job, 0, emsg);
+    if (list) g_list_free_full(list, (GDestroyNotify)op->soup->soup_cookie_free);
+    linux_cookie_finish_set(op, 0, emsg);
     g_free(emsg);
     return;
   }
@@ -2166,19 +2183,108 @@ static void linux_on_set_existing(GObject *src, GAsyncResult *res, gpointer data
   for (GList *l = list; l; l = l->next) {
     SoupCookie *ck = (SoupCookie *)l->data;
     if (!ck) continue;
-    char *k = linux_cookie_slot_key(job->soup->soup_cookie_get_domain(ck), job->soup->soup_cookie_get_path(ck),
-                                    job->soup->soup_cookie_get_name(ck));
+    char *k = linux_cookie_slot_key(op->soup->soup_cookie_get_domain(ck), op->soup->soup_cookie_get_path(ck),
+                                    op->soup->soup_cookie_get_name(ck));
     g_hash_table_add(existing, k);
   }
-  if (list) g_list_free_full(list, (GDestroyNotify)job->soup->soup_cookie_free);
-  linux_cookie_set_dispatch(job, existing);
+  if (list) g_list_free_full(list, (GDestroyNotify)op->soup->soup_cookie_free);
+  linux_cookie_set_dispatch(op, existing);
   g_hash_table_destroy(existing);
 }
 
-static gboolean linux_cookie_set_idle_start(gpointer data) {
-  LinuxCookieSetJob *job = data;
-  linux_cookie_set_dispatch(job, NULL);
-  return G_SOURCE_REMOVE;
+static void linux_cookie_pump_queue(const char *qkey) {
+  GQueue *q = linux_cookie_queues ? g_hash_table_lookup(linux_cookie_queues, qkey) : NULL;
+  if (!q || g_queue_is_empty(q)) return;
+  LinuxCookieOp *op = g_queue_peek_head(q);
+  if (browser_drop_gen_of(op->partition) != op->drop_gen ||
+      (op->want_persistent && browser_being_deleted(op->partition))) {
+    if (op->is_set) linux_cookie_finish_set(op, 0, "partition dropped");
+    else linux_cookie_finish_get_msg(op, linux_cookie_build_get_err(op->req_id, "partition dropped"));
+    return;
+  }
+  const MbSoupApi *soup = op->soup ? op->soup : linux_cookie_soup();
+  if (!soup) {
+    if (op->is_set) linux_cookie_finish_set(op, 0, "libsoup-3.0 unavailable");
+    else linux_cookie_finish_get_msg(op, linux_cookie_build_get_err(op->req_id, "libsoup-3.0 unavailable"));
+    return;
+  }
+  op->soup = soup;
+  if (!op->is_set) {
+    if (!wk_here() || !wk_cookie_manager || !wk_cookie_get_all || !wk_cookie_get_all_finish) {
+      linux_cookie_finish_get_msg(op, linux_cookie_build_get_err(op->req_id, "webkit_cookie_manager_get_all_cookies unavailable"));
+      return;
+    }
+    int is_empty = 0;
+    const char *err = NULL;
+    void *sess = linux_cookie_open_session(op->partition, op->want_persistent, 0, &is_empty, &err);
+    if (is_empty) {
+      linux_cookie_finish_get_msg(op, linux_cookie_build_get_empty(op->req_id));
+      return;
+    }
+    void *cm = sess ? wk_cookie_manager(sess) : NULL;
+    if (!cm) {
+      linux_cookie_finish_get_msg(op, linux_cookie_build_get_err(op->req_id, err ? err : "cookie manager unavailable"));
+      return;
+    }
+    op->session = g_object_ref(sess);
+    op->cm = g_object_ref(cm);
+    wk_cookie_get_all(cm, NULL, linux_on_get_all_cookies, op);
+    return;
+  }
+
+  if (!wk_here() || !wk_cookie_manager || !wk_cookie_add || !wk_cookie_add_finish) {
+    linux_cookie_finish_set(op, 0, "webkit_cookie_manager_add_cookie unavailable");
+    return;
+  }
+  if (op->skip_existing && (!wk_cookie_get_all || !wk_cookie_get_all_finish)) {
+    linux_cookie_finish_set(op, 0, "webkit_cookie_manager_get_all_cookies unavailable for skip_existing");
+    return;
+  }
+  int is_empty = 0;
+  const char *err = NULL;
+  void *sess = linux_cookie_open_session(op->partition, op->want_persistent, 1, &is_empty, &err);
+  void *cm = sess ? wk_cookie_manager(sess) : NULL;
+  if (!cm) {
+    linux_cookie_finish_set(op, 0, err ? err : "cookie manager unavailable");
+    return;
+  }
+  op->session = g_object_ref(sess);
+  op->cm = g_object_ref(cm);
+  if (op->skip_existing && op->valid_count > 0) {
+    wk_cookie_get_all(cm, NULL, linux_on_set_existing, op);
+  } else {
+    linux_cookie_set_dispatch(op, NULL);
+  }
+}
+
+static void linux_cookie_enqueue(LinuxCookieOp *op) {
+  if (!linux_cookie_queues) linux_cookie_queues = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  op->qkey = g_strdup_printf("%c:%s", op->want_persistent ? 'p' : 'e', op->partition ? op->partition : "");
+  GQueue *q = g_hash_table_lookup(linux_cookie_queues, op->qkey);
+  if (!q) {
+    q = g_queue_new();
+    g_hash_table_insert(linux_cookie_queues, g_strdup(op->qkey), q);
+  }
+  g_queue_push_tail(q, op);
+  if (g_queue_get_length(q) == 1) {
+    g_idle_add(linux_cookie_pump_idle_cb, g_strdup(op->qkey));
+  }
+}
+
+int32_t mb_host_browser_get_cookies(moonbit_string_t part_s, int32_t persistent) {
+  for (int32_t i = 0; part_s && i < Moonbit_array_length(part_s); i++)
+    if (part_s[i] < 0x20 || part_s[i] == 0x7f) return 0;
+  char *partition = utf8(part_s);
+  const char *p = partition ? partition : "";
+  LinuxCookieOp *op = g_new0(LinuxCookieOp, 1);
+  op->req_id = linux_cookie_alloc_req();
+  op->is_set = 0;
+  op->partition = partition ? partition : g_strdup("");
+  op->want_persistent = (persistent != 0) && *p;
+  op->drop_gen = browser_drop_gen_of(p);
+  int32_t req_id = op->req_id;
+  linux_cookie_enqueue(op);
+  return req_id;
 }
 
 int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persistent, int32_t skip_existing,
@@ -2201,48 +2307,27 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
   }
   char *partition = utf8(part_s);
   const char *part = partition ? partition : "";
-  int32_t req_id = linux_cookie_alloc_req();
-  int want_persistent = (persistent != 0) && *part;
-  const MbSoupApi *soup = mb_soup_load();
-  const char *err = NULL;
-  void *sess = NULL;
-  if (!soup) {
-    err = "libsoup-3.0 unavailable";
-  } else if (!wk_here() || !wk_cookie_manager || !wk_cookie_add || !wk_cookie_add_finish) {
-    err = "webkit_cookie_manager_add_cookie unavailable";
-  } else if (skip_existing != 0 && (!wk_cookie_get_all || !wk_cookie_get_all_finish)) {
-    err = "webkit_cookie_manager_get_all_cookies unavailable for skip_existing";
-  } else {
-    sess = linux_cookie_open_session(part, want_persistent, &err);
-  }
-  void *cm = sess ? wk_cookie_manager(sess) : NULL;
-  if (!cm) {
-    LinuxCookieSetJob tmp;
-    memset(&tmp, 0, sizeof tmp);
-    tmp.req_id = req_id;
-    char *msg = linux_cookie_build_set_result(&tmp, 0, err ? err : "cookie manager unavailable");
-    linux_cookie_post_deferred(req_id, msg);
+  LinuxCookieOp *op = g_new0(LinuxCookieOp, 1);
+  op->req_id = linux_cookie_alloc_req();
+  op->is_set = 1;
+  op->partition = partition ? partition : g_strdup("");
+  op->want_persistent = (persistent != 0) && *part;
+  op->skip_existing = skip_existing != 0;
+  op->drop_gen = browser_drop_gen_of(part);
+  op->soup = linux_cookie_soup();
+  if (!op->soup) {
     jv_free(&root);
-    g_free(partition);
     g_free(js);
+    int32_t req_id = op->req_id;
+    linux_cookie_enqueue(op);
     return req_id;
   }
-
-  LinuxCookieSetJob *job = g_new0(LinuxCookieSetJob, 1);
-  job->req_id = req_id;
-  job->partition = partition;
-  job->want_persistent = want_persistent;
-  job->skip_existing = skip_existing != 0;
-  job->drop_gen = browser_drop_gen_of(part);
-  job->session = g_object_ref(sess);
-  job->cm = g_object_ref(cm);
-  job->soup = soup;
-  job->count = root.n;
-  job->items = root.n > 0 ? g_new0(LinuxCookieItem, (gsize)root.n) : NULL;
+  op->count = root.n;
+  op->items = root.n > 0 ? g_new0(LinuxCookieItem, (gsize)root.n) : NULL;
 
   int valid_count = 0;
   for (int i = 0; i < root.n; i++) {
-    LinuxCookieItem *it = &job->items[i];
+    LinuxCookieItem *it = &op->items[i];
     it->index = i;
     const jv *item = &root.at[i];
     if (item->kind != 'o') {
@@ -2310,26 +2395,26 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
       it->error = g_strdup("invalid cookie sameSite");
       continue;
     }
-    SoupCookie *ck = soup->soup_cookie_new(name, val, dom, path, -1);
+    SoupCookie *ck = op->soup->soup_cookie_new(name, val, dom, path, -1);
     if (!ck) {
       it->status = 2;
       it->error = g_strdup("soup_cookie_new failed");
       continue;
     }
-    soup->soup_cookie_set_secure(ck, secure ? TRUE : FALSE);
-    soup->soup_cookie_set_http_only(ck, http_only ? TRUE : FALSE);
+    op->soup->soup_cookie_set_secure(ck, secure ? TRUE : FALSE);
+    op->soup->soup_cookie_set_http_only(ck, http_only ? TRUE : FALSE);
     if (expires > 0.0) {
       GDateTime *dt = g_date_time_new_from_unix_utc((gint64)llround(expires));
       if (!dt) {
-        soup->soup_cookie_free(ck);
+        op->soup->soup_cookie_free(ck);
         it->status = 2;
         it->error = g_strdup("invalid cookie expires");
         continue;
       }
-      soup->soup_cookie_set_expires(ck, dt);
+      op->soup->soup_cookie_set_expires(ck, dt);
       g_date_time_unref(dt);
     }
-    soup->soup_cookie_set_same_site_policy(ck, ss);
+    op->soup->soup_cookie_set_same_site_policy(ck, ss);
     it->cookie = ck;
     it->slot_key = linux_cookie_slot_key(dom, path, name);
     it->status = 0;
@@ -2338,11 +2423,9 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
   jv_free(&root);
   g_free(js);
 
-  if (job->skip_existing && valid_count > 0) {
-    wk_cookie_get_all(cm, NULL, linux_on_set_existing, job);
-  } else {
-    g_idle_add(linux_cookie_set_idle_start, job);
-  }
+  op->valid_count = valid_count;
+  int32_t req_id = op->req_id;
+  linux_cookie_enqueue(op);
   return req_id;
 }
 

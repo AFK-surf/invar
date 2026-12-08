@@ -1999,6 +1999,8 @@ static void kept_drop(const std::string &partition) {
 }
 
 static void win_cookie_on_kept_env(const std::string &partition, const char *why);
+static void win_cookie_on_ephemeral_env(const char *why);
+static void win_cookie_drop_ephemeral_anchor(const std::string &partition);
 
 // The browsers of `partition` kept on the device and waiting on its environment, failed (`why`) or made.
 static void kept_env_came(const std::string &partition, const char *why, HRESULT hr) {
@@ -2113,6 +2115,7 @@ static void make_env(void) {
               vlog("view: no WebView2 environment (0x%08lx)", (unsigned long)r);
               for (auto &kv : views)
                 if (is_web(kv.second)) fail(kv.second, "no WebView2 environment", r);
+              win_cookie_on_ephemeral_env("no WebView2 environment");
               return S_OK;
             }
             env = e;
@@ -2120,6 +2123,7 @@ static void make_env(void) {
             for (auto &kv : views)
               if (is_web(kv.second) && !kv.second->comp && !kv.second->failed)
                 make_web(kv.second);
+            win_cookie_on_ephemeral_env(NULL);
             return S_OK;
           }).Get());
   if (FAILED(hr)) {
@@ -2127,6 +2131,7 @@ static void make_env(void) {
     vlog("view: no WebView2 environment (0x%08lx)", (unsigned long)hr);
     for (auto &kv : views)
       if (is_web(kv.second)) fail(kv.second, "no WebView2 environment", hr);
+    win_cookie_on_ephemeral_env("no WebView2 environment");
   }
 }
 
@@ -2367,6 +2372,7 @@ extern "C" void mb_host_browser_drop_partition(moonbit_string_t s) {
     kept_drop(partition);
   }
   win_cookie_store.drop_partition(partition);
+  win_cookie_drop_ephemeral_anchor(partition);
   win_cookie_on_kept_env(partition, "partition dropped");
   vlog("views: browser partition dropped (%u bytes)", (unsigned)partition.size());
 }
@@ -2559,29 +2565,23 @@ extern "C" int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t 
 static int32_t win_cookie_next_req = 1;
 
 static int32_t win_cookie_alloc_req(void) {
-  int32_t id = win_cookie_next_req++;
-  if (win_cookie_next_req <= 0) win_cookie_next_req = 1;
+  int32_t id = win_cookie_next_req;
+  win_cookie_next_req = (win_cookie_next_req >= INT32_MAX || win_cookie_next_req <= 0) ? 1 : (win_cookie_next_req + 1);
   return id;
 }
 
-struct WinCookiePostMsg {
-  std::string json;
-};
-
-static void win_cookie_post_cb(void *p) {
-  WinCookiePostMsg *m = (WinCookiePostMsg *)p;
-  if (m) {
-    mb_post("system", m->json.data(), m->json.size(), NULL, 0);
-    delete m;
-  }
+static double win_cookie_now_unix_sec(void) {
+  FILETIME ft;
+  GetSystemTimeAsFileTime(&ft);
+  ULARGE_INTEGER uli;
+  uli.LowPart = ft.dwLowDateTime;
+  uli.HighPart = ft.dwHighDateTime;
+  if (uli.QuadPart <= 116444736000000000ULL) return 0.0;
+  return (double)(uli.QuadPart - 116444736000000000ULL) / 10000000.0;
 }
 
-static void win_cookie_post_deferred(std::string json) {
-  WinCookiePostMsg *m = new WinCookiePostMsg{std::move(json)};
-  if (!mb_app_call(win_cookie_post_cb, m)) {
-    mb_post("system", m->json.data(), m->json.size(), NULL, 0);
-    delete m;
-  }
+static HWND win_cookie_create_msg_hwnd(void) {
+  return CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, GetModuleHandleW(NULL), NULL);
 }
 
 static std::string win_cookie_same_site_name(int ss) {
@@ -2590,11 +2590,120 @@ static std::string win_cookie_same_site_name(int ss) {
   return "lax";
 }
 
+static int win_cookie_same_site_from_wv2(COREWEBVIEW2_COOKIE_SAME_SITE_KIND ss) {
+  if (ss == COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT) return 3;
+  if (ss == COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE) return 1;
+  return 2;
+}
+
 static std::string win_cookie_build_get_err(int32_t req_id, const std::string &err) {
   std::string o = "{\"browser_cookies_get\":{\"id\":" + std::to_string(req_id) + ",\"ok\":false,\"error\":";
   mb_win_json_append_quoted(o, err.empty() ? "cookie query failed" : err);
   o += ",\"cookies\":[]}}";
   return o;
+}
+
+static std::string win_cookie_build_get_empty(int32_t req_id) {
+  return "{\"browser_cookies_get\":{\"id\":" + std::to_string(req_id) + ",\"ok\":true,\"error\":\"\",\"cookies\":[]}}";
+}
+
+struct WinCookieObserved {
+  std::string name_utf8, domain_utf8, path_utf8;
+  std::wstring slot_key;
+  bool secure = false;
+  bool http_only = false;
+  double expires = 0.0;
+  int same_site = 2;  // 1: none, 2: lax, 3: strict
+};
+
+// Fail-closed enumeration of an ICoreWebView2CookieList: ANY count/item/getter failure aborts the read.
+static bool win_cookie_read_list(ICoreWebView2CookieList *list, std::vector<WinCookieObserved> &out,
+                                 std::string &err_out) {
+  out.clear();
+  if (!list) {
+    err_out = "GetCookies returned null list";
+    return false;
+  }
+  UINT32 count = 0;
+  if (FAILED(list->get_Count(&count))) {
+    err_out = "GetCookies count failed";
+    return false;
+  }
+  out.reserve(count);
+  for (UINT32 i = 0; i < count; i++) {
+    ComPtr<ICoreWebView2Cookie> ck;
+    if (FAILED(list->GetValueAtIndex(i, &ck)) || !ck) {
+      err_out = "GetCookies item read failed";
+      out.clear();
+      return false;
+    }
+    LPWSTR wn = NULL, wd = NULL, wp = NULL;
+    BOOL sec = FALSE, ho = FALSE, sess = TRUE;
+    double exp = 0.0;
+    COREWEBVIEW2_COOKIE_SAME_SITE_KIND ss = COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX;
+    HRESULT h1 = ck->get_Name(&wn);
+    HRESULT h2 = ck->get_Domain(&wd);
+    HRESULT h3 = ck->get_Path(&wp);
+    HRESULT h4 = ck->get_IsSecure(&sec);
+    HRESULT h5 = ck->get_IsHttpOnly(&ho);
+    HRESULT h6 = ck->get_IsSession(&sess);
+    HRESULT h7 = ck->get_Expires(&exp);
+    HRESULT h8 = ck->get_SameSite(&ss);
+    bool ok = SUCCEEDED(h1) && SUCCEEDED(h2) && SUCCEEDED(h3) && SUCCEEDED(h4) && SUCCEEDED(h5) && SUCCEEDED(h6) &&
+              SUCCEEDED(h7) && SUCCEEDED(h8);
+    if (!ok) {
+      CoTaskMemFree(wn);
+      CoTaskMemFree(wd);
+      CoTaskMemFree(wp);
+      err_out = "GetCookies attribute read failed";
+      out.clear();
+      return false;
+    }
+    WinCookieObserved rec;
+    rec.name_utf8 = wn ? utf8(wn, -1) : "";
+    rec.domain_utf8 = wd ? utf8(wd, -1) : "";
+    rec.path_utf8 = (wp && *wp) ? utf8(wp, -1) : "/";
+    rec.slot_key = mb_win_cookie_slot_key(wd ? wd : L"", (wp && *wp) ? wp : L"/", wn ? wn : L"");
+    CoTaskMemFree(wn);
+    CoTaskMemFree(wd);
+    CoTaskMemFree(wp);
+    rec.secure = sec != FALSE;
+    rec.http_only = ho != FALSE;
+    rec.expires = (sess || !isfinite(exp) || exp < 0.0) ? 0.0 : exp;
+    rec.same_site = win_cookie_same_site_from_wv2(ss);
+    out.push_back(std::move(rec));
+  }
+  err_out.clear();
+  return true;
+}
+
+struct WinEphemeralAnchor {
+  unsigned gen = 0;
+  HWND hwnd = NULL;
+  ComPtr<ICoreWebView2Controller> ctrl;
+  ComPtr<ICoreWebView2> web;
+
+  void close() {
+    web.Reset();
+    if (ctrl) {
+      ctrl->Close();
+      ctrl.Reset();
+    }
+    if (hwnd) {
+      DestroyWindow(hwnd);
+      hwnd = NULL;
+    }
+  }
+};
+
+static std::map<std::string, WinEphemeralAnchor> win_ephemeral_anchors;
+
+static void win_cookie_drop_ephemeral_anchor(const std::string &partition) {
+  auto it = win_ephemeral_anchors.find(partition);
+  if (it != win_ephemeral_anchors.end()) {
+    it->second.close();
+    win_ephemeral_anchors.erase(it);
+  }
 }
 
 struct WinCookieSetItem {
@@ -2610,11 +2719,14 @@ struct WinCookieJob {
   int32_t req_id = 0;
   bool is_set = false;
   std::string partition;
+  std::string qkey;
   bool want_persistent = false;
   bool skip_existing = false;
   unsigned req_gen = 0;
   std::string hex;
   bool held_kept_op = false;
+  bool finished = false;
+  HWND temp_hwnd = NULL;
   ComPtr<ICoreWebView2Controller> temp_ctrl;
   std::vector<WinCookieSetItem> items;
 
@@ -2626,6 +2738,10 @@ struct WinCookieJob {
     if (temp_ctrl) {
       temp_ctrl->Close();
       temp_ctrl.Reset();
+    }
+    if (temp_hwnd) {
+      DestroyWindow(temp_hwnd);
+      temp_hwnd = NULL;
     }
     if (held_kept_op) {
       held_kept_op = false;
@@ -2642,7 +2758,32 @@ struct WinCookieJob {
   ~WinCookieJob() { release_temp_ctrl(); }
 };
 
+static std::map<std::string, std::deque<std::shared_ptr<WinCookieJob>>> win_cookie_queues;
 static std::map<std::string, std::vector<std::shared_ptr<WinCookieJob>>> kept_cookie_waiters;
+static std::vector<std::shared_ptr<WinCookieJob>> ephemeral_cookie_waiters;
+
+static void win_cookie_pump_queue(const std::string &qkey);
+
+struct WinCookiePumpMsg {
+  std::string qkey;
+};
+
+static void win_cookie_pump_cb(void *p) {
+  WinCookiePumpMsg *m = (WinCookiePumpMsg *)p;
+  if (m) {
+    std::string k = std::move(m->qkey);
+    delete m;
+    win_cookie_pump_queue(k);
+  }
+}
+
+static void win_cookie_schedule_pump(const std::string &qkey) {
+  WinCookiePumpMsg *m = new WinCookiePumpMsg{qkey};
+  if (!mb_app_call(win_cookie_pump_cb, m)) {
+    delete m;
+    win_cookie_pump_queue(qkey);
+  }
+}
 
 static std::string win_cookie_build_set_json(const WinCookieJob &job, bool ok, const std::string &err) {
   int written = 0, skipped = 0, failed = 0;
@@ -2679,11 +2820,29 @@ static std::string win_cookie_build_set_json(const WinCookieJob &job, bool ok, c
   return o;
 }
 
-static void win_cookie_finish_err(const std::shared_ptr<WinCookieJob> &job, const std::string &err, bool defer) {
+static void win_cookie_finish_msg(const std::shared_ptr<WinCookieJob> &job, const std::string &msg) {
+  if (job->finished) return;
+  job->finished = true;
   job->release_temp_ctrl();
+  mb_post("system", msg.data(), msg.size(), NULL, 0);
+  if (!job->qkey.empty()) {
+    auto qit = win_cookie_queues.find(job->qkey);
+    if (qit != win_cookie_queues.end()) {
+      if (!qit->second.empty() && qit->second.front().get() == job.get()) {
+        qit->second.pop_front();
+      }
+      if (qit->second.empty()) {
+        win_cookie_queues.erase(qit);
+      } else {
+        win_cookie_schedule_pump(job->qkey);
+      }
+    }
+  }
+}
+
+static void win_cookie_finish_err(const std::shared_ptr<WinCookieJob> &job, const std::string &err) {
   std::string msg = job->is_set ? win_cookie_build_set_json(*job, false, err) : win_cookie_build_get_err(job->req_id, err);
-  if (defer) win_cookie_post_deferred(std::move(msg));
-  else mb_post("system", msg.data(), msg.size(), NULL, 0);
+  win_cookie_finish_msg(job, msg);
 }
 
 static void win_cookie_append_meta_json(std::string &o, const std::string &name, const std::string &dom,
@@ -2712,14 +2871,30 @@ static void win_cookie_append_meta_json(std::string &o, const std::string &name,
   o += "\"}";
 }
 
+// Flushes any buffered legacy synchronous browser_set_cookies entries into cm before async read/write,
+// preserving submission order instead of discarding queued entries.
+static void win_cookie_flush_legacy_sync_into_cm(bool persistent, const std::string &partition,
+                                                 ICoreWebView2CookieManager *cm) {
+  std::string key = MbWinCookieStore::key_of(persistent, partition);
+  auto it = win_cookie_store.pending.find(key);
+  if (it == win_cookie_store.pending.end()) return;
+  auto list = std::move(it->second);
+  win_cookie_store.pending.erase(it);
+  for (const auto &c : list) {
+    std::string err;
+    if (!apply_one_cookie_to_cm(cm, c, err)) {
+      vlog("views: legacy queued browser cookie flush failed (%s)", err.c_str());
+    }
+  }
+}
+
 static void win_cookie_apply_batch_on_cm(const std::shared_ptr<WinCookieJob> &job, ComPtr<ICoreWebView2CookieManager> cm,
                                          const std::set<std::wstring> *existing) {
   if (job->is_dropped()) {
-    win_cookie_finish_err(job, "partition dropped", false);
+    win_cookie_finish_err(job, "partition dropped");
     return;
   }
   int written = 0;
-  std::vector<MbWinCookie> written_ephemeral;
   for (auto &it : job->items) {
     if (it.status != 0) continue;
     if (existing && existing->count(it.slot_key)) {
@@ -2730,106 +2905,93 @@ static void win_cookie_apply_batch_on_cm(const std::shared_ptr<WinCookieJob> &jo
     if (apply_one_cookie_to_cm(cm.Get(), it.cookie, err)) {
       it.status = 0;
       written++;
-      if (!job->want_persistent) written_ephemeral.push_back(it.cookie);
     } else {
       it.status = 2;
       it.error = err;
     }
   }
-  if (job->want_persistent) {
-    win_cookie_store.pending.erase(MbWinCookieStore::key_of(true, job->partition));
-  } else if (!written_ephemeral.empty()) {
-    win_cookie_store.upsert(MbWinCookieStore::key_of(false, job->partition), written_ephemeral);
-  }
   if (written == 0) {
-    std::string msg = win_cookie_build_set_json(*job, true, "");
-    job->release_temp_ctrl();
-    mb_post("system", msg.data(), msg.size(), NULL, 0);
+    win_cookie_finish_msg(job, win_cookie_build_set_json(*job, true, ""));
     return;
   }
-  // Sequenced Mojo round-trip barrier: ensures Chromium's NetworkService has processed every
-  // preceding AddOrUpdateCookie into the persistent CookieStore before closing the headless
-  // controller and notifying the caller.
+  // Sequenced post-write GetCookies readback: verifies every written cookie is observable in the
+  // partition's CookieManager with intact security attributes before closing a headless controller
+  // and reporting completion.
   HRESULT hr = cm->GetCookies(
       L"", Callback<ICoreWebView2GetCookiesCompletedHandler>(
-               [job, cm](HRESULT r, ICoreWebView2CookieList *) -> HRESULT {
+               [job, cm](HRESULT r, ICoreWebView2CookieList *list) -> HRESULT {
                  if (job->is_dropped()) {
-                   win_cookie_finish_err(job, "partition dropped", false);
+                   win_cookie_finish_err(job, "partition dropped");
                    return S_OK;
                  }
-                 if (FAILED(r)) {
-                   win_cookie_finish_err(job, "cookie persistence barrier GetCookies failed", false);
+                 std::vector<WinCookieObserved> recs;
+                 std::string rerr;
+                 if (FAILED(r) || !win_cookie_read_list(list, recs, rerr)) {
+                   win_cookie_finish_err(job, rerr.empty() ? "cookie readback GetCookies failed" : rerr);
                    return S_OK;
                  }
-                 std::string msg = win_cookie_build_set_json(*job, true, "");
-                 job->release_temp_ctrl();
-                 mb_post("system", msg.data(), msg.size(), NULL, 0);
+                 std::map<std::wstring, MbWinCookieReadback> obs;
+                 for (const auto &rec : recs) {
+                   MbWinCookieReadback rb;
+                   rb.slot_key = rec.slot_key;
+                   rb.secure = rec.secure;
+                   rb.http_only = rec.http_only;
+                   rb.expires = rec.expires;
+                   rb.same_site = rec.same_site;
+                   obs[rb.slot_key] = rb;
+                 }
+                 double now_sec = win_cookie_now_unix_sec();
+                 for (auto &it : job->items) {
+                   if (it.status != 0) continue;
+                   std::string verr;
+                   if (!mb_win_cookie_matches_readback(it.cookie, obs, now_sec, verr)) {
+                     it.status = 2;
+                     it.error = verr;
+                   }
+                 }
+                 win_cookie_finish_msg(job, win_cookie_build_set_json(*job, true, ""));
                  return S_OK;
                }).Get());
   if (FAILED(hr)) {
-    win_cookie_finish_err(job, "cookie persistence barrier GetCookies failed", false);
+    win_cookie_finish_err(job, "cookie readback GetCookies failed");
   }
 }
 
 static void win_cookie_run_on_cm(const std::shared_ptr<WinCookieJob> &job, ComPtr<ICoreWebView2CookieManager> cm) {
   if (job->is_dropped()) {
-    win_cookie_finish_err(job, "partition dropped", false);
+    win_cookie_finish_err(job, "partition dropped");
     return;
   }
+  // Flush any legacy sync-buffered cookies into cm first so they are neither lost nor reordered.
+  win_cookie_flush_legacy_sync_into_cm(job->want_persistent, job->partition, cm.Get());
+
   if (!job->is_set) {
     HRESULT hr = cm->GetCookies(
         L"", Callback<ICoreWebView2GetCookiesCompletedHandler>(
                  [job, cm](HRESULT r, ICoreWebView2CookieList *list) -> HRESULT {
                    if (job->is_dropped()) {
-                     win_cookie_finish_err(job, "partition dropped", false);
+                     win_cookie_finish_err(job, "partition dropped");
                      return S_OK;
                    }
-                   if (FAILED(r) || !list) {
-                     win_cookie_finish_err(job, "GetCookies failed", false);
-                     return S_OK;
-                   }
-                   UINT32 count = 0;
-                   if (FAILED(list->get_Count(&count))) {
-                     win_cookie_finish_err(job, "GetCookies count failed", false);
+                   std::vector<WinCookieObserved> recs;
+                   std::string rerr;
+                   if (FAILED(r) || !win_cookie_read_list(list, recs, rerr)) {
+                     win_cookie_finish_err(job, rerr.empty() ? "GetCookies failed" : rerr);
                      return S_OK;
                    }
                    std::string o = "{\"browser_cookies_get\":{\"id\":" + std::to_string(job->req_id) +
                                    ",\"ok\":true,\"error\":\"\",\"cookies\":[";
-                   bool first = true;
-                   for (UINT32 i = 0; i < count; i++) {
-                     ComPtr<ICoreWebView2Cookie> ck;
-                     if (FAILED(list->GetValueAtIndex(i, &ck)) || !ck) continue;
-                     LPWSTR wn = NULL, wd = NULL, wp = NULL;
-                     BOOL sec = FALSE, ho = FALSE, sess = TRUE;
-                     double exp = 0.0;
-                     COREWEBVIEW2_COOKIE_SAME_SITE_KIND ss = COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX;
-                     ck->get_Name(&wn);
-                     ck->get_Domain(&wd);
-                     ck->get_Path(&wp);
-                     ck->get_IsSecure(&sec);
-                     ck->get_IsHttpOnly(&ho);
-                     ck->get_IsSession(&sess);
-                     ck->get_Expires(&exp);
-                     ck->get_SameSite(&ss);
-                     std::string ns = wn ? utf8(wn, -1) : "";
-                     std::string ds = wd ? utf8(wd, -1) : "";
-                     std::string ps = (wp && *wp) ? utf8(wp, -1) : "/";
-                     CoTaskMemFree(wn);
-                     CoTaskMemFree(wd);
-                     CoTaskMemFree(wp);
-                     const char *ss_str = (ss == COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT)
-                                              ? "strict"
-                                              : ((ss == COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE) ? "none" : "lax");
-                     if (!first) o.push_back(',');
-                     first = false;
-                     win_cookie_append_meta_json(o, ns, ds, ps, sec != FALSE, ho != FALSE, sess ? 0.0 : exp, ss_str);
+                   for (size_t i = 0; i < recs.size(); i++) {
+                     if (i > 0) o.push_back(',');
+                     const auto &rec = recs[i];
+                     win_cookie_append_meta_json(o, rec.name_utf8, rec.domain_utf8, rec.path_utf8, rec.secure,
+                                                 rec.http_only, rec.expires, win_cookie_same_site_name(rec.same_site));
                    }
                    o += "]}}";
-                   job->release_temp_ctrl();
-                   mb_post("system", o.data(), o.size(), NULL, 0);
+                   win_cookie_finish_msg(job, o);
                    return S_OK;
                  }).Get());
-    if (FAILED(hr)) win_cookie_finish_err(job, "GetCookies failed", false);
+    if (FAILED(hr)) win_cookie_finish_err(job, "GetCookies failed");
     return;
   }
 
@@ -2845,73 +3007,56 @@ static void win_cookie_run_on_cm(const std::shared_ptr<WinCookieJob> &job, ComPt
         L"", Callback<ICoreWebView2GetCookiesCompletedHandler>(
                  [job, cm](HRESULT r, ICoreWebView2CookieList *list) -> HRESULT {
                    if (job->is_dropped()) {
-                     win_cookie_finish_err(job, "partition dropped", false);
+                     win_cookie_finish_err(job, "partition dropped");
                      return S_OK;
                    }
-                   if (FAILED(r) || !list) {
-                     win_cookie_finish_err(job, "GetCookies failed before skip_existing write", false);
+                   std::vector<WinCookieObserved> recs;
+                   std::string rerr;
+                   if (FAILED(r) || !win_cookie_read_list(list, recs, rerr)) {
+                     win_cookie_finish_err(job, rerr.empty() ? "GetCookies failed before skip_existing write" : rerr);
                      return S_OK;
                    }
                    std::set<std::wstring> existing;
-                   UINT32 count = 0;
-                   if (FAILED(list->get_Count(&count))) {
-                     win_cookie_finish_err(job, "GetCookies count failed before skip_existing write", false);
-                     return S_OK;
-                   }
-                   for (UINT32 i = 0; i < count; i++) {
-                     ComPtr<ICoreWebView2Cookie> ck;
-                     if (FAILED(list->GetValueAtIndex(i, &ck)) || !ck) {
-                       win_cookie_finish_err(job, "GetCookies item read failed before skip_existing write", false);
-                       return S_OK;
-                     }
-                     LPWSTR wn = NULL, wd = NULL, wp = NULL;
-                     HRESULT hn = ck->get_Name(&wn);
-                     HRESULT hd = ck->get_Domain(&wd);
-                     HRESULT hp = ck->get_Path(&wp);
-                     if (FAILED(hn) || FAILED(hd) || FAILED(hp)) {
-                       CoTaskMemFree(wn);
-                       CoTaskMemFree(wd);
-                       CoTaskMemFree(wp);
-                       win_cookie_finish_err(job, "GetCookies field read failed before skip_existing write", false);
-                       return S_OK;
-                     }
-                     std::wstring key = mb_win_cookie_slot_key(wd ? wd : L"", wp ? wp : L"/", wn ? wn : L"");
-                     CoTaskMemFree(wn);
-                     CoTaskMemFree(wd);
-                     CoTaskMemFree(wp);
-                     existing.insert(std::move(key));
-                   }
+                   for (const auto &rec : recs) existing.insert(rec.slot_key);
                    win_cookie_apply_batch_on_cm(job, cm, &existing);
                    return S_OK;
                  }).Get());
-    if (FAILED(hr)) win_cookie_finish_err(job, "GetCookies failed before skip_existing write", false);
+    if (FAILED(hr)) win_cookie_finish_err(job, "GetCookies failed before skip_existing write");
   } else {
     win_cookie_apply_batch_on_cm(job, cm, NULL);
   }
 }
 
-static void win_cookie_open_headless(const std::shared_ptr<WinCookieJob> &job, const ComPtr<ICoreWebView2Environment> &env) {
+static void win_cookie_open_headless_persistent(const std::shared_ptr<WinCookieJob> &job,
+                                                const ComPtr<ICoreWebView2Environment> &kenv) {
   if (job->is_dropped()) {
-    win_cookie_finish_err(job, "partition dropped", false);
+    win_cookie_finish_err(job, "partition dropped");
+    return;
+  }
+  HWND msg_hwnd = win_cookie_create_msg_hwnd();
+  if (!msg_hwnd) {
+    win_cookie_finish_err(job, "failed to create message-only window for headless WebView2");
     return;
   }
   ComPtr<ICoreWebView2Environment10> e10;
   ComPtr<ICoreWebView2ControllerOptions> opts;
-  if (FAILED(env.As(&e10)) || !e10 || FAILED(e10->CreateCoreWebView2ControllerOptions(&opts)) || !opts ||
+  if (FAILED(kenv.As(&e10)) || !e10 || FAILED(e10->CreateCoreWebView2ControllerOptions(&opts)) || !opts ||
       FAILED(opts->put_IsInPrivateModeEnabled(FALSE)) ||
       FAILED(opts->put_ProfileName(kept_profile(job->partition).c_str()))) {
-    win_cookie_finish_err(job, "WebView2 runtime cannot open persistent partition profile", false);
+    DestroyWindow(msg_hwnd);
+    win_cookie_finish_err(job, "WebView2 runtime cannot open persistent partition profile");
     return;
   }
+  job->temp_hwnd = msg_hwnd;
   job->hex = kept_hex(job->partition);
   kept_cookie_ops_active[job->hex]++;
   job->held_kept_op = true;
   HRESULT hr = e10->CreateCoreWebView2ControllerWithOptions(
-      HWND_MESSAGE, opts.Get(),
+      msg_hwnd, opts.Get(),
       Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
           [job](HRESULT r, ICoreWebView2Controller *ctrl) -> HRESULT {
             if (FAILED(r) || !ctrl) {
-              win_cookie_finish_err(job, "headless WebView2 controller creation failed", false);
+              win_cookie_finish_err(job, "headless WebView2 controller creation failed");
               return S_OK;
             }
             job->temp_ctrl = ctrl;
@@ -2919,7 +3064,7 @@ static void win_cookie_open_headless(const std::shared_ptr<WinCookieJob> &job, c
             RECT zero{0, 0, 0, 0};
             ctrl->put_Bounds(zero);
             if (job->is_dropped()) {
-              win_cookie_finish_err(job, "partition dropped", false);
+              win_cookie_finish_err(job, "partition dropped");
               return S_OK;
             }
             ComPtr<ICoreWebView2> web;
@@ -2927,14 +3072,85 @@ static void win_cookie_open_headless(const std::shared_ptr<WinCookieJob> &job, c
             ComPtr<ICoreWebView2CookieManager> cm;
             if (FAILED(ctrl->get_CoreWebView2(&web)) || !web || FAILED(web.As(&w2)) || !w2 ||
                 FAILED(w2->get_CookieManager(&cm)) || !cm) {
-              win_cookie_finish_err(job, "WebView2 CookieManager unavailable", false);
+              win_cookie_finish_err(job, "WebView2 CookieManager unavailable");
               return S_OK;
             }
             win_cookie_run_on_cm(job, cm);
             return S_OK;
           }).Get());
   if (FAILED(hr)) {
-    win_cookie_finish_err(job, "headless WebView2 controller request failed", false);
+    win_cookie_finish_err(job, "headless WebView2 controller request failed");
+  }
+}
+
+static void win_cookie_open_ephemeral_anchor(const std::shared_ptr<WinCookieJob> &job) {
+  if (job->is_dropped()) {
+    win_cookie_finish_err(job, "partition dropped");
+    return;
+  }
+  if (!env || env_state != 2) {
+    win_cookie_finish_err(job, "WebView2 environment unavailable");
+    return;
+  }
+  if (app_tag().empty()) {
+    win_cookie_finish_err(job, "app profile tag unavailable for ephemeral partition");
+    return;
+  }
+  HWND msg_hwnd = win_cookie_create_msg_hwnd();
+  if (!msg_hwnd) {
+    win_cookie_finish_err(job, "failed to create message-only window for ephemeral WebView2");
+    return;
+  }
+  ComPtr<ICoreWebView2Environment10> e10;
+  ComPtr<ICoreWebView2ControllerOptions> opts;
+  std::wstring profile = browser_profile(job->req_gen);
+  if (FAILED(env.As(&e10)) || !e10 || FAILED(e10->CreateCoreWebView2ControllerOptions(&opts)) || !opts ||
+      FAILED(opts->put_IsInPrivateModeEnabled(TRUE)) || FAILED(opts->put_ProfileName(profile.c_str()))) {
+    DestroyWindow(msg_hwnd);
+    win_cookie_finish_err(job, "WebView2 runtime cannot open ephemeral InPrivate profile");
+    return;
+  }
+  HRESULT hr = e10->CreateCoreWebView2ControllerWithOptions(
+      msg_hwnd, opts.Get(),
+      Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+          [job, msg_hwnd](HRESULT r, ICoreWebView2Controller *ctrl) -> HRESULT {
+            if (FAILED(r) || !ctrl) {
+              DestroyWindow(msg_hwnd);
+              win_cookie_finish_err(job, "ephemeral WebView2 controller creation failed");
+              return S_OK;
+            }
+            ctrl->put_IsVisible(FALSE);
+            RECT zero{0, 0, 0, 0};
+            ctrl->put_Bounds(zero);
+            if (job->is_dropped()) {
+              ctrl->Close();
+              DestroyWindow(msg_hwnd);
+              win_cookie_finish_err(job, "partition dropped");
+              return S_OK;
+            }
+            ComPtr<ICoreWebView2> web;
+            ComPtr<ICoreWebView2_2> w2;
+            ComPtr<ICoreWebView2CookieManager> cm;
+            if (FAILED(ctrl->get_CoreWebView2(&web)) || !web || FAILED(web.As(&w2)) || !w2 ||
+                FAILED(w2->get_CookieManager(&cm)) || !cm) {
+              ctrl->Close();
+              DestroyWindow(msg_hwnd);
+              win_cookie_finish_err(job, "WebView2 CookieManager unavailable");
+              return S_OK;
+            }
+            win_cookie_drop_ephemeral_anchor(job->partition);
+            WinEphemeralAnchor anchor;
+            anchor.gen = job->req_gen;
+            anchor.hwnd = msg_hwnd;
+            anchor.ctrl = ctrl;
+            anchor.web = web;
+            win_ephemeral_anchors[job->partition] = std::move(anchor);
+            win_cookie_run_on_cm(job, cm);
+            return S_OK;
+          }).Get());
+  if (FAILED(hr)) {
+    DestroyWindow(msg_hwnd);
+    win_cookie_finish_err(job, "ephemeral WebView2 controller request failed");
   }
 }
 
@@ -2946,11 +3162,26 @@ static void win_cookie_on_kept_env(const std::string &partition, const char *why
   auto eit = kept_envs.find(partition);
   for (auto &job : waiters) {
     if (why || job->is_dropped()) {
-      win_cookie_finish_err(job, why ? why : "partition dropped", false);
+      win_cookie_finish_err(job, why ? why : "partition dropped");
     } else if (eit != kept_envs.end() && eit->second.state == 2 && eit->second.env) {
-      win_cookie_open_headless(job, eit->second.env);
+      win_cookie_open_headless_persistent(job, eit->second.env);
     } else {
-      win_cookie_finish_err(job, "WebView2 persistent environment unavailable", false);
+      win_cookie_finish_err(job, "WebView2 persistent environment unavailable");
+    }
+  }
+}
+
+static void win_cookie_on_ephemeral_env(const char *why) {
+  if (ephemeral_cookie_waiters.empty()) return;
+  auto waiters = std::move(ephemeral_cookie_waiters);
+  ephemeral_cookie_waiters.clear();
+  for (auto &job : waiters) {
+    if (why || job->is_dropped()) {
+      win_cookie_finish_err(job, why ? why : "partition dropped");
+    } else if (env_state == 2 && env) {
+      win_cookie_open_ephemeral_anchor(job);
+    } else {
+      win_cookie_finish_err(job, "WebView2 environment unavailable");
     }
   }
 }
@@ -2967,8 +3198,12 @@ static View *win_cookie_find_live_view(const std::string &partition, bool persis
 }
 
 static void win_cookie_start_job(const std::shared_ptr<WinCookieJob> &job) {
+  if (job->is_dropped()) {
+    win_cookie_finish_err(job, "partition dropped");
+    return;
+  }
   if (job->want_persistent && (job->partition.empty() || kept_being_deleted(job->partition))) {
-    win_cookie_finish_err(job, "persistent partition is being deleted", true);
+    win_cookie_finish_err(job, "persistent partition is being deleted");
     return;
   }
   View *live = win_cookie_find_live_view(job->partition, job->want_persistent, job->req_gen);
@@ -2976,13 +3211,26 @@ static void win_cookie_start_job(const std::shared_ptr<WinCookieJob> &job) {
     ComPtr<ICoreWebView2_2> w2;
     ComPtr<ICoreWebView2CookieManager> cm;
     if (FAILED(live->web.As(&w2)) || !w2 || FAILED(w2->get_CookieManager(&cm)) || !cm) {
-      win_cookie_finish_err(job, "WebView2 CookieManager unavailable", true);
+      win_cookie_finish_err(job, "WebView2 CookieManager unavailable");
       return;
     }
     win_cookie_run_on_cm(job, cm);
     return;
   }
   if (job->want_persistent) {
+    // Zero-side-effect read-only query when persistent folder does not exist yet and no legacy cookies are queued.
+    if (!job->is_set && kept_envs.find(job->partition) == kept_envs.end() &&
+        win_cookie_store.pending.find(MbWinCookieStore::key_of(true, job->partition)) == win_cookie_store.pending.end()) {
+      std::wstring dir = kept_dir(job->partition);
+      if (dir.empty()) {
+        win_cookie_finish_err(job, "cannot resolve persistent partition directory");
+        return;
+      }
+      if (GetFileAttributesW(dir.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        win_cookie_finish_msg(job, win_cookie_build_get_empty(job->req_id));
+        return;
+      }
+    }
     ensure_kept_env(job->partition);
     KeptEnv &k = kept_envs[job->partition];
     if (k.state == 1) {
@@ -2990,52 +3238,65 @@ static void win_cookie_start_job(const std::shared_ptr<WinCookieJob> &job) {
       return;
     }
     if (k.state == 2 && k.env) {
-      win_cookie_open_headless(job, k.env);
+      win_cookie_open_headless_persistent(job, k.env);
       return;
     }
-    win_cookie_finish_err(job, "WebView2 persistent environment unavailable", true);
+    win_cookie_finish_err(job, "WebView2 persistent environment unavailable");
     return;
   }
-  // Ephemeral partition with 0 live views: operate against win_cookie_store's in-memory bucket
-  // (which seeds the InPrivate profile when the first view opens).
-  std::string bkey = MbWinCookieStore::key_of(false, job->partition);
-  if (!job->is_set) {
-    std::string o = "{\"browser_cookies_get\":{\"id\":" + std::to_string(job->req_id) +
-                    ",\"ok\":true,\"error\":\"\",\"cookies\":[";
-    auto bit = win_cookie_store.pending.find(bkey);
-    if (bit != win_cookie_store.pending.end()) {
-      bool first = true;
-      for (const auto &c : bit->second) {
-        if (!first) o.push_back(',');
-        first = false;
-        win_cookie_append_meta_json(o, utf8(c.name.c_str(), (int)c.name.size()),
-                                    utf8(c.domain.c_str(), (int)c.domain.size()),
-                                    utf8(c.path.c_str(), (int)c.path.size()), c.secure, c.http_only, c.expires,
-                                    win_cookie_same_site_name(c.same_site));
+
+  // Ephemeral partition with 0 live views: reuse existing InPrivate anchor controller if alive for this gen.
+  auto ait = win_ephemeral_anchors.find(job->partition);
+  if (ait != win_ephemeral_anchors.end()) {
+    if (ait->second.gen == job->req_gen && ait->second.web) {
+      ComPtr<ICoreWebView2_2> w2;
+      ComPtr<ICoreWebView2CookieManager> cm;
+      if (SUCCEEDED(ait->second.web.As(&w2)) && w2 && SUCCEEDED(w2->get_CookieManager(&cm)) && cm) {
+        win_cookie_run_on_cm(job, cm);
+        return;
       }
     }
-    o += "]}}";
-    win_cookie_post_deferred(std::move(o));
+    ait->second.close();
+    win_ephemeral_anchors.erase(ait);
+  }
+
+  std::string bkey = MbWinCookieStore::key_of(false, job->partition);
+  bool has_legacy = win_cookie_store.pending.find(bkey) != win_cookie_store.pending.end();
+  if (!job->is_set && !has_legacy) {
+    win_cookie_finish_msg(job, win_cookie_build_get_empty(job->req_id));
     return;
   }
-  std::set<std::wstring> existing;
-  auto bit = win_cookie_store.pending.find(bkey);
-  if (bit != win_cookie_store.pending.end()) {
-    for (const auto &c : bit->second) {
-      existing.insert(mb_win_cookie_slot_key(c.domain, c.path, c.name));
-    }
+  // Real WebView2 InPrivate anchor controller so setters & readback verification execute for real before receipt.
+  if (!runtime_here()) {
+    win_cookie_finish_err(job, "WebView2 runtime unavailable");
+    return;
   }
-  std::vector<MbWinCookie> to_upsert;
-  for (auto &it : job->items) {
-    if (it.status != 0) continue;
-    if (job->skip_existing && existing.count(it.slot_key)) {
-      it.status = 1;
-      continue;
-    }
-    to_upsert.push_back(it.cookie);
+  if (env_state == 0) make_env();
+  if (env_state == 1) {
+    ephemeral_cookie_waiters.push_back(job);
+    return;
   }
-  if (!to_upsert.empty()) win_cookie_store.upsert(bkey, to_upsert);
-  win_cookie_post_deferred(win_cookie_build_set_json(*job, true, ""));
+  if (env_state == 2 && env) {
+    win_cookie_open_ephemeral_anchor(job);
+    return;
+  }
+  win_cookie_finish_err(job, "WebView2 environment unavailable");
+}
+
+static void win_cookie_pump_queue(const std::string &qkey) {
+  auto qit = win_cookie_queues.find(qkey);
+  if (qit == win_cookie_queues.end() || qit->second.empty()) return;
+  auto job = qit->second.front();
+  win_cookie_start_job(job);
+}
+
+static void win_cookie_enqueue(const std::shared_ptr<WinCookieJob> &job) {
+  job->qkey = MbWinCookieStore::key_of(job->want_persistent, job->partition);
+  auto &q = win_cookie_queues[job->qkey];
+  q.push_back(job);
+  if (q.size() == 1) {
+    win_cookie_schedule_pump(job->qkey);
+  }
 }
 
 extern "C" int32_t mb_host_browser_get_cookies(moonbit_string_t part_s, int32_t persistent) {
@@ -3049,7 +3310,7 @@ extern "C" int32_t mb_host_browser_get_cookies(moonbit_string_t part_s, int32_t 
   job->partition = partition;
   job->want_persistent = (persistent != 0) && !partition.empty();
   job->req_gen = browser_gen_of(partition);
-  win_cookie_start_job(job);
+  win_cookie_enqueue(job);
   return job->req_id;
 }
 
@@ -3168,7 +3429,7 @@ extern "C" int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, in
   }
   jv_free(&root);
 
-  win_cookie_start_job(job);
+  win_cookie_enqueue(job);
   return job->req_id;
 }
 

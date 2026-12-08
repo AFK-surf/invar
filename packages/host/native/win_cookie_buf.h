@@ -3,6 +3,7 @@
 #ifndef INVAR_WIN_COOKIE_BUF_H
 #define INVAR_WIN_COOKIE_BUF_H
 
+#include <cmath>
 #include <cstdio>
 #include <map>
 #include <set>
@@ -87,6 +88,43 @@ inline bool mb_win_apply_one_cookie_fail_closed(const MbWinCookie &c, Ops &ops, 
   }
   if (!ops.commit()) {
     err_out = "AddOrUpdateCookie failed";
+    return false;
+  }
+  err_out.clear();
+  return true;
+}
+
+struct MbWinCookieReadback {
+  std::wstring slot_key;
+  bool secure = false;
+  bool http_only = false;
+  double expires = 0.0;
+  int same_site = 2;  // 1: none, 2: lax, 3: strict
+};
+
+// Verifies that a written cookie is present in the post-write GetCookies readback with matching
+// security attributes (explicit past-expiry cookies are treated as intentional evictions).
+inline bool mb_win_cookie_matches_readback(const MbWinCookie &want,
+                                           const std::map<std::wstring, MbWinCookieReadback> &observed,
+                                           double now_unix_sec,
+                                           std::string &err_out) {
+  if (want.expires > 0.0 && want.expires <= now_unix_sec) {
+    err_out.clear();
+    return true;
+  }
+  std::wstring key = mb_win_cookie_slot_key(want.domain, want.path, want.name);
+  auto it = observed.find(key);
+  if (it == observed.end()) {
+    err_out = "cookie missing from post-write readback";
+    return false;
+  }
+  const MbWinCookieReadback &got = it->second;
+  if (got.secure != want.secure || got.http_only != want.http_only || got.same_site != want.same_site) {
+    err_out = "cookie attributes mismatched in post-write readback";
+    return false;
+  }
+  if (want.expires > 0.0 && (got.expires <= 0.0 || std::fabs(got.expires - want.expires) > 2.0)) {
+    err_out = "cookie expires mismatched in post-write readback";
     return false;
   }
   err_out.clear();

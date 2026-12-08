@@ -290,9 +290,6 @@ fn FakeHost::install_browser_cookie_hooks(self : FakeHost) -> Unit {
     fn(partition : String, persistent : Bool, skip_existing : Bool, json : String) -> Int {
       seq[0] = seq[0] + 1
       let id = seq[0]
-      self.lifecycle_log.push(
-        "browser_set_cookies_async:" + partition + ":" + (if persistent { "1" } else { "0" }) + ":" + (if skip_existing { "1" } else { "0" }) + ":" + json,
-      )
       let bkey = fake_cookie_bucket_key(partition, persistent)
       let existing : collections::OrderedSet[String] = collections::ordered_set_new()
       match collections::ordered_map_get_mapkey(fake_browser_cookies, bkey) {
@@ -357,6 +354,9 @@ fn FakeHost::install_browser_cookie_hooks(self : FakeHost) -> Unit {
         }
         _ => ()
       }
+      self.lifecycle_log.push(
+        "browser_set_cookies_async:" + partition + ":" + (if persistent { "1" } else { "0" }) + ":" + (if skip_existing { "1" } else { "0" }) + ":n=" + items_json.length().to_string() + ":w=" + written.to_string() + ":s=" + skipped.to_string() + ":f=" + failed.to_string(),
+      )
       let inner : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       inner.set("id", codec::Json::number(id.to_double()))
       inner.set("ok", codec::Json::boolean(true))

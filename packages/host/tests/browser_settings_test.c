@@ -389,6 +389,28 @@ int main(void) {
           mb_win_cookie_slot_key(L".example.com", L"/", L"sid"));
     CHECK(mb_win_cookie_slot_key(L"example.com", L"/", L"sid") !=
           mb_win_cookie_slot_key(L"example.com", L"/", L"SID"));
+
+    // 9. Post-write readback verifier: missing cookie or downgraded security attributes fail closed.
+    {
+      std::map<std::wstring, MbWinCookieReadback> obs;
+      std::string rerr;
+      CHECK(!mb_win_cookie_matches_readback(exp_ck, obs, 1700000000.0, rerr) && !rerr.empty());
+      MbWinCookieReadback rb;
+      rb.slot_key = mb_win_cookie_slot_key(exp_ck.domain, exp_ck.path, exp_ck.name);
+      rb.secure = false;  // downgraded security flag must be caught!
+      rb.http_only = exp_ck.http_only;
+      rb.expires = exp_ck.expires;
+      rb.same_site = exp_ck.same_site;
+      obs[rb.slot_key] = rb;
+      CHECK(!mb_win_cookie_matches_readback(exp_ck, obs, 1700000000.0, rerr) && !rerr.empty());
+      obs[rb.slot_key].secure = true;
+      CHECK(mb_win_cookie_matches_readback(exp_ck, obs, 1700000000.0, rerr) && rerr.empty());
+      MbWinCookie past_ck = exp_ck;
+      past_ck.expires = 1600000000.0;
+      obs.clear();
+      CHECK(mb_win_cookie_matches_readback(past_ck, obs, 1700000000.0, rerr) && rerr.empty());
+    }
+
     std::string jq;
     mb_win_json_append_quoted(jq, "a\"b\\c\n");
     CHECK(jq == "\"a\\\"b\\\\c\\n\"");

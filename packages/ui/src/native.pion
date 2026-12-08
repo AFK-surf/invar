@@ -1016,7 +1016,7 @@ fn browser_cookies_deliver_set(res : hostapi::BrowserCookieSetResult) -> Unit {
 ///|
 /// Asynchronously reads existing cookie metadata (intentionally omitting secret `value`s) from the
 /// native browser (`NativeView::browser`) partition store for `(partition, persistent)` — even when
-/// 0 browser views are currently open.
+/// 0 browser views are currently open (without creating on-disk stores for missing partitions).
 /// Returns a positive request id (`> 0`) if dispatched, or `0` if `partition` is invalid or the
 /// active host does not support partitioned cookie queries. `on_done` runs on the UI thread when
 /// the native store query finishes.
@@ -1037,12 +1037,15 @@ pub fn browser_get_cookies(
 
 ///|
 /// Asynchronously injects HTTP cookies into the native browser (`NativeView::browser`) partition
-/// store for `(partition, persistent)` — even when 0 browser views are currently open — waits for
-/// real native persistence completion, and invokes `on_done` on the UI thread with per-cookie
+/// store for `(partition, persistent)` — even when 0 browser views are currently open — waits until
+/// the batch is committed to the partition's native cookie store (and verified via `GetCookies`
+/// readback on Windows), and invokes `on_done` on the UI thread with per-cookie
 /// written/skipped/failed receipts.
-/// When `skip_existing=true`, atomically reads the target native store first and skips any cookie
-/// whose `(ascii_lower(domain), path, name)` already exists (failing closed without writing if the
-/// store cannot be read).
+/// Framework-initiated cookie ops on the same `(partition, persistent)` are serialized FIFO;
+/// concurrent page JS / HTTP `Set-Cookie` writes are outside the framework queue.
+/// When `skip_existing=true`, takes a pre-batch snapshot of the target native store first and skips
+/// any cookie whose `(ascii_lower(domain), path, name)` already exists (failing closed without
+/// writing if the store cannot be read).
 /// Returns a positive request id (`> 0`) if dispatched, or `0` if `partition` is invalid or unsupported.
 pub fn browser_set_cookies_async(
   partition : String,

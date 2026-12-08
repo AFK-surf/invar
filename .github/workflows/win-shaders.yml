@@ -72,6 +72,7 @@ jobs:
             @{ Name = 'win_a11y_test'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_a11y_test.cpp','/Fo:build_win_shaders\obj\win_a11y_test\','/Fe:build_win_shaders\bin\win_a11y_test.exe','/link','ole32.lib','oleaut32.lib','uiautomationcore.lib','runtimeobject.lib','user32.lib') },
             @{ Name = 'win_embed_sched_test'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_embed_sched_test.cpp','/Fo:build_win_shaders\obj\win_embed_sched_test\','/Fe:build_win_shaders\bin\win_embed_sched_test.exe') },
             @{ Name = 'win_views_compile'; Args = @('/nologo','/c','/O2','/EHsc','/W3','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','/Ipackages\host\native\webview2\1.0.4258.31\build\native\include','packages\host\native\win_views.cpp','/Fo:build_win_shaders\obj\win_views_compile\') },
+            @{ Name = 'win_views_cookie_test'; Args = @('/nologo','/O2','/EHsc','/W3','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','/Ipackages\host\native\webview2\1.0.4258.31\build\native\include','packages\host\tests\win_views_cookie_test.cpp','/Fo:build_win_shaders\obj\win_views_cookie_test\','/Fe:build_win_shaders\bin\win_views_cookie_test.exe','/link','/LIBPATH:packages\host\native\webview2\1.0.4258.31\build\native\x64','mfplat.lib','mfreadwrite.lib','mfuuid.lib','d3d11.lib','dxgi.lib','dcomp.lib','advapi32.lib','ole32.lib','oleaut32.lib','shell32.lib','shlwapi.lib','user32.lib','version.lib','windowscodecs.lib') },
             @{ Name = 'win_stream_compile'; Args = @('/nologo','/c','/O2','/EHsc','/W3','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','packages\host\native\win_stream.cpp','/Fo:build_win_shaders\obj\win_stream_compile\') },
             @{ Name = 'win_embed_host_compile'; Args = @('/nologo','/O2','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','examples\embed_host\host_win.c','/Fo:build_win_shaders\obj\win_embed_host_compile\','/Fe:build_win_shaders\bin\host_win.exe','/link','/STACK:16777216','user32.lib','gdi32.lib') },
             @{ Name = 'win_film_bridge_compile'; Exe = 'clang'; Args = @('--target=x86_64-pc-windows-msvc','-c','-O2','-Wall','-Werror','-D_CRT_SECURE_NO_WARNINGS','-Ipackages/film/native','packages/film/native/film_bridge.c','-o','build_win_shaders/obj/win_film_bridge_compile/film_bridge.obj') }
@@ -168,7 +169,8 @@ jobs:
             (Start-TestProc 'win_updater_test' "$binDir\win_updater_test.exe" @() @{}),
             (Start-TestProc 'win_film_bridge_test' "$binDir\win_film_bridge_test.exe" @() @{}),
             (Start-TestProc 'win_a11y_test' "$binDir\win_a11y_test.exe" @() @{}),
-            (Start-TestProc 'win_embed_sched_test' "$binDir\win_embed_sched_test.exe" @() @{})
+            (Start-TestProc 'win_embed_sched_test' "$binDir\win_embed_sched_test.exe" @() @{}),
+            (Start-TestProc 'win_views_cookie_test' "$binDir\win_views_cookie_test.exe" @() @{})
           )
           $failed = $false
           foreach ($r in $tests) {

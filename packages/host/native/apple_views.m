@@ -2537,9 +2537,50 @@ extern void mb_post(const char *channel, const char *json, size_t len, const uin
 static int32_t apple_cookie_next_req = 1;
 
 static int32_t apple_cookie_alloc_req(void) {
-  int32_t id = apple_cookie_next_req++;
-  if (apple_cookie_next_req <= 0) apple_cookie_next_req = 1;
+  int32_t id = apple_cookie_next_req;
+  apple_cookie_next_req = (apple_cookie_next_req >= INT32_MAX || apple_cookie_next_req <= 0) ? 1 : (apple_cookie_next_req + 1);
   return id;
+}
+
+typedef void (^AppleCookieOpBlock)(dispatch_block_t done);
+static NSMutableDictionary<NSString *, NSMutableArray<AppleCookieOpBlock> *> *apple_cookie_queues;
+
+static void apple_cookie_pump_queue(NSString *qkey) {
+  NSMutableArray<AppleCookieOpBlock> *q = apple_cookie_queues[qkey];
+  if (!q || q.count == 0) {
+    [apple_cookie_queues removeObjectForKey:qkey];
+    return;
+  }
+  AppleCookieOpBlock head = q[0];
+  __block BOOL finished = NO;
+  dispatch_block_t done = ^{
+    dispatch_block_t advance = ^{
+      if (finished) return;
+      finished = YES;
+      NSMutableArray<AppleCookieOpBlock> *cur = apple_cookie_queues[qkey];
+      if (cur && cur.count > 0) [cur removeObjectAtIndex:0];
+      apple_cookie_pump_queue(qkey);
+    };
+    if ([NSThread isMainThread]) advance();
+    else dispatch_async(dispatch_get_main_queue(), advance);
+  };
+  head(done);
+}
+
+static void apple_cookie_enqueue(NSString *partition, BOOL want_persistent, AppleCookieOpBlock op) {
+  if (!apple_cookie_queues) apple_cookie_queues = [NSMutableDictionary new];
+  NSString *qkey = [NSString stringWithFormat:@"%@:%@", want_persistent ? @"p" : @"e", partition ?: @""];
+  NSMutableArray<AppleCookieOpBlock> *q = apple_cookie_queues[qkey];
+  if (!q) {
+    q = [NSMutableArray array];
+    apple_cookie_queues[qkey] = q;
+  }
+  [q addObject:[op copy]];
+  if (q.count == 1) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      apple_cookie_pump_queue(qkey);
+    });
+  }
 }
 
 static NSString *apple_cookie_ascii_lower(NSString *s) {
@@ -2592,10 +2633,12 @@ static void apple_cookie_post_set_result(int32_t req_id, BOOL ok, NSString *err,
 static NSString *apple_cookie_same_site_str(NSHTTPCookie *c) {
   if (@available(macOS 10.15, iOS 13.0, *)) {
     NSHTTPCookieStringPolicy pol = c.sameSitePolicy;
+    if (!pol || !pol.length) return @"unspecified";
     if ([pol isEqualToString:NSHTTPCookieSameSiteStrict]) return @"strict";
-    if (pol && [pol caseInsensitiveCompare:@"none"] == NSOrderedSame) return @"none";
+    if ([pol isEqualToString:NSHTTPCookieSameSiteLax]) return @"lax";
+    if ([pol caseInsensitiveCompare:@"none"] == NSOrderedSame) return @"none";
   }
-  return @"lax";
+  return @"unspecified";
 }
 
 static NSHTTPCookie *apple_cookie_from_dict(NSDictionary *d, NSString **err_out) {
@@ -2698,48 +2741,115 @@ int32_t mb_host_browser_get_cookies(moonbit_string_t part_s, int32_t persistent)
   int32_t req_id = apple_cookie_alloc_req();
   BOOL want_persistent = (persistent != 0) && partition.length > 0;
   NSUInteger drop_gen = browser_drop_gen_of(partition);
-  NSString *open_err = nil;
-  WKWebsiteDataStore *store = apple_cookie_open_store(partition, want_persistent, &open_err);
-  if (!store) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-      apple_cookie_post_get_err(req_id, open_err);
-    });
-    return req_id;
-  }
-  WKHTTPCookieStore *cs = store.httpCookieStore;
-  [cs getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-      if (browser_drop_gen_of(partition) != drop_gen || (want_persistent && browser_being_deleted(partition))) {
-        apple_cookie_post_get_err(req_id, @"partition dropped");
+  apple_cookie_enqueue(partition, want_persistent, ^(dispatch_block_t done) {
+    if (browser_drop_gen_of(partition) != drop_gen) {
+      apple_cookie_post_get_err(req_id, @"partition dropped");
+      done();
+      return;
+    }
+    if (want_persistent && browser_being_deleted(partition)) {
+      apple_cookie_post_get_err(req_id, @"persistent partition is being deleted");
+      done();
+      return;
+    }
+    void (^read_store)(WKWebsiteDataStore *) = ^(WKWebsiteDataStore *store) {
+      WKHTTPCookieStore *cs = store.httpCookieStore;
+      [cs getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (browser_drop_gen_of(partition) != drop_gen || (want_persistent && browser_being_deleted(partition))) {
+            apple_cookie_post_get_err(req_id, @"partition dropped");
+            done();
+            return;
+          }
+          NSMutableArray *out = [NSMutableArray arrayWithCapacity:cookies.count];
+          for (NSHTTPCookie *c in cookies) {
+            NSString *dom = c.domain ?: @"";
+            NSString *path = c.path.length ? c.path : @"/";
+            double exp = c.expiresDate ? c.expiresDate.timeIntervalSince1970 : 0.0;
+            if (!isfinite(exp) || exp < 0.0) exp = 0.0;
+            [out addObject:@{
+              @"name" : c.name ?: @"",
+              @"domain" : dom,
+              @"path" : path,
+              @"hostOnly" : (![dom hasPrefix:@"."]) ? @YES : @NO,
+              @"secure" : c.isSecure ? @YES : @NO,
+              @"httpOnly" : c.isHTTPOnly ? @YES : @NO,
+              @"expires" : @(exp),
+              @"sameSite" : apple_cookie_same_site_str(c),
+            }];
+          }
+          apple_cookie_post_json(@{
+            @"browser_cookies_get" : @{
+              @"id" : @(req_id),
+              @"ok" : @YES,
+              @"error" : @"",
+              @"cookies" : out,
+            }
+          });
+          done();
+        });
+      }];
+    };
+
+    if (!want_persistent) {
+      WKWebsiteDataStore *cached = browser_stores[browser_store_key(partition, NO)];
+      if (!cached) {
+        apple_cookie_post_json(@{
+          @"browser_cookies_get" : @{
+            @"id" : @(req_id),
+            @"ok" : @YES,
+            @"error" : @"",
+            @"cookies" : @[],
+          }
+        });
+        done();
         return;
       }
-      NSMutableArray *out = [NSMutableArray arrayWithCapacity:cookies.count];
-      for (NSHTTPCookie *c in cookies) {
-        NSString *dom = c.domain ?: @"";
-        NSString *path = c.path.length ? c.path : @"/";
-        double exp = c.expiresDate ? c.expiresDate.timeIntervalSince1970 : 0.0;
-        if (!isfinite(exp) || exp < 0.0) exp = 0.0;
-        [out addObject:@{
-          @"name" : c.name ?: @"",
-          @"domain" : dom,
-          @"path" : path,
-          @"hostOnly" : (![dom hasPrefix:@"."]) ? @YES : @NO,
-          @"secure" : c.isSecure ? @YES : @NO,
-          @"httpOnly" : c.isHTTPOnly ? @YES : @NO,
-          @"expires" : @(exp),
-          @"sameSite" : apple_cookie_same_site_str(c),
-        }];
+      read_store(cached);
+      return;
+    }
+
+    if (@available(macOS 14.0, iOS 17.0, *)) {
+      WKWebsiteDataStore *cached = browser_stores[browser_store_key(partition, YES)];
+      if (cached && cached.isPersistent) {
+        read_store(cached);
+        return;
       }
-      apple_cookie_post_json(@{
-        @"browser_cookies_get" : @{
-          @"id" : @(req_id),
-          @"ok" : @YES,
-          @"error" : @"",
-          @"cookies" : out,
-        }
-      });
-    });
-  }];
+      NSUUID *want_id = browser_store_id(partition);
+      [WKWebsiteDataStore fetchAllDataStoreIdentifiers:^(NSArray<NSUUID *> *ids) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (browser_drop_gen_of(partition) != drop_gen || browser_being_deleted(partition)) {
+            apple_cookie_post_get_err(req_id, @"partition dropped");
+            done();
+            return;
+          }
+          if (![ids containsObject:want_id]) {
+            apple_cookie_post_json(@{
+              @"browser_cookies_get" : @{
+                @"id" : @(req_id),
+                @"ok" : @YES,
+                @"error" : @"",
+                @"cookies" : @[],
+              }
+            });
+            done();
+            return;
+          }
+          NSString *open_err = nil;
+          WKWebsiteDataStore *store = apple_cookie_open_store(partition, YES, &open_err);
+          if (!store) {
+            apple_cookie_post_get_err(req_id, open_err);
+            done();
+            return;
+          }
+          read_store(store);
+        });
+      }];
+      return;
+    }
+    apple_cookie_post_get_err(req_id, @"persistent partitioned cookie store requires macOS 14 / iOS 17");
+    done();
+  });
   return req_id;
 }
 
@@ -2756,26 +2866,18 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
   int32_t req_id = apple_cookie_alloc_req();
   BOOL want_persistent = (persistent != 0) && partition.length > 0;
   NSUInteger drop_gen = browser_drop_gen_of(partition);
-  NSString *open_err = nil;
-  WKWebsiteDataStore *store = apple_cookie_open_store(partition, want_persistent, &open_err);
-  if (!store) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-      apple_cookie_post_set_result(req_id, NO, open_err, 0, 0, 0, @[]);
-    });
-    return req_id;
-  }
 
   NSUInteger count = items.count;
   NSMutableArray *results = [NSMutableArray arrayWithCapacity:count];
   NSMutableArray *to_write_idx = [NSMutableArray array];
   NSMutableArray<NSHTTPCookie *> *to_write_cookies = [NSMutableArray array];
   NSMutableArray<NSString *> *to_write_keys = [NSMutableArray array];
-  __block int32_t failed_cnt = 0;
+  int32_t initial_failed_cnt = 0;
 
   for (NSUInteger i = 0; i < count; i++) {
     id raw = items[i];
     if (![raw isKindOfClass:NSDictionary.class]) {
-      failed_cnt++;
+      initial_failed_cnt++;
       [results addObject:[@{
         @"i" : @((int32_t)i),
         @"name" : @"",
@@ -2793,7 +2895,7 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
     NSString *path = [d[@"path"] isKindOfClass:NSString.class] && ((NSString *)d[@"path"]).length ? (NSString *)d[@"path"] : @"/";
     id pre_err = d[@"err"];
     if ([pre_err isKindOfClass:NSString.class] && ((NSString *)pre_err).length > 0) {
-      failed_cnt++;
+      initial_failed_cnt++;
       [results addObject:[@{
         @"i" : @(idx),
         @"name" : name,
@@ -2807,7 +2909,7 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
     NSString *cerr = nil;
     NSHTTPCookie *ck = apple_cookie_from_dict(d, &cerr);
     if (!ck) {
-      failed_cnt++;
+      initial_failed_cnt++;
       [results addObject:[@{
         @"i" : @(idx),
         @"name" : name,
@@ -2831,69 +2933,86 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
     [to_write_keys addObject:apple_cookie_slot_key(dom, path, name)];
   }
 
-  WKHTTPCookieStore *cs = store.httpCookieStore;
-  void (^do_write)(NSSet<NSString *> *existing) = ^(NSSet<NSString *> *existing) {
-    if (browser_drop_gen_of(partition) != drop_gen || (want_persistent && browser_being_deleted(partition))) {
+  apple_cookie_enqueue(partition, want_persistent, ^(dispatch_block_t done) {
+    if (browser_drop_gen_of(partition) != drop_gen) {
       apple_cookie_post_set_result(req_id, NO, @"partition dropped", 0, 0, 0, @[]);
+      done();
       return;
     }
-    NSMutableArray<NSHTTPCookie *> *pending_ck = [NSMutableArray array];
-    __block int32_t skipped_cnt = 0;
-    for (NSUInteger j = 0; j < to_write_cookies.count; j++) {
-      NSUInteger pos = [to_write_idx[j] unsignedIntegerValue];
-      if (existing && [existing containsObject:to_write_keys[j]]) {
-        results[pos][@"status"] = @"skipped";
-        skipped_cnt++;
-      } else {
-        [pending_ck addObject:to_write_cookies[j]];
+    NSString *open_err = nil;
+    WKWebsiteDataStore *store = apple_cookie_open_store(partition, want_persistent, &open_err);
+    if (!store) {
+      apple_cookie_post_set_result(req_id, NO, open_err, 0, 0, 0, @[]);
+      done();
+      return;
+    }
+    WKHTTPCookieStore *cs = store.httpCookieStore;
+    void (^do_write)(NSSet<NSString *> *existing) = ^(NSSet<NSString *> *existing) {
+      if (browser_drop_gen_of(partition) != drop_gen || (want_persistent && browser_being_deleted(partition))) {
+        apple_cookie_post_set_result(req_id, NO, @"partition dropped", 0, 0, 0, @[]);
+        done();
+        return;
       }
-    }
-    if (pending_ck.count == 0) {
-      apple_cookie_post_set_result(req_id, YES, @"", 0, skipped_cnt, failed_cnt, results);
-      return;
-    }
-    __block NSUInteger remaining = pending_ck.count;
-    __block int32_t written_cnt = 0;
-    __block BOOL done_sent = NO;
-    for (NSUInteger j = 0; j < pending_ck.count; j++) {
-      NSHTTPCookie *ck = pending_ck[j];
-      [cs setCookie:ck completionHandler:^{
-        dispatch_async(dispatch_get_main_queue(), ^{
-          if (done_sent) return;
-          written_cnt++;
-          remaining--;
-          if (remaining == 0) {
-            done_sent = YES;
-            if (browser_drop_gen_of(partition) != drop_gen || (want_persistent && browser_being_deleted(partition))) {
-              apple_cookie_post_set_result(req_id, NO, @"partition dropped", 0, 0, 0, @[]);
-              return;
+      NSMutableArray<NSHTTPCookie *> *pending_ck = [NSMutableArray array];
+      int32_t skipped_cnt = 0;
+      for (NSUInteger j = 0; j < to_write_cookies.count; j++) {
+        NSUInteger pos = [to_write_idx[j] unsignedIntegerValue];
+        if (existing && [existing containsObject:to_write_keys[j]]) {
+          results[pos][@"status"] = @"skipped";
+          skipped_cnt++;
+        } else {
+          [pending_ck addObject:to_write_cookies[j]];
+        }
+      }
+      if (pending_ck.count == 0) {
+        apple_cookie_post_set_result(req_id, YES, @"", 0, skipped_cnt, initial_failed_cnt, results);
+        done();
+        return;
+      }
+      __block NSUInteger remaining = pending_ck.count;
+      __block int32_t written_cnt = 0;
+      __block BOOL done_sent = NO;
+      for (NSUInteger j = 0; j < pending_ck.count; j++) {
+        NSHTTPCookie *ck = pending_ck[j];
+        [cs setCookie:ck completionHandler:^{
+          dispatch_async(dispatch_get_main_queue(), ^{
+            if (done_sent) return;
+            written_cnt++;
+            remaining--;
+            if (remaining == 0) {
+              done_sent = YES;
+              if (browser_drop_gen_of(partition) != drop_gen || (want_persistent && browser_being_deleted(partition))) {
+                apple_cookie_post_set_result(req_id, NO, @"partition dropped", 0, 0, 0, @[]);
+                done();
+                return;
+              }
+              apple_cookie_post_set_result(req_id, YES, @"", written_cnt, skipped_cnt, initial_failed_cnt, results);
+              done();
             }
-            apple_cookie_post_set_result(req_id, YES, @"", written_cnt, skipped_cnt, failed_cnt, results);
+          });
+        }];
+      }
+    };
+
+    if (skip_existing != 0 && to_write_cookies.count > 0) {
+      [cs getAllCookies:^(NSArray<NSHTTPCookie *> *existing_cookies) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (browser_drop_gen_of(partition) != drop_gen || (want_persistent && browser_being_deleted(partition))) {
+            apple_cookie_post_set_result(req_id, NO, @"partition dropped", 0, 0, 0, @[]);
+            done();
+            return;
           }
+          NSMutableSet<NSString *> *keys = [NSMutableSet setWithCapacity:existing_cookies.count];
+          for (NSHTTPCookie *c in existing_cookies) {
+            [keys addObject:apple_cookie_slot_key(c.domain, c.path, c.name)];
+          }
+          do_write(keys);
         });
       }];
-    }
-  };
-
-  if (skip_existing != 0 && to_write_cookies.count > 0) {
-    [cs getAllCookies:^(NSArray<NSHTTPCookie *> *existing_cookies) {
-      dispatch_async(dispatch_get_main_queue(), ^{
-        if (browser_drop_gen_of(partition) != drop_gen || (want_persistent && browser_being_deleted(partition))) {
-          apple_cookie_post_set_result(req_id, NO, @"partition dropped", 0, 0, 0, @[]);
-          return;
-        }
-        NSMutableSet<NSString *> *keys = [NSMutableSet setWithCapacity:existing_cookies.count];
-        for (NSHTTPCookie *c in existing_cookies) {
-          [keys addObject:apple_cookie_slot_key(c.domain, c.path, c.name)];
-        }
-        do_write(keys);
-      });
-    }];
-  } else {
-    dispatch_async(dispatch_get_main_queue(), ^{
+    } else {
       do_write(nil);
-    });
-  }
+    }
+  });
   return req_id;
 }
 

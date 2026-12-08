@@ -1250,6 +1250,9 @@ fn cookie_validate_error(c : BrowserCookie) -> String {
 
 /// Asynchronously queries existing cookie metadata (without values) stored in the native browser
 /// partition store for `(partition, persistent)`, even when 0 browser views are currently open.
+/// Read-only queries on non-existent 0-tab persistent partitions return an empty list without
+/// creating on-disk partition directories. `same_site` reports `"none"`, `"lax"`, `"strict"`, or
+/// `"unspecified"` (when the native store omits an explicit SameSite policy, e.g. WebKit `nil`).
 /// Returns a positive request id (`> 0`) if dispatched, or `0` if `partition` is invalid or the
 /// active host does not support partitioned browser cookie queries.
 /// Delivers `{"browser_cookies_get": ...}` on `system_channel` (parse with `system_browser_cookies_get`).
@@ -1263,11 +1266,16 @@ pub fn browser_get_cookies(partition : String, persistent : Bool) -> Int {
 }
 
 /// Asynchronously injects HTTP cookies into the native browser partition store for `(partition, persistent)`
-/// — even when 0 browser views are currently open — and waits for real native store completion/persistence
-/// before delivering per-cookie outcomes on `system_channel` (`system_browser_cookies_set`).
-/// - When `skip_existing` is `true`, atomically reads the target partition's existing cookies first and
-///   skips any cookie whose `(ascii_lower(domain), path, name)` already exists (failing closed with `ok=false`
-///   and writing nothing if the existing store cannot be read).
+/// — even when 0 browser views are currently open — and waits until the batch is committed to the
+/// partition's native cookie store (and verified via `GetCookies` readback on Windows) before
+/// delivering per-cookie outcomes on `system_channel` (`system_browser_cookies_set`). Note that
+/// WebKit and Chromium flush their underlying SQLite stores asynchronously on their own schedule.
+/// - Framework-initiated cookie operations (`browser_get_cookies`, `browser_set_cookies_async`) on
+///   the same `(partition, persistent)` are serialized FIFO; concurrent writes initiated by web
+///   pages (`document.cookie` / HTTP `Set-Cookie`) remain outside the framework queue.
+/// - When `skip_existing` is `true`, takes a pre-batch snapshot of the target partition's existing
+///   cookies first and skips any cookie whose `(ascii_lower(domain), path, name)` already exists
+///   (failing closed with `ok=false` and writing nothing if the existing store cannot be read).
 /// - Per-cookie validation or security-attribute setter failures fail closed for that item alone (never
 ///   committing a degraded cookie) while continuing to process valid siblings in the same batch.
 /// - Returns a positive request id (`> 0`) if dispatched, or `0` if `partition` is invalid or unsupported.
