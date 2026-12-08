@@ -647,7 +647,7 @@ test "gpu_congestion 13: Windows live healthy gpu_ms (<=12ms) with 1-2 frame com
 }
 
 ///|
-test "gpu_congestion 14: Windows stale healthy gpu_ms (>500ms), >=3 drop burst, and non-Windows drops still trigger" {
+test "gpu_congestion 14: stale healthy gpu_ms (>500ms), >=3 drop burst, over-budget drops, and unified macOS/iOS/Linux behavior" {
   set_glass_solid(None)
   let tick = signals::signal(0)
   let t = gc_glass_tree_on(tick, 3)
@@ -692,18 +692,44 @@ test "gpu_congestion 14: Windows stale healthy gpu_ms (>500ms), >=3 drop burst, 
   }
   debug_assert(gpu_congested() && glass_solid(), "Android 20ms + 1-frame drops must still trigger solid fallback")
 
-  // (d) macOS (platform == 0): 5ms gpu_ms with 1-frame drops MUST still trigger solid fallback (Windows/Android exemption only).
+  // (d) macOS (platform == 0) & iOS (platform == 1): unified live-healthy-GPU rule exempts 1..2 frame ProMotion
+  // mailbox overwrites when Metal GPU time is <= 12ms, while >12ms, stale >500ms, or >=3 drop bursts still trigger.
+  for plat in [0, 1] {
+    set_glass_solid(None)
+    let tick_m = signals::signal(0)
+    let tm = gc_glass_tree_on(tick_m, plat)
+    tm.draw()
+    let _ = gpu_frames_take()
+    let mut d = 0
+    for i in 0..<8 {
+      tm.set_gpu_ms(3.5 + (i % 4).to_double() * 0.4)
+      d += if i % 3 == 0 { 2 } else { 1 }
+      tm.set_frames_dropped(d)
+      gc_step(tm, tick_m, 8.33)
+      debug_assert(!gpu_congested() && !glass_solid(), "platform \{plat} healthy <=12ms GPU + 1..2 drops must stay liquid")
+    }
+    // Over-budget (>12ms) + 1-frame drops still triggers solid fallback on macOS/iOS.
+    for i in 0..<4 {
+      tm.set_gpu_ms(14.5 + (i % 3).to_double() * 0.4)
+      d += 1
+      tm.set_frames_dropped(d)
+      gc_step(tm, tick_m, 16.67)
+    }
+    debug_assert(gpu_congested() && glass_solid(), "platform \{plat} >12ms GPU + 1-frame drops must still trigger solid fallback")
+  }
+
+  // (e) Linux (platform == 4) with unknown gpu_ms (-1): 1-frame drops still trigger solid fallback.
   set_glass_solid(None)
-  let tick_m = signals::signal(0)
-  let tm = gc_glass_tree_on(tick_m, 0)
-  tm.draw()
+  let tick_l = signals::signal(0)
+  let tl = gc_glass_tree_on(tick_l, 4)
+  tl.draw()
   let _ = gpu_frames_take()
   for i in 0..<4 {
-    tm.set_gpu_ms(4.5 + (i % 3).to_double() * 0.3)
-    tm.set_frames_dropped(i + 1)
-    gc_step(tm, tick_m, 16.67)
+    tl.set_gpu_ms(-1.0)
+    tl.set_frames_dropped(i + 1)
+    gc_step(tl, tick_l, 16.67)
   }
-  debug_assert(gpu_congested() && glass_solid(), "macOS live gpu_ms + 1-frame drops must keep existing drop trigger")
+  debug_assert(gpu_congested() && glass_solid(), "Linux unknown gpu_ms (-1) + drops must still trigger solid fallback")
   set_glass_solid(None)
 }
 
