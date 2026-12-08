@@ -1381,8 +1381,9 @@ static void refuse_download(MBNative *v, WKDownload *d) {
 }
 
 // Site camera/microphone permission request (kind 5 only): fail-closed deny unless the app opted into `media_ask`,
-// the requesting origin is a valid http(s) origin, and pending asks are under the per-view cap. Every decisionHandler
-// is guaranteed to be called once (either on `view_tell 10` or denied when the view closes).
+// the requesting frame's effective securityOrigin is a valid http(s) origin, and pending asks are under the per-view
+// cap. Every decisionHandler is guaranteed to be called once (via `view_tell 10`, navigation commit, process exit, or
+// view close).
 - (void)webView:(WKWebView *)wv
     requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
                           initiatedByFrame:(WKFrameInfo *)frame
@@ -1390,18 +1391,20 @@ static void refuse_download(MBNative *v, WKDownload *d) {
                            decisionHandler:(void (^)(WKPermissionDecision decision))decisionHandler
     API_AVAILABLE(macos(12.0), ios(15.0)) {
   (void)wv;
-  if (self.kind != 5 || self.closed || !self.mediaAsk || !origin) {
+  (void)origin;  // topLevelOrigin; attribute to the requesting frame's effective securityOrigin instead
+  WKSecurityOrigin *reqOrigin = frame ? frame.securityOrigin : nil;
+  if (self.kind != 5 || self.closed || !self.mediaAsk || !frame || !reqOrigin) {
     decisionHandler(WKPermissionDecisionDeny);
     return;
   }
-  NSString *scheme = origin.protocol.lowercaseString;
-  NSString *host = origin.host;
+  NSString *scheme = reqOrigin.protocol.lowercaseString;
+  NSString *host = reqOrigin.host.lowercaseString;
   if (!([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) || !host.length) {
     decisionHandler(WKPermissionDecisionDeny);
     return;
   }
   NSString *fmtHost = ([host containsString:@":"] && ![host hasPrefix:@"["]) ? [NSString stringWithFormat:@"[%@]", host] : host;
-  NSInteger port = origin.port;
+  NSInteger port = reqOrigin.port;
   BOOL defaultPort = port <= 0 || ([scheme isEqualToString:@"http"] && port == 80) || ([scheme isEqualToString:@"https"] && port == 443);
   NSString *url = defaultPort ? [NSString stringWithFormat:@"%@://%@", scheme, fmtHost]
                               : [NSString stringWithFormat:@"%@://%@:%ld", scheme, fmtHost, (long)port];
@@ -1432,7 +1435,7 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   [self say:@{
     @"media_ask" : @(ask),
     @"url" : url,
-    @"main_frame" : @(frame ? frame.isMainFrame : NO),
+    @"main_frame" : @(frame.isMainFrame),
     @"kinds" : kinds,
   }];
 }
@@ -1505,17 +1508,18 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   vlog(@"view %d: browser left by a link to %@%@", self.vid, u.scheme ?: @"none", gesture ? @" (gesture)" : @"");
 }
 
-- (void)denyPendingMedia {
+- (void)denyPendingMediaNotify:(BOOL)notify {
   if (!self.mediaAsks.count) return;
   NSArray<void (^)(BOOL)> *pending = [self.mediaAsks.allValues copy];
   [self.mediaAsks removeAllObjects];
   for (void (^cb)(BOOL) in pending) cb(NO);
+  if (notify && !self.closed) [self say:@{@"media_gone" : @(0)}];
 }
 
 // A browser's page's process ended (a crash, the system took its memory): said, not a blank page.
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)wv {
   if (self.kind != 5 || self.closed) return;
-  [self denyPendingMedia];
+  [self denyPendingMediaNotify:YES];
   self.pageError = @"the page's process ended";
   vlog(@"view %d: browser page's process ended", self.vid);
   mb_host_request_frame();
@@ -1533,9 +1537,10 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   mb_host_request_frame();
 }
 
-// A new document: scripts wait for it.
+// A new document: scripts wait for it, and any pending site media prompt from the previous document is cancelled.
 - (void)webView:(WKWebView *)wv didCommitNavigation:(WKNavigation *)n {
   self.there = NO;
+  if (self.kind == 5 && !self.closed) [self denyPendingMediaNotify:YES];
 }
 
 - (void)runScripts {
@@ -2972,7 +2977,7 @@ void mb_host_view_close(int32_t vid) {
     [v.web loadHTMLString:@"" baseURL:nil];
     for (MBSiteReq *q in v.reqs.allValues) q.gone = YES;
     [v.reqs removeAllObjects];
-    [v denyPendingMedia];
+    [v denyPendingMediaNotify:NO];
     vlog(@"view %d: closed", vid);
     // (the last browser of a partition dropped while it was open: its store on the device deleted once its web view
     // has let go of it, the turn after)

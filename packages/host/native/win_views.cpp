@@ -39,6 +39,7 @@
 #include <stdint.h>
 #include <wctype.h>
 #include <algorithm>
+#include <climits>
 #include <deque>
 #include <map>
 #include <memory>
@@ -422,8 +423,7 @@ static void stood(View *v) {
   mb_host_request_frame();
 }
 
-// Whether it is a web view: a page's, a site's or a browser's (kinds 2, 3, 5).
-static void deny_pending_media(View *v) {
+static void deny_pending_media(View *v, bool notify) {
   if (!v || v->media_asks.empty()) return;
   std::map<int, View::MediaAsk> pending;
   pending.swap(v->media_asks);
@@ -431,8 +431,13 @@ static void deny_pending_media(View *v) {
     if (kv.second.args) kv.second.args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
     if (kv.second.deferral) kv.second.deferral->Complete();
   }
+  if (notify && !v->closed) {
+    v->said.push_back(L"{\"media_gone\":0}");
+    mb_host_request_frame();
+  }
 }
 
+// Whether it is a web view: a page's, a site's or a browser's (kinds 2, 3, 5).
 static bool is_web(const View *v) { return v && (v->kind == 2 || v->kind == 3 || v->kind == 5); }
 
 // What a browser's (kind 5) page does going to `u`: 'g' go (an http(s) address with a host, about:blank), 'f' the
@@ -1325,62 +1330,81 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
   }
   // site camera/microphone permission requests on kind-5 browsers: always intercept to suppress WebView2's default
   // prompt and profile persistence (`SavesInProfile = FALSE`); defer to the app when `media_ask` is enabled, else
-  // deny immediately (fail-closed).
+  // deny immediately (fail-closed). If registration fails, tear down the view rather than navigating unguarded.
   if (v->kind == 5) {
-    if (SUCCEEDED(v->web->add_PermissionRequested(
-            Callback<ICoreWebView2PermissionRequestedEventHandler>(
-                [vid](ICoreWebView2 *, ICoreWebView2PermissionRequestedEventArgs *a) -> HRESULT {
-                  if (!a) return S_OK;
-                  COREWEBVIEW2_PERMISSION_KIND pkind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
-                  if (FAILED(a->get_PermissionKind(&pkind))) return S_OK;
-                  const wchar_t *kname = NULL;
-                  if (pkind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE) kname = L"audio";
-                  else if (pkind == COREWEBVIEW2_PERMISSION_KIND_CAMERA) kname = L"video";
-                  else return S_OK;
-                  ComPtr<ICoreWebView2PermissionRequestedEventArgs2> a2;
-                  if (SUCCEEDED(a->QueryInterface(IID_PPV_ARGS(&a2))) && a2) a2->put_Handled(TRUE);
-                  ComPtr<ICoreWebView2PermissionRequestedEventArgs3> a3;
-                  if (SUCCEEDED(a->QueryInterface(IID_PPV_ARGS(&a3))) && a3) a3->put_SavesInProfile(FALSE);
-                  View *v = find(vid);
-                  if (!v || v->closed || v->kind != 5 || !v->opts.media_ask || v->media_asks.size() >= 64 ||
-                      v->media_ask_seq >= INT_MAX) {
-                    a->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
-                    return S_OK;
-                  }
-                  LPWSTR uri = NULL;
-                  std::string u;
-                  if (SUCCEEDED(a->get_Uri(&uri)) && uri) u = utf8(uri);
-                  CoTaskMemFree(uri);
-                  if (u.empty() || !mb_download_url_ok(u.c_str())) {
-                    a->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
-                    return S_OK;
-                  }
-                  ComPtr<ICoreWebView2Deferral> def;
-                  if (FAILED(a->GetDeferral(&def)) || !def) {
-                    a->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
-                    return S_OK;
-                  }
-                  int ask = ++v->media_ask_seq;
-                  View::MediaAsk ma;
-                  ma.args = a;
-                  ma.deferral = def;
-                  v->media_asks[ask] = ma;
-                  std::wstring wu = uri_wide(u);
-                  std::wstring e = L"{\"media_ask\":" + std::to_wstring(ask) + L",\"url\":";
-                  jstr(e, wu.c_str());
-                  e += L",\"main_frame\":false,\"kinds\":[\"";
-                  e += kname;
-                  e += L"\"]}";
-                  v->said.push_back(e);
-                  mb_host_request_frame();
-                  return S_OK;
-                })
-                .Get(),
-            &v->perm_tok))) {
-      v->perm_watched = true;
-    } else {
-      vlog("view %d: failed to hook WebView2 PermissionRequested", vid);
+    HRESULT phr = v->web->add_PermissionRequested(
+        Callback<ICoreWebView2PermissionRequestedEventHandler>(
+            [vid](ICoreWebView2 *, ICoreWebView2PermissionRequestedEventArgs *a) -> HRESULT {
+              if (!a) return S_OK;
+              COREWEBVIEW2_PERMISSION_KIND pkind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+              if (FAILED(a->get_PermissionKind(&pkind))) return S_OK;
+              const wchar_t *kname = NULL;
+              if (pkind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE) kname = L"audio";
+              else if (pkind == COREWEBVIEW2_PERMISSION_KIND_CAMERA) kname = L"video";
+              else return S_OK;
+              ComPtr<ICoreWebView2PermissionRequestedEventArgs2> a2;
+              bool handled_ok =
+                  SUCCEEDED(a->QueryInterface(IID_PPV_ARGS(&a2))) && a2 && SUCCEEDED(a2->put_Handled(TRUE));
+              ComPtr<ICoreWebView2PermissionRequestedEventArgs3> a3;
+              bool no_save_ok =
+                  SUCCEEDED(a->QueryInterface(IID_PPV_ARGS(&a3))) && a3 && SUCCEEDED(a3->put_SavesInProfile(FALSE));
+              View *v = find(vid);
+              if (!handled_ok || !no_save_ok || !v || v->closed || v->kind != 5 || !v->opts.media_ask ||
+                  v->media_asks.size() >= 64 || v->media_ask_seq >= INT_MAX) {
+                a->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                return S_OK;
+              }
+              LPWSTR uri = NULL;
+              std::string u;
+              if (SUCCEEDED(a->get_Uri(&uri)) && uri) u = utf8(uri);
+              CoTaskMemFree(uri);
+              char origin[384];
+              if (u.empty() || !mb_download_url_ok(u.c_str()) || !mb_url_said(u.c_str(), origin, sizeof origin) ||
+                  !mb_download_url_ok(origin)) {
+                a->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                return S_OK;
+              }
+              ComPtr<ICoreWebView2Deferral> def;
+              if (FAILED(a->GetDeferral(&def)) || !def) {
+                a->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                return S_OK;
+              }
+              int ask = ++v->media_ask_seq;
+              View::MediaAsk ma;
+              ma.args = a;
+              ma.deferral = def;
+              v->media_asks[ask] = ma;
+              std::wstring wu = uri_wide(origin);
+              std::wstring e = L"{\"media_ask\":" + std::to_wstring(ask) + L",\"url\":";
+              jstr(e, wu.c_str());
+              e += L",\"main_frame\":false,\"kinds\":[\"";
+              e += kname;
+              e += L"\"]}";
+              v->said.push_back(e);
+              mb_host_request_frame();
+              return S_OK;
+            })
+            .Get(),
+        &v->perm_tok);
+    if (FAILED(phr)) {
+      if (v->dl_watched && v->web) {
+        ComPtr<ICoreWebView2_4> w4;
+        if (SUCCEEDED(v->web.As(&w4))) w4->remove_DownloadStarting(v->dl_tok);
+        v->dl_watched = false;
+      }
+      IDCompositionVisual *under = (IDCompositionVisual *)mb_render_views_visual_of(v->wid);
+      if (under && v->box) under->RemoveVisual(v->box.Get());
+      if (v->ctl) v->ctl->Close();
+      v->ctl.Reset();
+      v->comp.Reset();
+      v->web.Reset();
+      v->content.Reset();
+      v->box.Reset();
+      mb_render_commit();
+      fail(v, "its web view could not guard site media permissions", phr);
+      return;
     }
+    v->perm_watched = true;
   }
   // has get_Uri, put_/get_NewWindow, put_/get_Handled, get_IsUserInitiated, GetDeferral and get_WindowFeatures, its
   // ...Args2 get_Name, its ...Args3 get_OriginalSourceFrameInfo: no method, no body. A form sent to a new window is
@@ -1427,10 +1451,11 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
           }).Get(),
       &tok);
   if (v->kind == 5) {
-    // (a browser's load's steps: its content coming, its document read)
+    // (a browser's load's steps: its content coming, its document read; a new document cancels pending media prompts)
     v->web->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>(
                                    [vid](ICoreWebView2 *, ICoreWebView2ContentLoadingEventArgs *) -> HRESULT {
                                      View *v = find(vid);
+                                     if (v && !v->closed) deny_pending_media(v, true);
                                      if (v && v->loading && v->progress < 0.5) v->progress = 0.5, mb_host_request_frame();
                                      return S_OK;
                                    }).Get(),
@@ -1503,15 +1528,15 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             // gone, the web view done for: said as a failure, the app closes it and opens another)
             View *bv = find(vid);
             if (bv && bv->kind == 5 && !bv->closed) {
+              // Cancel pending media prompts on any process failure (including subframe render process exit).
+              deny_pending_media(bv, true);
               if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED ||
                   kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE) {
-                deny_pending_media(bv);
                 bv->error = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED ? L"the page's process ended"
                                                                                           : L"the page stopped answering";
                 bv->loading = false;
                 mb_host_request_frame();
               } else if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
-                deny_pending_media(bv);
                 bv->error = L"the browser's process ended: close the view and open it again";
                 bv->loaded = false;
                 fail(bv, "the browser's process ended", E_FAIL);
@@ -2213,7 +2238,7 @@ extern "C" void mb_host_view_close(int32_t vid) {
     v->web->remove_PermissionRequested(v->perm_tok);
     v->perm_watched = false;
   }
-  deny_pending_media(v);
+  deny_pending_media(v, false);
   if (v->ctl) v->ctl->Close();
   // (a stream's layer taken off it first)
   if (v->kind == 4) mb_stream_attach(v->sid, NULL);

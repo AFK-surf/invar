@@ -386,6 +386,36 @@ pub fn Tester::browser_media_pending(self : Tester, id : Int) -> Array[Int] {
 }
 
 ///|
+/// Host withdraws pending media capture permission request(s) on browser view `id`: `ask = 0` (default) cancels all
+/// pending asks (navigation commit / render process termination); `ask > 0` cancels that single ask (e.g. Android
+/// `onPermissionRequestCanceled`).
+pub fn Tester::browser_cancels_media(self : Tester, id : Int, ask? : Int) -> Unit {
+  let ask = ask.unwrap_or(0)
+  let f = self.fake
+  guard f.browsers.get(id) is Some(b) else { return }
+  if ask == 0 {
+    if b.media_asks.is_empty() {
+      return
+    }
+    for k in b.media_asks.keys() {
+      b.media_answers.push((k, false))
+      f.views.push("browser \{id} media \{k} cancel")
+    }
+    b.media_asks.clear()
+    fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("media_gone", codec::Json::number(0.0))])).stringify())
+    f.wants = true
+    g().wants_frame = true
+  } else if ask > 0 && b.media_asks.contains(ask) {
+    b.media_asks.remove(ask)
+    b.media_answers.push((ask, false))
+    f.views.push("browser \{id} media \{ask} cancel")
+    fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("media_gone", codec::Json::number(ask.to_double()))])).stringify())
+    f.wants = true
+    g().wants_frame = true
+  }
+}
+
+///|
 /// Media permission answers `(ask, grant)` received by browser view `id`'s fake host, in order.
 pub fn Tester::browser_media_answers(self : Tester, id : Int) -> Array[(Int, Bool)] {
   match self.fake.browsers.get(id) {

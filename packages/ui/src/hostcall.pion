@@ -1543,6 +1543,7 @@ fn browser_event_kept(event : String) -> codec::Json {
         }
         codec::Json::object(collections::ordered_map_from_array(kept))
       }
+      _ if m.get("media_gone") is Option::Some(.Number(n, _)) => codec::Json::object(collections::ordered_map_from_array([("media_gone", codec::Json::number(n))]))
       (_, _, Option::Some(String(u))) => codec::Json::object(collections::ordered_map_from_array([("hover", codec::Json::string(if u == "" { "" } else { browser_url_kept(u) }))]))
       (leave, tab, _) if leave is Option::Some(String(_)) || tab is Option::Some(String(_)) => {
         let (key, u) = match (leave, tab) {

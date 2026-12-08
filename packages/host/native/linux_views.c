@@ -146,10 +146,6 @@ static void (*wk_find_finish)(void *);
 static gboolean (*wk_hit_is_link)(void *);
 static const char *(*wk_hit_link_uri)(void *);
 static GType (*wk_user_media_req_type)(void);
-static gboolean (*wk_user_media_audio)(void *);
-static gboolean (*wk_user_media_video)(void *);
-static gboolean (*wk_user_media_display)(void *);
-static void (*wk_perm_allow)(void *);
 static void (*wk_perm_deny)(void *);
 enum { WK_FIND_CASE_INSENSITIVE = 1 << 0, WK_FIND_BACKWARDS = 1 << 3, WK_FIND_WRAP_AROUND = 1 << 4 };
 enum { WK_WEBSITE_DATA_ALL = (1 << 12) - 1 };
@@ -227,10 +223,6 @@ static int wk_here(void) {
   *(void **)&wk_hit_is_link = dlsym(h, "webkit_hit_test_result_context_is_link");
   *(void **)&wk_hit_link_uri = dlsym(h, "webkit_hit_test_result_get_link_uri");
   *(void **)&wk_user_media_req_type = dlsym(h, "webkit_user_media_permission_request_get_type");
-  *(void **)&wk_user_media_audio = dlsym(h, "webkit_user_media_permission_is_for_audio_device");
-  *(void **)&wk_user_media_video = dlsym(h, "webkit_user_media_permission_is_for_video_device");
-  *(void **)&wk_user_media_display = dlsym(h, "webkit_user_media_permission_is_for_display_device");
-  *(void **)&wk_perm_allow = dlsym(h, "webkit_permission_request_allow");
   *(void **)&wk_perm_deny = dlsym(h, "webkit_permission_request_deny");
   void *ctx = wk.webkit_web_context_get_default();
   // (a WebKitGTK that says its sandbox is off: so taken, whatever turned it off)
@@ -426,12 +418,6 @@ typedef struct Req {
   struct Req *next;
 } Req;
 
-typedef struct MediaAsk {
-  int ask;
-  void *req;  // WebKitPermissionRequest * (ref held until answered or view closed)
-  struct MediaAsk *next;
-} MediaAsk;
-
 typedef struct View {
   int vid, kind;
   // the window of the run it is in (linux_app.c: the windows of one run; 0 the first): the one in place as it was
@@ -466,10 +452,6 @@ typedef struct View {
   GQueue said;
   Req *reqs;
   int next_req;
-  // a browser's pending site media capture requests (WebKitUserMediaPermissionRequest)
-  MediaAsk *media_asks;
-  int media_ask_seq;
-  int media_ask_count;
   double backlog;  // the app's setting (view_tell 3): how much of an answer may wait to be read
   // the scripts the app sent (view_tell 1), waiting for the page there; who takes the mouse on it (view_tell 2);
   // where the app draws what takes a press over it (view_tell 4: x0 y0 x1 y1 …, points)
@@ -715,7 +697,6 @@ static gboolean body_gone(gpointer ids) {
     say_req(v, "gone", q->rid);
     req_free(q);
   }
-  deny_pending_media(v);
   g_free(ids);
   return G_SOURCE_REMOVE;
 }
@@ -1222,70 +1203,28 @@ static gboolean on_load_failed(GtkWidget *web, int event, const char *uri, GErro
   return FALSE;
 }
 
-static void deny_pending_media(View *v) {
-  while (v->media_asks) {
-    MediaAsk *m = v->media_asks;
-    v->media_asks = m->next;
-    if (wk_perm_deny) wk_perm_deny(m->req);
-    g_object_unref(m->req);
-    g_free(m);
-  }
-  v->media_ask_count = 0;
-}
-
 // a browser's page's process ended (a crash, its memory taken): said, not a blank page
 static void on_web_gone(GtkWidget *web, int reason, gpointer data) {
   (void)web;
   View *v = find(GPOINTER_TO_INT(data));
   if (!v) return;
   vlog("view %d: its page's process ended (%d)", v->vid, reason);
-  if (v->kind == 5) {
-    deny_pending_media(v);
-    set_error(v, "the page's process ended");
-  }
+  if (v->kind == 5) set_error(v, "the page's process ended");
 }
 
-// Site camera/microphone permission request on kind-5 browsers (WebKitUserMediaPermissionRequest): always fail-closed
-// deny for display capture, missing `media_ask`, disallowed URL, or pending cap >= 64; otherwise ref the request and
-// delegate to the app until `view_tell 10` or view close.
+// Site camera/microphone/display permission requests on kind-5 browsers (WebKitUserMediaPermissionRequest):
+// WebKitGTK 6.0 discards the requesting frame's security origin when constructing WebKitUserMediaPermissionRequest,
+// so attributing a request to webkit_web_view_get_uri() would misattribute cross-origin iframe requests to the
+// top-level page. Always fail-closed deny on Linux until WebKitGTK exposes the requesting frame origin.
 static gboolean on_permission(GtkWidget *web, void *req, gpointer data) {
-  (void)web;
+  (void)web, (void)data;
   if (!req || !wk_user_media_req_type) return FALSE;
   if (!G_TYPE_CHECK_INSTANCE_TYPE(req, wk_user_media_req_type())) return FALSE;
-  if (!wk_perm_deny) return FALSE;
-  if (wk_user_media_display && wk_user_media_display(req)) {
+  if (wk_perm_deny) {
     wk_perm_deny(req);
     return TRUE;
   }
-  View *v = find(GPOINTER_TO_INT(data));
-  if (!v || v->kind != 5 || !v->opts.media_ask || !wk_perm_allow || !wk_user_media_audio || !wk_user_media_video ||
-      v->media_ask_count >= 64 || v->media_ask_seq >= G_MAXINT) {
-    wk_perm_deny(req);
-    return TRUE;
-  }
-  gboolean audio = wk_user_media_audio(req);
-  gboolean video = wk_user_media_video(req);
-  const char *u = v->web ? wk.webkit_web_view_get_uri(v->web) : NULL;
-  if ((!audio && !video) || !u || !mb_download_url_ok(u)) {
-    wk_perm_deny(req);
-    return TRUE;
-  }
-  MediaAsk *m = g_new0(MediaAsk, 1);
-  m->ask = ++v->media_ask_seq;
-  m->req = g_object_ref(req);
-  m->next = v->media_asks;
-  v->media_asks = m;
-  v->media_ask_count++;
-  GString *e = g_string_new(NULL);
-  g_string_append_printf(e, "{\"media_ask\":%d,\"url\":", m->ask);
-  jquote(e, u);
-  g_string_append(e, ",\"main_frame\":false,\"kinds\":[");
-  if (audio) g_string_append(e, "\"audio\"");
-  if (audio && video) g_string_append_c(e, ',');
-  if (video) g_string_append(e, "\"video\"");
-  g_string_append(e, "]}");
-  say(v, e);
-  return TRUE;
+  return FALSE;
 }
 
 static void on_changed(GObject *o, GParamSpec *p, gpointer data) {
@@ -1827,7 +1766,6 @@ void mb_host_view_close(int32_t vid) {
     }
     req_free(q);
   }
-  deny_pending_media(v);
   if (v->web) {
     if (wk_set_is_muted) wk_set_is_muted(v->web, TRUE);
     eval_page_audio(v, "close");
@@ -2026,25 +1964,6 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
         v->find = g_strdup(t + 1);
         wk_find_search(fc, v->find,
                        WK_FIND_CASE_INSENSITIVE | WK_FIND_WRAP_AROUND | (t[0] == 'b' ? WK_FIND_BACKWARDS : 0), G_MAXUINT);
-      }
-    }
-    g_free(t);
-    return;
-  }
-  // a browser's media capture permission answer ("<ask>:1" grant, "<ask>:0" deny)
-  if (what == 10) {
-    int ask = 0, grant = 0;
-    if (v->kind == 5 && mb_browser_media_answer_parse(t, &ask, &grant)) {
-      MediaAsk **pp = &v->media_asks;
-      while (*pp && (*pp)->ask != ask) pp = &(*pp)->next;
-      if (*pp) {
-        MediaAsk *m = *pp;
-        *pp = m->next;
-        if (v->media_ask_count > 0) v->media_ask_count--;
-        if (grant && wk_perm_allow) wk_perm_allow(m->req);
-        else if (wk_perm_deny) wk_perm_deny(m->req);
-        g_object_unref(m->req);
-        g_free(m);
       }
     }
     g_free(t);

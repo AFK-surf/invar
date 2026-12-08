@@ -2524,7 +2524,6 @@ public final class NativeViews {
 
         @Override
         void destroy() {
-            denyPendingMedia();
             grab.close();
             Host.main.removeCallbacks(tick);
             // its readers and keepers woken: the view is closed (the app stops its reads as it closes it)
@@ -2801,7 +2800,6 @@ public final class NativeViews {
 
         @Override
         void destroy() {
-            denyPendingMedia();
             grab.close();
             if (web != null) {
                 clip.removeView(web);
@@ -3134,7 +3132,6 @@ public final class NativeViews {
 
         @Override
         void destroy() {
-            denyPendingMedia();
             grab.close();
             for (Req q : reqs.values()) {
                 synchronized (q) {
@@ -3202,16 +3199,35 @@ public final class NativeViews {
             android.webkit.PermissionRequest req = mediaAsks.remove(ask);
             String[] res = mediaAskRes.remove(ask);
             if (req == null) return;
-            if (grant && res != null && res.length > 0 && web != null) req.grant(res);
+            if (!closed && grant && res != null && res.length > 0 && web != null) req.grant(res);
             else req.deny();
         }
 
-        void denyPendingMedia() {
+        void denyPendingMedia(boolean notify) {
             if (mediaAsks.isEmpty()) return;
             java.util.ArrayList<android.webkit.PermissionRequest> list = new java.util.ArrayList<>(mediaAsks.values());
             mediaAsks.clear();
             mediaAskRes.clear();
             for (android.webkit.PermissionRequest req : list) req.deny();
+            if (notify && !closed) {
+                try {
+                    say(new org.json.JSONObject().put("media_gone", 0).toString());
+                } catch (org.json.JSONException ignored) {
+                }
+            }
+        }
+
+        /** Canonical origin (`scheme://host[:port]`, default ports 80/443 omitted) for a validated http(s) URI. */
+        static String originOf(Uri u) {
+            if (u == null) return "";
+            String sc = u.getScheme() == null ? "" : u.getScheme().toLowerCase(java.util.Locale.ROOT);
+            String host = u.getHost();
+            if ((!"http".equals(sc) && !"https".equals(sc)) || host == null || host.isEmpty()) return "";
+            String h = host.toLowerCase(java.util.Locale.ROOT);
+            if (h.indexOf(':') >= 0 && !h.startsWith("[")) h = "[" + h + "]";
+            int port = u.getPort();
+            boolean def = port <= 0 || ("http".equals(sc) && port == 80) || ("https".equals(sc) && port == 443);
+            return def ? (sc + "://" + h) : (sc + "://" + h + ":" + port);
         }
 
         /** Whether `p` may name a partition: UrlParts.partitionOk's. */
@@ -3362,13 +3378,14 @@ public final class NativeViews {
                 @Override
                 public void onPermissionRequest(android.webkit.PermissionRequest request) {
                     if (request == null) return;
-                    if (!mediaAsk || web == null || mediaAsks.size() >= 64 || mediaAskSeq >= Integer.MAX_VALUE) {
+                    if (closed || !mediaAsk || web == null || mediaAsks.size() >= 64 || mediaAskSeq >= Integer.MAX_VALUE) {
                         request.deny();
                         return;
                     }
                     Uri originUri = request.getOrigin();
-                    String origin = originUri == null ? "" : originUri.toString();
-                    if (!addressOk(origin)) {
+                    String rawOrigin = originUri == null ? "" : originUri.toString();
+                    String origin = addressOk(rawOrigin) ? originOf(originUri) : "";
+                    if (origin.isEmpty() || !addressOk(origin)) {
                         request.deny();
                         return;
                     }
@@ -3420,12 +3437,22 @@ public final class NativeViews {
                 @Override
                 public void onPermissionRequestCanceled(android.webkit.PermissionRequest request) {
                     if (request == null || mediaAsks.isEmpty()) return;
+                    java.util.ArrayList<Integer> gone = new java.util.ArrayList<>();
                     java.util.Iterator<java.util.Map.Entry<Integer, android.webkit.PermissionRequest>> it = mediaAsks.entrySet().iterator();
                     while (it.hasNext()) {
                         java.util.Map.Entry<Integer, android.webkit.PermissionRequest> e = it.next();
                         if (e.getValue() == request) {
+                            gone.add(e.getKey());
                             mediaAskRes.remove(e.getKey());
                             it.remove();
+                        }
+                    }
+                    if (!closed) {
+                        for (int ask : gone) {
+                            try {
+                                say(new org.json.JSONObject().put("media_gone", ask).toString());
+                            } catch (org.json.JSONException ignored) {
+                            }
                         }
                     }
                 }
@@ -3463,6 +3490,7 @@ public final class NativeViews {
                         leave(u, false);
                         return;
                     }
+                    denyPendingMedia(true);
                     pageStarted();
                     error = "";
                     moved(view, true);
@@ -3498,7 +3526,7 @@ public final class NativeViews {
                 @Override
                 public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
                     // (its page's process gone: said, not a blank page; this WebView is done for, the app closes it)
-                    denyPendingMedia();
+                    denyPendingMedia(true);
                     failed("the page's process ended");
                     if (web == view) {
                         clip.removeView(view);
@@ -3558,7 +3586,7 @@ public final class NativeViews {
 
         @Override
         void destroy() {
-            denyPendingMedia();
+            denyPendingMedia(false);
             grab.close();
             if (web != null) {
                 clip.removeView(web);

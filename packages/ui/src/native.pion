@@ -87,8 +87,10 @@ pub struct NativeView {
   priv hover : Option[(String) -> Unit]
   // (who is told of a download its page set off, each cancelled by its host all the same: `download`)
   priv download : Option[(String, String) -> Unit]
-  // (who is told of a site media capture permission request (`media_ask`), and pending ask ids awaiting `media_answer`)
+  // (who is told of a site media capture permission request (`media_ask`), host cancellation (`media_gone`), and
+  // pending ask ids awaiting `media_answer`)
   priv media_ask : Option[(Int, String, Bool, Array[String]) -> Unit]
+  priv media_gone : Option[(Int) -> Unit]
   priv media_asks : collections::OrderedMap[Int, Bool]
   priv mut progress : Double
   priv mut hovered : String
@@ -218,7 +220,7 @@ pub fn SiteReply::when_gone(self : SiteReply, f : () -> Unit) -> Unit {
 // moved to 00_init_order.pion: read_out
 
 ///|
-fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], media_ask? : Option[(Int, String, Bool, Array[String]) -> Unit], background? : Int64) -> NativeView {
+fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], media_ask? : Option[(Int, String, Bool, Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], background? : Int64) -> NativeView {
   // (`refused`: why it is not opened at all, the host never asked: a browser's first address not http(s))
   let refused = match refused { Some(v) => v, None => "" }
   let serve = match serve { Some(v) => v, None => Option::None }
@@ -230,6 +232,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
   let hover = match hover { Some(v) => v, None => Option::None }
   let download = match download { Some(v) => v, None => Option::None }
   let media_ask = match media_ask { Some(v) => v, None => Option::None }
+  let media_gone = match media_gone { Some(v) => v, None => Option::None }
   let background = match background { Some(v) => v, None => -1L }
 
   let v = NativeView::{
@@ -237,6 +240,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     hover: hover,
     download: download,
     media_ask: media_ask,
+    media_gone: media_gone,
     media_asks: collections::ordered_map_new(),
     progress: 0.0,
     hovered: "",
@@ -423,13 +427,20 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
 /// opens none: `here` is false. An address not allowed opens none either: `here` false, `page_error` says why.
 /// `media_ask`, where given, delegates site camera/microphone permission requests (`getUserMedia`) to the app instead
 /// of denying them immediately (fail-closed: without `media_ask`, hosts deny every media capture request without
-/// showing a system prompt). Its arguments are `(ask, url, main_frame, kinds)`: a positive request id `ask` answered
-/// via `NativeView::media_answer(ask, grant)`, the requesting `http:` / `https:` URL or origin (`browser_url_allowed`,
-/// checked again here), whether the request came from the main frame (`true`/`false` on Apple `WKFrameInfo.isMainFrame`;
-/// fail-closed `false` on Windows WebView2, Linux WebKitGTK, and Android WebView where the host API does not report
-/// frame level), and the requested capture kinds (`["audio"]`, `["video"]`, or `["audio", "video"]`). Pending requests
-/// are automatically denied if the view closes before `media_answer` is called.
-pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, media_ask? : (Int, String, Bool, Array[String]) -> Unit, background? : Int64) -> NativeView {
+/// showing a system prompt). Its arguments are `(ask, origin, main_frame, kinds)`: a positive request id `ask` answered
+/// via `NativeView::media_answer(ask, grant)`, the requesting frame's normalized `http:` / `https:` origin
+/// (`scheme://host[:port]` with default ports 80/443 omitted, checked again via `browser_url_allowed`), whether the
+/// request came from the main frame (`true`/`false` on Apple `WKFrameInfo.isMainFrame`; fail-closed `false` on Windows
+/// WebView2 and Android WebView where the host API does not report frame level), and the requested capture kinds
+/// (`["audio"]`, `["video"]`, or `["audio", "video"]`; note that Windows WebView2 emits microphone and camera as two
+/// separate asks rather than one combined `["audio", "video"]` ask). Linux (WebKitGTK 6.0) always fails closed because
+/// `WebKitUserMediaPermissionRequest` discards the requesting frame's security origin. Hosts cap concurrent pending
+/// requests at 64, but pages can re-request after an answer; apps should throttle prompts or require user interaction
+/// before showing a modal dialog.
+/// `media_gone`, where given, is called with each pending `ask` id withdrawn by the host (main-frame navigation commit,
+/// render-process termination, or Android `onPermissionRequestCanceled`) so the app can dismiss stale prompts; pending
+/// requests are also denied automatically when the view closes.
+pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, media_ask? : (Int, String, Bool, Array[String]) -> Unit, media_gone? : (Int) -> Unit, background? : Int64) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let leave_gesture = match leave_gesture { Some(v) => v, None => fn(_, _) { } }
   let partition = match partition { Some(v) => v, None => "" }
@@ -448,7 +459,7 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
     leave_gesture(u, gesture)
   }
   let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), download: download is Some(_), media_ask: media_ask is Some(_), background: background }
-  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, refused=refused, path=url, open_tab=open_tab, hover=hover_url, download=download, media_ask=media_ask, background=background)
+  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, refused=refused, path=url, open_tab=open_tab, hover=hover_url, download=download, media_ask=media_ask, media_gone=media_gone, background=background)
   for z in leave_zones {
     v.zones.push(z)
   }
@@ -957,6 +968,59 @@ fn browser_authority_ok(url : String, from : Int, to : Int) -> Bool {
     }
   }
   true
+}
+
+///|
+/// Canonical origin (`scheme://host[:port]`, lowercased scheme & host, default ports 80/443 omitted, path/query/
+/// fragment dropped) for a validated `http:` / `https:` URL (`browser_url_allowed`); `""` if invalid.
+fn browser_media_origin(url : String) -> String {
+  if !browser_url_allowed(url) {
+    return ""
+  }
+  let lower = utf16::to_lower(url)
+  let (scheme, from) = if lower.starts_with("https://") { ("https", 8) } else if lower.starts_with("http://") { ("http", 7) } else { return "" }
+  let n = utf16::len(lower)
+  let mut to = n
+  for i in from..<n {
+    let c = utf16::code_unit_at(lower, i).to_int()
+    if to == n && (c == 0x2F || c == 0x3F || c == 0x23) {
+      to = i
+    }
+  }
+  let mut host_end = to
+  if utf16::code_unit_at(lower, from).to_int() == 0x5B {
+    for i in (from + 1)..<to {
+      if host_end == to && utf16::code_unit_at(lower, i).to_int() == 0x5D {
+        host_end = i + 1
+      }
+    }
+  } else {
+    for i in from..<to {
+      if host_end == to && utf16::code_unit_at(lower, i).to_int() == 0x3A {
+        host_end = i
+      }
+    }
+  }
+  let host = utf16::substr(lower, start=from, end=host_end)
+  if host == "" {
+    return ""
+  }
+  if host_end < to {
+    let port_s = utf16::substr(lower, start=host_end + 1, end=to)
+    if port_s == "" {
+      return scheme + "://" + host
+    }
+    match digits(port_s) {
+      Some(p) if p > 0 && p <= 65535 => {
+        if (scheme == "http" && p == 80) || (scheme == "https" && p == 443) {
+          return scheme + "://" + host
+        }
+        return scheme + "://" + host + ":\{p}"
+      }
+      _ => return ""
+    }
+  }
+  scheme + "://" + host
 }
 
 ///|
@@ -2169,11 +2233,16 @@ fn NativeView::take_site(self : NativeView) -> Unit {
         }
         continue
       }
-      // (a site media capture permission request: validated again here; unknown kinds, disallowed URLs, or missing
-      // handler immediately send a fail-closed deny so the host never leaks a pending deferral/callback)
+      // (a site media capture permission request: validated again here; strict positive integer ask id, normalized
+      // origin, and audio/video kinds alone; unknown kinds, disallowed URLs, or missing handler immediately send a
+      // fail-closed deny so the host never leaks a pending deferral/callback)
       .Object(m) if v.kind == 5 && m.contains("media_ask") => {
-        let ask = num("media_ask")
+        let ask = match m.get("media_ask") {
+          Option::Some(.Number(n, _)) if n.floor() == n && n >= 1.0 && n <= 2147483647.0 => n.to_int()
+          _ => 0
+        }
         let u = str("url")
+        let origin = browser_media_origin(u)
         let main_frame = m.get("main_frame") is Option::Some(.True)
         let mut has_audio = false
         let mut has_video = false
@@ -2200,16 +2269,47 @@ fn NativeView::take_site(self : NativeView) -> Unit {
         if ask > 0 && v.media_asks.contains(ask) {
           // (duplicate ask id from host: ignore without clobbering the active pending prompt)
           ()
-        } else if ask > 0 && !bad_kind && kinds.length() > 0 && browser_url_allowed(u) {
+        } else if ask > 0 && !bad_kind && kinds.length() > 0 && origin != "" {
           match v.media_ask {
             Some(f) => {
               v.media_asks.set(ask, true)
-              f(ask, u, main_frame, kinds)
+              f(ask, origin, main_frame, kinds)
             }
             Option::None => if !v.closed { h_view_tell(v.id, 10, "\{ask}:0") }
           }
         } else if ask > 0 && !v.closed {
           h_view_tell(v.id, 10, "\{ask}:0")
+        }
+        continue
+      }
+      // (a pending media permission request withdrawn by the host: `media_gone: ask` for one request, or `media_gone: 0`
+      // for bulk cancellation on navigation commit / render-process termination)
+      .Object(m) if v.kind == 5 && m.contains("media_gone") => {
+        match m.get("media_gone") {
+          Option::Some(.Number(n, _)) if n.floor() == n && n >= 0.0 && n <= 2147483647.0 => {
+            let ask = n.to_int()
+            if ask == 0 {
+              let gone = v.media_asks.keys()
+              v.media_asks.clear()
+              match v.media_gone {
+                Some(f) => {
+                  for id in gone {
+                    if !v.closed {
+                      f(id)
+                    }
+                  }
+                }
+                Option::None => ()
+              }
+            } else if v.media_asks.contains(ask) {
+              v.media_asks.remove(ask)
+              match v.media_gone {
+                Some(f) => if !v.closed { f(ask) }
+                Option::None => ()
+              }
+            }
+          }
+          _ => ()
         }
         continue
       }
