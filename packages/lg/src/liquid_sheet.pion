@@ -357,7 +357,7 @@ pub fn liquid_sheet_node(
             card
             .radius(view::Live::By(fn() {
               if is_compact() {
-                ovl_sheet_compact_radius
+                ovl_sheet_compact_r()
               } else {
                 lerp(ovl_sheet_radius, ovl_sheet_expanded_top_radius, dock_t(card))
               }
@@ -365,8 +365,8 @@ pub fn liquid_sheet_node(
             .corners(view::Live::By(fn() {
               let dt = dock_t(card)
               if is_compact() {
-                let top_r = ovl_sheet_compact_radius
-                let bot_r = lerp(ovl_sheet_compact_radius, 0.0, dt)
+                let top_r = ovl_sheet_compact_r()
+                let bot_r = lerp(ovl_sheet_compact_r(), 0.0, dt)
                 Some((top_r, top_r, bot_r, bot_r))
               } else {
                 let top_r = lerp(ovl_sheet_radius, ovl_sheet_expanded_top_radius, dt)
@@ -530,7 +530,7 @@ pub fn liquid_sheet_node(
               .padding(view::Live::Is((ovl_sheet_pad, 0.0, ovl_sheet_pad, ovl_sheet_pad)))
               .margin(view::Live::Is((0.0, 4.0, 0.0, 0.0)))
               // (the resting corner the body sits in: a compact island's, else a regular sheet's)
-              lend_enclosed(b, fn() { if is_compact() { ovl_sheet_compact_radius } else { ovl_sheet_radius } }, ovl_sheet_pad)
+              lend_enclosed(b, fn() { if is_compact() { ovl_sheet_compact_r() } else { ovl_sheet_radius } }, ovl_sheet_pad)
               body(b)
             })
             match footer {
@@ -722,7 +722,7 @@ pub fn liquid_action_sheet_node(
                       .lies_along(view::Live::Is(view::Lies::Middle))
                       .min_height(view::Live::Is(Some(ovl_action_item_h)))
                       .padding(view::Live::Is((ovl_action_hdr_px, 0.0, ovl_action_hdr_px, 0.0)))
-                      .radius(view::Live::Is(ovl_action_item_radius))
+                      .radius(view::Live::Is(ovl_action_item_h / 2.0))
                       .alpha(view::Live::By(fn() { if btn.disabled() { ovl_disabled_alpha } else { 1.0 } }))
                       ovl_attach_row_ground(
                         b,

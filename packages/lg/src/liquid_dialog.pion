@@ -69,7 +69,7 @@ pub fn liquid_dialog_surface_decorate(
 pub fn liquid_dialog_shell_node(
   parent : view::View,
   body : (view::View) -> Unit,
-  radius~ : Double = 24.0,
+  radius~ : Double = dialog_radius,
   solid? : () -> Int64,
   tint_light? : Int64,
   shadow? : () -> (Double, Double, Int64),
@@ -95,7 +95,7 @@ pub fn liquid_dialog_shell_node(
 }
 
 /// Alert geometry: 24pt card radius, 30pt capsule buttons (r=15pt) inside 9pt padding -> 9 + 15 = 24pt exact concentric.
-let dialog_card_radius : Double = 24.0
+let dialog_card_radius : Double = dialog_radius
 let dialog_button_h : Double = 30.0
 /// 36pt hit target: the button reaches 3pt past the capsule above and below (zero visual shift).
 let dialog_button_hit_h : Double = 36.0
@@ -219,7 +219,7 @@ pub fn liquid_dialog_node(
             .row(view::Live::Is(true))
             .gap(view::Live::Is(10.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
-            .padding(view::Live::Is((9.0, 0.0, 9.0, 9.0)))
+            .padding(view::Live::Is((dialog_btn_inset, 0.0, dialog_btn_inset, dialog_btn_inset)))
             dialog_button(r, cancel, on_close, fn() { cancel_ground(is_dark_in(r)) }, fn() { colors_in(r).content })
             let _ = dialog_button(r, action, on_action, fn() { dialog_action_ground(is_dark_in(r)) }, fn() { white })
           })

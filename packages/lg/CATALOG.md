@@ -62,10 +62,10 @@ pub fn build_page(root : view::View, field : ui::Field, on_send : () -> Unit) ->
 
 所有页面正文、卡片、分组设置、代码块与背景底面均从这里选用（自动跟随所在子树 `<lg::Theme>` / `lg::provide_dark` 或全局 `lg::is_dark()` 切换浅/深苹果色板，**零 `Glass::liquid`**）：
 
-### 0a. `lg::surface_in(v)` / `lg::surface()` & `lg::SurfacePalette` & 同心圆角阶梯
+### 0a. `lg::surface_in(v)` / `lg::surface()` & `lg::SurfacePalette` & 圆角语法
 - **适用场景**：页面底色与内容层语义配色唯一权威来源（`canvas` / `grouped_bg` / `sidebar` / `card` / `card_secondary` / `ink` / `ink_secondary` / `ink_tertiary` / `separator` / `separator_strong` / `row_hover` / `row_selected` / `accent` / `accent_tint` / `positive` / `warning` / `danger` / `code_bg` / `code_header`）。
 - **子树主题优先**：自定义业务节点优先调用 `lg::surface_in(v)` / `lg::colors_in(v)` / `lg::is_dark_in(v)`，使节点自动跟随最近的 `<lg::Theme>` / `provide_dark(_by)`（且跨 `View::show_scoped` Portal 继承）；仅在无 `View` 上下文时使用全局 `lg::surface()` / `lg::colors()` / `lg::is_dark()` 或显式 `lg::surface_for(dark)` / `lg::colors_for(dark)`。
-- **圆角与分割线常量**：`r_sheet = 34.0`、`r_panel = 26.0`、`r_card = 20.0`、`r_row = 12.0`、`r_chip = 8.0`、`hairline_w = 0.5`、`lg::concentric(outer, inset)`。
+- **圆角与分割线常量**（R1–R5，见 DESIGN.md Law 3）：容器三档 `r_overlay = 26.0`（浮层）、`r_card = 20.0`（卡片）、`r_block = 12.0`（内容块）；控件与行高亮一律胶囊（`h / 2`，行 `row_radius = 20.0`）；嵌套块 `max(R − pad, 12)`；`hairline_w = 0.5`、`lg::concentric(outer, inset)`；`r_sheet` / `r_panel` / `r_row` / `r_chip` 为兼容别名（26 / 26 / 20 / 15，deprecated）。
 ```pion
 root.ground(fn() { lg::surface_in(root).canvas }) // 闭包经 `into` 成为响应式 Live，换主题自动重取
 let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
@@ -174,17 +174,17 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 - **签名**：`pub fn liquid_card_node(parent : view::View, w : Double, h : Double, label : () -> String, content~ : (view::View) -> Unit = fn(_v) { () }, radius~ : Double = tile_size / 2.0, angle~ : Double = 45.0, floating~ : Bool = false, press? : () -> Unit, light? : InteractiveHighlight, loc~ : String = "") -> view::View`
 
 ### 12. `lg::liquid_list_node` & `lg::LiquidListRow`
-- **适用场景**：设置页与分组列表容器。页面画布上默认 `glass=false` 为干净实色苹果分组卡片（同心圆角 `r=18, pad=6 -> row r=12`，默认带行间分割线）；在 Drawer / Sheet / Dialog / Popover / Panel / SurfaceCard / Disclosure 内省略 `flat` 即自动无外框（不画 ground/edge，杜绝卡片套卡片），行圆角取 `min(12, 容器内侧同心圆角)`（Drawer 内 `min(12, 27 - 12) = 12`），默认无分割线、行距 2pt，header 与行文字左对齐；显式 `flat=false` 时卡片圆角夹紧到容器内侧圆角、行圆角随之同心。仅悬浮弹层独立列表显式传 `glass=true`。
+- **适用场景**：设置页与分组列表容器。页面画布上是卡片（`r_card = 20`，`pad = 0`）：行贴边铺满，首行带卡片上两角、末行带下两角、中间行直角，单行分组（如 Sign Out）自然成为 40pt 胶囊；分隔线从文字起点缩进到卡片右边缘。在 Drawer / Sheet / Dialog / Popover / Panel / SurfaceCard / Disclosure 内省略 `flat` 即无外框（杜绝卡片套卡片），行高亮一律胶囊 `row_radius = 20`（多行也是 20），默认无分割线、行距 2pt；显式 `flat=false` 时卡片取 `max(R − pad, 12)` 同心块。仅悬浮弹层独立列表显式传 `glass=true`。
 - **行对齐**：行最小高 40pt，`py = (40 - 19.6) / 2 = 10.2`，单行严格上下居中；`Along::Start` 让折行标题与 `subtitle` 多行行的 icon / value / chevron 对齐首行（icon `0.8`、chevron `2.8`、value 按 `ui::line_baseline` 落在标题基线上）。
 - **签名**：`pub fn liquid_list_node(parent : view::View, rows : () -> Array[LiquidListRow], header~ : () -> String = fn() { "" }, footer~ : () -> String = fn() { "" }, dividers? : Bool, flat? : Bool, glass~ : Bool = false, radius? : Double, loc~ : String = "") -> view::View`；JSX：`<lg::List rows={...} header="..." flat? dividers? radius? />`
 
 ### 13. `lg::liquid_disclosure_node` / `<lg::Disclosure>`
-- **适用场景**：可展开/收起折叠面板（默认 `glass=false` 为干净实色苹果卡片，同心圆角 `r=22 -> header r=16`；悬浮弹层内显式传 `glass=true`）。
+- **适用场景**：可展开/收起折叠面板（默认 `glass=false` 为干净实色苹果卡片，`r=20, pad=4`，header 为胶囊 `h / 2`；悬浮弹层内显式传 `glass=true`）。
 - **签名**：`pub fn liquid_disclosure_node(parent : view::View, title : () -> String, open : () -> Bool, on_toggle : (Bool) -> Unit, content : (view::View) -> Unit, subtitle~ : () -> String = fn() { "" }, disabled~ : () -> Bool = fn() { false }, glass~ : Bool = false, loc~ : String = "") -> view::View`
 
 ### 14–16. 悬浮弹层与模态容器（单层液态玻璃）
 - `lg::liquid_popover_node`、`lg::liquid_popover_button_node`、`lg::liquid_tooltip_node`
-- `lg::liquid_dialog_node` / `<lg::Dialog>`（70% 对称密度，`r=24, inset=9 -> 30pt 按钮 r=15`）
+- `lg::liquid_dialog_node` / `<lg::Dialog>`（70% 对称密度，`r=26, inset=12 -> 30pt 胶囊按钮 r=15`）
 - `lg::liquid_sheet_node` / `<lg::Sheet>`（80%→86% 双档 detent 响应）与 `lg::liquid_action_sheet_node`
 - `lg::liquid_drawer_node` / `<lg::Drawer>`（80% 浮岛侧栏抽屉，`DrawerSide::Leading | Trailing`）
 
@@ -193,7 +193,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 ## 四、菜单、选择、表单与反馈（Menus, Controls, Inputs & Feedback）
 
 - **菜单与选择**：`liquid_menu_node`、`liquid_menu_button_node`、`liquid_menu_panel_node`、`liquid_select_node`、`liquid_segmented_node` / `<lg::Segmented>`、`liquid_swatch_grid_node`、`liquid_color_picker_node`
-- **表单与控件**：`liquid_text_field_node` / `<lg::TextField>`（`flat=true` 默认 `10pt` 圆角矩形贴合抽屉/表单，悬浮玻璃态保持 `16pt` 全胶囊；`radius?` 可覆盖；行盒固定 `13.5 × 1.4`，各宿主一致垂直居中）、`liquid_search_bar_node` / `<lg::SearchBar>`、`liquid_toggle_node` / `<lg::Toggle>`、`liquid_slider_node` / `<lg::Slider>`、`liquid_checkbox_node` / `<lg::Checkbox>`、`liquid_radio_group_node`、`liquid_stepper_node` / `<lg::Stepper>`、`liquid_chip_node` / `<lg::Chip>`
+- **表单与控件**：`liquid_text_field_node` / `<lg::TextField>`（`flat=true` 与悬浮玻璃态一律 `16pt` 全胶囊（R1），与 Button / SearchBar / Segmented 一致；`radius?` 可覆盖；行盒固定 `13.5 × 1.4`，各宿主一致垂直居中）、`liquid_search_bar_node` / `<lg::SearchBar>`、`liquid_toggle_node` / `<lg::Toggle>`、`liquid_slider_node` / `<lg::Slider>`、`liquid_checkbox_node` / `<lg::Checkbox>`、`liquid_radio_group_node`、`liquid_stepper_node` / `<lg::Stepper>`、`liquid_chip_node` / `<lg::Chip>`
 - **反馈**：`liquid_toast_node` / `<lg::Toast>`、`liquid_badge_node` / `<lg::Badge>`、`liquid_count_badge_node` / `<lg::CountBadge>`、`liquid_progress_bar_node` / `<lg::ProgressBar>`、`liquid_progress_ring_node` / `<lg::ProgressRing>`
 
 ---

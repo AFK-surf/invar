@@ -129,7 +129,8 @@ pub fn code_field(
         fn(row : view::View, idx : Int) {
           let _ = row
           .height(view::Live::Is(Some(line_h)))
-          .radius(view::Live::Is(4.0))
+          // (a row highlight is a capsule: half its line, at least concentric with any rounded card it stands in)
+          .radius(view::Live::Is(line_h / 2.0))
           .ground(
             view::Live::By(fn() {
               let _ = cf.field.selection()

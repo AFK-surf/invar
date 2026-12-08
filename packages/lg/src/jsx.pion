@@ -185,7 +185,7 @@ pub fn Chip(
 /// 6. Adaptive-height panel (solid Apple content card by default; pass `floating` for glass inspector).
 pub fn Panel(
   parent : view::View,
-  radius~ : Double = ovl_panel_radius,
+  radius? : Double,
   pad~ : Double = ovl_panel_pad,
   gap~ : Double = 0.0,
   floating~ : Bool = false,
@@ -197,7 +197,7 @@ pub fn Panel(
   liquid_panel_node(
     parent,
     children,
-    radius=radius,
+    radius?=radius,
     pad=pad,
     gap=gap,
     floating=floating,
@@ -848,7 +848,7 @@ pub fn Disclosure(
 /// 26. Zero-glass Apple Content Layer card (`surface().card` + `0.5pt` `surface().separator`).
 pub fn SurfaceCard(
   parent : view::View,
-  radius~ : Double = r_card,
+  radius? : Double,
   pad~ : Double = 16.0,
   gap~ : Double = 0.0,
   secondary~ : Bool = false,
@@ -860,7 +860,7 @@ pub fn SurfaceCard(
   surface_card_node(
     parent,
     children,
-    radius=radius,
+    radius?=radius,
     pad=pad,
     gap=gap,
     secondary=secondary,
@@ -876,7 +876,7 @@ pub fn SurfaceSection(
   header_by? : () -> String,
   into footer~ : view::Live[String] = .Is(""),
   footer_by? : () -> String,
-  radius~ : Double = r_card,
+  radius? : Double,
   pad~ : Double = 0.0,
   children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
   loc~ : String = "",
@@ -886,7 +886,7 @@ pub fn SurfaceSection(
     children,
     header=live_getter(header, header_by),
     footer=live_getter(footer, footer_by),
-    radius=radius,
+    radius?=radius,
     pad=pad,
     loc=loc,
   )
@@ -902,7 +902,7 @@ pub fn CodeBlock(
   runs_by? : () -> Array[text::Run],
   on_copy? : () -> Unit,
   max_height? : Double,
-  radius~ : Double = r_row,
+  radius~ : Double = r_block,
   trim_trailing_newline~ : Bool = true,
   tab_size~ : Int = 4,
   loc~ : String = "",

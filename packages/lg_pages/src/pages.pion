@@ -712,8 +712,8 @@ fn optics_inspector(
       .padding(view::Live::Is((13.0, 12.0, 13.0, 13.0)))
       .gap(view::Live::Is(8.0))
       build_header_and_sliders(body, true)
-      // Merged compact bottom row: Grid toggle left, Reset + Publish right, each concentric with the panel's 28
-      // corner: the 30pt buttons 13 in (13 + 15), the 28pt toggle 14 in (centred in the row, 1 further in from the side)
+      // Merged compact bottom row: Grid toggle left, Reset + Publish right, capsules in the panel's 26 corner, each at
+      // least concentric with it (26 - 13 <= 14, 15 <= 26)
       let _ = body.box(fn(foot) {
         let _ = foot
         .row(view::Live::Is(true))
@@ -722,7 +722,7 @@ fn optics_inspector(
         .gap(view::Live::Is(8.0))
         .padding(view::Live::Is((0.0, 2.0, 0.0, 0.0)))
         let _ = foot.box(fn(t_grid) {
-          let _ = t_grid.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).margin(view::Live::Is((1.0, 0.0, 0.0, 0.0)))
+          let _ = t_grid.row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
           let _ = lg::liquid_toggle_node(
             t_grid,
             fn() { grid_on.get() },
@@ -769,7 +769,7 @@ fn optics_inspector(
           let _ = insp.shrink(view::Live::Is(1.0)).min_height(view::Live::Is(Some(0.0))).clips(view::Live::Is(true))
         }
         let _ = insp
-        .radius(view::Live::Is(28.0))
+        .radius(view::Live::Is(lg::r_overlay))
         .shadow(view::Live::Is(lg::shadow_default))
         .shadow_outside(view::Live::Is(true))
         .glass(view::Live::By(fn() { Some(inspector_glass(lg::is_dark_in(insp))) }))
@@ -795,8 +795,8 @@ fn optics_inspector(
     let _ = insp
     .width(view::Live::Is(Some(348.0)))
     .shrink(view::Live::Is(0.0))
-    // (34 round, its 30pt buttons 19 in: concentric, 34 - 19 == 15)
-    .radius(view::Live::Is(34.0))
+    // (an overlay's 26: its 30pt buttons 19 in, capsules rounder than concentric 7, no rounder than 26)
+    .radius(view::Live::Is(lg::r_overlay))
     .padding(view::Live::Is((19.0, 18.0, 19.0, 19.0)))
     .gap(view::Live::Is(9.0))
     .shadow(view::Live::Is(lg::shadow_default))
@@ -1015,7 +1015,7 @@ fn optics_stage(
         .over(view::Live::Is(true))
         .width(view::Live::By(fn() { Some(prism_w()) }))
         .height(view::Live::Is(Some(prism_h)))
-        .radius(view::Live::Is(if stacked { 26.0 } else { 32.0 }))
+        .radius(view::Live::Is(lg::r_overlay))
         .padding(view::Live::Is((pad, pad, pad, pad)))
         .lies_along(view::Live::Is(view::Lies::Between))
         .shadow(view::Live::Is(lg::shadow_default))
@@ -1223,7 +1223,7 @@ fn deck_scene(
             wide,
             wide,
             fn() { "Studio controls" },
-            radius=lg::tile_inner / 2.0 + lg::tile_gap,
+            radius=lg::r_overlay,
             floating=true,
             light?=held_tile(held),
             press=fn() { },
@@ -1394,7 +1394,7 @@ fn deck_scene(
         let _ = right
         .width(view::Live::Is(Some(440.0)))
         .shrink(view::Live::Is(0.0))
-        .radius(view::Live::Is(44.0))
+        .radius(view::Live::Is(lg::r_overlay))
         .padding(view::Live::Is((20.0, 20.0, 20.0, 20.0)))
         .gap(view::Live::Is(14.0))
         inspector_surface(right)
@@ -1427,7 +1427,7 @@ fn deck_scene(
             let _ = b
             .width(view::Live::Is(Some(192.0)))
             .height(view::Live::Is(Some(184.0)))
-            .radius(view::Live::Is(24.0))
+            .radius(view::Live::Is(lg::r_block))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .lies_along(view::Live::Is(view::Lies::Middle))
             .ground(view::Live::By(fn() { lg::lerp_color(0x14151BFFL, 0xF5F3EEFFL, lg::clamp(live_lum.get() / 100.0, 0.0, 1.0)) }))
@@ -1445,7 +1445,7 @@ fn deck_scene(
             let _ = b
             .width(view::Live::Is(Some(192.0)))
             .height(view::Live::Is(Some(184.0)))
-            .radius(view::Live::Is(24.0))
+            .radius(view::Live::Is(lg::r_block))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
             .lies_along(view::Live::Is(view::Lies::Middle))
             .ground(view::Live::Is(0x14151BFFL))
@@ -1475,7 +1475,7 @@ fn loupe_content(parent : view::View, compact : Bool) -> Unit {
         .ink(view::Live::By(fn() { lg::alpha(lg::colors_in(lbl).content, 0.60) }))
       })
       let _ = sec1.box(fn(b) {
-        let _ = b.radius(view::Live::Is(24.0)).clips(view::Live::Is(true))
+        let _ = b.radius(view::Live::Is(lg::r_block)).clips(view::Live::Is(true))
         let _ = b.box(fn(text) {
           let _ = text
           .padding(view::Live::Is(if compact { (16.0, 16.0, 16.0, 16.0) } else { (22.0, 20.0, 22.0, 20.0) }))
@@ -1574,7 +1574,7 @@ fn merge_inspector(
       let _ = insp.width(view::Live::Is(Some(348.0))).shrink(view::Live::Is(0.0))
     }
     let _ = insp
-    .radius(view::Live::Is(if stacked { 40.0 } else { 44.0 }))
+    .radius(view::Live::Is(lg::r_overlay))
     .padding(view::Live::Is(if stacked { (16.0, 16.0, 16.0, 16.0) } else { (20.0, 18.0, 20.0, 20.0) }))
     .gap(view::Live::Is(12.0))
     .shadow(view::Live::Is(lg::shadow_default))
@@ -1746,7 +1746,7 @@ fn merge_inspector(
 fn merge_stage(parent : view::View, merge_ctrl : lg::LiquidMerge, stacked : Bool) -> Unit {
   let _ = parent.box(fn(stage_host) {
     if stacked {
-      let _ = stage_host.height(view::Live::Is(Some(300.0))).clips(view::Live::Is(true)).radius(view::Live::Is(24.0))
+      let _ = stage_host.height(view::Live::Is(Some(300.0))).clips(view::Live::Is(true)).radius(view::Live::Is(lg::r_card))
     } else {
       let _ = stage_host.grow(view::Live::Is(1.0)).fills_across(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::Middle))
     }

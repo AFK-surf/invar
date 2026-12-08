@@ -2231,7 +2231,8 @@ pub fn liquid_tooltip_bubble_node(
       kbd
       .shrink(view::Live::Is(0.0))
       .padding(view::Live::Is((6.0, 2.0, 6.0, 2.0)))
-      .radius(view::Live::Is(ovl_tooltip_radius - ovl_tooltip_py))
+      // (a capsule: half its one-line height)
+      .radius(view::Live::Is((ovl_type_meta * 1.4 + 4.0) / 2.0))
       .ground(view::Live::By(fn() { ovl_close_ground(is_dark_in(kbd)) }))
       let _ = kbd.box(fn(kw : view::View) -> Unit {
         let _ = kw.words(view::Live::By(shortcut), look=words_at(ovl_type_meta, weight=weight_medium)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(kw)) }))

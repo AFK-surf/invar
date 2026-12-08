@@ -25,7 +25,7 @@ test "lg_bottom_tabs_standalone_and_keyboard_focus_passes_apple_ui_light_and_dar
           label="Navigation",
           height=h,
         )
-      }, w=390.0, h=400.0)
+      }, w=390.0, h=400.0, theme=ui_theme)
       let tag = "bottom_tabs_standalone_dark=\{dark}_h=\{h}"
       assert_apple_ui(t, label=tag)
       // Verify keyboard Tab focus ring on edge and middle tabs satisfies concentric corners + focus_visible
@@ -96,7 +96,7 @@ test "lg_page_shell_with_bottom_tabs_390x844_light_and_dark_before_and_after_scr
           )
         },
       )
-    }, w=390.0, h=844.0)
+    }, w=390.0, h=844.0, theme=ui_theme)
     assert_apple_ui(t, label="page_shell_bottom_tabs_rest_dark=\{dark}")
     // Scroll content underneath the floating BottomTabs bar and re-audit
     t.wheel(195.0, 400.0, -240.0)
@@ -154,7 +154,7 @@ test "lg_collapsible_tabs_expanded_and_minimized_passes_apple_ui_light_and_dark"
         fn() { min.set(false) },
         fn() { () },
       )
-    }, w=390.0, h=400.0)
+    }, w=390.0, h=400.0, theme=ui_theme)
     assert_apple_ui(t, label="collapsible_tabs_expanded_dark=\{dark}")
     // Tap switches tab cleanly
     t.tap_by_name("Settings")
@@ -211,7 +211,7 @@ test "lg_overlays_and_navigation_pass_apple_ui" {
         fn() { "This action cannot be undone." },
         on_action=fn() { open_d.set(false) },
       )
-    }, w=420.0, h=500.0)
+    }, w=420.0, h=500.0, theme=ui_theme)
     td.run_shown(400.0)
     assert_apple_ui(td, label="liquid_dialog_dark=\{dark}", allow_large_overlay=true)
     td.dispose()
@@ -231,7 +231,7 @@ test "lg_overlays_and_navigation_pass_apple_ui" {
           })
         },
       )
-    }, w=800.0, h=640.0)
+    }, w=800.0, h=640.0, theme=ui_theme)
     tdr.run_shown(500.0)
     assert_apple_ui(tdr, label="liquid_drawer_dark=\{dark}", allow_large_overlay=true)
     tdr.dispose()
@@ -251,7 +251,7 @@ test "lg_overlays_and_navigation_pass_apple_ui" {
           })
         },
       )
-    }, w=420.0, h=700.0)
+    }, w=420.0, h=700.0, theme=ui_theme)
     tsh.run_shown(500.0)
     assert_apple_ui(tsh, label="liquid_sheet_dark=\{dark}", allow_large_overlay=true)
     tsh.dispose()
@@ -267,7 +267,7 @@ test "lg_overlays_and_navigation_pass_apple_ui" {
         action_label=fn() { "Undo" },
         on_action=fn() { open_t.set(false) },
       )
-    }, w=420.0, h=300.0)
+    }, w=420.0, h=300.0, theme=ui_theme)
     tt.run_shown(400.0)
     assert_apple_ui(tt, label="liquid_toast_dark=\{dark}")
     tt.dispose()
@@ -290,7 +290,7 @@ test "lg_overlays_and_navigation_pass_apple_ui" {
           size=LiquidButtonSize::Small,
         )
       })
-    }, w=420.0, h=300.0)
+    }, w=420.0, h=300.0, theme=ui_theme)
     assert_apple_ui(ttb, label="liquid_toolbar_and_small_icon_dark=\{dark}")
     ttb.dispose()
 
@@ -324,7 +324,7 @@ test "lg_overlays_and_navigation_pass_apple_ui" {
         },
         header=fn() { "Network" },
       )
-    }, w=420.0, h=500.0)
+    }, w=420.0, h=500.0, theme=ui_theme)
     assert_apple_ui(tnav, label="liquid_segmented_disclosure_list_dark=\{dark}")
     tnav.dispose()
   }
@@ -363,7 +363,7 @@ test "lg_bottom_tabs_compact_height_default_face_stays_inside_capsule" {
         height=h,
         faces?=faces,
       )
-    }, w=390.0, h=200.0)
+    }, w=390.0, h=200.0, theme=ui_theme)
     t.run_shown(400.0)
     assert_apple_ui(t, label=tag)
     let tab0 = match t.drawn_by_name(labels[0], role=view::Role::Tab) {
@@ -468,7 +468,7 @@ test "lg_liquid_popover_default_passes_corner_clearance_and_cramped_override_is_
         })
       },
     )
-  }, w=420.0, h=360.0)
+  }, w=420.0, h=360.0, theme=ui_theme)
   t_ok.run_shown(400.0)
   assert_apple_ui(t_ok, label="liquid_popover_default")
   t_ok.dispose()
@@ -514,7 +514,7 @@ test "lg_liquid_popover_default_passes_corner_clearance_and_cramped_override_is_
       radius=24.0,
       pad=6.0,
     )
-  }, w=420.0, h=360.0)
+  }, w=420.0, h=360.0, theme=ui_theme)
   t_bad.run_shown(400.0)
   let faults = t_bad.corner_clearance_faults()
   debug_assert(faults.length() > 0, "cramped liquid_popover_node(radius=24, pad=6) must trigger corner_clearance_faults")

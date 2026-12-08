@@ -7,6 +7,7 @@ import "headless"
 import "motion"
 import "paint"
 import "signals"
+import "ui"
 import "view"
 
 /// Three-anchor iOS 27.0 menu morph optical interpolation (`0x67 -> 0x74 -> 0x80` tint alpha,
@@ -352,9 +353,9 @@ let ovl_hairline_h : Double = 1.0
 let ovl_float_gap : Double = 8.0
 let ovl_float_pad : Double = 8.0
 
-let ovl_menu_radius : Double = 16.0
-let ovl_menu_pad : Double = 6.0
-let ovl_menu_item_radius : Double = 10.0
+/// A menu: a card (20) whose 32pt items are capsules 4 in, concentric with it (20 - 4 == 16 == 32 / 2).
+let ovl_menu_radius : Double = 20.0
+let ovl_menu_pad : Double = 4.0
 let ovl_menu_item_h : Double = 32.0
 let ovl_menu_item_px : Double = 10.0
 let ovl_menu_item_py : Double = 5.0
@@ -371,28 +372,36 @@ let ovl_select_radius : Double = 16.0
 let ovl_select_gap : Double = 7.0
 let ovl_select_chevron : Double = 13.0
 
-let ovl_popover_radius : Double = 16.0
+let ovl_popover_radius : Double = 26.0
 let ovl_popover_pad : Double = 12.0
 
-let ovl_dialog_radius : Double = 24.0
+let ovl_dialog_radius : Double = 26.0
 
+/// A content panel: a card. A floating panel is an overlay, `ovl_panel_floating_radius`.
 let ovl_panel_radius : Double = 20.0
+let ovl_panel_floating_radius : Double = 26.0
 let ovl_panel_pad : Double = 12.0
 
-let ovl_tooltip_radius : Double = 12.0
 let ovl_tooltip_px : Double = 12.0
 let ovl_tooltip_py : Double = 6.0
+/// A tooltip is a control-sized capsule: half its one-line height, kept as it wraps.
+let ovl_tooltip_radius : Double = ovl_tooltip_py + ovl_type_sub * 1.4 / 2.0
 let ovl_tooltip_max_w : Double = 260.0
 
-let ovl_sheet_radius : Double = 27.0
-let ovl_sheet_expanded_top_radius : Double = 24.0
+let ovl_sheet_radius : Double = 26.0
+let ovl_sheet_expanded_top_radius : Double = 26.0
 let ovl_sheet_compact_w : Double = 600.0
-let ovl_sheet_compact_radius : Double = 38.0
 let ovl_sheet_compact_hdr_pad : Double = 16.0
 let ovl_sheet_compact_btn_size : Double = 44.0
 let ovl_sheet_compact_icon_size : Double = 16.0
 let ovl_sheet_compact_grabber_w : Double = 58.0
 let ovl_sheet_inset : Double = 10.0
+
+/// A compact (phone) sheet stands `ovl_sheet_inset` in from the screen's edges: its corner follows the screen's,
+/// concentric with it, at least an overlay's 26.
+fn ovl_sheet_compact_r() -> Double {
+  dmax(ui::window_corner() - ovl_sheet_inset, r_overlay)
+}
 let ovl_sheet_wide_inset : Double = 12.0
 let ovl_sheet_pad : Double = 20.0
 let ovl_sheet_footer_pad : Double = 12.0
@@ -406,7 +415,7 @@ let ovl_sheet_drag_vel : Double = 450.0
 let ovl_sheet_overpull_max : Double = 20.0
 
 let ovl_drawer_inset : Double = 10.0
-let ovl_drawer_radius : Double = 27.0
+let ovl_drawer_radius : Double = 26.0
 let ovl_drawer_pad : Double = 12.0
 let ovl_drawer_hdr_pl : Double = 16.0
 let ovl_drawer_scrim_alpha : Double = 0.18
@@ -418,9 +427,8 @@ let ovl_drawer_leave_ms : Double = 320.0
 let ovl_close_btn_size : Double = 30.0
 let ovl_close_icon_size : Double = 12.0
 
-let ovl_action_radius : Double = 22.0
+let ovl_action_radius : Double = 26.0
 let ovl_action_pad : Double = 6.0
-let ovl_action_item_radius : Double = 16.0
 let ovl_action_item_h : Double = 40.0
 let ovl_action_gap : Double = 8.0
 let ovl_action_hdr_px : Double = 14.0
@@ -444,13 +452,11 @@ let ovl_nav_gap : Double = 12.0
 let ovl_toolbar_px : Double = 3.0
 let ovl_toolbar_gap : Double = 2.0
 
-/// A grouped list card's corner: its rows' `r_row` plus its `ovl_list_pad`, so the two stay concentric
+/// A grouped list card on a page: a card (20) whose rows run edge to edge (pad 0), its first and last rows taking its
+/// corners, a single row a 40pt capsule (as Settings' Sign Out).
 /// (`18 - 6 == 12`) and a one-row card reads as a rounded card, not a pill.
-let ovl_list_radius : Double = 18.0
-let ovl_list_pad : Double = 6.0
-/// The least a grouped card insets its rows, where a surface's inner corner leaves it too square for `ovl_list_pad`.
-let ovl_list_min_pad : Double = 3.0
-let ovl_list_row_radius : Double = 12.0
+let ovl_list_radius : Double = 20.0
+let ovl_list_pad : Double = 0.0
 let ovl_list_row_min_h : Double = 40.0
 let ovl_list_row_px : Double = 12.0
 let ovl_list_row_gap : Double = 10.0
@@ -467,9 +473,8 @@ let ovl_list_meta_px : Double = 14.0
 let ovl_list_meta_py : Double = 6.0
 let ovl_list_chevron : Double = 14.0
 
-let ovl_disc_radius : Double = 22.0
-let ovl_disc_pad : Double = 6.0
-let ovl_disc_hdr_radius : Double = 16.0
+let ovl_disc_radius : Double = 20.0
+let ovl_disc_pad : Double = 4.0
 let ovl_disc_hdr_px : Double = 12.0
 let ovl_disc_hdr_py : Double = 10.0
 let ovl_disc_body_px : Double = 12.0

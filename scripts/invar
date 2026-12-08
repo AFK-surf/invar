@@ -3595,7 +3595,7 @@ pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
     }}
   >
     <ui::Col pad={16.0} gap={12.0}>
-      <lg::SurfaceCard radius={27.0} pad={12.0} gap={10.0} label="Status">
+      <lg::SurfaceCard pad={12.0} gap={10.0} label="Status">
         <ui::Row gap={8.0} align={.Middle}>
           <lg::Icon kind={.Sparkles} size={16.0} color_by=>{ lg::surface().accent } />
           <ui::Text text="Apple Two-Layer Surface" size={15.0} weight={600} color_by=>{ lg::surface().ink } />
@@ -3707,8 +3707,6 @@ pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
         )
       },
       gap=10.0,
-      // 27 round, 12 in: the 30pt button in its corner concentric with it (12 + 15)
-      radius=27.0,
       label=fn() { "Worker" },
     )
   })
@@ -3783,8 +3781,8 @@ pub fn build_web_view(root : view::View) -> Unit {
     <ui::Text text="Invar Web App (WASM)" size={20.0} weight={700} />
     <ui::Scroll>
       <ui::Col pad={4.0} gap={12.0}>
-        <lg::Panel radius={27.0} gap={10.0} label="Counter">
-          <ui::Text text_by=>{ "Clicks: \{clicks.get()}" } size={15.0} weight={600} />
+        <lg::Panel gap={10.0} label="Counter">
+          <lg::Badge label_by=>{ "Clicks: \{clicks.get()}" } tone={.Success} dot />
           <lg::Button label="Increment" flat on_press=>{ clicks.set(clicks.get() + 1) } />
         </lg::Panel>
       </ui::Col>

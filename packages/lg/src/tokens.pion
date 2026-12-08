@@ -230,8 +230,8 @@ pub let tab_held_scale : Double = 1.0
 
 /// DialogContent: 20 round it, its corners 24, footer button inset 9 (24 - 9 = 15 concentric with 30pt buttons).
 pub let dialog_inset : Double = 20.0
-pub let dialog_radius : Double = 24.0
-pub let dialog_btn_inset : Double = 9.0
+pub let dialog_radius : Double = 26.0
+pub let dialog_btn_inset : Double = 12.0
 
 /// ControlCenterContent: a tile 46 across, 10 apart, its corners half of it; what a tile holds 36 across.
 pub let tile_size : Double = 46.0
@@ -249,7 +249,7 @@ pub let magnifier_over : Double = 80.0
 pub let cursor_w : Double = 4.0
 pub let cursor_h : Double = 24.0
 pub let page_pad : Double = 24.0
-pub let page_radius : Double = 32.0
+pub let page_radius : Double = 26.0
 
 /// ProgressiveBlurContent: its band 128 high, blurred 8, the tint over 56% of it.
 pub let blur_band_h : Double = 128.0
@@ -288,12 +288,12 @@ pub let type_tab : Double = 11.0
 /// Compose's medium weight.
 pub let weight_medium : Int = 500
 
-/// The corners `packages/lg` draws, roundest first: each surface's own corner and the concentric inner corners its
-/// padding leaves what it holds (a drawer's 27 less its 12 body pad, 15; a grouped list's 18 less its 6, 12; a sheet's
-/// 27 / 38 less its 20, 7 / 18; a card's 20 less its 16, 4), up to a hero card's 44. The window's tree checks every rounded box that stands in
-/// one of these corners against it (`ui::Tester::corner_faults`): an off-ladder corner, or a nested one that is not
-/// concentric with the corner it lies in, fails the test that draws it.
-pub let corner_ladder : Array[Double] = [44.0, 40.0, 38.0, 34.0, 32.0, 28.0, 27.0, 26.0, 24.0, 22.0, 20.0, 18.0, 16.0, 15.0, 12.0, 10.0, 8.0, 7.0, 6.0, 4.0]
+/// The container corners `packages/lg` draws: an overlay's 26, a card's 20, a block's 12 (`r_overlay`, `r_card`,
+/// `r_block`). The rest follow from them: a control is a capsule (half its one-line height, rounder than the corner
+/// it stands in leaves it is fine, squarer is not), a nested block `max(R - pad, 12)`. The window's tree holds every
+/// frame a `ui::Tester` draws under `ui_theme()` to that (`ui::Tester::corner_faults`): a container off these three,
+/// or anything in a container's corner squarer than concentric, fails the test that draws it.
+pub let corner_ladder : Array[Double] = [26.0, 20.0, 12.0]
 
 /// UI theme in the catalog's look: its words and accent, and `lg`'s corner ladder (`corner_ladder`; capsules and
 /// circles are round by their shape and stand outside it).

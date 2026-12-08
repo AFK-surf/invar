@@ -492,13 +492,18 @@ pub fn liquid_toolbar_divider(
 pub fn liquid_panel_node(
   parent : view::View,
   body : (view::View) -> Unit,
-  radius~ : Double = ovl_panel_radius,
+  radius? : Double,
   pad~ : Double = ovl_panel_pad,
   gap~ : Double = 0.0,
   floating~ : Bool = false,
   label~ : () -> String = fn() { "Panel" },
   loc~ : String = "",
 ) -> view::View {
+  // (a floating panel is an overlay, 26; a content panel a card, 20)
+  let radius = match radius {
+    Some(r) => r
+    None => if floating { ovl_panel_floating_radius } else { ovl_panel_radius }
+  }
   parent.box(loc=loc, fn(panel : view::View) -> Unit {
     panel
     .padding(view::Live::Is((pad, pad, pad, pad)))
@@ -591,20 +596,6 @@ fn ovl_list_items(rows : Array[LiquidListRow]) -> Array[LiquidListItem] {
 
 /// Top margin that puts a row's 13pt trailing value on its 14pt title's baseline: the difference of the two line
 /// boxes' baselines as the host sets them (`ui::line_baseline`), else the line-box centring `ovl_first_line_sub_pt`.
-/// The roundest of `corner_ladder`'s corners at most `x` round; None where even its least is rounder.
-fn ovl_ladder_floor(x : Double) -> Option[Double] {
-  let mut best : Option[Double] = None
-  for r in corner_ladder {
-    if r <= x + 0.01 {
-      best = match best {
-        Some(b) => Some(dmax(b, r))
-        None => Some(r)
-      }
-    }
-  }
-  best
-}
-
 fn ovl_value_baseline_pt() -> Double {
   let d = ui::line_baseline(ovl_list_first_line_h, size=ovl_type_body) - ui::line_baseline(ovl_type_sub * 1.4, size=ovl_type_sub)
   if d >= 0.0 && d <= ovl_list_first_line_h - ovl_type_sub * 1.4 { d } else { ovl_first_line_sub_pt }
@@ -678,40 +669,30 @@ pub fn liquid_list_node(
     Some(v) => v
     None => !is_flat
   }
-  // A grouped card in an enclosing surface never gets rounder than the corner that surface leaves it.
+  // A grouped card: a card (20) on a page; nested in a surface, concentric with the corner it leaves it, at least a
+  // block's (`max(R - pad, 12)`, never rounder than a card).
   let card_r = fn() -> Double {
     match enclosed {
-      Some(ir) => dmin(ovl_list_radius, ir())
+      Some(ir) => dmin(ovl_list_radius, dmax(ir(), r_block))
       None => ovl_list_radius
     }
   }
-  // A grouped card's rows and its inset: rows a corner of the ladder, concentric with the card around them
-  // (`card - pad == row`). On a page that is 18 / 6 / 12; in a surface whose inner corner squares the card (a drawer's
-  // 15, a sheet's 7, a panel's 8) the rows take the ladder's step at or under `card - 6` (else `card - 3`) and the
-  // inset follows, never a 9 or a 1 the ladder does not have.
-  let card_row = fn() -> (Double, Double) {
-    let cr = card_r()
-    match ovl_ladder_floor(dmin(ovl_list_row_radius, cr - ovl_list_pad)) {
-      Some(r) => (r, cr - r)
-      None =>
-      match ovl_ladder_floor(cr - ovl_list_min_pad) {
-        Some(r) => (r, cr - r)
-        None => (0.0, dmax(cr, ovl_list_min_pad))
-      }
-    }
-  }
-  // Rows: concentric with the card around them; borderless, no rounder than the enclosing surface's inner corner.
-  let row_r = fn() -> Double {
+  // Rows. Borderless in a surface: the highlight a capsule, half a one-line row (kept as a subtitle grows it). In a
+  // card: edge to edge (pad 0), the first row taking the card's top corners, the last its foot's, those between square,
+  // so a one-row group is a capsule. `radius` overrides both.
+  let row_corners = fn(idx : Int) -> Option[(Double, Double, Double, Double)] {
     match radius {
-      Some(r) => r
+      Some(r) => Some((r, r, r, r))
       None =>
       if bare {
-        match enclosed {
-          Some(ir) => dmin(ovl_list_row_radius, ir())
-          None => ovl_list_row_radius
-        }
+        let r = ovl_list_row_min_h / 2.0
+        Some((r, r, r, r))
       } else {
-        card_row().0
+        let cr = card_r()
+        let n = rows().length()
+        let top = if idx == 0 { cr } else { 0.0 }
+        let foot = if idx == n - 1 { cr } else { 0.0 }
+        Some((top, top, foot, foot))
       }
     }
   }
@@ -728,10 +709,7 @@ pub fn liquid_list_node(
     wrap.box(fn(card : view::View) -> Unit {
       if !bare {
         card
-        .padding(view::Live::By(fn() {
-          let p = card_row().1
-          (p, p, p, p)
-        }))
+        .padding(view::Live::Is((ovl_list_pad, ovl_list_pad, ovl_list_pad, ovl_list_pad)))
         .radius(view::Live::By(card_r))
         |> ignore
       }
@@ -756,7 +734,15 @@ pub fn liquid_list_node(
       card.each(fn() { ovl_list_items(rows()) }, fn(it : LiquidListItem) -> String { it.key }, fn(slot : view::View, item_sig : signals::Signal[LiquidListItem]) -> Unit {
         if show_dividers {
           slot.show(fn() { item_sig.get().idx > 0 }, at_once=true, fn(sep : view::View) -> Unit {
-            sep.padding(view::Live::Is((ovl_list_sep_inset, ovl_list_sep_py, ovl_list_sep_inset, ovl_list_sep_py)))
+            // (from where the row's words start to the card's edge, rows touching either side of it in a card)
+            sep.padding(view::Live::By(fn() {
+              let lead = if item_sig.get().has_icon { ovl_list_row_px + ovl_toast_icon_size + ovl_list_row_gap } else { ovl_list_row_px }
+              if bare {
+                (lead, ovl_list_sep_py, ovl_list_row_px, ovl_list_sep_py)
+              } else {
+                (lead, 0.0, 0.0, 0.0)
+              }
+            }))
             let _ = sep.box(fn(line : view::View) -> Unit {
               let _ = line.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(fn() { ovl_hairline(is_dark_in(line)) }))
             })
@@ -785,7 +771,7 @@ pub fn liquid_list_node(
               .min_height(view::Live::Is(Some(ovl_list_row_min_h)))
               .padding(view::Live::Is((ovl_list_row_px, ovl_list_row_py, ovl_list_row_px, ovl_list_row_py)))
               .gap(view::Live::Is(ovl_list_row_gap))
-              .radius(view::Live::By(row_r))
+              .corners(view::Live::By(fn() { row_corners(item_sig.get().idx) }))
               .alpha(view::Live::By(fn() { if btn.disabled() { ovl_disabled_alpha } else { 1.0 } }))
               ovl_attach_row_ground(
                 r,
@@ -806,7 +792,7 @@ pub fn liquid_list_node(
             .min_height(view::Live::Is(Some(ovl_list_row_min_h)))
             .padding(view::Live::Is((ovl_list_row_px, ovl_list_row_py, ovl_list_row_px, ovl_list_row_py)))
             .gap(view::Live::Is(ovl_list_row_gap))
-            .radius(view::Live::By(row_r))
+            .corners(view::Live::By(fn() { row_corners(item_sig.get().idx) }))
             .ground(view::Live::By(fn() { if item_sig.get().row.active { ovl_row_selected(is_dark_in(r)) } else { clear } }))
             .alpha(view::Live::By(fn() { if item_sig.get().row.disabled { ovl_disabled_alpha } else { 1.0 } }))
             ovl_list_row_inner(r, item_sig)
@@ -866,7 +852,8 @@ pub fn liquid_disclosure_node(
         .lies_along(view::Live::Is(view::Lies::Between))
         .padding(view::Live::Is((ovl_disc_hdr_px, ovl_disc_hdr_py, ovl_disc_hdr_px, ovl_disc_hdr_py)))
         .gap(view::Live::Is(ovl_list_row_gap))
-        .radius(view::Live::Is(ovl_disc_hdr_radius))
+        // (a capsule: half its one-line height, kept as a subtitle grows it)
+        .radius(view::Live::Is((ovl_disc_hdr_py * 2.0 + ovl_list_first_line_h) / 2.0))
         .alpha(view::Live::By(fn() { if d.disabled() { ovl_disabled_alpha } else { 1.0 } }))
         ovl_attach_row_ground(
           hdr,

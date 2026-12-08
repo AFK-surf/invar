@@ -178,12 +178,13 @@ pub fn liquid_color_picker_node(
   label~ : () -> String = fn() { "Color Picker" },
   loc~ : String = "",
 ) -> view::View {
-  // (in a popover, a sheet or a card: the field and the inputs in its corners follow the corner it leaves them)
+  // (the colour field is a block: 12, or in a popover, a sheet or a card concentric with the corner it leaves it, at
+  // least a block's: `max(R - pad, 12)`)
   let enclosed = enclosed_radius_in(parent)
-  let corner = fn(own : Double) -> Double {
+  let corner = fn(_own : Double) -> Double {
     match enclosed {
-      Some(ir) => dmin(own, ir)
-      None => own
+      Some(ir) => dmin(r_card, dmax(ir, r_block))
+      None => r_block
     }
   }
   let init_c = signals::untracked(color)
@@ -608,7 +609,6 @@ pub fn liquid_color_picker_node(
             height_by=fn() { 28.0 },
             label=fn() { "Hex Color" },
             flat=true,
-            radius=corner(8.0),
             show_label=false,
             lead=fn(slot : view::View, _ink : () -> Int64) -> Unit {
               let _ = slot.box(fn(sw : view::View) -> Unit {
@@ -727,7 +727,6 @@ pub fn liquid_color_picker_node(
                 height_by=fn() { 28.0 },
                 label=fn() { "Opacity" },
                 flat=true,
-                radius=corner(8.0),
                 show_label=false,
                 leaves=[ui::key_code_up, ui::key_code_down, ui::key_code_page_up, ui::key_code_page_down, ui::key_code_home, ui::key_code_end],
                 trail=fn(slot : view::View, ink : () -> Int64) -> Unit {

@@ -1075,7 +1075,7 @@ fn lib_navigation_section(
             wide,
             wide,
             fn() { "Library deck" },
-            radius=lg::tile_inner / 2.0 + lg::tile_gap,
+            radius=lg::r_overlay,
             floating=true,
             press=fn() { },
             content=fn(c) {

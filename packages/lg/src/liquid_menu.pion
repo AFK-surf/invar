@@ -202,7 +202,7 @@ pub fn liquid_menu_node(
                     .min_height(view::Live::Is(Some(ovl_menu_item_h)))
                     .padding(view::Live::Is((ovl_menu_item_px, ovl_menu_item_py, ovl_menu_item_px, ovl_menu_item_py)))
                     .gap(view::Live::Is(ovl_menu_item_gap))
-                    .radius(view::Live::Is(ovl_menu_item_radius))
+                    .radius(view::Live::Is(ovl_menu_item_h / 2.0))
                     .alpha(view::Live::By(fn() { if item.disabled() { ovl_disabled_alpha } else { 1.0 } }))
                     ovl_attach_row_ground(
                       r,
@@ -256,7 +256,7 @@ pub fn liquid_menu_node(
                     .min_height(view::Live::Is(Some(ovl_menu_item_h)))
                     .padding(view::Live::Is((ovl_menu_item_px, ovl_menu_item_py, ovl_menu_item_px, ovl_menu_item_py)))
                     .gap(view::Live::Is(ovl_menu_item_gap))
-                    .radius(view::Live::Is(ovl_menu_item_radius))
+                    .radius(view::Live::Is(ovl_menu_item_h / 2.0))
                     .alpha(view::Live::By(fn() { if item.disabled() { ovl_disabled_alpha } else { 1.0 } }))
                     ovl_attach_row_ground(
                       r,
@@ -434,7 +434,7 @@ pub fn liquid_menu_panel_node(
                 .min_height(view::Live::Is(Some(ovl_menu_item_h)))
                 .padding(view::Live::Is((ovl_menu_item_px, ovl_menu_item_py, ovl_menu_item_px, ovl_menu_item_py)))
                 .gap(view::Live::Is(ovl_menu_item_gap))
-                .radius(view::Live::Is(ovl_menu_item_radius))
+                .radius(view::Live::Is(ovl_menu_item_h / 2.0))
                 .alpha(view::Live::By(fn() { if item.disabled() { ovl_disabled_alpha } else { 1.0 } }))
                 ovl_attach_row_ground(
                   r,
@@ -499,7 +499,7 @@ pub fn liquid_menu_panel_node(
                 .min_height(view::Live::Is(Some(ovl_menu_item_h)))
                 .padding(view::Live::Is((ovl_menu_item_px, ovl_menu_item_py, ovl_menu_item_px, ovl_menu_item_py)))
                 .gap(view::Live::Is(ovl_menu_item_gap))
-                .radius(view::Live::Is(ovl_menu_item_radius))
+                .radius(view::Live::Is(ovl_menu_item_h / 2.0))
                 .alpha(view::Live::By(fn() { if item.disabled() { ovl_disabled_alpha } else { 1.0 } }))
                 ovl_attach_row_ground(
                   r,
@@ -953,7 +953,7 @@ pub fn liquid_select_node(
                   .min_height(view::Live::Is(Some(ovl_menu_item_h)))
                   .padding(view::Live::Is((ovl_menu_item_px, ovl_menu_item_py, ovl_menu_item_px, ovl_menu_item_py)))
                   .gap(view::Live::Is(ovl_menu_item_gap))
-                  .radius(view::Live::Is(ovl_menu_item_radius))
+                  .radius(view::Live::Is(ovl_menu_item_h / 2.0))
                   .alpha(view::Live::By(fn() { if item.disabled() { ovl_disabled_alpha } else { 1.0 } }))
                   ovl_attach_row_ground(
                     r,

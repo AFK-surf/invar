@@ -34,8 +34,6 @@ let ctrl_seg_px : Double = 10.0
 
 let ctrl_input_h : Double = 32.0
 let ctrl_input_r : Double = 16.0
-/// A `flat` (recessed, on a solid surface) text field's corner: a rounded rectangle, not a capsule.
-let ctrl_input_flat_r : Double = 10.0
 let ctrl_input_px : Double = 11.0
 let ctrl_input_gap : Double = 7.0
 let ctrl_field_gap : Double = 5.0

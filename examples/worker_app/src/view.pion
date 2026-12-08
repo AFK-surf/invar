@@ -94,5 +94,5 @@ pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
         ghost=true,
       )
     })
-  }, gap=12.0, radius=27.0) // 27 round, 12 in: its 30pt buttons concentric with its corners (12 + 15)
+  }, gap=12.0)
 }

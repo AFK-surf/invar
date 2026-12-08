@@ -548,6 +548,7 @@ fn Ctx::pick_theme(self : Ctx) -> Unit {
   // goes by its own for the rest of the build, its corners and spacing worked out by it in this frame)
   self.corner_ladder = self.theme.corner_ladder
   self.corner_fit = self.theme.corner_fit
+  self.corners_from_tree_theme()
   self.lit_apart = self.theme.lit_apart
   self.lit_reach = self.theme.lit_reach
 }

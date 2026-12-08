@@ -751,13 +751,13 @@ test "lg_audit_glass_negative_detects_nested_glass" {
         .width(view::Live::Is(Some(240.0)))
         .height(view::Live::Is(Some(120.0)))
         .padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
-        .radius(view::Live::Is(24.0))
+        .radius(view::Live::Is(r_overlay))
         .glass(view::Live::By(fn() { Some(lg_panel_glass(is_dark_in(outer))) }))
         let _ = outer.box(fn(inner : view::View) -> Unit {
           let _ = inner
           .width(view::Live::Is(Some(120.0)))
           .height(view::Live::Is(Some(48.0)))
-          .radius(view::Live::Is(8.0))
+          .radius(view::Live::Is(12.0))
           .glass(view::Live::By(fn() { Some(lg_capsule_glass(is_dark_in(inner))) }))
         })
       })
@@ -825,6 +825,11 @@ test "lg_button_neutral_active_no_blue_fill" {
   }
 }
 
+// A capsule `r` round in a corner `big_r` round, `pad` in: concentric at least, no rounder than the corner (R4).
+fn capsule_follows(big_r : Double, pad : Double, r : Double) -> Bool {
+  r >= big_r - pad - 0.01 && r <= big_r + 0.01
+}
+
 test "lg_concentric_corner_ladder_and_sizing_invariants" {
   // Calibrated desktop & mobile sizing invariants
   debug_assert((button_h - 30.0).abs() < 0.01, "button_h must be 30.0")
@@ -845,19 +850,20 @@ test "lg_concentric_corner_ladder_and_sizing_invariants" {
   debug_assert(((36.0 / 2.0 - ovl_toolbar_px) - button_h / 2.0).abs() < 0.01, "Toolbar concentric: 18 - 3 == 15")
   debug_assert(((ctrl_input_r - 7.0) - ctrl_clear_size / 2.0).abs() < 0.01, "TextField clear concentric: 16 - 7 == 9")
   debug_assert(((34.0 / 2.0 - 2.0) - button_h / 2.0).abs() < 0.01, "BarPillGroup concentric: 17 - 2 == 15")
-  debug_assert(((ovl_menu_radius - ovl_menu_pad) - ovl_menu_item_radius).abs() < 0.01, "Menu concentric: 16 - 6 == 10")
-  debug_assert(((ovl_sheet_radius - ovl_sheet_hdr_pr) - ovl_close_btn_size / 2.0).abs() < 0.01, "Sheet close concentric: 27 - 12 == 15")
+  debug_assert(((ovl_menu_radius - ovl_menu_pad) - ovl_menu_item_h / 2.0).abs() < 0.01, "Menu concentric: 20 - 4 == 16 == 32 / 2")
+  debug_assert(capsule_follows(ovl_sheet_radius, ovl_sheet_hdr_pr, ovl_close_btn_size / 2.0), "Sheet close: 26 - 12 <= 15 <= 26")
   debug_assert(
-    ((ovl_sheet_compact_radius - ovl_sheet_compact_hdr_pad) - ovl_sheet_compact_btn_size / 2.0).abs() < 0.01,
-    "Compact sheet iOS 27 concentric: 38 - 16 == 22",
+    capsule_follows(ovl_sheet_compact_r(), ovl_sheet_compact_hdr_pad, ovl_sheet_compact_btn_size / 2.0),
+    "Compact sheet close: R - 16 <= 22 <= R",
   )
-  debug_assert(((ovl_sheet_radius - ovl_sheet_footer_pad) - button_h / 2.0).abs() < 0.01, "Sheet footer button concentric: 27 - 12 == 15")
-  debug_assert(((ovl_drawer_radius - ovl_drawer_pad) - button_h / 2.0).abs() < 0.01, "Drawer button concentric: 27 - 12 == 15")
-  debug_assert(((dialog_radius - dialog_btn_inset) - button_h / 2.0).abs() < 0.01, "Dialog button concentric: 24 - 9 == 15")
-  debug_assert(((ovl_action_radius - ovl_action_pad) - ovl_action_item_radius).abs() < 0.01, "ActionSheet concentric: 22 - 6 == 16")
+  debug_assert(capsule_follows(ovl_sheet_radius, ovl_sheet_footer_pad, button_h / 2.0), "Sheet footer button: 26 - 12 <= 15 <= 26")
+  debug_assert(capsule_follows(ovl_drawer_radius, ovl_drawer_pad, button_h / 2.0), "Drawer button: 26 - 12 <= 15 <= 26")
+  debug_assert(capsule_follows(dialog_radius, dialog_btn_inset, button_h / 2.0), "Dialog button: 26 - 12 <= 15 <= 26")
+  debug_assert(((ovl_action_radius - ovl_action_pad) - ovl_action_item_h / 2.0).abs() < 0.01, "ActionSheet concentric: 26 - 6 == 20 == 40 / 2")
   debug_assert(((ovl_toast_radius - ovl_toast_pr) - ovl_toast_action_h / 2.0).abs() < 0.01, "Toast concentric: 20 - 6 == 14")
-  debug_assert(((ovl_list_radius - ovl_list_pad) - ovl_list_row_radius).abs() < 0.01, "List concentric: 18 - 6 == 12")
-  debug_assert(((ovl_disc_radius - ovl_disc_pad) - ovl_disc_hdr_radius).abs() < 0.01, "Disclosure concentric: 22 - 6 == 16")
+  debug_assert(ovl_list_pad == 0.0 && (ovl_list_radius - ovl_list_row_min_h / 2.0).abs() < 0.01, "List: a card 20, rows edge to edge, a one-row group a 40pt capsule")
+  debug_assert(capsule_follows(ovl_disc_radius, ovl_disc_pad, (ovl_disc_hdr_py * 2.0 + ovl_list_first_line_h) / 2.0), "Disclosure header: 20 - 4 <= 19.8 <= 20")
+  debug_assert(corner_ladder == [r_overlay, r_card, r_block], "the ladder is the three container corners 26 / 20 / 12")
   debug_assert(((ctrl_chip_r - ctrl_chip_pad_rm) - ctrl_chip_rm_size / 2.0).abs() < 0.01, "Chip remove concentric: 13 - 4 == 9")
 }
 

@@ -65,6 +65,14 @@ fn drawer_list_case(flat : Option[Bool]) -> ui::Tester {
   t
 }
 
+// A drawn box's corners each (top left, then round it): its own where it says them, else its radius at each.
+fn corners_of(d : view::Drawn) -> (Double, Double, Double, Double) {
+  match d.corners {
+    Some(c) => c
+    None => (d.radius, d.radius, d.radius, d.radius)
+  }
+}
+
 fn said_all(lines : Array[String]) -> String {
   let mut out = ""
   for l in lines {
@@ -103,12 +111,12 @@ test "lg_list_in_drawer_is_borderless_with_concentric_rows" {
       debug_assert((g.ground & 0xFFL) == 0L, "\{label}: \{name} list draws no ground inside the drawer, got \{g.ground}")
       debug_assert(g.edge.0 == 0.0 || (g.edge.1 & 0xFFL) == 0L, "\{label}: \{name} list draws no edge inside the drawer")
     }
-    // Rows no rounder than the drawer's inner concentric corner (27 - 12 == 15).
-    let inner = concentric(ovl_drawer_radius, ovl_drawer_pad)
+    // Row highlights are capsules, half a one-line row (20), a subtitled row's too: at least the drawer's concentric
+    // 26 - 12 == 14, no rounder than its 26 (R1, R4).
     for name in ["Personal", "Team Space", "Notifications", "Security"] {
-      let r = row_drawn(t, name)
-      debug_assert(r.radius <= inner + 0.01, "\{label}: row '\{name}' corner \{r.radius} must be <= \{inner}")
-      debug_assert((r.radius - dmin(ovl_list_row_radius, inner)).abs() < 0.01, "\{label}: row '\{name}' corner is min(12, 15)")
+      let (a, b, c, d) = corners_of(row_drawn(t, name))
+      debug_assert(a == row_radius && b == row_radius && c == row_radius && d == row_radius, "\{label}: row '\{name}' is a 20 capsule, got \{a} \{b} \{c} \{d}")
+      debug_assert(row_radius >= concentric(ovl_drawer_radius, ovl_drawer_pad) && row_radius <= ovl_drawer_radius, "\{label}: 14 <= 20 <= 26")
     }
     debug_assert(t.corner_faults().length() == 0, "\{label}: corner faults\{said_all(t.corner_faults())}")
     assert_apple_ui(t, label="drawer list \{label}", allow_large_overlay=true)
@@ -177,32 +185,56 @@ test "lg_list_rows_centre_one_line_and_hang_multi_line_from_the_first" {
   t.dispose()
 }
 
-test "lg_page_list_keeps_its_grouped_card_concentric" {
+test "lg_page_list_is_a_card_with_edge_to_edge_rows" {
   let t = lg_case(
     fn(page : view::View) -> Unit {
+      liquid_list_node(
+        page,
+        fn() {
+          [
+            LiquidListRow::new(title="General", chevron=true, on_press=fn() { () }),
+            LiquidListRow::new(title="Privacy", chevron=true, on_press=fn() { () }),
+            LiquidListRow::new(title="About", chevron=true, on_press=fn() { () }),
+          ]
+        },
+        header=fn() { "SETTINGS" },
+      )
+      |> ignore
       liquid_list_node(page, fn() { [LiquidListRow::new(title="Sign Out", on_press=fn() { () }, destructive=true)] }) |> ignore
     },
     w=420.0,
-    h=240.0,
+    h=420.0,
   )
   t.run_shown(springs_out)
-  let g = group_drawn(t, "List")
-  debug_assert((g.radius - ovl_list_radius).abs() < 0.01, "a grouped card on the page is 18pt round, got \{g.radius}")
+  let g = group_drawn(t, "SETTINGS")
+  debug_assert((g.radius - r_card).abs() < 0.01, "a grouped card on the page is a card, 20, got \{g.radius}")
   debug_assert((g.ground & 0xFFL) != 0L, "a grouped card on the page keeps its ground")
-  let r = row_drawn(t, "Sign Out")
-  debug_assert((r.radius - concentric(ovl_list_radius, ovl_list_pad)).abs() < 0.01, "its row is 18 - 6 == 12 round")
+  // rows edge to edge (pad 0): the first takes the card's top corners, the last its foot's, the middle is square
+  let first = row_drawn(t, "General")
+  let mid = row_drawn(t, "Privacy")
+  let last = row_drawn(t, "About")
+  debug_assert((first.x - g.x).abs() < 0.51 && (first.w - g.w).abs() < 0.51, "rows run edge to edge")
+  debug_assert(corners_of(first) == (r_card, r_card, 0.0, 0.0), "first row takes the card's top corners")
+  debug_assert(corners_of(mid) == (0.0, 0.0, 0.0, 0.0), "a middle row is square")
+  debug_assert(corners_of(last) == (0.0, 0.0, r_card, r_card), "last row takes the card's foot corners")
+  // a one-row group is a 40pt capsule, as Settings' Sign Out
+  let so = row_drawn(t, "Sign Out")
+  debug_assert((so.h - ovl_list_row_min_h).abs() < 0.51 && corners_of(so) == (r_card, r_card, r_card, r_card), "Sign Out is a 40pt capsule")
+  debug_assert(t.corner_faults().length() == 0, "page list corner faults\{said_all(t.corner_faults())}")
   assert_apple_ui(t, label="page list")
   t.dispose()
 }
 
-test "lg_text_field_flat_corner_and_line_box" {
+test "lg_text_field_capsule_flat_and_glass_radius_override_and_line_box" {
   set_dark(Some(false))
   let f_flat = ui::Field::new(text="Flat")
   let f_glass = ui::Field::new(text="Glass")
+  let f_square = ui::Field::new(text="Square")
   let t = lg_case(
     fn(page : view::View) -> Unit {
       liquid_text_field_node(page, f_flat, placeholder="Filter", flat=true) |> ignore
       liquid_text_field_node(page, f_glass, placeholder="Search", flat=false) |> ignore
+      liquid_text_field_node(page, f_square, placeholder="Code", flat=true, radius=8.0) |> ignore
     },
     w=420.0,
     h=300.0,
@@ -215,7 +247,10 @@ test "lg_text_field_flat_corner_and_line_box" {
       if d.glass is Some(_) { glass_caps.push(d) } else { flat_caps.push(d) }
     }
   }
-  debug_assert(flat_caps.length() == 1 && (flat_caps[0].radius - ctrl_input_flat_r).abs() < 0.01, "flat=true field is 10pt round")
+  // flat or glass, a field is a capsule as every lg control is; an explicit radius still wins
+  debug_assert(flat_caps.length() == 2, "two flat fields drawn, got \{flat_caps.length()}")
+  debug_assert((flat_caps[0].radius - ctrl_input_r).abs() < 0.01, "flat=true field keeps its 16pt capsule, got \{flat_caps[0].radius}")
+  debug_assert((flat_caps[1].radius - 8.0).abs() < 0.01, "radius=8 overrides the capsule, got \{flat_caps[1].radius}")
   debug_assert(glass_caps.length() == 1 && (glass_caps[0].radius - ctrl_input_r).abs() < 0.01, "flat=false field keeps its 16pt capsule")
   // the field's line box is the one its words are centred by (text_dy = (32 - 13.5 * 1.4) / 2)
   let pairs : Array[(ui::Field, view::Drawn)] = [(f_flat, flat_caps[0]), (f_glass, glass_caps[0])]
@@ -278,15 +313,22 @@ fn corner_gate_case(holder : (Double, Double), outer : Double, pad : Double, inn
 }
 
 test "lg_theme_corner_ladder_gate_is_live" {
-  debug_assert(ui_theme().corner_ladder.length() > 0, "lg::ui_theme() carries a corner ladder")
-  // concentric and on the ladder: a drawer's 27 less its 12 body pad, 15
-  let ok = corner_gate_case((page_radius, 5.0), ovl_drawer_radius, ovl_drawer_pad, concentric(ovl_drawer_radius, ovl_drawer_pad))
-  debug_assert(ok.length() == 0, "27 / 12 / 15 is concentric and on the ladder:\{said_all(ok)}")
-  // a 24pt card stuffed 12pt into a 27pt surface: not concentric
-  let nested = corner_gate_case((page_radius, 5.0), 27.0, 12.0, 24.0)
-  debug_assert(nested.length() > 0, "a 24pt card 12pt inside a 27pt surface must be a corner fault")
-  // concentric all the way down (27 - 4 == 23, 23 - 11 == 12), but 23 is not one of lg's corners
-  let off = corner_gate_case((27.0, 4.0), 23.0, 11.0, 12.0)
+  debug_assert(ui_theme().corner_ladder == [26.0, 20.0, 12.0], "lg::ui_theme() carries the three container corners")
+  // a block nested 12 in an overlay's 26: max(26 - 12, 12) == 14
+  let ok = corner_gate_case((r_overlay, 6.0), r_card, 6.0, r_block + 2.0)
+  debug_assert(ok.length() == 0, "26 / 6 / 20 holding a 14 block 6 in is concentric:\{said_all(ok)}")
+  // a block deep in a corner is a block's 12 at least, not squarer: 20 - 16 == 4 asks 12
+  let floor_ok = corner_gate_case((r_overlay, 6.0), r_card, 16.0, r_block)
+  debug_assert(floor_ok.length() == 0, "a 12 block 16 in a card's 20 is at the block floor:\{said_all(floor_ok)}")
+  // an 18pt block 6pt inside a 20pt card: a box is concentric (14), not rounder: a fault
+  let nested = corner_gate_case((r_overlay, 6.0), r_card, 6.0, 18.0)
+  debug_assert(nested.length() > 0, "an 18pt block 6pt inside a 20pt card must be a corner fault")
+  // squarer than concentric: an 8pt block 6 in a 26 (wants 20)
+  let square = corner_gate_case((r_overlay, 6.0), r_card, 6.0, 8.0)
+  debug_assert(square.length() > 0, "an 8pt block where 14 is asked must be a corner fault")
+  // a 23pt card holding a concentric 12 block (23 - 11), standing in no corner it follows: 23 is not one of lg's
+  // container corners
+  let off = corner_gate_case((r_overlay, 0.0), 23.0, 11.0, 12.0)
   let mut ladder_said = false
   for f in off {
     if f.contains("ladder") {
@@ -301,16 +343,6 @@ fn overlay_case(make : (view::View) -> Unit, w~ : Double = 400.0, h~ : Double = 
   let t = ui::Tester::tree(make, w~, h~, theme=ui_theme, platform=0, dark=false)
   t.run_shown(1500.0)
   t
-}
-
-fn on_ladder_list(r : Double) -> Bool {
-  let mut hit = false
-  for x in corner_ladder {
-    if (x - r).abs() < 0.01 {
-      hit = true
-    }
-  }
-  hit
 }
 
 fn carded_rows(page : view::View) -> Unit {
@@ -328,7 +360,7 @@ fn carded_rows(page : view::View) -> Unit {
   |> ignore
 }
 
-test "lg_list_flat_false_in_drawer_and_sheet_stays_on_the_ladder" {
+test "lg_list_flat_false_in_drawer_and_sheet_is_a_concentric_block" {
   let cases : Array[(String, (view::View) -> Unit)] = [
     (
       "drawer",
@@ -348,69 +380,48 @@ test "lg_list_flat_false_in_drawer_and_sheet_stays_on_the_ladder" {
     let t = overlay_case(make)
     let g = group_drawn(t, "NETWORK")
     debug_assert((g.ground & 0xFFL) != 0L, "\{label}: flat=false keeps its card")
-    for name in ["Wi-Fi", "Bluetooth"] {
-      let r = row_drawn(t, name)
-      debug_assert(on_ladder_list(r.radius), "\{label}: row '\{name}' corner \{r.radius} must be one of the ladder's")
-      debug_assert(
-        ((r.x - g.x) - (g.radius - r.radius)).abs() < 0.51,
-        "\{label}: row '\{name}' concentric with its card: \{r.x - g.x} in, \{g.radius} vs \{r.radius}",
-      )
-    }
-    debug_assert(on_ladder_list(g.radius), "\{label}: card corner \{g.radius} on the ladder")
+    // a nested block: concentric with the surface's corner, at least a block's (R3: max(R - pad, 12))
+    debug_assert(g.radius >= r_block - 0.01 && g.radius <= r_card + 0.01, "\{label}: carded list in a surface is a block, got \{g.radius}")
+    // rows edge to edge, first and last taking the card's corners
+    let first = row_drawn(t, "Wi-Fi")
+    let last = row_drawn(t, "Bluetooth")
+    debug_assert(corners_of(first) == (g.radius, g.radius, 0.0, 0.0), "\{label}: first row takes the card's top corners")
+    debug_assert(corners_of(last) == (0.0, 0.0, g.radius, g.radius), "\{label}: last row takes the card's foot corners")
     debug_assert(t.corner_faults().length() == 0, "\{label}: corner faults\{said_all(t.corner_faults())}")
     t.dispose()
   }
   set_dark(None)
 }
 
-test "lg_flat_text_field_follows_the_surface_inner_corner" {
-  let f_card = ui::Field::new(text="Card")
-  let f_sheet = ui::Field::new(text="Sheet")
-  // a surface card's 20 less its 16: 4
-  let t = lg_case(
-    fn(page : view::View) -> Unit {
-      surface_card_node(
-        page,
-        fn(c : view::View) -> Unit { liquid_text_field_node(c, f_card, placeholder="Name", flat=true) |> ignore },
-        label=fn() { "Form" },
-      )
-      |> ignore
-    },
-    w=420.0,
-    h=240.0,
-  )
-  t.run_shown(springs_out)
+test "lg_capsule_text_field_in_drawer_passes_corner_and_apple_ui_gates" {
+  let f = ui::Field::new(text="Design review")
+  let t = overlay_case(fn(root : view::View) -> Unit {
+    liquid_drawer_node(
+      root,
+      fn() { true },
+      fn() { () },
+      fn() { "Library" },
+      fn(b : view::View) -> Unit {
+        b.gap(view::Live::Is(10.0)) |> ignore
+        carded_rows(b)
+        liquid_text_field_node(b, f, placeholder="Filter or search", flat=true, clearable=true) |> ignore
+      },
+      width=320.0,
+      scrim=false,
+    )
+    |> ignore
+  })
   let mut seen = false
   for d in t.drawn() {
     if (d.h - ctrl_input_h).abs() < 0.01 && d.w > 200.0 && d.glass is None && (d.ground & 0xFFL) != 0L {
       seen = true
-      debug_assert((d.radius - concentric(r_card, 16.0)).abs() < 0.01, "flat field in a card is 4 round, got \{d.radius}")
+      debug_assert((d.radius - ctrl_input_r).abs() < 0.01, "flat field in a drawer is a 16pt capsule, got \{d.radius}")
     }
   }
-  debug_assert(seen, "flat field in the card drawn")
-  debug_assert(t.corner_faults().length() == 0, "card field corner faults\{said_all(t.corner_faults())}")
+  debug_assert(seen, "flat field in the drawer drawn")
+  debug_assert(t.corner_faults().length() == 0, "drawer field corner faults\{said_all(t.corner_faults())}")
+  assert_apple_ui(t, label="drawer capsule field", allow_large_overlay=true)
   t.dispose()
-  // a regular sheet's body (27 less its 20: 7): no rounder than its inner corner
-  let ts = overlay_case(w=900.0, fn(root : view::View) -> Unit {
-    liquid_sheet_node(
-      root,
-      fn() { true },
-      fn() { () },
-      fn() { "Rename" },
-      fn(b : view::View) -> Unit { liquid_text_field_node(b, f_sheet, placeholder="Name", flat=true) |> ignore },
-    )
-    |> ignore
-  })
-  let mut seen_sheet = false
-  for d in ts.drawn() {
-    if (d.h - ctrl_input_h).abs() < 0.01 && d.w > 200.0 && d.glass is None && (d.ground & 0xFFL) != 0L {
-      seen_sheet = true
-      debug_assert(d.radius <= ctrl_input_flat_r + 0.01 && on_ladder_list(d.radius), "flat field in a sheet: \{d.radius}")
-    }
-  }
-  debug_assert(seen_sheet, "flat field in the sheet drawn")
-  debug_assert(ts.corner_faults().length() == 0, "sheet field corner faults\{said_all(ts.corner_faults())}")
-  ts.dispose()
   set_dark(None)
 }
 
