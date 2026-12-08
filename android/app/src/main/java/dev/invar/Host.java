@@ -7,8 +7,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.view.InputDevice;
-import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.view.inputmethod.InputMethodManager;
 
 /**
@@ -62,7 +60,7 @@ public final class Host {
         activeViewGen = next;
         v.viewGen = next;
         view = v;
-        imeSession.onViewSwitched(next, imeSent);
+        imeSession.onViewSwitched(next, imeSent, imeVisible || imeRequest.owed());
         v.toApp(() -> {
             synchronized (appViewGenLock) {
                 if (next < appHandledViewGen) return;
@@ -322,10 +320,13 @@ public final class Host {
                 : upright(a.getResources().getConfiguration()));
     }
 
-    // The soft keyboard asked for and not shown yet (main thread). A show before window focus is let go by the system;
-    // in full screen on API 30+ it also waits for IME insets control (as after boot, before the IME window is made).
-    // In multi-window the system controls the IME insets, so ask the input method directly once the window has focus.
-    private static boolean imeOwed;
+    /**
+     * The soft keyboard asked for and not taken yet (main thread). Asked of the input method itself (showSoftInput), in
+     * every window: WindowInsetsController.show needs the window to control the keyboard's insets, which the system
+     * keeps to itself in a split, floating or vendor's side-by-side window, some of which are not said to be
+     * multi-window, and asks nothing where it takes the keyboard for shown already.
+     */
+    private static final ImeRequest imeRequest = new ImeRequest();
     /** The soft keyboard shown, as the insets last said (MainActivity; read on the app's thread too: MBView.typing). */
     static volatile boolean imeVisible;
     /** The app asked for the keyboard and it has not shown since: a hiding seen meanwhile is the one before the
@@ -335,45 +336,73 @@ public final class Host {
     /** Fingers lifted off the view (MBView, main thread), and as many as setIme had seen. */
     static volatile int lifts;
     private static volatile int liftsSeen;
-    private static boolean imeControllable;
-    private static android.view.View imeWatched;  // the view whose controller tells them (an activity made anew: anew)
 
-    /** The window has the focus or lost it (MainActivity.onWindowFocusChanged): what is owed asked for, and said
-     * ("IME owed: show" asked now, "waiting" on the keyboard's window, "none"; scripts/android-keyboard.sh's word). */
+    /** The window has the focus or lost it (MainActivity.onWindowFocusChanged): the input method started again where it
+     * was lost meanwhile, what is owed asked for, and said ("IME owed: show" asked now, "waiting" on the view being
+     * served, "none"). Posted: the system gives the window's view to the input method only after telling this. */
     static void windowFocused(boolean has) {
         if (!has) return;
-        boolean owed = imeOwed;
-        showOwedIme();
-        log("IME owed: " + (!owed ? "none" : imeOwed ? "waiting" : "show"));
+        main.post(() -> {
+            MBView v = view;
+            if (v == null || !v.hasWindowFocus()) return;
+            InputMethodManager imm = imm(v);
+            if (imm != null && imeSession.needsReconnect(imeConnected(v, imm), false)) startInput(v, imm);
+            boolean owed = imeRequest.owed();
+            showOwedIme();
+            log("IME owed: " + (!owed ? "none" : imeRequest.owed() ? "waiting" : "show"));
+        });
     }
 
+    private static InputMethodManager imm(MBView v) {
+        return (InputMethodManager) v.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+    }
+
+    /** Whether what the input method types reaches the app: the view served, by a connection of its own still live. */
+    private static boolean imeConnected(MBView v, InputMethodManager imm) {
+        // (isActive also has the input method take up the view focused now, where it had not yet)
+        return imm.isActive(v) && imm.isAcceptingText() && v.hasLiveInputConnection();
+    }
+
+    /** The input method started anew on the view, which takes the focus unless another editor (a page's field) has it. */
+    private static void startInput(MBView v, InputMethodManager imm) {
+        android.view.View has = v.getRootView().findFocus();
+        boolean elsewhere = has != null && has != v;
+        if (!ImeRequest.takesFocus(elsewhere, elsewhere && has.onCheckIsTextEditor())) return;
+        if (has != v) v.requestFocus();
+        imm.restartInput(v);
+    }
+
+    private static ImeRequest.Port port(MBView v, InputMethodManager imm) {
+        return new ImeRequest.Port() {
+            @Override public boolean windowFocused() { return v.hasWindowFocus(); }
+            @Override public boolean show() { return imm.showSoftInput(v, 0); }
+        };
+    }
+
+    /** What is owed asked for now, where it can be. */
     private static void showOwedIme() {
-        boolean owed = imeOwed;
-        if (!owed || view == null) return;
-        int api = android.os.Build.VERSION.SDK_INT;
-        boolean multiWindow = activity.isInMultiWindowMode();
-        if (api < 30 || multiWindow) {
-            if (!ImeRequest.showNow(api, view.hasWindowFocus(), multiWindow, imeControllable, owed)) return;
-            imeOwed = false;
-            ((InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE)).showSoftInput(view, 0);
-            return;
-        }
-        WindowInsetsController c = view.getWindowInsetsController();
-        if (c == null) return;
-        if (imeWatched != view) {
-            imeWatched = view;
-            imeControllable = false;
-            c.addOnControllableInsetsChangedListener((ctl, types) -> {
-                imeControllable = (types & WindowInsets.Type.ime()) != 0;
-                boolean wasOwed = imeOwed;
-                showOwedIme();
-                if (wasOwed && !imeOwed) log("IME owed: show");
-            });
-        }
-        // (the controllable types told as they change: none told yet, the listener's first call, at once, says them)
-        if (!ImeRequest.showNow(api, view.hasWindowFocus(), multiWindow, imeControllable, owed)) return;
-        imeOwed = false;
-        c.show(WindowInsets.Type.ime());
+        MBView v = view;
+        if (v == null || !imeRequest.owed()) return;
+        InputMethodManager imm = imm(v);
+        if (imm == null) return;
+        imeRequest.ask(port(v, imm));
+    }
+
+    /** A connection made (MBView.onCreateInputConnection): the view is served from here on, what waited on it asked. */
+    static void inputConnected() {
+        if (!imeRequest.owed()) return;
+        main.post(() -> {
+            boolean owed = imeRequest.owed();
+            showOwedIme();
+            if (owed && !imeRequest.owed()) log("IME owed: show");
+        });
+    }
+
+    /** The input method started on the view, the keyboard wanted first (a tap with it away, a view made anew). */
+    private static void startAndShow(MBView v, InputMethodManager imm) {
+        v.imeMovingStarted();
+        imeAwaited = true;
+        imeRequest.wantAround(() -> startInput(v, imm), port(v, imm));
     }
 
     static void requestFrame() {
@@ -499,7 +528,6 @@ public final class Host {
             MainActivity aAct = activity;
             boolean lifted = lifts != liftsSeen;
             liftsSeen = lifts;
-            boolean multiWindow = aAct != null && aAct.isInMultiWindowMode();
             boolean hasEditorConn = v != null && v.input != null && !v.input.isStale();
             boolean editableDiffers = hasEditorConn && !v.input.matchesAppState(snap.text, snap.selStart, snap.selEnd);
             boolean editableCleared = editableDiffers && snap.text.isEmpty() && !v.input.saidText.isEmpty();
@@ -511,7 +539,7 @@ public final class Host {
             }
             ImeSession.Decision d = imeSession.apply(
                     snap, imeSent, hasEditorConn, editableDiffers, editableCleared,
-                    preserveLocalOnActionChange, lifted, imeVisible, imeOwed, multiWindow
+                    preserveLocalOnActionChange, lifted, imeVisible
             );
             if (d.invalidateConnection && v != null) {
                 v.invalidateInputConnections();
@@ -521,48 +549,36 @@ public final class Host {
                 v.input.acceptAppEdit(snap.text, snap.selStart, snap.selEnd);
             }
             if (v == null || aAct == null) return;
-            InputMethodManager imm = (InputMethodManager)
-                    aAct.getSystemService(Context.INPUT_METHOD_SERVICE);
+            InputMethodManager imm = imm(v);
             if (imm == null) return;
+            boolean tappedAway = ImeRequest.retryOnTap(lifted, imeVisible);
             switch (d.action) {
                 case SHOW_KEYBOARD:
-                    v.requestFocus();
-                    imm.restartInput(v);
                     v.imeMovingStarted();
-                    imeOwed = true;
-                    showOwedIme();
+                    imeRequest.wantAround(() -> {
+                        v.requestFocus();
+                        imm.restartInput(v);
+                    }, port(v, imm));
                     break;
                 case HIDE_KEYBOARD:
-                    imeOwed = false;
+                    imeRequest.drop();
                     if (imeVisible) v.imeMovingStarted();
                     imm.hideSoftInputFromWindow(v.getWindowToken(), 0);
                     break;
                 case RESTART_INPUT:
-                    if (d.retryShowOnTap) {
-                        v.imeMovingStarted();
-                        imeOwed = true;
-                        imeAwaited = true;
-                        showOwedIme();
-                    }
-                    imm.restartInput(v);
+                    // (a view made anew has no focus yet: with none, it is not served and nothing starts)
+                    if (d.retryShowOnTap) startAndShow(v, imm);
+                    else startInput(v, imm);
                     break;
                 case UPDATE_SELECTION:
-                    if (d.retryShowOnTap) {
-                        v.imeMovingStarted();
-                        imeOwed = true;
-                        imeAwaited = true;
-                        showOwedIme();
-                    }
                     if (imeLog()) log("ime: updateSelection " + snap.selStart + "," + snap.selEnd + " (the app's)");
                     imm.updateSelection(v, snap.selStart, snap.selEnd, -1, -1);
+                    if (d.retryShowOnTap) startAndShow(v, imm);
+                    else if (lifted && imeSession.needsReconnect(imeConnected(v, imm), tappedAway)) startInput(v, imm);
                     break;
                 case NONE:
-                    if (d.retryShowOnTap) {
-                        v.imeMovingStarted();
-                        imeOwed = true;
-                        imeAwaited = true;
-                        showOwedIme();
-                    }
+                    if (d.retryShowOnTap) startAndShow(v, imm);
+                    else if (lifted && imeSession.needsReconnect(imeConnected(v, imm), tappedAway)) startInput(v, imm);
                     break;
             }
         });

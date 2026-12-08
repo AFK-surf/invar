@@ -49,6 +49,7 @@ final class ImeSession {
 
     static final class Decision {
         final Action action;
+        /** The keyboard asked for too: a tap with it away, or a view made anew where it was up. */
         final boolean retryShowOnTap;
         final boolean invalidateConnection;
         final boolean syncEditableInPlace;
@@ -79,9 +80,20 @@ final class ImeSession {
     int currentViewGen = 1;
     /** Non-zero while awaiting an app-thread resync snapshot matching this viewGen after switching MBView. */
     int pendingViewSyncGen;
+    /** The keyboard was up, or asked for, as the view before went: asked for again once the new one has the field. */
+    private boolean keyboardWasWanted;
 
     boolean isAwaitingViewSync() {
         return pendingViewSyncGen != 0;
+    }
+
+    /**
+     * Whether the input method must be started on the view again: a field or a key catcher has the focus and the system
+     * talks to no live connection of the view's ({@code connected}), so a keyboard, even one on the screen, types
+     * nowhere; or it was tapped with no keyboard seen, its session perhaps ended on the system's side alone.
+     */
+    boolean needsReconnect(boolean connected, boolean tappedWithKeyboardAway) {
+        return mainActive && pendingViewSyncGen == 0 && (!connected || tappedWithKeyboardAway);
     }
 
     boolean isStaleViewSnapshot(Snapshot snap) {
@@ -119,7 +131,9 @@ final class ImeSession {
         }
     }
 
-    void onViewSwitched(int nextViewGen, int imeSent) {
+    void onViewSwitched(int nextViewGen, int imeSent, boolean keyboardWanted) {
+        // (switched again before the app answered: what the first view had is what is owed still)
+        keyboardWasWanted = (mainActive && keyboardWanted) || (pendingViewSyncGen != 0 && keyboardWasWanted);
         currentViewGen = nextViewGen;
         pendingViewSyncGen = nextViewGen;
         epochSentBase = imeSent;
@@ -127,7 +141,7 @@ final class ImeSession {
 
     Decision apply(Snapshot snap, int imeSent, boolean hasEditorConnection, boolean editableDiffers,
                    boolean editableCleared, boolean preserveLocalOnActionChange, boolean lifted,
-                   boolean imeVisible, boolean imeOwed, boolean multiWindow) {
+                   boolean imeVisible) {
         if (pendingViewSyncGen != 0) {
             if (snap.viewGen != pendingViewSyncGen) {
                 if (snap.active && !snap.catching && snap.session == mainSession) {
@@ -139,6 +153,8 @@ final class ImeSession {
             }
             pendingViewSyncGen = 0;
             epochSentBase = imeSent;
+            boolean showAgain = keyboardWasWanted || lifted;
+            keyboardWasWanted = false;
             boolean wasActive = mainActive;
             if (!snap.active) {
                 mainActive = false;
@@ -177,7 +193,7 @@ final class ImeSession {
             }
             return new Decision(
                     !wasActive ? Action.SHOW_KEYBOARD : Action.RESTART_INPUT,
-                    false,
+                    showAgain,
                     true,
                     false
             );
@@ -211,7 +227,7 @@ final class ImeSession {
         boolean catchingChanged = snap.catching != mainCatching;
         boolean actionChanged = snap.imeAction != mainImeAction;
         boolean secretBoundary = (mainImeAction == 4) != (snap.imeAction == 4);
-        boolean retryShowOnTap = wasActive && ImeRequest.retryOnTap(lifted, imeVisible, imeOwed, multiWindow);
+        boolean retryShowOnTap = wasActive && ImeRequest.retryOnTap(lifted, imeVisible);
 
         if (!wasActive || sessionChanged || catchingChanged || secretBoundary || snap.letGo) {
             mainActive = true;
