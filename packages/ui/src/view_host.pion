@@ -1091,7 +1091,7 @@ fn view_rich(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLo
     runs
   } else {
     match one_line(collections::arr_map(runs, fn(r) { r.text })) {
-      Some(texts) => collections::arr_mapi(runs, fn(k, r) { { let base_1 : text::Run = r; text::Run::{ text: texts[k], weight: base_1.weight, italic: base_1.italic, emph: base_1.emph, code: base_1.code, mono: base_1.mono, serif: base_1.serif, face: base_1.face, scale: base_1.scale, color: base_1.color, bg: base_1.bg, ground: base_1.ground, strike: base_1.strike, underline: base_1.underline, link: base_1.link, drawing: base_1.drawing, tabular: base_1.tabular, diagonal_fractions: base_1.diagonal_fractions } } })
+      Some(texts) => collections::arr_mapi(runs, fn(k, r) { text::Run::{ ..r, text: texts[k] } })
       Option::None => runs
     }
   }

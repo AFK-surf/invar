@@ -845,7 +845,7 @@ pub fn enter_sends_by(max_lines : Int, ime_action : Int) -> Bool {
 /// words does (a key, the input method's text, a paste, an undo), given them, as it is made, outside any build (not
 /// what the app puts in it: Field::set); `on_edit`: what the person's edit of its words or its selection does (the
 /// pointer's too: its caret put, words picked), given the edit (FieldEdit), likewise.
-pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : Array[String], w? : Size, font_size? : Double, min_lines? : Int, max_lines? : Int, plain? : Bool, line? : Double, trim? : Bool, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, secret? : Bool, words? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), field? : Field, files? : Bool, on_submit? : (String) -> Unit, on_change? : (String) -> Unit, on_edit? : (FieldEdit) -> Unit) -> EditorResult {
+pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : Array[String], w? : Size, font_size? : Double, min_lines? : Int, max_lines? : Int, plain? : Bool, line? : Double, trim? : Bool, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, secret? : Bool, words? : Bool, mono? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), field? : Field, files? : Bool, on_submit? : (String) -> Unit, on_change? : (String) -> Unit, on_edit? : (FieldEdit) -> Unit) -> EditorResult {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let shorter = match shorter { Some(v) => v, None => no_words }
   let w = match w { Some(v) => v, None => Size::Fill(1.0) }
@@ -864,6 +864,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
   let paste_limit = paste_limit.unwrap_or(0)
   let secret = secret.unwrap_or(false)
   let words = words.unwrap_or(false)
+  let mono = mono.unwrap_or(false)
   let files = files.unwrap_or(false)
 
   let id = self.id(key)
@@ -931,6 +932,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
   st.ime_action = ime_action
   st.secret = secret
   st.words = words
+  st.mono = mono
   st.look = look
   // (what the look makes of the words worked out again, once, for this build: it may say other colours now)
   st.looked = Option::None
@@ -1241,8 +1243,19 @@ fn FieldLaid::size_set(self : FieldLaid, w : Option[Double], set : Array[WordsSe
 }
 
 ///|
+/// The host face style for this editor's words: `style_mono` when `mono` is set (taking precedence over `words`),
+/// otherwise `faces_style(self.words, 0)`.
+fn EditorState::face_style(self : EditorState) -> Int {
+  if self.mono {
+    hostapi::style_mono
+  } else {
+    faces_style(self.words, 0)
+  }
+}
+
+///|
 /// How wide and tall this field lays out at width `w` right now, with its own `look`, `sets`, secret masking,
-/// composed text, and `words` face style applied (the exact measure `ui::field` lays out by).
+/// composed text, and `mono` / `words` face style applied (the exact measure `ui::field` lays out by).
 pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, line? : Double, min_lines? : Int, max_lines? : Int, trim? : Bool) -> (Double, Double) {
   let st = self.st
   match st.sets_sig {
@@ -1256,7 +1269,7 @@ pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, lin
   st.looked = Option::None
   let shown = if st.secret { st.shown() } else { st.look_shown().0 }
   let set = st.sets_shown()
-  let style = faces_style(st.words, 0)
+  let style = st.face_style()
   FieldLaid::{
     words: shown,
     font_size: laid.font_size,
@@ -1537,13 +1550,14 @@ fn FieldBox::hint_shown(self : FieldBox) -> TextLayout {
 /// How the field placed as `b` lays its placeholder out without soft wrapping: on the line its words are laid out on (line_h, as
 /// the system's size of words makes it), so that it stands where they would, not on the line as it was asked for.
 fn FieldBox::hint_lay(self : FieldBox) -> (String) -> TextLayout {
-  fn(s) { layout_text(s, self.font_size, weight_regular, 1.0e9, false, line=self.line_h, trim=self.trim) }
+  let style = if self.mono { hostapi::style_mono } else { 0 }
+  fn(s) { layout_text(s, self.font_size, weight_regular, 1.0e9, false, line=self.line_h, trim=self.trim, style=style) }
 }
 
 ///|
 /// A field as it is placed, what its words are laid out and drawn by (whatever holds it: an old view's node, Node::
 /// field_box): what it is known by (its editor's, its focus's, its scroll's id), its box (x, y, w, h) and the room round
-/// its words in it, its words' size, weight, line, whether they wrap, `trim`; its placeholder and the shorter ways to
+/// its words in it, its words' size, weight, line, whether they wrap, `trim`, `mono`; its placeholder and the shorter ways to
 /// say it.
 struct FieldBox {
   id : Int
@@ -1560,6 +1574,7 @@ struct FieldBox {
   line_h : Double
   wrap : Bool
   trim : Bool
+  mono : Bool
   hint : String
   shorter : Array[String]
 }
@@ -1567,6 +1582,10 @@ struct FieldBox {
 ///|
 /// Field node `n` as it is placed.
 fn Node::field_box(self : Node) -> FieldBox {
+  let mono = match g().editors.get(self.id) {
+    Some(st) => st.mono
+    Option::None => false
+  }
   FieldBox::{
     id: self.id,
     x: self.x,
@@ -1582,6 +1601,7 @@ fn Node::field_box(self : Node) -> FieldBox {
     line_h: self.line_h,
     wrap: self.wrap,
     trim: self.line_trim,
+    mono: mono,
     hint: self.text,
     shorter: self.shorter,
   }
@@ -2239,6 +2259,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     sel_color: 0L,
     secret: false,
     words: false,
+    mono: false,
     look: Option::None,
     looked: Option::None,
     blink_again: false,

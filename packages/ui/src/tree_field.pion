@@ -28,6 +28,7 @@ struct FieldPaintCache {
   hint : String
   secret : Bool
   words : Bool
+  mono : Bool
   w : Double
   h : Double
   pad_x : Double
@@ -181,7 +182,7 @@ fn view_content_dh(tree : view::Tree, c : view::Content, s : Double) -> Double {
 ///|
 /// A field of words in `parent`, showing and editing `field`: as Ctx::editor's plain one (no frame of its own: what
 /// holds it draws one) set so (`placeholder` and its `shorter` ways, `font_size`, `line`, `max_lines`, `trim`, its
-/// colours, `enter_sends`, `leaves`, `ime_action`, `paste_limit`, `secret`, `words`, `look`: each as Ctx::editor takes
+/// colours, `enter_sends`, `leaves`, `ime_action`, `paste_limit`, `secret`, `words`, `mono`, `look`: each as Ctx::editor takes
 /// it; `files`: what it is told files pasted into it, where it takes them, as Ctx::editor's `files` and
 /// Ctx::field_files), as tall as
 /// its words lay out between `min_lines` (one unless said) and `max_lines` (Field::laid), read out as a field of its words. `submitted`: what
@@ -197,7 +198,7 @@ fn view_content_dh(tree : view::Tree, c : view::Content, s : Double) -> Double {
 /// `paste_limit`: a bound an answer says later, none while what it goes to cannot take one). `placeholder_by`: its placeholder as
 /// it is now, followed (in place of `placeholder`). `label`: what a screen reader calls it (none: its
 /// placeholder). The node made.
-pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, secret? : Bool, words? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, size_by? : () -> Double, line_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String) -> view::View {
+pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, secret? : Bool, words? : Bool, mono? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, size_by? : () -> Double, line_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String) -> view::View {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let font_size = font_size.unwrap_or(15.0)
   let line = line.unwrap_or(0.0)
@@ -214,6 +215,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
   let paste_limit = paste_limit.unwrap_or(0)
   let secret = secret.unwrap_or(false)
   let words = words.unwrap_or(false)
+  let mono = mono.unwrap_or(false)
   let pasted = match pasted { Some(v) => v, None => fn(_) { } }
   let label = match label { Some(v) => v, None => "" }
 
@@ -313,6 +315,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       agent_secret(f)
     }
     st.words = words
+    st.mono = mono
     st.look = look
     st.looked = Option::None
     // (the person's edit of its words told as it is made, EditorState::typed_told: what an old view's editor is told
@@ -401,7 +404,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
           },
           spans,
           st.sets_shown(),
-          faces_style(st.words, 0),
+          st.face_style(),
         )
       }),
       fn(k, w) { k.0.size_set(w, k.2, style=k.3) },
@@ -1677,6 +1680,7 @@ fn Ctx::tree_field_box(self : Ctx, id : view::NodeId, tf : TreeField, x : Double
     line_h: z.line,
     wrap: z.wrap,
     trim: tf.trim,
+    mono: tf.st.mono,
     hint: (tf.hint)(),
     shorter: tf.shorter,
   }
@@ -1805,6 +1809,7 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
         c.text == st.text &&
         c.secret == st.secret &&
         c.words == st.words &&
+        c.mono == st.mono &&
         (!is_empty || (c.hint == (tf.hint)() && c.ph_shown == ph_shown)) &&
         c.w == w &&
         c.h == h &&
@@ -1912,6 +1917,7 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
     line_h: line_h,
     wrap: wrap,
     trim: tf.trim,
+    mono: st.mono,
     hint: (tf.hint)(),
     shorter: tf.shorter,
   }
@@ -1999,6 +2005,7 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
       hint: fb.hint,
       secret: st.secret,
       words: st.words,
+      mono: st.mono,
       w: w,
       h: h,
       pad_x: fb.pad_l,
