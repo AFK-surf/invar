@@ -3,22 +3,37 @@ package dev.invar;
 /**
  * A browser's settings (ui's browser_settings: what a kind 5 view_open's arg holds past its address and a line break),
  * read as the other hosts read them (packages/host/native/browser_settings.h, mini_json.h; pure JDK:
- * android/url/UrlPartsTest.java). Read whole or refused: strict RFC 8259 JSON (no single quotes, comments, keys
- * unquoted, escapes of its own, control characters in a string, nothing after it), one object, `partition` (if there)
- * a string with no control character in it, `leave_zones` (if there) an array of strings, `download` (if there) true
- * or false; anything else refuses the view, never opened with what was not asked (a default partition, no zones).
- * Other fields, any JSON, are let be. (`download` is read only to refuse what the other hosts refuse: Android's
- * WebView, given no DownloadListener, starts no download, so none is ever told to the app here.)
+ * android/url/BrowserSettingsTest.java). Read whole or refused: no control character anywhere in it, raw or as a JSON
+ * string's escape of one (url_parts.h's mb_text_has_control), strict RFC 8259 JSON (no single quotes, comments, keys
+ * unquoted, escapes of its own, nothing after it), one object, `partition` (if there) a string, `leave_zones` (if
+ * there) an array of strings, `persistent`, `open_tab`, `hover`, `download` and `media_ask` (if there) true or false,
+ * `bg` (if there) a whole number from 0 to 0xFFFFFFFF written in digits alone (0xRRGGBBAA); anything else refuses the
+ * view, never opened with what was not asked (a default partition, no zones). Other fields, any JSON, are let be.
+ * `persistent` is a named partition's alone: none for the default (""). (`hover` is read only to refuse what the other hosts refuse: Android's
+ * WebView says no link the pointer is over, so none is ever told to the app here, as on Apple.)
  */
 final class BrowserSettings {
     final String partition;
     final String[] zones;
+    /** Its partition kept on the device (a named one's alone), new windows told to the app, its downloads told. */
+    final boolean persistent, openTab, hover, download;
+    /** Whether a site's camera or microphone requests are asked of the app (`media_ask`) instead of denied. */
     final boolean mediaAsk;
+    /** Whether a background was given, and it (0xRRGGBBAA). */
+    final boolean hasBg;
+    final long bg;
 
-    private BrowserSettings(String partition, String[] zones, boolean mediaAsk) {
+    private BrowserSettings(String partition, String[] zones, boolean persistent, boolean openTab, boolean hover,
+            boolean download, boolean mediaAsk, boolean hasBg, long bg) {
         this.partition = partition;
         this.zones = zones;
+        this.persistent = persistent;
+        this.openTab = openTab;
+        this.hover = hover;
+        this.download = download;
         this.mediaAsk = mediaAsk;
+        this.hasBg = hasBg;
+        this.bg = bg;
     }
 
     /** Parse view_tell 10 ("<ask>:0" or "<ask>:1"): returns {ask, grant(0|1)}, or null if invalid. */
@@ -42,7 +57,7 @@ final class BrowserSettings {
 
     /** `json` read: its settings (empty zones left out), or null where it is refused. */
     static BrowserSettings parse(String json) {
-        if (json == null) return null;
+        if (json == null || hasControl(json)) return null;
         Reader r = new Reader(json);
         Object v;
         try {
@@ -57,9 +72,14 @@ final class BrowserSettings {
         Object p = o.get("partition"), zl = o.get("leave_zones");
         if (o.containsKey("partition") && !(p instanceof String)) return null;
         if (o.containsKey("leave_zones") && !(zl instanceof java.util.List)) return null;
-        if (o.containsKey("download") && !(o.get("download") instanceof Boolean)) return null;
-        if (o.containsKey("media_ask") && !(o.get("media_ask") instanceof Boolean)) return null;
-        boolean mediaAsk = Boolean.TRUE.equals(o.get("media_ask"));
+        for (String f : new String[] {"persistent", "open_tab", "hover", "download", "media_ask"})
+            if (o.containsKey(f) && !(o.get(f) instanceof Boolean)) return null;
+        long bg = 0;
+        boolean hasBg = o.containsKey("bg");
+        if (hasBg) {
+            bg = colour(o.get("bg"));
+            if (bg < 0) return null;
+        }
         String partition = p == null ? "" : (String) p;
         if (!UrlParts.partitionOk(partition)) return null;
         java.util.ArrayList<String> zones = new java.util.ArrayList<>();
@@ -69,7 +89,59 @@ final class BrowserSettings {
                 if (!((String) z).isEmpty()) zones.add((String) z);
             }
         }
-        return new BrowserSettings(partition, zones.toArray(new String[0]), mediaAsk);
+        // (the default partition is never kept on the device)
+        boolean persistent = Boolean.TRUE.equals(o.get("persistent")) && !partition.isEmpty();
+        return new BrowserSettings(partition, zones.toArray(new String[0]), persistent,
+                Boolean.TRUE.equals(o.get("open_tab")), Boolean.TRUE.equals(o.get("hover")),
+                Boolean.TRUE.equals(o.get("download")), Boolean.TRUE.equals(o.get("media_ask")), hasBg, bg);
+    }
+
+    /** `v` a whole number from 0 to 0xFFFFFFFF in digits alone (no sign, point or exponent): it, else -1. */
+    static long colour(Object v) {
+        if (!(v instanceof Num)) return -1;
+        String s = ((Num) v).text;
+        if (s.isEmpty() || s.length() > 10) return -1;
+        long n = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return -1;
+            n = n * 10 + (c - '0');
+        }
+        return n > 0xFFFFFFFFL ? -1 : n;
+    }
+
+    /** 0xRRGGBBAA as Android's colour (0xAARRGGBB). */
+    static int argb(long rgba) {
+        return (int) (((rgba & 0xFF) << 24) | ((rgba >>> 8) & 0xFFFFFF));
+    }
+
+    /**
+     * Whether `s` holds a control character (below U+0020, or U+007F): raw, or as a JSON string's escape of one (a
+     * backslash then b, f, n, r or t, or u then 0000 to 001f or 007f): url_parts.h's mb_text_has_control.
+     */
+    static boolean hasControl(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x20 || c == 0x7f) return true;
+            if (c != '\\' || i + 1 >= s.length()) continue;
+            char e = s.charAt(i + 1);
+            if (e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't') return true;
+            if (e == 'u' && i + 5 < s.length() && s.charAt(i + 2) == '0' && s.charAt(i + 3) == '0') {
+                int hi = Character.digit(s.charAt(i + 4), 16), lo = Character.digit(s.charAt(i + 5), 16);
+                if (hi == 0 || hi == 1 || (hi == 7 && lo == 15)) return true;
+            }
+            i++;
+        }
+        return false;
+    }
+
+    /** A JSON number as written (its digits checked by the reader). */
+    static final class Num {
+        final String text;
+
+        Num(String text) {
+            this.text = text;
+        }
     }
 
     /** A strict RFC 8259 reader: objects (a field's first value kept), arrays, strings, numbers, true, false, null. */
@@ -199,7 +271,7 @@ final class BrowserSettings {
             }
         }
 
-        Double number() {
+        Num number() {
             int from = at;
             if (s.charAt(at) == '-') at++;
             if (at >= s.length()) throw bad();
@@ -215,7 +287,7 @@ final class BrowserSettings {
                 if (at < s.length() && (s.charAt(at) == '+' || s.charAt(at) == '-')) at++;
                 if (digits() == 0) throw bad();
             }
-            return Double.valueOf(s.substring(from, at));
+            return new Num(s.substring(from, at));
         }
 
         int digits() {

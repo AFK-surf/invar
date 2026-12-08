@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify the Android 6th-platform host layer:
-#   1. Compile & run pure-JDK unit tests (FramePacerTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, TextPiecesTest, TextFacesTest, UrlOpenerTest, UrlLaunchQueueTest, UpdatesQueueTest, NoticesQueueTest, ThemePrefsTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
+#   1. Compile & run pure-JDK unit tests (FramePacerTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, TextPiecesTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, UpdatesQueueTest, NoticesQueueTest, ThemePrefsTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
 #   2. Compile android_host.c (+ film_none.c + pion_mb_compat.c + wake_bridge.c) via Android NDK
 #      aarch64-linux-android26-clang (or host clang -fsyntax-only with temp stubs)
 #   3. Verify 100% 1-to-1 bidirectional JNI parity across ALL dev/invar/*.java classes <-> android_host.c
@@ -82,6 +82,8 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/UrlOpener.java \
     android/app/src/main/java/dev/invar/UrlParts.java \
     android/app/src/main/java/dev/invar/BrowserSettings.java \
+    android/app/src/main/java/dev/invar/DownloadNames.java \
+    android/app/src/main/java/dev/invar/BrowserProfiles.java \
     android/app/src/main/java/dev/invar/UrlLaunchQueue.java \
     android/app/src/main/java/dev/invar/UpdatesQueue.java \
     android/app/src/main/java/dev/invar/NoticesQueue.java \
@@ -103,6 +105,9 @@ if [ -n "$JAVAC_BIN" ]; then
     android/text/TextFacesTest.java \
     android/url/UrlOpenerTest.java \
     android/url/UrlPartsTest.java \
+    android/url/BrowserSettingsTest.java \
+    android/url/DownloadNamesTest.java \
+    android/url/BrowserProfilesTest.java \
     android/url/UrlLaunchQueueTest.java \
     android/updates/UpdatesQueueTest.java \
     android/notices/NoticesQueueTest.java \
@@ -123,6 +128,9 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TextFacesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlOpenerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlPartsTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.BrowserSettingsTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.DownloadNamesTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.BrowserProfilesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlLaunchQueueTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UpdatesQueueTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.NoticesQueueTest

@@ -388,9 +388,12 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
 /// of its own named by a hash of the partition (never the partition itself): Apple's `WKWebsiteDataStore` of an
 /// identifier (macOS 14 / iOS 17; older systems keep it for the run alone, as without it), Windows' WebView2 user data
 /// folder `browser-partitions/<sha256>` under the app's local data, Linux's WebKitGTK network session in
-/// `browser-partitions/<sha256>` under the user's data and cache folders; Android and a default partition (`""`)
-/// keep it for the run alone. `browser_drop_partition` deletes it from the device too (at once where no browser of it is
-/// open, else as the last of them closes; its data cleared at once either way); a browser of it opened while it is
+/// `browser-partitions/<sha256>` under the user's data and cache folders, Android's WebView profile
+/// `invar-browser-keep-<sha256>` (where it has profiles, below; the system's WebView writes a new profile down some
+/// seconds after it is made: one made in a run killed before that is not kept, the next run's made anew and empty);
+/// a default partition (`""`) keeps it for the run alone. `browser_drop_partition` deletes it from the device too (at
+/// once where no browser of it is open, else as the last of them closes, on Android by the next run where this one
+/// used it; its data cleared at once either way); a browser of it opened while it is
 /// being deleted (an old one still open, or its deletion not done) has the run's store of it instead, never the old
 /// one, and the next opened once it is deleted keeps a new one on the device. The persistent and the per-run store
 /// of one partition are two stores, neither the other's. A drop clears what is in memory and in the browsers open at
@@ -403,12 +406,13 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
 /// instead; `file:`, `javascript:`, `data:`, `blob:`, `about:` never told), and on Apple a form sent to a new window
 /// (POST) still loaded in this view, its data kept. `hover_url`, where given, is told the link the pointer is over
 /// as the system's web view says it, `""` as it leaves it (Windows' WebView2 status text, Linux's
-/// `mouse-target-changed`; Apple's web view says none in its public API: never told there).
+/// `mouse-target-changed`; Apple's and Android's web views say none in their public API: never told there).
 /// No download its page sets off is ever written anywhere, whatever the app asks: a link with `download`, a response
 /// its web view would not show as a page (a type it cannot show, or one sent as an attachment), a `blob:` or `data:`
 /// one, a redirect to any of them, each cancelled by its host as the system's web view says it begins (Apple's
 /// `shouldPerformDownload` and its responses, Windows' WebView2 `DownloadStarting`, Linux's WebKitGTK
-/// `download-started` and its responses; Android's WebView, given no download listener, starts none). `download`, where
+/// `download-started` and its responses; Android's WebView starts none, its download listener given only where the app
+/// asked, which writes nothing). `download`, where
 /// given, is only told of one, as a wish the app may act on (ask the person, open it in the system's browser): its
 /// address, an `http:` / `https:` one alone (`browser_url_allowed`, checked again here: `blob:`, `data:`, `file:`,
 /// `javascript:` and the rest never told), and the name its server or its address suggests for it, made safe to show
@@ -1123,9 +1127,9 @@ pub fn NativeView::stop_loading(self : NativeView) -> Unit {
 
 ///|
 /// How far a browser's page's load has come (0.0 to 1.0), as its host says it as it changes (Apple's
-/// `estimatedProgress`, Linux's `estimated-load-progress`; Windows' WebView2 says only its steps: 0.15 as it starts,
-/// 0.5 as its content comes, 0.8 as its document is read, 1.0 done); 1.0 where it is not loading, 0.0 where there is
-/// no view. Followed as `page_at` is.
+/// `estimatedProgress`, Linux's `estimated-load-progress`, Android's `onProgressChanged`; Windows' WebView2 says only
+/// its steps: 0.15 as it starts, 0.5 as its content comes, 0.8 as its document is read, 1.0 done); 1.0 where it is not
+/// loading, 0.0 where there is no view. Followed as `page_at` is.
 pub fn NativeView::page_progress(self : NativeView) -> Double {
   self.page_told.get()
   if self.id == 0 {
@@ -1152,8 +1156,8 @@ pub fn NativeView::set_background(self : NativeView, rgba : Int64) -> Unit {
 /// `query` found in a browser's page (case not minded, wrapping around), as the system's web view finds it, its match
 /// shown and selected: the next one (`forward`, the default) or the one before it where `query` is what was looked for
 /// last, else its first (view_tell 9: "f" or "b" then the query). `""` ends it (`clear_find`). Nothing of the app's runs
-/// in the page: Apple's `findString`, Linux's `WebKitFindController`, Windows' `ICoreWebView2Find` (its runtime's, where
-/// it has one).
+/// in the page: Apple's `findString`, Linux's `WebKitFindController`, Android's `findAllAsync` / `findNext`, Windows'
+/// `ICoreWebView2Find` (its runtime's, where it has one).
 pub fn NativeView::find_in_page(self : NativeView, query : String, forward? : Bool) -> Unit {
   let forward = forward.unwrap_or(true)
   if self.kind != 5 || self.id == 0 || self.closed {

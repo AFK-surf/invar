@@ -1,7 +1,7 @@
 // A browser's settings (@hostapi.view_open kind 5: what its `arg` holds past its address and a line break, ui's
 // browser_settings: `partition`, `leave_zones`, `persistent`, `open_tab`, `hover`, `download`, `media_ask`, `bg`),
 // read as Linux's and Windows' hosts read them (C; Apple's host reads them with NSJSONSerialization, Android's with
-// org.json, the same rules). Read whole or refused: one JSON object and nothing after it, `partition` (if there) a
+// BrowserSettings.java, the same rules). Read whole or refused: one JSON object and nothing after it, `partition` (if there) a
 // string with no control character in it, `leave_zones` (if there) an array of strings, `persistent`, `open_tab`,
 // `hover`, `download` and `media_ask` (if there) true or false, `bg` (if there) a whole number from 0 to 0xFFFFFFFF
 // written in digits alone (0xRRGGBBAA); anything else refuses the view, never opened with what was not asked (a
