@@ -147,4 +147,4 @@ base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-
 url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.2", subdir = "packages/url" }
 dmath_pkg = { package = "dmath", git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.0", subdir = "packages/dmath" }
 ordered_collections = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "ordered_collections-v0.1.0", subdir = "packages/ordered_collections" }
-utf16_pkg = { package = "utf16", git = "https://github.com/AFK-surf/pion-packages.git", tag = "utf16-v0.1.0", subdir = "packages/utf16" }
+utf16_pkg = { package = "utf16", git = "https://github.com/AFK-surf/pion-packages.git", tag = "utf16-v0.1.1", subdir = "packages/utf16" }
