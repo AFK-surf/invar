@@ -192,6 +192,8 @@ double mb_app_scale(void) { return 1.0; }
 
 #include "win_reveal.h"
 #include "win_suspend.h"
+static double test_present_time_ms = 0.0;
+#define MB_WIN_TEST_PRESENT_TIME_MS test_present_time_ms
 #include "win_render.cpp"
 #include "frame_late.h"
 
@@ -2794,6 +2796,9 @@ int main(void) {
     CHECK(fabs(win_present_backoff_for_period_ms(10, 6.94, 0) - 27.76) < 0.01);
     cached_refresh_ms = 16.67;
     cached_refresh_at_ms = GetTickCount64();
+    // The early wakes below are inside one refresh beat, even if WARP or CI
+    // suspends the test thread between calls.
+    test_present_time_ms = 10000.0;
     int32_t sd_drops0 = mb_host_frames_dropped();
     sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
     sc_res.persist_count = 20;
@@ -2877,6 +2882,7 @@ int main(void) {
     CHECK(rw->present_drop_streak == 0 && rw->present_pending == 0 && rw->present_backoff_until_ms == 0);
     CHECK(rw->present_busy_in_flight == 0 && rw->swap_needs_full == 0 && canvas_ok == 1);
 
+    test_present_time_ms = 0.0;
     // 23c3. Partial dirty-rect accumulation across gated frames: two consecutive distinct small dirty rects
     //       gated under backoff keep canvas_ok == 1 and recover via partial redraw of ONLY their union
     //       (last_submit_parts == 2, NOT -1 full-window) with byte-exact pixel parity against a full redraw.

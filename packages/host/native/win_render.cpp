@@ -7723,6 +7723,9 @@ static int win_present_busy_still_running(RenderWin *w) {
 }
 
 static double win_now_qpc_ms(void) {
+#ifdef MB_WIN_TEST_PRESENT_TIME_MS
+  if (MB_WIN_TEST_PRESENT_TIME_MS > 0.0) return MB_WIN_TEST_PRESENT_TIME_MS;
+#endif
   static LARGE_INTEGER freq = {};
   if (freq.QuadPart <= 0) QueryPerformanceFrequency(&freq);
   LARGE_INTEGER now = {};
