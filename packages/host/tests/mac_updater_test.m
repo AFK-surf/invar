@@ -143,6 +143,7 @@ void mb_render_set_size(double w, double h, double scale) { (void)w, (void)h, (v
 void mb_render_present(const float *inst, int32_t count, double r, double g, double b) {
   (void)inst, (void)count, (void)r, (void)g, (void)b;
 }
+void mb_render_skip_hidden(void) {}
 void mb_render_trim(void) {}
 int mb_render_gpu_unhealthy(void) { return 0; }
 void mb_render_set_clear(int wid, int on) { (void)wid, (void)on; }

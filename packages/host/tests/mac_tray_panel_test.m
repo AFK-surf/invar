@@ -201,10 +201,20 @@ void mb_render_forget(int wid) {
   (void)wid;
   render_forget_calls++;
 }
-void mb_render_set_size(double w, double h, double scale) { (void)w, (void)h, (void)scale; }
+static int render_present_calls;
+static int render_skip_hidden_calls;
+static int render_set_size_calls;
+static int render_adaptive_step_calls;
+static int render_adaptive_settling_result;
+void mb_render_set_size(double w, double h, double scale) {
+  (void)w, (void)h, (void)scale;
+  render_set_size_calls++;
+}
 void mb_render_present(const float *inst, int32_t count, double r, double g, double b) {
   (void)inst, (void)count, (void)r, (void)g, (void)b;
+  render_present_calls++;
 }
+void mb_render_skip_hidden(void) { render_skip_hidden_calls++; }
 void mb_render_trim(void) {}
 int mb_render_gpu_unhealthy(void) { return 0; }
 void mb_render_set_clear(int wid, int on) {
@@ -215,11 +225,12 @@ void mb_render_set_clear(int wid, int on) {
 void mb_render_set_bands(double top, double bottom, uint32_t ground) { (void)top, (void)bottom, (void)ground; }
 int mb_render_adaptive_settling_of(int wid) {
   (void)wid;
-  return 0;
+  return render_adaptive_settling_result;
 }
 int mb_render_adaptive_step(int wid) {
   (void)wid;
-  return 0;
+  render_adaptive_step_calls++;
+  return render_adaptive_settling_result;
 }
 int mb_render_snapshot(const char *path) {
   (void)path;
@@ -463,6 +474,156 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
   CHECK(m0.mockVisible == YES);
   CHECK(window_hidden == 0);
   CHECK(mb_host_windows(8, 0, NULL) & 1);
+
+  // 8e. Multi-window occlusion/minimization/hidden gating: an occluded/minimized/hidden window in a multi-window run
+  // (even while window_seen == 1 from the other visible window) must skip mb_render_present (calling
+  // mb_render_skip_hidden instead), skip mb_render_set_size & mb_render_adaptive_step, and NEVER fire the >0.25s
+  // wedged-display-link rebind_all_links() watchdog that would tear down the visible window's display link.
+  {
+    int saved_active = win_active;
+    MBWinSlot *s5 = win_slots[@5];
+    MBView *v0 = s0.view;
+    MBView *v5 = s5.view;
+    NSWindow *m0_prev_content_win = m0;
+    (void)m0_prev_content_win;
+    // Attach v0 to m0 and v5 to m5 so v.window reflects mockVisible/mockMini/mockCovered accurately.
+    NSView *saved_v0_super = v0.superview;
+    NSView *saved_v5_super = v5.superview;
+    m0.contentView = [[NSView alloc] initWithFrame:m0.contentLayoutRect];
+    [m0.contentView addSubview:v0];
+    m5.contentView = [[NSView alloc] initWithFrame:m5.contentLayoutRect];
+    [m5.contentView addSubview:v5];
+    s0.revealing = NO;
+    s5.revealing = NO;
+    m0.mockVisible = YES; m0.mockMini = NO; m0.mockCovered = NO;
+    m5.mockVisible = YES; m5.mockMini = NO; m5.mockCovered = NO;
+    tell_state();
+    CHECK(window_seen == 1);
+
+    // Give both views live fallback links so we can verify rebind_all_links() is NOT triggered.
+    v0.link = [[MBFallbackDisplayLink alloc] initWithView:v0 target:v0 selector:@selector(tick:)];
+    v5.link = [[MBFallbackDisplayLink alloc] initWithView:v5 target:v5 selector:@selector(tick:)];
+    id<MBDisplayLink> saved_l0 = v0.link;
+    id<MBDisplayLink> saved_l5 = v5.link;
+
+    // Secondary window m5 occluded while primary m0 visible:
+    m5.mockCovered = YES;
+    tell_state();
+    CHECK(window_seen == 1);
+    float dummy_inst[60] = {0};
+    render_present_calls = 0;
+    render_skip_hidden_calls = 0;
+    render_set_size_calls = 0;
+    render_adaptive_step_calls = 0;
+    render_adaptive_settling_result = 1;
+    frame_calls = 0;
+
+    win_use(5);
+    mb_host_present(dummy_inst, 1, 0.0, 0.0, 0.0);
+    CHECK(render_present_calls == 0);
+    CHECK(render_skip_hidden_calls == 1);
+    win_use(0);
+    mb_host_present(dummy_inst, 1, 0.0, 0.0, 0.0);
+    CHECK(render_present_calls == 1);
+    CHECK(render_skip_hidden_calls == 1);
+
+    v5.linkAskedAt = CACurrentMediaTime() - 0.5;
+    [v5 requestFrame];
+    CHECK(frame_calls == 0);
+    CHECK(v0.link == saved_l0);
+    v5.linkAskedAt = CACurrentMediaTime() - 0.5;
+    wake_view_link(v5);
+    CHECK(frame_calls == 0);
+    CHECK(v0.link == saved_l0);
+
+    win_use(5);
+    [v5 drawFrameHere];
+    CHECK(render_set_size_calls == 0);
+    v5.wantFrame = NO;
+    v5.lastSettleMs = -1.0;
+    v5.link.paused = NO;
+    [v5 tick:v5.link];
+    CHECK(render_adaptive_step_calls == 0);
+    CHECK(v5.link.paused == YES);
+
+    // Held first-frame reveal on an occluded window must still present so held_shown() can run.
+    v5.held = YES;
+    render_present_calls = 0;
+    render_skip_hidden_calls = 0;
+    win_use(5);
+    mb_host_present(dummy_inst, 1, 0.0, 0.0, 0.0);
+    CHECK(render_present_calls == 1);
+    CHECK(render_skip_hidden_calls == 0);
+    v5.held = NO;
+
+    // Minimized and hidden secondary window also skip present & watchdog:
+    m5.mockCovered = NO;
+    m5.mockMini = YES;
+    render_present_calls = 0;
+    render_skip_hidden_calls = 0;
+    frame_calls = 0;
+    win_use(5);
+    mb_host_present(dummy_inst, 1, 0.0, 0.0, 0.0);
+    CHECK(render_present_calls == 0 && render_skip_hidden_calls == 1);
+    v5.linkAskedAt = CACurrentMediaTime() - 0.5;
+    [v5 requestFrame];
+    CHECK(frame_calls == 0 && v0.link == saved_l0);
+    m5.mockMini = NO;
+    m5.mockVisible = NO;
+    render_present_calls = 0;
+    render_skip_hidden_calls = 0;
+    win_use(5);
+    mb_host_present(dummy_inst, 1, 0.0, 0.0, 0.0);
+    CHECK(render_present_calls == 0 && render_skip_hidden_calls == 1);
+
+    // Primary window m0 occluded while secondary m5 visible (window_seen == 1!):
+    m5.mockVisible = YES;
+    m0.mockCovered = YES;
+    tell_state();
+    CHECK(window_seen == 1);
+    render_present_calls = 0;
+    render_skip_hidden_calls = 0;
+    render_set_size_calls = 0;
+    frame_calls = 0;
+    win_use(0);
+    mb_host_present(dummy_inst, 1, 0.0, 0.0, 0.0);
+    CHECK(render_present_calls == 0 && render_skip_hidden_calls == 1);
+    win_use(5);
+    mb_host_present(dummy_inst, 1, 0.0, 0.0, 0.0);
+    CHECK(render_present_calls == 1 && render_skip_hidden_calls == 1);
+    v0.linkAskedAt = CACurrentMediaTime() - 0.5;
+    [v0 requestFrame];
+    CHECK(frame_calls == 0 && v5.link == saved_l5);
+    win_use(0);
+    [v0 drawFrameHere];
+    CHECK(render_set_size_calls == 0);
+
+    // Uncovering m0 restores normal rendering, set_size, and adaptive settling:
+    m0.mockCovered = NO;
+    tell_state();
+    render_present_calls = 0;
+    render_skip_hidden_calls = 0;
+    render_set_size_calls = 0;
+    render_adaptive_step_calls = 0;
+    win_use(0);
+    mb_host_present(dummy_inst, 1, 0.0, 0.0, 0.0);
+    CHECK(render_present_calls == 1 && render_skip_hidden_calls == 0);
+    [v0 drawFrameHere];
+    CHECK(render_set_size_calls == 1);
+    v0.wantFrame = NO;
+    v0.lastSettleMs = -1.0;
+    v0.link.paused = NO;
+    [v0 tick:v0.link];
+    CHECK(render_adaptive_step_calls == 1);
+    CHECK(v0.link.paused == NO);
+
+    render_adaptive_settling_result = 0;
+    [v0.link invalidate]; v0.link = nil;
+    [v5.link invalidate]; v5.link = nil;
+    [saved_v0_super addSubview:v0];
+    if (saved_v5_super) [saved_v5_super addSubview:v5];
+    win_use(saved_active);
+  }
 
   mb_host_set_app_state(NULL);
   fake_app_active = -1;
