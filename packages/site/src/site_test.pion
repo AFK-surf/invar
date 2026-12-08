@@ -1,13 +1,20 @@
 // Unit tests for Invar minimal root WASM shell generator (`packages/site`).
 
-test "index.html is a minimal < 3000B root WASM shell with streaming instantiate and zero marketing assets" {
+test "index.html is a lean root WASM shell with streaming progress, boot lifecycle hooks, and zero marketing assets" {
   let html = render_index_html()
   debug_assert(html.starts_with("<!doctype html>"), "doctype")
   debug_assert(html.contains("</html>"), "closing html")
-  debug_assert(html.length() < 3000, "html stays under 3000 bytes")
+  debug_assert(html.length() < 9000, "html stays compact under 9 KB raw (~3 KB gzip)")
   debug_assert(html.contains("<canvas id=\"c\"></canvas>"), "fullscreen canvas")
   debug_assert(html.contains("<textarea id=\"ime\""), "hidden ime proxy")
-  debug_assert(html.contains("id=\"boot\""), "minimal boot label")
+  debug_assert(html.contains("id=\"boot\""), "boot overlay container")
+  debug_assert(html.contains("id=\"boot-t\""), "boot title element")
+  debug_assert(html.contains("id=\"boot-p\""), "boot progress bar element")
+  debug_assert(html.contains("id=\"boot-r\""), "boot error reload button")
+  debug_assert(html.contains("invar:boot"), "boot lifecycle CustomEvent")
+  debug_assert(html.contains("window.__invarBoot"), "boot lifecycle callback hook")
+  debug_assert(html.contains("window.__invarBootConfig"), "boot runtime config hook")
+  debug_assert(html.contains("prefers-reduced-motion:reduce"), "reduced motion support")
   debug_assert(html.contains("rel=\"preload\" href=\"./lg_web.wasm\""), "wasm preload")
   debug_assert(html.contains("rel=\"preload\" href=\"./inter.woff2\""), "inter font preload")
   debug_assert(html.contains("rel=\"modulepreload\" href=\"./pion_wasm_rt_web.min.mjs\""), "rt modulepreload")
