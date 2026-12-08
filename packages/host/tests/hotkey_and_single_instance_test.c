@@ -13,6 +13,7 @@
 
 #include "hotkey_parse.h"
 #include "single_instance_env.h"
+#include "win_backdrop.h"
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -172,7 +173,48 @@ int main(void) {
   CHECK(mb_single_instance_deferred_w(L"startup") == 0);
   CHECK(mb_single_instance_deferred_w(L"gui") == 1);
   CHECK(mb_single_instance_deferred_w(L"GUI") == 1);
+
+  // Verify Win32 SDK extended-style constants match win_backdrop.h literals.
+  CHECK(MB_WIN_EX_TOPMOST == (uint32_t)WS_EX_TOPMOST);
+  CHECK(MB_WIN_EX_TOOLWINDOW == (uint32_t)WS_EX_TOOLWINDOW);
+#ifdef WS_EX_NOREDIRECTIONBITMAP
+  CHECK(MB_WIN_EX_NOREDIRECTIONBITMAP == (uint32_t)WS_EX_NOREDIRECTIONBITMAP);
 #endif
+#endif
+
+  // 4. Windows 11 22H2+ DWM system backdrop policy (win_backdrop.h).
+  CHECK(mb_win_backdrop_build_supported(10u, 19045u, 0) == 0);
+  CHECK(mb_win_backdrop_build_supported(10u, 22000u, 0) == 0);
+  CHECK(mb_win_backdrop_build_supported(10u, 22620u, 0) == 0);
+  CHECK(mb_win_backdrop_build_supported(10u, 22621u, 0) == 1);
+  CHECK(mb_win_backdrop_build_supported(10u, 26100u, 0) == 1);
+  CHECK(mb_win_backdrop_build_supported(11u, 1u, 0) == 1);
+  CHECK(mb_win_backdrop_build_supported(10u, 22621u, 1) == 0);
+
+  CHECK(mb_win_backdrop_dwm_type(0) == MB_DWMSBT_NONE);
+  CHECK(mb_win_backdrop_dwm_type(-1) == MB_DWMSBT_NONE);
+  CHECK(mb_win_backdrop_dwm_type(6) == MB_DWMSBT_NONE);
+  CHECK(mb_win_backdrop_dwm_type(1) == MB_DWMSBT_TRANSIENTWINDOW);
+  CHECK(mb_win_backdrop_dwm_type(2) == MB_DWMSBT_TRANSIENTWINDOW);
+  CHECK(mb_win_backdrop_dwm_type(3) == MB_DWMSBT_MAINWINDOW);
+  CHECK(mb_win_backdrop_dwm_type(4) == MB_DWMSBT_TABBEDWINDOW);
+  CHECK(mb_win_backdrop_dwm_type(5) == MB_DWMSBT_TRANSIENTWINDOW);
+
+  // Main and normal secondary windows on Win11 22H2+ opt into WS_EX_NOREDIRECTIONBITMAP so DWM
+  // backdrop composites without DwmExtendFrameIntoClientArea({-1}) ghost caption buttons.
+  CHECK(mb_win_toplevel_ex_style(0, 0, 1) == MB_WIN_EX_NOREDIRECTIONBITMAP);
+  CHECK(mb_win_toplevel_ex_style(0, 0, 0) == 0u);
+  CHECK(mb_win_toplevel_ex_style(0, 1, 0) == (MB_WIN_EX_NOREDIRECTIONBITMAP | MB_WIN_EX_TOOLWINDOW));
+  CHECK(mb_win_toplevel_ex_style(0, 1, 1) == (MB_WIN_EX_NOREDIRECTIONBITMAP | MB_WIN_EX_TOOLWINDOW));
+  CHECK(mb_win_toplevel_ex_style(1, 0, 1) == (MB_WIN_EX_TOOLWINDOW | MB_WIN_EX_TOPMOST));
+  CHECK(mb_win_toplevel_ex_style(1, 1, 1) == (MB_WIN_EX_TOOLWINDOW | MB_WIN_EX_TOPMOST | MB_WIN_EX_NOREDIRECTIONBITMAP));
+
+  // WS_EX_NOREDIRECTIONBITMAP windows always keep DWM frame margin at 0 (no ghost caption buttons).
+  CHECK(mb_win_backdrop_frame_margin(1, 1) == 0);
+  CHECK(mb_win_backdrop_frame_margin(1, 0) == 0);
+  // Legacy GDI-redirected fallback still extends -1 when active and resets to 0 when cleared.
+  CHECK(mb_win_backdrop_frame_margin(0, 1) == -1);
+  CHECK(mb_win_backdrop_frame_margin(0, 0) == 0);
 
   if (failed) return 1;
   printf("hotkey_and_single_instance_test: ok\n");
