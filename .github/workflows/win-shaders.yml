@@ -135,7 +135,25 @@ jobs:
             }
           }
 
-          $wave1 = @(
+          $tests = @(
+            (Start-TestProc 'pass1_warp_smoke' "$binDir\win_render_test.exe" @('--pass1') @{
+              MBUI_NO_WARM = '1'
+              INVAR_IGNORE_BAKED = '1'
+              MBUI_SHADERS = "$root\build_win_shaders\gen_cso"
+            }),
+            (Start-TestProc 'pass2_baked_default' "$binDir\win_render_test.exe" @('--pass2') @{
+              MBUI_NO_WARM = '1'
+              INVAR_IGNORE_BAKED = $null
+              MBUI_SHADERS = "$root\build_win_shaders\empty_verify"
+            }),
+            (Start-TestProc 'pass2_baked_atlas1024' "$binDir\win_render_test.exe" @('--pass2') @{
+              MBUI_NO_WARM = '1'
+              INVAR_IGNORE_BAKED = $null
+              MBUI_ATLAS_SIZE = '1024'
+              MBUI_SHADERS = "$root\build_win_shaders\empty_verify"
+            }),
+            (Start-TestProc 'win_vbuf_test' "$binDir\win_vbuf_test.exe" @() @{ MBUI_NO_WARM = '1' }),
+            (Start-TestProc 'win_image_test' "$binDir\win_image_test.exe" @() @{}),
             (Start-TestProc 'win_text_test' "$binDir\win_text_test.exe" @() @{}),
             (Start-TestProc 'win_badge_sched_test' "$binDir\win_badge_sched_test.exe" @() @{}),
             (Start-TestProc 'raw_premul_test' "$binDir\raw_premul_test.exe" @() @{}),
@@ -147,40 +165,10 @@ jobs:
             (Start-TestProc 'win_stream_test' "$binDir\win_stream_test.exe" @() @{}),
             (Start-TestProc 'win_updater_test' "$binDir\win_updater_test.exe" @() @{}),
             (Start-TestProc 'win_film_bridge_test' "$binDir\win_film_bridge_test.exe" @() @{}),
-            (Start-TestProc 'win_a11y_test' "$binDir\win_a11y_test.exe" @() @{}),
-            (Start-TestProc 'pass1_warp_smoke' "$binDir\win_render_test.exe" @('--pass1') @{
-              MBUI_NO_WARM = '1'
-              INVAR_IGNORE_BAKED = '1'
-              MBUI_SHADERS = "$root\build_win_shaders\gen_cso"
-            })
+            (Start-TestProc 'win_a11y_test' "$binDir\win_a11y_test.exe" @() @{})
           )
           $failed = $false
-          foreach ($r in $wave1) {
-            $r.Proc.WaitForExit()
-            $out = $r.OutTask.GetAwaiter().GetResult()
-            $err = $r.ErrTask.GetAwaiter().GetResult()
-            Write-Host "=== $($r.Name) (exit $($r.Proc.ExitCode)) ==="
-            if ($out) { Write-Host $out.TrimEnd() }
-            if ($err) { Write-Host $err.TrimEnd() }
-            if ($r.Proc.ExitCode -ne 0) { $failed = $true }
-          }
-
-          $wave2 = @(
-            (Start-TestProc 'win_vbuf_test' "$binDir\win_vbuf_test.exe" @() @{ MBUI_NO_WARM = '1' }),
-            (Start-TestProc 'win_image_test' "$binDir\win_image_test.exe" @() @{}),
-            (Start-TestProc 'pass2_baked_default' "$binDir\win_render_test.exe" @('--pass2') @{
-              MBUI_NO_WARM = '1'
-              INVAR_IGNORE_BAKED = $null
-              MBUI_SHADERS = "$root\build_win_shaders\empty_verify"
-            }),
-            (Start-TestProc 'pass2_baked_atlas1024' "$binDir\win_render_test.exe" @('--pass2') @{
-              MBUI_NO_WARM = '1'
-              INVAR_IGNORE_BAKED = $null
-              MBUI_ATLAS_SIZE = '1024'
-              MBUI_SHADERS = "$root\build_win_shaders\empty_verify"
-            })
-          )
-          foreach ($r in $wave2) {
+          foreach ($r in $tests) {
             $r.Proc.WaitForExit()
             $out = $r.OutTask.GetAwaiter().GetResult()
             $err = $r.ErrTask.GetAwaiter().GetResult()

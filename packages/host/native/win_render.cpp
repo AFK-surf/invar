@@ -2970,8 +2970,7 @@ extern "C" void invar_win_shader_stats_reset(void) {
   InterlockedExchange(&shader_runtime_compiles, 0);
 }
 
-static ID3DBlob *compile(const char *entry, const char *target, const char *src = shader_src,
-                         const D3D_SHADER_MACRO *defines = NULL) {
+static UINT64 shader_key(const char *entry, const char *target, const char *src, const D3D_SHADER_MACRO *defines) {
   UINT64 key = shader_fnv(src, strlen(src), shader_fnv_start);
   key = shader_fnv(entry, strlen(entry) + 1, key);
   key = shader_fnv(target, strlen(target) + 1, key);
@@ -2980,29 +2979,37 @@ static ID3DBlob *compile(const char *entry, const char *target, const char *src 
     key = shader_fnv(d->Definition, strlen(d->Definition) + 1, key);
   }
   UINT32 made_by[2] = {D3D_COMPILER_VERSION, D3DCOMPILE_OPTIMIZATION_LEVEL3};
-  key = shader_fnv(made_by, sizeof made_by, key);
-  // (baked into the program: compiled when it was built, tools/bake_win_shaders.c)
+  return shader_fnv(made_by, sizeof made_by, key);
+}
+
+static bool shader_ignore_baked_env(void) {
   const wchar_t *ign = mb_win_env(L"INVAR_IGNORE_BAKED");
-  bool ignore_baked = (ign && *ign && *ign != L'0');
-  if (!ignore_baked) {
-    for (int i = 0; baked_shaders[i].code; i++) {
-      if (baked_shaders[i].key != key) continue;
-      ID3DBlob *blob = KeptBlob::made(baked_shaders[i].size);
-      if (blob) {
-        size_t made = 0, took = 0;
-        const char *why = ud_inflate(
-            baked_shaders[i].code, baked_shaders[i].zsize,
-            (unsigned char *)blob->GetBufferPointer(), baked_shaders[i].size,
-            &made, &took);
-        if (!why && made == baked_shaders[i].size && took == baked_shaders[i].zsize) {
-          InterlockedIncrement(&shader_baked_hits);
-          return blob;
-        }
-        fprintf(stderr, "baked shader %016llx: %s\n", (unsigned long long)key, why ? why : "size mismatch");
-        blob->Release();
+  return ign && *ign && *ign != L'0';
+}
+
+static ID3DBlob *shader_from_baked(UINT64 key) {
+  for (int i = 0; baked_shaders[i].code; i++) {
+    if (baked_shaders[i].key != key) continue;
+    ID3DBlob *blob = KeptBlob::made(baked_shaders[i].size);
+    if (blob) {
+      size_t made = 0, took = 0;
+      const char *why = ud_inflate(
+          baked_shaders[i].code, baked_shaders[i].zsize,
+          (unsigned char *)blob->GetBufferPointer(), baked_shaders[i].size,
+          &made, &took);
+      if (!why && made == baked_shaders[i].size && took == baked_shaders[i].zsize) {
+        InterlockedIncrement(&shader_baked_hits);
+        return blob;
       }
+      fprintf(stderr, "baked shader %016llx: %s\n", (unsigned long long)key, why ? why : "size mismatch");
+      blob->Release();
     }
   }
+  return NULL;
+}
+
+static ID3DBlob *compile_uncached(const char *entry, const char *target, const char *src,
+                                  const D3D_SHADER_MACRO *defines, UINT64 key) {
   wchar_t path[MAX_PATH * 2 + 32];
   bool kept = shader_path(path, MAX_PATH * 2, key);
   if (kept) {
@@ -3022,6 +3029,78 @@ static ID3DBlob *compile(const char *entry, const char *target, const char *src 
     if (kept) shader_keep(path, code);
   }
   return code;
+}
+
+struct ShaderSpec {
+  const char *entry;
+  const char *target;
+  const char *src;
+  const D3D_SHADER_MACRO *defines;
+};
+
+struct ShaderBatch {
+  const ShaderSpec *specs;
+  const UINT64 *keys;
+  ID3DBlob **out;
+  int n;
+  volatile LONG next;
+};
+
+static DWORD WINAPI compile_batch_worker(void *arg) {
+  ShaderBatch *b = (ShaderBatch *)arg;
+  for (;;) {
+    LONG i = InterlockedIncrement(&b->next) - 1;
+    if (i >= b->n) break;
+    if (b->out[i]) continue;
+    b->out[i] = compile_uncached(b->specs[i].entry, b->specs[i].target, b->specs[i].src,
+                                 b->specs[i].defines, b->keys[i]);
+  }
+  return 0;
+}
+
+static int shader_compile_workers(int needed) {
+  if (needed <= 1) return 1;
+  SYSTEM_INFO si;
+  GetSystemInfo(&si);
+  int w = (int)si.dwNumberOfProcessors;
+  if (w > 4) w = 4;
+  if (w > needed) w = needed;
+  return w < 1 ? 1 : w;
+}
+
+// Compile a batch of independent shaders: fast sequential lookup when all hit the baked table
+// (zero thread overhead), or parallel D3DCompile across up to 4 CPU cores on cold misses.
+static void compile_batch(const ShaderSpec *specs, ID3DBlob **out, int n) {
+  enum { MAX_BATCH = 16 };
+  bool ignore_baked = shader_ignore_baked_env();
+  for (int off = 0; off < n; off += MAX_BATCH) {
+    int count = n - off;
+    if (count > MAX_BATCH) count = MAX_BATCH;
+    UINT64 keys[MAX_BATCH];
+    int missing = 0;
+    for (int i = 0; i < count; i++) {
+      const ShaderSpec &sp = specs[off + i];
+      keys[i] = shader_key(sp.entry, sp.target, sp.src, sp.defines);
+      out[off + i] = ignore_baked ? NULL : shader_from_baked(keys[i]);
+      if (!out[off + i]) missing++;
+    }
+    if (!missing) continue;
+    // Resolve shader_dir once on the calling thread before spawning workers so app_env() is never raced.
+    InitOnceExecuteOnce(&shader_dir_once, shader_dir_find, NULL, NULL);
+    int workers = shader_compile_workers(missing);
+    ShaderBatch batch = {specs + off, keys, out + off, count, 0};
+    HANDLE helpers[3];
+    int spawned = 0;
+    for (int w = 1; w < workers; w++) {
+      HANDLE h = CreateThread(NULL, 0, compile_batch_worker, &batch, 0, NULL);
+      if (h) helpers[spawned++] = h;
+    }
+    compile_batch_worker(&batch);
+    if (spawned > 0) {
+      WaitForMultipleObjects((DWORD)spawned, helpers, TRUE, INFINITE);
+      for (int w = 0; w < spawned; w++) CloseHandle(helpers[w]);
+    }
+  }
 }
 
 static HRESULT make_device(D3D_DRIVER_TYPE type, UINT flags) {
@@ -3369,22 +3448,74 @@ static ID3D11PixelShader *kps[MB_KINDS];
 static HANDLE kinds_thread;
 static volatile LONG kinds_ready;
 
+struct KindsBatch {
+  ID3D11Device *dev;
+  const int *order;
+  const UINT64 *keys;
+  const D3D_SHADER_MACRO (*defines)[2];
+  int n;
+  volatile LONG next;
+};
+
+static void publish_kind_blob(ID3D11Device *d, int k, ID3DBlob *code) {
+  if (!code) return;
+  ID3D11PixelShader *s = NULL;
+  if (SUCCEEDED(d->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), NULL, &s)))
+    InterlockedExchangePointer((PVOID *)&kps[k], s);
+  code->Release();
+}
+
+static DWORD WINAPI make_kinds_worker(void *arg) {
+  KindsBatch *b = (KindsBatch *)arg;
+  for (;;) {
+    LONG i = InterlockedIncrement(&b->next) - 1;
+    if (i >= b->n) break;
+    int k = b->order[i];
+    if (!has_own_ps(k)) continue;
+    if (InterlockedCompareExchangePointer((PVOID *)&kps[k], NULL, NULL)) continue;
+    publish_kind_blob(b->dev, k, compile_uncached("fmain", "ps_4_0", shader_src, b->defines[i], b->keys[i]));
+  }
+  return 0;
+}
+
 static DWORD WINAPI make_kinds(void *arg) {
   ID3D11Device *d = (ID3D11Device *)arg;
   // Compile kind 4 (images, Catmull-Rom resampler) first and publish each shader as soon as it is ready.
   static const int order[] = {4, 0, 1, 2, 3, 5, 6, 7, 8, 10, 11, MB_KIND_LIQUID_SINGLE};
-  for (int i = 0; i < (int)(sizeof order / sizeof order[0]); i++) {
+  enum { N = (int)(sizeof order / sizeof order[0]) };
+  char ones[N][8];
+  D3D_SHADER_MACRO defines[N][2];
+  UINT64 keys[N];
+  bool ignore_baked = shader_ignore_baked_env();
+  int missing = 0;
+  for (int i = 0; i < N; i++) {
     int k = order[i];
+    snprintf(ones[i], sizeof ones[i], "%d", k);
+    defines[i][0] = {"ONE_KIND", ones[i]};
+    defines[i][1] = {NULL, NULL};
+    keys[i] = shader_key("fmain", "ps_4_0", shader_src, defines[i]);
     if (!has_own_ps(k)) continue;
-    char one[8];
-    snprintf(one, sizeof one, "%d", k);
-    D3D_SHADER_MACRO defines[2] = {{"ONE_KIND", one}, {NULL, NULL}};
-    ID3DBlob *code = compile("fmain", "ps_4_0", shader_src, defines);
-    if (code) {
-      ID3D11PixelShader *s = NULL;
-      if (SUCCEEDED(d->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), NULL, &s)))
-        InterlockedExchangePointer((PVOID *)&kps[k], s);
-      code->Release();
+    ID3DBlob *blob = ignore_baked ? NULL : shader_from_baked(keys[i]);
+    if (blob) {
+      publish_kind_blob(d, k, blob);
+    } else {
+      missing++;
+    }
+  }
+  if (missing > 0) {
+    InitOnceExecuteOnce(&shader_dir_once, shader_dir_find, NULL, NULL);
+    int workers = shader_compile_workers(missing);
+    KindsBatch batch = {d, order, keys, defines, N, 0};
+    HANDLE helpers[3];
+    int spawned = 0;
+    for (int w = 1; w < workers; w++) {
+      HANDLE h = CreateThread(NULL, 0, make_kinds_worker, &batch, 0, NULL);
+      if (h) helpers[spawned++] = h;
+    }
+    make_kinds_worker(&batch);
+    if (spawned > 0) {
+      WaitForMultipleObjects((DWORD)spawned, helpers, TRUE, INFINITE);
+      for (int w = 0; w < spawned; w++) CloseHandle(helpers[w]);
     }
   }
   InterlockedExchange(&kinds_ready, 1);
@@ -3501,13 +3632,29 @@ extern "C" void mb_stream_device_lost(void);
 static bool make_pipeline(void) {
   // (those of a device before, if there was one, let go once made)
   release_pipeline();
-  ID3DBlob *vcode = compile("vmain", "vs_4_0"), *pcode = compile("fmain", "ps_4_0"), *fcode = compile("fflat", "ps_4_0");
+  const ShaderSpec specs[12] = {
+      {"vmain", "vs_4_0", shader_src, NULL},
+      {"fmain", "ps_4_0", shader_src, NULL},
+      {"fflat", "ps_4_0", shader_src, NULL},
+      {"vpost", "vs_4_0", post_src, NULL},
+      {"fpost", "ps_4_0", post_src, NULL},
+      {"fedge", "ps_4_0", edge_src, NULL},
+      {"fprog", "ps_4_0", prog_src, NULL},
+      {"fad", "ps_4_0", ad_src, NULL},
+      {"fad_peak", "ps_4_0", ad_peak_src, NULL},
+      {"fveil", "ps_4_0", shader_src, NULL},
+      {"funder", "ps_4_0", under_src, NULL},
+      {"frect", "ps_4_0", rect_src, NULL},
+  };
+  ID3DBlob *blobs[12] = {};
+  compile_batch(specs, blobs, 12);
+  ID3DBlob *vcode = blobs[0], *pcode = blobs[1], *fcode = blobs[2];
   if (!vcode || !pcode || !fcode) {
     fprintf(stderr, "win_render: core shader compile failed (vmain=%p fmain=%p fflat=%p)\n",
             (void *)vcode, (void *)pcode, (void *)fcode);
-    if (vcode) vcode->Release();
-    if (pcode) pcode->Release();
-    if (fcode) fcode->Release();
+    for (int i = 0; i < 12; i++) {
+      if (blobs[i]) blobs[i]->Release();
+    }
     return false;
   }
   HRESULT hr_vs = dev->CreateVertexShader(vcode->GetBufferPointer(), vcode->GetBufferSize(), NULL, &vs);
@@ -3526,16 +3673,20 @@ static bool make_pipeline(void) {
   if (FAILED(hr_vs) || !vs || FAILED(hr_ps) || !ps || FAILED(hr_pf) || !ps_flat || FAILED(hr_il) || !layout) {
     fprintf(stderr, "win_render: core shader/input-layout creation failed (vs=0x%lx ps=0x%lx flat=0x%lx layout=0x%lx)\n",
             (unsigned long)hr_vs, (unsigned long)hr_ps, (unsigned long)hr_pf, (unsigned long)hr_il);
+    for (int i = 3; i < 12; i++) {
+      if (blobs[i]) blobs[i]->Release();
+    }
     release_pipeline();
     return false;
   }
-  ID3DBlob *pv = compile("vpost", "vs_4_0", post_src), *pp = compile("fpost", "ps_4_0", post_src);
-  ID3DBlob *ep = compile("fedge", "ps_4_0", edge_src);
-  ID3DBlob *gp = compile("fprog", "ps_4_0", prog_src);
-  ID3DBlob *ap = compile("fad", "ps_4_0", ad_src);
-  ID3DBlob *app = compile("fad_peak", "ps_4_0", ad_peak_src);
-  ID3DBlob *vlp = compile("fveil", "ps_4_0");
-  ID3DBlob *up = compile("funder", "ps_4_0", under_src);
+  ID3DBlob *pv = blobs[3], *pp = blobs[4];
+  ID3DBlob *ep = blobs[5];
+  ID3DBlob *gp = blobs[6];
+  ID3DBlob *ap = blobs[7];
+  ID3DBlob *app = blobs[8];
+  ID3DBlob *vlp = blobs[9];
+  ID3DBlob *up = blobs[10];
+  ID3DBlob *rcode = blobs[11];
   if (pv) {
     if (FAILED(dev->CreateVertexShader(pv->GetBufferPointer(), pv->GetBufferSize(), NULL, &pvs)))
       pvs = NULL;
@@ -3586,7 +3737,6 @@ static bool make_pipeline(void) {
       under_ps = NULL;
     up->Release();
   }
-  ID3DBlob *rcode = compile("frect", "ps_4_0", rect_src);
   if (rcode) {
     if (FAILED(dev->CreatePixelShader(rcode->GetBufferPointer(), rcode->GetBufferSize(), NULL, &rect_ps)))
       rect_ps = NULL;
