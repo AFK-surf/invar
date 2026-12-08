@@ -870,6 +870,100 @@ static void test_panel_a11y_isolation(MBView *v0, MBWinSlot *s0) {
   embed_mode = saved_embed;
 }
 
+static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
+  (void)v0;
+  (void)s0;
+  int saved_fake_active = fake_app_active;
+  fake_app_active = 1;
+
+  // 1. screen_work_area: valid for wid=0, rejects negative, NULL, and unknown secondary wid.
+  double wa0[4] = {-1.0, -1.0, -1.0, -1.0};
+  CHECK(mb_host_screen_work_area(0, wa0) == 1);
+  CHECK(isfinite(wa0[0]) && isfinite(wa0[1]) && wa0[2] > 0.0 && wa0[3] > 0.0);
+  NSScreen *scr0 = (s0 && s0.win && s0.win.screen) ? s0.win.screen : (NSScreen.mainScreen ?: NSScreen.screens.firstObject);
+  if (scr0) {
+    NSRect exp = cocoa_to_top_left(scr0.visibleFrame);
+    CHECK(fabs(wa0[0] - exp.origin.x) < 0.5 && fabs(wa0[1] - exp.origin.y) < 0.5);
+    CHECK(fabs(wa0[2] - exp.size.width) < 0.5 && fabs(wa0[3] - exp.size.height) < 0.5);
+  }
+  double waBad[4] = {1.0, 2.0, 3.0, 4.0};
+  CHECK(mb_host_screen_work_area(-1, waBad) == 0);
+  CHECK(mb_host_screen_work_area(99, waBad) == 0);
+  CHECK(mb_host_screen_work_area(0, NULL) == 0);
+
+  // 2. Activatable borderless transparent overlay window with MainMenu level and stepDownOnResign.
+  NSString *spec = [NSString stringWithFormat:
+      @"{\"borderless\":true,\"clear\":true,\"level\":\"main_menu\",\"stepDownOnResign\":true,"
+      @"\"visible\":true,\"x\":%.1f,\"y\":%.1f,\"w\":%.1f,\"h\":%.1f}",
+      wa0[0], wa0[1], wa0[2], wa0[3]];
+  int owid = mb_host_windows(1, 0, mb_string_from_ns(spec));
+  CHECK(owid > 0);
+  MBWinSlot *os = win_slots[@(owid)];
+  CHECK(os != nil && os.win != nil);
+  CHECK([os.win isKindOfClass:MBWindow.class]);
+  CHECK(![os.win isKindOfClass:NSPanel.class]);
+  CHECK(os.panel == NO && os.borderless == YES && os.clearWindow == YES && os.stepDownOnResign == YES);
+  CHECK(os.desiredLevel == 2);
+  CHECK(os.win.styleMask == NSWindowStyleMaskBorderless);
+  CHECK(os.win.canBecomeKeyWindow == YES);
+  CHECK(os.win.canBecomeMainWindow == YES);
+  CHECK(os.win.isOpaque == NO && os.win.hasShadow == NO);
+  CHECK(os.win.level == NSMainMenuWindowLevel);
+  // constrainFrameRect:toScreen: must preserve exact coordinates for borderless overlay windows.
+  NSRect exactReq = NSMakeRect(wa0[0], 0.0, wa0[2] + 40.0, wa0[3] + 60.0);
+  NSRect constrained = [os.win constrainFrameRect:exactReq toScreen:scr0];
+  CHECK(NSEqualRects(constrained, exactReq));
+
+  double waO[4] = {0};
+  CHECK(mb_host_screen_work_area(owid, waO) == 1);
+  CHECK(waO[2] > 0.0 && waO[3] > 0.0);
+
+  // 3. Dynamic window_set_level transitions + invalid level rejection.
+  mb_host_window_set_level(owid, 1);
+  CHECK(os.win.level == NSFloatingWindowLevel && os.desiredLevel == 1);
+  mb_host_window_set_level(owid, 3);
+  CHECK(os.win.level == NSStatusWindowLevel && os.desiredLevel == 3);
+  mb_host_window_set_level(owid, 0);
+  CHECK(os.win.level == NSNormalWindowLevel && os.desiredLevel == 0);
+  mb_host_window_set_level(owid, 2);
+  CHECK(os.win.level == NSMainMenuWindowLevel && os.desiredLevel == 2);
+  mb_host_window_set_level(owid, -1);
+  mb_host_window_set_level(owid, 4);
+  CHECK(os.win.level == NSMainMenuWindowLevel && os.desiredLevel == 2);
+
+  // 4. Open a regular panel (stepDownOnResign == NO) to prove step-down is strictly opt-in.
+  int pwid = mb_host_windows(1, 0, mb_string_from_ns(@"{\"panel\":true,\"visible\":true,\"w\":320,\"h\":240}"));
+  CHECK(pwid > 0);
+  MBWinSlot *ps = win_slots[@(pwid)];
+  CHECK(ps != nil && ps.panel == YES && ps.stepDownOnResign == NO);
+  CHECK(ps.win.level == NSStatusWindowLevel);
+
+  // 5. Resign-active notification steps down overlay to Normal while leaving regular panel at Status;
+  //    updating level while inactive records desiredLevel without elevating above Normal.
+  fake_app_active = 0;
+  [[NSNotificationCenter defaultCenter] postNotificationName:NSApplicationDidResignActiveNotification object:NSApp];
+  CHECK(os.win.level == NSNormalWindowLevel);
+  CHECK(ps.win.level == NSStatusWindowLevel);
+  mb_host_window_set_level(owid, 3);
+  CHECK(os.desiredLevel == 3);
+  CHECK(os.win.level == NSNormalWindowLevel);
+
+  // 6. Become-active notification restores overlay to its latest desiredLevel (Status).
+  fake_app_active = 1;
+  [[NSNotificationCenter defaultCenter] postNotificationName:NSApplicationDidBecomeActiveNotification object:NSApp];
+  CHECK(os.win.level == NSStatusWindowLevel);
+  CHECK(ps.win.level == NSStatusWindowLevel);
+
+  // 7. Close both windows and confirm closed wid returns 0 from screen_work_area.
+  mb_host_windows(3, owid, mb_string_from_ns(@""));
+  mb_host_windows(3, pwid, mb_string_from_ns(@""));
+  pump_until(^BOOL { return win_slots[@(owid)] == nil && win_slots[@(pwid)] == nil; }, 1.0);
+  CHECK(win_slots[@(owid)] == nil && win_slots[@(pwid)] == nil);
+  CHECK(mb_host_screen_work_area(owid, waBad) == 0);
+
+  fake_app_active = saved_fake_active;
+}
+
 static void test_fallback_display_link(MBView *v0) {
   __weak MBFallbackLinkProbe *weakProbe = nil;
   @autoreleasepool {
@@ -1836,6 +1930,7 @@ int main(void) {
       test_multiwindow_phase2a(v0, s0);
       test_away_frame(v0, s0);
       test_panel_a11y_isolation(v0, s0);
+      test_desktop_overlay_primitives(v0, s0);
       test_fallback_display_link(v0);
       test_mac_latency_type_and_looked_at(v0);
     }

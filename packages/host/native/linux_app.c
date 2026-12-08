@@ -7,6 +7,9 @@
 #include <sys/resource.h>
 #include <epoxy/gl.h>
 #include <gtk/gtk.h>
+#ifdef GDK_WINDOWING_X11
+#include <gdk/x11/gdkx.h>
+#endif
 #include <locale.h>
 #include <math.h>
 #include <stdio.h>
@@ -85,6 +88,8 @@ typedef struct WinSlot {
   int opened;
   double min_w, min_h;
   int inset;
+  int panel;
+  int borderless;
   int back_on;
   // mb_now_ms() of this window's next paced frame (-1: none)
   double paced_at;
@@ -1625,7 +1630,7 @@ static struct {
   gint64 at;
 } roles_kept[ROLES_KEPT];
 static void role_keep(const WinSlot *o) {
-  if (!o->role[0] || !o->win) return;
+  if (!o->role[0] || !o->win || o->panel || o->borderless) return;
   int w = 0, h = 0;
   gtk_window_get_default_size(GTK_WINDOW(o->win), &w, &h);
   if (w <= 0 || h <= 0) return;
@@ -1709,14 +1714,19 @@ static int win_open(moonbit_string_t what) {
   o->min_h = jnum(&spec, "minH", 0) > 0 ? jnum(&spec, "minH", 0) : setup_min_h;
   const jv *panel_v = jget(&spec, "panel");
   int panel = panel_v && panel_v->kind == 't';
+  const jv *borderless_v = jget(&spec, "borderless");
+  int borderless = !panel && borderless_v && borderless_v->kind == 't';
   const jv *vis_v = jget(&spec, "visible");
   int want_visible = !(vis_v && vis_v->kind == 'f');
-  o->inset = panel ? 0
-                   : (inset_v && (inset_v->kind == 't' || inset_v->kind == 'f') ? inset_v->kind == 't' : setup_inset);
+  o->inset = (panel || borderless)
+                 ? 0
+                 : (inset_v && (inset_v->kind == 't' || inset_v->kind == 'f') ? inset_v->kind == 't' : setup_inset);
+  o->panel = panel;
+  o->borderless = borderless;
   static int opened;
   o->opened = ++opened;
   o->win = gtk_window_new();
-  if (panel) gtk_window_set_decorated(GTK_WINDOW(o->win), FALSE);
+  if (panel || borderless) gtk_window_set_decorated(GTK_WINDOW(o->win), FALSE);
   win_use(wid);
   const char *title = jtext(&spec, "title");
   gtk_window_set_title(GTK_WINDOW(o->win), *title ? title : gtk_window_get_title(GTK_WINDOW(first->win)));
@@ -1726,7 +1736,7 @@ static int win_open(moonbit_string_t what) {
   double spec_w = jnum(&spec, "w", 0), spec_h = jnum(&spec, "h", 0);
   if (spec_w > 0) w = (int)lround(spec_w);
   if (spec_h > 0) h = (int)lround(spec_h);
-  if (!panel) role_kept(o->role, &w, &h);
+  if (!panel && !borderless) role_kept(o->role, &w, &h);
   gtk_window_set_default_size(GTK_WINDOW(o->win), w, h);
   jv_free(&spec);
   g_free(u);
@@ -2435,6 +2445,51 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   gtk_window_present(GTK_WINDOW(w));
   if (win_slots[wid].area) gtk_widget_grab_focus(win_slots[wid].area);
   schedule_all();
+}
+
+int32_t mb_host_screen_work_area(int32_t wid, double *out4) {
+  if (wid < 0 || wid >= MB_WINS || !out4) return 0;
+  if (wid > 0 && !win_slots[wid].win) return 0;
+  GdkDisplay *disp = gdk_display_get_default();
+  if (!disp) return 0;
+  GdkMonitor *mon = NULL;
+  int unref_mon = 0;
+  GtkWidget *w = win_slots[wid].win ? win_slots[wid].win : win_slots[0].win;
+  if (w && GTK_IS_NATIVE(w)) {
+    GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(w));
+    if (surf) mon = gdk_display_get_monitor_at_surface(disp, surf);
+  }
+  if (!mon) {
+    GListModel *ms = gdk_display_get_monitors(disp);
+    if (ms && g_list_model_get_n_items(ms) > 0) {
+      mon = GDK_MONITOR(g_list_model_get_item(ms, 0));
+      unref_mon = 1;
+    }
+  }
+  if (!mon) return 0;
+  GdkRectangle geom;
+#ifdef GDK_WINDOWING_X11
+  if (GDK_IS_X11_MONITOR(mon)) {
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    gdk_x11_monitor_get_workarea(mon, &geom);
+    G_GNUC_END_IGNORE_DEPRECATIONS
+  } else
+#endif
+  {
+    gdk_monitor_get_geometry(mon, &geom);
+  }
+  if (unref_mon) g_object_unref(mon);
+  if (geom.width <= 0 || geom.height <= 0) return 0;
+  out4[0] = (double)geom.x;
+  out4[1] = (double)geom.y;
+  out4[2] = (double)geom.width;
+  out4[3] = (double)geom.height;
+  return 1;
+}
+
+void mb_host_window_set_level(int32_t wid, int32_t level) {
+  (void)wid;
+  (void)level;
 }
 
 void mb_host_set_window_close(mb_window_close_fn f) { window_close_cb = f; }

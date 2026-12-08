@@ -142,8 +142,8 @@ typedef struct WinSlot {
   int touch_moving;
   // a window beside the first, out of sight (cloaked) till its first frame is presented (win_open, held_shown)
   int held;
-  // transparent borderless child window (win_open clear), floating panel mode, and app-managed visibility/cloak override
-  int clear, panel, no_activate, hidden_by_app, keep_cloaked;
+  // transparent borderless child window (win_open clear), floating panel mode, overlay level & resign step-down, and app-managed visibility/cloak override
+  int clear, panel, borderless, desired_level, step_down_on_resign, no_activate, hidden_by_app, keep_cloaked;
   // created with WS_EX_NOREDIRECTIONBITMAP (no GDI redirection bitmap; DWM backdrop needs no -1 frame extension)
   int no_redir;
   // native DWM system backdrop material active on this window (0: none, 1..5: WindowBackdrop)
@@ -852,6 +852,9 @@ static void keys_set_catching(int on) { ws->key_catching = on != 0; }
 // its log files: what it says on stderr, its performance record
 #include "win_logs.h"
 // the app's life: once for its person, put away to the notification area, links, in front or not, light or dark
+static int win_app_active = -1;
+static void win_sync_resign_levels(int active);
+
 #include "win_life.h"
 // the app keeping itself current: a newer build's installer downloaded, checked, run
 #include "win_update.h"
@@ -1361,6 +1364,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   // (the run's life is its first window's: a window beside it only closes, and tells the run its state may have changed)
   if (h != hwnd) {
     switch (msg) {
+      case WM_ACTIVATEAPP:
+        win_sync_resign_levels(wp != 0);
+        if (!embed_mode) PostMessageW(hwnd, WM_MB_STATE, 0, 0);
+        break;
       case WM_ACTIVATE:
         if (LOWORD(wp) == WA_INACTIVE && win_active > 0) {
           char b[64];
@@ -2369,7 +2376,7 @@ static struct {
   ULONGLONG at;
 } roles_kept[ROLES_KEPT];
 static void role_keep(const WinSlot *w) {
-  if (!w->role[0] || !w->h) return;
+  if (!w->role[0] || !w->h || w->panel || w->borderless) return;
   RECT r;
   WINDOWPLACEMENT pl;
   memset(&pl, 0, sizeof pl);
@@ -2470,6 +2477,68 @@ static double panel_dip_scale(HWND h, int is_panel, double x, double y) {
   return dpi > 0 ? dpi / 96.0 : 1.0;
 }
 
+static int parse_window_level(const jv *v, int fallback) {
+  if (!v) return fallback;
+  if (v->kind == 's' && v->s) {
+    if (!_stricmp(v->s, "normal")) return 0;
+    if (!_stricmp(v->s, "floating")) return 1;
+    if (!_stricmp(v->s, "main_menu") || !_stricmp(v->s, "mainmenu")) return 2;
+    if (!_stricmp(v->s, "status")) return 3;
+    return fallback;
+  }
+  if (v->kind == 'n') {
+    int n = (int)v->n;
+    if (n >= 0 && n <= 3) return n;
+  }
+  return fallback;
+}
+
+static int win_is_app_active(void) {
+  if (win_app_active >= 0) return win_app_active;
+  HWND fg = GetForegroundWindow();
+  if (!fg) return 0;
+  DWORD fg_pid = 0;
+  GetWindowThreadProcessId(fg, &fg_pid);
+  return fg_pid == GetCurrentProcessId() ? 1 : 0;
+}
+
+static int win_effective_level(const WinSlot *s) {
+  if (!s) return 0;
+  return (s->step_down_on_resign && !win_is_app_active()) ? 0 : s->desired_level;
+}
+
+static void win_apply_slot_level(WinSlot *s) {
+  if (!s || !s->h) return;
+  int active = win_is_app_active();
+  int stepped_down = s->step_down_on_resign && s->desired_level > 0 && !active;
+  HWND z = win_effective_level(s) > 0 ? HWND_TOPMOST : HWND_NOTOPMOST;
+  SetWindowPos(s->h, z, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  if (stepped_down) {
+    // HWND_NOTOPMOST places the window at the top of the non-topmost z-band, which can still
+    // cover a newly-activated external foreground window if WM_ACTIVATEAPP(FALSE) runs after the
+    // other process raises its window. Yield behind that external foreground window (or HWND_BOTTOM
+    // if foreground has not finished switching away from our process).
+    HWND fg = GetForegroundWindow();
+    DWORD fg_pid = 0;
+    if (fg) GetWindowThreadProcessId(fg, &fg_pid);
+    if (fg && fg != s->h && fg_pid != GetCurrentProcessId()) {
+      if ((GetWindowLongW(fg, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) {
+        SetWindowPos(s->h, fg, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      }
+    } else {
+      SetWindowPos(s->h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+  }
+}
+
+static void win_sync_resign_levels(int active) {
+  win_app_active = active ? 1 : 0;
+  for (int i = 0; i < MB_WINS; i++) {
+    WinSlot *s = &win_slots[i];
+    if (s->h && s->step_down_on_resign) win_apply_slot_level(s);
+  }
+}
+
 static int win_open(moonbit_string_t what) {
   int clear = next_win_clear;
   int no_activate = next_win_no_activate;
@@ -2495,6 +2564,11 @@ static int win_open(moonbit_string_t what) {
   }
   const jv *panel_v = jget(&spec, "panel");
   int panel = panel_v && panel_v->kind == 't';
+  const jv *borderless_v = jget(&spec, "borderless");
+  int borderless = !panel && borderless_v && borderless_v->kind == 't';
+  int desired_level = parse_window_level(jget(&spec, "level"), panel ? 3 : 0);
+  const jv *step_down_v = jget(&spec, "stepDownOnResign");
+  int step_down = step_down_v && step_down_v->kind == 't';
   const jv *clear_v = jget(&spec, "clear");
   if (clear_v && (clear_v->kind == 't' || clear_v->kind == 'f')) clear = clear_v->kind == 't';
   else if (panel) clear = 1;
@@ -2511,8 +2585,8 @@ static int win_open(moonbit_string_t what) {
   snprintf(w->role, sizeof w->role, "%s", jtext(&spec, "role"));
   w->min_w = jnum(&spec, "minW", 0) > 0 ? jnum(&spec, "minW", 0) : setup_min_w;
   w->min_h = jnum(&spec, "minH", 0) > 0 ? jnum(&spec, "minH", 0) : setup_min_h;
-  w->inset = (panel || clear) ? 0
-                              : (inset_v && (inset_v->kind == 't' || inset_v->kind == 'f') ? inset_v->kind == 't' : setup_inset);
+  w->inset = (panel || clear || borderless) ? 0
+                                            : (inset_v && (inset_v->kind == 't' || inset_v->kind == 'f') ? inset_v->kind == 't' : setup_inset);
   static int opened;
   w->opened = ++opened;
   RECT fr;
@@ -2535,13 +2609,13 @@ static int win_open(moonbit_string_t what) {
     GetClientRect(hwnd, &c);
     RECT r = {0, 0, spec_w > 0 ? (LONG)lround(spec_w * k) : c.right - c.left,
               spec_h > 0 ? (LONG)lround(spec_h * k) : c.bottom - c.top};
-    if (!panel && !clear) window_for_client(&r, dpi, w->inset);
+    if (!panel && !clear && !borderless) window_for_client(&r, dpi, w->inset);
     cx = r.right - r.left, cy = r.bottom - r.top;
   }
   if (has_x || has_y) {
     if (has_x) x = (int)lround(spec_x * k);
     if (has_y) y = (int)lround(spec_y * k);
-  } else if (!panel) {
+  } else if (!panel && !borderless) {
     // its place: down and to the right of the last of its role open now, else where the last of it was left
     const WinSlot *same = NULL;
     for (int i = 1; i < MB_WINS && w->role[0]; i++)
@@ -2560,7 +2634,7 @@ static int win_open(moonbit_string_t what) {
   jv_free(&spec);
   free(u);
   DWORD ex = (DWORD)mb_win_toplevel_ex_style(panel, clear, win_supports_backdrop());
-  DWORD st = (panel || clear) ? WS_POPUP : WS_OVERLAPPEDWINDOW;
+  DWORD st = (panel || clear || borderless) ? WS_POPUP : WS_OVERLAPPEDWINDOW;
   w->no_redir = (ex & WS_EX_NOREDIRECTIONBITMAP) != 0 ? 1 : 0;
   win_making = wid;
   HWND h = CreateWindowExW(ex, win_class, title, st, x, y, cx, cy, NULL, NULL, GetModuleHandleW(NULL),
@@ -2573,13 +2647,20 @@ static int win_open(moonbit_string_t what) {
   w->h = h;
   w->clear = clear;
   w->panel = panel;
+  w->borderless = borderless;
+  w->desired_level = desired_level;
+  w->step_down_on_resign = step_down;
   w->no_activate = no_activate;
   w->hidden_by_app = !want_visible;
-  if (!clear && !panel) allow_taskbar_button_msg(h);
+  if (!clear && !panel && !borderless) allow_taskbar_button_msg(h);
   w->scale = GetDpiForWindow(h) / 96.0;
   // (an inset window's frame without the title bar, as the first's: WM_NCCALCSIZE)
-  if (!clear && !panel) SetWindowPos(h, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-  else if (panel) SetWindowPos(h, HWND_TOPMOST, x, y, cx, cy, SWP_NOACTIVATE);
+  if (!clear && !panel && !borderless)
+    SetWindowPos(h, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  else if (panel || borderless)
+    SetWindowPos(h, NULL, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
+  if (w->desired_level > 0 || w->panel || w->step_down_on_resign)
+    win_apply_slot_level(w);
   ImmAssociateContextEx(h, NULL, 0);
   if (!mb_render_open(wid, h)) {
     win_slot_fresh(w);
@@ -2652,10 +2733,37 @@ void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double 
   double k = panel_dip_scale(s->h, s->panel, x, y);
   int px = (int)lround(x * k), py = (int)lround(y * k);
   int pw = (int)lround(w * k), ph = (int)lround(h * k);
-  HWND z = s->panel ? HWND_TOPMOST : NULL;
-  UINT flags = SWP_NOACTIVATE | (s->panel ? 0 : SWP_NOZORDER);
+  int top = win_effective_level(s) > 0;
+  HWND z = top ? HWND_TOPMOST : NULL;
+  UINT flags = SWP_NOACTIVATE | (top ? 0 : SWP_NOZORDER);
   SetWindowPos(s->h, z, px, py, pw, ph, flags);
   s->want_frame = 1;
+}
+
+int32_t mb_host_screen_work_area(int32_t wid, double *out4) {
+  if (wid < 0 || wid >= MB_WINS || !out4) return 0;
+  if (wid > 0 && !win_slots[wid].h) return 0;
+  HWND ref = win_slots[wid].h ? win_slots[wid].h : hwnd;
+  HMONITOR mon = ref ? MonitorFromWindow(ref, MONITOR_DEFAULTTONEAREST)
+                     : MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  MONITORINFO mi;
+  memset(&mi, 0, sizeof mi);
+  mi.cbSize = sizeof mi;
+  if (!mon || !GetMonitorInfoW(mon, &mi)) return 0;
+  double k = monitor_scale(mon);
+  if (k <= 0.0) k = 1.0;
+  out4[0] = (double)mi.rcWork.left / k;
+  out4[1] = (double)mi.rcWork.top / k;
+  out4[2] = (double)(mi.rcWork.right - mi.rcWork.left) / k;
+  out4[3] = (double)(mi.rcWork.bottom - mi.rcWork.top) / k;
+  return 1;
+}
+
+void mb_host_window_set_level(int32_t wid, int32_t level) {
+  if (wid < 0 || wid >= MB_WINS || level < 0 || level > 3 || !win_slots[wid].h) return;
+  WinSlot *s = &win_slots[wid];
+  s->desired_level = level;
+  win_apply_slot_level(s);
 }
 
 void mb_host_window_set_visible(int32_t wid, int32_t visible) {
@@ -2673,8 +2781,8 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     return;
   }
   s->hidden_by_app = 0;
-  if (s->panel) {
-    SetWindowPos(s->h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  if (s->desired_level > 0 || s->step_down_on_resign || s->panel) win_apply_slot_level(s);
+  if (s->panel || s->no_activate) {
     if (s->no_activate) {
       ShowWindow(s->h, SW_SHOWNOACTIVATE);
     } else {
