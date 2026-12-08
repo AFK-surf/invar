@@ -2048,6 +2048,7 @@ int main(void) {
     int present1_calls = 0;
     UINT last_dirty_count = 0;
     UINT last_present_flags = 0;
+    UINT last_sync_interval = 99;
     UINT present_count = 0;
 
     HRESULT consume_hr(void) {
@@ -2077,8 +2078,9 @@ int main(void) {
       if (ppv) *ppv = NULL;
       return E_NOINTERFACE;
     }
-    HRESULT STDMETHODCALLTYPE Present(UINT, UINT flags) override {
+    HRESULT STDMETHODCALLTYPE Present(UINT sync, UINT flags) override {
       present_full_calls++;
+      last_sync_interval = sync;
       last_present_flags = flags;
       HRESULT hr = consume_hr();
       if (SUCCEEDED(hr) && hr != DXGI_STATUS_OCCLUDED) present_count++;
@@ -2117,8 +2119,9 @@ int main(void) {
       if (ppv) *ppv = NULL;
       return E_NOINTERFACE;
     }
-    HRESULT STDMETHODCALLTYPE Present1(UINT, UINT flags, const DXGI_PRESENT_PARAMETERS *pp) override {
+    HRESULT STDMETHODCALLTYPE Present1(UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS *pp) override {
       present1_calls++;
+      last_sync_interval = sync;
       last_dirty_count = pp ? pp->DirtyRectsCount : 0;
       last_present_flags = flags;
       HRESULT hr = consume_hr();
@@ -2769,6 +2772,47 @@ int main(void) {
     CHECK(submit_total_calls == submits_before_retry);  // zero re-submit/CopyResource on unchanged retry!
     CHECK((sc_res.present_full_calls + sc_res.present1_calls) == calls_before_retry + 1);
     CHECK(rw->swap_needs_full == 0 && canvas_ok == 1 && rw->present_pending == 0 && rw->present_drop_streak == 0);
+
+    // 23c1. Embed mode Present: sync_interval=0, DXGI_PRESENT_DO_NOT_WAIT, single attempt (0 UI sleep),
+    //       even with must_present=1; WAS_STILL_DRAWING sets present_pending=1 and recovers on retry with 0 submits.
+    mb_render_set_embed_mode(1);
+    int em_calls0 = sc_res.present_full_calls + sc_res.present1_calls;
+    sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
+    sc_res.persist_count = 5;
+    CHECK(mb_render_present_opts(inst, 4, 0.28, 0.38, 0.48, 1) == 0);
+    CHECK((sc_res.present_full_calls + sc_res.present1_calls) == em_calls0 + 1);
+    CHECK(sc_res.last_sync_interval == 0);
+    CHECK((sc_res.last_present_flags & DXGI_PRESENT_DO_NOT_WAIT) != 0);
+    CHECK(rw->present_pending == 1 && rw->swap_needs_full == 1 && canvas_ok == 1);
+    sc_res.persist_count = 0;
+    uint32_t em_submits0 = submit_total_calls;
+    CHECK(mb_render_present_opts(inst, 4, 0.28, 0.38, 0.48, 0) == 1);
+    CHECK(sc_res.last_sync_interval == 0);
+    CHECK(submit_total_calls == em_submits0);
+    CHECK(rw->present_pending == 0 && rw->swap_needs_full == 0 && rw->present_drop_streak == 0);
+    // Embed mode adaptive step must also use sync_interval=0 and max_attempts=1 (0 UI sleeps on WAS_STILL_DRAWING).
+    rw->ad_settling = 1;
+    rw->ad_slots[0].active = 1;
+    rw->ad_slots[0].settle_left = 0.25;
+    rw->ad_slots[0].cx = 32.0f;
+    rw->ad_slots[0].cy = 32.0f;
+    rw->ad_slots[0].hx = 16.0f;
+    rw->ad_slots[0].hy = 16.0f;
+    int ad_em_calls0 = sc_res.present_full_calls + sc_res.present1_calls;
+    sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
+    sc_res.persist_count = 5;
+    CHECK(mb_render_adaptive_step(0) == 0);
+    CHECK((sc_res.present_full_calls + sc_res.present1_calls) == ad_em_calls0 + 1);
+    CHECK(sc_res.last_sync_interval == 0);
+    CHECK((sc_res.last_present_flags & DXGI_PRESENT_DO_NOT_WAIT) != 0);
+    CHECK(rw->present_pending == 1);
+    sc_res.persist_count = 0;
+    rw->ad_settling = 0;
+    rw->ad_slots[0].active = 0;
+    rw->present_pending = 0;
+    rw->present_drop_streak = 0;
+    rw->present_backoff_until_ms = 0.0;
+    mb_render_set_embed_mode(0);
 
     // 23c2. Sustained saturation backoff spiral guard + real GetData == S_FALSE GPU-busy gate:
     //       1) Pure backoff curve: 16 -> 32 -> 64 -> 100ms cap.

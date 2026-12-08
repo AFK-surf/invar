@@ -98,6 +98,11 @@ void mb_render_pace(void);
 void mb_render_pace_resize(void);
 void mb_render_pace_skipped(void);
 void mb_render_set_sizing(int on);
+// Embedded host mode (win_app.c -> win_render.cpp): non-blocking Present (sync_interval=0, single attempt)
+// so host UI message loops are never stalled inside DXGI Present retries.
+void mb_render_set_embed_mode(int on);
+// Scoped frame request for a single window slot (win_app.c).
+void mb_host_request_frame_win(int wid);
 // Active live-resize window index (0..MB_WINS-1) set on first WM_SIZE inside WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE,
 // or -1 when not resizing (pure window moves keep -1 so glass slot caches remain active).
 void mb_render_set_resizing(int wid);

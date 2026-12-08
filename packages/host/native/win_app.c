@@ -27,6 +27,13 @@
 #include "win_reveal.h"
 #include "win_suspend.h"
 #include "win_backdrop.h"
+#include "win_embed_sched.h"
+#ifndef WM_DPICHANGED_BEFOREPARENT
+#define WM_DPICHANGED_BEFOREPARENT 0x02E2
+#endif
+#ifndef WM_DPICHANGED_AFTERPARENT
+#define WM_DPICHANGED_AFTERPARENT 0x02E3
+#endif
 #ifndef WS_EX_NOREDIRECTIONBITMAP
 #define WS_EX_NOREDIRECTIONBITMAP MB_WIN_EX_NOREDIRECTIONBITMAP
 #endif
@@ -124,8 +131,8 @@ typedef struct WinSlot {
   int32_t ime_action;
   int ime_associated;
   // the pointer's shape (@hostapi.set_cursor), whether its leaving is asked to be told (TrackMouseEvent), whether the
-  // right button is down
-  int cursor_kind, tracking_leave, right_down;
+  // right button is down, and bitmask of mouse buttons currently holding SetCapture (bit 0: left, bit 1: middle)
+  int cursor_kind, tracking_leave, right_down, mouse_captured_mask;
   // an inset window's maximize button where the app says (window_snap, in logical points) hit as the title bar's
   // own, so Windows 11's Snap Layouts open from it (converted to client pixels on demand at the live DPI); how the
   // pointer stands on it (0 off, 1 on, 2 pressing it, its press held: snap_held), the non-client area's leaving asked
@@ -289,7 +296,18 @@ static int win_making = -1;
 static int render_ready;
 static int embed_mode;
 static HWND embed_msg_hwnd;
+static MbWinEmbedSched embed_sched;
+static volatile LONG embed_outside_wake_posted;
 #define MB_EMBED_TIMER_ID 2
+static void embed_sync_timer(int force_rearm);
+static void embed_schedule_wake(void) {
+  if (!embed_mode) return;
+  if (mb_win_embed_should_post_wake(&embed_sched, embed_msg_hwnd != NULL)) {
+    if (!PostMessageW(embed_msg_hwnd, WM_APP, 0, 0)) {
+      mb_win_embed_wake_failed(&embed_sched);
+    }
+  }
+}
 static WCHAR win_class[300];
 static int32_t (*window_key)(int32_t, int32_t);
 
@@ -445,7 +463,28 @@ static double win_scale(HWND h) {
     double v = atof(s);
     if (v > 0) return v;
   }
-  return GetDpiForWindow(h) / 96.0;
+  UINT dpi = h ? GetDpiForWindow(h) : 0;
+  return dpi ? dpi / 96.0 : 1.0;
+}
+
+static int win_sync_scale(HWND h) {
+  if (!h || !ws) return 0;
+  double cur = win_scale(h);
+  if (cur == ws->scale) return 0;
+  ws->scale = cur;
+  ime_place();
+  mb_views_rescale();
+  return 1;
+}
+
+static void win_sync_scale_for_input(HWND h) {
+  if (win_sync_scale(h)) {
+    if (win_slot_away(ws)) ws->deferred_frame = 1;
+    else {
+      ws->want_frame = 1;
+      if (embed_mode) embed_schedule_wake();
+    }
+  }
 }
 
 // A frame drawn: a scripted run's steps (MBUI_SCRIPT) go by the first window's.
@@ -1027,9 +1066,13 @@ static void pointer_by(int by, int kind, double x, double y, int button) {
   event_by = -1;
 }
 
-static void pointer(int kind, LPARAM lp) { pointer_by(0, kind, GET_X_LPARAM(lp) / ws->scale, GET_Y_LPARAM(lp) / ws->scale, 0); }
+static void pointer(int kind, LPARAM lp) {
+  win_sync_scale_for_input(ws->h);
+  pointer_by(0, kind, GET_X_LPARAM(lp) / ws->scale, GET_Y_LPARAM(lp) / ws->scale, 0);
+}
 
 static void pointer_button(int kind, LPARAM lp, int button) {
+  win_sync_scale_for_input(ws->h);
   pointer_by(0, kind, GET_X_LPARAM(lp) / ws->scale, GET_Y_LPARAM(lp) / ws->scale, button);
 }
 
@@ -1158,10 +1201,14 @@ static int touch(HWND h, UINT msg, WPARAM wp) {
   if (id == ws->touch_first || (msg == WM_POINTERDOWN && !ws->touch_first)) ws->touch_screen = p;
   // (the window moved by the finger: its moves the window's, its lift calls the press off for the app)
   if (ws->touch_moving && id == ws->touch_first && msg == WM_POINTERUPDATE) {
-    SetWindowPos(h, NULL, ws->touch_move_rect.left + p.x - ws->touch_move_from.x, ws->touch_move_rect.top + p.y - ws->touch_move_from.y, 0,
-                 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    HWND target = embed_mode ? GetAncestor(h, GA_ROOT) : h;
+    if (!target) target = h;
+    SetWindowPos(target, NULL, ws->touch_move_rect.left + p.x - ws->touch_move_from.x,
+                 ws->touch_move_rect.top + p.y - ws->touch_move_from.y, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     return 1;
   }
+  win_sync_scale_for_input(h);
   ScreenToClient(h, &p);
   double x = p.x / ws->scale, y = p.y / ws->scale;
   int at = touch_at(id), kind;
@@ -1233,6 +1280,7 @@ static LPCSTR cursor_name(int kind) {
 }
 
 static void wheel(WPARAM wp, LPARAM lp, int horizontal) {
+  win_sync_scale_for_input(ws->h);
   POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
   ScreenToClient(ws->h, &p);
   UINT lines = 3;
@@ -1266,15 +1314,19 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           // Worker / outside wake (`mb_host_wake_now`): set outside_asked so
           // even hidden embedded surfaces drain queued worker results, and
           // schedule active surfaces to render.
+          InterlockedExchange(&embed_outside_wake_posted, 0);
           outside_asked = 1;
           for (int k = 1; k < MB_WINS; k++) {
             if (win_slots[k].h) win_slots[k].want_frame = 1;
           }
+        } else {
+          mb_win_embed_on_wm_app_zero(&embed_sched);
         }
         mb_embed_tick();
         return 0;
       case WM_TIMER:
         if (wp == MB_EMBED_TIMER_ID) {
+          mb_win_embed_on_timer_fired(&embed_sched);
           mb_embed_tick();
           return 0;
         }
@@ -1301,6 +1353,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
       case WM_DESTROY:
         KillTimer(h, MB_EMBED_TIMER_ID);
+        mb_win_embed_on_timer_killed(&embed_sched);
+        mb_win_embed_sched_reset(&embed_sched);
+        InterlockedExchange(&embed_outside_wake_posted, 0);
         return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
@@ -1351,6 +1406,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       snap_set(on ? 2 : 0);
     }
     return 0;
+  }
+  // Sync child/window DPI scale before routing mouse events to either WebView2 or canvas.
+  if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) {
+    win_sync_scale_for_input(h);
   }
   // the mouse over a web view (win_views.cpp) is its page's
   if (((msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || msg == WM_MOUSELEAVE) && mb_views_input(msg, wp, lp)) {
@@ -1478,9 +1537,17 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (ws->inset && wp == HTMAXBUTTON) return 0;
       break;
     case WM_CAPTURECHANGED:
-      if (ws->snap_held && (HWND)lp != h) {
-        ws->snap_held = 0;
-        snap_set(0);
+      if ((HWND)lp != h) {
+        if (ws->snap_held) {
+          ws->snap_held = 0;
+          snap_set(0);
+        }
+        if (ws->mouse_captured_mask) {
+          int mask = ws->mouse_captured_mask;
+          ws->mouse_captured_mask = 0;
+          if (mask & 1) pointer_by(0, 3, -1, -1, 0);
+          if (mask & 2) pointer_by(0, 3, -1, -1, 3);
+        }
       }
       break;
     case WM_PAINT: {
@@ -1491,7 +1558,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (win_slot_away(ws)) ws->deferred_frame = 1;
       else {
         ws->want_frame = 1;
-        if (embed_mode && embed_msg_hwnd) PostMessageW(embed_msg_hwnd, WM_APP, 0, 0);
+        if (embed_mode) embed_schedule_wake();
       }
       return 0;
     }
@@ -1549,13 +1616,24 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         mb_render_trim_window(h);
       } else if (!IsIconic(h) && !win_render_suspended()) {
         // Hidden windows had their swapchain trimmed to 16x16, so always schedule a fresh redraw on show.
+        win_sync_scale(h);
         mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 1);
-        if (embed_mode && embed_msg_hwnd) PostMessageW(embed_msg_hwnd, WM_APP, 0, 0);
+        if (embed_mode) embed_schedule_wake();
       } else {
         ws->deferred_frame = 1;
       }
       break;
+    case WM_WINDOWPOSCHANGED:
+      if (win_sync_scale(h)) {
+        if (win_slot_away(ws)) ws->deferred_frame = 1;
+        else {
+          ws->want_frame = 1;
+          if (embed_mode) embed_schedule_wake();
+        }
+      }
+      break;
     case WM_SIZE:
+      win_sync_scale(h);
       if (win_active >= 0)
         mb_views_window_visible(win_active, wp != SIZE_MINIMIZED && IsWindowVisible(h) && !win_render_suspended());
       if (wp == SIZE_MINIMIZED) {
@@ -1564,7 +1642,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         mb_render_trim();
       } else if (IsWindowVisible(h) && !win_render_suspended()) {
         mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 1);
-        if (embed_mode && embed_msg_hwnd) PostMessageW(embed_msg_hwnd, WM_APP, 0, 0);
+        if (embed_mode) embed_schedule_wake();
       } else {
         ws->deferred_frame = 1;
       }
@@ -1705,6 +1783,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       RECT *r = (RECT *)lp;
       SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
                    SWP_NOZORDER | SWP_NOACTIVATE);
+      win_sync_scale(h);
       int k = win_of(h);
       if (badge_now_app > 0 && win_has_taskbar_button(k, h)) {
         badge_worker_started = 1;
@@ -1713,10 +1792,18 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (win_slot_away(ws)) ws->deferred_frame = 1;
       else {
         ws->want_frame = 1;
-        if (embed_mode && embed_msg_hwnd) PostMessageW(embed_msg_hwnd, WM_APP, 0, 0);
+        if (embed_mode) embed_schedule_wake();
       }
       return 0;
     }
+    case WM_DPICHANGED_AFTERPARENT:
+      win_sync_scale(h);
+      if (win_slot_away(ws)) ws->deferred_frame = 1;
+      else {
+        ws->want_frame = 1;
+        if (embed_mode) embed_schedule_wake();
+      }
+      return 0;
     case WM_GETOBJECT: {
       intptr_t r;
       if ((h == hwnd || embed_mode) && mb_a11y_object(h, wp, lp, &r)) return (LRESULT)r;
@@ -1728,7 +1815,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_POINTERCAPTURECHANGED:
       if (touch(h, msg, wp)) return 0;
       break;
-    case WM_LBUTTONDOWN: SetCapture(h); SetFocus(h); pointer(0, lp); return 0;
+    case WM_LBUTTONDOWN: ws->mouse_captured_mask |= 1; SetCapture(h); SetFocus(h); pointer(0, lp); return 0;
     case WM_MOUSEMOVE:
       if (!ws->tracking_leave) {
         TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
@@ -1746,15 +1833,19 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       ws->right_down = 0;
       return 0;
     // the middle button: the host's 3, down and up, held as the primary is (the window's till it is let go)
-    case WM_MBUTTONDOWN: SetCapture(h); SetFocus(h); pointer_button(0, lp, 3); return 0;
+    case WM_MBUTTONDOWN: ws->mouse_captured_mask |= 2; SetCapture(h); SetFocus(h); pointer_button(0, lp, 3); return 0;
     case WM_MBUTTONUP:
-      if (!(wp & (MK_LBUTTON | MK_RBUTTON))) ReleaseCapture();
+      ws->mouse_captured_mask &= ~2;
+      if (!ws->mouse_captured_mask && !(wp & (MK_LBUTTON | MK_RBUTTON)) && GetCapture() == h) {
+        ReleaseCapture();
+      }
       pointer_button(2, lp, 3);
       return 0;
     case WM_INPUT: lock_input(h, lp); break;
     case WM_CONTEXTMENU: return 0;
     case WM_SETCURSOR:
       if (LOWORD(lp) == HTCLIENT) {
+        win_sync_scale(h);
         POINT p;
         GetCursorPos(&p);
         ScreenToClient(h, &p);
@@ -1781,7 +1872,11 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       }
       return 0;
     }
-    case WM_LBUTTONUP: ReleaseCapture(); pointer(2, lp); return 0;
+    case WM_LBUTTONUP:
+      ws->mouse_captured_mask &= ~1;
+      if (!ws->mouse_captured_mask && GetCapture() == h) ReleaseCapture();
+      pointer(2, lp);
+      return 0;
     case WM_MOUSEWHEEL: wheel(wp, lp, 0); return 0;
     case WM_MOUSEHWHEEL: wheel(wp, lp, 1); return 0;
     case WM_KEYDOWN:
@@ -2193,22 +2288,35 @@ int32_t mb_host_platform(void) { return 3; }
 // A frame asked for: of every window of the run where there are several (what changed may be any's: each draws only
 // what changed of its own), else the one.
 void mb_host_request_frame(void) {
+  int marked = 0;
   for (int k = 0; k < MB_WINS; k++) {
     if (embed_mode && k == 0) continue;
-    if (k == 0 || win_slots[k].h) win_slots[k].want_frame = 1;
+    if (k == 0 || win_slots[k].h) {
+      win_slots[k].want_frame = 1;
+      marked = 1;
+    }
   }
-  if (embed_mode && embed_msg_hwnd) PostMessageW(embed_msg_hwnd, WM_APP, 0, 0);
+  if (embed_mode && marked) embed_schedule_wake();
 }
 
 void mb_host_request_frame_win(int wid) {
   if (wid >= 0 && wid < MB_WINS && !(embed_mode && wid == 0) && (wid == 0 || win_slots[wid].h)) {
     win_slots[wid].want_frame = 1;
+    if (embed_mode) embed_schedule_wake();
   }
-  if (embed_mode && embed_msg_hwnd) PostMessageW(embed_msg_hwnd, WM_APP, 0, 0);
 }
 
 void mb_app_wake(void) {
-  if (hwnd) PostMessageW(hwnd, WM_APP, 1, 0);
+  if (!hwnd) return;
+  if (embed_mode) {
+    if (InterlockedCompareExchange(&embed_outside_wake_posted, 1, 0) == 0) {
+      if (!PostMessageW(hwnd, WM_APP, 1, 0)) {
+        InterlockedExchange(&embed_outside_wake_posted, 0);
+      }
+    }
+    return;
+  }
+  PostMessageW(hwnd, WM_APP, 1, 0);
 }
 
 // Embedded host mode (Stage 2a): host owns the Win32 message loop and top-level
@@ -2221,6 +2329,9 @@ void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer_fn, mb_wheel_fn whe
     return;
   }
   embed_mode = 1;
+  mb_win_embed_sched_reset(&embed_sched);
+  InterlockedExchange(&embed_outside_wake_posted, 0);
+  mb_render_set_embed_mode(1);
   mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
   for (int k = 0; k < MB_WINS; k++) win_slots[k].last_begin = -1.0;
 
@@ -2243,15 +2354,33 @@ void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer_fn, mb_wheel_fn whe
   }
 }
 
+static void embed_sync_timer(int force_rearm) {
+  if (!embed_mode || !embed_msg_hwnd || embed_sched.in_tick) return;
+  int slot_live[MB_WINS];
+  double paced[MB_WINS];
+  for (int k = 0; k < MB_WINS; k++) {
+    slot_live[k] = win_slots[k].h != NULL;
+    paced[k] = win_slots[k].paced_at;
+  }
+  unsigned int delay_ms = 0u;
+  int action = mb_win_embed_plan_timer(&embed_sched, any_want_frame(), mb_now_ms(), wake_at, paced, slot_live, MB_WINS,
+                                       force_rearm, &delay_ms);
+  if (action > 0) SetTimer(embed_msg_hwnd, MB_EMBED_TIMER_ID, delay_ms, NULL);
+  else if (action < 0) KillTimer(embed_msg_hwnd, MB_EMBED_TIMER_ID);
+}
+
 void mb_embed_tick(void) {
   if (!embed_mode || !render_ready) return;
+  if (!mb_win_embed_tick_enter(&embed_sched)) return;
   if (mb_post_pending()) {
     told_between(MB_OUTSIDE_POSTED, 0);
   }
   double now = mb_now_ms();
   if (wake_at >= 0.0 && now >= wake_at) {
     wake_at = -1.0;
-    mb_host_request_frame();
+    for (int k = 1; k < MB_WINS; k++) {
+      if (win_slots[k].h) win_slots[k].want_frame = 1;
+    }
   }
   for (int k = 1; k < MB_WINS; k++) {
     if (!win_slots[k].h || win_slots[k].paced_at < 0.0) continue;
@@ -2267,14 +2396,8 @@ void mb_embed_tick(void) {
   if (!frames_round()) {
     reset_all_last_begin();
   }
-  int need_timer = any_want_frame() || wake_at >= 0.0;
-  for (int k = 1; k < MB_WINS && !need_timer; k++) {
-    if (win_slots[k].h && win_slots[k].paced_at >= 0.0) need_timer = 1;
-  }
-  if (embed_msg_hwnd) {
-    if (need_timer) SetTimer(embed_msg_hwnd, MB_EMBED_TIMER_ID, 16, NULL);
-    else KillTimer(embed_msg_hwnd, MB_EMBED_TIMER_ID);
-  }
+  mb_win_embed_tick_leave(&embed_sched);
+  embed_sync_timer(1);
 }
 
 int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg) {
@@ -2326,8 +2449,7 @@ int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg) {
   }
   if (clear_bg) mb_render_set_clear(wid, 1);
   w->want_frame = 1;
-  SetTimer(embed_msg_hwnd, MB_EMBED_TIMER_ID, 16, NULL);
-  PostMessageW(embed_msg_hwnd, WM_APP, 0, 0);
+  embed_schedule_wake();
   return wid;
 }
 
@@ -2719,9 +2841,15 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       free(title);
       return 1;
     }
-    case 6:
-      ws->want_frame = 1;
+    case 6: {
+      int slot_live[MB_WINS];
+      for (int k = 0; k < MB_WINS; k++) slot_live[k] = win_slots[k].h != NULL;
+      int target = mb_win_embed_resolve_op6_target(embed_mode, wid, win_active, MB_WINS, slot_live);
+      if (target < 0) return 0;
+      win_slots[target].want_frame = 1;
+      if (embed_mode) embed_schedule_wake();
       return 1;
+    }
     case 7:
       return !presenting;
     // (what window `wid` is now: 8 | win_state_bits, 0 none such)
@@ -2878,8 +3006,11 @@ void mb_host_wake_after(double ms) {
   if (isfinite(t) && (wake_at < 0.0 || t < wake_at)) {
     wake_at = t;
     if (embed_mode && embed_msg_hwnd) {
-      if (ms <= 0.0) PostMessageW(embed_msg_hwnd, WM_APP, 1, 0);
-      else SetTimer(embed_msg_hwnd, MB_EMBED_TIMER_ID, 16, NULL);
+      if (ms <= 0.0) {
+        embed_schedule_wake();
+      } else {
+        embed_sync_timer(0);
+      }
     }
   }
 }
@@ -3636,7 +3767,12 @@ void mb_host_window_drag(void) {
   ws->drag_at = at;
   if (event_by == 1) {
     // (a maximized window stays: its title bar's drag would make it as it was first)
-    if (!IsZoomed(ws->h)) ws->touch_moving = 1, ws->touch_move_from = at, GetWindowRect(ws->h, &ws->touch_move_rect);
+    HWND target = (embed_mode && ws->h) ? GetAncestor(ws->h, GA_ROOT) : ws->h;
+    if (target && !IsZoomed(target)) {
+      ws->touch_moving = 1;
+      ws->touch_move_from = at;
+      GetWindowRect(target, &ws->touch_move_rect);
+    }
     return;
   }
   PostMessageW(ws->h, WM_MB_DRAG, 0, 0);

@@ -169,6 +169,7 @@ test "a11y_serialize: a11y_update_text matches reference serializer byte-for-byt
     kids: root_kids,
     controls: 0,
     active_descendant: 0,
+    clip: Option::None,
   })
   for i in 1..<21 {
     let has_range = i == 3
@@ -190,6 +191,7 @@ test "a11y_serialize: a11y_update_text matches reference serializer byte-for-byt
       kids: if i == 1 { [536870914, 536870915] } else { [] },
       controls: if has_refs { 536870920 } else { 0 },
       active_descendant: if has_refs { 536870921 } else { 0 },
+      clip: Option::None,
     })
   }
   let got = a11y_update_text(true, 536870913, nodes)
@@ -310,5 +312,148 @@ test "a11y_serialize: Tree::drawn_bounds matches Tree::drawn_of across scaled an
       }
     }
     Option::None => as_check(false, "view_app missing")
+  }
+}
+
+test "a11y_serialize: plain scroll_box emits fixed viewport clip on virtual ScrollArea" {
+  let sc = view::Scroll::new()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.as_col().width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(200.0)))
+      root.box(fn(hdr) {
+        hdr.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(50.0)))
+          .says(view::Live::Is(Some(view::said(view::Role::Button, label="HeaderBtn")))) |> ignore
+      })
+      scroll_box(
+        root,
+        fn(body) {
+          for i in 0..<10 {
+            body.box(fn(row) {
+              row.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(30.0)))
+                .says(view::Live::Is(Some(view::said(view::Role::Button, label="Row \{i}")))) |> ignore
+            })
+          }
+        },
+        scroll=sc,
+        fill=false,
+      ).width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(100.0))) |> ignore
+    },
+    w=200.0,
+    h=200.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+  )
+  t.set_a11y(true)
+  t.draw()
+  sc.put(60.0)
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  let wire = t.a11y_update()
+  match a11y_update_read(wire) {
+    Some((_, _, parsed)) => {
+      let mut saw_clip = false
+      for n in parsed {
+        if n.role == "ScrollArea" && n.flags == "v" {
+          as_check(n.y < 50.0, "expected scrolled virtual ScrollArea content y < 50.0, got \{n.y}")
+          match n.clip {
+            Some((cx, cy, cw, ch)) => {
+              as_check(
+                (cx - 0.0).abs() < 0.5 && (cy - 50.0).abs() < 0.5 && (cw - 200.0).abs() < 0.5 && (ch - 100.0).abs() < 0.5,
+                "expected ScrollArea viewport clip (0,50,200,100), got (\{cx},\{cy},\{cw},\{ch})",
+              )
+              saw_clip = true
+            }
+            Option::None => as_check(false, "virtual ScrollArea missing viewport clip; wire=[\{wire}]")
+          }
+        }
+      }
+      as_check(saw_clip, "expected virtual ScrollArea node with viewport clip in plain scroll_box update")
+    }
+    Option::None => as_check(false, "a11y_update_read returned None for scroll_box update")
+  }
+}
+
+test "a11y_serialize: semantic Role::List scroll holder and 0-height viewport both emit clip" {
+  let sc = view::Scroll::new()
+  let vp_h : signals::Signal[Double] = signals::signal(100.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.as_col().width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(200.0)))
+      root.box(fn(hdr) {
+        hdr.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(50.0)))
+          .says(view::Live::Is(Some(view::said(view::Role::Button, label="HeaderBtn")))) |> ignore
+      })
+      scroll_box(
+        root,
+        fn(body) {
+          body.says(view::Live::Is(Some(view::said(view::Role::List, label="Rows")))) |> ignore
+          for i in 0..<6 {
+            body.box(fn(row) {
+              row.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(30.0)))
+                .says(view::Live::Is(Some(view::said(view::Role::Button, label="Row \{i}")))) |> ignore
+            })
+          }
+        },
+        scroll=sc,
+        fill=false,
+      ).width(view::Live::Is(Some(200.0))).height(view::Live::By(fn() { Some(vp_h.get()) })) |> ignore
+    },
+    w=200.0,
+    h=200.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+  )
+  t.set_a11y(true)
+  t.draw()
+  sc.put(60.0)
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  let wire1 = t.a11y_update()
+  match a11y_update_read(wire1) {
+    Some((_, _, parsed)) => {
+      let mut saw_list_clip = false
+      for n in parsed {
+        if n.role == "List" && n.label == "Rows" {
+          match n.clip {
+            Some((cx, cy, cw, ch)) => {
+              as_check(
+                (cx - 0.0).abs() < 0.5 && (cy - 50.0).abs() < 0.5 && (cw - 200.0).abs() < 0.5 && (ch - 100.0).abs() < 0.5,
+                "expected List scroll holder clip (0,50,200,100), got (\{cx},\{cy},\{cw},\{ch})",
+              )
+              saw_list_clip = true
+            }
+            Option::None => as_check(false, "semantic List scroll holder missing viewport clip; wire=[\{wire1}]")
+          }
+        }
+      }
+      as_check(saw_list_clip, "expected List node with clip in wire1")
+    }
+    Option::None => as_check(false, "a11y_update_read failed on semantic List scroll_box")
+  }
+  // Collapse viewport height to 0: wire MUST still emit clip (0,50,200,0), not None!
+  vp_h.set(0.0)
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  let wire2 = t.a11y_update()
+  match a11y_update_read(wire2) {
+    Some((_, _, parsed)) => {
+      let mut saw_empty_clip = false
+      for n in parsed {
+        if n.role == "List" && n.label == "Rows" {
+          match n.clip {
+            Some((_, cy, cw, ch)) => {
+              as_check(
+                (cy - 50.0).abs() < 0.5 && (cw - 200.0).abs() < 0.5 && ch.abs() < 0.5,
+                "expected empty viewport clip (_,50,200,0), got (_,\{cy},\{cw},\{ch})",
+              )
+              saw_empty_clip = true
+            }
+            Option::None => as_check(false, "collapsed 0-height viewport dropped clip; wire=[\{wire2}]")
+          }
+        }
+      }
+      as_check(saw_empty_clip, "expected empty viewport clip in wire2")
+    }
+    Option::None => as_check(false, "a11y_update_read failed on 0-height scroll_box")
   }
 }

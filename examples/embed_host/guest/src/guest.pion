@@ -16,6 +16,9 @@ let key_down_by_wid : Map[Int, Int] = Map::new()
 let key_up_by_wid : Map[Int, Int] = Map::new()
 let space_on_by_wid : Map[Int, Int] = Map::new()
 let space_off_by_wid : Map[Int, Int] = Map::new()
+let btn_pressed_by_wid : Map[Int, Int] = Map::new()
+let btn_clicks_by_wid : Map[Int, Int] = Map::new()
+let btn_rect_by_wid : Map[Int, (Int, Int, Int, Int)] = Map::new()
 let started : signals::Ref[Bool] = signals::ref_new(false)
 
 fn ensure_started() -> Unit {
@@ -35,6 +38,9 @@ fn ensure_started() -> Unit {
       key_up_by_wid[wid] = 0
       space_on_by_wid[wid] = 0
       space_off_by_wid[wid] = 0
+      btn_pressed_by_wid[wid] = 0
+      btn_clicks_by_wid[wid] = 0
+      btn_rect_by_wid[wid] = (0, 0, 0, 0)
       let label_title = what
       fn(root : view::View) -> Unit {
         root.ground(fn() { lg::surface_in(root).canvas })
@@ -95,6 +101,31 @@ fn ensure_started() -> Unit {
             on_submit={fn(text) { submits_by_wid[wid] = text }}
           />
         </ui::Col>
+        let _ = root.box(fn(b : view::View) -> Unit {
+          let _ = b
+            .over(view::Live::Is(true))
+            .offset(view::Live::Is((16.0, 220.0)))
+            .width(view::Live::Is(Some(160.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .says(view::Live::Is(Some(view::said(view::Role::Button, label="CaptureBtn"))))
+            .on_press(fn() {
+              let n = match btn_clicks_by_wid.get(wid) { Some(v) => v; None => 0 }
+              btn_clicks_by_wid[wid] = n + 1
+            })
+          let _ = <ui::Text in={b} text="CaptureBtn" size={13.0} color_by=>{lg::surface_in(root).ink} />
+          root.reacts(
+            fn() -> Bool { b.pressed() },
+            fn(down : Bool) -> Unit {
+              btn_pressed_by_wid[wid] = if down { 1 } else { 0 }
+            },
+          )
+          ui::on_before_frame(fn() -> Unit {
+            let (rx, ry, rw, rh) = b.placed_window_now()
+            if rw > 0.0 && rh > 0.0 {
+              btn_rect_by_wid[wid] = (rx.to_int(), ry.to_int(), rw.to_int(), rh.to_int())
+            }
+          })
+        })
       }
     },
     theme=lg::ui_theme,
@@ -121,6 +152,9 @@ pub extern "C" fn guest_embed_detach(wid : Int) -> Unit {
   key_up_by_wid.remove(wid)
   space_on_by_wid.remove(wid)
   space_off_by_wid.remove(wid)
+  btn_pressed_by_wid.remove(wid)
+  btn_clicks_by_wid.remove(wid)
+  btn_rect_by_wid.remove(wid)
 }
 
 pub extern "C" fn guest_embed_view(wid : Int) -> Ptr {
@@ -172,4 +206,20 @@ pub extern "C" fn guest_embed_space_on_count(wid : Int) -> Int {
 
 pub extern "C" fn guest_embed_space_off_count(wid : Int) -> Int {
   match space_off_by_wid.get(wid) { Some(n) => n; None => 0 }
+}
+
+pub extern "C" fn guest_embed_btn_pressed(wid : Int) -> Int {
+  match btn_pressed_by_wid.get(wid) { Some(n) => n; None => 0 }
+}
+
+pub extern "C" fn guest_embed_btn_clicks(wid : Int) -> Int {
+  match btn_clicks_by_wid.get(wid) { Some(n) => n; None => 0 }
+}
+
+pub extern "C" fn guest_embed_btn_center_x(wid : Int) -> Int {
+  match btn_rect_by_wid.get(wid) { Some((x, _, w, _)) if w > 0 => x + w / 2; _ => -1 }
+}
+
+pub extern "C" fn guest_embed_btn_center_y(wid : Int) -> Int {
+  match btn_rect_by_wid.get(wid) { Some((_, y, _, h)) if h > 0 => y + h / 2; _ => -1 }
 }

@@ -23,6 +23,7 @@ bench "a11y: serialize 200 semantic nodes x50" {
     kids: root_kids,
     controls: 0,
     active_descendant: 0,
+    clip: Option::None,
   })
   for i in 1..<201 {
     nodes.push(A11yNode::{
@@ -42,6 +43,7 @@ bench "a11y: serialize 200 semantic nodes x50" {
       kids: [],
       controls: 0,
       active_descendant: 0,
+      clip: Option::None,
     })
   }
   let mut total = 0

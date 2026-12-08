@@ -65,6 +65,7 @@ pub struct A11yNode {
   priv kids : Array[Int]
   priv controls : Int
   priv active_descendant : Int
+  priv clip : Option[(Double, Double, Double, Double)]
 }
 
 ///|
@@ -233,8 +234,13 @@ fn a11y_write_range(sb : StringBuilder, range : Option[(Double, Double, Double)]
   }
 }
 
-fn a11y_write_refs(sb : StringBuilder, controls : Int, active_descendant : Int) -> Unit {
-  if controls > 0 || active_descendant > 0 {
+fn a11y_write_refs(
+  sb : StringBuilder,
+  controls : Int,
+  active_descendant : Int,
+  clip : Option[(Double, Double, Double, Double)],
+) -> Unit {
+  if controls > 0 || active_descendant > 0 || clip is Some(_) {
     sb.write_char(a11y_sep_char)
     if controls > 0 {
       a11y_write_int(sb, controls)
@@ -242,6 +248,19 @@ fn a11y_write_refs(sb : StringBuilder, controls : Int, active_descendant : Int) 
     sb.write_char(a11y_sep_char)
     if active_descendant > 0 {
       a11y_write_int(sb, active_descendant)
+    }
+    match clip {
+      Some((cx, cy, cw, ch)) => {
+        sb.write_char(a11y_sep_char)
+        a11y_write_length(sb, cx)
+        sb.write_char(',')
+        a11y_write_length(sb, cy)
+        sb.write_char(',')
+        a11y_write_length(sb, cw)
+        sb.write_char(',')
+        a11y_write_length(sb, ch)
+      }
+      Option::None => ()
     }
   }
 }
@@ -283,7 +302,7 @@ fn A11yNode::write_line(self : A11yNode, sb : StringBuilder) -> Unit {
     }
     a11y_write_int(sb, k)
   }
-  a11y_write_refs(sb, self.controls, self.active_descendant)
+  a11y_write_refs(sb, self.controls, self.active_descendant, self.clip)
 }
 
 ///|
@@ -337,6 +356,16 @@ fn a11y_update_read(text : String) -> Option[(Bool, Int, Array[A11yNode])] {
       kids: if f[16] == "" { [] } else { collections::arr_map(f[16].split(","), fn(k) { num(k) }) },
       controls: if f.length() > 17 && f[17] != "" { num(f[17]) } else { 0 },
       active_descendant: if f.length() > 18 && f[18] != "" { num(f[18]) } else { 0 },
+      clip: if f.length() > 19 && f[19] != "" {
+        let cs = collections::arr_map(f[19].split(","), fn(v) { real(v) })
+        if cs.length() == 4 && cs[2] >= 0.0 && cs[3] >= 0.0 {
+          Some((cs[0], cs[1], cs[2], cs[3]))
+        } else {
+          Option::None
+        }
+      } else {
+        Option::None
+      },
     })
   }
   Some((head[1] == "1", num(head[2]), told))
@@ -467,6 +496,7 @@ fn a11y_olds(old : Array[SemNode], ks : Array[Int], top : Int, named : Int, top_
       kids: [],
       controls: 0,
       active_descendant: 0,
+      clip: Option::None,
     }
     num.set(k, n)
     place.set(k, (ax, ay))
@@ -549,7 +579,7 @@ pub fn Ctx::a11y_lines(self : Ctx) -> String {
     a11y_write_range(sb, s.range)
     sb.write_char(a11y_sep_char)
     sb.write_string(a11y_actions(s.actions))
-    a11y_write_refs(sb, ctrl_id, act_id)
+    a11y_write_refs(sb, ctrl_id, act_id, Option::None)
     sb.write_char('\n')
   }
   sb.to_string()
@@ -772,6 +802,7 @@ fn Ctx::a11y_old_pass(self : Ctx, out : Array[A11yNode]) -> Int {
     kids: [],
     controls: 0,
     active_descendant: 0,
+    clip: Option::None,
   }
   out.push(root)
   let ks = collections::arr_makei(old.length(), fn(k) { k })
@@ -915,6 +946,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
     kids: [],
     controls: 0,
     active_descendant: 0,
+    clip: Option::None,
   }
   out.push(root)
   let put : Array[Bool] = if has_old { Array::make(old.length(), false) } else { [] }
@@ -974,6 +1006,16 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
       (None, Some(w)) => w.kids
       (None, None) => []
     }
+    let vp_clip = match tree.scroll_viewport_bounds(e.id) {
+      Some((vx, vy, vw, vh)) =>
+        Some((
+          a11y_at(vx),
+          a11y_at(vy),
+          if vw > 0.0 { a11y_at(vw) } else { 0.0 },
+          if vh > 0.0 { a11y_at(vh) } else { 0.0 },
+        ))
+      Option::None => Option::None
+    }
     let node : A11yNode = match e.said {
       Some(s) => {
         if s.controls is Some(_) || s.active_descendant is Some(_) {
@@ -998,6 +1040,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
           kids: kids,
           controls: a11y_resolve_tree_ref(tree, s.controls, old_modal),
           active_descendant: a11y_resolve_tree_ref(tree, s.active_descendant, old_modal),
+          clip: vp_clip,
         }
       }
       None => {
@@ -1019,6 +1062,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
         kids: kids,
         controls: 0,
         active_descendant: 0,
+        clip: vp_clip,
       }
       }
     }
@@ -1372,7 +1416,7 @@ fn a11y_mirror_lines_put(sb_cap_1 : StringBuilder, self_cap_2 : A11yMirror, k : 
     a11y_write_range(sb_cap_1, n.range)
     sb_cap_1.write_char(a11y_sep_char)
     sb_cap_1.write_string(n.actions)
-    a11y_write_refs(sb_cap_1, n.controls, n.active_descendant)
+    a11y_write_refs(sb_cap_1, n.controls, n.active_descendant, Option::None)
     sb_cap_1.write_char('\n')
   }
   let next = if own && k != 0 { k } else { holder }

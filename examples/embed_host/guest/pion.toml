@@ -25,4 +25,8 @@ flags = [
   "-Wl,/EXPORT:guest_embed_key_up_count",
   "-Wl,/EXPORT:guest_embed_space_on_count",
   "-Wl,/EXPORT:guest_embed_space_off_count",
+  "-Wl,/EXPORT:guest_embed_btn_pressed",
+  "-Wl,/EXPORT:guest_embed_btn_clicks",
+  "-Wl,/EXPORT:guest_embed_btn_center_x",
+  "-Wl,/EXPORT:guest_embed_btn_center_y",
 ]

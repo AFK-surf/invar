@@ -66,6 +66,8 @@ struct Node {
   int id = 0, parent = 0, widget = 0, controls = 0, active_descendant = 0;
   std::wstring role, flags, label, value, description, actions;
   double x = 0, y = 0, w = 0, h = 0;
+  bool has_clip = false;
+  double clip_x = 0, clip_y = 0, clip_w = 0, clip_h = 0;
   bool range = false;
   double low = 0, at = 0, high = 0;
   std::vector<int> kids;
@@ -172,6 +174,65 @@ void place_of(int wid, const Node *n, double *x, double *y) {
   size_t hops = 0;
   for (const Node *p = node_of(wid, n->parent); p && p->id && hops < s.nodes.size(); p = node_of(wid, p->parent), hops++)
     *x += p->x, *y += p->y;
+}
+
+// Reverse paint-order tree hit-test from node `id` at logical point `(x, y)`:
+// later children in `kids` are painted in front of earlier siblings, descendants
+// are painted in front of their ancestors, and `ScrollArea` containers clip
+// descendants to their own viewport bounds. Virtual (`v`) nodes are never
+// returned themselves, only traversed for their children.
+int hit_node_at(int wid, int id, double ox, double oy, double x, double y, bool has_clip,
+                double cx0, double cy0, double cx1, double cy1, size_t depth) {
+  A11ySlot &slot = slot_of(wid);
+  if (depth >= slot.nodes.size()) return 0;
+  const Node *n = node_of(wid, id);
+  if (!n) return 0;
+  double nx = n->id ? ox + n->x : 0.0;
+  double ny = n->id ? oy + n->y : 0.0;
+  double nx1 = nx + n->w;
+  double ny1 = ny + n->h;
+  bool next_clip = has_clip;
+  double ncx0 = cx0, ncy0 = cy0, ncx1 = cx1, ncy1 = cy1;
+  bool apply_clip = false;
+  double clip_x0 = 0.0, clip_y0 = 0.0, clip_x1 = 0.0, clip_y1 = 0.0;
+  if (n->has_clip) {
+    if (n->clip_w <= 0.0 || n->clip_h <= 0.0) return 0;
+    apply_clip = true;
+    clip_x0 = n->clip_x;
+    clip_y0 = n->clip_y;
+    clip_x1 = n->clip_x + n->clip_w;
+    clip_y1 = n->clip_y + n->clip_h;
+  } else if (n->role == L"ScrollArea" && !n->has(L'v')) {
+    if (n->w <= 0.0 || n->h <= 0.0) return 0;
+    apply_clip = true;
+    clip_x0 = nx;
+    clip_y0 = ny;
+    clip_x1 = nx1;
+    clip_y1 = ny1;
+  }
+  if (apply_clip) {
+    if (next_clip) {
+      if (clip_x0 > ncx0) ncx0 = clip_x0;
+      if (clip_y0 > ncy0) ncy0 = clip_y0;
+      if (clip_x1 < ncx1) ncx1 = clip_x1;
+      if (clip_y1 < ncy1) ncy1 = clip_y1;
+    } else {
+      next_clip = true;
+      ncx0 = clip_x0;
+      ncy0 = clip_y0;
+      ncx1 = clip_x1;
+      ncy1 = clip_y1;
+    }
+    if (x < ncx0 || y < ncy0 || x >= ncx1 || y >= ncy1) return 0;
+  }
+  for (size_t i = n->kids.size(); i-- > 0;) {
+    int hit = hit_node_at(wid, n->kids[i], nx, ny, x, y, next_clip, ncx0, ncy0, ncx1, ncy1, depth + 1);
+    if (hit) return hit;
+  }
+  if (!n->id || n->has(L'v')) return 0;
+  if (has_clip && (x < cx0 || y < cy0 || x >= cx1 || y >= cy1)) return 0;
+  if (x >= nx && y >= ny && x < nx1 && y < ny1) return n->id;
+  return 0;
 }
 
 // what is asked of the node's widget, posted to the app (its next frame does it)
@@ -656,24 +717,15 @@ class Root : public IRawElementProviderSimple, public IRawElementProviderFragmen
     AddRef();
     return S_OK;
   }
-  // IRawElementProviderFragmentRoot: the node under a point (the smallest that holds it), the one focused
+  // IRawElementProviderFragmentRoot: the frontmost visible node under a point (paint order + ScrollArea clip), the one focused
   HRESULT STDMETHODCALLTYPE ElementProviderFromPoint(double sx, double sy, IRawElementProviderFragment **out) override {
     *out = NULL;
     if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
     A11ySlot &slot = slot_of(wid);
     POINT o = {0, 0};
     if (slot.win) ClientToScreen(slot.win, &o);
-    double s = scale_for(wid), x = (sx - o.x) / s, y = (sy - o.y) / s, best = -1;
-    int at = 0;
-    for (auto &kv : slot.nodes) {
-      const Node &n = kv.second;
-      if (!n.id || n.has(L'v')) continue;
-      double nx, ny;
-      place_of(wid, &n, &nx, &ny);
-      if (x < nx || y < ny || x >= nx + n.w || y >= ny + n.h) continue;
-      double area = n.w * n.h;
-      if (best < 0 || area < best) best = area, at = n.id;
-    }
+    double s = scale_for(wid), x = (sx - o.x) / s, y = (sy - o.y) / s;
+    int at = hit_node_at(wid, 0, 0.0, 0.0, x, y, false, 0.0, 0.0, 0.0, 0.0, 0);
     if (at) *out = fragment_of(at, wid);
     return S_OK;
   }
@@ -898,6 +950,23 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     }
     if (f.size() > 17 && !f[17].empty()) d.controls = (int)number(f[17]);
     if (f.size() > 18 && !f[18].empty()) d.active_descendant = (int)number(f[18]);
+    if (f.size() > 19 && !f[19].empty()) {
+      double vals[4] = {0.0, 0.0, 0.0, 0.0};
+      int vi = 0;
+      for (size_t k = 0; k < f[19].size() && vi < 4;) {
+        size_t c = f[19].find(L',', k);
+        if (c == std::wstring::npos) c = f[19].size();
+        vals[vi++] = number(f[19].substr(k, c - k));
+        k = c + 1;
+      }
+      if (vi == 4 && vals[2] >= 0.0 && vals[3] >= 0.0) {
+        d.has_clip = true;
+        d.clip_x = vals[0];
+        d.clip_y = vals[1];
+        d.clip_w = vals[2];
+        d.clip_h = vals[3];
+      }
+    }
     told.push_back(d);
   }
   int prev_eff_focus = effective_focus_id(wid);
