@@ -419,6 +419,13 @@ public class BrowserE2E extends Activity {
                     return b != null && !b.loading && b.web != null && b.web.getUrl() == null;
                 });
                 log("s state", () -> state("s"));
+                // a reload after that stop: its first page loaded, the address it was opened at
+                run(() -> NativeViews.control(ids.get("s"), 7, 0));
+                loaded("s", "read ");
+                that("reloaded after its stop: the address it was opened at", () -> {
+                    NativeViews.Browser b = br("s");
+                    return b != null && b.web != null && String.valueOf(b.web.getUrl()).startsWith(BASE + "/read");
+                });
                 open("d", BASE + "/read", "{\"partition\":\"drop-me\"}");
                 run(() -> NativeViews.dropPartition("drop-me"));
                 sleep(2000);
@@ -427,6 +434,17 @@ public class BrowserE2E extends Activity {
                     return b != null && b.error.contains("dropped") && (b.web == null || b.web.getUrl() == null);
                 });
                 log("d state", () -> state("d"));
+                // an address asked of it after, and a reload: shown, its refusal said still, nothing loaded
+                run(() -> NativeViews.siteLoad(ids.get("d"), BASE + "/read?again"));
+                sleep(500);
+                run(() -> NativeViews.control(ids.get("d"), 7, 0));
+                sleep(500);
+                that("refused still after an address and a reload", () -> {
+                    NativeViews.Browser b = br("d");
+                    return b != null && b.error.contains("dropped") && b.url.endsWith("/read?again") && b.pending == null
+                            && (b.web == null || b.web.getUrl() == null);
+                });
+                log("d state after", () -> state("d"));
                 break;
             case "features":
                 features();
