@@ -1,10 +1,24 @@
-# The loopback server e2e.sh's harness loads (the emulator reaches it at 10.0.2.2:8765): pages that set and read a
-# cookie and localStorage (each read put in the page's title, which the browser's state says), a slow page, a clear
+# The loopback server e2e.sh's harness loads (the device reaches it at localhost:8765 through `adb reverse`, a secure
+# context, so that Cache Storage and service workers are there): pages that set and read a cookie, localStorage, Cache
+# Storage and a service worker (each read put in the page's title, which the browser's state says), a slow page, a clear
 # one, new windows, a download sent as an attachment with an unsafe name, a page to find in. Each request logged with
 # the cookie it came with. Loopback alone.
 import http.server, socketserver, sys, time, urllib.parse
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
-LOG = open(sys.argv[2] if len(sys.argv) > 2 else "server.log", "a", buffering=1)
+LOG_PATH = sys.argv[2] if len(sys.argv) > 2 else "server.log"
+
+
+class LOG:
+    # (opened at each line: a log deleted meanwhile, a build's, is made anew)
+    @staticmethod
+    def write(line):
+        with open(LOG_PATH, "a") as f:
+            f.write(line)
+
+# What a page reads of its origin's data: "cookie=… ls=… cache=… sw=N" (service workers registered; "na" none there).
+READ_ALL = ("async function readAll(){var r=await caches.match('/x');var cv=r?await r.text():'';"
+            "var n=navigator.serviceWorker?(await navigator.serviceWorker.getRegistrations()).length:'na';"
+            "return 'cookie='+document.cookie+' ls='+(localStorage.getItem('who')||'')+' cache='+cv+' sw='+n;}")
 
 def page(body, title=''):
     return ('<!doctype html><html><head><meta name="viewport" content="width=device-width">'
@@ -28,12 +42,20 @@ class H(http.server.BaseHTTPRequestHandler):
         q = dict(urllib.parse.parse_qsl(u.query))
         LOG.write('%s %s cookie=%r\n' % (time.strftime('%H:%M:%S'), self.path, self.headers.get('Cookie')))
         if u.path == '/set':
+            # (cookie, localStorage, Cache Storage and a service worker: the page's title says them once all are set)
             a = q.get('a', '')
-            js = ("localStorage.setItem('who','%s');document.title='set cookie='+document.cookie+' ls='+localStorage.getItem('who');" % a)
-            self.send(200, page('<script>%s</script>set %s' % (js, a)), extra=[('Set-Cookie', 'who=%s; Max-Age=86400; Path=/' % a)])
+            js = ("(async function(){try{localStorage.setItem('who','%s');"
+                  "var c=await caches.open('c');await c.put('/x',new Response('%s'));"
+                  "var sw=navigator.serviceWorker?(await navigator.serviceWorker.register('/sw.js'),1):'na';"
+                  "document.title='set '+(await readAll());}catch(e){document.title='set error '+e;}})();" % (a, a))
+            self.send(200, page('<script>%s%s</script>set %s' % (READ_ALL, js, a)),
+                      extra=[('Set-Cookie', 'who=%s; Max-Age=86400; Path=/' % a)])
         elif u.path == '/read':
-            js = "document.title='read cookie='+document.cookie+' ls='+(localStorage.getItem('who')||'');"
-            self.send(200, page('<script>%s</script>read' % js))
+            js = ("(async function(){try{document.title='read '+(await readAll());}"
+                  "catch(e){document.title='read error '+e;}})();")
+            self.send(200, page('<script>%s%s</script>read' % (READ_ALL, js)))
+        elif u.path == '/sw.js':
+            self.send(200, b"self.addEventListener('fetch',function(){});", ctype='text/javascript')
         elif u.path == '/slow':
             self.send_response(200)
             self.send_header('Content-Type', 'text/html; charset=utf-8')

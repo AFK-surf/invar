@@ -52,8 +52,20 @@ final class BrowserProfiles {
     interface Marks {
         java.util.Set<String> load();
 
-        /** Them written as they are now: whether they were. */
-        boolean save(java.util.Set<String> names);
+        /** `name` added to them, written at once (from any thread): whether it was. */
+        boolean add(String name);
+
+        /** `names` taken out of them, written at once (from any thread): whether they were. */
+        boolean remove(java.util.Collection<String> names);
+    }
+
+    /**
+     * `partition`'s kept profile's tombstone written now, from any thread, before anything else of its drop (the
+     * system's WebView not loaded yet, its window not focused yet, or no profiles in this run at all): the first run
+     * with profiles deletes it before its first browser opens. None for the default partition (never kept).
+     */
+    static boolean tombstone(Marks marks, String partition) {
+        return partition == null || partition.isEmpty() || marks.add(keepName(partition));
     }
 
     final Store store;
@@ -111,16 +123,17 @@ final class BrowserProfiles {
             if (!n.startsWith(PREFIX) || n.startsWith(KEEP) || n.startsWith(run)) continue;
             store.delete(n);
         }
-        java.util.Set<String> tomb = marks.load();
-        java.util.TreeSet<String> left = new java.util.TreeSet<>();
-        for (String n : tomb) {
-            if (!n.startsWith(KEEP) || !listed.contains(n)) continue;
+        java.util.ArrayList<String> gone = new java.util.ArrayList<>();
+        for (String n : marks.load()) {
+            if (!n.startsWith(KEEP) || !listed.contains(n)) {
+                gone.add(n);
+                continue;
+            }
             // (deleted before anything of it is used, which would keep it; cleared where it cannot be)
             if (!store.delete(n)) store.clear(n);
-            left.add(n);
             deleting.add(n);
         }
-        if (!left.equals(new java.util.TreeSet<>(tomb))) marks.save(left);
+        if (!gone.isEmpty()) marks.remove(gone);
     }
 
     /** Whether profile `name` was not listed as this run started: one made in this run, cleared before it is used. */
@@ -193,9 +206,7 @@ final class BrowserProfiles {
         if (p.isEmpty()) return;
         String k = keepName(p);
         deleting.add(k);
-        java.util.TreeSet<String> t = new java.util.TreeSet<>(marks.load());
-        t.add(k);
-        marks.save(t);
+        marks.add(k);
         // (deleted before anything of it is used, which keeps it till the next run; cleared now where it cannot be)
         if (open(k) || !store.delete(k)) store.clear(k);
     }

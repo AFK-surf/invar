@@ -49,6 +49,14 @@ public final class UrlPartsTest {
         expect("partition NUL", UrlParts.partitionOk("a\u0000b"), false);
         expect("partition DEL", UrlParts.partitionOk("a\u007fb"), false);
         expect("partition LF", UrlParts.partitionOk("a\nb"), false);
+        // a surrogate alone is no character (its UTF-8 a "?": two such partitions one profile); a pair is one
+        for (String bad : new String[] {"a\uD800", "a\uD801", "\uDC00a", "a\uD800b", "\uDBFF\uDBFF\uDC00\uDC00x"})
+            expect("partition lone surrogate " + bad.length(), UrlParts.partitionOk(bad), false);
+        expect("partition pair (emoji)", UrlParts.partitionOk("acct-\uD83D\uDE00"), true);
+        expect("partition two pairs", UrlParts.partitionOk("\uD83D\uDE00\uD83D\uDE01"), true);
+        expect("pairs hash apart", BrowserProfiles.keepName("acct-\uD83D\uDE00").equals(BrowserProfiles.keepName("acct-\uD83D\uDE01")), false);
+        expect("lone surrogate settings refused", BrowserSettings.parse("{\"partition\":\"a\\ud800\"}"), null);
+        expect("pair settings read", BrowserSettings.parse("{\"partition\":\"a\\ud83d\\ude00\"}").partition, "a\uD83D\uDE00");
         // ends in a number: a standard IPv4 address or none
         for (String bad : new String[] {"0x7f000001", "0x7f.0.0.1", "foo.0x1", "foo.0x", "foo.123", "1.2.3.4.5", "1.2.3.0x4"})
             expect("ends in a number " + bad, UrlParts.hostCanon(bad), null);

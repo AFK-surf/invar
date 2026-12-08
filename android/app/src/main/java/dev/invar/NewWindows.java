@@ -60,13 +60,17 @@ final class NewWindows {
         s.setDomStorageEnabled(false);
         s.setBlockNetworkLoads(true);
         final boolean[] said = {false}, ended = {false};
+        final Runnable[] self = new Runnable[1];
         final Runnable end = () -> {
             if (ended[0]) return;
             ended[0] = true;
+            // (its timeout let go of, where it ends before)
+            main.removeCallbacks(self[0]);
             live.remove(t);
             t.stopLoading();
             t.destroy();
         };
+        self[0] = end;
         t.setWebViewClient(new WebViewClient() {
             void learnt(String u, boolean gesture) {
                 if (said[0] || u == null || u.isEmpty() || "about:blank".equalsIgnoreCase(u)) return;
@@ -77,7 +81,9 @@ final class NewWindows {
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
-                learnt(req.getUrl().toString(), userGesture || req.hasGesture());
+                // (whether a person's gesture opened the window, as its browser's WebView said it: never this
+                // WebView's own navigation's)
+                learnt(req.getUrl().toString(), userGesture);
                 return true;
             }
 
@@ -86,6 +92,13 @@ final class NewWindows {
                 // (where its first navigation was asked nothing of: learnt as it starts, its request answered empty)
                 learnt(u, userGesture);
                 view.stopLoading();
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                // (its page's process gone: this WebView done for, never the app with it)
+                end.run();
+                return true;
             }
 
             @Override

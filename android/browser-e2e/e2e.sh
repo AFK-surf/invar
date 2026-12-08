@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # End-to-end check of the Android host's browser (NativeViews' kind 5) on a device or emulator: a harness app
 # (src/dev/invar/BrowserE2E.java) drives NativeViews as android_host.c does, with the app's own Java sources, AndroidX
-# WebKit and a no-op stub of the app's native library, against a loopback HTTP server (server.py; the emulator reaches
-# it at 10.0.2.2). Each phase is a cold start (`am force-stop` first).
+# WebKit and a no-op stub of the app's native library, against a loopback HTTP server (server.py; the device reaches
+# it at localhost:8765 through `adb reverse`). Each phase is a cold start (`am force-stop` first); a read phase says
+# what it is to find after a colon (`read:a=acct-a,b=` : acct-a's data, none of acct-b's). Any check failing, or a
+# phase not done in 90 s, stops the sequence with exit status 1.
 #
 #   bash android/browser-e2e/e2e.sh build                 # target/android-browser-e2e/e2e.apk (aapt2 + javac + d8 + apksigner, no Gradle)
 #   bash android/browser-e2e/e2e.sh install
 #   bash android/browser-e2e/e2e.sh serve &               # the loopback server, port 8765
-#   bash android/browser-e2e/e2e.sh seq write read drop_active read idle read write read drop_cold read idle read
-#   bash android/browser-e2e/e2e.sh seq features
+#   bash android/browser-e2e/e2e.sh seq write read:a=acct-a,b=acct-b drop_active read:a=,b=acct-b idle \
+#       read:a=,b=acct-b write drop_cold read:a=,b=acct-b drop_early read:a=,b=acct-b
+#   bash android/browser-e2e/e2e.sh seq features prepare_stop
 #   bash android/browser-e2e/e2e.sh seq tmp tmpread       # a run's own profile: nothing of the run before's
 #
 # Needs ANDROID_HOME (default ~/Library/Android/sdk) with build-tools 36.0.0, android-36 and an NDK, a JDK, python3,
@@ -54,17 +57,27 @@ build() {
   echo "built $OUT/e2e.apk"
 }
 
-# A cold start in phase $1; its log (the harness's E2E lines and the host's own) when it is done.
+# A cold start in phase $1 (its expectations $2); its log (the harness's E2E lines and the host's own) once it is done
+# or failed; status 1 where it failed or did not end in 90 s.
 phase() {
+  "$ADB" reverse tcp:8765 tcp:8765 >/dev/null
   "$ADB" shell am force-stop "$PKG"
   "$ADB" logcat -c
-  "$ADB" shell am start -W -n "$PKG/dev.invar.BrowserE2E" --es phase "$1" >/dev/null
-  local i
+  local extra=()
+  [ -n "${2:-}" ] && extra=(--es expect "$2")
+  "$ADB" shell am start -W -n "$PKG/dev.invar.BrowserE2E" --es phase "$1" ${extra[@]+"${extra[@]}"} >/dev/null
+  local i end=""
   for i in $(seq 1 90); do
     sleep 1
-    "$ADB" logcat -d -s E2E:I | grep -q "phase $1 done" && break
+    end="$("$ADB" logcat -d -s E2E:I | grep -oE "phase $1 (done|FAILED.*)" | head -1 || true)"
+    [ -n "$end" ] && break
   done
   "$ADB" logcat -d -v time -s E2E:I mbui:I AndroidRuntime:E | grep -v '^---------'
+  case "$end" in
+    "phase $1 done") return 0 ;;
+    "") echo "phase $1 FAILED: not done in 90 s"; return 1 ;;
+    *) return 1 ;;
+  esac
 }
 
 # What the device keeps of the browsers' profiles: their folders, and which hold a test account's cookie or storage.
@@ -80,13 +93,31 @@ case "${1:-}" in
   seq)
     shift
     n=0
-    for ph in "$@"; do
+    for spec in "$@"; do
       n=$((n + 1))
-      echo "=== $n $ph (cold start after am force-stop)"
-      phase "$ph" | grep -E 'E2E|browser (find|download|new window|left)|refused' | sed 's/^[0-9-]* //'
+      ph="${spec%%:*}"
+      ex=""
+      [ "$ph" != "$spec" ] && ex="${spec#*:}"
+      echo "=== $n $spec (cold start after am force-stop)"
+      mark=$({ wc -l < "$OUT/server.log"; } 2>/dev/null || echo 0)
+      st=0
+      phase "$ph" "$ex" > "$OUT/phase.log" || st=1
+      grep -E 'E2E|browser (find|download|new window|left)|refused|FAILED' "$OUT/phase.log" | sed 's/^[0-9-]* //'
       # (the device's files: readable where adb runs as root, an emulator's google_apis image)
       disk
+      if [ "$ph" = features ] && [ "$st" -eq 0 ]; then
+        # (a new window told to the app is never loaded: the only page of one the server sees is the one the view
+        # followed with open_tab not asked)
+        got="$(tail -n +"$((mark + 1))" "$OUT/server.log" | grep -cE ' /(popped|opened)' || true)"
+        echo "  server: $got request(s) for a new window's page (want 1, the one followed in the view)"
+        [ "$got" = 1 ] || st=1
+      fi
+      if [ "$st" -ne 0 ]; then
+        echo "=== FAILED at $n $spec"
+        exit 1
+      fi
     done
+    echo "=== all $n phases passed"
     ;;
   *) sed -n '2,16p' "$0"; exit 2 ;;
 esac

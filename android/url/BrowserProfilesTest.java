@@ -51,17 +51,23 @@ public final class BrowserProfilesTest {
         }
     }
 
-    static final class FakeMarks implements BrowserProfiles.Marks {
-        java.util.TreeSet<String> saved = new java.util.TreeSet<>();
+    static class FakeMarks implements BrowserProfiles.Marks {
+        final java.util.TreeSet<String> saved = new java.util.TreeSet<>();
         boolean refuse;
 
         public java.util.Set<String> load() {
             return new java.util.TreeSet<>(saved);
         }
 
-        public boolean save(java.util.Set<String> names) {
+        public boolean add(String name) {
             if (refuse) return false;
-            saved = new java.util.TreeSet<>(names);
+            saved.add(name);
+            return true;
+        }
+
+        public boolean remove(java.util.Collection<String> names) {
+            if (refuse) return false;
+            saved.removeAll(names);
             return true;
         }
     }
@@ -186,6 +192,38 @@ public final class BrowserProfilesTest {
         mk9.saved.add("something-else");
         new BrowserProfiles(new FakeStore(), mk9, "r9").sweep();
         expect("stray tombstone let go", mk9.saved.isEmpty(), true);
+
+        // a drop before the window had the focus, or in a run with no profiles at all: its tombstone written at once,
+        // with no BrowserProfiles of the run; the first run with profiles deletes it before any browser, and keeps it
+        // being deleted for that run
+        FakeStore st10 = new FakeStore();
+        FakeMarks mk10 = new FakeMarks();
+        st10.write(ka, "a");
+        st10.write(kb, "b");
+        expect("early tombstone written", BrowserProfiles.tombstone(mk10, "acct-a"), true);
+        expect("early tombstone: the kept name", mk10.saved, new java.util.TreeSet<>(java.util.Arrays.asList(ka)));
+        expect("no tombstone for the default partition", BrowserProfiles.tombstone(mk10, "") && mk10.saved.size() == 1, true);
+        st10.newProcess();
+        BrowserProfiles run10 = new BrowserProfiles(st10, mk10, "r10");
+        run10.sweep();
+        expect("early tombstone: deleted at the next start", st10.data.containsKey(ka), false);
+        expect("early tombstone: b kept", st10.data.get(kb), "b");
+        expect("early tombstone: the run's for it", run10.use("acct-a", true).startsWith("invar-browser-tmp-r10-"), true);
+        // (and the drop itself, once the run gets to it, keeps the tombstone written first: none lost, none twice)
+        run10.drop("acct-a");
+        expect("early tombstone then drop: one", mk10.saved.size(), 1);
+        // a tombstone added by another thread while a run sweeps is not lost (only those taken out are removed)
+        FakeStore st11 = new FakeStore();
+        FakeMarks mk11 = new FakeMarks() {
+            @Override
+            public boolean remove(java.util.Collection<String> names) {
+                add(kb);
+                return super.remove(names);
+            }
+        };
+        mk11.saved.add(ka);
+        new BrowserProfiles(st11, mk11, "r11").sweep();
+        expect("concurrent tombstone kept", mk11.saved, new java.util.TreeSet<>(java.util.Arrays.asList(kb)));
         if (failures > 0) {
             System.err.println("BrowserProfilesTest: " + failures + " failed");
             System.exit(1);
