@@ -1523,3 +1523,170 @@ test "doc_surface_phase2_offscreen_clipped_handle_not_hittable_while_visible_end
   feel_as(-1)
   t.dispose()
 }
+
+///|
+test "doc_surface_touch_menu_copy_dismisses_and_collapses_and_tap_same_caret_toggles" {
+  let h = TestDocHarness::new([("b0", "alpha beta gamma"), ("b1", "delta epsilon")])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      field_menu_bar(root) |> ignore
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.width(view::Live::Is(Some(320.0))).gap(6.0) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b1", fn() { h.text_of("b1") }) |> ignore })
+      })
+    },
+    w=340.0,
+    h=200.0,
+    pointing=Pointing::Finger,
+  )
+  feel_as(2)
+  t.draw()
+  let (bx, by, _, bh) = collections::opt_unwrap(ds.block_rect("b0"))
+  // Long-press "beta" -> select word, show handles, release -> open floating menu.
+  on_pointer(0, bx + 55.0, by + bh / 2.0, 0)
+  t.frame(ms=long_press_ms + 30.0)
+  on_pointer(2, bx + 55.0, by + bh / 2.0, 0)
+  t.draw()
+  let fm = collections::opt_unwrap(field_menu_now())
+  debug_assert(ds.touch_menu && ds.touch_sel_handles, "menu and selection handles open after long-press")
+  // Select All from menu keeps handles and menu open across the entire document.
+  field_edit_now(fm.field, hostapi::text_menu_select_all)
+  t.draw()
+  debug_assert(ds.touch_menu && ds.touch_sel_handles, "Select All from touch menu keeps menu and handles open")
+  debug_assert(field_menu_now() is Some(_), "field_menu_now stays visible after Select All")
+  // Copy from menu copies text, dismisses menu & handles, and collapses caret to selection end.
+  let fm2 = collections::opt_unwrap(field_menu_now())
+  field_edit_now(fm2.field, hostapi::text_menu_copy)
+  t.draw()
+  debug_assert(!ds.touch_menu && !ds.touch_sel_handles && !ds.touch_caret_handle, "Copy dismisses touch menu and handles")
+  debug_assert(field_menu_now() is Option::None, "field_menu_now is None after Copy")
+  debug_assert(t.fake.clipboard == "alpha beta gamma\ndelta epsilon", "clipboard populated on Copy: \{t.fake.clipboard}")
+  let after_copy = collections::opt_unwrap(h.sel.untracked())
+  debug_assert(after_copy == DocSelection::caret("b1", 13), "Copy from touch menu collapsed caret to hi: \{after_copy.focus.block}:\{after_copy.focus.offset}")
+  // Tap existing collapsed caret on touch -> toggles menu on, then off after double_tap_ms.
+  let (b1x, b1y, _, b1h) = collections::opt_unwrap(ds.block_rect("b1"))
+  t.frame(ms=double_tap_ms + 100.0)
+  on_pointer(0, b1x + 280.0, b1y + b1h / 2.0, 0)
+  on_pointer(2, b1x + 280.0, b1y + b1h / 2.0, 0)
+  t.draw()
+  debug_assert(ds.touch_menu && field_menu_now() is Some(_), "tapping existing collapsed caret opens touch menu")
+  t.frame(ms=double_tap_ms + 100.0)
+  on_pointer(0, b1x + 280.0, b1y + b1h / 2.0, 0)
+  on_pointer(2, b1x + 280.0, b1y + b1h / 2.0, 0)
+  t.draw()
+  debug_assert(!ds.touch_menu && field_menu_now() is Option::None, "second single tap on same caret dismisses touch menu")
+  feel_as(-1)
+  t.dispose()
+}
+
+///|
+test "doc_surface_atom_outer_handles_and_menu_cache_and_deleted_fixed_block" {
+  let keys_ref = signals::ref_new(["b0", "atom1", "b1"])
+  let texts : collections::OrderedMap[String, String] = collections::ordered_map_new()
+  texts.set("b0", "top line")
+  texts.set("atom1", "\u{FFFC}")
+  texts.set("b1", "bottom line")
+  let sel_sig : signals::Signal[Option[DocSelection]] = signals::signal(
+    Some(DocSelection::range(DocPos::new("atom1", 1), DocPos::new("b1", 6))),
+  )
+  let block_keys_calls = signals::ref_new(0)
+  let selected_log : Array[DocSelection] = []
+  let model = DocModel::new(
+    block_keys=fn() {
+      block_keys_calls.v = block_keys_calls.v + 1
+      keys_ref.v
+    },
+    block_text=fn(k) { texts.get(k).unwrap_or("") },
+    selection=fn() { sel_sig.get() },
+    on_select=fn(s) {
+      selected_log.push(s)
+      sel_sig.set(Some(s))
+    },
+    on_insert=fn(_) { },
+    on_delete=fn(_) { },
+    on_split=fn() { },
+    on_paste=fn(_, _, _) { },
+  )
+  let ds = DocSurface::new(model)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      field_menu_bar(root) |> ignore
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.width(view::Live::Is(Some(320.0))).gap(6.0) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { texts.get("b0").unwrap_or("") }) |> ignore })
+        doc.box(fn(a : view::View) -> Unit {
+          a.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(32.0))) |> ignore
+          doc_atom(a, ds, "atom1", radius=6.0) |> ignore
+        })
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b1", fn() { texts.get("b1").unwrap_or("") }) |> ignore })
+      })
+    },
+    w=340.0,
+    h=200.0,
+    pointing=Pointing::Finger,
+  )
+  feel_as(2)
+  t.draw()
+  ds.focus()
+  ds.touch_sel_handles = true
+  // Case 1: lo == atom1:1 paints start handle at atom right edge even though atom1 itself is not filled.
+  t.draw()
+  let (ax, ay, aw, ah) = collections::opt_unwrap(ds.block_rect("atom1"))
+  debug_assert(ds.sel_a_frame == t.ctx().frame_no, "lo=atom1:1 must paint start handle")
+  debug_assert((ds.sel_ax - (ax + aw)).abs() < 1.0 && (ds.sel_ay - (ay + ah)).abs() < 1.0, "lo=atom1:1 start handle at atom right edge")
+  // Case 2: hi == atom1:0 paints end handle at atom left edge.
+  sel_sig.set(Some(DocSelection::range(DocPos::new("b0", 0), DocPos::new("atom1", 0))))
+  t.draw()
+  debug_assert(ds.sel_b_frame == t.ctx().frame_no, "hi=atom1:0 must paint end handle")
+  debug_assert((ds.sel_bx - ax).abs() < 1.0 && (ds.sel_by - (ay + ah)).abs() < 1.0, "hi=atom1:0 end handle at atom left edge")
+  // Case 3: Open touch menu must NOT add extra per-frame block_keys() calls beyond closed baseline.
+  sel_sig.set(Some(DocSelection::range(DocPos::new("b0", 0), DocPos::new("b1", 6))))
+  t.draw()
+  let closed_start = block_keys_calls.v
+  for _ in 0..<10 {
+    t.frame(ms=16.0)
+  }
+  let closed_calls = block_keys_calls.v - closed_start
+  ds.touch_menu = true
+  ds.redraw()
+  t.draw()
+  let open_start = block_keys_calls.v
+  for _ in 0..<10 {
+    t.frame(ms=16.0)
+  }
+  let open_calls = block_keys_calls.v - open_start
+  debug_assert(open_calls <= closed_calls, "open touch menu must not add per-frame block_keys() overhead: open=\{open_calls} vs closed=\{closed_calls}")
+  // Case 4: Deleting the fixed handle block mid-drag aborts drag, clears loupe, and never emits stale block key.
+  on_pointer(0, ds.sel_bx + handle_r, ds.sel_by + handle_r, 0)
+  t.draw()
+  debug_assert(ds.handle_drag == 3, "grabbed end handle while anchor fixed in b0")
+  debug_assert(finger_reads() is Some(_), "loupe active during handle drag")
+  keys_ref.v = ["atom1", "b1"]
+  ds.model_changed()
+  debug_assert(ds.handle_drag == 0 && finger_reads() is Option::None, "model_changed with deleted fixed block aborts drag and clears loupe")
+  let before_log = selected_log.length()
+  on_pointer(1, ds.sel_bx + 30.0, ds.sel_by + handle_r, 0)
+  t.draw()
+  debug_assert(selected_log.length() == before_log, "subsequent move after aborted drag emits no stale b0 selection")
+  // Also verify defense-in-depth when block is deleted without calling model_changed().
+  keys_ref.v = ["b0", "atom1", "b1"]
+  sel_sig.set(Some(DocSelection::range(DocPos::new("b0", 0), DocPos::new("b1", 6))))
+  ds.touch_sel_handles = true
+  ds.model_changed()
+  t.draw()
+  on_pointer(0, ds.sel_bx + handle_r, ds.sel_by + handle_r, 0)
+  t.draw()
+  debug_assert(ds.handle_drag == 3, "re-grabbed end handle")
+  keys_ref.v = ["atom1", "b1"]
+  let before_log2 = selected_log.length()
+  on_pointer(1, ds.sel_bx + 40.0, ds.sel_by + handle_r, 0)
+  t.draw()
+  debug_assert(ds.handle_drag == 0 && finger_reads() is Option::None, "doc_handle_drag_to aborts cleanly when fixed block vanished without model_changed")
+  debug_assert(selected_log.length() == before_log2, "no stale b0 selection emitted even without model_changed")
+  feel_as(-1)
+  t.dispose()
+}

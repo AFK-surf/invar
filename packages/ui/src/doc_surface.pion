@@ -249,6 +249,8 @@ pub struct DocSurface {
   priv mut touch_sel_handles : Bool
   priv mut touch_caret_handle : Bool
   priv mut touch_menu : Bool
+  priv mut touch_menu_was : Bool
+  priv mut last_caret_color : Int64
   priv mut handle_drag : Int
   priv mut handle_dy : Double
   priv mut handle_fixed : Option[DocPos]
@@ -324,6 +326,8 @@ pub fn DocSurface::new(model : DocModel) -> DocSurface {
     touch_sel_handles: false,
     touch_caret_handle: false,
     touch_menu: false,
+    touch_menu_was: false,
+    last_caret_color: 0L,
     handle_drag: 0,
     handle_dy: 0.0,
     handle_fixed: Option::None,
@@ -421,6 +425,24 @@ pub fn DocSurface::model_changed(self : DocSurface) -> Unit {
   // (the caret the app put somewhere (an undo, a jump): Up/Down go from where it is now, not a column kept from before)
   self.pref_x = -1.0
   self.sel_cache_valid = false
+  if self.handle_drag != 0 || self.touch_word_drag {
+    let keys = signals::untracked(fn() { (self.model.block_keys)() })
+    let stale_fixed = match self.handle_fixed {
+      Some(fixed) => doc_block_index(keys, fixed.block) < 0
+      Option::None => false
+    }
+    let stale_anchor = if self.touch_word_drag {
+      match self.drag_anchor_a {
+        Some(aa) => doc_block_index(keys, aa.block) < 0
+        Option::None => false
+      }
+    } else {
+      false
+    }
+    if stale_fixed || stale_anchor {
+      doc_surface_abort_touch_drag(self)
+    }
+  }
   self.redraw()
   match (self.surface_node, self.tree) {
     (Some(id), Some(tr)) =>
@@ -1473,6 +1495,7 @@ fn Ctx::paint_doc_block(
   let (base_text, base_sets) = doc_block_content(blk)
   let base_len = utf16::len(base_text)
   let (ink, ph_color, caret_color) = doc_block_default_colors(blk)
+  ds.last_caret_color = caret_color
   let sel_color = (caret_color & 0xFFFFFF00L) | 0x40L
   let ml = utf16::len(ds.marked)
   let is_focus_block = match sel_opt {
@@ -1874,27 +1897,36 @@ fn Ctx::paint_doc_atom(
     return
   }
   match (ds.model.selection)() {
-    Some(sel) if doc_atom_is_selected(ds, self.frame_no, atom, sel) => {
-      let col = match atom.sel_color {
-        Some(cf) => cf()
-        Option::None => (tree_theme().accent & 0xFFFFFF00L) | 0x40L
-      }
+    Some(sel) => {
       let ck = clip_top()
-      let i0 = self.ninst
-      self.emit_rect(ux, uy, w, h, atom.radius, col, 0.0, 0L, alpha)
-      self.paint_tree_field_clip(i0, self.ninst, ux, uy, x, y, w, h, s, ck)
-      if focused && doc_touch_mode() && utf16::len(ds.marked) == 0 && ds.touch_sel_handles && !sel.is_collapsed() {
-        let (lo, hi) = doc_sel_endpoints(ds, self.frame_no, sel)
-        let handle_col = tree_theme().accent
-        if lo.block == atom.key && lo.offset == 0 {
-          self.emit_doc_sel_handle(ds, true, x, y, y + h * s, h * s, handle_col, alpha, ck)
+      if doc_atom_is_selected(ds, self.frame_no, atom, sel) {
+        let col = match atom.sel_color {
+          Some(cf) => cf()
+          Option::None => (tree_theme().accent & 0xFFFFFF00L) | 0x40L
         }
-        if hi.block == atom.key && hi.offset >= 1 {
-          self.emit_doc_sel_handle(ds, false, x + w * s, y, y + h * s, h * s, handle_col, alpha, ck)
+        let i0 = self.ninst
+        self.emit_rect(ux, uy, w, h, atom.radius, col, 0.0, 0L, alpha)
+        self.paint_tree_field_clip(i0, self.ninst, ux, uy, x, y, w, h, s, ck)
+      }
+      if focused && doc_touch_mode() && utf16::len(ds.marked) == 0 {
+        let handle_col = if ds.last_caret_color != 0L { ds.last_caret_color } else { tree_theme().accent }
+        if ds.touch_sel_handles && !sel.is_collapsed() {
+          let (lo, hi) = doc_sel_endpoints(ds, self.frame_no, sel)
+          if lo.block == atom.key {
+            let hx = if lo.offset == 0 { x } else { x + w * s }
+            self.emit_doc_sel_handle(ds, true, hx, y, y + h * s, h * s, handle_col, alpha, ck)
+          }
+          if hi.block == atom.key {
+            let hx = if hi.offset == 0 { x } else { x + w * s }
+            self.emit_doc_sel_handle(ds, false, hx, y, y + h * s, h * s, handle_col, alpha, ck)
+          }
+        } else if sel.is_collapsed() && sel.focus.block == atom.key && ds.touch_caret_handle && field_touch_feel() {
+          let hx = if sel.focus.offset == 0 { x } else { x + w * s }
+          self.emit_doc_caret_handle(ds, hx, y + h * s, h * s, handle_col, alpha, ck)
         }
       }
     }
-    _ => ()
+    Option::None => ()
   }
 }
 
@@ -2182,6 +2214,10 @@ fn doc_extend_drag_selection(ds : DocSurface, x : Double, y : Double) -> Unit {
   let keys = (ds.model.block_keys)()
   let sel = match (ds.drag_anchor_a, ds.drag_anchor_b) {
     (Some(aa), Some(ab)) if ds.drag_mode > 0 => {
+      if doc_block_index(keys, aa.block) < 0 || doc_block_index(keys, ab.block) < 0 {
+        doc_surface_abort_touch_drag(ds)
+        return
+      }
       let (ua, ub) = doc_unit_range_at(ds, hit, is_atom, ds.drag_mode)
       if doc_pos_cmp(keys, ub, aa) <= 0 {
         DocSelection::range(ab, ua)
@@ -2193,7 +2229,13 @@ fn doc_extend_drag_selection(ds : DocSurface, x : Double, y : Double) -> Unit {
         DocSelection::range(aa, ub)
       }
     }
-    (Some(aa), _) => DocSelection::range(aa, hit)
+    (Some(aa), _) => {
+      if doc_block_index(keys, aa.block) < 0 {
+        doc_surface_abort_touch_drag(ds)
+        return
+      }
+      DocSelection::range(aa, hit)
+    }
     _ => DocSelection::caret(hit.block, hit.offset)
   }
   ds.pref_x = -1.0
@@ -2211,11 +2253,12 @@ fn doc_pos_screen_center(ds : DocSurface, pos : DocPos) -> Option[(Double, Doubl
   match ds.mounted_blocks.get(pos.block) {
     Some(blk) => {
       let (bx, by, bw, _) = doc_block_live_rect(blk)
-      let tl = doc_block_ensure_tl(blk, bw)
+      let sc = if blk.w > 0.0 && bw > 0.0 { bw / blk.w } else { 1.0 }
+      let tl = doc_block_ensure_tl(blk, if sc > 0.0 { bw / sc } else { bw })
       let base_len = utf16::len((ds.model.block_text)(pos.block))
       let off = doc_clamp_int(pos.offset, 0, base_len)
       let (cx, cl) = tl.caret(off)
-      Some((bx + cx, by + (cl.to_double() + 0.5) * tl.line_h))
+      Some((bx + cx * sc, by + (cl.to_double() + 0.5) * tl.line_h * sc))
     }
     Option::None =>
     match ds.mounted_atoms.get(pos.block) {
@@ -2250,17 +2293,17 @@ fn doc_surface_menu_rect(ds : DocSurface) -> Option[(Double, Double, Double, Dou
       Option::None => return Some((ds.last_ime_x, ds.last_ime_y, caret_w, ds.last_ime_h, false))
     }
   }
-  let keys = (ds.model.block_keys)()
-  let (lo, hi) = doc_sel_ordered(keys, sel)
+  let (lo, hi) = doc_sel_endpoints(ds, g().frame_no, sel)
   let pos_box = fn(pos : DocPos) -> Option[(Double, Double, Double, Double)] {
     match ds.mounted_blocks.get(pos.block) {
       Some(blk) => {
         let (bx, by, bw, _) = doc_block_live_rect(blk)
-        let tl = doc_block_ensure_tl(blk, bw)
+        let sc = if blk.w > 0.0 && bw > 0.0 { bw / blk.w } else { 1.0 }
+        let tl = doc_block_ensure_tl(blk, if sc > 0.0 { bw / sc } else { bw })
         let base_len = utf16::len((ds.model.block_text)(pos.block))
         let off = doc_clamp_int(pos.offset, 0, base_len)
         let (cx, cl) = tl.caret(off)
-        Some((bx + cx, by + cl.to_double() * tl.line_h, dmax(bw, caret_w), tl.line_h))
+        Some((bx + cx * sc, by + cl.to_double() * tl.line_h * sc, dmax(bw, caret_w), tl.line_h * sc))
       }
       Option::None =>
       match ds.mounted_atoms.get(pos.block) {
@@ -2416,6 +2459,27 @@ fn doc_surface_handle_down(x : Double, y : Double, at : Double) -> Bool {
 }
 
 ///|
+fn doc_surface_abort_touch_drag(ds : DocSurface) -> Unit {
+  let had_finger_read = ds.touch_word_drag || ds.handle_drag != 0
+  (ds.touch_hold_off)()
+  ds.touch_hold_off = fn() { }
+  ds.touch_down = Option::None
+  ds.touch_strayed = false
+  ds.touch_word_drag = false
+  ds.handle_drag = 0
+  ds.handle_fixed = Option::None
+  ds.handle_last_moved = Option::None
+  ds.dragging = false
+  if had_finger_read {
+    tree_finger_read.v.set(Option::None)
+  }
+  if doc_surface_active_drag.v == ds.surface_node {
+    doc_surface_active_drag.v = Option::None
+    tree_edge_stop()
+  }
+}
+
+///|
 fn doc_handle_drag_to(ds : DocSurface, x : Double, y : Double) -> Unit {
   let which = ds.handle_drag
   if which == 0 {
@@ -2442,6 +2506,10 @@ fn doc_handle_drag_to(ds : DocSurface, x : Double, y : Double) -> Unit {
   } else {
     match ds.handle_fixed {
       Some(fixed) => {
+        if doc_block_index(keys, fixed.block) < 0 {
+          doc_surface_abort_touch_drag(ds)
+          return
+        }
         let cmp0 = doc_pos_cmp(keys, moved, fixed)
         if is_atom {
           moved = DocPos::new(raw_hit.block, if cmp0 < 0 { 0 } else { 1 })
@@ -2450,7 +2518,7 @@ fn doc_handle_drag_to(ds : DocSurface, x : Double, y : Double) -> Unit {
         if cmp == 0 {
           // Never collapse a handle-dragged selection to empty: keep at least 1 unit on the dragged side.
           match ds.handle_last_moved {
-            Some(prev) if doc_pos_cmp(keys, prev, fixed) != 0 => moved = prev
+            Some(prev) if doc_block_index(keys, prev.block) >= 0 && doc_pos_cmp(keys, prev, fixed) != 0 => moved = prev
             _ => ()
           }
         }
@@ -2485,6 +2553,7 @@ fn doc_surface_down(pressed_id : view::NodeId, x : Double, y : Double, at : Doub
   ds.touch_down = Option::None
   ds.touch_strayed = false
   ds.touch_word_drag = false
+  ds.touch_menu_was = ds.touch_menu
   ds.touch_menu = false
   // Touch / Finger mode (matching `tree_field_down`): do NOT claim pointer-down so finger drags
   // scroll the enclosing `scrolls` naturally; tap places caret on release (`doc_surface_tapped`),
@@ -2686,7 +2755,8 @@ fn doc_surface_tapped(ds : DocSurface) -> Unit {
   (ds.touch_hold_off)()
   ds.touch_hold_off = fn() { }
   ds.touch_down = Option::None
-  if utf16::len(ds.marked) > 0 {
+  let was_marked = utf16::len(ds.marked) > 0
+  if was_marked {
     let m = ds.marked
     ds.marked = ""
     ds.marked_caret = 0
@@ -2698,7 +2768,9 @@ fn doc_surface_tapped(ds : DocSurface) -> Unit {
   }
   let c = g()
   let said = tree_said_id(sid)
-  if c.focus == said {
+  let was_focused = c.focus == said
+  let was_sel = (ds.model.selection)()
+  if was_focused {
     ds.retell = true
   }
   c.focus_moved(said, visible=false)
@@ -2734,10 +2806,14 @@ fn doc_surface_tapped(ds : DocSurface) -> Unit {
         ds.touch_menu = false
         (ds.model.on_select)(DocSelection::range(DocPos::new(hit.block, 0), DocPos::new(hit.block, 1)))
       } else {
+        let same_caret = was_focused && !was_marked && was_sel == Some(DocSelection::caret(hit.block, hit.offset))
         ds.touch_sel_handles = false
         ds.touch_caret_handle = utf16::len((ds.model.block_text)(hit.block)) > 0
         ds.touch_menu = false
         (ds.model.on_select)(DocSelection::caret(hit.block, hit.offset))
+        if same_caret && !ds.touch_menu_was {
+          doc_surface_open_touch_menu(ds, x, y)
+        }
       }
       ds.last_tap = (t, x, y)
     }
@@ -2943,7 +3019,7 @@ fn doc_surface_can(ds : DocSurface) -> Int {
     Some(s) => !s.is_collapsed()
     Option::None => false
   }
-  let has_blocks = !(ds.model.block_keys)().is_empty()
+  let has_blocks = ds.mounted_blocks.length() > 0 || ds.mounted_atoms.length() > 0 || !(ds.model.block_keys)().is_empty()
   (if has_sel && !ro { hostapi::text_menu_cut } else { 0 }) |
   (if has_sel { hostapi::text_menu_copy } else { 0 }) |
   (if !ro { hostapi::text_menu_paste } else { 0 }) |
@@ -2986,22 +3062,58 @@ fn doc_surface_right_clicked(ds : DocSurface, x : Double, y : Double) -> Unit {
 ///|
 fn doc_surface_edit_now(said : Int, what : Int) -> Bool {
   guard doc_surface_for_said(said) is Some(ds) else { return false }
+  let menu_was = ds.touch_menu
+  let picked = ds.touch_sel_handles
   if what == hostapi::text_menu_copy {
-    doc_surface_copy(ds) |> ignore
+    ds.touch_menu = false
+    ds.touch_sel_handles = false
+    ds.touch_caret_handle = false
+    let copied = doc_surface_copy(ds)
+    if copied && picked {
+      // Copied from a touch selection menu: collapse caret to selection end (matches EditorState::key / Compose copy(cancelSelection)).
+      match (ds.model.selection)() {
+        Some(sel) if !sel.is_collapsed() => {
+          let (_, hi) = doc_sel_endpoints(ds, g().frame_no, sel)
+          (ds.model.on_select)(DocSelection::caret(hi.block, hi.offset))
+        }
+        _ => ()
+      }
+    }
+    ds.redraw()
     true
   } else if what == hostapi::text_menu_cut {
+    ds.touch_menu = false
+    ds.touch_sel_handles = false
+    ds.touch_caret_handle = false
     doc_surface_cut(ds) |> ignore
+    ds.redraw()
     true
   } else if what == hostapi::text_menu_select_all {
-    doc_surface_select_all(ds) |> ignore
+    ds.touch_menu = false
+    let ok = doc_surface_select_all(ds)
+    if ok && (picked || menu_was) {
+      match (ds.model.selection)() {
+        Some(sel) if !sel.is_collapsed() => {
+          ds.touch_sel_handles = true
+          ds.touch_caret_handle = false
+          doc_surface_open_touch_menu(ds, ds.drag_x, ds.drag_y)
+        }
+        _ => ()
+      }
+    }
+    ds.redraw()
     true
   } else if what == hostapi::text_menu_paste {
+    ds.touch_menu = false
+    ds.touch_sel_handles = false
+    ds.touch_caret_handle = false
     if !(ds.read_only)() {
       match clipboard_read() {
         Some(r) => desk.pasting = Some((said, r))
         Option::None => ()
       }
     }
+    ds.redraw()
     true
   } else {
     false
@@ -3011,6 +3123,9 @@ fn doc_surface_edit_now(said : Int, what : Int) -> Bool {
 ///|
 fn doc_surface_apply_clipboard(said : Int, got : Clipboard) -> Bool {
   guard doc_surface_for_said(said) is Some(ds) else { return false }
+  ds.touch_menu = false
+  ds.touch_sel_handles = false
+  ds.touch_caret_handle = false
   if (ds.read_only)() {
     return true
   }
