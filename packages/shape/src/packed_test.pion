@@ -48,19 +48,20 @@ test "Arabic and Indic tables decode on first use to the same numbers, once" {
   debug_assert(physical_equal(arabic_joining_u8(), arabic_joining_u8()), "arabic_joining_u8 kept")
   debug_assert(physical_equal(indic_tables().indices, t.indices), "indic tables kept")
   // Real non-move Channel::send() compile-time Send proof + runtime shared identity check.
+  // Keep side-effecting send() outside debug_assert so --release builds never deadlock in recv().
   let arabic = arabic_joining_u8()
   let ch_arabic : Channel[ImmArray[Int]] = Channel::new(1)
-  debug_assert(ch_arabic.send(arabic), "send arabic_joining_u8")
-  debug_assert(arabic.length() == 749, "arabic still readable after Send")
+  if !ch_arabic.send(arabic) { abort("send arabic_joining_u8") }
+  if arabic.length() != 749 { abort("arabic still readable after Send") }
   match ch_arabic.recv() {
-    Some(got) => debug_assert(physical_equal(got, arabic), "arabic shared across channel")
+    Some(got) => if !physical_equal(got, arabic) { abort("arabic shared across channel") }
     None => abort("missing arabic from channel")
   }
   let ch_indic : Channel[IndicTables] = Channel::new(1)
-  debug_assert(ch_indic.send(t), "send IndicTables")
-  debug_assert(t.indices.length() == 2146, "indic still readable after Send")
+  if !ch_indic.send(t) { abort("send IndicTables") }
+  if t.indices.length() != 2146 { abort("indic still readable after Send") }
   match ch_indic.recv() {
-    Some(got) => debug_assert(physical_equal(got.indices, t.indices), "indic shared across channel")
+    Some(got) => if !physical_equal(got.indices, t.indices) { abort("indic shared across channel") }
     None => abort("missing indic from channel")
   }
 }
