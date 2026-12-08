@@ -3955,7 +3955,10 @@ static int32_t (*carbon_GetEventParameter)(mb_EventRef, uint32_t, uint32_t, uint
 #define MB_HOTKEY_MAX 64
 typedef struct {
   int used;
+  int is_double_tap;
   uint32_t num_id;
+  uint32_t dt_mask;
+  mb_dt_state dt;
   char *id;
   mb_EventHotKeyRef ref;
 } mb_mac_hotkey;
@@ -3964,6 +3967,122 @@ static mb_mac_hotkey mac_hotkeys[MB_HOTKEY_MAX];
 static uint32_t mac_hotkey_next_id = 1;
 static mb_EventHandlerRef mac_hotkey_handler;
 static int carbon_ready;
+static CFMachPortRef mac_dt_tap;
+static CFRunLoopSourceRef mac_dt_tap_src;
+
+static void mac_hotkey_post_id(const char *id_c) {
+  if (!id_c || !*id_c) return;
+  @autoreleasepool {
+    NSString *ns_id = [NSString stringWithUTF8String:id_c];
+    if (ns_id) {
+      NSData *d = [NSJSONSerialization dataWithJSONObject:@{@"id" : ns_id} options:0 error:NULL];
+      if (d) mb_post("mbui.hotkey", (const char *)d.bytes, d.length, NULL, 0);
+    }
+  }
+}
+
+static void mac_dt_cancel_all(void) {
+  for (int i = 0; i < MB_HOTKEY_MAX; i++) {
+    if (mac_hotkeys[i].used && mac_hotkeys[i].is_double_tap) {
+      mb_dt_cancel(&mac_hotkeys[i].dt);
+    }
+  }
+}
+
+static void mac_dt_process_mods(uint32_t mods, uint64_t now_ms) {
+  for (int i = 0; i < MB_HOTKEY_MAX; i++) {
+    if (mac_hotkeys[i].used && mac_hotkeys[i].is_double_tap) {
+      if (mb_dt_on_mods(&mac_hotkeys[i].dt, mac_hotkeys[i].dt_mask, mods, now_ms)) {
+        mac_hotkey_post_id(mac_hotkeys[i].id);
+      }
+    }
+  }
+}
+
+static uint32_t mac_dt_mods_from_flags(CGEventFlags flags) {
+  uint32_t mods = 0;
+  if (flags & kCGEventFlagMaskCommand) mods |= MB_DT_META;
+  if (flags & kCGEventFlagMaskControl) mods |= MB_DT_CTRL;
+  if (flags & kCGEventFlagMaskAlternate) mods |= MB_DT_ALT;
+  if (flags & kCGEventFlagMaskShift) mods |= MB_DT_SHIFT;
+  return mods;
+}
+
+static CGEventRef mac_dt_tap_cb(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *user) {
+  (void)proxy;
+  (void)user;
+  if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+    mac_dt_cancel_all();
+    if (mac_dt_tap) CGEventTapEnable(mac_dt_tap, true);
+    return event;
+  }
+  if (type == kCGEventFlagsChanged) {
+    int64_t kc = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+    // CapsLock (57) or Fn/Globe (63) cancels any pending tap sequence without breaking steady CapsLock state.
+    if (kc == 57 || kc == 63) {
+      mac_dt_cancel_all();
+      return event;
+    }
+    uint32_t mods = mac_dt_mods_from_flags(CGEventGetFlags(event));
+    uint64_t now_ms = (uint64_t)(CACurrentMediaTime() * 1000.0);
+    mac_dt_process_mods(mods, now_ms);
+    return event;
+  }
+  if (type == kCGEventKeyDown || type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown ||
+      type == kCGEventOtherMouseDown || type == kCGEventScrollWheel) {
+    mac_dt_cancel_all();
+  }
+  return event;
+}
+
+static int mac_dt_has_permission(void) {
+  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
+  if (AXIsProcessTrusted()) return 1;
+  static BOOL (*fn_preflight)(void);
+  static int looked;
+  if (!looked) {
+    looked = 1;
+    fn_preflight = (BOOL (*)(void))dlsym(RTLD_DEFAULT, "CGPreflightListenEventAccess");
+  }
+  return (fn_preflight && fn_preflight()) ? 1 : 0;
+}
+
+static int mac_dt_tap_ensure(void) {
+  if (mac_dt_tap) return 1;
+  if (!mac_dt_has_permission()) return 0;
+  CGEventMask mask = CGEventMaskBit(kCGEventFlagsChanged) | CGEventMaskBit(kCGEventKeyDown) |
+                     CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown) |
+                     CGEventMaskBit(kCGEventOtherMouseDown) | CGEventMaskBit(kCGEventScrollWheel);
+  CFMachPortRef tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, mask,
+                                       mac_dt_tap_cb, NULL);
+  if (!tap) return 0;
+  CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
+  if (!src) {
+    CFRelease(tap);
+    return 0;
+  }
+  CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes);
+  CGEventTapEnable(tap, true);
+  mac_dt_tap = tap;
+  mac_dt_tap_src = src;
+  return 1;
+}
+
+static void mac_dt_tap_maybe_stop(void) {
+  if (!mac_dt_tap) return;
+  for (int i = 0; i < MB_HOTKEY_MAX; i++) {
+    if (mac_hotkeys[i].used && mac_hotkeys[i].is_double_tap) return;
+  }
+  CGEventTapEnable(mac_dt_tap, false);
+  if (mac_dt_tap_src) {
+    CFRunLoopRemoveSource(CFRunLoopGetMain(), mac_dt_tap_src, kCFRunLoopCommonModes);
+    CFRelease(mac_dt_tap_src);
+    mac_dt_tap_src = NULL;
+  }
+  CFMachPortInvalidate(mac_dt_tap);
+  CFRelease(mac_dt_tap);
+  mac_dt_tap = NULL;
+}
 
 static int32_t mac_hotkey_event(mb_EventHandlerCallRef call, mb_EventRef event, void *user) {
   (void)call;
@@ -3975,14 +4094,8 @@ static int32_t mac_hotkey_event(mb_EventHandlerCallRef call, mb_EventRef event, 
   }
   if (hkid.signature != 0x4D42484Bu) return -9874;  // 'MBHK'
   for (int i = 0; i < MB_HOTKEY_MAX; i++) {
-    if (mac_hotkeys[i].used && mac_hotkeys[i].num_id == hkid.id && mac_hotkeys[i].id) {
-      @autoreleasepool {
-        NSString *ns_id = [NSString stringWithUTF8String:mac_hotkeys[i].id];
-        if (ns_id) {
-          NSData *d = [NSJSONSerialization dataWithJSONObject:@{@"id" : ns_id} options:0 error:NULL];
-          if (d) mb_post("mbui.hotkey", (const char *)d.bytes, d.length, NULL, 0);
-        }
-      }
+    if (mac_hotkeys[i].used && !mac_hotkeys[i].is_double_tap && mac_hotkeys[i].num_id == hkid.id && mac_hotkeys[i].id) {
+      mac_hotkey_post_id(mac_hotkeys[i].id);
       return 0;
     }
   }
@@ -4027,34 +4140,75 @@ int32_t mb_host_hotkey_set(moonbit_string_t id_s, moonbit_string_t accel_s) {
     if (!id_c || !accel_c) return 0;
     mb_hotkey_spec spec;
     if (!mb_hotkey_parse(accel_c, 1, &spec)) return 0;
+
+    // Locate existing slot with the same id or a free slot before mutating any live registration.
+    int existing = -1, free_slot = -1;
+    for (int i = 0; i < MB_HOTKEY_MAX; i++) {
+      if (mac_hotkeys[i].used && mac_hotkeys[i].id && strcmp(mac_hotkeys[i].id, id_c) == 0) {
+        existing = i;
+        break;
+      }
+      if (!mac_hotkeys[i].used && free_slot < 0) free_slot = i;
+    }
+    int slot = existing >= 0 ? existing : free_slot;
+    if (slot < 0) return 0;
+
+    if (spec.key == MB_HK_KEY_DOUBLE_TAP) {
+      uint32_t dt_mask = mb_hotkey_double_tap_mask(spec.mods);
+      if (dt_mask == 0 || !mac_dt_tap_ensure()) return 0;
+      char *dup = strdup(id_c);
+      if (!dup) return 0;
+      if (existing >= 0) {
+        if (mac_hotkeys[slot].ref && carbon_UnregisterEventHotKey) carbon_UnregisterEventHotKey(mac_hotkeys[slot].ref);
+        free(mac_hotkeys[slot].id);
+        memset(&mac_hotkeys[slot], 0, sizeof mac_hotkeys[slot]);
+      }
+      mac_hotkeys[slot].used = 1;
+      mac_hotkeys[slot].is_double_tap = 1;
+      mac_hotkeys[slot].dt_mask = dt_mask;
+      mb_dt_reset(&mac_hotkeys[slot].dt);
+      mac_hotkeys[slot].dt.prev_mods =
+          mac_dt_mods_from_flags(CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState));
+      mac_hotkeys[slot].id = dup;
+      return 1;
+    }
+
     int vk = mb_hotkey_mac_keycode(spec.key);
     uint32_t mods = mb_hotkey_mac_mods(spec.mods);
     if (vk < 0 || mods == 0) return 0;
     if (!carbon_ensure()) return 0;
-    // Replace existing registration with the same id if present.
-    int slot = -1;
-    for (int i = 0; i < MB_HOTKEY_MAX; i++) {
-      if (mac_hotkeys[i].used && mac_hotkeys[i].id && strcmp(mac_hotkeys[i].id, id_c) == 0) {
-        if (mac_hotkeys[i].ref) carbon_UnregisterEventHotKey(mac_hotkeys[i].ref);
-        free(mac_hotkeys[i].id);
-        memset(&mac_hotkeys[i], 0, sizeof mac_hotkeys[i]);
-        slot = i;
-        break;
-      }
-      if (!mac_hotkeys[i].used && slot < 0) slot = i;
+    // Register replacement before tearing down any prior binding so failure leaves the old hotkey intact.
+    if (existing >= 0 && !mac_hotkeys[slot].is_double_tap && mac_hotkeys[slot].ref) {
+      // Carbon forbids registering the exact same chord twice: temporarily unregister old Carbon ref.
+      carbon_UnregisterEventHotKey(mac_hotkeys[slot].ref);
+      mac_hotkeys[slot].ref = NULL;
     }
-    if (slot < 0) return 0;
     uint32_t num_id = mac_hotkey_next_id++;
     mb_EventHotKeyID hkid = {0x4D42484Bu, num_id};  // 'MBHK'
     mb_EventHotKeyRef ref = NULL;
     if (carbon_RegisterEventHotKey((uint32_t)vk, mods, hkid, carbon_GetApplicationEventTarget(), 0, &ref) != 0 ||
         !ref) {
+      if (existing >= 0 && !mac_hotkeys[slot].is_double_tap) {
+        free(mac_hotkeys[slot].id);
+        memset(&mac_hotkeys[slot], 0, sizeof mac_hotkeys[slot]);
+      }
       return 0;
+    }
+    char *dup = strdup(id_c);
+    if (!dup) {
+      carbon_UnregisterEventHotKey(ref);
+      return 0;
+    }
+    int was_dt = (existing >= 0 && mac_hotkeys[slot].is_double_tap);
+    if (existing >= 0) {
+      free(mac_hotkeys[slot].id);
+      memset(&mac_hotkeys[slot], 0, sizeof mac_hotkeys[slot]);
     }
     mac_hotkeys[slot].used = 1;
     mac_hotkeys[slot].num_id = num_id;
-    mac_hotkeys[slot].id = strdup(id_c);
+    mac_hotkeys[slot].id = dup;
     mac_hotkeys[slot].ref = ref;
+    if (was_dt) mac_dt_tap_maybe_stop();
     return 1;
   }
 }
@@ -4064,14 +4218,17 @@ void mb_host_hotkey_clear(moonbit_string_t id_s) {
     NSString *ns_id = mb_ns_from_string(id_s);
     const char *id_c = ns_id.UTF8String;
     if (!id_c || !*id_c) return;
+    int was_dt = 0;
     for (int i = 0; i < MB_HOTKEY_MAX; i++) {
       if (mac_hotkeys[i].used && mac_hotkeys[i].id && strcmp(mac_hotkeys[i].id, id_c) == 0) {
+        was_dt = mac_hotkeys[i].is_double_tap;
         if (mac_hotkeys[i].ref && carbon_UnregisterEventHotKey) carbon_UnregisterEventHotKey(mac_hotkeys[i].ref);
         free(mac_hotkeys[i].id);
         memset(&mac_hotkeys[i], 0, sizeof mac_hotkeys[i]);
         break;
       }
     }
+    if (was_dt) mac_dt_tap_maybe_stop();
   }
 }
 

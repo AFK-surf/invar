@@ -131,6 +131,94 @@ int main(void) {
   CHECK(mb_hotkey_parse("Ctrl+F13", 1, &s) == 0);
   CHECK(mb_hotkey_parse("Ctrl+F0", 1, &s) == 0);
   CHECK(mb_hotkey_parse("Ctrl+UnknownKey", 1, &s) == 0);
+  CHECK(mb_hotkey_parse("Double", 1, &s) == 0);
+  CHECK(mb_hotkey_parse("DoubleUnknown", 1, &s) == 0);
+  CHECK(mb_hotkey_parse("DoubleMeta+K", 1, &s) == 0);
+  CHECK(mb_hotkey_parse("Ctrl+DoubleMeta", 1, &s) == 0);
+
+  // 3b. Global single-modifier double-tap tokens + platform mapping + state machine.
+  CHECK(mb_hotkey_parse("DoubleMeta", 1, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_CMD &&
+        mb_hotkey_double_tap_mask(s.mods) == MB_DT_META);
+  CHECK(mb_hotkey_parse("DoubleCmd", 1, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_CMD);
+  CHECK(mb_hotkey_parse("DoubleCommand", 1, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_CMD);
+  CHECK(mb_hotkey_parse("DoubleMeta", 0, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_SUPER &&
+        mb_hotkey_double_tap_mask(s.mods) == MB_DT_META);
+  CHECK(mb_hotkey_parse("DoubleCmdOrCtrl", 1, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_CMD &&
+        mb_hotkey_double_tap_mask(s.mods) == MB_DT_META);
+  CHECK(mb_hotkey_parse("DoubleCmdOrCtrl", 0, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_CTRL &&
+        mb_hotkey_double_tap_mask(s.mods) == MB_DT_CTRL);
+  CHECK(mb_hotkey_parse("  doublecontrol  ", 0, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_CTRL);
+  CHECK(mb_hotkey_parse("DoubleCtrl", 1, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_CTRL);
+  CHECK(mb_hotkey_parse("DoubleAlt", 1, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_ALT &&
+        mb_hotkey_double_tap_mask(s.mods) == MB_DT_ALT);
+  CHECK(mb_hotkey_parse("DoubleOption", 1, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_ALT);
+  CHECK(mb_hotkey_parse("DoubleShift", 0, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP && s.mods == MB_HK_SHIFT &&
+        mb_hotkey_double_tap_mask(s.mods) == MB_DT_SHIFT);
+  // Sentinel key must never be accepted by combo-only keycode mappers.
+  CHECK(mb_hotkey_mac_keycode(MB_HK_KEY_DOUBLE_TAP) == -1);
+  CHECK(mb_hotkey_win_vk(MB_HK_KEY_DOUBLE_TAP) == -1);
+
+  {
+    mb_dt_state st;
+    mb_dt_reset(&st);
+
+    // Clean solo double-tap fires once on 2nd release within 400ms window.
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, MB_DT_META, 1000) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, MB_DT_META, 1040) == 0);  // auto-repeat ignored
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, 0, 1080) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, MB_DT_META, 1250) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, 0, 1320) == 1);
+    // Triple tap must NOT double-fire (3rd tap starts a fresh 1st tap).
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, MB_DT_META, 1400) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, 0, 1450) == 0);
+
+    // Intervening key/click/scroll cancels between 1st and 2nd tap.
+    mb_dt_reset(&st);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, MB_DT_CTRL, 2000) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, 0, 2060) == 0);
+    mb_dt_cancel(&st);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, MB_DT_CTRL, 2150) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, 0, 2200) == 0);  // must NOT fire (was fresh 1st tap)
+    // Following tap within window completes the new pair and fires.
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, MB_DT_CTRL, 2320) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, 0, 2380) == 1);
+
+    // Intervening keydown while modifier is held (e.g. Cmd+C) cancels cleanly.
+    mb_dt_reset(&st);
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, MB_DT_META, 3000) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, 0, 3050) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, MB_DT_META, 3150) == 0);
+    mb_dt_cancel(&st);  // 'C' pressed while Cmd held
+    CHECK(mb_dt_on_mods(&st, MB_DT_META, 0, 3220) == 0);
+
+    // Intervening second modifier (e.g. Cmd+Shift or Windows AltGr Ctrl+Alt) cancels and releasing one
+    // while the other remains held does NOT arm a fresh tap.
+    mb_dt_reset(&st);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, MB_DT_CTRL, 4000) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, MB_DT_CTRL | MB_DT_ALT, 4020) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, MB_DT_CTRL, 4080) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, 0, 4120) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, MB_DT_CTRL, 4200) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_CTRL, 0, 4260) == 0);  // only 1 clean tap so far
+
+    // Expired gap (>400ms) rolls over into a fresh 1st tap, so the next tap fires.
+    mb_dt_reset(&st);
+    CHECK(mb_dt_on_mods(&st, MB_DT_SHIFT, MB_DT_SHIFT, 5000) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_SHIFT, 0, 5050) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_SHIFT, MB_DT_SHIFT, 5600) == 0);  // 550ms > 400ms
+    CHECK(mb_dt_on_mods(&st, MB_DT_SHIFT, 0, 5660) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_SHIFT, MB_DT_SHIFT, 5800) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_SHIFT, 0, 5860) == 1);
+
+    // Long hold (>400ms) on either 1st or 2nd tap does not fire.
+    mb_dt_reset(&st);
+    CHECK(mb_dt_on_mods(&st, MB_DT_ALT, MB_DT_ALT, 6000) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_ALT, 0, 6500) == 0);  // held 500ms
+    CHECK(mb_dt_on_mods(&st, MB_DT_ALT, MB_DT_ALT, 6600) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_ALT, 0, 6650) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_ALT, MB_DT_ALT, 6750) == 0);
+    CHECK(mb_dt_on_mods(&st, MB_DT_ALT, 0, 7250) == 0);  // 2nd tap held 500ms
+  }
 
   // 4. Single-instance env flag predicates (MBUI_NO_SINGLE_INSTANCE / MBUI_SINGLE_INSTANCE).
   CHECK(mb_single_instance_disabled_str(NULL) == 0);

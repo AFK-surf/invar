@@ -1,6 +1,8 @@
-// Shared desktop global hotkey accelerator parser (macOS Carbon & Win32 RegisterHotKey).
-// Parses strings like "CmdOrCtrl+Shift+Space", "Alt+,", "Ctrl+Alt+1", "Super+P" into
-// canonical modifier bits and key ids, rejecting bare keys (no modifier) or unknown tokens.
+// Shared desktop global hotkey accelerator parser (macOS Carbon/CGEventTap & Win32 RegisterHotKey/LL hooks).
+// Parses combo strings like "CmdOrCtrl+Shift+Space", "Alt+,", "Ctrl+Alt+1", "Super+P" AND
+// single-modifier double-tap tokens like "DoubleMeta", "DoubleCmd", "DoubleCtrl", "DoubleAlt",
+// "DoubleShift", "DoubleCmdOrCtrl" into canonical modifier bits and key ids, rejecting bare keys
+// or unknown tokens.
 // Note: punctuation keys map to physical US ANSI keycodes (kVK_ANSI_*) on macOS Carbon and
 // layout-dependent virtual keys (VK_OEM_*) on Win32, matching standard accelerator conventions.
 #ifndef MB_HOTKEY_PARSE_H
@@ -43,7 +45,112 @@ enum {
   MB_HK_KEY_RIGHT,
   MB_HK_KEY_BACKSPACE,
   MB_HK_KEY_DELETE,
+  // Sentinel key for single-modifier global double-tap hotkeys (e.g. "DoubleMeta", "DoubleCtrl").
+  // Intentionally maps to -1 in mb_hotkey_mac_keycode / mb_hotkey_win_vk so combo-only paths reject it.
+  MB_HK_KEY_DOUBLE_TAP = 1024,
 };
+
+// Canonical 4-bit modifier mask for global single-modifier double-tap detection.
+enum {
+  MB_DT_META  = 1u << 0,  // Command on macOS, Win/Super on Windows
+  MB_DT_CTRL  = 1u << 1,
+  MB_DT_ALT   = 1u << 2,
+  MB_DT_SHIFT = 1u << 3,
+};
+
+enum {
+  MB_DT_WINDOW_MS   = 400u,  // max ms between 1st tap release and 2nd tap press
+  MB_DT_HOLD_MAX_MS = 400u,  // max ms each modifier tap may be held down
+};
+
+typedef struct mb_dt_state {
+  int phase;           // 0: idle, 1: first down, 2: first up, 3: second down
+  uint32_t prev_mods;  // last observed 4-bit modifier mask
+  uint64_t t_ms;       // monotonic ms timestamp of current phase entry
+} mb_dt_state;
+
+static inline void mb_dt_reset(mb_dt_state *st) {
+  if (!st) return;
+  st->phase = 0;
+  st->prev_mods = 0;
+  st->t_ms = 0;
+}
+
+// Cancels any in-progress tap sequence (e.g. intervening keydown, mouse click, or scroll) while
+// preserving prev_mods so releasing an already-held modifier never falsely starts a new tap.
+static inline void mb_dt_cancel(mb_dt_state *st) {
+  if (!st) return;
+  st->phase = 0;
+  st->t_ms = 0;
+}
+
+static inline uint32_t mb_hotkey_double_tap_mask(uint32_t mods) {
+  if (mods & (MB_HK_CMD | MB_HK_SUPER)) return MB_DT_META;
+  if (mods & MB_HK_CTRL) return MB_DT_CTRL;
+  if (mods & MB_HK_ALT) return MB_DT_ALT;
+  if (mods & MB_HK_SHIFT) return MB_DT_SHIFT;
+  return 0;
+}
+
+// Advances a single-modifier double-tap detector on a modifier bitmask update at monotonic `now_ms`.
+// Returns 1 exactly once when the target modifier completes two clean solo taps within MB_DT_WINDOW_MS.
+static inline int mb_dt_on_mods(mb_dt_state *st, uint32_t target, uint32_t mods, uint64_t now_ms) {
+  if (!st || target == 0) return 0;
+  uint32_t prev = st->prev_mods;
+  st->prev_mods = mods;
+  if (mods == prev) return 0;  // ignore auto-repeat / unrelated flags with unchanged 4-mod mask
+  switch (st->phase) {
+    case 0:
+      if (prev == 0 && mods == target) {
+        st->phase = 1;
+        st->t_ms = now_ms;
+      }
+      return 0;
+    case 1:
+      if (mods == 0) {
+        if (now_ms >= st->t_ms && (now_ms - st->t_ms) <= (uint64_t)MB_DT_HOLD_MAX_MS) {
+          st->phase = 2;
+          st->t_ms = now_ms;
+        } else {
+          st->phase = 0;
+          st->t_ms = 0;
+        }
+      } else {
+        st->phase = 0;
+        st->t_ms = 0;
+      }
+      return 0;
+    case 2:
+      if (prev == 0 && mods == target) {
+        if (now_ms >= st->t_ms && (now_ms - st->t_ms) <= (uint64_t)MB_DT_WINDOW_MS) {
+          st->phase = 3;
+          st->t_ms = now_ms;
+        } else {
+          // Prior single tap expired: treat this clean press as a fresh first tap.
+          st->phase = 1;
+          st->t_ms = now_ms;
+        }
+      } else {
+        st->phase = 0;
+        st->t_ms = 0;
+      }
+      return 0;
+    case 3:
+      if (mods == 0) {
+        int fired = (now_ms >= st->t_ms && (now_ms - st->t_ms) <= (uint64_t)MB_DT_HOLD_MAX_MS) ? 1 : 0;
+        st->phase = 0;
+        st->t_ms = 0;
+        return fired;
+      }
+      st->phase = 0;
+      st->t_ms = 0;
+      return 0;
+    default:
+      st->phase = 0;
+      st->t_ms = 0;
+      return 0;
+  }
+}
 
 typedef struct mb_hotkey_spec {
   uint32_t mods;
@@ -127,9 +234,36 @@ static int mb_hk_parse_key(const char *tok, size_t n) {
   return MB_HK_KEY_NONE;
 }
 
+static uint32_t mb_hk_parse_double_tap(const char *tok, size_t n, int is_macos) {
+  if (mb_hk_ieq(tok, n, "DoubleCmdOrCtrl") || mb_hk_ieq(tok, n, "DoubleCommandOrControl")) {
+    return is_macos ? MB_HK_CMD : MB_HK_CTRL;
+  }
+  if (mb_hk_ieq(tok, n, "DoubleMeta") || mb_hk_ieq(tok, n, "DoubleCmd") || mb_hk_ieq(tok, n, "DoubleCommand") ||
+      mb_hk_ieq(tok, n, "DoubleSuper") || mb_hk_ieq(tok, n, "DoubleWin")) {
+    return is_macos ? MB_HK_CMD : MB_HK_SUPER;
+  }
+  if (mb_hk_ieq(tok, n, "DoubleControl") || mb_hk_ieq(tok, n, "DoubleCtrl")) return MB_HK_CTRL;
+  if (mb_hk_ieq(tok, n, "DoubleAlt") || mb_hk_ieq(tok, n, "DoubleOption")) return MB_HK_ALT;
+  if (mb_hk_ieq(tok, n, "DoubleShift")) return MB_HK_SHIFT;
+  return 0;
+}
+
 // Parse accelerator string. Returns 1 on success, 0 if invalid or missing modifier/key.
 static int mb_hotkey_parse(const char *accel, int is_macos, mb_hotkey_spec *out) {
   if (!accel || !*accel || !out) return 0;
+  if (!strchr(accel, '+')) {
+    const char *s = accel;
+    const char *end = accel + strlen(accel);
+    while (s < end && isspace((unsigned char)*s)) s++;
+    while (end > s && isspace((unsigned char)end[-1])) end--;
+    uint32_t dm = mb_hk_parse_double_tap(s, (size_t)(end - s), is_macos);
+    if (dm != 0) {
+      out->mods = dm;
+      out->key = MB_HK_KEY_DOUBLE_TAP;
+      return 1;
+    }
+    return 0;
+  }
   uint32_t mods = 0;
   int key = MB_HK_KEY_NONE;
   const char *p = accel;
@@ -364,6 +498,19 @@ int main(void) {
   assert(mb_hotkey_parse("Ctrl+F13", 1, &s) == 0);
   assert(mb_hotkey_parse("Ctrl+F0", 1, &s) == 0);
   assert(mb_hotkey_parse("Ctrl+UnknownKey", 1, &s) == 0);
+
+  // Double-tap single-modifier tokens & state machine
+  assert(mb_hotkey_parse("DoubleMeta", 1, &s) == 1 && s.key == MB_HK_KEY_DOUBLE_TAP &&
+         mb_hotkey_double_tap_mask(s.mods) == MB_DT_META);
+  mb_dt_state dt;
+  mb_dt_reset(&dt);
+  assert(mb_dt_on_mods(&dt, MB_DT_META, MB_DT_META, 100) == 0);
+  assert(mb_dt_on_mods(&dt, MB_DT_META, 0, 150) == 0);
+  mb_dt_cancel(&dt);
+  assert(mb_dt_on_mods(&dt, MB_DT_META, MB_DT_META, 220) == 0);
+  assert(mb_dt_on_mods(&dt, MB_DT_META, 0, 260) == 0);
+  assert(mb_dt_on_mods(&dt, MB_DT_META, MB_DT_META, 350) == 0);
+  assert(mb_dt_on_mods(&dt, MB_DT_META, 0, 400) == 1);
 
   printf("hotkey_parse_test: all assertions passed\n");
   return 0;
