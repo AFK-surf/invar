@@ -198,6 +198,52 @@ int main(int argc, const char **argv) {
       return 1;
     }
 
+    // Gate 2d: Two embedded surfaces in the SAME host NSWindow — switch firstResponder from
+    // surface S1 to surface S2 BETWEEN Space keyDown and keyUp: S1 MUST still receive its
+    // paired keyUp + space_off (1/1/1/1) while S2 stays 0/0/0/0!
+    int widS1 = guest_attach((__bridge void *)winA.contentView, "SameWin-S1", 0);
+    int widS2 = guest_attach((__bridge void *)winA.contentView, "SameWin-S2", 0);
+    pump_runloop_ms(120);
+    NSView *viewS1 = (__bridge NSView *)guest_view(widS1);
+    NSView *viewS2 = (__bridge NSView *)guest_view(widS2);
+    [winA makeFirstResponder:viewS1];
+    NSEvent *spDown2 = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                        location:NSZeroPoint
+                                   modifierFlags:0
+                                       timestamp:0.09
+                                    windowNumber:winA.windowNumber
+                                         context:nil
+                                      characters:@" "
+                     charactersIgnoringModifiers:@" "
+                                       isARepeat:NO
+                                         keyCode:49];
+    NSEvent *spUp2 = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                      location:NSZeroPoint
+                                 modifierFlags:0
+                                     timestamp:0.10
+                                  windowNumber:winA.windowNumber
+                                       context:nil
+                                    characters:@" "
+                   charactersIgnoringModifiers:@" "
+                                     isARepeat:NO
+                                       keyCode:49];
+    [winA sendEvent:spDown2];
+    [winA makeFirstResponder:viewS2];
+    [winA sendEvent:spUp2];
+    pump_runloop_ms(80);
+    int s1Kd = guest_key_down(widS1), s1Ku = guest_key_up(widS1);
+    int s1On = guest_space_on(widS1), s1Off = guest_space_off(widS1);
+    int s2Kd = guest_key_down(widS2), s2Ku = guest_key_up(widS2);
+    int s2On = guest_space_on(widS2), s2Off = guest_space_off(widS2);
+    guest_detach(widS1);
+    guest_detach(widS2);
+    if (s1Kd != 1 || s1Ku != 1 || s1On != 1 || s1Off != 1 ||
+        s2Kd != 0 || s2Ku != 0 || s2On != 0 || s2Off != 0) {
+      fprintf(stderr, "FAIL: Gate 2d — same-window focus-switch Space release mismatch (S1=%d/%d/%d/%d S2=%d/%d/%d/%d)\n",
+              s1Kd, s1Ku, s1On, s1Off, s2Kd, s2Ku, s2On, s2Off);
+      return 1;
+    }
+
     // Gate 3: Focus TextField in Surface A and commit Chinese IME text via NSTextInputClient.
     if (!viewA || ![viewA conformsToProtocol:@protocol(NSTextInputClient)]) {
       fprintf(stderr, "FAIL: Gate 3 — embedded view does not conform to NSTextInputClient\n");
