@@ -152,6 +152,135 @@ static inline int mb_dt_on_mods(mb_dt_state *st, uint32_t target, uint32_t mods,
   }
 }
 
+// Wrap-safe monotonic 64-bit millisecond clock extended from 32-bit OS event timestamps (e.g. Win32 KBDLLHOOKSTRUCT::time).
+typedef struct mb_dt_clock32 {
+  int init;
+  uint32_t last32;
+  uint64_t acc_ms;
+} mb_dt_clock32;
+
+static inline void mb_dt_clock32_reset(mb_dt_clock32 *c) {
+  if (!c) return;
+  c->init = 0;
+  c->last32 = 0;
+  c->acc_ms = 0;
+}
+
+static inline uint64_t mb_dt_clock32_advance(mb_dt_clock32 *c, uint32_t t32) {
+  if (!c) return (uint64_t)t32;
+  if (!c->init) {
+    c->init = 1;
+    c->last32 = t32;
+    c->acc_ms = (uint64_t)t32;
+    return c->acc_ms;
+  }
+  uint32_t delta = (uint32_t)(t32 - c->last32);
+  if (delta <= 0x80000000u) {
+    c->acc_ms += (uint64_t)delta;
+    c->last32 = t32;
+  }
+  return c->acc_ms;
+}
+
+// Pure-C Windows physical modifier bit tracker + multi-slot double-tap dispatcher (zero Win32 headers,
+// shared between win_life.h dedicated hook thread and cross-platform C unit tests).
+enum { MB_DT_IDLE_RESYNC_MS = 5000u };
+
+typedef struct mb_dt_slot {
+  int used;
+  int num_id;
+  uint32_t dt_mask;
+  mb_dt_state dt;
+} mb_dt_slot;
+
+typedef struct mb_dt_win_tracker {
+  uint32_t phys_bits;
+  uint64_t last_mod_ms;
+  mb_dt_clock32 clk;
+} mb_dt_win_tracker;
+
+static inline void mb_dt_win_tracker_reset(mb_dt_win_tracker *tr, uint32_t init_phys) {
+  if (!tr) return;
+  tr->phys_bits = init_phys;
+  tr->last_mod_ms = 0;
+  mb_dt_clock32_reset(&tr->clk);
+}
+
+// Maps Win32 virtual key codes (VK_LWIN=0x5B, VK_RWIN=0x5C, VK_LCONTROL=0xA2, VK_RCONTROL=0xA3,
+// VK_LMENU=0xA4, VK_RMENU=0xA5, VK_LSHIFT=0xA0, VK_RSHIFT=0xA1, generic VK_SHIFT=0x10/VK_CONTROL=0x11/VK_MENU=0x12)
+// to physical bit index 0..7, or -1 for non-modifier keys.
+static inline int mb_dt_win_vk_bit(uint32_t vk) {
+  switch (vk) {
+    case 0x5Bu: return 0;  // VK_LWIN
+    case 0x5Cu: return 1;  // VK_RWIN
+    case 0xA2u:
+    case 0x11u: return 2;  // VK_LCONTROL / VK_CONTROL
+    case 0xA3u: return 3;  // VK_RCONTROL
+    case 0xA4u:
+    case 0x12u: return 4;  // VK_LMENU / VK_MENU
+    case 0xA5u: return 5;  // VK_RMENU
+    case 0xA0u:
+    case 0x10u: return 6;  // VK_LSHIFT / VK_SHIFT
+    case 0xA1u: return 7;  // VK_RSHIFT
+    default: return -1;
+  }
+}
+
+static inline uint32_t mb_dt_win_mods_from_phys(uint32_t phys) {
+  uint32_t mods = 0;
+  if (phys & ((1u << 0) | (1u << 1))) mods |= MB_DT_META;
+  if (phys & ((1u << 2) | (1u << 3))) mods |= MB_DT_CTRL;
+  if (phys & ((1u << 4) | (1u << 5))) mods |= MB_DT_ALT;
+  if (phys & ((1u << 6) | (1u << 7))) mods |= MB_DT_SHIFT;
+  return mods;
+}
+
+static inline int mb_dt_win_needs_resync(const mb_dt_win_tracker *tr, int is_down, uint64_t now_ms) {
+  return (tr && is_down && tr->last_mod_ms != 0 && now_ms >= tr->last_mod_ms &&
+          (now_ms - tr->last_mod_ms) > (uint64_t)MB_DT_IDLE_RESYNC_MS) ? 1 : 0;
+}
+
+static inline void mb_dt_win_cancel_slots(mb_dt_slot *slots, int n_slots) {
+  for (int i = 0; i < n_slots; i++) {
+    if (slots[i].used) mb_dt_cancel(&slots[i].dt);
+  }
+}
+
+// Processes a single keyboard hook event against `slots`, returning the number of fired slot num_ids written to `fired`.
+static inline int mb_dt_win_step(mb_dt_win_tracker *tr, uint32_t vk, int is_down, int is_up, uint64_t now_ms,
+                                 int has_os_sync, uint32_t os_sync_phys, mb_dt_slot *slots, int n_slots,
+                                 int *fired, int max_fired) {
+  if (!tr || !slots || n_slots <= 0) return 0;
+  int bit = mb_dt_win_vk_bit(vk);
+  if (bit < 0) {
+    if (is_down) mb_dt_win_cancel_slots(slots, n_slots);
+    return 0;
+  }
+  if (!is_down && !is_up) return 0;
+  if (has_os_sync) {
+    tr->phys_bits = os_sync_phys & ~(1u << bit);
+    uint32_t healed_prev = mb_dt_win_mods_from_phys(tr->phys_bits);
+    for (int i = 0; i < n_slots; i++) {
+      if (slots[i].used) {
+        mb_dt_cancel(&slots[i].dt);
+        slots[i].dt.prev_mods = healed_prev;
+      }
+    }
+  }
+  tr->last_mod_ms = now_ms;
+  if (is_down) tr->phys_bits |= (1u << bit);
+  else tr->phys_bits &= ~(1u << bit);
+  uint32_t mods = mb_dt_win_mods_from_phys(tr->phys_bits);
+  int n = 0;
+  for (int i = 0; i < n_slots; i++) {
+    if (slots[i].used && mb_dt_on_mods(&slots[i].dt, slots[i].dt_mask, mods, now_ms)) {
+      if (fired && n < max_fired) fired[n] = slots[i].num_id;
+      n++;
+    }
+  }
+  return n;
+}
+
 typedef struct mb_hotkey_spec {
   uint32_t mods;
   int key;

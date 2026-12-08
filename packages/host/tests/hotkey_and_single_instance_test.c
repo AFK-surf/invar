@@ -220,6 +220,78 @@ int main(void) {
     CHECK(mb_dt_on_mods(&st, MB_DT_ALT, 0, 7250) == 0);  // 2nd tap held 500ms
   }
 
+  // 3c. Windows dedicated-hook-thread pure-C tracker: DWORD wrap-safe clock, physical L/R modifier bits,
+  //     AltGr (LControl + RMenu) suppression, 5s idle UAC self-heal, and multi-slot dispatch.
+  {
+#ifdef _WIN32
+    CHECK(mb_dt_win_vk_bit(VK_LWIN) == 0 && mb_dt_win_vk_bit(VK_RWIN) == 1);
+    CHECK(mb_dt_win_vk_bit(VK_LCONTROL) == 2 && mb_dt_win_vk_bit(VK_RCONTROL) == 3);
+    CHECK(mb_dt_win_vk_bit(VK_LMENU) == 4 && mb_dt_win_vk_bit(VK_RMENU) == 5);
+    CHECK(mb_dt_win_vk_bit(VK_LSHIFT) == 6 && mb_dt_win_vk_bit(VK_RSHIFT) == 7);
+    CHECK(mb_dt_win_vk_bit(VK_CONTROL) == 2 && mb_dt_win_vk_bit(VK_MENU) == 4 && mb_dt_win_vk_bit(VK_SHIFT) == 6);
+#endif
+    mb_dt_win_tracker tr;
+    mb_dt_win_tracker_reset(&tr, 0);
+    mb_dt_slot slots[2];
+    memset(slots, 0, sizeof slots);
+    slots[0].used = 1; slots[0].num_id = 101; slots[0].dt_mask = MB_DT_CTRL;
+    slots[1].used = 1; slots[1].num_id = 102; slots[1].dt_mask = MB_DT_SHIFT;
+    int fired[2];
+
+    // DWORD rollover across 0xFFFFFFFF -> 0x00000050 still fires DoubleCtrl cleanly.
+    uint64_t t0 = mb_dt_clock32_advance(&tr.clk, 0xFFFFFF90u);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 1, 0, t0, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t t1 = mb_dt_clock32_advance(&tr.clk, 0xFFFFFFC0u);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 0, 1, t1, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t t2 = mb_dt_clock32_advance(&tr.clk, 0x00000010u);
+    CHECK(mb_dt_win_step(&tr, 0xA3u, 1, 0, t2, 0, 0, slots, 2, fired, 2) == 0);  // RControl as 2nd tap
+    uint64_t t3 = mb_dt_clock32_advance(&tr.clk, 0x00000040u);
+    CHECK(mb_dt_win_step(&tr, 0xA3u, 0, 1, t3, 0, 0, slots, 2, fired, 2) == 1 && fired[0] == 101);
+
+    // AltGr synthetic LControl + RMenu does not fire DoubleCtrl.
+    uint64_t a0 = mb_dt_clock32_advance(&tr.clk, 0x00000500u);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 1, 0, a0, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t a1 = mb_dt_clock32_advance(&tr.clk, 0x00000505u);
+    CHECK(mb_dt_win_step(&tr, 0xA5u, 1, 0, a1, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t a2 = mb_dt_clock32_advance(&tr.clk, 0x00000540u);
+    CHECK(mb_dt_win_step(&tr, 0xA5u, 0, 1, a2, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t a3 = mb_dt_clock32_advance(&tr.clk, 0x00000545u);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 0, 1, a3, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t a4 = mb_dt_clock32_advance(&tr.clk, 0x000005A0u);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 1, 0, a4, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t a5 = mb_dt_clock32_advance(&tr.clk, 0x000005E0u);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 0, 1, a5, 0, 0, slots, 2, fired, 2) == 0);
+
+    // Stuck Shift bit after a UAC-dropped key-up self-heals after >5000ms idle and lets DoubleCtrl succeed.
+    uint64_t s0 = mb_dt_clock32_advance(&tr.clk, 0x00000700u);
+    CHECK(mb_dt_win_step(&tr, 0xA0u, 1, 0, s0, 0, 0, slots, 2, fired, 2) == 0);  // LShift down, key-up dropped!
+    CHECK(tr.phys_bits == (1u << 6));
+    uint64_t h0 = mb_dt_clock32_advance(&tr.clk, 0x00002000u);  // +6400ms > 5000ms
+    CHECK(mb_dt_win_needs_resync(&tr, 1, h0) == 1);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 1, 0, h0, 1, 0u, slots, 2, fired, 2) == 0);
+    CHECK(tr.phys_bits == (1u << 2));
+    uint64_t h1 = mb_dt_clock32_advance(&tr.clk, 0x00002040u);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 0, 1, h1, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t h2 = mb_dt_clock32_advance(&tr.clk, 0x000020C0u);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 1, 0, h2, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t h3 = mb_dt_clock32_advance(&tr.clk, 0x00002100u);
+    CHECK(mb_dt_win_step(&tr, 0xA2u, 0, 1, h3, 0, 0, slots, 2, fired, 2) == 1 && fired[0] == 101);
+
+    // Non-modifier keydown and mouse cancel helper reset in-flight state cleanly.
+    uint64_t c0 = mb_dt_clock32_advance(&tr.clk, 0x00002200u);
+    CHECK(mb_dt_win_step(&tr, 0xA0u, 1, 0, c0, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t c1 = mb_dt_clock32_advance(&tr.clk, 0x00002230u);
+    CHECK(mb_dt_win_step(&tr, 0xA0u, 0, 1, c1, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t c2 = mb_dt_clock32_advance(&tr.clk, 0x00002260u);
+    CHECK(mb_dt_win_step(&tr, 'A', 1, 0, c2, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t c3 = mb_dt_clock32_advance(&tr.clk, 0x000022A0u);
+    CHECK(mb_dt_win_step(&tr, 0xA0u, 1, 0, c3, 0, 0, slots, 2, fired, 2) == 0);
+    uint64_t c4 = mb_dt_clock32_advance(&tr.clk, 0x000022D0u);
+    CHECK(mb_dt_win_step(&tr, 0xA0u, 0, 1, c4, 0, 0, slots, 2, fired, 2) == 0);
+    mb_dt_win_cancel_slots(slots, 2);
+    CHECK(slots[1].dt.phase == 0);
+  }
+
   // 4. Single-instance env flag predicates (MBUI_NO_SINGLE_INSTANCE / MBUI_SINGLE_INSTANCE).
   CHECK(mb_single_instance_disabled_str(NULL) == 0);
   CHECK(mb_single_instance_disabled_str("") == 0);
