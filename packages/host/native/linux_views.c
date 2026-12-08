@@ -145,6 +145,8 @@ static void (*wk_find_previous)(void *);
 static void (*wk_find_finish)(void *);
 static gboolean (*wk_hit_is_link)(void *);
 static const char *(*wk_hit_link_uri)(void *);
+static GType (*wk_user_media_req_type)(void);
+static void (*wk_perm_deny)(void *);
 enum { WK_FIND_CASE_INSENSITIVE = 1 << 0, WK_FIND_BACKWARDS = 1 << 3, WK_FIND_WRAP_AROUND = 1 << 4 };
 enum { WK_WEBSITE_DATA_ALL = (1 << 12) - 1 };
 static int wk_state;  // 0 not looked for, 1 here, -1 not
@@ -220,6 +222,8 @@ static int wk_here(void) {
   *(void **)&wk_find_finish = dlsym(h, "webkit_find_controller_search_finish");
   *(void **)&wk_hit_is_link = dlsym(h, "webkit_hit_test_result_context_is_link");
   *(void **)&wk_hit_link_uri = dlsym(h, "webkit_hit_test_result_get_link_uri");
+  *(void **)&wk_user_media_req_type = dlsym(h, "webkit_user_media_permission_request_get_type");
+  *(void **)&wk_perm_deny = dlsym(h, "webkit_permission_request_deny");
   void *ctx = wk.webkit_web_context_get_default();
   // (a WebKitGTK that says its sandbox is off: so taken, whatever turned it off)
   gboolean (*sandboxed)(void *) = NULL;
@@ -1208,6 +1212,21 @@ static void on_web_gone(GtkWidget *web, int reason, gpointer data) {
   if (v->kind == 5) set_error(v, "the page's process ended");
 }
 
+// Site camera/microphone/display permission requests on kind-5 browsers (WebKitUserMediaPermissionRequest):
+// WebKitGTK 6.0 discards the requesting frame's security origin when constructing WebKitUserMediaPermissionRequest,
+// so attributing a request to webkit_web_view_get_uri() would misattribute cross-origin iframe requests to the
+// top-level page. Always fail-closed deny on Linux until WebKitGTK exposes the requesting frame origin.
+static gboolean on_permission(GtkWidget *web, void *req, gpointer data) {
+  (void)web, (void)data;
+  if (!req || !wk_user_media_req_type) return FALSE;
+  if (!G_TYPE_CHECK_INSTANCE_TYPE(req, wk_user_media_req_type())) return FALSE;
+  if (wk_perm_deny) {
+    wk_perm_deny(req);
+    return TRUE;
+  }
+  return FALSE;
+}
+
 static void on_changed(GObject *o, GParamSpec *p, gpointer data) {
   (void)o, (void)p, (void)data;
   mb_host_request_frame();
@@ -1615,6 +1634,7 @@ static void make_web(View *v) {
   if (v->kind == 5) {
     g_signal_connect(v->web, "notify::estimated-load-progress", G_CALLBACK(on_changed), id);
     g_signal_connect(v->web, "web-process-terminated", G_CALLBACK(on_web_gone), id);
+    g_signal_connect(v->web, "permission-request", G_CALLBACK(on_permission), id);
     if (v->opts.hover && wk_hit_is_link && wk_hit_link_uri)
       g_signal_connect(v->web, "mouse-target-changed", G_CALLBACK(on_mouse_target), id);
   }

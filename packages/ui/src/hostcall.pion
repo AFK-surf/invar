@@ -1516,6 +1516,34 @@ fn browser_event_kept(event : String) -> codec::Json {
     match (m.get("leave"), m.get("open_tab"), m.get("hover")) {
       // (a download told: its address as browser_url_kept keeps it, its name "-" (a file's name may say whose it is))
       _ if m.get("download") is Option::Some(String(u)) => codec::Json::object(collections::ordered_map_from_array([("download", codec::Json::string(browser_url_kept(u))), ("name", codec::Json::string("-"))]))
+      // (a site media capture ask: its ask id, origin alone via browser_url_kept, main_frame, and canonical kinds)
+      _ if m.get("media_ask") is Option::Some(.Number(n, _)) => {
+        let kept : Array[(String, codec::Json)] = [("media_ask", codec::Json::number(n))]
+        match m.get("url") {
+          Option::Some(String(u)) => kept.push(("url", codec::Json::string(browser_url_kept(u))))
+          _ => ()
+        }
+        match m.get("main_frame") {
+          Option::Some(.True) => kept.push(("main_frame", codec::Json::boolean(true)))
+          Option::Some(.False) => kept.push(("main_frame", codec::Json::boolean(false)))
+          _ => ()
+        }
+        match m.get("kinds") {
+          Option::Some(.Array(ks)) => {
+            let clean : Array[codec::Json] = []
+            for k in ks {
+              match k {
+                codec::Json::String(s) if s == "audio" || s == "video" => clean.push(codec::Json::string(s))
+                _ => ()
+              }
+            }
+            kept.push(("kinds", codec::Json::array(clean)))
+          }
+          _ => ()
+        }
+        codec::Json::object(collections::ordered_map_from_array(kept))
+      }
+      _ if m.get("media_gone") is Option::Some(.Number(n, _)) => codec::Json::object(collections::ordered_map_from_array([("media_gone", codec::Json::number(n))]))
       (_, _, Option::Some(String(u))) => codec::Json::object(collections::ordered_map_from_array([("hover", codec::Json::string(if u == "" { "" } else { browser_url_kept(u) }))]))
       (leave, tab, _) if leave is Option::Some(String(_)) || tab is Option::Some(String(_)) => {
         let (key, u) = match (leave, tab) {

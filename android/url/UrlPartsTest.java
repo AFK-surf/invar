@@ -61,8 +61,19 @@ public final class UrlPartsTest {
         expect("download true", BrowserSettings.parse("{\"download\":true}") != null, true);
         expect("download false", BrowserSettings.parse("{\"partition\":\"a\",\"download\":false}") != null, true);
         for (String bad : new String[] {"{\"download\":1}", "{\"download\":\"yes\"}", "{\"download\":\"true\"}",
-                "{\"download\":null}", "{\"download\":[]}", "{\"download\":{}}", "{\"download\":0}"})
-            expect("download refused: " + bad, BrowserSettings.parse(bad), null);
+                "{\"download\":null}", "{\"download\":[]}", "{\"download\":{}}", "{\"download\":0}",
+                "{\"media_ask\":1}", "{\"media_ask\":\"true\"}", "{\"media_ask\":null}", "{\"media_ask\":[]}"})
+            expect("download/media_ask refused: " + bad, BrowserSettings.parse(bad), null);
+        BrowserSettings ma = BrowserSettings.parse("{\"media_ask\":true}");
+        expect("media_ask true", ma != null && ma.mediaAsk, true);
+        BrowserSettings maf = BrowserSettings.parse("{\"media_ask\":false}");
+        expect("media_ask false", maf != null && !maf.mediaAsk, true);
+        int[] ma1 = BrowserSettings.parseMediaAnswer("1:0");
+        expect("media answer 1:0", ma1 != null && ma1[0] == 1 && ma1[1] == 0, true);
+        int[] ma2 = BrowserSettings.parseMediaAnswer("2147483647:1");
+        expect("media answer max:1", ma2 != null && ma2[0] == Integer.MAX_VALUE && ma2[1] == 1, true);
+        for (String bad : new String[] {null, "", "0:1", "-1:1", "01:1", "2147483648:1", "1:2", "1:", "1:1 ", " 1:1"})
+            expect("media answer refused: " + bad, BrowserSettings.parseMediaAnswer(bad), null);
         expect("escapes", BrowserSettings.parse("{\"partition\":\"a\\/b\\\\c\\\"d\\u00e9\"}").partition, "a/b\\c\"d\u00e9");
         for (String bad : new String[] {
                 "", "not json", "{'partition':'alice'}", "{partition:\"alice\"}", "{\"partition\":\"alice\"} // c",

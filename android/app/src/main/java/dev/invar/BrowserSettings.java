@@ -13,10 +13,31 @@ package dev.invar;
 final class BrowserSettings {
     final String partition;
     final String[] zones;
+    final boolean mediaAsk;
 
-    private BrowserSettings(String partition, String[] zones) {
+    private BrowserSettings(String partition, String[] zones, boolean mediaAsk) {
         this.partition = partition;
         this.zones = zones;
+        this.mediaAsk = mediaAsk;
+    }
+
+    /** Parse view_tell 10 ("<ask>:0" or "<ask>:1"): returns {ask, grant(0|1)}, or null if invalid. */
+    static int[] parseMediaAnswer(String s) {
+        if (s == null || s.length() < 3) return null;
+        char c0 = s.charAt(0);
+        if (c0 < '1' || c0 > '9') return null;
+        int colon = s.indexOf(':');
+        if (colon < 1 || colon + 2 != s.length()) return null;
+        char g = s.charAt(colon + 1);
+        if (g != '0' && g != '1') return null;
+        long n = 0;
+        for (int i = 0; i < colon; i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return null;
+            n = n * 10 + (c - '0');
+            if (n > Integer.MAX_VALUE) return null;
+        }
+        return new int[] {(int) n, g == '1' ? 1 : 0};
     }
 
     /** `json` read: its settings (empty zones left out), or null where it is refused. */
@@ -37,6 +58,8 @@ final class BrowserSettings {
         if (o.containsKey("partition") && !(p instanceof String)) return null;
         if (o.containsKey("leave_zones") && !(zl instanceof java.util.List)) return null;
         if (o.containsKey("download") && !(o.get("download") instanceof Boolean)) return null;
+        if (o.containsKey("media_ask") && !(o.get("media_ask") instanceof Boolean)) return null;
+        boolean mediaAsk = Boolean.TRUE.equals(o.get("media_ask"));
         String partition = p == null ? "" : (String) p;
         if (!UrlParts.partitionOk(partition)) return null;
         java.util.ArrayList<String> zones = new java.util.ArrayList<>();
@@ -46,7 +69,7 @@ final class BrowserSettings {
                 if (!((String) z).isEmpty()) zones.add((String) z);
             }
         }
-        return new BrowserSettings(partition, zones.toArray(new String[0]));
+        return new BrowserSettings(partition, zones.toArray(new String[0]), mediaAsk);
     }
 
     /** A strict RFC 8259 reader: objects (a field's first value kept), arrays, strings, numbers, true, false, null. */

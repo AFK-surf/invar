@@ -571,8 +571,12 @@ void mb_views_forget(int wid) {
 // a browser's: its partition kept on the device (browser_store), its new windows told to the app (`open_tab`)
 @property(nonatomic) BOOL persistent;
 @property(nonatomic) BOOL openTab;
-// a browser's: its downloads (each cancelled, never written) told to the app (`download`)
+// a browser's: its downloads (each cancelled, never written) told to the app (`download`), and site media capture
+// permission requests delegated to the app (`media_ask`: pending ask -> decisionHandler wrapper, denied on close)
 @property(nonatomic) BOOL downloadTold;
+@property(nonatomic) BOOL mediaAsk;
+@property(nonatomic) int32_t mediaAskSeq;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, void (^)(BOOL)> *mediaAsks;
 // a page's and a site's: the scripts the app sent (view_tell 1), waiting for the page there (loaded, or said something
 // since it started); who takes a finger on it (view_tell 2: "all", "through", "pinch", "vertical") and the slop; how
 // long a site's request waits for its head before the app is told (view_tell 3); where the app draws what takes a press
@@ -1376,6 +1380,66 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   [self say:@{@"download" : s, @"name" : @(clean) ?: @""}];
 }
 
+// Site camera/microphone permission request (kind 5 only): fail-closed deny unless the app opted into `media_ask`,
+// the requesting frame's effective securityOrigin is a valid http(s) origin, and pending asks are under the per-view
+// cap. Every decisionHandler is guaranteed to be called once (via `view_tell 10`, navigation commit, process exit, or
+// view close).
+- (void)webView:(WKWebView *)wv
+    requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
+                          initiatedByFrame:(WKFrameInfo *)frame
+                                      type:(WKMediaCaptureType)type
+                           decisionHandler:(void (^)(WKPermissionDecision decision))decisionHandler
+    API_AVAILABLE(macos(12.0), ios(15.0)) {
+  (void)wv;
+  (void)origin;  // topLevelOrigin; attribute to the requesting frame's effective securityOrigin instead
+  WKSecurityOrigin *reqOrigin = frame ? frame.securityOrigin : nil;
+  if (self.kind != 5 || self.closed || !self.mediaAsk || !frame || !reqOrigin) {
+    decisionHandler(WKPermissionDecisionDeny);
+    return;
+  }
+  NSString *scheme = reqOrigin.protocol.lowercaseString;
+  NSString *host = reqOrigin.host.lowercaseString;
+  if (!([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) || !host.length) {
+    decisionHandler(WKPermissionDecisionDeny);
+    return;
+  }
+  NSString *fmtHost = ([host containsString:@":"] && ![host hasPrefix:@"["]) ? [NSString stringWithFormat:@"[%@]", host] : host;
+  NSInteger port = reqOrigin.port;
+  BOOL defaultPort = port <= 0 || ([scheme isEqualToString:@"http"] && port == 80) || ([scheme isEqualToString:@"https"] && port == 443);
+  NSString *url = defaultPort ? [NSString stringWithFormat:@"%@://%@", scheme, fmtHost]
+                              : [NSString stringWithFormat:@"%@://%@:%ld", scheme, fmtHost, (long)port];
+  const char *cs = url.UTF8String;
+  if (!cs || !mb_download_url_ok(cs)) {
+    decisionHandler(WKPermissionDecisionDeny);
+    return;
+  }
+  NSArray<NSString *> *kinds = nil;
+  switch (type) {
+    case WKMediaCaptureTypeMicrophone: kinds = @[ @"audio" ]; break;
+    case WKMediaCaptureTypeCamera: kinds = @[ @"video" ]; break;
+    case WKMediaCaptureTypeCameraAndMicrophone: kinds = @[ @"audio", @"video" ]; break;
+    default:
+      decisionHandler(WKPermissionDecisionDeny);
+      return;
+  }
+  if (!self.mediaAsks) self.mediaAsks = [NSMutableDictionary new];
+  if (self.mediaAsks.count >= 64 || self.mediaAskSeq >= INT32_MAX) {
+    decisionHandler(WKPermissionDecisionDeny);
+    return;
+  }
+  int32_t ask = ++self.mediaAskSeq;
+  void (^cb)(BOOL) = [^(BOOL grant) {
+    decisionHandler(grant ? WKPermissionDecisionGrant : WKPermissionDecisionDeny);
+  } copy];
+  self.mediaAsks[@(ask)] = cb;
+  [self say:@{
+    @"media_ask" : @(ask),
+    @"url" : url,
+    @"main_frame" : @(frame.isMainFrame),
+    @"kinds" : kinds,
+  }];
+}
+
 // A new window its page asks for (target="_blank", window.open): none made; a browser's goes there in this view, as a
 // link followed (its address through the same rule: decidePolicyForNavigationAction).
 - (WKWebView *)webView:(WKWebView *)wv
@@ -1444,9 +1508,18 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   vlog(@"view %d: browser left by a link to %@%@", self.vid, u.scheme ?: @"none", gesture ? @" (gesture)" : @"");
 }
 
+- (void)denyPendingMediaNotify:(BOOL)notify {
+  if (!self.mediaAsks.count) return;
+  NSArray<void (^)(BOOL)> *pending = [self.mediaAsks.allValues copy];
+  [self.mediaAsks removeAllObjects];
+  for (void (^cb)(BOOL) in pending) cb(NO);
+  if (notify && !self.closed) [self say:@{@"media_gone" : @(0)}];
+}
+
 // A browser's page's process ended (a crash, the system took its memory): said, not a blank page.
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)wv {
   if (self.kind != 5 || self.closed) return;
+  [self denyPendingMediaNotify:YES];
   self.pageError = @"the page's process ended";
   vlog(@"view %d: browser page's process ended", self.vid);
   mb_host_request_frame();
@@ -1464,9 +1537,10 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   mb_host_request_frame();
 }
 
-// A new document: scripts wait for it.
+// A new document: scripts wait for it, and any pending site media prompt from the previous document is cancelled.
 - (void)webView:(WKWebView *)wv didCommitNavigation:(WKNavigation *)n {
   self.there = NO;
+  if (self.kind == 5 && !self.closed) [self denyPendingMediaNotify:YES];
 }
 
 - (void)runScripts {
@@ -2323,7 +2397,7 @@ static BOOL browser_flag_ok(id x) { return !x || (x == (id)kCFBooleanTrue || x =
 
 // What a browser asks beyond its partition and zones (browser_settings.h's mb_browser_opts, read as it reads them).
 typedef struct {
-  BOOL persistent, openTab, hover, download, hasBg;
+  BOOL persistent, openTab, hover, download, mediaAsk, hasBg;
   uint32_t bg;
 } MBBrowserOpts;
 
@@ -2344,10 +2418,10 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
     if (![z isKindOfClass:NSString.class]) return nil;
     if ([z length]) [zs addObject:z];
   }
-  // (`persistent`, `open_tab`, `hover`, `download` true or false; `bg` a whole number from 0 to 0xFFFFFFFF, no
-  // fraction nor exponent: anything else refuses the view, as browser_settings.h has it)
-  id keep = o[@"persistent"], tab = o[@"open_tab"], hover = o[@"hover"], dl = o[@"download"], bg = o[@"bg"];
-  if (!browser_flag_ok(keep) || !browser_flag_ok(tab) || !browser_flag_ok(hover) || !browser_flag_ok(dl)) return nil;
+  // (`persistent`, `open_tab`, `hover`, `download`, `media_ask` true or false; `bg` a whole number from 0 to
+  // 0xFFFFFFFF, no fraction nor exponent: anything else refuses the view, as browser_settings.h has it)
+  id keep = o[@"persistent"], tab = o[@"open_tab"], hover = o[@"hover"], dl = o[@"download"], ma = o[@"media_ask"], bg = o[@"bg"];
+  if (!browser_flag_ok(keep) || !browser_flag_ok(tab) || !browser_flag_ok(hover) || !browser_flag_ok(dl) || !browser_flag_ok(ma)) return nil;
   if (bg) {
     if (![bg isKindOfClass:NSNumber.class] || bg == (id)kCFBooleanTrue || bg == (id)kCFBooleanFalse) return nil;
     const char *t = [bg objCType];
@@ -2364,6 +2438,7 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
   opts->openTab = [tab boolValue];
   opts->hover = [hover boolValue];
   opts->download = [dl boolValue];
+  opts->mediaAsk = [ma boolValue];
   return [arg substringToIndex:nl.location];
 }
 
@@ -2425,6 +2500,8 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   v.persistent = keep;
   v.openTab = opts.openTab;
   v.downloadTold = opts.download;
+  v.mediaAsk = opts.mediaAsk;
+  v.mediaAsks = [NSMutableDictionary new];
   WKWebView *wv = [[WKWebView alloc] initWithFrame:CGRectZero configuration:c];
   wv.navigationDelegate = v;
   wv.UIDelegate = v;
@@ -2900,6 +2977,7 @@ void mb_host_view_close(int32_t vid) {
     [v.web loadHTMLString:@"" baseURL:nil];
     for (MBSiteReq *q in v.reqs.allValues) q.gone = YES;
     [v.reqs removeAllObjects];
+    [v denyPendingMediaNotify:NO];
     vlog(@"view %d: closed", vid);
     // (the last browser of a partition dropped while it was open: its store on the device deleted once its web view
     // has let go of it, the turn after)
@@ -3331,6 +3409,18 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
           completionHandler:^(WKFindResult *r) {
             (void)r;
           }];
+    }
+    return;
+  }
+  // a browser's media capture permission answer ("<ask>:1" grant, "<ask>:0" deny)
+  if (what == 10) {
+    int ask = 0, grant = 0;
+    if (v.kind == 5 && !v.closed && mb_browser_media_answer_parse(t.UTF8String, &ask, &grant)) {
+      void (^cb)(BOOL) = v.mediaAsks[@(ask)];
+      if (cb) {
+        [v.mediaAsks removeObjectForKey:@(ask)];
+        cb(grant != 0);
+      }
     }
     return;
   }

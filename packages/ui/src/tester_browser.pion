@@ -281,3 +281,145 @@ pub fn Tester::browser_tells_downloads(self : Tester, id : Int) -> Bool {
     Option::None => false
   }
 }
+
+///|
+/// Parse a strict `view_tell 10` media permission answer (`"<ask>:0"` or `"<ask>:1"`).
+fn fake_parse_media_answer(text : String) -> Option[(Int, Bool)] {
+  let n = utf16::len(text)
+  if n < 3 {
+    return None
+  }
+  let c0 = utf16::code_unit_at(text, 0).to_int()
+  if c0 < 0x31 || c0 > 0x39 {
+    return None
+  }
+  if utf16::code_unit_at(text, n - 2).to_int() != 0x3A {
+    return None
+  }
+  let g = utf16::code_unit_at(text, n - 1).to_int()
+  if g != 0x30 && g != 0x31 {
+    return None
+  }
+  let mut acc = 0L
+  for i in 0..<(n - 2) {
+    let c = utf16::code_unit_at(text, i).to_int()
+    if c < 0x30 || c > 0x39 {
+      return None
+    }
+    acc = acc * 10L + (c - 0x30).to_int64()
+    if acc > 2147483647L {
+      return None
+    }
+  }
+  Some((acc.to_int(), g == 0x31))
+}
+
+///|
+/// Browser view `id`'s page requests camera/microphone capture permission for `url` and `kinds` (`"audio"`, `"video"`),
+/// with `main_frame` (default `true`). Returns the positive `ask` id handed to `media_ask` when delegated to the app,
+/// or `0` when the host auto-denies fail-closed (no `media_ask`, disallowed URL, invalid/empty kinds, or >= 64 pending).
+pub fn Tester::browser_asks_media(self : Tester, id : Int, url : String, kinds : Array[String], main_frame? : Bool) -> Int {
+  let main_frame = main_frame.unwrap_or(true)
+  let f = self.fake
+  guard f.browsers.get(id) is Some(b) else { return 0 }
+  let mut has_audio = false
+  let mut has_video = false
+  let mut bad_kind = false
+  for k in kinds {
+    if k == "audio" {
+      has_audio = true
+    } else if k == "video" {
+      has_video = true
+    } else {
+      bad_kind = true
+    }
+  }
+  let clean : Array[codec::Json] = []
+  if has_audio {
+    clean.push(codec::Json::string("audio"))
+  }
+  if has_video {
+    clean.push(codec::Json::string("video"))
+  }
+  let ok = b.media_ask && !bad_kind && clean.length() > 0 && browser_url_allowed(url) && b.media_asks.length() < 64 && b.media_ask_seq < 2147483647
+  if !ok {
+    f.views.push("browser \{id} media auto-deny")
+    return 0
+  }
+  b.media_ask_seq += 1
+  let ask = b.media_ask_seq
+  b.media_asks.set(ask, true)
+  f.views.push("browser \{id} media ask \{ask}")
+  fake_site_push(
+    f,
+    id,
+    codec::Json::object(
+      collections::ordered_map_from_array([
+        ("media_ask", codec::Json::number(ask.to_double())),
+        ("url", codec::Json::string(url)),
+        ("main_frame", codec::Json::boolean(main_frame)),
+        ("kinds", codec::Json::array(clean)),
+      ]),
+    ).stringify(),
+  )
+  f.wants = true
+  g().wants_frame = true
+  ask
+}
+
+///|
+/// Whether browser view `id` was opened with site media capture requests delegated to the app (`media_ask`).
+pub fn Tester::browser_tells_media(self : Tester, id : Int) -> Bool {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.media_ask
+    Option::None => false
+  }
+}
+
+///|
+/// Pending media capture permission request ids awaiting `media_answer` on browser view `id`.
+pub fn Tester::browser_media_pending(self : Tester, id : Int) -> Array[Int] {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.media_asks.keys()
+    Option::None => []
+  }
+}
+
+///|
+/// Host withdraws pending media capture permission request(s) on browser view `id`: `ask = 0` (default) cancels all
+/// pending asks (navigation commit / render process termination); `ask > 0` cancels that single ask (e.g. Android
+/// `onPermissionRequestCanceled`).
+pub fn Tester::browser_cancels_media(self : Tester, id : Int, ask? : Int) -> Unit {
+  let ask = ask.unwrap_or(0)
+  let f = self.fake
+  guard f.browsers.get(id) is Some(b) else { return }
+  if ask == 0 {
+    if b.media_asks.is_empty() {
+      return
+    }
+    for k in b.media_asks.keys() {
+      b.media_answers.push((k, false))
+      f.views.push("browser \{id} media \{k} cancel")
+    }
+    b.media_asks.clear()
+    fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("media_gone", codec::Json::number(0.0))])).stringify())
+    f.wants = true
+    g().wants_frame = true
+  } else if ask > 0 && b.media_asks.contains(ask) {
+    b.media_asks.remove(ask)
+    b.media_answers.push((ask, false))
+    f.views.push("browser \{id} media \{ask} cancel")
+    fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("media_gone", codec::Json::number(ask.to_double()))])).stringify())
+    f.wants = true
+    g().wants_frame = true
+  }
+}
+
+///|
+/// Media permission answers `(ask, grant)` received by browser view `id`'s fake host, in order.
+pub fn Tester::browser_media_answers(self : Tester, id : Int) -> Array[(Int, Bool)] {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.media_answers.copy()
+    Option::None => []
+  }
+}
