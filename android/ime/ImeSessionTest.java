@@ -526,13 +526,38 @@ public final class ImeSessionTest {
             expectInt("unchanged-state batch still delivers boundary delete", events.size(), 1);
             expectEq("boundary delete delivered", events.get(0), "del:1,0");
 
-            // Case D: reset/clearPending drops queued actions on invalidate / acceptAppEdit.
+            // Case D: reset drops all queued actions on invalidate.
             events.clear();
             q.beginBatch();
             q.emitOrQueueKey(1, 0, sink);
             q.reset();
             q.flush(false, "", 0, 0, -1, -1, sink);
             expectInt("reset clears pending queued events", events.size(), 0);
+
+            // Case E: clearBatchDepth (flushForReconnect) flushes state THEN preserves queued keys.
+            events.clear();
+            q.beginBatch();
+            q.emitOrQueueKey(7, 0, sink);
+            q.clearBatchDepth();
+            expectInt("clearBatchDepth resets batchDepth to 0", q.batchDepth(), 0);
+            q.flush(true, "hello", 5, 5, -1, -1, sink);
+            expectInt("reconnect flush delivers state and queued key", events.size(), 2);
+            expectEq("reconnect flush sends state first", events.get(0), "state:hello:5,5:-1,-1");
+            expectEq("reconnect flush preserves queued key", events.get(1), "key:7:0");
+
+            // Case F: clearPendingDeletes (acceptAppEdit) drops stale boundary deletes while preserving queued keys.
+            events.clear();
+            q.beginBatch();
+            q.emitOrQueueDeleteAround(1, 0, sink);
+            q.emitOrQueueKey(7, 0, sink);
+            q.emitOrQueueDeleteAround(0, 2, sink);
+            q.emitOrQueueKey(1, 0, sink);
+            q.clearPendingDeletes();
+            q.endBatch();
+            q.flush(false, "app", 3, 3, -1, -1, sink);
+            expectInt("clearPendingDeletes keeps only the 2 queued keys", events.size(), 2);
+            expectEq("first preserved key is Enter", events.get(0), "key:7:0");
+            expectEq("second preserved key is Backspace", events.get(1), "key:1:0");
         }
 
         if (failures != 0) throw new AssertionError(failures + " ImeSession test(s) failed");

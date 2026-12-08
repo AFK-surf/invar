@@ -143,8 +143,24 @@ final class ImeSession {
             pendingCount = 0;
         }
 
-        void clearPending() {
-            pendingCount = 0;
+        /** Clear open batch nesting without discarding queued keys/deletes (for reconnect flush). */
+        void clearBatchDepth() {
+            batchDepth = 0;
+        }
+
+        /** Drop boundary deletes computed against a stale Editable while preserving queued keys. */
+        void clearPendingDeletes() {
+            int out = 0;
+            for (int i = 0; i < pendingCount; i++) {
+                if (pendingKinds[i] == KIND_DELETE_AROUND) continue;
+                if (out != i) {
+                    pendingKinds[out] = pendingKinds[i];
+                    pendingArg1[out] = pendingArg1[i];
+                    pendingArg2[out] = pendingArg2[i];
+                }
+                out++;
+            }
+            pendingCount = out;
         }
 
         private void enqueue(int kind, int a1, int a2) {
