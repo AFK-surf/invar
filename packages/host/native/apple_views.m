@@ -2439,6 +2439,82 @@ void mb_host_browser_drop_partition(moonbit_string_t s) {
   vlog(@"views: browser partition dropped (%lu characters)", (unsigned long)partition.length);
 }
 
+static BOOL cookie_str_has_ctl(NSString *s) {
+  for (NSUInteger i = 0; i < s.length; i++) {
+    unichar c = [s characterAtIndex:i];
+    if (c < 0x20 || c == 0x7f) return YES;
+  }
+  return NO;
+}
+
+int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t persistent, moonbit_string_t json_s) {
+  NSString *partition = mb_ns_from_string(part_s) ?: @"";
+  if (!browser_partition_ok(partition)) return 0;
+  BOOL eff_persistent = (persistent != 0) && partition.length > 0 && !browser_being_deleted(partition);
+  NSString *json = mb_ns_from_string(json_s) ?: @"";
+  NSData *data = [json dataUsingEncoding:NSUTF8StringEncoding];
+  id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+  if (![parsed isKindOfClass:NSArray.class]) return 0;
+  NSArray *items = (NSArray *)parsed;
+  NSMutableArray<NSHTTPCookie *> *built = [NSMutableArray arrayWithCapacity:items.count];
+  for (id raw in items) {
+    if (![raw isKindOfClass:NSDictionary.class]) return 0;
+    NSDictionary *d = (NSDictionary *)raw;
+    id name_v = d[@"name"], val_v = d[@"value"], dom_v = d[@"domain"], path_v = d[@"path"];
+    if (![name_v isKindOfClass:NSString.class] || ![val_v isKindOfClass:NSString.class] ||
+        ![dom_v isKindOfClass:NSString.class])
+      return 0;
+    NSString *name = (NSString *)name_v;
+    NSString *val = (NSString *)val_v;
+    NSString *dom = (NSString *)dom_v;
+    NSString *path = [path_v isKindOfClass:NSString.class] && ((NSString *)path_v).length ? (NSString *)path_v : @"/";
+    if (!name.length || !dom.length || ![path hasPrefix:@"/"]) return 0;
+    if (cookie_str_has_ctl(name) || cookie_str_has_ctl(val) || cookie_str_has_ctl(dom) || cookie_str_has_ctl(path))
+      return 0;
+    BOOL secure = [d[@"secure"] isKindOfClass:NSNumber.class] ? [d[@"secure"] boolValue] : NO;
+    BOOL httpOnly = [d[@"httpOnly"] isKindOfClass:NSNumber.class] ? [d[@"httpOnly"] boolValue] : NO;
+    NSMutableDictionary<NSHTTPCookiePropertyKey, id> *props = [NSMutableDictionary dictionary];
+    props[NSHTTPCookieName] = name;
+    props[NSHTTPCookieValue] = val;
+    props[NSHTTPCookieDomain] = dom;
+    props[NSHTTPCookiePath] = path;
+    if (secure) props[NSHTTPCookieSecure] = @"TRUE";
+    if (httpOnly) props[@"HttpOnly"] = @"TRUE";
+    id exp_v = d[@"expires"];
+    if ([exp_v isKindOfClass:NSNumber.class]) {
+      double exp = [(NSNumber *)exp_v doubleValue];
+      if (!isfinite(exp)) return 0;
+      if (exp > 0.0) props[NSHTTPCookieExpires] = [NSDate dateWithTimeIntervalSince1970:exp];
+    }
+    id ss_v = d[@"sameSite"];
+    if ([ss_v isKindOfClass:NSString.class] && ((NSString *)ss_v).length) {
+      NSString *ss = [(NSString *)ss_v lowercaseString];
+      if (@available(macOS 10.15, iOS 13.0, *)) {
+        if ([ss isEqualToString:@"lax"]) {
+          props[NSHTTPCookieSameSitePolicy] = NSHTTPCookieSameSiteLax;
+        } else if ([ss isEqualToString:@"strict"]) {
+          props[NSHTTPCookieSameSitePolicy] = NSHTTPCookieSameSiteStrict;
+        } else if ([ss isEqualToString:@"none"]) {
+          if (!secure) return 0;
+          props[NSHTTPCookieSameSitePolicy] = @"None";
+        } else {
+          return 0;
+        }
+      }
+    }
+    NSHTTPCookie *c = [NSHTTPCookie cookieWithProperties:props];
+    if (!c) return 0;
+    [built addObject:c];
+  }
+  WKWebsiteDataStore *store = browser_store(partition, eff_persistent);
+  if (!store) return 0;
+  WKHTTPCookieStore *cs = store.httpCookieStore;
+  for (NSHTTPCookie *c in built) {
+    [cs setCookie:c completionHandler:nil];
+  }
+  return 1;
+}
+
 // A browser's `arg` (@hostapi.view_open kind 5) taken apart: its address (returned), its settings past a line break
 // (ui's browser_settings: `partition`, `leave_zones`) in `partition` and `zones`; nil where they are not one JSON
 // object and nothing after it, a partition not a string or with a control character in it, or zones not an array of

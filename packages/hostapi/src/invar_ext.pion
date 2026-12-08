@@ -105,6 +105,10 @@ struct DesktopSystemHooks {
   mut permission_open_settings : (Int) -> Bool
 }
 
+struct BrowserCookieHooks {
+  mut set_cookies : (String, Bool, String) -> Bool
+}
+
 fn tilt_hooks_noop() -> TiltHooks {
   TiltHooks::{
     start: fn() -> Bool { false },
@@ -401,6 +405,41 @@ pub fn restore_desktop_system_hooks() -> Unit {
   }
 }
 
+fn browser_cookie_hooks_noop() -> BrowserCookieHooks {
+  BrowserCookieHooks::{
+    set_cookies: fn(_partition : String, _persistent : Bool, _json : String) -> Bool { false },
+  }
+}
+
+let browser_cookie_hooks : BrowserCookieHooks = browser_cookie_hooks_noop()
+
+/// Installs native browser partition cookie injection hook (`browser_set_cookies`) alongside `HostExt`.
+pub fn set_browser_cookie_hooks(set_cookies : (String, Bool, String) -> Bool) -> Unit {
+  browser_cookie_hooks.set_cookies = set_cookies
+}
+
+/// Resets browser cookie hooks to no-ops (called automatically by `set_host_ext`).
+pub fn reset_browser_cookie_hooks() -> Unit {
+  browser_cookie_hooks.set_cookies = browser_cookie_hooks_noop().set_cookies
+}
+
+let saved_browser_cookie_hooks : BrowserCookieHooks = browser_cookie_hooks_noop()
+let has_saved_browser_cookie_hooks : Array[Bool] = [false]
+
+/// Saves the currently installed browser cookie hooks so a test harness can restore them after `set_host_ext`.
+pub fn save_browser_cookie_hooks() -> Unit {
+  saved_browser_cookie_hooks.set_cookies = browser_cookie_hooks.set_cookies
+  has_saved_browser_cookie_hooks[0] = true
+}
+
+/// Restores browser cookie hooks previously captured by `save_browser_cookie_hooks` (if any).
+pub fn restore_browser_cookie_hooks() -> Unit {
+  if has_saved_browser_cookie_hooks[0] {
+    has_saved_browser_cookie_hooks[0] = false
+    browser_cookie_hooks.set_cookies = saved_browser_cookie_hooks.set_cookies
+  }
+}
+
 /// Installs the active device tilt/orientation hooks alongside `HostExt`.
 pub fn set_tilt_hooks(
   start : () -> Bool,
@@ -464,6 +503,7 @@ pub fn set_host_ext(ext : HostExt) -> Unit {
   reset_tilt_hooks()
   reset_window_overlay_hooks()
   reset_desktop_system_hooks()
+  reset_browser_cookie_hooks()
   current_host_ext.ext = ext
   let wf = ext.wake_now
   wake_owner_tid.store(pion_cur_tid().to_int())
@@ -820,6 +860,172 @@ pub fn permission_open_settings(kind : SystemPermission) -> Bool {
 /// with it after starts with none of it (a store of its own made anew). Nothing where the host has no browser.
 pub fn browser_drop_partition(partition : String) -> Unit {
   (current_host_ext.ext.browser_drop_partition)(partition)
+}
+
+/// A single HTTP cookie injected into a native browser partition (`browser_set_cookies`).
+/// `expires_unix_sec <= 0.0` creates a session cookie; `same_site` accepts `""`, `"lax"`, `"strict"`, or `"none"`
+/// (when `"none"`, `secure` must be `true` per RFC 6265bis).
+#derive(Eq)
+pub struct BrowserCookie {
+  pub name : String
+  pub value : String
+  pub domain : String
+  pub path : String
+  pub secure : Bool
+  pub http_only : Bool
+  pub expires_unix_sec : Double
+  pub same_site : String
+}
+
+/// Constructs a `BrowserCookie` with secure defaults (`path="/"`, `secure=true`, `http_only=true`,
+/// session lifetime `expires_unix_sec=0.0`, `same_site="lax"`).
+pub fn BrowserCookie::new(
+  name : String,
+  value : String,
+  domain : String,
+  path? : String,
+  secure? : Bool,
+  http_only? : Bool,
+  expires_unix_sec? : Double,
+  same_site? : String,
+) -> BrowserCookie {
+  BrowserCookie::{
+    name: name,
+    value: value,
+    domain: domain,
+    path: match path { Some(v) => v, None => "/" },
+    secure: secure.unwrap_or(true),
+    http_only: http_only.unwrap_or(true),
+    expires_unix_sec: expires_unix_sec.unwrap_or(0.0),
+    same_site: match same_site { Some(v) => v, None => "lax" },
+  }
+}
+
+fn cookie_has_ctl(s : String) -> Bool {
+  let bs = s.to_bytes()
+  let n = bs.length()
+  let mut i = 0
+  while i < n {
+    let b = bs[i].to_int()
+    if b < 0x20 || b == 0x7F {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+fn cookie_name_ok(name : String) -> Bool {
+  let bs = name.to_bytes()
+  let n = bs.length()
+  if n == 0 {
+    return false
+  }
+  let mut i = 0
+  while i < n {
+    let b = bs[i].to_int()
+    if b <= 0x20 || b >= 0x7F || b == 0x3B || b == 0x3D || b == 0x2C {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+fn cookie_value_ok(value : String) -> Bool {
+  let bs = value.to_bytes()
+  let n = bs.length()
+  let mut i = 0
+  while i < n {
+    let b = bs[i].to_int()
+    if b < 0x20 || b == 0x7F || b == 0x3B {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+fn cookie_domain_ok(domain : String) -> Bool {
+  let bs = domain.to_bytes()
+  let n = bs.length()
+  if n == 0 {
+    return false
+  }
+  let mut i = 0
+  while i < n {
+    let b = bs[i].to_int()
+    if b <= 0x20 || b >= 0x7F || b == 0x2F || b == 0x3A || b == 0x3B {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+fn cookie_same_site_norm(s : String) -> Option[String] {
+  if s == "" {
+    Some("")
+  } else if s == "lax" || s == "Lax" || s == "LAX" {
+    Some("lax")
+  } else if s == "strict" || s == "Strict" || s == "STRICT" {
+    Some("strict")
+  } else if s == "none" || s == "None" || s == "NONE" {
+    Some("none")
+  } else {
+    None
+  }
+}
+
+/// Injects HTTP cookies into the native browser (`view_open` kind 5) store for `(partition, persistent)`,
+/// applying both to currently open browsers of that partition and to browsers opened subsequently.
+/// Must be called on the main/render thread.
+/// Fails closed (returns `false` without injecting any cookie) if `partition` contains control characters,
+/// any cookie fails RFC 6265 validation (`name`, `value`, `domain`, `path`, finite `expires_unix_sec`,
+/// `same_site` + `secure`), or the host does not support partitioned cookie injection (Android/Web/headless).
+/// Note: `persistent=true` with empty `partition == ""` is normalized to ephemeral (`false`), matching
+/// `NativeView::browser`.
+pub fn browser_set_cookies(partition : String, persistent : Bool, cookies : Array[BrowserCookie]) -> Bool {
+  if cookie_has_ctl(partition) {
+    return false
+  }
+  let eff_persistent = persistent && partition != ""
+  let arr : Array[codec::Json] = []
+  for c in cookies {
+    if !cookie_name_ok(c.name) || !cookie_value_ok(c.value) || !cookie_domain_ok(c.domain) {
+      return false
+    }
+    let path = if c.path == "" { "/" } else { c.path }
+    if !path.starts_with("/") || cookie_has_ctl(path) || !cookie_value_ok(path) {
+      return false
+    }
+    if !(c.expires_unix_sec - c.expires_unix_sec == 0.0) {
+      return false
+    }
+    let ss = match cookie_same_site_norm(c.same_site) {
+      Some(v) => v
+      None => return false
+    }
+    if ss == "none" && !c.secure {
+      return false
+    }
+    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    m.set("name", codec::Json::string(c.name))
+    m.set("value", codec::Json::string(c.value))
+    m.set("domain", codec::Json::string(c.domain))
+    m.set("path", codec::Json::string(path))
+    m.set("secure", codec::Json::boolean(c.secure))
+    m.set("httpOnly", codec::Json::boolean(c.http_only))
+    if c.expires_unix_sec > 0.0 {
+      m.set("expires", codec::Json::number(c.expires_unix_sec))
+    }
+    if ss != "" {
+      m.set("sameSite", codec::Json::string(ss))
+    }
+    arr.push(codec::Json::object(m))
+  }
+  let json = codec::Json::array(arr).stringify()
+  (browser_cookie_hooks.set_cookies)(partition, eff_persistent, json)
 }
 
 /// Tray activation payload delivered on `system_channel` under `"tray_activate"` when a tray menu

@@ -104,6 +104,17 @@ fn FakeHost::install_desktop_system_hooks(self : FakeHost) -> Unit {
 }
 
 ///|
+/// Installs FakeHost browser partition cookie injection hook after `set_host_ext`.
+fn FakeHost::install_browser_cookie_hooks(self : FakeHost) -> Unit {
+  hostapi::set_browser_cookie_hooks(fn(partition : String, persistent : Bool, json : String) -> Bool {
+    self.lifecycle_log.push(
+      "browser_set_cookies:" + partition + ":" + (if persistent { "1" } else { "0" }) + ":" + json,
+    )
+    true
+  })
+}
+
+///|
 fn FakeHost::auto_launch(self : FakeHost) -> Bool {
   self.auto_launch
 }

@@ -960,3 +960,48 @@ test "desktop system hooks: set_dock_visible, SystemPermission/PermissionStatus,
   debug_assert(dock_calls.length() == 3, "restored dock hook works")
   set_host_ext(prev)
 }
+
+test "browser_set_cookies: validation, serialization, normalization, and save/restore" {
+  let prev = host_ext()
+  set_host_ext(HostExt::noop())
+  let c0 = BrowserCookie::new("sid", "tok123", "example.com")
+  debug_assert(!browser_set_cookies("acct", true, [c0]), "noop hook returns false")
+
+  let calls : Array[(String, Bool, String)] = []
+  set_browser_cookie_hooks(fn(part : String, pers : Bool, json : String) -> Bool {
+    calls.push((part, pers, json))
+    true
+  })
+  // Valid cookie with persistent=true on named partition.
+  let c1 = BrowserCookie::new("sid", "abc=123", ".example.com", path="/app", secure=true, http_only=true, expires_unix_sec=1800000000.0, same_site="None")
+  debug_assert(browser_set_cookies("acct-1", true, [c1]), "valid cookie accepted")
+  debug_assert(calls.length() == 1 && calls[0].0 == "acct-1" && calls[0].1, "partition & persistent forwarded")
+  debug_assert(calls[0].2.contains("\"sameSite\":\"none\""), "sameSite normalized lowercase")
+  debug_assert(calls[0].2.contains("\"httpOnly\":true"), "httpOnly serialized")
+
+  // Empty partition normalizes persistent=true -> false.
+  debug_assert(browser_set_cookies("", true, [c0]), "empty partition accepted as ephemeral")
+  debug_assert(calls.length() == 2 && calls[1].0 == "" && !calls[1].1, "empty partition forces persistent=false")
+
+  // Validation rejects bad partition, bad name/value/domain/path, NaN expires, SameSite=None without Secure.
+  let nan = 0.0 / 0.0
+  debug_assert(!browser_set_cookies("bad\npart", false, [c0]), "ctl partition rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("", "v", "example.com")]), "empty name rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a;b", "v", "example.com")]), "semicolon in name rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v;x", "example.com")]), "semicolon in value rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "")]), "empty domain rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com/path")]), "slash in domain rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com", path="rel")]), "non-slash path rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com", expires_unix_sec=nan)]), "NaN expires rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com", secure=false, same_site="none")]), "SameSite=None without Secure rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com", same_site="bogus")]), "unknown SameSite rejected")
+  debug_assert(calls.length() == 2, "invalid calls never invoke host hook")
+
+  save_browser_cookie_hooks()
+  set_host_ext(HostExt::noop())
+  debug_assert(!browser_set_cookies("acct", false, [c0]), "set_host_ext resets browser cookie hook")
+  restore_browser_cookie_hooks()
+  debug_assert(browser_set_cookies("acct", false, [c0]), "restore_browser_cookie_hooks restores hook")
+  debug_assert(calls.length() == 3, "restored hook invoked")
+  set_host_ext(prev)
+}

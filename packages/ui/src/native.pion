@@ -953,6 +953,26 @@ pub fn browser_drop_partition(partition : String) -> Unit {
 }
 
 ///|
+/// Re-export of `hostapi::BrowserCookie` for `browser_set_cookies`.
+pub use hostapi::BrowserCookie
+
+///|
+/// Injects HTTP cookies into the native browser (`NativeView::browser`) partition store for
+/// `(partition, persistent)`, applying both to open browsers of that partition and browsers opened
+/// afterwards. Must be called on the main/render thread. Returns `false` if `partition` or any cookie
+/// is invalid, or if the active host does not support partitioned cookie injection.
+pub fn browser_set_cookies(
+  partition : String,
+  cookies : Array[hostapi::BrowserCookie],
+  persistent? : Bool,
+) -> Bool {
+  if !browser_partition_ok(partition) {
+    return false
+  }
+  hostapi::browser_set_cookies(partition, persistent.unwrap_or(false), cookies)
+}
+
+///|
 /// Whether a browser's view (`NativeView::browser`) may go to `url`: an absolute `http:` or `https:` address (its scheme
 /// in any case) with a host, nothing in it a space, a control character or a backslash. All else is refused, the host
 /// never asked.

@@ -74,6 +74,8 @@ extern "C" void mb_host_request_frame(void);
 // A site's own host (Android's Site.HOST) and a page's: of the app's site name (@hostapi.set_site_name, "mbui" till it
 // says), `https://preview.<name>.invalid` and `https://page.<name>.invalid`.
 static std::wstring site_host = L"https://preview.mbui.invalid", page_host = L"https://page.mbui.invalid";
+struct View;
+static void flush_pending_cookies(View *v);
 #define kSite site_host.c_str()
 #define kPage page_host.c_str()
 
@@ -1623,6 +1625,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
   std::wstring url = v->kind == 5   ? v->start
                     : v->kind == 3 ? std::wstring(kSite) + (v->start.empty() ? L"/" : v->start)
                                    : std::wstring(kPage) + L"/";
+  if (v->kind == 5) flush_pending_cookies(v);
   HRESULT hr = v->web->Navigate(url.c_str());
   if (FAILED(hr)) fail(v, "its page could not be asked for", hr);
   vlog("view %d: web view made", vid);
@@ -2326,6 +2329,15 @@ extern "C" void mb_host_view_close(int32_t vid) {
   delete v;
 }
 
+struct BrowserPendingCookie {
+  std::wstring name, value, domain, path;
+  bool secure, http_only;
+  double expires;
+  int same_site;  // 0: unset, 1: none, 2: lax, 3: strict
+};
+
+static std::map<std::string, std::vector<BrowserPendingCookie>> browser_pending_cookies;
+
 extern "C" void mb_host_browser_drop_partition(moonbit_string_t s) {
   std::wstring w = wstr(s);
   // (one no browser may have, a control character in it: none of its data is anywhere)
@@ -2351,7 +2363,146 @@ extern "C" void mb_host_browser_drop_partition(moonbit_string_t s) {
   if (!partition.empty()) {
     kept_drop(partition);
   }
+  browser_pending_cookies.erase(std::string("e:") + partition);
+  browser_pending_cookies.erase(std::string("p:") + partition);
   vlog("views: browser partition dropped (%u bytes)", (unsigned)partition.size());
+}
+
+static bool win_cookie_has_ctl(const char *s) {
+  for (; s && *s; s++) {
+    unsigned char c = (unsigned char)*s;
+    if (c < 0x20 || c == 0x7f) return true;
+  }
+  return false;
+}
+
+static void apply_cookies_to_webview(ICoreWebView2 *web, const std::vector<BrowserPendingCookie> &list) {
+  if (!web || list.empty()) return;
+  ComPtr<ICoreWebView2_2> w2;
+  ComPtr<ICoreWebView2CookieManager> cm;
+  if (FAILED(web->QueryInterface(IID_PPV_ARGS(&w2))) || !w2 || FAILED(w2->get_CookieManager(&cm)) || !cm) return;
+  for (const auto &c : list) {
+    ComPtr<ICoreWebView2Cookie> ck;
+    if (FAILED(cm->CreateCookie(c.name.c_str(), c.value.c_str(), c.domain.c_str(), c.path.c_str(), &ck)) || !ck)
+      continue;
+    ck->put_IsSecure(c.secure ? TRUE : FALSE);
+    ck->put_IsHttpOnly(c.http_only ? TRUE : FALSE);
+    if (c.expires > 0.0) ck->put_Expires(c.expires);
+    if (c.same_site == 1) ck->put_SameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE);
+    else if (c.same_site == 2) ck->put_SameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX);
+    else if (c.same_site == 3) ck->put_SameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT);
+    cm->AddOrUpdateCookie(ck.Get());
+  }
+}
+
+static void flush_pending_cookies(View *v) {
+  if (!v || v->kind != 5 || v->closed || !v->web) return;
+  std::string key = std::string(v->opts.persistent ? "p:" : "e:") + v->partition;
+  auto it = browser_pending_cookies.find(key);
+  if (it != browser_pending_cookies.end()) apply_cookies_to_webview(v->web.Get(), it->second);
+}
+
+extern "C" int32_t mb_host_browser_set_cookies(moonbit_string_t part_s, int32_t persistent, moonbit_string_t json_s) {
+  std::wstring pw = wstr(part_s);
+  for (wchar_t c : pw)
+    if (c < 0x20 || c == 0x7f) return 0;
+  std::string partition = utf8(pw.c_str(), (int)pw.size());
+  bool eff_persistent = (persistent != 0) && !partition.empty() && !kept_deleting.count(kept_hex(partition));
+  std::wstring jw = wstr(json_s);
+  std::string js = utf8(jw.c_str(), (int)jw.size());
+  const char *p = js.c_str();
+  jv root;
+  if (!jparse(&p, &root, 0)) {
+    jv_free(&root);
+    return 0;
+  }
+  jws(&p);
+  if (*p != 0 || root.kind != 'a') {
+    jv_free(&root);
+    return 0;
+  }
+  std::vector<BrowserPendingCookie> parsed;
+  parsed.reserve((size_t)root.n);
+  for (int i = 0; i < root.n; i++) {
+    const jv *item = &root.at[i];
+    if (item->kind != 'o') {
+      jv_free(&root);
+      return 0;
+    }
+    const jv *nv = jget(item, "name"), *vv = jget(item, "value"), *dv = jget(item, "domain");
+    if (!nv || nv->kind != 's' || !vv || vv->kind != 's' || !dv || dv->kind != 's') {
+      jv_free(&root);
+      return 0;
+    }
+    const char *name = nv->s ? nv->s : "";
+    const char *val = vv->s ? vv->s : "";
+    const char *dom = dv->s ? dv->s : "";
+    const char *path = jtext(item, "path");
+    if (!*path) path = "/";
+    if (!*name || !*dom || path[0] != '/' || win_cookie_has_ctl(name) || win_cookie_has_ctl(val) ||
+        win_cookie_has_ctl(dom) || win_cookie_has_ctl(path)) {
+      jv_free(&root);
+      return 0;
+    }
+    const jv *sv = jget(item, "secure"), *hv = jget(item, "httpOnly"), *ev = jget(item, "expires"),
+             *ssv = jget(item, "sameSite");
+    bool secure = sv && sv->kind == 't';
+    bool http_only = hv && hv->kind == 't';
+    double expires = 0.0;
+    if (ev && ev->kind == 'n') {
+      expires = strtod(ev->s, NULL);
+      if (!isfinite(expires)) {
+        jv_free(&root);
+        return 0;
+      }
+    }
+    int ss = 0;
+    if (ssv && ssv->kind == 's' && ssv->s && *ssv->s) {
+      if (!_stricmp(ssv->s, "lax")) ss = 2;
+      else if (!_stricmp(ssv->s, "strict")) ss = 3;
+      else if (!_stricmp(ssv->s, "none")) {
+        if (!secure) {
+          jv_free(&root);
+          return 0;
+        }
+        ss = 1;
+      } else {
+        jv_free(&root);
+        return 0;
+      }
+    }
+    BrowserPendingCookie ck;
+    ck.name = uri_wide(name);
+    ck.value = uri_wide(val);
+    ck.domain = uri_wide(dom);
+    ck.path = uri_wide(path);
+    ck.secure = secure;
+    ck.http_only = http_only;
+    ck.expires = expires;
+    ck.same_site = ss;
+    parsed.push_back(std::move(ck));
+  }
+  jv_free(&root);
+
+  std::string key = std::string(eff_persistent ? "p:" : "e:") + partition;
+  auto &bucket = browser_pending_cookies[key];
+  for (const auto &c : parsed) {
+    bool replaced = false;
+    for (auto &ex : bucket) {
+      if (ex.name == c.name && ex.domain == c.domain && ex.path == c.path) {
+        ex = c;
+        replaced = true;
+        break;
+      }
+    }
+    if (!replaced) bucket.push_back(c);
+  }
+  for (auto &kv : views) {
+    View *v = kv.second;
+    if (v->kind == 5 && !v->closed && v->web && v->partition == partition && (v->opts.persistent != 0) == eff_persistent)
+      apply_cookies_to_webview(v->web.Get(), parsed);
+  }
+  return 1;
 }
 
 // What its page shows now, as a PNG (CapturePreview): `still` once it is here, told as a grab (op 23 cancels; stale results dropped).
