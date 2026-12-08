@@ -9596,7 +9596,15 @@ static uint8_t mb_win_half_to_u8(uint16_t h) {
   return (uint8_t)(iv < 0 ? 0 : (iv > 255 ? 255 : iv));
 }
 
+static void (*win_layer_destroy_hook)(int32_t) = NULL;
+
+extern "C" void mb_render_set_layer_destroy_hook(void (*fn)(int32_t)) {
+  win_layer_destroy_hook = fn;
+}
+
 extern "C" void mb_host_layer_destroy(int32_t id) {
+  if (id <= 0) return;
+  if (win_layer_destroy_hook) win_layer_destroy_hook(id);
   for (int i = 0; i < win_layers_n; i++) {
     if (win_layers[i].id != id) continue;
     if (ctx) {
@@ -9670,10 +9678,7 @@ extern "C" int32_t mb_host_layer_read_rgba(int32_t id, uint8_t *out, int32_t max
   return ok ? (int32_t)need : 0;
 }
 
-extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const float *inst,
-                                        int32_t count) {
-  if (!dev || !ctx || id <= 0 || pw <= 0 || ph <= 0 || !(scale > 0) || count < 0 || (count > 0 && !inst)) return 0;
-  if ((size_t)count > (size_t)UINT_MAX / ((size_t)MB_INST * sizeof(float))) return 0;
+static MBWinLayer *win_layer_ensure_bgra(int32_t id, int32_t pw, int32_t ph) {
   MBWinLayer *L = NULL;
   for (int i = 0; i < win_layers_n; i++) {
     if (win_layers[i].id == id) {
@@ -9685,7 +9690,7 @@ extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, doub
     if (win_layers_n == win_layers_cap) {
       int ncap = win_layers_cap ? win_layers_cap * 2 : 16;
       MBWinLayer *grown = (MBWinLayer *)realloc(win_layers, (size_t)ncap * sizeof(MBWinLayer));
-      if (!grown) return 0;
+      if (!grown) return NULL;
       win_layers = grown;
       win_layers_cap = ncap;
     }
@@ -9716,7 +9721,7 @@ extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, doub
     if (FAILED(hr_lt) || !L->t) {
       L->t = NULL;
       if (is_device_lost_hr(hr_lt)) win_handle_device_lost();
-      return 0;
+      return NULL;
     }
     HRESULT hr_lrt = dev->CreateRenderTargetView(L->t, NULL, &L->rt);
     if (FAILED(hr_lrt) || !L->rt) {
@@ -9724,7 +9729,7 @@ extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, doub
       L->t = NULL;
       L->rt = NULL;
       if (is_device_lost_hr(hr_lrt)) win_handle_device_lost();
-      return 0;
+      return NULL;
     }
     HRESULT hr_lsrv = dev->CreateShaderResourceView(L->t, NULL, &L->srv);
     if (FAILED(hr_lsrv) || !L->srv) {
@@ -9734,11 +9739,32 @@ extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, doub
       L->t = NULL;
       L->srv = NULL;
       if (is_device_lost_hr(hr_lsrv)) win_handle_device_lost();
-      return 0;
+      return NULL;
     }
     L->pw = pw;
     L->ph = ph;
   }
+  return L;
+}
+
+extern "C" int32_t mb_render_layer_upload_bgra(int32_t id, int32_t pw, int32_t ph, const uint8_t *bgra,
+                                               int32_t row_bytes) {
+  if (!dev || !ctx || id <= 0 || pw <= 0 || ph <= 0 || pw > 8192 || ph > 8192 || !bgra || row_bytes < pw * 4) return 0;
+  MBWinLayer *L = win_layer_ensure_bgra(id, pw, ph);
+  if (!L || !L->t) return 0;
+  ctx->UpdateSubresource(L->t, 0, NULL, bgra, (UINT)row_bytes, 0);
+  slots_invalidate_layer(id);
+  for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
+  off_ok = 0;
+  return 1;
+}
+
+extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const float *inst,
+                                        int32_t count) {
+  if (!dev || !ctx || id <= 0 || pw <= 0 || ph <= 0 || !(scale > 0) || count < 0 || (count > 0 && !inst)) return 0;
+  if ((size_t)count > (size_t)UINT_MAX / ((size_t)MB_INST * sizeof(float))) return 0;
+  MBWinLayer *L = win_layer_ensure_bgra(id, pw, ph);
+  if (!L) return 0;
   float *lf = NULL;
   if (count > 0) {
     lf = (float *)malloc((size_t)count * MB_INST * sizeof(float));

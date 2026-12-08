@@ -236,6 +236,14 @@ int mb_render_snapshot(const char *path) {
   (void)path;
   return 1;
 }
+int32_t mb_host_layer_supported(void) { return 1; }
+int32_t mb_render_layer_upload_bgra(int32_t layer_id, int32_t phys_w, int32_t phys_h, const uint8_t *bgra,
+                                    int32_t row_bytes) {
+  (void)layer_id; (void)phys_w; (void)phys_h; (void)bgra; (void)row_bytes;
+  return 1;
+}
+static void (*test_mac_layer_destroy_hook)(int32_t);
+void mb_render_set_layer_destroy_hook(void (*fn)(int32_t)) { test_mac_layer_destroy_hook = fn; }
 void mb_text_set_scale(double scale) { (void)scale; }
 
 NSView *mb_views_root(CGRect frame) { return [[NSView alloc] initWithFrame:NSRectFromCGRect(frame)]; }
@@ -900,10 +908,10 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
   CHECK(mb_host_screen_full_bounds(99, waBad) == 0);
   CHECK(mb_host_screen_full_bounds(0, NULL) == 0);
 
-  // 2. Activatable borderless transparent overlay window with MainMenu level, stepDownOnResign, and ignoresMouseEvents.
+  // 2. Activatable borderless transparent overlay window with MainMenu level, stepDownOnResign, ignoresMouseEvents, and excludeFromCapture.
   NSString *spec = [NSString stringWithFormat:
       @"{\"borderless\":true,\"clear\":true,\"level\":\"main_menu\",\"stepDownOnResign\":true,"
-      @"\"ignoresMouseEvents\":true,\"visible\":true,\"x\":%.1f,\"y\":%.1f,\"w\":%.1f,\"h\":%.1f}",
+      @"\"ignoresMouseEvents\":true,\"excludeFromCapture\":true,\"visible\":true,\"x\":%.1f,\"y\":%.1f,\"w\":%.1f,\"h\":%.1f}",
       wa0[0], wa0[1], wa0[2], wa0[3]];
   int owid = mb_host_windows(1, 0, mb_string_from_ns(spec));
   CHECK(owid > 0);
@@ -919,6 +927,26 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
   CHECK(os.win.isOpaque == NO && os.win.hasShadow == NO);
   CHECK(os.win.level == NSMainMenuWindowLevel);
   CHECK(os.win.ignoresMouseEvents == YES);
+  CHECK(os.win.sharingType == NSWindowSharingNone);
+  CHECK(os.excludeFromCapture == YES);
+
+  // Display capture fail-closed guards (invalid args and scripted run never touch ScreenCaptureKit).
+  CHECK(mb_host_display_capture(-1, 4000001, 0) == 0);
+  CHECK(mb_host_display_capture(0, 0, 0) == 0);
+  CHECK(mb_host_display_capture(0, 4000001, -1) == 0);
+  CHECK(mb_host_display_capture(99, 4000001, 0) == 0);
+  {
+    const char *prev_sc_raw = getenv("MBUI_SCRIPT");
+    char *prev_sc = prev_sc_raw ? strdup(prev_sc_raw) : NULL;
+    setenv("MBUI_SCRIPT", "1", 1);
+    CHECK(mb_host_display_capture(0, 4000001, 1280) == 0);
+    if (prev_sc) {
+      setenv("MBUI_SCRIPT", prev_sc, 1);
+      free(prev_sc);
+    } else {
+      unsetenv("MBUI_SCRIPT");
+    }
+  }
   // Runtime toggle of ignoresMouseEvents (plus embedded guard & invalid wid no-op).
   mb_host_window_set_ignores_mouse(owid, 0);
   CHECK(os.win.ignoresMouseEvents == NO);

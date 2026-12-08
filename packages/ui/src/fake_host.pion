@@ -91,6 +91,25 @@ fn FakeHost::install_window_overlay_hooks(self : FakeHost, work_w : Double, work
 }
 
 ///|
+/// Installs FakeHost display backdrop capture hook after `set_host_ext`.
+fn FakeHost::install_display_capture_hook(self : FakeHost) -> Unit {
+  let seq : Array[Int] = [0]
+  hostapi::set_display_capture_hook(
+    fn(wid : Int, layer_id : Int, max_dim : Int) -> Int {
+      let open = wid == 0 || (wid > 0 && wid <= self.window_ids && !self.window_ids_closed.contains(wid))
+      if !open || layer_id <= 0 || max_dim < 0 {
+        return 0
+      }
+      seq[0] = seq[0] + 1
+      self.lifecycle_log.push(
+        "display_capture:" + wid.to_string() + ":" + layer_id.to_string() + ":" + max_dim.to_string(),
+      )
+      seq[0]
+    },
+  )
+}
+
+///|
 /// Installs FakeHost desktop presence & system permission hooks after `set_host_ext`.
 fn FakeHost::install_desktop_system_hooks(self : FakeHost) -> Unit {
   hostapi::set_desktop_system_hooks(
@@ -931,6 +950,7 @@ fn FakeHost::layer_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
       Option::None => ()
     }
     layers.remove(id)
+    self.lifecycle_log.push("layer_destroy:" + id.to_string())
   }
 }
 

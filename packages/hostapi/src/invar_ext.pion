@@ -111,6 +111,10 @@ struct BrowserCookieHooks {
   mut set_cookies : (String, Bool, String) -> Bool
 }
 
+struct DisplayCaptureHooks {
+  mut capture : (Int, Int, Int) -> Int
+}
+
 fn tilt_hooks_noop() -> TiltHooks {
   TiltHooks::{
     start: fn() -> Bool { false },
@@ -460,6 +464,41 @@ pub fn restore_browser_cookie_hooks() -> Unit {
   }
 }
 
+fn display_capture_hooks_noop() -> DisplayCaptureHooks {
+  DisplayCaptureHooks::{
+    capture: fn(_wid : Int, _layer_id : Int, _max_dim : Int) -> Int { 0 },
+  }
+}
+
+let display_capture_hooks : DisplayCaptureHooks = display_capture_hooks_noop()
+
+/// Installs the desktop display single-frame GPU backdrop capture hook (`display_capture_to_layer`) alongside `HostExt`.
+pub fn set_display_capture_hook(capture : (Int, Int, Int) -> Int) -> Unit {
+  display_capture_hooks.capture = capture
+}
+
+/// Resets display capture hooks to no-ops (called automatically by `set_host_ext`).
+pub fn reset_display_capture_hook() -> Unit {
+  display_capture_hooks.capture = display_capture_hooks_noop().capture
+}
+
+let saved_display_capture_hooks : DisplayCaptureHooks = display_capture_hooks_noop()
+let has_saved_display_capture_hooks : Array[Bool] = [false]
+
+/// Saves the currently installed display capture hook so a test harness can restore it after `set_host_ext`.
+pub fn save_display_capture_hook() -> Unit {
+  saved_display_capture_hooks.capture = display_capture_hooks.capture
+  has_saved_display_capture_hooks[0] = true
+}
+
+/// Restores the display capture hook previously captured by `save_display_capture_hook` (if any).
+pub fn restore_display_capture_hook() -> Unit {
+  if has_saved_display_capture_hooks[0] {
+    has_saved_display_capture_hooks[0] = false
+    display_capture_hooks.capture = saved_display_capture_hooks.capture
+  }
+}
+
 /// Installs the active device tilt/orientation hooks alongside `HostExt`.
 pub fn set_tilt_hooks(
   start : () -> Bool,
@@ -524,6 +563,7 @@ pub fn set_host_ext(ext : HostExt) -> Unit {
   reset_window_overlay_hooks()
   reset_desktop_system_hooks()
   reset_browser_cookie_hooks()
+  reset_display_capture_hook()
   current_host_ext.ext = ext
   let wf = ext.wake_now
   wake_owner_tid.store(pion_cur_tid().to_int())
@@ -1124,6 +1164,71 @@ pub fn browser_set_cookies(partition : String, persistent : Bool, cookies : Arra
   }
   let json = codec::Json::array(arr).stringify()
   (browser_cookie_hooks.set_cookies)(partition, eff_persistent, json)
+}
+
+/// Result payload delivered on `system_channel` under `"display_capture"` when an async
+/// `display_capture_to_layer` request finishes.
+#derive(Eq)
+pub struct DisplayCaptureResult {
+  pub id : Int
+  pub layer_id : Int
+  pub ok : Bool
+  pub width : Int
+  pub height : Int
+}
+
+/// Starts an asynchronous single-frame capture of the display containing window `wid` (`0` = primary
+/// window, `> 0` = secondary window from `window_open_id`) into retained GPU offscreen layer `layer_id`
+/// (`layer_tex_base + layer_id`, BGRA8 premultiplied opaque).
+/// - `max_dim`: optional maximum pixel dimension (`> 0` downscales preserving aspect ratio so
+///   `max(w, h) <= min(max_dim, 8192)`; `0` captures native display physical resolution up to `8192`).
+/// - Returns a positive request id (`> 0`) when started, or `0` on invalid arguments, an active
+///   capture already in flight for `layer_id`, in-flight backpressure (max 4 concurrent captures),
+///   missing OS permission (macOS checks `CGPreflightScreenCaptureAccess` without prompting),
+///   scripted runs, or unsupported platforms (macOS < 14, Linux, iOS, Android, Web).
+/// - Captures the entire display (wallpaper and on-screen windows), excluding only app windows
+///   opened with `"excludeFromCapture": true`. On completion, the host uploads the texture on the
+///   render thread (unless `layer_destroy(layer_id)` cancelled it) and posts
+///   `{"display_capture":{"id":<req_id>,"layer":<layer_id>,"ok":<bool>,"w":<pw>,"h":<ph>}}` on `system_channel`.
+pub fn display_capture_to_layer(wid : Int, layer_id : Int, max_dim~ : Int = 0) -> Int {
+  if wid < 0 || layer_id <= 0 || max_dim < 0 {
+    return 0
+  }
+  let req_id = (display_capture_hooks.capture)(wid, layer_id, max_dim)
+  if req_id > 0 { req_id } else { 0 }
+}
+
+/// Parses a `"display_capture"` completion event from a `system_channel` JSON payload, if present.
+pub fn system_display_capture(json : String) -> Option[DisplayCaptureResult] {
+  let v = match codec::parse_json(json) {
+    Ok(parsed) => parsed
+    Err(_) => return None
+  }
+  guard v is .Object(m) else { return None }
+  match m.get("display_capture") {
+    Some(.Object(o)) => {
+      let id = ext_json_num(o, "id").to_int()
+      let layer_id = ext_json_num(o, "layer").to_int()
+      if id <= 0 || layer_id <= 0 {
+        return None
+      }
+      let ok = match o.get("ok") {
+        Some(.True) => true
+        _ => false
+      }
+      let raw_w = ext_json_num(o, "w").to_int()
+      let raw_h = ext_json_num(o, "h").to_int()
+      let (w, h) = if ok && raw_w > 0 && raw_h > 0 { (raw_w, raw_h) } else { (0, 0) }
+      Some(DisplayCaptureResult::{
+        id: id,
+        layer_id: layer_id,
+        ok: ok && w > 0 && h > 0,
+        width: w,
+        height: h,
+      })
+    }
+    _ => None
+  }
 }
 
 /// Tray activation payload delivered on `system_channel` under `"tray_activate"` when a tray menu

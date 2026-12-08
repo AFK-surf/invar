@@ -14,6 +14,7 @@
 #include "hotkey_parse.h"
 #include "single_instance_env.h"
 #include "win_backdrop.h"
+#include "display_capture_math.h"
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -422,6 +423,78 @@ int main(void) {
     ex = mb_win_ignores_mouse_ex_style(ex, 0, &owned, 0, &need_lwa);
     CHECK(ex == (MB_WIN_EX_LAYERED | MB_WIN_EX_TOPMOST));
     CHECK(owned == 0 && need_lwa == 0);
+  }
+
+  // 6. Display backdrop capture pure-C sizing, BGRA opaque/downscale, and in-flight cancellation (display_capture_math.h).
+  {
+    int32_t dw = 0, dh = 0;
+    CHECK(mb_capture_fit_dims(0, 100, 0, &dw, &dh) == 0);
+    CHECK(mb_capture_fit_dims(100, -1, 0, &dw, &dh) == 0);
+    CHECK(mb_capture_fit_dims(100, 100, -1, &dw, &dh) == 0);
+    CHECK(mb_capture_fit_dims(2560, 1440, 0, &dw, &dh) == 1 && dw == 2560 && dh == 1440);
+    CHECK(mb_capture_fit_dims(2560, 1440, 1280, &dw, &dh) == 1 && dw == 1280 && dh == 720);
+    CHECK(mb_capture_fit_dims(1440, 2560, 1280, &dw, &dh) == 1 && dw == 720 && dh == 1280);
+    CHECK(mb_capture_fit_dims(10000, 5000, 0, &dw, &dh) == 1 && dw == 8192 && dh == 4096);
+    CHECK(mb_capture_fit_dims(10000, 1, 100, &dw, &dh) == 1 && dw == 100 && dh == 1);
+
+    // Padded-stride alpha force-opaque (simulating Win32 GDI BitBlt alpha=0).
+    uint8_t padded[2 * 12];
+    memset(padded, 0, sizeof padded);
+    padded[0] = 10; padded[1] = 20; padded[2] = 30; padded[3] = 0;
+    padded[4] = 40; padded[5] = 50; padded[6] = 60; padded[7] = 0;
+    padded[12] = 70; padded[13] = 80; padded[14] = 90; padded[15] = 0;
+    padded[16] = 100; padded[17] = 110; padded[18] = 120; padded[19] = 0;
+    mb_capture_force_opaque_bgra(padded, 2, 2, 12);
+    CHECK(padded[3] == 255 && padded[7] == 255 && padded[15] == 255 && padded[19] == 255);
+    CHECK(padded[8] == 0 && padded[20] == 0);  // padding bytes untouched
+
+    // 4x2 -> 2x1 box downscale averages 2x2 blocks and forces alpha=255.
+    uint8_t src[4 * 2 * 4] = {
+      // row 0: (10,20,30,0), (30,40,50,0), (100,120,140,0), (200,220,240,0)
+      10, 20, 30, 0,   30, 40, 50, 0,   100, 120, 140, 0,   200, 220, 240, 0,
+      // row 1: (50,60,70,0), (70,80,90,0), (100,120,140,0), (200,220,240,0)
+      50, 60, 70, 0,   70, 80, 90, 0,   100, 120, 140, 0,   200, 220, 240, 0,
+    };
+    uint8_t dst[2 * 1 * 4] = {0};
+    CHECK(mb_capture_downscale_bgra_box(src, 4, 2, 16, dst, 2, 1, 8) == 1);
+    CHECK(dst[0] == 40 && dst[1] == 50 && dst[2] == 60 && dst[3] == 255);
+    CHECK(dst[4] == 150 && dst[5] == 170 && dst[6] == 190 && dst[7] == 255);
+    // Upscale rejected.
+    CHECK(mb_capture_downscale_bgra_box(src, 4, 2, 16, dst, 5, 1, 20) == 0);
+
+    // In-flight tracker: single live capture per layer_id, cancel-on-layer-destroy allows reuse, and 4-slot cap.
+    mb_capture_inflight cap;
+    mb_capture_inflight_reset(&cap);
+    CHECK(mb_capture_inflight_begin(&cap, 0) == 0);
+    int32_t r1 = mb_capture_inflight_begin(&cap, 4000001);
+    CHECK(r1 == 1);
+    // Duplicate live capture on same layer_id is rejected (busy) without wasting a second capture.
+    CHECK(mb_capture_inflight_begin(&cap, 4000001) == 0);
+    int32_t out_lid = 0;
+    CHECK(mb_capture_inflight_finish(&cap, r1, &out_lid) == 1 && out_lid == 4000001);
+    // After completion, the same layer_id can start again.
+    int32_t r2 = mb_capture_inflight_begin(&cap, 4000001);
+    CHECK(r2 == 2);
+    // Destroy layer cancels in-flight capture and allows a fresh capture on the reused layer_id.
+    mb_capture_inflight_cancel_layer(&cap, 4000001);
+    int32_t r3 = mb_capture_inflight_begin(&cap, 4000001);
+    CHECK(r3 == 3);
+    CHECK(mb_capture_inflight_finish(&cap, r2, &out_lid) == 0 && out_lid == 4000001);  // cancelled dropped
+    CHECK(mb_capture_inflight_finish(&cap, r3, &out_lid) == 1 && out_lid == 4000001);  // fresh commits
+
+    // Backpressure: at most MB_CAPTURE_MAX_INFLIGHT (4) active slots; freeing one allows a new begin.
+    CHECK(MB_CAPTURE_MAX_INFLIGHT == 4);
+    int32_t ids[MB_CAPTURE_MAX_INFLIGHT];
+    for (int i = 0; i < MB_CAPTURE_MAX_INFLIGHT; i++) {
+      ids[i] = mb_capture_inflight_begin(&cap, 5000 + i);
+      CHECK(ids[i] > 0);
+    }
+    CHECK(mb_capture_inflight_begin(&cap, 6000) == 0);
+    CHECK(mb_capture_inflight_finish(&cap, ids[0], &out_lid) == 1 && out_lid == 5000);
+    int32_t extra = mb_capture_inflight_begin(&cap, 6000);
+    CHECK(extra > 0);
+    for (int i = 1; i < MB_CAPTURE_MAX_INFLIGHT; i++) CHECK(mb_capture_inflight_finish(&cap, ids[i], NULL) == 1);
+    CHECK(mb_capture_inflight_finish(&cap, extra, NULL) == 1);
   }
 
   if (failed) return 1;

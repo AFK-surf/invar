@@ -380,6 +380,7 @@ pub fn install() -> Unit {
   hostapi::set_window_overlay_ext_hooks(screen_full_bounds, window_set_ignores_mouse)
   hostapi::set_desktop_system_hooks(set_dock_visible, permission_status, permission_request, permission_open_settings)
   hostapi::set_browser_cookie_hooks(browser_set_cookies)
+  hostapi::set_display_capture_hook(display_capture)
   hostapi::set_native_wake(wake_now_ptr())
 }
 

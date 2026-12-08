@@ -2072,6 +2072,46 @@ static int run_warp_smoke(void) {
            v16_ok ? "PASS" : "FAIL", p_red[0], p_red[1], p_red[2], p_ovl[0], p_ovl[1], p_ovl[2], p_nst[0], p_nst[1], p_nst[2]);
     ok &= v16_ok;
   }
+
+  // V23-LayerUploadBGRA: D3D11 WARP verification of mb_render_layer_upload_bgra (padded stride) ->
+  // mb_host_layer_read_rgba channel parity + mb_render_set_layer_destroy_hook firing even before upload.
+  {
+    static int destroy_calls = 0;
+    static int32_t destroy_last = 0;
+    auto on_destroy = [](int32_t lid) {
+      destroy_calls++;
+      destroy_last = lid;
+    };
+    destroy_calls = 0;
+    destroy_last = 0;
+    const int32_t ULID = 4000777;
+    mb_render_set_layer_destroy_hook(on_destroy);
+    mb_host_layer_destroy(ULID);
+    int pre_hook_ok = (destroy_calls == 1 && destroy_last == ULID);
+
+    uint8_t src[2 * 12];
+    memset(src, 0xAB, sizeof src);
+    src[0] = 10; src[1] = 20; src[2] = 240; src[3] = 255;
+    src[4] = 230; src[5] = 30; src[6] = 15; src[7] = 255;
+    src[12] = 40; src[13] = 220; src[14] = 50; src[15] = 255;
+    src[16] = 200; src[17] = 190; src[18] = 180; src[19] = 255;
+    int up_ok = mb_render_layer_upload_bgra(ULID, 2, 2, src, 12) == 1 &&
+                mb_render_layer_upload_bgra(0, 2, 2, src, 12) == 0 &&
+                mb_render_layer_upload_bgra(ULID, 2, 2, src, 4) == 0;
+    uint8_t rgba[16] = {0};
+    int rb_ok = mb_host_layer_read_rgba(ULID, rgba, 16) == 16 &&
+                rgba[0] == 240 && rgba[1] == 20 && rgba[2] == 10 && rgba[3] == 255 &&
+                rgba[4] == 15 && rgba[5] == 30 && rgba[6] == 230 && rgba[7] == 255 &&
+                rgba[8] == 50 && rgba[9] == 220 && rgba[10] == 40 && rgba[11] == 255 &&
+                rgba[12] == 180 && rgba[13] == 190 && rgba[14] == 200 && rgba[15] == 255;
+    mb_host_layer_destroy(ULID);
+    int post_hook_ok = (destroy_calls == 2 && destroy_last == ULID);
+    mb_render_set_layer_destroy_hook(NULL);
+    int v23_ok = pre_hook_ok && up_ok && rb_ok && post_hook_ok;
+    printf("  [%s] V23-LayerUploadBGRA: pre_hook=%d up=%d rb=%d post_hook=%d\n",
+           v23_ok ? "PASS" : "FAIL", pre_hook_ok, up_ok, rb_ok, post_hook_ok);
+    ok &= v23_ok;
+  }
   return ok;
 }
 

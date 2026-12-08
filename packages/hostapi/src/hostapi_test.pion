@@ -1051,3 +1051,49 @@ test "browser_set_cookies: validation, serialization, normalization, and save/re
   debug_assert(calls.length() == 3, "restored hook invoked")
   set_host_ext(prev)
 }
+
+test "display capture hook: guards, system_display_capture parser, and save/restore" {
+  let prev = host_ext()
+  set_host_ext(HostExt::noop())
+  debug_assert(display_capture_to_layer(0, 4000001) == 0, "noop display_capture returns 0")
+  let calls : Array[(Int, Int, Int)] = []
+  set_display_capture_hook(fn(wid : Int, lid : Int, max_dim : Int) -> Int {
+    calls.push((wid, lid, max_dim))
+    if lid == 99 { -5 } else { calls.length() }
+  })
+  debug_assert(display_capture_to_layer(-1, 4000001) == 0, "negative wid rejected")
+  debug_assert(display_capture_to_layer(0, 0) == 0, "zero layer_id rejected")
+  debug_assert(display_capture_to_layer(0, -7) == 0, "negative layer_id rejected")
+  debug_assert(display_capture_to_layer(0, 4000001, max_dim=-1) == 0, "negative max_dim rejected")
+  debug_assert(calls.length() == 0, "invalid calls never invoke hook")
+  debug_assert(display_capture_to_layer(0, 4000001, max_dim=1280) == 1, "valid capture returns req_id")
+  debug_assert(display_capture_to_layer(2, 99, max_dim=0) == 0, "negative hook return clamped to 0")
+  debug_assert(calls.length() == 2 && calls[0] == (0, 4000001, 1280) && calls[1] == (2, 99, 0), "forwarded args")
+
+  save_display_capture_hook()
+  set_host_ext(HostExt::noop())
+  debug_assert(display_capture_to_layer(0, 4000001) == 0, "set_host_ext resets display capture hook")
+  restore_display_capture_hook()
+  debug_assert(display_capture_to_layer(0, 4000002) == 3, "restore_display_capture_hook restores hook")
+
+  // system_display_capture JSON parsing
+  debug_assert(
+    system_display_capture("{\"display_capture\":{\"id\":7,\"layer\":4000001,\"ok\":true,\"w\":1920,\"h\":1080}}")
+      == Some(DisplayCaptureResult::{ id: 7, layer_id: 4000001, ok: true, width: 1920, height: 1080 }),
+    "parses successful capture result",
+  )
+  debug_assert(
+    system_display_capture("{\"display_capture\":{\"id\":8,\"layer\":4000001,\"ok\":false,\"w\":0,\"h\":0}}")
+      == Some(DisplayCaptureResult::{ id: 8, layer_id: 4000001, ok: false, width: 0, height: 0 }),
+    "parses failed capture result",
+  )
+  debug_assert(
+    system_display_capture("{\"display_capture\":{\"id\":9,\"layer\":4000001,\"ok\":true,\"w\":0,\"h\":100}}")
+      == Some(DisplayCaptureResult::{ id: 9, layer_id: 4000001, ok: false, width: 0, height: 0 }),
+    "ok:true with zero width downgrades to ok:false",
+  )
+  debug_assert(system_display_capture("{\"display_capture\":{\"id\":0,\"layer\":4000001,\"ok\":true,\"w\":10,\"h\":10}}") is None, "id<=0 rejected")
+  debug_assert(system_display_capture("{\"display_capture\":{\"id\":1,\"layer\":0,\"ok\":true,\"w\":10,\"h\":10}}") is None, "layer<=0 rejected")
+  debug_assert(system_display_capture("not-json") is None, "malformed json returns None")
+  set_host_ext(prev)
+}

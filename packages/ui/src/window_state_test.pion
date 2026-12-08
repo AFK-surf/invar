@@ -360,3 +360,74 @@ test "browser_set_cookies through Tester" {
   debug_assert(saw_cookie_log, "FakeHost logged browser_set_cookies call")
   t.dispose()
 }
+
+test "display_capture_to_target reactive update and orphan cleanup through Tester" {
+  let holder : Array[Option[ShaderTarget]] = [Option::None]
+  let t = Tester::tree(fn(root : view::View) {
+    let target = ShaderTarget::new(1, 1)
+    target.bind(root)
+    holder[0] = Some(target)
+    let _ = root.words(view::Live::By(fn() {
+      let _ = target.src()
+      "cap:\{target.rev()}:\{target.width()}x\{target.height()}"
+    }))
+  })
+  let target = match holder[0] {
+    Some(v) => v
+    Option::None => abort("missing ShaderTarget")
+  }
+  let lid = target.layer_id()
+  debug_assert(lid > 0, "ShaderTarget allocated layer_id")
+  debug_assert(t.find("cap:0:1x1") is Some(_), "initial target state rendered")
+
+  let req1 = display_capture_to_target(0, target, max_dim=1280)
+  debug_assert(req1 == 1, "display_capture_to_target returns req_id 1")
+  debug_assert(
+    t.fake.lifecycle_log.contains("display_capture:0:" + lid.to_string() + ":1280"),
+    "FakeHost logged display_capture call",
+  )
+  debug_assert(display_capture_to_target(99, target) == 0, "unknown wid returns 0")
+  debug_assert(display_capture_to_target(0, target, max_dim=-1) == 0, "negative max_dim returns 0")
+
+  // Failed capture consumes req1 and leaves target dimensions and rev untouched.
+  t.post(hostapi::system_channel, "{\"display_capture\":{\"id\":" + req1.to_string() + ",\"layer\":" + lid.to_string() + ",\"ok\":false,\"w\":0,\"h\":0}}")
+  t.draw()
+  debug_assert(t.find("cap:0:1x1") is Some(_), "failed capture keeps target unchanged")
+
+  // Successful capture resizes target, bumps rev, and reactively updates dependent views.
+  let req_ok = display_capture_to_target(0, target, max_dim=1280)
+  debug_assert(req_ok == 2, "follow-up display_capture_to_target returns req_id 2")
+  t.post(hostapi::system_channel, "{\"display_capture\":{\"id\":" + req_ok.to_string() + ",\"layer\":" + lid.to_string() + ",\"ok\":true,\"w\":1280,\"h\":720}}")
+  t.draw()
+  debug_assert(target.rev() == 1 && target.width() == 1280 && target.height() == 720, "target updated to captured dims")
+  debug_assert(t.find("cap:1:1280x720") is Some(_), "reactive view re-rendered with new dims and rev")
+
+  // float16 ShaderTarget is rejected (display capture uploads BGRA8 opaque pixels).
+  let f16_target = ShaderTarget::new(1, 1, float16=true)
+  debug_assert(display_capture_to_target(0, f16_target) == 0, "float16 target rejects display_capture_to_target")
+  f16_target.destroy()
+
+  // Direct hostapi::display_capture_to_layer completion must NOT be destroyed by ui's ShaderTarget handler.
+  let direct_req = hostapi::display_capture_to_layer(0, 77777)
+  debug_assert(direct_req > 0, "direct hostapi display_capture_to_layer started")
+  t.post(hostapi::system_channel, "{\"display_capture\":{\"id\":" + direct_req.to_string() + ",\"layer\":77777,\"ok\":true,\"w\":320,\"h\":240}}")
+  t.draw()
+  debug_assert(!t.fake.lifecycle_log.contains("layer_destroy:77777"), "direct hostapi capture layer is not destroyed by ui")
+
+  // Destroyed target rejects new captures; late completion for a display_capture_to_target req destroys orphaned GPU layer.
+  let req2 = display_capture_to_target(0, target, max_dim=640)
+  debug_assert(req2 > 0, "second capture started")
+  target.destroy()
+  debug_assert(display_capture_to_target(0, target) == 0, "destroyed target rejects display_capture_to_target")
+  let destroys_before = t.fake.lifecycle_log.length()
+  t.post(hostapi::system_channel, "{\"display_capture\":{\"id\":" + req2.to_string() + ",\"layer\":" + lid.to_string() + ",\"ok\":true,\"w\":640,\"h\":360}}")
+  t.draw()
+  let mut saw_orphan_destroy = false
+  for i = destroys_before; i < t.fake.lifecycle_log.length(); i = i + 1 {
+    if t.fake.lifecycle_log[i] == "layer_destroy:" + lid.to_string() {
+      saw_orphan_destroy = true
+    }
+  }
+  debug_assert(saw_orphan_destroy, "late completion for destroyed ShaderTarget cleans up orphaned layer")
+  t.dispose()
+}

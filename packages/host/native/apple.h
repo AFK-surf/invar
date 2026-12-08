@@ -95,6 +95,9 @@ int32_t mb_host_layer_supported(void);
 int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, double scale, const float *inst, int32_t count);
 void mb_host_layer_destroy(int32_t layer_id);
 int32_t mb_host_layer_read_rgba(int32_t layer_id, uint8_t *out, int32_t max_len);
+// Internal BGRA8 texture upload & single-consumer layer-destroy hook for host display backdrop capture (apple_render.m).
+int32_t mb_render_layer_upload_bgra(int32_t layer_id, int32_t phys_w, int32_t phys_h, const uint8_t *bgra, int32_t row_bytes);
+void mb_render_set_layer_destroy_hook(void (*fn)(int32_t));
 int32_t mb_host_shader_create(int32_t shader_id, const char *msl, const char *glsl, const char *hlsl);
 void mb_host_shader_destroy(int32_t shader_id);
 int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t phys_w, int32_t phys_h,

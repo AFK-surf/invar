@@ -757,6 +757,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     hostapi::save_window_overlay_hooks()
     hostapi::save_desktop_system_hooks()
     hostapi::save_browser_cookie_hooks()
+    hostapi::save_display_capture_hook()
   }
   fake.v = Some(f)
   wall_ahead.set(f.wall)
@@ -775,6 +776,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   f.install_window_overlay_hooks(w, h)
   f.install_desktop_system_hooks()
   f.install_browser_cookie_hooks()
+  f.install_display_capture_hook()
   reset_globals(keep_glyph_atlas?=keep_glyph_atlas)
   // (each pass of a frame's build that kept rows built again keeping none and compared: tester_rows.pion)
   pass_look.v = Some(rows_pass_looked)

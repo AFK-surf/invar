@@ -160,6 +160,13 @@ int mb_render_snapshot(const char *path) {
   (void)path;
   return 1;
 }
+int32_t mb_host_layer_supported(void) { return 0; }
+int32_t mb_render_layer_upload_bgra(int32_t layer_id, int32_t phys_w, int32_t phys_h, const uint8_t *bgra,
+                                    int32_t row_bytes) {
+  (void)layer_id; (void)phys_w; (void)phys_h; (void)bgra; (void)row_bytes;
+  return 0;
+}
+void mb_render_set_layer_destroy_hook(void (*fn)(int32_t)) { (void)fn; }
 void mb_text_set_scale(double scale) { (void)scale; }
 
 NSView *mb_views_root(CGRect frame) { return [[NSView alloc] initWithFrame:NSRectFromCGRect(frame)]; }

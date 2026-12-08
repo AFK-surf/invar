@@ -8030,8 +8030,74 @@ static uint8_t mb_half_to_u8(uint16_t h) {
   return (uint8_t)(iv < 0 ? 0 : (iv > 255 ? 255 : iv));
 }
 
+static void (*layer_destroy_hook)(int32_t);
+
+void mb_render_set_layer_destroy_hook(void (*fn)(int32_t)) {
+  layer_destroy_hook = fn;
+}
+
+int32_t mb_render_layer_upload_bgra(int32_t layer_id, int32_t phys_w, int32_t phys_h, const uint8_t *bgra,
+                                    int32_t row_bytes) {
+  if (layer_id <= 0 || phys_w <= 0 || phys_h <= 0 || phys_w > 8192 || phys_h > 8192 || !bgra || row_bytes < phys_w * 4)
+    return 0;
+  dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
+  if (!dev || !queue) return 0;
+  @autoreleasepool {
+    present_drain();
+    if (!layer_texs) layer_texs = [NSMutableDictionary new];
+    NSNumber *key = @(layer_id);
+    id<MTLTexture> tex = layer_texs[key];
+    if (!tex || (int)tex.width != phys_w || (int)tex.height != phys_h || tex.pixelFormat != MTLPixelFormatBGRA8Unorm) {
+      MTLTextureDescriptor *td = [MTLTextureDescriptor
+          texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                       width:(NSUInteger)phys_w
+                                      height:(NSUInteger)phys_h
+                                   mipmapped:NO];
+      td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+      td.storageMode = MTLStorageModePrivate;
+      tex = mb_new_tex(td);
+      if (!tex) return 0;
+      layer_texs[key] = tex;
+    }
+    size_t dst_bpr = (size_t)phys_w * 4u;
+    size_t total_bytes = dst_bpr * (size_t)phys_h;
+    id<MTLBuffer> staging = nil;
+    if ((size_t)row_bytes == dst_bpr) {
+      staging = mb_new_buf_bytes(bgra, total_bytes, MTLResourceStorageModeShared);
+    } else {
+      staging = mb_new_buf(total_bytes, MTLResourceStorageModeShared);
+      if (staging) {
+        uint8_t *dst = (uint8_t *)staging.contents;
+        for (int32_t y = 0; y < phys_h; y++) {
+          memcpy(dst + (size_t)y * dst_bpr, bgra + (size_t)y * (size_t)row_bytes, dst_bpr);
+        }
+      }
+    }
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    if (!staging || !cb) return 0;
+    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+    if (!bl) return 0;
+    [bl copyFromBuffer:staging
+             sourceOffset:0
+        sourceBytesPerRow:dst_bpr
+      sourceBytesPerImage:total_bytes
+               sourceSize:MTLSizeMake((NSUInteger)phys_w, (NSUInteger)phys_h, 1)
+                toTexture:tex
+         destinationSlice:0
+         destinationLevel:0
+        destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [bl endEncoding];
+    [cb commit];
+    slots_invalidate_layer(layer_id);
+    if (rw) shown_ok = 0;
+  }
+  return 1;
+}
+
 void mb_host_layer_destroy(int32_t layer_id) {
-  if (layer_id <= 0 || !layer_texs) return;
+  if (layer_id <= 0) return;
+  if (layer_destroy_hook) layer_destroy_hook(layer_id);
+  if (!layer_texs) return;
   present_drain();
   [layer_texs removeObjectForKey:@(layer_id)];
   slots_invalidate_layer(layer_id);
