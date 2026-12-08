@@ -299,6 +299,9 @@ struct RenderWin {
   int last_presented;
   int shown_ok;
   int shown_streams;
+  int32_t shown_stream_sids[8];
+  uint64_t shown_stream_seqs[8];
+  int shown_stream_n;
   int shown_has_images;
   double shown_w, shown_h, shown_scale;
   int shown_fb_w, shown_fb_h, shown_clear;
@@ -8183,10 +8186,19 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   // shown_image_gen == img_gen is included in the predicate so any newly decoded or freed image falls through.
   int can_noop_skip = (flip_chain && dcomp && render_win_composed(rw) && !rw->swap_needs_full);
   int can_pending_retry = (rw->present_pending && canvas_ok && (flip_chain || dcomp));
+  int shown_streams_same = !rw->shown_streams;
+  if (shown_streams_same) {
+    for (int j = 0; j < rw->shown_stream_n; j++) {
+      if (mb_stream_frame_seq(rw->shown_stream_sids[j]) != rw->shown_stream_seqs[j]) {
+        shown_streams_same = 0;
+        break;
+      }
+    }
+  }
   if ((can_noop_skip || can_pending_retry) && chain && rtv && dev && ctx && count >= 0 &&
       !must_present && !rw->ad_settling && !rw->commit_owed && !pictures_missing &&
       !stream_glass_damage &&
-      rw->shown_ok && !rw->shown_streams &&
+      rw->shown_ok && shown_streams_same &&
       vw == rw->shown_w && vh == rw->shown_h && vscale == rw->shown_scale &&
       fb_w == rw->shown_fb_w && fb_h == rw->shown_fb_h &&
       rw->clear == rw->shown_clear && rw->shown_light == light_now &&
@@ -8369,17 +8381,28 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
     return 0;
   }
   int streams = 0, has_images = 0;
+  int32_t frame_sids[8] = {0};
+  uint64_t frame_seqs[8] = {0};
+  int frame_sn = 0;
   if (drawn) {
     win_track_stream_glass(rw, last_inst, last_count);
     for (int32_t i = 0; i < last_count; i++) {
       float tid = last_inst[(size_t)i * MB_INST + 20];
       if (tid > (float)MB_STREAM_TEX && tid < (float)MB_VIEW_TEX) {
         int32_t sid = (int32_t)(tid - (float)MB_STREAM_TEX);
-        int tracked = 0;
-        for (int j = 0; j < rw->stream_glass_n; j++) {
-          if (rw->stream_glass_sids[j] == sid) { tracked = 1; break; }
+        int seen = 0;
+        for (int j = 0; j < frame_sn; j++) {
+          if (frame_sids[j] == sid) { seen = 1; break; }
         }
-        if (!tracked) streams = 1;
+        if (!seen) {
+          if (frame_sn < 8) {
+            frame_sids[frame_sn] = sid;
+            frame_seqs[frame_sn] = mb_stream_frame_seq(sid);
+            frame_sn++;
+          } else {
+            streams = 1;
+          }
+        }
       } else if (tid > 0.0f && tid <= (float)MB_STREAM_TEX) {
         has_images = 1;
       }
@@ -8452,6 +8475,11 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
     if (canvas_ok) {
       rw->shown_ok = 1;
       rw->shown_streams = streams;
+      rw->shown_stream_n = frame_sn;
+      for (int j = 0; j < frame_sn; j++) {
+        rw->shown_stream_sids[j] = frame_sids[j];
+        rw->shown_stream_seqs[j] = frame_seqs[j];
+      }
       rw->shown_has_images = has_images;
       rw->shown_w = vw;
       rw->shown_h = vh;
@@ -8484,6 +8512,11 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
     rw->shown_ok = 1;
     rw->swap_needs_full = 0;
     rw->shown_streams = streams;
+    rw->shown_stream_n = frame_sn;
+    for (int j = 0; j < frame_sn; j++) {
+      rw->shown_stream_sids[j] = frame_sids[j];
+      rw->shown_stream_seqs[j] = frame_seqs[j];
+    }
     rw->shown_has_images = has_images;
     rw->shown_w = vw;
     rw->shown_h = vh;
