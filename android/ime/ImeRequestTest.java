@@ -63,6 +63,37 @@ public final class ImeRequestTest {
         expect("a tap with the keyboard away asks again", ImeRequest.retryOnTap(true, false), true);
         expect("a tap with it up does not", ImeRequest.retryOnTap(true, true), false);
         expect("no tap, no asking", ImeRequest.retryOnTap(false, false), false);
+        // Started with the keyboard wanted: the connection made inside the start sees it owed, and a show the input
+        // method refuses right after (its binding not done) is asked again from what the connection posted.
+        {
+            ImeRequest r = new ImeRequest();
+            Window w = new Window();
+            w.focused = true;
+            java.util.ArrayList<Runnable> posted = new java.util.ArrayList<>();
+            boolean[] owedAtConnect = new boolean[1];
+            boolean taken = r.wantAround(() -> {
+                // restartInput: onCreateInputConnection there and then (Host.inputConnected), the binding after it
+                owedAtConnect[0] = r.owed();
+                if (r.owed()) posted.add(() -> r.ask(w));
+            }, w);
+            expect("owed as the connection is made", owedAtConnect[0], true);
+            expect("refused at once, still owed", !taken && r.owed(), true);
+            w.served = true;
+            for (Runnable p : posted) p.run();
+            expect("asked again from the connection's post, taken", !r.owed() && w.shown == 1, true);
+        }
+        {
+            ImeRequest r = new ImeRequest();
+            Window w = new Window();
+            w.focused = w.served = true;
+            java.util.ArrayList<Runnable> posted = new java.util.ArrayList<>();
+            expect("taken at once", r.wantAround(() -> { if (r.owed()) posted.add(() -> r.ask(w)); }, w), true);
+            for (Runnable p : posted) p.run();
+            expect("the post finds nothing owed: shown once", w.shown == 1 && w.asked == 1, true);
+        }
+        expect("nothing focused: the view takes it", ImeRequest.takesFocus(false, false), true);
+        expect("a container focused: the view takes it", ImeRequest.takesFocus(true, false), true);
+        expect("a page's field focused: left to it", ImeRequest.takesFocus(true, true), false);
         if (failures != 0) throw new AssertionError(failures + " IME request test(s) failed");
         System.out.println("IME request tests passed");
     }

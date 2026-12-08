@@ -27,6 +27,24 @@ final class ImeRequest {
         owed = false;
     }
 
+    /**
+     * Wanted, the input method then started ({@code start}: a restartInput, which makes the view's connection there and
+     * then), then asked: owed before the connection is made, so a refusal ahead of it is asked again as it comes.
+     */
+    boolean wantAround(Runnable start, Port port) {
+        owed = true;
+        start.run();
+        return ask(port);
+    }
+
+    /**
+     * Whether the view takes the focus to start the input method on it: unless another view that is itself an editor
+     * (a page's field) has it; a container or nothing focused does not keep it from the app's field.
+     */
+    static boolean takesFocus(boolean focusedElsewhere, boolean thatIsEditor) {
+        return !focusedElsewhere || !thatIsEditor;
+    }
+
     /** What is owed asked for, where it can be now; whether it was taken. Refused or too early, it stays owed. */
     boolean ask(Port port) {
         if (!owed || !port.windowFocused() || !port.show()) return false;
