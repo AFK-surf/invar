@@ -242,6 +242,22 @@ pub fn window_set_level(wid : Int, level : hostapi::WindowLevel) -> Unit {
 }
 
 ///|
+/// Full screen bounds `(x, y, w, h)` for the display containing window `wid` (`0` = primary window),
+/// in top-left logical coordinates including menu bar, Dock, and taskbar (macOS `NSScreen.frame`,
+/// Windows `MONITORINFO.rcMonitor` at `wid`'s monitor DPI, Linux `gdk_monitor_get_geometry`).
+/// Returns `(0.0, 0.0, 0.0, 0.0)` when unavailable or when `wid` is unknown.
+pub fn screen_full_bounds(wid : Int) -> (Double, Double, Double, Double) {
+  hostapi::screen_full_bounds(wid)
+}
+
+///|
+/// Toggles OS-level mouse click-through on window `wid` (`0` = primary window, or a secondary window id;
+/// supported on macOS and Windows, no-op on Linux/mobile/web).
+pub fn window_set_ignores_mouse(wid : Int, ignores : Bool) -> Unit {
+  hostapi::window_set_ignores_mouse(wid, ignores)
+}
+
+///|
 /// The title the window in place last told the host it has (set_window_title): each window's own (window_kept.pion).
 // moved to 00_init_order.pion: window_title_said
 

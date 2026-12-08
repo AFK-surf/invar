@@ -3025,7 +3025,9 @@ pub fn set_auto_launch(enabled : Bool) -> Bool {
 }
 
 ///|
-/// Register a desktop global hotkey (`accel`, e.g. "CmdOrCtrl+Shift+Space") under `id`.
+/// Register a desktop global hotkey (`accel`, e.g. `"CmdOrCtrl+Shift+Space"` or a single-modifier
+/// double-tap token such as `"DoubleCmdOrCtrl"`, `"DoubleMeta"`, `"DoubleShift"`, `"DoubleControl"`,
+/// `"DoubleAlt"`) under `id`.
 /// Triggered hotkeys arrive as host posts on channel `"mbui.hotkey"` with `{"id":"<id>"}`.
 pub fn hotkey_set(id : String, accel : String) -> Bool {
   (current.v.hotkey_set)(id, accel)

@@ -28,7 +28,9 @@
 #define MB_DWMSBT_TABBEDWINDOW 4u
 
 #define MB_WIN_EX_TOPMOST 0x00000008u
+#define MB_WIN_EX_TRANSPARENT 0x00000020u
 #define MB_WIN_EX_TOOLWINDOW 0x00000080u
+#define MB_WIN_EX_LAYERED 0x00080000u
 #define MB_WIN_EX_NOREDIRECTIONBITMAP 0x00200000u
 
 static inline int mb_win_backdrop_build_supported(uint32_t major, uint32_t build, int dcomp_disabled) {
@@ -61,6 +63,37 @@ static inline uint32_t mb_win_toplevel_ex_style(int panel, int clear, int backdr
 static inline int mb_win_backdrop_frame_margin(int no_redir, int active) {
   if (no_redir) return 0;
   return active ? -1 : 0;
+}
+
+// Computes updated WS_EX_LAYERED / WS_EX_TRANSPARENT bits when toggling Win32 click-through
+// (`ignoresMouseEvents`) on a top-level window. Cross-process click-through requires BOTH
+// WS_EX_LAYERED and WS_EX_TRANSPARENT; when WS_EX_LAYERED is added here on a GDI-redirected
+// window (`!no_redir`), `*need_lwa` is set to 1 so the caller invokes
+// `SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA)` (otherwise a GDI-redirected layered window
+// renders invisible). Any pre-existing WS_EX_LAYERED bit not owned by this helper is preserved
+// when click-through is turned off.
+static inline uint32_t mb_win_ignores_mouse_ex_style(
+    uint32_t cur_ex, int ignores, int *layered_by_ignores, int no_redir, int *need_lwa) {
+  int owned = layered_by_ignores ? *layered_by_ignores : 0;
+  int lwa = 0;
+  uint32_t next = cur_ex;
+  if (ignores) {
+    if ((next & MB_WIN_EX_LAYERED) == 0u) {
+      next |= MB_WIN_EX_LAYERED;
+      owned = 1;
+      if (!no_redir) lwa = 1;
+    }
+    next |= MB_WIN_EX_TRANSPARENT;
+  } else {
+    next &= ~MB_WIN_EX_TRANSPARENT;
+    if (owned) {
+      next &= ~MB_WIN_EX_LAYERED;
+      owned = 0;
+    }
+  }
+  if (layered_by_ignores) *layered_by_ignores = owned;
+  if (need_lwa) *need_lwa = lwa;
+  return next;
 }
 
 #endif

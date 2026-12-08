@@ -2398,19 +2398,27 @@ void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double 
   [slot.view requestFrame];
 }
 
-int32_t mb_host_screen_work_area(int32_t wid, double *out4) {
+static int32_t mac_screen_rect_for_wid(int32_t wid, BOOL visible_only, double *out4) {
   if (wid < 0 || !out4) return 0;
   MBWinSlot *slot = win_slots ? win_slots[@(wid)] : nil;
   if (wid > 0 && (!slot || !slot.win)) return 0;
   NSScreen *scr = (slot && slot.win && slot.win.screen) ? slot.win.screen
                                                         : (NSScreen.mainScreen ?: NSScreen.screens.firstObject);
   if (!scr) return 0;
-  NSRect wf = cocoa_to_top_left(scr.visibleFrame);
-  out4[0] = wf.origin.x;
-  out4[1] = wf.origin.y;
-  out4[2] = wf.size.width;
-  out4[3] = wf.size.height;
+  NSRect r = cocoa_to_top_left(visible_only ? scr.visibleFrame : scr.frame);
+  out4[0] = r.origin.x;
+  out4[1] = r.origin.y;
+  out4[2] = r.size.width;
+  out4[3] = r.size.height;
   return 1;
+}
+
+int32_t mb_host_screen_work_area(int32_t wid, double *out4) {
+  return mac_screen_rect_for_wid(wid, YES, out4);
+}
+
+int32_t mb_host_screen_full_bounds(int32_t wid, double *out4) {
+  return mac_screen_rect_for_wid(wid, NO, out4);
 }
 
 void mb_host_window_set_level(int32_t wid, int32_t level) {
@@ -2419,6 +2427,13 @@ void mb_host_window_set_level(int32_t wid, int32_t level) {
   if (!slot || !slot.win || slot.embedded) return;
   slot.desiredLevel = level;
   mac_apply_slot_level(slot);
+}
+
+void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
+  if (wid < 0 || !win_slots) return;
+  MBWinSlot *slot = win_slots[@(wid)];
+  if (!slot || !slot.win || slot.embedded) return;
+  slot.win.ignoresMouseEvents = ignores ? YES : NO;
 }
 
 void mb_host_window_set_visible(int32_t wid, int32_t visible) {
@@ -2802,6 +2817,7 @@ static int win_open(NSString *what) {
   BOOL step_down = [spec[@"stepDownOnResign"] isEqual:@YES];
   BOOL clear = [spec[@"clear"] isKindOfClass:NSNumber.class] ? [spec[@"clear"] boolValue] : panel;
   BOOL no_activate = [spec[@"noActivate"] isEqual:@YES];
+  BOOL ignores_mouse = [spec[@"ignoresMouseEvents"] isEqual:@YES];
   BOOL want_visible = ![spec[@"visible"] isEqual:@NO];
   BOOL has_x = [spec[@"x"] isKindOfClass:NSNumber.class], has_y = [spec[@"y"] isKindOfClass:NSNumber.class];
   double spec_x = has_x ? [spec[@"x"] doubleValue] : 0.0, spec_y = has_y ? [spec[@"y"] doubleValue] : 0.0;
@@ -2864,6 +2880,7 @@ static int win_open(NSString *what) {
     w.hasShadow = NO;
     w.animationBehavior = NSWindowAnimationBehaviorNone;
   }
+  if (ignores_mouse) w.ignoresMouseEvents = YES;
   NSView *box = [[NSView alloc] initWithFrame:r];
   box.wantsLayer = YES;
   box.layer.backgroundColor = clear ? NULL : the_box.layer.backgroundColor;
