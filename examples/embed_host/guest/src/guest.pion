@@ -11,6 +11,7 @@ import "view"
 let frames_by_wid : Map[Int, Int] = Map::new()
 let fields_by_wid : Map[Int, ui::Field] = Map::new()
 let submits_by_wid : Map[Int, String] = Map::new()
+let labels_by_wid : Map[Int, String] = Map::new()
 let key_down_by_wid : Map[Int, Int] = Map::new()
 let key_up_by_wid : Map[Int, Int] = Map::new()
 let space_on_by_wid : Map[Int, Int] = Map::new()
@@ -29,6 +30,7 @@ fn ensure_started() -> Unit {
       fields_by_wid[wid] = f
       frames_by_wid[wid] = 0
       submits_by_wid[wid] = ""
+      labels_by_wid[wid] = what
       key_down_by_wid[wid] = 0
       key_up_by_wid[wid] = 0
       space_on_by_wid[wid] = 0
@@ -114,6 +116,7 @@ pub extern "C" fn guest_embed_detach(wid : Int) -> Unit {
   ui::embed_detach(wid)
   fields_by_wid.remove(wid)
   submits_by_wid.remove(wid)
+  labels_by_wid.remove(wid)
   key_down_by_wid.remove(wid)
   key_up_by_wid.remove(wid)
   space_on_by_wid.remove(wid)
@@ -142,6 +145,14 @@ pub extern "C" fn guest_embed_has_ime_text(wid : Int, expected_cstr : Ptr) -> In
 pub extern "C" fn guest_embed_has_submitted_text(wid : Int, expected_cstr : Ptr) -> Int {
   let expected = cstr_to_str(expected_cstr)
   match submits_by_wid.get(wid) {
+    Some(s) => if s == expected { 1 } else { 0 }
+    None => 0
+  }
+}
+
+pub extern "C" fn guest_embed_has_label(wid : Int, expected_cstr : Ptr) -> Int {
+  let expected = cstr_to_str(expected_cstr)
+  match labels_by_wid.get(wid) {
     Some(s) => if s == expected { 1 } else { 0 }
     None => 0
   }

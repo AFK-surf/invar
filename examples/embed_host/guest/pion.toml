@@ -10,3 +10,19 @@ lg = { path = "../../../packages/lg" }
 signals = { path = "../../../packages/signals" }
 ui = { path = "../../../packages/ui" }
 view = { path = "../../../packages/view" }
+
+[link.windows]
+flags = [
+  "-Wl,/EXPORT:guest_embed_init",
+  "-Wl,/EXPORT:guest_embed_attach",
+  "-Wl,/EXPORT:guest_embed_detach",
+  "-Wl,/EXPORT:guest_embed_view",
+  "-Wl,/EXPORT:guest_embed_frames",
+  "-Wl,/EXPORT:guest_embed_has_ime_text",
+  "-Wl,/EXPORT:guest_embed_has_submitted_text",
+  "-Wl,/EXPORT:guest_embed_has_label",
+  "-Wl,/EXPORT:guest_embed_key_down_count",
+  "-Wl,/EXPORT:guest_embed_key_up_count",
+  "-Wl,/EXPORT:guest_embed_space_on_count",
+  "-Wl,/EXPORT:guest_embed_space_off_count",
+]

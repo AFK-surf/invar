@@ -40,8 +40,12 @@
 #pragma comment(lib, "powrprof.lib")
 // Standalone GUI EXEs link with `-Wl,/SUBSYSTEM:WINDOWS` (no `/ENTRY:` flag) so
 // `WinMainCRTStartup` enters `WinMain` below and forwards to Pion's `main`.
-// Embedded `--no-main --emit-cdylib` DLLs automatically get `_DllMainCRTStartup`
-// and resolve `main` weakly via `/ALTERNATENAME` without pulling `exe_main.obj`.
+// Embedded `--no-main --emit-cdylib` DLLs automatically get `_DllMainCRTStartup`,
+// resolve `main` weakly via `/ALTERNATENAME` without pulling `exe_main.obj`, and
+// get a safe default `DllMain` via `/ALTERNATENAME` (preventing lld-link from
+// accidentally binding `_DllMainCRTStartup`'s `DllMain` call to an imported
+// system DLL's `DllMain` such as `XINPUT1_4!DllMain`, while still allowing a
+// downstream C bridge to supply its own strong `DllMain`).
 extern int main(int argc, char **argv);
 int mb_win_no_main_stub(int argc, char **argv) {
   (void)argc;
@@ -49,6 +53,14 @@ int mb_win_no_main_stub(int argc, char **argv) {
   return 0;
 }
 #pragma comment(linker, "/ALTERNATENAME:main=mb_win_no_main_stub")
+BOOL WINAPI mb_win_default_dll_main(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
+  (void)reserved;
+  if (reason == DLL_PROCESS_ATTACH) {
+    DisableThreadLibraryCalls(hinst);
+  }
+  return TRUE;
+}
+#pragma comment(linker, "/ALTERNATENAME:DllMain=mb_win_default_dll_main")
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
   (void)inst;
   (void)prev;

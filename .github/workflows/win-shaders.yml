@@ -72,7 +72,7 @@ jobs:
             @{ Name = 'win_a11y_test'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_a11y_test.cpp','/Fo:build_win_shaders\obj\win_a11y_test\','/Fe:build_win_shaders\bin\win_a11y_test.exe','/link','ole32.lib','oleaut32.lib','uiautomationcore.lib','runtimeobject.lib','user32.lib') },
             @{ Name = 'win_views_compile'; Args = @('/nologo','/c','/O2','/EHsc','/W3','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','/Ipackages\host\native\webview2\1.0.4258.31\build\native\include','packages\host\native\win_views.cpp','/Fo:build_win_shaders\obj\win_views_compile\') },
             @{ Name = 'win_stream_compile'; Args = @('/nologo','/c','/O2','/EHsc','/W3','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','packages\host\native\win_stream.cpp','/Fo:build_win_shaders\obj\win_stream_compile\') },
-            @{ Name = 'win_embed_host_compile'; Args = @('/nologo','/O2','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','examples\embed_host\host_win.c','/Fo:build_win_shaders\obj\win_embed_host_compile\','/Fe:build_win_shaders\bin\host_win.exe','/link','user32.lib','gdi32.lib') },
+            @{ Name = 'win_embed_host_compile'; Args = @('/nologo','/O2','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','examples\embed_host\host_win.c','/Fo:build_win_shaders\obj\win_embed_host_compile\','/Fe:build_win_shaders\bin\host_win.exe','/link','/STACK:16777216','user32.lib','gdi32.lib') },
             @{ Name = 'win_film_bridge_compile'; Exe = 'clang'; Args = @('--target=x86_64-pc-windows-msvc','-c','-O2','-Wall','-Werror','-D_CRT_SECURE_NO_WARNINGS','-Ipackages/film/native','packages/film/native/film_bridge.c','-o','build_win_shaders/obj/win_film_bridge_compile/film_bridge.obj') }
           )
           $procs = @()
@@ -269,4 +269,154 @@ jobs:
           Write-Host "Job win-shaders duration: ${elapsed}s"
           if ($elapsed -gt 60) {
             Write-Host "::warning title=CI duration > 60s::win-shaders took ${elapsed}s (target <= 60s, hard timeout 180s)"
+          }
+
+  win-embed-smoke:
+    runs-on: windows-2022
+    timeout-minutes: 3
+    env:
+      PION_SHA: c7161167462cbeef18a64dec0a6bdfae7a395417
+    steps:
+      - name: Record job start
+        shell: pwsh
+        run: |
+          $epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          "JOB_START_EPOCH=$epoch" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Checkout invar
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Fetch WebView2 SDK header
+        shell: bash
+        run: sh packages/host/tools/fetch-webview2.sh
+
+      - name: Restore bootstrapped Windows pionc toolchain
+        id: pion-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            .pion/out/pionc_win_s3.exe
+            .pion/out/qbe.exe
+          key: invar-pion-windows-x64-${{ env.PION_SHA }}
+
+      - name: Checkout pinned AFK-surf/pion (bootstrap only)
+        if: steps.pion-cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: AFK-surf/pion
+          ref: ${{ env.PION_SHA }}
+          path: .pion
+          persist-credentials: false
+
+      - name: Checkout pinned AFK-surf/pion runtime headers (cached toolchain)
+        if: steps.pion-cache.outputs.cache-hit == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: AFK-surf/pion
+          ref: ${{ env.PION_SHA }}
+          path: .pion-rt
+          sparse-checkout: runtime
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Setup MSYS2 for pion bootstrap
+        if: steps.pion-cache.outputs.cache-hit != 'true'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          cache: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-python
+            gzip
+            diffutils
+
+      - name: Bootstrap pinned pionc_win_s3.exe (Windows amd64_win)
+        if: steps.pion-cache.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: |
+          set -eu
+          OUT_DIR="$PWD/.pion/out"
+          RT_DIR="$PWD/.pion/runtime"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          mkdir -p "$OUT_DIR"
+          CC=gcc sh .pion/scripts/build-qbe.sh "$OUT_DIR/qbe.exe"
+          gcc -std=c11 -O2 -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident \
+            -Wall -Wextra -Werror -c "$RT_DIR/pion_rt.c" -o "$OUT_DIR/pion_rt.o"
+          gcc -std=c11 -O2 -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident \
+            -Wall -Wextra -Werror -c "$RT_DIR/pion_cli.c" -o "$OUT_DIR/pion_cli.o"
+          ar rcs "$OUT_DIR/libpionrt_cli.a" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
+          gzip -dc .pion/bootstrap/pionc-seed.ssa.gz > "$TMP_DIR/seed.ssa"
+          "$OUT_DIR/qbe.exe" -t amd64_win -o "$TMP_DIR/pionc0.s" "$TMP_DIR/seed.ssa"
+          gcc -Wa,-mbig-obj -c "$TMP_DIR/pionc0.s" -o "$TMP_DIR/pionc0.o"
+          gcc "$TMP_DIR/pionc0.o" "$OUT_DIR/libpionrt_cli.a" -lm -lws2_32 -Wl,--stack,16777216 -o "$TMP_DIR/pionc0.exe"
+          (cd .pion && PION_QBE="$OUT_DIR/qbe.exe" PION_TARGET=amd64_win PION_CACHE_DIR="$TMP_DIR/cas" \
+            "$TMP_DIR/pionc0.exe" build --emit-ssa "$TMP_DIR/s3.ssa" --emit-obj "$TMP_DIR/s3.o" compiler/src/core compiler/src/cli)
+          test -s "$TMP_DIR/s3.o"
+          gcc "$TMP_DIR/s3.o" "$OUT_DIR/libpionrt_cli.a" -lm -lws2_32 -Wl,--stack,16777216 -o "$OUT_DIR/pionc_win_s3.exe"
+          "$OUT_DIR/pionc_win_s3.exe" --version
+
+      - name: Save bootstrapped Windows pionc toolchain
+        if: steps.pion-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            .pion/out/pionc_win_s3.exe
+            .pion/out/qbe.exe
+          key: invar-pion-windows-x64-${{ env.PION_SHA }}
+
+      - name: Setup MSVC Developer Environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+
+      - name: Build real embed_guest.dll with pinned Pion and run host_win.exe E2E
+        shell: cmd
+        run: |
+          set "PATH=C:\Program Files\LLVM\bin;%PATH%"
+          set "CC=C:\Program Files\LLVM\bin\clang.exe"
+          set "PION_WIN_ABI=msvc"
+          set "PIONC=%CD%\.pion\out\pionc_win_s3.exe"
+          set "PION_QBE=%CD%\.pion\out\qbe.exe"
+          set "PION_RT_LIB="
+          if not exist "%CD%\.pion\runtime\pion_rt.c" (
+            xcopy /E /I /Y "%CD%\.pion-rt\runtime" "%CD%\.pion\runtime" >nul
+            if errorlevel 1 exit /b 1
+          )
+          set "CPATH=%CD%\.pion\runtime"
+          set "PION_CACHE_DIR=%RUNNER_TEMP%\pion-cas"
+          mkdir build_win_embed 2>nul
+          "%PIONC%" build --no-main --emit-cdylib build_win_embed\embed_guest.dll examples\embed_host\guest
+          if errorlevel 1 exit /b 1
+          llvm-readobj --coff-exports build_win_embed\embed_guest.dll | findstr /C:"guest_embed_init"
+          if errorlevel 1 exit /b 1
+          llvm-readobj --coff-exports build_win_embed\embed_guest.dll | findstr /C:"guest_embed_has_label"
+          if errorlevel 1 exit /b 1
+          dumpbin /headers build_win_embed\embed_guest.dll | findstr /I "entry point subsystem characteristics"
+          cl.exe /nologo /O2 /Zi /W3 /WX /utf-8 /D_CRT_SECURE_NO_WARNINGS examples\embed_host\host_win.c /Fo:build_win_embed\ /Fe:build_win_embed\host_win.exe /link /STACK:16777216 user32.lib gdi32.lib
+          if errorlevel 1 exit /b 1
+          set "MBUI_ALLOW_OPAQUE_CLEAR=1"
+          build_win_embed\host_win.exe build_win_embed\embed_guest.dll > build_win_embed\smoke.out
+          set "RC=%ERRORLEVEL%"
+          type build_win_embed\smoke.out
+          if not "%RC%"=="0" (
+            echo host_win.exe failed with RC=%RC%
+            for %%D in ("C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe") do if exist %%D (
+              %%D -g -c "r; .exr -1; kp; q" build_win_embed\host_win.exe build_win_embed\embed_guest.dll
+            )
+            exit /b %RC%
+          )
+          findstr /C:"\"ok\":true" build_win_embed\smoke.out >nul || exit /b 1
+          findstr /C:"\"cycles50\":true" build_win_embed\smoke.out >nul || exit /b 1
+          findstr /C:"\"noWmQuit\":true" build_win_embed\smoke.out >nul || exit /b 1
+
+      - name: Check 60s duration target
+        if: always()
+        shell: pwsh
+        run: |
+          $elapsed = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [int64]$env:JOB_START_EPOCH
+          Write-Host "Job win-embed-smoke duration: ${elapsed}s"
+          if ($elapsed -gt 60) {
+            Write-Host "::warning title=CI duration > 60s::win-embed-smoke took ${elapsed}s (target <= 60s, hard timeout 180s)"
           }
