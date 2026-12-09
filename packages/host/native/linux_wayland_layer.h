@@ -222,6 +222,20 @@ static inline void mb_wl_real_surface_commit(struct wl_surface *surf) {
   mb_wl_real.marshal_array_flags((struct wl_proxy *)surf, WL_SURFACE_COMMIT, NULL, ver, 0, NULL);
 }
 
+// Clears any stale pending or committed buffer on a role-less wl_surface (e.g. an in-flight
+// Mesa EGL SwapBuffers commit that landed right after hide destroyed the previous layer_surface).
+// wlr-layer-shell forbids a non-NULL buffer on the surface before the initial configure+ack.
+static inline void mb_wl_real_surface_detach_buffer(struct wl_surface *surf) {
+  if (!surf || !mb_wl_real.marshal_array_flags) return;
+  uint32_t ver = mb_wl_real.get_version ? mb_wl_real.get_version((struct wl_proxy *)surf) : 1;
+  union wl_argument args[3];
+  args[0].o = NULL;
+  args[1].i = 0;
+  args[2].i = 0;
+  mb_wl_real.marshal_array_flags((struct wl_proxy *)surf, WL_SURFACE_ATTACH, NULL, ver, 0, args);
+  mb_wl_real.marshal_array_flags((struct wl_proxy *)surf, WL_SURFACE_COMMIT, NULL, ver, 0, NULL);
+}
+
 static inline struct mb_zwlr_layer_surface_v1 *mb_wlr_get_layer_surface(
     struct mb_zwlr_layer_shell_v1 *shell, struct wl_surface *surf,
     struct wl_output *output, uint32_t layer, const char *ns, uint32_t ver) {
@@ -1045,6 +1059,7 @@ static struct wl_proxy *mb_wl_dispatch_marshal(
           int32_t left = 0, top = 0;
           uint32_t lw = 260, lh = 200;
           mb_linux_wayland_compute_placement(disp, win, has_frame, fx, fy, fw, fh, &wl_out, &left, &top, &lw, &lh);
+          mb_wl_real_surface_detach_buffer(wl_surf);
           struct mb_zwlr_layer_surface_v1 *ls = mb_wlr_get_layer_surface(
               shell, wl_surf, wl_out, MB_WLR_LAYER_OVERLAY, "invar-overlay", shell_ver);
           if (ls) {
