@@ -156,6 +156,8 @@ typedef struct WinSlot {
   // transparent borderless child window (win_open clear), floating panel mode, overlay level, resign step-down, click-through, and app-managed visibility/cloak override
   int clear, panel, borderless, desired_level, step_down_on_resign, no_activate, ignores_mouse, layered_by_ignores,
       hidden_by_app, keep_cloaked;
+  // External-process foreground HWND captured before focusing a floating panel, restored on hide/close if panel still owns focus.
+  HWND restore_fg;
   // created with WS_EX_NOREDIRECTIONBITMAP (no GDI redirection bitmap; DWM backdrop needs no -1 frame extension)
   int no_redir;
   // native DWM system backdrop material active on this window (0: none, 1..5: WindowBackdrop)
@@ -1433,10 +1435,18 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (!embed_mode) PostMessageW(hwnd, WM_MB_STATE, 0, 0);
         break;
       case WM_ACTIVATE:
-        if (LOWORD(wp) == WA_INACTIVE && win_active > 0) {
-          char b[64];
-          int bn = snprintf(b, sizeof b, "{\"window_blur\":%d}", win_active);
-          if (bn > 0 && (size_t)bn < sizeof b) mb_post("system", b, (size_t)bn, NULL, 0);
+        if (LOWORD(wp) == WA_INACTIVE) {
+          // User switched away from our panel (to either an external app where lp==NULL or another window of ours):
+          // drop saved restore_fg so hiding later never yanks focus away from the user's new foreground window.
+          int k = win_of(h);
+          if (k > 0 && k < MB_WINS && (HWND)lp != win_slots[k].h) {
+            win_slots[k].restore_fg = NULL;
+          }
+          if (win_active > 0) {
+            char b[64];
+            int bn = snprintf(b, sizeof b, "{\"window_blur\":%d}", win_active);
+            if (bn > 0 && (size_t)bn < sizeof b) mb_post("system", b, (size_t)bn, NULL, 0);
+          }
         }
         if (!embed_mode) PostMessageW(hwnd, WM_MB_STATE, 0, 0);
         break;
@@ -2539,8 +2549,30 @@ static const RECT *role_kept(const char *role) {
   return NULL;
 }
 
+static void win_capture_external_fg(WinSlot *s) {
+  if (!s || !s->h) return;
+  HWND fg = GetForegroundWindow();
+  if (!fg || fg == s->h) return;
+  DWORD fg_pid = 0;
+  GetWindowThreadProcessId(fg, &fg_pid);
+  if (fg_pid != 0 && fg_pid != GetCurrentProcessId()) {
+    s->restore_fg = fg;
+  }
+}
+
+static void win_restore_external_fg(WinSlot *s) {
+  if (!s) return;
+  HWND prev = s->restore_fg;
+  s->restore_fg = NULL;
+  if (!prev || prev == s->h) return;
+  if (GetForegroundWindow() == s->h && IsWindow(prev) && IsWindowVisible(prev) && !IsIconic(prev)) {
+    SetForegroundWindow(prev);
+  }
+}
+
 static void win_closed(int wid) {
   if (wid <= 0 || wid >= MB_WINS || !win_slots[wid].h) return;
+  win_restore_external_fg(&win_slots[wid]);
   HWND closed_h = win_slots[wid].h;
   if (win_active == wid) win_use(0);
   role_keep(&win_slots[wid]);
@@ -2594,6 +2626,9 @@ void mb_app_next_clear_ex(int clear, int no_activate) {
   next_win_no_activate = no_activate != 0;
 }
 
+static HMONITOR cursor_last_mon = NULL;
+static double cursor_last_scale = 0.0;
+
 static double panel_dip_scale(HWND h, int is_panel, double x, double y) {
   if (is_panel && tray_last_mon && tray_last_scale > 0.0) {
     MONITORINFO mi;
@@ -2604,6 +2639,17 @@ static double panel_dip_scale(HWND h, int is_panel, double x, double y) {
       LONG py = (LONG)lround(y * tray_last_scale);
       if (px >= mi.rcMonitor.left && px < mi.rcMonitor.right && py >= mi.rcMonitor.top && py < mi.rcMonitor.bottom)
         return tray_last_scale;
+    }
+  }
+  if (is_panel && cursor_last_mon && cursor_last_scale > 0.0) {
+    MONITORINFO mi;
+    memset(&mi, 0, sizeof mi);
+    mi.cbSize = sizeof mi;
+    if (GetMonitorInfoW(cursor_last_mon, &mi)) {
+      LONG px = (LONG)lround(x * cursor_last_scale);
+      LONG py = (LONG)lround(y * cursor_last_scale);
+      if (px >= mi.rcMonitor.left && px < mi.rcMonitor.right && py >= mi.rcMonitor.top && py < mi.rcMonitor.bottom)
+        return cursor_last_scale;
     }
   }
   HWND ref = h ? h : hwnd;
@@ -2757,7 +2803,7 @@ static int win_open(moonbit_string_t what) {
   }
   title[255] = 0;
   UINT dpi = GetDpiForWindow(hwnd);
-  double k = (has_x || has_y) ? panel_dip_scale(NULL, panel, spec_x, spec_y) : (dpi ? dpi / 96.0 : 1.0);
+  double k = (has_x || has_y) ? panel_dip_scale(NULL, panel || borderless, spec_x, spec_y) : (dpi ? dpi / 96.0 : 1.0);
   // its size: the spec's (points, a client area at the target scale, framed as the window's: window_for_client),
   // else the first's
   int x = fr.left + (int)lround(32 * wid * k), y = fr.top + (int)lround(32 * wid * k);
@@ -2856,13 +2902,33 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
         return 1;
       }
       if (!h) return 0;
+      if (win_slots[wid].panel) win_capture_external_fg(&win_slots[wid]);
       if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
       SetForegroundWindow(h);
       return 1;
     // (closed after the frame the app asked it in: never in the middle of drawing it)
     case 3:
-      if (h) PostMessageW(h, WM_CLOSE, 0, 0);
+      if (h) {
+        win_restore_external_fg(&win_slots[wid]);
+        PostMessageW(h, WM_CLOSE, 0, 0);
+      }
       return 0;
+    case 9: {
+      if (!h) return 0;
+      WinSlot *s = &win_slots[wid];
+      s->hidden_by_app = 0;
+      if (s->desired_level > 0 || s->step_down_on_resign || s->panel) win_apply_slot_level(s);
+      if (s->panel) {
+        win_capture_external_fg(s);
+        ShowWindow(h, IsIconic(h) ? SW_RESTORE : SW_SHOW);
+        SetForegroundWindow(h);
+      } else {
+        SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+      }
+      s->want_frame = 1;
+      tell_state();
+      return 1;
+    }
     case 4: return win_active;
     case 5: {
       int target = wid < 0 ? win_active : wid;
@@ -2900,7 +2966,7 @@ void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double 
   if (wid < 0 || wid >= MB_WINS || !win_slots[wid].h) return;
   if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) || w <= 0 || h <= 0) return;
   WinSlot *s = &win_slots[wid];
-  double k = panel_dip_scale(s->h, s->panel, x, y);
+  double k = panel_dip_scale(s->h, s->panel || s->borderless, x, y);
   int px = (int)lround(x * k), py = (int)lround(y * k);
   int pw = (int)lround(w * k), ph = (int)lround(h * k);
   int top = win_effective_level(s) > 0;
@@ -2910,18 +2976,28 @@ void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double 
   s->want_frame = 1;
 }
 
-static int32_t win_monitor_bounds(int32_t wid, int work_area, double *out4) {
-  if (wid < 0 || wid >= MB_WINS || !out4) return 0;
-  if (wid > 0 && !win_slots[wid].h) return 0;
-  HWND ref = win_slots[wid].h ? win_slots[wid].h : hwnd;
-  HMONITOR mon = ref ? MonitorFromWindow(ref, MONITOR_DEFAULTTONEAREST)
-                     : MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
+static HMONITOR win_monitor_at_cursor(void) {
+  POINT pt = {0, 0};
+  if (GetCursorPos(&pt)) {
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    if (mon) return mon;
+  }
+  return hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+              : MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
+}
+
+static int32_t win_monitor_bounds_of(HMONITOR mon, int work_area, double *out4, int record_cursor_mon) {
+  if (!mon || !out4) return 0;
   MONITORINFO mi;
   memset(&mi, 0, sizeof mi);
   mi.cbSize = sizeof mi;
-  if (!mon || !GetMonitorInfoW(mon, &mi)) return 0;
+  if (!GetMonitorInfoW(mon, &mi)) return 0;
   double k = monitor_scale(mon);
   if (k <= 0.0) k = 1.0;
+  if (record_cursor_mon) {
+    cursor_last_mon = mon;
+    cursor_last_scale = k;
+  }
   RECT r = work_area ? mi.rcWork : mi.rcMonitor;
   out4[0] = (double)r.left / k;
   out4[1] = (double)r.top / k;
@@ -2930,12 +3006,29 @@ static int32_t win_monitor_bounds(int32_t wid, int work_area, double *out4) {
   return 1;
 }
 
+static int32_t win_monitor_bounds(int32_t wid, int work_area, double *out4) {
+  if (wid < 0 || wid >= MB_WINS || !out4) return 0;
+  if (wid > 0 && !win_slots[wid].h) return 0;
+  HWND ref = win_slots[wid].h ? win_slots[wid].h : hwnd;
+  HMONITOR mon = ref ? MonitorFromWindow(ref, MONITOR_DEFAULTTONEAREST)
+                     : MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  return win_monitor_bounds_of(mon, work_area, out4, 0);
+}
+
 int32_t mb_host_screen_work_area(int32_t wid, double *out4) {
   return win_monitor_bounds(wid, 1, out4);
 }
 
 int32_t mb_host_screen_full_bounds(int32_t wid, double *out4) {
   return win_monitor_bounds(wid, 0, out4);
+}
+
+int32_t mb_host_screen_work_area_at_cursor(double *out4) {
+  return win_monitor_bounds_of(win_monitor_at_cursor(), 1, out4, 1);
+}
+
+int32_t mb_host_screen_full_bounds_at_cursor(double *out4) {
+  return win_monitor_bounds_of(win_monitor_at_cursor(), 0, out4, 1);
 }
 
 void mb_host_window_set_level(int32_t wid, int32_t level) {
@@ -3044,18 +3137,14 @@ static DWORD WINAPI win_display_capture_thread(LPVOID param) {
   return 0;
 }
 
-int32_t mb_host_display_capture(int32_t wid, int32_t layer_id, int32_t max_dim) {
-  if (wid < 0 || wid >= MB_WINS || layer_id <= 0 || max_dim < 0) return 0;
+static int32_t win_display_capture_monitor(HMONITOR mon, int32_t layer_id, int32_t max_dim) {
+  if (!mon || layer_id <= 0 || max_dim < 0) return 0;
   if (looked_at_run() || getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
   if (!hwnd || !mb_host_layer_supported()) return 0;
-  if (wid > 0 && !win_slots[wid].h) return 0;
-  HWND ref = win_slots[wid].h ? win_slots[wid].h : hwnd;
-  HMONITOR mon = ref ? MonitorFromWindow(ref, MONITOR_DEFAULTTONEAREST)
-                     : MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
   MONITORINFO mi;
   memset(&mi, 0, sizeof mi);
   mi.cbSize = sizeof mi;
-  if (!mon || !GetMonitorInfoW(mon, &mi)) return 0;
+  if (!GetMonitorInfoW(mon, &mi)) return 0;
   int32_t sw = (int32_t)(mi.rcMonitor.right - mi.rcMonitor.left);
   int32_t sh = (int32_t)(mi.rcMonitor.bottom - mi.rcMonitor.top);
   if (sw <= 0 || sh <= 0 || sw > 16384 || sh > 16384) return 0;
@@ -3108,6 +3197,20 @@ int32_t mb_host_display_capture(int32_t wid, int32_t layer_id, int32_t max_dim) 
   return req_id;
 }
 
+int32_t mb_host_display_capture(int32_t wid, int32_t layer_id, int32_t max_dim) {
+  if (wid < 0 || wid >= MB_WINS || layer_id <= 0 || max_dim < 0) return 0;
+  if (wid > 0 && !win_slots[wid].h) return 0;
+  HWND ref = win_slots[wid].h ? win_slots[wid].h : hwnd;
+  HMONITOR mon = ref ? MonitorFromWindow(ref, MONITOR_DEFAULTTONEAREST)
+                     : MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  return win_display_capture_monitor(mon, layer_id, max_dim);
+}
+
+int32_t mb_host_display_capture_at_cursor(int32_t layer_id, int32_t max_dim) {
+  if (layer_id <= 0 || max_dim < 0) return 0;
+  return win_display_capture_monitor(win_monitor_at_cursor(), layer_id, max_dim);
+}
+
 void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   if (wid == 0) {
     if (visible) mb_host_window_show();
@@ -3118,6 +3221,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   WinSlot *s = &win_slots[wid];
   if (!visible) {
     s->hidden_by_app = 1;
+    win_restore_external_fg(s);
     ShowWindow(s->h, SW_HIDE);
     tell_state();
     return;
@@ -3128,6 +3232,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     if (s->no_activate) {
       ShowWindow(s->h, SW_SHOWNOACTIVATE);
     } else {
+      if (s->panel) win_capture_external_fg(s);
       ShowWindow(s->h, SW_SHOW);
       SetForegroundWindow(s->h);
     }

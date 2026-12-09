@@ -163,4 +163,40 @@ static inline int mb_capture_inflight_finish(mb_capture_inflight *t, int32_t req
   return 0;
 }
 
+// Selects the display index containing `(px, py)` from `n` screen rectangles packed as
+// `[x0, y0, w0, h0, x1, y1, w1, h1, ...]`: prefers half-open containment `[x, x+w) x [y, y+h)`,
+// and falls back to the nearest rectangle by squared Euclidean distance (so a cursor slammed against
+// a monitor's maxX/maxY edge still resolves to that monitor instead of snapping to display 0).
+// Returns `-1` when `n <= 0` or `rects4 == NULL` or no rectangle has positive dimensions.
+static inline int mb_screen_index_for_point(double px, double py, const double *rects4, int n) {
+  if (!rects4 || n <= 0) return -1;
+  for (int i = 0; i < n; i++) {
+    double x = rects4[i * 4 + 0];
+    double y = rects4[i * 4 + 1];
+    double w = rects4[i * 4 + 2];
+    double h = rects4[i * 4 + 3];
+    if (w <= 0.0 || h <= 0.0) continue;
+    if (px >= x && px < x + w && py >= y && py < y + h) return i;
+  }
+  int best = -1;
+  double best_d2 = 0.0;
+  for (int i = 0; i < n; i++) {
+    double x = rects4[i * 4 + 0];
+    double y = rects4[i * 4 + 1];
+    double w = rects4[i * 4 + 2];
+    double h = rects4[i * 4 + 3];
+    if (w <= 0.0 || h <= 0.0) continue;
+    double cx = px < x ? x : (px > x + w ? x + w : px);
+    double cy = py < y ? y : (py > y + h ? y + h : py);
+    double dx = px - cx;
+    double dy = py - cy;
+    double d2 = dx * dx + dy * dy;
+    if (best < 0 || d2 < best_d2) {
+      best = i;
+      best_d2 = d2;
+    }
+  }
+  return best;
+}
+
 #endif

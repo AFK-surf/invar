@@ -317,6 +317,9 @@ extern "C" fn c_window_set_level(wid : Int, level : Int) -> Unit = "mb_host_wind
 extern "C" fn c_screen_full_bounds(wid : Int, out : Ptr) -> Int = "mb_host_screen_full_bounds"
 extern "C" fn c_window_set_ignores_mouse(wid : Int, ignores : Int) -> Unit = "mb_host_window_set_ignores_mouse"
 extern "C" fn c_display_capture(wid : Int, layer_id : Int, max_dim : Int) -> Int = "mb_host_display_capture"
+extern "C" fn c_screen_work_area_at_cursor(out : Ptr) -> Int = "mb_host_screen_work_area_at_cursor"
+extern "C" fn c_screen_full_bounds_at_cursor(out : Ptr) -> Int = "mb_host_screen_full_bounds_at_cursor"
+extern "C" fn c_display_capture_at_cursor(layer_id : Int, max_dim : Int) -> Int = "mb_host_display_capture_at_cursor"
 extern "C" fn c_set_dock_visible(visible : Int) -> Unit = "mb_host_set_dock_visible"
 extern "C" fn c_permission_status(kind : Int, target : Ptr, target_len : Int64) -> Int = "pion_host_permission_status"
 extern "C" fn c_permission_request(kind : Int, target : Ptr, target_len : Int64) -> Int = "pion_host_permission_request"
@@ -554,6 +557,26 @@ fn window_set_ignores_mouse(wid : Int, ignores : Bool) -> Unit {
 }
 fn display_capture(wid : Int, layer_id : Int, max_dim : Int) -> Int {
   c_display_capture(wid, layer_id, max_dim)
+}
+fn screen_work_area_at_cursor() -> (Double, Double, Double, Double) {
+  let out : FixedArray[Double] = FixedArray::make(4, 0.0)
+  if c_screen_work_area_at_cursor(array_data_ptr(out)) == 0 {
+    return (0.0, 0.0, 0.0, 0.0)
+  }
+  (out[0], out[1], out[2], out[3])
+}
+fn screen_full_bounds_at_cursor() -> (Double, Double, Double, Double) {
+  let out : FixedArray[Double] = FixedArray::make(4, 0.0)
+  if c_screen_full_bounds_at_cursor(array_data_ptr(out)) == 0 {
+    return (0.0, 0.0, 0.0, 0.0)
+  }
+  (out[0], out[1], out[2], out[3])
+}
+fn window_focus_no_activate(wid : Int) -> Bool {
+  windows(9, wid, "") != 0
+}
+fn display_capture_at_cursor(layer_id : Int, max_dim : Int) -> Int {
+  c_display_capture_at_cursor(layer_id, max_dim)
 }
 fn window_inset() -> Bool { c_window_inset() != 0 }
 fn full_screen() -> Bool { c_full_screen() != 0 }

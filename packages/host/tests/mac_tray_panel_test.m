@@ -1017,6 +1017,121 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
   CHECK(mb_host_screen_work_area(owid, waBad) == 0);
   CHECK(mb_host_screen_full_bounds(owid, waBad) == 0);
 
+  // 8. Regression: macOS first-frame reveal (`held_shown`) MUST preserve `ignoresMouseEvents: true`
+  //    (both visible reveal and hiddenByApp reveal), and runtime toggle before reveal must stick!
+  {
+    int igWid = mb_host_windows(1, 0, mb_string_from_ns(
+        @"{\"borderless\":true,\"clear\":true,\"level\":\"main_menu\",\"ignoresMouseEvents\":true,\"visible\":true,\"w\":320,\"h\":200}"));
+    CHECK(igWid > 0);
+    MBWinSlot *igSlot = win_slots[@(igWid)];
+    CHECK(igSlot != nil && igSlot.ignoresMouseEvents == YES && igSlot.view.held == YES);
+    held_shown(igSlot.view);
+    CHECK(igSlot.view.held == NO);
+    CHECK(igSlot.win.ignoresMouseEvents == YES);  // MUST NOT reset to NO!
+
+    // hiddenByApp reveal also preserves ignoresMouseEvents=YES.
+    int igHidWid = mb_host_windows(1, 0, mb_string_from_ns(
+        @"{\"borderless\":true,\"clear\":true,\"ignoresMouseEvents\":true,\"visible\":false,\"w\":240,\"h\":160}"));
+    CHECK(igHidWid > 0);
+    MBWinSlot *igHidSlot = win_slots[@(igHidWid)];
+    CHECK(igHidSlot != nil && igHidSlot.hiddenByApp == YES && igHidSlot.ignoresMouseEvents == YES && igHidSlot.view.held == YES);
+    held_shown(igHidSlot.view);
+    CHECK(igHidSlot.view.held == NO && igHidSlot.win.ignoresMouseEvents == YES);
+
+    // Runtime toggle from YES -> NO before reveal is respected by held_shown.
+    int igTogWid = mb_host_windows(1, 0, mb_string_from_ns(
+        @"{\"borderless\":true,\"clear\":true,\"ignoresMouseEvents\":true,\"visible\":true,\"w\":240,\"h\":160}"));
+    CHECK(igTogWid > 0);
+    MBWinSlot *igTogSlot = win_slots[@(igTogWid)];
+    CHECK(igTogSlot != nil && igTogSlot.view.held == YES);
+    mb_host_window_set_ignores_mouse(igTogWid, 0);
+    CHECK(igTogSlot.ignoresMouseEvents == NO && igTogSlot.win.ignoresMouseEvents == NO);
+    held_shown(igTogSlot.view);
+    CHECK(igTogSlot.view.held == NO && igTogSlot.win.ignoresMouseEvents == NO);
+
+    mb_host_windows(3, igWid, mb_string_from_ns(@""));
+    mb_host_windows(3, igHidWid, mb_string_from_ns(@""));
+    mb_host_windows(3, igTogWid, mb_string_from_ns(@""));
+    pump_until(^BOOL { return win_slots[@(igWid)] == nil && win_slots[@(igHidWid)] == nil && win_slots[@(igTogWid)] == nil; }, 1.0);
+  }
+
+  // 9. Regression: non-activating MBPanel keyboard focus (op=9 and op=2 on panel) works while app is inactive,
+  //    sets wantsKeyNoActivate while held, and window_state_bits reports key panel focused even when app inactive.
+  {
+    int npWid = mb_host_windows(1, 0, mb_string_from_ns(
+        @"{\"panel\":true,\"noActivate\":true,\"visible\":false,\"w\":360,\"h\":64}"));
+    CHECK(npWid > 0);
+    MBWinSlot *npSlot = win_slots[@(npWid)];
+    CHECK(npSlot != nil && npSlot.panel == YES && npSlot.noActivate == YES && npSlot.view.held == YES);
+    fake_app_active = 0;
+    CHECK(mb_host_windows(9, npWid, NULL) == 1);
+    CHECK(npSlot.hiddenByApp == NO && npSlot.wantsKeyNoActivate == YES);
+    held_shown(npSlot.view);
+    CHECK(npSlot.view.held == NO && npSlot.wantsKeyNoActivate == NO);
+    CHECK(npSlot.win.firstResponder == npSlot.view);
+    // Steady-state op=9 and op=2 on MBPanel both succeed without crashing or requiring app activation.
+    CHECK(mb_host_windows(9, npWid, NULL) == 1);
+    CHECK(mb_host_windows(2, npWid, NULL) == 1);
+    CHECK(mb_host_windows(9, 0, NULL) == 0);
+    CHECK(mb_host_windows(9, -1, NULL) == 0);
+    CHECK(mb_host_windows(9, 99, NULL) == 0);
+
+    // MockStateWindow on a panel slot verifies window_state_bits reports focused (| 2) while app inactive.
+    MockStateWindow *mp = [[MockStateWindow alloc] initWithContentRect:NSMakeRect(0, 0, 300, 60)
+                                                             styleMask:NSWindowStyleMaskBorderless
+                                                               backing:NSBackingStoreBuffered
+                                                                 defer:YES];
+    mp.mockVisible = YES;
+    mp.mockKey = YES;
+    NSWindow *savedNpWin = npSlot.win;
+    npSlot.win = mp;
+    CHECK(mb_host_windows(8, npWid, NULL) == (8 | 3));  // visible (1) | panel key while inactive (2)
+    mp.mockKey = NO;
+    CHECK(mb_host_windows(8, npWid, NULL) == (8 | 1));
+    npSlot.win = savedNpWin;
+
+    mb_host_windows(3, npWid, mb_string_from_ns(@""));
+    pump_until(^BOOL { return win_slots[@(npWid)] == nil; }, 1.0);
+  }
+
+  // 10. Cursor-display queries (`mb_host_screen_*_at_cursor`, `mb_host_display_capture_at_cursor`) + multi-monitor point selection.
+  {
+    double cwa[4] = {-1.0, -1.0, -1.0, -1.0};
+    double cfb[4] = {-1.0, -1.0, -1.0, -1.0};
+    CHECK(mb_host_screen_work_area_at_cursor(NULL) == 0);
+    CHECK(mb_host_screen_full_bounds_at_cursor(NULL) == 0);
+    CHECK(mb_host_screen_work_area_at_cursor(cwa) == 1);
+    CHECK(mb_host_screen_full_bounds_at_cursor(cfb) == 1);
+    CHECK(isfinite(cwa[0]) && isfinite(cwa[1]) && cwa[2] > 0.0 && cwa[3] > 0.0);
+    CHECK(isfinite(cfb[0]) && isfinite(cfb[1]) && cfb[2] >= cwa[2] - 0.5 && cfb[3] >= cwa[3] - 0.5);
+    CHECK(mb_host_display_capture_at_cursor(0, 0) == 0);
+    CHECK(mb_host_display_capture_at_cursor(4000001, -1) == 0);
+    const char *prev_sc_raw = getenv("MBUI_SCRIPT");
+    char *prev_sc = prev_sc_raw ? strdup(prev_sc_raw) : NULL;
+    setenv("MBUI_SCRIPT", "1", 1);
+    CHECK(mb_host_display_capture_at_cursor(4000001, 1280) == 0);
+    if (prev_sc) {
+      setenv("MBUI_SCRIPT", prev_sc, 1);
+      free(prev_sc);
+    } else {
+      unsetenv("MBUI_SCRIPT");
+    }
+
+    // Pure multi-monitor resolution across 3 displays (primary, right, negative-origin left + edge clamping).
+    const double monitors[3 * 4] = {
+      0.0, 0.0, 1920.0, 1080.0,
+      1920.0, 0.0, 2560.0, 1440.0,
+      -1440.0, 0.0, 1440.0, 900.0,
+    };
+    CHECK(mb_screen_index_for_point(500.0, 500.0, monitors, 3) == 0);
+    CHECK(mb_screen_index_for_point(2500.0, 700.0, monitors, 3) == 1);
+    CHECK(mb_screen_index_for_point(-200.0, 300.0, monitors, 3) == 2);
+    CHECK(mb_screen_index_for_point(4480.0, 1440.0, monitors, 3) == 1);  // exact right/top edge stays on right monitor
+    CHECK(mb_screen_index_for_point(-1440.0, 900.0, monitors, 3) == 2);  // exact left/top edge stays on left monitor
+    CHECK(mb_screen_index_for_point(0.0, 0.0, NULL, 3) == -1);
+    CHECK(mb_screen_index_for_point(0.0, 0.0, monitors, 0) == -1);
+  }
+
   fake_app_active = saved_fake_active;
 }
 

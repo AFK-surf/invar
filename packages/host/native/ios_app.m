@@ -3601,6 +3601,18 @@ int32_t mb_host_display_capture(int32_t wid, int32_t layer_id, int32_t max_dim) 
   (void)wid; (void)layer_id; (void)max_dim;
   return 0;
 }
+int32_t mb_host_screen_work_area_at_cursor(double *out4) {
+  (void)out4;
+  return 0;
+}
+int32_t mb_host_screen_full_bounds_at_cursor(double *out4) {
+  (void)out4;
+  return 0;
+}
+int32_t mb_host_display_capture_at_cursor(int32_t layer_id, int32_t max_dim) {
+  (void)layer_id; (void)max_dim;
+  return 0;
+}
 void mb_host_set_dock_visible(int32_t visible) { (void)visible; }
 int32_t mb_host_permission_status(int32_t kind, moonbit_string_t target) {
   (void)target;

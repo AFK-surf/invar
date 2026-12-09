@@ -258,6 +258,29 @@ pub fn window_set_ignores_mouse(wid : Int, ignores : Bool) -> Unit {
 }
 
 ///|
+/// Usable screen work area `(x, y, w, h)` for the display currently containing the OS mouse cursor,
+/// in top-left logical coordinates. Returns `(0.0, 0.0, 0.0, 0.0)` when unavailable.
+pub fn screen_work_area_at_cursor() -> (Double, Double, Double, Double) {
+  hostapi::screen_work_area_at_cursor()
+}
+
+///|
+/// Full screen bounds `(x, y, w, h)` for the display currently containing the OS mouse cursor
+/// (including menu bar, Dock, and taskbar), in top-left logical coordinates.
+/// Returns `(0.0, 0.0, 0.0, 0.0)` when unavailable.
+pub fn screen_full_bounds_at_cursor() -> (Double, Double, Double, Double) {
+  hostapi::screen_full_bounds_at_cursor()
+}
+
+///|
+/// Brings secondary window `wid` (`> 0`) to the front and (for floating panels) gives it keyboard focus
+/// without stealing foreground app activation (restoring the prior external foreground app on hide/close
+/// on Windows). Returns whether the window is still open.
+pub fn window_focus_no_activate(wid : Int) -> Bool {
+  hostapi::window_focus_no_activate(wid)
+}
+
+///|
 /// The title the window in place last told the host it has (set_window_title): each window's own (window_kept.pion).
 // moved to 00_init_order.pion: window_title_said
 
@@ -283,8 +306,14 @@ pub fn set_window_title_of(wid : Int, title : String) -> Unit {
 
 ///|
 /// Window `wid` beside the first brought to the front: whether it is open still.
-pub fn window_front_here(wid : Int) -> Bool {
-  hostapi::window_front_id(wid)
+/// When `activate=false`, delegates to `hostapi::window_focus_no_activate(wid)` so floating panels take
+/// keyboard focus without activating the host application.
+pub fn window_front_here(wid : Int, activate? : Bool) -> Bool {
+  if activate.unwrap_or(true) {
+    hostapi::window_front_id(wid)
+  } else {
+    hostapi::window_focus_no_activate(wid)
+  }
 }
 
 ///|

@@ -495,6 +495,20 @@ int main(void) {
     CHECK(extra > 0);
     for (int i = 1; i < MB_CAPTURE_MAX_INFLIGHT; i++) CHECK(mb_capture_inflight_finish(&cap, ids[i], NULL) == 1);
     CHECK(mb_capture_inflight_finish(&cap, extra, NULL) == 1);
+
+    // Multi-monitor cursor point resolution (interior, negative-origin left monitor, maxX/maxY edge clamping).
+    const double rects[3 * 4] = {
+      0.0, 0.0, 1920.0, 1080.0,
+      1920.0, 0.0, 2560.0, 1440.0,
+      -1440.0, 0.0, 1440.0, 900.0,
+    };
+    CHECK(mb_screen_index_for_point(100.0, 100.0, rects, 3) == 0);
+    CHECK(mb_screen_index_for_point(2000.0, 500.0, rects, 3) == 1);
+    CHECK(mb_screen_index_for_point(-500.0, 450.0, rects, 3) == 2);
+    CHECK(mb_screen_index_for_point(4480.0, 1440.0, rects, 3) == 1);
+    CHECK(mb_screen_index_for_point(-1440.0, 900.0, rects, 3) == 2);
+    CHECK(mb_screen_index_for_point(0.0, 0.0, NULL, 3) == -1);
+    CHECK(mb_screen_index_for_point(0.0, 0.0, rects, 0) == -1);
   }
 
   if (failed) return 1;
