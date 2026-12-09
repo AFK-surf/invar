@@ -164,6 +164,8 @@ REQUIRED_SYMS=(
   _invar_host_app_tell_utf8
   _invar_host_post_next_utf8
   _invar_host_post_json_utf8
+  _mb_host_post_peek_bytes
+  _invar_host_post_drop_utf8
   _invar_hostapi_set_native_wake
   _invar_hostapi_call_native_wake
   _pion_host_run

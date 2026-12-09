@@ -346,7 +346,7 @@ fn leaked_state() -> Array[String] {
   check("list_counts", list_counts.length() + list_keys_seen.length())
   check("timers", helds.length() + marks_at.length())
   check("drawing", dr.entries.length() + dr.overlay.length() + dr.raised.length() + dr.carry.length())
-  check("messages", fake_posted.length())
+  check("messages", fake_posted.length() + fake_posted_taken_len())
   check("inst_owners", inst_owners.owner.length())
   check("answering", if view::answer_marks_left() { 1 } else { 0 })
   check("hold collection", if view::hold_marks_left() { 1 } else { 0 })
@@ -874,7 +874,8 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   scroll_each_hold_limit.v = scroll_each_limit
   effect_in_view_hold.v = effect_in_view_held
   // a host's run replayed: its first frame where the host drew it (its first DRAWHASH), the display's frames from
-  // there; else the display's first frame after `time`
+  // there; else the display's first frame after `time`. Replay runs bypass frame budgeting from Frame 0.
+  replay_mode.v = run is Some(_)
   match collections::opt_bind(run, run_first_frame) {
     Some(at) => {
       t.origin = at
@@ -1167,6 +1168,7 @@ fn Tester::frame_unasked(self : Tester, at : Double) -> Bool {
   !(self.fake.wake > self.fake.time + due_hair && self.fake.wake <= hair) &&
   !(c.waited_at() >= 0.0 && c.waited_at() <= hair) &&
   fake_posted.is_empty() &&
+  fake_posted_taken_len() == 0 &&
   tester_size.v is Option::None &&
   outside_events.v == outside_seen.v &&
   hand.typed.untracked() == typed_seen.v &&

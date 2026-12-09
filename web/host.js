@@ -432,17 +432,38 @@
   // unseen till something else built the frame whole (2026-11-11).
   const posted = [];
   let postTaken = [], postCur = null;
+  const postUtf8Encoder = typeof TextEncoder === 'function' ? new TextEncoder() : null;
+  const postUtf8Len = (s) => {
+    if (!s) return 0;
+    if (postUtf8Encoder) return postUtf8Encoder.encode(s).length;
+    let n = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c < 0x80) n += 1;
+      else if (c < 0x800) n += 2;
+      else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) { n += 4; i++; }
+      else n += 3;
+    }
+    return n;
+  };
   H.post = (channel, json, bytes) => {
     if (!channel) return;
     const first = posted.length === 0;
-    posted.push([String(channel), String(json), bytes ? new Uint8Array(bytes) : new Uint8Array(0)]);
+    const ch = String(channel);
+    const js = String(json);
+    const bs = bytes ? new Uint8Array(bytes) : new Uint8Array(0);
+    posted.push([ch, js, bs, postUtf8Len(ch) + postUtf8Len(js) + bs.length]);
     if (!first) return;
     if (outside) queueMicrotask(() => outside(OUTSIDE_POSTED, 0, 0));
     else H.requestFrame();
   };
   H.postTake = () => {
-    postTaken = postTaken.concat(posted.splice(0));
+    if (posted.length > 0) postTaken = postTaken.concat(posted.splice(0));
     return postTaken.length;
+  };
+  H.postPeekBytes = () => {
+    if (postTaken.length === 0) return -1;
+    return postTaken[0][3];
   };
   H.postNext = () => {
     postCur = postTaken.shift() || null;
@@ -450,6 +471,15 @@
   };
   H.postJson = () => (postCur ? postCur[1] : '');
   H.postBytes = () => (postCur ? postCur[2] : new Uint8Array(0));
+  H.postDrop = (channel) => {
+    const ch = String(channel || '');
+    let w = 0;
+    for (let i = 0; i < posted.length; i++) {
+      if (posted[i][0] !== ch) posted[w++] = posted[i];
+    }
+    posted.length = w;
+    postTaken = postTaken.filter((m) => m[0] !== ch);
+  };
   H.autoLaunch = () => false;
   H.setAutoLaunch = () => false;
   H.hotkeySet = () => false;

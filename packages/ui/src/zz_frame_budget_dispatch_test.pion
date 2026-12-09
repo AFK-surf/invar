@@ -1,0 +1,2621 @@
+// End-to-end tests for frame-budgeted FIFO message dispatch, channel invalidation,
+// paused-window liveness, automatic replay bypass from Frame 0, and journal
+// foreground `WorstFrame` + non-negative bucket accounting.
+
+import "signals"
+import "view"
+import "codec"
+import "hostapi"
+
+///|
+fn p4_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+///|
+test "p4 messages: 4 x 6ms on_message_said handlers under 4ms budget run strictly 1 per frame in FIFO order" {
+  let now_ms = signals::ref_new(100.0)
+  set_work_clock(Some(fn() { now_ms.v }))
+  let seen : Array[String] = []
+  on_message_said("p4_said", fn(json, _) {
+    now_ms.v = now_ms.v + 6.0
+    seen.push(json)
+    true
+  })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.words(view::Live::Is("said")) |> ignore }) |> ignore
+    },
+    begun=fn() { set_frame_work_budget(4.0) },
+  )
+  t.post("p4_said", "m1")
+  t.post("p4_said", "m2")
+  t.post("p4_said", "m3")
+  t.post("p4_said", "m4")
+
+  // Frame 1: only m1 executes (6ms > 4ms budget); m2..m4 deferred.
+  t.frame()
+  p4_assert(seen.length() == 1 && seen[0] == "m1", "Frame 1 must execute only m1, got \{seen.length()}")
+  p4_assert(!t.at_rest(), "must not be at_rest while tail remains")
+
+  // Frames 2..4: each executes exactly 1 message in FIFO order.
+  t.frame()
+  p4_assert(seen.length() == 2 && seen[1] == "m2", "Frame 2 must execute m2, got \{seen.length()}")
+  t.frame()
+  p4_assert(seen.length() == 3 && seen[2] == "m3", "Frame 3 must execute m3, got \{seen.length()}")
+  t.frame()
+  p4_assert(seen.length() == 4 && seen[3] == "m4", "Frame 4 must execute m4, got \{seen.length()}")
+  p4_assert(t.at_rest(), "must be at_rest once all 4 messages drained")
+
+  set_work_clock(None)
+  t.dispose()
+}
+
+///|
+test "p4 messages: 4 x 6ms on_message handlers under 4ms budget run strictly 1 per frame without batch overrun" {
+  let now_ms = signals::ref_new(100.0)
+  set_work_clock(Some(fn() { now_ms.v }))
+  let seen : Array[String] = []
+  on_message("p4_plain", fn(json, _) {
+    now_ms.v = now_ms.v + 6.0
+    seen.push(json)
+  })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.words(view::Live::Is("plain")) |> ignore }) |> ignore
+    },
+    begun=fn() { set_frame_work_budget(4.0) },
+  )
+  t.post("p4_plain", "p1")
+  t.post("p4_plain", "p2")
+  t.post("p4_plain", "p3")
+  t.post("p4_plain", "p4")
+
+  t.frame()
+  p4_assert(seen.length() == 1 && seen[0] == "p1", "Frame 1 must execute only p1 (6ms), got \{seen.length()}")
+  t.frame()
+  p4_assert(seen.length() == 2 && seen[1] == "p2", "Frame 2 must execute p2, got \{seen.length()}")
+  t.frame()
+  p4_assert(seen.length() == 3 && seen[2] == "p3", "Frame 3 must execute p3, got \{seen.length()}")
+  t.frame()
+  p4_assert(seen.length() == 4 && seen[3] == "p4", "Frame 4 must execute p4, got \{seen.length()}")
+  p4_assert(t.at_rest(), "must reach at_rest with zero residual wants_frame")
+
+  set_work_clock(None)
+  t.dispose()
+}
+
+///|
+test "p4 messages: byte cap defers oversized 2nd message via peek_bytes and admits it on next frame without livelock" {
+  let seen : Array[Int] = []
+  on_message_said("p4_bytes", fn(json, _) {
+    seen.push(json.length())
+    true
+  })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.words(view::Live::Is("bytes")) |> ignore }) |> ignore
+    },
+    begun=fn() { set_frame_work_budget(100.0, max_bytes=64) },
+  )
+  let big_sb = StringBuilder()
+  for _ in 0..<200 {
+    big_sb.write_char('A')
+  }
+  let big = big_sb.to_string()
+  t.post("p4_bytes", "x")
+  t.post("p4_bytes", big)
+
+  // Frame 1: admits 1-byte "x", rejects 200-byte message via peek_bytes before copying.
+  t.frame()
+  p4_assert(seen.length() == 1 && seen[0] == 1, "Frame 1 must admit only 1-byte message, got \{seen.length()}")
+  // Frame 2: admits oversized 200-byte message because frame_msgs_popped == 0 (no livelock).
+  t.frame()
+  p4_assert(seen.length() == 2 && seen[1] == 200, "Frame 2 must admit oversized message, got \{seen.length()}")
+  p4_assert(t.at_rest(), "must reach at_rest after oversized message drains")
+  t.dispose()
+}
+
+///|
+test "p4 messages: mid-dispatch invalidate_channel drops stale core items while preserving rejoin and other channels" {
+  let core_seen : Array[String] = []
+  let other_seen : Array[String] = []
+  on_message_said("p4_core", fn(json, _) {
+    core_seen.push(json)
+    if json == "stop_now" {
+      invalidate_channel("p4_core")
+    }
+    true
+  })
+  on_message_said("p4_other", fn(json, _) {
+    other_seen.push(json)
+    true
+  })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.words(view::Live::Is("inv")) |> ignore }) |> ignore
+    },
+    begun=fn() { set_frame_work_budget(100.0, max_msgs=1) },
+  )
+  // 1. In-stream rejoin -> value under max_msgs=1 preserves suffix in strict FIFO.
+  t.post("p4_core", "rejoin")
+  t.post("p4_core", "after_rejoin")
+  t.frame()
+  t.frame()
+  p4_assert(
+    core_seen.length() == 2 && core_seen[0] == "rejoin" && core_seen[1] == "after_rejoin",
+    "in-stream rejoin must preserve suffix in FIFO order",
+  )
+
+  // 2. Mid-dispatch invalidate_channel drops stale p4_core items without touching p4_other.
+  core_seen.clear()
+  set_frame_work_budget(100.0, max_msgs=10)
+  t.post("p4_core", "stop_now")
+  t.post("p4_core", "stale_1")
+  t.post("p4_other", "keep_other")
+  t.post("p4_core", "stale_2")
+  t.frame()
+  p4_assert(core_seen.length() == 1 && core_seen[0] == "stop_now", "stale p4_core items must be dropped, got \{core_seen.length()}")
+  p4_assert(other_seen.length() == 1 && other_seen[0] == "keep_other", "unrelated channel must survive")
+
+  // 3. New generation posts on p4_core deliver cleanly.
+  t.post("p4_core", "fresh_gen")
+  t.frame()
+  p4_assert(core_seen.length() == 2 && core_seen[1] == "fresh_gen", "new generation post must deliver")
+  t.dispose()
+}
+
+///|
+test "p4 messages: paused/hidden window keeps between-frame said delivery alive under frame budget" {
+  let seen : Array[String] = []
+  on_message_said("p4_bg", fn(json, _) {
+    seen.push(json)
+    true
+  })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.words(view::Live::Is("bg")) |> ignore }) |> ignore
+    },
+    begun=fn() { set_frame_work_budget(4.0, max_msgs=1) },
+  )
+  // 1. Paused/backgrounded app (`on_app_state(0)` -> `!app_visible()`) keeps between-frame said delivery alive.
+  on_app_state(0)
+  t.post("p4_bg", "bg_paused")
+  messages_between()
+  p4_assert(seen.length() == 1 && seen[0] == "bg_paused", "paused app must keep between-frame said delivery alive")
+  on_app_state(3)
+
+  // 2. Hidden window (`frame_hidden() == true`) also keeps between-frame said delivery alive.
+  let hidden_flag = signals::ref_new(true)
+  hostapi::host().frame_hidden = Some(fn() { hidden_flag.v })
+  t.post("p4_bg", "bg_hidden")
+  messages_between()
+  p4_assert(seen.length() == 2 && seen[1] == "bg_hidden", "hidden window must keep between-frame said delivery alive")
+  hostapi::host().frame_hidden = Option::None
+  t.dispose()
+}
+
+///|
+test "p4 replay: automatic replay_mode bypasses tight frame budget from Frame 0 with exact DRAWHASH parity" {
+  let label = signals::signal("init")
+  on_message_said("p4_rep", fn(json, _) {
+    label.set(json)
+    true
+  })
+  // Record a reference tape with multi-MSG frame (unbudgeted).
+  let rec = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) {
+        b.width(view::Live::Is(Some(180.0))).height(view::Live::Is(Some(40.0))).words(view::Live::By(fn() { label.get() })) |> ignore
+      }) |> ignore
+    },
+    w=200.0,
+    h=100.0,
+    stable=true,
+  )
+  rec.start_tape()
+  rec.frame()
+  rec.post("p4_rep", "step-1")
+  rec.post("p4_rep", "step-2")
+  rec.post("p4_rep", "step-3")
+  rec.frame()
+  let tape_log = rec.tape()
+  rec.dispose()
+
+  // Replay in a fresh Tester whose `begun` enables an aggressive 0.01ms / max_msgs=1 budget.
+  // Automatic `replay_mode` must bypass the budget from Frame 0 and match every DRAWHASH.
+  label.set("init")
+  let rep = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) {
+        b.width(view::Live::Is(Some(180.0))).height(view::Live::Is(Some(40.0))).words(view::Live::By(fn() { label.get() })) |> ignore
+      }) |> ignore
+    },
+    w=200.0,
+    h=100.0,
+    stable=true,
+    run=tape_log,
+    begun=fn() { set_frame_work_budget(0.01, max_msgs=1) },
+  )
+  let checked = rep.replay_frames(tape_log)
+  p4_assert(checked.length() >= 2, "replay must check recorded frames")
+  for row in checked {
+    p4_assert(row.1 == row.2, "replay DRAWHASH mismatch at frame \{row.0}: expected=\{row.1} got=\{row.2}")
+  }
+  rep.dispose()
+}
+
+///|
+test "p4 journal: HangSummary::worst_frame captures 30ms foreground frame over 60ms Present and ignores 100ms hidden frame" {
+  let summaries : Array[HangSummary] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words(view::Live::Is("journal")) |> ignore }) |> ignore
+  })
+  t.draw()
+  journal_reset()
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let c = g()
+
+  // Foreground presented frame: 30ms total (tree=20, msgs=4, paint=6) + 60ms Present (which would hide <50ms Frame in Stall contributors).
+  probe_arrive_msgs_ms.v = 3.0
+  probe_msgs_ms.v = 1.0
+  c.t_build = 1.0
+  c.t_layout = 0.0
+  c.t_paint = 6.0
+  journal_frame(c, 100.0, 123.0, 130.0, 190.0)
+
+  // Hidden / offscreen frame: 100ms total must NOT overwrite foreground worst_frame!
+  hostapi::host().frame_hidden = Some(fn() { true })
+  probe_arrive_msgs_ms.v = 0.0
+  probe_msgs_ms.v = 0.0
+  c.t_build = 0.0
+  c.t_paint = 20.0
+  journal_frame(c, 300.0, 380.0, 400.0, 410.0)
+  hostapi::host().frame_hidden = Option::None
+
+  // Flush summary.
+  journal_said_shown(500.0)
+  p4_assert(summaries.length() == 1, "expected 1 HangSummary")
+  match summaries[0].worst_frame() {
+    Some(wf) => {
+      p4_assert((wf.total_ms - 30.0).abs() < 0.01, "worst total_ms must be 30.0 (not hidden 100.0), got \{wf.total_ms}")
+      p4_assert((wf.tree_ms - 20.0).abs() < 0.01, "worst tree_ms must deduct arrive_msgs (23-3=20), got \{wf.tree_ms}")
+      p4_assert((wf.msgs_ms - 4.0).abs() < 0.01, "worst msgs_ms must sum arrive+hand (3+1=4), got \{wf.msgs_ms}")
+      p4_assert((wf.paint_ms - 6.0).abs() < 0.01, "worst paint_ms must be 6.0, got \{wf.paint_ms}")
+    }
+    None => p4_assert(false, "HangSummary::worst_frame must be Some")
+  }
+  // Verify HangSummary::json emits all 4 fields.
+  match summaries[0].json() {
+    codec::Json::Object(o) => {
+      p4_assert(o.get("worst_frame_ms") == Some(codec::Json::number(30.0)), "json worst_frame_ms must be 30.0")
+      p4_assert(o.get("worst_tree_ms") == Some(codec::Json::number(20.0)), "json worst_tree_ms must be 20.0")
+      p4_assert(o.get("worst_msgs_ms") == Some(codec::Json::number(4.0)), "json worst_msgs_ms must be 4.0")
+      p4_assert(o.get("worst_paint_ms") == Some(codec::Json::number(6.0)), "json worst_paint_ms must be 6.0")
+    }
+    _ => p4_assert(false, "HangSummary::json must be Object")
+  }
+  t.dispose()
+}
+
+///|
+test "p4 journal: arrive_msgs deducted from tree and hand_msgs from build produces exact non-negative buckets" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words(view::Live::Is("buckets")) |> ignore }) |> ignore
+  })
+  t.draw()
+  journal_reset()
+  let c = g()
+
+  // arrive=5ms, hand=1ms, other build=2ms (so c.t_build=3ms), tree work=4ms (so t0-tw=9ms).
+  probe_arrive_msgs_ms.v = 5.0
+  probe_msgs_ms.v = 1.0
+  c.t_build = 3.0
+  c.t_layout = 0.5
+  c.t_paint = 1.5
+  journal_frame(c, 10.0, 19.0, 24.0, 25.0)
+
+  let entries = journal()
+  let mut checked = false
+  for e in entries {
+    match e {
+      Entry::Work(w) =>
+        match w.what {
+          Done::Frame(f) => {
+            p4_assert((f.tree - 4.0).abs() < 0.01, "tree must be 9-5=4.0, got \{f.tree}")
+            p4_assert((f.messages - 6.0).abs() < 0.01, "messages must be 5+1=6.0, got \{f.messages}")
+            p4_assert((f.build - 2.0).abs() < 0.01, "build must be 3-1=2.0 (never negative!), got \{f.build}")
+            checked = true
+          }
+          _ => ()
+        }
+      _ => ()
+    }
+  }
+  p4_assert(checked, "expected FrameDone entry in journal")
+  t.dispose()
+}
+
+///|
+test "p4 journal: paint_frame and looks_frame preserve arrive_msgs while resetting hand_msgs" {
+  let ink = signals::signal(0xFF111111L)
+  let now_ms = signals::ref_new(100.0)
+  set_work_clock(Some(fn() { now_ms.v }))
+  on_message_said("p4_paint_msg", fn(_json, _) {
+    now_ms.v = now_ms.v + 5.0
+    ink.set(0xFF333333L)
+    true
+  })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) {
+        b.words(view::Live::Is("paint-msg")).ink(view::Live::By(fn() { ink.get() })) |> ignore
+      }) |> ignore
+    },
+    begun=fn() { set_frame_work_budget(100.0) },
+  )
+  t.draw()
+  t.clock_frame()
+  t.check_looks(false)
+  journal_reset()
+  // With frame budget enabled, `t.post` defers to `messages_arrive` inside the frame, which costs 5ms
+  // and only dirties ink (triggering `paint_frame` rather than a full build).
+  t.post("p4_paint_msg", "ok")
+  t.clock_frame()
+  p4_assert(t.built_why() == "", "ink-only on_message_said under budget must stay paint-only (built_why=''), got '\{t.built_why()}'")
+  let entries = journal()
+  let mut found = false
+  let mut i = entries.length() - 1
+  while i >= 0 {
+    match entries[i] {
+      Entry::Work(w) =>
+        match w.what {
+          Done::Frame(f) => {
+            p4_assert((f.messages - 5.0).abs() < 0.01, "paint/looks frame must preserve 5ms arrive_msgs, got \{f.messages}")
+            p4_assert(f.build >= 0.0 && f.tree >= 0.0, "buckets must remain non-negative")
+            found = true
+            break
+          }
+          _ => ()
+        }
+      _ => ()
+    }
+    i = i - 1
+  }
+  p4_assert(found, "expected FrameDone entry after paint_msg frame")
+  set_work_clock(None)
+  t.dispose()
+}
+
+///|
+test "p4 messages: synchronous signal effect wall cost is billed per admitted item under 4ms budget" {
+  let clock = signals::ref_new(0.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  set_work_clock(Some(fn() { clock.v }))
+  let stops : Array[() -> Unit] = []
+  for i in 0..<4 {
+    let active = signals::signal(false)
+    stops.push(signals::effect(fn() { if active.get() { clock.v += 6.0 } }))
+    let ch = "p4_rx_" + i.to_string()
+    on_message_said(ch, fn(_, _) { active.set(true); true })
+    t.post(ch, "x")
+  }
+  t.frame()
+  let ms = clock.v
+  for stop in stops { stop() }
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(ms <= 6.0, "4ms deadline must stop after 1 separable 6ms reactive effect, got ms=\{ms}")
+}
+
+///|
+test "p4 messages: paused backlog respects byte cap on resume without double-counting ordinary posts" {
+  // 1. Two cheap ordinary posts under max_msgs=2 both deliver in Frame 1 (no double-count).
+  let log2 : Array[String] = []
+  on_message("p4_ord2", fn(j, _) { log2.push(j) })
+  let t1 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(0.0, max_msgs=2) })
+  t1.post("p4_ord2", "a")
+  t1.post("p4_ord2", "b")
+  t1.frame()
+  p4_assert(log2.length() == 2, "2 slots must dispatch 2 ordinary messages, got \{log2.length()}")
+  t1.dispose()
+
+  // 2. Resumed paused backlog respects max_bytes=10 strictly (3 x 10B -> 1 item / 10B in Frame 1).
+  let log_r : Array[String] = []
+  on_message("resume", fn(j, _) { log_r.push(j) })
+  let t2 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(0.0, max_bytes=10) })
+  on_app_state(0)
+  t2.post("resume", "aaaa")
+  t2.post("resume", "bbbb")
+  t2.post("resume", "cccc")
+  messages_between()
+  on_app_state(3)
+  t2.frame()
+  p4_assert(log_r.length() == 1, "10-byte cap on resumed backlog must deliver 1 item, got \{log_r.length()}")
+  t2.frame()
+  p4_assert(log_r.length() == 2, "Frame 2 must deliver 2nd item, got \{log_r.length()}")
+  t2.frame()
+  p4_assert(log_r.length() == 3, "Frame 3 must deliver 3rd item, got \{log_r.length()}")
+  t2.dispose()
+}
+
+///|
+test "p4 messages: FakeHost two-queue snapshot defers handler self-post to next frame" {
+  let log : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(0.0, max_msgs=4) })
+  on_message_said("p4_self_post", fn(j, _) {
+    log.push(j)
+    if j == "a" { t.post("p4_self_post", "b") }
+    true
+  })
+  t.post("p4_self_post", "a")
+  t.frame()
+  p4_assert(log.length() == 1 && log[0] == "a", "self-post during handler must defer to next frame, got \{log.length()}")
+  t.frame()
+  p4_assert(log.length() == 2 && log[1] == "b", "deferred self-post must deliver on Frame 2")
+  t.dispose()
+}
+
+///|
+test "p4 messages: on_messages_ahead sees full bounded prefix with None for other channels and enables coalescing" {
+  let ahead_snapshots : Array[Int] = []
+  let ahead_nones : Array[Int] = []
+  let applied : Array[String] = []
+  let skip_next_delta = signals::ref_new(false)
+  on_messages_ahead("p4_core_a", fn(batch) {
+    ahead_snapshots.push(batch.length())
+    let mut nones = 0
+    let mut has_whole = false
+    for item in batch {
+      match item {
+        Some((j, _)) => if j == "whole" { has_whole = true }
+        Option::None => nones += 1
+      }
+    }
+    ahead_nones.push(nones)
+    skip_next_delta.v = has_whole
+  })
+  on_message_said("p4_core_a", fn(j, _) {
+    if j == "delta" && skip_next_delta.v {
+      return true
+    }
+    applied.push(j)
+    true
+  })
+  on_message_said("p4_side_a", fn(j, _) {
+    applied.push("side:" + j)
+    true
+  })
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(10.0, max_msgs=8) })
+  t.post("p4_core_a", "delta")
+  t.post("p4_side_a", "ping")
+  t.post("p4_core_a", "whole")
+  t.frame()
+  p4_assert(ahead_snapshots.length() == 1 && ahead_snapshots[0] == 3, "ahead must see full 3-item bounded prefix")
+  p4_assert(ahead_nones.length() == 1 && ahead_nones[0] == 1, "ahead must see None for interleaved other channel")
+  p4_assert(applied.length() == 2 && applied[0] == "side:ping" && applied[1] == "whole", "superseded delta must be coalesced away")
+  t.dispose()
+}
+
+///|
+test "p4 messages: self-invalidating callback cost still counts against frame budget" {
+  let log : Array[String] = []
+  let tm = signals::ref_new(10.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=1) })
+  set_work_clock(Some(fn() { tm.v }))
+  for i in 0..<3 {
+    let c = "p4_self_inv_" + i.to_string()
+    on_message_said(c, fn(_, _) {
+      log.push(c)
+      tm.v += 6.0
+      invalidate_channel(c)
+      true
+    })
+    t.post(c, "restart")
+  }
+  t.frame()
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(log.length() == 1, "3 independent self-invalidating callbacks under 4ms/max_msgs=1 must admit 1, got \{log.length()}")
+}
+
+///|
+fn p4_idle_post_why(ms : Double) -> String {
+  let t = Tester::tree(
+    fn(root : view::View) { root.words(view::Live::Is("idle")) |> ignore },
+    begun=fn() { set_frame_work_budget(ms) },
+  )
+  t.check_looks(false)
+  t.draw()
+  t.clock_frame()
+  t.clock_frame()
+  on_message_said("p4_idle_ack", fn(_, _) { true })
+  t.post("p4_idle_ack", "ack")
+  t.clock_frame()
+  let why = t.built_why()
+  t.dispose()
+  why
+}
+
+///|
+test "p4 messages: handled inert on_message_said keeps idle frame under budget" {
+  let unbudgeted = p4_idle_post_why(0.0)
+  let budgeted = p4_idle_post_why(4.0)
+  p4_assert(unbudgeted == "" && budgeted == "", "inert said must keep built_why empty: unbudgeted='\{unbudgeted}', budgeted='\{budgeted}'")
+}
+
+///|
+test "p4 messages: ahead-promised bounded chunk commits atomically in one frame even past deadline" {
+  let clock = signals::ref_new(0.0)
+  let voided_count = signals::ref_new(0)
+  let delivered : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  set_work_clock(Some(fn() { clock.v }))
+  on_messages_ahead("p4_atom_core", fn(batch) {
+    // Simulate a consumer (`core::receive_ahead`) marking the superseded first item in `voided`.
+    let mut saw_first = false
+    for item in batch {
+      match item {
+        Some((j, _)) =>
+          if j == "old_a" {
+            saw_first = true
+          } else if j == "new_a" && saw_first {
+            voided_count.v += 1
+          }
+        Option::None => ()
+      }
+    }
+  })
+  on_message_said("p4_atom_core", fn(j, _) {
+    if j == "old_a" && voided_count.v > 0 {
+      // Skipped because superseded by `new_a` in the same ahead chunk.
+      return true
+    }
+    if j == "new_a" && voided_count.v > 0 {
+      voided_count.v -= 1
+    }
+    if j == "slow_b" {
+      clock.v += 6.0
+    }
+    delivered.push(j)
+    true
+  })
+  t.post("p4_atom_core", "old_a")
+  t.post("p4_atom_core", "slow_b")
+  t.post("p4_atom_core", "new_a")
+  // Single frame must commit the entire ahead chunk so `voided_count` drains to 0 at frame boundary!
+  t.frame()
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(voided_count.v == 0, "ahead chunk must leave zero stranded consumer voided state at frame end, got \{voided_count.v}")
+  p4_assert(delivered.length() == 2 && delivered[0] == "slow_b" && delivered[1] == "new_a", "chunk must deliver slow_b then new_a in FIFO")
+}
+
+///|
+test "p4 messages: on_messages_supersede stops after 1 slow independent message yet coalesces superseded prefixes" {
+  // 1. 4 independent 6ms messages on a supersede channel under 4ms budget must stop after 1 item (6ms).
+  let clock1 = signals::ref_new(0.0)
+  let seen1 : Array[String] = []
+  on_messages_supersede("p4_sup_ind", fn(batch) { Array::make(batch.length(), -1) })
+  on_message_said("p4_sup_ind", fn(j, _) {
+    clock1.v += 6.0
+    seen1.push(j)
+    true
+  })
+  let t1 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  set_work_clock(Some(fn() { clock1.v }))
+  t1.post("p4_sup_ind", "i1")
+  t1.post("p4_sup_ind", "i2")
+  t1.post("p4_sup_ind", "i3")
+  t1.post("p4_sup_ind", "i4")
+  t1.frame()
+  p4_assert(seen1.length() == 1 && seen1[0] == "i1" && clock1.v <= 6.0, "independent supersede messages must stop at 1 item (6ms), got \{seen1.length()} / \{clock1.v}")
+  t1.frame()
+  t1.frame()
+  t1.frame()
+  p4_assert(seen1.length() == 4 && t1.at_rest(), "all 4 independent items must converge over 4 frames")
+  set_work_clock(None)
+  t1.dispose()
+
+  // 2. [delta_a, slow_b(6ms), whole_a, tail_c(6ms)] skips delta_a, commits through whole_a in Frame 1, defers tail_c to Frame 2.
+  let clock2 = signals::ref_new(0.0)
+  let seen2 : Array[String] = []
+  on_messages_supersede("p4_sup_coal", fn(batch) {
+    let out = Array::make(batch.length(), -1)
+    let mut whole_a_idx = -1
+    let mut i = batch.length() - 1
+    while i >= 0 {
+      match batch[i] {
+        Some((j, _)) =>
+          if j == "whole_a" {
+            whole_a_idx = i
+          } else if j == "delta_a" && whole_a_idx > i {
+            out[i] = whole_a_idx
+          }
+        Option::None => ()
+      }
+      i = i - 1
+    }
+    out
+  })
+  on_message_said("p4_sup_coal", fn(j, _) {
+    if j == "slow_b" || j == "tail_c" {
+      clock2.v += 6.0
+    }
+    seen2.push(j)
+    true
+  })
+  let t2 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  set_work_clock(Some(fn() { clock2.v }))
+  t2.post("p4_sup_coal", "delta_a")
+  t2.post("p4_sup_coal", "slow_b")
+  t2.post("p4_sup_coal", "whole_a")
+  t2.post("p4_sup_coal", "tail_c")
+  t2.frame()
+  p4_assert(
+    seen2.length() == 2 && seen2[0] == "slow_b" && seen2[1] == "whole_a",
+    "Frame 1 must skip delta_a, commit slow_b + whole_a, and defer tail_c; got \{seen2.length()}",
+  )
+  p4_assert(!t2.at_rest(), "tail_c must remain pending after Frame 1")
+  t2.frame()
+  p4_assert(seen2.length() == 3 && seen2[2] == "tail_c" && t2.at_rest(), "Frame 2 must drain tail_c and reach at_rest")
+  set_work_clock(None)
+  t2.dispose()
+}
+
+///|
+test "p4 messages: total host bytes copied stays within max_bytes even when supersede skips items" {
+  // Channel "p4_cap_q" (8B) + payload "v" (1B) = 9B per message; 36B cap must copy at most 4 items (36B).
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(0.0, max_bytes=36) })
+  on_message_said("p4_cap_q", fn(_, _) { true })
+  on_messages_supersede("p4_cap_q", fn(batch) {
+    let out = Array::make(batch.length(), batch.length() - 1)
+    out[batch.length() - 1] = -1
+    out
+  })
+  for _ in 0..<12 {
+    t.post("p4_cap_q", "v")
+  }
+  t.frame()
+  let popped = 12 - t.posted()
+  let copied = 9 * popped
+  t.dispose()
+  p4_assert(popped == 4 && copied == 36, "36B copy cap must pop exactly 4 items (36B), popped \{popped} (\{copied}B)")
+}
+
+///|
+test "p4 messages: declining said that invalidates its channel suppresses ordinary fallback" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(0.0, max_msgs=8) })
+  let seen : Array[String] = []
+  on_message_said("p4_stop_ch", fn(_, _) {
+    invalidate_channel("p4_stop_ch")
+    false
+  })
+  on_message("p4_stop_ch", fn(j, _) { seen.push(j) })
+  t.post("p4_stop_ch", "old")
+  t.frame()
+  t.dispose()
+  p4_assert(seen.is_empty(), "ordinary fallback must not receive invalidated message, got \{seen.length()}")
+}
+
+///|
+test "p4 messages: legacy on_messages_ahead chunk commits in one coherent reactive batch" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(6.0) })
+  let a = signals::signal(false)
+  let b = signals::signal(false)
+  let half = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    if a.get() != b.get() {
+      half.v += 1
+    }
+  })
+  on_messages_ahead("p4_pair_ch", fn(_) { () })
+  on_message_said("p4_pair_ch", fn(j, _) {
+    if j == "a" { a.set(true) } else { b.set(true) }
+    true
+  })
+  t.post("p4_pair_ch", "a")
+  t.post("p4_pair_ch", "b")
+  t.frame()
+  stop()
+  t.dispose()
+  p4_assert(half.v == 0, "legacy ahead chunk must commit atomically without half-committed observation, got \{half.v}")
+}
+
+///|
+test "p4 messages: supersession plan survives ordinary handler fallback inside committed range" {
+  let seen : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  on_messages_supersede("p4_sup_vals", fn(batch) {
+    let plan = Array::make(batch.length(), -1)
+    if batch.length() == 4 {
+      plan[0] = 3
+      plan[2] = 3
+    }
+    plan
+  })
+  on_message("p4_sup_vals", fn(j, _) { seen.push(j) })
+  on_message_said("p4_sup_vals", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  on_message("p4_sup_other", fn(_, _) { () })
+  t.post("p4_sup_vals", "snapshot-1")
+  t.post("p4_sup_other", "independent")
+  t.post("p4_sup_vals", "snapshot-2")
+  t.post("p4_sup_vals", "snapshot-3")
+  t.frame()
+  t.dispose()
+  p4_assert(seen.length() == 1 && seen[0] == "snapshot-3", "supersession must drop snapshot-1 and snapshot-2 across ordinary fallback, got \{seen.length()}")
+}
+
+///|
+fn p4_legacy_ordinary_fallback_partial(budget : Double) -> Int {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(budget) })
+  let left = signals::signal(false)
+  let right = signals::signal(false)
+  let partial = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    if left.get() != right.get() {
+      partial.v += 1
+    }
+  })
+  on_messages_ahead("p4_pair_ord", fn(_) { () })
+  on_message_said("p4_pair_ord", fn(_, _) { false })
+  on_message("p4_pair_ord", fn(j, _) {
+    if j == "a" { left.set(true) } else { right.set(true) }
+  })
+  t.post("p4_pair_ord", "a")
+  t.post("p4_pair_ord", "b")
+  t.frame()
+  stop()
+  t.dispose()
+  partial.v
+}
+
+///|
+test "p4 messages: ordinary fallback of legacy ahead pair commits in one coherent batch" {
+  let unbudgeted = p4_legacy_ordinary_fallback_partial(0.0)
+  let budgeted = p4_legacy_ordinary_fallback_partial(5.0)
+  p4_assert(unbudgeted == 0 && budgeted == 0, "ordinary fallback must commit pair atomically: unbudgeted=\{unbudgeted} budgeted=\{budgeted}")
+}
+
+///|
+fn p4_supersede_after_lead(budget : Double, legacy : Bool) -> String {
+  let seen : Array[String] = []
+  let clock = signals::ref_new(0.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(budget) })
+  set_work_clock(Some(fn() { clock.v }))
+  let lead = if legacy { "p4_lead_leg" } else { "p4_lead_ord" }
+  if legacy {
+    on_messages_ahead(lead, fn(_) { () })
+    on_message_said(lead, fn(_, _) { true })
+  } else {
+    on_message(lead, fn(_, _) { () })
+  }
+  on_messages_supersede("p4_snaps_tail", fn(batch) {
+    let plan = Array::make(batch.length(), -1)
+    let mut whole = -1
+    let mut i = batch.length() - 1
+    while i >= 0 {
+      match batch[i] {
+        Some((j, _)) => if j == "whole" { whole = i } else if j == "delta" && whole > i { plan[i] = whole }
+        Option::None => whole = -1
+      }
+      i = i - 1
+    }
+    plan
+  })
+  on_message_said("p4_snaps_tail", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  on_message("p4_snaps_tail", fn(j, _) { seen.push(j) })
+  t.post(lead, "ack")
+  t.post("p4_snaps_tail", "delta")
+  t.post("p4_snaps_tail", "whole")
+  t.frame()
+  t.frame()
+  t.dispose()
+  set_work_clock(None)
+  seen.join(",")
+}
+
+///|
+test "p4 messages: supersession holds after unrelated ordinary or legacy leading channel" {
+  let ord0 = p4_supersede_after_lead(0.0, false)
+  let ord4 = p4_supersede_after_lead(4.0, false)
+  p4_assert(ord0 == "whole" && ord4 == ord0, "ordinary lead mismatch: unbudgeted=\{ord0} budgeted=\{ord4}")
+  let leg0 = p4_supersede_after_lead(0.0, true)
+  let leg4 = p4_supersede_after_lead(4.0, true)
+  p4_assert(leg0 == "whole" && leg4 == leg0, "legacy lead mismatch: unbudgeted=\{leg0} budgeted=\{leg4}")
+}
+
+///|
+fn p4_suffix_handler_route(budget : Double) -> String {
+  let seen : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(budget) })
+  set_work_clock(Some(fn() { 0.0 }))
+  on_message("p4_route_lead", fn(_, _) { seen.push("lead") })
+  on_message_said("p4_route_later", fn(_, _) {
+    seen.push("said")
+    true
+  })
+  on_message("p4_route_later", fn(_, _) { seen.push("hand") })
+  t.post("p4_route_lead", "1")
+  t.post("p4_route_later", "2")
+  t.frame()
+  t.dispose()
+  set_work_clock(None)
+  seen.join(",")
+}
+
+///|
+test "p4 messages: documented ordinary handler suffix routing matches unbudgeted mode" {
+  let normal = p4_suffix_handler_route(0.0)
+  let sliced = p4_suffix_handler_route(4.0)
+  p4_assert(normal == "lead,hand" && sliced == normal, "suffix routing mismatch: unbudgeted=\{normal} budgeted=\{sliced}")
+}
+
+///|
+test "p4 messages: superseded replacement commits in same frame even with slow ordinary handler" {
+  let clock = signals::ref_new(0.0)
+  let seen : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  set_work_clock(Some(fn() { clock.v }))
+  on_messages_supersede("p4_v5", fn(items) {
+    let plan = Array::make(items.length(), -1)
+    if items.length() == 4 {
+      plan[0] = 2
+    }
+    plan
+  })
+  on_message("p4_v5", fn(j, _) { seen.push(j) })
+  on_message("p4_w5", fn(j, _) {
+    seen.push(j)
+    clock.v += 6.0
+  })
+  t.post("p4_v5", "delta")
+  t.post("p4_w5", "slow")
+  t.post("p4_v5", "whole")
+  t.post("p4_w5", "tail")
+  t.frame()
+  let first = seen.join(",")
+  t.frame()
+  let eventual = seen.join(",")
+  t.dispose()
+  set_work_clock(None)
+  p4_assert(first == "slow,whole" && eventual == "slow,whole,tail", "expected slow,whole then tail; got first=\{first} eventual=\{eventual}")
+}
+
+///|
+test "p4 messages: staged buffer compacts under steady streaming backlog without retaining consumed entries" {
+  let clock = signals::ref_new(0.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  set_work_clock(Some(fn() { clock.v }))
+  on_message_said("p4_stream5", fn(_, _) {
+    clock.v += 6.0
+    true
+  })
+  for i in 0..<16 {
+    t.post("p4_stream5", i.to_string())
+  }
+  for i in 0..<48 {
+    t.frame()
+    t.post("p4_stream5", (i + 16).to_string())
+  }
+  let occupied = messages_staged.length()
+  let pending = occupied - messages_staged_head.v
+  t.dispose()
+  set_work_clock(None)
+  p4_assert(occupied <= 32, "48 steady deliveries must compact staged array <=32, got occupied=\{occupied} pending=\{pending}")
+}
+
+///|
+fn p4_route_across_snapshot(budget : Bool) -> String {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() {
+    if budget { set_frame_work_budget(4.0, max_msgs=1) } else { set_frame_work_budget(0.0) }
+  })
+  let seen : Array[String] = []
+  set_work_clock(Some(fn() { 0.0 }))
+  on_message("p4_snap_first", fn(_, _) { seen.push("lead") })
+  on_message("p4_snap_second", fn(j, _) { seen.push("hand-" + j) })
+  on_message_said("p4_snap_second", fn(j, _) {
+    seen.push("said-" + j)
+    true
+  })
+  t.post("p4_snap_first", "ack")
+  t.post("p4_snap_second", "old")
+  t.frame()
+  t.post("p4_snap_second", "new")
+  t.frame()
+  t.frame()
+  t.dispose()
+  set_work_clock(None)
+  seen.join(",")
+}
+
+///|
+test "p4 messages: ordinary suffix persists strictly to original host snapshot boundary then resumes said" {
+  let normal = p4_route_across_snapshot(false)
+  let sliced = p4_route_across_snapshot(true)
+  p4_assert(normal == "lead,hand-old,said-new" && sliced == normal, "snapshot boundary mismatch: unbudgeted=\{normal} budgeted=\{sliced}")
+}
+
+///|
+fn p4_next_snapshot_share(budget : Double) -> String {
+  let seen : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(budget) })
+  set_work_clock(Some(fn() { 0.0 }))
+  on_message("p4_r6_trig", fn(_, _) { t.post("p4_r6_first", "child") })
+  on_message("p4_r6_first", fn(_, _) { seen.push("lead") })
+  on_message("p4_r6_after", fn(_, _) { seen.push("hand") })
+  on_message_said("p4_r6_after", fn(_, _) {
+    seen.push("said")
+    true
+  })
+  t.post("p4_r6_trig", "go")
+  t.frame()
+  let f1 = seen.join(",")
+  t.post("p4_r6_after", "between")
+  t.frame()
+  let f2 = seen.join(",")
+  t.frame()
+  let f3 = seen.join(",")
+  t.dispose()
+  set_work_clock(None)
+  f1 + "/" + f2 + "/" + f3
+}
+
+///|
+test "p4 messages: handler post and following between-frame post share the next frame snapshot" {
+  let normal = p4_next_snapshot_share(0.0)
+  let sliced = p4_next_snapshot_share(4.0)
+  p4_assert(normal == "/lead,hand/lead,hand" && sliced == normal, "next snapshot mismatch: unbudgeted=\{normal} budgeted=\{sliced}")
+}
+
+///|
+fn p4_ordinary_tail_mode_change(hidden : Bool) -> String {
+  let seen : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=1) })
+  on_message("p4_r6_begin", fn(_, _) { seen.push("lead") })
+  on_message("p4_r6_end", fn(_, _) { seen.push("hand") })
+  on_message_said("p4_r6_end", fn(_, _) {
+    seen.push("said")
+    true
+  })
+  t.post("p4_r6_begin", "first")
+  t.post("p4_r6_end", "second")
+  t.frame()
+  if hidden {
+    on_app_state(0)
+    messages_between()
+    on_app_state(3)
+  } else {
+    set_frame_work_budget(0.0)
+  }
+  t.frame()
+  let out = seen.join(",")
+  t.dispose()
+  out
+}
+
+///|
+test "p4 messages: ordinary snapshot tail preserves hand_on routing across visibility and budget switches" {
+  let hidden = p4_ordinary_tail_mode_change(true)
+  let disabled = p4_ordinary_tail_mode_change(false)
+  p4_assert(hidden == "lead,hand" && disabled == "lead,hand", "ordinary tail changed route: paused=\{hidden} disabled=\{disabled}")
+}
+
+///|
+test "p4 messages: legacy host without post_peek_bytes continues making progress under frame budget" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=1) })
+  let host = hostapi::host()
+  let original_peek = host.post_peek_bytes
+  host.post_peek_bytes = hostapi::Host::noop().post_peek_bytes
+  let seen : Array[String] = []
+  on_message_said("p4_r6_legacy", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  t.post("p4_r6_legacy", "x")
+  t.frame()
+  let received = seen.length()
+  host.post_peek_bytes = original_peek
+  t.dispose()
+  p4_assert(received == 1, "legacy host without peek must deliver on Frame 1, got \{received}")
+}
+
+///|
+test "p4 messages: multiple host wakeups before vsync coalesce into one next-frame snapshot" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=10) })
+  set_work_clock(Some(fn() { 0.0 }))
+  let seen : Array[String] = []
+  on_message_said("p4_r6_wake", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  t.post("p4_r6_wake", "a")
+  messages_between()
+  t.post("p4_r6_wake", "b")
+  messages_between()
+  t.frame()
+  let first = seen.join(",")
+  t.frame()
+  let second = seen.join(",")
+  t.dispose()
+  set_work_clock(None)
+  p4_assert(first == "a,b" && second == first, "both pre-vsync wakeups must land in Frame 1, got first=\{first} second=\{second}")
+}
+
+///|
+fn p4_new_snapshot_after_mode_switch(hidden : Bool, switch_mode : Bool) -> String {
+  let seen : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=1) })
+  set_work_clock(Some(fn() { 0.0 }))
+  on_message("p4_r7_ord", fn(j, _) { seen.push(j) })
+  on_message_said("p4_r7_live", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  t.post("p4_r7_ord", "lead")
+  t.post("p4_r7_ord", "old")
+  t.frame()
+  t.post("p4_r7_live", "fresh")
+  if switch_mode {
+    if hidden {
+      on_app_state(0)
+      messages_between()
+      on_app_state(3)
+    } else {
+      set_frame_work_budget(0.0)
+    }
+  }
+  t.frame()
+  t.frame()
+  t.frame()
+  let out = seen.join(",")
+  t.dispose()
+  set_work_clock(None)
+  out
+}
+
+///|
+test "p4 messages: new snapshot signal-only handler survives old ordinary tail across mode switches" {
+  let steady = p4_new_snapshot_after_mode_switch(false, false)
+  let disabled = p4_new_snapshot_after_mode_switch(false, true)
+  let paused = p4_new_snapshot_after_mode_switch(true, true)
+  p4_assert(steady == "lead,old,fresh" && disabled == steady && paused == steady, "mode switch swallowed fresh said: steady=\{steady} paused=\{paused} disabled=\{disabled}")
+}
+
+///|
+test "p4 messages: legacy host without post_peek_bytes obeys max_bytes conservatively (1 item per frame)" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(0.0, max_bytes=10) })
+  let host = hostapi::host()
+  let old = host.post_peek_bytes
+  host.post_peek_bytes = hostapi::Host::noop().post_peek_bytes
+  let seen : Array[String] = []
+  on_message_said("q", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  for i in 0..<3 {
+    t.post("q", "12345678" + i.to_string())
+  }
+  t.frame()
+  let copied = (3 - t.posted()) * 10
+  let delivered = seen.length()
+  host.post_peek_bytes = old
+  t.dispose()
+  p4_assert(copied == 10 && delivered == 1, "unknown-size host under max_bytes=10 must pop 1 item (10B), got copied=\{copied} delivered=\{delivered}")
+}
+
+///|
+test "p4 messages: legacy host without post_drop still drops pre-invalidation replies on invalidate_channel" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(0.0, max_msgs=1) })
+  let host = hostapi::host()
+  let old_peek = host.post_peek_bytes
+  let old_drop = host.post_drop
+  let legacy = hostapi::Host::noop()
+  host.post_peek_bytes = legacy.post_peek_bytes
+  host.post_drop = legacy.post_drop
+  let seen : Array[String] = []
+  on_message_said("p4_r7_reused", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  t.post("p4_r7_reused", "old")
+  invalidate_channel("p4_r7_reused")
+  t.post("p4_r7_reused", "new")
+  t.frame()
+  t.frame()
+  let out = seen.join(",")
+  host.post_peek_bytes = old_peek
+  host.post_drop = old_drop
+  t.dispose()
+  p4_assert(out == "new", "replacement consumer on legacy host must only receive 'new', got '\{out}'")
+}
+
+///|
+test "p4 messages: standard host invalidate_channel preserves host copy budget on unrelated channels" {
+  let seen : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(0.0, max_msgs=1, max_bytes=10) })
+  set_work_clock(Some(fn() { 0.0 }))
+  let h = hostapi::host()
+  let orig_next = h.post_next
+  let copied = signals::ref_new(0)
+  h.post_next = fn() {
+    let msg = orig_next()
+    if msg is Some(_) {
+      copied.v += 1
+    }
+    msg
+  }
+  on_message_said("x", fn(j, _) {
+    invalidate_channel("retired")
+    seen.push(j)
+    true
+  })
+  on_message_said("q", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  t.post("x", "123456789")
+  for _ in 0..<31 {
+    t.post("q", "123456789")
+  }
+  t.frame()
+  let raw = copied.v
+  let n = seen.length()
+  h.post_next = orig_next
+  t.dispose()
+  set_work_clock(None)
+  p4_assert(raw == 1 && n == 1, "standard host must copy 1 msg (10B) under 1-msg/10B cap after unrelated invalidate_channel, got copied=\{raw} dispatched=\{n}")
+}
+
+///|
+test "p4 messages: legacy host without post_drop orders in-handler post, invalidate_channel, and replacement" {
+  let seen : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(0.0, max_msgs=1) })
+  let h = hostapi::host()
+  let old_peek = h.post_peek_bytes
+  let old_drop = h.post_drop
+  let legacy = hostapi::Host::noop()
+  h.post_peek_bytes = legacy.post_peek_bytes
+  h.post_drop = legacy.post_drop
+  on_message_said("p4_life", fn(_, _) {
+    t.post("p4_core_swap", "old")
+    invalidate_channel("p4_core_swap")
+    on_message_said("p4_core_swap", fn(j, _) {
+      seen.push(j)
+      true
+    })
+    t.post("p4_core_swap", "new")
+    true
+  })
+  t.post("p4_life", "restart")
+  t.frame()
+  t.frame()
+  t.frame()
+  let out = seen.join(",")
+  h.post_peek_bytes = old_peek
+  h.post_drop = old_drop
+  t.dispose()
+  p4_assert(out == "new", "in-handler restart on legacy host must only deliver 'new', got '\{out}'")
+}
+
+///|
+test "p4 messages: default budget off leaves zero phantom tail after ordinary message drains" {
+  let t = Tester::tree(fn(_ : view::View) { () })
+  let seen : Array[String] = []
+  on_message("p4_done_default", fn(j, _) { seen.push(j) })
+  t.post("p4_done_default", "once")
+  t.frame()
+  let pending = t.posted()
+  let owed = messages_tail_owed()
+  let idle = t.at_rest()
+  t.dispose()
+  p4_assert(
+    pending == 0 && seen.length() == 1 && !owed && idle,
+    "default unbudgeted ordinary message must leave idle state: posted=\{pending} delivered=\{seen.length()} owed=\{owed} idle=\{idle}",
+  )
+}
+
+///|
+test "p4 messages: incoming callback and list hydration share one frame deadline with fair alternation" {
+  let clock = signals::ref_new(0.0)
+  let active = signals::signal(false)
+  let keys : Array[Int] = []
+  for i in 0..<30 {
+    keys.push(i)
+  }
+  let sc = view::Scroll::list()
+  let rows_mounted = signals::ref_new(0)
+  let msgs_handled = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(.Is(Some(240.0))).height(.Is(Some(240.0))) |> ignore
+      root.scrolls_window(
+        sc,
+        fn() { if active.get() { keys } else { [] } },
+        fn(row : view::View, k : Int) {
+          clock.v += 6.0
+          rows_mounted.v += 1
+          row.height(.Is(Some(40.0))).words(.Is(k.to_string())) |> ignore
+        },
+        est=40.0,
+        at_once=true,
+      )
+      |> ignore
+    },
+    begun=fn() { set_frame_work_budget(4.0) },
+  )
+  set_work_clock(Some(fn() { clock.v }))
+  t.frame()
+  on_message_said("p4_loaded", fn(_, _) {
+    clock.v += 6.0
+    msgs_handled.v += 1
+    active.set(true)
+    true
+  })
+  // Frame 1: 6ms Core callback exceeds 4ms shared deadline -> 0 rows mounted on Frame 1 (total 6ms, not 12ms).
+  let before = clock.v
+  t.post("p4_loaded", "ready")
+  t.frame()
+  let first_ms = clock.v - before
+  let rows_f1 = rows_mounted.v
+  // Even under a continuous 6ms/frame message stream, hydration and messages alternate fairly (<= 6ms/frame).
+  let mut max_frame_ms = first_ms
+  for step in 0..<12 {
+    t.post("p4_loaded", "tick-" + step.to_string())
+    let f0 = clock.v
+    t.frame()
+    let dt = clock.v - f0
+    if dt > max_frame_ms {
+      max_frame_ms = dt
+    }
+  }
+  let final_rows = rows_mounted.v
+  let final_msgs = msgs_handled.v
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(first_ms <= 6.0 && rows_f1 == 0, "Frame 1 over-budget callback must defer row mounts: first_ms=\{first_ms} rows_f1=\{rows_f1}")
+  p4_assert(max_frame_ms <= 6.0, "no frame may stack slow callback + slow row mount: max_frame_ms=\{max_frame_ms}")
+  p4_assert(final_rows >= 6 && final_msgs >= 5, "fair alternation must progress both hydration and messages: rows=\{final_rows} msgs=\{final_msgs}")
+}
+
+///|
+test "p4 messages: legacy host ordinary snapshot tail drops invalidated channel before epoch bump" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=1) })
+  set_work_clock(Some(fn() { 0.0 }))
+  let h = hostapi::host()
+  let old_drop = h.post_drop
+  let old_peek = h.post_peek_bytes
+  let legacy = hostapi::Host::noop()
+  h.post_drop = legacy.post_drop
+  h.post_peek_bytes = legacy.post_peek_bytes
+  let seen : Array[String] = []
+  on_message("p4_ord_lead", fn(_, _) { () })
+  t.post("p4_ord_lead", "lead")
+  t.post("p4_ord_reused", "old")
+  t.frame()
+  invalidate_channel("p4_ord_reused")
+  on_message("p4_ord_reused", fn(j, _) { seen.push(j) })
+  t.post("p4_ord_reused", "new")
+  t.frame()
+  t.frame()
+  t.frame()
+  let out = seen.join(",")
+  h.post_drop = old_drop
+  h.post_peek_bytes = old_peek
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(out == "new", "legacy host ordinary tail invalidation must drop 'old', got '\{out}'")
+}
+
+///|
+test "p4 messages: legacy host invalidate_channel preserves next-frame boundary for unrelated handler post" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=8) })
+  set_work_clock(Some(fn() { 0.0 }))
+  let h = hostapi::host()
+  let old_drop = h.post_drop
+  let old_peek = h.post_peek_bytes
+  let legacy = hostapi::Host::noop()
+  h.post_drop = legacy.post_drop
+  h.post_peek_bytes = legacy.post_peek_bytes
+  let seen : Array[String] = []
+  on_message_said("p4_leg_start", fn(_, _) {
+    seen.push("start")
+    t.post("p4_leg_other", "child")
+    invalidate_channel("p4_leg_retired")
+    true
+  })
+  on_message_said("p4_leg_other", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  t.post("p4_leg_start", "go")
+  t.frame()
+  let first = seen.join(",")
+  t.frame()
+  let second = seen.join(",")
+  h.post_drop = old_drop
+  h.post_peek_bytes = old_peek
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(first == "start" && second == "start,child", "unrelated in-handler post must stay in next frame on legacy host: first=\{first} second=\{second}")
+}
+
+///|
+test "p4 messages: slow host post_next copy and independent callback share frame deadline without stacking" {
+  let run_case = fn(with_supersede : Bool) {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+    let clock = signals::ref_new(0.0)
+    let seen : Array[String] = []
+    let h = hostapi::host()
+    let orig_next = h.post_next
+    h.post_next = fn() {
+      let res = orig_next()
+      if res is Some((ch, _, _)) && ch == "p4_slow_copy" {
+        clock.v += 6.0
+      }
+      res
+    }
+    set_work_clock(Some(fn() { clock.v }))
+    if with_supersede {
+      on_messages_supersede("p4_sup_other", fn(items) { Array::make(items.length(), -1) })
+    }
+    on_message_said("p4_slow_cb", fn(j, _) {
+      seen.push(j)
+      clock.v += 6.0
+      true
+    })
+    on_message_said("p4_slow_copy", fn(j, _) {
+      seen.push(j)
+      true
+    })
+    t.post("p4_slow_cb", "A")
+    t.post("p4_slow_copy", "B")
+    t.frame()
+    let first = clock.v
+    t.frame()
+    t.frame()
+    let fifo = seen.join(",")
+    h.post_next = orig_next
+    set_work_clock(None)
+    t.dispose()
+    (first, fifo)
+  }
+  let (f0, o0) = run_case(false)
+  let (f1, o1) = run_case(true)
+  p4_assert(f0 <= 6.0 && o0 == "A,B", "no-supersede slow copy+cb must not stack: first=\{f0}ms out=\{o0}")
+  p4_assert(f1 <= 6.0 && o1 == "A,B", "with-supersede slow copy+cb must not stack: first=\{f1}ms out=\{o1}")
+}
+
+///|
+test "p4 messages: repeated unrelated legacy channel invalidations preserve strict FIFO order" {
+  let run_case = fn(legacy : Bool) {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+    set_work_clock(Some(fn() { 0.0 }))
+    let h = hostapi::host()
+    let old_drop = h.post_drop
+    let old_peek = h.post_peek_bytes
+    if legacy {
+      let noop = hostapi::Host::noop()
+      h.post_drop = noop.post_drop
+      h.post_peek_bytes = noop.post_peek_bytes
+    }
+    let seen : Array[String] = []
+    on_message_said("p4_ord_begin", fn(_, _) {
+      t.post("p4_ord_stream", "first")
+      invalidate_channel("p4_ord_ret_1")
+      true
+    })
+    on_message_said("p4_ord_stream", fn(j, _) {
+      seen.push(j)
+      true
+    })
+    t.post("p4_ord_begin", "go")
+    t.frame()
+    t.post("p4_ord_stream", "second")
+    invalidate_channel("p4_ord_ret_2")
+    t.frame()
+    t.frame()
+    t.frame()
+    let out = seen.join(",")
+    h.post_drop = old_drop
+    h.post_peek_bytes = old_peek
+    set_work_clock(None)
+    t.dispose()
+    out
+  }
+  let std = run_case(false)
+  let leg = run_case(true)
+  p4_assert(std == "first,second" && leg == std, "repeated invalidations must preserve FIFO: std=\{std} leg=\{leg}")
+}
+
+///|
+test "p4 messages: staged slow-copy head dispatches on frame 2 without waiting for unrelated lookahead" {
+  let run_cap = fn(cap : Int) -> (Int, Int) {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=cap) })
+    let clock = signals::ref_new(0.0)
+    set_work_clock(Some(fn() { clock.v }))
+    let h = hostapi::host()
+    let orig_next = h.post_next
+    h.post_next = fn() {
+      let res = orig_next()
+      if res is Some(_) {
+        clock.v += 6.0
+      }
+      res
+    }
+    let seen : Array[String] = []
+    on_messages_ahead("p4_unrelated_ahead", fn(_) { () })
+    on_message_said("p4_ready_head", fn(j, _) {
+      seen.push(j)
+      true
+    })
+    for i in 0..<8 {
+      t.post("p4_ready_head", i.to_string())
+    }
+    let mut first = 0
+    for f in 1..<21 {
+      t.frame()
+      if first == 0 && !seen.is_empty() {
+        first = f
+      }
+    }
+    let count = seen.length()
+    h.post_next = orig_next
+    set_work_clock(None)
+    t.dispose()
+    (first, count)
+  }
+  let tight = run_cap(1)
+  let wide = run_cap(8)
+  p4_assert(
+    tight.0 == 2 && wide.0 == 2 && tight.1 == 8 && wide.1 == 8,
+    "slow-copy head must dispatch on frame 2 regardless of cap: cap1=\{tight.0}/\{tight.1} cap8=\{wide.0}/\{wide.1}",
+  )
+}
+
+///|
+test "p4 messages: ordinary suffix after 16/8 acks preserves supersession and legacy ahead coherence" {
+  let run_sup = fn(budget : Double, n : Int) -> String {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(budget) })
+    set_work_clock(Some(fn() { 0.0 }))
+    let seen : Array[String] = []
+    on_message("p4_ack_s", fn(_, _) { () })
+    on_messages_supersede("p4_snaps_s", fn(items) {
+      let out = Array::make(items.length(), -1)
+      for i in 0..<items.length() {
+        if i + 1 < items.length() && items[i] is Some(("delta", _)) && items[i + 1] is Some(("whole", _)) {
+          out[i] = i + 1
+        }
+      }
+      out
+    })
+    on_message("p4_snaps_s", fn(j, _) { seen.push(j) })
+    for _ in 0..<n {
+      t.post("p4_ack_s", "ack")
+    }
+    t.post("p4_snaps_s", "delta")
+    t.post("p4_snaps_s", "whole")
+    for _ in 0..<4 {
+      t.frame()
+    }
+    let out = seen.join(",")
+    t.dispose()
+    set_work_clock(None)
+    out
+  }
+  let run_ahead = fn(budget : Double, n : Int) -> Int {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(budget) })
+    set_work_clock(Some(fn() { 0.0 }))
+    let a = signals::signal(false)
+    let b = signals::signal(false)
+    let partial = signals::ref_new(0)
+    let stop = signals::effect(fn() {
+      if a.get() != b.get() {
+        partial.v += 1
+      }
+    })
+    on_message("p4_ack_a", fn(_, _) { () })
+    on_messages_ahead("p4_pair_a", fn(_) { () })
+    on_message("p4_pair_a", fn(j, _) {
+      if j == "a" {
+        a.set(true)
+      } else {
+        b.set(true)
+      }
+    })
+    for _ in 0..<n {
+      t.post("p4_ack_a", "ack")
+    }
+    t.post("p4_pair_a", "a")
+    t.post("p4_pair_a", "b")
+    for _ in 0..<4 {
+      t.frame()
+    }
+    stop()
+    t.dispose()
+    set_work_clock(None)
+    partial.v
+  }
+  let s0 = run_sup(0.0, 16)
+  let s1 = run_sup(4.0, 1)
+  let s16 = run_sup(4.0, 16)
+  p4_assert(s0 == "whole" && s1 == "whole" && s16 == "whole", "ordinary suffix must keep supersession: \{s0}/\{s1}/\{s16}")
+  let a0 = run_ahead(0.0, 8)
+  let a1 = run_ahead(4.0, 1)
+  let a8 = run_ahead(4.0, 8)
+  p4_assert(a0 == 0 && a1 == 0 && a8 == 0, "ordinary suffix must keep ahead coherence: \{a0}/\{a1}/\{a8}")
+}
+
+///|
+test "p4 messages: default budget off coalesces multiple pre-vsync outside_posted notifications in original order" {
+  let t1 = Tester::tree(fn(_ : view::View) { () })
+  let seen1 : Array[String] = []
+  on_message("p4_def_ord", fn(j, _) { seen1.push(j) })
+  t1.post("p4_def_ord", "a")
+  on_outside(outside_posted, 0, 0)
+  t1.post("p4_def_ord", "b")
+  on_outside(outside_posted, 0, 0)
+  t1.frame()
+  let first1 = seen1.join(",")
+  t1.frame()
+  let second1 = seen1.join(",")
+  t1.dispose()
+  p4_assert(first1 == "a,b" && second1 == "a,b", "default pre-vsync ordinary posts must arrive together: \{first1}/\{second1}")
+
+  let t2 = Tester::tree(fn(_ : view::View) { () })
+  let seen2 : Array[String] = []
+  on_message("p4_def_lead", fn(_, _) { seen2.push("lead") })
+  on_message_said("p4_def_both", fn(_, _) {
+    seen2.push("said")
+    true
+  })
+  on_message("p4_def_both", fn(_, _) { seen2.push("hand") })
+  t2.post("p4_def_lead", "a")
+  on_outside(outside_posted, 0, 0)
+  t2.post("p4_def_both", "b")
+  on_outside(outside_posted, 0, 0)
+  t2.frame()
+  let first2 = seen2.join(",")
+  t2.frame()
+  let second2 = seen2.join(",")
+  t2.dispose()
+  p4_assert(first2 == "lead,hand" && second2 == "lead,hand", "default pre-vsync ordinary suffix must keep hand handler: \{first2}/\{second2}")
+}
+
+///|
+test "p4 messages: costly supersede plan caches and yields before independent callbacks without recomputing" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock = signals::ref_new(0.0)
+  set_work_clock(Some(fn() { clock.v }))
+  let seen : Array[String] = []
+  let plan_calls = signals::ref_new(0)
+  on_messages_supersede("p4_costly_sup", fn(items) {
+    plan_calls.v += 1
+    clock.v += 6.0
+    Array::make(items.length(), -1)
+  })
+  on_message_said("p4_costly_sup", fn(j, _) {
+    clock.v += 6.0
+    seen.push(j)
+    true
+  })
+  t.post("p4_costly_sup", "a")
+  t.post("p4_costly_sup", "b")
+  let mut worst = 0.0
+  for _ in 0..<8 {
+    let start = clock.v
+    t.frame()
+    let dt = clock.v - start
+    if dt > worst {
+      worst = dt
+    }
+  }
+  let out = seen.join(",")
+  let plans = plan_calls.v
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(
+    worst <= 6.0 && out == "a,b" && plans == 1,
+    "costly supersede must share deadline and cache plan without recomputing: worst=\{worst}ms out=\{out} plans=\{plans}",
+  )
+}
+
+///|
+test "p4 messages: independent supersede planners on two channels share deadline without stacking" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock = signals::ref_new(0.0)
+  set_work_clock(Some(fn() { clock.v }))
+  let seen : Array[String] = []
+  for ch in ["p4_plan_a", "p4_plan_b"] {
+    on_messages_supersede(ch, fn(items) {
+      clock.v += 6.0
+      Array::make(items.length(), -1)
+    })
+    on_message_said(ch, fn(j, _) {
+      seen.push(j)
+      true
+    })
+    t.post(ch, ch)
+  }
+  let mut peak = 0.0
+  for _ in 0..<6 {
+    let start = clock.v
+    t.frame()
+    let dt = clock.v - start
+    if dt > peak {
+      peak = dt
+    }
+  }
+  set_work_clock(None)
+  t.dispose()
+  let out = seen.join(",")
+  p4_assert(peak <= 6.0 && out == "p4_plan_a,p4_plan_b", "two 6ms planners must not stack: peak=\{peak}ms out=\{out}")
+}
+
+///|
+test "p4 messages: unrelated channel invalidations do not wipe cached plan or starve delivery" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock = signals::ref_new(0.0)
+  set_work_clock(Some(fn() { clock.v }))
+  let calls = signals::ref_new(0)
+  let seen : Array[String] = []
+  on_messages_supersede("p4_keep_plan", fn(items) {
+    clock.v += 6.0
+    calls.v += 1
+    Array::make(items.length(), -1)
+  })
+  on_message_said("p4_keep_plan", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  t.post("p4_keep_plan", "ready")
+  for _ in 0..<8 {
+    t.frame()
+    invalidate_channel("p4_unrelated_temp")
+  }
+  let delivered = seen.length()
+  let planned = calls.v
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(delivered == 1 && planned == 1, "unrelated invalidations must not starve planned item: delivered=\{delivered} planned=\{planned}")
+}
+
+///|
+test "p4 messages: cached supersession target survives tighter next-frame max_msgs cap" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=2) })
+  let clock = signals::ref_new(0.0)
+  set_work_clock(Some(fn() { clock.v }))
+  let seen : Array[String] = []
+  on_messages_supersede("p4_tight_cap", fn(items) {
+    clock.v += 6.0
+    let out = Array::make(items.length(), -1)
+    if items.length() == 2 && items[0] is Some(("old", _)) && items[1] is Some(("new", _)) {
+      out[0] = 1
+    }
+    out
+  })
+  on_message_said("p4_tight_cap", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  t.post("p4_tight_cap", "old")
+  t.post("p4_tight_cap", "new")
+  t.frame()
+  set_frame_work_budget(4.0, max_msgs=1)
+  for _ in 0..<5 {
+    t.frame()
+  }
+  set_work_clock(None)
+  t.dispose()
+  let out = seen.join(",")
+  p4_assert(out == "new", "cached old->new must survive max_msgs 2->1, got \{out}")
+}
+
+///|
+test "p4 messages: mode switch after unrelated legacy cleanup keeps signal-only delivery" {
+  let run_case = fn(legacy : Bool) -> String {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=1) })
+    set_work_clock(Some(fn() { 0.0 }))
+    let h = hostapi::host()
+    let saved = h.post_drop
+    if legacy {
+      h.post_drop = hostapi::Host::noop().post_drop
+    }
+    let seen : Array[String] = []
+    on_message("p4_leg_old", fn(j, _) { seen.push(j) })
+    on_message_said("p4_leg_fresh", fn(j, _) {
+      seen.push(j)
+      true
+    })
+    t.post("p4_leg_old", "lead")
+    t.post("p4_leg_old", "tail")
+    t.frame()
+    invalidate_channel("p4_leg_unrel")
+    set_frame_work_budget(0.0)
+    t.post("p4_leg_fresh", "fresh")
+    for _ in 0..<4 {
+      t.frame()
+    }
+    h.post_drop = saved
+    set_work_clock(None)
+    t.dispose()
+    seen.join(",")
+  }
+  let std = run_case(false)
+  let leg = run_case(true)
+  p4_assert(std == "lead,tail,fresh" && leg == std, "legacy mode switch must keep signal-only delivery: std=\{std} leg=\{leg}")
+}
+
+///|
+test "p4 messages: cached legacy ahead prefix bills against current frame cap before admitting later traffic" {
+  let run_case = fn(use_said : Bool) -> String {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=2, max_bytes=4) })
+    let clock = signals::ref_new(0.0)
+    set_work_clock(Some(fn() { clock.v }))
+    let seen : Array[String] = []
+    on_messages_supersede("A", fn(items) {
+      clock.v += 6.0
+      Array::make(items.length(), -1)
+    })
+    on_messages_ahead("B", fn(_) { () })
+    for ch in ["A", "B", "C"] {
+      on_message(ch, fn(j, _) { seen.push(j) })
+      on_message_said(ch, fn(j, _) {
+        if use_said {
+          seen.push(j)
+        }
+        use_said
+      })
+    }
+    t.post("A", "a")
+    t.post("B", "b")
+    t.post("C", "c")
+    t.post("C", "d")
+    let frames : Array[String] = []
+    for _ in 0..<3 {
+      t.frame()
+      frames.push(seen.join(""))
+    }
+    t.dispose()
+    set_work_clock(None)
+    frames.join("/")
+  }
+  let ord = run_case(false)
+  let said = run_case(true)
+  p4_assert(ord == "/ab/abcd" && said == ord, "cached legacy ahead prefix must bill 2 items / 4B: ord=\{ord} said=\{said}")
+}
+
+///|
+test "p4 messages: on_frame_take and posted messages share foreground deadline with fair alternation" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock = signals::ref_new(0.0)
+  set_work_clock(Some(fn() { clock.v }))
+  let seen : Array[String] = []
+  let take_count = signals::ref_new(0)
+  on_frame_take(fn() {
+    clock.v += 6.0
+    take_count.v += 1
+    seen.push("take")
+    if take_count.v < 3 {
+      wake_frame()
+    }
+  })
+  on_message_said("p4_post_take", fn(_, _) {
+    clock.v += 6.0
+    seen.push("post")
+    true
+  })
+  t.post("p4_post_take", "u1")
+  t.post("p4_post_take", "u2")
+  t.post("p4_post_take", "u3")
+  wake_frame()
+  let mut peak = 0.0
+  for _ in 0..<8 {
+    let start = clock.v
+    t.frame()
+    let dt = clock.v - start
+    if dt > peak {
+      peak = dt
+    }
+  }
+  let out = seen.join(",")
+  let takes = take_count.v
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(peak <= 6.0 && takes == 3 && out == "post,take,post,take,post,take", "on_frame_take and posted traffic must share 4ms deadline fairly: peak=\{peak}ms takes=\{takes} out=\{out}")
+}
+
+///|
+test "p4 messages: ordinary on_message and on_frame_take share deadline without stacking" {
+  let run_case = fn(ordinary : Bool) -> (Double, String) {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+    let clock = signals::ref_new(0.0)
+    set_work_clock(Some(fn() { clock.v }))
+    let seen : Array[String] = []
+    on_frame_take(fn() {
+      clock.v += 6.0
+      seen.push("take")
+    })
+    if ordinary {
+      on_message("p4_ord_take", fn(_, _) {
+        clock.v += 6.0
+        seen.push("message")
+      })
+      t.post("p4_ord_take", "ready")
+    } else {
+      on_message_said("p4_said_take", fn(_, _) {
+        clock.v += 6.0
+        seen.push("message")
+        true
+      })
+      t.post("p4_said_take", "ready")
+    }
+    wake_frame()
+    let mut peak = 0.0
+    for _ in 0..<5 {
+      let start = clock.v
+      t.frame()
+      let dt = clock.v - start
+      if dt > peak {
+        peak = dt
+      }
+    }
+    set_work_clock(None)
+    t.dispose()
+    (peak, seen.join(","))
+  }
+  let s = run_case(false)
+  let o = run_case(true)
+  p4_assert(s.0 <= 6.0 && o.0 <= 6.0 && (o.1 == "take,message" || o.1 == "message,take"), "ordinary on_message and on_frame_take must not stack: said=\{s.0}ms[\{s.1}] ord=\{o.0}ms[\{o.1}]")
+}
+
+///|
+test "p4 messages: sustained on_frame_take wakes alternate fairly with visible list hydration and posted messages" {
+  let run_case = fn(continuous : Bool, posts : Bool) -> (Int, Int, Int, Double) {
+    let clock = signals::ref_new(0.0)
+    let active = signals::signal(false)
+    let rows = signals::ref_new(0)
+    let takes = signals::ref_new(0)
+    let post_count = signals::ref_new(0)
+    let keys : Array[Int] = []
+    for i in 0..<30 {
+      keys.push(i)
+    }
+    let sc = view::Scroll::list()
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.width(.Is(Some(240.0))).height(.Is(Some(240.0))) |> ignore
+        root.scrolls_window(
+          sc,
+          fn() { if active.get() { keys } else { [] } },
+          fn(row : view::View, k : Int) {
+            rows.v += 1
+            clock.v += 6.0
+            row.height(.Is(Some(40.0))).words(.Is(k.to_string())) |> ignore
+          },
+          est=40.0,
+          at_once=true,
+        )
+        |> ignore
+      },
+      begun=fn() { set_frame_work_budget(4.0) },
+    )
+    set_work_clock(Some(fn() { clock.v }))
+    t.frame()
+    let keep = signals::ref_new(continuous)
+    on_frame_take(fn() {
+      takes.v += 1
+      clock.v += 6.0
+      if takes.v == 1 {
+        active.set(true)
+      }
+      if keep.v {
+        wake_frame()
+      }
+    })
+    on_message_said("p4_bg_post", fn(_, _) {
+      clock.v += 6.0
+      post_count.v += 1
+      true
+    })
+    wake_frame()
+    let mut peak = 0.0
+    for _ in 0..<24 {
+      if posts {
+        t.post("p4_bg_post", "ok")
+      }
+      let start = clock.v
+      t.frame()
+      let dt = clock.v - start
+      if dt > peak {
+        peak = dt
+      }
+    }
+    let r = rows.v
+    let tk = takes.v
+    let pc = post_count.v
+    keep.v = false
+    set_work_clock(None)
+    t.dispose()
+    (r, tk, pc, peak)
+  }
+  let steady = run_case(true, false)
+  let mixed = run_case(true, true)
+  p4_assert(
+    steady.0 >= 6 && steady.1 >= 6 && steady.3 <= 6.0,
+    "sustained on_frame_take must alternate fairly with hydration: rows=\{steady.0} takes=\{steady.1} peak=\{steady.3}ms",
+  )
+  p4_assert(
+    mixed.0 >= 4 && mixed.1 >= 4 && mixed.2 >= 4 && mixed.3 <= 6.0,
+    "three-way sustained load must progress all three without stacking: rows=\{mixed.0} takes=\{mixed.1} posts=\{mixed.2} peak=\{mixed.3}ms",
+  )
+}
+
+///|
+test "p4 messages: queued ordinary message and legacy ahead group share deadline fairly with busy on_frame_take" {
+  // 1. Ordinary message gets a turn immediately without waiting for 32 continuous on_frame_take wakes.
+  let t1 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock1 = signals::ref_new(0.0)
+  let turns = signals::ref_new(0)
+  let received : Array[String] = []
+  set_work_clock(Some(fn() { clock1.v }))
+  on_frame_take(fn() {
+    turns.v += 1
+    clock1.v += 6.0
+    if turns.v < 32 {
+      wake_frame()
+    }
+  })
+  on_message("p4_busy_ord", fn(j, _) {
+    clock1.v += 6.0
+    received.push(j)
+  })
+  t1.post("p4_busy_ord", "ready")
+  wake_frame()
+  let mut first = 0
+  let mut peak1 = 0.0
+  let mut mid_turns = 0
+  for f in 1..<41 {
+    let s = clock1.v
+    t1.frame()
+    let dt = clock1.v - s
+    if dt > peak1 {
+      peak1 = dt
+    }
+    if first == 0 && !received.is_empty() {
+      first = f
+    }
+    if f == 16 {
+      mid_turns = turns.v
+    }
+  }
+  set_work_clock(None)
+  t1.dispose()
+  p4_assert(
+    first >= 1 && first <= 2 && mid_turns >= 10 && peak1 <= 6.0 && received.join(",") == "ready",
+    "ordinary message must not starve behind 32 handoffs: first=\{first} mid=\{mid_turns} peak=\{peak1}ms",
+  )
+
+  // 2. Single legacy `on_messages_ahead` ordinary group must not stack with independent `on_frame_take`.
+  let t2 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock2 = signals::ref_new(0.0)
+  let seen2 : Array[String] = []
+  set_work_clock(Some(fn() { clock2.v }))
+  on_messages_ahead("p4_ahead_take", fn(_) { () })
+  on_message("p4_ahead_take", fn(_, _) {
+    clock2.v += 6.0
+    seen2.push("msg")
+  })
+  on_frame_take(fn() {
+    clock2.v += 6.0
+    seen2.push("take")
+  })
+  t2.post("p4_ahead_take", "only")
+  wake_frame()
+  let mut peak2 = 0.0
+  for _ in 0..<5 {
+    let s = clock2.v
+    t2.frame()
+    let dt = clock2.v - s
+    if dt > peak2 {
+      peak2 = dt
+    }
+  }
+  let out2 = seen2.join(",")
+  set_work_clock(None)
+  t2.dispose()
+  p4_assert(
+    peak2 <= 6.0 && (out2 == "msg,take" || out2 == "take,msg"),
+    "legacy ahead ordinary group and on_frame_take must not stack: peak=\{peak2}ms out=\{out2}",
+  )
+}
+
+///|
+test "p4 messages: ordinary callback sees already-woken on_frame_take state when budget is ample" {
+  let run_case = fn(budget : Double) -> (Int, Int, String) {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(budget) })
+    let clock = signals::ref_new(0.0)
+    let version = signals::ref_new(0)
+    let seen_ver = signals::ref_new(-1)
+    let log : Array[String] = []
+    set_work_clock(Some(fn() { clock.v }))
+    on_frame_take(fn() {
+      version.v = 7
+      clock.v += 0.25
+      log.push("take")
+    })
+    on_message("p4_ready_ver", fn(_, _) {
+      seen_ver.v = version.v
+      clock.v += 0.25
+      log.push("handler")
+    })
+    wake_frame()
+    t.post("p4_ready_ver", "check")
+    t.frame()
+    let f1 = version.v
+    t.frame()
+    set_work_clock(None)
+    t.dispose()
+    (f1, seen_ver.v, log.join(","))
+  }
+  let ctrl = run_case(0.0)
+  let ample = run_case(4.0)
+  p4_assert(
+    ctrl.0 == 7 && ctrl.1 == 7 && ample.0 == 7 && ample.1 == 7,
+    "ample budget must preserve on_frame_take->on_message visibility: ctrl=\{ctrl.0}/\{ctrl.1}/\{ctrl.2} ample=\{ample.0}/\{ample.1}/\{ample.2}",
+  )
+}
+
+///|
+test "p4 messages: expensive declining on_message_said yields before ordinary hand_on" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock = signals::ref_new(0.0)
+  let seen : Array[String] = []
+  set_work_clock(Some(fn() { clock.v }))
+  on_message_said("p4_dec_slow", fn(_, _) {
+    clock.v += 6.0
+    seen.push("classify")
+    false
+  })
+  on_message("p4_dec_slow", fn(_, _) {
+    clock.v += 6.0
+    seen.push("handle")
+  })
+  t.post("p4_dec_slow", "ordinary")
+  let mut peak = 0.0
+  for _ in 0..<5 {
+    let s = clock.v
+    t.frame()
+    let dt = clock.v - s
+    if dt > peak {
+      peak = dt
+    }
+  }
+  let out = seen.join(",")
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(out == "classify,handle" && peak <= 6.0, "expensive declining said must yield before hand_on: peak=\{peak}ms out=\{out}")
+}
+
+///|
+test "p4 messages: started legacy ahead batch finishes before independent on_frame_take without stacking" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock = signals::ref_new(0.0)
+  let log : Array[String] = []
+  set_work_clock(Some(fn() { clock.v }))
+  on_messages_ahead("p4_started_ahead", fn(_) { () })
+  on_message_said("p4_started_ahead", fn(json, _) {
+    if json == "cheap" {
+      log.push("cheap")
+      true
+    } else {
+      false
+    }
+  })
+  on_message("p4_started_ahead", fn(json, _) {
+    clock.v += 6.0
+    log.push(json)
+  })
+  on_frame_take(fn() {
+    clock.v += 6.0
+    log.push("take")
+  })
+  t.post("p4_started_ahead", "cheap")
+  t.post("p4_started_ahead", "ordinary")
+  wake_frame()
+  let mut peak = 0.0
+  for _ in 0..<4 {
+    let s = clock.v
+    t.frame()
+    let dt = clock.v - s
+    if dt > peak {
+      peak = dt
+    }
+  }
+  let out = log.join(",")
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(out == "cheap,ordinary,take" && peak <= 6.0, "started legacy ahead batch must not interleave or stack with on_frame_take: peak=\{peak}ms out=\{out}")
+}
+
+///|
+test "p4 messages: invalidating deferred item does not leak priority to new channel over ample on_frame_take" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock = signals::ref_new(0.0)
+  let cancelled_ran = signals::ref_new(0)
+  let version = signals::ref_new(0)
+  let seen_ver = signals::ref_new(-1)
+  set_work_clock(Some(fn() { clock.v }))
+  on_message_said("p4_cancel_a", fn(_, _) {
+    clock.v += 6.0
+    false
+  })
+  on_message("p4_cancel_a", fn(_, _) { cancelled_ran.v += 1 })
+  on_frame_take(fn() {
+    clock.v += 0.25
+    version.v = 7
+  })
+  on_message("p4_fresh_b", fn(_, _) {
+    clock.v += 0.25
+    seen_ver.v = version.v
+  })
+  // Frame 1: channel A's declining said exhausts budget and defers A into messages_in.
+  t.post("p4_cancel_a", "old")
+  t.frame()
+  // Between frames: invalidate channel A, dropping the only deferred item.
+  invalidate_channel("p4_cancel_a")
+  // Frame 2: fresh take + fresh channel B receipt with ample budget must see version 7.
+  wake_frame()
+  t.post("p4_fresh_b", "check")
+  t.frame()
+  let f2_ver = version.v
+  t.frame()
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(
+    cancelled_ran.v == 0 && f2_ver == 7 && seen_ver.v == 7,
+    "invalidating deferred channel must not leak priority to fresh channel: cancelled=\{cancelled_ran.v} f2=\{f2_ver} seen=\{seen_ver.v}",
+  )
+}
+
+///|
+test "p4 messages: coalesced supersede target preserves on_frame_take visibility with spare budget and yields without stacking when over budget" {
+  let run_case = fn(step_ms : Double) -> (Int, String, Double) {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+    let clock = signals::ref_new(0.0)
+    let version = signals::ref_new(0)
+    let seen : Array[String] = []
+    set_work_clock(Some(fn() { clock.v }))
+    on_frame_take(fn() {
+      clock.v += step_ms
+      version.v = 7
+    })
+    on_messages_supersede("p4_sup_take", fn(came) {
+      let out = Array::make(came.length(), -1)
+      let mut last_idx = -1
+      for i = came.length() - 1; i >= 0; i = i - 1 {
+        match came[i] {
+          Some(_) => {
+            if last_idx > i {
+              out[i] = last_idx
+            } else {
+              last_idx = i
+            }
+          }
+          Option::None => ()
+        }
+      }
+      out
+    })
+    on_message("p4_sup_take", fn(json, _) {
+      clock.v += step_ms
+      seen.push("\{json}@\{version.v}")
+    })
+    wake_frame()
+    t.post("p4_sup_take", "v1")
+    t.post("p4_sup_take", "v2")
+    let mut peak = 0.0
+    let mut f1_ver = 0
+    for f in 0..<4 {
+      let s = clock.v
+      t.frame()
+      let dt = clock.v - s
+      if dt > peak {
+        peak = dt
+      }
+      if f == 0 {
+        f1_ver = version.v
+      }
+    }
+    set_work_clock(None)
+    t.dispose()
+    (f1_ver, seen.join(","), peak)
+  }
+  let ample = run_case(0.25)
+  let heavy = run_case(6.0)
+  p4_assert(
+    ample.0 == 7 && ample.1 == "v2@7" && ample.2 <= 1.0,
+    "ample budget supersede target must read published state: f1=\{ample.0} seen=\{ample.1} peak=\{ample.2}",
+  )
+  p4_assert(
+    heavy.0 == 7 && heavy.1 == "v2@7" && heavy.2 <= 6.0,
+    "heavy budget supersede target must yield without stacking: f1=\{heavy.0} seen=\{heavy.1} peak=\{heavy.2}",
+  )
+}
+
+///|
+test "p4 messages: four disjoint superseded pairs yield between pairs and completed span does not taint next span take visibility" {
+  let plan_adjacent_same_key = fn(came : Array[Option[(String, Option[Bytes])]]) -> Array[Int] {
+    let out = Array::make(came.length(), -1)
+    let seen_key : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+    for i = came.length() - 1; i >= 0; i = i - 1 {
+      match came[i] {
+        Some((json, _)) => {
+          let key = if json.starts_with("old-") {
+            utf16::substr(json, start=4)
+          } else {
+            json
+          }
+          match collections::ordered_map_get_mapkey(seen_key, key) {
+            Some(later) if later > i => out[i] = later
+            _ => seen_key.set(key, i)
+          }
+        }
+        Option::None => ()
+      }
+    }
+    out
+  }
+  // Part 1: 4 disjoint pairs on ordinary on_message (6ms each, 4ms budget) must peak at 6ms, not 24ms.
+  let t1 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let c1 = signals::ref_new(0.0)
+  let log1 : Array[String] = []
+  set_work_clock(Some(fn() { c1.v }))
+  on_messages_supersede("p4_disjoint4", plan_adjacent_same_key)
+  on_message("p4_disjoint4", fn(json, _) {
+    c1.v += 6.0
+    log1.push(json)
+  })
+  for k in ["A", "B", "C", "D"] {
+    t1.post("p4_disjoint4", "old-\{k}")
+    t1.post("p4_disjoint4", k)
+  }
+  let mut peak1 = 0.0
+  for _ in 0..<8 {
+    let s = c1.v
+    t1.frame()
+    let dt = c1.v - s
+    if dt > peak1 {
+      peak1 = dt
+    }
+  }
+  set_work_clock(None)
+  t1.dispose()
+  let out1 = log1.join(",")
+  p4_assert(out1 == "A,B,C,D" && peak1 <= 6.0, "4 disjoint superseded pairs must yield between pairs: peak=\{peak1}ms out=\{out1}")
+
+  // Part 2: completed said pair [old-A, A] must not block on_frame_take before disjoint ordinary pair [old-B, B].
+  let t2 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let c2 = signals::ref_new(0.0)
+  let ver2 = signals::ref_new(0)
+  let log2 : Array[String] = []
+  set_work_clock(Some(fn() { c2.v }))
+  on_frame_take(fn() {
+    c2.v += 0.25
+    ver2.v = 7
+  })
+  on_messages_supersede("p4_disjoint_take", plan_adjacent_same_key)
+  on_message_said("p4_disjoint_take", fn(json, _) {
+    if json == "A" {
+      log2.push("A")
+      true
+    } else {
+      false
+    }
+  })
+  on_message("p4_disjoint_take", fn(json, _) {
+    c2.v += 0.25
+    log2.push("\{json}@\{ver2.v}")
+  })
+  wake_frame()
+  t2.post("p4_disjoint_take", "old-A")
+  t2.post("p4_disjoint_take", "A")
+  t2.post("p4_disjoint_take", "old-B")
+  t2.post("p4_disjoint_take", "B")
+  t2.frame()
+  t2.frame()
+  set_work_clock(None)
+  t2.dispose()
+  let out2 = log2.join(",")
+  p4_assert(out2 == "A,B@7", "completed span A must not taint disjoint span B's on_frame_take visibility: out=\{out2}")
+}
+
+///|
+test "p4 messages: supersession span crossing legacy ahead ordinary callback commits replacement in same frame" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock = signals::ref_new(0.0)
+  let log : Array[String] = []
+  set_work_clock(Some(fn() { clock.v }))
+  on_messages_supersede("p4_cross_snap", fn(came) {
+    let out = Array::make(came.length(), -1)
+    let mut last = -1
+    for i = came.length() - 1; i >= 0; i = i - 1 {
+      if came[i] is Some(_) {
+        if last > i {
+          out[i] = last
+        } else {
+          last = i
+        }
+      }
+    }
+    out
+  })
+  on_messages_ahead("p4_cross_call", fn(_) { () })
+  on_message("p4_cross_call", fn(json, _) {
+    clock.v += 6.0
+    log.push(json)
+  })
+  on_message("p4_cross_snap", fn(json, _) {
+    log.push(json)
+  })
+  t.post("p4_cross_snap", "old")
+  t.post("p4_cross_call", "call_ok")
+  t.post("p4_cross_snap", "new")
+  t.frame()
+  let f1 = log.join(",")
+  t.frame()
+  let f2 = log.join(",")
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(f1 == "call_ok,new" && f2 == "call_ok,new", "supersession span crossing legacy ahead callback must commit replacement in frame 1: f1=\{f1} f2=\{f2}")
+}
+
+///|
+test "p4 messages: invalidating mid-span item or span target stops deadline bypass while keeping live overlapping targets" {
+  let plan_same_ch = fn(came : Array[Option[(String, Option[Bytes])]]) -> Array[Int] {
+    let out = Array::make(came.length(), -1)
+    let mut last = -1
+    for i = came.length() - 1; i >= 0; i = i - 1 {
+      if came[i] is Some(_) {
+        if last > i {
+          out[i] = last
+        } else {
+          last = i
+        }
+      }
+    }
+    out
+  }
+  // Case 1: earlier item in legacy ahead batch invalidates later enclosed channel -> cancelled item must NOT start span.
+  let t1 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let c1 = signals::ref_new(0.0)
+  let log1 : Array[String] = []
+  set_work_clock(Some(fn() { c1.v }))
+  on_messages_ahead("p4_inv_call", fn(_) { () })
+  on_messages_ahead("p4_inv_mid", fn(_) { () })
+  on_messages_supersede("p4_inv_snap", plan_same_ch)
+  on_message("p4_inv_call", fn(_, _) {
+    c1.v += 6.0
+    log1.push("call")
+    invalidate_channel("p4_inv_mid")
+  })
+  on_message("p4_inv_mid", fn(_, _) {
+    c1.v += 6.0
+    log1.push("mid")
+  })
+  on_message("p4_inv_snap", fn(json, _) {
+    c1.v += 6.0
+    log1.push(json)
+  })
+  t1.post("p4_inv_call", "c")
+  t1.post("p4_inv_snap", "old")
+  t1.post("p4_inv_mid", "m")
+  t1.post("p4_inv_snap", "new")
+  let mut peak1 = 0.0
+  for _ in 0..<4 {
+    let s = c1.v
+    t1.frame()
+    let dt = c1.v - s
+    if dt > peak1 {
+      peak1 = dt
+    }
+  }
+  set_work_clock(None)
+  t1.dispose()
+  let out1 = log1.join(",")
+  p4_assert(out1 == "call,new" && peak1 <= 6.0, "cancelled mid-span item in ahead batch must not start span: peak=\{peak1}ms out=\{out1}")
+
+  // Case 2: callback invalidates the only span target -> remaining unrelated items inside span must yield (6ms, not 18ms).
+  let t2 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let c2 = signals::ref_new(0.0)
+  let log2 : Array[String] = []
+  set_work_clock(Some(fn() { c2.v }))
+  on_messages_supersede("p4_dead_snap", plan_same_ch)
+  on_message("p4_dead_snap", fn(json, _) { log2.push(json) })
+  on_message("p4_dead_rst", fn(_, _) {
+    c2.v += 6.0
+    log2.push("restart")
+    invalidate_channel("p4_dead_snap")
+  })
+  on_message("p4_dead_other", fn(json, _) {
+    c2.v += 6.0
+    log2.push(json)
+  })
+  t2.post("p4_dead_snap", "old")
+  t2.post("p4_dead_rst", "r")
+  t2.post("p4_dead_other", "one")
+  t2.post("p4_dead_other", "two")
+  t2.post("p4_dead_snap", "new")
+  let mut peak2 = 0.0
+  for _ in 0..<6 {
+    let s = c2.v
+    t2.frame()
+    let dt = c2.v - s
+    if dt > peak2 {
+      peak2 = dt
+    }
+  }
+  set_work_clock(None)
+  t2.dispose()
+  let out2 = log2.join(",")
+  p4_assert(out2 == "restart,one,two" && peak2 <= 6.0, "invalidated span target must stop deadline bypass for remaining items: peak=\{peak2}ms out=\{out2}")
+}
+
+///|
+test "p4 messages: overlapping spans distinguish callback before vs inside surviving span when first span is invalidated" {
+  let plan_same_ch = fn(came : Array[Option[(String, Option[Bytes])]]) -> Array[Int] {
+    let out = Array::make(came.length(), -1)
+    let mut last = -1
+    for i = came.length() - 1; i >= 0; i = i - 1 {
+      if came[i] is Some(_) {
+        if last > i {
+          out[i] = last
+        } else {
+          last = i
+        }
+      }
+    }
+    out
+  }
+  let run_order = fn(call_before_b_old : Bool) -> (Double, String) {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+    let clock = signals::ref_new(0.0)
+    let log : Array[String] = []
+    set_work_clock(Some(fn() { clock.v }))
+    on_messages_supersede("p4_ov_a", plan_same_ch)
+    on_messages_supersede("p4_ov_b", plan_same_ch)
+    on_message("p4_ov_a", fn(json, _) { log.push("A:" + json) })
+    on_message("p4_ov_b", fn(json, _) {
+      clock.v += 6.0
+      log.push("B:" + json)
+    })
+    on_message("p4_ov_call", fn(_, _) {
+      clock.v += 6.0
+      log.push("call")
+      invalidate_channel("p4_ov_a")
+    })
+    t.post("p4_ov_a", "old")
+    if call_before_b_old {
+      t.post("p4_ov_call", "c")
+      t.post("p4_ov_b", "old")
+    } else {
+      t.post("p4_ov_b", "old")
+      t.post("p4_ov_call", "c")
+    }
+    t.post("p4_ov_a", "new")
+    t.post("p4_ov_b", "new")
+    let mut peak = 0.0
+    for _ in 0..<4 {
+      let s = clock.v
+      t.frame()
+      let dt = clock.v - s
+      if dt > peak {
+        peak = dt
+      }
+    }
+    set_work_clock(None)
+    t.dispose()
+    (peak, log.join(","))
+  }
+  let before = run_order(true)
+  let inside = run_order(false)
+  p4_assert(before.1 == "call,B:new" && before.0 <= 6.0, "callback before surviving B span must allow B to yield: peak=\{before.0} out=\{before.1}")
+  p4_assert(inside.1 == "call,B:new" && inside.0 == 12.0, "callback inside surviving B span must commit B in same frame: peak=\{inside.0} out=\{inside.1}")
+}
+
+///|
+test "p4 messages: self-invalidating on_message_said still commits surviving enclosing supersession target" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock = signals::ref_new(0.0)
+  let log : Array[String] = []
+  set_work_clock(Some(fn() { clock.v }))
+  on_messages_supersede("p4_si_sub", fn(came) {
+    let out = Array::make(came.length(), -1)
+    let mut last = -1
+    for i = came.length() - 1; i >= 0; i = i - 1 {
+      if came[i] is Some(_) {
+        if last > i {
+          out[i] = last
+        } else {
+          last = i
+        }
+      }
+    }
+    out
+  })
+  on_message_said("p4_si_sub", fn(json, _) {
+    log.push("sub:" + json)
+    true
+  })
+  on_message_said("p4_si_call", fn(_, _) {
+    clock.v += 6.0
+    log.push("call")
+    invalidate_channel("p4_si_call")
+    true
+  })
+  t.post("p4_si_sub", "old")
+  t.post("p4_si_call", "ok")
+  t.post("p4_si_sub", "new")
+  t.frame()
+  let f1 = log.join(",")
+  t.frame()
+  let f2 = log.join(",")
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(f1 == "call,sub:new" && f2 == "call,sub:new", "self-invalidating said inside surviving supersession interval must commit target in frame 1: f1=\{f1} f2=\{f2}")
+}
+
+///|
+test "p4 messages: legacy on_messages_ahead preview omits supersede-skipped items while keeping other-channel None barriers" {
+  let run_case = fn(budget : Double) -> String {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(budget) })
+    let seen_ahead : Array[String] = []
+    let seen_said : Array[String] = []
+    on_messages_supersede("p4_coexist", fn(came) {
+      let out = Array::make(came.length(), -1)
+      for i in 0..<came.length() {
+        if i + 1 < came.length() {
+          match (came[i], came[i + 1]) {
+            (Some(("A.delta", _)), Some(("A.whole", _))) => out[i] = i + 1
+            _ => ()
+          }
+        }
+      }
+      out
+    })
+    on_messages_ahead("p4_coexist", fn(came) {
+      for item in came {
+        match item {
+          Some((s, _)) => seen_ahead.push(s)
+          Option::None => seen_ahead.push("NONE")
+        }
+      }
+    })
+    on_message_said("p4_coexist", fn(s, _) {
+      seen_said.push(s)
+      true
+    })
+    on_message_said("p4_coexist_other", fn(_, _) { true })
+    t.post("p4_coexist", "A.delta")
+    t.post("p4_coexist", "A.whole")
+    t.post("p4_coexist_other", "barrier")
+    t.post("p4_coexist", "B.delta")
+    t.post("p4_coexist", "B.whole")
+    t.frame()
+    t.frame()
+    t.dispose()
+    seen_ahead.join(",") + "|" + seen_said.join(",")
+  }
+  let off = run_case(0.0)
+  let on = run_case(4.0)
+  let want = "A.whole,NONE,B.delta,B.whole|A.whole,B.delta,B.whole"
+  p4_assert(off == want && on == want, "legacy ahead preview must match delivered sequence with None barriers: off=\{off} on=\{on}")
+}

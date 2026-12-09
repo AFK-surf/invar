@@ -227,7 +227,9 @@ pub fn native_host() -> hostapi::Host {
   h.open_tab = open_tab
   h.hold_words = hold_words
   h.post_take = post_take
+  h.post_peek_bytes = post_peek_bytes
   h.post_next = post_next
+  h.post_drop = post_drop
   h.ref_begin = ref_begin
   h.ref_text = ref_text
   h.ref_end = ref_end

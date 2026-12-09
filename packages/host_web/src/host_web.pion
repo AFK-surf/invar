@@ -316,9 +316,11 @@ extern "C" fn mb_web_wa_end(id : Int) -> Unit = "mb_web_wa_end"
 
 // External posts (including drag-and-drop file imports)
 extern "C" fn mb_web_post_take() -> Int = "mb_web_post_take"
+extern "C" fn mb_web_post_peek_bytes() -> Int = "mb_web_post_peek_bytes"
 extern "C" fn mb_web_post_next() -> Ptr = "mb_web_post_next"
 extern "C" fn mb_web_post_json() -> Ptr = "mb_web_post_json"
 extern "C" fn mb_web_post_bytes() -> Ptr = "mb_web_post_bytes"
+extern "C" fn mb_web_post_drop(ch : Ptr, ch_len : Int64) -> Int = "mb_web_post_drop"
 
 // Streaming HTTP (fetch + AbortController + ReadableStream): zz_invar_http.pion in hostapi
 extern "C" fn mb_web_http_open(
@@ -749,6 +751,7 @@ pub fn web_host() -> hostapi::Host {
 
   // External posts (drag-and-drop, system events)
   h.post_take = fn() -> Int { mb_web_post_take() }
+  h.post_peek_bytes = fn() -> Int { mb_web_post_peek_bytes() }
   h.post_next = fn() -> Option[(String, String, Bytes)] {
     let ch = take_c_str(mb_web_post_next())
     if ch.length() == 0 {
@@ -757,6 +760,9 @@ pub fn web_host() -> hostapi::Host {
     let json = take_c_str(mb_web_post_json())
     let bs = take_raw_bytes(mb_web_post_bytes())
     Some((ch, json, bs))
+  }
+  h.post_drop = fn(ch : String) -> Bool {
+    mb_web_post_drop(str_data_ptr(ch), ch.length().to_int64()) != 0
   }
 
   // Device, notifications, navigation

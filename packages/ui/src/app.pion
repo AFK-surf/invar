@@ -301,7 +301,9 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   events_now == events_seen.v &&
   hand.typed.untracked() == typed_seen.v &&
   outside_events.v == outside_seen.v &&
-  messages_in.is_empty() &&
+  messages_in_empty() &&
+  !messages_tail_owed() &&
+  !view_deferred_fills() &&
   outside_tickets.is_empty() &&
   outside_takers.is_empty() &&
   views_stirred.is_empty() &&
@@ -317,6 +319,8 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // out, and what came from outside handed on as the frame begins, frame_drawn's start)
   let tw = work_now()
   let cw = work_thread_cpu()
+  probe_arrive_msgs_ms.v = 0.0
+  frame_budget_begin(tw)
   view_frame(w, h, scale, t)
   // what the window's tree shaped as it was laid out handed to the host to draw ahead now, while the old views are
   // built and the frame painted, not after all of it (text.pion glyphs_ahead: when the work is done, not what is drawn)
@@ -419,8 +423,8 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   perf_tree_framed(t0 - tw)
   // (the frame into the window thread's journal, the interval it closes looked over: journal.pion)
   journal_frame(c, tw, t0, t3, t4, cw=cw, c3=c3, c4=c4, frame_notes=Some(frame_notes))
-  slow_probe(c, t, t3 - t0, t4 - t3, tree=t0 - tw)
-  perf_log(c, t, t0 - tw, t3 - tw, t4 - t3)
+  slow_probe(c, t, t3 - t0, t4 - t3, tree=dmax(0.0, (t0 - tw) - probe_arrive_msgs_ms.v))
+  perf_log(c, t, dmax(0.0, (t0 - tw) - probe_arrive_msgs_ms.v), t3 - tw, t4 - t3)
   // (what the stacks the window's tree holds say of the frame, as it ends: built whole, painted alone or of its looks
   // alone, a page one of them has in the hand as the frame drew it (one in the hand moves with no clock read),
   // nav_view.pion)
@@ -431,6 +435,7 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   c.motion_read = false
   // (what the window's tree has going: drawn as the clock goes; what ends at a moment, woken then: view_host.pion)
   view_frame_end(c, tree_clock=tree_clock, tree_cycle=tree_cycle)
+  frame_budget_end()
   let mut afters_passes = frame_afters_run_passes(0)
   drawn_frame_afters_run()
   // what of the widgets changed, for a screen reader reading them, as the frame left them (its layers, its focus, where
@@ -448,8 +453,8 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   }
   // (what its steps handed the app took: the next frame's input, perf.pion)
   perf_input_taken(work_now() - td)
-  // (a layout read back that moved: what was placed from it, placed again)
-  if c.read_back_moved {
+  // (a layout read back that moved, or budgeted messages/list hydration deferred to next frame)
+  if c.read_back_moved || messages_tail_owed() || view_deferred_fills() {
     c.wants_frame = true
   }
   // whether the frame left nothing that ends to come (Ctx::at_rest): said of a run, asserted (Tester::at_rest), never
@@ -3637,9 +3642,10 @@ fn slow_probe(c : Ctx, t : Double, work : Double, present : Double, tree? : Doub
   // (how many frames a second, said every 2 s it draws: 5 s into the record alone)
   probe_frames.v = probe_frames.v + 1
   probe_work.v = probe_work.v + work + present
+  let total_msgs_ms = probe_arrive_msgs_ms.v + probe_msgs_ms.v
   probe_phase[0] = probe_phase[0] + tree
-  probe_phase[1] = probe_phase[1] + probe_msgs_ms.v
-  probe_phase[2] = probe_phase[2] + c.t_build - probe_msgs_ms.v
+  probe_phase[1] = probe_phase[1] + total_msgs_ms
+  probe_phase[2] = probe_phase[2] + dmax(0.0, c.t_build - probe_msgs_ms.v)
   probe_phase[3] = probe_phase[3] + c.t_layout
   probe_phase[4] = probe_phase[4] + c.t_paint
   probe_phase[5] = probe_phase[5] + present
@@ -3694,7 +3700,7 @@ fn slow_probe(c : Ctx, t : Double, work : Double, present : Double, tree? : Doub
     probe_slow.v = probe_slow.v + 1
   }
   if probe_on.v == 1 && (work > probe_slow_ms || gap > 3.0 * probe_slow_ms) {
-    h_log("PROBE slow frame: work=\{work.round().to_string()}ms (tree=\{tree.round().to_string()} messages=\{probe_msgs_ms.v.round().to_string()} build=\{c.t_build.round().to_string()} " +
+    h_log("PROBE slow frame: work=\{work.round().to_string()}ms (tree=\{tree.round().to_string()} messages=\{total_msgs_ms.round().to_string()} build=\{dmax(0.0, c.t_build - probe_msgs_ms.v).round().to_string()} " +
       "layout=\{c.t_layout.round().to_string()} paint=\{c.t_paint.round().to_string()} present=\{present.round().to_string()}) since_last=\{gap.round().to_string()}ms " +
       "handed=\{messages_handed.v} nodes=\{c.count}")
   }
