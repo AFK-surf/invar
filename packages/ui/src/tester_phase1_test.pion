@@ -572,6 +572,127 @@ test "phase1 touch: preserves pointing on desktop/mouse/finger without advancing
   set_pointing(None)
 }
 
+test "phase1 reset_globals: syncs hand.pointing and clears hand signals before mount with zero frame-1 churn" {
+  set_pointing(None)
+
+  // 1. Seed mobile Finger state + dirty hand signals (focus_id, pointer, down, beyond, asked).
+  let f = Field::new(text="hi")
+  let t_mob = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.width(120.0).height(60.0)
+        field(b, f, label="f")
+      })
+    },
+    w=400.0,
+    h=300.0,
+    platform=1,
+  )
+  f.focus()
+  t_mob.draw()
+  hand.pointer.set((42.0, 84.0))
+  hand.down.set(true)
+  hand.beyond.set(true)
+  hand.asked.set([123])
+  debug_assert(hand.pointing.untracked() == Pointing::Finger, "mobile run leaves hand.pointing == Finger")
+  debug_assert(hand.focus_id.untracked() != 0, "focused field sets hand.focus_id")
+  t_mob.dispose()
+
+  // 2. Desktop platform=0 Tester must start with hand.pointing == Mouse and cleared hand signals BEFORE mount.
+  let desktop_evals = ref_new(0)
+  let pointer_evals = ref_new(0)
+  let desktop_pre_ok = ref_new(false)
+  let t_desk = Tester::tree(
+    fn(root : view::View) {
+      let p_now = hand.pointing.untracked()
+      let ptr = hand.pointer.untracked()
+      desktop_pre_ok.v = p_now == Pointing::Mouse &&
+        hand.focus_id.untracked() == 0 &&
+        ptr.0 == -1.0 && ptr.1 == -1.0 &&
+        !hand.down.untracked() &&
+        !hand.beyond.untracked() &&
+        !hand.asked.peek(123)
+      let label = signals::computed(fn(_) {
+        desktop_evals.v = desktop_evals.v + 1
+        match pointing() {
+          Pointing::Mouse => "mouse"
+          Pointing::Finger => "finger"
+        }
+      })
+      let ptr_label = signals::computed(fn(_) {
+        pointer_evals.v = pointer_evals.v + 1
+        let p = g().pointer()
+        p.0.to_string() + "," + p.1.to_string()
+      })
+      root.box(fn(b : view::View) {
+        b.width(120.0).height(40.0).words(label)
+      })
+      root.box(fn(b : view::View) {
+        b.width(120.0).height(40.0).words(ptr_label)
+      })
+    },
+    w=400.0,
+    h=300.0,
+    platform=0,
+  )
+  debug_assert(desktop_pre_ok.v, "reset_globals must sync hand.pointing=Mouse and clear hand signals before mount")
+  debug_assert(desktop_evals.v == 1, "desktop mount+frame1 must evaluate pointing() computed once, got " + desktop_evals.v.to_string())
+  debug_assert(pointer_evals.v == 1, "desktop mount+frame1 must evaluate Ctx::pointer() computed once, got " + pointer_evals.v.to_string())
+  t_desk.dispose()
+
+  // 3. Mobile platform=1 Tester right after desktop must start with hand.pointing == Finger BEFORE mount.
+  let mobile_evals = ref_new(0)
+  let mobile_pre_ok = ref_new(false)
+  let t_mob2 = Tester::tree(
+    fn(root : view::View) {
+      mobile_pre_ok.v = hand.pointing.untracked() == Pointing::Finger
+      let label = signals::computed(fn(_) {
+        mobile_evals.v = mobile_evals.v + 1
+        match pointing() {
+          Pointing::Mouse => "mouse"
+          Pointing::Finger => "finger"
+        }
+      })
+      root.box(fn(b : view::View) {
+        b.width(120.0).height(40.0).words(label)
+      })
+    },
+    w=400.0,
+    h=300.0,
+    platform=1,
+  )
+  debug_assert(mobile_pre_ok.v, "reset_globals must sync hand.pointing=Finger before mount after desktop run")
+  debug_assert(mobile_evals.v == 1, "mobile mount+frame1 must evaluate pointing() computed once, got " + mobile_evals.v.to_string())
+  t_mob2.dispose()
+
+  // 4. Explicit set_pointing(Some(Mouse)) before platform=1 Tester stays synced as Mouse with 1 eval.
+  set_pointing(Some(Pointing::Mouse))
+  let override_evals = ref_new(0)
+  let override_pre_ok = ref_new(false)
+  let t_ov = Tester::tree(
+    fn(root : view::View) {
+      override_pre_ok.v = hand.pointing.untracked() == Pointing::Mouse
+      let label = signals::computed(fn(_) {
+        override_evals.v = override_evals.v + 1
+        match pointing() {
+          Pointing::Mouse => "mouse"
+          Pointing::Finger => "finger"
+        }
+      })
+      root.box(fn(b : view::View) {
+        b.width(120.0).height(40.0).words(label)
+      })
+    },
+    w=400.0,
+    h=300.0,
+    platform=1,
+  )
+  debug_assert(override_pre_ok.v, "reset_globals must preserve explicit set_pointing(Some(Mouse)) in hand.pointing")
+  debug_assert(override_evals.v == 1, "override mount+frame1 must evaluate pointing() computed once, got " + override_evals.v.to_string())
+  t_ov.dispose()
+  set_pointing(None)
+}
+
 test "phase1 rect_of and tap_text: words, runs, field, visibility filtering, unclipped coords, and halt" {
   let plain_fld = Field::new()
   let secret_fld = Field::new()

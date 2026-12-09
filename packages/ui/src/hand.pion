@@ -130,9 +130,13 @@ fn hand_over_same(c : Ctx) -> Bool {
 ///|
 /// Put back as a run begins (reset_globals): nothing over, pressed, clicked, held or focused.
 fn hand_reset() -> Unit {
-  for k in [hand.over, hand.pressed, hand.press_on, hand.clicked, hand.double, hand.held, hand.focus, hand.shown] {
+  for k in [hand.over, hand.pressed, hand.press_on, hand.clicked, hand.double, hand.held, hand.focus, hand.shown, hand.asked] {
     k.set([])
   }
+  hand.focus_id.set(0)
+  hand.pointer.set((g().px, g().py))
+  hand.down.set(false)
+  hand.beyond.set(false)
   hand.over_now = []
   turns_reset(0.0)
 }
