@@ -159,6 +159,7 @@ typedef struct {
 @property long directToldFrames, directToldBytes;
 // (under @synchronized(self), from the engine's thread) how many came that way, and their bytes
 @property long directFrames, directBytes;
+@property id<MTLTexture> external;     // its own texture for an app's native frames (mb_stream_external_bgra)
 @property CVPixelBufferRef displayed;  // retained: the last shown, put on a layer attached later
 @property double displayedTs;          // timestamp of the last shown frame
 @property NSMutableArray *onLayer;     // the pixel buffers last put on it (display)
@@ -1337,6 +1338,58 @@ id<MTLTexture> mb_stream_texture(int sid) {
   MBStream *s = stream_of(sid);
   if (s && s.lazy) texture_made(s);
   return s ? s.tex : nil;
+}
+
+// ---- an app's own native frames (win_stream.cpp's mb_stream_external_bgra / _wake) ----
+// Frames the app's native code makes itself (a compositor's, a capture's), not decoded here: shown as any other frame
+// of the stream is, from the main thread.
+
+void *mb_stream_external_bgra(int32_t sid, int32_t w, int32_t h) {
+  MBStream *s = stream_of(sid);
+  if (!s || s.closed || w <= 0 || h <= 0) return NULL;
+  id<MTLTexture> t = s.external;
+  if (!t || (int)t.width != w || (int)t.height != h) {
+    id<MTLDevice> dev = mb_render_device();
+    if (!dev) return NULL;
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                    width:(NSUInteger)w
+                                                                                   height:(NSUInteger)h
+                                                                                mipmapped:NO];
+    td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+#if TARGET_OS_IPHONE
+    td.storageMode = MTLStorageModeShared;
+#else
+    td.storageMode = [dev supportsFamily:MTLGPUFamilyApple1] ? MTLStorageModeShared : MTLStorageModeManaged;
+#endif
+    t = [dev newTextureWithDescriptor:td];
+    s.external = t;
+  }
+  return (__bridge void *)t;
+}
+
+void mb_stream_external_wake(int32_t sid, double ts, int32_t w, int32_t h) {
+  MBStream *s = stream_of(sid);
+  if (!s || s.closed || !s.external) return;
+  MBStreamFrame *f = [MBStreamFrame new];
+  f.ts = ts;
+  f.w = w;
+  f.h = h;
+  f.tex = s.external;
+  show_frame(s, f);
+  mb_host_request_frame();
+}
+
+int32_t mb_stream_external_pixels(int32_t sid, CVPixelBufferRef px, double ts) {
+  MBStream *s = stream_of(sid);
+  if (!s || s.closed || !px) return 0;
+  MBStreamFrame *f = [MBStreamFrame new];
+  f.ts = ts;
+  f.w = (int)CVPixelBufferGetWidth(px);
+  f.h = (int)CVPixelBufferGetHeight(px);
+  f.pixels = CVPixelBufferRetain(px);
+  show_frame(s, f);
+  mb_host_request_frame();
+  return s.tex || s.lazy ? 1 : 0;
 }
 
 // Audio belongs to the stream, not to its video decoder: changing picture size does not interrupt sound. Played on the

@@ -6,6 +6,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#import <CoreVideo/CoreVideo.h>
 #import <CoreText/CoreText.h>
 #include "moonbit.h"
 
@@ -66,6 +67,8 @@ int mb_host_picked_hash(int32_t file, char out_hex[65]);
 void mb_host_picked_release(int32_t file);
 // renders the last presented frame again into memory and writes a PNG
 int mb_render_snapshot(const char *path);
+// window `wid`'s last frame as a PNG, whichever window is being drawn now
+int mb_render_snap_win(int wid, const char *path);
 // bands above and under the app's view (points) filled with `ground` (0xRRGGBB) in what snapshots write: a phone's
 // system bars round a scripted run's window (mac_app.m MBUI_SAFE)
 void mb_render_set_bands(double top, double bottom, uint32_t ground);
@@ -85,6 +88,12 @@ id<MTLTexture> mb_image_texture(int iid);
 // MB_STREAM_TEX + sid is it (packages/hostapi/src/stream.pion)
 #define MB_STREAM_TEX 4194304
 id<MTLTexture> mb_stream_texture(int sid);
+// frames an app's own native code makes, shown on stream sid (main thread; win_stream.cpp's): the stream's own BGRA
+// texture of w x h (an id<MTLTexture>, not retained for the caller; NULL: none) to draw or copy a frame into, and the
+// word that one is in it; or a frame handed over whole as a BGRA, Metal-compatible pixel buffer (retained here; 1 shown)
+void *mb_stream_external_bgra(int32_t sid, int32_t w, int32_t h);
+void mb_stream_external_wake(int32_t sid, double ts, int32_t w, int32_t h);
+int32_t mb_stream_external_pixels(int32_t sid, CVPixelBufferRef px, double ts);
 // the frame stream sid shows, whole, read back as top-down BGRA sRGB on a background queue for an app's own native code
 // (NULL: not read); 1 asked, 0 none shown
 typedef void (*mb_stream_grabbed_fn)(void *arg, const unsigned char *rows, int w, int h, int pitch, double ts);
