@@ -1439,3 +1439,17 @@ test "non_mod_keys_held defaults to 0 and delegates to active Host" {
   set_host(Host::noop())
   debug_assert(non_mod_keys_held() == 0, "restored noop returns 0")
 }
+
+test "non_mod_key_down_seq defaults to 0 and delegates to active Host" {
+  set_host(Host::noop())
+  debug_assert(non_mod_key_down_seq() == 0, "default noop returns 0")
+  let mut seq = 7
+  let h = Host::noop()
+  h.non_mod_key_down_seq = fn() -> Int { seq }
+  set_host(h)
+  debug_assert(non_mod_key_down_seq() == 7, "delegates live seq")
+  seq = 8
+  debug_assert(non_mod_key_down_seq() == 8, "tracks monotonic advance")
+  set_host(Host::noop())
+  debug_assert(non_mod_key_down_seq() == 0, "restored noop returns 0")
+}

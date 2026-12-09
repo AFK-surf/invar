@@ -2672,6 +2672,7 @@ void mb_host_set_host_autospace(int32_t on) { (void)on; }
 // The keys held now (@hostapi.mods_held): none read here.
 int32_t mb_host_mods_held(void) { return 0; }
 int32_t mb_host_non_mod_keys_held(void) { return 0; }
+int32_t mb_host_non_mod_key_down_seq(void) { return 0; }
 // The pointer held by the window and game controllers (@hostapi.set_pointer_lock, gamepads): none here.
 void mb_host_pointer_lock(int32_t on) { (void)on; }
 int32_t mb_host_pointer_locked(void) { return 0; }

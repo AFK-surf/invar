@@ -1034,6 +1034,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
   const nonModExcludedKeys = new Set(["Shift", "Control", "Alt", "Meta", "OS", "AltGraph", "CapsLock", "NumLock", "ScrollLock", "Fn", "FnLock"]);
   const nonModExcludedCodes = new Set(["ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight", "OSLeft", "OSRight", "CapsLock", "NumLock", "ScrollLock", "Fn"]);
   const nonModKeys = new Map();
+  let nonModKeyDownSeq = 0;
 
   function attachDesktopListeners() {
     if (desktopListenersAttached || typeof window === "undefined") return;
@@ -1045,7 +1046,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
         for (const entry of nonModKeys.values()) entry.meta = true;
       } else if (!nonModExcludedKeys.has(e.key) && !nonModExcludedCodes.has(e.code)) {
         const pk = e.code || e.key;
-        if (pk) nonModKeys.set(pk, { meta: !!e.metaKey });
+        if (pk) {
+          nonModKeys.set(pk, { meta: !!e.metaKey });
+          nonModKeyDownSeq = (nonModKeyDownSeq + 1) & 0x7fffffff;
+        }
       }
     }, true);
 
@@ -1240,6 +1244,11 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (H && H.nonModKeysHeld) return H.nonModKeysHeld() | 0;
       return nonModKeys.size | 0;
+    },
+    mb_web_non_mod_key_down_seq() {
+      const H = host();
+      if (H && H.nonModKeyDownSeq) return H.nonModKeyDownSeq() | 0;
+      return nonModKeyDownSeq | 0;
     },
 
     // App callbacks, page lifecycle, appearance & badge
@@ -2756,6 +2765,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     state,
     getModsHeld: () => bridge.mb_web_mods_held(),
     getNonModKeysHeld: () => bridge.mb_web_non_mod_keys_held(),
+    getNonModKeyDownSeq: () => bridge.mb_web_non_mod_key_down_seq(),
     bridge,
   };
 }

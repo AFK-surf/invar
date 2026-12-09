@@ -73,6 +73,7 @@ pub fn native_host() -> hostapi::Host {
   h.set_site_name = set_site_name
   h.mods_held = mods_held
   h.non_mod_keys_held = non_mod_keys_held
+  h.non_mod_key_down_seq = non_mod_key_down_seq
   h.pointer_lock = pointer_lock
   h.pointer_locked = pointer_locked
   h.pointer_delta = pointer_delta

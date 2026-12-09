@@ -667,6 +667,18 @@ int main(void) {
     // Synthetic SendMessageW with lParam == 0 falls back cleanly to 0x10000 | vk.
     CHECK(mb_win_phys_key('A', 0) == (0x10000u | (uint32_t)'A'));
     CHECK(mb_win_phys_key('A', 0) != mb_win_phys_key('B', 0));
+
+    // Monotonic non-modifier key-down sequence counter (including NULL guard and 31-bit wrap).
+    CHECK(mb_non_mod_seq_get(NULL) == 0);
+    CHECK(mb_non_mod_seq_bump(NULL) == 0);
+    uint32_t seq = 0;
+    CHECK(mb_non_mod_seq_get(&seq) == 0);
+    CHECK(mb_non_mod_seq_bump(&seq) == 1 && mb_non_mod_seq_get(&seq) == 1);
+    CHECK(mb_non_mod_seq_bump(&seq) == 2 && mb_non_mod_seq_get(&seq) == 2);
+    seq = 0x7ffffffeu;
+    CHECK(mb_non_mod_seq_bump(&seq) == 0x7fffffff);
+    CHECK(mb_non_mod_seq_bump(&seq) == 0);
+    CHECK(mb_non_mod_seq_bump(&seq) == 1);
   }
 
   if (failed) return 1;
