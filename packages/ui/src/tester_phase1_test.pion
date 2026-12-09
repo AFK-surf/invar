@@ -600,6 +600,7 @@ test "phase1 reset_globals: syncs hand.pointing and clears hand signals before m
 
   // 2. Desktop platform=0 Tester must start with hand.pointing == Mouse and cleared hand signals BEFORE mount.
   let desktop_evals = ref_new(0)
+  let pointer_evals = ref_new(0)
   let desktop_pre_ok = ref_new(false)
   let t_desk = Tester::tree(
     fn(root : view::View) {
@@ -607,7 +608,7 @@ test "phase1 reset_globals: syncs hand.pointing and clears hand signals before m
       let ptr = hand.pointer.untracked()
       desktop_pre_ok.v = p_now == Pointing::Mouse &&
         hand.focus_id.untracked() == 0 &&
-        ptr.0 == 0.0 && ptr.1 == 0.0 &&
+        ptr.0 == -1.0 && ptr.1 == -1.0 &&
         !hand.down.untracked() &&
         !hand.beyond.untracked() &&
         !hand.asked.peek(123)
@@ -618,8 +619,16 @@ test "phase1 reset_globals: syncs hand.pointing and clears hand signals before m
           Pointing::Finger => "finger"
         }
       })
+      let ptr_label = signals::computed(fn(_) {
+        pointer_evals.v = pointer_evals.v + 1
+        let p = g().pointer()
+        p.0.to_string() + "," + p.1.to_string()
+      })
       root.box(fn(b : view::View) {
         b.width(120.0).height(40.0).words(label)
+      })
+      root.box(fn(b : view::View) {
+        b.width(120.0).height(40.0).words(ptr_label)
       })
     },
     w=400.0,
@@ -628,6 +637,7 @@ test "phase1 reset_globals: syncs hand.pointing and clears hand signals before m
   )
   debug_assert(desktop_pre_ok.v, "reset_globals must sync hand.pointing=Mouse and clear hand signals before mount")
   debug_assert(desktop_evals.v == 1, "desktop mount+frame1 must evaluate pointing() computed once, got " + desktop_evals.v.to_string())
+  debug_assert(pointer_evals.v == 1, "desktop mount+frame1 must evaluate Ctx::pointer() computed once, got " + pointer_evals.v.to_string())
   t_desk.dispose()
 
   // 3. Mobile platform=1 Tester right after desktop must start with hand.pointing == Finger BEFORE mount.

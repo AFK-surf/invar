@@ -134,7 +134,7 @@ fn hand_reset() -> Unit {
     k.set([])
   }
   hand.focus_id.set(0)
-  hand.pointer.set((0.0, 0.0))
+  hand.pointer.set((g().px, g().py))
   hand.down.set(false)
   hand.beyond.set(false)
   hand.over_now = []
