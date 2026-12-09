@@ -285,7 +285,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 3
     env:
-      PION_SHA: ef54fc95954638c42afe78b2afb64ce9aa32cca4
+      PION_SHA: 2d0c965a3e2726ace3766fbbca6c49bfff6c4e57
     steps:
       - name: Record job start
         shell: pwsh
