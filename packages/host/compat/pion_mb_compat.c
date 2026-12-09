@@ -330,6 +330,9 @@ extern int32_t mb_host_window_open(moonbit_string_t what);
 extern int32_t mb_host_window_front(moonbit_string_t what);
 extern int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what);
 extern void mb_host_menu_setup(moonbit_string_t json);
+#if defined(__APPLE__) && TARGET_OS_OSX
+extern void mb_host_tray_set_lines(const char *top, int64_t top_len, const char *bottom, int64_t bottom_len);
+#endif
 extern int invar_host_app_said_utf8(
     const char *name,
     size_t name_len,
@@ -1079,6 +1082,17 @@ void pion_host_menu_setup(const char *json, int64_t len) {
   moonbit_string_t ms = pion_mb_str_from_utf8(json, len);
   mb_host_menu_setup(ms);
   moonbit_decref(ms);
+}
+
+void pion_host_tray_set_lines(const char *top, int64_t top_len, const char *bottom, int64_t bottom_len) {
+#if defined(__APPLE__) && TARGET_OS_OSX
+  mb_host_tray_set_lines(top, top_len, bottom, bottom_len);
+#else
+  (void)top;
+  (void)top_len;
+  (void)bottom;
+  (void)bottom_len;
+#endif
 }
 
 void *pion_host_app_said(const char *name, int64_t len) {

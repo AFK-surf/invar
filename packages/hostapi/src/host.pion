@@ -44,6 +44,7 @@ pub struct Host {
   pub mut set_cursor : (Int) -> Unit
   pub mut set_badge : (Int) -> Unit
   pub mut menu_setup : (String) -> Unit
+  pub mut tray_set_lines : (String, String) -> Unit
   pub mut app_said : (String) -> String
   pub mut app_tell : (String, String) -> Unit
   pub mut set_site_name : (String) -> Unit
@@ -385,6 +386,7 @@ pub fn Host::noop() -> Host {
     set_cursor: fn(_) { () },
     set_badge: fn(_) { () },
     menu_setup: fn(_) { () },
+    tray_set_lines: fn(_, _) { () },
     app_said: fn(_) { "" },
     app_tell: fn(_, _) { () },
     set_site_name: fn(_) { () },
@@ -1163,6 +1165,13 @@ pub fn set_badge(n : Int) -> Unit {
 /// an icon.
 pub fn menu_setup(json : String) -> Unit {
   (current.v.menu_setup)(json)
+}
+
+///|
+/// Show two short, right-aligned lines beside the macOS tray icon created by `menu_setup`.
+/// Pass two empty strings to restore its original icon and title. Ignored without a macOS tray item.
+pub fn tray_set_lines(top : String, bottom : String) -> Unit {
+  (current.v.tray_set_lines)(top, bottom)
 }
 
 ///|

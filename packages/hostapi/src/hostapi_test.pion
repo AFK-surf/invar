@@ -445,6 +445,21 @@ test "window_set_frame and window_set_visible guards and custom dispatch" {
   set_host_ext(HostExt::noop())
 }
 
+test "tray_set_lines forwards both lines and clears through the same hook" {
+  let previous = host()
+  let h = Host::noop()
+  let calls : Array[(String, String)] = []
+  set_host(h)
+  tray_set_lines("unused", "")
+  h.tray_set_lines = fn(top, bottom) { calls.push((top, bottom)) }
+  tray_set_lines("↑ 17 KB/s", "↓ 28 KB/s")
+  tray_set_lines("", "")
+  set_host(previous)
+  ha_assert(calls.length() == 2, "one hook call per update")
+  ha_assert(calls[0] == ("↑ 17 KB/s", "↓ 28 KB/s"), "top and bottom forwarded in order")
+  ha_assert(calls[1] == ("", ""), "empty strings forwarded to clear")
+}
+
 test "system_tray_activate and system_window_blur parse system_channel payloads" {
   let tray_json = "{\"tray_activate\":{\"kind\":\"primary\",\"x\":1180.0,\"y\":0.0,\"w\":28.0,\"h\":24.0,\"work_x\":0.0,\"work_y\":24.0,\"work_w\":1512.0,\"work_h\":958.0,\"scale\":2.0}}"
   match system_tray_activate(tray_json) {
