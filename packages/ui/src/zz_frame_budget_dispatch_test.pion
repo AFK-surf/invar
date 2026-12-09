@@ -1958,3 +1958,82 @@ test "p4 messages: sustained on_frame_take wakes alternate fairly with visible l
     "three-way sustained load must progress all three without stacking: rows=\{mixed.0} takes=\{mixed.1} posts=\{mixed.2} peak=\{mixed.3}ms",
   )
 }
+
+///|
+test "p4 messages: queued ordinary message and legacy ahead group share deadline fairly with busy on_frame_take" {
+  // 1. Ordinary message gets a turn immediately without waiting for 32 continuous on_frame_take wakes.
+  let t1 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock1 = signals::ref_new(0.0)
+  let turns = signals::ref_new(0)
+  let received : Array[String] = []
+  set_work_clock(Some(fn() { clock1.v }))
+  on_frame_take(fn() {
+    turns.v += 1
+    clock1.v += 6.0
+    if turns.v < 32 {
+      wake_frame()
+    }
+  })
+  on_message("p4_busy_ord", fn(j, _) {
+    clock1.v += 6.0
+    received.push(j)
+  })
+  t1.post("p4_busy_ord", "ready")
+  wake_frame()
+  let mut first = 0
+  let mut peak1 = 0.0
+  let mut mid_turns = 0
+  for f in 1..<41 {
+    let s = clock1.v
+    t1.frame()
+    let dt = clock1.v - s
+    if dt > peak1 {
+      peak1 = dt
+    }
+    if first == 0 && !received.is_empty() {
+      first = f
+    }
+    if f == 16 {
+      mid_turns = turns.v
+    }
+  }
+  set_work_clock(None)
+  t1.dispose()
+  p4_assert(
+    first == 1 && mid_turns >= 10 && peak1 <= 6.0 && received.join(",") == "ready",
+    "ordinary message must not starve behind 32 handoffs: first=\{first} mid=\{mid_turns} peak=\{peak1}ms",
+  )
+
+  // 2. Single legacy `on_messages_ahead` ordinary group must not stack with independent `on_frame_take`.
+  let t2 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock2 = signals::ref_new(0.0)
+  let seen2 : Array[String] = []
+  set_work_clock(Some(fn() { clock2.v }))
+  on_messages_ahead("p4_ahead_take", fn(_) { () })
+  on_message("p4_ahead_take", fn(_, _) {
+    clock2.v += 6.0
+    seen2.push("msg")
+  })
+  on_frame_take(fn() {
+    clock2.v += 6.0
+    seen2.push("take")
+  })
+  t2.post("p4_ahead_take", "only")
+  wake_frame()
+  let mut peak2 = 0.0
+  for _ in 0..<5 {
+    let s = clock2.v
+    t2.frame()
+    let dt = clock2.v - s
+    if dt > peak2 {
+      peak2 = dt
+    }
+  }
+  let out2 = seen2.join(",")
+  set_work_clock(None)
+  t2.dispose()
+  p4_assert(
+    peak2 <= 6.0 && (out2 == "msg,take" || out2 == "take,msg"),
+    "legacy ahead ordinary group and on_frame_take must not stack: peak=\{peak2}ms out=\{out2}",
+  )
+}

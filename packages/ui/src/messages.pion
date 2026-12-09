@@ -151,16 +151,20 @@ pub fn wake_frame() -> Unit {
 /// so a take that says it again asks for the frame after. Under frame budgeting, defers to the next frame if earlier
 /// work in this frame already exceeded the shared deadline (and sets `frame_prefer_take` so posted traffic cannot
 /// starve `on_frame_take`).
-fn frame_takes() -> Unit {
+fn frame_takes(prefer_first~ : Bool = false) -> Unit {
   guard frame_woken.v else { return }
-  if frame_budget_enabled() && (frame_msgs_popped.v > 0 || tree_frame_work_units() > 0) && frame_budget_exceeded_now() {
-    frame_wake_asked.v = false
-    if frame_msgs_popped.v > 0 {
-      frame_prefer_take.v = true
+  if frame_budget_enabled() {
+    let blocked_by_msgs = !prefer_first && !messages_in_empty()
+    let blocked_by_overrun = (frame_msgs_popped.v > 0 || tree_frame_work_units() > 0) && frame_budget_exceeded_now()
+    if blocked_by_msgs || blocked_by_overrun {
+      frame_wake_asked.v = false
+      if blocked_by_msgs || frame_msgs_popped.v > 0 {
+        frame_prefer_take.v = true
+      }
+      messages_tail_left.v = true
+      h_frame_owed()
+      return
     }
-    messages_tail_left.v = true
-    h_frame_owed()
-    return
   }
   frame_woken.v = false
   frame_wake_asked.v = false
@@ -1158,7 +1162,7 @@ fn messages_arrive() -> Unit {
     // give `frame_takes()` first access to this frame's budget before taking posted messages.
     if frame_prefer_take.v && frame_woken.v {
       ran_take_first = true
-      frame_takes()
+      frame_takes(prefer_first=true)
     }
     // If earlier frame work (e.g. deferred list hydration in `view_frame` or `frame_takes`) already
     // exhausted the shared deadline, defer sealing/draining messages to the next frame.
