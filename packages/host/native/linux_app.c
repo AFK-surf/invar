@@ -142,6 +142,7 @@ static const char *shot_dir;
 static double setup_w, setup_h, setup_min_w, setup_min_h;
 static int frames_drawn;
 static mb_outside_fn outside_cb;  // who is told as what the host does for the app is done (mb_host_set_outside)
+static uint64_t notice_front_seq;  // bumped when the app fronts a window so a notice tap skips bring_back
 static void (*state_cb)(int32_t);  // the app in front or not (@hostapi.set_app_state)
 // an inset window (@hostapi.window_setup's inset): no title bar of the system's, the app's top row is it
 static int setup_inset;
@@ -1875,10 +1876,12 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 2:
       if (wid == 0) {
         if (!win_slots[0].win) return 0;
+        notice_front_seq++;
         bring_back();
         return 1;
       }
       if (!w) return 0;
+      notice_front_seq++;
       gtk_window_unminimize(GTK_WINDOW(w));
       gtk_window_present(GTK_WINDOW(w));
       return 1;

@@ -30,10 +30,12 @@ pub fn notice_cancel(tag : String) -> Unit {
 }
 
 ///|
-/// What the system said of its notifications since a frame last read it (notices_arrive), each a signal with how
-/// many have come: the notification tapped (what it opens), the answer to the last ask. What reads them (the app's
-/// poll, told once its frame is built: Ctx::after_build) is built again in the frame they come in, whether or not
-/// anything else of it is: the host keeps them and only asks for a frame, telling nothing of what changed.
+/// What the system said of its notifications since it was last read (notice_opened_arrive / notices_arrive), each a
+/// signal with how many have come: the notification tapped (what it opens), the answer to the last ask. Native hosts
+/// (macOS, iOS, Linux, Windows) deliver a tap between frames via `outside_notice` (24). On desktop hosts (macOS, Linux,
+/// Windows) this runs before `bring_back`/`tell_state`, so reactive listeners can synchronously route and front a target
+/// window (suppressing the fallback window-0 reveal); Web and Android fall back to frame-start delivery in
+/// `notices_arrive`.
 struct NoticesSaid {
   opened : signals::Signal[(Int, String)]
   answer : signals::Signal[(Int, Bool)]
@@ -72,14 +74,21 @@ fn poll_notice_permission() -> Bool {
 }
 
 ///|
-/// What the system said of its notifications since the last frame, read of it as a frame begins (frame_drawn, as the
-/// streams and the native views are) or as the app asks between frames: each its signal set, once.
-fn notices_arrive() -> Unit {
+/// Drains a tapped notification from the host into `notices_said.opened` so reactive listeners
+/// run immediately between frames on `outside_notice` (or at frame start via `notices_arrive`).
+fn notice_opened_arrive() -> Unit {
   let opened = hostapi::notice_opened()
   if opened != "" {
     let (n, _) = notices_said.opened.untracked()
     notices_said.opened.set((n + 1, opened))
   }
+}
+
+///|
+/// What the system said of its notifications since the last frame, read of it as a frame begins (frame_drawn, as the
+/// streams and the native views are) or as the app asks between frames: each its signal set, once.
+fn notices_arrive() -> Unit {
+  notice_opened_arrive()
   match hostapi::notice_answer() {
     Some(yes) => {
       let (n, _) = notices_said.answer.untracked()
@@ -99,7 +108,10 @@ fn notices_arrive() -> Unit {
 
 ///|
 /// What the notification tapped opens, once ("" none since the last ask: @hostapi.notice_opened): read as a signal,
-/// what reads it built again as one is tapped.
+/// what reads it runs as one is tapped. On native hosts (macOS, iOS, Linux, Windows) this runs synchronously between
+/// frames via `outside_notice` (24); on desktop hosts (macOS, Linux, Windows) it runs before `bring_back`/`tell_state`,
+/// and synchronously fronting a window (window op 2 or `window_front`) skips bringing window 0 to front. Web and
+/// Android deliver at frame start.
 pub fn notice_opened() -> String {
   if !frame_running.v {
     notices_arrive()
