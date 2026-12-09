@@ -21,6 +21,8 @@ final class WebAuth {
     private static volatile int gen;
     /** The app has left the front since (the tab came over it): its coming back without the way back is giving up. */
     private static boolean left;
+    /** Cold-start OAuth callback URL buffered once (never logged or sent to system channel/tape) until taken. */
+    private static volatile String pendingCallback;
 
     private WebAuth() {}
 
@@ -37,6 +39,7 @@ final class WebAuth {
             int myGen = ++gen;
             waiting = true;
             left = false;
+            pendingCallback = null;
             java.util.function.BooleanSupplier stillWanted = () -> waiting && gen == myGen;
             Runnable failed = () -> {
                 if (!waiting || gen != myGen) return;
@@ -76,12 +79,10 @@ final class WebAuth {
         intent.setData(null);
         if (!waiting) {
             // The process was killed while the user was in the browser and cold-started on the callback intent:
-            // deliver the URL on the system channel ({"link": url}) so the app can finish OAuth recovery once ready.
-            Host.log("web auth: cold-start callback forwarded via system channel");
-            try {
-                Native.post("system", new org.json.JSONObject().put("link", url).toString());
-            } catch (org.json.JSONException ignored) {
-            }
+            // stash the callback URL in memory (never log its code/query or broadcast via system channel/tape)
+            // so the engine can consume it once via mb_host_web_auth_take_pending().
+            pendingCallback = url;
+            Host.log("web auth: buffered cold-start callback");
             Host.requestFrame();
             return true;
         }
@@ -91,6 +92,13 @@ final class WebAuth {
         Native.webAuthBack(url, null);
         Host.requestFrame();
         return true;
+    }
+
+    /** Consumes and returns a buffered cold-start OAuth callback URL once (null when none). */
+    static synchronized String takePending() {
+        String url = pendingCallback;
+        pendingCallback = null;
+        return url;
     }
 
     /** MainActivity resumed: back in the app without the browser having come back is the session given up. */

@@ -241,23 +241,26 @@ final class Shares {
         return s;
     }
 
-    /** The i-th file of what was shared in, taken once (empty after, for held >16 MiB files, or for none). */
+    /**
+     * The i-th file of what was shared in, taken once (empty after, or for none).
+     * Callers aware of {@code held} stream files {@code > Picks.WHOLE} via {@code Picks.read}/{@code release} and skip
+     * calling this method; legacy callers that still invoke {@code sharedFile(i)} on a held entry atomically detach it
+     * from {@link Picks} and read+delete the staged file once (catching OOM cleanly so neither heap nor disk leaks).
+     */
     static byte[] sharedFile(int i) {
         StagedIn item;
         synchronized (IN_LOCK) {
             if (i < 0 || i >= takenItems.length) return new byte[0];
             item = takenItems[i];
             if (item == null || item.consumed) return new byte[0];
-            if (item.heldId > 0) {
-                // Large files (>16 MiB) are streamed via Picks.read(heldId, ...); never materialize into Java heap.
-                return new byte[0];
-            }
             item.consumed = true;
             takenItems[i] = null;
         }
+        File target = item.heldId > 0 ? Picks.detachStagedFile(item.heldId) : item.file;
+        if (target == null) return new byte[0];
         try {
-            return ShareStore.readAndDeleteStaged(item.file, Picks.WHOLE);
-        } catch (IOException e) {
+            return ShareStore.readAndDeleteStaged(target, MAX);
+        } catch (IOException | OutOfMemoryError e) {
             Host.log("shared in read failed: " + e);
             return new byte[0];
         }

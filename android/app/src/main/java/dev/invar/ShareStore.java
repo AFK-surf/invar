@@ -280,24 +280,27 @@ final class ShareStore {
         }
     }
 
-    /** Reads a staged file into an exact-sized byte array once (no doubling buffer) and deletes the file. */
+    /** Reads a staged file into an exact-sized byte array once (no doubling buffer) and always deletes the file. */
     static byte[] readAndDeleteStaged(File f, long maxBytes) throws IOException {
         if (f == null || !f.isFile()) return new byte[0];
-        long len = f.length();
-        if (len < 0 || len > maxBytes || len > Integer.MAX_VALUE) {
-            throw new IOException("staged file exceeds whole-read limit: " + len);
-        }
-        byte[] out = new byte[(int) len];
-        try (FileInputStream in = new FileInputStream(f)) {
-            int off = 0;
-            while (off < out.length) {
-                int r = in.read(out, off, out.length - off);
-                if (r <= 0) break;
-                off += r;
+        try {
+            long len = f.length();
+            if (len < 0 || len > maxBytes || len > Integer.MAX_VALUE) {
+                throw new IOException("staged file exceeds whole-read limit: " + len);
             }
-            if (off != out.length) {
-                out = Arrays.copyOf(out, off);
+            byte[] out = new byte[(int) len];
+            try (FileInputStream in = new FileInputStream(f)) {
+                int off = 0;
+                while (off < out.length) {
+                    int r = in.read(out, off, out.length - off);
+                    if (r <= 0) break;
+                    off += r;
+                }
+                if (off != out.length) {
+                    out = Arrays.copyOf(out, off);
+                }
             }
+            return out;
         } finally {
             File parent = f.getParentFile();
             f.delete();
@@ -306,7 +309,6 @@ final class ShareStore {
                 if (rest != null && rest.length == 0) parent.delete();
             }
         }
-        return out;
     }
 
     /**

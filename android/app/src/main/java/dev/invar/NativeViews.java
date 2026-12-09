@@ -3108,6 +3108,30 @@ public final class NativeViews {
             bridge(web);
             web.setWebChromeClient(new WebChromeClient() {
                 @Override
+                public boolean onJsAlert(WebView view, String url, String message, android.webkit.JsResult result) {
+                    result.cancel();
+                    return true;
+                }
+
+                @Override
+                public boolean onJsConfirm(WebView view, String url, String message, android.webkit.JsResult result) {
+                    result.cancel();
+                    return true;
+                }
+
+                @Override
+                public boolean onJsPrompt(WebView view, String url, String message, String defaultValue, android.webkit.JsPromptResult result) {
+                    result.cancel();
+                    return true;
+                }
+
+                @Override
+                public boolean onJsBeforeUnload(WebView view, String url, String message, android.webkit.JsResult result) {
+                    result.cancel();
+                    return true;
+                }
+
+                @Override
                 public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
                     if (closed) {
                         if (filePathCallback != null) filePathCallback.onReceiveValue(null);

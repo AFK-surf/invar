@@ -14,9 +14,9 @@ import android.os.ParcelFileDescriptor;
 import android.os.ext.SdkExtensions;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
-import android.system.StructStat;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -93,6 +93,19 @@ public final class Picks {
         }
         held.put(h, new Held(null, stagedFile, size, true));
         return h;
+    }
+
+    /** Atomically detaches a staged file handle (for legacy whole-read fallback) without deleting the file yet. */
+    static File detachStagedFile(int file) {
+        Held h = held.remove(file);
+        if (h == null) return null;
+        synchronized (h) {
+            h.released = true;
+            File f = h.stagedFile;
+            h.stagedFile = null;
+            h.deleteOnRelease = false;
+            return f;
+        }
     }
 
     /** Returns the set of currently active staged files so cleanup never deletes an in-use held file. */
@@ -266,21 +279,11 @@ public final class Picks {
         return true;
     }
 
-    /** Returns true when {@code u} opens as a regular seekable file descriptor (not a pipe/FIFO/virtual stream). */
-    private static boolean isSeekable(ContentResolver cr, Uri u) {
-        try (ParcelFileDescriptor pfd = cr.openFileDescriptor(u, "r")) {
-            if (pfd == null) return false;
-            StructStat st = Os.fstat(pfd.getFileDescriptor());
-            return st != null && OsConstants.S_ISREG(st.st_mode) && st.st_size >= 0;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
     /**
      * Each of {@code uris} read whole into the ask, or held when bigger than {@link #WHOLE} (one over 1 GiB left out).
-     * Unknown-size or non-seekable (pipe/virtual) document providers spill to a temporary file under
-     * {@code cacheDir/picked-staged/} so ranged reads succeed and Java heap stays bounded.
+     * Known-size files over {@link #WHOLE} register immediately as URI-backed {@link Held} handles (zero extra IPC or
+     * upfront copy on pick; non-seekable pipe providers stage on demand during background {@link #read}). Unknown-size
+     * document providers spill to {@code cacheDir/picked-staged/} as soon as streamed bytes exceed {@link #WHOLE}.
      */
     private static void read(int id, ContentResolver cr, File cacheDir, Ask k, List<Uri> uris) {
         File stageDir = cacheDir != null ? new File(cacheDir, ShareStore.PICKED_STAGED_DIR) : null;
@@ -307,45 +310,15 @@ public final class Picks {
                 continue;
             }
             if (k.hold && size > WHOLE) {
-                if (isSeekable(cr, u)) {
-                    int h;
-                    synchronized (Picks.class) {
-                        h = nextHeld++;
-                    }
-                    held.put(h, new Held(u, null, size, false));
-                    synchronized (k) {
-                        k.names.add(name);
-                        k.bytes.add(new byte[0]);
-                        k.infos.add(h + "\t" + size + "\t" + u);
-                    }
-                    continue;
+                int h;
+                synchronized (Picks.class) {
+                    h = nextHeld++;
                 }
-                // Non-seekable / pipe provider: stream to a local staged temp file so ranged reads succeed.
-                if (stageDir == null) {
-                    skipped.put(name);
-                    continue;
-                }
-                File dest = new File(stageDir, "pick-" + ShareStore.nextToken(System.currentTimeMillis()) + ".bin");
-                try (InputStream in = cr.openInputStream(u)) {
-                    if (in == null) {
-                        skipped.put(name);
-                        continue;
-                    }
-                    long written = ShareStore.streamToFile(in, dest, MAX);
-                    if (written < 0) {
-                        skipped.put(name);
-                        continue;
-                    }
-                    int h = holdStagedFile(dest, written);
-                    synchronized (k) {
-                        k.names.add(name);
-                        k.bytes.add(new byte[0]);
-                        k.infos.add(h + "\t" + written + "\t" + u);
-                    }
-                } catch (Exception e) {
-                    dest.delete();
-                    Host.log("pick: " + name + ": " + e);
-                    skipped.put(name);
+                held.put(h, new Held(u, null, size, false));
+                synchronized (k) {
+                    k.names.add(name);
+                    k.bytes.add(new byte[0]);
+                    k.infos.add(h + "\t" + size + "\t" + u);
                 }
                 continue;
             }
@@ -469,29 +442,55 @@ public final class Picks {
 
     // ── a file held, as the core reads it going up (picked.read, picked.hash, picked.release) ──
 
-    /** Defensive fallback: stages a URI-backed Held entry to a local temp file if ranged seek fails (e.g. ESPIPE). */
-    private static File stageHeldUri(Held h, MainActivity a) throws java.io.IOException {
-        synchronized (h) {
-            if (h.released) throw new java.io.IOException("file released");
-            if (h.stagedFile != null) return h.stagedFile;
-            File stageDir = new File(a.getApplicationContext().getCacheDir(), ShareStore.PICKED_STAGED_DIR);
-            File dest = new File(stageDir, "pick-" + ShareStore.nextToken(System.currentTimeMillis()) + ".bin");
-            try (InputStream in = a.getContentResolver().openInputStream(h.uri)) {
-                if (in == null) throw new java.io.IOException("not readable");
-                long written = ShareStore.streamToFile(in, dest, MAX);
-                if (written < 0) throw new java.io.IOException("file too large");
-                if (h.released) {
-                    dest.delete();
-                    throw new java.io.IOException("file released");
+    /** True when {@code err} indicates a non-seekable pipe/FIFO/virtual descriptor (ESPIPE/EINVAL/EOPNOTSUPP). */
+    private static boolean isNonSeekableError(Throwable err) {
+        for (Throwable t = err; t != null; t = t.getCause()) {
+            if (t instanceof ErrnoException) {
+                int eno = ((ErrnoException) t).errno;
+                if (eno == OsConstants.ESPIPE || eno == OsConstants.EINVAL || eno == OsConstants.EOPNOTSUPP) {
+                    return true;
                 }
-                h.stagedFile = dest;
-                h.size = written;
-                h.deleteOnRelease = true;
-                return dest;
-            } catch (java.io.IOException e) {
-                dest.delete();
-                throw e;
             }
+            String msg = t.getMessage();
+            if (msg != null && (msg.contains("ESPIPE") || msg.contains("Illegal seek"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Stages a non-seekable URI-backed {@link Held} entry to a local temp file outside {@code synchronized (h)} so
+     * concurrent {@link #release(int)} calls never block behind a large copy.
+     */
+    private static File stageHeldUri(Held h, MainActivity a) throws java.io.IOException {
+        File existing = h.stagedFile;
+        if (existing != null) return existing;
+        if (h.released) throw new java.io.IOException("file released");
+        File stageDir = new File(a.getApplicationContext().getCacheDir(), ShareStore.PICKED_STAGED_DIR);
+        File dest = new File(stageDir, "pick-" + ShareStore.nextToken(System.currentTimeMillis()) + ".bin");
+        long written;
+        try (InputStream in = a.getContentResolver().openInputStream(h.uri)) {
+            if (in == null) throw new java.io.IOException("not readable");
+            written = ShareStore.streamToFile(in, dest, MAX);
+            if (written < 0) throw new java.io.IOException("file too large");
+        } catch (java.io.IOException e) {
+            dest.delete();
+            throw e;
+        }
+        synchronized (h) {
+            if (h.released) {
+                dest.delete();
+                throw new java.io.IOException("file released");
+            }
+            if (h.stagedFile != null) {
+                dest.delete();
+                return h.stagedFile;
+            }
+            h.stagedFile = dest;
+            h.size = written;
+            h.deleteOnRelease = true;
+            return dest;
         }
     }
 
@@ -525,6 +524,7 @@ public final class Picks {
                 return buf.position() == n ? out : java.util.Arrays.copyOf(out, buf.position());
             }
         } catch (java.io.IOException seekErr) {
+            if (!isNonSeekableError(seekErr)) throw seekErr;
             File fallback = stageHeldUri(h, a);
             return ShareStore.readRange(fallback, h.size, start, end);
         }

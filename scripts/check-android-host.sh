@@ -257,6 +257,7 @@ if [ -n "$NDK_CC" ]; then
     mb_host_display_hz
     mb_host_recent
     mb_host_web_auth
+    mb_host_web_auth_take_pending
     mb_stream_route_take
     mb_stream_route_acks
     mb_stream_route_acks_wait

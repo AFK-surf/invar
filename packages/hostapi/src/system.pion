@@ -59,6 +59,11 @@ import "collections"
 // - `{"nav_action": {"x": …, "y": …, "w": …, "h": …}}`: where the system's bars put the app's action of its own (iOS
 //   27's prominent tab: an iPhone Duo's round one at the column's foot) in the app's view, in points (`w` 0: none
 //   shown); said as it moves.
+// - `{"share_failed": {"name": …, "reason": …}}`: an asynchronous share attempt failed after `share()` returned true
+//   (e.g. Web `navigator.share` rejected with `NotAllowedError` after user activation expired, or Android's share
+//   chooser had no matching app). User dismissal (`AbortError`) is not reported.
+// - `{"pick_skipped": {"pick": id, "names": […]}}`: one or more selected or dropped files/directories were unreadable
+//   or exceeded the host's size limit and were omitted from pick `id`.
 //
 // Android's (dev.mbui.MainActivity), iOS's (ios_app.m: `shown`, `link`, `network`, `size_class`, `fold`, `bars`
 // where its Info.plist's MBUIEdge lays it out edge to edge, as Android's manifest's dev.mbui.edge) and macOS's (mac_app.m:
@@ -92,6 +97,8 @@ pub enum SystemSaid {
   Menu(String)
   NavTapped(String)
   NavAction(Double, Double, Double, Double)
+  ShareFailed(String, String)
+  PickSkipped(Int, Array[String])
 }
 ///|
 /// A window's room one way, as the system classes it (Android's WindowSizeClass; iOS's UIUserInterfaceSizeClass, whose
@@ -231,6 +238,26 @@ pub fn system_said(json : String) -> Array[SystemSaid] {
         } }, _ => match matched { _ => () } } } else { match matched { _ => () } }, _ => match matched { _ => () } }
       }
       out.push(SystemSaid::NavTapped(id))
+    }
+    _ => ()
+  }
+  match m.get("share_failed") {
+    Option::Some(.Object(sf)) => out.push(SystemSaid::ShareFailed(text(sf, "name"), text(sf, "reason")))
+    _ => ()
+  }
+  match m.get("pick_skipped") {
+    Option::Some(.Object(ps)) => {
+      let names : Array[String] = []
+      if ps.get("names") is Some(.Array(list)) {
+        for item in list {
+          if item is codec::Json::String(s) && s != "" {
+            names.push(s)
+          }
+        }
+      }
+      if !names.is_empty() {
+        out.push(SystemSaid::PickSkipped(number(ps, "pick").to_int(), names))
+      }
     }
     _ => ()
   }
