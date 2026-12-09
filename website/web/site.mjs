@@ -65,15 +65,19 @@ export async function initSite({ sculpture, brandKey }) {
   applyThemeMode(themeMode, false);
   if (lightMQ && lightMQ.addEventListener) lightMQ.addEventListener('change', () => { if (themeMode === 'auto') applyThemeMode('auto', false); });
   let themeVt = null;
+  let themeAsked = themeMode;
   const reducedMotion = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   if (themeBtn) {
     const order = ['auto', 'dark', 'daylight'];
     themeBtn.addEventListener('click', () => {
-      const next = order[(order.indexOf(themeMode) + 1) % order.length];
+      // Step from the mode already asked for: a second click inside a running reveal must advance, not repeat.
+      const wasLight = resolveLight(themeAsked);
+      const next = order[(order.indexOf(themeAsked) + 1) % order.length];
+      themeAsked = next;
       // Same polarity (auto -> dark on a dark OS): nothing visible changes, so nothing animates.
       // Otherwise the new polarity opens as a circle from this button (View Transitions API): the DOM and
       // the 3D backdrop change as one image. Without the API, or with reduced motion, it is an instant swap.
-      const flips = resolveLight(next) !== currentLightUI;
+      const flips = resolveLight(next) !== wasLight;
       if (!flips || reducedMotion || isSnap || typeof document.startViewTransition !== 'function') { applyThemeMode(next, true); return; }
       const r = themeBtn.getBoundingClientRect();
       const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
@@ -83,7 +87,9 @@ export async function initSite({ sculpture, brandKey }) {
       root.style.setProperty('--vt-r', `${Math.ceil(Math.hypot(Math.max(cx, vw - cx), Math.max(cy, vh - cy)))}px`);
       root.classList.add('is-theme-vt');
       const vt = document.startViewTransition(async () => {
-        applyThemeMode(next, true);
+        // Apply the latest request, not the one this click captured: a skipped transition still runs its
+        // callback, possibly after a newer click was already applied.
+        applyThemeMode(themeAsked, true);
         // Images of the other polarity (plates, themed screenshots) are fetched only now. Hold the reveal until
         // the ones on screen have pixels (600 ms at most), so the circle never opens onto an empty frame.
         const vh = window.innerHeight;
@@ -123,14 +129,20 @@ export async function initSite({ sculpture, brandKey }) {
       return ok;
     } catch { return false; }
   };
+  // The visible tag swap is decoration (aria-hidden); assistive tech hears it from this status region.
+  const copyStatus = document.createElement('div');
+  copyStatus.className = 'sr-only';
+  copyStatus.setAttribute('role', 'status');
+  document.body.appendChild(copyStatus);
   document.querySelectorAll('[data-copy]').forEach((btn) => {
     let timer = 0;
     btn.addEventListener('click', async () => {
       // Only say "Copied" when something reached the clipboard.
       if (!(await copyText(btn.dataset.copy))) return;
       btn.classList.add('is-copied');
+      copyStatus.textContent = lang === 'zh' ? '已复制' : 'Copied';
       clearTimeout(timer);
-      timer = setTimeout(() => btn.classList.remove('is-copied'), 1400);
+      timer = setTimeout(() => { btn.classList.remove('is-copied'); copyStatus.textContent = ''; }, 1400);
     });
   });
 
@@ -530,7 +542,7 @@ export async function initSite({ sculpture, brandKey }) {
       spyLinks.forEach((a, sec) => {
         const on = sec === cur;
         a.classList.toggle('is-current', on);
-        if (on) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current');
+        if (on) a.setAttribute('aria-current', 'location'); else a.removeAttribute('aria-current');
       });
     }, { rootMargin: '-42% 0px -57% 0px' });
     stops.forEach((sec) => spy.observe(sec));
@@ -565,6 +577,18 @@ export async function initSite({ sculpture, brandKey }) {
   const coarse = Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
   const usePlates = bootChoice ? bootChoice === 'plates' : (qs.get('plate') !== '1' && (coarse || window.innerWidth <= 900));
   const canvas = document.getElementById('bg-canvas');
+  const mountWebgl = async () => {
+    if (!canvas) return;
+    const { mountSculptureBackdrop } = await import('./sculpture-hero.mjs');
+    backdropCtrl = await mountSculptureBackdrop({
+      canvas,
+      sculpture,
+      wasmUrl: './assets/brand_rt.wasm',
+      initialTheme: currentLightUI ? 'daylight' : 'dark',
+      onScrollFrame: () => updateScrollChoreo(),
+      onReady: ({ firstFrameMs, sizeKB, wasmActive, mode }) => { window.__siteReady = { brandKey, firstFrameMs, sizeKB, wasmActive, mode }; },
+    });
+  };
   if (usePlates) {
     const t0 = performance.now();
     root.classList.add('is-mobile-plates');
@@ -587,15 +611,21 @@ export async function initSite({ sculpture, brandKey }) {
     // A plate that was display:none has no box until its polarity is shown: place it when the theme changes.
     backdropCtrl = { setTheme() { drift(); } };
     window.__siteReady = { brandKey, firstFrameMs: Math.round(performance.now() - t0), sizeKB: '0.0', wasmActive: false, mode: 'mobile-plates' };
-  } else if (canvas) {
-    const { mountSculptureBackdrop } = await import('./sculpture-hero.mjs');
-    backdropCtrl = await mountSculptureBackdrop({
-      canvas,
-      sculpture,
-      wasmUrl: './assets/brand_rt.wasm',
-      initialTheme: currentLightUI ? 'daylight' : 'dark',
-      onScrollFrame: () => updateScrollChoreo(),
-      onReady: ({ firstFrameMs, sizeKB, wasmActive, mode }) => { window.__siteReady = { brandKey, firstFrameMs, sizeKB, wasmActive, mode }; },
-    });
+    // A desktop window that merely started narrow: once it is widened past the breakpoint the plates give way
+    // to the live backdrop (their <picture> sources go blank there), instead of leaving the hero empty.
+    if (!coarse) {
+      const widen = () => {
+        if (window.innerWidth <= 900) return;
+        window.removeEventListener('resize', widen);
+        window.removeEventListener('scroll', scheduleDrift);
+        window.removeEventListener('resize', scheduleDrift);
+        root.classList.remove('is-mobile-plates');
+        root.dataset.backdrop = 'webgl';
+        mountWebgl();
+      };
+      window.addEventListener('resize', widen, { passive: true });
+    }
+  } else {
+    await mountWebgl();
   }
 }
