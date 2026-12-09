@@ -2250,3 +2250,90 @@ test "p4 messages: coalesced supersede target preserves on_frame_take visibility
     "heavy budget supersede target must yield without stacking: f1=\{heavy.0} seen=\{heavy.1} peak=\{heavy.2}",
   )
 }
+
+///|
+test "p4 messages: four disjoint superseded pairs yield between pairs and completed span does not taint next span take visibility" {
+  let plan_adjacent_same_key = fn(came : Array[Option[(String, Option[Bytes])]]) -> Array[Int] {
+    let out = Array::make(came.length(), -1)
+    let seen_key : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+    for i = came.length() - 1; i >= 0; i = i - 1 {
+      match came[i] {
+        Some((json, _)) => {
+          let key = if json.starts_with("old-") {
+            utf16::substr(json, start=4)
+          } else {
+            json
+          }
+          match collections::ordered_map_get_mapkey(seen_key, key) {
+            Some(later) if later > i => out[i] = later
+            _ => seen_key.set(key, i)
+          }
+        }
+        Option::None => ()
+      }
+    }
+    out
+  }
+  // Part 1: 4 disjoint pairs on ordinary on_message (6ms each, 4ms budget) must peak at 6ms, not 24ms.
+  let t1 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let c1 = signals::ref_new(0.0)
+  let log1 : Array[String] = []
+  set_work_clock(Some(fn() { c1.v }))
+  on_messages_supersede("p4_disjoint4", plan_adjacent_same_key)
+  on_message("p4_disjoint4", fn(json, _) {
+    c1.v += 6.0
+    log1.push(json)
+  })
+  for k in ["A", "B", "C", "D"] {
+    t1.post("p4_disjoint4", "old-\{k}")
+    t1.post("p4_disjoint4", k)
+  }
+  let mut peak1 = 0.0
+  for _ in 0..<8 {
+    let s = c1.v
+    t1.frame()
+    let dt = c1.v - s
+    if dt > peak1 {
+      peak1 = dt
+    }
+  }
+  set_work_clock(None)
+  t1.dispose()
+  let out1 = log1.join(",")
+  p4_assert(out1 == "A,B,C,D" && peak1 <= 6.0, "4 disjoint superseded pairs must yield between pairs: peak=\{peak1}ms out=\{out1}")
+
+  // Part 2: completed said pair [old-A, A] must not block on_frame_take before disjoint ordinary pair [old-B, B].
+  let t2 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let c2 = signals::ref_new(0.0)
+  let ver2 = signals::ref_new(0)
+  let log2 : Array[String] = []
+  set_work_clock(Some(fn() { c2.v }))
+  on_frame_take(fn() {
+    c2.v += 0.25
+    ver2.v = 7
+  })
+  on_messages_supersede("p4_disjoint_take", plan_adjacent_same_key)
+  on_message_said("p4_disjoint_take", fn(json, _) {
+    if json == "A" {
+      log2.push("A")
+      true
+    } else {
+      false
+    }
+  })
+  on_message("p4_disjoint_take", fn(json, _) {
+    c2.v += 0.25
+    log2.push("\{json}@\{ver2.v}")
+  })
+  wake_frame()
+  t2.post("p4_disjoint_take", "old-A")
+  t2.post("p4_disjoint_take", "A")
+  t2.post("p4_disjoint_take", "old-B")
+  t2.post("p4_disjoint_take", "B")
+  t2.frame()
+  t2.frame()
+  set_work_clock(None)
+  t2.dispose()
+  let out2 = log2.join(",")
+  p4_assert(out2 == "A,B@7", "completed span A must not taint disjoint span B's on_frame_take visibility: out=\{out2}")
+}

@@ -1677,6 +1677,8 @@ let frame_take_ran_this_frame : signals::Ref[Bool] = signals::ref_new(false)
 
 let frame_said_atomic_group : signals::Ref[Int] = signals::ref_new(0)
 
+let frame_started_span : signals::Ref[Int] = signals::ref_new(0)
+
 let frame_said_declined_overrun : signals::Ref[Bool] = signals::ref_new(false)
 
 let messages_slow_copy_deferred : signals::Ref[Bool] = signals::ref_new(false)
@@ -1695,6 +1697,8 @@ let messages_planned_channels : collections::OrderedMap[String, Bool] = collecti
 let frame_budget_seq : signals::Ref[Int] = signals::ref_new(0)
 
 let messages_atomic_group_seq : signals::Ref[Int] = signals::ref_new(0)
+
+let messages_supersede_span_seq : signals::Ref[Int] = signals::ref_new(0)
 
 let messages_snap_ordinary : signals::Ref[Bool] = signals::ref_new(false)
 

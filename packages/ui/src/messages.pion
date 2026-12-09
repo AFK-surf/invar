@@ -330,10 +330,10 @@ fn messages_in_blocks_take() -> Bool {
     }
     let grp = m.5
     // Only block `on_frame_take` when this exact item already waited from an earlier frame (`m.7`)
-    // or a consumer already started/committed inside its transaction (`grp == -2` after a skip, or
-    // an already-started legacy `ahead` group). A fresh supersession target (`grp == -1`) with no
-    // consumer executed yet lets `on_frame_take` publish first (and defers cleanly if take overruns).
-    let must_finish_here = grp == -2 || (grp > 0 && frame_said_atomic_group.v == grp)
+    // or a consumer already started/committed inside THIS exact transaction (`grp < 0` span with
+    // `frame_started_span == grp`, or an already-started legacy `ahead` group). A fresh disjoint
+    // supersession span with no consumer executed yet lets `on_frame_take` publish first.
+    let must_finish_here = (grp < 0 && frame_started_span.v == grp) || (grp > 0 && frame_said_atomic_group.v == grp)
     return m.7 || must_finish_here
   }
   false
@@ -487,6 +487,7 @@ fn frame_budget_begin(tw : Double) -> Unit {
   frame_msgs_bytes.v = 0
   frame_take_ran_this_frame.v = false
   frame_said_atomic_group.v = 0
+  frame_started_span.v = 0
   frame_said_declined_overrun.v = false
   let deadline = if frame_budget_enabled() && frame_work_budget_ms.v > 0.0 {
     tw + frame_work_budget_ms.v
@@ -523,6 +524,7 @@ fn frame_budget_end() -> Unit {
   frame_prefer_messages.v = frame_budget_enabled() && !inbound_ran && tree_frame_work_units() > 0 && pending_msgs
   frame_take_ran_this_frame.v = false
   frame_said_atomic_group.v = 0
+  frame_started_span.v = 0
   frame_said_declined_overrun.v = false
   frame_budget_deadline_ms.v = -1.0
   match view_app.v {
@@ -543,6 +545,7 @@ fn messages_reset() -> Unit {
   frame_prefer_take.v = false
   frame_take_ran_this_frame.v = false
   frame_said_atomic_group.v = 0
+  frame_started_span.v = 0
   frame_said_declined_overrun.v = false
   messages_slow_copy_deferred.v = false
   messages_budgeted_ord_tail.v = false
@@ -555,6 +558,7 @@ fn messages_reset() -> Unit {
   frame_msgs_bytes.v = 0
   frame_budget_seq.v = 0
   messages_atomic_group_seq.v = 0
+  messages_supersede_span_seq.v = 0
   messages_snap_ordinary.v = false
   messages_unseen_posted.v = false
   host_taken_legacy_rem.v = 0
@@ -699,6 +703,11 @@ fn pull_host_item_billed() -> Option[(String, String, Option[Bytes], Int, Int, I
 fn next_atomic_group_id() -> Int {
   messages_atomic_group_seq.v += 1
   messages_atomic_group_seq.v
+}
+
+fn next_supersede_span_id() -> Int {
+  messages_supersede_span_seq.v -= 1
+  messages_supersede_span_seq.v
 }
 
 ///|
@@ -998,14 +1007,36 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
   }
   let ahead_group = if ahead_last >= 0 { next_atomic_group_id() } else { 0 }
   let must_reach = signals::ref_new(-1)
-  let consumed_after_skip = signals::ref_new(false)
+  let span_id = signals::ref_new(0)
+  let advance_span = fn(idx : Int) {
+    if must_reach.v >= 0 && idx > must_reach.v {
+      must_reach.v = -1
+      span_id.v = 0
+    }
+  }
+  let open_span = fn(target : Int) {
+    if must_reach.v < 0 {
+      span_id.v = next_supersede_span_id()
+    }
+    if target > must_reach.v {
+      must_reach.v = target
+    }
+  }
+  let close_if_end = fn(idx : Int) {
+    if must_reach.v >= 0 && idx >= must_reach.v {
+      must_reach.v = -1
+      span_id.v = 0
+    }
+  }
   let transfer_rest = fn(from_k : Int) {
     messages_snap_ordinary.v = true
     let mut j = from_k
     while j < win_len {
+      advance_span(j)
       let mj = messages_staged[base + j]
       messages_staged_head.v = base + j + 1
       if channel_epoch(mj.0) != mj.3 {
+        close_if_end(j)
         j += 1
         continue
       }
@@ -1013,16 +1044,14 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
         let tj = skip_target[j]
         let tmj = messages_staged[base + tj]
         if channel_epoch(tmj.0) == tmj.3 {
-          if tj > must_reach.v {
-            must_reach.v = tj
-          }
+          open_span(tj)
           j += 1
           continue
         }
       }
-      let must_grp = if consumed_after_skip.v { -2 } else { -1 }
-      let grp = if j <= ahead_last { ahead_group } else if j <= must_reach.v { must_grp } else { 0 }
+      let grp = if j <= ahead_last { ahead_group } else if j <= must_reach.v { span_id.v } else { 0 }
       messages_in.push((mj.0, mj.1, mj.2, mj.3, false, grp, mj.5, false))
+      close_if_end(j)
       j += 1
     }
     messages_planned_clear()
@@ -1064,9 +1093,11 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
       }
       let mut k = 0
       while k <= ahead_last {
+        advance_span(k)
         let m = messages_staged[base + k]
         messages_staged_head.v = base + k + 1
         if channel_epoch(m.0) != m.3 {
+          close_if_end(k)
           k += 1
           continue
         }
@@ -1074,9 +1105,7 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
           let target = skip_target[k]
           let tm_item = messages_staged[base + target]
           if channel_epoch(tm_item.0) == tm_item.3 {
-            if target > must_reach.v {
-              must_reach.v = target
-            }
+            open_span(target)
             k += 1
             continue
           }
@@ -1089,13 +1118,15 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
         }
         let handed_before = messages_handed.v
         if !try_said_in_frame(m.0, m.1, m.2, m.3, billed_seq, ahead_group, wrap_event=false) {
+          close_if_end(k)
           transfer_rest(k + 1)
           fell_to_handler.v = true
           break
         }
-        if must_reach.v >= 0 && messages_handed.v > handed_before {
-          consumed_after_skip.v = true
+        if k < must_reach.v && span_id.v < 0 && messages_handed.v > handed_before {
+          frame_started_span.v = span_id.v
         }
+        close_if_end(k)
         k += 1
       }
     }, what="messages")
@@ -1107,9 +1138,11 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
   if !fell_to_handler.v {
     let mut k = ahead_last + 1
     while k < win_len {
+      advance_span(k)
       let m = messages_staged[base + k]
       if channel_epoch(m.0) != m.3 {
         messages_staged_head.v = base + k + 1
+        close_if_end(k)
         k += 1
         continue
       }
@@ -1124,9 +1157,7 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
         let tm_item = messages_staged[base + target]
         if channel_epoch(tm_item.0) == tm_item.3 {
           messages_staged_head.v = base + k + 1
-          if target > must_reach.v {
-            must_reach.v = target
-          }
+          open_span(target)
           k += 1
           continue
         }
@@ -1144,17 +1175,18 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
         messages_staged[base + k] = (m.0, m.1, m.2, m.3, m.4, seq)
       }
       messages_staged_head.v = base + k + 1
-      let must_grp = if consumed_after_skip.v { -2 } else { -1 }
-      let grp = if k <= must_reach.v { must_grp } else { 0 }
+      let grp = if k <= must_reach.v { span_id.v } else { 0 }
       let handed_before = messages_handed.v
       if !try_said_in_frame(m.0, m.1, m.2, m.3, billed_seq, grp) {
+        close_if_end(k)
         transfer_rest(k + 1)
         fell_to_handler.v = true
         break
       }
-      if must_reach.v >= 0 && messages_handed.v > handed_before {
-        consumed_after_skip.v = true
+      if k < must_reach.v && span_id.v < 0 && messages_handed.v > handed_before {
+        frame_started_span.v = span_id.v
       }
+      close_if_end(k)
       k += 1
     }
   }
@@ -1487,7 +1519,7 @@ fn take_messages() -> Unit {
       }
       continue
     }
-    let must_commit = grp == -2 || (grp == -1 && dispatched > 0)
+    let must_commit = grp < 0 && frame_started_span.v == grp
     if m.6 != seq {
       let m_bytes = message_byte_len(m.0, m.1, m.2)
       if !must_commit && !can_admit_next_budgeted(m_bytes) {
@@ -1498,6 +1530,9 @@ fn take_messages() -> Unit {
     } else if !must_commit && prior_exec_ran && frame_budget_exceeded_now() {
       messages_in_mark_head_deferred()
       break
+    }
+    if grp < 0 {
+      frame_started_span.v = grp
     }
     messages_in_head.v += 1
     messages_in_compact()
