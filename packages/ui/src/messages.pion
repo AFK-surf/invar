@@ -329,7 +329,11 @@ fn messages_in_blocks_take() -> Bool {
       continue
     }
     let grp = m.5
-    let must_finish_here = grp < 0 || (grp > 0 && frame_said_atomic_group.v == grp)
+    // Only block `on_frame_take` when this exact item already waited from an earlier frame (`m.7`)
+    // or a consumer already started/committed inside its transaction (`grp == -2` after a skip, or
+    // an already-started legacy `ahead` group). A fresh supersession target (`grp == -1`) with no
+    // consumer executed yet lets `on_frame_take` publish first (and defers cleanly if take overruns).
+    let must_finish_here = grp == -2 || (grp > 0 && frame_said_atomic_group.v == grp)
     return m.7 || must_finish_here
   }
   false
@@ -994,6 +998,7 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
   }
   let ahead_group = if ahead_last >= 0 { next_atomic_group_id() } else { 0 }
   let must_reach = signals::ref_new(-1)
+  let consumed_after_skip = signals::ref_new(false)
   let transfer_rest = fn(from_k : Int) {
     messages_snap_ordinary.v = true
     let mut j = from_k
@@ -1015,7 +1020,8 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
           continue
         }
       }
-      let grp = if j <= ahead_last { ahead_group } else if j <= must_reach.v { -1 } else { 0 }
+      let must_grp = if consumed_after_skip.v { -2 } else { -1 }
+      let grp = if j <= ahead_last { ahead_group } else if j <= must_reach.v { must_grp } else { 0 }
       messages_in.push((mj.0, mj.1, mj.2, mj.3, false, grp, mj.5, false))
       j += 1
     }
@@ -1081,10 +1087,14 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
           billed_seq = seq
           messages_staged[base + k] = (m.0, m.1, m.2, m.3, m.4, seq)
         }
+        let handed_before = messages_handed.v
         if !try_said_in_frame(m.0, m.1, m.2, m.3, billed_seq, ahead_group, wrap_event=false) {
           transfer_rest(k + 1)
           fell_to_handler.v = true
           break
+        }
+        if must_reach.v >= 0 && messages_handed.v > handed_before {
+          consumed_after_skip.v = true
         }
         k += 1
       }
@@ -1134,11 +1144,16 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
         messages_staged[base + k] = (m.0, m.1, m.2, m.3, m.4, seq)
       }
       messages_staged_head.v = base + k + 1
-      let grp = if k <= must_reach.v { -1 } else { 0 }
+      let must_grp = if consumed_after_skip.v { -2 } else { -1 }
+      let grp = if k <= must_reach.v { must_grp } else { 0 }
+      let handed_before = messages_handed.v
       if !try_said_in_frame(m.0, m.1, m.2, m.3, billed_seq, grp) {
         transfer_rest(k + 1)
         fell_to_handler.v = true
         break
+      }
+      if must_reach.v >= 0 && messages_handed.v > handed_before {
+        consumed_after_skip.v = true
       }
       k += 1
     }
@@ -1472,7 +1487,7 @@ fn take_messages() -> Unit {
       }
       continue
     }
-    let must_commit = grp < 0
+    let must_commit = grp == -2 || (grp == -1 && dispatched > 0)
     if m.6 != seq {
       let m_bytes = message_byte_len(m.0, m.1, m.2)
       if !must_commit && !can_admit_next_budgeted(m_bytes) {

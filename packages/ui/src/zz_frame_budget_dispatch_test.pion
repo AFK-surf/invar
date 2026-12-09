@@ -2185,3 +2185,68 @@ test "p4 messages: invalidating deferred item does not leak priority to new chan
     "invalidating deferred channel must not leak priority to fresh channel: cancelled=\{cancelled_ran.v} f2=\{f2_ver} seen=\{seen_ver.v}",
   )
 }
+
+///|
+test "p4 messages: coalesced supersede target preserves on_frame_take visibility with spare budget and yields without stacking when over budget" {
+  let run_case = fn(step_ms : Double) -> (Int, String, Double) {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+    let clock = signals::ref_new(0.0)
+    let version = signals::ref_new(0)
+    let seen : Array[String] = []
+    set_work_clock(Some(fn() { clock.v }))
+    on_frame_take(fn() {
+      clock.v += step_ms
+      version.v = 7
+    })
+    on_messages_supersede("p4_sup_take", fn(came) {
+      let out = Array::make(came.length(), -1)
+      let mut last_idx = -1
+      for i = came.length() - 1; i >= 0; i = i - 1 {
+        match came[i] {
+          Some(_) => {
+            if last_idx > i {
+              out[i] = last_idx
+            } else {
+              last_idx = i
+            }
+          }
+          Option::None => ()
+        }
+      }
+      out
+    })
+    on_message("p4_sup_take", fn(json, _) {
+      clock.v += step_ms
+      seen.push("\{json}@\{version.v}")
+    })
+    wake_frame()
+    t.post("p4_sup_take", "v1")
+    t.post("p4_sup_take", "v2")
+    let mut peak = 0.0
+    let mut f1_ver = 0
+    for f in 0..<4 {
+      let s = clock.v
+      t.frame()
+      let dt = clock.v - s
+      if dt > peak {
+        peak = dt
+      }
+      if f == 0 {
+        f1_ver = version.v
+      }
+    }
+    set_work_clock(None)
+    t.dispose()
+    (f1_ver, seen.join(","), peak)
+  }
+  let ample = run_case(0.25)
+  let heavy = run_case(6.0)
+  p4_assert(
+    ample.0 == 7 && ample.1 == "v2@7" && ample.2 <= 1.0,
+    "ample budget supersede target must read published state: f1=\{ample.0} seen=\{ample.1} peak=\{ample.2}",
+  )
+  p4_assert(
+    heavy.0 == 7 && heavy.1 == "v2@7" && heavy.2 <= 6.0,
+    "heavy budget supersede target must yield without stacking: f1=\{heavy.0} seen=\{heavy.1} peak=\{heavy.2}",
+  )
+}
