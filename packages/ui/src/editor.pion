@@ -2144,6 +2144,9 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
       self.ime_sig = "-"
     }
   }
+  if was_mode > 0 && (catch_mode == 0 || focus != self.ime_session_focus) {
+    catcher_release_unfocused(self, focus)
+  }
   let next_ime_seq = fn() -> Int {
     let mut n = self.ime_session_seq + 1
     if n <= 0 {

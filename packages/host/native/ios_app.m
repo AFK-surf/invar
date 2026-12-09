@@ -533,6 +533,11 @@ static void ios_held_release_all(void) {
 
 // ---- hardware keys ----
 
+static void ios_tap_key(int32_t code, int32_t mods) {
+  mb_cb.key(code, mods);
+  mb_host_outside(MB_OUTSIDE_KEY_UP, code, mods);
+}
+
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
   BOOL handled = NO;
   for (UIPress *p in presses) {
@@ -541,9 +546,11 @@ static void ios_held_release_all(void) {
     if (self.marked.location != NSNotFound) continue;
     // a key catcher's focus (apple_device.h): its keys
     if (key_catching) {
-      int caught = catch_press(p);
+      int cmods = 0;
+      int caught = catch_press_code(p, &cmods);
       if (caught) {
         ios_held_record(p.key.keyCode, caught);
+        mb_cb.key(caught, cmods);
         handled = YES;
       }
       continue;
@@ -592,7 +599,7 @@ static void ios_held_release_all(void) {
   if ([text isEqualToString:@"\n"]) {
     if (self.marked.location != NSNotFound) send_text(2, @"", 0, 0);
     self.marked = NSMakeRange(NSNotFound, 0);
-    mb_cb.key(7, 0);
+    ios_tap_key(7, 0);
     return;
   }
   [self echo:self.marked.location != NSNotFound ? self.marked : self.sel with:text];
@@ -610,7 +617,7 @@ static void ios_held_release_all(void) {
   if (!key_catching && self.sel.length > 0) [self echo:self.sel with:@""];
   else if (!key_catching && self.sel.location > 0 && self.sel.location <= self.doc.length)
     [self echo:[self.doc rangeOfComposedCharacterSequenceAtIndex:self.sel.location - 1] with:@""];
-  mb_cb.key(1, 0);
+  ios_tap_key(1, 0);
 }
 
 - (NSString *)textInRange:(UITextRange *)range {
@@ -745,7 +752,7 @@ static void ios_held_release_all(void) {
 - (void)paste:(id)sender {
   UIPasteboard *pb = UIPasteboard.generalPasteboard;
   if (pb.hasImages) {
-    mb_cb.key(1000 + 'v', 8);
+    ios_tap_key(1000 + 'v', 8);
     [self requestFrame];
     return;
   }

@@ -1670,6 +1670,12 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         });
     }
 
+    /** Synthetic non-hardware key tap (soft keyboard / IME action): emit keydown paired with OUTSIDE_KEY_UP. */
+    private static void tapNativeKey(int code, int mods) {
+        Native.key(code, mods);
+        Native.outside(Native.OUTSIDE_KEY_UP, code, mods);
+    }
+
     /** A key with the focus a key catcher's: its named keys and shortcuts as keys, a character as
      * text; false for what is not the catcher's (Back). Pass trackHeld=true for hardware keyDown so
      * hardware onKeyUp pops the paired code, false for soft-keyboard InputConnection.sendKeyEvent. */
@@ -1681,9 +1687,11 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         int[] k = Device.catchKey(e);
         if (k != null) {
             if (trackHeld) heldKeys.put(e.getKeyCode(), k[0]);
+            final boolean syntheticUp = !trackHeld;
             toApp(() -> {
                 if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
-                Native.key(k[0], k[1]);
+                if (syntheticUp) tapNativeKey(k[0], k[1]);
+                else Native.key(k[0], k[1]);
             });
             return true;
         }
@@ -1975,7 +1983,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             if (s.equals("\n")) {
                 view.toApp(() -> {
                     if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
-                    Native.key(7, 0);
+                    tapNativeKey(7, 0);
                 });
             } else {
                 view.toApp(() -> {
@@ -2102,7 +2110,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             final int vgen = this.viewGen;
             view.toApp(() -> {
                 if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
-                Native.key(7, 0);
+                tapNativeKey(7, 0);
             });
             return true;
         }

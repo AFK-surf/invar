@@ -11565,6 +11565,12 @@ void main() {
       if (code && e) heldKeys.set(e.code || e.key, { code, meta: !!e.metaKey });
       cb.key(code, mods);
     };
+    // Synthetic non-hardware key tap (soft keyboard Enter via input '\n', clipboard/context-menu Paste):
+    // emit keydown immediately paired with OUTSIDE_KEY_UP so key_catcher_node never leaves a key stuck held.
+    const tapKey = (code, mods) => {
+      cb.key(code, mods);
+      outside?.(OUTSIDE_KEY_UP, code, mods);
+    };
     const resetKeys = () => {
       physNonModKeys.clear();
       tellSpace(false);
@@ -11717,7 +11723,7 @@ void main() {
       taHad = now;
       const [from, to, put] = taEdit(was, now, field.selectionStart);
       // (a line's end typed by a keyboard that does not send the key: as the key, ios_app.m's insertText)
-      if (from === to && put === '\n') { cb.key(7, 0); return; }
+      if (from === to && put === '\n') { tapKey(7, 0); return; }
       if (to > from) cb.text(3, '', from, to);
       if (to > from || put) cb.text(0, put, 0, 0);
     });
@@ -11737,7 +11743,7 @@ void main() {
       const files = [...(e.clipboardData?.files || [])];
       if (files.length) {
         pasteHeld = { files, text: e.clipboardData.getData('text/plain') || '' };
-        cb.key(1000 + 'v'.charCodeAt(0), keysCmd());
+        tapKey(1000 + 'v'.charCodeAt(0), keysCmd());
       } else {
         const t = e.clipboardData?.getData('text/plain') || '';
         if (t && isImeEl(e.target)) cb.text(0, t, 0, 0);
@@ -11892,7 +11898,7 @@ void main() {
     const items = [
       [1, zh ? '剪切' : 'Cut', () => cb.key(14, 0)],
       [2, zh ? '复制' : 'Copy', () => cb.key(13, 0)],
-      [4, zh ? '粘贴' : 'Paste', () => cb.key(1000 + 'v'.charCodeAt(0), keysCmd())],
+      [4, zh ? '粘贴' : 'Paste', () => tapKey(1000 + 'v'.charCodeAt(0), keysCmd())],
       [8, zh ? '全选' : 'Select all', () => cb.key(12, 0)],
       ...menuOwn.map((label, k) => [64, label, () => cb.key(60 + k, 0)]),
     ];

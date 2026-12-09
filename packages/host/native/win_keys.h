@@ -53,12 +53,11 @@ static int catch_code(WPARAM vk, int mods, int altgr) {
   return code;
 }
 
-static int catch_vk(WPARAM vk) {
+static int catch_vk_code(WPARAM vk, int *out_mods) {
   int mods = mods_now();
+  if (out_mods) *out_mods = mods;
   int altgr = (mods & (2 | 4)) == (2 | 4) && GetKeyState(VK_RMENU) < 0;
-  int code = catch_code(vk, mods, altgr);
-  if (code) mb_cb.key(code, mods);
-  return code;
+  return catch_code(vk, mods, altgr);
 }
 
 // Which windows are the run's (KEYS_OURS: win_app.c's windows of one run; else the one, hwnd) and whether one's canvas

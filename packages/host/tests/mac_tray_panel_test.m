@@ -3083,6 +3083,44 @@ int main(int argc, char **argv) {
       CHECK(keyup_space_releases == space_before + 1);
       CHECK(keyup_events == 7 && keyup_last_code == 1032 && keyup_last_mods == 0);
 
+      // Key catcher: hardware ArrowRight pairs keyDown -> MB_OUTSIDE_KEY_UP(4, 0), and menu-bar paste:/undo:/redo:
+      // emit paired MB_OUTSIDE_KEY_UP immediately so menu clicks never leave a key stuck held.
+      v0.keyCatching = 1;
+      v0.imeActive = YES;
+      v0.markedLen = 0;
+      NSEvent *e_kc_right_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                                location:NSZeroPoint
+                                           modifierFlags:0
+                                               timestamp:1.90
+                                            windowNumber:w0.windowNumber
+                                                 context:nil
+                                              characters:@""
+                             charactersIgnoringModifiers:@""
+                                               isARepeat:NO
+                                                 keyCode:124];
+      NSEvent *e_kc_right_up = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                                location:NSZeroPoint
+                                           modifierFlags:0
+                                               timestamp:1.95
+                                            windowNumber:w0.windowNumber
+                                                 context:nil
+                                              characters:@""
+                             charactersIgnoringModifiers:@""
+                                               isARepeat:NO
+                                                 keyCode:124];
+      [v0 keyDown:e_kc_right_dn];
+      CHECK(keyup_events == 7);
+      (void)mb_window_send_event_pre(w0, e_kc_right_up);
+      CHECK(keyup_events == 8 && keyup_last_code == 4 && keyup_last_mods == 0);
+      [v0 paste:nil];
+      CHECK(keyup_events == 9 && keyup_last_code == (1000 + 'v') && keyup_last_mods == 8);
+      [v0 undo:nil];
+      CHECK(keyup_events == 10 && keyup_last_code == (1000 + 'z') && keyup_last_mods == 8);
+      [v0 redo:nil];
+      CHECK(keyup_events == 11 && keyup_last_code == (1000 + 'z') && keyup_last_mods == 9);
+      v0.keyCatching = 0;
+      v0.imeActive = NO;
+
       mb_host_set_outside(NULL);
       crash_stage = 8;
       test_multiwindow_phase2a(v0, s0);

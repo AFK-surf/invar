@@ -1528,18 +1528,35 @@ static NSCursor *cursor_of(int kind) {
                                              : 0;
   return bit == 0 || edit_can_now < 0 || (edit_can_now & bit) != 0;
 }
+static void mac_tap_key(int32_t code, int32_t mods) {
+  mb_cb.key(code, mods);
+  mb_host_outside(MB_OUTSIDE_KEY_UP, code, mods);
+}
+
 - (void)cut:(id)sender { mb_cb.key(14, 8); }
 - (void)copy:(id)sender { mb_cb.key(13, 8); }
 - (void)paste:(id)sender {
   if (self.keyCatching && self.imeActive && self.markedLen == 0) {
-    mb_cb.key(1000 + 'v', 8);
+    mac_tap_key(1000 + 'v', 8);
     return;
   }
   paste_now(8);
 }
 - (void)selectAll:(id)sender { mb_cb.key(12, 8); }
-- (void)undo:(id)sender { mb_cb.key(1000 + 'z', 8); }
-- (void)redo:(id)sender { mb_cb.key(1000 + 'z', 9); }
+- (void)undo:(id)sender {
+  if (self.keyCatching && self.imeActive && self.markedLen == 0) {
+    mac_tap_key(1000 + 'z', 8);
+    return;
+  }
+  mb_cb.key(1000 + 'z', 8);
+}
+- (void)redo:(id)sender {
+  if (self.keyCatching && self.imeActive && self.markedLen == 0) {
+    mac_tap_key(1000 + 'z', 9);
+    return;
+  }
+  mb_cb.key(1000 + 'z', 9);
+}
 
 // Physical top-row digit keys (kVK_ANSI_1..0) map to ASCII digits when Control is held without Shift,
 // so Control+1..9 still match on layouts whose unshifted digit row gives non-ASCII text or punctuation.
@@ -1607,9 +1624,11 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
   }
   // a key catcher's focus (apple_device.h): its keys (a composition under way keeps them)
   if (self.keyCatching && self.imeActive && self.markedLen == 0) {
-    int caught = catch_key_down(e);
+    int cmods = 0;
+    int caught = catch_key_down_code(e, &cmods);
     if (caught) {
       if (cur_key_down_slot) mac_held_record(cur_key_down_slot, e.keyCode, caught);
+      mb_cb.key(caught, cmods);
       return;
     }
   }

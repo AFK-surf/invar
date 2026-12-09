@@ -858,9 +858,10 @@ static gboolean on_key_here(GtkEventControllerKey *k, guint keyval, guint keycod
   int mods = mods_of(state);
   // a key catcher's focus (linux_device.h): its keys (a composition under way keeps them)
   if (ws->key_catching && ws->ime_active && ws->marked_len == 0) {
-    int caught = catch_key(keyval, mods);
+    int caught = catch_key_code(keyval, mods);
     if (caught) {
       linux_held_record(keycode, caught);
+      mb_cb.key(caught, mods);
       return TRUE;
     }
   }
