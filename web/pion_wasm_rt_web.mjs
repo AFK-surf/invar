@@ -1,5 +1,5 @@
 // Pion WebAssembly (wasm32) Minimal Browser Runtime (Zero Node.js Dependencies)
-// Synced from AFK-surf/pion@47991b90fc runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
+// Synced from AFK-surf/pion@204d9dc031 runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
 export const PION_WASM_RT_ABI = 4;
 const TAG_STRING = 1, TAG_BYTES = 2, TAG_ARRAY = 3, TAG_MAP = 7, TAG_CHANNEL = 8, TAG_MUTEX = 9, TAG_ATOMIC = 10, TAG_STRBUF = 11, TAG_SCOPE = 12, TAG_WORLD = 13;
 const FLAG_FROZEN = 1, FLAG_IMMORTAL = 2, HDR = 24, PAGE = 65536;
@@ -1046,16 +1046,20 @@ export function createPionRuntime(opts = {}) {
   function pion_mutex_new(initVal, valIsObj) {
     const o = pion_alloc(16, TAG_MUTEX, 0n), p = pNum(o);
     if (valIsObj && initVal !== 0n) pion_rc_inc(initVal); sync();
-    s64(p, initVal); s32(p + 8, valIsObj | 0); return o;
+    s64(p, initVal); s32(p + 8, valIsObj | 0); s32(p + 12, 0); return o;
   }
-  const pion_mutex_lock = (m) => (sync(), g64(pNum(m)));
+  const pion_mutex_lock = (m) => { const p = pNum(m); sync(); s32(p + 12, 1); return g64(p); };
   function pion_mutex_set(m, newVal) {
     const p = pNum(m); sync(); const isObj = g32(p + 8), old = g64(p);
     if (isObj && newVal !== 0n) pion_rc_inc(newVal); sync();
     s64(p, newVal); if (isObj && old !== 0n) pion_rc_dec(old);
   }
-  const pion_mutex_set_and_unlock = (m, v) => pion_mutex_set(m, v);
-  const pion_mutex_unlock = (_m) => {};
+  const pion_mutex_unlock = (m) => {
+    const p = pNum(m); sync();
+    if (!g32(p + 12)) throw new Error("pion panic: mutex unlock called without holding lock");
+    s32(p + 12, 0);
+  };
+  const pion_mutex_set_and_unlock = (m, v) => { pion_mutex_unlock(m); pion_mutex_set(m, v); };
   function pion_atomic_new(initVal) { const o = pion_alloc(8, TAG_ATOMIC, 0n); sync(); s64(pNum(o), initVal); return o; }
   const pion_atomic_load = (a) => (sync(), g64(pNum(a)));
   const pion_atomic_store = (a, v) => { sync(); s64(pNum(a), v); };
@@ -1177,6 +1181,7 @@ export function createPionRuntime(opts = {}) {
       pion_scope_begin, pion_scope_spawn, pion_scope_end,
       pion_chan_new, pion_chan_send, pion_chan_recv, pion_chan_recv_timeout, pion_chan_try_drain, pion_chan_close,
       pion_tcp_shutdown_write: () => -1,
+      pion_tcp_write_buf_nb: () => -1,
       pion_poll_wakeup_open: () => -1n,
       pion_poll_wakeup_signal: () => 0,
       pion_poll_wakeup_drain: () => -1,
