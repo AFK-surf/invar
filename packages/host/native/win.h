@@ -68,6 +68,55 @@ void *mb_embed_view(int32_t wid);
 void *mb_embed_container(int32_t wid);
 void mb_embed_tick(void);
 void mb_embed_set_host_pump(int active);
+// Headless DXGI shared-texture embed mode (zero child HWND, zero-copy into host compositor):
+// Called on the UI thread after Invar finishes copying a frame into a KeyedMutex-synchronized
+// DXGI_FORMAT_B8G8R8A8_UNORM shared NT handle (`AcquireSync(0)` / `ReleaseSync(0)`).
+// Handle ownership: `nt_handle` is BORROWED from Invar for the lifetime of `(wid, slot_idx, gen)`
+// (closed by Invar on slot reallocation, `mb_embed_detach`, or D3D11 device loss). Hosts that
+// import asynchronously or across processes (e.g. Chromium GPU process) must duplicate the handle
+// synchronously inside this callback and close their own duplicate independently.
+// Thread safety: `mb_embed_release_texture_slot` may be called from any thread (UI-thread calls
+// execute synchronously; off-thread calls enqueue into a fixed-capacity SRWLOCK ring buffer
+// drained on the UI thread, avoiding heap allocations or PostMessage drops). Returns 1 if
+// processed/enqueued, 0 if the off-thread queue is temporarily full and the caller should retry.
+// Every delivery receives a process-monotonic `(gen, frame_serial)` pair validated together with
+// `(wid, slot_idx)` across same-size reuse, resizes, device loss, and surface detach/reattach;
+// stale or duplicate releases are ignored.
+typedef void (*mb_embed_tex_ready_fn)(int32_t wid,
+                                      int32_t slot_idx,
+                                      void *nt_handle,
+                                      uint64_t gen,
+                                      int32_t pw,
+                                      int32_t ph,
+                                      uint64_t frame_serial);
+int32_t mb_embed_attach_texture(int32_t pw, int32_t ph, double scale, int32_t clear_bg);
+void mb_embed_resize_texture(int32_t wid, int32_t pw, int32_t ph, double scale);
+void mb_embed_set_texture_visible(int32_t wid, int32_t visible);
+void mb_embed_set_texture_ready_callback(mb_embed_tex_ready_fn fn);
+int32_t mb_embed_release_texture_slot(int32_t wid, int32_t slot_idx, uint64_t gen, uint64_t frame_serial);
+// Host input injection for headless texture-backed embedded surfaces (logical points / DIPs).
+// `sel_start` and `sel_len` follow editor UTF-16 offset + length semantics.
+void mb_embed_inject_pointer(int32_t wid, int32_t kind, double x, double y, int32_t button);
+void mb_embed_inject_wheel(int32_t wid, double x, double y, double dx, double dy, int32_t mods);
+void mb_embed_inject_key(int32_t wid, int32_t code, int32_t mods, int32_t is_up);
+void mb_embed_inject_text(int32_t wid,
+                          int32_t kind,
+                          const uint16_t *utf16,
+                          int32_t len,
+                          int32_t sel_start,
+                          int32_t sel_len);
+void mb_embed_inject_focus(int32_t wid, int32_t focused);
+int32_t mb_embed_get_ime_state(int32_t wid,
+                               int32_t *out_active,
+                               double *out_x,
+                               double *out_y,
+                               double *out_w,
+                               double *out_h);
+int32_t mb_embed_get_cursor(int32_t wid);
+// Renderer-level headless DXGI shared-texture API (win_render.cpp)
+int mb_render_open_texture(int wid, int pw, int ph, int clear_bg);
+int mb_render_set_texture_ready_callback(mb_embed_tex_ready_fn fn);
+int mb_render_release_texture_slot(int wid, int slot_idx, uint64_t gen, uint64_t frame_serial);
 // Each window of the run its own swap chain, composition target and canvas (the device, its pipelines, the atlas and the
 // composition's device are all the windows'): window `wid`'s made for its HWND (1 made), put in place for the frames
 // drawn in it (mb_render_use: what mb_render_* do is of the window in place), let go of as it closes

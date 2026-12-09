@@ -194,6 +194,7 @@ double mb_app_scale(void) { return 1.0; }
 #include "win_suspend.h"
 static double test_present_time_ms = 0.0;
 #define MB_WIN_TEST_PRESENT_TIME_MS test_present_time_ms
+#include <d3d11_1.h>
 #include "win_render.cpp"
 #include "frame_late.h"
 
@@ -3945,6 +3946,268 @@ int main(void) {
       cached_refresh_at_ms = prev_ref_at;
     }
     if (failed == f0) printf("win_vbuf: pace_idle_flush_and_busyq_cap ok\n");
+  }
+
+  // Headless DXGI shared-texture embed test: render a premultiplied magenta rect
+  // over transparent clear background (`clear_bg=1`), open the exported NT handle
+  // from a SECOND independent D3D11 WARP device (simulating Chromium's GPU process),
+  // synchronize via IDXGIKeyedMutex key 0, read back pixels, verify resize gen bump
+  // and all-3-slots-held fail-open backpressure, then forget cleanly.
+  {
+    int f0 = failed;
+    struct TexEvt {
+      int32_t wid;
+      int32_t slot;
+      void *handle;
+      uint64_t gen;
+      int32_t pw;
+      int32_t ph;
+      uint64_t serial;
+    };
+    static TexEvt last_evt = {};
+    static int evt_count = 0;
+    last_evt = {};
+    evt_count = 0;
+    auto on_ready = [](int32_t wid, int32_t slot, void *h, uint64_t gen,
+                       int32_t pw, int32_t ph, uint64_t ser) {
+      last_evt = {wid, slot, h, gen, pw, ph, ser};
+      evt_count++;
+    };
+    mb_render_set_texture_ready_callback(on_ready);
+    CHECK(mb_render_open_texture(1, 64, 48, 1) == 1);
+    RenderWin *saved_rw = rw;
+    mb_render_use(1);
+    mb_render_set_size(64, 48, 64.0, 48.0, 1.0);
+
+    // One opaque magenta rect at (8, 8, 24, 24) on transparent clear ground.
+    float inst[MB_INST] = {};
+    inst[0] = 8.0f; inst[1] = 8.0f; inst[2] = 24.0f; inst[3] = 24.0f;
+    inst[5] = 0.0f;  // rect
+    inst[8] = 1.0f; inst[9] = 0.0f; inst[10] = 0.5f; inst[11] = 1.0f;
+    inst[16] = 0.0f; inst[17] = 0.0f; inst[18] = 64.0f; inst[19] = 48.0f;
+    int pub1 = mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 1);
+    CHECK(pub1 == 1 && evt_count == 1 && last_evt.wid == 1 && last_evt.handle != NULL &&
+          last_evt.pw == 64 && last_evt.ph == 48 && last_evt.gen == 1 && last_evt.serial == 1);
+
+    // Open exported NT handle from a SECOND independent D3D11 WARP device and verify pixels!
+    ID3D11Device *dev2 = NULL;
+    ID3D11DeviceContext *ctx2 = NULL;
+    D3D_FEATURE_LEVEL fl2 = D3D_FEATURE_LEVEL_11_0;
+    D3D_FEATURE_LEVEL levels2[2] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    HRESULT hr2 = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL,
+                                    D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels2, 2,
+                                    D3D11_SDK_VERSION, &dev2, &fl2, &ctx2);
+    CHECK(SUCCEEDED(hr2) && dev2 != NULL && ctx2 != NULL);
+    if (dev2 && ctx2 && last_evt.handle) {
+      ID3D11Device1 *dev2_1 = NULL;
+      CHECK(SUCCEEDED(dev2->QueryInterface(__uuidof(ID3D11Device1), (void **)&dev2_1)) && dev2_1);
+      ID3D11Texture2D *shared_tex = NULL;
+      if (dev2_1) {
+        HRESULT hro = dev2_1->OpenSharedResource1((HANDLE)last_evt.handle,
+                                                  __uuidof(ID3D11Texture2D), (void **)&shared_tex);
+        CHECK(SUCCEEDED(hro) && shared_tex != NULL);
+        dev2_1->Release();
+      }
+      if (shared_tex) {
+        D3D11_TEXTURE2D_DESC sd = {};
+        shared_tex->GetDesc(&sd);
+        CHECK(sd.Width == 64 && sd.Height == 48 && sd.Format == DXGI_FORMAT_B8G8R8A8_UNORM);
+        IDXGIKeyedMutex *km2 = NULL;
+        CHECK(SUCCEEDED(shared_tex->QueryInterface(__uuidof(IDXGIKeyedMutex), (void **)&km2)) && km2);
+        if (km2) {
+          CHECK(km2->AcquireSync(0, 1000) == S_OK);
+          D3D11_TEXTURE2D_DESC stg_desc = sd;
+          stg_desc.Usage = D3D11_USAGE_STAGING;
+          stg_desc.BindFlags = 0;
+          stg_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+          stg_desc.MiscFlags = 0;
+          ID3D11Texture2D *stg = NULL;
+          CHECK(SUCCEEDED(dev2->CreateTexture2D(&stg_desc, NULL, &stg)) && stg);
+          if (stg) {
+            ctx2->CopyResource(stg, shared_tex);
+            D3D11_MAPPED_SUBRESOURCE map = {};
+            CHECK(SUCCEEDED(ctx2->Map(stg, 0, D3D11_MAP_READ, 0, &map)));
+            if (map.pData) {
+              const uint8_t *base = (const uint8_t *)map.pData;
+              // Outside rect (2, 2): transparent clear (0, 0, 0, 0)
+              const uint8_t *px_out = base + 2 * map.RowPitch + 2 * 4;
+              CHECK(px_out[0] == 0 && px_out[1] == 0 && px_out[2] == 0 && px_out[3] == 0);
+              // Inside rect (16, 16): BGRA for (r=1.0, g=0.0, b=0.5, a=1.0) -> B~128, G=0, R=255, A=255
+              const uint8_t *px_in = base + 16 * map.RowPitch + 16 * 4;
+              CHECK(px_in[0] >= 120 && px_in[0] <= 135 && px_in[1] <= 4 &&
+                    px_in[2] >= 250 && px_in[3] == 255);
+              ctx2->Unmap(stg, 0);
+            }
+            stg->Release();
+          }
+          CHECK(SUCCEEDED(km2->ReleaseSync(0)));
+          km2->Release();
+        }
+        shared_tex->Release();
+      }
+      ctx2->Release();
+      dev2->Release();
+    }
+
+    // Identical no-op frame (must_present=0) skips copy & callback!
+    int noop = mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 0);
+    CHECK(noop == 0 && evt_count == 1);
+
+    // Same-size reuse gives a strictly new frame_serial so stale release for e1 CANNOT unlock e1_b!
+    TexEvt e1 = last_evt;
+    CHECK(mb_render_release_texture_slot(1, e1.slot, e1.gen, e1.serial) == 0);
+    inst[0] = 9.0f;
+    CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 1) == 1 && evt_count == 2);
+    TexEvt e1_b = last_evt;
+    CHECK(e1_b.slot == e1.slot && e1_b.gen == e1.gen && e1_b.serial > e1.serial);
+    // Stale duplicate release with e1.serial MUST fail and leave slot 0 in-flight.
+    CHECK(mb_render_release_texture_slot(1, e1.slot, e1.gen, e1.serial) == 0);
+    CHECK(mb_win_shared_tex_in_flight(&render_wins[1].ext_ring) == 1);
+
+    // Fill slots 1 and 2 without releasing -> 4th frame fails open (0, never blocks/overwrites).
+    inst[0] = 10.0f;
+    CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 1) == 1 && evt_count == 3);
+    TexEvt e2 = last_evt;
+    inst[0] = 12.0f;
+    CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 1) == 1 && evt_count == 4);
+    TexEvt e3 = last_evt;
+    inst[0] = 14.0f;
+    CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 1) == 0 && evt_count == 4);
+
+    // Release slot 0 after backpressure -> signals wake (returns 1), then resize to 96x64
+    // and render -> reuses slot 0 with bumped gen & 96x64 size!
+    CHECK(mb_render_release_texture_slot(1, e1_b.slot, e1_b.gen, e1_b.serial) == 1);
+    mb_render_set_size(96, 64, 96.0, 64.0, 1.0);
+    inst[18] = 96.0f; inst[19] = 64.0f;
+    CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 1) == 1 && evt_count == 5);
+    CHECK(last_evt.slot == 0 && last_evt.pw == 96 && last_evt.ph == 64 && last_evt.gen > e3.gen);
+    TexEvt e4 = last_evt;
+
+    CHECK(mb_render_release_texture_slot(1, e2.slot, e2.gen, e2.serial) == 0);
+    CHECK(mb_render_release_texture_slot(1, e3.slot, e3.gen, e3.serial) == 0);
+    CHECK(mb_render_release_texture_slot(1, e4.slot, e4.gen, e4.serial) == 0);
+
+    // Unregister callback -> 4 changing frames consume ZERO slots and leave shown_ok == 0.
+    // Re-registering callback returns 1 (has ext surface) and next static frame delivers!
+    mb_render_set_texture_ready_callback(NULL);
+    for (int k = 0; k < 4; k++) {
+      inst[0] = 20.0f + (float)k;
+      CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 0) == 0);
+    }
+    CHECK(mb_win_shared_tex_in_flight(&render_wins[1].ext_ring) == 0 && evt_count == 5);
+    CHECK(mb_render_set_texture_ready_callback(on_ready) == 1);
+    CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 0) == 1 && evt_count == 6);
+    CHECK(mb_render_release_texture_slot(1, last_evt.slot, last_evt.gen, last_evt.serial) == 0);
+
+    // WAIT_ABANDONED discards & recreates the slot with a higher gen (never calls ReleaseSync on abandoned mutex).
+    static int abandon_once = 0;
+    abandon_once = 1;
+    test_ext_acquire_override_fn = [](int, uint64_t) -> HRESULT {
+      if (abandon_once) { abandon_once = 0; return WAIT_ABANDONED; }
+      return S_OK;
+    };
+    uint64_t gen_before_abandon = last_evt.gen;
+    inst[0] = 28.0f;
+    CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 1) == 1 && evt_count == 7);
+    CHECK(last_evt.gen > gen_before_abandon);
+    CHECK(mb_render_release_texture_slot(1, last_evt.slot, last_evt.gen, last_evt.serial) == 0);
+
+    // WAIT_TIMEOUT skips busy slot and tries another idle slot in the same frame; if all time out,
+    // fails open and schedules wake retry.
+    static int timeout_budget = 0;
+    timeout_budget = 1;
+    test_ext_acquire_override_fn = [](int, uint64_t) -> HRESULT {
+      if (timeout_budget > 0) { timeout_budget--; return WAIT_TIMEOUT; }
+      return S_OK;
+    };
+    inst[0] = 30.0f;
+    CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 1) == 1 && evt_count == 8);
+    CHECK(mb_render_release_texture_slot(1, last_evt.slot, last_evt.gen, last_evt.serial) == 0);
+    timeout_budget = 10;
+    inst[0] = 32.0f;
+    CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 1) == 0 && evt_count == 8);
+    CHECK(render_wins[1].shown_ok == 0);
+    test_ext_acquire_override_fn = NULL;
+    // Static retry with identical inst succeeds once mutex clears (no external input needed).
+    CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 0) == 1 && evt_count == 9);
+    CHECK(mb_render_release_texture_slot(1, last_evt.slot, last_evt.gen, last_evt.serial) == 0);
+
+    // Re-opening same wid=1 preserves strictly monotonic gen and serial across forget/reopen.
+    TexEvt prev_before_reopen = last_evt;
+    mb_render_forget(1);
+    CHECK(mb_render_open_texture(1, 64, 48, 1) == 1);
+    mb_render_use(1);
+    mb_render_set_size(64, 48, 64.0, 48.0, 1.0);
+    inst[18] = 64.0f; inst[19] = 48.0f;
+    CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 1) == 1 && evt_count == 10);
+    CHECK(last_evt.gen > prev_before_reopen.gen && last_evt.serial > prev_before_reopen.serial);
+    CHECK(mb_render_release_texture_slot(1, prev_before_reopen.slot, prev_before_reopen.gen, prev_before_reopen.serial) == 0);
+    CHECK(mb_render_release_texture_slot(1, last_evt.slot, last_evt.gen, last_evt.serial) == 0);
+
+    // ensure_canvas DXGI_ERROR_DEVICE_REMOVED triggers device_lost_pending and cleanly rebuilds.
+    uint32_t rb_before = dev_rebuild_count;
+    test_ensure_canvas_hr_override = DXGI_ERROR_DEVICE_REMOVED;
+    mb_render_set_size(80, 56, 80.0, 56.0, 1.0);
+    inst[18] = 80.0f; inst[19] = 56.0f;
+    CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 1) == 0);
+    CHECK(dev_rebuild_count > rb_before);
+    CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 0) == 1 && evt_count == 11);
+    CHECK(mb_render_release_texture_slot(1, last_evt.slot, last_evt.gen, last_evt.serial) == 0);
+
+    // Device removed during shared-slot allocation MUST abort delivery immediately (zero callback
+    // with wiped NULL canvas!), rebuild device, and let the next frame paint and deliver cleanly.
+    uint32_t rb_alloc = dev_rebuild_count;
+    int evt_before_alloc_loss = evt_count;
+    test_ext_slot_alloc_hr_override = DXGI_ERROR_DEVICE_REMOVED;
+    mb_render_set_size(72, 52, 72.0, 52.0, 1.0);
+    inst[18] = 72.0f; inst[19] = 52.0f;
+    CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 1) == 0 && evt_count == evt_before_alloc_loss);
+    CHECK(dev_rebuild_count > rb_alloc);
+    CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 0) == 1 && evt_count == evt_before_alloc_loss + 1);
+    CHECK(mb_render_release_texture_slot(1, last_evt.slot, last_evt.gen, last_evt.serial) == 0);
+
+    // Device removed during post-WAIT_ABANDONED reallocation MUST also abort delivery with zero
+    // callback and recover cleanly on the next frame.
+    uint32_t rb_ab_loss = dev_rebuild_count;
+    int evt_before_ab_loss = evt_count;
+    abandon_once = 1;
+    test_ext_acquire_override_fn = [](int, uint64_t) -> HRESULT {
+      if (abandon_once) { abandon_once = 0; return WAIT_ABANDONED; }
+      return S_OK;
+    };
+    test_ext_slot_alloc_hr_override = DXGI_ERROR_DEVICE_REMOVED;
+    inst[0] = 34.0f;
+    CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 1) == 0 && evt_count == evt_before_ab_loss);
+    CHECK(dev_rebuild_count > rb_ab_loss);
+    test_ext_acquire_override_fn = NULL;
+    CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 0) == 1 && evt_count == evt_before_ab_loss + 1);
+    CHECK(mb_render_release_texture_slot(1, last_evt.slot, last_evt.gen, last_evt.serial) == 0);
+
+    // Two concurrently attached texture surfaces receive strictly distinct process-monotonic (gen, serial).
+    CHECK(mb_render_open_texture(2, 64, 48, 1) == 1);
+    mb_render_use(2);
+    mb_render_set_size(64, 48, 64.0, 48.0, 1.0);
+    inst[18] = 64.0f; inst[19] = 48.0f;
+    TexEvt w1_evt = last_evt;
+    CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 1) == 1);
+    CHECK(last_evt.wid == 2 && last_evt.gen > w1_evt.gen && last_evt.serial > w1_evt.serial);
+    CHECK(mb_render_release_texture_slot(2, last_evt.slot, last_evt.gen, last_evt.serial) == 0);
+    mb_render_forget(2);
+    mb_render_use(1);
+
+    // Re-entrant mb_render_forget inside callback leaves state clean with zero crash.
+    int evt_before_forget = evt_count;
+    mb_render_set_texture_ready_callback([](int32_t wid, int32_t, void *, uint64_t, int32_t, int32_t, uint64_t) {
+      evt_count++;
+      mb_render_forget(wid);
+    });
+    inst[0] = 36.0f;
+    CHECK(mb_render_present_opts(inst, 1, 0.0, 0.0, 0.0, 1) == 1 && evt_count == evt_before_forget + 1);
+    CHECK(render_wins[1].external_tex == 0);
+
+    mb_render_set_texture_ready_callback(NULL);
+    rw = saved_rw;
+    if (failed == f0) printf("win_vbuf: external_dxgi_shared_texture_cross_device ok\n");
   }
 
   // (last: both tear down the offscreen device)

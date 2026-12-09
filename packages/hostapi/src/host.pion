@@ -53,6 +53,7 @@ pub struct Host {
   pub mut run : (String, (Double, Double, Double, Double) -> Unit, (Int, Double, Double, Int) -> Unit, (Double, Double, Double, Double, Int) -> Unit, (Int, Int) -> Unit, (Int, String, Int, Int) -> Unit) -> Unit
   pub mut embed_start : Option[((Double, Double, Double, Double) -> Unit, (Int, Double, Double, Int) -> Unit, (Double, Double, Double, Double, Int) -> Unit, (Int, Int) -> Unit, (Int, String, Int, Int) -> Unit) -> Unit]
   pub mut embed_attach : Option[(Ptr, Bool) -> Int]
+  pub mut embed_attach_texture : Option[(Int, Int, Double, Bool) -> Int]
   pub mut embed_detach : Option[(Int) -> Unit]
   pub mut embed_view : Option[(Int) -> Ptr]
   pub mut embed_container : Option[(Int) -> Ptr]
@@ -398,6 +399,7 @@ pub fn Host::noop() -> Host {
     run: fn(_, _, _, _, _, _) { halt::saying("mbui: no host: an app's main imports mbui/host", loc="host.pion:373:33") },
     embed_start: Option::None,
     embed_attach: Option::None,
+    embed_attach_texture: Option::None,
     embed_detach: Option::None,
     embed_view: Option::None,
     embed_container: Option::None,
@@ -1242,6 +1244,15 @@ pub fn embed_start(frame : (Double, Double, Double, Double) -> Unit, pointer : (
 pub fn embed_attach(parent_view : Ptr, clear_bg : Bool) -> Int {
   match current.v.embed_attach {
     Some(f) => f(parent_view, clear_bg)
+    None => -1
+  }
+}
+
+///|
+/// Attaches a new headless DXGI shared-texture embedded Invar surface (Windows only), returning `wid >= 1` or `-1`.
+pub fn embed_attach_texture(pw : Int, ph : Int, scale : Double, clear_bg : Bool) -> Int {
+  match current.v.embed_attach_texture {
+    Some(f) => f(pw, ph, scale, clear_bg)
     None => -1
   }
 }

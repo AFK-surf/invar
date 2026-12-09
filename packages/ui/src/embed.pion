@@ -66,6 +66,28 @@ pub fn embed_attach(parent_view : Ptr, what : String, clear_bg~ : Bool = false) 
 }
 
 ///|
+/// Attaches a new headless DXGI shared-texture embedded Invar surface (Windows only),
+/// registering its `what` tag and window slot state just like `embed_attach`.
+pub fn embed_attach_texture(
+  pw : Int,
+  ph : Int,
+  scale : Double,
+  what : String,
+  clear_bg~ : Bool = false,
+) -> Int {
+  let wid = hostapi::embed_attach_texture(pw, ph, scale, clear_bg)
+  if wid <= 0 {
+    return -1
+  }
+  window_open_seq.v = window_open_seq.v + 1
+  let open_gen = window_open_seq.v
+  window_live_gen[wid] = open_gen
+  windows_beside.set(wid, what)
+  window_state_opened(wid)
+  wid
+}
+
+///|
 /// Detaches embedded surface `wid`, disposing its reactive UI tree, signals, and GPU resources.
 pub fn embed_detach(wid : Int) -> Unit {
   if wid <= 0 {
