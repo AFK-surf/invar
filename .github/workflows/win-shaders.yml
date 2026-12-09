@@ -3,17 +3,7 @@ name: Windows Shaders Bake & WARP Smoke
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'README.md'
-      - 'AGENTS.md'
-      - 'LICENSE'
-      - 'docs/**'
   pull_request:
-    paths-ignore:
-      - 'README.md'
-      - 'AGENTS.md'
-      - 'LICENSE'
-      - 'docs/**'
 
 concurrency:
   group: win-shaders-${{ github.ref }}
