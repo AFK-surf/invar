@@ -220,6 +220,7 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
 }
 void mb_render_skip_hidden(void) { render_skip_hidden_calls++; }
 void mb_render_trim(void) {}
+void mb_render_trim_window(void) {}
 int mb_render_gpu_unhealthy(void) { return 0; }
 void mb_render_set_clear(int wid, int on) {
   render_clear_calls++;
