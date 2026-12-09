@@ -261,8 +261,8 @@ html[data-theme-mode="daylight"] .icon-btn .i-light { opacity: 1; transform: non
 /* ───────────── Theme change: the new polarity blooms from the theme button over the old one ─────────────
    One image for the DOM and the 3D backdrop. The front is soft-edged and runs on a spring curve (it gathers
    speed, sweeps, then glides to rest), not a hard circle at an even pace. The feather is a narrow band ahead
-   of the solid core, so there is never a grey halfway frame where inverted text vanishes. Without `@property`
-   support `--vt-p` stays 1, which is an instant swap. */
+   of the solid core, so there is never a grey halfway frame where inverted text vanishes. `--vt-p` has to be
+   registered to interpolate; every browser with view transitions also has `@property`. */
 @property --vt-p { syntax: '<number>'; inherits: false; initial-value: 1; }
 html.is-theme-vt::view-transition-old(root) { animation: none; }
 html.is-theme-vt::view-transition-new(root) {
