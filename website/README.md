@@ -4,13 +4,13 @@ Static site generator and Wasm32 physics runtime for the official Invar website,
 
 ## Layout
 - `website/src/main.pion` — pure-Pion static site generator (`invar_site`).
-- `website/brand_rt/` — pure-Pion Wasm32 spring physics runtime (`brand_rt.wasm`), built with `pionc build --target wasm32 --release --emit-web-rt` (ABI v4).
+- `website/brand_rt/` — pure-Pion Wasm32 spring physics runtime (`brand_rt.wasm`), built with `pionc build --target wasm32 --release --emit-web-rt` (ABI v5).
 - `website/phone_demo/` — pure-Pion interactive `packages/lg` iOS 27 demo app compiled reproducibly via `invar web build --pkg website/phone_demo --opt` and mounted inside the 1:1 Apple bezel.
 - `website/web/` — HTML, CSS, WebGL2 sculpture renderer, and static assets (reusing `web/inter.woff2` and `LICENSES/*` from the repo root).
 
 ## Build
 ```sh
-# 1. Build Wasm32 sculpture physics runtime + official ABI v4 JS runtime
+# 1. Build Wasm32 sculpture physics runtime + official ABI v5 JS runtime
 pionc build --target wasm32 --release --emit-web-rt website/brand_rt -o out/brand_rt.wasm
 
 # 2. (Optional) Build the interactive packages/lg iPhone demo & WebGL2 Studio
