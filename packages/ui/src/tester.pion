@@ -286,6 +286,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   outside_told.v = hostapi::set_outside(fn(k, id, st) { on_outside(k, id, st) })
   // (the hand as its fake host says it first: @ui.pointing)
   host_pointing.v = None
+  hand.pointing.set(signals::untracked(fn() { pointing() }))
   // (the size of words a test said over its fake host's: set_font_scale)
   said_font_scale.v = None
   commit_counts[0] = 0

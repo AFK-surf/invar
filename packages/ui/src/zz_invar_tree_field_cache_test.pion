@@ -449,6 +449,7 @@ test "tree_field: enter_sends_auto follows dynamic pointing() switches without p
   t.draw()
   t.key(key_enter)
   tfc_check(submitted_ov.v == 1, "field_sends_by(true) must submit on Enter")
+  set_pointing(None)
 }
 
 test "tree_field: FieldPaintCache preserves Tester::text_runs parity across steady and shifted frames" {
