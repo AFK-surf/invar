@@ -2018,7 +2018,7 @@ pub fn Tester::drive(self : Tester, script : String, max? : Int, each? : (Tester
 ///|
 /// A driven run whose observer can stop it when its own work fails (a film's renderer or writer).
 fn Tester::drive_while(self : Tester, script : String, max~ : Int, each~ : (Tester) -> Bool) -> Array[String] {
-  self.fake.logs.clear()
+  self.fake.clear_logs()
   drive_start(script, "")
   let mut n = 0
   while driver.v is Some(_) && n < max {
@@ -2031,7 +2031,7 @@ fn Tester::drive_while(self : Tester, script : String, max~ : Int, each~ : (Test
     }
     n = n + 1
   }
-  self.fake.logs.copy()
+  self.fake.logs_copy()
 }
 
 ///|

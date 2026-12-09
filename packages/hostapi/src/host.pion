@@ -106,7 +106,6 @@ pub struct Host {
   pub mut clipboard_secret_off : () -> Unit
   pub mut clipboard_id : Int
   pub mut clipboard_set_image : (Bytes) -> Unit
-  pub mut log : (String) -> Unit
   pub mut bench_mode : () -> Int
   pub mut set_outside : ((Int, Int, Int) -> Unit) -> Bool
   pub mut answers_by_frame : (Int) -> Bool
@@ -229,8 +228,6 @@ pub struct Host {
   pub mut pk_bytes : (Int, Int) -> Bytes
   pub mut pk_info : (Int, Int) -> String
   pub mut pk_end : (Int) -> Unit
-  pub mut pk_read : (Int, Int64, Int64) -> Option[Bytes]
-  pub mut pk_release : (Int) -> Unit
   pub mut kp_begin : (String, String, Int) -> Int
   pub mut kp_append : (Int, Bytes) -> Int
   pub mut kp_finish : (Int) -> Unit
@@ -453,7 +450,6 @@ pub fn Host::noop() -> Host {
     clipboard_secret_off: fn() { () },
     clipboard_id: next_clipboard_id(),
     clipboard_set_image: fn(_) { () },
-    log: fn(_) { () },
     bench_mode: fn() { 0 },
     set_outside: fn(_) { false },
     answers_by_frame: fn(_) { false },
@@ -576,8 +572,6 @@ pub fn Host::noop() -> Host {
     pk_bytes: fn(_, _) { "".to_bytes() },
     pk_info: fn(_, _) { "" },
     pk_end: fn(_) { () },
-    pk_read: fn(_, _, _) { Option::None },
-    pk_release: fn(_) { () },
     kp_begin: fn(_, _, _) { 0 },
     kp_append: fn(_, _) { 0 },
     kp_finish: fn(_) { () },
@@ -1375,6 +1369,8 @@ pub fn platform() -> Int {
 }
 
 ///|
+/// Requests a frame from the host on the **render thread** (not `Send` — background OS threads and
+/// `ui::Worker` tasks must call `hostapi::wake_now()` / `ui::wake_now()` instead).
 pub fn request_frame() -> Unit {
   (current.v.request_frame)()
 }
@@ -1763,8 +1759,19 @@ pub fn clipboard_set_image(data : Bytes) -> Unit {
 }
 
 ///|
+/// Thread-safe host log sink callable from both the render thread and background `ui::Worker` threads
+/// (`Send`-clean). Dispatches to the registered lock-free native C / Web bridge log callback
+/// (`set_native_log` / `invar_hostapi_call_native_log`), or appends to the synchronized test log buffer
+/// when `set_test_log_capture(true)` is active under `Tester` / `FakeHost`.
 pub fn log(s : String) -> Unit {
-  (current.v.log)(s)
+  if c_call_native_log(str_data_ptr(s), s.length().to_int64()) != 0 {
+    return
+  }
+  if test_log_capture.load() != 0 {
+    test_log_buf.with_lock(fn(q : Array[String]) -> Unit {
+      q.push(s)
+    })
+  }
 }
 
 ///|
@@ -2739,16 +2746,6 @@ fn pk_bytes(id : Int, i : Int) -> Bytes {
 ///|
 fn pk_end(id : Int) -> Unit {
   (current.v.pk_end)(id)
-}
-
-///|
-fn pk_read(file : Int, start : Int64, end : Int64) -> Option[Bytes] {
-  (current.v.pk_read)(file, start, end)
-}
-
-///|
-fn pk_release(file : Int) -> Unit {
-  (current.v.pk_release)(file)
 }
 
 ///|

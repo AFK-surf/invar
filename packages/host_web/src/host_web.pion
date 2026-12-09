@@ -261,7 +261,6 @@ extern "C" fn mb_web_clipboard_set_then(s : Ptr, s_len : Int64, id : Int) -> Uni
 extern "C" fn mb_web_clipboard_set_html_then(text : Ptr, text_len : Int64, html : Ptr, html_len : Int64, id : Int) -> Unit = "mb_web_clipboard_set_html_then"
 extern "C" fn mb_web_clipboard_secret_then(s : Ptr, s_len : Int64, clear_ms : Double, id : Int) -> Unit = "mb_web_clipboard_secret_then"
 extern "C" fn mb_web_clipboard_secret_off() -> Unit = "mb_web_clipboard_secret_off"
-extern "C" fn mb_web_log(s : Ptr, s_len : Int64) -> Unit = "mb_web_log"
 extern "C" fn mb_web_bench_mode() -> Int = "mb_web_bench_mode"
 extern "C" fn mb_web_exit(code : Int) -> Unit = "mb_web_exit"
 extern "C" fn mb_web_set_cursor(kind : Int) -> Unit = "mb_web_set_cursor"
@@ -310,7 +309,6 @@ extern "C" fn mb_web_pk_name(id : Int, i : Int) -> Ptr = "mb_web_pk_name"
 extern "C" fn mb_web_pk_bytes(id : Int, i : Int) -> Ptr = "mb_web_pk_bytes"
 extern "C" fn mb_web_pk_info(id : Int, i : Int) -> Ptr = "mb_web_pk_info"
 extern "C" fn mb_web_pk_end(id : Int) -> Unit = "mb_web_pk_end"
-extern "C" fn mb_web_pk_release(file : Int) -> Unit = "mb_web_pk_release"
 
 // Keep / download / save & share
 extern "C" fn mb_web_kp_begin(name : Ptr, name_len : Int64, mime : Ptr, mime_len : Int64, way : Int) -> Int = "mb_web_kp_begin"
@@ -732,8 +730,6 @@ pub fn web_host() -> hostapi::Host {
   h.pk_bytes = fn(id : Int, i : Int) -> Bytes { take_raw_bytes(mb_web_pk_bytes(id, i)) }
   h.pk_info = fn(id : Int, i : Int) -> String { take_c_str(mb_web_pk_info(id, i)) }
   h.pk_end = fn(id : Int) -> Unit { mb_web_pk_end(id) }
-  h.pk_read = fn(_file : Int, _start : Int64, _end : Int64) -> Option[Bytes] { Option::None }
-  h.pk_release = fn(file : Int) -> Unit { mb_web_pk_release(file) }
 
   h.kp_begin = fn(name : String, mime : String, way : Int) -> Int {
     mb_web_kp_begin(str_data_ptr(name), name.length().to_int64(), str_data_ptr(mime), mime.length().to_int64(), way)
@@ -948,10 +944,7 @@ pub fn web_host() -> hostapi::Host {
   h.pointer_delta = fn(out : FixedArray[Double]) -> Unit { mb_web_pointer_delta(array_data_ptr(out)) }
   h.gamepads = fn(out : FixedArray[Double]) -> Int { mb_web_gamepads(array_data_ptr(out), out.length()) }
 
-  // Logging, environment, accessibility preferences, callbacks
-  h.log = fn(s : String) -> Unit {
-    mb_web_log(str_data_ptr(s), s.length().to_int64())
-  }
+  // Environment, accessibility preferences, callbacks (log dispatches via invar_hostapi_call_native_log)
   h.bench_mode = fn() -> Int { mb_web_bench_mode() }
   h.exit = fn(code : Int) -> Unit { mb_web_exit(code) }
   h.set_cursor = fn(kind : Int) -> Unit { mb_web_set_cursor(kind) }

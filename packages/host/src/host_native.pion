@@ -140,6 +140,9 @@ extern "C" fn c_platform() -> Int = "mb_host_platform"
 extern "C" fn c_request_frame() -> Unit = "mb_host_request_frame"
 extern "C" fn c_wake_now() -> Unit = "mb_host_wake_now"
 extern "C" fn c_wake_now_ptr() -> Ptr = "mb_host_wake_now_ptr"
+extern "C" fn c_log_ptr() -> Ptr = "mb_host_log_ptr"
+extern "C" fn c_picked_read_ptr() -> Ptr = "mb_host_picked_read_ptr"
+extern "C" fn c_picked_release_ptr() -> Ptr = "mb_host_picked_release_ptr"
 extern "C" fn c_frames_paced(hz : Double) -> Unit = "mb_host_frames_paced"
 extern "C" fn c_wake_after(ms : Double) -> Unit = "mb_host_wake_after"
 
@@ -247,7 +250,6 @@ extern "C" fn c_clipboard_image(data : Ptr, data_len : Int64) -> Unit = "pion_ho
 extern "C" fn c_clipboard_secret(s : Ptr, s_len : Int64, clear_ms : Double) -> Unit = "pion_host_clipboard_secret"
 extern "C" fn c_clipboard_secret_result(s : Ptr, s_len : Int64, clear_ms : Double) -> Int = "pion_host_clipboard_secret_result"
 extern "C" fn c_clipboard_secret_off() -> Unit = "mb_host_clipboard_secret_off"
-extern "C" fn c_log(s : Ptr, s_len : Int64) -> Unit = "pion_host_log"
 extern "C" fn c_bench_mode() -> Int = "mb_host_bench_mode"
 extern "C" fn c_set_outside(f : Ptr) -> Int = "mb_host_set_outside"
 extern "C" fn c_frame_awaiting(awaiting : Int, what : Ptr, what_len : Int64) -> Unit = "pion_host_frame_awaiting"
@@ -432,8 +434,6 @@ extern "C" fn c_pk_bytes(id : Int, i : Int) -> Ptr = "pion_host_pk_bytes"
 extern "C" fn c_pk_info(id : Int, i : Int) -> Ptr = "pion_host_pk_info"
 extern "C" fn c_pk_end(id : Int) -> Unit = "mb_host_pick_end"
 extern "C" fn c_pk_photo(src : Ptr, src_len : Int64) -> Int = "pion_host_pk_photo"
-extern "C" fn c_pk_read(file : Int, start : Int64, end : Int64) -> Ptr = "pion_host_pk_read"
-extern "C" fn c_pk_release(file : Int) -> Unit = "pion_host_pk_release"
 
 extern "C" fn c_kp_begin(name : Ptr, name_len : Int64, mime : Ptr, mime_len : Int64, way : Int) -> Int = "pion_host_kp_begin"
 extern "C" fn c_kp_append(id : Int, data : Ptr, data_len : Int64) -> Int = "pion_host_kp_append"
@@ -734,6 +734,9 @@ fn platform() -> Int { c_platform() }
 fn request_frame() -> Unit { c_request_frame() }
 pub fn wake_now() -> Unit { c_wake_now() }
 pub fn wake_now_ptr() -> Ptr { c_wake_now_ptr() }
+pub fn log_ptr() -> Ptr { c_log_ptr() }
+pub fn picked_read_ptr() -> Ptr { c_picked_read_ptr() }
+pub fn picked_release_ptr() -> Ptr { c_picked_release_ptr() }
 fn frames_paced(hz : Double) -> Unit { c_frames_paced(hz) }
 fn wake_after(ms : Double) -> Unit { c_wake_after(ms) }
 
@@ -1011,7 +1014,6 @@ fn clipboard_set_secret_then(s : String, clear_ms : Double, done : (Bool) -> Uni
   done(c_clipboard_secret_result(str_data_ptr(s), s.length().to_int64(), clear_ms) != 0)
 }
 fn clipboard_secret_off() -> Unit { c_clipboard_secret_off() }
-fn log(s : String) -> Unit { c_log(str_data_ptr(s), s.length().to_int64()) }
 fn bench_mode() -> Int { c_bench_mode() }
 
 fn set_outside(f : (Int, Int, Int) -> Unit) -> Bool {
@@ -1201,8 +1203,6 @@ fn pk_bytes(id : Int, i : Int) -> Bytes { take_mb_bytes(c_pk_bytes(id, i)) }
 fn pk_info(id : Int, i : Int) -> String { take_c_str(c_pk_info(id, i)) }
 fn pk_end(id : Int) -> Unit { c_pk_end(id) }
 fn pk_photo(src : String) -> Int { c_pk_photo(str_data_ptr(src), src.length().to_int64()) }
-fn pk_read(file : Int, start : Int64, end : Int64) -> Option[Bytes] { take_mb_bytes_opt(c_pk_read(file, start, end)) }
-fn pk_release(file : Int) -> Unit { c_pk_release(file) }
 
 fn kp_begin(name : String, mime : String, way : Int) -> Int {
   c_kp_begin(str_data_ptr(name), name.length().to_int64(), str_data_ptr(mime), mime.length().to_int64(), way)

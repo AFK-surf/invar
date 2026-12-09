@@ -168,6 +168,11 @@ REQUIRED_SYMS=(
   _invar_host_post_drop_utf8
   _invar_hostapi_set_native_wake
   _invar_hostapi_call_native_wake
+  _invar_hostapi_set_native_log
+  _invar_hostapi_call_native_log
+  _invar_hostapi_set_native_picked
+  _invar_hostapi_call_native_pk_read
+  _invar_hostapi_call_native_pk_release
   _pion_host_run
   _pion_host_present
   _pion_host_shape

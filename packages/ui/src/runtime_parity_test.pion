@@ -1329,8 +1329,14 @@ test "ui::pick hold=true + picked_read / picked_release end-to-end via Tester::p
   debug_assert(picked_read(p.held, -1L, 4L) is Option::None, "negative start fails closed")
   debug_assert(picked_read(p.held, 8L, 4L) is Option::None, "end < start fails closed")
 
-  // Release invalidates handle
+  // Release invalidates handle and Tester spies record reads, releases, and hostapi::log lines
+  debug_assert(t.picked_read_calls().length() == 3, "Tester::picked_read_calls records 3 valid reads")
   picked_release(p.held)
+  let rels = t.picked_release_calls()
+  debug_assert(rels.length() == 1 && rels[0] == p.held, "Tester::picked_release_calls records released handle")
   debug_assert(picked_read(p.held, 0L, 4L) is Option::None, "post-release picked_read returns None")
+  hostapi::log("picked-spy-check")
+  let tlogs = t.logs()
+  debug_assert(tlogs.length() >= 1 && tlogs[tlogs.length() - 1] == "picked-spy-check", "Tester::logs observes hostapi::log")
   t.dispose()
 }

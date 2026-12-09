@@ -145,7 +145,6 @@ pub fn native_host() -> hostapi::Host {
   h.clipboard_set_secret_then = Some(clipboard_set_secret_then)
   h.clipboard_secret_off = clipboard_secret_off
   h.clipboard_id = 1
-  h.log = log
   h.bench_mode = bench_mode
   h.set_outside = set_outside
   h.frame_awaiting = frame_awaiting
@@ -262,8 +261,6 @@ pub fn native_host() -> hostapi::Host {
   h.pk_info = pk_info
   h.pk_end = pk_end
   h.pk_photo = pk_photo
-  h.pk_read = pk_read
-  h.pk_release = pk_release
   h.kp_begin = kp_begin
   h.kp_append = kp_append
   h.kp_finish = kp_finish
@@ -377,7 +374,8 @@ pub fn native_host_ext() -> hostapi::HostExt {
 }
 
 /// Installs the native host into `hostapi` as the active global host, installs Invar host
-/// extensions, and wires the lock-free cross-OS-thread native wake callback (`mb_host_wake_now`).
+/// extensions, and wires the lock-free cross-OS-thread native bridges (`mb_host_wake_now`,
+/// `pion_host_log`, `mb_host_picked_read`, `mb_host_picked_release`).
 pub fn install() -> Unit {
   hostapi::set_host(native_host())
   hostapi::set_host_ext(native_host_ext())
@@ -401,6 +399,8 @@ pub fn install() -> Unit {
   hostapi::set_display_capture_hook(display_capture)
   hostapi::set_display_capture_cursor_hook(display_capture_at_cursor)
   hostapi::set_native_wake(wake_now_ptr())
+  hostapi::set_native_log(log_ptr())
+  hostapi::set_native_picked(picked_read_ptr(), picked_release_ptr())
 }
 
 /// Initializes the offscreen Apple Metal render surface (`w` x `h` points at `scale` px/pt)

@@ -527,6 +527,7 @@ fn fake_drop_drive(f : FakeHost, text : String) -> Bool {
 ///|
 /// The app ended (a scripted run's verdict): noted on its log ("EXIT <code>").
 fn FakeHost::exit(self : FakeHost, code : Int) -> Unit {
+  self.sync_logs()
   self.logs.push("EXIT \{code}")
 }
 
@@ -646,36 +647,6 @@ fn FakeHost::pk_end(self : FakeHost, id : Int) -> Unit {
     Some(a) => a.taken = true
     Option::None => ()
   }
-}
-
-///|
-fn FakeHost::pk_read(self : FakeHost, file : Int, start : Int64, end : Int64) -> Option[Bytes] {
-  if file <= 0 || start < 0L || end < start {
-    return Option::None
-  }
-  match self.picked_held.get(file) {
-    Some(b) => {
-      let n = b.length().to_int64()
-      let lo = if start >= n { n } else { start }
-      let hi = if end > n { n } else { end }
-      let len = (hi - lo).to_int()
-      if len <= 0 {
-        Some(Bytes::new(0))
-      } else {
-        let out = Bytes::new(len)
-        for i in 0..<len {
-          out[i] = b[lo.to_int() + i]
-        }
-        Some(out)
-      }
-    }
-    Option::None => Option::None
-  }
-}
-
-///|
-fn FakeHost::pk_release(self : FakeHost, file : Int) -> Unit {
-  self.picked_held.remove(file)
 }
 
 ///|
@@ -1480,8 +1451,25 @@ fn FakeHost::a11y_tree(self : FakeHost, tree : String) -> Unit {
 }
 
 ///|
-fn FakeHost::log(self : FakeHost, s : String) -> Unit {
-  self.logs.push(s)
+fn FakeHost::sync_logs(self : FakeHost) -> Unit {
+  let incoming = hostapi::take_test_logs()
+  let mut i = 0
+  while i < incoming.length() {
+    self.logs.push(incoming[i])
+    i += 1
+  }
+}
+
+///|
+fn FakeHost::clear_logs(self : FakeHost) -> Unit {
+  hostapi::clear_test_logs()
+  self.logs.clear()
+}
+
+///|
+fn FakeHost::logs_copy(self : FakeHost) -> Array[String] {
+  self.sync_logs()
+  self.logs.copy()
 }
 
 ///|
@@ -4447,8 +4435,6 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.pk_bytes = fn(a0, a1) { self.pk_bytes(a0, a1) }
   h.pk_info = fn(a0, a1) { self.pk_info(a0, a1) }
   h.pk_end = fn(a0) { self.pk_end(a0) }
-  h.pk_read = fn(a0, a1, a2) { self.pk_read(a0, a1, a2) }
-  h.pk_release = fn(a0) { self.pk_release(a0) }
   h.kp_begin = fn(a0, a1, a2) { self.kp_begin(a0, a1, a2) }
   h.kp_append = fn(a0, a1) { self.kp_append(a0, a1) }
   h.kp_finish = fn(a0) { self.kp_finish(a0) }
@@ -4518,7 +4504,6 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.a11y_on = fn() { self.a11y_on() }
   h.screen_reader_on = fn() { self.screen_reader }
   h.a11y_tree = fn(a0) { self.a11y_tree(a0) }
-  h.log = fn(a0) { self.log(a0) }
   h.image_load = fn(a0, a1) { self.image_load(a0, a1) }
   h.image_load_bytes = fn(a0, a1) { self.image_load_bytes(a0, a1) }
   h.image_info = fn(a0, a1) { self.image_info(a0, a1) }
