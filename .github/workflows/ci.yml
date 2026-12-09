@@ -873,6 +873,8 @@ jobs:
             target/linux-host/browser_settings_test_cpp
             target/linux-host/compat_int32_stride_test
             target/linux-host/linux_grab_page_test
+            target/linux-host/linux_pick_test
+            target/linux-host/linux_frame_sni_test
             target/linux-host/gles_render_test
             target/linux-host/app_calls_post_utf8_test
             target/linux-host/linux_text_test
@@ -1198,6 +1200,8 @@ jobs:
             target/linux-host/browser_settings_test_cpp
             target/linux-host/compat_int32_stride_test
             target/linux-host/linux_grab_page_test
+            target/linux-host/linux_pick_test
+            target/linux-host/linux_frame_sni_test
             target/linux-host/gles_render_test
             target/linux-host/app_calls_post_utf8_test
             target/linux-host/linux_text_test

@@ -30,7 +30,8 @@
 #include <glib-unix.h>
 #include <errno.h>
 #include <signal.h>
-#include "mini_json.h"  // the menu the app gives (menu_setup)
+#include "mini_json.h"
+#include "linux_frame_math.h"  // the menu the app gives (menu_setup)
 #include "single_instance_env.h"
 
 static GtkApplication *life_app;  // the app's, registered as the program started (NULL: the program is none)
@@ -660,12 +661,12 @@ static void tray_call(GDBusConnection *c, const char *sender, const char *path, 
         gint x = 0, y = 0;
         if (args && g_variant_is_of_type(args, G_VARIANT_TYPE("(ii)"))) g_variant_get(args, "(ii)", &x, &y);
         GdkDisplay *d = gdk_display_get_default();
-        GListModel *ms = d ? gdk_display_get_monitors(d) : NULL;
-        GdkMonitor *mon = ms && g_list_model_get_n_items(ms) ? g_list_model_get_item(ms, 0) : NULL;
-        GdkRectangle geo = {0, 0, 0, 0};
+        double lx = (double)x, ly = (double)y;
+        GdkMonitor *mon = mb_linux_monitor_at_point(d, (double)x, (double)y, 0, &lx, &ly);
+        GdkRectangle work = {0, 0, 0, 0};
         double scale = 1.0;
         if (mon) {
-          gdk_monitor_get_geometry(mon, &geo);
+          (void)mb_linux_monitor_rect(mon, 1, &work);
           scale = gdk_monitor_get_scale(mon);
           if (scale <= 0.0) scale = 1.0;
           g_object_unref(mon);
@@ -675,7 +676,7 @@ static void tray_call(GDBusConnection *c, const char *sender, const char *path, 
             b, sizeof b,
             "{\"tray_activate\":{\"kind\":\"primary\",\"x\":%.4f,\"y\":%.4f,\"w\":0.0,\"h\":0.0,"
             "\"work_x\":%.4f,\"work_y\":%.4f,\"work_w\":%.4f,\"work_h\":%.4f,\"scale\":%.4f}}",
-            (double)x, (double)y, (double)geo.x, (double)geo.y, (double)geo.width, (double)geo.height, scale);
+            lx, ly, (double)work.x, (double)work.y, (double)work.width, (double)work.height, scale);
         if (bn > 0 && (size_t)bn < sizeof b) say_system(b, (size_t)bn);
       } else {
         bring_back();

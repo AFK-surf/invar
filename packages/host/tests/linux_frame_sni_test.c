@@ -1,0 +1,300 @@
+// Native Linux unit & GTK4/X11 integration test for:
+//   1. Multi-monitor SNI point-to-monitor selection, HiDPI scaling, and workarea fallback (`linux_frame_math.h`);
+//   2. Real GTK4/X11 `mb_host_window_set_frame` positioning before realize, live move, and hide->reposition->show
+//      cycle verified via X11 `XGetWindowAttributes` + `XTranslateCoordinates`.
+// Linked against the compiled Linux host objects (`linux_*.o` + `wake_bridge.o`) in `scripts/check-linux-host.sh`.
+#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <dlfcn.h>
+#include <gtk/gtk.h>
+#ifdef GDK_WINDOWING_X11
+#include <gdk/x11/gdkx.h>
+#endif
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "moonbit.h"
+#include "linux_frame_math.h"
+
+moonbit_string_t moonbit_make_string_raw(int32_t len) {
+  if (len < 0) len = 0;
+  uint32_t *raw = (uint32_t *)calloc(1, 8 + ((size_t)len + 1) * sizeof(uint16_t));
+  raw[0] = (uint32_t)len;
+  raw[1] = 1;
+  return (moonbit_string_t)(raw + 2);
+}
+
+moonbit_string_t moonbit_make_string(int32_t len, uint16_t fill) {
+  moonbit_string_t s = moonbit_make_string_raw(len);
+  for (int32_t i = 0; i < len; i++) s[i] = fill;
+  return s;
+}
+
+moonbit_bytes_t moonbit_make_bytes(int32_t len, int fill) {
+  if (len < 0) len = 0;
+  uint32_t *raw = (uint32_t *)calloc(1, 8 + (size_t)len + 1);
+  raw[0] = (uint32_t)len;
+  raw[1] = 1;
+  uint8_t *p = (uint8_t *)(raw + 2);
+  if (len > 0) memset(p, fill, (size_t)len);
+  return p;
+}
+
+void moonbit_decref(void *p) { (void)p; }
+
+extern void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double h);
+extern void mb_host_window_set_visible(int32_t wid, int32_t visible);
+extern int32_t mb_host_screen_work_area(int32_t wid, double *out4);
+extern int32_t mb_host_screen_full_bounds(int32_t wid, double *out4);
+extern int32_t mb_host_screen_work_area_at_cursor(double *out4);
+extern int32_t mb_host_screen_full_bounds_at_cursor(double *out4);
+extern void mb_linux_test_bind_window_slot(int32_t wid, GtkWidget *win);
+
+static int g_failed = 0;
+#define CHECK(cond)                                                                                   \
+  do {                                                                                                \
+    if (!(cond)) {                                                                                    \
+      fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                                 \
+      g_failed = 1;                                                                                   \
+    }                                                                                                 \
+  } while (0)
+
+static void test_frame_math(void) {
+  // 1. X11 pixel conversion (1x, 2x, negative origin, clamping against 0-size BadValue and 16-bit wrap).
+  int px = 0, py = 0;
+  unsigned int pw = 0, ph = 0;
+  mb_linux_frame_to_x11_px(40.0, 40.0, 260.0, 320.0, 1, &px, &py, &pw, &ph);
+  CHECK(px == 40 && py == 40 && pw == 260 && ph == 320);
+
+  mb_linux_frame_to_x11_px(850.0, 190.0, 260.0, 400.0, 2, &px, &py, &pw, &ph);
+  CHECK(px == 1700 && py == 380 && pw == 520 && ph == 800);
+
+  mb_linux_frame_to_x11_px(-200.0, -50.0, 0.2, 0.0, 1, &px, &py, &pw, &ph);
+  CHECK(px == -200 && py == -50 && pw == 1 && ph == 1);
+
+  mb_linux_frame_to_x11_px(999999.0, -999999.0, 999999.0, 999999.0, 2, &px, &py, &pw, &ph);
+  CHECK(px == 32767 && py == -32768 && pw == 32767 && ph == 32767);
+
+  // 2. Dual horizontal 1x monitors: primary (0,0,1920,1080) + secondary (1920,0,2560,1440).
+  const double dual_h[8] = {
+    0.0, 0.0, 1920.0, 1080.0,
+    1920.0, 0.0, 2560.0, 1440.0,
+  };
+  const double s11[2] = {1.0, 1.0};
+  double lx = 0.0, ly = 0.0;
+  CHECK(mb_linux_pick_monitor_for_point(100.0, 20.0, dual_h, s11, 2, 0, &lx, &ly) == 0);
+  CHECK(lx == 100.0 && ly == 20.0);
+  CHECK(mb_linux_pick_monitor_for_point(4200.0, 24.0, dual_h, s11, 2, 0, &lx, &ly) == 1);
+  CHECK(lx == 4200.0 && ly == 24.0);
+  // Shared vertical seam x=1920 belongs to secondary monitor 1 via half-open [0, 1920) vs [1920, 4480).
+  CHECK(mb_linux_pick_monitor_for_point(1920.0, 24.0, dual_h, s11, 2, 0, &lx, &ly) == 1);
+  // Outer past-right-edge point falls back to nearest monitor 1, never monitor 0.
+  CHECK(mb_linux_pick_monitor_for_point(4600.0, 24.0, dual_h, s11, 2, 0, &lx, &ly) == 1);
+
+  // 3. Negative-left secondary monitor + primary at origin.
+  const double neg_left[8] = {
+    -1920.0, 0.0, 1920.0, 1080.0,
+    0.0, 0.0, 1920.0, 1080.0,
+  };
+  CHECK(mb_linux_pick_monitor_for_point(-120.0, 18.0, neg_left, s11, 2, 0, &lx, &ly) == 0);
+  CHECK(lx == -120.0 && ly == 18.0);
+  CHECK(mb_linux_pick_monitor_for_point(0.0, 18.0, neg_left, s11, 2, 0, &lx, &ly) == 1);
+
+  // 4. Stacked vertical monitors.
+  const double stacked[8] = {
+    0.0, 0.0, 1920.0, 1080.0,
+    0.0, 1080.0, 1920.0, 1080.0,
+  };
+  CHECK(mb_linux_pick_monitor_for_point(500.0, 1100.0, stacked, s11, 2, 0, &lx, &ly) == 1);
+  CHECK(mb_linux_pick_monitor_for_point(500.0, 1079.0, stacked, s11, 2, 0, &lx, &ly) == 0);
+
+  // 5. Single 2x HiDPI monitor: GNOME logical vs outer edge vs KDE X11 physical SNI coords.
+  const double single_2x[4] = {0.0, 0.0, 1920.0, 1080.0};
+  const double s2[1] = {2.0};
+  CHECK(mb_linux_pick_monitor_for_point(1800.0, 20.0, single_2x, s2, 1, 0, &lx, &ly) == 0);
+  CHECK(lx == 1800.0 && ly == 20.0);
+  // Exact right edge (1920, 20) stays logical (1920, 20), NOT divided by 2!
+  CHECK(mb_linux_pick_monitor_for_point(1920.0, 20.0, single_2x, s2, 1, 0, &lx, &ly) == 0);
+  CHECK(lx == 1920.0 && ly == 20.0);
+  // Physical X11 SNI coordinate (3600, 20) outside logical bounds maps to logical (1800, 10).
+  CHECK(mb_linux_pick_monitor_for_point(3600.0, 20.0, single_2x, s2, 1, 0, &lx, &ly) == 0);
+  CHECK(fabs(lx - 1800.0) < 0.01 && fabs(ly - 10.0) < 0.01);
+
+  // 6. Dual 2x HiDPI monitors with prefer_physical=1 (XQueryPointer): physical (2500, 500)
+  //    belongs to monitor 0 [0..3840) and MUST NOT alias to monitor 1 logical [1920..3840).
+  const double dual_2x[8] = {
+    0.0, 0.0, 1920.0, 1080.0,
+    1920.0, 0.0, 1920.0, 1080.0,
+  };
+  const double s22[2] = {2.0, 2.0};
+  CHECK(mb_linux_pick_monitor_for_point(2500.0, 500.0, dual_2x, s22, 2, 1, &lx, &ly) == 0);
+  CHECK(fabs(lx - 1250.0) < 0.01 && fabs(ly - 250.0) < 0.01);
+  CHECK(mb_linux_pick_monitor_for_point(4500.0, 500.0, dual_2x, s22, 2, 1, &lx, &ly) == 1);
+  CHECK(fabs(lx - 2250.0) < 0.01 && fabs(ly - 250.0) < 0.01);
+
+  // 7. NaN & empty input handling.
+  CHECK(mb_linux_pick_monitor_for_point(NAN, 10.0, dual_h, s11, 2, 0, &lx, &ly) == 0);
+  CHECK(mb_linux_pick_monitor_for_point(10.0, 10.0, dual_h, s11, 0, 0, &lx, &ly) == -1);
+
+  // 8. Workarea selection with empty-workarea fallback.
+  const double g0[4] = {1920.0, 0.0, 2560.0, 1440.0};
+  const double w0[4] = {1920.0, 32.0, 2560.0, 1408.0};
+  const double w_empty[4] = {0.0, 0.0, 0.0, 0.0};
+  double out[4] = {0};
+  CHECK(mb_linux_select_workarea(g0, w0, out) == 1);
+  CHECK(out[0] == 1920.0 && out[1] == 32.0 && out[2] == 2560.0 && out[3] == 1408.0);
+  CHECK(mb_linux_select_workarea(g0, w_empty, out) == 1);
+  CHECK(out[0] == 1920.0 && out[1] == 0.0 && out[2] == 2560.0 && out[3] == 1440.0);
+}
+
+#ifdef GDK_WINDOWING_X11
+typedef int (*x_sync_fn)(Display *, Bool);
+typedef Status (*x_get_attrs_fn)(Display *, Window, XWindowAttributes *);
+typedef Bool (*x_translate_fn)(Display *, Window, Window, int, int, int *, int *, Window *);
+
+static void pump_gtk_x11(Display *xdisp, x_sync_fn fn_sync) {
+  for (int i = 0; i < 20; i++) {
+    while (g_main_context_iteration(NULL, FALSE)) {}
+    if (xdisp && fn_sync) fn_sync(xdisp, False);
+    g_usleep(5000);
+  }
+  while (g_main_context_iteration(NULL, FALSE)) {}
+  if (xdisp && fn_sync) fn_sync(xdisp, False);
+}
+
+static Display *x11_display_of(GdkDisplay *disp) {
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  Display *xdisp = gdk_x11_display_get_xdisplay(disp);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  return xdisp;
+}
+
+static int read_x11_rect(GtkWidget *win, x_sync_fn fn_sync, x_get_attrs_fn fn_attrs, x_translate_fn fn_trans,
+                         int *out_x, int *out_y, int *out_w, int *out_h, int *out_scale) {
+  GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(win));
+  if (!surf || !GDK_IS_X11_SURFACE(surf)) return 0;
+  GdkDisplay *disp = gdk_surface_get_display(surf);
+  if (!disp || !GDK_IS_X11_DISPLAY(disp)) return 0;
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  Display *xdisp = gdk_x11_display_get_xdisplay(disp);
+  Window xid = gdk_x11_surface_get_xid(surf);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  if (!xdisp || !xid) return 0;
+  pump_gtk_x11(xdisp, fn_sync);
+  XWindowAttributes attr;
+  memset(&attr, 0, sizeof attr);
+  if (!fn_attrs(xdisp, xid, &attr)) return 0;
+  int rx = 0, ry = 0;
+  Window child = 0;
+  if (!fn_trans(xdisp, xid, DefaultRootWindow(xdisp), 0, 0, &rx, &ry, &child)) return 0;
+  *out_x = rx;
+  *out_y = ry;
+  *out_w = attr.width;
+  *out_h = attr.height;
+  int s = gdk_surface_get_scale_factor(surf);
+  *out_scale = s >= 1 ? s : 1;
+  return 1;
+}
+
+static void test_real_x11_window_frame(void) {
+  int require_x11 = (getenv("CI") && !strcmp(getenv("CI"), "true")) ||
+                    (getenv("INVAR_REQUIRE_X11_FRAME") && !strcmp(getenv("INVAR_REQUIRE_X11_FRAME"), "1"));
+  if (!gtk_init_check()) {
+    if (require_x11) {
+      fprintf(stderr, "FAIL: gtk_init_check() failed under CI / INVAR_REQUIRE_X11_FRAME=1\n");
+      g_failed = 1;
+    } else {
+      printf("linux_frame_sni_test: skipping X11 GTK4 check (no display)\n");
+    }
+    return;
+  }
+  GdkDisplay *disp = gdk_display_get_default();
+  if (!disp || !GDK_IS_X11_DISPLAY(disp)) {
+    if (require_x11) {
+      fprintf(stderr, "FAIL: default GdkDisplay is not X11 under CI / INVAR_REQUIRE_X11_FRAME=1\n");
+      g_failed = 1;
+    } else {
+      printf("linux_frame_sni_test: skipping X11 GTK4 check (non-X11 display)\n");
+    }
+    return;
+  }
+
+  void *xh = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+  if (!xh) xh = dlopen("libX11.so", RTLD_LAZY | RTLD_LOCAL);
+  CHECK(xh != NULL);
+  if (!xh) return;
+  x_sync_fn fn_sync = NULL;
+  x_get_attrs_fn fn_attrs = NULL;
+  x_translate_fn fn_trans = NULL;
+  *(void **)&fn_sync = dlsym(xh, "XSync");
+  *(void **)&fn_attrs = dlsym(xh, "XGetWindowAttributes");
+  *(void **)&fn_trans = dlsym(xh, "XTranslateCoordinates");
+  CHECK(fn_sync && fn_attrs && fn_trans);
+  if (!fn_sync || !fn_attrs || !fn_trans) return;
+
+  GtkWidget *win = gtk_window_new();
+  gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
+  mb_linux_test_bind_window_slot(1, win);
+
+  // Case A: set_frame BEFORE realize/map -> (40, 40, 260, 320).
+  mb_host_window_set_frame(1, 40.0, 40.0, 260.0, 320.0);
+  mb_host_window_set_visible(1, 1);
+  int rx = -1, ry = -1, rw = 0, rh = 0, sc = 1;
+  CHECK(read_x11_rect(win, fn_sync, fn_attrs, fn_trans, &rx, &ry, &rw, &rh, &sc));
+  CHECK(rx == 40 * sc && ry == 40 * sc && rw == 260 * sc && rh == 320 * sc);
+  if (!(rx == 40 * sc && ry == 40 * sc && rw == 260 * sc && rh == 320 * sc)) {
+    fprintf(stderr, "  Case A got (%d, %d, %d, %d) scale=%d\n", rx, ry, rw, rh, sc);
+  }
+
+  // Case B: move live window to (850, 190, 280, 400).
+  mb_host_window_set_frame(1, 850.0, 190.0, 280.0, 400.0);
+  CHECK(read_x11_rect(win, fn_sync, fn_attrs, fn_trans, &rx, &ry, &rw, &rh, &sc));
+  CHECK(rx == 850 * sc && ry == 190 * sc && rw == 280 * sc && rh == 400 * sc);
+  if (!(rx == 850 * sc && ry == 190 * sc && rw == 280 * sc && rh == 400 * sc)) {
+    fprintf(stderr, "  Case B got (%d, %d, %d, %d) scale=%d\n", rx, ry, rw, rh, sc);
+  }
+
+  // Case C: hide -> set_frame -> re-show (tray popover lifecycle).
+  mb_host_window_set_visible(1, 0);
+  pump_gtk_x11(x11_display_of(disp), fn_sync);
+  mb_host_window_set_frame(1, 120.0, 210.0, 260.0, 360.0);
+  mb_host_window_set_visible(1, 1);
+  CHECK(read_x11_rect(win, fn_sync, fn_attrs, fn_trans, &rx, &ry, &rw, &rh, &sc));
+  CHECK(rx == 120 * sc && ry == 210 * sc && rw == 260 * sc && rh == 360 * sc);
+  if (!(rx == 120 * sc && ry == 210 * sc && rw == 260 * sc && rh == 360 * sc)) {
+    fprintf(stderr, "  Case C got (%d, %d, %d, %d) scale=%d\n", rx, ry, rw, rh, sc);
+  }
+
+  // Case D: invalid args are ignored without disturbing the active frame.
+  mb_host_window_set_frame(1, NAN, 10.0, 260.0, 360.0);
+  mb_host_window_set_frame(1, 10.0, 10.0, 0.0, 360.0);
+  mb_host_window_set_frame(1, 10.0, 10.0, 260.0, -5.0);
+  CHECK(read_x11_rect(win, fn_sync, fn_attrs, fn_trans, &rx, &ry, &rw, &rh, &sc));
+  CHECK(rx == 120 * sc && ry == 210 * sc && rw == 260 * sc && rh == 360 * sc);
+
+  // Case E: screen_work_area & screen_work_area_at_cursor return valid positive bounds.
+  double wa[4] = {0}, fb[4] = {0}, wac[4] = {0}, fbc[4] = {0};
+  CHECK(mb_host_screen_work_area(1, wa) == 1 && wa[2] > 0.0 && wa[3] > 0.0);
+  CHECK(mb_host_screen_full_bounds(1, fb) == 1 && fb[2] > 0.0 && fb[3] > 0.0);
+  CHECK(mb_host_screen_work_area_at_cursor(wac) == 1 && wac[2] > 0.0 && wac[3] > 0.0);
+  CHECK(mb_host_screen_full_bounds_at_cursor(fbc) == 1 && fbc[2] > 0.0 && fbc[3] > 0.0);
+
+  mb_linux_test_bind_window_slot(1, NULL);
+  gtk_window_destroy(GTK_WINDOW(win));
+  pump_gtk_x11(x11_display_of(disp), fn_sync);
+}
+#endif
+
+int main(void) {
+  test_frame_math();
+#ifdef GDK_WINDOWING_X11
+  test_real_x11_window_frame();
+#endif
+  if (g_failed) return 1;
+  printf("linux_frame_sni_test: ok\n");
+  return 0;
+}
