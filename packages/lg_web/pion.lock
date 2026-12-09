@@ -53,8 +53,8 @@ subdir = "packages/ordered_collections"
 [[package]]
 name = "png"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:png-v0.1.0"
-rev = "58c8c672a1c462129aad381c709dcc1d1a0d1a22"
+ref = "tag:png-v0.1.1"
+rev = "570b394f4f828fb05b4db8e9ae7d2a666d1e7dd8"
 subdir = "packages/png"
 
 [[package]]

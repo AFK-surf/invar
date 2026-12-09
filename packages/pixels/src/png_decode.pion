@@ -1,6 +1,6 @@
 import "png"
 
-// Thin adapter over official `AFK-surf/pion-packages` `png` (`png-v0.1.0`).
+// Thin adapter over official `AFK-surf/pion-packages` `png` (`png-v0.1.1`).
 
 ///|
 /// The image's width, height and RGBA bytes (straight), None where it is not a PNG this reads.
