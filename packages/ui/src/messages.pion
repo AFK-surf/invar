@@ -448,6 +448,7 @@ fn messages_reset() -> Unit {
   messages_staged_clear()
   messages_next_staged.clear()
   frame_prefer_messages.v = false
+  messages_slow_copy_deferred.v = false
   frame_work_budget_ms.v = 0.0
   frame_msgs_max.v = 0
   frame_msgs_max_bytes.v = 0
@@ -707,13 +708,48 @@ fn finish_snapshot_if_empty() -> Unit {
 fn messages_arrive_one_batch(seq : Int) -> Bool {
   messages_staged_drop_stale()
   messages_staged_compact()
-  // Only pre-read a lookahead window when a lookahead observer (`on_messages_ahead` or
-  // `on_messages_supersede`) is registered; otherwise admit strictly 1 item at a time so
-  // independent host copies and callbacks never stack inside one frame.
-  let win_cap = if !message_ahead.is_empty() { 8 } else if !message_supersede.is_empty() { 16 } else { 1 }
   let base = messages_staged_head.v
   let mut win_len = 0
   let mut idx = base
+  let mut pulled_from_host = 0
+  let flush_staged_first = messages_slow_copy_deferred.v && !messages_staged_empty()
+  messages_slow_copy_deferred.v = false
+  // 0. Admit the head item first so we know its channel before deciding whether lookahead is needed.
+  if idx < messages_staged.length() {
+    let m = messages_staged[idx]
+    if m.5 != seq {
+      if !can_admit_next_budgeted(m.4) {
+        return false
+      }
+      bill_frame_item(m.4)
+      messages_staged[idx] = (m.0, m.1, m.2, m.3, m.4, seq)
+    }
+    win_len = 1
+    idx += 1
+  } else {
+    match pull_host_item_billed() {
+      Some(item) => {
+        messages_staged.push(item)
+        win_len = 1
+        idx = messages_staged.length()
+        pulled_from_host = 1
+      }
+      Option::None => return false
+    }
+  }
+  // Only expand into a lookahead window when the head item's own channel has a lookahead observer
+  // (`on_messages_ahead` or `on_messages_supersede`); unrelated channels never block or inflate
+  // this batch. When flushing a prefix deferred by a prior slow host copy, dispatch already-staged
+  // items before pulling more from the host.
+  let head_ch = messages_staged[base].0
+  let head_needs_lookahead = message_ahead.contains(head_ch) || message_supersede.contains(head_ch)
+  let win_cap = if !head_needs_lookahead {
+    1
+  } else if !message_ahead.is_empty() {
+    8
+  } else {
+    16
+  }
   while idx < messages_staged.length() && win_len < win_cap {
     let m = messages_staged[idx]
     if channel_epoch(m.0) != m.3 {
@@ -731,8 +767,7 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
     win_len += 1
     idx += 1
   }
-  let mut pulled_from_host = 0
-  if idx == messages_staged.length() {
+  if !flush_staged_first && idx == messages_staged.length() && win_len < win_cap {
     while win_len < win_cap {
       match pull_host_item_billed() {
         Some(item) => {
@@ -744,13 +779,11 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
       }
     }
   }
-  if win_len == 0 {
-    return false
-  }
   // If copying payload(s) from the host in this frame already exceeded the shared frame deadline,
   // yield BEFORE running callbacks so the slow host copy counts as this frame's work unit and
   // already-staged items dispatch on the next frame with `pulled_from_host == 0` (no livelock).
   if pulled_from_host > 0 && frame_budget_exceeded_now() {
+    messages_slow_copy_deferred.v = true
     return false
   }
   // 1. Unified supersession plan across every registered `on_messages_supersede` channel in batch.
@@ -1175,38 +1208,16 @@ fn take_messages() -> Unit {
   // the same positive `atomic_group` (legacy `on_messages_ahead` fallback) commit inside ONE
   // `view_event`; normal items (`atomic_group == 0`) commit one `view_event` per item and stop at
   // the first deadline/budget overrun. Once `messages_in` empties while the current host snapshot is
-  // still in ordinary mode (`messages_snap_ordinary`), admit at most one more item at a time from
-  // `messages_staged` / host `post_taken` against the remaining frame budget.
+  // still in ordinary mode (`messages_snap_ordinary`), route the next batch through the SAME single
+  // planning entrypoint (`messages_arrive_one_batch`) so supersession & ahead grouping stay intact.
   while true {
     if messages_in_empty() {
       if !messages_snap_ordinary.v {
         break
       }
-      messages_staged_drop_stale()
-      messages_staged_compact()
-      if !messages_staged_empty() {
-        let m = messages_staged[messages_staged_head.v]
-        if m.5 != seq {
-          if !can_admit_next_budgeted(m.4) {
-            break
-          }
-          bill_frame_item(m.4)
-        } else if dispatched > 0 && frame_budget_exceeded_now() {
-          break
-        }
-        messages_staged_head.v += 1
-        messages_staged_compact()
-        messages_in.push((m.0, m.1, m.2, m.3, false, 0, seq))
-      } else {
-        match pull_host_item_billed() {
-          Some(item) => {
-            messages_in.push((item.0, item.1, item.2, item.3, false, 0, seq))
-            if frame_budget_exceeded_now() {
-              break
-            }
-          }
-          Option::None => break
-        }
+      messages_arrive_one_batch(seq) |> ignore
+      if messages_in_empty() {
+        break
       }
     }
     let m = messages_in[messages_in_head.v]

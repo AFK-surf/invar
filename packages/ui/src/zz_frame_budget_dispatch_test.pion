@@ -1435,3 +1435,121 @@ test "p4 messages: repeated unrelated legacy channel invalidations preserve stri
   let leg = run_case(true)
   p4_assert(std == "first,second" && leg == std, "repeated invalidations must preserve FIFO: std=\{std} leg=\{leg}")
 }
+
+///|
+test "p4 messages: staged slow-copy head dispatches on frame 2 without waiting for unrelated lookahead" {
+  let run_cap = fn(cap : Int) -> (Int, Int) {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=cap) })
+    let clock = signals::ref_new(0.0)
+    set_work_clock(Some(fn() { clock.v }))
+    let h = hostapi::host()
+    let orig_next = h.post_next
+    h.post_next = fn() {
+      let res = orig_next()
+      if res is Some(_) {
+        clock.v += 6.0
+      }
+      res
+    }
+    let seen : Array[String] = []
+    on_messages_ahead("p4_unrelated_ahead", fn(_) { () })
+    on_message_said("p4_ready_head", fn(j, _) {
+      seen.push(j)
+      true
+    })
+    for i in 0..<8 {
+      t.post("p4_ready_head", i.to_string())
+    }
+    let mut first = 0
+    for f in 1..<21 {
+      t.frame()
+      if first == 0 && !seen.is_empty() {
+        first = f
+      }
+    }
+    let count = seen.length()
+    h.post_next = orig_next
+    set_work_clock(None)
+    t.dispose()
+    (first, count)
+  }
+  let tight = run_cap(1)
+  let wide = run_cap(8)
+  p4_assert(
+    tight.0 == 2 && wide.0 == 2 && tight.1 == 8 && wide.1 == 8,
+    "slow-copy head must dispatch on frame 2 regardless of cap: cap1=\{tight.0}/\{tight.1} cap8=\{wide.0}/\{wide.1}",
+  )
+}
+
+///|
+test "p4 messages: ordinary suffix after 16/8 acks preserves supersession and legacy ahead coherence" {
+  let run_sup = fn(budget : Double, n : Int) -> String {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(budget) })
+    set_work_clock(Some(fn() { 0.0 }))
+    let seen : Array[String] = []
+    on_message("p4_ack_s", fn(_, _) { () })
+    on_messages_supersede("p4_snaps_s", fn(items) {
+      let out = Array::make(items.length(), -1)
+      for i in 0..<items.length() {
+        if i + 1 < items.length() && items[i] is Some(("delta", _)) && items[i + 1] is Some(("whole", _)) {
+          out[i] = i + 1
+        }
+      }
+      out
+    })
+    on_message("p4_snaps_s", fn(j, _) { seen.push(j) })
+    for _ in 0..<n {
+      t.post("p4_ack_s", "ack")
+    }
+    t.post("p4_snaps_s", "delta")
+    t.post("p4_snaps_s", "whole")
+    for _ in 0..<4 {
+      t.frame()
+    }
+    let out = seen.join(",")
+    t.dispose()
+    set_work_clock(None)
+    out
+  }
+  let run_ahead = fn(budget : Double, n : Int) -> Int {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(budget) })
+    set_work_clock(Some(fn() { 0.0 }))
+    let a = signals::signal(false)
+    let b = signals::signal(false)
+    let partial = signals::ref_new(0)
+    let stop = signals::effect(fn() {
+      if a.get() != b.get() {
+        partial.v += 1
+      }
+    })
+    on_message("p4_ack_a", fn(_, _) { () })
+    on_messages_ahead("p4_pair_a", fn(_) { () })
+    on_message("p4_pair_a", fn(j, _) {
+      if j == "a" {
+        a.set(true)
+      } else {
+        b.set(true)
+      }
+    })
+    for _ in 0..<n {
+      t.post("p4_ack_a", "ack")
+    }
+    t.post("p4_pair_a", "a")
+    t.post("p4_pair_a", "b")
+    for _ in 0..<4 {
+      t.frame()
+    }
+    stop()
+    t.dispose()
+    set_work_clock(None)
+    partial.v
+  }
+  let s0 = run_sup(0.0, 16)
+  let s1 = run_sup(4.0, 1)
+  let s16 = run_sup(4.0, 16)
+  p4_assert(s0 == "whole" && s1 == "whole" && s16 == "whole", "ordinary suffix must keep supersession: \{s0}/\{s1}/\{s16}")
+  let a0 = run_ahead(0.0, 8)
+  let a1 = run_ahead(4.0, 1)
+  let a8 = run_ahead(4.0, 8)
+  p4_assert(a0 == 0 && a1 == 0 && a8 == 0, "ordinary suffix must keep ahead coherence: \{a0}/\{a1}/\{a8}")
+}

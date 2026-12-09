@@ -1671,6 +1671,8 @@ let messages_next_staged : Array[(String, String, Option[Bytes], Int, Int, Int)]
 
 let frame_prefer_messages : signals::Ref[Bool] = signals::ref_new(false)
 
+let messages_slow_copy_deferred : signals::Ref[Bool] = signals::ref_new(false)
+
 let frame_budget_seq : signals::Ref[Int] = signals::ref_new(0)
 
 let messages_atomic_group_seq : signals::Ref[Int] = signals::ref_new(0)
