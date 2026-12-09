@@ -3004,7 +3004,7 @@ static int32_t drop_pick(GPtrArray *files) {
   picks[id] = (pick){
       .state = 0,
       .told = 0,
-      .hold = 0,
+      .by_path = 0,
       .names = g_ptr_array_new_with_free_func(g_free),
       .bytes = g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref),
       .infos = NULL,
