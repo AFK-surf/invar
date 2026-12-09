@@ -927,6 +927,49 @@ test "window overlay hooks: WindowLevel, screen_work_area sanitization, window_s
   window_set_ignores_mouse(5, true)
   debug_assert(calls.length() == 5 && calls[4] == (5, 2), "restored level hook works")
   debug_assert(ign_calls.length() == 3 && ign_calls[2] == (5, true), "restored ignores_mouse hook works")
+
+  // Cursor-display & non-activating focus hooks: guards, NaN sanitization, and save/restore.
+  debug_assert(screen_work_area_at_cursor() == (0.0, 0.0, 0.0, 0.0), "noop cursor work area is zero")
+  debug_assert(screen_full_bounds_at_cursor() == (0.0, 0.0, 0.0, 0.0), "noop cursor full bounds is zero")
+  debug_assert(!window_focus_no_activate(1), "noop focus_no_activate returns false")
+  debug_assert(!window_move_to_cursor_screen(1), "noop move_to_cursor_screen returns false")
+  let focus_calls : Array[Int] = []
+  let move_calls : Array[Int] = []
+  let bad_cursor = [false]
+  set_window_overlay_cursor_hooks(
+    fn() -> (Double, Double, Double, Double) {
+      if bad_cursor[0] { (0.0 / 0.0, 0.0, 1920.0, 1080.0) } else { (1920.0, 25.0, 2560.0, 1415.0) }
+    },
+    fn() -> (Double, Double, Double, Double) {
+      if bad_cursor[0] { (0.0, 0.0, 0.0, 1080.0) } else { (1920.0, 0.0, 2560.0, 1440.0) }
+    },
+    fn(wid : Int) -> Bool {
+      focus_calls.push(wid)
+      wid == 3
+    },
+    fn(wid : Int) -> Bool {
+      move_calls.push(wid)
+      wid == 3
+    },
+  )
+  debug_assert(screen_work_area_at_cursor() == (1920.0, 25.0, 2560.0, 1415.0), "cursor work area forwarded")
+  debug_assert(screen_full_bounds_at_cursor() == (1920.0, 0.0, 2560.0, 1440.0), "cursor full bounds forwarded")
+  bad_cursor[0] = true
+  debug_assert(screen_work_area_at_cursor() == (0.0, 0.0, 0.0, 0.0), "NaN cursor work area sanitized")
+  debug_assert(screen_full_bounds_at_cursor() == (0.0, 0.0, 0.0, 0.0), "non-positive cursor full bounds sanitized")
+  bad_cursor[0] = false
+  debug_assert(!window_focus_no_activate(0) && !window_focus_no_activate(-1), "wid<=0 short-circuits focus_no_activate")
+  debug_assert(!window_move_to_cursor_screen(0) && !window_move_to_cursor_screen(-1), "wid<=0 short-circuits move_to_cursor_screen")
+  debug_assert(focus_calls.length() == 0 && move_calls.length() == 0, "invalid wids never invoke hooks")
+  debug_assert(window_focus_no_activate(3) && !window_focus_no_activate(4), "valid wid forwarded")
+  debug_assert(window_move_to_cursor_screen(3) && !window_move_to_cursor_screen(4), "valid move wid forwarded")
+  debug_assert(focus_calls.length() == 2 && focus_calls[0] == 3 && focus_calls[1] == 4, "focus_no_activate calls logged")
+  debug_assert(move_calls.length() == 2 && move_calls[0] == 3 && move_calls[1] == 4, "move_to_cursor_screen calls logged")
+  save_window_overlay_hooks()
+  set_host_ext(HostExt::noop())
+  debug_assert(screen_full_bounds_at_cursor() == (0.0, 0.0, 0.0, 0.0) && !window_focus_no_activate(3) && !window_move_to_cursor_screen(3), "set_host_ext resets cursor hooks")
+  restore_window_overlay_hooks()
+  debug_assert(screen_full_bounds_at_cursor() == (1920.0, 0.0, 2560.0, 1440.0) && window_focus_no_activate(3) && window_move_to_cursor_screen(3), "restore restores cursor hooks")
   set_host_ext(prev)
 }
 
@@ -1070,6 +1113,22 @@ test "display capture hook: guards, system_display_capture parser, and save/rest
   debug_assert(display_capture_to_layer(0, 4000001) == 0, "set_host_ext resets display capture hook")
   restore_display_capture_hook()
   debug_assert(display_capture_to_layer(0, 4000002) == 3, "restore_display_capture_hook restores hook")
+
+  // Cursor-display capture hook: guards and save/restore.
+  debug_assert(display_capture_at_cursor_to_layer(4000001) == 0, "noop cursor capture returns 0")
+  let cursor_calls : Array[(Int, Int)] = []
+  set_display_capture_cursor_hook(fn(lid : Int, max_dim : Int) -> Int {
+    cursor_calls.push((lid, max_dim))
+    cursor_calls.length() + 10
+  })
+  debug_assert(display_capture_at_cursor_to_layer(0) == 0 && display_capture_at_cursor_to_layer(4000001, max_dim=-1) == 0, "invalid cursor capture args rejected")
+  debug_assert(cursor_calls.length() == 0, "invalid cursor capture never invokes hook")
+  debug_assert(display_capture_at_cursor_to_layer(4000005, max_dim=1440) == 11, "valid cursor capture forwarded")
+  save_display_capture_hook()
+  set_host_ext(HostExt::noop())
+  debug_assert(display_capture_at_cursor_to_layer(4000005) == 0, "set_host_ext resets cursor capture hook")
+  restore_display_capture_hook()
+  debug_assert(display_capture_at_cursor_to_layer(4000006, max_dim=0) == 12, "restore restores cursor capture hook")
 
   // system_display_capture JSON parsing
   debug_assert(

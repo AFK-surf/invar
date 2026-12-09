@@ -117,6 +117,31 @@ fn FakeHost::install_window_overlay_hooks(self : FakeHost, work_w : Double, work
       }
     },
   )
+  let cursor_rect = fn() -> (Double, Double, Double, Double) {
+    if work_w > 0.0 && work_h > 0.0 {
+      (0.0, 0.0, work_w, work_h)
+    } else {
+      (0.0, 0.0, 0.0, 0.0)
+    }
+  }
+  hostapi::set_window_overlay_cursor_hooks(
+    cursor_rect,
+    cursor_rect,
+    fn(wid : Int) -> Bool {
+      let open = wid > 0 && wid <= self.window_ids && !self.window_ids_closed.contains(wid)
+      if open {
+        self.lifecycle_log.push("window_focus_no_activate:" + wid.to_string())
+      }
+      open
+    },
+    fn(wid : Int) -> Bool {
+      let open = wid > 0 && wid <= self.window_ids && !self.window_ids_closed.contains(wid)
+      if open {
+        self.lifecycle_log.push("window_move_to_cursor_screen:" + wid.to_string())
+      }
+      open
+    },
+  )
 }
 
 ///|
@@ -132,6 +157,18 @@ fn FakeHost::install_display_capture_hook(self : FakeHost) -> Unit {
       seq[0] = seq[0] + 1
       self.lifecycle_log.push(
         "display_capture:" + wid.to_string() + ":" + layer_id.to_string() + ":" + max_dim.to_string(),
+      )
+      seq[0]
+    },
+  )
+  hostapi::set_display_capture_cursor_hook(
+    fn(layer_id : Int, max_dim : Int) -> Int {
+      if layer_id <= 0 || max_dim < 0 {
+        return 0
+      }
+      seq[0] = seq[0] + 1
+      self.lifecycle_log.push(
+        "display_capture_cursor:" + layer_id.to_string() + ":" + max_dim.to_string(),
       )
       seq[0]
     },

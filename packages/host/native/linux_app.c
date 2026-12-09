@@ -1806,6 +1806,11 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       GtkWidget *t = wid >= 0 && wid < MB_WINS ? win_slots[wid].win : NULL;
       return t ? 8 | win_state_bits(t) : 0;
     }
+    case 9:
+      if (!w) return 0;
+      gtk_window_unminimize(GTK_WINDOW(w));
+      gtk_window_present(GTK_WINDOW(w));
+      return 1;
     default: return 0;
   }
 }
@@ -2497,6 +2502,16 @@ int32_t mb_host_screen_full_bounds(int32_t wid, double *out4) {
   return linux_monitor_bounds(wid, 0, out4);
 }
 
+int32_t mb_host_screen_work_area_at_cursor(double *out4) {
+  int target = (win_active >= 0 && win_active < MB_WINS && win_slots[win_active].win) ? win_active : 0;
+  return linux_monitor_bounds(target, 1, out4);
+}
+
+int32_t mb_host_screen_full_bounds_at_cursor(double *out4) {
+  int target = (win_active >= 0 && win_active < MB_WINS && win_slots[win_active].win) ? win_active : 0;
+  return linux_monitor_bounds(target, 0, out4);
+}
+
 void mb_host_window_set_level(int32_t wid, int32_t level) {
   (void)wid;
   (void)level;
@@ -2509,6 +2524,12 @@ void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
 
 int32_t mb_host_display_capture(int32_t wid, int32_t layer_id, int32_t max_dim) {
   (void)wid;
+  (void)layer_id;
+  (void)max_dim;
+  return 0;
+}
+
+int32_t mb_host_display_capture_at_cursor(int32_t layer_id, int32_t max_dim) {
   (void)layer_id;
   (void)max_dim;
   return 0;

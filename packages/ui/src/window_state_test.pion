@@ -288,6 +288,15 @@ test "desktop overlay primitives: ui::screen_work_area and ui::window_set_level 
   debug_assert(ow > 0, "overlay window opened")
   debug_assert(screen_work_area(ow) == (0.0, 0.0, 1280.0, 800.0), "open secondary window returns work area")
   debug_assert(screen_full_bounds(ow) == (0.0, 0.0, 1280.0, 800.0), "open secondary window returns full bounds")
+  debug_assert(screen_work_area_at_cursor() == (0.0, 0.0, 1280.0, 800.0), "cursor work area matches Tester size")
+  debug_assert(screen_full_bounds_at_cursor() == (0.0, 0.0, 1280.0, 800.0), "cursor full bounds match Tester size")
+  debug_assert(window_focus_no_activate(ow), "window_focus_no_activate succeeds for open secondary wid")
+  debug_assert(window_front_here(ow, activate=false), "window_front_here(activate=false) delegates to focus_no_activate")
+  debug_assert(window_move_to_cursor_screen(ow), "window_move_to_cursor_screen succeeds for open secondary wid")
+  debug_assert(!window_focus_no_activate(0) && !window_focus_no_activate(99), "invalid wid fails focus_no_activate")
+  debug_assert(!window_move_to_cursor_screen(0) && !window_move_to_cursor_screen(99), "invalid wid fails move_to_cursor_screen")
+  debug_assert(t.fake.lifecycle_log.contains("window_focus_no_activate:" + ow.to_string()), "focus_no_activate logged")
+  debug_assert(t.fake.lifecycle_log.contains("window_move_to_cursor_screen:" + ow.to_string()), "move_to_cursor_screen logged")
   window_set_level(ow, hostapi::WindowLevel::MainMenu)
   window_set_level(ow, hostapi::WindowLevel::Normal)
   window_set_level(0, hostapi::WindowLevel::Floating)
@@ -469,6 +478,19 @@ test "display_capture_to_target reactive update and orphan cleanup through Teste
   t.draw()
   debug_assert(target.rev() == 1 && target.width() == 1280 && target.height() == 720, "target updated to captured dims")
   debug_assert(t.find("cap:1:1280x720") is Some(_), "reactive view re-rendered with new dims and rev")
+
+  // Cursor-display capture into ShaderTarget updates dims & rev identically.
+  let req_cur = display_capture_at_cursor_to_target(target, max_dim=1440)
+  debug_assert(req_cur == 3, "display_capture_at_cursor_to_target returns req_id 3")
+  debug_assert(
+    t.fake.lifecycle_log.contains("display_capture_cursor:" + lid.to_string() + ":1440"),
+    "FakeHost logged display_capture_cursor call",
+  )
+  debug_assert(display_capture_at_cursor_to_target(target, max_dim=-1) == 0, "negative max_dim rejected for cursor capture")
+  t.post(hostapi::system_channel, "{\"display_capture\":{\"id\":" + req_cur.to_string() + ",\"layer\":" + lid.to_string() + ",\"ok\":true,\"w\":1440,\"h\":900}}")
+  t.draw()
+  debug_assert(target.rev() == 2 && target.width() == 1440 && target.height() == 900, "cursor capture updated target dims and rev")
+  debug_assert(t.find("cap:2:1440x900") is Some(_), "reactive view re-rendered after cursor capture")
 
   // float16 ShaderTarget is rejected (display capture uploads BGRA8 opaque pixels).
   let f16_target = ShaderTarget::new(1, 1, float16=true)

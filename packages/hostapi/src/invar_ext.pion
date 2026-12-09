@@ -6,7 +6,6 @@ import "halt"
 // Covers cross-thread native wake-up, per-window back-gesture enablement, retained GPU
 // offscreen layers, and desktop window close/center/hide hooks.
 
-
 /// Extension callbacks installed alongside `hostapi::Host` by Invar host backends
 /// (`host`, `host_web`) and test harnesses (`ui::FakeHost`).
 pub struct HostExt {
@@ -91,6 +90,10 @@ struct WindowOverlayHooks {
   mut window_set_level : (Int, Int) -> Unit
   mut screen_full_bounds : (Int) -> (Double, Double, Double, Double)
   mut window_set_ignores_mouse : (Int, Bool) -> Unit
+  mut screen_work_area_at_cursor : () -> (Double, Double, Double, Double)
+  mut screen_full_bounds_at_cursor : () -> (Double, Double, Double, Double)
+  mut window_focus_no_activate : (Int) -> Bool
+  mut window_move_to_cursor_screen : (Int) -> Bool
 }
 
 struct DesktopSystemHooks {
@@ -108,6 +111,7 @@ struct BrowserCookieHooks {
 
 struct DisplayCaptureHooks {
   mut capture : (Int, Int, Int) -> Int
+  mut capture_at_cursor : (Int, Int) -> Int
 }
 
 fn tilt_hooks_noop() -> TiltHooks {
@@ -309,6 +313,10 @@ fn window_overlay_hooks_noop() -> WindowOverlayHooks {
     window_set_level: fn(_wid : Int, _level : Int) -> Unit { () },
     screen_full_bounds: fn(_wid : Int) -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
     window_set_ignores_mouse: fn(_wid : Int, _ignores : Bool) -> Unit { () },
+    screen_work_area_at_cursor: fn() -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
+    screen_full_bounds_at_cursor: fn() -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
+    window_focus_no_activate: fn(_wid : Int) -> Bool { false },
+    window_move_to_cursor_screen: fn(_wid : Int) -> Bool { false },
   }
 }
 
@@ -333,6 +341,21 @@ pub fn set_window_overlay_ext_hooks(
   window_overlay_hooks.window_set_ignores_mouse = window_set_ignores_mouse
 }
 
+/// Installs cursor-display and non-activating panel focus overlay hooks
+/// (`screen_work_area_at_cursor`, `screen_full_bounds_at_cursor`, `window_focus_no_activate`,
+/// `window_move_to_cursor_screen`).
+pub fn set_window_overlay_cursor_hooks(
+  screen_work_area_at_cursor : () -> (Double, Double, Double, Double),
+  screen_full_bounds_at_cursor : () -> (Double, Double, Double, Double),
+  window_focus_no_activate : (Int) -> Bool,
+  window_move_to_cursor_screen : (Int) -> Bool,
+) -> Unit {
+  window_overlay_hooks.screen_work_area_at_cursor = screen_work_area_at_cursor
+  window_overlay_hooks.screen_full_bounds_at_cursor = screen_full_bounds_at_cursor
+  window_overlay_hooks.window_focus_no_activate = window_focus_no_activate
+  window_overlay_hooks.window_move_to_cursor_screen = window_move_to_cursor_screen
+}
+
 /// Resets desktop overlay window hooks to no-ops (called automatically by `set_host_ext`).
 pub fn reset_window_overlay_hooks() -> Unit {
   let d = window_overlay_hooks_noop()
@@ -340,6 +363,10 @@ pub fn reset_window_overlay_hooks() -> Unit {
   window_overlay_hooks.window_set_level = d.window_set_level
   window_overlay_hooks.screen_full_bounds = d.screen_full_bounds
   window_overlay_hooks.window_set_ignores_mouse = d.window_set_ignores_mouse
+  window_overlay_hooks.screen_work_area_at_cursor = d.screen_work_area_at_cursor
+  window_overlay_hooks.screen_full_bounds_at_cursor = d.screen_full_bounds_at_cursor
+  window_overlay_hooks.window_focus_no_activate = d.window_focus_no_activate
+  window_overlay_hooks.window_move_to_cursor_screen = d.window_move_to_cursor_screen
 }
 
 let saved_window_overlay_hooks : WindowOverlayHooks = window_overlay_hooks_noop()
@@ -351,6 +378,10 @@ pub fn save_window_overlay_hooks() -> Unit {
   saved_window_overlay_hooks.window_set_level = window_overlay_hooks.window_set_level
   saved_window_overlay_hooks.screen_full_bounds = window_overlay_hooks.screen_full_bounds
   saved_window_overlay_hooks.window_set_ignores_mouse = window_overlay_hooks.window_set_ignores_mouse
+  saved_window_overlay_hooks.screen_work_area_at_cursor = window_overlay_hooks.screen_work_area_at_cursor
+  saved_window_overlay_hooks.screen_full_bounds_at_cursor = window_overlay_hooks.screen_full_bounds_at_cursor
+  saved_window_overlay_hooks.window_focus_no_activate = window_overlay_hooks.window_focus_no_activate
+  saved_window_overlay_hooks.window_move_to_cursor_screen = window_overlay_hooks.window_move_to_cursor_screen
   has_saved_window_overlay_hooks[0] = true
 }
 
@@ -362,6 +393,10 @@ pub fn restore_window_overlay_hooks() -> Unit {
     window_overlay_hooks.window_set_level = saved_window_overlay_hooks.window_set_level
     window_overlay_hooks.screen_full_bounds = saved_window_overlay_hooks.screen_full_bounds
     window_overlay_hooks.window_set_ignores_mouse = saved_window_overlay_hooks.window_set_ignores_mouse
+    window_overlay_hooks.screen_work_area_at_cursor = saved_window_overlay_hooks.screen_work_area_at_cursor
+    window_overlay_hooks.screen_full_bounds_at_cursor = saved_window_overlay_hooks.screen_full_bounds_at_cursor
+    window_overlay_hooks.window_focus_no_activate = saved_window_overlay_hooks.window_focus_no_activate
+    window_overlay_hooks.window_move_to_cursor_screen = saved_window_overlay_hooks.window_move_to_cursor_screen
   }
 }
 
@@ -478,6 +513,7 @@ pub fn restore_browser_cookie_hooks() -> Unit {
 fn display_capture_hooks_noop() -> DisplayCaptureHooks {
   DisplayCaptureHooks::{
     capture: fn(_wid : Int, _layer_id : Int, _max_dim : Int) -> Int { 0 },
+    capture_at_cursor: fn(_layer_id : Int, _max_dim : Int) -> Int { 0 },
   }
 }
 
@@ -488,9 +524,16 @@ pub fn set_display_capture_hook(capture : (Int, Int, Int) -> Int) -> Unit {
   display_capture_hooks.capture = capture
 }
 
+/// Installs the cursor-display single-frame GPU backdrop capture hook (`display_capture_at_cursor_to_layer`).
+pub fn set_display_capture_cursor_hook(capture_at_cursor : (Int, Int) -> Int) -> Unit {
+  display_capture_hooks.capture_at_cursor = capture_at_cursor
+}
+
 /// Resets display capture hooks to no-ops (called automatically by `set_host_ext`).
 pub fn reset_display_capture_hook() -> Unit {
-  display_capture_hooks.capture = display_capture_hooks_noop().capture
+  let d = display_capture_hooks_noop()
+  display_capture_hooks.capture = d.capture
+  display_capture_hooks.capture_at_cursor = d.capture_at_cursor
 }
 
 let saved_display_capture_hooks : DisplayCaptureHooks = display_capture_hooks_noop()
@@ -499,6 +542,7 @@ let has_saved_display_capture_hooks : Array[Bool] = [false]
 /// Saves the currently installed display capture hook so a test harness can restore it after `set_host_ext`.
 pub fn save_display_capture_hook() -> Unit {
   saved_display_capture_hooks.capture = display_capture_hooks.capture
+  saved_display_capture_hooks.capture_at_cursor = display_capture_hooks.capture_at_cursor
   has_saved_display_capture_hooks[0] = true
 }
 
@@ -507,6 +551,7 @@ pub fn restore_display_capture_hook() -> Unit {
   if has_saved_display_capture_hooks[0] {
     has_saved_display_capture_hooks[0] = false
     display_capture_hooks.capture = saved_display_capture_hooks.capture
+    display_capture_hooks.capture_at_cursor = saved_display_capture_hooks.capture_at_cursor
   }
 }
 
@@ -858,6 +903,59 @@ pub fn window_set_ignores_mouse(wid : Int, ignores : Bool) -> Unit {
     return
   }
   (window_overlay_hooks.window_set_ignores_mouse)(wid, ignores)
+}
+
+/// Returns the usable work area `(x, y, w, h)` in top-left logical coordinates for the display
+/// currently containing the OS mouse cursor (macOS `NSEvent.mouseLocation` -> `NSScreen.visibleFrame`,
+/// Windows `GetCursorPos` + `MonitorFromPoint` -> `MONITORINFO.rcWork` at that monitor's DPI,
+/// Linux falls back to the active/primary window monitor).
+/// Returns `(0.0, 0.0, 0.0, 0.0)` when unavailable (mobile/web/headless).
+pub fn screen_work_area_at_cursor() -> (Double, Double, Double, Double) {
+  let (x, y, w, h) = (window_overlay_hooks.screen_work_area_at_cursor)()
+  if !(x - x == 0.0 && y - y == 0.0 && w - w == 0.0 && h - h == 0.0 && w > 0.0 && h > 0.0) {
+    return (0.0, 0.0, 0.0, 0.0)
+  }
+  (x, y, w, h)
+}
+
+/// Returns the full physical display bounds `(x, y, w, h)` in top-left logical coordinates for the
+/// display currently containing the OS mouse cursor (including menu bar, Dock, and taskbar).
+/// Returns `(0.0, 0.0, 0.0, 0.0)` when unavailable (mobile/web/headless).
+pub fn screen_full_bounds_at_cursor() -> (Double, Double, Double, Double) {
+  let (x, y, w, h) = (window_overlay_hooks.screen_full_bounds_at_cursor)()
+  if !(x - x == 0.0 && y - y == 0.0 && w - w == 0.0 && h - h == 0.0 && w > 0.0 && h > 0.0) {
+    return (0.0, 0.0, 0.0, 0.0)
+  }
+  (x, y, w, h)
+}
+
+/// Gives secondary window `wid` (`> 0`) front ordering and (for floating panels) keyboard focus without
+/// stealing foreground app activation:
+/// - macOS: for `"panel": true` (`MBPanel`), calls `orderFrontRegardless` + `makeKeyWindow` +
+///   `makeFirstResponder:` without `[NSApp activateIgnoringOtherApps:YES]` so hiding/closing the panel
+///   leaves focus in the user's prior foreground app; for non-panel windows, calls `orderFrontRegardless`.
+/// - Windows: for `"panel": true`, records any external foreground `HWND` before focusing the unowned
+///   `WS_EX_TOOLWINDOW` panel (without raising the main window) and restores that external `HWND` when
+///   the panel is hidden or closed (unless the user already switched to another window); for non-panel
+///   windows, raises with `SWP_NOACTIVATE`.
+/// Returns `false` if `wid <= 0`, the window is closed, or the platform does not support secondary windows.
+pub fn window_focus_no_activate(wid : Int) -> Bool {
+  if wid <= 0 {
+    return false
+  }
+  (window_overlay_hooks.window_focus_no_activate)(wid)
+}
+
+/// Moves secondary window `wid` (`> 0`) onto the display currently containing the OS mouse cursor
+/// (without activating it or changing its size) so subsequent `screen_work_area(wid)`,
+/// `screen_full_bounds(wid)`, `window_set_frame(wid, ...)`, and `display_capture_to_layer(wid, ...)`
+/// operate cleanly at the cursor display's exact DPI even under mixed-DPI Windows multi-monitor setups.
+/// Returns `false` if `wid <= 0`, the window is closed/embedded, or unsupported (Linux/mobile/web).
+pub fn window_move_to_cursor_screen(wid : Int) -> Bool {
+  if wid <= 0 {
+    return false
+  }
+  (window_overlay_hooks.window_move_to_cursor_screen)(wid)
 }
 
 /// Shows or hides the macOS Dock icon by switching `NSApplicationActivationPolicy` between
@@ -1475,6 +1573,17 @@ pub fn display_capture_to_layer(wid : Int, layer_id : Int, max_dim~ : Int = 0) -
   if req_id > 0 { req_id } else { 0 }
 }
 
+/// Starts an asynchronous single-frame capture of the display currently containing the OS mouse cursor
+/// into retained GPU offscreen layer `layer_id` (same semantics, permission guard, `"excludeFromCapture"`
+/// filtering, and `system_channel` completion payload as `display_capture_to_layer`).
+pub fn display_capture_at_cursor_to_layer(layer_id : Int, max_dim~ : Int = 0) -> Int {
+  if layer_id <= 0 || max_dim < 0 {
+    return 0
+  }
+  let req_id = (display_capture_hooks.capture_at_cursor)(layer_id, max_dim)
+  if req_id > 0 { req_id } else { 0 }
+}
+
 /// Parses a `"display_capture"` completion event from a `system_channel` JSON payload, if present.
 pub fn system_display_capture(json : String) -> Option[DisplayCaptureResult] {
   let v = match codec::parse_json(json) {
@@ -1582,13 +1691,13 @@ pub fn system_window_blur(json : String) -> Option[Int] {
       if wid >= 0 { Some(wid) } else { None }
     }
     Some(.Object(o)) =>
-      match o.get("wid") {
-        Some(codec::Json::Number(n, _)) => {
-          let wid = n.to_int()
-          if wid >= 0 { Some(wid) } else { None }
-        }
-        _ => None
+    match o.get("wid") {
+      Some(codec::Json::Number(n, _)) => {
+        let wid = n.to_int()
+        if wid >= 0 { Some(wid) } else { None }
       }
+      _ => None
+    }
     _ => None
   }
 }
