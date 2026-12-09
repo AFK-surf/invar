@@ -222,6 +222,8 @@ pub struct Host {
   pub mut pk_bytes : (Int, Int) -> Bytes
   pub mut pk_info : (Int, Int) -> String
   pub mut pk_end : (Int) -> Unit
+  pub mut pk_read : (Int, Int64, Int64) -> Option[Bytes]
+  pub mut pk_release : (Int) -> Unit
   pub mut kp_begin : (String, String, Int) -> Int
   pub mut kp_append : (Int, Bytes) -> Int
   pub mut kp_finish : (Int) -> Unit
@@ -560,6 +562,8 @@ pub fn Host::noop() -> Host {
     pk_bytes: fn(_, _) { "".to_bytes() },
     pk_info: fn(_, _) { "" },
     pk_end: fn(_) { () },
+    pk_read: fn(_, _, _) { Option::None },
+    pk_release: fn(_) { () },
     kp_begin: fn(_, _, _) { 0 },
     kp_append: fn(_, _) { 0 },
     kp_finish: fn(_) { () },
@@ -1148,9 +1152,13 @@ pub fn set_badge(n : Int) -> Unit {
 /// `{"menu": action, "wid": wid}`, `wid` the window of the run that was the key window as it was chosen, -1 none:
 /// @hostapi.system_menu_window; its keys shown, the app's to take), or `{"separator": true}`; a menu `"role": "window"` is the
 /// system's list of windows too, `"role": "actions"` one of the app's actions only (their keys never taken by the
-/// menu), `"role": "tray"` the menu of the app's icon in Windows' notification area and among a Linux desktop's apps'
-/// icons (no menu bar's: its items' roles `show`, the window brought back, and `quit`; the Mac leaves it out). Given
-/// again as what it shows changes. Nothing where the system has no menu bar nor such an icon.
+/// menu), `"role": "tray"` the app's menu bar / notification area / StatusNotifierItem icon across macOS, Windows, and
+/// Linux (its items' roles `show`, the window brought back, and `quit`; optional `"symbol"`, `"title"`, `"tooltip"` on
+/// macOS; and `"left": "event"` to suppress the native primary-click menu/restore and emit `{"tray_activate": {...}}`
+/// on `system_channel` with the tray icon's unified top-left logical screen rect, work area, and scale — parsed via
+/// `system_tray_activate`, paired with `system_window_blur` for custom tray popovers, while secondary/right click still
+/// pops `items` when non-empty). Given again as what it shows changes. Nothing where the system has no menu bar nor such
+/// an icon.
 pub fn menu_setup(json : String) -> Unit {
   (current.v.menu_setup)(json)
 }
@@ -2644,6 +2652,16 @@ fn pk_bytes(id : Int, i : Int) -> Bytes {
 ///|
 fn pk_end(id : Int) -> Unit {
   (current.v.pk_end)(id)
+}
+
+///|
+fn pk_read(file : Int, start : Int64, end : Int64) -> Option[Bytes] {
+  (current.v.pk_read)(file, start, end)
+}
+
+///|
+fn pk_release(file : Int) -> Unit {
+  (current.v.pk_release)(file)
 }
 
 ///|

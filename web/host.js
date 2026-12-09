@@ -262,6 +262,7 @@
   H.pickEnd = (id) => { picks.delete(id); };
   // a file held (Picked.held) taken by whoever sends it up: its File, let go here
   H.heldFile = (h) => { const f = heldFiles.get(h); heldFiles.delete(h); return f || null; };
+  H.pickRelease = (h) => { heldFiles.delete(h); };
 
   // ---- files kept on the device (src/hostapi/keep.mbt): the browser's download ----
   // All three ways (1 Downloads, 2 Choose, 3 Photos) are the browser's download: where it goes, and whether it asks,

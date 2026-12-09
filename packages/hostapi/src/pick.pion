@@ -18,8 +18,9 @@ pub enum PickKind {
 
 ///|
 /// A file picked: its name and its bytes; or:
-/// - when `hold=true` on mobile/web: held by the host (`held > 0`, `bytes` empty, `size` exact byte count) to
-///   stream chunks through the host's picked-file store;
+/// - when `hold=true` on mobile/web (or Linux non-local GVFS `by_path=true, hold=true`): held by the host
+///   (`held > 0`, `bytes` empty, `size` exact byte count) to stream chunks via `picked_read(held, start, end)` and
+///   release via `picked_release(held)`;
 /// - when `by_path=true` on desktop (macOS / Windows / Linux): a zero-copy filesystem reference (`held == 0`,
 ///   `bytes` empty, `size` exact byte count from a point-in-time `stat` snapshot, `src` local absolute path) so
 ///   callers can stream directly from disk in O(chunk) memory without reading the file into RAM. Because `size`
@@ -95,6 +96,28 @@ pub fn dropped_pick(id : Int) -> Pick {
 /// the host has not read them yet.
 pub fn forget_dropped(id : Int) -> Unit {
   pk_end(id)
+}
+
+///|
+/// Reads byte range `[start, end)` from a host-held picked file (`Picked.held > 0`) in chunked O(chunk) memory.
+/// - Returns `Some(bytes)` on success (including `Some(empty)` at valid EOF when `start >= size` or `start == end`).
+/// - Returns `None` on invalid arguments (`file <= 0`, `start < 0`, `end < start`), unknown/released handle,
+///   unsupported host, or I/O error (fail-closed, never returning empty bytes on failure).
+pub fn picked_read(file : Int, start : Int64, end : Int64) -> Option[Bytes] {
+  if file <= 0 || start < 0L || end < start {
+    return Option::None
+  }
+  pk_read(file, start, end)
+}
+
+///|
+/// Releases a host-held picked file handle (`Picked.held > 0`), deleting any temporary staged copy on iOS/Linux and
+/// dropping the host reference on Android/Web. Idempotent no-op for `file <= 0`, already-released handles, or hosts
+/// without held files.
+pub fn picked_release(file : Int) -> Unit {
+  if file > 0 {
+    pk_release(file)
+  }
 }
 
 ///|

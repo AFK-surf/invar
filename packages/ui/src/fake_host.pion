@@ -648,6 +648,36 @@ fn FakeHost::pk_end(self : FakeHost, id : Int) -> Unit {
 }
 
 ///|
+fn FakeHost::pk_read(self : FakeHost, file : Int, start : Int64, end : Int64) -> Option[Bytes] {
+  if file <= 0 || start < 0L || end < start {
+    return Option::None
+  }
+  match self.picked_held.get(file) {
+    Some(b) => {
+      let n = b.length().to_int64()
+      let lo = if start >= n { n } else { start }
+      let hi = if end > n { n } else { end }
+      let len = (hi - lo).to_int()
+      if len <= 0 {
+        Some(Bytes::new(0))
+      } else {
+        let out = Bytes::new(len)
+        for i in 0..<len {
+          out[i] = b[lo.to_int() + i]
+        }
+        Some(out)
+      }
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
+fn FakeHost::pk_release(self : FakeHost, file : Int) -> Unit {
+  self.picked_held.remove(file)
+}
+
+///|
 /// A file to keep (its id, from 1).
 fn FakeHost::kp_begin(self : FakeHost, name : String, mime : String, way : Int) -> Int {
   let way : hostapi::KeepWay = match way {
@@ -4361,6 +4391,8 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.pk_bytes = fn(a0, a1) { self.pk_bytes(a0, a1) }
   h.pk_info = fn(a0, a1) { self.pk_info(a0, a1) }
   h.pk_end = fn(a0) { self.pk_end(a0) }
+  h.pk_read = fn(a0, a1, a2) { self.pk_read(a0, a1, a2) }
+  h.pk_release = fn(a0) { self.pk_release(a0) }
   h.kp_begin = fn(a0, a1, a2) { self.kp_begin(a0, a1, a2) }
   h.kp_append = fn(a0, a1) { self.kp_append(a0, a1) }
   h.kp_finish = fn(a0) { self.kp_finish(a0) }

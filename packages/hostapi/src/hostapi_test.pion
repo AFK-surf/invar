@@ -1283,3 +1283,79 @@ test "pick: parse_pick_info preserves tabs in POSIX paths and hold/by_path bitfl
   debug_assert(started[3] == 18 && started[4] == 17 && started[5] == 2, "hold-only and plain kinds unchanged (18, 17, 2)")
   set_host(Host::noop())
 }
+
+test "picked_read and picked_release enforce range/handle validation and fail-closed EOF vs error" {
+  // Default noop host fails closed with None
+  set_host(Host::noop())
+  debug_assert(picked_read(1, 0L, 4L) is Option::None, "noop host returns None")
+  picked_release(1)
+  picked_release(0)
+  picked_release(-5)
+
+  let store : Map[Int, Bytes] = Map::new()
+  store[7] = "abcdefghij".to_bytes()
+  let read_calls : Array[(Int, Int64, Int64)] = []
+  let release_calls : Array[Int] = []
+  let h = Host::noop()
+  h.pk_read = fn(file : Int, start : Int64, end : Int64) -> Option[Bytes] {
+    read_calls.push((file, start, end))
+    match store.get(file) {
+      Some(b) => {
+        let n = b.length().to_int64()
+        let lo = if start >= n { n } else { start }
+        let hi = if end > n { n } else { end }
+        let len = (hi - lo).to_int()
+        if len <= 0 {
+          Some(Bytes::new(0))
+        } else {
+          let out = Bytes::new(len)
+          for i in 0..<len {
+            out[i] = b[lo.to_int() + i]
+          }
+          Some(out)
+        }
+      }
+      Option::None => Option::None
+    }
+  }
+  h.pk_release = fn(file : Int) -> Unit {
+    release_calls.push(file)
+    store.remove(file)
+  }
+  set_host(h)
+
+  // Invalid inputs rejected before calling host hook
+  debug_assert(picked_read(0, 0L, 4L) is Option::None, "file <= 0 returns None")
+  debug_assert(picked_read(-1, 0L, 4L) is Option::None, "negative file returns None")
+  debug_assert(picked_read(7, -1L, 4L) is Option::None, "negative start returns None")
+  debug_assert(picked_read(7, 5L, 4L) is Option::None, "end < start returns None")
+  debug_assert(read_calls.length() == 0, "invalid args never invoke pk_read hook")
+
+  // Valid chunked reads + clamped end + valid EOF (Some empty)
+  match picked_read(7, 0L, 4L) {
+    Some(b) => debug_assert(b.length() == 4 && b[0] == b'a' && b[3] == b'd', "first chunk [0,4) == abcd")
+    Option::None => debug_assert(false, "expected Some for [0,4)")
+  }
+  match picked_read(7, 8L, 16L) {
+    Some(b) => debug_assert(b.length() == 2 && b[0] == b'i' && b[1] == b'j', "clamped tail [8,16) == ij")
+    Option::None => debug_assert(false, "expected Some for [8,16)")
+  }
+  match picked_read(7, 10L, 20L) {
+    Some(b) => debug_assert(b.length() == 0, "EOF returns Some(empty) distinct from None")
+    Option::None => debug_assert(false, "expected Some(empty) at EOF")
+  }
+  match picked_read(7, 3L, 3L) {
+    Some(b) => debug_assert(b.length() == 0, "empty range [3,3) returns Some(empty)")
+    Option::None => debug_assert(false, "expected Some(empty) for [3,3)")
+  }
+
+  // Release invalidates handle; non-positive release ignored
+  picked_release(0)
+  picked_release(-2)
+  debug_assert(release_calls.length() == 0, "non-positive file never invokes pk_release")
+  picked_release(7)
+  debug_assert(release_calls.length() == 1 && release_calls[0] == 7, "pk_release invoked for handle 7")
+  debug_assert(picked_read(7, 0L, 4L) is Option::None, "post-release read fails closed with None")
+  picked_release(7)
+  set_host(Host::noop())
+}

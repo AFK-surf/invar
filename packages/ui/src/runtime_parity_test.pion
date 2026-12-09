@@ -1291,3 +1291,46 @@ test "d11: diagonal fractions are drawn whole (text_key of the fraction), advanc
   debug_assert(sc.ninst > 10, "all 5 fraction test lines emitted glyph instances")
   t.dispose()
 }
+
+test "ui::pick hold=true + picked_read / picked_release end-to-end via Tester::picks_held" {
+  let payload = "0123456789abcdefghijklmnopqrstuvwxyz".to_bytes()
+  let got : Array[hostapi::Picked] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(v : view::View) {
+      let _ = v.words(view::Live::Is("pick held"))
+    })
+  }, w=300.0, h=200.0)
+  t.picks_held([("video.mp4", payload, "content://media/external/video/42")])
+  let _ = pick(hostapi::PickKind::Files, hold=true, by_path=true, on_got=fn(fs) {
+    for f in fs {
+      got.push(f)
+    }
+  })
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  debug_assert(got.length() == 1, "received 1 held pick")
+  let p = got[0]
+  debug_assert(p.name == "video.mp4" && p.bytes.length() == 0 && p.held > 0, "held pick carries empty bytes and positive handle")
+  debug_assert(p.size == payload.length().to_double() && p.src == "content://media/external/video/42", "size and uri preserved")
+
+  // Chunked reads across full payload + valid EOF + fail-closed invalid range
+  match picked_read(p.held, 0L, 10L) {
+    Some(c0) => debug_assert(c0.length() == 10 && c0[0] == b'0' && c0[9] == b'9', "chunk 0 [0,10)")
+    Option::None => debug_assert(false, "chunk 0 expected Some")
+  }
+  match picked_read(p.held, 10L, 100L) {
+    Some(c1) => debug_assert(c1.length() == payload.length() - 10 && c1[0] == b'a' && c1[c1.length() - 1] == b'z', "chunk 1 clamped tail")
+    Option::None => debug_assert(false, "chunk 1 expected Some")
+  }
+  match picked_read(p.held, payload.length().to_int64(), payload.length().to_int64() + 16L) {
+    Some(eof) => debug_assert(eof.length() == 0, "EOF returns Some(empty)")
+    Option::None => debug_assert(false, "EOF expected Some(empty)")
+  }
+  debug_assert(picked_read(p.held, -1L, 4L) is Option::None, "negative start fails closed")
+  debug_assert(picked_read(p.held, 8L, 4L) is Option::None, "end < start fails closed")
+
+  // Release invalidates handle
+  picked_release(p.held)
+  debug_assert(picked_read(p.held, 0L, 4L) is Option::None, "post-release picked_read returns None")
+  t.dispose()
+}

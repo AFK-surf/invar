@@ -18,7 +18,8 @@ pub struct Pick {
 
 ///|
 /// Asks the system for files of `kind` (@hostapi.pick; `hold`: one too big to be read whole may be held by a
-/// mobile/web host; `by_path`: desktop hosts return zero-copy metadata + local absolute path via `Picked.src`
+/// mobile/web host, or a Linux non-local GVFS file when `by_path=true`, readable via `picked_read` and released via
+/// `picked_release`; `by_path`: desktop hosts return zero-copy metadata + local absolute path via `Picked.src`
 /// without reading file contents into RAM): None when this host cannot. `on_got`: given what was picked once
 /// (empty: called off), in the event that takes the answer, outside any tracking, to write state where no node
 /// waits on `Pick::files`.
@@ -30,6 +31,18 @@ pub fn pick(kind : hostapi::PickKind, hold? : Bool, by_path? : Bool, on_got? : (
     Some(h) => Some(Pick::waits([h], "a pick", on_got?=on_got))
     Option::None => Option::None
   }
+}
+
+///|
+/// Reads byte range `[start, end)` from a host-held picked file (`Picked.held > 0`; see `hostapi::picked_read`).
+pub fn picked_read(file : Int, start : Int64, end : Int64) -> Option[Bytes] {
+  hostapi::picked_read(file, start, end)
+}
+
+///|
+/// Releases a host-held picked file handle (`Picked.held > 0`; see `hostapi::picked_release`).
+pub fn picked_release(file : Int) -> Unit {
+  hostapi::picked_release(file)
 }
 
 ///|
@@ -103,6 +116,19 @@ pub fn Tester::picks(self : Tester, files : Array[(String, Bytes)]) -> Unit {
   self.fake.picks.clear()
   for f in files {
     self.fake.picks.push({ name: f.0, bytes: f.1, held: 0, size: f.1.length().to_double(), src: "" })
+  }
+}
+
+///|
+/// Configures the Tester's picker to return host-held files (`Picked.held > 0`, empty `bytes`, exact `size`) backed by
+/// `FakeHost::pk_read` / `FakeHost::pk_release`, matching mobile `hold=true` streaming picks.
+pub fn Tester::picks_held(self : Tester, files : Array[(String, Bytes, String)]) -> Unit {
+  self.fake.picks.clear()
+  self.fake.picked_held.clear()
+  for i, f in files {
+    let hid = i + 1
+    self.fake.picked_held.set(hid, f.1)
+    self.fake.picks.push({ name: f.0, bytes: "".to_bytes(), held: hid, size: f.1.length().to_double(), src: f.2 })
   }
 }
 

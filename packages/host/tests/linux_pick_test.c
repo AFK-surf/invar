@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <fcntl.h>
+#include <gio/gio.h>
 #include <glib.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -50,6 +51,12 @@ extern moonbit_string_t mb_host_pick_name(int32_t id, int32_t i);
 extern moonbit_string_t mb_host_pick_info(int32_t id, int32_t i);
 extern moonbit_bytes_t mb_host_pick_bytes(int32_t id, int32_t i);
 extern void mb_host_pick_end(int32_t id);
+extern int mb_host_picked_read(int32_t file, int64_t start, int64_t end, uint8_t **out, size_t *out_len);
+extern void mb_host_picked_release(int32_t file);
+extern int32_t mb_linux_pick_stage_stream_for_test(int32_t kind, GInputStream *in, const char *name, const char *uri,
+                                                   uint64_t known_size);
+extern int32_t mb_linux_pick_live_count_for_test(void);
+extern int32_t mb_linux_held_live_count_for_test(void);
 
 static int32_t g_last_kind = 0, g_last_id = 0, g_last_val = 0;
 static void on_outside(int32_t kind, int32_t id, int32_t val) {
@@ -165,6 +172,105 @@ int main(void) {
     assert(Moonbit_array_length(b2_0) == 14 && memcmp(b2_0, "hello-linux-zc", 14) == 0);
     mb_host_pick_end(pid2);
     g_free(i2_0);
+  }
+  assert(mb_linux_pick_live_count_for_test() == 0);
+
+  // 3. Pick slot reclamation across repeated start/end cycles (no monotonic array growth, live count returns to 0).
+  for (int r = 0; r < 64; r++) {
+    int32_t rp = mb_host_pick_start(2 + 32);
+    assert(rp > 0);
+    pump_glib();
+    assert(mb_host_pick_state(rp) == 1);
+    mb_host_pick_end(rp);
+    assert(mb_host_pick_state(rp) == -1);
+    assert(mb_host_pick_count(rp) == 0);
+  }
+  assert(mb_linux_pick_live_count_for_test() == 0);
+
+  // 4. Non-local GVFS stream staging with hold=true, by_path=true: staged into private held file, readable via
+  //    mb_host_picked_read (chunked + EOF + fail-closed invalid args), unlinked on mb_host_picked_release.
+  {
+    const char *payload = "0123456789abcdef-remote-gvfs-payload";
+    size_t plen = strlen(payload);
+    GInputStream *in = g_memory_input_stream_new_from_data(payload, (gssize)plen, NULL);
+    int32_t pid = mb_linux_pick_stage_stream_for_test(2 + 16 + 32, in, "remote.bin", "sftp://host/remote.bin", plen);
+    g_object_unref(in);
+    assert(pid > 0);
+    pump_glib();
+    assert(mb_host_pick_state(pid) == 1);
+    assert(mb_host_pick_count(pid) == 1);
+    assert(mb_linux_held_live_count_for_test() == 1);
+
+    char *rn = mstr_to_utf8(mb_host_pick_name(pid, 0));
+    char *ri = mstr_to_utf8(mb_host_pick_info(pid, 0));
+    moonbit_bytes_t rb = mb_host_pick_bytes(pid, 0);
+    assert(strcmp(rn, "remote.bin") == 0);
+    assert(Moonbit_array_length(rb) == 0);
+    int hid = 0;
+    unsigned long long rsz = 0;
+    char ruri[128] = {0};
+    assert(sscanf(ri, "%d\t%llu\t%127s", &hid, &rsz, ruri) == 3);
+    assert(hid > 0 && rsz == (unsigned long long)plen && strcmp(ruri, "sftp://host/remote.bin") == 0);
+    // Ending pick after pk_info keeps held file alive until mb_host_picked_release!
+    mb_host_pick_end(pid);
+    assert(mb_linux_pick_live_count_for_test() == 0);
+    assert(mb_linux_held_live_count_for_test() == 1);
+
+    uint8_t *out = NULL;
+    size_t out_len = 0;
+    assert(mb_host_picked_read(hid, 0, 10, &out, &out_len) == 0 && out_len == 10 && memcmp(out, "0123456789", 10) == 0);
+    free(out);
+    out = NULL;
+    assert(mb_host_picked_read(hid, 10, 1000, &out, &out_len) == 0 && out_len == plen - 10 &&
+           memcmp(out, payload + 10, plen - 10) == 0);
+    free(out);
+    out = NULL;
+    // Valid EOF returns 0 with 0 bytes; invalid ranges return -1
+    assert(mb_host_picked_read(hid, (int64_t)plen, (int64_t)plen + 16, &out, &out_len) == 0 && out_len == 0 && !out);
+    assert(mb_host_picked_read(hid, -1, 4, &out, &out_len) == -1);
+    assert(mb_host_picked_read(hid, 5, 4, &out, &out_len) == -1);
+
+    mb_host_picked_release(hid);
+    assert(mb_linux_held_live_count_for_test() == 0);
+    assert(mb_host_picked_read(hid, 0, 4, &out, &out_len) == -1);
+    g_free(rn);
+    g_free(ri);
+  }
+
+  // 5. Unconsumed non-local pick (pk_info never called): mb_host_pick_end auto-releases staged held file!
+  {
+    GInputStream *in = g_memory_input_stream_new_from_data("ephemeral", 9, NULL);
+    int32_t pid = mb_linux_pick_stage_stream_for_test(2 + 16 + 32, in, "ephemeral.bin", "smb://srv/ephemeral.bin", 9);
+    g_object_unref(in);
+    assert(pid > 0 && mb_linux_held_live_count_for_test() == 1);
+    mb_host_pick_end(pid);
+    assert(mb_linux_pick_live_count_for_test() == 0);
+    assert(mb_linux_held_live_count_for_test() == 0);
+  }
+
+  // 6. Non-local GVFS stream with hold=false, by_path=true: <= 16 MiB falls back to bytes; > 16 MiB rejected cleanly.
+  {
+    GInputStream *in = g_memory_input_stream_new_from_data("small-remote", 12, NULL);
+    int32_t pid = mb_linux_pick_stage_stream_for_test(2 + 32, in, "small-remote.txt", "sftp://host/small.txt", 12);
+    g_object_unref(in);
+    assert(pid > 0);
+    pump_glib();
+    assert(mb_host_pick_state(pid) == 1 && mb_host_pick_count(pid) == 1);
+    char *info = mstr_to_utf8(mb_host_pick_info(pid, 0));
+    moonbit_bytes_t b = mb_host_pick_bytes(pid, 0);
+    assert(strcmp(info, "0\t12\t") == 0);
+    assert(Moonbit_array_length(b) == 12 && memcmp(b, "small-remote", 12) == 0);
+    mb_host_pick_end(pid);
+    g_free(info);
+
+    GInputStream *big_in = g_memory_input_stream_new_from_data("x", 1, NULL);
+    int32_t pid_big = mb_linux_pick_stage_stream_for_test(2 + 32, big_in, "huge.bin", "sftp://host/huge.bin", 20ull << 20);
+    g_object_unref(big_in);
+    assert(pid_big > 0);
+    pump_glib();
+    assert(mb_host_pick_state(pid_big) == -1 && mb_host_pick_count(pid_big) == 0);
+    mb_host_pick_end(pid_big);
+    assert(mb_linux_pick_live_count_for_test() == 0 && mb_linux_held_live_count_for_test() == 0);
   }
 
   g_unsetenv("MBUI_PICK_FILES");
