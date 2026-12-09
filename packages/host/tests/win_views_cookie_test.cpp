@@ -21,6 +21,7 @@ static std::vector<std::string> g_posted_system;
 extern "C" {
 mb_callbacks mb_cb = {NULL, NULL, NULL, NULL, NULL};
 void mb_host_request_frame(void) {}
+void mb_app_sync_canvas_hover(int) {}
 int32_t mb_host_window_key(int32_t, int32_t) { return 0; }
 int32_t mb_host_mods_held(void) { return 0; }
 void mb_win_log_utf8(const char *, size_t) {}

@@ -223,6 +223,9 @@ int mb_views_owns_view(id view);
 void mb_views_sync_hover(double x, double y, id event);
 // clear hover on all attached page views in the current window (e.g. pointer left window)
 void mb_views_clear_hover(id event);
+// notify the host app that native views changed layout/covers/visibility in window `wid`, so canvas hover
+// can be reconciled asynchronously outside frame callbacks
+void mb_app_sync_canvas_hover(int wid);
 // update whether window `wid` is visible (not miniaturized or ordered out) so page media suspends when hidden
 void mb_views_set_window_visible(int wid, int visible);
 // update whether the application itself is hidden (⌘H) so all page media suspends while hidden
