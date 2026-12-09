@@ -1753,3 +1753,82 @@ test "p4 messages: mode switch after unrelated legacy cleanup keeps signal-only 
   let leg = run_case(true)
   p4_assert(std == "lead,tail,fresh" && leg == std, "legacy mode switch must keep signal-only delivery: std=\{std} leg=\{leg}")
 }
+
+///|
+test "p4 messages: cached legacy ahead prefix bills against current frame cap before admitting later traffic" {
+  let run_case = fn(use_said : Bool) -> String {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=2, max_bytes=4) })
+    let clock = signals::ref_new(0.0)
+    set_work_clock(Some(fn() { clock.v }))
+    let seen : Array[String] = []
+    on_messages_supersede("A", fn(items) {
+      clock.v += 6.0
+      Array::make(items.length(), -1)
+    })
+    on_messages_ahead("B", fn(_) { () })
+    for ch in ["A", "B", "C"] {
+      on_message(ch, fn(j, _) { seen.push(j) })
+      on_message_said(ch, fn(j, _) {
+        if use_said {
+          seen.push(j)
+        }
+        use_said
+      })
+    }
+    t.post("A", "a")
+    t.post("B", "b")
+    t.post("C", "c")
+    t.post("C", "d")
+    let frames : Array[String] = []
+    for _ in 0..<3 {
+      t.frame()
+      frames.push(seen.join(""))
+    }
+    t.dispose()
+    set_work_clock(None)
+    frames.join("/")
+  }
+  let ord = run_case(false)
+  let said = run_case(true)
+  p4_assert(ord == "/ab/abcd" && said == ord, "cached legacy ahead prefix must bill 2 items / 4B: ord=\{ord} said=\{said}")
+}
+
+///|
+test "p4 messages: on_frame_take and posted messages share foreground deadline with fair alternation" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock = signals::ref_new(0.0)
+  set_work_clock(Some(fn() { clock.v }))
+  let seen : Array[String] = []
+  let take_count = signals::ref_new(0)
+  on_frame_take(fn() {
+    clock.v += 6.0
+    take_count.v += 1
+    seen.push("take")
+    if take_count.v < 3 {
+      wake_frame()
+    }
+  })
+  on_message_said("p4_post_take", fn(_, _) {
+    clock.v += 6.0
+    seen.push("post")
+    true
+  })
+  t.post("p4_post_take", "u1")
+  t.post("p4_post_take", "u2")
+  t.post("p4_post_take", "u3")
+  wake_frame()
+  let mut peak = 0.0
+  for _ in 0..<8 {
+    let start = clock.v
+    t.frame()
+    let dt = clock.v - start
+    if dt > peak {
+      peak = dt
+    }
+  }
+  let out = seen.join(",")
+  let takes = take_count.v
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(peak <= 6.0 && takes == 3 && out == "post,take,post,take,post,take", "on_frame_take and posted traffic must share 4ms deadline fairly: peak=\{peak}ms takes=\{takes} out=\{out}")
+}

@@ -148,12 +148,28 @@ pub fn wake_frame() -> Unit {
 
 ///|
 /// As a frame begins (messages_arrive): what `on_frame_take` hands over, where it was said to be there. Cleared first,
-/// so a take that says it again asks for the frame after.
+/// so a take that says it again asks for the frame after. Under frame budgeting, defers to the next frame if earlier
+/// work in this frame already exceeded the shared deadline (and sets `frame_prefer_take` so posted traffic cannot
+/// starve `on_frame_take`).
 fn frame_takes() -> Unit {
   guard frame_woken.v else { return }
+  if frame_budget_enabled() && (frame_msgs_popped.v > 0 || tree_frame_work_units() > 0) && frame_budget_exceeded_now() {
+    frame_wake_asked.v = false
+    frame_prefer_take.v = true
+    messages_tail_left.v = true
+    h_frame_owed()
+    return
+  }
   frame_woken.v = false
   frame_wake_asked.v = false
+  frame_prefer_take.v = false
   guard frame_take.v is Some(take) else { return }
+  if frame_budget_enabled() {
+    match view_app.v {
+      Some(tree) => tree.note_frame_work_done()
+      Option::None => ()
+    }
+  }
   view_event(fn() {
     let was = signals::push_untracked()
     let owner_depth = signals::push_owner(Option::None)
@@ -163,6 +179,13 @@ fn frame_takes() -> Unit {
     signals::pop_owner(owner_depth)
     signals::pop_untracked(was)
   }, what="messages")
+}
+
+///|
+/// Whether an active frame work budget is currently exceeded on this frame (lets `on_frame_take`
+/// producers bound per-frame drain loops against the same shared foreground deadline).
+pub fn frame_budget_exceeded() -> Bool {
+  frame_budget_enabled() && frame_budget_exceeded_now()
 }
 
 ///|
@@ -439,12 +462,12 @@ fn frame_skip_deferred_fills_for_msgs() -> Bool {
     return false
   }
   frame_prefer_messages.v = false
-  !messages_in_empty() || !messages_staged_empty() || !messages_next_staged.is_empty() || host_has_taken() || messages_unseen_posted.v
+  !messages_in_empty() || !messages_staged_empty() || !messages_next_staged.is_empty() || host_has_taken() || messages_unseen_posted.v || frame_woken.v
 }
 
 ///|
 fn frame_budget_end() -> Unit {
-  let pending_msgs = !messages_in_empty() || !messages_staged_empty() || !messages_next_staged.is_empty() || host_has_taken() || messages_unseen_posted.v
+  let pending_msgs = !messages_in_empty() || !messages_staged_empty() || !messages_next_staged.is_empty() || host_has_taken() || messages_unseen_posted.v || frame_woken.v
   frame_prefer_messages.v = frame_budget_enabled() && frame_msgs_popped.v == 0 && tree_frame_work_units() > 0 && pending_msgs
   frame_budget_deadline_ms.v = -1.0
   match view_app.v {
@@ -462,6 +485,7 @@ fn messages_reset() -> Unit {
   messages_staged_clear()
   messages_next_staged.clear()
   frame_prefer_messages.v = false
+  frame_prefer_take.v = false
   messages_slow_copy_deferred.v = false
   messages_budgeted_ord_tail.v = false
   messages_planned_clear()
@@ -991,7 +1015,13 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
             continue
           }
         }
-        if !try_said_in_frame(m.0, m.1, m.2, m.3, m.5, ahead_group, wrap_event=false) {
+        let mut billed_seq = m.5
+        if billed_seq != seq {
+          bill_frame_item(m.4)
+          billed_seq = seq
+          messages_staged[base + k] = (m.0, m.1, m.2, m.3, m.4, seq)
+        }
+        if !try_said_in_frame(m.0, m.1, m.2, m.3, billed_seq, ahead_group, wrap_event=false) {
           transfer_rest(k + 1)
           fell_to_handler.v = true
           break
@@ -1086,6 +1116,7 @@ fn messages_arrive() -> Unit {
   messages_handed.v = messages_handed_between.v
   messages_handed_between.v = 0
   messages_tail_left.v = false
+  let mut ran_take_first = false
   if !frame_budget_enabled() {
     let drained_tail = drain_ordinary_snapshot_tail()
     // Only defer sealing the next host snapshot when an actual old budgeted ordinary snapshot tail
@@ -1116,8 +1147,14 @@ fn messages_arrive() -> Unit {
       messages_take(came)
     }
   } else {
-    // If earlier frame work (e.g. deferred list hydration in `view_frame`) already exhausted the
-    // shared deadline, defer sealing/draining messages to the next frame without breaking coalescing.
+    // Fair alternation when `on_frame_take` deferred behind posted messages on the previous frame:
+    // give `frame_takes()` first access to this frame's budget before taking posted messages.
+    if frame_prefer_take.v && frame_woken.v {
+      ran_take_first = true
+      frame_takes()
+    }
+    // If earlier frame work (e.g. deferred list hydration in `view_frame` or `frame_takes`) already
+    // exhausted the shared deadline, defer sealing/draining messages to the next frame.
     if tree_frame_work_units() > 0 && frame_budget_exceeded_now() {
       if !messages_in_empty() || !messages_staged_empty() || !messages_next_staged.is_empty() || host_has_taken() || messages_unseen_posted.v {
         messages_tail_left.v = true
@@ -1149,7 +1186,9 @@ fn messages_arrive() -> Unit {
     }
   }
   // (and what a core of its own runtime hands over, said to be there since the last: wake_frame)
-  frame_takes()
+  if !ran_take_first {
+    frame_takes()
+  }
   probe_arrive_msgs_ms.v = probe_arrive_msgs_ms.v + (work_now() - tm)
   if !messages_in_empty() {
     outside_counted()
