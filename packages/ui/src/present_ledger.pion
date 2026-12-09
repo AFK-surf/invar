@@ -1,0 +1,301 @@
+// What one window owed its screen and when it paid it (a pure account, no host read): each frame asked for is owed to
+// the display by its target refresh (its `due`, counted in refreshes of the window's own period); a frame that takes
+// another's place in the slot before it was drawn carries the earliest of what the one it replaced still owed (a
+// replacement never wipes a refresh owed away), and a frame lost (failed) hands what it owed to the next asked.
+//
+// Each refresh is settled once: a refresh is missed where something was owed by it and no new frame was shown at it,
+// counted as the frame shown after it is told (never again for a later, and never for one told out of order). How late
+// each frame shown was, from its own due, is kept apart (its lateness, in refreshes): three frames each two late that
+// changed the screen every refresh from the third are two missed refreshes and three frames two late, never six.
+// A frame whose showing nobody can tell (no time, or a time of no known source) is unknown, never on time and never
+// missed: the refreshes it owed are not settled by it.
+
+///|
+/// How a frame's showing is known: a time the display gave (measured), one the host reckoned (estimated: a callback's
+/// own moment), none (unknown).
+
+#derive(Eq)
+pub enum ShowQuality {
+  Measured
+  Estimated
+  Unknown
+}
+
+///|
+pub fn ShowQuality::name(self : ShowQuality) -> String {
+  match self {
+    Measured => "measured"
+    Estimated => "estimated"
+    Unknown => "unknown"
+  }
+}
+
+///|
+/// One window's account (see the head of present_ledger.pion).
+pub struct ShowBook {
+  priv window : Int
+  priv mut period_ms : Double
+  // what is outstanding, oldest first: in the slot (not taken yet: at most one, the last) or taken (drawn, not shown)
+  priv ids : Array[Int]
+  priv dues : Array[Int]
+  priv owed : Array[Int]
+  priv mut in_slot : Bool
+  // what a frame lost handed on, for the next asked (-1: none)
+  priv mut carried : Int
+  priv mut settled_to : Int
+  priv mut asked : Int
+  priv mut shown : Int
+  priv mut replaced : Int
+  priv mut failed : Int
+  priv mut unknown : Int
+  priv mut estimated : Int
+  priv mut missed : Int
+  priv mut late_frames : Int
+  priv late_bands : FixedArray[Int]
+}
+
+///|
+/// The bands a shown frame's lateness is counted in (refreshes): on time, 1, 2, 3 or more.
+pub let show_late_bands : Int = 4
+
+///|
+/// A window's account, its screen showing what it was given at refresh `shown_at` (0 unless said), its refresh period
+/// `period_ms`.
+pub fn ShowBook::new(window : Int, period_ms : Double, shown_at? : Int) -> ShowBook {
+  ShowBook::{
+    window,
+    period_ms,
+    ids: [],
+    dues: [],
+    owed: [],
+    in_slot: false,
+    carried: -1,
+    settled_to: shown_at.unwrap_or(0),
+    asked: 0,
+    shown: 0,
+    replaced: 0,
+    failed: 0,
+    unknown: 0,
+    estimated: 0,
+    missed: 0,
+    late_frames: 0,
+    late_bands: FixedArray::make(show_late_bands, 0),
+  }
+}
+
+///|
+pub fn ShowBook::window(self : ShowBook) -> Int {
+  self.window
+}
+
+///|
+/// Its refresh period (ms): its own, never added to another window's.
+pub fn ShowBook::period_ms(self : ShowBook) -> Double {
+  self.period_ms
+}
+
+///|
+/// The window's display refreshes at another period from now (ms).
+pub fn ShowBook::set_period_ms(self : ShowBook, ms : Double) -> Unit {
+  if ms > 0.0 {
+    self.period_ms = ms
+  }
+}
+
+///|
+/// The refresh `t_ms` falls at, from `origin_ms` (a refresh of the window's), on its period.
+pub fn ShowBook::refresh_at(self : ShowBook, t_ms : Double, origin_ms : Double) -> Int {
+  if self.period_ms <= 0.0 {
+    0
+  } else {
+    ((t_ms - origin_ms) / self.period_ms).round().to_int()
+  }
+}
+
+///|
+fn ShowBook::find(self : ShowBook, id : Int) -> Int {
+  for i in 0..<self.ids.length() {
+    if self.ids[i] == id {
+      return i
+    }
+  }
+  -1
+}
+
+///|
+fn ShowBook::remove_at(self : ShowBook, i : Int) -> Unit {
+  self.ids.remove(i) |> ignore
+  self.dues.remove(i) |> ignore
+  self.owed.remove(i) |> ignore
+}
+
+///|
+/// Frame `id` asked for, owed by refresh `due`: put in the slot, taking the place of one there not taken yet (that one
+/// replaced, what it owed carried).
+pub fn ShowBook::asked(self : ShowBook, id : Int, due : Int) -> Unit {
+  self.asked = self.asked + 1
+  let mut owed = due
+  if self.carried >= 0 && self.carried < owed {
+    owed = self.carried
+  }
+  self.carried = -1
+  let n = self.ids.length()
+  if self.in_slot && n > 0 {
+    // (the one in the slot taken over: what it owed earliest stays owed by this one)
+    if self.owed[n - 1] < owed {
+      owed = self.owed[n - 1]
+    }
+    self.remove_at(n - 1)
+    self.replaced = self.replaced + 1
+  }
+  self.ids.push(id)
+  self.dues.push(due)
+  self.owed.push(owed)
+  self.in_slot = true
+}
+
+///|
+/// The drawing side took frame `id` from the slot (it is drawn, to be shown).
+pub fn ShowBook::taken(self : ShowBook, id : Int) -> Unit {
+  let n = self.ids.length()
+  if self.in_slot && n > 0 && self.ids[n - 1] == id {
+    self.in_slot = false
+  }
+}
+
+///|
+/// Frame `id` shown at refresh `at` (as `q` knows it): the refreshes since the last settled settled once, those owed and
+/// not shown missed; it and every frame older than it paid (a newer frame on the screen holds what they owed).
+pub fn ShowBook::shown(self : ShowBook, id : Int, at : Int, q : ShowQuality) -> Unit {
+  let i = self.find(id)
+  guard i >= 0 else { return }
+  if q == ShowQuality::Unknown {
+    self.unknown_at(i)
+    return
+  }
+  let mut earliest = self.owed[i]
+  for k in 0..<i {
+    if self.owed[k] < earliest {
+      earliest = self.owed[k]
+    }
+  }
+  if at > self.settled_to {
+    let from = if earliest > self.settled_to + 1 { earliest } else { self.settled_to + 1 }
+    if at > from {
+      self.missed = self.missed + (at - from)
+    }
+    self.settled_to = at
+  }
+  let late = at - self.dues[i]
+  if late > 0 {
+    self.late_frames = self.late_frames + 1
+  }
+  let band = if late <= 0 { 0 } else if late >= show_late_bands - 1 { show_late_bands - 1 } else { late }
+  self.late_bands[band] = self.late_bands[band] + 1
+  self.shown = self.shown + 1
+  if q == ShowQuality::Estimated {
+    self.estimated = self.estimated + 1
+  }
+  if self.in_slot && i == self.ids.length() - 1 {
+    self.in_slot = false
+  }
+  for _ in 0..=i {
+    self.remove_at(0)
+  }
+}
+
+///|
+/// Frame `id` never shown, its drawing failed (a resource, the device): what it owed handed to the next frame asked.
+pub fn ShowBook::failed(self : ShowBook, id : Int) -> Unit {
+  let i = self.find(id)
+  guard i >= 0 else { return }
+  self.failed = self.failed + 1
+  let o = self.owed[i]
+  if self.in_slot && i == self.ids.length() - 1 {
+    self.in_slot = false
+  }
+  self.remove_at(i)
+  // (a frame outstanding after it holds it now; else the next asked)
+  if i < self.ids.length() {
+    if o < self.owed[i] {
+      self.owed[i] = o
+    }
+  } else if self.carried < 0 || o < self.carried {
+    self.carried = o
+  }
+}
+
+///|
+/// Frame `id`'s showing never told (no feedback, a time of no known source): unknown, nothing it owed settled by it.
+pub fn ShowBook::unknown(self : ShowBook, id : Int) -> Unit {
+  let i = self.find(id)
+  guard i >= 0 else { return }
+  self.unknown_at(i)
+}
+
+///|
+fn ShowBook::unknown_at(self : ShowBook, i : Int) -> Unit {
+  self.unknown = self.unknown + 1
+  if self.in_slot && i == self.ids.length() - 1 {
+    self.in_slot = false
+  }
+  self.remove_at(i)
+}
+
+///|
+/// Frames asked for, shown, replaced in the slot, failed and unknown (each counted once, from its making).
+pub fn ShowBook::counts(self : ShowBook) -> (Int, Int, Int, Int, Int) {
+  (self.asked, self.shown, self.replaced, self.failed, self.unknown)
+}
+
+///|
+/// Refreshes missed (each settled once), frames shown late (at least one refresh past their own due), and those shown
+/// whose time was the host's reckoning (estimated).
+pub fn ShowBook::missed(self : ShowBook) -> Int {
+  self.missed
+}
+
+///|
+pub fn ShowBook::late_frames(self : ShowBook) -> Int {
+  self.late_frames
+}
+
+///|
+pub fn ShowBook::estimated(self : ShowBook) -> Int {
+  self.estimated
+}
+
+///|
+/// Frames shown by lateness (refreshes past their due: 0, 1, 2, 3 or more).
+pub fn ShowBook::late_band(self : ShowBook, band : Int) -> Int {
+  if band < 0 || band >= show_late_bands {
+    0
+  } else {
+    self.late_bands[band]
+  }
+}
+
+///|
+/// How many frames are outstanding (asked, not shown, failed or unknown yet).
+pub fn ShowBook::outstanding(self : ShowBook) -> Int {
+  self.ids.length()
+}
+
+///|
+/// Windows' periods taken together: the shortest and the longest (ms), never their sum (0, 0: none).
+pub fn show_periods_span(books : Array[ShowBook]) -> (Double, Double) {
+  let mut lo = 0.0
+  let mut hi = 0.0
+  for b in books {
+    let p = b.period_ms
+    if p > 0.0 {
+      if lo == 0.0 || p < lo {
+        lo = p
+      }
+      if p > hi {
+        hi = p
+      }
+    }
+  }
+  (lo, hi)
+}

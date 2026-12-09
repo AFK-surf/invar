@@ -209,7 +209,15 @@ fn frame_afters_run() -> Unit {
 }
 
 ///|
+/// A frame the host asks for: one segment of the window tree's meter, from the host's call to its return (frame_meter.pion).
 fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
+  let metered = frame_work_begun()
+  on_frame_body(w, h, scale, t)
+  frame_work_ended(metered)
+}
+
+///|
+fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // A frame arriving mid-batch closes the batch and marks pointer+words owed so view_pointed_again
   // flushes both hover and I-Beam cursor after this frame's zoom rescaling and layout (view_brought) at frame moment `t`.
   let was_batched = moves_batched.v
@@ -422,6 +430,8 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // counts it: perf.pion)
   perf_tree_framed(t0 - tw)
   // (the frame into the window thread's journal, the interval it closes looked over: journal.pion)
+  // (its parts kept before the journal, whose sealing a window may end in: frame_meter.pion)
+  frame_work_parts(c, tw, t0, t3, t4)
   journal_frame(c, tw, t0, t3, t4, cw=cw, c3=c3, c4=c4, frame_notes=Some(frame_notes))
   slow_probe(c, t, t3 - t0, t4 - t3, tree=dmax(0.0, (t0 - tw) - probe_arrive_msgs_ms.v))
   perf_log(c, t, dmax(0.0, (t0 - tw) - probe_arrive_msgs_ms.v), t3 - tw, t4 - t3)
@@ -695,6 +705,7 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
     take_messages()
     // (the probe's: how long the messages took, slow_probe)
     probe_msgs_ms.v = work_now() - t0
+    view::meter_add_ms(view::WorkTime::MsgTakeMs, probe_msgs_ms.v)
     // the runtime's fibers run up to this frame's time, outside the frame's reading (fx.pion): the view reads what they
     // left
     fx_frame_start(c)

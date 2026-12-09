@@ -8209,6 +8209,8 @@ fn view_event_said(said : () -> Unit, f : () -> Unit, what? : String, input? : B
   let alive = collections::opt_map(tree, fn(t) { t.alive() }).unwrap_or(0)
   let memory = if recording { h_mem_mb() } else { -1.0 }
   let in_frame = frame_running.v
+  // (an input between frames, the outermost, is a segment of the window tree's meter; one in a frame is the frame's)
+  let metered = if event_depth.v == 0 && !frame_running.v { frame_meter_open() } else { None }
   event_depth.v += 1
   match view_app.v {
     Some(t) => t.event_said(h_event_time(), said, f, brings=input, more=more)
@@ -8228,6 +8230,7 @@ fn view_event_said(said : () -> Unit, f : () -> Unit, what? : String, input? : B
       glyphs_ahead()
     }
   }
+  frame_meter_close(metered)
   if journaled {
     journal_event(what, start, c0=c0)
   }

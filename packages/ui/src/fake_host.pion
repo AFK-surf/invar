@@ -443,8 +443,21 @@ fn FakeHost::reduce_motion(self : FakeHost) -> Bool {
 
 ///|
 fn FakeHost::display_hz(self : FakeHost) -> Double {
-  self.display_hz
+  match fake_window_hz.get(self.window_at) {
+    Some(hz) => hz
+    None => self.display_hz
+  }
 }
+
+///|
+/// A Tester's windows' own refresh rates (Hz) by window id, where one is said (Tester::set_window_hz): put back as its
+/// host is made (FakeHost::as_host).
+let fake_window_hz : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
+
+///|
+/// The classes a Tester's host says of its frames (Tester::set_present_classes; None: it tells none apart), put back as
+/// its host is made.
+let fake_present : signals::Ref[Option[FixedArray[Double]]] = signals::ref_new(None)
 
 ///|
 /// Scripted system input (drive.pion): tap a matching notification (6), look for one (7), confirm none matches (14),
@@ -4481,6 +4494,8 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.gpu_ms = fn() { self.gpu_ms }
   h.gpu_timing_flags = fn() { self.gpu_timing_flags }
   h.frames_dropped = fn() { self.frames_dropped }
+  fake_window_hz.clear()
+  fake_present.v = None
   h.perf_state = fn() { self.perf_state() }
   h.set_perf = fn(a0) { self.set_perf(a0) }
   h.perf_line = fn(a0) { self.perf_line(a0) }

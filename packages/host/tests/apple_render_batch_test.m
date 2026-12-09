@@ -505,6 +505,7 @@ static void test_settle_not_dropped(CAMetalLayer *layer) {
     dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
   });
   int32_t d0 = mb_host_frames_dropped();
+  int32_t r0 = atomic_load(&present_replaced), b0 = atomic_load(&present_busy);
   CHECK(mb_render_adaptive_step(0) == 1);
   settle_frame(&s, 0.02, 60);
   mb_host_render_dirty(0, 190, 400, 40);
@@ -514,6 +515,11 @@ static void test_settle_not_dropped(CAMetalLayer *layer) {
   mb_host_render_dirty(0, 190, 400, 40);
   mb_render_present(s.d, s.n, 1, 1, 1);
   CHECK(mb_host_frames_dropped() == d0 + 1);
+  // (the frame not drawn was taken over in the slot: replaced, never busy; version 1 tells them apart)
+  CHECK(atomic_load(&present_replaced) == r0 + 1 && atomic_load(&present_busy) == b0);
+  double pc[8] = {0};
+  CHECK(mb_host_present_classes(pc, 8) == 1 && pc[0] == 1.0 && pc[3] == (double)(r0 + 1) && pc[6] == -1.0);
+  CHECK(mb_host_present_classes(pc, 7) == 0);
   dispatch_semaphore_signal(gate);
   present_drain();
   free(s.d);

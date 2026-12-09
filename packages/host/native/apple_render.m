@@ -7188,11 +7188,19 @@ static int present_drawn;
 // How many frames handed to present_q were never drawn, each's place taken by a newer one as it waited
 // or skipped under GPU contention/OOM (@hostapi.frames_dropped).
 static atomic_int present_dropped;
+// The same frames by class (@hostapi.present_classes, version 1; their sum is present_dropped): taken over by a newer
+// one in the window's slot before they were drawn (benign), skipped as the drawing side was busy (its in-flight
+// frames all held past their wait, an atlas flush past its budget, backing off after a failure), lost to a resource
+// that could not be had (a ring buffer, a canvas, a command buffer).
+static atomic_int present_replaced;
+static atomic_int present_busy;
+static atomic_int present_resource_failed;
+enum { DROP_BUSY = 0, DROP_RESOURCE = 1 };
 
 // Unified dropped-frame exit: invalidates the retained canvas so any dirty rects from the dropped frame cannot be lost
 // on subsequent partial redraws, optionally frees transient caches on OOM, returns the held `inflight` permit when
 // `release_permit` is set, and schedules a host redraw so even an idle app recovers automatically.
-static int drop_frame(MBRenderWin *w, int release_permit, int oom) {
+static int drop_frame(MBRenderWin *w, int release_permit, int oom, int why) {
   if (oom) {
     glass_free();
     glass_idle_frames = 0;
@@ -7204,6 +7212,7 @@ static int drop_frame(MBRenderWin *w, int release_permit, int oom) {
   w->cv_ok = 0;
   slots_invalidate();
   atomic_store(&w->missed, 1);
+  atomic_fetch_add_explicit(why == DROP_BUSY ? &present_busy : &present_resource_failed, 1, memory_order_relaxed);
   atomic_fetch_add_explicit(&present_dropped, 1, memory_order_relaxed);
   if (release_permit && inflight) dispatch_semaphore_signal(inflight);
   int ds = atomic_fetch_add(&w->drop_streak, 1) + 1;
@@ -7249,12 +7258,12 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   uint64_t backoff_until = atomic_load(&w->gpu_backoff_until_us);
   if (!tx && backoff_until > 0) {
     uint64_t now_us = (uint64_t)(CACurrentMediaTime() * 1e6);
-    if (now_us < backoff_until) return drop_frame(w, 0, 0);
+    if (now_us < backoff_until) return drop_frame(w, 0, 0, DROP_BUSY);
   }
   double p0 = CACurrentMediaTime();
   int wait_ms = tx ? inflight_wait_tx_ms : inflight_wait_frame_ms;
   dispatch_time_t wait_dl = dispatch_time(DISPATCH_TIME_NOW, (int64_t)((uint64_t)(wait_ms > 0 ? wait_ms : 0) * NSEC_PER_MSEC));
-  if (inflight && dispatch_semaphore_wait(inflight, wait_dl) != 0) return drop_frame(w, 0, 0);
+  if (inflight && dispatch_semaphore_wait(inflight, wait_dl) != 0) return drop_frame(w, 0, 0, DROP_BUSY);
   if (atomic_load(&render_bg)) {
     if (inflight) dispatch_semaphore_signal(inflight);
     return 0;
@@ -7269,7 +7278,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   }
   double p1 = CACurrentMediaTime();
   if (!atlas_flush_budget(fr->atlas_seq, 1, tx ? inflight_wait_tx_ms : inflight_wait_atlas_ms))
-    return drop_frame(w, 1, 0);
+    return drop_frame(w, 1, 0, DROP_BUSY);
   at_w = fr->w;
   at_h = fr->h;
   at_scale = fr->scale;
@@ -7284,7 +7293,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   double ga = fr->clear ? 0 : 1;
   if (fr->clear) r = g = b = 0;
   id<MTLBuffer> buf = ring_put(fr->inst, count, r, g, b, (float)ga);
-  if (!buf) return drop_frame(w, 1, 1);
+  if (!buf) return drop_frame(w, 1, 1, DROP_RESOURCE);
   double e0 = CACurrentMediaTime();
   // A frame drawn whole (nothing said of its parts, all of it said, a picture missing from the last) with no glass in
   // it is drawn straight into the drawable once it is had: the canvas would only be drawn whole and copied again, a
@@ -7308,13 +7317,13 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   } else if (tw > 0 && th > 0) {
     ensure_canvas(w, tw, th);
     if (!w->cv) {
-      if (fr->glass) return drop_frame(w, 1, 1);
+      if (fr->glass) return drop_frame(w, 1, 1, DROP_RESOURCE);
       direct = 1;
       w->cv_ok = 0;
     } else {
       cb = [queue commandBuffer];
       if (!cb) {
-        if (fr->glass) return drop_frame(w, 1, 0);
+        if (fr->glass) return drop_frame(w, 1, 0, DROP_RESOURCE);
         w->cv_ok = 0;
         direct = 1;
       } else {
@@ -7332,7 +7341,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   id<CAMetalDrawable> drawable = [w->layer nextDrawable];
   double p3 = CACurrentMediaTime();
   id<MTLCommandBuffer> pcb = [queue commandBuffer];
-  if (!pcb) return drop_frame(w, 1, 0);
+  if (!pcb) return drop_frame(w, 1, 0, DROP_RESOURCE);
   if (drawable && direct) {
     encode(pcb, drawable.texture, mpipe, buf, count, r, g, b, ga, NULL, ad_dt, ad_serial);
     pictures_missing = encode_missing;
@@ -7559,7 +7568,10 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
       else if (was->lat >= 0) fr->lat = was->lat;
     }
     w->pending = fr;
-    if (was && !was->is_settle) atomic_fetch_add_explicit(&present_dropped, 1, memory_order_relaxed);
+    if (was && !was->is_settle) {
+      atomic_fetch_add_explicit(&present_replaced, 1, memory_order_relaxed);
+      atomic_fetch_add_explicit(&present_dropped, 1, memory_order_relaxed);
+    }
     int go = !w->queued;
     w->queued = 1;
     os_unfair_lock_unlock(&present_mu);
@@ -8292,6 +8304,21 @@ double mb_host_gpu_ms(void) { return atomic_load_explicit(&last_gpu, memory_orde
 uint64_t mb_host_gpu_total_us(void) { return atomic_load_explicit(&gpu_total_us, memory_order_relaxed); }
 
 int32_t mb_host_frames_dropped(void) { return atomic_load_explicit(&present_dropped, memory_order_relaxed); }
+
+// The frames' classes (@hostapi.present_classes, version 1): replaced, busy and resource failed measured here; the
+// device lost and lateness to the screen not told (-1). Read with no lock: each count only grows.
+int32_t mb_host_present_classes(double *out, int32_t n) {
+  if (!out || n < 8) return 0;
+  out[0] = 1.0;
+  out[1] = (double)(1 | 2 | 4);
+  out[2] = 0.0;
+  out[3] = (double)atomic_load_explicit(&present_replaced, memory_order_relaxed);
+  out[4] = (double)atomic_load_explicit(&present_busy, memory_order_relaxed);
+  out[5] = (double)atomic_load_explicit(&present_resource_failed, memory_order_relaxed);
+  out[6] = -1.0;
+  out[7] = -1.0;
+  return 1;
+}
 
 int32_t mb_host_gpu_sample(double *out) {
   out[0] = mb_host_gpu_ms();

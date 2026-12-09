@@ -1,0 +1,537 @@
+import "signals"
+
+// What a tree's work cost while nothing else could run: its outermost unyielding segments (from where work on its
+// thread begins, an input handled, a frame, a structure changed or laid out outside both, to where that thread is
+// handed back), and, inside them, what was done, counted as plain numbers. A segment begun inside another of the same
+// tree is part of it (counted once, never twice); one of another tree begun inside it is that tree's, and what it did
+// is taken out of the outer one's (no tree is billed for another's effects).
+//
+// Recorded, never judged, and read with no allocation: each count is a number kept as it goes (`WorkMeter::count`,
+// `WorkMeter::ms`), monotone from the meter's making, so each reader keeps where it read last (its own cursor) and takes
+// the rise; reading twice counts nothing twice. Off (`WorkMeter::set_on(false)`), nothing is counted and no clock is
+// read. Timed by the clock it is given (`WorkMeter::timed_by`): a host's monotonic one in a run, a test's counted one
+// in a test; with none, its segments are counted and not timed.
+
+///|
+/// What a meter counts, by index into its counts (`WorkMeter::count`): its outermost segments closed, the effects run
+/// inside them (this tree's alone), the runs shaped and their characters and clusters (glyphs), glyphs found ready in the
+/// atlas, drawn by the host there and then (a host that draws none ahead), taken from what the host was asked to draw
+/// ahead (ready or not, the host does not say), refused for an atlas with no room, refused as no glyph (too big, none
+/// drawn), uploaded into the atlas and their pixels, the messages handed on as they arrived and as the frame took
+/// them and their bytes, the frames built again (a build) and those painted alone (no build), and segments begun inside
+/// another of the same tree (re-entered, counted inside the outer one).
+
+#derive(Eq)
+pub enum WorkCount {
+  Segs
+  Effects
+  ShapeRuns
+  ShapeChars
+  ShapeClusters
+  GlyphReadyHit
+  GlyphSyncRaster
+  GlyphAheadTaken
+  GlyphAtlasFull
+  GlyphNoGlyph
+  GlyphUploads
+  GlyphUploadPx
+  MsgArriveN
+  MsgArriveBytes
+  MsgTakeN
+  MsgTakeBytes
+  RebuildFrames
+  RepaintFrames
+  Reentered
+}
+
+///|
+/// How many counts a meter keeps (WorkCount's variants).
+pub let work_counts_n : Int = 19
+
+///|
+/// What a meter times, by index into its times (`WorkMeter::ms`, ms on its clock): its outermost segments in all, the
+/// messages handed on as they arrived, as the frame took them, and the frame's own build less the messages it took
+/// (the shell around them; a frame painted alone builds nothing).
+
+#derive(Eq)
+pub enum WorkTime {
+  SegMs
+  MsgArriveMs
+  MsgTakeMs
+  ShellBuildMs
+}
+
+///|
+pub let work_times_n : Int = 4
+
+///|
+pub fn WorkCount::at(self : WorkCount) -> Int {
+  match self {
+    Segs => 0
+    Effects => 1
+    ShapeRuns => 2
+    ShapeChars => 3
+    ShapeClusters => 4
+    GlyphReadyHit => 5
+    GlyphSyncRaster => 6
+    GlyphAheadTaken => 7
+    GlyphAtlasFull => 8
+    GlyphNoGlyph => 9
+    GlyphUploads => 10
+    GlyphUploadPx => 11
+    MsgArriveN => 12
+    MsgArriveBytes => 13
+    MsgTakeN => 14
+    MsgTakeBytes => 15
+    RebuildFrames => 16
+    RepaintFrames => 17
+    Reentered => 18
+  }
+}
+
+///|
+/// Its name as a report says it.
+pub fn WorkCount::name(self : WorkCount) -> String {
+  match self {
+    Segs => "segs"
+    Effects => "effects"
+    ShapeRuns => "shape_runs"
+    ShapeChars => "shape_chars"
+    ShapeClusters => "shape_clusters"
+    GlyphReadyHit => "glyph_ready_hit"
+    GlyphSyncRaster => "glyph_sync_raster"
+    GlyphAheadTaken => "glyph_ahead_taken"
+    GlyphAtlasFull => "glyph_atlas_full"
+    GlyphNoGlyph => "glyph_no_glyph"
+    GlyphUploads => "glyph_uploads"
+    GlyphUploadPx => "glyph_upload_px"
+    MsgArriveN => "msg_arrive_n"
+    MsgArriveBytes => "msg_arrive_bytes"
+    MsgTakeN => "msg_take_n"
+    MsgTakeBytes => "msg_take_bytes"
+    RebuildFrames => "rebuild_frames"
+    RepaintFrames => "repaint_frames"
+    Reentered => "reentered"
+  }
+}
+
+///|
+/// Every WorkCount, in index order.
+pub let work_counts_all : Array[WorkCount] = [
+  WorkCount::Segs,
+  WorkCount::Effects,
+  WorkCount::ShapeRuns,
+  WorkCount::ShapeChars,
+  WorkCount::ShapeClusters,
+  WorkCount::GlyphReadyHit,
+  WorkCount::GlyphSyncRaster,
+  WorkCount::GlyphAheadTaken,
+  WorkCount::GlyphAtlasFull,
+  WorkCount::GlyphNoGlyph,
+  WorkCount::GlyphUploads,
+  WorkCount::GlyphUploadPx,
+  WorkCount::MsgArriveN,
+  WorkCount::MsgArriveBytes,
+  WorkCount::MsgTakeN,
+  WorkCount::MsgTakeBytes,
+  WorkCount::RebuildFrames,
+  WorkCount::RepaintFrames,
+  WorkCount::Reentered,
+]
+
+///|
+pub fn WorkTime::at(self : WorkTime) -> Int {
+  match self {
+    SegMs => 0
+    MsgArriveMs => 1
+    MsgTakeMs => 2
+    ShellBuildMs => 3
+  }
+}
+
+///|
+pub fn WorkTime::name(self : WorkTime) -> String {
+  match self {
+    SegMs => "seg_ms"
+    MsgArriveMs => "msg_arrive_ms"
+    MsgTakeMs => "msg_take_ms"
+    ShellBuildMs => "shell_build_ms"
+  }
+}
+
+///|
+/// What a tree's own work counted (its nodes made, let go, laid out, ...: Work), read as one number each with no copy
+/// (`Tree::work_count`), for a reader that takes rises as WorkMeter's.
+
+#derive(Eq)
+pub enum TreeCount {
+  Made
+  LetGo
+  Bound
+  Computes
+  Laid
+  Visited
+  Measured
+  Structure
+  BindingsRun
+  Passes
+}
+
+///|
+pub let tree_counts_all : Array[TreeCount] = [
+  TreeCount::Made,
+  TreeCount::LetGo,
+  TreeCount::Bound,
+  TreeCount::Computes,
+  TreeCount::Laid,
+  TreeCount::Visited,
+  TreeCount::Measured,
+  TreeCount::Structure,
+  TreeCount::BindingsRun,
+  TreeCount::Passes,
+]
+
+///|
+pub fn TreeCount::name(self : TreeCount) -> String {
+  match self {
+    Made => "made"
+    LetGo => "let_go"
+    Bound => "bound"
+    Computes => "computes"
+    Laid => "laid"
+    Visited => "visited"
+    Measured => "measured"
+    Structure => "structure"
+    BindingsRun => "bindings_run"
+    Passes => "passes"
+  }
+}
+
+///|
+/// One of the tree's own counts as it is now (no copy of Work made: Tree::work copies its `again`).
+pub fn Tree::work_count(self : Tree, c : TreeCount) -> Int {
+  let w = self.work
+  match c {
+    Made => w.made
+    LetGo => w.let_go
+    Bound => w.bound
+    Computes => w.computes
+    Laid => w.laid
+    Visited => w.visited
+    Measured => w.measured
+    Structure => w.structure
+    BindingsRun => w.bindings_run
+    Passes => w.passes
+  }
+}
+
+///|
+/// A tree's meter (see the head of work_meter.pion).
+pub struct WorkMeter {
+  priv mut on : Bool
+  priv mut clock : Option[() -> Double]
+  priv mut depth : Int
+  priv mut t0 : Double
+  priv counts : FixedArray[Int]
+  priv times : FixedArray[Double]
+  priv mut seg_last_ms : Double
+  priv mut seg_max_ms : Double
+}
+
+///|
+/// A meter, on, timed by nothing.
+pub fn WorkMeter::new() -> WorkMeter {
+  WorkMeter::{
+    on: true,
+    clock: None,
+    depth: 0,
+    t0: -1.0,
+    counts: FixedArray::make(work_counts_n, 0),
+    times: FixedArray::make(work_times_n, 0.0),
+    seg_last_ms: 0.0,
+    seg_max_ms: 0.0,
+  }
+}
+
+///|
+/// The meters whose outermost segment is open, innermost last, each with the depth it was opened at, the effects
+/// counted as it opened, and those the meters opened inside it took for themselves (three to each).
+// wrapped in Ref so the arrays stay thread-local and pushing never freezes a meter
+let meters_open : signals::Ref[Array[WorkMeter]] = signals::ref_new([])
+
+///|
+let meters_open_at : signals::Ref[Array[Int]] = signals::ref_new([])
+
+///|
+/// Whether it counts (nothing counted or timed while off; a segment open as it is turned on is not timed).
+pub fn WorkMeter::set_on(self : WorkMeter, on : Bool) -> Unit {
+  if !on {
+    self.t0 = -1.0
+  }
+  self.on = on
+}
+
+///|
+pub fn WorkMeter::is_on(self : WorkMeter) -> Bool {
+  self.on
+}
+
+///|
+/// The clock its segments are timed by (ms): a host's monotonic one, or a test's; None, not timed.
+pub fn WorkMeter::timed_by(self : WorkMeter, clock : Option[() -> Double]) -> Unit {
+  self.clock = clock
+}
+
+///|
+/// Whether it is timed by a clock.
+pub fn WorkMeter::is_timed(self : WorkMeter) -> Bool {
+  self.clock is Some(_)
+}
+
+///|
+/// A segment of work begins: the outermost of its tree opened (timed, its effects counted from now), one inside it
+/// only counted as re-entered. Every enter is closed by one exit (WorkMeter::exit).
+pub fn WorkMeter::enter(self : WorkMeter) -> Unit {
+  self.depth = self.depth + 1
+  if !self.on {
+    return
+  }
+  let open = meters_open.v
+  if self.depth == 1 {
+    self.t0 = match self.clock {
+      Some(now) => now()
+      None => 0.0
+    }
+  } else {
+    self.counts[18] = self.counts[18] + 1
+  }
+  // (its effects billed to it from here, unless it is already the innermost open: then it goes on billing them)
+  let top = open.length() - 1
+  if top < 0 || !physical_equal(open[top], self) {
+    open.push(self)
+    let at = meters_open_at.v
+    at.push(self.depth)
+    at.push(signals::effects_said())
+    at.push(0)
+  }
+}
+
+///|
+/// The segment begun by the matching WorkMeter::enter ends: the outermost closed counted, timed and its time kept as
+/// the longest where it is.
+pub fn WorkMeter::exit(self : WorkMeter) -> Unit {
+  guard self.depth > 0 else { return }
+  // (its frame on the open stack taken off whether it is on or not: one turned off inside its segment leaves none
+  // behind; what ran inside it billed only while on)
+  let open = meters_open.v
+  let at = meters_open_at.v
+  let top = open.length() - 1
+  if top >= 0 && physical_equal(open[top], self) && at[top * 3] == self.depth {
+    let ran = signals::effects_said() - at[top * 3 + 1]
+    let own = ran - at[top * 3 + 2]
+    if self.on {
+      self.counts[1] = self.counts[1] + (if own > 0 { own } else { 0 })
+    }
+    open.pop() |> ignore
+    at.pop() |> ignore
+    at.pop() |> ignore
+    at.pop() |> ignore
+    // (what ran inside it is not the meter's outside it)
+    if top > 0 {
+      at[(top - 1) * 3 + 2] = at[(top - 1) * 3 + 2] + ran
+    }
+  }
+  if self.on && self.depth == 1 {
+    self.counts[0] = self.counts[0] + 1
+    if self.t0 >= 0.0 {
+      let ms = match self.clock {
+        Some(now) => now() - self.t0
+        None => 0.0
+      }
+      let ms = if ms > 0.0 { ms } else { 0.0 }
+      self.times[0] = self.times[0] + ms
+      self.seg_last_ms = ms
+      if ms > self.seg_max_ms {
+        self.seg_max_ms = ms
+      }
+    }
+  }
+  if self.depth == 1 {
+    self.t0 = -1.0
+  }
+  self.depth = self.depth - 1
+}
+
+///|
+/// Whether a segment of it is open now.
+pub fn WorkMeter::open(self : WorkMeter) -> Bool {
+  self.depth > 0
+}
+
+///|
+/// A count as it is now (monotone from its making).
+pub fn WorkMeter::count(self : WorkMeter, c : WorkCount) -> Int {
+  self.counts[c.at()]
+}
+
+///|
+/// A time as it is now (ms, monotone from its making).
+pub fn WorkMeter::ms(self : WorkMeter, t : WorkTime) -> Double {
+  self.times[t.at()]
+}
+
+///|
+/// How long its last outermost segment took (ms).
+pub fn WorkMeter::seg_last_ms(self : WorkMeter) -> Double {
+  self.seg_last_ms
+}
+
+///|
+/// The longest outermost segment since this was last taken (ms), put back to none: for its one owner (an app's frame
+/// accounting), who keeps the longest of a window by it.
+pub fn WorkMeter::seg_max_take(self : WorkMeter) -> Double {
+  let m = self.seg_max_ms
+  self.seg_max_ms = 0.0
+  m
+}
+
+///|
+/// `n` added to a count (nothing while off).
+pub fn WorkMeter::add(self : WorkMeter, c : WorkCount, n : Int) -> Unit {
+  if self.on {
+    let i = c.at()
+    self.counts[i] = self.counts[i] + n
+  }
+}
+
+///|
+/// `ms` added to a time (nothing while off, nothing below 0).
+pub fn WorkMeter::add_ms(self : WorkMeter, t : WorkTime, ms : Double) -> Unit {
+  if self.on && ms > 0.0 {
+    let i = t.at()
+    self.times[i] = self.times[i] + ms
+  }
+}
+
+///|
+/// The innermost meter whose segment is open (what is done now is its), None where none is.
+pub fn meter_open_now() -> Option[WorkMeter] {
+  let open = meters_open.v
+  let n = open.length()
+  if n == 0 {
+    None
+  } else {
+    Some(open[n - 1])
+  }
+}
+
+///|
+/// `n` added to a count of the innermost open meter (none open: counted nowhere).
+pub fn meter_add(c : WorkCount, n : Int) -> Unit {
+  let open = meters_open.v
+  let k = open.length()
+  if k > 0 {
+    open[k - 1].add(c, n)
+  }
+}
+
+///|
+/// The tree's meter.
+pub fn Tree::meter(self : Tree) -> WorkMeter {
+  self.meter
+}
+
+///|
+/// `ms` added to a time of the innermost open meter (none open: timed nowhere).
+pub fn meter_add_ms(t : WorkTime, ms : Double) -> Unit {
+  let open = meters_open.v
+  let k = open.length()
+  if k > 0 {
+    open[k - 1].add_ms(t, ms)
+  }
+}
+
+///|
+/// Where a reader of meters read last (its own: two readers never take one's rise from the other), what it takes the
+/// rise of each count, time and tree count from, with no allocation once made.
+pub struct WorkCursor {
+  priv counts : FixedArray[Int]
+  priv times : FixedArray[Double]
+  priv tree : FixedArray[Int]
+  priv mut of : Int
+}
+
+///|
+/// A cursor that has read nothing (the first rise is all of it).
+pub fn WorkCursor::new() -> WorkCursor {
+  WorkCursor::{
+    counts: FixedArray::make(work_counts_n, 0),
+    times: FixedArray::make(work_times_n, 0.0),
+    tree: FixedArray::make(10, 0),
+    of: -1,
+  }
+}
+
+///|
+fn TreeCount::at(self : TreeCount) -> Int {
+  match self {
+    Made => 0
+    LetGo => 1
+    Bound => 2
+    Computes => 3
+    Laid => 4
+    Visited => 5
+    Measured => 6
+    Structure => 7
+    BindingsRun => 8
+    Passes => 9
+  }
+}
+
+///|
+/// The rise of a count since the cursor last marked (WorkCursor::mark).
+pub fn WorkCursor::rise(self : WorkCursor, m : WorkMeter, c : WorkCount) -> Int {
+  let i = c.at()
+  let d = m.counts[i] - self.counts[i]
+  if d > 0 { d } else { 0 }
+}
+
+///|
+pub fn WorkCursor::rise_ms(self : WorkCursor, m : WorkMeter, t : WorkTime) -> Double {
+  let i = t.at()
+  let d = m.times[i] - self.times[i]
+  if d > 0.0 { d } else { 0.0 }
+}
+
+///|
+/// The rise of a tree's own count since the cursor last marked it (another tree in its place: all of it).
+pub fn WorkCursor::tree_rise(self : WorkCursor, tree : Tree, c : TreeCount) -> Int {
+  let now = tree.work_count(c)
+  if self.of != tree.phys_id {
+    return now
+  }
+  let d = now - self.tree[c.at()]
+  // (below what was marked: counted again from none, all of it its own)
+  if d >= 0 { d } else { now }
+}
+
+///|
+/// What the meter and the tree say now taken as read: the next rises are from here.
+pub fn WorkCursor::mark(self : WorkCursor, m : WorkMeter, tree : Tree) -> Unit {
+  for i in 0..<work_counts_n {
+    self.counts[i] = m.counts[i]
+  }
+  for i in 0..<work_times_n {
+    self.times[i] = m.times[i]
+  }
+  for c in tree_counts_all {
+    self.tree[c.at()] = tree.work_count(c)
+  }
+  self.of = tree.phys_id
+}
+
+///|
+/// The cursor the tree's own frames are accounted by (an app's frame accounting: its one owner).
+pub fn Tree::frame_cursor(self : Tree) -> WorkCursor {
+  self.frame_cursor
+}

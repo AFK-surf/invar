@@ -894,6 +894,8 @@ pub fn Host::st_pointer_named(self : Host, id : Int, key : String, png : () -> B
 /// Who answers from now on: the platform's (mbui/host's init, as the program starts), a Tester's fake.
 pub fn set_host(h : Host) -> Unit {
   current.v = h
+  // (a new host tells its frames' classes apart only where it says so after: present.pion)
+  present_classes_by(None)
   sideways_now.set(false)
   turnable_now.set(false)
   // (a new host has been handed nothing)

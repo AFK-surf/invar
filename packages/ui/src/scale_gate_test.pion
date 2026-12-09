@@ -1,0 +1,175 @@
+import "collections"
+import "signals"
+import "view"
+
+// The 1x / 10x offscreen scale gate: one list and detail page (a list of rows on the left, the chosen row's detail on
+// the right) in a fixed window, its rows the same height, as many on the screen either way; only what is past the
+// screen grows ten times (200 rows against 2000). What each step's unyielding work did (view's WorkMeter and the tree's
+// own counts, read as rises with no copy) must not grow with what nobody sees: the step's work in all and its heaviest
+// frame stay within a margin of the 1x run's. Each run says how big it really was (its rows, how far its list reaches),
+// so a fixture that grew nothing cannot pass.
+
+fn sg_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("scale_gate_test: " + msg)
+  }
+}
+
+///|
+let sg_row_h : Double = 40.0
+
+///|
+/// What a step did: each count's rise over all its segments, and the most of any one frame of it.
+struct SgStep {
+  name : String
+  total : Array[(String, Int)]
+  most : Array[(String, Int)]
+}
+
+///|
+/// The counts the gate holds to: the tree's own, then the meter's.
+let sg_tree : Array[view::TreeCount] = [
+  view::TreeCount::Made,
+  view::TreeCount::LetGo,
+  view::TreeCount::Bound,
+  view::TreeCount::Computes,
+  view::TreeCount::Laid,
+  view::TreeCount::Visited,
+  view::TreeCount::Measured,
+  view::TreeCount::Structure,
+  view::TreeCount::BindingsRun,
+]
+
+///|
+let sg_meter : Array[view::WorkCount] = [
+  view::WorkCount::Segs,
+  view::WorkCount::Effects,
+  view::WorkCount::ShapeRuns,
+  view::WorkCount::ShapeChars,
+  view::WorkCount::ShapeClusters,
+  view::WorkCount::GlyphSyncRaster,
+  view::WorkCount::GlyphAheadTaken,
+  view::WorkCount::GlyphUploads,
+]
+
+///|
+/// One run of the page with `n` rows: its steps measured, how many rows its list holds and how far it reaches (px).
+fn sg_run(n : Int) -> (Array[SgStep], Int, Double, Int) {
+  let keys : signals::Signal[Array[Int]] = signals::signal(collections::arr_makei(n, fn(i) { i }))
+  let chosen = signals::signal(0)
+  let edits = signals::signal(0)
+  let scroll = view::Scroll::list()
+  let made_rows = signals::ref_new(0)
+  let t = Tester::tree(w=390.0, h=600.0, fn(root : view::View) {
+    root.box(fn(page) {
+      page.row(true).fill().box(fn(list) {
+        list.width(180.0).fill()
+        list.list_reused(
+          fn() { keys.get() },
+          fn(v : view::View, key : () -> Int) {
+            made_rows.v = made_rows.v + 1
+            v.height(sg_row_h).words(view::Live::By(fn() {
+              let k = key()
+              if k == 3 { "Row \{k} edited \{edits.get()}" } else { "Row \{k}" }
+            }))
+            |> ignore
+          },
+          scroll=scroll,
+          est=sg_row_h,
+        )
+        |> ignore
+      })
+      |> ignore
+      page.box(fn(detail) {
+        detail.fill().words(view::Live::By(fn() { "Detail of row \{chosen.get()}: what it holds, said at length" })) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  let steps : Array[SgStep] = []
+  let tree = match view_app.v {
+    Some(tr) => tr
+    None => panic()
+  }
+  let cur = view::WorkCursor::new()
+  // (the first step, "mount", from the tree's making: its cursor has read nothing, the rise all of it)
+  let measure = fn(name : String, f : () -> Unit) {
+    if !steps.is_empty() {
+      cur.mark(tree.meter(), tree)
+    }
+    let most : Array[Int] = Array::make(sg_tree.length() + sg_meter.length(), 0)
+    // (each frame of the step: its own rise, the step's most of any one)
+    let frames = fn() {
+      for i, c in sg_tree {
+        let v = frame_work_last_tree(c)
+        if v > most[i] {
+          most[i] = v
+        }
+      }
+      for j, c in sg_meter {
+        let v = frame_work_last(c)
+        if v > most[sg_tree.length() + j] {
+          most[sg_tree.length() + j] = v
+        }
+      }
+    }
+    f()
+    t.frame(ms=16.0)
+    frames()
+    t.frame(ms=16.0)
+    frames()
+    let total : Array[(String, Int)] = []
+    for c in sg_tree {
+      total.push((c.name(), cur.tree_rise(tree, c)))
+    }
+    for c in sg_meter {
+      total.push((c.name(), cur.rise(tree.meter(), c)))
+    }
+    let named : Array[(String, Int)] = []
+    for i, c in sg_tree {
+      named.push((c.name(), most[i]))
+    }
+    for j, c in sg_meter {
+      named.push((c.name(), most[sg_tree.length() + j]))
+    }
+    steps.push(SgStep::{ name, total, most: named })
+  }
+  measure("mount", fn() { t.draw() })
+  measure("choose", fn() { chosen.set(7) })
+  measure("edit_row", fn() { edits.set(1) })
+  measure("scroll_row", fn() { scroll.put(sg_row_h) })
+  measure("scroll_page", fn() { scroll.put(sg_row_h * 20.0) })
+  let reach = scroll.reach()
+  let rows = made_rows.v
+  t.dispose()
+  (steps, keys.untracked().length(), reach, rows)
+}
+
+///|
+/// What the last run measured, in a line (each step.count=1x/10x).
+let sg_said : signals::Ref[String] = signals::ref_new("")
+
+test "scale gate 1x/10x: offscreen data ten times larger does not grow a list and detail page's unyielding work" {
+  let (one, n1, reach1, rows1) = sg_run(200)
+  let (ten, n10, reach10, rows10) = sg_run(2000)
+  // (how big each run really was: a fixture that grew nothing proves nothing)
+  sg_check(n1 == 200 && n10 == 2000, "rows held: \{n1} and \{n10}")
+  sg_check(reach10 >= reach1 * 9.5 && reach1 >= 200.0 * sg_row_h * 0.9 - 600.0, "the list reaches ten times as far: \{reach1} and \{reach10}")
+  sg_check(rows1 < 60 && rows10 < 60, "rows made are those near the screen, not the data: \{rows1} and \{rows10}")
+  let mut said = "scale gate (1x 200 rows reach \{reach1}px made \{rows1}; 10x 2000 rows reach \{reach10}px made \{rows10}):"
+  for i, s1 in one {
+    let s10 = ten[i]
+    for k, e in s1.total {
+      let a = e.1
+      let b = s10.total[k].1
+      said = said + " \{s1.name}.\{e.0}=\{a}/\{b}"
+      // the step's work in all, and its heaviest frame, within half again and a few of the 1x run's
+      sg_check(b <= a + a / 2 + 8, "\{s1.name}: \{e.0} grew with offscreen data: \{a} at 1x, \{b} at 10x")
+      let ma = s1.most[k].1
+      let mb = s10.most[k].1
+      sg_check(mb <= ma + ma / 2 + 8, "\{s1.name}: heaviest frame's \{e.0} grew: \{ma} at 1x, \{mb} at 10x")
+    }
+  }
+  sg_said.v = said
+}
