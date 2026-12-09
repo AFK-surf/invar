@@ -600,6 +600,129 @@ fn tree_select_all(scope_ : view::NodeId, finger? : Bool) -> Bool {
   true
 }
 
+#derive(Eq)
+struct TreeSelsKey {
+  tree_id : Int
+  places_rev : Int
+  laids : Int
+  order_len : Int
+  order_stamp : Int
+  sel_rev : Int
+  words_redone : Int
+  held_under : Int
+  offset_rev : Int
+  scroll_clock : Double
+  scale : Double
+  text_gen : Int
+  web_lines : Bool
+  shaped_in : Int
+}
+
+///|
+fn tree_edge_moving() -> Bool {
+  match tree_edge.v {
+    Some(e) => e.speed != 0.0 || e.speed_across != 0.0
+    Option::None => false
+  }
+}
+
+///|
+/// Snapshot of everything that can change the geometry, visibility, or text runs of `tree_sels()`.
+/// Returns `None` when the tree has a pending order rebuild, active flight, or spatial reveal.
+fn tree_sels_key_now(tree : view::Tree) -> Option[TreeSelsKey] {
+  let (places_rev, laids, order_len, order_stamp, sel_rev, words_redone, held_under, stable) = tree.sel_geometry_rev()
+  guard stable else { return Option::None }
+  let now = view_moment()
+  let scroll_clock = if tree_gliding(now) || tree_edge_moving() { now } else { -1.0 }
+  Some(TreeSelsKey::{
+    tree_id: tree.root().tree_id(),
+    places_rev: places_rev,
+    laids: laids,
+    order_len: order_len,
+    order_stamp: order_stamp,
+    sel_rev: sel_rev,
+    words_redone: words_redone,
+    held_under: held_under,
+    offset_rev: view_offset_rev.v,
+    scroll_clock: scroll_clock,
+    scale: g().scale,
+    text_gen: text_cache.generation,
+    web_lines: web_lines.v,
+    shaped_in: words_shaped_in.get(),
+  })
+}
+
+///|
+/// Direct O(1) lookup of a single paragraph `SelTarget` by its `SelKey` for `paint_finger_ends()`.
+/// Returns `(true, Some(t))` if visible, `(true, None)` if the owning node is alive and clipped/hidden,
+/// or `(false, None)` if the node was recycled/evicted and the caller must fall back to `tree_sels()`.
+fn tree_sel_for_key(base : SelKey, want_layer : SelLayer) -> (Bool, Option[SelTarget]) {
+  guard view_app.v is Some(tree) && picked_shown.get(base) is Some((nid, _, sc)) else { return (false, Option::None) }
+  tree.laid_as_now()
+  guard tree.view_of(nid) is Some(v) && !v.shown_nowhere() else { return (false, Option::None) }
+  guard tree_key(v) == base else { return (false, Option::None) }
+  if !tree.allows(nid) {
+    return (true, Option::None)
+  }
+  let layer = SelLayer::TreeScope(tree.stack_of(nid), sc)
+  if layer != want_layer {
+    return (false, Option::None)
+  }
+  guard v.lent(words_picks) == Some(sc) &&
+    collections::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) else {
+    return (false, Option::None)
+  }
+  guard tree.drawn_one(nid) is Some((c, x, y, a, s, _, _, _)) else { return (false, Option::None) }
+  if c.runs.is_empty() || a <= 0.0 {
+    return (true, Option::None)
+  }
+  let (bx0, by0, bx1, by1) = tree.seen_bounds(nid)
+  let x0 = dmax(x, bx0)
+  let y0 = dmax(y, by0)
+  let x1 = dmin(x + c.w * s, bx1)
+  let y1 = dmin(y + c.h * s, by1)
+  let (hx0, hy0, hx1, hy1) = match collections::opt_bind(v.lent(words_hit_boxes), fn(bid) { tree.view_of(bid) }) {
+    Some(box_v) => tree_seen_box(tree, box_v)
+    None => (x0, y0, x1, y1)
+  }
+  if (hx1 <= hx0 || hy1 <= hy0) && (x1 <= x0 || y1 <= y0) {
+    return (true, Option::None)
+  }
+  let (r, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, c.w, tree.words_scale_of(nid), kept=c.words_breaks, tabular=c.words_tabular)
+  let (place, row_depth) = tree_place_with_row(v)
+  let of = v.lent(picked_ofs)
+  let shape = collections::opt_map(v.lent(words_shapes), fn(f) { f() })
+  ignore(r)
+  (
+    true,
+    Some(SelTarget::{
+      base: base,
+      layer: layer,
+      island: Option::None,
+      at: place,
+      row_depth: row_depth,
+      lay: lay,
+      text: lay.text,
+      ox: x,
+      oy: y,
+      x0: x0,
+      y0: y0,
+      x1: x1,
+      y1: y1,
+      hx0: hx0,
+      hy0: hy0,
+      hx1: hx1,
+      hy1: hy1,
+      sc: s,
+      center: if c.words_center { c.w } else { -1.0 },
+      node: Some(c.id),
+      of: of,
+      shape: shape,
+      runs: c.runs,
+    }),
+  )
+}
+
 ///|
 /// The paragraphs of the window's tree that can be picked as it is laid out and shown now (what an event finds: the
 /// tree laid out as of its moment), in the order they are drawn: a node's words in pieces where what holds it says so
@@ -609,7 +732,6 @@ fn tree_select_all(scope_ : view::NodeId, finger? : Bool) -> Bool {
 fn tree_sels(finger? : Bool) -> Array[SelTarget] {
   let finger = finger.unwrap_or(false)
 
-  tree_sels_made.v = tree_sels_made.v + 1
   let out : Array[SelTarget] = []
   guard pointing() is Pointing::Mouse || picked.finger || finger else { return out }
   match view_app.v {
@@ -618,7 +740,19 @@ fn tree_sels(finger? : Bool) -> Array[SelTarget] {
       tree.laid_as_now()
       // no node lending a scope, nothing to find: no walk; what holds none of it passed over whole
       // (zz_invar_words_scopes.pion)
-      guard words_region_of(tree) is Some(region) else { return out }
+      let key_opt = tree_sels_key_now(tree)
+      match (key_opt, tree_sels_cache.v) {
+        (Some(k), Some((ck, cached))) if k == ck => return cached
+        _ => ()
+      }
+      tree_sels_made.v = tree_sels_made.v + 1
+      guard words_region_of(tree) is Some(region) else {
+        match key_opt {
+          Some(k) => tree_sels_cache.v = Some((k, out))
+          Option::None => tree_sels_cache.v = Option::None
+        }
+        return out
+      }
       tree.each_drawn_words_nodes_ord(fn(ord, node_at, cid, cw, ch, _clips, has_runs, x, y, a, s) {
         words_scope_seen.v = words_scope_seen.v + 1
         if ord >= region.inside_until && region.skips(ord, cid) {
@@ -681,6 +815,10 @@ fn tree_sels(finger? : Bool) -> Array[SelTarget] {
         }
         false
       })
+      match key_opt {
+        Some(k) => tree_sels_cache.v = Some((k, out))
+        Option::None => tree_sels_cache.v = Option::None
+      }
     }
     Option::None => ()
   }

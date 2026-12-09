@@ -414,15 +414,28 @@ pub fn word_at(text : String, off : Int) -> (Int, Int) {
     return (0, 0)
   }
   let i = imax(0, imin(off, n - 1))
+  let rec = text_recording()
+  if !rec {
+    let (ct, cs, ce, cgen) = word_at_kept.v
+    if cgen == text_cache.generation && physical_equal(text, ct) && i >= cs && i < ce {
+      return (cs, ce)
+    }
+  }
   let (s, e) = h_word_at(text, i)
-  if s >= 0 && e > s && s <= i && i < e {
+  let res = if s >= 0 && e > s && s <= i && i < e {
     let w = utf16::clamped_view(text, start=s, end=e)
     if utf16::len(utf16::trim(w, chars=" \t\n")) > 0 {
-      return (s, e)
+      (s, e)
+    } else {
+      (i, i + 1)
     }
-    return (i, i + 1)
+  } else {
+    own_word_at(text, i)
   }
-  own_word_at(text, i)
+  if !rec && n <= 65536 && res.0 >= 0 && res.1 > res.0 && i >= res.0 && i < res.1 {
+    word_at_kept.v = (text, res.0, res.1, text_cache.generation)
+  }
+  res
 }
 
 ///|

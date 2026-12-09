@@ -1158,7 +1158,8 @@ fn tree_field_handle_down(x : Double, y : Double, at : Double) -> Bool {
 /// The press on field node `id` moved to (`x`, `y`) at `at`: where it took it (as it went down, a long press, a handle),
 /// what is picked or where the caret is followed there (true: its own); else how far it went told (a finger past the
 /// slop no tap, no hold), what holds it free to take it over (false). False for what is no field.
-fn tree_field_moved(id : view::NodeId, x : Double, y : Double, at : Double) -> Bool {
+fn tree_field_moved(id : view::NodeId, x : Double, y : Double, at : Double, more? : Bool) -> Bool {
+  let more = more.unwrap_or(false)
   guard tree_fields.get(id) is Some(tf) else { return false }
   tf.track.add(at, y)
   match tf.down {
@@ -1173,6 +1174,11 @@ fn tree_field_moved(id : view::NodeId, x : Double, y : Double, at : Double) -> B
   if !tf.editing {
     return tree_field_scroll_move(id, tf, x, y, at)
   }
+  if more && !tf.bar {
+    tree_field_pending_move.v = Some((id, x, y, at))
+    return true
+  }
+  tree_field_pending_move.v = Option::None
   let st = tf.st
   if tf.bar {
     // (its thumb held: what it is for scrolled as far as the thumb went, by its track as drawn, Ctx::bar_drag_move's)
@@ -1298,6 +1304,7 @@ fn tree_field_let_go(id : view::NodeId, x : Double, y : Double, up : Bool) -> Un
     c.bar_let_go()
   }
   tf.down = Option::None
+  tree_field_pending_move.v = Option::None
   tf.pressed_node = Option::None
   tf.editing = false
   tf.strayed = false

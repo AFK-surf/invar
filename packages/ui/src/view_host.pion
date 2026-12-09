@@ -1285,11 +1285,19 @@ pub fn view_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // scrolled on under a pointer that stays where it is, words come), whether or not an old view is built in it; the
   // column toward the pointer, shown nowhere now let go: tree_edge_to)
   let c = g()
+  flush_deferred_sel_moves()
   if sync_picked_scope_live() && view_owes(tree) {
     view_brought(tree)
   }
   if tree_picking() && picked.dragging && c.down {
-    c.select_to(c.px, c.py)
+    let skip = match (tree_sels_key_now(tree), tree_select_last.v) {
+      (Some(k), Some((lx, ly, lgx, lgy, lm, lk))) =>
+      lx == c.px && ly == c.py && lgx == picked.grab_x && lgy == picked.grab_y && lm == picked.made && lk == k
+      _ => false
+    }
+    if !skip {
+      c.select_to(c.px, c.py)
+    }
   }
   let doc_drag = doc_surface_hook_drag_tick()
   tree_edge_to(c, (picked.dragging && c.down) || doc_drag)
@@ -7023,9 +7031,10 @@ fn view_old_moved(x : Double, y : Double) -> Unit {
 /// down elsewhere, nothing's. A move with nothing held goes to the old view where it is over it. True where the old
 /// view is to see none of it. `brings` false: a move of a system's batch of a finger's samples after its first, taken
 /// as the first found things, nothing laid out for it (touches.pion).
-pub fn view_pointer(kind : Int, x : Double, y : Double, button : Int, mods? : Int, brings? : Bool) -> Bool {
+pub fn view_pointer(kind : Int, x : Double, y : Double, button : Int, mods? : Int, brings? : Bool, more? : Bool) -> Bool {
   let mods = mods.unwrap_or(0)
   let brings = brings.unwrap_or(true)
+  let more = more.unwrap_or(false)
 
   if kind == 7 {
     if view_held.v is Option::None {
@@ -7042,10 +7051,10 @@ pub fn view_pointer(kind : Int, x : Double, y : Double, button : Int, mods? : In
   let res = match view_app.v {
     Some(tree) if !brings => {
       let took = signals::ref_new(false)
-      tree.moves_unlaid(fn() { took.v = view_pointer_now(tree, kind, x, y, button, mods, false) })
+      tree.moves_unlaid(fn() { took.v = view_pointer_now(tree, kind, x, y, button, mods, false, more) })
       took.v
     }
-    Some(tree) => view_pointer_now(tree, kind, x, y, button, mods, true)
+    Some(tree) => view_pointer_now(tree, kind, x, y, button, mods, true, more)
     Option::None => false
   }
   if (kind == 1 || (kind == 0 && !res)) && view_held.v is Option::None && !(pointing() is Pointing::Finger) {
@@ -7093,7 +7102,7 @@ fn view_buttons_took(kind : Int, x : Double, y : Double, button : Int) -> Bool {
 }
 
 ///|
-fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, button : Int, mods : Int, brings : Bool) -> Bool {
+fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, button : Int, mods : Int, brings : Bool, more : Bool) -> Bool {
   // (the tree as of the event's moment, taken once as it began: what had ended by then settled, what is where then)
   let at = view_moment()
   if brings {
@@ -7504,8 +7513,8 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
     // down: View::claims), what had it called off)
     // (a field of the tree's the press went down on: what is picked dragged on, where it took it as it went down; how far
     // a finger went, where it waits for a tap: tree_field_moved)
-    (1, Some(ViewHeld::Node(id))) if tree_field_moved(tree_field_pressing(id), x, y, at) => true
-    (1, Some(ViewHeld::Node(id))) if doc_surface_hook_moved(id, x, y) => true
+    (1, Some(ViewHeld::Node(id))) if tree_field_moved(tree_field_pressing(id), x, y, at, more=more) => true
+    (1, Some(ViewHeld::Node(id))) if doc_surface_hook_moved(id, x, y, more=more) => true
     (1, Some(ViewHeld::Node(_))) | (1, Some(Nowhere)) if view_claimed(tree, x, y, at) => true
     // (held by a gesture waiting on a tap, a hold or its own slop: taken over as a press is, Tree::yields; what holds it
     // asked first, at the same move)
@@ -7548,6 +7557,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
       }
     }
     (2, Some(ViewHeld::Node(id))) => {
+      flush_deferred_sel_moves()
       view_held.v = None
       let fid = tree_field_pressing(id)
       if tree.press_held(id) && tree.target_at(x, y) == view::Target::Pressed(id) {
@@ -11769,6 +11779,7 @@ fn view_draws_at(draws_any : Bool, at : Int, gen : Int) -> Bool {
 /// the headers of the frame that comes (frame_watch.pion's list_looks), nothing painted for it; where the last paint drew
 /// what it moves in the window's terms (offsets_flat), that paint done again, said so.
 fn view_offset_moved(col : view::NodeId) -> Unit {
+  view_offset_rev.v = view_offset_rev.v + 1
   if offsets_flat.contains(col.at) {
     paint_watch_of().touch()
     if frame_running.v && paint_phase.v != 0 {
