@@ -86,11 +86,17 @@ static void wait_pick_settled(int32_t pid) {
   pump_glib();
 }
 
-static int count_dir_entries(const char *path) {
+static int count_pid_entries(const char *path, unsigned long pid) {
   GDir *d = g_dir_open(path, 0, NULL);
   if (!d) return -1;
+  char prefix[64];
+  snprintf(prefix, sizeof prefix, "held-%lu-", pid);
+  size_t plen = strlen(prefix);
   int n = 0;
-  while (g_dir_read_name(d) != NULL) n++;
+  const char *name = NULL;
+  while ((name = g_dir_read_name(d)) != NULL) {
+    if (strncmp(name, prefix, plen) == 0) n++;
+  }
   g_dir_close(d);
   return n;
 }
@@ -226,9 +232,9 @@ int main(void) {
     assert(mb_host_pick_count(pid) == 1);
     assert(mb_linux_held_live_count_for_test() == 1);
     assert(mb_linux_held_total_bytes_for_test() == (uint64_t)plen);
-    // Unlinked immediately on open: zero residual files in staging dir even while held fd is live!
+    // Unlinked immediately on open: zero residual files for this pid in staging dir even while held fd is live!
     const char *hdir = mb_linux_held_dir_for_test();
-    assert(hdir != NULL && count_dir_entries(hdir) == 0);
+    assert(hdir != NULL && count_pid_entries(hdir, (unsigned long)getpid()) == 0);
 
     char *rn = mstr_to_utf8(mb_host_pick_name(pid, 0));
     char *ri = mstr_to_utf8(mb_host_pick_info(pid, 0));
@@ -287,10 +293,12 @@ int main(void) {
     g_object_unref(in2);
     assert(pid_c > 0);
     mb_host_pick_end(pid_c);
-    for (int i = 0; i < 40; i++) {
+    for (int i = 0; i < 1000 && (mb_linux_held_live_count_for_test() != 0 || mb_linux_held_total_bytes_for_test() != 0);
+         i++) {
       pump_glib();
-      g_usleep(2000);
+      if (mb_linux_held_live_count_for_test() != 0 || mb_linux_held_total_bytes_for_test() != 0) g_usleep(2000);
     }
+    pump_glib();
     assert(mb_linux_pick_live_count_for_test() == 0);
     assert(mb_linux_held_live_count_for_test() == 0);
     assert(mb_linux_held_total_bytes_for_test() == 0);

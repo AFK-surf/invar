@@ -2743,11 +2743,16 @@ static const char *linux_held_dir(void) {
   static char *dir = NULL;
   if (g_once_init_enter(&once)) {
     const char *base = g_get_user_cache_dir();
-    if (!base || !*base) base = g_get_tmp_dir();
-    char *p = g_build_filename(base, "invar", "picked", NULL);
+    char *p = (base && *base) ? g_build_filename(base, "invar", "picked", NULL)
+                              : g_strdup_printf("%s/invar-picked-%lu", g_get_tmp_dir(), (unsigned long)geteuid());
     if (p && g_mkdir_with_parents(p, 0700) == 0) {
-      chmod(p, 0700);
-      dir = p;
+      struct stat st;
+      if (lstat(p, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid()) {
+        chmod(p, 0700);
+        dir = p;
+      } else {
+        g_free(p);
+      }
     } else {
       g_free(p);
     }

@@ -2929,11 +2929,13 @@ static void win_cookie_deferred_close_cb(void *p) {
   if (!next_q.empty()) win_cookie_pump_queue(next_q);
 }
 
-static void win_cookie_finish_msg(const std::shared_ptr<WinCookieJob> &job, const std::string &msg) {
+static void win_cookie_finish_msg(const std::shared_ptr<WinCookieJob> &job, const std::string &msg,
+                                  bool reuse_temp = false) {
   if (job->finished) return;
   job->finished = true;
   mb_post("system", msg.data(), msg.size(), NULL, 0);
   std::string next_q;
+  std::shared_ptr<WinCookieJob> next_job;
   if (!job->qkey.empty()) {
     auto qit = win_cookie_queues.find(job->qkey);
     if (qit != win_cookie_queues.end()) {
@@ -2944,8 +2946,24 @@ static void win_cookie_finish_msg(const std::shared_ptr<WinCookieJob> &job, cons
         win_cookie_queues.erase(qit);
       } else {
         next_q = job->qkey;
+        next_job = qit->second.front();
       }
     }
+  }
+  // When another queued op on the same persistent partition is immediately ready behind a healthy
+  // headless persistent controller, transfer ownership of that controller directly to the next job
+  // instead of closing the last controller and immediately respawning a new one (which races Edge
+  // WebView2 browser-process shutdown and SQLite cookie store teardown/reload).
+  if (reuse_temp && job->want_persistent && job->temp_ctrl && next_job && !next_job->temp_ctrl &&
+      !next_job->is_dropped() && !kept_being_deleted(next_job->partition)) {
+    next_job->temp_ctrl = std::move(job->temp_ctrl);
+    next_job->temp_hwnd = job->temp_hwnd;
+    job->temp_hwnd = NULL;
+    next_job->hex = job->hex;
+    next_job->held_kept_op = job->held_kept_op;
+    job->held_kept_op = false;
+    win_cookie_schedule_pump(next_q);
+    return;
   }
   if (job->temp_ctrl || job->temp_hwnd || job->held_kept_op) {
     // Never call ICoreWebView2Controller::Close() synchronously inside a WebView2 COM callback.
@@ -3024,7 +3042,7 @@ static void win_cookie_apply_batch_on_cm(const std::shared_ptr<WinCookieJob> &jo
     }
   }
   if (written == 0) {
-    win_cookie_finish_msg(job, win_cookie_build_set_json(*job, true, ""));
+    win_cookie_finish_msg(job, win_cookie_build_set_json(*job, true, ""), true);
     return;
   }
   // Sequenced post-write GetCookies readback: reads ONLY this batch's target keys (never calling
@@ -3083,7 +3101,7 @@ static void win_cookie_apply_batch_on_cm(const std::shared_ptr<WinCookieJob> &jo
                      it.error = verr;
                    }
                  }
-                 win_cookie_finish_msg(job, win_cookie_build_set_json(*job, true, ""));
+                 win_cookie_finish_msg(job, win_cookie_build_set_json(*job, true, ""), true);
                  return S_OK;
                }).Get());
   if (FAILED(hr)) {
@@ -3128,7 +3146,7 @@ static void win_cookie_run_on_cm(const std::shared_ptr<WinCookieJob> &job, ComPt
                                                  rec.http_only, rec.expires, win_cookie_same_site_name(rec.same_site));
                    }
                    o += "]}}";
-                   win_cookie_finish_msg(job, o);
+                   win_cookie_finish_msg(job, o, true);
                    return S_OK;
                  }).Get());
     if (FAILED(hr)) win_cookie_finish_err(job, "GetCookies failed");
@@ -3375,6 +3393,18 @@ static void win_cookie_start_job(const std::shared_ptr<WinCookieJob> &job) {
     return;
   }
   if (job->want_persistent) {
+    if (job->temp_ctrl) {
+      ComPtr<ICoreWebView2> web;
+      ComPtr<ICoreWebView2_2> w2;
+      ComPtr<ICoreWebView2CookieManager> cm;
+      if (FAILED(job->temp_ctrl->get_CoreWebView2(&web)) || !web || FAILED(web.As(&w2)) || !w2 ||
+          FAILED(w2->get_CookieManager(&cm)) || !cm) {
+        win_cookie_finish_err(job, "WebView2 CookieManager unavailable");
+        return;
+      }
+      win_cookie_run_on_cm(job, cm);
+      return;
+    }
     View *live = win_cookie_find_live_view(job->partition, true, job->req_gen);
     if (live) {
       ComPtr<ICoreWebView2_2> w2;
