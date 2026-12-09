@@ -4098,6 +4098,63 @@ static NSArray<NSMenu *> *made_bar_menus;
 static NSArray<NSArray<NSMenuItem *> *> *made_bar_items;
 static NSArray<NSMenuItem *> *made_tray_items;
 
+static NSImage *tray_base_image;
+static NSString *tray_base_title;
+static NSString *tray_top_line;
+static NSString *tray_bottom_line;
+
+static void tray_draw_lines(NSStatusBarButton *button, NSString *top, NSString *bottom) {
+  NSImage *icon = tray_base_image;
+  const CGFloat height = 22.0, line_height = 11.0, text_width = 56.0;
+  NSSize icon_size = icon ? icon.size : NSZeroSize;
+  CGFloat text_x = icon ? ceil(icon_size.width) + 3.0 : 0;
+  NSSize size = NSMakeSize(text_x + text_width, height);
+  NSMutableParagraphStyle *paragraph = [NSMutableParagraphStyle new];
+  paragraph.alignment = NSTextAlignmentRight;
+  paragraph.lineBreakMode = NSLineBreakByTruncatingTail;
+  NSDictionary *attributes = @{
+    NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:9.0 weight:NSFontWeightMedium],
+    NSForegroundColorAttributeName : NSColor.blackColor,
+    NSParagraphStyleAttributeName : paragraph,
+  };
+  NSImage *image = [NSImage imageWithSize:size flipped:YES drawingHandler:^BOOL(NSRect rect) {
+    (void)rect;
+    [icon drawInRect:NSMakeRect(0, (height - icon_size.height) / 2, icon_size.width, icon_size.height)
+            fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+    NSStringDrawingOptions options = NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine;
+    [top drawWithRect:NSMakeRect(text_x, 0, text_width, line_height) options:options attributes:attributes];
+    [bottom drawWithRect:NSMakeRect(text_x, line_height, text_width, line_height) options:options attributes:attributes];
+    return YES;
+  }];
+  image.template = YES;
+  button.title = @"";
+  button.image = image;
+}
+
+void mb_host_tray_set_lines(const char *top, int64_t top_len, const char *bottom, int64_t bottom_len) {
+  @autoreleasepool {
+    // Own the strings before the FFI call returns, so a queued update can outlive its Pion arguments.
+    NSString *top_line = top_len > 0 ? [[NSString alloc] initWithBytes:top length:(NSUInteger)top_len encoding:NSUTF8StringEncoding] : @"";
+    NSString *bottom_line = bottom_len > 0 ? [[NSString alloc] initWithBytes:bottom length:(NSUInteger)bottom_len encoding:NSUTF8StringEncoding] : @"";
+    void (^update)(void) = ^{
+      NSStatusBarButton *button = tray_item.button;
+      if (!button) return;
+      if ([top_line isEqualToString:tray_top_line ?: @""] && [bottom_line isEqualToString:tray_bottom_line ?: @""]) return;
+      tray_top_line = top_line;
+      tray_bottom_line = bottom_line;
+      if (top_line.length || bottom_line.length) {
+        tray_draw_lines(button, top_line, bottom_line);
+      } else {
+        button.image = tray_base_image;
+        button.title = tray_base_title;
+        tray_item.length = NSVariableStatusItemLength;
+      }
+    };
+    if (NSThread.isMainThread) update();
+    else dispatch_async(dispatch_get_main_queue(), update);
+  }
+}
+
 // A menu's items as given again, set on the items made for them: the app's own greyed or not as they now say (the
 // system's are AppKit's, their `enabled` never read, as menu_item reads none); NO where any item made is no longer in
 // the menu, to be made again. Items AppKit put in (the window menu's Close All, its list of windows) are left as they are.
@@ -4230,6 +4287,9 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
           btn.title = name.length ? [name substringToIndex:1] : @"•";
         }
       }
+      tray_base_image = btn.image;
+      tray_base_title = btn.title;
+      if (tray_top_line.length || tray_bottom_line.length) tray_draw_lines(btn, tray_top_line, tray_bottom_line);
     }
     NSString *m_title = [mac_tray[@"title"] isKindOfClass:NSString.class] ? mac_tray[@"title"] : @"";
     NSMenu *tmenu = [[NSMenu alloc] initWithTitle:m_title];
@@ -4265,6 +4325,10 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
     tray_left_event = NO;
     [NSStatusBar.systemStatusBar removeStatusItem:tray_item];
     tray_item = nil;
+    tray_base_image = nil;
+    tray_base_title = nil;
+    tray_top_line = nil;
+    tray_bottom_line = nil;
   }
 }
 

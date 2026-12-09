@@ -67,6 +67,7 @@ pub fn native_host() -> hostapi::Host {
   h.set_cursor = set_cursor
   h.set_badge = set_badge
   h.menu_setup = menu_setup
+  h.tray_set_lines = tray_set_lines
   h.app_said = app_said
   h.app_tell = app_tell
   h.set_site_name = set_site_name

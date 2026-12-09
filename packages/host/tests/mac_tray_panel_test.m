@@ -1841,8 +1841,9 @@ int main(int argc, char **argv) {
     // 1. G1a: menu_setup with role="tray", macos=true, left="event" works even BEFORE app_delegate was created.
     crash_stage = 2;
     CHECK(app_delegate == nil);
+    mb_host_tray_set_lines("unused", 6, "", 0);
     NSString *trayEventJson =
-        @"[{\"role\":\"tray\",\"macos\":true,\"left\":\"event\",\"title\":\"T\",\"items\":["
+        @"[{\"role\":\"tray\",\"macos\":true,\"left\":\"event\",\"symbol\":\"arrow.up.arrow.down\",\"title\":\"T\",\"items\":["
          "{\"title\":\"Open\",\"action\":\"open\",\"enabled\":true},"
          "{\"title\":\"Quit\",\"role\":\"quit\"}"
          "]}]";
@@ -1854,11 +1855,22 @@ int main(int argc, char **argv) {
     CHECK(made_tray_menu != nil && made_tray_menu.numberOfItems == 2);
     CHECK(tray_item.button.target == app_delegate);
     CHECK(tray_item.button.action == @selector(trayClicked:));
+    NSImage *baseImage = tray_item.button.image;
+    NSMenu *sameMenu = made_tray_menu;
+    CHECK(baseImage.isTemplate && [tray_item.button.title isEqualToString:@"T"]);
+    const char *up = "↑ 17 KB/s", *down = "↓ 28 KB/s";
+    mb_host_tray_set_lines(up, strlen(up), down, strlen(down));
+    NSImage *linesImage = tray_item.button.image;
+    CHECK(linesImage != baseImage && linesImage.isTemplate && tray_item.button.title.length == 0);
+    CHECK(made_tray_menu == sameMenu && tray_item.menu == nil);
+    CHECK(tray_item.button.target == app_delegate && tray_item.button.action == @selector(trayClicked:));
+    mb_host_tray_set_lines("", 0, down, strlen(down));
+    CHECK(NSEqualSizes(linesImage.size, tray_item.button.image.size));
 
     // Re-calling menu_setup with only item.enabled changed reuses tray_item without re-attaching tray_item.menu.
     NSStatusItem *sameItem = tray_item;
     NSString *trayEventDisabledJson =
-        @"[{\"role\":\"tray\",\"macos\":true,\"left\":\"event\",\"title\":\"T\",\"items\":["
+        @"[{\"role\":\"tray\",\"macos\":true,\"left\":\"event\",\"symbol\":\"arrow.up.arrow.down\",\"title\":\"T\",\"items\":["
          "{\"title\":\"Open\",\"action\":\"open\",\"enabled\":false},"
          "{\"title\":\"Quit\",\"role\":\"quit\"}"
          "]}]";
@@ -1898,13 +1910,19 @@ int main(int argc, char **argv) {
 
     // Switching back to default tray (no "left": "event") rebinds tray_item.menu and clears button target/action.
     NSString *trayDefaultJson =
-        @"[{\"role\":\"tray\",\"macos\":true,\"title\":\"T\",\"items\":["
+        @"[{\"role\":\"tray\",\"macos\":true,\"symbol\":\"bolt\",\"title\":\"New\",\"items\":["
          "{\"title\":\"Quit\",\"role\":\"quit\"}"
          "]}]";
     mb_host_menu_setup(mb_string_from_ns(trayDefaultJson));
     CHECK(tray_left_event == NO);
     CHECK(tray_item.menu == made_tray_menu);
     CHECK(tray_item.button.target == nil && tray_item.button.action == NULL);
+    CHECK(tray_item.button.image.isTemplate && tray_item.button.title.length == 0);
+    NSMenu *updatedMenu = tray_item.menu;
+    mb_host_tray_set_lines("", 0, "", 0);
+    CHECK(tray_item.button.image.isTemplate && tray_item.button.image != baseImage);
+    CHECK([tray_item.button.title isEqualToString:@"New"]);
+    CHECK(tray_item.length == NSVariableStatusItemLength && tray_item.menu == updatedMenu);
 
     // Removing tray cleans up tray_item and resets tray_left_event.
     mb_host_menu_setup(mb_string_from_ns(@"[]"));
