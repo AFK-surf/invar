@@ -258,15 +258,26 @@ html[data-theme-mode="daylight"] .icon-btn .i-light { opacity: 1; transform: non
 .cmd.is-copied .ct-idle { transform: translate3d(0, -30px, 0); }
 .cmd.is-copied .ct-done { transform: none; }
 
-/* ───────────── Theme change: the new polarity opens from the theme button over the old one ─────────────
-   One image for the DOM and the 3D backdrop, and no grey halfway frame where inverted text vanishes. */
+/* ───────────── Theme change: the new polarity blooms from the theme button over the old one ─────────────
+   One image for the DOM and the 3D backdrop. The front is soft-edged and runs on a spring curve (it gathers
+   speed, sweeps, then glides to rest), not a hard circle at an even pace. The feather is a narrow band ahead
+   of the solid core, so there is never a grey halfway frame where inverted text vanishes. Without `@property`
+   support `--vt-p` stays 1, which is an instant swap. */
+@property --vt-p { syntax: '<number>'; inherits: false; initial-value: 1; }
 html.is-theme-vt::view-transition-old(root) { animation: none; }
-html.is-theme-vt::view-transition-new(root) { animation: themeReveal 0.56s cubic-bezier(0.22, 0.72, 0.12, 1) both; }
-html.is-theme-vt::view-transition-old(root), html.is-theme-vt::view-transition-new(root) { mix-blend-mode: normal; }
-@keyframes themeReveal {
-  from { clip-path: circle(0px at var(--vt-x, 100%) var(--vt-y, 0%)); }
-  to { clip-path: circle(var(--vt-r, 150vmax) at var(--vt-x, 100%) var(--vt-y, 0%)); }
+html.is-theme-vt::view-transition-new(root) {
+  --vt-c: calc(var(--vt-p) * var(--vt-r, 150vmax));
+  --vt-m: radial-gradient(circle at var(--vt-x, 100%) var(--vt-y, 0%),
+    #000 var(--vt-c), rgba(0, 0, 0, 0.84) calc(var(--vt-c) * 1.05), rgba(0, 0, 0, 0.5) calc(var(--vt-c) * 1.1),
+    rgba(0, 0, 0, 0.16) calc(var(--vt-c) * 1.15), transparent calc(var(--vt-c) * 1.2));
+  -webkit-mask-image: var(--vt-m); mask-image: var(--vt-m);
+  animation: themeReveal 0.7s cubic-bezier(0.2, 0, 0.3, 0.85) both;
+  /* Critically damped spring p(t) = 1 - (1 + wt) e^(-wt), w = 6.43/s, sampled and cut where the solid core
+     clears the far corner, still at 14% of its top speed: it settles without crawling into the last corner. */
+  animation-timing-function: linear(0, 0.0142, 0.0508, 0.1023, 0.1631, 0.2289, 0.2965, 0.3638, 0.4291, 0.4913, 0.5498, 0.6043, 0.6544, 0.7002, 0.7419, 0.7795, 0.8133, 0.8436, 0.8706, 0.8947, 0.916, 0.9348, 0.9514, 0.966, 0.9789, 0.9901, 1);
 }
+html.is-theme-vt::view-transition-old(root), html.is-theme-vt::view-transition-new(root) { mix-blend-mode: normal; }
+@keyframes themeReveal { from { --vt-p: 0; } to { --vt-p: 1; } }
 html.is-theme-vt *, html.is-theme-vt *::before, html.is-theme-vt *::after { transition: none !important; }
 
 /* ───────────── Reveal ───────────── */

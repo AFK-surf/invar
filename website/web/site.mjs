@@ -75,7 +75,7 @@ export async function initSite({ sculpture, brandKey }) {
       const next = order[(order.indexOf(themeAsked) + 1) % order.length];
       themeAsked = next;
       // Same polarity (auto -> dark on a dark OS): nothing visible changes, so nothing animates.
-      // Otherwise the new polarity opens as a circle from this button (View Transitions API): the DOM and
+      // Otherwise the new polarity blooms from this button (View Transitions API): the DOM and
       // the 3D backdrop change as one image. Without the API, or with reduced motion, it is an instant swap.
       const flips = resolveLight(next) !== wasLight;
       if (!flips || reducedMotion || isSnap || typeof document.startViewTransition !== 'function') { applyThemeMode(next, true); return; }
@@ -91,7 +91,7 @@ export async function initSite({ sculpture, brandKey }) {
         // callback, possibly after a newer click was already applied.
         applyThemeMode(themeAsked, true);
         // Images of the other polarity (plates, themed screenshots) are fetched only now. Hold the reveal until
-        // the ones on screen have pixels (600 ms at most), so the circle never opens onto an empty frame.
+        // the ones on screen have pixels (600 ms at most), so the front never opens onto an empty frame.
         const vh = window.innerHeight;
         const pending = Array.from(document.querySelectorAll('.mobile-plate-img, img[data-dark-src][data-light-src]')).filter((img) => {
           if (img.offsetParent === null || (img.complete && img.naturalWidth > 0)) return false;
