@@ -155,9 +155,10 @@ fn frame_takes(prefer_first~ : Bool = false) -> Unit {
   guard frame_woken.v else { return }
   if frame_budget_enabled() {
     // Preserve normal `on_frame_take` -> `on_message` publication order on fresh frames when
-    // budget is available; only yield to `messages_in` when an ordinary/ahead item already waited
-    // from an earlier frame (`frame_msgs_in_deferred`) so busy handoffs cannot starve `messages_in`.
-    let blocked_by_msgs = !prefer_first && frame_msgs_in_deferred.v && !messages_in_empty()
+    // budget is available; yield to `messages_in` when its live head either already waited from
+    // an earlier frame (per-item flag, cleared if invalidated) or must commit in this frame
+    // (already-started legacy `ahead` atomic group or supersession-promised replacement).
+    let blocked_by_msgs = !prefer_first && messages_in_blocks_take()
     let blocked_by_overrun = (frame_msgs_popped.v > 0 || tree_frame_work_units() > 0) && frame_budget_exceeded_now()
     if blocked_by_msgs || blocked_by_overrun {
       frame_wake_asked.v = false
@@ -259,7 +260,7 @@ pub fn invalidate_channel(channel : String) -> Unit {
     }
   }
   if !messages_in_empty() {
-    let kept : Array[(String, String, Option[Bytes], Int, Bool, Int, Int)] = []
+    let kept : Array[(String, String, Option[Bytes], Int, Bool, Int, Int, Bool)] = []
     for i in messages_in_head.v..<messages_in.length() {
       let m = messages_in[i]
       if m.0 != channel || m.3 == ep {
@@ -318,7 +319,39 @@ fn messages_in_clear() -> Unit {
   messages_in.clear()
   messages_in_head.v = 0
   messages_budgeted_ord_tail.v = false
-  frame_msgs_in_deferred.v = false
+}
+
+///|
+fn messages_in_blocks_take() -> Bool {
+  for i in messages_in_head.v..<messages_in.length() {
+    let m = messages_in[i]
+    if channel_epoch(m.0) != m.3 {
+      continue
+    }
+    let grp = m.5
+    let must_finish_here = grp < 0 || (grp > 0 && frame_said_atomic_group.v == grp)
+    return m.7 || must_finish_here
+  }
+  false
+}
+
+///|
+fn messages_in_mark_head_deferred() -> Unit {
+  if messages_in_empty() {
+    return
+  }
+  let h = messages_in_head.v
+  let m = messages_in[h]
+  messages_in[h] = (m.0, m.1, m.2, m.3, m.4, m.5, m.6, true)
+  if m.5 > 0 {
+    let grp = m.5
+    let mut i = h + 1
+    while i < messages_in.length() && messages_in[i].5 == grp {
+      let item = messages_in[i]
+      messages_in[i] = (item.0, item.1, item.2, item.3, item.4, item.5, item.6, true)
+      i += 1
+    }
+  }
 }
 
 ///|
@@ -351,7 +384,7 @@ fn messages_in_compact() -> Unit {
   }
   let h = messages_in_head.v
   if h >= 16 && h * 2 >= messages_in.length() {
-    let kept : Array[(String, String, Option[Bytes], Int, Bool, Int, Int)] = []
+    let kept : Array[(String, String, Option[Bytes], Int, Bool, Int, Int, Bool)] = []
     for i in h..<messages_in.length() {
       kept.push(messages_in[i])
     }
@@ -505,7 +538,6 @@ fn messages_reset() -> Unit {
   frame_prefer_messages.v = false
   frame_prefer_take.v = false
   frame_take_ran_this_frame.v = false
-  frame_msgs_in_deferred.v = false
   frame_said_atomic_group.v = 0
   frame_said_declined_overrun.v = false
   messages_slow_copy_deferred.v = false
@@ -718,11 +750,11 @@ fn try_said_in_frame(
       if frame_budget_exceeded_now() {
         frame_said_declined_overrun.v = true
       }
-      messages_in.push((channel, json, bytes, ep, taped, atomic_group, billed))
+      messages_in.push((channel, json, bytes, ep, taped, atomic_group, billed, false))
       false
     }
     Option::None => {
-      messages_in.push((channel, json, bytes, ep, false, atomic_group, billed))
+      messages_in.push((channel, json, bytes, ep, false, atomic_group, billed, false))
       false
     }
   }
@@ -742,7 +774,7 @@ fn drain_ordinary_snapshot_tail(drop_channel~ : String = "") -> Bool {
     for i in messages_staged_head.v..<messages_staged.length() {
       let m = messages_staged[i]
       if (drop_channel == "" || m.0 != drop_channel) && channel_epoch(m.0) == m.3 {
-        messages_in.push((m.0, m.1, m.2, m.3, false, 0, 0))
+        messages_in.push((m.0, m.1, m.2, m.3, false, 0, 0, false))
       }
     }
     messages_staged_clear()
@@ -753,7 +785,7 @@ fn drain_ordinary_snapshot_tail(drop_channel~ : String = "") -> Bool {
     }
     let bytes = if b.length() > 0 { Some(b) } else { Option::None }
     let ep = channel_epoch(channel)
-    messages_in.push((channel, json, bytes, ep, false, 0, 0))
+    messages_in.push((channel, json, bytes, ep, false, 0, 0, false))
   }
   messages_snap_ordinary.v = false
   if !messages_in_empty() {
@@ -984,7 +1016,7 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
         }
       }
       let grp = if j <= ahead_last { ahead_group } else if j <= must_reach.v { -1 } else { 0 }
-      messages_in.push((mj.0, mj.1, mj.2, mj.3, false, grp, mj.5))
+      messages_in.push((mj.0, mj.1, mj.2, mj.3, false, grp, mj.5, false))
       j += 1
     }
     messages_planned_clear()
@@ -1344,7 +1376,7 @@ fn messages_take_now(came : Array[(String, String, Option[Bytes], Int)]) -> Unit
       }
     }
     if channel_epoch(m.0) == m.3 {
-      messages_in.push((m.0, m.1, m.2, m.3, taped, 0, 0))
+      messages_in.push((m.0, m.1, m.2, m.3, taped, 0, 0, false))
     }
   }
 }
@@ -1357,7 +1389,7 @@ fn take_messages() -> Unit {
     return
   }
   if !frame_budget_enabled() {
-    let taken : Array[(String, String, Option[Bytes], Int, Bool, Int, Int)] = []
+    let taken : Array[(String, String, Option[Bytes], Int, Bool, Int, Int, Bool)] = []
     for i in messages_in_head.v..<messages_in.length() {
       taken.push(messages_in[i])
     }
@@ -1411,10 +1443,9 @@ fn take_messages() -> Unit {
       // If an unstarted legacy `ahead` atomic group meets already-over-budget work on this frame
       // (no item of this group executed via `said`), defer the whole group intact to the next frame.
       if frame_said_atomic_group.v != grp && prior_exec_ran && frame_budget_exceeded_now() {
-        frame_msgs_in_deferred.v = true
+        messages_in_mark_head_deferred()
         break
       }
-      frame_msgs_in_deferred.v = false
       let batch : Array[(String, String, Option[Bytes], Int, Bool)] = []
       while !messages_in_empty() && messages_in[messages_in_head.v].5 == grp {
         let item = messages_in[messages_in_head.v]
@@ -1445,15 +1476,14 @@ fn take_messages() -> Unit {
     if m.6 != seq {
       let m_bytes = message_byte_len(m.0, m.1, m.2)
       if !must_commit && !can_admit_next_budgeted(m_bytes) {
-        frame_msgs_in_deferred.v = true
+        messages_in_mark_head_deferred()
         break
       }
       bill_frame_item(m_bytes)
     } else if !must_commit && prior_exec_ran && frame_budget_exceeded_now() {
-      frame_msgs_in_deferred.v = true
+      messages_in_mark_head_deferred()
       break
     }
-    frame_msgs_in_deferred.v = false
     messages_in_head.v += 1
     messages_in_compact()
     dispatched += 1

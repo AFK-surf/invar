@@ -2104,3 +2104,84 @@ test "p4 messages: expensive declining on_message_said yields before ordinary ha
   t.dispose()
   p4_assert(out == "classify,handle" && peak <= 6.0, "expensive declining said must yield before hand_on: peak=\{peak}ms out=\{out}")
 }
+
+///|
+test "p4 messages: started legacy ahead batch finishes before independent on_frame_take without stacking" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock = signals::ref_new(0.0)
+  let log : Array[String] = []
+  set_work_clock(Some(fn() { clock.v }))
+  on_messages_ahead("p4_started_ahead", fn(_) { () })
+  on_message_said("p4_started_ahead", fn(json, _) {
+    if json == "cheap" {
+      log.push("cheap")
+      true
+    } else {
+      false
+    }
+  })
+  on_message("p4_started_ahead", fn(json, _) {
+    clock.v += 6.0
+    log.push(json)
+  })
+  on_frame_take(fn() {
+    clock.v += 6.0
+    log.push("take")
+  })
+  t.post("p4_started_ahead", "cheap")
+  t.post("p4_started_ahead", "ordinary")
+  wake_frame()
+  let mut peak = 0.0
+  for _ in 0..<4 {
+    let s = clock.v
+    t.frame()
+    let dt = clock.v - s
+    if dt > peak {
+      peak = dt
+    }
+  }
+  let out = log.join(",")
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(out == "cheap,ordinary,take" && peak <= 6.0, "started legacy ahead batch must not interleave or stack with on_frame_take: peak=\{peak}ms out=\{out}")
+}
+
+///|
+test "p4 messages: invalidating deferred item does not leak priority to new channel over ample on_frame_take" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock = signals::ref_new(0.0)
+  let cancelled_ran = signals::ref_new(0)
+  let version = signals::ref_new(0)
+  let seen_ver = signals::ref_new(-1)
+  set_work_clock(Some(fn() { clock.v }))
+  on_message_said("p4_cancel_a", fn(_, _) {
+    clock.v += 6.0
+    false
+  })
+  on_message("p4_cancel_a", fn(_, _) { cancelled_ran.v += 1 })
+  on_frame_take(fn() {
+    clock.v += 0.25
+    version.v = 7
+  })
+  on_message("p4_fresh_b", fn(_, _) {
+    clock.v += 0.25
+    seen_ver.v = version.v
+  })
+  // Frame 1: channel A's declining said exhausts budget and defers A into messages_in.
+  t.post("p4_cancel_a", "old")
+  t.frame()
+  // Between frames: invalidate channel A, dropping the only deferred item.
+  invalidate_channel("p4_cancel_a")
+  // Frame 2: fresh take + fresh channel B receipt with ample budget must see version 7.
+  wake_frame()
+  t.post("p4_fresh_b", "check")
+  t.frame()
+  let f2_ver = version.v
+  t.frame()
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(
+    cancelled_ran.v == 0 && f2_ver == 7 && seen_ver.v == 7,
+    "invalidating deferred channel must not leak priority to fresh channel: cancelled=\{cancelled_ran.v} f2=\{f2_ver} seen=\{seen_ver.v}",
+  )
+}

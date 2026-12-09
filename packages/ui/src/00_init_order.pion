@@ -1657,7 +1657,7 @@ let frame_woken : signals::Ref[Bool] = signals::ref_new(false)
 let frame_wake_asked : signals::Ref[Bool] = signals::ref_new(false)
 
 // (channel, json, bytes, epoch, taped, atomic_group_id, billed_frame)
-let messages_in : Array[(String, String, Option[Bytes], Int, Bool, Int, Int)] = []
+let messages_in : Array[(String, String, Option[Bytes], Int, Bool, Int, Int, Bool)] = []
 
 let messages_in_head : signals::Ref[Int] = signals::ref_new(0)
 
@@ -1674,8 +1674,6 @@ let frame_prefer_messages : signals::Ref[Bool] = signals::ref_new(false)
 let frame_prefer_take : signals::Ref[Bool] = signals::ref_new(false)
 
 let frame_take_ran_this_frame : signals::Ref[Bool] = signals::ref_new(false)
-
-let frame_msgs_in_deferred : signals::Ref[Bool] = signals::ref_new(false)
 
 let frame_said_atomic_group : signals::Ref[Int] = signals::ref_new(0)
 
