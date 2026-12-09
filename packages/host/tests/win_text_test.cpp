@@ -513,7 +513,7 @@ static void test_lazy_target_and_failure_zero(void) {
   ClusterBounds cb = {};
   measure_bounds(l, 400, &cb);
 
-  // 1. draw_fine path (mono && !ct && size * sc >= 15.0) must NOT initialize t.rt or t.bitmap.
+  // 1. Monochrome draw_fine path must NOT initialize t.rt or t.bitmap.
   Target t = {};
   t.d2d = d2d;
   t.wic = wic;
@@ -526,7 +526,7 @@ static void test_lazy_target_and_failure_zero(void) {
   free(d.px);
   target_release_test(&t);
 
-  // 2. Forced target_ensure failure on non-fine path (size * sc < 15.0, t.d2d == NULL) must zero *d completely.
+  // 2. Forced target_ensure failure after draw_fine failure at 100% DPI (t.d2d == NULL) must zero *d completely.
   Target t_fail = {};
   t_fail.d2d = NULL;
   t_fail.wic = wic;
@@ -2072,6 +2072,47 @@ static void test_text_oom_paths(void) {
   printf("win_text: out-of-memory paths ok\n");
 }
 
+static void test_100dpi_unhinted_grayscale(void) {
+  init();
+  if (!dw || !d2d || !wic) return;
+  const WCHAR sample[] = L"你第一性原理这确实是味道眼很从看实坏光H";
+  const double sizes[] = {12.0, 14.0, 15.0, 16.0};
+  const int weights[] = {400, 700};
+  Target t = {};
+  t.d2d = d2d;
+  t.wic = wic;
+  for (size_t si = 0; si < sizeof sizes / sizeof sizes[0]; si++) {
+    for (size_t wi = 0; wi < sizeof weights / sizeof weights[0]; wi++) {
+      double sz = sizes[si];
+      int w = weights[wi];
+      for (size_t ci = 0; sample[ci]; ci++) {
+        IDWriteTextLayout *l = make_layout(sample + ci, 1, sz, w, 0);
+        CHECK(l != NULL);
+        if (!l) continue;
+        ClusterBounds cb = {};
+        measure_bounds(l, w, &cb);
+        Drawn d = {};
+        draw_cluster(l, &cb, 1.0, 0.0, sz, w, &t, &d);
+        CHECK(d.px != NULL && d.pw > 0 && d.ph > 0 && d.color == 0);
+        // Must take the 4x unhinted grayscale path (no ClearType, no small-size vertical hinting fallback).
+        CHECK(t.fine_rt != NULL && t.rt == NULL);
+        if (d.px) {
+          int nonzero = 0;
+          for (int i = 0; i < d.pw * d.ph; i++) {
+            const uint8_t *p = d.px + (size_t)i * 4;
+            CHECK(p[0] == p[1] && p[1] == p[2] && p[2] == p[3]);
+            if (p[3] > 0) nonzero++;
+          }
+          CHECK(nonzero > 0);
+          free(d.px);
+        }
+        l->Release();
+      }
+    }
+  }
+  target_release_test(&t);
+}
+
 int main(void) {
   test_fine_math_and_reuse();
   test_fine_downsample_grow_bit_exact();
@@ -2089,6 +2130,7 @@ int main(void) {
   test_shape_cache_parity();
   test_perf70_ab_bench();
   test_text_oom_paths();
+  test_100dpi_unhinted_grayscale();
   if (failed) return 1;
   printf("win_text: ok\n");
   return 0;
