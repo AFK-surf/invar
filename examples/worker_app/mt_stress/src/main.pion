@@ -8,6 +8,14 @@ import "ui"
 extern "C" fn c_test_wake_cb_ptr() -> Ptr = "invar_hostapi_test_wake_cb_ptr"
 extern "C" fn c_test_wake_hits() -> Int64 = "invar_hostapi_test_wake_hits"
 extern "C" fn c_test_wake_reset() -> Unit = "invar_hostapi_test_wake_reset"
+extern "C" fn c_test_log_cb_ptr() -> Ptr = "invar_hostapi_test_log_cb_ptr"
+extern "C" fn c_test_log_hits() -> Int64 = "invar_hostapi_test_log_hits"
+extern "C" fn c_test_log_reset() -> Unit = "invar_hostapi_test_log_reset"
+extern "C" fn c_test_pk_read_cb_ptr() -> Ptr = "invar_hostapi_test_pk_read_cb_ptr"
+extern "C" fn c_test_pk_release_cb_ptr() -> Ptr = "invar_hostapi_test_pk_release_cb_ptr"
+extern "C" fn c_test_pk_read_hits() -> Int64 = "invar_hostapi_test_pk_read_hits"
+extern "C" fn c_test_pk_release_hits() -> Int64 = "invar_hostapi_test_pk_release_hits"
+extern "C" fn c_test_pk_reset() -> Unit = "invar_hostapi_test_pk_reset"
 
 pub enum Cmd {
   Compute(Int, String)
@@ -20,6 +28,9 @@ pub enum Ev {
 fn handle_cmd(cmd : Cmd, emit : (Ev) -> Unit) -> Unit {
   match cmd {
     Cmd::Compute(id, payload) => {
+      if id % 100 == 0 {
+        hostapi::log("worker-job-" + id.to_string())
+      }
       let result = "job#" + id.to_string() + ":" + payload + ":ok"
       emit(Ev::Done(id, result))
     }
@@ -30,17 +41,40 @@ pub fn main(world : World) -> Int {
   let rounds = 500
   hostapi::reset_wake_count()
   c_test_wake_reset()
+  c_test_log_reset()
+  c_test_pk_reset()
   hostapi::set_host(hostapi::Host::noop())
+  hostapi::set_host_ext(hostapi::HostExt::noop())
   hostapi::set_native_wake(c_test_wake_cb_ptr())
+  hostapi::set_native_log(c_test_log_cb_ptr())
+  hostapi::set_native_picked(c_test_pk_read_cb_ptr(), c_test_pk_release_cb_ptr())
 
   let (worker, ctx) : (ui::Worker[Cmd, Ev], ui::WorkerCtx[Cmd, Ev]) = ui::Worker::pair()
+  let aux_q : ui::EventQueue[Int] = ui::EventQueue::new()
 
   let received = AtomicInt::new(0)
   let mismatches = AtomicInt::new(0)
   let failed_send = AtomicInt::new(0)
+  let worker_aux_ok = AtomicInt::new(0)
 
   scope(world, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
+      // Exercise Send-clean cross-thread hostapi/ui primitives inside a real OS `spawn` thread
+      // (compile-time E_NOT_SEND pin + runtime concurrency check):
+      ui::wake_now()
+      hostapi::log("worker-started")
+      aux_q.emit(11)
+      aux_q.emit(31)
+      let mut aux_sum = 0
+      let aux_n = aux_q.drain_raw(fn(v : Int) -> Unit { aux_sum += v })
+      let pk_ok = match ui::picked_read(77, 2L, 6L) {
+        Some(b) => b.length() == 4 && b[0] == b'c' && b[3] == b'f'
+        Option::None => false
+      }
+      ui::picked_release(77)
+      if aux_n == 2 && aux_sum == 42 && pk_ok {
+        worker_aux_ok.store(1)
+      }
       ctx.run_loop(fn(cmd : Cmd, emit : (Ev) -> Unit) -> Unit {
         handle_cmd(cmd, emit)
       })
@@ -83,19 +117,22 @@ pub fn main(world : World) -> Int {
   let got_failed_send = failed_send.load()
   let wake_count = hostapi::wake_count()
   let native_wake_hits = c_test_wake_hits().to_int()
+  let native_log_hits = c_test_log_hits().to_int()
+  let native_pk_read_hits = c_test_pk_read_hits().to_int()
+  let native_pk_release_hits = c_test_pk_release_hits().to_int()
 
-  // Coalesced wakes: at least 1 wake, at most `rounds`, and native wake callback matches 1:1.
-  if got_failed_send != 0 || got_received != rounds || got_mismatches != 0 || wake_count < 1 || wake_count > rounds || native_wake_hits != wake_count {
+  // Coalesced wakes: at least 2 (explicit ui::wake_now + aux_q + worker), native callbacks match 1:1.
+  if got_failed_send != 0 || got_received != rounds || got_mismatches != 0 || worker_aux_ok.load() != 1 || wake_count < 2 || wake_count > rounds + 2 || native_wake_hits != wake_count || native_log_hits != 6 || native_pk_read_hits != 1 || native_pk_release_hits != 1 {
     io_println(
       world,
-      "FAIL rounds=" + rounds.to_string() + " received=" + got_received.to_string() + " mismatches=" + got_mismatches.to_string() + " failed_send=" + got_failed_send.to_string() + " wakes=" + wake_count.to_string() + " native_wakes=" + native_wake_hits.to_string(),
+      "FAIL rounds=" + rounds.to_string() + " received=" + got_received.to_string() + " mismatches=" + got_mismatches.to_string() + " failed_send=" + got_failed_send.to_string() + " wakes=" + wake_count.to_string() + " native_wakes=" + native_wake_hits.to_string() + " logs=" + native_log_hits.to_string() + " pk_r=" + native_pk_read_hits.to_string() + " pk_rel=" + native_pk_release_hits.to_string() + " aux_ok=" + worker_aux_ok.load().to_string(),
     )
     return 1
   }
 
   io_println(
     world,
-    "OK rounds=" + rounds.to_string() + " received=" + got_received.to_string() + " mismatches=0 wakes=" + wake_count.to_string() + " native_wakes=" + native_wake_hits.to_string(),
+    "OK rounds=" + rounds.to_string() + " received=" + got_received.to_string() + " mismatches=0 wakes=" + wake_count.to_string() + " native_wakes=" + native_wake_hits.to_string() + " logs=" + native_log_hits.to_string() + " pk_r=" + native_pk_read_hits.to_string() + " pk_rel=" + native_pk_release_hits.to_string(),
   )
   0
 }

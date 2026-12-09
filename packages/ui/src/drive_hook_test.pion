@@ -31,9 +31,10 @@ test "drive_hook: opt-in enable_drive wires hooks, Tester::drive runs to DRIVE P
   }
 
   // 2. When MBUI_DRIVE is non-empty without enable_drive(), fail fast instead of silently hanging.
-  t.fake.logs.clear()
+  t.fake.clear_logs()
   let exited : signals::Ref[Option[Int]] = signals::ref_new(None)
   drive_init_or_fail_with("exit", fn(code) { exited.v = Some(code) })
+  t.fake.sync_logs()
   let mut saw_fail_msg = false
   for line in t.fake.logs {
     if line.contains("ui::enable_drive() was not called") {

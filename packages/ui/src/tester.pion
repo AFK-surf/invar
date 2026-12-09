@@ -765,6 +765,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     hostapi::save_desktop_system_hooks()
     hostapi::save_browser_cookie_hooks()
     hostapi::save_display_capture_hook()
+    hostapi::save_native_bridges()
   }
   fake.v = Some(f)
   wall_ahead.set(f.wall)
@@ -776,6 +777,9 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   f.layer_ext(ext)
   f.window_ext(ext)
   hostapi::set_host_ext(ext)
+  hostapi::set_test_log_capture(true)
+  hostapi::clear_test_logs()
+  hostapi::test_picked_clear()
   f.install_window_overlay_hooks(w, h)
   f.install_desktop_system_hooks()
   f.install_browser_cookie_hooks()

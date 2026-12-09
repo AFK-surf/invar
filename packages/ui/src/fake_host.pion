@@ -527,6 +527,7 @@ fn fake_drop_drive(f : FakeHost, text : String) -> Bool {
 ///|
 /// The app ended (a scripted run's verdict): noted on its log ("EXIT <code>").
 fn FakeHost::exit(self : FakeHost, code : Int) -> Unit {
+  self.sync_logs()
   self.logs.push("EXIT \{code}")
 }
 
@@ -1480,7 +1481,30 @@ fn FakeHost::a11y_tree(self : FakeHost, tree : String) -> Unit {
 }
 
 ///|
+fn FakeHost::sync_logs(self : FakeHost) -> Unit {
+  let incoming = hostapi::take_test_logs()
+  let mut i = 0
+  while i < incoming.length() {
+    self.logs.push(incoming[i])
+    i += 1
+  }
+}
+
+///|
+fn FakeHost::clear_logs(self : FakeHost) -> Unit {
+  hostapi::clear_test_logs()
+  self.logs.clear()
+}
+
+///|
+fn FakeHost::logs_copy(self : FakeHost) -> Array[String] {
+  self.sync_logs()
+  self.logs.copy()
+}
+
+///|
 fn FakeHost::log(self : FakeHost, s : String) -> Unit {
+  self.sync_logs()
   self.logs.push(s)
 }
 

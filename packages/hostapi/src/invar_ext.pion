@@ -57,7 +57,26 @@ pub fn HostExt::noop() -> HostExt {
 }
 
 extern "C" fn c_set_native_wake(fn_ptr : Ptr) -> Unit = "invar_hostapi_set_native_wake"
+extern "C" fn c_get_native_wake() -> Ptr = "invar_hostapi_get_native_wake"
 extern "C" fn c_call_native_wake() -> Unit = "invar_hostapi_call_native_wake"
+extern "C" fn c_set_native_log(fn_ptr : Ptr) -> Unit = "invar_hostapi_set_native_log"
+extern "C" fn c_get_native_log() -> Ptr = "invar_hostapi_get_native_log"
+extern "C" fn c_call_native_log(s : Ptr, len : Int64) -> Int = "invar_hostapi_call_native_log"
+extern "C" fn c_set_native_picked(read_fn : Ptr, release_fn : Ptr) -> Unit = "invar_hostapi_set_native_picked"
+extern "C" fn c_get_native_pk_read() -> Ptr = "invar_hostapi_get_native_pk_read"
+extern "C" fn c_get_native_pk_release() -> Ptr = "invar_hostapi_get_native_pk_release"
+extern "C" fn c_call_native_pk_read(file : Int, start : Int64, end : Int64, out_meta : Ptr) -> Ptr = "invar_hostapi_call_native_pk_read"
+extern "C" fn c_free_buf(p : Ptr) -> Unit = "invar_hostapi_free_buf"
+extern "C" fn c_call_native_pk_release(file : Int) -> Int = "invar_hostapi_call_native_pk_release"
+
+struct SavedNativeBridges {
+  mut saved : Bool
+  mut wake : Ptr
+  mut log : Ptr
+  mut pk_read : Ptr
+  mut pk_release : Ptr
+  mut log_capture : Int
+}
 
 struct HostExtBox {
   mut ext : HostExt
@@ -187,6 +206,19 @@ fn mesh_hooks_noop() -> MeshHooks {
 
 let current_host_ext : HostExtBox = HostExtBox::{ ext: HostExt::noop() }
 let wake_seq : AtomicInt = AtomicInt::new(0)
+let test_log_capture : AtomicInt = AtomicInt::new(0)
+let test_log_buf : Mutex[Array[String]] = Mutex::new([])
+let test_picked_files : Mutex[Array[(Int, ImmBytes)]] = Mutex::new([])
+let test_picked_reads : Mutex[Array[(Int, Int64, Int64)]] = Mutex::new([])
+let test_picked_releases : Mutex[Array[Int]] = Mutex::new([])
+let saved_native_bridges : SavedNativeBridges = SavedNativeBridges::{
+  saved: false,
+  wake: ptr_null(),
+  log: ptr_null(),
+  pk_read: ptr_null(),
+  pk_release: ptr_null(),
+  log_capture: 0,
+}
 let shader_hooks : ShaderHooks = shader_hooks_noop()
 let mesh_hooks : MeshHooks = mesh_hooks_noop()
 let mic_hooks : MicHooks = mic_hooks_noop()
@@ -696,15 +728,199 @@ pub fn set_native_wake(fn_ptr : Ptr) -> Unit {
   c_set_native_wake(fn_ptr)
 }
 
+/// Installs a lock-free C function pointer `void (*)(const char *s, int64_t len)` invoked by `log()`
+/// from any OS thread without touching Pion closures or biased RC.
+/// Pass `ptr_null()` to clear.
+pub fn set_native_log(fn_ptr : Ptr) -> Unit {
+  c_set_native_log(fn_ptr)
+}
+
+/// Installs lock-free C function pointers for `picked_read()`
+/// (`int (*)(int32_t, int64_t, int64_t, uint8_t **, size_t *)`) and `picked_release()`
+/// (`void (*)(int32_t)`) invoked from any OS thread without touching Pion closures or biased RC.
+/// Pass `ptr_null()` to clear.
+pub fn set_native_picked(read_fn_ptr : Ptr, release_fn_ptr : Ptr) -> Unit {
+  c_set_native_picked(read_fn_ptr, release_fn_ptr)
+}
+
+/// Saves the currently installed native cross-thread bridge pointers (`wake`, `log`, `picked`)
+/// and test log capture flag so `Tester` / harnesses can restore them in `restore_native_bridges()`.
+pub fn save_native_bridges() -> Unit {
+  saved_native_bridges.saved = true
+  saved_native_bridges.wake = c_get_native_wake()
+  saved_native_bridges.log = c_get_native_log()
+  saved_native_bridges.pk_read = c_get_native_pk_read()
+  saved_native_bridges.pk_release = c_get_native_pk_release()
+  saved_native_bridges.log_capture = test_log_capture.load()
+}
+
+/// Restores native cross-thread bridge pointers previously saved by `save_native_bridges()`.
+pub fn restore_native_bridges() -> Unit {
+  if saved_native_bridges.saved {
+    saved_native_bridges.saved = false
+    c_set_native_wake(saved_native_bridges.wake)
+    c_set_native_log(saved_native_bridges.log)
+    c_set_native_picked(saved_native_bridges.pk_read, saved_native_bridges.pk_release)
+    test_log_capture.store(saved_native_bridges.log_capture)
+  }
+}
+
+/// Enables or disables thread-safe in-memory log capture for `hostapi::log()` when no native
+/// log callback is installed (used by `Tester` / `FakeHost`).
+pub fn set_test_log_capture(on : Bool) -> Unit {
+  test_log_capture.store(if on { 1 } else { 0 })
+}
+
+/// Clears any buffered lines in the thread-safe test log buffer.
+pub fn clear_test_logs() -> Unit {
+  test_log_buf.with_lock(fn(q : Array[String]) -> Unit {
+    q.clear()
+  })
+}
+
+/// Drains and returns all lines currently buffered in the thread-safe test log buffer.
+pub fn take_test_logs() -> Array[String] {
+  let out : Array[String] = []
+  test_log_buf.with_lock(fn(q : Array[String]) -> Unit {
+    let mut i = 0
+    while i < q.length() {
+      out.push(q[i])
+      i += 1
+    }
+    q.clear()
+  })
+  out
+}
+
+/// Clears the thread-safe test held-file store and recorded call logs (used by `Tester::picks_held`).
+pub fn test_picked_clear() -> Unit {
+  test_picked_files.with_lock(fn(files : Array[(Int, ImmBytes)]) -> Unit {
+    files.clear()
+  })
+  test_picked_reads.with_lock(fn(reads : Array[(Int, Int64, Int64)]) -> Unit {
+    reads.clear()
+  })
+  test_picked_releases.with_lock(fn(rels : Array[Int]) -> Unit {
+    rels.clear()
+  })
+}
+
+/// Inserts or replaces a held file entry in the thread-safe test store (used by `Tester::picks_held`).
+pub fn test_picked_put(file : Int, data : Bytes) -> Unit {
+  if file <= 0 {
+    return
+  }
+  let imm = data.to_imm()
+  test_picked_files.with_lock(fn(files : Array[(Int, ImmBytes)]) -> Unit {
+    let mut i = 0
+    while i < files.length() {
+      if files[i].0 == file {
+        files[i] = (file, imm)
+        return
+      }
+      i += 1
+    }
+    files.push((file, imm))
+  })
+}
+
+/// Removes a held file entry from the thread-safe test store.
+pub fn test_picked_remove(file : Int) -> Unit {
+  test_picked_files.with_lock(fn(files : Array[(Int, ImmBytes)]) -> Unit {
+    let mut i = 0
+    while i < files.length() {
+      if files[i].0 == file {
+        let last = files.length() - 1
+        if i != last {
+          files[i] = files[last]
+        }
+        let _ = files.pop()
+        return
+      }
+      i += 1
+    }
+  })
+}
+
+/// Returns a snapshot of `(file, start, end)` calls served by the test held-file store.
+pub fn test_picked_read_calls() -> Array[(Int, Int64, Int64)] {
+  let out : Array[(Int, Int64, Int64)] = []
+  test_picked_reads.with_lock(fn(reads : Array[(Int, Int64, Int64)]) -> Unit {
+    let mut i = 0
+    while i < reads.length() {
+      out.push(reads[i])
+      i += 1
+    }
+  })
+  out
+}
+
+/// Returns a snapshot of `file` handles released through the test held-file store.
+pub fn test_picked_release_calls() -> Array[Int] {
+  let out : Array[Int] = []
+  test_picked_releases.with_lock(fn(rels : Array[Int]) -> Unit {
+    let mut i = 0
+    while i < rels.length() {
+      out.push(rels[i])
+      i += 1
+    }
+  })
+  out
+}
+
+fn test_picked_read(file : Int, start : Int64, end : Int64) -> Option[Bytes] {
+  test_picked_reads.with_lock(fn(reads : Array[(Int, Int64, Int64)]) -> Unit {
+    reads.push((file, start, end))
+  })
+  let mut found : Option[ImmBytes] = Option::None
+  test_picked_files.with_lock(fn(files : Array[(Int, ImmBytes)]) -> Unit {
+    let mut i = 0
+    while i < files.length() {
+      if files[i].0 == file {
+        found = Some(files[i].1)
+        return
+      }
+      i += 1
+    }
+  })
+  match found {
+    Some(b) => {
+      let n = b.length().to_int64()
+      let lo = if start >= n { n } else { start }
+      let hi = if end > n { n } else { end }
+      let len = (hi - lo).to_int()
+      if len <= 0 {
+        Some(Bytes::new(0))
+      } else {
+        let out = Bytes::new(len)
+        for j in 0..<len {
+          out[j] = b[lo.to_int() + j]
+        }
+        Some(out)
+      }
+    }
+    Option::None => Option::None
+  }
+}
+
+fn test_picked_release(file : Int) -> Unit {
+  test_picked_releases.with_lock(fn(rels : Array[Int]) -> Unit {
+    rels.push(file)
+  })
+  test_picked_remove(file)
+}
+
 /// Returns the active Invar host extension table.
 pub fn host_ext() -> HostExt {
   current_host_ext.ext
 }
 
 /// Installs the active Invar host extension table.
-/// Clears any previously registered native wake callback and resets extension hooks.
+/// Clears any previously registered native cross-thread bridge callbacks and resets extension hooks.
 pub fn set_host_ext(ext : HostExt) -> Unit {
   c_set_native_wake(ptr_null())
+  c_set_native_log(ptr_null())
+  c_set_native_picked(ptr_null(), ptr_null())
   reset_shader_hooks()
   reset_mesh_hook()
   reset_mic_hooks()

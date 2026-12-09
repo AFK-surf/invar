@@ -1099,6 +1099,7 @@ pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit 
       hostapi::restore_desktop_system_hooks()
       hostapi::restore_browser_cookie_hooks()
       hostapi::restore_display_capture_hook()
+      hostapi::restore_native_bridges()
     }
     Option::None => ()
   }

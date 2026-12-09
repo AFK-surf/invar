@@ -215,6 +215,11 @@ REQUIRED_SYMS=(
   invar_host_post_drop_utf8
   invar_hostapi_set_native_wake
   invar_hostapi_call_native_wake
+  invar_hostapi_set_native_log
+  invar_hostapi_call_native_log
+  invar_hostapi_set_native_picked
+  invar_hostapi_call_native_pk_read
+  invar_hostapi_call_native_pk_release
   mbf_supported
   mbf_snapshot
   mbf_open

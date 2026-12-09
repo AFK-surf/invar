@@ -337,21 +337,70 @@ test "style_face, gamepad deadzone, pointer_delta, stream, terminal, and work_pa
 extern "C" fn c_test_wake_cb_ptr_hostapi() -> Ptr = "invar_hostapi_test_wake_cb_ptr"
 extern "C" fn c_test_wake_hits_hostapi() -> Int64 = "invar_hostapi_test_wake_hits"
 extern "C" fn c_test_wake_reset_hostapi() -> Unit = "invar_hostapi_test_wake_reset"
+extern "C" fn c_test_log_cb_ptr_hostapi() -> Ptr = "invar_hostapi_test_log_cb_ptr"
+extern "C" fn c_test_log_hits_hostapi() -> Int64 = "invar_hostapi_test_log_hits"
+extern "C" fn c_test_log_bytes_hostapi() -> Int64 = "invar_hostapi_test_log_bytes"
+extern "C" fn c_test_log_reset_hostapi() -> Unit = "invar_hostapi_test_log_reset"
+extern "C" fn c_test_pk_read_cb_ptr_hostapi() -> Ptr = "invar_hostapi_test_pk_read_cb_ptr"
+extern "C" fn c_test_pk_release_cb_ptr_hostapi() -> Ptr = "invar_hostapi_test_pk_release_cb_ptr"
+extern "C" fn c_test_pk_read_hits_hostapi() -> Int64 = "invar_hostapi_test_pk_read_hits"
+extern "C" fn c_test_pk_release_hits_hostapi() -> Int64 = "invar_hostapi_test_pk_release_hits"
+extern "C" fn c_test_pk_reset_hostapi() -> Unit = "invar_hostapi_test_pk_reset"
 
-test "set_native_wake fires on wake_now and clears on set_host_ext" {
+test "set_native_wake, set_native_log, set_native_picked fire, save/restore, and clear on set_host_ext" {
   reset_wake_count()
   c_test_wake_reset_hostapi()
+  c_test_log_reset_hostapi()
+  c_test_pk_reset_hostapi()
   set_host_ext(HostExt::noop())
+  set_test_log_capture(false)
+  clear_test_logs()
+  test_picked_clear()
+
   set_native_wake(c_test_wake_cb_ptr_hostapi())
+  set_native_log(c_test_log_cb_ptr_hostapi())
+  set_native_picked(c_test_pk_read_cb_ptr_hostapi(), c_test_pk_release_cb_ptr_hostapi())
+
   wake_now()
   wake_now()
   debug_assert(wake_count() == 2, "wake_count == 2")
   debug_assert(c_test_wake_hits_hostapi() == 2.to_int64(), "native wake hits == 2")
-  // Switching host ext clears the native wake callback so FakeHost/noop never hits stale C callback.
+
+  log("hello")
+  log("world!")
+  debug_assert(c_test_log_hits_hostapi() == 2.to_int64() && c_test_log_bytes_hostapi() == 11.to_int64(), "native log hits == 2, bytes == 11")
+
+  match picked_read(77, 1L, 5L) {
+    Some(b) => debug_assert(b.length() == 4 && b[0] == b'b' && b[3] == b'e', "native picked_read [1,5) == bcde")
+    Option::None => debug_assert(false, "expected Some from native picked_read")
+  }
+  match picked_read(77, 10L, 16L) {
+    Some(b) => debug_assert(b.length() == 0, "native picked_read EOF returns Some(empty)")
+    Option::None => debug_assert(false, "expected Some(empty) at native EOF")
+  }
+  debug_assert(picked_read(99, 0L, 4L) is Option::None, "native picked_read unknown handle returns None")
+  picked_release(77)
+  debug_assert(c_test_pk_read_hits_hostapi() == 3.to_int64() && c_test_pk_release_hits_hostapi() == 1.to_int64(), "native picked read/release hits recorded")
+
+  // save_native_bridges / set_host_ext / restore_native_bridges round-trip
+  save_native_bridges()
   set_host_ext(HostExt::noop())
+  set_test_log_capture(true)
   wake_now()
+  log("buffered-line")
   debug_assert(wake_count() == 3, "wake_count == 3")
   debug_assert(c_test_wake_hits_hostapi() == 2.to_int64(), "native wake cleared by set_host_ext")
+  debug_assert(c_test_log_hits_hostapi() == 2.to_int64(), "native log cleared by set_host_ext")
+  let captured = take_test_logs()
+  debug_assert(captured.length() == 1 && captured[0] == "buffered-line", "test log buffer captured line while native cleared")
+  debug_assert(picked_read(77, 0L, 4L) is Option::None, "native picked_read cleared by set_host_ext")
+
+  restore_native_bridges()
+  log("restored")
+  debug_assert(c_test_log_hits_hostapi() == 3.to_int64(), "restore_native_bridges restored native log callback")
+  set_host_ext(HostExt::noop())
+  set_test_log_capture(false)
+  clear_test_logs()
 }
 
 test "window_center, window_hide, and set_window_close default and custom dispatch" {
@@ -1307,51 +1356,24 @@ test "pick: parse_pick_info preserves tabs in POSIX paths and hold/by_path bitfl
 }
 
 test "picked_read and picked_release enforce range/handle validation and fail-closed EOF vs error" {
-  // Default noop host fails closed with None
+  // Default noop host (no native callback, empty test store) fails closed with None
   set_host(Host::noop())
+  set_host_ext(HostExt::noop())
+  test_picked_clear()
   debug_assert(picked_read(1, 0L, 4L) is Option::None, "noop host returns None")
   picked_release(1)
   picked_release(0)
   picked_release(-5)
 
-  let store : Map[Int, Bytes] = Map::new()
-  store[7] = "abcdefghij".to_bytes()
-  let read_calls : Array[(Int, Int64, Int64)] = []
-  let release_calls : Array[Int] = []
-  let h = Host::noop()
-  h.pk_read = fn(file : Int, start : Int64, end : Int64) -> Option[Bytes] {
-    read_calls.push((file, start, end))
-    match store.get(file) {
-      Some(b) => {
-        let n = b.length().to_int64()
-        let lo = if start >= n { n } else { start }
-        let hi = if end > n { n } else { end }
-        let len = (hi - lo).to_int()
-        if len <= 0 {
-          Some(Bytes::new(0))
-        } else {
-          let out = Bytes::new(len)
-          for i in 0..<len {
-            out[i] = b[lo.to_int() + i]
-          }
-          Some(out)
-        }
-      }
-      Option::None => Option::None
-    }
-  }
-  h.pk_release = fn(file : Int) -> Unit {
-    release_calls.push(file)
-    store.remove(file)
-  }
-  set_host(h)
+  test_picked_clear()
+  test_picked_put(7, "abcdefghij".to_bytes())
 
-  // Invalid inputs rejected before calling host hook
+  // Invalid inputs rejected before consulting test store
   debug_assert(picked_read(0, 0L, 4L) is Option::None, "file <= 0 returns None")
   debug_assert(picked_read(-1, 0L, 4L) is Option::None, "negative file returns None")
   debug_assert(picked_read(7, -1L, 4L) is Option::None, "negative start returns None")
   debug_assert(picked_read(7, 5L, 4L) is Option::None, "end < start returns None")
-  debug_assert(read_calls.length() == 0, "invalid args never invoke pk_read hook")
+  debug_assert(test_picked_read_calls().length() == 0, "invalid args never invoke picked_read backing store")
 
   // Valid chunked reads + clamped end + valid EOF (Some empty)
   match picked_read(7, 0L, 4L) {
@@ -1370,19 +1392,22 @@ test "picked_read and picked_release enforce range/handle validation and fail-cl
     Some(b) => debug_assert(b.length() == 0, "empty range [3,3) returns Some(empty)")
     Option::None => debug_assert(false, "expected Some(empty) for [3,3)")
   }
-  // Requests larger than 16 MiB are clamped before invoking host hook
+  // Requests larger than 16 MiB are clamped before consulting backing store
   let _ = picked_read(7, 2L, 100000000L)
+  let read_calls = test_picked_read_calls()
   let last_call = read_calls[read_calls.length() - 1]
   debug_assert(last_call.1 == 2L && last_call.2 == 2L + 16777216L, "single read clamped to 16 MiB chunk cap")
 
   // Release invalidates handle; non-positive release ignored
   picked_release(0)
   picked_release(-2)
-  debug_assert(release_calls.length() == 0, "non-positive file never invokes pk_release")
+  debug_assert(test_picked_release_calls().length() == 0, "non-positive file never invokes picked_release")
   picked_release(7)
-  debug_assert(release_calls.length() == 1 && release_calls[0] == 7, "pk_release invoked for handle 7")
+  let release_calls = test_picked_release_calls()
+  debug_assert(release_calls.length() == 1 && release_calls[0] == 7, "picked_release invoked for handle 7")
   debug_assert(picked_read(7, 0L, 4L) is Option::None, "post-release read fails closed with None")
   picked_release(7)
+  test_picked_clear()
   set_host(Host::noop())
 }
 

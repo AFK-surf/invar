@@ -1522,9 +1522,18 @@ void mb_host_clipboard_secret_off(void) {
 #define MB_RECENT 12
 static char mb_recent[MB_RECENT][240];
 static int mb_recent_at, mb_recent_n;
+static pthread_mutex_t mb_recent_mu = PTHREAD_MUTEX_INITIALIZER;
 
 void mb_host_recent(void (*each)(const char *line)) {
-  for (int k = 0; k < mb_recent_n; k++) each(mb_recent[(mb_recent_at - mb_recent_n + k + MB_RECENT) % MB_RECENT]);
+  char snap[MB_RECENT][240];
+  int count = 0;
+  pthread_mutex_lock(&mb_recent_mu);
+  count = mb_recent_n;
+  for (int k = 0; k < count; k++) {
+    memcpy(snap[k], mb_recent[(mb_recent_at - mb_recent_n + k + MB_RECENT) % MB_RECENT], sizeof snap[k]);
+  }
+  pthread_mutex_unlock(&mb_recent_mu);
+  for (int k = 0; k < count; k++) each(snap[k]);
 }
 
 static void recent_keep(moonbit_string_t s) {
@@ -1536,20 +1545,27 @@ static void recent_keep(moonbit_string_t s) {
         (s[k] == 'H' && s[k + 1] == 'A' && s[k + 2] == 'N' && s[k + 3] == 'G'))
       perf = 1;
   if (!perf) return;
+  pthread_mutex_lock(&mb_recent_mu);
   char *out = mb_recent[mb_recent_at];
   int32_t m = n < (int32_t)sizeof mb_recent[0] - 1 ? n : (int32_t)sizeof mb_recent[0] - 1;
   for (int32_t k = 0; k < m; k++) out[k] = s[k] < 128 ? (char)s[k] : '?';
   out[m] = 0;
   mb_recent_at = (mb_recent_at + 1) % MB_RECENT;
   if (mb_recent_n < MB_RECENT) mb_recent_n++;
+  pthread_mutex_unlock(&mb_recent_mu);
 }
 
 void mb_host_log(moonbit_string_t s) {
   recent_keep(s);
-  JNIEnv *env = env_();
+  if (!vm || !host_cls || !m_log) return;
+  JNIEnv *env = post_env();
+  if (!env) return;
   jstring j = jstr(env, s);
-  (*env)->CallStaticVoidMethod(env, host_cls, m_log, j);
-  (*env)->DeleteLocalRef(env, j);
+  if (j) {
+    (*env)->CallStaticVoidMethod(env, host_cls, m_log, j);
+    (*env)->DeleteLocalRef(env, j);
+  }
+  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
 }
 
 // Whether the run is on its own clock (host_native.pion's own_clock): a run to a declared moment's (Native.ownClock).

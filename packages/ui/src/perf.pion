@@ -398,7 +398,7 @@ pub fn Tester::bench(self : Tester, script : String, fps? : Double, max? : Int, 
   let fps = fps.unwrap_or(120.0)
   let max = max.unwrap_or(20000)
 
-  self.fake.logs.clear()
+  self.fake.clear_logs()
   // (who drew each instance not kept, as a device keeps it not: the Tester's words-over check's, each instance's owner
   // noted as it is drawn and copied as a list's rows are kept, ~7% of a frame's instructions; from the script's start,
   // the rows it keeps made so before what is measured)
@@ -434,6 +434,7 @@ pub fn Tester::bench(self : Tester, script : String, fps? : Double, max? : Int, 
     if measuring {
       each(self, frame)
     } else {
+      self.fake.sync_logs()
       measuring = collections::arr_iter(self.fake.logs).any(fn(l) { l == "DRIVE LOG measure" })
       bench_measuring.v = measuring
     }
@@ -442,7 +443,7 @@ pub fn Tester::bench(self : Tester, script : String, fps? : Double, max? : Int, 
   bench_measuring.v = false
   inst_owners.track = tracked
   text_runs.on = runs
-  self.fake.logs.copy()
+  self.fake.logs_copy()
 }
 
 ///|

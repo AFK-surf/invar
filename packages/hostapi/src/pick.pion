@@ -132,7 +132,9 @@ pub fn forget_dropped(id : Int) -> Unit {
 
 ///|
 /// Reads up to 16 MiB of byte range `[start, end)` from a host-held picked file (`Picked.held > 0`) in O(chunk)
-/// memory. Safe to call from background `ui::Worker` threads on iOS, Android, and Linux.
+/// memory. `Send`-clean and safe to call from background `ui::Worker` threads on iOS, Android, and Linux (dispatches
+/// through the lock-free C bridge `set_native_picked` without touching `!Send` host globals, falling back to the
+/// synchronized test store under `Tester::picks_held`).
 /// - Requests larger than 16 MiB are clamped to `[start, start + 16 MiB)` so a single call never allocates an entire
 ///   large file; callers should advance `start` by `chunk.length()` until `Some(empty)` is returned.
 /// - Returns `Some(bytes)` on success (including `Some(empty)` at valid EOF when `start >= size` or `start == end`).
@@ -145,17 +147,36 @@ pub fn picked_read(file : Int, start : Int64, end : Int64) -> Option[Bytes] {
   }
   let max_chunk = 16777216L
   let capped_end = if end - start > max_chunk { start + max_chunk } else { end }
-  pk_read(file, start, capped_end)
+  let meta = FixedArray::make(2, 0)
+  let p = c_call_native_pk_read(file, start, capped_end, array_data_ptr(meta))
+  let status = meta[0]
+  if status == 0 {
+    let n = meta[1]
+    if n > 0 {
+      let out = bytes_from_ptr(p, n)
+      c_free_buf(p)
+      return Some(out)
+    }
+    return Some(Bytes::new(0))
+  }
+  if status < 0 {
+    return Option::None
+  }
+  test_picked_read(file, start, capped_end)
 }
 
 ///|
 /// Releases a host-held picked file handle (`Picked.held > 0`), deleting any temporary staged copy on iOS/Linux and
-/// dropping the host reference on Android/Web. Idempotent no-op for `file <= 0`, already-released handles, or hosts
-/// without held files.
+/// dropping the host reference on Android/Web. `Send`-clean and safe to call from background `ui::Worker` threads.
+/// Idempotent no-op for `file <= 0`, already-released handles, or hosts without held files.
 pub fn picked_release(file : Int) -> Unit {
-  if file > 0 {
-    pk_release(file)
+  if file <= 0 {
+    return
   }
+  if c_call_native_pk_release(file) != 0 {
+    return
+  }
+  test_picked_release(file)
 }
 
 ///|

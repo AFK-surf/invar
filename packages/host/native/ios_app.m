@@ -2267,7 +2267,11 @@ static void say(NSString *s) {
   fprintf(stderr, "%s\n", c);
 }
 
-void mb_host_log(moonbit_string_t s) { say(mb_ns_from_string(s)); }
+void mb_host_log(moonbit_string_t s) {
+  @autoreleasepool {
+    say(mb_ns_from_string(s));
+  }
+}
 
 // The app over another app done (@hostapi.over_done): it never is here.
 void mb_host_over_done(int32_t open_app) {}

@@ -9,6 +9,7 @@
 #include "utf8_sanitize.h"
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
+#include <TargetConditionals.h>
 #elif defined(__linux__) && !defined(__ANDROID__)
 #include <time.h>
 extern void mb_images_upload(void);
@@ -929,9 +930,24 @@ int32_t pion_host_clipboard_secret_result(const char *s, int64_t len, double cle
 }
 
 void pion_host_log(const char *s, int64_t len) {
+#if (defined(__APPLE__) && (!defined(TARGET_OS_IPHONE) || !TARGET_OS_IPHONE)) || (defined(__linux__) && !defined(__ANDROID__))
+  // macOS & Linux desktop `mb_host_log` write UTF-8 + '\n' to stdout and flush; writing directly
+  // under `flockfile(stdout)` avoids UTF-16 roundtrips and ObjC autorelease pools on worker threads.
+  flockfile(stdout);
+  if (s && len > 0) fwrite(s, 1, (size_t)len, stdout);
+  fputc('\n', stdout);
+  fflush(stdout);
+  funlockfile(stdout);
+#else
   moonbit_string_t ms = pion_mb_str_from_utf8(s, len);
+  if (!ms) return;
   mb_host_log(ms);
   moonbit_decref(ms);
+#endif
+}
+
+void *mb_host_log_ptr(void) {
+  return (void *)(uintptr_t)pion_host_log;
 }
 
 void pion_host_frame_awaiting(int32_t awaiting, const char *what, int64_t len) {
@@ -1287,6 +1303,14 @@ void *pion_host_pk_read(int32_t file, int64_t start, int64_t end) {
 
 void pion_host_pk_release(int32_t file) {
   mb_host_picked_release(file);
+}
+
+void *mb_host_picked_read_ptr(void) {
+  return (void *)(uintptr_t)mb_host_picked_read;
+}
+
+void *mb_host_picked_release_ptr(void) {
+  return (void *)(uintptr_t)mb_host_picked_release;
 }
 
 int32_t pion_host_kp_begin(const char *name, int64_t name_len, const char *mime, int64_t mime_len, int32_t way) {

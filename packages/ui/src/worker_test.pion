@@ -354,3 +354,26 @@ test "worker wake_now immediately reflects across Tester rest/owed/run_as_host p
   worker.close()
   t.dispose()
 }
+
+test "ui::wake_now and EventQueue::drain_raw work without touching reactive signals" {
+  let q : EventQueue[Int] = EventQueue::new()
+  hostapi::reset_wake_count()
+  wake_now()
+  debug_assert(hostapi::wake_count() == 1, "ui::wake_now forwards to hostapi::wake_now")
+
+  q.emit(10)
+  q.emit(20)
+  q.emit(30)
+  debug_assert(hostapi::wake_count() == 2, "coalesced emit wakes once")
+
+  let mut sum = 0
+  let drained = q.drain_raw(fn(x : Int) -> Unit { sum += x })
+  debug_assert(drained == 3 && sum == 60, "drain_raw drains all queued events in FIFO order")
+  debug_assert(q.drain_raw(fn(_x : Int) -> Unit { () }) == 0, "empty drain_raw returns 0")
+
+  // Wake coalescing resets after drain_raw so the next emit wakes again
+  q.emit(40)
+  debug_assert(hostapi::wake_count() == 3, "emit after drain_raw wakes again")
+  let drained2 = q.drain_raw(fn(x : Int) -> Unit { sum += x })
+  debug_assert(drained2 == 1 && sum == 100, "second drain_raw drains remaining item")
+}

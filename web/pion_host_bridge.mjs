@@ -1213,9 +1213,45 @@ export function attachHostBridge(rt, perfHooks = {}) {
       if (H && H.requestFrame) H.requestFrame();
     },
     invar_hostapi_set_native_wake() {},
+    invar_hostapi_get_native_wake() {
+      return 0;
+    },
     invar_hostapi_call_native_wake() {
       const H = host();
       if (H && H.requestFrame) H.requestFrame();
+    },
+    invar_hostapi_set_native_log() {},
+    invar_hostapi_get_native_log() {
+      return 0;
+    },
+    invar_hostapi_call_native_log(sPtr, sLen) {
+      const H = host();
+      const s = rt.readUtf8(sPtr, sLen);
+      if (H && H.log) H.log(s);
+      else console.log(s);
+      return 1;
+    },
+    invar_hostapi_set_native_picked() {},
+    invar_hostapi_get_native_pk_read() {
+      return 0;
+    },
+    invar_hostapi_get_native_pk_release() {
+      return 0;
+    },
+    invar_hostapi_call_native_pk_read(_file, _start, _end, metaPtr) {
+      const mem = rt.getMemory();
+      if (mem && metaPtr) {
+        const meta = new Int32Array(mem.buffer, metaPtr, 2);
+        meta[0] = -1;
+        meta[1] = 0;
+      }
+      return 0;
+    },
+    invar_hostapi_free_buf() {},
+    invar_hostapi_call_native_pk_release(file) {
+      const H = host();
+      if (H && H.pickRelease) H.pickRelease(file | 0);
+      return 1;
     },
     mb_web_frames_paced(hz) {
       const H = host();

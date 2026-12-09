@@ -128,9 +128,11 @@ pub fn Tester::picks(self : Tester, files : Array[(String, Bytes)]) -> Unit {
 pub fn Tester::picks_held(self : Tester, files : Array[(String, Bytes, String)]) -> Unit {
   self.fake.picks.clear()
   self.fake.picked_held.clear()
+  hostapi::test_picked_clear()
   for i, f in files {
     let hid = i + 1
     self.fake.picked_held.set(hid, f.1)
+    hostapi::test_picked_put(hid, f.1)
     self.fake.picks.push({ name: f.0, bytes: "".to_bytes(), held: hid, size: f.1.length().to_double(), src: f.2 })
   }
 }

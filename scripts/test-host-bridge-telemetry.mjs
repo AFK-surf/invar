@@ -137,6 +137,32 @@ try {
     const before = requestFrameCalls;
     bridge.invar_hostapi_call_native_wake();
     assert.equal(requestFrameCalls, before + 1, "invar_hostapi_call_native_wake forwards to H.requestFrame()");
+
+    const logged = [];
+    const released = [];
+    const savedLog = globalThis.__mbhost.log;
+    const savedRelease = globalThis.__mbhost.pickRelease;
+    globalThis.__mbhost.log = (s) => logged.push(s);
+    globalThis.__mbhost.pickRelease = (id) => released.push(id);
+    try {
+      const [msgPtr, msgLen] = put("worker-log-line");
+      assert.equal(bridge.invar_hostapi_call_native_log(msgPtr, msgLen), 1, "invar_hostapi_call_native_log returns 1");
+      assert.deepEqual(logged, ["worker-log-line"], "invar_hostapi_call_native_log forwards UTF-8 string to H.log()");
+
+      const metaPtr = mem.buffer.byteLength - 16;
+      const meta = new Int32Array(mem.buffer, metaPtr, 2);
+      meta[0] = 99;
+      meta[1] = 99;
+      assert.equal(bridge.invar_hostapi_call_native_pk_read(7, 0n, 16n, metaPtr), 0, "web pk_read returns null ptr");
+      assert.equal(meta[0], -1, "web pk_read reports fail-closed -1 status");
+      assert.equal(meta[1], 0, "web pk_read zeroes length");
+
+      assert.equal(bridge.invar_hostapi_call_native_pk_release(7), 1, "invar_hostapi_call_native_pk_release returns 1");
+      assert.deepEqual(released, [7], "invar_hostapi_call_native_pk_release forwards to H.pickRelease()");
+    } finally {
+      globalThis.__mbhost.log = savedLog;
+      globalThis.__mbhost.pickRelease = savedRelease;
+    }
   }
   {
     peekBytesAnswer = 7;

@@ -7,6 +7,13 @@ import "hostapi"
 import "signals"
 import "view"
 
+/// Thread-safe, lock-free frame wake-up callable from any background OS thread (`Send`-clean).
+/// Re-exports `hostapi::wake_now()` so background `ui::Worker` tasks can wake the UI loop without
+/// touching the render-thread-only `hostapi::request_frame()`.
+pub fn wake_now() -> Unit {
+  hostapi::wake_now()
+}
+
 /// Thread-safe event queue bridging background worker threads to the render thread.
 /// Contains no `mut` or closure fields so `EventQueue[Ev]` is statically `Send` whenever `Ev : Send`.
 /// Coalesces back-to-back `hostapi::wake_now()` syscalls under the mutex until drained.
@@ -85,9 +92,11 @@ fn apply_drained_items[Ev](
   })
 }
 
-/// Drain all queued events on the render thread and apply them inside a single `signals::batch`
+/// Drain all queued events on the **render thread** and apply them inside a single `signals::batch`
 /// after releasing the lock, restoring each event's `CauseId` when `ui::causal_ring()` is enabled.
 /// `apply` runs untracked: read signals with a plain `.get()` there.
+/// Not `Send` (mutates render-thread `signals` / `causal_ring`); background threads that need to
+/// drain a non-signal queue off the render thread should use `EventQueue::drain_raw`.
 pub fn EventQueue::drain[Ev](self : EventQueue[Ev], apply : (Ev) -> Unit) -> Int {
   let items = self.take_all()
   let n = items.length()
@@ -95,6 +104,21 @@ pub fn EventQueue::drain[Ev](self : EventQueue[Ev], apply : (Ev) -> Unit) -> Int
     return 0
   }
   apply_drained_items(items, apply)
+  n
+}
+
+/// Drain all queued events from **any thread** (`Send`-clean) without touching `signals::batch` or
+/// `ui::causal_ring()`. Releases the internal queue lock before invoking `apply` for each event.
+/// Callers must NOT read or write reactive signals inside `apply`; use `EventQueue::drain` on the
+/// render thread when updating UI signals.
+pub fn EventQueue::drain_raw[Ev](self : EventQueue[Ev], apply : (Ev) -> Unit) -> Int {
+  let items = self.take_all()
+  let n = items.length()
+  let mut i = 0
+  while i < n {
+    apply(items[i].1)
+    i += 1
+  }
   n
 }
 

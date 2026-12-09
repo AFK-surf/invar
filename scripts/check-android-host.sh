@@ -271,6 +271,11 @@ if [ -n "$NDK_CC" ]; then
     mbf_supported
     invar_hostapi_set_native_wake
     invar_hostapi_call_native_wake
+    invar_hostapi_set_native_log
+    invar_hostapi_call_native_log
+    invar_hostapi_set_native_picked
+    invar_hostapi_call_native_pk_read
+    invar_hostapi_call_native_pk_release
     pion_host_run
     pion_host_present
     pion_host_shape

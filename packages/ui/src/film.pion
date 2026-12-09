@@ -35,7 +35,7 @@ pub fn Tester::film(self : Tester, script : String, fps? : Double, max? : Int, d
   let max = max.unwrap_or(3000)
 
   let t0 = self.fake.time
-  let first = self.fake.logs.copy()
+  let first = self.fake.logs_copy()
   // the film's frame the picture drawn last is
   let shown = signals::ref_new(0)
   let failure : signals::Ref[Option[FilmFailure]] = signals::ref_new(None)
@@ -70,9 +70,9 @@ pub fn Tester::film(self : Tester, script : String, fps? : Double, max? : Int, d
 pub fn Tester::film_frame(self : Tester, script : String, frame : Int, max? : Int) -> (Bool, Array[String]) {
   let max = max.unwrap_or(3000)
 
-  self.fake.logs.clear()
+  self.fake.clear_logs()
   if frame < 0 || frame > max {
-    return (false, self.fake.logs.copy())
+    return (false, self.fake.logs_copy())
   }
   drive_start(script, "")
   let mut n = 0
@@ -80,7 +80,7 @@ pub fn Tester::film_frame(self : Tester, script : String, frame : Int, max? : In
     self.frame()
     n = n + 1
   }
-  let logs = self.fake.logs.copy()
+  let logs = self.fake.logs_copy()
   let failed = collections::arr_iter(logs).any(fn(line) { line.starts_with("DRIVE FAIL") || line == "DRIVE END 1" })
   // This is a requested prefix, not a failure of the script and not an instruction to quit the app.
   driver.v = None
