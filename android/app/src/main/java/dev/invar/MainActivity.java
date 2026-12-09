@@ -267,7 +267,8 @@ public class MainActivity extends Activity {
         Host.systemDark = night(getResources().getConfiguration());
         Host.fontScale = getResources().getConfiguration().fontScale;
         if (Host.script != null) Script.start(view);
-        // started by a notification's tap (Notices): what it opens, for the app
+        // started by an OAuth callback after process death (WebAuth), or a notification's tap / App Link (Notices)
+        WebAuth.took(getIntent());
         Notices.from(getIntent());
         // the default network as it changes, told to the app (src/hostapi/system.mbt), while an activity of the app lives
         NetworkWatch.hold(this);
@@ -577,7 +578,11 @@ public class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     protected void onActivityResult(int request, int result, Intent data) {
         takeHost();
-        if (!Picks.answered(request, result, data) && !Keeps.answered(request, result, data)) super.onActivityResult(request, result, data);
+        if (!Picks.answered(request, result, data)
+                && !Keeps.answered(request, result, data)
+                && !NativeViews.fileChooserAnswered(request, result, data)) {
+            super.onActivityResult(request, result, data);
+        }
     }
 
     /** The system's answer to POST_NOTIFICATIONS (Notices: asked as notifications are turned on, or once at first). */

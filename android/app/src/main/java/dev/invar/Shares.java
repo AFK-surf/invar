@@ -2,8 +2,8 @@ package dev.invar;
 
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
-import android.content.ContentResolver;
 import android.content.ContentProvider;
+import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
@@ -16,9 +16,7 @@ import android.provider.OpenableColumns;
 
 import java.io.File;
 import java.io.FileNotFoundException;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
@@ -28,28 +26,48 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * Sharing out and in (@hostapi.share, @hostapi.shared_in): words or a
- * file handed to another app through the system's share sheet (a file kept in the cache's shared/ for it, read through
- * Shares.Files, a provider of this app's own that lets another app read only what was handed to it); and what another
- * app shares into this one (ACTION_SEND of text: its words and subject; ACTION_SEND or ACTION_SEND_MULTIPLE of files,
- * read whole), kept for the app to take once.
+ * Sharing out and in (@hostapi.share, @hostapi.shared_in):
+ * - Outgoing files are written into unique per-share directories ({@code cacheDir/shared/<token>/payload} +
+ *   {@code name}) served via {@link Files} ({@code content://<pkg>.shared/item/<token>/<segment>}) so consecutive
+ *   shares (same-name or different-name) never clobber earlier recipients, dotfiles such as {@code .gitignore} are
+ *   preserved cleanly, and 0-byte files share as real file attachments.
+ * - Incoming shares stream each attachment directly to disk with a fixed 64 KiB buffer (zero heap amplification on
+ *   large videos up to 1 GiB); files over {@link Picks#WHOLE} are exposed via {@link Picks#holdStagedFile} ({@code held}
+ *   in the JSON payload), and skipped/oversized/unreadable attachments are reported in {@code missing}.
  */
 final class Shares {
-    /** What was shared in, as JSON text ({text, title, files: [{name, type, size}]}); taken once (null after). */
+    private static final Object IN_LOCK = new Object();
+
+    private static final class StagedIn {
+        final File file;
+        final int heldId;
+        boolean consumed;
+
+        StagedIn(File file, int heldId) {
+            this.file = file;
+            this.heldId = heldId;
+        }
+    }
+
+    /** What was shared in, as JSON text ({text, title, files: [{name, type, size, held?}], missing?}); taken once. */
     static volatile String sharedIn;
-    /** The files of what was shared in, by their place in its `files`, until each is taken. */
-    static volatile byte[][] sharedFiles = new byte[0][];
+    /** Staged files for the pending untaken {@link #sharedIn}. */
+    private static StagedIn[] pendingItems = new StagedIn[0];
+    /** Staged files for the most recently taken {@link #sharedIn}, read on demand by {@link #sharedFile(int)}. */
+    private static StagedIn[] takenItems = new StagedIn[0];
     /** The cache's directory of the pictures put on the clipboard (Device.clipSet), read through Files too. */
     static final String CLIPS = "screen-clips";
     /** The cache's directory of a photo the camera writes whole for the composer (Picks: ACTION_IMAGE_CAPTURE's
      * EXTRA_OUTPUT), written and read through Files: <authority>/camera/<name>. */
     static final String CAMERA = "camera";
-    /** A file shared in is read whole, at most this much (the composer takes up to 1 GB). */
+    /** A file shared in is accepted up to 1 GiB. */
     private static final long MAX = 1L << 30;
+    /** Staged incoming share files older than 24 hours that are no longer held are pruned. */
+    private static final long IN_TTL_MS = 24L * 60L * 60L * 1000L;
 
     /**
      * MainActivity: an ACTION_SEND or ACTION_SEND_MULTIPLE, kept for the app: its words, the subject the app gave with
-     * them, its files (EXTRA_STREAM, or the clip the system made of it), each read whole off the main thread first.
+     * them, and its files (EXTRA_STREAM, or the clip the system made of it), streamed to disk off the main thread.
      */
     static void take(Intent intent) {
         if (intent == null) return;
@@ -61,13 +79,22 @@ final class Shares {
         List<Uri> uris = streams(intent);
         if (words.isEmpty() && uris.isEmpty()) return;
         if (uris.isEmpty()) {
-            keep(words, subject, new JSONArray(), new byte[0][]);
+            keep(words, subject, new JSONArray(), new JSONArray(), new StagedIn[0]);
             return;
         }
-        ContentResolver cr = Host.activity.getContentResolver();
+        MainActivity a = Host.activity;
+        if (a == null) return;
+        Context appCtx = a.getApplicationContext();
+        ContentResolver cr = appCtx.getContentResolver();
+        File cacheDir = appCtx.getCacheDir();
         new Thread(() -> {
+            File stageRoot = new File(cacheDir, ShareStore.SHARED_IN_DIR);
+            ShareStore.pruneStagedDirs(stageRoot, System.currentTimeMillis(), IN_TTL_MS, Picks.activeStagedFiles());
+            File batchDir = new File(stageRoot, ShareStore.nextToken(System.currentTimeMillis()));
             JSONArray files = new JSONArray();
-            List<byte[]> bytes = new ArrayList<>();
+            JSONArray missing = new JSONArray();
+            List<StagedIn> staged = new ArrayList<>();
+            int idx = 0;
             for (Uri u : uris) {
                 String name = "file";
                 long size = -1;
@@ -79,29 +106,52 @@ final class Shares {
                 } catch (Exception e) {
                     Host.log("shared in: " + e);
                 }
+                if (name == null || name.isEmpty()) name = "file";
                 if (size > MAX) {
                     Host.log("shared in: " + name + " is too big (" + size + " bytes)");
+                    missing.put(name);
                     continue;
                 }
+                File dest = new File(batchDir, (idx++) + ".bin");
                 try (InputStream in = cr.openInputStream(u)) {
-                    if (in == null) continue;
-                    ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    byte[] buf = new byte[1 << 16];
-                    for (int r; (r = in.read(buf)) > 0; ) {
-                        out.write(buf, 0, r);
-                        if (out.size() > MAX) break;
+                    if (in == null) {
+                        Host.log("shared in: " + name + ": stream unavailable");
+                        missing.put(name);
+                        continue;
                     }
-                    if (out.size() > MAX) continue;
+                    long written = ShareStore.streamToFile(in, dest, MAX);
+                    if (written < 0) {
+                        Host.log("shared in: " + name + " exceeded 1 GiB while streaming");
+                        missing.put(name);
+                        continue;
+                    }
                     String type = cr.getType(u);
-                    files.put(new JSONObject().put("name", name).put("type", type == null ? "" : type).put("size", out.size()));
-                    bytes.add(out.toByteArray());
+                    JSONObject entry = new JSONObject()
+                            .put("name", name)
+                            .put("type", type == null ? "" : type)
+                            .put("size", written);
+                    if (written > Picks.WHOLE) {
+                        int hid = Picks.holdStagedFile(dest, written);
+                        entry.put("held", hid);
+                        staged.add(new StagedIn(dest, hid));
+                    } else {
+                        staged.add(new StagedIn(dest, 0));
+                    }
+                    files.put(entry);
                 } catch (Exception e) {
+                    dest.delete();
                     Host.log("shared in: " + name + ": " + e);
+                    missing.put(name);
                 }
             }
-            if (words.isEmpty() && bytes.isEmpty()) return;
-            keep(words, subject, files, bytes.toArray(new byte[0][]));
-        }, "mbui-shared-in").start();
+            if (files.length() == 0) {
+                ShareStore.deleteRecursively(batchDir);
+            }
+            if (words.isEmpty() && files.length() == 0 && missing.length() == 0) {
+                return;
+            }
+            keep(words, subject, files, missing, staged.toArray(new StagedIn[0]));
+        }, "invar-shared-in").start();
     }
 
     /** The files an intent shares: the clip the system made of its streams, else EXTRA_STREAM itself (one or a list). */
@@ -132,33 +182,85 @@ final class Shares {
         return intent.getParcelableExtra(Intent.EXTRA_STREAM);
     }
 
-    private static void keep(String words, String subject, JSONArray files, byte[][] bytes) {
+    private static void cleanupItems(StagedIn[] items, boolean releaseHeld) {
+        if (items == null) return;
+        for (StagedIn item : items) {
+            if (item == null || item.consumed) continue;
+            item.consumed = true;
+            if (item.heldId > 0) {
+                if (releaseHeld) {
+                    Picks.release(item.heldId);
+                }
+            } else if (item.file != null) {
+                File parent = item.file.getParentFile();
+                item.file.delete();
+                if (parent != null) {
+                    String[] rest = parent.list();
+                    if (rest != null && rest.length == 0) parent.delete();
+                }
+            }
+        }
+    }
+
+    private static void keep(String words, String subject, JSONArray files, JSONArray missing, StagedIn[] items) {
         try {
             JSONObject o = new JSONObject().put("text", words);
             if (subject != null && !subject.trim().isEmpty() && !subject.trim().equals(words)) o.put("title", subject.trim());
             if (files.length() > 0) o.put("files", files);
-            sharedFiles = bytes;
-            sharedIn = o.toString();
+            if (missing != null && missing.length() > 0) o.put("missing", missing);
+            StagedIn[] replaced;
+            synchronized (IN_LOCK) {
+                replaced = pendingItems;
+                pendingItems = items;
+                sharedIn = o.toString();
+            }
+            // Untaken batch replaced before the app saw it: release held handles and delete staged files.
+            cleanupItems(replaced, true);
             Host.log("shared in: " + words.length() + " characters" + (subject != null ? " (" + subject + ")" : "")
-                    + (files.length() > 0 ? ", " + files.length() + " files" : ""));
+                    + (files.length() > 0 ? ", " + files.length() + " files" : "")
+                    + (missing != null && missing.length() > 0 ? ", " + missing.length() + " missing" : ""));
             Host.requestFrame();
         } catch (JSONException ignored) {
+            cleanupItems(items, true);
         }
     }
 
     static String sharedIn() {
-        String s = sharedIn;
-        sharedIn = null;
+        String s;
+        StagedIn[] previousTaken = null;
+        synchronized (IN_LOCK) {
+            s = sharedIn;
+            if (s == null) return null;
+            sharedIn = null;
+            previousTaken = takenItems;
+            takenItems = pendingItems;
+            pendingItems = new StagedIn[0];
+        }
+        // Previous taken batch: delete any unconsumed small staged files, but leave held handles owned by the caller.
+        cleanupItems(previousTaken, false);
         return s;
     }
 
-    /** The i-th file of what was shared in, taken once (empty after, or for none). */
+    /** The i-th file of what was shared in, taken once (empty after, for held >16 MiB files, or for none). */
     static byte[] sharedFile(int i) {
-        byte[][] all = sharedFiles;
-        if (i < 0 || i >= all.length || all[i] == null) return new byte[0];
-        byte[] b = all[i];
-        all[i] = null;
-        return b;
+        StagedIn item;
+        synchronized (IN_LOCK) {
+            if (i < 0 || i >= takenItems.length) return new byte[0];
+            item = takenItems[i];
+            if (item == null || item.consumed) return new byte[0];
+            if (item.heldId > 0) {
+                // Large files (>16 MiB) are streamed via Picks.read(heldId, ...); never materialize into Java heap.
+                return new byte[0];
+            }
+            item.consumed = true;
+            takenItems[i] = null;
+        }
+        try {
+            return ShareStore.readAndDeleteStaged(item.file, Picks.WHOLE);
+        } catch (IOException e) {
+            Host.log("shared in read failed: " + e);
+            return new byte[0];
+        }
     }
 
     /** Words, or a file of `data` named `name` (`mime`), handed to the system's share sheet; false when no app takes it. */
@@ -166,26 +268,32 @@ final class Shares {
         Context c = Host.activity;
         if (c == null) return false;
         Intent send = new Intent(Intent.ACTION_SEND);
-        if (data != null && data.length > 0 && !name.isEmpty()) {
-            File dir = new File(c.getCacheDir(), "shared");
-            dir.mkdirs();
-            File[] old = dir.listFiles();
-            if (old != null) for (File f : old) f.delete();
-            String safe = name.replace('/', '_').replace('\\', '_');
-            File f = new File(dir, safe);
-            try (FileOutputStream out = new FileOutputStream(f)) {
-                out.write(data);
+        final String shareName = name == null ? "" : name;
+        if (data != null && !shareName.isEmpty()) {
+            ShareStore.StagedOut staged;
+            try {
+                staged = ShareStore.stageOut(c.getCacheDir(), shareName, data, System.currentTimeMillis());
             } catch (IOException e) {
                 Host.log("share: " + e);
                 return false;
             }
-            Uri uri = new Uri.Builder().scheme("content").authority(c.getPackageName() + ".shared").appendPath(safe).build();
-            send.setType(mime.isEmpty() ? "application/octet-stream" : mime).putExtra(Intent.EXTRA_STREAM, uri)
+            Uri uri = new Uri.Builder()
+                    .scheme("content")
+                    .authority(c.getPackageName() + ".shared")
+                    .appendPath(ShareStore.ITEM_PREFIX)
+                    .appendPath(staged.token)
+                    .appendPath(staged.uriSegment)
+                    .build();
+            String resolvedMime = (mime == null || mime.isEmpty()) ? "application/octet-stream" : mime;
+            send.setType(resolvedMime)
+                    .putExtra(Intent.EXTRA_STREAM, uri)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            Host.log("share: " + safe + " (" + data.length + " bytes, " + send.getType() + ") to the system's share sheet");
+            send.setClipData(ClipData.newRawUri(staged.displayName, uri));
+            Host.log("share: " + staged.displayName + " (" + data.length + " bytes, " + resolvedMime + ") to the system's share sheet");
         } else {
-            send.setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
-            Host.log("share: " + text.length() + " characters to the system's share sheet");
+            String body = text == null ? "" : text;
+            send.setType("text/plain").putExtra(Intent.EXTRA_TEXT, body);
+            Host.log("share: " + body.length() + " characters to the system's share sheet");
         }
         Intent chooser = Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         // a scripted run (MBUI_DRIVE_B64) ends its script before the chooser covers the app (its frames stop then)
@@ -196,6 +304,12 @@ final class Shares {
                     c.startActivity(chooser);
                 } catch (ActivityNotFoundException e) {
                     Host.log("share: no app takes it");
+                    try {
+                        Native.post("system", new JSONObject()
+                                .put("share_failed", new JSONObject().put("name", shareName).put("reason", "no_app"))
+                                .toString());
+                    } catch (JSONException ignored) {
+                    }
                 }
             }, scripted ? 1500 : 0);
             return true;
@@ -204,9 +318,10 @@ final class Shares {
         }
     }
 
-    /** The files handed to another app: read only, only what is in the cache's shared/ (one file at a time), and the
-     * pictures put on the clipboard (the cache's screen-clips/); the camera writes a photo taken for the composer into
-     * the cache's camera/. */
+    /**
+     * The files handed to another app: read only, from unique per-share directories under the cache's shared/,
+     * clipboard pictures under screen-clips/, and camera captures under camera/.
+     */
     public static final class Files extends ContentProvider {
         @Override
         public boolean onCreate() {
@@ -215,15 +330,8 @@ final class Shares {
 
         private File fileOf(Uri uri) throws FileNotFoundException {
             Context c = getContext();
-            String name = uri.getLastPathSegment();
-            if (c == null || name == null || name.contains("/") || name.startsWith(".")) throw new FileNotFoundException();
-            // a picture put on the clipboard (Device.clipSet): <authority>/screen-clips/<name>
-            List<String> path = uri.getPathSegments();
-            String dir = path.size() == 2 && (CLIPS.equals(path.get(0)) || CAMERA.equals(path.get(0))) ? path.get(0) : null;
-            if (dir == null && path.size() != 1) throw new FileNotFoundException();
-            File f = new File(new File(c.getCacheDir(), dir != null ? dir : "shared"), name);
-            if (!f.isFile()) throw new FileNotFoundException(name);
-            return f;
+            if (c == null || uri == null) throw new FileNotFoundException();
+            return ShareStore.resolveOut(c.getCacheDir(), uri.getPathSegments(), CLIPS, CAMERA);
         }
 
         @Override
@@ -240,9 +348,11 @@ final class Shares {
         @Override
         public Cursor query(Uri uri, String[] projection, String selection, String[] args, String sort) {
             try {
+                Context c = getContext();
                 File f = fileOf(uri);
+                String display = ShareStore.displayNameOf(c != null ? c.getCacheDir() : null, uri.getPathSegments(), f);
                 MatrixCursor m = new MatrixCursor(new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE});
-                m.addRow(new Object[] {f.getName(), f.length()});
+                m.addRow(new Object[] {display, f.length()});
                 return m;
             } catch (FileNotFoundException e) {
                 return null;
@@ -251,9 +361,16 @@ final class Shares {
 
         @Override
         public String getType(Uri uri) {
-            String n = uri.getLastPathSegment();
-            String ext = n == null || !n.contains(".") ? "" : n.substring(n.lastIndexOf('.') + 1).toLowerCase();
-            String t = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+            Context c = getContext();
+            String display = null;
+            if (c != null && uri != null) {
+                display = ShareStore.displayNameOf(c.getCacheDir(), uri.getPathSegments(), null);
+            }
+            if (display == null || "file".equals(display)) {
+                display = uri != null ? uri.getLastPathSegment() : null;
+            }
+            String ext = ShareStore.mimeExtensionOf(display);
+            String t = ext.isEmpty() ? null : android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
             return t == null ? "application/octet-stream" : t;
         }
 

@@ -24,6 +24,7 @@
 #import <mach/mach.h>
 #include <pwd.h>
 #import "apple.h"
+#import "apple_share_pick.h"
 #import "url_parts.h"
 #include <stdatomic.h>
 #include "post.h"
@@ -6320,27 +6321,27 @@ int32_t mb_host_system_dark(void) {
   return (style && [style caseInsensitiveCompare:@"Dark"] == NSOrderedSame) ? 1 : 0;
 }
 
-// Sharing out (@hostapi.share): the system's sharing picker over the window, the words or the file (kept in a folder
-// of the app's own in the temporary directory). Nothing comes in on macOS but, for scripted runs, the files
-// MBUI_SHARE_FILES names (paths split by |) once, as Android's ACTION_SEND of files would bring them.
+// Sharing out (@hostapi.share): the system's sharing picker over the window, the words or the file (kept in a unique
+// folder in the temporary directory, including 0-byte files and dotfiles). Nothing comes in on macOS but, for scripted
+// runs, the files MBUI_SHARE_FILES names (paths split by |) once.
 int32_t mb_host_share(moonbit_string_t text, moonbit_string_t name, moonbit_string_t mime, moonbit_bytes_t data) {
   (void)mime;
   MBView *v = the_view;
   if (!v) return 0;
   id item = mb_ns_from_string(text);
   int32_t n = Moonbit_array_length(data);
-  NSString *file = mb_ns_from_string(name).lastPathComponent;
-  if (n > 0 && file.length) {
-    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"mbui-shared"];
-    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    NSString *p = [dir stringByAppendingPathComponent:file];
-    if (![[NSData dataWithBytes:data length:n] writeToFile:p atomically:YES]) return 0;
+  NSString *rawName = mb_ns_from_string(name);
+  BOOL isFile = rawName.length > 0;
+  if (isFile) {
+    NSString *baseDir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"mbui-shared"];
+    NSString *p = mb_apple_stage_share_file(baseDir, rawName, data, n > 0 ? (size_t)n : 0);
+    if (!p) return 0;
     item = [NSURL fileURLWithPath:p];
   }
   NSSharingServicePicker *picker = [[NSSharingServicePicker alloc] initWithItems:@[ item ]];
   NSRect r = v.bounds;
   [picker showRelativeToRect:NSMakeRect(NSMidX(r) - 1, NSMidY(r) - 1, 2, 2) ofView:v preferredEdge:NSRectEdgeMinY];
-  fprintf(stdout, "share: %s to the system's sharing picker\n", n > 0 ? "a file" : "words");
+  fprintf(stdout, "share: %s to the system's sharing picker\n", isFile ? "a file" : "words");
   fflush(stdout);
   return 1;
 }
@@ -7943,7 +7944,7 @@ double mb_host_mem_bytes(void) {
 static NSMutableDictionary<NSNumber *, NSMutableDictionary *> *picks;
 static int32_t next_pick = 1;
 
-static void pick_told(int32_t pid, NSArray *names, NSArray *datas, NSArray *infos) {
+static void pick_told(int32_t pid, NSArray *names, NSArray *datas, NSArray *infos, NSArray<NSString *> *skipped) {
   dispatch_async(dispatch_get_main_queue(), ^{
     NSMutableDictionary *p = picks[@(pid)];
     if (!p) return;
@@ -7951,6 +7952,9 @@ static void pick_told(int32_t pid, NSArray *names, NSArray *datas, NSArray *info
     p[@"datas"] = datas;
     p[@"infos"] = infos ?: @[];
     p[@"state"] = @(names.count > 0 ? 1 : -1);
+    if (skipped.count > 0) {
+      say_system(@{@"pick_skipped" : @{@"pick" : @(pid), @"names" : skipped}});
+    }
     mb_host_outside(MB_OUTSIDE_PICK, pid, names.count > 0 ? 1 : -1);
     [the_view requestFrame];
   });
@@ -7959,24 +7963,9 @@ static void pick_told(int32_t pid, NSArray *names, NSArray *datas, NSArray *info
 static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL by_path) {
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     NSMutableArray *names = [NSMutableArray new], *datas = [NSMutableArray new], *infos = [NSMutableArray new];
-    for (NSURL *u in urls) {
-      if (by_path) {
-        NSString *path = u.path;
-        if (!path.length) continue;
-        const char *fs = path.fileSystemRepresentation;
-        struct stat st;
-        if (!fs || stat(fs, &st) != 0 || !S_ISREG(st.st_mode) || access(fs, R_OK) != 0) continue;
-        [names addObject:u.lastPathComponent ?: @"file"];
-        [datas addObject:[NSData data]];
-        [infos addObject:[NSString stringWithFormat:@"0\t%llu\t%@", (unsigned long long)st.st_size, path]];
-        continue;
-      }
-      NSData *d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:nil];
-      if (!d || d.length > (1ull << 30)) continue;  // unreadable, or over 1 GB (over 1 GB limit)
-      [names addObject:u.lastPathComponent ?: @"file"];
-      [datas addObject:d];
-    }
-    pick_told(pid, names, datas, infos);
+    NSMutableArray<NSString *> *skipped = [NSMutableArray new];
+    mb_mac_pick_collect_urls(urls, by_path, 1ull << 30, names, datas, infos, skipped);
+    pick_told(pid, names, datas, infos, skipped);
   });
 }
 
@@ -7997,36 +7986,9 @@ static int32_t drop_pick(NSArray<NSURL *> *urls) {
 static void drop_pick_read(int32_t pid, NSArray<NSURL *> *urls) {
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     NSMutableArray *names = [NSMutableArray new], *datas = [NSMutableArray new];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    void (^one)(NSURL *, NSString *) = ^(NSURL *u, NSString *name) {
-      NSNumber *dir = nil;
-      [u getResourceValue:&dir forKey:NSURLIsDirectoryKey error:nil];
-      if (dir.boolValue) {
-        [names addObject:[name stringByAppendingString:@"/"]];
-        [datas addObject:[NSData data]];
-        return;
-      }
-      if ([u.lastPathComponent isEqualToString:@".DS_Store"]) return;
-      NSData *d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:nil];
-      if (!d || d.length > (1ull << 30)) return;
-      [names addObject:name];
-      [datas addObject:d];
-    };
-    for (NSURL *u in urls) {
-      NSString *top = u.lastPathComponent ?: @"file";
-      one(u, top);
-      NSNumber *dir = nil;
-      [u getResourceValue:&dir forKey:NSURLIsDirectoryKey error:nil];
-      if (!dir.boolValue) continue;
-      NSDirectoryEnumerator *walk = [fm enumeratorAtURL:u includingPropertiesForKeys:@[ NSURLIsDirectoryKey ] options:0 errorHandler:nil];
-      NSString *base = u.URLByStandardizingPath.path;
-      for (NSURL *v in walk) {
-        NSString *path = v.URLByStandardizingPath.path;
-        if (![path hasPrefix:base]) continue;
-        one(v, [top stringByAppendingString:[path substringFromIndex:base.length]]);
-      }
-    }
-    pick_told(pid, names, datas, @[]);
+    NSMutableArray<NSString *> *skipped = [NSMutableArray new];
+    mb_mac_drop_collect_urls(urls, 1ull << 30, names, datas, skipped);
+    pick_told(pid, names, datas, @[], skipped);
   });
 }
 

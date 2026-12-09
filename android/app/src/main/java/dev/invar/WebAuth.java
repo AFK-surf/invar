@@ -62,20 +62,33 @@ final class WebAuth {
         if (waiting) left = true;
     }
 
+    /** Pure scheme/host match for this build's OAuth callback URL ({@code <package>://auth/...}). */
+    static boolean matchesCallback(String ownScheme, String scheme, String host) {
+        return ownScheme != null && !ownScheme.isEmpty() && ownScheme.equals(scheme) && "auth".equals(host);
+    }
+
     /** An intent the app was brought back or started with: true when it is the browser coming back on the scheme. */
     static boolean took(Intent intent) {
         Uri data = intent != null ? intent.getData() : null;
         String own = scheme();
-        if (data == null || own.isEmpty() || !own.equals(data.getScheme()) || !"auth".equals(data.getHost())) return false;
+        if (data == null || !matchesCallback(own, data.getScheme(), data.getHost())) return false;
+        String url = data.toString();
+        intent.setData(null);
         if (!waiting) {
-            // (the process started anew meanwhile: nobody waits for it; signing in again starts another)
-            Host.log("web auth: came back with none waiting");
+            // The process was killed while the user was in the browser and cold-started on the callback intent:
+            // deliver the URL on the system channel ({"link": url}) so the app can finish OAuth recovery once ready.
+            Host.log("web auth: cold-start callback forwarded via system channel");
+            try {
+                Native.post("system", new org.json.JSONObject().put("link", url).toString());
+            } catch (org.json.JSONException ignored) {
+            }
+            Host.requestFrame();
             return true;
         }
         waiting = false;
         gen++;
         Host.log("web auth: back from the browser");
-        Native.webAuthBack(data.toString(), null);
+        Native.webAuthBack(url, null);
         Host.requestFrame();
         return true;
     }

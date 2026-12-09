@@ -4,29 +4,40 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ContentResolver;
+import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
+import android.os.ParcelFileDescriptor;
 import android.os.ext.SdkExtensions;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Files picked through the system's own pickers (src/hostapi/pick.mbt, as the app's Android app's Attach.kt has
- * them): the photo picker on photos and videos (ACTION_PICK_IMAGES where there is one, else the documents UI on
- * images and videos), the documents UI on any file (ACTION_OPEN_DOCUMENT), a photo taken now (ACTION_IMAGE_CAPTURE's
- * photo whole, written into the cache's camera/; its small preview where a camera answers only that). Read off the
- * main thread once picked; MoonBit asks after them each frame (android_host.c). One bigger than WHOLE (a video) is not read whole but held by its address (Held): the app's core
- * reads it a part at a time as it goes up ({@link #read}, {@link #hash}, {@link #release}: CoreHost's picked.*, as
- * the app's Android app's PickedFiles.kt).
+ * Files picked through the system's own pickers: the photo picker on photos and videos (ACTION_PICK_IMAGES where
+ * available, else the documents UI on images and videos), the documents UI on any file (ACTION_OPEN_DOCUMENT), and a
+ * photo taken now (ACTION_IMAGE_CAPTURE's photo whole, written into the cache's camera/; its small preview where a
+ * camera answers only that). Files larger than {@link #WHOLE} are held ({@link Held}) and read in chunks via
+ * {@link #read}, {@link #hash}, and {@link #release}. Unknown-size or non-seekable (pipe/virtual) document providers
+ * spill cleanly to a temporary staged file so ranged reads never fail with {@code ESPIPE} and Java heap never OOMs.
  */
 public final class Picks {
     private Picks() {}
@@ -43,17 +54,22 @@ public final class Picks {
         /** a file bigger than WHOLE may be held (the asker sends it up through the core), else each is read whole */
         boolean hold;
         /** a photo taken now: where the camera writes it whole (the cache's camera/), else only its small preview */
-        java.io.File photo;
+        File photo;
     }
 
-    /** A file held by its address, too big to be read whole: its size, read a part at a time. */
+    /** A file held by its URI or a staged local temp file, read a part at a time. */
     static final class Held {
         final Uri uri;
-        final long size;
+        volatile File stagedFile;
+        volatile boolean deleteOnRelease;
+        volatile boolean released;
+        long size;
 
-        Held(Uri uri, long size) {
+        Held(Uri uri, File stagedFile, long size, boolean deleteOnRelease) {
             this.uri = uri;
+            this.stagedFile = stagedFile;
             this.size = size;
+            this.deleteOnRelease = deleteOnRelease;
         }
     }
 
@@ -67,6 +83,27 @@ public final class Picks {
     /** Request codes of the pickers' answers: this and the ask's id. */
     static final int REQUEST = 0x5000;
     private static final long MAX = 1L << 30;
+    private static final long STAGE_TTL_MS = 24L * 60L * 60L * 1000L;
+
+    /** Registers a staged local file (e.g. from {@link Shares}) as a held file owned by {@link #release(int)}. */
+    static int holdStagedFile(File stagedFile, long size) {
+        int h;
+        synchronized (Picks.class) {
+            h = nextHeld++;
+        }
+        held.put(h, new Held(null, stagedFile, size, true));
+        return h;
+    }
+
+    /** Returns the set of currently active staged files so cleanup never deletes an in-use held file. */
+    static Set<File> activeStagedFiles() {
+        Set<File> active = new HashSet<>();
+        for (Held h : held.values()) {
+            File f = h.stagedFile;
+            if (f != null) active.add(f);
+        }
+        return active;
+    }
 
     static synchronized int start(int kind) {
         int id = next++;
@@ -74,11 +111,9 @@ public final class Picks {
         ask.hold = (kind & 16) != 0;
         int what = kind & 15;
         asks.put(id, ask);
-        String given = android.system.Os.getenv("MBUI_PICK_FILES");
+        String given = Os.getenv("MBUI_PICK_FILES");
         if (given != null && !given.isEmpty()) {
-            // scripted runs (as on macOS): every ask answered at once with these files (paths the app can read, as
-            // its own files'), no picker
-            new Thread(() -> given(id, given.split("\\|")), "mbui-pick").start();
+            new Thread(() -> given(id, given.split("\\|")), "invar-pick").start();
         } else {
             Host.main.post(() -> open(id, what));
         }
@@ -89,7 +124,7 @@ public final class Picks {
         Ask k = asks.get(id);
         if (k == null) return;
         for (String p : paths) {
-            java.io.File f = new java.io.File(p);
+            File f = new File(p);
             try (InputStream in = new java.io.FileInputStream(f)) {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 byte[] buf = new byte[1 << 16];
@@ -112,7 +147,6 @@ public final class Picks {
         if (kind == 1) {
             if (Build.VERSION.SDK_INT >= 33
                     || (Build.VERSION.SDK_INT >= 30 && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) >= 2)) {
-                // (no type: photos and videos)
                 i = new Intent(MediaStore.ACTION_PICK_IMAGES);
                 i.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, MediaStore.getPickImagesMaxLimit());
             } else {
@@ -123,8 +157,6 @@ public final class Picks {
             i = documents("*/*");
         } else {
             i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
-            // the photo whole, written where we give it (without EXTRA_OUTPUT the camera answers a preview of some
-            // 200 pixels across)
             Ask k = asks.get(id);
             Uri out = k != null ? photoFile(a, k) : null;
             if (out != null) {
@@ -144,9 +176,9 @@ public final class Picks {
     /** An empty file of the cache's camera/ for the camera to write a photo into, by its address (Shares.Files). */
     private static Uri photoFile(Activity a, Ask k) {
         try {
-            java.io.File dir = new java.io.File(a.getCacheDir(), Shares.CAMERA);
+            File dir = new File(a.getCacheDir(), Shares.CAMERA);
             if (!dir.isDirectory() && !dir.mkdirs()) return null;
-            java.io.File f = new java.io.File(dir, "photo-" + System.currentTimeMillis() + ".jpg");
+            File f = new File(dir, "photo-" + System.currentTimeMillis() + ".jpg");
             if (!f.exists() && !f.createNewFile()) return null;
             k.photo = f;
             return new Uri.Builder().scheme("content").authority(a.getPackageName() + ".shared")
@@ -176,18 +208,25 @@ public final class Picks {
         int id = request - REQUEST;
         Ask k = asks.get(id);
         if (k == null) return false;
-        java.io.File taken = k.photo;
+        File taken = k.photo;
         k.photo = null;
         if (result != Activity.RESULT_OK || (data == null && taken == null)) {
             if (taken != null) taken.delete();
             done(id, -1);
             return true;
         }
-        ContentResolver cr = Host.activity.getContentResolver();
+        MainActivity act = Host.activity;
+        if (act == null) {
+            if (taken != null) taken.delete();
+            done(id, -1);
+            return true;
+        }
+        Context appCtx = act.getApplicationContext();
+        ContentResolver cr = appCtx.getContentResolver();
+        File cacheDir = appCtx.getCacheDir();
         new Thread(() -> {
             List<Uri> uris = new ArrayList<>();
             if (taken != null && taken.length() > 0) {
-                // the camera wrote the photo whole where we asked (with EXTRA_OUTPUT it answers no data)
                 try (InputStream in = new java.io.FileInputStream(taken)) {
                     ByteArrayOutputStream out = new ByteArrayOutputStream();
                     byte[] buf = new byte[1 << 16];
@@ -221,15 +260,36 @@ public final class Picks {
                     k.infos.add("");
                 }
             }
-            read(cr, k, uris);
+            read(id, cr, cacheDir, k, uris);
             done(id, k.names.isEmpty() ? -1 : 1);
-        }, "mbui-pick").start();
+        }, "invar-pick").start();
         return true;
     }
 
-    /** Each of `uris` read whole into the ask, or held where it is bigger than WHOLE (one over 1 GB left out). */
-    private static void read(ContentResolver cr, Ask k, List<Uri> uris) {
+    /** Returns true when {@code u} opens as a regular seekable file descriptor (not a pipe/FIFO/virtual stream). */
+    private static boolean isSeekable(ContentResolver cr, Uri u) {
+        try (ParcelFileDescriptor pfd = cr.openFileDescriptor(u, "r")) {
+            if (pfd == null) return false;
+            StructStat st = Os.fstat(pfd.getFileDescriptor());
+            return st != null && OsConstants.S_ISREG(st.st_mode) && st.st_size >= 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * Each of {@code uris} read whole into the ask, or held when bigger than {@link #WHOLE} (one over 1 GiB left out).
+     * Unknown-size or non-seekable (pipe/virtual) document providers spill to a temporary file under
+     * {@code cacheDir/picked-staged/} so ranged reads succeed and Java heap stays bounded.
+     */
+    private static void read(int id, ContentResolver cr, File cacheDir, Ask k, List<Uri> uris) {
+        File stageDir = cacheDir != null ? new File(cacheDir, ShareStore.PICKED_STAGED_DIR) : null;
+        if (stageDir != null) {
+            ShareStore.pruneStagedDirs(stageDir, System.currentTimeMillis(), STAGE_TTL_MS, activeStagedFiles());
+        }
+        JSONArray skipped = new JSONArray();
         for (Uri u : uris) {
+            if (u == null) continue;
             String name = "file";
             long size = -1;
             try (Cursor c = cr.query(u, new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
@@ -240,56 +300,141 @@ public final class Picks {
             } catch (Exception e) {
                 Host.log("pick: " + e);
             }
-            if (size > MAX) continue;
+            if (name == null || name.isEmpty()) name = "file";
+            if (size > MAX) {
+                Host.log("pick: " + name + " is too big (" + size + " bytes)");
+                skipped.put(name);
+                continue;
+            }
             if (k.hold && size > WHOLE) {
-                int h;
-                synchronized (Picks.class) {
-                    h = nextHeld++;
+                if (isSeekable(cr, u)) {
+                    int h;
+                    synchronized (Picks.class) {
+                        h = nextHeld++;
+                    }
+                    held.put(h, new Held(u, null, size, false));
+                    synchronized (k) {
+                        k.names.add(name);
+                        k.bytes.add(new byte[0]);
+                        k.infos.add(h + "\t" + size + "\t" + u);
+                    }
+                    continue;
                 }
-                held.put(h, new Held(u, size));
-                synchronized (k) {
-                    k.names.add(name);
-                    k.bytes.add(new byte[0]);
-                    k.infos.add(h + "\t" + size + "\t" + u);
+                // Non-seekable / pipe provider: stream to a local staged temp file so ranged reads succeed.
+                if (stageDir == null) {
+                    skipped.put(name);
+                    continue;
+                }
+                File dest = new File(stageDir, "pick-" + ShareStore.nextToken(System.currentTimeMillis()) + ".bin");
+                try (InputStream in = cr.openInputStream(u)) {
+                    if (in == null) {
+                        skipped.put(name);
+                        continue;
+                    }
+                    long written = ShareStore.streamToFile(in, dest, MAX);
+                    if (written < 0) {
+                        skipped.put(name);
+                        continue;
+                    }
+                    int h = holdStagedFile(dest, written);
+                    synchronized (k) {
+                        k.names.add(name);
+                        k.bytes.add(new byte[0]);
+                        k.infos.add(h + "\t" + written + "\t" + u);
+                    }
+                } catch (Exception e) {
+                    dest.delete();
+                    Host.log("pick: " + name + ": " + e);
+                    skipped.put(name);
+                }
+                continue;
+            }
+            if (k.hold && size < 0) {
+                // Unknown-size document provider: buffer up to WHOLE, spill to staged file past WHOLE.
+                try (InputStream in = cr.openInputStream(u)) {
+                    if (in == null) {
+                        skipped.put(name);
+                        continue;
+                    }
+                    ShareStore.SpillResult res = ShareStore.spillOrBuffer(in, stageDir, WHOLE, MAX);
+                    if (res.tooLarge) {
+                        Host.log("pick: " + name + " exceeded 1 GiB");
+                        skipped.put(name);
+                        continue;
+                    }
+                    if (res.stagedFile != null) {
+                        int h = holdStagedFile(res.stagedFile, res.size);
+                        synchronized (k) {
+                            k.names.add(name);
+                            k.bytes.add(new byte[0]);
+                            k.infos.add(h + "\t" + res.size + "\t" + u);
+                        }
+                    } else {
+                        synchronized (k) {
+                            k.names.add(name);
+                            k.bytes.add(res.bytes);
+                            k.infos.add("0\t" + res.bytes.length + "\t" + u);
+                        }
+                    }
+                } catch (Exception e) {
+                    Host.log("pick: " + name + ": " + e);
+                    skipped.put(name);
                 }
                 continue;
             }
             try (InputStream in = cr.openInputStream(u)) {
-                if (in == null) continue;
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                if (in == null) {
+                    skipped.put(name);
+                    continue;
+                }
+                int initCap = (size > 0 && size <= WHOLE) ? (int) size : 4096;
+                ByteArrayOutputStream out = new ByteArrayOutputStream(initCap);
                 byte[] buf = new byte[1 << 16];
                 for (int r; (r = in.read(buf)) > 0; ) {
                     out.write(buf, 0, r);
                     if (out.size() > MAX) break;
                 }
-                if (out.size() > MAX) continue;
+                if (out.size() > MAX) {
+                    skipped.put(name);
+                    continue;
+                }
                 synchronized (k) {
                     k.names.add(name);
                     k.bytes.add(out.toByteArray());
-                    // (where it is too: the picture the app's tile draws of it, a video's still: Images.java)
                     k.infos.add("0\t" + out.size() + "\t" + u);
                 }
             } catch (Exception e) {
                 Host.log("pick: " + name + ": " + e);
+                skipped.put(name);
+            }
+        }
+        if (skipped.length() > 0) {
+            try {
+                Native.post("system", new JSONObject()
+                        .put("pick_skipped", new JSONObject().put("pick", id).put("names", skipped))
+                        .toString());
+            } catch (JSONException ignored) {
             }
         }
     }
 
     /** A photo of the gallery (Gallery.java's content:// address) read whole, as a pick of it. */
     static synchronized int photo(String src) {
-        if (Host.activity == null) return 0;
+        MainActivity a = Host.activity;
+        if (a == null) return 0;
         int id = next++;
         Ask k = new Ask();
-        // (the composer's: a video of the gallery goes up through the core a part at a time)
         k.hold = true;
         asks.put(id, k);
-        ContentResolver cr = Host.activity.getContentResolver();
+        Context appCtx = a.getApplicationContext();
+        ContentResolver cr = appCtx.getContentResolver();
+        File cacheDir = appCtx.getCacheDir();
         new Thread(() -> {
             List<Uri> uris = new ArrayList<>();
             uris.add(Uri.parse(src));
-            read(cr, k, uris);
+            read(id, cr, cacheDir, k, uris);
             done(id, k.names.isEmpty() ? -1 : 1);
-        }, "mbui-pick").start();
+        }, "invar-pick").start();
         return id;
     }
 
@@ -322,13 +467,43 @@ public final class Picks {
         asks.remove(id);
     }
 
-    // ── a file held, as the core reads it going up (CoreHost: picked.read, picked.hash, picked.release) ──
+    // ── a file held, as the core reads it going up (picked.read, picked.hash, picked.release) ──
+
+    /** Defensive fallback: stages a URI-backed Held entry to a local temp file if ranged seek fails (e.g. ESPIPE). */
+    private static File stageHeldUri(Held h, MainActivity a) throws java.io.IOException {
+        synchronized (h) {
+            if (h.released) throw new java.io.IOException("file released");
+            if (h.stagedFile != null) return h.stagedFile;
+            File stageDir = new File(a.getApplicationContext().getCacheDir(), ShareStore.PICKED_STAGED_DIR);
+            File dest = new File(stageDir, "pick-" + ShareStore.nextToken(System.currentTimeMillis()) + ".bin");
+            try (InputStream in = a.getContentResolver().openInputStream(h.uri)) {
+                if (in == null) throw new java.io.IOException("not readable");
+                long written = ShareStore.streamToFile(in, dest, MAX);
+                if (written < 0) throw new java.io.IOException("file too large");
+                if (h.released) {
+                    dest.delete();
+                    throw new java.io.IOException("file released");
+                }
+                h.stagedFile = dest;
+                h.size = written;
+                h.deleteOnRelease = true;
+                return dest;
+            } catch (java.io.IOException e) {
+                dest.delete();
+                throw e;
+            }
+        }
+    }
 
     /** Bytes [start, end) of a file held: as many as there are (fewer at its end). */
     public static byte[] read(int file, long start, long end) throws java.io.IOException {
         Held h = held.get(file);
         if (h == null) throw new java.io.IOException("no such file picked: " + file);
         if (start < 0 || end < start) throw new IllegalArgumentException("invalid range: [" + start + ", " + end + ")");
+        File staged = h.stagedFile;
+        if (staged != null) {
+            return ShareStore.readRange(staged, h.size, start, end);
+        }
         long span = Math.max(0L, Math.min(end, h.size) - start);
         if (span > Integer.MAX_VALUE) throw new java.io.IOException("range too large: " + span);
         int n = (int) span;
@@ -336,7 +511,7 @@ public final class Picks {
         MainActivity a = Host.activity;
         if (a == null) throw new java.io.IOException("host activity unavailable");
         byte[] out = new byte[n];
-        try (android.os.ParcelFileDescriptor fd = a.getContentResolver().openFileDescriptor(h.uri, "r")) {
+        try (ParcelFileDescriptor fd = a.getContentResolver().openFileDescriptor(h.uri, "r")) {
             if (fd == null) throw new java.io.IOException("not readable");
             try (java.io.FileInputStream in = new java.io.FileInputStream(fd.getFileDescriptor())) {
                 java.nio.channels.FileChannel ch = in.getChannel();
@@ -349,6 +524,9 @@ public final class Picks {
                 }
                 return buf.position() == n ? out : java.util.Arrays.copyOf(out, buf.position());
             }
+        } catch (java.io.IOException seekErr) {
+            File fallback = stageHeldUri(h, a);
+            return ShareStore.readRange(fallback, h.size, start, end);
         }
     }
 
@@ -356,6 +534,10 @@ public final class Picks {
     public static String hash(int file) throws Exception {
         Held h = held.get(file);
         if (h == null) throw new java.io.IOException("no such file picked: " + file);
+        File staged = h.stagedFile;
+        if (staged != null) {
+            return ShareStore.sha256(staged);
+        }
         MainActivity a = Host.activity;
         if (a == null) throw new java.io.IOException("host activity unavailable");
         java.security.MessageDigest d = java.security.MessageDigest.getInstance("SHA-256");
@@ -371,6 +553,21 @@ public final class Picks {
 
     /** A file held let go of (gone up, or taken out of the message). */
     public static void release(int file) {
-        held.remove(file);
+        Held h = held.remove(file);
+        if (h == null) return;
+        File toDelete;
+        synchronized (h) {
+            h.released = true;
+            toDelete = h.deleteOnRelease ? h.stagedFile : null;
+            h.stagedFile = null;
+        }
+        if (toDelete != null) {
+            File parent = toDelete.getParentFile();
+            toDelete.delete();
+            if (parent != null && !ShareStore.PICKED_STAGED_DIR.equals(parent.getName())) {
+                String[] rest = parent.list();
+                if (rest != null && rest.length == 0) parent.delete();
+            }
+        }
     }
 }
