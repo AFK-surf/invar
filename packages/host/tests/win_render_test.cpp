@@ -2071,6 +2071,79 @@ static int run_warp_smoke(void) {
            v16_ok ? "PASS" : "FAIL", p_red[0], p_red[1], p_red[2], p_ovl[0], p_ovl[1], p_ovl[2], p_nst[0], p_nst[1], p_nst[2]);
     ok &= v16_ok;
   }
+
+  // V-text-gamma: kind == 1 polarity-aware gamma under 125% DPI (1.0x) vs exact linear blend at 1.25x and 1.5x.
+  {
+    uint8_t patch[4 * 4 * 4];
+    const uint8_t col_cov[4] = {0, 128, 128, 255};
+    for (int y = 0; y < 4; y++) {
+      for (int x = 0; x < 4; x++) {
+        uint8_t c = col_cov[x];
+        uint8_t *p = patch + (y * 4 + x) * 4;
+        p[0] = p[1] = p[2] = p[3] = c;
+      }
+    }
+    mb_atlas_upload(16, 16, 4, 4, patch);
+
+    const int GW = 64, GH = 64;
+    uint8_t grgba[GW * GH * 4];
+    float g_inst[INST_SIZE * 2];
+    int tg_ok = 1;
+
+    // 1.0x dark ink on white: cov=0 -> 255, cov=128/255 -> ~173 (lighter than linear 127), cov=255 -> 0
+    {
+      int n = 0;
+      push_inst(g_inst, &n, 12.0, 12.0, 4.0, 4.0, 0.0, 1.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
+      if (!render_rgba(g_inst, n, 1.0, 1.0, 1.0, 1.0, GW, GH, grgba)) return 0;
+      int p0 = grgba[(13 * GW + 12) * 4 + 0];
+      int pm = grgba[(13 * GW + 13) * 4 + 0];
+      int p1 = grgba[(13 * GW + 15) * 4 + 0];
+      int ok1 = (p0 >= 254) && (pm >= 165 && pm <= 182) && (p1 <= 1);
+      printf("  [%s] V-text-gamma 1.0x dark-on-light: p0=%d pm=%d(want ~173) p1=%d\n",
+             ok1 ? "PASS" : "FAIL", p0, pm, p1);
+      tg_ok &= ok1;
+    }
+
+    // 1.0x light ink on black: cov=0 -> 0, cov=128/255 -> ~174 (brighter than linear 128), cov=255 -> 255
+    {
+      int n = 0;
+      push_inst(g_inst, &n, 12.0, 12.0, 4.0, 4.0, 0.0, 1.0, 0.0, 0.0,
+                1.0, 1.0, 1.0, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
+      if (!render_rgba(g_inst, n, 0.0, 0.0, 0.0, 1.0, GW, GH, grgba)) return 0;
+      int p0 = grgba[(13 * GW + 12) * 4 + 0];
+      int pm = grgba[(13 * GW + 13) * 4 + 0];
+      int p1 = grgba[(13 * GW + 15) * 4 + 0];
+      int ok2 = (p0 <= 1) && (pm >= 165 && pm <= 182) && (p1 >= 254);
+      printf("  [%s] V-text-gamma 1.0x light-on-dark: p0=%d pm=%d(want ~174) p1=%d\n",
+             ok2 ? "PASS" : "FAIL", p0, pm, p1);
+      tg_ok &= ok2;
+    }
+
+    // 1.25x & 1.5x: exact linear blend untouched (128/255 -> ~127 dark-on-light, ~128 light-on-dark)
+    const double hi_scales[2] = {1.25, 1.5};
+    for (int si = 0; si < 2; si++) {
+      double sc = hi_scales[si];
+      int px0 = (int)(12.0 * sc + 0.5);
+      int py0 = (int)(12.0 * sc + 0.5);
+      int n = 0;
+      push_inst(g_inst, &n, 12.0, 12.0, 4.0 / sc, 4.0 / sc, 0.0, 1.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
+      if (!render_rgba(g_inst, n, 1.0, 1.0, 1.0, sc, GW, GH, grgba)) return 0;
+      int d_pm = grgba[((py0 + 1) * GW + (px0 + 1)) * 4 + 0];
+      n = 0;
+      push_inst(g_inst, &n, 12.0, 12.0, 4.0 / sc, 4.0 / sc, 0.0, 1.0, 0.0, 0.0,
+                1.0, 1.0, 1.0, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
+      if (!render_rgba(g_inst, n, 0.0, 0.0, 0.0, sc, GW, GH, grgba)) return 0;
+      int l_pm = grgba[((py0 + 1) * GW + (px0 + 1)) * 4 + 0];
+      int okh = (d_pm >= 124 && d_pm <= 130) && (l_pm >= 125 && l_pm <= 131);
+      printf("  [%s] V-text-gamma %.2fx linear untouched: dark_pm=%d(want 127) light_pm=%d(want 128)\n",
+             okh ? "PASS" : "FAIL", sc, d_pm, l_pm);
+      tg_ok &= okh;
+    }
+    ok &= tg_ok;
+  }
+
   return ok;
 }
 

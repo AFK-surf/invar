@@ -513,7 +513,7 @@ static void test_lazy_target_and_failure_zero(void) {
   ClusterBounds cb = {};
   measure_bounds(l, 400, &cb);
 
-  // 1. draw_fine path (mono && !ct && size * sc >= 15.0) must NOT initialize t.rt or t.bitmap.
+  // 1. draw_fine path (2.0x >= 15px and all 1.0x sizes) must NOT initialize t.rt or t.bitmap.
   Target t = {};
   t.d2d = d2d;
   t.wic = wic;
@@ -524,14 +524,25 @@ static void test_lazy_target_and_failure_zero(void) {
   CHECK(t.fine_rt != NULL);
   CHECK(d.bounds.valid && d.bounds.box_w == cb.box_w && d.bounds.box_h == cb.box_h);
   free(d.px);
+  Drawn d_1x = {};
+  draw_cluster(l, &cb, 1.0, 0.0, 12.0, 400, &t, &d_1x);
+  CHECK(d_1x.px != NULL && d_1x.pw > 0 && d_1x.ph > 0);
+  CHECK(t.rt == NULL && t.bitmap == NULL);
+  free(d_1x.px);
+  // At 1.25x with < 15px (10pt = 12.5px), small-gray direct target path stays untouched.
+  Drawn d_hi_small = {};
+  draw_cluster(l, &cb, 1.25, 0.0, 10.0, 400, &t, &d_hi_small);
+  CHECK(d_hi_small.px != NULL && d_hi_small.pw > 0 && d_hi_small.ph > 0);
+  CHECK(t.rt != NULL && t.bitmap != NULL);
+  free(d_hi_small.px);
   target_release_test(&t);
 
-  // 2. Forced target_ensure failure on non-fine path (size * sc < 15.0, t.d2d == NULL) must zero *d completely.
+  // 2. Forced target_ensure failure on non-fine path (1.25x, 10pt -> 12.5px < 15.0, t.d2d == NULL) must zero *d.
   Target t_fail = {};
   t_fail.d2d = NULL;
   t_fail.wic = wic;
   Drawn d_fail = {};
-  draw_cluster(l, &cb, 1.0, 0.0, 10.0, 400, &t_fail, &d_fail);
+  draw_cluster(l, &cb, 1.25, 0.0, 10.0, 400, &t_fail, &d_fail);
   CHECK(d_fail.w == 0.0 && d_fail.h == 0.0 && d_fail.ox == 0.0 && d_fail.oy == 0.0);
   CHECK(d_fail.pw == 0 && d_fail.ph == 0 && d_fail.px == NULL && d_fail.color == 0);
   CHECK(!d_fail.bounds.valid);
@@ -1299,7 +1310,7 @@ static void test_measure_bounds_reorder_and_nogrow_parity(void) {
   }
 
   // 2. Verify reordered measure_bounds (SetMax before Draw) is bit-exact against old Draw-first RefColorProbe across
-  //    ClearType (<1.25x), small gray (<15px), fine gray (>=15px), styles (regular/italic/mono/serif), weights, emoji.
+  //    1.0x fine gray, 1.25x small gray (<15px), 2.0x fine gray (>=15px), styles (regular/italic/mono/serif), weights, emoji.
   const WCHAR s_a[] = {L'A', 0};
   const WCHAR s_han[] = {0x4E2D, 0};
   const WCHAR s_emoji[] = {0xD83D, 0xDE00, 0};
@@ -2072,6 +2083,104 @@ static void test_text_oom_paths(void) {
   printf("win_text: out-of-memory paths ok\n");
 }
 
+
+// 100% DPI (sc = 1.0) monochrome rendering: unified 4x unhinted grayscale (zero ClearType RGB chroma fringing),
+// Medium (500) synthetic weight works at 100% DPI too, and full-box CJK glyphs at 14pt bold keep aligned vertical ink
+// bounds without TrueType vertical-hinting bounce (while 125%+ <15px retains params_gray_small bit-exact).
+static void test_100pct_unhinted_grayscale_and_baseline_alignment(void) {
+  init();
+  if (!dw || !d2d || !wic) return;
+  Target t = {};
+  t.d2d = d2d;
+  t.wic = wic;
+
+  // 1. Zero RGB chroma fringing across 12pt/14pt/15pt Regular & Bold CJK + Latin at 1.0x via draw_fine.
+  const WCHAR sample_chars[] = {
+      0x4F60, 0x773C, 0x5149, 0x5F88, 0x6BD2, 0x4ECE, 0x7B2C, 0x6027,
+      0x539F, 0x7406, 0x770B, 0x8FD9, 0x786E, 0x5B9E, 0x662F, 0x574F,
+      0x5473, 0x9053, L'A', L'g', L'M',
+  };
+  const double sizes[3] = {12.0, 14.0, 15.0};
+  const int weights[2] = {400, 700};
+  int min_top = 999, max_top = -999, min_bot = 999, max_bot = -999;
+  int cjk_checked = 0;
+
+  for (int si = 0; si < 3; si++) {
+    for (int wi = 0; wi < 2; wi++) {
+      for (size_t ci = 0; ci < sizeof sample_chars / sizeof sample_chars[0]; ci++) {
+        WCHAR ch[2] = {sample_chars[ci], 0};
+        IDWriteTextLayout *l = make_layout(ch, 1, sizes[si], weights[wi], 0);
+        CHECK(l != NULL);
+        if (!l) continue;
+        ClusterBounds cb = {};
+        measure_bounds(l, weights[wi], &cb);
+        Drawn d = {};
+        draw_cluster(l, &cb, 1.0, 0.0, sizes[si], weights[wi], &t, &d);
+        CHECK(d.px != NULL && d.pw > 0 && d.ph > 0 && !d.color);
+        CHECK(t.rt == NULL && t.bitmap == NULL);
+        if (d.px) {
+          int g_top = 999, g_bot = -999;
+          int oy_px = (int)floor(d.oy + 0.5);
+          for (int y = 0; y < d.ph; y++) {
+            for (int x = 0; x < d.pw; x++) {
+              const uint8_t *p = d.px + ((size_t)y * d.pw + x) * 4;
+              // Pure grayscale mask (catches any regression back to RGB ClearType subpixel masks)
+              CHECK(p[0] == p[1] && p[1] == p[2] && p[2] == p[3]);
+              if (p[3] >= 64) {
+                int rel_y = oy_px + y;
+                if (rel_y < g_top) g_top = rel_y;
+                if (rel_y > g_bot) g_bot = rel_y;
+              }
+            }
+          }
+          if (sizes[si] == 14.0 && weights[wi] == 700 && sample_chars[ci] >= 0x4E00 && g_top <= g_bot) {
+            if (g_top < min_top) min_top = g_top;
+            if (g_top > max_top) max_top = g_top;
+            if (g_bot < min_bot) min_bot = g_bot;
+            if (g_bot > max_bot) max_bot = g_bot;
+            cjk_checked++;
+          }
+          free(d.px);
+        }
+        l->Release();
+      }
+    }
+  }
+  CHECK(cjk_checked == 18);
+  CHECK(max_top - min_top <= 1);
+  CHECK(max_bot - min_bot <= 1);
+
+  // 2. Medium (500) synthetic weight dilation now runs at 100% DPI too (strictly more ink than Regular 400).
+  const WCHAR sHan[] = {0x4E2D, 0};
+  IDWriteTextLayout *l400 = make_layout(sHan, 1, 14.0, 400, 0);
+  IDWriteTextLayout *l500 = make_layout(sHan, 1, 14.0, 500, 0);
+  if (l400 && l500) {
+    ClusterBounds cb4 = {}, cb5 = {};
+    measure_bounds(l400, 400, &cb4);
+    measure_bounds(l500, 500, &cb5);
+    Drawn d4 = {}, d5 = {};
+    draw_cluster(l400, &cb4, 1.0, 0.0, 14.0, 400, &t, &d4);
+    draw_cluster(l500, &cb5, 1.0, 0.0, 14.0, 500, &t, &d5);
+    long sum4 = 0, sum5 = 0;
+    if (d4.px) {
+      for (int i = 0; i < d4.pw * d4.ph; i++) sum4 += d4.px[i * 4 + 3];
+    }
+    if (d5.px) {
+      for (int i = 0; i < d5.pw * d5.ph; i++) sum5 += d5.px[i * 4 + 3];
+    }
+    if (cb5.static_weight > 0 && cb5.static_weight <= 400) {
+      CHECK(sum5 > sum4);
+    }
+    free(d4.px);
+    free(d5.px);
+  }
+  if (l400) l400->Release();
+  if (l500) l500->Release();
+  target_release_test(&t);
+  printf("win_text: 100pct unhinted grayscale & baseline alignment ok (cjk=%d top=%d..%d bot=%d..%d)\n",
+         cjk_checked, min_top, max_top, min_bot, max_bot);
+}
+
 int main(void) {
   test_fine_math_and_reuse();
   test_fine_downsample_grow_bit_exact();
@@ -2089,6 +2198,7 @@ int main(void) {
   test_shape_cache_parity();
   test_perf70_ab_bench();
   test_text_oom_paths();
+  test_100pct_unhinted_grayscale_and_baseline_alignment();
   if (failed) return 1;
   printf("win_text: ok\n");
   return 0;
