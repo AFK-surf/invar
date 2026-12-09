@@ -293,10 +293,14 @@ int main(void) {
     g_object_unref(in2);
     assert(pid_c > 0);
     mb_host_pick_end(pid_c);
-    for (int i = 0; i < 1000 && (mb_linux_held_live_count_for_test() != 0 || mb_linux_held_total_bytes_for_test() != 0);
+    for (int i = 0;
+         i < 1000 && (mb_linux_pick_live_count_for_test() != 0 || mb_linux_held_live_count_for_test() != 0 ||
+                      mb_linux_held_total_bytes_for_test() != 0);
          i++) {
       pump_glib();
-      if (mb_linux_held_live_count_for_test() != 0 || mb_linux_held_total_bytes_for_test() != 0) g_usleep(2000);
+      if (mb_linux_pick_live_count_for_test() != 0 || mb_linux_held_live_count_for_test() != 0 ||
+          mb_linux_held_total_bytes_for_test() != 0)
+        g_usleep(2000);
     }
     pump_glib();
     assert(mb_linux_pick_live_count_for_test() == 0);

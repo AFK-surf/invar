@@ -1166,6 +1166,7 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
 }
 
 static void set_web_background(View *v, unsigned long rgba);
+static void win_cookie_finish_drain_partition(const std::string &partition);
 
 static void made(View *v, ICoreWebView2CompositionController *cc) {
   IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
@@ -1629,6 +1630,9 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
   if (v->kind == 5) flush_pending_cookies(v);
   HRESULT hr = v->web->Navigate(url.c_str());
   if (FAILED(hr)) fail(v, "its page could not be asked for", hr);
+  if (v->kind == 5 && v->opts.persistent && !v->failed) {
+    win_cookie_finish_drain_partition(v->partition);
+  }
   vlog("view %d: web view made", vid);
 }
 
@@ -1836,9 +1840,7 @@ static bool rm_tree(const std::wstring &path) {
 // make_kept_web; it never holds the store, so never keeps it from being deleted).
 static std::map<std::string, int> kept_cookie_ops_active;
 
-static bool kept_open_hex(const std::string &hex) {
-  auto cit = kept_cookie_ops_active.find(hex);
-  if (cit != kept_cookie_ops_active.end() && cit->second > 0) return true;
+static bool kept_open_views_hex(const std::string &hex) {
   for (auto &kv : views) {
     View *o = kv.second;
     if (o->kind == 5 && !o->closed && !o->failed && o->opts.persistent && kept_hex(o->partition) == hex &&
@@ -1847,7 +1849,16 @@ static bool kept_open_hex(const std::string &hex) {
   }
   return false;
 }
+
+static bool kept_open_hex(const std::string &hex) {
+  auto cit = kept_cookie_ops_active.find(hex);
+  if (cit != kept_cookie_ops_active.end() && cit->second > 0) return true;
+  return kept_open_views_hex(hex);
+}
 static bool kept_open(const std::string &partition) { return kept_open_hex(kept_hex(partition)); }
+
+static void win_cookie_begin_drain(const std::string &hex);
+static void win_cookie_finish_drain(const std::string &hex);
 
 static void kept_delete_hex(const std::string &hex);
 
@@ -1995,6 +2006,7 @@ static void kept_drop(const std::string &partition) {
                  : INVALID_HANDLE_VALUE;
   if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
   else vlog("views: a browser partition's tombstone not written: its deletion kept for this run alone");
+  win_cookie_finish_drain(hex);
   if (!kept_open_hex(hex)) kept_delete_hex(hex);
 }
 
@@ -2323,6 +2335,12 @@ extern "C" void mb_host_view_close(int32_t vid) {
     v->fav_watched = false;
   }
   deny_pending_media(v, false);
+  if (v->kind == 5 && v->opts.persistent && v->ctl) {
+    std::string vhex = kept_hex(v->partition);
+    if (!kept_deleting.count(vhex) && !kept_open_hex(vhex)) {
+      win_cookie_begin_drain(vhex);
+    }
+  }
   if (v->ctl) v->ctl->Close();
   // (a stream's layer taken off it first)
   if (v->kind == 4) mb_stream_attach(v->sid, NULL);
@@ -2800,6 +2818,7 @@ struct WinCookieJob {
   unsigned req_gen = 0;
   std::string hex;
   bool held_kept_op = false;
+  bool handoff_retried = false;
   bool opened_new_ephemeral_profile = false;
   bool finished = false;
   HWND temp_hwnd = NULL;
@@ -2811,6 +2830,12 @@ struct WinCookieJob {
   }
 
   void release_temp_ctrl() {
+    if (temp_ctrl && held_kept_op && !kept_deleting.count(hex) && !kept_open_views_hex(hex)) {
+      auto cit = kept_cookie_ops_active.find(hex);
+      if (cit != kept_cookie_ops_active.end() && cit->second <= 1) {
+        win_cookie_begin_drain(hex);
+      }
+    }
     if (temp_ctrl) {
       temp_ctrl->Close();
       temp_ctrl.Reset();
@@ -2825,7 +2850,10 @@ struct WinCookieJob {
       if (it != kept_cookie_ops_active.end()) {
         if (--it->second <= 0) {
           kept_cookie_ops_active.erase(it);
-          if (kept_deleting.count(hex) && !kept_open_hex(hex)) kept_delete_hex(hex);
+          if (kept_deleting.count(hex)) {
+            win_cookie_finish_drain(hex);
+            if (!kept_open_hex(hex)) kept_delete_hex(hex);
+          }
         }
       }
     }
@@ -2859,6 +2887,91 @@ static void win_cookie_schedule_pump(const std::string &qkey) {
     delete m;
     win_cookie_pump_queue(qkey);
   }
+}
+
+// Persistent-partition browser-process exit barrier: when the last WebView2 controller on a
+// persistent ICoreWebView2Environment closes, Edge WebView2 tears down the browser process and
+// flushes its SQLite cookie store asynchronously. Immediately calling
+// CreateCoreWebView2ControllerWithOptions on that environment before BrowserProcessExited fires
+// can open a transient empty cookie jar. Park subsequent 0-tab persistent cookie ops until
+// BrowserProcessExited (or a live persistent tab opens, or a 5s fallback timer fires).
+struct WinCookieDrain {
+  ComPtr<ICoreWebView2Environment> env;
+  EventRegistrationToken tok{};
+  UINT_PTR timer_id = 0;
+  std::vector<std::string> waiter_qkeys;
+};
+
+static std::map<std::string, WinCookieDrain> kept_cookie_draining;
+static std::map<UINT_PTR, std::string> kept_cookie_drain_timers;
+
+static void win_cookie_finish_drain(const std::string &hex) {
+  auto it = kept_cookie_draining.find(hex);
+  if (it == kept_cookie_draining.end()) return;
+  WinCookieDrain st = std::move(it->second);
+  kept_cookie_draining.erase(it);
+  if (st.timer_id) {
+    KillTimer(NULL, st.timer_id);
+    kept_cookie_drain_timers.erase(st.timer_id);
+  }
+  ComPtr<ICoreWebView2Environment5> e5;
+  if (st.env && SUCCEEDED(st.env.As(&e5)) && e5) {
+    e5->remove_BrowserProcessExited(st.tok);
+  }
+  for (const auto &qk : st.waiter_qkeys) {
+    win_cookie_schedule_pump(qk);
+  }
+}
+
+static void win_cookie_finish_drain_partition(const std::string &partition) {
+  if (!partition.empty()) win_cookie_finish_drain(kept_hex(partition));
+}
+
+static VOID CALLBACK win_cookie_drain_timer_proc(HWND, UINT, UINT_PTR id, DWORD) {
+  auto it = kept_cookie_drain_timers.find(id);
+  if (it == kept_cookie_drain_timers.end()) {
+    KillTimer(NULL, id);
+    return;
+  }
+  std::string hex = it->second;
+  win_cookie_finish_drain(hex);
+}
+
+static void win_cookie_begin_drain(const std::string &hex) {
+  if (hex.empty() || kept_deleting.count(hex) || kept_cookie_draining.count(hex)) return;
+  ComPtr<ICoreWebView2Environment> kenv;
+  for (auto &kv : kept_envs) {
+    if (kept_hex(kv.first) == hex && kv.second.state == 2 && kv.second.env) {
+      kenv = kv.second.env;
+      break;
+    }
+  }
+  if (!kenv) return;
+  ComPtr<ICoreWebView2Environment5> e5;
+  if (FAILED(kenv.As(&e5)) || !e5) return;
+  WinCookieDrain &st = kept_cookie_draining[hex];
+  st.env = kenv;
+  HRESULT hr = e5->add_BrowserProcessExited(
+      Callback<ICoreWebView2BrowserProcessExitedEventHandler>(
+          [hex](ICoreWebView2Environment *, ICoreWebView2BrowserProcessExitedEventArgs *) -> HRESULT {
+            win_cookie_finish_drain(hex);
+            return S_OK;
+          }).Get(),
+      &st.tok);
+  if (FAILED(hr)) {
+    kept_cookie_draining.erase(hex);
+    return;
+  }
+  auto it = kept_cookie_draining.find(hex);
+  if (it == kept_cookie_draining.end()) return;
+  UINT_PTR tid = SetTimer(NULL, 0, 5000, win_cookie_drain_timer_proc);
+  if (!tid) {
+    e5->remove_BrowserProcessExited(it->second.tok);
+    kept_cookie_draining.erase(it);
+    return;
+  }
+  it->second.timer_id = tid;
+  kept_cookie_drain_timers[tid] = hex;
 }
 
 static std::string win_cookie_build_set_json(const WinCookieJob &job, bool ok, const std::string &err) {
@@ -2907,6 +3020,14 @@ struct WinCookieDeferredClose {
 static void win_cookie_deferred_close_cb(void *p) {
   WinCookieDeferredClose *d = (WinCookieDeferredClose *)p;
   if (!d) return;
+  bool closing_last = false;
+  if (d->ctrl && d->held_kept_op && !kept_deleting.count(d->hex) && !kept_open_views_hex(d->hex)) {
+    auto cit = kept_cookie_ops_active.find(d->hex);
+    if (cit != kept_cookie_ops_active.end() && cit->second <= 1) {
+      closing_last = true;
+    }
+  }
+  if (closing_last) win_cookie_begin_drain(d->hex);
   if (d->ctrl) {
     d->ctrl->Close();
     d->ctrl.Reset();
@@ -2920,7 +3041,10 @@ static void win_cookie_deferred_close_cb(void *p) {
     if (it != kept_cookie_ops_active.end()) {
       if (--it->second <= 0) {
         kept_cookie_ops_active.erase(it);
-        if (kept_deleting.count(d->hex) && !kept_open_hex(d->hex)) kept_delete_hex(d->hex);
+        if (kept_deleting.count(d->hex)) {
+          win_cookie_finish_drain(d->hex);
+          if (!kept_open_hex(d->hex)) kept_delete_hex(d->hex);
+        }
       }
     }
   }
@@ -3399,14 +3523,31 @@ static void win_cookie_start_job(const std::shared_ptr<WinCookieJob> &job) {
       ComPtr<ICoreWebView2CookieManager> cm;
       if (FAILED(job->temp_ctrl->get_CoreWebView2(&web)) || !web || FAILED(web.As(&w2)) || !w2 ||
           FAILED(w2->get_CookieManager(&cm)) || !cm) {
+        if (!job->handoff_retried) {
+          job->handoff_retried = true;
+          WinCookieDeferredClose *d = new WinCookieDeferredClose();
+          d->ctrl = std::move(job->temp_ctrl);
+          d->hwnd = job->temp_hwnd;
+          job->temp_hwnd = NULL;
+          d->hex = job->hex;
+          d->held_kept_op = job->held_kept_op;
+          job->held_kept_op = false;
+          d->next_qkey = job->qkey;
+          if (!mb_app_call(win_cookie_deferred_close_cb, d)) {
+            win_cookie_deferred_close_cb(d);
+          }
+          return;
+        }
         win_cookie_finish_err(job, "WebView2 CookieManager unavailable");
         return;
       }
       win_cookie_run_on_cm(job, cm);
       return;
     }
+    std::string phex = kept_hex(job->partition);
     View *live = win_cookie_find_live_view(job->partition, true, job->req_gen);
     if (live) {
+      win_cookie_finish_drain(phex);
       ComPtr<ICoreWebView2_2> w2;
       ComPtr<ICoreWebView2CookieManager> cm;
       if (FAILED(live->web.As(&w2)) || !w2 || FAILED(w2->get_CookieManager(&cm)) || !cm) {
@@ -3414,6 +3555,14 @@ static void win_cookie_start_job(const std::shared_ptr<WinCookieJob> &job) {
         return;
       }
       win_cookie_run_on_cm(job, cm);
+      return;
+    }
+    auto dit = kept_cookie_draining.find(phex);
+    if (dit != kept_cookie_draining.end()) {
+      auto &qks = dit->second.waiter_qkeys;
+      if (std::find(qks.begin(), qks.end(), job->qkey) == qks.end()) {
+        qks.push_back(job->qkey);
+      }
       return;
     }
     // Zero-side-effect read-only query when persistent folder genuinely does not exist and no legacy
