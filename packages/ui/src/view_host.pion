@@ -1403,6 +1403,13 @@ fn view_changes_taken(tree : view::Tree) -> Bool {
     view_shape_bands.remove_at(at, gen)
     view_pictures.remove_at(at, gen)
     inst_owners.tree_words.remove(id)
+    match tree_said_of.get(id) {
+      Option::Some(k) => {
+        tree_said_ids.remove(k)
+        tree_said_of.remove(id)
+      }
+      Option::None => ()
+    }
   }
   !changed.is_empty() || !removed.is_empty()
 }
@@ -9917,8 +9924,23 @@ fn tree_said_id(id : view::NodeId) -> Int {
   match tree_said_of.get(id) {
     Option::Some(k) => k
     Option::None => {
+      let had = if id.at >= 0 && id.at < tree_said_of.gens.length() { tree_said_of.gens[id.at] } else { -1 }
       let k = tree_said_next.v
       tree_said_next.v = k + 1
+      let dead = match view_app.v {
+        Some(tree) => !tree.lives(id)
+        Option::None => false
+      }
+      // (a node let go asked after it died or after its index is a later one's: an id nobody's, live state untouched)
+      if had > id.gen || dead {
+        return k
+      }
+      if had >= 0 {
+        match tree_said_of.vals[id.at] {
+          Option::Some(old_k) => tree_said_ids.remove(old_k)
+          Option::None => ()
+        }
+      }
       tree_said_of.put(id, k)
       tree_said_ids.set(k, id)
       k
@@ -10291,7 +10313,7 @@ fn sync_ctx_focus_from_tree() -> Unit {
       }
     }
     Option::None => {
-      if tree_said_ids.contains(c.focus) {
+      if tree_said_ids.contains(c.focus) || (c.focus >= -2_000_000_000 && c.focus < tree_said_next.v) {
         c.focus_moved(0)
       }
     }

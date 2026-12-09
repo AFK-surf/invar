@@ -1,0 +1,63 @@
+// Regression tests for pruning PerfAux::wheel_nodes when wheel-taking nodes die without a wheel event.
+
+test "wheel_nodes: repeated mount/unmount without wheel events keeps perf.wheel_nodes bounded" {
+  let open = signals::signal(true)
+  let mut wheeled = 0
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { open.get() }, fn(slot : View) {
+      let _ = slot.box(fn(b : View) {
+        let _ = b
+          .width(Live::Is(Some(120.0)))
+          .height(Live::Is(Some(80.0)))
+          .on_wheel(fn(_w) { wheeled += 1 })
+      })
+    }, at_once=true)
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  debug_assert(tree.perf_aux().wheel_nodes.length() == 1, "mounted wheel node should be tracked: \{tree.perf_aux().wheel_nodes.length()}")
+  for i in 0..<200 {
+    open.set(false)
+    tree.frame(200.0, 200.0, now=(i * 2 + 1).to_double() * 16.0)
+    debug_assert(tree.perf_aux().wheel_nodes.length() == 0, "unmounted wheel node must be removed from wheel_nodes: \{tree.perf_aux().wheel_nodes.length()}")
+    open.set(true)
+    tree.frame(200.0, 200.0, now=(i * 2 + 2).to_double() * 16.0)
+    debug_assert(tree.perf_aux().wheel_nodes.length() == 1, "remounted wheel node count must stay 1: \{tree.perf_aux().wheel_nodes.length()}")
+  }
+  // Wheel dispatch must still reach the live remounted node.
+  let _ = tree.wheel_at(50.0, 40.0, 0.0, 12.0, 0, 7000.0)
+  debug_assert(wheeled == 1, "live remounted node must receive wheel event: \{wheeled}")
+  tree.dispose()
+}
+
+test "wheel_nodes: EachKept retire_parked removes retired wheel nodes without wheel events" {
+  let keys = signals::signal([0, 1, 2])
+  let kept = signals::signal([0, 1, 2])
+  let tree = Tree::new(fn(root : View) {
+    let _ = root.box(fn(host : View) {
+      host.each(
+        fn() { keys.get() },
+        fn(k) { k },
+        fn(row : View, _item) {
+          let _ = row
+            .width(Live::Is(Some(80.0)))
+            .height(Live::Is(Some(40.0)))
+            .on_wheel_moves(fn(_w) { true })
+        },
+        keeps=fn() { kept.get() },
+      )
+    })
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  debug_assert(tree.perf_aux().wheel_nodes.length() == 3, "expected 3 wheel nodes: \{tree.perf_aux().wheel_nodes.length()}")
+  // Park all 3 via keeps, then evict 2 of them via keeps shrink (retire_parked).
+  keys.set([])
+  tree.frame(200.0, 200.0, now=16.0)
+  debug_assert(tree.perf_aux().wheel_nodes.length() == 3, "parked nodes stay tracked until retired: \{tree.perf_aux().wheel_nodes.length()}")
+  kept.set([0])
+  tree.frame(200.0, 200.0, now=32.0)
+  debug_assert(tree.perf_aux().wheel_nodes.length() == 1, "retire_parked must remove evicted wheel nodes: \{tree.perf_aux().wheel_nodes.length()}")
+  kept.set([])
+  tree.frame(200.0, 200.0, now=48.0)
+  debug_assert(tree.perf_aux().wheel_nodes.length() == 0, "retiring final parked node must empty wheel_nodes: \{tree.perf_aux().wheel_nodes.length()}")
+  tree.dispose()
+}
