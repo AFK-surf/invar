@@ -100,6 +100,12 @@ static int files_stat_path(file_list *f, const WCHAR *path, const WCHAR *name) {
   return pushed;
 }
 
+static const WCHAR *path_last(const WCHAR *path) {
+  const WCHAR *a = wcsrchr(path, L'\\'), *b = wcsrchr(path, L'/');
+  const WCHAR *at = a > b ? a : b;
+  return at ? at + 1 : path;
+}
+
 // Trims redundant trailing slashes from a directory path (preserving bare root `\` or drive root `C:\`).
 static WCHAR *win_trim_dir_path(const WCHAR *path) {
   if (!path || !*path) return NULL;
@@ -184,12 +190,6 @@ static int files_read(file_list *f, const WCHAR *path, const WCHAR *name) {
 }
 
 // the last part of a path (its file's or folder's own name)
-static const WCHAR *path_last(const WCHAR *path) {
-  const WCHAR *a = wcsrchr(path, L'\\'), *b = wcsrchr(path, L'/');
-  const WCHAR *at = a > b ? a : b;
-  return at ? at + 1 : path;
-}
-
 // `path` let go: a file read whole; a folder as "name/" and everything in it by its way down ("name/sub/a.jpg")
 static void files_dropped(file_list *f, const WCHAR *path, const WCHAR *name, int depth) {
   DWORD at = GetFileAttributesW(path);
