@@ -710,6 +710,8 @@ pub struct Tree {
   priv mut frame_deadline_ms : Double
   priv mut frame_rows_mounted : Int
   priv mut frame_defer_hydration : Bool
+  priv mut frame_hydration_owner : Int
+  priv mut hydration_rr_last : Int
   priv mut frame_clock_fn : Option[() -> Double]
   priv deferred_fills : Array[(NodeId, Int)]
 }
@@ -1115,6 +1117,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     frame_deadline_ms: -1.0,
     frame_rows_mounted: 0,
     frame_defer_hydration: false,
+    frame_hydration_owner: -1,
+    hydration_rr_last: -1,
     frame_clock_fn: Option::None,
     deferred_fills: [],
     boxes_held: 0,
@@ -15062,7 +15066,11 @@ pub fn Tree::begin_frame_budget(self : Tree, deadline_ms : Double, clock : () ->
   self.frame_deadline_ms = deadline_ms
   self.frame_rows_mounted = 0
   self.frame_defer_hydration = false
+  self.frame_hydration_owner = -1
   self.frame_clock_fn = if deadline_ms >= 0.0 { Some(clock) } else { Option::None }
+  if deadline_ms >= 0.0 {
+    self.pick_hydration_owner()
+  }
 }
 
 ///|
@@ -15071,7 +15079,64 @@ pub fn Tree::end_frame_budget(self : Tree) -> Unit {
   self.frame_deadline_ms = -1.0
   self.frame_rows_mounted = 0
   self.frame_defer_hydration = false
+  self.frame_hydration_owner = -1
   self.frame_clock_fn = Option::None
+}
+
+///|
+fn Tree::pick_hydration_owner(self : Tree) -> Unit {
+  if self.frame_hydration_owner >= 0 || self.deferred_fills.is_empty() {
+    return
+  }
+  let mut best_after = -1
+  let mut best_wrap = -1
+  for entry in self.deferred_fills {
+    let (id, seq) = entry
+    if self.frame_seq_num > 0 && seq == self.frame_seq_num {
+      continue
+    }
+    if id.at >= 0 && id.at < self.nodes.length() && self.nodes[id.at].live && self.nodes[id.at].gen == id.gen {
+      if id.at > self.hydration_rr_last && (best_after < 0 || id.at < best_after) {
+        best_after = id.at
+      }
+      if best_wrap < 0 || id.at < best_wrap {
+        best_wrap = id.at
+      }
+    }
+  }
+  self.frame_hydration_owner = if best_after >= 0 { best_after } else { best_wrap }
+}
+
+///|
+/// Whether list container `at` should yield mounting new rows on this frame (either because the
+/// frame is reserved for pending messages, another waiting list owns this frame's round-robin
+/// hydration turn, or the shared tree deadline has already been exceeded after prior work).
+pub fn Tree::frame_hydration_blocked(self : Tree, at : Int) -> Bool {
+  if self.frame_defer_hydration {
+    return true
+  }
+  if self.frame_hydration_owner >= 0 && self.frame_hydration_owner != at {
+    return true
+  }
+  self.frame_rows_mounted > 0 && self.frame_budget_exceeded()
+}
+
+///|
+/// Release round-robin ownership if the owner list had nothing left to mount on this frame.
+pub fn Tree::release_hydration_owner(self : Tree, at : Int) -> Unit {
+  if self.frame_hydration_owner == at {
+    self.frame_hydration_owner = -1
+  }
+}
+
+///|
+/// Record that list container `at` mounted a new row on this frame and advance round-robin turn.
+pub fn Tree::note_frame_row_mounted_at(self : Tree, at : Int) -> Unit {
+  self.frame_rows_mounted = self.frame_rows_mounted + 1
+  self.hydration_rr_last = at
+  if self.frame_hydration_owner == at {
+    self.frame_hydration_owner = -1
+  }
 }
 
 ///|
@@ -15155,6 +15220,9 @@ pub fn Tree::has_deferred_fills(self : Tree) -> Bool {
 pub fn Tree::flush_deferred_fills(self : Tree) -> Bool {
   if self.deferred_fills.is_empty() || self.rooming >= 0 {
     return false
+  }
+  if self.frame_budget_active() {
+    self.pick_hydration_owner()
   }
   let mut marked = false
   let keep : Array[(NodeId, Int)] = []

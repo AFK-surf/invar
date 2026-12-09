@@ -530,3 +530,64 @@ test "p4 list_window: revisiting already-measured rows yields between rows under
   }
   tree.dispose()
 }
+
+///|
+fn p4_stationary_sibling_mounts(mode : Int) -> Int {
+  let keys : Array[Int] = []
+  for i in 0..<600 {
+    keys.push(i)
+  }
+  let clock = signals::ref_new(0.0)
+  let left = Scroll::list()
+  let right = Scroll::list()
+  let a : ListPlace[Int] = ListPlace::new()
+  let b : ListPlace[Int] = ListPlace::new()
+  let right_rows : Array[Int] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(200.0))).row(Is(true))
+    root.box(fn(col : View) {
+      col.width(Is(Some(200.0))).height(Is(Some(200.0)))
+      col.scrolls_window(left, fn() { keys }, fn(v : View, k : Int) {
+        clock.v += 6.0
+        v.height(Is(Some(40.0))).words(Is("left-" + k.to_string())) |> ignore
+      }, est=40.0, at_once=true, place=a)
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(col : View) {
+      col.width(Is(Some(200.0))).height(Is(Some(200.0)))
+      col.scrolls_window(right, fn() { keys }, fn(v : View, k : Int) {
+        clock.v += 6.0
+        right_rows.push(k)
+        v.height(Is(Some(40.0))).words(Is("right-" + k.to_string())) |> ignore
+      }, est=40.0, at_once=true, place=b)
+      |> ignore
+    })
+    |> ignore
+  })
+  for i in 0..<24 {
+    t.begin_frame_budget(clock.v + 4.0, fn() { clock.v })
+    if i > 0 && mode == 1 {
+      a.bring(i * 10, glide=false)
+    }
+    if i > 0 && mode == 2 {
+      left.put(i.to_double() * 40.0)
+    }
+    t.frame(400.0, 200.0, now=i.to_double() * 16.0) |> ignore
+    t.end_frame_budget()
+  }
+  let n = right_rows.length()
+  t.dispose()
+  n
+}
+
+///|
+test "p4 list_window: round-robin hydration hydrates stationary sibling while another list scrolls continuously" {
+  let still = p4_stationary_sibling_mounts(0)
+  let jump = p4_stationary_sibling_mounts(1)
+  let scroll = p4_stationary_sibling_mounts(2)
+  p4_assert(
+    still >= 5 && jump >= 5 && scroll >= 5,
+    "stationary sibling must hydrate under continuous sibling activity: still=\{still} jump=\{jump} scroll=\{scroll}",
+  )
+}

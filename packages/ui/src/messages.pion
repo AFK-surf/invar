@@ -226,18 +226,16 @@ pub fn invalidate_channel(channel : String) -> Unit {
         }
       }
     }
+    // Strict total FIFO order across all queues:
+    // `messages_in` < `messages_staged` < `host.post_taken` < `messages_next_staged` < `host.post_head`.
+    // Therefore pending items scrubbed off a legacy host ALWAYS append to `messages_next_staged`,
+    // never leaping ahead of earlier pending items already stored in `messages_next_staged`.
     if host_take_snapshot() > 0 {
-      let defer_to_next_snap = in_frame.v || frame_running.v || !messages_in_empty() || !messages_staged_empty()
       while host_next_from_taken() is Some((ch, json, b)) {
         if ch != channel {
           let bytes = if b.length() > 0 { Some(b) } else { Option::None }
           let item_bytes = message_byte_len(ch, json, bytes)
-          let item = (ch, json, bytes, channel_epoch(ch), item_bytes, 0)
-          if defer_to_next_snap {
-            messages_next_staged.push(item)
-          } else {
-            messages_staged.push(item)
-          }
+          messages_next_staged.push((ch, json, bytes, channel_epoch(ch), item_bytes, 0))
         }
       }
     }
@@ -709,7 +707,10 @@ fn finish_snapshot_if_empty() -> Unit {
 fn messages_arrive_one_batch(seq : Int) -> Bool {
   messages_staged_drop_stale()
   messages_staged_compact()
-  let win_cap = if !message_ahead.is_empty() { 8 } else { 16 }
+  // Only pre-read a lookahead window when a lookahead observer (`on_messages_ahead` or
+  // `on_messages_supersede`) is registered; otherwise admit strictly 1 item at a time so
+  // independent host copies and callbacks never stack inside one frame.
+  let win_cap = if !message_ahead.is_empty() { 8 } else if !message_supersede.is_empty() { 16 } else { 1 }
   let base = messages_staged_head.v
   let mut win_len = 0
   let mut idx = base
@@ -730,18 +731,26 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
     win_len += 1
     idx += 1
   }
+  let mut pulled_from_host = 0
   if idx == messages_staged.length() {
     while win_len < win_cap {
       match pull_host_item_billed() {
         Some(item) => {
           messages_staged.push(item)
           win_len += 1
+          pulled_from_host += 1
         }
         Option::None => break
       }
     }
   }
   if win_len == 0 {
+    return false
+  }
+  // If copying payload(s) from the host in this frame already exceeded the shared frame deadline,
+  // yield BEFORE running callbacks so the slow host copy counts as this frame's work unit and
+  // already-staged items dispatch on the next frame with `pulled_from_host == 0` (no livelock).
+  if pulled_from_host > 0 && frame_budget_exceeded_now() {
     return false
   }
   // 1. Unified supersession plan across every registered `on_messages_supersede` channel in batch.
@@ -1165,8 +1174,41 @@ fn take_messages() -> Unit {
   // Drain `messages_in` strictly via `hand_on` (never re-trying `said`). Consecutive items carrying
   // the same positive `atomic_group` (legacy `on_messages_ahead` fallback) commit inside ONE
   // `view_event`; normal items (`atomic_group == 0`) commit one `view_event` per item and stop at
-  // the first deadline/budget overrun.
-  while !messages_in_empty() {
+  // the first deadline/budget overrun. Once `messages_in` empties while the current host snapshot is
+  // still in ordinary mode (`messages_snap_ordinary`), admit at most one more item at a time from
+  // `messages_staged` / host `post_taken` against the remaining frame budget.
+  while true {
+    if messages_in_empty() {
+      if !messages_snap_ordinary.v {
+        break
+      }
+      messages_staged_drop_stale()
+      messages_staged_compact()
+      if !messages_staged_empty() {
+        let m = messages_staged[messages_staged_head.v]
+        if m.5 != seq {
+          if !can_admit_next_budgeted(m.4) {
+            break
+          }
+          bill_frame_item(m.4)
+        } else if dispatched > 0 && frame_budget_exceeded_now() {
+          break
+        }
+        messages_staged_head.v += 1
+        messages_staged_compact()
+        messages_in.push((m.0, m.1, m.2, m.3, false, 0, seq))
+      } else {
+        match pull_host_item_billed() {
+          Some(item) => {
+            messages_in.push((item.0, item.1, item.2, item.3, false, 0, seq))
+            if frame_budget_exceeded_now() {
+              break
+            }
+          }
+          Option::None => break
+        }
+      }
+    }
     let m = messages_in[messages_in_head.v]
     if channel_epoch(m.0) != m.3 {
       messages_in_head.v += 1

@@ -4529,7 +4529,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     if self.tree.frame_budget_active() {
       let needs_new_mount = collections::arr_iter(now).any(fn(k) { !collections::ordered_map_contains_mapkey(showing, k) })
       if needs_new_mount {
-        if self.tree.frame_defer_hydration() || (self.tree.frame_rows_mounted() > 0 && self.tree.frame_budget_exceeded()) {
+        if self.tree.frame_hydration_blocked(self.at) {
           yielded_frame.v = self.tree.frame_seq()
           yielded_incomplete.v = true
           self.tree.defer_fill_next_frame(self.id())
@@ -4537,6 +4537,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         }
         laid_again()
         return
+      } else {
+        self.tree.release_hydration_owner(self.at)
       }
     }
     if place_at.sections is Some(_) {
@@ -5227,11 +5229,14 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       // viewport at once). Unbudgeted / replay paths keep the original single-batch `show_only`.
       let needs_new_mount = collections::arr_iter(to_show).any(fn(k) { !collections::ordered_map_contains_mapkey(showing, k) })
       if !self.tree.frame_budget_active() || !needs_new_mount {
+        if self.tree.frame_budget_active() {
+          self.tree.release_hydration_owner(self.at)
+        }
         show_only(to_show)
         found = to_show
         slots_cover(all, now, top, vh, false)
         self.tree.room_bindings_run()
-      } else if self.tree.frame_defer_hydration() || (self.tree.frame_rows_mounted() > 0 && self.tree.frame_budget_exceeded()) {
+      } else if self.tree.frame_hydration_blocked(self.at) {
         found = showed
         let vis_kept : Array[Int] = []
         for k in now {
@@ -5270,7 +5275,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         shown_now.clear()
         shown_now.extend(kept_shown)
         for k in to_mount {
-          if self.tree.frame_rows_mounted() > 0 && self.tree.frame_budget_exceeded() {
+          if self.tree.frame_hydration_blocked(self.at) {
             budget_yielded = true
             yielded_frame.v = self.tree.frame_seq()
             break
@@ -5281,7 +5286,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             c.set(true, loc="ui/src/view/list_window.pion:3338:9")
             signals::end_batch()
             self.tree.room_bindings_run()
-            self.tree.note_frame_row_mounted()
+            self.tree.note_frame_row_mounted_at(self.at)
           }
         }
         let ordered_found : Array[Int] = []

@@ -1347,3 +1347,91 @@ test "p4 messages: legacy host invalidate_channel preserves next-frame boundary 
   t.dispose()
   p4_assert(first == "start" && second == "start,child", "unrelated in-handler post must stay in next frame on legacy host: first=\{first} second=\{second}")
 }
+
+///|
+test "p4 messages: slow host post_next copy and independent callback share frame deadline without stacking" {
+  let run_case = fn(with_supersede : Bool) {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+    let clock = signals::ref_new(0.0)
+    let seen : Array[String] = []
+    let h = hostapi::host()
+    let orig_next = h.post_next
+    h.post_next = fn() {
+      let res = orig_next()
+      if res is Some((ch, _, _)) && ch == "p4_slow_copy" {
+        clock.v += 6.0
+      }
+      res
+    }
+    set_work_clock(Some(fn() { clock.v }))
+    if with_supersede {
+      on_messages_supersede("p4_sup_other", fn(items) { Array::make(items.length(), -1) })
+    }
+    on_message_said("p4_slow_cb", fn(j, _) {
+      seen.push(j)
+      clock.v += 6.0
+      true
+    })
+    on_message_said("p4_slow_copy", fn(j, _) {
+      seen.push(j)
+      true
+    })
+    t.post("p4_slow_cb", "A")
+    t.post("p4_slow_copy", "B")
+    t.frame()
+    let first = clock.v
+    t.frame()
+    t.frame()
+    let fifo = seen.join(",")
+    h.post_next = orig_next
+    set_work_clock(None)
+    t.dispose()
+    (first, fifo)
+  }
+  let (f0, o0) = run_case(false)
+  let (f1, o1) = run_case(true)
+  p4_assert(f0 <= 6.0 && o0 == "A,B", "no-supersede slow copy+cb must not stack: first=\{f0}ms out=\{o0}")
+  p4_assert(f1 <= 6.0 && o1 == "A,B", "with-supersede slow copy+cb must not stack: first=\{f1}ms out=\{o1}")
+}
+
+///|
+test "p4 messages: repeated unrelated legacy channel invalidations preserve strict FIFO order" {
+  let run_case = fn(legacy : Bool) {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+    set_work_clock(Some(fn() { 0.0 }))
+    let h = hostapi::host()
+    let old_drop = h.post_drop
+    let old_peek = h.post_peek_bytes
+    if legacy {
+      let noop = hostapi::Host::noop()
+      h.post_drop = noop.post_drop
+      h.post_peek_bytes = noop.post_peek_bytes
+    }
+    let seen : Array[String] = []
+    on_message_said("p4_ord_begin", fn(_, _) {
+      t.post("p4_ord_stream", "first")
+      invalidate_channel("p4_ord_ret_1")
+      true
+    })
+    on_message_said("p4_ord_stream", fn(j, _) {
+      seen.push(j)
+      true
+    })
+    t.post("p4_ord_begin", "go")
+    t.frame()
+    t.post("p4_ord_stream", "second")
+    invalidate_channel("p4_ord_ret_2")
+    t.frame()
+    t.frame()
+    t.frame()
+    let out = seen.join(",")
+    h.post_drop = old_drop
+    h.post_peek_bytes = old_peek
+    set_work_clock(None)
+    t.dispose()
+    out
+  }
+  let std = run_case(false)
+  let leg = run_case(true)
+  p4_assert(std == "first,second" && leg == std, "repeated invalidations must preserve FIFO: std=\{std} leg=\{leg}")
+}
