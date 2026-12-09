@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="en" data-has-wasm="__HAS_WASM__" data-has-phone="__HAS_PHONE__">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Invar — Signals. Native GPU.</title>
+  <meta name="description" content="Invar is a pure-Pion UI framework: fine-grained signals drive a retained GPU node tree on macOS, iOS, Android, Linux, Windows and the web. Zero WebView.">
+  <meta name="theme-color" content="#020203" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F0F0ED" media="(prefers-color-scheme: light)">
+  <link rel="icon" type="image/svg+xml" href="./assets/invar-favicon.svg">
+  <link rel="preload" href="./assets/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./assets/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="modulepreload" href="./site.mjs">
+  <link rel="modulepreload" href="./sculpture-hero.mjs">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <canvas id="bg-canvas" aria-hidden="true"></canvas>
+
+  <header class="topbar">
+    <div class="wrap wide topbar-inner">
+      <a class="brand-link" href="#top" aria-label="Invar">
+        <img src="./assets/invar-mark-dark.svg" data-dark-src="./assets/invar-mark-dark.svg" data-light-src="./assets/invar-mark-light.svg" alt="" width="22" height="22">
+        <span>Invar</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#showcase" data-en="Showcase" data-zh="实拍">Showcase</a>
+        <a href="#signals" data-en="Signals" data-zh="信号">Signals</a>
+        <a href="#glass" data-en="Liquid Glass" data-zh="液态玻璃">Liquid Glass</a>
+        <a href="#gates" data-en="Agents" data-zh="Agent">Agents</a>
+        <a href="#ecosystem" data-en="Components" data-zh="组件">Components</a>
+        <a href="__STUDIO_URL__" target="_blank" rel="noopener" data-en="Studio ↗" data-zh="在线展厅 ↗">Studio ↗</a>
+      </nav>
+      <div class="nav-controls">
+        <div class="seg" role="group" aria-label="Product">
+          <a href="__SIBLING_URL__">Pion</a>
+          <a href="#top" class="is-on">Invar</a>
+        </div>
+        <div class="seg" role="group" aria-label="Language">
+          <button type="button" data-lang-btn="en" class="is-on">EN</button>
+          <button type="button" data-lang-btn="zh">中</button>
+        </div>
+        <button type="button" class="icon-btn" data-theme-cycle aria-label="Theme">
+          <svg class="i-auto" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2.4a5.6 5.6 0 0 1 0 11.2z" fill="currentColor"/></svg>
+          <svg class="i-dark" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.4 9.7A5.7 5.7 0 0 1 6.3 2.6a5.7 5.7 0 1 0 7.1 7.1z" fill="currentColor"/></svg>
+          <svg class="i-light" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8" r="2.9" fill="currentColor" stroke="none"/><path d="M8 1.6v1.6M8 12.8v1.6M1.6 8h1.6M12.8 8h1.6M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M3.5 12.5l1.1-1.1M11.4 4.6l1.1-1.1"/></svg>
+        </button>
+        <a class="btn btn-primary btn-sm" href="https://github.com/AFK-surf/invar" target="_blank" rel="noopener">GitHub ↗</a>
+      </div>
+    </div>
+    <div class="topbar-progress" aria-hidden="true"></div>
+  </header>
+
+  <main>
+    <!-- 00 HERO -->
+    <section id="top" class="hero">
+      <div class="wrap wide hero-poster">
+        <div class="hero-top">
+          <div>
+            <div class="kicker mono" data-en="GPU UI framework / MIT" data-zh="GPU UI 框架 / MIT 开源">GPU UI framework / MIT</div>
+            <h1 data-en="Signals." data-zh="细粒度信号。">Signals.</h1>
+            <div class="hero-line-b-mobile" data-en="Native GPU." data-zh="原生 GPU 直绘。">Native GPU.</div>
+          </div>
+          <p class="hero-aside">
+            <span data-en="Zero WebView." data-zh="零 WebView。">Zero WebView.</span>
+            <span data-en="Lockstep shaders." data-zh="四端着色器锁步。">Lockstep shaders.</span>
+            <span data-en="Liquid Glass." data-zh="液态玻璃。">Liquid Glass.</span>
+          </p>
+        </div>
+
+        <div class="mobile-plate-stage" aria-hidden="true">
+          <picture class="mobile-plate is-dark-plate">
+            <source media="(min-width: 901px) and (pointer: fine)" srcset="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+            <img class="mobile-plate-img" src="./assets/invar-mobile-dark.webp" alt="" width="600" height="600" decoding="async" fetchpriority="high">
+          </picture>
+          <picture class="mobile-plate is-light-plate">
+            <source media="(min-width: 901px) and (pointer: fine)" srcset="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+            <img class="mobile-plate-img" src="./assets/invar-mobile-light.webp" alt="" width="600" height="600" decoding="async">
+          </picture>
+        </div>
+
+        <div class="hero-line-b" data-en="Native GPU." data-zh="原生 GPU 直绘。">Native GPU.</div>
+      </div>
+
+      <div class="wrap wide">
+        <div class="hero-dock">
+          <div class="dock-actions">
+            <button type="button" class="cmd mono" data-copy="git clone https://github.com/AFK-surf/invar &amp;&amp; cd invar &amp;&amp; pionc run examples/jsx_app">
+              <span class="cmd-text"><span class="prompt">$</span>pionc run examples/jsx_app</span>
+              <span class="copy-tag" data-en="Copy" data-zh="复制">Copy</span>
+            </button>
+            <a class="btn btn-ghost" href="__STUDIO_URL__" target="_blank" rel="noopener" data-en="WebGL2 Studio ↗" data-zh="在线展厅 ↗">WebGL2 Studio ↗</a>
+          </div>
+          <div class="dock-stats">
+            <div class="dock-stat"><strong class="num">6</strong><span data-en="platforms, one pipeline" data-zh="个平台，一条管线">platforms, one pipeline</span></div>
+            <div class="dock-stat"><strong class="num">58</strong><span data-en="core packages" data-zh="个核心包">core packages</span></div>
+            <div class="dock-stat"><strong class="num">259</strong><span data-en="Arc components" data-zh="个 Arc 组件">Arc components</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="mid">
+      <!-- 01 NATIVE GPU SHOWCASE -->
+      <section id="showcase" class="sec">
+        <div class="wrap" id="native-showcase">
+          <header class="sec-head is-split reveal">
+            <div class="eyebrow mono"><span class="eb-num">01</span><span class="eb-rule"></span><span data-en="Native GPU" data-zh="原生 GPU 实拍">Native GPU</span></div>
+            <h2 class="sec-title"><span data-en="Every pixel," data-zh="每一个像素，">Every pixel,</span> <span class="t-dim" data-en="drawn natively." data-zh="原生直绘。">drawn natively.</span></h2>
+            <p class="sec-lede" data-en="These are real frames from the renderer. No WebView, no DOM, no screenshots of a browser." data-zh="以下全部是渲染器输出的真实帧。没有 WebView，没有 DOM，更不是浏览器截图。">These are real frames from the renderer. No WebView, no DOM, no screenshots of a browser.</p>
+          </header>
+
+          <div class="show-bar reveal" style="--d:1">
+            <div class="seg" role="tablist">
+              <button type="button" class="is-on" data-shot-tab="arc">Invar Arc</button>
+              <button type="button" data-shot-tab="pinshot">PinShot</button>
+              <button type="button" data-shot-tab="screenreplay">ScreenReplay</button>
+            </div>
+            <a class="btn btn-ghost btn-sm" href="__STUDIO_URL__" target="_blank" rel="noopener" data-en="Open the live studio ↗" data-zh="打开在线展厅 ↗">Open the live studio ↗</a>
+          </div>
+          <div class="show-stage reveal" style="--d:2">
+            <div class="show-frame">
+              <img class="show-shot is-on" data-shot-id="arc" src="./assets/arc-showcase-dark.webp" data-dark-src="./assets/arc-showcase-dark.webp" data-light-src="./assets/arc-showcase-light.webp" alt="Invar Arc: 259 native GPU components" decoding="async" width="1600" height="1089">
+              <img class="show-shot" data-shot-id="pinshot" src="./assets/pinshot.webp" alt="PinShot, a native GPU screenshot tool" loading="lazy" decoding="async" width="1600" height="912">
+              <img class="show-shot" data-shot-id="screenreplay" src="./assets/screenreplay.webp" alt="ScreenReplay, a native GPU timeline replay app" loading="lazy" decoding="async" width="1600" height="1002">
+            </div>
+          </div>
+          <div class="show-cap reveal" style="--d:3">
+            <span data-shot-cap>Invar Arc. 259 components, drawn at 2× by the Metal renderer.</span>
+            <a class="mono" data-shot-link href="https://github.com/AFK-surf/invar-arc" target="_blank" rel="noopener">AFK-surf/invar-arc ↗</a>
+          </div>
+
+          <div class="plat reveal">
+            <div class="plat-head">
+              <h3><span data-en="Six platforms." data-zh="六个平台，">Six platforms.</span> <span class="t-dim" data-en="One GPU pipeline." data-zh="一条 GPU 管线。">One GPU pipeline.</span></h3>
+            </div>
+            <div class="plat-row">
+              <div class="plat-cell"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="2.2" y="3" width="11.6" height="8" rx="1.4"/><line x1="1" y1="13" x2="15" y2="13"/></svg><div><div class="plat-os">macOS</div><div class="plat-gpu mono">Metal</div></div></div>
+              <div class="plat-cell"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="4.5" y="1.8" width="7" height="12.4" rx="1.6"/><line x1="7" y1="12" x2="9" y2="12"/></svg><div><div class="plat-os">iOS</div><div class="plat-gpu mono">Metal</div></div></div>
+              <div class="plat-cell"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="4" y="2.2" width="8" height="11.6" rx="1.6"/><circle cx="8" cy="4.2" r="0.6" fill="currentColor"/></svg><div><div class="plat-os">Android</div><div class="plat-gpu mono">GLES3</div></div></div>
+              <div class="plat-cell"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="1.6"/><path d="M5 6.5 L7.2 8.2 L5 9.9"/><line x1="8.6" y1="10" x2="11.2" y2="10"/></svg><div><div class="plat-os">Linux</div><div class="plat-gpu mono">GLES3</div></div></div>
+              <div class="plat-cell"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="2.2" y="2.2" width="4.8" height="4.8" rx="0.8"/><rect x="9" y="2.2" width="4.8" height="4.8" rx="0.8"/><rect x="2.2" y="9" width="4.8" height="4.8" rx="0.8"/><rect x="9" y="9" width="4.8" height="4.8" rx="0.8"/></svg><div><div class="plat-os">Windows</div><div class="plat-gpu mono">D3D11</div></div></div>
+              <div class="plat-cell"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><ellipse cx="8" cy="8" rx="2.7" ry="5.8"/><line x1="2.4" y1="8" x2="13.6" y2="8"/></svg><div><div class="plat-os">Web</div><div class="plat-gpu mono">WebGL2</div></div></div>
+            </div>
+            <div class="plat-rail" aria-hidden="true">
+              <svg viewBox="0 0 1000 54" preserveAspectRatio="none">
+                <path d="M0 0 C0 34 500 20 500 54"/><path d="M200 0 C200 30 500 24 500 54"/><path d="M400 0 C400 26 500 28 500 54"/>
+                <path d="M600 0 C600 26 500 28 500 54"/><path d="M800 0 C800 30 500 24 500 54"/><path d="M1000 0 C1000 34 500 20 500 54"/>
+              </svg>
+            </div>
+            <div class="plat-one"><span data-en="One retained GPU pipeline" data-zh="同一条保留模式 GPU 管线">One retained GPU pipeline</span></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 02 SIGNALS -->
+      <section id="signals" class="sec">
+        <div class="wrap">
+          <header class="sec-head is-split reveal">
+            <div class="eyebrow mono"><span class="eb-num">02</span><span class="eb-rule"></span><span data-en="Fine-grained signals" data-zh="细粒度信号">Fine-grained signals</span></div>
+            <h2 class="sec-title"><span data-en="Change one value." data-zh="改一个值，">Change one value.</span> <span class="t-dim" data-en="Touch one node." data-zh="只动一个节点。">Touch one node.</span></h2>
+            <p class="sec-lede" data-en="A signal writes straight into the retained GPU tree. No re-render, no diff." data-zh="信号直接写入保留模式的 GPU 节点树。无需重渲染，无需比对。">A signal writes straight into the retained GPU tree. No re-render, no diff.</p>
+          </header>
+
+          <div class="sig-grid" id="signals-vs-vdom">
+            <div class="panel sig-panel is-vdom reveal" style="--d:1" data-sig="vdom">
+              <div class="sig-top"><h3>Virtual DOM</h3><span class="label mono" data-en="re-render → diff → patch" data-zh="重渲染 → 比对 → 打补丁">re-render → diff → patch</span></div>
+              <div class="ui-mock" aria-hidden="true"></div>
+              <div class="sig-meter" aria-hidden="true"></div>
+              <div class="sig-count"><strong class="num" data-sig-count>0</strong><span><span data-en="of" data-zh="共">of</span> <span data-sig-total>35</span> <span data-en="components re-run" data-zh="个组件，全部重跑">components re-run</span></span></div>
+            </div>
+            <div class="panel sig-panel is-invar reveal" style="--d:2" data-sig="invar">
+              <div class="sig-top"><h3>Invar</h3><span class="label mono" data-en="signal → node → GPU" data-zh="信号 → 节点 → GPU">signal → node → GPU</span></div>
+              <div class="ui-mock" aria-hidden="true"></div>
+              <div class="sig-meter" aria-hidden="true"></div>
+              <div class="sig-count"><strong class="num" data-sig-count>1</strong><span><span data-en="of" data-zh="共">of</span> <span data-sig-total>35</span> <span data-en="nodes written" data-zh="个节点，只写这一个">nodes written</span></span></div>
+            </div>
+          </div>
+          <p class="sig-hint reveal" data-en="Click any tile. Same state change, both architectures." data-zh="点击任意方块：同一次状态变化，两种架构各自的工作量。">Click any tile. Same state change, both architectures.</p>
+        </div>
+      </section>
+
+      <!-- 03 PAPER + LIQUID GLASS -->
+      <section id="glass" class="sec">
+        <div class="wrap">
+          <header class="sec-head reveal">
+            <div class="eyebrow mono"><span class="eb-num">03</span><span class="eb-rule"></span><span data-en="Paper + Liquid Glass" data-zh="纸面 + 液态玻璃">Paper + Liquid Glass</span></div>
+            <h2 class="sec-title"><span data-en="Solid content." data-zh="实底内容，">Solid content.</span> <span class="t-dim" data-en="Floating glass." data-zh="悬浮玻璃。">Floating glass.</span></h2>
+          </header>
+
+          <div class="glass-grid">
+            <div class="gd-phone-stage reveal" style="--d:1">
+              <div class="gd-phone">
+                <div class="gd-viewport">
+                  <iframe class="gd-app" data-phone-src="./phone/index.html" title="Live Invar packages/lg iOS App (WebGL2 WASM)" loading="eager"></iframe>
+                  <div class="gd-statusbar" aria-hidden="true">
+                    <span class="gd-time">9:41</span>
+                    <span class="gd-island"></span>
+                    <span class="gd-sys">
+                      <svg viewBox="0 0 18 12" width="14" height="10" fill="currentColor"><rect x="0" y="7.5" width="3" height="4.5" rx="0.9"/><rect x="4.6" y="5.5" width="3" height="6.5" rx="0.9"/><rect x="9.2" y="3" width="3" height="9" rx="0.9"/><rect x="13.8" y="0.5" width="3" height="11.5" rx="0.9"/></svg>
+                      <svg viewBox="0 0 16 12" width="13" height="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.8 4.4 C5.4 1.2 10.6 1.2 14.2 4.4"/><path d="M4.3 7.2 C6.4 5.3 9.6 5.3 11.7 7.2"/><circle cx="8" cy="10.2" r="1.2" fill="currentColor" stroke="none"/></svg>
+                      <svg viewBox="0 0 25 12" width="20" height="10" fill="none"><rect x="0.75" y="0.75" width="20.5" height="10.5" rx="3" stroke="currentColor" stroke-opacity="0.42" stroke-width="1.3"/><rect x="2.6" y="2.6" width="16.8" height="6.8" rx="1.6" fill="currentColor"/><path d="M23 4.2 V7.8" stroke="currentColor" stroke-opacity="0.5" stroke-width="1.5" stroke-linecap="round"/></svg>
+                    </span>
+                  </div>
+                  <div class="gd-home-ind" aria-hidden="true"></div>
+                </div>
+                <svg class="gd-bezel" viewBox="0 0 450 910" fill="none" aria-hidden="true">
+                  <defs>
+                    <linearGradient id="ti-outer" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stop-color="#585a62"/>
+                      <stop offset="28%" stop-color="#2c2e34"/>
+                      <stop offset="68%" stop-color="#191a1f"/>
+                      <stop offset="100%" stop-color="#484a52"/>
+                    </linearGradient>
+                    <linearGradient id="ti-edge" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stop-color="rgba(255,255,255,0.42)"/>
+                      <stop offset="18%" stop-color="rgba(255,255,255,0.12)"/>
+                      <stop offset="82%" stop-color="rgba(255,255,255,0.08)"/>
+                      <stop offset="100%" stop-color="rgba(255,255,255,0.28)"/>
+                    </linearGradient>
+                    <mask id="ti-aperture">
+                      <rect x="0" y="0" width="450" height="910" fill="#fff"/>
+                      <rect x="24" y="18" width="402" height="874" rx="62.5" ry="62.5" fill="#000"/>
+                    </mask>
+                  </defs>
+                  <!-- Side hardware buttons (original vector geometry) -->
+                  <rect x="6" y="156" width="3.5" height="32" rx="1.75" fill="#3b3d44"/>
+                  <rect x="6" y="212" width="3.5" height="60" rx="1.75" fill="#3b3d44"/>
+                  <rect x="6" y="286" width="3.5" height="60" rx="1.75" fill="#3b3d44"/>
+                  <rect x="440.5" y="236" width="3.5" height="86" rx="1.75" fill="#3b3d44"/>
+                  <!-- Milled titanium outer chassis + black glass bezel masked cleanly around 402x874 aperture -->
+                  <g mask="url(#ti-aperture)">
+                    <rect x="9" y="3" width="432" height="904" rx="77.5" ry="77.5" fill="url(#ti-outer)"/>
+                    <rect x="13" y="7" width="424" height="896" rx="73.5" ry="73.5" fill="#070709"/>
+                    <rect x="9.75" y="3.75" width="430.5" height="902.5" rx="76.75" ry="76.75" stroke="url(#ti-edge)" stroke-width="1.5"/>
+                  </g>
+                  <!-- Inner screen lip hairline -->
+                  <rect x="23.5" y="17.5" width="403" height="875" rx="63" ry="63" stroke="rgba(255,255,255,0.11)" stroke-width="1"/>
+                </svg>
+              </div>
+              <p class="gd-live-hint mono" data-en="Live Pure-Pion WebGL2 WASM — scroll, drag switches & sliders, open popovers, or switch tabs" data-zh="真实纯 Pion WebGL2 WASM 运行中 — 可滚动、拖动开关与滑块、点开弹层或切换底栏">Live Pure-Pion WebGL2 WASM — scroll, drag switches & sliders, open popovers, or switch tabs</p>
+            </div>
+
+            <div class="reveal" style="--d:2">
+              <ol class="gd-notes">
+                <li><span class="label">01</span><h3 data-en="Glass is chrome" data-zh="玻璃只做悬浮层">Glass is chrome</h3><p data-en="Navigation and controls float above the page." data-zh="导航与控件悬浮在页面之上。">Navigation and controls float above the page.</p></li>
+                <li><span class="label">02</span><h3 data-en="Paper is content" data-zh="内容永远是实底">Paper is content</h3><p data-en="What you read stays solid and scrolls underneath." data-zh="阅读内容保持实底，从玻璃下方滚过。">What you read stays solid and scrolls underneath.</p></li>
+                <li><span class="label">03</span><h3 data-en="Never glass on glass" data-zh="绝不玻璃叠玻璃">Never glass on glass</h3><p data-en="One optical layer. Refraction always has something real to bend." data-zh="只有一层光学层，折射的永远是真实内容。">One optical layer. Refraction always has something real to bend.</p></li>
+              </ol>
+              <p class="gd-gate"><span><span data-en="Enforced in every UI test by" data-zh="每个 UI 测试都强制校验：">Enforced in every UI test by</span> <b class="mono">lg::assert_apple_ui</b></span></p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 04 ZERO WEBVIEW -->
+      <section id="native" class="sec">
+        <div class="wrap">
+          <header class="sec-head is-split reveal">
+            <div class="eyebrow mono"><span class="eb-num">04</span><span class="eb-rule"></span><span data-en="Zero WebView" data-zh="零 WebView">Zero WebView</span></div>
+            <h2 class="sec-title"><span data-en="No browser" data-zh="应用里，">No browser</span> <span class="t-dim" data-en="inside your app." data-zh="不再塞一个浏览器。">inside your app.</span></h2>
+            <p class="sec-lede" data-en="A WebView app ships a browser engine between your code and the GPU. Invar ships none." data-zh="WebView 应用在你的代码与 GPU 之间塞进一整个浏览器引擎，Invar 一层也没有。">A WebView app ships a browser engine between your code and the GPU. Invar ships none.</p>
+          </header>
+
+          <div class="stack-grid">
+            <div class="panel stack-card reveal" style="--d:1">
+              <div class="stack-top"><h3 data-en="WebView app" data-zh="WebView 应用">WebView app</h3><span data-en="browser engine, bundled" data-zh="内嵌浏览器引擎">browser engine, bundled</span></div>
+              <svg class="stack-svg" viewBox="0 0 540 470" aria-hidden="true">
+          <g class="slab is-gpu" style="--i:0">
+            <path class="s-l" d="M28 372 L186 451 L186 463 L28 384 Z"/>
+            <path class="s-r" d="M186 451 L344 372 L344 384 L186 463 Z"/>
+            <path class="s-top" d="M28 372 L186 293 L344 372 L186 451 Z"/>
+            <line class="s-lead" x1="352" y1="378" x2="374" y2="378"/>
+            <text x="384" y="383">GPU</text>
+          </g>
+          <g class="slab is-heavy" style="--i:1">
+            <path class="s-l" d="M28 326 L186 405 L186 417 L28 338 Z"/>
+            <path class="s-r" d="M186 405 L344 326 L344 338 L186 417 Z"/>
+            <path class="s-top" d="M28 326 L186 247 L344 326 L186 405 Z"/>
+            <line class="s-lead" x1="352" y1="332" x2="374" y2="332"/>
+            <text x="384" y="337">Compositor</text>
+          </g>
+          <g class="slab is-heavy" style="--i:2">
+            <path class="s-l" d="M28 280 L186 359 L186 371 L28 292 Z"/>
+            <path class="s-r" d="M186 359 L344 280 L344 292 L186 371 Z"/>
+            <path class="s-top" d="M28 280 L186 201 L344 280 L186 359 Z"/>
+            <line class="s-lead" x1="352" y1="286" x2="374" y2="286"/>
+            <text x="384" y="291">Paint</text>
+          </g>
+          <g class="slab is-heavy" style="--i:3">
+            <path class="s-l" d="M28 234 L186 313 L186 325 L28 246 Z"/>
+            <path class="s-r" d="M186 313 L344 234 L344 246 L186 325 Z"/>
+            <path class="s-top" d="M28 234 L186 155 L344 234 L186 313 Z"/>
+            <line class="s-lead" x1="352" y1="240" x2="374" y2="240"/>
+            <text x="384" y="245">Style + Layout</text>
+          </g>
+          <g class="slab is-heavy" style="--i:4">
+            <path class="s-l" d="M28 188 L186 267 L186 279 L28 200 Z"/>
+            <path class="s-r" d="M186 267 L344 188 L344 200 L186 279 Z"/>
+            <path class="s-top" d="M28 188 L186 109 L344 188 L186 267 Z"/>
+            <line class="s-lead" x1="352" y1="194" x2="374" y2="194"/>
+            <text x="384" y="199">DOM</text>
+          </g>
+          <g class="slab is-heavy" style="--i:5">
+            <path class="s-l" d="M28 142 L186 221 L186 233 L28 154 Z"/>
+            <path class="s-r" d="M186 221 L344 142 L344 154 L186 233 Z"/>
+            <path class="s-top" d="M28 142 L186 63 L344 142 L186 221 Z"/>
+            <line class="s-lead" x1="352" y1="148" x2="374" y2="148"/>
+            <text x="384" y="153">JavaScript VM</text>
+          </g>
+          <g class="slab " style="--i:6">
+            <path class="s-l" d="M28 96 L186 175 L186 187 L28 108 Z"/>
+            <path class="s-r" d="M186 175 L344 96 L344 108 L186 187 Z"/>
+            <path class="s-top" d="M28 96 L186 17 L344 96 L186 175 Z"/>
+            <line class="s-lead" x1="352" y1="102" x2="374" y2="102"/>
+            <text x="384" y="107">Your UI</text>
+          </g>
+        </svg>
+            </div>
+            <div class="panel stack-card reveal" style="--d:2">
+              <div class="stack-top"><h3 data-en="Invar app" data-zh="Invar 应用">Invar app</h3><span data-en="straight to the GPU" data-zh="直达 GPU">straight to the GPU</span></div>
+              <svg class="stack-svg" viewBox="0 0 540 470" aria-hidden="true">
+          <g class="slab is-gpu" style="--i:0">
+            <path class="s-l" d="M28 372 L186 451 L186 463 L28 384 Z"/>
+            <path class="s-r" d="M186 451 L344 372 L344 384 L186 463 Z"/>
+            <path class="s-top" d="M28 372 L186 293 L344 372 L186 451 Z"/>
+            <line class="s-lead" x1="352" y1="378" x2="374" y2="378"/>
+            <text x="384" y="383">GPU</text>
+          </g>
+          <g class="slab is-lit" style="--i:1">
+            <path class="s-l" d="M28 326 L186 405 L186 417 L28 338 Z"/>
+            <path class="s-r" d="M186 405 L344 326 L344 338 L186 417 Z"/>
+            <path class="s-top" d="M28 326 L186 247 L344 326 L186 405 Z"/>
+            <line class="s-lead" x1="352" y1="332" x2="374" y2="332"/>
+            <text x="384" y="337">Retained node tree</text>
+          </g>
+          <g class="slab is-lit" style="--i:2">
+            <path class="s-l" d="M28 280 L186 359 L186 371 L28 292 Z"/>
+            <path class="s-r" d="M186 359 L344 280 L344 292 L186 371 Z"/>
+            <path class="s-top" d="M28 280 L186 201 L344 280 L186 359 Z"/>
+            <line class="s-lead" x1="352" y1="286" x2="374" y2="286"/>
+            <text x="384" y="291">Signals</text>
+          </g>
+          <g class="slab " style="--i:3">
+            <path class="s-l" d="M28 234 L186 313 L186 325 L28 246 Z"/>
+            <path class="s-r" d="M186 313 L344 234 L344 246 L186 325 Z"/>
+            <path class="s-top" d="M28 234 L186 155 L344 234 L186 313 Z"/>
+            <line class="s-lead" x1="352" y1="240" x2="374" y2="240"/>
+            <text x="384" y="245">Your UI</text>
+          </g>
+        </svg>
+            </div>
+          </div>
+
+          <div class="panel lock reveal">
+            <div>
+              <h3 data-en="Four backends, in lockstep" data-zh="四个后端，锁步一致">Four backends, in lockstep</h3>
+              <p data-en="One shader source. A CI gate keeps every renderer in sync." data-zh="同一份着色器源码，CI 门禁保证四端渲染器始终同步。">One shader source. A CI gate keeps every renderer in sync.</p>
+            </div>
+            <div class="lock-chain mono" aria-label="Metal, GLES3, D3D11, WebGL2">
+              <span>Metal</span><i>≡</i><span>GLES3</span><i>≡</i><span>D3D11</span><i>≡</i><span>WebGL2</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 05 VISUAL GATES -->
+      <section id="gates" class="sec">
+        <div class="wrap">
+          <header class="sec-head is-split reveal">
+            <div class="eyebrow mono"><span class="eb-num">05</span><span class="eb-rule"></span><span data-en="Visual gates" data-zh="视觉门禁">Visual gates</span></div>
+            <h2 class="sec-title"><span data-en="Agents see" data-zh="Agent 看得见">Agents see</span> <span class="t-dim" data-en="every pixel." data-zh="每一个像素。">every pixel.</span></h2>
+            <p class="sec-lede" data-en="Offscreen GPU frames, pixel diffs and layout audits, straight from the CLI. No window, no display." data-zh="离屏 GPU 出图、像素差分、布局审计，命令行直接完成。不需要窗口，也不需要显示器。">Offscreen GPU frames, pixel diffs and layout audits, straight from the CLI. No window, no display.</p>
+          </header>
+
+          <div class="gate-grid">
+            <div class="reveal" style="--d:1">
+              <div class="cmp" role="img" aria-label="The same layout rendered offscreen in dark and light themes">
+                <img class="cmp-a" src="./assets/arc-showcase-dark.webp" alt="" loading="lazy" decoding="async" width="1600" height="1089">
+                <img class="cmp-b" src="./assets/arc-showcase-light.webp" alt="" loading="lazy" decoding="async" width="1600" height="1089">
+                <span class="cmp-tag is-a mono" data-en="DARK" data-zh="暗场">DARK</span>
+                <span class="cmp-tag is-b mono" data-en="LIGHT" data-zh="亮场">LIGHT</span>
+                <div class="cmp-line" aria-hidden="true"><div class="cmp-knob"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 5.5 L3 10 L7.5 14.5M12.5 5.5 L17 10 L12.5 14.5"/></svg></div></div>
+              </div>
+              <p class="foot-note"><span data-en="Two real frames of one layout. Drag to compare: every edge lands on the same pixel." data-zh="同一布局的两帧真实输出。拖动对比：每一条边都落在同一个像素上。">Two real frames of one layout. Drag to compare: every edge lands on the same pixel.</span></p>
+            </div>
+
+            <div class="reveal" style="--d:2">
+              <ul class="gates">
+                <li><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 10.5 L8.5 14.5 L15.5 6"/></svg><div><code>ui::Tester</code><p data-en="Deterministic interaction tests, fully offscreen." data-zh="确定性的交互测试，全程离屏。">Deterministic interaction tests, fully offscreen.</p></div></li>
+                <li><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 10.5 L8.5 14.5 L15.5 6"/></svg><div><code>invar shot</code><p data-en="Renders any screen to a real GPU frame." data-zh="把任意界面渲染成真实的 GPU 帧。">Renders any screen to a real GPU frame.</p></div></li>
+                <li><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 10.5 L8.5 14.5 L15.5 6"/></svg><div><code>invar diff</code><p data-en="Compares frames pixel by pixel." data-zh="逐像素对比两帧输出。">Compares frames pixel by pixel.</p></div></li>
+                <li><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 10.5 L8.5 14.5 L15.5 6"/></svg><div><code>lg::assert_apple_ui</code><p data-en="Zero nested glass, zero scroll faults, craft audit." data-zh="零嵌套玻璃、零滚动故障，外加工艺审计。">Zero nested glass, zero scroll faults, craft audit.</p></div></li>
+              </ul>
+              <div class="gate-stat"><strong class="num">928</strong><span data-en="ui::Tester tests guard invar-arc alone" data-zh="仅 invar-arc 就有 928 个 ui::Tester 测试">ui::Tester tests guard invar-arc alone</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 06 ECOSYSTEM -->
+      <section id="ecosystem" class="sec">
+        <div class="wrap">
+          <div class="eco-top">
+            <header class="sec-head reveal">
+              <div class="eyebrow mono"><span class="eb-num">06</span><span class="eb-rule"></span><span data-en="Ecosystem" data-zh="生态">Ecosystem</span></div>
+              <h2 class="sec-title"><span data-en="58 packages," data-zh="58 个核心包，">58 packages,</span> <span class="t-dim" data-en="layer by layer." data-zh="层层分明。">layer by layer.</span></h2>
+            </header>
+            <div class="eco-actions reveal" style="--d:1">
+              <a class="btn btn-ghost" href="https://github.com/AFK-surf/invar/blob/main/AGENTS.md" target="_blank" rel="noopener">AGENTS.md ↗</a>
+            </div>
+          </div>
+          <div class="panel strata reveal" style="--d:1">
+          <div class="stratum">
+            <div class="stratum-h"><span class="st-n">3</span><strong data-en="Site and benchmarks" data-zh="站点与基准">Site and benchmarks</strong></div>
+            <div class="wall-names"><span>site</span><span>bench</span><span>bench_gpu</span></div>
+          </div>
+          <div class="stratum">
+            <div class="stratum-h"><span class="st-n">5</span><strong data-en="Liquid Glass" data-zh="液态玻璃">Liquid Glass</strong></div>
+            <div class="wall-names"><span class="is-key">glass</span><span class="is-key">lg</span><span>lg_pages</span><span>lg_shots</span><span>lg_web</span></div>
+          </div>
+          <div class="stratum">
+            <div class="stratum-h"><span class="st-n">9</span><strong data-en="Domain components" data-zh="领域组件">Domain components</strong></div>
+            <div class="wall-names"><span>code_field</span><span class="is-key">terminal</span><span>player</span><span>media</span><span>figure</span><span>webpage</span><span>updater</span><span>textdiff</span><span>runfs</span></div>
+          </div>
+          <div class="stratum">
+            <div class="stratum-h"><span class="st-n">6</span><strong data-en="Hosts, film, kit" data-zh="宿主、出片与套件">Hosts, film, kit</strong></div>
+            <div class="wall-names"><span>hostapi</span><span class="is-key">host</span><span>host_web</span><span class="is-key">film</span><span class="is-key">kit</span><span>icons</span></div>
+          </div>
+          <div class="stratum">
+            <div class="stratum-h"><span class="st-n">7</span><strong data-en="Tree, motion, navigation" data-zh="节点树、动效与导航">Tree, motion, navigation</strong></div>
+            <div class="wall-names"><span class="is-key">view</span><span>ui_context</span><span>headless</span><span class="is-key">ui</span><span class="is-key">motion</span><span class="is-key">editor</span><span class="is-key">nav</span></div>
+          </div>
+          <div class="stratum">
+            <div class="stratum-h"><span class="st-n">7</span><strong data-en="Graphics and effects" data-zh="图形与效果">Graphics and effects</strong></div>
+            <div class="wall-names"><span>shape</span><span>svg</span><span>ui_svg</span><span>font</span><span class="is-key">skia</span><span>ui_effect</span><span>layer1b_check</span></div>
+          </div>
+          <div class="stratum">
+            <div class="stratum-h"><span class="st-n">5</span><strong data-en="Layout and paint" data-zh="布局与绘制">Layout and paint</strong></div>
+            <div class="wall-names"><span class="is-key">flex</span><span>pixels</span><span class="is-key">paint</span><span>damage</span><span>layer1a_check</span></div>
+          </div>
+          <div class="stratum is-base">
+            <div class="stratum-h"><span class="st-n">16</span><strong data-en="Foundations" data-zh="基础库">Foundations</strong></div>
+            <div class="wall-names"><span>collections</span><span>utf16</span><span>halt</span><span>redacted</span><span>causal</span><span>dmath</span><span>color</span><span>codec</span><span>zip</span><span>pdftext</span><span class="is-key">signals</span><span>machine</span><span>headless_core</span><span class="is-key">text</span><span>shader_source</span><span>layer0_check</span></div>
+          </div>
+        </div>
+
+          <div class="arc-head reveal">
+            <div class="giant num">259</div>
+            <p><span data-en="components in invar-arc, each rebuilt natively on signals and the GPU renderer." data-zh="个 invar-arc 组件，全部基于信号与 GPU 渲染器原生重建。">components in invar-arc, each rebuilt natively on signals and the GPU renderer.</span> <a class="mono" style="color:var(--fg);white-space:nowrap" href="https://github.com/AFK-surf/invar-arc" target="_blank" rel="noopener">invar-arc ↗</a></p>
+          </div>
+          <div class="spectrum reveal" style="--d:1"><div style="--n:32;--k:1.00;--i:0" title="arc_surfaces 32"></div><div style="--n:30;--k:0.93;--i:1" title="arc_ai 30"></div><div style="--n:30;--k:0.87;--i:2" title="arc_ai_extras 30"></div><div style="--n:24;--k:0.80;--i:3" title="arc_data 24"></div><div style="--n:21;--k:0.73;--i:4" title="arc_inputs 21"></div><div style="--n:21;--k:0.67;--i:5" title="arc_pickers 21"></div><div style="--n:20;--k:0.60;--i:6" title="arc_actions 20"></div><div style="--n:20;--k:0.53;--i:7" title="arc_charts 20"></div><div style="--n:17;--k:0.47;--i:8" title="arc_disclosure 17"></div><div style="--n:15;--k:0.40;--i:9" title="arc_fx 15"></div><div style="--n:12;--k:0.33;--i:10" title="arc_feedback 12"></div><div style="--n:6;--k:0.27;--i:11" title="arc_text 6"></div><div style="--n:5;--k:0.20;--i:12" title="arc_shaders 5"></div><div style="--n:3;--k:0.13;--i:13" title="arc_showcase_fx 3"></div><div style="--n:2;--k:0.07;--i:14" title="arc_audio 2"></div><div style="--n:1;--k:0.00;--i:15" title="arc_richtext 1"></div></div>
+        <div class="spectrum-keys reveal" style="--d:2" aria-hidden="true"><div style="--n:32"><b>32</b>surfaces</div><div style="--n:30"><b>30</b>ai</div><div style="--n:30"><b>30</b>ai_extras</div><div style="--n:24"><b>24</b>data</div><div style="--n:21"><b>21</b>inputs</div><div style="--n:21"><b>21</b>pickers</div><div style="--n:20"><b>20</b>actions</div><div style="--n:20"><b>20</b>charts</div><div style="--n:17"><b>17</b>disclosure</div><div style="--n:15"><b>15</b>fx</div><div style="--n:12"><b>12</b>feedback</div><div style="--n:6"><b>6</b>text</div><div style="--n:5" class="is-tiny"><b>5</b>shaders</div><div style="--n:3" class="is-tiny"><b>3</b>showcase_fx</div><div style="--n:2" class="is-tiny"><b>2</b>audio</div><div style="--n:1" class="is-tiny"><b>1</b>richtext</div></div>
+        </div>
+        <div class="bleed reveal">
+          <div class="mq">
+          <div class="mq-row"><span>Button</span><span>Button group</span><span>Copy button</span><span>Confirm morph</span><span>Reactions</span><span>User menu</span><span>Split</span><span>Textarea</span><span>Search field</span><span>Number field</span><span>Scrub input</span><span>Shortcut recorder</span><span>Multi-select</span><span>Radio cards</span><span>Radio group</span><span>Rating</span><span>Elastic slider</span><span>Window range</span><span>Date picker</span><span>Color picker</span><span>Signature pad</span><span>Tabs</span><span>Table of contents progress</span><span>Expandable card</span><span>Dialog</span><span>Popover</span><span>Share access</span><span>Toast</span><span>Cookie consent</span><span>Skeleton</span><span>Usage meter</span><span>Avatar</span><span>Presence stack</span><span>Empty state</span><span>Bar chart</span><span>Brush chart</span><span>Sparkline</span><span>Animated counter</span><span>Split bar</span><span>Sankey flow</span><span>Realtime stream</span><span>Sortable data table</span><span>Reorderable list</span><span>JSON viewer</span><span>Chat thread</span><span>Card stack</span><span>Text morph</span><span>Share sheet</span><span>Dock</span><span>Gooey menu</span><span>Glass card</span><span>Wallet stack</span><span>Card to article</span><span>Lightbox gallery</span><span>Infinite moodboard</span><span>Now playing</span><span>Activity rings</span><span>Keycap keyboard</span><span>Code magic move</span><span>Feedback morph</span><span>Celebrate button</span><span>Charge session</span><span>Dot matrix loader</span><span>Page curl</span><span>Spoiler dust</span><span>Gravity well</span><span>Cursor trail draw</span><span>Agent plan</span><span>Reasoning block</span><span>AI workflow</span><span>Image generation</span><span>Meeting summary</span><span>PII redaction</span><span>Provider keys</span><span>TL;DR toggle</span><span>Enrich column</span><span>Agent cursor</span><span>AI command</span><span>Image reveal</span><span>Ghost mascot</span><span>Upgrade prompt</span><span>Team switcher</span><span>Install snippet</span><span>DNS resolution</span><span>Vector search</span><span>Mixture of experts</span><span>Reasoning tree</span></div>
+          <div class="mq-row is-rev"><span>Action button</span><span>Floating button group</span><span>Action swap</span><span>Hold to confirm</span><span>Dropdown menu</span><span>Theme switcher</span><span>Rise</span><span>Password field</span><span>Expanding search</span><span>Money input</span><span>Tag input</span><span>Select</span><span>Morph select</span><span>Billing toggle</span><span>Switch</span><span>Toggle group</span><span>Range histogram slider</span><span>Lens range</span><span>Date range picker</span><span>Emoji picker</span><span>File dropzone</span><span>Breadcrumb</span><span>Scroll area</span><span>Resizable panels</span><span>Drawer</span><span>Hover card</span><span>Confirm popover</span><span>Toast stack</span><span>Undo toast</span><span>Stepper</span><span>Onboarding checklist</span><span>Avatar group</span><span>Card</span><span>Metric ticker</span><span>Donut chart</span><span>Waffle chart</span><span>Gauge</span><span>Ridgeline</span><span>Beeswarm</span><span>Funnel chart</span><span>Race bar chart</span><span>Tree table</span><span>Filter toolbar</span><span>Timeline</span><span>Image compare</span><span>Text reveal</span><span>Text shimmer</span><span>Action morph</span><span>Liquid tab bar</span><span>Glass menu</span><span>Glass tab bar</span><span>Control center</span><span>Link unfurl</span><span>Photo grid</span><span>Gradient mesh</span><span>Voice recorder</span><span>Time dial</span><span>Slot text</span><span>Typewriter terminal</span><span>Morph loader</span><span>Black hole</span><span>Arming switch</span><span>Sticker peel</span><span>Orbit logos</span><span>Dot grid</span><span>Ink fluid</span><span>Agent status</span><span>Agent timeline</span><span>Source cards</span><span>Code suggestion</span><span>Dictation button</span><span>Reply draft</span><span>Response feedback</span><span>Generation stats</span><span>Connector setup</span><span>Ticket router</span><span>Provider status</span><span>Starter prompts</span><span>AI spark</span><span>Cube mascot</span><span>Referral card</span><span>Live visitors</span><span>Data flow</span><span>Model training</span><span>Branch graph</span><span>Speculative decoding</span></div>
+          <div class="mq-row"><span>Split button</span><span>Expanding button group</span><span>Icon morph</span><span>Swipe actions</span><span>Context menu</span><span>Eclipse</span><span>Input</span><span>Password strength</span><span>Inline edit</span><span>Phone input</span><span>Mention input</span><span>Combobox</span><span>Chip group</span><span>Checkbox</span><span>Segmented control</span><span>Slider</span><span>Ruler slider</span><span>Calendar</span><span>Time picker</span><span>Rich text editor</span><span>Avatar upload</span><span>Mega menu morph</span><span>Accordion</span><span>Expandable text</span><span>Bottom sheet</span><span>Tooltip</span><span>Alert</span><span>Announcement bar</span><span>Progress</span><span>Countdown</span><span>Pagination</span><span>Badge</span><span>Metric card</span><span>Line chart</span><span>Streamgraph</span><span>Slope chart</span><span>Activity heatmap</span><span>Treemap</span><span>Sunburst</span><span>Radar chart</span><span>Data grid</span><span>Tree view</span><span>Code block</span><span>Comment thread</span><span>Carousel</span><span>In-view title</span><span>Wave text</span><span>Morph nav</span><span>Orbit menu</span><span>Glass segmented</span><span>Sheet stack</span><span>Holo card</span><span>Product gallery</span><span>Cover flow</span><span>Voice orb</span><span>Booking pill</span><span>Date reel</span><span>Sand text</span><span>Stretch refresh</span><span>Skeleton morph</span><span>Slide to confirm</span><span>Padlock toggle</span><span>Ticket tear</span><span>Prize wheel</span><span>Image trail</span><span>Gesture onboarding</span><span>Tool call</span><span>Context window</span><span>Model card</span><span>Ghost text</span><span>Speech player</span><span>Agent handoff</span><span>LLM cost calculator</span><span>AI translate</span><span>Smart form fill</span><span>Ask your data</span><span>Training run</span><span>AI mascot</span><span>Pixel mascot</span><span>Tone tuner</span><span>Trial banner</span><span>Social proof toast</span><span>Payment flow</span><span>Multi-region failover</span><span>Agent loop</span><span>Prompt cache</span></div>
+        </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- FINALE -->
+    <section id="finale" class="finale">
+      <div class="wrap finale-body reveal">
+        <div class="mobile-plate-stage" aria-hidden="true">
+          <picture class="mobile-plate is-dark-plate">
+            <source media="(min-width: 901px) and (pointer: fine)" srcset="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+            <img class="mobile-plate-img" src="./assets/invar-mobile-dark.webp" alt="" width="600" height="600" loading="lazy" decoding="async">
+          </picture>
+          <picture class="mobile-plate is-light-plate">
+            <source media="(min-width: 901px) and (pointer: fine)" srcset="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+            <img class="mobile-plate-img" src="./assets/invar-mobile-light.webp" alt="" width="600" height="600" loading="lazy" decoding="async">
+          </picture>
+        </div>
+        <div class="kicker mono" data-en="Powered by Pion" data-zh="由 Pion 驱动">Powered by Pion</div>
+        <h2><span data-en="Built on" data-zh="构建于">Built on</span> <span class="t-dim" data-en="Pion." data-zh="Pion。">Pion.</span></h2>
+        <p class="finale-sub" data-en="The zero-LLVM systems language underneath every pixel." data-zh="每一个像素之下，是零 LLVM 的系统语言。">The zero-LLVM systems language underneath every pixel.</p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="__SIBLING_URL__" data-en="Explore Pion →" data-zh="探索 Pion →">Explore Pion →</a>
+          <a class="btn btn-ghost" href="__STUDIO_URL__" target="_blank" rel="noopener" data-en="WebGL2 Studio ↗" data-zh="在线展厅 ↗">WebGL2 Studio ↗</a>
+        </div>
+      </div>
+      <div class="wrap">
+        <footer class="footer">
+          <div class="footer-brand">
+            <img src="./assets/invar-mark-dark.svg" data-dark-src="./assets/invar-mark-dark.svg" data-light-src="./assets/invar-mark-light.svg" alt="" width="18" height="18">
+            <strong>Invar</strong>
+            <span class="mono">AFK-surf / MIT</span>
+          </div>
+          <nav class="footer-links" aria-label="Footer">
+            <a href="https://github.com/AFK-surf/invar" target="_blank" rel="noopener">GitHub</a>
+            <a href="https://github.com/AFK-surf/invar/blob/main/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a>
+            <a href="https://github.com/AFK-surf/invar-arc" target="_blank" rel="noopener">invar-arc</a>
+            <a href="__STUDIO_URL__" target="_blank" rel="noopener" data-en="Studio" data-zh="在线展厅">Studio</a>
+            <a href="__SIBLING_URL__">Pion</a>
+          </nav>
+        </footer>
+      </div>
+    </section>
+  </main>
+
+  <script type="module">
+    import { initSite } from './site.mjs';
+    initSite({ sculpture: 'invar', brandKey: 'invar' });
+  </script>
+</body>
+</html>

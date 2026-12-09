@@ -68,11 +68,22 @@ retain their respective copyright notices and licenses:
 ## 4. Inter Variable Font (`4.001;git-9221beed3`)
 
 - **Files**: `web/inter.woff2` (subset variable font, loaded by `web/index.html`
-  and `packages/site/src/main.pion`).
+  and `packages/site/src/main.pion`, `website/src/main.pion`).
 - **Source**: <https://github.com/rsms/inter/tree/9221beed3>
 - **License**: SIL Open Font License 1.1 (full text in
   [`LICENSES/OFL-1.1.txt`](LICENSES/OFL-1.1.txt))
 - **Copyright**: `Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)`
+
+---
+
+## 4b. JetBrains Mono Variable Font
+
+- **Files**: `website/web/assets/jetbrains-mono.woff2` (variable font loaded by
+  `website/web/index.html` and bundled by `website/src/main.pion`).
+- **Source**: <https://github.com/JetBrains/JetBrainsMono>
+- **License**: SIL Open Font License 1.1 (full text in
+  [`LICENSES/OFL-1.1.txt`](LICENSES/OFL-1.1.txt))
+- **Copyright**: `Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)`
 
 ---
 

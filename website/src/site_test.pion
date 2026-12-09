@@ -1,0 +1,106 @@
+test "parse_site_args_defaults" {
+  match parse_site_args(["invar_site"]) {
+    Ok((out_dir, wasm, rt, phone, studio, pion_url, studio_url, src, shell_only)) => {
+      debug_assert(out_dir == "website/dist")
+      debug_assert(wasm == "")
+      debug_assert(rt == "")
+      debug_assert(phone == "")
+      debug_assert(studio == "")
+      debug_assert(pion_url == "https://github.com/AFK-surf/pion")
+      debug_assert(studio_url == "https://github.com/AFK-surf/invar")
+      debug_assert(src == "website")
+      debug_assert(!shell_only)
+    }
+    Err(e) => panic("unexpected err: " + e)
+  }
+}
+
+test "parse_site_args_studio_dir_switches_default_studio_url" {
+  match parse_site_args([
+    "invar_site",
+    "out/site",
+    "--wasm",
+    "out/brand_rt.wasm",
+    "--phone-dir",
+    "out/phone",
+    "--studio-dir",
+    "out/studio",
+    "--pion-url",
+    "https://afk-surf.github.io/pion/",
+  ]) {
+    Ok((out_dir, wasm, rt, phone, studio, pion_url, studio_url, src, shell_only)) => {
+      debug_assert(out_dir == "out/site")
+      debug_assert(wasm == "out/brand_rt.wasm")
+      debug_assert(rt == "")
+      debug_assert(phone == "out/phone")
+      debug_assert(studio == "out/studio")
+      debug_assert(pion_url == "https://afk-surf.github.io/pion/")
+      debug_assert(studio_url == "./studio/")
+      debug_assert(src == "website")
+      debug_assert(!shell_only)
+    }
+    Err(e) => panic("unexpected err: " + e)
+  }
+}
+
+test "derive_web_rt_path_variants" {
+  debug_assert(derive_web_rt_path("brand_rt.wasm") == "pion_wasm_rt_web.mjs")
+  debug_assert(derive_web_rt_path("out/brand_rt.wasm") == "out/pion_wasm_rt_web.mjs")
+  debug_assert(derive_web_rt_path("/tmp/x/brand_rt.wasm") == "/tmp/x/pion_wasm_rt_web.mjs")
+}
+
+test "parse_site_args_rejects_bad_flags" {
+  match parse_site_args(["invar_site", "--bogus"]) {
+    Ok(_) => panic("expected error for unknown flag")
+    Err(_) => ()
+  }
+  match parse_site_args(["invar_site", "--phone-dir"]) {
+    Ok(_) => panic("expected error for missing --phone-dir value")
+    Err(_) => ()
+  }
+  match parse_site_args(["invar_site", "--studio-dir"]) {
+    Ok(_) => panic("expected error for missing --studio-dir value")
+    Err(_) => ()
+  }
+}
+
+test "render_index_html_substitutes_and_validates" {
+  let tpl = "<html data-has-wasm=\"__HAS_WASM__\" data-has-phone=\"__HAS_PHONE__\"><a href=\"__SIBLING_URL__\">Pion</a><a href=\"__STUDIO_URL__\">Studio</a>"
+  match render_index_html(tpl, "https://github.com/AFK-surf/pion", "./studio/", true, true) {
+    Ok(out) => {
+      debug_assert(out.contains("https://github.com/AFK-surf/pion"))
+      debug_assert(out.contains("./studio/"))
+      debug_assert(!out.contains("__SIBLING_URL__"))
+      debug_assert(!out.contains("__STUDIO_URL__"))
+    }
+    Err(e) => panic("unexpected err: " + e)
+  }
+  // Reject protocol-relative, quote injection, local loopback, and forbidden middot
+  debug_assert(!is_valid_public_url(""))
+  debug_assert(!is_valid_public_url("//evil.example/x"))
+  debug_assert(!is_valid_public_url("https://example.com/\" onclick=\"x"))
+  debug_assert(!is_valid_public_url("http://127.0.0.1:8080/"))
+  debug_assert(!is_valid_public_url("https://localhost/"))
+  debug_assert(is_valid_public_url("https://afk-surf.github.io/pion/"))
+  debug_assert(is_valid_public_url("./studio/"))
+  match render_index_html("bad · dot __SIBLING_URL__ __STUDIO_URL__", "https://github.com/AFK-surf/pion", "./studio/", true, true) {
+    Ok(_) => panic("expected forbidden middot rejection")
+    Err(_) => ()
+  }
+}
+
+test "render_headers_and_redirects" {
+  let h = render_headers()
+  debug_assert(h.contains("application/wasm"))
+  debug_assert(h.contains("/phone/*.wasm"))
+  debug_assert(h.contains("/studio/*.wasm"))
+  debug_assert(h.contains("nosniff"))
+  debug_assert(render_redirects().contains("301"))
+}
+
+test "site_manifest_lists_expected_counts" {
+  debug_assert(site_web_files().length() == 3)
+  debug_assert(site_asset_files().length() == 10)
+  debug_assert(phone_bundle_files().length() == 6)
+  debug_assert(studio_bundle_files().length() == 6)
+}

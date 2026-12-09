@@ -1,0 +1,1626 @@
+// Real Invar packages/lg iOS 27 showcase app — compiled from Pure Pion straight to WebGL2 WASM.
+// Crafted to hardcore iOS 27 standards using 100% real packages/lg components & physics:
+// - Full-bleed <lg::NavPush> (0..874pt, zero status-bar seam) with Apple overdamped spring parallax, edge shadow & left-edge swipe-back
+// - Scroll-driven 34pt Large Title collapsing smoothly into 17pt Semibold centered nav title over full-strength progressive top blur
+// - Signature iOS 27 <lg::TabSearchDock>: [ Settings | Controls | Inbox ] <-> (Active Tab) + [ Search ] symmetric liquid spring morph
+// - Authentic iOS Settings: 50pt Hero Apple Account card, 28pt colored rounded-square Settings icon badges, real NavPush sub-pages
+// - Authentic iOS Controls: crisp SF-Symbol-grade Wi-Fi / Bluetooth / AirDrop / Focus icons on clean neutral cards with vibrant circular badges,
+//   live System Tint re-theming across every control (including ProgressBar & iMessage bubbles), interactive Optimize cache
+// - Authentic iOS Messages: circular monogram avatars, left blue unread dots, real timestamps, '+' Quick Insert popover, spring-popping bubbles & auto-scroll
+
+import "headless"
+import "host_web"
+import "hostapi"
+import "lg"
+import "motion"
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+fn ic(kind : lg::IconKind) -> (view::View, () -> Int64) -> Unit {
+  fn(v : view::View, ink : () -> Int64) -> Unit {
+    lg::icon_node(v, kind, size=18.0, ink=ink) |> ignore
+  }
+}
+
+/// Pure-vector 29x29pt rounded-square glyph (r=7.5pt) for authentic iOS 27 Settings icons.
+fn ios_badge_shape(color : Int64) -> paint::Shape {
+  let pts : Array[Double] = [0.000, 7.500, 0.144, 6.037, 0.571, 4.630, 1.264, 3.333, 2.197, 2.197, 3.333, 1.264, 4.630, 0.571, 6.037, 0.144, 7.500, 0.000, 21.500, 0.000, 22.963, 0.144, 24.370, 0.571, 25.667, 1.264, 26.803, 2.197, 27.736, 3.333, 28.429, 4.630, 28.856, 6.037, 29.000, 7.500, 29.000, 21.500, 28.856, 22.963, 28.429, 24.370, 27.736, 25.667, 26.803, 26.803, 25.667, 27.736, 24.370, 28.429, 22.963, 28.856, 21.500, 29.000, 7.500, 29.000, 6.037, 28.856, 4.630, 28.429, 3.333, 27.736, 2.197, 26.803, 1.264, 25.667, 0.571, 24.370, 0.144, 22.963, 0.000, 21.500]
+  paint::shape_of([(pts, true)], fill=color)
+}
+
+/// Authentic iOS 27 Settings 29x29pt rounded-square colored SF icon badge (r=7.5pt vector glyph).
+fn draw_ios_badge(parent : view::View, kind : lg::IconKind, bg : Int64) -> Unit {
+  let _ = parent.box(fn(sq : view::View) -> Unit {
+    sq
+    .width(view::Live::Is(Some(29.0)))
+    .height(view::Live::Is(Some(29.0)))
+    .shrink(view::Live::Is(0.0))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .lies_along(view::Live::Is(view::Lies::Middle))
+    .shapes(view::Live::Is([ios_badge_shape(bg)]))
+    let _ = lg::icon_node(sq, kind, size=16.5, ink=fn() { 0xFFFFFFFFL })
+  })
+}
+
+/// Authentic iOS 27 30x30pt circular contact monogram badge (used in Search rows to match Messages/Account avatars).
+fn draw_ios_monogram(parent : view::View, initials : String, bg : () -> Int64) -> Unit {
+  let _ = parent.box(fn(av : view::View) -> Unit {
+    av
+    .width(view::Live::Is(Some(30.0)))
+    .height(view::Live::Is(Some(30.0)))
+    .radius(view::Live::Is(15.0))
+    .shrink(view::Live::Is(0.0))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .lies_along(view::Live::Is(view::Lies::Middle))
+    .ground(view::Live::By(bg))
+    let _ = av.box(fn(ini : view::View) -> Unit {
+      let _ = ini
+      .words(view::Live::Is(initials), look=lg::words_at(12.0, weight=600, lines=1))
+      .ink(view::Live::Is(0xFFFFFFFFL))
+    })
+  })
+}
+
+/// Authentic iOS 27 InsetGroupedList card (r=lg::r_card=20pt, clips(true), zero inner floating hover pills).
+fn ios_grouped_section(
+  parent : view::View,
+  header : () -> String,
+  body : (view::View) -> Unit,
+) -> Unit {
+  let _ = parent.box(fn(sec : view::View) -> Unit {
+    sec.gap(view::Live::Is(6.0))
+    sec.show(fn() { header() != "" }, fn(hdr : view::View) -> Unit {
+      let _ = hdr
+      .padding(view::Live::Is((16.0, 0.0, 16.0, 0.0)))
+      .words(view::Live::By(header), look=lg::words_at(12.0, weight=600, lines=1))
+      .ink(view::Live::By(fn() { lg::surface_in(hdr).ink_secondary }))
+    })
+    let _ = sec.box(fn(card : view::View) -> Unit {
+      card
+      .radius(view::Live::Is(lg::r_card))
+      .clips(view::Live::Is(true))
+      .ground(view::Live::By(fn() { lg::surface_in(card).card }))
+      .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface_in(card).separator) }))
+      body(card)
+    })
+  })
+}
+
+/// Authentic iOS 27 full-bleed edge-to-edge grouped row: vertically centered badge/avatar, press-only full-cell highlight
+/// clipped cleanly to outer card corners (zero non-concentric inset gray capsule!), flush text-aligned 0.5pt hairline divider.
+fn ios_grouped_row(
+  parent : view::View,
+  title : () -> String,
+  subtitle : () -> String,
+  value : () -> String,
+  lead : (view::View) -> Unit,
+  chevron : Bool,
+  show_sep : Bool,
+  on_press : () -> Unit,
+) -> Unit {
+  let _ = parent.box(fn(wrap : view::View) -> Unit {
+    let _ = headless::button(
+      wrap,
+      title,
+      fn(_e) -> Unit { on_press() },
+      fn(b : view::View, btn : headless::Button) -> Unit {
+        let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
+        b
+        .row(view::Live::Is(true))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .padding(view::Live::Is((15.0, 11.0, 14.0, 11.0)))
+        .gap(view::Live::Is(12.0))
+        .ground(view::Live::By(fn() {
+          let p = press_t()
+          if p > 0.005 { lg::alpha(lg::surface_in(b).row_hover, p) } else { 0x00000000L }
+        }))
+        lead(b)
+        b.box(fn(col : view::View) -> Unit {
+          col.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).min_width(view::Live::Is(Some(0.0))).gap(view::Live::Is(1.5))
+          col.box(fn(tw : view::View) -> Unit {
+            let _ = tw
+            .words(view::Live::By(title), look=lg::words_at(15.0, weight=500, lines=1))
+            .ink(view::Live::By(fn() { lg::surface_in(tw).ink }))
+          })
+          col.show(fn() { subtitle() != "" }, fn(sw : view::View) -> Unit {
+            let _ = sw
+            .words(view::Live::By(subtitle), look=lg::words_at(12.5, lines=1))
+            .ink(view::Live::By(fn() { lg::surface_in(sw).ink_secondary }))
+          })
+        })
+        b.show(fn() { value() != "" }, fn(vw : view::View) -> Unit {
+          let _ = vw
+          .shrink(view::Live::Is(0.0))
+          .words(view::Live::By(value), look=lg::words_at(13.5, lines=1))
+          .ink(view::Live::By(fn() { lg::surface_in(vw).ink_secondary }))
+        })
+        if chevron {
+          let _ = lg::icon_node(b, .ChevronRight, size=13.0, ink=fn() { lg::surface_in(b).ink_tertiary })
+        }
+      },
+    )
+    if show_sep {
+      let _ = wrap.box(fn(sep_pad : view::View) -> Unit {
+        sep_pad.padding(view::Live::Is((56.0, 0.0, 0.0, 0.0)))
+        let _ = sep_pad.box(fn(line : view::View) -> Unit {
+          let _ = line.height(view::Live::Is(Some(lg::hairline_w))).ground(view::Live::By(fn() { lg::surface_in(line).separator }))
+        })
+      })
+    }
+  })
+}
+
+fn tab_face(kind : lg::IconKind, name : String) -> (view::View, () -> Int64) -> Unit {
+  fn(f : view::View, ink : () -> Int64) -> Unit {
+    <ui::Col in={f} gap={2.0} align={.Middle}>
+      <lg::Icon kind={kind} size={18.5} color_by={ink} />
+      <ui::Text text={name} size={10.0} weight={550} color_by={ink} />
+    </ui::Col>
+  }
+}
+
+/// Authentic iOS 27 Settings Hero Apple Account Card (50pt monogram avatar + 18pt Semibold name + subtitle + chevron).
+fn apple_account_card(
+  parent : view::View,
+  name : () -> String,
+  on_press : () -> Unit,
+) -> Unit {
+  let _ = headless::button(
+    parent,
+    fn() { name() + " Apple Account" },
+    fn(_e) -> Unit { on_press() },
+    fn(b : view::View, btn : headless::Button) -> Unit {
+      let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
+      b
+      .row(view::Live::Is(true))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .padding(view::Live::Is((14.0, 13.0, 14.0, 13.0)))
+      .gap(view::Live::Is(13.0))
+      .radius(view::Live::Is(22.0))
+      .ground(view::Live::By(fn() {
+        let s = lg::surface_in(b)
+        let p = press_t()
+        if p > 0.005 {
+          lg::lerp_color(s.card, s.row_hover, p)
+        } else {
+          s.card
+        }
+      }))
+      .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface_in(b).separator) }))
+
+      // 50pt circular Apple Account monogram avatar
+      b.box(fn(av : view::View) -> Unit {
+        av
+        .width(view::Live::Is(Some(50.0)))
+        .height(view::Live::Is(Some(50.0)))
+        .radius(view::Live::Is(25.0))
+        .shrink(view::Live::Is(0.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .ground(view::Live::By(fn() { lg::colors_in(av).accent }))
+        let _ = av.box(fn(init : view::View) -> Unit {
+          let _ = init
+          .words(view::Live::Is("LC"), look=lg::words_at(19.0, weight=600, lines=1))
+          .ink(view::Live::Is(0xFFFFFFFFL))
+        })
+      })
+
+      // Name + Apple Account subtitle
+      b.box(fn(col : view::View) -> Unit {
+        col.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).min_width(view::Live::Is(Some(0.0))).gap(view::Live::Is(2.0))
+        col.box(fn(nm : view::View) -> Unit {
+          let _ = nm
+          .words(view::Live::By(name), look=lg::words_at(18.0, weight=600, lines=1))
+          .ink(view::Live::By(fn() { lg::surface_in(nm).ink }))
+        })
+        let _ = col.box(fn(sub : view::View) -> Unit {
+          let _ = sub
+          .words(view::Live::Is("Apple Account, iCloud+ & More"), look=lg::words_at(12.5, lines=1))
+          .ink(view::Live::By(fn() { lg::surface_in(sub).ink_secondary }))
+        })
+      })
+
+      let _ = lg::icon_node(b, .ChevronRight, size=14.0, ink=fn() { lg::surface_in(b).ink_tertiary })
+    },
+  )
+}
+
+/// Authentic iOS 27 Control Center squircle tile:
+/// Clean solid neutral card + spring press bounce + 40pt circular icon badge animating cleanly between neutral and vibrant system tint.
+fn control_tile(
+  parent : view::View,
+  kind : lg::IconKind,
+  title : String,
+  on_label : String,
+  active_tint : () -> Int64,
+  on : () -> Bool,
+  on_toggle : (Bool) -> Unit,
+) -> Unit {
+  let press_way = motion::NodeWay::new(0.0)
+  let active_way = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
+  let _ = headless::button(
+    parent,
+    fn() { title },
+    fn(_e) -> Unit { on_toggle(!signals::untracked(on)) },
+    fn(b : view::View, btn : headless::Button) -> Unit {
+      b.reacts(at_start=false, fn() { btn.pressed() }, fn(p : Bool) -> Unit {
+        press_way.go(b, if p { 1.0 } else { 0.0 }, motion::backdrop_press_spring)
+      })
+      b.reacts(at_start=false, on, fn(v : Bool) -> Unit {
+        active_way.go(b, if v { 1.0 } else { 0.0 }, motion::snappy_damped)
+      })
+      b
+      .fill()
+      .radius(view::Live::Is(lg::r_card))
+      .padding(view::Live::Is((14.0, 14.0, 14.0, 14.0)))
+      .gap(view::Live::Is(12.0))
+      .scale(
+        view::Live::By(fn() { 1.0 - 0.055 * lg::clamp(press_way.shown(b), 0.0, 1.0) }),
+        about=view::Pivot::At(0.5, 0.5),
+      )
+      .ground(view::Live::By(fn() { lg::surface_in(b).card }))
+      .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface_in(b).separator) }))
+
+      b.box(fn(badge : view::View) -> Unit {
+        badge
+        .width(view::Live::Is(Some(40.0)))
+        .height(view::Live::Is(Some(40.0)))
+        .radius(view::Live::Is(20.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .ground(view::Live::By(fn() {
+          let t = lg::clamp(active_way.shown(badge), 0.0, 1.0)
+          let idle = if lg::is_dark_in(badge) { 0xFFFFFF1AL } else { 0x78788022L }
+          lg::lerp_color(idle, active_tint(), t)
+        }))
+        let _ = lg::icon_node(
+          badge,
+          kind,
+          size=21.0,
+          ink=fn() {
+            let t = lg::clamp(active_way.shown(badge), 0.0, 1.0)
+            lg::lerp_color(lg::surface_in(badge).ink, 0xFFFFFFFFL, t)
+          },
+        )
+      })
+
+      let _ = b.box(fn(info : view::View) -> Unit {
+        info.gap(view::Live::Is(2.0))
+        info.box(fn(tw : view::View) -> Unit {
+          let _ = tw
+          .words(view::Live::Is(title), look=lg::words_at(14.5, weight=600, lines=1))
+          .ink(view::Live::By(fn() { lg::surface_in(tw).ink }))
+        })
+        let _ = info.box(fn(sw : view::View) -> Unit {
+          let _ = sw
+          .words(view::Live::By(fn() { if on() { on_label } else { "Off" } }), look=lg::words_at(12.5, lines=1))
+          .ink(view::Live::By(fn() { lg::surface_in(sw).ink_secondary }))
+        })
+      })
+    },
+  )
+}
+
+/// Authentic iOS 27 Messages Inbox row: left blue unread dot + 42pt colored monogram avatar + sender/time/chevron + 2-line preview.
+fn inbox_thread_row(
+  parent : view::View,
+  initials : String,
+  avatar_bg : () -> Int64,
+  name : () -> String,
+  preview : () -> String,
+  timestamp : () -> String,
+  unread : () -> Bool,
+  show_sep : Bool,
+  on_press : () -> Unit,
+) -> Unit {
+  let unread_way = motion::NodeWay::new(if signals::untracked(unread) { 1.0 } else { 0.0 })
+  let _ = parent.box(fn(wrap : view::View) -> Unit {
+    wrap.reacts(at_start=false, unread, fn(u : Bool) -> Unit {
+      unread_way.go(wrap, if u { 1.0 } else { 0.0 }, motion::snappy_damped)
+    })
+    let _ = headless::button(
+      wrap,
+      name,
+      fn(_e) -> Unit { on_press() },
+      fn(b : view::View, btn : headless::Button) -> Unit {
+        let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
+        b
+        .row(view::Live::Is(true))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .padding(view::Live::Is((14.0, 12.0, 14.0, 12.0)))
+        .gap(view::Live::Is(12.0))
+        .ground(view::Live::By(fn() {
+          let s = lg::surface_in(b)
+          let p = press_t()
+          if p > 0.005 {
+            lg::alpha(s.row_hover, p)
+          } else {
+            0x00000000L
+          }
+        }))
+
+        // 40pt circular colored Contact Monogram Avatar (r=20 <= lg::r_card=20)
+        b.box(fn(av : view::View) -> Unit {
+          av
+          .width(view::Live::Is(Some(40.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .radius(view::Live::Is(20.0))
+          .shrink(view::Live::Is(0.0))
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          .lies_along(view::Live::Is(view::Lies::Middle))
+          .ground(view::Live::By(avatar_bg))
+          let _ = av.box(fn(ini : view::View) -> Unit {
+            let _ = ini
+            .words(view::Live::Is(initials), look=lg::words_at(15.5, weight=600, lines=1))
+            .ink(view::Live::Is(0xFFFFFFFFL))
+          })
+        })
+
+        // Middle column: [ Name   Timestamp > ] + 2-line preview
+        let _ = b.box(fn(col : view::View) -> Unit {
+          col.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).min_width(view::Live::Is(Some(0.0))).gap(view::Live::Is(3.0))
+          col.box(fn(hdr : view::View) -> Unit {
+            hdr.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(6.0))
+            hdr.show(unread, fn(dot : view::View) -> Unit {
+              let _ = dot
+              .width(view::Live::Is(Some(8.0)))
+              .height(view::Live::Is(Some(8.0)))
+              .radius(view::Live::Is(4.0))
+              .shrink(view::Live::Is(0.0))
+              .scale(view::Live::By(fn() { lg::clamp(unread_way.shown(dot), 0.0, 1.0) }), about=view::Pivot::At(0.5, 0.5))
+              .ground(view::Live::By(fn() { lg::alpha(lg::colors_in(dot).accent, lg::clamp(unread_way.shown(dot), 0.0, 1.0)) }))
+            })
+            hdr.box(fn(nm : view::View) -> Unit {
+              let _ = nm
+              .grow(view::Live::Is(1.0))
+              .shrink(view::Live::Is(1.0))
+              .min_width(view::Live::Is(Some(0.0)))
+              .words(view::Live::By(name), look=lg::words_at(15.0, weight=600, lines=1))
+              .ink(view::Live::By(fn() { lg::surface_in(nm).ink }))
+            })
+            hdr.box(fn(ts : view::View) -> Unit {
+              let _ = ts
+              .shrink(view::Live::Is(0.0))
+              .words(view::Live::By(timestamp), look=lg::words_at(12.5, lines=1))
+              .ink(view::Live::By(fn() { lg::surface_in(ts).ink_secondary }))
+            })
+            let _ = lg::icon_node(hdr, .ChevronRight, size=12.0, ink=fn() { lg::surface_in(hdr).ink_tertiary })
+          })
+          let _ = col.box(fn(pv : view::View) -> Unit {
+            let _ = pv
+            .words(view::Live::By(preview), look=lg::words_at(13.0, wrap=true, lines=2))
+            .ink(view::Live::By(fn() { lg::surface_in(pv).ink_secondary }))
+          })
+        })
+      },
+    )
+    if show_sep {
+      let _ = wrap.box(fn(sep_pad : view::View) -> Unit {
+        sep_pad.padding(view::Live::Is((66.0, 0.0, 0.0, 0.0)))
+        let _ = sep_pad.box(fn(line : view::View) -> Unit {
+          let _ = line.height(view::Live::Is(Some(lg::hairline_w))).ground(view::Live::By(fn() { lg::surface_in(line).separator }))
+        })
+      })
+    }
+  })
+}
+
+fn build_app(root : view::View) -> Unit {
+  let tab = signals::signal(0)
+  let tab_fade_ready = signals::signal(false)
+  let dark_sig = signals::signal(lg::is_dark())
+  ui::on_message("site-theme", fn(payload : String, _bytes) -> Unit {
+    let want_dark = payload == "dark" || payload == "1"
+    if dark_sig.get() != want_dark {
+      dark_sig.set(want_dark)
+      lg::set_dark(Some(want_dark))
+    }
+  })
+  let search_open = signals::signal(false)
+  let search_query = signals::signal("")
+  let search = ui::Field::new()
+
+  // Persistent per-tab & chat scroll controllers
+  let scroll_settings = view::Scroll::new()
+  let scroll_controls = view::Scroll::new()
+  let scroll_inbox = view::Scroll::new()
+  let scroll_chat = view::Scroll::new()
+
+  // Settings state
+  let display_name = signals::signal("Lin Chen")
+  let true_tone = signals::signal(true)
+  let icloud = signals::signal(true)
+  let brightness = signals::signal(74.0)
+  let text_sz = signals::signal(15)
+  let auto_lock = signals::signal(1)
+  let lock_opts = [
+    lg::LiquidSelectOption::new(label="1 Min"),
+    lg::LiquidSelectOption::new(label="2 Min"),
+    lg::LiquidSelectOption::new(label="Never"),
+  ]
+
+  // Settings pushed sub-page states
+  let notif_allow = signals::signal(true)
+  let notif_preview = signals::signal(1)
+  let notif_lock = signals::signal(true)
+  let notif_banners = signals::signal(true)
+  let priv_loc = signals::signal(true)
+  let priv_track = signals::signal(false)
+  let priv_analytics = signals::signal(false)
+  let priv_disc = signals::signal(false)
+
+  // Overlays state
+  let share_open = signals::signal(false)
+  let share_public = signals::signal(true)
+  let share_link = ui::Field::new(text="invar.dev/share/7f3a")
+  let ctrl_menu_open = signals::signal(false)
+  let inbox_menu_open = signals::signal(false)
+  let chat_menu_open = signals::signal(false)
+  let plus_pop_open = signals::signal(false)
+  let sheet_open = signals::signal(false)
+  let sheet_exp = signals::signal(false)
+  let profile_name = ui::Field::new(text="Lin Chen")
+  let profile_sync = signals::signal(true)
+  let dialog_open = signals::signal(false)
+
+  // Controls state
+  let wifi = signals::signal(true)
+  let bt = signals::signal(true)
+  let airdrop = signals::signal(true)
+  let focus = signals::signal(false)
+  let volume = signals::signal(62.0)
+  let anc = signals::signal(1)
+  let storage_used = signals::signal(0.68)
+  let swatch_idx = signals::signal(0)
+  let disc_open = signals::signal(false)
+  let swatches = [
+    lg::LiquidSwatch::new(0x0088FFFFL, "Blue"),
+    lg::LiquidSwatch::new(0xFF375FFFL, "Pink"),
+    lg::LiquidSwatch::new(0x34C759FFL, "Green"),
+    lg::LiquidSwatch::new(0xFF9500FFL, "Orange"),
+    lg::LiquidSwatch::new(0xAF52DEFFL, "Purple"),
+    lg::LiquidSwatch::new(0x30B0C7FFL, "Teal"),
+  ]
+
+  // Unified Navigation Push destination:
+  // 0 = root tabs, 1 = Notifications, 2 = Privacy & Security, 10..12 = Inbox Threads
+  let nav_dest = signals::signal(0)
+  let last_dest = signals::signal(10)
+  let push_dest = fn(d : Int) -> Unit {
+    last_dest.set(d)
+    nav_dest.set(d)
+  }
+
+  // Inbox threads + unread flags + animated message send
+  let unread0 = signals::signal(true)
+  let unread1 = signals::signal(true)
+  let unread2 = signals::signal(false)
+  let composer = ui::Field::new()
+  let threads = ui::ref_new([
+    [
+      (false, "Welcome to Invar packages/lg.", "9:41", false),
+      (false, "Every switch, slider, tab and morph here compiles from pure Pion to WebGL2.", "9:41", false),
+      (true, "Try dragging any toggle, slider or bottom tab to lift the refractive lens.", "9:41", false),
+    ],
+    [
+      (false, "Full-bleed NavPush and symmetric Tab-to-Search morph verified on 402x874pt.", "Yesterday", false),
+      (true, "Zero seams, live accent themes, and scroll-collapsing Large Titles.", "Yesterday", false),
+    ],
+    [
+      (false, "wasm32 release build green — 0 warnings, 199/199 lg tests passing.", "Tue", false),
+      (true, "Ready to ship.", "Tue", false),
+    ],
+  ])
+  let msg_ver = signals::signal(0)
+  let send_msg = fn(txt : String) -> Unit {
+    if txt.length() > 0 {
+      let d = last_dest.get()
+      let ci = if d >= 10 && d <= 12 { d - 10 } else { 0 }
+      let arr = threads.v[ci]
+      let mut i = 0
+      while i < arr.length() {
+        let m = arr[i]
+        arr[i] = (m.0, m.1, m.2, false)
+        i += 1
+      }
+      arr.push((true, txt, "Just now", true))
+      msg_ver.set(msg_ver.get() + 1)
+      scroll_chat.put(99999.0)
+    }
+  }
+  let open_chat = fn(ci : Int) -> Unit {
+    if ci == 0 { unread0.set(false) }
+    if ci == 1 { unread1.set(false) }
+    if ci == 2 { unread2.set(false) }
+    scroll_chat.put(0.0)
+    push_dest(10 + ci)
+  }
+
+  // Smooth crossfade ways for the 3 top-level tabs + Search results overlay
+  let tab0_way = motion::NodeWay::new(1.0)
+  let tab1_way = motion::NodeWay::new(0.0)
+  let tab2_way = motion::NodeWay::new(0.0)
+  let search_layer_way = motion::NodeWay::new(0.0)
+
+  let _ = root.ground(view::Live::By(fn() { lg::surface().grouped_bg }))
+
+  // Contextual Share + Actions BarPillGroup for Controls tab
+  let controls_trailing = fn(tr : view::View) -> Unit {
+    <lg::BarPillGroup
+      in={tr}
+      children={fn(pg : view::View) -> Unit {
+        let _ = lg::liquid_popover_button_node(
+          pg,
+          root,
+          fn() { share_open.get() },
+          fn(v : Bool) { share_open.set(v) },
+          fn() { "Share" },
+          fn(c : view::View) -> Unit {
+            <ui::Col in={c} pad={8.0} gap={12.0}>
+              <ui::Text text="Share Preview" size={15.0} weight={600} color_by=>{ lg::surface().ink } />
+              <ui::Row gap={12.0} align={.Middle}>
+                <ui::Col fill gap={2.0}>
+                  <ui::Text text="Anyone with link" size={14.0} color_by=>{ lg::surface().ink } />
+                  <ui::Text text="View & interact live" size={12.0} color_by=>{ lg::surface().ink_secondary } />
+                </ui::Col>
+                <lg::Toggle label="Public" on_by=>{ share_public.get() } on_change={fn(v : Bool) { share_public.set(v) }} />
+              </ui::Row>
+              <ui::Col
+                children={fn(tf_host : view::View) -> Unit {
+                  let _ = lg::liquid_text_field_node(
+                    tf_host,
+                    share_link,
+                    label=fn() { "Link" },
+                    show_label=false,
+                    read_only=fn() { true },
+                    height_by=fn() { 38.0 },
+                  )
+                }}
+              />
+              <ui::Row gap={8.0} align={.Middle}>
+                <ui::Spacer />
+                <lg::Button label="Done" prominent on_press=>{ share_open.set(false) } />
+              </ui::Row>
+            </ui::Col>
+          },
+          icon=ic(.Share),
+          show_label=false,
+          content_label=fn() { "Share Preview" },
+          placement=.BelowEnd,
+          width=260.0,
+          radius=24.0,
+          pad=8.0,
+          height=32.0,
+          flat=true,
+          ghost=true,
+        )
+        let _ = lg::liquid_menu_button_node(
+          pg,
+          root,
+          fn() { ctrl_menu_open.get() },
+          fn(v : Bool) { ctrl_menu_open.set(v) },
+          fn() { "More" },
+          fn() {
+            [
+              lg::LiquidMenuEntry::item(label="Edit Profile", on_select=fn() { sheet_open.set(true) }, icon=ic(.Edit)),
+              lg::LiquidMenuEntry::check(
+                label="Dark Appearance",
+                checked=fn() { dark_sig.get() },
+                on_toggle=fn() {
+                  let dk = !dark_sig.get()
+                  dark_sig.set(dk)
+                  lg::set_dark(Some(dk))
+                },
+              ),
+              lg::LiquidMenuEntry::separator(),
+              lg::LiquidMenuEntry::item(label="Reset Defaults", on_select=fn() { dialog_open.set(true) }, icon=ic(.Trash), destructive=true),
+            ]
+          },
+          icon=ic(.More),
+          show_label=false,
+          menu_label=fn() { "Actions" },
+          placement=.BelowEnd,
+          min_width=212.0,
+          height=32.0,
+          flat=true,
+          ghost=true,
+        )
+      }}
+    />
+  }
+
+  // Contextual Trailing Bar for Messages/Inbox tab (wrapped in BarPillGroup -> exact 36x36pt circle with true #582 liquid bloom & recoil!)
+  let inbox_trailing = fn(tr : view::View) -> Unit {
+    <lg::BarPillGroup
+      in={tr}
+      children={fn(pg : view::View) -> Unit {
+        let _ = lg::liquid_menu_button_node(
+          pg,
+          root,
+          fn() { inbox_menu_open.get() },
+          fn(v : Bool) { inbox_menu_open.set(v) },
+          fn() { "Inbox Actions" },
+          fn() {
+            [
+              lg::LiquidMenuEntry::item(
+                label="Mark All Read",
+                on_select=fn() {
+                  unread0.set(false)
+                  unread1.set(false)
+                  unread2.set(false)
+                },
+                icon=ic(.Check),
+              ),
+              lg::LiquidMenuEntry::item(
+                label="New Message",
+                on_select=fn() { open_chat(0) },
+                icon=ic(.Edit),
+              ),
+            ]
+          },
+          icon=ic(.More),
+          show_label=false,
+          menu_label=fn() { "Messages" },
+          placement=.BelowEnd,
+          min_width=196.0,
+          height=32.0,
+          flat=true,
+          ghost=true,
+        )
+      }}
+    />
+  }
+
+  // Full-bleed <lg::NavPush> (0..874pt — ZERO horizontal seam under status bar + interactive left-edge swipe-back!)
+  let _ = root.box(fn(shell_host : view::View) -> Unit {
+    let _ = shell_host.fill()
+    shell_host.reacts(at_start=false, fn() { tab.get() }, fn(cur : Int) -> Unit {
+      tab0_way.go(shell_host, if cur == 0 { 1.0 } else { 0.0 }, motion::tween(180.0, ease=ui::Ease::Out))
+      tab1_way.go(shell_host, if cur == 1 { 1.0 } else { 0.0 }, motion::tween(180.0, ease=ui::Ease::Out))
+      tab2_way.go(shell_host, if cur == 2 { 1.0 } else { 0.0 }, motion::tween(180.0, ease=ui::Ease::Out))
+    })
+    shell_host.reacts(at_start=false, fn() { search_open.get() }, fn(open : Bool) -> Unit {
+      search_layer_way.go(shell_host, if open { 1.0 } else { 0.0 }, motion::snappy_damped)
+    })
+
+    <lg::NavPush
+      in={shell_host}
+      pushed_by={fn() { nav_dest.get() > 0 }}
+      on_pop={fn() { nav_dest.set(0) }}
+      base={fn(base_host : view::View) -> Unit {
+        let _ = base_host.fill()
+
+        // ── TAB 0: AUTHENTIC iOS 27 SETTINGS ──
+        let _ = base_host.show(
+          fn() { tab.get() == 0 },
+          fn(t0 : view::View) -> Unit {
+            if signals::untracked(fn() { tab_fade_ready.get() }) {
+              let fade = motion::NodeWay::new(0.0)
+              fade.go(t0, 1.0, motion::snappy_damped)
+              t0.alpha(view::Live::By(fn() { lg::clamp(fade.shown(t0), 0.0, 1.0) }))
+            }
+            t0
+            .over(view::Live::Is(true))
+            .fill()
+            .points(view::Live::By(fn() { tab.get() == 0 && !search_open.get() }))
+            .alpha(view::Live::By(fn() {
+              let bg_keep = 1.0 - lg::clamp(search_layer_way.shown(t0) / 0.36, 0.0, 1.0)
+              lg::clamp(tab0_way.shown(t0), 0.0, 1.0) * bg_keep
+            }))
+            .scale(
+              view::Live::By(fn() {
+                let bg_keep = 1.0 - lg::clamp(search_layer_way.shown(t0) / 0.36, 0.0, 1.0)
+                lg::lerp(0.985, 1.0, lg::clamp(tab0_way.shown(t0), 0.0, 1.0)) * lg::lerp(0.96, 1.0, bg_keep)
+              }),
+              about=view::Pivot::At(0.5, 0.45),
+            )
+            <lg::PageShell
+              in={t0}
+              grouped
+              large_title
+              scroll={scroll_settings}
+              safe_top={56.0}
+              safe_bottom={18.0}
+              title="Settings"
+              bottom_inset={92.0}
+            >
+              <ui::Col
+                pad={16.0}
+                gap={16.0}
+                children={fn(settings_col : view::View) -> Unit {
+                  // Authentic 50pt Monogram Hero Apple Account Card
+                  apple_account_card(settings_col, fn() { display_name.get() }, fn() { sheet_open.set(true) })
+
+                  // Authentic iOS 27 full-bleed InsetGroupedList rows (zero non-concentric inner hover capsule!)
+                  ios_grouped_section(
+                    settings_col,
+                    fn() { "GENERAL" },
+                    fn(card : view::View) -> Unit {
+                      ios_grouped_row(
+                        card,
+                        fn() { "Notifications" },
+                        fn() { "" },
+                        fn() {
+                          let u_count = (if unread0.get() { 1 } else { 0 }) + (if unread1.get() { 1 } else { 0 }) + (if unread2.get() { 1 } else { 0 })
+                          if u_count > 0 { u_count.to_string() } else { "On" }
+                        },
+                        fn(r : view::View) -> Unit { draw_ios_badge(r, .Bell, 0xFF3B30FFL) },
+                        true,
+                        true,
+                        fn() { push_dest(1) },
+                      )
+                      ios_grouped_row(
+                        card,
+                        fn() { "Privacy & Security" },
+                        fn() { "Location, Tracking & On-Device Optics" },
+                        fn() { "" },
+                        fn(r : view::View) -> Unit { draw_ios_badge(r, .Lock, 0x007AFFFFL) },
+                        true,
+                        false,
+                        fn() { push_dest(2) },
+                      )
+                    },
+                  )
+
+                  <lg::SurfaceSection in={settings_col} header="DISPLAY & OPTICS" footer="Press and drag any switch, slider or segment to lift the clear refractive lens." pad={14.0}>
+                    <ui::Col gap={14.0}>
+                      <ui::Row align={.Middle} gap={10.0}>
+                        <ui::Text text="Appearance" size={14.5} color_by=>{ lg::surface().ink } />
+                        <ui::Spacer />
+                        <lg::Segmented
+                          labels={["Light", "Dark"]}
+                          selected_by=>{ if dark_sig.get() { 1 } else { 0 } }
+                          on_select={fn(i : Int) {
+                            let dk = i == 1
+                            dark_sig.set(dk)
+                            lg::set_dark(Some(dk))
+                          }}
+                        />
+                      </ui::Row>
+                      <ui::Row align={.Middle} gap={10.0}>
+                        <ui::Text text="True Tone" size={14.5} color_by=>{ lg::surface().ink } />
+                        <ui::Spacer />
+                        <lg::Toggle label="True Tone" on_by=>{ true_tone.get() } on_change={fn(v : Bool) { true_tone.set(v) }} />
+                      </ui::Row>
+                      <ui::Row align={.Middle} gap={10.0}>
+                        <ui::Text text="iCloud Sync" size={14.5} color_by=>{ lg::surface().ink } />
+                        <ui::Spacer />
+                        <lg::Toggle label="iCloud Sync" on_by=>{ icloud.get() } on_change={fn(v : Bool) { icloud.set(v) }} />
+                      </ui::Row>
+                      <ui::Col gap={6.0}>
+                        <ui::Row align={.Middle}>
+                          <ui::Text text="Brightness" size={14.5} color_by=>{ lg::surface().ink } />
+                          <ui::Spacer />
+                          <ui::Text text_by=>{ brightness.get().to_int().to_string() + "%" } size={13.0} color_by=>{ lg::surface().ink_secondary } />
+                        </ui::Row>
+                        <lg::Slider label="Brightness" value_by=>{ brightness.get() } on_change={fn(v : Double) { brightness.set(v) }} min={0.0} max={100.0} />
+                      </ui::Col>
+                      <ui::Col gap={6.0}>
+                        <ui::Row align={.Middle} gap={10.0}>
+                          <ui::Text text="Text Size" size={14.5} color_by=>{ lg::surface().ink } />
+                          <ui::Spacer />
+                          <lg::Stepper label="Text Size" value_by=>{ text_sz.get() } on_change={fn(v : Int) { text_sz.set(v) }} min={12} max={20} />
+                        </ui::Row>
+                        <ui::Col
+                          children={fn(pv : view::View) -> Unit {
+                            let _ = pv.pick(fn() { text_sz.get() }, fn(tw : view::View, sz : Int) -> Unit {
+                              let _ = tw
+                              .words(
+                                view::Live::Is("Dynamic Type preview at \{sz}pt."),
+                                look=lg::words_at(sz.to_double(), wrap=true),
+                              )
+                              .ink(view::Live::By(fn() { lg::surface_in(tw).ink_secondary }))
+                            })
+                          }}
+                        />
+                      </ui::Col>
+                      <ui::Row
+                        align={.Middle}
+                        gap={10.0}
+                        children={fn(srow : view::View) -> Unit {
+                          <ui::Text in={srow} text="Auto-Lock" size={14.5} color_by=>{ lg::surface().ink } />
+                          <ui::Spacer in={srow} />
+                          let _ = lg::liquid_select_node(srow, root, fn() { lock_opts }, fn() { auto_lock.get() }, fn(i : Int) { auto_lock.set(i) }, label=fn() { "Auto-Lock" }, width=116.0)
+                        }}
+                      />
+                    </ui::Col>
+                  </lg::SurfaceSection>
+
+                  let _ = lg::liquid_list_node(
+                    settings_col,
+                    fn() { [lg::LiquidListRow::new(title="Reset Defaults", destructive=true, on_press=fn() { dialog_open.set(true) })] },
+                  )
+                }}
+              />
+            </lg::PageShell>
+          },
+        )
+
+        // ── TAB 1: AUTHENTIC iOS 27 CONTROLS (Real Wi-Fi/Bluetooth/AirDrop/Focus SF Icons + Live System Tint) ──
+        let _ = base_host.show(
+          fn() { tab.get() == 1 },
+          fn(t1 : view::View) -> Unit {
+            if signals::untracked(fn() { tab_fade_ready.get() }) {
+              let fade = motion::NodeWay::new(0.0)
+              fade.go(t1, 1.0, motion::snappy_damped)
+              t1.alpha(view::Live::By(fn() { lg::clamp(fade.shown(t1), 0.0, 1.0) }))
+            }
+            t1
+            .over(view::Live::Is(true))
+            .fill()
+            .points(view::Live::By(fn() { tab.get() == 1 && !search_open.get() }))
+            .alpha(view::Live::By(fn() {
+              let bg_keep = 1.0 - lg::clamp(search_layer_way.shown(t1) / 0.36, 0.0, 1.0)
+              lg::clamp(tab1_way.shown(t1), 0.0, 1.0) * bg_keep
+            }))
+            .scale(
+              view::Live::By(fn() {
+                let bg_keep = 1.0 - lg::clamp(search_layer_way.shown(t1) / 0.36, 0.0, 1.0)
+                lg::lerp(0.985, 1.0, lg::clamp(tab1_way.shown(t1), 0.0, 1.0)) * lg::lerp(0.96, 1.0, bg_keep)
+              }),
+              about=view::Pivot::At(0.5, 0.45),
+            )
+            <lg::PageShell
+              in={t1}
+              grouped
+              large_title
+              scroll={scroll_controls}
+              safe_top={56.0}
+              safe_bottom={18.0}
+              title="Controls"
+              trailing={controls_trailing}
+              bottom_inset={92.0}
+            >
+              <ui::Col
+                pad={16.0}
+                gap={14.0}
+                children={fn(ccol : view::View) -> Unit {
+                  // 2x2 Authentic iOS 27 Control Center Squircle Tiles (neutral card + vibrant circular icon badge!)
+                  <ui::Row in={ccol} gap={12.0}>
+                    <ui::Col fill children={fn(c : view::View) -> Unit {
+                      control_tile(c, .Wifi, "Wi-Fi", "Studio 5G", fn() { lg::colors().accent }, fn() { wifi.get() }, fn(v) { wifi.set(v) })
+                    }} />
+                    <ui::Col fill children={fn(c : view::View) -> Unit {
+                      control_tile(c, .Bluetooth, "Bluetooth", "AirPods Pro", fn() { lg::colors().accent }, fn() { bt.get() }, fn(v) { bt.set(v) })
+                    }} />
+                  </ui::Row>
+
+                  <ui::Row in={ccol} gap={12.0}>
+                    <ui::Col fill children={fn(c : view::View) -> Unit {
+                      control_tile(c, .AirDrop, "AirDrop", "Contacts Only", fn() { lg::colors().accent }, fn() { airdrop.get() }, fn(v) { airdrop.set(v) })
+                    }} />
+                    <ui::Col fill children={fn(c : view::View) -> Unit {
+                      control_tile(c, .MoonFilled, "Focus", "Do Not Disturb", fn() { 0x5E5CE6FFL }, fn() { focus.get() }, fn(v) { focus.set(v) })
+                    }} />
+                  </ui::Row>
+
+                  <lg::SurfaceSection in={ccol} header="AUDIO & MEDIA" pad={14.0}>
+                    <ui::Col gap={14.0}>
+                      <ui::Col gap={6.0}>
+                        <ui::Row align={.Middle}>
+                          <ui::Text text="Volume" size={14.5} color_by=>{ lg::surface().ink } />
+                          <ui::Spacer />
+                          <ui::Text text_by=>{ volume.get().to_int().to_string() + "%" } size={13.0} color_by=>{ lg::surface().ink_secondary } />
+                        </ui::Row>
+                        <lg::Slider label="Volume" value_by=>{ volume.get() } on_change={fn(v : Double) { volume.set(v) }} min={0.0} max={100.0} />
+                      </ui::Col>
+                      <ui::Row align={.Middle} gap={10.0}>
+                        <ui::Text text="Noise Control" size={14.5} color_by=>{ lg::surface().ink } />
+                        <ui::Spacer />
+                        <lg::Segmented labels={["Off", "ANC", "Aware"]} selected_by=>{ anc.get() } on_select={fn(i : Int) { anc.set(i) }} />
+                      </ui::Row>
+                      <ui::Col gap={8.0}>
+                        <ui::Row align={.Middle} gap={8.0}>
+                          <ui::Text text="On-Device Cache" size={14.5} color_by=>{ lg::surface().ink } />
+                          <ui::Spacer />
+                          <ui::Text text_by=>{ (storage_used.get() * 100.0).to_int().to_string() + "%" } size={13.0} color_by=>{ lg::surface().ink_secondary } />
+                          <lg::Button
+                            label="Optimize"
+                            height={28.0}
+                            pad_x={12.0}
+                            on_press=>{
+                              if storage_used.get() > 0.35 {
+                                storage_used.set(0.24)
+                              } else {
+                                storage_used.set(0.68)
+                              }
+                            }
+                          />
+                        </ui::Row>
+                        <lg::ProgressBar value_by=>{ Some(storage_used.get()) } />
+                      </ui::Col>
+                    </ui::Col>
+                  </lg::SurfaceSection>
+
+                  <lg::SurfaceSection
+                    in={ccol}
+                    header="SYSTEM TINT"
+                    footer="Tap any swatch to live-retheme sliders, progress bars, tabs, buttons and iMessage bubbles."
+                    pad={14.0}
+                    children={fn(sec : view::View) -> Unit {
+                      let _ = lg::liquid_swatch_grid_node(
+                        sec,
+                        fn() { swatches },
+                        fn() { swatch_idx.get() },
+                        fn(i : Int) {
+                          swatch_idx.set(i)
+                          if i == 0 {
+                            lg::set_accent(None)
+                          } else {
+                            lg::set_accent(Some(swatches[i].color))
+                          }
+                        },
+                        columns=6,
+                        swatch_size=28.0,
+                        gap=12.0,
+                      )
+                    }}
+                  />
+
+                  <lg::Disclosure in={ccol} title="Optical Pipeline" subtitle="Single layer, zero nested glass" open_by=>{ disc_open.get() } on_toggle={fn(v : Bool) { disc_open.set(v) }}>
+                    <ui::Text text="Content surfaces stay solid while navigation, sheets, popovers and pressed control loupes share one GPU refraction pass." size={13.0} wrap color_by=>{ lg::surface().ink_secondary } />
+                  </lg::Disclosure>
+                }}
+              />
+            </lg::PageShell>
+          },
+        )
+
+        // ── TAB 2: AUTHENTIC iOS 27 MESSAGES / INBOX (Monogram Avatars + Left Blue Unread Dots + Real Timestamps) ──
+        let _ = base_host.show(
+          fn() { tab.get() == 2 },
+          fn(t2 : view::View) -> Unit {
+            if signals::untracked(fn() { tab_fade_ready.get() }) {
+              let fade = motion::NodeWay::new(0.0)
+              fade.go(t2, 1.0, motion::snappy_damped)
+              t2.alpha(view::Live::By(fn() { lg::clamp(fade.shown(t2), 0.0, 1.0) }))
+            }
+            t2
+            .over(view::Live::Is(true))
+            .fill()
+            .points(view::Live::By(fn() { tab.get() == 2 && !search_open.get() }))
+            .alpha(view::Live::By(fn() {
+              let bg_keep = 1.0 - lg::clamp(search_layer_way.shown(t2) / 0.36, 0.0, 1.0)
+              lg::clamp(tab2_way.shown(t2), 0.0, 1.0) * bg_keep
+            }))
+            .scale(
+              view::Live::By(fn() {
+                let bg_keep = 1.0 - lg::clamp(search_layer_way.shown(t2) / 0.36, 0.0, 1.0)
+                lg::lerp(0.985, 1.0, lg::clamp(tab2_way.shown(t2), 0.0, 1.0)) * lg::lerp(0.96, 1.0, bg_keep)
+              }),
+              about=view::Pivot::At(0.5, 0.45),
+            )
+            <lg::PageShell
+              in={t2}
+              grouped
+              large_title
+              scroll={scroll_inbox}
+              safe_top={56.0}
+              safe_bottom={18.0}
+              title="Messages"
+              trailing={inbox_trailing}
+              bottom_inset={92.0}
+            >
+              <ui::Col
+                pad={16.0}
+                gap={8.0}
+                children={fn(icol : view::View) -> Unit {
+                  let _ = icol.box(fn(card : view::View) -> Unit {
+                    card
+                    .radius(view::Live::Is(lg::r_card))
+                    .clips(view::Live::Is(true))
+                    .ground(view::Live::By(fn() { lg::surface_in(card).card }))
+                    .edge(view::Live::By(fn() { (lg::hairline_w, lg::surface_in(card).separator) }))
+
+                    inbox_thread_row(
+                      card,
+                      "LC",
+                      fn() { lg::colors().accent },
+                      fn() { display_name.get() },
+                      fn() {
+                        let _ = msg_ver.get()
+                        let arr = threads.v[0]
+                        arr[arr.length() - 1].1
+                      },
+                      fn() {
+                        let _ = msg_ver.get()
+                        let arr = threads.v[0]
+                        arr[arr.length() - 1].2
+                      },
+                      fn() { unread0.get() },
+                      true,
+                      fn() { open_chat(0) },
+                    )
+                    inbox_thread_row(
+                      card,
+                      "DR",
+                      fn() { 0xAF52DEFFL },
+                      fn() { "Design Review" },
+                      fn() {
+                        let _ = msg_ver.get()
+                        let arr = threads.v[1]
+                        arr[arr.length() - 1].1
+                      },
+                      fn() {
+                        let _ = msg_ver.get()
+                        let arr = threads.v[1]
+                        arr[arr.length() - 1].2
+                      },
+                      fn() { unread1.get() },
+                      true,
+                      fn() { open_chat(1) },
+                    )
+                    inbox_thread_row(
+                      card,
+                      "RB",
+                      fn() { 0x30B0C7FFL },
+                      fn() { "Release Bot" },
+                      fn() {
+                        let _ = msg_ver.get()
+                        let arr = threads.v[2]
+                        arr[arr.length() - 1].1
+                      },
+                      fn() {
+                        let _ = msg_ver.get()
+                        let arr = threads.v[2]
+                        arr[arr.length() - 1].2
+                      },
+                      fn() { unread2.get() },
+                      false,
+                      fn() { open_chat(2) },
+                    )
+                  })
+                  let _ = icol.box(fn(ft : view::View) -> Unit {
+                    let _ = ft
+                    .padding(view::Live::Is((14.0, 2.0, 14.0, 0.0)))
+                    .words(
+                      view::Live::Is("Tap any conversation to push with spring parallax, or swipe from the left edge to pop back."),
+                      look=lg::words_at(12.0, wrap=true),
+                    )
+                    .ink(view::Live::By(fn() { lg::surface_in(ft).ink_secondary }))
+                  })
+                }}
+              />
+            </lg::PageShell>
+          },
+        )
+
+        // ── CLEAN TWO-STAGE SEARCH OVERLAY (zero double-exposure ghosting + real colored iOS badges & avatars!) ──
+        let shown_search = lg::transitioned_bool(base_host, fn() { search_open.get() })
+        let _ = base_host.show(
+          shown_search,
+          fn(s_layer : view::View) -> Unit {
+            s_layer
+            .over(view::Live::Is(true))
+            .fill()
+            .points(view::Live::By(fn() { search_open.get() }))
+            .ground(view::Live::By(fn() {
+              let bg_a = lg::clamp(search_layer_way.shown(s_layer) / 0.36, 0.0, 1.0)
+              lg::alpha(lg::surface_in(s_layer).grouped_bg, bg_a)
+            }))
+            let _ = s_layer.box(fn(s_body : view::View) -> Unit {
+              s_body
+              .fill()
+              .alpha(view::Live::By(fn() {
+                let p = search_layer_way.shown(s_body)
+                lg::clamp((p - 0.34) / 0.60, 0.0, 1.0)
+              }))
+              .offset(view::Live::By(fn() {
+                let p = lg::clamp((search_layer_way.shown(s_body) - 0.34) / 0.66, 0.0, 1.0)
+                (0.0, lg::lerp(12.0, 0.0, p))
+              }))
+              <lg::PageShell
+                in={s_body}
+                grouped
+                large_title
+                safe_top={56.0}
+                safe_bottom={18.0}
+                title="Search"
+                bottom_inset={84.0}
+              >
+                <ui::Col
+                  pad={16.0}
+                  gap={16.0}
+                  children={fn(scol : view::View) -> Unit {
+                    let _ = scol.pick(
+                      fn() { search_query.get() },
+                      fn(list_w : view::View, q : String) -> Unit {
+                        let all : Array[(String, String, String, Int, () -> Unit)] = [
+                          ("Account & Profile", "Edit display name & iCloud sync", "Settings", 0, fn() { search_open.set(false); if tab.get() != 0 { tab_fade_ready.set(true) }
+                            tab.set(0); sheet_open.set(true) }),
+                          ("Notifications", "Preview style, banners & alerts", "Settings", 1, fn() { search_open.set(false); if tab.get() != 0 { tab_fade_ready.set(true) }
+                            tab.set(0); push_dest(1) }),
+                          ("Privacy & Security", "Location, tracking & optics", "Settings", 2, fn() { search_open.set(false); if tab.get() != 0 { tab_fade_ready.set(true) }
+                            tab.set(0); push_dest(2) }),
+                          ("System Tint & Controls", "Wi-Fi, Bluetooth & live accent color", "Controls", 3, fn() { search_open.set(false); if tab.get() != 1 { tab_fade_ready.set(true) }
+                            tab.set(1) }),
+                          (display_name.get(), "Live iMessage thread", "Messages", 4, fn() { search_open.set(false); if tab.get() != 2 { tab_fade_ready.set(true) }
+                            tab.set(2); open_chat(0) }),
+                          ("Design Review", "Full-bleed NavPush & Tab-Search morph", "Messages", 5, fn() { search_open.set(false); if tab.get() != 2 { tab_fade_ready.set(true) }
+                            tab.set(2); open_chat(1) }),
+                        ]
+                        let matched : Array[(String, String, String, Int, () -> Unit)] = []
+                        let mut idx = 0
+                        while idx < all.length() {
+                          let item = all[idx]
+                          if q.length() == 0 || item.0.contains(q) || item.1.contains(q) || item.2.contains(q) {
+                            matched.push(item)
+                          }
+                          idx += 1
+                        }
+                        ios_grouped_section(
+                          list_w,
+                          fn() { if q.length() == 0 { "SUGGESTED" } else { "RESULTS" } },
+                          fn(card : view::View) -> Unit {
+                            if matched.length() == 0 {
+                              ios_grouped_row(
+                                card,
+                                fn() { "No matching results" },
+                                fn() { "Try Notifications, Tint, or Design Review" },
+                                fn() { "" },
+                                fn(r : view::View) -> Unit { draw_ios_badge(r, .Search, 0x8E8E93FFL) },
+                                false,
+                                false,
+                                fn() { () },
+                              )
+                            } else {
+                              let mut k = 0
+                              while k < matched.length() {
+                                let (t, sub, tag, badge_id, act) = matched[k]
+                                let is_last = k == matched.length() - 1
+                                ios_grouped_row(
+                                  card,
+                                  fn() { t },
+                                  fn() { sub },
+                                  fn() { tag },
+                                  fn(r : view::View) -> Unit {
+                                    match badge_id {
+                                      0 => draw_ios_monogram(r, "LC", fn() { lg::colors_in(r).accent })
+                                      1 => draw_ios_badge(r, .Bell, 0xFF3B30FFL)
+                                      2 => draw_ios_badge(r, .Lock, 0x007AFFFFL)
+                                      3 => draw_ios_badge(r, .Sliders, 0x5856D6FFL)
+                                      4 => draw_ios_monogram(r, "LC", fn() { lg::colors_in(r).accent })
+                                      _ => draw_ios_monogram(r, "DR", fn() { 0xAF52DEFFL })
+                                    }
+                                  },
+                                  true,
+                                  !is_last,
+                                  act,
+                                )
+                                k += 1
+                              }
+                            }
+                          },
+                        )
+                      },
+                    )
+                  }}
+                />
+              </lg::PageShell>
+            })
+          },
+          leave=260.0,
+        )
+
+        // ── SIGNATURE iOS 27 BOTTOM DOCK: SYMMETRIC SPRING MORPH ──
+        let _ = base_host.box(fn(dock_overlay : view::View) -> Unit {
+          dock_overlay
+          .over(view::Live::Is(true))
+          .points(view::Live::Is(false))
+          .lies_along(view::Live::Is(view::Lies::End))
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          .padding(view::Live::Is((14.0, 0.0, 14.0, 32.0)))
+          let _ = lg::liquid_tab_search_dock_node(
+            dock_overlay,
+            ["Settings", "Controls", "Messages"],
+            fn() { tab.get() },
+            fn(i : Int) { if tab.get() != i { tab_fade_ready.set(true) }
+              tab.set(i) },
+            search,
+            fn() { search_open.get() },
+            fn(v : Bool) {
+              search_open.set(v)
+              if !v {
+                search.set("")
+                search_query.set("")
+              }
+            },
+            width=364.0,
+            faces=[
+              tab_face(.Settings, "Settings"),
+              tab_face(.Sliders, "Controls"),
+              tab_face(.Message, "Messages"),
+            ],
+            active_icons=[
+              lg::IconKind::Settings,
+              lg::IconKind::Sliders,
+              lg::IconKind::Message,
+            ],
+            placeholder="Search",
+            edited=fn(q : String) { search_query.set(q) },
+            on_clear=fn() { search_query.set("")
+            },
+          )
+        })
+      }}
+      detail={fn(det_host : view::View) -> Unit {
+        let _ = det_host.pick(fn() { last_dest.get() }, fn(d_page : view::View, dest : Int) -> Unit {
+          let _ = d_page.fill()
+          if dest == 1 {
+            <lg::PageShell
+              in={d_page}
+              grouped
+              safe_top={56.0}
+              safe_bottom={18.0}
+              title="Notifications"
+              leading={fn(ld : view::View) -> Unit {
+                <lg::BackButton in={ld} on_press={fn() { nav_dest.set(0) }} />
+              }}
+            >
+              <ui::Col pad={16.0} gap={16.0}>
+                <lg::SurfaceSection header="ALERTS" footer="Swipe right from the left edge at any time to pop back to Settings." pad={14.0}>
+                  <ui::Col gap={14.0}>
+                    <ui::Row align={.Middle} gap={10.0}>
+                      <ui::Text text="Allow Notifications" size={14.5} color_by=>{ lg::surface().ink } />
+                      <ui::Spacer />
+                      <lg::Toggle label="Allow Notifications" on_by=>{ notif_allow.get() } on_change={fn(v) { notif_allow.set(v) }} />
+                    </ui::Row>
+                    <ui::Row align={.Middle} gap={10.0}>
+                      <ui::Text text="Show Previews" size={14.5} color_by=>{ lg::surface().ink } />
+                      <ui::Spacer />
+                      <lg::Segmented labels={["Always", "Unlocked", "Never"]} selected_by=>{ notif_preview.get() } on_select={fn(i) { notif_preview.set(i) }} />
+                    </ui::Row>
+                    <ui::Row align={.Middle} gap={10.0}>
+                      <ui::Text text="Lock Screen" size={14.5} color_by=>{ lg::surface().ink } />
+                      <ui::Spacer />
+                      <lg::Toggle label="Lock Screen" on_by=>{ notif_lock.get() } on_change={fn(v) { notif_lock.set(v) }} />
+                    </ui::Row>
+                    <ui::Row align={.Middle} gap={10.0}>
+                      <ui::Text text="Banners" size={14.5} color_by=>{ lg::surface().ink } />
+                      <ui::Spacer />
+                      <lg::Toggle label="Banners" on_by=>{ notif_banners.get() } on_change={fn(v) { notif_banners.set(v) }} />
+                    </ui::Row>
+                  </ui::Col>
+                </lg::SurfaceSection>
+              </ui::Col>
+            </lg::PageShell>
+          } else if dest == 2 {
+            <lg::PageShell
+              in={d_page}
+              grouped
+              safe_top={56.0}
+              safe_bottom={18.0}
+              title="Privacy & Security"
+              leading={fn(ld : view::View) -> Unit {
+                <lg::BackButton in={ld} on_press={fn() { nav_dest.set(0) }} />
+              }}
+            >
+              <ui::Col pad={16.0} gap={16.0}>
+                <lg::SurfaceSection header="PERMISSIONS" pad={14.0}>
+                  <ui::Col gap={14.0}>
+                    <ui::Row align={.Middle} gap={10.0}>
+                      <ui::Text text="Location Services" size={14.5} color_by=>{ lg::surface().ink } />
+                      <ui::Spacer />
+                      <lg::Toggle label="Location Services" on_by=>{ priv_loc.get() } on_change={fn(v) { priv_loc.set(v) }} />
+                    </ui::Row>
+                    <ui::Row align={.Middle} gap={10.0}>
+                      <ui::Text text="Allow Apps to Track" size={14.5} color_by=>{ lg::surface().ink } />
+                      <ui::Spacer />
+                      <lg::Toggle label="Allow Apps to Track" on_by=>{ priv_track.get() } on_change={fn(v) { priv_track.set(v) }} />
+                    </ui::Row>
+                    <ui::Row align={.Middle} gap={10.0}>
+                      <ui::Text text="Share Analytics" size={14.5} color_by=>{ lg::surface().ink } />
+                      <ui::Spacer />
+                      <lg::Toggle label="Share Analytics" on_by=>{ priv_analytics.get() } on_change={fn(v) { priv_analytics.set(v) }} />
+                    </ui::Row>
+                  </ui::Col>
+                </lg::SurfaceSection>
+                <lg::Disclosure title="On-Device Rendering" subtitle="Zero remote telemetry" open_by=>{ priv_disc.get() } on_toggle={fn(v) { priv_disc.set(v) }}>
+                  <ui::Text text="All Liquid Glass refraction, spring physics and text shaping execute locally inside the WebGL2 WASM module." size={13.0} wrap color_by=>{ lg::surface().ink_secondary } />
+                </lg::Disclosure>
+              </ui::Col>
+            </lg::PageShell>
+          } else {
+            let ci = if dest >= 10 && dest <= 12 { dest - 10 } else { 0 }
+            let chat_title = fn() -> String {
+              match ci {
+                0 => display_name.get()
+                1 => "Design Review"
+                _ => "Release Bot"
+              }
+            }
+            <lg::PageShell
+              in={d_page}
+              grouped
+              scroll={scroll_chat}
+              safe_top={56.0}
+              safe_bottom={18.0}
+              title_by={chat_title}
+              subtitle="iMessage"
+              leading={fn(ld : view::View) -> Unit {
+                <lg::BackButton in={ld} on_press={fn() { nav_dest.set(0) }} />
+              }}
+              trailing={fn(tr : view::View) -> Unit {
+                <lg::BarPillGroup
+                  in={tr}
+                  children={fn(pg : view::View) -> Unit {
+                    let _ = lg::liquid_menu_button_node(
+                      pg,
+                      root,
+                      fn() { chat_menu_open.get() },
+                      fn(v : Bool) { chat_menu_open.set(v) },
+                      fn() { "Thread Actions" },
+                      fn() {
+                        [
+                          lg::LiquidMenuEntry::item(label="Send Quick Reply", on_select=fn() { send_msg("Looks great!") }, icon=ic(.Sparkles)),
+                          lg::LiquidMenuEntry::item(label="Share Preview", on_select=fn() { share_open.set(true) }, icon=ic(.Share)),
+                          lg::LiquidMenuEntry::separator(),
+                          lg::LiquidMenuEntry::item(
+                            label="Mark Unread",
+                            on_select=fn() {
+                              if ci == 0 { unread0.set(true) }
+                              if ci == 1 { unread1.set(true) }
+                              if ci == 2 { unread2.set(true) }
+                              nav_dest.set(0)
+                            },
+                            icon=ic(.Bell),
+                          ),
+                        ]
+                      },
+                      icon=ic(.More),
+                      show_label=false,
+                      menu_label=fn() { "Conversation" },
+                      placement=.BelowEnd,
+                      min_width=190.0,
+                      height=32.0,
+                      flat=true,
+                      ghost=true,
+                    )
+                  }}
+                />
+              }}
+              bottom={fn(bot : view::View) -> Unit {
+                <lg::ComposerBar
+                  in={bot}
+                  field={composer}
+                  placeholder="iMessage"
+                  leading={fn(lslot : view::View) -> Unit {
+                    let _ = lg::liquid_popover_button_node(
+                      lslot,
+                      root,
+                      fn() { plus_pop_open.get() },
+                      fn(v : Bool) { plus_pop_open.set(v) },
+                      fn() { "Add" },
+                      fn(pop : view::View) -> Unit {
+                        <ui::Col in={pop} pad={6.0} gap={6.0}>
+                          <ui::Text text="Quick Insert" size={13.0} weight={600} color_by=>{ lg::surface().ink_secondary } />
+                          <lg::Button label="Looks awesome!" on_press=>{ plus_pop_open.set(false); send_msg("Looks awesome!") } />
+                          <lg::Button label="Share current build" on_press=>{ plus_pop_open.set(false); send_msg("Shared build invar.dev/share/7f3a") } />
+                        </ui::Col>
+                      },
+                      icon=ic(.Plus),
+                      show_label=false,
+                      flat=true,
+                      ghost=true,
+                      height=32.0,
+                      content_label=fn() { "Quick Insert" },
+                      placement=.AboveStart,
+                      width=216.0,
+                      radius=22.0,
+                      pad=6.0,
+                    )
+                  }}
+                  on_send=>{
+                    let txt = composer.text()
+                    if txt.length() > 0 {
+                      send_msg(txt)
+                      composer.set("")
+                    }
+                  }
+                />
+              }}
+              bottom_inset={76.0}
+            >
+              <ui::Col
+                pad={14.0}
+                gap={4.0}
+                children={fn(mcol : view::View) -> Unit {
+                  let _ = mcol.pick(
+                    fn() { msg_ver.get() },
+                    fn(list_v : view::View, _ver : Int) -> Unit {
+                      <ui::Col
+                        in={list_v}
+                        gap={4.0}
+                        children={fn(lcol : view::View) -> Unit {
+                          let items = threads.v[ci]
+                          let mut k = 0
+                          while k < items.length() {
+                            let (mine, text, stamp, anim_in) = items[k]
+                            let is_tail = k == items.length() - 1 || items[k + 1].0 != mine
+                            message_bubble(
+                              lcol,
+                              text,
+                              mine,
+                              is_tail,
+                              anim_in,
+                              if is_tail { stamp } else { "" },
+                            )
+                            k += 1
+                          }
+                        }}
+                      />
+                    },
+                  )
+                }}
+              />
+            </lg::PageShell>
+          }
+        })
+      }}
+    />
+  })
+
+  // Real Liquid Glass Sheet (Edit Profile — triple-ring concentric + live Display Name update!)
+  <lg::Sheet
+    in={root}
+    open_by={fn() { sheet_open.get() }}
+    on_close={fn() { sheet_open.set(false) }}
+    title="Edit Profile"
+    subtitle="Apple Account"
+    width={402.0}
+    detents
+    expanded_by={fn() { sheet_exp.get() }}
+    on_expanded={fn(v : Bool) { sheet_exp.set(v) }}
+    footer={fn(f : view::View) -> Unit {
+      <ui::Row in={f} gap={8.0} align={.Middle}>
+        <lg::Button label="Cancel" on_press=>{ sheet_open.set(false) } />
+        <ui::Spacer />
+        <lg::Button
+          label="Save"
+          prominent
+          on_press=>{
+            let n = profile_name.text()
+            if n.length() > 0 {
+              display_name.set(n)
+            }
+            sheet_open.set(false)
+          }
+        />
+      </ui::Row>
+    }}
+  >
+    <ui::Col gap={14.0}>
+      <lg::TextField field={profile_name} label="Display Name" placeholder="Your name" />
+      <ui::Row align={.Middle} gap={10.0}>
+        <ui::Text text="Sync Across Devices" size={14.0} color_by=>{ lg::surface().ink } />
+        <ui::Spacer />
+        <lg::Toggle label="Sync Across Devices" on_by=>{ profile_sync.get() } on_change={fn(v : Bool) { profile_sync.set(v) }} />
+      </ui::Row>
+    </ui::Col>
+  </lg::Sheet>
+
+  // Real Liquid Glass Confirm Dialog (Reset Defaults)
+  <lg::Dialog
+    in={root}
+    open_by={fn() { dialog_open.get() }}
+    on_close={fn() { dialog_open.set(false) }}
+    title="Reset settings?"
+    text="Tint, brightness, text size and controls return to defaults."
+    action="Reset"
+    on_action={fn() {
+      lg::set_accent(None)
+      swatch_idx.set(0)
+      brightness.set(74.0)
+      text_sz.set(15)
+      true_tone.set(true)
+      icloud.set(true)
+      wifi.set(true)
+      bt.set(true)
+      airdrop.set(true)
+      focus.set(false)
+      storage_used.set(0.68)
+      dialog_open.set(false)
+    }}
+  />
+}
+
+fn main() -> Unit {
+  host_web::install()
+  let h = hostapi::host()
+  h.window_corner = fn() { 62.5 }
+  let dark_env = ui::env("dark")
+  if dark_env == "0" || dark_env == "false" || dark_env == "light" {
+    lg::set_dark(Some(false))
+  } else {
+    lg::set_dark(Some(true))
+  }
+  view::faults_stop.v = false
+  ui::run(
+    "Invar — Liquid Glass iOS Demo",
+    build_app,
+    theme=lg::ui_theme,
+  )
+}
+
+// Local iOS-style speech bubble using Invar's native GPU SDF curved tail (`paint::Glass::ground`).
+fn message_bubble(
+  parent : view::View,
+  text : String,
+  mine : Bool,
+  tail : Bool,
+  animate_in : Bool,
+  timestamp : String,
+) -> Unit {
+  let tail_dir = if tail { if mine { 1 } else { -1 } } else { 0 }
+  parent.box(fn(row : view::View) -> Unit {
+    row.as_row().fill()
+    if mine {
+      row.box(fn(sp : view::View) -> Unit { sp.grow(view::Live::Is(1.0)) })
+    }
+    row.box(fn(stack : view::View) -> Unit {
+      stack
+      .gap(view::Live::Is(3.0))
+      .max_width(view::Live::Is(Some(272.0)))
+      .lines_up(view::Live::Is(Some(if mine { view::Along::End } else { view::Along::Start })))
+
+      stack.box(fn(bubble : view::View) -> Unit {
+        let pad_margin = if tail {
+          if mine { (0.0, 0.0, 8.0, 0.0) } else { (8.0, 0.0, 0.0, 0.0) }
+        } else {
+          (0.0, 0.0, 0.0, 0.0)
+        }
+        bubble
+        .padding(view::Live::Is((13.0, 9.0, 13.0, 9.0)))
+        .radius(view::Live::Is(18.0))
+        .margin(view::Live::Is(pad_margin))
+        .glass(view::Live::By(fn() {
+          let sp = lg::surface_in(bubble)
+          let solid = if mine { sp.accent } else { sp.card_secondary }
+          Some(paint::Glass::ground(solid=solid, tail=tail_dir))
+        }))
+
+        if animate_in {
+          let pop = motion::NodeWay::new(0.0)
+          pop.go(bubble, 1.0, motion::snappy_damped)
+          bubble
+          .scale(
+            view::Live::By(fn() { 0.92 + 0.08 * lg::clamp(pop.shown(bubble), 0.0, 1.0) }),
+            about=view::Pivot::At(if mine { 1.0 } else { 0.0 }, 1.0),
+          )
+          .alpha(view::Live::By(fn() { lg::clamp(pop.shown(bubble), 0.0, 1.0) }))
+        }
+
+        <ui::Text
+          in={bubble}
+          text={text}
+          size={15.0}
+          wrap={true}
+          color_by={fn() {
+            if mine { 0xFFFFFFFFL } else { lg::surface_in(bubble).ink }
+          }}
+        />
+      })
+
+      if timestamp != "" {
+        stack.box(fn(ts_row : view::View) -> Unit {
+          ts_row.padding(
+            view::Live::Is(
+              if mine { (0.0, 1.0, 12.0, 4.0) } else { (12.0, 1.0, 0.0, 4.0) },
+            ),
+          )
+          <ui::Text
+            in={ts_row}
+            text={timestamp}
+            size={11.0}
+            color_by={fn() { lg::surface_in(ts_row).ink_tertiary }}
+          />
+        })
+      }
+    })
+    if !mine {
+      row.box(fn(sp : view::View) -> Unit { sp.grow(view::Live::Is(1.0)) })
+    }
+  })
+}
