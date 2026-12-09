@@ -958,6 +958,242 @@ int main() {
   mb_a11y_forget(1);
   g_test_wid = 0;
 
-  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor + Root::GetFocus + single focus + embedded multi-wid UIA + stale slot-reuse invalidation + multi-DPI scale + paint-order z-index + ScrollArea clip + IsOffscreen viewport clipping)\n");
+  // 12. Headless embed A11y tree export & action dispatch (no HWND / no WM_GETOBJECT).
+  {
+    struct CapturedNode {
+      int32_t id;
+      int32_t parent_id;
+      std::wstring role;
+      std::wstring label;
+      std::wstring value;
+      double x, y, w, h;
+      int32_t offscreen;
+      int32_t controls_id;
+    };
+    static int32_t cap_wid = -1;
+    static int32_t cap_focus = -1;
+    static int cap_calls = 0;
+    static std::vector<CapturedNode> cap_nodes;
+    cap_wid = -1;
+    cap_focus = -1;
+    cap_calls = 0;
+    cap_nodes.clear();
+    auto on_embed_tree = [](int32_t wid, int32_t focused_id, const MbEmbedA11yNode *nodes, int32_t count) {
+      cap_wid = wid;
+      cap_focus = focused_id;
+      cap_calls++;
+      cap_nodes.clear();
+      for (int32_t i = 0; i < count; i++) {
+        cap_nodes.push_back(CapturedNode{
+            nodes[i].id, nodes[i].parent_id,
+            nodes[i].role ? nodes[i].role : L"",
+            nodes[i].label ? nodes[i].label : L"",
+            nodes[i].value ? nodes[i].value : L"",
+            nodes[i].x, nodes[i].y, nodes[i].w, nodes[i].h,
+            nodes[i].offscreen, nodes[i].controls_id});
+      }
+    };
+    g_test_wid = 2;
+    g_test_listening = 0;
+    if (mb_host_a11y_on() != 0) return fail("test 12: a11y_on should be 0 before host_enabled");
+    mb_embed_set_a11y_callback(on_embed_tree);
+    mb_embed_set_a11y_enabled(2, 1);
+    if (mb_host_a11y_on() != 1) return fail("test 12: a11y_on should be 1 when host_enabled (even with listening=0)");
+
+    // Build a headless tree with a ScrollArea, a virtual ('v') offset wrapper,
+    // an onscreen button, an offscreen button (scrolled below ScrollArea),
+    // a disabled button, and an editable TextField.
+    send_tree(
+        L"T" + sep + L"1" + sep + L"23\n" +
+        L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep + L"240" + sep + L"120" + sep +
+        sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"20,25,26\n" +
+        L"N" + sep + L"20" + sep + L"ScrollArea" + sep + sep + L"10" + sep + L"20" + sep + L"200" + sep + L"60" + sep +
+        L"Tabs" + sep + sep + sep + sep + sep + sep + sep + L"200" + sep + L"21\n" +
+        L"N" + sep + L"21" + sep + L"Group" + sep + L"v" + sep + L"5" + sep + L"4" + sep + L"200" + sep + L"200" + sep +
+        sep + sep + sep + sep + sep + sep + sep + L"201" + sep + L"22,23,24\n" +
+        L"N" + sep + L"22" + sep + L"Button" + sep + L"f" + sep + L"0" + sep + L"0" + sep + L"180" + sep + L"28" + sep +
+        L"Visible Tab" + sep + sep + sep + sep + sep + sep + L"af" + sep + L"202" + sep + L"\n" +
+        L"N" + sep + L"23" + sep + L"Button" + sep + L"f" + sep + L"0" + sep + L"100" + sep + L"180" + sep + L"28" + sep +
+        L"Offscreen Tab" + sep + sep + sep + sep + sep + sep + L"af" + sep + L"203" + sep + L"\n" +
+        L"N" + sep + L"24" + sep + L"Button" + sep + L"d" + sep + L"0" + sep + L"30" + sep + L"180" + sep + L"20" + sep +
+        L"Disabled Btn" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"204" + sep + L"\n" +
+        L"N" + sep + L"25" + sep + L"TextField" + sep + L"f" + sep + L"10" + sep + L"85" + sep + L"180" + sep + L"28" + sep +
+        L"Filter" + sep + L"abc" + sep + sep + sep + sep + sep + L"ft" + sep + L"205" + sep + L"\n" +
+        L"N" + sep + L"26" + sep + L"Button" + sep + L"e" + sep + L"195" + sep + L"85" + sep + L"24" + sep + L"24" + sep +
+        L"Folder" + sep + sep + sep + sep + sep + sep + L"ae" + sep + L"206" + sep + L"" + sep + L"20\n");
+
+    if (cap_calls != 1 || cap_wid != 2 || cap_focus != 23)
+      return fail("test 12: expected 1 embed callback on wid=2 with focus=23");
+    // Virtual node 21 must be flattened out -> 6 non-virtual nodes (20, 22, 23, 24, 25, 26)
+    if (cap_nodes.size() != 6) return fail("test 12: expected 6 non-virtual nodes", (long)cap_nodes.size());
+    // Node 22: parent flattened to 20, coordinates accumulated (10+5, 20+4) = (15, 24), onscreen (offscreen=0)
+    if (cap_nodes[1].id != 22 || cap_nodes[1].parent_id != 20 || cap_nodes[1].x != 15.0 || cap_nodes[1].y != 24.0 ||
+        cap_nodes[1].offscreen != 0 || cap_nodes[1].label != L"Visible Tab")
+      return fail("test 12: node 22 flattened parent/coords/onscreen mismatch");
+    // Node 23: scrolled to y = 20+4+100 = 124 (outside ScrollArea [20, 80]) -> offscreen=1
+    if (cap_nodes[2].id != 23 || cap_nodes[2].parent_id != 20 || cap_nodes[2].y != 124.0 || cap_nodes[2].offscreen != 1)
+      return fail("test 12: node 23 offscreen clipping mismatch");
+    // Node 26: controls_id resolved to 20
+    if (cap_nodes[5].id != 26 || cap_nodes[5].controls_id != 20)
+      return fail("test 12: node 26 controls_id mismatch");
+
+    // Action dispatch & guardrails
+    g_posted.clear();
+    if (mb_embed_a11y_action(2, 22, "activate") != 1) return fail("test 12: activate node 22 must succeed");
+    if (mb_embed_a11y_action(2, 20, "activate") != 0) return fail("test 12: non-activatable ScrollArea 20 must reject activate");
+    if (mb_embed_a11y_action(2, 24, "activate") != 0) return fail("test 12: disabled node 24 must reject activate");
+    if (mb_embed_a11y_action(2, 21, "activate") != 0) return fail("test 12: virtual node 21 must reject activate");
+    if (mb_embed_a11y_action(2, 22, "bogus") != 0) return fail("test 12: unknown action must be rejected");
+    if (mb_embed_a11y_action(2, 26, "expand") != 1) return fail("test 12: expand node 26 must succeed");
+    const uint16_t hi_u16[2] = {L'H', L'i'};
+    if (mb_embed_a11y_set_text(2, 25, hi_u16, 2) != 1) return fail("test 12: set_text on TextField 25 must succeed");
+    if (mb_embed_a11y_set_text(2, 25, NULL, 0) != 1) return fail("test 12: empty set_text on TextField 25 must succeed");
+    if (mb_embed_a11y_set_text(2, 22, hi_u16, 2) != 0) return fail("test 12: set_text on non-editable Button 22 must fail");
+    if (g_posted.size() != 4 ||
+        g_posted[0] != "a11y:{\"id\":202,\"wid\":2,\"action\":\"activate\"}" ||
+        g_posted[1] != "a11y:{\"id\":206,\"wid\":2,\"action\":\"expand\"}" ||
+        g_posted[2] != "a11y:{\"id\":205,\"wid\":2,\"action\":\"set_text\",\"text\":\"Hi\"}" ||
+        g_posted[3] != "a11y:{\"id\":205,\"wid\":2,\"action\":\"set_text\",\"text\":\"\"}")
+      return fail("test 12: posted a11y action payloads mismatch");
+
+    // Forgetting wid=2 emits empty snapshot and turns off host_enabled (even if callback tries to re-enable!)
+    mb_embed_set_a11y_callback([](int32_t wid, int32_t focused_id, const MbEmbedA11yNode *nodes, int32_t count) {
+      cap_wid = wid;
+      cap_focus = focused_id;
+      cap_calls++;
+      cap_nodes.clear();
+      for (int32_t i = 0; i < count; i++) {
+        cap_nodes.push_back(CapturedNode{
+            nodes[i].id, nodes[i].parent_id,
+            nodes[i].role ? nodes[i].role : L"",
+            nodes[i].label ? nodes[i].label : L"",
+            nodes[i].value ? nodes[i].value : L"",
+            nodes[i].x, nodes[i].y, nodes[i].w, nodes[i].h,
+            nodes[i].offscreen, nodes[i].controls_id});
+      }
+      if (count == 0) {
+        // Nested forget + re-enable inside forget callback must stay idempotent and blocked.
+        mb_a11y_forget(wid);
+        mb_embed_set_a11y_enabled(wid, 1);
+      }
+    });
+    // Replacing callback on an already-enabled static window immediately delivers the current snapshot!
+    if (cap_calls != 2 || cap_nodes.size() != 6)
+      return fail("test 12: replacing callback must immediately deliver snapshot for enabled static window");
+
+    // Late callback registration: enable + send tree with NULL callback, then register callback -> delivers full tree.
+    mb_a11y_forget(2);
+    if (cap_calls != 3 || cap_wid != 2 || cap_focus != 0 || !cap_nodes.empty() || mb_host_a11y_on() != 0)
+      return fail("test 12: forget must emit empty snapshot once and block nested forget + re-entrant re-enable");
+
+    mb_embed_set_a11y_callback(NULL);
+    mb_embed_set_a11y_enabled(2, 1);
+    // Include an unreachable orphan node 99, a state-only expandable 27 (no e/c/a action),
+    // an expand-only 28, a collapse-only expanded 29, and a TextField 30 with an embedded NUL value.
+    std::wstring nul_val(L"A");
+    nul_val.push_back(L'\0');
+    nul_val.push_back(L'Z');
+    send_tree(
+        L"T" + sep + L"1" + sep + L"27\n" +
+        L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep + L"240" + sep + L"120" + sep +
+        sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"27,28,29,30\n" +
+        L"N" + sep + L"27" + sep + L"Button" + sep + L"e" + sep + L"0" + sep + L"0" + sep + L"40" + sep + L"20" + sep +
+        L"StateOnly" + sep + sep + sep + sep + sep + sep + sep + L"301" + sep + L"" + sep + L"99\n" +
+        L"N" + sep + L"28" + sep + L"Button" + sep + L"e" + sep + L"0" + sep + L"20" + sep + L"40" + sep + L"20" + sep +
+        L"ExpandOnly" + sep + sep + sep + sep + sep + sep + L"e" + sep + L"302" + sep + L"\n" +
+        L"N" + sep + L"29" + sep + L"Button" + sep + L"eE" + sep + L"0" + sep + L"40" + sep + L"40" + sep + L"20" + sep +
+        L"CollapseOnly" + sep + sep + sep + sep + sep + sep + L"c" + sep + L"303" + sep + L"\n" +
+        L"N" + sep + L"30" + sep + L"TextField" + sep + L"f" + sep + L"0" + sep + L"60" + sep + L"80" + sep + L"20" + sep +
+        L"Input" + sep + nul_val + sep + sep + sep + sep + sep + L"ft" + sep + L"304" + sep + L"\n" +
+        L"N" + sep + L"99" + sep + L"Button" + sep + sep + L"0" + sep + L"80" + sep + L"40" + sep + L"20" + sep +
+        L"Orphan" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"399" + sep + L"\n");
+    // Before any callback is registered, actions/set_text MUST be rejected!
+    if (mb_embed_a11y_set_text(2, 30, hi_u16, 2) != 0 || mb_embed_a11y_action(2, 28, "expand") != 0)
+      return fail("test 12: actions/set_text must be rejected before snapshot delivery");
+
+    static int32_t cap_val_len = -1;
+    static std::wstring cap_val_exact;
+    cap_val_len = -1;
+    cap_val_exact.clear();
+    cap_calls = 0;
+    cap_nodes.clear();
+    mb_embed_set_a11y_callback([](int32_t wid, int32_t focused_id, const MbEmbedA11yNode *nodes, int32_t count) {
+      cap_wid = wid;
+      cap_focus = focused_id;
+      cap_calls++;
+      cap_nodes.clear();
+      for (int32_t i = 0; i < count; i++) {
+        if (nodes[i].id == 30) {
+          cap_val_len = nodes[i].value_len;
+          cap_val_exact.assign(nodes[i].value, (size_t)nodes[i].value_len);
+        }
+        cap_nodes.push_back(CapturedNode{
+            nodes[i].id, nodes[i].parent_id,
+            nodes[i].role ? nodes[i].role : L"",
+            nodes[i].label ? nodes[i].label : L"",
+            nodes[i].value ? nodes[i].value : L"",
+            nodes[i].x, nodes[i].y, nodes[i].w, nodes[i].h,
+            nodes[i].offscreen, nodes[i].controls_id});
+      }
+    });
+    if (cap_calls != 1 || cap_nodes.size() != 4)
+      return fail("test 12: late callback registration must immediately deliver 4 reachable nodes");
+    if (cap_val_len != 3 || cap_val_exact != nul_val)
+      return fail("test 12: value_len must preserve embedded NUL code units (A\\0Z)");
+    if (cap_nodes[0].id != 27 || cap_nodes[0].controls_id != 0)
+      return fail("test 12: controls_id pointing to unreachable orphan 99 must be clamped to 0");
+
+    // Unreachable orphan 99 must reject action; state-only 27 rejects expand AND activate;
+    // expand-only 28 allows expand & idempotent collapse; collapse-only expanded 29 allows collapse & idempotent expand;
+    // lone surrogate replaced with U+FFFD.
+    g_posted.clear();
+    if (mb_embed_a11y_action(2, 99, "activate") != 0) return fail("test 12: unreachable orphan 99 must reject action");
+    if (mb_embed_a11y_action(2, 27, "expand") != 0) return fail("test 12: state-only expandable 27 must reject expand");
+    if (mb_embed_a11y_action(2, 27, "activate") != 0) return fail("test 12: state-only expandable 27 must reject activate");
+    if (mb_embed_a11y_action(2, 27, "collapse") != 1) return fail("test 12: already-collapsed 27 collapse is idempotent");
+    if (mb_embed_a11y_action(2, 28, "expand") != 1) return fail("test 12: expand-only 28 must allow expand");
+    if (mb_embed_a11y_action(2, 29, "expand") != 1) return fail("test 12: already-expanded 29 expand is idempotent");
+    if (mb_embed_a11y_action(2, 29, "collapse") != 1) return fail("test 12: collapse-only 29 must allow collapse");
+    const uint16_t lone_surr[2] = {0xD800, L'x'};
+    if (mb_embed_a11y_set_text(2, 30, lone_surr, 2) != 1) return fail("test 12: lone surrogate set_text must succeed");
+    if (g_posted.size() != 3 ||
+        g_posted[0] != "a11y:{\"id\":302,\"wid\":2,\"action\":\"expand\"}" ||
+        g_posted[1] != "a11y:{\"id\":303,\"wid\":2,\"action\":\"collapse\"}" ||
+        g_posted[2] != "a11y:{\"id\":304,\"wid\":2,\"action\":\"set_text\",\"text\":\"\xEF\xBF\xBDx\"}")
+      return fail("test 12: R2 expand/collapse/surrogate payloads mismatch");
+
+    // Unregistering callback rejects further embed actions/set_text immediately.
+    mb_embed_set_a11y_callback(NULL);
+    if (mb_embed_a11y_action(2, 28, "expand") != 0 || mb_embed_a11y_set_text(2, 30, hi_u16, 2) != 0)
+      return fail("test 12: NULL callback must block embed action/set_text");
+
+    // Callback replacement during multi-window replay delivers each enabled window exactly once to B.
+    g_test_wid = 3;
+    mb_embed_set_a11y_enabled(3, 1);
+    send_tree(
+        L"T" + sep + L"1" + sep + L"0\n" +
+        L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep + L"100" + sep + L"50" + sep +
+        sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"40\n" +
+        L"N" + sep + L"40" + sep + L"Button" + sep + sep + L"0" + sep + L"0" + sep + L"40" + sep + L"20" + sep +
+        L"W3" + sep + sep + sep + sep + sep + sep + L"a" + sep + L"401" + sep + L"\n");
+    static int b_wid2 = 0, b_wid3 = 0;
+    b_wid2 = b_wid3 = 0;
+    static mb_embed_a11y_tree_fn cb_b = [](int32_t wid, int32_t, const MbEmbedA11yNode *, int32_t) {
+      if (wid == 2) b_wid2++;
+      if (wid == 3) b_wid3++;
+    };
+    mb_embed_set_a11y_callback([](int32_t, int32_t, const MbEmbedA11yNode *, int32_t) {
+      mb_embed_set_a11y_callback(cb_b);
+    });
+    if (b_wid2 != 1 || b_wid3 != 1)
+      return fail("test 12: callback replacement during replay must deliver wid=2 and wid=3 once each");
+
+    mb_a11y_forget(2);
+    mb_a11y_forget(3);
+    mb_embed_set_a11y_callback(NULL);
+    g_test_wid = 0;
+  }
+
+  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor + Root::GetFocus + single focus + embedded multi-wid UIA + stale slot-reuse invalidation + multi-DPI scale + paint-order z-index + ScrollArea clip + IsOffscreen viewport clipping + headless embed a11y export)\n");
   return 0;
 }
