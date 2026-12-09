@@ -2377,3 +2377,94 @@ test "p4 messages: supersession span crossing legacy ahead ordinary callback com
   t.dispose()
   p4_assert(f1 == "call_ok,new" && f2 == "call_ok,new", "supersession span crossing legacy ahead callback must commit replacement in frame 1: f1=\{f1} f2=\{f2}")
 }
+
+///|
+test "p4 messages: invalidating mid-span item or span target stops deadline bypass while keeping live overlapping targets" {
+  let plan_same_ch = fn(came : Array[Option[(String, Option[Bytes])]]) -> Array[Int] {
+    let out = Array::make(came.length(), -1)
+    let mut last = -1
+    for i = came.length() - 1; i >= 0; i = i - 1 {
+      if came[i] is Some(_) {
+        if last > i {
+          out[i] = last
+        } else {
+          last = i
+        }
+      }
+    }
+    out
+  }
+  // Case 1: earlier item in legacy ahead batch invalidates later enclosed channel -> cancelled item must NOT start span.
+  let t1 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let c1 = signals::ref_new(0.0)
+  let log1 : Array[String] = []
+  set_work_clock(Some(fn() { c1.v }))
+  on_messages_ahead("p4_inv_call", fn(_) { () })
+  on_messages_ahead("p4_inv_mid", fn(_) { () })
+  on_messages_supersede("p4_inv_snap", plan_same_ch)
+  on_message("p4_inv_call", fn(_, _) {
+    c1.v += 6.0
+    log1.push("call")
+    invalidate_channel("p4_inv_mid")
+  })
+  on_message("p4_inv_mid", fn(_, _) {
+    c1.v += 6.0
+    log1.push("mid")
+  })
+  on_message("p4_inv_snap", fn(json, _) {
+    c1.v += 6.0
+    log1.push(json)
+  })
+  t1.post("p4_inv_call", "c")
+  t1.post("p4_inv_snap", "old")
+  t1.post("p4_inv_mid", "m")
+  t1.post("p4_inv_snap", "new")
+  let mut peak1 = 0.0
+  for _ in 0..<4 {
+    let s = c1.v
+    t1.frame()
+    let dt = c1.v - s
+    if dt > peak1 {
+      peak1 = dt
+    }
+  }
+  set_work_clock(None)
+  t1.dispose()
+  let out1 = log1.join(",")
+  p4_assert(out1 == "call,new" && peak1 <= 6.0, "cancelled mid-span item in ahead batch must not start span: peak=\{peak1}ms out=\{out1}")
+
+  // Case 2: callback invalidates the only span target -> remaining unrelated items inside span must yield (6ms, not 18ms).
+  let t2 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let c2 = signals::ref_new(0.0)
+  let log2 : Array[String] = []
+  set_work_clock(Some(fn() { c2.v }))
+  on_messages_supersede("p4_dead_snap", plan_same_ch)
+  on_message("p4_dead_snap", fn(json, _) { log2.push(json) })
+  on_message("p4_dead_rst", fn(_, _) {
+    c2.v += 6.0
+    log2.push("restart")
+    invalidate_channel("p4_dead_snap")
+  })
+  on_message("p4_dead_other", fn(json, _) {
+    c2.v += 6.0
+    log2.push(json)
+  })
+  t2.post("p4_dead_snap", "old")
+  t2.post("p4_dead_rst", "r")
+  t2.post("p4_dead_other", "one")
+  t2.post("p4_dead_other", "two")
+  t2.post("p4_dead_snap", "new")
+  let mut peak2 = 0.0
+  for _ in 0..<6 {
+    let s = c2.v
+    t2.frame()
+    let dt = c2.v - s
+    if dt > peak2 {
+      peak2 = dt
+    }
+  }
+  set_work_clock(None)
+  t2.dispose()
+  let out2 = log2.join(",")
+  p4_assert(out2 == "restart,one,two" && peak2 <= 6.0, "invalidated span target must stop deadline bypass for remaining items: peak=\{peak2}ms out=\{out2}")
+}
