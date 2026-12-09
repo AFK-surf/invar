@@ -1,0 +1,143 @@
+// Regression tests for breaking NodeRestHook / View::when_active RC cycles on disposal and unregister.
+
+test "when_active: unmount clears NodeRestHook rest/wake closures after rest-wake cycle" {
+  let open = signals::signal(true)
+  let mut enters = 0
+  let mut leaves = 0
+  let hooks : Array[NodeRestHook] = []
+  let node_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { open.get() }, fn(slot : View) {
+      let _ = slot.box(fn(b : View) {
+        node_ref.v = Some(b)
+        let _ = b.when_active(fn() {
+          enters += 1
+          fn() { leaves += 1 }
+        })
+        match collections::ordered_map_get_mapkey(b.tree.rest_book().hooks, b.at) {
+          Some((_, list)) if list.length() > 0 => hooks.push(list[list.length() - 1])
+          _ => ()
+        }
+      })
+    })
+  })
+  tree.frame(200.0, 120.0, now=0.0)
+  debug_assert(hooks.length() == 1, "expected 1 NodeRestHook registered")
+  debug_assert(enters == 1 && leaves == 0, "initial active enter should run once: \{enters}/\{leaves}")
+  let h = hooks[0]
+  debug_assert(!h.disposed && h.active, "hook should start active and not disposed")
+  debug_assert(!physical_equal(h.rest, rest_hook_noop), "mounted hook.rest should not be noop")
+  debug_assert(!physical_equal(h.wake, rest_hook_noop), "mounted hook.wake should not be noop")
+
+  // Rest and wake while still mounted must preserve callbacks and keep 1:1 enter/leave pairing.
+  let wake = match node_ref.v {
+    Some(b) => b.rests()
+    Option::None => fn() { }
+  }
+  debug_assert(enters == 1 && leaves == 1, "rest should run leave once: \{enters}/\{leaves}")
+  debug_assert(!h.disposed && !h.active, "rested hook should stay undisposed")
+  debug_assert(!physical_equal(h.wake, rest_hook_noop), "rested hook must retain wake callback")
+  wake()
+  debug_assert(enters == 2 && leaves == 1, "wake should re-run enter: \{enters}/\{leaves}")
+  debug_assert(!h.disposed && h.active, "woken hook should be active again")
+
+  // Unmount must dispose hook, run leave once, and clear rest/wake to rest_hook_noop to break RC cycle.
+  node_ref.v = Option::None
+  open.set(false)
+  tree.frame(200.0, 120.0, now=16.0)
+  debug_assert(enters == 2 && leaves == 2, "unmount should run final leave once: \{enters}/\{leaves}")
+  debug_assert(h.disposed && !h.active, "unmounted hook should be disposed and inactive")
+  debug_assert(physical_equal(h.rest, rest_hook_noop), "disposed hook.rest must be cleared to rest_hook_noop")
+  debug_assert(physical_equal(h.wake, rest_hook_noop), "disposed hook.wake must be cleared to rest_hook_noop")
+  tree.dispose()
+}
+
+test "when_active: unmount while initially covered clears NodeRestHook without running enter/leave" {
+  let open = signals::signal(true)
+  let mut enters = 0
+  let mut leaves = 0
+  let hooks : Array[NodeRestHook] = []
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { open.get() }, fn(slot : View) {
+      let _ = slot.covered_box(fn() { true }, fn(b : View) {
+        let _ = b.when_active(while_covered=true, fn() {
+          enters += 1
+          fn() { leaves += 1 }
+        })
+        match collections::ordered_map_get_mapkey(b.tree.rest_book().hooks, b.at) {
+          Some((_, list)) if list.length() > 0 => hooks.push(list[list.length() - 1])
+          _ => ()
+        }
+      })
+    })
+  })
+  tree.frame(200.0, 120.0, now=0.0)
+  debug_assert(hooks.length() == 1, "expected 1 NodeRestHook registered")
+  debug_assert(enters == 0 && leaves == 0, "initially covered hook should not enter: \{enters}/\{leaves}")
+  let h = hooks[0]
+  open.set(false)
+  tree.frame(200.0, 120.0, now=16.0)
+  debug_assert(enters == 0 && leaves == 0, "unmounting covered hook should not enter/leave: \{enters}/\{leaves}")
+  debug_assert(h.disposed && !h.active, "hook should be disposed")
+  debug_assert(physical_equal(h.rest, rest_hook_noop), "disposed covered hook.rest must be rest_hook_noop")
+  debug_assert(physical_equal(h.wake, rest_hook_noop), "disposed covered hook.wake must be rest_hook_noop")
+  tree.dispose()
+}
+
+test "when_active: synchronous unmount inside enter runs leave and clears NodeRestHook" {
+  let open = signals::signal(true)
+  let mut enters = 0
+  let mut leaves = 0
+  let hooks : Array[NodeRestHook] = []
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { open.get() }, fn(slot : View) {
+      let _ = slot.box(fn(b : View) {
+        let _ = b.when_active(fn() {
+          enters += 1
+          open.set(false)
+          fn() { leaves += 1 }
+        })
+        match collections::ordered_map_get_mapkey(b.tree.rest_book().hooks, b.at) {
+          Some((_, list)) if list.length() > 0 => hooks.push(list[list.length() - 1])
+          _ => ()
+        }
+      })
+    })
+  })
+  tree.frame(200.0, 120.0, now=0.0)
+  tree.frame(200.0, 120.0, now=16.0)
+  debug_assert(hooks.length() == 1, "expected 1 NodeRestHook registered")
+  debug_assert(enters == 1 && leaves == 1, "sync-unmounted enter must pair 1:1 with leave: \{enters}/\{leaves}")
+  let h = hooks[0]
+  debug_assert(h.disposed && !h.active, "hook should be disposed")
+  debug_assert(physical_equal(h.rest, rest_hook_noop), "disposed hook.rest must be rest_hook_noop")
+  debug_assert(physical_equal(h.wake, rest_hook_noop), "disposed hook.wake must be rest_hook_noop")
+  tree.dispose()
+}
+
+test "on_rest_hook: early unregister clears NodeRestHook rest/wake closures immediately" {
+  let mut rested = 0
+  let hooks : Array[NodeRestHook] = []
+  let unregs : Array[() -> Unit] = []
+  let tree = Tree::new(fn(root : View) {
+    let _ = root.box(fn(b : View) {
+      match b.on_rest_hook(fn() { rested += 1 }, fn() { }, false) {
+        Some((_, h, unreg)) => {
+          hooks.push(h)
+          unregs.push(unreg)
+        }
+        Option::None => ()
+      }
+    })
+  })
+  tree.frame(200.0, 120.0, now=0.0)
+  debug_assert(hooks.length() == 1 && unregs.length() == 1, "expected 1 hook and 1 unreg")
+  let h = hooks[0]
+  debug_assert(!h.disposed && !physical_equal(h.rest, rest_hook_noop), "active hook holds rest closure")
+  (unregs[0])()
+  debug_assert(h.disposed && !h.active, "unregistered hook should be disposed and inactive")
+  debug_assert(physical_equal(h.rest, rest_hook_noop), "unregistered hook.rest must be rest_hook_noop")
+  debug_assert(physical_equal(h.wake, rest_hook_noop), "unregistered hook.wake must be rest_hook_noop")
+  debug_assert(rested == 0, "unreg should not invoke rest callback: \{rested}")
+  tree.dispose()
+}
