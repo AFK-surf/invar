@@ -395,4 +395,43 @@ static inline void mb_mac_drop_collect_urls(NSArray<NSURL *> *urls, uint64_t max
   }
 }
 
+// Collects picked directories on macOS (`PickKind::Folder`, kind == 4):
+// - `by_path == YES`: O(1) metadata-only validation (`S_ISDIR` + `R_OK|X_OK`), returning `"0\t0\t<path>"` in `infos`
+//   with empty `NSData` and folder basename in `names` (zero recursive host walk).
+// - `by_path == NO`: validates top-level URLs are readable directories, then delegates recursive collection to
+//   `mb_mac_drop_collect_urls` (matching `dropped_pick`: `"Folder/"`, `"Folder/sub/file.txt"`, omitting `.DS_Store`).
+static inline void mb_mac_pick_collect_folders(NSArray<NSURL *> *urls, BOOL by_path, uint64_t max_bytes,
+                                               NSMutableArray<NSString *> *names, NSMutableArray<NSData *> *datas,
+                                               NSMutableArray<NSString *> *infos, NSMutableArray<NSString *> *skipped) {
+  NSMutableArray<NSURL *> *validDirs = by_path ? nil : [NSMutableArray new];
+  for (NSURL *u in urls) {
+    NSString *rawPath = u.path;
+    NSString *path = rawPath;
+    while (path.length > 1 && [path hasSuffix:@"/"]) {
+      path = [path substringToIndex:path.length - 1];
+    }
+    NSString *label = path.lastPathComponent.length ? path.lastPathComponent : (path.length ? path : @"folder");
+    if (!path.length) {
+      [skipped addObject:label];
+      continue;
+    }
+    const char *fs = path.fileSystemRepresentation;
+    struct stat st;
+    if (!fs || stat(fs, &st) != 0 || !S_ISDIR(st.st_mode) || access(fs, R_OK | X_OK) != 0) {
+      [skipped addObject:label];
+      continue;
+    }
+    if (by_path) {
+      [names addObject:label];
+      [datas addObject:[NSData data]];
+      [infos addObject:[NSString stringWithFormat:@"0\t0\t%@", path]];
+    } else {
+      [validDirs addObject:[NSURL fileURLWithPath:path isDirectory:YES]];
+    }
+  }
+  if (!by_path && validDirs.count > 0) {
+    mb_mac_drop_collect_urls(validDirs, max_bytes, names, datas, skipped);
+  }
+}
+
 #endif  // INVAR_APPLE_SHARE_PICK_H

@@ -1371,6 +1371,7 @@ jobs:
             node scripts/test-http-bridge.mjs & PIDS+=($!)
             node scripts/test-clipboard-bridge.mjs & PIDS+=($!)
             node scripts/test-share-bridge.mjs & PIDS+=($!)
+            node scripts/test-pick-web.mjs & PIDS+=($!)
             (
               set -euo pipefail
               javac -d target/android_java \

@@ -7,13 +7,20 @@
 // for Photos; no camera: win_files.h). The web: the page's file input (web/host.js H.pickStart).
 
 ///|
-/// What the system's pickers offer.
+/// What the system's pickers offer:
+/// - `Photos`: images/videos (`1`).
+/// - `Files`: general files (`2`).
+/// - `Camera`: capture a photo now (`3`, mobile/web where supported).
+/// - `Folder`: native directory picker (`4`, desktop macOS `NSOpenPanel` / Windows `IFileOpenDialog`
+///   `FOS_PICKFOLDERS` / Linux GTK4 `gtk_file_dialog_select_folder`, and Web `<input type="file" webkitdirectory>`).
+///   Mobile hosts (iOS / Android) currently return `Option::None` for `Folder`.
 
 #derive(Eq)
 pub enum PickKind {
   Photos
   Files
   Camera
+  Folder
 }
 
 ///|
@@ -74,6 +81,19 @@ pub fn Pick::id(self : Pick) -> Int {
 ///   (`Picked.held > 0`, `Picked.bytes` empty) regardless of size or unknown-size provider metadata so callers can
 ///   check file-count and byte-size quotas with zero upfront RAM before calling `picked_read` / `picked_release`;
 ///   Web ignores bit `32` and keeps hybrid `> 16 MiB` holding because synchronous `picked_read` is unavailable on Web.
+/// - `PickKind::Folder` (`4`):
+///   - On desktop with `by_path=true` (`4 | 32`, or `4 | 16 | 32`): returns the selected folder itself in O(1) with
+///     zero recursive host walk (`Picked.name` = folder basename, `Picked.bytes` empty, `Picked.held == 0`,
+///     `Picked.size == 0.0`, `Picked.src` = absolute local directory path via `pk_info`), so callers can traverse
+///     and stream on a background worker with quota/cancellation control.
+///   - On desktop with `by_path=false`: recursively walks the selected folder off the main thread using the same
+///     contract as `dropped_pick` (folder entries ending in `"/"` with empty `bytes`, regular files with relative
+///     paths `"Folder/sub/file.txt"` and `bytes` capped at 1 GiB, omitting `.DS_Store` / system hidden metadata and
+///     not following symlinked directories).
+///   - On Web (`web/host.js`): opens `<input type="file" webkitdirectory>` and returns each nested file with
+///     `Picked.name = file.webkitRelativePath || file.name` (preserving relative subdirectory structure), keeping
+///     hybrid `hold=true` (`> 16 MiB` held via `H.heldFile`, bit `32` ignored).
+///   - On iOS and Android: returns `Option::None`.
 pub fn pick(kind : PickKind, hold? : Bool, by_path? : Bool) -> Option[Pick] {
   let hold = hold.unwrap_or(false)
   let by_path = by_path.unwrap_or(false)
@@ -82,6 +102,7 @@ pub fn pick(kind : PickKind, hold? : Bool, by_path? : Bool) -> Option[Pick] {
     PickKind::Photos => 1
     PickKind::Files => 2
     PickKind::Camera => 3
+    PickKind::Folder => 4
   }) +
   (if hold { 16 } else { 0 }) +
   (if by_path { 32 } else { 0 }))

@@ -98,6 +98,34 @@ int main(void) {
     assert([dSkipped containsObject:@"folder/secret.txt"]);
     assert([dSkipped containsObject:@"folder/locked"]);
 
+    // Folder pick (PickKind::Folder): by_path=YES returns O(1) directory metadata/path & skips files/unreadable dirs;
+    // by_path=NO recursively collects matching dropped_pick & skips top-level regular files/unreadable dirs.
+    NSMutableArray *fNames = [NSMutableArray new], *fDatas = [NSMutableArray new], *fInfos = [NSMutableArray new];
+    NSMutableArray<NSString *> *fSkipped = [NSMutableArray new];
+    NSString *dropRootTrailing = [dropRoot stringByAppendingString:@"/"];
+    mb_mac_pick_collect_folders(@[
+      [NSURL fileURLWithPath:dropRootTrailing],
+      [NSURL fileURLWithPath:goodPath],
+      [NSURL fileURLWithPath:subDenied],
+    ], YES, 8, fNames, fDatas, fInfos, fSkipped);
+    assert(fNames.count == 1 && [fNames[0] isEqualToString:@"folder"]);
+    assert(fDatas.count == 1 && [fDatas[0] length] == 0);
+    NSString *wantFolderInfo = [NSString stringWithFormat:@"0\t0\t%@", dropRoot];
+    assert(fInfos.count == 1 && [fInfos[0] isEqualToString:wantFolderInfo]);
+    assert([fSkipped containsObject:@"good.txt"] && [fSkipped containsObject:@"locked"]);
+
+    NSMutableArray *fwNames = [NSMutableArray new], *fwDatas = [NSMutableArray new], *fwInfos = [NSMutableArray new];
+    NSMutableArray<NSString *> *fwSkipped = [NSMutableArray new];
+    mb_mac_pick_collect_folders(@[
+      [NSURL fileURLWithPath:dropRoot],
+      [NSURL fileURLWithPath:goodPath],
+    ], NO, 8, fwNames, fwDatas, fwInfos, fwSkipped);
+    assert([fwNames containsObject:@"folder/"]);
+    assert([fwNames containsObject:@"folder/good.txt"]);
+    assert(![fwNames containsObject:@"good.txt"]);
+    assert(![fwNames containsObject:@"folder/.DS_Store"]);
+    assert([fwSkipped containsObject:@"good.txt"] && [fwSkipped containsObject:@"folder/big.bin"]);
+
     // Restore permissions so cleanup succeeds.
     chmod(deniedPath.fileSystemRepresentation, 0644);
     chmod(subDenied.fileSystemRepresentation, 0755);

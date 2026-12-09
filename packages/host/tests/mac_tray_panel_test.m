@@ -1665,6 +1665,53 @@ static void test_desktop_zero_copy_pick(void) {
     mb_host_pick_end(pid2);
   }
 
+  // 3. PickKind::Folder (4): by_path=true (4+32=36, 4+16+32=52) returns O(1) directory path & skips non-dirs;
+  //    by_path=false (4) recursively walks selected directory.
+  NSString *nestedFile = [subDir stringByAppendingPathComponent:@"nested.txt"];
+  CHECK([@"nested-mac" writeToFile:nestedFile atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+  NSString *subDirTrailing = [subDir stringByAppendingString:@"/"];
+  NSString *folderCanned = [@[ smallPath, subDirTrailing, missingPath ] componentsJoinedByString:@"|"];
+  setenv("MBUI_PICK_FILES", folderCanned.UTF8String, 1);
+  int32_t fzc_kinds[2] = { 4 + 32, 4 + 16 + 32 };
+  for (int k = 0; k < 2; k++) {
+    int32_t fpid = mb_host_pick_start(fzc_kinds[k]);
+    CHECK(fpid > 0);
+    for (int i = 0; i < 200 && mb_host_pick_state(fpid) == 0; i++) {
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+    }
+    CHECK(mb_host_pick_state(fpid) == 1);
+    CHECK(mb_host_pick_count(fpid) == 1);
+    if (mb_host_pick_count(fpid) == 1) {
+      NSString *fn = mb_ns_from_string(mb_host_pick_name(fpid, 0));
+      NSString *fi = mb_ns_from_string(mb_host_pick_info(fpid, 0));
+      moonbit_bytes_t fb = mb_host_pick_bytes(fpid, 0);
+      CHECK([fn isEqualToString:@"subdir"]);
+      CHECK(Moonbit_array_length(fb) == 0);
+      NSString *wantFi = [NSString stringWithFormat:@"0\t0\t%@", subDir];
+      CHECK([fi isEqualToString:wantFi]);
+    }
+    mb_host_pick_end(fpid);
+  }
+  {
+    int32_t fpid2 = mb_host_pick_start(4);
+    CHECK(fpid2 > 0);
+    for (int i = 0; i < 200 && mb_host_pick_state(fpid2) == 0; i++) {
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+    }
+    CHECK(mb_host_pick_state(fpid2) == 1);
+    CHECK(mb_host_pick_count(fpid2) == 2);
+    BOOL sawDir = NO, sawNested = NO;
+    for (int i = 0; i < mb_host_pick_count(fpid2); i++) {
+      NSString *fn = mb_ns_from_string(mb_host_pick_name(fpid2, i));
+      moonbit_bytes_t fb = mb_host_pick_bytes(fpid2, i);
+      if ([fn isEqualToString:@"subdir/"] && Moonbit_array_length(fb) == 0) sawDir = YES;
+      if ([fn isEqualToString:@"subdir/nested.txt"] && Moonbit_array_length(fb) == 10 &&
+          memcmp(fb, "nested-mac", 10) == 0) sawNested = YES;
+    }
+    CHECK(sawDir && sawNested);
+    mb_host_pick_end(fpid2);
+  }
+
   unsetenv("MBUI_PICK_FILES");
   chmod(noReadPath.fileSystemRepresentation, 0600);
   [[NSFileManager defaultManager] removeItemAtPath:base error:nil];

@@ -212,22 +212,25 @@
   // its zone (@hostapi.utc_offset_min): a run to a declared moment's UTC, as its day is its own
   H.utcOffsetMin = (ms) => (shotAt >= 0 ? 0 : -new Date(ms).getTimezoneOffset());
 
-  // ---- files picked (src/hostapi/pick.mbt): the page's file input, its answer told as outside kind 3 ----
-  // H.pickStart(kind): 1 photos, 2 files, 3 a photo taken now (the camera, where the browser has one), 16 more: one
-  // too big to read whole held here instead (its File, H.heldFile: what the page's core reads it from as it goes up).
+  // ---- files picked (packages/hostapi/src/pick.pion): the page's file input, its answer told as outside kind 3 ----
+  // H.pickStart(kind): 1 photos, 2 files, 3 a photo taken now (the camera, where the browser has one), 4 folder
+  // (webkitdirectory: returns nested files with webkitRelativePath preserved), +16: one too big to read whole held
+  // here instead (its File, H.heldFile: what the page's core reads it from as it goes up).
   // Opened from the press that asked (the browser lets a page open its picker only so: a frame after it is still in
   // that press's grace). Called off: none picked.
   const OUTSIDE_PICK = 3, HOLD_OVER = 16 * 1024 * 1024;
   const picks = new Map(), heldFiles = new Map();
   let nextPick = 1, nextHeld = 1;
   H.pickStart = (kind) => {
-    const id = nextPick++;
     const k = kind & 15, hold = (kind & 16) !== 0;
+    if (k < 1 || k > 4) return 0;
+    const id = nextPick++;
     const input = document.createElement('input');
     input.type = 'file';
     input.multiple = k !== 3;
     if (k === 1) input.accept = 'image/*,video/*';
     if (k === 3) { input.accept = 'image/*'; input.capture = 'environment'; }
+    if (k === 4) { input.webkitdirectory = true; input.directory = true; }
     const pick = { state: 0, files: [], heldIds: [], taken: false, cancelled: false };
     picks.set(id, pick);
     const done = (files, heldIds = []) => {
@@ -247,13 +250,14 @@
       const out = [], heldIds = [];
       for (const f of input.files || []) {
         if (pick.cancelled) break;
+        const name = (k === 4 && f.webkitRelativePath) ? f.webkitRelativePath : f.name;
         if (hold && f.size > HOLD_OVER) {
           const h = nextHeld++;
           heldFiles.set(h, f);
           heldIds.push(h);
-          out.push({ name: f.name, bytes: new Uint8Array(0), info: `${h}\t${f.size}\t` });
+          out.push({ name, bytes: new Uint8Array(0), info: `${h}\t${f.size}\t` });
         } else {
-          try { out.push({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()), info: `0\t${f.size}\t` }); } catch (e) { /* unreadable: left out */ }
+          try { out.push({ name, bytes: new Uint8Array(await f.arrayBuffer()), info: `0\t${f.size}\t` }); } catch (e) { /* unreadable: left out */ }
         }
       }
       done(out, heldIds);

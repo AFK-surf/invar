@@ -575,6 +575,7 @@ fn FakeHost::pk_start(self : FakeHost, kind : Int) -> Int {
   let kind : hostapi::PickKind = match kind & 15 {
     1 => .Photos
     3 => .Camera
+    4 => .Folder
     _ => .Files
   }
   self.pick_asks.push(FakePick::{ kind: kind, said: false, taken: false })

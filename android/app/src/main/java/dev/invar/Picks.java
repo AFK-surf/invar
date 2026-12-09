@@ -124,11 +124,12 @@ public final class Picks {
     }
 
     static synchronized int start(int kind) {
+        int what = kind & 15;
+        if (what < 1 || what > 3) return 0;
         int id = next++;
         Ask ask = new Ask();
         ask.hold = (kind & 16) != 0;
         ask.holdAll = ask.hold && (kind & 32) != 0;
-        int what = kind & 15;
         asks.put(id, ask);
         String given = Os.getenv("MBUI_PICK_FILES");
         if (given != null && !given.isEmpty()) {

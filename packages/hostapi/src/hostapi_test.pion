@@ -1295,9 +1295,14 @@ test "pick: parse_pick_info preserves tabs in POSIX paths and hold/by_path bitfl
   let _ = pick(PickKind::Files, hold=true)
   let _ = pick(PickKind::Photos, hold=true)
   let _ = pick(PickKind::Files, hold=false)
+  let _ = pick(PickKind::Folder)
+  let _ = pick(PickKind::Folder, hold=true)
+  let _ = pick(PickKind::Folder, by_path=true)
+  let _ = pick(PickKind::Folder, hold=true, by_path=true)
   debug_assert(started[1] == 34, "Files + by_path=true passes kind=34 (2+32)")
   debug_assert(started[2] == 49, "Photos + hold=true + by_path=true passes kind=49 (1+16+32)")
   debug_assert(started[3] == 18 && started[4] == 17 && started[5] == 2, "hold-only and plain kinds unchanged (18, 17, 2)")
+  debug_assert(started[6] == 4 && started[7] == 20 && started[8] == 36 && started[9] == 52, "Folder passes 4, 20, 36, 52")
   set_host(Host::noop())
 }
 
