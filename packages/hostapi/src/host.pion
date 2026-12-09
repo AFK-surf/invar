@@ -106,7 +106,6 @@ pub struct Host {
   pub mut clipboard_secret_off : () -> Unit
   pub mut clipboard_id : Int
   pub mut clipboard_set_image : (Bytes) -> Unit
-  pub mut log : (String) -> Unit
   pub mut bench_mode : () -> Int
   pub mut set_outside : ((Int, Int, Int) -> Unit) -> Bool
   pub mut answers_by_frame : (Int) -> Bool
@@ -229,8 +228,6 @@ pub struct Host {
   pub mut pk_bytes : (Int, Int) -> Bytes
   pub mut pk_info : (Int, Int) -> String
   pub mut pk_end : (Int) -> Unit
-  pub mut pk_read : (Int, Int64, Int64) -> Option[Bytes]
-  pub mut pk_release : (Int) -> Unit
   pub mut kp_begin : (String, String, Int) -> Int
   pub mut kp_append : (Int, Bytes) -> Int
   pub mut kp_finish : (Int) -> Unit
@@ -453,7 +450,6 @@ pub fn Host::noop() -> Host {
     clipboard_secret_off: fn() { () },
     clipboard_id: next_clipboard_id(),
     clipboard_set_image: fn(_) { () },
-    log: fn(_) { () },
     bench_mode: fn() { 0 },
     set_outside: fn(_) { false },
     answers_by_frame: fn(_) { false },
@@ -576,8 +572,6 @@ pub fn Host::noop() -> Host {
     pk_bytes: fn(_, _) { "".to_bytes() },
     pk_info: fn(_, _) { "" },
     pk_end: fn(_) { () },
-    pk_read: fn(_, _, _) { Option::None },
-    pk_release: fn(_) { () },
     kp_begin: fn(_, _, _) { 0 },
     kp_append: fn(_, _) { 0 },
     kp_finish: fn(_) { () },

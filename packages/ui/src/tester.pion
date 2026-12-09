@@ -656,7 +656,6 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     pdfs_pending: collections::ordered_map_new(),
     picks: [],
     pick_asks: [],
-    picked_held: collections::ordered_map_new(),
     keeps: [],
     gallery: Option::None,
     gallery_limited: false,

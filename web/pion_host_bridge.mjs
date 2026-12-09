@@ -1224,6 +1224,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     invar_hostapi_get_native_log() {
       return 0;
     },
+    // Browser builds always forward `hostapi::log` directly to `H.log`/`console.log` (no wasm Tester).
     invar_hostapi_call_native_log(sPtr, sLen) {
       const H = host();
       const s = rt.readUtf8(sPtr, sLen);

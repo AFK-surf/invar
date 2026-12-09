@@ -1502,7 +1502,6 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     pdfs_pending: collections::ordered_map_new(),
     picks: [],
     pick_asks: [],
-    picked_held: collections::ordered_map_new(),
     keeps: [],
     gallery: Option::None,
     gallery_limited: false,

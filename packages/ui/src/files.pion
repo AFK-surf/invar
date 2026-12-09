@@ -124,17 +124,34 @@ pub fn Tester::picks(self : Tester, files : Array[(String, Bytes)]) -> Unit {
 
 ///|
 /// Configures the Tester's picker to return host-held files (`Picked.held > 0`, empty `bytes`, exact `size`) backed by
-/// `FakeHost::pk_read` / `FakeHost::pk_release`, matching mobile `hold=true` streaming picks.
+/// `hostapi`'s synchronized test held-file store (`picked_read` / `picked_release`), matching mobile `hold=true`
+/// streaming picks.
 pub fn Tester::picks_held(self : Tester, files : Array[(String, Bytes, String)]) -> Unit {
   self.fake.picks.clear()
-  self.fake.picked_held.clear()
   hostapi::test_picked_clear()
   for i, f in files {
     let hid = i + 1
-    self.fake.picked_held.set(hid, f.1)
     hostapi::test_picked_put(hid, f.1)
     self.fake.picks.push({ name: f.0, bytes: "".to_bytes(), held: hid, size: f.1.length().to_double(), src: f.2 })
   }
+}
+
+///|
+/// Returns a snapshot of `(file, start, end)` calls served by `picked_read` during this `Tester` run.
+pub fn Tester::picked_read_calls(_self : Tester) -> Array[(Int, Int64, Int64)] {
+  hostapi::test_picked_read_calls()
+}
+
+///|
+/// Returns a snapshot of `file` handles released via `picked_release` during this `Tester` run.
+pub fn Tester::picked_release_calls(_self : Tester) -> Array[Int] {
+  hostapi::test_picked_release_calls()
+}
+
+///|
+/// Returns a snapshot of lines logged via `hostapi::log` (and test host exit notes) during this `Tester` run.
+pub fn Tester::logs(self : Tester) -> Array[String] {
+  self.fake.logs_copy()
 }
 
 ///|

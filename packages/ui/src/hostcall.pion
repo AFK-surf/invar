@@ -167,7 +167,6 @@ pub struct FakeHost {
   priv pdfs_pending : collections::OrderedMap[Int, Bool]
   priv picks : Array[hostapi::Picked]
   priv pick_asks : Array[FakePick]
-  priv picked_held : collections::OrderedMap[Int, Bytes]
   priv keeps : Array[FakeKeep]
   priv mut gallery : Option[Array[hostapi::GalleryPhoto]]
   priv mut gallery_limited : Bool

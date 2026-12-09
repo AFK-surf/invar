@@ -145,7 +145,6 @@ pub fn native_host() -> hostapi::Host {
   h.clipboard_set_secret_then = Some(clipboard_set_secret_then)
   h.clipboard_secret_off = clipboard_secret_off
   h.clipboard_id = 1
-  h.log = log
   h.bench_mode = bench_mode
   h.set_outside = set_outside
   h.frame_awaiting = frame_awaiting
@@ -262,8 +261,6 @@ pub fn native_host() -> hostapi::Host {
   h.pk_info = pk_info
   h.pk_end = pk_end
   h.pk_photo = pk_photo
-  h.pk_read = pk_read
-  h.pk_release = pk_release
   h.kp_begin = kp_begin
   h.kp_append = kp_append
   h.kp_finish = kp_finish
