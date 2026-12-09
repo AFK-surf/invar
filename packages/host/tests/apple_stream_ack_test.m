@@ -6,14 +6,16 @@
 #include <stdint.h>
 #import "../native/apple_stream.m"
 
-id<MTLDevice> mb_render_device(void) { return nil; }
+static id<MTLDevice> test_device;
+id<MTLDevice> mb_render_device(void) { return test_device; }
 void mb_render_set_stream(int32_t sid, id<MTLTexture> tex, int32_t w, int32_t h) {
   (void)sid; (void)tex; (void)w; (void)h;
 }
 void mb_host_outside(int32_t kind, int32_t id, int32_t state) {
   (void)kind; (void)id; (void)state;
 }
-void mb_host_request_frame(void) {}
+static int frames_asked;
+void mb_host_request_frame(void) { frames_asked++; }
 moonbit_string_t mb_string_from_ns(NSString *s) {
   (void)s;
   return NULL;
@@ -101,6 +103,46 @@ int main(void) {
   CHECK(ack_wait_calls == 2);
 
   mb_stream_route_acks(NULL);
+
+  // 5. An app's own native frames (mb_stream_external_*): nothing without a device or a stream; with them the
+  // stream's own texture is what it is drawn with once a frame is said to be in it, remade when its size changes;
+  // a BGRA pixel buffer handed over whole is shown as well.
+  CHECK(mb_stream_external_bgra(1, 64, 32) == NULL);
+  int32_t sid = mb_host_stream_open();
+  CHECK(mb_stream_external_bgra(sid, 64, 32) == NULL);
+  CHECK(mb_stream_external_pixels(sid, NULL, 1.0) == 0);
+  test_device = MTLCreateSystemDefaultDevice();
+  if (test_device) {
+    void *t = mb_stream_external_bgra(sid, 64, 32);
+    CHECK(t != NULL);
+    CHECK(mb_stream_external_bgra(sid, 64, 32) == t);
+    CHECK(mb_stream_external_bgra(sid, 0, 32) == NULL);
+    CHECK(mb_stream_texture(sid) == nil);
+    int asked = frames_asked;
+    mb_stream_external_wake(sid, 5.0, 64, 32);
+    CHECK((__bridge void *)mb_stream_texture(sid) == t);
+    CHECK(frames_asked == asked + 1);
+    void *t2 = mb_stream_external_bgra(sid, 128, 32);
+    CHECK(t2 != NULL && t2 != t);
+    CHECK(((__bridge id<MTLTexture>)t2).width == 128);
+    mb_stream_external_wake(sid, 6.0, 128, 32);
+    CHECK((__bridge void *)mb_stream_texture(sid) == t2);
+
+    NSDictionary *attrs = @{(id)kCVPixelBufferMetalCompatibilityKey : @YES, (id)kCVPixelBufferIOSurfacePropertiesKey : @{}};
+    CVPixelBufferRef px = NULL;
+    CVPixelBufferCreate(NULL, 48, 24, kCVPixelFormatType_32BGRA, (__bridge CFDictionaryRef)attrs, &px);
+    CHECK(px != NULL);
+    if (px) {
+      CHECK(mb_stream_external_pixels(sid, px, 7.0) == 1);
+      id<MTLTexture> shown = mb_stream_texture(sid);
+      CHECK(shown != nil && shown.width == 48 && shown.height == 24);
+      CVPixelBufferRelease(px);
+    }
+    mb_host_stream_close(sid);
+    CHECK(mb_stream_external_bgra(sid, 64, 32) == NULL);
+  } else {
+    printf("apple_stream_ack_test: external frames skipped (no Metal device)\n");
+  }
   if (failed) return 1;
   printf("apple_stream_ack_test: ok\n");
   return 0;

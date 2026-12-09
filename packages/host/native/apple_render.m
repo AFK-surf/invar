@@ -7819,6 +7819,17 @@ int mb_render_snapshot_transparent(const char *path) {
   return snapshot_of(px, w, h, path);
 }
 
+// Window `wid`'s last frame as mb_render_snapshot writes it, whichever window is being drawn now (win_render.cpp's
+// mb_render_snap_win): a picture of a window beside the one whose frame asks for it.
+int mb_render_snap_win(int wid, const char *path) {
+  if (wid < 0 || wid >= MB_WINS || !path) return 0;
+  MBRenderWin *back = rw;
+  rw = &render_wins[wid];
+  int ok = last_inst ? mb_render_snapshot(path) : 0;
+  rw = back;
+  return ok;
+}
+
 static id<MTLTexture> off_target;
 
 // The offscreen target as its frames left it (not the last frame drawn again: what drawing only the parts that
