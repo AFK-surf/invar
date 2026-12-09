@@ -20,7 +20,9 @@ pub struct Pick {
 /// Asks the system for files of `kind` (@hostapi.pick; `hold`: one too big to be read whole may be held by a
 /// mobile/web host, or a Linux non-local GVFS file when `by_path=true`, readable via `picked_read` and released via
 /// `picked_release`; `by_path`: desktop hosts return zero-copy metadata + local absolute path via `Picked.src`
-/// without reading file contents into RAM): None when this host cannot. `on_got`: given what was picked once
+/// without reading file contents into RAM, and combined with `hold=true` (`hold=true, by_path=true`) iOS/Android
+/// hold every picked file regardless of size with zero upfront RAM while Web retains hybrid `> 16 MiB` holding): None
+/// when this host cannot. `on_got`: given what was picked once
 /// (empty: called off), in the event that takes the answer, outside any tracking, to write state where no node
 /// waits on `Pick::files`.
 pub fn pick(kind : hostapi::PickKind, hold? : Bool, by_path? : Bool, on_got? : (Array[hostapi::Picked]) -> Unit) -> Option[Pick] {

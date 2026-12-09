@@ -2,6 +2,8 @@
 #define INVAR_APPLE_SHARE_PICK_H
 
 #import <Foundation/Foundation.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -107,6 +109,189 @@ static inline NSDictionary *mb_ios_build_shared_in_payload(NSURL *dir, NSDiction
   if (missing.count) out[@"missing"] = missing;
   if ([said[@"title"] isKindOfClass:NSString.class] && [said[@"title"] length] > 0) out[@"title"] = said[@"title"];
   return out;
+}
+
+typedef struct {
+  BOOL ok;
+  BOOL staged;  // YES -> file held at *outPath (0 bytes in RAM); NO -> inline bytes in *outData
+  BOOL owned;   // YES -> *outPath is a temporary staged file owned by caller (unlink on release)
+  uint64_t size;
+} MBIosPickOutcome;
+
+static inline BOOL mb_apple_write_all_fd(int fd, const uint8_t *buf, size_t len) {
+  size_t off = 0;
+  while (off < len) {
+    ssize_t w = write(fd, buf + off, len - off);
+    if (w < 0) {
+      if (errno == EINTR) continue;
+      return NO;
+    }
+    if (w == 0) return NO;
+    off += (size_t)w;
+  }
+  return YES;
+}
+
+// Reads or stages a picked file URL on iOS with strict RAM & size bounds:
+// - `holdAll` (`hold=true, by_path=true`): NEVER buffers the whole file in RAM regardless of size or whether
+//   `stat()` reports a regular-file size. Regular files clone via APFS `copyItemAtURL` when `copyToTmp` (or
+//   reference `u.path` directly when `!copyToTmp`); unknown-size streams (e.g. virtual providers/pipes) stream
+//   directly to `stageDir/stageName` in 64 KiB chunks, failing closed if `> maxLimit`.
+// - `hold && !holdAll`: known-size files `> wholeLimit` stage without RAM read; unknown-size streams buffer up
+//   to `wholeLimit` and spill seamlessly to `stageDir/stageName` past `wholeLimit`, failing closed if `> maxLimit`.
+// - `!hold`: bounded 64 KiB read up to `maxLimit`, failing closed on overflow.
+static inline MBIosPickOutcome mb_ios_read_or_stage_url(NSURL *u, NSString *stageDir, NSString *stageName,
+                                                        uint64_t wholeLimit, uint64_t maxLimit, BOOL hold,
+                                                        BOOL holdAll, BOOL copyToTmp,
+                                                        NSData *__autoreleasing *outData,
+                                                        NSString *__autoreleasing *outPath) {
+  if (outData) *outData = nil;
+  if (outPath) *outPath = nil;
+  MBIosPickOutcome res = {NO, NO, NO, 0};
+  if (!u || !u.isFileURL) return res;
+  const char *fs = u.fileSystemRepresentation;
+  if (!fs || !*fs) return res;
+
+  struct stat st;
+  BOOL statOk = (stat(fs, &st) == 0);
+  if (statOk && S_ISDIR(st.st_mode)) return res;
+  BOOL hasSize = (statOk && S_ISREG(st.st_mode) && st.st_size >= 0);
+  uint64_t fsize = hasSize ? (uint64_t)st.st_size : 0;
+  if (hasSize && fsize > maxLimit) return res;
+
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSString *dstPath = (stageDir.length && stageName.length) ? [stageDir stringByAppendingPathComponent:stageName] : nil;
+
+  // Fast path: known-size regular file that should be held (either holdAll or > wholeLimit).
+  if (hasSize && (holdAll || (hold && fsize > wholeLimit))) {
+    if (!copyToTmp) {
+      if (access(fs, R_OK) != 0) return res;
+      if (outPath) *outPath = u.path;
+      res.ok = YES;
+      res.staged = YES;
+      res.owned = NO;
+      res.size = fsize;
+      return res;
+    }
+    if (!dstPath.length) return res;
+    if (![fm createDirectoryAtPath:stageDir withIntermediateDirectories:YES attributes:nil error:nil]) return res;
+    unlink(dstPath.fileSystemRepresentation);
+    if (![fm copyItemAtURL:u toURL:[NSURL fileURLWithPath:dstPath] error:nil]) return res;
+    struct stat dstSt;
+    if (stat(dstPath.fileSystemRepresentation, &dstSt) != 0 || !S_ISREG(dstSt.st_mode) || dstSt.st_size < 0 ||
+        (uint64_t)dstSt.st_size > maxLimit) {
+      unlink(dstPath.fileSystemRepresentation);
+      return res;
+    }
+    if (outPath) *outPath = dstPath;
+    res.ok = YES;
+    res.staged = YES;
+    res.owned = YES;
+    res.size = (uint64_t)dstSt.st_size;
+    return res;
+  }
+
+  // Fast path: known-size regular file for inline read (!holdAll && (!hold || fsize <= wholeLimit)).
+  // Keep NSDataReadingMappedIfSafe (clean mmap pages, avoiding dirty heap copies for large non-hold picks),
+  // verifying final mapped length against maxLimit (and falling through to streaming/spill if it grew past wholeLimit).
+  if (hasSize) {
+    NSData *mapped = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:nil];
+    if (!mapped || (uint64_t)mapped.length > maxLimit) return res;
+    if (!(hold && (uint64_t)mapped.length > wholeLimit)) {
+      if (outData) *outData = mapped;
+      res.ok = YES;
+      res.staged = NO;
+      res.owned = NO;
+      res.size = (uint64_t)mapped.length;
+      return res;
+    }
+  }
+
+  // Unified bounded 64 KiB streaming path: covers unknown-size streams (all modes) and files that grew past
+  // wholeLimit between stat and map.
+  int inFd = open(fs, O_RDONLY);
+  if (inFd < 0) return res;
+
+  int dstFd = -1;
+  NSMutableData *mem = nil;
+  if (holdAll) {
+    if (!dstPath.length || ![fm createDirectoryAtPath:stageDir withIntermediateDirectories:YES attributes:nil error:nil]) {
+      close(inFd);
+      return res;
+    }
+    unlink(dstPath.fileSystemRepresentation);
+    dstFd = open(dstPath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (dstFd < 0) {
+      close(inFd);
+      return res;
+    }
+  } else {
+    NSUInteger initCap = (hasSize && fsize <= wholeLimit && fsize <= (1ull << 20)) ? (NSUInteger)fsize : 0;
+    mem = initCap ? [NSMutableData dataWithCapacity:initCap] : [NSMutableData new];
+  }
+
+  uint8_t buf[65536];
+  uint64_t total = 0;
+  BOOL ioOk = YES;
+  for (;;) {
+    ssize_t r = read(inFd, buf, sizeof buf);
+    if (r < 0) {
+      if (errno == EINTR) continue;
+      ioOk = NO;
+      break;
+    }
+    if (r == 0) break;
+    if (total > maxLimit || (uint64_t)r > maxLimit - total) {
+      ioOk = NO;
+      break;
+    }
+    total += (uint64_t)r;
+    if (dstFd < 0 && hold && total > wholeLimit) {
+      if (!dstPath.length || ![fm createDirectoryAtPath:stageDir withIntermediateDirectories:YES attributes:nil error:nil]) {
+        ioOk = NO;
+        break;
+      }
+      unlink(dstPath.fileSystemRepresentation);
+      dstFd = open(dstPath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+      if (dstFd < 0) {
+        ioOk = NO;
+        break;
+      }
+      if (mem.length > 0 && !mb_apple_write_all_fd(dstFd, (const uint8_t *)mem.bytes, mem.length)) {
+        ioOk = NO;
+        break;
+      }
+      mem = nil;
+    }
+    if (dstFd >= 0) {
+      if (!mb_apple_write_all_fd(dstFd, buf, (size_t)r)) {
+        ioOk = NO;
+        break;
+      }
+    } else {
+      [mem appendBytes:buf length:(NSUInteger)r];
+    }
+  }
+  close(inFd);
+  if (dstFd >= 0) close(dstFd);
+  if (!ioOk) {
+    if (dstFd >= 0 && dstPath.length) unlink(dstPath.fileSystemRepresentation);
+    return res;
+  }
+  if (dstFd >= 0) {
+    if (outPath) *outPath = dstPath;
+    res.ok = YES;
+    res.staged = YES;
+    res.owned = YES;
+    res.size = total;
+    return res;
+  }
+  if (outData) *outData = mem ?: [NSData data];
+  res.ok = YES;
+  res.staged = NO;
+  res.owned = NO;
+  res.size = total;
+  return res;
 }
 
 // Collects picked URLs on macOS, checking `stat` before mapping/reading and recording skipped unreadable or

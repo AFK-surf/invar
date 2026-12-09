@@ -1365,3 +1365,48 @@ test "picked_read and picked_release enforce range/handle validation and fail-cl
   picked_release(7)
   set_host(Host::noop())
 }
+
+test "Pick::files skips pk_bytes for held items and pick(hold=true, by_path=true) sets bits 16|32" {
+  let mut started_kind = 0
+  let mut bytes_calls = 0
+  let mut ended = 0
+  let h = Host::noop()
+  h.pk_start = fn(kind : Int) -> Int {
+    started_kind = kind
+    42
+  }
+  h.pk_state = fn(_id : Int) -> Int { 1 }
+  h.pk_count = fn(_id : Int) -> Int { 3 }
+  h.pk_name = fn(_id : Int, i : Int) -> String {
+    if i == 0 { "small.txt" } else if i == 1 { "inline.txt" } else { "path.bin" }
+  }
+  h.pk_info = fn(_id : Int, i : Int) -> String {
+    if i == 0 { "9\t512\tcontent://a" } else if i == 1 { "0\t3\t" } else { "0\t1024\t/tmp/path.bin" }
+  }
+  h.pk_bytes = fn(_id : Int, i : Int) -> Bytes {
+    bytes_calls = bytes_calls + 1
+    if i == 1 { "abc".to_bytes() } else { Bytes::new(0) }
+  }
+  h.pk_end = fn(id : Int) -> Unit { ended = id }
+  set_host(h)
+
+  guard pick(PickKind::Files, hold=true, by_path=true) is Some(p) else {
+    debug_assert(false, "expected Some(Pick)")
+    set_host(Host::noop())
+    return
+  }
+  debug_assert(started_kind == 2 + 16 + 32, "hold=true + by_path=true must pass kind=50")
+  guard p.files() is Some(fs) else {
+    debug_assert(false, "expected Some(files)")
+    set_host(Host::noop())
+    return
+  }
+  debug_assert(fs.length() == 3, "3 picked items")
+  debug_assert(fs[0].held == 9 && fs[0].size == 512.0 && fs[0].bytes.length() == 0 && fs[0].src == "content://a", "held item skips pk_bytes")
+  debug_assert(fs[1].held == 0 && fs[1].size == 3.0 && fs[1].bytes.length() == 3, "inline item reads pk_bytes")
+  debug_assert(fs[2].held == 0 && fs[2].size == 1024.0 && fs[2].bytes.length() == 0 && fs[2].src == "/tmp/path.bin", "desktop path item")
+  // pk_bytes called ONLY for held==0 entries (indices 1 and 2), NEVER for held>0 entry (index 0).
+  debug_assert(bytes_calls == 2, "pk_bytes must be skipped for held > 0 entries (got \{bytes_calls})")
+  debug_assert(ended == 42, "pk_end called once")
+  set_host(Host::noop())
+}

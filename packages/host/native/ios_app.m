@@ -3743,40 +3743,23 @@ static NSString *held_dir(void) {
   return dir;
 }
 
-static BOOL pick_url_size(NSURL *u, uint64_t *out_size) {
-  struct stat st;
-  if (!u.isFileURL || stat(u.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) return NO;
-  if (st.st_size < 0) return NO;
-  *out_size = (uint64_t)st.st_size;
-  return YES;
-}
-
-static int32_t held_stage_url(NSURL *u, uint64_t size, BOOL copy_to_tmp) {
+static int32_t held_alloc_id(void) {
   os_unfair_lock_lock(&held_mu);
   if (!held_files) held_files = [NSMutableDictionary new];
   int32_t hid = next_held++;
   os_unfair_lock_unlock(&held_mu);
+  return hid;
+}
 
-  NSString *path = u.path;
-  BOOL owned = NO;
-  if (copy_to_tmp) {
-    NSString *dstPath = [held_dir() stringByAppendingPathComponent:[NSString stringWithFormat:@"held-%d", hid]];
-    NSURL *dst = [NSURL fileURLWithPath:dstPath];
-    NSFileManager *fm = NSFileManager.defaultManager;
-    [fm removeItemAtURL:dst error:nil];
-    if (![fm copyItemAtURL:u toURL:dst error:nil]) return 0;
-    path = dstPath;
-    owned = YES;
-  }
-  if (!path.length) return 0;
+static void held_register(int32_t hid, NSString *path, uint64_t size, BOOL owned) {
   MBHeldFile *hf = [MBHeldFile new];
   hf.path = path;
   hf.size = size;
   hf.owned = owned;
   os_unfair_lock_lock(&held_mu);
+  if (!held_files) held_files = [NSMutableDictionary new];
   held_files[@(hid)] = hf;
   os_unfair_lock_unlock(&held_mu);
-  return hid;
 }
 
 int mb_host_picked_read(int32_t file, int64_t start, int64_t end, uint8_t **out, size_t *out_len) {
@@ -3884,6 +3867,7 @@ void mb_host_picked_release(int32_t file) {
                                 UINavigationControllerDelegate>
 @property(nonatomic) int32_t pid;
 @property(nonatomic) BOOL hold;
+@property(nonatomic) BOOL holdAll;
 @end
 
 static NSMutableDictionary<NSNumber *, NSMutableDictionary *> *picks;
@@ -3909,35 +3893,34 @@ static void pick_done(int32_t pid, NSArray<NSString *> *names, NSArray<NSData *>
   });
 }
 
-static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL hold, BOOL copy_to_tmp) {
+static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL hold, BOOL holdAll, BOOL copy_to_tmp) {
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     @autoreleasepool {
       NSMutableArray *names = [NSMutableArray new], *datas = [NSMutableArray new];
       NSMutableArray *infos = [NSMutableArray new], *heldIds = [NSMutableArray new];
+      NSString *stageDir = held_dir();
       for (NSURL *u in urls) {
         BOOL scoped = [u startAccessingSecurityScopedResource];
-        uint64_t fsize = 0;
-        BOOL hasSize = pick_url_size(u, &fsize);
-        if (hasSize && fsize > kPickMax) {
-          if (scoped) [u stopAccessingSecurityScopedResource];
-          continue;
-        }
-        if (hold && hasSize && fsize > kPickWholeMax) {
-          int32_t hid = held_stage_url(u, fsize, copy_to_tmp);
-          if (scoped) [u stopAccessingSecurityScopedResource];
-          if (hid <= 0) continue;
+        NSString *stageName = (hold || holdAll) ? [NSString stringWithFormat:@"held-%@", NSUUID.UUID.UUIDString] : nil;
+        NSData *inlineData = nil;
+        NSString *stagedPath = nil;
+        MBIosPickOutcome res = mb_ios_read_or_stage_url(u, stageDir, stageName, kPickWholeMax, kPickMax, hold, holdAll,
+                                                        copy_to_tmp, &inlineData, &stagedPath);
+        if (scoped) [u stopAccessingSecurityScopedResource];
+        if (!res.ok) continue;
+        if (res.staged && stagedPath.length) {
+          int32_t hid = held_alloc_id();
+          held_register(hid, stagedPath, res.size, res.owned);
           [names addObject:u.lastPathComponent ?: @"file"];
           [datas addObject:[NSData data]];
-          [infos addObject:[NSString stringWithFormat:@"%d\t%llu\t", hid, (unsigned long long)fsize]];
+          [infos addObject:[NSString stringWithFormat:@"%d\t%llu\t", hid, (unsigned long long)res.size]];
           [heldIds addObject:@(hid)];
-          continue;
+        } else {
+          NSData *d = inlineData ?: [NSData data];
+          [names addObject:u.lastPathComponent ?: @"file"];
+          [datas addObject:d];
+          [infos addObject:[NSString stringWithFormat:@"0\t%lu\t", (unsigned long)d.length]];
         }
-        NSData *d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:nil];
-        if (scoped) [u stopAccessingSecurityScopedResource];
-        if (!d || d.length > kPickMax) continue;  // unreadable, or over 1 GB (over 1 GB limit)
-        [names addObject:u.lastPathComponent ?: @"file"];
-        [datas addObject:d];
-        [infos addObject:[NSString stringWithFormat:@"0\t%lu\t", (unsigned long)d.length]];
       }
       pick_done(pid, names, datas, infos, heldIds);
     }
@@ -3949,6 +3932,7 @@ static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL hold, BOOL cop
   [picker dismissViewControllerAnimated:YES completion:nil];
   int32_t pid = self.pid;
   BOOL hold = self.hold;
+  BOOL holdAll = self.holdAll;
   if (!results.count) {
     pick_done(pid, @[], @[], @[], @[]);
     return;
@@ -3963,6 +3947,7 @@ static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL hold, BOOL cop
     [infos addObject:[NSNull null]];
     [heldIds addObject:@0];
   }
+  NSString *stageDir = held_dir();
   dispatch_group_t g = dispatch_group_create();
   [results enumerateObjectsUsingBlock:^(PHPickerResult *r, NSUInteger i, BOOL *stop) {
     dispatch_group_enter(g);
@@ -3973,28 +3958,28 @@ static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL hold, BOOL cop
                                           completionHandler:^(NSURL *url, NSError *error) {
       @autoreleasepool {
         if (url) {
-          uint64_t fsize = 0;
-          BOOL hasSize = pick_url_size(url, &fsize);
-          if (!(hasSize && fsize > kPickMax)) {
-            if (hold && hasSize && fsize > kPickWholeMax) {
-              // loadFileRepresentation's URL is deleted once this handler returns; clone into held_dir() now.
-              int32_t hid = held_stage_url(url, fsize, YES);
-              if (hid > 0) {
-                @synchronized(names) {
-                  names[i] = url.lastPathComponent ?: @"photo";
-                  datas[i] = [NSData data];
-                  infos[i] = [NSString stringWithFormat:@"%d\t%llu\t", hid, (unsigned long long)fsize];
-                  heldIds[i] = @(hid);
-                }
+          // loadFileRepresentation's URL is deleted once this handler returns; always copy_to_tmp=YES when staging.
+          NSString *stageName = (hold || holdAll) ? [NSString stringWithFormat:@"held-%@", NSUUID.UUID.UUIDString] : nil;
+          NSData *inlineData = nil;
+          NSString *stagedPath = nil;
+          MBIosPickOutcome res = mb_ios_read_or_stage_url(url, stageDir, stageName, kPickWholeMax, kPickMax, hold,
+                                                          holdAll, YES, &inlineData, &stagedPath);
+          if (res.ok) {
+            if (res.staged && stagedPath.length) {
+              int32_t hid = held_alloc_id();
+              held_register(hid, stagedPath, res.size, res.owned);
+              @synchronized(names) {
+                names[i] = url.lastPathComponent ?: @"photo";
+                datas[i] = [NSData data];
+                infos[i] = [NSString stringWithFormat:@"%d\t%llu\t", hid, (unsigned long long)res.size];
+                heldIds[i] = @(hid);
               }
             } else {
-              NSData *d = [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:nil];
-              if (d && d.length <= kPickMax) {
-                @synchronized(names) {
-                  names[i] = url.lastPathComponent ?: @"photo";
-                  datas[i] = d;
-                  infos[i] = [NSString stringWithFormat:@"0\t%lu\t", (unsigned long)d.length];
-                }
+              NSData *d = inlineData ?: [NSData data];
+              @synchronized(names) {
+                names[i] = url.lastPathComponent ?: @"photo";
+                datas[i] = d;
+                infos[i] = [NSString stringWithFormat:@"0\t%lu\t", (unsigned long)d.length];
               }
             }
           }
@@ -4018,7 +4003,7 @@ static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL hold, BOOL cop
   });
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)c didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-  pick_answer(self.pid, urls, self.hold, YES);
+  pick_answer(self.pid, urls, self.hold, self.holdAll, YES);
 }
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)c {
   pick_done(self.pid, @[], @[], @[], @[]);
@@ -4028,6 +4013,16 @@ static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL hold, BOOL cop
   UIImage *im = info[UIImagePickerControllerOriginalImage];
   NSData *d = im ? UIImageJPEGRepresentation(im, 0.9) : nil;
   NSString *name = [NSString stringWithFormat:@"photo-%.0f.jpg", NSDate.date.timeIntervalSince1970 * 1000];
+  if (d && self.holdAll) {
+    int32_t hid = held_alloc_id();
+    NSString *dstPath = [held_dir() stringByAppendingPathComponent:[NSString stringWithFormat:@"held-%d", hid]];
+    if ([d writeToFile:dstPath atomically:YES]) {
+      held_register(hid, dstPath, (uint64_t)d.length, YES);
+      NSString *inf = [NSString stringWithFormat:@"%d\t%lu\t", hid, (unsigned long)d.length];
+      pick_done(self.pid, @[ name ], @[ [NSData data] ], @[ inf ], @[ @(hid) ]);
+      return;
+    }
+  }
   NSString *inf = d ? [NSString stringWithFormat:@"0\t%lu\t", (unsigned long)d.length] : nil;
   pick_done(self.pid, d ? @[ name ] : @[], d ? @[ d ] : @[], inf ? @[ inf ] : @[], @[]);
 }
@@ -4039,6 +4034,7 @@ static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL hold, BOOL cop
 
 int32_t mb_host_pick_start(int32_t kind) {
   BOOL hold = (kind & 16) != 0;
+  BOOL holdAll = hold && ((kind & 32) != 0);
   kind &= 15;
   if (kind < 1 || kind > 3) return 0;
   // (no camera: the simulator's, an iPod's)
@@ -4052,12 +4048,13 @@ int32_t mb_host_pick_start(int32_t kind) {
     NSMutableArray *urls = [NSMutableArray new];
     for (NSString *path in [@(canned) componentsSeparatedByString:@"|"])
       if (path.length) [urls addObject:[NSURL fileURLWithPath:path]];
-    pick_answer(pid, urls, hold, NO);
+    pick_answer(pid, urls, hold, holdAll, NO);
     return pid;
   }
   MBPicker *d = [MBPicker new];
   d.pid = pid;
   d.hold = hold;
+  d.holdAll = holdAll;
   pickers[@(pid)] = d;
   dispatch_async(dispatch_get_main_queue(), ^{
     UIViewController *vc;
