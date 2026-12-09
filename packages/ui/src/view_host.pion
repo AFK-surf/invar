@@ -9924,14 +9924,23 @@ fn tree_said_id(id : view::NodeId) -> Int {
   match tree_said_of.get(id) {
     Option::Some(k) => k
     Option::None => {
-      if id.at >= 0 && id.at < tree_said_of.gens.length() && tree_said_of.gens[id.at] >= 0 {
+      let had = if id.at >= 0 && id.at < tree_said_of.gens.length() { tree_said_of.gens[id.at] } else { -1 }
+      let k = tree_said_next.v
+      tree_said_next.v = k + 1
+      let dead = match view_app.v {
+        Some(tree) => !tree.lives(id)
+        Option::None => false
+      }
+      // (a node let go asked after it died or after its index is a later one's: an id nobody's, live state untouched)
+      if had > id.gen || dead {
+        return k
+      }
+      if had >= 0 {
         match tree_said_of.vals[id.at] {
           Option::Some(old_k) => tree_said_ids.remove(old_k)
           Option::None => ()
         }
       }
-      let k = tree_said_next.v
-      tree_said_next.v = k + 1
       tree_said_of.put(id, k)
       tree_said_ids.set(k, id)
       k
