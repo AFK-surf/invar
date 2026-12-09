@@ -943,3 +943,109 @@ test "p4 messages: ordinary suffix persists strictly to original host snapshot b
   let sliced = p4_route_across_snapshot(true)
   p4_assert(normal == "lead,hand-old,said-new" && sliced == normal, "snapshot boundary mismatch: unbudgeted=\{normal} budgeted=\{sliced}")
 }
+
+///|
+fn p4_next_snapshot_share(budget : Double) -> String {
+  let seen : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(budget) })
+  set_work_clock(Some(fn() { 0.0 }))
+  on_message("p4_r6_trig", fn(_, _) { t.post("p4_r6_first", "child") })
+  on_message("p4_r6_first", fn(_, _) { seen.push("lead") })
+  on_message("p4_r6_after", fn(_, _) { seen.push("hand") })
+  on_message_said("p4_r6_after", fn(_, _) {
+    seen.push("said")
+    true
+  })
+  t.post("p4_r6_trig", "go")
+  t.frame()
+  let f1 = seen.join(",")
+  t.post("p4_r6_after", "between")
+  t.frame()
+  let f2 = seen.join(",")
+  t.frame()
+  let f3 = seen.join(",")
+  t.dispose()
+  set_work_clock(None)
+  f1 + "/" + f2 + "/" + f3
+}
+
+///|
+test "p4 messages: handler post and following between-frame post share the next frame snapshot" {
+  let normal = p4_next_snapshot_share(0.0)
+  let sliced = p4_next_snapshot_share(4.0)
+  p4_assert(normal == "/lead,hand/lead,hand" && sliced == normal, "next snapshot mismatch: unbudgeted=\{normal} budgeted=\{sliced}")
+}
+
+///|
+fn p4_ordinary_tail_mode_change(hidden : Bool) -> String {
+  let seen : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=1) })
+  on_message("p4_r6_begin", fn(_, _) { seen.push("lead") })
+  on_message("p4_r6_end", fn(_, _) { seen.push("hand") })
+  on_message_said("p4_r6_end", fn(_, _) {
+    seen.push("said")
+    true
+  })
+  t.post("p4_r6_begin", "first")
+  t.post("p4_r6_end", "second")
+  t.frame()
+  if hidden {
+    on_app_state(0)
+    messages_between()
+    on_app_state(3)
+  } else {
+    set_frame_work_budget(0.0)
+  }
+  t.frame()
+  let out = seen.join(",")
+  t.dispose()
+  out
+}
+
+///|
+test "p4 messages: ordinary snapshot tail preserves hand_on routing across visibility and budget switches" {
+  let hidden = p4_ordinary_tail_mode_change(true)
+  let disabled = p4_ordinary_tail_mode_change(false)
+  p4_assert(hidden == "lead,hand" && disabled == "lead,hand", "ordinary tail changed route: paused=\{hidden} disabled=\{disabled}")
+}
+
+///|
+test "p4 messages: legacy host without post_peek_bytes continues making progress under frame budget" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=1) })
+  let host = hostapi::host()
+  let original_peek = host.post_peek_bytes
+  host.post_peek_bytes = hostapi::Host::noop().post_peek_bytes
+  let seen : Array[String] = []
+  on_message_said("p4_r6_legacy", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  t.post("p4_r6_legacy", "x")
+  t.frame()
+  let received = seen.length()
+  host.post_peek_bytes = original_peek
+  t.dispose()
+  p4_assert(received == 1, "legacy host without peek must deliver on Frame 1, got \{received}")
+}
+
+///|
+test "p4 messages: multiple host wakeups before vsync coalesce into one next-frame snapshot" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=10) })
+  set_work_clock(Some(fn() { 0.0 }))
+  let seen : Array[String] = []
+  on_message_said("p4_r6_wake", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  t.post("p4_r6_wake", "a")
+  messages_between()
+  t.post("p4_r6_wake", "b")
+  messages_between()
+  t.frame()
+  let first = seen.join(",")
+  t.frame()
+  let second = seen.join(",")
+  t.dispose()
+  set_work_clock(None)
+  p4_assert(first == "a,b" && second == first, "both pre-vsync wakeups must land in Frame 1, got first=\{first} second=\{second}")
+}

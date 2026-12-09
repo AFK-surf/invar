@@ -1452,7 +1452,7 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   }
   // what was posted since the frame before, told as a device's host tells it, between frames, before this one begins
   // (messages.pion: messages_between takes what changes only signals now, what is left this frame's)
-  if fake_posted.length() > 0 || fake_posted_taken_len() > 0 {
+  if fake_posted.length() > 0 {
     on_outside(outside_posted, 0, 0)
   }
   self.fake.set_wanted(false)

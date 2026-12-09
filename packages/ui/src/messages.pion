@@ -208,7 +208,7 @@ pub fn invalidate_channel(channel : String) -> Unit {
     messages_in.extend(kept)
   }
   messages_staged_drop_stale()
-  if messages_tail_left.v && messages_in_empty() && messages_staged_empty() && hostapi::post_peek_bytes() < 0 {
+  if messages_tail_left.v && messages_in_empty() && messages_staged_empty() && !host_has_taken() && !messages_unseen_posted.v {
     messages_tail_left.v = false
   }
 }
@@ -307,8 +307,37 @@ fn messages_staged_drop_stale() -> Unit {
 }
 
 ///|
+fn host_has_taken() -> Bool {
+  hostapi::post_peek_bytes() >= 0 || host_taken_legacy_rem.v > 0
+}
+
+///|
+fn host_take_snapshot() -> Int {
+  let n = hostapi::post_take()
+  messages_unseen_posted.v = false
+  host_taken_legacy_rem.v = if n > 0 && hostapi::post_peek_bytes() < 0 { n } else { 0 }
+  n
+}
+
+///|
+fn host_next_from_taken() -> Option[(String, String, Bytes)] {
+  match hostapi::post_next() {
+    Some(item) => {
+      if host_taken_legacy_rem.v > 0 {
+        host_taken_legacy_rem.v -= 1
+      }
+      Some(item)
+    }
+    Option::None => {
+      host_taken_legacy_rem.v = 0
+      Option::None
+    }
+  }
+}
+
+///|
 fn messages_tail_owed() -> Bool {
-  messages_tail_left.v || !messages_in_empty() || !messages_staged_empty()
+  messages_tail_left.v || !messages_in_empty() || !messages_staged_empty() || host_has_taken() || messages_unseen_posted.v
 }
 
 ///|
@@ -353,6 +382,8 @@ fn messages_reset() -> Unit {
   frame_budget_seq.v = 0
   messages_atomic_group_seq.v = 0
   messages_snap_ordinary.v = false
+  messages_unseen_posted.v = false
+  host_taken_legacy_rem.v = 0
   replay_mode.v = false
   channel_epochs.clear()
   messages_tail_left.v = false
@@ -454,13 +485,26 @@ fn bill_frame_item(item_bytes : Int) -> Unit {
 
 fn pull_host_item_billed() -> Option[(String, String, Option[Bytes], Int, Int, Int)] {
   let pb = hostapi::post_peek_bytes()
-  if pb < 0 || !can_admit_next_budgeted(pb) {
+  if pb >= 0 {
+    if !can_admit_next_budgeted(pb) {
+      return Option::None
+    }
+    guard host_next_from_taken() is Some((channel, json, b)) else { return Option::None }
+    let bytes = if b.length() > 0 { Some(b) } else { Option::None }
+    bill_frame_item(pb)
+    return Some((channel, json, bytes, channel_epoch(channel), pb, frame_budget_seq.v))
+  }
+  if host_taken_legacy_rem.v <= 0 {
     return Option::None
   }
-  guard hostapi::post_next() is Some((channel, json, b)) else { return Option::None }
+  if !can_admit_next_budgeted(0) {
+    return Option::None
+  }
+  guard host_next_from_taken() is Some((channel, json, b)) else { return Option::None }
   let bytes = if b.length() > 0 { Some(b) } else { Option::None }
-  bill_frame_item(pb)
-  Some((channel, json, bytes, channel_epoch(channel), pb, frame_budget_seq.v))
+  let item_bytes = message_byte_len(channel, json, bytes)
+  bill_frame_item(item_bytes)
+  Some((channel, json, bytes, channel_epoch(channel), item_bytes, frame_budget_seq.v))
 }
 
 fn next_atomic_group_id() -> Int {
@@ -525,13 +569,35 @@ fn try_said_in_frame(
   }
 }
 
-fn advance_host_snapshot_if_drained() -> Unit {
-  messages_staged_drop_stale()
-  if messages_in_empty() && messages_staged_empty() && hostapi::post_peek_bytes() < 0 {
-    messages_snap_ordinary.v = false
-    if hostapi::post_take() > 0 {
-      messages_tail_left.v = true
+///|
+/// Preserve an already-decided ordinary snapshot tail across visibility or budget mode changes:
+/// drain the remainder of the current snapshot (`messages_staged` + `post_taken`, without calling
+/// `post_take()`) straight into `messages_in`, then clear `messages_snap_ordinary`.
+fn drain_ordinary_snapshot_tail() -> Unit {
+  if !messages_snap_ordinary.v {
+    return
+  }
+  if !messages_staged_empty() {
+    for i in messages_staged_head.v..<messages_staged.length() {
+      let m = messages_staged[i]
+      if channel_epoch(m.0) == m.3 {
+        messages_in.push((m.0, m.1, m.2, m.3, false, 0, 0))
+      }
     }
+    messages_staged_clear()
+  }
+  while host_next_from_taken() is Some((channel, json, b)) {
+    let bytes = if b.length() > 0 { Some(b) } else { Option::None }
+    let ep = channel_epoch(channel)
+    messages_in.push((channel, json, bytes, ep, false, 0, 0))
+  }
+  messages_snap_ordinary.v = false
+}
+
+fn finish_snapshot_if_empty() -> Unit {
+  messages_staged_drop_stale()
+  if messages_in_empty() && messages_staged_empty() && !host_has_taken() {
+    messages_snap_ordinary.v = false
   }
 }
 
@@ -771,7 +837,7 @@ fn messages_arrive() -> Unit {
   messages_handed_between.v = 0
   messages_tail_left.v = false
   if !frame_budget_enabled() {
-    messages_snap_ordinary.v = false
+    drain_ordinary_snapshot_tail()
     let came : Array[(String, String, Option[Bytes], Int)] = []
     if !messages_staged_empty() {
       for i in messages_staged_head.v..<messages_staged.length() {
@@ -780,17 +846,17 @@ fn messages_arrive() -> Unit {
       }
       messages_staged_clear()
     }
-    if hostapi::post_take() > 0 {
-      while hostapi::post_next() is Some((channel, json, b)) {
+    if host_take_snapshot() > 0 {
+      while host_next_from_taken() is Some((channel, json, b)) {
         came.push((channel, json, if b.length() > 0 { Some(b) } else { Option::None }, channel_epoch(channel)))
       }
     }
     messages_take(came)
   } else {
-    // Only pull a new host snapshot when the previous snapshot has completely drained.
-    if messages_in_empty() && messages_staged_empty() && hostapi::post_peek_bytes() < 0 {
+    // Only seal a new host snapshot at frame start once the previous snapshot has fully drained.
+    if messages_in_empty() && messages_staged_empty() && !host_has_taken() {
       messages_snap_ordinary.v = false
-      hostapi::post_take() |> ignore
+      host_take_snapshot() |> ignore
     }
     let seq = frame_budget_seq.v
     while messages_in_empty() {
@@ -798,8 +864,8 @@ fn messages_arrive() -> Unit {
         break
       }
     }
-    advance_host_snapshot_if_drained()
-    if !messages_staged_empty() || hostapi::post_peek_bytes() >= 0 {
+    finish_snapshot_if_empty()
+    if !messages_staged_empty() || host_has_taken() || messages_unseen_posted.v {
       messages_tail_left.v = true
     }
   }
@@ -821,32 +887,17 @@ fn messages_between() -> Unit {
     outside_counted()
     return
   }
-  // When frame budgeting is enabled and a visible window is presenting frames, defer draining to the
-  // next frame's budgeted `messages_arrive` without dirtying `outside_said` (`h_frame_owed()` alone),
-  // so inert or signal-only `on_message_said` notifications keep idle/paint-only frames instead of
-  // forcing a full frame rebuild. When paused/backgrounded (`!app_visible()`) or hidden
-  // (`frame_hidden()`), keep between-frame `said` delivery alive.
+  // When frame budgeting is enabled and a visible window is presenting frames, defer sealing and
+  // draining to the next frame's `messages_arrive` without calling `post_take()` or dirtying
+  // `outside_said`, so multiple wakeups before vsync coalesce into one snapshot and inert `said`
+  // messages keep idle/paint-only frames.
   if frame_budget_enabled() && app_visible() && !hostapi::frame_hidden() {
-    messages_staged_drop_stale()
-    if !messages_staged_empty() || hostapi::post_peek_bytes() >= 0 {
-      messages_tail_left.v = true
-      h_frame_owed()
-      return
-    }
-    // Current host snapshot is empty; safe to check/pull next arrival without merging snapshots.
-    if messages_in_empty() {
-      messages_snap_ordinary.v = false
-      if hostapi::post_take() > 0 {
-        messages_tail_left.v = true
-        h_frame_owed()
-      }
-    } else {
-      messages_tail_left.v = true
-      h_frame_owed()
-    }
+    messages_unseen_posted.v = true
+    messages_tail_left.v = true
+    h_frame_owed()
     return
   }
-  messages_snap_ordinary.v = false
+  drain_ordinary_snapshot_tail()
   let came : Array[(String, String, Option[Bytes], Int)] = []
   if !messages_staged_empty() {
     for i in messages_staged_head.v..<messages_staged.length() {
@@ -855,17 +906,16 @@ fn messages_between() -> Unit {
     }
     messages_staged_clear()
   }
-  if hostapi::post_take() > 0 {
-    while hostapi::post_next() is Some((channel, json, b)) {
+  if host_take_snapshot() > 0 {
+    while host_next_from_taken() is Some((channel, json, b)) {
       came.push((channel, json, if b.length() > 0 { Some(b) } else { Option::None }, channel_epoch(channel)))
     }
   }
-  if came.length() == 0 {
-    return
+  if came.length() > 0 {
+    let before = messages_handed.v
+    messages_take(came)
+    messages_handed_between.v = messages_handed_between.v + (messages_handed.v - before)
   }
-  let before = messages_handed.v
-  messages_take(came)
-  messages_handed_between.v = messages_handed_between.v + (messages_handed.v - before)
   // (what is left: a frame, which hands it on)
   if !messages_in_empty() {
     outside_left()
@@ -1027,8 +1077,8 @@ fn take_messages() -> Unit {
   }
   signals::pop_owner(owner_depth)
   signals::pop_untracked(was)
-  advance_host_snapshot_if_drained()
-  messages_tail_left.v = !messages_in_empty() || !messages_staged_empty() || hostapi::post_peek_bytes() >= 0
+  finish_snapshot_if_empty()
+  messages_tail_left.v = !messages_in_empty() || !messages_staged_empty() || host_has_taken() || messages_unseen_posted.v
 }
 
 ///|
