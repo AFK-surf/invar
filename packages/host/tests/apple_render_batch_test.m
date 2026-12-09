@@ -44,11 +44,48 @@ static int failed;
   } while (0)
 
 // (the encoders a frame makes, counted as the command buffers make them)
-static long n_enc, n_blit;
-static IMP orig_enc, orig_blit;
+static long n_enc, n_blit, n_inst;
+static long n_enc_cv, n_enc_lv0_load, n_enc_lv0_dc, n_enc_adrb_load, n_enc_adrb_dc;
+static id<MTLTexture> watch_cv;
+static int watch_load_actions;
+static IMP orig_enc, orig_blit, orig_draw_inst;
+static int draw_inst_hooked;
+static void count_draw_inst(id self, SEL cmd, MTLPrimitiveType pt, NSUInteger vs, NSUInteger vc, NSUInteger ic,
+                            NSUInteger bi) {
+  n_inst += (long)ic;
+  ((void (*)(id, SEL, MTLPrimitiveType, NSUInteger, NSUInteger, NSUInteger, NSUInteger))orig_draw_inst)(
+      self, cmd, pt, vs, vc, ic, bi);
+}
 static id count_enc(id self, SEL cmd, MTLRenderPassDescriptor *d) {
   n_enc++;
-  return ((id(*)(id, SEL, MTLRenderPassDescriptor *))orig_enc)(self, cmd, d);
+  if (watch_load_actions && d) {
+    id<MTLTexture> tex = d.colorAttachments[0].texture;
+    MTLLoadAction la = d.colorAttachments[0].loadAction;
+    if (watch_cv && tex == watch_cv) n_enc_cv++;
+    if (lv[0] && tex == lv[0]) {
+      if (la == MTLLoadActionLoad) n_enc_lv0_load++;
+      else if (la == MTLLoadActionDontCare) n_enc_lv0_dc++;
+    }
+    if (rw && tex) {
+      for (int i = 0; i < MB_AD_RB_N; i++) {
+        if (rw->ad_rb_tex[i] && tex == rw->ad_rb_tex[i]) {
+          if (la == MTLLoadActionLoad) n_enc_adrb_load++;
+          else if (la == MTLLoadActionDontCare) n_enc_adrb_dc++;
+          break;
+        }
+      }
+    }
+  }
+  id enc = ((id(*)(id, SEL, MTLRenderPassDescriptor *))orig_enc)(self, cmd, d);
+  if (enc && !draw_inst_hooked) {
+    Method m = class_getInstanceMethod(
+        object_getClass(enc), @selector(drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:));
+    if (m) {
+      orig_draw_inst = method_setImplementation(m, (IMP)count_draw_inst);
+      draw_inst_hooked = 1;
+    }
+  }
+  return enc;
 }
 static id count_blit(id self, SEL cmd) {
   n_blit++;
@@ -1073,6 +1110,252 @@ static void test_next_room_oom(void) {
   if (failed == f0) printf("apple_render_batch_test: next_room_oom ok\n");
 }
 
+// 10. Multi-rect partial redraw (`encode_rects`): single render pass across disjoint dirty rects, CPU scissor culling
+// (`inst_in_px_rect`) + off-rect `kind == 8` foreground lens culling, 0-byte pixel parity with whole-frame redraw
+// (including rotated rects, perspective quads `kind == 17`, `kind == 2` shadow blur reach, glass-group `pre_hits`
+// isolation and `ad_cur_mask` reset across `ri`), and off-rect `encode_missing` preservation.
+static void build_partial_scene(Scene *s, int tick, int with_missing_kind) {
+  s->n = 0;
+  double W = s->W, H = s->H;
+  add(s, 0, 0, W, H, 0, 0.96, 0.96, 0.97, 0);
+  // 80 bubbles + shadows + rounded-clip inner badges
+  for (int i = 0; i < 80; i++) {
+    double yy = 78.0 + i * 9.0;
+    double bx = (i & 1) ? 190.0 : 16.0;
+    double bw = 150.0;
+    float *sh = add(s, bx, yy + 1.0, bw, 7.0, 2, 0, 0, 0, 0);
+    sh[4] = 3.0f; sh[7] = 2.0f; sh[11] = 0.08f;
+    float *r = add(s, bx, yy, bw, 7.0, 0, (i & 1) ? 0.15 : 0.85, 0.45, 0.9, 0);
+    r[4] = 3.0f;
+  }
+  // Rotated rect (b[32] != 0) near dirty rect #2
+  float *rot = add(s, W - 56.0, 122.0, 18.0, 10.0, 0, 0.85, 0.2, 0.25, 0);
+  rot[32] = 0.55f;
+  // Perspective quad (kind == 17) near dirty rect #3
+  float *pq = add(s, 0, 0, 10, 10, 17, 0.2, 0.7, 0.35, 0);
+  pq[32] = 22.0f; pq[33] = (float)(H * 0.45);
+  pq[34] = 38.0f; pq[35] = (float)(H * 0.45 + 2.0);
+  pq[36] = 36.0f; pq[37] = (float)(H * 0.45 + 12.0);
+  pq[38] = 20.0f; pq[39] = (float)(H * 0.45 + 10.0);
+  // Shadow (kind == 2) whose base rect is outside dirty rect #4 (x=214..240) but blur reach (sigma=5 -> 17pt) reaches inside!
+  float *reach_sh = add(s, 198.0, H * 0.65, 10.0, 14.0, 2, 0.0, 0.0, 0.0, 0);
+  reach_sh[4] = 4.0f; reach_sh[7] = 5.0f; reach_sh[11] = 0.45f;
+  // 4 small mutable indicators in disjoint dirty regions
+  if (tick & 1) add(s, 30.0, H - 96.0, 3.0, 18.0, 0, 0.1, 0.45, 0.95, 0);
+  add(s, W - 44.0, 120.0, 12.0, 12.0, 0, (tick & 1) ? 0.9 : 0.2, 0.3, 0.5, 0);
+  add(s, 24.0, H * 0.45, 14.0, 10.0, 0, 0.2, (tick & 1) ? 0.85 : 0.35, 0.3, 0);
+  add(s, 218.0, H * 0.65, 16.0, 12.0, 0, 0.5, 0.2, (tick & 1) ? 0.9 : 0.25, 0);
+  // Optional off-rect missing image (tid=999 -> mb_image_texture returns nil)
+  if (with_missing_kind == 1) {
+    add(s, W - 60.0, H - 180.0, 20.0, 20.0, 4, 1, 1, 1, 999);
+  }
+  // Off-rect foreground refracting lens (kind == 8) at (W - 150, 200, 120, 48) with 8 children
+  float *hl = add(s, W - 150.0, 200.0, 120.0, 48.0, 8, 1, 1, 1, 0);
+  hl[4] = 24.0f; hl[7] = 2.0f; hl[11] = 1.0f; hl[12] = 8.0f; hl[14] = 5.0f;
+  for (int c = 0; c < 8; c++) {
+    double ctid = (with_missing_kind == 2 && c == 3) ? 999.0 : 0.0;
+    float *ch = add(s, W - 142.0 + (c % 4) * 26.0, 208.0 + (c / 4) * 16.0, 20.0, 12.0, ctid > 0 ? 4 : 0, 0.2, 0.4, 0.8, ctid);
+    ch[4] = 4.0f;
+  }
+  // 3 disjoint top-level glass groups (top-left, top-right, bottom composer)
+  liquid(s, 12.0, 12.0, 52.0, 44.0, 2.0, 0.404, -1);
+  liquid(s, W - 110.0, 12.0, 98.0, 44.0, 2.0, 0.404, -2);
+  liquid(s, 12.0, H - 58.0, W - 24.0, 46.0, 3.0, 0.30, -3);
+}
+
+static void test_partial_encode_rects_cull_and_parity(void) {
+  int f0 = failed;
+  const double W = 390.0, H = 844.0, sc = 3.0;
+  glass_free();
+  mb_render_adaptive_reset();
+  mb_render_init_offscreen(W, H, sc);
+  ad_rb_force_off = 1;
+  int tw = (int)off_target.width, th = (int)off_target.height;
+  at_w = W; at_h = H; at_scale = sc; at_through_n = 0;
+  ensure_canvas(rw, tw, th);
+  id<MTLTexture> cv = rw->cv;
+
+  Scene s = {.W = W, .H = H};
+  // Frame 0: prime canvas whole
+  build_partial_scene(&s, 0, 0);
+  {
+    id<MTLBuffer> buf = ring_put(s.d, s.n, 0.96, 0.96, 0.97, 1.0f);
+    MBDirty d = {0}; d.told = 1; d.whole = 1; d.glass_closure = 1;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    draw_parts(cb, cv, buf, s.n, 0.96, 0.96, 0.97, 1.0, 0, &d, 1.0 / 120.0, 1);
+    [cb commit];
+    [cb waitUntilCompleted];
+  }
+
+  // (a) 4 disjoint dirty rects, off-rect glass & off-rect kind==8 lens: 1 render pass, 0 blurs, heavy instance cull, 0-byte diff
+  build_partial_scene(&s, 1, 0);
+  {
+    id<MTLBuffer> buf = ring_put(s.d, s.n, 0.96, 0.96, 0.97, 1.0f);
+    MBDirty d = {0}; d.told = 1; d.glass_closure = 1;
+    dirty_add(&d, 26.0, H - 100.0, 16.0, 26.0);
+    dirty_add(&d, W - 48.0, 116.0, 20.0, 20.0);
+    dirty_add(&d, 18.0, H * 0.45 - 4.0, 24.0, 18.0);
+    dirty_add(&d, 214.0, H * 0.65 - 4.0, 24.0, 20.0);
+
+    watch_cv = cv;
+    watch_load_actions = 1;
+    long enc0 = n_enc, cv0 = n_enc_cv, inst0 = n_inst, bl0 = blurs_made;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    int parts_drawn = draw_parts(cb, cv, buf, s.n, 0.96, 0.96, 0.97, 1.0, 1, &d, 1.0 / 120.0, 2);
+    [cb commit];
+    [cb waitUntilCompleted];
+    long enc_d = n_enc - enc0, cv_d = n_enc_cv - cv0, inst_d = n_inst - inst0, bl_d = blurs_made - bl0;
+    watch_load_actions = 0;
+    watch_cv = nil;
+
+    CHECK(parts_drawn == 4);
+    CHECK(cv_d == 1);
+    CHECK(enc_d == 1);
+    CHECK(bl_d == 0);
+    // Without culling, 4 parts * ~180 inst = ~720+ instances; with culling, well under 150.
+    CHECK(inst_d < s.n);
+    int pw = 0, ph = 0, ww = 0, wh = 0;
+    uint8_t *p_px = read_texture(cv, &pw, &ph);
+    MBDirty dw = {0}; dw.told = 1; dw.whole = 1; dw.glass_closure = 1;
+    id<MTLCommandBuffer> cbw = [queue commandBuffer];
+    draw_parts(cbw, off_target, buf, s.n, 0.96, 0.96, 0.97, 1.0, 0, &dw, 1.0 / 120.0, 3);
+    [cbw commit];
+    [cbw waitUntilCompleted];
+    uint8_t *w_px = read_texture(off_target, &ww, &wh);
+    CHECK(pw == ww && ph == wh && memcmp(p_px, w_px, (size_t)pw * ph * 4) == 0);
+    printf("apple_render_batch_test: partial 4-rect+off-lens: parts=%d enc=%ld cv_enc=%ld blurs=%ld inst=%ld/%d diff=0\n",
+           parts_drawn, enc_d, cv_d, bl_d, inst_d, s.n * 4);
+    free(p_px);
+    free(w_px);
+  }
+
+  // (b) 2 disjoint dirty rects intersecting two DIFFERENT glass groups (-1 and -2): verifies pre_hits per-ri
+  //     filtering, ad_cur_mask reset between ri==0 and ri==1, single encoder when cache hits, and 0-byte parity.
+  {
+    Scene sg = {.W = W, .H = H};
+    add(&sg, 0, 0, W, H, 0, 0.96, 0.96, 0.97, 0);
+    add(&sg, 0, 0, W * 0.5, 68.0, 0, 0.04, 0.04, 0.05, 0);     // dark under glass -1
+    add(&sg, W * 0.5, 0, W * 0.5, 68.0, 0, 0.95, 0.95, 0.96, 0); // light under glass -2
+    // Subtle icon drawn over glass -1 and glass -2
+    liquid(&sg, 12.0, 12.0, 80.0, 44.0, 2.0, 0.404, -1);
+    float *ic1 = add(&sg, 36.0, 26.0, 16.0, 16.0, 10, 0.5, 0.5, 0.5, 0);
+    ic1[4] = 3.0f; ic1[12] = 0.0f; ic1[13] = 0.5f; ic1[14] = 1.0f; ic1[15] = 0.5f;
+    ic1[21] = 52.0f; ic1[22] = 34.0f; ic1[23] = 80.0f;
+    liquid(&sg, W - 102.0, 12.0, 90.0, 44.0, 2.0, 0.404, -2);
+    float *ic2 = add(&sg, W - 66.0, 26.0, 16.0, 16.0, 10, 0.5, 0.5, 0.5, 0);
+    ic2[4] = 3.0f; ic2[12] = 0.0f; ic2[13] = 0.5f; ic2[14] = 1.0f; ic2[15] = 0.5f;
+    ic2[21] = (float)(W - 57.0); ic2[22] = 34.0f; ic2[23] = 90.0f;
+
+    // Warm glass slots + adaptive state on whole frame
+    id<MTLBuffer> buf0 = ring_put(sg.d, sg.n, 0.96, 0.96, 0.97, 1.0f);
+    MBDirty dw = {0}; dw.told = 1; dw.whole = 1; dw.glass_closure = 1;
+    id<MTLCommandBuffer> cb0 = [queue commandBuffer];
+    draw_parts(cb0, cv, buf0, sg.n, 0.96, 0.96, 0.97, 1.0, 0, &dw, 1.0 / 120.0, 10);
+    [cb0 commit];
+    [cb0 waitUntilCompleted];
+
+    // Now mutate icons inside both glasses and redraw with 2 disjoint dirty rects (each hitting one glass group)
+    ic1[8] = 0.7f; ic2[8] = 0.3f;
+    id<MTLBuffer> buf1 = ring_put(sg.d, sg.n, 0.96, 0.96, 0.97, 1.0f);
+    MBDirty dp = {0}; dp.told = 1; dp.glass_closure = 1;
+    dirty_add(&dp, 32.0, 22.0, 24.0, 24.0);
+    dirty_add(&dp, W - 70.0, 22.0, 24.0, 24.0);
+
+    watch_cv = cv;
+    watch_load_actions = 1;
+    long cv0 = n_enc_cv, bl0 = blurs_made;
+    id<MTLCommandBuffer> cbp = [queue commandBuffer];
+    int pn = draw_parts(cbp, cv, buf1, sg.n, 0.96, 0.96, 0.97, 1.0, 1, &dp, 1.0 / 120.0, 11);
+    [cbp commit];
+    [cbp waitUntilCompleted];
+    long cv_d = n_enc_cv - cv0, bl_d = blurs_made - bl0;
+    watch_load_actions = 0;
+    watch_cv = nil;
+
+    CHECK(pn == 2);
+    CHECK(cv_d == 1);
+    CHECK(bl_d == 0);
+    int pw = 0, ph = 0, ww = 0, wh = 0;
+    uint8_t *p_px = read_texture(cv, &pw, &ph);
+    // Reset adaptive state identically? Same ad_serial=11 already stepped adaptive; draw whole with dt=-1? No,
+    // use same ad_serial=11 so adaptive slots already updated on serial 11 are reused identically!
+    id<MTLCommandBuffer> cbw = [queue commandBuffer];
+    draw_parts(cbw, off_target, buf1, sg.n, 0.96, 0.96, 0.97, 1.0, 0, &dw, 1.0 / 120.0, 11);
+    [cbw commit];
+    [cbw waitUntilCompleted];
+    uint8_t *w_px = read_texture(off_target, &ww, &wh);
+    CHECK(pw == ww && ph == wh && memcmp(p_px, w_px, (size_t)pw * ph * 4) == 0);
+    free(p_px);
+    free(w_px);
+    free(sg.d);
+  }
+
+  // (c) Off-rect missing image (both in a culled non-glass run and inside a culled kind==8 lens) MUST still set pictures_missing!
+  for (int mk = 1; mk <= 2; mk++) {
+    build_partial_scene(&s, 1, mk);
+    id<MTLBuffer> buf = ring_put(s.d, s.n, 0.96, 0.96, 0.97, 1.0f);
+    MBDirty d = {0}; d.told = 1; d.glass_closure = 1;
+    dirty_add(&d, 26.0, H - 100.0, 16.0, 26.0);
+    pictures_missing = 0;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    int pn = draw_parts(cb, cv, buf, s.n, 0.96, 0.96, 0.97, 1.0, 1, &d, 1.0 / 120.0, (uint64_t)(20 + mk));
+    [cb commit];
+    [cb waitUntilCompleted];
+    CHECK(pn == 1);
+    CHECK(pictures_missing == 1);
+  }
+  pictures_missing = 0;
+  ad_rb_force_off = -1;
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: partial_encode_rects_cull_and_parity ok\n");
+}
+
+// 11. `copy_rect_render` loadAction discipline: scratch `lv[0]` copies in `blur_into` and `ad_rb_tex` row 0 use
+// `MTLLoadActionDontCare` even when copying a smaller sub-rect (`m->h < lv[0].height`), while `ad_rb_finish` row 1
+// preserves row 0 with `MTLLoadActionLoad`.
+static void test_copy_rect_render_discard_load_action(void) {
+  int f0 = failed;
+  glass_free();
+  mb_render_adaptive_reset();
+  mb_render_init_offscreen(400, 320, 2);
+  mb_render_set_fixed_dt(1.0 / 120.0);
+  ad_rb_force_off = 0;
+
+  // Run 14 frames at 120Hz: f==0 warms tall frosted (200pt -> lv[0].height >= 400px) and short liquid (44pt);
+  // f==1 flips backdrop light->dark so both glasses re-blur (short liquid copies strictly smaller than lv[0].height);
+  // f==2..13 hold dark >60ms so adaptive readback runs both row 0 (DontCare) and ad_rb_finish row 1 (Load).
+  Scene s = {.W = 400, .H = 320};
+  n_enc_lv0_load = 0; n_enc_lv0_dc = 0;
+  n_enc_adrb_load = 0; n_enc_adrb_dc = 0;
+  for (int f = 0; f < 14; f++) {
+    s.n = 0;
+    add(&s, 0, 0, 400, 320, 0, 0.96, 0.96, 0.97, 0);
+    add(&s, 0, 0, 400, 320, 0, f == 0 ? 0.95 : 0.05, 0.2, 0.2, 0);
+    frosted(&s, 10, 10, 140, 200, 8.0, -1);
+    liquid(&s, 180, 20, 160, 44, 2.0, 0.404, -2);
+    mb_host_render_dirty(0, 0, 400, 320);
+
+    if (f == 1) watch_load_actions = 1;
+    double tm[2];
+    mb_render_draw_timed(s.d, s.n, 1, 1, 1, tm);
+    for (int spin = 0; spin < 200 && atomic_load(&rw->ad_rb_busy[0]) + atomic_load(&rw->ad_rb_busy[1]) +
+                                         atomic_load(&rw->ad_rb_busy[2]) > 0; spin++)
+      usleep(100);
+  }
+  watch_load_actions = 0;
+  CHECK(n_enc_lv0_load == 0);
+  CHECK(n_enc_lv0_dc >= 2);
+  if (ad_rb_uses_shared_tex()) {
+    CHECK(n_enc_adrb_dc >= 1);
+    CHECK(n_enc_adrb_load >= 1);
+  }
+  printf("apple_render_batch_test: copy_rect_render loadAction: lv0 load=%ld dontcare=%ld, ad_rb load=%ld dontcare=%ld\n",
+         n_enc_lv0_load, n_enc_lv0_dc, n_enc_adrb_load, n_enc_adrb_dc);
+  ad_rb_force_off = -1;
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: copy_rect_render_discard_load_action ok\n");
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -1099,6 +1382,8 @@ int main(void) {
     test_wave5b_dark_peak_and_clear_elision();
     test_rounded_clip_culling_parity();
     test_next_room_oom();
+    test_partial_encode_rects_cull_and_parity();
+    test_copy_rect_render_discard_load_action();
   }
   if (failed) {
     fprintf(stderr, "apple_render_batch_test: %d failed\n", failed);
