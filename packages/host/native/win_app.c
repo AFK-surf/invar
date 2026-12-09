@@ -417,7 +417,8 @@ static void snap_set(int state) {
 double mb_host_mem_bytes(void);
 
 
-static mb_outside_fn outside_cb;  // who is told as what the host does for the app is done (mb_host_set_outside)
+static mb_outside_fn outside_cb;
+static uint64_t notice_front_seq;  // who is told as what the host does for the app is done (mb_host_set_outside)
 static void device_tell(mb_outside_fn tell);  // win_device.h: the clipboard's reads done
 static void pick_tell(mb_outside_fn tell);    // win_files.h: the picks read
 static void update_tell(mb_outside_fn tell);  // win_update.h: how an update goes
@@ -2970,10 +2971,12 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 2:
       if (wid == 0) {
         if (!hwnd) return 0;
+        notice_front_seq++;
         bring_back();
         return 1;
       }
       if (!h) return 0;
+      notice_front_seq++;
       if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
       SetForegroundWindow(h);
       return 1;

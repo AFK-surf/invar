@@ -922,6 +922,7 @@ int32_t mb_host_window_front(moonbit_string_t what) {
     AllowSetForegroundWindow(of.pid);
     SetForegroundWindow(of.found);
   }
+  notice_front_seq++;
   return 1;
 }
 
@@ -1698,11 +1699,14 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
     case WM_MB_QUIT:
       quit();
       return 1;
-    // a notification tapped (win_notify.cpp): the window back, what it opens the app's next frame's
-    case WM_MB_TAPPED:
-      bring_back();
+    // a notification tapped (win_notify.cpp): deliver between frames first, then bring back window 0 if no other window was fronted
+    case WM_MB_TAPPED: {
+      uint64_t front_before = notice_front_seq;
+      told_between(MB_OUTSIDE_NOTICE, 0);
+      if (notice_front_seq == front_before) bring_back();
       *r = 0;
       return 1;
+    }
     case WM_SETTINGCHANGE:
       if (lp && !wcscmp((const WCHAR *)lp, L"ImmersiveColorSet")) {
         read_dark();

@@ -398,6 +398,8 @@ static const char *shot_path;
 static void tell_state(void);
 static void tell_state_with_rebind(BOOL already_rebound);
 static void bring_back(void);  // the window out again (below: the app's life on the Mac)
+static void bring_slot_front(MBWinSlot *slot);
+static uint64_t notice_front_seq;
 static BOOL window_is_full_screen(NSWindow *w);
 static void cancel_pending_hide(MBWinSlot *slot);
 static void hide_window_safely(NSWindow *w, MBWinSlot *slot, BOOL record_put_away);
@@ -3336,11 +3338,11 @@ static BOOL view_window_shown(MBView *v) {
   if (v.held) return YES;
   if (v.wid == 0 && window_to_show && !window_shown) return YES;
   if (displays_off()) return NO;
-  if (v.wid == 0 && !window_seen) return NO;
   NSWindow *w = v.window;
   if (!w || !w.isVisible || w.isMiniaturized) return NO;
   MBWinSlot *slot = win_slots[@(v.wid)];
   if (slot && (slot.revealing || slot.embedded)) return YES;
+  if (v.wid == 0 && !window_seen) return NO;
   return (w.occlusionState & NSWindowOcclusionStateVisible) != 0;
 }
 
@@ -3404,16 +3406,14 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 2: {
       if (wid == 0) {
         if (!win_slots[@0].win) return 0;
+        notice_front_seq++;
         bring_back();
         return 1;
       }
       MBWinSlot *slot = wid > 0 ? win_slots[@(wid)] : nil;
       if (!slot) return 0;
-      if (slot.win.miniaturized) [slot.win deminiaturize:nil];
-      if (!slot.win.isVisible || slot.win.isMiniaturized || (slot.win.occlusionState & NSWindowOcclusionStateVisible) == 0)
-        slot.revealing = YES;
-      [slot.win makeKeyAndOrderFront:nil];
-      [NSApp activateIgnoringOtherApps:YES];
+      notice_front_seq++;
+      bring_slot_front(slot);
       return 1;
     }
     case 9: {
@@ -3483,6 +3483,7 @@ int32_t mb_host_window_front(moonbit_string_t what_s) {
                                                               userInfo:nil
                                                     deliverImmediately:YES];
   [[NSRunningApplication runningApplicationWithProcessIdentifier:pid] activateWithOptions:NSApplicationActivateAllWindows];
+  notice_front_seq++;
   return 1;
 }
 
@@ -3724,6 +3725,21 @@ static void full_screen_did_fail_exit(NSWindow *w) {
     if (wid >= 0) mb_views_set_window_visible(wid, 1);
     tell_state();
   }
+}
+
+static void bring_slot_front(MBWinSlot *slot) {
+  if (!slot || !slot.win) return;
+  if (slot.win.miniaturized) [slot.win deminiaturize:nil];
+  if (!slot.win.isVisible || slot.win.isMiniaturized || (slot.win.occlusionState & NSWindowOcclusionStateVisible) == 0)
+    slot.revealing = YES;
+  [slot.win makeKeyAndOrderFront:nil];
+  [NSApp activateIgnoringOtherApps:YES];
+  if (put_away_at) {
+    say_shown(put_away_at);
+    put_away_at = 0;
+  }
+  clear_stale_sleep_if_active(slot.win);
+  tell_state();
 }
 
 static void bring_back(void) {
@@ -7702,8 +7718,16 @@ static void notice_perm_finish_auth(BOOL granted) {
     }]];
     fprintf(stdout, "NOTICE TAP %s\n", tag.UTF8String);
     fflush(stdout);
-    bring_back();
-    [the_view requestFrame];
+    uint64_t front_before = notice_front_seq;
+    mb_host_outside(MB_OUTSIDE_NOTICE, 0, 0);
+    if (notice_front_seq == front_before) {
+      bring_back();
+    }
+    if (win_slots.count > 0) {
+      for (NSNumber *k in win_slots) [win_slots[k].view requestFrame];
+    } else {
+      [the_view requestFrame];
+    }
   });
   done();
 }

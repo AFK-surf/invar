@@ -3366,6 +3366,7 @@ static void notice_drop(NSString *tag) {
     if ([opens isKindOfClass:NSString.class]) notice_opened = opens;
     notice_drop(tag);
     say([NSString stringWithFormat:@"NOTICE TAP %@", tag]);
+    mb_host_outside(MB_OUTSIDE_NOTICE, 0, 0);
     [the_view requestFrame];
   });
   done();

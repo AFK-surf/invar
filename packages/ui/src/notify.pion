@@ -74,12 +74,19 @@ fn poll_notice_permission() -> Bool {
 ///|
 /// What the system said of its notifications since the last frame, read of it as a frame begins (frame_drawn, as the
 /// streams and the native views are) or as the app asks between frames: each its signal set, once.
-fn notices_arrive() -> Unit {
+///|
+/// Drains a tapped notification from the host into `notices_said.opened` so reactive listeners
+/// run immediately (between frames on `outside_notice`, or as a frame begins in `notices_arrive`).
+fn notice_opened_arrive() -> Unit {
   let opened = hostapi::notice_opened()
   if opened != "" {
     let (n, _) = notices_said.opened.untracked()
     notices_said.opened.set((n + 1, opened))
   }
+}
+
+fn notices_arrive() -> Unit {
+  notice_opened_arrive()
   match hostapi::notice_answer() {
     Some(yes) => {
       let (n, _) = notices_said.answer.untracked()

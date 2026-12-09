@@ -1,0 +1,30 @@
+import "view"
+
+test "outside_notice delivers tapped notification immediately between frames without waiting for draw" {
+  let seen : Array[String] = []
+  let t = Tester::new(fn(_) { }, tree=fn(v : view::View) {
+    v.reacts(fn() { notice_opened() }, fn(opens) {
+      if opens != "" {
+        seen.push(opens)
+      }
+    })
+  })
+  t.draw()
+  if !seen.is_empty() {
+    panic("expected no notice before tap")
+  }
+  notice_show(channel="chat", tag="n1", title="Hi", body="Open chat", opens="/o/ws1/st1/s-c2\n7")
+  if !t.tap_notice("Open chat") {
+    panic("expected tap_notice to find shown notice")
+  }
+  // Host delivers MB_OUTSIDE_NOTICE between frames (before any t.draw()/t.frame()).
+  on_outside(outside_notice, 0, 0)
+  if seen.length() != 1 || seen[0] != "/o/ws1/st1/s-c2\n7" {
+    panic("expected immediate between-frame delivery via outside_notice, got length=" + seen.length().to_string())
+  }
+  // Subsequent frame must not re-deliver the already-consumed notification.
+  t.draw()
+  if seen.length() != 1 {
+    panic("expected tapped notice to be delivered exactly once, got length=" + seen.length().to_string())
+  }
+}
