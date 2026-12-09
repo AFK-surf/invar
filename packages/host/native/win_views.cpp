@@ -373,6 +373,13 @@ static void sync_hover_view(View *v) {
     clear_hover_view(v);
 }
 
+static void sync_hover_for_window(int wid) {
+  if (hovered) sync_hover_view(find(hovered));
+  // Coalesced in win_app.c (O(1) no-op when !canvas_hovered or already queued): avoids per-view
+  // GetCursorPos/WindowFromPoint syscalls during scroll/animation while still reconciling stationary cursors.
+  mb_app_sync_canvas_hover(wid);
+}
+
 static std::wstring new_audio_token(void) {
   GUID g = {};
   CoCreateGuid(&g);
@@ -785,7 +792,7 @@ static void apply_place(View *v) {
   }
   apply_visibility(v);
   // (the view under the mouse, this one or one it now covers or uncovers, asked again)
-  if (hovered) sync_hover_view(find(hovered));
+  sync_hover_for_window(v->wid);
   mb_render_commit_with_frame();
   // (a stream's or native player's picture stretched to its rect: committed with the frame too)
   if (v->kind == 4) mb_stream_placed(v->sid, pw, ph, s);
@@ -3957,7 +3964,7 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
     // raised over all the others (the app paints it after them)
     v->z = ++next_z;
     stack(v);
-    if (hovered) sync_hover_view(find(hovered));
+    sync_hover_for_window(v->wid);
     mb_render_commit();
     say_stack();
     return;
@@ -4050,7 +4057,7 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
   } else if (what == 2) {
     std::string m = utf8(t.c_str());
     v->touch = m.substr(0, m.find(' '));
-    sync_hover_view(v);
+    sync_hover_for_window(v->wid);
   } else if (what == 4) {
     v->covers.clear();
     std::string m = utf8(t.c_str());
@@ -4060,7 +4067,7 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
       v->covers.push_back(d);
       s = end;
     }
-    sync_hover_view(v);
+    sync_hover_for_window(v->wid);
   }
 }
 
@@ -4294,6 +4301,8 @@ extern "C" int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp) {
   }
   return 1;
 }
+
+extern "C" void mb_views_capture_lost(void) { captured = 0; }
 
 // The pointer's shape over a web view (its page's), or NULL over the canvas.
 extern "C" void *mb_views_cursor(double x, double y) {

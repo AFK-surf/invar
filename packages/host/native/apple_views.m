@@ -4207,8 +4207,10 @@ static void sync_hover_for_window(int wid) {
   views_root = root;
   BOOL topWin = w && w.isVisible && !w.isMiniaturized && !w.ignoresMouseEvents && !app_hidden &&
                 [NSWindow windowNumberAtPoint:NSEvent.mouseLocation belowWindowWithWindowNumber:0] == w.windowNumber;
+  BOOL canvasLeft = NO;
   if (!topWin) {
     mb_views_clear_hover(nil);
+    canvasLeft = YES;
   } else {
     NSPoint loc = w.mouseLocationOutsideOfEventStream;
     NSView *frame = w.contentView.superview;
@@ -4218,12 +4220,15 @@ static void sync_hover_for_window(int wid) {
     BOOL onCanvasOrPage = (hit && (hit.superview == w.contentView && hit != root)) || mb_views_owns_view(hit);
     if (!onCanvasOrPage) {
       mb_views_clear_hover(nil);
+      canvasLeft = YES;
     } else {
       NSPoint q = [root convertPoint:loc fromView:nil];
       mb_views_sync_hover(q.x, q.y, nil);
+      if (mb_views_pass_through(q.x, q.y)) canvasLeft = YES;
     }
   }
   views_root = prev;
+  if (canvasLeft) mb_app_sync_canvas_hover(wid);
 }
 
 void mb_views_set_window_visible(int wid, int visible) {

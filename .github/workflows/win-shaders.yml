@@ -85,7 +85,8 @@ jobs:
             @{ Name = 'win_film_bridge_compile'; Exe = 'clang'; Out = $null; Args = @('--target=x86_64-pc-windows-msvc','-c','-O2','-Wall','-Werror','-D_CRT_SECURE_NO_WARNINGS','-Ipackages/film/native','packages/film/native/film_bridge.c','-o','build_win_shaders/obj/win_film_bridge_compile/film_bridge.obj') },
             @{ Name = 'mic_dsp_test'; Out = 'build_win_shaders\bin\mic_dsp_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\mic_dsp_test.c','/Fo:build_win_shaders\obj\mic_dsp_test\','/Fe:build_win_shaders\bin\mic_dsp_test.exe') },
             @{ Name = 'win_embed_sched_test'; Out = 'build_win_shaders\bin\win_embed_sched_test.exe'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_embed_sched_test.cpp','/Fo:build_win_shaders\obj\win_embed_sched_test\','/Fe:build_win_shaders\bin\win_embed_sched_test.exe') },
-            @{ Name = 'win_ime_test'; Out = 'build_win_shaders\bin\win_ime_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_ime_test.c','/Fo:build_win_shaders\obj\win_ime_test\','/Fe:build_win_shaders\bin\win_ime_test.exe') }
+            @{ Name = 'win_ime_test'; Out = 'build_win_shaders\bin\win_ime_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_ime_test.c','/Fo:build_win_shaders\obj\win_ime_test\','/Fe:build_win_shaders\bin\win_ime_test.exe') },
+            @{ Name = 'win_pointer_route_test'; Out = 'build_win_shaders\bin\win_pointer_route_test.exe'; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_pointer_route_test.c','/Fo:build_win_shaders\obj\win_pointer_route_test\','/Fe:build_win_shaders\bin\win_pointer_route_test.exe') }
           )
 
           $root = (Get-Location).Path
@@ -301,6 +302,7 @@ jobs:
             @{ Name = 'mic_dsp_test'; Exe = "$binDir\mic_dsp_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_mic_test'; Exe = "$binDir\win_mic_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_ime_test'; Exe = "$binDir\win_ime_test.exe"; Args = @(); Env = @{} },
+            @{ Name = 'win_pointer_route_test'; Exe = "$binDir\win_pointer_route_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_film_bridge_test'; Exe = "$binDir\win_film_bridge_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_embed_sched_test'; Exe = "$binDir\win_embed_sched_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_shared_tex_test'; Exe = "$binDir\win_shared_tex_test.exe"; Args = @(); Env = @{} }
