@@ -50,6 +50,7 @@ void mb_stream_attach_layer(int sid, CALayer *layer) { (void)sid, (void)layer; }
 void mb_stream_layout(int sid, double w, double h) { (void)sid, (void)w, (void)h; }
 static int outside_count, outside_last_kind, outside_last_id, outside_last_state;
 static int request_frame_count;
+static int canvas_hover_sync_calls, canvas_hover_sync_last_wid = -1;
 void mb_host_outside(int32_t kind, int32_t id, int32_t state) {
   outside_count++;
   outside_last_kind = kind;
@@ -57,6 +58,10 @@ void mb_host_outside(int32_t kind, int32_t id, int32_t state) {
   outside_last_state = state;
 }
 void mb_host_request_frame(void) { request_frame_count++; }
+void mb_app_sync_canvas_hover(int wid) {
+  canvas_hover_sync_calls++;
+  canvas_hover_sync_last_wid = wid;
+}
 
 @interface MBFakeSnapshotWeb : NSObject
 @property(nonatomic, strong) NSMutableArray<void (^)(PImage *, NSError *)> *handlers;
@@ -1189,6 +1194,26 @@ static void run_browser_downloads(void) {
   mb_host_view_close(quiet);
 }
 
+static void run_canvas_hover_sync(void) {
+  // Verify sync_hover_for_window signals mb_app_sync_canvas_hover(wid) when a page view is placed or
+  // updated in an off-top / pass-through window so the host can clear stale canvas hover outside frames.
+  mb_views_forget(7);
+  NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 320, 240)
+                                            styleMask:NSWindowStyleMaskTitled
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+  NSView *root = mb_views_root_of(7, NSMakeRect(0, 0, 320, 240));
+  [w.contentView addSubview:root];
+  mb_views_use(7);
+  canvas_hover_sync_calls = 0;
+  canvas_hover_sync_last_wid = -1;
+  sync_hover_for_window(7);
+  CHECK(canvas_hover_sync_calls == 1);
+  CHECK(canvas_hover_sync_last_wid == 7);
+  mb_views_forget(7);
+  mb_views_use(0);
+}
+
 int main(void) {
   @autoreleasepool {
     // (the views' own lines, vlog's on stdout, kept out of the check's)
@@ -1197,6 +1222,7 @@ int main(void) {
     dup2(null, 1);
     close(null);
     run();
+    run_canvas_hover_sync();
     run_browser();
     run_browser_partitions();
     run_browser_more();

@@ -86,6 +86,10 @@ static int go_back(void);
 @property(nonatomic) double wakeFor;
 // a window of the run beside the first, out of sight till its first frame is drawn (win_open: held_shown)
 @property(nonatomic) BOOL held;
+// whether the canvas currently owns pointer hover (cleared when moving onto an embedded native view,
+// non-canvas window chrome, or outside the window)
+@property(nonatomic) BOOL canvasHovered;
+@property(nonatomic) BOOL hoverSyncPending;
 @end
 
 // The view of the window drawn or handing input now (win_use: the first's between them), and its box below.
@@ -251,7 +255,9 @@ static MBWinSlot *slot_of_window(NSWindow *w) {
   int k = w ? win_of(w) : -1;
   return k >= 0 ? win_slots[@(k)] : nil;
 }
+static int event_wid_override = -1;
 static int event_wid(void) {
+  if (event_wid_override >= 0) return event_wid_override;
   if (win_slots.count < 2) return win_active;
   int w = win_of(NSApp.currentEvent.window);
   if (w < 0) w = win_of(NSApp.keyWindow);
@@ -763,7 +769,11 @@ static double paced_hz, link_hz = -1;
   self.linkAskedAt = 0;
   self.lastTick = -1.0;
   self.lastSettleMs = -1.0;
-  if (!self.window) return;
+  if (!self.window) {
+    self.canvasHovered = NO;
+    self.hoverSyncPending = NO;
+    return;
+  }
   if (!settle) {
     self.link = MB_MAKE_DISPLAY_LINK(self, self, @selector(tick:));
     [self.link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
@@ -1165,8 +1175,104 @@ static void mouse_button(int kind, NSPoint p, NSEvent *e, int button) {
   mb_cb.pointer(kind, p.x, p.y, button);
   event_time = -1;
 }
+static NSCursor *cursor_of(int kind);
+
+// Single source of truth for whether a window-space pointer location belongs to canvas view `v`
+// (inside `v.bounds`, hitting `v` rather than titlebar chrome or an embedded native view, and not
+// passing through to an uncovered native page).
+static BOOL mac_point_on_canvas(MBView *v, NSPoint locInWindow, NSPoint *outQ, BOOL *outOnCanvasOrPage,
+                                int *outThrough, int *outInPage) {
+  if (!v || !v.window) {
+    if (outQ) *outQ = NSZeroPoint;
+    if (outOnCanvasOrPage) *outOnCanvasOrPage = NO;
+    if (outThrough) *outThrough = 0;
+    if (outInPage) *outInPage = 0;
+    return NO;
+  }
+  int wid = v.wid;
+  int back = win_active;
+  win_use(wid);
+  NSPoint q = [v convertPoint:locInWindow fromView:nil];
+  NSView *frame = v.window.contentView.superview;
+  NSView *hit = frame ? [frame hitTest:locInWindow] : v;
+  BOOL on_canvas_or_page = (hit == v || mb_views_owns_view(hit));
+  int through = mb_views_pass_through(q.x, q.y);
+  int in_page = mb_views_point_in_page(q.x, q.y);
+  BOOL on_canvas = on_canvas_or_page && !through && NSPointInRect(q, v.bounds) && hit == v;
+  win_use(back);
+  if (outQ) *outQ = q;
+  if (outOnCanvasOrPage) *outOnCanvasOrPage = on_canvas_or_page;
+  if (outThrough) *outThrough = through;
+  if (outInPage) *outInPage = in_page;
+  return on_canvas;
+}
+
+static void mac_canvas_enter(MBView *v) {
+  if (!v || v.canvasHovered) return;
+  v.canvasHovered = YES;
+  MBWinSlot *slot = win_slots[@(v.wid)];
+  if (slot) [cursor_of(slot.cursorKind) set];
+}
+
+// Notify the app that the pointer left the canvas (e.g. entered an embedded native view,
+// non-canvas window chrome, or exited the window). Guards against duplicate leaves and active drags.
+static void mac_canvas_leave(MBView *v, int wid, BOOL force) {
+  if (!v || !v.canvasHovered) return;
+  if (!force && NSEvent.pressedMouseButtons != 0) return;
+  int back = win_active;
+  int prev_ov = event_wid_override;
+  win_use(wid);
+  event_wid_override = wid;
+  // Keep canvasHovered=YES during mb_cb.pointer(7) so pointer_left -> mb_host_set_cursor(0)
+  // clears any stale canvas cursor (e.g. resize) before handoff, then flip NO so later
+  // background frames cannot clobber the native view's cursor.
+  if (mb_cb.pointer) mb_cb.pointer(7, -1, -1, 0);
+  v.canvasHovered = NO;
+  event_wid_override = prev_ov;
+  win_use(back);
+}
+
+// After a canvas drag releases its last mouse button, check whether the release landed outside
+// the canvas (over an embedded native view, titlebar chrome, or outside the window) and sync leave.
+static void mac_canvas_sync_after_up(MBView *v, NSEvent *e) {
+  if (!v || !v.window || NSEvent.pressedMouseButtons != 0) return;
+  NSPoint q = NSZeroPoint;
+  BOOL on_canvas_or_page = NO;
+  if (!mac_point_on_canvas(v, e.locationInWindow, &q, &on_canvas_or_page, NULL, NULL)) {
+    int wid = v.wid;
+    int back = win_active;
+    win_use(wid);
+    if (on_canvas_or_page) mb_views_sync_hover(q.x, q.y, e);
+    else mb_views_clear_hover(e);
+    win_use(back);
+    mac_canvas_leave(v, wid, YES);
+  }
+}
+
+void mb_app_sync_canvas_hover(int wid) {
+  MBWinSlot *slot = win_slots[@(wid)];
+  MBView *v = slot.view;
+  if (!v || !v.canvasHovered || v.hoverSyncPending) return;
+  v.hoverSyncPending = YES;
+  __weak MBView *wv = v;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    MBView *sv = wv;
+    if (!sv) return;
+    sv.hoverSyncPending = NO;
+    if (!sv.canvasHovered || !sv.window || NSEvent.pressedMouseButtons != 0) return;
+    if (win_slots[@(wid)].view != sv) return;
+    NSWindow *w = sv.window;
+    BOOL topWin = w.isVisible && !w.isMiniaturized && !w.ignoresMouseEvents &&
+                  [NSWindow windowNumberAtPoint:NSEvent.mouseLocation belowWindowWithWindowNumber:0] == w.windowNumber;
+    if (!topWin || !mac_point_on_canvas(sv, w.mouseLocationOutsideOfEventStream, NULL, NULL, NULL, NULL)) {
+      mac_canvas_leave(sv, wid, NO);
+    }
+  });
+}
+
 - (void)mouseDown:(NSEvent *)e {
   clear_stale_sleep_if_active(self.window);
+  mac_canvas_enter(self);
   NSPoint p = [self pt:e];
   [self.window makeFirstResponder:self];
   // Ctrl-click is the secondary click (a context menu's)
@@ -1188,6 +1294,14 @@ static void mouse_button(int kind, NSPoint p, NSEvent *e, int button) {
   mouse(1, [self pt:e], e);
 }
 - (void)mouseMoved:(NSEvent *)e {
+  // AppKit routes NSEventTypeMouseMoved to firstResponder regardless of hitTest:. When MBView is
+  // still firstResponder while the pointer moves over an embedded native view or titlebar chrome,
+  // ignore the move here so we never re-enter canvasHovered or emit a stray pointer(1).
+  if (!lock_on && !mac_point_on_canvas(self, e.locationInWindow, NULL, NULL, NULL, NULL)) {
+    mac_canvas_leave(self, self.wid, NO);
+    return;
+  }
+  mac_canvas_enter(self);
   lock_moved(e);
   mouse(1, [self pt:e], e);
 }
@@ -1201,26 +1315,33 @@ static void mouse_button(int kind, NSPoint p, NSEvent *e, int button) {
 }
 // the middle button (the system's 2): the host's 3, down and up (the back and forward buttons, 3 and 4, as they go up)
 - (void)otherMouseDown:(NSEvent *)e {
-  if (e.buttonNumber == 2) mouse_button(0, [self pt:e], e, 3);
+  if (e.buttonNumber == 2) {
+    mac_canvas_enter(self);
+    mouse_button(0, [self pt:e], e, 3);
+  }
 }
 - (void)mouseUp:(NSEvent *)e {
   if (down_secondary) {
     down_secondary = 0;
     mouse_button(2, [self pt:e], e, 2);
-    return;
+  } else {
+    mouse(2, [self pt:e], e);
   }
-  mouse(2, [self pt:e], e);
+  mac_canvas_sync_after_up(self, e);
 }
 - (void)rightMouseDown:(NSEvent *)e {
   clear_stale_sleep_if_active(self.window);
+  mac_canvas_enter(self);
   mouse_button(0, [self pt:e], e, 2);
 }
 - (void)rightMouseUp:(NSEvent *)e {
   mouse_button(2, [self pt:e], e, 2);
+  mac_canvas_sync_after_up(self, e);
 }
 // the pointer gone out of the window (nothing hovered), and its shape where it comes in
 - (void)mouseExited:(NSEvent *)e {
-  mb_cb.pointer(7, -1, -1, 0);
+  (void)e;
+  mac_canvas_leave(self, self.wid, NO);
 }
 static NSCursor *cursor_of(int kind) {
   switch (kind) {
@@ -1247,11 +1368,19 @@ static NSCursor *cursor_of(int kind) {
   }
 }
 - (void)cursorUpdate:(NSEvent *)e {
+  (void)e;
+  if (!self.canvasHovered) {
+    if (!self.window || !mac_point_on_canvas(self, self.window.mouseLocationOutsideOfEventStream, NULL, NULL, NULL, NULL))
+      return;
+    self.canvasHovered = YES;
+  }
   [cursor_of(win_slots[@(self.wid)].cursorKind) set];
 }
 - (void)otherMouseUp:(NSEvent *)e {
-  if (e.buttonNumber == 2) mouse_button(2, [self pt:e], e, 3);
-  else if (e.buttonNumber == 3) {
+  if (e.buttonNumber == 2) {
+    mouse_button(2, [self pt:e], e, 3);
+    mac_canvas_sync_after_up(self, e);
+  } else if (e.buttonNumber == 3) {
     if (!go_back()) [super otherMouseUp:e];
   }
   // the forward button: the app's key (key_forward), read as its forward
@@ -1872,7 +2001,8 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
   }
   NSEventType t = e.type;
   if (t == NSEventTypeMouseMoved || t == NSEventTypeMouseEntered || t == NSEventTypeMouseExited ||
-      t == NSEventTypeCursorUpdate) {
+      t == NSEventTypeCursorUpdate || t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown ||
+      t == NSEventTypeOtherMouseDown) {
     int wid = win_of(self);
     MBView *v = wid >= 0 ? win_slots[@(wid)].view : nil;
     if (v) {
@@ -1883,22 +2013,41 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
         win_use(back);
         return NO;
       }
-      NSPoint q = [v convertPoint:e.locationInWindow fromView:nil];
-      NSView *frame = self.contentView.superview;
-      NSView *hit = frame ? [frame hitTest:e.locationInWindow] : v;
-      BOOL on_canvas_or_page = (hit == v || mb_views_owns_view(hit));
-      int through = mb_views_pass_through(q.x, q.y);
-      int in_page = mb_views_point_in_page(q.x, q.y);
+      NSPoint q = NSZeroPoint;
+      BOOL on_canvas_or_page = NO;
+      int through = 0;
+      int in_page = 0;
+      BOOL on_canvas = mac_point_on_canvas(v, e.locationInWindow, &q, &on_canvas_or_page, &through, &in_page);
+      win_use(wid);
+      if (t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown || t == NSEventTypeOtherMouseDown) {
+        win_use(back);
+        if (!on_canvas) mac_canvas_leave(v, wid, YES);
+        return NO;
+      }
       if (t == NSEventTypeMouseMoved) {
+        if (lock_on) {
+          win_use(back);
+          return NO;
+        }
         if (!on_canvas_or_page) {
           mb_views_clear_hover(e);
-        } else {
+          win_use(back);
+          mac_canvas_leave(v, wid, NO);
+          return NO;
+        }
+        if (!on_canvas) {
+          win_use(back);
+          mac_canvas_leave(v, wid, NO);
+          win_use(wid);
           mb_views_sync_hover(q.x, q.y, e);
-          if (in_page && !through && NSPointInRect(q, v.bounds) && hit == v) {
-            win_use(back);
-            [v mouseMoved:e];
-            return YES;
-          }
+          win_use(back);
+          return NO;
+        }
+        mb_views_sync_hover(q.x, q.y, e);
+        if (in_page || self.firstResponder != v) {
+          win_use(back);
+          [v mouseMoved:e];
+          return YES;
         }
       } else {
         NSTrackingArea *ta = e.trackingArea;
@@ -1906,6 +2055,7 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
           if (!on_canvas_or_page) {
             mb_views_clear_hover(e);
             win_use(back);
+            mac_canvas_leave(v, wid, NO);
             return YES;
           }
           if (!through) {
@@ -1914,6 +2064,9 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
             return YES;
           }
           if (t == NSEventTypeMouseEntered) {
+            win_use(back);
+            mac_canvas_leave(v, wid, NO);
+            win_use(wid);
             mb_views_sync_hover(q.x, q.y, e);
           }
         }
@@ -2319,8 +2472,18 @@ void mb_host_set_badge(int32_t n) {
 // down, 5 an open hand, 6 a closed one, 7 a crosshair, 8 what cannot be done, 9 and 10 resizing from a corner (top
 // left or bottom right, top right or bottom left).
 void mb_host_set_cursor(int32_t kind) {
-  slot_now().cursorKind = kind;
-  [cursor_of(kind) set];
+  MBWinSlot *slot = slot_now();
+  slot.cursorKind = kind;
+  if (!slot.view || slot.view.canvasHovered) {
+    [cursor_of(kind) set];
+    return;
+  }
+  NSWindow *w = slot.view.window;
+  BOOL topWin = w && w.isVisible && !w.isMiniaturized && !w.ignoresMouseEvents &&
+                [NSWindow windowNumberAtPoint:NSEvent.mouseLocation belowWindowWithWindowNumber:0] == w.windowNumber;
+  if (topWin && mac_point_on_canvas(slot.view, w.mouseLocationOutsideOfEventStream, NULL, NULL, NULL, NULL)) {
+    [cursor_of(kind) set];
+  }
 }
 
 // ---- The app's life on the Mac, and what the system says of it ----

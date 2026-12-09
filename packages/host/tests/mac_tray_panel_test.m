@@ -245,24 +245,36 @@ NSView *mb_views_root_of(int wid, CGRect frame) {
 }
 void mb_views_use(int wid) { (void)wid; }
 void mb_views_forget(int wid) { (void)wid; }
+static int test_views_pass_through_override;
+static int test_views_point_in_page_override;
+static int test_views_page_tracking_override;
+static NSView *test_views_owned_view;
+static int test_views_sync_hover_calls;
+static int test_views_clear_hover_calls;
+
 int mb_views_pass_through(double x, double y) {
   (void)x, (void)y;
-  return 0;
+  return test_views_pass_through_override;
 }
 int mb_views_point_in_page(double x, double y) {
   (void)x, (void)y;
-  return 0;
+  return test_views_point_in_page_override;
 }
 int mb_views_page_tracking(id ta) {
   (void)ta;
-  return 0;
+  return test_views_page_tracking_override;
 }
 int mb_views_owns_view(id view) {
-  (void)view;
-  return 0;
+  return test_views_owned_view != nil && view == test_views_owned_view ? 1 : 0;
 }
-void mb_views_sync_hover(double x, double y, id event) { (void)x, (void)y, (void)event; }
-void mb_views_clear_hover(id event) { (void)event; }
+void mb_views_sync_hover(double x, double y, id event) {
+  (void)x, (void)y, (void)event;
+  test_views_sync_hover_calls++;
+}
+void mb_views_clear_hover(id event) {
+  (void)event;
+  test_views_clear_hover_calls++;
+}
 void mb_views_set_window_visible(int wid, int visible) {
   views_visible_calls++;
   views_visible_last_wid = wid;
@@ -768,6 +780,319 @@ static void test_fallback_display_link(MBView *v0) {
     v0.link = savedLink;
   }
   CHECK(weakProbe == nil);
+}
+
+static int nav_ptr_events;
+static int nav_ptr_move_count;
+static int nav_ptr_leave_count;
+static int nav_ptr_last_kind;
+static int nav_ptr_last_wid;
+static double nav_ptr_last_x, nav_ptr_last_y;
+
+@interface MBFakeTrackingEvent : NSObject
+@property(nonatomic) NSEventType type;
+@property(nonatomic) NSPoint locationInWindow;
+@property(nonatomic, strong) NSTrackingArea *trackingArea;
+@end
+@implementation MBFakeTrackingEvent
+@end
+
+static void nav_test_pointer_cb(int32_t kind, double x, double y, int32_t button) {
+  (void)button;
+  nav_ptr_events++;
+  nav_ptr_last_kind = kind;
+  nav_ptr_last_wid = win_active;
+  nav_ptr_last_x = x;
+  nav_ptr_last_y = y;
+  if (kind == 1) {
+    nav_ptr_move_count++;
+  } else if (kind == 7) {
+    nav_ptr_leave_count++;
+    // Simulate pointer_left resetting canvas cursor to arrow during kind==7.
+    mb_host_set_cursor(0);
+  }
+}
+
+static void test_mac_native_view_canvas_leave(MBView *v0, MBWinSlot *s0) {
+  void (*saved_ptr)(int32_t, double, double, int32_t) = mb_cb.pointer;
+  int saved_pass = test_views_pass_through_override;
+  int saved_in_page = test_views_point_in_page_override;
+  int saved_page_ta = test_views_page_tracking_override;
+  NSView *saved_owned = test_views_owned_view;
+  int saved_cursor = s0.cursorKind;
+  BOOL saved_hovered = v0.canvasHovered;
+  BOOL saved_pending = v0.hoverSyncPending;
+
+  NSWindow *w0 = v0.window;
+  BOOL saved_accepts = w0.acceptsMouseMovedEvents;
+  w0.acceptsMouseMovedEvents = YES;
+  NSView *fakePage = [[NSView alloc] initWithFrame:v0.bounds];
+  [w0.contentView addSubview:fakePage positioned:NSWindowBelow relativeTo:v0];
+  test_views_owned_view = fakePage;
+  test_views_pass_through_override = 0;
+  test_views_point_in_page_override = 0;
+  test_views_page_tracking_override = 0;
+  test_views_sync_hover_calls = 0;
+  test_views_clear_hover_calls = 0;
+  nav_ptr_events = 0;
+  nav_ptr_move_count = 0;
+  nav_ptr_leave_count = 0;
+  nav_ptr_last_kind = -1;
+  v0.canvasHovered = NO;
+  v0.hoverSyncPending = NO;
+  s0.cursorKind = 0;
+  mb_cb.pointer = nav_test_pointer_cb;
+
+  // Keep MBView as firstResponder (the default state before clicking inside a web view) and drive
+  // real AppKit -[MBWindow sendEvent:] dispatch so _routeMouseMovedEvent -> firstResponder is exercised.
+  [w0 makeFirstResponder:v0];
+  CHECK(w0.firstResponder == v0);
+
+  NSPoint inside = NSMakePoint(40, 40);
+  NSPoint outside = NSMakePoint(-50, -50);
+  NSEvent *moveInside = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                           location:inside
+                                      modifierFlags:0
+                                          timestamp:1.0
+                                       windowNumber:w0.windowNumber
+                                            context:nil
+                                        eventNumber:1
+                                         clickCount:0
+                                           pressure:0];
+
+  // 1. Real sendEvent: move on canvas -> canvasHovered becomes YES and pointer(1) fires once.
+  [w0 sendEvent:moveInside];
+  CHECK(v0.canvasHovered == YES);
+  CHECK(nav_ptr_move_count == 1 && nav_ptr_last_kind == 1 && nav_ptr_leave_count == 0);
+  mb_host_set_cursor(3);
+  CHECK(s0.cursorKind == 3);
+
+  // 2. Real sendEvent: move onto embedded native view while v0 is STILL firstResponder:
+  //    MUST fire pointer(7, -1, -1, 0) ONCE, reset stale cursor to 0, keep canvasHovered==NO,
+  //    and emit ZERO stray pointer(1) moves even though AppKit routes mouseMoved: to firstResponder.
+  test_views_pass_through_override = 1;
+  test_views_point_in_page_override = 1;
+  int syncBefore = test_views_sync_hover_calls;
+  [w0 sendEvent:moveInside];
+  CHECK(nav_ptr_leave_count == 1);
+  CHECK(nav_ptr_move_count == 1);
+  CHECK(nav_ptr_last_kind == 7 && nav_ptr_last_x == -1.0 && nav_ptr_last_y == -1.0);
+  CHECK(v0.canvasHovered == NO);
+  CHECK(s0.cursorKind == 0);
+  CHECK(test_views_sync_hover_calls == syncBefore + 1);
+
+  // 3. Subsequent real sendEvent: moves inside embedded native view while v0 is firstResponder MUST NOT
+  //    re-fire pointer(7), MUST NOT re-enter canvasHovered, and MUST NOT emit pointer(1).
+  [w0 sendEvent:moveInside];
+  [w0 sendEvent:moveInside];
+  CHECK(nav_ptr_leave_count == 1);
+  CHECK(nav_ptr_move_count == 1);
+  CHECK(v0.canvasHovered == NO);
+
+  // 4. Leaving the window after already leaving to the native view MUST NOT double-fire pointer(7).
+  NSEvent *exitEv = [NSEvent enterExitEventWithType:NSEventTypeMouseExited
+                                           location:outside
+                                      modifierFlags:0
+                                          timestamp:1.5
+                                       windowNumber:w0.windowNumber
+                                            context:nil
+                                        eventNumber:10
+                                     trackingNumber:0
+                                           userData:NULL];
+  [v0 mouseExited:exitEv];
+  CHECK(nav_ptr_leave_count == 1);
+
+  // 5. Move back onto canvas overlay covering the native view (in_page=1, pass_through=0):
+  //    real sendEvent: dispatches [v0 mouseMoved:], sets canvasHovered=YES, and emits pointer(1).
+  test_views_pass_through_override = 0;
+  test_views_point_in_page_override = 1;
+  [w0 sendEvent:moveInside];
+  CHECK(v0.canvasHovered == YES);
+  CHECK(nav_ptr_move_count == 2 && nav_ptr_last_kind == 1);
+
+  // 6. Real sendEvent: move onto non-canvas chrome (!on_canvas_or_page, e.g. titlebar / outside v0.bounds)
+  //    while v0 is firstResponder: clears page hover, fires pointer(7) once, zero stray pointer(1).
+  test_views_pass_through_override = 0;
+  test_views_point_in_page_override = 0;
+  NSEvent *moveOutside = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                            location:outside
+                                       modifierFlags:0
+                                           timestamp:2.0
+                                        windowNumber:w0.windowNumber
+                                             context:nil
+                                         eventNumber:2
+                                          clickCount:0
+                                            pressure:0];
+  int clearBefore = test_views_clear_hover_calls;
+  [w0 sendEvent:moveOutside];
+  CHECK(test_views_clear_hover_calls == clearBefore + 1);
+  CHECK(nav_ptr_leave_count == 2);
+  CHECK(nav_ptr_move_count == 2);
+  CHECK(v0.canvasHovered == NO);
+
+  // 7. When another view (embedded web view) holds firstResponder and pointer moves back onto plain
+  //    canvas (!in_page, !through), real sendEvent: still delivers mouseMoved: to v0 and re-enters canvas.
+  [w0 makeFirstResponder:fakePage];
+  test_views_pass_through_override = 0;
+  test_views_point_in_page_override = 0;
+  [w0 sendEvent:moveInside];
+  CHECK(v0.canvasHovered == YES);
+  CHECK(nav_ptr_move_count == 3 && nav_ptr_last_kind == 1);
+  // Moving back into pass-through web view while fakePage is firstResponder emits pointer(7) once.
+  test_views_pass_through_override = 1;
+  test_views_point_in_page_override = 1;
+  [w0 sendEvent:moveInside];
+  CHECK(nav_ptr_leave_count == 3);
+  CHECK(nav_ptr_move_count == 3);
+  CHECK(v0.canvasHovered == NO);
+  [w0 makeFirstResponder:v0];
+
+  // 8. Direct mouseDown onto pass-through native view while canvasHovered==YES fires pointer(7) once.
+  test_views_pass_through_override = 0;
+  test_views_point_in_page_override = 0;
+  [w0 sendEvent:moveInside];
+  CHECK(v0.canvasHovered == YES);
+  CHECK(nav_ptr_move_count == 4);
+  test_views_pass_through_override = 1;
+  test_views_point_in_page_override = 1;
+  NSEvent *downPage = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
+                                         location:inside
+                                    modifierFlags:0
+                                        timestamp:3.0
+                                     windowNumber:w0.windowNumber
+                                          context:nil
+                                      eventNumber:3
+                                       clickCount:1
+                                         pressure:1.0];
+  CHECK(mb_window_send_event_pre(w0, downPage) == NO);
+  CHECK(nav_ptr_leave_count == 4);
+  CHECK(v0.canvasHovered == NO);
+
+  // 9. Canvas drag releasing (mouseUp:) over a pass-through native view fires pointer(2) then pointer(7).
+  test_views_pass_through_override = 0;
+  test_views_point_in_page_override = 0;
+  [v0 mouseDown:downPage];
+  CHECK(v0.canvasHovered == YES);
+  test_views_pass_through_override = 1;
+  test_views_point_in_page_override = 1;
+  NSEvent *upOverPage = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp
+                                           location:inside
+                                      modifierFlags:0
+                                          timestamp:4.0
+                                       windowNumber:w0.windowNumber
+                                            context:nil
+                                        eventNumber:4
+                                         clickCount:1
+                                           pressure:0];
+  int syncBeforeUp = test_views_sync_hover_calls;
+  [v0 mouseUp:upOverPage];
+  CHECK(nav_ptr_leave_count == 5);
+  CHECK(nav_ptr_last_kind == 7);
+  CHECK(v0.canvasHovered == NO);
+  CHECK(test_views_sync_hover_calls == syncBeforeUp + 1);
+
+  // 10. Page tracking area mouseEntered while canvasHovered==YES fires pointer(7) once.
+  test_views_pass_through_override = 0;
+  test_views_point_in_page_override = 0;
+  [w0 sendEvent:moveInside];
+  CHECK(v0.canvasHovered == YES);
+  test_views_pass_through_override = 1;
+  test_views_point_in_page_override = 1;
+  test_views_page_tracking_override = 1;
+  NSTrackingArea *pageTA = [[NSTrackingArea alloc] initWithRect:v0.bounds
+                                                        options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways
+                                                          owner:fakePage
+                                                       userInfo:nil];
+  MBFakeTrackingEvent *enterPage = [MBFakeTrackingEvent new];
+  enterPage.type = NSEventTypeMouseEntered;
+  enterPage.locationInWindow = inside;
+  enterPage.trackingArea = pageTA;
+  CHECK(mb_window_send_event_pre(w0, (NSEvent *)enterPage) == NO);
+  CHECK(nav_ptr_leave_count == 6);
+  CHECK(v0.canvasHovered == NO);
+  test_views_page_tracking_override = 0;
+
+  // 11. Async stationary-cursor hover sync (mb_app_sync_canvas_hover) coalesces pending calls and leaves
+  //     canvas when window is not top / pointer is over a pass-through view.
+  test_views_pass_through_override = 0;
+  test_views_point_in_page_override = 0;
+  [w0 sendEvent:moveInside];
+  CHECK(v0.canvasHovered == YES);
+  test_views_pass_through_override = 1;
+  mb_app_sync_canvas_hover(0);
+  CHECK(v0.hoverSyncPending == YES);
+  mb_app_sync_canvas_hover(0);  // coalesced
+  CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  CHECK(v0.hoverSyncPending == NO);
+  CHECK(nav_ptr_leave_count == 7);
+  CHECK(v0.canvasHovered == NO);
+
+  // 12. Normal canvas -> window exit fires pointer(7) once.
+  test_views_pass_through_override = 0;
+  test_views_point_in_page_override = 0;
+  [w0 sendEvent:moveInside];
+  CHECK(v0.canvasHovered == YES);
+  [v0 mouseExited:exitEv];
+  CHECK(nav_ptr_leave_count == 8);
+  CHECK(v0.canvasHovered == NO);
+
+  // 13. Multi-window async sync (mb_app_sync_canvas_hover on secondary window wid=2) routes through
+  //     real win_pointer -> IN_EVENT_WINDOW -> event_wid() to wid=2 even when primary window wid=0
+  //     is active/key, leaving wid=0 hover untouched.
+  void (*saved_app_ptr)(int32_t, double, double, int32_t) = app_cb.pointer;
+  NSRect r2 = NSMakeRect(0, 0, 320, 240);
+  NSWindow *w2 = [[MBWindow alloc] initWithContentRect:r2
+                                             styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+                                               backing:NSBackingStoreBuffered
+                                                 defer:NO];
+  w2.releasedWhenClosed = NO;
+  MBView *v2 = [[MBView alloc] initWithFrame:r2];
+  v2.wid = 2;
+  [w2.contentView addSubview:v2];
+  MBWinSlot *s2 = [MBWinSlot new];
+  s2.win = w2;
+  s2.view = v2;
+  s2.cursorKind = 3;
+  win_slots[@(2)] = s2;
+  CHECK(win_slots.count >= 2);
+
+  mb_cb.pointer = win_pointer;
+  app_cb.pointer = nav_test_pointer_cb;
+  win_use(0);
+  [w0 makeKeyAndOrderFront:nil];
+  s0.cursorKind = 1;
+  v0.canvasHovered = YES;
+  v2.canvasHovered = YES;
+  v2.hoverSyncPending = NO;
+  nav_ptr_last_wid = -1;
+  test_views_pass_through_override = 1;
+  mb_app_sync_canvas_hover(2);
+  CHECK(v2.hoverSyncPending == YES);
+  CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  CHECK(v2.hoverSyncPending == NO);
+  CHECK(v2.canvasHovered == NO);
+  CHECK(v0.canvasHovered == YES);
+  CHECK(nav_ptr_leave_count == 9);
+  CHECK(nav_ptr_last_kind == 7);
+  CHECK(nav_ptr_last_wid == 2);
+  CHECK(s2.cursorKind == 0);
+  CHECK(s0.cursorKind == 1);
+  CHECK(event_wid_override == -1);
+  [win_slots removeObjectForKey:@(2)];
+  [w2 close];
+  app_cb.pointer = saved_app_ptr;
+
+  // Restore clean state.
+  w0.acceptsMouseMovedEvents = saved_accepts;
+  [fakePage removeFromSuperview];
+  test_views_owned_view = saved_owned;
+  test_views_pass_through_override = saved_pass;
+  test_views_point_in_page_override = saved_in_page;
+  test_views_page_tracking_override = saved_page_ta;
+  s0.cursorKind = saved_cursor;
+  v0.canvasHovered = saved_hovered;
+  v0.hoverSyncPending = saved_pending;
+  mb_cb.pointer = saved_ptr;
 }
 
 int main(void) {
@@ -1538,6 +1863,7 @@ int main(void) {
       crash_stage = 8;
       test_multiwindow_phase2a(v0, s0);
       test_fallback_display_link(v0);
+      test_mac_native_view_canvas_leave(v0, s0);
     }
   }
   crash_stage = 7;

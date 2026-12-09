@@ -27,6 +27,7 @@
 #include "win_reveal.h"
 #include "win_suspend.h"
 #include "win_ime.h"
+#include "win_pointer_route.h"
 #include "term.h"
 #include "app_calls.h"  // the app's own calls
 #include "url_parts.h"  // what the log says of an address (mb_url_said)
@@ -94,8 +95,10 @@ typedef struct WinSlot {
   int32_t ime_action;
   int ime_associated;
   // the pointer's shape (@hostapi.set_cursor), whether its leaving is asked to be told (TrackMouseEvent), whether the
-  // right button is down
-  int cursor_kind, tracking_leave, right_down;
+  // right button is down, and bitmask of mouse buttons currently holding SetCapture (bit 0: left, bit 1: middle)
+  int cursor_kind, tracking_leave, right_down, mouse_captured_mask;
+  // whether the canvas currently owns pointer hover, and whether an async hover reconciliation is queued
+  int canvas_hovered, hover_sync_pending;
   // an inset window's maximize button where the app says (window_snap, in logical points) hit as the title bar's
   // own, so Windows 11's Snap Layouts open from it (converted to client pixels on demand at the live DPI); how the
   // pointer stands on it (0 off, 1 on, 2 pressing it, its press held: snap_held), the non-client area's leaving asked
@@ -1237,6 +1240,32 @@ static int snap_rect_px(HWND h, RECT *out) {
   return out->right > out->left && out->bottom > out->top;
 }
 
+static int win_logical_rbutton_down(void) {
+  int vk = GetSystemMetrics(SM_SWAPBUTTON) ? VK_LBUTTON : VK_RBUTTON;
+  return (GetAsyncKeyState(vk) & 0x8000) != 0;
+}
+
+static void win_reconcile_right_down(int rbutton_logical_down) {
+  if (mb_win_route_reconcile_right_down(&ws->right_down, rbutton_logical_down)) {
+    pointer_by(0, 3, -1, -1, 2);
+  }
+}
+
+static void win_canvas_sync_after_up(HWND h, WPARAM wp, LPARAM lp) {
+  if (!ws->canvas_hovered || ws->mouse_captured_mask || ws->right_down) return;
+  RECT cr;
+  POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+  int in_client = GetClientRect(h, &cr) && PtInRect(&cr, pt);
+  int pass_through = (in_client && ws->scale > 0.0) ? mb_views_pass_through(pt.x / ws->scale, pt.y / ws->scale) : 0;
+  if (mb_win_route_on_canvas_up_leave(&ws->canvas_hovered, ws->mouse_captured_mask, ws->right_down, in_client,
+                                      pass_through)) {
+    pointer_by(0, 7, -1, -1, 0);
+    if (in_client && pass_through) {
+      mb_views_input(WM_MOUSEMOVE, wp, lp);
+    }
+  }
+}
+
 static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   // Fail-open recovery if Windows dropped or reordered a resume/unlock/display-on notification.
   if (mb_win_suspend_active(&win_suspend)) {
@@ -1262,9 +1291,22 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     return 0;
   }
-  // the mouse over a web view (win_views.cpp) is its page's
-  if (((msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || msg == WM_MOUSELEAVE) && mb_views_input(msg, wp, lp)) {
-    if (msg == WM_MOUSEMOVE && !ws->tracking_leave) {
+  // Reconcile right_down if WM_RBUTTONUP was lost outside the window (WM_RBUTTONDOWN does not SetCapture).
+  if (ws->right_down && msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST && msg != WM_RBUTTONUP) {
+    win_reconcile_right_down((GET_KEYSTATE_WPARAM(wp) & MK_RBUTTON) != 0);
+  } else if (ws->right_down && msg == WM_MOUSELEAVE) {
+    win_reconcile_right_down(win_logical_rbutton_down());
+  }
+  // the mouse over a web view (win_views.cpp) is its page's, except while the canvas owns an active drag
+  if (mb_win_route_should_try_views(ws->mouse_captured_mask, ws->right_down) &&
+      ((msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || msg == WM_MOUSELEAVE) && mb_views_input(msg, wp, lp)) {
+    int is_move = (msg == WM_MOUSEMOVE);
+    int is_down = (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN);
+    int buttons_held = (wp & (MK_LBUTTON | MK_MBUTTON | MK_RBUTTON)) != 0;
+    if (mb_win_route_on_view_took_mouse(&ws->canvas_hovered, is_move, is_down, buttons_held)) {
+      pointer_by(0, 7, -1, -1, 0);
+    }
+    if (is_move && !ws->tracking_leave) {
       TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
       ws->tracking_leave = TrackMouseEvent(&t) ? 1 : 0;
     }
@@ -1275,10 +1317,23 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   if (h != hwnd) {
     switch (msg) {
       case WM_ACTIVATE:
-        if (LOWORD(wp) == WA_INACTIVE && win_active > 0) {
-          char b[64];
-          int bn = snprintf(b, sizeof b, "{\"window_blur\":%d}", win_active);
-          if (bn > 0 && (size_t)bn < sizeof b) mb_post("system", b, (size_t)bn, NULL, 0);
+        if (LOWORD(wp) == WA_INACTIVE) {
+          int k = win_of(h);
+          if (k >= 0 && k < MB_WINS) {
+            if (k == win_active) {
+              win_reconcile_right_down(0);
+            } else {
+              int back = win_active;
+              win_use(k);
+              win_reconcile_right_down(0);
+              win_use(back);
+            }
+          }
+          if (win_active > 0) {
+            char b[64];
+            int bn = snprintf(b, sizeof b, "{\"window_blur\":%d}", win_active);
+            if (bn > 0 && (size_t)bn < sizeof b) mb_post("system", b, (size_t)bn, NULL, 0);
+          }
         }
         PostMessageW(hwnd, WM_MB_STATE, 0, 0);
         break;
@@ -1382,9 +1437,19 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (ws->inset && wp == HTMAXBUTTON) return 0;
       break;
     case WM_CAPTURECHANGED:
-      if (ws->snap_held && (HWND)lp != h) {
-        ws->snap_held = 0;
-        snap_set(0);
+      if ((HWND)lp != h) {
+        mb_views_capture_lost();
+        win_reconcile_right_down(win_logical_rbutton_down());
+        if (ws->snap_held) {
+          ws->snap_held = 0;
+          snap_set(0);
+        }
+        if (ws->mouse_captured_mask) {
+          int mask = ws->mouse_captured_mask;
+          ws->mouse_captured_mask = 0;
+          if (mask & 1) pointer_by(0, 3, -1, -1, 0);
+          if (mask & 2) pointer_by(0, 3, -1, -1, 3);
+        }
       }
       break;
     case WM_PAINT: {
@@ -1616,8 +1681,15 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_POINTERCAPTURECHANGED:
       if (touch(h, msg, wp)) return 0;
       break;
-    case WM_LBUTTONDOWN: SetCapture(h); SetFocus(h); pointer(0, lp); return 0;
+    case WM_LBUTTONDOWN:
+      ws->canvas_hovered = 1;
+      ws->mouse_captured_mask |= 1;
+      SetCapture(h);
+      SetFocus(h);
+      pointer(0, lp);
+      return 0;
     case WM_MOUSEMOVE:
+      ws->canvas_hovered = 1;
       if (!ws->tracking_leave) {
         TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
         ws->tracking_leave = TrackMouseEvent(&t) ? 1 : 0;
@@ -1626,18 +1698,36 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_MOUSELEAVE:
       ws->tracking_leave = 0;
-      pointer_by(0, 7, -1, -1, 0);
+      if (mb_win_route_on_canvas_mouse_leave(&ws->canvas_hovered, ws->mouse_captured_mask, ws->right_down)) {
+        pointer_by(0, 7, -1, -1, 0);
+      }
       return 0;
-    case WM_RBUTTONDOWN: SetFocus(h); ws->right_down = 1; pointer_button(0, lp, 2); return 0;
+    case WM_RBUTTONDOWN:
+      ws->canvas_hovered = 1;
+      SetFocus(h);
+      ws->right_down = 1;
+      pointer_button(0, lp, 2);
+      return 0;
     case WM_RBUTTONUP:
       if (ws->right_down) pointer_button(2, lp, 2);
       ws->right_down = 0;
+      win_canvas_sync_after_up(h, wp, lp);
       return 0;
     // the middle button: the host's 3, down and up, held as the primary is (the window's till it is let go)
-    case WM_MBUTTONDOWN: SetCapture(h); SetFocus(h); pointer_button(0, lp, 3); return 0;
+    case WM_MBUTTONDOWN:
+      ws->canvas_hovered = 1;
+      ws->mouse_captured_mask |= 2;
+      SetCapture(h);
+      SetFocus(h);
+      pointer_button(0, lp, 3);
+      return 0;
     case WM_MBUTTONUP:
-      if (!(wp & (MK_LBUTTON | MK_RBUTTON))) ReleaseCapture();
+      ws->mouse_captured_mask &= ~2;
+      if (!ws->mouse_captured_mask && !(wp & (MK_LBUTTON | MK_RBUTTON)) && GetCapture() == h) {
+        ReleaseCapture();
+      }
       pointer_button(2, lp, 3);
+      win_canvas_sync_after_up(h, wp, lp);
       return 0;
     case WM_INPUT: lock_input(h, lp); break;
     case WM_CONTEXTMENU: return 0;
@@ -1669,7 +1759,12 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       }
       return 0;
     }
-    case WM_LBUTTONUP: ReleaseCapture(); pointer(2, lp); return 0;
+    case WM_LBUTTONUP:
+      ws->mouse_captured_mask &= ~1;
+      if (!ws->mouse_captured_mask && GetCapture() == h) ReleaseCapture();
+      pointer(2, lp);
+      win_canvas_sync_after_up(h, wp, lp);
+      return 0;
     case WM_MOUSEWHEEL: wheel(wp, lp, 0); return 0;
     case WM_MOUSEHWHEEL: wheel(wp, lp, 1); return 0;
     case WM_KEYDOWN:
@@ -1745,6 +1840,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_KILLFOCUS:
       // (the pointer it held let go of, seen again)
+      win_reconcile_right_down(0);
       if (lock_win == win_active) lock_set(0);
       if (render_ready) {
         if (outside_cb) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
@@ -2097,6 +2193,49 @@ static void mb_app_picked(void) { PostMessageW(hwnd, WM_MB_PICKED, 0, 0); }
 void mb_app_told(int kind, int id) { PostMessageW(hwnd, WM_MB_TOLD, (WPARAM)kind, (LPARAM)id); }
 
 int mb_app_call(void (*fn)(void *), void *arg) { return PostMessageW(hwnd, WM_MB_CALL, (WPARAM)fn, (LPARAM)arg) != 0; }
+
+static void win_sync_canvas_hover_cb(void *arg) {
+  int wid = (int)(intptr_t)arg;
+  if (wid < 0 || wid >= MB_WINS) return;
+  WinSlot *s = &win_slots[wid];
+  s->hover_sync_pending = 0;
+  if (!s->h) return;
+  int back = win_active;
+  win_use(wid);
+  win_reconcile_right_down(win_logical_rbutton_down());
+  if (!ws->canvas_hovered || ws->mouse_captured_mask || ws->right_down) {
+    win_use(back);
+    return;
+  }
+  POINT pt;
+  int leave = 0;
+  if (!IsWindowVisible(s->h) || IsIconic(s->h) || !GetCursorPos(&pt)) {
+    leave = 1;
+  } else {
+    HWND top = WindowFromPoint(pt);
+    RECT cr;
+    if (!top || GetAncestor(top, GA_ROOT) != s->h || !ScreenToClient(s->h, &pt) || !GetClientRect(s->h, &cr) ||
+        !PtInRect(&cr, pt)) {
+      leave = 1;
+    } else if (s->scale > 0.0 && mb_views_pass_through(pt.x / s->scale, pt.y / s->scale)) {
+      leave = 1;
+    }
+  }
+  if (leave && mb_win_route_on_canvas_mouse_leave(&ws->canvas_hovered, ws->mouse_captured_mask, ws->right_down)) {
+    pointer_by(0, 7, -1, -1, 0);
+  }
+  win_use(back);
+}
+
+void mb_app_sync_canvas_hover(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  WinSlot *s = &win_slots[wid];
+  if (!s->h || !s->canvas_hovered || s->hover_sync_pending) return;
+  s->hover_sync_pending = 1;
+  if (!mb_app_call(win_sync_canvas_hover_cb, (void *)(intptr_t)wid)) {
+    s->hover_sync_pending = 0;
+  }
+}
 
 void *mb_app_hwnd(void) { return hwnd; }
 int mb_app_wid(void) { return win_active; }
@@ -3245,7 +3384,13 @@ int32_t mb_host_mods_held(void) { return mods_now(); }
 void mb_host_set_cursor(int32_t kind) {
   ws->cursor_kind = kind;
   POINT p;
-  if (GetCursorPos(&p) && WindowFromPoint(p) == ws->h) SetCursor(LoadCursor(NULL, cursor_name(kind)));
+  if (ws->h && GetCursorPos(&p) && WindowFromPoint(p) == ws->h) {
+    HCURSOR page = (ScreenToClient(ws->h, &p) && ws->scale > 0.0 &&
+                    mb_win_route_should_try_views(ws->mouse_captured_mask, ws->right_down))
+                       ? (HCURSOR)mb_views_cursor(p.x / ws->scale, p.y / ws->scale)
+                       : NULL;
+    SetCursor(page ? page : LoadCursor(NULL, cursor_name(kind)));
+  }
 }
 
 // Windows' transparency effects (Settings > Personalization > Colors) turned off: glass drawn solid.

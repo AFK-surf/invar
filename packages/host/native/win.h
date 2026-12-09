@@ -256,6 +256,11 @@ void mb_views_window_visible(int wid, int visible);
 int mb_views_pass_through(double x, double y);
 // a mouse message (WM_*) handed to the web view under it: 1 when it took it
 int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp);
+// window capture lost externally (WM_CAPTURECHANGED): clear any native view drag capture
+void mb_views_capture_lost(void);
+// notify the host app that native views changed layout/covers/visibility in window `wid`, so canvas hover
+// can be reconciled asynchronously outside frame callbacks
+void mb_app_sync_canvas_hover(int wid);
 // UI Automation (win_a11y.cpp): WM_GETOBJECT's ask for the window's widgets answered (1, its answer in *r)
 int mb_a11y_object(void *hwnd, uintptr_t wp, intptr_t lp, intptr_t *r);
 void *mb_views_cursor(double x, double y);  // HCURSOR of the page under (x, y), or NULL
