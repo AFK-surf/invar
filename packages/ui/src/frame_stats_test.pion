@@ -55,8 +55,8 @@ test "on_frame_stats delivers full FrameStats breakdown, preserves 0 FPS rest, a
   )
   debug_assert(f0.present_ms > 0.0, "present_ms measured via work_clock")
   debug_assert(
-    f0.total_ms >= f0.perf.tree_ms + f0.arrive_msgs_ms + f0.present_ms - 1.0e-9,
-    "total_ms covers tree + arrive_msgs + body + present",
+    f0.total_ms >= f0.perf.tree_ms + f0.present_ms - 1.0e-9,
+    "total_ms covers tree + body + present",
   )
   debug_assert(f0.perf.insts > 0, "painted instances > 0")
   debug_assert(f0.perf.nodes >= 0 && f0.perf.placed >= 0 && f0.perf.same >= 0 && f0.perf.kept >= 0 && f0.perf.rows >= 0, "embedded FramePerf counts populated")
@@ -82,13 +82,17 @@ test "on_frame_stats delivers full FrameStats breakdown, preserves 0 FPS rest, a
   debug_assert(seen[1].gpu_ms == 2.75, "gpu_ms forwarded from host")
   debug_assert(t.at_rest(), "still at_rest after reactive update")
 
-  // Verify perf.tree_ms matches PERF/slow_probe semantics by excluding probe_arrive_msgs_ms
-  let h_arrive = on_frame_stats(fn(s : FrameStats) {
-    debug_assert(s.arrive_msgs_ms == 0.0 || s.perf.tree_ms <= t.frame_perf().tree_ms, "FrameStats.perf.tree_ms excludes arrive_msgs_ms")
+  // Verify FrameStats.perf matches Tester::frame_perf() verbatim (same tree_ms definition)
+  let checked_parity = signals::ref_new(false)
+  let h_parity = on_frame_stats(fn(s : FrameStats) {
+    let fp = frame_perf()
+    debug_assert(s.perf.tree_ms == fp.tree_ms && s.perf.insts == fp.insts && s.perf.nodes == fp.nodes, "FrameStats.perf matches frame_perf() verbatim")
+    checked_parity.v = true
   })
   active_sig.set(3)
   t.draw()
-  remove_frame_stats(h_arrive)
+  debug_assert(checked_parity.v, "parity observer ran")
+  remove_frame_stats(h_parity)
 
   // Remove remaining observers and verify zero observer calls AND zero extra h_gpu_ms calls vs baseline
   let hh = hostapi::host()

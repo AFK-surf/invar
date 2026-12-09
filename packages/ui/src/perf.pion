@@ -99,9 +99,10 @@ pub struct FramePerf {
 /// finishes presenting the frame (zero overhead when no observer is registered).
 /// - `wid`: window id (`0` for primary window, `> 0` for secondary windows).
 /// - `frame_at_ms`: frame timestamp (`t`, ms).
-/// - `perf`: full `FramePerf` snapshot (`nodes`, `laid`, `placed`, `same`, `insts`, `looks`, `painted`,
-///   `kept`, `rows`, `tree_ms`, `tree_laid`, `input_ms`, `build_ms`, `layout_ms`, `paint_ms`, `passes`),
-///   where `perf.tree_ms` matches `PERF` / `slow_probe` (`max(0, (t0 - tw) - arrive_msgs_ms)`).
+/// - `perf`: verbatim `FramePerf` snapshot (`nodes`, `laid`, `placed`, `same`, `insts`, `looks`,
+///   `painted`, `kept`, `rows`, `tree_ms`, `tree_laid`, `input_ms`, `build_ms`, `layout_ms`,
+///   `paint_ms`, `passes`) matching `Tester::frame_perf()` (`perf.tree_ms` is `t0 - tw`; the `PERF`
+///   log's `tree` excludes `arrive_msgs_ms`, i.e. `max(0.0, perf.tree_ms - arrive_msgs_ms)`).
 /// - `arrive_msgs_ms`: time spent draining incoming host/system messages during `tw..t0` (ms).
 /// - `present_ms`: CPU GPU-encode, submit, and present time (`t4 - t3`, ms).
 /// - `gpu_ms`: most recently completed hardware GPU frame duration reported by the host (ms; `-1.0`
@@ -163,36 +164,15 @@ fn frame_stats_has(id : Int) -> Bool {
   false
 }
 
-fn run_frame_stats_hooks(t : Double, tw : Double, t0 : Double, t4 : Double, present : Double) -> Unit {
+fn run_frame_stats_hooks(t : Double, tw : Double, t4 : Double, present : Double) -> Unit {
   if frame_stats_hooks.is_empty() {
     return
-  }
-  let p = frame_perf()
-  let arrive = probe_arrive_msgs_ms.v
-  let tree_ms = dmax(0.0, (t0 - tw) - arrive)
-  let perf = FramePerf::{
-    nodes: p.nodes,
-    laid: p.laid,
-    placed: p.placed,
-    same: p.same,
-    insts: p.insts,
-    looks: p.looks,
-    painted: p.painted,
-    kept: p.kept,
-    rows: p.rows,
-    tree_ms: tree_ms,
-    tree_laid: p.tree_laid,
-    input_ms: p.input_ms,
-    build_ms: p.build_ms,
-    layout_ms: p.layout_ms,
-    paint_ms: p.paint_ms,
-    passes: p.passes,
   }
   let stats = FrameStats::{
     wid: current_window_id(),
     frame_at_ms: t,
-    perf: perf,
-    arrive_msgs_ms: arrive,
+    perf: frame_perf(),
+    arrive_msgs_ms: probe_arrive_msgs_ms.v,
     present_ms: present,
     gpu_ms: h_gpu_ms(),
     total_ms: t4 - tw,
