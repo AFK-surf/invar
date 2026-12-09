@@ -54,10 +54,13 @@ void moonbit_decref(void *p) { (void)p; }
 
 extern void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double h);
 extern void mb_host_window_set_visible(int32_t wid, int32_t visible);
+extern int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what);
 extern int32_t mb_host_post_take(void);
 extern char *invar_host_post_next_utf8(void);
 extern char *invar_host_post_json_utf8(void);
 extern void mb_linux_test_bind_window_slot(int32_t wid, GtkWidget *win);
+extern void mb_linux_test_bind_window_slot_opts(
+    int32_t wid, GtkWidget *win, int32_t panel, int32_t borderless, int32_t level, int32_t no_activate);
 
 // ---- Server-side xdg-shell & wlr-layer-shell protocol definitions ----
 static const struct wl_interface srv_xdg_positioner_iface;
@@ -212,8 +215,9 @@ typedef struct SharedLog {
   uint32_t last_layer_sent_serial;
   int commit_count;
   RecordedCommit commits[64];
-  int trigger_kb_blur;   // child sets 1 -> server sends wl_keyboard.enter + leave on active layer surface
-  int kb_blur_sent;      // server sets 1 once sent
+  int trigger_kb_blur;   // child sets 1 -> server sends wl_keyboard.leave on active layer surface
+  int kb_blur_sent;      // server sets 1 once leave sent
+  int kb_enter_count;    // how many times server sent wl_keyboard.enter upon EXCLUSIVE grab
 } SharedLog;
 
 typedef struct SrvState SrvState;
@@ -235,6 +239,7 @@ struct SrvLayerSurf {
   char ns[32];
   int dirty;
   int configured_once;
+  int pending_kb_enter;
 };
 
 struct SrvXdgSurf {
@@ -313,8 +318,26 @@ static void srv_surf_commit(struct wl_client *c, struct wl_resource *r) {
       snprintf(rc->ns, sizeof rc->ns, "%s", ls->ns);
       rc->serial_sent = ser;
     }
+    int was_configured = ls->configured_once;
     ls->configured_once = 1;
+    if (ls->kb_mode == 1) ls->pending_kb_enter = 1;
     wl_resource_post_event(ls->res, 0 /* configure */, ser, ls->width, ls->height);
+    if (was_configured && ls->kb_mode == 1 && st->keyboard_res) {
+      ls->pending_kb_enter = 0;
+      struct wl_array keys;
+      wl_array_init(&keys);
+      wl_keyboard_send_enter(st->keyboard_res, srv_next_serial(st), s->res, &keys);
+      wl_array_release(&keys);
+      st->log->kb_enter_count++;
+    }
+  } else if (s->layer && s->layer->pending_kb_enter && s->layer->kb_mode == 1 && st->keyboard_res) {
+    // Real Sway/wlroots grants wl_keyboard.enter once the layer surface has acked & committed a buffer.
+    s->layer->pending_kb_enter = 0;
+    struct wl_array keys;
+    wl_array_init(&keys);
+    wl_keyboard_send_enter(st->keyboard_res, srv_next_serial(st), s->res, &keys);
+    wl_array_release(&keys);
+    st->log->kb_enter_count++;
   } else if (s->xdg && s->xdg->tl_res && !s->xdg->configured_once) {
     s->xdg->configured_once = 1;
     uint32_t ser = srv_next_serial(st);
@@ -467,7 +490,7 @@ typedef struct SrvOutputCfg {
 
 static SrvOutputCfg srv_outputs[2] = {
     {0, 0, 0, 1600, 1000, 1, "HEADLESS-1"},
-    {1, 1600, 0, 3840, 2160, 2, "HEADLESS-2"},
+    {1, 1600, 0, 1920, 1080, 1, "HEADLESS-2"},
 };
 
 static void srv_output_release(struct wl_client *c, struct wl_resource *r) { (void)c; wl_resource_destroy(r); }
@@ -697,6 +720,14 @@ static void srv_ls_ack(struct wl_client *c, struct wl_resource *r, uint32_t ser)
   if (ls) {
     ls->st->log->layer_acks++;
     ls->st->log->last_layer_ack_serial = ser;
+    if (ls->pending_kb_enter && ls->kb_mode == 1 && ls->st->keyboard_res && ls->surf) {
+      ls->pending_kb_enter = 0;
+      struct wl_array keys;
+      wl_array_init(&keys);
+      wl_keyboard_send_enter(ls->st->keyboard_res, srv_next_serial(ls->st), ls->surf->res, &keys);
+      wl_array_release(&keys);
+      ls->st->log->kb_enter_count++;
+    }
   }
 }
 static void srv_ls_destroy(struct wl_client *c, struct wl_resource *r) { (void)c; wl_resource_destroy(r); }
@@ -870,11 +901,6 @@ static int run_wayland_scenario(const char *label, int advertise_layer_ver, Chil
     if (__atomic_load_n(&log->trigger_kb_blur, __ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&log->kb_blur_sent, __ATOMIC_ACQUIRE) &&
         st.keyboard_res && st.active_layer && st.active_layer->surf) {
-      struct wl_array keys;
-      wl_array_init(&keys);
-      wl_keyboard_send_enter(st.keyboard_res, srv_next_serial(&st), st.active_layer->surf->res, &keys);
-      wl_array_release(&keys);
-      wl_display_flush_clients(st.display);
       wl_keyboard_send_leave(st.keyboard_res, srv_next_serial(&st), st.active_layer->surf->res);
       wl_display_flush_clients(st.display);
       __atomic_store_n(&log->kb_blur_sent, 1, __ATOMIC_RELEASE);
@@ -931,30 +957,53 @@ static void scenario_v4_full(SharedLog *log) {
   CHECK(log->xdg_toplevels_created == 1);
   CHECK(log->layer_surfaces_created == 0);
 
-  // Floating borderless secondary window wid=1 (tray popover).
+  // Decorated normal secondary window wid=2 must stay xdg_toplevel even after set_frame + hide/show.
+  GtkWidget *normal_win = gtk_window_new();
+  gtk_window_set_decorated(GTK_WINDOW(normal_win), TRUE);
+  mb_linux_test_bind_window_slot_opts(2, normal_win, 0, 0, 0, 0);
+  mb_host_window_set_frame(2, 300.0, 120.0, 400.0, 300.0);
+  mb_host_window_set_visible(2, 1);
+  pump_gtk(80);
+  CHECK(log->xdg_toplevels_created == 2);
+  CHECK(log->layer_surfaces_created == 0);
+  mb_host_window_set_visible(2, 0);
+  pump_gtk(60);
+  mb_host_window_set_visible(2, 1);
+  pump_gtk(80);
+  CHECK(log->xdg_toplevels_created == 3);
+  CHECK(log->layer_surfaces_created == 0);
+  mb_linux_test_bind_window_slot(2, NULL);
+  gtk_window_destroy(GTK_WINDOW(normal_win));
+  pump_gtk(40);
+
+  // Floating borderless secondary window wid=1 (activatable tray popover).
   GtkWidget *pop = gtk_window_new();
   gtk_window_set_decorated(GTK_WINDOW(pop), FALSE);
-  mb_linux_test_bind_window_slot(1, pop);
+  mb_linux_test_bind_window_slot_opts(1, pop, 1, 0, 3, 0);
 
   // Case A: set_frame BEFORE initial show -> (40, 40, 260, 320) on output 0.
+  // Must grab EXCLUSIVE initially -> receive wl_keyboard.enter -> immediately drop to ON_DEMAND (2).
   mb_host_window_set_frame(1, 40.0, 40.0, 260.0, 320.0);
   mb_host_window_set_visible(1, 1);
-  pump_gtk(100);
+  pump_gtk(120);
   CHECK(log->layer_shell_bound_ver == 4);
-  CHECK(log->xdg_toplevels_created == 1);  // did NOT create xdg_toplevel for wid=1!
+  CHECK(log->xdg_toplevels_created == 3);  // did NOT create xdg_toplevel for wid=1!
   CHECK(log->layer_surfaces_created == 1);
-  CHECK(log->commit_count >= 1);
-  if (log->commit_count >= 1) {
-    RecordedCommit c = log->commits[0];
-    CHECK(c.is_layer == 1);
-    CHECK(c.output_idx == 0);
-    CHECK(c.layer == 3);  // OVERLAY
-    CHECK(c.anchor == 5);  // TOP | LEFT
-    CHECK(c.exclusive_zone == -1);
-    CHECK(c.m_top == 40 && c.m_left == 40 && c.m_right == 0 && c.m_bottom == 0);
-    CHECK(c.width == 260 && c.height == 320);
-    CHECK(c.kb_mode == 2);  // ON_DEMAND (v4)
-    CHECK(strcmp(c.ns, "invar-overlay") == 0);
+  CHECK(log->kb_enter_count >= 1);
+  CHECK(log->commit_count >= 2);
+  if (log->commit_count >= 2) {
+    RecordedCommit c0 = log->commits[0];
+    RecordedCommit c1 = log->commits[1];
+    CHECK(c0.is_layer == 1);
+    CHECK(c0.output_idx == 0);
+    CHECK(c0.layer == 3);  // OVERLAY
+    CHECK(c0.anchor == 5);  // TOP | LEFT
+    CHECK(c0.exclusive_zone == -1);
+    CHECK(c0.m_top == 40 && c0.m_left == 40 && c0.m_right == 0 && c0.m_bottom == 0);
+    CHECK(c0.width == 260 && c0.height == 320);
+    CHECK(c0.kb_mode == 1);  // initial EXCLUSIVE grab so compositor delivers wl_keyboard.enter
+    CHECK(strcmp(c0.ns, "invar-overlay") == 0);
+    CHECK(c1.kb_mode == 2);  // dropped back to ON_DEMAND immediately after focus enter
   }
   CHECK(log->layer_acks >= 1);
   CHECK(log->last_layer_ack_serial == log->last_layer_sent_serial);
@@ -970,6 +1019,7 @@ static void scenario_v4_full(SharedLog *log) {
     CHECK(c.output_idx == 0);
     CHECK(c.m_top == 190 && c.m_left == 850);
     CHECK(c.width == 280 && c.height == 340);
+    CHECK(c.kb_mode == 2);  // stays ON_DEMAND
   }
 
   // Case C: invalid args ignored without disturbing active layer surface.
@@ -986,33 +1036,63 @@ static void scenario_v4_full(SharedLog *log) {
   CHECK(log->layer_surfaces_destroyed >= 1);
   mb_host_window_set_frame(1, 120.0, 140.0, 260.0, 320.0);
   mb_host_window_set_visible(1, 1);
-  pump_gtk(100);
+  pump_gtk(120);
   CHECK(log->layer_surfaces_created == 2);
   if (log->commit_count >= 1) {
     RecordedCommit c = log->commits[log->commit_count - 1];
     CHECK(c.output_idx == 0);
     CHECK(c.m_top == 140 && c.m_left == 120);
     CHECK(c.width == 260 && c.height == 320);
+    CHECK(c.kb_mode == 2);  // dropped back to ON_DEMAND after re-acquiring focus
   }
 
   // Case E: live hop onto secondary monitor #1 (origin x=1600) -> global (1700, 60) => local margin (100, 60).
   (void)drain_blur_count(1);
   mb_host_window_set_frame(1, 1700.0, 60.0, 260.0, 360.0);
-  pump_gtk(100);
+  pump_gtk(120);
   CHECK(log->layer_surfaces_created == 3);  // recreated cleanly on output 1
   if (log->commit_count >= 1) {
     RecordedCommit c = log->commits[log->commit_count - 1];
     CHECK(c.output_idx == 1);
     CHECK(c.m_top == 60 && c.m_left == 100);
     CHECK(c.width == 260 && c.height == 360);
+    CHECK(c.kb_mode == 2);
   }
   CHECK(drain_blur_count(1) == 0);  // internal output-hop remap must NOT emit spurious window_blur
 
-  // Case F: keyboard enter -> leave (clicking outside tray popup) emits {"window_blur":1}.
+  // Case F: clicking outside sends wl_keyboard.leave -> emits {"window_blur":1}.
   __atomic_store_n(&log->trigger_kb_blur, 1, __ATOMIC_RELEASE);
   pump_gtk(120);
   CHECK(__atomic_load_n(&log->kb_blur_sent, __ATOMIC_ACQUIRE) == 1);
   CHECK(drain_blur_count(1) == 1);
+
+  // Case G: window_front_here (op=2) on blurred mapped overlay re-acquires focus (EXCLUSIVE -> enter -> ON_DEMAND).
+  int enters_before_g = log->kb_enter_count;
+  mb_host_windows(2, 1, NULL);
+  pump_gtk(120);
+  CHECK(log->kb_enter_count > enters_before_g);
+  if (log->commit_count >= 1) {
+    CHECK(log->commits[log->commit_count - 1].kb_mode == 2);
+  }
+
+  // Case H: noActivate overlay opens directly in ON_DEMAND (no EXCLUSIVE grab).
+  GtkWidget *hud = gtk_window_new();
+  gtk_window_set_decorated(GTK_WINDOW(hud), FALSE);
+  mb_linux_test_bind_window_slot_opts(3, hud, 1, 0, 3, 1);
+  int enters_before_h = log->kb_enter_count;
+  int commits_before_h = log->commit_count;
+  mb_host_window_set_frame(3, 20.0, 20.0, 180.0, 60.0);
+  mb_host_window_set_visible(3, 1);
+  pump_gtk(100);
+  CHECK(log->layer_surfaces_created == 4);
+  CHECK(log->kb_enter_count == enters_before_h);  // did NOT steal keyboard focus
+  CHECK(log->commit_count > commits_before_h);
+  if (log->commit_count > commits_before_h) {
+    CHECK(log->commits[commits_before_h].kb_mode == 2);  // ON_DEMAND directly
+  }
+  mb_linux_test_bind_window_slot(3, NULL);
+  gtk_window_destroy(GTK_WINDOW(hud));
+  pump_gtk(40);
 
   mb_linux_test_bind_window_slot(1, NULL);
   mb_linux_test_bind_window_slot(0, NULL);

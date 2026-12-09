@@ -3,9 +3,12 @@
 // wl_registry for zwlr_layer_shell_v1 (v1..v4) on a private event queue, and when present, interposes
 // libwayland-client's wl_proxy_* entry points solely for wl_surface objects explicitly registered as
 // layer-shell overlays so GTK4 creates a zwlr_layer_surface_v1 (layer=OVERLAY, anchor=TOP|LEFT,
-// exclusive_zone=-1, margin=(top,0,0,left), size=(w,h), keyboard_interactivity=ON_DEMAND on v4+)
-// instead of an xdg_toplevel. When the compositor does not advertise zwlr_layer_shell_v1 (e.g. pure
-// GNOME Mutter), no wl_surface is registered and all calls pass straight through to standard xdg_toplevel.
+// exclusive_zone=-1, output-local logical margin + size) instead of an xdg_toplevel.
+// For activatable overlays on v4+, requests EXCLUSIVE keyboard interactivity on show/present so the
+// compositor delivers wl_keyboard.enter immediately, then drops to ON_DEMAND upon focus enter (or a
+// 250ms fail-open timeout) so typing works immediately AND clicking outside fires wl_keyboard.leave
+// (emitting window_blur). When zwlr_layer_shell_v1 is absent (e.g. pure GNOME Mutter), no wl_surface
+// is registered and all calls pass straight through to standard xdg_toplevel.
 #ifndef MB_LINUX_WAYLAND_LAYER_H
 #define MB_LINUX_WAYLAND_LAYER_H
 
@@ -144,55 +147,66 @@ static const struct wl_interface mb_zwlr_layer_surface_v1_interface = {
 typedef struct wl_proxy *(*mb_fn_marshal_array_flags)(
     struct wl_proxy *, uint32_t, const struct wl_interface *, uint32_t, uint32_t, union wl_argument *);
 typedef int (*mb_fn_add_listener)(struct wl_proxy *, void (**)(void), void *);
+typedef const void *(*mb_fn_get_listener)(struct wl_proxy *);
 typedef void (*mb_fn_destroy)(struct wl_proxy *);
 typedef const char *(*mb_fn_get_class)(struct wl_proxy *);
+typedef uint32_t (*mb_fn_get_id)(struct wl_proxy *);
 typedef void *(*mb_fn_get_user_data)(struct wl_proxy *);
 typedef void (*mb_fn_set_user_data)(struct wl_proxy *, void *);
 typedef uint32_t (*mb_fn_get_version)(struct wl_proxy *);
 typedef void (*mb_fn_set_queue)(struct wl_proxy *, struct wl_event_queue *);
+typedef const char *const *(*mb_fn_get_tag)(struct wl_proxy *);
+typedef void (*mb_fn_set_tag)(struct wl_proxy *, const char *const *);
 
 static struct {
   mb_fn_marshal_array_flags marshal_array_flags;
   mb_fn_add_listener add_listener;
+  mb_fn_get_listener get_listener;
   mb_fn_destroy destroy;
   mb_fn_get_class get_class;
+  mb_fn_get_id get_id;
   mb_fn_get_user_data get_user_data;
   mb_fn_set_user_data set_user_data;
   mb_fn_get_version get_version;
   mb_fn_set_queue set_queue;
+  mb_fn_get_tag get_tag;
+  mb_fn_set_tag set_tag;
 } mb_wl_real;
 
 static pthread_once_t mb_wl_real_once = PTHREAD_ONCE_INIT;
 
+static void mb_wl_resolve_from(void *h) {
+  if (!mb_wl_real.marshal_array_flags)
+    *(void **)&mb_wl_real.marshal_array_flags = dlsym(h, "wl_proxy_marshal_array_flags");
+  if (!mb_wl_real.add_listener)
+    *(void **)&mb_wl_real.add_listener = dlsym(h, "wl_proxy_add_listener");
+  if (!mb_wl_real.get_listener)
+    *(void **)&mb_wl_real.get_listener = dlsym(h, "wl_proxy_get_listener");
+  if (!mb_wl_real.destroy)
+    *(void **)&mb_wl_real.destroy = dlsym(h, "wl_proxy_destroy");
+  if (!mb_wl_real.get_class)
+    *(void **)&mb_wl_real.get_class = dlsym(h, "wl_proxy_get_class");
+  if (!mb_wl_real.get_id)
+    *(void **)&mb_wl_real.get_id = dlsym(h, "wl_proxy_get_id");
+  if (!mb_wl_real.get_user_data)
+    *(void **)&mb_wl_real.get_user_data = dlsym(h, "wl_proxy_get_user_data");
+  if (!mb_wl_real.set_user_data)
+    *(void **)&mb_wl_real.set_user_data = dlsym(h, "wl_proxy_set_user_data");
+  if (!mb_wl_real.get_version)
+    *(void **)&mb_wl_real.get_version = dlsym(h, "wl_proxy_get_version");
+  if (!mb_wl_real.set_queue)
+    *(void **)&mb_wl_real.set_queue = dlsym(h, "wl_proxy_set_queue");
+  if (!mb_wl_real.get_tag)
+    *(void **)&mb_wl_real.get_tag = dlsym(h, "wl_proxy_get_tag");
+  if (!mb_wl_real.set_tag)
+    *(void **)&mb_wl_real.set_tag = dlsym(h, "wl_proxy_set_tag");
+}
+
 static void mb_wl_resolve_real(void) {
-  *(void **)&mb_wl_real.marshal_array_flags = dlsym(RTLD_NEXT, "wl_proxy_marshal_array_flags");
-  *(void **)&mb_wl_real.add_listener = dlsym(RTLD_NEXT, "wl_proxy_add_listener");
-  *(void **)&mb_wl_real.destroy = dlsym(RTLD_NEXT, "wl_proxy_destroy");
-  *(void **)&mb_wl_real.get_class = dlsym(RTLD_NEXT, "wl_proxy_get_class");
-  *(void **)&mb_wl_real.get_user_data = dlsym(RTLD_NEXT, "wl_proxy_get_user_data");
-  *(void **)&mb_wl_real.set_user_data = dlsym(RTLD_NEXT, "wl_proxy_set_user_data");
-  *(void **)&mb_wl_real.get_version = dlsym(RTLD_NEXT, "wl_proxy_get_version");
-  *(void **)&mb_wl_real.set_queue = dlsym(RTLD_NEXT, "wl_proxy_set_queue");
+  mb_wl_resolve_from(RTLD_NEXT);
   if (!mb_wl_real.marshal_array_flags) {
     void *h = dlopen("libwayland-client.so.0", RTLD_LAZY | RTLD_LOCAL);
-    if (h) {
-      if (!mb_wl_real.marshal_array_flags)
-        *(void **)&mb_wl_real.marshal_array_flags = dlsym(h, "wl_proxy_marshal_array_flags");
-      if (!mb_wl_real.add_listener)
-        *(void **)&mb_wl_real.add_listener = dlsym(h, "wl_proxy_add_listener");
-      if (!mb_wl_real.destroy)
-        *(void **)&mb_wl_real.destroy = dlsym(h, "wl_proxy_destroy");
-      if (!mb_wl_real.get_class)
-        *(void **)&mb_wl_real.get_class = dlsym(h, "wl_proxy_get_class");
-      if (!mb_wl_real.get_user_data)
-        *(void **)&mb_wl_real.get_user_data = dlsym(h, "wl_proxy_get_user_data");
-      if (!mb_wl_real.set_user_data)
-        *(void **)&mb_wl_real.set_user_data = dlsym(h, "wl_proxy_set_user_data");
-      if (!mb_wl_real.get_version)
-        *(void **)&mb_wl_real.get_version = dlsym(h, "wl_proxy_get_version");
-      if (!mb_wl_real.set_queue)
-        *(void **)&mb_wl_real.set_queue = dlsym(h, "wl_proxy_set_queue");
-    }
+    if (h) mb_wl_resolve_from(h);
   }
 }
 
@@ -304,6 +318,7 @@ typedef struct MbWlFakeProxy {
   void *user_data;
   const void *listener;
   void *listener_data;
+  const char *const *tag;
 } MbWlFakeProxy;
 
 typedef struct MbWlLayerSlot {
@@ -314,6 +329,7 @@ typedef struct MbWlLayerSlot {
   struct wl_surface *wl_surf;
   double req_x, req_y, req_w, req_h;
   int has_frame;
+  int no_activate;
   struct mb_zwlr_layer_surface_v1 *layer_surf;
   struct wl_output *bound_output;
   int applied_valid;
@@ -325,6 +341,9 @@ typedef struct MbWlLayerSlot {
   uint32_t last_acked_serial;
   int has_acked;
   int configured;
+  int focused;
+  int kb_grabbing;
+  uint32_t kb_grab_gen;
   int remapping;
 } MbWlLayerSlot;
 
@@ -375,6 +394,7 @@ static void mb_wl_fake_free_locked(MbWlFakeProxy *fp) {
   fp->listener = NULL;
   fp->listener_data = NULL;
   fp->user_data = NULL;
+  fp->tag = NULL;
   fp->slot_idx = -1;
 }
 
@@ -480,7 +500,6 @@ static struct mb_zwlr_layer_shell_v1 *mb_linux_wayland_ensure_shell(GdkDisplay *
     mb_wl_reg.layer_shell_name = probe.name;
     mb_wl_reg.layer_shell_ver = probe.ver;
   } else if (probe.shell) {
-    // Another call raced; destroy our duplicate bind.
     if (probe.ver >= 3) {
       mb_wl_real.marshal_array_flags(
           (struct wl_proxy *)probe.shell, MB_WLR_SHELL_DESTROY, NULL, probe.ver, WL_MARSHAL_FLAG_DESTROY, NULL);
@@ -533,6 +552,55 @@ static void mb_linux_wayland_compute_placement(
   mb_linux_wayland_layer_margins(fx, fy, fw, fh, mon_x, mon_y, out_left, out_top, out_w, out_h);
 }
 
+// ---- Keyboard focus release (EXCLUSIVE -> ON_DEMAND on v4+) ----
+typedef struct MbWlKbReleaseCtx {
+  int slot_idx;
+  uint32_t gen;
+} MbWlKbReleaseCtx;
+
+static void mb_wl_release_kb_grab_slot(int slot_idx, uint32_t expected_gen, int check_gen) {
+  if (slot_idx < 0 || slot_idx >= MB_WL_MAX_SLOTS) return;
+  struct mb_zwlr_layer_surface_v1 *ls = NULL;
+  struct wl_surface *wl_surf = NULL;
+  GdkDisplay *disp = NULL;
+  uint32_t ver = 0;
+  pthread_mutex_lock(&mb_wl_mu);
+  MbWlLayerSlot *s = &mb_wl_slots[slot_idx];
+  ver = mb_wl_reg.layer_shell_ver;
+  if (s->active && s->layer_surf && s->kb_grabbing && ver >= 4 &&
+      (!check_gen || s->kb_grab_gen == expected_gen)) {
+    s->kb_grabbing = 0;
+    ls = s->layer_surf;
+    wl_surf = s->wl_surf;
+    disp = s->disp;
+  }
+  pthread_mutex_unlock(&mb_wl_mu);
+  if (ls && wl_surf) {
+    mb_wlr_surf_set_kb(ls, MB_WLR_KB_ON_DEMAND, ver);
+    mb_wl_real_surface_commit(wl_surf);
+    if (disp && GDK_IS_WAYLAND_DISPLAY(disp)) {
+      struct wl_display *wl_disp = gdk_wayland_display_get_wl_display(disp);
+      if (wl_disp) wl_display_flush(wl_disp);
+    }
+  }
+}
+
+static gboolean mb_wl_kb_release_timeout(gpointer data) {
+  MbWlKbReleaseCtx *ctx = (MbWlKbReleaseCtx *)data;
+  if (ctx) {
+    mb_wl_release_kb_grab_slot(ctx->slot_idx, ctx->gen, 1);
+    g_free(ctx);
+  }
+  return G_SOURCE_REMOVE;
+}
+
+static void mb_wl_schedule_kb_release(int slot_idx, uint32_t gen) {
+  MbWlKbReleaseCtx *ctx = g_new0(MbWlKbReleaseCtx, 1);
+  ctx->slot_idx = slot_idx;
+  ctx->gen = gen;
+  g_timeout_add(250, mb_wl_kb_release_timeout, ctx);
+}
+
 // ---- zwlr_layer_surface_v1 event callbacks -> synthesized xdg_toplevel/xdg_surface events ----
 static void mb_wlr_on_configure(
     void *data, struct mb_zwlr_layer_surface_v1 *ls, uint32_t serial, uint32_t width, uint32_t height) {
@@ -546,6 +614,7 @@ static void mb_wlr_on_configure(
   void *sf_d = NULL;
   void *sf_p = NULL;
   uint32_t eff_w = width, eff_h = height;
+  int is_focused = 0;
 
   pthread_mutex_lock(&mb_wl_mu);
   MbWlLayerSlot *s = &mb_wl_slots[slot_idx];
@@ -555,6 +624,7 @@ static void mb_wlr_on_configure(
   }
   s->configured = 1;
   s->last_serial = serial;
+  is_focused = s->focused;
   if (eff_w == 0 && s->req_w > 0.0) eff_w = (uint32_t)lround(s->req_w);
   if (eff_h == 0 && s->req_h > 0.0) eff_h = (uint32_t)lround(s->req_h);
   if (s->fake_toplevel && s->fake_toplevel->alive) {
@@ -572,7 +642,7 @@ static void mb_wlr_on_configure(
   if (tl_l && tl_l->configure && tl_p) {
     uint32_t st_val = MB_XDG_TOPLEVEL_STATE_ACTIVATED;
     struct wl_array states;
-    states.size = sizeof(st_val);
+    states.size = is_focused ? sizeof(st_val) : 0;
     states.alloc = sizeof(st_val);
     states.data = &st_val;
     tl_l->configure(tl_d, tl_p, (int32_t)eff_w, (int32_t)eff_h, &states);
@@ -613,7 +683,7 @@ static const struct mb_zwlr_layer_surface_v1_listener mb_wlr_surf_listener = {
     mb_wlr_on_closed,
 };
 
-// ---- Registration & live frame updates called from linux_app.c ----
+// ---- Registration, focus transitions, & live frame updates called from linux_app.c ----
 static int mb_wl_find_slot_by_wid_locked(int wid) {
   for (int i = 0; i < MB_WL_MAX_SLOTS; i++) {
     if (mb_wl_slots[i].active && mb_wl_slots[i].wid == wid) return i;
@@ -643,6 +713,55 @@ static int mb_linux_wayland_layer_has_surface(int wid) {
   int h = (idx >= 0 && mb_wl_slots[idx].layer_surf != NULL) ? 1 : 0;
   pthread_mutex_unlock(&mb_wl_mu);
   return h;
+}
+
+// Called from GtkEventControllerFocus enter/leave: updates real keyboard focus state and, on enter
+// for v4+ layer surfaces that temporarily grabbed EXCLUSIVE keyboard interactivity on show/present,
+// immediately drops back to ON_DEMAND so clicking outside delivers wl_keyboard.leave -> window_blur.
+static void mb_linux_wayland_layer_on_focus(int wid, int entered) {
+  int idx = -1;
+  int should_release = 0;
+  pthread_mutex_lock(&mb_wl_mu);
+  idx = mb_wl_find_slot_by_wid_locked(wid);
+  if (idx >= 0) {
+    mb_wl_slots[idx].focused = entered ? 1 : 0;
+    if (entered && mb_wl_slots[idx].kb_grabbing) should_release = 1;
+  }
+  pthread_mutex_unlock(&mb_wl_mu);
+  if (should_release) mb_wl_release_kb_grab_slot(idx, 0, 0);
+}
+
+// Request keyboard focus on an already-mapped activatable v4+ layer surface (window_front_here / present).
+static void mb_linux_wayland_layer_request_focus(int wid) {
+  int idx = -1;
+  uint32_t gen = 0, ver = 0;
+  struct mb_zwlr_layer_surface_v1 *ls = NULL;
+  struct wl_surface *wl_surf = NULL;
+  GdkDisplay *disp = NULL;
+  pthread_mutex_lock(&mb_wl_mu);
+  idx = mb_wl_find_slot_by_wid_locked(wid);
+  ver = mb_wl_reg.layer_shell_ver;
+  if (idx >= 0) {
+    MbWlLayerSlot *s = &mb_wl_slots[idx];
+    if (s->layer_surf && s->wl_surf && !s->no_activate && !s->focused && ver >= 4) {
+      s->kb_grabbing = 1;
+      s->kb_grab_gen++;
+      gen = s->kb_grab_gen;
+      ls = s->layer_surf;
+      wl_surf = s->wl_surf;
+      disp = s->disp;
+    }
+  }
+  pthread_mutex_unlock(&mb_wl_mu);
+  if (ls && wl_surf) {
+    mb_wlr_surf_set_kb(ls, MB_WLR_KB_EXCLUSIVE, ver);
+    mb_wl_real_surface_commit(wl_surf);
+    if (disp && GDK_IS_WAYLAND_DISPLAY(disp)) {
+      struct wl_display *wl_disp = gdk_wayland_display_get_wl_display(disp);
+      if (wl_disp) wl_display_flush(wl_disp);
+    }
+    mb_wl_schedule_kb_release(idx, gen);
+  }
 }
 
 static void mb_linux_wayland_layer_unregister_slot(int wid) {
@@ -678,7 +797,7 @@ static void mb_linux_wayland_layer_unregister_slot(int wid) {
 // with compositor support, and if already mapped as a layer surface, immediately apply (x, y, w, h).
 // Returns 1 if the slot is actively managed as a Wayland layer surface, 0 otherwise.
 static int mb_linux_wayland_layer_sync(
-    int wid, GtkWidget *win, int want_layer, int has_frame,
+    int wid, GtkWidget *win, int want_layer, int no_activate, int has_frame,
     double x, double y, double w, double h) {
   if (wid <= 0 || !win || !GTK_IS_NATIVE(win)) return 0;
   GdkDisplay *disp = gtk_widget_get_display(win);
@@ -696,7 +815,7 @@ static int mb_linux_wayland_layer_sync(
   pthread_mutex_lock(&mb_wl_mu);
   int idx = mb_wl_find_slot_by_wid_locked(wid);
   if (idx < 0) {
-    // Only opt an unmapped eligible window into layer-shell; never disturb an already-mapped xdg_toplevel.
+    // Only opt an unmapped explicit overlay window into layer-shell; never disturb an xdg_toplevel.
     if (!want_layer || mapped) {
       pthread_mutex_unlock(&mb_wl_mu);
       return 0;
@@ -718,6 +837,7 @@ static int mb_linux_wayland_layer_sync(
   MbWlLayerSlot *s = &mb_wl_slots[idx];
   s->win = win;
   s->disp = disp;
+  s->no_activate = no_activate ? 1 : 0;
   if (wl_surf) s->wl_surf = wl_surf;
   if (has_frame) {
     s->has_frame = 1;
@@ -744,10 +864,13 @@ static int mb_linux_wayland_layer_sync(
     uint32_t lw = 1, lh = 1;
     mb_linux_wayland_compute_placement(
         disp, win, 1, eff_x, eff_y, eff_w, eff_h, &target_out, &left, &top, &lw, &lh);
-    if (target_out && bound_out && target_out != bound_out && !already_remapping && mapped) {
+    if (target_out && target_out != bound_out && !already_remapping && mapped) {
       // zwlr_layer_surface_v1 binds its wl_output at creation; re-map cleanly to hop outputs.
       pthread_mutex_lock(&mb_wl_mu);
-      if (mb_wl_slots[idx].active && mb_wl_slots[idx].wid == wid) mb_wl_slots[idx].remapping = 1;
+      if (mb_wl_slots[idx].active && mb_wl_slots[idx].wid == wid) {
+        mb_wl_slots[idx].remapping = 1;
+        mb_wl_slots[idx].applied_valid = 0;
+      }
       pthread_mutex_unlock(&mb_wl_mu);
       gtk_widget_set_visible(win, FALSE);
       gtk_widget_set_visible(win, TRUE);
@@ -777,8 +900,19 @@ static int mb_linux_wayland_layer_sync(
   return 1;
 }
 
-// ---- Unpack va_list from a Wayland message signature into union wl_argument[] ----
+// ---- Unpack va_list / signature helper ----
 #define MB_WL_MAX_ARGS 20
+
+static int mb_wl_sig_arg_types(const char *sig, char *arg_types) {
+  int argc = 0;
+  if (!sig) return 0;
+  for (const char *p = sig; *p && argc < MB_WL_MAX_ARGS; p++) {
+    char c = *p;
+    if ((c >= '0' && c <= '9') || c == '?') continue;
+    arg_types[argc++] = c;
+  }
+  return argc;
+}
 
 static int mb_wl_unpack_va(const char *sig, va_list ap, union wl_argument *args, char *arg_types) {
   int argc = 0;
@@ -806,24 +940,16 @@ static int mb_wl_unpack_va(const char *sig, va_list ap, union wl_argument *args,
   return argc;
 }
 
-// ---- Interposed libwayland-client wl_proxy_* entry points ----
-__attribute__((visibility("default")))
-struct wl_proxy *wl_proxy_marshal_flags(
+// Shared dispatcher for both wl_proxy_marshal_flags and wl_proxy_marshal_array_flags.
+static struct wl_proxy *mb_wl_dispatch_marshal(
     struct wl_proxy *proxy, uint32_t opcode, const struct wl_interface *interface,
-    uint32_t version, uint32_t flags, ...) {
-  mb_wl_ensure_real();
-  if (!proxy) return NULL;
-
+    uint32_t version, uint32_t flags, union wl_argument *args, const char *arg_types, int argc) {
   // 1. Calls targeted at one of our fake proxies (fake xdg_surface / xdg_toplevel / aux).
   MbWlFakeProxy *fp = mb_wl_as_fake(proxy);
   if (fp) {
     if (!fp->alive) return NULL;
-    va_list ap;
-    va_start(ap, flags);
-
     if (fp->kind == MB_WL_FAKE_XDG_SURFACE) {
       if (opcode == MB_XDG_SURFACE_GET_TOPLEVEL) {
-        va_end(ap);
         pthread_mutex_lock(&mb_wl_mu);
         MbWlFakeProxy *tl = mb_wl_fake_alloc_locked(MB_WL_FAKE_XDG_TOPLEVEL, fp->slot_idx, interface, version);
         if (tl && fp->slot_idx >= 0 && fp->slot_idx < MB_WL_MAX_SLOTS && mb_wl_slots[fp->slot_idx].active) {
@@ -833,9 +959,8 @@ struct wl_proxy *wl_proxy_marshal_flags(
         pthread_mutex_unlock(&mb_wl_mu);
         return (struct wl_proxy *)tl;
       }
-      if (opcode == MB_XDG_SURFACE_ACK_CONFIGURE) {
-        uint32_t serial = va_arg(ap, uint32_t);
-        va_end(ap);
+      if (opcode == MB_XDG_SURFACE_ACK_CONFIGURE && args && argc >= 1) {
+        uint32_t serial = args[0].u;
         struct mb_zwlr_layer_surface_v1 *ls = NULL;
         uint32_t ver = 1;
         int should_ack = 0;
@@ -855,7 +980,6 @@ struct wl_proxy *wl_proxy_marshal_flags(
         return NULL;
       }
       if (opcode == MB_XDG_SURFACE_DESTROY || (flags & WL_MARSHAL_FLAG_DESTROY)) {
-        va_end(ap);
         struct mb_zwlr_layer_surface_v1 *to_destroy = NULL;
         uint32_t ver = 1;
         pthread_mutex_lock(&mb_wl_mu);
@@ -868,6 +992,8 @@ struct wl_proxy *wl_proxy_marshal_flags(
             s->bound_output = NULL;
             s->applied_valid = 0;
             s->configured = 0;
+            s->focused = 0;
+            s->kb_grabbing = 0;
             s->has_acked = 0;
             ver = mb_wl_reg.layer_shell_ver ? mb_wl_reg.layer_shell_ver : 1;
           }
@@ -878,8 +1004,6 @@ struct wl_proxy *wl_proxy_marshal_flags(
         if (to_destroy) mb_wlr_surf_destroy(to_destroy, ver);
         return NULL;
       }
-      // set_window_geometry / get_popup / unknown on fake xdg_surface
-      va_end(ap);
       if (interface) {
         pthread_mutex_lock(&mb_wl_mu);
         MbWlFakeProxy *aux = mb_wl_fake_alloc_locked(MB_WL_FAKE_AUX, -1, interface, version);
@@ -891,7 +1015,6 @@ struct wl_proxy *wl_proxy_marshal_flags(
     }
 
     if (fp->kind == MB_WL_FAKE_XDG_TOPLEVEL) {
-      va_end(ap);
       if (opcode == MB_XDG_TOPLEVEL_DESTROY || (flags & WL_MARSHAL_FLAG_DESTROY)) {
         pthread_mutex_lock(&mb_wl_mu);
         if (fp->slot_idx >= 0 && fp->slot_idx < MB_WL_MAX_SLOTS && mb_wl_slots[fp->slot_idx].active) {
@@ -914,7 +1037,6 @@ struct wl_proxy *wl_proxy_marshal_flags(
     }
 
     // MB_WL_FAKE_AUX
-    va_end(ap);
     if (flags & WL_MARSHAL_FLAG_DESTROY) {
       pthread_mutex_lock(&mb_wl_mu);
       mb_wl_fake_free_locked(fp);
@@ -932,28 +1054,14 @@ struct wl_proxy *wl_proxy_marshal_flags(
     return NULL;
   }
 
-  // 2. Real Wayland proxy: unpack va_list via wl_object->interface->methods[opcode].signature.
-  const struct wl_interface *piface = *(const struct wl_interface *const *)proxy;
-  const char *pclass = mb_wl_real.get_class ? mb_wl_real.get_class(proxy) : NULL;
-  if (!piface || !piface->name || (pclass && piface->name != pclass) ||
-      opcode >= (uint32_t)piface->method_count) {
-    return NULL;
-  }
-  union wl_argument args[MB_WL_MAX_ARGS];
-  char arg_types[MB_WL_MAX_ARGS];
-  memset(args, 0, sizeof args);
-  memset(arg_types, 0, sizeof arg_types);
-  va_list ap;
-  va_start(ap, flags);
-  int argc = mb_wl_unpack_va(piface->methods[opcode].signature, ap, args, arg_types);
-  va_end(ap);
-  if (argc < 0) return NULL;
-
-  // 3. Fast path when no layer-shell slots or fake proxies exist.
+  // 2. Real Wayland proxy: fast-path pass-through when no layer-shell slots or fake proxies exist.
   if (__atomic_load_n(&mb_wl_intercept_active, __ATOMIC_ACQUIRE) > 0) {
-    // 3a. Intercept xdg_wm_base.get_xdg_surface(id, wl_surface) for registered layer-shell surfaces.
-    if (opcode == MB_XDG_WM_BASE_GET_XDG_SURFACE && argc >= 2 &&
-        strcmp(piface->name, "xdg_wm_base") == 0) {
+    const struct wl_interface *piface = *(const struct wl_interface *const *)proxy;
+    const char *pname = (piface && piface->name) ? piface->name : NULL;
+
+    // 2a. Intercept xdg_wm_base.get_xdg_surface(id, wl_surface) for registered layer-shell surfaces.
+    if (pname && opcode == MB_XDG_WM_BASE_GET_XDG_SURFACE && args && argc >= 2 &&
+        strcmp(pname, "xdg_wm_base") == 0) {
       struct wl_surface *wl_surf = (struct wl_surface *)args[1].o;
       pthread_mutex_lock(&mb_wl_mu);
       int idx = mb_wl_find_slot_by_surf_locked(wl_surf);
@@ -964,10 +1072,14 @@ struct wl_proxy *wl_proxy_marshal_flags(
         GdkDisplay *disp = s->disp;
         GtkWidget *win = s->win;
         int has_frame = s->has_frame;
+        int no_activate = s->no_activate;
         double fx = s->req_x, fy = s->req_y, fw = s->req_w, fh = s->req_h;
         struct mb_zwlr_layer_surface_v1 *old_ls = s->layer_surf;
         s->layer_surf = NULL;
+        s->applied_valid = 0;
         s->configured = 0;
+        s->focused = 0;
+        s->kb_grabbing = 0;
         s->has_acked = 0;
         MbWlFakeProxy *surf_fp = mb_wl_fake_alloc_locked(MB_WL_FAKE_XDG_SURFACE, idx, interface, version);
         s->fake_surface = surf_fp;
@@ -983,6 +1095,18 @@ struct wl_proxy *wl_proxy_marshal_flags(
           struct mb_zwlr_layer_surface_v1 *ls = mb_wlr_get_layer_surface(
               shell, wl_surf, wl_out, MB_WLR_LAYER_OVERLAY, "invar-overlay", shell_ver);
           if (ls) {
+            // On v4+, activatable overlays grab EXCLUSIVE briefly so the compositor grants immediate
+            // keyboard focus (enabling typing & click-outside wl_keyboard.leave -> window_blur), then
+            // drop to ON_DEMAND on GtkEventControllerFocus::enter (with a 250ms fail-open timeout).
+            uint32_t init_kb = MB_WLR_KB_NONE;
+            int need_kb_release = 0;
+            uint32_t grab_gen = 0;
+            if (no_activate) {
+              init_kb = shell_ver >= 4 ? MB_WLR_KB_ON_DEMAND : MB_WLR_KB_NONE;
+            } else {
+              init_kb = MB_WLR_KB_EXCLUSIVE;
+              if (shell_ver >= 4) need_kb_release = 1;
+            }
             pthread_mutex_lock(&mb_wl_mu);
             if (mb_wl_slots[idx].active && mb_wl_slots[idx].fake_surface == surf_fp) {
               mb_wl_slots[idx].layer_surf = ls;
@@ -992,6 +1116,11 @@ struct wl_proxy *wl_proxy_marshal_flags(
               mb_wl_slots[idx].applied_top = top;
               mb_wl_slots[idx].applied_w = lw;
               mb_wl_slots[idx].applied_h = lh;
+              if (need_kb_release) {
+                mb_wl_slots[idx].kb_grabbing = 1;
+                mb_wl_slots[idx].kb_grab_gen++;
+                grab_gen = mb_wl_slots[idx].kb_grab_gen;
+              }
             }
             pthread_mutex_unlock(&mb_wl_mu);
             mb_wl_real.add_listener(
@@ -1000,10 +1129,10 @@ struct wl_proxy *wl_proxy_marshal_flags(
             mb_wlr_surf_set_exclusive_zone(ls, -1, shell_ver);
             mb_wlr_surf_set_margin(ls, top, 0, 0, left, shell_ver);
             mb_wlr_surf_set_size(ls, lw, lh, shell_ver);
-            mb_wlr_surf_set_kb(ls, shell_ver >= 4 ? MB_WLR_KB_ON_DEMAND : MB_WLR_KB_EXCLUSIVE, shell_ver);
+            mb_wlr_surf_set_kb(ls, init_kb, shell_ver);
+            if (need_kb_release) mb_wl_schedule_kb_release(idx, grab_gen);
             return (struct wl_proxy *)surf_fp;
           }
-          // Failed to create layer surface: clean up fake proxy and fall through to xdg_surface.
           pthread_mutex_lock(&mb_wl_mu);
           if (mb_wl_slots[idx].active && mb_wl_slots[idx].fake_surface == surf_fp)
             mb_wl_slots[idx].fake_surface = NULL;
@@ -1016,11 +1145,11 @@ struct wl_proxy *wl_proxy_marshal_flags(
       }
     }
 
-    // 3b. Child xdg_popup anchored to a layer-shell parent: xdg_surface.get_popup(id, fake_parent, positioner).
-    if (opcode == MB_XDG_SURFACE_GET_POPUP && argc >= 3 &&
-        strcmp(piface->name, "xdg_surface") == 0) {
+    // 2b. Child xdg_popup anchored to a layer-shell parent: xdg_surface.get_popup(id, fake_parent, positioner).
+    if (pname && opcode == MB_XDG_SURFACE_GET_POPUP && args && argc >= 3 &&
+        strcmp(pname, "xdg_surface") == 0) {
       MbWlFakeProxy *parent_fp = mb_wl_as_fake((struct wl_proxy *)args[1].o);
-      if (parent_fp && parent_fp->kind == MB_WL_FAKE_XDG_SURFACE) {
+      if (parent_fp && parent_fp->alive && parent_fp->kind == MB_WL_FAKE_XDG_SURFACE) {
         struct mb_zwlr_layer_surface_v1 *parent_ls = NULL;
         uint32_t ver = 1;
         pthread_mutex_lock(&mb_wl_mu);
@@ -1039,22 +1168,96 @@ struct wl_proxy *wl_proxy_marshal_flags(
       }
     }
 
-    // 3c. Guard ANY request on a real proxy that passes one of our fake proxies as an 'o' arg
-    // (e.g. xdg_wm_dialog_v1.get_xdg_dialog(fake_toplevel) or xdg_toplevel_icon_manager_v1).
-    for (int i = 0; i < argc; i++) {
-      if (arg_types[i] == 'o' && args[i].o && mb_wl_as_fake((struct wl_proxy *)args[i].o)) {
-        if (interface) {
-          pthread_mutex_lock(&mb_wl_mu);
-          MbWlFakeProxy *aux = mb_wl_fake_alloc_locked(MB_WL_FAKE_AUX, -1, interface, version);
-          mb_wl_recount_active_locked();
-          pthread_mutex_unlock(&mb_wl_mu);
-          return (struct wl_proxy *)aux;
+    // 2c. Guard ANY request on a real proxy that passes one of our fake proxies as an 'o' arg.
+    if (args && arg_types) {
+      for (int i = 0; i < argc; i++) {
+        if (arg_types[i] == 'o' && args[i].o && mb_wl_as_fake((struct wl_proxy *)args[i].o)) {
+          if (interface) {
+            pthread_mutex_lock(&mb_wl_mu);
+            MbWlFakeProxy *aux = mb_wl_fake_alloc_locked(MB_WL_FAKE_AUX, -1, interface, version);
+            mb_wl_recount_active_locked();
+            pthread_mutex_unlock(&mb_wl_mu);
+            return (struct wl_proxy *)aux;
+          }
+          return NULL;
         }
-        return NULL;
       }
     }
   }
 
+  return mb_wl_real.marshal_array_flags(proxy, opcode, interface, version, flags, args);
+}
+
+// ---- Interposed libwayland-client wl_proxy_* entry points ----
+__attribute__((visibility("default")))
+struct wl_proxy *wl_proxy_marshal_flags(
+    struct wl_proxy *proxy, uint32_t opcode, const struct wl_interface *interface,
+    uint32_t version, uint32_t flags, ...) {
+  mb_wl_ensure_real();
+  if (!proxy) return NULL;
+
+  MbWlFakeProxy *fp = mb_wl_as_fake(proxy);
+  if (fp) {
+    union wl_argument args[MB_WL_MAX_ARGS];
+    char arg_types[MB_WL_MAX_ARGS];
+    memset(args, 0, sizeof args);
+    memset(arg_types, 0, sizeof arg_types);
+    int argc = 0;
+    if (fp->alive && fp->kind == MB_WL_FAKE_XDG_SURFACE && opcode == MB_XDG_SURFACE_ACK_CONFIGURE) {
+      va_list ap;
+      va_start(ap, flags);
+      args[0].u = va_arg(ap, uint32_t);
+      va_end(ap);
+      arg_types[0] = 'u';
+      argc = 1;
+    }
+    return mb_wl_dispatch_marshal(proxy, opcode, interface, version, flags, args, arg_types, argc);
+  }
+
+  const struct wl_interface *piface = *(const struct wl_interface *const *)proxy;
+  const char *pclass = mb_wl_real.get_class ? mb_wl_real.get_class(proxy) : NULL;
+  if (!piface || !piface->name || (pclass && piface->name != pclass) ||
+      opcode >= (uint32_t)piface->method_count) {
+    return NULL;
+  }
+  union wl_argument args[MB_WL_MAX_ARGS];
+  char arg_types[MB_WL_MAX_ARGS];
+  memset(args, 0, sizeof args);
+  memset(arg_types, 0, sizeof arg_types);
+  va_list ap;
+  va_start(ap, flags);
+  int argc = mb_wl_unpack_va(piface->methods[opcode].signature, ap, args, arg_types);
+  va_end(ap);
+  if (argc < 0) return NULL;
+
+  return mb_wl_dispatch_marshal(proxy, opcode, interface, version, flags, args, arg_types, argc);
+}
+
+__attribute__((visibility("default")))
+struct wl_proxy *wl_proxy_marshal_array_flags(
+    struct wl_proxy *proxy, uint32_t opcode, const struct wl_interface *interface,
+    uint32_t version, uint32_t flags, union wl_argument *args) {
+  mb_wl_ensure_real();
+  if (!proxy) return NULL;
+
+  MbWlFakeProxy *fp = mb_wl_as_fake(proxy);
+  if (fp) {
+    char arg_types[1] = {'u'};
+    int argc = (fp->alive && fp->kind == MB_WL_FAKE_XDG_SURFACE && opcode == MB_XDG_SURFACE_ACK_CONFIGURE && args) ? 1 : 0;
+    return mb_wl_dispatch_marshal(proxy, opcode, interface, version, flags, args, arg_types, argc);
+  }
+
+  if (__atomic_load_n(&mb_wl_intercept_active, __ATOMIC_ACQUIRE) > 0) {
+    const struct wl_interface *piface = *(const struct wl_interface *const *)proxy;
+    const char *pclass = mb_wl_real.get_class ? mb_wl_real.get_class(proxy) : NULL;
+    if (piface && piface->name && (!pclass || piface->name == pclass) &&
+        opcode < (uint32_t)piface->method_count) {
+      char arg_types[MB_WL_MAX_ARGS];
+      memset(arg_types, 0, sizeof arg_types);
+      int argc = mb_wl_sig_arg_types(piface->methods[opcode].signature, arg_types);
+      return mb_wl_dispatch_marshal(proxy, opcode, interface, version, flags, args, arg_types, argc);
+    }
+  }
   return mb_wl_real.marshal_array_flags(proxy, opcode, interface, version, flags, args);
 }
 
@@ -1075,6 +1278,14 @@ int wl_proxy_add_listener(struct wl_proxy *proxy, void (**implementation)(void),
 }
 
 __attribute__((visibility("default")))
+const void *wl_proxy_get_listener(struct wl_proxy *proxy) {
+  mb_wl_ensure_real();
+  MbWlFakeProxy *fp = mb_wl_as_fake(proxy);
+  if (fp) return fp->alive ? fp->listener : NULL;
+  return mb_wl_real.get_listener ? mb_wl_real.get_listener(proxy) : NULL;
+}
+
+__attribute__((visibility("default")))
 void wl_proxy_destroy(struct wl_proxy *proxy) {
   mb_wl_ensure_real();
   MbWlFakeProxy *fp = mb_wl_as_fake(proxy);
@@ -1090,7 +1301,10 @@ void wl_proxy_destroy(struct wl_proxy *proxy) {
         to_destroy = s->layer_surf;
         s->layer_surf = NULL;
         s->bound_output = NULL;
+        s->applied_valid = 0;
         s->configured = 0;
+        s->focused = 0;
+        s->kb_grabbing = 0;
         s->has_acked = 0;
         ver = mb_wl_reg.layer_shell_ver ? mb_wl_reg.layer_shell_ver : 1;
       }
@@ -1110,6 +1324,13 @@ const char *wl_proxy_get_class(struct wl_proxy *proxy) {
   MbWlFakeProxy *fp = mb_wl_as_fake(proxy);
   if (fp) return (fp->iface && fp->iface->name) ? fp->iface->name : "";
   return mb_wl_real.get_class(proxy);
+}
+
+__attribute__((visibility("default")))
+uint32_t wl_proxy_get_id(struct wl_proxy *proxy) {
+  mb_wl_ensure_real();
+  if (mb_wl_as_fake(proxy)) return 0;
+  return mb_wl_real.get_id ? mb_wl_real.get_id(proxy) : 0;
 }
 
 __attribute__((visibility("default")))
@@ -1146,16 +1367,37 @@ void wl_proxy_set_queue(struct wl_proxy *proxy, struct wl_event_queue *queue) {
   mb_wl_real.set_queue(proxy, queue);
 }
 
+__attribute__((visibility("default")))
+const char *const *wl_proxy_get_tag(struct wl_proxy *proxy) {
+  mb_wl_ensure_real();
+  MbWlFakeProxy *fp = mb_wl_as_fake(proxy);
+  if (fp) return fp->alive ? fp->tag : NULL;
+  return mb_wl_real.get_tag ? mb_wl_real.get_tag(proxy) : NULL;
+}
+
+__attribute__((visibility("default")))
+void wl_proxy_set_tag(struct wl_proxy *proxy, const char *const *tag) {
+  mb_wl_ensure_real();
+  MbWlFakeProxy *fp = mb_wl_as_fake(proxy);
+  if (fp) {
+    if (fp->alive) fp->tag = tag;
+    return;
+  }
+  if (mb_wl_real.set_tag) mb_wl_real.set_tag(proxy, tag);
+}
+
 #else  // !GDK_WINDOWING_WAYLAND
 
 static inline int mb_linux_wayland_layer_supported(GdkDisplay *disp) { (void)disp; return 0; }
 static inline int mb_linux_wayland_layer_is_remapping(int wid) { (void)wid; return 0; }
 static inline int mb_linux_wayland_layer_has_surface(int wid) { (void)wid; return 0; }
+static inline void mb_linux_wayland_layer_on_focus(int wid, int entered) { (void)wid; (void)entered; }
+static inline void mb_linux_wayland_layer_request_focus(int wid) { (void)wid; }
 static inline void mb_linux_wayland_layer_unregister_slot(int wid) { (void)wid; }
 static inline int mb_linux_wayland_layer_sync(
-    int wid, GtkWidget *win, int want_layer, int has_frame,
+    int wid, GtkWidget *win, int want_layer, int no_activate, int has_frame,
     double x, double y, double w, double h) {
-  (void)wid; (void)win; (void)want_layer; (void)has_frame;
+  (void)wid; (void)win; (void)want_layer; (void)no_activate; (void)has_frame;
   (void)x; (void)y; (void)w; (void)h;
   return 0;
 }

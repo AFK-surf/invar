@@ -100,6 +100,8 @@ typedef struct WinSlot {
   int inset;
   int panel;
   int borderless;
+  int desired_level;
+  int no_activate;
   int back_on;
   // Pending window frame in logical points (one-shot: cleared once applied to a mapped X11 surface
   // so subsequent hide/show cycles never overwrite user drags or resizes).
@@ -1272,13 +1274,17 @@ static void linux_emit_window_blur(int wid) {
 static void on_win_focus_enter(GtkEventControllerFocus *ctrl, gpointer data) {
   (void)ctrl;
   int wid = GPOINTER_TO_INT(data);
-  if (wid > 0 && wid < MB_WINS) win_slots[wid].layer_blur_sent = 0;
+  if (wid > 0 && wid < MB_WINS) {
+    win_slots[wid].layer_blur_sent = 0;
+    mb_linux_wayland_layer_on_focus(wid, 1);
+  }
 }
 
 static void on_win_focus_leave(GtkEventControllerFocus *ctrl, gpointer data) {
   (void)ctrl;
   int wid = GPOINTER_TO_INT(data);
   if (wid <= 0 || wid >= MB_WINS || !win_slots[wid].win) return;
+  mb_linux_wayland_layer_on_focus(wid, 0);
   if (!mb_linux_wayland_layer_has_surface(wid) || mb_linux_wayland_layer_is_remapping(wid)) return;
   linux_emit_window_blur(wid);
   int back = win_in(data);
@@ -1302,9 +1308,13 @@ static void on_active(GObject *o, GParamSpec *p, gpointer data) {
   if (GTK_IS_WINDOW(o)) {
     int wid = GPOINTER_TO_INT(data);
     if (gtk_window_is_active(GTK_WINDOW(o))) {
-      if (wid > 0 && wid < MB_WINS) win_slots[wid].layer_blur_sent = 0;
+      if (wid > 0 && wid < MB_WINS) {
+        win_slots[wid].layer_blur_sent = 0;
+        if (p && !strcmp(p->name, "is-active")) mb_linux_wayland_layer_on_focus(wid, 1);
+      }
     } else {
       if (wid > 0 && p && !strcmp(p->name, "is-active")) {
+        mb_linux_wayland_layer_on_focus(wid, 0);
         linux_emit_window_blur(wid);
       }
       int back = win_in(data);
@@ -1388,7 +1398,9 @@ static void linux_apply_x11_frame(int wid) {
 }
 
 static int win_slot_wants_wayland_layer(const WinSlot *o, int wid) {
-  return wid > 0 && o && (o->panel || o->borderless || o->frame_has_coords);
+  // Only opt explicit floating/overlay windows into zwlr_layer_shell_v1 so normal decorated
+  // level=normal secondary windows always stay xdg_toplevel (taskbar, Alt-Tab, minimize, move).
+  return wid > 0 && o && (o->panel || o->borderless || o->desired_level > 0);
 }
 
 static void linux_apply_window_frame(int wid) {
@@ -1396,7 +1408,7 @@ static void linux_apply_window_frame(int wid) {
   WinSlot *o = &win_slots[wid];
   if (!o->win) return;
   mb_linux_wayland_layer_sync(
-      wid, o->win, win_slot_wants_wayland_layer(o, wid), o->frame_has_coords,
+      wid, o->win, win_slot_wants_wayland_layer(o, wid), o->no_activate, o->frame_has_coords,
       o->frame_x, o->frame_y, o->frame_req_w, o->frame_req_h);
   linux_apply_x11_frame(wid);
 }
@@ -1832,6 +1844,23 @@ static void win_closed(GtkWidget *w, gpointer data) {
 // large as the last of the role was as it closed (roles_kept: GTK 4 places no window itself, the desktop places it, so
 // a second of a role is set where the desktop sets it, not down and to the right of the one before). Its first
 // picture on the screen its first frame (canvas_snapshot, drawn in the snapshot of the window's first frame).
+static int parse_linux_window_level(const jv *v, int def) {
+  if (!v) return def;
+  if (v->kind == 'n') {
+    int lv = (int)lround(v->n);
+    if (lv < 0) lv = 0;
+    if (lv > 3) lv = 3;
+    return lv;
+  }
+  if (v->kind == 's' && v->s) {
+    if (!strcmp(v->s, "normal")) return 0;
+    if (!strcmp(v->s, "floating")) return 1;
+    if (!strcmp(v->s, "main_menu")) return 2;
+    if (!strcmp(v->s, "status") || !strcmp(v->s, "popUpMenu") || !strcmp(v->s, "screenSaver")) return 3;
+  }
+  return def;
+}
+
 static int win_open(moonbit_string_t what) {
   WinSlot *first = &win_slots[0];
   // (the run's context made: the first's canvas realized, or, the first hidden, another window's)
@@ -1865,6 +1894,9 @@ static int win_open(moonbit_string_t what) {
   int panel = panel_v && panel_v->kind == 't';
   const jv *borderless_v = jget(&spec, "borderless");
   int borderless = !panel && borderless_v && borderless_v->kind == 't';
+  int desired_level = parse_linux_window_level(jget(&spec, "level"), panel ? 3 : 0);
+  const jv *no_act_v = jget(&spec, "noActivate");
+  int no_activate = (no_act_v && no_act_v->kind == 't') ? 1 : 0;
   const jv *vis_v = jget(&spec, "visible");
   int want_visible = !(vis_v && vis_v->kind == 'f');
   o->inset = (panel || borderless)
@@ -1872,6 +1904,8 @@ static int win_open(moonbit_string_t what) {
                  : (inset_v && (inset_v->kind == 't' || inset_v->kind == 'f') ? inset_v->kind == 't' : setup_inset);
   o->panel = panel;
   o->borderless = borderless;
+  o->desired_level = desired_level;
+  o->no_activate = no_activate;
   static int opened;
   o->opened = ++opened;
   o->win = gtk_window_new();
@@ -1947,6 +1981,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       notice_front_seq++;
       gtk_window_unminimize(GTK_WINDOW(w));
       gtk_window_present(GTK_WINDOW(w));
+      mb_linux_wayland_layer_request_focus(wid);
       return 1;
     // (closed after the frame the app asked it in: never in the middle of drawing it)
     case 3:
@@ -1974,6 +2009,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       if (!w) return 0;
       gtk_window_unminimize(GTK_WINDOW(w));
       gtk_window_present(GTK_WINDOW(w));
+      mb_linux_wayland_layer_request_focus(wid);
       return 1;
     default: return 0;
   }
@@ -2619,9 +2655,11 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   }
   win_slots[wid].layer_blur_sent = 0;
   mb_views_set_window_visible(wid, 1);
+  int was_mapped = gtk_widget_get_mapped(w) ? 1 : 0;
   linux_apply_window_frame(wid);
   gtk_widget_set_visible(w, TRUE);
   gtk_window_present(GTK_WINDOW(w));
+  if (was_mapped) mb_linux_wayland_layer_request_focus(wid);
   linux_apply_window_frame(wid);
   if (win_slots[wid].area) gtk_widget_grab_focus(win_slots[wid].area);
   schedule_all();
@@ -2697,9 +2735,10 @@ int32_t mb_host_screen_full_bounds_at_cursor(double *out4) {
   return linux_monitor_bounds_at_cursor(0, out4);
 }
 
-// Test hook used by packages/host/tests/linux_frame_sni_test.c and linux_wayland_layer_test.c to
+// Test hooks used by packages/host/tests/linux_frame_sni_test.c and linux_wayland_layer_test.c to
 // exercise production mb_host_window_set_frame / realize / map / set_visible on a real GTK4 GtkWindow.
-void mb_linux_test_bind_window_slot(int32_t wid, GtkWidget *win) {
+void mb_linux_test_bind_window_slot_opts(
+    int32_t wid, GtkWidget *win, int32_t panel, int32_t borderless, int32_t level, int32_t no_activate) {
   if (wid < 0 || wid >= MB_WINS) return;
   mb_linux_wayland_layer_unregister_slot(wid);
   WinSlot *o = &win_slots[wid];
@@ -2708,12 +2747,20 @@ void mb_linux_test_bind_window_slot(int32_t wid, GtkWidget *win) {
   o->paced_at = -1.0;
   o->win = win;
   if (win) {
-    if (wid > 0 && !gtk_window_get_decorated(GTK_WINDOW(win))) o->borderless = 1;
+    o->panel = panel ? 1 : 0;
+    o->borderless = (!panel && borderless) ? 1 : 0;
+    o->desired_level = level;
+    o->no_activate = no_activate ? 1 : 0;
     g_signal_connect(win, "notify::is-active", G_CALLBACK(on_active), GINT_TO_POINTER(wid));
     g_signal_connect_after(win, "realize", G_CALLBACK(on_win_realize), GINT_TO_POINTER(wid));
     g_signal_connect_after(win, "map", G_CALLBACK(on_win_map), GINT_TO_POINTER(wid));
     linux_attach_focus_blur(win, wid);
   }
+}
+
+void mb_linux_test_bind_window_slot(int32_t wid, GtkWidget *win) {
+  int borderless = (wid > 0 && win && !gtk_window_get_decorated(GTK_WINDOW(win))) ? 1 : 0;
+  mb_linux_test_bind_window_slot_opts(wid, win, 0, borderless, 0, 0);
 }
 
 void mb_host_window_set_level(int32_t wid, int32_t level) {
