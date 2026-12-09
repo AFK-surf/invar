@@ -2000,7 +2000,7 @@ test "p4 messages: queued ordinary message and legacy ahead group share deadline
   set_work_clock(None)
   t1.dispose()
   p4_assert(
-    first == 1 && mid_turns >= 10 && peak1 <= 6.0 && received.join(",") == "ready",
+    first >= 1 && first <= 2 && mid_turns >= 10 && peak1 <= 6.0 && received.join(",") == "ready",
     "ordinary message must not starve behind 32 handoffs: first=\{first} mid=\{mid_turns} peak=\{peak1}ms",
   )
 
@@ -2036,4 +2036,71 @@ test "p4 messages: queued ordinary message and legacy ahead group share deadline
     peak2 <= 6.0 && (out2 == "msg,take" || out2 == "take,msg"),
     "legacy ahead ordinary group and on_frame_take must not stack: peak=\{peak2}ms out=\{out2}",
   )
+}
+
+///|
+test "p4 messages: ordinary callback sees already-woken on_frame_take state when budget is ample" {
+  let run_case = fn(budget : Double) -> (Int, Int, String) {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(budget) })
+    let clock = signals::ref_new(0.0)
+    let version = signals::ref_new(0)
+    let seen_ver = signals::ref_new(-1)
+    let log : Array[String] = []
+    set_work_clock(Some(fn() { clock.v }))
+    on_frame_take(fn() {
+      version.v = 7
+      clock.v += 0.25
+      log.push("take")
+    })
+    on_message("p4_ready_ver", fn(_, _) {
+      seen_ver.v = version.v
+      clock.v += 0.25
+      log.push("handler")
+    })
+    wake_frame()
+    t.post("p4_ready_ver", "check")
+    t.frame()
+    let f1 = version.v
+    t.frame()
+    set_work_clock(None)
+    t.dispose()
+    (f1, seen_ver.v, log.join(","))
+  }
+  let ctrl = run_case(0.0)
+  let ample = run_case(4.0)
+  p4_assert(
+    ctrl.0 == 7 && ctrl.1 == 7 && ample.0 == 7 && ample.1 == 7,
+    "ample budget must preserve on_frame_take->on_message visibility: ctrl=\{ctrl.0}/\{ctrl.1}/\{ctrl.2} ample=\{ample.0}/\{ample.1}/\{ample.2}",
+  )
+}
+
+///|
+test "p4 messages: expensive declining on_message_said yields before ordinary hand_on" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock = signals::ref_new(0.0)
+  let seen : Array[String] = []
+  set_work_clock(Some(fn() { clock.v }))
+  on_message_said("p4_dec_slow", fn(_, _) {
+    clock.v += 6.0
+    seen.push("classify")
+    false
+  })
+  on_message("p4_dec_slow", fn(_, _) {
+    clock.v += 6.0
+    seen.push("handle")
+  })
+  t.post("p4_dec_slow", "ordinary")
+  let mut peak = 0.0
+  for _ in 0..<5 {
+    let s = clock.v
+    t.frame()
+    let dt = clock.v - s
+    if dt > peak {
+      peak = dt
+    }
+  }
+  let out = seen.join(",")
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(out == "classify,handle" && peak <= 6.0, "expensive declining said must yield before hand_on: peak=\{peak}ms out=\{out}")
 }

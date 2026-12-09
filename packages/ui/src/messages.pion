@@ -154,7 +154,10 @@ pub fn wake_frame() -> Unit {
 fn frame_takes(prefer_first~ : Bool = false) -> Unit {
   guard frame_woken.v else { return }
   if frame_budget_enabled() {
-    let blocked_by_msgs = !prefer_first && !messages_in_empty()
+    // Preserve normal `on_frame_take` -> `on_message` publication order on fresh frames when
+    // budget is available; only yield to `messages_in` when an ordinary/ahead item already waited
+    // from an earlier frame (`frame_msgs_in_deferred`) so busy handoffs cannot starve `messages_in`.
+    let blocked_by_msgs = !prefer_first && frame_msgs_in_deferred.v && !messages_in_empty()
     let blocked_by_overrun = (frame_msgs_popped.v > 0 || tree_frame_work_units() > 0) && frame_budget_exceeded_now()
     if blocked_by_msgs || blocked_by_overrun {
       frame_wake_asked.v = false
@@ -315,6 +318,7 @@ fn messages_in_clear() -> Unit {
   messages_in.clear()
   messages_in_head.v = 0
   messages_budgeted_ord_tail.v = false
+  frame_msgs_in_deferred.v = false
 }
 
 ///|
@@ -445,6 +449,8 @@ fn frame_budget_begin(tw : Double) -> Unit {
   frame_msgs_popped.v = 0
   frame_msgs_bytes.v = 0
   frame_take_ran_this_frame.v = false
+  frame_said_atomic_group.v = 0
+  frame_said_declined_overrun.v = false
   let deadline = if frame_budget_enabled() && frame_work_budget_ms.v > 0.0 {
     tw + frame_work_budget_ms.v
   } else {
@@ -479,6 +485,8 @@ fn frame_budget_end() -> Unit {
   let inbound_ran = frame_msgs_popped.v > 0 || frame_take_ran_this_frame.v
   frame_prefer_messages.v = frame_budget_enabled() && !inbound_ran && tree_frame_work_units() > 0 && pending_msgs
   frame_take_ran_this_frame.v = false
+  frame_said_atomic_group.v = 0
+  frame_said_declined_overrun.v = false
   frame_budget_deadline_ms.v = -1.0
   match view_app.v {
     Some(tree) => tree.end_frame_budget()
@@ -497,6 +505,9 @@ fn messages_reset() -> Unit {
   frame_prefer_messages.v = false
   frame_prefer_take.v = false
   frame_take_ran_this_frame.v = false
+  frame_msgs_in_deferred.v = false
+  frame_said_atomic_group.v = 0
+  frame_said_declined_overrun.v = false
   messages_slow_copy_deferred.v = false
   messages_budgeted_ord_tail.v = false
   messages_planned_clear()
@@ -695,11 +706,17 @@ fn try_said_in_frame(
       if handled.v {
         if channel_epoch(channel) == ep {
           messages_handed.v += 1
+          if atomic_group > 0 {
+            frame_said_atomic_group.v = atomic_group
+          }
         }
         return true
       }
       if channel_epoch(channel) != ep {
         return true
+      }
+      if frame_budget_exceeded_now() {
+        frame_said_declined_overrun.v = true
       }
       messages_in.push((channel, json, bytes, ep, taped, atomic_group, billed))
       false
@@ -1388,8 +1405,16 @@ fn take_messages() -> Unit {
       }
       continue
     }
+    let prior_exec_ran = dispatched > 0 || frame_take_ran_this_frame.v || frame_said_declined_overrun.v || tree_frame_work_units() > frame_msgs_popped.v
     let grp = m.5
     if grp > 0 {
+      // If an unstarted legacy `ahead` atomic group meets already-over-budget work on this frame
+      // (no item of this group executed via `said`), defer the whole group intact to the next frame.
+      if frame_said_atomic_group.v != grp && prior_exec_ran && frame_budget_exceeded_now() {
+        frame_msgs_in_deferred.v = true
+        break
+      }
+      frame_msgs_in_deferred.v = false
       let batch : Array[(String, String, Option[Bytes], Int, Bool)] = []
       while !messages_in_empty() && messages_in[messages_in_head.v].5 == grp {
         let item = messages_in[messages_in_head.v]
@@ -1420,12 +1445,15 @@ fn take_messages() -> Unit {
     if m.6 != seq {
       let m_bytes = message_byte_len(m.0, m.1, m.2)
       if !must_commit && !can_admit_next_budgeted(m_bytes) {
+        frame_msgs_in_deferred.v = true
         break
       }
       bill_frame_item(m_bytes)
-    } else if !must_commit && (dispatched > 0 || frame_take_ran_this_frame.v || tree_frame_work_units() > frame_msgs_popped.v) && frame_budget_exceeded_now() {
+    } else if !must_commit && prior_exec_ran && frame_budget_exceeded_now() {
+      frame_msgs_in_deferred.v = true
       break
     }
+    frame_msgs_in_deferred.v = false
     messages_in_head.v += 1
     messages_in_compact()
     dispatched += 1
