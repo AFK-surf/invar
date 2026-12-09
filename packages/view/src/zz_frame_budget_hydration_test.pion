@@ -472,3 +472,61 @@ test "p4 list_window: multiple independent visible lists share a single tree hyd
   p4_assert(one > 0.0 && two <= one && four <= one, "shared 4ms tree deadline must not multiply across lists: 1/2/4=\{one}/\{two}/\{four}ms")
   p4_assert(ok1 && ok2 && ok4, "all columns must converge across subsequent frames")
 }
+
+///|
+test "p4 list_window: revisiting already-measured rows yields between rows under tree deadline" {
+  let keys : Array[Int] = []
+  for i in 0..<100 {
+    keys.push(i)
+  }
+  let now_ms = signals::ref_new(0.0)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let tree = Tree::new(fn(root : View) {
+    root.width(Is(Some(300.0))).height(Is(Some(240.0)))
+    root.scrolls_window(
+      sc,
+      fn() { keys },
+      fn(v : View, k : Int) {
+        now_ms.v += 6.0
+        v.height(Is(Some(40.0))).words(Is(k.to_string())) |> ignore
+      },
+      est=40.0,
+      at_once=true,
+      place=place,
+    )
+    |> ignore
+  })
+  // Measure initial viewport [0..5], then jump to 70 so [0..5] unmount while heights remain known.
+  tree.begin_frame_budget(-1.0, fn() { now_ms.v })
+  tree.frame(300.0, 240.0, now=0.0) |> ignore
+  tree.end_frame_budget()
+  place.bring(70, glide=false)
+  tree.begin_frame_budget(-1.0, fn() { now_ms.v })
+  tree.frame(300.0, 240.0, now=16.0) |> ignore
+  tree.end_frame_budget()
+  // Return to 0 under a 4ms deadline (6ms per mount): Frame 1 must mount 1 row (<= 6ms), NOT 6 rows (36ms).
+  let before = now_ms.v
+  tree.begin_frame_budget(before + 4.0, fn() { now_ms.v })
+  place.bring(0, glide=false)
+  tree.frame(300.0, 240.0, now=32.0) |> ignore
+  tree.end_frame_budget()
+  let first_frame_ms = now_ms.v - before
+  p4_assert(first_frame_ms <= 6.0, "revisiting measured rows must obey 4ms deadline (1 row <= 6ms), got \{first_frame_ms}ms")
+  p4_assert(tree.has_deferred_fills(), "remaining measured rows must be deferred to subsequent frames")
+  // Subsequent frames must mount remaining rows and converge to [0..5] cleanly.
+  let mut step = 1
+  while tree.has_deferred_fills() && step < 20 {
+    step = step + 1
+    let fs = now_ms.v
+    tree.begin_frame_budget(fs + 4.0, fn() { now_ms.v })
+    tree.frame(300.0, 240.0, now=32.0 + step.to_double() * 8.0) |> ignore
+    tree.end_frame_budget()
+  }
+  p4_assert(!tree.has_deferred_fills(), "revisited viewport must converge across subsequent frames")
+  match place.sight_now() {
+    Some(sg) => p4_assert(sg.first == 0 && sg.last >= 5, "converged viewport must cover [0..5], got [\{sg.first}..\{sg.last}]")
+    None => p4_assert(false, "sight_now must be Some after convergence")
+  }
+  tree.dispose()
+}

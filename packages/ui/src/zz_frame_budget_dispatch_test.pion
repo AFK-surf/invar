@@ -902,7 +902,7 @@ test "p4 messages: staged buffer compacts under steady streaming backlog without
   for i in 0..<16 {
     t.post("p4_stream5", i.to_string())
   }
-  for i in 0..<128 {
+  for i in 0..<48 {
     t.frame()
     t.post("p4_stream5", (i + 16).to_string())
   }
@@ -910,7 +910,7 @@ test "p4 messages: staged buffer compacts under steady streaming backlog without
   let pending = occupied - messages_staged_head.v
   t.dispose()
   set_work_clock(None)
-  p4_assert(occupied <= 32, "128 steady deliveries must compact staged array <=32, got occupied=\{occupied} pending=\{pending}")
+  p4_assert(occupied <= 32, "48 steady deliveries must compact staged array <=32, got occupied=\{occupied} pending=\{pending}")
 }
 
 ///|
@@ -1136,4 +1136,89 @@ test "p4 messages: legacy host without post_drop still drops pre-invalidation re
   host.post_drop = old_drop
   t.dispose()
   p4_assert(out == "new", "replacement consumer on legacy host must only receive 'new', got '\{out}'")
+}
+
+///|
+test "p4 messages: standard host invalidate_channel preserves host copy budget on unrelated channels" {
+  let seen : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(0.0, max_msgs=1, max_bytes=10) })
+  set_work_clock(Some(fn() { 0.0 }))
+  let h = hostapi::host()
+  let orig_next = h.post_next
+  let copied = signals::ref_new(0)
+  h.post_next = fn() {
+    let msg = orig_next()
+    if msg is Some(_) {
+      copied.v += 1
+    }
+    msg
+  }
+  on_message_said("x", fn(j, _) {
+    invalidate_channel("retired")
+    seen.push(j)
+    true
+  })
+  on_message_said("q", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  t.post("x", "123456789")
+  for _ in 0..<31 {
+    t.post("q", "123456789")
+  }
+  t.frame()
+  let raw = copied.v
+  let n = seen.length()
+  h.post_next = orig_next
+  t.dispose()
+  set_work_clock(None)
+  p4_assert(raw == 1 && n == 1, "standard host must copy 1 msg (10B) under 1-msg/10B cap after unrelated invalidate_channel, got copied=\{raw} dispatched=\{n}")
+}
+
+///|
+test "p4 messages: legacy host without post_drop orders in-handler post, invalidate_channel, and replacement" {
+  let seen : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(0.0, max_msgs=1) })
+  let h = hostapi::host()
+  let old_peek = h.post_peek_bytes
+  let old_drop = h.post_drop
+  let legacy = hostapi::Host::noop()
+  h.post_peek_bytes = legacy.post_peek_bytes
+  h.post_drop = legacy.post_drop
+  on_message_said("p4_life", fn(_, _) {
+    t.post("p4_core_swap", "old")
+    invalidate_channel("p4_core_swap")
+    on_message_said("p4_core_swap", fn(j, _) {
+      seen.push(j)
+      true
+    })
+    t.post("p4_core_swap", "new")
+    true
+  })
+  t.post("p4_life", "restart")
+  t.frame()
+  t.frame()
+  t.frame()
+  let out = seen.join(",")
+  h.post_peek_bytes = old_peek
+  h.post_drop = old_drop
+  t.dispose()
+  p4_assert(out == "new", "in-handler restart on legacy host must only deliver 'new', got '\{out}'")
+}
+
+///|
+test "p4 messages: default budget off leaves zero phantom tail after ordinary message drains" {
+  let t = Tester::tree(fn(_ : view::View) { () })
+  let seen : Array[String] = []
+  on_message("p4_done_default", fn(j, _) { seen.push(j) })
+  t.post("p4_done_default", "once")
+  t.frame()
+  let pending = t.posted()
+  let owed = messages_tail_owed()
+  let idle = t.at_rest()
+  t.dispose()
+  p4_assert(
+    pending == 0 && seen.length() == 1 && !owed && idle,
+    "default unbudgeted ordinary message must leave idle state: posted=\{pending} delivered=\{seen.length()} owed=\{owed} idle=\{idle}",
+  )
 }

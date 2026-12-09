@@ -195,7 +195,7 @@ pub struct Host {
   pub mut post_take : () -> Int
   pub mut post_peek_bytes : () -> Int
   pub mut post_next : () -> Option[(String, String, Bytes)]
-  pub mut post_drop : (String) -> Unit
+  pub mut post_drop : (String) -> Bool
   pub mut ref_begin : (Double, Double, Double, Int) -> Unit
   pub mut ref_text : (String, Double, Int, Int, Double, Double, Int, FixedArray[Double]) -> Unit
   pub mut ref_end : (String) -> Bool
@@ -537,7 +537,7 @@ pub fn Host::noop() -> Host {
     post_take: fn() { 0 },
     post_peek_bytes: fn() { -1 },
     post_next: fn() { Option::None },
-    post_drop: fn(_) { () },
+    post_drop: fn(_) { false },
     ref_begin: fn(_, _, _, _) { () },
     ref_text: fn(_, _, _, _, _, _, _, _) { () },
     ref_end: fn(_) { false },
@@ -2517,7 +2517,8 @@ pub fn post_next() -> Option[(String, String, Bytes)] {
 
 ///|
 /// Drops queued messages on `channel` from the host's pending and taken queues (producer stopped / replaced).
-pub fn post_drop(channel : String) -> Unit {
+/// Returns `true` if the host synchronously dropped `channel` from its queues, or `false` on legacy/noop hosts.
+pub fn post_drop(channel : String) -> Bool {
   (current.v.post_drop)(channel)
 }
 

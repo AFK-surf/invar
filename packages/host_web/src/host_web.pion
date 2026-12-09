@@ -761,7 +761,10 @@ pub fn web_host() -> hostapi::Host {
     let bs = take_raw_bytes(mb_web_post_bytes())
     Some((ch, json, bs))
   }
-  h.post_drop = fn(ch : String) -> Unit { mb_web_post_drop(str_data_ptr(ch), ch.length().to_int64()) }
+  h.post_drop = fn(ch : String) -> Bool {
+    mb_web_post_drop(str_data_ptr(ch), ch.length().to_int64())
+    true
+  }
 
   // Device, notifications, navigation
   h.dv_copy_shown = fn() -> Int { 0 }

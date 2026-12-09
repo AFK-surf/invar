@@ -3978,7 +3978,7 @@ fn FakeHost::post_next(_ : FakeHost) -> Option[(String, String, Bytes)] {
 }
 
 ///|
-fn FakeHost::post_drop(_ : FakeHost, channel : String) -> Unit {
+fn FakeHost::post_drop(_ : FakeHost, channel : String) -> Bool {
   let kept_head = collections::arr_filter(fake_posted, fn(m) { m.0 != channel })
   fake_posted.clear()
   fake_posted.extend(kept_head)
@@ -3992,6 +3992,7 @@ fn FakeHost::post_drop(_ : FakeHost, channel : String) -> Unit {
   fake_posted_taken.clear()
   fake_posted_taken_head.v = 0
   fake_posted_taken.extend(kept_taken)
+  true
 }
 
 // The app's own calls of its host (@hostapi native.pion; @ui's native_call.pion) as a test has them: each waits until

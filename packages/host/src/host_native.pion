@@ -1320,8 +1320,9 @@ fn post_next() -> Option[(String, String, Bytes)] {
   }
 }
 
-fn post_drop(channel : String) -> Unit {
+fn post_drop(channel : String) -> Bool {
   c_post_drop(str_data_ptr(channel), channel.length().to_int64())
+  true
 }
 
 fn auto_launch() -> Bool { c_auto_launch() != 0 }

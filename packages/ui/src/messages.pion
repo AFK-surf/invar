@@ -194,20 +194,26 @@ pub fn set_replay_mode(on : Bool) -> Unit {
 pub fn invalidate_channel(channel : String) -> Unit {
   let ep = channel_epoch(channel) + 1
   channel_epochs.set(channel, ep)
-  hostapi::post_drop(channel)
-  // Fallback for legacy hosts whose `post_drop` is a no-op: drain queued host messages belonging
-  // to earlier generations so `channel` is dropped and other channels remain in strict FIFO order.
-  let drain_host_for_invalidation = fn() {
-    while host_next_from_taken() is Some((ch, json, b)) {
-      if ch != channel {
-        let bytes = if b.length() > 0 { Some(b) } else { Option::None }
-        let item_bytes = message_byte_len(ch, json, bytes)
-        messages_staged.push((ch, json, bytes, channel_epoch(ch), item_bytes, 0))
+  let host_dropped = hostapi::post_drop(channel)
+  // Fallback ONLY for legacy hosts whose `post_drop` returns `false` (no-op):
+  // scrub BOTH current taken snapshot AND current pending queue synchronously (including inside
+  // a frame handler) so pre-invalidation replies on `channel` never leak into a new epoch while
+  // other channels keep strict FIFO order. Standard hosts already dropped `channel` in O(N) C/JS
+  // without copying a single byte of any other channel.
+  if !host_dropped {
+    if messages_snap_ordinary.v {
+      drain_ordinary_snapshot_tail() |> ignore
+    }
+    let drain_host_for_invalidation = fn() {
+      while host_next_from_taken() is Some((ch, json, b)) {
+        if ch != channel {
+          let bytes = if b.length() > 0 { Some(b) } else { Option::None }
+          let item_bytes = message_byte_len(ch, json, bytes)
+          messages_staged.push((ch, json, bytes, channel_epoch(ch), item_bytes, 0))
+        }
       }
     }
-  }
-  drain_host_for_invalidation()
-  if !in_frame.v && !frame_running.v {
+    drain_host_for_invalidation()
     if host_take_snapshot() > 0 {
       drain_host_for_invalidation()
     }
@@ -595,9 +601,10 @@ fn try_said_in_frame(
 /// Preserve an already-decided ordinary snapshot tail across visibility or budget mode changes:
 /// drain the remainder of the current snapshot (`messages_staged` + `post_taken`, without calling
 /// `post_take()`) straight into `messages_in`, then clear `messages_snap_ordinary`.
-fn drain_ordinary_snapshot_tail() -> Unit {
+/// Returns `true` if an old ordinary snapshot was active and drained.
+fn drain_ordinary_snapshot_tail() -> Bool {
   if !messages_snap_ordinary.v {
-    return
+    return false
   }
   if !messages_staged_empty() {
     for i in messages_staged_head.v..<messages_staged.length() {
@@ -614,6 +621,7 @@ fn drain_ordinary_snapshot_tail() -> Unit {
     messages_in.push((channel, json, bytes, ep, false, 0, 0))
   }
   messages_snap_ordinary.v = false
+  true
 }
 
 fn finish_snapshot_if_empty() -> Unit {
@@ -859,13 +867,11 @@ fn messages_arrive() -> Unit {
   messages_handed_between.v = 0
   messages_tail_left.v = false
   if !frame_budget_enabled() {
-    drain_ordinary_snapshot_tail()
-    // If an old ordinary snapshot tail entered `messages_in`, finish it first before sealing the
-    // next host snapshot so signal-only channels in the new snapshot keep their `on_message_said`
-    // routing instead of being forced into `messages_in`.
-    if !messages_in_empty() {
-      messages_tail_left.v = true
-    } else {
+    let drained_tail = drain_ordinary_snapshot_tail()
+    // If an old ordinary snapshot tail is still waiting in `messages_in` (either just drained here
+    // or deferred behind an unseen post from `messages_between`), finish it before sealing the next
+    // host snapshot so signal-only channels in the new snapshot keep their `on_message_said` routing.
+    if !(drained_tail || (!messages_in_empty() && messages_unseen_posted.v)) {
       let came : Array[(String, String, Option[Bytes], Int)] = []
       if !messages_staged_empty() {
         for i in messages_staged_head.v..<messages_staged.length() {
@@ -913,6 +919,9 @@ fn messages_arrive() -> Unit {
 fn messages_between() -> Unit {
   // (while a frame runs: the frame takes it, as it begins)
   if in_frame.v || frame_running.v {
+    if frame_budget_enabled() || messages_snap_ordinary.v {
+      messages_unseen_posted.v = true
+    }
     outside_counted()
     return
   }
@@ -926,7 +935,7 @@ fn messages_between() -> Unit {
     h_frame_owed()
     return
   }
-  drain_ordinary_snapshot_tail()
+  drain_ordinary_snapshot_tail() |> ignore
   // If an old ordinary snapshot tail entered `messages_in`, let the next frame drain it before
   // sealing any newly posted snapshot so new signal-only channels keep `on_message_said` routing.
   if !messages_in_empty() {
@@ -1046,6 +1055,7 @@ fn take_messages() -> Unit {
     }, what="messages")
     signals::pop_owner(owner_depth)
     signals::pop_untracked(was)
+    messages_tail_left.v = !messages_in_empty() || !messages_staged_empty() || host_has_taken() || messages_unseen_posted.v
     return
   }
   let was = signals::push_untracked()

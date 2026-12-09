@@ -5204,23 +5204,86 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         }
         kept
       }
-      // Tree-wide shared hydration admission: if another list in this tree already mounted a row
-      // and the shared frame deadline has passed, yield BEFORE mounting any new rows here so
-      // multiple visible lists never multiply the frame overrun.
+      // Tree-wide shared hydration admission: when frame budgeting is active, check the shared
+      // deadline both BEFORE entering a new list AND between individual unmounted rows (including
+      // revisiting already-measured rows whose heights are known so `to_show` contains a full
+      // viewport at once). Unbudgeted / replay paths keep the original single-batch `show_only`.
       let needs_new_mount = collections::arr_iter(to_show).any(fn(k) { !collections::ordered_map_contains_mapkey(showing, k) })
-      if needs_new_mount && self.tree.frame_rows_mounted() > 0 && self.tree.frame_budget_exceeded() {
+      if !self.tree.frame_budget_active() || !needs_new_mount {
+        show_only(to_show)
+        found = to_show
+        slots_cover(all, now, top, vh, false)
+        self.tree.room_bindings_run()
+      } else if self.tree.frame_rows_mounted() > 0 && self.tree.frame_budget_exceeded() {
         found = showed
+        let vis_kept : Array[Int] = []
+        for k in now {
+          if collections::ordered_map_contains_mapkey(showing, k) {
+            vis_kept.push(k)
+          }
+        }
+        visible = vis_kept
         budget_yielded = true
         yielded_frame.v = self.tree.frame_seq()
         break
+      } else {
+        // Ensure empty slots exist for `now` BEFORE toggling new rows' `shown` cells so each
+        // unmounted row mounts individually against the shared tree frame deadline.
+        slots_cover(all, now, top, vh, false)
+        self.tree.room_bindings_run()
+        let p = pinned_key.untracked()
+        let ps = pinned_sections.untracked()
+        let pk = pinned_kept.untracked()
+        let kept_shown : Array[Int] = []
+        let to_mount : Array[Int] = []
+        for k in to_show {
+          if collections::ordered_map_contains_mapkey(showing, k) {
+            kept_shown.push(k)
+          } else {
+            to_mount.push(k)
+          }
+        }
+        signals::start_batch()
+        for k in shown_now {
+          if !to_show.contains(k) && Option::Some(k) != p && !ps.contains(k) && !pk.contains(k) && collections::ordered_map_get_mapkey(shown, k) is Some(c) {
+            c.set(false, loc="ui/src/view/list_window.pion:3333:9")
+          }
+        }
+        signals::end_batch()
+        shown_now.clear()
+        shown_now.extend(kept_shown)
+        for k in to_mount {
+          if self.tree.frame_rows_mounted() > 0 && self.tree.frame_budget_exceeded() {
+            budget_yielded = true
+            yielded_frame.v = self.tree.frame_seq()
+            break
+          }
+          shown_now.push(k)
+          if collections::ordered_map_get_mapkey(shown, k) is Some(c) {
+            signals::start_batch()
+            c.set(true, loc="ui/src/view/list_window.pion:3338:9")
+            signals::end_batch()
+            self.tree.room_bindings_run()
+            self.tree.note_frame_row_mounted()
+          }
+        }
+        let ordered_found : Array[Int] = []
+        for k in to_show {
+          if shown_now.contains(k) {
+            ordered_found.push(k)
+          }
+        }
+        let ordered_vis : Array[Int] = []
+        for k in now {
+          if shown_now.contains(k) {
+            ordered_vis.push(k)
+          }
+        }
+        found = ordered_found
+        visible = ordered_vis
+        shown_now.clear()
+        shown_now.extend(found)
       }
-      show_only(to_show)
-      if needs_new_mount {
-        self.tree.note_frame_row_mounted()
-      }
-      found = to_show
-      slots_cover(all, now, top, vh, false)
-      self.tree.room_bindings_run()
       // (each that shows measured, once in this fill, its height counted where it came out otherwise. One never measured
       // that comes out as tall as it was counted, on the host's pixels, moves nothing: every block is where this pass put
       // it, its height told and the column counting it measured, no pass again for it; but where the window stopped
@@ -5274,6 +5337,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       if again || told_only {
         tell()
         self.tree.room_bindings_run()
+      }
+      if budget_yielded {
+        break
       }
       if again && self.tree.frame_budget_exceeded() {
         budget_yielded = true
