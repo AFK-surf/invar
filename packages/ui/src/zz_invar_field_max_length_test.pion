@@ -1,0 +1,205 @@
+import "signals"
+import "utf16"
+import "view"
+
+test "field_max_length 01: select-all overlong paste truncates to UTF-16 cap and undo restores prior text" {
+  let fld = Field::new(text="Nova")
+  let changes : Array[String] = []
+  let edits : Array[FieldEdit] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(
+      root,
+      fld,
+      max_length=40,
+      edited=fn(s) { changes.push(s) },
+      edit=fn(e) { edits.push(e) },
+      label="DisplayName",
+    )
+  })
+  fld.focus()
+  t.frame(ms=16.0)
+  // Select all ("Nova"), then paste 42 ASCII characters.
+  fld.pick(0, 4)
+  let s42 = "123456789012345678901234567890123456789012"
+  let s40 = "1234567890123456789012345678901234567890"
+  t.paste(s42)
+  debug_assert(fld.text() == s40, "paste truncated cleanly to 40 UTF-16 units, got \{fld.text()}")
+  debug_assert(utf16::len(fld.text()) == 40, "length is exactly 40")
+  debug_assert(fld.selection() == (40, 40), "caret at end of truncated paste")
+  debug_assert(fld.st.undos.length() == 1, "one undo entry pushed for truncated paste")
+  debug_assert(changes.length() == 1 && changes[0] == s40, "edited callback fired once with capped text")
+  debug_assert(edits.length() == 1 && edits[0].by == FieldEditBy::Pasted, "edit callback recorded Pasted")
+
+  // Typing or pasting more when already at cap is a strict no-op: no text/caret/callback/undo change.
+  let changes_before = changes.length()
+  let edits_before = edits.length()
+  let undos_before = fld.st.undos.length()
+  t.type_text("Z")
+  t.paste("XYZ")
+  debug_assert(fld.text() == s40, "text unchanged after rejected inputs at cap")
+  debug_assert(fld.selection() == (40, 40), "caret unchanged after rejected inputs at cap")
+  debug_assert(changes.length() == changes_before, "edited callback not fired on rejected input")
+  debug_assert(edits.length() == edits_before, "edit callback not fired on rejected input")
+  debug_assert(fld.st.undos.length() == undos_before, "undo stack preserved after rejected input at cap")
+  debug_assert(t.ime().1 == s40, "host IME mirror stays synced to capped text")
+  on_text(0, "Q", 0, 0)
+  debug_assert(fld.st.retell, "host IME resync flagged immediately when input is capped/rejected")
+  t.frame(ms=16.0)
+  debug_assert(!fld.st.retell && t.ime().1 == s40, "next frame flushes IME resync with capped text")
+
+  // Cmd+Z restores "Nova" with original selection (0, 4) in one step, and Shift+Cmd+Z redoes to s40.
+  t.key(key_of_char('z'), mods=mod_cmd)
+  debug_assert(fld.text() == "Nova", "single Cmd+Z restored original text, got \{fld.text()}")
+  debug_assert(fld.selection() == (0, 4), "single Cmd+Z restored original selection")
+  t.key(key_of_char('z'), mods=mod_cmd | mod_shift)
+  debug_assert(fld.text() == s40, "redo restored 40-unit pasted text")
+  t.dispose()
+}
+
+test "field_max_length 02: surrogate pair never split and multiline Enter obeys cap" {
+  // 😀 is U+1F600 (2 UTF-16 code units).
+  let grin = "\u{1F600}"
+  let fld = Field::new(text="abc")
+  let changes = ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(
+      root,
+      fld,
+      max_lines=3,
+      enter_sends=false,
+      max_length=4,
+      edited=fn(_) { changes.v = changes.v + 1 },
+      label="Bio",
+    )
+  })
+  fld.focus()
+  fld.pick(3, 3)
+  t.frame(ms=16.0)
+  // Budget = 1 UTF-16 unit: pasting "😀x" must NOT split 😀 and must NOT skip to 'x'.
+  t.paste(grin + "x")
+  debug_assert(fld.text() == "abc", "surrogate pair at budget=1 rejected without splitting, got \{fld.text()}")
+  debug_assert(changes.v == 0, "no edited callback when surrogate-pair insert yielded 0 units")
+  debug_assert(fld.st.undos.length() == 0, "no undo entry pushed on 0-unit rejected insert")
+
+  // Delete 1 char ("abc" -> "ab", budget=2), then paste "😀x" -> inserts "😀" (4 UTF-16 units total).
+  t.backspace()
+  debug_assert(fld.text() == "ab", "backspace left 2 units")
+  t.paste(grin + "x")
+  debug_assert(fld.text() == "ab" + grin, "budget=2 fit full surrogate pair and dropped trailing x")
+  debug_assert(utf16::len(fld.text()) == 4, "total UTF-16 length is 4")
+
+  // Multiline Enter ("\n") at cap is rejected without disturbing undo history.
+  let undos_at_cap = fld.st.undos.length()
+  t.enter()
+  debug_assert(fld.text() == "ab" + grin, "Enter rejected at max_length cap")
+  debug_assert(fld.st.undos.length() == undos_at_cap, "Enter at cap preserved undo stack")
+
+  // Undo restores "ab", second undo restores "abc".
+  t.key(key_of_char('z'), mods=mod_cmd)
+  debug_assert(fld.text() == "ab", "undo reverted emoji paste")
+  t.key(key_of_char('z'), mods=mod_cmd)
+  debug_assert(fld.text() == "abc", "second undo reverted backspace")
+  t.dispose()
+}
+
+test "field_max_length 03: IME composition stays intact while composing and caps on commit" {
+  let fld = Field::new(text="ab")
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_length=4, label="CJK")
+  })
+  fld.focus()
+  fld.pick(2, 2)
+  t.frame(ms=16.0)
+  // Start IME composing 5 chars (exceeds remaining budget 2) — marked preview must remain intact!
+  view_text(1, "nihao")
+  debug_assert(fld.composing(), "field is composing")
+  debug_assert(fld.st.marked == "nihao" && fld.composed_said() == "abnihao", "composing preview not truncated mid-composition")
+  debug_assert(fld.text() == "ab", "committed text untouched during composition")
+
+  // Commit 4 CJK chars -> budget is 2 UTF-16 units -> "ab你好".
+  view_text(0, "你好世界")
+  debug_assert(!fld.composing(), "commit cleared composing state")
+  debug_assert(fld.text() == "ab你好", "commit truncated to remaining budget 2, got \{fld.text()}")
+  debug_assert(fld.st.undos.length() == 1, "one undo entry recorded for IME commit")
+
+  // At cap (4/4): starting IME and committing via kind=2 (commit composing) clears marked without clobbering text/undos.
+  view_text(1, "ma")
+  debug_assert(fld.composing() && fld.st.marked == "ma" && fld.composed_said() == "ab你好ma", "IME still shows preview at cap")
+  view_text(2, "")
+  debug_assert(!fld.composing(), "commit at cap cleared composing state")
+  debug_assert(fld.text() == "ab你好", "commit at cap left text intact")
+  debug_assert(fld.st.undos.length() == 1, "commit at cap preserved undo stack")
+
+  t.key(key_of_char('z'), mods=mod_cmd)
+  debug_assert(fld.text() == "ab", "undo reverted capped IME commit cleanly")
+  t.dispose()
+}
+
+test "field_max_length 04: programmatic Field::set unaffected, shrinks allowed, and Android text_state capped" {
+  let grin = "\u{1F600}"
+  let smile = "\u{1F603}"
+  let laugh = "\u{1F604}"
+  let cap_sig = signals::signal(4)
+  let fld = Field::new(text="")
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_length_by=fn() { cap_sig.get() }, label="Android")
+  })
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // Programmatic Field::set can exceed max_length (HTML <input maxLength> semantics).
+  fld.set("abcdef")
+  debug_assert(fld.text() == "abcdef", "Field::set is not silently truncated")
+  // Typing at over-cap is rejected; deleting (shrinking) is allowed.
+  t.type_text("g")
+  debug_assert(fld.text() == "abcdef", "typing rejected when over cap")
+  t.backspace()
+  debug_assert(fld.text() == "abcde", "backspace allowed when over cap")
+  // Selecting 3 chars ("cde") leaves "ab" (len 2, budget 2): pasting "1234" replaces selection with "12".
+  fld.pick(2, 5)
+  t.paste("1234")
+  debug_assert(fld.text() == "ab12", "selection replacement capped to remaining budget 2, got \{fld.text()}")
+
+  // Android text_state: rejected overflow at cap is strict no-op (undo preserved + retell set).
+  let undos_before = fld.st.undos.length()
+  fld.st.retell = false
+  on_text(text_state, "ab12x", 5, 5)
+  debug_assert(fld.text() == "ab12", "Android text_state overflow at cap rejected, got \{fld.text()}")
+  debug_assert(fld.selection() == (4, 4), "caret preserved on Android text_state rejection")
+  debug_assert(fld.st.undos.length() == undos_before, "undo stack preserved on Android text_state rejection")
+  debug_assert(fld.st.retell, "retell flagged so Android InputConnection resyncs")
+
+  // Android text_state surrogate-boundary diff: cap=4, "😀" -> "😃😄😀" clips inserted middle to "😃" -> "😃😀".
+  fld.set(grin)
+  on_text(text_state, smile + laugh + grin, 4, 4)
+  debug_assert(fld.text() == smile + grin, "Android text_state preserved trailing surrogate and clipped middle, got \{fld.text()}")
+  debug_assert(fld.selection() == (2, 2), "caret positioned after clipped middle insert")
+
+  // Dynamic max_length_by update: lowering cap to 2 rejects further inserts on "😀".
+  fld.set(grin)
+  cap_sig.set(2)
+  t.frame(ms=16.0)
+  on_text(text_state, smile + grin, 2, 2)
+  debug_assert(fld.text() == grin, "Android text_state surrogate prepend at cap=2 rejected cleanly")
+  t.dispose()
+}
+
+test "field_max_length 05: Ctx::editor max_length enforces cap and preserves undo" {
+  let fld = Field::new(text="hi")
+  let focused = ref_new(false)
+  let t = Tester::new(fn(c : Ctx) {
+    let _ = c.editor("ed", field=fld, max_length=5)
+    if !focused.v {
+      focused.v = true
+      c.focus_field(fld)
+    }
+  })
+  t.frame(ms=16.0)
+  t.paste("123456")
+  debug_assert(fld.text() == "hi123", "Ctx::editor truncated paste to remaining budget 3, got \{fld.text()}")
+  t.type_text("9")
+  debug_assert(fld.text() == "hi123", "Ctx::editor rejected typing at cap")
+  t.key(key_of_char('z'), mods=mod_cmd)
+  debug_assert(fld.text() == "hi", "Ctx::editor undo restored text after rejected typing at cap")
+  t.dispose()
+}
