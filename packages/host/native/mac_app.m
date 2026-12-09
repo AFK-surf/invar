@@ -80,6 +80,8 @@ static int go_back(void);
 @property(nonatomic) NSRange markedSel;  // selection relative to markedText
 @property(nonatomic) BOOL imeHandled;
 @property(nonatomic, strong) id<MBDisplayLink> link;
+@property(nonatomic) double linkAppliedPacedHz;
+@property(nonatomic) NSInteger linkAppliedMaxHz;
 @property(nonatomic) CFTimeInterval linkAskedAt;  // when the link was asked for a frame and has not ticked since
 @property(nonatomic) BOOL wantFrame;
 @property(nonatomic) CFTimeInterval drawnWithWindowAt;  // drawWithWindow's last frame (CACurrentMediaTime)
@@ -723,14 +725,41 @@ static void wake_recount(void);
 static void wake_met(void);
 static void wake_arm(double at);
 // How many frames a second what moves on by the clock needs, as the last frame said it (mb_host_frames_paced; 0: the
-// display's every frame, as anything that asks for a frame has), and what the display link was last told of it.
-static double paced_hz, link_hz = -1;
+// display's every frame, as anything that asks for a frame has).
+static double paced_hz;
+
+// Desired CADisplayLink frame-rate range for a given paced rate (0 = interactive/full-rate) and screen max Hz.
+// Aligns macOS with ios_app.m (link_rate): explicitly requests (60, maxHz, maxHz) when active on >60 Hz displays
+// while keeping paced cycles at (paced, paced, paced) and pausing idle views to 0 FPS.
+static CAFrameRateRange mb_mac_desired_frame_rate_range(double paced, NSInteger screen_max_hz) {
+  if (paced > 0.0) {
+    float f = (float)paced;
+    return CAFrameRateRangeMake(f, f, f);
+  }
+  if (screen_max_hz > 60) {
+    float top = (float)screen_max_hz;
+    return CAFrameRateRangeMake(60.0f, top, top);
+  }
+  return CAFrameRateRangeDefault;
+}
+
+static void apply_link_rate(MBView *v) {
+  if (!v || !v.link) return;
+  NSScreen *s = v.window.screen ?: NSScreen.mainScreen;
+  NSInteger maxHz = s ? s.maximumFramesPerSecond : 0;
+  if (v.linkAppliedPacedHz == paced_hz && v.linkAppliedMaxHz == maxHz) return;
+  v.linkAppliedPacedHz = paced_hz;
+  v.linkAppliedMaxHz = maxHz;
+  v.link.preferredFrameRateRange = mb_mac_desired_frame_rate_range(paced_hz, maxHz);
+}
 
 @implementation MBView
 
 - (instancetype)initWithFrame:(NSRect)f {
   self = [super initWithFrame:f];
   self.wid = win_making;
+  self.linkAppliedPacedHz = -1.0;
+  self.linkAppliedMaxHz = -1;
   self.lastTick = -1.0;
   self.lastSettleMs = -1.0;
   self.wakeFor = -1;
@@ -862,6 +891,8 @@ static double paced_hz, link_hz = -1;
   [super viewDidMoveToWindow];
   [self.link invalidate];
   self.link = nil;
+  self.linkAppliedPacedHz = -1.0;
+  self.linkAppliedMaxHz = -1;
   self.linkAskedAt = 0;
   self.lastTick = -1.0;
   self.lastSettleMs = -1.0;
@@ -872,6 +903,7 @@ static double paced_hz, link_hz = -1;
   if (!self.window) return;
   if (!settle) {
     self.link = MB_MAKE_DISPLAY_LINK(self, self, @selector(tick:));
+    apply_link_rate(self);
     [self.link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
     self.link.paused = YES;
   }
@@ -928,6 +960,7 @@ static double paced_hz, link_hz = -1;
   } else {
     self.linkAskedAt = 0;
   }
+  apply_link_rate(self);
   self.link.paused = NO;
   if (shown && embed_mode && self.wid > 0 && newlyAsked) {
     CFTimeInterval asked = self.linkAskedAt;
@@ -1144,13 +1177,9 @@ static void pump(void) {
   if (self.wantFrame) self.linkAskedAt = now;
   if (now - self.drawnWithWindowAt < l.targetTimestamp - l.timestamp) return;
   link_period = (l.targetTimestamp - l.timestamp) * 1000.0;
-  // the rate the frames want told the display link where it changed: the display's own, or that of what moves on by
-  // the clock alone (paced_hz), so a ProMotion screen refreshes as slowly (ios_app.m's link_rate)
-  if (link_hz != paced_hz) {
-    link_hz = paced_hz;
-    l.preferredFrameRateRange =
-        paced_hz > 0 ? CAFrameRateRangeMake(paced_hz, paced_hz, paced_hz) : CAFrameRateRangeDefault;
-  }
+  // the rate the frames want told the display link where it changed: explicit (60, maxHz, maxHz) on >60 Hz
+  // ProMotion/high-refresh displays during active motion, or paced_hz for clock-paced cycles (ios_app.m's link_rate)
+  apply_link_rate(self);
   // a frame waited for (wake_after): the first of the display's frames at or past its time (not when a timer happens
   // to fire and the link wakes after it, a step a frame or two late by as much as they fall, so a resident cycle's
   // steps unevenly apart); the ticks before it draw nothing (ios_app.m's the same)
@@ -3598,6 +3627,8 @@ static void rebind_all_links(void) {
   if (win_slots.count == 0) {
     [the_view.link invalidate];
     the_view.link = nil;
+    the_view.linkAppliedPacedHz = -1.0;
+    the_view.linkAppliedMaxHz = -1;
     the_view.linkAskedAt = 0;
     the_view.lastTick = -1.0;
   } else {
@@ -3605,17 +3636,19 @@ static void rebind_all_links(void) {
       MBView *v = win_slots[k].view;
       [v.link invalidate];
       v.link = nil;
+      v.linkAppliedPacedHz = -1.0;
+      v.linkAppliedMaxHz = -1;
       v.linkAskedAt = 0;
       v.lastTick = -1.0;
     }
   }
-  link_hz = -1;
   if (settle) return;
   CFTimeInterval now = MB_HOST_MEDIA_TIME();
   BOOL hold = sleep_holds_links();
   if (win_slots.count == 0) {
     if (the_view && the_view.window) {
       the_view.link = MB_MAKE_DISPLAY_LINK(the_view, the_view, @selector(tick:));
+      apply_link_rate(the_view);
       [the_view.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
       BOOL active = !hold && (the_view.wantFrame || wake_for >= 0);
       the_view.link.paused = !active;
@@ -3627,6 +3660,7 @@ static void rebind_all_links(void) {
     MBView *v = win_slots[k].view;
     if (!v || !v.window) continue;
     v.link = MB_MAKE_DISPLAY_LINK(v, v, @selector(tick:));
+    apply_link_rate(v);
     [v.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     BOOL active = !hold && (v.wantFrame || wake_for >= 0);
     v.link.paused = !active;
@@ -5255,6 +5289,7 @@ static void wake_view_link(MBView *v) {
   } else {
     v.linkAskedAt = 0;
   }
+  apply_link_rate(v);
   v.link.paused = NO;
 }
 

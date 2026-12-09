@@ -1845,6 +1845,90 @@ static void non_mod_test_text_cb(int32_t kind, moonbit_string_t s, int32_t a, in
   non_mod_text_cb_calls++;
 }
 
+static void test_promotion_frame_rate_range(MBView *v0) {
+  // 1. Pure range mapping: >60 Hz active requests (60, maxHz, maxHz); <=60 Hz keeps default; paced keeps (p, p, p).
+  CAFrameRateRange r120 = mb_mac_desired_frame_rate_range(0.0, 120);
+  CHECK(r120.minimum == 60.0f && r120.maximum == 120.0f && r120.preferred == 120.0f);
+  CAFrameRateRange r144 = mb_mac_desired_frame_rate_range(0.0, 144);
+  CHECK(r144.minimum == 60.0f && r144.maximum == 144.0f && r144.preferred == 144.0f);
+  CAFrameRateRange r60 = mb_mac_desired_frame_rate_range(0.0, 60);
+  CHECK(r60.minimum == CAFrameRateRangeDefault.minimum && r60.maximum == CAFrameRateRangeDefault.maximum &&
+        r60.preferred == CAFrameRateRangeDefault.preferred);
+  CAFrameRateRange r0 = mb_mac_desired_frame_rate_range(0.0, 0);
+  CHECK(r0.minimum == CAFrameRateRangeDefault.minimum && r0.maximum == CAFrameRateRangeDefault.maximum &&
+        r0.preferred == CAFrameRateRangeDefault.preferred);
+  CAFrameRateRange rp30 = mb_mac_desired_frame_rate_range(30.0, 120);
+  CHECK(rp30.minimum == 30.0f && rp30.maximum == 30.0f && rp30.preferred == 30.0f);
+  CAFrameRateRange rp10 = mb_mac_desired_frame_rate_range(10.0, 120);
+  CHECK(rp10.minimum == 10.0f && rp10.maximum == 10.0f && rp10.preferred == 10.0f);
+
+  // 2. Per-view apply_link_rate updates EVERY window's link when paced_hz changes (regression for old global link_hz
+  //    that updated only the first view to tick and left secondary views stuck on the previous range).
+  MBFallbackLinkProbe *probe = [MBFallbackLinkProbe new];
+  double saved_paced = paced_hz;
+  id<MBDisplayLink> saved_link = v0.link;
+  double saved_ap = v0.linkAppliedPacedHz;
+  NSInteger saved_am = v0.linkAppliedMaxHz;
+  MBView *v1 = [[MBView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
+  id<MBDisplayLink> link0 = [[MBFallbackDisplayLink alloc] initWithView:v0 target:probe selector:@selector(onTick:)];
+  id<MBDisplayLink> link1 = [[MBFallbackDisplayLink alloc] initWithView:v1 target:probe selector:@selector(onTick:)];
+  v0.link = link0;
+  v1.link = link1;
+  v0.linkAppliedPacedHz = -1.0;
+  v0.linkAppliedMaxHz = -1;
+  v1.linkAppliedPacedHz = -1.0;
+  v1.linkAppliedMaxHz = -1;
+  paced_hz = 24.0;
+  apply_link_rate(v0);
+  apply_link_rate(v1);
+  CHECK(link0.preferredFrameRateRange.preferred == 24.0f && v0.linkAppliedPacedHz == 24.0);
+  CHECK(link1.preferredFrameRateRange.preferred == 24.0f && v1.linkAppliedPacedHz == 24.0);
+  paced_hz = 0.0;
+  apply_link_rate(v0);
+  apply_link_rate(v1);
+  NSScreen *s0 = v0.window.screen ?: NSScreen.mainScreen;
+  NSScreen *s1 = v1.window.screen ?: NSScreen.mainScreen;
+  CAFrameRateRange exp0 = mb_mac_desired_frame_rate_range(0.0, s0 ? s0.maximumFramesPerSecond : 0);
+  CAFrameRateRange exp1 = mb_mac_desired_frame_rate_range(0.0, s1 ? s1.maximumFramesPerSecond : 0);
+  CHECK(link0.preferredFrameRateRange.minimum == exp0.minimum &&
+        link0.preferredFrameRateRange.maximum == exp0.maximum &&
+        link0.preferredFrameRateRange.preferred == exp0.preferred);
+  CHECK(link1.preferredFrameRateRange.minimum == exp1.minimum &&
+        link1.preferredFrameRateRange.maximum == exp1.maximum &&
+        link1.preferredFrameRateRange.preferred == exp1.preferred);
+  [link0 invalidate];
+  [link1 invalidate];
+  v1.link = nil;
+  v0.link = saved_link;
+  v0.linkAppliedPacedHz = saved_ap;
+  v0.linkAppliedMaxHz = saved_am;
+
+  // 3. Real rebind_all_links() recreates the view's link, applies the current rate range immediately before
+  //    adding to the run loop, and keeps idle views paused (0 FPS).
+  BOOL saved_want = v0.wantFrame;
+  int saved_wake_for = wake_for;
+  v0.wantFrame = NO;
+  wake_for = -1;
+  paced_hz = 24.0;
+  rebind_all_links();
+  CHECK(v0.link != nil);
+  CHECK(v0.link.preferredFrameRateRange.preferred == 24.0f);
+  CHECK(v0.linkAppliedPacedHz == 24.0);
+  CHECK(v0.link.paused == YES);
+  paced_hz = 0.0;
+  rebind_all_links();
+  CHECK(v0.link != nil);
+  CHECK(v0.link.preferredFrameRateRange.minimum == exp0.minimum &&
+        v0.link.preferredFrameRateRange.maximum == exp0.maximum &&
+        v0.link.preferredFrameRateRange.preferred == exp0.preferred);
+  CHECK(v0.linkAppliedPacedHz == 0.0);
+  CHECK(v0.link.paused == YES);
+  v0.wantFrame = saved_want;
+  wake_for = saved_wake_for;
+  paced_hz = saved_paced;
+  rebind_all_links();
+}
+
 static void test_mac_non_mod_keys_held(MBView *v0, MBWinSlot *s0) {
   void (*saved_key)(int32_t, int32_t) = mb_cb.key;
   void (*saved_app_key)(int32_t, int32_t) = app_cb.key;
@@ -3008,6 +3092,7 @@ int main(int argc, char **argv) {
       test_double_tap_hotkeys();
       test_desktop_dock_and_permissions();
       test_fallback_display_link(v0);
+      test_promotion_frame_rate_range(v0);
       test_mac_latency_type_and_looked_at(v0);
       test_desktop_zero_copy_pick();
       test_mac_non_mod_keys_held(v0, s0);

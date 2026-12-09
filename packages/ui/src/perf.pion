@@ -95,6 +95,99 @@ pub struct FramePerf {
 }
 
 ///|
+/// Per-frame timing and work breakdown delivered to `on_frame_stats` observers right after the host
+/// finishes presenting the frame (zero overhead when no observer is registered).
+/// - `wid`: window id (`0` for primary window, `> 0` for secondary windows).
+/// - `frame_at_ms`: frame timestamp (`t`, ms).
+/// - `perf`: verbatim `FramePerf` snapshot (`nodes`, `laid`, `placed`, `same`, `insts`, `looks`,
+///   `painted`, `kept`, `rows`, `tree_ms`, `tree_laid`, `input_ms`, `build_ms`, `layout_ms`,
+///   `paint_ms`, `passes`) matching `Tester::frame_perf()` (`perf.tree_ms` is `t0 - tw`; the `PERF`
+///   log's `tree` excludes `arrive_msgs_ms`, i.e. `max(0.0, perf.tree_ms - arrive_msgs_ms)`).
+/// - `arrive_msgs_ms`: time spent draining incoming host/system messages during `tw..t0` (ms).
+/// - `present_ms`: CPU GPU-encode, submit, and present time (`t4 - t3`, ms).
+/// - `gpu_ms`: most recently completed hardware GPU frame duration reported by the host (ms; `-1.0`
+///   where unavailable). Asynchronous — may lag 1–2 frames behind the CPU frame that just submitted.
+/// - `total_ms`: full end-to-end CPU frame time (`t4 - tw`, ms).
+/// - `dirty_share`: fraction (`0.0..=1.0`) of viewport redrawn this frame.
+pub struct FrameStats {
+  pub wid : Int
+  pub frame_at_ms : Double
+  pub perf : FramePerf
+  pub arrive_msgs_ms : Double
+  pub present_ms : Double
+  pub gpu_ms : Double
+  pub total_ms : Double
+  pub dirty_share : Double
+}
+
+///|
+/// Registers a persistent telemetry observer invoked right after each frame finishes presenting,
+/// receiving its full `FrameStats` breakdown. Zero hot-path overhead when no observer is registered.
+/// Observers run untracked inside `signals::batch` (never triggering `on_untracked_read`); pure
+/// telemetry observers that do not write rendered UI signals preserve 0 FPS idle sleep.
+///
+/// **Important (HUD pattern):** Do NOT unconditionally write a rendered UI `Signal` inside an
+/// `on_frame_stats` callback — each frame's write schedules another frame and locks the window into
+/// continuous full-rate redraws (breaking 0 FPS idle sleep). For an on-screen FPS/perf HUD,
+/// accumulate samples into a plain `signals::Ref` here and publish to a `Signal` on a slow
+/// `ui::at_moment` timer (e.g. ~1 Hz).
+///
+/// Returns an id for `remove_frame_stats`. Distinct from one-shot `after_frame(fn)`.
+pub fn on_frame_stats(cb : (FrameStats) -> Unit) -> Int {
+  let id = frame_stats_next_id.v
+  frame_stats_next_id.v = id + 1
+  frame_stats_hooks.push((id, cb))
+  id
+}
+
+///|
+/// Removes a previously registered `on_frame_stats` observer by id (no-op if unknown or already removed).
+pub fn remove_frame_stats(id : Int) -> Unit {
+  let mut i = 0
+  while i < frame_stats_hooks.length() {
+    if frame_stats_hooks[i].0 == id {
+      collections::arr_remove(frame_stats_hooks, i)
+      return
+    }
+    i += 1
+  }
+}
+
+fn frame_stats_has(id : Int) -> Bool {
+  let mut i = 0
+  while i < frame_stats_hooks.length() {
+    if frame_stats_hooks[i].0 == id {
+      return true
+    }
+    i += 1
+  }
+  false
+}
+
+fn run_frame_stats_hooks(t : Double, tw : Double, t4 : Double, present : Double) -> Unit {
+  if frame_stats_hooks.is_empty() {
+    return
+  }
+  let stats = FrameStats::{
+    wid: current_window_id(),
+    frame_at_ms: t,
+    perf: frame_perf(),
+    arrive_msgs_ms: probe_arrive_msgs_ms.v,
+    present_ms: present,
+    gpu_ms: h_gpu_ms(),
+    total_ms: t4 - tw,
+    dirty_share: presented_share.v,
+  }
+  let snap = frame_stats_hooks.copy()
+  for entry in snap {
+    if !frame_stats_has(entry.0) {
+      continue
+    }
+    signals::batch(fn() -> Unit { signals::untracked(fn() -> Unit { (entry.1)(stats) }) })
+  }
+}
+
+///|
 /// The layout's counts as the frame began, and how many builds it took (frame_body).
 // kept across runs: written by each frame before it is read
 // moved to 00_init_order.pion: perf_at
