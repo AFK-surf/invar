@@ -31,10 +31,11 @@ pub fn notice_cancel(tag : String) -> Unit {
 
 ///|
 /// What the system said of its notifications since it was last read (notice_opened_arrive / notices_arrive), each a
-/// signal with how many have come: the notification tapped (what it opens), the answer to the last ask. On native
-/// desktop/iOS hosts a tap is delivered between frames via `outside_notice` (24) before `bring_back`/`tell_state`, so
-/// reactive listeners can synchronously route and front a target window (suppressing the fallback window-0 reveal);
-/// Web and Android fall back to frame-start delivery in `notices_arrive`.
+/// signal with how many have come: the notification tapped (what it opens), the answer to the last ask. Native hosts
+/// (macOS, iOS, Linux, Windows) deliver a tap between frames via `outside_notice` (24). On desktop hosts (macOS, Linux,
+/// Windows) this runs before `bring_back`/`tell_state`, so reactive listeners can synchronously route and front a target
+/// window (suppressing the fallback window-0 reveal); Web and Android fall back to frame-start delivery in
+/// `notices_arrive`.
 struct NoticesSaid {
   opened : signals::Signal[(Int, String)]
   answer : signals::Signal[(Int, Bool)]
@@ -107,9 +108,10 @@ fn notices_arrive() -> Unit {
 
 ///|
 /// What the notification tapped opens, once ("" none since the last ask: @hostapi.notice_opened): read as a signal,
-/// what reads it runs as one is tapped. On macOS/Linux/Windows native hosts this runs synchronously between frames
-/// via `outside_notice` before `bring_back`/`tell_state`; if the listener synchronously fronts a window (window op 2
-/// or `window_front`), the host skips bringing window 0 to front. Web and Android deliver at frame start.
+/// what reads it runs as one is tapped. On native hosts (macOS, iOS, Linux, Windows) this runs synchronously between
+/// frames via `outside_notice` (24); on desktop hosts (macOS, Linux, Windows) it runs before `bring_back`/`tell_state`,
+/// and synchronously fronting a window (window op 2 or `window_front`) skips bringing window 0 to front. Web and
+/// Android deliver at frame start.
 pub fn notice_opened() -> String {
   if !frame_running.v {
     notices_arrive()

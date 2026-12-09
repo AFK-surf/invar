@@ -81,6 +81,8 @@ static void mb_post(const char *channel, const char *json, size_t n, const uint8
 }
 
 static int bring_back_calls = 0;
+static void test_notice_bring_back(void) { bring_back_calls++; }
+#define MB_NOTICE_BRING_BACK() test_notice_bring_back()
 static void (*outside_cb)(int32_t, int32_t, int32_t) = NULL;
 static uint64_t notice_front_seq = 0;
 enum { MB_OUTSIDE_NOTICE = 24 };
