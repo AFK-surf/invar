@@ -580,14 +580,18 @@ export async function initSite({ sculpture, brandKey }) {
   const mountWebgl = async () => {
     if (!canvas) return;
     const { mountSculptureBackdrop } = await import('./sculpture-hero.mjs');
-    backdropCtrl = await mountSculptureBackdrop({
+    const mountedLight = currentLightUI;
+    const ctrl = await mountSculptureBackdrop({
       canvas,
       sculpture,
       wasmUrl: './assets/brand_rt.wasm',
-      initialTheme: currentLightUI ? 'daylight' : 'dark',
+      initialTheme: mountedLight ? 'daylight' : 'dark',
       onScrollFrame: () => updateScrollChoreo(),
       onReady: ({ firstFrameMs, sizeKB, wasmActive, mode }) => { window.__siteReady = { brandKey, firstFrameMs, sizeKB, wasmActive, mode }; },
     });
+    backdropCtrl = ctrl;
+    // The theme may have been switched while the module and its Wasm were still loading.
+    if (currentLightUI !== mountedLight) ctrl.setTheme(currentLightUI ? 'daylight' : 'dark');
   };
   if (usePlates) {
     const t0 = performance.now();
