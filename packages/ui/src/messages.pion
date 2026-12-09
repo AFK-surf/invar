@@ -1139,11 +1139,15 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
   if ahead_last >= 0 {
     view_event(fn() {
       if !taping() {
+        let is_skipped_at = fn(k : Int) -> Bool {
+          let t = skip_target[k]
+          t > k && channel_epoch(messages_staged[base + t].0) == messages_staged[base + t].3
+        }
         message_ahead.each(fn(ch, ahead) {
           let mut present = false
           for k in 0..<(ahead_last + 1) {
             let m = messages_staged[base + k]
-            if m.0 == ch && channel_epoch(m.0) == m.3 {
+            if !is_skipped_at(k) && m.0 == ch && channel_epoch(m.0) == m.3 {
               present = true
               break
             }
@@ -1152,7 +1156,10 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
             let arr : Array[Option[(String, Option[Bytes])]] = []
             for k in 0..<(ahead_last + 1) {
               let m = messages_staged[base + k]
-              if m.0 == ch && channel_epoch(m.0) == m.3 {
+              if is_skipped_at(k) || channel_epoch(m.0) != m.3 {
+                continue
+              }
+              if m.0 == ch {
                 arr.push(Some((m.1, m.2)))
               } else {
                 arr.push(Option::None)
@@ -1450,8 +1457,26 @@ fn messages_take_now(came : Array[(String, String, Option[Bytes], Int)]) -> Unit
   // (what comes after each, shown first to a channel that asks, as it sees it: on_messages_ahead)
   if messages_in_empty() && message_ahead.length() > 0 && !taping() {
     message_ahead.each(fn(channel, ahead) {
-      if collections::arr_iter(came).any(fn(m) { m.0 == channel && channel_epoch(m.0) == m.3 }) {
-        ahead(collections::arr_map(came, fn(m) { if m.0 == channel && channel_epoch(m.0) == m.3 { Some((m.1, m.2)) } else { None } }))
+      let mut present = false
+      for k, m in came {
+        if !skip[k] && m.0 == channel && channel_epoch(m.0) == m.3 {
+          present = true
+          break
+        }
+      }
+      if present {
+        let arr : Array[Option[(String, Option[Bytes])]] = []
+        for k, m in came {
+          if skip[k] || channel_epoch(m.0) != m.3 {
+            continue
+          }
+          if m.0 == channel {
+            arr.push(Some((m.1, m.2)))
+          } else {
+            arr.push(Option::None)
+          }
+        }
+        ahead(arr)
       }
     })
   }

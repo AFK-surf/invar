@@ -2572,3 +2572,50 @@ test "p4 messages: self-invalidating on_message_said still commits surviving enc
   t.dispose()
   p4_assert(f1 == "call,sub:new" && f2 == "call,sub:new", "self-invalidating said inside surviving supersession interval must commit target in frame 1: f1=\{f1} f2=\{f2}")
 }
+
+///|
+test "p4 messages: legacy on_messages_ahead preview omits supersede-skipped items while keeping other-channel None barriers" {
+  let run_case = fn(budget : Double) -> String {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(budget) })
+    let seen_ahead : Array[String] = []
+    let seen_said : Array[String] = []
+    on_messages_supersede("p4_coexist", fn(came) {
+      let out = Array::make(came.length(), -1)
+      for i in 0..<came.length() {
+        if i + 1 < came.length() {
+          match (came[i], came[i + 1]) {
+            (Some(("A.delta", _)), Some(("A.whole", _))) => out[i] = i + 1
+            _ => ()
+          }
+        }
+      }
+      out
+    })
+    on_messages_ahead("p4_coexist", fn(came) {
+      for item in came {
+        match item {
+          Some((s, _)) => seen_ahead.push(s)
+          Option::None => seen_ahead.push("NONE")
+        }
+      }
+    })
+    on_message_said("p4_coexist", fn(s, _) {
+      seen_said.push(s)
+      true
+    })
+    on_message_said("p4_coexist_other", fn(_, _) { true })
+    t.post("p4_coexist", "A.delta")
+    t.post("p4_coexist", "A.whole")
+    t.post("p4_coexist_other", "barrier")
+    t.post("p4_coexist", "B.delta")
+    t.post("p4_coexist", "B.whole")
+    t.frame()
+    t.frame()
+    t.dispose()
+    seen_ahead.join(",") + "|" + seen_said.join(",")
+  }
+  let off = run_case(0.0)
+  let on = run_case(4.0)
+  let want = "A.whole,NONE,B.delta,B.whole|A.whole,B.delta,B.whole"
+  p4_assert(off == want && on == want, "legacy ahead preview must match delivered sequence with None barriers: off=\{off} on=\{on}")
+}
