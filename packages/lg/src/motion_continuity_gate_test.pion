@@ -1,0 +1,758 @@
+// Automated 60fps frame-by-frame motion continuity, containment, disjointness & glass-handoff gate.
+// Catches mid-flight icon escapes, pill overlaps, glyph collisions, trigger-ghost blinks, and
+// 1-frame teleports deterministically in ui::Tester across open AND close before any human review.
+
+fn mg_abs(x : Double) -> Double {
+  if x < 0.0 { -x } else { x }
+}
+
+fn mg_rect_inside(
+  ix : Double,
+  iy : Double,
+  iw : Double,
+  ih : Double,
+  ox : Double,
+  oy : Double,
+  ow : Double,
+  oh : Double,
+  tol : Double,
+) -> Bool {
+  ix >= ox - tol && iy >= oy - tol && ix + iw <= ox + ow + tol && iy + ih <= oy + oh + tol
+}
+
+fn mg_glass_cuts_in_band(
+  t : ui::Tester,
+  y_min : Double,
+  y_max : Double,
+) -> Array[(Double, Double, Double, Double)] {
+  let out : Array[(Double, Double, Double, Double)] = []
+  for g in t.drawn_glass_cut() {
+    let (gx, gy, gw, gh) = g
+    if gw > 1.0 && gh > 1.0 && gy + gh > y_min && gy < y_max {
+      out.push((gx, gy, gw, gh))
+    }
+  }
+  out
+}
+
+fn mg_shadows_in_band(
+  t : ui::Tester,
+  y_min : Double,
+  y_max : Double,
+) -> Array[(Double, Double, Double, Double)] {
+  let out : Array[(Double, Double, Double, Double)] = []
+  for s in t.drawn_shadows() {
+    let (sx, sy, sw, sh, blur, _, col) = s
+    if sw > 1.0 && sh > 1.0 && blur > 0.0 && (col & 0xFFL) > 0L && sy + sh > y_min && sy < y_max {
+      out.push((sx, sy, sw, sh))
+    }
+  }
+  out
+}
+
+test "lg_motion_gate_tab_search_dock_60fps_open_and_close_all_tabs" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+
+  for start_tab in 0..<3 {
+    let sel = signals::signal(start_tab)
+    let open = signals::signal(false)
+    let field = ui::Field::new()
+
+    let t = ui::Tester::tree(
+      fn(root : view::View) {
+        root.fill().ground(view::Live::By(fn() { surface().grouped_bg }))
+        let _ = root.box(fn(dock_host : view::View) -> Unit {
+          dock_host
+          .over(view::Live::Is(true), edges=(Some(19.0), None, Some(19.0), Some(20.0)))
+          .height(view::Live::Is(Some(60.0)))
+          let _ = liquid_tab_search_dock_node(
+            dock_host,
+            ["Settings", "Controls", "Messages"],
+            fn() { sel.get() },
+            fn(i : Int) { sel.set(i) },
+            field,
+            fn() { open.get() },
+            fn(v : Bool) { open.set(v) },
+            placeholder="Search",
+            width=364.0,
+            height=60.0,
+            active_icons=[IconKind::Settings, IconKind::Sliders, IconKind::Message],
+            faces=[
+              fn(slot : view::View, ink : () -> Int64) -> Unit {
+                let _ = icon_node(slot, IconKind::Settings, size=18.0, ink=ink)
+              },
+              fn(slot : view::View, ink : () -> Int64) -> Unit {
+                let _ = icon_node(slot, IconKind::Sliders, size=18.0, ink=ink)
+              },
+              fn(slot : view::View, ink : () -> Int64) -> Unit {
+                let _ = icon_node(slot, IconKind::Message, size=18.0, ink=ink)
+              },
+            ],
+          )
+        })
+      },
+      w=402.0,
+      h=200.0,
+      theme=ui_theme,
+    )
+    t.run_shown(1200.0)
+    t.assert_idle()
+
+    // Audit BOTH directions: open (false -> true) AND close (true -> false) at 60fps (16ms/frame)!
+    for phase in 0..<2 {
+      open.set(phase == 0)
+
+      let mut prev_mag_x : Option[Double] = None
+      let mut prev_search_x : Option[Double] = None
+
+      for frame_idx in 0..<40 {
+        t.frame(ms=16.0)
+        let glasses = mg_glass_cuts_in_band(t, 100.0, 195.0)
+        debug_assert(
+          glasses.length() >= 2,
+          "tab=\{start_tab} phase=\{phase} f=\{frame_idx}: dock must render >= 2 glass pills, got \{glasses.length()}",
+        )
+
+        // Classify outer dock pills (h >= 44pt) vs strictly smaller inner BottomTabs active lens (h < 44pt).
+        // Two overlapping/duplicate left pills (e.g. crossfade regression) BOTH have h >= 44pt and will HARD-FAIL!
+        let outer : Array[(Double, Double, Double, Double)] = []
+        let mut left_outer_count = 0
+        for g in glasses {
+          let (gx, _, _, gh) = g
+          if gh >= 44.0 {
+            outer.push(g)
+            if gx < 50.0 {
+              left_outer_count += 1
+            }
+          }
+        }
+        debug_assert(
+          left_outer_count == 1,
+          "LEFT PILL MUST BE STRICTLY 1 GLASS (ZERO CROSSFADE)! tab=\{start_tab} phase=\{phase} f=\{frame_idx} count=\{left_outer_count}",
+        )
+        // Strict pairwise disjointness across ALL outer pills (Left, Search, Cancel) — ZERO exemptions!
+        for i in 0..<outer.length() {
+          let (ax, _, aw, _) = outer[i]
+          for j in (i + 1)..<outer.length() {
+            let (bx, _, bw, _) = outer[j]
+            let overlap = (ax + aw > bx + 0.5) && (bx + bw > ax + 0.5)
+            debug_assert(
+              !overlap,
+              "DOCK OUTER PILLS OVERLAPPED! tab=\{start_tab} phase=\{phase} f=\{frame_idx} A=(\{ax},\{aw}) B=(\{bx},\{bw})",
+            )
+          }
+        }
+
+        // ZERO-CROSSFADE VISUAL ANCHOR GATE: active tab icon MUST stay alpha >= 0.99 on EVERY SINGLE 60fps frame!
+        let mut solid_left_anchor = false
+        let mut solid_mag_anchor = false
+        for d in t.drawn() {
+          if d.y + d.h > 108.0 && d.y < 190.0 && d.shapes.length() > 0 && d.w <= 24.0 && d.h <= 24.0 {
+            if d.alpha >= 0.99 {
+              if d.x <= 275.0 && mg_abs(d.w - 18.0) < 3.5 {
+                solid_left_anchor = true
+              }
+              if mg_abs(d.w - 20.0) < 3.5 && d.x > 55.0 {
+                solid_mag_anchor = true
+              }
+            }
+          }
+        }
+        debug_assert(
+          solid_left_anchor,
+          "ACTIVE TAB VISUAL ANCHOR FADED/CROSSFADED! tab=\{start_tab} phase=\{phase} f=\{frame_idx}",
+        )
+        debug_assert(
+          solid_mag_anchor,
+          "MAGNIFYING GLASS VISUAL ANCHOR FADED! tab=\{start_tab} phase=\{phase} f=\{frame_idx}",
+        )
+
+        // Check EVERY visible shape icon AND "Search" placeholder is STRICTLY inside a clipped glass pill!
+        let mut mag_rect : Option[(Double, Double, Double, Double)] = None
+        let mut ph_rect : Option[(Double, Double, Double, Double)] = None
+
+        for d in t.drawn() {
+          if d.y + d.h > 108.0 && d.y < 190.0 && d.alpha > 0.08 && d.w > 1.0 && d.h > 1.0 {
+            let is_icon = d.shapes.length() > 0 && d.w <= 24.0 && d.h <= 24.0
+            let is_ph = d.words == "Search"
+            if is_icon || is_ph {
+              let mut inside_any = false
+              for g in glasses {
+                let (gx, gy, gw, gh) = g
+                if mg_rect_inside(d.x, d.y, d.w, d.h, gx, gy, gw, gh, 1.5) {
+                  inside_any = true
+                }
+              }
+              debug_assert(
+                inside_any,
+                "ICON/TEXT ESCAPED PILL! tab=\{start_tab} phase=\{phase} f=\{frame_idx} words='\{d.words}' rect=(\{d.x},\{d.y},\{d.w},\{d.h}) alpha=\{d.alpha}",
+              )
+            }
+            if d.shapes.length() > 0 && mg_abs(d.w - 20.0) < 3.5 && mg_abs(d.h - 20.0) < 3.5 && d.x > 55.0 {
+              mag_rect = Some((d.x, d.y, d.w, d.h))
+            }
+            if is_ph {
+              ph_rect = Some((d.x, d.y, d.w, d.h))
+            }
+          }
+        }
+
+        match (mag_rect, ph_rect) {
+          (Some((mx, my, mw, mh)), Some((px, py, pw, ph))) => {
+            debug_assert(
+              mx + mw <= px + 1.0,
+              "MAG/PLACEHOLDER COLLISION! tab=\{start_tab} phase=\{phase} f=\{frame_idx} mag_right=\{mx + mw} > ph_x=\{px}",
+            )
+            let m_cy = my + mh * 0.5
+            let p_cy = py + ph * 0.5
+            debug_assert(
+              mg_abs(m_cy - p_cy) <= 3.5,
+              "PLACEHOLDER NOT VERTICALLY CENTERED! tab=\{start_tab} phase=\{phase} f=\{frame_idx} mag_cy=\{m_cy} ph_cy=\{p_cy}",
+            )
+          }
+          _ => ()
+        }
+
+        match mag_rect {
+          Some((mx, my, mw, mh)) => {
+            match prev_mag_x {
+              Some(pmx) => {
+                let dx = mg_abs(mx - pmx)
+                debug_assert(
+                  dx <= 52.0,
+                  "MAG TELEPORTED! tab=\{start_tab} phase=\{phase} f=\{frame_idx} dx=\{dx}",
+                )
+              }
+              None => ()
+            }
+            prev_mag_x = Some(mx)
+
+            let mut matched_pill = false
+            for g in glasses {
+              let (gx, gy, gw, gh) = g
+              if mg_rect_inside(mx, my, mw, mh, gx, gy, gw, gh, 2.0) {
+                matched_pill = true
+                let rel_x = mx - gx
+                debug_assert(
+                  rel_x >= 10.0 && rel_x <= 24.0,
+                  "MAG DRIFTED INSIDE/OUTSIDE SEARCH PILL! tab=\{start_tab} phase=\{phase} f=\{frame_idx} rel_x=\{rel_x} (mag=\{mx}, pill_x=\{gx}, pill_w=\{gw})",
+                )
+                match prev_search_x {
+                  Some(psx) => {
+                    let sdx = mg_abs(gx - psx)
+                    debug_assert(
+                      sdx <= 52.0,
+                      "SEARCH PILL TELEPORTED! tab=\{start_tab} phase=\{phase} f=\{frame_idx} sdx=\{sdx}",
+                    )
+                  }
+                  None => ()
+                }
+                prev_search_x = Some(gx)
+              }
+            }
+            debug_assert(
+              matched_pill,
+              "MAG NOT INSIDE ANY CLIPPED GLASS PILL! tab=\{start_tab} phase=\{phase} f=\{frame_idx}",
+            )
+          }
+          None => ()
+        }
+      }
+      t.run_shown(800.0)
+      assert_apple_ui(t, label="tab_search_dock_tab_" + start_tab.to_string() + "_phase_" + phase.to_string())
+    }
+    t.dispose()
+  }
+  set_dark(None)
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+}
+
+test "lg_motion_gate_tab_search_dock_default_no_active_icons" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+
+  let tab = signals::signal(0)
+  let open = signals::signal(false)
+  let field = ui::Field::new(text="")
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      root.fill().ground(view::Live::By(fn() { surface().grouped_bg }))
+      let _ = root.box(fn(dock_host : view::View) -> Unit {
+        dock_host
+        .over(view::Live::Is(true), edges=(Some(0.0), None, Some(0.0), Some(18.0)))
+        .row(view::Live::Is(true))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        let _ = liquid_tab_search_dock_node(
+          dock_host,
+          ["Settings", "Controls", "Inbox"],
+          fn() { tab.get() },
+          fn(i : Int) { tab.set(i) },
+          field,
+          fn() { open.get() },
+          fn(v : Bool) { open.set(v) },
+          width=364.0,
+          height=60.0,
+          gap=12.0,
+        )
+      })
+    },
+    w=402.0,
+    h=200.0,
+    theme=ui_theme,
+  )
+  t.run_shown(1000.0)
+  t.assert_idle()
+  assert_apple_ui(t, label="tab_search_dock_default_rest")
+
+  // Expand without active_icons: verify strictly 1 left outer pill, zero overlap, and ZERO leaked tab labels over Search pill
+  open.set(true)
+  for frame_idx in 0..<40 {
+    t.frame(ms=16.0)
+    let glasses = mg_glass_cuts_in_band(t, 100.0, 195.0)
+    let outer : Array[(Double, Double, Double, Double)] = []
+    let mut left_outer = 0
+    for g in glasses {
+      if g.3 >= 44.0 {
+        outer.push(g)
+        if g.0 < 50.0 {
+          left_outer += 1
+        }
+      }
+    }
+    debug_assert(left_outer == 1, "default dock must keep strictly 1 left glass pill on f=\{frame_idx}, got \{left_outer}")
+    for i in 0..<outer.length() {
+      let (ax, _, aw, _) = outer[i]
+      for j in (i + 1)..<outer.length() {
+        let (bx, _, bw, _) = outer[j]
+        debug_assert(!(ax + aw > bx + 0.5 && bx + bw > ax + 0.5), "default dock outer pills overlapped on f=\{frame_idx}")
+      }
+    }
+  }
+  t.run_shown(1500.0)
+  assert_apple_ui(t, label="tab_search_dock_default_open")
+  for d in t.drawn() {
+    if d.alpha > 0.01 && (d.words == "Settings" || d.words == "Controls" || d.words == "Inbox") {
+      debug_assert(false, "default dock leaked tab label into expanded state: " + d.words + " alpha=" + d.alpha.to_string())
+    }
+  }
+  // Close back cleanly
+  open.set(false)
+  t.run_shown(1500.0)
+  let mut restored_labels = 0
+  for d in t.drawn() {
+    if d.alpha > 0.95 && (d.words == "Settings" || d.words == "Controls" || d.words == "Inbox") {
+      restored_labels += 1
+    }
+  }
+  debug_assert(restored_labels == 3, "all 3 tab labels must restore after close, got \{restored_labels}")
+  t.dispose()
+  set_dark(None)
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+}
+
+test "lg_motion_gate_menu_morph_60fps_zero_trigger_blink_standalone_and_bar_pill" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+
+  for wrapped in [false, true] {
+    let menu_open = signals::signal(false)
+    let t = ui::Tester::tree(
+      fn(root : view::View) {
+        root.fill().ground(view::Live::By(fn() { surface().grouped_bg }))
+        let _ = root.box(fn(hdr : view::View) -> Unit {
+          hdr.over(view::Live::Is(true), edges=(None, Some(24.0), Some(16.0), None))
+          let make_menu = fn(host : view::View) -> Unit {
+            let _ = liquid_menu_button_node(
+              host,
+              root,
+              fn() { menu_open.get() },
+              fn(v : Bool) { menu_open.set(v) },
+              fn() { "Thread Actions" },
+              fn() {
+                [
+                  LiquidMenuEntry::item(label="Send Quick Reply", on_select=fn() { () }),
+                  LiquidMenuEntry::item(label="Share Preview", on_select=fn() { () }),
+                  LiquidMenuEntry::item(label="Mark Unread", on_select=fn() { () }),
+                ]
+              },
+              icon=fn(s : view::View, ink : () -> Int64) -> Unit { let _ = icon_node(s, IconKind::More, size=18.0, ink=ink) },
+              show_label=false,
+              placement=.BelowEnd,
+              min_width=190.0,
+            )
+          }
+          if wrapped {
+            let _ = liquid_bar_pill_group_node(hdr, make_menu)
+          } else {
+            make_menu(hdr)
+          }
+        })
+      },
+      w=402.0,
+      h=420.0,
+      theme=ui_theme,
+    )
+    t.run_shown(1000.0)
+    t.assert_idle()
+
+    for phase in 0..<2 {
+      menu_open.set(phase == 0)
+      for frame_idx in 0..<35 {
+        t.frame(ms=16.0)
+        let glasses = mg_glass_cuts_in_band(t, 0.0, 260.0)
+        let shadows = mg_shadows_in_band(t, 0.0, 260.0)
+        debug_assert(
+          glasses.length() >= 1,
+          "TRIGGER BLINK (NO GLASS)! wrapped=\{wrapped} phase=\{phase} f=\{frame_idx}",
+        )
+        debug_assert(
+          shadows.length() >= 1,
+          "TRIGGER BLINK (NO SHADOW -> NAKED DOTS)! wrapped=\{wrapped} phase=\{phase} f=\{frame_idx}",
+        )
+      }
+      t.run_shown(800.0)
+    }
+    t.dispose()
+  }
+  set_dark(None)
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+}
+
+test "lg_motion_gate_select_60fps_zero_trigger_vanish" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+
+  let sel_idx = signals::signal(1)
+  let opts = [
+    LiquidSelectOption::new(label="30 Sec"),
+    LiquidSelectOption::new(label="2 Min"),
+    LiquidSelectOption::new(label="5 Min"),
+    LiquidSelectOption::new(label="Never"),
+  ]
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      root.fill().ground(view::Live::By(fn() { surface().grouped_bg })).pad(view::Live::Is(24.0))
+      let _ = liquid_select_node(
+        root,
+        root,
+        fn() { opts },
+        fn() { sel_idx.get() },
+        fn(i : Int) { sel_idx.set(i) },
+        label=fn() { "Auto-Lock" },
+        width=116.0,
+      )
+    },
+    w=402.0,
+    h=360.0,
+    theme=ui_theme,
+  )
+  t.run_shown(1000.0)
+  t.assert_idle()
+
+  // Tap Auto-Lock pill at (24+58, 24+22) to open, verify dropdown opens & trigger never vanishes, then close!
+  let mut saw_dropdown = false
+  for phase in 0..<2 {
+    if phase == 0 {
+      t.press_at(82.0, 46.0)
+      t.release(82.0, 46.0)
+    } else {
+      t.press_at(360.0, 320.0)
+      t.release(360.0, 320.0)
+    }
+    for frame_idx in 0..<35 {
+      t.frame(ms=16.0)
+      if mg_glass_cuts_in_band(t, 40.0, 300.0).length() >= 1 {
+        saw_dropdown = true
+      }
+      let mut has_surface = false
+      for d in t.drawn() {
+        if d.w >= 80.0 && d.h >= 28.0 && d.y >= 16.0 && d.y <= 140.0 && d.alpha > 0.25 {
+          has_surface = true
+        }
+      }
+      debug_assert(
+        has_surface,
+        "SELECT TRIGGER VANISHED INTO HOLE! phase=\{phase} f=\{frame_idx}",
+      )
+    }
+    t.run_shown(800.0)
+  }
+  debug_assert(saw_dropdown, "Auto-Lock select dropdown must actually open during test")
+  t.dispose()
+  set_dark(None)
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+}
+
+test "lg_motion_gate_nav_push_60fps_full_bleed_zero_jump" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+
+  let pushed = signals::signal(false)
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      root.fill().ground(view::Live::By(fn() { surface().grouped_bg }))
+      let _ = liquid_nav_push_node(
+        root,
+        fn() { pushed.get() },
+        fn(b : view::View) -> Unit {
+          let _ = b.fill().ground(view::Live::Is(0xF2F2F7FFL))
+        },
+        fn(d : view::View) -> Unit {
+          let _ = d.fill().ground(view::Live::Is(0xFFFFFFFFL))
+        },
+        on_pop=fn() { pushed.set(false) },
+      )
+    },
+    w=402.0,
+    h=874.0,
+    theme=ui_theme,
+  )
+  t.run_shown(1000.0)
+  t.assert_idle()
+
+  for phase in 0..<2 {
+    pushed.set(phase == 0)
+    let mut prev_x : Option[Double] = None
+    for frame_idx in 0..<35 {
+      t.frame(ms=16.0)
+      for d in t.drawn() {
+        if d.ground == 0xFFFFFFFFL && d.w >= 390.0 {
+          // Must cover full 874pt height (zero y=56pt seam!)
+          debug_assert(d.y <= 1.0 && d.h >= 873.0, "NAVPUSH NOT FULL BLEED! y=\{d.y} h=\{d.h}")
+          match prev_x {
+            Some(px) => {
+              let dx = mg_abs(d.x - px)
+              debug_assert(dx <= 70.0, "NAVPUSH TELEPORTED! phase=\{phase} f=\{frame_idx} dx=\{dx}")
+            }
+            None => ()
+          }
+          prev_x = Some(d.x)
+        }
+      }
+    }
+    t.run_shown(800.0)
+  }
+  t.dispose()
+  set_dark(None)
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+}
+
+test "lg_motion_gate_search_dock_vertical_centering" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+
+  let tab = signals::signal(0)
+  let open = signals::signal(true)
+  let field = ui::Field::new(text="")
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      root.fill().ground(view::Live::By(fn() { surface().grouped_bg }))
+      let _ = liquid_tab_search_dock_node(
+        root,
+        ["Settings", "Controls", "Messages"],
+        fn() { tab.get() },
+        fn(i : Int) { tab.set(i) },
+        field,
+        fn() { open.get() },
+        fn(v : Bool) { open.set(v) },
+        placeholder="Search",
+      )
+    },
+  )
+  t.resize(402.0, 874.0)
+  field.focus()
+  for _ in 0..<8 {
+    t.frame(ms=16.0)
+  }
+
+  let mut sp_x = 0.0
+  let mut sp_y = 0.0
+  let mut sp_w = 0.0
+  let mut sp_h = 0.0
+  for g in t.drawn_glass_cut() {
+    if g.2 > 180.0 {
+      sp_x = g.0
+      sp_y = g.1
+      sp_w = g.2
+      sp_h = g.3
+    }
+  }
+  debug_assert(sp_h > 40.0, "Search pill must be open")
+  let pill_mid_y = sp_y + sp_h * 0.5
+
+  // 1) Magnifying glass (17x17 inside Search pill) & Placeholder ("Search", ~42x19.6)
+  // must both align to pill_mid_y within <= 0.5pt!
+  let mut mag_checked = false
+  let mut ph_checked = false
+  for d in t.drawn() {
+    if d.alpha > 0.5 && d.x >= sp_x && d.x + d.w <= sp_x + sp_w {
+      if d.x <= sp_x + 30.0 && d.w >= 16.0 && d.w <= 18.0 && d.h >= 16.0 && d.h <= 18.0 {
+        let dy = mg_abs((d.y + d.h * 0.5) - pill_mid_y)
+        debug_assert(dy <= 0.5, "Magnifying glass midY off-center by " + dy.to_string() + "pt")
+        mag_checked = true
+      }
+      if d.x >= sp_x + 40.0 && d.x <= sp_x + 60.0 && d.h >= 18.0 && d.h <= 22.0 && d.w >= 30.0 && d.w <= 80.0 {
+        let dy = mg_abs((d.y + d.h * 0.5) - pill_mid_y)
+        debug_assert(dy <= 0.5, "Search placeholder midY off-center by " + dy.to_string() + "pt")
+        ph_checked = true
+      }
+    }
+  }
+  debug_assert(mag_checked, "Magnifying glass must be checked for vertical centering")
+  debug_assert(ph_checked, "Search placeholder must be checked for vertical centering")
+
+  // 2) Focused GPU caret instance in scene must align to pill_mid_y within <= 0.5pt!
+  let sc = t.scene()
+  let mut caret_checked = false
+  let mut ci = 0
+  let inst_n = sc.inst.length() / 60
+  while ci < inst_n {
+    let base = ci * 60
+    let ix = sc.inst[base].to_double()
+    let iy = sc.inst[base + 1].to_double()
+    let iw = sc.inst[base + 2].to_double()
+    let ih = sc.inst[base + 3].to_double()
+    if ix >= sp_x && ix <= sp_x + sp_w && iy >= sp_y && iy + ih <= sp_y + sp_h && iw >= 1.0 && iw <= 3.5 && ih >= 12.0 && ih <= 26.0 {
+      let c_mid = iy + ih * 0.5
+      let c_dy = mg_abs(c_mid - pill_mid_y)
+      debug_assert(c_dy <= 0.5, "Focused caret midY off-center by " + c_dy.to_string() + "pt")
+      caret_checked = true
+    }
+    ci += 1
+  }
+  debug_assert(caret_checked, "Focused GPU caret must be present and vertically centered")
+  t.dispose()
+  set_dark(None)
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+}
+
+test "lg_select_default_width_preserves_220pt_in_narrow_row" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+  let sel = signals::signal(0)
+  let opts = [LiquidSelectOption::new(label="Desktop Profile"), LiquidSelectOption::new(label="Compact")]
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().row(view::Live::Is(true)).gap(view::Live::Is(8.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+      let _ = root.box(fn(lbl : view::View) -> Unit {
+        let _ = lbl
+        .grow(view::Live::Is(1.0))
+        .shrink(view::Live::Is(1.0))
+        .min_width(view::Live::Is(Some(0.0)))
+        .words(view::Live::Is("Very Long Setting Label Name Here"), look=words_at(14.0, lines=1))
+      })
+      let _ = liquid_select_node(
+        root,
+        root,
+        fn() { opts },
+        fn() { sel.get() },
+        fn(i : Int) { sel.set(i) },
+        label=fn() { "Profile" },
+      )
+    },
+    w=300.0,
+    h=120.0,
+    theme=ui_theme,
+  )
+  t.run_shown(200.0)
+  let mut found_select_w = 0.0
+  for d in t.drawn() {
+    if d.words == "Desktop Profile" {
+      found_select_w = d.w
+    }
+  }
+  // In a 300pt row, default Select must keep width=220 (shrink=0), so "Desktop Profile" is never squeezed to ~23pt!
+  debug_assert(found_select_w > 80.0, "default Select must not shrink in narrow row; label w=" + found_select_w.to_string())
+  t.dispose()
+  set_dark(None)
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+}
+
+test "lg_motion_gate_search_dock_reopen_with_text_clips_clear_button" {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+  let tab = signals::signal(0)
+  let open = signals::signal(false)
+  let field = ui::Field::new(text="Lin")
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(view::Live::By(fn() { surface().grouped_bg }))
+      let _ = root.box(fn(dock_host : view::View) -> Unit {
+        dock_host
+        .over(view::Live::Is(true), edges=(Some(0.0), None, Some(0.0), Some(18.0)))
+        .row(view::Live::Is(true))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        let _ = liquid_tab_search_dock_node(
+          dock_host,
+          ["Settings", "Controls", "Messages"],
+          fn() { tab.get() },
+          fn(i : Int) { tab.set(i) },
+          field,
+          fn() { open.get() },
+          fn(v : Bool) { open.set(v) },
+          width=364.0,
+          height=60.0,
+          gap=12.0,
+          active_icons=[IconKind::SettingsFilled, IconKind::SlidersFilled, IconKind::Message],
+        )
+      })
+    },
+    w=402.0,
+    h=200.0,
+    theme=ui_theme,
+  )
+  t.run_shown(1000.0)
+  t.assert_idle()
+
+  // Reopen & close with pre-existing text "Lin": clear button (20x20 circle) must NEVER paint outside the Search glass pill!
+  for phase in 0..<2 {
+    open.set(phase == 0)
+    for frame_idx in 0..<40 {
+      t.frame(ms=16.0)
+      let glasses = mg_glass_cuts_in_band(t, 100.0, 195.0)
+      // Find the Search glass pill (outer pill not at left x < 50 and not the 48pt cancel orb at x > 320)
+      let mut sp_x = 0.0
+      let mut sp_w = 0.0
+      for g in glasses {
+        if g.3 >= 44.0 && g.0 >= 50.0 && g.0 <= 325.0 {
+          if g.2 > sp_w {
+            sp_x = g.0
+            sp_w = g.2
+          }
+        }
+      }
+      if sp_w > 0.0 {
+        for d in t.drawn() {
+          // 20x20 clear circle inside exp_row
+          if d.alpha > 0.01 && d.y >= 110.0 && d.y <= 190.0 && mg_abs(d.w - 20.0) < 1.0 && mg_abs(d.h - 20.0) < 1.0 && d.ground != 0L {
+            debug_assert(
+              d.x >= sp_x - 0.5 && d.x + d.w <= sp_x + sp_w + 0.5,
+              "CLEAR BUTTON ESCAPED SEARCH GLASS! phase=\{phase} f=\{frame_idx} btn=(\{d.x},\{d.x + d.w}) glass=(\{sp_x},\{sp_x + sp_w})",
+            )
+          }
+        }
+      }
+    }
+    t.run_shown(800.0)
+  }
+  t.dispose()
+  set_dark(None)
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+}

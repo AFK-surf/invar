@@ -112,10 +112,34 @@ pub let surface_dark : SurfacePalette = SurfacePalette::{
 
 /// Content Layer palette for an explicit `dark` mode flag.
 pub fn surface_for(d : Bool) -> SurfacePalette {
-  if d {
-    surface_dark
-  } else {
-    surface_light
+  let base = if d { surface_dark } else { surface_light }
+  match accent_override_now() {
+    Some(c) =>
+    SurfacePalette::{
+      canvas: base.canvas,
+      grouped_bg: base.grouped_bg,
+      sidebar: base.sidebar,
+      card: base.card,
+      card_secondary: base.card_secondary,
+      ink: base.ink,
+      ink_secondary: base.ink_secondary,
+      ink_tertiary: base.ink_tertiary,
+      separator: base.separator,
+      separator_strong: base.separator_strong,
+      row_hover: base.row_hover,
+      row_selected: base.row_selected,
+      accent: c,
+      accent_tint: alpha(c, if d { 0.22 } else { 0.14 }),
+      positive: base.positive,
+      positive_bg: base.positive_bg,
+      warning: base.warning,
+      warning_bg: base.warning_bg,
+      danger: base.danger,
+      danger_bg: base.danger_bg,
+      code_bg: base.code_bg,
+      code_header: base.code_header,
+    }
+    None => base
   }
 }
 

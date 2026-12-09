@@ -1,0 +1,179 @@
+// Authentic Apple iOS Navigation Push/Pop stack transition (`NavPush`):
+// - Detail slides smoothly in from right (+W -> 0) and back out on pop (0 -> +W).
+// - Base page glides into subtle parallax (0 -> -0.28 * W) under a soft dimming scrim.
+// - Interactive left-edge swipe-back gesture uses `View::claims` directly on `det_wrap`,
+//   so taps anywhere (including left-edge Back buttons) pass straight through while rightward
+//   drags from the left edge smoothly claim the gesture and track 1:1.
+// - Uses the container's own laid-out width (`host.placed_now()`) so it works identically
+//   inside full-screen phones, split-view detail columns, and sheets.
+
+import "motion"
+import "signals"
+import "ui"
+import "view"
+
+let nav_push_spring : motion::Spec = motion::spring(ratio=1.08, stiffness=220.0, threshold=0.001)
+let nav_push_leave_ms : Double = 560.0
+
+pub fn liquid_nav_push_node(
+  parent : view::View,
+  pushed : () -> Bool,
+  base : (view::View) -> Unit,
+  detail : (view::View) -> Unit,
+  on_pop? : () -> Unit,
+  edge_top~ : Double = 0.0,
+  edge_bottom~ : Double = 0.0,
+  edge_width~ : Double = 24.0,
+  loc~ : String = "",
+) -> view::View {
+  let nav_way = motion::NodeWay::new(if signals::untracked(pushed) { 1.0 } else { 0.0 })
+  let drag_x = motion::NodeWay::new(0.0)
+  let drag_start_x : signals::Ref[Double] = ui::ref_new(0.0)
+  let drag_active : signals::Ref[Bool] = ui::ref_new(false)
+  parent.box(loc=loc, fn(host : view::View) -> Unit {
+    host
+    .width_share(view::Live::Is(1.0))
+    .height_share(view::Live::Is(1.0))
+    .clips(view::Live::Is(true))
+
+    let own_w = fn() -> Double {
+      let (_, _, pw, _) = host.placed_now()
+      if pw > 0.0 {
+        pw
+      } else {
+        let ww = host.window_w()
+        if ww > 0.0 { ww } else { 402.0 }
+      }
+    }
+
+    let eff_p = fn(v : view::View) -> Double {
+      let base_p = clamp(nav_way.shown(v), 0.0, 1.0)
+      let w = own_w()
+      let dx = clamp(drag_x.shown(v), 0.0, w)
+      clamp(base_p - dx / w, 0.0, 1.0)
+    }
+
+    let sync = fn(on : Bool) -> Unit {
+      let cur_p = eff_p(host)
+      drag_active.v = false
+      drag_x.put(0.0)
+      if ui::reduced_motion() {
+        nav_way.put(if on { 1.0 } else { 0.0 })
+      } else {
+        nav_way.put(cur_p)
+        nav_way.go(host, if on { 1.0 } else { 0.0 }, nav_push_spring)
+      }
+    }
+    host.reacts(at_start=false, pushed, sync)
+
+    // Layer 0: Base page with iOS -28% parallax slide under pushed detail
+    host.box(fn(base_wrap : view::View) -> Unit {
+      base_wrap
+      .width_share(view::Live::Is(1.0))
+      .height_share(view::Live::Is(1.0))
+      .drawn_off(view::Live::By(fn() {
+        let p = eff_p(base_wrap)
+        if p <= 0.0005 {
+          (0.0, 0.0)
+        } else {
+          let w = own_w()
+          (-w * 0.28 * p, 0.0)
+        }
+      }))
+      base(base_wrap)
+    })
+
+    // Layer 1: Soft iOS dimming scrim over base page during push
+    host.box(fn(scrim : view::View) -> Unit {
+      let _ = scrim
+      .over(view::Live::Is(true))
+      .points(view::Live::Is(false))
+      .ground(view::Live::By(fn() {
+        let p = eff_p(scrim)
+        if p <= 0.001 {
+          clear
+        } else {
+          let max_a = if is_dark_in(scrim) { 0.44 } else { 0.16 }
+          alpha(0x000000FFL, max_a * p)
+        }
+      }))
+    })
+
+    // Layer 2: Pushed detail page sliding in from right (+W -> 0) and out on pop (0 -> +W)
+    let shown = ovl_transitioned_bool(host, pushed, within=host)
+    host.show(
+      shown,
+      fn(det_wrap : view::View) -> Unit {
+        det_wrap
+        .over(view::Live::Is(true))
+        .width_share(view::Live::Is(1.0))
+        .height_share(view::Live::Is(1.0))
+        .ground(view::Live::By(fn() { surface_in(det_wrap).canvas }))
+        .shadow_outside(view::Live::Is(true))
+        .shadow(view::Live::By(fn() {
+          let p = eff_p(det_wrap)
+          if p > 0.005 && p < 0.995 {
+            (22.0, 0.0, alpha(0x000000FFL, if is_dark_in(det_wrap) { 0.50 } else { 0.22 }))
+          } else {
+            shadow_none
+          }
+        }))
+        .drawn_off(view::Live::By(fn() {
+          let p = eff_p(det_wrap)
+          let w = own_w()
+          (lerp(w, 0.0, p), 0.0)
+        }))
+        // Interactive iOS left-edge swipe-back via `View::claims` directly on `det_wrap`:
+        // taps pass cleanly to buttons underneath; rightward drags > 6pt from the left edge claim and track 1:1.
+        match on_pop {
+          Some(pop_fn) => {
+            let _ = det_wrap
+            .claims(
+              fn(dx : Double, dy : Double) -> Bool { dx > 6.0 && dx.abs() > dy.abs() },
+              from=fn(x : Double, y : Double) -> Bool {
+                let (_, _, _, ph) = host.placed_now()
+                signals::untracked(pushed) &&
+                x >= 0.0 &&
+                x <= edge_width &&
+                y >= edge_top &&
+                (edge_bottom <= 0.0 || ph <= 0.0 || y <= ph - edge_bottom)
+              },
+            )
+            .on_drag(whole=true, fn(d : view::Drag) -> Unit {
+              let w = own_w()
+              match d.kind {
+                Down => {
+                  drag_start_x.v = d.wx
+                  drag_active.v = true
+                }
+                Moved =>
+                if drag_active.v {
+                  let dx = clamp(d.wx - drag_start_x.v, 0.0, w)
+                  drag_x.put(dx)
+                }
+                Up =>
+                if drag_active.v {
+                  drag_active.v = false
+                  let dx = clamp(d.wx - drag_start_x.v, 0.0, w)
+                  if dx > w * 0.30 || d.vx() > 0.35 {
+                    pop_fn()
+                  } else {
+                    drag_x.go(det_wrap, 0.0, nav_push_spring)
+                  }
+                }
+                Off =>
+                if drag_active.v {
+                  drag_active.v = false
+                  drag_x.go(det_wrap, 0.0, nav_push_spring)
+                }
+              }
+            })
+          }
+          None => ()
+        }
+        detail(det_wrap)
+      },
+      leave=nav_push_leave_ms,
+    )
+  })
+}

@@ -153,12 +153,40 @@ pub let dark : Colors = Colors::{
   paper: 0x121212E6L,
 }
 
+let accent_override : signals::Signal[Option[Int64]] = signals::signal(None)
+
+/// Overrides the system accent colour reactively across all `lg` controls & surfaces (`None` restores default iOS Blue).
+pub fn set_accent(accent : Option[Int64]) -> Unit {
+  // Global accent switch notifies all theme-bound nodes; temporarily exempt from fanout_limit.
+  let prev = signals::fanout_limit.v
+  signals::fanout_limit.v = 0
+  accent_override.set(accent)
+  signals::fanout_limit.v = prev
+}
+
+/// Active accent override (`None` when using default Apple system blue).
+pub fn accent_override_now() -> Option[Int64] {
+  accent_override.get()
+}
+
 /// The colours for an explicit `dark` mode flag.
 pub fn colors_for(d : Bool) -> Colors {
-  if d {
-    dark
-  } else {
-    light
+  let base = if d { dark } else { light }
+  match accent_override.get() {
+    Some(c) =>
+    Colors::{
+      accent: c,
+      toggle_on: base.toggle_on,
+      track: base.track,
+      container: base.container,
+      dialog_container: base.dialog_container,
+      scrim: base.scrim,
+      content: base.content,
+      lens_idle: base.lens_idle,
+      blur_tint: base.blur_tint,
+      paper: base.paper,
+    }
+    None => base
   }
 }
 

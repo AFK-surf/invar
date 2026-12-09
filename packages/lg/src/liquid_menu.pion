@@ -140,7 +140,21 @@ pub fn liquid_menu_node(
   let cleaned = fn() -> Array[LiquidMenuEntry] { ovl_clean_menu_entries(entries()) }
   let (side, along) = ovl_beside_of(placement)
   let trigger = pop.trigger(parent, trigger_label, trigger_look, loc=loc)
-  let handoff = ovl_setup_trigger_handoff(trigger, shown_open, side, anchor_size, trigger_face)
+  let has_pill_trig = match trigger_face {
+    Some(_) => false
+    None => match trigger.lent(liquid_pill_trigger_lent) {
+      Some(_) => true
+      None => false
+    }
+  }
+  let handoff = ovl_setup_trigger_handoff(
+    trigger,
+    shown_open,
+    side,
+    anchor_size,
+    trigger_face,
+    attach_recoil=!has_pill_trig,
+  )
   pop.layer(
     host,
     menu_label,
@@ -148,164 +162,214 @@ pub fn liquid_menu_node(
     loc=loc,
     fn(v : view::View, opener : Option[view::View]) -> Unit {
       let live = fn() -> Bool { !v.leaving() }
+      let draw_menu_items = fn(content_box : view::View, menu : headless::Menu) -> Unit {
+        content_box
+        .padding(view::Live::Is((ovl_menu_pad, ovl_menu_pad, ovl_menu_pad, ovl_menu_pad)))
+        .gap(view::Live::Is(ovl_menu_item_gap_y))
+        let has_lead = fn() -> Bool { ovl_menu_has_lead(cleaned()) }
+        let list = cleaned()
+        let mut idx = 0
+        while idx < list.length() {
+          let d = list[idx]
+          if d.kind == 2 {
+            let _ = content_box.box(fn(sep : view::View) -> Unit {
+              sep.padding(view::Live::Is((ovl_menu_sep_px, ovl_menu_sep_py, ovl_menu_sep_px, ovl_menu_sep_py)))
+              let _ = sep.box(fn(line : view::View) -> Unit {
+                let _ = line
+                .height(view::Live::Is(Some(ovl_hairline_h)))
+                .ground(view::Live::By(fn() { ovl_hairline(is_dark_in(line)) }))
+                .says(view::Live::Is(Some(view::said(view::Role::Separator))))
+              })
+            })
+          } else if d.kind == 0 {
+            let label = d.label
+            let shortcut = d.shortcut
+            let icon = d.icon
+            let destructive = d.destructive
+            let disabled = d.disabled
+            let on_select = d.on_select
+            let _ = menu.item(
+              content_box,
+              fn() { label },
+              fn(_e) -> Unit {
+                if !disabled {
+                  set_open_tx(false)
+                  on_select()
+                }
+              },
+              fn(r : view::View, item : headless::MenuItem) -> Unit {
+                let ink = fn() -> Int64 {
+                  if destructive { ovl_destructive(is_dark_in(r)) } else { colors_in(r).content }
+                }
+                r
+                .row(view::Live::Is(true))
+                .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                .min_height(view::Live::Is(Some(ovl_menu_item_h)))
+                .padding(view::Live::Is((ovl_menu_item_px, ovl_menu_item_py, ovl_menu_item_px, ovl_menu_item_py)))
+                .gap(view::Live::Is(ovl_menu_item_gap))
+                .radius(view::Live::Is(ovl_menu_item_h / 2.0))
+                .alpha(view::Live::By(fn() { if item.disabled() { ovl_disabled_alpha } else { 1.0 } }))
+                ovl_attach_row_ground(
+                  r,
+                  fn() { item.hovered() || (item.focused() && item.focus_shown()) },
+                  fn() { item.pressed() },
+                  disabled=fn() { item.disabled() },
+                )
+                lg_focus_ring(r, fn() { item.focus_shown() })
+                r.show(has_lead, fn(col : view::View) -> Unit {
+                  col
+                  .width(view::Live::Is(Some(ovl_menu_check_w)))
+                  .height(view::Live::Is(Some(ovl_menu_icon_size)))
+                  .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                  .lies_along(view::Live::Is(view::Lies::Middle))
+                  match icon {
+                    Some(draw_icon) => draw_icon(col, ink)
+                    None => ()
+                  }
+                })
+                r.box(fn(w : view::View) -> Unit {
+                  let _ = w.grow(view::Live::Is(1.0)).words(view::Live::Is(label), look=words_at(ovl_type_body)).ink(view::Live::By(ink))
+                })
+                if shortcut != "" {
+                  let _ = r.box(fn(sc : view::View) -> Unit {
+                    let _ = sc.words(view::Live::Is(shortcut), look=words_at(ovl_type_meta)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sc)) }))
+                  })
+                }
+              },
+              disabled=fn() { disabled },
+              loc=loc,
+            )
+          } else {
+            let label = d.label
+            let shortcut = d.shortcut
+            let checked = d.checked
+            let disabled = d.disabled
+            let on_toggle = d.on_toggle
+            let _ = menu.check_item(
+              content_box,
+              fn() { label },
+              checked,
+              fn(_e) -> Unit {
+                if !disabled {
+                  on_toggle()
+                }
+              },
+              fn(r : view::View, item : headless::MenuItem) -> Unit {
+                r
+                .row(view::Live::Is(true))
+                .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                .min_height(view::Live::Is(Some(ovl_menu_item_h)))
+                .padding(view::Live::Is((ovl_menu_item_px, ovl_menu_item_py, ovl_menu_item_px, ovl_menu_item_py)))
+                .gap(view::Live::Is(ovl_menu_item_gap))
+                .radius(view::Live::Is(ovl_menu_item_h / 2.0))
+                .alpha(view::Live::By(fn() { if item.disabled() { ovl_disabled_alpha } else { 1.0 } }))
+                ovl_attach_row_ground(
+                  r,
+                  fn() { item.hovered() || (item.focused() && item.focus_shown()) },
+                  fn() { item.pressed() },
+                  disabled=fn() { item.disabled() },
+                )
+                lg_focus_ring(r, fn() { item.focus_shown() })
+                r.box(fn(col : view::View) -> Unit {
+                  col
+                  .width(view::Live::Is(Some(ovl_menu_check_w)))
+                  .height(view::Live::Is(Some(ovl_menu_icon_size)))
+                  .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                  .lies_along(view::Live::Is(view::Lies::Middle))
+                  col.show(fn() { item.checked() }, fn(chk : view::View) -> Unit {
+                    let _ = chk
+                    .width(view::Live::Is(Some(ovl_menu_icon_size)))
+                    .height(view::Live::Is(Some(ovl_menu_icon_size)))
+                    .shapes(view::Live::By(fn() { ovl_check_shapes(ovl_menu_icon_size, colors_in(chk).content) }))
+                  })
+                })
+                r.box(fn(w : view::View) -> Unit {
+                  let _ = w.grow(view::Live::Is(1.0)).words(view::Live::Is(label), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors_in(w).content }))
+                })
+                if shortcut != "" {
+                  let _ = r.box(fn(sc : view::View) -> Unit {
+                    let _ = sc.words(view::Live::Is(shortcut), look=words_at(ovl_type_meta)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sc)) }))
+                  })
+                }
+              },
+              disabled=fn() { disabled },
+              loc=loc,
+            )
+          }
+          idx += 1
+        }
+
+      }
+      let mut handled_by_pill = false
       match opener {
         Some(op) => {
-          let _ = v.beside(op.id(), side=side, along=along, offset=ovl_float_gap, padding=ovl_float_pad)
+          let morphs = signals::untracked(fn() { !v.glass_solid() && !ui::glass_solid() && !ui::reduced_motion() })
+          if morphs && has_pill_trig {
+            match op.lent(liquid_pill_trigger_lent) {
+              Some(trig) => {
+                let (_, _, aw, ah) = op.placed_window_now()
+                if aw >= 16.0 && ah >= 16.0 {
+                  handled_by_pill = true
+                  popover_attach_pill_trigger_morph(
+                    v,
+                    op,
+                    trig,
+                    side,
+                    along,
+                    0.0,
+                    ovl_menu_radius,
+                    0.0,
+                    fn(content_box : view::View) -> Unit {
+                      let _ = headless::menu(
+                        content_box,
+                        fn(panel : view::View, menu : headless::Menu) -> Unit {
+                          panel.min_width(view::Live::Is(Some(min_width))).max_width(view::Live::Is(Some(dmax(min_width, max_width))))
+                          draw_menu_items(panel, menu)
+                        },
+                        label=menu_label,
+                        on_close=fn() -> Unit {
+                          if signals::untracked(live) {
+                            set_open_tx(false)
+                          }
+                        },
+                        takes_focus=true,
+                        roving=true,
+                        loc=loc,
+                      )
+                    },
+                    loc=loc,
+                  )
+                }
+              }
+              None => ()
+            }
+          }
+          if !handled_by_pill {
+            let _ = v.beside(op.id(), side=side, along=along, offset=ovl_float_gap, padding=ovl_float_pad)
+          }
         }
         None => ()
       }
-      let _ = headless::menu(
-        v,
-        fn(panel : view::View, menu : headless::Menu) -> Unit {
-          panel.min_width(view::Live::Is(Some(min_width))).max_width(view::Live::Is(Some(dmax(min_width, max_width))))
-          let _ = ovl_attach_liquid_morph(v, panel, side, along, ovl_menu_radius, handoff, fn(content_box : view::View) -> Unit {
-            content_box
-            .padding(view::Live::Is((ovl_menu_pad, ovl_menu_pad, ovl_menu_pad, ovl_menu_pad)))
-            .gap(view::Live::Is(ovl_menu_item_gap_y))
-            let has_lead = fn() -> Bool { ovl_menu_has_lead(cleaned()) }
-            let list = cleaned()
-            let mut idx = 0
-            while idx < list.length() {
-              let d = list[idx]
-              if d.kind == 2 {
-                let _ = content_box.box(fn(sep : view::View) -> Unit {
-                  sep.padding(view::Live::Is((ovl_menu_sep_px, ovl_menu_sep_py, ovl_menu_sep_px, ovl_menu_sep_py)))
-                  let _ = sep.box(fn(line : view::View) -> Unit {
-                    let _ = line
-                    .height(view::Live::Is(Some(ovl_hairline_h)))
-                    .ground(view::Live::By(fn() { ovl_hairline(is_dark_in(line)) }))
-                    .says(view::Live::Is(Some(view::said(view::Role::Separator))))
-                  })
-                })
-              } else if d.kind == 0 {
-                let label = d.label
-                let shortcut = d.shortcut
-                let icon = d.icon
-                let destructive = d.destructive
-                let disabled = d.disabled
-                let on_select = d.on_select
-                let _ = menu.item(
-                  content_box,
-                  fn() { label },
-                  fn(_e) -> Unit {
-                    if !disabled {
-                      set_open_tx(false)
-                      on_select()
-                    }
-                  },
-                  fn(r : view::View, item : headless::MenuItem) -> Unit {
-                    let ink = fn() -> Int64 {
-                      if destructive { ovl_destructive(is_dark_in(r)) } else { colors_in(r).content }
-                    }
-                    r
-                    .row(view::Live::Is(true))
-                    .lines_up(view::Live::Is(Some(view::Along::Middle)))
-                    .min_height(view::Live::Is(Some(ovl_menu_item_h)))
-                    .padding(view::Live::Is((ovl_menu_item_px, ovl_menu_item_py, ovl_menu_item_px, ovl_menu_item_py)))
-                    .gap(view::Live::Is(ovl_menu_item_gap))
-                    .radius(view::Live::Is(ovl_menu_item_h / 2.0))
-                    .alpha(view::Live::By(fn() { if item.disabled() { ovl_disabled_alpha } else { 1.0 } }))
-                    ovl_attach_row_ground(
-                      r,
-                      fn() { item.hovered() || (item.focused() && item.focus_shown()) },
-                      fn() { item.pressed() },
-                      disabled=fn() { item.disabled() },
-                    )
-                    lg_focus_ring(r, fn() { item.focus_shown() })
-                    r.show(has_lead, fn(col : view::View) -> Unit {
-                      col
-                      .width(view::Live::Is(Some(ovl_menu_check_w)))
-                      .height(view::Live::Is(Some(ovl_menu_icon_size)))
-                      .lines_up(view::Live::Is(Some(view::Along::Middle)))
-                      .lies_along(view::Live::Is(view::Lies::Middle))
-                      match icon {
-                        Some(draw_icon) => draw_icon(col, ink)
-                        None => ()
-                      }
-                    })
-                    r.box(fn(w : view::View) -> Unit {
-                      let _ = w.grow(view::Live::Is(1.0)).words(view::Live::Is(label), look=words_at(ovl_type_body)).ink(view::Live::By(ink))
-                    })
-                    if shortcut != "" {
-                      let _ = r.box(fn(sc : view::View) -> Unit {
-                        let _ = sc.words(view::Live::Is(shortcut), look=words_at(ovl_type_meta)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sc)) }))
-                      })
-                    }
-                  },
-                  disabled=fn() { disabled },
-                  loc=loc,
-                )
-              } else {
-                let label = d.label
-                let shortcut = d.shortcut
-                let checked = d.checked
-                let disabled = d.disabled
-                let on_toggle = d.on_toggle
-                let _ = menu.check_item(
-                  content_box,
-                  fn() { label },
-                  checked,
-                  fn(_e) -> Unit {
-                    if !disabled {
-                      on_toggle()
-                    }
-                  },
-                  fn(r : view::View, item : headless::MenuItem) -> Unit {
-                    r
-                    .row(view::Live::Is(true))
-                    .lines_up(view::Live::Is(Some(view::Along::Middle)))
-                    .min_height(view::Live::Is(Some(ovl_menu_item_h)))
-                    .padding(view::Live::Is((ovl_menu_item_px, ovl_menu_item_py, ovl_menu_item_px, ovl_menu_item_py)))
-                    .gap(view::Live::Is(ovl_menu_item_gap))
-                    .radius(view::Live::Is(ovl_menu_item_h / 2.0))
-                    .alpha(view::Live::By(fn() { if item.disabled() { ovl_disabled_alpha } else { 1.0 } }))
-                    ovl_attach_row_ground(
-                      r,
-                      fn() { item.hovered() || (item.focused() && item.focus_shown()) },
-                      fn() { item.pressed() },
-                      disabled=fn() { item.disabled() },
-                    )
-                    lg_focus_ring(r, fn() { item.focus_shown() })
-                    r.box(fn(col : view::View) -> Unit {
-                      col
-                      .width(view::Live::Is(Some(ovl_menu_check_w)))
-                      .height(view::Live::Is(Some(ovl_menu_icon_size)))
-                      .lines_up(view::Live::Is(Some(view::Along::Middle)))
-                      .lies_along(view::Live::Is(view::Lies::Middle))
-                      col.show(fn() { item.checked() }, fn(chk : view::View) -> Unit {
-                        let _ = chk
-                        .width(view::Live::Is(Some(ovl_menu_icon_size)))
-                        .height(view::Live::Is(Some(ovl_menu_icon_size)))
-                        .shapes(view::Live::By(fn() { ovl_check_shapes(ovl_menu_icon_size, colors_in(chk).content) }))
-                      })
-                    })
-                    r.box(fn(w : view::View) -> Unit {
-                      let _ = w.grow(view::Live::Is(1.0)).words(view::Live::Is(label), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors_in(w).content }))
-                    })
-                    if shortcut != "" {
-                      let _ = r.box(fn(sc : view::View) -> Unit {
-                        let _ = sc.words(view::Live::Is(shortcut), look=words_at(ovl_type_meta)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sc)) }))
-                      })
-                    }
-                  },
-                  disabled=fn() { disabled },
-                  loc=loc,
-                )
-              }
-              idx += 1
+      if !handled_by_pill {
+        let _ = headless::menu(
+          v,
+          fn(panel : view::View, menu : headless::Menu) -> Unit {
+            panel.min_width(view::Live::Is(Some(min_width))).max_width(view::Live::Is(Some(dmax(min_width, max_width))))
+            let _ = ovl_attach_liquid_morph(v, panel, side, along, ovl_menu_radius, handoff, fn(content_box : view::View) -> Unit {
+              draw_menu_items(content_box, menu)
+            })
+          },
+          label=menu_label,
+          on_close=fn() -> Unit {
+            if signals::untracked(live) {
+              set_open_tx(false)
             }
-          })
-        },
-        label=menu_label,
-        on_close=fn() -> Unit {
-          if signals::untracked(live) {
-            set_open_tx(false)
-          }
-        },
-        takes_focus=true,
-        roving=true,
-        loc=loc,
-      )
+          },
+          takes_focus=true,
+          roving=true,
+          loc=loc,
+        )
+      }
     },
   )
   trigger
@@ -834,6 +898,7 @@ pub fn liquid_select_node(
   }
   let hit_h = dmax(ovl_select_h, ctrl_hit_least)
   let hit_out = (hit_h - ovl_select_h) / 2.0
+  let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
   let trigger = pop.trigger(
     parent,
     fn() -> String {
@@ -855,15 +920,19 @@ pub fn liquid_select_node(
       .row(view::Live::Is(true))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .lies_along(view::Live::Is(view::Lies::Middle))
-      .width(view::Live::Is(Some(width)))
       .height(view::Live::Is(Some(hit_h)))
       .margin(view::Live::Is((0.0, -hit_out, 0.0, -hit_out)))
-      .shrink(view::Live::Is(0.0))
+      if width > 0.0 {
+        let _ = t.width(view::Live::Is(Some(width))).shrink(view::Live::Is(0.0))
+      } else {
+        let _ = t.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).min_width(view::Live::Is(Some(120.0)))
+      }
       let _ = t.box(fn(pill : view::View) -> Unit {
+        pill_ref.v = Some(pill)
         pill
         .row(view::Live::Is(true))
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
-        .width(view::Live::Is(Some(width)))
+        .grow(view::Live::Is(1.0))
         .height(view::Live::Is(Some(ovl_select_h)))
         .radius(view::Live::Is(ovl_select_radius))
         .scale(view::Live::By(fn() { 1.0 - 0.02 * clamp(press_way.shown(pill), 0.0, 1.0) }))
@@ -888,22 +957,20 @@ pub fn liquid_select_node(
       })
     },
   )
+  let handoff_anchor = match pill_ref.v {
+    Some(p) => p
+    None => trigger
+  }
   let handoff = ovl_setup_trigger_handoff(
-    trigger,
+    handoff_anchor,
     open_fn,
     view::Side::Bottom,
-    (width, ovl_select_h),
+    (if width > 0.0 { width } else { 220.0 }, ovl_select_h),
     if is_flat { None } else { Some(draw_select_face) },
-    attach_recoil=false,
+    attach_recoil=is_flat,
   )
   trigger.alpha(view::Live::By(fn() {
-    if disabled() {
-      ovl_disabled_alpha
-    } else if handoff.is_bridging(trigger) {
-      0.0
-    } else {
-      1.0
-    }
+    if disabled() { ovl_disabled_alpha } else { 1.0 }
   }))
   pop.layer(
     host,
@@ -913,8 +980,8 @@ pub fn liquid_select_node(
     fn(v : view::View, opener : Option[view::View]) -> Unit {
       let live = fn() -> Bool { !v.leaving() }
       match opener {
-        Some(op) => {
-          let _ = v.beside(op.id(), side=view::Side::Bottom, along=view::Along::Start, offset=ovl_float_gap, padding=ovl_float_pad)
+        Some(_) => {
+          let _ = v.beside(handoff_anchor.id(), side=view::Side::Bottom, along=view::Along::Start, offset=ovl_float_gap, padding=ovl_float_pad)
         }
         None => ()
       }
@@ -931,7 +998,16 @@ pub fn liquid_select_node(
         loc=loc,
         fn(panel : view::View, menu : headless::Menu) -> Unit {
           // (a list as wide as its button, up to a menu's most unless the button is wider)
-          panel.min_width(view::Live::Is(Some(width))).max_width(view::Live::Is(Some(dmax(width, ovl_menu_max_w))))
+          panel
+          .min_width(view::Live::By(fn() {
+            let aw = handoff.anchor_size_now().0
+            Some(if aw > 40.0 { aw } else if width > 0.0 { width } else { 220.0 })
+          }))
+          .max_width(view::Live::By(fn() {
+            let aw = handoff.anchor_size_now().0
+            let pw = if aw > 40.0 { aw } else if width > 0.0 { width } else { 220.0 }
+            Some(dmax(pw, ovl_menu_max_w))
+          }))
           let _ = ovl_attach_liquid_morph(v, panel, view::Side::Bottom, view::Along::Start, ovl_menu_radius, handoff, fn(content_box : view::View) -> Unit {
             content_box
             .padding(view::Live::Is((ovl_menu_pad, ovl_menu_pad, ovl_menu_pad, ovl_menu_pad)))

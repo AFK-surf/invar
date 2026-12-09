@@ -331,7 +331,10 @@ fn ovl_destructive(d : Bool) -> Int64 {
 }
 
 fn ovl_accent_ink(d : Bool) -> Int64 {
-  if d { 0x4DA6FFFFL } else { 0x0066CCFFL }
+  match accent_override_now() {
+    Some(c) => c
+    None => if d { 0x4DA6FFFFL } else { 0x0066CCFFL }
+  }
 }
 
 fn ovl_track_color(d : Bool) -> Int64 {

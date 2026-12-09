@@ -1,0 +1,243 @@
+import "signals"
+import "ui"
+import "view"
+
+fn nav_find_word(t : ui::Tester, word : String) -> view::Drawn {
+  for d in t.drawn() {
+    if d.words == word {
+      return d
+    }
+  }
+  debug_assert(false, "missing drawn word: " + word)
+  t.drawn()[0]
+}
+
+test "lg_nav_push_animates_both_push_and_pop" {
+  set_dark(None)
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  let pushed = signals::signal(false)
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = liquid_nav_push_node(
+        root,
+        fn() { pushed.get() },
+        fn(b : view::View) -> Unit {
+          let _ = b.box(fn(c : view::View) -> Unit {
+            let _ = c.words(view::Live::Is("BasePage"), look=words_at(16.0))
+          })
+        },
+        fn(d : view::View) -> Unit {
+          let _ = d.box(fn(c : view::View) -> Unit {
+            let _ = c.words(view::Live::Is("DetailPage"), look=words_at(16.0))
+          })
+        },
+      )
+    },
+    w=402.0,
+    h=874.0,
+    theme=ui_theme,
+  )
+  t.run_shown(1000.0)
+  let b0 = nav_find_word(t, "BasePage")
+  debug_assert(b0.x >= -0.5 && b0.x <= 0.5, "base starts at x=0")
+
+  // Push -> detail slides in from right & base parallaxes left
+  pushed.set(true)
+  t.frame(ms=16.0)
+  t.frame(ms=64.0)
+  let d_mid = nav_find_word(t, "DetailPage")
+  debug_assert(d_mid.x > 5.0 && d_mid.x < 395.0, "detail slides in smoothly from right")
+
+  t.run_shown(1500.0)
+  let d_settled = nav_find_word(t, "DetailPage")
+  let b_settled = nav_find_word(t, "BasePage")
+  debug_assert(d_settled.x >= -0.5 && d_settled.x <= 0.5, "detail settles at x=0, got " + d_settled.x.to_string())
+  let exp_parallax = -402.0 * 0.28
+  debug_assert(
+    b_settled.x >= exp_parallax - 2.0 && b_settled.x <= exp_parallax + 2.0,
+    "base settles at -28% parallax, got " + b_settled.x.to_string(),
+  )
+  assert_apple_ui(t, label="nav_push_settled")
+
+  // Pop -> detail slides out cleanly and unmounts; base returns to x=0
+  pushed.set(false)
+  t.frame(ms=16.0)
+  t.frame(ms=64.0)
+  let d_pop_mid = nav_find_word(t, "DetailPage")
+  debug_assert(d_pop_mid.x > 5.0, "detail must animate back toward right on pop")
+
+  t.run_shown(1500.0)
+  let mut detail_still_drawn = false
+  for d in t.drawn() {
+    if d.words == "DetailPage" {
+      detail_still_drawn = true
+    }
+  }
+  debug_assert(!detail_still_drawn, "DetailPage must unmount after pop finishes")
+  let b_restored = nav_find_word(t, "BasePage")
+  debug_assert(b_restored.x >= -0.5 && b_restored.x <= 0.5, "base returns to x=0 after pop")
+  t.dispose()
+}
+
+test "lg_nav_push_uses_own_column_width_not_window_width" {
+  set_dark(None)
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  let pushed = signals::signal(false)
+  // 1000pt window with NavPush hosted inside a 300pt right-hand detail column (x = 700..1000)
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.row(view::Live::Is(true))
+      let _ = root.box(fn(side : view::View) -> Unit {
+        let _ = side.width(view::Live::Is(Some(700.0))).height_share(view::Live::Is(1.0))
+      })
+      let _ = root.box(fn(col : view::View) -> Unit {
+        col.width(view::Live::Is(Some(300.0))).height_share(view::Live::Is(1.0))
+        let _ = liquid_nav_push_node(
+          col,
+          fn() { pushed.get() },
+          fn(b : view::View) -> Unit {
+            let _ = b.box(fn(c : view::View) -> Unit {
+              let _ = c.words(view::Live::Is("ColBase"), look=words_at(16.0))
+            })
+          },
+          fn(d : view::View) -> Unit {
+            let _ = d.box(fn(c : view::View) -> Unit {
+              let _ = c.words(view::Live::Is("ColDetail"), look=words_at(16.0))
+            })
+          },
+        )
+      })
+    },
+    w=1000.0,
+    h=600.0,
+    theme=ui_theme,
+  )
+  t.run_shown(500.0)
+  let b0 = nav_find_word(t, "ColBase")
+  debug_assert(b0.x >= 699.5 && b0.x <= 700.5, "column base starts at x=700")
+
+  pushed.set(true)
+  t.frame(ms=16.0)
+  let d1 = nav_find_word(t, "ColDetail")
+  // Must start near column right edge (700 + 300 = 1000), NEVER 700 + 1000 = 1700!
+  debug_assert(d1.x <= 1005.0, "detail must slide using own 300pt width, not 1000pt window; got x=" + d1.x.to_string())
+
+  t.run_shown(1500.0)
+  let b1 = nav_find_word(t, "ColBase")
+  let d_end = nav_find_word(t, "ColDetail")
+  debug_assert(d_end.x >= 699.5 && d_end.x <= 700.5, "detail settles at column x=700")
+  // Parallax must be -28% of 300pt (-84pt => x=616), NOT -28% of 1000pt (-280pt => x=420)!
+  let exp_bx = 700.0 - 300.0 * 0.28
+  debug_assert(
+    b1.x >= exp_bx - 2.0 && b1.x <= exp_bx + 2.0,
+    "column parallax must be -28% of 300pt (~616), got " + b1.x.to_string(),
+  )
+  t.dispose()
+}
+
+test "lg_nav_push_interactive_swipe_back" {
+  set_dark(None)
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  let pushed = signals::signal(true)
+  let popped = signals::signal(false)
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = liquid_nav_push_node(
+        root,
+        fn() { pushed.get() },
+        fn(b : view::View) -> Unit {
+          let _ = b.box(fn(c : view::View) -> Unit {
+            let _ = c.words(view::Live::Is("SwipeBase"), look=words_at(16.0))
+          })
+        },
+        fn(d : view::View) -> Unit {
+          let _ = d.box(fn(c : view::View) -> Unit {
+            let _ = c.words(view::Live::Is("SwipeDetail"), look=words_at(16.0))
+          })
+        },
+        on_pop=fn() {
+          popped.set(true)
+          pushed.set(false)
+        },
+        edge_top=112.0,
+        edge_bottom=96.0,
+      )
+    },
+    w=402.0,
+    h=874.0,
+    theme=ui_theme,
+  )
+  t.run_shown(500.0)
+  t.press_at(8.0, 400.0)
+  t.move_to(80.0, 400.0)
+  t.frame(ms=16.0)
+  let d_drag = nav_find_word(t, "SwipeDetail")
+  debug_assert(d_drag.x > 40.0, "detail must track left-edge drag 1:1")
+  t.move_to(200.0, 400.0)
+  t.frame(ms=16.0)
+  t.release(200.0, 400.0)
+  t.frame(ms=16.0)
+  debug_assert(popped.get(), "releasing swipe past 30% width must invoke on_pop")
+  t.run_shown(1500.0)
+  let b_after = nav_find_word(t, "SwipeBase")
+  debug_assert(b_after.x >= -0.5 && b_after.x <= 0.5, "base restored to x=0 after swipe-back")
+  t.dispose()
+}
+
+test "lg_nav_push_left_edge_button_remains_clickable" {
+  set_dark(None)
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  let pushed = signals::signal(true)
+  let back_clicks = signals::signal(0)
+  let swipe_pops = signals::signal(0)
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = liquid_nav_push_node(
+        root,
+        fn() { pushed.get() },
+        fn(b : view::View) -> Unit {
+          let _ = b.box(fn(c : view::View) -> Unit {
+            let _ = c.words(view::Live::Is("ClickBase"), look=words_at(16.0))
+          })
+        },
+        fn(d : view::View) -> Unit {
+          let _ = liquid_button_node(
+            d,
+            fn() { "Back" },
+            fn() { back_clicks.set(back_clicks.get() + 1) },
+            height=44.0,
+          )
+        },
+        on_pop=fn() {
+          swipe_pops.set(swipe_pops.get() + 1)
+          pushed.set(false)
+        },
+      )
+    },
+    w=402.0,
+    h=874.0,
+    theme=ui_theme,
+  )
+  t.run_shown(500.0)
+  // Tap at x=14, y=22 (strictly inside the 24pt left swipe-back edge!) -> MUST trigger Back button, NOT be swallowed!
+  t.press_at(14.0, 22.0)
+  t.release(14.0, 22.0)
+  t.frame(ms=16.0)
+  debug_assert(back_clicks.get() == 1, "Back button at x=14 inside left edge must remain clickable, got " + back_clicks.get().to_string())
+  debug_assert(swipe_pops.get() == 0, "Tap must not trigger swipe pop")
+
+  // Rightward drag from x=8 -> x=200 still triggers swipe-back on_pop!
+  t.press_at(8.0, 400.0)
+  t.move_to(80.0, 400.0)
+  t.frame(ms=16.0)
+  t.move_to(200.0, 400.0)
+  t.frame(ms=16.0)
+  t.release(200.0, 400.0)
+  t.frame(ms=16.0)
+  debug_assert(swipe_pops.get() == 1, "Left-edge rightward swipe must still invoke on_pop")
+  t.dispose()
+}
