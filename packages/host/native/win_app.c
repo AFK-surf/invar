@@ -2876,6 +2876,8 @@ static int win_open(moonbit_string_t what) {
 // of its own, MBUI_WINDOW), 1 one opened, 2 one to the front, 3 one closed by the app, 4 the window in place now, 5 a
 // window's title set to `what` (`wid` -1: the window in place's). 2 with `wid` 0 brings the first back (put away or
 // hidden: bring_back).
+static HMONITOR win_monitor_at_cursor(void);
+
 int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
   HWND h = wid > 0 && wid < MB_WINS ? win_slots[wid].h : NULL;
   switch (op) {
@@ -2924,6 +2926,8 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       if (!mon || !GetMonitorInfoW(mon, &mi)) return 0;
       SetWindowPos(h, NULL, mi.rcMonitor.left, mi.rcMonitor.top, 0, 0,
                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+      tray_last_mon = NULL;
+      tray_last_scale = 0.0;
       UINT ndpi = GetDpiForWindow(h);
       if (ndpi > 0) s->scale = ndpi / 96.0;
       s->want_frame = 1;
