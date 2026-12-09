@@ -28,6 +28,7 @@
 #include "win_suspend.h"
 #include "win_backdrop.h"
 #include "win_embed_sched.h"
+#include "win_ime.h"
 #include "display_capture_math.h"
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011u
@@ -759,10 +760,12 @@ static void ime_sync(void) {
   if (want) {
     ImmAssociateContextEx(ws->h, NULL, IACE_DEFAULT);
   } else {
-    HIMC imc = ImmGetContext(ws->h);
-    if (imc) {
-      ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
-      ImmReleaseContext(ws->h, imc);
+    if (mb_win_ime_can_cancel_composition(ws->h, GetFocus())) {
+      HIMC imc = ImmGetContext(ws->h);
+      if (imc) {
+        ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+        ImmReleaseContext(ws->h, imc);
+      }
     }
     ImmAssociateContextEx(ws->h, NULL, 0);
     // (a field still taking the keys is told its composition went)
@@ -783,6 +786,7 @@ void mb_host_ime_action(int32_t kind) {
 void mb_host_ime_let_go(void) {
   if (!ws->marked_len) return;
   ws->marked_len = 0;
+  if (!mb_win_ime_can_cancel_composition(ws->h, GetFocus())) return;
   HIMC imc = ImmGetContext(ws->h);
   if (!imc) return;
   ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
@@ -794,7 +798,7 @@ void mb_host_ime_field_session(int32_t session) {
 }
 
 static void ime_place(void) {
-  if (!ws->ime_active) return;
+  if (!mb_win_ime_can_place(ws->ime_active, ws->h, GetFocus())) return;
   int x = (int)lround(ws->caret[0] * ws->scale), y = (int)lround(ws->caret[1] * ws->scale);
   int b = (int)lround((ws->caret[1] + ws->caret[3]) * ws->scale);
   SetCaretPos(x, y);  // some input methods follow the system caret
@@ -1959,6 +1963,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SETFOCUS:
       if (render_ready) mb_cb.key(0, mods_now());
       catch_keys_focus(1);
+      ime_sync();
       if (ws->ime_active) {
         CreateCaret(h, NULL, 1, (int)lround(ws->caret[3] * ws->scale));
         ime_place();
@@ -3350,9 +3355,10 @@ void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moo
   ws->caret[1] = y;
   ws->caret[2] = w;
   ws->caret[3] = h;
-  if (ws->ime_active && !was) {
-    if (GetFocus() == ws->h) CreateCaret(ws->h, NULL, 1, (int)lround(h * ws->scale));
-  } else if (!ws->ime_active && was) {
+  HWND focused = GetFocus();
+  if (mb_win_ime_should_create_caret(ws->ime_active, was, ws->h, focused)) {
+    CreateCaret(ws->h, NULL, 1, (int)lround(h * ws->scale));
+  } else if (mb_win_ime_should_destroy_caret(ws->ime_active, was, ws->h, focused)) {
     DestroyCaret();
   }
   // (the input method given or taken by the field's kind too: mb_host_ime_action, said just before this)
