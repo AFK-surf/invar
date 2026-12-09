@@ -858,3 +858,88 @@ test "p4 messages: documented ordinary handler suffix routing matches unbudgeted
   let sliced = p4_suffix_handler_route(4.0)
   p4_assert(normal == "lead,hand" && sliced == normal, "suffix routing mismatch: unbudgeted=\{normal} budgeted=\{sliced}")
 }
+
+///|
+test "p4 messages: superseded replacement commits in same frame even with slow ordinary handler" {
+  let clock = signals::ref_new(0.0)
+  let seen : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  set_work_clock(Some(fn() { clock.v }))
+  on_messages_supersede("p4_v5", fn(items) {
+    let plan = Array::make(items.length(), -1)
+    if items.length() == 4 {
+      plan[0] = 2
+    }
+    plan
+  })
+  on_message("p4_v5", fn(j, _) { seen.push(j) })
+  on_message("p4_w5", fn(j, _) {
+    seen.push(j)
+    clock.v += 6.0
+  })
+  t.post("p4_v5", "delta")
+  t.post("p4_w5", "slow")
+  t.post("p4_v5", "whole")
+  t.post("p4_w5", "tail")
+  t.frame()
+  let first = seen.join(",")
+  t.frame()
+  let eventual = seen.join(",")
+  t.dispose()
+  set_work_clock(None)
+  p4_assert(first == "slow,whole" && eventual == "slow,whole,tail", "expected slow,whole then tail; got first=\{first} eventual=\{eventual}")
+}
+
+///|
+test "p4 messages: staged buffer compacts under steady streaming backlog without retaining consumed entries" {
+  let clock = signals::ref_new(0.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  set_work_clock(Some(fn() { clock.v }))
+  on_message_said("p4_stream5", fn(_, _) {
+    clock.v += 6.0
+    true
+  })
+  for i in 0..<16 {
+    t.post("p4_stream5", i.to_string())
+  }
+  for i in 0..<128 {
+    t.frame()
+    t.post("p4_stream5", (i + 16).to_string())
+  }
+  let occupied = messages_staged.length()
+  let pending = occupied - messages_staged_head.v
+  t.dispose()
+  set_work_clock(None)
+  p4_assert(occupied <= 32, "128 steady deliveries must compact staged array <=32, got occupied=\{occupied} pending=\{pending}")
+}
+
+///|
+fn p4_route_across_snapshot(budget : Bool) -> String {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() {
+    if budget { set_frame_work_budget(4.0, max_msgs=1) } else { set_frame_work_budget(0.0) }
+  })
+  let seen : Array[String] = []
+  set_work_clock(Some(fn() { 0.0 }))
+  on_message("p4_snap_first", fn(_, _) { seen.push("lead") })
+  on_message("p4_snap_second", fn(j, _) { seen.push("hand-" + j) })
+  on_message_said("p4_snap_second", fn(j, _) {
+    seen.push("said-" + j)
+    true
+  })
+  t.post("p4_snap_first", "ack")
+  t.post("p4_snap_second", "old")
+  t.frame()
+  t.post("p4_snap_second", "new")
+  t.frame()
+  t.frame()
+  t.dispose()
+  set_work_clock(None)
+  seen.join(",")
+}
+
+///|
+test "p4 messages: ordinary suffix persists strictly to original host snapshot boundary then resumes said" {
+  let normal = p4_route_across_snapshot(false)
+  let sliced = p4_route_across_snapshot(true)
+  p4_assert(normal == "lead,hand-old,said-new" && sliced == normal, "snapshot boundary mismatch: unbudgeted=\{normal} budgeted=\{sliced}")
+}

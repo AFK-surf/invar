@@ -245,6 +245,24 @@ fn frame_budget_exceeded_now() -> Bool {
 }
 
 ///|
+fn messages_in_compact() -> Unit {
+  if messages_in_empty() {
+    messages_in_clear()
+    return
+  }
+  let h = messages_in_head.v
+  if h >= 16 && h * 2 >= messages_in.length() {
+    let kept : Array[(String, String, Option[Bytes], Int, Bool, Int, Int)] = []
+    for i in h..<messages_in.length() {
+      kept.push(messages_in[i])
+    }
+    messages_in.clear()
+    messages_in_head.v = 0
+    messages_in.extend(kept)
+  }
+}
+
+///|
 fn messages_staged_empty() -> Bool {
   messages_staged_head.v >= messages_staged.length()
 }
@@ -253,6 +271,24 @@ fn messages_staged_empty() -> Bool {
 fn messages_staged_clear() -> Unit {
   messages_staged.clear()
   messages_staged_head.v = 0
+}
+
+///|
+fn messages_staged_compact() -> Unit {
+  if messages_staged_empty() {
+    messages_staged_clear()
+    return
+  }
+  let h = messages_staged_head.v
+  if h >= 16 && h * 2 >= messages_staged.length() {
+    let kept : Array[(String, String, Option[Bytes], Int, Int, Int)] = []
+    for i in h..<messages_staged.length() {
+      kept.push(messages_staged[i])
+    }
+    messages_staged.clear()
+    messages_staged_head.v = 0
+    messages_staged.extend(kept)
+  }
 }
 
 ///|
@@ -316,6 +352,7 @@ fn messages_reset() -> Unit {
   frame_msgs_bytes.v = 0
   frame_budget_seq.v = 0
   messages_atomic_group_seq.v = 0
+  messages_snap_ordinary.v = false
   replay_mode.v = false
   channel_epochs.clear()
   messages_tail_left.v = false
@@ -488,16 +525,30 @@ fn try_said_in_frame(
   }
 }
 
+fn advance_host_snapshot_if_drained() -> Unit {
+  messages_staged_drop_stale()
+  if messages_in_empty() && messages_staged_empty() && hostapi::post_peek_bytes() < 0 {
+    messages_snap_ordinary.v = false
+    if hostapi::post_take() > 0 {
+      messages_tail_left.v = true
+    }
+  }
+}
+
 ///|
 /// Admit one bounded FIFO batch into `messages_staged[base..base+win_len]` for the current frame,
 /// compute one unified supersession plan across all channels, notify any legacy `on_messages_ahead`
 /// channels over their prefix `0..=ahead_last`, and dispatch strictly in FIFO order:
 /// - `0..=ahead_last` runs atomically inside one `view_event` (and tags any ordinary fallback with
-///   the same `atomic_group` so `take_messages` also commits it in one `view_event`).
-/// - Once any item falls back to `messages_in`, the remaining items of this batch transfer to
-///   `messages_in` using the exact same `skip_target` plan (never re-trying `said`).
+///   the same positive `atomic_group` so `take_messages` also commits it in one `view_event`).
+/// - Items committed by `on_messages_supersede` (`<= must_reach`) carry `atomic_group = -1` so
+///   `take_messages` commits through the superseding target in the same frame even past deadline.
+/// - Once any item in the current host snapshot falls back to `messages_in`, `messages_snap_ordinary`
+///   stays true until the entire original host snapshot drains (never pulling the next host snapshot
+///   until `messages_staged` and host `post_taken` are both empty).
 fn messages_arrive_one_batch(seq : Int) -> Bool {
   messages_staged_drop_stale()
+  messages_staged_compact()
   let win_cap = if !message_ahead.is_empty() { 8 } else { 16 }
   let base = messages_staged_head.v
   let mut win_len = 0
@@ -582,7 +633,9 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
     }
   }
   let ahead_group = if ahead_last >= 0 { next_atomic_group_id() } else { 0 }
+  let must_reach = signals::ref_new(-1)
   let transfer_rest = fn(from_k : Int) {
+    messages_snap_ordinary.v = true
     let mut j = from_k
     while j < win_len {
       let mj = messages_staged[base + j]
@@ -595,16 +648,25 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
         let tj = skip_target[j]
         let tmj = messages_staged[base + tj]
         if channel_epoch(tmj.0) == tmj.3 {
+          if tj > must_reach.v {
+            must_reach.v = tj
+          }
           j += 1
           continue
         }
       }
-      let grp = if j <= ahead_last { ahead_group } else { 0 }
+      let grp = if j <= ahead_last { ahead_group } else if j <= must_reach.v { -1 } else { 0 }
       messages_in.push((mj.0, mj.1, mj.2, mj.3, false, grp, mj.5))
       j += 1
     }
   }
-  let must_reach = signals::ref_new(-1)
+  // If an earlier batch of the SAME host snapshot already fell back to ordinary handlers, keep
+  // routing this snapshot's remaining items directly to `messages_in` (still applying `skip_target`).
+  if messages_snap_ordinary.v {
+    transfer_rest(0)
+    messages_staged_compact()
+    return false
+  }
   let fell_to_handler = signals::ref_new(false)
   // 3. Atomic legacy `ahead` prefix `0..=ahead_last` in ONE `view_event`.
   if ahead_last >= 0 {
@@ -690,7 +752,8 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
           continue
         }
       }
-      if !try_said_in_frame(m.0, m.1, m.2, m.3, m.5, 0) {
+      let grp = if k <= must_reach.v { -1 } else { 0 }
+      if !try_said_in_frame(m.0, m.1, m.2, m.3, m.5, grp) {
         transfer_rest(k + 1)
         fell_to_handler.v = true
         break
@@ -698,9 +761,7 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
       k += 1
     }
   }
-  if messages_staged_empty() {
-    messages_staged_clear()
-  }
+  messages_staged_compact()
   !fell_to_handler.v && !stopped_on_budget
 }
 
@@ -710,6 +771,7 @@ fn messages_arrive() -> Unit {
   messages_handed_between.v = 0
   messages_tail_left.v = false
   if !frame_budget_enabled() {
+    messages_snap_ordinary.v = false
     let came : Array[(String, String, Option[Bytes], Int)] = []
     if !messages_staged_empty() {
       for i in messages_staged_head.v..<messages_staged.length() {
@@ -725,14 +787,18 @@ fn messages_arrive() -> Unit {
     }
     messages_take(came)
   } else {
-    hostapi::post_take() |> ignore
+    // Only pull a new host snapshot when the previous snapshot has completely drained.
+    if messages_in_empty() && messages_staged_empty() && hostapi::post_peek_bytes() < 0 {
+      messages_snap_ordinary.v = false
+      hostapi::post_take() |> ignore
+    }
     let seq = frame_budget_seq.v
     while messages_in_empty() {
       if !messages_arrive_one_batch(seq) {
         break
       }
     }
-    messages_staged_drop_stale()
+    advance_host_snapshot_if_drained()
     if !messages_staged_empty() || hostapi::post_peek_bytes() >= 0 {
       messages_tail_left.v = true
     }
@@ -762,12 +828,25 @@ fn messages_between() -> Unit {
   // (`frame_hidden()`), keep between-frame `said` delivery alive.
   if frame_budget_enabled() && app_visible() && !hostapi::frame_hidden() {
     messages_staged_drop_stale()
-    if !messages_staged_empty() || hostapi::post_take() > 0 || hostapi::post_peek_bytes() >= 0 {
+    if !messages_staged_empty() || hostapi::post_peek_bytes() >= 0 {
+      messages_tail_left.v = true
+      h_frame_owed()
+      return
+    }
+    // Current host snapshot is empty; safe to check/pull next arrival without merging snapshots.
+    if messages_in_empty() {
+      messages_snap_ordinary.v = false
+      if hostapi::post_take() > 0 {
+        messages_tail_left.v = true
+        h_frame_owed()
+      }
+    } else {
       messages_tail_left.v = true
       h_frame_owed()
     }
     return
   }
+  messages_snap_ordinary.v = false
   let came : Array[(String, String, Option[Bytes], Int)] = []
   if !messages_staged_empty() {
     for i in messages_staged_head.v..<messages_staged.length() {
@@ -927,19 +1006,18 @@ fn take_messages() -> Unit {
       }
       continue
     }
+    let must_commit = grp < 0
     if m.6 != seq {
       let m_bytes = message_byte_len(m.0, m.1, m.2)
-      if !can_admit_next_budgeted(m_bytes) {
+      if !must_commit && !can_admit_next_budgeted(m_bytes) {
         break
       }
       bill_frame_item(m_bytes)
-    } else if dispatched > 0 && frame_budget_exceeded_now() {
+    } else if !must_commit && dispatched > 0 && frame_budget_exceeded_now() {
       break
     }
     messages_in_head.v += 1
-    if messages_in_empty() {
-      messages_in_clear()
-    }
+    messages_in_compact()
     dispatched += 1
     view_event(fn() {
       if channel_epoch(m.0) == m.3 {
@@ -949,7 +1027,7 @@ fn take_messages() -> Unit {
   }
   signals::pop_owner(owner_depth)
   signals::pop_untracked(was)
-  messages_staged_drop_stale()
+  advance_host_snapshot_if_drained()
   messages_tail_left.v = !messages_in_empty() || !messages_staged_empty() || hostapi::post_peek_bytes() >= 0
 }
 

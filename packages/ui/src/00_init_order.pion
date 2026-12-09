@@ -1669,6 +1669,8 @@ let frame_budget_seq : signals::Ref[Int] = signals::ref_new(0)
 
 let messages_atomic_group_seq : signals::Ref[Int] = signals::ref_new(0)
 
+let messages_snap_ordinary : signals::Ref[Bool] = signals::ref_new(false)
+
 let frame_work_budget_ms : signals::Ref[Double] = signals::ref_new(0.0)
 
 let frame_msgs_max : signals::Ref[Int] = signals::ref_new(0)
