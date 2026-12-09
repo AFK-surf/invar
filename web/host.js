@@ -222,34 +222,41 @@
   let nextPick = 1, nextHeld = 1;
   H.pickStart = (kind) => {
     const id = nextPick++;
-    const k = kind & 15, hold = (kind & 16) !== 0;
+    const k = kind & 15, hold = (kind & 16) !== 0, holdAll = hold && (kind & 32) !== 0;
     const input = document.createElement('input');
     input.type = 'file';
     input.multiple = k !== 3;
     if (k === 1) input.accept = 'image/*,video/*';
     if (k === 3) { input.accept = 'image/*'; input.capture = 'environment'; }
-    const pick = { state: 0, files: [] };
+    const pick = { state: 0, files: [], heldIds: [], taken: false, cancelled: false };
     picks.set(id, pick);
-    const done = (files) => {
+    const done = (files, heldIds = []) => {
+      if (pick.cancelled || picks.get(id) !== pick) {
+        for (const h of heldIds) heldFiles.delete(h);
+        return;
+      }
       if (pick.state !== 0) return;
       pick.files = files;
+      pick.heldIds = heldIds;
       pick.state = 1;
       tell(OUTSIDE_PICK, id, 1);
       H.requestFrame();
     };
     input.addEventListener('cancel', () => done([]));
     input.addEventListener('change', async () => {
-      const out = [];
+      const out = [], heldIds = [];
       for (const f of input.files || []) {
-        if (hold && f.size > HOLD_OVER) {
+        if (pick.cancelled) break;
+        if (holdAll || (hold && f.size > HOLD_OVER)) {
           const h = nextHeld++;
           heldFiles.set(h, f);
+          heldIds.push(h);
           out.push({ name: f.name, bytes: new Uint8Array(0), info: `${h}\t${f.size}\t` });
         } else {
           try { out.push({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()), info: `0\t${f.size}\t` }); } catch (e) { /* unreadable: left out */ }
         }
       }
-      done(out);
+      done(out, heldIds);
     });
     input.click();
     return id;
@@ -258,8 +265,22 @@
   H.pickCount = (id) => picks.get(id)?.files.length || 0;
   H.pickName = (id, i) => picks.get(id)?.files[i]?.name || '';
   H.pickBytes = (id, i) => picks.get(id)?.files[i]?.bytes || new Uint8Array(0);
-  H.pickInfo = (id, i) => picks.get(id)?.files[i]?.info || '';
-  H.pickEnd = (id) => { picks.delete(id); };
+  H.pickInfo = (id, i) => {
+    const p = picks.get(id);
+    if (!p) return '';
+    p.taken = true;
+    return p.files[i]?.info || '';
+  };
+  H.pickEnd = (id) => {
+    const p = picks.get(id);
+    if (p) {
+      p.cancelled = true;
+      if (!p.taken) {
+        for (const h of p.heldIds) heldFiles.delete(h);
+      }
+    }
+    picks.delete(id);
+  };
   // a file held (Picked.held) taken by whoever sends it up: its File, let go here
   H.heldFile = (h) => { const f = heldFiles.get(h); heldFiles.delete(h); return f || null; };
   H.pickRelease = (h) => { heldFiles.delete(h); };

@@ -142,6 +142,15 @@ public final class ShareStoreTest {
             String[] leftover = pickStage.list();
             check(leftover == null || leftover.length == 0, "no temp file left behind after tooLarge");
 
+            // 7b. streamToFile (used by hold=true + by_path=true unknown-size streams): 0-byte, exact cap, overflow cleanup.
+            File zeroDest = new File(pickStage, "zero.bin");
+            long zw = ShareStore.streamToFile(new ByteArrayInputStream(new byte[0]), zeroDest, 4096);
+            check(zw == 0 && zeroDest.isFile() && zeroDest.length() == 0, "streamToFile preserves 0-byte unknown-size stream");
+            zeroDest.delete();
+            File overDest = new File(pickStage, "over.bin");
+            long ow = ShareStore.streamToFile(new ByteArrayInputStream(new byte[5000]), overDest, 4096);
+            check(ow == -1L && !overDest.exists(), "streamToFile rejects > maxBytes and deletes partial temp file");
+
             // 8. WebFileChooser lifecycle (single, multi, cancel, destroy cleanup).
             WebFileChooser<String> chooser = new WebFileChooser<>();
             final String[][] got = new String[3][];

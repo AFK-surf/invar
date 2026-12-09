@@ -51,8 +51,13 @@ public final class Picks {
         final List<String> names = new ArrayList<>();
         final List<byte[]> bytes = new ArrayList<>();
         final List<String> infos = new ArrayList<>();
+        final List<Integer> heldIds = new ArrayList<>();
         /** a file bigger than WHOLE may be held (the asker sends it up through the core), else each is read whole */
         boolean hold;
+        /** hold=true + by_path=true (bits 16|32): hold EVERY picked file with 0 bytes read into RAM up front */
+        boolean holdAll;
+        volatile boolean taken;
+        volatile boolean cancelled;
         /** a photo taken now: where the camera writes it whole (the cache's camera/), else only its small preview */
         File photo;
     }
@@ -122,6 +127,7 @@ public final class Picks {
         int id = next++;
         Ask ask = new Ask();
         ask.hold = (kind & 16) != 0;
+        ask.holdAll = ask.hold && (kind & 32) != 0;
         int what = kind & 15;
         asks.put(id, ask);
         String given = Os.getenv("MBUI_PICK_FILES");
@@ -137,7 +143,25 @@ public final class Picks {
         Ask k = asks.get(id);
         if (k == null) return;
         for (String p : paths) {
+            if (k.cancelled) break;
             File f = new File(p);
+            if (k.holdAll) {
+                if (!f.isFile()) continue;
+                long len = f.length();
+                if (len < 0 || len > MAX) continue;
+                int h;
+                synchronized (Picks.class) {
+                    h = nextHeld++;
+                }
+                held.put(h, new Held(null, f, len, false));
+                synchronized (k) {
+                    k.heldIds.add(h);
+                    k.names.add(f.getName());
+                    k.bytes.add(new byte[0]);
+                    k.infos.add(h + "\t" + len + "\t");
+                }
+                continue;
+            }
             try (InputStream in = new java.io.FileInputStream(f)) {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 byte[] buf = new byte[1 << 16];
@@ -151,7 +175,7 @@ public final class Picks {
                 Host.log("pick: " + p + ": " + e);
             }
         }
-        done(id, k.names.isEmpty() ? -1 : 1);
+        done(id, k, k.names.isEmpty() ? -1 : 1);
     }
 
     private static void open(int id, int kind) {
@@ -210,10 +234,26 @@ public final class Picks {
         return i;
     }
 
+    private static void done(int id, Ask k, int state) {
+        boolean cancelled = false;
+        if (k != null) {
+            synchronized (k) {
+                if (k.cancelled || asks.get(id) != k) {
+                    cancelled = true;
+                    for (int h : k.heldIds) release(h);
+                    k.heldIds.clear();
+                } else {
+                    k.state = state;
+                }
+            }
+        }
+        if (!cancelled) {
+            Native.tell(Native.OUTSIDE_PICK, id, state);
+        }
+    }
+
     private static void done(int id, int state) {
-        Ask k = asks.get(id);
-        if (k != null) k.state = state;
-        Native.tell(Native.OUTSIDE_PICK, id, state);
+        done(id, asks.get(id), state);
     }
 
     /** MainActivity.onActivityResult: a picker answered. */
@@ -239,23 +279,36 @@ public final class Picks {
         File cacheDir = appCtx.getCacheDir();
         new Thread(() -> {
             List<Uri> uris = new ArrayList<>();
-            if (taken != null && taken.length() > 0) {
-                try (InputStream in = new java.io.FileInputStream(taken)) {
-                    ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    byte[] buf = new byte[1 << 16];
-                    for (int r; (r = in.read(buf)) > 0; ) out.write(buf, 0, r);
+            File takenFile = taken;
+            if (takenFile != null && takenFile.length() > 0) {
+                if (k.holdAll && takenFile.length() <= MAX) {
+                    long len = takenFile.length();
+                    int h = holdStagedFile(takenFile, len);
                     synchronized (k) {
-                        k.names.add(taken.getName());
-                        k.bytes.add(out.toByteArray());
-                        k.infos.add("");
+                        k.heldIds.add(h);
+                        k.names.add(takenFile.getName());
+                        k.bytes.add(new byte[0]);
+                        k.infos.add(h + "\t" + len + "\t");
                     }
-                } catch (Exception e) {
-                    Host.log("pick: " + taken + ": " + e);
+                    takenFile = null;
+                } else {
+                    try (InputStream in = new java.io.FileInputStream(takenFile)) {
+                        ByteArrayOutputStream out = new ByteArrayOutputStream();
+                        byte[] buf = new byte[1 << 16];
+                        for (int r; (r = in.read(buf)) > 0; ) out.write(buf, 0, r);
+                        synchronized (k) {
+                            k.names.add(takenFile.getName());
+                            k.bytes.add(out.toByteArray());
+                            k.infos.add("");
+                        }
+                    } catch (Exception e) {
+                        Host.log("pick: " + takenFile + ": " + e);
+                    }
                 }
             }
-            if (taken != null) taken.delete();
+            if (takenFile != null) takenFile.delete();
             if (!k.names.isEmpty() || data == null) {
-                done(id, k.names.isEmpty() ? -1 : 1);
+                done(id, k, k.names.isEmpty() ? -1 : 1);
                 return;
             }
             if (data.getClipData() != null) {
@@ -265,16 +318,39 @@ public final class Picks {
             }
             Bitmap photo = uris.isEmpty() && data.getExtras() != null ? (Bitmap) data.getExtras().get("data") : null;
             if (photo != null) {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                photo.compress(Bitmap.CompressFormat.JPEG, 90, out);
-                synchronized (k) {
-                    k.names.add("photo-" + System.currentTimeMillis() + ".jpg");
-                    k.bytes.add(out.toByteArray());
-                    k.infos.add("");
+                String pname = "photo-" + System.currentTimeMillis() + ".jpg";
+                if (k.holdAll && cacheDir != null) {
+                    File stageDir = new File(cacheDir, ShareStore.PICKED_STAGED_DIR);
+                    if (stageDir.isDirectory() || stageDir.mkdirs()) {
+                        File dest = new File(stageDir, "pick-" + ShareStore.nextToken(System.currentTimeMillis()) + ".jpg");
+                        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(dest)) {
+                            photo.compress(Bitmap.CompressFormat.JPEG, 90, fos);
+                            fos.flush();
+                            long len = dest.length();
+                            int h = holdStagedFile(dest, len);
+                            synchronized (k) {
+                                k.heldIds.add(h);
+                                k.names.add(pname);
+                                k.bytes.add(new byte[0]);
+                                k.infos.add(h + "\t" + len + "\t");
+                            }
+                        } catch (Exception e) {
+                            dest.delete();
+                            Host.log("pick: " + pname + ": " + e);
+                        }
+                    }
+                } else {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    photo.compress(Bitmap.CompressFormat.JPEG, 90, out);
+                    synchronized (k) {
+                        k.names.add(pname);
+                        k.bytes.add(out.toByteArray());
+                        k.infos.add("");
+                    }
                 }
             }
             read(id, cr, cacheDir, k, uris);
-            done(id, k.names.isEmpty() ? -1 : 1);
+            done(id, k, k.names.isEmpty() ? -1 : 1);
         }, "invar-pick").start();
         return true;
     }
@@ -292,6 +368,7 @@ public final class Picks {
         }
         JSONArray skipped = new JSONArray();
         for (Uri u : uris) {
+            if (k.cancelled) break;
             if (u == null) continue;
             String name = "file";
             long size = -1;
@@ -309,16 +386,50 @@ public final class Picks {
                 skipped.put(name);
                 continue;
             }
-            if (k.hold && size > WHOLE) {
+            if ((k.holdAll && size >= 0) || (k.hold && size > WHOLE)) {
                 int h;
                 synchronized (Picks.class) {
                     h = nextHeld++;
                 }
                 held.put(h, new Held(u, null, size, false));
                 synchronized (k) {
+                    k.heldIds.add(h);
                     k.names.add(name);
                     k.bytes.add(new byte[0]);
                     k.infos.add(h + "\t" + size + "\t" + u);
+                }
+                continue;
+            }
+            if (k.holdAll && size < 0) {
+                // Strict zero-copy mode with unknown-size document provider: stream directly to staged file
+                // using a single 64 KiB buffer (0 whole-file bytes in Java heap).
+                if (stageDir == null) {
+                    skipped.put(name);
+                    continue;
+                }
+                File dest = new File(stageDir, "pick-" + ShareStore.nextToken(System.currentTimeMillis()) + ".bin");
+                try (InputStream in = cr.openInputStream(u)) {
+                    if (in == null) {
+                        skipped.put(name);
+                        continue;
+                    }
+                    long written = ShareStore.streamToFile(in, dest, MAX);
+                    if (written < 0) {
+                        Host.log("pick: " + name + " exceeded 1 GiB");
+                        skipped.put(name);
+                        continue;
+                    }
+                    int h = holdStagedFile(dest, written);
+                    synchronized (k) {
+                        k.heldIds.add(h);
+                        k.names.add(name);
+                        k.bytes.add(new byte[0]);
+                        k.infos.add(h + "\t" + written + "\t" + u);
+                    }
+                } catch (Exception e) {
+                    dest.delete();
+                    Host.log("pick: " + name + ": " + e);
+                    skipped.put(name);
                 }
                 continue;
             }
@@ -338,6 +449,7 @@ public final class Picks {
                     if (res.stagedFile != null) {
                         int h = holdStagedFile(res.stagedFile, res.size);
                         synchronized (k) {
+                            k.heldIds.add(h);
                             k.names.add(name);
                             k.bytes.add(new byte[0]);
                             k.infos.add(h + "\t" + res.size + "\t" + u);
@@ -433,11 +545,22 @@ public final class Picks {
 
     static String info(int id, int i) {
         Ask k = asks.get(id);
-        return k == null || i < 0 || i >= k.infos.size() ? "" : k.infos.get(i);
+        if (k == null || i < 0 || i >= k.infos.size()) return "";
+        k.taken = true;
+        return k.infos.get(i);
     }
 
     static void end(int id) {
-        asks.remove(id);
+        Ask k = asks.remove(id);
+        if (k != null) {
+            synchronized (k) {
+                k.cancelled = true;
+                if (!k.taken) {
+                    for (int h : k.heldIds) release(h);
+                    k.heldIds.clear();
+                }
+            }
+        }
     }
 
     // ── a file held, as the core reads it going up (picked.read, picked.hash, picked.release) ──

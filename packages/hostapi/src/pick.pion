@@ -18,11 +18,14 @@ pub enum PickKind {
 
 ///|
 /// A file picked: its name and its bytes; or:
-/// - when `hold=true` on iOS/Android (or Linux non-local GVFS `by_path=true, hold=true`): held by the host
+/// - when `hold=true` on iOS/Android/Web (or Linux non-local GVFS `by_path=true, hold=true`): held by the host
 ///   (`held > 0`, `bytes` empty, `size` exact byte count) to stream chunks via `picked_read(held, start, end)` (capped
 ///   at 16 MiB per call) and release via `picked_release(held)`. On Web, held files (`held > 0`) must be read
 ///   asynchronously via the JS host bridge (`H.heldFile(held)`), so synchronous `picked_read` returns `None` while
-///   `picked_release(held)` drops the browser `File` reference;
+///   `picked_release(held)` drops the browser `File` reference. With `hold=true, by_path=false`, mobile/Web inline
+///   small files (`<= 16 MiB`) and hold larger files (`> 16 MiB`); with `hold=true, by_path=true`, mobile/Web hold
+///   every picked file regardless of size (`0 B..1 GiB`, including unknown-size streams) with zero upfront whole-file
+///   RAM reads so callers can enforce file-count and byte-size quotas before calling `picked_read` or `picked_release`;
 /// - when `by_path=true` on desktop (macOS / Windows / Linux): a zero-copy filesystem reference (`held == 0`,
 ///   `bytes` empty, `size` exact byte count from a point-in-time `stat` snapshot, `src` local absolute path) so
 ///   callers can stream directly from disk in O(chunk) memory without reading the file into RAM. On Linux GTK, if a
@@ -65,8 +68,10 @@ pub fn Pick::id(self : Pick) -> Int {
 ///   whenever `Picked.held == 0`).
 /// - `by_path` (default false): adds bit `32` to the host kind so desktop hosts (macOS / Windows / Linux) return
 ///   zero-copy metadata + local absolute path (`Picked.held == 0`, `Picked.bytes` empty, `Picked.size` exact byte
-///   count from `stat`, `Picked.src` local path) without reading file contents into RAM; mobile/web hosts ignore
-///   bit `32`, so cross-platform streaming callers can pass `hold=true, by_path=true`.
+///   count from `stat`, `Picked.src` local path) without reading file contents into RAM. When combined with
+///   `hold=true` (`hold=true, by_path=true`), mobile (iOS / Android) and Web hosts also hold EVERY picked file
+///   (`Picked.held > 0`, `Picked.bytes` empty) regardless of size or unknown-size provider metadata, giving
+///   cross-platform callers uniform zero-upfront-RAM quota checks before `picked_read` / `picked_release`.
 pub fn pick(kind : PickKind, hold? : Bool, by_path? : Bool) -> Option[Pick] {
   let hold = hold.unwrap_or(false)
   let by_path = by_path.unwrap_or(false)
@@ -183,17 +188,21 @@ pub fn Pick::files(self : Pick) -> Option[Array[Picked]] {
         // (its id held by the host, 0 for one read whole or desktop path-only, its size and address/path,
         // a tab between; none from a host that says none)
         let info = pk_info(self.id, i)
-        let bytes = pk_bytes(self.id, i)
         match parse_pick_info(info) {
-          Some((held, size, src)) => out.push(Picked::{
-            name: pk_name(self.id, i),
-            bytes: bytes,
-            held: held,
-            size: size,
-            src: src,
-          })
-          Option::None =>
-          out.push(Picked::{ name: pk_name(self.id, i), bytes: bytes, held: 0, size: bytes.length().to_double(), src: "" })
+          Some((held, size, src)) => {
+            let bytes = if held > 0 { Bytes::new(0) } else { pk_bytes(self.id, i) }
+            out.push(Picked::{
+              name: pk_name(self.id, i),
+              bytes: bytes,
+              held: held,
+              size: size,
+              src: src,
+            })
+          }
+          Option::None => {
+            let bytes = pk_bytes(self.id, i)
+            out.push(Picked::{ name: pk_name(self.id, i), bytes: bytes, held: 0, size: bytes.length().to_double(), src: "" })
+          }
         }
       }
       pk_end(self.id)

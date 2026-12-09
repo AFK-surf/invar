@@ -101,6 +101,88 @@ int main(void) {
     // Restore permissions so cleanup succeeds.
     chmod(deniedPath.fileSystemRepresentation, 0644);
     chmod(subDenied.fileSystemRepresentation, 0755);
+
+    // 4. iOS bounded pick staging (mb_ios_read_or_stage_url):
+    //    - holdAll=YES stages 0-byte, small, and large regular files with 0 RAM inline bytes (both copyToTmp=YES/NO).
+    //    - holdAll=YES & hold=YES stream unknown-size POSIX FIFO without whole-file RAM OOM and fail closed > maxLimit.
+    NSString *iosStage = [tmp stringByAppendingPathComponent:@"ios-staged"];
+    NSString *iosZero = [tmp stringByAppendingPathComponent:@"z.bin"];
+    NSString *iosSmall = [tmp stringByAppendingPathComponent:@"s.bin"];
+    NSString *iosMed = [tmp stringByAppendingPathComponent:@"m.bin"];
+    NSString *iosHuge = [tmp stringByAppendingPathComponent:@"h.bin"];
+    assert([[NSData data] writeToFile:iosZero atomically:YES]);
+    assert([@"hello" writeToFile:iosSmall atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    NSMutableData *medBytes = [NSMutableData dataWithLength:32];
+    memset(medBytes.mutableBytes, 'M', 32);
+    assert([medBytes writeToFile:iosMed atomically:YES]);
+    NSMutableData *hugeBytes = [NSMutableData dataWithLength:96];
+    memset(hugeBytes.mutableBytes, 'H', 96);
+    assert([hugeBytes writeToFile:iosHuge atomically:YES]);
+
+    // 4a. holdAll=YES, copyToTmp=YES: 0-byte and small files stage with inlineData==nil and owned==YES.
+    NSData *dOut = nil;
+    NSString *pOut = nil;
+    MBIosPickOutcome r0 = mb_ios_read_or_stage_url([NSURL fileURLWithPath:iosZero], iosStage, @"held-0", 16, 64, YES, YES, YES, &dOut, &pOut);
+    assert(r0.ok && r0.staged && r0.owned && r0.size == 0 && dOut == nil && pOut.length > 0);
+    assert(unlink(pOut.fileSystemRepresentation) == 0);
+
+    MBIosPickOutcome rs = mb_ios_read_or_stage_url([NSURL fileURLWithPath:iosSmall], iosStage, @"held-s", 16, 64, YES, YES, YES, &dOut, &pOut);
+    assert(rs.ok && rs.staged && rs.owned && rs.size == 5 && dOut == nil && pOut.length > 0);
+    assert([[NSString stringWithContentsOfFile:pOut encoding:NSUTF8StringEncoding error:nil] isEqualToString:@"hello"]);
+    assert(unlink(pOut.fileSystemRepresentation) == 0);
+
+    // 4b. holdAll=YES, copyToTmp=NO: zero-copy reference (owned==NO).
+    MBIosPickOutcome rnc = mb_ios_read_or_stage_url([NSURL fileURLWithPath:iosSmall], iosStage, @"held-nc", 16, 64, YES, YES, NO, &dOut, &pOut);
+    assert(rnc.ok && rnc.staged && !rnc.owned && rnc.size == 5 && [pOut isEqualToString:iosSmall]);
+
+    // 4c. Regular file > maxLimit rejected before any copy/read.
+    MBIosPickOutcome rh = mb_ios_read_or_stage_url([NSURL fileURLWithPath:iosHuge], iosStage, @"held-h", 16, 64, YES, YES, YES, &dOut, &pOut);
+    assert(!rh.ok && !rh.staged && dOut == nil && pOut == nil);
+
+    // 4d. Legacy hold=YES, holdAll=NO: small stays inline, medium (> wholeLimit=16) stages.
+    MBIosPickOutcome rlSmall = mb_ios_read_or_stage_url([NSURL fileURLWithPath:iosSmall], iosStage, @"held-ls", 16, 64, YES, NO, YES, &dOut, &pOut);
+    assert(rlSmall.ok && !rlSmall.staged && rlSmall.size == 5 && dOut.length == 5 && pOut == nil);
+    MBIosPickOutcome rlMed = mb_ios_read_or_stage_url([NSURL fileURLWithPath:iosMed], iosStage, @"held-lm", 16, 64, YES, NO, YES, &dOut, &pOut);
+    assert(rlMed.ok && rlMed.staged && rlMed.owned && rlMed.size == 32 && dOut == nil && pOut.length > 0);
+    assert(unlink(pOut.fileSystemRepresentation) == 0);
+
+    // 4e. Unknown-size POSIX FIFO (`!S_ISREG` => hasSize=NO):
+    //     - holdAll=YES streams small (10 B) directly to staged file with 0 RAM buffering.
+    //     - hold=YES, holdAll=NO spills 24 B (> wholeLimit=16) to staged file.
+    //     - holdAll=YES rejects 80 B (> maxLimit=64) and unlinks partial temp file.
+    NSString *fifoPath = [tmp stringByAppendingPathComponent:@"stream.fifo"];
+    assert(mkfifo(fifoPath.fileSystemRepresentation, 0600) == 0);
+    void (^feedFifo)(NSData *) = ^(NSData *payload) {
+      dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        int wfd = open(fifoPath.fileSystemRepresentation, O_WRONLY);
+        if (wfd >= 0) {
+          if (payload.length > 0) (void)mb_apple_write_all_fd(wfd, (const uint8_t *)payload.bytes, payload.length);
+          close(wfd);
+        }
+      });
+    };
+    feedFifo([@"0123456789" dataUsingEncoding:NSUTF8StringEncoding]);
+    MBIosPickOutcome rf1 = mb_ios_read_or_stage_url([NSURL fileURLWithPath:fifoPath], iosStage, @"held-f1", 16, 64, YES, YES, YES, &dOut, &pOut);
+    assert(rf1.ok && rf1.staged && rf1.owned && rf1.size == 10 && dOut == nil && pOut.length > 0);
+    assert([[NSString stringWithContentsOfFile:pOut encoding:NSUTF8StringEncoding error:nil] isEqualToString:@"0123456789"]);
+    assert(unlink(pOut.fileSystemRepresentation) == 0);
+
+    NSMutableData *fifo24 = [NSMutableData dataWithLength:24];
+    memset(fifo24.mutableBytes, 'S', 24);
+    feedFifo(fifo24);
+    MBIosPickOutcome rf2 = mb_ios_read_or_stage_url([NSURL fileURLWithPath:fifoPath], iosStage, @"held-f2", 16, 64, YES, NO, YES, &dOut, &pOut);
+    assert(rf2.ok && rf2.staged && rf2.owned && rf2.size == 24 && dOut == nil && pOut.length > 0);
+    assert([[NSData dataWithContentsOfFile:pOut] isEqualToData:fifo24]);
+    assert(unlink(pOut.fileSystemRepresentation) == 0);
+
+    NSMutableData *fifo80 = [NSMutableData dataWithLength:80];
+    memset(fifo80.mutableBytes, 'X', 80);
+    feedFifo(fifo80);
+    MBIosPickOutcome rf3 = mb_ios_read_or_stage_url([NSURL fileURLWithPath:fifoPath], iosStage, @"held-f3", 16, 64, YES, YES, YES, &dOut, &pOut);
+    assert(!rf3.ok && !rf3.staged && dOut == nil && pOut == nil);
+    NSArray<NSString *> *leftoverStage = [fm contentsOfDirectoryAtPath:iosStage error:nil];
+    assert(leftoverStage.count == 0);
+
     [fm removeItemAtPath:tmp error:nil];
     printf("PASS: apple_share_pick_test\n");
   }
