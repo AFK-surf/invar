@@ -216,6 +216,13 @@ typedef struct WinSlot {
   int is_embedded_child;
   int ready_for_sync_resize;
   double embed_resize_reconcile_at;
+  // Headless DXGI shared-texture embedded surface (no child HWND; rendered offscreen into KeyedMutex textures).
+  int is_embedded_texture;
+  int ext_pw;
+  int ext_ph;
+  int ext_visible;
+  int ext_focused;
+  uint64_t live_gen;
 } WinSlot;
 // (each beside the first made fresh as it opens: win_slot_fresh)
 static WinSlot win_slots[MB_WINS] = {{.scale = 1, .window_content_zoom = 1.0, .last_begin = -1.0, .paced_at = -1.0, .paced_margin = 0.0, .embed_resize_reconcile_at = -1.0}};
@@ -262,6 +269,7 @@ static void win_bg_set(WinSlot *w, double r, double g, double b) {
   w->bg_color = c;
   w->has_bg = 1;
 }
+static uint64_t g_win_slot_gen = 1;
 static void win_slot_fresh(WinSlot *w) {
   win_bg_free(w);
   memset(w, 0, sizeof *w);
@@ -271,6 +279,7 @@ static void win_slot_fresh(WinSlot *w) {
   w->paced_at = -1.0;
   w->paced_margin = 0.0;
   w->embed_resize_reconcile_at = -1.0;
+  w->live_gen = g_win_slot_gen++;
 }
 static void reset_all_last_begin(void) {
   for (int k = 0; k < MB_WINS; k++) win_slots[k].last_begin = -1.0;
@@ -286,8 +295,14 @@ static void win_sr_invalidate(void);
 static int looked_at_run(void);
 static MbWinSuspend win_suspend;
 static int win_render_suspended(void) { return !looked_at_run() && mb_win_suspend_active(&win_suspend); }
+static inline int win_slot_live(const WinSlot *w) {
+  return w && (w->h != NULL || w->is_embedded_texture != 0);
+}
 static int win_slot_away(const WinSlot *w) {
-  if (!w || !w->h) return 1;
+  if (!win_slot_live(w)) return 1;
+  if (w->is_embedded_texture) {
+    return mb_win_window_away(w->ext_pw, w->ext_ph, w->ext_visible != 0, 0, win_render_suspended());
+  }
   RECT rc;
   GetClientRect(w->h, &rc);
   return mb_win_window_away(rc.right, rc.bottom, IsWindowVisible(w->h) != 0, IsIconic(w->h) != 0,
@@ -295,14 +310,14 @@ static int win_slot_away(const WinSlot *w) {
 }
 // Window `wid` put in place: its slot and its drawing.
 static void win_use(int wid) {
-  if (wid == win_active || wid < 0 || wid >= MB_WINS || (wid > 0 && !win_slots[wid].h)) return;
+  if (wid == win_active || wid < 0 || wid >= MB_WINS || (wid > 0 && !win_slot_live(&win_slots[wid]))) return;
   win_active = wid;
   ws = &win_slots[wid];
   mb_render_use(wid);
 }
 // The window in place before put back (the first where it has closed meanwhile).
 static void win_put_back(int wid) {
-  if (wid > 0 && !win_slots[wid].h) wid = 0;
+  if (wid > 0 && !win_slot_live(&win_slots[wid])) wid = 0;
   win_use(wid);
 }
 // the window being made (CreateWindowExW: its first messages, before its HWND is known), -1 none; the windows' class
@@ -313,8 +328,10 @@ static int embed_mode;
 static HWND embed_msg_hwnd;
 static MbWinEmbedSched embed_sched;
 static volatile LONG embed_outside_wake_posted;
+static volatile LONG embed_rel_wake_posted;
 #define MB_EMBED_TIMER_ID 2
 static void embed_sync_timer(int force_rearm);
+static int embed_drain_deferred_releases(void);
 static void embed_schedule_wake(void) {
   if (!embed_mode) return;
   if (mb_win_embed_should_post_wake(&embed_sched, embed_msg_hwnd != NULL)) {
@@ -511,9 +528,21 @@ static void frame_counted(void) {
 }
 
 static void draw_frame(void) {
-  RECT rc;
-  GetClientRect(ws->h, &rc);
-  int pw = rc.right, ph = rc.bottom;
+  int pw = 0, ph = 0;
+  int visible = 0, iconic = 0;
+  if (ws->is_embedded_texture) {
+    pw = ws->ext_pw;
+    ph = ws->ext_ph;
+    visible = ws->ext_visible != 0;
+    iconic = 0;
+  } else {
+    RECT rc;
+    GetClientRect(ws->h, &rc);
+    pw = rc.right;
+    ph = rc.bottom;
+    visible = IsWindowVisible(ws->h) != 0;
+    iconic = IsIconic(ws->h) != 0;
+  }
   ws->want_frame = 0;
   ws->paced_at = -1.0;
   ws->paced_margin = 0.0;
@@ -524,7 +553,7 @@ static void draw_frame(void) {
   device_tell(outside_cb);
   update_tell(outside_cb);
   mb_mic_tell(outside_cb);
-  int away = mb_win_window_away(pw, ph, IsWindowVisible(ws->h) != 0, IsIconic(ws->h) != 0, win_render_suspended());
+  int away = mb_win_window_away(pw, ph, visible, iconic, win_render_suspended());
   if (away) {
     if (window_hidden) update_commit_health_once();
     // (none drawn yet: nothing to build at)
@@ -544,12 +573,15 @@ static void draw_frame(void) {
     frame_counted();
     return;
   }
-  double was = ws->scale;
-  ws->scale = win_scale(ws->h);
-  if (ws->scale != was) {
-    ime_place();  // the candidate window is placed in pixels
-    mb_views_rescale();
+  if (!ws->is_embedded_texture) {
+    double was = ws->scale;
+    ws->scale = win_scale(ws->h);
+    if (ws->scale != was) {
+      ime_place();  // the candidate window is placed in pixels
+      mb_views_rescale();
+    }
   }
+  if (ws->scale <= 0.0) ws->scale = 1.0;
   ws->frame_w = pw / ws->scale;
   ws->frame_h = ph / ws->scale;
   mb_text_set_scale(ws->scale * ws->window_content_zoom);
@@ -560,18 +592,27 @@ static void draw_frame(void) {
   frame_late = ws->last_begin >= 0.0 && !script ? mb_frame_late_from_begin(ws->last_begin, begins, display_period(), 0) : 0.0;
   double prev_building = building_for;
   building_for = begins;
+  int orig_wid = win_active;
+  uint64_t orig_gen = win_slots[orig_wid].live_gen;
   mb_cb.frame(ws->frame_w, ws->frame_h, ws->scale, begins);
   building_for = prev_building;
-  if (ws->is_embedded_child) ws->ready_for_sync_resize = 1;
-  if (sizing && win_active == sizing_win && ws->resized_in_loop) {
-    double set_ms = begins - t_set_begin;
-    double frame_ms = mb_now_ms() - begins;
-    double pres_ms = mb_render_last_present_ms();
-    if (set_ms > ws->resize_max_set_ms) ws->resize_max_set_ms = set_ms;
-    if (frame_ms > ws->resize_max_frame_ms) ws->resize_max_frame_ms = frame_ms;
-    if (pres_ms > ws->resize_max_present_ms) ws->resize_max_present_ms = pres_ms;
+  WinSlot *orig_ws = (orig_wid >= 0 && orig_wid < MB_WINS &&
+                      win_slots[orig_wid].live_gen == orig_gen &&
+                      (orig_wid == 0 || win_slot_live(&win_slots[orig_wid])))
+                         ? &win_slots[orig_wid]
+                         : NULL;
+  if (orig_ws) {
+    if (orig_ws->is_embedded_child) orig_ws->ready_for_sync_resize = 1;
+    if (sizing && orig_wid == sizing_win && orig_ws->resized_in_loop) {
+      double set_ms = begins - t_set_begin;
+      double frame_ms = mb_now_ms() - begins;
+      double pres_ms = mb_render_last_present_ms();
+      if (set_ms > orig_ws->resize_max_set_ms) orig_ws->resize_max_set_ms = set_ms;
+      if (frame_ms > orig_ws->resize_max_frame_ms) orig_ws->resize_max_frame_ms = frame_ms;
+      if (pres_ms > orig_ws->resize_max_present_ms) orig_ws->resize_max_present_ms = pres_ms;
+    }
+    orig_ws->last_begin = mb_frame_late_next(orig_ws->want_frame, begins);
   }
-  ws->last_begin = mb_frame_late_next(ws->want_frame, begins);
   frame_counted();
   update_commit_health_once();
 }
@@ -694,7 +735,7 @@ static void frames_paced_resize(void) { frames_paced_with(mb_render_pace_resize)
 
 static int any_want_frame(void) {
   for (int k = 0; k < MB_WINS; k++) {
-    if (!win_slots[k].h) continue;
+    if (!win_slot_live(&win_slots[k])) continue;
     if (win_slots[k].want_frame ||
         mb_win_should_step_adaptive(mb_render_adaptive_settling(k), win_slot_away(&win_slots[k])))
       return 1;
@@ -711,7 +752,7 @@ static int frames_round(void) {
     win_slots[k].submitted_this = 0;
   }
   for (int k = 0; k < MB_WINS; k++) {
-    if (!win_slots[k].h) continue;
+    if (!win_slot_live(&win_slots[k])) continue;
     if (win_slots[k].want_frame) {
       any = 1;
       int back = win_active;
@@ -725,12 +766,16 @@ static int frames_round(void) {
         if (win_slot_away(&win_slots[k])) {
           win_slots[k].deferred_frame = 1;
         } else {
+          uint64_t orig_gen = win_slots[k].live_gen;
           int step_res = mb_render_adaptive_step(k);
+          int same_slot = (win_slots[k].live_gen == orig_gen && win_slot_live(&win_slots[k]));
           if (step_res > 0) {
             any = 1;
-            win_slots[k].submitted_this = 1;
-            if (mb_render_last_presented(k)) win_slots[k].presented_this = 1;
-          } else if (step_res < 0) {
+            if (same_slot) {
+              win_slots[k].submitted_this = 1;
+              if (mb_render_last_presented(k)) win_slots[k].presented_this = 1;
+            }
+          } else if (step_res < 0 && same_slot) {
             any = 1;
             win_slots[k].want_frame = 1;
             int back = win_active;
@@ -765,6 +810,7 @@ static void ime_compose(const WCHAR *s, int n, int cursor);
 // typed (a Chinese one, on by default, turned 1 into a candidate), and a secret's words would go through it. Without
 // one the keys still come as WM_CHAR, as a keyboard's own. Taken away, what it was composing is let go.
 static void ime_sync(void) {
+  if (!ws->h) return;
   int want = ws->ime_active && (ws->key_catching || (ws->ime_action != 3 && ws->ime_action != 4));
   if (want == ws->ime_associated) return;
   if (want) {
@@ -957,6 +1003,17 @@ static int win_key_event_is_modifier(HWND h, WPARAM wp, LPARAM lp) {
     resolved = (uint16_t)r;
   }
   return mb_win_event_is_modifier(vk, (uint32_t)lp, resolved);
+}
+
+static int32_t win_held_take_code(int32_t code) {
+  if (!code) return 0;
+  for (int i = 0; i < ws->held_key_count; i++) {
+    if (ws->held_keys[i].code == code) {
+      ws->held_keys[i] = ws->held_keys[--ws->held_key_count];
+      return code;
+    }
+  }
+  return 0;
 }
 
 static void win_held_release_all(void) {
@@ -1348,6 +1405,17 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   if (embed_mode && h == embed_msg_hwnd) {
     switch (msg) {
       case WM_APP:
+        if (wp == 2) {
+          // Dedicated off-thread texture-slot release wake: drain queued releases
+          // without broadcasting want_frame to unrelated windows. If any release
+          // unblocked a backpressured surface, tick directly on the UI thread so
+          // a second PostMessage failure can never strand the final frame.
+          InterlockedExchange(&embed_rel_wake_posted, 0);
+          if (embed_drain_deferred_releases()) {
+            embed_tick_internal(0);
+          }
+          return 0;
+        }
         if (wp != 0) {
           // Worker / outside wake (`mb_host_wake_now`): set outside_asked so
           // even hidden embedded surfaces drain queued worker results, and
@@ -1355,7 +1423,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           InterlockedExchange(&embed_outside_wake_posted, 0);
           outside_asked = 1;
           for (int k = 1; k < MB_WINS; k++) {
-            if (win_slots[k].h) win_slots[k].want_frame = 1;
+            if (win_slot_live(&win_slots[k])) win_slots[k].want_frame = 1;
           }
         } else {
           mb_win_embed_on_wm_app_zero(&embed_sched);
@@ -2271,7 +2339,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
       mb_host_request_frame();
     }
     for (int k = 0; k < MB_WINS; k++) {
-      if (!win_slots[k].h || win_slots[k].paced_at < 0.0) continue;
+      if (!win_slot_live(&win_slots[k]) || win_slots[k].paced_at < 0.0) continue;
       if (win_slot_away(&win_slots[k])) {
         mb_win_defer_frame_on_away(&win_slots[k].want_frame, &win_slots[k].paced_at, &win_slots[k].paced_margin,
                                    &win_slots[k].deferred_frame, 0);
@@ -2292,7 +2360,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     reset_all_last_begin();
     double next_wake = wake_at;
     for (int k = 0; k < MB_WINS; k++) {
-      if (!win_slots[k].h || win_slots[k].paced_at < 0.0) continue;
+      if (!win_slot_live(&win_slots[k]) || win_slots[k].paced_at < 0.0) continue;
       if (win_slot_away(&win_slots[k])) {
         mb_win_defer_frame_on_away(&win_slots[k].want_frame, &win_slots[k].paced_at, &win_slots[k].paced_margin,
                                    &win_slots[k].deferred_frame, 0);
@@ -2369,7 +2437,7 @@ void mb_host_request_frame(void) {
   int marked = 0;
   for (int k = 0; k < MB_WINS; k++) {
     if (embed_mode && k == 0) continue;
-    if (k == 0 || win_slots[k].h) {
+    if (k == 0 || win_slot_live(&win_slots[k])) {
       win_slots[k].want_frame = 1;
       marked = 1;
     }
@@ -2378,7 +2446,7 @@ void mb_host_request_frame(void) {
 }
 
 void mb_host_request_frame_win(int wid) {
-  if (wid >= 0 && wid < MB_WINS && !(embed_mode && wid == 0) && (wid == 0 || win_slots[wid].h)) {
+  if (wid >= 0 && wid < MB_WINS && !(embed_mode && wid == 0) && (wid == 0 || win_slot_live(&win_slots[wid]))) {
     win_slots[wid].want_frame = 1;
     if (embed_mode) embed_schedule_wake();
   }
@@ -2400,8 +2468,11 @@ void mb_app_wake(void) {
 // Embedded host mode (Stage 2a): host owns the Win32 message loop and top-level
 // windows; Invar renders into child HWNDs (or message-parked HWNDs awaiting
 // Chromium NativeViewHost::Attach/SetParent) and pumps frames via WM_APP/timer.
+static DWORD g_embed_ui_tid = 0;
+
 void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer_fn, mb_wheel_fn wheel_fn,
                     mb_key_fn key, mb_text_fn text) {
+  g_embed_ui_tid = GetCurrentThreadId();
   if (embed_mode && embed_msg_hwnd) {
     mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
     return;
@@ -2409,6 +2480,7 @@ void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer_fn, mb_wheel_fn whe
   embed_mode = 1;
   mb_win_embed_sched_reset(&embed_sched);
   InterlockedExchange(&embed_outside_wake_posted, 0);
+  InterlockedExchange(&embed_rel_wake_posted, 0);
   mb_render_set_embed_mode(1);
   mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
   for (int k = 0; k < MB_WINS; k++) win_slots[k].last_begin = -1.0;
@@ -2437,7 +2509,7 @@ static void embed_sync_timer(int force_rearm) {
   int slot_live[MB_WINS];
   double paced[MB_WINS];
   for (int k = 0; k < MB_WINS; k++) {
-    slot_live[k] = win_slots[k].h != NULL;
+    slot_live[k] = win_slot_live(&win_slots[k]);
     double p = win_slots[k].paced_at;
     double r = win_slots[k].embed_resize_reconcile_at;
     if (r >= 0.0 && (p < 0.0 || r < p)) p = r;
@@ -2456,9 +2528,12 @@ static void embed_sync_timer(int force_rearm) {
   else if (action < 0) KillTimer(embed_msg_hwnd, MB_EMBED_TIMER_ID);
 }
 
+static int embed_drain_deferred_releases(void);
+
 static void embed_tick_internal(int from_host) {
   if (!embed_mode || !render_ready) return;
   if (!mb_win_embed_tick_enter(&embed_sched)) return;
+  embed_drain_deferred_releases();
   if (mb_post_pending()) {
     told_between(MB_OUTSIDE_POSTED, 0);
   }
@@ -2466,12 +2541,12 @@ static void embed_tick_internal(int from_host) {
   if (wake_at >= 0.0 && now >= wake_at) {
     wake_at = -1.0;
     for (int k = 1; k < MB_WINS; k++) {
-      if (win_slots[k].h) win_slots[k].want_frame = 1;
+      if (win_slot_live(&win_slots[k])) win_slots[k].want_frame = 1;
     }
   }
   int any_pending_deadline = (wake_at >= 0.0);
   for (int k = 1; k < MB_WINS; k++) {
-    if (!win_slots[k].h) continue;
+    if (!win_slot_live(&win_slots[k])) continue;
     if (win_slots[k].embed_resize_reconcile_at >= 0.0) {
       if (now >= win_slots[k].embed_resize_reconcile_at) {
         win_slots[k].embed_resize_reconcile_at = -1.0;
@@ -2527,7 +2602,7 @@ int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg) {
   if (!embed_mode || !render_ready || !*win_class || !embed_msg_hwnd) return -1;
   int wid = 0;
   for (int k = 1; k < MB_WINS; k++) {
-    if (!win_slots[k].h) {
+    if (!win_slot_live(&win_slots[k])) {
       wid = k;
       break;
     }
@@ -2580,12 +2655,263 @@ int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg) {
 static int embed_detaching_wid;
 
 void mb_embed_detach(int32_t wid) {
-  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots[wid].h) return;
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return;
   HWND h = win_slots[wid].h;
   embed_detaching_wid = wid;
   win_closed(wid);
-  DestroyWindow(h);
+  if (h) DestroyWindow(h);
   embed_detaching_wid = 0;
+}
+
+int32_t mb_embed_attach_texture(int32_t pw, int32_t ph, double scale, int32_t clear_bg) {
+  if (!embed_mode || !render_ready || !embed_msg_hwnd) return -1;
+  int wid = 0;
+  for (int k = 1; k < MB_WINS; k++) {
+    if (!win_slot_live(&win_slots[k])) {
+      wid = k;
+      break;
+    }
+  }
+  if (!wid) return -1;
+  if (pw <= 0) pw = 1;
+  if (ph <= 0) ph = 1;
+  if (scale <= 0.0) scale = 1.0;
+
+  WinSlot *w = &win_slots[wid];
+  win_slot_fresh(w);
+  w->is_embedded_child = 1;
+  w->is_embedded_texture = 1;
+  w->clear = clear_bg != 0;
+  w->inset = 0;
+  w->scale = scale;
+  w->ext_pw = pw;
+  w->ext_ph = ph;
+  w->ext_visible = 1;
+  if (!mb_render_open_texture(wid, pw, ph, clear_bg)) {
+    win_slot_fresh(w);
+    return -1;
+  }
+  uint64_t attached_gen = w->live_gen;
+  w->want_frame = 1;
+  embed_schedule_wake();
+  tell_state();
+  if (win_slots[wid].live_gen != attached_gen || !win_slots[wid].is_embedded_texture) {
+    return -1;
+  }
+  return wid;
+}
+
+void mb_embed_resize_texture(int32_t wid, int32_t pw, int32_t ph, double scale) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots[wid].is_embedded_texture) return;
+  WinSlot *w = &win_slots[wid];
+  if (pw < 0) pw = 0;
+  if (ph < 0) ph = 0;
+  if (scale <= 0.0) scale = w->scale > 0.0 ? w->scale : 1.0;
+  int changed = (w->ext_pw != pw || w->ext_ph != ph || w->scale != scale);
+  w->ext_pw = pw;
+  w->ext_ph = ph;
+  w->scale = scale;
+  if (changed && w->ext_visible && pw > 0 && ph > 0) {
+    w->want_frame = 1;
+    embed_schedule_wake();
+  }
+}
+
+void mb_embed_set_texture_visible(int32_t wid, int32_t visible) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots[wid].is_embedded_texture) return;
+  WinSlot *w = &win_slots[wid];
+  int next = visible != 0;
+  if (w->ext_visible == next) return;
+  w->ext_visible = next;
+  if (!next) w->ext_focused = 0;
+  tell_state();
+  if (next && w->ext_pw > 0 && w->ext_ph > 0) {
+    w->want_frame = 1;
+    embed_schedule_wake();
+  }
+}
+
+void mb_embed_set_texture_ready_callback(mb_embed_tex_ready_fn fn) {
+  if (mb_render_set_texture_ready_callback(fn) && embed_mode) {
+    int woke = 0;
+    for (int k = 1; k < MB_WINS; k++) {
+      if (win_slots[k].is_embedded_texture && win_slots[k].ext_visible &&
+          win_slots[k].ext_pw > 0 && win_slots[k].ext_ph > 0) {
+        win_slots[k].want_frame = 1;
+        woke = 1;
+      }
+    }
+    if (woke) embed_schedule_wake();
+  }
+}
+
+typedef struct {
+  int32_t wid;
+  int32_t slot_idx;
+  uint64_t gen;
+  uint64_t frame_serial;
+} EmbedTexReleaseReq;
+
+#define EMBED_REL_Q_CAP 256
+static SRWLOCK g_embed_rel_lock = SRWLOCK_INIT;
+static EmbedTexReleaseReq g_embed_rel_q[EMBED_REL_Q_CAP];
+static int g_embed_rel_head = 0;
+static int g_embed_rel_count = 0;
+
+static int embed_release_slot_impl(int32_t wid, int32_t slot_idx, uint64_t gen, uint64_t frame_serial, int post_wake) {
+  if (mb_render_release_texture_slot(wid, slot_idx, gen, frame_serial) &&
+      embed_mode && wid > 0 && wid < MB_WINS &&
+      win_slots[wid].is_embedded_texture && win_slots[wid].ext_visible) {
+    win_slots[wid].want_frame = 1;
+    if (post_wake) embed_schedule_wake();
+    return 1;
+  }
+  return 0;
+}
+
+static int embed_drain_deferred_releases(void) {
+  EmbedTexReleaseReq batch[EMBED_REL_Q_CAP];
+  int n = 0;
+  AcquireSRWLockExclusive(&g_embed_rel_lock);
+  while (g_embed_rel_count > 0 && n < EMBED_REL_Q_CAP) {
+    batch[n++] = g_embed_rel_q[g_embed_rel_head];
+    g_embed_rel_head = (g_embed_rel_head + 1) % EMBED_REL_Q_CAP;
+    g_embed_rel_count--;
+  }
+  ReleaseSRWLockExclusive(&g_embed_rel_lock);
+  int unblocked = 0;
+  for (int i = 0; i < n; i++) {
+    if (embed_release_slot_impl(batch[i].wid, batch[i].slot_idx, batch[i].gen, batch[i].frame_serial, 0)) {
+      unblocked = 1;
+    }
+  }
+  return unblocked;
+}
+
+int32_t mb_embed_release_texture_slot(int32_t wid, int32_t slot_idx, uint64_t gen, uint64_t frame_serial) {
+  if (g_embed_ui_tid != 0 && GetCurrentThreadId() != g_embed_ui_tid) {
+    if (!embed_msg_hwnd) return 0;
+    AcquireSRWLockExclusive(&g_embed_rel_lock);
+    if (g_embed_rel_count >= EMBED_REL_Q_CAP) {
+      ReleaseSRWLockExclusive(&g_embed_rel_lock);
+      return 0;
+    }
+    int tail = (g_embed_rel_head + g_embed_rel_count) % EMBED_REL_Q_CAP;
+    g_embed_rel_q[tail].wid = wid;
+    g_embed_rel_q[tail].slot_idx = slot_idx;
+    g_embed_rel_q[tail].gen = gen;
+    g_embed_rel_q[tail].frame_serial = frame_serial;
+    g_embed_rel_count++;
+    if (InterlockedCompareExchange(&embed_rel_wake_posted, 1, 0) == 0) {
+      if (!PostMessageW(embed_msg_hwnd, WM_APP, 2, 0)) {
+        g_embed_rel_count--;
+        InterlockedExchange(&embed_rel_wake_posted, 0);
+        ReleaseSRWLockExclusive(&g_embed_rel_lock);
+        return 0;
+      }
+    }
+    ReleaseSRWLockExclusive(&g_embed_rel_lock);
+    return 1;
+  }
+  (void)embed_release_slot_impl(wid, slot_idx, gen, frame_serial, 1);
+  return 1;
+}
+
+void mb_embed_inject_pointer(int32_t wid, int32_t kind, double x, double y, int32_t button) {
+  if (!embed_mode || !render_ready || wid <= 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return;
+  int back = win_active;
+  win_use(wid);
+  pointer_by(0, kind, x, y, button);
+  win_put_back(back);
+}
+
+void mb_embed_inject_wheel(int32_t wid, double x, double y, double dx, double dy, int32_t mods) {
+  if (!embed_mode || !render_ready || wid <= 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return;
+  int back = win_active;
+  win_use(wid);
+  mb_cb.wheel(x, y, dx, dy, mods);
+  win_put_back(back);
+}
+
+void mb_embed_inject_key(int32_t wid, int32_t code, int32_t mods, int32_t is_up) {
+  if (!embed_mode || !render_ready || wid <= 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return;
+  int back = win_active;
+  win_use(wid);
+  if (is_up) {
+    if (win_held_take_code(code) && outside_cb) {
+      outside_cb(MB_OUTSIDE_KEY_UP, code, mods);
+    }
+  } else {
+    if (code != 0) win_held_record((uint16_t)(0x8000u | ((uint32_t)code & 0x7FFFu)), code);
+    mb_cb.key(code, mods);
+  }
+  win_put_back(back);
+}
+
+void mb_embed_inject_text(int32_t wid,
+                          int32_t kind,
+                          const uint16_t *utf16,
+                          int32_t len,
+                          int32_t sel_start,
+                          int32_t sel_len) {
+  if (!embed_mode || !render_ready || wid <= 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return;
+  if (len < 0 || (len > 0 && !utf16)) return;
+  int back = win_active;
+  win_use(wid);
+  if (kind == 1) {
+    ws->marked_len = len;
+  } else if (kind == 0 || kind == 2) {
+    ws->marked_len = 0;
+  }
+  send_text(kind, (const WCHAR *)(utf16 ? utf16 : (const uint16_t *)L""), len, sel_start, sel_len);
+  win_put_back(back);
+}
+
+void mb_embed_inject_focus(int32_t wid, int32_t focused) {
+  if (!embed_mode || !render_ready || wid <= 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return;
+  int back = win_active;
+  win_use(wid);
+  int next_focus = focused != 0;
+  int focus_changed = (ws->ext_focused != next_focus);
+  ws->ext_focused = next_focus;
+  if (focused) {
+    mb_cb.key(0, mods_now());
+  } else {
+    if (ws->marked_len > 0) {
+      // Cancel uncommitted composition without committing preedit (matches HWND focus loss).
+      ws->marked_len = 0;
+      send_text(1, L"", 0, 0, 0);
+    }
+    if (outside_cb) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
+    win_held_release_all();
+    mb_cb.key(0, 0);
+  }
+  if (focus_changed) tell_state();
+  win_put_back(back);
+}
+
+int32_t mb_embed_get_ime_state(int32_t wid,
+                               int32_t *out_active,
+                               double *out_x,
+                               double *out_y,
+                               double *out_w,
+                               double *out_h) {
+  if (wid <= 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) {
+    if (out_active) *out_active = 0;
+    return 0;
+  }
+  const WinSlot *w = &win_slots[wid];
+  if (out_active) *out_active = w->ime_active ? 1 : 0;
+  if (out_x) *out_x = w->caret[0];
+  if (out_y) *out_y = w->caret[1];
+  if (out_w) *out_w = w->caret[2];
+  if (out_h) *out_h = w->caret[3];
+  return 1;
+}
+
+int32_t mb_embed_get_cursor(int32_t wid) {
+  if (wid <= 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return 0;
+  return win_slots[wid].cursor_kind;
 }
 
 void *mb_embed_view(int32_t wid) {
@@ -2680,7 +3006,7 @@ static void win_restore_external_fg(WinSlot *s) {
 }
 
 static void win_closed(int wid) {
-  if (wid <= 0 || wid >= MB_WINS || !win_slots[wid].h) return;
+  if (wid <= 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return;
   if (win_slots[wid].embed_resize_reconcile_at >= 0.0) {
     win_slots[wid].embed_resize_reconcile_at = -1.0;
     mb_render_set_window_resizing(wid, 0);
@@ -2688,12 +3014,12 @@ static void win_closed(int wid) {
   win_restore_external_fg(&win_slots[wid]);
   HWND closed_h = win_slots[wid].h;
   if (win_active == wid) win_use(0);
-  role_keep(&win_slots[wid]);
+  if (closed_h) role_keep(&win_slots[wid]);
   drop_stop(wid);
   mb_views_forget(wid);
   mb_a11y_forget(wid);
   mb_render_forget(wid);
-  mb_win_badge_closed(closed_h);
+  if (closed_h) mb_win_badge_closed(closed_h);
   win_slot_fresh(&win_slots[wid]);
   if (embed_mode) {
     // If the host destroyed the parent/child HWND directly (not via mb_embed_detach),
@@ -2702,6 +3028,7 @@ static void win_closed(int wid) {
     if (wid != embed_detaching_wid && outside_cb) {
       outside_cb(MB_OUTSIDE_WINDOW, wid, 0);
     }
+    tell_state();
     return;
   }
   // (a bare run whose first was hidden as it closed ends as the last window beside it closes: none is left to be seen)
@@ -2847,7 +3174,7 @@ static int win_open(moonbit_string_t what) {
   if (!hwnd || !*win_class) return 0;
   int wid = 0;
   for (int k = 1; k < MB_WINS; k++)
-    if (!win_slots[k].h) {
+    if (!win_slot_live(&win_slots[k])) {
       wid = k;
       break;
     }
@@ -3063,7 +3390,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     }
     case 6: {
       int slot_live[MB_WINS];
-      for (int k = 0; k < MB_WINS; k++) slot_live[k] = win_slots[k].h != NULL;
+      for (int k = 0; k < MB_WINS; k++) slot_live[k] = win_slot_live(&win_slots[k]);
       int target = mb_win_embed_resolve_op6_target(embed_mode, wid, win_active, MB_WINS, slot_live);
       if (target < 0) return 0;
       win_slots[target].want_frame = 1;
@@ -3072,10 +3399,10 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     }
     case 7:
       return !presenting;
-    // (what window `wid` is now: 8 | win_state_bits, 0 none such)
+    // (what window `wid` is now: 8 | win_state_bits_slot, 0 none such)
     case 8: {
-      HWND t = wid >= 0 && wid < MB_WINS ? win_slots[wid].h : NULL;
-      return t ? 8 | win_state_bits(t) : 0;
+      if (wid < 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return 0;
+      return 8 | win_state_bits_slot(&win_slots[wid]);
     }
     default: return 0;
   }
@@ -3448,14 +3775,25 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   mb_text_flush_ahead();
   // (a frame built while the window is not shown: nothing of it on the screen)
   if (!presenting) return;
+  int orig_wid = win_active;
+  uint64_t orig_gen = win_slots[orig_wid].live_gen;
   win_bg_set(ws, r, g, b);
   // (a window held whose frame this is: shown once the compositor has it, held_shown_now)
-  int must_present = mb_win_must_present(ws->held, win_active == 0, win0_reveal, window_to_show, window_shown);
+  int must_present = mb_win_must_present(ws->held, orig_wid == 0, win0_reveal, window_to_show, window_shown);
   int presented = mb_render_present_opts(buf, count, r, g, b, must_present);
-  mb_win_on_present_result(must_present, presented, mb_render_last_presented(win_active), win_active == 0,
-                           mb_render_pictures_missing(), ws->frame_w, ws->frame_h, mb_now_ms(),
-                           &ws->held, &win0_reveal, &ws->submitted_this, &ws->presented_this,
-                           &ws->present_retries, &ws->want_frame, &ws->paced_at, &ws->paced_margin);
+  // Guard against re-entrant detach/reopen inside the texture-ready callback so
+  // bookkeeping is never written onto slot 0 or a newly created surface.
+  if (orig_wid < 0 || orig_wid >= MB_WINS ||
+      win_slots[orig_wid].live_gen != orig_gen ||
+      (orig_wid != 0 && !win_slot_live(&win_slots[orig_wid]))) {
+    return;
+  }
+  WinSlot *orig_ws = &win_slots[orig_wid];
+  mb_win_on_present_result(must_present, presented, mb_render_last_presented(orig_wid), orig_wid == 0,
+                           mb_render_pictures_missing(), orig_ws->frame_w, orig_ws->frame_h, mb_now_ms(),
+                           &orig_ws->held, &win0_reveal, &orig_ws->submitted_this, &orig_ws->presented_this,
+                           &orig_ws->present_retries, &orig_ws->want_frame, &orig_ws->paced_at,
+                           &orig_ws->paced_margin);
 }
 
 void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moonbit_string_t text,
@@ -3931,7 +4269,7 @@ void mb_host_set_back(mb_back_fn f) { back_cb = f; }
 // per-window back navigation toggle
 void mb_host_back_enabled(int32_t on) { if (ws) ws->back_on = on ? 1 : 0; }
 void mb_host_back_enabled_for(int32_t wid, int32_t on) {
-  if (wid >= 0 && wid < MB_WINS && (wid == 0 || win_slots[wid].h)) {
+  if (wid >= 0 && wid < MB_WINS && (wid == 0 || win_slot_live(&win_slots[wid]))) {
     win_slots[wid].back_on = on ? 1 : 0;
   }
 }
@@ -4323,7 +4661,7 @@ int32_t mb_host_non_mod_keys_held(void) {
 void mb_host_set_cursor(int32_t kind) {
   ws->cursor_kind = kind;
   POINT p;
-  if (GetCursorPos(&p) && WindowFromPoint(p) == ws->h) SetCursor(LoadCursor(NULL, cursor_name(kind)));
+  if (ws->h && GetCursorPos(&p) && WindowFromPoint(p) == ws->h) SetCursor(LoadCursor(NULL, cursor_name(kind)));
 }
 
 // Windows' transparency effects (Settings > Personalization > Colors) turned off: glass drawn solid.

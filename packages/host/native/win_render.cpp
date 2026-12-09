@@ -40,6 +40,7 @@ extern "C" size_t invar_test_array_length(const void *p);
 #include "update_delta.h"
 #include "atlas_pages.h"
 #include "win_embed_sched.h"
+#include "win_shared_tex.h"
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "d3dcompiler.lib")
@@ -257,6 +258,12 @@ static ID3D11ShaderResourceView *gsrv;
 // into and what of it is said to differ (partial redraw, below). Put in place for a window by mb_render_use.
 #define MB_PARTS 8
 
+struct ExtTexSlot {
+  ID3D11Texture2D *tex;
+  IDXGIKeyedMutex *mutex;
+  HANDLE nt_handle;
+};
+
 #define MB_STREAM_GLASS_MAX 16
 struct RenderWin {
   HWND target_hwnd;
@@ -264,6 +271,10 @@ struct RenderWin {
   ID3D11RenderTargetView *rtv;
   IDCompositionTarget *dtarget;
   IDCompositionVisual *droot, *dunder, *dcanvas;
+  int external_tex;
+  int ext_publish_pending;
+  MbWinSharedTexRing ext_ring;
+  ExtTexSlot ext_slots[MB_WIN_SHARED_TEX_SLOTS];
   int fb_w, fb_h;
   int chain_w, chain_h;
   double vw, vh, vscale;
@@ -3522,6 +3533,286 @@ int mb_render_open_ex(int wid, void *hwnd, int clear_bg) {
   return ok;
 }
 
+static mb_embed_tex_ready_fn ext_tex_ready_cb = NULL;
+static uint64_t g_ext_tex_next_gen = 1;
+static uint64_t g_ext_tex_next_serial = 0;
+
+#ifdef MB_NO_MOONBIT_H
+static HRESULT (*test_ext_acquire_override_fn)(int slot_idx, uint64_t gen) = NULL;
+static HRESULT test_ensure_canvas_hr_override = S_OK;
+static HRESULT test_ext_slot_alloc_hr_override = S_OK;
+#endif
+
+static void win_ext_sync_monotonic(RenderWin *w) {
+  if (!w) return;
+  if (w->ext_ring.next_gen > g_ext_tex_next_gen) g_ext_tex_next_gen = w->ext_ring.next_gen;
+  else w->ext_ring.next_gen = g_ext_tex_next_gen;
+  if (w->ext_ring.next_serial > g_ext_tex_next_serial) g_ext_tex_next_serial = w->ext_ring.next_serial;
+  else w->ext_ring.next_serial = g_ext_tex_next_serial;
+}
+
+static void win_ext_slot_free(ExtTexSlot *s) {
+  if (!s) return;
+  if (s->mutex) { s->mutex->Release(); s->mutex = NULL; }
+  if (s->tex) { s->tex->Release(); s->tex = NULL; }
+  if (s->nt_handle) { CloseHandle(s->nt_handle); s->nt_handle = NULL; }
+}
+
+static void win_ext_slots_free_all(RenderWin *w) {
+  if (!w) return;
+  for (int i = 0; i < MB_WIN_SHARED_TEX_SLOTS; i++) {
+    win_ext_slot_free(&w->ext_slots[i]);
+  }
+  win_ext_sync_monotonic(w);
+  mb_win_shared_tex_reset_slots(&w->ext_ring);
+  win_ext_sync_monotonic(w);
+}
+
+static int win_ext_slot_alloc(RenderWin *w, int slot_idx, int pw, int ph) {
+  if (!w || !dev || slot_idx < 0 || slot_idx >= MB_WIN_SHARED_TEX_SLOTS || pw <= 0 || ph <= 0) {
+    return 0;
+  }
+  ExtTexSlot *s = &w->ext_slots[slot_idx];
+  win_ext_slot_free(s);
+  D3D11_TEXTURE2D_DESC desc = {};
+  desc.Width = (UINT)pw;
+  desc.Height = (UINT)ph;
+  desc.MipLevels = 1;
+  desc.ArraySize = 1;
+  desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  desc.SampleDesc.Count = 1;
+  desc.Usage = D3D11_USAGE_DEFAULT;
+  desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+  desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+
+  ID3D11Texture2D *tex = NULL;
+  HRESULT hr = S_OK;
+#ifdef MB_NO_MOONBIT_H
+  if (FAILED(test_ext_slot_alloc_hr_override)) {
+    hr = test_ext_slot_alloc_hr_override;
+    test_ext_slot_alloc_hr_override = S_OK;
+  } else
+#endif
+  {
+    hr = dev->CreateTexture2D(&desc, NULL, &tex);
+  }
+  if (FAILED(hr) || !tex) {
+    mb_win_shared_tex_alloc_failed(&w->ext_ring, slot_idx);
+    if (is_device_lost_hr(hr)) win_handle_device_lost();
+    return 0;
+  }
+  IDXGIResource1 *res1 = NULL;
+  hr = tex->QueryInterface(__uuidof(IDXGIResource1), (void **)&res1);
+  if (FAILED(hr) || !res1) {
+    tex->Release();
+    mb_win_shared_tex_alloc_failed(&w->ext_ring, slot_idx);
+    if (is_device_lost_hr(hr)) win_handle_device_lost();
+    return 0;
+  }
+  HANDLE nt_handle = NULL;
+  hr = res1->CreateSharedHandle(NULL, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, NULL, &nt_handle);
+  res1->Release();
+  if (FAILED(hr) || !nt_handle) {
+    tex->Release();
+    mb_win_shared_tex_alloc_failed(&w->ext_ring, slot_idx);
+    if (is_device_lost_hr(hr)) win_handle_device_lost();
+    return 0;
+  }
+  IDXGIKeyedMutex *mutex = NULL;
+  hr = tex->QueryInterface(__uuidof(IDXGIKeyedMutex), (void **)&mutex);
+  if (FAILED(hr) || !mutex) {
+    CloseHandle(nt_handle);
+    tex->Release();
+    mb_win_shared_tex_alloc_failed(&w->ext_ring, slot_idx);
+    if (is_device_lost_hr(hr)) win_handle_device_lost();
+    return 0;
+  }
+  s->tex = tex;
+  s->mutex = mutex;
+  s->nt_handle = nt_handle;
+  win_ext_sync_monotonic(w);
+  uint64_t allocated_gen = mb_win_shared_tex_alloc_done(&w->ext_ring, slot_idx, pw, ph);
+  win_ext_sync_monotonic(w);
+  return allocated_gen != 0;
+}
+
+static int win_ext_tex_commit(int *out_slot,
+                              void **out_handle,
+                              uint64_t *out_gen,
+                              int *out_pw,
+                              int *out_ph,
+                              uint64_t *out_serial) {
+  if (!rw || !rw->external_tex || !dev || !ctx || !canvas || fb_w <= 0 || fb_h <= 0) {
+    if (rw) rw->last_presented = 0;
+    return 0;
+  }
+  if (!ext_tex_ready_cb) {
+    // Do not consume ring slots or mark the frame shown while no host callback is registered.
+    rw->ext_publish_pending = 1;
+    rw->last_presented = 0;
+    return 0;
+  }
+  ID3D11Device *dev_before = dev;
+  uint32_t rb_before = dev_rebuild_count;
+  uint32_t exclude_mask = 0u;
+  int saw_transient_mutex_fail = 0;
+  for (int attempt = 0; attempt < MB_WIN_SHARED_TEX_SLOTS; attempt++) {
+    int need_alloc = 0;
+    int slot_idx = mb_win_shared_tex_pick_slot_excluding(&rw->ext_ring, fb_w, fb_h, exclude_mask, &need_alloc);
+    if (slot_idx < 0) {
+      rw->ext_publish_pending = 1;
+      rw->last_presented = 0;
+      if (saw_transient_mutex_fail) mb_host_wake_after(4.0);
+      return 0;
+    }
+    if (need_alloc || !rw->ext_slots[slot_idx].tex || !rw->ext_slots[slot_idx].mutex ||
+        !rw->ext_slots[slot_idx].nt_handle) {
+      if (!win_ext_slot_alloc(rw, slot_idx, fb_w, fb_h)) {
+        rw->last_presented = 0;
+        // Abort immediately if the D3D11 device was torn down/rebuilt (canvas is now NULL).
+        if (!dev || dev != dev_before || dev_rebuild_count != rb_before || !canvas) return 0;
+        exclude_mask |= (1u << slot_idx);
+        saw_transient_mutex_fail = 1;
+        continue;
+      }
+      win_ext_sync_monotonic(rw);
+    }
+    ExtTexSlot *s = &rw->ext_slots[slot_idx];
+    HRESULT hr_acq = S_OK;
+#ifdef MB_NO_MOONBIT_H
+    if (test_ext_acquire_override_fn) {
+      hr_acq = test_ext_acquire_override_fn(slot_idx, rw->ext_ring.slots[slot_idx].gen);
+      if (hr_acq == S_OK) hr_acq = s->mutex->AcquireSync(0, 0);
+    } else
+#endif
+    {
+      hr_acq = s->mutex->AcquireSync(0, 0);
+    }
+    if (hr_acq == WAIT_ABANDONED) {
+      // Per DXGI contract, an abandoned keyed mutex leaves the shared surface in an
+      // inconsistent state: discard and recreate the texture/mutex instead of ReleaseSync.
+      win_ext_slot_free(s);
+      mb_win_shared_tex_alloc_failed(&rw->ext_ring, slot_idx);
+      if (!win_ext_slot_alloc(rw, slot_idx, fb_w, fb_h)) {
+        rw->last_presented = 0;
+        if (!dev || dev != dev_before || dev_rebuild_count != rb_before || !canvas) return 0;
+        exclude_mask |= (1u << slot_idx);
+        saw_transient_mutex_fail = 1;
+        continue;
+      }
+      win_ext_sync_monotonic(rw);
+      s = &rw->ext_slots[slot_idx];
+#ifdef MB_NO_MOONBIT_H
+      if (test_ext_acquire_override_fn) {
+        hr_acq = test_ext_acquire_override_fn(slot_idx, rw->ext_ring.slots[slot_idx].gen);
+        if (hr_acq == S_OK) hr_acq = s->mutex->AcquireSync(0, 0);
+      } else
+#endif
+      {
+        hr_acq = s->mutex->AcquireSync(0, 0);
+      }
+    }
+    if (hr_acq != S_OK) {
+      if (is_device_lost_hr(hr_acq)) {
+        rw->last_presented = 0;
+        win_handle_device_lost();
+        return 0;
+      }
+      if (hr_acq == WAIT_ABANDONED) {
+        win_ext_slot_free(s);
+        mb_win_shared_tex_alloc_failed(&rw->ext_ring, slot_idx);
+      }
+      exclude_mask |= (1u << slot_idx);
+      saw_transient_mutex_fail = 1;
+      continue;
+    }
+    if (!dev || !ctx || !canvas || dev != dev_before || dev_rebuild_count != rb_before) {
+      (void)s->mutex->ReleaseSync(0);
+      rw->last_presented = 0;
+      return 0;
+    }
+    D3D11_BOX box = {0, 0, 0, (UINT)fb_w, (UINT)fb_h, 1};
+    ctx->CopySubresourceRegion(s->tex, 0, 0, 0, 0, canvas, 0, &box);
+    HRESULT hr_rel = s->mutex->ReleaseSync(0);
+    ctx->Flush();
+    if (FAILED(hr_rel)) {
+      rw->last_presented = 0;
+      if (is_device_lost_hr(hr_rel)) {
+        win_handle_device_lost();
+        return 0;
+      }
+      win_ext_slot_free(s);
+      mb_win_shared_tex_alloc_failed(&rw->ext_ring, slot_idx);
+      exclude_mask |= (1u << slot_idx);
+      saw_transient_mutex_fail = 1;
+      continue;
+    }
+    win_ext_sync_monotonic(rw);
+    uint64_t gen = rw->ext_ring.slots[slot_idx].gen;
+    uint64_t serial = mb_win_shared_tex_commit(&rw->ext_ring, slot_idx);
+    win_ext_sync_monotonic(rw);
+    rw->ext_publish_pending = 0;
+    rw->last_presented = 1;
+    rw->swap_needs_full = 0;
+    rw->commit_owed = 0;
+    if (out_slot) *out_slot = slot_idx;
+    if (out_handle) *out_handle = (void *)s->nt_handle;
+    if (out_gen) *out_gen = gen;
+    if (out_pw) *out_pw = fb_w;
+    if (out_ph) *out_ph = fb_h;
+    if (out_serial) *out_serial = serial;
+    return 1;
+  }
+  rw->ext_publish_pending = 1;
+  rw->last_presented = 0;
+  if (saw_transient_mutex_fail) mb_host_wake_after(4.0);
+  return 0;
+}
+
+int mb_render_open_texture(int wid, int pw, int ph, int clear_bg) {
+  if (wid <= 0 || wid >= MB_WINS) return 0;
+  if (!dev && dev_lost_streak == 0 && dev_lost_until_ms == 0) return 0;
+  RenderWin *back = rw;
+  rw = &render_wins[wid];
+  win_ext_slots_free_all(rw);
+  render_win_fresh(rw);
+  rw->external_tex = 1;
+  rw->ext_publish_pending = 0;
+  rw->clear = clear_bg ? 1 : 0;
+  rw->strict_clear = clear_bg ? 1 : 0;
+  fb_w = pw > 0 ? pw : 1;
+  fb_h = ph > 0 ? ph : 1;
+  mb_win_shared_tex_init_from(&rw->ext_ring, g_ext_tex_next_gen, g_ext_tex_next_serial);
+  rw = back;
+  return 1;
+}
+
+int mb_render_set_texture_ready_callback(mb_embed_tex_ready_fn fn) {
+  ext_tex_ready_cb = fn;
+  if (!fn) return 0;
+  int any_ext = 0;
+  for (int k = 1; k < MB_WINS; k++) {
+    if (render_wins[k].external_tex) {
+      render_wins[k].shown_ok = 0;
+      render_wins[k].ext_publish_pending = 0;
+      any_ext = 1;
+    }
+  }
+  return any_ext;
+}
+
+int mb_render_release_texture_slot(int wid, int slot_idx, uint64_t gen, uint64_t frame_serial) {
+  if (wid <= 0 || wid >= MB_WINS) return 0;
+  RenderWin *w = &render_wins[wid];
+  if (!w->external_tex) return 0;
+  int released = mb_win_shared_tex_release(&w->ext_ring, slot_idx, gen, frame_serial);
+  if (released && w->ext_publish_pending) {
+    w->ext_publish_pending = 0;
+    return 1;
+  }
+  return 0;
+}
+
 int mb_render_open(int wid, void *hwnd) {
   return mb_render_open_ex(wid, hwnd, 0);
 }
@@ -3532,6 +3823,7 @@ void mb_render_forget(int wid) {
   if (wid <= 0 || wid >= MB_WINS) return;
   RenderWin *back = rw;
   rw = &render_wins[wid];
+  win_ext_slots_free_all(rw);
   if (canvas_rtv) canvas_rtv->Release();
   if (canvas) canvas->Release();
   for (int i = 0; i < 2; i++) {
@@ -4051,6 +4343,16 @@ void mb_render_set_size(int pw, int ph, double w, double h, double scale) {
   vw = w;
   vh = h;
   vscale = scale;
+  if (rw->external_tex) {
+    if (pw > 0 && ph > 0 && (pw != fb_w || ph != fb_h)) {
+      fb_w = pw;
+      fb_h = ph;
+      canvas_ok = 0;
+      rw->shown_ok = 0;
+      rw->swap_needs_full = 1;
+    }
+    return;
+  }
   int win_resizing = rw_is_resizing(rw);
   int can_bucket = (dcomp && dcanvas && win_resizing);
   int exact_ok = (pw == fb_w && ph == fb_h && rtv != NULL &&
@@ -5410,14 +5712,27 @@ static void ensure_canvas(int tw, int th) {
   td.SampleDesc.Count = 1;
   td.Usage = D3D11_USAGE_DEFAULT;
   td.BindFlags = D3D11_BIND_RENDER_TARGET;
-  if (FAILED(dev->CreateTexture2D(&td, NULL, &canvas))) {
+  HRESULT hr_tex = S_OK;
+#ifdef MB_NO_MOONBIT_H
+  if (FAILED(test_ensure_canvas_hr_override)) {
+    hr_tex = test_ensure_canvas_hr_override;
+    test_ensure_canvas_hr_override = S_OK;
+  } else
+#endif
+  {
+    hr_tex = dev->CreateTexture2D(&td, NULL, &canvas);
+  }
+  if (FAILED(hr_tex) || !canvas) {
     canvas = NULL;
+    if (is_device_lost_hr(hr_tex)) device_lost_pending = 1;
     return;
   }
-  if (FAILED(dev->CreateRenderTargetView(canvas, NULL, &canvas_rtv))) {
+  HRESULT hr_rtv = dev->CreateRenderTargetView(canvas, NULL, &canvas_rtv);
+  if (FAILED(hr_rtv) || !canvas_rtv) {
     canvas->Release();
     canvas = NULL;
     canvas_rtv = NULL;
+    if (is_device_lost_hr(hr_rtv)) device_lost_pending = 1;
   }
 }
 
@@ -7847,7 +8162,7 @@ static int win_inst_same_with_veil(const RenderWin *w, const float *next, const 
 static int submit(const float *inst, int32_t count, double r, double g, double b, int *parts_out = NULL,
                   D3D11_RECT *cuts = NULL, int adaptive_damage = 0, const float *preconverted = NULL,
                   int32_t preconverted_count = 0) {
-  if (!rtv || !dev || !ctx || count < 0) return 0;
+  if ((!rtv && !rw->external_tex) || !dev || !ctx || count < 0) return 0;
   submit_total_calls++;
   size_t slots = (size_t)(count > 0 ? count : 1);
   const size_t stride_bytes = (size_t)MB_INST * sizeof(float);
@@ -7907,10 +8222,10 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
   int qslot = gpu_q_begin();
   ID3D11RenderTargetView *target = rtv;
   int *kept = &off_ok;
-  if (chain) {
-    // During live resize of this window (or while over-allocated), render directly into the swap chain
+  if (chain || rw->external_tex) {
+    // During live resize of a swap-chain window (or while over-allocated), render directly into the swap chain
     // backbuffer: avoids allocating a transient full-screen canvas texture and a redundant full-screen CopyResource.
-    if ((rw_is_resizing(rw) && !canvas_ok) || chain_overallocated(rw)) {
+    if (chain && ((rw_is_resizing(rw) && !canvas_ok) || chain_overallocated(rw))) {
       dirty_told = dirty_whole = dirty_n = 0;
       encode(rtv, fb_w, fb_h, count, last_bg, last_inst);
       pictures_missing = encode_missing;
@@ -7921,6 +8236,11 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
     }
     ensure_canvas(fb_w, fb_h);
     if (!canvas_rtv) {
+      if (!rtv) {
+        dirty_told = dirty_whole = dirty_n = 0;
+        gpu_q_end(qslot);
+        return 0;
+      }
       dirty_told = dirty_whole = dirty_n = 0;
       encode(rtv, fb_w, fb_h, count, last_bg, last_inst);
       pictures_missing = encode_missing;
@@ -8239,8 +8559,8 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   // Fast-path no-op present skip (flip+DComp only) OR zero-submit retry of an already-copied backbuffer
   // after DXGI_ERROR_WAS_STILL_DRAWING: check cheap scalars before converting instances.
   // shown_image_gen == img_gen is included in the predicate so any newly decoded or freed image falls through.
-  int can_noop_skip = (flip_chain && dcomp && render_win_composed(rw) && !rw->swap_needs_full);
-  int can_pending_retry = (rw->present_pending && canvas_ok && (flip_chain || dcomp) && rw->shown_stream_n == 0);
+  int can_noop_skip = (((flip_chain && dcomp && render_win_composed(rw)) || rw->external_tex) && !rw->swap_needs_full);
+  int can_pending_retry = (!rw->external_tex && rw->present_pending && canvas_ok && (flip_chain || dcomp) && rw->shown_stream_n == 0);
   int shown_streams_same = !rw->shown_streams;
   if (shown_streams_same) {
     for (int j = 0; j < rw->shown_stream_n; j++) {
@@ -8250,7 +8570,7 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
       }
     }
   }
-  if ((can_noop_skip || can_pending_retry) && chain && rtv && dev && ctx && count >= 0 &&
+  if ((can_noop_skip || can_pending_retry) && ((chain && rtv) || rw->external_tex) && dev && ctx && count >= 0 &&
       !must_present && !rw->ad_settling && !rw->commit_owed && !pictures_missing &&
       !stream_glass_damage &&
       rw->shown_ok && shown_streams_same &&
@@ -8466,12 +8786,49 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
     rw->last_atlas_overwrite_seq = atl_overwrite;
     rw->last_image_free_seq = img_free;
     rw->last_has_images = has_images;
-    if (n != 0) rw->has_glass = (chain != NULL && glass_drawn) ? 1 : 0;
+    if (n != 0) rw->has_glass = ((chain != NULL || rw->external_tex) && glass_drawn) ? 1 : 0;
     ad_finalize_frame(rw, n < 0, rw->ad_frame_serial);
   } else if (dirty_bits) {
     InterlockedOr(&rw->stream_glass_dirty_mask, dirty_bits);
   }
   glass_idle_tick();
+  if (drawn && rw->external_tex) {
+    int wid_now = (int)(rw - render_wins);
+    int pub_slot = 0, pub_pw = 0, pub_ph = 0;
+    void *pub_handle = NULL;
+    uint64_t pub_gen = 0, pub_serial = 0;
+    int published = win_ext_tex_commit(&pub_slot, &pub_handle, &pub_gen, &pub_pw, &pub_ph, &pub_serial);
+    if (published) {
+      rw->shown_ok = 1;
+      rw->shown_streams = streams;
+      rw->shown_stream_n = frame_sn;
+      for (int j = 0; j < frame_sn; j++) {
+        rw->shown_stream_sids[j] = frame_sids[j];
+        rw->shown_stream_seqs[j] = frame_seqs[j];
+      }
+      rw->shown_has_images = has_images;
+      rw->shown_w = vw;
+      rw->shown_h = vh;
+      rw->shown_scale = vscale;
+      rw->shown_fb_w = fb_w;
+      rw->shown_fb_h = fb_h;
+      rw->shown_clear = rw->clear;
+      rw->shown_light = light_now;
+      rw->shown_atlas_gen = atl_gen;
+      rw->shown_atlas_overwrite_seq = atl_overwrite;
+      rw->shown_image_gen = img_gen;
+      rw->shown_image_free_seq = img_free;
+    } else {
+      rw->shown_ok = 0;
+    }
+    pace_owed = 0;
+    mb_embed_tex_ready_fn cb = ext_tex_ready_cb;
+    if (published && cb) {
+      cb((int32_t)wid_now, (int32_t)pub_slot, pub_handle, pub_gen,
+         (int32_t)pub_pw, (int32_t)pub_ph, pub_serial);
+    }
+    return published;
+  }
   if (!drawn || !chain) {
     rw->last_presented = 0;
     commit_presented();
@@ -8621,7 +8978,8 @@ int mb_render_adaptive_step(int wid) {
   RenderWin *back = rw;
   rw = &render_wins[wid];
   LONG sbits = win_stream_glass_dirty_bits(rw);
-  if ((!rw->ad_settling && !sbits) || !last_inst || !rtv || !dev || !ctx || !chain) {
+  if ((!rw->ad_settling && !sbits) || !last_inst || (!rtv && !rw->external_tex) || !dev || !ctx ||
+      (!chain && !rw->external_tex)) {
     rw->last_presented = 0;
     rw = back;
     return 0;
@@ -8698,8 +9056,25 @@ int mb_render_adaptive_step(int wid) {
   rw->ad_frame_serial++;
   // (its slots seen in this frame too, as last_inst holds them: none let go)
   veil_assign(rw, last_inst, last_count, rw->ad_frame_serial);
-  int direct_rtv = (rw_is_resizing(rw) && !canvas_ok) || chain_overallocated(rw);
+  int direct_rtv = !rw->external_tex && ((rw_is_resizing(rw) && !canvas_ok) || chain_overallocated(rw));
   if (!direct_rtv) ensure_canvas(fb_w, fb_h);
+  if (rw->external_tex && !canvas_rtv) {
+    int lost = device_lost_pending;
+    device_lost_pending = 0;
+    rw->last_presented = 0;
+    rw->shown_ok = 0;
+    if (lost) {
+      InterlockedIncrement(&win_frames_dropped);
+      rw->swap_needs_full = 1;
+      canvas_ok = 0;
+      rw = back;
+      win_handle_device_lost();
+      pace_owed = 0;
+      return 0;
+    }
+    rw = back;
+    return 0;
+  }
   ID3D11RenderTargetView *target = (!direct_rtv && canvas_rtv) ? canvas_rtv : rtv;
   D3D11_RECT parts[MB_PARTS];
   int np = (!direct_rtv && canvas_rtv) ? take_parts(fb_w, fb_h, canvas_ok, parts) : -1;
@@ -8708,14 +9083,36 @@ int mb_render_adaptive_step(int wid) {
   donor_plan_ready = 0;
   if (!direct_rtv && canvas_rtv) {
     canvas_ok = 1;
-    ID3D11Resource *back_res = NULL;
-    if (rtv) rtv->GetResource(&back_res);
-    if (back_res) {
-      ctx->CopyResource(back_res, canvas);
-      back_res->Release();
+    if (chain) {
+      ID3D11Resource *back_res = NULL;
+      if (rtv) rtv->GetResource(&back_res);
+      if (back_res) {
+        ctx->CopyResource(back_res, canvas);
+        back_res->Release();
+      }
     }
   }
   ad_finalize_frame(rw, np < 0, rw->ad_frame_serial);
+  if (rw->external_tex) {
+    int pub_slot = 0, pub_pw = 0, pub_ph = 0;
+    void *pub_handle = NULL;
+    uint64_t pub_gen = 0, pub_serial = 0;
+    int published = win_ext_tex_commit(&pub_slot, &pub_handle, &pub_gen, &pub_pw, &pub_ph, &pub_serial);
+    if (!published) {
+      // Ensure the next frame after slot release/recovery is never skipped by no-op
+      // detection and delivers the settled canvas pixels.
+      rw->shown_ok = 0;
+    }
+    win_stream_glass_finish_step(rw, sbits, published ? 1 : 0);
+    pace_owed = 0;
+    rw = back;
+    mb_embed_tex_ready_fn cb = ext_tex_ready_cb;
+    if (published && cb) {
+      cb((int32_t)wid, (int32_t)pub_slot, pub_handle, pub_gen,
+         (int32_t)pub_pw, (int32_t)pub_ph, pub_serial);
+    }
+    return published;
+  }
   HRESULT hr = S_OK;
   UINT sync_interval = win_present_sync_interval();
   UINT pflags = (flip_chain || dcomp) ? DXGI_PRESENT_DO_NOT_WAIT : 0;
@@ -9042,6 +9439,8 @@ static void win_device_teardown(void) {
   RenderWin *saved_rw = rw;
   for (int k = 0; k < MB_WINS; k++) {
     rw = &render_wins[k];
+    win_ext_slots_free_all(rw);
+    rw->ext_publish_pending = 0;
     if (canvas_rtv) { canvas_rtv->Release(); canvas_rtv = NULL; }
     if (canvas) { canvas->Release(); canvas = NULL; }
     canvas_w = canvas_h = canvas_ok = 0;

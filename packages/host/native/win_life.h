@@ -317,6 +317,13 @@ static int win_state_bits(HWND h) {
   return mb_win_state_bits_for(h != NULL, h ? (IsWindowVisible(h) != 0) : 0, h ? (IsIconic(h) != 0) : 0,
                                h ? (GetForegroundWindow() == h) : 0, win_render_suspended());
 }
+static int win_state_bits_slot(const WinSlot *s) {
+  if (!win_slot_live(s)) return 0;
+  if (s->is_embedded_texture) {
+    return mb_win_state_bits_for(1, s->ext_visible != 0, 0, s->ext_focused != 0, win_render_suspended());
+  }
+  return win_state_bits(s->h);
+}
 static void tell_state(void) {
   int susp = win_render_suspended();
   for (int k = 0; k < MB_WINS; k++)
@@ -328,8 +335,8 @@ static void tell_state(void) {
   int shown = 0, front = 0;
   unsigned long long each = 0;
   for (int k = 0; k < MB_WINS; k++) {
-    if (!win_slots[k].h) continue;
-    int b = win_state_bits(win_slots[k].h);
+    if (!win_slot_live(&win_slots[k])) continue;
+    int b = win_state_bits_slot(&win_slots[k]);
     if (b & 1) shown = 1;
     if (b & 2) front = 1;
     each |= (unsigned long long)b << (2 * k);

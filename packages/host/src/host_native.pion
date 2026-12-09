@@ -123,6 +123,7 @@ extern "C" fn c_embed_start(
   text : Ptr,
 ) -> Unit = "pion_host_embed_start"
 extern "C" fn c_embed_attach(parent_view : Ptr, clear_bg : Int) -> Int = "pion_host_embed_attach"
+extern "C" fn c_embed_attach_texture(pw : Int, ph : Int, scale : Double, clear_bg : Int) -> Int = "pion_host_embed_attach_texture"
 extern "C" fn c_embed_detach(wid : Int) -> Unit = "pion_host_embed_detach"
 extern "C" fn c_embed_view(wid : Int) -> Ptr = "pion_host_embed_view"
 extern "C" fn c_embed_container(wid : Int) -> Ptr = "pion_host_embed_container"
@@ -682,6 +683,10 @@ fn embed_start(
 
 fn embed_attach(parent_view : Ptr, clear_bg : Bool) -> Int {
   c_embed_attach(parent_view, if clear_bg { 1 } else { 0 })
+}
+
+fn embed_attach_texture(pw : Int, ph : Int, scale : Double, clear_bg : Bool) -> Int {
+  c_embed_attach_texture(pw, ph, scale, if clear_bg { 1 } else { 0 })
 }
 
 fn embed_detach(wid : Int) -> Unit {

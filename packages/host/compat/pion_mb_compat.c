@@ -270,6 +270,7 @@ extern void *mb_embed_container(int32_t wid);
 #if defined(_WIN32)
 extern void mb_embed_tick(void);
 extern void mb_embed_set_host_pump(int active);
+extern int32_t mb_embed_attach_texture(int32_t pw, int32_t ph, double scale, int32_t clear_bg);
 #endif
 extern void mb_host_present(float *buf, int32_t count, double r, double g, double b);
 extern void mb_host_wake_now(void);
@@ -614,6 +615,15 @@ int32_t pion_host_embed_attach(void *parent_view, int32_t clear_bg) {
   return mb_embed_attach(parent_view, clear_bg);
 #else
   (void)parent_view; (void)clear_bg;
+  return -1;
+#endif
+}
+
+int32_t pion_host_embed_attach_texture(int32_t pw, int32_t ph, double scale, int32_t clear_bg) {
+#if defined(_WIN32)
+  return mb_embed_attach_texture(pw, ph, scale, clear_bg);
+#else
+  (void)pw; (void)ph; (void)scale; (void)clear_bg;
   return -1;
 #endif
 }
