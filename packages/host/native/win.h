@@ -39,6 +39,7 @@ enum {
   MB_OUTSIDE_KEY_UP = 19,
   MB_OUTSIDE_MIC = 20,
   MB_OUTSIDE_TILT = 21,
+  MB_OUTSIDE_NOTICE = 24,
 };
 
 // The windows of one run (win_app.c: mb_host_windows), the first 0: at most this many open at once

@@ -1242,6 +1242,10 @@ fn on_outside_now(kind : Int, id : Int, state : Int) -> Unit {
     pdf_opened(id, state)
     return
   }
+  if kind == outside_notice {
+    notice_opened_arrive()
+    return
+  }
   let woke0 = frame_owed_count.v
   outside_came()
   if kind == outside_update {

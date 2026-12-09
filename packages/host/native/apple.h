@@ -159,6 +159,7 @@ enum {
   MB_OUTSIDE_KEY_UP = 19,
   MB_OUTSIDE_MIC = 20,
   MB_OUTSIDE_TILT = 21,
+  MB_OUTSIDE_NOTICE = 24,
 };
 void mb_host_outside(int32_t kind, int32_t id, int32_t state);
 // whether a native view's picture for snapshots is being taken (apple_views.m): a snapshot waits for it

@@ -1,0 +1,101 @@
+import "view"
+
+test "outside_notice delivers tapped notification immediately between frames without waiting for draw" {
+  let seen : Array[String] = []
+  let t = Tester::new(fn(_) { }, tree=fn(v : view::View) {
+    v.reacts(fn() { notice_opened() }, fn(opens) {
+      if opens != "" {
+        seen.push(opens)
+      }
+    })
+  })
+  t.draw()
+  if !seen.is_empty() {
+    panic("expected no notice before tap")
+  }
+  notice_show(channel="chat", tag="n1", title="Hi", body="Open chat", opens="/o/ws1/st1/s-c2\n7")
+  match t.fake.find_notice("Open chat") {
+    Some(k) => t.fake.open_notice(k)
+    Option::None => panic("expected shown notice")
+  }
+  // Before outside_notice or draw, the tap sits in the host buffer.
+  if !seen.is_empty() {
+    panic("expected tap not yet delivered before outside_notice")
+  }
+  // Host delivers MB_OUTSIDE_NOTICE between frames (before any t.draw()/t.frame()).
+  on_outside(outside_notice, 0, 0)
+  if seen.length() != 1 || seen[0] != "/o/ws1/st1/s-c2\n7" {
+    panic("expected immediate between-frame delivery via outside_notice, got length=" + seen.length().to_string())
+  }
+  // Subsequent frame must not re-deliver the already-consumed notification.
+  t.draw()
+  if seen.length() != 1 {
+    panic("expected tapped notice to be delivered exactly once, got length=" + seen.length().to_string())
+  }
+}
+
+test "frame-start fallback without outside_notice delivers tapped notification once on draw" {
+  let seen : Array[String] = []
+  let t = Tester::new(fn(c) {
+    c.after_build("poll-notice", fn() {
+      let o = notice_opened()
+      if o != "" {
+        seen.push(o)
+      }
+    })
+  })
+  t.draw()
+  if !seen.is_empty() {
+    panic("expected no notice initially")
+  }
+  notice_show(channel="chat", tag="p1", title="Hi", body="Poll chat", opens="/o/ws1/st1/s-poll\n3")
+  match t.fake.find_notice("Poll chat") {
+    Some(k) => t.fake.open_notice(k)
+    Option::None => panic("expected shown notice")
+  }
+  // Simulate Web/Android host that does not emit outside_notice: waits until next draw.
+  if !seen.is_empty() {
+    panic("fallback consumer should wait until draw when outside_notice is not fired")
+  }
+  t.draw()
+  if seen.length() != 1 || seen[0] != "/o/ws1/st1/s-poll\n3" {
+    panic("expected polled notice once on draw, got length=" + seen.length().to_string())
+  }
+  t.draw()
+  if seen.length() != 1 {
+    panic("expected polled notice not to repeat on subsequent draw")
+  }
+}
+
+test "consecutive notification taps before delivery keep the latest tap without duplication" {
+  let seen : Array[String] = []
+  let t = Tester::new(fn(_) { }, tree=fn(v : view::View) {
+    v.reacts(fn() { notice_opened() }, fn(opens) {
+      if opens != "" {
+        seen.push(opens)
+      }
+    })
+  })
+  t.draw()
+  notice_show(channel="chat", tag="c1", title="Hi", body="First tap", opens="/o/ws1/st1/s-1\n1")
+  notice_show(channel="chat", tag="c2", title="Hi", body="Second tap", opens="/o/ws1/st1/s-2\n2")
+  match t.fake.find_notice("First tap") {
+    Some(k) => t.fake.open_notice(k)
+    Option::None => panic("expected first notice")
+  }
+  match t.fake.find_notice("Second tap") {
+    Some(k) => t.fake.open_notice(k)
+    Option::None => panic("expected second notice")
+  }
+  if !seen.is_empty() {
+    panic("expected no delivery before outside_notice")
+  }
+  on_outside(outside_notice, 0, 0)
+  if seen.length() != 1 || seen[0] != "/o/ws1/st1/s-2\n2" {
+    panic("expected latest tap only, got length=" + seen.length().to_string())
+  }
+  t.draw()
+  if seen.length() != 1 {
+    panic("expected no duplicate delivery after consuming latest tap")
+  }
+}

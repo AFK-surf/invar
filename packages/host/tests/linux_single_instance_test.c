@@ -80,7 +80,46 @@ static void mb_post(const char *channel, const char *json, size_t n, const uint8
   }
 }
 
+static int bring_back_calls = 0;
+static void test_notice_bring_back(void) { bring_back_calls++; }
+#define MB_NOTICE_BRING_BACK() test_notice_bring_back()
+static void (*outside_cb)(int32_t, int32_t, int32_t) = NULL;
+static uint64_t notice_front_seq = 0;
+enum { MB_OUTSIDE_NOTICE = 24 };
+
 #include "linux_life.h"
+
+static int g_notice_cb_kind = 0;
+static int g_notice_cb_front = 0;
+static void on_test_outside(int32_t kind, int32_t id, int32_t state) {
+  (void)id;
+  (void)state;
+  g_notice_cb_kind = kind;
+  if (g_notice_cb_front) notice_front_seq++;
+}
+
+static int test_notice_clicked_front_seq(void) {
+  outside_cb = on_test_outside;
+  bring_back_calls = 0;
+  g_notice_cb_kind = 0;
+  g_notice_cb_front = 0;
+  notice_clicked("t1", "/o/ws1/st1/s1");
+  if (g_notice_cb_kind != MB_OUTSIDE_NOTICE || bring_back_calls != 1) {
+    fprintf(stderr, "ERROR: expected MB_OUTSIDE_NOTICE + bring_back when callback did not front\n");
+    return 0;
+  }
+  bring_back_calls = 0;
+  g_notice_cb_kind = 0;
+  g_notice_cb_front = 1;
+  notice_clicked("t2", "/o/ws2/st2/s2");
+  if (g_notice_cb_kind != MB_OUTSIDE_NOTICE || bring_back_calls != 0) {
+    fprintf(stderr, "ERROR: expected bring_back skipped when callback fronted a window\n");
+    return 0;
+  }
+  outside_cb = NULL;
+  g_clear_pointer(&notice_opened, g_free);
+  return 1;
+}
 
 static void on_test_activate(GApplication *a, gpointer data) {
   (void)a;
@@ -542,5 +581,6 @@ int main(int argc, char **argv) {
     printf("WINDOW_RUN_OK\n");
     return 0;
   }
+  if (!test_notice_clicked_front_seq()) return 50;
   return run_orchestrator(argv[0]);
 }
