@@ -16,7 +16,7 @@ rm -rf "$D/$V" && mkdir -p "$D/$V"
 if command -v unzip >/dev/null 2>&1; then
   (cd "$D/$V" && unzip -q ../$V.nupkg)
 else
-  PY=$(command -v python3 || command -v python)
+  PY=$(command -v python || command -v python3)  # python first: on Windows python3 can be the Store stub
   (cd "$D/$V" && "$PY" -m zipfile -e ../$V.nupkg .)
 fi
 rm -f "$D/$V.nupkg"
