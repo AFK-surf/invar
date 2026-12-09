@@ -1798,6 +1798,244 @@ static void test_mac_host_exit_lifecycle(void) {
   rmdir(dir);
 }
 
+static int non_mod_key_cb_calls;
+static int32_t non_mod_key_cb_last_code;
+static int32_t non_mod_key_cb_last_mods;
+static int32_t non_mod_key_cb_observed_held;
+static int non_mod_text_cb_calls;
+
+static void non_mod_test_key_cb(int32_t code, int32_t mods) {
+  non_mod_key_cb_calls++;
+  non_mod_key_cb_last_code = code;
+  non_mod_key_cb_last_mods = mods;
+  non_mod_key_cb_observed_held = mb_host_non_mod_keys_held();
+}
+
+static void non_mod_test_text_cb(int32_t kind, moonbit_string_t s, int32_t a, int32_t b) {
+  (void)kind; (void)s; (void)a; (void)b;
+  non_mod_text_cb_calls++;
+}
+
+static void test_mac_non_mod_keys_held(MBView *v0, MBWinSlot *s0) {
+  void (*saved_key)(int32_t, int32_t) = mb_cb.key;
+  void (*saved_app_key)(int32_t, int32_t) = app_cb.key;
+  void (*saved_text)(int32_t, moonbit_string_t, int32_t, int32_t) = mb_cb.text;
+  BOOL saved_ime = v0.imeActive;
+  NSUInteger saved_marked = v0.markedLen;
+  int saved_hidden = window_hidden;
+
+  mb_cb.key = non_mod_test_key_cb;
+  app_cb.key = non_mod_test_key_cb;
+  mb_cb.text = non_mod_test_text_cb;
+  mb_non_mod_keys_clear(&s0->physNonModKeys);
+  mb_non_mod_keys_clear(&mac_orphan_non_mod_keys);
+
+  NSWindow *w0 = s0.win;
+  v0.imeActive = YES;
+  v0.markedLen = 0;
+  CHECK(mb_host_non_mod_keys_held() == 0);
+
+  // Sequence 1: Focused text field — hold 'A' (kVK_ANSI_A == 0, consumed by interpretKeyEvents:/insertText:),
+  // auto-repeat 'A', tap+release Shift (flagsChanged:), then release 'A'.
+  non_mod_key_cb_calls = 0;
+  non_mod_text_cb_calls = 0;
+  NSEvent *e_a_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                     location:NSZeroPoint
+                                modifierFlags:0
+                                    timestamp:10.01
+                                 windowNumber:w0.windowNumber
+                                      context:nil
+                                   characters:@"a"
+                  charactersIgnoringModifiers:@"a"
+                                    isARepeat:NO
+                                      keyCode:0];
+  NSEvent *e_a_rep = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                      location:NSZeroPoint
+                                 modifierFlags:0
+                                     timestamp:10.02
+                                  windowNumber:w0.windowNumber
+                                       context:nil
+                                    characters:@"a"
+                   charactersIgnoringModifiers:@"a"
+                                     isARepeat:YES
+                                       keyCode:0];
+  NSEvent *e_shift_dn = [NSEvent keyEventWithType:NSEventTypeFlagsChanged
+                                         location:NSZeroPoint
+                                    modifierFlags:NSEventModifierFlagShift
+                                        timestamp:10.03
+                                     windowNumber:w0.windowNumber
+                                          context:nil
+                                       characters:@""
+                      charactersIgnoringModifiers:@""
+                                        isARepeat:NO
+                                          keyCode:56];
+  NSEvent *e_shift_up = [NSEvent keyEventWithType:NSEventTypeFlagsChanged
+                                         location:NSZeroPoint
+                                    modifierFlags:0
+                                        timestamp:10.04
+                                     windowNumber:w0.windowNumber
+                                          context:nil
+                                       characters:@""
+                      charactersIgnoringModifiers:@""
+                                        isARepeat:NO
+                                          keyCode:56];
+  NSEvent *e_a_up = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                     location:NSZeroPoint
+                                modifierFlags:0
+                                    timestamp:10.05
+                                 windowNumber:w0.windowNumber
+                                      context:nil
+                                   characters:@"a"
+                  charactersIgnoringModifiers:@"a"
+                                    isARepeat:NO
+                                      keyCode:0];
+
+  [v0 keyDown:e_a_dn];
+  CHECK(non_mod_key_cb_calls == 0);  // 'A' consumed by IME text input, not emitted as logical key
+  CHECK(mb_host_non_mod_keys_held() == 1);
+  [v0 keyDown:e_a_rep];
+  CHECK(mb_host_non_mod_keys_held() == 1);  // auto-repeat deduplicated
+  [v0 flagsChanged:e_shift_dn];
+  CHECK(non_mod_key_cb_calls == 1 && non_mod_key_cb_last_code == 0 && non_mod_key_cb_last_mods == 1);
+  CHECK(non_mod_key_cb_observed_held == 1);  // Shift tap while 'A' is held sees 1
+  [v0 flagsChanged:e_shift_up];
+  CHECK(non_mod_key_cb_calls == 2 && non_mod_key_cb_last_code == 0 && non_mod_key_cb_last_mods == 0);
+  CHECK(non_mod_key_cb_observed_held == 1);  // Shift release while 'A' is still held sees 1
+  [v0 keyUp:e_a_up];
+  CHECK(mb_host_non_mod_keys_held() == 0);
+
+  // Sequence 2: Focused text field — press+release 'A', then standalone Shift tap+release.
+  NSEvent *e_a_dn2 = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                      location:NSZeroPoint
+                                 modifierFlags:0
+                                     timestamp:10.10
+                                  windowNumber:w0.windowNumber
+                                       context:nil
+                                    characters:@"a"
+                   charactersIgnoringModifiers:@"a"
+                                     isARepeat:NO
+                                       keyCode:0];
+  NSEvent *e_a_up2 = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                      location:NSZeroPoint
+                                 modifierFlags:0
+                                     timestamp:10.11
+                                  windowNumber:w0.windowNumber
+                                       context:nil
+                                    characters:@"a"
+                   charactersIgnoringModifiers:@"a"
+                                     isARepeat:NO
+                                       keyCode:0];
+  [v0 keyDown:e_a_dn2];
+  CHECK(mb_host_non_mod_keys_held() == 1);
+  [v0 keyUp:e_a_up2];
+  CHECK(mb_host_non_mod_keys_held() == 0);
+  [v0 flagsChanged:e_shift_dn];
+  CHECK(non_mod_key_cb_observed_held == 0);  // Standalone Shift tap sees 0
+  [v0 flagsChanged:e_shift_up];
+  CHECK(non_mod_key_cb_observed_held == 0);
+
+  // Multi-key chord ('A' + 'B') and out-of-order release.
+  NSEvent *e_b_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                     location:NSZeroPoint
+                                modifierFlags:0
+                                    timestamp:10.20
+                                 windowNumber:w0.windowNumber
+                                      context:nil
+                                   characters:@"b"
+                  charactersIgnoringModifiers:@"b"
+                                    isARepeat:NO
+                                      keyCode:11];
+  NSEvent *e_b_up = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                     location:NSZeroPoint
+                                modifierFlags:0
+                                    timestamp:10.21
+                                 windowNumber:w0.windowNumber
+                                      context:nil
+                                   characters:@"b"
+                  charactersIgnoringModifiers:@"b"
+                                    isARepeat:NO
+                                      keyCode:11];
+  [v0 keyDown:e_a_dn];
+  [v0 keyDown:e_b_dn];
+  CHECK(mb_host_non_mod_keys_held() == 2);
+  NSEvent *e_a_up3 = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                      location:NSZeroPoint
+                                 modifierFlags:0
+                                     timestamp:10.22
+                                  windowNumber:w0.windowNumber
+                                       context:nil
+                                    characters:@"a"
+                   charactersIgnoringModifiers:@"a"
+                                     isARepeat:NO
+                                       keyCode:0];
+  [v0 keyUp:e_a_up3];
+  CHECK(mb_host_non_mod_keys_held() == 1);
+  [v0 keyUp:e_b_up];
+  CHECK(mb_host_non_mod_keys_held() == 0);
+
+  // Synthetic modifier keyDown is ignored.
+  NSEvent *e_mod_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                       location:NSZeroPoint
+                                  modifierFlags:NSEventModifierFlagShift
+                                      timestamp:10.25
+                                   windowNumber:w0.windowNumber
+                                        context:nil
+                                     characters:@""
+                    charactersIgnoringModifiers:@""
+                                      isARepeat:NO
+                                        keyCode:56];
+  [v0 keyDown:e_mod_dn];
+  CHECK(mb_host_non_mod_keys_held() == 0);
+
+  // Focus loss (window_modifiers active=NO) clears stuck physical held keys.
+  [v0 keyDown:e_a_dn];
+  CHECK(mb_host_non_mod_keys_held() == 1);
+  window_modifiers(0, NO);
+  CHECK(mb_host_non_mod_keys_held() == 0);
+
+  // Programmatic window hide clears stuck physical held keys.
+  [v0 keyDown:e_a_dn];
+  CHECK(mb_host_non_mod_keys_held() == 1);
+  mb_host_window_hide();
+  CHECK(mb_host_non_mod_keys_held() == 0);
+  window_hidden = saved_hidden;
+
+  // Orphan MBView without a win_slots entry tracks keyDown/keyUp safely.
+  MBView *orphan = [[MBView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
+  orphan.wid = 999;
+  orphan.imeActive = YES;
+  NSEvent *e_o_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                     location:NSZeroPoint
+                                modifierFlags:0
+                                    timestamp:10.30
+                                 windowNumber:0
+                                      context:nil
+                                   characters:@"x"
+                  charactersIgnoringModifiers:@"x"
+                                    isARepeat:NO
+                                      keyCode:7];
+  NSEvent *e_o_up = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                     location:NSZeroPoint
+                                modifierFlags:0
+                                    timestamp:10.31
+                                 windowNumber:0
+                                      context:nil
+                                   characters:@"x"
+                  charactersIgnoringModifiers:@"x"
+                                    isARepeat:NO
+                                      keyCode:7];
+  [orphan keyDown:e_o_dn];
+  CHECK(mb_host_non_mod_keys_held() == 1);
+  [orphan keyUp:e_o_up];
+  CHECK(mb_host_non_mod_keys_held() == 0);
+
+  v0.imeActive = saved_ime;
+  v0.markedLen = saved_marked;
+  mb_cb.key = saved_key;
+  app_cb.key = saved_app_key;
+  mb_cb.text = saved_text;
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   g_self_exe_path = (argc > 0 && argv && argv[0]) ? argv[0] : NULL;
@@ -2636,6 +2874,7 @@ int main(int argc, char **argv) {
       test_fallback_display_link(v0);
       test_mac_latency_type_and_looked_at(v0);
       test_desktop_zero_copy_pick();
+      test_mac_non_mod_keys_held(v0, s0);
       test_mac_host_exit_lifecycle();
     }
   }

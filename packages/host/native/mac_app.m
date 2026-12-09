@@ -35,6 +35,7 @@
 #include "app_calls.h"  // the app's own calls
 #include "hotkey_parse.h"
 #include "display_capture_math.h"
+#include "non_mod_keys.h"
 
 // (Network's path monitor, below: the framework asked of the linker by this file, as an app of mbui's links what its
 // own moon.pkg names, which need not be Network)
@@ -128,7 +129,10 @@ static NSView *the_box;
 // (mb_host_windows' 4). Closed by the person, the app is told (an outside event, MB_OUTSIDE_WINDOW) and the run goes
 // on. The first closed is put away (an app's bundle) or hidden while another is open (a bare run, which ends as the
 // last one seen closes): the windows beside it stay.
-@interface MBWinSlot : NSObject
+@interface MBWinSlot : NSObject {
+ @public
+  MBNonModKeys physNonModKeys;
+}
 @property(nonatomic) int wid;
 @property(nonatomic, strong) NSWindow *win;
 @property(nonatomic, strong) NSView *box;
@@ -344,6 +348,7 @@ static void win_text(int32_t k, moonbit_string_t s, int32_t a, int32_t b) { IN_E
 static BOOL cur_key_down_active;
 static unsigned short cur_key_down_kc;
 static MBWinSlot *cur_key_down_slot;
+static MBNonModKeys mac_orphan_non_mod_keys;
 
 static void mac_held_record(MBWinSlot *slot, unsigned short kc, int32_t code) {
   if (!slot || code == 0) return;
@@ -381,7 +386,11 @@ static void window_modifiers(int wid, BOOL active) {
   win_use(wid);
   if (!active) {
     MBWinSlot *s = win_slots[@(wid)];
-    if (s) s.spaceHeld = NO;
+    if (s) {
+      s.spaceHeld = NO;
+      mb_non_mod_keys_clear(&s->physNonModKeys);
+    }
+    mb_non_mod_keys_clear(&mac_orphan_non_mod_keys);
     mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
     mac_held_release_all(s);
   }
@@ -1537,6 +1546,10 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
     cur_key_down_active = YES;
     cur_key_down_kc = e.keyCode;
     cur_key_down_slot = win_slots[@(self.wid)] ?: slot_of_window(self.window);
+    if (!mb_mac_keycode_is_modifier(e.keyCode)) {
+      mb_non_mod_keys_down(cur_key_down_slot ? &cur_key_down_slot->physNonModKeys : &mac_orphan_non_mod_keys,
+                           (uint32_t)e.keyCode);
+    }
     [self handleKeyDown:e];
     cur_key_down_active = prevActive;
     cur_key_down_kc = prevKc;
@@ -2015,6 +2028,7 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin) {
   if (!e || e.type != NSEventTypeKeyUp) return;
   if (e == mac_last_handled_keyup) return;
   mac_last_handled_keyup = e;
+  mb_non_mod_keys_up(&mac_orphan_non_mod_keys, (uint32_t)e.keyCode);
   NSEventModifierFlags m = e.modifierFlags;
   int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
              ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
@@ -2026,7 +2040,9 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin) {
   NSArray<NSNumber *> *keys = [win_slots.allKeys copy];
   for (NSNumber *k in keys) {
     MBWinSlot *slot = win_slots[k];
-    if (!slot || !slot.view) continue;
+    if (!slot) continue;
+    mb_non_mod_keys_up(&slot->physNonModKeys, (uint32_t)e.keyCode);
+    if (!slot.view) continue;
     BOOL hasSpace = (e.keyCode == 49 && slot.spaceHeld);
     int32_t code = mac_held_take(slot, e.keyCode);
     if (!hasSpace && !code) continue;
@@ -2312,6 +2328,8 @@ void mb_host_window_center(void) {
 void mb_host_window_hide(void) {
   NSWindow *w = win_slots[@0].win ?: the_view.window;
   window_hidden = 1;
+  if (win_slots[@0]) mb_non_mod_keys_clear(&win_slots[@0]->physNonModKeys);
+  mb_non_mod_keys_clear(&mac_orphan_non_mod_keys);
   // (its pages' sound and hover let go of now: a window hidden before it shows, or already covered, says no change of
   // occlusion)
   mb_views_set_window_visible(0, 0);
@@ -2734,6 +2752,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     slot.hiddenByApp = YES;
     slot.revealing = NO;
     slot.wantsKeyNoActivate = NO;
+    mb_non_mod_keys_clear(&slot->physNonModKeys);
     mb_views_set_window_visible(wid, 0);
     hide_window_safely(slot.win, slot, NO);
     return;
@@ -2953,6 +2972,16 @@ int32_t mb_host_mods_held(void) {
   NSEventModifierFlags m = [NSEvent modifierFlags];
   return ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
          ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
+}
+
+// Physical non-modifier keys currently held down (@hostapi.non_mod_keys_held), independent of IME text consumption.
+int32_t mb_host_non_mod_keys_held(void) {
+  int32_t total = mb_non_mod_keys_count(&mac_orphan_non_mod_keys);
+  for (NSNumber *k in win_slots) {
+    MBWinSlot *slot = win_slots[k];
+    if (slot) total += mb_non_mod_keys_count(&slot->physNonModKeys);
+  }
+  return total;
 }
 
 // The number on the Dock's tile (@hostapi.set_badge): what waits for the person; 0 none.

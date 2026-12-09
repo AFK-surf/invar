@@ -873,3 +873,20 @@ test "words_select_all 19: finger Select All in partial doc picks nothing more, 
   wsa_assert(!picked_is_all(), "partial doc must not select whole")
   wsa_assert_eq_str(t.ctx().selected_text(), "line", "keeps original finger pick")
 }
+
+test "ui::non_mod_keys_held and Tester::set_non_mod_keys_held" {
+  let t1 = Tester::new(fn(_c) { }, w=300.0, h=120.0)
+  t1.check_looks(false)
+  wsa_assert(non_mod_keys_held() == 0, "starts at 0")
+  t1.set_non_mod_keys_held(1)
+  wsa_assert(non_mod_keys_held() == 1, "reflects 1 held key")
+  t1.set_non_mod_keys_held(3)
+  wsa_assert(non_mod_keys_held() == 3, "reflects multiple held keys")
+  t1.set_non_mod_keys_held(-5)
+  wsa_assert(non_mod_keys_held() == 0, "negative values clamp to 0")
+  t1.set_non_mod_keys_held(2)
+  wsa_assert(non_mod_keys_held() == 2, "set before reset")
+  let t2 = Tester::new(fn(_c) { }, w=300.0, h=120.0)
+  t2.check_looks(false)
+  wsa_assert(non_mod_keys_held() == 0, "fresh Tester resets non_mod_keys_held to 0")
+}

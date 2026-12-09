@@ -2543,6 +2543,15 @@ pub fn mods_held() -> Int {
 }
 
 ///|
+/// Number of physical non-modifier keys currently held down on the host keyboard (@hostapi.non_mod_keys_held),
+/// tracked ahead of in-process text/IME consumption on macOS, Windows, Linux X11, and Web (0 on iOS/Android; on Linux
+/// Wayland, keys grabbed by compositor-side input methods are not delivered to clients). Under a Tester: as configured
+/// via Tester::set_non_mod_keys_held.
+pub fn non_mod_keys_held() -> Int {
+  hostapi::non_mod_keys_held()
+}
+
+///|
 /// `url` handed to the system, outside a frame (an answer that came between frames): as `Ctx::open_url` (on Windows,
 /// synchronous `http://`/`https://`/`mailto:` allowlist validation + asynchronous background STA Shell dispatch;
 /// `true` means accepted for dispatch, and later Shell launch failures are logged only).

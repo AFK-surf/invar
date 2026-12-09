@@ -1030,16 +1030,37 @@ export function attachHostBridge(rt, perfHooks = {}) {
     }
   }
 
+  const isMacBrowser = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
+  const nonModExcludedKeys = new Set(["Shift", "Control", "Alt", "Meta", "OS", "AltGraph", "CapsLock", "NumLock", "ScrollLock", "Fn", "FnLock"]);
+  const nonModExcludedCodes = new Set(["ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight", "OSLeft", "OSRight", "CapsLock", "NumLock", "ScrollLock", "Fn"]);
+  const nonModKeys = new Map();
+
   function attachDesktopListeners() {
     if (desktopListenersAttached || typeof window === "undefined") return;
     desktopListenersAttached = true;
 
     window.addEventListener("keydown", (e) => {
       modsHeld = modsFromEvent(e);
+      if ((e.key === "Meta" || e.key === "OS") && isMacBrowser) {
+        for (const entry of nonModKeys.values()) entry.meta = true;
+      } else if (!nonModExcludedKeys.has(e.key) && !nonModExcludedCodes.has(e.code)) {
+        const pk = e.code || e.key;
+        if (pk) nonModKeys.set(pk, { meta: !!e.metaKey });
+      }
     }, true);
 
     window.addEventListener("keyup", (e) => {
       modsHeld = modsFromEvent(e);
+      if (e.key === "Meta" || e.key === "OS") {
+        if (isMacBrowser) {
+          for (const [pk, entry] of nonModKeys) {
+            if (entry.meta) nonModKeys.delete(pk);
+          }
+        }
+      } else {
+        const pk = e.code || e.key;
+        if (pk) nonModKeys.delete(pk);
+      }
       if (e.isComposing || e.keyCode === 229) return;
       const code = keyCodeOf(e);
       keyUpEvents.push({ code, mods: modsHeld, key: e.key });
@@ -1063,7 +1084,16 @@ export function attachHostBridge(rt, perfHooks = {}) {
 
     window.addEventListener("blur", () => {
       modsHeld = 0;
+      nonModKeys.clear();
     });
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          modsHeld = 0;
+          nonModKeys.clear();
+        }
+      });
+    }
 
     // File drag-and-drop import -> forwarded to host.js external post queue
     window.addEventListener("dragover", (e) => {
@@ -1205,6 +1235,11 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       const hm = H && H.modsHeld ? (H.modsHeld() | 0) : 0;
       return (modsHeld | hm) | 0;
+    },
+    mb_web_non_mod_keys_held() {
+      const H = host();
+      if (H && H.nonModKeysHeld) return H.nonModKeysHeld() | 0;
+      return nonModKeys.size | 0;
     },
 
     // App callbacks, page lifecycle, appearance & badge
@@ -2720,6 +2755,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     keyUpEvents,
     state,
     getModsHeld: () => bridge.mb_web_mods_held(),
+    getNonModKeysHeld: () => bridge.mb_web_non_mod_keys_held(),
     bridge,
   };
 }

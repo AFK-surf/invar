@@ -56,6 +56,7 @@ typedef struct {
 extern mb_callbacks mb_cb;
 int32_t mb_host_window_key(int32_t code, int32_t mods);
 int32_t mb_host_mods_held(void);
+int32_t mb_host_non_mod_keys_held(void);
 
 // renderer (win_render.cpp)
 int mb_render_init(void *hwnd);

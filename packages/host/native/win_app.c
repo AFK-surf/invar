@@ -30,6 +30,7 @@
 #include "win_embed_sched.h"
 #include "win_ime.h"
 #include "display_capture_math.h"
+#include "non_mod_keys.h"
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011u
 #endif
@@ -126,6 +127,7 @@ typedef struct WinSlot {
     int32_t code;
   } held_keys[32];
   int held_key_count;
+  MBNonModKeys phys_non_mod_keys;
   uint16_t cur_down_vk;
   int cur_down_active;
   double caret[4];
@@ -628,6 +630,7 @@ void mb_host_window_center(void) {
 
 void mb_host_window_hide(void) {
   window_hidden = 1;
+  mb_non_mod_keys_clear(&win_slots[0].phys_non_mod_keys);
   if (hwnd) {
     ShowWindow(hwnd, SW_HIDE);
     tell_state();
@@ -942,7 +945,22 @@ static int32_t win_held_take(uint16_t vk) {
   return 0;
 }
 
+static int win_key_event_is_modifier(HWND h, WPARAM wp, LPARAM lp) {
+  uint16_t vk = (uint16_t)wp;
+  uint16_t resolved = 0;
+  if (vk == VK_PROCESSKEY) {
+    UINT r = ImmGetVirtualKey(h);
+    if (!r || r == VK_PROCESSKEY) {
+      UINT sc = (UINT)((lp >> 16) & 0xFF);
+      if (sc) r = MapVirtualKeyW(((lp & (1L << 24)) ? 0xE000u : 0u) | sc, MAPVK_VSC_TO_VK_EX);
+    }
+    resolved = (uint16_t)r;
+  }
+  return mb_win_event_is_modifier(vk, (uint32_t)lp, resolved);
+}
+
 static void win_held_release_all(void) {
+  mb_non_mod_keys_clear(&ws->phys_non_mod_keys);
   if (!ws->held_key_count) return;
   int32_t codes[32];
   int n = ws->held_key_count;
@@ -1452,6 +1470,9 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           // User switched away from our panel (to either an external app where lp==NULL or another window of ours):
           // drop saved restore_fg so hiding later never yanks focus away from the user's new foreground window.
           int k = win_of(h);
+          if (k >= 0 && k < MB_WINS) {
+            mb_non_mod_keys_clear(&win_slots[k].phys_non_mod_keys);
+          }
           if (k > 0 && k < MB_WINS) {
             win_slots[k].restore_fg = NULL;
           }
@@ -1929,11 +1950,14 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL: wheel(wp, lp, 0); return 0;
     case WM_MOUSEHWHEEL: wheel(wp, lp, 1); return 0;
     case WM_KEYDOWN:
+      if (!win_key_event_is_modifier(h, wp, lp))
+        mb_non_mod_keys_down(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
       if (outside_cb && wp == VK_SPACE && !(lp & (1L << 30)) && !ws->ime_active)
         outside_cb(MB_OUTSIDE_SPACE, 0, 1);
       if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(0, mods_now());
       key_down(wp); return 0;
     case WM_KEYUP: {
+      mb_non_mod_keys_up(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
       if (outside_cb && wp == VK_SPACE) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
       if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) { mb_cb.key(0, mods_now()); return 0; }
       int32_t code = win_held_take((uint16_t)wp);
@@ -1947,6 +1971,8 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (outside_cb && wp) outside_cb(MB_OUTSIDE_KEY_UP, (int32_t)wp, (int32_t)lp);
       return 0;
     case WM_SYSKEYDOWN:
+      if (!win_key_event_is_modifier(h, wp, lp))
+        mb_non_mod_keys_down(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
       if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(0, mods_now());
       // Alt with a key: a key catcher's shortcut (win_device.h)
       if (ws->key_catching && ws->ime_active && ws->marked_len == 0) {
@@ -1971,6 +1997,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       }
       break;
     case WM_SYSKEYUP: {
+      mb_non_mod_keys_up(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
       if (outside_cb && wp == VK_SPACE) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
       if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) {
         mb_cb.key(0, mods_now());
@@ -2001,6 +2028,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_KILLFOCUS:
       // (the pointer it held let go of, seen again)
+      mb_non_mod_keys_clear(&ws->phys_non_mod_keys);
       if (lock_win == win_active) lock_set(0);
       if (render_ready) {
         if (outside_cb) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
@@ -3308,6 +3336,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   WinSlot *s = &win_slots[wid];
   if (!visible) {
     s->hidden_by_app = 1;
+    mb_non_mod_keys_clear(&s->phys_non_mod_keys);
     win_restore_external_fg(s);
     ShowWindow(s->h, SW_HIDE);
     tell_state();
@@ -4281,6 +4310,15 @@ void mb_host_set_badge(int32_t n) {
 }
 // The keys held now (@hostapi.mods_held), as a key's are told.
 int32_t mb_host_mods_held(void) { return mods_now(); }
+
+// Physical non-modifier keys currently held down (@hostapi.non_mod_keys_held), independent of IME text consumption.
+int32_t mb_host_non_mod_keys_held(void) {
+  int32_t total = 0;
+  for (int k = 0; k < MB_WINS; k++) {
+    if (win_slots[k].h) total += mb_non_mod_keys_count(&win_slots[k].phys_non_mod_keys);
+  }
+  return total;
+}
 
 void mb_host_set_cursor(int32_t kind) {
   ws->cursor_kind = kind;

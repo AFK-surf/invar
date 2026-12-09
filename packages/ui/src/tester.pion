@@ -533,6 +533,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     families_given: collections::ordered_map_new(),
     unreadable_fonts: [],
     mods: 0,
+    non_mod_keys: 0,
     clipboard_secret: -1.0,
     clipboard_image: -1,
     clipboard_html: "",
@@ -1940,6 +1941,12 @@ pub fn Tester::app_told(self : Tester, name : String) -> Array[String] {
 pub fn Tester::hold_mods(self : Tester, mods : Int) -> Unit {
   self.fake.mods = mods
   on_key(0, mods)
+}
+
+///|
+/// Number of physical non-modifier keys held down from now on (@ui.non_mod_keys_held; clamped to >= 0).
+pub fn Tester::set_non_mod_keys_held(self : Tester, count : Int) -> Unit {
+  self.fake.non_mod_keys = if count > 0 { count } else { 0 }
 }
 
 ///|
