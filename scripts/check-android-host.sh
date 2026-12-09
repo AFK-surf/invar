@@ -93,6 +93,8 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/GalleryTopN.java \
     android/app/src/main/java/dev/invar/ImageUploadQueue.java \
     android/app/src/main/java/dev/invar/GrabState.java \
+    android/app/src/main/java/dev/invar/ShareStore.java \
+    android/app/src/main/java/dev/invar/WebFileChooser.java \
     android/pacer/FramePacerTest.java \
     android/pacer/FrameSchedulerPropertyTest.java \
     android/ime/ImeRequestTest.java \
@@ -116,7 +118,8 @@ if [ -n "$JAVAC_BIN" ]; then
     android/theme/ThemePrefsTest.java \
     android/back/BackEventSanitizerTest.java \
     android/gallery/GalleryTopNTest.java \
-    android/grab/GrabStateTest.java
+    android/grab/GrabStateTest.java \
+    android/shares/ShareStoreTest.java
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FramePacerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FrameSchedulerPropertyTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ImeRequestTest
@@ -141,6 +144,7 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.BackEventSanitizerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GalleryTopNTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GrabStateTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ShareStoreTest
 
   API_TEST_OUT="$(mktemp -d /tmp/invar-android-api-tests.XXXXXX)"
   TMP_DIRS+=("$API_TEST_OUT")
@@ -252,6 +256,7 @@ if [ -n "$NDK_CC" ]; then
     mb_host_display_hz
     mb_host_recent
     mb_host_web_auth
+    mb_host_web_auth_take_pending
     mb_stream_route_take
     mb_stream_route_acks
     mb_stream_route_acks_wait
@@ -624,6 +629,7 @@ final class NativeViews {
     static void behind() {}
     static void moveTo(FrameLayout l) {}
     static void focused() {}
+    static boolean fileChooserAnswered(int request, int result, android.content.Intent data) { return false; }
 }
 EOF
     SDK_FILES+=("$JAVAC_TMP/gen/dev/invar/Folds.java" "$JAVAC_TMP/gen/dev/invar/NativeViews.java")

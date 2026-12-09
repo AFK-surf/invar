@@ -301,7 +301,8 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     && [ -x "$OUT_DIR/app_calls_post_utf8_test" ] \
     && [ -x "$OUT_DIR/bands_test" ] \
     && [ -x "$OUT_DIR/mac_updater_test" ] \
-    && [ -x "$OUT_DIR/mac_tray_panel_test" ]; then
+    && [ -x "$OUT_DIR/mac_tray_panel_test" ] \
+    && [ -x "$OUT_DIR/apple_share_pick_test" ]; then
     TESTS_REUSE=1
     echo "==> Running cached Apple native tests in parallel"
   else
@@ -480,6 +481,18 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   ) > "$TEST_LOG_DIR/mac-tray-panel.log" 2>&1 &
   PID_MAC_TRAY_PANEL=$!
 
+  (
+    set -euo pipefail
+    if [ "$TESTS_REUSE" -ne 1 ]; then
+      cc -Wall -Werror -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/native \
+        packages/host/tests/apple_share_pick_test.m \
+        -framework Foundation \
+        -o "$OUT_DIR/apple_share_pick_test"
+    fi
+    "$OUT_DIR/apple_share_pick_test"
+  ) > "$TEST_LOG_DIR/apple-share-pick.log" 2>&1 &
+  PID_APPLE_SHARE_PICK=$!
+
   PID_MAC_SYNTAX=""
   : > "$TEST_LOG_DIR/mac-syntax.log"
   if [ "$TESTS_REUSE" -ne 1 ]; then
@@ -533,13 +546,14 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   wait "$PID_BANDS" || AN_FAIL=1
   wait "$PID_MAC_UPDATER" || AN_FAIL=1
   wait "$PID_MAC_TRAY_PANEL" || AN_FAIL=1
+  wait "$PID_APPLE_SHARE_PICK" || AN_FAIL=1
   if [ -n "$PID_MAC_SYNTAX" ]; then
     wait "$PID_MAC_SYNTAX" || AN_FAIL=1
   fi
   cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" \
     "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-atlas.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-batch.log" \
     "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" \
-    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/mac-syntax.log"
+    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/mac-syntax.log"
   if [ "$AN_FAIL" -ne 0 ]; then
     echo "ERROR: One or more Apple native unit tests failed!" >&2
     if [ -d "$HOME/Library/Logs/DiagnosticReports" ]; then

@@ -1855,17 +1855,32 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const data = u8Slice(dataPtr, dataLen);
       const payload = {};
       if (text) payload.text = text;
-      if (data.length > 0 && typeof File !== "undefined") {
+      const wantsFile = name.length > 0 || data.length > 0;
+      if (wantsFile) {
+        if (typeof File === "undefined") return 0;
         try {
           const f = new File([data], name || "file", { type: mime || "application/octet-stream" });
-          if (!navigator.canShare || navigator.canShare({ files: [f] })) {
-            payload.files = [f];
-          }
-        } catch {}
+          if (navigator.canShare && !navigator.canShare({ files: [f] })) return 0;
+          payload.files = [f];
+        } catch {
+          return 0;
+        }
       }
       if (!payload.text && !payload.files) return 0;
+      if (navigator.userActivation && navigator.userActivation.isActive === false) return 0;
       try {
-        navigator.share(payload).catch(() => {});
+        Promise.resolve(navigator.share(payload)).catch((err) => {
+          if (err && err.name === "AbortError") return;
+          const H = host();
+          if (H && H.post) {
+            H.post(
+              "system",
+              JSON.stringify({
+                share_failed: { name: name || "", reason: (err && err.name) || "error" },
+              })
+            );
+          }
+        });
         return 1;
       } catch {
         return 0;

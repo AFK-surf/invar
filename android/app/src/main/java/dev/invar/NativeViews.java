@@ -1,8 +1,11 @@
 package dev.invar;
 
 import android.annotation.SuppressLint;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -23,6 +26,8 @@ import android.view.View;
 import android.view.MotionEvent;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -105,6 +110,59 @@ public final class NativeViews {
     static FrameLayout layer;
     static final ConcurrentHashMap<Integer, NView> views = new ConcurrentHashMap<>();
     static final AtomicInteger next = new AtomicInteger();
+    private static final WebFileChooser<Uri> fileChoosers = new WebFileChooser<>();
+
+    /** Opens the Android file picker for WebView {@code <input type="file">} and guarantees callback completion. */
+    static boolean showFileChooser(int ownerId, ValueCallback<Uri[]> callback, WebChromeClient.FileChooserParams params) {
+        if (callback == null) return false;
+        MainActivity a = Host.activity;
+        if (a == null) {
+            callback.onReceiveValue(null);
+            return true;
+        }
+        Intent intent = params != null ? params.createIntent() : null;
+        if (intent == null) {
+            intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+        }
+        if (params != null && params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
+        int code = fileChoosers.register(ownerId, callback::onReceiveValue);
+        if (code < 0) return true;
+        try {
+            a.startActivityForResult(intent, code);
+            return true;
+        } catch (ActivityNotFoundException e) {
+            Host.log("view " + ownerId + ": no file chooser for WebView: " + e);
+            fileChoosers.cancelRequest(code);
+            return true;
+        }
+    }
+
+    /** Delivers {@link MainActivity#onActivityResult} back to a pending WebView file chooser (supports multi-select ClipData). */
+    static boolean fileChooserAnswered(int request, int result, Intent data) {
+        if (request < WebFileChooser.REQUEST_BASE || request >= WebFileChooser.REQUEST_BASE + WebFileChooser.REQUEST_SPAN) {
+            return false;
+        }
+        Uri[] uris = null;
+        if (result == android.app.Activity.RESULT_OK && data != null) {
+            ClipData clip = data.getClipData();
+            if (clip != null && clip.getItemCount() > 0) {
+                java.util.ArrayList<Uri> list = new java.util.ArrayList<>(clip.getItemCount());
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri u = clip.getItemAt(i).getUri();
+                    if (u != null) list.add(u);
+                }
+                if (!list.isEmpty()) uris = list.toArray(new Uri[0]);
+            }
+            if (uris == null) {
+                uris = WebChromeClient.FileChooserParams.parseResult(result, data);
+            }
+        }
+        return fileChoosers.deliver(request, uris);
+    }
 
     /**
      * One read asked of the app (a video's run of blocks, Video.bytesAt): its bytes as they come, the app answering it
@@ -2535,6 +2593,7 @@ public final class NativeViews {
 
         @Override
         void destroy() {
+            fileChoosers.cancelOwner(id);
             grab.close();
             Host.main.removeCallbacks(tick);
             // its readers and keepers woken: the view is closed (the app stops its reads as it closes it)
@@ -2811,6 +2870,7 @@ public final class NativeViews {
 
         @Override
         void destroy() {
+            fileChoosers.cancelOwner(id);
             grab.close();
             if (web != null) {
                 clip.removeView(web);
@@ -3038,6 +3098,40 @@ public final class NativeViews {
             st.setOffscreenPreRaster(true);
             CookieManager.getInstance().setAcceptCookie(true);
             bridge(web);
+            web.setWebChromeClient(new WebChromeClient() {
+                @Override
+                public boolean onJsAlert(WebView view, String url, String message, android.webkit.JsResult result) {
+                    result.cancel();
+                    return true;
+                }
+
+                @Override
+                public boolean onJsConfirm(WebView view, String url, String message, android.webkit.JsResult result) {
+                    result.cancel();
+                    return true;
+                }
+
+                @Override
+                public boolean onJsPrompt(WebView view, String url, String message, String defaultValue, android.webkit.JsPromptResult result) {
+                    result.cancel();
+                    return true;
+                }
+
+                @Override
+                public boolean onJsBeforeUnload(WebView view, String url, String message, android.webkit.JsResult result) {
+                    result.cancel();
+                    return true;
+                }
+
+                @Override
+                public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
+                    if (closed) {
+                        if (filePathCallback != null) filePathCallback.onReceiveValue(null);
+                        return true;
+                    }
+                    return showFileChooser(id, filePathCallback, fileChooserParams);
+                }
+            });
             web.setWebViewClient(new WebViewClient() {
                 @Override
                 public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -3144,6 +3238,7 @@ public final class NativeViews {
 
         @Override
         void destroy() {
+            fileChoosers.cancelOwner(id);
             grab.close();
             for (Req q : reqs.values()) {
                 synchronized (q) {
@@ -3453,6 +3548,15 @@ public final class NativeViews {
                     NewWindows.Prepare put = in == null ? null : w -> Profiles.set(w, in);
                     return windows.take(view, gesture, msg, put, Browser.this::newWindow);
                 }
+
+                @Override
+                public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
+                    if (closed) {
+                        if (filePathCallback != null) filePathCallback.onReceiveValue(null);
+                        return true;
+                    }
+                    return showFileChooser(id, filePathCallback, fileChooserParams);
+                }
             });
             // (no download is ever written: none started where the app asked nothing (a WebView with no listener starts
             // none), only told where it asked)
@@ -3649,6 +3753,7 @@ public final class NativeViews {
 
         @Override
         void destroy() {
+            fileChoosers.cancelOwner(id);
             grab.close();
             windows.close();
             if (profile != null) Profiles.flush(profile);
