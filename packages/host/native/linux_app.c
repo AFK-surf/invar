@@ -6,10 +6,12 @@
 // person, put away to its icon among the desktop's as its window closes (linux_life.h).
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <dlfcn.h>
 #include <epoxy/gl.h>
 #include <gtk/gtk.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/x11/gdkx.h>
+#include <X11/Xutil.h>
 #endif
 #include <errno.h>
 #include <fcntl.h>
@@ -22,6 +24,7 @@
 #include <unistd.h>
 #include "linux.h"
 #include "linux_launch.h"
+#include "linux_frame_math.h"
 #include "url_parts.h"  // what the log says of an address (mb_url_said)
 #include "frame_pace.h"
 #include "post.h"
@@ -94,6 +97,10 @@ typedef struct WinSlot {
   int panel;
   int borderless;
   int back_on;
+  // Pending window frame in logical points (one-shot: cleared once applied to a mapped X11 surface
+  // so subsequent hide/show cycles never overwrite user drags or resizes).
+  int frame_pending;
+  double frame_x, frame_y, frame_req_w, frame_req_h;
   // mb_now_ms() of this window's next paced frame (-1: none)
   double paced_at;
 } WinSlot;
@@ -1264,11 +1271,88 @@ static void on_active(GObject *o, GParamSpec *p, gpointer data) {
   app_state();
 }
 
+#ifdef GDK_WINDOWING_X11
+typedef struct {
+  int tried;
+  int (*move_resize)(Display *, Window, int, int, unsigned int, unsigned int);
+  Status (*get_normal_hints)(Display *, Window, XSizeHints *, long *);
+  void (*set_normal_hints)(Display *, Window, XSizeHints *);
+  int (*flush)(Display *);
+} LinuxX11Api;
+
+static LinuxX11Api *linux_x11_api(void) {
+  static LinuxX11Api api;
+  if (!api.tried) {
+    api.tried = 1;
+    void *h = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+    if (!h) h = dlopen("libX11.so", RTLD_LAZY | RTLD_LOCAL);
+    if (h) {
+      *(void **)&api.move_resize = dlsym(h, "XMoveResizeWindow");
+      *(void **)&api.get_normal_hints = dlsym(h, "XGetWMNormalHints");
+      *(void **)&api.set_normal_hints = dlsym(h, "XSetWMNormalHints");
+      *(void **)&api.flush = dlsym(h, "XFlush");
+    }
+  }
+  return &api;
+}
+#endif
+
+static void linux_apply_x11_frame(int wid) {
+#ifdef GDK_WINDOWING_X11
+  if (wid < 0 || wid >= MB_WINS) return;
+  WinSlot *o = &win_slots[wid];
+  if (!o->win || !o->frame_pending || !GTK_IS_NATIVE(o->win)) return;
+  GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(o->win));
+  if (!surf || !GDK_IS_X11_SURFACE(surf)) return;
+  GdkDisplay *disp = gdk_surface_get_display(surf);
+  if (!disp || !GDK_IS_X11_DISPLAY(disp)) return;
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  Display *xdisp = gdk_x11_display_get_xdisplay(disp);
+  Window xid = gdk_x11_surface_get_xid(surf);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  if (!xdisp || !xid) return;
+  LinuxX11Api *x11 = linux_x11_api();
+  if (!x11->move_resize) return;
+  int scale = gdk_surface_get_scale_factor(surf);
+  if (scale < 1) scale = 1;
+  int px = 0, py = 0;
+  unsigned int pw = 1, ph = 1;
+  mb_linux_frame_to_x11_px(o->frame_x, o->frame_y, o->frame_req_w, o->frame_req_h, scale, &px, &py, &pw, &ph);
+  if (x11->set_normal_hints) {
+    XSizeHints hints;
+    memset(&hints, 0, sizeof hints);
+    long supplied = 0;
+    if (x11->get_normal_hints) {
+      x11->get_normal_hints(xdisp, xid, &hints, &supplied);
+    }
+    hints.flags |= USPosition | PPosition;
+    hints.x = px;
+    hints.y = py;
+    x11->set_normal_hints(xdisp, xid, &hints);
+  }
+  x11->move_resize(xdisp, xid, px, py, pw, ph);
+  if (x11->flush) x11->flush(xdisp);
+  // Clear once applied to a mapped window so future hide/show cycles without a new set_frame
+  // preserve any user-driven drag or resize (matching macOS setFrame one-shot semantics).
+  if (gtk_widget_get_mapped(o->win)) {
+    o->frame_pending = 0;
+  }
+#else
+  (void)wid;
+#endif
+}
+
+static void on_win_map(GtkWidget *w, gpointer data) {
+  (void)w;
+  linux_apply_x11_frame(GPOINTER_TO_INT(data));
+}
+
 static void on_win_realize(GtkWidget *w, gpointer data) {
   GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(w));
   if (surf && GDK_IS_TOPLEVEL(surf)) {
     g_signal_connect(surf, "notify::state", G_CALLBACK(on_active), data);
   }
+  linux_apply_x11_frame(GPOINTER_TO_INT(data));
   on_active(G_OBJECT(w), NULL, data);
 }
 
@@ -1561,6 +1645,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   g_signal_connect(ws->win, "notify::is-active", G_CALLBACK(on_active), NULL);
   g_signal_connect(ws->win, "notify::visible", G_CALLBACK(on_active), NULL);
   g_signal_connect_after(ws->win, "realize", G_CALLBACK(on_win_realize), NULL);
+  g_signal_connect_after(ws->win, "map", G_CALLBACK(on_win_map), NULL);
   life_start(t);
   auto_launch_heal();
   g_free(t);
@@ -1740,6 +1825,14 @@ static int win_open(moonbit_string_t what) {
   if (spec_w > 0) w = (int)lround(spec_w);
   if (spec_h > 0) h = (int)lround(spec_h);
   if (!panel && !borderless) role_kept(o->role, &w, &h);
+  double spec_x = jnum(&spec, "x", NAN), spec_y = jnum(&spec, "y", NAN);
+  if (isfinite(spec_x) && isfinite(spec_y) && w > 0 && h > 0) {
+    o->frame_pending = 1;
+    o->frame_x = spec_x;
+    o->frame_y = spec_y;
+    o->frame_req_w = (double)w;
+    o->frame_req_h = (double)h;
+  }
   gtk_window_set_default_size(GTK_WINDOW(o->win), w, h);
   jv_free(&spec);
   g_free(u);
@@ -1747,14 +1840,17 @@ static int win_open(moonbit_string_t what) {
   g_signal_connect(o->win, "notify::is-active", G_CALLBACK(on_active), GINT_TO_POINTER(wid));
   g_signal_connect(o->win, "notify::visible", G_CALLBACK(on_active), GINT_TO_POINTER(wid));
   g_signal_connect_after(o->win, "realize", G_CALLBACK(on_win_realize), GINT_TO_POINTER(wid));
+  g_signal_connect_after(o->win, "map", G_CALLBACK(on_win_map), GINT_TO_POINTER(wid));
   g_signal_connect(o->win, "destroy", G_CALLBACK(win_closed), GINT_TO_POINTER(wid));
   win_parts();
   drop_start();
   if (want_visible) {
     gtk_window_present(GTK_WINDOW(o->win));
+    linux_apply_x11_frame(wid);
     gtk_widget_grab_focus(o->area);
   } else {
     gtk_widget_realize(o->area);
+    linux_apply_x11_frame(wid);
     mb_views_set_window_visible(wid, 0);
   }
   schedule();
@@ -2422,16 +2518,22 @@ void mb_host_window_show(void) {
       window_shown = 1;
     }
     bring_back();
+    linux_apply_x11_frame(0);
     sync_windows_visible();
   }
 }
 
 void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double h) {
-  (void)x;
-  (void)y;
   if (wid < 0 || wid >= MB_WINS || !win_slots[wid].win) return;
-  if (!isfinite(w) || !isfinite(h) || w <= 0 || h <= 0) return;
-  gtk_window_set_default_size(GTK_WINDOW(win_slots[wid].win), (int)lround(w), (int)lround(h));
+  if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) || w <= 0 || h <= 0) return;
+  WinSlot *o = &win_slots[wid];
+  o->frame_pending = 1;
+  o->frame_x = x;
+  o->frame_y = y;
+  o->frame_req_w = w;
+  o->frame_req_h = h;
+  gtk_window_set_default_size(GTK_WINDOW(o->win), (int)lround(w), (int)lround(h));
+  linux_apply_x11_frame(wid);
   schedule_all();
 }
 
@@ -2451,6 +2553,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   mb_views_set_window_visible(wid, 1);
   gtk_widget_set_visible(w, TRUE);
   gtk_window_present(GTK_WINDOW(w));
+  linux_apply_x11_frame(wid);
   if (win_slots[wid].area) gtk_widget_grab_focus(win_slots[wid].area);
   schedule_all();
 }
@@ -2476,24 +2579,37 @@ static int32_t linux_monitor_bounds(int32_t wid, int work_area, double *out4) {
   }
   if (!mon) return 0;
   GdkRectangle geom;
-#ifdef GDK_WINDOWING_X11
-  if (work_area && GDK_IS_X11_MONITOR(mon)) {
-    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-    gdk_x11_monitor_get_workarea(mon, &geom);
-    G_GNUC_END_IGNORE_DEPRECATIONS
-  } else
-#endif
-  {
-    (void)work_area;
-    gdk_monitor_get_geometry(mon, &geom);
-  }
+  int ok = mb_linux_monitor_rect(mon, work_area, &geom);
   if (unref_mon) g_object_unref(mon);
-  if (geom.width <= 0 || geom.height <= 0) return 0;
+  if (!ok) return 0;
   out4[0] = (double)geom.x;
   out4[1] = (double)geom.y;
   out4[2] = (double)geom.width;
   out4[3] = (double)geom.height;
   return 1;
+}
+
+static int32_t linux_monitor_bounds_at_cursor(int work_area, double *out4) {
+  if (!out4) return 0;
+  GdkDisplay *disp = gdk_display_get_default();
+  double rx = 0.0, ry = 0.0;
+  if (disp && mb_linux_x11_query_root_pointer(disp, &rx, &ry)) {
+    GdkMonitor *mon = mb_linux_monitor_at_point(disp, rx, ry, 1, NULL, NULL);
+    if (mon) {
+      GdkRectangle geom;
+      int ok = mb_linux_monitor_rect(mon, work_area, &geom);
+      g_object_unref(mon);
+      if (ok) {
+        out4[0] = (double)geom.x;
+        out4[1] = (double)geom.y;
+        out4[2] = (double)geom.width;
+        out4[3] = (double)geom.height;
+        return 1;
+      }
+    }
+  }
+  int target = (win_active >= 0 && win_active < MB_WINS && win_slots[win_active].win) ? win_active : 0;
+  return linux_monitor_bounds(target, work_area, out4);
 }
 
 int32_t mb_host_screen_work_area(int32_t wid, double *out4) {
@@ -2505,13 +2621,26 @@ int32_t mb_host_screen_full_bounds(int32_t wid, double *out4) {
 }
 
 int32_t mb_host_screen_work_area_at_cursor(double *out4) {
-  int target = (win_active >= 0 && win_active < MB_WINS && win_slots[win_active].win) ? win_active : 0;
-  return linux_monitor_bounds(target, 1, out4);
+  return linux_monitor_bounds_at_cursor(1, out4);
 }
 
 int32_t mb_host_screen_full_bounds_at_cursor(double *out4) {
-  int target = (win_active >= 0 && win_active < MB_WINS && win_slots[win_active].win) ? win_active : 0;
-  return linux_monitor_bounds(target, 0, out4);
+  return linux_monitor_bounds_at_cursor(0, out4);
+}
+
+// Test hook used by packages/host/tests/linux_frame_sni_test.c to exercise production
+// mb_host_window_set_frame / realize / map / set_visible on a real GTK4/X11 GtkWindow.
+void mb_linux_test_bind_window_slot(int32_t wid, GtkWidget *win) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  WinSlot *o = &win_slots[wid];
+  memset(o, 0, sizeof *o);
+  o->scale = 1;
+  o->paced_at = -1.0;
+  o->win = win;
+  if (win) {
+    g_signal_connect_after(win, "realize", G_CALLBACK(on_win_realize), GINT_TO_POINTER(wid));
+    g_signal_connect_after(win, "map", G_CALLBACK(on_win_map), GINT_TO_POINTER(wid));
+  }
 }
 
 void mb_host_window_set_level(int32_t wid, int32_t level) {

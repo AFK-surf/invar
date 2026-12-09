@@ -1797,6 +1797,11 @@ pub fn keys_platform() -> Int {
 }
 
 ///|
+/// Exit the process with `code`.
+/// When `code == 0`, desktop hosts perform graceful shutdown hooks (including `[NSApp terminate:nil]`
+/// / `applicationWillTerminate:` on macOS when the AppKit run loop is running, which dispatches
+/// asynchronously to the main queue and may return if called off-main-thread). Non-zero codes exit
+/// immediately.
 pub fn exit(code : Int) -> Unit {
   (current.v.exit)(code)
 }

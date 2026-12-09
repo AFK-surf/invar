@@ -55,6 +55,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/compat_int32_stride_test" ] \
   && [ -x "$OUT_DIR/linux_grab_page_test" ] \
   && [ -x "$OUT_DIR/linux_pick_test" ] \
+  && [ -x "$OUT_DIR/linux_frame_sni_test" ] \
   && [ -x "$OUT_DIR/gles_render_test" ] \
   && [ -x "$OUT_DIR/app_calls_post_utf8_test" ] \
   && [ -x "$OUT_DIR/linux_text_test" ] \
@@ -363,6 +364,21 @@ PID_GROUPS=$!
       $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
   fi
   "$OUT_DIR/linux_pick_test"
+  echo "==> Linux GTK4/X11 window_set_frame & SNI multi-monitor (linux_app.c / linux_life.h) test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+      -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
+      packages/host/tests/linux_frame_sni_test.c "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" \
+      -o "$OUT_DIR/linux_frame_sni_test" \
+      $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
+  fi
+  if [ -n "${DISPLAY:-}" ]; then
+    GDK_BACKEND=x11 "$OUT_DIR/linux_frame_sni_test"
+  elif command -v xvfb-run >/dev/null 2>&1; then
+    GDK_BACKEND=x11 xvfb-run -a -s "-screen 0 1600x1000x24" "$OUT_DIR/linux_frame_sni_test"
+  else
+    "$OUT_DIR/linux_frame_sni_test"
+  fi
 ) > "$TEST_LOG_DIR/raw_premul_test.log" 2>&1 &
 PID_PREMUL=$!
 
@@ -374,7 +390,7 @@ PID_PREMUL=$!
     $CC -O2 -Wall -Wextra -Werror -Wno-unused-function \
       -Ipackages/host/compat -Ipackages/host/native $(pkg-config --cflags gtk4) \
       packages/host/tests/linux_single_instance_test.c -o "$OUT_DIR/linux_single_instance_test" \
-      $(pkg-config --libs gtk4)
+      $(pkg-config --libs gtk4) -lm -ldl
   fi
   if ! command -v dbus-run-session >/dev/null 2>&1; then
     if [ "${CI:-}" = "true" ] || [ "${INVAR_REQUIRE_DBUS:-0}" = "1" ]; then

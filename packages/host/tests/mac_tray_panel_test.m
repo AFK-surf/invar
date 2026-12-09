@@ -23,7 +23,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <unistd.h>
+extern char **environ;
 
 static volatile sig_atomic_t crash_stage;
 
@@ -1667,8 +1670,140 @@ static void test_desktop_zero_copy_pick(void) {
   [[NSFileManager defaultManager] removeItemAtPath:base error:nil];
 }
 
-int main(void) {
+static const char *g_self_exe_path = NULL;
+static NSString *g_exit_delegate_sentinel = nil;
+
+@interface MBTestExitDelegate : MBAppDelegate
+@end
+@implementation MBTestExitDelegate
+- (void)applicationWillTerminate:(NSNotification *)n {
+  if (g_exit_delegate_sentinel) {
+    [@"delegate\n" writeToFile:g_exit_delegate_sentinel atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  }
+  [super applicationWillTerminate:n];
+}
+@end
+
+static int run_exit_child_mode(const char *mode, const char *sentinel_path) {
+  @autoreleasepool {
+    if (!strcmp(mode, "--child-exit-0-no-runloop")) {
+      // Do NOT call [NSApp run]: mb_host_exit(0) must still exit(0) cleanly without hanging.
+      mb_host_exit(0);
+      return 99;
+    }
+    [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    NSString *spath = [NSString stringWithUTF8String:sentinel_path];
+    g_exit_delegate_sentinel = [spath stringByAppendingString:@".delegate"];
+    MBTestExitDelegate *del = [[MBTestExitDelegate alloc] init];
+    [NSApp setDelegate:del];
+    [[NSNotificationCenter defaultCenter]
+        addObserverForName:NSApplicationWillTerminateNotification
+                    object:NSApp
+                     queue:nil
+                usingBlock:^(NSNotification *n) {
+                  (void)n;
+                  [@"terminated\n" writeToFile:spath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                }];
+    if (!strcmp(mode, "--child-exit-0-panel")) {
+      // Open a non-activating MBPanel (simulating tray popover while app is inactive) and quit via mb_host_exit(0).
+      MBPanel *p = [[MBPanel alloc]
+          initWithContentRect:NSMakeRect(100, 100, 260, 200)
+                    styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                      backing:NSBackingStoreBuffered
+                        defer:NO];
+      [p orderFrontRegardless];
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (!strcmp(mode, "--child-exit-0") || !strcmp(mode, "--child-exit-0-panel")) {
+        mb_host_exit(0);
+      } else if (!strcmp(mode, "--child-exit-0-bg")) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+          mb_host_exit(0);
+        });
+      } else if (!strcmp(mode, "--child-exit-42")) {
+        mb_host_exit(42);
+      }
+    });
+    // Safety watchdog so a broken non-terminating build cannot hang CI.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      _exit(98);
+    });
+    [NSApp run];
+    return 97;
+  }
+}
+
+static int spawn_exit_probe(const char *mode, const char *sentinel_path, int *out_exit_code) {
+  if (!g_self_exe_path) return 0;
+  unlink(sentinel_path);
+  char *argv_c[] = {(char *)g_self_exe_path, (char *)mode, (char *)sentinel_path, NULL};
+  pid_t pid = 0;
+  int rc = posix_spawn(&pid, g_self_exe_path, NULL, NULL, argv_c, environ);
+  if (rc != 0 || pid <= 0) return 0;
+  int st = 0;
+  pid_t w = waitpid(pid, &st, 0);
+  if (w != pid || !WIFEXITED(st)) return 0;
+  *out_exit_code = WEXITSTATUS(st);
+  return 1;
+}
+
+static void test_mac_host_exit_lifecycle(void) {
+  char tmpl[] = "/tmp/invar_mac_exit_test_XXXXXX";
+  char *dir = mkdtemp(tmpl);
+  CHECK(dir != NULL);
+  if (!dir) return;
+
+  char p0[512], p1[512], p2[512], p3[512], p4[512];
+  char d0[540], d1[540], d2[540], d3[540];
+  snprintf(p0, sizeof p0, "%s/exit0.txt", dir);
+  snprintf(p1, sizeof p1, "%s/exit0_bg.txt", dir);
+  snprintf(p2, sizeof p2, "%s/exit0_panel.txt", dir);
+  snprintf(p3, sizeof p3, "%s/exit42.txt", dir);
+  snprintf(p4, sizeof p4, "%s/exit0_norun.txt", dir);
+  snprintf(d0, sizeof d0, "%s.delegate", p0);
+  snprintf(d1, sizeof d1, "%s.delegate", p1);
+  snprintf(d2, sizeof d2, "%s.delegate", p2);
+  snprintf(d3, sizeof d3, "%s.delegate", p3);
+
+  int ec = -1;
+  // 1. Main-thread mb_host_exit(0) during [NSApp run] invokes [NSApp terminate:nil] -> MBAppDelegate applicationWillTerminate:.
+  CHECK(spawn_exit_probe("--child-exit-0", p0, &ec) && ec == 0);
+  CHECK(access(p0, F_OK) == 0 && access(d0, F_OK) == 0);
+
+  // 2. Background-thread mb_host_exit(0) dispatches safely to main thread and triggers applicationWillTerminate:.
+  CHECK(spawn_exit_probe("--child-exit-0-bg", p1, &ec) && ec == 0);
+  CHECK(access(p1, F_OK) == 0 && access(d1, F_OK) == 0);
+
+  // 3. Inactive non-activating MBPanel open -> mb_host_exit(0) triggers applicationWillTerminate: and exits 0.
+  CHECK(spawn_exit_probe("--child-exit-0-panel", p2, &ec) && ec == 0);
+  CHECK(access(p2, F_OK) == 0 && access(d2, F_OK) == 0);
+
+  // 4. Non-zero mb_host_exit(42) bypasses [NSApp terminate:nil] and exits immediately with code 42.
+  CHECK(spawn_exit_probe("--child-exit-42", p3, &ec) && ec == 42);
+  CHECK(access(p3, F_OK) != 0 && access(d3, F_OK) != 0);
+
+  // 5. Headless / pre-runloop mb_host_exit(0) (isRunning == NO) exits 0 cleanly without hanging.
+  CHECK(spawn_exit_probe("--child-exit-0-no-runloop", p4, &ec) && ec == 0);
+
+  unlink(p0);
+  unlink(p1);
+  unlink(p2);
+  unlink(p3);
+  unlink(p4);
+  unlink(d0);
+  unlink(d1);
+  unlink(d2);
+  unlink(d3);
+  rmdir(dir);
+}
+
+int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
+  g_self_exe_path = (argc > 0 && argv && argv[0]) ? argv[0] : NULL;
+  if (argc == 3 && strncmp(argv[1], "--child-exit-", 13) == 0) {
+    return run_exit_child_mode(argv[1], argv[2]);
+  }
   install_crash_handlers();
   @autoreleasepool {
     crash_stage = 1;
@@ -2483,6 +2618,7 @@ int main(void) {
       test_fallback_display_link(v0);
       test_mac_latency_type_and_looked_at(v0);
       test_desktop_zero_copy_pick();
+      test_mac_host_exit_lifecycle();
     }
   }
   crash_stage = 7;

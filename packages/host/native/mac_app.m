@@ -5693,7 +5693,32 @@ int32_t mb_host_bench_mode(void) {
   return bench_mode;
 }
 
-void mb_host_exit(int32_t code) { exit(code); }
+#ifndef MB_MAC_TERMINATE
+#define MB_MAC_TERMINATE() [NSApp terminate:nil]
+#endif
+
+void mb_host_exit(int32_t code) {
+  if (code != 0) {
+    exit(code);
+  }
+  if (NSApp && [NSApp isRunning]) {
+    if ([NSThread isMainThread]) {
+      MB_MAC_TERMINATE();
+      return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (NSApp && [NSApp isRunning]) {
+        MB_MAC_TERMINATE();
+      } else {
+        update_apply_at_quit();
+        exit(0);
+      }
+    });
+    return;
+  }
+  update_apply_at_quit();
+  exit(0);
+}
 
 void mb_host_set_back(mb_back_fn f) { back_cb = f; }
 void mb_host_back_enabled(int32_t on) {
@@ -6503,10 +6528,6 @@ static BOOL mac_default_updater_helper_configured(void) {
   return [NSFileManager.defaultManager isExecutableFileAtPath:def];
 }
 #define MB_MAC_UPDATER_HELPER_CONFIGURED() mac_default_updater_helper_configured()
-#endif
-
-#ifndef MB_MAC_TERMINATE
-#define MB_MAC_TERMINATE() [NSApp terminate:nil]
 #endif
 
 #ifndef MB_MAC_UPDATER_REOPEN
