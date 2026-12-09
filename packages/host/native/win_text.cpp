@@ -56,7 +56,7 @@ static IDWriteFactory2 *dw;
 static IDWriteFontFallback *fallback;
 // Whether Segoe UI Emoji is here (init): what emoji_sequences sets its sequences in.
 static bool has_emoji_face;
-static IDWriteRenderingParams *params, *params_gray, *params_gray_small, *params_ct;
+static IDWriteRenderingParams *params, *params_gray, *params_gray_small;
 static ID2D1Factory *d2d;
 static IWICImagingFactory *wic;
 // Where a glyph is drawn: a bitmap of RT_SIZE pixels, Direct2D's target over it at the scale it was made for, white
@@ -96,70 +96,6 @@ static uint8_t *held_px;
 static struct { double size; int weight; int style; IDWriteTextFormat *f; } formats[FORMATS_CAP];
 static int n_formats;
 
-// Whether a monitor's EDID friendly name names an OLED panel (or a known QD-OLED / WOLED model whose EDID omits
-// "OLED"), whose triangular or RWBG subpixels do not match ClearType's horizontal RGB stripes.
-static bool is_oled_name(const WCHAR *name) {
-  static const WCHAR *const tags[] = {
-      L"OLED",     L"AW3225",   L"AW2725",   L"AW3423",   L"PG32UCD",  L"PG27AQD",  L"PG27UCD",  L"PG34WCD",
-      L"XG27AQD",  L"MPG 321",  L"MPG 271",  L"MAG 321",  L"MAG 271",  L"MPG 341",  L"FO32U",    L"FO27Q",
-      L"MO34WQC",  L"G80SD",    L"G60SD",    L"32GS95",   L"27GS95",   L"27GR95",   L"34GS95",   L"39GS95",
-      L"45GS95",   L"LG TV",
-  };
-  for (size_t k = 0; k < sizeof tags / sizeof tags[0]; k++) {
-    const WCHAR *t = tags[k];
-    size_t tlen = wcslen(t);
-    for (const WCHAR *p = name; *p; p++) {
-      if (_wcsnicmp(p, t, tlen) == 0) return true;
-    }
-  }
-  return false;
-}
-
-// Subpixel geometry of the machine's active display: FLAT when an active physical monitor is an OLED panel or when a
-// physical monitor is attached and the user turned ClearType off in Windows; BGR when configured so; else RGB.
-static DWRITE_PIXEL_GEOMETRY detect_pixel_geometry(void) {
-  bool has_edid_monitor = false;
-  bool has_oled = false;
-  UINT32 np = 0, nm = 0;
-  if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) == ERROR_SUCCESS && np > 0) {
-    DISPLAYCONFIG_PATH_INFO *paths = (DISPLAYCONFIG_PATH_INFO *)calloc(np, sizeof *paths);
-    DISPLAYCONFIG_MODE_INFO *modes = (DISPLAYCONFIG_MODE_INFO *)calloc(nm, sizeof *modes);
-    if (paths && modes && QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths, &nm, modes, NULL) == ERROR_SUCCESS) {
-      for (UINT32 i = 0; i < np; i++) {
-        DISPLAYCONFIG_TARGET_DEVICE_NAME tn = {};
-        tn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
-        tn.header.size = sizeof tn;
-        tn.header.adapterId = paths[i].targetInfo.adapterId;
-        tn.header.id = paths[i].targetInfo.id;
-        if (DisplayConfigGetDeviceInfo(&tn.header) == ERROR_SUCCESS && tn.flags.edidIdsValid) {
-          has_edid_monitor = true;
-          if (is_oled_name(tn.monitorFriendlyDeviceName)) has_oled = true;
-        }
-      }
-    }
-    free(paths);
-    free(modes);
-  }
-  if (has_oled) return DWRITE_PIXEL_GEOMETRY_FLAT;
-  if (has_edid_monitor) {
-    BOOL smoothing = TRUE;
-    UINT type = FE_FONTSMOOTHINGCLEARTYPE;
-    if (SystemParametersInfoW(SPI_GETFONTSMOOTHING, 0, &smoothing, 0) && !smoothing) return DWRITE_PIXEL_GEOMETRY_FLAT;
-    if (SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0, &type, 0) && type != FE_FONTSMOOTHINGCLEARTYPE)
-      return DWRITE_PIXEL_GEOMETRY_FLAT;
-    IDWriteRenderingParams *sys = NULL;
-    if (SUCCEEDED(dw->CreateRenderingParams(&sys)) && sys) {
-      DWRITE_PIXEL_GEOMETRY g = sys->GetPixelGeometry();
-      FLOAT ct = sys->GetClearTypeLevel();
-      sys->Release();
-      if (g == DWRITE_PIXEL_GEOMETRY_FLAT || ct <= 0.0f) return DWRITE_PIXEL_GEOMETRY_FLAT;
-      if (g == DWRITE_PIXEL_GEOMETRY_BGR) return DWRITE_PIXEL_GEOMETRY_BGR;
-    }
-  }
-  return DWRITE_PIXEL_GEOMETRY_RGB;
-}
-
-static bool use_cleartype(double sc) { return params_ct != NULL && sc < 1.25; }
 
 // The system's font collection's family named `name` (its index), if there is one.
 static bool system_family(const WCHAR *name) {
@@ -210,13 +146,12 @@ static void init(void) {
                                   DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
                                   DWRITE_GRID_FIT_MODE_DISABLED, &p2);
   params = p2;
-  // Monochrome text in grayscale (125%+, an OLED panel, ClearType off in Windows) is covered as the Apple hosts cover it
-  // (apple_text.m draws with font smoothing off: no dilation; apple_render.m blends that cover as it is): the outline's
-  // own area of each pixel, unhinted, at linear gamma with no contrast added, so what the shader blends is the cover
-  // itself, the same on a light ground as on a dark one. DirectWrite's antialiasing is 6x5 a pixel, a diagonal's or a
-  // curve's edge in five steps down: drawn at four times the size (params_gray, draw_cluster's fine target) and
-  // averaged back, 24x20 a pixel. Small words (under 15 pixels an em) are drawn at their size with the font's own
-  // vertical hinting (params_gray_small), a 12-pixel Han's counters kept open where unhinted they blur shut.
+  // Monochrome text is covered as the Apple hosts cover it (the outline's own area of each pixel, unhinted, at linear
+  // gamma with no contrast added). DirectWrite's antialiasing is 6x5 a pixel: drawn at four times the size (params_gray,
+  // draw_cluster's fine target) and averaged back, 24x20 a pixel. Under 125% DPI (100% DPI), every monochrome size uses
+  // this 4x unhinted grayscale path (paired with polarity-aware sRGB gamma in win_render.cpp), avoiding ClearType
+  // RGB/BGR/OLED color fringing and per-glyph TrueType vertical-hinting baseline jumps on CJK faces. At 125%+ DPI,
+  // small glyphs (< 15 px/em) keep params_gray_small so 125%/150%/200% rendering stays bit-exact unchanged.
   IDWriteRenderingParams2 *g2 = NULL;
   dw->CreateCustomRenderingParams(1.0f, 0.0f, 0.0f, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
                                   DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_GRID_FIT_MODE_DISABLED, &g2);
@@ -225,16 +160,6 @@ static void init(void) {
   dw->CreateCustomRenderingParams(1.0f, 0.0f, 0.0f, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
                                   DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_GRID_FIT_MODE_DEFAULT, &s2);
   params_gray_small = s2;
-  // A glyph in one colour drawn with ClearType under 125% on an RGB/BGR LCD: each of a pixel's three stripes covered on
-  // its own, at linear gamma with no contrast added (as gray's), across as the outline is and grid-fitted down the
-  // font's own way (its horizontal strokes on whole rows, a 1x Han's counters open), symmetric antialiasing.
-  DWRITE_PIXEL_GEOMETRY geom = detect_pixel_geometry();
-  if (geom != DWRITE_PIXEL_GEOMETRY_FLAT) {
-    IDWriteRenderingParams2 *c2 = NULL;
-    dw->CreateCustomRenderingParams(1.0f, 0.0f, 0.0f, 1.0f, geom,
-                                    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_GRID_FIT_MODE_DEFAULT, &c2);
-    params_ct = c2;
-  }
   D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), NULL, (void **)&d2d);
   CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory),
@@ -2266,15 +2191,15 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
   double y0 = base + py0 / sc;
   int pw = px1 - px0, ph = py1 - py0;
   if (pw <= 0 || ph <= 0 || pw > RT_SIZE || ph > RT_SIZE) return;
-  bool mono = !color && (params_ct || params_gray);
-  bool ct = mono && use_cleartype(sc);
+  bool mono = !color && params_gray != NULL;
   d->w = pw / sc;
   d->h = ph / sc;
   d->ox = x0;
   d->oy = y0 - base;
-  // In gray, at 15 pixels an em and more: drawn fine and averaged back (init: params_gray).
-  if (mono && !ct && size * sc >= 15.0) {
-    // (memory out: drawn as under 15 pixels an em, straight on the target, below)
+  // Monochrome text: 4x fine unhinted grayscale for all sizes under 125% DPI and for >= 15 px/em at 125%+ DPI.
+  // Small (< 15 px/em) glyphs at 125%+ DPI keep the direct params_gray_small path unchanged.
+  if (mono && (sc < 1.25 || size * sc >= 15.0)) {
+    // (fallback on allocation/target failure: straight on the target below)
     uint8_t *px = (uint8_t *)MB_TEXT_MALLOC((size_t)pw * ph * 4);
     if (px && draw_fine(l, sc, x0, y0, dx, pw, ph, grown_fine(cb, size, weight, sc), t, px)) {
       d->pw = pw;
@@ -2290,10 +2215,7 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
     *d = {};
     return;
   }
-  // One colour: drawn black on opaque white at linear gamma with no contrast, each stripe's cover (255 - s) in its
-  // channel (ClearType under 125% on RGB/BGR LCDs; else gray, the small hinted), the shader blending a mask stripe by
-  // stripe (win_render.cpp fmain), its alpha their mean. Straight on the target: in a layer made for ClearType
-  // (D2D1_LAYER_OPTIONS_INITIALIZE_FOR_CLEARTYPE) Direct2D drew it gray after all.
+  // Color glyphs, < 15 px/em at 125%+ DPI (params_gray_small), or draw_fine OOM fallback (params_gray).
   // Clip to the glyph's own bounds so Clear() does not wipe the entire 512x512 (1 MiB) WIC bitmap per glyph.
   FLOAT clip_w = (FLOAT)((pw < RT_SIZE ? pw + 1 : pw) / sc);
   FLOAT clip_h = (FLOAT)((ph < RT_SIZE ? ph + 1 : ph) / sc);
@@ -2301,8 +2223,8 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
   t->rt->PushAxisAlignedClip(D2D1::RectF(0.0f, 0.0f, clip_w, clip_h), D2D1_ANTIALIAS_MODE_ALIASED);
   t->rt->Clear(mono ? D2D1::ColorF(1, 1, 1, 1) : D2D1::ColorF(0, 0, 0, 0));
   if (mono) {
-    t->rt->SetTextAntialiasMode(ct ? D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE : D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    t->rt->SetTextRenderingParams(ct ? params_ct : size * sc < 15.0 ? params_gray_small : params_gray);
+    t->rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    t->rt->SetTextRenderingParams(sc >= 1.25 && size * sc < 15.0 ? params_gray_small : params_gray);
   }
   t->rt->DrawTextLayout(D2D1::Point2F((FLOAT)(-x0 + dx), (FLOAT)-y0), l, mono ? t->black : t->white,
                         D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
@@ -3156,9 +3078,8 @@ extern "C" void mb_host_ref_begin(double w, double h, double scale, int32_t bg) 
       D2D1_RENDER_TARGET_TYPE_SOFTWARE,
       D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
   d2d->CreateWicBitmapRenderTarget(ref_bmp, &p, &ref_rt);
-  bool ct = use_cleartype(scale);
-  ref_rt->SetTextAntialiasMode(ct ? D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE : D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-  ref_rt->SetTextRenderingParams(ct ? params_ct : params_gray);
+  ref_rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+  ref_rt->SetTextRenderingParams(params_gray);
   ref_rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 1), &ref_brush);
   ref_rt->BeginDraw();
   ref_rt->Clear(rgb(bg));
