@@ -4,8 +4,8 @@
 #include <math.h>
 
 // Windows embedded host mode frame-wake coalescing, scoped op-6 target
-// resolution, and idle timer delay policy, shared by win_app.c and
-// win_embed_sched_test.cpp.
+// resolution, idle timer delay, transient-hide trim, and bucketed swapchain
+// sizing policies, shared by win_app.c, win_render.cpp, and win_embed_sched_test.cpp.
 //
 // Invariants:
 //  1. Burst frame requests outside mb_embed_tick() coalesce to at most one
@@ -13,21 +13,30 @@
 //     the next request retries.
 //  2. Frame requests issued inside mb_embed_tick() (`in_tick != 0`, e.g. from
 //     animations during draw_frame()) do not re-post WM_APP immediately; at
-//     tick completion mb_embed_tick() arms MB_EMBED_TIMER_ID (16 ms) so the
-//     host UI thread is never starved by a tight WM_APP spin loop.
+//     tick completion mb_embed_tick() arms MB_EMBED_TIMER_ID paced to display
+//     refresh (clamped to Win32 USER_TIMER_MINIMUM 10 ms..16 ms; hosts driving
+//     mb_embed_tick() on BeginFrame/VSync advance at full 120/144/240 Hz).
 //  3. Local op-6 requests (`mb_win_embed_resolve_op6_target`) honor an
 //     explicit `wid > 0` or fall back to `win_active`; in embed_mode slot 0 is
 //     never a live surface, so returning -1 makes native_host fall back to
 //     mb_host_request_frame() rather than silently dirtying slot 0 with 0 wakes.
-//  4. Idle timer delay (`mb_win_embed_next_timer_ms`) returns 16 ms when any
-//     live surface still wants an immediate frame, exact clamped [10, 60000] ms
-//     when only a future wake_at or paced_at deadline is queued, and 0 when
-//     completely idle (caller kills MB_EMBED_TIMER_ID).
+//  4. Idle timer delay (`mb_win_embed_next_timer_ms_paced`) returns frame_ms
+//     when any live surface still wants an immediate frame, exact clamped
+//     [10, 60000] ms when only a future wake_at or paced_at deadline is queued,
+//     and 0 when completely idle (caller kills MB_EMBED_TIMER_ID).
+//  5. Transient child-HWND hide (`mb_win_embed_should_trim_on_hide`) keeps
+//     GPU swapchains and blur targets warm in embed_mode while the host top-
+//     level window remains visible, avoiding 16x16 ResizeBuffers + IDXGIDevice3::
+//     Trim() stalls on every sidebar collapse, hover flyout, or overlay close.
+//  6. Embedded DirectComposition resize (`mb_win_embed_plan_bucket_size`) uses
+//     256px-bucketed swapchains with a shrink margin so per-pixel resizes avoid
+//     synchronous DXGI ResizeBuffers stalls while keeping VRAM bounded.
 
 typedef struct MbWinEmbedSched {
   int wake_posted;
   int in_tick;
   int timer_armed;
+  int host_pump_active;
   double timer_deadline_ms;
 } MbWinEmbedSched;
 
@@ -35,17 +44,34 @@ static inline void mb_win_embed_sched_reset(MbWinEmbedSched *s) {
   s->wake_posted = 0;
   s->in_tick = 0;
   s->timer_armed = 0;
+  s->host_pump_active = 0;
   s->timer_deadline_ms = -1.0;
 }
 
+// Win32 SetTimer is repeating until KillTimer is called, so timer delivery
+// clears only the expected deadline while keeping timer_armed=1 until
+// mb_win_embed_plan_timer*() emits -1 (KillTimer).
 static inline void mb_win_embed_on_timer_fired(MbWinEmbedSched *s) {
-  s->timer_armed = 0;
   s->timer_deadline_ms = -1.0;
 }
 
 static inline void mb_win_embed_on_timer_killed(MbWinEmbedSched *s) {
   s->timer_armed = 0;
   s->timer_deadline_ms = -1.0;
+}
+
+// Explicit clock-ownership handoff for external VSync-driven hosts (e.g.
+// Chromium CompositorAnimationObserver). Single-shot mb_embed_tick() callers
+// leave host_pump_active=0 and retain immediate internal WM_APP/WM_TIMER
+// delivery; VSync hosts set 1 while observing BeginFrame and 0 on stop so
+// fallback resumes immediately with zero heuristic timeout delay.
+static inline void mb_win_embed_set_host_pump(MbWinEmbedSched *s, int active) {
+  if (!s) return;
+  s->host_pump_active = active ? 1 : 0;
+}
+
+static inline int mb_win_embed_host_pump_active(const MbWinEmbedSched *s) {
+  return s && s->host_pump_active != 0;
 }
 
 static inline int mb_win_embed_should_post_wake(MbWinEmbedSched *s, int has_msg_hwnd) {
@@ -84,9 +110,22 @@ static inline int mb_win_embed_resolve_op6_target(int embed_mode, int wid, int w
   return target;
 }
 
-static inline unsigned int mb_win_embed_next_timer_ms(int any_want_frame, double now_ms, double wake_at,
-                                                      const double *paced_at, const int *slot_live, int max_wins) {
-  double earliest = any_want_frame ? (now_ms + 16.0) : -1.0;
+// Maps display refresh period (ms) to the Win32 SetTimer fallback cadence for
+// embedded animations. Win32 SetTimer enforces USER_TIMER_MINIMUM (10 ms), so
+// >= 90 Hz displays use 10 ms fallback while host-driven VSync mb_embed_tick()
+// advances at full native refresh rate (120/144/240 Hz).
+static inline unsigned int mb_win_embed_frame_cadence_ms(double refresh_period_ms) {
+  if (!isfinite(refresh_period_ms) || refresh_period_ms <= 0.0) return 16u;
+  if (refresh_period_ms <= 11.2) return 10u;
+  if (refresh_period_ms >= 16.0) return 16u;
+  return (unsigned int)floor(refresh_period_ms + 0.5);
+}
+
+static inline unsigned int mb_win_embed_next_timer_ms_paced(int any_want_frame, double now_ms, double wake_at,
+                                                            const double *paced_at, const int *slot_live, int max_wins,
+                                                            unsigned int frame_ms) {
+  unsigned int cadence = (frame_ms >= 10u && frame_ms <= 16u) ? frame_ms : 16u;
+  double earliest = any_want_frame ? (now_ms + (double)cadence) : -1.0;
   if (wake_at >= 0.0 && isfinite(wake_at) && (earliest < 0.0 || wake_at < earliest)) earliest = wake_at;
   if (paced_at && slot_live) {
     for (int k = 1; k < max_wins; k++) {
@@ -102,14 +141,24 @@ static inline unsigned int mb_win_embed_next_timer_ms(int any_want_frame, double
   return (unsigned int)ceil(rem);
 }
 
+static inline unsigned int mb_win_embed_next_timer_ms(int any_want_frame, double now_ms, double wake_at,
+                                                      const double *paced_at, const int *slot_live, int max_wins) {
+  return mb_win_embed_next_timer_ms_paced(any_want_frame, now_ms, wake_at, paced_at, slot_live, max_wins, 16u);
+}
+
 // Plans whether to call SetTimer (+1), KillTimer (-1), or leave the armed Win32
 // timer untouched (0). Preserves the earliest absolute deadline across
 // inter-frame `wake_after()` calls so replacing the same timer ID never pushes
-// an already-scheduled frame later.
-static inline int mb_win_embed_plan_timer(MbWinEmbedSched *s, int any_want_frame, double now_ms, double wake_at,
-                                          const double *paced_at, const int *slot_live, int max_wins,
-                                          int force_rearm, unsigned int *out_delay_ms) {
-  unsigned int delay = mb_win_embed_next_timer_ms(any_want_frame, now_ms, wake_at, paced_at, slot_live, max_wins);
+// an already-scheduled frame later. While an external host explicitly owns the
+// VSync frame clock (`host_pump_active != 0`), animation frames do not arm a
+// competing Win32 timer (0 SetTimer calls); explicit timed deadlines (wake_at,
+// paced_at, resize reconcile) still arm normally.
+static inline int mb_win_embed_plan_timer_paced(MbWinEmbedSched *s, int any_want_frame, double now_ms, double wake_at,
+                                                const double *paced_at, const int *slot_live, int max_wins,
+                                                int force_rearm, unsigned int frame_ms, unsigned int *out_delay_ms) {
+  int effective_any = mb_win_embed_host_pump_active(s) ? 0 : any_want_frame;
+  unsigned int delay =
+      mb_win_embed_next_timer_ms_paced(effective_any, now_ms, wake_at, paced_at, slot_live, max_wins, frame_ms);
   if (delay == 0u) {
     int was_armed = s->timer_armed;
     s->timer_armed = 0;
@@ -118,7 +167,7 @@ static inline int mb_win_embed_plan_timer(MbWinEmbedSched *s, int any_want_frame
     return (was_armed || force_rearm) ? -1 : 0;
   }
   double next_deadline = now_ms + (double)delay;
-  if (!force_rearm && s->timer_armed && s->timer_deadline_ms <= next_deadline) {
+  if (!force_rearm && s->timer_armed && s->timer_deadline_ms >= 0.0 && s->timer_deadline_ms <= next_deadline) {
     if (out_delay_ms) *out_delay_ms = 0u;
     return 0;
   }
@@ -126,6 +175,55 @@ static inline int mb_win_embed_plan_timer(MbWinEmbedSched *s, int any_want_frame
   s->timer_deadline_ms = next_deadline;
   if (out_delay_ms) *out_delay_ms = delay;
   return 1;
+}
+
+static inline int mb_win_embed_plan_timer(MbWinEmbedSched *s, int any_want_frame, double now_ms, double wake_at,
+                                          const double *paced_at, const int *slot_live, int max_wins,
+                                          int force_rearm, unsigned int *out_delay_ms) {
+  return mb_win_embed_plan_timer_paced(s, any_want_frame, now_ms, wake_at, paced_at, slot_live, max_wins, force_rearm,
+                                       16u, out_delay_ms);
+}
+
+// Transient child-HWND hide (sidebar collapse, hover flyout retract, overlay
+// close) must keep the embedded swapchain & GPU buffers warm while the host
+// top-level window is still active; trim standalone or non-embedded top-level
+// windows, minimized roots, or suspended displays.
+static inline int mb_win_embed_should_trim_on_hide(int is_embedded_child, int root_minimized, int suspended) {
+  if (!is_embedded_child) return 1;
+  return (root_minimized || suspended) ? 1 : 0;
+}
+
+// Plans swapchain dimensions for mb_render_set_size(). Returns 0 when the
+// existing swapchain and RTV can be reused with zero DXGI ResizeBuffers calls,
+// or 1 when ResizeBuffers should run with (*out_target_w, *out_target_h).
+// `shrink_margin == 0` keeps grow-only sizing during live drag resize;
+// `shrink_margin > 0` (e.g. 512 px in embed_mode) reclaims VRAM if a surface
+// shrinks by more than two 256 px buckets.
+static inline int mb_win_embed_plan_bucket_size(int pw, int ph, int chain_w, int chain_h, int has_rtv, int can_bucket,
+                                                int shrink_margin, int max_dim, int *out_target_w, int *out_target_h) {
+  if (!can_bucket) {
+    if (out_target_w) *out_target_w = pw;
+    if (out_target_h) *out_target_h = ph;
+    return (!has_rtv || pw != chain_w || ph != chain_h) ? 1 : 0;
+  }
+  int aligned_w = (pw + 255) & ~255;
+  int aligned_h = (ph + 255) & ~255;
+  if (max_dim > 0 && aligned_w > max_dim) aligned_w = pw;
+  if (max_dim > 0 && aligned_h > max_dim) aligned_h = ph;
+  int too_wide = (shrink_margin > 0 && chain_w - pw > shrink_margin);
+  int too_tall = (shrink_margin > 0 && chain_h - ph > shrink_margin);
+  if (has_rtv && pw <= chain_w && ph <= chain_h && !too_wide && !too_tall) {
+    if (out_target_w) *out_target_w = chain_w;
+    if (out_target_h) *out_target_h = chain_h;
+    return 0;
+  }
+  int target_w = (pw > chain_w || too_wide) ? aligned_w : (chain_w > 0 ? chain_w : aligned_w);
+  int target_h = (ph > chain_h || too_tall) ? aligned_h : (chain_h > 0 ? chain_h : aligned_h);
+  if (max_dim > 0 && target_w > max_dim) target_w = pw;
+  if (max_dim > 0 && target_h > max_dim) target_h = ph;
+  if (out_target_w) *out_target_w = target_w;
+  if (out_target_h) *out_target_h = target_h;
+  return (!has_rtv || target_w != chain_w || target_h != chain_h) ? 1 : 0;
 }
 
 #endif

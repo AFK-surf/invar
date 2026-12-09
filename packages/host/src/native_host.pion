@@ -82,6 +82,7 @@ pub fn native_host() -> hostapi::Host {
   h.embed_view = Some(embed_view)
   h.embed_container = Some(embed_container)
   h.embed_tick = Some(embed_tick)
+  h.embed_set_host_pump = Some(embed_set_host_pump)
   h.now = now
   h.wall_ms = wall_ms
   h.utc_offset_min = utc_offset_min

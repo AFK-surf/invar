@@ -209,9 +209,13 @@ typedef struct WinSlot {
   double resize_max_frame_ms;
   double resize_max_present_ms;
   double resize_max_pace_ms;
+  // Per-surface embedded child state (distinct from top-level windows opened via win_open in the same process).
+  int is_embedded_child;
+  int ready_for_sync_resize;
+  double embed_resize_reconcile_at;
 } WinSlot;
 // (each beside the first made fresh as it opens: win_slot_fresh)
-static WinSlot win_slots[MB_WINS] = {{.scale = 1, .window_content_zoom = 1.0, .last_begin = -1.0, .paced_at = -1.0, .paced_margin = 0.0}};
+static WinSlot win_slots[MB_WINS] = {{.scale = 1, .window_content_zoom = 1.0, .last_begin = -1.0, .paced_at = -1.0, .paced_margin = 0.0, .embed_resize_reconcile_at = -1.0}};
 static WinSlot *ws = &win_slots[0];
 static int win_active;  // the window in place (0, the first, between frames and input)
 // per-window back navigation
@@ -263,6 +267,7 @@ static void win_slot_fresh(WinSlot *w) {
   w->last_begin = -1.0;
   w->paced_at = -1.0;
   w->paced_margin = 0.0;
+  w->embed_resize_reconcile_at = -1.0;
 }
 static void reset_all_last_begin(void) {
   for (int k = 0; k < MB_WINS; k++) win_slots[k].last_begin = -1.0;
@@ -553,6 +558,7 @@ static void draw_frame(void) {
   building_for = begins;
   mb_cb.frame(ws->frame_w, ws->frame_h, ws->scale, begins);
   building_for = prev_building;
+  if (ws->is_embedded_child) ws->ready_for_sync_resize = 1;
   if (sizing && win_active == sizing_win && ws->resized_in_loop) {
     double set_ms = begins - t_set_begin;
     double frame_ms = mb_now_ms() - begins;
@@ -1311,6 +1317,8 @@ static void win_closed(int wid);
 static int secret_off_pending;
 static void secret_off(int quitting);
 
+static void embed_tick_internal(int from_host);
+
 // A message of window `h`'s, handled with that window in place (win_use), the one in place before put back after.
 static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp);
 static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1329,34 +1337,34 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         } else {
           mb_win_embed_on_wm_app_zero(&embed_sched);
         }
-        mb_embed_tick();
+        embed_tick_internal(0);
         return 0;
       case WM_TIMER:
         if (wp == MB_EMBED_TIMER_ID) {
           mb_win_embed_on_timer_fired(&embed_sched);
-          mb_embed_tick();
+          embed_tick_internal(0);
           return 0;
         }
         break;
       case WM_MB_POSTED:
         told_between(MB_OUTSIDE_POSTED, 0);
-        mb_embed_tick();
+        embed_tick_internal(0);
         return 0;
       case WM_MB_STREAMED:
         told_between(MB_OUTSIDE_STREAMED, (int)wp);
-        mb_embed_tick();
+        embed_tick_internal(0);
         return 0;
       case WM_MB_PICKED:
         picks_between();
-        mb_embed_tick();
+        embed_tick_internal(0);
         return 0;
       case WM_MB_TOLD:
         told_between((int)wp, (int)lp);
-        mb_embed_tick();
+        embed_tick_internal(0);
         return 0;
       case WM_MB_CALL:
         ((void (*)(void *))wp)((void *)lp);
-        mb_embed_tick();
+        embed_tick_internal(0);
         return 0;
       case WM_DESTROY:
         KillTimer(h, MB_EMBED_TIMER_ID);
@@ -1459,7 +1467,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (sizing && sizing_win == win_active) {
           sizing = 0;
           sizing_win = -1;
-          mb_render_set_resizing(-1);
+          mb_render_set_window_resizing(win_active, 0);
           mb_render_set_sizing(0);
         }
         win_closed(win_active);
@@ -1628,9 +1636,13 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (!wp) {
         mb_win_defer_frame_on_away(&ws->want_frame, &ws->paced_at, &ws->paced_margin, &ws->deferred_frame,
                                    mb_render_adaptive_settling(win_active));
-        mb_render_trim_window(h);
+        HWND root_h = ws->is_embedded_child ? GetAncestor(h, GA_ROOT) : h;
+        int root_iconic = root_h ? (IsIconic(root_h) != 0) : 0;
+        if (mb_win_embed_should_trim_on_hide(ws->is_embedded_child, root_iconic, win_render_suspended())) {
+          mb_render_trim_window(h);
+        }
       } else if (!IsIconic(h) && !win_render_suspended()) {
-        // Hidden windows had their swapchain trimmed to 16x16, so always schedule a fresh redraw on show.
+        // Restore/redraw on show (standalone/top-level windows were trimmed to 16x16; embedded children stay warm).
         win_sync_scale(h);
         mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 1);
         if (embed_mode) embed_schedule_wake();
@@ -1657,6 +1669,23 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         mb_render_trim();
       } else if (IsWindowVisible(h) && !win_render_suspended()) {
         mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 1);
+        // Embedded child HWNDs never receive WM_ENTERSIZEMOVE from the host top-level window.
+        // Once initial surface registration has completed (`ready_for_sync_resize`), bucket the
+        // swap chain for the 180 ms active resize burst, present synchronously so bounds & GPU
+        // pixels stay atomic with SetWindowPos, and schedule a single post-settle reconcile back
+        // to exact (pw, ph) so partial-damage Present1 dirty rects resume immediately after resize.
+        if (ws->is_embedded_child && ws->ready_for_sync_resize && render_ready && !sizing &&
+            LOWORD(lp) > 0 && HIWORD(lp) > 0 && mb_win_embed_tick_enter(&embed_sched)) {
+          double reconcile_at = mb_now_ms() + 180.0;
+          ws->embed_resize_reconcile_at = reconcile_at;
+          mb_render_set_window_resizing(win_active, 1);
+          ws->last_begin = -1.0;
+          draw_frame();
+          if (mb_render_last_presented(win_active)) ValidateRect(h, NULL);
+          mb_win_embed_tick_leave(&embed_sched);
+          embed_sync_timer(0);
+          return 0;
+        }
         if (embed_mode) embed_schedule_wake();
       } else {
         ws->deferred_frame = 1;
@@ -1672,7 +1701,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           ws->resize_max_frame_ms = 0.0;
           ws->resize_max_present_ms = 0.0;
           ws->resize_max_pace_ms = 0.0;
-          mb_render_set_resizing(win_active);
+          mb_render_set_window_resizing(win_active, 1);
         }
         ws->last_resize_ms = now_ms;
         ws->resize_frames++;
@@ -1695,7 +1724,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       ws->resized_in_loop = 0;
       ws->last_resize_ms = 0.0;
       ws->resize_frames = 0;
-      mb_render_set_resizing(-1);
+      mb_render_set_window_resizing(win_active, 0);
       mb_render_set_sizing(1);
       reset_all_last_begin();
       SetTimer(h, 1, 16, NULL);
@@ -1704,7 +1733,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       sizing = 0;
       sizing_win = -1;
       ws->resize_pace_posted = 0;
-      mb_render_set_resizing(-1);
+      mb_render_set_window_resizing(win_active, 0);
       mb_render_set_sizing(0);
       if (ws->resized_in_loop) {
         if (ws->resize_frames > 0) {
@@ -2375,16 +2404,25 @@ static void embed_sync_timer(int force_rearm) {
   double paced[MB_WINS];
   for (int k = 0; k < MB_WINS; k++) {
     slot_live[k] = win_slots[k].h != NULL;
-    paced[k] = win_slots[k].paced_at;
+    double p = win_slots[k].paced_at;
+    double r = win_slots[k].embed_resize_reconcile_at;
+    if (r >= 0.0 && (p < 0.0 || r < p)) p = r;
+    paced[k] = p;
   }
+  double now = mb_now_ms();
+  int any_want = any_want_frame();
   unsigned int delay_ms = 0u;
-  int action = mb_win_embed_plan_timer(&embed_sched, any_want_frame(), mb_now_ms(), wake_at, paced, slot_live, MB_WINS,
-                                       force_rearm, &delay_ms);
+  unsigned int frame_ms = 16u;
+  if (any_want && !mb_win_embed_host_pump_active(&embed_sched)) {
+    frame_ms = mb_win_embed_frame_cadence_ms(display_period());
+  }
+  int action = mb_win_embed_plan_timer_paced(&embed_sched, any_want, now, wake_at, paced, slot_live,
+                                             MB_WINS, force_rearm, frame_ms, &delay_ms);
   if (action > 0) SetTimer(embed_msg_hwnd, MB_EMBED_TIMER_ID, delay_ms, NULL);
   else if (action < 0) KillTimer(embed_msg_hwnd, MB_EMBED_TIMER_ID);
 }
 
-void mb_embed_tick(void) {
+static void embed_tick_internal(int from_host) {
   if (!embed_mode || !render_ready) return;
   if (!mb_win_embed_tick_enter(&embed_sched)) return;
   if (mb_post_pending()) {
@@ -2397,8 +2435,21 @@ void mb_embed_tick(void) {
       if (win_slots[k].h) win_slots[k].want_frame = 1;
     }
   }
+  int any_pending_deadline = (wake_at >= 0.0);
   for (int k = 1; k < MB_WINS; k++) {
-    if (!win_slots[k].h || win_slots[k].paced_at < 0.0) continue;
+    if (!win_slots[k].h) continue;
+    if (win_slots[k].embed_resize_reconcile_at >= 0.0) {
+      if (now >= win_slots[k].embed_resize_reconcile_at) {
+        win_slots[k].embed_resize_reconcile_at = -1.0;
+        mb_render_set_window_resizing(k, 0);
+        if (!win_slot_away(&win_slots[k])) {
+          win_slots[k].want_frame = 1;
+        }
+      } else {
+        any_pending_deadline = 1;
+      }
+    }
+    if (win_slots[k].paced_at < 0.0) continue;
     if (win_slot_away(&win_slots[k])) {
       mb_win_defer_frame_on_away(&win_slots[k].want_frame, &win_slots[k].paced_at, &win_slots[k].paced_margin,
                                  &win_slots[k].deferred_frame, 0);
@@ -2406,13 +2457,36 @@ void mb_embed_tick(void) {
       win_slots[k].paced_at = -1.0;
       win_slots[k].paced_margin = 0.0;
       win_slots[k].want_frame = 1;
+    } else {
+      any_pending_deadline = 1;
     }
   }
-  if (!frames_round()) {
+  int host_deferred = (!from_host && mb_win_embed_host_pump_active(&embed_sched));
+  int drew = host_deferred ? 0 : frames_round();
+  if (!drew && !host_deferred) {
     reset_all_last_begin();
   }
   mb_win_embed_tick_leave(&embed_sched);
-  embed_sync_timer(1);
+  // Skip redundant syscalls when completely idle & no OS timer is armed; when an OS timer
+  // IS armed (including after WM_TIMER fired) or a future deadline exists, always run
+  // embed_sync_timer to arm/rearm/KillTimer cleanly.
+  int any_want = any_want_frame();
+  if (drew || embed_sched.timer_armed || any_want || any_pending_deadline) {
+    embed_sync_timer((drew && !from_host && any_want) ? 1 : 0);
+  }
+}
+
+void mb_embed_tick(void) {
+  embed_tick_internal(1);
+}
+
+void mb_embed_set_host_pump(int active) {
+  int was = mb_win_embed_host_pump_active(&embed_sched);
+  mb_win_embed_set_host_pump(&embed_sched, active);
+  if (!embed_mode || !embed_msg_hwnd || embed_sched.in_tick) return;
+  if (was != mb_win_embed_host_pump_active(&embed_sched)) {
+    embed_sync_timer(0);
+  }
 }
 
 int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg) {
@@ -2436,6 +2510,7 @@ int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg) {
 
   WinSlot *w = &win_slots[wid];
   win_slot_fresh(w);
+  w->is_embedded_child = 1;
   w->clear = clear_bg != 0;
   w->inset = 0;
 
@@ -2572,6 +2647,10 @@ static void win_restore_external_fg(WinSlot *s) {
 
 static void win_closed(int wid) {
   if (wid <= 0 || wid >= MB_WINS || !win_slots[wid].h) return;
+  if (win_slots[wid].embed_resize_reconcile_at >= 0.0) {
+    win_slots[wid].embed_resize_reconcile_at = -1.0;
+    mb_render_set_window_resizing(wid, 0);
+  }
   win_restore_external_fg(&win_slots[wid]);
   HWND closed_h = win_slots[wid].h;
   if (win_active == wid) win_use(0);

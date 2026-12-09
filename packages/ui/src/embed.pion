@@ -95,3 +95,9 @@ pub fn embed_container(wid : Int) -> Ptr {
 pub fn embed_tick() -> Unit {
   hostapi::embed_tick()
 }
+
+///|
+/// Declares explicit host VSync clock ownership on Windows (no-op on macOS).
+pub fn embed_set_host_pump(active : Bool) -> Unit {
+  hostapi::embed_set_host_pump(active)
+}

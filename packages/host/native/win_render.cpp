@@ -39,6 +39,7 @@ extern "C" size_t invar_test_array_length(const void *p);
 #define UD_INFLATE_ONLY
 #include "update_delta.h"
 #include "atlas_pages.h"
+#include "win_embed_sched.h"
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "d3dcompiler.lib")
@@ -331,6 +332,7 @@ struct RenderWin {
   uint64_t last_atlas_overwrite_seq;
   uint64_t last_image_free_seq;
   int last_has_images;
+  int resizing;
 };
 static RenderWin render_wins[MB_WINS];
 static RenderWin *rw = &render_wins[0];
@@ -352,11 +354,16 @@ static inline int chain_overallocated(const RenderWin *w) {
 }
 static int sizing_now;
 static int embed_mode_render;
-static int resizing_win = -1;
 static uint32_t resize_buffers_total;
 static double last_present_ms_val;
 static inline int rw_is_resizing(const RenderWin *w) {
-  return resizing_win >= 0 && resizing_win < MB_WINS && w == &render_wins[resizing_win];
+  return w && w->resizing;
+}
+static inline int rw_any_resizing(void) {
+  for (int i = 0; i < MB_WINS; i++) {
+    if (render_wins[i].resizing) return 1;
+  }
+  return 0;
 }
 static inline void render_win_invalidate_layer(RenderWin *w) {
   w->shown_ok = 0;
@@ -4036,17 +4043,19 @@ void mb_render_set_size(int pw, int ph, double w, double h, double scale) {
   vh = h;
   vscale = scale;
   int win_resizing = rw_is_resizing(rw);
+  int can_bucket = (dcomp && dcanvas && win_resizing);
   int exact_ok = (pw == fb_w && ph == fb_h && rtv != NULL &&
                   (win_resizing || (chain_w == pw && chain_h == ph)));
   if (!dev || !ctx || !chain || exact_ok) return;
-  int can_bucket = (dcomp && dcanvas && win_resizing);
-  // During interactive live resize on DirectComposition, keep a 256px-bucketed grow-only swap chain.
-  // Because the composition swap chain uses DXGI_ALPHA_MODE_PREMULTIPLIED, encode_rects clears the
-  // over-allocated buffer to transparent {0,0,0,0} and draws the opaque ground inside the [0..pw, 0..ph]
-  // viewport: visible bounds and pixels stay 100% atomic with Present(0, 0) without a separate DComp
-  // SetClip/Commit channel, and per-pixel WM_SIZE steps avoid synchronous DXGI ResizeBuffers stalls.
-  // Reconcile back to exact (pw, ph) when WM_EXITSIZEMOVE clears resizing_win.
-  if (can_bucket && rtv && pw <= chain_w && ph <= chain_h) {
+  int target_w = pw, target_h = ph;
+  // During interactive live resize OR an active embedded resize burst (`win_resizing`), keep a
+  // 256px-bucketed grow-only swap chain. Once live resize ends (`WM_EXITSIZEMOVE`) or the
+  // embedded resize burst settles (180 ms reconcile), `win_resizing` clears and the next frame
+  // reconciles back to exact (pw, ph) so partial-damage Present1 dirty rects remain active.
+  int need_resize = mb_win_embed_plan_bucket_size(
+      pw, ph, chain_w, chain_h, rtv != NULL, can_bucket, /*shrink_margin=*/0,
+      D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION, &target_w, &target_h);
+  if (!need_resize) {
     ensure_canvas(0, 0);
     fb_w = pw;
     fb_h = ph;
@@ -4054,13 +4063,6 @@ void mb_render_set_size(int pw, int ph, double w, double h, double scale) {
     rw->swap_needs_full = 1;
     win_present_retry_reset(rw);
     return;
-  }
-  int target_w = pw, target_h = ph;
-  if (can_bucket) {
-    target_w = pw > chain_w ? ((pw + 255) & ~255) : (chain_w > 0 ? chain_w : pw);
-    target_h = ph > chain_h ? ((ph + 255) & ~255) : (chain_h > 0 ? chain_h : ph);
-    if (target_w > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) target_w = pw;
-    if (target_h > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) target_h = ph;
   }
   if (!rtv || target_w != chain_w || target_h != chain_h) {
     if (rtv) rtv->Release();
@@ -8000,10 +8002,19 @@ static inline int win_present_max_attempts(UINT pflags, int drop_streak) {
   return (pflags != 0 && drop_streak >= 2) ? 1 : (pflags != 0 && drop_streak == 1) ? 2 : 3;
 }
 
+void mb_render_set_window_resizing(int wid, int on) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  int was_any = rw_any_resizing();
+  render_wins[wid].resizing = on ? 1 : 0;
+  if (was_any && !rw_any_resizing()) blur_layers_release();
+}
+
 void mb_render_set_resizing(int wid) {
-  int next = (wid >= 0 && wid < MB_WINS) ? wid : -1;
-  if (resizing_win >= 0 && next < 0) blur_layers_release();
-  resizing_win = next;
+  int was_any = rw_any_resizing();
+  for (int i = 0; i < MB_WINS; i++) {
+    render_wins[i].resizing = (wid >= 0 && wid < MB_WINS && i == wid) ? 1 : 0;
+  }
+  if (was_any && !rw_any_resizing()) blur_layers_release();
 }
 
 uint32_t mb_render_resize_buffers_count(void) { return resize_buffers_total; }

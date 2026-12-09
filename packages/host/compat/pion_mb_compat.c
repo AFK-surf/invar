@@ -269,6 +269,7 @@ extern void *mb_embed_container(int32_t wid);
 #endif
 #if defined(_WIN32)
 extern void mb_embed_tick(void);
+extern void mb_embed_set_host_pump(int active);
 #endif
 extern void mb_host_present(float *buf, int32_t count, double r, double g, double b);
 extern void mb_host_wake_now(void);
@@ -643,6 +644,14 @@ void *pion_host_embed_container(int32_t wid) {
 void pion_host_embed_tick(void) {
 #if defined(_WIN32)
   mb_embed_tick();
+#endif
+}
+
+void pion_host_embed_set_host_pump(int32_t active) {
+#if defined(_WIN32)
+  mb_embed_set_host_pump(active != 0 ? 1 : 0);
+#else
+  (void)active;
 #endif
 }
 

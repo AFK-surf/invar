@@ -55,6 +55,7 @@ pub struct Host {
   pub mut embed_view : Option[(Int) -> Ptr]
   pub mut embed_container : Option[(Int) -> Ptr]
   pub mut embed_tick : Option[() -> Unit]
+  pub mut embed_set_host_pump : Option[(Bool) -> Unit]
   pub mut now : () -> Double
   pub mut wall_ms : () -> Double
   pub mut clock_at_wall : Option[(Double) -> Double]
@@ -395,6 +396,7 @@ pub fn Host::noop() -> Host {
     embed_view: Option::None,
     embed_container: Option::None,
     embed_tick: Option::None,
+    embed_set_host_pump: Option::None,
     now: fn() { 0.0 },
     wall_ms: fn() { 0.0 },
     clock_at_wall: Option::None,
@@ -1249,6 +1251,17 @@ pub fn embed_container(wid : Int) -> Ptr {
 pub fn embed_tick() -> Unit {
   match current.v.embed_tick {
     Some(f) => f()
+    None => ()
+  }
+}
+
+///|
+/// Declares whether the host compositor exclusively drives `embed_tick()` on
+/// VSync (`true` suppresses competing Win32 fallback timers; `false` hands
+/// clock ownership back immediately with zero timeout delay).
+pub fn embed_set_host_pump(active : Bool) -> Unit {
+  match current.v.embed_set_host_pump {
+    Some(f) => f(active)
     None => ()
   }
 }

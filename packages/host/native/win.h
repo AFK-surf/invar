@@ -65,6 +65,7 @@ void mb_embed_detach(int32_t wid);
 void *mb_embed_view(int32_t wid);
 void *mb_embed_container(int32_t wid);
 void mb_embed_tick(void);
+void mb_embed_set_host_pump(int active);
 // Each window of the run its own swap chain, composition target and canvas (the device, its pipelines, the atlas and the
 // composition's device are all the windows'): window `wid`'s made for its HWND (1 made), put in place for the frames
 // drawn in it (mb_render_use: what mb_render_* do is of the window in place), let go of as it closes
@@ -109,6 +110,7 @@ void mb_host_request_frame_win(int wid);
 // Active live-resize window index (0..MB_WINS-1) set on first WM_SIZE inside WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE,
 // or -1 when not resizing (pure window moves keep -1 so glass slot caches remain active).
 void mb_render_set_resizing(int wid);
+void mb_render_set_window_resizing(int wid, int on);
 // Cumulative DXGI ResizeBuffers calls and last present duration (ms, recorded while resizing) for diagnostics.
 uint32_t mb_render_resize_buffers_count(void);
 double mb_render_last_present_ms(void);
