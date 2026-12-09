@@ -1,0 +1,19 @@
+import "ui"
+import "view"
+
+test "liquid_text_field_node max_length forwards UTF-16 cap and preserves undo" {
+  let fld = ui::Field::new(text="Nova")
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let _ = liquid_text_field_node(root, fld, max_length=6, label=fn() { "Name" })
+  })
+  fld.focus()
+  t.frame(ms=16.0)
+  fld.pick(0, 4)
+  t.paste("12345678")
+  debug_assert(fld.text() == "123456", "liquid_text_field_node capped paste to 6 units, got \{fld.text()}")
+  t.type_text("9")
+  debug_assert(fld.text() == "123456", "liquid_text_field_node rejected input at cap")
+  t.key(ui::key_of_char('z'), mods=ui::mod_cmd)
+  debug_assert(fld.text() == "Nova", "liquid_text_field_node undo restored prior text")
+  t.dispose()
+}

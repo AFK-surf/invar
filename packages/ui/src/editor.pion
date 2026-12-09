@@ -166,10 +166,83 @@ fn sync_ime_if_focused_outside_build(st : EditorState) -> Unit {
 }
 
 ///|
+/// Prefix of `s` fitting within `budget` UTF-16 code units without splitting a surrogate pair.
+fn clip_utf16_no_split(s : String, budget : Int) -> String {
+  if budget <= 0 {
+    return ""
+  }
+  let n = utf16::len(s)
+  if n <= budget {
+    return s
+  }
+  let mut cut = budget
+  let last = utf16::code_unit_at(s, cut - 1).to_int()
+  if last >= 0xD800 && last <= 0xDBFF {
+    cut -= 1
+  }
+  sub(s, 0, cut)
+}
+
+///|
+/// Caps a whole-string replacement (`was` -> `now`, as Android's text_state sends) to `max_len` UTF-16 code units
+/// by clipping only the newly inserted slice without splitting surrogate pairs. Shrinks are always permitted.
+/// Returns `(capped, new_end_in_now, cap_end_in_capped, truncated)`.
+fn cap_text_state(was : String, now : String, max_len : Int) -> (String, Int, Int, Bool) {
+  let n = utf16::len(now)
+  let wn = utf16::len(was)
+  if max_len <= 0 || n <= max_len || n <= wn {
+    return (now, n, n, false)
+  }
+  let most = imin(wn, n)
+  let mut start = 0
+  while start < most && utf16::code_unit_at(was, start).to_int() == utf16::code_unit_at(now, start).to_int() {
+    start += 1
+  }
+  if start > 0 {
+    let cu = utf16::code_unit_at(now, start - 1).to_int()
+    if cu >= 0xD800 && cu <= 0xDBFF {
+      start -= 1
+    }
+  }
+  let mut end = 0
+  while end < most - start &&
+  utf16::code_unit_at(was, wn - 1 - end).to_int() == utf16::code_unit_at(now, n - 1 - end).to_int() {
+    end += 1
+  }
+  if end > 0 {
+    let cu = utf16::code_unit_at(now, n - end).to_int()
+    if cu >= 0xDC00 && cu <= 0xDFFF {
+      end -= 1
+    }
+  }
+  let new_end = n - end
+  let budget = imax(0, max_len - (start + end))
+  let clipped = clip_utf16_no_split(sub(now, start, new_end), budget)
+  let capped = sub(now, 0, start) + clipped + sub(now, new_end, n)
+  (capped, new_end, start + utf16::len(clipped), true)
+}
+
+///|
 fn EditorState::insert(self : EditorState, s : String) -> Unit {
-  self.delete_selection()
-  self.put_words(sub(self.text, 0, self.caret) + s + sub(self.text, self.caret, utf16::len(self.text)))
-  self.caret = self.caret + utf16::len(s)
+  let (a, b) = self.sel()
+  let ins = if self.max_length > 0 {
+    let base_len = utf16::len(self.text) - (b - a)
+    let budget = imax(0, self.max_length - base_len)
+    let clipped = clip_utf16_no_split(s, budget)
+    if utf16::len(clipped) < utf16::len(s) {
+      self.retell = true
+    }
+    clipped
+  } else {
+    s
+  }
+  if a == b && utf16::len(ins) == 0 {
+    self.marked = ""
+    return
+  }
+  self.delete_selection() |> ignore
+  self.put_words(sub(self.text, 0, self.caret) + ins + sub(self.text, self.caret, utf16::len(self.text)))
+  self.caret = self.caret + utf16::len(ins)
   self.anchor = self.caret
   self.marked = ""
 }
@@ -809,16 +882,37 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int) -> Un
     return
   }
   if ca >= 0 && cb > ca && cb <= n && sa == sb && sa >= ca && sa <= cb {
-    self.put_words(sub(s, 0, ca) + sub(s, cb, n))
-    self.caret = ca
-    self.anchor = ca
+    let committed = sub(s, 0, ca) + sub(s, cb, n)
+    let (capped, new_end, cap_end, truncated) = cap_text_state(self.text, committed, self.max_length)
+    let new_ca = if truncated {
+      self.retell = true
+      if ca >= new_end { cap_end + (ca - new_end) } else { imin(ca, cap_end) }
+    } else {
+      ca
+    }
+    self.put_words(capped)
+    self.caret = new_ca
+    self.anchor = new_ca
     self.marked = sub(s, ca, cb)
     self.marked_caret = sa - ca
   } else {
-    self.put_words(s)
-    self.anchor = sa
-    self.caret = sb
-    self.marked = ""
+    let (capped, new_end, cap_end, truncated) = cap_text_state(self.text, s, self.max_length)
+    if truncated {
+      self.retell = true
+      if capped == self.text {
+        self.marked = ""
+        return
+      }
+      self.put_words(capped)
+      self.anchor = if sa >= new_end { cap_end + (sa - new_end) } else { imin(sa, cap_end) }
+      self.caret = if sb >= new_end { cap_end + (sb - new_end) } else { imin(sb, cap_end) }
+      self.marked = ""
+    } else {
+      self.put_words(s)
+      self.anchor = sa
+      self.caret = sb
+      self.marked = ""
+    }
   }
 }
 
@@ -844,8 +938,11 @@ pub fn enter_sends_by(max_lines : Int, ime_action : Int) -> Bool {
 /// Enter is taken, outside any build (the result's `submitted` then none); `on_change`: what the person's edit of its
 /// words does (a key, the input method's text, a paste, an undo), given them, as it is made, outside any build (not
 /// what the app puts in it: Field::set); `on_edit`: what the person's edit of its words or its selection does (the
-/// pointer's too: its caret put, words picked), given the edit (FieldEdit), likewise.
-pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : Array[String], w? : Size, font_size? : Double, min_lines? : Int, max_lines? : Int, plain? : Bool, line? : Double, trim? : Bool, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, secret? : Bool, words? : Bool, mono? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), field? : Field, files? : Bool, on_submit? : (String) -> Unit, on_change? : (String) -> Unit, on_edit? : (FieldEdit) -> Unit) -> EditorResult {
+/// pointer's too: its caret put, words picked), given the edit (FieldEdit), likewise. `max_length`: at most how many
+/// UTF-16 code units a person's edits may leave in the field (0 or omitted: no limit; surrogate pairs are never split,
+/// rejected inserts at the cap leave the words, caret and undo history untouched, and programmatic `Field::set` is
+/// unaffected).
+pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : Array[String], w? : Size, font_size? : Double, min_lines? : Int, max_lines? : Int, plain? : Bool, line? : Double, trim? : Bool, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), field? : Field, files? : Bool, on_submit? : (String) -> Unit, on_change? : (String) -> Unit, on_edit? : (FieldEdit) -> Unit) -> EditorResult {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let shorter = match shorter { Some(v) => v, None => no_words }
   let w = match w { Some(v) => v, None => Size::Fill(1.0) }
@@ -862,6 +959,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
   let leaves = match leaves { Some(v) => v, None => [] }
   let ime_action = ime_action.unwrap_or(0)
   let paste_limit = paste_limit.unwrap_or(0)
+  let max_length = max_length.unwrap_or(0)
   let secret = secret.unwrap_or(false)
   let words = words.unwrap_or(false)
   let mono = mono.unwrap_or(false)
@@ -923,6 +1021,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
   // (what the app wrote in it from outside the hand: a part kept is built again to show it)
   st.written.get()
   st.limit = paste_limit
+  st.max_length = max_length
   st.enter_sends = enter_sends.unwrap_or(enter_sends_by(max_lines, ime_action))
   st.command_sends = command_sends
   st.on_submit = collections::opt_map(on_submit, fn(f) { self.in_said_scope_1(f) })
@@ -2240,6 +2339,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     let_go: false,
     app_edit_rev: 0,
     limit: 0,
+    max_length: 0,
     enter_sends: true,
     command_sends: false,
     leaves: [],
