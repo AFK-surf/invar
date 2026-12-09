@@ -1180,6 +1180,126 @@ int main(void) {
              "differ, hidden canvas freed)\n",
              n_eased[1], differ);
     }
+
+    // 14. All windows hidden (mac_app.m tell_state -> mb_render_trim, after the app was told): the glyph atlases (all
+    //     their pages), the window's last frame and the next frame's room given back with the rest, the pages asked
+    //     for and the glyphs not yet put in let go of (the pages' count kept), the generation moved on; trimmed again,
+    //     nothing more (no second generation). Shown again, the app's glyphs put in anew draw the same pixels as
+    //     before it was hidden, byte for byte, into atlases made again with as many pages.
+    {
+      mb_render_use(0);
+      mb_render_set_size(200, 120, 2.0);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      // two pages of the words' atlas, a glyph on each, and a colour glyph
+      CHECK(mb_host_atlas_pages(0, 2) == 1);
+      uint8_t mono[24 * 24], mono2[24 * 24], col[24 * 24 * 4];
+      for (int i = 0; i < 24 * 24; i++) {
+        mono[i] = (uint8_t)(i * 7 + 13);
+        mono2[i] = (uint8_t)(255 - i * 3);
+      }
+      for (int i = 0; i < 24 * 24 * 4; i++) col[i] = (uint8_t)((i * 11) ^ 0x5A);
+      for (int i = 0; i < 24 * 24; i++) col[i * 4 + 3] = 255;
+      mb_atlas_upload(0, 40, 8, 24, 24, mono);
+      mb_atlas_upload(0, 8, MB_ATLAS_SIDE + 16, 24, 24, mono2);
+      mb_atlas_upload(1, 32, 32, 24, 24, col);
+      float gi[3 * MB_INST];
+      float *g0 = gi, *g1 = gi + MB_INST, *g2 = gi + 2 * MB_INST;
+      memset(gi, 0, sizeof gi);
+      for (int k = 0; k < 3; k++) {
+        float *d = gi + k * MB_INST;
+        d[2] = 12.0f;
+        d[3] = 12.0f;
+        d[8] = 0.9f;
+        d[9] = 0.8f;
+        d[10] = 0.3f;
+        d[11] = 1.0f;
+        d[14] = 24.0f;
+        d[15] = 24.0f;
+        d[16] = -1e4f;
+        d[17] = -1e4f;
+        d[18] = 1e4f;
+        d[19] = 1e4f;
+      }
+      g0[0] = 10.0f; g0[1] = 10.0f; g0[5] = 1.0f; g0[12] = 40.0f; g0[13] = 8.0f;
+      g1[0] = 40.0f; g1[1] = 30.0f; g1[5] = 1.0f; g1[12] = 8.0f; g1[13] = (float)MB_ATLAS_SIDE + 16.0f;
+      g2[0] = 80.0f; g2[1] = 50.0f; g2[5] = 3.0f; g2[12] = (float)MB_ATLAS_COLOR_U + 32.0f; g2[13] = 32.0f;
+      double gbg[3] = {0.12, 0.14, 0.18};
+      shown_ok = 0;
+      mb_host_render_dirty(0, 0, 200, 120);
+      mb_render_present(gi, 3, gbg[0], gbg[1], gbg[2]);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      int bw = 0, bh = 0;
+      uint8_t *before = mb_render_read(gi, 3, gbg[0], gbg[1], gbg[2], &bw, &bh);
+      CHECK(before != NULL && bw == 400 && bh == 240);
+      // (the glyphs really drawn: not the ground alone)
+      long lit = 0;
+      for (long i = 0; before && i < (long)bw * bh; i++) lit += before[i * 4] != before[0] || before[i * 4 + 1] != before[1];
+      CHECK(lit > 100);
+      CHECK(atlas != nil && catlas != nil && atlas.arrayLength == 2 && catlas.arrayLength == 1);
+      CHECK(last_inst != NULL && next_inst != NULL);
+      // a page asked for the colour atlas and not yet put in as the window is hidden: let go of, its count kept
+      CHECK(mb_host_atlas_pages(1, 2) == 1);
+      uint8_t late[8 * 8];
+      memset(late, 77, sizeof late);
+      mb_atlas_upload(0, 200, 200, 8, 8, late);
+      size_t atlas_bytes = (size_t)atlas.allocatedSize + (size_t)catlas.allocatedSize;
+      int32_t gen_before = mb_render_atlas_lost_bumps();
+      size_t dev_before = 0, dev_after = 0;
+      @autoreleasepool {
+        dev_before = (size_t)dev.currentAllocatedSize;
+        mb_render_trim();
+      }
+      dev_after = (size_t)dev.currentAllocatedSize;
+      CHECK(atlas == nil && catlas == nil);
+      CHECK(last_inst == NULL && last_count == 0 && last_cap == 0);
+      CHECK(next_inst == NULL && next_cap == 0);
+      CHECK(atlas_puts == NULL && atlas_puts_n == 0 && atlas_ops_owed == 0);
+      CHECK(atomic_load(&atlas_held[0]) == 2 && atomic_load(&atlas_held[1]) == 2);
+      CHECK(atlas_occ[0][0] == NULL && atlas_occ[0][1] == NULL && atlas_occ[1][0] == NULL);
+      CHECK(mb_render_atlas_lost_bumps() == gen_before + 1);
+      CHECK(shared_trimmed());
+      CHECK(mb_render_atlas_pages_held(0) == 0 && mb_render_atlas_pages_held(1) == 0);
+      // (what the device holds fell by the atlases' 2 + 1 pages, 36 MiB, and more)
+      CHECK(atlas_bytes >= (size_t)36 << 20);
+      CHECK(dev_before > dev_after && dev_before - dev_after >= atlas_bytes);
+      CHECK(dev_before - dev_after >= (size_t)20 << 20);
+      // trimmed again (another hidden window's notice): nothing more, the generation as it is
+      mb_render_trim();
+      CHECK(mb_render_atlas_lost_bumps() == gen_before + 1);
+      // the adaptive glass's settle steps draw nothing of a frame given back
+      CHECK(mb_render_adaptive_step(0) == 0);
+      // Shown again: the app reads the generation as its first frame starts (mb_host_atlas_generation ->
+      // mb_render_atlas_reset) and places and puts in its glyphs anew.
+      mb_render_atlas_reset();
+      mb_render_set_size(200, 120, 2.0);
+      mb_atlas_upload(0, 40, 8, 24, 24, mono);
+      mb_atlas_upload(0, 8, MB_ATLAS_SIDE + 16, 24, 24, mono2);
+      mb_atlas_upload(1, 32, 32, 24, 24, col);
+      shown_ok = 0;
+      mb_host_render_dirty(0, 0, 200, 120);
+      mb_render_present(gi, 3, gbg[0], gbg[1], gbg[2]);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(atlas != nil && catlas != nil && atlas.arrayLength == 2 && catlas.arrayLength == 2);
+      CHECK(present_drawn > 0 && last_inst != NULL && last_count == 3);
+      int aw = 0, ah = 0;
+      uint8_t *after = mb_render_read(gi, 3, gbg[0], gbg[1], gbg[2], &aw, &ah);
+      CHECK(after != NULL && aw == bw && ah == bh);
+      long differ = 0;
+      if (before && after && aw == bw && ah == bh)
+        for (long i = 0; i < (long)bw * bh * 4; i++) differ += before[i] != after[i];
+      else
+        differ = -1;
+      CHECK(differ == 0);
+      free(before);
+      free(after);
+      printf("apple_render_sleep_test: hidden_trim_atlases_and_last_frame ok (atlases %.1f MiB, device %.1f -> %.1f MiB, "
+             "-%.1f MiB; shown again %ld bytes differ)\n",
+             (double)atlas_bytes / 1048576.0, (double)dev_before / 1048576.0, (double)dev_after / 1048576.0,
+             (double)(dev_before - dev_after) / 1048576.0, differ);
+    }
   }
   if (!failed) printf("apple_render_sleep_test: OK\n");
   return failed;

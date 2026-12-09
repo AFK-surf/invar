@@ -1583,6 +1583,17 @@ static void keys_sweep(void) {
   generation++;
 }
 
+// No window shown (mac_app.m tell_state, after the app was told): the glyphs' keys and tables let go of now, not as the
+// next frame starts (keys_sweep), as the atlases they were drawn into are (mb_render_trim); the generation moved on, so
+// the app's first frame after drops what it shaped and placed before it draws (text.pion text_arrive). Called outside
+// any frame: nothing drawn by a key made before is drawn again before the generation is read.
+void mb_text_trim(void) {
+  // (none made since it was last let go of: the generation as it is, nothing the app placed dropped again)
+  if (n_entries == 0 && n_bmp == 0) return;
+  keys_stale = 1;
+  keys_sweep();
+}
+
 // (apple_render.m) how many times an atlas's pages failed to be made: each a generation of its own
 int32_t mb_render_atlas_lost_bumps(void);
 

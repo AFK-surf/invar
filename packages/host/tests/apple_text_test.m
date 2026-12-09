@@ -884,6 +884,17 @@ static void atlas_reset_on_generation_change(void) {
   int32_t g2 = mb_host_atlas_generation();
   CHECK(g2 == g1 + 1, "atlas_lost bump must advance generation");
   CHECK(atlas_reset_calls == c0 + 2, "atlas_lost bump must trigger mb_render_atlas_reset once");
+  // No window shown (mb_text_trim): the keys and their tables let go of at once, the generation moved on once; trimmed
+  // again with nothing made since, nothing more.
+  int ka = intern(@"W", 13.0, 400, 0);
+  bmp_for(13.0, 400, 0);
+  CHECK(ka >= 0 && n_entries > 0 && n_bmp > 0, "keys made before the trim");
+  mb_text_trim();
+  CHECK(n_entries == 0 && n_bmp == 0 && bmp_cache == NULL && keys.count == 0, "mb_text_trim must let go of the keys");
+  int32_t g3 = mb_host_atlas_generation();
+  CHECK(g3 == g2 + 1 && atlas_reset_calls == c0 + 3, "mb_text_trim must advance generation once");
+  mb_text_trim();
+  CHECK(mb_host_atlas_generation() == g3 && atlas_reset_calls == c0 + 3, "an idle mb_text_trim must not move it again");
   // Restore scale for clean exit.
   mb_text_set_scale(prev_scale);
   mb_host_atlas_generation();

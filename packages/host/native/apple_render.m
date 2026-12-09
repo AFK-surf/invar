@@ -2982,6 +2982,14 @@ static void atlas_pages_put(int color, id<MTLTexture> t) {
   atomic_store(&atlas_held[color], (int)t.arrayLength);
 }
 
+// The atlases given back (atlas_give_back: no window shown) made again as the first glyph is put in or drawn from them
+// after: as many pages as they had, empty, the app placing its glyphs anew (the generation moved on:
+// mb_render_atlas_lost_bumps). The thread that draws, or the main thread once the queue has drawn what it holds.
+static void atlas_ensure(void) {
+  if (!atlas) atlas = atlas_texture(0, MB_ATLAS_SIDE, atomic_load(&atlas_held[0]));
+  if (!catlas) catlas = atlas_texture(1, MB_ATLAS_COLOR_SIDE, atomic_load(&atlas_held[1]));
+}
+
 // Acquire `need` permits from `inflight` within `timeout_ms` total wall time, then immediately signal
 // back the exact number acquired. Returns 1 if all `need` permits were drained, 0 on timeout.
 static int inflight_drain_bounded(int need, int timeout_ms) {
@@ -3044,6 +3052,7 @@ static int atlas_flush_budget(uint64_t upto, int held_permits, int wait_ms) {
       os_unfair_lock_unlock(&present_mu);
       continue;
     }
+    atlas_ensure();
     id<MTLTexture> t = p.color ? catlas : atlas;
     int side = (int)t.height, page = side > 0 ? p.y / side : 0;
     if (t && page < (int)t.arrayLength && p.x + p.w <= (int)t.width && p.y - page * side + p.h <= side)
@@ -5347,6 +5356,7 @@ static id<MTLRenderCommandEncoder> begin_pass_ex(id<MTLCommandBuffer> cb, id<MTL
   [enc setFragmentBuffer:buf offset:0 atIndex:0];
   [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
   [enc setFragmentBytes:&gu length:sizeof(gu) atIndex:2];
+  atlas_ensure();
   [enc setFragmentTexture:atlas atIndex:0];
   [enc setFragmentTexture:catlas atIndex:3];
   [enc setVertexTexture:(gtex ?: stand_tex) atIndex:2];
@@ -6720,13 +6730,52 @@ static int shared_trimmed(void) {
   os_unfair_lock_lock(&present_mu);
   int pools = 0;
   for (int i = 0; i < MB_POOL; i++) pools |= pool_bufs[i] != NULL;
+  int puts = atlas_puts != NULL;
   os_unfair_lock_unlock(&present_mu);
   return lv_w == 0 && !ltmp && !gtex && bl_w == 0 && slots_total_bytes() == 0 && !read_tex && !bufs[0] && !bufs[1] &&
-         !bufs[2] && !pools;
+         !bufs[2] && !pools && !atlas && !catlas && !puts && !next_inst;
+}
+
+// How many times the atlases were given back (atlas_give_back): each a generation of its own (main thread's).
+static int atlas_trims;
+
+// The glyph atlases given back with what they hold (16 MiB a page of the words', 4 MiB of colour glyphs'), no window
+// shown (mb_render_trim, the queue drained): the glyphs kept to be put in and the pages asked for let go of (the pages'
+// count kept: as many are made again), the texels' occupancy forgotten, and the generation moved on, so the app places
+// its glyphs anew as its first frame after starts (mb_host_atlas_generation); made again as they are put in or drawn
+// from (atlas_ensure). Main thread, after present_drain: nothing on the queue may use them meanwhile.
+static void atlas_give_back(void) {
+  int gone = atlas != nil || catlas != nil;
+  os_unfair_lock_lock(&present_mu);
+  for (size_t i = atlas_puts_head; i < atlas_puts_n; i++) {
+    AtlasPut *p = &atlas_puts[i];
+    if (p->tex) {
+      atomic_store(&atlas_held[p->color ? 1 : 0], p->pages);
+      CFRelease(p->tex);
+      atlas_ops_owed--;
+    }
+    free(p->px);
+    gone = 1;
+  }
+  free(atlas_puts);
+  atlas_puts = NULL;
+  atlas_puts_n = atlas_puts_cap = atlas_puts_head = 0;
+  atlas_occ_drop_from(0, 0);
+  atlas_occ_drop_from(1, 0);
+  os_unfair_lock_unlock(&present_mu);
+  atlas = nil;
+  catlas = nil;
+  if (gone) atlas_trims++;
 }
 
 void mb_render_trim(void) {
   if (!mlayer) return;
+  // (the window's last frame, kept for snapshots and to compare the next with: the main thread's alone, each frame on
+  // the queue drawn from a copy of its own; the next frame after is drawn whole, as the canvas is gone)
+  free(last_inst);
+  last_inst = NULL;
+  last_cap = 0;
+  last_count = 0;
   // (the window itself may be trimmed already, by mb_render_trim_window as it was hidden last of all: what windows
   // share still given back then)
   int layer_trimmed = CGSizeEqualToSize(mlayer.drawableSize, CGSizeMake(1, 1));
@@ -6740,6 +6789,11 @@ void mb_render_trim(void) {
   // (and the read back's texture, the size of the last picture read: made again by the next read)
   read_tex = nil;
   trim_gpu_buffers();
+  // (and the glyph atlases, and the room the next frame's floats are made in)
+  atlas_give_back();
+  free(next_inst);
+  next_inst = NULL;
+  next_cap = 0;
   // (and the canvas: the next frame drawn whole into one made again, not skipped as the same as before)
   canvas = nil;
   canvas_ok = 0;
@@ -8771,7 +8825,8 @@ int32_t mb_render_atlas_lost_bumps(void) {
     atlas_pages_n[1] = atomic_load(&atlas_held[1]);
     atlas_lost_bumps++;
   }
-  return atlas_lost_bumps;
+  // (and each time the atlases were given back: atlas_give_back)
+  return atlas_lost_bumps + atlas_trims;
 }
 
 int32_t mb_host_atlas_pages_now(int32_t colour) { return atlas_pages_n[colour ? 1 : 0]; }
