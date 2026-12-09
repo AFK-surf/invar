@@ -79,7 +79,7 @@ import fs from "fs";
 import { pathToFileURL } from "url";
 
 const [wasmPath, rtPath] = process.argv.slice(2);
-const { createPionRuntime } = await import(pathToFileURL(rtPath).href);
+const { createPionRuntime, PION_WASM_RT_ABI } = await import(pathToFileURL(rtPath).href);
 const bytes = fs.readFileSync(wasmPath);
 const rt = createPionRuntime();
 const { instance } = await WebAssembly.instantiate(bytes, rt.imports);
@@ -102,7 +102,7 @@ if (Math.abs(snapped - 0.95) > 1e-6 || Math.abs(snappedLag - 0.95) > 1e-6) {
   console.error("FAIL: brand_snap_scroll did not snap", { snapped, snappedLag });
   process.exit(1);
 }
-console.log(`PASS: invar brand_rt.wasm (${(bytes.length / 1024).toFixed(1)} KB) ABI v4 runtime verified (sc=${sc.toFixed(4)}, lag=${lag.toFixed(4)})`);
+console.log(`PASS: invar brand_rt.wasm (${(bytes.length / 1024).toFixed(1)} KB) ABI v${PION_WASM_RT_ABI} runtime verified (sc=${sc.toFixed(4)}, lag=${lag.toFixed(4)})`);
 JS
 
 # 3. Verify --shell-only mode emits zero wasm/web-rt artifacts and sets data-has-wasm="0" data-has-phone="0"
