@@ -1049,3 +1049,91 @@ test "p4 messages: multiple host wakeups before vsync coalesce into one next-fra
   set_work_clock(None)
   p4_assert(first == "a,b" && second == first, "both pre-vsync wakeups must land in Frame 1, got first=\{first} second=\{second}")
 }
+
+///|
+fn p4_new_snapshot_after_mode_switch(hidden : Bool, switch_mode : Bool) -> String {
+  let seen : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=1) })
+  set_work_clock(Some(fn() { 0.0 }))
+  on_message("p4_r7_ord", fn(j, _) { seen.push(j) })
+  on_message_said("p4_r7_live", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  t.post("p4_r7_ord", "lead")
+  t.post("p4_r7_ord", "old")
+  t.frame()
+  t.post("p4_r7_live", "fresh")
+  if switch_mode {
+    if hidden {
+      on_app_state(0)
+      messages_between()
+      on_app_state(3)
+    } else {
+      set_frame_work_budget(0.0)
+    }
+  }
+  t.frame()
+  t.frame()
+  t.frame()
+  let out = seen.join(",")
+  t.dispose()
+  set_work_clock(None)
+  out
+}
+
+///|
+test "p4 messages: new snapshot signal-only handler survives old ordinary tail across mode switches" {
+  let steady = p4_new_snapshot_after_mode_switch(false, false)
+  let disabled = p4_new_snapshot_after_mode_switch(false, true)
+  let paused = p4_new_snapshot_after_mode_switch(true, true)
+  p4_assert(steady == "lead,old,fresh" && disabled == steady && paused == steady, "mode switch swallowed fresh said: steady=\{steady} paused=\{paused} disabled=\{disabled}")
+}
+
+///|
+test "p4 messages: legacy host without post_peek_bytes obeys max_bytes conservatively (1 item per frame)" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(0.0, max_bytes=10) })
+  let host = hostapi::host()
+  let old = host.post_peek_bytes
+  host.post_peek_bytes = hostapi::Host::noop().post_peek_bytes
+  let seen : Array[String] = []
+  on_message_said("q", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  for i in 0..<3 {
+    t.post("q", "12345678" + i.to_string())
+  }
+  t.frame()
+  let copied = (3 - t.posted()) * 10
+  let delivered = seen.length()
+  host.post_peek_bytes = old
+  t.dispose()
+  p4_assert(copied == 10 && delivered == 1, "unknown-size host under max_bytes=10 must pop 1 item (10B), got copied=\{copied} delivered=\{delivered}")
+}
+
+///|
+test "p4 messages: legacy host without post_drop still drops pre-invalidation replies on invalidate_channel" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(0.0, max_msgs=1) })
+  let host = hostapi::host()
+  let old_peek = host.post_peek_bytes
+  let old_drop = host.post_drop
+  let legacy = hostapi::Host::noop()
+  host.post_peek_bytes = legacy.post_peek_bytes
+  host.post_drop = legacy.post_drop
+  let seen : Array[String] = []
+  on_message_said("p4_r7_reused", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  t.post("p4_r7_reused", "old")
+  invalidate_channel("p4_r7_reused")
+  t.post("p4_r7_reused", "new")
+  t.frame()
+  t.frame()
+  let out = seen.join(",")
+  host.post_peek_bytes = old_peek
+  host.post_drop = old_drop
+  t.dispose()
+  p4_assert(out == "new", "replacement consumer on legacy host must only receive 'new', got '\{out}'")
+}

@@ -423,3 +423,52 @@ test "p4 list_window: yield followed by mid-frame key burst preserves same-frame
   p4_assert(!tree.has_deferred_fills(), "must converge after mid-frame burst")
   tree.dispose()
 }
+
+///|
+fn p4_multi_column_first_frame_cost(columns : Int) -> (Double, Bool) {
+  let keys : Array[Int] = []
+  for i in 0..<40 {
+    keys.push(i)
+  }
+  let now_ms = signals::ref_new(0.0)
+  let width = columns.to_double() * 180.0
+  let tree = Tree::new(fn(root : View) {
+    root.width(Is(Some(width))).height(Is(Some(200.0))).row(Is(true))
+    for _ in 0..<columns {
+      let sc = Scroll::list()
+      root.box(fn(col : View) {
+        col.width(Is(Some(180.0))).height(Is(Some(200.0)))
+        col.scrolls_window(sc, fn() { keys }, fn(v : View, k : Int) {
+          now_ms.v += 6.0
+          v.height(Is(Some(44.0))).words(Is(k.to_string())) |> ignore
+        }, est=40.0, at_once=true) |> ignore
+      }) |> ignore
+    }
+  })
+  let before = now_ms.v
+  tree.begin_frame_budget(before + 4.0, fn() { now_ms.v })
+  tree.frame(width, 200.0, now=0.0) |> ignore
+  tree.end_frame_budget()
+  let first_frame_ms = now_ms.v - before
+  // Verify all columns converge cleanly across subsequent frames.
+  let mut step = 1
+  while tree.has_deferred_fills() && step < 40 {
+    step = step + 1
+    let fs = now_ms.v
+    tree.begin_frame_budget(fs + 4.0, fn() { now_ms.v })
+    tree.frame(width, 200.0, now=step.to_double() * 8.0) |> ignore
+    tree.end_frame_budget()
+  }
+  let converged = !tree.has_deferred_fills()
+  tree.dispose()
+  (first_frame_ms, converged)
+}
+
+///|
+test "p4 list_window: multiple independent visible lists share a single tree hydration deadline" {
+  let (one, ok1) = p4_multi_column_first_frame_cost(1)
+  let (two, ok2) = p4_multi_column_first_frame_cost(2)
+  let (four, ok4) = p4_multi_column_first_frame_cost(4)
+  p4_assert(one > 0.0 && two <= one && four <= one, "shared 4ms tree deadline must not multiply across lists: 1/2/4=\{one}/\{two}/\{four}ms")
+  p4_assert(ok1 && ok2 && ok4, "all columns must converge across subsequent frames")
+}

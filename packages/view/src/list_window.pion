@@ -5177,8 +5177,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       found = now
       sync_pinned_kept()
       // (most often what showed is what shows: nothing to add, nothing told)
-      if now == showed {
-        show_only(now)
+      let to_show = if now == showed {
+        now
       } else {
         let kept = now.copy()
         let t_now = self.tree.cause_now()
@@ -5202,10 +5202,23 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             }
           }
         }
-        show_only(kept)
-        // (what the pass found shows: those drawn on a way kept with it, never let go by its end for where they go)
-        found = kept
+        kept
       }
+      // Tree-wide shared hydration admission: if another list in this tree already mounted a row
+      // and the shared frame deadline has passed, yield BEFORE mounting any new rows here so
+      // multiple visible lists never multiply the frame overrun.
+      let needs_new_mount = collections::arr_iter(to_show).any(fn(k) { !collections::ordered_map_contains_mapkey(showing, k) })
+      if needs_new_mount && self.tree.frame_rows_mounted() > 0 && self.tree.frame_budget_exceeded() {
+        found = showed
+        budget_yielded = true
+        yielded_frame.v = self.tree.frame_seq()
+        break
+      }
+      show_only(to_show)
+      if needs_new_mount {
+        self.tree.note_frame_row_mounted()
+      }
+      found = to_show
       slots_cover(all, now, top, vh, false)
       self.tree.room_bindings_run()
       // (each that shows measured, once in this fill, its height counted where it came out otherwise. One never measured

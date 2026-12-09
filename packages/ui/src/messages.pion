@@ -195,6 +195,23 @@ pub fn invalidate_channel(channel : String) -> Unit {
   let ep = channel_epoch(channel) + 1
   channel_epochs.set(channel, ep)
   hostapi::post_drop(channel)
+  // Fallback for legacy hosts whose `post_drop` is a no-op: drain queued host messages belonging
+  // to earlier generations so `channel` is dropped and other channels remain in strict FIFO order.
+  let drain_host_for_invalidation = fn() {
+    while host_next_from_taken() is Some((ch, json, b)) {
+      if ch != channel {
+        let bytes = if b.length() > 0 { Some(b) } else { Option::None }
+        let item_bytes = message_byte_len(ch, json, bytes)
+        messages_staged.push((ch, json, bytes, channel_epoch(ch), item_bytes, 0))
+      }
+    }
+  }
+  drain_host_for_invalidation()
+  if !in_frame.v && !frame_running.v {
+    if host_take_snapshot() > 0 {
+      drain_host_for_invalidation()
+    }
+  }
   if !messages_in_empty() {
     let kept : Array[(String, String, Option[Bytes], Int, Bool, Int, Int)] = []
     for i in messages_in_head.v..<messages_in.length() {
@@ -495,6 +512,11 @@ fn pull_host_item_billed() -> Option[(String, String, Option[Bytes], Int, Int, I
     return Some((channel, json, bytes, channel_epoch(channel), pb, frame_budget_seq.v))
   }
   if host_taken_legacy_rem.v <= 0 {
+    return Option::None
+  }
+  // Legacy host without `post_peek_bytes`: when a byte cap is enabled, conservatively admit at
+  // most 1 message per frame (preserving progress on oversized first items without over-copying).
+  if frame_msgs_max_bytes.v > 0 && frame_msgs_popped.v > 0 {
     return Option::None
   }
   if !can_admit_next_budgeted(0) {
@@ -838,20 +860,27 @@ fn messages_arrive() -> Unit {
   messages_tail_left.v = false
   if !frame_budget_enabled() {
     drain_ordinary_snapshot_tail()
-    let came : Array[(String, String, Option[Bytes], Int)] = []
-    if !messages_staged_empty() {
-      for i in messages_staged_head.v..<messages_staged.length() {
-        let m = messages_staged[i]
-        came.push((m.0, m.1, m.2, m.3))
+    // If an old ordinary snapshot tail entered `messages_in`, finish it first before sealing the
+    // next host snapshot so signal-only channels in the new snapshot keep their `on_message_said`
+    // routing instead of being forced into `messages_in`.
+    if !messages_in_empty() {
+      messages_tail_left.v = true
+    } else {
+      let came : Array[(String, String, Option[Bytes], Int)] = []
+      if !messages_staged_empty() {
+        for i in messages_staged_head.v..<messages_staged.length() {
+          let m = messages_staged[i]
+          came.push((m.0, m.1, m.2, m.3))
+        }
+        messages_staged_clear()
       }
-      messages_staged_clear()
-    }
-    if host_take_snapshot() > 0 {
-      while host_next_from_taken() is Some((channel, json, b)) {
-        came.push((channel, json, if b.length() > 0 { Some(b) } else { Option::None }, channel_epoch(channel)))
+      if host_take_snapshot() > 0 {
+        while host_next_from_taken() is Some((channel, json, b)) {
+          came.push((channel, json, if b.length() > 0 { Some(b) } else { Option::None }, channel_epoch(channel)))
+        }
       }
+      messages_take(came)
     }
-    messages_take(came)
   } else {
     // Only seal a new host snapshot at frame start once the previous snapshot has fully drained.
     if messages_in_empty() && messages_staged_empty() && !host_has_taken() {
@@ -898,6 +927,14 @@ fn messages_between() -> Unit {
     return
   }
   drain_ordinary_snapshot_tail()
+  // If an old ordinary snapshot tail entered `messages_in`, let the next frame drain it before
+  // sealing any newly posted snapshot so new signal-only channels keep `on_message_said` routing.
+  if !messages_in_empty() {
+    messages_unseen_posted.v = true
+    messages_tail_left.v = true
+    outside_left()
+    return
+  }
   let came : Array[(String, String, Option[Bytes], Int)] = []
   if !messages_staged_empty() {
     for i in messages_staged_head.v..<messages_staged.length() {
