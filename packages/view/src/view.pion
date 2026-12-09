@@ -10135,14 +10135,16 @@ fn Tree::rest_book_clear(self : Tree) -> Unit {
   }
 }
 
+let rest_hook_noop : () -> Unit = fn() { }
+
 ///|
 /// Per-node rest/wake hook registered via `View::on_rest` or `View::when_active`, stored on `RestBook::hooks`
 /// keyed by `node.at` and verified by `node.gen` (never in `Node`, keeping `Node`'s layout unchanged).
 struct NodeRestHook {
   id : Int
   while_covered : Bool
-  rest : () -> Unit
-  wake : () -> Unit
+  mut rest : () -> Unit
+  mut wake : () -> Unit
   mut active : Bool
   mut disposed : Bool
 }
@@ -10334,9 +10336,12 @@ fn View::on_rest_hook(self : View, f : () -> Unit, wake : () -> Unit, while_cove
           while i >= 0 {
             let h = list[i]
             if !h.disposed {
+              let rest = h.rest
               h.disposed = true
               h.active = false
-              lifecycle_said(h.rest)
+              h.rest = rest_hook_noop
+              h.wake = rest_hook_noop
+              lifecycle_said(rest)
             }
             i = i - 1
           }
@@ -10351,6 +10356,8 @@ fn View::on_rest_hook(self : View, f : () -> Unit, wake : () -> Unit, while_cove
     if !hook.disposed {
       hook.disposed = true
       hook.active = false
+      hook.rest = rest_hook_noop
+      hook.wake = rest_hook_noop
     }
     match collections::ordered_map_get_mapkey(book.hooks, at) {
       Some((g, list)) if g == gen =>
@@ -10500,6 +10507,13 @@ pub fn View::when_active(self : View, enter : () -> () -> Unit, while_covered? :
   let rested_during_enter = signals::ref_new(false)
   let hook_ref : signals::Ref[Option[NodeRestHook]] = signals::ref_new(Option::None)
   let run_leave = fn() {
+    let disposed = match hook_ref.v {
+      Some(h) => h.disposed
+      Option::None => false
+    }
+    if disposed {
+      hook_ref.v = Option::None
+    }
     if in_enter.v {
       rested_during_enter.v = true
       return
