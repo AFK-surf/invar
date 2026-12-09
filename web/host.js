@@ -473,7 +473,11 @@
   H.postBytes = () => (postCur ? postCur[2] : new Uint8Array(0));
   H.postDrop = (channel) => {
     const ch = String(channel || '');
-    for (let i = posted.length - 1; i >= 0; i--) if (posted[i][0] === ch) posted.splice(i, 1);
+    let w = 0;
+    for (let i = 0; i < posted.length; i++) {
+      if (posted[i][0] !== ch) posted[w++] = posted[i];
+    }
+    posted.length = w;
     postTaken = postTaken.filter((m) => m[0] !== ch);
   };
   H.autoLaunch = () => false;

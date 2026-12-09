@@ -1656,8 +1656,7 @@ let frame_woken : signals::Ref[Bool] = signals::ref_new(false)
 
 let frame_wake_asked : signals::Ref[Bool] = signals::ref_new(false)
 
-// (channel, json, bytes, epoch, taped, atomic_group_id, billed_frame)
-let messages_in : Array[(String, String, Option[Bytes], Int, Bool, Int, Int, Bool)] = []
+let messages_in : Array[PendingMessage] = []
 
 let messages_in_head : signals::Ref[Int] = signals::ref_new(0)
 

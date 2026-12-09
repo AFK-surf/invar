@@ -2337,3 +2337,43 @@ test "p4 messages: four disjoint superseded pairs yield between pairs and comple
   let out2 = log2.join(",")
   p4_assert(out2 == "A,B@7", "completed span A must not taint disjoint span B's on_frame_take visibility: out=\{out2}")
 }
+
+///|
+test "p4 messages: supersession span crossing legacy ahead ordinary callback commits replacement in same frame" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock = signals::ref_new(0.0)
+  let log : Array[String] = []
+  set_work_clock(Some(fn() { clock.v }))
+  on_messages_supersede("p4_cross_snap", fn(came) {
+    let out = Array::make(came.length(), -1)
+    let mut last = -1
+    for i = came.length() - 1; i >= 0; i = i - 1 {
+      if came[i] is Some(_) {
+        if last > i {
+          out[i] = last
+        } else {
+          last = i
+        }
+      }
+    }
+    out
+  })
+  on_messages_ahead("p4_cross_call", fn(_) { () })
+  on_message("p4_cross_call", fn(json, _) {
+    clock.v += 6.0
+    log.push(json)
+  })
+  on_message("p4_cross_snap", fn(json, _) {
+    log.push(json)
+  })
+  t.post("p4_cross_snap", "old")
+  t.post("p4_cross_call", "call_ok")
+  t.post("p4_cross_snap", "new")
+  t.frame()
+  let f1 = log.join(",")
+  t.frame()
+  let f2 = log.join(",")
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(f1 == "call_ok,new" && f2 == "call_ok,new", "supersession span crossing legacy ahead callback must commit replacement in frame 1: f1=\{f1} f2=\{f2}")
+}
