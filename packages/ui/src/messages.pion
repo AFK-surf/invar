@@ -262,6 +262,7 @@ pub fn invalidate_channel(channel : String) -> Unit {
     messages_next_staged.clear()
     messages_next_staged.extend(kept_next)
   }
+  messages_planned_clear()
   messages_staged_drop_stale()
   if messages_tail_left.v && messages_in_empty() && messages_staged_empty() && messages_next_staged.is_empty() && !host_has_taken() && !messages_unseen_posted.v {
     messages_tail_left.v = false
@@ -287,6 +288,18 @@ fn messages_in_empty() -> Bool {
 fn messages_in_clear() -> Unit {
   messages_in.clear()
   messages_in_head.v = 0
+  messages_budgeted_ord_tail.v = false
+}
+
+///|
+fn messages_planned_clear() -> Unit {
+  messages_planned_skip.clear()
+  messages_planned_head.v = 0
+}
+
+///|
+fn messages_planned_len() -> Int {
+  messages_planned_skip.length() - messages_planned_head.v
 }
 
 ///|
@@ -326,6 +339,7 @@ fn messages_staged_empty() -> Bool {
 fn messages_staged_clear() -> Unit {
   messages_staged.clear()
   messages_staged_head.v = 0
+  messages_planned_clear()
 }
 
 ///|
@@ -449,6 +463,8 @@ fn messages_reset() -> Unit {
   messages_next_staged.clear()
   frame_prefer_messages.v = false
   messages_slow_copy_deferred.v = false
+  messages_budgeted_ord_tail.v = false
+  messages_planned_clear()
   frame_work_budget_ms.v = 0.0
   frame_msgs_max.v = 0
   frame_msgs_max_bytes.v = 0
@@ -684,6 +700,9 @@ fn drain_ordinary_snapshot_tail() -> Bool {
     messages_in.push((channel, json, bytes, ep, false, 0, 0))
   }
   messages_snap_ordinary.v = false
+  if !messages_in_empty() {
+    messages_budgeted_ord_tail.v = true
+  }
   true
 }
 
@@ -712,117 +731,160 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
   let mut win_len = 0
   let mut idx = base
   let mut pulled_from_host = 0
-  let flush_staged_first = messages_slow_copy_deferred.v && !messages_staged_empty()
-  messages_slow_copy_deferred.v = false
-  // 0. Admit the head item first so we know its channel before deciding whether lookahead is needed.
-  if idx < messages_staged.length() {
-    let m = messages_staged[idx]
-    if m.5 != seq {
-      if !can_admit_next_budgeted(m.4) {
-        return false
+  let cached_len = messages_planned_len()
+  let used_cached_plan = cached_len > 0 && base + cached_len <= messages_staged.length()
+  let mut skip_target : Array[Int] = []
+  let ran_supersede = signals::ref_new(false)
+  if used_cached_plan {
+    messages_slow_copy_deferred.v = false
+    for k in 0..<cached_len {
+      let m = messages_staged[base + k]
+      if m.5 != seq && channel_epoch(m.0) == m.3 {
+        if !can_admit_next_budgeted(m.4) {
+          break
+        }
+        bill_frame_item(m.4)
+        messages_staged[base + k] = (m.0, m.1, m.2, m.3, m.4, seq)
       }
-      bill_frame_item(m.4)
-      messages_staged[idx] = (m.0, m.1, m.2, m.3, m.4, seq)
-    }
-    win_len = 1
-    idx += 1
-  } else {
-    match pull_host_item_billed() {
-      Some(item) => {
-        messages_staged.push(item)
-        win_len = 1
-        idx = messages_staged.length()
-        pulled_from_host = 1
-      }
-      Option::None => return false
-    }
-  }
-  // Only expand into a lookahead window when the head item's own channel has a lookahead observer
-  // (`on_messages_ahead` or `on_messages_supersede`); unrelated channels never block or inflate
-  // this batch. When flushing a prefix deferred by a prior slow host copy, dispatch already-staged
-  // items before pulling more from the host.
-  let head_ch = messages_staged[base].0
-  let head_needs_lookahead = message_ahead.contains(head_ch) || message_supersede.contains(head_ch)
-  let win_cap = if !head_needs_lookahead {
-    1
-  } else if !message_ahead.is_empty() {
-    8
-  } else {
-    16
-  }
-  while idx < messages_staged.length() && win_len < win_cap {
-    let m = messages_staged[idx]
-    if channel_epoch(m.0) != m.3 {
       win_len += 1
-      idx += 1
-      continue
     }
-    if m.5 != seq {
-      if !can_admit_next_budgeted(m.4) {
-        break
+    if win_len == 0 {
+      return false
+    }
+    skip_target = Array::make(win_len, -1)
+    for k in 0..<win_len {
+      let d = messages_planned_skip[messages_planned_head.v + k]
+      if d > 0 && k + d < win_len {
+        skip_target[k] = k + d
       }
-      bill_frame_item(m.4)
-      messages_staged[idx] = (m.0, m.1, m.2, m.3, m.4, seq)
     }
-    win_len += 1
-    idx += 1
-  }
-  if !flush_staged_first && idx == messages_staged.length() && win_len < win_cap {
-    while win_len < win_cap {
+  } else {
+    messages_planned_clear()
+    let flush_staged_first = messages_slow_copy_deferred.v && !messages_staged_empty()
+    messages_slow_copy_deferred.v = false
+    // 0. Admit the head item first so we know its channel before deciding whether lookahead is needed.
+    if idx < messages_staged.length() {
+      let m = messages_staged[idx]
+      if m.5 != seq {
+        if !can_admit_next_budgeted(m.4) {
+          return false
+        }
+        bill_frame_item(m.4)
+        messages_staged[idx] = (m.0, m.1, m.2, m.3, m.4, seq)
+      }
+      win_len = 1
+      idx += 1
+    } else {
       match pull_host_item_billed() {
         Some(item) => {
           messages_staged.push(item)
-          win_len += 1
-          pulled_from_host += 1
+          win_len = 1
+          idx = messages_staged.length()
+          pulled_from_host = 1
         }
-        Option::None => break
+        Option::None => return false
       }
     }
-  }
-  // If copying payload(s) from the host in this frame already exceeded the shared frame deadline,
-  // yield BEFORE running callbacks so the slow host copy counts as this frame's work unit and
-  // already-staged items dispatch on the next frame with `pulled_from_host == 0` (no livelock).
-  if pulled_from_host > 0 && frame_budget_exceeded_now() {
-    messages_slow_copy_deferred.v = true
-    return false
-  }
-  // 1. Unified supersession plan across every registered `on_messages_supersede` channel in batch.
-  let skip_target = Array::make(win_len, -1)
-  if !taping() && !message_supersede.is_empty() {
-    message_supersede.each(fn(ch, f) {
-      let mut present = false
-      for k in 0..<win_len {
-        let m = messages_staged[base + k]
-        if m.0 == ch && channel_epoch(m.0) == m.3 {
-          present = true
+    // Only expand into a lookahead window when the head item's own channel has a lookahead observer
+    // (`on_messages_ahead` or `on_messages_supersede`); unrelated channels never block or inflate
+    // this batch. When flushing a prefix deferred by a prior slow host copy, dispatch already-staged
+    // items before pulling more from the host.
+    let head_ch = messages_staged[base].0
+    let head_needs_lookahead = message_ahead.contains(head_ch) || message_supersede.contains(head_ch)
+    let win_cap = if !head_needs_lookahead {
+      1
+    } else if !message_ahead.is_empty() {
+      8
+    } else {
+      16
+    }
+    while idx < messages_staged.length() && win_len < win_cap {
+      let m = messages_staged[idx]
+      if channel_epoch(m.0) != m.3 {
+        win_len += 1
+        idx += 1
+        continue
+      }
+      if m.5 != seq {
+        if !can_admit_next_budgeted(m.4) {
           break
         }
+        bill_frame_item(m.4)
+        messages_staged[idx] = (m.0, m.1, m.2, m.3, m.4, seq)
       }
-      if present {
-        let view_arr : Array[Option[(String, Option[Bytes])]] = []
+      win_len += 1
+      idx += 1
+    }
+    if !flush_staged_first && idx == messages_staged.length() && win_len < win_cap {
+      while win_len < win_cap {
+        match pull_host_item_billed() {
+          Some(item) => {
+            messages_staged.push(item)
+            win_len += 1
+            pulled_from_host += 1
+          }
+          Option::None => break
+        }
+      }
+    }
+    // If copying payload(s) from the host in this frame already exceeded the shared frame deadline,
+    // yield BEFORE running callbacks so the slow host copy counts as this frame's work unit and
+    // already-staged items dispatch on the next frame with `pulled_from_host == 0` (no livelock).
+    if pulled_from_host > 0 && frame_budget_exceeded_now() {
+      messages_slow_copy_deferred.v = true
+      return false
+    }
+    // 1. Unified supersession plan across every registered `on_messages_supersede` channel in batch.
+    skip_target = Array::make(win_len, -1)
+    if !taping() && !message_supersede.is_empty() {
+      message_supersede.each(fn(ch, f) {
+        let mut present = false
         for k in 0..<win_len {
           let m = messages_staged[base + k]
           if m.0 == ch && channel_epoch(m.0) == m.3 {
-            view_arr.push(Some((m.1, m.2)))
-          } else {
-            view_arr.push(Option::None)
+            present = true
+            break
           }
         }
-        let sup = f(view_arr)
-        for k in 0..<win_len {
-          let m = messages_staged[base + k]
-          if m.0 == ch && channel_epoch(m.0) == m.3 && k < sup.length() {
-            let target = sup[k]
-            if target > k && target < win_len {
-              let tm_item = messages_staged[base + target]
-              if tm_item.0 == ch && channel_epoch(ch) == tm_item.3 {
-                skip_target[k] = target
+        if present {
+          let view_arr : Array[Option[(String, Option[Bytes])]] = []
+          for k in 0..<win_len {
+            let m = messages_staged[base + k]
+            if m.0 == ch && channel_epoch(m.0) == m.3 {
+              view_arr.push(Some((m.1, m.2)))
+            } else {
+              view_arr.push(Option::None)
+            }
+          }
+          ran_supersede.v = true
+          let sup = f(view_arr)
+          for k in 0..<win_len {
+            let m = messages_staged[base + k]
+            if m.0 == ch && channel_epoch(m.0) == m.3 && k < sup.length() {
+              let target = sup[k]
+              if target > k && target < win_len {
+                let tm_item = messages_staged[base + target]
+                if tm_item.0 == ch && channel_epoch(ch) == tm_item.3 {
+                  skip_target[k] = target
+                }
               }
             }
           }
         }
+      })
+    }
+    // If planning `on_messages_supersede` itself already exhausted the shared frame deadline, cache
+    // the computed plan and yield BEFORE running callbacks so the next frame dispatches directly
+    // from the cached plan without recomputing or stacking over-budget work.
+    if ran_supersede.v && frame_budget_exceeded_now() {
+      messages_planned_clear()
+      for k in 0..<win_len {
+        let t = skip_target[k]
+        messages_planned_skip.push(if t > k { t - k } else { -1 })
       }
-    })
+      messages_tail_left.v = true
+      return false
+    }
   }
   // 2. Find highest index covered by any legacy `on_messages_ahead` observer.
   let mut ahead_last = -1
@@ -861,6 +923,7 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
       messages_in.push((mj.0, mj.1, mj.2, mj.3, false, grp, mj.5))
       j += 1
     }
+    messages_planned_clear()
   }
   // If an earlier batch of the SAME host snapshot already fell back to ordinary handlers, keep
   // routing this snapshot's remaining items directly to `messages_in` (still applying `skip_target`).
@@ -928,6 +991,7 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
   // 4. Remaining budgeted suffix `ahead_last + 1..<win_len`, one `view_event` per item so deadline
   // checks observe synchronous reactive costs immediately and stop after the first overrun.
   let mut stopped_on_budget = false
+  let mut stopped_at = win_len
   if !fell_to_handler.v {
     let mut k = ahead_last + 1
     while k < win_len {
@@ -940,6 +1004,7 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
       if k > must_reach.v && (k > 0 || ahead_last >= 0) && frame_budget_exceeded_now() {
         messages_tail_left.v = true
         stopped_on_budget = true
+        stopped_at = k
         break
       }
       messages_staged_head.v = base + k + 1
@@ -963,6 +1028,25 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
       k += 1
     }
   }
+  if !fell_to_handler.v {
+    if stopped_on_budget && stopped_at < win_len {
+      if used_cached_plan && messages_planned_len() >= win_len {
+        messages_planned_head.v += stopped_at
+      } else if ran_supersede.v {
+        messages_planned_clear()
+        for j in stopped_at..<win_len {
+          let t = skip_target[j]
+          messages_planned_skip.push(if t > j { t - j } else { -1 })
+        }
+      } else {
+        messages_planned_clear()
+      }
+    } else if used_cached_plan && messages_planned_len() > win_len {
+      messages_planned_head.v += win_len
+    } else {
+      messages_planned_clear()
+    }
+  }
   messages_staged_compact()
   !fell_to_handler.v && !stopped_on_budget
 }
@@ -978,10 +1062,10 @@ fn messages_arrive() -> Unit {
   messages_tail_left.v = false
   if !frame_budget_enabled() {
     let drained_tail = drain_ordinary_snapshot_tail()
-    // If an old ordinary snapshot tail is still waiting in `messages_in` (either just drained here
-    // or deferred behind an unseen post from `messages_between`), finish it before sealing the next
-    // host snapshot so signal-only channels in the new snapshot keep their `on_message_said` routing.
-    if !(drained_tail || (!messages_in_empty() && messages_unseen_posted.v)) {
+    // Only defer sealing the next host snapshot when an actual old budgeted ordinary snapshot tail
+    // is still waiting in `messages_in`; default unbudgeted runs coalesce all pre-vsync posts as
+    // before.
+    if !(drained_tail || (messages_budgeted_ord_tail.v && !messages_in_empty() && messages_unseen_posted.v)) {
       let came : Array[(String, String, Option[Bytes], Int)] = []
       if !messages_staged_empty() {
         for i in messages_staged_head.v..<messages_staged.length() {
@@ -1070,9 +1154,9 @@ fn messages_between() -> Unit {
     return
   }
   drain_ordinary_snapshot_tail() |> ignore
-  // If an old ordinary snapshot tail entered `messages_in`, let the next frame drain it before
-  // sealing any newly posted snapshot so new signal-only channels keep `on_message_said` routing.
-  if !messages_in_empty() {
+  // Only defer sealing a new snapshot when an old budgeted ordinary tail is still waiting in
+  // `messages_in`; default unbudgeted runs keep exact pre-vsync coalescing and ordinary suffix order.
+  if messages_budgeted_ord_tail.v && !messages_in_empty() {
     messages_unseen_posted.v = true
     messages_tail_left.v = true
     outside_left()

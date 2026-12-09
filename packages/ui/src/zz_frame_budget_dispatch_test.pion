@@ -1553,3 +1553,77 @@ test "p4 messages: ordinary suffix after 16/8 acks preserves supersession and le
   let a8 = run_ahead(4.0, 8)
   p4_assert(a0 == 0 && a1 == 0 && a8 == 0, "ordinary suffix must keep ahead coherence: \{a0}/\{a1}/\{a8}")
 }
+
+///|
+test "p4 messages: default budget off coalesces multiple pre-vsync outside_posted notifications in original order" {
+  let t1 = Tester::tree(fn(_ : view::View) { () })
+  let seen1 : Array[String] = []
+  on_message("p4_def_ord", fn(j, _) { seen1.push(j) })
+  t1.post("p4_def_ord", "a")
+  on_outside(outside_posted, 0, 0)
+  t1.post("p4_def_ord", "b")
+  on_outside(outside_posted, 0, 0)
+  t1.frame()
+  let first1 = seen1.join(",")
+  t1.frame()
+  let second1 = seen1.join(",")
+  t1.dispose()
+  p4_assert(first1 == "a,b" && second1 == "a,b", "default pre-vsync ordinary posts must arrive together: \{first1}/\{second1}")
+
+  let t2 = Tester::tree(fn(_ : view::View) { () })
+  let seen2 : Array[String] = []
+  on_message("p4_def_lead", fn(_, _) { seen2.push("lead") })
+  on_message_said("p4_def_both", fn(_, _) {
+    seen2.push("said")
+    true
+  })
+  on_message("p4_def_both", fn(_, _) { seen2.push("hand") })
+  t2.post("p4_def_lead", "a")
+  on_outside(outside_posted, 0, 0)
+  t2.post("p4_def_both", "b")
+  on_outside(outside_posted, 0, 0)
+  t2.frame()
+  let first2 = seen2.join(",")
+  t2.frame()
+  let second2 = seen2.join(",")
+  t2.dispose()
+  p4_assert(first2 == "lead,hand" && second2 == "lead,hand", "default pre-vsync ordinary suffix must keep hand handler: \{first2}/\{second2}")
+}
+
+///|
+test "p4 messages: costly supersede plan caches and yields before independent callbacks without recomputing" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock = signals::ref_new(0.0)
+  set_work_clock(Some(fn() { clock.v }))
+  let seen : Array[String] = []
+  let plan_calls = signals::ref_new(0)
+  on_messages_supersede("p4_costly_sup", fn(items) {
+    plan_calls.v += 1
+    clock.v += 6.0
+    Array::make(items.length(), -1)
+  })
+  on_message_said("p4_costly_sup", fn(j, _) {
+    clock.v += 6.0
+    seen.push(j)
+    true
+  })
+  t.post("p4_costly_sup", "a")
+  t.post("p4_costly_sup", "b")
+  let mut worst = 0.0
+  for _ in 0..<8 {
+    let start = clock.v
+    t.frame()
+    let dt = clock.v - start
+    if dt > worst {
+      worst = dt
+    }
+  }
+  let out = seen.join(",")
+  let plans = plan_calls.v
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(
+    worst <= 6.0 && out == "a,b" && plans == 1,
+    "costly supersede must share deadline and cache plan without recomputing: worst=\{worst}ms out=\{out} plans=\{plans}",
+  )
+}

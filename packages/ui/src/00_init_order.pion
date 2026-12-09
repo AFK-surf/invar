@@ -1673,6 +1673,15 @@ let frame_prefer_messages : signals::Ref[Bool] = signals::ref_new(false)
 
 let messages_slow_copy_deferred : signals::Ref[Bool] = signals::ref_new(false)
 
+let messages_budgeted_ord_tail : signals::Ref[Bool] = signals::ref_new(false)
+
+// Cached relative supersession offsets (`target - k`, or `-1`) for the prefix of `messages_staged`
+// starting at `messages_staged_head.v`, preserved when a costly `on_messages_supersede` plan yields
+// so subsequent frames dispatch from the prepared plan without recomputing or starving.
+let messages_planned_skip : Array[Int] = []
+
+let messages_planned_head : signals::Ref[Int] = signals::ref_new(0)
+
 let frame_budget_seq : signals::Ref[Int] = signals::ref_new(0)
 
 let messages_atomic_group_seq : signals::Ref[Int] = signals::ref_new(0)
