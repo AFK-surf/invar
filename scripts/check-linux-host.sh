@@ -54,6 +54,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && ( ! command -v c++ >/dev/null 2>&1 || [ -x "$OUT_DIR/browser_settings_test_cpp" ] ) \
   && [ -x "$OUT_DIR/compat_int32_stride_test" ] \
   && [ -x "$OUT_DIR/linux_grab_page_test" ] \
+  && [ -x "$OUT_DIR/linux_pick_test" ] \
   && [ -x "$OUT_DIR/gles_render_test" ] \
   && [ -x "$OUT_DIR/app_calls_post_utf8_test" ] \
   && [ -x "$OUT_DIR/linux_text_test" ] \
@@ -353,6 +354,15 @@ PID_GROUPS=$!
       $(pkg-config --libs gtk4 gdk-pixbuf-2.0 epoxy) -lm
   fi
   "$OUT_DIR/linux_grab_page_test"
+  echo "==> Linux desktop zero-copy file pick (linux_app.c) unit test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+      -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
+      packages/host/tests/linux_pick_test.c "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" \
+      -o "$OUT_DIR/linux_pick_test" \
+      $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
+  fi
+  "$OUT_DIR/linux_pick_test"
 ) > "$TEST_LOG_DIR/raw_premul_test.log" 2>&1 &
 PID_PREMUL=$!
 

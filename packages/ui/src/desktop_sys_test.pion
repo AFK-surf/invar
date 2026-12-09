@@ -185,3 +185,113 @@ test "desktop_sys: gamepad_normalize_axis dead-zone and gamepads_follow polling"
   debug_assert(seen_count.v >= 3, "gamepads_follow notified on disconnect")
   t.dispose()
 }
+
+test "desktop_sys: files_onto and paths_onto over a Field accept drops instead of pasting path text" {
+  // 1) Root files_onto with a Field inside (Windows platform=3 with `"paths"` present):
+  //    when files_onto's take returns Some, dropping over the Field attaches files and keeps Field empty;
+  //    when take returns None, dropping over the Field falls through and pastes the path into the Field.
+  let fld1 = Field::new()
+  let accept = ref_new(true)
+  let taken_picks = ref_new(0)
+  let held_events : Array[Bool] = []
+  let t1 = Tester::tree(
+    fn(root : view::View) {
+      let _ = files_onto(
+        root,
+        held=fn(at : Option[(Double, Double)]) { held_events.push(at is Some(_)) },
+        take=fn(_x : Double, _y : Double) -> Option[(Pick) -> Unit] {
+          if accept.v {
+            Some(fn(_p : Pick) { taken_picks.v = taken_picks.v + 1 })
+          } else {
+            None
+          }
+        },
+      )
+      let _ = root.box(fn(b : view::View) {
+        b.over_xy(10.0, 10.0).width(view::Live::Is(Some(180.0))).height(view::Live::Is(Some(40.0)))
+        let _ = field(b, fld1, label="Message")
+      })
+    },
+    w=240.0,
+    h=120.0,
+    platform=3,
+  )
+  t1.draw()
+  t1.hold_files(Some((40.0, 25.0)))
+  t1.draw()
+  t1.drop_files(40.0, 25.0, [("doc.pdf", "PDF".to_bytes())], paths=["C:\\Users\\lin\\doc.pdf"])
+  t1.draw()
+  debug_assert(taken_picks.v == 1, "files_onto over Field took drop with paths on Windows")
+  debug_assert(fld1.text() == "", "Field text stayed empty when files_onto took drop")
+  debug_assert(held_events.length() >= 2 && held_events[0] && !held_events[held_events.length() - 1], "files_onto held enter+leave fired")
+
+  accept.v = false
+  t1.drop_files(40.0, 25.0, [], paths=["C:\\Users\\lin\\fallback.txt"])
+  t1.draw()
+  debug_assert(taken_picks.v == 1, "files_onto returning None did not take drop")
+  debug_assert(fld1.text() == "C:\\Users\\lin\\fallback.txt", "Field received path fallback when files_onto returned None")
+  t1.dispose()
+
+  // 2) Root paths_onto with an inner paths_onto (returning None) and a Field inside:
+  //    zero-copy DroppedPath delivered without invoking pk_state, pk_end called once, Field stays empty.
+  let fld2 = Field::new()
+  let got_outer : signals::Ref[Array[DroppedPath]] = ref_new([])
+  let pk_states = ref_new(0)
+  let pk_ends = ref_new(0)
+  let outer_held : Array[Bool] = []
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      let _ = paths_onto(
+        root,
+        held=fn(at : Option[(Double, Double)]) { outer_held.push(at is Some(_)) },
+        take=fn(_x : Double, _y : Double) -> Option[(Array[DroppedPath]) -> Unit] {
+          Some(fn(ps : Array[DroppedPath]) { got_outer.v = ps })
+        },
+      )
+      let _ = root.box(fn(inner : view::View) {
+        inner.over_xy(10.0, 10.0).width(view::Live::Is(Some(180.0))).height(view::Live::Is(Some(40.0)))
+        let _ = paths_onto(inner, held=fn(_at) { () }, take=fn(_x, _y) { None })
+        let _ = field(inner, fld2, label="Message")
+      })
+    },
+    w=240.0,
+    h=120.0,
+    platform=3,
+  )
+  t2.draw()
+  let h = hostapi::host()
+  h.pk_state = fn(_id : Int) -> Int {
+    pk_states.v = pk_states.v + 1
+    1
+  }
+  h.pk_end = fn(_id : Int) { pk_ends.v = pk_ends.v + 1 }
+  t2.hold_files(Some((210.0, 90.0)))
+  t2.draw()
+  t2.post(host_drop_channel, "{\"type\":\"drop\",\"x\":40,\"y\":25,\"pick\":701,\"paths\":[{\"path\":\"C:\\\\Users\\\\lin\\\\video.mp4\",\"dir\":false,\"size\":536870912}],\"wid\":0}")
+  view_outside_event(11, 0, 0)
+  t2.frame()
+  debug_assert(got_outer.v.length() == 1 && got_outer.v[0].path == "C:\\Users\\lin\\video.mp4" && got_outer.v[0].size == 536870912.0, "inner paths_onto returning None fell through to outer paths_onto over Field")
+  debug_assert(fld2.text() == "", "Field stayed empty when paths_onto took drop")
+  debug_assert(pk_states.v == 0 && pk_ends.v == 1, "paths_onto forgot drop with zero pk_state reads and single pk_end")
+  debug_assert(outer_held.length() >= 2 && outer_held[0] && !outer_held[outer_held.length() - 1], "paths_onto held enter+leave fired")
+  t2.dispose()
+
+  // 3) ui::pick forwards hold=true, by_path=true (kind = 2 + 16 + 32 = 50).
+  let seen_kinds : Array[Int] = []
+  let t3 = Tester::tree(
+    fn(_root : view::View) { () },
+    platform=0,
+    begun=fn() {
+      let hh = hostapi::host()
+      let orig_start = hh.pk_start
+      hh.pk_start = fn(k : Int) -> Int {
+        seen_kinds.push(k)
+        orig_start(k)
+      }
+    },
+  )
+  let _ = pick(hostapi::PickKind::Files, hold=true, by_path=true)
+  let _ = pick(hostapi::PickKind::Files, hold=true)
+  debug_assert(seen_kinds.length() == 2 && seen_kinds[0] == 50 && seen_kinds[1] == 18, "ui::pick forwarded hold+by_path (50) and hold-only (18)")
+  t3.dispose()
+}
