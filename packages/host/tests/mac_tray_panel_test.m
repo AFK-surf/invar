@@ -219,8 +219,17 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
   render_present_calls++;
 }
 void mb_render_skip_hidden(void) { render_skip_hidden_calls++; }
-void mb_render_trim(void) {}
+// (what is told and given back as no window is shown, in order: S the app told, R a window's drawing trimmed, T the
+// glyphs' tables)
+static char trim_log[64];
+static int trim_log_n;
+static void trim_log_add(char c) {
+  if (trim_log_n < (int)sizeof trim_log - 1) trim_log[trim_log_n++] = c;
+  trim_log[trim_log_n] = 0;
+}
+void mb_render_trim(void) { trim_log_add('R'); }
 void mb_render_trim_window(void) {}
+void mb_text_trim(void) { trim_log_add('T'); }
 int mb_render_gpu_unhealthy(void) { return 0; }
 void mb_render_set_clear(int wid, int on) {
   render_clear_calls++;
@@ -331,6 +340,12 @@ static int state_cb_calls, state_cb_last = -1;
 static void count_state(int32_t st) {
   state_cb_calls++;
   state_cb_last = st;
+}
+// (an app that asks for a frame as it is told, whatever it is told: ui's app_state_taken did, not shown too)
+static void log_state_asking(int32_t st) {
+  count_state(st);
+  trim_log_add('S');
+  mb_host_request_frame();
 }
 static void frame_asks_wake(double w, double h, double scale, double t) {
   (void)w, (void)h, (void)scale, (void)t;
@@ -653,6 +668,147 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
     [v0 tick:v0.link];
     CHECK(render_adaptive_step_calls == 1);
     CHECK(v0.link.paused == NO);
+
+    // 8f. Every window hidden: the app told first, then what drawing holds given back (each window's) and the glyphs'
+    // tables last, so nothing the app does as it is told makes again what was given back; a frame asked for while no
+    // window is shown (the app's as it is told, or any after) wakes no link (no frame drawn after the trim), the frame
+    // kept asked for; shown again, the shown window's link woken for it, the one still covered left paused.
+    m0.mockCovered = YES;
+    m5.mockCovered = YES;
+    // (the window server's word that both are covered: what brought them out before (8d) no longer holds, 8h)
+    s0.revealUntil = 0;
+    s5.revealUntil = 0;
+    v0.wantFrame = NO;
+    v5.wantFrame = NO;
+    v0.link.paused = YES;
+    v5.link.paused = YES;
+    trim_log_n = 0;
+    trim_log[0] = 0;
+    state_cb_calls = 0;
+    mb_host_set_app_state(log_state_asking);
+    tell_state();
+    CHECK(window_seen == 0);
+    CHECK(state_cb_calls == 1 && (state_cb_last & 1) == 0);
+    CHECK(trim_log_n >= 3 && trim_log[0] == 'S' && strchr(trim_log, 'R') && trim_log[trim_log_n - 1] == 'T');
+    CHECK(strchr(trim_log + 1, 'S') == NULL);
+    CHECK(v0.wantFrame == YES && v5.wantFrame == YES);
+    CHECK(v0.link.paused == YES && v5.link.paused == YES);
+    [v0 requestFrame];
+    mb_host_request_frame();
+    CHECK(v0.link.paused == YES && v5.link.paused == YES);
+    CHECK(v0.linkAskedAt == 0 && v5.linkAskedAt == 0);
+    // (told again with nothing changed: trimmed again, the app not told)
+    trim_log_n = 0;
+    tell_state();
+    CHECK(state_cb_calls == 1 && trim_log[0] == 'R' && trim_log[trim_log_n - 1] == 'T');
+    // (shown again: links made again, the shown window's woken for the frame it kept asked for)
+    m0.mockCovered = NO;
+    trim_log_n = 0;
+    trim_log[0] = 0;
+    tell_state();
+    CHECK(window_seen == 1 && state_cb_calls == 2 && (state_cb_last & 1) == 1);
+    CHECK(trim_log_n == 1 && trim_log[0] == 'S');
+    CHECK(v0.link != nil && v0.link.paused == NO);
+    CHECK(v5.link != nil && v5.link.paused == YES);
+    m5.mockCovered = NO;
+    mb_host_set_app_state(count_state);
+
+    // 8g. Hidden while its link runs for a frame asked for (the link not stopped by hand first): the app's own hide
+    // (mb_host_window_hide) stops the link, the frame kept asked for; no tick draws while it is out, not even one that
+    // comes for it anyway (a tick already on its way, fired by hand: the main queue is this test's, its timers wait);
+    // shown again, the frame drawn.
+    {
+      m5.mockCovered = YES;
+      m0.mockVisible = YES;
+      m0.mockCovered = NO;
+      window_hidden = 0;
+      tell_state();
+      CHECK(window_seen == 1);
+      [v0.link invalidate];
+      MBFallbackDisplayLink *hl = [[MBFallbackDisplayLink alloc] initWithView:v0 target:v0 selector:@selector(tick:)];
+      hl.preferredFrameRateRange = CAFrameRateRangeMake(120, 120, 120);
+      v0.link = hl;
+      [hl addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+      hl.paused = YES;
+      v0.wantFrame = NO;
+      v0.drawnWithWindowAt = 0;
+      v0.linkAskedAt = 0;
+      [v0 requestFrame];
+      CHECK(hl.isPaused == NO && v0.wantFrame == YES);
+      int drawn_before_hide = frames_drawn;
+      mb_host_window_hide();
+      CHECK(m0.mockVisible == NO && window_seen == 0);
+      CHECK(hl.isPaused == YES && v0.wantFrame == YES);
+      // (a tick on its way all the same: nothing drawn, the link stopped again, the frame still asked for)
+      hl.paused = NO;
+      [v0 tick:hl];
+      CHECK(frames_drawn == drawn_before_hide);
+      CHECK(hl.isPaused == YES && v0.wantFrame == YES);
+      // (shown again: its link woken for the frame it kept asked for, and that frame drawn)
+      m0.mockVisible = YES;
+      window_hidden = 0;
+      tell_state();
+      CHECK(window_seen == 1 && v0.wantFrame == YES);
+      CHECK(v0.link != nil && v0.link.paused == NO);
+      [hl invalidate];
+      [v0.link invalidate];
+      MBFallbackDisplayLink *sl = [[MBFallbackDisplayLink alloc] initWithView:v0 target:v0 selector:@selector(tick:)];
+      sl.preferredFrameRateRange = CAFrameRateRangeMake(120, 120, 120);
+      v0.link = sl;
+      [sl addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+      sl.paused = YES;
+      [v0 requestFrame];
+      CHECK(sl.isPaused == NO);
+      [v0 tick:sl];
+      CHECK(frames_drawn == drawn_before_hide + 1);
+      m5.mockCovered = NO;
+      tell_state();
+    }
+
+    // 8h. Brought back (bring_back, as the Dock or the app brings the first window out) before the window server says it
+    // is uncovered (occlusion still 0): its link woken for a frame at once, and what it draws not given back by the
+    // tell_state that follows, nor once its first frame is drawn (revealing cleared) within the grace; hidden by the app
+    // then, given back at once; brought out and left covered past the grace, given back as it is over.
+    {
+      m5.mockCovered = YES;
+      m0.mockVisible = NO;
+      m0.mockCovered = YES;
+      s0.revealing = NO;
+      tell_state();
+      CHECK(window_seen == 0);
+      v0.link.paused = YES;
+      v0.wantFrame = NO;
+      trim_log_n = 0;
+      trim_log[0] = 0;
+      tell_state_again_owed = NO;
+      bring_back();
+      CHECK(m0.mockVisible == YES && s0.revealing == YES);
+      // (looked at again as its grace ends, nothing else telling of it: its first frame drawn, left covered)
+      CHECK(tell_state_again_owed == YES);
+      CHECK(v0.link.paused == NO && v0.wantFrame == YES);
+      CHECK(strchr(trim_log, 'R') == NULL);
+      s0.revealing = NO;  // (its first frame drawn: drawFrameHere clears it)
+      tell_state();
+      CHECK(strchr(trim_log, 'R') == NULL);
+      mb_host_window_hide();
+      CHECK(m0.mockVisible == NO && strchr(trim_log, 'R') != NULL);
+      // (brought out by the app and left covered: given back once the grace is over)
+      trim_log_n = 0;
+      trim_log[0] = 0;
+      bring_back();
+      s0.revealing = NO;
+      tell_state();
+      CHECK(strchr(trim_log, 'R') == NULL);
+      s0.revealUntil = CACurrentMediaTime() - 1.0;
+      tell_state();
+      CHECK(strchr(trim_log, 'R') != NULL && strchr(trim_log, 'T') != NULL);
+      m0.mockCovered = NO;
+      m0.mockVisible = YES;
+      m5.mockCovered = NO;
+      window_hidden = 0;
+      tell_state();
+      CHECK(window_seen == 1);
+    }
 
     render_adaptive_settling_result = 0;
     [v0.link invalidate]; v0.link = nil;
@@ -1448,11 +1604,15 @@ static void test_fallback_display_link(MBView *v0) {
     viewDl.paused = YES;
     v0.drawnWithWindowAt = 0;
     v0.linkAskedAt = 0;
+    // (its window seen, whatever this runner makes of it: a run someone looks at; a window nobody sees wakes no link
+    // for a frame asked, 8f)
+    setenv("MBUI_WIN", "1", 1);
     [v0 requestFrame];
     CHECK(viewDl.isPaused == NO);
     pump_until(^BOOL { return frames_drawn > framesBefore; }, 5.0);
     CHECK(frames_drawn > framesBefore);
     CHECK(viewDl.isPaused == YES);
+    unsetenv("MBUI_WIN");
     [viewDl invalidate];
     v0.link = savedLink;
   }

@@ -176,6 +176,9 @@ static NSView *the_box;
 // Set when `mb_host_window_set_visible(wid, 1)` orders a window front and cleared after its reveal frame or first
 // occlusion notification, so the immediate reveal frame draws even before WindowServer posts async occlusionState.
 @property(nonatomic) BOOL revealing;
+// (brought out (shown, to the front) by the app or the run till then, MB_HOST_MEDIA_TIME's: before the window server
+// says it is uncovered, the window is not taken for hidden and what it draws is not given back (tell_state); 0 none)
+@property(nonatomic) CFTimeInterval revealUntil;
 @property(nonatomic) BOOL clearWindow;
 @property(nonatomic) BOOL embedded;
 @property(nonatomic) int backdrop;
@@ -414,6 +417,7 @@ static void bring_slot_front(MBWinSlot *slot);
 static uint64_t notice_front_seq;
 static BOOL window_is_full_screen(NSWindow *w);
 static void cancel_pending_hide(MBWinSlot *slot);
+static void slot_revealed(MBWinSlot *slot);
 static void hide_window_safely(NSWindow *w, MBWinSlot *slot, BOOL record_put_away);
 static void pause_all_links(void);
 static void rebind_all_links(void);
@@ -942,6 +946,13 @@ static void apply_link_rate(MBView *v) {
     rebind_all_links();
     return;
   }
+  // (a window nobody sees: the frame kept asked for (wantFrame), its link left as it is, so no frame is drawn after
+  // what drawing held was given back (tell_state's trim); it is drawn as the window is seen again, its link woken by
+  // what shows it (rebind_all_links, or the uncovered window's own requestFrame))
+  if (!shown) {
+    self.linkAskedAt = 0;
+    return;
+  }
   CFTimeInterval now = MB_HOST_MEDIA_TIME();
   // A display link wedged across display wake or monitor hotplug never ticks again on its old CALocalDisplay: replace
   // all links in the process (so their shared CA::Display::DisplayLink drops to zero) and draw the waiting frame now.
@@ -1167,6 +1178,16 @@ static void pump(void) {
     return;
   }
   if (sleep_holds_links()) {
+    l.paused = YES;
+    self.linkAskedAt = 0;
+    self.lastTick = -1.0;
+    self.lastSettleMs = -1.0;
+    return;
+  }
+  // (a window nobody sees: a tick that comes for it anyway (its link running as it was hidden, or one already on its
+  // way) draws nothing and stops the link, the frame kept asked for (wantFrame): drawn as the window is seen again, never
+  // one making again what drawing gave back as it was hidden (tell_state's trim))
+  if (!view_window_shown(self)) {
     l.paused = YES;
     self.linkAskedAt = 0;
     self.lastTick = -1.0;
@@ -2805,6 +2826,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   if (!visible) {
     slot.hiddenByApp = YES;
     slot.revealing = NO;
+    slot.revealUntil = 0;
     slot.wantsKeyNoActivate = NO;
     mb_non_mod_keys_clear(&slot->physNonModKeys);
     mb_views_set_window_visible(wid, 0);
@@ -2813,6 +2835,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   }
   slot.hiddenByApp = NO;
   slot.revealing = YES;
+  slot_revealed(slot);
   cancel_pending_hide(slot);
   if (slot.view.held) {
     // Non-reentrant reveal: let the view's own frame pass run held_shown().
@@ -2848,6 +2871,7 @@ static void window_shown_now(void) {
   if (!window_to_show || window_shown || !w) return;
   window_shown = YES;
   MBWinSlot *slot0 = win_slots ? win_slots[@0] : nil;
+  slot_revealed(slot0);
   w.ignoresMouseEvents = slot0 ? slot0.ignoresMouseEvents : NO;
   w.alphaValue = 1;
 }
@@ -3344,7 +3368,10 @@ static int win_open(NSString *what) {
                                                                               BOOL occVisible = isOcc && (ww.occlusionState & NSWindowOcclusionStateVisible) != 0;
                                                                               if (isOcc) {
                                                                                 MBWinSlot *oslot = win_slots[@(wid)];
-                                                                                if (oslot) oslot.revealing = NO;
+                                                                                if (oslot) {
+                                                                                  oslot.revealing = NO;
+                                                                                  oslot.revealUntil = 0;
+                                                                                }
                                                                               }
                                                                               if (occVisible) clear_stale_sleep_if_active(ww);
                                                                               if ([n.name isEqualToString:NSWindowDidDeminiaturizeNotification] || occVisible)
@@ -3393,6 +3420,7 @@ static void held_shown(MBView *v) {
   }
   w.ignoresMouseEvents = slot ? slot.ignoresMouseEvents : NO;
   w.alphaValue = 1;
+  slot_revealed(slot);
   if (slot) {
     mac_apply_slot_level(slot);
     mb_views_set_window_visible(slot.wid, 1);
@@ -3463,6 +3491,7 @@ static int32_t mac_focus_window_no_activate(MBWinSlot *slot) {
   if (slot.win.miniaturized) [slot.win deminiaturize:nil];
   if (!slot.win.isVisible || slot.win.isMiniaturized || (slot.win.occlusionState & NSWindowOcclusionStateVisible) == 0)
     slot.revealing = YES;
+  slot_revealed(slot);
   mac_apply_slot_level(slot);
   if (slot.view && slot.view.held) {
     slot.wantsKeyNoActivate = YES;
@@ -3669,7 +3698,7 @@ static void rebind_all_links(void) {
       the_view.link = MB_MAKE_DISPLAY_LINK(the_view, the_view, @selector(tick:));
       apply_link_rate(the_view);
       [the_view.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-      BOOL active = !hold && (the_view.wantFrame || wake_for >= 0);
+      BOOL active = !hold && ((the_view.wantFrame && view_window_shown(the_view)) || wake_for >= 0);
       the_view.link.paused = !active;
       the_view.linkAskedAt = (active && view_window_shown(the_view)) ? now : 0;
     }
@@ -3681,7 +3710,7 @@ static void rebind_all_links(void) {
     v.link = MB_MAKE_DISPLAY_LINK(v, v, @selector(tick:));
     apply_link_rate(v);
     [v.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-    BOOL active = !hold && (v.wantFrame || wake_for >= 0);
+    BOOL active = !hold && ((v.wantFrame && view_window_shown(v)) || wake_for >= 0);
     v.link.paused = !active;
     v.linkAskedAt = (active && view_window_shown(v)) ? now : 0;
   }
@@ -3723,6 +3752,12 @@ static BOOL window_is_full_screen(NSWindow *w) {
   return w && (w.styleMask & NSWindowStyleMaskFullScreen) != 0;
 }
 
+// (the window brought out now: not taken for hidden for half a second, as the window server says it is seen)
+#define MB_REVEAL_GRACE 0.5
+static void slot_revealed(MBWinSlot *slot) {
+  if (slot) slot.revealUntil = MB_HOST_MEDIA_TIME() + MB_REVEAL_GRACE;
+}
+
 static void cancel_pending_hide(MBWinSlot *slot) {
   if (!slot) return;
   slot.hideAfterFullScreenExit = NO;
@@ -3733,12 +3768,22 @@ static void finish_window_hide(NSWindow *w, MBWinSlot *slot, BOOL record_put_awa
   if (!w) return;
   int wid = slot ? slot.wid : win_of(w);
   cancel_pending_hide(slot);
-  if (slot) slot.revealing = NO;
+  if (slot) {
+    slot.revealing = NO;
+    slot.revealUntil = 0;
+  }
   if (wid == 0 && !in_bundle() && !window_run() && win_slots.count <= 1 && !window_hidden) {
     [w close];
     return;
   }
   [w orderOut:nil];
+  // (its link stopped with it, a frame it asked for kept asked for: no tick on its way draws after the window is out)
+  MBView *hv = slot ? slot.view : (wid == 0 ? the_view : nil);
+  if (hv) {
+    hv.link.paused = YES;
+    hv.linkAskedAt = 0;
+    hv.lastTick = -1.0;
+  }
   if (wid >= 0) {
     mb_views_set_window_visible(wid, 0);
     trim_render_window(wid);
@@ -3848,6 +3893,7 @@ static void bring_slot_front(MBWinSlot *slot) {
   if (slot.win.miniaturized) [slot.win deminiaturize:nil];
   if (!slot.win.isVisible || slot.win.isMiniaturized || (slot.win.occlusionState & NSWindowOcclusionStateVisible) == 0)
     slot.revealing = YES;
+  slot_revealed(slot);
   [slot.win makeKeyAndOrderFront:nil];
   [NSApp activateIgnoringOtherApps:YES];
   if (put_away_at && !window_seen) {
@@ -3855,6 +3901,8 @@ static void bring_slot_front(MBWinSlot *slot) {
     put_away_at = 0;
   }
   clear_stale_sleep_if_active(slot.win);
+  // (its frame asked for now: its link woken as it is brought out, not when the window server says it is uncovered)
+  [slot.view requestFrame];
   tell_state();
 }
 
@@ -3865,6 +3913,7 @@ static void bring_back(void) {
   cancel_pending_hide(win_slots[@0]);
   if (win_slots[@0] && (!w.isVisible || w.isMiniaturized || (w.occlusionState & NSWindowOcclusionStateVisible) == 0))
     win_slots[@0].revealing = YES;
+  slot_revealed(win_slots[@0]);
   // (hidden by the app before, mb_host_window_hide: shown again now, as mb_host_window_show has it)
   window_hidden = 0;
   if (w.isMiniaturized) [w deminiaturize:nil];
@@ -3876,6 +3925,8 @@ static void bring_back(void) {
     put_away_at = 0;
   }
   clear_stale_sleep_if_active(w);
+  // (its frame asked for now: its link woken as it is brought out, not when the window server says it is uncovered)
+  [(win_slots[@0].view ?: the_view) requestFrame];
   tell_state();
 }
 
@@ -4225,14 +4276,19 @@ static void tray_draw_lines(NSStatusBarButton *button, NSString *top, NSString *
   NSSize icon_size = icon ? icon.size : NSZeroSize;
   CGFloat text_x = icon ? ceil(icon_size.width) + 3.0 : 0;
   NSSize size = NSMakeSize(text_x + text_width, height);
-  NSMutableParagraphStyle *paragraph = [NSMutableParagraphStyle new];
-  paragraph.alignment = NSTextAlignmentRight;
-  paragraph.lineBreakMode = NSLineBreakByTruncatingTail;
-  NSDictionary *attributes = @{
-    NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:9.0 weight:NSFontWeightMedium],
-    NSForegroundColorAttributeName : NSColor.blackColor,
-    NSParagraphStyleAttributeName : paragraph,
-  };
+  // (the lines' look is the same each time they are drawn, a second's numbers over and over: made once)
+  static NSDictionary *attributes;
+  static dispatch_once_t attributes_made;
+  dispatch_once(&attributes_made, ^{
+    NSMutableParagraphStyle *paragraph = [NSMutableParagraphStyle new];
+    paragraph.alignment = NSTextAlignmentRight;
+    paragraph.lineBreakMode = NSLineBreakByTruncatingTail;
+    attributes = @{
+      NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:9.0 weight:NSFontWeightMedium],
+      NSForegroundColorAttributeName : NSColor.blackColor,
+      NSParagraphStyleAttributeName : [paragraph copy],
+    };
+  });
   NSImage *image = [NSImage imageWithSize:size flipped:YES drawingHandler:^BOOL(NSRect rect) {
     (void)rect;
     [icon drawInRect:NSMakeRect(0, (height - icon_size.height) / 2, icon_size.width, icon_size.height)
@@ -5136,8 +5192,10 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                       if ([n.name isEqualToString:NSWindowDidBecomeKeyNotification] ||
                                                           [n.name isEqualToString:NSWindowDidResignKeyNotification])
                                                         window_modifiers(0, [n.name isEqualToString:NSWindowDidBecomeKeyNotification]);
-                                                      if ([name isEqualToString:NSWindowDidChangeOcclusionStateNotification] && win_slots[@0])
+                                                      if ([name isEqualToString:NSWindowDidChangeOcclusionStateNotification] && win_slots[@0]) {
                                                         win_slots[@0].revealing = NO;
+                                                        win_slots[@0].revealUntil = 0;
+                                                      }
                                                       if ([name isEqualToString:NSWindowDidBecomeKeyNotification] ||
                                                           ([name isEqualToString:NSWindowDidChangeOcclusionStateNotification] &&
                                                            (w.occlusionState & NSWindowOcclusionStateVisible) != 0))
@@ -5947,6 +6005,42 @@ static void (*state_cb)(int32_t);
 void mb_host_set_app_state(void (*f)(int32_t)) { state_cb = f; }
 static int told_state = -1;
 static uint64_t told_windows = UINT64_MAX;
+// (no window shown: what drawing holds given back, the frame shown kept, and the glyphs' tables with the atlases
+// (mb_text_trim, mb_render_trim), then the runtime's free memory; a frame after makes what it needs again)
+static void trim_hidden(void) {
+  trim_all_renders();
+  mb_text_trim();
+  trim_pion_runtime();
+}
+// Whether a window not yet said to be seen is being brought out (held out of sight for its first frame, revealing,
+// embedded, the first about to be shown, or brought out within MB_REVEAL_GRACE): the window server says so a little
+// later (occlusion), and what it draws is not given back meanwhile. Looked at again once the grace is over.
+static BOOL tell_state_again_owed;
+static BOOL any_revealing(void) {
+  if (displays_off()) return NO;
+  CFTimeInterval now = MB_HOST_MEDIA_TIME(), until = 0;
+  BOOL any = NO;
+  for (NSNumber *k in win_slots) {
+    MBWinSlot *slot = win_slots[k];
+    NSWindow *w = slot.win;
+    if (!w || !w.isVisible || w.isMiniaturized) continue;
+    if (slot.embedded || slot.view.held || (slot.wid == 0 && window_to_show && !window_shown)) return YES;
+    // (revealing till its first frame: looked at again too, as its grace ends, though nothing tells of it after)
+    if (slot.revealing || slot.revealUntil > now) {
+      any = YES;
+      until = MAX(until, slot.revealUntil > now ? slot.revealUntil : now + 0.05);
+    }
+  }
+  if (any && !tell_state_again_owed) {
+    tell_state_again_owed = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((until - now + 0.02) * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+                     tell_state_again_owed = NO;
+                     tell_state();
+                   });
+  }
+  return any;
+}
 static void tell_state_with_rebind(BOOL already_rebound) {
   // (the pointer held by a window out of focus, or the app gone behind: let go of at once, the pointer seen again)
   if (lock_on && !(MB_APP_IS_ACTIVE() && NSApp.keyWindow)) lock_set(0);
@@ -5962,14 +6056,10 @@ static void tell_state_with_rebind(BOOL already_rebound) {
     }
   window_seen = shown;
   int front = shown && MB_APP_IS_ACTIVE() && key;
-  // (not shown: what drawing holds given back, the frame shown kept; a frame after makes what it needs again)
-  if (!shown) {
-    trim_all_renders();
-    trim_pion_runtime();
-  }
-  else if (!was_shown && !already_rebound) rebind_all_links();
+  if (shown && !was_shown && !already_rebound) rebind_all_links();
   if (!state_cb) {
-    if (shown && !was_shown) mb_host_request_frame();
+    if (!shown && !any_revealing()) trim_hidden();
+    else if (shown && !was_shown) mb_host_request_frame();
     return;
   }
   // (told only as it changes: the same said again tells the app nothing, and draws nothing; but for which of its
@@ -5979,11 +6069,17 @@ static void tell_state_with_rebind(BOOL already_rebound) {
   uint64_t each = 0;
   for (NSNumber *k in win_slots)
     if (k.intValue >= 0 && k.intValue < MB_WINS) each |= (uint64_t)window_state_bits(win_slots[k].win) << (2 * k.intValue);
-  if (s == told_state && each == told_windows) return;
-  told_state = s;
-  told_windows = each;
-  state_cb(s);
-  if (shown) mb_host_request_frame();
+  BOOL changed = s != told_state || each != told_windows;
+  if (changed) {
+    told_state = s;
+    told_windows = each;
+    state_cb(s);
+  }
+  // (not shown: given back last, after the app was told and let go of what it holds of the window's (its images, its
+  // touches), so nothing it does as it is told makes again what was given back)
+  if (!shown) {
+    if (!any_revealing()) trim_hidden();
+  } else if (changed) mb_host_request_frame();
 }
 static void tell_state(void) { tell_state_with_rebind(NO); }
 

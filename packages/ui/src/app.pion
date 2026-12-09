@@ -3334,7 +3334,11 @@ fn app_state_taken(s : Int) -> Unit {
     Some(f) => f((s & 1) != 0, (s & 2) != 0)
     Option::None => ()
   }
-  h_request_frame()
+  // (a frame asked for only where a window is shown: not shown, the host gives back what drawing holds after telling
+  // this, and a frame asked for now would make it again for no one; the host asks for one as a window is shown again)
+  if now_shown {
+    h_request_frame()
+  }
 }
 
 ///|
