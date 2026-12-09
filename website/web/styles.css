@@ -252,10 +252,11 @@ html[data-theme-mode="daylight"] .icon-btn .i-light { opacity: 1; transform: non
   font-family: var(--font-sans); font-size: 12px; font-weight: 550;
   background: var(--btn-bg); color: var(--btn-fg);
 }
-.copy-tag > span { grid-area: 1 / 1; transition: transform 0.32s var(--ease-out), opacity 0.18s ease; }
-.copy-tag .ct-done { opacity: 0; transform: translate3d(0, 9px, 0); }
-.cmd.is-copied .ct-idle { opacity: 0; transform: translate3d(0, -9px, 0); }
-.cmd.is-copied .ct-done { opacity: 1; transform: none; }
+/* One roll, no cross-fade: the two labels sit a full tag height apart, so they never overlap mid-way. */
+.copy-tag > span { grid-area: 1 / 1; transition: transform 0.34s var(--ease-out); }
+.copy-tag .ct-done { transform: translate3d(0, 30px, 0); }
+.cmd.is-copied .ct-idle { transform: translate3d(0, -30px, 0); }
+.cmd.is-copied .ct-done { transform: none; }
 
 /* ───────────── Theme change: the new polarity opens from the theme button over the old one ─────────────
    One image for the DOM and the 3D backdrop, and no grey halfway frame where inverted text vanishes. */
