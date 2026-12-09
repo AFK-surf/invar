@@ -7472,6 +7472,13 @@ static void win_present_busy_mark(RenderWin *w) {
   w->present_busy_marked_ms = win_now_qpc_ms();
 }
 
+static int win_present_busy_timed_out(int is_warp, double marked_ms, double now_ms, double beat_ms) {
+  if (is_warp || marked_ms <= 0.0) return 0;
+  if (!isfinite(beat_ms) || beat_ms < 4.0) beat_ms = 4.0;
+  if (beat_ms > 50.0) beat_ms = 16.0;
+  return (now_ms - marked_ms) >= beat_ms * 2.0 ? 1 : 0;
+}
+
 static int win_present_busy_still_running(RenderWin *w) {
   if (!w || !w->present_busy_in_flight) return 0;
   if (!ctx || !w->present_busy_q || w->present_busy_q_dev != dev) {
@@ -7481,16 +7488,11 @@ static int win_present_busy_still_running(RenderWin *w) {
   }
   HRESULT hr = MB_WIN_QUERY_GETDATA(ctx, w->present_busy_q, NULL, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
   if (hr == S_FALSE) {
-    if (!using_warp_fallback && w->present_busy_marked_ms > 0.0) {
-      double beat = win_refresh_period_ms();
-      if (!isfinite(beat) || beat < 4.0) beat = 4.0;
-      if (beat > 33.4) beat = 16.0;
-      double elapsed = win_now_qpc_ms() - w->present_busy_marked_ms;
-      if (elapsed >= beat * 2.0) {
-        w->present_busy_in_flight = 0;
-        w->present_busy_marked_ms = 0.0;
-        return 0;
-      }
+    if (win_present_busy_timed_out(using_warp_fallback, w->present_busy_marked_ms,
+                                   win_now_qpc_ms(), win_refresh_period_ms())) {
+      w->present_busy_in_flight = 0;
+      w->present_busy_marked_ms = 0.0;
+      return 0;
     }
     return 1;
   }
@@ -7500,6 +7502,9 @@ static int win_present_busy_still_running(RenderWin *w) {
 }
 
 static double win_now_qpc_ms(void) {
+#ifdef MB_WIN_TEST_PRESENT_TIME_MS
+  if (MB_WIN_TEST_PRESENT_TIME_MS > 0.0) return MB_WIN_TEST_PRESENT_TIME_MS;
+#endif
   static LARGE_INTEGER freq = {};
   if (freq.QuadPart <= 0) QueryPerformanceFrequency(&freq);
   LARGE_INTEGER now = {};
@@ -7736,6 +7741,7 @@ int mb_frame_beats(void) {
 // what the frames presented since the last mb_render_pace owe the compositor's beat: 0 nothing, 1 the wait, 2 a window
 // occluded (a hidden or minimized window does not wait for vsync: paced as if it did)
 static int pace_owed;
+static int pace_must_flush;
 
 void mb_render_set_sizing(int on) { sizing_now = on != 0; }
 
@@ -8269,9 +8275,14 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
     rw->shown_ok = 0;
     rw->swap_needs_full = 1;
   }
-  if (present_call_ms >= win_refresh_period_ms()) {
+  if (must_present && hr != DXGI_STATUS_OCCLUDED) {
+    // Newly revealed / held windows commit their visual after Present: always wait for one DwmFlush
+    // so DWM has composed the frame before held_shown_now() uncloaks the window.
+    pace_owed = 1;
+    pace_must_flush = 1;
+  } else if (present_call_ms >= win_refresh_period_ms()) {
     // Already blocked >= 1 refresh period inside Present: skip piling an extra DwmFlush on top.
-    pace_owed = 0;
+    if (!pace_must_flush) pace_owed = 0;
   } else {
     pace_owed = hr != DXGI_STATUS_OCCLUDED ? 1 : pace_owed ? pace_owed : 2;
   }
@@ -8465,18 +8476,30 @@ int mb_render_adaptive_step(int wid) {
   // for the next alone. Waiting them all after the work, a frame whose work took 4.2 to 8.3 ms at 240 Hz (a fast drag
   // of ScreenReplay's playhead over a 4K picture) came every 12.5 ms instead of 8.3, half its frames so, 92 to 97 a
   // second in an uneven step; counted from the last, 118 to 120 a second, 8.3 ms apart (2026-11-15).
+// Skip DwmFlush only for a genuinely late frame during continuous animation (1..2 beats since last_beat).
+// Waking from idle (>= 3 beats) or presenting a held/newly-revealed window (must_flush) always runs DwmFlush
+// to re-lock phase to VBlank (avoiding a permanent +1 queued frame of latency) and ensure DWM composition.
+static int win_pace_should_skip_late(ULONGLONG elapsed, ULONGLONG target_ticks,
+                                     int allow_skip_when_late, int must_flush) {
+  if (!allow_skip_when_late || must_flush || target_ticks == 0) return 0;
+  if (elapsed < target_ticks) return 0;
+  return (elapsed / target_ticks) < 3ULL ? 1 : 0;
+}
+
 static void render_pace_beats(int max_beats, int allow_skip_when_late) {
   int owed = pace_owed;
+  int must_flush = pace_must_flush;
   pace_owed = 0;
-  if (!owed) return;
-  if (owed == 2) Sleep(16);
+  pace_must_flush = 0;
+  if (!owed && !must_flush) return;
+  if (owed == 2 && !must_flush) Sleep(16);
   else if (dcomp) {
     static LARGE_INTEGER last_beat;
     int beats = max_beats > 0 ? max_beats : 1;
     // On high-refresh displays (>= 167 Hz, period < 6 ms) when uncapped to 1 beat (e.g. MBUI_FRAMES_MOST=0),
     // DwmFlush() routinely blocks 5.7-6.6 ms (~1.5 vblanks), capping 240 Hz overlays to ~130 FPS.
     // Pace against the exact QPC refresh period using a high-resolution waitable timer instead.
-    if (allow_skip_when_late && beats == 1) {
+    if (allow_skip_when_late && !must_flush && beats == 1) {
       static LARGE_INTEGER qpc_freq = {};
       static HANDLE pace_timer = NULL;
       if (qpc_freq.QuadPart <= 0) QueryPerformanceFrequency(&qpc_freq);
@@ -8516,14 +8539,16 @@ static void render_pace_beats(int max_beats, int allow_skip_when_late) {
         }
       }
     }
-    if (allow_skip_when_late && last_beat.QuadPart > 0) {
+    if (allow_skip_when_late && !must_flush && last_beat.QuadPart > 0) {
       LARGE_INTEGER now;
       QueryPerformanceCounter(&now);
       DWM_TIMING_INFO ti = {};
       ti.cbSize = sizeof ti;
       if (now.QuadPart > last_beat.QuadPart &&
           SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &ti)) && ti.qpcRefreshPeriod > 0 &&
-          (ULONGLONG)(now.QuadPart - last_beat.QuadPart) >= ti.qpcRefreshPeriod * (ULONGLONG)beats) {
+          win_pace_should_skip_late((ULONGLONG)(now.QuadPart - last_beat.QuadPart),
+                                    ti.qpcRefreshPeriod * (ULONGLONG)beats,
+                                    allow_skip_when_late, must_flush)) {
         last_beat = now;
         return;
       }
@@ -8681,6 +8706,8 @@ static void win_device_teardown(void) {
   blur_layers_release();
   glass_free();
   glass_idle_frames = 0;
+  pace_owed = 0;
+  pace_must_flush = 0;
   if (segs_srv) {
     segs_srv->Release();
     segs_srv = NULL;
