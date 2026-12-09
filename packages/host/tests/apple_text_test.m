@@ -890,6 +890,66 @@ static void atlas_reset_on_generation_change(void) {
   printf("atlas_reset_on_generation_change: ok\n");
 }
 
+static double ref_word_at(NSString *s, int32_t off) {
+  NSUInteger len = s.length;
+  if (off < 0 || (NSUInteger)off >= len) return -1;
+  CFLocaleRef loc = CFLocaleCopyCurrent();
+  CFStringTokenizerRef tok = CFStringTokenizerCreate(NULL, (__bridge CFStringRef)s, CFRangeMake(0, (CFIndex)len),
+                                                     kCFStringTokenizerUnitWordBoundary, loc);
+  if (loc) CFRelease(loc);
+  if (!tok) return -1;
+  CFStringTokenizerTokenType type = CFStringTokenizerGoToTokenAtIndex(tok, off);
+  double out = -1;
+  if (type != kCFStringTokenizerTokenNone) {
+    CFRange r = CFStringTokenizerGetCurrentTokenRange(tok);
+    if (r.location != kCFNotFound && r.length > 0) {
+      out = (double)r.location * 4294967296.0 + (double)(r.location + r.length);
+    }
+  }
+  CFRelease(tok);
+  return out;
+}
+
+static double call_mb_word_at(NSString *s, int32_t off) {
+  NSUInteger n = s.length;
+  size_t words = 2 + (n + 2) / 2;
+  uint32_t *mem = (uint32_t *)calloc(words, sizeof(uint32_t));
+  mem[0] = (uint32_t)n;
+  if (n > 0) [s getCharacters:(unichar *)(mem + 2) range:NSMakeRange(0, n)];
+  double r = mb_host_word_at((moonbit_string_t)(mem + 2), off);
+  free(mem);
+  return r;
+}
+
+static void word_at_parity(void) {
+  NSArray<NSString *> *cases = @[
+    @"",
+    @"Hello, world! foo_bar 12345.",
+    @"安卓上按住文字进行范围选择测试，中英混排 HelloWorld 2026年！",
+    @"日本語のテキスト選択と😀🚀👨‍👩‍👧‍👦絵文字の境界テスト",
+    @"مرحبا بالعالم שלום עולם mixed 42",
+    @"   \t\n  a  ",
+  ];
+  // Repeat twice in opposite directions to exercise cache hits, cache misses, and string switches.
+  for (int pass = 0; pass < 2; pass++) {
+    for (NSString *s in cases) {
+      int32_t len = (int32_t)s.length;
+      CHECK(call_mb_word_at(s, -1) == -1.0, "negative off must return -1");
+      CHECK(call_mb_word_at(s, len) == -1.0, "off==len must return -1");
+      for (int32_t i = 0; i < len; i++) {
+        int32_t off = (pass == 0) ? i : (len - 1 - i);
+        double got = call_mb_word_at(s, off);
+        double exp = ref_word_at(s, off);
+        CHECK(got == exp, "word_at mismatch pass=%d off=%d got=%.0f exp=%.0f", pass, off, got, exp);
+        // Immediate repeated hit on same (s, off) must also match.
+        double got2 = call_mb_word_at(s, off);
+        CHECK(got2 == exp, "word_at repeat mismatch pass=%d off=%d got=%.0f exp=%.0f", pass, off, got2, exp);
+      }
+    }
+  }
+  printf("word_at_parity: ok\n");
+}
+
 int main(void) {
   signal(SIGALRM, stalled);
   alarm(120);
@@ -907,6 +967,7 @@ int main(void) {
     fractions();
     ascii_nominal();
     atlas_reset_on_generation_change();
+    word_at_parity();
   }
   if (failed) return 1;
   printf("apple_text_test: ok\n");
