@@ -2526,6 +2526,10 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
       }
       shapes.set(text, s)
       text_cache.shaped = text_cache.shaped + 1
+      // (what this shaping did, for the tree whose segment asked for it: view's WorkMeter)
+      view::meter_add(view::WorkCount::ShapeRuns, 1)
+      view::meter_add(view::WorkCount::ShapeChars, utf16::len(text))
+      view::meter_add(view::WorkCount::ShapeClusters, n)
       // its glyphs not drawn yet: drawn ahead unless this frame draws them (glyphs_ahead)
       if hostapi::glyphs_ahead_able() {
         for k in keys {
@@ -3226,7 +3230,12 @@ fn glyph_miss(key : Int, sc : Double) -> Glyph {
   let (a, across) = atlas_for(color)
   let w = (o[2] * sc).round().to_int()
   let h = (o[3] * sc).round().to_int()
+  // (drawn by the host now, or taken from what it was asked to draw ahead off the frames' thread: a host that draws
+  // ahead does not say whether it was ready, so none taken so is called drawn now; one that draws none ahead, Linux's,
+  // drew it here and now)
+  view::meter_add(if hostapi::glyphs_ahead_able() { view::WorkCount::GlyphAheadTaken } else { view::WorkCount::GlyphSyncRaster }, 1)
   if !a.holds(w, h) {
+    view::meter_add(view::WorkCount::GlyphNoGlyph, 1)
     if w > 0 && h > 0 && !glyph_big_told.v {
       glyph_big_told.v = true
       h_log("GLYPHBIG \{w}x\{h} px at \{sc.to_string()} px/pt: larger than an atlas plot (\{hostapi::atlas_plot}), not drawn")
@@ -3237,6 +3246,8 @@ fn glyph_miss(key : Int, sc : Double) -> Glyph {
   match a.place(key, w, h, glyph_gone) {
     Some((plot, x, y)) => {
       h_glyph_put(key, x + across, y)
+      view::meter_add(view::WorkCount::GlyphUploads, 1)
+      view::meter_add(view::WorkCount::GlyphUploadPx, w * h)
       let g = Glyph::{
         u: (x + across).to_double(),
         v: y.to_double(),
@@ -3256,6 +3267,7 @@ fn glyph_miss(key : Int, sc : Double) -> Glyph {
     // (no room while this frame is drawn: what is made to be kept made again once there is, glyphs_still)
     // (no room while this frame is drawn: what is made to be kept made again once there is, glyphs_still)
     Option::None => {
+      view::meter_add(view::WorkCount::GlyphAtlasFull, 1)
       atlas_ran_short(key, w, h)
       glyph_kept(key, { let base_1 : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: base_1.gw, gh: base_1.gh, ox: base_1.ox, oy: base_1.oy, color: base_1.color, plot: base_1.plot, in_colour: base_1.in_colour, sc: base_1.sc } })
       no_glyph
@@ -3282,6 +3294,9 @@ fn glyph(key : Int, sc : Double) -> Glyph {
     Some(g) => {
       if g.plot >= 0 {
         atlas_of(g.in_colour).drawn(g.plot)
+        view::meter_add(view::WorkCount::GlyphReadyHit, 1)
+      } else {
+        view::meter_add(view::WorkCount::GlyphNoGlyph, 1)
       }
       glyph_kept(key, g)
       g

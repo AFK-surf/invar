@@ -117,6 +117,7 @@ struct GraphState {
   mut setting : String
   mut has_setting : Bool
   mut sets_count : Int
+  mut effects_count : Int
   mut first_told_by : Option[(() -> Unit) -> Unit]
   mut live_nodes : Int
   mut live_links : Int
@@ -162,6 +163,7 @@ let g : GraphState = GraphState::{
   setting: "",
   has_setting: false,
   sets_count: 0,
+  effects_count: 0,
   first_told_by: None,
   live_nodes: 0,
   live_links: 0,

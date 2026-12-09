@@ -1,0 +1,92 @@
+// What metering a frame costs (pionc bench, stripped from every other build): one list and detail page scrolled a row
+// and back each iteration, its frames metered (view's WorkMeter, frame_meter.pion) and not; and the same page with ten
+// times the rows past the screen, metered. Measured, never judged: nothing here asserts a time.
+
+import "collections"
+import "signals"
+import "view"
+
+///|
+fn fmb_page(n : Int, chosen : signals::Signal[Int], scroll : view::Scroll) -> Tester {
+  let keys : signals::Signal[Array[Int]] = signals::signal(collections::arr_makei(n, fn(i) { i }))
+  Tester::tree(w=390.0, h=600.0, fn(root : view::View) {
+    root.box(fn(page) {
+      page.row(true).fill().box(fn(list) {
+        list.width(180.0).fill()
+        list.list_reused(
+          fn() { keys.get() },
+          fn(v : view::View, key : () -> Int) {
+            v.height(40.0).words(view::Live::By(fn() { "Row \{key()}" })) |> ignore
+          },
+          scroll=scroll,
+          est=40.0,
+        )
+        |> ignore
+      })
+      |> ignore
+      page.box(fn(detail) {
+        detail.fill().words(view::Live::By(fn() { "Detail of row \{chosen.get()}" })) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+}
+
+///|
+/// The page with `n` rows drawn, metered or not: a step of it (a scroll of 10 rows there or back, another row chosen,
+/// a frame) and its putting away.
+fn fmb_setup(n : Int, metered : Bool) -> (() -> Unit, () -> Unit) {
+  let chosen = signals::signal(0)
+  let scroll = view::Scroll::list()
+  let t = fmb_page(n, chosen, scroll)
+  t.draw()
+  frame_work_on(metered)
+  let flip = signals::ref_new(false)
+  let step = fn() {
+    flip.v = !flip.v
+    scroll.put(if flip.v { 400.0 } else { 0.0 })
+    chosen.set(chosen.untracked() + 1)
+    t.frame(ms=16.0)
+  }
+  (step, fn() {
+    frame_work_on(true)
+    t.dispose()
+  })
+}
+
+///|
+bench "frame meter: list+detail 200 rows, scroll 10 rows and choose, metered" {
+  let (step, done) = fmb_setup(200, true)
+  bench_loop {
+    step()
+  }
+  done()
+}
+
+///|
+bench "frame meter: list+detail 200 rows, scroll 10 rows and choose, not metered" {
+  let (step, done) = fmb_setup(200, false)
+  bench_loop {
+    step()
+  }
+  done()
+}
+
+///|
+bench "frame meter: list+detail 2000 rows, scroll 10 rows and choose, metered" {
+  let (step, done) = fmb_setup(2000, true)
+  bench_loop {
+    step()
+  }
+  done()
+}
+
+///|
+bench "frame meter: list+detail 2000 rows, scroll 10 rows and choose, not metered" {
+  let (step, done) = fmb_setup(2000, false)
+  bench_loop {
+    step()
+  }
+  done()
+}

@@ -1,0 +1,454 @@
+import "hostapi"
+import "codec"
+import "signals"
+import "view"
+
+// frame_meter.pion: what a host that tells its frames' classes apart changes (a frame a newer one took the place of
+// makes none late; one skipped busy does), the old rule kept for a host that tells none apart and counted beside the
+// new; each window's digest, sampled by its number alone; the old summary, its callback and its literals untouched.
+
+fn fm_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("frame_meter_test: " + msg)
+  }
+}
+
+///|
+fn fm_tree(tick : signals::Signal[Int]) -> Tester {
+  Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b.width(200.0).height(40.0).words(view::Live::By(fn() { "tick \{tick.get()}" })) |> ignore
+    })
+    |> ignore
+  })
+}
+
+///|
+fn fm_step(t : Tester, tick : signals::Signal[Int]) -> Unit {
+  tick.set(tick.untracked() + 1)
+  t.fake.wants = true
+  t.frame(ms=16.0)
+}
+
+///|
+fn fm_late_hangs() -> Int {
+  let mut n = 0
+  for h in hangs() {
+    if h.trigger is HangTrigger::LateFrame {
+      n += 1
+    }
+  }
+  n
+}
+
+///|
+/// A run of 6 frames, each with one more frame the host never drew; `classes`: the host tells it was replaced (1), busy
+/// (2), or tells none apart (0). Its late frames found, its GpuFrames, its window's digest.
+fn fm_run_drops(classes : Int) -> (Int, GpuFrames, WindowDigest) {
+  let tick = signals::signal(0)
+  let t = fm_tree(tick)
+  t.draw()
+  let base = 40
+  t.set_frames_dropped(base)
+  journal_reset()
+  let gpu : Array[GpuFrames] = []
+  hang_summary_told(Some(fn(s) { gpu.push(s.gpu) }))
+  let digests : Array[WindowDigest] = []
+  window_digests_told(Some(fn(d) { digests.push(d) }))
+  window_sampling(0.5, salt=7UL) |> ignore
+  let measured = hostapi::present_cap_replaced | hostapi::present_cap_busy | hostapi::present_cap_resource_failed
+  if classes == 1 {
+    t.set_present_classes(1, measured, replaced=base, busy=0, resource_failed=0)
+  } else if classes == 2 {
+    t.set_present_classes(1, measured, replaced=0, busy=base, resource_failed=0)
+  } else {
+    t.set_present_classes(0, 0)
+  }
+  fm_step(t, tick)
+  for i in 1..=6 {
+    t.set_frames_dropped(base + i)
+    if classes == 1 {
+      t.set_present_classes(1, measured, replaced=base + i, busy=0, resource_failed=0)
+    } else if classes == 2 {
+      t.set_present_classes(1, measured, replaced=0, busy=base + i, resource_failed=0)
+    }
+    fm_step(t, tick)
+    // (the same cumulative counts read again on a frame of its own: nothing counted twice)
+    fm_step(t, tick)
+  }
+  let late = fm_late_hangs()
+  journal_said_shown(t.fake.time + 1.0)
+  fm_check(gpu.length() == 1 && digests.length() == 1, "one summary and one digest said")
+  t.set_present_classes(0, 0)
+  t.dispose()
+  (late, gpu[0], digests[0])
+}
+
+test "frame_meter present: a frame a newer took the place of makes none late where the host tells classes apart" {
+  let (late_legacy, gpu_legacy, d_legacy) = fm_run_drops(0)
+  let (late_repl, gpu_repl, d_repl) = fm_run_drops(1)
+  let (late_busy, gpu_busy, d_busy) = fm_run_drops(2)
+  // the old count and the old summary say the same whichever the host
+  fm_check(gpu_legacy.dropped == 6 && gpu_repl.dropped == 6 && gpu_busy.dropped == 6, "GpuFrames.dropped the old count: \{gpu_legacy.dropped} \{gpu_repl.dropped} \{gpu_busy.dropped}")
+  // no classes: as before, each frame not drawn makes one late
+  fm_check(late_legacy == 6, "legacy host: 6 late frames as before, got \{late_legacy}")
+  fm_check(d_legacy.present.version == 0 && d_legacy.present.replaced == -1 && d_legacy.present.busy == -1, "legacy host: classes unknown (-1), never 0")
+  fm_check(d_legacy.present.late_by_legacy_rule == 6 && d_legacy.present.late_by_classes == 6, "legacy host: both rules agree")
+  // replaced: none late, both rules counted beside each other
+  fm_check(late_repl == 0, "benign replacement makes no LateFrame, got \{late_repl}")
+  fm_check(d_repl.present.version == 1 && d_repl.present.replaced == 6 && d_repl.present.busy == 0, "replaced counted once each: \{d_repl.present.replaced}")
+  fm_check(d_repl.present.late_by_legacy_rule == 6 && d_repl.present.late_by_classes == 0, "old rule 6, new 0, side by side")
+  fm_check(d_repl.present.device_lost == -1 && d_repl.present.late_frames == -1 && d_repl.present.missed_vsync == -1, "what the host does not tell stays unknown")
+  // busy: late as before
+  fm_check(late_busy == 6, "busy skip still a late frame, got \{late_busy}")
+  fm_check(d_busy.present.busy == 6 && d_busy.present.replaced == 0 && d_busy.present.late_by_classes == 6, "busy counted, late by classes")
+}
+
+test "frame_meter present: rises while away are let go of, never counted on return" {
+  let tick = signals::signal(0)
+  let t = fm_tree(tick)
+  t.draw()
+  journal_reset()
+  let measured = hostapi::present_cap_replaced | hostapi::present_cap_busy
+  t.set_present_classes(1, measured, replaced=0, busy=0)
+  fm_step(t, tick)
+  hostapi::host().frame_hidden = Some(fn() { true })
+  t.set_present_classes(1, measured, replaced=0, busy=9)
+  fm_step(t, tick)
+  hostapi::host().frame_hidden = None
+  fm_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  let d = window_digests()
+  fm_check(d.length() == 1 && d[0].present.busy == 0, "busy while hidden not counted after, got \{d[0].present.busy}")
+  fm_check(fm_late_hangs() == 0, "no late frame for what happened away")
+  t.set_present_classes(0, 0)
+  t.dispose()
+}
+
+test "frame_meter windows: numbered, abnormal always in, normal drawn by number alone at exactly p" {
+  let tick = signals::signal(0)
+  let t = fm_tree(tick)
+  t.draw()
+  journal_reset()
+  fm_check(!window_sampling(0.0) && !window_sampling(1.5), "p must be in (0, 1]")
+  fm_check(window_sampling(0.25, salt=0x1234UL), "p 0.25")
+  let told : Array[WindowDigest] = []
+  window_digests_told(Some(fn(d) { told.push(d) }))
+  for _ in 0..<40 {
+    fm_step(t, tick)
+    journal_said_shown(t.fake.time + 1.0)
+  }
+  fm_check(told.length() == 40, "every window told, got \{told.length()}")
+  for i, d in told {
+    fm_check(d.version == 1 && d.serial == i + 1, "numbered from 1 in order")
+    let draw = window_draw(d.serial, 0x1234UL)
+    fm_check(d.draw == draw, "the draw of its number and the salt alone")
+    if d.abnormal {
+      fm_check(d.sampled && d.p_incl == 1.0, "abnormal always in, p 1")
+    } else {
+      fm_check(d.p_incl == 0.25 && d.sampled == (draw < 0.25), "normal in exactly where its draw is under p")
+    }
+  }
+  // an abnormal window (a stall in it) is in whatever its draw
+  journal_counts[1] += 1.0
+  journal_said_shown(t.fake.time + 2.0)
+  let last = told[told.length() - 1]
+  fm_check(last.abnormal && last.sampled && last.p_incl == 1.0, "a stall makes it abnormal: in, p 1")
+  // what is said as JSON says the same
+  match last.json() {
+    codec::Json::Object(o) => {
+      fm_check(o.get("sampled") == Some(codec::Json::boolean(true)) && o.get("p_incl") == Some(codec::Json::number(1.0)), "json sampled, p_incl")
+      fm_check(o.get("serial") == Some(codec::Json::number(41.0)), "json serial")
+    }
+    _ => fm_check(false, "json an object")
+  }
+  t.dispose()
+}
+
+test "frame_meter windows: the draw is uniform over window numbers, its rate p within 1% over 20000" {
+  for p in [0.01, 0.1, 0.5] {
+    let mut n = 0
+    for s in 1..=20000 {
+      if window_sampled(false, window_draw(s, 0xC0FFEEUL), p).0 {
+        n += 1
+      }
+    }
+    let rate = n.to_double() / 20000.0
+    fm_check((rate - p).abs() < 0.01, "rate \{rate} for p \{p}")
+  }
+  // another salt draws other windows
+  let mut same = 0
+  for s in 1..=1000 {
+    if (window_draw(s, 1UL) < 0.1) == (window_draw(s, 2UL) < 0.1) {
+      same += 1
+    }
+  }
+  fm_check(same < 1000, "salts differ")
+}
+
+test "frame_meter compat: the old summary, its callback, GpuFrames and WorstFrame literals untouched" {
+  let g = GpuFrames::{ timed: 1, over_120: 0, over_60: 0, over_hang: 0, worst_ms: 2.0, dropped: 3 }
+  let w = WorstFrame::{ total_ms: 1.0, tree_ms: 0.5, msgs_ms: 0.25, paint_ms: 0.25 }
+  let s = HangSummary::{
+    shown_ms: 10.0,
+    work_ms: 1.0,
+    frames: 1,
+    stalls: 0,
+    late: 0,
+    blocking: 0,
+    still: [],
+    still_laid: [],
+    moved: [],
+    moved_laid: [],
+    by_page: [],
+    gpu: g,
+  }
+  fm_check(s.gpu == g && w.total_ms == 1.0, "literals as before")
+  // a summary built by hand reads no digest (none kept by its identity)
+  fm_check(s.worst_frame() is None, "no side table entry for a literal")
+}
+
+test "frame_meter windows: two windows at 60 and 120 Hz keep their own periods, never summed" {
+  let tick = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.words(view::Live::By(fn() { "first \{tick.get()}" })) |> ignore
+  }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) { root.words(view::Live::By(fn() { "beside \{tick.get()}" })) |> ignore }
+  })
+  let w1 = window_open_here("beside")
+  t.draw()
+  fm_check(w1 > 0, "a window beside the first")
+  journal_reset()
+  t.set_window_hz(0, 60.0)
+  t.set_window_hz(w1, 120.0)
+  // the frames of each window of the run read their own window's rate
+  fm_step(t, tick)
+  fm_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  let d = window_digests()
+  fm_check(d.length() == 1, "one digest")
+  let periods = d[0].present.periods
+  fm_check(periods.length() == 2, "both windows kept apart: \{periods.length()}")
+  for e in periods {
+    fm_check(e.1 < 25.0, "no window's period a sum (25 ms): got \{e.1}")
+    if e.0 == 0 {
+      fm_check((e.1 - 16.7).abs() < 0.05, "first at 60 Hz: 16.7, got \{e.1}")
+    } else {
+      fm_check(e.0 == w1 && (e.1 - 8.3).abs() < 0.05, "beside at 120 Hz: 8.3, got \{e.1}")
+    }
+  }
+  // the next summary window, nothing drawn in it: no window's period left over from the last
+  journal_said_shown(t.fake.time + 2.0)
+  let d2 = window_digests()
+  fm_check(d2.length() == 2 && d2[1].present.periods.length() == 0, "periods begun again with each window, got \{d2[1].present.periods.length()}")
+  t.dispose()
+}
+
+test "frame_meter: a still app's frames meter nothing that wakes it (0 FPS at rest)" {
+  let tick = signals::signal(0)
+  let t = fm_tree(tick)
+  t.draw()
+  // (what two still frames set, metered and not: the same; none asks for another)
+  let quiet = fn() {
+    let sets = signals::sets_said()
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+    fm_check(t.at_rest(), "at rest")
+    fm_check(!t.fake.wants, "no frame asked")
+    signals::sets_said() - sets
+  }
+  frame_work_on(false)
+  let off = quiet()
+  frame_work_on(true)
+  let on = quiet()
+  fm_check(on == off, "metering sets no signal: \{on} against \{off}")
+  t.dispose()
+}
+
+test "frame_meter: a frame's parts and counts read with no copy, re-entered inputs inside it counted in it" {
+  let tick = signals::signal(0)
+  let t = fm_tree(tick)
+  t.draw()
+  fm_step(t, tick)
+  fm_check(frame_work_last(view::WorkCount::RebuildFrames) == 1, "a built frame")
+  fm_check(frame_work_last(view::WorkCount::Segs) == 1, "a frame is one segment, got \{frame_work_last(view::WorkCount::Segs)}")
+  fm_check(frame_work_last_tree(view::TreeCount::Laid) >= 0, "tree count read")
+  fm_check(frame_work_last(view::WorkCount::ShapeRuns) >= 1, "the new words shaped in it")
+  // turned off: nothing counted, no clock read
+  frame_work_on(false)
+  fm_step(t, tick)
+  frame_work_on(true)
+  fm_step(t, tick)
+  fm_check(frame_work_last(view::WorkCount::Segs) == 1, "on again: one segment for the frame")
+  t.dispose()
+}
+
+test "frame_meter: messages counted by stage with their bytes, once; the shell never holds the messages it took" {
+  let tick = signals::signal(0)
+  let got = signals::ref_new(0)
+  on_message("fm.ch", fn(_json, _bytes) { got.v = got.v + 1 })
+  let t = fm_tree(tick)
+  t.draw()
+  t.post("fm.ch", "{\"a\":1}")
+  t.post("fm.ch", "{\"bb\":22}")
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  fm_check(got.v == 2, "both handed on")
+  let tree = match view_app.v {
+    Some(tr) => tr
+    None => panic()
+  }
+  let m = tree.meter()
+  let n = m.count(view::WorkCount::MsgArriveN) + m.count(view::WorkCount::MsgTakeN)
+  let bytes = m.count(view::WorkCount::MsgArriveBytes) + m.count(view::WorkCount::MsgTakeBytes)
+  fm_check(n == 2, "two messages counted once each, got \{n}")
+  fm_check(bytes == ("fm.ch".length() + "{\"a\":1}".length()) + ("fm.ch".length() + "{\"bb\":22}".length()), "their bytes, got \{bytes}")
+  // the parts as on_frame keeps them: a frame built again whose build took the messages (3 ms of its 5)
+  let c = g()
+  probe_arrive_msgs_ms.v = 2.0
+  probe_msgs_ms.v = 3.0
+  c.t_build = 5.0
+  c.t_layout = 1.0
+  c.t_paint = 4.0
+  frame_built.v = true
+  frame_work_parts(c, 100.0, 110.0, 120.0, 121.0)
+  fm_check(frame_work_last_ms(FramePart::Shell) == 2.0 && frame_work_last_ms(FramePart::MsgTake) == 3.0, "shell 5-3=2, take 3")
+  fm_check(frame_work_last_ms(FramePart::Tree) == 8.0 && frame_work_last_ms(FramePart::MsgArrive) == 2.0, "tree 10-2=8, arrive 2")
+  fm_check(frame_work_last_ms(FramePart::Frame) == 20.0 && frame_work_last_ms(FramePart::Present) == 1.0, "frame 20, present 1")
+  // a frame painted alone: no shell
+  frame_built.v = false
+  frame_work_parts(c, 100.0, 110.0, 120.0, 121.0)
+  fm_check(frame_work_last_ms(FramePart::Shell) == 0.0, "painted alone: no shell")
+  probe_arrive_msgs_ms.v = 0.0
+  probe_msgs_ms.v = 0.0
+  t.dispose()
+}
+
+test "frame_meter present: a host that stops telling classes apart and another that starts: no rise from the old's counts" {
+  let tick = signals::signal(0)
+  let t = fm_tree(tick)
+  t.draw()
+  journal_reset()
+  let cap = hostapi::present_cap_replaced
+  t.set_present_classes(1, cap, replaced=10)
+  fm_step(t, tick)
+  t.set_present_classes(0, 0)
+  fm_step(t, tick)
+  // (another host, its own count from 3: only its own rise, 3 -> 5, is counted)
+  t.set_present_classes(1, cap, replaced=3)
+  fm_step(t, tick)
+  t.set_present_classes(1, cap, replaced=5)
+  fm_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  let d = window_digests()
+  fm_check(d.length() == 1 && d[0].present.replaced == 2, "rise of the new host alone: 2, got \{d[0].present.replaced}")
+  t.set_present_classes(0, 0)
+  t.dispose()
+}
+
+test "frame_meter: messages posted between frames are a segment of their own, counted with their bytes and time" {
+  let tick = signals::signal(0)
+  let got = signals::ref_new(0)
+  // (one that changes only signals: taken as it comes, between frames, not left for the next frame's build)
+  on_message_said("fm.between", fn(_json, _bytes) {
+    got.v = got.v + 1
+    true
+  })
+  let t = fm_tree(tick)
+  t.draw()
+  let tree = match view_app.v {
+    Some(tr) => tr
+    None => panic()
+  }
+  let m = tree.meter()
+  let cur = view::WorkCursor::new()
+  cur.mark(m, tree)
+  t.post("fm.between", "{\"x\":7}")
+  posted_tell()
+  fm_check(got.v == 1, "handed on between frames")
+  fm_check(cur.rise(m, view::WorkCount::MsgArriveN) == 1, "counted as arriving, got \{cur.rise(m, view::WorkCount::MsgArriveN)}")
+  fm_check(cur.rise(m, view::WorkCount::MsgArriveBytes) == "fm.between".length() + "{\"x\":7}".length(), "its bytes")
+  fm_check(cur.rise(m, view::WorkCount::Segs) == 1, "one segment, its own, got \{cur.rise(m, view::WorkCount::Segs)}")
+  fm_check(view::meter_open_now() is None, "closed after")
+  t.dispose()
+}
+
+///|
+/// Window digests and summaries said, kept as they are told.
+fn fm_listen() -> (Array[HangSummary], Array[WindowDigest]) {
+  let sums : Array[HangSummary] = []
+  let digs : Array[WindowDigest] = []
+  hang_summary_told(Some(fn(s) { sums.push(s) }))
+  window_digests_told(Some(fn(d) {
+    // (said after its summary, never before)
+    fm_check(sums.length() > digs.length(), "a digest told after its window's summary")
+    digs.push(d)
+  }))
+  (sums, digs)
+}
+
+test "frame_meter windows: a window rolled inside a frame counts that frame, the next window none of it" {
+  let tick = signals::signal(0)
+  let t = fm_tree(tick)
+  t.draw()
+  journal_reset()
+  let (sums, digs) = fm_listen()
+  for _ in 0..<3 {
+    fm_step(t, tick)
+  }
+  fm_check(digs.length() == 0, "no window sealed yet")
+  // (shown ten minutes and more as the next frame is presented: its own presenting rolls the summary, inside it)
+  // (on a work clock ten minutes and more past the window's first work: its own presenting rolls the summary)
+  journal_counts[5] = 1.0
+  set_work_clock(Some(fn() { journal_summary_roll_ms + 1000.0 }))
+  fm_step(t, tick)
+  set_work_clock(None)
+  fm_check(sums.length() == 1 && digs.length() == 1, "rolled once inside the frame: \{sums.length()} \{digs.length()}")
+  fm_check(digs[0].frames == sums[0].frames && digs[0].frames == 4, "the frame that rolled it counted in the old window: digest \{digs[0].frames}, summary \{sums[0].frames}")
+  fm_check(digs[0].worst is Some(_), "its worst kept")
+  // the next window: what comes after alone
+  fm_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  fm_check(digs.length() == 2 && digs[1].frames == sums[1].frames && digs[1].frames == 1, "next window one frame: digest \{digs[1].frames}, summary \{sums[1].frames}")
+  t.dispose()
+}
+
+test "frame_meter windows: hidden inside a frame, its last frame is the sealed window's, counted once" {
+  let tick = signals::signal(0)
+  let t = fm_tree(tick)
+  t.draw()
+  journal_reset()
+  let (sums, digs) = fm_listen()
+  fm_step(t, tick)
+  fm_step(t, tick)
+  // (the host says the app is no longer shown; the frame drawn as it goes ends the window: journal_frame_ended)
+  journal_away.v = true
+  journal_hidden.v = true
+  fm_step(t, tick)
+  fm_check(sums.length() == 1 && digs.length() == 1, "sealed as hidden: \{sums.length()} \{digs.length()}")
+  fm_check(digs[0].frames == sums[0].frames && digs[0].frames == 3, "the last frame in the sealed window: digest \{digs[0].frames}, summary \{sums[0].frames}")
+  // away now: nothing counted; shown again, a new window from none
+  fm_step(t, tick)
+  journal_away.v = false
+  fm_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  fm_check(digs.length() == 2 && digs[1].frames == sums[1].frames, "next window as its summary: digest \{digs[1].frames}, summary \{sums[1].frames}")
+  t.dispose()
+}
+
+test "frame_meter present: a harm before the first frame after a reset is counted" {
+  let tick = signals::signal(0)
+  let t = fm_tree(tick)
+  t.draw()
+  let cap = hostapi::present_cap_busy
+  t.set_present_classes(1, cap, busy=4)
+  journal_reset()
+  t.set_present_classes(1, cap, busy=5)
+  fm_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  let d = window_digests()
+  fm_check(d.length() == 1 && d[0].present.busy == 1 && d[0].present.late_by_classes == 1, "busy after the reset counted: \{d[0].present.busy}")
+  t.set_present_classes(0, 0)
+  t.dispose()
+}

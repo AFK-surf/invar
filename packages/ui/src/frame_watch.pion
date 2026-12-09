@@ -1375,6 +1375,8 @@ pub struct GpuFrames {
 /// all `dropped` (called at the start of `on_frame` for GpuFrames / journal telemetry).
 fn gpu_frames_count(gms : Double, dropped : Int) -> Unit {
   let away = (journal_away.v && !journal_hidden.v) || hostapi::frame_hidden()
+  // (what the drawing side did by class, where its host tells them apart: frame_meter.pion; -1 none told)
+  let harm = present_arrive(away)
   if away {
     if dropped > gpu_dropped_seen.v {
       gpu_dropped_seen.v = dropped
@@ -1434,12 +1436,17 @@ fn gpu_frames_count(gms : Double, dropped : Int) -> Unit {
     gpu_stale_ms.v = -1.0
     gpu_last_seen_ms.v = -1.0
   }
-  if dropped > gpu_dropped_seen.v {
-    let delta = dropped - gpu_dropped_seen.v
-    gpu_counts[4] += delta
-    gpu_page_counts[base + 5] += delta
+  let dropped_rise = if dropped > gpu_dropped_seen.v { dropped - gpu_dropped_seen.v } else { 0 }
+  if dropped_rise > 0 {
+    gpu_counts[4] += dropped_rise
+    gpu_page_counts[base + 5] += dropped_rise
     gpu_dropped_seen.v = dropped
-    gpu_frame_dropped.v += delta
+    gpu_frame_dropped.v += dropped_rise
+  }
+  // (a frame not drawn makes this one late, as before, unless its host tells its classes apart: then only one not drawn
+  // for a harm (busy, a resource, the device) does, never one a newer took the place of; both rules counted side by side)
+  present_late_rules(dropped_rise, harm)
+  if (harm < 0 && dropped_rise > 0) || harm > 0 {
     gpu_frame_slow.v = true
   }
 }

@@ -1132,6 +1132,7 @@ fn run_effect(e : Int) -> Unit {
         g.has_setting = true
         g.setting = o.marked_by
       }
+      g.effects_count += 1
       watch_told(o)
       g.has_setting = was_has
       g.setting = was_set
@@ -1187,6 +1188,7 @@ fn run_effect(e : Int) -> Unit {
     g.cycle += 1
     g.run_depth += 1
     if g.nodes[e].kind == kind_effect {
+      g.effects_count += 1
       match g.nodes[e].effect_fn {
         Some(f) => { g.nodes[e].cleanup = f() }
         None => halt::saying("an effect without its fn", loc="signals.pion")
@@ -2182,6 +2184,7 @@ pub fn rest_opt_with(owner : ReactiveNode, drop_holds : Bool) -> Option[() -> Un
             o.resting = false
             if o.stale && !o.gone {
               o.stale = false
+              g.effects_count += 1
               watch_told(o)
             }
           }
@@ -2238,6 +2241,13 @@ fn rest_in_opt(e : Int, rested : Option[Array[(Int, Int)]], drop_holds : Bool) -
 
 pub fn sets_said() -> Int {
   g.sets_count
+}
+
+///|
+/// How many effect and watch bodies ran since the run began (each run of one that found what it read changed; one
+/// skipped as nothing it read changed is none): a monotone count a reader takes deltas of (view's WorkMeter, per tree).
+pub fn effects_said() -> Int {
+  g.effects_count
 }
 
 pub fn last_set_at() -> String {

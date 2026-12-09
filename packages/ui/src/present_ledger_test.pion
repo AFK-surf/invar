@@ -1,0 +1,94 @@
+// ShowBook (present_ledger.pion) against vectors worked out by hand, each refresh 10 ms (refresh n at n * 10 ms, the
+// screen showing what it was given at refresh 0 as the book is made): what a replacement still owes, a refresh settled
+// once however many late frames cover it, lateness kept per frame apart from missed refreshes, failed and unknown frames.
+
+fn pl_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("present_ledger_test: " + msg)
+  }
+}
+
+test "present_ledger oracle 1: A owed by 10 never taken, B owed by 20 takes its place and shows at 20: one refresh missed" {
+  let b = ShowBook::new(0, 10.0)
+  b.asked(1, b.refresh_at(10.0, 0.0)) // A, owed by refresh 1
+  b.asked(2, b.refresh_at(20.0, 0.0)) // B, owed by refresh 2, replaces A in the slot
+  b.taken(2)
+  b.shown(2, b.refresh_at(20.0, 0.0), ShowQuality::Measured)
+  // by hand: refresh 1 owed A's content and showed the initial frame (missed); refresh 2 showed B (paid)
+  pl_check(b.missed() == 1, "replacement must still owe A's refresh: missed 1, got \{b.missed()}")
+  let (asked, shown, replaced, failed, unknown) = b.counts()
+  pl_check(asked == 2 && shown == 1 && replaced == 1 && failed == 0 && unknown == 0, "counts \{asked} \{shown} \{replaced} \{failed} \{unknown}")
+  // B itself was on time: its own lateness 0, apart from the refresh A missed
+  pl_check(b.late_frames() == 0 && b.late_band(0) == 1, "B on time by its own due")
+  pl_check(b.outstanding() == 0, "nothing outstanding")
+}
+
+test "present_ledger oracle 2: three frames owed by 10/20/30 shown at 30/40/50: two refreshes missed, never six; each two late" {
+  let b = ShowBook::new(0, 10.0)
+  for i in 1..=3 {
+    b.asked(i, i)
+    b.taken(i)
+  }
+  b.shown(1, 3, ShowQuality::Measured)
+  b.shown(2, 4, ShowQuality::Measured)
+  b.shown(3, 5, ShowQuality::Measured)
+  // by hand: refreshes 1 and 2 owed new content and showed the initial frame; from 3 on every refresh showed a new
+  // frame. Summing each frame's lateness (2 + 2 + 2 = 6) measures per-frame delay, not refreshes missed.
+  pl_check(b.missed() == 2, "missed refreshes 2, got \{b.missed()}")
+  pl_check(b.late_frames() == 3, "three frames late, got \{b.late_frames()}")
+  pl_check(b.late_band(2) == 3 && b.late_band(0) == 0 && b.late_band(1) == 0, "each two refreshes late, kept apart")
+}
+
+test "present_ledger: a refresh is settled once, feedback told again or out of order settles nothing twice" {
+  let b = ShowBook::new(0, 10.0)
+  b.asked(1, 1)
+  b.taken(1)
+  b.asked(2, 2)
+  b.taken(2)
+  // 2 told first (1 never told: paid by 2 on the screen), then 1 late and out of order
+  b.shown(2, 4, ShowQuality::Measured)
+  pl_check(b.missed() == 3, "refreshes 1..3 owed and not shown: 3, got \{b.missed()}")
+  b.shown(1, 3, ShowQuality::Measured)
+  pl_check(b.missed() == 3, "an older frame told after a newer settles nothing, got \{b.missed()}")
+  b.shown(2, 4, ShowQuality::Measured)
+  pl_check(b.missed() == 3 && b.counts().1 == 1, "told twice: once")
+}
+
+test "present_ledger: a failed frame hands what it owed to the next asked; unknown settles nothing" {
+  let b = ShowBook::new(0, 10.0)
+  b.asked(1, 1)
+  b.taken(1)
+  b.failed(1)
+  b.asked(2, 3)
+  b.taken(2)
+  b.shown(2, 3, ShowQuality::Measured)
+  // by hand: refresh 1 owed (frame 1 lost), 2 still owed, 3 shown: missed 2; frame 2 on time by its own due
+  pl_check(b.missed() == 2 && b.late_frames() == 0, "failed carries: missed 2, got \{b.missed()}")
+  // an unknown frame: nothing settled by it, nothing missed or on time; the next measured one settles from where it was
+  b.asked(3, 4)
+  b.taken(3)
+  b.shown(3, 0, ShowQuality::Unknown)
+  pl_check(b.counts().4 == 1 && b.missed() == 2 && b.counts().1 == 1, "unknown: counted as such alone")
+  b.asked(4, 6)
+  b.taken(4)
+  b.shown(4, 6, ShowQuality::Estimated)
+  // refreshes 4 and 5: frame 3's showing unknown, nothing owed by frame 4 before 6: none missed
+  pl_check(b.missed() == 2 && b.estimated() == 1, "unknown owed nothing settled: missed stays 2, got \{b.missed()}")
+}
+
+test "present_ledger: two windows at 60 and 120 Hz keep their own periods, never added" {
+  let a = ShowBook::new(1, 1000.0 / 60.0)
+  let c = ShowBook::new(2, 1000.0 / 120.0)
+  let (lo, hi) = show_periods_span([a, c])
+  pl_check((lo - 1000.0 / 120.0).abs() < 1.0e-9 && (hi - 1000.0 / 60.0).abs() < 1.0e-9, "span 8.33..16.67, got \{lo}..\{hi}")
+  pl_check(hi < 25.0, "never the sum (25 ms)")
+  // each settles by its own refreshes: the same 50 ms late is 3 of A's refreshes and 6 of C's
+  a.asked(1, 0)
+  a.taken(1)
+  a.shown(1, a.refresh_at(50.0, 0.0), ShowQuality::Measured)
+  c.asked(1, 0)
+  c.taken(1)
+  c.shown(1, c.refresh_at(50.0, 0.0), ShowQuality::Measured)
+  pl_check(a.late_band(3) == 1 && c.late_band(3) == 1, "both 3+ late in their own refreshes")
+  pl_check(a.missed() == 2 && c.missed() == 5, "missed by own refreshes: A 2 (1,2), C 5 (1..5), got \{a.missed()} \{c.missed()}")
+}

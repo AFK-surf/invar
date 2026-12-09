@@ -533,6 +533,7 @@ fn journal_reset() -> Unit {
   journal_worst_frame.v = Option::None
   summary_extras.v = []
   gpu_frames_reset()
+  frame_work_reset()
   paint_glyph_reset()
   journal_listens()
 }
@@ -1119,7 +1120,8 @@ fn journal_said_shown(at : Double) -> Unit {
   shown_slot.v = shown_slot_of(shown_said.v)
   if hang_summary_tell.v is Some(f) {
     signals::untracked(fn() { f(summary) })
-  }
+  }  // (the window's own digest, apart from the summary: frame_meter.pion)
+  window_sealed(summary)
 }
 
 ///|

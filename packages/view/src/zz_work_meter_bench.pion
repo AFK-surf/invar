@@ -1,0 +1,61 @@
+// What a WorkMeter's segment costs (pionc bench, stripped from every other build): an outermost enter and exit with a
+// clock, three counts added inside, on and off; and a cursor's rises of every count read and marked.
+
+import "signals"
+
+///|
+fn wmb_clock() -> () -> Double {
+  let at = signals::ref_new(0.0)
+  fn() {
+    at.v = at.v + 0.25
+    at.v
+  }
+}
+
+///|
+bench "work meter: segment with clock and 3 counts, on" {
+  let m = WorkMeter::new()
+  m.timed_by(Some(wmb_clock()))
+  bench_loop {
+    m.enter()
+    meter_add(WorkCount::ShapeRuns, 1)
+    meter_add(WorkCount::ShapeChars, 12)
+    meter_add(WorkCount::GlyphReadyHit, 1)
+    m.exit()
+  }
+}
+
+///|
+bench "work meter: segment with clock and 3 counts, off" {
+  let m = WorkMeter::new()
+  m.timed_by(Some(wmb_clock()))
+  m.set_on(false)
+  bench_loop {
+    m.enter()
+    meter_add(WorkCount::ShapeRuns, 1)
+    meter_add(WorkCount::ShapeChars, 12)
+    meter_add(WorkCount::GlyphReadyHit, 1)
+    m.exit()
+  }
+}
+
+///|
+bench "work meter: cursor reads every count and marks" {
+  let tree = Tree::new(fn(root) { root.height(10.0) |> ignore })
+  tree.laid_out(100.0)
+  let m = tree.meter()
+  let cur = WorkCursor::new()
+  let sink = signals::ref_new(0)
+  bench_loop {
+    let mut s = 0
+    for c in work_counts_all {
+      s = s + cur.rise(m, c)
+    }
+    for c in tree_counts_all {
+      s = s + cur.tree_rise(tree, c)
+    }
+    cur.mark(m, tree)
+    sink.v = sink.v + s
+  }
+  tree.dispose()
+}

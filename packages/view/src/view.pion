@@ -670,6 +670,8 @@ pub struct Tree {
   thumbs : collections::OrderedMap[Int, NodeId]
   rows_grid_said : signals::Signal[Double]
   work : Work
+  meter : WorkMeter
+  frame_cursor : WorkCursor
   mut said_count : Int
   mut timed : Option[(() -> Double, (String, Double) -> Unit)]
   mut structuring : Int
@@ -1129,6 +1131,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     bindings_timing: 0,
     measured_ms: 0.0,
     said_count: 0,
+    meter: WorkMeter::new(),
+    frame_cursor: WorkCursor::new(),
     work: Work::{
       besides: 0,
       made: 0,
@@ -2213,6 +2217,7 @@ fn Tree::part_ended(self : Tree, what : String, t0 : Double) -> Unit {
 /// `f`, a structure's change, done: timed as the tree's structures where it is the outermost.
 fn Tree::structure_done(self : Tree, f : () -> Unit) -> Unit {
   let t0 = if self.structuring == 0 { self.part_began() } else { -1.0 }
+  self.meter.enter()
   self.structuring += 1
   // (what it makes follows nothing the watch that told it follows, yet a bare read as a box is made in it is still
   // told: [STRICT_READ_UNTRACKED] stays on for the boxes of `show`/`pick`/`each`, so no untracked depth is added)
@@ -2220,6 +2225,7 @@ fn Tree::structure_done(self : Tree, f : () -> Unit) -> Unit {
   f()
   signals::pop_untracked(was_sub)
   self.structuring -= 1
+  self.meter.exit()
   self.part_ended("tree structures", t0)
 }
 
@@ -15363,7 +15369,9 @@ fn Tree::laid_out(self : Tree, upto : Double) -> Unit {
     self.alone_pass = self.alone_pass + 1
   }
   self.laid_depth = self.laid_depth + 1
+  self.meter.enter()
   self.laid_out_inner(upto)
+  self.meter.exit()
   self.laid_depth = self.laid_depth - 1
   // if laid_passes_most broke a chain, request the next frame so leftover work continues
   if self.laid_depth == 0 && self.laid_passes >= laid_passes_most && self.laid_left() {

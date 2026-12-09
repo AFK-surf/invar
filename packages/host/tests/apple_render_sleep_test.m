@@ -378,6 +378,8 @@ int main(void) {
       // (a) Async draw_frame times out cleanly without deadlocking present_drain().
       int drawn_b = present_drawn;
       int32_t drop_b = mb_host_frames_dropped();
+      int32_t busy_b = atomic_load(&present_busy), repl_b = atomic_load(&present_replaced),
+              res_b = atomic_load(&present_resource_failed);
       double t0 = CACurrentMediaTime();
       sc[4 * MB_INST + 8] = 0.31;
       mb_host_render_dirty(0, 0, 400, 300);
@@ -388,6 +390,11 @@ int main(void) {
       CHECK(present_drawn == drawn_b);
       CHECK(mb_host_frames_dropped() > drop_b);
       CHECK(atomic_load(&rw->missed) == 1);
+      // (skipped on a wedged GPU: busy, not replaced; the classes add up to the old count's rise)
+      CHECK(atomic_load(&present_busy) > busy_b && atomic_load(&present_replaced) == repl_b);
+      CHECK(mb_host_frames_dropped() - drop_b == (atomic_load(&present_busy) - busy_b) +
+                                                  (atomic_load(&present_replaced) - repl_b) +
+                                                  (atomic_load(&present_resource_failed) - res_b));
 
       // (b) Transaction draw_frame (tx == 1) also bounds its wait on the main thread.
       drop_b = mb_host_frames_dropped();

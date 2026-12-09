@@ -1,4 +1,5 @@
 import "codec"
+import "view"
 import "hostapi"
 import "collections"
 import "utf16"
@@ -826,6 +827,9 @@ fn try_said_in_frame(
         }
         ran.v = true
         handled.v = said(json, bytes)
+        if handled.v {
+          meter_message(channel, json, bytes)
+        }
       }
       if wrap_event {
         view_event(run_said, what="messages")
@@ -1358,7 +1362,9 @@ fn messages_arrive() -> Unit {
   if !ran_take_first {
     frame_takes()
   }
-  probe_arrive_msgs_ms.v = probe_arrive_msgs_ms.v + (work_now() - tm)
+  let arrive_ms = work_now() - tm
+  probe_arrive_msgs_ms.v = probe_arrive_msgs_ms.v + arrive_ms
+  view::meter_add_ms(view::WorkTime::MsgArriveMs, arrive_ms)
   if !messages_in_empty() {
     outside_counted()
   }
@@ -1369,6 +1375,22 @@ fn messages_arrive() -> Unit {
 /// frame): taken now, what changes only signals handed to its handler as it comes (a topic's change, a remote screen's
 /// frame), the rest kept for the next frame, which is asked for only then.
 fn messages_between() -> Unit {
+  // (posted between frames, it is a segment of its own: the window tree's meter opened for it unless one is already, as
+  // the host's event it comes in opens it (view_event_said); its taking timed as messages arriving)
+  let between = !in_frame.v && !frame_running.v
+  let metered = if between && event_depth.v == 0 { frame_meter_open() } else { None }
+  // (timed only where it is metered: off, no clock is read)
+  let timed = between && fw_on.v
+  let tm = if timed { work_now() } else { 0.0 }
+  messages_between_now()
+  if timed {
+    view::meter_add_ms(view::WorkTime::MsgArriveMs, work_now() - tm)
+  }
+  frame_meter_close(metered)
+}
+
+///|
+fn messages_between_now() -> Unit {
   // (while a frame runs: the frame takes it, as it begins)
   if in_frame.v || frame_running.v {
     if frame_budget_enabled() || messages_snap_ordinary.v {
@@ -1496,6 +1518,7 @@ fn messages_take_now(came : Array[(String, String, Option[Bytes], Int)]) -> Unit
           }
           if said(m.1, m.2) {
             messages_handed.v += 1
+            meter_message(m.0, m.1, m.2)
             continue
           }
         }
@@ -1515,6 +1538,28 @@ fn take_messages() -> Unit {
   if messages_in_empty() {
     return
   }
+  // (what is handed on now is the frame's taking, counted apart from what is handed on as it arrives: hand_on)
+  let was_taking = messages_taking.v
+  messages_taking.v = true
+  take_messages_now()
+  messages_taking.v = was_taking
+}
+
+///|
+/// A message handed on (to its handler, or taken by its `said`): counted once, for the tree whose segment hands it on,
+/// by the stage it is handed on in (view's WorkMeter).
+fn meter_message(channel : String, json : String, bytes : Option[Bytes]) -> Unit {
+  let taking = messages_taking.v
+  view::meter_add(if taking { view::WorkCount::MsgTakeN } else { view::WorkCount::MsgArriveN }, 1)
+  view::meter_add(if taking { view::WorkCount::MsgTakeBytes } else { view::WorkCount::MsgArriveBytes }, message_byte_len(channel, json, bytes))
+}
+
+///|
+/// Whether the messages handed on now are the frame's taking them (take_messages), not their arriving.
+let messages_taking : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+fn take_messages_now() -> Unit {
   if !frame_budget_enabled() {
     let taken : Array[PendingMessage] = []
     for i in messages_in_head.v..<messages_in.length() {
@@ -1642,6 +1687,7 @@ fn take_messages() -> Unit {
 ///|
 fn hand_on(channel : String, json : String, bytes : Option[Bytes], taped~ : Bool = false) -> Unit {
   outside_came()
+  meter_message(channel, json, bytes)
   if !taped && taping() {
     tape_line("MSG " + message_line(channel, json, bytes))
   }

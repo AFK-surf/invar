@@ -1,0 +1,81 @@
+import "signals"
+
+// What the drawing side did with the frames handed to it, by class, as the host can tell them apart (version 1):
+// frames taken over before they were drawn by a newer one (a single slot's benign replacement), frames skipped as the
+// drawing side was busy (its GPU's frames in flight all held, backing off after a failure), frames lost to a resource
+// that could not be had (memory, a command buffer), frames lost with the device. Each count is monotone from the run's
+// start, its quality said apart (measured, estimated, unknown: a class the host cannot see is unknown, never 0), so a
+// reader keeps where it read last and takes the rise, reading the same twice counting nothing twice.
+//
+// A host says it can tell them apart (present_classes_by): Apple's (Metal) and Android's (EGL) today; one that does
+// not (any other) leaves `frames_dropped` alone what it says, read as before.
+
+///|
+/// The layout a host fills (present_classes): its version, the classes it measures and estimates (bits: present_cap_*),
+/// then each count (-1: not known).
+pub let present_slots : Int = 8
+
+///|
+pub let present_at_version : Int = 0
+
+///|
+pub let present_at_measured : Int = 1
+
+///|
+pub let present_at_estimated : Int = 2
+
+///|
+pub let present_at_replaced : Int = 3
+
+///|
+pub let present_at_busy : Int = 4
+
+///|
+pub let present_at_resource_failed : Int = 5
+
+///|
+pub let present_at_device_lost : Int = 6
+
+///|
+pub let present_at_late : Int = 7
+
+///|
+/// The class bits of `measured` / `estimated` (present_at_measured, present_at_estimated).
+pub let present_cap_replaced : Int = 1
+
+///|
+pub let present_cap_busy : Int = 2
+
+///|
+pub let present_cap_resource_failed : Int = 4
+
+///|
+pub let present_cap_device_lost : Int = 8
+
+///|
+pub let present_cap_late : Int = 16
+
+///|
+/// The layout's version this side reads (what a host fills with another is read as none).
+pub let present_version : Int = 1
+
+///|
+// kept across runs: a host sets it as it is installed
+let present_classes_fn : signals::Ref[Option[(FixedArray[Double]) -> Int]] = signals::ref_new(None)
+
+///|
+/// The host's reader of its classes (None: it tells none apart): fills `out` (`present_slots` long) and says the version
+/// it filled (0: none).
+pub fn present_classes_by(f : Option[(FixedArray[Double]) -> Int]) -> Unit {
+  present_classes_fn.v = f
+}
+
+///|
+/// The host's classes into `out` (`present_slots` long, no allocation): the version it filled, 0 where it tells none
+/// apart (then `out` is left as it was).
+pub fn present_classes(out : FixedArray[Double]) -> Int {
+  match present_classes_fn.v {
+    Some(f) => if out.length() >= present_slots { f(out) } else { 0 }
+    None => 0
+  }
+}

@@ -1811,6 +1811,25 @@ int32_t mb_host_gpu_timing(double *work_ms, double *raw_wall_ms, int32_t *flags)
 
 int32_t mb_host_frames_dropped(void) { return __atomic_load_n(&gl_dropped, __ATOMIC_RELAXED); }
 
+// The frames' classes (@hostapi.present_classes, version 1): every frame Android's GL thread never drew was replaced in
+// FrameMail's slot by a newer one (gl_dropped), measured; busy, a resource failed, the device lost and lateness to the
+// screen not told here (-1). Read under gl_drawn_mu as mb_host_gpu_sample reads gl_dropped.
+int32_t mb_host_present_classes(double *out, int32_t n) {
+  if (!out || n < 8) return 0;
+  pthread_mutex_lock(&gl_drawn_mu);
+  int32_t replaced = __atomic_load_n(&gl_dropped, __ATOMIC_RELAXED);
+  pthread_mutex_unlock(&gl_drawn_mu);
+  out[0] = 1.0;
+  out[1] = 1.0;
+  out[2] = 0.0;
+  out[3] = (double)replaced;
+  out[4] = -1.0;
+  out[5] = -1.0;
+  out[6] = -1.0;
+  out[7] = -1.0;
+  return 1;
+}
+
 // Coherent snapshot of (work_ms, dropped, flags) under gl_drawn_mu so the app thread cannot
 // observe a stall's dropped-frame burst on one frame and its gpu_ms on the next.
 int32_t mb_host_gpu_sample(double *out) {

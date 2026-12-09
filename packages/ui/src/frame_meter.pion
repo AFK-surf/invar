@@ -1,0 +1,760 @@
+import "hostapi"
+import "codec"
+import "collections"
+import "signals"
+import "view"
+
+// What each frame's unyielding work did, part by part, and what each summary window (journal_said_shown's: from the
+// app shown to it hidden, or ten minutes of it) did in all, told apart from the journal's HangSummary: a window's own
+// digest (WindowDigest), handed to whoever listens (window_digests_told), each window numbered, said abnormal or not,
+// and drawn for a sample by its number alone (never by what it held), with the chance it had to be drawn. Nothing of
+// HangSummary, GpuFrames or WorstFrame changes for it, and nothing it keeps is looked up by a summary's identity.
+//
+// A frame is one segment of its window tree's meter (view's WorkMeter): from the host's call to its return, all of it,
+// an input handled inside it counted in it; an input between frames its own segment (view_event_said). What a frame
+// did is the rise of the meter and the tree's counts since the frame before (a cursor of the tree's own: no copy of
+// Work made). Recorded, never judged: nothing here asks for a frame or is read by what the app does.
+
+///|
+/// A frame's parts timed (ms on the work clock): its whole segment (the host's call to its return), its work up to
+/// presenting, the window's tree brought (less the messages that arrived in it), the messages handed on as they
+/// arrived and as the frame took them, its build less those (the shell around them, a frame built again alone), its
+/// layout, its paint and its presenting.
+
+#derive(Eq)
+pub enum FramePart {
+  Seg
+  Frame
+  Tree
+  MsgArrive
+  MsgTake
+  Shell
+  Layout
+  Paint
+  Present
+}
+
+///|
+pub fn FramePart::at(self : FramePart) -> Int {
+  match self {
+    Seg => 0
+    Frame => 1
+    Tree => 2
+    MsgArrive => 3
+    MsgTake => 4
+    Shell => 5
+    Layout => 6
+    Paint => 7
+    Present => 8
+  }
+}
+
+///|
+pub fn FramePart::name(self : FramePart) -> String {
+  match self {
+    Seg => "seg_ms"
+    Frame => "frame_ms"
+    Tree => "tree_ms"
+    MsgArrive => "msg_arrive_ms"
+    MsgTake => "msg_take_ms"
+    Shell => "shell_ms"
+    Layout => "layout_ms"
+    Paint => "paint_ms"
+    Present => "present_ms"
+  }
+}
+
+///|
+let frame_parts_n : Int = 9
+
+///|
+let frame_parts_all : Array[FramePart] = [
+  FramePart::Seg,
+  FramePart::Frame,
+  FramePart::Tree,
+  FramePart::MsgArrive,
+  FramePart::MsgTake,
+  FramePart::Shell,
+  FramePart::Layout,
+  FramePart::Paint,
+  FramePart::Present,
+]
+
+///|
+/// The last frame's parts and counts (its own, no allocation to read: frame_work_last*), and the window's: sums,
+/// most of any one frame, the worst frame's (by its segment, or its work where nothing was timed).
+// kept across runs: put back as a run begins (frame_work_reset)
+let fw_last_ms : FixedArray[Double] = FixedArray::make(9, 0.0)
+
+///|
+let fw_last_counts : FixedArray[Int] = FixedArray::make(19, 0)
+
+///|
+let fw_last_tree : FixedArray[Int] = FixedArray::make(10, 0)
+
+///|
+let fw_win_sum_ms : FixedArray[Double] = FixedArray::make(9, 0.0)
+
+///|
+let fw_win_max_ms : FixedArray[Double] = FixedArray::make(9, 0.0)
+
+///|
+let fw_win_counts : FixedArray[Int] = FixedArray::make(19, 0)
+
+///|
+let fw_win_max_counts : FixedArray[Int] = FixedArray::make(19, 0)
+
+///|
+let fw_win_tree : FixedArray[Int] = FixedArray::make(10, 0)
+
+///|
+let fw_win_max_tree : FixedArray[Int] = FixedArray::make(10, 0)
+
+///|
+let fw_worst_ms : FixedArray[Double] = FixedArray::make(9, 0.0)
+
+///|
+let fw_worst_counts : FixedArray[Int] = FixedArray::make(19, 0)
+
+///|
+let fw_worst_tree : FixedArray[Int] = FixedArray::make(10, 0)
+
+///|
+/// The window's frames counted, those built again and those painted alone, and its worst's: whether it was one, what
+/// the app showed, its window, its refresh period (ms), whether it was built again (-1 frames: none yet).
+let fw_win_frames : FixedArray[Int] = FixedArray::make(3, 0)
+
+///|
+let fw_worst_at : signals::Ref[(Int, String, Int, Double, Bool)] = signals::ref_new((-1, "", 0, 0.0, false))
+
+///|
+/// Each window of the run's refresh period (ms) as its last frame had it, by window id: kept apart, never added.
+let fw_periods : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
+
+///|
+/// Whether frames are accounted (on unless an app or a bench turns it off: frame_work_on).
+let fw_on : signals::Ref[Bool] = signals::ref_new(true)
+
+///|
+/// Frames and inputs metered from now on, or not: off, no meter of a window's tree counts or reads a clock (what its
+/// cost is measured by, on against off) and no window digest says any work.
+pub fn frame_work_on(on : Bool) -> Unit {
+  fw_on.v = on
+  match view_app.v {
+    Some(tree) => tree.meter().set_on(on)
+    None => ()
+  }
+}
+
+///|
+/// The frames running now (on_frame inside on_frame: none, but a Tester's windows beside the first are each one), whether
+/// the app was away as the outermost began (what is said of it is said as it was then: journal_frame_ended puts the
+/// hidden edge back before the frame ends), and the summaries sealed in it (journal_said_shown) whose window's digest is
+/// said once the frame that sealed them is counted in it (frame_work_closed), in the order sealed.
+let fw_frames_open : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+let fw_frame_away : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+let fw_sealed : signals::Ref[Array[HangSummary]] = signals::ref_new([])
+
+///|
+/// A frame of the host's begins (on_frame): its window tree's meter opened, whether the app is away kept.
+fn frame_work_begun() -> Option[view::Tree] {
+  if fw_frames_open.v == 0 {
+    fw_frame_away.v = journal_is_away() || hostapi::frame_hidden()
+  }
+  fw_frames_open.v = fw_frames_open.v + 1
+  frame_meter_open()
+}
+
+///|
+/// The frame begun by frame_work_begun ends: its meter closed, what it did counted in the window it was in, and the
+/// digests of the windows sealed in it said after.
+fn frame_work_ended(t : Option[view::Tree]) -> Unit {
+  frame_meter_close(t)
+  frame_work_closed(t)
+  fw_frames_open.v = fw_frames_open.v - 1
+  if fw_frames_open.v == 0 && !fw_sealed.v.is_empty() {
+    let sealed = fw_sealed.v
+    fw_sealed.v = []
+    for s in sealed {
+      window_said(s)
+    }
+  }
+}
+
+///|
+/// The summary `s` sealed (journal_said_shown): its window's digest said now, or, sealed in a frame, once that frame is
+/// counted in it.
+fn window_sealed(s : HangSummary) -> Unit {
+  if fw_frames_open.v > 0 {
+    fw_sealed.v.push(s)
+  } else {
+    window_said(s)
+  }
+}
+
+///|
+/// The window's tree's meter, opened for a segment of the host's (a frame, an input between frames): what is opened
+/// is closed with it (frame_meter_close).
+fn frame_meter_open() -> Option[view::Tree] {
+  match view_app.v {
+    Some(tree) => {
+      let m = tree.meter()
+      if m.is_on() != fw_on.v {
+        m.set_on(fw_on.v)
+      }
+      // (timed by the work clock, which reads whichever clock is set (perf.pion's set_work_clock) as it is read: given once)
+      if fw_on.v && !m.is_timed() {
+        m.timed_by(Some(work_now))
+      }
+      m.enter()
+      Some(tree)
+    }
+    None => None
+  }
+}
+
+///|
+fn frame_meter_close(t : Option[view::Tree]) -> Unit {
+  match t {
+    Some(tree) => tree.meter().exit()
+    None => ()
+  }
+}
+
+///|
+/// The frame's own parts, as it presented (on_frame): its work from `tw`, its own from `t0`, presented from `t3` to `t4`;
+/// whether it was built again (frame_built) and what of it messages took.
+fn frame_work_parts(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double) -> Unit {
+  guard fw_on.v else { return }
+  let arrive = probe_arrive_msgs_ms.v
+  let take = probe_msgs_ms.v
+  fw_last_ms[1] = dmax(0.0, t3 - tw)
+  fw_last_ms[2] = dmax(0.0, (t0 - tw) - arrive)
+  fw_last_ms[3] = arrive
+  fw_last_ms[4] = take
+  // (the shell: the build less the messages it took, never both; a frame painted alone or of its looks builds none)
+  let built = frame_built.v
+  fw_last_ms[5] = if built { dmax(0.0, c.t_build - take) } else { 0.0 }
+  fw_last_ms[6] = c.t_layout
+  fw_last_ms[7] = c.t_paint
+  fw_last_ms[8] = dmax(0.0, t4 - t3)
+  view::meter_add(if built { view::WorkCount::RebuildFrames } else { view::WorkCount::RepaintFrames }, 1)
+  view::meter_add_ms(view::WorkTime::ShellBuildMs, fw_last_ms[5])
+}
+
+///|
+/// The frame's segment closed (on_frame, after its meter's exit): what it did taken from its tree's meter, kept as the
+/// last frame's and into the window's (none while the app is away: its rise is let go of).
+fn frame_work_closed(t : Option[view::Tree]) -> Unit {
+  guard fw_on.v else { return }
+  guard t is Some(tree) else { return }
+  let m = tree.meter()
+  let cur = tree.frame_cursor()
+  fw_last_ms[0] = m.seg_last_ms()
+  for c in view::work_counts_all {
+    fw_last_counts[c.at()] = cur.rise(m, c)
+  }
+  for i, c in view::tree_counts_all {
+    fw_last_tree[i] = cur.tree_rise(tree, c)
+  }
+  // (messages handed on as they arrived and as the frame took them, by the meter: what came between frames counted
+  // with the next frame, as their counts are)
+  fw_last_ms[3] = cur.rise_ms(m, view::WorkTime::MsgArriveMs)
+  fw_last_ms[4] = cur.rise_ms(m, view::WorkTime::MsgTakeMs)
+  cur.mark(m, tree)
+  let away = if fw_frames_open.v > 0 { fw_frame_away.v } else { journal_is_away() || hostapi::frame_hidden() }
+  if away {
+    return
+  }
+  let wid = window_now.now
+  let hz = hostapi::display_hz()
+  let period = if hz > 0.0 { 1000.0 / hz } else { 0.0 }
+  if period > 0.0 && fw_periods.get(wid) != Some(period) {
+    fw_periods.set(wid, period)
+  }
+  fw_win_frames[0] = fw_win_frames[0] + 1
+  if fw_last_counts[view::WorkCount::RebuildFrames.at()] > 0 {
+    fw_win_frames[1] = fw_win_frames[1] + 1
+  } else {
+    fw_win_frames[2] = fw_win_frames[2] + 1
+  }
+  for i in 0..<frame_parts_n {
+    fw_win_sum_ms[i] = fw_win_sum_ms[i] + fw_last_ms[i]
+    if fw_last_ms[i] > fw_win_max_ms[i] {
+      fw_win_max_ms[i] = fw_last_ms[i]
+    }
+  }
+  for i in 0..<view::work_counts_n {
+    fw_win_counts[i] = fw_win_counts[i] + fw_last_counts[i]
+    if fw_last_counts[i] > fw_win_max_counts[i] {
+      fw_win_max_counts[i] = fw_last_counts[i]
+    }
+  }
+  for i in 0..<10 {
+    fw_win_tree[i] = fw_win_tree[i] + fw_last_tree[i]
+    if fw_last_tree[i] > fw_win_max_tree[i] {
+      fw_win_max_tree[i] = fw_last_tree[i]
+    }
+  }
+  // (the worst frame: the longest segment; with none timed (a test's clock still), the one that made and laid most)
+  // (the longest segment; even, the longest work up to presenting; even, the most made and laid out)
+  let work = fw_last_tree[0] + fw_last_tree[4]
+  let wwork = fw_worst_tree[0] + fw_worst_tree[4]
+  let worse = fw_worst_at.v.0 < 0 ||
+    fw_last_ms[0] > fw_worst_ms[0] ||
+    (fw_last_ms[0] == fw_worst_ms[0] && (fw_last_ms[1] > fw_worst_ms[1] || (fw_last_ms[1] == fw_worst_ms[1] && work > wwork)))
+  if worse {
+    for i in 0..<frame_parts_n {
+      fw_worst_ms[i] = fw_last_ms[i]
+    }
+    for i in 0..<view::work_counts_n {
+      fw_worst_counts[i] = fw_last_counts[i]
+    }
+    for i in 0..<10 {
+      fw_worst_tree[i] = fw_last_tree[i]
+    }
+    fw_worst_at.v = (1, journal_shown(), wid, period, fw_last_counts[view::WorkCount::RebuildFrames.at()] > 0)
+  }
+}
+
+///|
+/// The last frame's part (ms), as it closed.
+pub fn frame_work_last_ms(p : FramePart) -> Double {
+  fw_last_ms[p.at()]
+}
+
+///|
+/// The last frame's count of what its meter counted (its rise in the frame).
+pub fn frame_work_last(c : view::WorkCount) -> Int {
+  fw_last_counts[c.at()]
+}
+
+///|
+/// The last frame's rise of one of its tree's own counts.
+pub fn frame_work_last_tree(c : view::TreeCount) -> Int {
+  for i, k in view::tree_counts_all {
+    if k == c {
+      return fw_last_tree[i]
+    }
+  }
+  0
+}
+
+// ── what the drawing side did, by class (@hostapi.present_classes) ──────────────────────────────────────────────
+
+///|
+/// The host's classes as last read, and as they were when this window began (its cursor), and the window's own.
+let present_buf : FixedArray[Double] = FixedArray::make(8, 0.0)
+
+///|
+let present_seen : FixedArray[Double] = FixedArray::make(8, -1.0)
+
+///|
+/// The window's rises: replaced, busy, resource failed, device lost; frames that, by the rule before classes (any frame
+/// not drawn), would have been late, and those that are by classes (one not drawn for a harm, not a replacement); the
+/// host's version and the classes it measured and estimated (as last read).
+let present_win : FixedArray[Int] = FixedArray::make(9, 0)
+
+///|
+/// What the classes read now say: the rise of those harmful (busy, a resource failed, the device lost) since the last
+/// read; -1 where the host tells none apart (`frames_dropped` alone then says what was not drawn, as before). Away
+/// (`away`): read, its rise let go of.
+fn present_arrive(away : Bool) -> Int {
+  let v = hostapi::present_classes(present_buf)
+  if v != hostapi::present_version {
+    present_win[6] = 0
+    // (a host that tells none apart now: what one that did said is not the start of the next's rise)
+    present_seen.fill(-1.0)
+    return -1
+  }
+  let measured = present_buf[hostapi::present_at_measured].to_int()
+  present_win[6] = v
+  present_win[7] = measured
+  present_win[8] = present_buf[hostapi::present_at_estimated].to_int()
+  let mut harm = 0
+  for k in 0..<4 {
+    let at = hostapi::present_at_replaced + k
+    let now = present_buf[at]
+    let was = present_seen[at]
+    let rise = if now >= 0.0 && was >= 0.0 && now > was { (now - was).to_int() } else { 0 }
+    present_seen[at] = now
+    if !away && rise > 0 {
+      present_win[k] = present_win[k] + rise
+      // (only a class the host measures makes a frame late: a replaced frame never does)
+      if k > 0 && (measured & (1 << k)) != 0 {
+        harm = harm + rise
+      }
+    }
+  }
+  if away {
+    0
+  } else {
+    harm
+  }
+}
+
+///|
+/// A frame's drawing side said what it did (frame_watch.pion's gpu_frames_count): `dropped_rise` frames it never drew by
+/// its old count, `harm` by its classes (-1: none told apart). Counted for both rules side by side: a frame either
+/// would have made late.
+fn present_late_rules(dropped_rise : Int, harm : Int) -> Unit {
+  if dropped_rise > 0 {
+    present_win[4] = present_win[4] + 1
+  }
+  let by_classes = if harm < 0 { dropped_rise > 0 } else { harm > 0 }
+  if by_classes {
+    present_win[5] = present_win[5] + 1
+  }
+}
+
+///|
+fn present_reset() -> Unit {
+  present_buf.fill(0.0)
+  present_seen.fill(-1.0)
+  present_win.fill(0)
+  // (the host's counts as the run begins: what it then says rises from here, a harm before the first frame counted;
+  // as gpu_frames_reset takes frames_dropped)
+  if hostapi::present_classes(present_buf) == hostapi::present_version {
+    for k in 0..<4 {
+      let at = hostapi::present_at_replaced + k
+      present_seen[at] = present_buf[at]
+    }
+  }
+}
+
+// ── windows: their digests and their sampling ─────────────────────────────────────────────────────────────────────
+
+///|
+/// The worst frame of a window, as it was: what the app showed, its window and that window's refresh period (ms; 0
+/// not said), whether it was built again, its parts (FramePart's names, ms) and its counts.
+
+#derive(Eq)
+pub struct WorstScene {
+  pub page : String
+  pub window_id : Int
+  pub period_ms : Double
+  pub rebuilt : Bool
+  pub parts : Array[(String, Double)]
+  pub counts : Array[(String, Int)]
+}
+
+///|
+/// What the drawing side did in a window, by class (@hostapi.present_classes): the host's version (0: it tells none
+/// apart), which classes it measured and estimated (hostapi present_cap_* bits), each class's count (-1: not known, never
+/// 0 for it), frames not drawn by the old count, and frames that would have been late by the old rule and are by the
+/// classes; each window's refresh period (ms) apart.
+
+#derive(Eq)
+pub struct PresentDigest {
+  pub version : Int
+  pub measured : Int
+  pub estimated : Int
+  pub replaced : Int
+  pub busy : Int
+  pub resource_failed : Int
+  pub device_lost : Int
+  pub late_frames : Int
+  pub missed_vsync : Int
+  pub legacy_dropped : Int
+  pub late_by_legacy_rule : Int
+  pub late_by_classes : Int
+  pub periods : Array[(Int, Double)]
+}
+
+///|
+/// A summary window's digest (see the head of frame_meter.pion): its layout's version, its number in the run (from 1),
+/// whether it was abnormal (a stall, a late frame or blocking in it), whether it is in the sample and the chance it had
+/// to be (`p_incl`: 1 for an abnormal one, the rate for a normal one), the draw that decided it (in [0, 1), of its number
+/// and the run's salt alone), how long it was shown, its frames (built again, painted alone), its work in all and most
+/// of any one frame, its worst frame, and what the drawing side did.
+
+#derive(Eq)
+pub struct WindowDigest {
+  pub version : Int
+  pub serial : Int
+  pub abnormal : Bool
+  pub sampled : Bool
+  pub p_incl : Double
+  pub draw : Double
+  pub shown_ms : Double
+  pub frames : Int
+  pub rebuilt : Int
+  pub repainted : Int
+  pub sums_ms : Array[(String, Double)]
+  pub max_ms : Array[(String, Double)]
+  pub sums : Array[(String, Int)]
+  pub max : Array[(String, Int)]
+  pub worst : Option[WorstScene]
+  pub present : PresentDigest
+}
+
+///|
+pub let window_digest_version : Int = 1
+
+///|
+/// The rate normal windows are sampled at, the run's salt (None: drawn from the wall clock as the first window is said),
+/// the windows said so far, and who is told each.
+// kept across runs: set by an app's main; the number put back as a run begins (frame_work_reset)
+let window_rate : signals::Ref[Double] = signals::ref_new(0.1)
+
+///|
+let window_salt : signals::Ref[Option[UInt64]] = signals::ref_new(None)
+
+///|
+let window_serial : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+let window_digest_tell : signals::Ref[Option[(WindowDigest) -> Unit]] = signals::ref_new(None)
+
+///|
+/// The last digests said, oldest first (at most `hangs_kept_most`).
+let window_digests_kept : signals::Ref[Array[WindowDigest]] = signals::ref_new([])
+
+///|
+/// Normal windows sampled at `rate` (0 < rate <= 1; else nothing changes and false), with the run's `salt` (None: one
+/// drawn from the wall clock). Abnormal windows are always in it.
+pub fn window_sampling(rate : Double, salt? : UInt64) -> Bool {
+  if !(rate > 0.0 && rate <= 1.0) {
+    return false
+  }
+  window_rate.v = rate
+  window_salt.v = salt
+  true
+}
+
+///|
+/// `f` told each window's digest as it is sealed, after the summary's own (hang_summary_told) is told: every window,
+/// each saying whether it is in the sample (None: no one).
+pub fn window_digests_told(f : Option[(WindowDigest) -> Unit]) -> Unit {
+  window_digest_tell.v = f
+}
+
+///|
+/// The last digests said, oldest first.
+pub fn window_digests() -> Array[WindowDigest] {
+  window_digests_kept.v.copy()
+}
+
+///|
+/// SplitMix64's step from `x`: a draw of 64 bits.
+fn splitmix64(x : UInt64) -> UInt64 {
+  let mut z = x + 0x9E3779B97F4A7C15UL
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL
+  z ^ (z >> 31)
+}
+
+///|
+/// The draw of window `serial` under `salt`, in [0, 1): of the two alone.
+pub fn window_draw(serial : Int, salt : UInt64) -> Double {
+  let z = splitmix64(salt ^ (serial.to_int64().reinterpret_as_uint64() * 0xD1B54A32D192ED03UL))
+  (z >> 11).to_double() / 9007199254740992.0
+}
+
+///|
+/// Window `serial` with its draw: whether it is in the sample and the chance it had (abnormal: 1, always in).
+pub fn window_sampled(abnormal : Bool, draw : Double, rate : Double) -> (Bool, Double) {
+  if abnormal {
+    (true, 1.0)
+  } else {
+    (draw < rate, rate)
+  }
+}
+
+///|
+/// The summary `s` just sealed (journal_said_shown): its window's digest made, kept, told, and its counts begun again.
+fn window_said(s : HangSummary) -> Unit {
+  window_serial.v = window_serial.v + 1
+  let serial = window_serial.v
+  let salt = match window_salt.v {
+    Some(x) => x
+    None => {
+      let x = hostapi::wall_ms().to_int64().reinterpret_as_uint64()
+      window_salt.v = Some(x)
+      x
+    }
+  }
+  let abnormal = s.stalls + s.late + s.blocking > 0
+  let draw = window_draw(serial, salt)
+  let (sampled, p) = window_sampled(abnormal, draw, window_rate.v)
+  let named_ms = fn(a : FixedArray[Double]) { collections::arr_map(frame_parts_all, fn(p) { (p.name(), journal_ms(a[p.at()])) }) }
+  let named = fn(a : FixedArray[Int], t : FixedArray[Int]) {
+    let out : Array[(String, Int)] = []
+    for c in view::work_counts_all {
+      out.push((c.name(), a[c.at()]))
+    }
+    for i, c in view::tree_counts_all {
+      out.push((c.name(), t[i]))
+    }
+    out
+  }
+  let worst = if fw_worst_at.v.0 < 0 {
+    None
+  } else {
+    let (_, page, wid, period, rebuilt) = fw_worst_at.v
+    Some(WorstScene::{ page, window_id: wid, period_ms: period, rebuilt, parts: named_ms(fw_worst_ms), counts: named(fw_worst_counts, fw_worst_tree) })
+  }
+  let known = fn(cap : Int, n : Int) { if (present_win[7] & cap) != 0 || (present_win[8] & cap) != 0 { n } else { -1 } }
+  let periods : Array[(Int, Double)] = []
+  for e in fw_periods.to_array() {
+    periods.push((e.0, journal_ms(e.1)))
+  }
+  let present = PresentDigest::{
+    version: present_win[6],
+    measured: present_win[7],
+    estimated: present_win[8],
+    replaced: known(hostapi::present_cap_replaced, present_win[0]),
+    busy: known(hostapi::present_cap_busy, present_win[1]),
+    resource_failed: known(hostapi::present_cap_resource_failed, present_win[2]),
+    device_lost: known(hostapi::present_cap_device_lost, present_win[3]),
+    late_frames: -1,
+    missed_vsync: -1,
+    legacy_dropped: s.gpu.dropped,
+    late_by_legacy_rule: present_win[4],
+    late_by_classes: present_win[5],
+    periods,
+  }
+  let d = WindowDigest::{
+    version: window_digest_version,
+    serial,
+    abnormal,
+    sampled,
+    p_incl: p,
+    draw,
+    shown_ms: s.shown_ms,
+    frames: fw_win_frames[0],
+    rebuilt: fw_win_frames[1],
+    repainted: fw_win_frames[2],
+    sums_ms: named_ms(fw_win_sum_ms),
+    max_ms: named_ms(fw_win_max_ms),
+    sums: named(fw_win_counts, fw_win_tree),
+    max: named(fw_win_max_counts, fw_win_max_tree),
+    worst,
+    present,
+  }
+  window_begun()
+  let kept = window_digests_kept.v
+  if kept.length() >= hangs_kept_most {
+    collections::arr_remove(kept, 0) |> ignore
+  }
+  kept.push(d)
+  if window_digest_tell.v is Some(f) {
+    signals::untracked(fn() { f(d) })
+  }
+}
+
+///|
+/// A window's counts begun again (its digest said).
+fn window_begun() -> Unit {
+  fw_win_sum_ms.fill(0.0)
+  fw_win_max_ms.fill(0.0)
+  fw_win_counts.fill(0)
+  fw_win_max_counts.fill(0)
+  fw_win_tree.fill(0)
+  fw_win_max_tree.fill(0)
+  fw_worst_ms.fill(0.0)
+  fw_worst_counts.fill(0)
+  fw_worst_tree.fill(0)
+  fw_win_frames.fill(0)
+  fw_worst_at.v = (-1, "", 0, 0.0, false)
+  // (each window's period said by those that drew in this summary window alone)
+  fw_periods.clear()
+  for k in 0..<6 {
+    present_win[k] = 0
+  }
+}
+
+///|
+/// All of it put back as a run begins (journal_reset): who is told and the sampling an app set kept, as hang listeners
+/// are not (they are put back by journal_reset).
+fn frame_work_reset() -> Unit {
+  window_begun()
+  fw_last_ms.fill(0.0)
+  fw_last_counts.fill(0)
+  fw_last_tree.fill(0)
+  fw_periods.clear()
+  fw_on.v = true
+  window_serial.v = 0
+  fw_sealed.v = []
+  window_digests_kept.v = []
+  window_digest_tell.v = None
+  window_rate.v = 0.1
+  window_salt.v = None
+  present_reset()
+}
+
+///|
+fn named_json_ms(a : Array[(String, Double)]) -> codec::Json {
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for e in a {
+    o.set(e.0, codec::Json::number(e.1))
+  }
+  codec::Json::object(o)
+}
+
+///|
+fn named_json(a : Array[(String, Int)]) -> codec::Json {
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for e in a {
+    o.set(e.0, codec::Json::number(e.1.to_double()))
+  }
+  codec::Json::object(o)
+}
+
+///|
+/// The digest as JSON (what an app sends of a window in the sample): its fields by name, a class not known as -1.
+pub fn WindowDigest::json(self : WindowDigest) -> codec::Json {
+  let p = self.present
+  let periods : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for e in p.periods {
+    periods.set(e.0.to_string(), codec::Json::number(e.1))
+  }
+  let present = codec::Json::object(collections::ordered_map_from_array([
+    ("version", codec::Json::number(p.version.to_double())),
+    ("measured", codec::Json::number(p.measured.to_double())),
+    ("estimated", codec::Json::number(p.estimated.to_double())),
+    ("replaced", codec::Json::number(p.replaced.to_double())),
+    ("busy", codec::Json::number(p.busy.to_double())),
+    ("resource_failed", codec::Json::number(p.resource_failed.to_double())),
+    ("device_lost", codec::Json::number(p.device_lost.to_double())),
+    ("late_frames", codec::Json::number(p.late_frames.to_double())),
+    ("missed_vsync", codec::Json::number(p.missed_vsync.to_double())),
+    ("legacy_dropped", codec::Json::number(p.legacy_dropped.to_double())),
+    ("late_by_legacy_rule", codec::Json::number(p.late_by_legacy_rule.to_double())),
+    ("late_by_classes", codec::Json::number(p.late_by_classes.to_double())),
+    ("period_ms", codec::Json::object(periods)),
+  ]))
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("version", codec::Json::number(self.version.to_double())),
+    ("serial", codec::Json::number(self.serial.to_double())),
+    ("abnormal", codec::Json::boolean(self.abnormal)),
+    ("sampled", codec::Json::boolean(self.sampled)),
+    ("p_incl", codec::Json::number(self.p_incl)),
+    ("shown_ms", codec::Json::number(journal_ms(self.shown_ms))),
+    ("frames", codec::Json::number(self.frames.to_double())),
+    ("rebuilt", codec::Json::number(self.rebuilt.to_double())),
+    ("repainted", codec::Json::number(self.repainted.to_double())),
+    ("sums_ms", named_json_ms(self.sums_ms)),
+    ("max_ms", named_json_ms(self.max_ms)),
+    ("sums", named_json(self.sums)),
+    ("max", named_json(self.max)),
+    ("present", present),
+  ])
+  match self.worst {
+    Some(w) =>
+      o.set("worst", codec::Json::object(collections::ordered_map_from_array([
+        ("page", codec::Json::string(w.page)),
+        ("window_id", codec::Json::number(w.window_id.to_double())),
+        ("period_ms", codec::Json::number(journal_ms(w.period_ms))),
+        ("rebuilt", codec::Json::boolean(w.rebuilt)),
+        ("parts", named_json_ms(w.parts)),
+        ("counts", named_json(w.counts)),
+      ])))
+    None => ()
+  }
+  codec::Json::object(o)
+}

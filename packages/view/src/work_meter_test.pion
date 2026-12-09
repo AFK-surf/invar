@@ -1,0 +1,184 @@
+import "signals"
+
+// WorkMeter (work_meter.pion): outermost segments counted once however deep they nest, effects billed to the tree whose
+// segment ran them (never to another's open around it), nothing counted while off, timed by the clock it is given (a
+// counted one here: no test reads a machine's time).
+
+fn wm_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("work_meter_test: " + msg)
+  }
+}
+
+///|
+/// A clock that goes on by 1 ms each time it is read.
+fn wm_ticks() -> () -> Double {
+  let at = signals::ref_new(0.0)
+  fn() {
+    at.v = at.v + 1.0
+    at.v
+  }
+}
+
+test "work_meter: nested and re-entered segments count once, timed by the given clock" {
+  let m = WorkMeter::new()
+  m.timed_by(Some(wm_ticks()))
+  m.enter()
+  m.enter()
+  m.enter()
+  m.exit()
+  m.exit()
+  wm_check(m.count(WorkCount::Segs) == 0, "nothing closed while the outermost is open")
+  m.exit()
+  wm_check(m.count(WorkCount::Segs) == 1, "one outermost segment, got \{m.count(WorkCount::Segs)}")
+  wm_check(m.count(WorkCount::Reentered) == 2, "two re-entries counted apart, got \{m.count(WorkCount::Reentered)}")
+  // (read at enter 1.0 and at the last exit 2.0: the inner ones read no clock)
+  wm_check(m.seg_last_ms() == 1.0, "timed only at the outermost: got \{m.seg_last_ms()}")
+  wm_check(m.ms(WorkTime::SegMs) == 1.0, "seg time summed once")
+  // an unmatched exit is ignored, never underflows
+  m.exit()
+  wm_check(!m.open(), "closed")
+  m.enter()
+  m.exit()
+  wm_check(m.count(WorkCount::Segs) == 2, "second segment")
+  wm_check(m.seg_max_take() == 1.0, "longest kept")
+  wm_check(m.seg_max_take() == 0.0, "taken once")
+  wm_check(meter_open_now() is None, "no meter left open")
+}
+
+test "work_meter: off counts and times nothing, a segment open as it is turned on is not timed" {
+  let m = WorkMeter::new()
+  let reads = signals::ref_new(0)
+  m.timed_by(Some(fn() {
+    reads.v = reads.v + 1
+    reads.v.to_double()
+  }))
+  m.set_on(false)
+  m.enter()
+  m.add(WorkCount::ShapeRuns, 5)
+  m.add_ms(WorkTime::MsgTakeMs, 3.0)
+  m.exit()
+  wm_check(m.count(WorkCount::Segs) == 0 && m.count(WorkCount::ShapeRuns) == 0, "off counts nothing")
+  wm_check(m.ms(WorkTime::MsgTakeMs) == 0.0, "off times nothing")
+  wm_check(reads.v == 0, "off reads no clock, read \{reads.v}")
+  m.enter()
+  m.set_on(true)
+  m.exit()
+  wm_check(m.count(WorkCount::Segs) == 1 && m.ms(WorkTime::SegMs) == 0.0, "turned on inside: counted, not timed")
+}
+
+test "work_meter: effects billed to the tree whose segment ran them, none twice across trees" {
+  let a = WorkMeter::new()
+  let b = WorkMeter::new()
+  let s = signals::signal(0)
+  let runs = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    let _ = s.get()
+    runs.v = runs.v + 1
+  })
+  let base = runs.v
+  a.enter()
+  s.set(1) // A's
+  b.enter()
+  s.set(2) // B's, inside A
+  s.set(3) // B's
+  b.exit()
+  s.set(4) // A's again
+  // A re-entered inside itself: still A's, once
+  a.enter()
+  s.set(5)
+  a.exit()
+  a.exit()
+  wm_check(runs.v - base == 5, "five effect runs, got \{runs.v - base}")
+  wm_check(b.count(WorkCount::Effects) == 2, "B billed its own 2, got \{b.count(WorkCount::Effects)}")
+  wm_check(a.count(WorkCount::Effects) == 3, "A billed its own 3 (not B's), got \{a.count(WorkCount::Effects)}")
+  // A inside B inside A: the inner A is a segment of its own on the stack, its effects not B's
+  a.enter()
+  b.enter()
+  a.enter()
+  s.set(6)
+  a.exit()
+  b.exit()
+  a.exit()
+  wm_check(a.count(WorkCount::Effects) == 4 && b.count(WorkCount::Effects) == 2, "A inside B inside A billed to A, got a=\{a.count(WorkCount::Effects)} b=\{b.count(WorkCount::Effects)}")
+  stop()
+}
+
+test "work_meter: a tree's structure changes and layout are its outermost segments, nested ones counted inside" {
+  let shown = signals::signal(false)
+  let tree = Tree::new(fn(root) {
+    root.show(fn() { shown.get() }, fn(v) {
+      v.height(20.0) |> ignore
+    })
+    |> ignore
+  })
+  let m = tree.meter()
+  tree.laid_out(100.0)
+  let segs0 = m.count(WorkCount::Segs)
+  wm_check(segs0 >= 1, "the first layout is a segment")
+  // a structure changed as its signal is set, outside any segment, is a segment of its own; the layout after, another
+  shown.set(true)
+  wm_check(m.count(WorkCount::Segs) == segs0 + 1, "a structure change outside any segment is one, got \{m.count(WorkCount::Segs) - segs0}")
+  tree.laid_out(116.0)
+  wm_check(m.count(WorkCount::Segs) == segs0 + 2, "its layout another")
+  // inside one segment (what an input's handler is to its host), both are part of it: one segment
+  let segs1 = m.count(WorkCount::Segs)
+  let re1 = m.count(WorkCount::Reentered)
+  m.enter()
+  shown.set(false)
+  tree.laid_out(132.0)
+  m.exit()
+  wm_check(m.count(WorkCount::Segs) == segs1 + 1, "change and layout inside one segment are one, got \{m.count(WorkCount::Segs) - segs1}")
+  wm_check(m.count(WorkCount::Reentered) >= re1 + 2, "the change and the layout inside counted as re-entered")
+  wm_check(tree.work_count(TreeCount::Made) >= 2, "tree counts read with no copy")
+  tree.dispose()
+}
+
+test "work_meter: a cursor takes each rise once, none where nothing rose, all of it from another tree" {
+  let shown = signals::signal(false)
+  let tree = Tree::new(fn(root) {
+    root.show(fn() { shown.get() }, fn(v) {
+      v.height(20.0) |> ignore
+    })
+    |> ignore
+  })
+  tree.laid_out(100.0)
+  let m = tree.meter()
+  let cur = WorkCursor::new()
+  wm_check(cur.tree_rise(tree, TreeCount::Made) == tree.work_count(TreeCount::Made), "first read: all of it")
+  cur.mark(m, tree)
+  wm_check(cur.tree_rise(tree, TreeCount::Made) == 0 && cur.rise(m, WorkCount::Segs) == 0, "nothing rose: 0")
+  shown.set(true)
+  tree.laid_out(116.0)
+  let made = cur.tree_rise(tree, TreeCount::Made)
+  wm_check(made >= 1 && cur.rise(m, WorkCount::Segs) == 2, "the change's rise: made \{made}")
+  wm_check(cur.tree_rise(tree, TreeCount::Made) == made, "read again before marking: the same, never more")
+  cur.mark(m, tree)
+  wm_check(cur.tree_rise(tree, TreeCount::Made) == 0, "marked: 0")
+  let other = Tree::new(fn(root) { root.height(10.0) |> ignore })
+  other.laid_out(100.0)
+  wm_check(cur.tree_rise(other, TreeCount::Made) == other.work_count(TreeCount::Made), "another tree: all of its own")
+  other.dispose()
+  tree.dispose()
+}
+
+test "work_meter: turned off inside its segment, its exit still leaves the open stack; on again it counts" {
+  let outer = WorkMeter::new()
+  let m = WorkMeter::new()
+  outer.enter()
+  m.enter()
+  wm_check(meter_open_now() is Some(x) && physical_equal(x, m), "m innermost while open")
+  m.set_on(false)
+  m.exit()
+  wm_check(meter_open_now() is Some(x) && physical_equal(x, outer), "m gone from the stack, the outer one innermost again")
+  outer.exit()
+  wm_check(meter_open_now() is None, "no meter left open")
+  wm_check(m.count(WorkCount::Segs) == 0, "nothing counted while off")
+  m.set_on(true)
+  m.enter()
+  meter_add(WorkCount::ShapeRuns, 2)
+  m.exit()
+  wm_check(m.count(WorkCount::Segs) == 1 && m.count(WorkCount::ShapeRuns) == 2, "on again: counts as ever")
+  wm_check(outer.count(WorkCount::ShapeRuns) == 0, "nothing of m's billed to the outer one")
+  wm_check(meter_open_now() is None, "none left open")
+}
