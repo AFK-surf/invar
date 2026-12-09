@@ -2,7 +2,39 @@
 #define MB_LINUX_FRAME_MATH_H
 
 #include <math.h>
+#include <stdint.h>
 #include "display_capture_math.h"
+
+// Convert a global logical-point frame (x, y, w, h) + target monitor logical origin (mon_x, mon_y)
+// into output-local logical margins and positive dimensions for zwlr_layer_surface_v1 anchored to
+// TOP | LEFT with exclusive_zone = -1. Clamps dimensions to [1, 32767] so set_size never sends 0
+// on an unstretched axis (which raises a Wayland protocol error).
+static inline void mb_linux_wayland_layer_margins(
+    double x, double y, double w, double h, int mon_x, int mon_y,
+    int32_t *out_left, int32_t *out_top, uint32_t *out_w, uint32_t *out_h) {
+  double lx = isfinite(x) ? x - (double)mon_x : 0.0;
+  double ly = isfinite(y) ? y - (double)mon_y : 0.0;
+  double lw = (isfinite(w) && w > 0.0) ? w : 1.0;
+  double lh = (isfinite(h) && h > 0.0) ? h : 1.0;
+  if (lx < -32768.0) lx = -32768.0;
+  if (lx > 32767.0) lx = 32767.0;
+  if (ly < -32768.0) ly = -32768.0;
+  if (ly > 32767.0) ly = 32767.0;
+  if (lw < 1.0) lw = 1.0;
+  if (lw > 32767.0) lw = 32767.0;
+  if (lh < 1.0) lh = 1.0;
+  if (lh > 32767.0) lh = 32767.0;
+  long rl = lround(lx);
+  long rt = lround(ly);
+  long rw = lround(lw);
+  long rh = lround(lh);
+  if (rw < 1) rw = 1;
+  if (rh < 1) rh = 1;
+  if (out_left) *out_left = (int32_t)rl;
+  if (out_top) *out_top = (int32_t)rt;
+  if (out_w) *out_w = (uint32_t)rw;
+  if (out_h) *out_h = (uint32_t)rh;
+}
 
 // Convert a logical-point frame (x, y, w, h) + integer GTK/X11 scale factor (>= 1)
 // into X11 server device-pixel coordinates safe for XMoveResizeWindow / XSizeHints.

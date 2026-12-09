@@ -875,6 +875,7 @@ jobs:
             target/linux-host/linux_grab_page_test
             target/linux-host/linux_pick_test
             target/linux-host/linux_frame_sni_test
+            target/linux-host/linux_wayland_layer_test
             target/linux-host/gles_render_test
             target/linux-host/app_calls_post_utf8_test
             target/linux-host/linux_text_test
@@ -1202,6 +1203,7 @@ jobs:
             target/linux-host/linux_grab_page_test
             target/linux-host/linux_pick_test
             target/linux-host/linux_frame_sni_test
+            target/linux-host/linux_wayland_layer_test
             target/linux-host/gles_render_test
             target/linux-host/app_calls_post_utf8_test
             target/linux-host/linux_text_test

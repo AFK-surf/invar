@@ -79,6 +79,22 @@ static void test_frame_math(void) {
   mb_linux_frame_to_x11_px(999999.0, -999999.0, 999999.0, 999999.0, 2, &px, &py, &pw, &ph);
   CHECK(px == 32767 && py == -32768 && pw == 32767 && ph == 32767);
 
+  // 1b. Wayland zwlr_layer_surface_v1 output-local margins (primary, secondary right/left, clamps).
+  int32_t wl_l = 0, wl_t = 0;
+  uint32_t wl_w = 0, wl_h = 0;
+  mb_linux_wayland_layer_margins(40.0, 40.0, 260.0, 320.0, 0, 0, &wl_l, &wl_t, &wl_w, &wl_h);
+  CHECK(wl_l == 40 && wl_t == 40 && wl_w == 260 && wl_h == 320);
+  mb_linux_wayland_layer_margins(850.0, 190.0, 260.0, 400.0, 0, 0, &wl_l, &wl_t, &wl_w, &wl_h);
+  CHECK(wl_l == 850 && wl_t == 190 && wl_w == 260 && wl_h == 400);
+  mb_linux_wayland_layer_margins(2100.0, 60.0, 260.0, 360.0, 1920, 0, &wl_l, &wl_t, &wl_w, &wl_h);
+  CHECK(wl_l == 180 && wl_t == 60 && wl_w == 260 && wl_h == 360);
+  mb_linux_wayland_layer_margins(-1800.0, 80.0, 260.0, 300.0, -1920, 0, &wl_l, &wl_t, &wl_w, &wl_h);
+  CHECK(wl_l == 120 && wl_t == 80 && wl_w == 260 && wl_h == 300);
+  mb_linux_wayland_layer_margins(NAN, INFINITY, 0.0, -5.0, 0, 0, &wl_l, &wl_t, &wl_w, &wl_h);
+  CHECK(wl_l == 0 && wl_t == 0 && wl_w == 1 && wl_h == 1);
+  mb_linux_wayland_layer_margins(999999.0, -999999.0, 999999.0, 999999.0, 0, 0, &wl_l, &wl_t, &wl_w, &wl_h);
+  CHECK(wl_l == 32767 && wl_t == -32768 && wl_w == 32767 && wl_h == 32767);
+
   // 2. Dual horizontal 1x monitors: primary (0,0,1920,1080) + secondary (1920,0,2560,1440).
   const double dual_h[8] = {
     0.0, 0.0, 1920.0, 1080.0,

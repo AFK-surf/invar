@@ -28,7 +28,7 @@ OBJ_DIR="$OUT_DIR/obj"
 LIB="$OUT_DIR/libinvar_host_linux.a"
 CACHE_META="$OUT_DIR/cache-meta.txt"
 
-PKG_LIBS="gtk4 epoxy pangocairo pangoft2 fontconfig gdk-pixbuf-2.0 zlib"
+PKG_LIBS="gtk4 wayland-client epoxy pangocairo pangoft2 fontconfig gdk-pixbuf-2.0 zlib"
 if ! pkg-config --exists $PKG_LIBS; then
   echo "ERROR: Missing Linux dev libraries. Required pkg-config modules:" >&2
   echo "  $PKG_LIBS" >&2
@@ -56,6 +56,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_grab_page_test" ] \
   && [ -x "$OUT_DIR/linux_pick_test" ] \
   && [ -x "$OUT_DIR/linux_frame_sni_test" ] \
+  && [ -x "$OUT_DIR/linux_wayland_layer_test" ] \
   && [ -x "$OUT_DIR/gles_render_test" ] \
   && [ -x "$OUT_DIR/app_calls_post_utf8_test" ] \
   && [ -x "$OUT_DIR/linux_text_test" ] \
@@ -379,6 +380,15 @@ PID_GROUPS=$!
   else
     "$OUT_DIR/linux_frame_sni_test"
   fi
+  echo "==> Linux GTK4/Wayland zwlr_layer_shell_v1 overlay positioning (linux_wayland_layer.h) E2E test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+      -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS $(pkg-config --cflags wayland-server) \
+      packages/host/tests/linux_wayland_layer_test.c "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" \
+      -o "$OUT_DIR/linux_wayland_layer_test" \
+      $(pkg-config --libs $PKG_LIBS wayland-server) -lm -ldl -lpthread
+  fi
+  "$OUT_DIR/linux_wayland_layer_test"
 ) > "$TEST_LOG_DIR/raw_premul_test.log" 2>&1 &
 PID_PREMUL=$!
 
