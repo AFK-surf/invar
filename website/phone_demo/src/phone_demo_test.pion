@@ -155,3 +155,31 @@ test "phone_demo_tab_search_and_nav_push_60fps_gates" {
   t.run_shown(400.0)
   lg::assert_no_nested_glass(t, label="phone_demo_search_closed")
 }
+
+test "phone_demo_settings_section_headers_share_one_inset" {
+  lg::set_dark(Some(false))
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      build_app(root)
+    },
+    w=402.0,
+    h=874.0,
+    theme=lg::ui_theme,
+  )
+  t.run_shown(500.0)
+  let mut general_x = -1.0
+  let mut display_x = -1.0
+  for d in t.drawn() {
+    if d.alpha > 0.5 && d.words == "GENERAL" {
+      general_x = d.x
+    }
+    if d.alpha > 0.5 && d.words == "DISPLAY & OPTICS" {
+      display_x = d.x
+    }
+  }
+  debug_assert(general_x > 0.0 && display_x > 0.0, "both Settings section headers must be drawn: GENERAL=\{general_x} DISPLAY=\{display_x}")
+  let dx = if general_x > display_x { general_x - display_x } else { display_x - general_x }
+  debug_assert(dx <= 0.5, "Settings section headers must start on the same x: GENERAL=\{general_x} DISPLAY & OPTICS=\{display_x}")
+  t.dispose()
+  lg::set_dark(None)
+}

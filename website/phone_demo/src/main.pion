@@ -72,10 +72,13 @@ fn ios_grouped_section(
   let _ = parent.box(fn(sec : view::View) -> Unit {
     sec.gap(view::Live::Is(6.0))
     sec.show(fn() { header() != "" }, fn(hdr : view::View) -> Unit {
-      let _ = hdr
-      .padding(view::Live::Is((16.0, 0.0, 16.0, 0.0)))
-      .words(view::Live::By(header), look=lg::words_at(12.0, weight=600, lines=1))
-      .ink(view::Live::By(fn() { lg::surface_in(hdr).ink_secondary }))
+      // Same 16pt inset as `lg::SurfaceSection` headers: padding belongs on the wrapper, the words on a child.
+      hdr.padding((16.0, 0.0, 16.0, 0.0))
+      let _ = hdr.box(fn(w : view::View) -> Unit {
+        let _ = w
+        .words(view::Live::By(header), look=lg::words_at(12.0, weight=600, lines=1))
+        .ink(view::Live::By(fn() { lg::surface_in(w).ink_secondary }))
+      })
     })
     let _ = sec.box(fn(card : view::View) -> Unit {
       card

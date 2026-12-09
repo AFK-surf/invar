@@ -100,7 +100,7 @@ test "render_headers_and_redirects" {
 
 test "site_manifest_lists_expected_counts" {
   debug_assert(site_web_files().length() == 3)
-  debug_assert(site_asset_files().length() == 10)
+  debug_assert(site_asset_files().length() == 9)
   debug_assert(phone_bundle_files().length() == 6)
   debug_assert(studio_bundle_files().length() == 6)
 }

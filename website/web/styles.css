@@ -4,7 +4,7 @@
 @font-face {
   font-family: 'Inter';
   src: url('./assets/inter.woff2') format('woff2');
-  font-weight: 100 900;
+  font-weight: 400 700;
   font-display: swap;
 }
 @font-face {
@@ -50,7 +50,7 @@
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-io: cubic-bezier(0.65, 0, 0.35, 1);
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --font-mono: 'JetBrains Mono', 'Inter', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   --gutter: clamp(20px, 6.9vw, 100px);
   --wrap: 1240px;
 }
@@ -119,6 +119,7 @@ body.snap-mode, body.snap-mode * { transition: none !important; animation: none 
 a { color: inherit; text-decoration: none; }
 button { font: inherit; color: inherit; background: none; border: none; cursor: pointer; }
 img, svg { display: block; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .mono { font-family: var(--font-mono); font-feature-settings: "liga" 0, "zero" 0; }
 .num { font-variant-numeric: tabular-nums; }
 .wrap { width: 100%; max-width: calc(var(--wrap) + var(--gutter) * 2); margin-inline: auto; padding-inline: var(--gutter); }
@@ -168,27 +169,39 @@ html.is-scrolled .topbar {
 html.is-scrolled .topbar-progress { opacity: 0.4; }
 
 .brand-link { display: inline-flex; align-items: center; gap: 10px; font-weight: 600; font-size: 16px; letter-spacing: -0.015em; }
-.brand-link img { width: 22px; height: 22px; }
+.brand-link .mark { width: 22px; height: 22px; }
 .nav-links { display: flex; align-items: center; gap: 4px; margin-left: 12px; font-size: 14px; color: var(--muted); }
 .nav-links a { padding: 7px 12px; border-radius: 999px; transition: color 0.2s ease, background-color 0.2s ease; }
 .nav-links a:hover { color: var(--fg); background: var(--chip); }
+.nav-links a.is-current { color: var(--fg); }
 .nav-controls { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 
 .seg {
+  position: relative;
   display: inline-flex; align-items: center; padding: 3px;
   border-radius: 999px;
   background: var(--chip);
   box-shadow: inset 0 0 0 1px var(--line);
   font-size: 13px; font-weight: 500;
 }
-.seg a, .seg button {
-  padding: 5px 12px; border-radius: 999px; color: var(--muted); line-height: 1.3;
-  transition: color 0.2s ease, background-color 0.25s ease;
-  white-space: nowrap;
-}
+.seg a, .seg button, .seg-hi span { padding: 5px 12px; border-radius: 999px; line-height: 1.3; white-space: nowrap; }
+.seg a, .seg button { color: var(--muted); transition: color 0.2s ease; }
 .seg a:hover, .seg button:hover { color: var(--fg); }
 .seg .is-on { background: var(--btn-bg); color: var(--btn-fg); }
 .seg .is-on:hover { color: var(--btn-fg); }
+/* With script: a single pill slides between segments. The overlay repeats the labels in the selected
+   colours and is clipped to the pill, so each glyph inverts exactly as the pill passes over it. */
+.seg-hi { display: none; }
+.seg.has-thumb > .is-on, .seg.has-thumb > .is-on:hover { background: transparent; color: var(--muted); }
+.seg.has-thumb .seg-hi {
+  position: absolute; inset: 0; padding: 3px;
+  display: flex; align-items: center;
+  border-radius: 999px;
+  background: var(--btn-bg); color: var(--btn-fg);
+  pointer-events: none;
+  clip-path: inset(3px var(--seg-r, 100%) 3px var(--seg-l, 0px) round 999px);
+}
+.seg.has-thumb.is-armed .seg-hi { transition: clip-path 0.42s var(--ease-out); }
 
 .icon-btn {
   width: 34px; height: 34px; border-radius: 999px;
@@ -235,10 +248,22 @@ html[data-theme-mode="daylight"] .icon-btn .i-light { opacity: 1; transform: non
 .cmd .copy-tag {
   flex: none;
   height: 30px; padding: 0 12px; border-radius: 999px;
-  display: inline-flex; align-items: center;
+  display: inline-grid; place-items: center; overflow: hidden;
   font-family: var(--font-sans); font-size: 12px; font-weight: 550;
   background: var(--btn-bg); color: var(--btn-fg);
 }
+/* One roll, no cross-fade: the two labels sit a full tag height apart, so they never overlap mid-way. */
+.copy-tag > span { grid-area: 1 / 1; transition: transform 0.34s var(--ease-out); }
+.copy-tag .ct-done { transform: translate3d(0, 30px, 0); }
+.cmd.is-copied .ct-idle { transform: translate3d(0, -30px, 0); }
+.cmd.is-copied .ct-done { transform: none; }
+
+/* ───────────── Theme change: the new polarity arrives as pixel blocks ─────────────
+   One image for the DOM and the 3D backdrop (View Transitions API). `site.mjs` clips the new image to a grid of
+   square cells growing outwards from the theme button. Nothing animates from here: where the script cannot run
+   that clip, neither image has an animation and the swap is instant. */
+html.is-theme-vt::view-transition-old(root), html.is-theme-vt::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+html.is-theme-vt *, html.is-theme-vt *::before, html.is-theme-vt *::after { transition: none !important; }
 
 /* ───────────── Reveal ───────────── */
 .reveal {
@@ -595,7 +620,7 @@ html.in-light .gd-home-ind { background: rgba(10, 10, 13, 0.24); }
 .lock p { font-size: 14.5px; color: var(--fg-2); margin-top: 3px; }
 .lock-chain { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .lock-chain span { height: 38px; padding: 0 16px; border-radius: 999px; display: inline-flex; align-items: center; font-size: 13px; background: var(--chip); box-shadow: inset 0 0 0 1px var(--line-2); }
-.lock-chain i { font-style: normal; color: var(--muted); font-size: 15px; }
+.lock-chain svg { width: 10px; height: 10px; flex: none; fill: none; stroke: var(--muted); stroke-width: 1.4; stroke-linecap: round; }
 
 /* ───────────── Invar 05 — visual gates ───────────── */
 .gate-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: clamp(24px, 3.4vw, 56px); align-items: center; }
@@ -666,7 +691,7 @@ html[lang="zh-CN"] .finale h2 { letter-spacing: -0.03em; line-height: 1.08; font
 .cta-row .btn { height: 54px; padding: 0 28px; font-size: 16px; }
 .footer { display: flex; align-items: center; justify-content: space-between; gap: 18px 32px; flex-wrap: wrap; padding: 24px 0 30px; border-top: 1px solid var(--line); font-size: 13.5px; color: var(--muted); }
 .footer-brand { display: flex; align-items: center; gap: 10px; }
-.footer-brand img { width: 18px; height: 18px; }
+.footer-brand .mark { width: 18px; height: 18px; color: var(--fg); }
 .footer-brand strong { color: var(--fg); font-weight: 600; }
 .footer-links { display: flex; gap: 6px 24px; flex-wrap: wrap; }
 .footer-links a { transition: color 0.2s; }
@@ -684,13 +709,13 @@ html.is-mobile-plates .mobile-plate-stage {
   mask-image: radial-gradient(closest-side at 50% 50%, #000 58%, rgba(0, 0, 0, 0.68) 78%, transparent 100%);
   pointer-events: none;
 }
-.mobile-plate { position: absolute; inset: 0; display: block; transition: opacity 0.42s ease; }
+/* Only the plate of the current polarity is displayed, so only that one is ever fetched (the images are lazy). */
+.mobile-plate { position: absolute; inset: 0; display: block; }
 .mobile-plate-img { width: 100%; height: 100%; object-fit: cover; display: block; will-change: transform; }
-.mobile-plate.is-light-plate { opacity: 0; }
+.mobile-plate.is-light-plate { display: none; }
 .mobile-plate.is-light-plate .mobile-plate-img { filter: brightness(1.13) contrast(1.08); }
-.mobile-plate.is-dark-plate { opacity: 1; }
-html.in-light .mobile-plate.is-light-plate { opacity: 1; }
-html.in-light .mobile-plate.is-dark-plate { opacity: 0; }
+html.in-light .mobile-plate.is-light-plate { display: block; }
+html.in-light .mobile-plate.is-dark-plate { display: none; }
 html.is-mobile-plates .finale .mobile-plate-stage { max-width: 250px; margin: 0 0 8px -18px; }
 
 /* ───────────── Responsive ───────────── */
@@ -711,11 +736,11 @@ html.is-mobile-plates .finale .mobile-plate-stage { max-width: 250px; margin: 0 
   html { scroll-padding-top: 60px; }
   .topbar-inner { height: 56px; gap: 10px; }
   .brand-link { font-size: 15px; gap: 8px; }
-  .brand-link img { width: 20px; height: 20px; }
+  .brand-link .mark { width: 20px; height: 20px; }
   .nav-controls { gap: 6px; }
   .nav-controls .btn { display: none; }
   .seg { font-size: 12px; }
-  .seg a, .seg button { padding: 5px 10px; }
+  .seg a, .seg button, .seg-hi span { padding: 5px 10px; }
   .icon-btn { width: 32px; height: 32px; }
   html.is-scrolled .topbar { background: rgba(var(--bg-rgb), 0.96); -webkit-backdrop-filter: none; backdrop-filter: none; }
 
@@ -835,7 +860,7 @@ html.is-mobile-plates .finale .mobile-plate-stage { max-width: 250px; margin: 0 
   .lock { grid-template-columns: minmax(0, 1fr); }
   .lock-chain { gap: 8px; }
   .lock-chain span { height: 34px; padding: 0 12px; font-size: 12px; }
-  .lock-chain i { display: none; }
+  .lock-chain svg { display: none; }
 
   .cmp-knob { width: 38px; height: 38px; margin: -19px 0 0 -19px; }
   .cmp-tag { top: 10px; height: 24px; font-size: 10px; padding: 0 9px; }
@@ -857,4 +882,5 @@ html.is-mobile-plates .finale .mobile-plate-stage { max-width: 250px; margin: 0 
   html { scroll-behavior: auto; }
   .reveal, .sq, .sq-lbl, .sq-call, .dp-dot, .mx-cell, .slab, .spectrum div { transition: none !important; opacity: 1 !important; transform: none !important; }
   .cas-svg .flow-live, .frames-strip::after, .gd-paper, .mq-row { animation: none !important; }
+  .seg.has-thumb.is-armed .seg-hi, .copy-tag > span { transition: none !important; }
 }

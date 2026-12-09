@@ -978,6 +978,10 @@ function sampleActs(table, s) {
 
 async function loadPionWasm(wasmUrl) {
   if (typeof document !== 'undefined' && document.documentElement.dataset.hasWasm === '0') return null;
+  // The Wasm binary and its compiler-emitted JS runtime download side by side (one round trip, not two).
+  const rtUrl = new URL('./pion_wasm_rt_web.mjs', new URL(wasmUrl, import.meta.url)).href;
+  const rtPromise = import(rtUrl);
+  rtPromise.catch(() => {});
   const resp = await fetch(wasmUrl);
   if (resp.status === 404) {
     return null;
@@ -985,10 +989,8 @@ async function loadPionWasm(wasmUrl) {
   if (!resp.ok) {
     throw new Error(`Failed to fetch ${wasmUrl}: HTTP ${resp.status}`);
   }
-  const rtUrl = new URL('./pion_wasm_rt_web.mjs', new URL(wasmUrl, import.meta.url)).href;
-  const { createPionRuntime } = await import(rtUrl);
+  const [{ createPionRuntime }, bytes] = await Promise.all([rtPromise, resp.arrayBuffer()]);
   const rt = createPionRuntime();
-  const bytes = await resp.arrayBuffer();
   const { instance } = await WebAssembly.instantiate(bytes, rt.imports);
   rt.bindExports(instance.exports);
   if (typeof instance.exports.main === 'function') {
@@ -1007,47 +1009,11 @@ export async function mountSculptureBackdrop({
   onScrollFrame = null,
 }) {
   const BOOT_T0 = performance.now();
-  const IS_MOBILE = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
   const REDUCED_MOTION = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const qs = new URLSearchParams(location.search);
   const isPlateRender = qs.get('plate') === '1';
-  const useMobilePlates = !isPlateRender && (IS_MOBILE || window.innerWidth <= 900);
   const snapPasses = qs.has('snap') ? Math.min(36, Math.max(1, parseInt(qs.get('snap'), 10) || 12)) : 0;
   const TARGET_MAX_PASSES = snapPasses > 0 ? snapPasses : 12;
-
-  if (useMobilePlates) {
-    document.documentElement.classList.add('is-mobile-plates');
-    let mTheme = initialTheme;
-    let scheduled = false;
-    const galleryEl = document.querySelector('#showcase');
-    const plateEls = Array.from(document.querySelectorAll('.mobile-plate-img'));
-
-    const computeMobileState = () => {
-      const maxS = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-      const s = Math.max(0, Math.min(1, window.scrollY / maxS));
-      const dayMix = mTheme === 'daylight' ? 1.0 : 0.0;
-      if (onScrollFrame) onScrollFrame(s, dayMix, 0, 0);
-      if (!REDUCED_MOTION && plateEls.length) {
-        const vh = window.innerHeight || 844;
-        for (const img of plateEls) {
-          const r = img.parentElement.getBoundingClientRect();
-          const p = Math.max(-1, Math.min(1, (r.top + r.height * 0.5 - vh * 0.5) / vh));
-          img.style.transform = `translate3d(0, ${(p * -14).toFixed(1)}px, 0) scale(${(1.03 - Math.abs(p) * 0.03).toFixed(3)})`;
-        }
-      }
-    };
-    const scheduleMobile = () => {
-      if (scheduled) return;
-      scheduled = true;
-      requestAnimationFrame(() => { scheduled = false; computeMobileState(); });
-    };
-    window.addEventListener('scroll', scheduleMobile, { passive: true });
-    window.addEventListener('resize', scheduleMobile, { passive: true });
-    computeMobileState();
-    const firstFrameMs = Math.round(performance.now() - BOOT_T0);
-    if (onReady) onReady({ firstFrameMs, sizeKB: '0.0', wasmActive: false, dpr: window.devicePixelRatio || 2, mode: 'mobile-plates' });
-    return { setTheme(next) { mTheme = next; computeMobileState(); } };
-  }
 
   const gl = canvas.getContext('webgl2', {
     antialias: false,
@@ -1059,17 +1025,12 @@ export async function mountSculptureBackdrop({
   });
   if (!gl) { canvas.classList.add('is-live'); return { setTheme() {} }; }
 
-  let W = null;
-  let wasmSizeKB = '0.0';
-  try {
-    const wasmMod = await loadPionWasm(wasmUrl);
-    if (wasmMod) {
-      W = wasmMod.exports;
-      wasmSizeKB = wasmMod.sizeKB;
-    }
-  } catch (err) {
+  // Physics runtime loads while the GPU compiles the five programs below: first frame waits for
+  // whichever finishes last instead of one after the other.
+  const wasmLoad = loadPionWasm(wasmUrl).catch((err) => {
     console.error('[invar-site] Failed to initialize Pion Wasm32 physics runtime:', err);
-  }
+    return null;
+  });
 
   const hasFloat = !!gl.getExtension('EXT_color_buffer_float');
   const parallelExt = gl.getExtension('KHR_parallel_shader_compile');
@@ -1095,6 +1056,14 @@ export async function mountSculptureBackdrop({
   const pRcas = startProgram(VS_FULL, FS_RCAS);
   const vao = gl.createVertexArray();
   gl.bindVertexArray(vao);
+
+  let W = null;
+  let wasmSizeKB = '0.0';
+  const wasmMod = await wasmLoad;
+  if (wasmMod) {
+    W = wasmMod.exports;
+    wasmSizeKB = wasmMod.sizeKB;
+  }
 
   let envHdr = hasFloat;
   const ENV_W = 128, ENV_H = 64;

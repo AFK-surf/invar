@@ -31,7 +31,7 @@ if "$TMPD/invar_site" "$TMPD/should_fail" --wasm "$TMPD/does_not_exist.wasm" --s
   exit 1
 fi
 
-# 2. Run from /tmp (outside repo root) using --src to prove web/inter.woff2 and LICENSE/NOTICE/OFL-1.1 resolve relative to --src
+# 2. Run from /tmp (outside repo root) using --src to prove LICENSE/NOTICE/OFL-1.1 resolve relative to --src
 (cd "$TMPD" && "$TMPD/invar_site" "$TMPD/dist" --wasm "$TMPD/brand_rt.wasm" --src "$ROOT_DIR/website")
 
 for f in \

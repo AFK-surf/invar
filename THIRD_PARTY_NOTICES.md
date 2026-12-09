@@ -68,7 +68,9 @@ retain their respective copyright notices and licenses:
 ## 4. Inter Variable Font (`4.001;git-9221beed3`)
 
 - **Files**: `web/inter.woff2` (subset variable font, loaded by `web/index.html`
-  and `packages/site/src/main.pion`, `website/src/main.pion`).
+  and `packages/site/src/main.pion`) and `website/web/assets/inter.woff2` (a smaller
+  subset for the official website: Latin plus the `→` `↗` arrows, weight axis 400–700,
+  only the OpenType features the site turns on).
 - **Source**: <https://github.com/rsms/inter/tree/9221beed3>
 - **License**: SIL Open Font License 1.1 (full text in
   [`LICENSES/OFL-1.1.txt`](LICENSES/OFL-1.1.txt))

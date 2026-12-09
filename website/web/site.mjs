@@ -1,5 +1,3 @@
-import { mountSculptureBackdrop } from './sculpture-hero.mjs';
-
 // Official Invar site controller: bilingual copy, Dark/Light polarity, interactive Signals vs VDOM,
 // live packages/lg WebGL2 iPhone demo frame, and scroll choreography.
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
@@ -54,6 +52,7 @@ export async function initSite({ sculpture, brandKey }) {
     currentLightUI = resolveLight(themeMode);
     root.dataset.themeMode = themeMode;
     root.classList.toggle('in-light', currentLightUI);
+    // Themed screenshots carry no `src` in the markup: only the file for the current polarity is ever fetched.
     document.querySelectorAll('img[data-dark-src][data-light-src]').forEach((img) => {
       const want = currentLightUI ? img.dataset.lightSrc : img.dataset.darkSrc;
       if (img.getAttribute('src') !== want) img.src = want;
@@ -65,21 +64,162 @@ export async function initSite({ sculpture, brandKey }) {
   };
   applyThemeMode(themeMode, false);
   if (lightMQ && lightMQ.addEventListener) lightMQ.addEventListener('change', () => { if (themeMode === 'auto') applyThemeMode('auto', false); });
+  // Theme reveal in pixel blocks. The viewport is a grid of square cells; a front travels from (cx, cy) to the
+  // farthest corner, and each cell it reaches grows from its centre in four steps (a quarter of the cell at a
+  // time) until it is full. One clip path per display frame on the new image, so every edge stays on the grid.
+  const pixelReveal = (cx, cy) => {
+    const vw = window.innerWidth, vh = window.innerHeight;
+    // About 36 cells along the longer side, in multiples of 8px so that every growth step lands on whole pixels.
+    const cell = Math.max(24, Math.round(Math.max(vw, vh) / 288) * 8);
+    const cols = Math.ceil(vw / cell), rows = Math.ceil(vh / cell);
+    const reach = Math.hypot(Math.max(cx, vw - cx), Math.max(cy, vh - cy));
+    const BAND = 0.2, STEPS = 4, FRAMES = 36;
+    const dist = new Float32Array(cols * rows);
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) dist[r * cols + c] = Math.hypot((c + 0.5) * cell - cx, (r + 0.5) * cell - cy) / reach;
+    // Critically damped spring, cut where it still moves at 29% of its top speed: the front gathers speed and
+    // sweeps, and the last cells in the far corner fill without a crawl.
+    const spring = (x) => (1 - (1 + 3.5 * x) * Math.exp(-3.5 * x)) / (1 - 4.5 * Math.exp(-3.5));
+    const frames = [];
+    for (let f = 0; f <= FRAMES; f++) {
+      const front = spring(f / FRAMES) * (1 + BAND);
+      let d = '';
+      for (let r = 0; r < rows; r++) {
+        const y = r * cell;
+        for (let c = 0; c < cols; c++) {
+          const q = (front - dist[r * cols + c]) / BAND;
+          if (q <= 0) continue;
+          if (q >= 1) {
+            // A run of full cells is one rectangle, 1px over its right and bottom neighbours so that no seam
+            // shows between rows at fractional device pixel ratios.
+            const c0 = c;
+            while (c + 1 < cols && (front - dist[r * cols + c + 1]) / BAND >= 1) c++;
+            d += `M${c0 * cell} ${y}h${(c - c0 + 1) * cell + 1}v${cell + 1}H${c0 * cell}z`;
+          } else {
+            const side = Math.ceil(q * STEPS) / STEPS * cell, o = (cell - side) / 2;
+            d += `M${c * cell + o} ${y + o}h${side}v${side}h${-side}z`;
+          }
+        }
+      }
+      frames.push({ clipPath: `path("${d || 'M0 0z'}")`, easing: 'step-end' });
+    }
+    root.animate(frames, { duration: FRAMES * 1000 / 60, pseudoElement: '::view-transition-new(root)', fill: 'both' });
+  };
+  let themeVt = null;
+  let themeAsked = themeMode;
+  const reducedMotion = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   if (themeBtn) {
     const order = ['auto', 'dark', 'daylight'];
-    themeBtn.addEventListener('click', () => applyThemeMode(order[(order.indexOf(themeMode) + 1) % order.length], true));
+    themeBtn.addEventListener('click', () => {
+      // Step from the mode already asked for: a second click inside a running reveal must advance, not repeat.
+      const wasLight = resolveLight(themeAsked);
+      const next = order[(order.indexOf(themeAsked) + 1) % order.length];
+      themeAsked = next;
+      // Same polarity (auto -> dark on a dark OS): nothing visible changes, so nothing animates.
+      // Otherwise the new polarity arrives as pixel blocks growing outwards from this button (View Transitions
+      // API): the DOM and the 3D backdrop change as one image. Without the API, or with reduced motion, it is
+      // an instant swap.
+      const flips = resolveLight(next) !== wasLight;
+      if (!flips || reducedMotion || isSnap || typeof document.startViewTransition !== 'function') { applyThemeMode(next, true); return; }
+      const r = themeBtn.getBoundingClientRect();
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      root.classList.add('is-theme-vt');
+      const vt = document.startViewTransition(async () => {
+        // Apply the latest request, not the one this click captured: a skipped transition still runs its
+        // callback, possibly after a newer click was already applied.
+        applyThemeMode(themeAsked, true);
+        // Images of the other polarity (plates, themed screenshots) are fetched only now. Hold the reveal until
+        // the ones on screen have pixels (600 ms at most), so the blocks never open onto an empty frame.
+        const vh = window.innerHeight;
+        const pending = Array.from(document.querySelectorAll('.mobile-plate-img, img[data-dark-src][data-light-src]')).filter((img) => {
+          if (img.offsetParent === null || (img.complete && img.naturalWidth > 0)) return false;
+          const box = img.getBoundingClientRect();
+          return box.bottom > 0 && box.top < vh;
+        });
+        if (pending.length) {
+          pending.forEach((img) => { img.loading = 'eager'; });
+          await Promise.race([Promise.all(pending.map((img) => img.decode().catch(() => {}))), new Promise((done) => setTimeout(done, 600))]);
+        }
+      });
+      themeVt = vt;
+      // A second click before the reveal ends skips this transition: that rejects `ready`, which is expected.
+      // If the clip cannot be animated, both images have no animation left and the swap is instant.
+      vt.ready.then(() => pixelReveal(cx, cy)).catch(() => {});
+      vt.finished.finally(() => { if (themeVt === vt) { themeVt = null; root.classList.remove('is-theme-vt'); } });
+    });
   }
 
   // ── Copy buttons
+  const copyText = async (text) => {
+    try {
+      if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; }
+    } catch {}
+    try {
+      const back = document.activeElement;
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      if (back && typeof back.focus === 'function') back.focus({ preventScroll: true });
+      return ok;
+    } catch { return false; }
+  };
+  // The visible tag swap is decoration (aria-hidden); assistive tech hears it from this status region.
+  const copyStatus = document.createElement('div');
+  copyStatus.className = 'sr-only';
+  copyStatus.setAttribute('role', 'status');
+  document.body.appendChild(copyStatus);
   document.querySelectorAll('[data-copy]').forEach((btn) => {
+    let timer = 0;
     btn.addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText(btn.dataset.copy); } catch {}
-      const tag = btn.querySelector('.copy-tag');
-      if (!tag) return;
-      tag.textContent = lang === 'zh' ? '已复制' : 'Copied';
-      setTimeout(() => { tag.textContent = lang === 'zh' ? tag.dataset.zh : tag.dataset.en; }, 1400);
+      // Only say "Copied" when something reached the clipboard.
+      if (!(await copyText(btn.dataset.copy))) return;
+      btn.classList.add('is-copied');
+      copyStatus.textContent = lang === 'zh' ? '已复制' : 'Copied';
+      clearTimeout(timer);
+      timer = setTimeout(() => { btn.classList.remove('is-copied'); copyStatus.textContent = ''; }, 1400);
     });
   });
+
+  // ── Segmented controls: one selection pill that slides between segments (never two pills cross-fading).
+  // A clipped overlay repeats the labels in the selected colours, so text inverts exactly where the pill is.
+  const segs = [];
+  const measureSeg = (seg) => {
+    const on = seg.el.querySelector(':scope > .is-on');
+    if (!on) return;
+    // Fractional boxes: offsetLeft/offsetWidth round each side on its own and leave the pill a pixel off.
+    const box = seg.el.getBoundingClientRect();
+    const r = on.getBoundingClientRect();
+    seg.el.style.setProperty('--seg-l', `${(r.left - box.left).toFixed(2)}px`);
+    seg.el.style.setProperty('--seg-r', `${(box.right - r.right).toFixed(2)}px`);
+  };
+  const syncSegs = () => segs.forEach(measureSeg);
+  document.querySelectorAll('.seg').forEach((el) => {
+    const items = Array.from(el.children);
+    const hi = document.createElement('div');
+    hi.className = 'seg-hi';
+    hi.setAttribute('aria-hidden', 'true');
+    for (const it of items) {
+      const sp = document.createElement('span');
+      sp.textContent = it.textContent;
+      if (it.dataset.en && it.dataset.zh) { sp.dataset.en = it.dataset.en; sp.dataset.zh = it.dataset.zh; }
+      hi.appendChild(sp);
+    }
+    el.appendChild(hi);
+    const seg = { el };
+    segs.push(seg);
+    measureSeg(seg);
+    el.classList.add('has-thumb');
+    new MutationObserver(() => measureSeg(seg)).observe(el, { subtree: true, attributes: true, attributeFilter: ['class'] });
+    if ('ResizeObserver' in window) new ResizeObserver(() => measureSeg(seg)).observe(el);
+  });
+  langHooks.push(syncSegs);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(syncSegs);
+  // The first placement is a fact, not an event: arm the slide only after it has been painted.
+  requestAnimationFrame(() => requestAnimationFrame(() => segs.forEach((seg) => seg.el.classList.add('is-armed'))));
 
   const onceVisible = (el, fn, threshold = 0.35) => {
     if (!el) return;
@@ -107,19 +247,38 @@ export async function initSite({ sculpture, brandKey }) {
       screenreplay: { ar: '1600 / 1002', en: 'ScreenReplay. Hardware-encoded desktop timeline replay.', zh: 'ScreenReplay：硬件编码的桌面时间线回放。', href: 'https://github.com/AFK-surf/screenreplay', link: 'AFK-surf/screenreplay ↗' },
     };
     let active = 'arc';
+    // Only the first frame is part of the page load. The other two are fetched once the visitor shows
+    // interest (the section is on screen and the browser is idle, or a tab is hovered, focused or chosen).
+    const ensureShots = () => shots.forEach((img) => {
+      if (img.dataset.src && !img.getAttribute('src')) img.src = img.dataset.src;
+    });
     const activate = (id) => {
       active = id;
+      if (id !== 'arc') ensureShots();
       const m = META[id];
       pills.forEach((b) => b.classList.toggle('is-on', b.dataset.shotTab === id));
-      shots.forEach((img) => img.classList.toggle('is-on', img.dataset.shotId === id));
-      showFrame.style.setProperty('--ar', m.ar);
+      // Swap frames only once the chosen one has pixels: the current frame stays up while it loads.
+      const target = Array.from(shots).find((img) => img.dataset.shotId === id);
+      const reveal = () => {
+        if (active !== id) return;
+        shots.forEach((img) => img.classList.toggle('is-on', img === target));
+        showFrame.style.setProperty('--ar', m.ar);
+      };
+      if (target.complete && target.naturalWidth > 0) reveal();
+      else target.addEventListener('load', reveal, { once: true });
       capEl.textContent = lang === 'zh' ? m.zh : m.en;
       linkEl.href = m.href;
       linkEl.textContent = m.link;
     };
-    pills.forEach((b) => b.addEventListener('click', () => activate(b.dataset.shotTab)));
+    pills.forEach((b) => {
+      b.addEventListener('click', () => activate(b.dataset.shotTab));
+      b.addEventListener('pointerenter', ensureShots, { once: true });
+      b.addEventListener('focus', ensureShots, { once: true });
+    });
     langHooks.push(() => activate(active));
     activate('arc');
+    if (isSnap) ensureShots();
+    else onceVisible(showRoot, () => (window.requestIdleCallback ? requestIdleCallback(ensureShots, { timeout: 3000 }) : setTimeout(ensureShots, 1200)), 0.05);
   }
 
   // ── Invar 02: one state change, two architectures. Counts are read from the mock's own DOM.
@@ -405,6 +564,28 @@ export async function initSite({ sculpture, brandKey }) {
     reveals.forEach((el) => io.observe(el));
   }
 
+  // ── Primary nav: mark the section under the reading line (sections without a nav entry mark nothing)
+  const spyLinks = new Map();
+  document.querySelectorAll('.nav-links a[href^="#"]').forEach((a) => {
+    const sec = document.getElementById(a.getAttribute('href').slice(1));
+    if (sec) spyLinks.set(sec, a);
+  });
+  if (spyLinks.size && 'IntersectionObserver' in window && !isSnap) {
+    const stops = Array.from(document.querySelectorAll('main > section, .mid > section'));
+    const live = new Set();
+    const spy = new IntersectionObserver((es) => {
+      for (const e of es) { if (e.isIntersecting) live.add(e.target); else live.delete(e.target); }
+      let cur = null;
+      for (const sec of stops) if (live.has(sec)) cur = sec;
+      spyLinks.forEach((a, sec) => {
+        const on = sec === cur;
+        a.classList.toggle('is-current', on);
+        if (on) a.setAttribute('aria-current', 'location'); else a.removeAttribute('aria-current');
+      });
+    }, { rootMargin: '-42% 0px -57% 0px' });
+    stops.forEach((sec) => spy.observe(sec));
+  }
+
   // ── Scroll choreography (rAF-coalesced, zero layout reads during scroll)
   const heroEl = document.getElementById('top');
   const progressEl = document.querySelector('.topbar-progress');
@@ -426,16 +607,67 @@ export async function initSite({ sculpture, brandKey }) {
   refreshDocH();
   updateScrollChoreo();
 
-  // ── Persistent 3D backdrop (locked v18 obsidian sculpture + v24 lensing)
+  // ── Backdrop. Phones and narrow windows show the pre-rendered studio plates and never download the WebGL
+  // sculpture module; everything else mounts the live 3D backdrop (locked v18 obsidian sculpture + v24 lensing).
+  // The inline boot script in <head> already made this choice before first paint; the same test runs here
+  // only when that script did not.
+  const bootChoice = root.dataset.backdrop;
+  const coarse = Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  const usePlates = bootChoice ? bootChoice === 'plates' : (qs.get('plate') !== '1' && (coarse || window.innerWidth <= 900));
   const canvas = document.getElementById('bg-canvas');
-  if (canvas) {
-    backdropCtrl = await mountSculptureBackdrop({
+  const mountWebgl = async () => {
+    if (!canvas) return;
+    const { mountSculptureBackdrop } = await import('./sculpture-hero.mjs');
+    const mountedLight = currentLightUI;
+    const ctrl = await mountSculptureBackdrop({
       canvas,
       sculpture,
       wasmUrl: './assets/brand_rt.wasm',
-      initialTheme: currentLightUI ? 'daylight' : 'dark',
+      initialTheme: mountedLight ? 'daylight' : 'dark',
       onScrollFrame: () => updateScrollChoreo(),
       onReady: ({ firstFrameMs, sizeKB, wasmActive, mode }) => { window.__siteReady = { brandKey, firstFrameMs, sizeKB, wasmActive, mode }; },
     });
+    backdropCtrl = ctrl;
+    // The theme may have been switched while the module and its Wasm were still loading.
+    if (currentLightUI !== mountedLight) ctrl.setTheme(currentLightUI ? 'daylight' : 'dark');
+  };
+  if (usePlates) {
+    const t0 = performance.now();
+    root.classList.add('is-mobile-plates');
+    const plateEls = Array.from(document.querySelectorAll('.mobile-plate-img'));
+    let scheduled = false;
+    const drift = () => {
+      scheduled = false;
+      if (reducedMotion) return;
+      const vh = window.innerHeight || 844;
+      for (const img of plateEls) {
+        const r = img.parentElement.getBoundingClientRect();
+        const p = Math.max(-1, Math.min(1, (r.top + r.height * 0.5 - vh * 0.5) / vh));
+        img.style.transform = `translate3d(0, ${(p * -14).toFixed(1)}px, 0) scale(${(1.03 - Math.abs(p) * 0.03).toFixed(3)})`;
+      }
+    };
+    const scheduleDrift = () => { if (!scheduled) { scheduled = true; requestAnimationFrame(drift); } };
+    window.addEventListener('scroll', scheduleDrift, { passive: true });
+    window.addEventListener('resize', scheduleDrift, { passive: true });
+    drift();
+    // A plate that was display:none has no box until its polarity is shown: place it when the theme changes.
+    backdropCtrl = { setTheme() { drift(); } };
+    window.__siteReady = { brandKey, firstFrameMs: Math.round(performance.now() - t0), sizeKB: '0.0', wasmActive: false, mode: 'mobile-plates' };
+    // A desktop window that merely started narrow: once it is widened past the breakpoint the plates give way
+    // to the live backdrop (their <picture> sources go blank there), instead of leaving the hero empty.
+    if (!coarse) {
+      const widen = () => {
+        if (window.innerWidth <= 900) return;
+        window.removeEventListener('resize', widen);
+        window.removeEventListener('scroll', scheduleDrift);
+        window.removeEventListener('resize', scheduleDrift);
+        root.classList.remove('is-mobile-plates');
+        root.dataset.backdrop = 'webgl';
+        mountWebgl();
+      };
+      window.addEventListener('resize', widen, { passive: true });
+    }
+  } else {
+    await mountWebgl();
   }
 }
