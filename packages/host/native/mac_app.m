@@ -2332,7 +2332,8 @@ void mb_host_window_show(void) {
     if (window_held && !window_shown) {
       window_shown = YES;
       window_to_show = NO;
-      w.ignoresMouseEvents = NO;
+      MBWinSlot *slot0 = win_slots ? win_slots[@0] : nil;
+      w.ignoresMouseEvents = slot0 ? slot0.ignoresMouseEvents : NO;
       w.alphaValue = 1;
     }
     bring_back();
@@ -2424,7 +2425,7 @@ static NSScreen *mac_screen_at_point(NSPoint loc, NSArray<NSScreen *> *screens) 
     rects[i * 4 + 2] = f.size.width;
     rects[i * 4 + 3] = f.size.height;
   }
-  int idx = mb_screen_index_for_point(loc.x, loc.y, rects, (int)n);
+  int idx = mb_screen_index_for_point(loc.x, loc.y, rects, (int)n, 1);
   if (rects != stack_rects) free(rects);
   if (idx >= 0 && (NSUInteger)idx < n) return screens[(NSUInteger)idx];
   return screens.firstObject;
@@ -2479,7 +2480,10 @@ void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
   MBWinSlot *slot = win_slots[@(wid)];
   if (!slot || !slot.win || slot.embedded) return;
   slot.ignoresMouseEvents = ignores ? YES : NO;
-  slot.win.ignoresMouseEvents = slot.ignoresMouseEvents;
+  // Keep an alpha=0 held window click-through until `held_shown` / `window_shown_now` / `mb_host_window_show`
+  // reveals it and applies `slot.ignoresMouseEvents`.
+  BOOL held_hidden = (slot.view && slot.view.held) || (wid == 0 && window_held && !window_shown);
+  if (!held_hidden) slot.win.ignoresMouseEvents = slot.ignoresMouseEvents;
 }
 
 // Runtime-loaded ScreenCaptureKit protocols (zero link-time ScreenCaptureKit.framework dependency;
@@ -3404,7 +3408,6 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       }
       MBWinSlot *slot = wid > 0 ? win_slots[@(wid)] : nil;
       if (!slot) return 0;
-      if (slot.panel) return mac_focus_window_no_activate(slot);
       if (slot.win.miniaturized) [slot.win deminiaturize:nil];
       if (!slot.win.isVisible || slot.win.isMiniaturized || (slot.win.occlusionState & NSWindowOcclusionStateVisible) == 0)
         slot.revealing = YES;
@@ -3415,6 +3418,18 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 9: {
       MBWinSlot *slot = wid > 0 ? win_slots[@(wid)] : nil;
       return mac_focus_window_no_activate(slot);
+    }
+    case 10: {
+      MBWinSlot *slot = wid > 0 ? win_slots[@(wid)] : nil;
+      if (!slot || !slot.win || slot.embedded) return 0;
+      NSScreen *scr = mac_screen_at_cursor();
+      if (!scr) return 0;
+      if (slot.win.screen != scr) {
+        NSRect cur = slot.win.frame;
+        NSRect sf = scr.frame;
+        [slot.win setFrameOrigin:NSMakePoint(sf.origin.x, NSMaxY(sf) - cur.size.height)];
+      }
+      return 1;
     }
     case 3: {
       MBWinSlot *slot = wid > 0 ? win_slots[@(wid)] : nil;

@@ -93,6 +93,7 @@ struct WindowOverlayHooks {
   mut screen_work_area_at_cursor : () -> (Double, Double, Double, Double)
   mut screen_full_bounds_at_cursor : () -> (Double, Double, Double, Double)
   mut window_focus_no_activate : (Int) -> Bool
+  mut window_move_to_cursor_screen : (Int) -> Bool
 }
 
 struct DesktopSystemHooks {
@@ -315,6 +316,7 @@ fn window_overlay_hooks_noop() -> WindowOverlayHooks {
     screen_work_area_at_cursor: fn() -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
     screen_full_bounds_at_cursor: fn() -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
     window_focus_no_activate: fn(_wid : Int) -> Bool { false },
+    window_move_to_cursor_screen: fn(_wid : Int) -> Bool { false },
   }
 }
 
@@ -340,15 +342,18 @@ pub fn set_window_overlay_ext_hooks(
 }
 
 /// Installs cursor-display and non-activating panel focus overlay hooks
-/// (`screen_work_area_at_cursor`, `screen_full_bounds_at_cursor`, `window_focus_no_activate`).
+/// (`screen_work_area_at_cursor`, `screen_full_bounds_at_cursor`, `window_focus_no_activate`,
+/// `window_move_to_cursor_screen`).
 pub fn set_window_overlay_cursor_hooks(
   screen_work_area_at_cursor : () -> (Double, Double, Double, Double),
   screen_full_bounds_at_cursor : () -> (Double, Double, Double, Double),
   window_focus_no_activate : (Int) -> Bool,
+  window_move_to_cursor_screen : (Int) -> Bool,
 ) -> Unit {
   window_overlay_hooks.screen_work_area_at_cursor = screen_work_area_at_cursor
   window_overlay_hooks.screen_full_bounds_at_cursor = screen_full_bounds_at_cursor
   window_overlay_hooks.window_focus_no_activate = window_focus_no_activate
+  window_overlay_hooks.window_move_to_cursor_screen = window_move_to_cursor_screen
 }
 
 /// Resets desktop overlay window hooks to no-ops (called automatically by `set_host_ext`).
@@ -361,6 +366,7 @@ pub fn reset_window_overlay_hooks() -> Unit {
   window_overlay_hooks.screen_work_area_at_cursor = d.screen_work_area_at_cursor
   window_overlay_hooks.screen_full_bounds_at_cursor = d.screen_full_bounds_at_cursor
   window_overlay_hooks.window_focus_no_activate = d.window_focus_no_activate
+  window_overlay_hooks.window_move_to_cursor_screen = d.window_move_to_cursor_screen
 }
 
 let saved_window_overlay_hooks : WindowOverlayHooks = window_overlay_hooks_noop()
@@ -375,6 +381,7 @@ pub fn save_window_overlay_hooks() -> Unit {
   saved_window_overlay_hooks.screen_work_area_at_cursor = window_overlay_hooks.screen_work_area_at_cursor
   saved_window_overlay_hooks.screen_full_bounds_at_cursor = window_overlay_hooks.screen_full_bounds_at_cursor
   saved_window_overlay_hooks.window_focus_no_activate = window_overlay_hooks.window_focus_no_activate
+  saved_window_overlay_hooks.window_move_to_cursor_screen = window_overlay_hooks.window_move_to_cursor_screen
   has_saved_window_overlay_hooks[0] = true
 }
 
@@ -389,6 +396,7 @@ pub fn restore_window_overlay_hooks() -> Unit {
     window_overlay_hooks.screen_work_area_at_cursor = saved_window_overlay_hooks.screen_work_area_at_cursor
     window_overlay_hooks.screen_full_bounds_at_cursor = saved_window_overlay_hooks.screen_full_bounds_at_cursor
     window_overlay_hooks.window_focus_no_activate = saved_window_overlay_hooks.window_focus_no_activate
+    window_overlay_hooks.window_move_to_cursor_screen = saved_window_overlay_hooks.window_move_to_cursor_screen
   }
 }
 
@@ -936,6 +944,18 @@ pub fn window_focus_no_activate(wid : Int) -> Bool {
     return false
   }
   (window_overlay_hooks.window_focus_no_activate)(wid)
+}
+
+/// Moves secondary window `wid` (`> 0`) onto the display currently containing the OS mouse cursor
+/// (without activating it or changing its size) so subsequent `screen_work_area(wid)`,
+/// `screen_full_bounds(wid)`, `window_set_frame(wid, ...)`, and `display_capture_to_layer(wid, ...)`
+/// operate cleanly at the cursor display's exact DPI even under mixed-DPI Windows multi-monitor setups.
+/// Returns `false` if `wid <= 0`, the window is closed/embedded, or unsupported (Linux/mobile/web).
+pub fn window_move_to_cursor_screen(wid : Int) -> Bool {
+  if wid <= 0 {
+    return false
+  }
+  (window_overlay_hooks.window_move_to_cursor_screen)(wid)
 }
 
 /// Shows or hides the macOS Dock icon by switching `NSApplicationActivationPolicy` between

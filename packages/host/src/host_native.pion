@@ -575,6 +575,9 @@ fn screen_full_bounds_at_cursor() -> (Double, Double, Double, Double) {
 fn window_focus_no_activate(wid : Int) -> Bool {
   windows(9, wid, "") != 0
 }
+fn window_move_to_cursor_screen(wid : Int) -> Bool {
+  windows(10, wid, "") != 0
+}
 fn display_capture_at_cursor(layer_id : Int, max_dim : Int) -> Int {
   c_display_capture_at_cursor(layer_id, max_dim)
 }

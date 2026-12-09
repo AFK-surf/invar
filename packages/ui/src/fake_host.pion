@@ -134,6 +134,13 @@ fn FakeHost::install_window_overlay_hooks(self : FakeHost, work_w : Double, work
       }
       open
     },
+    fn(wid : Int) -> Bool {
+      let open = wid > 0 && wid <= self.window_ids && !self.window_ids_closed.contains(wid)
+      if open {
+        self.lifecycle_log.push("window_move_to_cursor_screen:" + wid.to_string())
+      }
+      open
+    },
   )
 }
 

@@ -164,11 +164,15 @@ static inline int mb_capture_inflight_finish(mb_capture_inflight *t, int32_t req
 }
 
 // Selects the display index containing `(px, py)` from `n` screen rectangles packed as
-// `[x0, y0, w0, h0, x1, y1, w1, h1, ...]`: prefers half-open containment `[x, x+w) x [y, y+h)`,
-// and falls back to the nearest rectangle by squared Euclidean distance (so a cursor slammed against
-// a monitor's maxX/maxY edge still resolves to that monitor instead of snapping to display 0).
+// `[x0, y0, w0, h0, x1, y1, w1, h1, ...]`:
+// - `y_upper_inclusive == 0`: top-left convention `[x, x+w) x [y, y+h)`.
+// - `y_upper_inclusive != 0`: Cocoa bottom-left convention `[x, x+w) x (y, y+h]` matching
+//   `NSEvent.mouseLocation` (where Quartz top row `y=0` maps to Cocoa `y=maxY`, so stacked monitors
+//   assign the lower monitor's top menu bar row to the lower monitor rather than the monitor above).
+// Falls back to the nearest rectangle by squared Euclidean distance for outer display edges.
 // Returns `-1` when `n <= 0` or `rects4 == NULL` or no rectangle has positive dimensions.
-static inline int mb_screen_index_for_point(double px, double py, const double *rects4, int n) {
+static inline int mb_screen_index_for_point(
+    double px, double py, const double *rects4, int n, int y_upper_inclusive) {
   if (!rects4 || n <= 0) return -1;
   for (int i = 0; i < n; i++) {
     double x = rects4[i * 4 + 0];
@@ -176,7 +180,9 @@ static inline int mb_screen_index_for_point(double px, double py, const double *
     double w = rects4[i * 4 + 2];
     double h = rects4[i * 4 + 3];
     if (w <= 0.0 || h <= 0.0) continue;
-    if (px >= x && px < x + w && py >= y && py < y + h) return i;
+    int in_x = (px >= x && px < x + w);
+    int in_y = y_upper_inclusive ? (py > y && py <= y + h) : (py >= y && py < y + h);
+    if (in_x && in_y) return i;
   }
   int best = -1;
   double best_d2 = 0.0;

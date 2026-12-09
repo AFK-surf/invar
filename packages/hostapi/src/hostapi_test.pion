@@ -932,7 +932,9 @@ test "window overlay hooks: WindowLevel, screen_work_area sanitization, window_s
   debug_assert(screen_work_area_at_cursor() == (0.0, 0.0, 0.0, 0.0), "noop cursor work area is zero")
   debug_assert(screen_full_bounds_at_cursor() == (0.0, 0.0, 0.0, 0.0), "noop cursor full bounds is zero")
   debug_assert(!window_focus_no_activate(1), "noop focus_no_activate returns false")
+  debug_assert(!window_move_to_cursor_screen(1), "noop move_to_cursor_screen returns false")
   let focus_calls : Array[Int] = []
+  let move_calls : Array[Int] = []
   let bad_cursor = [false]
   set_window_overlay_cursor_hooks(
     fn() -> (Double, Double, Double, Double) {
@@ -945,6 +947,10 @@ test "window overlay hooks: WindowLevel, screen_work_area sanitization, window_s
       focus_calls.push(wid)
       wid == 3
     },
+    fn(wid : Int) -> Bool {
+      move_calls.push(wid)
+      wid == 3
+    },
   )
   debug_assert(screen_work_area_at_cursor() == (1920.0, 25.0, 2560.0, 1415.0), "cursor work area forwarded")
   debug_assert(screen_full_bounds_at_cursor() == (1920.0, 0.0, 2560.0, 1440.0), "cursor full bounds forwarded")
@@ -953,14 +959,17 @@ test "window overlay hooks: WindowLevel, screen_work_area sanitization, window_s
   debug_assert(screen_full_bounds_at_cursor() == (0.0, 0.0, 0.0, 0.0), "non-positive cursor full bounds sanitized")
   bad_cursor[0] = false
   debug_assert(!window_focus_no_activate(0) && !window_focus_no_activate(-1), "wid<=0 short-circuits focus_no_activate")
-  debug_assert(focus_calls.length() == 0, "invalid wids never invoke focus_no_activate hook")
+  debug_assert(!window_move_to_cursor_screen(0) && !window_move_to_cursor_screen(-1), "wid<=0 short-circuits move_to_cursor_screen")
+  debug_assert(focus_calls.length() == 0 && move_calls.length() == 0, "invalid wids never invoke hooks")
   debug_assert(window_focus_no_activate(3) && !window_focus_no_activate(4), "valid wid forwarded")
+  debug_assert(window_move_to_cursor_screen(3) && !window_move_to_cursor_screen(4), "valid move wid forwarded")
   debug_assert(focus_calls.length() == 2 && focus_calls[0] == 3 && focus_calls[1] == 4, "focus_no_activate calls logged")
+  debug_assert(move_calls.length() == 2 && move_calls[0] == 3 && move_calls[1] == 4, "move_to_cursor_screen calls logged")
   save_window_overlay_hooks()
   set_host_ext(HostExt::noop())
-  debug_assert(screen_full_bounds_at_cursor() == (0.0, 0.0, 0.0, 0.0) && !window_focus_no_activate(3), "set_host_ext resets cursor hooks")
+  debug_assert(screen_full_bounds_at_cursor() == (0.0, 0.0, 0.0, 0.0) && !window_focus_no_activate(3) && !window_move_to_cursor_screen(3), "set_host_ext resets cursor hooks")
   restore_window_overlay_hooks()
-  debug_assert(screen_full_bounds_at_cursor() == (1920.0, 0.0, 2560.0, 1440.0) && window_focus_no_activate(3), "restore restores cursor hooks")
+  debug_assert(screen_full_bounds_at_cursor() == (1920.0, 0.0, 2560.0, 1440.0) && window_focus_no_activate(3) && window_move_to_cursor_screen(3), "restore restores cursor hooks")
   set_host_ext(prev)
 }
 
