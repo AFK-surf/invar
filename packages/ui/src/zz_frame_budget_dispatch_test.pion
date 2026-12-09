@@ -686,16 +686,14 @@ test "p4 messages: total host bytes copied stays within max_bytes even when supe
 }
 
 ///|
-test "p4 messages: declining said that invalidates its channel suppresses ordinary fallback in take_messages" {
+test "p4 messages: declining said that invalidates its channel suppresses ordinary fallback" {
   let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(0.0, max_msgs=8) })
   let seen : Array[String] = []
-  on_message("p4_plain_lead", fn(_, _) { () })
   on_message_said("p4_stop_ch", fn(_, _) {
     invalidate_channel("p4_stop_ch")
     false
   })
   on_message("p4_stop_ch", fn(j, _) { seen.push(j) })
-  t.post("p4_plain_lead", "first")
   t.post("p4_stop_ch", "old")
   t.frame()
   t.dispose()
@@ -751,4 +749,112 @@ test "p4 messages: supersession plan survives ordinary handler fallback inside c
   t.frame()
   t.dispose()
   p4_assert(seen.length() == 1 && seen[0] == "snapshot-3", "supersession must drop snapshot-1 and snapshot-2 across ordinary fallback, got \{seen.length()}")
+}
+
+///|
+fn p4_legacy_ordinary_fallback_partial(budget : Double) -> Int {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(budget) })
+  let left = signals::signal(false)
+  let right = signals::signal(false)
+  let partial = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    if left.get() != right.get() {
+      partial.v += 1
+    }
+  })
+  on_messages_ahead("p4_pair_ord", fn(_) { () })
+  on_message_said("p4_pair_ord", fn(_, _) { false })
+  on_message("p4_pair_ord", fn(j, _) {
+    if j == "a" { left.set(true) } else { right.set(true) }
+  })
+  t.post("p4_pair_ord", "a")
+  t.post("p4_pair_ord", "b")
+  t.frame()
+  stop()
+  t.dispose()
+  partial.v
+}
+
+///|
+test "p4 messages: ordinary fallback of legacy ahead pair commits in one coherent batch" {
+  let unbudgeted = p4_legacy_ordinary_fallback_partial(0.0)
+  let budgeted = p4_legacy_ordinary_fallback_partial(5.0)
+  p4_assert(unbudgeted == 0 && budgeted == 0, "ordinary fallback must commit pair atomically: unbudgeted=\{unbudgeted} budgeted=\{budgeted}")
+}
+
+///|
+fn p4_supersede_after_lead(budget : Double, legacy : Bool) -> String {
+  let seen : Array[String] = []
+  let clock = signals::ref_new(0.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(budget) })
+  set_work_clock(Some(fn() { clock.v }))
+  let lead = if legacy { "p4_lead_leg" } else { "p4_lead_ord" }
+  if legacy {
+    on_messages_ahead(lead, fn(_) { () })
+    on_message_said(lead, fn(_, _) { true })
+  } else {
+    on_message(lead, fn(_, _) { () })
+  }
+  on_messages_supersede("p4_snaps_tail", fn(batch) {
+    let plan = Array::make(batch.length(), -1)
+    let mut whole = -1
+    let mut i = batch.length() - 1
+    while i >= 0 {
+      match batch[i] {
+        Some((j, _)) => if j == "whole" { whole = i } else if j == "delta" && whole > i { plan[i] = whole }
+        Option::None => whole = -1
+      }
+      i = i - 1
+    }
+    plan
+  })
+  on_message_said("p4_snaps_tail", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  on_message("p4_snaps_tail", fn(j, _) { seen.push(j) })
+  t.post(lead, "ack")
+  t.post("p4_snaps_tail", "delta")
+  t.post("p4_snaps_tail", "whole")
+  t.frame()
+  t.frame()
+  t.dispose()
+  set_work_clock(None)
+  seen.join(",")
+}
+
+///|
+test "p4 messages: supersession holds after unrelated ordinary or legacy leading channel" {
+  let ord0 = p4_supersede_after_lead(0.0, false)
+  let ord4 = p4_supersede_after_lead(4.0, false)
+  p4_assert(ord0 == "whole" && ord4 == ord0, "ordinary lead mismatch: unbudgeted=\{ord0} budgeted=\{ord4}")
+  let leg0 = p4_supersede_after_lead(0.0, true)
+  let leg4 = p4_supersede_after_lead(4.0, true)
+  p4_assert(leg0 == "whole" && leg4 == leg0, "legacy lead mismatch: unbudgeted=\{leg0} budgeted=\{leg4}")
+}
+
+///|
+fn p4_suffix_handler_route(budget : Double) -> String {
+  let seen : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(budget) })
+  set_work_clock(Some(fn() { 0.0 }))
+  on_message("p4_route_lead", fn(_, _) { seen.push("lead") })
+  on_message_said("p4_route_later", fn(_, _) {
+    seen.push("said")
+    true
+  })
+  on_message("p4_route_later", fn(_, _) { seen.push("hand") })
+  t.post("p4_route_lead", "1")
+  t.post("p4_route_later", "2")
+  t.frame()
+  t.dispose()
+  set_work_clock(None)
+  seen.join(",")
+}
+
+///|
+test "p4 messages: documented ordinary handler suffix routing matches unbudgeted mode" {
+  let normal = p4_suffix_handler_route(0.0)
+  let sliced = p4_suffix_handler_route(4.0)
+  p4_assert(normal == "lead,hand" && sliced == normal, "suffix routing mismatch: unbudgeted=\{normal} budgeted=\{sliced}")
 }

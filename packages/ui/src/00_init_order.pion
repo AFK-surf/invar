@@ -1656,7 +1656,8 @@ let frame_woken : signals::Ref[Bool] = signals::ref_new(false)
 
 let frame_wake_asked : signals::Ref[Bool] = signals::ref_new(false)
 
-let messages_in : Array[(String, String, Option[Bytes], Int, Bool, Bool, Int)] = []
+// (channel, json, bytes, epoch, taped, atomic_group_id, billed_frame)
+let messages_in : Array[(String, String, Option[Bytes], Int, Bool, Int, Int)] = []
 
 let messages_in_head : signals::Ref[Int] = signals::ref_new(0)
 
@@ -1665,6 +1666,8 @@ let messages_staged : Array[(String, String, Option[Bytes], Int, Int, Int)] = []
 let messages_staged_head : signals::Ref[Int] = signals::ref_new(0)
 
 let frame_budget_seq : signals::Ref[Int] = signals::ref_new(0)
+
+let messages_atomic_group_seq : signals::Ref[Int] = signals::ref_new(0)
 
 let frame_work_budget_ms : signals::Ref[Double] = signals::ref_new(0.0)
 
