@@ -43,6 +43,10 @@ pub fn page_shell_node(
   scroll? : view::Scroll,
   top_edge_blur? : Bool,
   bottom_edge_blur~ : Bool = false,
+  bottom_seam~ : Bool = true,
+  safe_top~ : Double = 0.0,
+  safe_bottom~ : Double = 0.0,
+  large_title~ : Bool = false,
   moves_window~ : Bool = false,
   loc~ : String = "",
 ) -> view::View {
@@ -63,21 +67,34 @@ pub fn page_shell_node(
     let s = surface_in(parent)
     if grouped { s.grouped_bg } else { s.canvas }
   }
+  let eff_scroll = match scroll {
+    Some(sc) => sc
+    None => view::Scroll::new()
+  }
   let eff_top_inset = fn() -> Double {
-    match top_inset {
+    let base = match top_inset {
       Some(v) => v
-      None => if has_header() { header_height + 16.0 } else { 0.0 }
+      None => if has_header() { header_height + (if large_title { 6.0 } else { 16.0 }) } else { 0.0 }
     }
+    safe_top + base
   }
   // `bottom_inset_by` (reactive, e.g. a bottom bar whose height changes) wins over `bottom_inset`.
   let eff_bottom_inset = fn() -> Double {
-    match bottom_inset_by {
+    let base = match bottom_inset_by {
       Some(f) => f()
       None =>
       match bottom_inset {
         Some(v) => v
         None => if has_bottom { bottom_height + 24.0 } else { 0.0 }
       }
+    }
+    safe_bottom + base
+  }
+  let collapse_p = fn() -> Double {
+    if !large_title {
+      1.0
+    } else {
+      clamp((eff_scroll.drawn_now() - 16.0) / 28.0, 0.0, 1.0)
     }
   }
   parent.box(loc=loc, fn(shell : view::View) -> Unit {
@@ -87,41 +104,38 @@ pub fn page_shell_node(
     .ground(view::Live::By(canvas_bg))
 
     // Layer 1: Full-height (100%) scroll viewport so content glides beneath floating glass chrome.
-    let _ = match scroll {
-      Some(sc) =>
-      ui::scroll_box(
-        shell,
-        fn(content : view::View) -> Unit {
-          content.padding(view::Live::By(fn() { (0.0, eff_top_inset(), 0.0, eff_bottom_inset()) }))
-          // `body` gets its own box so its padding / gap never overrides the shell's automatic insets.
-          let _ = content.box(fn(inner : view::View) -> Unit {
-            inner
-            .width_share(view::Live::Is(1.0))
-            .lends(surface_context_lent, SurfaceContext::Content)
-            body(inner)
-          })
-        },
-        scroll=sc,
-        fill=true,
-        loc=loc,
-      )
-      None =>
-      ui::scroll_box(
-        shell,
-        fn(content : view::View) -> Unit {
-          content.padding(view::Live::By(fn() { (0.0, eff_top_inset(), 0.0, eff_bottom_inset()) }))
-          // `body` gets its own box so its padding / gap never overrides the shell's automatic insets.
-          let _ = content.box(fn(inner : view::View) -> Unit {
-            inner
-            .width_share(view::Live::Is(1.0))
-            .lends(surface_context_lent, SurfaceContext::Content)
-            body(inner)
-          })
-        },
-        fill=true,
-        loc=loc,
-      )
-    }
+    let _ = ui::scroll_box(
+      shell,
+      fn(content : view::View) -> Unit {
+        content.padding(view::Live::By(fn() { (0.0, eff_top_inset(), 0.0, eff_bottom_inset()) }))
+        // `body` gets its own box so its padding / gap never overrides the shell's automatic insets.
+        let _ = content.box(fn(inner : view::View) -> Unit {
+          inner
+          .width_share(view::Live::Is(1.0))
+          .lends(surface_context_lent, SurfaceContext::Content)
+          if large_title {
+            inner.show(
+              fn() { title() != "" },
+              fn(lt_wrap : view::View) -> Unit {
+                lt_wrap
+                .padding(view::Live::Is((18.0, 0.0, 18.0, 2.0)))
+                .alpha(view::Live::By(fn() { 1.0 - collapse_p() }))
+                let _ = lt_wrap.box(fn(lt_txt : view::View) -> Unit {
+                  let _ = lt_txt
+                  .words(view::Live::By(title), look=words_at(34.0, weight=700, lines=1))
+                  .ink(view::Live::By(fn() { surface_in(lt_txt).ink }))
+                })
+              },
+              at_once=true,
+            )
+          }
+          body(inner)
+        })
+      },
+      scroll=eff_scroll,
+      fill=true,
+      loc=loc,
+    )
 
     // Layer 2: Soft progressive scroll-edge blur veils (`UIScrollEdgeEffect.soft`), zero hard hairlines.
     // No bare text over content, no blur: glass-island-only bars let content refract through them crisply.
@@ -131,11 +145,32 @@ pub fn page_shell_node(
         None => title() != "" || subtitle() != ""
       }
     }
-    let top_edge_h = fn(_v : view::View) -> Double { if top_blur_on() { header_height + 22.0 } else { 0.0 } }
+    let top_edge_h = fn(_v : view::View) -> Double {
+      if top_blur_on() {
+        if large_title {
+          let sy = eff_scroll.drawn_now()
+          (safe_top + header_height + 34.0) * clamp(sy / 20.0, 0.0, 1.0)
+        } else {
+          safe_top + header_height + 22.0
+        }
+      } else {
+        0.0
+      }
+    }
+    let top_fade_h = fn(v : view::View) -> Double {
+      let h = top_edge_h(v)
+      if h <= 0.0 {
+        0.0
+      } else if large_title || safe_top > 0.0 {
+        dmin(h, 44.0)
+      } else {
+        h
+      }
+    }
     liquid_scroll_edge_node(
       shell,
       top_edge_h,
-      top_edge_h,
+      top_fade_h,
       side=ScrollEdgeSide::Top,
       bg=canvas_bg,
       loc=loc,
@@ -151,7 +186,7 @@ pub fn page_shell_node(
         bg=canvas_bg,
         loc=loc,
       )
-    } else if has_bottom {
+    } else if has_bottom && bottom_seam {
       let composer_seam_fade = 18.0
       let _ = shell.box(loc=loc, fn(wrap : view::View) -> Unit {
         wrap
@@ -182,7 +217,7 @@ pub fn page_shell_node(
         top_overlay
         .over(view::Live::Is(true))
         .points(view::Live::Is(false))
-        .padding(view::Live::Is((14.0, 10.0, 14.0, 0.0)))
+        .padding(view::Live::Is((14.0, safe_top + 10.0, 14.0, 0.0)))
         let _ = top_overlay.box(fn(bar : view::View) -> Unit {
           bar
           .row(view::Live::Is(true))
@@ -223,11 +258,13 @@ pub fn page_shell_node(
               .lines_up(view::Live::Is(Some(view::Along::Middle)))
               .lies_along(view::Live::Is(view::Lies::Middle))
               .points(view::Live::Is(false))
+              .alpha(view::Live::By(fn() { collapse_p() }))
+              .offset(view::Live::By(fn() { (0.0, lerp(5.0, 0.0, collapse_p())) }))
               mid.show(
                 fn() { title() != "" },
                 fn(t_box : view::View) -> Unit {
                   let _ = t_box
-                  .words(view::Live::By(title), look=words_at(15.0, weight=600, lines=1))
+                  .words(view::Live::By(title), look=words_at(if large_title { 17.0 } else { 15.0 }, weight=600, lines=1))
                   .words_centered(view::Live::Is(true))
                   .ink(view::Live::By(fn() { surface_in(t_box).ink }))
                   .points(view::Live::Is(false))
@@ -276,12 +313,24 @@ pub fn page_shell_node(
           .over(view::Live::Is(true))
           .points(view::Live::Is(false))
           .lies_along(view::Live::Is(view::Lies::End))
-          .padding(view::Live::Is((14.0, 0.0, 14.0, 14.0)))
+          .padding(view::Live::Is((14.0, 0.0, 14.0, safe_bottom + 14.0)))
           .lends(surface_context_lent, SurfaceContext::Floating)
           b_fn(bot_overlay)
         })
       }
-      None => ()
+      None =>
+      if bottom_inset.unwrap_or(0.0) > 0.0 && safe_bottom > 0.0 {
+        let bot_h = safe_bottom + 78.0
+        let _ = liquid_scroll_edge_node(
+          shell,
+          fn(_v : view::View) -> Double { bot_h },
+          fn(_v : view::View) -> Double { 40.0 },
+          side=ScrollEdgeSide::Bottom,
+          bg=canvas_bg,
+          shield=false,
+          loc=loc,
+        )
+      }
     }
   })
 }

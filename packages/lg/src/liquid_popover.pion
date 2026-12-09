@@ -2289,3 +2289,9 @@ pub fn liquid_tooltip_node(
   )
   trigger
 }
+
+/// Wraps a boolean signal in a `view::transition`-aware reactive getter so overlays/routes
+/// mounted via `View::show(..., leave=...)` animate smoothly across enter and exit.
+pub fn transitioned_bool(parent : view::View, open : () -> Bool, within~ : view::View = parent) -> () -> Bool {
+  ovl_transitioned_bool(parent, open, within=within)
+}

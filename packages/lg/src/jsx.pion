@@ -1078,6 +1078,10 @@ pub fn PageShell(
   scroll? : view::Scroll,
   top_edge_blur? : Bool,
   bottom_edge_blur~ : Bool = false,
+  bottom_seam~ : Bool = true,
+  safe_top~ : Double = 0.0,
+  safe_bottom~ : Double = 0.0,
+  large_title~ : Bool = false,
   moves_window~ : Bool = false,
   children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
   loc~ : String = "",
@@ -1108,6 +1112,10 @@ pub fn PageShell(
     scroll?=scroll,
     top_edge_blur?=top_edge_blur,
     bottom_edge_blur=bottom_edge_blur,
+    bottom_seam=bottom_seam,
+    safe_top=safe_top,
+    safe_bottom=safe_bottom,
+    large_title=large_title,
     moves_window=moves_window,
     loc=loc,
   )
@@ -1211,6 +1219,74 @@ pub fn List(
     flat?=flat,
     glass=glass,
     radius?=radius,
+    loc=loc,
+  )
+}
+
+/// Apple iOS Navigation Push/Pop stack transition with base-page parallax, dimming scrim,
+/// and optional interactive left-edge swipe-back gesture.
+pub fn NavPush(
+  parent : view::View,
+  pushed_by~ : () -> Bool,
+  base~ : (view::View) -> Unit,
+  detail~ : (view::View) -> Unit,
+  on_pop? : () -> Unit,
+  edge_top~ : Double = 0.0,
+  edge_bottom~ : Double = 0.0,
+  edge_width~ : Double = 24.0,
+  loc~ : String = "",
+) -> view::View {
+  liquid_nav_push_node(
+    parent,
+    pushed_by,
+    base,
+    detail,
+    on_pop?=on_pop,
+    edge_top=edge_top,
+    edge_bottom=edge_bottom,
+    edge_width=edge_width,
+    loc=loc,
+  )
+}
+
+/// iOS 26/27 continuous Liquid Glass morph between a floating bottom tab bar + search orb
+/// and the 3-island expanded search dock (return orb + search pill + cancel orb).
+pub fn TabSearchDock(
+  parent : view::View,
+  labels~ : Array[String],
+  selected_by~ : () -> Int,
+  on_select~ : (Int) -> Unit,
+  field~ : ui::Field,
+  search_open_by~ : () -> Bool,
+  on_search_open~ : (Bool) -> Unit,
+  width~ : Double = 364.0,
+  height~ : Double = 60.0,
+  gap~ : Double = 12.0,
+  faces? : Array[(view::View, () -> Int64) -> Unit],
+  active_icons? : Array[IconKind],
+  placeholder~ : String = "Search",
+  submitted? : (String) -> Unit,
+  edited? : (String) -> Unit,
+  on_clear? : () -> Unit,
+  loc~ : String = "",
+) -> view::View {
+  liquid_tab_search_dock_node(
+    parent,
+    labels,
+    selected_by,
+    on_select,
+    field,
+    search_open_by,
+    on_search_open,
+    width=width,
+    height=height,
+    gap=gap,
+    faces?=faces,
+    active_icons?=active_icons,
+    placeholder=placeholder,
+    submitted?=submitted,
+    edited?=edited,
+    on_clear?=on_clear,
     loc=loc,
   )
 }

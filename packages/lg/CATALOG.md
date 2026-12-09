@@ -197,6 +197,8 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 - `lg::liquid_popover_node`、`lg::liquid_popover_button_node`、`lg::liquid_tooltip_node`
 - `lg::liquid_dialog_node` / `<lg::Dialog>`（70% 对称密度，`r=28, inset=12 -> 32pt 胶囊按钮 r=16`）
 - `lg::liquid_sheet_node` / `<lg::Sheet>`（80%→86% 双档 detent 响应）与 `lg::liquid_action_sheet_node`
+- `lg::liquid_nav_push_node` / `<lg::NavPush>`（iOS 导航推入/弹出栈：按容器自身宽度滑入与 `-28%` 底页视差、渐暗遮罩及可选左侧边缘右滑返回）
+- `lg::liquid_tab_search_dock_node` / `<lg::TabSearchDock>`（iOS 26/27 底部标签栏与搜索球连续液态玻璃形变：单颗左侧玻璃胶囊收拢为返回球 + 搜索胶囊 + 取消球，零交叉淡化）
 - `lg::liquid_drawer_node` / `<lg::Drawer>`（80% 浮岛侧栏抽屉，`DrawerSide::Leading | Trailing`）
 
 ---
@@ -211,7 +213,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 
 ## 五、光学物理原语与动效控制器（Optical Physics & Motion）
 
-- `liquid_merge_node` / `LiquidMerge`、`liquid_adaptive_surface_node` / `adaptive_glass`、`liquid_magnifier_node`、`liquid_progressive_blur_node`、`lg_glass_lift_surface`（静止 `strength <= 0.001` 零玻璃，浮升渐现单层玻璃）、`DampedDrag`、`InteractiveHighlight`、`dark_ctx` / `provide_dark` / `provide_dark_by` / `theme_node` / `<lg::Theme>`（同时传 `dark` 与 `dark_by` 时 `dark_by` 优先；都省略则重置回全局 `set_dark`）/ `is_dark_in` / `colors_in` / `colors_for` / `surface_in` / `surface_for` / `set_dark` / `is_dark` / `colors()` / `ui_theme()` / `words_at()` / `alpha()` / `over()`。
+- `liquid_merge_node` / `LiquidMerge`、`liquid_adaptive_surface_node` / `adaptive_glass`、`liquid_magnifier_node`、`liquid_progressive_blur_node`、`lg_glass_lift_surface`（静止 `strength <= 0.001` 零玻璃，浮升渐现单层玻璃）、`DampedDrag`、`InteractiveHighlight`、`dark_ctx` / `provide_dark` / `provide_dark_by` / `theme_node` / `<lg::Theme>`（同时传 `dark` 与 `dark_by` 时 `dark_by` 优先；都省略则重置回全局 `set_dark`）/ `is_dark_in` / `colors_in` / `colors_for` / `surface_in` / `surface_for` / `set_dark` / `is_dark` / `set_accent` / `accent_override_now` / `colors()` / `ui_theme()` / `words_at()` / `alpha()` / `over()`。
 
 ---
 

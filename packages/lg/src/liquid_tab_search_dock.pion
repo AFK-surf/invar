@@ -1,0 +1,411 @@
+// Authentic iOS 26/27 Bottom Tab Bar <-> Search Orb Continuous Liquid Glass Morph:
+// - Rest (p = 0): [ BottomTabs (292x60pt, r=30) ] + 12pt + ( Search Orb 60x60pt, r=30 ) = 364pt
+// - Expanded (p = 1): sleek 48pt-tall bottom-aligned 3-island iOS 26/27 Search dock:
+//     ( Active-Tab Return Orb 48x48pt ) + 10pt + [ Search Pill 248x48pt ] + 10pt + ( Cancel x Orb 48x48pt ) = 364pt
+// - Zero caret-on-placeholder collision: placeholder renders 4pt clear of caret when empty; clear button only appears when text > 0.
+
+import "headless"
+import "motion"
+import "signals"
+import "ui"
+import "view"
+
+pub fn liquid_tab_search_dock_node(
+  parent : view::View,
+  labels : Array[String],
+  selected : () -> Int,
+  on_select : (Int) -> Unit,
+  field : ui::Field,
+  search_open : () -> Bool,
+  set_search_open : (Bool) -> Unit,
+  width~ : Double = 364.0,
+  height~ : Double = 60.0,
+  gap~ : Double = 12.0,
+  faces? : Array[(view::View, () -> Int64) -> Unit],
+  active_icons? : Array[IconKind],
+  placeholder~ : String = "Search",
+  submitted? : (String) -> Unit,
+  edited? : (String) -> Unit,
+  on_clear? : () -> Unit,
+  loc~ : String = "",
+) -> view::View {
+  let search_h = 48.0
+  let exp_gap = 10.0
+  let rest_tabs_w = dmax(180.0, width - height - gap)
+  let exp_search_w = dmax(160.0, width - search_h * 2.0 - exp_gap * 2.0)
+  let exp_search_x0 = search_h + exp_gap
+  let exp_search_x1 = exp_search_x0 + exp_search_w
+  let exp_cancel_x0 = width - search_h
+  let rest_orb_x0 = width - height
+
+  let morph_way = motion::NodeWay::new(if signals::untracked(search_open) { 1.0 } else { 0.0 })
+  let search_orb_press = motion::NodeWay::new(0.0)
+  let return_orb_press = motion::NodeWay::new(0.0)
+  let cancel_orb_press = motion::NodeWay::new(0.0)
+  let tf = headless::TextField::new(fn() { placeholder })
+
+  parent.box(loc=loc, fn(stage : view::View) -> Unit {
+    stage
+    .width(view::Live::Is(Some(width)))
+    .height(view::Live::Is(Some(height)))
+    .shrink(view::Live::Is(0.0))
+    .points(view::Live::Is(false))
+
+    let sync_morph = fn(open : Bool) -> Unit {
+      if ui::reduced_motion() {
+        morph_way.put(if open { 1.0 } else { 0.0 })
+      } else {
+        morph_way.go(stage, if open { 1.0 } else { 0.0 }, motion::spring(ratio=0.88, stiffness=240.0, threshold=0.001))
+      }
+    }
+    stage.reacts(at_start=false, search_open, sync_morph)
+
+    let cur_h = fn(n : view::View) -> Double {
+      let p = clamp(morph_way.shown(n), 0.0, 1.0)
+      lerp(height, search_h, p)
+    }
+    let cur_dy = fn(n : view::View) -> Double { height - cur_h(n) }
+
+    // ── LEFT ISLAND: ONE single Liquid Glass BottomTabs pill + ONE Visual Anchor active icon (ZERO crossfade!) ──
+    stage.box(fn(left_slot : view::View) -> Unit {
+      left_slot
+      .over(view::Live::Is(true))
+      .width(view::Live::Is(Some(rest_tabs_w)))
+      .height(view::Live::Is(Some(height)))
+      .points(view::Live::Is(false))
+
+      // Always-mounted BottomTabs: morphs its OWN glass pill (292x60 <-> 48x48) and glides its OWN active icon at alpha === 1.0!
+      let _ = left_slot.box(fn(tabs_host : view::View) -> Unit {
+        tabs_host
+        .over(view::Live::Is(true))
+        .width(view::Live::Is(Some(rest_tabs_w)))
+        .height(view::Live::Is(Some(height)))
+        .points(view::Live::By(fn() { !search_open() }))
+        let _ = liquid_bottom_tabs_node(
+          tabs_host,
+          labels,
+          selected,
+          on_select,
+          height=height,
+          faces?=faces,
+          anchor_icons?=active_icons,
+          collapse=fn(v : view::View) -> Double { morph_way.shown(v) },
+          collapsed_size=search_h,
+          loc=loc,
+        )
+      })
+
+      // Transparent hit-only Return button over the collapsed 48x48pt orb (ZERO duplicate glass or icon!)
+      left_slot.show(
+        search_open,
+        fn(ret_hit : view::View) -> Unit {
+          ret_hit
+          .over(view::Live::Is(true))
+          .width(view::Live::Is(Some(search_h)))
+          .height(view::Live::Is(Some(search_h)))
+          .offset(view::Live::Is((0.0, height - search_h)))
+          let _ = headless::button(
+            ret_hit,
+            fn() { "Return to Tabs" },
+            fn(_e) -> Unit { set_search_open(false) },
+            fn(b : view::View, btn : headless::Button) -> Unit {
+              b
+              .width(view::Live::Is(Some(search_h)))
+              .height(view::Live::Is(Some(search_h)))
+              .radius(view::Live::Is(search_h * 0.5))
+              lg_inset_focus_ring(b, fn() { btn.focus_shown() })
+            },
+          )
+        },
+        leave=120.0,
+      )
+    })
+
+    // ── MIDDLE / RIGHT SEARCH ISLAND: (60x60 Search Orb at x=304..364) <-> (248x48 Sleek Search Pill at x=58..306) ──
+    stage.box(fn(search_slot : view::View) -> Unit {
+      search_slot
+      .over(view::Live::Is(true))
+      .width(view::Live::Is(Some(width)))
+      .height(view::Live::Is(Some(height)))
+      .points(view::Live::Is(false))
+
+      let search_bounds = fn(p : Double) -> (Double, Double, Double, Double) {
+        let sx0 = lerp(rest_orb_x0, exp_search_x0, p)
+        let sx1 = lerp(width, exp_search_x1, clamp(p * 1.5, 0.0, 1.0))
+        let sw = dmax(search_h, sx1 - sx0)
+        let vh = lerp(height, search_h, p)
+        (sx0, sx1, sw, vh)
+      }
+
+      let search_shape = fn(n : view::View) -> view::GroundShape {
+        let p = clamp(morph_way.shown(n), 0.0, 1.0)
+        let (sx0, _, sw, vh) = search_bounds(p)
+        let dy = height - vh
+        let cr = vh * 0.5
+        view::GroundShape::{ dx: sx0, dy, dw: sw - width, dh: vh - height, corners: Some((cr, cr, cr, cr)) }
+      }
+
+      // Morphing Search Liquid Glass capsule
+      search_slot.box(fn(sg : view::View) -> Unit {
+        let _ = sg
+        .over(view::Live::Is(true))
+        .width(view::Live::Is(Some(width)))
+        .height(view::Live::Is(Some(height)))
+        .radius(view::Live::Is(height * 0.5))
+        .points(view::Live::Is(false))
+        .shadow(view::Live::By(fn() { lg_bar_pill_shadow(is_dark_in(sg)) }))
+        .shadow_outside(view::Live::Is(true))
+        .ground_drawn(view::Live::By(fn() { search_shape(sg) }))
+        .glass(view::Live::By(fn() { Some(liquid_floating_glass(adaptive=true, dark=is_dark_in(sg))) }))
+        .edge(view::Live::By(fn() {
+          if sg.glass_solid() || ui::glass_solid() { lg_solid_edge(is_dark_in(sg)) } else { (0.0, clear) }
+        }))
+      })
+
+      // Magnifying glass icon gliding cleanly from orb center -> left inside expanded search pill
+      search_slot.box(fn(mag : view::View) -> Unit {
+        mag
+        .over(view::Live::Is(true))
+        .width(view::Live::Is(Some(20.0)))
+        .height(view::Live::Is(Some(20.0)))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .points(view::Live::Is(false))
+        .offset(view::Live::By(fn() {
+          let p = clamp(morph_way.shown(mag), 0.0, 1.0)
+          let sx0 = lerp(rest_orb_x0, exp_search_x0, p)
+          let vh = lerp(height, search_h, p)
+          let dy = (height - vh) + (vh - 20.0) * 0.5
+          (sx0 + lerp((height - 20.0) * 0.5, 15.0, p), dy)
+        }))
+        .scale(
+          view::Live::By(fn() {
+            let p = clamp(morph_way.shown(mag), 0.0, 1.0)
+            lerp(1.0, 0.85, p) * (1.0 - 0.07 * clamp(search_orb_press.shown(mag), 0.0, 1.0))
+          }),
+          about=view::Pivot::At(0.5, 0.5),
+        )
+        let _ = icon_node(
+          mag,
+          IconKind::Search,
+          size=20.0,
+          ink=fn() {
+            let p = clamp(morph_way.shown(mag), 0.0, 1.0)
+            let d = is_dark_in(mag)
+            lerp_color(colors_for(d).content, ovl_muted_ink(d), p)
+          },
+        )
+      })
+
+      // Collapsed Search Orb hit target (right 60x60pt)
+      let shown_orb = ovl_transitioned_bool(search_slot, fn() { !search_open() }, within=stage)
+      search_slot.show(
+        shown_orb,
+        fn(orb_hit : view::View) -> Unit {
+          orb_hit
+          .over(view::Live::Is(true))
+          .width(view::Live::Is(Some(height)))
+          .height(view::Live::Is(Some(height)))
+          .offset(view::Live::Is((rest_orb_x0, 0.0)))
+          let _ = headless::button(
+            orb_hit,
+            fn() { "Search" },
+            fn(_e) -> Unit {
+              set_search_open(true)
+              field.focus()
+            },
+            fn(b : view::View, btn : headless::Button) -> Unit {
+              b.reacts(at_start=false, fn() { btn.pressed() }, fn(on : Bool) -> Unit {
+                search_orb_press.go(b, if on { 1.0 } else { 0.0 }, motion::backdrop_press_spring)
+              })
+              b.width(view::Live::Is(Some(height))).height(view::Live::Is(Some(height))).radius(view::Live::Is(height * 0.5))
+              lg_inset_focus_ring(b, fn() { btn.focus_shown() })
+            },
+          )
+        },
+        leave=120.0,
+      )
+
+      // Expanded sleek 48pt Search input row (ZERO caret-on-placeholder collision; clear x ONLY when text > 0!)
+      let shown_exp = ovl_transitioned_bool(search_slot, search_open, within=stage)
+      search_slot.show(
+        shown_exp,
+        fn(exp_row : view::View) -> Unit {
+          exp_row
+          .over(view::Live::Is(true))
+          .width(view::Live::By(fn() {
+            let (_, _, sw, _) = search_bounds(clamp(morph_way.shown(exp_row), 0.0, 1.0))
+            Some(sw)
+          }))
+          .height(view::Live::By(fn() {
+            let (_, _, _, vh) = search_bounds(clamp(morph_way.shown(exp_row), 0.0, 1.0))
+            Some(vh)
+          }))
+          .offset(view::Live::By(fn() {
+            let (sx0, _, _, vh) = search_bounds(clamp(morph_way.shown(exp_row), 0.0, 1.0))
+            (sx0, height - vh)
+          }))
+          .clips(view::Live::Is(true))
+          .row(view::Live::Is(true))
+          .padding(view::Live::Is((40.0, 0.0, 12.0, 0.0)))
+          .gap(view::Live::Is(6.0))
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          .alpha(view::Live::By(fn() { ctab_smoothstep(0.50, 0.88, morph_way.shown(exp_row)) }))
+
+          exp_row.box(fn(fwrap : view::View) -> Unit {
+            let text_dy = dmax(0.0, (search_h - type_body * 1.4) / 2.0)
+            fwrap
+            .grow(view::Live::Is(1.0))
+            .basis(view::Live::Is(Some(0.0)))
+            .shrink(view::Live::Is(1.0))
+            .min_width(view::Live::Is(Some(0.0)))
+            .height(view::Live::Is(Some(search_h)))
+            .clips(view::Live::Is(true))
+
+            // Separate placeholder label shifted 4pt right of caret -> ZERO '|Search' glyph collision!
+            fwrap.show(
+              fn() { field.text().length() == 0 && !field.composing() },
+              fn(ph : view::View) -> Unit {
+                ph
+                .over(view::Live::Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+                .points(view::Live::Is(false))
+                .row(view::Live::Is(true))
+                .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                .padding(view::Live::Is((5.5, 0.0, 0.0, 0.0)))
+                let _ = ph.box(fn(lbl : view::View) -> Unit {
+                  let _ = lbl
+                  .words(view::Live::Is(placeholder), look=words_at(type_body, lines=1))
+                  .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(lbl)) }))
+                })
+              },
+            )
+
+            let typed = ui::field(
+              fwrap,
+              field,
+              placeholder="",
+              font_size=type_body,
+              line=type_body * 1.4,
+              max_lines=1,
+              enter_sends=true,
+              label="Search",
+              submitted=fn(s : String) -> Unit { match submitted { Some(f) => f(s); None => () } },
+              edited=fn(s : String) -> Unit { match edited { Some(f) => f(s); None => () } },
+              colors_by=fn() {
+                let d = is_dark_in(fwrap)
+                (colors_for(d).content, ovl_muted_ink(d), colors_for(d).accent)
+              },
+            )
+            let _ = typed
+            .min_height(view::Live::Is(Some(32.0)))
+            .drawn_off(view::Live::Is((0.0, text_dy)))
+            .ink(view::Live::By(fn() { colors_for(is_dark_in(typed)).content }))
+            .presses(view::Live::Is(true))
+            .focusable(view::Live::Is(true), keys=0)
+            tf.control_node(typed)
+          })
+
+          // Subtle inline Clear button ONLY when query text is non-empty (authentic iOS UISearchBar!)
+          exp_row.show(
+            fn() { field.text().length() > 0 },
+            fn(clr_wrap : view::View) -> Unit {
+              let _ = headless::button(
+                clr_wrap,
+                fn() { "Clear Search" },
+                fn(_e) -> Unit {
+                  field.set("")
+                  match on_clear { Some(f) => f(); None => () }
+                },
+                fn(cb : view::View, cbtn : headless::Button) -> Unit {
+                  let p_t = motion::hover_fade(cb, fn() { cbtn.pressed() }, duration_ms=motion::pointer_tap_ms)
+                  cb
+                  .width(view::Live::Is(Some(20.0)))
+                  .height(view::Live::Is(Some(20.0)))
+                  .radius(view::Live::Is(10.0))
+                  .shrink(view::Live::Is(0.0))
+                  .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                  .lies_along(view::Live::Is(view::Lies::Middle))
+                  .scale(view::Live::By(fn() { lerp(1.0, 0.88, p_t()) }), about=view::Pivot::At(0.5, 0.5))
+                  .ground(view::Live::By(fn() {
+                    if is_dark_in(cb) { 0xFFFFFF38L } else { 0x8E8E9366L }
+                  }))
+                  let _ = cb.box(fn(xi : view::View) -> Unit {
+                    let _ = xi
+                    .width(view::Live::Is(Some(9.0)))
+                    .height(view::Live::Is(Some(9.0)))
+                    .shapes(view::Live::By(fn() { ctrl_close_shapes(9.0, 0xFFFFFFFFL) }))
+                  })
+                },
+              )
+            },
+          )
+        },
+        leave=260.0,
+      )
+    })
+
+    // ── RIGHT CANCEL ORB (48x48pt): Authentic iOS 26/27 separate circular Liquid Glass (x) Cancel button! ──
+    let shown_cancel = ovl_transitioned_bool(stage, search_open, within=stage)
+    stage.show(
+      shown_cancel,
+      fn(cancel_host : view::View) -> Unit {
+        cancel_host
+        .over(view::Live::Is(true))
+        .width(view::Live::Is(Some(search_h)))
+        .height(view::Live::Is(Some(search_h)))
+        .offset(view::Live::By(fn() {
+          let p = clamp(morph_way.shown(cancel_host), 0.0, 1.0)
+          (exp_cancel_x0 + lerp(8.0, 0.0, p), cur_dy(cancel_host))
+        }))
+        .alpha(view::Live::By(fn() { ctab_smoothstep(0.70, 0.96, morph_way.shown(cancel_host)) }))
+        .scale(
+          view::Live::By(fn() {
+            let p = ctab_smoothstep(0.68, 0.96, morph_way.shown(cancel_host))
+            lerp(0.76, 1.0, p) * (1.0 - 0.07 * clamp(cancel_orb_press.shown(cancel_host), 0.0, 1.0))
+          }),
+          about=view::Pivot::At(0.5, 0.5),
+        )
+        let _ = headless::button(
+          cancel_host,
+          fn() { "Close Search" },
+          fn(_e) -> Unit {
+            field.set("")
+            match on_clear { Some(f) => f(); None => () }
+            set_search_open(false)
+          },
+          fn(b : view::View, btn : headless::Button) -> Unit {
+            b.reacts(at_start=false, fn() { btn.pressed() }, fn(on : Bool) -> Unit {
+              cancel_orb_press.go(b, if on { 1.0 } else { 0.0 }, motion::backdrop_press_spring)
+            })
+            b
+            .width(view::Live::Is(Some(search_h)))
+            .height(view::Live::Is(Some(search_h)))
+            .radius(view::Live::Is(search_h * 0.5))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .lies_along(view::Live::Is(view::Lies::Middle))
+            .shadow(view::Live::By(fn() { lg_bar_pill_shadow(is_dark_in(b)) }))
+            .shadow_outside(view::Live::Is(true))
+            .glass(view::Live::By(fn() {
+              if morph_way.shown(b) > 0.68 {
+                Some(liquid_floating_glass(adaptive=true, dark=is_dark_in(b)))
+              } else {
+                None
+              }
+            }))
+            .edge(view::Live::By(fn() {
+              if b.glass_solid() || ui::glass_solid() { lg_solid_edge(is_dark_in(b)) } else { (0.0, clear) }
+            }))
+            lg_inset_focus_ring(b, fn() { btn.focus_shown() })
+            let _ = b.box(fn(xi : view::View) -> Unit {
+              let _ = xi
+              .width(view::Live::Is(Some(14.0)))
+              .height(view::Live::Is(Some(14.0)))
+              .shapes(view::Live::By(fn() { ctrl_close_shapes(14.0, colors_in(xi).content) }))
+            })
+          },
+        )
+      },
+      leave=260.0,
+    )
+  })
+}

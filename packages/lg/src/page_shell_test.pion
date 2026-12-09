@@ -1383,3 +1383,69 @@ test "popover open over page text passes assert_apple_ui (glass shell covers wha
   }
   set_dark(None)
 }
+
+test "lg_page_shell_large_title_collapses_on_scroll_with_safe_area" {
+  set_dark(None)
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  let sc = view::Scroll::new()
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = page_shell_node(
+        root,
+        fn(c : view::View) -> Unit {
+          let mut i = 0
+          while i < 24 {
+            let _ = c.box(fn(r : view::View) -> Unit {
+              let _ = r.height(view::Live::Is(Some(48.0))).words(view::Live::Is("Row"), look=words_at(14.0))
+            })
+            i += 1
+          }
+        },
+        title=fn() { "Settings" },
+        grouped=true,
+        scroll=sc,
+        safe_top=54.0,
+        safe_bottom=18.0,
+        large_title=true,
+      )
+    },
+    w=402.0,
+    h=874.0,
+    theme=ui_theme,
+  )
+  t.run_shown(500.0)
+  // At rest (scroll=0): large title (h >= 34pt) is opaque, compact nav title (h < 30pt) is hidden
+  let mut large_a0 = -1.0
+  let mut compact_a0 = -1.0
+  for d in t.drawn() {
+    if d.words == "Settings" {
+      if d.h >= 30.0 {
+        large_a0 = d.alpha
+      } else {
+        compact_a0 = d.alpha
+      }
+    }
+  }
+  debug_assert(large_a0 > 0.95, "large title must be visible at rest, got " + large_a0.to_string())
+  debug_assert(compact_a0 < 0.05, "compact nav title must be hidden at rest, got " + compact_a0.to_string())
+
+  // Scroll down 80pt -> large title fades out, compact nav title fades in
+  t.wheel(200.0, 400.0, 120.0)
+  t.run_shown(600.0)
+  debug_assert(sc.drawn_now() > 40.0, "scroll must advance")
+  let mut large_a1 = -1.0
+  let mut compact_a1 = -1.0
+  for d in t.drawn() {
+    if d.words == "Settings" {
+      if d.h >= 30.0 {
+        large_a1 = d.alpha
+      } else {
+        compact_a1 = d.alpha
+      }
+    }
+  }
+  debug_assert(large_a1 < 0.05, "large title must collapse/fade on scroll, got " + large_a1.to_string())
+  debug_assert(compact_a1 > 0.95, "compact nav title must fade in on scroll, got " + compact_a1.to_string())
+  t.dispose()
+}

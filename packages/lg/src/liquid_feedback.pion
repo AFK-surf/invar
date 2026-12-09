@@ -945,7 +945,7 @@ pub fn liquid_disclosure_node(
         .padding(view::Live::Is((ovl_disc_hdr_px, ovl_disc_hdr_py, ovl_disc_hdr_px, ovl_disc_hdr_py)))
         .gap(view::Live::Is(ovl_list_row_gap))
         // (a capsule: half its one-line height, kept as a subtitle grows it)
-        .radius(view::Live::Is((ovl_disc_hdr_py * 2.0 + ovl_list_first_line_h) / 2.0))
+        .radius(view::Live::Is(dmin((ovl_disc_hdr_py * 2.0 + ovl_list_first_line_h) / 2.0, 16.0)))
         .alpha(view::Live::By(fn() { if d.disabled() { ovl_disabled_alpha } else { 1.0 } }))
         ovl_attach_row_ground(
           hdr,

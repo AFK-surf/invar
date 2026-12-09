@@ -665,7 +665,14 @@ pub fn icon_tab_face(
   }
 }
 
-fn tab_face_for_height(name : String, height : Double) -> (view::View, () -> Int64) -> Unit {
+fn tab_face_for_height(
+  name : String,
+  height : Double,
+  collapse_at? : (view::View) -> Double,
+  is_selected? : () -> Bool,
+  slot_cx_fn? : () -> Double,
+  collapsed_size~ : Double = 48.0,
+) -> (view::View, () -> Int64) -> Unit {
   let icon_sz = tab_icon_size(height)
   let dot_sz = icon_sz * (16.0 / 28.0)
   let dot_stroke = dmax(1.2, 1.8 * (icon_sz / 28.0))
@@ -680,30 +687,88 @@ fn tab_face_for_height(name : String, height : Double) -> (view::View, () -> Int
       "Profile" | "Account" => Some(IconKind::User)
       _ => None
     }
-    match icon {
-      Some(k) => {
-        let _ = icon_node(f, k, size=icon_sz, ink=ink)
+    let draw_icon = fn(host : view::View) -> Unit {
+      match icon {
+        Some(k) => {
+          let _ = icon_node(host, k, size=icon_sz, ink=ink)
+        }
+        None => {
+          let _ = host.box(fn(ring : view::View) -> Unit {
+            ring
+            .width(view::Live::Is(Some(icon_sz)))
+            .height(view::Live::Is(Some(icon_sz)))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .lies_along(view::Live::Is(view::Lies::Middle))
+            let _ = ring.box(fn(dot : view::View) -> Unit {
+              let _ = dot
+              .width(view::Live::Is(Some(dot_sz)))
+              .height(view::Live::Is(Some(dot_sz)))
+              .radius(view::Live::Is(dot_sz / 2.0))
+              .edge(view::Live::By(fn() { (dot_stroke, ink()) }))
+            })
+          })
+        }
       }
-      None => {
-        let _ = f.box(fn(ring : view::View) -> Unit {
-          ring
+    }
+    match (collapse_at, is_selected, slot_cx_fn) {
+      (Some(cat), Some(sel_fn), Some(scx_fn)) => {
+        let _ = f.box(fn(ic : view::View) -> Unit {
+          ic
           .width(view::Live::Is(Some(icon_sz)))
           .height(view::Live::Is(Some(icon_sz)))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
           .lies_along(view::Live::Is(view::Lies::Middle))
-          let _ = ring.box(fn(dot : view::View) -> Unit {
-            let _ = dot
-            .width(view::Live::Is(Some(dot_sz)))
-            .height(view::Live::Is(Some(dot_sz)))
-            .radius(view::Live::Is(dot_sz / 2.0))
-            .edge(view::Live::By(fn() { (dot_stroke, ink()) }))
-          })
+          .drawn_off(view::Live::By(fn() {
+            let cp = cat(ic)
+            if cp <= 0.0005 {
+              (0.0, 0.0)
+            } else {
+              let slot_cx = scx_fn()
+              let target_cx = collapsed_size * 0.5
+              if sel_fn() {
+                let target_cy = (height - collapsed_size) + collapsed_size * 0.5
+                let rest_cy = (height - 14.0) * 0.5
+                (lerp(0.0, target_cx - slot_cx, cp), lerp(0.0, target_cy - rest_cy, cp))
+              } else {
+                (lerp(0.0, (target_cx - slot_cx) * 0.50, cp), lerp(0.0, (height - collapsed_size) * 0.5, cp))
+              }
+            }
+          }))
+          .scale(
+            view::Live::By(fn() {
+              let cp = cat(ic)
+              if sel_fn() { lerp(1.0, 18.0 / icon_sz, cp) } else { lerp(1.0, 0.85, cp) }
+            }),
+            about=view::Pivot::At(0.5, 0.5),
+          )
+          .alpha(view::Live::By(fn() {
+            if sel_fn() { 1.0 } else { 1.0 - clamp(cat(ic) / 0.24, 0.0, 1.0) }
+          }))
+          draw_icon(ic)
+        })
+        let _ = f.box(fn(w : view::View) -> Unit {
+          let _ = w
+          .alpha(view::Live::By(fn() { 1.0 - clamp(cat(w) / 0.24, 0.0, 1.0) }))
+          .drawn_off(view::Live::By(fn() {
+            let cp = cat(w)
+            if cp <= 0.0005 {
+              (0.0, 0.0)
+            } else {
+              let slot_cx = scx_fn()
+              (lerp(0.0, (collapsed_size * 0.5 - slot_cx) * 0.50, cp), lerp(0.0, 4.0, cp))
+            }
+          }))
+          .words(view::Live::Is(name), look=words_at(type_tab, weight=500))
+          .ink(view::Live::By(ink))
+        })
+      }
+      _ => {
+        draw_icon(f)
+        let _ = f.box(fn(w : view::View) -> Unit {
+          let _ = w.words(view::Live::Is(name), look=words_at(type_tab, weight=500)).ink(view::Live::By(ink))
         })
       }
     }
-    let _ = f.box(fn(w : view::View) -> Unit {
-      let _ = w.words(view::Live::Is(name), look=words_at(type_tab, weight=500)).ink(view::Live::By(ink))
-    })
   }
 }
 
@@ -722,8 +787,21 @@ pub fn liquid_bottom_tabs_node(
   faces? : Array[(view::View, () -> Int64) -> Unit],
   drag? : DampedDrag,
   light? : InteractiveHighlight,
+  collapse? : (view::View) -> Double,
+  collapsed_size~ : Double = 48.0,
+  anchor_icons? : Array[IconKind],
   loc~ : String = "",
 ) -> view::View {
+  let collapse_at = fn(n : view::View) -> Double {
+    match collapse {
+      Some(cf) => clamp(cf(n), 0.0, 1.0)
+      None => 0.0
+    }
+  }
+  let smooth_fade = fn(lo : Double, hi : Double, v : Double) -> Double {
+    let t = clamp((v - lo) / (hi - lo), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+  }
   let count = labels.length()
   let last = if count > 1 { (count - 1).to_double() } else { 0.0 }
   let first = signals::untracked(selected).to_double()
@@ -913,14 +991,23 @@ pub fn liquid_bottom_tabs_node(
         .shadow_outside(view::Live::Is(true))
         .ground_drawn(view::Live::By(fn() {
           let ww = w()
-          let gr = bar_growth_now(bar)
-          if (gr - 1.0).abs() < 0.0005 || ww <= 0.0 {
-            view::ground_as_laid
+          let cp = collapse_at(bar)
+          if cp > 0.0005 && ww > 0.0 {
+            let bw = lerp(ww, collapsed_size, cp)
+            let bh = lerp(height, collapsed_size, cp)
+            let dy = height - bh
+            let r = bh * 0.5
+            view::GroundShape::{ dx: 0.0, dy, dw: bw - ww, dh: bh - height, corners: Some((r, r, r, r)) }
           } else {
-            let bw = ww * gr
-            let bh = height * gr
-            let r = bh / 2.0
-            view::GroundShape::{ dx: (ww - bw) / 2.0, dy: (height - bh) / 2.0, dw: bw - ww, dh: bh - height, corners: Some((r, r, r, r)) }
+            let gr = bar_growth_now(bar)
+            if (gr - 1.0).abs() < 0.0005 || ww <= 0.0 {
+              view::ground_as_laid
+            } else {
+              let bw = ww * gr
+              let bh = height * gr
+              let r = bh / 2.0
+              view::GroundShape::{ dx: (ww - bw) / 2.0, dy: (height - bh) / 2.0, dw: bw - ww, dh: bh - height, corners: Some((r, r, r, r)) }
+            }
           }
         }))
         lg_apply_glass_surface(bar, fn() { liquid_tab_bar_glass(adaptive=true, dark=is_dark_in(bar)) })
@@ -935,7 +1022,8 @@ pub fn liquid_bottom_tabs_node(
         .radius(view::Live::Is(lens_h / 2.0))
         .ground(view::Live::By(fn() { tab_bar_selection_fill(is_dark_in(ball)) }))
         .alpha(view::Live::By(fn() {
-          if ball.glass_solid() {
+          let cf = 1.0 - smooth_fade(0.0, 0.30, collapse_at(ball))
+          let base_a = if ball.glass_solid() {
             1.0
           } else if dd_self_gen.get() == dd.press_gen.get() {
             pill_alpha_shown(ball)
@@ -943,6 +1031,7 @@ pub fn liquid_bottom_tabs_node(
             let p_drag = clamp(1.0 - dd.pressed(ball), 0.0, 1.0)
             dmin(pill_alpha_shown(ball), p_drag)
           }
+          base_a * cf
         }))
         .ground_drawn(view::Live::By(fn() { ball_shape(ball, false) }))
       })
@@ -956,9 +1045,118 @@ pub fn liquid_bottom_tabs_node(
         while i < labels.length() {
           let idx = i
           let name = labels[idx]
-          let face = match faces {
-            Some(fs) => if idx < fs.length() { fs[idx] } else { tab_face_for_height(name, height) }
-            None => tab_face_for_height(name, height)
+          let face = match collapse {
+            Some(_) => match (anchor_icons, faces) {
+              (Some(kinds), _) => {
+                let kind = if idx < kinds.length() { kinds[idx] } else { IconKind::Home }
+                let icon_sz = 18.0
+                fn(f : view::View, ink : () -> Int64) -> Unit {
+                  // Visual Anchor Icon: ACTIVE tab stays alpha === 1.0 on ALL frames & glides smoothly into orb center!
+                  let _ = f.box(fn(ic : view::View) -> Unit {
+                    ic
+                    .width(view::Live::Is(Some(icon_sz)))
+                    .height(view::Live::Is(Some(icon_sz)))
+                    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                    .lies_along(view::Live::Is(view::Lies::Middle))
+                    .drawn_off(view::Live::By(fn() {
+                      let cp = collapse_at(ic)
+                      if cp <= 0.0005 {
+                        (0.0, 0.0)
+                      } else {
+                        let ww = dmax(collapsed_size, w())
+                        let slot_cx = tab_bar_centre(ww, count, idx)
+                        let target_cx = collapsed_size * 0.5
+                        if selected() == idx {
+                          let target_cy = (height - collapsed_size) + collapsed_size * 0.5
+                          let rest_cy = (height - 14.0) * 0.5
+                          (lerp(0.0, target_cx - slot_cx, cp), lerp(0.0, target_cy - rest_cy, cp))
+                        } else {
+                          (lerp(0.0, (target_cx - slot_cx) * 0.50, cp), lerp(0.0, (height - collapsed_size) * 0.5, cp))
+                        }
+                      }
+                    }))
+                    .scale(
+                      view::Live::By(fn() {
+                        let cp = collapse_at(ic)
+                        if selected() == idx { lerp(1.0, 1.08, cp) } else { lerp(1.0, 0.85, cp) }
+                      }),
+                      about=view::Pivot::At(0.5, 0.5),
+                    )
+                    .alpha(view::Live::By(fn() {
+                      if selected() == idx {
+                        1.0
+                      } else {
+                        1.0 - smooth_fade(0.0, 0.24, collapse_at(ic))
+                      }
+                    }))
+                    let _ = icon_node(ic, kind, size=icon_sz, ink=ink)
+                  })
+                  // Tab text label: dissolves cleanly while active icon glides at alpha === 1.0
+                  let _ = f.box(fn(lbl : view::View) -> Unit {
+                    let _ = lbl
+                    .alpha(view::Live::By(fn() { 1.0 - smooth_fade(0.0, 0.24, collapse_at(lbl)) }))
+                    .drawn_off(view::Live::By(fn() {
+                      let cp = collapse_at(lbl)
+                      if cp <= 0.0005 {
+                        (0.0, 0.0)
+                      } else {
+                        let ww = dmax(collapsed_size, w())
+                        let slot_cx = tab_bar_centre(ww, count, idx)
+                        (lerp(0.0, (collapsed_size * 0.5 - slot_cx) * 0.50, cp), lerp(0.0, 4.0, cp))
+                      }
+                    }))
+                    .words(view::Live::Is(name), look=words_at(type_tab, weight=500))
+                    .ink(view::Live::By(ink))
+                  })
+                }
+              }
+              (None, Some(fs)) => {
+                let inner_face = if idx < fs.length() { fs[idx] } else { tab_face_for_height(name, height) }
+                fn(f : view::View, ink : () -> Int64) -> Unit {
+                  let _ = f.box(fn(wrap : view::View) -> Unit {
+                    wrap
+                    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                    .lies_along(view::Live::Is(view::Lies::Middle))
+                    .drawn_off(view::Live::By(fn() {
+                      let cp = collapse_at(wrap)
+                      if cp <= 0.0005 {
+                        (0.0, 0.0)
+                      } else {
+                        let ww = dmax(collapsed_size, w())
+                        let slot_cx = tab_bar_centre(ww, count, idx)
+                        let target_cx = collapsed_size * 0.5
+                        let target_cy = (height - collapsed_size) * 0.5
+                        if selected() == idx {
+                          (lerp(0.0, target_cx - slot_cx, cp), lerp(0.0, target_cy, cp))
+                        } else {
+                          (lerp(0.0, (target_cx - slot_cx) * 0.50, cp), lerp(0.0, target_cy, cp))
+                        }
+                      }
+                    }))
+                    .alpha(view::Live::By(fn() {
+                      if selected() == idx {
+                        1.0
+                      } else {
+                        1.0 - smooth_fade(0.0, 0.24, collapse_at(wrap))
+                      }
+                    }))
+                    inner_face(wrap, ink)
+                  })
+                }
+              }
+              (None, None) => tab_face_for_height(
+                name,
+                height,
+                collapse_at=collapse_at,
+                is_selected=fn() { selected() == idx },
+                slot_cx_fn=fn() { tab_bar_centre(dmax(collapsed_size, w()), count, idx) },
+                collapsed_size=collapsed_size,
+              )
+            }
+            None => match faces {
+              Some(fs) => if idx < fs.length() { fs[idx] } else { tab_face_for_height(name, height) }
+              None => tab_face_for_height(name, height)
+            }
           }
           let hit_left = if idx == 0 { -tab_bar_edge } else { 0.0 }
           let hit_right = if idx == count - 1 { -tab_bar_edge } else { 0.0 }

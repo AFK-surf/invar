@@ -1143,3 +1143,18 @@ test "lg_code_block_delayed_aba_and_unmount_ignore_stale_ack" {
   }
   t.dispose()
 }
+
+test "lg_set_accent_updates_tokens_and_restores_default" {
+  set_accent(None)
+  let base_c = colors_for(false).accent
+  let base_s = surface_for(false).accent
+  let pink = 0xFF2D55FFL
+  set_accent(Some(pink))
+  debug_assert(colors_for(false).accent == pink, "colors_for(false).accent must reflect set_accent")
+  debug_assert(colors_for(true).accent == pink, "colors_for(true).accent must reflect set_accent")
+  debug_assert(surface_for(false).accent == pink, "surface_for(false).accent must reflect set_accent")
+  debug_assert(ovl_accent_ink(false) == pink, "ovl_accent_ink must reflect set_accent")
+  set_accent(None)
+  debug_assert(colors_for(false).accent == base_c, "set_accent(None) restores colors_for accent")
+  debug_assert(surface_for(false).accent == base_s, "set_accent(None) restores surface_for accent")
+}

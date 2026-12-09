@@ -513,6 +513,10 @@ fn ovl_attach_liquid_morph(
       let _ = trigger_ghost
       .over(view::Live::Is(true))
       .points(view::Live::Is(false))
+      .shadow_outside(view::Live::Is(true))
+      .shadow(view::Live::By(fn() {
+        if ghost_alpha() > 0.01 { lg_bar_pill_shadow(is_dark_in(trigger_ghost)) } else { shadow_none }
+      }))
       .width(view::Live::By(fn() { Some(live_anchor_size().0) }))
       .height(view::Live::By(fn() { Some(live_anchor_size().1) }))
       .radius(view::Live::By(fn() { live_anchor_size().1 * 0.5 }))

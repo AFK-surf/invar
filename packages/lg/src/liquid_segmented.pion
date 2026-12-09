@@ -114,10 +114,8 @@ pub fn liquid_segmented_node(
       .padding(view::Live::Is((pad, 0.0, pad, 0.0)))
       .radius(view::Live::By(fn() { total_h() / 2.0 }))
       if is_flat {
-        // Flat: Native iOS 27 tertiarySystemFill recessed track (zero resting glass).
-        let _ = g
-        .ground(view::Live::By(fn() { ctrl_seg_flat_track_fill(is_dark_in(g)) }))
-        .edge(view::Live::By(fn() { ctrl_recessed_edge(is_dark_in(g)) }))
+        // Flat: Native iOS 27 tertiarySystemFill recessed track (zero resting glass, no outer stroke painting over the lifted loupe).
+        let _ = g.ground(view::Live::By(fn() { ctrl_seg_flat_track_fill(is_dark_in(g)) }))
       } else {
         g.edge(view::Live::By(fn() {
           if g.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(g)) } else { (0.0, clear) }
