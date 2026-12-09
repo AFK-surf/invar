@@ -5460,6 +5460,17 @@ struct MBWinCustomShader {
 static MBWinCustomShader *win_shaders;
 static int win_shaders_n, win_shaders_cap;
 
+static ID3D11VertexShader *win_mesh_vs;
+static ID3D11PixelShader *win_mesh_ps;
+static ID3D11InputLayout *win_mesh_il;
+static ID3D11Buffer *win_mesh_cb;
+static ID3D11Buffer *win_mesh_vb;
+static size_t win_mesh_vb_cap;
+static ID3D11Buffer *win_mesh_ib;
+static size_t win_mesh_ib_cap;
+static ID3D11RasterizerState *win_mesh_rs;
+static ID3D11BlendState *win_mesh_blend[7];
+
 static ID3D11ShaderResourceView *mb_layer_srv(int id) {
   for (int i = 0; i < win_layers_n; i++)
     if (win_layers[i].id == id) return win_layers[i].srv;
@@ -5485,6 +5496,18 @@ static void win_layers_release(void) {
       win_shaders[i].ps->Release();
       win_shaders[i].ps = NULL;
     }
+  }
+  if (win_mesh_vs) { win_mesh_vs->Release(); win_mesh_vs = NULL; }
+  if (win_mesh_ps) { win_mesh_ps->Release(); win_mesh_ps = NULL; }
+  if (win_mesh_il) { win_mesh_il->Release(); win_mesh_il = NULL; }
+  if (win_mesh_cb) { win_mesh_cb->Release(); win_mesh_cb = NULL; }
+  if (win_mesh_vb) { win_mesh_vb->Release(); win_mesh_vb = NULL; }
+  win_mesh_vb_cap = 0;
+  if (win_mesh_ib) { win_mesh_ib->Release(); win_mesh_ib = NULL; }
+  win_mesh_ib_cap = 0;
+  if (win_mesh_rs) { win_mesh_rs->Release(); win_mesh_rs = NULL; }
+  for (int i = 0; i < 7; i++) {
+    if (win_mesh_blend[i]) { win_mesh_blend[i]->Release(); win_mesh_blend[i] = NULL; }
   }
 }
 
@@ -10546,6 +10569,347 @@ extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id
   ctx->PSSetShaderResources(0, 4, in_srv);
   ctx->Draw(3, 0);
   ctx->PSSetShaderResources(0, 4, nulls);
+  if (rtv) ctx->OMSetRenderTargets(1, &rtv, NULL);
+  else ctx->OMSetRenderTargets(0, NULL, NULL);
+  slots_invalidate_layer(target_layer_id);
+  for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
+  off_ok = 0;
+  return 1;
+}
+
+static int win_mesh_ensure_pipeline(void) {
+  if (!dev) return 0;
+  if (win_mesh_vs && win_mesh_ps && win_mesh_il && win_mesh_cb && win_mesh_rs &&
+      win_mesh_blend[0] && win_mesh_blend[1] && win_mesh_blend[2] && win_mesh_blend[3] &&
+      win_mesh_blend[4] && win_mesh_blend[5] && win_mesh_blend[6]) return 1;
+  static const char *kMeshHLSL =
+      "cbuffer MeshU : register(b0) {\n"
+      "  float4 u_view;\n"
+      "  float4 u_sel1;\n"
+      "  float4 u_sel2;\n"
+      "  float4 u_tintAlpha;\n"
+      "  float4 u_params;\n"
+      "};\n"
+      "Texture2D uTex : register(t0);\n"
+      "Texture2D uMaskTex : register(t1);\n"
+      "SamplerState uSampler : register(s0);\n"
+      "struct VSIn { float2 pos : POSITION; float2 uv : TEXCOORD0; };\n"
+      "struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; float2 scr : TEXCOORD1; };\n"
+      "VSOut vs_main(VSIn inp) {\n"
+      "  float2 p = float2((inp.pos.x - u_view.x) * u_view.z, -(inp.pos.y - u_view.y) * u_view.w);\n"
+      "  VSOut o;\n"
+      "  o.pos = float4(p, 0.0, 1.0);\n"
+      "  o.uv = inp.uv;\n"
+      "  o.scr = float2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);\n"
+      "  return o;\n"
+      "}\n"
+      "float4 ps_main(VSOut inp) : SV_Target {\n"
+      "  float4 c = u_params.y > 0.5 ? uTex.Sample(uSampler, inp.uv) : float4(1.0, 1.0, 1.0, 1.0);\n"
+      "  c = float4(c.rgb * u_tintAlpha.rgb, c.a);\n"
+      "  float mode = u_params.x;\n"
+      "  float alpha = u_tintAlpha.a;\n"
+      "  if (mode > 1.5) {\n"
+      "    float a = c.a * alpha;\n"
+      "    return float4(a, a, a, a);\n"
+      "  }\n"
+      "  float f = 1.0;\n"
+      "  float s1 = dot(u_sel1, float4(1.0, 1.0, 1.0, 1.0));\n"
+      "  float s2 = dot(u_sel2, float4(1.0, 1.0, 1.0, 1.0));\n"
+      "  if (s1 > 0.5 || s2 > 0.5) {\n"
+      "    float4 m = uMaskTex.Sample(uSampler, saturate(inp.scr));\n"
+      "    if (s1 > 0.5) f *= dot(m, u_sel1);\n"
+      "    if (s2 > 0.5) f *= dot(m, u_sel2);\n"
+      "  }\n"
+      "  c *= alpha * f;\n"
+      "  if (mode > 0.5) {\n"
+      "    return float4(float3(1.0 - c.a, 1.0 - c.a, 1.0 - c.a) + c.rgb, 1.0);\n"
+      "  }\n"
+      "  return c;\n"
+      "}\n";
+  ID3DBlob *vsb = NULL, *psb = NULL, *err = NULL;
+  ID3D11VertexShader *n_vs = NULL;
+  ID3D11PixelShader *n_ps = NULL;
+  ID3D11InputLayout *n_il = NULL;
+  ID3D11Buffer *n_cb = NULL;
+  ID3D11RasterizerState *n_rs = NULL;
+  ID3D11BlendState *n_bl[7] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+  int ok = 0;
+  HRESULT hr = D3DCompile(kMeshHLSL, strlen(kMeshHLSL), "invar_mesh", NULL, NULL, "vs_main", "vs_4_0",
+                          D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &vsb, &err);
+  if (err) { err->Release(); err = NULL; }
+  if (FAILED(hr) || !vsb) goto fail;
+  hr = D3DCompile(kMeshHLSL, strlen(kMeshHLSL), "invar_mesh", NULL, NULL, "ps_main", "ps_4_0",
+                  D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &psb, &err);
+  if (err) { err->Release(); err = NULL; }
+  if (FAILED(hr) || !psb) goto fail;
+  hr = dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), NULL, &n_vs);
+  if (FAILED(hr) || !n_vs) goto fail;
+  hr = dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), NULL, &n_ps);
+  if (FAILED(hr) || !n_ps) goto fail;
+  static const D3D11_INPUT_ELEMENT_DESC il_desc[2] = {
+      {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+      {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0},
+  };
+  hr = dev->CreateInputLayout(il_desc, 2, vsb->GetBufferPointer(), vsb->GetBufferSize(), &n_il);
+  if (FAILED(hr) || !n_il) goto fail;
+  {
+    D3D11_BUFFER_DESC cbd = {};
+    cbd.ByteWidth = 20 * sizeof(float);
+    cbd.Usage = D3D11_USAGE_DEFAULT;
+    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    if (FAILED(dev->CreateBuffer(&cbd, NULL, &n_cb)) || !n_cb) goto fail;
+    D3D11_RASTERIZER_DESC rsd = {};
+    rsd.FillMode = D3D11_FILL_SOLID;
+    rsd.CullMode = D3D11_CULL_NONE;
+    rsd.DepthClipEnable = TRUE;
+    if (FAILED(dev->CreateRasterizerState(&rsd, &n_rs)) || !n_rs) goto fail;
+    static const uint8_t kMaskBits[4] = {
+        D3D11_COLOR_WRITE_ENABLE_RED,
+        D3D11_COLOR_WRITE_ENABLE_GREEN,
+        D3D11_COLOR_WRITE_ENABLE_BLUE,
+        D3D11_COLOR_WRITE_ENABLE_ALPHA,
+    };
+    for (int i = 0; i < 7; i++) {
+      D3D11_BLEND_DESC bd = {};
+      D3D11_RENDER_TARGET_BLEND_DESC &b = bd.RenderTarget[0];
+      b.BlendEnable = TRUE;
+      b.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+      if (i == 0) {
+        b.SrcBlend = b.SrcBlendAlpha = D3D11_BLEND_ONE;
+        b.DestBlend = b.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        b.BlendOp = b.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+      } else if (i == 1) {
+        b.SrcBlend = D3D11_BLEND_DEST_COLOR;
+        b.DestBlend = D3D11_BLEND_ZERO;
+        b.BlendOp = D3D11_BLEND_OP_ADD;
+        b.SrcBlendAlpha = D3D11_BLEND_ZERO;
+        b.DestBlendAlpha = D3D11_BLEND_ONE;
+        b.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+      } else if (i == 2) {
+        b.SrcBlend = b.SrcBlendAlpha = D3D11_BLEND_ONE;
+        b.DestBlend = b.DestBlendAlpha = D3D11_BLEND_ONE;
+        b.BlendOp = b.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+      } else {
+        b.SrcBlend = b.SrcBlendAlpha = D3D11_BLEND_ONE;
+        b.DestBlend = b.DestBlendAlpha = D3D11_BLEND_ONE;
+        b.BlendOp = b.BlendOpAlpha = D3D11_BLEND_OP_MAX;
+        b.RenderTargetWriteMask = kMaskBits[i - 3];
+      }
+      if (FAILED(dev->CreateBlendState(&bd, &n_bl[i])) || !n_bl[i]) goto fail;
+    }
+  }
+  ok = 1;
+fail:
+  if (vsb) vsb->Release();
+  if (psb) psb->Release();
+  if (!ok) {
+    for (int i = 0; i < 7; i++) if (n_bl[i]) n_bl[i]->Release();
+    if (n_rs) n_rs->Release();
+    if (n_cb) n_cb->Release();
+    if (n_il) n_il->Release();
+    if (n_ps) n_ps->Release();
+    if (n_vs) n_vs->Release();
+    return 0;
+  }
+  if (win_mesh_vs) win_mesh_vs->Release();
+  if (win_mesh_ps) win_mesh_ps->Release();
+  if (win_mesh_il) win_mesh_il->Release();
+  if (win_mesh_cb) win_mesh_cb->Release();
+  if (win_mesh_rs) win_mesh_rs->Release();
+  for (int i = 0; i < 7; i++) if (win_mesh_blend[i]) win_mesh_blend[i]->Release();
+  win_mesh_vs = n_vs; win_mesh_ps = n_ps; win_mesh_il = n_il; win_mesh_cb = n_cb; win_mesh_rs = n_rs;
+  for (int i = 0; i < 7; i++) win_mesh_blend[i] = n_bl[i];
+  return 1;
+}
+
+static int win_mesh_f32_exact_int(float f, int32_t *out) {
+  if (!(f == f) || f < -16777216.0f || f > 16777216.0f) return 0;
+  int32_t v = (int32_t)f;
+  if ((float)v != f) return 0;
+  *out = v;
+  return 1;
+}
+
+extern "C" int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t ph, int32_t clear,
+                                           const float *verts, int32_t n_verts,
+                                           const int32_t *indices, int32_t n_indices,
+                                           const float *cmds, int32_t n_cmds) {
+  if (!dev || !ctx || target_layer_id <= 0 || pw <= 0 || ph <= 0) return 0;
+  if (n_verts < 0 || n_indices < 0 || n_cmds < 0) return 0;
+  if (n_verts > 0 && !verts) return 0;
+  if (n_indices > 0 && !indices) return 0;
+  if (n_cmds > 0 && !cmds) return 0;
+  int32_t target_tid = MB_LAYER_TEX + target_layer_id;
+  for (int32_t i = 0; i < n_cmds; i++) {
+    const float *c = cmds + (size_t)i * 24;
+    int32_t io = 0, ic = 0, bv = 0, t0 = 0, t1 = 0, bm = 0, sm = 0;
+    if (!win_mesh_f32_exact_int(c[0], &io) || !win_mesh_f32_exact_int(c[1], &ic) ||
+        !win_mesh_f32_exact_int(c[2], &bv) || !win_mesh_f32_exact_int(c[3], &t0) ||
+        !win_mesh_f32_exact_int(c[4], &t1) || !win_mesh_f32_exact_int(c[5], &bm) ||
+        !win_mesh_f32_exact_int(c[6], &sm)) return 0;
+    if (t0 == target_tid || t1 == target_tid) return 0;
+    if (bm < 0 || bm > 6 || sm < 0 || sm > 2) return 0;
+    if (ic < 3 || io < 0 || ic > n_indices - io || bv < 0 || bv >= n_verts) return 0;
+    int32_t max_rel = n_verts - bv;
+    for (int32_t k = 0; k < ic; k++) {
+      int32_t idx = indices[io + k];
+      if (idx < 0 || idx >= max_rel) return 0;
+    }
+  }
+  if (!win_mesh_ensure_pipeline()) return 0;
+
+  MBWinLayer *L = NULL;
+  for (int i = 0; i < win_layers_n; i++) {
+    if (win_layers[i].id == target_layer_id) { L = &win_layers[i]; break; }
+  }
+  if (L && L->t && L->is_f16 != 0) return 0;
+  if (!L) {
+    if (win_layers_n == win_layers_cap) {
+      int ncap = win_layers_cap ? win_layers_cap * 2 : 16;
+      MBWinLayer *grown = (MBWinLayer *)realloc(win_layers, (size_t)ncap * sizeof(MBWinLayer));
+      if (!grown) return 0;
+      win_layers = grown;
+      win_layers_cap = ncap;
+    }
+    L = &win_layers[win_layers_n++];
+    memset(L, 0, sizeof *L);
+    L->id = target_layer_id;
+  }
+  ID3D11ShaderResourceView *nulls[4] = {NULL, NULL, NULL, NULL};
+  ctx->PSSetShaderResources(0, 4, nulls);
+  int fresh = 0;
+  if (!L->t || L->pw != pw || L->ph != ph) {
+    fresh = 1;
+    if (L->srv) L->srv->Release();
+    if (L->rt) L->rt->Release();
+    if (L->t) L->t->Release();
+    L->srv = NULL; L->rt = NULL; L->t = NULL;
+    L->pw = L->ph = 0; L->is_f16 = 0;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)pw;
+    td.Height = (UINT)ph;
+    td.MipLevels = td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(dev->CreateTexture2D(&td, NULL, &L->t)) || !L->t) return 0;
+    if (FAILED(dev->CreateRenderTargetView(L->t, NULL, &L->rt)) || !L->rt) {
+      L->t->Release(); L->t = NULL; return 0;
+    }
+    if (FAILED(dev->CreateShaderResourceView(L->t, NULL, &L->srv)) || !L->srv) {
+      L->rt->Release(); L->t->Release(); L->rt = NULL; L->t = NULL; return 0;
+    }
+    L->pw = pw; L->ph = ph; L->is_f16 = 0;
+  }
+
+  if (n_verts > 0) {
+    size_t vbytes = (size_t)n_verts * 4 * sizeof(float);
+    if (!win_mesh_vb || vbytes > win_mesh_vb_cap) {
+      if (win_mesh_vb) win_mesh_vb->Release();
+      size_t cap = win_mesh_vb_cap ? win_mesh_vb_cap : 65536;
+      while (cap < vbytes) cap *= 2;
+      D3D11_BUFFER_DESC bd = {};
+      bd.ByteWidth = (UINT)cap;
+      bd.Usage = D3D11_USAGE_DYNAMIC;
+      bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+      bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+      if (FAILED(dev->CreateBuffer(&bd, NULL, &win_mesh_vb)) || !win_mesh_vb) {
+        win_mesh_vb = NULL; win_mesh_vb_cap = 0; return 0;
+      }
+      win_mesh_vb_cap = cap;
+    }
+    D3D11_MAPPED_SUBRESOURCE ms = {};
+    if (FAILED(ctx->Map(win_mesh_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) return 0;
+    memcpy(ms.pData, verts, vbytes);
+    ctx->Unmap(win_mesh_vb, 0);
+  }
+  if (n_indices > 0) {
+    size_t ibytes = (size_t)n_indices * sizeof(int32_t);
+    if (!win_mesh_ib || ibytes > win_mesh_ib_cap) {
+      if (win_mesh_ib) win_mesh_ib->Release();
+      size_t cap = win_mesh_ib_cap ? win_mesh_ib_cap : 32768;
+      while (cap < ibytes) cap *= 2;
+      D3D11_BUFFER_DESC bd = {};
+      bd.ByteWidth = (UINT)cap;
+      bd.Usage = D3D11_USAGE_DYNAMIC;
+      bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+      bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+      if (FAILED(dev->CreateBuffer(&bd, NULL, &win_mesh_ib)) || !win_mesh_ib) {
+        win_mesh_ib = NULL; win_mesh_ib_cap = 0; return 0;
+      }
+      win_mesh_ib_cap = cap;
+    }
+    D3D11_MAPPED_SUBRESOURCE ms = {};
+    if (FAILED(ctx->Map(win_mesh_ib, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) return 0;
+    memcpy(ms.pData, indices, ibytes);
+    ctx->Unmap(win_mesh_ib, 0);
+  }
+
+  D3D11_VIEWPORT vp = {0.0f, 0.0f, (float)pw, (float)ph, 0.0f, 1.0f};
+  ctx->OMSetRenderTargets(1, &L->rt, NULL);
+  ctx->RSSetViewports(1, &vp);
+  ctx->RSSetState(win_mesh_rs);
+  if (clear || fresh) {
+    const float z[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    ctx->ClearRenderTargetView(L->rt, z);
+  }
+  if (n_cmds > 0 && n_verts > 0 && n_indices > 0) {
+    UINT stride = 16, offset = 0;
+    ctx->IASetInputLayout(win_mesh_il);
+    ctx->IASetVertexBuffers(0, 1, &win_mesh_vb, &stride, &offset);
+    ctx->IASetIndexBuffer(win_mesh_ib, DXGI_FORMAT_R32_UINT, 0);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->VSSetShader(win_mesh_vs, NULL, 0);
+    ctx->PSSetShader(win_mesh_ps, NULL, 0);
+    ctx->VSSetConstantBuffers(0, 1, &win_mesh_cb);
+    ctx->PSSetConstantBuffers(0, 1, &win_mesh_cb);
+    ctx->PSSetSamplers(0, 1, &sampler);
+    int cur_blend = -1;
+    for (int32_t i = 0; i < n_cmds; i++) {
+      const float *c = cmds + (size_t)i * 24;
+      int32_t io = (int32_t)c[0];
+      int32_t ic = (int32_t)c[1];
+      int32_t bv = (int32_t)c[2];
+      if (ic < 3 || io < 0 || io + ic > n_indices || bv < 0 || bv >= n_verts) continue;
+      int32_t t0 = (int32_t)c[3];
+      int32_t t1 = (int32_t)c[4];
+      int32_t bm = (int32_t)c[5];
+      if (bm < 0 || bm > 6) bm = 0;
+      float u[20];
+      u[0] = c[8];  u[1] = c[9];  u[2] = c[10]; u[3] = c[11];
+      u[4] = c[12]; u[5] = c[13]; u[6] = c[14]; u[7] = c[15];
+      u[8] = c[16]; u[9] = c[17]; u[10] = c[18]; u[11] = c[19];
+      u[12] = c[20]; u[13] = c[21]; u[14] = c[22]; u[15] = c[7];
+      u[16] = c[6]; u[17] = t0 > 0 ? 1.0f : 0.0f; u[18] = 0.0f; u[19] = 0.0f;
+      ctx->UpdateSubresource(win_mesh_cb, 0, NULL, u, 0, 0);
+      ID3D11ShaderResourceView *srvs[2] = {stand_srv, stand_srv};
+      if (t0 > 0) {
+        ID3D11ShaderResourceView *s = t0 > MB_LAYER_TEX ? mb_layer_srv(t0 - MB_LAYER_TEX)
+                                    : t0 > MB_STREAM_TEX ? (ID3D11ShaderResourceView *)mb_stream_srv(t0 - MB_STREAM_TEX)
+                                    : (ID3D11ShaderResourceView *)mb_image_srv(t0);
+        if (s) srvs[0] = s;
+      }
+      if (t1 > 0) {
+        ID3D11ShaderResourceView *s = t1 > MB_LAYER_TEX ? mb_layer_srv(t1 - MB_LAYER_TEX)
+                                    : t1 > MB_STREAM_TEX ? (ID3D11ShaderResourceView *)mb_stream_srv(t1 - MB_STREAM_TEX)
+                                    : (ID3D11ShaderResourceView *)mb_image_srv(t1);
+        if (s) srvs[1] = s;
+      }
+      ctx->PSSetShaderResources(0, 2, srvs);
+      if (bm != cur_blend) {
+        ctx->OMSetBlendState(win_mesh_blend[bm], NULL, 0xffffffff);
+        cur_blend = bm;
+      }
+      ctx->DrawIndexed((UINT)ic, (UINT)io, (INT)bv);
+    }
+    ID3D11Buffer *null_vb[1] = {NULL};
+    UINT zs = 0, zo = 0;
+    ctx->IASetVertexBuffers(0, 1, null_vb, &zs, &zo);
+    ctx->IASetIndexBuffer(NULL, DXGI_FORMAT_R32_UINT, 0);
+  }
+  ctx->PSSetShaderResources(0, 4, nulls);
+  ctx->RSSetState(raster);
   if (rtv) ctx->OMSetRenderTargets(1, &rtv, NULL);
   else ctx->OMSetRenderTargets(0, NULL, NULL);
   slots_invalidate_layer(target_layer_id);

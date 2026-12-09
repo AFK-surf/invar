@@ -6554,8 +6554,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
   }
 
-  H.layerSupported = () => (gl ? 1 : 0);
-  H.layerRender = (id, physW, physH, scale, f64, count) => {
+  H.layerSupported = () => (mainGl() ? 1 : 0);
+  H.layerRender = (id, physW, physH, scale, f64, count) => inWin(0, () => {
     if (!gl || id <= 0 || physW <= 0 || physH <= 0 || !(scale > 0) || count < 0) return 0;
     let L = layers.get(id);
     if (!L || L.w !== physW || L.h !== physH || L.isF16) {
@@ -6620,20 +6620,22 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     slotsInvalidateLayer(LAYER_TEX + id);
     cvOk = false;
     return 1;
-  };
+  }) || 0;
   H.layerDestroy = (id) => {
-    const L = layers.get(id);
-    if (!L) return;
-    layers.delete(id);
-    if (gl) {
-      if (L.fb) gl.deleteFramebuffer(L.fb);
-      if (L.tex) gl.deleteTexture(L.tex);
-    }
-    slotsForget(LAYER_TEX + id);
-    slotsInvalidateLayer(LAYER_TEX + id);
-    cvOk = false;
+    inWin(0, () => {
+      const L = layers.get(id);
+      if (!L) return;
+      layers.delete(id);
+      if (gl) {
+        if (L.fb) gl.deleteFramebuffer(L.fb);
+        if (L.tex) gl.deleteTexture(L.tex);
+      }
+      slotsForget(LAYER_TEX + id);
+      slotsInvalidateLayer(LAYER_TEX + id);
+      cvOk = false;
+    });
   };
-  H.layerReadRgba = (id, dst) => {
+  H.layerReadRgba = (id, dst) => inWin(0, () => {
     if (!gl || (id | 0) <= 0 || !dst || !dst.byteLength) return 0;
     const L = layers.get(id | 0);
     if (!L || !L.fb || L.w <= 0 || L.h <= 0) return 0;
@@ -6644,9 +6646,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const prevReadFb = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
     const prevAlign = gl.getParameter(gl.PACK_ALIGNMENT);
     try {
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, L.fb);
-      gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
       while (gl.getError() !== gl.NO_ERROR) {}
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, L.fb);
+      if (gl.getError() !== gl.NO_ERROR) return 0;
+      gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
       if (L.isF16) {
         const tmp = new Float32Array(need);
         gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, tmp);
@@ -6673,7 +6676,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       gl.pixelStorei(gl.PACK_ALIGNMENT, prevAlign || 4);
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevReadFb);
     }
-  };
+  }) || 0;
 
   const CUSTOM_VS = `#version 300 es
 void main() {
@@ -6746,7 +6749,7 @@ void main() {
     return true;
   }
 
-  H.shaderCreate = (id, glsl) => {
+  H.shaderCreate = (id, glsl) => inWin(0, () => {
     if (!gl || id <= 0 || !glsl) return 0;
     const sh = { id, src: glsl, prog: null, uRes: null, uData: null, uFlip: null, uTex: [] };
     if (!buildCustomShader(sh)) return 0;
@@ -6754,16 +6757,18 @@ void main() {
     if (prev && prev.prog) gl.deleteProgram(prev.prog);
     customShaders.set(id, sh);
     return 1;
-  };
+  }) || 0;
 
   H.shaderDestroy = (id) => {
-    const sh = customShaders.get(id);
-    if (!sh) return;
-    customShaders.delete(id);
-    if (gl && sh.prog) gl.deleteProgram(sh.prog);
+    inWin(0, () => {
+      const sh = customShaders.get(id);
+      if (!sh) return;
+      customShaders.delete(id);
+      if (gl && sh.prog) gl.deleteProgram(sh.prog);
+    });
   };
 
-  H.shaderRun = (shaderId, targetLayerId, physW, physH, uniforms, nUniforms, texIds, nTex, flags) => {
+  H.shaderRun = (shaderId, targetLayerId, physW, physH, uniforms, nUniforms, texIds, nTex, flags) => inWin(0, () => {
     if (!gl || shaderId <= 0 || targetLayerId <= 0 || physW <= 0 || physH <= 0) return 0;
     const nt = Math.min(4, Math.max(0, nTex | 0));
     const targetTid = LAYER_TEX + targetLayerId;
@@ -6893,7 +6898,254 @@ void main() {
     slotsInvalidateLayer(LAYER_TEX + targetLayerId);
     cvOk = false;
     return 1;
-  };
+  }) || 0;
+
+  let meshGlCtx = null;
+  let meshProg = null, meshVao = null, meshVbo = null, meshIbo = null;
+  let meshLoc = null;
+  function ensureMeshProg() {
+    if (meshGlCtx === gl && meshProg && meshVao && meshVbo && meshIbo) return true;
+    meshGlCtx = null; meshProg = null; meshVao = null; meshVbo = null; meshIbo = null; meshLoc = null;
+    const vsSrc = `#version 300 es
+precision highp float;
+layout(location=0) in vec2 a_pos;
+layout(location=1) in vec2 a_uv;
+uniform vec4 u_view;
+out vec2 v_uv;
+out vec2 v_ndc;
+void main() {
+  vec2 p = vec2((a_pos.x - u_view.x) * u_view.z, -(a_pos.y - u_view.y) * u_view.w);
+  gl_Position = vec4(p, 0.0, 1.0);
+  v_uv = a_uv;
+  v_ndc = p;
+}`;
+    const fsSrc = `#version 300 es
+precision highp float;
+in vec2 v_uv;
+in vec2 v_ndc;
+uniform vec4 u_sel1;
+uniform vec4 u_sel2;
+uniform vec4 u_tint;
+uniform vec4 u_params;
+uniform vec2 u_flip;
+uniform sampler2D u_t0;
+uniform sampler2D u_t1;
+out vec4 o_col;
+void main() {
+  vec2 uv0 = vec2(v_uv.x, u_flip.x > 0.5 ? (1.0 - v_uv.y) : v_uv.y);
+  vec4 c = u_params.y > 0.5 ? texture(u_t0, uv0) : vec4(1.0);
+  c = vec4(c.rgb * u_tint.rgb, c.a);
+  float mode = u_params.x;
+  float alpha = u_tint.a;
+  if (mode > 1.5) {
+    float a = c.a * alpha;
+    o_col = vec4(a, a, a, a);
+    return;
+  }
+  float f = 1.0;
+  float s1 = dot(u_sel1, vec4(1.0));
+  float s2 = dot(u_sel2, vec4(1.0));
+  if (s1 > 0.5 || s2 > 0.5) {
+    vec2 scr = vec2(v_ndc.x * 0.5 + 0.5, u_flip.y > 0.5 ? (v_ndc.y * 0.5 + 0.5) : (0.5 - v_ndc.y * 0.5));
+    vec4 m = texture(u_t1, clamp(scr, vec2(0.0), vec2(1.0)));
+    if (s1 > 0.5) f *= dot(m, u_sel1);
+    if (s2 > 0.5) f *= dot(m, u_sel2);
+  }
+  c *= alpha * f;
+  if (mode > 0.5) {
+    o_col = vec4(vec3(1.0 - c.a) + c.rgb, 1.0);
+    return;
+  }
+  o_col = c;
+}`;
+    const vs = gl.createShader(gl.VERTEX_SHADER);
+    gl.shaderSource(vs, vsSrc);
+    gl.compileShader(vs);
+    if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) { gl.deleteShader(vs); return false; }
+    const fs = gl.createShader(gl.FRAGMENT_SHADER);
+    gl.shaderSource(fs, fsSrc);
+    gl.compileShader(fs);
+    if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) { gl.deleteShader(vs); gl.deleteShader(fs); return false; }
+    const p = gl.createProgram();
+    gl.attachShader(p, vs);
+    gl.attachShader(p, fs);
+    gl.linkProgram(p);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { gl.deleteProgram(p); return false; }
+    meshProg = p;
+    meshLoc = {
+      view: gl.getUniformLocation(p, 'u_view'),
+      sel1: gl.getUniformLocation(p, 'u_sel1'),
+      sel2: gl.getUniformLocation(p, 'u_sel2'),
+      tint: gl.getUniformLocation(p, 'u_tint'),
+      params: gl.getUniformLocation(p, 'u_params'),
+      flip: gl.getUniformLocation(p, 'u_flip'),
+      t0: gl.getUniformLocation(p, 'u_t0'),
+      t1: gl.getUniformLocation(p, 'u_t1'),
+    };
+    meshVao = gl.createVertexArray();
+    meshVbo = gl.createBuffer();
+    meshIbo = gl.createBuffer();
+    meshGlCtx = gl;
+    return true;
+  }
+
+  function meshExactInt(v) {
+    if (!Number.isFinite(v) || v < -16777216 || v > 16777216) return null;
+    const i = v | 0;
+    return i === v ? i : null;
+  }
+
+  H.meshDrawBatch = (targetLayerId, physW, physH, clear, verts, nVerts, indices, nIndices, cmds, nCmds) => inWin(0, () => {
+    if (!gl || targetLayerId <= 0 || physW <= 0 || physH <= 0) return 0;
+    if (nVerts < 0 || nIndices < 0 || nCmds < 0) return 0;
+    if (nVerts > 0 && (!verts || verts.length < nVerts * 4)) return 0;
+    if (nIndices > 0 && (!indices || indices.length < nIndices)) return 0;
+    if (nCmds > 0 && (!cmds || cmds.length < nCmds * 24)) return 0;
+    const targetTid = LAYER_TEX + targetLayerId;
+    for (let i = 0; i < nCmds; i++) {
+      const b = i * 24;
+      const io = meshExactInt(cmds[b]);
+      const ic = meshExactInt(cmds[b + 1]);
+      const bv = meshExactInt(cmds[b + 2]);
+      const t0 = meshExactInt(cmds[b + 3]);
+      const t1 = meshExactInt(cmds[b + 4]);
+      const bm = meshExactInt(cmds[b + 5]);
+      const sm = meshExactInt(cmds[b + 6]);
+      if (io === null || ic === null || bv === null || t0 === null || t1 === null || bm === null || sm === null) return 0;
+      if (t0 === targetTid || t1 === targetTid) return 0;
+      if (bm < 0 || bm > 6 || sm < 0 || sm > 2) return 0;
+      if (ic < 3 || io < 0 || ic > nIndices - io || bv < 0 || bv >= nVerts) return 0;
+      const maxRel = nVerts - bv;
+      for (let k = 0; k < ic; k++) {
+        const idx = indices[io + k];
+        if (idx < 0 || idx >= maxRel) return 0;
+      }
+    }
+    if (!ensureMeshProg()) return 0;
+    let L = layers.get(targetLayerId);
+    if (L && L.isF16) return 0;
+    let fresh = false;
+    if (!L || L.w !== physW || L.h !== physH) {
+      fresh = true;
+      if (L) {
+        if (L.fb) gl.deleteFramebuffer(L.fb);
+        if (L.tex) gl.deleteTexture(L.tex);
+      }
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, physW, physH);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const fb = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        gl.deleteFramebuffer(fb);
+        gl.deleteTexture(tex);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        return 0;
+      }
+      L = { tex, fb, w: physW, h: physH, isF16: false, f16Oom: false };
+      layers.set(targetLayerId, L);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, L.fb);
+    gl.viewport(0, 0, physW, physH);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.CULL_FACE);
+    gl.colorMask(true, true, true, true);
+    if (clear || fresh) {
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+    if (nCmds > 0 && nVerts > 0 && nIndices > 0 && verts && indices) {
+      gl.enable(gl.BLEND);
+      gl.useProgram(meshProg);
+      gl.bindVertexArray(meshVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, meshVbo);
+      gl.bufferData(gl.ARRAY_BUFFER, verts.subarray(0, nVerts * 4), gl.STREAM_DRAW);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, meshIbo);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices.subarray(0, nIndices), gl.STREAM_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.enableVertexAttribArray(1);
+      if (meshLoc.t0) gl.uniform1i(meshLoc.t0, 0);
+      if (meshLoc.t1) gl.uniform1i(meshLoc.t1, 1);
+      let curBm = -1;
+      let curBv = -1;
+      for (let i = 0; i < nCmds; i++) {
+        const b = i * 24;
+        const io = cmds[b] | 0;
+        const ic = cmds[b + 1] | 0;
+        const bv = cmds[b + 2] | 0;
+        if (ic < 3 || io < 0 || io + ic > nIndices || bv < 0 || bv >= nVerts) continue;
+        const t0 = cmds[b + 3] | 0;
+        const t1 = cmds[b + 4] | 0;
+        let bm = cmds[b + 5] | 0;
+        if (bm < 0 || bm > 6) bm = 0;
+        if (bm !== curBm) {
+          if (bm === 0) {
+            gl.colorMask(true, true, true, true);
+            gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+            gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+          } else if (bm === 1) {
+            gl.colorMask(true, true, true, true);
+            gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+            gl.blendFuncSeparate(gl.DST_COLOR, gl.ZERO, gl.ZERO, gl.ONE);
+          } else if (bm === 2) {
+            gl.colorMask(true, true, true, true);
+            gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+            gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE);
+          } else {
+            gl.colorMask(bm === 3, bm === 4, bm === 5, bm === 6);
+            gl.blendEquationSeparate(gl.MAX, gl.MAX);
+            gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE);
+          }
+          curBm = bm;
+        }
+        if (bv !== curBv) {
+          const baseOff = bv * 16;
+          gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, baseOff);
+          gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, baseOff + 8);
+          curBv = bv;
+        }
+        if (meshLoc.view) gl.uniform4f(meshLoc.view, cmds[b + 8], cmds[b + 9], cmds[b + 10], cmds[b + 11]);
+        if (meshLoc.sel1) gl.uniform4f(meshLoc.sel1, cmds[b + 12], cmds[b + 13], cmds[b + 14], cmds[b + 15]);
+        if (meshLoc.sel2) gl.uniform4f(meshLoc.sel2, cmds[b + 16], cmds[b + 17], cmds[b + 18], cmds[b + 19]);
+        if (meshLoc.tint) gl.uniform4f(meshLoc.tint, cmds[b + 20], cmds[b + 21], cmds[b + 22], cmds[b + 7]);
+        if (meshLoc.params) gl.uniform4f(meshLoc.params, cmds[b + 6], t0 > 0 ? 1.0 : 0.0, 0.0, 0.0);
+        if (meshLoc.flip) gl.uniform2f(meshLoc.flip, t0 > LAYER_TEX ? 1.0 : 0.0, t1 > LAYER_TEX ? 1.0 : 0.0);
+        const s0 = t0 > 0 ? texSourceOf(t0) : null;
+        const s1 = t1 > 0 ? texSourceOf(t1) : null;
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, (s0 && s0.tex) ? s0.tex : standTex);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, (s1 && s1.tex) ? s1.tex : standTex);
+        gl.drawElements(gl.TRIANGLES, ic, gl.UNSIGNED_INT, io * 4);
+      }
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, standTex);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, standTex);
+      gl.bindVertexArray(null);
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+      gl.useProgram(null);
+    }
+    gl.colorMask(true, true, true, true);
+    gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+    gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.enable(gl.BLEND);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    progNow = null;
+    progGen++;
+    slotsForget(LAYER_TEX + targetLayerId);
+    slotsInvalidateLayer(LAYER_TEX + targetLayerId);
+    cvOk = false;
+    return 1;
+  }) || 0;
 
   // ---- Live microphone amplitude & multi-band capture (getUserMedia + Web Audio AnalyserNode + 512-pt FFT) ----
   const MIC_WIN = 512;
@@ -11570,6 +11822,11 @@ void main() {
     for (const sh of customShaders.values()) sh.prog = null;
     shaderVao = null;
     shaderF16Ok = null;
+    meshProg = null;
+    meshVao = null;
+    meshVbo = null;
+    meshIbo = null;
+    meshLoc = null;
     segsTex = null; segsRows = 0; segsHad = null; segsHadN = -1;
     uploadedFor = -1;
     textChanged();

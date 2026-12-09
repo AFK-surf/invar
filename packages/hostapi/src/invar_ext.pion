@@ -69,6 +69,10 @@ struct ShaderHooks {
   mut run : (Int, Int, Int, Int, FixedArray[Double], Int, FixedArray[Int], Int, Int) -> Bool
 }
 
+struct MeshHooks {
+  mut draw_batch : (Int, Int, Int, Bool, FixedArray[Float], Int, FixedArray[Int], Int, FixedArray[Float], Int) -> Bool
+}
+
 struct MicHooks {
   mut start : (Int) -> Bool
   mut stop : () -> Unit
@@ -154,9 +158,29 @@ fn shader_hooks_noop() -> ShaderHooks {
   }
 }
 
+fn mesh_hooks_noop() -> MeshHooks {
+  MeshHooks::{
+    draw_batch: fn(
+      _lid : Int,
+      _pw : Int,
+      _ph : Int,
+      _clear : Bool,
+      _verts : FixedArray[Float],
+      _nv : Int,
+      _indices : FixedArray[Int],
+      _ni : Int,
+      _cmds : FixedArray[Float],
+      _nc : Int,
+    ) -> Bool {
+      false
+    },
+  }
+}
+
 let current_host_ext : HostExtBox = HostExtBox::{ ext: HostExt::noop() }
 let wake_seq : AtomicInt = AtomicInt::new(0)
 let shader_hooks : ShaderHooks = shader_hooks_noop()
+let mesh_hooks : MeshHooks = mesh_hooks_noop()
 let mic_hooks : MicHooks = mic_hooks_noop()
 let layer_read_hooks : LayerReadHooks = layer_read_hooks_noop()
 let tilt_hooks : TiltHooks = tilt_hooks_noop()
@@ -174,6 +198,26 @@ pub let shader_max_uniforms : Int = 64
 
 /// Maximum input texture bindings accepted by `shader_run` (`invar_tex0`..`invar_tex3`).
 pub let shader_max_textures : Int = 4
+
+/// Blend & single-channel write-mask modes for `mesh_draw_batch`.
+pub let mesh_blend_premul : Int = 0
+pub let mesh_blend_multiply : Int = 1
+pub let mesh_blend_add : Int = 2
+pub let mesh_blend_mask_r : Int = 3
+pub let mesh_blend_mask_g : Int = 4
+pub let mesh_blend_mask_b : Int = 5
+pub let mesh_blend_mask_a : Int = 6
+
+/// Fragment shading modes for `mesh_draw_batch`.
+pub let mesh_mode_normal : Int = 0
+pub let mesh_mode_multiply : Int = 1
+pub let mesh_mode_mask : Int = 2
+
+/// Interleaved floats per vertex (`[x, y, u, v]`) in `mesh_draw_batch`.
+pub let mesh_vert_stride : Int = 4
+
+/// Floats per draw command descriptor in `mesh_draw_batch`.
+pub let mesh_cmd_stride : Int = 24
 
 /// Microphone stream state codes returned in `mic_poll` slot `0` and `outside_mic` (`20`) events.
 pub let mic_state_idle : Int = 0
@@ -277,6 +321,35 @@ pub fn restore_shader_hooks() -> Unit {
     shader_hooks.create = saved_shader_hooks.create
     shader_hooks.destroy = saved_shader_hooks.destroy
     shader_hooks.run = saved_shader_hooks.run
+  }
+}
+
+/// Installs the active 2D indexed textured mesh batch renderer hook alongside `HostExt`.
+pub fn set_mesh_hook(
+  draw_batch : (Int, Int, Int, Bool, FixedArray[Float], Int, FixedArray[Int], Int, FixedArray[Float], Int) -> Bool,
+) -> Unit {
+  mesh_hooks.draw_batch = draw_batch
+}
+
+/// Resets the 2D mesh batch hook to a no-op (also called automatically by `set_host_ext`).
+pub fn reset_mesh_hook() -> Unit {
+  mesh_hooks.draw_batch = mesh_hooks_noop().draw_batch
+}
+
+let saved_mesh_hooks : MeshHooks = mesh_hooks_noop()
+let has_saved_mesh_hooks : Array[Bool] = [false]
+
+/// Saves the currently installed 2D mesh batch hook so a test harness can restore it after `set_host_ext`.
+pub fn save_mesh_hook() -> Unit {
+  saved_mesh_hooks.draw_batch = mesh_hooks.draw_batch
+  has_saved_mesh_hooks[0] = true
+}
+
+/// Restores the 2D mesh batch hook previously captured by `save_mesh_hook` (if any).
+pub fn restore_mesh_hook() -> Unit {
+  if has_saved_mesh_hooks[0] {
+    has_saved_mesh_hooks[0] = false
+    mesh_hooks.draw_batch = saved_mesh_hooks.draw_batch
   }
 }
 
@@ -612,6 +685,7 @@ pub fn host_ext() -> HostExt {
 pub fn set_host_ext(ext : HostExt) -> Unit {
   c_set_native_wake(ptr_null())
   reset_shader_hooks()
+  reset_mesh_hook()
   reset_mic_hooks()
   reset_layer_read_hook()
   reset_tilt_hooks()
@@ -730,6 +804,141 @@ pub fn shader_run(
     }
   }
   (shader_hooks.run)(shader_id, target_layer_id, phys_w, phys_h, uniforms, n_uniforms, tex_ids, n_tex, flags)
+}
+
+/// Writes one 24-float mesh draw command at slot `cmd_idx` (`cmd_idx * mesh_cmd_stride`) in `cmds`.
+/// Returns `false` if `cmd_idx < 0` or `cmds` is too small.
+pub fn mesh_write_cmd(
+  cmds : FixedArray[Float],
+  cmd_idx : Int,
+  index_offset : Int,
+  index_count : Int,
+  base_vertex : Int,
+  tex0_id : Int,
+  tex1_id : Int,
+  blend_mode : Int,
+  shader_mode : Int,
+  alpha : Double,
+  view_x : Double,
+  view_y : Double,
+  view_sx : Double,
+  view_sy : Double,
+  sel1_r~ : Double = 0.0,
+  sel1_g~ : Double = 0.0,
+  sel1_b~ : Double = 0.0,
+  sel1_a~ : Double = 0.0,
+  sel2_r~ : Double = 0.0,
+  sel2_g~ : Double = 0.0,
+  sel2_b~ : Double = 0.0,
+  sel2_a~ : Double = 0.0,
+  tint_r~ : Double = 1.0,
+  tint_g~ : Double = 1.0,
+  tint_b~ : Double = 1.0,
+) -> Bool {
+  if cmd_idx < 0 || cmd_idx >= cmds.length() / mesh_cmd_stride {
+    return false
+  }
+  let b = cmd_idx * mesh_cmd_stride
+  cmds[b + 0] = Float::from_double(index_offset.to_double())
+  cmds[b + 1] = Float::from_double(index_count.to_double())
+  cmds[b + 2] = Float::from_double(base_vertex.to_double())
+  cmds[b + 3] = Float::from_double(tex0_id.to_double())
+  cmds[b + 4] = Float::from_double(tex1_id.to_double())
+  cmds[b + 5] = Float::from_double(blend_mode.to_double())
+  cmds[b + 6] = Float::from_double(shader_mode.to_double())
+  cmds[b + 7] = Float::from_double(alpha)
+  cmds[b + 8] = Float::from_double(view_x)
+  cmds[b + 9] = Float::from_double(view_y)
+  cmds[b + 10] = Float::from_double(view_sx)
+  cmds[b + 11] = Float::from_double(view_sy)
+  cmds[b + 12] = Float::from_double(sel1_r)
+  cmds[b + 13] = Float::from_double(sel1_g)
+  cmds[b + 14] = Float::from_double(sel1_b)
+  cmds[b + 15] = Float::from_double(sel1_a)
+  cmds[b + 16] = Float::from_double(sel2_r)
+  cmds[b + 17] = Float::from_double(sel2_g)
+  cmds[b + 18] = Float::from_double(sel2_b)
+  cmds[b + 19] = Float::from_double(sel2_a)
+  cmds[b + 20] = Float::from_double(tint_r)
+  cmds[b + 21] = Float::from_double(tint_g)
+  cmds[b + 22] = Float::from_double(tint_b)
+  cmds[b + 23] = Float::from_double(0.0)
+  true
+}
+
+fn mesh_f32_exact_int(f : Float) -> Option[Int] {
+  let d = f.to_double()
+  if !(d == d) || d < -16777216.0 || d > 16777216.0 {
+    return None
+  }
+  let i = d.to_int()
+  if i.to_double() != d {
+    return None
+  }
+  Some(i)
+}
+
+/// Renders a batch of indexed 2D textured triangle meshes into retained offscreen GPU layer
+/// `target_layer_id` (`> 0`, sampled later via `layer_tex_base + target_layer_id`) of physical
+/// size `phys_w x phys_h`.
+///
+/// - `verts`: interleaved `[x, y, u, v]` floats (`n_verts * mesh_vert_stride` entries).
+/// - `indices`: triangle list vertex indices (`n_indices` entries).
+/// - `cmds`: fixed-stride (`mesh_cmd_stride = 24`) float draw descriptors:
+///   `[index_offset, index_count, base_vertex, tex0_id, tex1_id, blend_mode, shader_mode, alpha,`
+///   ` view.x, view.y, view.z, view.w, sel1.r, sel1.g, sel1.b, sel1.a,`
+///   ` sel2.r, sel2.g, sel2.b, sel2.a, tint.r, tint.g, tint.b, reserved]`.
+///
+/// Rejects self-aliasing, out-of-range commands/indices, and invalid descriptors before clearing.
+pub fn mesh_draw_batch(
+  target_layer_id : Int,
+  phys_w : Int,
+  phys_h : Int,
+  clear : Bool,
+  verts : FixedArray[Float],
+  n_verts : Int,
+  indices : FixedArray[Int],
+  n_indices : Int,
+  cmds : FixedArray[Float],
+  n_cmds : Int,
+) -> Bool {
+  if target_layer_id <= 0 || phys_w <= 0 || phys_h <= 0 {
+    return false
+  }
+  if n_verts < 0 || n_indices < 0 || n_cmds < 0 {
+    return false
+  }
+  if n_verts > verts.length() / mesh_vert_stride || n_indices > indices.length() || n_cmds > cmds.length() / mesh_cmd_stride {
+    return false
+  }
+  let target_tid = layer_tex_base + target_layer_id
+  for i = 0; i < n_cmds; i = i + 1 {
+    let base = i * mesh_cmd_stride
+    let io = match mesh_f32_exact_int(cmds[base + 0]) { Some(v) => v, None => return false }
+    let ic = match mesh_f32_exact_int(cmds[base + 1]) { Some(v) => v, None => return false }
+    let bv = match mesh_f32_exact_int(cmds[base + 2]) { Some(v) => v, None => return false }
+    let t0 = match mesh_f32_exact_int(cmds[base + 3]) { Some(v) => v, None => return false }
+    let t1 = match mesh_f32_exact_int(cmds[base + 4]) { Some(v) => v, None => return false }
+    let bm = match mesh_f32_exact_int(cmds[base + 5]) { Some(v) => v, None => return false }
+    let sm = match mesh_f32_exact_int(cmds[base + 6]) { Some(v) => v, None => return false }
+    if t0 == target_tid || t1 == target_tid {
+      return false
+    }
+    if bm < 0 || bm > 6 || sm < 0 || sm > 2 {
+      return false
+    }
+    if ic < 3 || io < 0 || ic > n_indices - io || bv < 0 || bv >= n_verts {
+      return false
+    }
+    let max_rel = n_verts - bv
+    for k = 0; k < ic; k = k + 1 {
+      let idx = indices[io + k]
+      if idx < 0 || idx >= max_rel {
+        return false
+      }
+    }
+  }
+  (mesh_hooks.draw_batch)(target_layer_id, phys_w, phys_h, clear, verts, n_verts, indices, n_indices, cmds, n_cmds)
 }
 
 /// Starts live microphone amplitude and frequency-band capture with `bands` log-spaced bands

@@ -297,6 +297,16 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
   return gl_shader_run(shader_id, target_layer_id, pw, ph, uniforms, n_uniforms, tex_ids, n_tex, flags);
 }
 
+int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t ph, int32_t clear,
+                                const float *verts, int32_t n_verts,
+                                const int32_t *indices, int32_t n_indices,
+                                const float *cmds, int32_t n_cmds) {
+  if (!ready) return 0;
+  mb_images_upload();
+  mb_streams_upload();
+  return gl_mesh_draw_batch(target_layer_id, pw, ph, clear, verts, n_verts, indices, n_indices, cmds, n_cmds);
+}
+
 // (the window's frame is GTK's once drawn: drawn again into a framebuffer of its own)
 int mb_render_snapshot(const char *path) {
   if (!ready || !kept_presented || fb_w <= 0 || fb_h <= 0 || kept_count < 0) return 0;

@@ -754,3 +754,47 @@ test "shader_v19_portable_translator_hlsl_parity" {
     Err(es) => sh_check(false, "V19 pass 2 failed lint_portable: " + es.join("; "))
   }
 }
+
+test "shader_target_draw_mesh_batch_bumps_rev_and_forwards" {
+  let prev = hostapi::host_ext()
+  let calls = [0]
+  hostapi::set_mesh_hook(fn(
+    _lid : Int,
+    _pw : Int,
+    _ph : Int,
+    _clear : Bool,
+    _v : FixedArray[Float],
+    _nv : Int,
+    _i : FixedArray[Int],
+    _ni : Int,
+    _c : FixedArray[Float],
+    _nc : Int,
+  ) -> Bool {
+    calls[0] = calls[0] + 1
+    true
+  })
+  let tgt = ShaderTarget::new(64, 64)
+  let verts = FixedArray::make(4 * 4, Float::from_double(0.0))
+  let idx : FixedArray[Int] = [0, 1, 2, 0, 2, 3]
+  let cmds = FixedArray::make(24, Float::from_double(0.0))
+  sh_check(hostapi::mesh_write_cmd(cmds, 0, 0, 6, 0, 0, 0, hostapi::mesh_blend_premul, hostapi::mesh_mode_normal, 1.0, 0.0, 0.0, 1.0, 1.0), "mesh_write_cmd succeeds")
+  sh_check(tgt.rev() == 0, "initial rev 0")
+  sh_check(tgt.draw_mesh_batch(true, verts, 4, idx, 6, cmds, 1), "draw_mesh_batch forwards")
+  sh_check(calls[0] == 1 && tgt.rev() == 1, "rev bumped on success")
+  // Signed 32-bit overflow count must be rejected before reaching hook
+  sh_check(!tgt.draw_mesh_batch(true, verts, 1073741825, idx, 6, cmds, 1), "overflow n_verts rejected")
+  sh_check(!tgt.draw_mesh_batch(true, verts, 4, idx, 6, cmds, 178956971), "overflow n_cmds rejected")
+  // Out-of-bounds relative index rejected before reaching hook
+  idx[5] = 4
+  sh_check(!tgt.draw_mesh_batch(true, verts, 4, idx, 6, cmds, 1), "oob relative index rejected")
+  idx[5] = 3
+  sh_check(calls[0] == 1 && tgt.rev() == 1, "rejected calls leave hook and rev untouched")
+  // F16 target rejected cleanly without mutating target
+  let f16_tgt = ShaderTarget::new(64, 64, float16=true)
+  sh_check(!f16_tgt.draw_mesh_batch(false, verts, 4, idx, 6, cmds, 1), "f16 target rejected")
+  sh_check(f16_tgt.rev() == 0 && calls[0] == 1, "f16 rejection leaves rev and hook untouched")
+  f16_tgt.destroy()
+  tgt.destroy()
+  sh_check(!tgt.draw_mesh_batch(true, verts, 4, idx, 6, cmds, 1), "destroyed target returns false")
+  hostapi::set_host_ext(prev)
+}

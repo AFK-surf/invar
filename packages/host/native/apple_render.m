@@ -8376,6 +8376,259 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
   return 1;
 }
 
+static id<MTLRenderPipelineState> apple_mesh_pipes[7];
+static int apple_mesh_ready = 0;
+
+static int apple_mesh_ensure_pipes(void) {
+  if (apple_mesh_ready) return 1;
+  if (!dev) return 0;
+  static NSString *const kMeshMSL =
+      @"#include <metal_stdlib>\n"
+      @"using namespace metal;\n"
+      @"struct MeshV { packed_float2 pos; packed_float2 uv; };\n"
+      @"struct MeshU { float4 view; float4 sel1; float4 sel2; float4 tintAlpha; float4 params; };\n"
+      @"struct MeshOut { float4 pos [[position]]; float2 uv; float2 scr; };\n"
+      @"vertex MeshOut _invar_mesh_vs(uint vid [[vertex_id]],\n"
+      @"    const device MeshV *verts [[buffer(0)]],\n"
+      @"    constant MeshU &u [[buffer(1)]]) {\n"
+      @"  MeshV v = verts[vid];\n"
+      @"  float2 p = float2((v.pos.x - u.view.x) * u.view.z, -(v.pos.y - u.view.y) * u.view.w);\n"
+      @"  MeshOut o;\n"
+      @"  o.pos = float4(p, 0.0, 1.0);\n"
+      @"  o.uv = v.uv;\n"
+      @"  o.scr = float2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);\n"
+      @"  return o;\n"
+      @"}\n"
+      @"fragment float4 _invar_mesh_fs(MeshOut in [[stage_in]],\n"
+      @"    constant MeshU &u [[buffer(0)]],\n"
+      @"    texture2d<float> t0 [[texture(0)]],\n"
+      @"    texture2d<float> t1 [[texture(1)]]) {\n"
+      @"  constexpr sampler s(filter::linear, mip_filter::linear, address::clamp_to_edge);\n"
+      @"  float4 c = u.params.y > 0.5 ? t0.sample(s, in.uv) : float4(1.0);\n"
+      @"  c = float4(c.rgb * u.tintAlpha.rgb, c.a);\n"
+      @"  float mode = u.params.x;\n"
+      @"  float alpha = u.tintAlpha.a;\n"
+      @"  if (mode > 1.5) {\n"
+      @"    float a = c.a * alpha;\n"
+      @"    return float4(a, a, a, a);\n"
+      @"  }\n"
+      @"  float f = 1.0;\n"
+      @"  float s1 = dot(u.sel1, float4(1.0));\n"
+      @"  float s2 = dot(u.sel2, float4(1.0));\n"
+      @"  if (s1 > 0.5 || s2 > 0.5) {\n"
+      @"    float4 m = t1.sample(s, clamp(in.scr, float2(0.0), float2(1.0)));\n"
+      @"    if (s1 > 0.5) f *= dot(m, u.sel1);\n"
+      @"    if (s2 > 0.5) f *= dot(m, u.sel2);\n"
+      @"  }\n"
+      @"  c *= alpha * f;\n"
+      @"  if (mode > 0.5) {\n"
+      @"    return float4(float3(1.0 - c.a) + c.rgb, 1.0);\n"
+      @"  }\n"
+      @"  return c;\n"
+      @"}\n";
+  NSError *err = nil;
+  id<MTLLibrary> lib = [dev newLibraryWithSource:kMeshMSL options:nil error:&err];
+  if (!lib) {
+    NSLog(@"mesh shader compile failed: %@", err);
+    return 0;
+  }
+  id<MTLFunction> vf = [lib newFunctionWithName:@"_invar_mesh_vs"];
+  id<MTLFunction> ff = [lib newFunctionWithName:@"_invar_mesh_fs"];
+  if (!vf || !ff) return 0;
+  static const MTLColorWriteMask kMasks[4] = {
+      MTLColorWriteMaskRed,
+      MTLColorWriteMaskGreen,
+      MTLColorWriteMaskBlue,
+      MTLColorWriteMaskAlpha,
+  };
+  for (int i = 0; i < 7; i++) {
+    MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+    d.vertexFunction = vf;
+    d.fragmentFunction = ff;
+    MTLRenderPipelineColorAttachmentDescriptor *ca = d.colorAttachments[0];
+    ca.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    ca.blendingEnabled = YES;
+    ca.writeMask = MTLColorWriteMaskAll;
+    if (i == 0) {
+      ca.sourceRGBBlendFactor = MTLBlendFactorOne;
+      ca.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+      ca.rgbBlendOperation = MTLBlendOperationAdd;
+      ca.sourceAlphaBlendFactor = MTLBlendFactorOne;
+      ca.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+      ca.alphaBlendOperation = MTLBlendOperationAdd;
+    } else if (i == 1) {
+      ca.sourceRGBBlendFactor = MTLBlendFactorDestinationColor;
+      ca.destinationRGBBlendFactor = MTLBlendFactorZero;
+      ca.rgbBlendOperation = MTLBlendOperationAdd;
+      ca.sourceAlphaBlendFactor = MTLBlendFactorZero;
+      ca.destinationAlphaBlendFactor = MTLBlendFactorOne;
+      ca.alphaBlendOperation = MTLBlendOperationAdd;
+    } else if (i == 2) {
+      ca.sourceRGBBlendFactor = MTLBlendFactorOne;
+      ca.destinationRGBBlendFactor = MTLBlendFactorOne;
+      ca.rgbBlendOperation = MTLBlendOperationAdd;
+      ca.sourceAlphaBlendFactor = MTLBlendFactorOne;
+      ca.destinationAlphaBlendFactor = MTLBlendFactorOne;
+      ca.alphaBlendOperation = MTLBlendOperationAdd;
+    } else {
+      ca.sourceRGBBlendFactor = MTLBlendFactorOne;
+      ca.destinationRGBBlendFactor = MTLBlendFactorOne;
+      ca.rgbBlendOperation = MTLBlendOperationMax;
+      ca.sourceAlphaBlendFactor = MTLBlendFactorOne;
+      ca.destinationAlphaBlendFactor = MTLBlendFactorOne;
+      ca.alphaBlendOperation = MTLBlendOperationMax;
+      ca.writeMask = kMasks[i - 3];
+    }
+    apple_mesh_pipes[i] = [dev newRenderPipelineStateWithDescriptor:d error:&err];
+    if (!apple_mesh_pipes[i]) {
+      NSLog(@"mesh pipeline %d failed: %@", i, err);
+      return 0;
+    }
+  }
+  apple_mesh_ready = 1;
+  return 1;
+}
+
+static int apple_mesh_f32_exact_int(float f, int32_t *out) {
+  if (!(f == f) || f < -16777216.0f || f > 16777216.0f) return 0;
+  int32_t v = (int32_t)f;
+  if ((float)v != f) return 0;
+  *out = v;
+  return 1;
+}
+
+int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t clear,
+                                const float *verts, int32_t n_verts,
+                                const int32_t *indices, int32_t n_indices,
+                                const float *cmds, int32_t n_cmds) {
+  if (target_layer_id <= 0 || phys_w <= 0 || phys_h <= 0) return 0;
+  if (n_verts < 0 || n_indices < 0 || n_cmds < 0) return 0;
+  if (n_verts > 0 && !verts) return 0;
+  if (n_indices > 0 && !indices) return 0;
+  if (n_cmds > 0 && !cmds) return 0;
+  int32_t target_tid = MB_LAYER_TEX + target_layer_id;
+  for (int32_t i = 0; i < n_cmds; i++) {
+    const float *c = cmds + (size_t)i * 24;
+    int32_t io = 0, ic = 0, bv = 0, t0 = 0, t1 = 0, bm = 0, sm = 0;
+    if (!apple_mesh_f32_exact_int(c[0], &io) || !apple_mesh_f32_exact_int(c[1], &ic) ||
+        !apple_mesh_f32_exact_int(c[2], &bv) || !apple_mesh_f32_exact_int(c[3], &t0) ||
+        !apple_mesh_f32_exact_int(c[4], &t1) || !apple_mesh_f32_exact_int(c[5], &bm) ||
+        !apple_mesh_f32_exact_int(c[6], &sm)) return 0;
+    if (t0 == target_tid || t1 == target_tid) return 0;
+    if (bm < 0 || bm > 6 || sm < 0 || sm > 2) return 0;
+    if (ic < 3 || io < 0 || ic > n_indices - io || bv < 0 || bv >= n_verts) return 0;
+    int32_t max_rel = n_verts - bv;
+    for (int32_t k = 0; k < ic; k++) {
+      int32_t idx = indices[io + k];
+      if (idx < 0 || idx >= max_rel) return 0;
+    }
+  }
+  dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
+  if (!dev || !queue) return 0;
+  @autoreleasepool {
+    if (!apple_mesh_ensure_pipes()) return 0;
+    present_drain();
+    if (!layer_texs) layer_texs = [NSMutableDictionary new];
+    NSNumber *key = @(target_layer_id);
+    id<MTLTexture> dst = layer_texs[key];
+    if (dst && dst.pixelFormat != MTLPixelFormatBGRA8Unorm) return 0;
+    BOOL fresh = NO;
+    if (!dst || (int)dst.width != phys_w || (int)dst.height != phys_h) {
+      fresh = YES;
+      MTLTextureDescriptor *td = [MTLTextureDescriptor
+          texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                       width:(NSUInteger)phys_w
+                                      height:(NSUInteger)phys_h
+                                   mipmapped:NO];
+      td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+      td.storageMode = MTLStorageModePrivate;
+      dst = mb_new_tex(td);
+      if (!dst) return 0;
+      layer_texs[key] = dst;
+    }
+
+    id<MTLBuffer> vbuf = nil;
+    id<MTLBuffer> ibuf = nil;
+    if (n_cmds > 0 && n_verts > 0 && n_indices > 0) {
+      vbuf = [dev newBufferWithBytes:verts
+                              length:(NSUInteger)n_verts * 4 * sizeof(float)
+                             options:MTLResourceStorageModeShared];
+      ibuf = [dev newBufferWithBytes:indices
+                              length:(NSUInteger)n_indices * sizeof(int32_t)
+                             options:MTLResourceStorageModeShared];
+      if (!vbuf || !ibuf) return 0;
+    }
+
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = dst;
+    rp.colorAttachments[0].loadAction = (clear || fresh) ? MTLLoadActionClear : MTLLoadActionLoad;
+    rp.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    if (!cb) return 0;
+    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+    [enc setViewport:(MTLViewport){0.0, 0.0, (double)phys_w, (double)phys_h, 0.0, 1.0}];
+    [enc setCullMode:MTLCullModeNone];
+    if (vbuf && ibuf) {
+      [enc setVertexBuffer:vbuf offset:0 atIndex:0];
+      int cur_bm = -1;
+      for (int32_t i = 0; i < n_cmds; i++) {
+        const float *c = cmds + (size_t)i * 24;
+        int32_t io = (int32_t)c[0];
+        int32_t ic = (int32_t)c[1];
+        int32_t bv = (int32_t)c[2];
+        if (ic < 3 || io < 0 || io + ic > n_indices || bv < 0 || bv >= n_verts) continue;
+        int32_t t0 = (int32_t)c[3];
+        int32_t t1 = (int32_t)c[4];
+        int32_t bm = (int32_t)c[5];
+        if (bm < 0 || bm > 6) bm = 0;
+        if (bm != cur_bm) {
+          [enc setRenderPipelineState:apple_mesh_pipes[bm]];
+          cur_bm = bm;
+        }
+        float u[20];
+        u[0] = c[8];  u[1] = c[9];  u[2] = c[10]; u[3] = c[11];
+        u[4] = c[12]; u[5] = c[13]; u[6] = c[14]; u[7] = c[15];
+        u[8] = c[16]; u[9] = c[17]; u[10] = c[18]; u[11] = c[19];
+        u[12] = c[20]; u[13] = c[21]; u[14] = c[22]; u[15] = c[7];
+        u[16] = c[6]; u[17] = t0 > 0 ? 1.0f : 0.0f; u[18] = 0.0f; u[19] = 0.0f;
+        [enc setVertexBytes:u length:sizeof u atIndex:1];
+        [enc setFragmentBytes:u length:sizeof u atIndex:0];
+        id<MTLTexture> tex0 = stand_tex;
+        if (t0 > 0) {
+          id<MTLTexture> t = t0 > MB_LAYER_TEX ? layer_tex_of(t0 - MB_LAYER_TEX)
+                           : t0 > MB_STREAM_TEX ? mb_stream_texture(t0 - MB_STREAM_TEX)
+                           : mb_image_texture(t0);
+          if (t) tex0 = t;
+        }
+        id<MTLTexture> tex1 = stand_tex;
+        if (t1 > 0) {
+          id<MTLTexture> t = t1 > MB_LAYER_TEX ? layer_tex_of(t1 - MB_LAYER_TEX)
+                           : t1 > MB_STREAM_TEX ? mb_stream_texture(t1 - MB_STREAM_TEX)
+                           : mb_image_texture(t1);
+          if (t) tex1 = t;
+        }
+        [enc setFragmentTexture:tex0 atIndex:0];
+        [enc setFragmentTexture:tex1 atIndex:1];
+        [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                        indexCount:(NSUInteger)ic
+                         indexType:MTLIndexTypeUInt32
+                       indexBuffer:ibuf
+                 indexBufferOffset:(NSUInteger)io * sizeof(int32_t)
+                     instanceCount:1
+                        baseVertex:(NSInteger)bv
+                      baseInstance:0];
+      }
+    }
+    [enc endEncoding];
+    [cb commit];
+    slots_invalidate_layer(target_layer_id);
+    if (rw) shown_ok = 0;
+  }
+  return 1;
+}
+
 // ---- the glyph atlases' pages (atlas_pages.h) ----
 int mb_atlas_pages_said;
 void mb_render_set_atlas_max_pages(int n) { mb_atlas_pages_said = n > 0 ? n : 0; }

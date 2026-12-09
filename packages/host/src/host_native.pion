@@ -204,6 +204,18 @@ extern "C" fn c_shader_run(
   n_tex : Int,
   flags : Int,
 ) -> Int = "pion_host_shader_run"
+extern "C" fn c_mesh_draw_batch(
+  target_layer_id : Int,
+  phys_w : Int,
+  phys_h : Int,
+  clear : Int,
+  verts : Ptr,
+  n_verts : Int,
+  indices : Ptr,
+  n_indices : Int,
+  cmds : Ptr,
+  n_cmds : Int,
+) -> Int = "mb_host_mesh_draw_batch"
 extern "C" fn c_mic_start(bands : Int) -> Int = "mb_host_mic_start"
 extern "C" fn c_mic_stop() -> Unit = "mb_host_mic_stop"
 extern "C" fn c_mic_poll(out : Ptr, max_len : Int) -> Int = "mb_host_mic_poll"
@@ -876,6 +888,38 @@ pub fn shader_run(
   let up = if n_uniforms == 0 { ptr_null() } else { array_data_ptr(uniforms) }
   let tp = if n_tex == 0 { ptr_null() } else { array_data_ptr(tex_ids) }
   c_shader_run(shader_id, target_layer_id, phys_w, phys_h, up, n_uniforms, tp, n_tex, flags) != 0
+}
+
+pub fn mesh_draw_batch(
+  target_layer_id : Int,
+  phys_w : Int,
+  phys_h : Int,
+  clear : Bool,
+  verts : FixedArray[Float],
+  n_verts : Int,
+  indices : FixedArray[Int],
+  n_indices : Int,
+  cmds : FixedArray[Float],
+  n_cmds : Int,
+) -> Bool {
+  if n_verts < 0 || n_verts > verts.length() / 4 || n_indices < 0 || n_indices > indices.length() || n_cmds < 0 || n_cmds > cmds.length() / 24 {
+    return false
+  }
+  let vp = if n_verts == 0 { ptr_null() } else { array_data_ptr(verts) }
+  let ip = if n_indices == 0 { ptr_null() } else { array_data_ptr(indices) }
+  let cp = if n_cmds == 0 { ptr_null() } else { array_data_ptr(cmds) }
+  c_mesh_draw_batch(
+    target_layer_id,
+    phys_w,
+    phys_h,
+    if clear { 1 } else { 0 },
+    vp,
+    n_verts,
+    ip,
+    n_indices,
+    cp,
+    n_cmds,
+  ) != 0
 }
 
 pub fn mic_start(bands : Int) -> Bool {

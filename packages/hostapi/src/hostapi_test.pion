@@ -1458,3 +1458,73 @@ test "non_mod_key_down_seq defaults to 0 and delegates to active Host" {
   set_host(Host::noop())
   debug_assert(non_mod_key_down_seq() == 0, "restored noop returns 0")
 }
+test "mesh_draw_batch_validation_self_aliasing_and_save_restore" {
+  let prev = host_ext()
+  let verts = FixedArray::make(4 * 4, Float::from_double(0.0))
+  let idx = FixedArray::make(6, 0)
+  let cmds = FixedArray::make(24, Float::from_double(0.0))
+  if mesh_draw_batch(1, 64, 64, true, verts, 4, idx, 6, cmds, 1) {
+    panic("noop mesh_draw_batch must return false")
+  }
+  let calls = [0]
+  set_mesh_hook(fn(
+    _lid : Int,
+    _pw : Int,
+    _ph : Int,
+    _clear : Bool,
+    _v : FixedArray[Float],
+    _nv : Int,
+    _i : FixedArray[Int],
+    _ni : Int,
+    _c : FixedArray[Float],
+    _nc : Int,
+  ) -> Bool {
+    calls[0] = calls[0] + 1
+    true
+  })
+  if !mesh_write_cmd(cmds, 0, 0, 6, 0, 0, 0, mesh_blend_premul, mesh_mode_normal, 1.0, 0.0, 0.0, 1.0, 1.0) {
+    panic("mesh_write_cmd must succeed")
+  }
+  if mesh_draw_batch(0, 64, 64, true, verts, 4, idx, 6, cmds, 1) {
+    panic("target_layer_id <= 0 must be rejected")
+  }
+  if mesh_draw_batch(1, 64, 64, true, verts, 5, idx, 6, cmds, 1) {
+    panic("n_verts out of bounds must be rejected")
+  }
+  if mesh_draw_batch(1, 64, 64, true, verts, 1073741825, idx, 6, cmds, 1) {
+    panic("n_verts 32-bit overflow must be rejected")
+  }
+  if mesh_draw_batch(1, 64, 64, true, verts, 4, idx, 6, cmds, 178956971) {
+    panic("n_cmds 32-bit overflow must be rejected")
+  }
+  // Self-aliasing on tex0 or tex1 must be rejected.
+  cmds[3] = Float::from_double((layer_tex_base + 7).to_double())
+  if mesh_draw_batch(7, 64, 64, true, verts, 4, idx, 6, cmds, 1) {
+    panic("self-aliasing tex0 must be rejected")
+  }
+  cmds[3] = Float::from_double(0.0)
+  cmds[4] = Float::from_double((layer_tex_base + 7).to_double())
+  if mesh_draw_batch(7, 64, 64, true, verts, 4, idx, 6, cmds, 1) {
+    panic("self-aliasing tex1 must be rejected")
+  }
+  cmds[4] = Float::from_double(0.0)
+  // Out-of-range relative vertex index must be rejected before forwarding.
+  idx[5] = 4
+  if mesh_draw_batch(7, 64, 64, true, verts, 4, idx, 6, cmds, 1) {
+    panic("oob relative index must be rejected")
+  }
+  idx[5] = 0
+  if !mesh_draw_batch(7, 64, 64, true, verts, 4, idx, 6, cmds, 1) || calls[0] != 1 {
+    panic("valid mesh_draw_batch must forward to hook")
+  }
+  save_mesh_hook()
+  set_host_ext(prev)
+  if mesh_draw_batch(7, 64, 64, true, verts, 4, idx, 6, cmds, 1) {
+    panic("set_host_ext must reset mesh hook")
+  }
+  restore_mesh_hook()
+  if !mesh_draw_batch(7, 64, 64, true, verts, 4, idx, 6, cmds, 1) || calls[0] != 2 {
+    panic("restore_mesh_hook must restore saved hook")
+  }
+  set_host_ext(prev)
+}
