@@ -960,30 +960,32 @@ fn Catcher::up(self : Catcher, code : Int, mods : Int) -> Bool {
 }
 
 ///|
-/// Releases all keys currently held by this catcher (e.g. on focus loss or modal cover), emitting
-/// `KeyIn::Key(false, key, dom_code, 0)` for each after clearing `self.held` first for re-entrancy safety.
-fn Catcher::release_all(self : Catcher) -> Unit {
-  if self.held.is_empty() {
-    return
-  }
-  let entries : Array[(String, String)] = []
-  self.held.each(fn(_code, pair) { entries.push(pair) })
-  self.held.clear()
-  for pair in entries {
-    self.put(KeyIn::Key(false, pair.0, pair.1, 0))
-  }
-}
-
+/// Snapshots and clears all keys currently held by `st` immediately (so re-pressing the same key later
+/// in the same frame or unmounting `st` never loses or mis-targets the release), then emits
+/// `KeyIn::Key(false, key, dom_code, 0)` immediately when outside `building.v` or via `after_frame`.
 fn catcher_release_safe(st : Catcher) -> Unit {
   if st.held.is_empty() {
     return
   }
+  let entries : Array[(String, String)] = []
+  st.held.each(fn(_code, pair) { entries.push(pair) })
+  st.held.clear()
+  let cb = st.told
+  let emit = fn() {
+    for pair in entries {
+      let ev = KeyIn::Key(false, pair.0, pair.1, 0)
+      match cb {
+        Some(f) => f(ev)
+        Option::None => st.came.push(ev)
+      }
+    }
+  }
   if building.v {
     after_frame(fn() {
-      signals::batch(fn() { signals::untracked(fn() { st.release_all() }) })
+      signals::batch(fn() { signals::untracked(emit) })
     })
   } else {
-    signals::batch(fn() { signals::untracked(fn() { st.release_all() }) })
+    signals::batch(fn() { signals::untracked(emit) })
   }
 }
 

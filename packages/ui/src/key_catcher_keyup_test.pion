@@ -178,3 +178,54 @@ test "key_catcher_node releases held keys on focus leave, modal cover, and re-en
 
   t.dispose()
 }
+
+test "key_catcher_node releases held keys on unmount during build and handles synthetic host key taps" {
+  let events : Array[KeyIn] = []
+  let mounted = signals::signal(true)
+  let kc_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.show(fn() { mounted.get() }, fn(b : view::View) {
+        let kc = key_catcher_node(b, "remote", fn(k : KeyIn) { events.push(k) }, fn(v : view::View) {
+          v.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(100.0))) |> ignore
+        })
+        kc_ref.v = Some(kc)
+      }, at_once=true)
+    },
+    w=300.0,
+    h=200.0,
+    platform=0,
+  )
+  let kc = match kc_ref.v { Some(v) => v, None => panic() }
+  key_catcher_focus_set(kc, true)
+  t.draw()
+
+  // 1. Synthetic host tap (iOS insertText:"\n"/deleteBackward, Android CatchInput, Web textarea '\n'):
+  //    host emits on_key + immediate outside_key_up back-to-back -> 6 paired events, zero stuck keys.
+  on_key(key_enter, 0)
+  on_outside(outside_key_up, key_enter, 0)
+  on_key(key_enter, 0)
+  on_outside(outside_key_up, key_enter, 0)
+  on_key(key_backspace, 0)
+  on_outside(outside_key_up, key_backspace, 0)
+  t.draw()
+  debug_assert(events.length() == 6, "synthetic host taps produce 6 paired events")
+  debug_assert(events[0] == KeyIn::Key(true, "Enter", "Enter", 0), "tap 1 down")
+  debug_assert(events[1] == KeyIn::Key(false, "Enter", "Enter", 0), "tap 1 up")
+  debug_assert(events[2] == KeyIn::Key(true, "Enter", "Enter", 0), "tap 2 down")
+  debug_assert(events[3] == KeyIn::Key(false, "Enter", "Enter", 0), "tap 2 up")
+  debug_assert(events[4] == KeyIn::Key(true, "Backspace", "Backspace", 0), "tap 3 down")
+  debug_assert(events[5] == KeyIn::Key(false, "Backspace", "Backspace", 0), "tap 3 up")
+
+  // 2. Unmounting catcher while Backspace is held still delivers Key(false) and never double-fires on later release
+  events.clear()
+  t.key(key_backspace)
+  debug_assert(events.length() == 1 && events[0] == KeyIn::Key(true, "Backspace", "Backspace", 0), "Backspace held before unmount")
+  mounted.set(false)
+  t.draw()
+  debug_assert(events.length() == 2 && events[1] == KeyIn::Key(false, "Backspace", "Backspace", 0), "unmount releases held key")
+  t.key_release(key_backspace)
+  debug_assert(events.length() == 2, "post-unmount key_release does not double-fire")
+
+  t.dispose()
+}

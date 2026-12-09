@@ -326,6 +326,15 @@ pub fn view_key_up(code : Int, mods : Int) -> Bool {
     return false
   }
   if catcher_key_up(g(), code, mods) {
+    match view_app.v {
+      Some(tree) => {
+        let root = tree.root()
+        if root.alive() {
+          let _ = key_up_take_down_target(root.tree_id(), code)
+        }
+      }
+      None => ()
+    }
     return true
   }
   let now = h_now()

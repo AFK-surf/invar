@@ -725,4 +725,46 @@ assert.equal(ev.defaultPrevented, false, "window Cmd+Shift+R does not preventDef
   H.setIme(false, 0, 0, 0, 0, "", 0, 0);
 }
 
-console.log("test-host-ime: OK (11 cases)");
+// 12. Key-catcher real keyup pairing vs synthetic non-hardware key taps (soft keyboard '\n', file paste):
+//     - Hardware keydown emits cb.key ONLY and defers OUTSIDE_KEY_UP (19) until keyup.
+//     - Soft keyboard textarea input '\n' and clipboard file paste emit cb.key + immediate OUTSIDE_KEY_UP (19).
+{
+  const outsides = [];
+  H.setOutside((kind, id, state) => outsides.push([kind, id, state]));
+  H.keyCatch(true);
+  H.setIme(true, 10, 20, 100, 24, "", 0, 0);
+  keys.length = 0;
+  outsides.length = 0;
+
+  // Hardware ArrowRight: keydown -> cb.key only; keyup -> OUTSIDE_KEY_UP(4, 0)
+  ta.dispatch("keydown", { key: "ArrowRight", code: "ArrowRight" });
+  assert.deepEqual(keys, [[4, 0]], "hardware keydown emits cb.key(4, 0)");
+  assert.deepEqual(outsides.filter((o) => o[0] === 19), [], "hardware keydown must not emit premature OUTSIDE_KEY_UP");
+  win.dispatch("keyup", { key: "ArrowRight", code: "ArrowRight" });
+  assert.deepEqual(outsides.filter((o) => o[0] === 19), [[19, 4, 0]], "hardware keyup emits paired OUTSIDE_KEY_UP");
+
+  // Mobile soft keyboard Enter via textarea input '\n' -> tapKey(7, 0) emits key + immediate OUTSIDE_KEY_UP
+  keys.length = 0;
+  outsides.length = 0;
+  ta.value = "\n";
+  ta.selectionStart = 1;
+  ta.dispatch("input", { isComposing: false });
+  assert.deepEqual(keys, [[7, 0]], "soft keyboard input newline emits cb.key(7, 0)");
+  assert.deepEqual(outsides.filter((o) => o[0] === 19), [[19, 7, 0]], "soft keyboard input newline emits paired OUTSIDE_KEY_UP");
+
+  // File paste -> tapKey(1000 + 'v', keysCmd()) emits key + immediate OUTSIDE_KEY_UP
+  keys.length = 0;
+  outsides.length = 0;
+  ta.dispatch("paste", {
+    target: ta,
+    clipboardData: { files: [{ name: "a.png", size: 4 }], getData: () => "" },
+  });
+  assert.deepEqual(keys, [[1000 + "v".charCodeAt(0), 8]], "file paste emits Cmd+V keydown");
+  assert.deepEqual(outsides.filter((o) => o[0] === 19), [[19, 1000 + "v".charCodeAt(0), 8]], "file paste emits paired OUTSIDE_KEY_UP");
+
+  H.setOutside(null);
+  H.keyCatch(false);
+  H.setIme(false, 0, 0, 0, 0, "", 0, 0);
+}
+
+console.log("test-host-ime: OK (12 cases)");

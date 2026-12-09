@@ -49,13 +49,12 @@ static int key_char(guint keyval) {
 
 // A key down with the focus a key catcher's: the named keys, a character with Ctrl, Alt or Super held as its key
 // (1000 + it, lower case). GTK4 maps AltGr to ISO_Level3_Shift rather than GDK_ALT_MASK, so Ctrl+Alt stays a shortcut.
-static int catch_key(guint keyval, int mods) {
+static int catch_key_code(guint keyval, int mods) {
   int code = named_key(keyval);
   if (!code && (mods & (2 | 4 | 8))) {
     int ch = key_char(keyval);
     if (ch) code = 1000 + ch;
   }
-  if (code) mb_cb.key(code, mods);
   return code;
 }
 

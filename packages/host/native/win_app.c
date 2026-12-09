@@ -1057,9 +1057,11 @@ static void key_down(WPARAM vk) {
   ws->cur_down_active = 1;
   // a key catcher's focus (win_device.h): its keys (a composition under way keeps them)
   if (ws->key_catching && ws->ime_active && ws->marked_len == 0) {
-    int caught = catch_vk(vk);
+    int cmods = 0;
+    int caught = catch_vk_code(vk, &cmods);
     if (caught) {
       win_held_record((uint16_t)vk, caught);
+      mb_cb.key(caught, cmods);
       ws->cur_down_vk = prev_vk;
       ws->cur_down_active = prev_active;
       return;
@@ -2050,9 +2052,11 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(0, mods_now());
       // Alt with a key: a key catcher's shortcut (win_device.h)
       if (ws->key_catching && ws->ime_active && ws->marked_len == 0) {
-        int caught = catch_vk(wp);
+        int cmods = 0;
+        int caught = catch_vk_code(wp, &cmods);
         if (caught) {
           win_held_record((uint16_t)wp, caught);
+          mb_cb.key(caught, cmods);
           return 0;
         }
       }

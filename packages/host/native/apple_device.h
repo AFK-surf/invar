@@ -82,14 +82,13 @@ static int ios_key_up_code(UIKey *key) {
   return 0;
 }
 
-static int catch_press(UIPress *p) {
+static int catch_press_code(UIPress *p, int *out_mods) {
   UIKeyModifierFlags m = p.key.modifierFlags;
   int mods = ((m & UIKeyModifierShift) ? 1 : 0) | ((m & UIKeyModifierControl) ? 2 : 0) |
              ((m & UIKeyModifierAlternate) ? 4 : 0) | ((m & UIKeyModifierCommand) ? 8 : 0);
+  if (out_mods) *out_mods = mods;
   int named = ios_named_key_code(p.key.keyCode);
-  int code = catch_code(named, p.key.charactersIgnoringModifiers, mods);
-  if (code) mb_cb.key(code, mods);
-  return code;
+  return catch_code(named, p.key.charactersIgnoringModifiers, mods);
 }
 
 #else
