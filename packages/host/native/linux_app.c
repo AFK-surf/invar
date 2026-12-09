@@ -141,8 +141,8 @@ static const char *shot_dir;
 // the window as the app asks for it (@hostapi.window_setup)
 static double setup_w, setup_h, setup_min_w, setup_min_h;
 static int frames_drawn;
-static mb_outside_fn outside_cb;
-static uint64_t notice_front_seq;  // who is told as what the host does for the app is done (mb_host_set_outside)
+static mb_outside_fn outside_cb;  // who is told as what the host does for the app is done (mb_host_set_outside)
+static uint64_t notice_front_seq;  // bumped when the app fronts a window so a notice tap skips bring_back
 static void (*state_cb)(int32_t);  // the app in front or not (@hostapi.set_app_state)
 // an inset window (@hostapi.window_setup's inset): no title bar of the system's, the app's top row is it
 static int setup_inset;

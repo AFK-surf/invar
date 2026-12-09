@@ -921,8 +921,8 @@ int32_t mb_host_window_front(moonbit_string_t what) {
     if (IsIconic(of.found)) ShowWindow(of.found, SW_RESTORE);
     AllowSetForegroundWindow(of.pid);
     SetForegroundWindow(of.found);
+    notice_front_seq++;
   }
-  notice_front_seq++;
   return 1;
 }
 

@@ -3734,7 +3734,7 @@ static void bring_slot_front(MBWinSlot *slot) {
     slot.revealing = YES;
   [slot.win makeKeyAndOrderFront:nil];
   [NSApp activateIgnoringOtherApps:YES];
-  if (put_away_at) {
+  if (put_away_at && !window_seen) {
     say_shown(put_away_at);
     put_away_at = 0;
   }
@@ -7723,11 +7723,7 @@ static void notice_perm_finish_auth(BOOL granted) {
     if (notice_front_seq == front_before) {
       bring_back();
     }
-    if (win_slots.count > 0) {
-      for (NSNumber *k in win_slots) [win_slots[k].view requestFrame];
-    } else {
-      [the_view requestFrame];
-    }
+    mb_host_request_frame();
   });
   done();
 }

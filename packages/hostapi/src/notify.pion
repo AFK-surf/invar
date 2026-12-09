@@ -88,6 +88,7 @@ pub fn badge_shown() -> Bool {
 
 ///|
 /// The `opens` of a notification tapped since the last look, once ("" none). A frame is asked for as one comes.
+// Delivered between frames via outside_notice (24) on macOS/iOS/Linux/Windows; Web and Android deliver on next frame.
 pub fn notice_opened() -> String {
   nt_text(0)
 }
