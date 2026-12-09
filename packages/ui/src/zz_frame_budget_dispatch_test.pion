@@ -1627,3 +1627,129 @@ test "p4 messages: costly supersede plan caches and yields before independent ca
     "costly supersede must share deadline and cache plan without recomputing: worst=\{worst}ms out=\{out} plans=\{plans}",
   )
 }
+
+///|
+test "p4 messages: independent supersede planners on two channels share deadline without stacking" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock = signals::ref_new(0.0)
+  set_work_clock(Some(fn() { clock.v }))
+  let seen : Array[String] = []
+  for ch in ["p4_plan_a", "p4_plan_b"] {
+    on_messages_supersede(ch, fn(items) {
+      clock.v += 6.0
+      Array::make(items.length(), -1)
+    })
+    on_message_said(ch, fn(j, _) {
+      seen.push(j)
+      true
+    })
+    t.post(ch, ch)
+  }
+  let mut peak = 0.0
+  for _ in 0..<6 {
+    let start = clock.v
+    t.frame()
+    let dt = clock.v - start
+    if dt > peak {
+      peak = dt
+    }
+  }
+  set_work_clock(None)
+  t.dispose()
+  let out = seen.join(",")
+  p4_assert(peak <= 6.0 && out == "p4_plan_a,p4_plan_b", "two 6ms planners must not stack: peak=\{peak}ms out=\{out}")
+}
+
+///|
+test "p4 messages: unrelated channel invalidations do not wipe cached plan or starve delivery" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock = signals::ref_new(0.0)
+  set_work_clock(Some(fn() { clock.v }))
+  let calls = signals::ref_new(0)
+  let seen : Array[String] = []
+  on_messages_supersede("p4_keep_plan", fn(items) {
+    clock.v += 6.0
+    calls.v += 1
+    Array::make(items.length(), -1)
+  })
+  on_message_said("p4_keep_plan", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  t.post("p4_keep_plan", "ready")
+  for _ in 0..<8 {
+    t.frame()
+    invalidate_channel("p4_unrelated_temp")
+  }
+  let delivered = seen.length()
+  let planned = calls.v
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(delivered == 1 && planned == 1, "unrelated invalidations must not starve planned item: delivered=\{delivered} planned=\{planned}")
+}
+
+///|
+test "p4 messages: cached supersession target survives tighter next-frame max_msgs cap" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=2) })
+  let clock = signals::ref_new(0.0)
+  set_work_clock(Some(fn() { clock.v }))
+  let seen : Array[String] = []
+  on_messages_supersede("p4_tight_cap", fn(items) {
+    clock.v += 6.0
+    let out = Array::make(items.length(), -1)
+    if items.length() == 2 && items[0] is Some(("old", _)) && items[1] is Some(("new", _)) {
+      out[0] = 1
+    }
+    out
+  })
+  on_message_said("p4_tight_cap", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  t.post("p4_tight_cap", "old")
+  t.post("p4_tight_cap", "new")
+  t.frame()
+  set_frame_work_budget(4.0, max_msgs=1)
+  for _ in 0..<5 {
+    t.frame()
+  }
+  set_work_clock(None)
+  t.dispose()
+  let out = seen.join(",")
+  p4_assert(out == "new", "cached old->new must survive max_msgs 2->1, got \{out}")
+}
+
+///|
+test "p4 messages: mode switch after unrelated legacy cleanup keeps signal-only delivery" {
+  let run_case = fn(legacy : Bool) -> String {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=1) })
+    set_work_clock(Some(fn() { 0.0 }))
+    let h = hostapi::host()
+    let saved = h.post_drop
+    if legacy {
+      h.post_drop = hostapi::Host::noop().post_drop
+    }
+    let seen : Array[String] = []
+    on_message("p4_leg_old", fn(j, _) { seen.push(j) })
+    on_message_said("p4_leg_fresh", fn(j, _) {
+      seen.push(j)
+      true
+    })
+    t.post("p4_leg_old", "lead")
+    t.post("p4_leg_old", "tail")
+    t.frame()
+    invalidate_channel("p4_leg_unrel")
+    set_frame_work_budget(0.0)
+    t.post("p4_leg_fresh", "fresh")
+    for _ in 0..<4 {
+      t.frame()
+    }
+    h.post_drop = saved
+    set_work_clock(None)
+    t.dispose()
+    seen.join(",")
+  }
+  let std = run_case(false)
+  let leg = run_case(true)
+  p4_assert(std == "lead,tail,fresh" && leg == std, "legacy mode switch must keep signal-only delivery: std=\{std} leg=\{leg}")
+}

@@ -201,22 +201,7 @@ pub fn invalidate_channel(channel : String) -> Unit {
   // other channels keep strict FIFO order AND their original snapshot boundary.
   if !host_dropped {
     if messages_snap_ordinary.v {
-      if !messages_staged_empty() {
-        for i in messages_staged_head.v..<messages_staged.length() {
-          let m = messages_staged[i]
-          if m.0 != channel && channel_epoch(m.0) == m.3 {
-            messages_in.push((m.0, m.1, m.2, m.3, false, 0, 0))
-          }
-        }
-        messages_staged_clear()
-      }
-      while host_next_from_taken() is Some((ch, json, b)) {
-        if ch != channel {
-          let bytes = if b.length() > 0 { Some(b) } else { Option::None }
-          messages_in.push((ch, json, bytes, channel_epoch(ch), false, 0, 0))
-        }
-      }
-      messages_snap_ordinary.v = false
+      drain_ordinary_snapshot_tail(drop_channel=channel) |> ignore
     } else {
       while host_next_from_taken() is Some((ch, json, b)) {
         if ch != channel {
@@ -262,7 +247,18 @@ pub fn invalidate_channel(channel : String) -> Unit {
     messages_next_staged.clear()
     messages_next_staged.extend(kept_next)
   }
-  messages_planned_clear()
+  // Preserve cached supersession plans for all OTHER channels; only clear `channel`'s own plan state.
+  messages_planned_channels.remove(channel)
+  let plen = messages_planned_len()
+  if plen > 0 {
+    let sbase = messages_staged_head.v
+    let pbase = messages_planned_head.v
+    for k in 0..<plen {
+      if sbase + k < messages_staged.length() && messages_staged[sbase + k].0 == channel {
+        messages_planned_skip[pbase + k] = -1
+      }
+    }
+  }
   messages_staged_drop_stale()
   if messages_tail_left.v && messages_in_empty() && messages_staged_empty() && messages_next_staged.is_empty() && !host_has_taken() && !messages_unseen_posted.v {
     messages_tail_left.v = false
@@ -295,6 +291,7 @@ fn messages_in_clear() -> Unit {
 fn messages_planned_clear() -> Unit {
   messages_planned_skip.clear()
   messages_planned_head.v = 0
+  messages_planned_channels.clear()
 }
 
 ///|
@@ -366,6 +363,9 @@ fn messages_staged_drop_stale() -> Unit {
     let m = messages_staged[messages_staged_head.v]
     if channel_epoch(m.0) != m.3 {
       messages_staged_head.v += 1
+      if messages_planned_len() > 0 {
+        messages_planned_head.v += 1
+      }
     } else {
       break
     }
@@ -679,22 +679,26 @@ fn try_said_in_frame(
 ///|
 /// Preserve an already-decided ordinary snapshot tail across visibility or budget mode changes:
 /// drain the remainder of the current snapshot (`messages_staged` + `post_taken`, without calling
-/// `post_take()`) straight into `messages_in`, then clear `messages_snap_ordinary`.
+/// `post_take()`) straight into `messages_in`, optionally dropping `drop_channel`, then clear
+/// `messages_snap_ordinary` and mark `messages_budgeted_ord_tail`.
 /// Returns `true` if an old ordinary snapshot was active and drained.
-fn drain_ordinary_snapshot_tail() -> Bool {
+fn drain_ordinary_snapshot_tail(drop_channel~ : String = "") -> Bool {
   if !messages_snap_ordinary.v {
     return false
   }
   if !messages_staged_empty() {
     for i in messages_staged_head.v..<messages_staged.length() {
       let m = messages_staged[i]
-      if channel_epoch(m.0) == m.3 {
+      if (drop_channel == "" || m.0 != drop_channel) && channel_epoch(m.0) == m.3 {
         messages_in.push((m.0, m.1, m.2, m.3, false, 0, 0))
       }
     }
     messages_staged_clear()
   }
   while host_next_from_taken() is Some((channel, json, b)) {
+    if drop_channel != "" && channel == drop_channel {
+      continue
+    }
     let bytes = if b.length() > 0 { Some(b) } else { Option::None }
     let ep = channel_epoch(channel)
     messages_in.push((channel, json, bytes, ep, false, 0, 0))
@@ -737,20 +741,9 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
   let ran_supersede = signals::ref_new(false)
   if used_cached_plan {
     messages_slow_copy_deferred.v = false
-    for k in 0..<cached_len {
-      let m = messages_staged[base + k]
-      if m.5 != seq && channel_epoch(m.0) == m.3 {
-        if !can_admit_next_budgeted(m.4) {
-          break
-        }
-        bill_frame_item(m.4)
-        messages_staged[base + k] = (m.0, m.1, m.2, m.3, m.4, seq)
-      }
-      win_len += 1
-    }
-    if win_len == 0 {
-      return false
-    }
+    // Keep the full already-planned staged prefix intact so tighter next-frame count caps never
+    // erase an already-computed supersession target; items are billed when actually dispatched.
+    win_len = cached_len
     skip_target = Array::make(win_len, -1)
     for k in 0..<win_len {
       let d = messages_planned_skip[messages_planned_head.v + k]
@@ -834,57 +827,76 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
       messages_slow_copy_deferred.v = true
       return false
     }
-    // 1. Unified supersession plan across every registered `on_messages_supersede` channel in batch.
     skip_target = Array::make(win_len, -1)
-    if !taping() && !message_supersede.is_empty() {
-      message_supersede.each(fn(ch, f) {
-        let mut present = false
-        for k in 0..<win_len {
-          let m = messages_staged[base + k]
-          if m.0 == ch && channel_epoch(m.0) == m.3 {
-            present = true
-            break
-          }
-        }
-        if present {
-          let view_arr : Array[Option[(String, Option[Bytes])]] = []
-          for k in 0..<win_len {
-            let m = messages_staged[base + k]
-            if m.0 == ch && channel_epoch(m.0) == m.3 {
-              view_arr.push(Some((m.1, m.2)))
-            } else {
-              view_arr.push(Option::None)
-            }
-          }
-          ran_supersede.v = true
-          let sup = f(view_arr)
-          for k in 0..<win_len {
-            let m = messages_staged[base + k]
-            if m.0 == ch && channel_epoch(m.0) == m.3 && k < sup.length() {
-              let target = sup[k]
-              if target > k && target < win_len {
-                let tm_item = messages_staged[base + target]
-                if tm_item.0 == ch && channel_epoch(ch) == tm_item.3 {
-                  skip_target[k] = target
-                }
-              }
-            }
-          }
-        }
-      })
-    }
-    // If planning `on_messages_supersede` itself already exhausted the shared frame deadline, cache
-    // the computed plan and yield BEFORE running callbacks so the next frame dispatches directly
-    // from the cached plan without recomputing or stacking over-budget work.
-    if ran_supersede.v && frame_budget_exceeded_now() {
-      messages_planned_clear()
-      for k in 0..<win_len {
-        let t = skip_target[k]
-        messages_planned_skip.push(if t > k { t - k } else { -1 })
+  }
+  // 1. Unified per-channel supersession plan: skip channels already planned for this staged window,
+  //    and stop between channels once the shared frame deadline is exceeded so two independent
+  //    costly planners never stack inside the same frame.
+  let planners_yielded = signals::ref_new(false)
+  if !taping() && !message_supersede.is_empty() {
+    message_supersede.each(fn(ch, f) {
+      if planners_yielded.v || messages_planned_channels.contains(ch) {
+        return
       }
-      messages_tail_left.v = true
-      return false
+      let mut present = false
+      for k in 0..<win_len {
+        let m = messages_staged[base + k]
+        if m.0 == ch && channel_epoch(m.0) == m.3 {
+          present = true
+          break
+        }
+      }
+      if !present {
+        return
+      }
+      if (ran_supersede.v || tree_frame_work_units() > 0) && frame_budget_exceeded_now() {
+        planners_yielded.v = true
+        return
+      }
+      let view_arr : Array[Option[(String, Option[Bytes])]] = []
+      for k in 0..<win_len {
+        let m = messages_staged[base + k]
+        if m.0 == ch && channel_epoch(m.0) == m.3 {
+          view_arr.push(Some((m.1, m.2)))
+        } else {
+          view_arr.push(Option::None)
+        }
+      }
+      ran_supersede.v = true
+      match view_app.v {
+        Some(tree) => tree.note_frame_work_done()
+        Option::None => ()
+      }
+      let sup = f(view_arr)
+      messages_planned_channels.set(ch, true)
+      for k in 0..<win_len {
+        let m = messages_staged[base + k]
+        if m.0 == ch && channel_epoch(m.0) == m.3 && k < sup.length() {
+          let target = sup[k]
+          if target > k && target < win_len {
+            let tm_item = messages_staged[base + target]
+            if tm_item.0 == ch && channel_epoch(ch) == tm_item.3 {
+              skip_target[k] = target
+            }
+          }
+        }
+      }
+      if frame_budget_exceeded_now() {
+        planners_yielded.v = true
+      }
+    })
+  }
+  // If planning `on_messages_supersede` exhausted the shared frame deadline (or deferred remaining
+  // channels), persist the computed offsets + planned channel set and yield BEFORE running callbacks.
+  if planners_yielded.v || (ran_supersede.v && frame_budget_exceeded_now()) {
+    messages_planned_skip.clear()
+    messages_planned_head.v = 0
+    for k in 0..<win_len {
+      let t = skip_target[k]
+      messages_planned_skip.push(if t > k { t - k } else { -1 })
     }
+    messages_tail_left.v = true
+    return false
   }
   // 2. Find highest index covered by any legacy `on_messages_ahead` observer.
   let mut ahead_last = -1
@@ -1007,11 +1019,11 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
         stopped_at = k
         break
       }
-      messages_staged_head.v = base + k + 1
       if skip_target[k] > k {
         let target = skip_target[k]
         let tm_item = messages_staged[base + target]
         if channel_epoch(tm_item.0) == tm_item.3 {
+          messages_staged_head.v = base + k + 1
           if target > must_reach.v {
             must_reach.v = target
           }
@@ -1019,8 +1031,21 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
           continue
         }
       }
+      let mut billed_seq = m.5
+      if billed_seq != seq {
+        if k > must_reach.v && !can_admit_next_budgeted(m.4) {
+          messages_tail_left.v = true
+          stopped_on_budget = true
+          stopped_at = k
+          break
+        }
+        bill_frame_item(m.4)
+        billed_seq = seq
+        messages_staged[base + k] = (m.0, m.1, m.2, m.3, m.4, seq)
+      }
+      messages_staged_head.v = base + k + 1
       let grp = if k <= must_reach.v { -1 } else { 0 }
-      if !try_said_in_frame(m.0, m.1, m.2, m.3, m.5, grp) {
+      if !try_said_in_frame(m.0, m.1, m.2, m.3, billed_seq, grp) {
         transfer_rest(k + 1)
         fell_to_handler.v = true
         break
@@ -1033,7 +1058,8 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
       if used_cached_plan && messages_planned_len() >= win_len {
         messages_planned_head.v += stopped_at
       } else if ran_supersede.v {
-        messages_planned_clear()
+        messages_planned_skip.clear()
+        messages_planned_head.v = 0
         for j in stopped_at..<win_len {
           let t = skip_target[j]
           messages_planned_skip.push(if t > j { t - j } else { -1 })

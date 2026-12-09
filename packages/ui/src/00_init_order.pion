@@ -1682,6 +1682,8 @@ let messages_planned_skip : Array[Int] = []
 
 let messages_planned_head : signals::Ref[Int] = signals::ref_new(0)
 
+let messages_planned_channels : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+
 let frame_budget_seq : signals::Ref[Int] = signals::ref_new(0)
 
 let messages_atomic_group_seq : signals::Ref[Int] = signals::ref_new(0)
