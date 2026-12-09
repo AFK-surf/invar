@@ -2719,38 +2719,87 @@ double mb_host_mem_bytes(void) {
 // Files picked (pick.pion): GTK's file dialog (the desktop portal's chooser where there is one), more than one; pictures
 // for the photo picker, anything for the file picker, no camera. Each read whole as the dialog answers unless by_path=1
 // (`kind & 32`), told then on the main loop, between frames (picks_wake: never left for a frame to take as it
-// begins). Non-local GVFS GFiles under by_path=1 stage off the main thread: held in a private temp file (<= 1 GiB,
+// begins). Non-local GVFS GFiles under by_path=1 stage off the main thread with GCancellable cancellation: held in a
+// disk-backed immediately-unlinked fd under g_get_user_cache_dir()/invar/picked (<= 1 GiB/file, <= 2 GiB total,
 // readable via mb_host_picked_read / mb_host_picked_release) when hold=1 (`kind & 16`), or read into bytes up to
 // 16 MiB when hold=0. MBUI_PICK_FILES="<path>|<path>…" answers every ask with those files, no dialog (scripted runs;
 // host_contract.sh linux picked), told so too.
 #define LINUX_PICK_FILE_MOST (1ull << 30)
+#define LINUX_PICK_HELD_TOTAL_MAX (2ull << 30)
 #define LINUX_PICK_NONLOCAL_FALLBACK_MAX (16ull << 20)
 
 typedef struct {
-  char *path;
+  int fd;
   uint64_t size;
-  int owned;
 } linux_held_file;
 
 static GMutex held_mu;
 static GHashTable *held_files;  // key: GINT_TO_POINTER(hid), value: linux_held_file *
 static int32_t next_held = 1;
+static uint64_t held_total_bytes = 0;
 
 static const char *linux_held_dir(void) {
   static gsize once = 0;
   static char *dir = NULL;
   if (g_once_init_enter(&once)) {
-    dir = g_dir_make_tmp("invar-picked-XXXXXX", NULL);
+    const char *base = g_get_user_cache_dir();
+    if (!base || !*base) base = g_get_tmp_dir();
+    char *p = g_build_filename(base, "invar", "picked", NULL);
+    if (p && g_mkdir_with_parents(p, 0700) == 0) {
+      chmod(p, 0700);
+      dir = p;
+    } else {
+      g_free(p);
+    }
     g_once_init_leave(&once, 1);
   }
   return dir;
 }
 
-static int32_t linux_held_register(char *path_owned, uint64_t size, int owned) {
-  if (!path_owned || !*path_owned) {
-    g_free(path_owned);
-    return 0;
+static int linux_held_try_reserve(uint64_t delta) {
+  g_mutex_lock(&held_mu);
+  int ok = (delta <= LINUX_PICK_HELD_TOTAL_MAX && held_total_bytes <= LINUX_PICK_HELD_TOTAL_MAX - delta);
+  if (ok) held_total_bytes += delta;
+  g_mutex_unlock(&held_mu);
+  return ok;
+}
+
+static void linux_held_unreserve(uint64_t delta) {
+  if (delta == 0) return;
+  g_mutex_lock(&held_mu);
+  held_total_bytes = (delta >= held_total_bytes) ? 0 : (held_total_bytes - delta);
+  g_mutex_unlock(&held_mu);
+}
+
+static int linux_held_open_unlinked_fd(void) {
+  const char *dir = linux_held_dir();
+  if (!dir) return -1;
+  static gint stage_seq = 0;
+  for (int attempt = 0; attempt < 8; attempt++) {
+    gint seq = g_atomic_int_add(&stage_seq, 1) + 1;
+    char *tmp_path = g_strdup_printf("%s/held-%lu-%d-%u", dir, (unsigned long)getpid(), (int)seq,
+                                     (unsigned)g_random_int());
+    int flags = O_CREAT | O_EXCL | O_RDWR;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    int fd = open(tmp_path, flags, 0600);
+    if (fd >= 0) {
+      // Unlink immediately so process exit or SIGKILL leaves zero residual files on disk.
+      unlink(tmp_path);
+      g_free(tmp_path);
+      return fd;
+    }
+    int err = errno;
+    g_free(tmp_path);
+    if (err != EEXIST) return -1;
   }
+  return -1;
+}
+
+// Registers an already-reserved unlinked fd into held_files. Takes ownership of `fd` and `size` reservation on success.
+static int32_t linux_held_register_fd(int fd, uint64_t size) {
+  if (fd < 0) return 0;
   g_mutex_lock(&held_mu);
   if (!held_files) held_files = g_hash_table_new(g_direct_hash, g_direct_equal);
   int32_t hid = next_held;
@@ -2759,9 +2808,8 @@ static int32_t linux_held_register(char *path_owned, uint64_t size, int owned) {
     if (next_held <= 0) next_held = 1;
   } while (hid <= 0 || g_hash_table_contains(held_files, GINT_TO_POINTER(hid)));
   linux_held_file *hf = g_new0(linux_held_file, 1);
-  hf->path = path_owned;
+  hf->fd = fd;
   hf->size = size;
-  hf->owned = owned;
   g_hash_table_insert(held_files, GINT_TO_POINTER(hid), hf);
   g_mutex_unlock(&held_mu);
   return hid;
@@ -2771,59 +2819,55 @@ int mb_host_picked_read(int32_t file, int64_t start, int64_t end, uint8_t **out,
   if (!out || !out_len || file <= 0 || start < 0 || end < start) return -1;
   *out = NULL;
   *out_len = 0;
-  char *path = NULL;
+  int rfd = -1;
   uint64_t fsize = 0;
+  int found = 0;
   g_mutex_lock(&held_mu);
   if (held_files) {
     linux_held_file *hf = g_hash_table_lookup(held_files, GINT_TO_POINTER(file));
-    if (hf && hf->path && *hf->path) {
-      path = g_strdup(hf->path);
+    if (hf && hf->fd >= 0) {
+      found = 1;
       fsize = hf->size;
+      if ((uint64_t)start < fsize && (uint64_t)end > (uint64_t)start) {
+#ifdef F_DUPFD_CLOEXEC
+        rfd = fcntl(hf->fd, F_DUPFD_CLOEXEC, 0);
+#else
+        rfd = dup(hf->fd);
+#endif
+      }
     }
   }
   g_mutex_unlock(&held_mu);
-  if (!path) return -1;
+  if (!found) return -1;
   uint64_t ustart = (uint64_t)start;
   uint64_t uend = (uint64_t)end;
-  if (ustart >= fsize) {
-    g_free(path);
-    return 0;
-  }
+  if (ustart >= fsize) return 0;
   if (uend > fsize) uend = fsize;
   uint64_t want = uend - ustart;
-  if (want == 0) {
-    g_free(path);
-    return 0;
-  }
+  if (want == 0) return 0;
+  if (rfd < 0) return -1;
   if (want > (uint64_t)SIZE_MAX) {
-    g_free(path);
+    close(rfd);
     return -1;
   }
-  int flags = O_RDONLY;
-#ifdef O_NOFOLLOW
-  flags |= O_NOFOLLOW;
-#endif
-  int fd = open(path, flags);
-  g_free(path);
-  if (fd < 0) return -1;
   uint8_t *buf = (uint8_t *)malloc((size_t)want);
   if (!buf) {
-    close(fd);
+    close(rfd);
     return -1;
   }
   size_t got = 0;
   while (got < (size_t)want) {
-    ssize_t r = pread(fd, buf + got, (size_t)want - got, (off_t)(ustart + got));
+    ssize_t r = pread(rfd, buf + got, (size_t)want - got, (off_t)(ustart + got));
     if (r < 0) {
       if (errno == EINTR) continue;
       free(buf);
-      close(fd);
+      close(rfd);
       return -1;
     }
     if (r == 0) break;
     got += (size_t)r;
   }
-  close(fd);
+  close(rfd);
   *out = buf;
   *out_len = got;
   return 0;
@@ -2835,12 +2879,14 @@ void mb_host_picked_release(int32_t file) {
   g_mutex_lock(&held_mu);
   if (held_files) {
     hf = g_hash_table_lookup(held_files, GINT_TO_POINTER(file));
-    if (hf) g_hash_table_steal(held_files, GINT_TO_POINTER(file));
+    if (hf) {
+      g_hash_table_steal(held_files, GINT_TO_POINTER(file));
+      held_total_bytes = (hf->size >= held_total_bytes) ? 0 : (held_total_bytes - hf->size);
+    }
   }
   g_mutex_unlock(&held_mu);
   if (hf) {
-    if (hf->owned && hf->path && *hf->path) unlink(hf->path);
-    g_free(hf->path);
+    if (hf->fd >= 0) close(hf->fd);
     g_free(hf);
   }
 }
@@ -2851,7 +2897,8 @@ typedef struct {
   int told;
   int by_path;  // 1: zero-copy metadata + local path via pk_info (kind & 32); 0: read whole (capped at 1 GiB)
   int hold;     // 1: non-local GVFS files under by_path=1 may be staged as held files (kind & 16)
-  int taken;    // 1: caller queried pk_info, transferring ownership of held_ids
+  int taken;    // 1: caller queried pk_info at state == 1, transferring ownership of held_ids
+  GCancellable *cancellable;
   GPtrArray *names;    // char *
   GPtrArray *bytes;    // GBytes *
   GPtrArray *infos;    // char *: "<held>\t<size>\t<path_or_uri>" when by_path=1 (NULL otherwise)
@@ -2864,6 +2911,10 @@ static int32_t next_pick = 1;  // monotonic ids from 1
 static void pick_free(gpointer p) {
   pick *k = p;
   if (!k) return;
+  if (k->cancellable) {
+    g_cancellable_cancel(k->cancellable);
+    g_clear_object(&k->cancellable);
+  }
   if (!k->taken && k->held_ids) {
     for (guint i = 0; i < k->held_ids->len; i++) {
       mb_host_picked_release(g_array_index(k->held_ids, int32_t, i));
@@ -2895,6 +2946,7 @@ static pick *pick_new(int by_path, int hold, GPtrArray *dropped) {
   k->by_path = by_path;
   k->hold = hold;
   k->taken = 0;
+  k->cancellable = g_cancellable_new();
   k->names = g_ptr_array_new_with_free_func(g_free);
   k->bytes = g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
   k->infos = by_path ? g_ptr_array_new_with_free_func(g_free) : NULL;
@@ -2924,13 +2976,15 @@ static void linux_pick_add_path(pick *k, const char *path, const char *basename_
 }
 
 // Stage a non-local GFile stream under by_path=1:
-// - hold=1: stream in 64 KiB chunks into a private 0600 temp file (capped at LINUX_PICK_FILE_MOST) and expose via
+// - hold=1: stream in 64 KiB chunks into an immediately-unlinked disk-backed fd under user cache dir (capped at
+//   LINUX_PICK_FILE_MOST per file and LINUX_PICK_HELD_TOTAL_MAX across all active held files) and expose via
 //   held_files (`<hid>\t<size>\t<uri>`), readable via mb_host_picked_read / released via mb_host_picked_release.
 // - hold=0: budget-capped (<= 16 MiB) whole-file read into bytes (`0\t<size>\t`) with a stderr warning if skipped.
 static void linux_pick_stage_stream_into(GInputStream *in, const char *name_in, const char *uri_in, uint64_t known_size,
-                                         int hold, GPtrArray *names, GPtrArray *bytes, GPtrArray *infos,
-                                         GArray *held_ids) {
+                                         int hold, GCancellable *cancellable, GPtrArray *names, GPtrArray *bytes,
+                                         GPtrArray *infos, GArray *held_ids) {
   if (!in || !names || !bytes || !infos) return;
+  if (cancellable && g_cancellable_is_cancelled(cancellable)) return;
   const char *name = (name_in && *name_in) ? name_in : "file";
   const char *uri = uri_in ? uri_in : "";
   uint64_t limit = hold ? LINUX_PICK_FILE_MOST : LINUX_PICK_NONLOCAL_FALLBACK_MAX;
@@ -2941,35 +2995,30 @@ static void linux_pick_stage_stream_into(GInputStream *in, const char *name_in, 
   }
   uint8_t buf[65536];
   if (hold) {
-    const char *dir = linux_held_dir();
-    if (!dir) {
-      fprintf(stderr, "invar pick: failed to create private staging dir for '%s'\n", name);
-      return;
-    }
-    static gint stage_seq = 0;
-    gint seq = g_atomic_int_add(&stage_seq, 1) + 1;
-    char *tmp_path = g_strdup_printf("%s/held-%lu-%d", dir, (unsigned long)getpid(), (int)seq);
-    int fd = open(tmp_path, O_CREAT | O_EXCL | O_WRONLY, 0600);
+    int fd = linux_held_open_unlinked_fd();
     if (fd < 0) {
-      fprintf(stderr, "invar pick: cannot open staging file for '%s': %s\n", name, strerror(errno));
-      g_free(tmp_path);
+      fprintf(stderr, "invar pick: cannot open unlinked staging fd for '%s': %s\n", name, strerror(errno));
       return;
     }
     uint64_t total = 0;
     int ok = 1;
     for (;;) {
-      gssize r = g_input_stream_read(in, buf, sizeof buf, NULL, NULL);
+      if (cancellable && g_cancellable_is_cancelled(cancellable)) {
+        ok = 0;
+        break;
+      }
+      gssize r = g_input_stream_read(in, buf, sizeof buf, cancellable, NULL);
       if (r < 0) {
         ok = 0;
         break;
       }
       if (r == 0) break;
-      if (total + (uint64_t)r > limit) {
-        fprintf(stderr, "invar pick: non-local file '%s' exceeded %llu-byte limit during staging\n", name,
-                (unsigned long long)limit);
+      if (total + (uint64_t)r > limit || !linux_held_try_reserve((uint64_t)r)) {
+        fprintf(stderr, "invar pick: non-local file '%s' exceeded staging budget\n", name);
         ok = 0;
         break;
       }
+      total += (uint64_t)r;
       size_t off = 0;
       while (off < (size_t)r) {
         ssize_t w = write(fd, buf + off, (size_t)r - off);
@@ -2981,17 +3030,16 @@ static void linux_pick_stage_stream_into(GInputStream *in, const char *name_in, 
         off += (size_t)w;
       }
       if (!ok) break;
-      total += (uint64_t)r;
     }
-    if (close(fd) != 0) ok = 0;
     if (!ok) {
-      unlink(tmp_path);
-      g_free(tmp_path);
+      linux_held_unreserve(total);
+      close(fd);
       return;
     }
-    int32_t hid = linux_held_register(tmp_path, total, 1);
+    int32_t hid = linux_held_register_fd(fd, total);
     if (hid <= 0) {
-      unlink(tmp_path);
+      linux_held_unreserve(total);
+      close(fd);
       return;
     }
     g_ptr_array_add(names, g_strdup(name));
@@ -3002,7 +3050,11 @@ static void linux_pick_stage_stream_into(GInputStream *in, const char *name_in, 
     GByteArray *acc = g_byte_array_new();
     int ok = 1;
     for (;;) {
-      gssize r = g_input_stream_read(in, buf, sizeof buf, NULL, NULL);
+      if (cancellable && g_cancellable_is_cancelled(cancellable)) {
+        ok = 0;
+        break;
+      }
+      gssize r = g_input_stream_read(in, buf, sizeof buf, cancellable, NULL);
       if (r < 0) {
         ok = 0;
         break;
@@ -3028,9 +3080,9 @@ static void linux_pick_stage_stream_into(GInputStream *in, const char *name_in, 
   }
 }
 
-static void linux_pick_stage_gfile_into(GFile *f, int hold, GPtrArray *names, GPtrArray *bytes, GPtrArray *infos,
-                                        GArray *held_ids) {
-  if (!f) return;
+static void linux_pick_stage_gfile_into(GFile *f, int hold, GCancellable *cancellable, GPtrArray *names,
+                                        GPtrArray *bytes, GPtrArray *infos, GArray *held_ids) {
+  if (!f || (cancellable && g_cancellable_is_cancelled(cancellable))) return;
   char *path = g_file_get_path(f);
   if (path) {
     char *base = g_file_get_basename(f);
@@ -3041,11 +3093,13 @@ static void linux_pick_stage_gfile_into(GFile *f, int hold, GPtrArray *names, GP
   }
   GFileInfo *fi = g_file_query_info(
       f, G_FILE_ATTRIBUTE_STANDARD_SIZE "," G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_STANDARD_DISPLAY_NAME,
-      G_FILE_QUERY_INFO_NONE, NULL, NULL);
+      G_FILE_QUERY_INFO_NONE, cancellable, NULL);
   if (!fi) {
-    char *uri = g_file_get_uri(f);
-    fprintf(stderr, "invar pick: non-local file '%s' is unreadable\n", uri ? uri : "(unknown)");
-    g_free(uri);
+    if (!cancellable || !g_cancellable_is_cancelled(cancellable)) {
+      char *uri = g_file_get_uri(f);
+      fprintf(stderr, "invar pick: non-local file '%s' is unreadable\n", uri ? uri : "(unknown)");
+      g_free(uri);
+    }
     return;
   }
   GFileType ftype = g_file_info_get_file_type(fi);
@@ -3057,14 +3111,15 @@ static void linux_pick_stage_gfile_into(GFile *f, int hold, GPtrArray *names, GP
     g_free(name);
     return;
   }
-  GFileInputStream *in = g_file_read(f, NULL, NULL);
+  GFileInputStream *in = g_file_read(f, cancellable, NULL);
   char *uri = g_file_get_uri(f);
   if (in) {
     uint64_t known = fsize > 0 ? (uint64_t)fsize : 0;
-    linux_pick_stage_stream_into(G_INPUT_STREAM(in), name, uri, known, hold, names, bytes, infos, held_ids);
+    linux_pick_stage_stream_into(G_INPUT_STREAM(in), name, uri, known, hold, cancellable, names, bytes, infos,
+                                 held_ids);
     g_input_stream_close(G_INPUT_STREAM(in), NULL, NULL);
     g_object_unref(in);
-  } else {
+  } else if (!cancellable || !g_cancellable_is_cancelled(cancellable)) {
     fprintf(stderr, "invar pick: cannot open non-local file '%s'\n", uri ? uri : (name ? name : "(unknown)"));
   }
   g_free(uri);
@@ -3090,7 +3145,12 @@ static void picks_wake(void) {
 typedef struct {
   int32_t id;
   int hold;
-  GPtrArray *files;   // GFile *
+  GCancellable *cancellable;
+  GPtrArray *files;   // GFile * (when staging GFiles)
+  GInputStream *stream;  // optional test stream for async staging path
+  char *stream_name;
+  char *stream_uri;
+  uint64_t stream_known_size;
   GPtrArray *names;
   GPtrArray *bytes;
   GPtrArray *infos;
@@ -3100,7 +3160,7 @@ typedef struct {
 static gboolean pick_stage_done(gpointer data) {
   pick_stage_job *j = data;
   pick *k = pick_of(j->id);
-  if (k && k->state == 0 && k->infos) {
+  if (k && k->state == 0 && k->infos && (!j->cancellable || !g_cancellable_is_cancelled(j->cancellable))) {
     g_ptr_array_extend_and_steal(k->names, g_steal_pointer(&j->names));
     g_ptr_array_extend_and_steal(k->bytes, g_steal_pointer(&j->bytes));
     g_ptr_array_extend_and_steal(k->infos, g_steal_pointer(&j->infos));
@@ -3115,6 +3175,10 @@ static gboolean pick_stage_done(gpointer data) {
       mb_host_picked_release(g_array_index(j->held_ids, int32_t, i));
     }
   }
+  g_clear_object(&j->cancellable);
+  g_clear_object(&j->stream);
+  g_free(j->stream_name);
+  g_free(j->stream_uri);
   g_clear_pointer(&j->names, g_ptr_array_unref);
   g_clear_pointer(&j->bytes, g_ptr_array_unref);
   g_clear_pointer(&j->infos, g_ptr_array_unref);
@@ -3126,9 +3190,15 @@ static gboolean pick_stage_done(gpointer data) {
 
 static gpointer pick_stage_run(gpointer data) {
   pick_stage_job *j = data;
-  for (guint i = 0; i < j->files->len; i++) {
-    GFile *f = g_ptr_array_index(j->files, i);
-    linux_pick_stage_gfile_into(f, j->hold, j->names, j->bytes, j->infos, j->held_ids);
+  if (j->stream) {
+    linux_pick_stage_stream_into(j->stream, j->stream_name, j->stream_uri, j->stream_known_size, j->hold,
+                                 j->cancellable, j->names, j->bytes, j->infos, j->held_ids);
+  } else if (j->files) {
+    for (guint i = 0; i < j->files->len; i++) {
+      if (j->cancellable && g_cancellable_is_cancelled(j->cancellable)) break;
+      GFile *f = g_ptr_array_index(j->files, i);
+      linux_pick_stage_gfile_into(f, j->hold, j->cancellable, j->names, j->bytes, j->infos, j->held_ids);
+    }
   }
   g_idle_add_full(G_PRIORITY_HIGH_IDLE, pick_stage_done, j, NULL);
   return NULL;
@@ -3155,6 +3225,7 @@ static void pick_done(GObject *src, GAsyncResult *res, gpointer data) {
       pick_stage_job *j = g_new0(pick_stage_job, 1);
       j->id = id;
       j->hold = k->hold;
+      j->cancellable = k->cancellable ? g_object_ref(k->cancellable) : NULL;
       j->files = g_ptr_array_new_with_free_func(g_object_unref);
       j->names = g_ptr_array_new_with_free_func(g_free);
       j->bytes = g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
@@ -3253,7 +3324,7 @@ int32_t mb_host_pick_start(int32_t kind) {
     g_object_unref(filters);
     g_object_unref(f);
   }
-  gtk_file_dialog_open_multiple(d, GTK_WINDOW(ws->win), NULL, pick_done, GINT_TO_POINTER(id));
+  gtk_file_dialog_open_multiple(d, GTK_WINDOW(ws->win), k->cancellable, pick_done, GINT_TO_POINTER(id));
   return id;
 }
 
@@ -3314,26 +3385,36 @@ moonbit_bytes_t mb_host_pick_bytes(int32_t id, int32_t i) {
 // zero-copy metadata + path ("0\t<size>\t<path>") or held non-local ("<hid>\t<size>\t<uri>") when started with by_path=true
 moonbit_string_t mb_host_pick_info(int32_t id, int32_t i) {
   pick *k = pick_of(id);
-  if (!k) return moonbit_make_string_raw(0);
+  if (!k || k->state != 1) return moonbit_make_string_raw(0);
   k->taken = 1;
-  return k->state == 1 && k->infos && i >= 0 && i < (int32_t)k->infos->len
-             ? mstr(g_ptr_array_index(k->infos, i))
-             : moonbit_make_string_raw(0);
+  return k->infos && i >= 0 && i < (int32_t)k->infos->len ? mstr(g_ptr_array_index(k->infos, i))
+                                                           : moonbit_make_string_raw(0);
 }
 void mb_host_pick_end(int32_t id) {
   if (id > 0 && picks) g_hash_table_remove(picks, GINT_TO_POINTER(id));
 }
 
-// Test hooks for linux_pick_test.c (exercises exact non-local stream staging & live table reclamation without GTK dialog).
-int32_t mb_linux_pick_stage_stream_for_test(int32_t kind, GInputStream *in, const char *name, const char *uri,
-                                            uint64_t known_size) {
+// Test hooks for linux_pick_test.c (exercises exact async pick_stage_run -> pick_stage_done, GCancellable,
+// unlinked-fd crash-safety, global staging budget, and live table reclamation without a GTK file dialog).
+int32_t mb_linux_pick_stage_async_for_test(int32_t kind, GInputStream *in, const char *name, const char *uri,
+                                           uint64_t known_size) {
   int by_path = (kind & 32) != 0;
   int hold = (kind & 16) != 0;
   if (!by_path || !in) return 0;
   pick *k = pick_new(1, hold, NULL);
-  linux_pick_stage_stream_into(in, name, uri, known_size, hold, k->names, k->bytes, k->infos, k->held_ids);
-  k->state = k->names->len > 0 ? 1 : -1;
-  picks_wake();
+  pick_stage_job *j = g_new0(pick_stage_job, 1);
+  j->id = k->id;
+  j->hold = hold;
+  j->cancellable = k->cancellable ? g_object_ref(k->cancellable) : NULL;
+  j->stream = g_object_ref(in);
+  j->stream_name = g_strdup(name ? name : "file");
+  j->stream_uri = g_strdup(uri ? uri : "");
+  j->stream_known_size = known_size;
+  j->names = g_ptr_array_new_with_free_func(g_free);
+  j->bytes = g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
+  j->infos = g_ptr_array_new_with_free_func(g_free);
+  j->held_ids = g_array_new(FALSE, FALSE, sizeof(int32_t));
+  g_thread_unref(g_thread_new("mbui-pick-stage", pick_stage_run, j));
   return k->id;
 }
 int32_t mb_linux_pick_live_count_for_test(void) {
@@ -3345,6 +3426,13 @@ int32_t mb_linux_held_live_count_for_test(void) {
   g_mutex_unlock(&held_mu);
   return n;
 }
+uint64_t mb_linux_held_total_bytes_for_test(void) {
+  g_mutex_lock(&held_mu);
+  uint64_t n = held_total_bytes;
+  g_mutex_unlock(&held_mu);
+  return n;
+}
+const char *mb_linux_held_dir_for_test(void) { return linux_held_dir(); }
 
 // ---- let go on the window ----
 

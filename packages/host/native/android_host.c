@@ -2108,7 +2108,9 @@ int mb_host_picked_read(int32_t file, int64_t start, int64_t end, uint8_t **out,
   if (!out || !out_len || file <= 0 || start < 0 || end < start) return -1;
   *out = NULL;
   *out_len = 0;
-  JNIEnv *env = env_();
+  if (!vm || !picks_cls || !m_pk_read) return -1;
+  JNIEnv *env = post_env();
+  if (!env) return -1;
   jbyteArray a = (jbyteArray)(*env)->CallStaticObjectMethod(env, picks_cls, m_pk_read, file, (jlong)start, (jlong)end);
   if ((*env)->ExceptionCheck(env)) {
     (*env)->ExceptionClear(env);
@@ -2143,8 +2145,9 @@ int mb_host_picked_read(int32_t file, int64_t start, int64_t end, uint8_t **out,
 }
 
 void mb_host_picked_release(int32_t file) {
-  if (file <= 0) return;
-  JNIEnv *env = env_();
+  if (file <= 0 || !vm || !picks_cls || !m_pk_release) return;
+  JNIEnv *env = post_env();
+  if (!env) return;
   (*env)->CallStaticVoidMethod(env, picks_cls, m_pk_release, file);
   if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
 }

@@ -1348,6 +1348,10 @@ test "picked_read and picked_release enforce range/handle validation and fail-cl
     Some(b) => debug_assert(b.length() == 0, "empty range [3,3) returns Some(empty)")
     Option::None => debug_assert(false, "expected Some(empty) for [3,3)")
   }
+  // Requests larger than 16 MiB are clamped before invoking host hook
+  let _ = picked_read(7, 2L, 100000000L)
+  let last_call = read_calls[read_calls.length() - 1]
+  debug_assert(last_call.1 == 2L && last_call.2 == 2L + 16777216L, "single read clamped to 16 MiB chunk cap")
 
   // Release invalidates handle; non-positive release ignored
   picked_release(0)

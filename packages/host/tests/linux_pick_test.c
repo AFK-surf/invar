@@ -53,10 +53,12 @@ extern moonbit_bytes_t mb_host_pick_bytes(int32_t id, int32_t i);
 extern void mb_host_pick_end(int32_t id);
 extern int mb_host_picked_read(int32_t file, int64_t start, int64_t end, uint8_t **out, size_t *out_len);
 extern void mb_host_picked_release(int32_t file);
-extern int32_t mb_linux_pick_stage_stream_for_test(int32_t kind, GInputStream *in, const char *name, const char *uri,
-                                                   uint64_t known_size);
+extern int32_t mb_linux_pick_stage_async_for_test(int32_t kind, GInputStream *in, const char *name, const char *uri,
+                                                  uint64_t known_size);
 extern int32_t mb_linux_pick_live_count_for_test(void);
 extern int32_t mb_linux_held_live_count_for_test(void);
+extern uint64_t mb_linux_held_total_bytes_for_test(void);
+extern const char *mb_linux_held_dir_for_test(void);
 
 static int32_t g_last_kind = 0, g_last_id = 0, g_last_val = 0;
 static void on_outside(int32_t kind, int32_t id, int32_t val) {
@@ -74,6 +76,23 @@ static char *mstr_to_utf8(moonbit_string_t s) {
 static void pump_glib(void) {
   for (int i = 0; i < 32 && g_main_context_iteration(NULL, FALSE); i++) {
   }
+}
+
+static void wait_pick_settled(int32_t pid) {
+  for (int i = 0; i < 500 && mb_host_pick_state(pid) == 0; i++) {
+    pump_glib();
+    if (mb_host_pick_state(pid) == 0) g_usleep(2000);
+  }
+  pump_glib();
+}
+
+static int count_dir_entries(const char *path) {
+  GDir *d = g_dir_open(path, 0, NULL);
+  if (!d) return -1;
+  int n = 0;
+  while (g_dir_read_name(d) != NULL) n++;
+  g_dir_close(d);
+  return n;
 }
 
 int main(void) {
@@ -187,19 +206,29 @@ int main(void) {
   }
   assert(mb_linux_pick_live_count_for_test() == 0);
 
-  // 4. Non-local GVFS stream staging with hold=true, by_path=true: staged into private held file, readable via
-  //    mb_host_picked_read (chunked + EOF + fail-closed invalid args), unlinked on mb_host_picked_release.
+  // 4. Real async non-local GVFS staging (g_thread_new -> pick_stage_done) with hold=true, by_path=true:
+  //    immediately unlinked fd under user cache dir (0 visible files on disk -> crash-safe!),
+  //    readable via mb_host_picked_read (chunked + EOF + fail-closed), released via mb_host_picked_release.
   {
     const char *payload = "0123456789abcdef-remote-gvfs-payload";
     size_t plen = strlen(payload);
     GInputStream *in = g_memory_input_stream_new_from_data(payload, (gssize)plen, NULL);
-    int32_t pid = mb_linux_pick_stage_stream_for_test(2 + 16 + 32, in, "remote.bin", "sftp://host/remote.bin", plen);
+    int32_t pid = mb_linux_pick_stage_async_for_test(2 + 16 + 32, in, "remote.bin", "sftp://host/remote.bin", plen);
     g_object_unref(in);
     assert(pid > 0);
-    pump_glib();
+    // Calling pk_info while state == 0 must NOT prematurely mark taken
+    char *early_i = mstr_to_utf8(mb_host_pick_info(pid, 0));
+    assert(strcmp(early_i, "") == 0);
+    g_free(early_i);
+
+    wait_pick_settled(pid);
     assert(mb_host_pick_state(pid) == 1);
     assert(mb_host_pick_count(pid) == 1);
     assert(mb_linux_held_live_count_for_test() == 1);
+    assert(mb_linux_held_total_bytes_for_test() == (uint64_t)plen);
+    // Unlinked immediately on open: zero residual files in staging dir even while held fd is live!
+    const char *hdir = mb_linux_held_dir_for_test();
+    assert(hdir != NULL && count_dir_entries(hdir) == 0);
 
     char *rn = mstr_to_utf8(mb_host_pick_name(pid, 0));
     char *ri = mstr_to_utf8(mb_host_pick_info(pid, 0));
@@ -211,7 +240,7 @@ int main(void) {
     char ruri[128] = {0};
     assert(sscanf(ri, "%d\t%llu\t%127s", &hid, &rsz, ruri) == 3);
     assert(hid > 0 && rsz == (unsigned long long)plen && strcmp(ruri, "sftp://host/remote.bin") == 0);
-    // Ending pick after pk_info keeps held file alive until mb_host_picked_release!
+    // Ending pick after pk_info at state == 1 keeps held fd alive until mb_host_picked_release!
     mb_host_pick_end(pid);
     assert(mb_linux_pick_live_count_for_test() == 0);
     assert(mb_linux_held_live_count_for_test() == 1);
@@ -232,29 +261,48 @@ int main(void) {
 
     mb_host_picked_release(hid);
     assert(mb_linux_held_live_count_for_test() == 0);
+    assert(mb_linux_held_total_bytes_for_test() == 0);
     assert(mb_host_picked_read(hid, 0, 4, &out, &out_len) == -1);
     g_free(rn);
     g_free(ri);
   }
 
-  // 5. Unconsumed non-local pick (pk_info never called): mb_host_pick_end auto-releases staged held file!
+  // 5. Unconsumed async non-local pick + mid-flight cancellation via mb_host_pick_end (GCancellable):
+  //    both cases must release held fds and return held_total_bytes to 0.
   {
     GInputStream *in = g_memory_input_stream_new_from_data("ephemeral", 9, NULL);
-    int32_t pid = mb_linux_pick_stage_stream_for_test(2 + 16 + 32, in, "ephemeral.bin", "smb://srv/ephemeral.bin", 9);
+    int32_t pid = mb_linux_pick_stage_async_for_test(2 + 16 + 32, in, "ephemeral.bin", "smb://srv/ephemeral.bin", 9);
     g_object_unref(in);
-    assert(pid > 0 && mb_linux_held_live_count_for_test() == 1);
+    assert(pid > 0);
+    wait_pick_settled(pid);
+    assert(mb_linux_held_live_count_for_test() == 1);
     mb_host_pick_end(pid);
     assert(mb_linux_pick_live_count_for_test() == 0);
     assert(mb_linux_held_live_count_for_test() == 0);
+    assert(mb_linux_held_total_bytes_for_test() == 0);
+
+    // Mid-flight cancel: call mb_host_pick_end immediately before worker thread delivers pick_stage_done
+    GInputStream *in2 = g_memory_input_stream_new_from_data("cancelled-in-flight", 19, NULL);
+    int32_t pid_c = mb_linux_pick_stage_async_for_test(2 + 16 + 32, in2, "cancel.bin", "sftp://host/cancel.bin", 19);
+    g_object_unref(in2);
+    assert(pid_c > 0);
+    mb_host_pick_end(pid_c);
+    for (int i = 0; i < 40; i++) {
+      pump_glib();
+      g_usleep(2000);
+    }
+    assert(mb_linux_pick_live_count_for_test() == 0);
+    assert(mb_linux_held_live_count_for_test() == 0);
+    assert(mb_linux_held_total_bytes_for_test() == 0);
   }
 
-  // 6. Non-local GVFS stream with hold=false, by_path=true: <= 16 MiB falls back to bytes; > 16 MiB rejected cleanly.
+  // 6. Async non-local GVFS stream with hold=false, by_path=true: <= 16 MiB falls back to bytes; > 16 MiB rejected.
   {
     GInputStream *in = g_memory_input_stream_new_from_data("small-remote", 12, NULL);
-    int32_t pid = mb_linux_pick_stage_stream_for_test(2 + 32, in, "small-remote.txt", "sftp://host/small.txt", 12);
+    int32_t pid = mb_linux_pick_stage_async_for_test(2 + 32, in, "small-remote.txt", "sftp://host/small.txt", 12);
     g_object_unref(in);
     assert(pid > 0);
-    pump_glib();
+    wait_pick_settled(pid);
     assert(mb_host_pick_state(pid) == 1 && mb_host_pick_count(pid) == 1);
     char *info = mstr_to_utf8(mb_host_pick_info(pid, 0));
     moonbit_bytes_t b = mb_host_pick_bytes(pid, 0);
@@ -264,13 +312,14 @@ int main(void) {
     g_free(info);
 
     GInputStream *big_in = g_memory_input_stream_new_from_data("x", 1, NULL);
-    int32_t pid_big = mb_linux_pick_stage_stream_for_test(2 + 32, big_in, "huge.bin", "sftp://host/huge.bin", 20ull << 20);
+    int32_t pid_big = mb_linux_pick_stage_async_for_test(2 + 32, big_in, "huge.bin", "sftp://host/huge.bin", 20ull << 20);
     g_object_unref(big_in);
     assert(pid_big > 0);
-    pump_glib();
+    wait_pick_settled(pid_big);
     assert(mb_host_pick_state(pid_big) == -1 && mb_host_pick_count(pid_big) == 0);
     mb_host_pick_end(pid_big);
-    assert(mb_linux_pick_live_count_for_test() == 0 && mb_linux_held_live_count_for_test() == 0);
+    assert(mb_linux_pick_live_count_for_test() == 0 && mb_linux_held_live_count_for_test() == 0 &&
+           mb_linux_held_total_bytes_for_test() == 0);
   }
 
   g_unsetenv("MBUI_PICK_FILES");

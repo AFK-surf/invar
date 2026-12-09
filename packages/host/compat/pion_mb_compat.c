@@ -1229,8 +1229,13 @@ int32_t pion_host_pk_photo(const char *src, int64_t len) {
   return r;
 }
 
+#define PION_PICKED_READ_CHUNK_MAX (16LL << 20)
+
 void *pion_host_pk_read(int32_t file, int64_t start, int64_t end) {
   if (file <= 0 || start < 0 || end < start) return NULL;
+  if (end - start > PION_PICKED_READ_CHUNK_MAX) {
+    end = start + PION_PICKED_READ_CHUNK_MAX;
+  }
   uint8_t *buf = NULL;
   size_t len = 0;
   if (mb_host_picked_read(file, start, end, &buf, &len) != 0) {

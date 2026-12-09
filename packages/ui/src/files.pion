@@ -34,7 +34,8 @@ pub fn pick(kind : hostapi::PickKind, hold? : Bool, by_path? : Bool, on_got? : (
 }
 
 ///|
-/// Reads byte range `[start, end)` from a host-held picked file (`Picked.held > 0`; see `hostapi::picked_read`).
+/// Reads up to 16 MiB of byte range `[start, end)` from a host-held picked file (`Picked.held > 0`; see
+/// `hostapi::picked_read`). Safe to call from `ui::Worker` threads on iOS/Android/Linux; returns `None` on Web.
 pub fn picked_read(file : Int, start : Int64, end : Int64) -> Option[Bytes] {
   hostapi::picked_read(file, start, end)
 }
