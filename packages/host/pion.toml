@@ -133,6 +133,7 @@ cc_flags = [
 ]
 libs = [
   "gtk-4",
+  "wayland-client",
   "cairo-gobject",
   "graphene-1.0",
   "epoxy",
