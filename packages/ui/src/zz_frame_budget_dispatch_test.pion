@@ -1832,3 +1832,129 @@ test "p4 messages: on_frame_take and posted messages share foreground deadline w
   t.dispose()
   p4_assert(peak <= 6.0 && takes == 3 && out == "post,take,post,take,post,take", "on_frame_take and posted traffic must share 4ms deadline fairly: peak=\{peak}ms takes=\{takes} out=\{out}")
 }
+
+///|
+test "p4 messages: ordinary on_message and on_frame_take share deadline without stacking" {
+  let run_case = fn(ordinary : Bool) -> (Double, String) {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+    let clock = signals::ref_new(0.0)
+    set_work_clock(Some(fn() { clock.v }))
+    let seen : Array[String] = []
+    on_frame_take(fn() {
+      clock.v += 6.0
+      seen.push("take")
+    })
+    if ordinary {
+      on_message("p4_ord_take", fn(_, _) {
+        clock.v += 6.0
+        seen.push("message")
+      })
+      t.post("p4_ord_take", "ready")
+    } else {
+      on_message_said("p4_said_take", fn(_, _) {
+        clock.v += 6.0
+        seen.push("message")
+        true
+      })
+      t.post("p4_said_take", "ready")
+    }
+    wake_frame()
+    let mut peak = 0.0
+    for _ in 0..<5 {
+      let start = clock.v
+      t.frame()
+      let dt = clock.v - start
+      if dt > peak {
+        peak = dt
+      }
+    }
+    set_work_clock(None)
+    t.dispose()
+    (peak, seen.join(","))
+  }
+  let s = run_case(false)
+  let o = run_case(true)
+  p4_assert(s.0 <= 6.0 && o.0 <= 6.0 && (o.1 == "take,message" || o.1 == "message,take"), "ordinary on_message and on_frame_take must not stack: said=\{s.0}ms[\{s.1}] ord=\{o.0}ms[\{o.1}]")
+}
+
+///|
+test "p4 messages: sustained on_frame_take wakes alternate fairly with visible list hydration and posted messages" {
+  let run_case = fn(continuous : Bool, posts : Bool) -> (Int, Int, Int, Double) {
+    let clock = signals::ref_new(0.0)
+    let active = signals::signal(false)
+    let rows = signals::ref_new(0)
+    let takes = signals::ref_new(0)
+    let post_count = signals::ref_new(0)
+    let keys : Array[Int] = []
+    for i in 0..<30 {
+      keys.push(i)
+    }
+    let sc = view::Scroll::list()
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.width(.Is(Some(240.0))).height(.Is(Some(240.0))) |> ignore
+        root.scrolls_window(
+          sc,
+          fn() { if active.get() { keys } else { [] } },
+          fn(row : view::View, k : Int) {
+            rows.v += 1
+            clock.v += 6.0
+            row.height(.Is(Some(40.0))).words(.Is(k.to_string())) |> ignore
+          },
+          est=40.0,
+          at_once=true,
+        )
+        |> ignore
+      },
+      begun=fn() { set_frame_work_budget(4.0) },
+    )
+    set_work_clock(Some(fn() { clock.v }))
+    t.frame()
+    let keep = signals::ref_new(continuous)
+    on_frame_take(fn() {
+      takes.v += 1
+      clock.v += 6.0
+      if takes.v == 1 {
+        active.set(true)
+      }
+      if keep.v {
+        wake_frame()
+      }
+    })
+    on_message_said("p4_bg_post", fn(_, _) {
+      clock.v += 6.0
+      post_count.v += 1
+      true
+    })
+    wake_frame()
+    let mut peak = 0.0
+    for _ in 0..<24 {
+      if posts {
+        t.post("p4_bg_post", "ok")
+      }
+      let start = clock.v
+      t.frame()
+      let dt = clock.v - start
+      if dt > peak {
+        peak = dt
+      }
+    }
+    let r = rows.v
+    let tk = takes.v
+    let pc = post_count.v
+    keep.v = false
+    set_work_clock(None)
+    t.dispose()
+    (r, tk, pc, peak)
+  }
+  let steady = run_case(true, false)
+  let mixed = run_case(true, true)
+  p4_assert(
+    steady.0 >= 6 && steady.1 >= 6 && steady.3 <= 6.0,
+    "sustained on_frame_take must alternate fairly with hydration: rows=\{steady.0} takes=\{steady.1} peak=\{steady.3}ms",
+  )
+  p4_assert(
+    mixed.0 >= 4 && mixed.1 >= 4 && mixed.2 >= 4 && mixed.3 <= 6.0,
+    "three-way sustained load must progress all three without stacking: rows=\{mixed.0} takes=\{mixed.1} posts=\{mixed.2} peak=\{mixed.3}ms",
+  )
+}

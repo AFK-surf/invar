@@ -155,7 +155,9 @@ fn frame_takes() -> Unit {
   guard frame_woken.v else { return }
   if frame_budget_enabled() && (frame_msgs_popped.v > 0 || tree_frame_work_units() > 0) && frame_budget_exceeded_now() {
     frame_wake_asked.v = false
-    frame_prefer_take.v = true
+    if frame_msgs_popped.v > 0 {
+      frame_prefer_take.v = true
+    }
     messages_tail_left.v = true
     h_frame_owed()
     return
@@ -164,6 +166,7 @@ fn frame_takes() -> Unit {
   frame_wake_asked.v = false
   frame_prefer_take.v = false
   guard frame_take.v is Some(take) else { return }
+  frame_take_ran_this_frame.v = true
   if frame_budget_enabled() {
     match view_app.v {
       Some(tree) => tree.note_frame_work_done()
@@ -437,6 +440,7 @@ fn frame_budget_begin(tw : Double) -> Unit {
   frame_budget_seq.v += 1
   frame_msgs_popped.v = 0
   frame_msgs_bytes.v = 0
+  frame_take_ran_this_frame.v = false
   let deadline = if frame_budget_enabled() && frame_work_budget_ms.v > 0.0 {
     tw + frame_work_budget_ms.v
   } else {
@@ -468,7 +472,9 @@ fn frame_skip_deferred_fills_for_msgs() -> Bool {
 ///|
 fn frame_budget_end() -> Unit {
   let pending_msgs = !messages_in_empty() || !messages_staged_empty() || !messages_next_staged.is_empty() || host_has_taken() || messages_unseen_posted.v || frame_woken.v
-  frame_prefer_messages.v = frame_budget_enabled() && frame_msgs_popped.v == 0 && tree_frame_work_units() > 0 && pending_msgs
+  let inbound_ran = frame_msgs_popped.v > 0 || frame_take_ran_this_frame.v
+  frame_prefer_messages.v = frame_budget_enabled() && !inbound_ran && tree_frame_work_units() > 0 && pending_msgs
+  frame_take_ran_this_frame.v = false
   frame_budget_deadline_ms.v = -1.0
   match view_app.v {
     Some(tree) => tree.end_frame_budget()
@@ -486,6 +492,7 @@ fn messages_reset() -> Unit {
   messages_next_staged.clear()
   frame_prefer_messages.v = false
   frame_prefer_take.v = false
+  frame_take_ran_this_frame.v = false
   messages_slow_copy_deferred.v = false
   messages_budgeted_ord_tail.v = false
   messages_planned_clear()
@@ -1412,7 +1419,7 @@ fn take_messages() -> Unit {
         break
       }
       bill_frame_item(m_bytes)
-    } else if !must_commit && dispatched > 0 && frame_budget_exceeded_now() {
+    } else if !must_commit && (dispatched > 0 || frame_take_ran_this_frame.v || tree_frame_work_units() > frame_msgs_popped.v) && frame_budget_exceeded_now() {
       break
     }
     messages_in_head.v += 1

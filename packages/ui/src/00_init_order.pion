@@ -1673,6 +1673,8 @@ let frame_prefer_messages : signals::Ref[Bool] = signals::ref_new(false)
 
 let frame_prefer_take : signals::Ref[Bool] = signals::ref_new(false)
 
+let frame_take_ran_this_frame : signals::Ref[Bool] = signals::ref_new(false)
+
 let messages_slow_copy_deferred : signals::Ref[Bool] = signals::ref_new(false)
 
 let messages_budgeted_ord_tail : signals::Ref[Bool] = signals::ref_new(false)
