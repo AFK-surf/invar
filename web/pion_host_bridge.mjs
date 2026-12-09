@@ -2009,6 +2009,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       return H && H.postTake ? (H.postTake() | 0) : 0;
     },
+    mb_web_post_peek_bytes() {
+      const H = host();
+      return H && H.postPeekBytes ? (H.postPeekBytes() | 0) : -1;
+    },
     mb_web_post_next() {
       const H = host();
       return rt.mkCStr(H && H.postNext ? H.postNext() : "");
@@ -2020,6 +2024,14 @@ export function attachHostBridge(rt, perfHooks = {}) {
     mb_web_post_bytes() {
       const H = host();
       return allocRawBytes(H && H.postBytes ? H.postBytes() : new Uint8Array(0));
+    },
+    mb_web_post_drop(chPtr, chLen) {
+      const H = host();
+      if (H && H.postDrop) {
+        H.postDrop(wsTextDecoder.decode(u8Slice(chPtr, chLen)));
+        return 1;
+      }
+      return 0;
     },
 
     // Device & notifications

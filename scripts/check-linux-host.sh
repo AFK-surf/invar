@@ -184,6 +184,8 @@ REQUIRED_SYMS=(
   invar_host_app_tell_utf8
   invar_host_post_next_utf8
   invar_host_post_json_utf8
+  mb_host_post_peek_bytes
+  invar_host_post_drop_utf8
   invar_hostapi_set_native_wake
   invar_hostapi_call_native_wake
   mbf_supported

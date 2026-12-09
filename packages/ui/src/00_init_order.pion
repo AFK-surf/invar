@@ -77,6 +77,8 @@ pub let bench_app : Int = 3
 
 let probe_msgs_ms : signals::Ref[Double] = signals::ref_new(0.0)
 
+let probe_arrive_msgs_ms : signals::Ref[Double] = signals::ref_new(0.0)
+
 let probe_last_t : signals::Ref[Double] = signals::ref_new(-1.0)
 
 let probe_on : signals::Ref[Int] = signals::ref_new(-1)
@@ -1331,6 +1333,8 @@ let mem_mb_clock : signals::Ref[Option[() -> Double]] = signals::ref_new(None)
 
 let summary_extras : signals::Ref[Array[(HangSummary, SummaryExtra)]] = signals::ref_new([])
 
+let journal_worst_frame : signals::Ref[Option[WorstFrame]] = signals::ref_new(Option::None)
+
 let journal_cap : Int = 1024
 
 let journal_floor_ms : Double = 1.0
@@ -1627,7 +1631,13 @@ let message_said : collections::OrderedMap[String, (String, Option[Bytes]) -> Bo
 
 let message_ahead : collections::OrderedMap[String, (Array[Option[(String, Option[Bytes])]]) -> Unit] = collections::ordered_map_new()
 
+let message_supersede : collections::OrderedMap[String, (Array[Option[(String, Option[Bytes])]]) -> Array[Int]] = collections::ordered_map_new()
+
 let fake_posted : Array[(String, String, Option[Bytes])] = []
+
+let fake_posted_taken : Array[(String, String, Option[Bytes])] = []
+
+let fake_posted_taken_head : signals::Ref[Int] = signals::ref_new(0)
 
 let post_wakes : signals::Ref[Int] = signals::ref_new(0)
 
@@ -1645,9 +1655,74 @@ let frame_woken : signals::Ref[Bool] = signals::ref_new(false)
 
 let frame_wake_asked : signals::Ref[Bool] = signals::ref_new(false)
 
-let messages_in : Array[(String, String, Option[Bytes])] = []
+let messages_in : Array[PendingMessage] = []
 
-let said_left : signals::Ref[Int] = signals::ref_new(0)
+let messages_in_head : signals::Ref[Int] = signals::ref_new(0)
+
+let messages_staged : Array[(String, String, Option[Bytes], Int, Int, Int, Int)] = []
+
+let messages_staged_head : signals::Ref[Int] = signals::ref_new(0)
+
+// Pending-queue items scrubbed off a legacy host (without `post_drop`) while a current frame or
+// ordinary snapshot is still active; promoted at the next snapshot seal to preserve snapshot order.
+let messages_next_staged : Array[(String, String, Option[Bytes], Int, Int, Int)] = []
+
+let frame_prefer_messages : signals::Ref[Bool] = signals::ref_new(false)
+
+let frame_prefer_take : signals::Ref[Bool] = signals::ref_new(false)
+
+let frame_take_ran_this_frame : signals::Ref[Bool] = signals::ref_new(false)
+
+let frame_said_atomic_group : signals::Ref[Int] = signals::ref_new(0)
+
+let frame_last_exec_order : signals::Ref[Int] = signals::ref_new(0)
+
+let messages_active_skips : Array[(Int, Int, String, Int)] = []
+
+let frame_said_declined_overrun : signals::Ref[Bool] = signals::ref_new(false)
+
+let messages_slow_copy_deferred : signals::Ref[Bool] = signals::ref_new(false)
+
+let messages_budgeted_ord_tail : signals::Ref[Bool] = signals::ref_new(false)
+
+// Cached relative supersession offsets (`target - k`, or `-1`) for the prefix of `messages_staged`
+// starting at `messages_staged_head.v`, preserved when a costly `on_messages_supersede` plan yields
+// so subsequent frames dispatch from the prepared plan without recomputing or starving.
+let messages_planned_skip : Array[Int] = []
+
+let messages_planned_head : signals::Ref[Int] = signals::ref_new(0)
+
+let messages_planned_channels : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+
+let frame_budget_seq : signals::Ref[Int] = signals::ref_new(0)
+
+let messages_atomic_group_seq : signals::Ref[Int] = signals::ref_new(0)
+
+let messages_order_seq : signals::Ref[Int] = signals::ref_new(0)
+
+let messages_snap_ordinary : signals::Ref[Bool] = signals::ref_new(false)
+
+let messages_unseen_posted : signals::Ref[Bool] = signals::ref_new(false)
+
+let host_taken_legacy_rem : signals::Ref[Int] = signals::ref_new(0)
+
+let frame_work_budget_ms : signals::Ref[Double] = signals::ref_new(0.0)
+
+let frame_msgs_max : signals::Ref[Int] = signals::ref_new(0)
+
+let frame_msgs_max_bytes : signals::Ref[Int] = signals::ref_new(0)
+
+let frame_budget_deadline_ms : signals::Ref[Double] = signals::ref_new(-1.0)
+
+let frame_msgs_popped : signals::Ref[Int] = signals::ref_new(0)
+
+let frame_msgs_bytes : signals::Ref[Int] = signals::ref_new(0)
+
+let replay_mode : signals::Ref[Bool] = signals::ref_new(false)
+
+let channel_epochs : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+
+let messages_tail_left : signals::Ref[Bool] = signals::ref_new(false)
 
 let move_k : Double = flex::move_k
 

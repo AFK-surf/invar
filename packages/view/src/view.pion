@@ -703,6 +703,14 @@ pub struct Tree {
   priv owning_at : Array[Int]
   priv owning_gen : Array[Int]
   priv mut owner_maker : (Int) -> Option[signals::ReactiveNode]
+  priv mut frame_seq_num : Int
+  priv mut frame_deadline_ms : Double
+  priv mut frame_rows_mounted : Int
+  priv mut frame_defer_hydration : Bool
+  priv mut frame_hydration_owner : Int
+  priv mut hydration_rr_last : Int
+  priv mut frame_clock_fn : Option[() -> Double]
+  priv deferred_fills : Array[(NodeId, Int)]
 }
 
 fn no_owner_maker(_idx : Int) -> Option[signals::ReactiveNode] {
@@ -1102,6 +1110,14 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     owning_at: [],
     owning_gen: [],
     owner_maker: no_owner_maker,
+    frame_seq_num: 0,
+    frame_deadline_ms: -1.0,
+    frame_rows_mounted: 0,
+    frame_defer_hydration: false,
+    frame_hydration_owner: -1,
+    hydration_rr_last: -1,
+    frame_clock_fn: Option::None,
+    deferred_fills: [],
     boxes_held: 0,
     boxes_held_at: [],
     boxes_one_by_one: 0,
@@ -14645,6 +14661,9 @@ pub fn Tree::frame(self : Tree, w : Double, h : Double, now? : Double) -> Bool {
   }
   // run frame inside with_tree_room and keep paired self.room signal updated
   with_tree_room(self.room, fn() {
+    if self.rooming < 0 {
+      self.flush_deferred_fills() |> ignore
+    }
     if w != self.last_w || h != self.last_h {
       let w_changed = w != self.last_w
       let h_changed = h != self.last_h
@@ -14683,6 +14702,192 @@ pub fn Tree::frame(self : Tree, w : Double, h : Double, now? : Double) -> Bool {
     }
     drawn
   })
+}
+
+///|
+/// Begin a frame-owned work deadline for this tree. Increments the frame sequence counter so
+/// per-frame yield guards and next-frame deferred continuations never re-enter within the same frame.
+/// Passing `deadline_ms < 0.0` advances the frame sequence without activating a time limit.
+pub fn Tree::begin_frame_budget(self : Tree, deadline_ms : Double, clock : () -> Double) -> Unit {
+  self.frame_seq_num = self.frame_seq_num + 1
+  self.frame_deadline_ms = deadline_ms
+  self.frame_rows_mounted = 0
+  self.frame_defer_hydration = false
+  self.frame_hydration_owner = -1
+  self.frame_clock_fn = if deadline_ms >= 0.0 { Some(clock) } else { Option::None }
+  if deadline_ms >= 0.0 {
+    self.pick_hydration_owner()
+  }
+}
+
+///|
+/// End the active frame work deadline on this tree.
+pub fn Tree::end_frame_budget(self : Tree) -> Unit {
+  self.frame_deadline_ms = -1.0
+  self.frame_rows_mounted = 0
+  self.frame_defer_hydration = false
+  self.frame_hydration_owner = -1
+  self.frame_clock_fn = Option::None
+}
+
+///|
+fn Tree::pick_hydration_owner(self : Tree) -> Unit {
+  if self.frame_hydration_owner >= 0 || self.deferred_fills.is_empty() {
+    return
+  }
+  let mut best_after = -1
+  let mut best_wrap = -1
+  for entry in self.deferred_fills {
+    let (id, seq) = entry
+    if self.frame_seq_num > 0 && seq == self.frame_seq_num {
+      continue
+    }
+    if id.at >= 0 && id.at < self.nodes.length() && self.nodes[id.at].live && self.nodes[id.at].gen == id.gen {
+      if id.at > self.hydration_rr_last && (best_after < 0 || id.at < best_after) {
+        best_after = id.at
+      }
+      if best_wrap < 0 || id.at < best_wrap {
+        best_wrap = id.at
+      }
+    }
+  }
+  self.frame_hydration_owner = if best_after >= 0 { best_after } else { best_wrap }
+}
+
+///|
+/// Whether list container `at` should yield mounting new rows on this frame (either because the
+/// frame is reserved for pending messages, another waiting list owns this frame's round-robin
+/// hydration turn, or the shared tree deadline has already been exceeded after prior work).
+pub fn Tree::frame_hydration_blocked(self : Tree, at : Int) -> Bool {
+  if self.frame_defer_hydration {
+    return true
+  }
+  if self.frame_hydration_owner >= 0 && self.frame_hydration_owner != at {
+    return true
+  }
+  self.frame_rows_mounted > 0 && self.frame_budget_exceeded()
+}
+
+///|
+/// Release round-robin ownership if the owner list had nothing left to mount on this frame.
+pub fn Tree::release_hydration_owner(self : Tree, at : Int) -> Unit {
+  if self.frame_hydration_owner == at {
+    self.frame_hydration_owner = -1
+  }
+}
+
+///|
+/// Record that list container `at` mounted a new row on this frame and advance round-robin turn.
+pub fn Tree::note_frame_row_mounted_at(self : Tree, at : Int) -> Unit {
+  self.frame_rows_mounted = self.frame_rows_mounted + 1
+  self.hydration_rr_last = at
+  if self.frame_hydration_owner == at {
+    self.frame_hydration_owner = -1
+  }
+}
+
+///|
+/// Temporarily defer list row mounts before `messages_arrive` when reserving this frame's first
+/// budgeted work unit for pending messages (prevents hydration from starving continuous messages).
+pub fn Tree::set_frame_defer_hydration(self : Tree, defer_now : Bool) -> Unit {
+  self.frame_defer_hydration = defer_now
+}
+
+///|
+/// Whether list hydration should defer new row mounts until after pending messages run.
+pub fn Tree::frame_defer_hydration(self : Tree) -> Bool {
+  self.frame_defer_hydration
+}
+
+///|
+/// Number of budgeted work steps (messages or list row mounts) already admitted on this tree during the current frame.
+pub fn Tree::frame_rows_mounted(self : Tree) -> Int {
+  self.frame_rows_mounted
+}
+
+///|
+/// Record that a list container mounted a new row during the current frame.
+pub fn Tree::note_frame_row_mounted(self : Tree) -> Unit {
+  self.frame_rows_mounted = self.frame_rows_mounted + 1
+}
+
+///|
+/// Record that a budgeted frame work unit (e.g. incoming host message dispatch) ran during the current frame,
+/// sharing the same per-frame forward-progress admission gate with list hydration.
+pub fn Tree::note_frame_work_done(self : Tree) -> Unit {
+  self.frame_rows_mounted = self.frame_rows_mounted + 1
+}
+
+///|
+/// Monotonic frame sequence counter advanced by `begin_frame_budget`.
+pub fn Tree::frame_seq(self : Tree) -> Int {
+  self.frame_seq_num
+}
+
+///|
+/// Whether a positive frame deadline is currently active on this tree.
+pub fn Tree::frame_budget_active(self : Tree) -> Bool {
+  self.frame_deadline_ms >= 0.0
+}
+
+///|
+/// Whether the active frame work deadline has been reached.
+pub fn Tree::frame_budget_exceeded(self : Tree) -> Bool {
+  if self.frame_deadline_ms < 0.0 {
+    return false
+  }
+  match self.frame_clock_fn {
+    Some(now) => now() >= self.frame_deadline_ms
+    Option::None => false
+  }
+}
+
+///|
+/// Schedule a list container node (`id`) to resume its yielded fill on the next real frame,
+/// strictly outside `Tree::in_room`. Deduplicated per node id.
+pub fn Tree::defer_fill_next_frame(self : Tree, id : NodeId) -> Unit {
+  for entry in self.deferred_fills {
+    if entry.0 == id {
+      return
+    }
+  }
+  self.deferred_fills.push((id, self.frame_seq_num))
+}
+
+///|
+/// Whether any list container has deferred fill work pending for the next frame.
+pub fn Tree::has_deferred_fills(self : Tree) -> Bool {
+  !self.deferred_fills.is_empty()
+}
+
+///|
+/// Flush deferred list fills scheduled in earlier frames by marking each still-live node
+/// for layout outside `in_room`. Entries deferred during the current `frame_seq_num` stay
+/// queued for the next frame.
+pub fn Tree::flush_deferred_fills(self : Tree) -> Bool {
+  if self.deferred_fills.is_empty() || self.rooming >= 0 {
+    return false
+  }
+  if self.frame_budget_active() {
+    self.pick_hydration_owner()
+  }
+  let mut marked = false
+  let keep : Array[(NodeId, Int)] = []
+  let queued = self.deferred_fills.copy()
+  self.deferred_fills.clear()
+  for entry in queued {
+    let (id, seq) = entry
+    if self.frame_seq_num > 0 && seq == self.frame_seq_num {
+      keep.push(entry)
+    } else if id.at >= 0 && id.at < self.nodes.length() && self.nodes[id.at].live && self.nodes[id.at].gen == id.gen {
+      self.layout_marked_at(id.at)
+      marked = true
+    }
+  }
+  for entry in keep {
+    self.deferred_fills.push(entry)
+  }
+  marked
 }
 
 ///|

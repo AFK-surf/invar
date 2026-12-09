@@ -3472,17 +3472,60 @@ fn Tester::fake_pages_run(self : Tester) -> Unit {
 
 ///|
 /// What was posted to it (fake_post) since a frame took the last: how many, taken one by one (post_next).
+fn fake_posted_taken_len() -> Int {
+  fake_posted_taken.length() - fake_posted_taken_head.v
+}
+
+///|
 fn FakeHost::post_take(_ : FakeHost) -> Int {
-  fake_posted.length()
+  if !fake_posted.is_empty() {
+    for m in fake_posted {
+      fake_posted_taken.push(m)
+    }
+    fake_posted.clear()
+  }
+  fake_posted_taken_len()
+}
+
+///|
+fn FakeHost::post_peek_bytes(_ : FakeHost) -> Int {
+  if fake_posted_taken_head.v >= fake_posted_taken.length() {
+    return -1
+  }
+  let (channel, json, b) = fake_posted_taken[fake_posted_taken_head.v]
+  channel.length() + json.length() + match b { Some(bs) => bs.length(); Option::None => 0 }
 }
 
 ///|
 fn FakeHost::post_next(_ : FakeHost) -> Option[(String, String, Bytes)] {
-  if fake_posted.is_empty() {
+  if fake_posted_taken_head.v >= fake_posted_taken.length() {
     return Option::None
   }
-  let (channel, json, b) = collections::arr_remove(fake_posted, 0)
+  let (channel, json, b) = fake_posted_taken[fake_posted_taken_head.v]
+  fake_posted_taken_head.v += 1
+  if fake_posted_taken_head.v >= fake_posted_taken.length() {
+    fake_posted_taken.clear()
+    fake_posted_taken_head.v = 0
+  }
   Some((channel, json, b.unwrap_or(collections::bytes_make(0, 0.to_byte()))))
+}
+
+///|
+fn FakeHost::post_drop(_ : FakeHost, channel : String) -> Bool {
+  let kept_head = collections::arr_filter(fake_posted, fn(m) { m.0 != channel })
+  fake_posted.clear()
+  fake_posted.extend(kept_head)
+  let kept_taken : Array[(String, String, Option[Bytes])] = []
+  for i in fake_posted_taken_head.v..<fake_posted_taken.length() {
+    let m = fake_posted_taken[i]
+    if m.0 != channel {
+      kept_taken.push(m)
+    }
+  }
+  fake_posted_taken.clear()
+  fake_posted_taken_head.v = 0
+  fake_posted_taken.extend(kept_taken)
+  true
 }
 
 // The app's own calls of its host (@hostapi native.pion; @ui's native_call.pion) as a test has them: each waits until
@@ -3827,12 +3870,12 @@ pub fn outside_post(channel : String, json : String) -> Unit {
     Some(h) => fake_post(h, channel, json, Option::None)
     Option::None => {
       if frame_running.v {
-        messages_in.push((channel, json, Option::None))
+        messages_in.push(PendingMessage::{ channel, json, bytes: Option::None, epoch: channel_epoch(channel), taped: false, ahead_group: 0, order: 0, billed_seq: 0, deferred: false })
         outside_left()
         return
       }
-      messages_take([(channel, json, Option::None)])
-      if messages_in.length() > 0 {
+      messages_take([(channel, json, Option::None, channel_epoch(channel))])
+      if !messages_in_empty() {
         outside_left()
       }
     }
@@ -4143,7 +4186,9 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.st_layers = fn() { self.st_layers() }
   h.st_audio_here = fn() { self.st_audio_here() }
   h.post_take = fn() { self.post_take() }
+  h.post_peek_bytes = fn() { self.post_peek_bytes() }
   h.post_next = fn() { self.post_next() }
+  h.post_drop = fn(ch) { self.post_drop(ch) }
   h.ncall_call = fn(a0, a1) { self.ncall_call(a0, a1) }
   h.ncall_state = fn(a0) { self.ncall_state(a0) }
   h.ncall_result = fn(a0) { self.ncall_result(a0) }

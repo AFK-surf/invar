@@ -466,9 +466,11 @@ extern "C" fn c_view_still(id : Int) -> Ptr = "pion_host_view_still"
 extern "C" fn c_save_file(name : Ptr, name_len : Int64, data : Ptr, data_len : Int64) -> Int = "pion_host_save_file"
 
 extern "C" fn c_post_take() -> Int = "mb_host_post_take"
+extern "C" fn c_post_peek_bytes() -> Int = "mb_host_post_peek_bytes"
 extern "C" fn c_post_next() -> Ptr = "pion_host_post_next"
 extern "C" fn c_post_json() -> Ptr = "pion_host_post_json"
 extern "C" fn c_post_bytes() -> Ptr = "pion_host_post_bytes"
+extern "C" fn c_post_drop(ch : Ptr, ch_len : Int64) -> Unit = "invar_host_post_drop_utf8"
 
 extern "C" fn c_auto_launch() -> Int = "mb_host_auto_launch"
 extern "C" fn c_set_auto_launch(enabled : Int) -> Int = "mb_host_set_auto_launch"
@@ -1143,6 +1145,7 @@ fn hold_words(channel : String, title : String, body : String) -> Unit {
 }
 
 fn post_take() -> Int { c_post_take() }
+fn post_peek_bytes() -> Int { c_post_peek_bytes() }
 
 fn post_next() -> Option[(String, String, Bytes)] {
   let channel = take_c_str(c_post_next())
@@ -1151,6 +1154,11 @@ fn post_next() -> Option[(String, String, Bytes)] {
   } else {
     Some((channel, take_c_str(c_post_json()), take_mb_bytes(c_post_bytes())))
   }
+}
+
+fn post_drop(channel : String) -> Bool {
+  c_post_drop(str_data_ptr(channel), channel.length().to_int64())
+  true
 }
 
 fn auto_launch() -> Bool { c_auto_launch() != 0 }

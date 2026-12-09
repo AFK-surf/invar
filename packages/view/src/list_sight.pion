@@ -159,7 +159,7 @@ fn PlaceAt::sight_tell(self : PlaceAt) -> Unit {
 /// and the room kept under the last block `room` over that (View::scrolls_window's foot_room: at its foot is at that
 /// room's foot), the blocks at `coming` (by where each is among them) on their way in (Sight's); none where none is or
 /// nothing shows yet.
-fn sight_counted[K](all : Places[K], s : Scroll, t : Double, foot : Double, room : Double, coming : Array[Int]) -> Option[Sight[K]] {
+fn sight_counted[K](all : Places[K], s : Scroll, t : Double, foot : Double, room : Double, coming : Array[Int], ready? : (K) -> Bool) -> Option[Sight[K]] {
   let n = all.length()
   guard n > 0 && s.seen.get() is Some((_, vh)) && vh > 0.0 else { return Option::None }
   let most = dmax(0.0, all.foot() + room + foot + s.tuck_room.get() - vh)
@@ -181,12 +181,28 @@ fn sight_counted[K](all : Places[K], s : Scroll, t : Double, foot : Double, room
   let j = collections::int_max((collections::int_min(all.first_past(below - 1.0e-6), n - 1)), i)
   // (wholly in what shows: its foot no lower than the foot's top, its top no higher than the edge under what covers its
   // top)
-  // (and drawn whole: before the first from the first in sight on still on its way in)
+  // (and drawn whole: before the first from the first in sight on still on its way in or not yet mounted/measured)
   let mut c = n
   for q in coming {
     if q >= i && q < c {
       c = q
     }
+  }
+  match ready {
+    Some(is_ready) => {
+      let mut q = i
+      while q <= j && q < c {
+        if !is_ready(all.key(q)) {
+          c = q
+          break
+        }
+        q = q + 1
+      }
+      if most - x <= 1.0e-6 && c == n && !is_ready(all.key(n - 1)) {
+        c = n - 1
+      }
+    }
+    Option::None => ()
   }
   let k = collections::int_min((all.first_past(below - foot + 1.0e-6) - 1), c - 1)
   let whole = if k >= 0 && k >= i && all.top(k) >= under - 1.0e-6 { Some(all.key(k)) } else { None }

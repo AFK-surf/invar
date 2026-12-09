@@ -228,11 +228,21 @@ fn late_band(late : Double) -> Int {
 // moved to 00_init_order.pion: mem_mb_clock
 
 ///|
+#derive(Eq)
+pub struct WorstFrame {
+  pub total_ms : Double
+  pub tree_ms : Double
+  pub msgs_ms : Double
+  pub paint_ms : Double
+}
+
+///|
 struct SummaryExtra {
   late_counts : Array[Int]
   late_worst : Double
   mem_peak_mb : Double
   gpu_by_page : Array[(String, Int, Int, Int, Int, Double, Int)]
+  worst_frame : Option[WorstFrame]
 }
 
 ///|
@@ -520,6 +530,7 @@ fn journal_reset() -> Unit {
   shown_counts.fill(0)
   journal_late_bands.fill(0)
   journal_extra_ms.fill(0.0)
+  journal_worst_frame.v = Option::None
   summary_extras.v = []
   gpu_frames_reset()
   paint_glyph_reset()
@@ -769,7 +780,11 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
   } else {
     "looks" + journal_places(looks_why())
   }
-  let msgs = probe_msgs_ms.v
+  let arrive_msgs = probe_arrive_msgs_ms.v
+  let hand_msgs = probe_msgs_ms.v
+  let msgs = arrive_msgs + hand_msgs
+  let tree_ms = dmax(0.0, (t0 - tw) - arrive_msgs)
+  let build_ms = dmax(0.0, c.t_build - hand_msgs)
   // (what the window's tree did since the frame before: its counts now less those kept then)
   let (now, passes, again, bindings) = match view_app.v {
     Some(tree) => {
@@ -806,9 +821,9 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
   }
   let (gms, gdrop, gslow) = gpu_frame_consume()
   let frame_done = Frame(FrameDone::{
-    tree: t0 - tw,
+    tree: tree_ms,
     messages: msgs,
-    build: c.t_build - msgs,
+    build: build_ms,
     layout: c.t_layout,
     paint: c.t_paint,
     nodes: c.count,
@@ -837,6 +852,21 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
       journal_sample_mem()
     }
     shown_counts[shown_slot.v * 4] += 1
+    let frame_total_ms = t3 - tw
+    if frame_total_ms >= 0.0 && frame_total_ms <= 60000.0 {
+      let better = match journal_worst_frame.v {
+        Some(cur) => frame_total_ms > cur.total_ms
+        Option::None => true
+      }
+      if better {
+        journal_worst_frame.v = Some(WorstFrame::{
+          total_ms: frame_total_ms,
+          tree_ms: tree_ms,
+          msgs_ms: msgs,
+          paint_ms: c.t_paint,
+        })
+      }
+    }
     journal_seal(Seal::Presented, t4, gpu_slow=gslow, away=false)
     journal_presented.v = true
   }
@@ -1057,6 +1087,7 @@ fn journal_said_shown(at : Double) -> Unit {
     late_worst: journal_extra_ms[0],
     mem_peak_mb: journal_extra_ms[1],
     gpu_by_page: gpu_by_page,
+    worst_frame: journal_worst_frame.v,
   }
   let summary = HangSummary::{
     shown_ms: if since < 0.0 { 0.0 } else { at - since },
@@ -1081,6 +1112,7 @@ fn journal_said_shown(at : Double) -> Unit {
   journal_bands.fill(0)
   journal_late_bands.fill(0)
   journal_extra_ms.fill(0.0)
+  journal_worst_frame.v = Option::None
   shown_counts.fill(0)
   // (the names begun again, the one shown now first: a long run's names past the most are told apart again)
   shown_names.clear()
@@ -1290,6 +1322,15 @@ fn summary_extra_of(s : HangSummary) -> Option[SummaryExtra] {
 }
 
 ///|
+/// The heaviest foreground presented frame observed during this summary window, if any.
+pub fn HangSummary::worst_frame(self : HangSummary) -> Option[WorstFrame] {
+  match summary_extra_of(self) {
+    Some(e) => e.worst_frame
+    Option::None => Option::None
+  }
+}
+
+///|
 /// The summary as JSON (reports.pion's): its counts by what was shown as `by_page`, each name's [frames, stalls, late
 /// frames, blocking] (none said yet: under ""); what the drawing side did as `gpu`, where its host said any (a GPU
 /// time known, a frame never drawn).
@@ -1307,6 +1348,15 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
       }
       if e.mem_peak_mb > 0.0 {
         o.set("mem_peak_mb", codec::Json::number(journal_ms(e.mem_peak_mb)))
+      }
+      match e.worst_frame {
+        Some(wf) => {
+          o.set("worst_frame_ms", codec::Json::number(journal_ms(wf.total_ms)))
+          o.set("worst_tree_ms", codec::Json::number(journal_ms(wf.tree_ms)))
+          o.set("worst_msgs_ms", codec::Json::number(journal_ms(wf.msgs_ms)))
+          o.set("worst_paint_ms", codec::Json::number(journal_ms(wf.paint_ms)))
+        }
+        Option::None => ()
       }
     }
     Option::None => ()

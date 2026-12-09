@@ -298,8 +298,73 @@ static void test_post_utf8(void) {
   char *c3 = invar_host_post_next_utf8();
   char *p3 = invar_host_post_json_utf8();
   CHECK(strcmp(c3, "") == 0 && strcmp(p3, "") == 0);
+  CHECK(mb_host_post_peek_bytes() == -1);
+  CHECK(mb_post_pending() == 0);
   free(c3);
   free(p3);
+
+  // 3. O(1) splice with 1,000 items, partial popping, pre-copy peek_bytes, pending(), and UTF-8 drop.
+  for (int i = 0; i < 1000; i++) {
+    char buf[32];
+    int n = snprintf(buf, sizeof(buf), "{\"i\":%d}", i);
+    mb_post("core", buf, (size_t)n, NULL, 0);
+  }
+  CHECK(mb_post_pending() == 1);
+  CHECK(mb_host_post_take() == 1000);
+  // Pop 1 item at a time with repeated post_take() calls and interleaved arrivals.
+  for (int i = 0; i < 1000; i++) {
+    char expected[32];
+    int en = snprintf(expected, sizeof(expected), "{\"i\":%d}", i);
+    CHECK(mb_host_post_peek_bytes() == (int32_t)(4 + en));
+    CHECK(mb_post_pending() == 1);
+    char *ch = invar_host_post_next_utf8();
+    char *js = invar_host_post_json_utf8();
+    CHECK(strcmp(ch, "core") == 0);
+    CHECK(strcmp(js, expected) == 0);
+    free(ch);
+    free(js);
+    if (i == 500) {
+      mb_post("side", "{\"s\":1}", 7, NULL, 0);
+      CHECK(mb_host_post_take() == 500); // 499 remaining core + 1 side at tail
+    }
+  }
+  // Remaining item is "side" in strict FIFO order.
+  CHECK(mb_host_post_peek_bytes() == 4 + 7);
+  CHECK(mb_post_pending() == 1);
+  char *cs = invar_host_post_next_utf8();
+  char *js = invar_host_post_json_utf8();
+  CHECK(strcmp(cs, "side") == 0 && strcmp(js, "{\"s\":1}") == 0);
+  free(cs);
+  free(js);
+  CHECK(mb_host_post_peek_bytes() == -1);
+  CHECK(mb_post_pending() == 0);
+
+  // 4. Pre-copy peek_bytes with 1 MB payload + invar_host_post_drop_utf8 across post_taken & post_head.
+  const size_t big_len = 1024 * 1024;
+  char *big = (char *)malloc(big_len);
+  CHECK(big != NULL);
+  memset(big, 'x', big_len);
+  mb_post("core", "{\"small\":1}", 11, NULL, 0);
+  mb_post("core", big, big_len, NULL, 0);
+  mb_post("keep", "{\"k\":1}", 7, NULL, 0);
+  CHECK(mb_host_post_take() == 3);
+  mb_post("core", "{\"head\":2}", 10, NULL, 0); // stays in post_head
+  // Pop small item, then verify peek_bytes reports 1 MB without copying/popping it.
+  char *s_ch = invar_host_post_next_utf8();
+  free(s_ch);
+  CHECK(mb_host_post_peek_bytes() == (int32_t)(4 + big_len));
+  // Drop "core" across both post_taken and post_head; "keep" survives intact.
+  invar_host_post_drop_utf8("core", 4);
+  CHECK(mb_host_post_take() == 1);
+  CHECK(mb_host_post_peek_bytes() == 4 + 7);
+  char *k_ch = invar_host_post_next_utf8();
+  char *k_js = invar_host_post_json_utf8();
+  CHECK(strcmp(k_ch, "keep") == 0 && strcmp(k_js, "{\"k\":1}") == 0);
+  free(k_ch);
+  free(k_js);
+  CHECK(mb_host_post_peek_bytes() == -1);
+  CHECK(mb_post_pending() == 0);
+  free(big);
 }
 
 int main(void) {
