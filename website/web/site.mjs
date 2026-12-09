@@ -64,6 +64,46 @@ export async function initSite({ sculpture, brandKey }) {
   };
   applyThemeMode(themeMode, false);
   if (lightMQ && lightMQ.addEventListener) lightMQ.addEventListener('change', () => { if (themeMode === 'auto') applyThemeMode('auto', false); });
+  // Theme reveal in pixel blocks. The viewport is a grid of square cells; a front travels from (cx, cy) to the
+  // farthest corner, and each cell it reaches grows from its centre in four steps (a quarter of the cell at a
+  // time) until it is full. One clip path per display frame on the new image, so every edge stays on the grid.
+  const pixelReveal = (cx, cy) => {
+    const vw = window.innerWidth, vh = window.innerHeight;
+    // About 36 cells along the longer side, in multiples of 8px so that every growth step lands on whole pixels.
+    const cell = Math.max(24, Math.round(Math.max(vw, vh) / 288) * 8);
+    const cols = Math.ceil(vw / cell), rows = Math.ceil(vh / cell);
+    const reach = Math.hypot(Math.max(cx, vw - cx), Math.max(cy, vh - cy));
+    const BAND = 0.2, STEPS = 4, FRAMES = 36;
+    const dist = new Float32Array(cols * rows);
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) dist[r * cols + c] = Math.hypot((c + 0.5) * cell - cx, (r + 0.5) * cell - cy) / reach;
+    // Critically damped spring, cut where it still moves at 29% of its top speed: the front gathers speed and
+    // sweeps, and the last cells in the far corner fill without a crawl.
+    const spring = (x) => (1 - (1 + 3.5 * x) * Math.exp(-3.5 * x)) / (1 - 4.5 * Math.exp(-3.5));
+    const frames = [];
+    for (let f = 0; f <= FRAMES; f++) {
+      const front = spring(f / FRAMES) * (1 + BAND);
+      let d = '';
+      for (let r = 0; r < rows; r++) {
+        const y = r * cell;
+        for (let c = 0; c < cols; c++) {
+          const q = (front - dist[r * cols + c]) / BAND;
+          if (q <= 0) continue;
+          if (q >= 1) {
+            // A run of full cells is one rectangle, 1px over its right and bottom neighbours so that no seam
+            // shows between rows at fractional device pixel ratios.
+            const c0 = c;
+            while (c + 1 < cols && (front - dist[r * cols + c + 1]) / BAND >= 1) c++;
+            d += `M${c0 * cell} ${y}h${(c - c0 + 1) * cell + 1}v${cell + 1}H${c0 * cell}z`;
+          } else {
+            const side = Math.ceil(q * STEPS) / STEPS * cell, o = (cell - side) / 2;
+            d += `M${c * cell + o} ${y + o}h${side}v${side}h${-side}z`;
+          }
+        }
+      }
+      frames.push({ clipPath: `path("${d || 'M0 0z'}")`, easing: 'step-end' });
+    }
+    root.animate(frames, { duration: FRAMES * 1000 / 60, pseudoElement: '::view-transition-new(root)', fill: 'both' });
+  };
   let themeVt = null;
   let themeAsked = themeMode;
   const reducedMotion = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -75,23 +115,20 @@ export async function initSite({ sculpture, brandKey }) {
       const next = order[(order.indexOf(themeAsked) + 1) % order.length];
       themeAsked = next;
       // Same polarity (auto -> dark on a dark OS): nothing visible changes, so nothing animates.
-      // Otherwise the new polarity blooms from this button (View Transitions API): the DOM and
-      // the 3D backdrop change as one image. Without the API, or with reduced motion, it is an instant swap.
+      // Otherwise the new polarity arrives as pixel blocks growing outwards from this button (View Transitions
+      // API): the DOM and the 3D backdrop change as one image. Without the API, or with reduced motion, it is
+      // an instant swap.
       const flips = resolveLight(next) !== wasLight;
       if (!flips || reducedMotion || isSnap || typeof document.startViewTransition !== 'function') { applyThemeMode(next, true); return; }
       const r = themeBtn.getBoundingClientRect();
       const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-      const vw = window.innerWidth, vh = window.innerHeight;
-      root.style.setProperty('--vt-x', `${cx.toFixed(1)}px`);
-      root.style.setProperty('--vt-y', `${cy.toFixed(1)}px`);
-      root.style.setProperty('--vt-r', `${Math.ceil(Math.hypot(Math.max(cx, vw - cx), Math.max(cy, vh - cy)))}px`);
       root.classList.add('is-theme-vt');
       const vt = document.startViewTransition(async () => {
         // Apply the latest request, not the one this click captured: a skipped transition still runs its
         // callback, possibly after a newer click was already applied.
         applyThemeMode(themeAsked, true);
         // Images of the other polarity (plates, themed screenshots) are fetched only now. Hold the reveal until
-        // the ones on screen have pixels (600 ms at most), so the front never opens onto an empty frame.
+        // the ones on screen have pixels (600 ms at most), so the blocks never open onto an empty frame.
         const vh = window.innerHeight;
         const pending = Array.from(document.querySelectorAll('.mobile-plate-img, img[data-dark-src][data-light-src]')).filter((img) => {
           if (img.offsetParent === null || (img.complete && img.naturalWidth > 0)) return false;
@@ -105,7 +142,8 @@ export async function initSite({ sculpture, brandKey }) {
       });
       themeVt = vt;
       // A second click before the reveal ends skips this transition: that rejects `ready`, which is expected.
-      vt.ready.catch(() => {});
+      // If the clip cannot be animated, both images have no animation left and the swap is instant.
+      vt.ready.then(() => pixelReveal(cx, cy)).catch(() => {});
       vt.finished.finally(() => { if (themeVt === vt) { themeVt = null; root.classList.remove('is-theme-vt'); } });
     });
   }
