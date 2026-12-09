@@ -334,6 +334,49 @@ int main(void) {
            mb_linux_held_total_bytes_for_test() == 0);
   }
 
+  // 7. PickKind::Folder (4): ALWAYS returns O(1) directory metadata/path across all flag combinations
+  //    (4, 4+16, 4+32, 4+16+32), never walking nested files into RAM and skipping regular files/unreadable dirs.
+  {
+    char *nested_p = g_strdup_printf("%s/nested.txt", sub_dir);
+    char *locked_dir = g_strdup_printf("%s/locked_dir", dir);
+    assert(g_file_set_contents(nested_p, "nested-linux", 12, NULL));
+    assert(mkdir(locked_dir, 0700) == 0);
+    assert(chmod(locked_dir, 0000) == 0);
+    char *sub_trailing = g_strdup_printf("%s/", sub_dir);
+    char *fcanned = g_strdup_printf("%s|%s|%s|%s", small_p, sub_trailing, locked_dir, missing_p);
+    g_setenv("MBUI_PICK_FILES", fcanned, TRUE);
+
+    int32_t f_kinds[4] = {4, 4 + 16, 4 + 32, 4 + 16 + 32};
+    for (int k = 0; k < 4; k++) {
+      int32_t fpid = mb_host_pick_start(f_kinds[k]);
+      assert(fpid > 0);
+      pump_glib();
+      assert(mb_host_pick_state(fpid) == 1);
+      int expect_dirs = (geteuid() == 0) ? 2 : 1;
+      assert(mb_host_pick_count(fpid) == expect_dirs);
+      char *fn0 = mstr_to_utf8(mb_host_pick_name(fpid, 0));
+      char *fi0 = mstr_to_utf8(mb_host_pick_info(fpid, 0));
+      moonbit_bytes_t fb0 = mb_host_pick_bytes(fpid, 0);
+      char *want_fi0 = g_strdup_printf("0\t0\t%s", sub_dir);
+      assert(strcmp(fn0, "subdir") == 0);
+      assert(Moonbit_array_length(fb0) == 0);
+      assert(strcmp(fi0, want_fi0) == 0);
+      mb_host_pick_end(fpid);
+      g_free(fn0);
+      g_free(fi0);
+      g_free(want_fi0);
+    }
+    assert(mb_linux_pick_live_count_for_test() == 0);
+
+    chmod(locked_dir, 0700);
+    rmdir(locked_dir);
+    unlink(nested_p);
+    g_free(nested_p);
+    g_free(locked_dir);
+    g_free(sub_trailing);
+    g_free(fcanned);
+  }
+
   g_unsetenv("MBUI_PICK_FILES");
   chmod(noread_p, 0600);
   unlink(small_p);

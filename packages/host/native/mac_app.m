@@ -8115,11 +8115,15 @@ static void pick_told(int32_t pid, NSArray *names, NSArray *datas, NSArray *info
   });
 }
 
-static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL by_path) {
+static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL by_path, BOOL is_folder) {
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     NSMutableArray *names = [NSMutableArray new], *datas = [NSMutableArray new], *infos = [NSMutableArray new];
     NSMutableArray<NSString *> *skipped = [NSMutableArray new];
-    mb_mac_pick_collect_urls(urls, by_path, 1ull << 30, names, datas, infos, skipped);
+    if (is_folder) {
+      mb_mac_pick_collect_folders(urls, names, datas, infos, skipped);
+    } else {
+      mb_mac_pick_collect_urls(urls, by_path, 1ull << 30, names, datas, infos, skipped);
+    }
     pick_told(pid, names, datas, infos, skipped);
   });
 }
@@ -8150,7 +8154,8 @@ static void drop_pick_read(int32_t pid, NSArray<NSURL *> *urls) {
 int32_t mb_host_pick_start(int32_t kind) {
   BOOL by_path = (kind & 32) != 0;  // 32: zero-copy metadata + local path via pk_info (16 ignored: whole-file read)
   kind &= 15;
-  if (kind != 1 && kind != 2) return 0;  // no camera here
+  if (kind != 1 && kind != 2 && kind != 4) return 0;  // no camera here
+  BOOL is_folder = (kind == 4);
   if (!picks) picks = [NSMutableDictionary new];
   int32_t pid = next_pick++;
   picks[@(pid)] = [@{@"state" : @0} mutableCopy];
@@ -8159,20 +8164,26 @@ int32_t mb_host_pick_start(int32_t kind) {
     NSMutableArray *urls = [NSMutableArray new];
     for (NSString *path in [@(canned) componentsSeparatedByString:@"|"])
       if (path.length) [urls addObject:[NSURL fileURLWithPath:path]];
-    pick_answer(pid, urls, by_path);
+    pick_answer(pid, urls, by_path, is_folder);
     return pid;
   }
   dispatch_async(dispatch_get_main_queue(), ^{
     NSOpenPanel *panel = [NSOpenPanel openPanel];
-    panel.allowsMultipleSelection = YES;
-    panel.canChooseDirectories = NO;
-    panel.canChooseFiles = YES;
+    if (is_folder) {
+      panel.allowsMultipleSelection = NO;
+      panel.canChooseDirectories = YES;
+      panel.canChooseFiles = NO;
+    } else {
+      panel.allowsMultipleSelection = YES;
+      panel.canChooseDirectories = NO;
+      panel.canChooseFiles = YES;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    if (kind == 1) panel.allowedFileTypes = @[ @"public.image" ];
+      if (kind == 1) panel.allowedFileTypes = @[ @"public.image" ];
 #pragma clang diagnostic pop
+    }
     void (^done)(NSModalResponse) = ^(NSModalResponse r) {
-      if (r == NSModalResponseOK) pick_answer(pid, panel.URLs, by_path);
+      if (r == NSModalResponseOK) pick_answer(pid, panel.URLs, by_path, is_folder);
       else {
         NSMutableDictionary *p = picks[@(pid)];
         if (p) {

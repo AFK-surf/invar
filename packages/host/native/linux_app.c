@@ -3392,6 +3392,37 @@ static void linux_pick_add_path(pick *k, const char *path, const char *basename_
   linux_pick_add_path_into(k->names, k->bytes, k->infos, path, basename_opt);
 }
 
+static char *linux_trim_dir_path(const char *path) {
+  if (!path || !*path) return NULL;
+  char *clean = g_strdup(path);
+  if (!clean) return NULL;
+  size_t len = strlen(clean);
+  while (len > 1 && clean[len - 1] == '/') {
+    clean[--len] = '\0';
+  }
+  return clean;
+}
+
+static void linux_pick_add_dir_path(pick *k, const char *raw_path) {
+  if (!k || !k->infos || !raw_path || !*raw_path) return;
+  char *clean = linux_trim_dir_path(raw_path);
+  if (!clean) return;
+  struct stat st;
+  if (stat(clean, &st) != 0 || !S_ISDIR(st.st_mode) || access(clean, R_OK | X_OK) != 0) {
+    g_free(clean);
+    return;
+  }
+  char *name = g_path_get_basename(clean);
+  if (!name) {
+    g_free(clean);
+    return;
+  }
+  g_ptr_array_add(k->names, name);
+  g_ptr_array_add(k->bytes, g_bytes_new(NULL, 0));
+  g_ptr_array_add(k->infos, g_strdup_printf("0\t0\t%s", clean));
+  g_free(clean);
+}
+
 // Stage a non-local GFile stream under by_path=1:
 // - hold=1: stream in 64 KiB chunks into an immediately-unlinked disk-backed fd under user cache dir (capped at
 //   LINUX_PICK_FILE_MOST per file and LINUX_PICK_HELD_TOTAL_MAX across all active held files) and expose via
@@ -3694,17 +3725,52 @@ static void pick_done(GObject *src, GAsyncResult *res, gpointer data) {
   picks_wake();
 }
 
+static void pick_folder_done(GObject *src, GAsyncResult *res, gpointer data) {
+  int32_t id = (int32_t)GPOINTER_TO_INT(data);
+  pick *k = pick_of(id);
+  GFile *f = gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(src), res, NULL);
+  if (k && k->state == 0) {
+    if (f) {
+      char *path = g_file_get_path(f);
+      if (path) {
+        linux_pick_add_dir_path(k, path);
+        g_free(path);
+      } else {
+        char *uri = g_file_get_uri(f);
+        fprintf(stderr, "invar pick: non-local folder '%s' has no local path\n", uri ? uri : "(unknown)");
+        g_free(uri);
+      }
+      k->state = k->names->len > 0 ? 1 : -1;
+    } else {
+      k->state = -1;
+    }
+  }
+  if (f) g_object_unref(f);
+  g_object_unref(src);
+  picks_wake();
+}
+
 int32_t mb_host_pick_start(int32_t kind) {
   int by_path = (kind & 32) != 0;  // 32: zero-copy metadata + path via pk_info
   int hold = (kind & 16) != 0;     // 16: allow staging non-local GVFS files as held handles under by_path=1
   int what = kind & 15;
-  if (what != 1 && what != 2) return 0;
+  if (what != 1 && what != 2 && what != 4) return 0;
   const char *canned = getenv("MBUI_PICK_FILES");
   if ((!canned || !*canned) && (!ws || !ws->win)) return 0;
-  pick *k = pick_new(by_path, hold, NULL);
+  // PickKind::Folder (4) always returns O(1) directory metadata + path in k->infos (zero recursive walk).
+  pick *k = pick_new(by_path || what == 4, hold, NULL);
   int32_t id = k->id;
   if (canned && *canned) {
     char **paths = g_strsplit(canned, "|", -1);
+    if (what == 4) {
+      for (int i = 0; paths[i]; i++) {
+        linux_pick_add_dir_path(k, paths[i]);
+      }
+      g_strfreev(paths);
+      k->state = k->names->len > 0 ? 1 : -1;
+      picks_wake();
+      return id;
+    }
     for (int i = 0; paths[i]; i++) {
       if (by_path) {
         linux_pick_add_path(k, paths[i], NULL);
@@ -3731,6 +3797,10 @@ int32_t mb_host_pick_start(int32_t kind) {
     return id;
   }
   GtkFileDialog *d = gtk_file_dialog_new();
+  if (what == 4) {
+    gtk_file_dialog_select_folder(d, GTK_WINDOW(ws->win), k->cancellable, pick_folder_done, GINT_TO_POINTER(id));
+    return id;
+  }
   if (what == 1) {
     GtkFileFilter *f = gtk_file_filter_new();
     gtk_file_filter_add_mime_type(f, "image/*");

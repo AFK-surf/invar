@@ -395,4 +395,33 @@ static inline void mb_mac_drop_collect_urls(NSArray<NSURL *> *urls, uint64_t max
   }
 }
 
+// Collects picked directories on macOS (`PickKind::Folder`, kind == 4) in O(1):
+// validates `S_ISDIR` + `R_OK|X_OK` with zero recursive traversal and zero file bytes read, returning `"0\t0\t<path>"`
+// in `infos`, empty `NSData` in `datas`, and folder basename (or `"/"`) in `names`. Non-directories and unreadable
+// directories are recorded in `skipped`.
+static inline void mb_mac_pick_collect_folders(NSArray<NSURL *> *urls, NSMutableArray<NSString *> *names,
+                                               NSMutableArray<NSData *> *datas, NSMutableArray<NSString *> *infos,
+                                               NSMutableArray<NSString *> *skipped) {
+  for (NSURL *u in urls) {
+    NSString *path = u.path;
+    while (path.length > 1 && [path hasSuffix:@"/"]) {
+      path = [path substringToIndex:path.length - 1];
+    }
+    NSString *label = path.lastPathComponent.length ? path.lastPathComponent : (path.length ? path : @"folder");
+    if (!path.length) {
+      [skipped addObject:label];
+      continue;
+    }
+    const char *fs = path.fileSystemRepresentation;
+    struct stat st;
+    if (!fs || stat(fs, &st) != 0 || !S_ISDIR(st.st_mode) || access(fs, R_OK | X_OK) != 0) {
+      [skipped addObject:label];
+      continue;
+    }
+    [names addObject:label];
+    [datas addObject:[NSData data]];
+    [infos addObject:[NSString stringWithFormat:@"0\t0\t%@", path]];
+  }
+}
+
 #endif  // INVAR_APPLE_SHARE_PICK_H

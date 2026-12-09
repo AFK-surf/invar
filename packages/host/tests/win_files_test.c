@@ -399,6 +399,37 @@ int main(void) {
   CHECK(saw_hello && saw_sub && saw_child);
   mb_host_pick_end(lpid);
 
+  // 7. PickKind::Folder (4): ALWAYS returns O(1) directory metadata/path with 0 disk reads across all flag
+  //    combinations (4, 4+16, 4+32, 4+16+32), trimming trailing backslash and skipping regular files/missing paths.
+  {
+    WCHAR sub_trailing[MAX_PATH], missing_dir[MAX_PATH], fcanned[MAX_PATH * 4];
+    _snwprintf(sub_trailing, MAX_PATH, L"%ls\\", sub_dir);
+    _snwprintf(missing_dir, MAX_PATH, L"%ls\\nope_dir", root);
+    _snwprintf(fcanned, MAX_PATH * 4, L"%ls|%ls|%ls", small_p, sub_trailing, missing_dir);
+    SetEnvironmentVariableW(L"MBUI_PICK_FILES", fcanned);
+
+    LONG reads_before_fzc = InterlockedCompareExchange(&win_files_read_calls, 0, 0);
+    int32_t f_kinds[4] = {4, 4 + 16, 4 + 32, 4 + 16 + 32};
+    for (int k = 0; k < 4; k++) {
+      int32_t fpid = mb_host_pick_start(f_kinds[k]);
+      CHECK(fpid > 0);
+      wait_pick_done(fpid);
+      CHECK(mb_host_pick_state(fpid) == 1);
+      CHECK(mb_host_pick_count(fpid) == 1);
+      const WCHAR *fn = (const WCHAR *)mb_host_pick_name(fpid, 0);
+      const WCHAR *fi = (const WCHAR *)mb_host_pick_info(fpid, 0);
+      moonbit_bytes_t fb = mb_host_pick_bytes(fpid, 0);
+      WCHAR want_fi[MAX_PATH + 16];
+      _snwprintf(want_fi, MAX_PATH + 16, L"0\t0\t%ls", sub_dir);
+      CHECK(wcscmp(fn, L"sub") == 0);
+      CHECK(mb_bytes_len(fb) == 0);
+      CHECK(wcscmp(fi, want_fi) == 0);
+      mb_host_pick_end(fpid);
+    }
+    CHECK(InterlockedCompareExchange(&win_files_read_calls, 0, 0) == reads_before_fzc);
+    SetEnvironmentVariableW(L"MBUI_PICK_FILES", NULL);
+  }
+
   // Cleanup temp files
   DeleteFileW(small_p);
   DeleteFileW(sparse_p);

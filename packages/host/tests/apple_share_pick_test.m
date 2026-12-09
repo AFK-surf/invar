@@ -98,6 +98,22 @@ int main(void) {
     assert([dSkipped containsObject:@"folder/secret.txt"]);
     assert([dSkipped containsObject:@"folder/locked"]);
 
+    // Folder pick (PickKind::Folder): always O(1) directory metadata/path (zero recursive walk), skipping regular files
+    // and unreadable directories and normalizing trailing slashes.
+    NSMutableArray *fNames = [NSMutableArray new], *fDatas = [NSMutableArray new], *fInfos = [NSMutableArray new];
+    NSMutableArray<NSString *> *fSkipped = [NSMutableArray new];
+    NSString *dropRootTrailing = [dropRoot stringByAppendingString:@"/"];
+    mb_mac_pick_collect_folders(@[
+      [NSURL fileURLWithPath:dropRootTrailing],
+      [NSURL fileURLWithPath:goodPath],
+      [NSURL fileURLWithPath:subDenied],
+    ], fNames, fDatas, fInfos, fSkipped);
+    assert(fNames.count == 1 && [fNames[0] isEqualToString:@"folder"]);
+    assert(fDatas.count == 1 && [fDatas[0] length] == 0);
+    NSString *wantFolderInfo = [NSString stringWithFormat:@"0\t0\t%@", dropRoot];
+    assert(fInfos.count == 1 && [fInfos[0] isEqualToString:wantFolderInfo]);
+    assert([fSkipped containsObject:@"good.txt"] && [fSkipped containsObject:@"locked"]);
+
     // Restore permissions so cleanup succeeds.
     chmod(deniedPath.fileSystemRepresentation, 0644);
     chmod(subDenied.fileSystemRepresentation, 0755);

@@ -100,6 +100,62 @@ static int files_stat_path(file_list *f, const WCHAR *path, const WCHAR *name) {
   return pushed;
 }
 
+static const WCHAR *path_last(const WCHAR *path) {
+  const WCHAR *a = wcsrchr(path, L'\\'), *b = wcsrchr(path, L'/');
+  const WCHAR *at = a > b ? a : b;
+  return at ? at + 1 : path;
+}
+
+// Trims redundant trailing slashes from a directory path (preserving bare root `\` or drive root `C:\`).
+static WCHAR *win_trim_dir_path(const WCHAR *path) {
+  if (!path || !*path) return NULL;
+  WCHAR *clean = _wcsdup(path);
+  if (!clean) return NULL;
+  size_t len = wcslen(clean);
+  while (len > 1 && (clean[len - 1] == L'\\' || clean[len - 1] == L'/')) {
+    if (len == 3 && clean[1] == L':') break;
+    clean[--len] = 0;
+  }
+  return clean;
+}
+
+static int win_is_readable_dir(const WCHAR *path) {
+  if (!path || !*path) return 0;
+  DWORD at = GetFileAttributesW(path);
+  if (at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+  HANDLE h = CreateFileW(path, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                         OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  if (h == INVALID_HANDLE_VALUE) return 0;
+  CloseHandle(h);
+  return 1;
+}
+
+// Zero-copy metadata-only directory inspection for PickKind::Folder (`kind & 15 == 4`):
+// verifies `path` is a readable directory and records `"0\t0\t<path>"` in `infos` with NULL data and 0 disk reads.
+static int files_stat_dir(file_list *f, const WCHAR *raw_path) {
+  WCHAR *clean = win_trim_dir_path(raw_path);
+  if (!clean) return 0;
+  if (!win_is_readable_dir(clean)) {
+    free(clean);
+    return 0;
+  }
+  const WCHAR *base = path_last(clean);
+  const WCHAR *name = (base && *base) ? base : clean;
+  size_t pn = wcslen(clean);
+  size_t cap = pn + 16;
+  WCHAR *info = (WCHAR *)malloc(cap * sizeof(WCHAR));
+  if (!info) {
+    free(clean);
+    return 0;
+  }
+  _snwprintf(info, cap, L"0\t0\t%ls", clean);
+  info[cap - 1] = 0;
+  int pushed = files_push_info(f, name, NULL, 0, info);
+  free(info);
+  free(clean);
+  return pushed;
+}
+
 // Monotonic counter of whole-file disk reads (inspected by win_files_test.c to verify zero-copy paths).
 static volatile LONG win_files_read_calls = 0;
 
@@ -134,12 +190,6 @@ static int files_read(file_list *f, const WCHAR *path, const WCHAR *name) {
 }
 
 // the last part of a path (its file's or folder's own name)
-static const WCHAR *path_last(const WCHAR *path) {
-  const WCHAR *a = wcsrchr(path, L'\\'), *b = wcsrchr(path, L'/');
-  const WCHAR *at = a > b ? a : b;
-  return at ? at + 1 : path;
-}
-
 // `path` let go: a file read whole; a folder as "name/" and everything in it by its way down ("name/sub/a.jpg")
 static void files_dropped(file_list *f, const WCHAR *path, const WCHAR *name, int depth) {
   DWORD at = GetFileAttributesW(path);
@@ -193,6 +243,7 @@ typedef struct {
   int told;            // told to the app (pick_tell)
   int state;           // 0 asking, 1 files, -1 none (called off, nothing readable)
   int by_path;         // 1: zero-copy metadata + path via pk_info (kind & 32); 0: read whole
+  int pick_folder;     // 1: PickKind::Folder (kind == 4)
   int lazy_drop;       // 1: dropped paths stored lazily; reading starts only on mb_host_pick_state()
   int reading;         // 1: worker thread active (must not be freed/reused by main thread)
   int cancelled;       // 1: mb_host_pick_end() called while reading; worker frees slot on finish
@@ -261,13 +312,19 @@ static win_pick *pick_new(void) {
   return p;
 }
 
-// its paths read (walked into where they were let go, or stat-only when by_path=1), then said done
+// its paths read (O(1) stat for folder picks or by_path=1, walked for drops, or whole-file read), then said done
 static void pick_read(win_pick *p) {
   file_list f = {0};
   for (int i = 0; i < p->npaths; i++) {
-    if (p->folders) files_dropped(&f, p->paths[i], path_last(p->paths[i]), 0);
-    else if (p->by_path) files_stat_path(&f, p->paths[i], path_last(p->paths[i]));
-    else files_read(&f, p->paths[i], path_last(p->paths[i]));
+    if (p->pick_folder) {
+      files_stat_dir(&f, p->paths[i]);
+    } else if (p->folders) {
+      files_dropped(&f, p->paths[i], path_last(p->paths[i]), 0);
+    } else if (p->by_path) {
+      files_stat_path(&f, p->paths[i], path_last(p->paths[i]));
+    } else {
+      files_read(&f, p->paths[i], path_last(p->paths[i]));
+    }
     free(p->paths[i]);
   }
   free(p->paths);
@@ -304,29 +361,45 @@ static DWORD WINAPI pick_thread(void *arg) {
     if (SUCCEEDED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&d))) {
       FILEOPENDIALOGOPTIONS o = 0;
       d->lpVtbl->GetOptions(d, &o);
-      d->lpVtbl->SetOptions(d, o | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-      if (p->kind == 1) {
-        // (the pictures' own kinds, said as their patterns: no words of the app's here)
-        static const WCHAR kinds[] = L"*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp;*.heic;*.heif;*.tif;*.tiff;*.avif";
-        COMDLG_FILTERSPEC spec = {kinds, kinds};
-        d->lpVtbl->SetFileTypes(d, 1, &spec);
+      if (p->kind == 4) {
+        d->lpVtbl->SetOptions(d, (o & ~(FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST)) | FOS_PICKFOLDERS |
+                                     FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+      } else {
+        d->lpVtbl->SetOptions(d, o | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        if (p->kind == 1) {
+          // (the pictures' own kinds, said as their patterns: no words of the app's here)
+          static const WCHAR kinds[] = L"*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp;*.heic;*.heif;*.tif;*.tiff;*.avif";
+          COMDLG_FILTERSPEC spec = {kinds, kinds};
+          d->lpVtbl->SetFileTypes(d, 1, &spec);
+        }
       }
       if (SUCCEEDED(d->lpVtbl->Show(d, hwnd))) {
-        IShellItemArray *items = NULL;
-        DWORD n = 0;
-        if (SUCCEEDED(d->lpVtbl->GetResults(d, &items)) && SUCCEEDED(items->lpVtbl->GetCount(items, &n))) {
-          for (DWORD i = 0; i < n; i++) {
-            IShellItem *it = NULL;
-            PWSTR path = NULL;
-            if (SUCCEEDED(items->lpVtbl->GetItemAt(items, i, &it)) &&
-                SUCCEEDED(it->lpVtbl->GetDisplayName(it, SIGDN_FILESYSPATH, &path))) {
-              pick_paths_add(p, path);
-              CoTaskMemFree(path);
-            }
-            if (it) it->lpVtbl->Release(it);
+        if (p->kind == 4) {
+          IShellItem *it = NULL;
+          PWSTR path = NULL;
+          if (SUCCEEDED(d->lpVtbl->GetResult(d, &it)) &&
+              SUCCEEDED(it->lpVtbl->GetDisplayName(it, SIGDN_FILESYSPATH, &path))) {
+            pick_paths_add(p, path);
+            CoTaskMemFree(path);
           }
+          if (it) it->lpVtbl->Release(it);
+        } else {
+          IShellItemArray *items = NULL;
+          DWORD n = 0;
+          if (SUCCEEDED(d->lpVtbl->GetResults(d, &items)) && SUCCEEDED(items->lpVtbl->GetCount(items, &n))) {
+            for (DWORD i = 0; i < n; i++) {
+              IShellItem *it = NULL;
+              PWSTR path = NULL;
+              if (SUCCEEDED(items->lpVtbl->GetItemAt(items, i, &it)) &&
+                  SUCCEEDED(it->lpVtbl->GetDisplayName(it, SIGDN_FILESYSPATH, &path))) {
+                pick_paths_add(p, path);
+                CoTaskMemFree(path);
+              }
+              if (it) it->lpVtbl->Release(it);
+            }
+          }
+          if (items) items->lpVtbl->Release(items);
         }
-        if (items) items->lpVtbl->Release(items);
       }
       d->lpVtbl->Release(d);
     }
@@ -350,10 +423,11 @@ static int32_t pick_begin(win_pick *p) {
 int32_t mb_host_pick_start(int32_t kind) {
   int by_path = (kind & 32) != 0;  // 32: zero-copy metadata + path via pk_info (16 ignored: whole-file read)
   kind &= 15;
-  if (kind != 1 && kind != 2) return 0;  // (no camera here)
+  if (kind != 1 && kind != 2 && kind != 4) return 0;  // (no camera here)
   win_pick *p = pick_new();
   if (!p) return 0;
   p->by_path = by_path;
+  p->pick_folder = (kind == 4);
   p->reading = 1;
   const WCHAR *canned = _wgetenv(L"MBUI_PICK_FILES");
   if (canned && *canned) {
