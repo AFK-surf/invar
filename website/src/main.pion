@@ -1,0 +1,503 @@
+// Pure-Pion static site generator for the official Invar website.
+//
+// Usage:
+//   pionc build --target wasm32 --release --emit-web-rt website/brand_rt -o out/brand_rt.wasm
+//   python3 scripts/invar web build --pkg website/phone_demo --opt --out out/phone
+//   pionc run website -- [out_dir] [--wasm <path>] [--web-rt <path>] [--phone-dir <dir>]
+//                     [--studio-dir <dir>] [--pion-url <url>] [--studio-url <url>]
+//                     [--src <dir>] [--shell-only]
+
+pub fn default_pion_url() -> String {
+  "https://github.com/AFK-surf/pion"
+}
+
+pub fn default_studio_url(has_studio_dir : Bool) -> String {
+  if has_studio_dir {
+    "./studio/"
+  } else {
+    "https://github.com/AFK-surf/invar"
+  }
+}
+
+pub fn derive_web_rt_path(wasm_path : String) -> String {
+  let parts = wasm_path.split("/")
+  if parts.length() <= 1 {
+    return "pion_wasm_rt_web.mjs"
+  }
+  let mut dir = ""
+  let mut i = 0
+  while i < parts.length() - 1 {
+    if i > 0 {
+      dir = dir + "/"
+    }
+    dir = dir + parts[i]
+    i = i + 1
+  }
+  if dir.length() == 0 {
+    "/pion_wasm_rt_web.mjs"
+  } else {
+    dir + "/pion_wasm_rt_web.mjs"
+  }
+}
+
+pub fn is_valid_public_url(url : String) -> Bool {
+  if url.length() == 0 {
+    return false
+  }
+  if url.starts_with("//") {
+    return false
+  }
+  if url.contains("\"")
+  || url.contains("'")
+  || url.contains("<")
+  || url.contains(">")
+  || url.contains(" ")
+  || url.contains("\t")
+  || url.contains("\n")
+  || url.contains("\r")
+  {
+    return false
+  }
+  let is_https = url.starts_with("https://") && url.length() > 8
+  let is_rel = url.starts_with("/") || url.starts_with("./") || url.starts_with("../")
+  if !is_https && !is_rel {
+    return false
+  }
+  if url.contains("127.0.0.1") || url.contains("localhost") {
+    return false
+  }
+  true
+}
+
+pub fn render_index_html(
+  template : String,
+  pion_url : String,
+  studio_url : String,
+  has_wasm : Bool,
+  has_phone : Bool,
+) -> Result[String, String] {
+  if !is_valid_public_url(pion_url) {
+    return Err("invalid pion URL (expected https:// or relative path): " + pion_url)
+  }
+  if !is_valid_public_url(studio_url) {
+    return Err("invalid studio URL (expected https:// or relative path): " + studio_url)
+  }
+  let step1 = template.replace("__SIBLING_URL__", pion_url)
+  let step2 = step1.replace("__STUDIO_URL__", studio_url)
+  let step3 = step2.replace("__HAS_WASM__", if has_wasm { "1" } else { "0" })
+  let rendered = step3.replace("__HAS_PHONE__", if has_phone { "1" } else { "0" })
+  if rendered.contains("__SIBLING_URL__") {
+    return Err("unresolved __SIBLING_URL__ placeholder")
+  }
+  if rendered.contains("__STUDIO_URL__") {
+    return Err("unresolved __STUDIO_URL__ placeholder")
+  }
+  if rendered.contains("__HAS_WASM__") {
+    return Err("unresolved __HAS_WASM__ placeholder")
+  }
+  if rendered.contains("__HAS_PHONE__") {
+    return Err("unresolved __HAS_PHONE__ placeholder")
+  }
+  if rendered.contains("·") {
+    return Err("forbidden middot character in site output")
+  }
+  Ok(rendered)
+}
+
+pub fn render_headers() -> String {
+  "/*\n"
+  + "  X-Content-Type-Options: nosniff\n"
+  + "  Referrer-Policy: strict-origin-when-cross-origin\n"
+  + "\n"
+  + "/assets/*\n"
+  + "  Cache-Control: public, max-age=3600, must-revalidate\n"
+  + "\n"
+  + "/*.wasm\n"
+  + "  Content-Type: application/wasm\n"
+  + "\n"
+  + "/phone/*.wasm\n"
+  + "  Content-Type: application/wasm\n"
+  + "\n"
+  + "/studio/*.wasm\n"
+  + "  Content-Type: application/wasm\n"
+  + "\n"
+  + "/index.html\n"
+  + "  Cache-Control: no-cache\n"
+}
+
+pub fn render_redirects() -> String {
+  "/index.html / 301\n"
+}
+
+pub fn site_web_files() -> Array[String] {
+  ["styles.css", "site.mjs", "sculpture-hero.mjs"]
+}
+
+pub fn site_asset_files() -> Array[String] {
+  [
+    "invar-favicon.svg",
+    "invar-mark-dark.svg",
+    "invar-mark-light.svg",
+    "jetbrains-mono.woff2",
+    "invar-mobile-dark.webp",
+    "invar-mobile-light.webp",
+    "arc-showcase-dark.webp",
+    "arc-showcase-light.webp",
+    "pinshot.webp",
+    "screenreplay.webp",
+  ]
+}
+
+pub fn phone_bundle_files() -> Array[String] {
+  [
+    "index.html",
+    "host.js",
+    "inter.woff2",
+    "pion_host_bridge.mjs",
+    "pion_wasm_rt_web.min.mjs",
+    "invar_phone_demo.wasm",
+  ]
+}
+
+pub fn studio_bundle_files() -> Array[String] {
+  [
+    "index.html",
+    "host.js",
+    "inter.woff2",
+    "pion_host_bridge.mjs",
+    "pion_wasm_rt_web.min.mjs",
+    "lg_web.wasm",
+  ]
+}
+
+pub fn parse_site_args(
+  args : Array[String],
+) -> Result[(String, String, String, String, String, String, String, String, Bool), String] {
+  let mut out_dir = "website/dist"
+  let mut wasm_path = ""
+  let mut web_rt_path = ""
+  let mut phone_dir = ""
+  let mut studio_dir = ""
+  let mut pion_url = default_pion_url()
+  let mut studio_url = ""
+  let mut src_dir = "website"
+  let mut shell_only = false
+  let mut pos_set = false
+  let mut i = 1
+  while i < args.length() {
+    let a = args[i]
+    if a == "--shell-only" {
+      shell_only = true
+      i = i + 1
+    } else if a == "--wasm" {
+      if i + 1 >= args.length() {
+        return Err("--wasm requires a path argument")
+      }
+      wasm_path = args[i + 1]
+      i = i + 2
+    } else if a == "--web-rt" {
+      if i + 1 >= args.length() {
+        return Err("--web-rt requires a path argument")
+      }
+      web_rt_path = args[i + 1]
+      i = i + 2
+    } else if a == "--phone-dir" {
+      if i + 1 >= args.length() {
+        return Err("--phone-dir requires a directory argument")
+      }
+      phone_dir = args[i + 1]
+      i = i + 2
+    } else if a == "--studio-dir" {
+      if i + 1 >= args.length() {
+        return Err("--studio-dir requires a directory argument")
+      }
+      studio_dir = args[i + 1]
+      i = i + 2
+    } else if a == "--pion-url" {
+      if i + 1 >= args.length() {
+        return Err("--pion-url requires a URL argument")
+      }
+      pion_url = args[i + 1]
+      i = i + 2
+    } else if a == "--studio-url" {
+      if i + 1 >= args.length() {
+        return Err("--studio-url requires a URL argument")
+      }
+      studio_url = args[i + 1]
+      i = i + 2
+    } else if a == "--src" {
+      if i + 1 >= args.length() {
+        return Err("--src requires a directory argument")
+      }
+      src_dir = args[i + 1]
+      i = i + 2
+    } else if a.starts_with("-") {
+      return Err("unknown option: " + a)
+    } else if !pos_set {
+      out_dir = a
+      pos_set = true
+      i = i + 1
+    } else {
+      return Err("unexpected extra positional argument: " + a)
+    }
+  }
+  let resolved_studio_url = if studio_url.length() > 0 {
+    studio_url
+  } else {
+    default_studio_url(studio_dir.length() > 0)
+  }
+  Ok((
+    out_dir,
+    wasm_path,
+    web_rt_path,
+    phone_dir,
+    studio_dir,
+    pion_url,
+    resolved_studio_url,
+    src_dir,
+    shell_only,
+  ))
+}
+
+fn copy_binary_file(world : World, src : String, dst : String) -> Result[Unit, String] {
+  match fs_read_bytes(world, src) {
+    Ok(bytes) => {
+      match fs_write_bytes(world, dst, bytes) {
+        Ok(_) => Ok(())
+        Err(e) => Err("write failed " + dst + ": " + e)
+      }
+    }
+    Err(e) => Err("read failed " + src + ": " + e)
+  }
+}
+
+fn copy_text_file(world : World, src : String, dst : String) -> Result[Unit, String] {
+  match fs_read(world, src) {
+    Ok(text) => {
+      match fs_write(world, dst, text) {
+        Ok(_) => Ok(())
+        Err(e) => Err("write failed " + dst + ": " + e)
+      }
+    }
+    Err(e) => Err("read failed " + src + ": " + e)
+  }
+}
+
+fn copy_bundle_dir(
+  world : World,
+  src_bundle : String,
+  dst_bundle : String,
+  files : Array[String],
+) -> Result[Unit, String] {
+  if !fs_mkdir_p(world, dst_bundle) {
+    return Err("mkdir failed " + dst_bundle)
+  }
+  let mut i = 0
+  while i < files.length() {
+    let f = files[i]
+    match copy_binary_file(world, src_bundle + "/" + f, dst_bundle + "/" + f) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    i = i + 1
+  }
+  Ok(())
+}
+
+pub fn build_site(
+  world : World,
+  out_dir : String,
+  wasm_path : String,
+  web_rt_path : String,
+  phone_dir : String,
+  studio_dir : String,
+  pion_url : String,
+  studio_url : String,
+  src_dir : String,
+  shell_only : Bool,
+) -> Result[Unit, String] {
+  let web_src = src_dir + "/web"
+  let repo_root = src_dir + "/.."
+  let assets_out = out_dir + "/assets"
+  let licenses_out = out_dir + "/LICENSES"
+  if !fs_mkdir_p(world, assets_out) {
+    return Err("mkdir failed " + assets_out)
+  }
+  if !fs_mkdir_p(world, licenses_out) {
+    return Err("mkdir failed " + licenses_out)
+  }
+
+  let tpl = match fs_read(world, web_src + "/index.html") {
+    Ok(s) => s
+    Err(e) => return Err("cannot read " + web_src + "/index.html: " + e)
+  }
+  let html = match render_index_html(tpl, pion_url, studio_url, !shell_only, phone_dir.length() > 0) {
+    Ok(h) => h
+    Err(e) => return Err(e)
+  }
+  match fs_write(world, out_dir + "/index.html", html) {
+    Ok(_) => ()
+    Err(e) => return Err("write failed index.html: " + e)
+  }
+
+  let web_files = site_web_files()
+  let mut i = 0
+  while i < web_files.length() {
+    let name = web_files[i]
+    match copy_text_file(world, web_src + "/" + name, out_dir + "/" + name) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    i = i + 1
+  }
+
+  let assets = site_asset_files()
+  let mut j = 0
+  while j < assets.length() {
+    let name = assets[j]
+    match copy_binary_file(world, web_src + "/assets/" + name, assets_out + "/" + name) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    j = j + 1
+  }
+
+  // Reuse canonical repo web/inter.woff2 without duplicating the font binary
+  match copy_binary_file(world, repo_root + "/web/inter.woff2", assets_out + "/inter.woff2") {
+    Ok(_) => ()
+    Err(e) => return Err("missing canonical web/inter.woff2: " + e)
+  }
+
+  if !shell_only {
+    if wasm_path.length() == 0 {
+      return Err(
+        "missing --wasm <brand_rt.wasm> (pass --shell-only to skip Wasm32 physics runtime)",
+      )
+    }
+    match copy_binary_file(world, wasm_path, assets_out + "/brand_rt.wasm") {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    let resolved_rt = if web_rt_path.length() > 0 {
+      web_rt_path
+    } else {
+      derive_web_rt_path(wasm_path)
+    }
+    match copy_text_file(world, resolved_rt, assets_out + "/pion_wasm_rt_web.mjs") {
+      Ok(_) => ()
+      Err(e) => return Err("missing --emit-web-rt runtime (" + resolved_rt + "): " + e)
+    }
+  }
+
+  if phone_dir.length() > 0 {
+    match copy_bundle_dir(world, phone_dir, out_dir + "/phone", phone_bundle_files()) {
+      Ok(_) => ()
+      Err(e) => return Err("phone_demo bundle failed: " + e)
+    }
+  }
+
+  if studio_dir.length() > 0 {
+    match copy_bundle_dir(world, studio_dir, out_dir + "/studio", studio_bundle_files()) {
+      Ok(_) => ()
+      Err(e) => return Err("studio bundle failed: " + e)
+    }
+  }
+
+  match fs_write(world, out_dir + "/_headers", render_headers()) {
+    Ok(_) => ()
+    Err(e) => return Err("write failed _headers: " + e)
+  }
+  match fs_write(world, out_dir + "/_redirects", render_redirects()) {
+    Ok(_) => ()
+    Err(e) => return Err("write failed _redirects: " + e)
+  }
+  match fs_write(world, out_dir + "/.nojekyll", "") {
+    Ok(_) => ()
+    Err(e) => return Err("write failed .nojekyll: " + e)
+  }
+
+  // Always bundle repository licenses & full SIL OFL-1.1 + Apache-2.0 texts relative to --src
+  match copy_text_file(world, repo_root + "/LICENSE", out_dir + "/LICENSE") {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  match copy_text_file(world, repo_root + "/NOTICE", out_dir + "/NOTICE") {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  match copy_text_file(
+    world,
+    repo_root + "/THIRD_PARTY_NOTICES.md",
+    out_dir + "/THIRD_PARTY_NOTICES.md",
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  match copy_text_file(
+    world,
+    repo_root + "/LICENSES/OFL-1.1.txt",
+    licenses_out + "/OFL-1.1.txt",
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  match copy_text_file(
+    world,
+    repo_root + "/LICENSES/Apache-2.0.txt",
+    licenses_out + "/Apache-2.0.txt",
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  Ok(())
+}
+
+pub fn main(world : World) -> Int {
+  let args = world_args(world)
+  match parse_site_args(args) {
+    Err(e) => {
+      io_eprintln(world, "invar_site: " + e)
+      2
+    }
+    Ok(
+      (
+        out_dir,
+        wasm_path,
+        web_rt_path,
+        phone_dir,
+        studio_dir,
+        pion_url,
+        studio_url,
+        src_dir,
+        shell_only,
+      ),
+    ) => {
+      match build_site(
+        world,
+        out_dir,
+        wasm_path,
+        web_rt_path,
+        phone_dir,
+        studio_dir,
+        pion_url,
+        studio_url,
+        src_dir,
+        shell_only,
+      ) {
+        Ok(_) => {
+          let mode = if shell_only {
+            "shell-only"
+          } else {
+            "full + " + wasm_path
+          }
+          io_println(world, "invar_site: generated " + out_dir + " (" + mode + ")")
+          0
+        }
+        Err(e) => {
+          io_eprintln(world, "invar_site: " + e)
+          1
+        }
+      }
+    }
+  }
+}

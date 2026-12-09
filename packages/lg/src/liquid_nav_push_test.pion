@@ -241,3 +241,70 @@ test "lg_nav_push_left_edge_button_remains_clickable" {
   debug_assert(swipe_pops.get() == 1, "Left-edge rightward swipe must still invoke on_pop")
   t.dispose()
 }
+
+test "lg_nav_push_occludes_base_glass_only_when_settled" {
+  let pushed = signals::signal(false)
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      let _ = liquid_nav_push_node(
+        root,
+        fn() { pushed.get() },
+        fn(base : view::View) {
+          let _ = base.box(fn(dock : view::View) {
+            dock
+            .over(view::Live::Is(true), edges=(Some(16.0), None, Some(16.0), Some(16.0)))
+            .height(view::Live::Is(Some(52.0)))
+            .radius(view::Live::Is(26.0))
+            .glass(view::Live::Is(Some(lg_capsule_glass(false))))
+          })
+        },
+        fn(detail : view::View) {
+          let _ = detail.box(fn(bar : view::View) {
+            bar
+            .over(view::Live::Is(true), edges=(Some(16.0), None, Some(16.0), Some(16.0)))
+            .height(view::Live::Is(Some(52.0)))
+            .radius(view::Live::Is(26.0))
+            .glass(view::Live::Is(Some(lg_capsule_glass(false))))
+          })
+        },
+        on_pop=fn() { pushed.set(false) },
+      )
+    },
+    w=402.0,
+    h=874.0,
+    theme=ui_theme,
+  )
+  t.run_shown(200.0)
+  debug_assert(count_liquid_glass(t) == 1, "base glass visible before push")
+
+  // Start push: at t=112ms base glass must STILL be visible and parallax-shifted left!
+  pushed.set(true)
+  t.run_shown(112.0)
+  let mid_gs = t.drawn_glass()
+  let mut saw_base_mid = false
+  let mut saw_detail_mid = false
+  for g in mid_gs {
+    if g.4 == 6 && g.1 > 750.0 {
+      if g.0 < 12.0 {
+        saw_base_mid = true
+      }
+      if g.0 > 20.0 {
+        saw_detail_mid = true
+      }
+    }
+  }
+  debug_assert(saw_base_mid && saw_detail_mid, "mid-push must keep base glass gliding left alongside detail")
+
+  // Settled pushed: detail fully covers base -> base glass occluded, zero nested-glass faults
+  t.run_shown(900.0)
+  assert_no_nested_glass(t, label="nav_push_settled_bottom_glass")
+  debug_assert(count_liquid_glass(t) == 1, "only detail glass drawn when settled")
+
+  // First frame of interactive left-edge swipe-back immediately restores base glass
+  t.press_at(8.0, 420.0)
+  t.move_to(80.0, 420.0)
+  t.run_shown(16.0)
+  debug_assert(count_liquid_glass(t) == 2, "swipe-back must immediately reveal base glass behind detail")
+  t.release(80.0, 420.0)
+  t.run_shown(640.0)
+}

@@ -1,0 +1,123 @@
+// Pure-Pion Wasm32 critically damped spring physics controller for the Invar hero sculpture.
+
+struct State {
+  mut scroll_cur : Double
+  mut scroll_vel : Double
+  mut scroll_lag : Double
+  mut lx_cur : Double
+  mut lx_vel : Double
+  mut ly_cur : Double
+  mut ly_vel : Double
+}
+
+let st : State = State::{
+  scroll_cur: 0.0,
+  scroll_vel: 0.0,
+  scroll_lag: 0.0,
+  lx_cur: 0.08,
+  lx_vel: 0.0,
+  ly_cur: -0.05,
+  ly_vel: 0.0,
+}
+
+fn clamp(v : Double, lo : Double, hi : Double) -> Double {
+  if v < lo {
+    lo
+  } else if v > hi {
+    hi
+  } else {
+    v
+  }
+}
+
+fn exp_decay(dt : Double, rate : Double) -> Double {
+  let x = dt * rate
+  if x >= 1.0 {
+    1.0
+  } else {
+    x * (1.0 - 0.5 * x + 0.1666667 * x * x)
+  }
+}
+
+fn spring_step(cur : Double, vel : Double, target : Double, omega : Double, dt : Double) -> (Double, Double) {
+  let f = 1.0 + 2.0 * dt * omega
+  let oo = omega * omega
+  let hoo = dt * oo
+  let hhoo = dt * hoo
+  let inv = 1.0 / (f + hhoo)
+  let x = (f * cur + dt * vel + hhoo * target) * inv
+  let v = (vel + hoo * (target - cur)) * inv
+  (x, v)
+}
+
+extern "C" fn c_brand_init() -> Unit = "brand_init" {
+  st.scroll_cur = 0.0
+  st.scroll_vel = 0.0
+  st.scroll_lag = 0.0
+  st.lx_cur = 0.08
+  st.lx_vel = 0.0
+  st.ly_cur = -0.05
+  st.ly_vel = 0.0
+}
+
+extern "C" fn c_brand_tick(
+  dt_raw : Double,
+  scroll_target : Double,
+  lx_target : Double,
+  ly_target : Double,
+  reduced_motion : Int,
+) -> Unit = "brand_tick" {
+  let dt = clamp(dt_raw, 0.001, 0.05)
+  let s_tgt = clamp(scroll_target, 0.0, 1.0)
+  let lx_tgt = clamp(lx_target, -1.0, 1.0)
+  let ly_tgt = clamp(ly_target, -1.0, 1.0)
+  if reduced_motion != 0 {
+    st.scroll_cur = s_tgt
+    st.scroll_vel = 0.0
+    st.scroll_lag = s_tgt
+    st.lx_cur = lx_tgt
+    st.lx_vel = 0.0
+    st.ly_cur = ly_tgt
+    st.ly_vel = 0.0
+  } else {
+    let (sc, sv) = spring_step(st.scroll_cur, st.scroll_vel, s_tgt, 7.2, dt)
+    st.scroll_cur = sc
+    st.scroll_vel = sv
+    st.scroll_lag = st.scroll_lag + (sc - st.scroll_lag) * exp_decay(dt, 7.0)
+    let (lx, lxv) = spring_step(st.lx_cur, st.lx_vel, lx_tgt, 5.0, dt)
+    st.lx_cur = lx
+    st.lx_vel = lxv
+    let (ly, lyv) = spring_step(st.ly_cur, st.ly_vel, ly_tgt, 5.0, dt)
+    st.ly_cur = ly
+    st.ly_vel = lyv
+  }
+}
+
+extern "C" fn c_brand_snap_scroll(p : Double) -> Unit = "brand_snap_scroll" {
+  let c = clamp(p, 0.0, 1.0)
+  st.scroll_cur = c
+  st.scroll_vel = 0.0
+  st.scroll_lag = c
+}
+
+extern "C" fn c_brand_get(idx : Int) -> Double = "brand_get" {
+  if idx == 0 {
+    st.scroll_cur
+  } else if idx == 1 {
+    st.scroll_vel
+  } else if idx == 2 {
+    st.scroll_lag
+  } else if idx == 3 {
+    st.lx_cur
+  } else if idx == 4 {
+    st.lx_vel
+  } else if idx == 5 {
+    st.ly_cur
+  } else {
+    st.ly_vel
+  }
+}
+
+pub fn main() -> Int {
+  0
+}

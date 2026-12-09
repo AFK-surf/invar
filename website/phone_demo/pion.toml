@@ -1,0 +1,17 @@
+[package]
+name = "invar_phone_demo"
+version = "0.1.0"
+license = "MIT"
+
+[dependencies]
+headless = { path = "../../packages/headless" }
+host_web = { path = "../../packages/host_web" }
+hostapi = { path = "../../packages/hostapi" }
+lg = { path = "../../packages/lg" }
+motion = { path = "../../packages/motion" }
+paint = { path = "../../packages/paint" }
+signals = { path = "../../packages/signals" }
+ui = { path = "../../packages/ui" }
+view = { path = "../../packages/view" }
+# Root pin so `png`'s in-repo `../flate` unifies onto the same official `flate` as `zip` (one copy, not two).
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.2", subdir = "packages/flate" } # invar-allow: INVAR_E013_UNUSED_DEPENDENCY

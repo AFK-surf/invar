@@ -71,6 +71,14 @@ pub fn liquid_nav_push_node(
       base_wrap
       .width_share(view::Live::Is(1.0))
       .height_share(view::Live::Is(1.0))
+      .alpha(view::Live::By(fn() {
+        if eff_p(base_wrap) >= 0.999 {
+          0.0
+        } else {
+          1.0
+        }
+      }))
+      .points(view::Live::By(fn() { eff_p(base_wrap) < 0.999 }))
       .drawn_off(view::Live::By(fn() {
         let p = eff_p(base_wrap)
         if p <= 0.0005 {

@@ -53,7 +53,8 @@ jobs:
             .pion/out/libpionrt.a
             .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
-          key: pion-v5-macos-arm64-${{ env.PION_SHA }}
+            .pion/runtime/pion_wasm_rt_web.mjs
+          key: pion-v6-macos-arm64-${{ env.PION_SHA }}
 
       - name: Checkout pion
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
@@ -89,6 +90,7 @@ jobs:
             .pion/out/libpionrt.a
             .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
+            .pion/runtime/pion_wasm_rt_web.mjs
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
       - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a, libpionrt_simd.a)
@@ -187,6 +189,7 @@ jobs:
             .pion/out/libpionrt.a
             .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
+            .pion/runtime/pion_wasm_rt_web.mjs
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
       - name: Save pion toolchain cache
@@ -199,7 +202,8 @@ jobs:
             .pion/out/libpionrt.a
             .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
-          key: pion-v5-macos-arm64-${{ env.PION_SHA }}
+            .pion/runtime/pion_wasm_rt_web.mjs
+          key: pion-v6-macos-arm64-${{ env.PION_SHA }}
 
       - name: Configure pion toolchain env
         id: pion-env
@@ -616,7 +620,8 @@ jobs:
             .pion/out/libpionrt.a
             .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
-          key: pion-v5-linux-x86_64-${{ env.PION_SHA }}
+            .pion/runtime/pion_wasm_rt_web.mjs
+          key: pion-v6-linux-x86_64-${{ env.PION_SHA }}
 
       - name: Checkout pion
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
@@ -652,6 +657,7 @@ jobs:
             .pion/out/libpionrt.a
             .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
+            .pion/runtime/pion_wasm_rt_web.mjs
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
       - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a, libpionrt_simd.a)
@@ -756,6 +762,7 @@ jobs:
             .pion/out/libpionrt.a
             .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
+            .pion/runtime/pion_wasm_rt_web.mjs
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
       - name: Save pion toolchain cache
@@ -768,7 +775,8 @@ jobs:
             .pion/out/libpionrt.a
             .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
-          key: pion-v5-linux-x86_64-${{ env.PION_SHA }}
+            .pion/runtime/pion_wasm_rt_web.mjs
+          key: pion-v6-linux-x86_64-${{ env.PION_SHA }}
 
       - name: Configure pion toolchain env
         id: pion-env
@@ -997,6 +1005,13 @@ jobs:
           ) > "${{ runner.temp }}/ci-logs/web-check.log" 2>&1 &
           PID_WEB_CHECK=$!; track_pid "$PID_WEB_CHECK"
 
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; echo "site-e2e ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done site-e2e (${SECONDS}s, rc=$rc)"' EXIT
+            sh website/run_e2e.sh "$PIONC"
+          ) > "${{ runner.temp }}/ci-logs/site-e2e.log" 2>&1 &
+          PID_SITE_E2E=$!; track_pid "$PID_SITE_E2E"
+
           FAIL=0
           APT_STAGE_OK=1
           while [ ! -f "${{ runner.temp }}/apt.rc" ]; do
@@ -1132,6 +1147,9 @@ jobs:
             fi
             FAIL=1
           }
+          wait "$PID_SITE_E2E" || { echo "::error::Official website E2E failed"; cat "${{ runner.temp }}/ci-logs/site-e2e.log" || true; FAIL=1; }
+          echo "=== Official website E2E ==="
+          cat "${{ runner.temp }}/ci-logs/site-e2e.log" || true
           wait "$PID_REACTIVE" || { echo "::error::Reactive audit tests failed"; FAIL=1; }
           wait "$PID_DAMAGE_REL" || { echo "::error::packages/damage/parity (debug + --release) tests failed"; FAIL=1; }
           wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }

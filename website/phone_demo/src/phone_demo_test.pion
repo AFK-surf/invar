@@ -1,0 +1,157 @@
+// UI craft, Apple UI compliance, bubble wrapping, live theme sync, and 60fps motion continuity gates for `website/phone_demo`.
+
+test "phone_demo_passes_apple_ui_gates_light_and_dark" {
+  let darks = [false, true]
+  for dark in darks {
+    lg::set_dark(Some(dark))
+    let tag = if dark { "phone_demo_dark" } else { "phone_demo_light" }
+    let t = ui::Tester::tree(
+      fn(root : view::View) {
+        build_app(root)
+      },
+      w=402.0,
+      h=874.0,
+      theme=lg::ui_theme,
+    )
+    t.run_shown(500.0)
+    lg::assert_no_nested_glass(t, label=tag)
+    let sf = t.scroll_faults()
+    debug_assert(sf.length() == 0, "\{tag}: scroll_faults=\{sf.length()}")
+    lg::assert_apple_ui(t, label=tag)
+  }
+}
+
+test "phone_demo_live_site_theme_message_syncs_without_remount" {
+  lg::set_dark(Some(false))
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      build_app(root)
+    },
+    w=402.0,
+    h=874.0,
+    theme=lg::ui_theme,
+  )
+  t.run_shown(300.0)
+  debug_assert(!lg::is_dark(), "starts in light mode")
+  t.post("site-theme", "dark")
+  t.run_shown(64.0)
+  debug_assert(lg::is_dark(), "site-theme=dark must flip app dark live")
+  lg::assert_apple_ui(t, label="phone_demo_live_site_theme_dark")
+  t.post("site-theme", "light")
+  t.run_shown(64.0)
+  debug_assert(!lg::is_dark(), "site-theme=light must flip app light live")
+  lg::assert_apple_ui(t, label="phone_demo_live_site_theme_light")
+}
+
+test "phone_demo_tab_search_and_nav_push_60fps_gates" {
+  lg::set_dark(Some(false))
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      build_app(root)
+    },
+    w=402.0,
+    h=874.0,
+    theme=lg::ui_theme,
+  )
+  t.run_shown(500.0)
+
+  // 1. Switch to Controls tab and verify 60fps frames + settled Apple UI gate
+  t.tap_by_name("Controls")
+  let mut f = 0
+  while f < 24 {
+    t.run_shown(16.0)
+    debug_assert(t.scroll_faults().length() == 0, "controls f\{f}: scroll_faults=\{t.scroll_faults().length()}")
+    f += 1
+  }
+  t.run_shown(400.0)
+  lg::assert_no_nested_glass(t, label="phone_demo_controls_settled")
+  lg::assert_apple_ui(t, label="phone_demo_controls_settled")
+
+  // 2. Switch to Messages tab and push into Chat Detail via <lg::NavPush>
+  t.tap_by_name("Messages")
+  let mut mf = 0
+  while mf < 24 {
+    t.run_shown(16.0)
+    debug_assert(t.scroll_faults().length() == 0, "messages f\{mf}: scroll_faults=\{t.scroll_faults().length()}")
+    mf += 1
+  }
+  t.run_shown(500.0)
+  lg::assert_no_nested_glass(t, label="phone_demo_messages_settled")
+  lg::assert_apple_ui(t, label="phone_demo_messages_settled")
+
+  t.tap_by_name("Lin Chen")
+  let mut pf = 0
+  let mut saw_dock_mid_push = false
+  while pf < 36 {
+    t.run_shown(16.0)
+    if pf == 6 {
+      // At ~112ms into NavPush, the base TabSearchDock must still be visible gliding left!
+      for g in t.drawn_glass() {
+        if g.4 == 6 && g.1 > 760.0 && g.0 < 15.0 {
+          saw_dock_mid_push = true
+        }
+      }
+    }
+    debug_assert(t.scroll_faults().length() == 0, "nav_push f\{pf}: scroll_faults=\{t.scroll_faults().length()}")
+    pf += 1
+  }
+  debug_assert(saw_dock_mid_push, "TabSearchDock must stay visible gliding left during NavPush at 112ms")
+  t.run_shown(400.0)
+  lg::assert_no_nested_glass(t, label="phone_demo_chat_detail_settled")
+  lg::assert_apple_ui(t, label="phone_demo_chat_detail_settled")
+
+  // Assert every visible chat bubble & text box stays strictly inside the 402pt screen AND long bubbles wrap!
+  let mut saw_incoming_wrapped = false
+  let mut saw_outgoing_wrapped = false
+  for w in t.words() {
+    let (txt, x, _y, bw, bh, alpha) = w
+    if alpha > 0.05 && txt != "" {
+      debug_assert(
+        x >= -0.5 && x + bw <= 402.5,
+        "chat_detail clipped text: '\{txt}' x=\{x} w=\{bw} right=\{x + bw}",
+      )
+      if txt.contains("compiles from pure Pion to WebGL2") {
+        debug_assert(bw <= 272.5, "incoming bubble exceeded 272pt max_width: w=\{bw}")
+        debug_assert(bh > 28.0, "incoming bubble must wrap to multiple lines: h=\{bh}")
+        saw_incoming_wrapped = true
+      }
+      if txt.contains("lift the refractive lens") {
+        debug_assert(bw <= 272.5, "outgoing bubble exceeded 272pt max_width: w=\{bw}")
+        debug_assert(bh > 28.0, "outgoing bubble must wrap to multiple lines: h=\{bh}")
+        saw_outgoing_wrapped = true
+      }
+    }
+  }
+  debug_assert(saw_incoming_wrapped && saw_outgoing_wrapped, "expected both incoming and outgoing wrapped multi-line chat bubbles")
+
+  // 3. Pop back via Back button and step 60fps frames
+  t.tap_by_name("Back")
+  let mut bf = 0
+  while bf < 36 {
+    t.run_shown(16.0)
+    debug_assert(t.scroll_faults().length() == 0, "nav_pop f\{bf}: scroll_faults=\{t.scroll_faults().length()}")
+    bf += 1
+  }
+  t.run_shown(400.0)
+  lg::assert_no_nested_glass(t, label="phone_demo_after_pop")
+
+  // 4. Open and close <lg::TabSearchDock> Search morph at 60fps
+  t.tap_by_name("Search")
+  let mut sf_open = 0
+  while sf_open < 30 {
+    t.run_shown(16.0)
+    debug_assert(t.scroll_faults().length() == 0, "search_open f\{sf_open}: scroll_faults=\{t.scroll_faults().length()}")
+    sf_open += 1
+  }
+  t.run_shown(400.0)
+  lg::assert_no_nested_glass(t, label="phone_demo_search_open")
+  t.tap_by_name("Close Search")
+  let mut sf_close = 0
+  while sf_close < 30 {
+    t.run_shown(16.0)
+    debug_assert(t.scroll_faults().length() == 0, "search_close f\{sf_close}: scroll_faults=\{t.scroll_faults().length()}")
+    sf_close += 1
+  }
+  t.run_shown(400.0)
+  lg::assert_no_nested_glass(t, label="phone_demo_search_closed")
+}
