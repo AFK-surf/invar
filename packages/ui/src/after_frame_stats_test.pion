@@ -1,0 +1,116 @@
+import "hostapi"
+import "signals"
+import "view"
+
+test "on_after_frame delivers full FrameStats breakdown, preserves 0 FPS rest, and supports safe removal" {
+  let seen : Array[FrameStats] = []
+  let active_sig = signals::signal(1)
+  let mut clock_ms = 100.0
+  set_work_clock(Some(fn() -> Double {
+    clock_ms = clock_ms + 1.25
+    clock_ms
+  }))
+
+  let h2_calls : Array[Int] = []
+
+  // Register BEFORE Tester::tree (must persist across initial app mount just like on_before_frame)
+  let h1 = on_after_frame(fn(s : FrameStats) {
+    // Reading a Signal inside observer must NOT trigger strict untracked read faults
+    let _ = active_sig.get()
+    seen.push(s)
+  })
+  let h2 = on_after_frame(fn(_s : FrameStats) {
+    h2_calls.push(1)
+  })
+
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(card : view::View) {
+        card
+          .width(view::Live::Is(Some(120.0)))
+          .height(view::Live::Is(Some(48.0)))
+          .ground(view::Live::By(fn() {
+            if active_sig.get() % 2 == 0 {
+              rgba(30, 120, 240, 255)
+            } else {
+              rgba(240, 80, 60, 255)
+            }
+          }))
+      })
+    },
+    w=300.0,
+    h=200.0,
+    platform=0,
+  )
+
+  // First frame from Tester::tree must have delivered complete FrameStats
+  debug_assert(seen.length() == 1, "on_after_frame called once on initial frame")
+  debug_assert(h2_calls.length() == 1, "second observer called once")
+  let f0 = seen[0]
+  debug_assert(f0.wid == 0, "primary window id == 0")
+  debug_assert(f0.tree_ms >= 0.0 && f0.build_ms >= 0.0 && f0.layout_ms >= 0.0 && f0.paint_ms >= 0.0, "CPU phase timings non-negative")
+  debug_assert(f0.present_ms > 0.0, "present_ms measured via work_clock")
+  debug_assert(f0.total_ms >= f0.tree_ms + f0.present_ms, "total_ms covers full tree + body + present")
+  debug_assert(f0.insts > 0, "painted instances > 0")
+  debug_assert(f0.dirty_share >= 0.0 && f0.dirty_share <= 1.0, "dirty_share normalized")
+  // Pure telemetry observer MUST preserve 0 FPS idle rest!
+  debug_assert(t.at_rest(), "pure telemetry on_after_frame must preserve at_rest (0 FPS idle)")
+  debug_assert(t.wanted_after() > 1.0e12, "wanted_after must be +inf at idle")
+
+  // Wire a custom host gpu_ms hook and verify gpu_ms propagation + mid-dispatch sibling removal
+  let hh = hostapi::host()
+  hh.gpu_ms = fn() -> Double { 2.75 }
+  let h_later_calls : Array[Int] = []
+  let h_later_id = signals::ref_new(0)
+  let h_first = on_after_frame(fn(_s : FrameStats) {
+    remove_after_frame(h_later_id.v)
+  })
+  h_later_id.v = on_after_frame(fn(_s : FrameStats) { h_later_calls.push(1) })
+
+  active_sig.set(2)
+  t.draw()
+  debug_assert(seen.length() == 2, "second frame delivered to h1")
+  debug_assert(h_later_calls.length() == 0, "sibling removed mid-dispatch must not run in same frame")
+  debug_assert(seen[1].total_ms > 0.0 && seen[1].present_ms > 0.0, "second frame timings populated")
+  debug_assert(seen[1].gpu_ms == 2.75, "gpu_ms forwarded from host")
+  debug_assert(t.at_rest(), "still at_rest after reactive update")
+
+  // Remove remaining observers and verify zero observer calls AND zero extra h_gpu_ms calls vs baseline
+  let gpu_calls = signals::ref_new(0)
+  hh.gpu_ms = fn() -> Double {
+    gpu_calls.v = gpu_calls.v + 1
+    1.5
+  }
+  remove_after_frame(h1)
+  remove_after_frame(h2)
+  remove_after_frame(h_first)
+  remove_after_frame(999999) // idempotent unknown id
+  active_sig.set(3)
+  t.draw()
+  debug_assert(seen.length() == 2, "removed observer must not fire")
+  let base_gpu_calls = gpu_calls.v
+  let h_probe = on_after_frame(fn(_s : FrameStats) { () })
+  active_sig.set(4)
+  t.draw()
+  let with_obs_gpu_calls = gpu_calls.v - base_gpu_calls
+  remove_after_frame(h_probe)
+  active_sig.set(5)
+  t.draw()
+  let after_rm_gpu_calls = gpu_calls.v - base_gpu_calls - with_obs_gpu_calls
+  debug_assert(with_obs_gpu_calls == after_rm_gpu_calls + 1, "on_after_frame adds 1 h_gpu_ms call when active and 0 when empty")
+
+  set_work_clock(None)
+  t.dispose()
+}
+
+test "on_after_frame hooks are cleared when replacing app via set_view_app" {
+  let calls : Array[Int] = []
+  let t = Tester::tree(fn(root : view::View) { root.box(fn(_) { () }) }, w=100.0, h=100.0, platform=0)
+  let _ = on_after_frame(fn(_s : FrameStats) { calls.push(1) })
+  t.draw()
+  debug_assert(calls.length() == 1, "observer fires before app replace")
+  set_view_app(fn(root : view::View) { root.box(fn(_) { () }) })
+  t.draw()
+  debug_assert(calls.length() == 1, "observer cleared on set_view_app replacement")
+  t.dispose()
+}

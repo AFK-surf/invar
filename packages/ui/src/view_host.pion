@@ -745,6 +745,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   if clear_hooks {
     clipboard_clear_pending_tickets()
     before_frame_hooks.clear()
+    after_frame_hooks.clear()
     window_key_up_reset()
     tree_narrow_below_sig.v.set(700.0)
     if ui_ctx_epoch.v != my_epoch {

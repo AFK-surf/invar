@@ -3012,3 +3012,7 @@ let pdf_opened_hook : signals::Ref[Option[(Int, Int) -> Unit]] = signals::ref_ne
 let browser_get_cookie_cbs : collections::OrderedMap[Int, (hostapi::BrowserCookieListResult) -> Unit] = collections::ordered_map_new()
 let browser_set_cookie_cbs : collections::OrderedMap[Int, (hostapi::BrowserCookieSetResult) -> Unit] = collections::ordered_map_new()
 let fake_browser_cookies : collections::OrderedMap[String, Array[hostapi::BrowserCookieMeta]] = collections::ordered_map_new()
+
+// origin: perf.pion: persistent post-present frame telemetry observers (zero overhead when empty)
+let after_frame_hooks : Array[(Int, (FrameStats) -> Unit)] = []
+let after_frame_next_id : signals::Ref[Int] = signals::ref_new(1)

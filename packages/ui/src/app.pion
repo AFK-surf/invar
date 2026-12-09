@@ -425,6 +425,7 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   journal_frame(c, tw, t0, t3, t4, cw=cw, c3=c3, c4=c4, frame_notes=Some(frame_notes))
   slow_probe(c, t, t3 - t0, t4 - t3, tree=dmax(0.0, (t0 - tw) - probe_arrive_msgs_ms.v))
   perf_log(c, t, dmax(0.0, (t0 - tw) - probe_arrive_msgs_ms.v), t3 - tw, t4 - t3)
+  run_after_frame_hooks(c, t, tw, t0, t4, t4 - t3)
   // (what the stacks the window's tree holds say of the frame, as it ends: built whole, painted alone or of its looks
   // alone, a page one of them has in the hand as the frame drew it (one in the hand moves with no clock read),
   // nav_view.pion)

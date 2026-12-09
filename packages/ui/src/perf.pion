@@ -95,6 +95,106 @@ pub struct FramePerf {
 }
 
 ///|
+/// Per-frame timing and work breakdown delivered to `on_after_frame` observers right after the host
+/// finishes presenting the frame (zero overhead when no observer is registered).
+/// - `wid`: window id (`0` for primary window, `> 0` for secondary windows).
+/// - `frame_at_ms`: frame timestamp (`t`, ms).
+/// - `tree_ms`: reactive state update (`on_before_frame` + signal flush + `View` tree layout, ms).
+/// - `build_ms`, `layout_ms`, `paint_ms`: frame build, layout, and paint phases (ms).
+/// - `present_ms`: CPU GPU-encode, submit, and present time (ms).
+/// - `gpu_ms`: host-reported hardware GPU execution time (ms; `-1.0` where unavailable).
+/// - `total_ms`: full end-to-end CPU frame time (`tree` + `build` + `layout` + `paint` + `present`, ms).
+/// - `dirty_share`: fraction (`0.0..=1.0`) of viewport redrawn this frame.
+pub struct FrameStats {
+  pub wid : Int
+  pub frame_at_ms : Double
+  pub tree_ms : Double
+  pub build_ms : Double
+  pub layout_ms : Double
+  pub paint_ms : Double
+  pub present_ms : Double
+  pub gpu_ms : Double
+  pub total_ms : Double
+  pub nodes : Int
+  pub laid : Int
+  pub tree_laid : Int
+  pub insts : Int
+  pub dirty_share : Double
+  pub looks_only : Bool
+  pub painted_alone : Bool
+  pub passes : Int
+}
+
+///|
+/// Registers a persistent observer invoked right after each frame finishes presenting, receiving its
+/// full `FrameStats` breakdown. Zero hot-path overhead when no observer is registered. Observers run
+/// untracked inside `signals::batch` (never triggering `on_untracked_read`); pure telemetry observers
+/// that do not mutate UI signals preserve 0 FPS idle sleep. Returns an id for `remove_after_frame`.
+pub fn on_after_frame(cb : (FrameStats) -> Unit) -> Int {
+  let id = after_frame_next_id.v
+  after_frame_next_id.v = id + 1
+  after_frame_hooks.push((id, cb))
+  id
+}
+
+///|
+/// Removes a previously registered `on_after_frame` observer by id (no-op if unknown or already removed).
+pub fn remove_after_frame(id : Int) -> Unit {
+  let mut i = 0
+  while i < after_frame_hooks.length() {
+    if after_frame_hooks[i].0 == id {
+      collections::arr_remove(after_frame_hooks, i)
+      return
+    }
+    i += 1
+  }
+}
+
+fn after_frame_has(id : Int) -> Bool {
+  let mut i = 0
+  while i < after_frame_hooks.length() {
+    if after_frame_hooks[i].0 == id {
+      return true
+    }
+    i += 1
+  }
+  false
+}
+
+fn run_after_frame_hooks(c : Ctx, t : Double, tw : Double, t0 : Double, t4 : Double, present : Double) -> Unit {
+  if after_frame_hooks.is_empty() {
+    return
+  }
+  let p = frame_perf()
+  let stats = FrameStats::{
+    wid: current_window_id(),
+    frame_at_ms: t,
+    tree_ms: t0 - tw,
+    build_ms: c.t_build,
+    layout_ms: c.t_layout,
+    paint_ms: c.t_paint,
+    present_ms: present,
+    gpu_ms: h_gpu_ms(),
+    total_ms: t4 - tw,
+    nodes: p.nodes,
+    laid: p.laid,
+    tree_laid: p.tree_laid,
+    insts: p.insts,
+    dirty_share: presented_share.v,
+    looks_only: p.looks,
+    painted_alone: p.painted,
+    passes: p.passes,
+  }
+  let snap = after_frame_hooks.copy()
+  for entry in snap {
+    if !after_frame_has(entry.0) {
+      continue
+    }
+    signals::batch(fn() -> Unit { signals::untracked(fn() -> Unit { (entry.1)(stats) }) })
+  }
+}
+
+///|
 /// The layout's counts as the frame began, and how many builds it took (frame_body).
 // kept across runs: written by each frame before it is read
 // moved to 00_init_order.pion: perf_at
