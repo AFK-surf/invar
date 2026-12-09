@@ -107,15 +107,17 @@ let U16_DIRECT_MAX : Int = 4096
 
 let U16_CACHE_SLOTS : Int = 16
 
+let U16_EMPTY_IMM : ImmArray[Int] = ImmArray::from_array([])
+
 struct U16Index {
   s : String
   addr : Int64
   nbytes : Int
   units : Int
   ascii : Bool
-  u16 : Array[Int]
-  ck_byte : Array[Int]
-  ck_unit : Array[Int]
+  u16 : ImmArray[Int]
+  ck_byte : ImmArray[Int]
+  ck_unit : ImmArray[Int]
 }
 
 struct U16Cache {
@@ -135,7 +137,16 @@ fn u16_build(s : String, addr : Int64) -> U16Index {
     i = i + 1
   }
   if i == n {
-    return U16Index::{ s, addr, nbytes: n, units: n, ascii: true, u16: [], ck_byte: [], ck_unit: [] }
+    return U16Index::{
+      s,
+      addr,
+      nbytes: n,
+      units: n,
+      ascii: true,
+      u16: U16_EMPTY_IMM,
+      ck_byte: U16_EMPTY_IMM,
+      ck_unit: U16_EMPTY_IMM,
+    }
   }
   let keep_u16 = n <= U16_DIRECT_MAX
   let u16 : Array[Int] = []
@@ -188,19 +199,24 @@ fn u16_build(s : String, addr : Int64) -> U16Index {
       i = i + l
     }
   }
-  U16Index::{ s, addr, nbytes: n, units: u, ascii: false, u16, ck_byte, ck_unit }
+  U16Index::{
+    s,
+    addr,
+    nbytes: n,
+    units: u,
+    ascii: false,
+    u16: if keep_u16 { ImmArray::from_array(u16) } else { U16_EMPTY_IMM },
+    ck_byte: ImmArray::from_array(ck_byte),
+    ck_unit: ImmArray::from_array(ck_unit),
+  }
 }
 
 /// The cached index of `s` (built and inserted on a miss).
-/// Used for strings up to `U16_CACHE_MAX`. Keep the lookup in a separate
-/// function so early returns release the lock without a capturing closure.
+/// Used for strings up to `U16_CACHE_MAX`.
 fn u16_index(s : String) -> U16Index {
   let addr = ptr_addr(str_data_ptr(s))
   let n = s.length()
-  let cache = U16_CACHE.lock()
-  let index = u16_lookup_or_build(cache, s, addr, n)
-  U16_CACHE.unlock()
-  index
+  U16_CACHE.with_lock(fn(cache) { u16_lookup_or_build(cache, s, addr, n) })
 }
 
 fn u16_lookup_or_build(c : U16Cache, s : String, addr : Int64, n : Int) -> U16Index {
@@ -234,10 +250,7 @@ fn u16_lookup_or_build(c : U16Cache, s : String, addr : Int64, n : Int) -> U16In
 fn u16_big_index_if_ok(s : String) -> Option[U16Index] {
   let addr = ptr_addr(str_data_ptr(s))
   let n = s.length()
-  let cache = U16_CACHE.lock()
-  let index = u16_lookup_or_admit_big(cache, s, addr, n)
-  U16_CACHE.unlock()
-  index
+  U16_CACHE.with_lock(fn(cache) { u16_lookup_or_admit_big(cache, s, addr, n) })
 }
 
 fn u16_lookup_or_admit_big(c : U16Cache, s : String, addr : Int64, n : Int) -> Option[U16Index] {
