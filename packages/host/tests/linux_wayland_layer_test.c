@@ -218,6 +218,8 @@ typedef struct SharedLog {
   int trigger_kb_blur;   // child sets 1 -> server sends wl_keyboard.leave on active layer surface
   int kb_blur_sent;      // server sets 1 once leave sent
   int kb_enter_count;    // how many times server sent wl_keyboard.enter upon EXCLUSIVE grab
+  int protocol_errors;   // wlroots-equivalent invalid-state errors raised by mock compositor
+  int stale_buffer_detached;  // count of attach(NULL)+commit transitions that cleared a committed buffer
 } SharedLog;
 
 typedef struct SrvState SrvState;
@@ -239,6 +241,7 @@ struct SrvLayerSurf {
   char ns[32];
   int dirty;
   int configured_once;
+  int acked_once;
   int pending_kb_enter;
 };
 
@@ -255,6 +258,9 @@ struct SrvSurface {
   struct wl_resource *res;
   SrvLayerSurf *layer;
   SrvXdgSurf *xdg;
+  int pending_has_buffer;
+  int pending_buffer_changed;
+  int current_has_buffer;
 };
 
 struct SrvState {
@@ -271,7 +277,11 @@ static uint32_t srv_next_serial(SrvState *st) { return ++st->next_serial; }
 // ---- wl_surface ----
 static void srv_surf_destroy(struct wl_client *c, struct wl_resource *r) { (void)c; wl_resource_destroy(r); }
 static void srv_surf_attach(struct wl_client *c, struct wl_resource *r, struct wl_resource *b, int32_t x, int32_t y) {
-  (void)c; (void)r; (void)b; (void)x; (void)y;
+  (void)c; (void)x; (void)y;
+  SrvSurface *s = (SrvSurface *)wl_resource_get_user_data(r);
+  if (!s) return;
+  s->pending_has_buffer = (b != NULL) ? 1 : 0;
+  s->pending_buffer_changed = 1;
 }
 static void srv_surf_damage(struct wl_client *c, struct wl_resource *r, int32_t x, int32_t y, int32_t w, int32_t h) {
   (void)c; (void)r; (void)x; (void)y; (void)w; (void)h;
@@ -295,6 +305,20 @@ static void srv_surf_commit(struct wl_client *c, struct wl_resource *r) {
   SrvSurface *s = (SrvSurface *)wl_resource_get_user_data(r);
   if (!s) return;
   SrvState *st = s->st;
+  if (s->pending_buffer_changed) {
+    if (s->current_has_buffer && !s->pending_has_buffer) {
+      st->log->stale_buffer_detached++;
+    }
+    s->current_has_buffer = s->pending_has_buffer;
+    s->pending_buffer_changed = 0;
+  }
+  // Enforce wlroots wlr_layer_surface_v1 rule: committing a layer surface with a non-NULL
+  // attached buffer before its first configure has been acked is fatal Error 2.
+  if (s->layer && !s->layer->acked_once && s->current_has_buffer) {
+    st->log->protocol_errors++;
+    wl_resource_post_error(s->layer->res, 2, "layer_surface has never been configured");
+    return;
+  }
   if (s->layer && s->layer->dirty) {
     SrvLayerSurf *ls = s->layer;
     ls->dirty = 0;
@@ -718,6 +742,7 @@ static void srv_ls_ack(struct wl_client *c, struct wl_resource *r, uint32_t ser)
   (void)c;
   SrvLayerSurf *ls = (SrvLayerSurf *)wl_resource_get_user_data(r);
   if (ls) {
+    ls->acked_once = 1;
     ls->st->log->layer_acks++;
     ls->st->log->last_layer_ack_serial = ser;
     if (ls->pending_kb_enter && ls->kb_mode == 1 && ls->st->keyboard_res && ls->surf) {
@@ -941,6 +966,63 @@ static int run_wayland_scenario(const char *label, int advertise_layer_ver, Chil
   return 0;
 }
 
+typedef struct TestShmBind {
+  struct wl_shm *shm;
+} TestShmBind;
+
+static void test_shm_on_global(void *data, struct wl_registry *reg, uint32_t name,
+                               const char *iface, uint32_t ver) {
+  (void)ver;
+  TestShmBind *b = (TestShmBind *)data;
+  if (strcmp(iface, "wl_shm") == 0 && !b->shm) {
+    b->shm = (struct wl_shm *)wl_registry_bind(reg, name, &wl_shm_interface, 1);
+  }
+}
+static void test_shm_on_remove(void *data, struct wl_registry *reg, uint32_t name) {
+  (void)data; (void)reg; (void)name;
+}
+static const struct wl_registry_listener test_shm_reg_listener = {
+    test_shm_on_global, test_shm_on_remove,
+};
+
+// Simulates an in-flight Mesa EGL SwapBuffers commit attaching a non-NULL wl_buffer
+// onto a hidden, role-less wl_surface right after hide destroyed its layer_surface.
+static struct wl_buffer *test_attach_stale_buffer(struct wl_display *wl_d, struct wl_surface *wl_s) {
+  struct wl_event_queue *q = wl_display_create_queue(wl_d);
+  struct wl_display *dw = (struct wl_display *)wl_proxy_create_wrapper(wl_d);
+  wl_proxy_set_queue((struct wl_proxy *)dw, q);
+  struct wl_registry *reg = wl_display_get_registry(dw);
+  TestShmBind bind = {NULL};
+  wl_registry_add_listener(reg, &test_shm_reg_listener, &bind);
+  wl_display_roundtrip_queue(wl_d, q);
+  struct wl_buffer *buf = NULL;
+  if (bind.shm) {
+    char tmpl[] = "/tmp/invar-wl-stale-XXXXXX";
+    int fd = mkstemp(tmpl);
+    if (fd >= 0) {
+      unlink(tmpl);
+      if (ftruncate(fd, 16) == 0) {
+        struct wl_shm_pool *pool = wl_shm_create_pool(bind.shm, fd, 16);
+        if (pool) {
+          buf = wl_shm_pool_create_buffer(pool, 0, 2, 2, 8, WL_SHM_FORMAT_ARGB8888);
+          wl_shm_pool_destroy(pool);
+        }
+      }
+      close(fd);
+    }
+    if (buf) {
+      wl_surface_attach(wl_s, buf, 0, 0);
+      wl_surface_commit(wl_s);
+      wl_display_roundtrip_queue(wl_d, q);
+    }
+    wl_shm_destroy(bind.shm);
+  }
+  wl_registry_destroy(reg);
+  wl_proxy_wrapper_destroy(dw);
+  wl_event_queue_destroy(q);
+  return buf;
+}
+
 // ---- Scenario 1: zwlr_layer_shell_v1 v4 full lifecycle + multi-monitor + blur ----
 static void scenario_v4_full(SharedLog *log) {
   CHECK(gtk_init_check());
@@ -1048,11 +1130,47 @@ static void scenario_v4_full(SharedLog *log) {
     CHECK(c.kb_mode == 1);
   }
 
+  // Case D2: simulate in-flight Mesa EGL SwapBuffers attaching and committing a real wl_buffer
+  // onto the hidden role-less wl_surface right after hide, then reopen -> hide + stale buffer ->
+  // reopen a 3rd time. Without detaching the stale buffer before get_layer_surface, wlroots/Sway
+  // terminates the client with Protocol Error 71 ("layer_surface has never been configured").
+  {
+    GdkSurface *gsurf = gtk_native_get_surface(GTK_NATIVE(pop));
+    struct wl_surface *wl_s = gsurf ? gdk_wayland_surface_get_wl_surface(gsurf) : NULL;
+    GdkDisplay *gdisp = gdk_display_get_default();
+    struct wl_display *wl_d = gdisp ? gdk_wayland_display_get_wl_display(gdisp) : NULL;
+    CHECK(wl_s != NULL && wl_d != NULL);
+    for (int round = 0; round < 2; round++) {
+      int created_before = log->layer_surfaces_created;
+      int detached_before = log->stale_buffer_detached;
+      mb_host_window_set_visible(1, 0);
+      pump_gtk(80);
+      struct wl_buffer *stale_buf = test_attach_stale_buffer(wl_d, wl_s);
+      CHECK(stale_buf != NULL);
+      pump_gtk(40);
+      mb_host_window_set_frame(1, 458.0, 2.0, 284.0, 270.0);
+      mb_host_window_set_visible(1, 1);
+      pump_gtk(120);
+      CHECK(log->protocol_errors == 0);
+      CHECK(log->stale_buffer_detached > detached_before);
+      CHECK(log->layer_surfaces_created == created_before + 1);
+      if (log->commit_count >= 1) {
+        RecordedCommit c = log->commits[log->commit_count - 1];
+        CHECK(c.output_idx == 0);
+        CHECK(c.m_top == 2 && c.m_left == 458);
+        CHECK(c.width == 284 && c.height == 270);
+        CHECK(c.kb_mode == 1);
+      }
+      if (stale_buf) wl_buffer_destroy(stale_buf);
+    }
+  }
+
   // Case E: live hop onto secondary monitor #1 (origin x=1600) -> global (1700, 60) => local margin (100, 60).
   (void)drain_blur_count(1);
   mb_host_window_set_frame(1, 1700.0, 60.0, 260.0, 360.0);
   pump_gtk(120);
-  CHECK(log->layer_surfaces_created == 3);  // recreated cleanly on output 1
+  CHECK(log->layer_surfaces_created == 5);  // recreated cleanly on output 1
+  CHECK(log->protocol_errors == 0);
   if (log->commit_count >= 1) {
     RecordedCommit c = log->commits[log->commit_count - 1];
     CHECK(c.output_idx == 1);
@@ -1085,10 +1203,12 @@ static void scenario_v4_full(SharedLog *log) {
   mb_linux_test_bind_window_slot_opts(3, hud, 1, 0, 3, 1);
   int enters_before_h = log->kb_enter_count;
   int commits_before_h = log->commit_count;
+  int created_before_h = log->layer_surfaces_created;
   mb_host_window_set_frame(3, 20.0, 20.0, 180.0, 60.0);
   mb_host_window_set_visible(3, 1);
   pump_gtk(100);
-  CHECK(log->layer_surfaces_created == 4);
+  CHECK(log->layer_surfaces_created == created_before_h + 1);
+  CHECK(log->protocol_errors == 0);
   CHECK(log->kb_enter_count == enters_before_h);  // did NOT steal keyboard focus
   CHECK(drain_blur_count(3) == 0);
   CHECK(log->commit_count > commits_before_h);

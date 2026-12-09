@@ -205,7 +205,13 @@ static gint64 last_stream_tick_ft;
 static int last_stream_more;
 static gboolean on_tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
   (void)w;
-  WinSlot *o = &win_slots[GPOINTER_TO_INT(data)];
+  int wid = GPOINTER_TO_INT(data);
+  WinSlot *o = &win_slots[wid];
+  if (wid > 0 && (!o->win || !gtk_widget_get_visible(o->win))) {
+    o->want_frame = 0;
+    o->tick_id = 0;
+    return G_SOURCE_REMOVE;
+  }
   gint64 ft = clock ? gdk_frame_clock_get_frame_time(clock) : 0;
   int stream_more = 0;
   if (!ft || ft != last_stream_tick_ft) {
@@ -258,7 +264,7 @@ static void schedule(void) {
 static void schedule_all(void) {
   int back = win_active;
   for (int k = 0; k < MB_WINS; k++)
-    if (win_slots[k].win) {
+    if (win_slots[k].win && (k == 0 || gtk_widget_get_visible(win_slots[k].win))) {
       win_use(k);
       schedule();
     }
@@ -2664,6 +2670,11 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   if (wid < 0 || wid >= MB_WINS || !win_slots[wid].win) return;
   GtkWidget *w = win_slots[wid].win;
   if (!visible) {
+    win_slots[wid].want_frame = 0;
+    if (win_slots[wid].tick_id && win_slots[wid].area) {
+      gtk_widget_remove_tick_callback(win_slots[wid].area, win_slots[wid].tick_id);
+      win_slots[wid].tick_id = 0;
+    }
     mb_non_mod_keys_clear(&win_slots[wid].phys_non_mod_keys);
     mb_linux_wayland_layer_on_hide(wid);
     gtk_widget_set_visible(w, FALSE);
