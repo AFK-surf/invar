@@ -25,6 +25,7 @@
 #include <wrl.h>
 #include <wrl/wrappers/corewrappers.h>
 #include <windows.ui.viewmanagement.h>
+#include <cmath>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -107,8 +108,10 @@ struct A11ySlot {
   Root *root = NULL;
   std::unordered_map<int, Item *> items;
   std::vector<PropNote> pending_props;
+  std::unordered_map<int, std::pair<bool, bool>> pending_offscreen;
   bool pending_shape = false;
   bool pending_focus = false;
+  bool pending_offscreen_overflow = false;
   bool flush_posted = false;
   bool flushing = false;
 };
@@ -176,11 +179,88 @@ void place_of(int wid, const Node *n, double *x, double *y) {
     *x += p->x, *y += p->y;
 }
 
+bool intersect_clip(bool &has_clip, double &cx0, double &cy0, double &cx1, double &cy1,
+                    double rx0, double ry0, double rx1, double ry1) {
+  if (!(rx1 > rx0 && ry1 > ry0)) return false;
+  if (has_clip) {
+    if (rx0 > cx0) cx0 = rx0;
+    if (ry0 > cy0) cy0 = ry0;
+    if (rx1 < cx1) cx1 = rx1;
+    if (ry1 < cy1) cy1 = ry1;
+  } else {
+    has_clip = true;
+    cx0 = rx0;
+    cy0 = ry0;
+    cx1 = rx1;
+    cy1 = ry1;
+  }
+  return cx1 > cx0 && cy1 > cy0;
+}
+
+// Whether node `n` has zero visible area after intersecting its own bounds with
+// the window viewport (node 0) and every clipping ancestor (`has_clip` or
+// non-virtual `ScrollArea`). Partial visibility remains onscreen (`false`),
+// matching Microsoft UI Automation `UIA_IsOffscreenPropertyId` semantics.
+bool is_offscreen(int wid, const Node *n) {
+  if (!n || !(n->w > 0.0 && n->h > 0.0)) return true;
+  A11ySlot &s = slot_of(wid);
+  const Node *stack_chain[64];
+  std::vector<const Node *> heap_chain;
+  size_t chain_len = 0;
+  const Node *cur = n;
+  size_t max_nodes = s.nodes.size();
+  while (cur && chain_len < max_nodes) {
+    bool seen = false;
+    if (heap_chain.empty()) {
+      for (size_t j = 0; j < chain_len; j++) {
+        if (stack_chain[j] == cur) { seen = true; break; }
+      }
+      if (seen) break;
+      if (chain_len < 64) {
+        stack_chain[chain_len++] = cur;
+      } else {
+        heap_chain.assign(stack_chain, stack_chain + 64);
+        heap_chain.push_back(cur);
+        chain_len = heap_chain.size();
+      }
+    } else {
+      if (std::find(heap_chain.begin(), heap_chain.end(), cur) != heap_chain.end()) break;
+      heap_chain.push_back(cur);
+      chain_len = heap_chain.size();
+    }
+    if (cur->id == 0) break;
+    cur = node_of(wid, cur->parent);
+  }
+  const Node *const *chain_ptr = heap_chain.empty() ? stack_chain : heap_chain.data();
+  if (node_of(wid, 0) && (chain_len == 0 || chain_ptr[chain_len - 1]->id != 0)) return true;
+  double ox = 0.0, oy = 0.0;
+  bool has_clip = false;
+  double cx0 = 0.0, cy0 = 0.0, cx1 = 0.0, cy1 = 0.0;
+  for (size_t i = chain_len; i-- > 0;) {
+    const Node *p = chain_ptr[i];
+    double px = p->id ? ox + p->x : 0.0;
+    double py = p->id ? oy + p->y : 0.0;
+    if (p->id == 0) {
+      if (!intersect_clip(has_clip, cx0, cy0, cx1, cy1, 0.0, 0.0, p->w, p->h)) return true;
+    }
+    if (p->has_clip) {
+      if (!intersect_clip(has_clip, cx0, cy0, cx1, cy1,
+                          p->clip_x, p->clip_y, p->clip_x + p->clip_w, p->clip_y + p->clip_h))
+        return true;
+    } else if (p->id != 0 && p->role == L"ScrollArea" && !p->has(L'v')) {
+      if (!intersect_clip(has_clip, cx0, cy0, cx1, cy1, px, py, px + p->w, py + p->h)) return true;
+    }
+    ox = px;
+    oy = py;
+  }
+  return !intersect_clip(has_clip, cx0, cy0, cx1, cy1, ox, oy, ox + n->w, oy + n->h);
+}
+
 // Reverse paint-order tree hit-test from node `id` at logical point `(x, y)`:
 // later children in `kids` are painted in front of earlier siblings, descendants
-// are painted in front of their ancestors, and `ScrollArea` containers clip
-// descendants to their own viewport bounds. Virtual (`v`) nodes are never
-// returned themselves, only traversed for their children.
+// are painted in front of their ancestors, and the root viewport plus `ScrollArea`
+// / `has_clip` containers clip descendants to their viewport bounds. Virtual (`v`)
+// nodes are never returned themselves, only traversed for their children.
 int hit_node_at(int wid, int id, double ox, double oy, double x, double y, bool has_clip,
                 double cx0, double cy0, double cx1, double cy1, size_t depth) {
   A11ySlot &slot = slot_of(wid);
@@ -193,38 +273,21 @@ int hit_node_at(int wid, int id, double ox, double oy, double x, double y, bool 
   double ny1 = ny + n->h;
   bool next_clip = has_clip;
   double ncx0 = cx0, ncy0 = cy0, ncx1 = cx1, ncy1 = cy1;
-  bool apply_clip = false;
-  double clip_x0 = 0.0, clip_y0 = 0.0, clip_x1 = 0.0, clip_y1 = 0.0;
+  bool clipped = false;
+  if (n->id == 0) {
+    if (!intersect_clip(next_clip, ncx0, ncy0, ncx1, ncy1, 0.0, 0.0, n->w, n->h)) return 0;
+    clipped = true;
+  }
   if (n->has_clip) {
-    if (n->clip_w <= 0.0 || n->clip_h <= 0.0) return 0;
-    apply_clip = true;
-    clip_x0 = n->clip_x;
-    clip_y0 = n->clip_y;
-    clip_x1 = n->clip_x + n->clip_w;
-    clip_y1 = n->clip_y + n->clip_h;
-  } else if (n->role == L"ScrollArea" && !n->has(L'v')) {
-    if (n->w <= 0.0 || n->h <= 0.0) return 0;
-    apply_clip = true;
-    clip_x0 = nx;
-    clip_y0 = ny;
-    clip_x1 = nx1;
-    clip_y1 = ny1;
+    if (!intersect_clip(next_clip, ncx0, ncy0, ncx1, ncy1,
+                        n->clip_x, n->clip_y, n->clip_x + n->clip_w, n->clip_y + n->clip_h))
+      return 0;
+    clipped = true;
+  } else if (n->id != 0 && n->role == L"ScrollArea" && !n->has(L'v')) {
+    if (!intersect_clip(next_clip, ncx0, ncy0, ncx1, ncy1, nx, ny, nx1, ny1)) return 0;
+    clipped = true;
   }
-  if (apply_clip) {
-    if (next_clip) {
-      if (clip_x0 > ncx0) ncx0 = clip_x0;
-      if (clip_y0 > ncy0) ncy0 = clip_y0;
-      if (clip_x1 < ncx1) ncx1 = clip_x1;
-      if (clip_y1 < ncy1) ncy1 = clip_y1;
-    } else {
-      next_clip = true;
-      ncx0 = clip_x0;
-      ncy0 = clip_y0;
-      ncx1 = clip_x1;
-      ncy1 = clip_y1;
-    }
-    if (x < ncx0 || y < ncy0 || x >= ncx1 || y >= ncy1) return 0;
-  }
+  if (clipped && (x < ncx0 || y < ncy0 || x >= ncx1 || y >= ncy1)) return 0;
   for (size_t i = n->kids.size(); i-- > 0;) {
     int hit = hit_node_at(wid, n->kids[i], nx, ny, x, y, next_clip, ncx0, ncy0, ncx1, ncy1, depth + 1);
     if (hit) return hit;
@@ -427,7 +490,7 @@ class Item : public IRawElementProviderSimple,
       case UIA_IsKeyboardFocusablePropertyId: put_bool(v, n->can(L'f') || n->id == slot_of(wid).focused); break;
       case UIA_IsControlElementPropertyId:
       case UIA_IsContentElementPropertyId: put_bool(v, true); break;
-      case UIA_IsOffscreenPropertyId: put_bool(v, n->w <= 0 || n->h <= 0); break;
+      case UIA_IsOffscreenPropertyId: put_bool(v, is_offscreen(wid, n)); break;
       case UIA_IsDialogPropertyId: put_bool(v, n->role == L"Dialog" || n->role == L"AlertDialog"); break;
       case UIA_ControllerForPropertyId:
         if (n->controls > 0 && node_of(wid, n->controls)) {
@@ -809,6 +872,74 @@ void queue_prop(int wid, PropNote note) {
     }
   }
   if (slot.pending_props.size() < 4096) slot.pending_props.push_back(std::move(note));
+  else slot.pending_shape = true;
+}
+
+void queue_offscreen(int wid, int id, bool was_b, bool now_b) {
+  static constexpr size_t kMaxPendingOffscreen = 256;
+  A11ySlot &slot = slot_of(wid);
+  if (slot.pending_offscreen_overflow) return;
+  auto it = slot.pending_offscreen.find(id);
+  if (it != slot.pending_offscreen.end()) {
+    it->second.second = now_b;
+    if (it->second.first == now_b) slot.pending_offscreen.erase(it);
+    return;
+  }
+  if (slot.pending_offscreen.size() < kMaxPendingOffscreen) {
+    slot.pending_offscreen.emplace(id, std::make_pair(was_b, now_b));
+  } else {
+    slot.pending_offscreen.clear();
+    slot.pending_offscreen_overflow = true;
+    slot.pending_shape = true;
+  }
+}
+
+void reconcile_pending_props(int wid) {
+  A11ySlot &slot = slot_of(wid);
+  auto toggle = [](const Node &x) {
+    return x.has(L'C') ? ToggleState_On : x.has(L'M') ? ToggleState_Indeterminate : ToggleState_Off;
+  };
+  size_t write = 0;
+  for (size_t read = 0; read < slot.pending_props.size(); read++) {
+    PropNote &p = slot.pending_props[read];
+    const Node *d = node_of(wid, p.id);
+    if (!d) continue;
+    bool keep = true;
+    switch (p.prop) {
+      case UIA_NamePropertyId: p.now_s = d->label; break;
+      case UIA_ValueValuePropertyId: p.now_s = d->value; break;
+      case UIA_ToggleToggleStatePropertyId:
+        if (!d->has(L'c')) keep = false;
+        else p.now_i = toggle(*d);
+        break;
+      case UIA_ExpandCollapseExpandCollapseStatePropertyId:
+        if (!d->has(L'e')) keep = false;
+        else p.now_i = d->has(L'E') ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed;
+        break;
+      case UIA_SelectionItemIsSelectedPropertyId: p.now_b = d->has(L's'); break;
+      case UIA_RangeValueValuePropertyId:
+        if (!d->range) keep = false;
+        else p.now_d = d->at;
+        break;
+      default: keep = false; break;
+    }
+    if (keep && !p.same()) {
+      if (write != read) slot.pending_props[write] = std::move(p);
+      write++;
+    }
+  }
+  slot.pending_props.resize(write);
+  for (auto it = slot.pending_offscreen.begin(); it != slot.pending_offscreen.end();) {
+    const Node *d = node_of(wid, it->first);
+    if (!d) {
+      it = slot.pending_offscreen.erase(it);
+      continue;
+    }
+    bool now_off = is_offscreen(wid, d);
+    it->second.second = now_off;
+    if (it->second.first == now_off) it = slot.pending_offscreen.erase(it);
+    else ++it;
+  }
 }
 
 void a11y_flush(void *arg) {
@@ -819,16 +950,21 @@ void a11y_flush(void *arg) {
   if (slot.flushing) return;
   if (!MB_A11Y_CLIENTS_LISTENING() || !slot.root) {
     slot.pending_props.clear();
+    slot.pending_offscreen.clear();
     slot.pending_shape = false;
     slot.pending_focus = false;
+    slot.pending_offscreen_overflow = false;
     return;
   }
   std::vector<PropNote> batch = std::move(slot.pending_props);
   slot.pending_props.clear();
+  std::unordered_map<int, std::pair<bool, bool>> off_batch = std::move(slot.pending_offscreen);
+  slot.pending_offscreen.clear();
   bool do_shape = slot.pending_shape;
   slot.pending_shape = false;
   bool do_focus = slot.pending_focus;
   slot.pending_focus = false;
+  slot.pending_offscreen_overflow = false;
 
   slot.flushing = true;
   for (const PropNote &note : batch) {
@@ -852,6 +988,18 @@ void a11y_flush(void *arg) {
     VariantClear(&a), VariantClear(&b);
     item->Release();
   }
+  for (const auto &okv : off_batch) {
+    auto it = slot.items.find(okv.first);
+    if (it == slot.items.end()) continue;
+    Item *item = it->second;
+    item->AddRef();
+    VARIANT a, b;
+    VariantInit(&a), VariantInit(&b);
+    put_bool(&a, okv.second.first), put_bool(&b, okv.second.second);
+    MB_A11Y_RAISE_PROP(item, UIA_IsOffscreenPropertyId, a, b);
+    VariantClear(&a), VariantClear(&b);
+    item->Release();
+  }
   if (do_shape && slot.root) {
     Root *r = slot.root;
     r->AddRef();
@@ -870,8 +1018,8 @@ void a11y_flush(void *arg) {
   }
   slot.flushing = false;
 
-  if ((!slot.pending_props.empty() || slot.pending_shape || slot.pending_focus) && !slot.flush_posted &&
-      MB_A11Y_CLIENTS_LISTENING() && slot.root) {
+  if ((!slot.pending_props.empty() || !slot.pending_offscreen.empty() || slot.pending_shape || slot.pending_focus) &&
+      !slot.flush_posted && MB_A11Y_CLIENTS_LISTENING() && slot.root) {
     slot.flush_posted = true;
     mb_app_call(a11y_flush, (void *)(intptr_t)wid);
   }
@@ -959,19 +1107,52 @@ void mb_host_a11y_tree(moonbit_string_t s) {
         vals[vi++] = number(f[19].substr(k, c - k));
         k = c + 1;
       }
-      if (vi == 4 && vals[2] >= 0.0 && vals[3] >= 0.0) {
-        d.has_clip = true;
+      d.has_clip = true;
+      if (vi == 4 && std::isfinite(vals[0]) && std::isfinite(vals[1]) &&
+          std::isfinite(vals[2]) && std::isfinite(vals[3]) &&
+          vals[2] >= 0.0 && vals[3] >= 0.0) {
         d.clip_x = vals[0];
         d.clip_y = vals[1];
         d.clip_w = vals[2];
         d.clip_h = vals[3];
+      } else {
+        d.clip_x = d.clip_y = d.clip_w = d.clip_h = 0.0;
       }
     }
     told.push_back(d);
   }
   int prev_eff_focus = effective_focus_id(wid);
   if (!head) return;
-  if (full) slot.nodes.clear();
+  bool may_affect_visibility = false;
+  if (!full && !slot.pending_offscreen_overflow && !told.empty() && MB_A11Y_CLIENTS_LISTENING() && slot.root &&
+      !slot.items.empty()) {
+    for (const Node &d : told) {
+      auto w = slot.nodes.find(d.id);
+      if (w == slot.nodes.end()) {
+        may_affect_visibility = true;
+        break;
+      }
+      const Node &o = w->second;
+      if (o.x != d.x || o.y != d.y || o.w != d.w || o.h != d.h || o.has_clip != d.has_clip ||
+          (d.has_clip &&
+           (o.clip_x != d.clip_x || o.clip_y != d.clip_y || o.clip_w != d.clip_w || o.clip_h != d.clip_h)) ||
+          o.role != d.role || o.has(L'v') != d.has(L'v') || o.kids != d.kids) {
+        may_affect_visibility = true;
+        break;
+      }
+    }
+  }
+  std::unordered_map<int, bool> old_offscreen;
+  if (may_affect_visibility) {
+    old_offscreen.reserve(slot.items.size());
+    for (const auto &kv : slot.items) {
+      if (const Node *on = node_of(wid, kv.first)) old_offscreen[kv.first] = is_offscreen(wid, on);
+    }
+  }
+  if (full) {
+    slot.nodes.clear();
+    slot.pending_offscreen_overflow = false;
+  }
   bool shape = full;
   std::unordered_map<int, Node> old;
   std::unordered_map<int, bool> held;
@@ -1020,53 +1201,74 @@ void mb_host_a11y_tree(moonbit_string_t s) {
                        [&slot](const PropNote &p) { return !slot.items.count(p.id); }),
         slot.pending_props.end());
   }
+  if (erased && !slot.pending_offscreen.empty()) {
+    for (auto it = slot.pending_offscreen.begin(); it != slot.pending_offscreen.end();) {
+      if (!slot.items.count(it->first)) it = slot.pending_offscreen.erase(it);
+      else ++it;
+    }
+  }
   if (!MB_A11Y_CLIENTS_LISTENING() || !slot.root) {
     slot.focused = focus;
     slot.pending_props.clear();
+    slot.pending_offscreen.clear();
     slot.pending_shape = false;
     slot.pending_focus = false;
+    slot.pending_offscreen_overflow = false;
     return;
   }
-  for (auto &kv : slot.items) {
-    auto w = old.find(kv.first);
-    if (w == old.end()) continue;
-    const Node &d = slot.nodes[kv.first];
-    const Node &o = w->second;
-    if (o.label != d.label) {
-      PropNote p;
-      p.id = d.id, p.prop = UIA_NamePropertyId, p.kind = PropNote::Str, p.was_s = o.label, p.now_s = d.label;
-      queue_prop(wid, std::move(p));
-    }
-    if (o.value != d.value) {
-      PropNote p;
-      p.id = d.id, p.prop = UIA_ValueValuePropertyId, p.kind = PropNote::Str, p.was_s = o.value, p.now_s = d.value;
-      queue_prop(wid, std::move(p));
-    }
-    auto toggle = [](const Node &x) { return x.has(L'C') ? ToggleState_On : x.has(L'M') ? ToggleState_Indeterminate : ToggleState_Off; };
-    if (d.has(L'c') && toggle(o) != toggle(d)) {
-      PropNote p;
-      p.id = d.id, p.prop = UIA_ToggleToggleStatePropertyId, p.kind = PropNote::I4;
-      p.was_i = toggle(o), p.now_i = toggle(d);
-      queue_prop(wid, std::move(p));
-    }
-    if (d.has(L'e') && o.has(L'E') != d.has(L'E')) {
-      PropNote p;
-      p.id = d.id, p.prop = UIA_ExpandCollapseExpandCollapseStatePropertyId, p.kind = PropNote::I4;
-      p.was_i = o.has(L'E') ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed;
-      p.now_i = d.has(L'E') ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed;
-      queue_prop(wid, std::move(p));
-    }
-    if (o.has(L's') != d.has(L's')) {
-      PropNote p;
-      p.id = d.id, p.prop = UIA_SelectionItemIsSelectedPropertyId, p.kind = PropNote::Bool;
-      p.was_b = o.has(L's'), p.now_b = d.has(L's');
-      queue_prop(wid, std::move(p));
-    }
-    if (d.range && o.at != d.at) {
-      PropNote p;
-      p.id = d.id, p.prop = UIA_RangeValueValuePropertyId, p.kind = PropNote::R8;
-      p.was_d = o.at, p.now_d = d.at;
-      queue_prop(wid, std::move(p));
+  if (full && (!slot.pending_props.empty() || !slot.pending_offscreen.empty())) {
+    reconcile_pending_props(wid);
+  }
+  if (!old.empty() || !old_offscreen.empty()) {
+    for (auto &kv : slot.items) {
+      if (!slot.pending_offscreen_overflow && !old_offscreen.empty()) {
+        auto off_it = old_offscreen.find(kv.first);
+        if (off_it != old_offscreen.end()) {
+          const Node &d = slot.nodes[kv.first];
+          bool now_off = is_offscreen(wid, &d);
+          if (off_it->second != now_off) queue_offscreen(wid, d.id, off_it->second, now_off);
+        }
+      }
+      auto w = old.find(kv.first);
+      if (w == old.end()) continue;
+      const Node &d = slot.nodes[kv.first];
+      const Node &o = w->second;
+      if (o.label != d.label) {
+        PropNote p;
+        p.id = d.id, p.prop = UIA_NamePropertyId, p.kind = PropNote::Str, p.was_s = o.label, p.now_s = d.label;
+        queue_prop(wid, std::move(p));
+      }
+      if (o.value != d.value) {
+        PropNote p;
+        p.id = d.id, p.prop = UIA_ValueValuePropertyId, p.kind = PropNote::Str, p.was_s = o.value, p.now_s = d.value;
+        queue_prop(wid, std::move(p));
+      }
+      auto toggle = [](const Node &x) { return x.has(L'C') ? ToggleState_On : x.has(L'M') ? ToggleState_Indeterminate : ToggleState_Off; };
+      if (d.has(L'c') && toggle(o) != toggle(d)) {
+        PropNote p;
+        p.id = d.id, p.prop = UIA_ToggleToggleStatePropertyId, p.kind = PropNote::I4;
+        p.was_i = toggle(o), p.now_i = toggle(d);
+        queue_prop(wid, std::move(p));
+      }
+      if (d.has(L'e') && o.has(L'E') != d.has(L'E')) {
+        PropNote p;
+        p.id = d.id, p.prop = UIA_ExpandCollapseExpandCollapseStatePropertyId, p.kind = PropNote::I4;
+        p.was_i = o.has(L'E') ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed;
+        p.now_i = d.has(L'E') ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed;
+        queue_prop(wid, std::move(p));
+      }
+      if (o.has(L's') != d.has(L's')) {
+        PropNote p;
+        p.id = d.id, p.prop = UIA_SelectionItemIsSelectedPropertyId, p.kind = PropNote::Bool;
+        p.was_b = o.has(L's'), p.now_b = d.has(L's');
+        queue_prop(wid, std::move(p));
+      }
+      if (d.range && o.at != d.at) {
+        PropNote p;
+        p.id = d.id, p.prop = UIA_RangeValueValuePropertyId, p.kind = PropNote::R8;
+        p.was_d = o.at, p.now_d = d.at;
+        queue_prop(wid, std::move(p));
+      }
     }
   }
   if (shape) slot.pending_shape = true;
@@ -1074,7 +1276,8 @@ void mb_host_a11y_tree(moonbit_string_t s) {
   if (effective_focus_id(wid) != prev_eff_focus) {
     slot.pending_focus = true;
   }
-  if ((!slot.pending_props.empty() || slot.pending_shape || slot.pending_focus) && !slot.flush_posted && !slot.flushing) {
+  if ((!slot.pending_props.empty() || !slot.pending_offscreen.empty() || slot.pending_shape || slot.pending_focus) &&
+      !slot.flush_posted && !slot.flushing) {
     slot.flush_posted = true;
     mb_app_call(a11y_flush, (void *)(intptr_t)wid);
   }
@@ -1145,8 +1348,10 @@ void mb_a11y_forget(int wid) {
   slot.items.clear();
   slot.nodes.clear();
   slot.pending_props.clear();
+  slot.pending_offscreen.clear();
   slot.pending_shape = false;
   slot.pending_focus = false;
+  slot.pending_offscreen_overflow = false;
   slot.flush_posted = false;
   slot.focused = 0;
   slot.asked = false;
