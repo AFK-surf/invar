@@ -3882,6 +3882,71 @@ int main(void) {
     if (failed == f0) printf("win_vbuf: bands_border_and_tail_parity ok\n");
   }
 
+  // 23c7. Pace idle-wake skip-when-late guard + held-window must_flush + present_busy_q 2-beat cap (24/25/60/144Hz & WARP).
+  {
+    int f0 = failed;
+    const ULONGLONG beat60 = 166667ULL;  // ~16.67ms at 10 MHz QPC
+    // On-time frame (< 1 beat) never skips DwmFlush.
+    CHECK(win_pace_should_skip_late(beat60 - 1ULL, beat60, 1, 0) == 0);
+    // Genuine 1..2 beat overrun during continuous animation skips redundant DwmFlush.
+    CHECK(win_pace_should_skip_late(beat60, beat60, 1, 0) == 1);
+    CHECK(win_pace_should_skip_late(beat60 * 2ULL, beat60, 1, 0) == 1);
+    CHECK(win_pace_should_skip_late(beat60 * 3ULL - 1ULL, beat60, 1, 0) == 1);
+    // Waking from idle (>= 3 beats) must NOT skip DwmFlush so VBlank phase re-locks without +1 queued frame latency.
+    CHECK(win_pace_should_skip_late(beat60 * 3ULL, beat60, 1, 0) == 0);
+    CHECK(win_pace_should_skip_late(beat60 * 60ULL, beat60, 1, 0) == 0);
+    // Held / newly revealed window (must_flush=1) always runs DwmFlush before held_shown_now() uncloaks.
+    CHECK(win_pace_should_skip_late(beat60, beat60, 1, 1) == 0);
+    CHECK(win_pace_should_skip_late(beat60 * 2ULL, beat60, 1, 1) == 0);
+    // Disabled allow_skip_when_late or zero target never skips.
+    CHECK(win_pace_should_skip_late(beat60, beat60, 0, 0) == 0);
+    CHECK(win_pace_should_skip_late(beat60, 0ULL, 1, 0) == 0);
+
+    // Hardware present_busy_q 2-beat cap preserves 24/25Hz displays (<=50ms beat) and falls back to 16ms for >50ms/NaN.
+    CHECK(win_present_busy_timed_out(0, 1000.0, 1033.3, 16.67) == 0);
+    CHECK(win_present_busy_timed_out(0, 1000.0, 1033.4, 16.67) == 1);
+    CHECK(win_present_busy_timed_out(0, 1000.0, 1013.8, 6.94) == 0);
+    CHECK(win_present_busy_timed_out(0, 1000.0, 1013.9, 6.94) == 1);
+    CHECK(win_present_busy_timed_out(0, 1000.0, 1079.9, 40.0) == 0);
+    CHECK(win_present_busy_timed_out(0, 1000.0, 1080.0, 40.0) == 1);
+    CHECK(win_present_busy_timed_out(0, 1000.0, 1083.3, 41.67) == 0);
+    CHECK(win_present_busy_timed_out(0, 1000.0, 1083.4, 41.67) == 1);
+    CHECK(win_present_busy_timed_out(0, 1000.0, 1031.9, 100.0) == 0);
+    CHECK(win_present_busy_timed_out(0, 1000.0, 1032.0, 100.0) == 1);
+    CHECK(win_present_busy_timed_out(0, 1000.0, 1007.9, 1.0) == 0);
+    CHECK(win_present_busy_timed_out(0, 1000.0, 1008.0, 1.0) == 1);
+    // WARP software fallback never bypasses the query cap.
+    CHECK(win_present_busy_timed_out(1, 1000.0, 5000.0, 16.67) == 0);
+    CHECK(win_present_busy_timed_out(0, 0.0, 5000.0, 16.67) == 0);
+
+    // Real win_present_busy_still_running() under stuck S_FALSE clears in_flight once elapsed >= 2 beats.
+    if (dev && ctx) {
+      int prev_warp = using_warp_fallback;
+      double prev_ref = cached_refresh_ms;
+      ULONGLONG prev_ref_at = cached_refresh_at_ms;
+      using_warp_fallback = 0;
+      cached_refresh_ms = 16.67;
+      cached_refresh_at_ms = GetTickCount64();
+      test_present_time_ms = 20000.0;
+      win_present_busy_mark(rw);
+      CHECK(rw->present_busy_in_flight == 1 && rw->present_busy_marked_ms == 20000.0);
+      test_present_time_ms = 20020.0;
+      force_query_busy_count = 1;
+      CHECK(win_present_busy_still_running(rw) == 1);
+      CHECK(rw->present_busy_in_flight == 1);
+      test_present_time_ms = 20034.0;
+      force_query_busy_count = 1;
+      CHECK(win_present_busy_still_running(rw) == 0);
+      CHECK(rw->present_busy_in_flight == 0 && rw->present_busy_marked_ms == 0.0);
+      force_query_busy_count = 0;
+      test_present_time_ms = 0.0;
+      using_warp_fallback = prev_warp;
+      cached_refresh_ms = prev_ref;
+      cached_refresh_at_ms = prev_ref_at;
+    }
+    if (failed == f0) printf("win_vbuf: pace_idle_flush_and_busyq_cap ok\n");
+  }
+
   // (last: both tear down the offscreen device)
   test_win_triple_buffer_headroom();
   test_render_init_no_dxgi();
