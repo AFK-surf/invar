@@ -321,6 +321,7 @@ enum {
   MB_WL_FAKE_XDG_SURFACE = 1,
   MB_WL_FAKE_XDG_TOPLEVEL = 2,
   MB_WL_FAKE_AUX = 3,
+  MB_WL_FAKE_CALLBACK = 4,
 };
 
 typedef struct MbWlFakeProxy {
@@ -330,6 +331,8 @@ typedef struct MbWlFakeProxy {
   int kind;
   int slot_idx;
   uint32_t version;
+  uint32_t cb_serial;
+  guint idle_id;
   void *user_data;
   const void *listener;
   void *listener_data;
@@ -362,6 +365,7 @@ typedef struct MbWlLayerSlot {
 } MbWlLayerSlot;
 
 static pthread_mutex_t mb_wl_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t mb_wl_next_cb_serial = 0;
 static int mb_wl_intercept_active = 0;  // atomic fast-path counter
 static MbWlFakeProxy mb_wl_fakes[MB_WL_MAX_FAKES];
 static MbWlLayerSlot mb_wl_slots[MB_WL_MAX_SLOTS];
@@ -909,6 +913,29 @@ static int mb_wl_unpack_va(const char *sig, va_list ap, union wl_argument *args,
   return argc;
 }
 
+static gboolean mb_wl_fake_cb_idle(gpointer data) {
+  uint32_t serial = (uint32_t)(uintptr_t)data;
+  const struct wl_callback_listener *cb_l = NULL;
+  void *cb_d = NULL;
+  struct wl_proxy *cb_p = NULL;
+  pthread_mutex_lock(&mb_wl_mu);
+  for (int i = 0; i < MB_WL_MAX_FAKES; i++) {
+    if (mb_wl_fakes[i].alive && mb_wl_fakes[i].kind == MB_WL_FAKE_CALLBACK &&
+        mb_wl_fakes[i].cb_serial == serial) {
+      mb_wl_fakes[i].idle_id = 0;
+      cb_l = (const struct wl_callback_listener *)mb_wl_fakes[i].listener;
+      cb_d = mb_wl_fakes[i].listener_data;
+      cb_p = (struct wl_proxy *)&mb_wl_fakes[i];
+      break;
+    }
+  }
+  pthread_mutex_unlock(&mb_wl_mu);
+  if (cb_l && cb_l->done && cb_p) {
+    cb_l->done(cb_d, (struct wl_callback *)cb_p, (uint32_t)(g_get_monotonic_time() / 1000));
+  }
+  return G_SOURCE_REMOVE;
+}
+
 // Shared dispatcher for both wl_proxy_marshal_flags and wl_proxy_marshal_array_flags.
 static struct wl_proxy *mb_wl_dispatch_marshal(
     struct wl_proxy *proxy, uint32_t opcode, const struct wl_interface *interface,
@@ -1006,10 +1033,16 @@ static struct wl_proxy *mb_wl_dispatch_marshal(
 
     // MB_WL_FAKE_AUX
     if (flags & WL_MARSHAL_FLAG_DESTROY) {
+      guint cancel_idle = 0;
       pthread_mutex_lock(&mb_wl_mu);
+      if (fp->kind == MB_WL_FAKE_CALLBACK && fp->idle_id) {
+        cancel_idle = fp->idle_id;
+        fp->idle_id = 0;
+      }
       mb_wl_fake_free_locked(fp);
       mb_wl_recount_active_locked();
       pthread_mutex_unlock(&mb_wl_mu);
+      if (cancel_idle) g_source_remove(cancel_idle);
       return NULL;
     }
     if (interface) {
@@ -1090,6 +1123,24 @@ static struct wl_proxy *mb_wl_dispatch_marshal(
           mb_wl_recount_active_locked();
           pthread_mutex_unlock(&mb_wl_mu);
         }
+      } else {
+        pthread_mutex_unlock(&mb_wl_mu);
+      }
+    }
+
+    // 2a'. Intercept wl_surface.frame() on a registered layer-shell surface while it has no role
+    // (layer_surf == NULL). Compositors never fire wl_callback.done for a role-less unmapped surface,
+    // which would leave GTK4's GdkFrameClock frozen across the next reopen. Return a synthetic
+    // callback that fires done on the next high-priority idle so GdkFrameClock thaws cleanly.
+    if (pname && opcode == WL_SURFACE_FRAME && interface && strcmp(pname, "wl_surface") == 0) {
+      struct wl_surface *wl_surf = (struct wl_surface *)proxy;
+      pthread_mutex_lock(&mb_wl_mu);
+      int idx = mb_wl_find_slot_by_surf_locked(wl_surf);
+      if (idx >= 0 && mb_wl_slots[idx].layer_surf == NULL) {
+        MbWlFakeProxy *cb_fp = mb_wl_fake_alloc_locked(MB_WL_FAKE_CALLBACK, idx, interface, version);
+        mb_wl_recount_active_locked();
+        pthread_mutex_unlock(&mb_wl_mu);
+        if (cb_fp) return (struct wl_proxy *)cb_fp;
       } else {
         pthread_mutex_unlock(&mb_wl_mu);
       }
@@ -1216,12 +1267,29 @@ int wl_proxy_add_listener(struct wl_proxy *proxy, void (**implementation)(void),
   mb_wl_ensure_real();
   MbWlFakeProxy *fp = mb_wl_as_fake(proxy);
   if (fp) {
+    uint32_t cb_serial = 0;
     pthread_mutex_lock(&mb_wl_mu);
     if (fp->alive) {
       fp->listener = (const void *)implementation;
       fp->listener_data = data;
+      if (fp->kind == MB_WL_FAKE_CALLBACK && !fp->idle_id) {
+        if (++mb_wl_next_cb_serial == 0) mb_wl_next_cb_serial = 1;
+        fp->cb_serial = mb_wl_next_cb_serial;
+        cb_serial = fp->cb_serial;
+      }
     }
     pthread_mutex_unlock(&mb_wl_mu);
+    if (cb_serial) {
+      guint id = g_idle_add_full(G_PRIORITY_HIGH_IDLE, mb_wl_fake_cb_idle, (gpointer)(uintptr_t)cb_serial, NULL);
+      int keep = 0;
+      pthread_mutex_lock(&mb_wl_mu);
+      if (fp->alive && fp->kind == MB_WL_FAKE_CALLBACK && fp->cb_serial == cb_serial && !fp->idle_id) {
+        fp->idle_id = id;
+        keep = 1;
+      }
+      pthread_mutex_unlock(&mb_wl_mu);
+      if (!keep && id) g_source_remove(id);
+    }
     return 0;
   }
   return mb_wl_real.add_listener(proxy, implementation, data);
@@ -1241,8 +1309,13 @@ void wl_proxy_destroy(struct wl_proxy *proxy) {
   MbWlFakeProxy *fp = mb_wl_as_fake(proxy);
   if (fp) {
     struct mb_zwlr_layer_surface_v1 *to_destroy = NULL;
+    guint cancel_idle = 0;
     uint32_t ver = 1;
     pthread_mutex_lock(&mb_wl_mu);
+    if (fp->kind == MB_WL_FAKE_CALLBACK && fp->idle_id) {
+      cancel_idle = fp->idle_id;
+      fp->idle_id = 0;
+    }
     if (fp->slot_idx >= 0 && fp->slot_idx < MB_WL_MAX_SLOTS && mb_wl_slots[fp->slot_idx].active) {
       MbWlLayerSlot *s = &mb_wl_slots[fp->slot_idx];
       if (s->fake_toplevel == fp) s->fake_toplevel = NULL;
@@ -1261,6 +1334,7 @@ void wl_proxy_destroy(struct wl_proxy *proxy) {
     mb_wl_fake_free_locked(fp);
     mb_wl_recount_active_locked();
     pthread_mutex_unlock(&mb_wl_mu);
+    if (cancel_idle) g_source_remove(cancel_idle);
     if (to_destroy) mb_wlr_surf_destroy(to_destroy, ver);
     return;
   }

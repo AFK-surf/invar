@@ -64,6 +64,9 @@ typedef struct WinSlot {
   int want_frame;
   int ad_stepping;
   guint tick_id;
+  int in_snapshot;
+  int defer_hide;
+  guint defer_hide_id;
   double scale;
   int fb_pw, fb_ph;         // the area's framebuffer in pixels, as GTK last sized it
   double frame_w, frame_h;  // the last frame's size in points
@@ -207,7 +210,7 @@ static gboolean on_tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
   (void)w;
   int wid = GPOINTER_TO_INT(data);
   WinSlot *o = &win_slots[wid];
-  if (wid > 0 && (!o->win || !gtk_widget_get_visible(o->win))) {
+  if (wid > 0 && (!o->win || o->defer_hide || !gtk_widget_get_visible(o->win))) {
     o->want_frame = 0;
     o->tick_id = 0;
     return G_SOURCE_REMOVE;
@@ -264,7 +267,7 @@ static void schedule(void) {
 static void schedule_all(void) {
   int back = win_active;
   for (int k = 0; k < MB_WINS; k++)
-    if (win_slots[k].win && (k == 0 || gtk_widget_get_visible(win_slots[k].win))) {
+    if (win_slots[k].win && (k == 0 || (!win_slots[k].defer_hide && gtk_widget_get_visible(win_slots[k].win)))) {
       win_use(k);
       schedule();
     }
@@ -450,7 +453,9 @@ static void canvas_snapshot(GtkWidget *w, GtkSnapshot *snap) {
   if (k < 0) return;
   int back = win_active;
   win_use(k);
+  win_slots[k].in_snapshot++;
   canvas_snapshot_here(w, snap);
+  win_slots[k].in_snapshot--;
   win_put_back(back);
 }
 
@@ -1849,6 +1854,10 @@ static void win_closed(GtkWidget *w, gpointer data) {
     gtk_gl_area_make_current(GTK_GL_AREA(with));
     mb_render_forget(wid);
   }
+  if (o->defer_hide_id) {
+    g_source_remove(o->defer_hide_id);
+    o->defer_hide_id = 0;
+  }
   mb_linux_wayland_layer_unregister_slot(wid);
   g_free(o->ime_words);
   if (o->im) g_object_unref(o->im);
@@ -2661,6 +2670,22 @@ void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double 
   schedule_all();
 }
 
+static gboolean deferred_hide_cb(gpointer data) {
+  int wid = GPOINTER_TO_INT(data);
+  if (wid <= 0 || wid >= MB_WINS) return G_SOURCE_REMOVE;
+  WinSlot *o = &win_slots[wid];
+  o->defer_hide_id = 0;
+  if (!o->defer_hide || !o->win) return G_SOURCE_REMOVE;
+  if (o->in_snapshot) {
+    o->defer_hide_id = g_idle_add_full(G_PRIORITY_HIGH_IDLE, deferred_hide_cb, data, NULL);
+    return G_SOURCE_REMOVE;
+  }
+  o->defer_hide = 0;
+  mb_linux_wayland_layer_on_hide(wid);
+  gtk_widget_set_visible(o->win, FALSE);
+  return G_SOURCE_REMOVE;
+}
+
 void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   if (wid == 0) {
     if (visible) mb_host_window_show();
@@ -2676,12 +2701,35 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
       win_slots[wid].tick_id = 0;
     }
     mb_non_mod_keys_clear(&win_slots[wid].phys_non_mod_keys);
+    mb_views_set_window_visible(wid, 0);
+    if (win_slots[wid].in_snapshot > 0) {
+      // Unmapping a GtkWindow synchronously inside GtkWidget::snapshot lets GTK4 finish
+      // gdk_wayland_surface_end_frame on a role-less surface, sending an orphaned wl_surface.frame
+      // (freezing GdkFrameClock across the next reopen) and attaching a stale buffer. Defer hide
+      // to the immediate high-priority idle right after end_frame completes cleanly.
+      win_slots[wid].defer_hide = 1;
+      if (!win_slots[wid].defer_hide_id) {
+        win_slots[wid].defer_hide_id =
+            g_idle_add_full(G_PRIORITY_HIGH_IDLE, deferred_hide_cb, GINT_TO_POINTER(wid), NULL);
+      }
+      return;
+    }
+    if (win_slots[wid].defer_hide_id) {
+      g_source_remove(win_slots[wid].defer_hide_id);
+      win_slots[wid].defer_hide_id = 0;
+    }
+    win_slots[wid].defer_hide = 0;
     mb_linux_wayland_layer_on_hide(wid);
     gtk_widget_set_visible(w, FALSE);
-    mb_views_set_window_visible(wid, 0);
     return;
   }
+  if (win_slots[wid].defer_hide_id) {
+    g_source_remove(win_slots[wid].defer_hide_id);
+    win_slots[wid].defer_hide_id = 0;
+  }
+  win_slots[wid].defer_hide = 0;
   win_slots[wid].layer_blur_sent = 0;
+  if (win_slots[wid].area) ((Canvas *)win_slots[wid].area)->needs_render = 1;
   mb_views_set_window_visible(wid, 1);
   int was_mapped = gtk_widget_get_mapped(w) ? 1 : 0;
   linux_apply_window_frame(wid);
@@ -2768,6 +2816,10 @@ int32_t mb_host_screen_full_bounds_at_cursor(double *out4) {
 void mb_linux_test_bind_window_slot_opts(
     int32_t wid, GtkWidget *win, int32_t panel, int32_t borderless, int32_t level, int32_t no_activate) {
   if (wid < 0 || wid >= MB_WINS) return;
+  if (win_slots[wid].defer_hide_id) {
+    g_source_remove(win_slots[wid].defer_hide_id);
+    win_slots[wid].defer_hide_id = 0;
+  }
   mb_linux_wayland_layer_unregister_slot(wid);
   WinSlot *o = &win_slots[wid];
   memset(o, 0, sizeof *o);
@@ -2789,6 +2841,11 @@ void mb_linux_test_bind_window_slot_opts(
 void mb_linux_test_bind_window_slot(int32_t wid, GtkWidget *win) {
   int borderless = (wid > 0 && win && !gtk_window_get_decorated(GTK_WINDOW(win))) ? 1 : 0;
   mb_linux_test_bind_window_slot_opts(wid, win, 0, borderless, 0, 0);
+}
+
+void mb_linux_test_set_in_snapshot(int32_t wid, int32_t depth) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  win_slots[wid].in_snapshot = depth > 0 ? depth : 0;
 }
 
 void mb_host_window_set_level(int32_t wid, int32_t level) {

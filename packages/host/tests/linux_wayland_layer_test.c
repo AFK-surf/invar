@@ -61,6 +61,7 @@ extern char *invar_host_post_json_utf8(void);
 extern void mb_linux_test_bind_window_slot(int32_t wid, GtkWidget *win);
 extern void mb_linux_test_bind_window_slot_opts(
     int32_t wid, GtkWidget *win, int32_t panel, int32_t borderless, int32_t level, int32_t no_activate);
+extern void mb_linux_test_set_in_snapshot(int32_t wid, int32_t depth);
 
 // ---- Server-side xdg-shell & wlr-layer-shell protocol definitions ----
 static const struct wl_interface srv_xdg_positioner_iface;
@@ -220,6 +221,7 @@ typedef struct SharedLog {
   int kb_enter_count;    // how many times server sent wl_keyboard.enter upon EXCLUSIVE grab
   int protocol_errors;   // wlroots-equivalent invalid-state errors raised by mock compositor
   int stale_buffer_detached;  // count of attach(NULL)+commit transitions that cleared a committed buffer
+  int roleless_frame_requests;  // wl_surface.frame() requests received while surface had no role
 } SharedLog;
 
 typedef struct SrvState SrvState;
@@ -287,12 +289,16 @@ static void srv_surf_damage(struct wl_client *c, struct wl_resource *r, int32_t 
   (void)c; (void)r; (void)x; (void)y; (void)w; (void)h;
 }
 static void srv_surf_frame(struct wl_client *c, struct wl_resource *r, uint32_t id) {
+  SrvSurface *s = (SrvSurface *)wl_resource_get_user_data(r);
   struct wl_resource *cb = wl_resource_create(c, &wl_callback_interface, 1, id);
-  (void)r;
-  if (cb) {
-    wl_callback_send_done(cb, 1);
-    wl_resource_destroy(cb);
+  if (!cb) return;
+  if (s && !s->layer && !s->xdg) {
+    // Real wlroots/Sway never composites a role-less unmapped surface, so wl_callback.done never fires.
+    s->st->log->roleless_frame_requests++;
+    return;
   }
+  wl_callback_send_done(cb, 1);
+  wl_resource_destroy(cb);
 }
 static void srv_surf_set_opaque(struct wl_client *c, struct wl_resource *r, struct wl_resource *reg) {
   (void)c; (void)r; (void)reg;
@@ -1011,6 +1017,7 @@ static struct wl_buffer *test_attach_stale_buffer(struct wl_display *wl_d, struc
       close(fd);
     }
     if (buf) {
+      wl_proxy_set_queue((struct wl_proxy *)buf, NULL);
       wl_surface_attach(wl_s, buf, 0, 0);
       wl_surface_commit(wl_s);
       wl_display_roundtrip_queue(wl_d, q);
@@ -1022,6 +1029,16 @@ static struct wl_buffer *test_attach_stale_buffer(struct wl_display *wl_d, struc
   wl_event_queue_destroy(q);
   return buf;
 }
+
+static void test_orphan_frame_done(void *data, struct wl_callback *cb, uint32_t time) {
+  (void)time;
+  int *hits = (int *)data;
+  (*hits)++;
+  wl_callback_destroy(cb);
+}
+static const struct wl_callback_listener test_orphan_frame_listener = {
+    test_orphan_frame_done,
+};
 
 // ---- Scenario 1: zwlr_layer_shell_v1 v4 full lifecycle + multi-monitor + blur ----
 static void scenario_v4_full(SharedLog *log) {
@@ -1163,13 +1180,72 @@ static void scenario_v4_full(SharedLog *log) {
       }
       if (stale_buf) wl_buffer_destroy(stale_buf);
     }
+
+    // Case D3: simulate an orphaned wl_surface.frame() on a hidden role-less layer surface
+    // (as GTK4's gdk_wayland_surface_end_frame emits if unmapped mid-paint). The interposer must
+    // intercept it so zero role-less frame callbacks reach the compositor and fire done on idle
+    // so GTK4's GdkFrameClock stays unfrozen on the next reopen.
+    {
+      int orphan_done = 0;
+      int enters_before = log->kb_enter_count;
+      int created_before = log->layer_surfaces_created;
+      mb_host_window_set_visible(1, 0);
+      pump_gtk(80);
+      struct wl_callback *orphan_cb = wl_surface_frame(wl_s);
+      CHECK(orphan_cb != NULL);
+      if (orphan_cb) {
+        wl_callback_add_listener(orphan_cb, &test_orphan_frame_listener, &orphan_done);
+      }
+      pump_gtk(60);
+      CHECK(orphan_done == 1);
+      CHECK(log->roleless_frame_requests == 0);
+      mb_host_window_set_frame(1, 458.0, 2.0, 284.0, 270.0);
+      mb_host_window_set_visible(1, 1);
+      pump_gtk(120);
+      CHECK(log->protocol_errors == 0);
+      CHECK(log->layer_surfaces_created == created_before + 1);
+      CHECK(log->kb_enter_count > enters_before);
+    }
+
+    // Case D4: re-entrant hide while inside GtkWidget::snapshot defers unmap until after snapshot
+    // exits (preventing gdk_wayland_surface_end_frame on a role-less surface), and a subsequent
+    // show before idle cancels defer_hide cleanly.
+    {
+      int destroyed_before = log->layer_surfaces_destroyed;
+      int created_before = log->layer_surfaces_created;
+      mb_linux_test_set_in_snapshot(1, 1);
+      mb_host_window_set_visible(1, 0);
+      CHECK(gtk_widget_get_visible(pop));  // still visible while inside snapshot
+      // Re-show before idle cancels deferred hide cleanly.
+      mb_host_window_set_visible(1, 1);
+      mb_linux_test_set_in_snapshot(1, 0);
+      pump_gtk(60);
+      CHECK(gtk_widget_get_visible(pop));
+      CHECK(log->layer_surfaces_destroyed == destroyed_before);
+
+      // Hide while inside snapshot, then exit snapshot -> idle performs the actual hide -> reopen cleanly.
+      mb_linux_test_set_in_snapshot(1, 1);
+      mb_host_window_set_visible(1, 0);
+      CHECK(gtk_widget_get_visible(pop));
+      mb_linux_test_set_in_snapshot(1, 0);
+      pump_gtk(80);
+      CHECK(!gtk_widget_get_visible(pop));
+      CHECK(log->layer_surfaces_destroyed > destroyed_before);
+      mb_host_window_set_visible(1, 1);
+      pump_gtk(120);
+      CHECK(gtk_widget_get_visible(pop));
+      CHECK(log->protocol_errors == 0);
+      CHECK(log->roleless_frame_requests == 0);
+      CHECK(log->layer_surfaces_created == created_before + 1);
+    }
   }
 
   // Case E: live hop onto secondary monitor #1 (origin x=1600) -> global (1700, 60) => local margin (100, 60).
   (void)drain_blur_count(1);
+  int created_before_e = log->layer_surfaces_created;
   mb_host_window_set_frame(1, 1700.0, 60.0, 260.0, 360.0);
   pump_gtk(120);
-  CHECK(log->layer_surfaces_created == 5);  // recreated cleanly on output 1
+  CHECK(log->layer_surfaces_created == created_before_e + 1);  // recreated cleanly on output 1
   CHECK(log->protocol_errors == 0);
   if (log->commit_count >= 1) {
     RecordedCommit c = log->commits[log->commit_count - 1];
