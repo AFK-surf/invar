@@ -95,65 +95,67 @@ pub struct FramePerf {
 }
 
 ///|
-/// Per-frame timing and work breakdown delivered to `on_after_frame` observers right after the host
+/// Per-frame timing and work breakdown delivered to `on_frame_stats` observers right after the host
 /// finishes presenting the frame (zero overhead when no observer is registered).
 /// - `wid`: window id (`0` for primary window, `> 0` for secondary windows).
 /// - `frame_at_ms`: frame timestamp (`t`, ms).
-/// - `tree_ms`: reactive state update (`on_before_frame` + signal flush + `View` tree layout, ms).
-/// - `build_ms`, `layout_ms`, `paint_ms`: frame build, layout, and paint phases (ms).
-/// - `present_ms`: CPU GPU-encode, submit, and present time (ms).
-/// - `gpu_ms`: host-reported hardware GPU execution time (ms; `-1.0` where unavailable).
-/// - `total_ms`: full end-to-end CPU frame time (`tree` + `build` + `layout` + `paint` + `present`, ms).
+/// - `perf`: full `FramePerf` snapshot (`nodes`, `laid`, `placed`, `same`, `insts`, `looks`, `painted`,
+///   `kept`, `rows`, `tree_ms`, `tree_laid`, `input_ms`, `build_ms`, `layout_ms`, `paint_ms`, `passes`),
+///   where `perf.tree_ms` matches `PERF` / `slow_probe` (`max(0, (t0 - tw) - arrive_msgs_ms)`).
+/// - `arrive_msgs_ms`: time spent draining incoming host/system messages during `tw..t0` (ms).
+/// - `present_ms`: CPU GPU-encode, submit, and present time (`t4 - t3`, ms).
+/// - `gpu_ms`: most recently completed hardware GPU frame duration reported by the host (ms; `-1.0`
+///   where unavailable). Asynchronous — may lag 1–2 frames behind the CPU frame that just submitted.
+/// - `total_ms`: full end-to-end CPU frame time (`t4 - tw`, ms).
 /// - `dirty_share`: fraction (`0.0..=1.0`) of viewport redrawn this frame.
 pub struct FrameStats {
   pub wid : Int
   pub frame_at_ms : Double
-  pub tree_ms : Double
-  pub build_ms : Double
-  pub layout_ms : Double
-  pub paint_ms : Double
+  pub perf : FramePerf
+  pub arrive_msgs_ms : Double
   pub present_ms : Double
   pub gpu_ms : Double
   pub total_ms : Double
-  pub nodes : Int
-  pub laid : Int
-  pub tree_laid : Int
-  pub insts : Int
   pub dirty_share : Double
-  pub looks_only : Bool
-  pub painted_alone : Bool
-  pub passes : Int
 }
 
 ///|
-/// Registers a persistent observer invoked right after each frame finishes presenting, receiving its
-/// full `FrameStats` breakdown. Zero hot-path overhead when no observer is registered. Observers run
-/// untracked inside `signals::batch` (never triggering `on_untracked_read`); pure telemetry observers
-/// that do not mutate UI signals preserve 0 FPS idle sleep. Returns an id for `remove_after_frame`.
-pub fn on_after_frame(cb : (FrameStats) -> Unit) -> Int {
-  let id = after_frame_next_id.v
-  after_frame_next_id.v = id + 1
-  after_frame_hooks.push((id, cb))
+/// Registers a persistent telemetry observer invoked right after each frame finishes presenting,
+/// receiving its full `FrameStats` breakdown. Zero hot-path overhead when no observer is registered.
+/// Observers run untracked inside `signals::batch` (never triggering `on_untracked_read`); pure
+/// telemetry observers that do not write rendered UI signals preserve 0 FPS idle sleep.
+///
+/// **Important (HUD pattern):** Do NOT unconditionally write a rendered UI `Signal` inside an
+/// `on_frame_stats` callback — each frame's write schedules another frame and locks the window into
+/// continuous full-rate redraws (breaking 0 FPS idle sleep). For an on-screen FPS/perf HUD,
+/// accumulate samples into a plain `signals::Ref` here and publish to a `Signal` on a slow
+/// `ui::at_moment` timer (e.g. ~1 Hz).
+///
+/// Returns an id for `remove_frame_stats`. Distinct from one-shot `after_frame(fn)`.
+pub fn on_frame_stats(cb : (FrameStats) -> Unit) -> Int {
+  let id = frame_stats_next_id.v
+  frame_stats_next_id.v = id + 1
+  frame_stats_hooks.push((id, cb))
   id
 }
 
 ///|
-/// Removes a previously registered `on_after_frame` observer by id (no-op if unknown or already removed).
-pub fn remove_after_frame(id : Int) -> Unit {
+/// Removes a previously registered `on_frame_stats` observer by id (no-op if unknown or already removed).
+pub fn remove_frame_stats(id : Int) -> Unit {
   let mut i = 0
-  while i < after_frame_hooks.length() {
-    if after_frame_hooks[i].0 == id {
-      collections::arr_remove(after_frame_hooks, i)
+  while i < frame_stats_hooks.length() {
+    if frame_stats_hooks[i].0 == id {
+      collections::arr_remove(frame_stats_hooks, i)
       return
     }
     i += 1
   }
 }
 
-fn after_frame_has(id : Int) -> Bool {
+fn frame_stats_has(id : Int) -> Bool {
   let mut i = 0
-  while i < after_frame_hooks.length() {
-    if after_frame_hooks[i].0 == id {
+  while i < frame_stats_hooks.length() {
+    if frame_stats_hooks[i].0 == id {
       return true
     }
     i += 1
@@ -161,33 +163,44 @@ fn after_frame_has(id : Int) -> Bool {
   false
 }
 
-fn run_after_frame_hooks(c : Ctx, t : Double, tw : Double, t0 : Double, t4 : Double, present : Double) -> Unit {
-  if after_frame_hooks.is_empty() {
+fn run_frame_stats_hooks(t : Double, tw : Double, t0 : Double, t4 : Double, present : Double) -> Unit {
+  if frame_stats_hooks.is_empty() {
     return
   }
   let p = frame_perf()
+  let arrive = probe_arrive_msgs_ms.v
+  let tree_ms = dmax(0.0, (t0 - tw) - arrive)
+  let perf = FramePerf::{
+    nodes: p.nodes,
+    laid: p.laid,
+    placed: p.placed,
+    same: p.same,
+    insts: p.insts,
+    looks: p.looks,
+    painted: p.painted,
+    kept: p.kept,
+    rows: p.rows,
+    tree_ms: tree_ms,
+    tree_laid: p.tree_laid,
+    input_ms: p.input_ms,
+    build_ms: p.build_ms,
+    layout_ms: p.layout_ms,
+    paint_ms: p.paint_ms,
+    passes: p.passes,
+  }
   let stats = FrameStats::{
     wid: current_window_id(),
     frame_at_ms: t,
-    tree_ms: t0 - tw,
-    build_ms: c.t_build,
-    layout_ms: c.t_layout,
-    paint_ms: c.t_paint,
+    perf: perf,
+    arrive_msgs_ms: arrive,
     present_ms: present,
     gpu_ms: h_gpu_ms(),
     total_ms: t4 - tw,
-    nodes: p.nodes,
-    laid: p.laid,
-    tree_laid: p.tree_laid,
-    insts: p.insts,
     dirty_share: presented_share.v,
-    looks_only: p.looks,
-    painted_alone: p.painted,
-    passes: p.passes,
   }
-  let snap = after_frame_hooks.copy()
+  let snap = frame_stats_hooks.copy()
   for entry in snap {
-    if !after_frame_has(entry.0) {
+    if !frame_stats_has(entry.0) {
       continue
     }
     signals::batch(fn() -> Unit { signals::untracked(fn() -> Unit { (entry.1)(stats) }) })

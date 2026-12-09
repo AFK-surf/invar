@@ -3014,5 +3014,5 @@ let browser_set_cookie_cbs : collections::OrderedMap[Int, (hostapi::BrowserCooki
 let fake_browser_cookies : collections::OrderedMap[String, Array[hostapi::BrowserCookieMeta]] = collections::ordered_map_new()
 
 // origin: perf.pion: persistent post-present frame telemetry observers (zero overhead when empty)
-let after_frame_hooks : Array[(Int, (FrameStats) -> Unit)] = []
-let after_frame_next_id : signals::Ref[Int] = signals::ref_new(1)
+let frame_stats_hooks : Array[(Int, (FrameStats) -> Unit)] = []
+let frame_stats_next_id : signals::Ref[Int] = signals::ref_new(1)

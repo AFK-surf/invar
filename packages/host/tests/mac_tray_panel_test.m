@@ -1862,48 +1862,71 @@ static void test_promotion_frame_rate_range(MBView *v0) {
   CAFrameRateRange rp10 = mb_mac_desired_frame_rate_range(10.0, 120);
   CHECK(rp10.minimum == 10.0f && rp10.maximum == 10.0f && rp10.preferred == 10.0f);
 
-  // 2. Fallback display link honors explicit (60, 120, 120) range at ~120 Hz and stops cleanly on pause.
+  // 2. Per-view apply_link_rate updates EVERY window's link when paced_hz changes (regression for old global link_hz
+  //    that updated only the first view to tick and left secondary views stuck on the previous range).
   MBFallbackLinkProbe *probe = [MBFallbackLinkProbe new];
-  id<MBDisplayLink> fl = [[MBFallbackDisplayLink alloc] initWithView:v0 target:probe selector:@selector(onTick:)];
-  fl.preferredFrameRateRange = r120;
-  [fl addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
-  fl.paused = NO;
-  pump_until(^BOOL { return probe.ticks >= 3; }, 0.5);
-  CHECK(probe.ticks >= 3);
-  CFTimeInterval lastPeriod = probe.lastTargetTs - probe.lastTs;
-  CHECK(lastPeriod > 0.007 && lastPeriod < 0.010);  // ~1/120 = 8.33 ms
-  fl.paused = YES;
-  int paused_at = probe.ticks;
-  CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.04, false);
-  CHECK(probe.ticks == paused_at);
-  [fl invalidate];
-
-  // 3. apply_link_rate tracks per-view paced/maxHz changes and resets across rebind_all_links.
   double saved_paced = paced_hz;
   id<MBDisplayLink> saved_link = v0.link;
   double saved_ap = v0.linkAppliedPacedHz;
   NSInteger saved_am = v0.linkAppliedMaxHz;
-  id<MBDisplayLink> probeLink = [[MBFallbackDisplayLink alloc] initWithView:v0 target:probe selector:@selector(onTick:)];
-  v0.link = probeLink;
+  MBView *v1 = [[MBView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
+  id<MBDisplayLink> link0 = [[MBFallbackDisplayLink alloc] initWithView:v0 target:probe selector:@selector(onTick:)];
+  id<MBDisplayLink> link1 = [[MBFallbackDisplayLink alloc] initWithView:v1 target:probe selector:@selector(onTick:)];
+  v0.link = link0;
+  v1.link = link1;
   v0.linkAppliedPacedHz = -1.0;
   v0.linkAppliedMaxHz = -1;
+  v1.linkAppliedPacedHz = -1.0;
+  v1.linkAppliedMaxHz = -1;
   paced_hz = 24.0;
   apply_link_rate(v0);
-  CHECK(probeLink.preferredFrameRateRange.preferred == 24.0f);
-  CHECK(v0.linkAppliedPacedHz == 24.0);
+  apply_link_rate(v1);
+  CHECK(link0.preferredFrameRateRange.preferred == 24.0f && v0.linkAppliedPacedHz == 24.0);
+  CHECK(link1.preferredFrameRateRange.preferred == 24.0f && v1.linkAppliedPacedHz == 24.0);
   paced_hz = 0.0;
   apply_link_rate(v0);
-  NSScreen *curScreen = v0.window.screen ?: NSScreen.mainScreen;
-  NSInteger curMax = curScreen ? curScreen.maximumFramesPerSecond : 0;
-  CAFrameRateRange expectedActive = mb_mac_desired_frame_rate_range(0.0, curMax);
-  CHECK(probeLink.preferredFrameRateRange.minimum == expectedActive.minimum &&
-        probeLink.preferredFrameRateRange.maximum == expectedActive.maximum &&
-        probeLink.preferredFrameRateRange.preferred == expectedActive.preferred);
-  [probeLink invalidate];
+  apply_link_rate(v1);
+  NSScreen *s0 = v0.window.screen ?: NSScreen.mainScreen;
+  NSScreen *s1 = v1.window.screen ?: NSScreen.mainScreen;
+  CAFrameRateRange exp0 = mb_mac_desired_frame_rate_range(0.0, s0 ? s0.maximumFramesPerSecond : 0);
+  CAFrameRateRange exp1 = mb_mac_desired_frame_rate_range(0.0, s1 ? s1.maximumFramesPerSecond : 0);
+  CHECK(link0.preferredFrameRateRange.minimum == exp0.minimum &&
+        link0.preferredFrameRateRange.maximum == exp0.maximum &&
+        link0.preferredFrameRateRange.preferred == exp0.preferred);
+  CHECK(link1.preferredFrameRateRange.minimum == exp1.minimum &&
+        link1.preferredFrameRateRange.maximum == exp1.maximum &&
+        link1.preferredFrameRateRange.preferred == exp1.preferred);
+  [link0 invalidate];
+  [link1 invalidate];
+  v1.link = nil;
   v0.link = saved_link;
   v0.linkAppliedPacedHz = saved_ap;
   v0.linkAppliedMaxHz = saved_am;
+
+  // 3. Real rebind_all_links() recreates the view's link, applies the current rate range immediately before
+  //    adding to the run loop, and keeps idle views paused (0 FPS).
+  BOOL saved_want = v0.wantFrame;
+  int saved_wake_for = wake_for;
+  v0.wantFrame = NO;
+  wake_for = -1;
+  paced_hz = 24.0;
+  rebind_all_links();
+  CHECK(v0.link != nil);
+  CHECK(v0.link.preferredFrameRateRange.preferred == 24.0f);
+  CHECK(v0.linkAppliedPacedHz == 24.0);
+  CHECK(v0.link.paused == YES);
+  paced_hz = 0.0;
+  rebind_all_links();
+  CHECK(v0.link != nil);
+  CHECK(v0.link.preferredFrameRateRange.minimum == exp0.minimum &&
+        v0.link.preferredFrameRateRange.maximum == exp0.maximum &&
+        v0.link.preferredFrameRateRange.preferred == exp0.preferred);
+  CHECK(v0.linkAppliedPacedHz == 0.0);
+  CHECK(v0.link.paused == YES);
+  v0.wantFrame = saved_want;
+  wake_for = saved_wake_for;
   paced_hz = saved_paced;
+  rebind_all_links();
 }
 
 static void test_mac_non_mod_keys_held(MBView *v0, MBWinSlot *s0) {

@@ -729,8 +729,8 @@ static void wake_arm(double at);
 static double paced_hz;
 
 // Desired CADisplayLink frame-rate range for a given paced rate (0 = interactive/full-rate) and screen max Hz.
-// On ProMotion / >60 Hz displays, explicitly request (60, maxHz, maxHz) when active so macOS locks to native
-// high refresh instead of throttling CAFrameRateRangeDefault down to 60–80 Hz; idle views still pause to 0 FPS.
+// Aligns macOS with ios_app.m (link_rate): explicitly requests (60, maxHz, maxHz) when active on >60 Hz displays
+// while keeping paced cycles at (paced, paced, paced) and pausing idle views to 0 FPS.
 static CAFrameRateRange mb_mac_desired_frame_rate_range(double paced, NSInteger screen_max_hz) {
   if (paced > 0.0) {
     float f = (float)paced;
