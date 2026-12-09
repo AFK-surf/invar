@@ -334,8 +334,8 @@ int main(void) {
            mb_linux_held_total_bytes_for_test() == 0);
   }
 
-  // 7. PickKind::Folder (4): by_path=true (4+32=36, 4+16+32=52) returns O(1) directory metadata/path & skips
-  //    regular files/unreadable dirs; by_path=false (4) asynchronously walks the directory recursively.
+  // 7. PickKind::Folder (4): ALWAYS returns O(1) directory metadata/path across all flag combinations
+  //    (4, 4+16, 4+32, 4+16+32), never walking nested files into RAM and skipping regular files/unreadable dirs.
   {
     char *nested_p = g_strdup_printf("%s/nested.txt", sub_dir);
     char *locked_dir = g_strdup_printf("%s/locked_dir", dir);
@@ -346,9 +346,9 @@ int main(void) {
     char *fcanned = g_strdup_printf("%s|%s|%s|%s", small_p, sub_trailing, locked_dir, missing_p);
     g_setenv("MBUI_PICK_FILES", fcanned, TRUE);
 
-    int32_t fzc_kinds[2] = {4 + 32, 4 + 16 + 32};
-    for (int k = 0; k < 2; k++) {
-      int32_t fpid = mb_host_pick_start(fzc_kinds[k]);
+    int32_t f_kinds[4] = {4, 4 + 16, 4 + 32, 4 + 16 + 32};
+    for (int k = 0; k < 4; k++) {
+      int32_t fpid = mb_host_pick_start(f_kinds[k]);
       assert(fpid > 0);
       pump_glib();
       assert(mb_host_pick_state(fpid) == 1);
@@ -366,23 +366,6 @@ int main(void) {
       g_free(fi0);
       g_free(want_fi0);
     }
-
-    int32_t fpid2 = mb_host_pick_start(4);
-    assert(fpid2 > 0);
-    wait_pick_settled(fpid2);
-    assert(mb_host_pick_state(fpid2) == 1);
-    int saw_dir = 0, saw_nested = 0, saw_regular = 0;
-    for (int i = 0; i < mb_host_pick_count(fpid2); i++) {
-      char *nm = mstr_to_utf8(mb_host_pick_name(fpid2, i));
-      moonbit_bytes_t bb = mb_host_pick_bytes(fpid2, i);
-      if (strcmp(nm, "subdir/") == 0 && Moonbit_array_length(bb) == 0) saw_dir = 1;
-      if (strcmp(nm, "subdir/nested.txt") == 0 && Moonbit_array_length(bb) == 12 &&
-          memcmp(bb, "nested-linux", 12) == 0) saw_nested = 1;
-      if (strcmp(nm, "hello.txt") == 0) saw_regular = 1;
-      g_free(nm);
-    }
-    assert(saw_dir && saw_nested && !saw_regular);
-    mb_host_pick_end(fpid2);
     assert(mb_linux_pick_live_count_for_test() == 0);
 
     chmod(locked_dir, 0700);

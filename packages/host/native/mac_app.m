@@ -8120,7 +8120,7 @@ static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL by_path, BOOL 
     NSMutableArray *names = [NSMutableArray new], *datas = [NSMutableArray new], *infos = [NSMutableArray new];
     NSMutableArray<NSString *> *skipped = [NSMutableArray new];
     if (is_folder) {
-      mb_mac_pick_collect_folders(urls, by_path, 1ull << 30, names, datas, infos, skipped);
+      mb_mac_pick_collect_folders(urls, names, datas, infos, skipped);
     } else {
       mb_mac_pick_collect_urls(urls, by_path, 1ull << 30, names, datas, infos, skipped);
     }

@@ -130,7 +130,7 @@ static int win_is_readable_dir(const WCHAR *path) {
   return 1;
 }
 
-// Zero-copy metadata-only directory inspection for PickKind::Folder + by_path=true (`4 | 32`):
+// Zero-copy metadata-only directory inspection for PickKind::Folder (`kind & 15 == 4`):
 // verifies `path` is a readable directory and records `"0\t0\t<path>"` in `infos` with NULL data and 0 disk reads.
 static int files_stat_dir(file_list *f, const WCHAR *raw_path) {
   WCHAR *clean = win_trim_dir_path(raw_path);
@@ -312,22 +312,12 @@ static win_pick *pick_new(void) {
   return p;
 }
 
-// its paths read (walked into where they were let go, or stat-only when by_path=1), then said done
+// its paths read (O(1) stat for folder picks or by_path=1, walked for drops, or whole-file read), then said done
 static void pick_read(win_pick *p) {
   file_list f = {0};
   for (int i = 0; i < p->npaths; i++) {
     if (p->pick_folder) {
-      if (p->by_path) {
-        files_stat_dir(&f, p->paths[i]);
-      } else {
-        WCHAR *clean = win_trim_dir_path(p->paths[i]);
-        if (clean && win_is_readable_dir(clean)) {
-          const WCHAR *base = path_last(clean);
-          const WCHAR *name = (base && *base) ? base : clean;
-          files_dropped(&f, clean, name, 0);
-        }
-        free(clean);
-      }
+      files_stat_dir(&f, p->paths[i]);
     } else if (p->folders) {
       files_dropped(&f, p->paths[i], path_last(p->paths[i]), 0);
     } else if (p->by_path) {

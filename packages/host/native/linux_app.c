@@ -3731,38 +3731,19 @@ static void pick_folder_done(GObject *src, GAsyncResult *res, gpointer data) {
   GFile *f = gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(src), res, NULL);
   if (k && k->state == 0) {
     if (f) {
-      if (k->by_path) {
-        char *path = g_file_get_path(f);
-        if (path) {
-          linux_pick_add_dir_path(k, path);
-          g_free(path);
-        } else {
-          char *uri = g_file_get_uri(f);
-          fprintf(stderr, "invar pick: non-local folder '%s' has no local path\n", uri ? uri : "(unknown)");
-          g_free(uri);
-        }
-        k->state = k->names->len > 0 ? 1 : -1;
-        g_object_unref(f);
-        g_object_unref(src);
-        picks_wake();
-        return;
-      }
-      GFileInfo *fi =
-          g_file_query_info(f, G_FILE_ATTRIBUTE_STANDARD_TYPE, G_FILE_QUERY_INFO_NONE, NULL, NULL);
-      int is_dir = fi && g_file_info_get_file_type(fi) == G_FILE_TYPE_DIRECTORY;
-      if (fi) g_object_unref(fi);
       char *path = g_file_get_path(f);
-      int readable_local = (!path) || (access(path, R_OK | X_OK) == 0);
-      g_free(path);
-      if (is_dir && readable_local) {
-        GPtrArray *dirs = g_ptr_array_new_with_free_func(g_object_unref);
-        g_ptr_array_add(dirs, f);  // takes ownership of f
-        g_object_unref(src);
-        drop_read_start(id, dirs);
-        return;
+      if (path) {
+        linux_pick_add_dir_path(k, path);
+        g_free(path);
+      } else {
+        char *uri = g_file_get_uri(f);
+        fprintf(stderr, "invar pick: non-local folder '%s' has no local path\n", uri ? uri : "(unknown)");
+        g_free(uri);
       }
+      k->state = k->names->len > 0 ? 1 : -1;
+    } else {
+      k->state = -1;
     }
-    k->state = -1;
   }
   if (f) g_object_unref(f);
   g_object_unref(src);
@@ -3776,37 +3757,18 @@ int32_t mb_host_pick_start(int32_t kind) {
   if (what != 1 && what != 2 && what != 4) return 0;
   const char *canned = getenv("MBUI_PICK_FILES");
   if ((!canned || !*canned) && (!ws || !ws->win)) return 0;
-  pick *k = pick_new(by_path, hold, NULL);
+  // PickKind::Folder (4) always returns O(1) directory metadata + path in k->infos (zero recursive walk).
+  pick *k = pick_new(by_path || what == 4, hold, NULL);
   int32_t id = k->id;
   if (canned && *canned) {
     char **paths = g_strsplit(canned, "|", -1);
     if (what == 4) {
-      if (by_path) {
-        for (int i = 0; paths[i]; i++) {
-          linux_pick_add_dir_path(k, paths[i]);
-        }
-        g_strfreev(paths);
-        k->state = k->names->len > 0 ? 1 : -1;
-        picks_wake();
-        return id;
-      }
-      GPtrArray *dirs = g_ptr_array_new_with_free_func(g_object_unref);
       for (int i = 0; paths[i]; i++) {
-        char *clean = linux_trim_dir_path(paths[i]);
-        struct stat st;
-        if (clean && stat(clean, &st) == 0 && S_ISDIR(st.st_mode) && access(clean, R_OK | X_OK) == 0) {
-          g_ptr_array_add(dirs, g_file_new_for_path(clean));
-        }
-        g_free(clean);
+        linux_pick_add_dir_path(k, paths[i]);
       }
       g_strfreev(paths);
-      if (dirs->len > 0) {
-        drop_read_start(id, dirs);
-      } else {
-        g_ptr_array_unref(dirs);
-        k->state = -1;
-        picks_wake();
-      }
+      k->state = k->names->len > 0 ? 1 : -1;
+      picks_wake();
       return id;
     }
     for (int i = 0; paths[i]; i++) {

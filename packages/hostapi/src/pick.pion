@@ -82,17 +82,17 @@ pub fn Pick::id(self : Pick) -> Int {
 ///   check file-count and byte-size quotas with zero upfront RAM before calling `picked_read` / `picked_release`;
 ///   Web ignores bit `32` and keeps hybrid `> 16 MiB` holding because synchronous `picked_read` is unavailable on Web.
 /// - `PickKind::Folder` (`4`):
-///   - On desktop with `by_path=true` (`4 | 32`, or `4 | 16 | 32`): returns the selected folder itself in O(1) with
-///     zero recursive host walk (`Picked.name` = folder basename, `Picked.bytes` empty, `Picked.held == 0`,
-///     `Picked.size == 0.0`, `Picked.src` = absolute local directory path via `pk_info`), so callers can traverse
-///     and stream on a background worker with quota/cancellation control.
-///   - On desktop with `by_path=false`: recursively walks the selected folder off the main thread using the same
-///     contract as `dropped_pick` (folder entries ending in `"/"` with empty `bytes`, regular files with relative
-///     paths `"Folder/sub/file.txt"` and `bytes` capped at 1 GiB, omitting `.DS_Store` / system hidden metadata and
-///     not following symlinked directories).
-///   - On Web (`web/host.js`): opens `<input type="file" webkitdirectory>` and returns each nested file with
-///     `Picked.name = file.webkitRelativePath || file.name` (preserving relative subdirectory structure), keeping
-///     hybrid `hold=true` (`> 16 MiB` held via `H.heldFile`, bit `32` ignored).
+///   - On desktop (macOS / Windows / Linux): always returns the selected folder itself in O(1) with zero recursive
+///     host walk and zero file bytes read into RAM (regardless of `by_path` / `hold`): `Picked.name` = folder basename
+///     (or root `"/"` / `"C:\\"`), `Picked.bytes` empty, `Picked.held == 0`, `Picked.size == 0.0`, `Picked.src` =
+///     absolute local directory path via `pk_info` (`"0\t0\t<path>"`). Callers traverse and stream from `Picked.src`
+///     on a background worker under their own symlink, quota, and cancellation policy. On Linux GTK, non-local GVFS
+///     folders with no local POSIX path fail closed (omitted).
+///   - On Web (`web/host.js`): opens `<input type="file" webkitdirectory multiple>` and returns each nested file with
+///     `Picked.name = file.webkitRelativePath || file.name` (preserving relative subdirectory structure) and
+///     `Picked.src == ""`, keeping hybrid `hold=true` (`> 16 MiB` held via `H.heldFile`, bit `32` ignored). Note that
+///     browser `webkitdirectory` yields files only (empty directories are omitted and OS metadata files such as
+///     `.DS_Store` are not filtered by the browser).
 ///   - On iOS and Android: returns `Option::None`.
 pub fn pick(kind : PickKind, hold? : Bool, by_path? : Bool) -> Option[Pick] {
   let hold = hold.unwrap_or(false)

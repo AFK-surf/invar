@@ -399,8 +399,8 @@ int main(void) {
   CHECK(saw_hello && saw_sub && saw_child);
   mb_host_pick_end(lpid);
 
-  // 7. PickKind::Folder (4): by_path=true (4+32=36, 4+16+32=52) returns O(1) directory path with 0 disk reads
-  //    (trimming trailing backslash and skipping regular files/missing paths); by_path=false (4) walks recursively.
+  // 7. PickKind::Folder (4): ALWAYS returns O(1) directory metadata/path with 0 disk reads across all flag
+  //    combinations (4, 4+16, 4+32, 4+16+32), trimming trailing backslash and skipping regular files/missing paths.
   {
     WCHAR sub_trailing[MAX_PATH], missing_dir[MAX_PATH], fcanned[MAX_PATH * 4];
     _snwprintf(sub_trailing, MAX_PATH, L"%ls\\", sub_dir);
@@ -409,9 +409,9 @@ int main(void) {
     SetEnvironmentVariableW(L"MBUI_PICK_FILES", fcanned);
 
     LONG reads_before_fzc = InterlockedCompareExchange(&win_files_read_calls, 0, 0);
-    int32_t fzc_kinds[2] = {4 + 32, 4 + 16 + 32};
-    for (int k = 0; k < 2; k++) {
-      int32_t fpid = mb_host_pick_start(fzc_kinds[k]);
+    int32_t f_kinds[4] = {4, 4 + 16, 4 + 32, 4 + 16 + 32};
+    for (int k = 0; k < 4; k++) {
+      int32_t fpid = mb_host_pick_start(f_kinds[k]);
       CHECK(fpid > 0);
       wait_pick_done(fpid);
       CHECK(mb_host_pick_state(fpid) == 1);
@@ -427,22 +427,6 @@ int main(void) {
       mb_host_pick_end(fpid);
     }
     CHECK(InterlockedCompareExchange(&win_files_read_calls, 0, 0) == reads_before_fzc);
-
-    int32_t fpid2 = mb_host_pick_start(4);
-    CHECK(fpid2 > 0);
-    wait_pick_done(fpid2);
-    CHECK(mb_host_pick_state(fpid2) == 1);
-    CHECK(mb_host_pick_count(fpid2) == 2);  // sub/, sub/child.txt (small_p skipped!)
-    int fsaw_sub = 0, fsaw_child = 0;
-    for (int i = 0; i < mb_host_pick_count(fpid2); i++) {
-      const WCHAR *nm = (const WCHAR *)mb_host_pick_name(fpid2, i);
-      moonbit_bytes_t bb = mb_host_pick_bytes(fpid2, i);
-      if (wcscmp(nm, L"sub/") == 0 && mb_bytes_len(bb) == 0) fsaw_sub = 1;
-      if (wcscmp(nm, L"sub/child.txt") == 0 && mb_bytes_len(bb) == 16 && memcmp(bb, "nested-drop-data", 16) == 0)
-        fsaw_child = 1;
-    }
-    CHECK(fsaw_sub && fsaw_child);
-    mb_host_pick_end(fpid2);
     SetEnvironmentVariableW(L"MBUI_PICK_FILES", NULL);
   }
 
