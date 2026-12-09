@@ -2901,3 +2901,6 @@ let outside_gpu_reset : Int = 22
 
 // origin: hostcall.pion: outside-event kind (23) posted when an async PDF open finishes (id = doc, state = 1 ready / -1 failed)
 let outside_pdf : Int = 23
+
+// origin: hostcall.pion: outside-event kind (24) posted when a system notification is tapped
+let outside_notice : Int = 24

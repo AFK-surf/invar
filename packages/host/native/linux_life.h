@@ -232,7 +232,13 @@ static void notice_clicked(const char *tag, const char *opens) {
   g_free(notice_opened);
   notice_opened = g_strdup(opens);
   notice_drop(tag);
-  bring_back();
+  uint64_t front_before = notice_front_seq;
+  if (outside_cb) outside_cb(MB_OUTSIDE_NOTICE, 0, 0);
+#ifdef MB_NOTICE_BRING_BACK
+  if (notice_front_seq == front_before) MB_NOTICE_BRING_BACK();
+#else
+  if (notice_front_seq == front_before) bring_back();
+#endif
 }
 
 static void on_notice(GSimpleAction *a, GVariant *v, gpointer data) {
@@ -402,6 +408,7 @@ int32_t mb_host_window_front(moonbit_string_t what_s) {
     }
   }
   g_free(what);
+  if (ok) notice_front_seq++;
   return ok;
 }
 
