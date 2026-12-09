@@ -11,7 +11,27 @@
   <link rel="preload" href="./assets/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="modulepreload" href="./site.mjs">
-  <link rel="modulepreload" href="./sculpture-hero.mjs">
+  <script>
+    // Before first paint: the polarity (no dark flash on a light system) and which backdrop this device gets.
+    // Phones and narrow windows use the pre-rendered plates and never fetch the WebGL sculpture module.
+    (function () {
+      var d = document.documentElement, q = new URLSearchParams(location.search), t = q.get('theme');
+      if (t !== 'dark' && t !== 'daylight' && t !== 'auto') { try { t = localStorage.getItem('pi_theme'); } catch (e) { t = null; } }
+      var light = t === 'daylight' || (t !== 'dark' && window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches);
+      if (light) d.classList.add('in-light');
+      var plates = q.get('plate') !== '1' && ((window.matchMedia && matchMedia('(pointer: coarse)').matches) || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || window.innerWidth <= 900);
+      d.dataset.backdrop = plates ? 'plates' : 'webgl';
+      var l = document.createElement('link');
+      if (plates) {
+        // Only the plate of the current polarity is fetched (the other stays display:none and lazy).
+        d.classList.add('is-mobile-plates');
+        l.rel = 'preload'; l.as = 'image'; l.fetchPriority = 'high'; l.href = './assets/invar-mobile-' + (light ? 'light' : 'dark') + '.webp';
+      } else {
+        l.rel = 'modulepreload'; l.href = './sculpture-hero.mjs';
+      }
+      document.head.appendChild(l);
+    })();
+  </script>
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -20,7 +40,7 @@
   <header class="topbar">
     <div class="wrap wide topbar-inner">
       <a class="brand-link" href="#top" aria-label="Invar">
-        <img src="./assets/invar-mark-dark.svg" data-dark-src="./assets/invar-mark-dark.svg" data-light-src="./assets/invar-mark-light.svg" alt="" width="22" height="22">
+        <svg class="mark" viewBox="0 0 100 100" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M48 6.5 20 41.5H36.2A16.2 16.2 0 0 1 48 34Z"/><path d="M52 6.5V34A16.2 16.2 0 0 1 63.8 41.5H80Z"/><path d="M20 58.5H36.2A16.2 16.2 0 0 0 48 66V93.5Z"/><path d="M52 66A16.2 16.2 0 0 0 63.8 58.5H80L52 93.5Z"/><circle cx="50" cy="50" r="8.2"/></svg>
         <span>Invar</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
@@ -71,11 +91,11 @@
         <div class="mobile-plate-stage" aria-hidden="true">
           <picture class="mobile-plate is-dark-plate">
             <source media="(min-width: 901px) and (pointer: fine)" srcset="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
-            <img class="mobile-plate-img" src="./assets/invar-mobile-dark.webp" alt="" width="600" height="600" decoding="async" fetchpriority="high">
+            <img class="mobile-plate-img" src="./assets/invar-mobile-dark.webp" alt="" width="600" height="600" loading="lazy" decoding="async">
           </picture>
           <picture class="mobile-plate is-light-plate">
             <source media="(min-width: 901px) and (pointer: fine)" srcset="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
-            <img class="mobile-plate-img" src="./assets/invar-mobile-light.webp" alt="" width="600" height="600" decoding="async">
+            <img class="mobile-plate-img" src="./assets/invar-mobile-light.webp" alt="" width="600" height="600" loading="lazy" decoding="async">
           </picture>
         </div>
 
@@ -87,7 +107,7 @@
           <div class="dock-actions">
             <button type="button" class="cmd mono" data-copy="git clone https://github.com/AFK-surf/invar &amp;&amp; cd invar &amp;&amp; pionc run examples/jsx_app">
               <span class="cmd-text"><span class="prompt">$</span>pionc run examples/jsx_app</span>
-              <span class="copy-tag" data-en="Copy" data-zh="复制">Copy</span>
+              <span class="copy-tag"><span class="ct-idle" data-en="Copy" data-zh="复制">Copy</span><span class="ct-done" aria-hidden="true" data-en="Copied" data-zh="已复制">Copied</span></span>
             </button>
             <a class="btn btn-ghost" href="__STUDIO_URL__" target="_blank" rel="noopener" data-en="WebGL2 Studio ↗" data-zh="在线展厅 ↗">WebGL2 Studio ↗</a>
           </div>
@@ -120,9 +140,9 @@
           </div>
           <div class="show-stage reveal" style="--d:2">
             <div class="show-frame">
-              <img class="show-shot is-on" data-shot-id="arc" src="./assets/arc-showcase-dark.webp" data-dark-src="./assets/arc-showcase-dark.webp" data-light-src="./assets/arc-showcase-light.webp" alt="Invar Arc: 259 native GPU components" decoding="async" width="1600" height="1089">
-              <img class="show-shot" data-shot-id="pinshot" src="./assets/pinshot.webp" alt="PinShot, a native GPU screenshot tool" loading="lazy" decoding="async" width="1600" height="912">
-              <img class="show-shot" data-shot-id="screenreplay" src="./assets/screenreplay.webp" alt="ScreenReplay, a native GPU timeline replay app" loading="lazy" decoding="async" width="1600" height="1002">
+              <img class="show-shot is-on" data-shot-id="arc" data-dark-src="./assets/arc-showcase-dark.webp" data-light-src="./assets/arc-showcase-light.webp" alt="Invar Arc: 259 native GPU components" decoding="async" width="1600" height="1089">
+              <img class="show-shot" data-shot-id="pinshot" data-src="./assets/pinshot.webp" alt="PinShot, a native GPU screenshot tool" decoding="async" width="1600" height="912">
+              <img class="show-shot" data-shot-id="screenreplay" data-src="./assets/screenreplay.webp" alt="ScreenReplay, a native GPU timeline replay app" decoding="async" width="1600" height="1002">
             </div>
           </div>
           <div class="show-cap reveal" style="--d:3">
@@ -358,7 +378,7 @@
               <p data-en="One shader source. A CI gate keeps every renderer in sync." data-zh="同一份着色器源码，CI 门禁保证四端渲染器始终同步。">One shader source. A CI gate keeps every renderer in sync.</p>
             </div>
             <div class="lock-chain mono" aria-label="Metal, GLES3, D3D11, WebGL2">
-              <span>Metal</span><i>≡</i><span>GLES3</span><i>≡</i><span>D3D11</span><i>≡</i><span>WebGL2</span>
+              <span>Metal</span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 2.5h10M1 6h10M1 9.5h10"/></svg><span>GLES3</span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 2.5h10M1 6h10M1 9.5h10"/></svg><span>D3D11</span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 2.5h10M1 6h10M1 9.5h10"/></svg><span>WebGL2</span>
             </div>
           </div>
         </div>
@@ -450,7 +470,7 @@
             <p><span data-en="components in invar-arc, each rebuilt natively on signals and the GPU renderer." data-zh="个 invar-arc 组件，全部基于信号与 GPU 渲染器原生重建。">components in invar-arc, each rebuilt natively on signals and the GPU renderer.</span> <a class="mono" style="color:var(--fg);white-space:nowrap" href="https://github.com/AFK-surf/invar-arc" target="_blank" rel="noopener">invar-arc ↗</a></p>
           </div>
           <div class="spectrum reveal" style="--d:1"><div style="--n:32;--k:1.00;--i:0" title="arc_surfaces 32"></div><div style="--n:30;--k:0.93;--i:1" title="arc_ai 30"></div><div style="--n:30;--k:0.87;--i:2" title="arc_ai_extras 30"></div><div style="--n:24;--k:0.80;--i:3" title="arc_data 24"></div><div style="--n:21;--k:0.73;--i:4" title="arc_inputs 21"></div><div style="--n:21;--k:0.67;--i:5" title="arc_pickers 21"></div><div style="--n:20;--k:0.60;--i:6" title="arc_actions 20"></div><div style="--n:20;--k:0.53;--i:7" title="arc_charts 20"></div><div style="--n:17;--k:0.47;--i:8" title="arc_disclosure 17"></div><div style="--n:15;--k:0.40;--i:9" title="arc_fx 15"></div><div style="--n:12;--k:0.33;--i:10" title="arc_feedback 12"></div><div style="--n:6;--k:0.27;--i:11" title="arc_text 6"></div><div style="--n:5;--k:0.20;--i:12" title="arc_shaders 5"></div><div style="--n:3;--k:0.13;--i:13" title="arc_showcase_fx 3"></div><div style="--n:2;--k:0.07;--i:14" title="arc_audio 2"></div><div style="--n:1;--k:0.00;--i:15" title="arc_richtext 1"></div></div>
-        <div class="spectrum-keys reveal" style="--d:2" aria-hidden="true"><div style="--n:32"><b>32</b>surfaces</div><div style="--n:30"><b>30</b>ai</div><div style="--n:30"><b>30</b>ai_extras</div><div style="--n:24"><b>24</b>data</div><div style="--n:21"><b>21</b>inputs</div><div style="--n:21"><b>21</b>pickers</div><div style="--n:20"><b>20</b>actions</div><div style="--n:20"><b>20</b>charts</div><div style="--n:17"><b>17</b>disclosure</div><div style="--n:15"><b>15</b>fx</div><div style="--n:12"><b>12</b>feedback</div><div style="--n:6"><b>6</b>text</div><div style="--n:5" class="is-tiny"><b>5</b>shaders</div><div style="--n:3" class="is-tiny"><b>3</b>showcase_fx</div><div style="--n:2" class="is-tiny"><b>2</b>audio</div><div style="--n:1" class="is-tiny"><b>1</b>richtext</div></div>
+        <div class="spectrum-keys reveal" style="--d:2" aria-hidden="true"><div style="--n:32"><b>32</b>surfaces</div><div style="--n:30"><b>30</b>ai</div><div style="--n:30"><b>30</b>ai_extras</div><div style="--n:24"><b>24</b>data</div><div style="--n:21"><b>21</b>inputs</div><div style="--n:21"><b>21</b>pickers</div><div style="--n:20"><b>20</b>actions</div><div style="--n:20"><b>20</b>charts</div><div style="--n:17"><b>17</b>disclosure</div><div style="--n:15"><b>15</b>fx</div><div style="--n:12"><b>12</b>feedback</div><div style="--n:6" class="is-tiny"><b>6</b>text</div><div style="--n:5" class="is-tiny"><b>5</b>shaders</div><div style="--n:3" class="is-tiny"><b>3</b>showcase_fx</div><div style="--n:2" class="is-tiny"><b>2</b>audio</div><div style="--n:1" class="is-tiny"><b>1</b>richtext</div></div>
         </div>
         <div class="bleed reveal">
           <div class="mq">
@@ -486,7 +506,7 @@
       <div class="wrap">
         <footer class="footer">
           <div class="footer-brand">
-            <img src="./assets/invar-mark-dark.svg" data-dark-src="./assets/invar-mark-dark.svg" data-light-src="./assets/invar-mark-light.svg" alt="" width="18" height="18">
+            <svg class="mark" viewBox="0 0 100 100" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M48 6.5 20 41.5H36.2A16.2 16.2 0 0 1 48 34Z"/><path d="M52 6.5V34A16.2 16.2 0 0 1 63.8 41.5H80Z"/><path d="M20 58.5H36.2A16.2 16.2 0 0 0 48 66V93.5Z"/><path d="M52 66A16.2 16.2 0 0 0 63.8 58.5H80L52 93.5Z"/><circle cx="50" cy="50" r="8.2"/></svg>
             <strong>Invar</strong>
             <span class="mono">AFK-surf / MIT</span>
           </div>

@@ -136,8 +136,7 @@ pub fn site_web_files() -> Array[String] {
 pub fn site_asset_files() -> Array[String] {
   [
     "invar-favicon.svg",
-    "invar-mark-dark.svg",
-    "invar-mark-light.svg",
+    "inter.woff2",
     "jetbrains-mono.woff2",
     "invar-mobile-dark.webp",
     "invar-mobile-light.webp",
@@ -360,12 +359,6 @@ pub fn build_site(
       Err(e) => return Err(e)
     }
     j = j + 1
-  }
-
-  // Reuse canonical repo web/inter.woff2 without duplicating the font binary
-  match copy_binary_file(world, repo_root + "/web/inter.woff2", assets_out + "/inter.woff2") {
-    Ok(_) => ()
-    Err(e) => return Err("missing canonical web/inter.woff2: " + e)
   }
 
   if !shell_only {
