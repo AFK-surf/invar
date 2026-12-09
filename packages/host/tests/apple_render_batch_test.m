@@ -1304,6 +1304,94 @@ static void test_partial_encode_rects_cull_and_parity(void) {
     CHECK(pn == 1);
     CHECK(pictures_missing == 1);
   }
+  // (d) Off-rect kind==8 lens followed by in-rect adaptive ink (kind 10, b[23] > 0) after glass -1: lens MUST NOT be
+  //     culled because a drawn lens binds its own ltex/zeroed gu.ad_meta; partial redraw must match whole byte-for-byte.
+  {
+    Scene sl = {.W = W, .H = H};
+    add(&sl, 0, 0, W, H, 0, 0.96, 0.96, 0.97, 0);
+    liquid(&sl, 12.0, 12.0, 120.0, 44.0, 2.0, 0.404, -1);
+    // Off-rect foreground lens at bottom-right (away from the top-left dirty rect)
+    float *hl = add(&sl, W - 130.0, H - 140.0, 110.0, 48.0, 8, 1, 1, 1, 0);
+    hl[4] = 20.0f; hl[7] = 2.0f; hl[11] = 1.0f; hl[12] = 2.0f; hl[14] = 4.0f;
+    add(&sl, W - 120.0, H - 132.0, 40.0, 32.0, 0, 0.08, 0.12, 0.18, 0);
+    add(&sl, W - 72.0, H - 132.0, 40.0, 32.0, 0, 0.12, 0.18, 0.24, 0);
+    // Adaptive icon (kind 10, b[23] > 0) inside glass -1's region, drawn AFTER the off-rect lens
+    float *ic = add(&sl, 40.0, 24.0, 20.0, 20.0, 10, 0.55, 0.55, 0.55, 0);
+    ic[4] = 4.0f; ic[12] = 0.0f; ic[13] = 0.5f; ic[14] = 1.0f; ic[15] = 0.5f;
+    ic[21] = 72.0f; ic[22] = 34.0f; ic[23] = 120.0f;
+
+    id<MTLBuffer> buf0 = ring_put(sl.d, sl.n, 0.96, 0.96, 0.97, 1.0f);
+    MBDirty dw = {0}; dw.told = 1; dw.whole = 1; dw.glass_closure = 1;
+    id<MTLCommandBuffer> cb0 = [queue commandBuffer];
+    draw_parts(cb0, cv, buf0, sl.n, 0.96, 0.96, 0.97, 1.0, 0, &dw, 1.0 / 120.0, 30);
+    [cb0 commit];
+    [cb0 waitUntilCompleted];
+
+    ic[8] = 0.62f; ic[9] = 0.62f; ic[10] = 0.62f;
+    id<MTLBuffer> buf1 = ring_put(sl.d, sl.n, 0.96, 0.96, 0.97, 1.0f);
+    MBDirty dp = {0}; dp.told = 1; dp.glass_closure = 1;
+    dirty_add(&dp, 36.0, 20.0, 28.0, 28.0);
+    id<MTLCommandBuffer> cbp = [queue commandBuffer];
+    draw_parts(cbp, cv, buf1, sl.n, 0.96, 0.96, 0.97, 1.0, 1, &dp, 1.0 / 120.0, 31);
+    [cbp commit];
+    [cbp waitUntilCompleted];
+    int pw = 0, ph = 0, ww = 0, wh = 0;
+    uint8_t *p_px = read_texture(cv, &pw, &ph);
+
+    id<MTLCommandBuffer> cbw = [queue commandBuffer];
+    draw_parts(cbw, off_target, buf1, sl.n, 0.96, 0.96, 0.97, 1.0, 0, &dw, 1.0 / 120.0, 31);
+    [cbw commit];
+    [cbw waitUntilCompleted];
+    uint8_t *w_px = read_texture(off_target, &ww, &wh);
+    CHECK(pw == ww && ph == wh && memcmp(p_px, w_px, (size_t)pw * ph * 4) == 0);
+    free(p_px);
+    free(w_px);
+    free(sl.d);
+  }
+
+  // (e) Unclosed inactive kind==14 (zero size, cur_target stays target): bdepth/bover MUST reset at ri==1 so culling
+  //     remains active on subsequent dirty rects and pixel output matches whole-frame redraw.
+  {
+    Scene su = {.W = W, .H = H};
+    add(&su, 0, 0, W, H, 0, 0.96, 0.96, 0.97, 0);
+    for (int i = 0; i < 60; i++) add(&su, 10.0, 100.0 + i * 10.0, 80.0, 6.0, 0, 0.2, 0.4, 0.8, 0);
+    // Unclosed inactive blur layer (sigma == 0, passthrough == 0 -> L.active == 0, cur_target stays target, bdepth++)
+    float *bl = add(&su, 0, 0, 0, 0, 14, 0, 0, 0, 0);
+    bl[6] = 0.0f; bl[7] = 0.0f;
+    add(&su, 20.0, 20.0, 14.0, 14.0, 0, 0.9, 0.2, 0.2, 0);
+    add(&su, W - 40.0, H - 40.0, 14.0, 14.0, 0, 0.2, 0.8, 0.3, 0);
+
+    id<MTLBuffer> buf = ring_put(su.d, su.n, 0.96, 0.96, 0.97, 1.0f);
+    MBDirty dw = {0}; dw.told = 1; dw.whole = 1; dw.glass_closure = 1;
+    id<MTLCommandBuffer> cb0 = [queue commandBuffer];
+    draw_parts(cb0, cv, buf, su.n, 0.96, 0.96, 0.97, 1.0, 0, &dw, 1.0 / 120.0, 40);
+    [cb0 commit];
+    [cb0 waitUntilCompleted];
+
+    MBDirty dp = {0}; dp.told = 1; dp.glass_closure = 1;
+    dirty_add(&dp, 18.0, 18.0, 18.0, 18.0);
+    dirty_add(&dp, W - 42.0, H - 42.0, 18.0, 18.0);
+    long inst0 = n_inst;
+    id<MTLCommandBuffer> cbp = [queue commandBuffer];
+    int pn = draw_parts(cbp, cv, buf, su.n, 0.96, 0.96, 0.97, 1.0, 1, &dp, 1.0 / 120.0, 41);
+    [cbp commit];
+    [cbp waitUntilCompleted];
+    long inst_d = n_inst - inst0;
+    CHECK(pn == 2);
+    // Without bdepth reset at ri==1, all 60 off-rect bars would be drawn on ri==1 (inst_d >= 64).
+    CHECK(inst_d < 20);
+    int pw = 0, ph = 0, ww = 0, wh = 0;
+    uint8_t *p_px = read_texture(cv, &pw, &ph);
+    id<MTLCommandBuffer> cbw = [queue commandBuffer];
+    draw_parts(cbw, off_target, buf, su.n, 0.96, 0.96, 0.97, 1.0, 0, &dw, 1.0 / 120.0, 41);
+    [cbw commit];
+    [cbw waitUntilCompleted];
+    uint8_t *w_px = read_texture(off_target, &ww, &wh);
+    CHECK(pw == ww && ph == wh && memcmp(p_px, w_px, (size_t)pw * ph * 4) == 0);
+    free(p_px);
+    free(w_px);
+    free(su.d);
+  }
   pictures_missing = 0;
   ad_rb_force_off = -1;
   free(s.d);

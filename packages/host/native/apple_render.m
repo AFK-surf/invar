@@ -6018,14 +6018,14 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
     sc_on = orig_part != NULL;
     if (orig_part) sc = *orig_part;
     if (ri > 0) {
+      bdepth = 0;
+      bover = 0;
       gtex = nil;
       memset(&gu, 0, sizeof gu);
       if (at_win) at_win->ad_cur_mask = 0;
       ad_fill_gu(at_win);
       if (cur_target != target) {
         [enc endEncoding];
-        bdepth = 0;
-        bover = 0;
         cur_target = target;
         enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha);
       } else {
@@ -6218,7 +6218,32 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         start += 1 + child_n;
         continue;
       }
-      if (sc_on && bdepth == 0 && !inst_in_px_rect(hb, sx, sy, rx0, ry0, rx1, ry1)) {
+      // (a lens whose head misses the part being drawn: skip unless adaptive ink / bare adaptive words after it,
+      // before the next glass, can reach the part and would read the gtex/gu state a drawn lens leaves bound;
+      // past a blur layer whose scissor differs, keep conservatively)
+      int can_cull_lens = sc_on && bdepth == 0 && !inst_in_px_rect(hb, sx, sy, rx0, ry0, rx1, ry1);
+      int cut_changed = 0;
+      for (int32_t j = start + 1 + child_n; can_cull_lens && j < count; j++) {
+        const float *jb = f + (size_t)j * MB_INST;
+        int jk = (int)(jb[5] + 0.5f);
+        if ((int)jb[20] < 0) break;
+        if (jk == 8) {
+          int32_t cn = (int32_t)(jb[12] + 0.5f);
+          if (cn < 0) cn = 0;
+          if (j + 1 + cn > count) cn = count - j - 1;
+          j += cn;
+          continue;
+        }
+        if (jk == 14 || jk == 15) {
+          cut_changed = 1;
+          continue;
+        }
+        if ((((jk == 1 || jk == 3 || jk == 7 || jk == 10 || jk == 11) && jb[23] > 0.0f) ||
+             (jk == 7 && jb[23] < 0.0f && (!donor_of || donor_of[j] >= 0))) &&
+            (cut_changed || inst_in_px_rect(jb, sx, sy, rx0, ry0, rx1, ry1)))
+          can_cull_lens = 0;
+      }
+      if (can_cull_lens) {
         for (int32_t ci = start + 1; ci < start + 1 + child_n; ci++) {
           int ctid = (int)f[ci * MB_INST + 20];
           int ck = (int)(f[ci * MB_INST + 5] + 0.5f);
