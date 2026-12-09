@@ -130,6 +130,7 @@ pub struct FakeHost {
   priv unreadable_fonts : Array[String]
   priv mut mods : Int
   priv mut non_mod_keys : Int
+  priv mut non_mod_key_down_seq : Int
   priv opened : Array[String]
   priv mut dark : Bool
   priv mut inset : Bool

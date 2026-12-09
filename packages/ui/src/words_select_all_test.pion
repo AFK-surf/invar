@@ -889,4 +889,13 @@ test "ui::non_mod_keys_held and Tester::set_non_mod_keys_held" {
   let t2 = Tester::new(fn(_c) { }, w=300.0, h=120.0)
   t2.check_looks(false)
   wsa_assert(non_mod_keys_held() == 0, "fresh Tester resets non_mod_keys_held to 0")
+  wsa_assert(non_mod_key_down_seq() == 0, "non_mod_key_down_seq starts at 0")
+  t2.set_non_mod_key_down_seq(4)
+  wsa_assert(non_mod_key_down_seq() == 4, "reflects configured down seq")
+  t2.set_non_mod_key_down_seq(-3)
+  wsa_assert(non_mod_key_down_seq() == 0, "negative down seq clamps to 0")
+  t2.set_non_mod_key_down_seq(9)
+  let t3 = Tester::new(fn(_c) { }, w=300.0, h=120.0)
+  t3.check_looks(false)
+  wsa_assert(non_mod_key_down_seq() == 0, "fresh Tester resets non_mod_key_down_seq to 0")
 }

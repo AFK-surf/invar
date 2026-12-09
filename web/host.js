@@ -11115,7 +11115,10 @@ void main() {
         for (const entry of heldKeys.values()) entry.meta = true;
       } else if (!nonModExcludedKeys.has(e.key) && !nonModExcludedCodes.has(e.code)) {
         const pk = e.code || e.key;
-        if (pk) physNonModKeys.set(pk, { meta: !!e.metaKey });
+        if (pk) {
+          physNonModKeys.set(pk, { meta: !!e.metaKey });
+          nonModKeyDownSeq = (nonModKeyDownSeq + 1) & 0x7fffffff;
+        }
       }
       modifierKey(e);
     }, true);
@@ -12871,6 +12874,7 @@ void main() {
   // keys' going up is never seen.
   let modsNow = 0;
   let escKept = null;
+  let nonModKeyDownSeq = 0;
   const nonModKeysByWin = new Map();
   H.modsHeld = () => modsNow;
   H.nonModKeysHeld = () => {
@@ -12878,6 +12882,7 @@ void main() {
     for (const s of nonModKeysByWin.values()) n += s.size;
     return n;
   };
+  H.nonModKeyDownSeq = () => nonModKeyDownSeq;
   // How far the system reaches in over the canvas (a phone's notch, its home indicator: the page laid out under them,
   // index.html's viewport-fit=cover), as CSS's env(safe-area-inset-*) says, read off a probe padded by them; said on
   // the system's channel (@hostapi.system_said's `bars`) as it changes, none said while it is none. The soft keyboard

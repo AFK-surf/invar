@@ -534,6 +534,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     unreadable_fonts: [],
     mods: 0,
     non_mod_keys: 0,
+    non_mod_key_down_seq: 0,
     clipboard_secret: -1.0,
     clipboard_image: -1,
     clipboard_html: "",
@@ -1947,6 +1948,12 @@ pub fn Tester::hold_mods(self : Tester, mods : Int) -> Unit {
 /// Number of physical non-modifier keys held down from now on (@ui.non_mod_keys_held; clamped to >= 0).
 pub fn Tester::set_non_mod_keys_held(self : Tester, count : Int) -> Unit {
   self.fake.non_mod_keys = if count > 0 { count } else { 0 }
+}
+
+///|
+/// Monotonic physical non-modifier key-down counter from now on (@ui.non_mod_key_down_seq; clamped to >= 0).
+pub fn Tester::set_non_mod_key_down_seq(self : Tester, seq : Int) -> Unit {
+  self.fake.non_mod_key_down_seq = if seq > 0 { seq } else { 0 }
 }
 
 ///|

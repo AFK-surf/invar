@@ -349,6 +349,7 @@ static BOOL cur_key_down_active;
 static unsigned short cur_key_down_kc;
 static MBWinSlot *cur_key_down_slot;
 static MBNonModKeys mac_orphan_non_mod_keys;
+static uint32_t mac_non_mod_key_down_seq;
 
 static void mac_held_record(MBWinSlot *slot, unsigned short kc, int32_t code) {
   if (!slot || code == 0) return;
@@ -1460,6 +1461,7 @@ static NSCursor *cursor_of(int kind) {
                     e.keyCode == 123 || e.keyCode == 124 || e.keyCode == 125 || e.keyCode == 126 ||
                     e.keyCode == 51 || e.keyCode == 117);
     if (!editCmd) {
+      if (!mb_mac_keycode_is_modifier(e.keyCode)) (void)mb_non_mod_seq_bump(&mac_non_mod_key_down_seq);
       if (embed_unhandled_key_cb) {
         int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
                    ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
@@ -1476,7 +1478,10 @@ static NSCursor *cursor_of(int kind) {
                               [c isEqualToString:@"h"] || [c isEqualToString:@"m"])) ||
                 (m == (cmd | NSEventModifierFlagOption) && [c isEqualToString:@"h"]) ||
                 (m == (cmd | NSEventModifierFlagControl) && [c isEqualToString:@"f"]);
-  if (system && NSApp.mainMenu) return NO;
+  if (system && NSApp.mainMenu) {
+    if (!mb_mac_keycode_is_modifier(e.keyCode)) (void)mb_non_mod_seq_bump(&mac_non_mod_key_down_seq);
+    return NO;
+  }
   [self keyDown:e];
   return YES;
 }
@@ -1549,6 +1554,7 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
     if (!mb_mac_keycode_is_modifier(e.keyCode)) {
       mb_non_mod_keys_down(cur_key_down_slot ? &cur_key_down_slot->physNonModKeys : &mac_orphan_non_mod_keys,
                            (uint32_t)e.keyCode);
+      (void)mb_non_mod_seq_bump(&mac_non_mod_key_down_seq);
     }
     [self handleKeyDown:e];
     cur_key_down_active = prevActive;
@@ -2982,6 +2988,11 @@ int32_t mb_host_non_mod_keys_held(void) {
     if (slot) total += mb_non_mod_keys_count(&slot->physNonModKeys);
   }
   return total;
+}
+
+// Monotonic physical non-modifier key-down counter (@hostapi.non_mod_key_down_seq).
+int32_t mb_host_non_mod_key_down_seq(void) {
+  return mb_non_mod_seq_get(&mac_non_mod_key_down_seq);
 }
 
 // The number on the Dock's tile (@hostapi.set_badge): what waits for the person; 0 none.

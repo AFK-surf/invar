@@ -1973,7 +1973,8 @@ static void test_mac_non_mod_keys_held(MBView *v0, MBWinSlot *s0) {
   [v0 keyUp:e_b_up];
   CHECK(mb_host_non_mod_keys_held() == 0);
 
-  // Synthetic modifier keyDown is ignored.
+  // Synthetic modifier keyDown is ignored (neither held count nor down_seq advances).
+  int32_t seq_before_mod = mb_host_non_mod_key_down_seq();
   NSEvent *e_mod_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
                                        location:NSZeroPoint
                                   modifierFlags:NSEventModifierFlagShift
@@ -1986,18 +1987,124 @@ static void test_mac_non_mod_keys_held(MBView *v0, MBWinSlot *s0) {
                                         keyCode:56];
   [v0 keyDown:e_mod_dn];
   CHECK(mb_host_non_mod_keys_held() == 0);
+  CHECK(mb_host_non_mod_key_down_seq() == seq_before_mod);
 
-  // Focus loss (window_modifiers active=NO) clears stuck physical held keys.
+  // Empty-clipboard Cmd+V chord entirely inside Cmd hold:
+  // Cmd down -> performKeyEquivalent:(Cmd+V) -> V up -> Cmd up.
+  // Even when paste_now emits no key/text callback and non_mod_keys_held() returns to 0 before Cmd up,
+  // non_mod_key_down_seq() advances by exactly +1 (not +2) so modifier-tap detection rejects the chord.
+  {
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    NSString *saved_pb_str = [pb stringForType:NSPasteboardTypeString];
+    [pb clearContents];
+    [w0 makeKeyAndOrderFront:nil];
+    [w0 makeFirstResponder:v0];
+
+    NSEvent *e_cmd_dn = [NSEvent keyEventWithType:NSEventTypeFlagsChanged
+                                         location:NSZeroPoint
+                                    modifierFlags:NSEventModifierFlagCommand
+                                        timestamp:10.26
+                                     windowNumber:w0.windowNumber
+                                          context:nil
+                                       characters:@""
+                      charactersIgnoringModifiers:@""
+                                        isARepeat:NO
+                                          keyCode:55];
+    NSEvent *e_cmd_v_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                           location:NSZeroPoint
+                                      modifierFlags:NSEventModifierFlagCommand
+                                          timestamp:10.27
+                                       windowNumber:w0.windowNumber
+                                            context:nil
+                                         characters:@"v"
+                        charactersIgnoringModifiers:@"v"
+                                          isARepeat:NO
+                                            keyCode:9];
+    NSEvent *e_cmd_v_up = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                           location:NSZeroPoint
+                                      modifierFlags:NSEventModifierFlagCommand
+                                          timestamp:10.28
+                                       windowNumber:w0.windowNumber
+                                            context:nil
+                                         characters:@"v"
+                        charactersIgnoringModifiers:@"v"
+                                          isARepeat:NO
+                                            keyCode:9];
+    NSEvent *e_cmd_up = [NSEvent keyEventWithType:NSEventTypeFlagsChanged
+                                         location:NSZeroPoint
+                                    modifierFlags:0
+                                        timestamp:10.29
+                                     windowNumber:w0.windowNumber
+                                          context:nil
+                                       characters:@""
+                      charactersIgnoringModifiers:@""
+                                        isARepeat:NO
+                                          keyCode:55];
+    [v0 flagsChanged:e_cmd_dn];
+    int32_t seq_at_cmd_dn = mb_host_non_mod_key_down_seq();
+    CHECK(mb_host_non_mod_keys_held() == 0);
+    int key_calls_before_v = non_mod_key_cb_calls;
+    int text_calls_before_v = non_mod_text_cb_calls;
+    BOOL handled = [v0 performKeyEquivalent:e_cmd_v_dn];
+    CHECK(handled == YES);
+    CHECK(non_mod_key_cb_calls == key_calls_before_v);    // empty clipboard: no key callback
+    CHECK(non_mod_text_cb_calls == text_calls_before_v);  // empty clipboard: no text callback
+    CHECK(mb_host_non_mod_keys_held() == 1);
+    CHECK(mb_host_non_mod_key_down_seq() == seq_at_cmd_dn + 1);  // exact +1, no double bump
+    [v0 keyUp:e_cmd_v_up];
+    CHECK(mb_host_non_mod_keys_held() == 0);
+    CHECK(mb_host_non_mod_key_down_seq() == seq_at_cmd_dn + 1);  // never decrements on keyUp
+    [v0 flagsChanged:e_cmd_up];
+    CHECK(mb_host_non_mod_keys_held() == 0);
+    CHECK(mb_host_non_mod_key_down_seq() != seq_at_cmd_dn);      // chord detected at Cmd release
+
+    // Standalone Cmd tap with no intervening non-modifier key keeps down_seq unchanged.
+    [v0 flagsChanged:e_cmd_dn];
+    int32_t seq_standalone = mb_host_non_mod_key_down_seq();
+    [v0 flagsChanged:e_cmd_up];
+    CHECK(mb_host_non_mod_keys_held() == 0);
+    CHECK(mb_host_non_mod_key_down_seq() == seq_standalone);
+
+    // Embedded host-routed Cmd shortcut returning NO from performKeyEquivalent: still advances down_seq by +1.
+    BOOL saved_embed = embed_mode;
+    embed_mode = YES;
+    NSEvent *e_cmd_t_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                           location:NSZeroPoint
+                                      modifierFlags:NSEventModifierFlagCommand
+                                          timestamp:10.295
+                                       windowNumber:w0.windowNumber
+                                            context:nil
+                                         characters:@"t"
+                        charactersIgnoringModifiers:@"t"
+                                          isARepeat:NO
+                                            keyCode:17];
+    int32_t seq_before_embed_t = mb_host_non_mod_key_down_seq();
+    CHECK([v0 performKeyEquivalent:e_cmd_t_dn] == NO);
+    CHECK(mb_host_non_mod_key_down_seq() == seq_before_embed_t + 1);
+    embed_mode = saved_embed;
+
+    if (saved_pb_str) {
+      [pb clearContents];
+      [pb setString:saved_pb_str forType:NSPasteboardTypeString];
+    }
+  }
+
+  // Focus loss (window_modifiers active=NO) clears stuck physical held keys without resetting down_seq.
+  int32_t seq_before_blur = mb_host_non_mod_key_down_seq();
   [v0 keyDown:e_a_dn];
   CHECK(mb_host_non_mod_keys_held() == 1);
+  CHECK(mb_host_non_mod_key_down_seq() == seq_before_blur + 1);
   window_modifiers(0, NO);
   CHECK(mb_host_non_mod_keys_held() == 0);
+  CHECK(mb_host_non_mod_key_down_seq() == seq_before_blur + 1);
 
-  // Programmatic window hide clears stuck physical held keys.
+  // Programmatic window hide clears stuck physical held keys without resetting down_seq.
+  int32_t seq_before_hide = mb_host_non_mod_key_down_seq();
   [v0 keyDown:e_a_dn];
   CHECK(mb_host_non_mod_keys_held() == 1);
   mb_host_window_hide();
   CHECK(mb_host_non_mod_keys_held() == 0);
+  CHECK(mb_host_non_mod_key_down_seq() == seq_before_hide + 1);
   window_hidden = saved_hidden;
 
   // Orphan MBView without a win_slots entry tracks keyDown/keyUp safely.

@@ -43,6 +43,19 @@ static inline int32_t mb_non_mod_keys_count(const MBNonModKeys *s) {
   return s ? (int32_t)s->count : 0;
 }
 
+// Monotonic physical non-modifier key-down counter backing @hostapi.non_mod_key_down_seq.
+// Incremented on every physical non-modifier key-down (never decremented on key-up or
+// cleared on focus loss); wraps cleanly within [0, 0x7fffffff] with unsigned arithmetic.
+static inline int32_t mb_non_mod_seq_bump(uint32_t *seq) {
+  if (!seq) return 0;
+  *seq = (*seq + 1u) & 0x7fffffffu;
+  return (int32_t)*seq;
+}
+
+static inline int32_t mb_non_mod_seq_get(const uint32_t *seq) {
+  return seq ? (int32_t)(*seq & 0x7fffffffu) : 0;
+}
+
 // macOS hardware virtual keyCodes (Carbon HIToolbox/Events.h) for modifier and
 // lock keys. Modifier keys normally arrive via flagsChanged: rather than
 // keyDown:/keyUp:, so this filter guards synthetic or remapped events too.

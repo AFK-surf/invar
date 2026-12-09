@@ -991,6 +991,8 @@ static int32_t win_held_take(uint16_t vk) {
   return 0;
 }
 
+static uint32_t win_non_mod_key_down_seq;
+
 static int win_key_event_is_modifier(HWND h, WPARAM wp, LPARAM lp) {
   uint16_t vk = (uint16_t)wp;
   uint16_t resolved = 0;
@@ -2018,8 +2020,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL: wheel(wp, lp, 0); return 0;
     case WM_MOUSEHWHEEL: wheel(wp, lp, 1); return 0;
     case WM_KEYDOWN:
-      if (!win_key_event_is_modifier(h, wp, lp))
+      if (!win_key_event_is_modifier(h, wp, lp)) {
         mb_non_mod_keys_down(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
+        (void)mb_non_mod_seq_bump(&win_non_mod_key_down_seq);
+      }
       if (outside_cb && wp == VK_SPACE && !(lp & (1L << 30)) && !ws->ime_active)
         outside_cb(MB_OUTSIDE_SPACE, 0, 1);
       if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(0, mods_now());
@@ -2039,8 +2043,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (outside_cb && wp) outside_cb(MB_OUTSIDE_KEY_UP, (int32_t)wp, (int32_t)lp);
       return 0;
     case WM_SYSKEYDOWN:
-      if (!win_key_event_is_modifier(h, wp, lp))
+      if (!win_key_event_is_modifier(h, wp, lp)) {
         mb_non_mod_keys_down(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
+        (void)mb_non_mod_seq_bump(&win_non_mod_key_down_seq);
+      }
       if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(0, mods_now());
       // Alt with a key: a key catcher's shortcut (win_device.h)
       if (ws->key_catching && ws->ime_active && ws->marked_len == 0) {
@@ -4656,6 +4662,11 @@ int32_t mb_host_non_mod_keys_held(void) {
     if (win_slots[k].h) total += mb_non_mod_keys_count(&win_slots[k].phys_non_mod_keys);
   }
   return total;
+}
+
+// Monotonic physical non-modifier key-down counter (@hostapi.non_mod_key_down_seq).
+int32_t mb_host_non_mod_key_down_seq(void) {
+  return mb_non_mod_seq_get(&win_non_mod_key_down_seq);
 }
 
 void mb_host_set_cursor(int32_t kind) {

@@ -2713,6 +2713,12 @@ fn FakeHost::non_mod_keys_held(self : FakeHost) -> Int {
 }
 
 ///|
+/// Monotonic physical non-modifier key-down counter as the test says (Tester::set_non_mod_key_down_seq).
+fn FakeHost::non_mod_key_down_seq(self : FakeHost) -> Int {
+  self.non_mod_key_down_seq
+}
+
+///|
 /// A fake host's pointer held by the window and its game controllers, beside it rather than in it (FakeHost's layout
 /// stays as it was: a field put among others moves the places of those after it in the C of every test program, all
 /// of it compiled again): made as a test first holds the pointer or says controllers, let go as the next run starts.
@@ -4547,6 +4553,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.app_tell = fn(a0, a1) { self.app_tell(a0, a1) }
   h.mods_held = fn() { self.mods_held() }
   h.non_mod_keys_held = fn() { self.non_mod_keys_held() }
+  h.non_mod_key_down_seq = fn() { self.non_mod_key_down_seq() }
   h.pointer_lock = fn(a0) { self.pointer_lock(a0) }
   h.pointer_locked = fn() { self.pointer_locked() }
   h.pointer_delta = fn(a0) { self.pointer_delta(a0) }

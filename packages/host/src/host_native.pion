@@ -363,6 +363,7 @@ extern "C" fn c_app_tell(name : Ptr, name_len : Int64, arg : Ptr, arg_len : Int6
 extern "C" fn c_set_site_name(name : Ptr, name_len : Int64) -> Unit = "pion_host_set_site_name"
 extern "C" fn c_mods_held() -> Int = "mb_host_mods_held"
 extern "C" fn c_non_mod_keys_held() -> Int = "mb_host_non_mod_keys_held"
+extern "C" fn c_non_mod_key_down_seq() -> Int = "mb_host_non_mod_key_down_seq"
 extern "C" fn c_pointer_lock(on : Int) -> Unit = "mb_host_pointer_lock"
 extern "C" fn c_pointer_locked() -> Int = "mb_host_pointer_locked"
 extern "C" fn c_pointer_delta(out : Ptr) -> Unit = "mb_host_pointer_delta"
@@ -631,6 +632,7 @@ fn app_tell(name : String, arg : String) -> Unit {
 fn set_site_name(name : String) -> Unit { c_set_site_name(str_data_ptr(name), name.length().to_int64()) }
 fn mods_held() -> Int { c_mods_held() }
 fn non_mod_keys_held() -> Int { c_non_mod_keys_held() }
+fn non_mod_key_down_seq() -> Int { c_non_mod_key_down_seq() }
 fn pointer_lock(on : Bool) -> Unit { c_pointer_lock(if on { 1 } else { 0 }) }
 fn pointer_locked() -> Bool { c_pointer_locked() != 0 }
 fn pointer_delta(out : FixedArray[Double]) -> Unit { c_pointer_delta(array_data_ptr(out)) }

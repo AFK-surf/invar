@@ -2552,6 +2552,13 @@ pub fn non_mod_keys_held() -> Int {
 }
 
 ///|
+/// Monotonic counter incremented on every physical non-modifier key-down observed by the host
+/// (@hostapi.non_mod_key_down_seq). Under a Tester: as configured via Tester::set_non_mod_key_down_seq.
+pub fn non_mod_key_down_seq() -> Int {
+  hostapi::non_mod_key_down_seq()
+}
+
+///|
 /// `url` handed to the system, outside a frame (an answer that came between frames): as `Ctx::open_url` (on Windows,
 /// synchronous `http://`/`https://`/`mailto:` allowlist validation + asynchronous background STA Shell dispatch;
 /// `true` means accepted for dispatch, and later Shell launch failures are logged only).

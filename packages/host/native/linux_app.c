@@ -1152,6 +1152,8 @@ static void release_space(void) {
   ws->space_keycode = 0;
   if (outside_cb) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
 }
+static uint32_t linux_non_mod_key_down_seq;
+
 // Observe the hardware edges before a focused input method can consume the release.
 static gboolean on_space_event(GtkEventControllerLegacy *controller, GdkEvent *event, gpointer data) {
   (void)controller;
@@ -1172,6 +1174,7 @@ static gboolean on_space_event(GtkEventControllerLegacy *controller, GdkEvent *e
     if (!gdk_key_event_is_modifier(event) && kv != GDK_KEY_Caps_Lock && kv != GDK_KEY_Shift_Lock &&
         kv != GDK_KEY_Num_Lock && kv != GDK_KEY_Scroll_Lock) {
       mb_non_mod_keys_down(&ws->phys_non_mod_keys, (uint32_t)keycode);
+      (void)mb_non_mod_seq_bump(&linux_non_mod_key_down_seq);
     }
     if (outside_cb && !ws->ime_active && !ws->space_keycode && kv == GDK_KEY_space) {
       ws->space_keycode = keycode;
@@ -2904,6 +2907,11 @@ int32_t mb_host_non_mod_keys_held(void) {
     if (win_slots[k].win) total += mb_non_mod_keys_count(&win_slots[k].phys_non_mod_keys);
   }
   return total;
+}
+
+// Monotonic physical non-modifier key-down counter (@hostapi.non_mod_key_down_seq).
+int32_t mb_host_non_mod_key_down_seq(void) {
+  return mb_non_mod_seq_get(&linux_non_mod_key_down_seq);
 }
 
 // The pointer held by the window and game controllers (@hostapi.set_pointer_lock, gamepads): none here.
