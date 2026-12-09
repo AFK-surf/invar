@@ -1081,6 +1081,8 @@ fn select_none() -> Unit {
 /// tree_select_all).
 fn picked_reset() -> Unit {
   select_all_owed.v.set(Option::None)
+  tree_select_last.v = Option::None
+  sel_move_deferred.v = false
   picked.from = no_spot
   picked.to = no_spot
   picked.spans.clear()
@@ -1424,46 +1426,61 @@ fn sel_spot_at(laid : Array[SelTarget], x : Double, y : Double) -> Option[(SelTa
 /// those not laid out now (scrolled out of view) kept as they were while they lie between, let go once they do not
 /// (the one the press went down in kept, empty).
 fn Ctx::select_to(self : Ctx, x : Double, y : Double) -> Unit {
+  self.select_to_changed(x, y) |> ignore
+}
+
+///|
+/// Same as `Ctx::select_to`, returning `true` when the selection endpoints/spans changed (or a
+/// whole-document selection was cleared), or `false` on a no-op move over unchanged tree geometry.
+fn Ctx::select_to_changed(self : Ctx, raw_x : Double, raw_y : Double) -> Bool {
+  let was_all = picked.all is Some(_)
+  let was_from = picked.from
+  let was_to = picked.to
   // (what the pointer picks now its own: a document picked whole no more, tree_select_all)
   picked.all = Option::None
   // (a finger's handle: the end where it was off the finger, not under it)
-  let x = x + picked.grab_x
-  let y = y + picked.grab_y
+  let x = raw_x + picked.grab_x
+  let y = raw_y + picked.grab_y
   // the paragraphs laid out: their words and where they stand in the page, now (a finger's: of the old view it picked
   // in, as a dialog's selection stays in it); only those a press may pick (Ctx::sel_at's old_owner_open): a page's
   // words lying under a modal layer's (a file read over its chat) are no end of what is picked in it, nor between
-  let laid = collections::arr_filter((collections::arr_concat(self.sel_laid(), tree_sels())), fn(t) {
+  let raw_laid = match picked.layer {
+    .TreeScope(_, _) => tree_sels()
+    .OldLayer(_) => self.sel_laid()
+  }
+  let laid = collections::arr_filter(raw_laid, fn(t) {
     t.layer == picked.layer && (!picked.finger || t.island == picked.island) && old_owner_open(t.island)
   })
-
-  let drawn : collections::OrderedMap[SelKey, SelSpan] = collections::ordered_map_new()
-  for t in laid {
-    if !drawn.contains(t.base) {
-      drawn.set(t.base, SelSpan::{ a: 0, b: 0, text: t.text, at: t.at, row_depth: t.row_depth, of: t.of, shape: t.shape, runs: t.runs })
-    }
+  let key_opt = match (picked.layer, view_app.v) {
+    (.TreeScope(_, _), Some(tree)) => tree_sels_key_now(tree)
+    _ => Option::None
+  }
+  let same_geom = match (key_opt, tree_select_last.v) {
+    (Some(k), Some((_, _, _, _, lm, lk))) => lm == picked.made && lk == k
+    _ => false
   }
   let now = fn(s : SelSpot) {
-    match drawn.get(s.base) {
-      Some(d) => SelSpot::{ ..s, at: d.at, row_depth: d.row_depth }
-      Option::None => refresh_spot(s)
+    for t in laid {
+      if t.base == s.base {
+        return SelSpot::{ ..s, at: t.at, row_depth: t.row_depth }
+      }
     }
+    refresh_spot(s)
   }
-  picked.from = now(picked.from)
-  picked.to = match sel_spot_at(laid, x, y) {
+  let mut next_from = now(picked.from)
+  let next_to = match sel_spot_at(laid, x, y) {
     Some((t, off)) =>
     match picked.word {
-      // a finger sliding on from the word its hold picked: by words as its hold finds them (a space the word beside
-      // it: finger_word_at), that word kept whole (Pick::slide's)
       // a finger sliding on from the word its hold picked: by words as its hold finds them (a space the word beside
       // it: finger_word_at), that word kept whole (Pick::slide's)
       Some((ws, we)) => {
         let (s, e) = if picked.snap { cmd_snap_at(t.text, off) } else { finger_word_at(t.text, off) }
         let start = now(SelSpot::{ base: t.base, off: s, at: [], row_depth: t.row_depth })
         if spot_cmp(start, now(ws)) < 0 {
-          picked.from = now(we)
+          next_from = now(we)
           start
         } else {
-          picked.from = now(ws)
+          next_from = now(ws)
           let end = now(SelSpot::{ base: t.base, off: e, at: [], row_depth: t.row_depth })
           if spot_cmp(end, now(we)) > 0 {
             end
@@ -1475,6 +1492,23 @@ fn Ctx::select_to(self : Ctx, x : Double, y : Double) -> Unit {
       Option::None => now(SelSpot::{ base: t.base, off: off, at: [], row_depth: t.row_depth })
     }
     Option::None => now(picked.to)
+  }
+  tree_select_last.v = match key_opt {
+    Some(k) => Some((raw_x, raw_y, picked.grab_x, picked.grab_y, picked.made, k))
+    Option::None => Option::None
+  }
+  if !was_all && same_geom &&
+    next_from.base == was_from.base && next_from.off == was_from.off &&
+    next_to.base == was_to.base && next_to.off == was_to.off {
+    return false
+  }
+  picked.from = next_from
+  picked.to = next_to
+  let drawn : collections::OrderedMap[SelKey, SelSpan] = collections::ordered_map_new()
+  for t in laid {
+    if !drawn.contains(t.base) {
+      drawn.set(t.base, SelSpan::{ a: 0, b: 0, text: t.text, at: t.at, row_depth: t.row_depth, of: t.of, shape: t.shape, runs: t.runs })
+    }
   }
   let (lo, hi) = if spot_cmp(picked.from, picked.to) <= 0 {
     (picked.from, picked.to)
@@ -1513,6 +1547,7 @@ fn Ctx::select_to(self : Ctx, x : Double, y : Double) -> Unit {
   })
   picked.spans = spans
   picked_told()
+  true
 }
 
 ///|
@@ -1944,13 +1979,51 @@ pub fn Ctx::selection_box(self : Ctx) -> Option[(Double, Double, Double, Double)
   let mut y0 = 1.0e9
   let mut x1 = -1.0e9
   let mut y1 = -1.0e9
-  // (of the paragraphs drawn, where they are drawn: those scrolled out of view are nowhere)
-  for t in sels_shown() {
+  let add_target = fn(t : SelTarget) {
     for r in t.picked_rects() {
       x0 = dmin(x0, t.ox + r.0 * t.sc)
       y0 = dmin(y0, t.oy + r.1 * t.sc)
       x1 = dmax(x1, t.ox + (r.0 + r.2) * t.sc)
       y1 = dmax(y1, t.oy + (r.1 + r.3) * t.sc)
+    }
+  }
+  // (of the paragraphs drawn, where they are drawn: those scrolled out of view are nowhere)
+  match picked.layer {
+    .TreeScope(_, _) if picked.all is Option::None => {
+      let mut all_resolved = true
+      picked.spans.each(fn(k, s) {
+        if !all_resolved || s.a >= s.b {
+          return
+        }
+        let (resolved, target) = tree_sel_for_key(k, picked.layer)
+        if !resolved {
+          all_resolved = false
+          return
+        }
+        match target {
+          Some(t) => add_target(t)
+          Option::None => ()
+        }
+      })
+      if !all_resolved {
+        x0 = 1.0e9
+        y0 = 1.0e9
+        x1 = -1.0e9
+        y1 = -1.0e9
+        for t in tree_sels() {
+          add_target(t)
+        }
+      }
+    }
+    .OldLayer(_) => {
+      for t in desk.sels {
+        add_target(t)
+      }
+    }
+    _ => {
+      for t in sels_shown() {
+        add_target(t)
+      }
     }
   }
   if x1 < x0 {
@@ -2061,9 +2134,15 @@ pub fn Ctx::selection_clear(self : Ctx) -> Unit {
 ///|
 /// The pointer moved while picking: the picked words go to it. True once some are (the press is no tap then).
 fn Ctx::select_move(self : Ctx, x : Double, y : Double) -> Bool {
+  self.select_move_changed(x, y).0
+}
+
+///|
+/// Same as `Ctx::select_move`, returning `(has_selection, selection_changed)`.
+fn Ctx::select_move_changed(self : Ctx, x : Double, y : Double) -> (Bool, Bool) {
   if !picked.dragging {
-    return false
+    return (false, false)
   }
-  self.select_to(x, y)
-  collections::arr_any(picked.spans.values(), fn(s) { s.a < s.b })
+  let changed = self.select_to_changed(x, y)
+  (collections::arr_any(picked.spans.values(), fn(s) { s.a < s.b }), changed)
 }

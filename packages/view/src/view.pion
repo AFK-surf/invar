@@ -605,6 +605,7 @@ pub struct Tree {
   scrolled_ats : Array[NodeId]
   mut drawn_revs : Int
   priv mut places_rev : Int
+  priv mut sel_rev : Int
   // per-slot reactive order/park revisions, parked child -> source slot map, portal context origins, & per-node physical-parent revisions.
   priv slot_order_revs : collections::OrderedMap[Int, signals::Signal[Int]]
   priv parked_slots : collections::OrderedMap[Int, Int]
@@ -1016,6 +1017,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     scrolled_ats: [],
     drawn_revs: 1,
     places_rev: 0,
+    sel_rev: 0,
     slot_order_revs: collections::ordered_map_new(),
     parked_slots: collections::ordered_map_new(),
     context_origins: collections::ordered_map_new(),
@@ -3858,6 +3860,28 @@ fn Prop::may_draw(self : Prop) -> Bool {
 }
 
 ///|
+/// Whether changing this property can alter `tree_sels()` text, runs, visibility clipping, or modal layering
+/// without necessarily bumping `places_rev` or `laids`.
+fn Prop::affects_sel(self : Prop) -> Bool {
+  match self {
+    .Clips
+    | .ClipsPast
+    | .Words
+    | .RunsSet
+    | .WordsLook
+    | .WordsCentered
+    | .WordsBreaks
+    | .WordsTabular
+    | .WordsOptical
+    | .Modal
+    | .OverAll
+    | .Stacked
+    | .Nowhere => true
+    _ => false
+  }
+}
+
+///|
 /// Its place among the properties: what the node's table of them keeps it by, an Int (its derived hash a Hasher made for
 /// each look in it, and every binding said, Is or By, looks there).
 fn Prop::ord(self : Prop) -> Int {
@@ -4125,6 +4149,9 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
     (Some(g), Is(v)) if !g.first => {
       if g.owns(prop.ord()) {
         apply(v)
+        if prop.affects_sel() {
+          tree.sel_rev = tree.sel_rev + 1
+        }
         tree.bound_marked(at, phase, moves_hits=moves_hits)
         return
       }
@@ -4140,6 +4167,9 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
   match live {
     Live::Is(v) => {
       apply(v)
+      if prop.affects_sel() {
+        tree.sel_rev = tree.sel_rev + 1
+      }
       tree.bound_marked(at, phase, moves_hits=moves_hits)
       match together {
         Some(g) => {
@@ -4212,6 +4242,9 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
           if changed {
             last.v = Some(v)
             apply(v)
+            if prop.affects_sel() {
+              tree.sel_rev = tree.sel_rev + 1
+            }
             tree.bound_marked(at, phase, moves_hits=moves_hits)
             if tree.binding_answered && !(phase is Phase::Said) {
               tree.answer_mark(at)
@@ -7317,6 +7350,7 @@ pub fn Tree::held_under_by(self : Tree, f : () -> Int) -> Unit {
 pub fn Tree::hold_under(self : Tree, stack : Int) -> Unit {
   if self.held_under != stack {
     self.held_under = stack
+    self.sel_rev = self.sel_rev + 1
     self.hits_bump()
     self.modals_told()
   }
@@ -7592,6 +7626,7 @@ fn Tree::withins_restored(self : Tree) -> Unit {
 
 ///|
 fn Tree::modals_now(self : Tree) -> Unit {
+  self.sel_rev = self.sel_rev + 1
   // (the layers that give the focus: given back from those gone, then to the topmost of those opened, what had it kept
   // first, before what a modal layer keeps from the focus lets it go)
   self.layers_focus_told()
@@ -16417,6 +16452,24 @@ pub fn Tree::drawn_rev(self : Tree, id : NodeId) -> Int {
 /// (Tree::placed_by_clock), node `id` is drawn where it was.
 pub fn Tree::places_rev(self : Tree) -> Int {
   self.places_rev
+}
+
+///|
+/// Monotonic revision of layout, placement, structural order, modals, lent scopes, and drawn-run geometry
+/// (unaffected by paint-only selection highlight updates such as `View::runs_picked`), paired with the current
+/// old-frame modal stack cut (`held_under_now`) and whether the tree has no pending order rebuild, active flight,
+/// or unstarted spatial reveal.
+pub fn Tree::sel_geometry_rev(self : Tree) -> (Int, Int, Int, Int, Int, Int, Int, Bool) {
+  (
+    self.places_rev,
+    self.laids,
+    self.order.length(),
+    self.order_stamp,
+    self.sel_rev,
+    self.words_redone.untracked(),
+    self.held_under_now(),
+    !self.order_due && self.flights.is_empty() && self.reveals.is_empty(),
+  )
 }
 
 ///|

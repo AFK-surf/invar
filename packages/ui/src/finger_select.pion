@@ -229,6 +229,7 @@ fn Ctx::finger_handle_down(self : Ctx, x : Double, y : Double) -> Bool {
         picked.grab_y = h.ey - y
         picked.dragging = true
         picked.list = outer_scroll(self, x, y)
+        tree_select_last.v = Option::None
         picked_told()
         return true
       }
@@ -368,6 +369,7 @@ fn Ctx::finger_select_all(self : Ctx) -> Unit {
   picked.spans = new_spans
   picked.from = SelSpot::{ base: first.base, off: 0, at: first.at, row_depth: first.row_depth }
   picked.to = SelSpot::{ base: last.base, off: utf16::len(last.text), at: last.at, row_depth: last.row_depth }
+  tree_select_last.v = Option::None
   finger_let_go()
   picked_told()
 }
@@ -392,17 +394,55 @@ fn Ctx::paint_finger_ends(self : Ctx) -> Unit {
   } else {
     (picked.to, picked.from)
   }
-  let shown = collections::arr_filter((collections::arr_concat(desk.next_sels, tree_sels())), fn(t) { t.layer == picked.layer && t.island == picked.island })
+  let mut fallback_shown : Option[Array[SelTarget]] = Option::None
+  let find_end = fn(spot_base : SelKey) -> Option[SelTarget] {
+    match picked.layer {
+      .TreeScope(_, _) => {
+        let (resolved, direct) = tree_sel_for_key(spot_base, picked.layer)
+        if resolved {
+          return direct
+        }
+        let shown = match fallback_shown {
+          Some(s) => s
+          Option::None => {
+            let s = collections::arr_filter(tree_sels(), fn(t) { t.layer == picked.layer && t.island == picked.island })
+            fallback_shown = Some(s)
+            s
+          }
+        }
+        let mut on : Option[SelTarget] = Option::None
+        for t in shown {
+          if t.base == spot_base {
+            on = Some(t)
+          }
+        }
+        on
+      }
+      .OldLayer(_) => {
+        let mut on : Option[SelTarget] = Option::None
+        for t in desk.next_sels {
+          if t.layer == picked.layer && t.island == picked.island && t.base == spot_base {
+            on = Some(t)
+          }
+        }
+        on
+      }
+    }
+  }
   let ink = desk.sel_color | 0xFFL
   push_unclipped()
+  let mut same_end_cache : Option[SelTarget] = Option::None
   for k in 0..<2 {
     let spot = if k == 0 { lo } else { hi }
     // (the topmost showing that paragraph)
-    let mut on : Option[SelTarget] = Option::None
-    for t in shown {
-      if t.base == spot.base {
-        on = Some(t)
+    let on = if k == 1 && hi.base == lo.base {
+      same_end_cache
+    } else {
+      let found = find_end(spot.base)
+      if k == 0 {
+        same_end_cache = found
       }
+      found
     }
     guard on is Some(t) else { continue }
     let rects = t.picked_rects()

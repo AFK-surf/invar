@@ -79,6 +79,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/GlyphsAhead.java \
     android/app/src/main/java/dev/invar/TextPieces.java \
     android/app/src/main/java/dev/invar/TextFaces.java \
+    android/app/src/main/java/dev/invar/WordCache.java \
     android/app/src/main/java/dev/invar/UrlOpener.java \
     android/app/src/main/java/dev/invar/UrlParts.java \
     android/app/src/main/java/dev/invar/BrowserSettings.java \
@@ -103,6 +104,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/text/GlyphsAheadTest.java \
     android/text/TextPiecesTest.java \
     android/text/TextFacesTest.java \
+    android/text/WordCacheTest.java \
     android/url/UrlOpenerTest.java \
     android/url/UrlPartsTest.java \
     android/url/BrowserSettingsTest.java \
@@ -126,6 +128,7 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GlyphsAheadTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TextPiecesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TextFacesTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.WordCacheTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlOpenerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlPartsTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.BrowserSettingsTest

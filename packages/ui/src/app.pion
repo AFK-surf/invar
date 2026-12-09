@@ -1493,7 +1493,7 @@ fn pointer_event_now(kind : Int, x : Double, y : Double, button : Int, mods : In
   view_point_said(kind, x, y)
   // (what the tree made once routes elsewhere than to the old view (a press on a node of its own, one outside the old
   // view's island) is no input of the old view's: taped alone, view_host.pion)
-  if (kind <= 3 || view_holds()) && view_pointer(kind, x, y, button, mods=mods, brings=!batched) {
+  if (kind <= 3 || view_holds()) && view_pointer(kind, x, y, button, mods=mods, brings=!batched, more=more) {
     pointed()
     input_taped("pointer", h_event_time(), args)
     // (a press the window's tree took is outside every layer of the old frame's: what it dismisses so, at its moment,
@@ -1507,7 +1507,7 @@ fn pointer_event_now(kind : Int, x : Double, y : Double, button : Int, mods : In
   } else {
     took_input("pointer", h_event_time(), args)
     pointed()
-    old_pointer_now(kind, x, y, button, mods, h_event_time())
+    old_pointer_now(kind, x, y, button, mods, h_event_time(), more=more)
     // (a hold of the old view's it has not made its own, moved: what of the tree's holds it may take it over)
     if kind == 1 {
       view_old_moved(x, y)
@@ -1524,9 +1524,64 @@ fn pointer_event_now(kind : Int, x : Double, y : Double, button : Int, mods : In
 }
 
 ///|
+/// Flush any selection/handle move deferred from intermediate batched touch samples (`more=true`).
+fn flush_deferred_sel_moves() -> Unit {
+  if sel_move_deferred.v {
+    sel_move_deferred.v = false
+    let c = g()
+    if c.down {
+      let x = c.px
+      let y = c.py
+      let t = c.pointer_t
+      if c.handle_drag != 0 {
+        handle_move(c, x, y, t)
+      } else if c.word_drag != 0 {
+        match c.editors.get(c.word_drag) {
+          Some(st) => {
+            match st.local_point(x, y) {
+              Some((lx, ly)) => st.widen_to(lx, ly)
+              Option::None => ()
+            }
+            st.menu = false
+            h_request_frame()
+          }
+          Option::None => ()
+        }
+      } else if picked.dragging {
+        if c.select_move(x, y) {
+          c.active = 0
+        }
+      } else if c.editor_drag {
+        match c.editors.get(c.active) {
+          Some(st) if c.clicks > 1 && (c.press_mods & mod_shift_key) == 0 =>
+          match st.local_point(x, y) {
+            Some((lx, ly)) => st.widen_to(lx, ly, by=if c.clicks == 2 { PickBy::Words } else { .Paragraphs })
+            Option::None => ()
+          }
+          Some(st) =>
+          match (st.tl, st.local_point(x, y)) {
+            (Some(tl), Some((lx, ly))) => st.caret_to_point(tl, lx, ly)
+            _ => ()
+          }
+          Option::None => ()
+        }
+      }
+    }
+  }
+  match tree_field_pending_move.v {
+    Some((fid, fx, fy, fat)) => {
+      tree_field_pending_move.v = Option::None
+      tree_field_moved(fid, fx, fy, fat, more=false) |> ignore
+    }
+    Option::None => ()
+  }
+}
+
+///|
 /// A pointer's event the old frame takes (pointer_in_now's, or a hold the window's tree handed it: view_through_old),
 /// at `t` (the host's event's moment; a hold handed on, when the finger went down).
-fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int, t : Double) -> Unit {
+fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int, t : Double, more? : Bool) -> Unit {
+  let more = more.unwrap_or(false)
   // (a press down, up or called off, a second finger, the pointer gone: what reads what came is built again; a pointer
   // moved is the hand's place, read by what reads it: hand.pion)
   if kind != 1 {
@@ -1583,6 +1638,7 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
     h_log("TOUCH \{kind} \{t.to_string()} \{x.to_string()} \{y.to_string()} \{h_now().to_string()}")
   }
   if kind == 0 {
+    sel_move_deferred.v = false
     let target = hit_in(c.hit_ids, c.hit_rects, x, y)
     // (what follows a press that goes down on it, told: Ctx::follow_press)
     press_follow_down(target, x, y)
@@ -1842,38 +1898,67 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
       // (a page already following the finger back, from the edge: its moves are where it is, Nav's `finger`)
       let edge_following = c.edge == 2
       if c.handle_drag != 0 {
-        handle_move(c, x, y, t)
+        if more {
+          sel_move_deferred.v = true
+          quiet = true
+        } else {
+          sel_move_deferred.v = false
+          handle_move(c, x, y, t)
+        }
       } else if c.word_drag != 0 {
         // sliding on from a long press's word: widened by words (the menu away meanwhile)
-        match c.editors.get(c.word_drag) {
-          Some(st) => {
-            match st.local_point(x, y) {
-              Some((lx, ly)) => st.widen_to(lx, ly)
-              Option::None => ()
+        if more {
+          sel_move_deferred.v = true
+          quiet = true
+        } else {
+          sel_move_deferred.v = false
+          match c.editors.get(c.word_drag) {
+            Some(st) => {
+              match st.local_point(x, y) {
+                Some((lx, ly)) => st.widen_to(lx, ly)
+                Option::None => ()
+              }
+              st.menu = false
+              h_request_frame()
             }
-            st.menu = false
-            h_request_frame()
+            Option::None => ()
           }
-          Option::None => ()
         }
       } else if c.edge > 0 && c.edge_move(x, y, t) {
         quiet = edge_following
-      } else if c.select_move(x, y) {
-        // picking words: the press is no tap
+      } else if picked.dragging && more {
+        sel_move_deferred.v = true
         c.active = 0
+        quiet = true
+      } else if picked.dragging {
+        sel_move_deferred.v = false
+        let (has_sel, changed) = c.select_move_changed(x, y)
+        if has_sel {
+          // picking words: the press is no tap
+          c.active = 0
+        }
+        if !changed && tree_picking() {
+          quiet = true
+        }
       } else if c.editor_drag {
-        match c.editors.get(c.active) {
-          Some(st) if c.clicks > 1 && (c.press_mods & mod_shift_key) == 0 =>
-          match st.local_point(x, y) {
-            Some((lx, ly)) => st.widen_to(lx, ly, by=if c.clicks == 2 { PickBy::Words } else { .Paragraphs })
+        if more {
+          sel_move_deferred.v = true
+          quiet = true
+        } else {
+          sel_move_deferred.v = false
+          match c.editors.get(c.active) {
+            Some(st) if c.clicks > 1 && (c.press_mods & mod_shift_key) == 0 =>
+            match st.local_point(x, y) {
+              Some((lx, ly)) => st.widen_to(lx, ly, by=if c.clicks == 2 { PickBy::Words } else { .Paragraphs })
+              Option::None => ()
+            }
+            Some(st) =>
+            match (st.tl, st.local_point(x, y)) {
+              (Some(tl), Some((lx, ly))) => st.caret_to_point(tl, lx, ly)
+              _ => ()
+            }
             Option::None => ()
           }
-          Some(st) =>
-          match (st.tl, st.local_point(x, y)) {
-            (Some(tl), Some((lx, ly))) => st.caret_to_point(tl, lx, ly)
-            _ => ()
-          }
-          Option::None => ()
         }
       } else if !claim_move(c, x, y) {
         // no one's yet: nothing moves
@@ -1921,6 +2006,9 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
       c.last_t = t
     }
   } else if kind == 2 {
+    if sel_move_deferred.v && c.down {
+      flush_deferred_sel_moves()
+    }
     // a bar's thumb let go: its bar shows a while more
     if c.bar_press_off() {
       return
@@ -2088,6 +2176,7 @@ fn Ctx::bar_press_off(self : Ctx) -> Bool {
 /// view it was on: view_host.pion): no tap, no handle dragged, what it dragged let go where it is.
 fn Ctx::press_called_off(self : Ctx, x : Double, y : Double, t : Double) -> Unit {
   let c = self
+  sel_move_deferred.v = false
   // (a bar's thumb held: let go, its bar shows a while more)
   if c.bar_press_off() {
     return

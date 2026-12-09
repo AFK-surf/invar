@@ -236,6 +236,7 @@ fn touch_in(phase : Int, id : Int, x : Double, y : Double) -> Unit {
       pointer_in(kind, x, y, extra_slot, if kind == 0 { mods_held() } else { 0 }, by=1, more=more)
     } else if !more && moves_batched.v {
       moves_batched.v = false
+      flush_deferred_sel_moves()
       view_pointed(bring=true)
       input_taped("pointer-flush", h_event_time(), [])
     }

@@ -829,21 +829,25 @@ public final class Host {
         retryDueSecretClear();
     }
 
+    private static final WordCache wordCache = new WordCache(locale -> {
+        final android.icu.text.BreakIterator words = android.icu.text.BreakIterator.getWordInstance(locale);
+        return new WordCache.Backend() {
+            @Override public void setText(String text) { words.setText(text); }
+            @Override public int following(int off) { return words.following(off); }
+            @Override public int previous() { return words.previous(); }
+            @Override public int ruleStatus() { return words.getRuleStatus(); }
+            @Override public boolean isWord(int status) { return status >= android.icu.text.BreakIterator.WORD_NUMBER; }
+            @Override public int done() { return android.icu.text.BreakIterator.DONE; }
+        };
+    });
+
     /**
      * The word of `text` around `off` as the system finds words (ICU's BreakIterator, as Compose's text and the
-     * the app app's Pick.kt: a dictionary's words in Chinese and Japanese): start × 2³² + end, or -1 when `off` is in
+     * app's word-level picker: a dictionary's words in Chinese and Japanese): start × 2³² + end, or -1 when `off` is in
      * no word (a space, a mark).
      */
     static double wordAt(String text, int off) {
-        if (text == null || text.isEmpty() || off < 0 || off >= text.length()) return -1;
-        android.icu.text.BreakIterator words = android.icu.text.BreakIterator.getWordInstance();
-        words.setText(text);
-        int end = words.following(off);
-        int status = words.getRuleStatus();
-        int start = words.previous();
-        if (end == android.icu.text.BreakIterator.DONE || start == android.icu.text.BreakIterator.DONE) return -1;
-        if (status < android.icu.text.BreakIterator.WORD_NUMBER) return -1;
-        return start * 4294967296.0 + end;
+        return wordCache.wordAt(text, off, java.util.Locale.getDefault());
     }
 
     static volatile Context urlAppCtx;

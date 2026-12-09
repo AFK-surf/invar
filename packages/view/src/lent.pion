@@ -36,8 +36,10 @@ pub fn View::lends[T](self : View, key : Lent[T], value : T) -> View {
   }
   if found >= 0 {
     lenders[found] = (self, value)
+    self.tree.sel_rev = self.tree.sel_rev + 1
   } else {
     lenders.push((self, value))
+    self.tree.sel_rev = self.tree.sel_rev + 1
     self.owns(fn() {
       let ls = key.lenders
       let len = ls.length()
@@ -48,6 +50,7 @@ pub fn View::lends[T](self : View, key : Lent[T], value : T) -> View {
             ls[i] = ls[last]
           }
           ls.pop() |> ignore
+          self.tree.sel_rev = self.tree.sel_rev + 1
           break
         }
       }
