@@ -11102,8 +11102,18 @@ void main() {
     const browsers = new Set(['r', 'w', 't', 'n', 'l', 'q', 'v']);
     // Modifier-only keys are input too. Other keys keep their normal path, including browser shortcuts.
     const modifiers = new Set(['Shift', 'Control', 'Alt', 'Meta', 'OS']);
+    const nonModExcludedKeys = new Set(['Shift', 'Control', 'Alt', 'Meta', 'OS', 'AltGraph', 'CapsLock', 'NumLock', 'ScrollLock', 'Fn', 'FnLock']);
+    const nonModExcludedCodes = new Set(['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight', 'OSLeft', 'OSRight', 'CapsLock', 'NumLock', 'ScrollLock', 'Fn']);
+    const physNonModKeys = new Map();
+    nonModKeysByWin.set(wid, physNonModKeys);
     const modifierKey = (e) => { if (modifiers.has(e.key)) tellModifiers(modsOf(e), true); };
-    on(win, 'keydown', modifierKey, true);
+    on(win, 'keydown', (e) => {
+      if (!nonModExcludedKeys.has(e.key) && !nonModExcludedCodes.has(e.code)) {
+        const pk = e.code || e.key;
+        if (pk) physNonModKeys.set(pk, { meta: !!e.metaKey });
+      }
+      modifierKey(e);
+    }, true);
     on(win, 'keyup', modifierKey, true);
     const tellSpace = (held) => outside?.(OUTSIDE_SPACE, 0, held ? 1 : 0);
     // Physical key (e.code || e.key) -> { code, meta } dispatched to cb.key on keydown.
@@ -11115,6 +11125,7 @@ void main() {
       cb.key(code, mods);
     };
     const resetKeys = () => {
+      physNonModKeys.clear();
       tellSpace(false);
       if (heldKeys.size) {
         const pending = [...heldKeys.values()];
@@ -11124,6 +11135,16 @@ void main() {
       tellModifiers(0, true);
     };
     on(win, 'keyup', (e) => {
+      if (e.key === 'Meta' || e.key === 'OS') {
+        if (keysCmd() === 8) {
+          for (const [pk, pentry] of physNonModKeys) {
+            if (pentry.meta) physNonModKeys.delete(pk);
+          }
+        }
+      } else {
+        const pk = e.code || e.key;
+        if (pk) physNonModKeys.delete(pk);
+      }
       if (e.code === 'Space') tellSpace(false);
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Meta' || e.key === 'OS') {
@@ -11158,6 +11179,7 @@ void main() {
       }
     });
     on(win, 'blur', resetKeys);
+    on(win, 'pagehide', () => { physNonModKeys.clear(); nonModKeysByWin.delete(wid); });
     on(doc, 'visibilitychange', () => { if (doc.hidden) resetKeys(); });
     const command = (e) => keysCmd() === 8 ? e.metaKey : e.ctrlKey;
     const browserKey = (e, c) => command(e) && ((browsers.has(c) && !(c === 'l' && e.shiftKey)) ||
@@ -12845,7 +12867,13 @@ void main() {
   // keys' going up is never seen.
   let modsNow = 0;
   let escKept = null;
+  const nonModKeysByWin = new Map();
   H.modsHeld = () => modsNow;
+  H.nonModKeysHeld = () => {
+    let n = 0;
+    for (const s of nonModKeysByWin.values()) n += s.size;
+    return n;
+  };
   // How far the system reaches in over the canvas (a phone's notch, its home indicator: the page laid out under them,
   // index.html's viewport-fit=cover), as CSS's env(safe-area-inset-*) says, read off a probe padded by them; said on
   // the system's channel (@hostapi.system_said's `bars`) as it changes, none said while it is none. The soft keyboard

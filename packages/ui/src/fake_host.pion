@@ -2707,6 +2707,12 @@ fn FakeHost::mods_held(self : FakeHost) -> Int {
 }
 
 ///|
+/// Physical non-modifier keys held down as the test says (Tester::set_non_mod_keys_held).
+fn FakeHost::non_mod_keys_held(self : FakeHost) -> Int {
+  self.non_mod_keys
+}
+
+///|
 /// A fake host's pointer held by the window and its game controllers, beside it rather than in it (FakeHost's layout
 /// stays as it was: a field put among others moves the places of those after it in the C of every test program, all
 /// of it compiled again): made as a test first holds the pointer or says controllers, let go as the next run starts.
@@ -4540,6 +4546,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.app_said = fn(a0) { self.app_said(a0) }
   h.app_tell = fn(a0, a1) { self.app_tell(a0, a1) }
   h.mods_held = fn() { self.mods_held() }
+  h.non_mod_keys_held = fn() { self.non_mod_keys_held() }
   h.pointer_lock = fn(a0) { self.pointer_lock(a0) }
   h.pointer_locked = fn() { self.pointer_locked() }
   h.pointer_delta = fn(a0) { self.pointer_delta(a0) }

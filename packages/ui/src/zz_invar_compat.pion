@@ -1380,6 +1380,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     families_given: collections::ordered_map_new(),
     unreadable_fonts: [],
     mods: 0,
+    non_mod_keys: 0,
     clipboard_secret: -1.0,
     clipboard_image: -1,
     clipboard_html: "",

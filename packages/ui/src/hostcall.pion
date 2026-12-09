@@ -129,6 +129,7 @@ pub struct FakeHost {
   priv families_given : collections::OrderedMap[Int, String]
   priv unreadable_fonts : Array[String]
   priv mut mods : Int
+  priv mut non_mod_keys : Int
   priv opened : Array[String]
   priv mut dark : Bool
   priv mut inset : Bool

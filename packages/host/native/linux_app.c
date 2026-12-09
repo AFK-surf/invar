@@ -29,6 +29,7 @@
 #include "linux_launch.h"
 #include "linux_frame_math.h"
 #include "linux_wayland_layer.h"
+#include "non_mod_keys.h"
 #include "url_parts.h"  // what the log says of an address (mb_url_said)
 #include "frame_pace.h"
 #include "post.h"
@@ -74,6 +75,7 @@ typedef struct WinSlot {
     int32_t code;
   } held_keys[32];
   int held_key_count;
+  MBNonModKeys phys_non_mod_keys;
   int key_catching;     // a key catcher's focus in this window (linux_device.h mb_host_key_catch)
   double caret[4];  // x, y, w, h in points, from set_ime
   char *ime_words;  // the field's words (UTF-8) and its selection's ends in them, for the input method
@@ -820,6 +822,7 @@ static int32_t linux_held_take(guint keycode) {
 }
 
 static void linux_held_release_all(void) {
+  mb_non_mod_keys_clear(&ws->phys_non_mod_keys);
   if (!ws->held_key_count) return;
   int32_t codes[32];
   int n = ws->held_key_count;
@@ -1157,16 +1160,23 @@ static gboolean on_space_event(GtkEventControllerLegacy *controller, GdkEvent *e
   int back = win_in(data);
   guint keycode = gdk_key_event_get_keycode(event);
   if (type == GDK_KEY_RELEASE) {
+    mb_non_mod_keys_up(&ws->phys_non_mod_keys, (uint32_t)keycode);
     if (ws->space_keycode == keycode) release_space();
     int32_t code = linux_held_take(keycode);
     if (code && outside_cb) {
       int mods = mods_of(gdk_event_get_modifier_state(event));
       outside_cb(MB_OUTSIDE_KEY_UP, code, mods);
     }
-  } else if (type == GDK_KEY_PRESS && outside_cb && !ws->ime_active && !ws->space_keycode &&
-             gdk_key_event_get_keyval(event) == GDK_KEY_space) {
-    ws->space_keycode = keycode;
-    outside_cb(MB_OUTSIDE_SPACE, 0, 1);
+  } else if (type == GDK_KEY_PRESS) {
+    guint kv = gdk_key_event_get_keyval(event);
+    if (!gdk_key_event_is_modifier(event) && kv != GDK_KEY_Caps_Lock && kv != GDK_KEY_Shift_Lock &&
+        kv != GDK_KEY_Num_Lock && kv != GDK_KEY_Scroll_Lock) {
+      mb_non_mod_keys_down(&ws->phys_non_mod_keys, (uint32_t)keycode);
+    }
+    if (outside_cb && !ws->ime_active && !ws->space_keycode && kv == GDK_KEY_space) {
+      ws->space_keycode = keycode;
+      outside_cb(MB_OUTSIDE_SPACE, 0, 1);
+    }
   }
   win_put_back(back);
   return FALSE;
@@ -2601,6 +2611,7 @@ void mb_host_window_center(void) {}
 
 void mb_host_window_hide(void) {
   window_hidden = 1;
+  mb_non_mod_keys_clear(&win_slots[0].phys_non_mod_keys);
   if (win_slots[0].win) {
     gtk_widget_set_visible(win_slots[0].win, FALSE);
     // (its web views' media suspended now, not only as GTK tells notify::visible)
@@ -2650,6 +2661,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   if (wid < 0 || wid >= MB_WINS || !win_slots[wid].win) return;
   GtkWidget *w = win_slots[wid].win;
   if (!visible) {
+    mb_non_mod_keys_clear(&win_slots[wid].phys_non_mod_keys);
     mb_linux_wayland_layer_on_hide(wid);
     gtk_widget_set_visible(w, FALSE);
     mb_views_set_window_visible(wid, 0);
@@ -2883,6 +2895,15 @@ int32_t mb_host_mods_held(void) {
   GdkSeat *seat = d ? gdk_display_get_default_seat(d) : NULL;
   GdkDevice *kb = seat ? gdk_seat_get_keyboard(seat) : NULL;
   return kb ? mods_of(gdk_device_get_modifier_state(kb)) : 0;
+}
+
+// Physical non-modifier keys currently held down (@hostapi.non_mod_keys_held), independent of IME text consumption.
+int32_t mb_host_non_mod_keys_held(void) {
+  int32_t total = 0;
+  for (int k = 0; k < MB_WINS; k++) {
+    if (win_slots[k].win) total += mb_non_mod_keys_count(&win_slots[k].phys_non_mod_keys);
+  }
+  return total;
 }
 
 // The pointer held by the window and game controllers (@hostapi.set_pointer_lock, gamepads): none here.

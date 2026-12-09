@@ -1425,3 +1425,17 @@ test "Pick::files skips pk_bytes for held items and pick(hold=true, by_path=true
   debug_assert(ended == 42, "pk_end called once")
   set_host(Host::noop())
 }
+
+test "non_mod_keys_held defaults to 0 and delegates to active Host" {
+  set_host(Host::noop())
+  debug_assert(non_mod_keys_held() == 0, "default noop returns 0")
+  let mut held = 2
+  let h = Host::noop()
+  h.non_mod_keys_held = fn() -> Int { held }
+  set_host(h)
+  debug_assert(non_mod_keys_held() == 2, "delegates live count")
+  held = 0
+  debug_assert(non_mod_keys_held() == 0, "tracks release")
+  set_host(Host::noop())
+  debug_assert(non_mod_keys_held() == 0, "restored noop returns 0")
+}

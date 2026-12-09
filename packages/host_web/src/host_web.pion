@@ -42,6 +42,11 @@ pub fn web_mods_held() -> Int {
   mb_web_mods_held()
 }
 
+/// Returns the number of physical non-modifier keys currently held down in the browser.
+pub fn web_non_mod_keys_held() -> Int {
+  mb_web_non_mod_keys_held()
+}
+
 // ---- Exported Wasm callbacks invoked by `web/pion_host_bridge.mjs` ----
 
 extern "C" fn web_cb_frame(w : Double, h : Double, scale : Double, now : Double) -> Unit = "web_frame" {
@@ -140,6 +145,7 @@ extern "C" fn mb_web_wake_after(ms : Double) -> Unit = "mb_web_wake_after"
 extern "C" fn mb_web_own_clock() -> Int = "mb_web_own_clock"
 extern "C" fn mb_web_wheel_kept(kept : Int) -> Unit = "mb_web_wheel_kept"
 extern "C" fn mb_web_mods_held() -> Int = "mb_web_mods_held"
+extern "C" fn mb_web_non_mod_keys_held() -> Int = "mb_web_non_mod_keys_held"
 
 // App callbacks, page lifecycle, appearance & badge
 extern "C" fn mb_web_app_said(name : Ptr, name_len : Int64) -> Ptr = "mb_web_app_said"
@@ -495,6 +501,7 @@ pub fn web_host() -> hostapi::Host {
   h.rows_on_pixels = fn() -> Bool { false }
   h.wheel_kept = fn(kept : Bool) -> Unit { mb_web_wheel_kept(if kept { 1 } else { 0 }) }
   h.mods_held = fn() -> Int { mb_web_mods_held() }
+  h.non_mod_keys_held = fn() -> Int { mb_web_non_mod_keys_held() }
 
   // Multi-window, fullscreen, title, appearance & app callbacks
   h.window_opens = fn() -> Bool { mb_web_windows(0, 0, str_data_ptr(""), 0L) != 0 }

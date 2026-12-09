@@ -15,6 +15,7 @@
 #include "single_instance_env.h"
 #include "win_backdrop.h"
 #include "display_capture_math.h"
+#include "non_mod_keys.h"
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -519,6 +520,108 @@ int main(void) {
     CHECK(mb_screen_index_for_point(100.0, 1081.0, stacked, 3, 1) == 1);
     CHECK(mb_screen_index_for_point(100.0, 1.0, stacked, 3, 1) == 0);
     CHECK(mb_screen_index_for_point(100.0, 0.0, stacked, 3, 1) == 2);
+  }
+
+  // Physical non-modifier held-key tracking (packages/host/native/non_mod_keys.h).
+  {
+    MBNonModKeys ks = {0};
+    CHECK(mb_non_mod_keys_count(NULL) == 0);
+    mb_non_mod_keys_down(NULL, 1);
+    mb_non_mod_keys_up(NULL, 1);
+    mb_non_mod_keys_clear(NULL);
+    CHECK(mb_non_mod_keys_count(&ks) == 0);
+
+    // key == 0 (macOS kVK_ANSI_A) must be tracked identically to non-zero keys.
+    mb_non_mod_keys_down(&ks, 0);
+    CHECK(mb_non_mod_keys_count(&ks) == 1);
+    // Auto-repeat deduplicates.
+    mb_non_mod_keys_down(&ks, 0);
+    CHECK(mb_non_mod_keys_count(&ks) == 1);
+
+    // Multi-key insert and out-of-order release.
+    mb_non_mod_keys_down(&ks, 11);
+    mb_non_mod_keys_down(&ks, 49);
+    CHECK(mb_non_mod_keys_count(&ks) == 3);
+    mb_non_mod_keys_up(&ks, 11);
+    CHECK(mb_non_mod_keys_count(&ks) == 2);
+    mb_non_mod_keys_up(&ks, 11);  // releasing absent key is a no-op
+    CHECK(mb_non_mod_keys_count(&ks) == 2);
+    mb_non_mod_keys_up(&ks, 0);
+    CHECK(mb_non_mod_keys_count(&ks) == 1);
+    mb_non_mod_keys_up(&ks, 49);
+    CHECK(mb_non_mod_keys_count(&ks) == 0);
+
+    // Overflow beyond MB_NON_MOD_KEYS_CAP (32) is bounded and clears cleanly.
+    for (uint32_t i = 0; i < (uint32_t)(MB_NON_MOD_KEYS_CAP + 8); i++) {
+      mb_non_mod_keys_down(&ks, i);
+    }
+    CHECK(mb_non_mod_keys_count(&ks) == MB_NON_MOD_KEYS_CAP);
+    mb_non_mod_keys_clear(&ks);
+    CHECK(mb_non_mod_keys_count(&ks) == 0);
+
+    // macOS modifier keyCode classification (kVK_ANSI_A == 0 is NOT a modifier).
+    CHECK(!mb_mac_keycode_is_modifier(0));
+    CHECK(!mb_mac_keycode_is_modifier(49));
+    for (unsigned short kc = 54; kc <= 63; kc++) {
+      CHECK(mb_mac_keycode_is_modifier(kc));
+    }
+    CHECK(!mb_mac_keycode_is_modifier(53));
+    CHECK(!mb_mac_keycode_is_modifier(64));
+#ifdef __APPLE__
+    CHECK(!mb_mac_keycode_is_modifier(kVK_ANSI_A));
+    CHECK(mb_mac_keycode_is_modifier(kVK_Command));
+    CHECK(mb_mac_keycode_is_modifier(kVK_RightCommand));
+    CHECK(mb_mac_keycode_is_modifier(kVK_Shift));
+    CHECK(mb_mac_keycode_is_modifier(kVK_RightShift));
+    CHECK(mb_mac_keycode_is_modifier(kVK_Option));
+    CHECK(mb_mac_keycode_is_modifier(kVK_RightOption));
+    CHECK(mb_mac_keycode_is_modifier(kVK_Control));
+    CHECK(mb_mac_keycode_is_modifier(kVK_RightControl));
+    CHECK(mb_mac_keycode_is_modifier(kVK_CapsLock));
+    CHECK(mb_mac_keycode_is_modifier(kVK_Function));
+#endif
+
+    // Win32 modifier VK classification & physical scancode pairing (including VK_PROCESSKEY).
+    CHECK(!mb_win_vk_is_modifier('A'));
+    CHECK(!mb_win_vk_is_modifier(0x20));
+    CHECK(!mb_win_vk_is_modifier(0xE5));  // VK_PROCESSKEY
+    CHECK(mb_win_vk_is_modifier(0x10));
+    CHECK(mb_win_vk_is_modifier(0x11));
+    CHECK(mb_win_vk_is_modifier(0x12));
+    CHECK(mb_win_vk_is_modifier(0x14));
+    CHECK(mb_win_vk_is_modifier(0x5B));
+    CHECK(mb_win_vk_is_modifier(0x5C));
+    CHECK(mb_win_vk_is_modifier(0x90));
+    CHECK(mb_win_vk_is_modifier(0x91));
+    for (uint16_t vk = 0xA0; vk <= 0xA5; vk++) {
+      CHECK(mb_win_vk_is_modifier(vk));
+    }
+#ifdef _WIN32
+    CHECK(mb_win_vk_is_modifier(VK_SHIFT));
+    CHECK(mb_win_vk_is_modifier(VK_CONTROL));
+    CHECK(mb_win_vk_is_modifier(VK_MENU));
+    CHECK(mb_win_vk_is_modifier(VK_CAPITAL));
+    CHECK(mb_win_vk_is_modifier(VK_LWIN));
+    CHECK(mb_win_vk_is_modifier(VK_RWIN));
+    CHECK(mb_win_vk_is_modifier(VK_NUMLOCK));
+    CHECK(mb_win_vk_is_modifier(VK_SCROLL));
+    CHECK(mb_win_vk_is_modifier(VK_LSHIFT));
+    CHECK(mb_win_vk_is_modifier(VK_RSHIFT));
+    CHECK(mb_win_vk_is_modifier(VK_LCONTROL));
+    CHECK(mb_win_vk_is_modifier(VK_RCONTROL));
+    CHECK(mb_win_vk_is_modifier(VK_LMENU));
+    CHECK(mb_win_vk_is_modifier(VK_RMENU));
+    CHECK(!mb_win_vk_is_modifier(VK_PROCESSKEY));
+#endif
+    // IME VK_PROCESSKEY down and real 'A' key-up share hardware scancode 0x1E in lParam.
+    uint32_t lp_a_down = (0x1Eu << 16) | 1u;
+    uint32_t lp_a_up = (0x1Eu << 16) | 0xC0000001u;
+    CHECK(mb_win_phys_key(0xE5, lp_a_down) == mb_win_phys_key('A', lp_a_up));
+    // Extended-key bit 24 distinguishes right/nav keys sharing the same base scancode.
+    CHECK(mb_win_phys_key(0x25, (0x4Bu << 16)) != mb_win_phys_key(0x25, (0x14Bu << 16)));
+    // Synthetic SendMessageW with lParam == 0 falls back cleanly to 0x10000 | vk.
+    CHECK(mb_win_phys_key('A', 0) == (0x10000u | (uint32_t)'A'));
+    CHECK(mb_win_phys_key('A', 0) != mb_win_phys_key('B', 0));
   }
 
   if (failed) return 1;

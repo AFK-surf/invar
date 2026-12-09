@@ -49,6 +49,7 @@ pub struct Host {
   pub mut app_tell : (String, String) -> Unit
   pub mut set_site_name : (String) -> Unit
   pub mut mods_held : () -> Int
+  pub mut non_mod_keys_held : () -> Int
   pub mut run : (String, (Double, Double, Double, Double) -> Unit, (Int, Double, Double, Int) -> Unit, (Double, Double, Double, Double, Int) -> Unit, (Int, Int) -> Unit, (Int, String, Int, Int) -> Unit) -> Unit
   pub mut embed_start : Option[((Double, Double, Double, Double) -> Unit, (Int, Double, Double, Int) -> Unit, (Double, Double, Double, Double, Int) -> Unit, (Int, Int) -> Unit, (Int, String, Int, Int) -> Unit) -> Unit]
   pub mut embed_attach : Option[(Ptr, Bool) -> Int]
@@ -393,6 +394,7 @@ pub fn Host::noop() -> Host {
     app_tell: fn(_, _) { () },
     set_site_name: fn(_) { () },
     mods_held: fn() { 0 },
+    non_mod_keys_held: fn() { 0 },
     run: fn(_, _, _, _, _, _) { halt::saying("mbui: no host: an app's main imports mbui/host", loc="host.pion:373:33") },
     embed_start: Option::None,
     embed_attach: Option::None,
@@ -1207,6 +1209,14 @@ pub fn set_site_name(name : String) -> Unit {
 /// key's own modifiers are told): what a drag let go does by them (Finder's ⌥ a copy). None where there is no keyboard.
 pub fn mods_held() -> Int {
   (current.v.mods_held)()
+}
+
+///|
+/// Number of physical non-modifier keys currently held down on the host keyboard, tracked independently of IME /
+/// text-input consumption so modifier-tap detection can distinguish chorded typing (e.g. holding a letter while
+/// tapping Shift) from a standalone modifier tap. Returns 0 when focus is lost or where there is no hardware keyboard.
+pub fn non_mod_keys_held() -> Int {
+  (current.v.non_mod_keys_held)()
 }
 
 ///|
