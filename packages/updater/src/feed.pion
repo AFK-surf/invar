@@ -1,5 +1,5 @@
 // Release feed parsing, Ed25519 signature verification, anti-downgrade checks, and delta artifact selection.
-// Delegates core validation and feed/envelope verification to official `AFK-surf/pion-packages` `updater` (`updater-v0.1.1`).
+// Delegates core validation and feed/envelope verification to official `AFK-surf/pion-packages` `updater` (`updater-v0.1.2`).
 
 import "codec"
 import "hostapi"

@@ -138,8 +138,8 @@ runfs = { path = "packages/runfs" }
 flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.3", subdir = "packages/flate" }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.1", subdir = "packages/crypto" }
 diff = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "diff-v0.2.0", subdir = "packages/diff" }
-updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.1.1", subdir = "packages/updater" }
-png = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "png-v0.1.0", subdir = "packages/png" }
+updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.1.2", subdir = "packages/updater" }
+png = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "png-v0.1.1", subdir = "packages/png" }
 jpeg = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "jpeg-v0.1.1", subdir = "packages/jpeg" }
 thumbhash = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "thumbhash-v0.1.0", subdir = "packages/thumbhash" }
 webp = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "webp-v0.2.2", subdir = "packages/webp" }

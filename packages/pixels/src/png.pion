@@ -187,7 +187,7 @@ pub fn png(w : Int, h : Int, rgba : FixedArray[Byte]) -> Bytes {
 
 ///|
 /// 4-bit indexed-colour pixels (`w` × `h`, `indices` 0..15 per pixel, `palette` 3 bytes per colour, `alphas` 1 byte per
-/// colour) as a PNG (color type 3, bit depth 4, PLTE + tRNS), delegated to official `png` (`png-v0.1.0`).
+/// colour) as a PNG (color type 3, bit depth 4, PLTE + tRNS), delegated to official `png` (`png-v0.1.1`).
 pub fn png_indexed(w : Int, h : Int, palette : FixedArray[Byte], alphas : FixedArray[Byte], indices : FixedArray[Byte]) -> Bytes {
   let pal_b = collections::bytes_from_array(collections::fixed_array_slice_clamp(palette, 0, palette.length()))
   let trns_b = collections::bytes_from_array(collections::fixed_array_slice_clamp(alphas, 0, alphas.length()))

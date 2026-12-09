@@ -501,7 +501,7 @@ fn Deflater::block(self : Deflater, last : Bool) -> Unit {
   for s in cs {
     head = head + cl[s] + cl_extra(s)
   }
-  let own = head + data_bits(ll, dl) < data_bits(fixed_lens, fixed_dist_lens)
+  let own = head + data_bits(ll, dl) < data_bits(fixed_lens.copy(), fixed_dist_lens.copy())
   self.put(if last { 1 } else { 0 }, 1)
   self.put(if own { 2 } else { 1 }, 2)
   let (l, d) = if own {
@@ -518,7 +518,7 @@ fn Deflater::block(self : Deflater, last : Bool) -> Unit {
     }
     (ll, dl)
   } else {
-    (fixed_lens, fixed_dist_lens)
+    (fixed_lens.copy(), fixed_dist_lens.copy())
   }
   let lcodes = codes_of(l)
   let dcodes = codes_of(d)

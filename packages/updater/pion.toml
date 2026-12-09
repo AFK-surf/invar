@@ -7,4 +7,4 @@ license = "MIT"
 codec = { path = "../codec" }
 hostapi = { path = "../hostapi" }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.1", subdir = "packages/crypto" }
-updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.1.1", subdir = "packages/updater" }
+updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.1.2", subdir = "packages/updater" }
