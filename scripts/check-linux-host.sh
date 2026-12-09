@@ -390,7 +390,7 @@ PID_PREMUL=$!
     $CC -O2 -Wall -Wextra -Werror -Wno-unused-function \
       -Ipackages/host/compat -Ipackages/host/native $(pkg-config --cflags gtk4) \
       packages/host/tests/linux_single_instance_test.c -o "$OUT_DIR/linux_single_instance_test" \
-      $(pkg-config --libs gtk4) -lm
+      $(pkg-config --libs gtk4) -lm -ldl
   fi
   if ! command -v dbus-run-session >/dev/null 2>&1; then
     if [ "${CI:-}" = "true" ] || [ "${INVAR_REQUIRE_DBUS:-0}" = "1" ]; then

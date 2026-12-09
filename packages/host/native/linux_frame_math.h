@@ -187,12 +187,63 @@ static inline int mb_linux_select_workarea(const double geom[4], const double wo
   return 0;
 }
 
+// Resolve the target monitor index and logical anchor (out_lx, out_ly) for a StatusNotifierItem
+// Activate(sni_x, sni_y) event:
+//   - On X11 (is_x11 != 0): prefer XQueryPointer root physical coords when available (have_x11_ptr != 0),
+//     falling back to SNI coords, always using prefer_physical=1 so HiDPI X11 physical coordinates
+//     never alias into a secondary monitor's logical bounds or skip scale division.
+//   - On Wayland (is_x11 == 0): use SNI logical coords with prefer_physical=0.
+static inline int mb_linux_resolve_tray_activate(
+    int is_x11, int have_x11_ptr, double ptr_x, double ptr_y, double sni_x, double sni_y,
+    const double *geom4, const double *scales, int n, double *out_lx, double *out_ly) {
+  if (is_x11) {
+    double px = have_x11_ptr ? ptr_x : sni_x;
+    double py = have_x11_ptr ? ptr_y : sni_y;
+    return mb_linux_pick_monitor_for_point(px, py, geom4, scales, n, 1, out_lx, out_ly);
+  }
+  return mb_linux_pick_monitor_for_point(sni_x, sni_y, geom4, scales, n, 0, out_lx, out_ly);
+}
+
 #ifdef GTK_MAJOR_VERSION
+#include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/x11/gdkx.h>
 #endif
+
+static inline int mb_linux_x11_query_root_pointer(GdkDisplay *disp, double *out_x, double *out_y) {
+#ifdef GDK_WINDOWING_X11
+  if (!disp || !GDK_IS_X11_DISPLAY(disp)) return 0;
+  static int tried = 0;
+  static Bool (*fn_query_pointer)(
+      Display *, Window, Window *, Window *, int *, int *, int *, int *, unsigned int *) = NULL;
+  if (!tried) {
+    tried = 1;
+    void *h = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+    if (!h) h = dlopen("libX11.so", RTLD_LAZY | RTLD_LOCAL);
+    if (h) *(void **)&fn_query_pointer = dlsym(h, "XQueryPointer");
+  }
+  if (!fn_query_pointer) return 0;
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  Display *xdisp = gdk_x11_display_get_xdisplay(disp);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  if (!xdisp) return 0;
+  Window root = DefaultRootWindow(xdisp);
+  Window rret = 0, cret = 0;
+  int rx = 0, ry = 0, wx = 0, wy = 0;
+  unsigned int mask = 0;
+  if (!fn_query_pointer(xdisp, root, &rret, &cret, &rx, &ry, &wx, &wy, &mask)) return 0;
+  if (out_x) *out_x = (double)rx;
+  if (out_y) *out_y = (double)ry;
+  return 1;
+#else
+  (void)disp;
+  (void)out_x;
+  (void)out_y;
+  return 0;
+#endif
+}
 
 static inline int mb_linux_monitor_rect(GdkMonitor *mon, int work_area, GdkRectangle *out) {
   if (!mon || !out) return 0;
@@ -261,6 +312,61 @@ static inline GdkMonitor *mb_linux_monitor_at_point(
   }
   double lx = px, ly = py;
   int idx = mb_linux_pick_monitor_for_point(px, py, geoms, scales, (int)n, prefer_physical, &lx, &ly);
+  if (geoms != stack_geom) free(geoms);
+  if (scales != stack_scales) free(scales);
+  if (out_lx) *out_lx = lx;
+  if (out_ly) *out_ly = ly;
+  if (idx < 0 || (guint)idx >= n) idx = 0;
+  return GDK_MONITOR(g_list_model_get_item(ms, (guint)idx));
+}
+
+// Resolve the monitor and logical anchor for a StatusNotifierItem Activate(sni_x, sni_y) event.
+static inline GdkMonitor *mb_linux_tray_monitor_and_point(
+    GdkDisplay *disp, double sni_x, double sni_y, double *out_lx, double *out_ly) {
+  if (!disp) return NULL;
+  int is_x11 = 0;
+  int have_ptr = 0;
+  double ptr_x = 0.0, ptr_y = 0.0;
+#ifdef GDK_WINDOWING_X11
+  if (GDK_IS_X11_DISPLAY(disp)) {
+    is_x11 = 1;
+    have_ptr = mb_linux_x11_query_root_pointer(disp, &ptr_x, &ptr_y);
+  }
+#endif
+  GListModel *ms = gdk_display_get_monitors(disp);
+  if (!ms) return NULL;
+  guint n = g_list_model_get_n_items(ms);
+  if (n == 0) return NULL;
+  double stack_geom[16 * 4];
+  double stack_scales[16];
+  double *geoms = n <= 16 ? stack_geom : (double *)malloc((size_t)n * 4 * sizeof(double));
+  double *scales = n <= 16 ? stack_scales : (double *)malloc((size_t)n * sizeof(double));
+  if (!geoms || !scales) {
+    if (geoms && geoms != stack_geom) free(geoms);
+    if (scales && scales != stack_scales) free(scales);
+    if (out_lx) *out_lx = sni_x;
+    if (out_ly) *out_ly = sni_y;
+    return GDK_MONITOR(g_list_model_get_item(ms, 0));
+  }
+  for (guint i = 0; i < n; i++) {
+    GdkMonitor *m = GDK_MONITOR(g_list_model_get_item(ms, i));
+    GdkRectangle g = {0, 0, 0, 0};
+    double s = 1.0;
+    if (m) {
+      gdk_monitor_get_geometry(m, &g);
+      s = gdk_monitor_get_scale(m);
+      if (s <= 0.0) s = 1.0;
+      g_object_unref(m);
+    }
+    geoms[i * 4 + 0] = (double)g.x;
+    geoms[i * 4 + 1] = (double)g.y;
+    geoms[i * 4 + 2] = (double)g.width;
+    geoms[i * 4 + 3] = (double)g.height;
+    scales[i] = s;
+  }
+  double lx = sni_x, ly = sni_y;
+  int idx = mb_linux_resolve_tray_activate(
+      is_x11, have_ptr, ptr_x, ptr_y, sni_x, sni_y, geoms, scales, (int)n, &lx, &ly);
   if (geoms != stack_geom) free(geoms);
   if (scales != stack_scales) free(scales);
   if (out_lx) *out_lx = lx;

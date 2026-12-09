@@ -136,6 +136,25 @@ static void test_frame_math(void) {
   CHECK(mb_linux_pick_monitor_for_point(4500.0, 500.0, dual_2x, s22, 2, 1, &lx, &ly) == 1);
   CHECK(fabs(lx - 2250.0) < 0.01 && fabs(ly - 250.0) < 0.01);
 
+  // 6b. SNI Activate resolution (`mb_linux_resolve_tray_activate`):
+  //     - X11 dual 2x (0..1920 and 1920..3840): physical (3600, 20) belongs to monitor 0 -> (1800, 10),
+  //       never aliased to monitor 1 logical bounds!
+  //     - X11 single 4K 2x: physical (1500, 20) in left half scales to logical (750, 10),
+  //       never kept unscaled as (1500, 20)!
+  //     - Wayland dual 2x: logical SNI coords select monitor directly without dividing by scale.
+  CHECK(mb_linux_resolve_tray_activate(1, 1, 3600.0, 20.0, 0.0, 0.0, dual_2x, s22, 2, &lx, &ly) == 0);
+  CHECK(fabs(lx - 1800.0) < 0.01 && fabs(ly - 10.0) < 0.01);
+  CHECK(mb_linux_resolve_tray_activate(1, 0, 0.0, 0.0, 3600.0, 20.0, dual_2x, s22, 2, &lx, &ly) == 0);
+  CHECK(fabs(lx - 1800.0) < 0.01 && fabs(ly - 10.0) < 0.01);
+  CHECK(mb_linux_resolve_tray_activate(1, 1, 1500.0, 20.0, 1500.0, 20.0, single_2x, s2, 1, &lx, &ly) == 0);
+  CHECK(fabs(lx - 750.0) < 0.01 && fabs(ly - 10.0) < 0.01);
+  CHECK(mb_linux_resolve_tray_activate(1, 1, 5000.0, 20.0, 0.0, 0.0, dual_2x, s22, 2, &lx, &ly) == 1);
+  CHECK(fabs(lx - 2500.0) < 0.01 && fabs(ly - 10.0) < 0.01);
+  CHECK(mb_linux_resolve_tray_activate(0, 0, 0.0, 0.0, 1800.0, 10.0, dual_2x, s22, 2, &lx, &ly) == 0);
+  CHECK(fabs(lx - 1800.0) < 0.01 && fabs(ly - 10.0) < 0.01);
+  CHECK(mb_linux_resolve_tray_activate(0, 0, 0.0, 0.0, 2200.0, 10.0, dual_2x, s22, 2, &lx, &ly) == 1);
+  CHECK(fabs(lx - 2200.0) < 0.01 && fabs(ly - 10.0) < 0.01);
+
   // 7. NaN & empty input handling.
   CHECK(mb_linux_pick_monitor_for_point(NAN, 10.0, dual_h, s11, 2, 0, &lx, &ly) == 0);
   CHECK(mb_linux_pick_monitor_for_point(10.0, 10.0, dual_h, s11, 0, 0, &lx, &ly) == -1);
@@ -155,6 +174,7 @@ static void test_frame_math(void) {
 typedef int (*x_sync_fn)(Display *, Bool);
 typedef Status (*x_get_attrs_fn)(Display *, Window, XWindowAttributes *);
 typedef Bool (*x_translate_fn)(Display *, Window, Window, int, int, int *, int *, Window *);
+typedef int (*x_move_resize_fn)(Display *, Window, int, int, unsigned int, unsigned int);
 
 static void pump_gtk_x11(Display *xdisp, x_sync_fn fn_sync) {
   for (int i = 0; i < 20; i++) {
@@ -230,11 +250,13 @@ static void test_real_x11_window_frame(void) {
   x_sync_fn fn_sync = NULL;
   x_get_attrs_fn fn_attrs = NULL;
   x_translate_fn fn_trans = NULL;
+  x_move_resize_fn fn_move_resize = NULL;
   *(void **)&fn_sync = dlsym(xh, "XSync");
   *(void **)&fn_attrs = dlsym(xh, "XGetWindowAttributes");
   *(void **)&fn_trans = dlsym(xh, "XTranslateCoordinates");
-  CHECK(fn_sync && fn_attrs && fn_trans);
-  if (!fn_sync || !fn_attrs || !fn_trans) return;
+  *(void **)&fn_move_resize = dlsym(xh, "XMoveResizeWindow");
+  CHECK(fn_sync && fn_attrs && fn_trans && fn_move_resize);
+  if (!fn_sync || !fn_attrs || !fn_trans || !fn_move_resize) return;
 
   GtkWidget *win = gtk_window_new();
   gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
@@ -250,33 +272,59 @@ static void test_real_x11_window_frame(void) {
     fprintf(stderr, "  Case A got (%d, %d, %d, %d) scale=%d\n", rx, ry, rw, rh, sc);
   }
 
-  // Case B: move live window to (850, 190, 280, 400).
-  mb_host_window_set_frame(1, 850.0, 190.0, 280.0, 400.0);
+  // Case B: move live window to (420, 120, 280, 340) — fits inside 1600x1000 even at GDK_SCALE=2 under a WM.
+  mb_host_window_set_frame(1, 420.0, 120.0, 280.0, 340.0);
   CHECK(read_x11_rect(win, fn_sync, fn_attrs, fn_trans, &rx, &ry, &rw, &rh, &sc));
-  CHECK(rx == 850 * sc && ry == 190 * sc && rw == 280 * sc && rh == 400 * sc);
-  if (!(rx == 850 * sc && ry == 190 * sc && rw == 280 * sc && rh == 400 * sc)) {
+  CHECK(rx == 420 * sc && ry == 120 * sc && rw == 280 * sc && rh == 340 * sc);
+  if (!(rx == 420 * sc && ry == 120 * sc && rw == 280 * sc && rh == 340 * sc)) {
     fprintf(stderr, "  Case B got (%d, %d, %d, %d) scale=%d\n", rx, ry, rw, rh, sc);
   }
 
   // Case C: hide -> set_frame -> re-show (tray popover lifecycle).
   mb_host_window_set_visible(1, 0);
   pump_gtk_x11(x11_display_of(disp), fn_sync);
-  mb_host_window_set_frame(1, 120.0, 210.0, 260.0, 360.0);
+  mb_host_window_set_frame(1, 120.0, 140.0, 260.0, 320.0);
   mb_host_window_set_visible(1, 1);
   CHECK(read_x11_rect(win, fn_sync, fn_attrs, fn_trans, &rx, &ry, &rw, &rh, &sc));
-  CHECK(rx == 120 * sc && ry == 210 * sc && rw == 260 * sc && rh == 360 * sc);
-  if (!(rx == 120 * sc && ry == 210 * sc && rw == 260 * sc && rh == 360 * sc)) {
+  CHECK(rx == 120 * sc && ry == 140 * sc && rw == 260 * sc && rh == 320 * sc);
+  if (!(rx == 120 * sc && ry == 140 * sc && rw == 260 * sc && rh == 320 * sc)) {
     fprintf(stderr, "  Case C got (%d, %d, %d, %d) scale=%d\n", rx, ry, rw, rh, sc);
   }
 
   // Case D: invalid args are ignored without disturbing the active frame.
-  mb_host_window_set_frame(1, NAN, 10.0, 260.0, 360.0);
-  mb_host_window_set_frame(1, 10.0, 10.0, 0.0, 360.0);
+  mb_host_window_set_frame(1, NAN, 10.0, 260.0, 320.0);
+  mb_host_window_set_frame(1, 10.0, 10.0, 0.0, 320.0);
   mb_host_window_set_frame(1, 10.0, 10.0, 260.0, -5.0);
   CHECK(read_x11_rect(win, fn_sync, fn_attrs, fn_trans, &rx, &ry, &rw, &rh, &sc));
-  CHECK(rx == 120 * sc && ry == 210 * sc && rw == 260 * sc && rh == 360 * sc);
+  CHECK(rx == 120 * sc && ry == 140 * sc && rw == 260 * sc && rh == 320 * sc);
 
-  // Case E: screen_work_area & screen_work_area_at_cursor return valid positive bounds.
+  // Case E: hide -> show WITHOUT a new set_frame preserves user-driven drag/resize (one-shot semantics).
+  {
+    GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(win));
+    CHECK(surf != NULL && GDK_IS_X11_SURFACE(surf));
+    if (surf && GDK_IS_X11_SURFACE(surf)) {
+      G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+      Window xid = gdk_x11_surface_get_xid(surf);
+      G_GNUC_END_IGNORE_DEPRECATIONS
+      fn_move_resize(x11_display_of(disp), xid, 220 * sc, 110 * sc, (unsigned int)(300 * sc), (unsigned int)(280 * sc));
+      CHECK(read_x11_rect(win, fn_sync, fn_attrs, fn_trans, &rx, &ry, &rw, &rh, &sc));
+      CHECK(rx == 220 * sc && ry == 110 * sc && rw == 300 * sc && rh == 280 * sc);
+      mb_host_window_set_visible(1, 0);
+      pump_gtk_x11(x11_display_of(disp), fn_sync);
+      mb_host_window_set_visible(1, 1);
+      CHECK(read_x11_rect(win, fn_sync, fn_attrs, fn_trans, &rx, &ry, &rw, &rh, &sc));
+      // Must NOT snap back to the old set_frame (120, 140, 260, 320): size stays 300x280 and
+      // position is never overwritten back to (120, 140) (a reparenting WM may re-center on remap,
+      // while raw Xvfb keeps (220, 110)).
+      CHECK(rw == 300 * sc && rh == 280 * sc);
+      CHECK(!(rx == 120 * sc && ry == 140 * sc));
+      if (!(rw == 300 * sc && rh == 280 * sc && !(rx == 120 * sc && ry == 140 * sc))) {
+        fprintf(stderr, "  Case E got (%d, %d, %d, %d) scale=%d\n", rx, ry, rw, rh, sc);
+      }
+    }
+  }
+
+  // Case F: screen_work_area & screen_work_area_at_cursor return valid positive bounds.
   double wa[4] = {0}, fb[4] = {0}, wac[4] = {0}, fbc[4] = {0};
   CHECK(mb_host_screen_work_area(1, wa) == 1 && wa[2] > 0.0 && wa[3] > 0.0);
   CHECK(mb_host_screen_full_bounds(1, fb) == 1 && fb[2] > 0.0 && fb[3] > 0.0);

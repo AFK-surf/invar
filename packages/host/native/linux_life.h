@@ -30,8 +30,8 @@
 #include <glib-unix.h>
 #include <errno.h>
 #include <signal.h>
-#include "mini_json.h"
-#include "linux_frame_math.h"  // the menu the app gives (menu_setup)
+#include "mini_json.h"  // the menu the app gives (menu_setup)
+#include "linux_frame_math.h"
 #include "single_instance_env.h"
 
 static GtkApplication *life_app;  // the app's, registered as the program started (NULL: the program is none)
@@ -662,7 +662,7 @@ static void tray_call(GDBusConnection *c, const char *sender, const char *path, 
         if (args && g_variant_is_of_type(args, G_VARIANT_TYPE("(ii)"))) g_variant_get(args, "(ii)", &x, &y);
         GdkDisplay *d = gdk_display_get_default();
         double lx = (double)x, ly = (double)y;
-        GdkMonitor *mon = mb_linux_monitor_at_point(d, (double)x, (double)y, 0, &lx, &ly);
+        GdkMonitor *mon = mb_linux_tray_monitor_and_point(d, (double)x, (double)y, &lx, &ly);
         GdkRectangle work = {0, 0, 0, 0};
         double scale = 1.0;
         if (mon) {
