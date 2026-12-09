@@ -3041,9 +3041,9 @@ int main(void) {
     {
       // Bucketed live-resize path:
       IDCompositionVisual *saved_dcanvas = dcanvas;
-      int saved_resizing = resizing_win;
+      int saved_resizing = rw->resizing;
       dcanvas = (IDCompositionVisual *)1;
-      resizing_win = 0;
+      rw->resizing = 1;
       chain_w = 256;
       chain_h = 256;
       rw->present_pending = 1;
@@ -3054,7 +3054,7 @@ int main(void) {
       CHECK(rw->present_pending == 0 && rw->present_drop_streak == 0 && rw->present_backoff_until_ms == 0 &&
             rw->present_busy_in_flight == 0);
       dcanvas = saved_dcanvas;
-      resizing_win = saved_resizing;
+      rw->resizing = saved_resizing;
 
       // Full ResizeBuffers path (restore rtv from off_target since FakeSwapChain1::GetBuffer returns E_FAIL):
       chain_w = 64;

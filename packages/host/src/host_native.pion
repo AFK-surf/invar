@@ -127,6 +127,7 @@ extern "C" fn c_embed_detach(wid : Int) -> Unit = "pion_host_embed_detach"
 extern "C" fn c_embed_view(wid : Int) -> Ptr = "pion_host_embed_view"
 extern "C" fn c_embed_container(wid : Int) -> Ptr = "pion_host_embed_container"
 extern "C" fn c_embed_tick() -> Unit = "pion_host_embed_tick"
+extern "C" fn c_embed_set_host_pump(active : Int) -> Unit = "pion_host_embed_set_host_pump"
 
 extern "C" fn c_now() -> Double = "mb_host_now"
 extern "C" fn c_wall_ms() -> Double = "mb_host_wall_ms"
@@ -688,6 +689,10 @@ fn embed_container(wid : Int) -> Ptr {
 
 fn embed_tick() -> Unit {
   c_embed_tick()
+}
+
+fn embed_set_host_pump(active : Bool) -> Unit {
+  c_embed_set_host_pump(if active { 1 } else { 0 })
 }
 
 fn now() -> Double { c_now() }

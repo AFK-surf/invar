@@ -145,11 +145,15 @@ static void test_timer_delay_policy(void) {
   act = mb_win_embed_plan_timer(&ps, 0, now, 1065.0, paced, live, 4, 0, &d);
   assert(act == 1 && d == 50u && ps.timer_deadline_ms == 1065.0);
 
-  // Timer firing resets armed state; idle tick kills timer cleanly.
+  // Timer firing keeps timer_armed=1 (Win32 SetTimer is repeating until KillTimer);
+  // idle tick kills the repeating OS timer cleanly.
   mb_win_embed_on_timer_fired(&ps);
-  assert(ps.timer_armed == 0);
-  act = mb_win_embed_plan_timer(&ps, 0, 1065.0, -1.0, paced, live, 4, 1, &d);
+  assert(ps.timer_armed == 1 && ps.timer_deadline_ms < 0.0);
+  act = mb_win_embed_plan_timer(&ps, 0, 1065.0, -1.0, paced, live, 4, 0, &d);
   assert(act == -1 && ps.timer_armed == 0);
+  // Once killed, another idle tick emits 0 (no redundant KillTimer).
+  act = mb_win_embed_plan_timer(&ps, 0, 1080.0, -1.0, paced, live, 4, 0, &d);
+  assert(act == 0 && ps.timer_armed == 0);
 }
 
 static void test_dual_surface_pump_simulation(void) {
@@ -259,12 +263,133 @@ static void test_dual_surface_pump_simulation(void) {
   assert(slots[1].drawn == 1 && slots[2].drawn == 4 && timer_ms == 0u);
 }
 
+static void test_refresh_cadence_and_trim_policy(void) {
+  // High-refresh displays (240/144/120/90 Hz) clamp to Win32 USER_TIMER_MINIMUM (10 ms)
+  // rather than hardcoding 16 ms; 60 Hz & invalid periods stay at 16 ms.
+  assert(mb_win_embed_frame_cadence_ms(1000.0 / 240.0) == 10u);
+  assert(mb_win_embed_frame_cadence_ms(1000.0 / 144.0) == 10u);
+  assert(mb_win_embed_frame_cadence_ms(1000.0 / 120.0) == 10u);
+  assert(mb_win_embed_frame_cadence_ms(1000.0 / 90.0) == 10u);
+  assert(mb_win_embed_frame_cadence_ms(12.0) == 12u);
+  assert(mb_win_embed_frame_cadence_ms(16.667) == 16u);
+  assert(mb_win_embed_frame_cadence_ms(0.0) == 16u);
+  assert(mb_win_embed_frame_cadence_ms(-5.0) == 16u);
+
+  int live[4] = {0, 1, 1, 0};
+  double paced[4] = {-1.0, -1.0, -1.0, -1.0};
+  assert(mb_win_embed_next_timer_ms_paced(1, 1000.0, -1.0, paced, live, 4, 10u) == 10u);
+  assert(mb_win_embed_next_timer_ms_paced(1, 1000.0, 6000.0, paced, live, 4, 10u) == 10u);
+
+  // Transient child-HWND hide (is_embedded_child=1) must NOT trim to 16x16 or evict VRAM.
+  assert(mb_win_embed_should_trim_on_hide(/*is_embedded_child=*/1, /*root_min=*/0, /*susp=*/0) == 0);
+  // Minimized top-level window or suspended display still trims cleanly.
+  assert(mb_win_embed_should_trim_on_hide(/*is_embedded_child=*/1, /*root_min=*/1, /*susp=*/0) == 1);
+  assert(mb_win_embed_should_trim_on_hide(/*is_embedded_child=*/1, /*root_min=*/0, /*susp=*/1) == 1);
+  // Top-level windows (standalone or opened via win_open inside embed host) keep trim-on-hide.
+  assert(mb_win_embed_should_trim_on_hide(/*is_embedded_child=*/0, /*root_min=*/0, /*susp=*/0) == 1);
+}
+
+static void test_host_vsync_single_clock_and_detach_kill(void) {
+  // 1. Last surface detached before scheduled WM_TIMER fires -> MUST emit KillTimer (-1).
+  MbWinEmbedSched s;
+  mb_win_embed_sched_reset(&s);
+  int live[3] = {0, 1, 0};
+  double paced[3] = {-1.0, -1.0, -1.0};
+  unsigned int d = 0u;
+  int act = mb_win_embed_plan_timer_paced(&s, 0, 0.0, 25.0, paced, live, 3, 0, 10u, &d);
+  assert(act == 1 && d == 25u && s.timer_armed == 1);
+  // Surface detaches before t=25; WM_TIMER fires -> timer_armed stays 1 until KillTimer.
+  live[1] = 0;
+  mb_win_embed_on_timer_fired(&s);
+  assert(s.timer_armed == 1);
+  act = mb_win_embed_plan_timer_paced(&s, 0, 25.0, -1.0, paced, live, 3, 0, 10u, &d);
+  assert(act == -1 && s.timer_armed == 0);
+
+  // 2. Explicit host VSync clock ownership (`mb_win_embed_set_host_pump`):
+  //    a) Default (host_pump_active=0): single-shot mb_embed_tick() preserves immediate
+  //       internal WM_APP/WM_TIMER scheduling (0 ms delay).
+  //    b) host_pump_active=1: 120 consecutive external VSync ticks emit 0 SetTimer calls.
+  //    c) host_pump_active=0 while want_frame=1: immediately arms 10 ms fallback timer
+  //       (<= 10 ms to first fallback frame, zero heuristic timeout stall).
+  mb_win_embed_sched_reset(&s);
+  live[1] = 1;
+  int set_calls = 0, kill_calls = 0;
+  double os_due = -1.0;
+  unsigned int os_period = 0u;
+  auto apply_plan = [&](int any_want, double now_ms, int force_rearm) {
+    unsigned int delay = 0u;
+    int a = mb_win_embed_plan_timer_paced(&s, any_want, now_ms, -1.0, paced, live, 3, force_rearm, 10u, &delay);
+    if (a > 0) {
+      set_calls++;
+      os_period = delay;
+      os_due = now_ms + (double)delay;
+    } else if (a < 0) {
+      kill_calls++;
+      os_due = -1.0;
+      os_period = 0u;
+    }
+  };
+
+  // Single-shot mode (host_pump_active=0): immediate 10 ms timer when want_frame=1.
+  assert(mb_win_embed_host_pump_active(&s) == 0);
+  apply_plan(1, 0.0, 0);
+  assert(set_calls == 1 && os_period == 10u && os_due == 10.0);
+
+  // Hand off to external host VSync pump -> kills fallback timer once, then 0 SetTimer across 120 ticks.
+  mb_win_embed_set_host_pump(&s, 1);
+  apply_plan(1, 5.0, 0);
+  assert(kill_calls == 1 && s.timer_armed == 0 && os_due < 0.0);
+  set_calls = kill_calls = 0;
+  for (int i = 0; i < 120; i++) {
+    double now = 5.0 + i * (1000.0 / 120.0);
+    apply_plan(1, now, 0);
+  }
+  assert(set_calls == 0 && kill_calls == 0 && s.timer_armed == 0);
+
+  // Host hands clock back while animation still wants frames -> immediate 10 ms fallback timer!
+  double handoff_now = 1005.0;
+  mb_win_embed_set_host_pump(&s, 0);
+  apply_plan(1, handoff_now, 0);
+  assert(set_calls == 1 && s.timer_armed == 1 && os_period == 10u && os_due == handoff_now + 10.0);
+}
+
+static void test_embed_bucketed_swapchain_resize(void) {
+  int tw = 0, th = 0;
+  // Initial 360x1080 active resize allocates 512x1280 bucket (1 ResizeBuffers).
+  assert(mb_win_embed_plan_bucket_size(360, 1080, 0, 0, 0, 1, 0, 16384, &tw, &th) == 1);
+  assert(tw == 512 && th == 1280);
+
+  // 200-step resize within [260..512] x [800..1280] while resizing: ZERO ResizeBuffers!
+  int chain_w = tw, chain_h = th;
+  int resize_calls = 0;
+  for (int i = 0; i < 200; i++) {
+    int pw = 260 + (i % 253);
+    int ph = 800 + ((i * 3) % 481);
+    if (mb_win_embed_plan_bucket_size(pw, ph, chain_w, chain_h, 1, 1, 0, 16384, &tw, &th)) {
+      resize_calls++;
+      chain_w = tw;
+      chain_h = th;
+    }
+  }
+  assert(resize_calls == 0);
+
+  // After 180 ms settle, win_resizing clears (can_bucket=0): single reconcile returns
+  // exact (360, 1080) so chain_overallocated == 0 and Present1 dirty rects resume!
+  assert(mb_win_embed_plan_bucket_size(360, 1080, chain_w, chain_h, 1, 0, 0, 16384, &tw, &th) == 1);
+  assert(tw == 360 && th == 1080);
+  // Steady-state idle frames at exact size -> 0 ResizeBuffers.
+  assert(mb_win_embed_plan_bucket_size(360, 1080, 360, 1080, 1, 0, 0, 16384, &tw, &th) == 0);
+}
+
 int main(void) {
   test_burst_coalescing();
   test_in_tick_suppression_and_rearm();
   test_op6_target_resolution();
   test_timer_delay_policy();
   test_dual_surface_pump_simulation();
-  printf("win_embed_sched_test: PASS (burst coalesce, in-tick timer pacing, op6 target/fallback, smart idle timer, dual-surface pump)\n");
+  test_refresh_cadence_and_trim_policy();
+  test_host_vsync_single_clock_and_detach_kill();
+  test_embed_bucketed_swapchain_resize();
+  printf("win_embed_sched_test: PASS (burst coalesce, in-tick timer pacing, op6 target/fallback, smart idle timer, dual-surface pump, refresh cadence/trim, host VSync single-clock, bucketed resize + settle reconcile)\n");
   return 0;
 }

@@ -4682,6 +4682,7 @@ int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg) {
 
   __weak MBView *wv = v;
   __weak MBWinSlot *wslot = slot;
+  __block NSSize lastSize = box.bounds.size;
   id frameObs = [NSNotificationCenter.defaultCenter
       addObserverForName:NSViewFrameDidChangeNotification
                   object:box
@@ -4691,8 +4692,17 @@ int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg) {
                 MBView *sv = wv;
                 MBWinSlot *ss = wslot;
                 if (sv && ss) {
+                  NSWindow *prevWin = ss.win;
                   ss.win = sv.window;
-                  [sv requestFrame];
+                  NSSize curSize = sv.bounds.size;
+                  BOOL sizeChanged = fabs(curSize.width - lastSize.width) > 0.5 ||
+                                     fabs(curSize.height - lastSize.height) > 0.5;
+                  lastSize = curSize;
+                  // Pure origin translations (constant-width slide) need zero Metal redraws;
+                  // live size changes on a visible window already drew synchronously in setFrameSize:.
+                  if (sv.window != prevWin || (sizeChanged && (!sv.window.visible || sv.drawnWithWindowAt <= 0.0))) {
+                    [sv requestFrame];
+                  }
                 }
               }];
   [slot.observers addObject:frameObs];
