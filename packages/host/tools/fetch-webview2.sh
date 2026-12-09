@@ -12,6 +12,12 @@ fi
 mkdir -p "$D"
 curl -sSfL --retry 3 -o "$D/$V.nupkg" "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/$V"
 rm -rf "$D/$V" && mkdir -p "$D/$V"
-(cd "$D/$V" && unzip -q ../$V.nupkg)
+# windows-2022 runner images from 20261207 ship no unzip: fall back to Python's zipfile
+if command -v unzip >/dev/null 2>&1; then
+  (cd "$D/$V" && unzip -q ../$V.nupkg)
+else
+  PY=$(command -v python || command -v python3)  # python first: on Windows python3 can be the Store stub
+  (cd "$D/$V" && "$PY" -m zipfile -e ../$V.nupkg .)
+fi
 rm -f "$D/$V.nupkg"
 echo "fetch-webview2: $V ready"
