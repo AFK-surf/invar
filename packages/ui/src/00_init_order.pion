@@ -1660,7 +1660,7 @@ let messages_in : Array[PendingMessage] = []
 
 let messages_in_head : signals::Ref[Int] = signals::ref_new(0)
 
-let messages_staged : Array[(String, String, Option[Bytes], Int, Int, Int)] = []
+let messages_staged : Array[(String, String, Option[Bytes], Int, Int, Int, Int)] = []
 
 let messages_staged_head : signals::Ref[Int] = signals::ref_new(0)
 
@@ -1676,7 +1676,9 @@ let frame_take_ran_this_frame : signals::Ref[Bool] = signals::ref_new(false)
 
 let frame_said_atomic_group : signals::Ref[Int] = signals::ref_new(0)
 
-let frame_started_span : signals::Ref[Int] = signals::ref_new(0)
+let frame_exec_orders : Array[Int] = []
+
+let messages_active_skips : Array[(Int, Int, String, Int)] = []
 
 let frame_said_declined_overrun : signals::Ref[Bool] = signals::ref_new(false)
 
@@ -1697,7 +1699,7 @@ let frame_budget_seq : signals::Ref[Int] = signals::ref_new(0)
 
 let messages_atomic_group_seq : signals::Ref[Int] = signals::ref_new(0)
 
-let messages_supersede_span_seq : signals::Ref[Int] = signals::ref_new(0)
+let messages_order_seq : signals::Ref[Int] = signals::ref_new(0)
 
 let messages_snap_ordinary : signals::Ref[Bool] = signals::ref_new(false)
 

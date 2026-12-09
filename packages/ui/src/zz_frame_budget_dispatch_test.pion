@@ -2468,3 +2468,65 @@ test "p4 messages: invalidating mid-span item or span target stops deadline bypa
   let out2 = log2.join(",")
   p4_assert(out2 == "restart,one,two" && peak2 <= 6.0, "invalidated span target must stop deadline bypass for remaining items: peak=\{peak2}ms out=\{out2}")
 }
+
+///|
+test "p4 messages: overlapping spans distinguish callback before vs inside surviving span when first span is invalidated" {
+  let plan_same_ch = fn(came : Array[Option[(String, Option[Bytes])]]) -> Array[Int] {
+    let out = Array::make(came.length(), -1)
+    let mut last = -1
+    for i = came.length() - 1; i >= 0; i = i - 1 {
+      if came[i] is Some(_) {
+        if last > i {
+          out[i] = last
+        } else {
+          last = i
+        }
+      }
+    }
+    out
+  }
+  let run_order = fn(call_before_b_old : Bool) -> (Double, String) {
+    let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+    let clock = signals::ref_new(0.0)
+    let log : Array[String] = []
+    set_work_clock(Some(fn() { clock.v }))
+    on_messages_supersede("p4_ov_a", plan_same_ch)
+    on_messages_supersede("p4_ov_b", plan_same_ch)
+    on_message("p4_ov_a", fn(json, _) { log.push("A:" + json) })
+    on_message("p4_ov_b", fn(json, _) {
+      clock.v += 6.0
+      log.push("B:" + json)
+    })
+    on_message("p4_ov_call", fn(_, _) {
+      clock.v += 6.0
+      log.push("call")
+      invalidate_channel("p4_ov_a")
+    })
+    t.post("p4_ov_a", "old")
+    if call_before_b_old {
+      t.post("p4_ov_call", "c")
+      t.post("p4_ov_b", "old")
+    } else {
+      t.post("p4_ov_b", "old")
+      t.post("p4_ov_call", "c")
+    }
+    t.post("p4_ov_a", "new")
+    t.post("p4_ov_b", "new")
+    let mut peak = 0.0
+    for _ in 0..<4 {
+      let s = clock.v
+      t.frame()
+      let dt = clock.v - s
+      if dt > peak {
+        peak = dt
+      }
+    }
+    set_work_clock(None)
+    t.dispose()
+    (peak, log.join(","))
+  }
+  let before = run_order(true)
+  let inside = run_order(false)
+  p4_assert(before.1 == "call,B:new" && before.0 <= 6.0, "callback before surviving B span must allow B to yield: peak=\{before.0} out=\{before.1}")
+  p4_assert(inside.1 == "call,B:new" && inside.0 == 12.0, "callback inside surviving B span must commit B in same frame: peak=\{inside.0} out=\{inside.1}")
+}
