@@ -65,6 +65,22 @@ pub fn on_messages_ahead(channel : String, ahead : (Array[Option[(String, Option
 }
 
 ///|
+/// Inspect a bounded lookahead prefix of pending messages on `channel` (other channels `None`) before
+/// dispatch and return, for each index `i`, either the index `j > i` of a later message in the same
+/// prefix on `channel` that strictly supersedes item `i`, or `-1` if item `i` is not superseded.
+///
+/// Superseded items are dropped by the framework before `on_message_said` / `on_message` without
+/// consumer-side pending state. Under frame budgeting, any slice that skips item `i` automatically
+/// commits through `j` (unless `channel` is invalidated) while independent slow messages still stop
+/// strictly at the first deadline overrun. Not called while recording a tape (`taping()`).
+pub fn on_messages_supersede(
+  channel : String,
+  supersede : (Array[Option[(String, Option[Bytes])]]) -> Array[Int],
+) -> Unit {
+  message_supersede.set(channel, supersede)
+}
+
+///|
 /// A Tester's messages posted and not taken by a frame yet (the fake host's queue), oldest first.
 // moved to 00_init_order.pion: fake_posted
 
@@ -180,7 +196,7 @@ pub fn invalidate_channel(channel : String) -> Unit {
   channel_epochs.set(channel, ep)
   hostapi::post_drop(channel)
   if !messages_in_empty() {
-    let kept : Array[(String, String, Option[Bytes], Int, Bool)] = []
+    let kept : Array[(String, String, Option[Bytes], Int, Bool, Bool)] = []
     for i in messages_in_head.v..<messages_in.length() {
       let m = messages_in[i]
       if m.0 != channel || m.3 == ep {
@@ -191,19 +207,7 @@ pub fn invalidate_channel(channel : String) -> Unit {
     messages_in_head.v = 0
     messages_in.extend(kept)
   }
-  if !messages_staged_empty() {
-    let kept : Array[(String, String, Option[Bytes], Int)] = []
-    for i in messages_staged_head.v..<messages_staged.length() {
-      let m = messages_staged[i]
-      if m.0 != channel || m.3 == ep {
-        kept.push(m)
-      }
-    }
-    messages_staged.clear()
-    messages_staged_head.v = 0
-    messages_staged.extend(kept)
-  }
-  if messages_tail_left.v && messages_in_empty() && messages_staged_empty() && hostapi::post_peek_bytes() < 0 {
+  if messages_tail_left.v && messages_in_empty() && hostapi::post_peek_bytes() < 0 {
     messages_tail_left.v = false
   }
 }
@@ -230,6 +234,16 @@ fn messages_in_clear() -> Unit {
 }
 
 ///|
+fn frame_budget_enabled() -> Bool {
+  !taping() && !replay_mode.v && (frame_work_budget_ms.v > 0.0 || frame_msgs_max.v > 0 || frame_msgs_max_bytes.v > 0)
+}
+
+///|
+fn frame_budget_exceeded_now() -> Bool {
+  frame_budget_deadline_ms.v >= 0.0 && work_now() >= frame_budget_deadline_ms.v
+}
+
+///|
 fn messages_staged_empty() -> Bool {
   messages_staged_head.v >= messages_staged.length()
 }
@@ -241,30 +255,18 @@ fn messages_staged_clear() -> Unit {
 }
 
 ///|
-fn messages_staged_prepend(items : Array[(String, String, Option[Bytes], Int)], from : Int) -> Unit {
-  if from >= items.length() {
-    return
+fn messages_staged_drop_stale() -> Unit {
+  while !messages_staged_empty() {
+    let m = messages_staged[messages_staged_head.v]
+    if channel_epoch(m.0) != m.3 {
+      messages_staged_head.v += 1
+    } else {
+      break
+    }
   }
-  let merged : Array[(String, String, Option[Bytes], Int)] = []
-  for i in from..<items.length() {
-    merged.push(items[i])
+  if messages_staged_empty() {
+    messages_staged_clear()
   }
-  for i in messages_staged_head.v..<messages_staged.length() {
-    merged.push(messages_staged[i])
-  }
-  messages_staged.clear()
-  messages_staged_head.v = 0
-  messages_staged.extend(merged)
-}
-
-///|
-fn frame_budget_enabled() -> Bool {
-  !taping() && !replay_mode.v && (frame_work_budget_ms.v > 0.0 || frame_msgs_max.v > 0 || frame_msgs_max_bytes.v > 0)
-}
-
-///|
-fn frame_budget_exceeded_now() -> Bool {
-  frame_budget_deadline_ms.v >= 0.0 && work_now() >= frame_budget_deadline_ms.v
 }
 
 ///|
@@ -404,7 +406,7 @@ fn can_admit_next_budgeted(next_bytes : Int, extra_count~ : Int = 0, extra_bytes
   true
 }
 
-fn dispatch_one_said_budgeted(channel : String, json : String, bytes : Option[Bytes], ep : Int, item_bytes : Int) -> Bool {
+fn dispatch_one_said_budgeted(channel : String, json : String, bytes : Option[Bytes], ep : Int, item_bytes : Int, ahead_atomic~ : Bool = false) -> Bool {
   if channel_epoch(channel) != ep {
     return true
   }
@@ -417,6 +419,7 @@ fn dispatch_one_said_budgeted(channel : String, json : String, bytes : Option[By
         taped = true
       }
       let handled = signals::ref_new(false)
+      let ran = signals::ref_new(false)
       // Commit reactive batch per admitted item so synchronous signal effects run before the next
       // item's frame-budget admission check samples `work_now()`.
       view_event(fn() {
@@ -424,26 +427,31 @@ fn dispatch_one_said_budgeted(channel : String, json : String, bytes : Option[By
           handled.v = true
           return
         }
+        ran.v = true
         handled.v = said(json, bytes)
       }, what="messages")
-      if handled.v {
-        if channel_epoch(channel) == ep {
-          frame_msgs_popped.v += 1
-          frame_msgs_bytes.v += item_bytes
-          messages_handed.v += 1
-        }
+      if ran.v && handled.v {
+        // Always charge executed work even if the callback invalidated its own channel.
+        frame_msgs_popped.v += 1
+        frame_msgs_bytes.v += item_bytes
+        messages_handed.v += 1
         true
-      } else {
-        if channel_epoch(channel) == ep {
-          // Do not charge budget yet: `take_messages()` counts it once when `hand_on` runs.
-          messages_in.push((channel, json, bytes, ep, taped))
-        }
+      } else if handled.v {
+        true
+      } else if channel_epoch(channel) == ep {
+        // Do not charge budget yet: `take_messages()` counts it once when `hand_on` runs.
+        messages_in.push((channel, json, bytes, ep, taped, ahead_atomic))
         false
+      } else {
+        // Callback invalidated its own channel and declined: charge the executed work and drop.
+        frame_msgs_popped.v += 1
+        frame_msgs_bytes.v += item_bytes
+        true
       }
     }
     Option::None => {
       // Do not charge budget yet: `take_messages()` counts it once when `hand_on` runs.
-      messages_in.push((channel, json, bytes, ep, false))
+      messages_in.push((channel, json, bytes, ep, false, ahead_atomic))
       false
     }
   }
@@ -458,7 +466,8 @@ fn messages_arrive() -> Unit {
     let came : Array[(String, String, Option[Bytes], Int)] = []
     if !messages_staged_empty() {
       for i in messages_staged_head.v..<messages_staged.length() {
-        came.push(messages_staged[i])
+        let m = messages_staged[i]
+        came.push((m.0, m.1, m.2, m.3))
       }
       messages_staged_clear()
     }
@@ -470,125 +479,220 @@ fn messages_arrive() -> Unit {
     messages_take(came)
   } else {
     hostapi::post_take() |> ignore
-    // Only pull for `said` dispatch while `messages_in` is empty (strict FIFO).
-    if messages_in_empty() && (!messages_staged_empty() || hostapi::post_peek_bytes() >= 0) {
-      if message_ahead.is_empty() {
-        // No lookahead observers: stream one item at a time with per-item reactive commit.
-        while messages_in_empty() {
-          if !messages_staged_empty() {
-            let m = messages_staged[messages_staged_head.v]
-            if channel_epoch(m.0) != m.3 {
-              messages_staged_head.v += 1
-              if messages_staged_empty() {
-                messages_staged_clear()
+    // Only pull for `said` dispatch while `messages_in` is empty (strict FIFO:
+    // `messages_in` < `messages_staged` < host `post_taken`).
+    while messages_in_empty() {
+      messages_staged_drop_stale()
+      let from_staged = !messages_staged_empty()
+      let next_bytes = if from_staged {
+        messages_staged[messages_staged_head.v].4
+      } else {
+        hostapi::post_peek_bytes()
+      }
+      if next_bytes < 0 {
+        break
+      }
+      if !can_admit_next_budgeted(next_bytes) {
+        messages_tail_left.v = true
+        break
+      }
+      let lead_channel = if from_staged {
+        messages_staged[messages_staged_head.v].0
+      } else {
+        guard hostapi::post_next() is Some((channel, json, b)) else { break }
+        let bytes = if b.length() > 0 { Some(b) } else { Option::None }
+        let ep = channel_epoch(channel)
+        if !message_supersede.contains(channel) && !message_ahead.contains(channel) {
+          if !dispatch_one_said_budgeted(channel, json, bytes, ep, next_bytes) {
+            break
+          }
+          continue
+        }
+        messages_staged.push((channel, json, bytes, ep, next_bytes))
+        channel
+      }
+      if !message_supersede.contains(lead_channel) && !message_ahead.contains(lead_channel) {
+        let m = messages_staged[messages_staged_head.v]
+        messages_staged_head.v += 1
+        if messages_staged_empty() {
+          messages_staged_clear()
+        }
+        if !dispatch_one_said_budgeted(m.0, m.1, m.2, m.3, m.4) {
+          break
+        }
+      } else if message_supersede.contains(lead_channel) {
+        // Pull a bounded lookahead window into `messages_staged` (respecting `max_msgs` / `max_bytes`
+        // before copying from host), ask `supersede` which indices are superseded by later items in
+        // this window, skip superseded items in O(1) without consumer `voided` state, commit through
+        // any open superseding target, and stop strictly at the first deadline overrun once all
+        // skipped items have reached their superseding targets.
+        let supersede_lookahead = 16
+        let mut staged_count = messages_staged.length() - messages_staged_head.v
+        let mut staged_bytes = 0
+        for i in messages_staged_head.v..<messages_staged.length() {
+          staged_bytes += messages_staged[i].4
+        }
+        while staged_count < supersede_lookahead {
+          let pb = hostapi::post_peek_bytes()
+          if pb < 0 {
+            break
+          }
+          if !can_admit_next_budgeted(pb, extra_count=staged_count, extra_bytes=staged_bytes) {
+            break
+          }
+          guard hostapi::post_next() is Some((c2, j2, b2)) else { break }
+          let bs2 = if b2.length() > 0 { Some(b2) } else { Option::None }
+          messages_staged.push((c2, j2, bs2, channel_epoch(c2), pb))
+          staged_count += 1
+          staged_bytes += pb
+        }
+        let base = messages_staged_head.v
+        let win_len = messages_staged.length() - base
+        let sup : Array[Int] = if !taping() {
+          match message_supersede.get(lead_channel) {
+            Some(f) => {
+              let view_arr : Array[Option[(String, Option[Bytes])]] = []
+              for k in 0..<win_len {
+                let m = messages_staged[base + k]
+                if m.0 == lead_channel && channel_epoch(m.0) == m.3 {
+                  view_arr.push(Some((m.1, m.2)))
+                } else {
+                  view_arr.push(Option::None)
+                }
               }
-              continue
+              f(view_arr)
             }
-            let nb = message_byte_len(m.0, m.1, m.2)
-            if !can_admit_next_budgeted(nb) {
+            Option::None => []
+          }
+        } else {
+          []
+        }
+        let mut must_reach = -1
+        let mut fell_to_handler = false
+        let mut stop_outer = false
+        let mut k = 0
+        while k < win_len {
+          let m = messages_staged[base + k]
+          if channel_epoch(m.0) != m.3 {
+            messages_staged_head.v = base + k + 1
+            k += 1
+            continue
+          }
+          if k > must_reach && k > 0 {
+            if !can_admit_next_budgeted(m.4) {
               messages_tail_left.v = true
+              stop_outer = true
               break
             }
-            messages_staged_head.v += 1
-            if messages_staged_empty() {
-              messages_staged_clear()
-            }
-            if !dispatch_one_said_budgeted(m.0, m.1, m.2, m.3, nb) {
-              break
-            }
-          } else {
-            let next_bytes = hostapi::post_peek_bytes()
-            if next_bytes < 0 {
-              break
-            }
-            if !can_admit_next_budgeted(next_bytes) {
-              messages_tail_left.v = true
-              break
-            }
-            guard hostapi::post_next() is Some((channel, json, b)) else { break }
-            let bytes = if b.length() > 0 { Some(b) } else { Option::None }
-            let ep = channel_epoch(channel)
-            if !dispatch_one_said_budgeted(channel, json, bytes, ep, next_bytes) {
+            if m.0 != lead_channel && (message_supersede.contains(m.0) || message_ahead.contains(m.0)) {
               break
             }
           }
+          if m.0 == lead_channel && k < sup.length() {
+            let target = sup[k]
+            if target > k && target < win_len {
+              let tm_item = messages_staged[base + target]
+              if tm_item.0 == lead_channel && channel_epoch(lead_channel) == tm_item.3 {
+                if target > must_reach {
+                  must_reach = target
+                }
+                messages_staged_head.v = base + k + 1
+                k += 1
+                continue
+              }
+            }
+          }
+          messages_staged_head.v = base + k + 1
+          if !dispatch_one_said_budgeted(m.0, m.1, m.2, m.3, m.4, ahead_atomic=(k <= must_reach)) {
+            // Move remaining items up to `must_reach` into `messages_in` with `ahead_atomic=true`
+            // so `take_messages` commits them in strict FIFO inside this frame.
+            let mut j = k + 1
+            while j <= must_reach && j < win_len {
+              let mj = messages_staged[base + j]
+              messages_staged_head.v = base + j + 1
+              if channel_epoch(mj.0) == mj.3 {
+                messages_in.push((mj.0, mj.1, mj.2, mj.3, false, true))
+              }
+              j += 1
+            }
+            fell_to_handler = true
+            break
+          }
+          k += 1
+        }
+        if messages_staged_empty() {
+          messages_staged_clear()
+        }
+        if fell_to_handler || stop_outer {
+          break
         }
       } else {
-        // Lookahead observers registered (`on_messages_ahead`): stage a bounded FIFO prefix
-        // respecting count/byte caps, show the full bounded prefix to `ahead` (with `None` for
-        // other channels so coalescing such as delta+whole works), then commit each item in its
-        // own `view_event` and re-stage any unrun tail if the frame deadline triggers mid-prefix.
-        let lookahead_cap = 64
-        let came : Array[(String, String, Option[Bytes], Int)] = []
-        let mut staged_count = 0
-        let mut staged_bytes = 0
-        while staged_count < lookahead_cap {
-          if !messages_staged_empty() {
-            let m = messages_staged[messages_staged_head.v]
-            if channel_epoch(m.0) != m.3 {
-              messages_staged_head.v += 1
-              if messages_staged_empty() {
-                messages_staged_clear()
-              }
-              continue
-            }
-            let nb = message_byte_len(m.0, m.1, m.2)
-            if !can_admit_next_budgeted(nb, extra_count=staged_count, extra_bytes=staged_bytes) {
-              break
-            }
+        // Legacy `on_messages_ahead`: pull a bounded atomic chunk (<= 8 items, respecting `max_msgs`
+        // and `max_bytes`), show that exact chunk to `ahead` (with `None` for other channels), and
+        // commit every item of the chunk in this same frame so consumer lookahead state is never
+        // stranded across frame boundaries or producer restarts.
+        let ahead_chunk_max = 8
+        let came : Array[(String, String, Option[Bytes], Int, Int)] = []
+        let mut chunk_count = 0
+        let mut chunk_bytes = 0
+        while chunk_count < ahead_chunk_max && !messages_staged_empty() {
+          let m = messages_staged[messages_staged_head.v]
+          if channel_epoch(m.0) != m.3 {
             messages_staged_head.v += 1
-            if messages_staged_empty() {
-              messages_staged_clear()
+            continue
+          }
+          if chunk_count > 0 && !can_admit_next_budgeted(m.4, extra_count=chunk_count, extra_bytes=chunk_bytes) {
+            break
+          }
+          messages_staged_head.v += 1
+          came.push(m)
+          chunk_count += 1
+          chunk_bytes += m.4
+        }
+        if messages_staged_empty() {
+          messages_staged_clear()
+        }
+        while chunk_count < ahead_chunk_max && messages_staged_empty() {
+          let pb = hostapi::post_peek_bytes()
+          if pb < 0 {
+            break
+          }
+          if !can_admit_next_budgeted(pb, extra_count=chunk_count, extra_bytes=chunk_bytes) {
+            break
+          }
+          guard hostapi::post_next() is Some((c2, j2, b2)) else { break }
+          let bs2 = if b2.length() > 0 { Some(b2) } else { Option::None }
+          came.push((c2, j2, bs2, channel_epoch(c2), pb))
+          chunk_count += 1
+          chunk_bytes += pb
+        }
+        if !taping() {
+          message_ahead.each(fn(ch, ahead) {
+            if collections::arr_iter(came).any(fn(m) { m.0 == ch && channel_epoch(m.0) == m.3 }) {
+              ahead(collections::arr_map(came, fn(m) { if m.0 == ch && channel_epoch(m.0) == m.3 { Some((m.1, m.2)) } else { None } }))
             }
-            came.push(m)
-            staged_count += 1
-            staged_bytes += nb
+          })
+        }
+        let mut fell_to_handler = false
+        for m in came {
+          if channel_epoch(m.0) != m.3 {
+            continue
+          }
+          if !fell_to_handler && messages_in_empty() {
+            if !dispatch_one_said_budgeted(m.0, m.1, m.2, m.3, m.4, ahead_atomic=true) {
+              fell_to_handler = true
+            }
           } else {
-            let next_bytes = hostapi::post_peek_bytes()
-            if next_bytes < 0 {
-              break
-            }
-            if !can_admit_next_budgeted(next_bytes, extra_count=staged_count, extra_bytes=staged_bytes) {
-              break
-            }
-            guard hostapi::post_next() is Some((channel, json, b)) else { break }
-            let bytes = if b.length() > 0 { Some(b) } else { Option::None }
-            came.push((channel, json, bytes, channel_epoch(channel)))
-            staged_count += 1
-            staged_bytes += next_bytes
+            // Preserve atomic commit of the promised `ahead` chunk inside this frame's `take_messages`.
+            messages_in.push((m.0, m.1, m.2, m.3, false, true))
           }
         }
-        if !came.is_empty() {
-          if !taping() {
-            message_ahead.each(fn(channel, ahead) {
-              if collections::arr_iter(came).any(fn(m) { m.0 == channel && channel_epoch(m.0) == m.3 }) {
-                ahead(collections::arr_map(came, fn(m) { if m.0 == channel && channel_epoch(m.0) == m.3 { Some((m.1, m.2)) } else { None } }))
-              }
-            })
-          }
-          let mut idx = 0
-          while idx < came.length() {
-            let m = came[idx]
-            if channel_epoch(m.0) != m.3 {
-              idx = idx + 1
-              continue
-            }
-            let nb = message_byte_len(m.0, m.1, m.2)
-            if !messages_in_empty() || !can_admit_next_budgeted(nb) {
-              messages_staged_prepend(came, idx)
-              break
-            }
-            idx = idx + 1
-            if !dispatch_one_said_budgeted(m.0, m.1, m.2, m.3, nb) {
-              if idx < came.length() {
-                messages_staged_prepend(came, idx)
-              }
-              break
-            }
-          }
+        if fell_to_handler {
+          break
         }
       }
     }
+    messages_staged_drop_stale()
     if !messages_staged_empty() || hostapi::post_peek_bytes() >= 0 {
       messages_tail_left.v = true
     }
@@ -612,27 +716,33 @@ fn messages_between() -> Unit {
     return
   }
   // When frame budgeting is enabled and a visible window is presenting frames, defer draining to the
-  // next frame's budgeted `messages_arrive` instead of executing unbounded work between frames.
-  // When paused/backgrounded (`!app_visible()`) or hidden (`frame_hidden()`), keep between-frame `said` delivery alive.
+  // next frame's budgeted `messages_arrive` without dirtying `outside_said` (`h_frame_owed()` alone),
+  // so inert or signal-only `on_message_said` notifications keep idle/paint-only frames instead of
+  // forcing a full frame rebuild. When paused/backgrounded (`!app_visible()`) or hidden
+  // (`frame_hidden()`), keep between-frame `said` delivery alive.
   if frame_budget_enabled() && app_visible() && !hostapi::frame_hidden() {
-    if hostapi::post_take() > 0 || !messages_staged_empty() || hostapi::post_peek_bytes() >= 0 {
+    messages_staged_drop_stale()
+    if !messages_staged_empty() || hostapi::post_take() > 0 || hostapi::post_peek_bytes() >= 0 {
       messages_tail_left.v = true
-      outside_left()
+      h_frame_owed()
     }
-    return
-  }
-  if hostapi::post_take() == 0 && messages_staged_empty() {
     return
   }
   let came : Array[(String, String, Option[Bytes], Int)] = []
   if !messages_staged_empty() {
     for i in messages_staged_head.v..<messages_staged.length() {
-      came.push(messages_staged[i])
+      let m = messages_staged[i]
+      came.push((m.0, m.1, m.2, m.3))
     }
     messages_staged_clear()
   }
-  while hostapi::post_next() is Some((channel, json, b)) {
-    came.push((channel, json, if b.length() > 0 { Some(b) } else { Option::None }, channel_epoch(channel)))
+  if hostapi::post_take() > 0 {
+    while hostapi::post_next() is Some((channel, json, b)) {
+      came.push((channel, json, if b.length() > 0 { Some(b) } else { Option::None }, channel_epoch(channel)))
+    }
+  }
+  if came.length() == 0 {
+    return
   }
   let before = messages_handed.v
   messages_take(came)
@@ -653,6 +763,22 @@ fn messages_take(came : Array[(String, String, Option[Bytes], Int)]) -> Unit {
 
 ///|
 fn messages_take_now(came : Array[(String, String, Option[Bytes], Int)]) -> Unit {
+  let skip = Array::make(came.length(), false)
+  if messages_in_empty() && message_supersede.length() > 0 && !taping() {
+    message_supersede.each(fn(channel, supersede) {
+      if collections::arr_iter(came).any(fn(m) { m.0 == channel && channel_epoch(m.0) == m.3 }) {
+        let sup = supersede(collections::arr_map(came, fn(m) { if m.0 == channel && channel_epoch(m.0) == m.3 { Some((m.1, m.2)) } else { None } }))
+        for k in 0..<came.length() {
+          if came[k].0 == channel && channel_epoch(channel) == came[k].3 && k < sup.length() {
+            let target = sup[k]
+            if target > k && target < came.length() && came[target].0 == channel && channel_epoch(channel) == came[target].3 {
+              skip[k] = true
+            }
+          }
+        }
+      }
+    })
+  }
   // (what comes after each, shown first to a channel that asks, as it sees it: on_messages_ahead)
   if messages_in_empty() && message_ahead.length() > 0 && !taping() {
     message_ahead.each(fn(channel, ahead) {
@@ -662,8 +788,8 @@ fn messages_take_now(came : Array[(String, String, Option[Bytes], Int)]) -> Unit
     })
   }
   // (what changes only signals taken now, in the order they came, till one is left for its handler: messages_in)
-  for m in came {
-    if channel_epoch(m.0) != m.3 {
+  for k, m in came {
+    if skip[k] || channel_epoch(m.0) != m.3 {
       continue
     }
     probe_message(m.0, m.1, m.2)
@@ -684,7 +810,7 @@ fn messages_take_now(came : Array[(String, String, Option[Bytes], Int)]) -> Unit
       }
     }
     if channel_epoch(m.0) == m.3 {
-      messages_in.push((m.0, m.1, m.2, m.3, taped))
+      messages_in.push((m.0, m.1, m.2, m.3, taped, false))
     }
   }
 }
@@ -697,7 +823,7 @@ fn take_messages() -> Unit {
     return
   }
   if !frame_budget_enabled() {
-    let taken : Array[(String, String, Option[Bytes], Int, Bool)] = []
+    let taken : Array[(String, String, Option[Bytes], Int, Bool, Bool)] = []
     for i in messages_in_head.v..<messages_in.length() {
       taken.push(messages_in[i])
     }
@@ -719,7 +845,8 @@ fn take_messages() -> Unit {
   let was = signals::push_untracked()
   let owner_depth = signals::push_owner(Option::None)
   // Drain `messages_in` via O(1) cursor, enforcing count, byte, and time budgets before each item
-  // and committing `view_event` per item so synchronous reactive work is billed against the deadline.
+  // (except items belonging to an already-promised `ahead` atomic chunk) and committing `view_event`
+  // per item so synchronous reactive work is billed against the deadline.
   while !messages_in_empty() {
     let m = messages_in[messages_in_head.v]
     if channel_epoch(m.0) != m.3 {
@@ -730,7 +857,7 @@ fn take_messages() -> Unit {
       continue
     }
     let m_bytes = message_byte_len(m.0, m.1, m.2)
-    if !can_admit_next_budgeted(m_bytes) {
+    if !m.5 && !can_admit_next_budgeted(m_bytes) {
       break
     }
     messages_in_head.v += 1
@@ -745,21 +872,18 @@ fn take_messages() -> Unit {
       }
     }, what="messages")
   }
-  // If `messages_in` drained and budget remains, continue draining FIFO from `messages_staged` and
-  // then host `post_taken` one item at a time so cheap `on_message` bursts still complete within one
+  // If `messages_in` drained and budget remains, continue draining FIFO from `messages_staged` then
+  // host `post_taken` one item at a time so cheap `on_message` bursts still complete within one
   // frame while slow handlers stop immediately after exceeding the deadline.
   while messages_in_empty() {
-    if !messages_staged_empty() {
-      let m = messages_staged[messages_staged_head.v]
-      if channel_epoch(m.0) != m.3 {
-        messages_staged_head.v += 1
-        if messages_staged_empty() {
-          messages_staged_clear()
-        }
-        continue
+    messages_staged_drop_stale()
+    let from_staged = !messages_staged_empty()
+    if from_staged {
+      let lead = messages_staged[messages_staged_head.v]
+      if message_supersede.contains(lead.0) || message_ahead.contains(lead.0) {
+        break
       }
-      let m_bytes = message_byte_len(m.0, m.1, m.2)
-      if !can_admit_next_budgeted(m_bytes) {
+      if !can_admit_next_budgeted(lead.4) {
         break
       }
       messages_staged_head.v += 1
@@ -767,36 +891,56 @@ fn take_messages() -> Unit {
         messages_staged_clear()
       }
       frame_msgs_popped.v += 1
-      frame_msgs_bytes.v += m_bytes
-      probe_message(m.0, m.1, m.2)
-      view_event(fn() {
-        if channel_epoch(m.0) == m.3 {
-          hand_on(m.0, m.1, m.2, taped=false)
-        }
-      }, what="messages")
-    } else {
-      let next_bytes = hostapi::post_peek_bytes()
-      if !can_admit_next_budgeted(next_bytes) {
-        break
-      }
-      guard hostapi::post_next() is Some((channel, json, b)) else { break }
-      let bytes = if b.length() > 0 { Some(b) } else { Option::None }
-      let ep = channel_epoch(channel)
-      frame_msgs_popped.v += 1
-      frame_msgs_bytes.v += next_bytes
-      if channel_epoch(channel) != ep {
+      frame_msgs_bytes.v += lead.4
+      if channel_epoch(lead.0) != lead.3 {
         continue
       }
-      probe_message(channel, json, bytes)
+      probe_message(lead.0, lead.1, lead.2)
       view_event(fn() {
-        if channel_epoch(channel) == ep {
-          hand_on(channel, json, bytes, taped=false)
+        if channel_epoch(lead.0) == lead.3 {
+          let handled = match message_said.get(lead.0) {
+            Some(said) => said(lead.1, lead.2)
+            Option::None => false
+          }
+          if handled {
+            messages_handed.v += 1
+          } else {
+            hand_on(lead.0, lead.1, lead.2, taped=false)
+          }
         }
       }, what="messages")
+      continue
     }
+    let next_bytes = hostapi::post_peek_bytes()
+    if next_bytes < 0 || !can_admit_next_budgeted(next_bytes) {
+      break
+    }
+    guard hostapi::post_next() is Some((channel, json, b)) else { break }
+    let bytes = if b.length() > 0 { Some(b) } else { Option::None }
+    let ep = channel_epoch(channel)
+    frame_msgs_popped.v += 1
+    frame_msgs_bytes.v += next_bytes
+    if channel_epoch(channel) != ep {
+      continue
+    }
+    probe_message(channel, json, bytes)
+    view_event(fn() {
+      if channel_epoch(channel) == ep {
+        let handled = match message_said.get(channel) {
+          Some(said) => said(json, bytes)
+          Option::None => false
+        }
+        if handled {
+          messages_handed.v += 1
+        } else {
+          hand_on(channel, json, bytes, taped=false)
+        }
+      }
+    }, what="messages")
   }
   signals::pop_owner(owner_depth)
   signals::pop_untracked(was)
+  messages_staged_drop_stale()
   messages_tail_left.v = !messages_in_empty() || !messages_staged_empty() || hostapi::post_peek_bytes() >= 0
 }
 

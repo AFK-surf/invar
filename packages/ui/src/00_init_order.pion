@@ -1632,6 +1632,8 @@ let message_said : collections::OrderedMap[String, (String, Option[Bytes]) -> Bo
 
 let message_ahead : collections::OrderedMap[String, (Array[Option[(String, Option[Bytes])]]) -> Unit] = collections::ordered_map_new()
 
+let message_supersede : collections::OrderedMap[String, (Array[Option[(String, Option[Bytes])]]) -> Array[Int]] = collections::ordered_map_new()
+
 let fake_posted : Array[(String, String, Option[Bytes])] = []
 
 let fake_posted_taken : Array[(String, String, Option[Bytes])] = []
@@ -1654,11 +1656,11 @@ let frame_woken : signals::Ref[Bool] = signals::ref_new(false)
 
 let frame_wake_asked : signals::Ref[Bool] = signals::ref_new(false)
 
-let messages_in : Array[(String, String, Option[Bytes], Int, Bool)] = []
+let messages_in : Array[(String, String, Option[Bytes], Int, Bool, Bool)] = []
 
 let messages_in_head : signals::Ref[Int] = signals::ref_new(0)
 
-let messages_staged : Array[(String, String, Option[Bytes], Int)] = []
+let messages_staged : Array[(String, String, Option[Bytes], Int, Int)] = []
 
 let messages_staged_head : signals::Ref[Int] = signals::ref_new(0)
 

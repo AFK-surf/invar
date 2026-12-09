@@ -364,6 +364,7 @@ test "p4 journal: paint_frame and looks_frame preserve arrive_msgs while resetti
   // and only dirties ink (triggering `paint_frame` rather than a full build).
   t.post("p4_paint_msg", "ok")
   t.clock_frame()
+  p4_assert(t.built_why() == "", "ink-only on_message_said under budget must stay paint-only (built_why=''), got '\{t.built_why()}'")
   let entries = journal()
   let mut found = false
   let mut i = entries.length() - 1
@@ -496,4 +497,170 @@ test "p4 messages: on_messages_ahead sees full bounded prefix with None for othe
   p4_assert(ahead_nones.length() == 1 && ahead_nones[0] == 1, "ahead must see None for interleaved other channel")
   p4_assert(applied.length() == 2 && applied[0] == "side:ping" && applied[1] == "whole", "superseded delta must be coalesced away")
   t.dispose()
+}
+
+///|
+test "p4 messages: self-invalidating callback cost still counts against frame budget" {
+  let log : Array[String] = []
+  let tm = signals::ref_new(10.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=1) })
+  set_work_clock(Some(fn() { tm.v }))
+  for i in 0..<3 {
+    let c = "p4_self_inv_" + i.to_string()
+    on_message_said(c, fn(_, _) {
+      log.push(c)
+      tm.v += 6.0
+      invalidate_channel(c)
+      true
+    })
+    t.post(c, "restart")
+  }
+  t.frame()
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(log.length() == 1, "3 independent self-invalidating callbacks under 4ms/max_msgs=1 must admit 1, got \{log.length()}")
+}
+
+///|
+fn p4_idle_post_why(ms : Double) -> String {
+  let t = Tester::tree(
+    fn(root : view::View) { root.words(view::Live::Is("idle")) |> ignore },
+    begun=fn() { set_frame_work_budget(ms) },
+  )
+  t.check_looks(false)
+  t.draw()
+  t.clock_frame()
+  t.clock_frame()
+  on_message_said("p4_idle_ack", fn(_, _) { true })
+  t.post("p4_idle_ack", "ack")
+  t.clock_frame()
+  let why = t.built_why()
+  t.dispose()
+  why
+}
+
+///|
+test "p4 messages: handled inert on_message_said keeps idle frame under budget" {
+  let unbudgeted = p4_idle_post_why(0.0)
+  let budgeted = p4_idle_post_why(4.0)
+  p4_assert(unbudgeted == "" && budgeted == "", "inert said must keep built_why empty: unbudgeted='\{unbudgeted}', budgeted='\{budgeted}'")
+}
+
+///|
+test "p4 messages: ahead-promised bounded chunk commits atomically in one frame even past deadline" {
+  let clock = signals::ref_new(0.0)
+  let voided_count = signals::ref_new(0)
+  let delivered : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  set_work_clock(Some(fn() { clock.v }))
+  on_messages_ahead("p4_atom_core", fn(batch) {
+    // Simulate a consumer (`core::receive_ahead`) marking the superseded first item in `voided`.
+    let mut saw_first = false
+    for item in batch {
+      match item {
+        Some((j, _)) =>
+          if j == "old_a" {
+            saw_first = true
+          } else if j == "new_a" && saw_first {
+            voided_count.v += 1
+          }
+        Option::None => ()
+      }
+    }
+  })
+  on_message_said("p4_atom_core", fn(j, _) {
+    if j == "old_a" && voided_count.v > 0 {
+      // Skipped because superseded by `new_a` in the same ahead chunk.
+      return true
+    }
+    if j == "new_a" && voided_count.v > 0 {
+      voided_count.v -= 1
+    }
+    if j == "slow_b" {
+      clock.v += 6.0
+    }
+    delivered.push(j)
+    true
+  })
+  t.post("p4_atom_core", "old_a")
+  t.post("p4_atom_core", "slow_b")
+  t.post("p4_atom_core", "new_a")
+  // Single frame must commit the entire ahead chunk so `voided_count` drains to 0 at frame boundary!
+  t.frame()
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(voided_count.v == 0, "ahead chunk must leave zero stranded consumer voided state at frame end, got \{voided_count.v}")
+  p4_assert(delivered.length() == 2 && delivered[0] == "slow_b" && delivered[1] == "new_a", "chunk must deliver slow_b then new_a in FIFO")
+}
+
+///|
+test "p4 messages: on_messages_supersede stops after 1 slow independent message yet coalesces superseded prefixes" {
+  // 1. 4 independent 6ms messages on a supersede channel under 4ms budget must stop after 1 item (6ms).
+  let clock1 = signals::ref_new(0.0)
+  let seen1 : Array[String] = []
+  on_messages_supersede("p4_sup_ind", fn(batch) { Array::make(batch.length(), -1) })
+  on_message_said("p4_sup_ind", fn(j, _) {
+    clock1.v += 6.0
+    seen1.push(j)
+    true
+  })
+  let t1 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  set_work_clock(Some(fn() { clock1.v }))
+  t1.post("p4_sup_ind", "i1")
+  t1.post("p4_sup_ind", "i2")
+  t1.post("p4_sup_ind", "i3")
+  t1.post("p4_sup_ind", "i4")
+  t1.frame()
+  p4_assert(seen1.length() == 1 && seen1[0] == "i1" && clock1.v <= 6.0, "independent supersede messages must stop at 1 item (6ms), got \{seen1.length()} / \{clock1.v}")
+  t1.frame()
+  t1.frame()
+  t1.frame()
+  p4_assert(seen1.length() == 4 && t1.at_rest(), "all 4 independent items must converge over 4 frames")
+  set_work_clock(None)
+  t1.dispose()
+
+  // 2. [delta_a, slow_b(6ms), whole_a, tail_c(6ms)] skips delta_a, commits through whole_a in Frame 1, defers tail_c to Frame 2.
+  let clock2 = signals::ref_new(0.0)
+  let seen2 : Array[String] = []
+  on_messages_supersede("p4_sup_coal", fn(batch) {
+    let out = Array::make(batch.length(), -1)
+    let mut whole_a_idx = -1
+    let mut i = batch.length() - 1
+    while i >= 0 {
+      match batch[i] {
+        Some((j, _)) =>
+          if j == "whole_a" {
+            whole_a_idx = i
+          } else if j == "delta_a" && whole_a_idx > i {
+            out[i] = whole_a_idx
+          }
+        Option::None => ()
+      }
+      i = i - 1
+    }
+    out
+  })
+  on_message_said("p4_sup_coal", fn(j, _) {
+    if j == "slow_b" || j == "tail_c" {
+      clock2.v += 6.0
+    }
+    seen2.push(j)
+    true
+  })
+  let t2 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  set_work_clock(Some(fn() { clock2.v }))
+  t2.post("p4_sup_coal", "delta_a")
+  t2.post("p4_sup_coal", "slow_b")
+  t2.post("p4_sup_coal", "whole_a")
+  t2.post("p4_sup_coal", "tail_c")
+  t2.frame()
+  p4_assert(
+    seen2.length() == 2 && seen2[0] == "slow_b" && seen2[1] == "whole_a",
+    "Frame 1 must skip delta_a, commit slow_b + whole_a, and defer tail_c; got \{seen2.length()}",
+  )
+  p4_assert(!t2.at_rest(), "tail_c must remain pending after Frame 1")
+  t2.frame()
+  p4_assert(seen2.length() == 3 && seen2[2] == "tail_c" && t2.at_rest(), "Frame 2 must drain tail_c and reach at_rest")
+  set_work_clock(None)
+  t2.dispose()
 }
