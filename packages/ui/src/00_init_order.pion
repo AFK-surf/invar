@@ -2585,6 +2585,20 @@ let picked_finger_said : signals::Ref[signals::Signal[Bool]] = signals::ref_new(
 
 let tree_sels_made : signals::Ref[Int] = signals::ref_new(0)
 
+let tree_sels_cache : signals::Ref[Option[(TreeSelsKey, Array[SelTarget])]] = signals::ref_new(None)
+
+let tree_select_last : signals::Ref[Option[(Double, Double, Double, Double, Int, TreeSelsKey)]] = signals::ref_new(None)
+
+let view_offset_rev : signals::Ref[Int] = signals::ref_new(0)
+
+let word_at_kept : signals::Ref[(String, Int, Int, Int)] = signals::ref_new(("", -1, -1, -1))
+
+let sel_move_deferred : signals::Ref[Bool] = signals::ref_new(false)
+
+let tree_field_pending_move : signals::Ref[Option[(view::NodeId, Double, Double, Double)]] = signals::ref_new(None)
+
+let doc_surface_pending_move : signals::Ref[Option[(view::NodeId, Double, Double)]] = signals::ref_new(None)
+
 let tree_edge : signals::Ref[Option[TreeEdge]] = signals::ref_new(None)
 
 let tree_finger_hold : signals::Ref[Option[() -> Unit]] = signals::ref_new(None)

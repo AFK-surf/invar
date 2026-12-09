@@ -1953,20 +1953,77 @@ int32_t mb_host_ref_frame(moonbit_string_t name) {
 
 // The word around a UTF-16 offset as the system finds words (@hostapi.word_at): CFStringTokenizer's word boundaries (a
 // dictionary's words in Chinese and Japanese); start × 2^32 + end, or -1 when there is none there.
+// Reuses the tokenizer and caches the last resolved token range per locale/paragraph so finger-drag word selection
+// avoids rebuilding CFStringTokenizer and re-segmenting CJK text on every move sample.
+static pthread_mutex_t word_tok_mu = PTHREAD_MUTEX_INITIALIZER;
+static CFLocaleRef word_tok_loc = NULL;
+static CFStringTokenizerRef word_tok = NULL;
+static NSString *word_tok_str = nil;
+static CFIndex word_tok_s = -1, word_tok_e = -1;
+static double word_tok_res = -1.0;
+
 double mb_host_word_at(moonbit_string_t text, int32_t off) {
   NSString *s = mb_ns_from_string(text);
-  if (off < 0 || (NSUInteger)off >= s.length) return -1;
+  NSUInteger len = s.length;
+  if (off < 0 || (NSUInteger)off >= len) return -1;
   CFLocaleRef loc = CFLocaleCopyCurrent();
-  CFStringTokenizerRef tok = CFStringTokenizerCreate(NULL, (__bridge CFStringRef)s, CFRangeMake(0, (CFIndex)s.length),
-                                                     kCFStringTokenizerUnitWordBoundary, loc);
-  CFRelease(loc);
-  if (!tok) return -1;
-  CFStringTokenizerTokenType type = CFStringTokenizerGoToTokenAtIndex(tok, off);
-  double out = -1;
-  if (type != kCFStringTokenizerTokenNone) {
-    CFRange r = CFStringTokenizerGetCurrentTokenRange(tok);
-    if (r.location != kCFNotFound && r.length > 0) out = (double)r.location * 4294967296.0 + (double)(r.location + r.length);
+  if (len > 65536) {
+    CFStringTokenizerRef tok = CFStringTokenizerCreate(NULL, (__bridge CFStringRef)s, CFRangeMake(0, (CFIndex)len),
+                                                       kCFStringTokenizerUnitWordBoundary, loc);
+    CFRelease(loc);
+    if (!tok) return -1;
+    CFStringTokenizerTokenType type = CFStringTokenizerGoToTokenAtIndex(tok, off);
+    double out = -1;
+    if (type != kCFStringTokenizerTokenNone) {
+      CFRange r = CFStringTokenizerGetCurrentTokenRange(tok);
+      if (r.location != kCFNotFound && r.length > 0) out = (double)r.location * 4294967296.0 + (double)(r.location + r.length);
+    }
+    CFRelease(tok);
+    return out;
   }
-  CFRelease(tok);
+  pthread_mutex_lock(&word_tok_mu);
+  BOOL loc_same = (word_tok_loc != NULL && loc != NULL && CFEqual(word_tok_loc, loc));
+  if (!loc_same || word_tok == NULL) {
+    if (word_tok) { CFRelease(word_tok); word_tok = NULL; }
+    if (word_tok_loc) { CFRelease(word_tok_loc); word_tok_loc = NULL; }
+    word_tok_str = nil;
+    word_tok_s = -1;
+    word_tok_e = -1;
+    word_tok_loc = loc ? (CFLocaleRef)CFRetain(loc) : NULL;
+  }
+  if (loc) CFRelease(loc);
+  BOOL str_same = (word_tok_str != nil && [word_tok_str isEqualToString:s]);
+  if (str_same && word_tok != NULL && off >= word_tok_s && off < word_tok_e) {
+    double cached = word_tok_res;
+    pthread_mutex_unlock(&word_tok_mu);
+    return cached;
+  }
+  if (!str_same || word_tok == NULL) {
+    word_tok_str = [s copy];
+    word_tok_s = -1;
+    word_tok_e = -1;
+    if (word_tok == NULL) {
+      word_tok = CFStringTokenizerCreate(NULL, (__bridge CFStringRef)word_tok_str, CFRangeMake(0, (CFIndex)len),
+                                         kCFStringTokenizerUnitWordBoundary, word_tok_loc);
+    } else {
+      CFStringTokenizerSetString(word_tok, (__bridge CFStringRef)word_tok_str, CFRangeMake(0, (CFIndex)len));
+    }
+  }
+  double out = -1;
+  if (word_tok != NULL) {
+    CFStringTokenizerTokenType type = CFStringTokenizerGoToTokenAtIndex(word_tok, off);
+    if (type != kCFStringTokenizerTokenNone) {
+      CFRange r = CFStringTokenizerGetCurrentTokenRange(word_tok);
+      if (r.location != kCFNotFound && r.length > 0) {
+        out = (double)r.location * 4294967296.0 + (double)(r.location + r.length);
+        if (off >= r.location && off < r.location + r.length) {
+          word_tok_s = r.location;
+          word_tok_e = r.location + r.length;
+          word_tok_res = out;
+        }
+      }
+    }
+  }
+  pthread_mutex_unlock(&word_tok_mu);
   return out;
 }

@@ -35,7 +35,7 @@ struct DocSurfaceHooks {
   paint_atom : (Ctx, DocAtom, Double, Double, Double, Double, Double, Double, (Double, Double)) -> Unit
   handle_down : (Double, Double, Double) -> Bool
   down : (view::NodeId, Double, Double, Double, Int) -> Bool
-  moved : (view::NodeId, Double, Double) -> Bool
+  moved : (view::NodeId, Double, Double, Bool) -> Bool
   let_go : (view::NodeId, Bool) -> Unit
   cancel_drag : () -> Unit
   key : (Ctx, DocSurface, Int, Int) -> Bool
@@ -258,9 +258,10 @@ fn doc_surface_hook_down(id : view::NodeId, x : Double, y : Double, at : Double,
 }
 
 ///|
-fn doc_surface_hook_moved(id : view::NodeId, x : Double, y : Double) -> Bool {
+fn doc_surface_hook_moved(id : view::NodeId, x : Double, y : Double, more? : Bool) -> Bool {
+  let more = more.unwrap_or(false)
   match doc_surface_hooks.v {
-    Some(h) => (h.moved)(id, x, y)
+    Some(h) => (h.moved)(id, x, y, more)
     Option::None => false
   }
 }

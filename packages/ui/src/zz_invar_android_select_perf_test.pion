@@ -1,0 +1,261 @@
+// Regression and performance-gate tests for Android/touch text range selection:
+// 1. Batched historical touch moves (`phase=4`, `more=true`) coalesce selection recomputation and match unbatched drags.
+// 2. `tree_sels()` caches across paint-only selection highlight updates and `paint_finger_ends()` resolves handles in O(2).
+// 3. `pointer-flush` and `touch-up` immediately after a `phase=4` (`more=true`) sample flush deferred moves without dropping coordinates.
+// 4. `tree_sels_cache` invalidates on layout, scroll, modal, and lent-scope changes (never returning stale geometry).
+// 5. `word_at` 1-entry span cache matches uncached boundaries across ASCII, CJK, whitespace, punctuation, and surrogate pairs.
+
+import "signals"
+import "text"
+import "view"
+
+fn android_sel_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("android_select_perf_test: " + msg)
+  }
+}
+
+fn build_android_chat_tree(root : view::View, scroll : view::Scroll, n_rows : Int) -> Unit {
+  root.width(.Is(Some(412.0))).height(.Is(Some(892.0))) |> ignore
+  words_picked(root)
+  let _ = root.scrolls(scroll, fn(col : view::View) {
+    col.width(.Is(Some(412.0))) |> ignore
+    for i in 0..<n_rows {
+      let idx = i
+      let _ = col.box(fn(msg : view::View) {
+        msg.pad(.Is(8.0)).gap(.Is(4.0)) |> ignore
+        let _ = picked_of(msg, "msg-\{idx}", whole=true)
+        for p in 0..<2 {
+          let _ = msg.box(fn(para : view::View) {
+            let runs = [
+              text::plain("Row \{idx}.\{p} Alpha Beta Gamma "),
+              text::code("tok_\{idx}_\{p}"),
+              text::plain(" 安卓文字范围选择测试段落。"),
+            ]
+            para.words_runs(.Is(runs), look=view::WordsLook::of(15.0, line=22.0, wrap=true)) |> ignore
+          })
+        }
+      })
+    }
+  })
+}
+
+test "android_select 01: batched 4-sample finger drag avoids redundant tree_sels walks and matches unbatched selection" {
+  // Run A: unbatched single-sample moves
+  let scroll_a = view::Scroll::new()
+  let ta = Tester::tree(fn(root) { build_android_chat_tree(root, scroll_a, 24) }, w=412.0, h=892.0, platform=2, pointing=Pointing::Finger)
+  ta.frame(ms=16.0)
+  let mut ca = 100.0
+  ta.touch_raw(0, 1, 50.0, 26.0, ca)
+  ta.frame(ms=16.0)
+  ca += 450.0
+  ta.frame(ms=450.0)
+  android_sel_check(picked.finger && picked.dragging, "run A long-press started finger pick")
+  for f in 0..<30 {
+    let y = 26.0 + (f + 1).to_double() * 14.0
+    let x = 50.0 + ((f * 41) % 260).to_double()
+    ca += 8.33
+    ta.touch_raw(1, 1, x, y, ca)
+    ta.frame(ms=8.33)
+  }
+  let expected_words = selected_words()
+  android_sel_check(expected_words.length() > 100, "run A selected substantial multi-paragraph text: \{expected_words.length()}")
+  ta.touch_raw(2, 1, 200.0, 446.0, ca + 8.33)
+  ta.frame(ms=8.33)
+  let expected_final = selected_words()
+  ta.dispose()
+
+  // Run B: Android 240Hz batched moves (3 historical phase=4 + 1 final phase=1 per frame)
+  let scroll_b = view::Scroll::new()
+  let tb = Tester::tree(fn(root) { build_android_chat_tree(root, scroll_b, 24) }, w=412.0, h=892.0, platform=2, pointing=Pointing::Finger)
+  tb.frame(ms=16.0)
+  let mut cb = 100.0
+  tb.touch_raw(0, 1, 50.0, 26.0, cb)
+  tb.frame(ms=16.0)
+  cb += 450.0
+  tb.frame(ms=450.0)
+  android_sel_check(picked.finger && picked.dragging, "run B long-press started finger pick")
+
+  let sels0 = tree_sels_made.v
+  let walks0 = words_scope_walks.v
+  for f in 0..<30 {
+    let y_prev = 26.0 + f.to_double() * 14.0
+    let y_end = 26.0 + (f + 1).to_double() * 14.0
+    let x_end = 50.0 + ((f * 41) % 260).to_double()
+    for h in 0..<4 {
+      let ph = if h < 3 { 4 } else { 1 }
+      let frac = (h + 1).to_double() / 4.0
+      let hx = if h < 3 { 20.0 + frac * x_end } else { x_end }
+      let hy = y_prev + (y_end - y_prev) * frac
+      tb.touch_raw(ph, 1, hx, hy, cb + frac * 8.33)
+    }
+    cb += 8.33
+    tb.frame(ms=8.33)
+  }
+  let sels_delta = tree_sels_made.v - sels0
+  let walks_delta = words_scope_walks.v - walks0
+  android_sel_check(sels_delta <= 1, "30 batched drag frames must do <= 1 tree_sels walk (got \{sels_delta})")
+  android_sel_check(walks_delta <= 1, "30 batched drag frames must do <= 1 scope walk (got \{walks_delta})")
+  android_sel_check(selected_words() == expected_words, "batched drag selection must match unbatched drag identically")
+  android_sel_check(finger_ends[0] is Some(_) && finger_ends[1] is Some(_), "both teardrop handles must be painted via O(2) direct lookup")
+
+  tb.touch_raw(2, 1, 200.0, 446.0, cb + 8.33)
+  tb.frame(ms=8.33)
+  android_sel_check(selected_words() == expected_final, "final selection after lift matches unbatched")
+
+  // Scrolling while handles are visible must not trigger full tree_sels walks in paint_finger_ends.
+  let sels_scroll0 = tree_sels_made.v
+  for step in 1..=5 {
+    scroll_b.put(step.to_double() * 24.0)
+    tb.frame(ms=16.0)
+  }
+  android_sel_check(
+    tree_sels_made.v == sels_scroll0,
+    "scrolling with active finger handles must resolve handles directly without full tree_sels walk (got \{tree_sels_made.v - sels_scroll0})",
+  )
+  tb.dispose()
+}
+
+test "android_select 02: phase=4 deferred move flushes on touch-up and pointer-flush without losing final coordinate" {
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root) { build_android_chat_tree(root, scroll, 12) }, w=412.0, h=892.0, platform=2, pointing=Pointing::Finger)
+  t.frame(ms=16.0)
+  let mut clock = 100.0
+  t.touch_raw(0, 1, 50.0, 26.0, clock)
+  t.frame(ms=16.0)
+  clock += 450.0
+  t.frame(ms=450.0)
+  let initial_words = selected_words()
+  android_sel_check(initial_words != "", "initial long-press word selected")
+
+  // Case A: batched move (phase=4) followed directly by pointer-flush (ignored 3rd finger move with more=false).
+  t.touch_raw(4, 1, 180.0, 160.0, clock + 4.0)
+  android_sel_check(sel_move_deferred.v, "phase=4 deferred select_move")
+  t.touch_raw(1, 99, 10.0, 10.0, clock + 6.0)
+  android_sel_check(!sel_move_deferred.v, "pointer-flush cleared sel_move_deferred")
+  let after_flush = selected_words()
+  android_sel_check(after_flush.length() > initial_words.length(), "pointer-flush applied deferred selection move")
+
+  // Case B: batched move (phase=4) followed directly by touch-up (phase=2) without a trailing phase=1 move.
+  t.touch_raw(4, 1, 220.0, 320.0, clock + 12.0)
+  android_sel_check(sel_move_deferred.v, "second phase=4 deferred select_move")
+  t.touch_raw(2, 1, 220.0, 320.0, clock + 16.0)
+  android_sel_check(!sel_move_deferred.v, "touch-up flushed sel_move_deferred")
+  let after_up = selected_words()
+  android_sel_check(after_up.length() > after_flush.length(), "touch-up preserved final deferred selection coordinate")
+  t.frame(ms=16.0)
+  t.dispose()
+}
+
+test "android_select 03: tree_sels cache invalidates on text, scroll, and modal changes" {
+  let scroll = view::Scroll::new()
+  let label = signals::signal("Initial Alpha Beta")
+  let modal_on = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(.Is(Some(412.0))).height(.Is(Some(400.0))) |> ignore
+    words_picked(root)
+    let _ = root.scrolls(scroll, fn(col : view::View) {
+      col.width(.Is(Some(412.0))) |> ignore
+      let _ = col.box(fn(p : view::View) {
+        p.words_runs(.By(fn() { [text::plain(label.get())] }), look=view::WordsLook::of(15.0, line=22.0, wrap=true)) |> ignore
+      })
+      for i in 0..<20 {
+        let _ = col.box(fn(p : view::View) {
+          p.words_runs(.Is([text::plain("Extra row \{i} text")]), look=view::WordsLook::of(15.0, line=22.0, wrap=true)) |> ignore
+        })
+      }
+    })
+    root.show(fn() { modal_on.get() }, fn(ov : view::View) {
+      ov.over_all(.Is(true)).modal(.Is(true)).width(.Is(Some(412.0))).height(.Is(Some(400.0))) |> ignore
+    }, at_once=true)
+  }, w=412.0, h=400.0, platform=0, pointing=Pointing::Mouse)
+  t.frame(ms=16.0)
+
+  let s1 = tree_sels()
+  let m1 = tree_sels_made.v
+  let s2 = tree_sels()
+  android_sel_check(tree_sels_made.v == m1, "identical geometry hits tree_sels cache")
+  android_sel_check(s1.length() == s2.length() && s1[0].text == "Initial Alpha Beta", "initial text cached")
+
+  // 1. Text change invalidates cache
+  label.set("Updated Gamma Delta")
+  t.frame(ms=16.0)
+  let s3 = tree_sels()
+  android_sel_check(tree_sels_made.v == m1 + 1, "text change must invalidate tree_sels cache")
+  android_sel_check(s3[0].text == "Updated Gamma Delta", "updated text reflected immediately")
+
+  // 2. Scroll offset change invalidates cache
+  let y_before = s3[0].oy
+  scroll.put(40.0)
+  t.frame(ms=16.0)
+  let s4 = tree_sels()
+  android_sel_check(tree_sels_made.v == m1 + 2, "scroll change must invalidate tree_sels cache")
+  android_sel_check(s4[0].oy < y_before - 10.0, "scrolled oy reflected immediately")
+
+  // 3. Modal overlay invalidates cache and hides underlying targets
+  modal_on.set(true)
+  t.frame(ms=16.0)
+  let s5 = tree_sels()
+  android_sel_check(tree_sels_made.v == m1 + 3, "modal change must invalidate tree_sels cache")
+  android_sel_check(s5.is_empty(), "modal overlay must block underlying selectable paragraphs")
+  t.dispose()
+}
+
+test "android_select 04: tree_field batched phase=4 drag matches unbatched word and handle drag" {
+  let fld = Field::new(text="Hello wonderful Android world today")
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      b.over_at(.Is((Some(20.0), Some(40.0), None, None))).width(.Is(Some(320.0))) |> ignore
+      let _ = field(b, fld, max_lines=3, font_size=15.0, line=22.0, label="Composer")
+    })
+  }, w=412.0, h=400.0, platform=2, pointing=Pointing::Finger)
+  t.frame(ms=16.0)
+  // Long-press on "Hello" then batched phase=4 move to "world", then touch-up.
+  let mut clock = 100.0
+  t.touch_raw(0, 1, 36.0, 50.0, clock)
+  t.frame(ms=16.0)
+  clock += 450.0
+  t.frame(ms=450.0)
+  let (a0, b0) = fld.selection()
+  android_sel_check(b0 > a0, "field long-press selected first word: (\{a0}, \{b0})")
+  t.touch_raw(4, 1, 90.0, 50.0, clock + 2.0)
+  t.touch_raw(4, 1, 140.0, 50.0, clock + 4.0)
+  t.touch_raw(1, 1, 220.0, 50.0, clock + 6.0)
+  t.frame(ms=8.33)
+  let (a1, b1) = fld.selection()
+  android_sel_check(b1 > b0, "batched field word drag widened selection: (\{a1}, \{b1})")
+  // Trailing phase=4 followed directly by touch-up must flush final coordinate.
+  t.touch_raw(4, 1, 280.0, 50.0, clock + 12.0)
+  t.touch_raw(2, 1, 280.0, 50.0, clock + 16.0)
+  let (a2, b2) = fld.selection()
+  android_sel_check(b2 >= b1, "field touch-up flushed deferred move: (\{a2}, \{b2})")
+  t.frame(ms=16.0)
+  t.dispose()
+}
+
+test "android_select 05: word_at span cache preserves exact boundaries across repeated queries" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(.Is(Some(200.0))).height(.Is(Some(100.0))) |> ignore
+  }, w=200.0, h=100.0, platform=2, pointing=Pointing::Finger)
+  t.frame(ms=16.0)
+  let s = "Hello   world_42, 安卓选择 😀!"
+  let n = utf16::len(s)
+  for i in 0..<n {
+    // Clear cache to get uncached oracle, then query twice to verify cache hit parity.
+    word_at_kept.v = ("", -1, -1, -1)
+    let oracle = word_at(s, i)
+    let cached = word_at(s, i)
+    android_sel_check(oracle == cached, "word_at cache mismatch at \{i}: oracle=(\{oracle.0},\{oracle.1}) cached=(\{cached.0},\{cached.1})")
+  }
+  // Scan whole string with warm cache and verify every offset matches uncached own_word_at / word_at.
+  word_at_kept.v = ("", -1, -1, -1)
+  for i in 0..<n {
+    let warm = word_at(s, i)
+    let saved = word_at_kept.v
+    word_at_kept.v = ("", -1, -1, -1)
+    let fresh = word_at(s, i)
+    word_at_kept.v = saved
+    android_sel_check(warm == fresh, "warm scan mismatch at \{i}: warm=(\{warm.0},\{warm.1}) fresh=(\{fresh.0},\{fresh.1})")
+  }
+  t.dispose()
+}

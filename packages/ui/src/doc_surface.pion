@@ -2986,7 +2986,7 @@ fn doc_surface_tapped(ds : DocSurface) -> Unit {
 }
 
 ///|
-fn doc_surface_moved(pressed_id : view::NodeId, x : Double, y : Double) -> Bool {
+fn doc_surface_moved(pressed_id : view::NodeId, x : Double, y : Double, more : Bool) -> Bool {
   guard doc_surface_of_node(pressed_id) is Some(ds) else { return false }
   if !ds.dragging {
     match ds.touch_down {
@@ -3004,6 +3004,11 @@ fn doc_surface_moved(pressed_id : view::NodeId, x : Double, y : Double) -> Bool 
   let c = g()
   c.px = x
   c.py = y
+  if more {
+    doc_surface_pending_move.v = Some((pressed_id, x, y))
+    return true
+  }
+  doc_surface_pending_move.v = Option::None
   if ds.handle_drag != 0 {
     doc_handle_drag_to(ds, x, y)
   } else {
@@ -3029,6 +3034,7 @@ fn doc_surface_drag_tick() -> Unit {
 
 ///|
 fn doc_surface_let_go(pressed_id : view::NodeId, up~ : Bool = false) -> Unit {
+  doc_surface_pending_move.v = Option::None
   match doc_surface_of_node(pressed_id) {
     Some(ds) => {
       let was_touch_word_drag = ds.touch_word_drag
@@ -3061,6 +3067,7 @@ fn doc_surface_let_go(pressed_id : view::NodeId, up~ : Bool = false) -> Unit {
 
 ///|
 fn doc_surface_cancel_drag() -> Unit {
+  doc_surface_pending_move.v = Option::None
   match doc_surface_active_drag.v {
     Some(sid) => {
       match tree_doc_surfaces.get(sid) {
