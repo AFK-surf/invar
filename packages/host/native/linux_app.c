@@ -67,6 +67,8 @@ typedef struct WinSlot {
   int in_snapshot;
   int defer_hide;
   guint defer_hide_id;
+  int defer_remap;
+  guint defer_remap_id;
   double scale;
   int fb_pw, fb_ph;         // the area's framebuffer in pixels, as GTK last sized it
   double frame_w, frame_h;  // the last frame's size in points
@@ -1428,13 +1430,39 @@ static int win_slot_wants_wayland_layer(const WinSlot *o, int wid) {
   return wid > 0 && o && (o->panel || o->borderless || o->desired_level > 0);
 }
 
+static void linux_apply_window_frame(int wid);
+
+static gboolean deferred_remap_cb(gpointer data) {
+  int wid = GPOINTER_TO_INT(data);
+  if (wid <= 0 || wid >= MB_WINS) return G_SOURCE_REMOVE;
+  WinSlot *o = &win_slots[wid];
+  o->defer_remap_id = 0;
+  if (!o->defer_remap || !o->win || o->defer_hide || !gtk_widget_get_visible(o->win)) {
+    o->defer_remap = 0;
+    return G_SOURCE_REMOVE;
+  }
+  if (o->in_snapshot) {
+    o->defer_remap_id = g_idle_add_full(G_PRIORITY_HIGH_IDLE, deferred_remap_cb, data, NULL);
+    return G_SOURCE_REMOVE;
+  }
+  o->defer_remap = 0;
+  linux_apply_window_frame(wid);
+  return G_SOURCE_REMOVE;
+}
+
 static void linux_apply_window_frame(int wid) {
   if (wid < 0 || wid >= MB_WINS) return;
   WinSlot *o = &win_slots[wid];
   if (!o->win) return;
-  mb_linux_wayland_layer_sync(
+  int rc = mb_linux_wayland_layer_sync(
       wid, o->win, win_slot_wants_wayland_layer(o, wid), o->no_activate, o->frame_has_coords,
-      o->frame_x, o->frame_y, o->frame_req_w, o->frame_req_h);
+      o->frame_x, o->frame_y, o->frame_req_w, o->frame_req_h, o->in_snapshot > 0);
+  if (rc == 2) {
+    o->defer_remap = 1;
+    if (!o->defer_remap_id) {
+      o->defer_remap_id = g_idle_add_full(G_PRIORITY_HIGH_IDLE, deferred_remap_cb, GINT_TO_POINTER(wid), NULL);
+    }
+  }
   linux_apply_x11_frame(wid);
 }
 
@@ -1857,6 +1885,10 @@ static void win_closed(GtkWidget *w, gpointer data) {
   if (o->defer_hide_id) {
     g_source_remove(o->defer_hide_id);
     o->defer_hide_id = 0;
+  }
+  if (o->defer_remap_id) {
+    g_source_remove(o->defer_remap_id);
+    o->defer_remap_id = 0;
   }
   mb_linux_wayland_layer_unregister_slot(wid);
   g_free(o->ime_words);
@@ -2627,17 +2659,40 @@ void mb_host_window_hold(void) { window_held = 1; }
 
 void mb_host_window_center(void) {}
 
+static gboolean deferred_hide_cb(gpointer data);
+
 void mb_host_window_hide(void) {
   window_hidden = 1;
   mb_non_mod_keys_clear(&win_slots[0].phys_non_mod_keys);
   if (win_slots[0].win) {
-    gtk_widget_set_visible(win_slots[0].win, FALSE);
     // (its web views' media suspended now, not only as GTK tells notify::visible)
     mb_views_set_window_visible(0, 0);
+    if (win_slots[0].in_snapshot > 0) {
+      // Unmapping the primary xdg_toplevel inside GtkWidget::snapshot lets end_frame attach a buffer
+      // to the role-less wl_surface, causing Error 71 ("xdg_surface must not have a buffer at creation")
+      // on the next mb_host_window_show(). Defer to high-priority idle right after end_frame completes.
+      win_slots[0].defer_hide = 1;
+      if (!win_slots[0].defer_hide_id) {
+        win_slots[0].defer_hide_id =
+            g_idle_add_full(G_PRIORITY_HIGH_IDLE, deferred_hide_cb, GINT_TO_POINTER(0), NULL);
+      }
+      return;
+    }
+    if (win_slots[0].defer_hide_id) {
+      g_source_remove(win_slots[0].defer_hide_id);
+      win_slots[0].defer_hide_id = 0;
+    }
+    win_slots[0].defer_hide = 0;
+    gtk_widget_set_visible(win_slots[0].win, FALSE);
   }
 }
 
 void mb_host_window_show(void) {
+  if (win_slots[0].defer_hide_id) {
+    g_source_remove(win_slots[0].defer_hide_id);
+    win_slots[0].defer_hide_id = 0;
+  }
+  win_slots[0].defer_hide = 0;
   if (window_held && !window_shown && !window_hidden) {
     window_to_show = 1;
     return;
@@ -2672,7 +2727,7 @@ void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double 
 
 static gboolean deferred_hide_cb(gpointer data) {
   int wid = GPOINTER_TO_INT(data);
-  if (wid <= 0 || wid >= MB_WINS) return G_SOURCE_REMOVE;
+  if (wid < 0 || wid >= MB_WINS) return G_SOURCE_REMOVE;
   WinSlot *o = &win_slots[wid];
   o->defer_hide_id = 0;
   if (!o->defer_hide || !o->win) return G_SOURCE_REMOVE;
@@ -2681,7 +2736,7 @@ static gboolean deferred_hide_cb(gpointer data) {
     return G_SOURCE_REMOVE;
   }
   o->defer_hide = 0;
-  mb_linux_wayland_layer_on_hide(wid);
+  if (wid > 0) mb_linux_wayland_layer_on_hide(wid);
   gtk_widget_set_visible(o->win, FALSE);
   return G_SOURCE_REMOVE;
 }
@@ -2695,6 +2750,11 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   if (wid < 0 || wid >= MB_WINS || !win_slots[wid].win) return;
   GtkWidget *w = win_slots[wid].win;
   if (!visible) {
+    if (win_slots[wid].defer_remap_id) {
+      g_source_remove(win_slots[wid].defer_remap_id);
+      win_slots[wid].defer_remap_id = 0;
+    }
+    win_slots[wid].defer_remap = 0;
     win_slots[wid].want_frame = 0;
     if (win_slots[wid].tick_id && win_slots[wid].area) {
       gtk_widget_remove_tick_callback(win_slots[wid].area, win_slots[wid].tick_id);
@@ -2819,6 +2879,10 @@ void mb_linux_test_bind_window_slot_opts(
   if (win_slots[wid].defer_hide_id) {
     g_source_remove(win_slots[wid].defer_hide_id);
     win_slots[wid].defer_hide_id = 0;
+  }
+  if (win_slots[wid].defer_remap_id) {
+    g_source_remove(win_slots[wid].defer_remap_id);
+    win_slots[wid].defer_remap_id = 0;
   }
   mb_linux_wayland_layer_unregister_slot(wid);
   WinSlot *o = &win_slots[wid];

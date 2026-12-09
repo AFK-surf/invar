@@ -362,6 +362,7 @@ typedef struct MbWlLayerSlot {
   int focused;
   uint32_t kb_mode;
   int remapping;
+  int fell_back_xdg;
 } MbWlLayerSlot;
 
 static pthread_mutex_t mb_wl_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -767,10 +768,11 @@ static void mb_linux_wayland_layer_unregister_slot(int wid) {
 
 // Ensure slot `wid` is registered for zwlr_layer_shell_v1 interception when running on Wayland
 // with compositor support, and if already mapped as a layer surface, immediately apply (x, y, w, h).
-// Returns 1 if the slot is actively managed as a Wayland layer surface, 0 otherwise.
+// Returns 1 if the slot is actively managed as a Wayland layer surface, 2 if an output-hop
+// remap is needed but deferred because the caller is inside GtkWidget::snapshot, or 0 otherwise.
 static int mb_linux_wayland_layer_sync(
     int wid, GtkWidget *win, int want_layer, int no_activate, int has_frame,
-    double x, double y, double w, double h) {
+    double x, double y, double w, double h, int in_snapshot) {
   if (wid <= 0 || !win || !GTK_IS_NATIVE(win)) return 0;
   GdkDisplay *disp = gtk_widget_get_display(win);
   if (!disp || !GDK_IS_WAYLAND_DISPLAY(disp)) return 0;
@@ -838,6 +840,11 @@ static int mb_linux_wayland_layer_sync(
     mb_linux_wayland_compute_placement(
         disp, win, 1, eff_x, eff_y, eff_w, eff_h, &target_out, &left, &top, &lw, &lh);
     if (target_out && target_out != bound_out && !already_remapping && mapped) {
+      if (in_snapshot) {
+        // Defer hide+show output-hop remap until after GtkWidget::snapshot / end_frame finishes
+        // so end_frame never attaches a buffer onto an unconfigured replacement layer surface.
+        return 2;
+      }
       // zwlr_layer_surface_v1 binds its wl_output at creation; re-map cleanly to hop outputs.
       pthread_mutex_lock(&mb_wl_mu);
       if (mb_wl_slots[idx].active && mb_wl_slots[idx].wid == wid) {
@@ -1099,6 +1106,7 @@ static struct wl_proxy *mb_wl_dispatch_marshal(
             pthread_mutex_lock(&mb_wl_mu);
             if (mb_wl_slots[idx].active && mb_wl_slots[idx].fake_surface == surf_fp) {
               mb_wl_slots[idx].layer_surf = ls;
+              mb_wl_slots[idx].fell_back_xdg = 0;
               mb_wl_slots[idx].bound_output = wl_out;
               mb_wl_slots[idx].applied_valid = 1;
               mb_wl_slots[idx].applied_left = left;
@@ -1117,8 +1125,10 @@ static struct wl_proxy *mb_wl_dispatch_marshal(
             return (struct wl_proxy *)surf_fp;
           }
           pthread_mutex_lock(&mb_wl_mu);
-          if (mb_wl_slots[idx].active && mb_wl_slots[idx].fake_surface == surf_fp)
+          if (mb_wl_slots[idx].active && mb_wl_slots[idx].fake_surface == surf_fp) {
             mb_wl_slots[idx].fake_surface = NULL;
+            mb_wl_slots[idx].fell_back_xdg = 1;
+          }
           mb_wl_fake_free_locked(surf_fp);
           mb_wl_recount_active_locked();
           pthread_mutex_unlock(&mb_wl_mu);
@@ -1136,7 +1146,7 @@ static struct wl_proxy *mb_wl_dispatch_marshal(
       struct wl_surface *wl_surf = (struct wl_surface *)proxy;
       pthread_mutex_lock(&mb_wl_mu);
       int idx = mb_wl_find_slot_by_surf_locked(wl_surf);
-      if (idx >= 0 && mb_wl_slots[idx].layer_surf == NULL) {
+      if (idx >= 0 && mb_wl_slots[idx].layer_surf == NULL && !mb_wl_slots[idx].fell_back_xdg) {
         MbWlFakeProxy *cb_fp = mb_wl_fake_alloc_locked(MB_WL_FAKE_CALLBACK, idx, interface, version);
         mb_wl_recount_active_locked();
         pthread_mutex_unlock(&mb_wl_mu);
@@ -1420,9 +1430,9 @@ static inline void mb_linux_wayland_layer_request_focus(int wid) { (void)wid; }
 static inline void mb_linux_wayland_layer_unregister_slot(int wid) { (void)wid; }
 static inline int mb_linux_wayland_layer_sync(
     int wid, GtkWidget *win, int want_layer, int no_activate, int has_frame,
-    double x, double y, double w, double h) {
+    double x, double y, double w, double h, int in_snapshot) {
   (void)wid; (void)win; (void)want_layer; (void)no_activate; (void)has_frame;
-  (void)x; (void)y; (void)w; (void)h;
+  (void)x; (void)y; (void)w; (void)h; (void)in_snapshot;
   return 0;
 }
 

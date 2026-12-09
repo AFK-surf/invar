@@ -54,6 +54,8 @@ void moonbit_decref(void *p) { (void)p; }
 
 extern void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double h);
 extern void mb_host_window_set_visible(int32_t wid, int32_t visible);
+extern void mb_host_window_hide(void);
+extern void mb_host_window_show(void);
 extern int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what);
 extern int32_t mb_host_post_take(void);
 extern char *invar_host_post_next_utf8(void);
@@ -1237,6 +1239,36 @@ static void scenario_v4_full(SharedLog *log) {
       CHECK(log->protocol_errors == 0);
       CHECK(log->roleless_frame_requests == 0);
       CHECK(log->layer_surfaces_created == created_before + 1);
+
+      // Primary window (wid=0) hide inside snapshot also defers until idle, then re-shows cleanly.
+      mb_linux_test_set_in_snapshot(0, 1);
+      mb_host_window_hide();
+      CHECK(gtk_widget_get_visible(main_win));
+      mb_linux_test_set_in_snapshot(0, 0);
+      pump_gtk(80);
+      CHECK(!gtk_widget_get_visible(main_win));
+      mb_host_window_show();
+      pump_gtk(100);
+      CHECK(gtk_widget_get_visible(main_win));
+      CHECK(log->protocol_errors == 0);
+
+      // Output-hop set_frame inside snapshot defers hide+show remap until idle, then lands on output 1.
+      int created_before_hop = log->layer_surfaces_created;
+      mb_linux_test_set_in_snapshot(1, 1);
+      mb_host_window_set_frame(1, 1700.0, 60.0, 260.0, 360.0);
+      CHECK(log->layer_surfaces_created == created_before_hop);  // did NOT remap mid-snapshot
+      mb_linux_test_set_in_snapshot(1, 0);
+      pump_gtk(120);
+      CHECK(log->layer_surfaces_created == created_before_hop + 1);
+      CHECK(log->protocol_errors == 0);
+      if (log->commit_count >= 1) {
+        RecordedCommit c = log->commits[log->commit_count - 1];
+        CHECK(c.output_idx == 1);
+        CHECK(c.m_top == 60 && c.m_left == 100);
+      }
+      // Return pop to output 0 so Case E tests normal live hop from output 0 -> output 1.
+      mb_host_window_set_frame(1, 120.0, 140.0, 260.0, 320.0);
+      pump_gtk(120);
     }
   }
 
