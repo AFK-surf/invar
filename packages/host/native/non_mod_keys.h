@@ -87,6 +87,43 @@ static inline int mb_win_vk_is_modifier(uint16_t vk) {
   }
 }
 
+// Win32 Set-1 hardware scancode fallback for modifier/lock keys (9-bit scancode
+// in lParam bits 16..24, where bit 24 is the extended-key flag). Guards against
+// IMM/TSF input methods (e.g. Microsoft Pinyin) sending WM_KEYDOWN(VK_PROCESSKEY)
+// when the user taps Shift/Ctrl/Alt to toggle IME mode.
+static inline int mb_win_scancode_is_modifier(uint32_t lparam) {
+  uint32_t sc = (lparam >> 16) & 0x1ffu;
+  switch (sc) {
+    case 0x02Au:  // Left Shift
+    case 0x036u:  // Right Shift
+    case 0x136u:  // Right Shift (some drivers set extended bit)
+    case 0x01Du:  // Left Control
+    case 0x11Du:  // Right Control
+    case 0x038u:  // Left Alt
+    case 0x138u:  // Right Alt (AltGr)
+    case 0x15Bu:  // Left Windows
+    case 0x15Cu:  // Right Windows
+    case 0x03Au:  // Caps Lock
+    case 0x145u:  // Num Lock
+    case 0x046u:  // Scroll Lock
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+// Returns 1 if a Win32 WM_KEYDOWN/WM_SYSKEYDOWN event represents a modifier or
+// lock key, including when IMM/TSF reports wParam == VK_PROCESSKEY (0xE5).
+// `resolved_vk` is the virtual key from ImmGetVirtualKey / MapVirtualKeyW (0 if unknown).
+static inline int mb_win_event_is_modifier(uint16_t vk, uint32_t lparam, uint16_t resolved_vk) {
+  if (mb_win_vk_is_modifier(vk)) return 1;
+  if (vk == 0xE5u) {  // VK_PROCESSKEY
+    if (resolved_vk && mb_win_vk_is_modifier(resolved_vk)) return 1;
+    if (mb_win_scancode_is_modifier(lparam)) return 1;
+  }
+  return 0;
+}
+
 // Physical key identity from Win32 WM_KEYDOWN/WM_KEYUP (wParam, lParam).
 // Uses the 9-bit hardware scancode (bits 16..23 + bit 24 extended flag) when
 // present so WM_KEYDOWN(VK_PROCESSKEY) during IME composition pairs cleanly

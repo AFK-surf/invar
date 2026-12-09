@@ -945,6 +945,20 @@ static int32_t win_held_take(uint16_t vk) {
   return 0;
 }
 
+static int win_key_event_is_modifier(HWND h, WPARAM wp, LPARAM lp) {
+  uint16_t vk = (uint16_t)wp;
+  uint16_t resolved = 0;
+  if (vk == VK_PROCESSKEY) {
+    UINT r = ImmGetVirtualKey(h);
+    if (!r || r == VK_PROCESSKEY) {
+      UINT sc = (UINT)((lp >> 16) & 0xFF);
+      if (sc) r = MapVirtualKeyW(((lp & (1L << 24)) ? 0xE000u : 0u) | sc, MAPVK_VSC_TO_VK_EX);
+    }
+    resolved = (uint16_t)r;
+  }
+  return mb_win_event_is_modifier(vk, (uint32_t)lp, resolved);
+}
+
 static void win_held_release_all(void) {
   mb_non_mod_keys_clear(&ws->phys_non_mod_keys);
   if (!ws->held_key_count) return;
@@ -1936,7 +1950,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL: wheel(wp, lp, 0); return 0;
     case WM_MOUSEHWHEEL: wheel(wp, lp, 1); return 0;
     case WM_KEYDOWN:
-      if (!mb_win_vk_is_modifier((uint16_t)wp))
+      if (!win_key_event_is_modifier(h, wp, lp))
         mb_non_mod_keys_down(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
       if (outside_cb && wp == VK_SPACE && !(lp & (1L << 30)) && !ws->ime_active)
         outside_cb(MB_OUTSIDE_SPACE, 0, 1);
@@ -1957,7 +1971,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (outside_cb && wp) outside_cb(MB_OUTSIDE_KEY_UP, (int32_t)wp, (int32_t)lp);
       return 0;
     case WM_SYSKEYDOWN:
-      if (!mb_win_vk_is_modifier((uint16_t)wp))
+      if (!win_key_event_is_modifier(h, wp, lp))
         mb_non_mod_keys_down(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
       if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(0, mods_now());
       // Alt with a key: a key catcher's shortcut (win_device.h)

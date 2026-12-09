@@ -23,7 +23,6 @@ mb_callbacks mb_cb = {NULL, NULL, NULL, NULL, NULL};
 void mb_host_request_frame(void) {}
 int32_t mb_host_window_key(int32_t, int32_t) { return 0; }
 int32_t mb_host_mods_held(void) { return 0; }
-int32_t mb_host_non_mod_keys_held(void) { return 0; }
 void mb_win_log_utf8(const char *, size_t) {}
 const wchar_t *mb_win_app_id(void) { return L"invar.win.cookie.test"; }
 int mb_app_call(void (*fn)(void *), void *arg) {

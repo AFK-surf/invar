@@ -1212,9 +1212,13 @@ pub fn mods_held() -> Int {
 }
 
 ///|
-/// Number of physical non-modifier keys currently held down on the host keyboard, tracked independently of IME /
-/// text-input consumption so modifier-tap detection can distinguish chorded typing (e.g. holding a letter while
-/// tapping Shift) from a standalone modifier tap. Returns 0 when focus is lost or where there is no hardware keyboard.
+/// Number of physical non-modifier keys currently held down on the host keyboard, tracked ahead of in-process text/IME
+/// consumption on macOS, Windows (including `VK_PROCESSKEY` IME composition while excluding IME-intercepted modifiers),
+/// Linux X11, and Web so modifier-tap detection can distinguish chorded typing (e.g. holding a letter while tapping
+/// Shift) from a standalone modifier tap. On Linux Wayland, keys grabbed by a compositor-side input method (e.g.
+/// Mutter IBus or `input-method-v2` Fcitx5) are never delivered over `wl_keyboard` and therefore cannot be observed
+/// client-side. Returns 0 when focus is lost, when a window is hidden/closed, or on iOS/Android (including hardware
+/// keyboards).
 pub fn non_mod_keys_held() -> Int {
   (current.v.non_mod_keys_held)()
 }

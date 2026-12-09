@@ -11106,9 +11106,14 @@ void main() {
     const nonModExcludedCodes = new Set(['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight', 'OSLeft', 'OSRight', 'CapsLock', 'NumLock', 'ScrollLock', 'Fn']);
     const physNonModKeys = new Map();
     nonModKeysByWin.set(wid, physNonModKeys);
+    const heldKeys = new Map();
     const modifierKey = (e) => { if (modifiers.has(e.key)) tellModifiers(modsOf(e), true); };
     on(win, 'keydown', (e) => {
-      if (!nonModExcludedKeys.has(e.key) && !nonModExcludedCodes.has(e.code)) {
+      if ((e.key === 'Meta' || e.key === 'OS') && keysCmd() === 8) {
+        // On macOS browsers, pressing Meta suppresses keyup even for keys pressed before Meta went down.
+        for (const entry of physNonModKeys.values()) entry.meta = true;
+        for (const entry of heldKeys.values()) entry.meta = true;
+      } else if (!nonModExcludedKeys.has(e.key) && !nonModExcludedCodes.has(e.code)) {
         const pk = e.code || e.key;
         if (pk) physNonModKeys.set(pk, { meta: !!e.metaKey });
       }
@@ -11119,7 +11124,6 @@ void main() {
     // Physical key (e.code || e.key) -> { code, meta } dispatched to cb.key on keydown.
     // Paired so keyup never leaks IME composition, DOM inputs, or browser shortcuts, and always matches keydown's code.
     // On macOS browsers, holding Meta suppresses non-modifier keyup events; releasing Meta flushes those entries.
-    const heldKeys = new Map();
     const emitKey = (e, code, mods) => {
       if (code && e) heldKeys.set(e.code || e.key, { code, meta: !!e.metaKey });
       cb.key(code, mods);

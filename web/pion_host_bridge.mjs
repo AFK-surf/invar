@@ -1030,6 +1030,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     }
   }
 
+  const isMacBrowser = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
   const nonModExcludedKeys = new Set(["Shift", "Control", "Alt", "Meta", "OS", "AltGraph", "CapsLock", "NumLock", "ScrollLock", "Fn", "FnLock"]);
   const nonModExcludedCodes = new Set(["ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight", "OSLeft", "OSRight", "CapsLock", "NumLock", "ScrollLock", "Fn"]);
   const nonModKeys = new Map();
@@ -1040,7 +1041,9 @@ export function attachHostBridge(rt, perfHooks = {}) {
 
     window.addEventListener("keydown", (e) => {
       modsHeld = modsFromEvent(e);
-      if (!nonModExcludedKeys.has(e.key) && !nonModExcludedCodes.has(e.code)) {
+      if ((e.key === "Meta" || e.key === "OS") && isMacBrowser) {
+        for (const entry of nonModKeys.values()) entry.meta = true;
+      } else if (!nonModExcludedKeys.has(e.key) && !nonModExcludedCodes.has(e.code)) {
         const pk = e.code || e.key;
         if (pk) nonModKeys.set(pk, { meta: !!e.metaKey });
       }
@@ -1049,8 +1052,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
     window.addEventListener("keyup", (e) => {
       modsHeld = modsFromEvent(e);
       if (e.key === "Meta" || e.key === "OS") {
-        for (const [pk, entry] of nonModKeys) {
-          if (entry.meta) nonModKeys.delete(pk);
+        if (isMacBrowser) {
+          for (const [pk, entry] of nonModKeys) {
+            if (entry.meta) nonModKeys.delete(pk);
+          }
         }
       } else {
         const pk = e.code || e.key;

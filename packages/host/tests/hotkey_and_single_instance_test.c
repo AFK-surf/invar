@@ -613,10 +613,52 @@ int main(void) {
     CHECK(mb_win_vk_is_modifier(VK_RMENU));
     CHECK(!mb_win_vk_is_modifier(VK_PROCESSKEY));
 #endif
+    // IME VK_PROCESSKEY (0xE5) must still filter modifier/lock keys (e.g. Microsoft Pinyin Shift toggle)
+    // via resolved VK and hardware scancode, while continuing to count real non-modifier keys ('A', 0x1E).
+    uint32_t lp_lshift_dn = (0x2Au << 16) | 1u;
+    uint32_t lp_rshift_dn = (0x36u << 16) | 1u;
+    uint32_t lp_lctrl_dn  = (0x1Du << 16) | 1u;
+    uint32_t lp_rctrl_dn  = (0x11Du << 16) | 1u;
+    uint32_t lp_lalt_dn   = (0x38u << 16) | 1u;
+    uint32_t lp_ralt_dn   = (0x138u << 16) | 1u;
+    uint32_t lp_lwin_dn   = (0x15Bu << 16) | 1u;
+    uint32_t lp_rwin_dn   = (0x15Cu << 16) | 1u;
+    uint32_t lp_caps_dn   = (0x3Au << 16) | 1u;
+    uint32_t lp_num_dn    = (0x145u << 16) | 1u;
+    uint32_t lp_scroll_dn = (0x46u << 16) | 1u;
+    CHECK(mb_win_event_is_modifier(0xE5, lp_lshift_dn, 0));
+    CHECK(mb_win_event_is_modifier(0xE5, lp_rshift_dn, 0));
+    CHECK(mb_win_event_is_modifier(0xE5, lp_lctrl_dn, 0));
+    CHECK(mb_win_event_is_modifier(0xE5, lp_rctrl_dn, 0));
+    CHECK(mb_win_event_is_modifier(0xE5, lp_lalt_dn, 0));
+    CHECK(mb_win_event_is_modifier(0xE5, lp_ralt_dn, 0));
+    CHECK(mb_win_event_is_modifier(0xE5, lp_lwin_dn, 0));
+    CHECK(mb_win_event_is_modifier(0xE5, lp_rwin_dn, 0));
+    CHECK(mb_win_event_is_modifier(0xE5, lp_caps_dn, 0));
+    CHECK(mb_win_event_is_modifier(0xE5, lp_num_dn, 0));
+    CHECK(mb_win_event_is_modifier(0xE5, lp_scroll_dn, 0));
+    CHECK(mb_win_event_is_modifier(0xE5, 0, 0x10));   // resolved VK_SHIFT with synthetic lParam == 0
+    CHECK(mb_win_event_is_modifier(0xE5, 0, 0xA0));   // resolved VK_LSHIFT
     // IME VK_PROCESSKEY down and real 'A' key-up share hardware scancode 0x1E in lParam.
     uint32_t lp_a_down = (0x1Eu << 16) | 1u;
     uint32_t lp_a_up = (0x1Eu << 16) | 0xC0000001u;
+    CHECK(!mb_win_event_is_modifier(0xE5, lp_a_down, 'A'));
+    CHECK(!mb_win_event_is_modifier(0xE5, lp_a_down, 0));
     CHECK(mb_win_phys_key(0xE5, lp_a_down) == mb_win_phys_key('A', lp_a_up));
+#ifdef _WIN32
+    // Verify scancode table matches live Win32 MapVirtualKeyW mappings (including extended 0xE0xx keys).
+    static const UINT win_mod_vks[] = {
+      VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU,
+      VK_LWIN, VK_RWIN, VK_CAPITAL, VK_SCROLL
+    };
+    for (size_t i = 0; i < sizeof win_mod_vks / sizeof win_mod_vks[0]; i++) {
+      UINT vsc = MapVirtualKeyW(win_mod_vks[i], MAPVK_VK_TO_VSC_EX);
+      if (vsc) {
+        uint32_t sc9 = ((vsc & 0xFF00u) == 0xE000u ? 0x100u : 0u) | (vsc & 0xFFu);
+        CHECK(mb_win_scancode_is_modifier(sc9 << 16));
+      }
+    }
+#endif
     // Extended-key bit 24 distinguishes right/nav keys sharing the same base scancode.
     CHECK(mb_win_phys_key(0x25, (0x4Bu << 16)) != mb_win_phys_key(0x25, (0x14Bu << 16)));
     // Synthetic SendMessageW with lParam == 0 falls back cleanly to 0x10000 | vk.
