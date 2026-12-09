@@ -320,7 +320,7 @@ extern "C" fn mb_web_post_peek_bytes() -> Int = "mb_web_post_peek_bytes"
 extern "C" fn mb_web_post_next() -> Ptr = "mb_web_post_next"
 extern "C" fn mb_web_post_json() -> Ptr = "mb_web_post_json"
 extern "C" fn mb_web_post_bytes() -> Ptr = "mb_web_post_bytes"
-extern "C" fn mb_web_post_drop(ch : Ptr, ch_len : Int64) -> Unit = "mb_web_post_drop"
+extern "C" fn mb_web_post_drop(ch : Ptr, ch_len : Int64) -> Int = "mb_web_post_drop"
 
 // Streaming HTTP (fetch + AbortController + ReadableStream): zz_invar_http.pion in hostapi
 extern "C" fn mb_web_http_open(
@@ -762,8 +762,7 @@ pub fn web_host() -> hostapi::Host {
     Some((ch, json, bs))
   }
   h.post_drop = fn(ch : String) -> Bool {
-    mb_web_post_drop(str_data_ptr(ch), ch.length().to_int64())
-    true
+    mb_web_post_drop(str_data_ptr(ch), ch.length().to_int64()) != 0
   }
 
   // Device, notifications, navigation

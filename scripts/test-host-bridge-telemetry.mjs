@@ -144,8 +144,15 @@ try {
     peekBytesAnswer = -1;
     assert.equal(bridge.mb_web_post_peek_bytes(), -1, "mb_web_post_peek_bytes forwards -1 when empty");
     const [chPtr, chLen] = put("core");
-    bridge.mb_web_post_drop(chPtr, chLen);
+    assert.equal(bridge.mb_web_post_drop(chPtr, chLen), 1, "mb_web_post_drop returns 1 when H.postDrop is present");
     assert.deepEqual(droppedChannels, ["core"], "mb_web_post_drop decodes UTF-8 channel and forwards H.postDrop()");
+    const savedDrop = globalThis.__mbhost.postDrop;
+    delete globalThis.__mbhost.postDrop;
+    try {
+      assert.equal(bridge.mb_web_post_drop(chPtr, chLen), 0, "mb_web_post_drop returns 0 when H.postDrop is absent");
+    } finally {
+      globalThis.__mbhost.postDrop = savedDrop;
+    }
   }
 } finally {
   performance.now = origPerfNow;

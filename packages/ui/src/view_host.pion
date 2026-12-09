@@ -1277,7 +1277,11 @@ pub fn view_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // (the logic's moment for all of this frame: what the host has come to as it began; brought again in the frame, the
   // tree goes no further than that, whatever time its building takes)
   view_logic_at.v = h_now()
-  tree.flush_deferred_fills() |> ignore
+  if frame_skip_deferred_fills_for_msgs() {
+    tree.set_frame_defer_hydration(true)
+  } else {
+    tree.flush_deferred_fills() |> ignore
+  }
   view_brought(tree)
   // (what a still pointer is over, the tree laid out as this frame has it, before anything is built or drawn of it:
   // view_pointed_again)

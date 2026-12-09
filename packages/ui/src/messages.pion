@@ -198,13 +198,26 @@ pub fn invalidate_channel(channel : String) -> Unit {
   // Fallback ONLY for legacy hosts whose `post_drop` returns `false` (no-op):
   // scrub BOTH current taken snapshot AND current pending queue synchronously (including inside
   // a frame handler) so pre-invalidation replies on `channel` never leak into a new epoch while
-  // other channels keep strict FIFO order. Standard hosts already dropped `channel` in O(N) C/JS
-  // without copying a single byte of any other channel.
+  // other channels keep strict FIFO order AND their original snapshot boundary.
   if !host_dropped {
     if messages_snap_ordinary.v {
-      drain_ordinary_snapshot_tail() |> ignore
-    }
-    let drain_host_for_invalidation = fn() {
+      if !messages_staged_empty() {
+        for i in messages_staged_head.v..<messages_staged.length() {
+          let m = messages_staged[i]
+          if m.0 != channel && channel_epoch(m.0) == m.3 {
+            messages_in.push((m.0, m.1, m.2, m.3, false, 0, 0))
+          }
+        }
+        messages_staged_clear()
+      }
+      while host_next_from_taken() is Some((ch, json, b)) {
+        if ch != channel {
+          let bytes = if b.length() > 0 { Some(b) } else { Option::None }
+          messages_in.push((ch, json, bytes, channel_epoch(ch), false, 0, 0))
+        }
+      }
+      messages_snap_ordinary.v = false
+    } else {
       while host_next_from_taken() is Some((ch, json, b)) {
         if ch != channel {
           let bytes = if b.length() > 0 { Some(b) } else { Option::None }
@@ -213,9 +226,20 @@ pub fn invalidate_channel(channel : String) -> Unit {
         }
       }
     }
-    drain_host_for_invalidation()
     if host_take_snapshot() > 0 {
-      drain_host_for_invalidation()
+      let defer_to_next_snap = in_frame.v || frame_running.v || !messages_in_empty() || !messages_staged_empty()
+      while host_next_from_taken() is Some((ch, json, b)) {
+        if ch != channel {
+          let bytes = if b.length() > 0 { Some(b) } else { Option::None }
+          let item_bytes = message_byte_len(ch, json, bytes)
+          let item = (ch, json, bytes, channel_epoch(ch), item_bytes, 0)
+          if defer_to_next_snap {
+            messages_next_staged.push(item)
+          } else {
+            messages_staged.push(item)
+          }
+        }
+      }
     }
   }
   if !messages_in_empty() {
@@ -230,8 +254,18 @@ pub fn invalidate_channel(channel : String) -> Unit {
     messages_in_head.v = 0
     messages_in.extend(kept)
   }
+  if !messages_next_staged.is_empty() {
+    let kept_next : Array[(String, String, Option[Bytes], Int, Int, Int)] = []
+    for m in messages_next_staged {
+      if m.0 != channel || m.3 == ep {
+        kept_next.push(m)
+      }
+    }
+    messages_next_staged.clear()
+    messages_next_staged.extend(kept_next)
+  }
   messages_staged_drop_stale()
-  if messages_tail_left.v && messages_in_empty() && messages_staged_empty() && !host_has_taken() && !messages_unseen_posted.v {
+  if messages_tail_left.v && messages_in_empty() && messages_staged_empty() && messages_next_staged.is_empty() && !host_has_taken() && !messages_unseen_posted.v {
     messages_tail_left.v = false
   }
 }
@@ -360,7 +394,7 @@ fn host_next_from_taken() -> Option[(String, String, Bytes)] {
 
 ///|
 fn messages_tail_owed() -> Bool {
-  messages_tail_left.v || !messages_in_empty() || !messages_staged_empty() || host_has_taken() || messages_unseen_posted.v
+  messages_tail_left.v || !messages_in_empty() || !messages_staged_empty() || !messages_next_staged.is_empty() || host_has_taken() || messages_unseen_posted.v
 }
 
 ///|
@@ -381,7 +415,25 @@ fn frame_budget_begin(tw : Double) -> Unit {
 }
 
 ///|
+fn tree_frame_work_units() -> Int {
+  match view_app.v {
+    Some(tree) => tree.frame_rows_mounted()
+    Option::None => 0
+  }
+}
+
+fn frame_skip_deferred_fills_for_msgs() -> Bool {
+  if !frame_budget_enabled() || !frame_prefer_messages.v {
+    return false
+  }
+  frame_prefer_messages.v = false
+  !messages_in_empty() || !messages_staged_empty() || !messages_next_staged.is_empty() || host_has_taken() || messages_unseen_posted.v
+}
+
+///|
 fn frame_budget_end() -> Unit {
+  let pending_msgs = !messages_in_empty() || !messages_staged_empty() || !messages_next_staged.is_empty() || host_has_taken() || messages_unseen_posted.v
+  frame_prefer_messages.v = frame_budget_enabled() && frame_msgs_popped.v == 0 && tree_frame_work_units() > 0 && pending_msgs
   frame_budget_deadline_ms.v = -1.0
   match view_app.v {
     Some(tree) => tree.end_frame_budget()
@@ -396,6 +448,8 @@ fn messages_reset() -> Unit {
   fake_posted_taken_head.v = 0
   messages_in_clear()
   messages_staged_clear()
+  messages_next_staged.clear()
+  frame_prefer_messages.v = false
   frame_work_budget_ms.v = 0.0
   frame_msgs_max.v = 0
   frame_msgs_max_bytes.v = 0
@@ -486,7 +540,13 @@ fn can_admit_next_budgeted(next_bytes : Int, extra_count~ : Int = 0, extra_bytes
     return false
   }
   let used_count = frame_msgs_popped.v + extra_count
-  if used_count == 0 {
+  let tree_work = tree_frame_work_units()
+  let total_work = if tree_work > frame_msgs_popped.v {
+    tree_work + extra_count
+  } else {
+    used_count
+  }
+  if total_work == 0 {
     return true
   }
   if frame_msgs_max.v > 0 && used_count >= frame_msgs_max.v {
@@ -504,6 +564,10 @@ fn can_admit_next_budgeted(next_bytes : Int, extra_count~ : Int = 0, extra_bytes
 fn bill_frame_item(item_bytes : Int) -> Unit {
   frame_msgs_popped.v += 1
   frame_msgs_bytes.v += item_bytes
+  match view_app.v {
+    Some(tree) => tree.note_frame_work_done()
+    Option::None => ()
+  }
 }
 
 fn pull_host_item_billed() -> Option[(String, String, Option[Bytes], Int, Int, Int)] {
@@ -862,6 +926,10 @@ fn messages_arrive_one_batch(seq : Int) -> Bool {
 }
 
 fn messages_arrive() -> Unit {
+  match view_app.v {
+    Some(tree) => tree.set_frame_defer_hydration(false)
+    Option::None => ()
+  }
   let tm = work_now()
   messages_handed.v = messages_handed_between.v
   messages_handed_between.v = 0
@@ -880,6 +948,14 @@ fn messages_arrive() -> Unit {
         }
         messages_staged_clear()
       }
+      if !messages_next_staged.is_empty() {
+        for m in messages_next_staged {
+          if channel_epoch(m.0) == m.3 {
+            came.push((m.0, m.1, m.2, m.3))
+          }
+        }
+        messages_next_staged.clear()
+      }
       if host_take_snapshot() > 0 {
         while host_next_from_taken() is Some((channel, json, b)) {
           came.push((channel, json, if b.length() > 0 { Some(b) } else { Option::None }, channel_epoch(channel)))
@@ -888,20 +964,36 @@ fn messages_arrive() -> Unit {
       messages_take(came)
     }
   } else {
-    // Only seal a new host snapshot at frame start once the previous snapshot has fully drained.
-    if messages_in_empty() && messages_staged_empty() && !host_has_taken() {
-      messages_snap_ordinary.v = false
-      host_take_snapshot() |> ignore
-    }
-    let seq = frame_budget_seq.v
-    while messages_in_empty() {
-      if !messages_arrive_one_batch(seq) {
-        break
+    // If earlier frame work (e.g. deferred list hydration in `view_frame`) already exhausted the
+    // shared deadline, defer sealing/draining messages to the next frame without breaking coalescing.
+    if tree_frame_work_units() > 0 && frame_budget_exceeded_now() {
+      if !messages_in_empty() || !messages_staged_empty() || !messages_next_staged.is_empty() || host_has_taken() || messages_unseen_posted.v {
+        messages_tail_left.v = true
       }
-    }
-    finish_snapshot_if_empty()
-    if !messages_staged_empty() || host_has_taken() || messages_unseen_posted.v {
-      messages_tail_left.v = true
+    } else {
+      // Only seal a new host snapshot at frame start once the previous snapshot has fully drained.
+      if messages_in_empty() && messages_staged_empty() && !host_has_taken() {
+        messages_snap_ordinary.v = false
+        if !messages_next_staged.is_empty() {
+          for m in messages_next_staged {
+            if channel_epoch(m.0) == m.3 {
+              messages_staged.push(m)
+            }
+          }
+          messages_next_staged.clear()
+        }
+        host_take_snapshot() |> ignore
+      }
+      let seq = frame_budget_seq.v
+      while messages_in_empty() {
+        if !messages_arrive_one_batch(seq) {
+          break
+        }
+      }
+      finish_snapshot_if_empty()
+      if !messages_staged_empty() || !messages_next_staged.is_empty() || host_has_taken() || messages_unseen_posted.v {
+        messages_tail_left.v = true
+      }
     }
   }
   // (and what a core of its own runtime hands over, said to be there since the last: wake_frame)
@@ -951,6 +1043,14 @@ fn messages_between() -> Unit {
       came.push((m.0, m.1, m.2, m.3))
     }
     messages_staged_clear()
+  }
+  if !messages_next_staged.is_empty() {
+    for m in messages_next_staged {
+      if channel_epoch(m.0) == m.3 {
+        came.push((m.0, m.1, m.2, m.3))
+      }
+    }
+    messages_next_staged.clear()
   }
   if host_take_snapshot() > 0 {
     while host_next_from_taken() is Some((channel, json, b)) {
@@ -1055,7 +1155,7 @@ fn take_messages() -> Unit {
     }, what="messages")
     signals::pop_owner(owner_depth)
     signals::pop_untracked(was)
-    messages_tail_left.v = !messages_in_empty() || !messages_staged_empty() || host_has_taken() || messages_unseen_posted.v
+    messages_tail_left.v = !messages_in_empty() || !messages_staged_empty() || !messages_next_staged.is_empty() || host_has_taken() || messages_unseen_posted.v
     return
   }
   let was = signals::push_untracked()
@@ -1125,7 +1225,7 @@ fn take_messages() -> Unit {
   signals::pop_owner(owner_depth)
   signals::pop_untracked(was)
   finish_snapshot_if_empty()
-  messages_tail_left.v = !messages_in_empty() || !messages_staged_empty() || host_has_taken() || messages_unseen_posted.v
+  messages_tail_left.v = !messages_in_empty() || !messages_staged_empty() || !messages_next_staged.is_empty() || host_has_taken() || messages_unseen_posted.v
 }
 
 ///|

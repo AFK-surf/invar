@@ -4522,6 +4522,23 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     let visible = window(all, x, vh, lo, hi, true)
     let now = with_end(all, visible, top_now(counted(all.col), signals::untracked(at)), vh)
+    // When frame budgeting is active, never mount new rows directly inside this reactive effect:
+    // if the shared frame budget is already exhausted after earlier work (e.g. an incoming Core
+    // message or another list), defer to the next frame; otherwise route to `fill()` so rows mount
+    // one-by-one against the shared deadline.
+    if self.tree.frame_budget_active() {
+      let needs_new_mount = collections::arr_iter(now).any(fn(k) { !collections::ordered_map_contains_mapkey(showing, k) })
+      if needs_new_mount {
+        if self.tree.frame_defer_hydration() || (self.tree.frame_rows_mounted() > 0 && self.tree.frame_budget_exceeded()) {
+          yielded_frame.v = self.tree.frame_seq()
+          yielded_incomplete.v = true
+          self.tree.defer_fill_next_frame(self.id())
+          return
+        }
+        laid_again()
+        return
+      }
+    }
     if place_at.sections is Some(_) {
       slots_cover(all, now, x, vh, false)
     }
@@ -5214,7 +5231,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         found = to_show
         slots_cover(all, now, top, vh, false)
         self.tree.room_bindings_run()
-      } else if self.tree.frame_rows_mounted() > 0 && self.tree.frame_budget_exceeded() {
+      } else if self.tree.frame_defer_hydration() || (self.tree.frame_rows_mounted() > 0 && self.tree.frame_budget_exceeded()) {
         found = showed
         let vis_kept : Array[Int] = []
         for k in now {

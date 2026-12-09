@@ -2109,7 +2109,11 @@ export function attachHostBridge(rt, perfHooks = {}) {
     },
     mb_web_post_drop(chPtr, chLen) {
       const H = host();
-      if (H && H.postDrop) H.postDrop(wsTextDecoder.decode(u8Slice(chPtr, chLen)));
+      if (H && H.postDrop) {
+        H.postDrop(wsTextDecoder.decode(u8Slice(chPtr, chLen)));
+        return 1;
+      }
+      return 0;
     },
 
     // Device & notifications

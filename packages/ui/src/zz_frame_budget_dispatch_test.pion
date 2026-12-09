@@ -1222,3 +1222,128 @@ test "p4 messages: default budget off leaves zero phantom tail after ordinary me
     "default unbudgeted ordinary message must leave idle state: posted=\{pending} delivered=\{seen.length()} owed=\{owed} idle=\{idle}",
   )
 }
+
+///|
+test "p4 messages: incoming callback and list hydration share one frame deadline with fair alternation" {
+  let clock = signals::ref_new(0.0)
+  let active = signals::signal(false)
+  let keys : Array[Int] = []
+  for i in 0..<30 {
+    keys.push(i)
+  }
+  let sc = view::Scroll::list()
+  let rows_mounted = signals::ref_new(0)
+  let msgs_handled = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(.Is(Some(240.0))).height(.Is(Some(240.0))) |> ignore
+      root.scrolls_window(
+        sc,
+        fn() { if active.get() { keys } else { [] } },
+        fn(row : view::View, k : Int) {
+          clock.v += 6.0
+          rows_mounted.v += 1
+          row.height(.Is(Some(40.0))).words(.Is(k.to_string())) |> ignore
+        },
+        est=40.0,
+        at_once=true,
+      )
+      |> ignore
+    },
+    begun=fn() { set_frame_work_budget(4.0) },
+  )
+  set_work_clock(Some(fn() { clock.v }))
+  t.frame()
+  on_message_said("p4_loaded", fn(_, _) {
+    clock.v += 6.0
+    msgs_handled.v += 1
+    active.set(true)
+    true
+  })
+  // Frame 1: 6ms Core callback exceeds 4ms shared deadline -> 0 rows mounted on Frame 1 (total 6ms, not 12ms).
+  let before = clock.v
+  t.post("p4_loaded", "ready")
+  t.frame()
+  let first_ms = clock.v - before
+  let rows_f1 = rows_mounted.v
+  // Even under a continuous 6ms/frame message stream, hydration and messages alternate fairly (<= 6ms/frame).
+  let mut max_frame_ms = first_ms
+  for step in 0..<12 {
+    t.post("p4_loaded", "tick-" + step.to_string())
+    let f0 = clock.v
+    t.frame()
+    let dt = clock.v - f0
+    if dt > max_frame_ms {
+      max_frame_ms = dt
+    }
+  }
+  let final_rows = rows_mounted.v
+  let final_msgs = msgs_handled.v
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(first_ms <= 6.0 && rows_f1 == 0, "Frame 1 over-budget callback must defer row mounts: first_ms=\{first_ms} rows_f1=\{rows_f1}")
+  p4_assert(max_frame_ms <= 6.0, "no frame may stack slow callback + slow row mount: max_frame_ms=\{max_frame_ms}")
+  p4_assert(final_rows >= 6 && final_msgs >= 5, "fair alternation must progress both hydration and messages: rows=\{final_rows} msgs=\{final_msgs}")
+}
+
+///|
+test "p4 messages: legacy host ordinary snapshot tail drops invalidated channel before epoch bump" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=1) })
+  set_work_clock(Some(fn() { 0.0 }))
+  let h = hostapi::host()
+  let old_drop = h.post_drop
+  let old_peek = h.post_peek_bytes
+  let legacy = hostapi::Host::noop()
+  h.post_drop = legacy.post_drop
+  h.post_peek_bytes = legacy.post_peek_bytes
+  let seen : Array[String] = []
+  on_message("p4_ord_lead", fn(_, _) { () })
+  t.post("p4_ord_lead", "lead")
+  t.post("p4_ord_reused", "old")
+  t.frame()
+  invalidate_channel("p4_ord_reused")
+  on_message("p4_ord_reused", fn(j, _) { seen.push(j) })
+  t.post("p4_ord_reused", "new")
+  t.frame()
+  t.frame()
+  t.frame()
+  let out = seen.join(",")
+  h.post_drop = old_drop
+  h.post_peek_bytes = old_peek
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(out == "new", "legacy host ordinary tail invalidation must drop 'old', got '\{out}'")
+}
+
+///|
+test "p4 messages: legacy host invalidate_channel preserves next-frame boundary for unrelated handler post" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0, max_msgs=8) })
+  set_work_clock(Some(fn() { 0.0 }))
+  let h = hostapi::host()
+  let old_drop = h.post_drop
+  let old_peek = h.post_peek_bytes
+  let legacy = hostapi::Host::noop()
+  h.post_drop = legacy.post_drop
+  h.post_peek_bytes = legacy.post_peek_bytes
+  let seen : Array[String] = []
+  on_message_said("p4_leg_start", fn(_, _) {
+    seen.push("start")
+    t.post("p4_leg_other", "child")
+    invalidate_channel("p4_leg_retired")
+    true
+  })
+  on_message_said("p4_leg_other", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  t.post("p4_leg_start", "go")
+  t.frame()
+  let first = seen.join(",")
+  t.frame()
+  let second = seen.join(",")
+  h.post_drop = old_drop
+  h.post_peek_bytes = old_peek
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(first == "start" && second == "start,child", "unrelated in-handler post must stay in next frame on legacy host: first=\{first} second=\{second}")
+}
