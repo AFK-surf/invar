@@ -782,7 +782,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         // (how it was made, for what the screen does with it: PresentTracker; a finger down is an interaction even where
         // nothing asks for the next vsync, its moves late by their own shows)
         FrameMail.Motion motion = new FrameMail.Motion(more || later || b.following || pacer.touching, more || later,
-                b.following, tk.continuityGen, pacer.framePeriod, pacer.topRate);
+                b.following, pacedNow, tk.continuityGen, pacer.framePeriod, pacer.topRate);
         handOver(b.shows, pacedBefore || pacedNow || pacedExit || tk.picturedPaced, motion);
         pacer.scheduleNext(more || later);
         NativeViews.framed(more || later);
@@ -1058,8 +1058,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         swapPaced = framePaced;
         if (frameId >= 0) {
             FrameMail.Motion mo = t.motion;
+            // (jank: never for a frame made under the low-rate vote itself, its own; the GPU's time: the sleep of any
+            // swap timed as paced left out, framePaced, as the GL's work is)
             present.submit(frameId, d0, swapEnd, FramePacer.cpuDeltaNanos(cpu0, swapCpuEnd), t.shows, mo.periodNs,
-                    mo.topRate, mo.continuityGen, framePaced, mo.active, mo.askedNext, mo.following, swapEnd);
+                    mo.topRate, mo.continuityGen, mo.paced, framePaced, mo.active, mo.askedNext, mo.following, swapEnd);
         }
         swapDropped = mailDropped;
         swapCtx = mine;

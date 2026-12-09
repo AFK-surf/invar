@@ -222,3 +222,44 @@ test "present_stats: late_to_screen and moved_totals sum the window's bands, beg
   hang_summary_told(None)
   t.dispose()
 }
+
+test "present_stats: a host saying GPU times alone (paced frames, no frame's showing) leaves the digest's lateness unknown" {
+  let tick = signals::signal(0)
+  let t = ps_tree(tick)
+  t.draw()
+  journal_reset()
+  let said : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { said.push(s) }))
+  let digests : Array[WindowDigest] = []
+  window_digests_told(Some(fn(d) { digests.push(d) }))
+  t.push_present_sample(hostapi::PresentSample::{
+    present_frames: 0,
+    present_jank: 0,
+    present_missed_beats: 0,
+    active_frames: 0,
+    active_jank: 0,
+    active_low_hz: 0,
+    true_gpu_frames: 3,
+    true_gpu_over_8: 1,
+    true_gpu_over_16: 0,
+    true_gpu_worst_ms: 9.5,
+    worst_miss_ms: 0.0,
+    top_hz: 120.0,
+  })
+  ps_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  match said[0].present_stats() {
+    Some(p) => ps_check(p.frames == 0 && p.true_gpu_frames == 3, "GPU times summed, no present frame")
+    None => ps_check(false, "the host said: Some")
+  }
+  ps_check(ps_json_present(said[0]) is Some(_), "present JSON for GPU times alone")
+  ps_check(digests[0].present.late_frames == -1 && digests[0].present.missed_vsync == -1, "no frame's showing ever said: unknown (-1), never a measured 0: \{digests[0].present.late_frames}")
+  // a frame's showing said: known from then, 0 where none late
+  t.push_present_sample(ps_sample(4, 0, 0))
+  ps_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  ps_check(digests[1].present.late_frames == 0 && digests[1].present.missed_vsync == 0, "known once said")
+  hang_summary_told(None)
+  window_digests_told(None)
+  t.dispose()
+}

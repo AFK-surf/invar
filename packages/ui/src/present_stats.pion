@@ -36,6 +36,17 @@ let present_win_acc : FixedArray[Double] = FixedArray::make(12, 0.0)
 let present_said : signals::Ref[Bool] = signals::ref_new(false)
 
 ///|
+/// Whether the host ever said a frame's showing (a present frame settled): what a window's digest says of frames late
+/// to the screen is known from then (a host saying only GPU times, or paced frames alone, leaves it unknown).
+let present_display_said : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+/// Whether the frames' lateness to the screen is known in this run (present_display_said; frame_meter.pion's digest).
+fn present_display_known() -> Bool {
+  present_display_said.v
+}
+
+///|
 /// What the host settled since it was last asked, taken: added to the window shown, or let go of while it is away.
 fn present_sample_consume() -> Unit {
   let away = (journal_away.v && !journal_hidden.v) || hostapi::frame_hidden()
@@ -47,6 +58,9 @@ fn present_sample_arrive(away : Bool) -> Unit {
   match hostapi::present_sample() {
     Some(s) => {
       present_said.v = true
+      if s.present_frames > 0 {
+        present_display_said.v = true
+      }
       if !away {
         present_win_add(s)
       }
@@ -110,6 +124,7 @@ fn present_window_take() -> Option[PresentStats] {
 fn present_window_reset() -> Unit {
   present_win_acc.fill(0.0)
   present_said.v = false
+  present_display_said.v = false
   hostapi::present_sample() |> ignore
 }
 

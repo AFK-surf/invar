@@ -80,18 +80,21 @@ final class FrameMail<G> {
     /**
      * How the app's thread made a frame, for what the screen then does with it (PresentTracker): part of an interaction
      * ({@code active}: what it said moves on, the hand moving what it holds, a finger down), asking for the next vsync
-     * ({@code askedNext}), drawn at the vsync after the frame before's ({@code following}), its continuity, and the
-     * display's frame (ns) and top rate as it was made.
+     * ({@code askedNext}), drawn at the vsync after the frame before's ({@code following}), made under the low-rate
+     * vote itself ({@code paced}: the vote now, not the one it is leaving; Taken.paced is wider, for the GL's timing),
+     * its continuity, and the display's frame (ns) and top rate as it was made.
      */
     static final class Motion {
-        final boolean active, askedNext, following;
+        final boolean active, askedNext, following, paced;
         final long continuityGen, periodNs;
         final float topRate;
 
-        Motion(boolean active, boolean askedNext, boolean following, long continuityGen, long periodNs, float topRate) {
+        Motion(boolean active, boolean askedNext, boolean following, boolean paced, long continuityGen, long periodNs,
+               float topRate) {
             this.active = active;
             this.askedNext = askedNext;
             this.following = following;
+            this.paced = paced;
             this.continuityGen = continuityGen;
             this.periodNs = periodNs;
             this.topRate = topRate;

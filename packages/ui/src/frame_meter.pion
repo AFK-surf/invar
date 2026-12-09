@@ -600,9 +600,9 @@ fn window_said(s : HangSummary) -> Unit {
     let (_, page, wid, period, rebuilt) = fw_worst_at.v
     Some(WorstScene::{ page, window_id: wid, period_ms: period, rebuilt, parts: named_ms(fw_worst_ms), counts: named(fw_worst_counts, fw_worst_tree) })
   }
-  // (the frames shown late and the refreshes missed, as the screen said them: present_stats.pion; -1 a host that
-  // does not say)
-  let ps = s.present_stats()
+  // (the frames shown late and the refreshes missed, as the screen said them: present_stats.pion; -1 till the host
+  // said any frame's showing)
+  let ps = if present_display_known() { s.present_stats() } else { None }
   let known = fn(cap : Int, n : Int) { if (present_win[7] & cap) != 0 || (present_win[8] & cap) != 0 { n } else { -1 } }
   let periods : Array[(Int, Double)] = []
   for e in fw_periods.to_array() {

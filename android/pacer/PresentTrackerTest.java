@@ -47,7 +47,7 @@ public final class PresentTrackerTest {
 
     /** A plain 120 Hz interactive frame: drawn from {@code start}, to be shown at {@code shows}. */
     private static void frame(PresentTracker p, long id, long start, long shows, boolean askedNext, boolean following) {
-        p.submit(id, start, start + 2 * MS, 2 * MS, shows, P120, 120f, 1, false, true, askedNext, following, start + 2 * MS);
+        p.submit(id, start, start + 2 * MS, 2 * MS, shows, P120, 120f, 1, false, false, true, askedNext, following, start + 2 * MS);
     }
 
     /** Deadline miss: the first frame of a motion lands two refreshes past what it owed. */
@@ -183,7 +183,7 @@ public final class PresentTrackerTest {
         long base = 6000 * MS;
         // drawn from base, its draw ending 50 ms later of which 3 ms CPU (the rest the dequeueBuffer's sleep); the GPU
         // done 2 ms after the draw: 5 ms of real work
-        p.submit(1, base, base + 50 * MS, 3 * MS, base + 10 * MS, 50 * MS, 120f, 1, true, false, false, false, base + 50 * MS);
+        p.submit(1, base, base + 50 * MS, 3 * MS, base + 10 * MS, 50 * MS, 120f, 1, true, true, false, false, false, base + 50 * MS);
         t.say(1, base + 52 * MS, base + 200 * MS);
         p.poll(t, base + 300 * MS);
         double[] d = taken(p);
@@ -192,7 +192,7 @@ public final class PresentTrackerTest {
         check(Math.abs(d[9] - 5.0) < 1e-6, "5 ms: " + d[9]);
 
         // the same not paced: its whole wall to the GPU's completion
-        p.submit(2, base, base + 50 * MS, 3 * MS, 0, P120, 120f, 1, false, false, false, false, base + 50 * MS);
+        p.submit(2, base, base + 50 * MS, 3 * MS, 0, P120, 120f, 1, false, false, false, false, false, base + 50 * MS);
         t.say(2, base + 52 * MS, base + 60 * MS);
         p.poll(t, base + 300 * MS);
         d = taken(p);
@@ -205,9 +205,9 @@ public final class PresentTrackerTest {
     static void gpuBounds() {
         PresentTracker p = new PresentTracker();
         Times t = new Times();
-        p.submit(1, 100 * MS, 102 * MS, -1, 0, P120, 120f, 1, false, false, false, false, 102 * MS);
+        p.submit(1, 100 * MS, 102 * MS, -1, 0, P120, 120f, 1, false, false, false, false, false, 102 * MS);
         t.say(1, 50 * MS, 110 * MS);
-        p.submit(2, 100 * MS, 102 * MS, -1, 0, P120, 120f, 1, false, false, false, false, 102 * MS);
+        p.submit(2, 100 * MS, 102 * MS, -1, 0, P120, 120f, 1, false, false, false, false, false, 102 * MS);
         t.say(2, 100 * MS + 61_000 * MS, 110 * MS + P120);
         p.poll(t, 200 * MS);
         double[] d = taken(p);
@@ -219,11 +219,11 @@ public final class PresentTrackerTest {
         PresentTracker p = new PresentTracker();
         Times t = new Times();
         long base = 7000 * MS;
-        p.submit(1, base, base + 2 * MS, 2 * MS, base + P60, P60, 120f, 1, false, true, true, false, base + 2 * MS);
+        p.submit(1, base, base + 2 * MS, 2 * MS, base + P60, P60, 120f, 1, false, false, true, true, false, base + 2 * MS);
         t.say(1, base + 4 * MS, base + P60);
-        p.submit(2, base + P60, base + P60 + 2 * MS, 2 * MS, base + P60 + P120, P120, 120f, 1, false, true, true, true, base + P60);
+        p.submit(2, base + P60, base + P60 + 2 * MS, 2 * MS, base + P60 + P120, P120, 120f, 1, false, false, true, true, true, base + P60);
         t.say(2, base + P60 + 4 * MS, base + P60 + P120);
-        p.submit(3, base + P60 + P120, base + P60 + P120 + 2 * MS, 2 * MS, base + P60 + 2 * P120, P60, 120f, 1, false, false, false, true, base);
+        p.submit(3, base + P60 + P120, base + P60 + P120 + 2 * MS, 2 * MS, base + P60 + 2 * P120, P60, 120f, 1, false, false, false, false, true, base);
         t.say(3, base + P60 + P120 + 4 * MS, base + P60 + 2 * P120);
         p.poll(t, base + 100 * MS);
         double[] d = taken(p);
@@ -267,11 +267,11 @@ public final class PresentTrackerTest {
         t.say(2, s2 - 2 * MS, s2);
         // another continuity: frame 3 asked for by 2, but after a pause's boundary: not chained (its own shows on time)
         long s3 = s2 + 10 * P120;
-        p.submit(3, s3 - 5 * MS, s3 - 3 * MS, 2 * MS, s3, P120, 120f, 2, false, true, true, true, s3);
+        p.submit(3, s3 - 5 * MS, s3 - 3 * MS, 2 * MS, s3, P120, 120f, 2, false, false, true, true, true, s3);
         t.say(3, s3 - 2 * MS, s3);
         // a gap of 2 s or more is a rest, not stale refreshes
         long s4 = s3 + 2_500 * MS;
-        p.submit(4, s4 - 5 * MS, s4 - 3 * MS, 2 * MS, s4, P120, 120f, 2, false, true, true, true, s4);
+        p.submit(4, s4 - 5 * MS, s4 - 3 * MS, 2 * MS, s4, P120, 120f, 2, false, false, true, true, true, s4);
         t.say(4, s4 - 2 * MS, s4);
         p.poll(t, s4 + P120);
         double[] d = taken(p);
@@ -295,7 +295,72 @@ public final class PresentTrackerTest {
         check(p.inFlight() == 0, "nothing kept for no id");
     }
 
+    /** A display that never says a frame was shown, nor a GPU time: nothing to tell, however many frames (top rate set). */
+    static void silentDeviceTellsNothing() {
+        PresentTracker p = new PresentTracker();
+        Times t = new Times();
+        for (int k = 1; k <= 5; k++) {
+            frame(p, k, k * P120, (k + 1) * P120, true, k > 1);
+            t.say(k, PresentTracker.INVALID, PresentTracker.INVALID);
+        }
+        check(!p.poll(t, 100 * P120), "poll: nothing counted");
+        check(!p.take(new double[PresentTracker.FIELDS]), "take: nothing to send (no [0..0, 120] delta)");
+        check(p.inFlight() == 0, "all settled");
+    }
+
+    /** Paced frames alone: their GPU times told, no frame's showing (present frames 0), the top rate with them. */
+    static void pacedOnlyTellsGpuAlone() {
+        PresentTracker p = new PresentTracker();
+        Times t = new Times();
+        long base = 10_000 * MS;
+        p.submit(1, base, base + 3 * MS, 3 * MS, base + 50 * MS, 50 * MS, 120f, 1, true, true, false, false, false, base);
+        t.say(1, base + 4 * MS, base + 50 * MS);
+        p.poll(t, base + 100 * MS);
+        double[] d = new double[PresentTracker.FIELDS];
+        check(p.take(d), "a GPU time to tell");
+        check(d[0] == 0 && d[1] == 0 && d[3] == 0, "no present frame: " + d[0]);
+        check(d[6] == 1 && d[11] == 120, "its GPU time and the top rate");
+    }
+
+    /**
+     * LTPO: a swipe begun as the 24 Hz vote ends (not made under the vote: paced false; its swap still sleeping for the
+     * slow display: gpu paced): counted active, at a low rate, its lateness jank, its GPU time without the sleep.
+     */
+    static void ltpoRampFirstActiveFrame() {
+        PresentTracker p = new PresentTracker();
+        Times t = new Times();
+        long base = 11_000 * MS;
+        long p24 = 41_666_667L;
+        long shows = base + p24;
+        p.submit(1, base, base + 40 * MS, 3 * MS, shows, p24, 120f, 1, false, true, true, true, false, base + 40 * MS);
+        t.say(1, base + 42 * MS, shows + 2 * p24);
+        p.poll(t, base + 300 * MS);
+        double[] d = taken(p);
+        check(d[0] == 1 && d[1] == 1 && d[2] == 2, "late two 24 Hz refreshes: jank: " + d[0] + " " + d[1] + " " + d[2]);
+        check(d[3] == 1 && d[4] == 1 && d[5] == 1, "active, active jank, at a low rate: " + d[3] + " " + d[4] + " " + d[5]);
+        check(d[6] == 1 && Math.abs(d[9] - 5.0) < 1e-6 && d[7] == 0, "GPU 5 ms, the dequeueBuffer sleep left out: " + d[9]);
+    }
+
+    /** After a rest of 2 s or more, a frame chained by its ask still owes its own shows: late past it, jank. */
+    static void restGapChecksOwnDeadline() {
+        PresentTracker p = new PresentTracker();
+        Times t = new Times();
+        long base = 12_000 * MS;
+        frame(p, 1, base, base + P120, true, false);
+        t.say(1, base + 3 * MS, base + P120);
+        long shows = base + 2_500 * MS;
+        frame(p, 2, shows - 6 * MS, shows, true, true);
+        t.say(2, shows - 3 * MS, shows + 3 * P120);
+        p.poll(t, shows + 10 * P120);
+        double[] d = taken(p);
+        check(d[0] == 2 && d[1] == 1 && d[2] == 3, "its own deadline missed by 3: " + d[1] + " " + d[2]);
+    }
+
     public static void main(String[] args) {
+        silentDeviceTellsNothing();
+        pacedOnlyTellsGpuAlone();
+        ltpoRampFirstActiveFrame();
+        restGapChecksOwnDeadline();
         deadlineMiss();
         onTime();
         gapNotDoubleCounted();

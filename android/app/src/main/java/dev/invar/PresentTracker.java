@@ -13,12 +13,13 @@ package dev.invar;
  * <ul>
  *   <li>Chained to the frame shown before it (the same continuity, that one asking for the next vsync or this one
  *   drawn at the vsync after that one's: a motion going on): the refreshes between the two that showed nothing new,
- *   {@code round(gap / period) - 1} where the gap passed 1.5 periods. A pipeline whose every frame lands a refresh past
+ *   {@code round(gap / period) - 1} where the gap passed 1.5 periods (under 2 s: longer is a rest). A pipeline whose every frame lands a refresh past
  *   its expected time while the screen changes every refresh misses none: its lateness is latency, never jank.
  *   <li>Unchained (the first frame of a motion, after a rest or a frame never shown): how far past its expected
  *   presentation time ({@code shows}) it landed, {@code round(late / period)} where it passed half a period.
  * </ul>
- * Never jank: a frame paced on purpose (the 20 Hz low-rate vote: its slowness asked for), one whose times never came
+ * Never jank: a frame paced on purpose (made under the 20 Hz low-rate vote: its slowness asked for; the first made as
+ * the vote ends, a display still ramping up from it, is counted as any), one whose times never came
  * (still pending after 500 ms, its id no longer kept, more than 16 in flight: retired silently, the chain broken so
  * the next is not blamed for it), a device that never says when a frame was shown (-1 before any frame shown since
  * the surface began counts nothing), and anything across a reset (pause, a surface gone or made).
@@ -56,6 +57,7 @@ final class PresentTracker {
     private final long[] gen = new long[SLOTS];
     private final long[] submitted = new long[SLOTS];
     private final boolean[] paced = new boolean[SLOTS];
+    private final boolean[] gpuPaced = new boolean[SLOTS];
     private final boolean[] active = new boolean[SLOTS];
     private final boolean[] askedNext = new boolean[SLOTS];
     private final boolean[] following = new boolean[SLOTS];
@@ -79,13 +81,15 @@ final class PresentTracker {
      * App frame {@code frameId} swapped (GL thread, right before its swap; a negative id, the extension missing, keeps
      * nothing): its GL thread work from {@code drawStartNs} to {@code drawEndNs} with {@code cpuDeltaNs} of the
      * thread's CPU in it (-1 not known), the time it is to be shown ({@code showsNs}, 0 none said), the display's
-     * frame and top rate as it was made, its continuity, whether it was paced on purpose, part of an interaction
-     * ({@code active}), whether it asked for the next vsync ({@code askedNext}) and was drawn at the vsync after the
-     * frame before's ({@code following}).
+     * frame and top rate as it was made, its continuity, whether it was paced on purpose ({@code isPaced}: made under
+     * the low-rate vote itself, never jank), whether its swap may sleep for a slow display ({@code isGpuPaced}: the
+     * vote, its exit, or a display still ramping up from it; its GPU time then left the sleep out), part of an
+     * interaction ({@code active}), whether it asked for the next vsync ({@code askedNext}) and was drawn at the vsync
+     * after the frame before's ({@code following}).
      */
     void submit(long frameId, long drawStartNs, long drawEndNs, long cpuDeltaNs, long showsNs, long framePeriodNs,
-                float top, long continuityGen, boolean isPaced, boolean isActive, boolean isAskedNext,
-                boolean isFollowing, long submittedNs) {
+                float top, long continuityGen, boolean isPaced, boolean isGpuPaced, boolean isActive,
+                boolean isAskedNext, boolean isFollowing, long submittedNs) {
         if (frameId < 0) return;
         int i;
         if (count > 0 && id[slot(count - 1)] == frameId) {
@@ -110,6 +114,7 @@ final class PresentTracker {
         topRate[i] = top;
         gen[i] = continuityGen;
         paced[i] = isPaced;
+        gpuPaced[i] = isGpuPaced;
         active[i] = isActive;
         askedNext[i] = isAskedNext;
         following[i] = isFollowing;
@@ -202,7 +207,7 @@ final class PresentTracker {
     private void gpu(int i, long renderingComplete) {
         if (renderingComplete <= 0) return;
         long start = drawStart[i];
-        if (paced[i] && cpuDelta[i] >= 0) start = Math.max(drawStart[i], drawEnd[i] - cpuDelta[i]);
+        if (gpuPaced[i] && cpuDelta[i] >= 0) start = Math.max(drawStart[i], drawEnd[i] - cpuDelta[i]);
         long ns = renderingComplete - start;
         if (ns < 0 || ns > GPU_MOST_NS) return;
         trueGpuFrames++;
@@ -210,15 +215,17 @@ final class PresentTracker {
         if (ns > GPU_OVER_16_NS) trueGpuOver16++;
         double ms = ns / 1e6;
         if (ms > trueGpuWorstMs) trueGpuWorstMs = ms;
+        topRate(i);
         changed = true;
+    }
+
+    /** The display's top rate as frame {@code i} was made, said with what it counted (never alone). */
+    private void topRate(int i) {
+        if (topRate[i] > 0) topHz = topRate[i];
     }
 
     private void settle(int i, long present) {
         if (present > 0) sawPresent = true;
-        if (topRate[i] > 0) {
-            topHz = topRate[i];
-            changed = true;
-        }
         if (paced[i]) {
             // (slow on purpose: nothing it does is jank, and nothing after is chained to it)
             prevPresentNs = 0L;
@@ -235,6 +242,7 @@ final class PresentTracker {
                 activeFrames++;
                 activeJank++;
             }
+            topRate(i);
             changed = true;
             return;
         }
@@ -246,10 +254,12 @@ final class PresentTracker {
         }
         long missed = 0;
         double missMs = 0;
-        boolean chained = prevPresentNs > 0 && gen[i] == prevGen && p > 0 && (prevAskedNext || following[i]);
+        // (a gap of 2 s or more is a rest: the frame after it owes what its own shows says, as a motion's first)
+        boolean chained = prevPresentNs > 0 && gen[i] == prevGen && p > 0 && (prevAskedNext || following[i])
+                && present - prevPresentNs < GAP_MOST_NS;
         if (chained) {
             long gap = present - prevPresentNs;
-            if (gap > p * 3L / 2L && gap < GAP_MOST_NS) {
+            if (gap > p * 3L / 2L) {
                 missed = Math.max(1L, Math.round((double) gap / p) - 1L);
                 missMs = (gap - p) / 1e6;
             }
@@ -266,6 +276,7 @@ final class PresentTracker {
         prevPresentNs = present;
         prevGen = gen[i];
         prevAskedNext = askedNext[i];
+        topRate(i);
         changed = true;
     }
 }

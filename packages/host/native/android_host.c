@@ -1666,7 +1666,7 @@ static unsigned (*lat_times)(void *, void *, lat_u64, int, const int *, long lon
 static void *(*lat_display)(void);
 static void *(*lat_surface)(int);
 static unsigned (*lat_attrib)(void *, void *, int, int);
-static void *lat_kept_on;
+static unsigned (*lat_query)(void *, void *, int, int *);
 
 JNIEXPORT jlong JNICALL Java_dev_invar_Native_latencyFrame(JNIEnv *env, jclass c) {
   if (!lat_next_id) {
@@ -1676,7 +1676,8 @@ JNIEXPORT jlong JNICALL Java_dev_invar_Native_latencyFrame(JNIEnv *env, jclass c
     lat_display = (void *(*)(void))dlsym(egl, "eglGetCurrentDisplay");
     lat_surface = (void *(*)(int))dlsym(egl, "eglGetCurrentSurface");
     lat_attrib = (unsigned (*)(void *, void *, int, int))dlsym(egl, "eglSurfaceAttrib");
-    if (!proc || !lat_display || !lat_surface || !lat_attrib) return -2;
+    lat_query = (unsigned (*)(void *, void *, int, int *))dlsym(egl, "eglQuerySurface");
+    if (!proc || !lat_display || !lat_surface || !lat_attrib || !lat_query) return -2;
     lat_times = (unsigned (*)(void *, void *, lat_u64, int, const int *, long long *))proc("eglGetFrameTimestampsANDROID");
     lat_next_id = (unsigned (*)(void *, void *, lat_u64 *))proc("eglGetNextFrameIdANDROID");
     if (!lat_times || !lat_next_id) {
@@ -1685,10 +1686,12 @@ JNIEXPORT jlong JNICALL Java_dev_invar_Native_latencyFrame(JNIEnv *env, jclass c
     }
   }
   void *d = lat_display(), *s = lat_surface(0x3059 /* EGL_DRAW */);
-  // (EGL_TIMESTAMPS_ANDROID: kept for the surface's frames from now on)
-  if (s != lat_kept_on) {
+  // (EGL_TIMESTAMPS_ANDROID: kept for the surface's frames from now on. Asked of the surface itself each time, never
+  // remembered by its address: one made anew as the app comes back may have the address of the one gone, and would be
+  // left untimed)
+  int kept = 0;
+  if (!lat_query(d, s, 0x3430, &kept) || !kept) {
     if (!lat_attrib(d, s, 0x3430, 1)) return -4;
-    lat_kept_on = s;
   }
   lat_u64 id;
   return lat_next_id(d, s, &id) ? (jlong)id : -5;
@@ -1815,7 +1818,8 @@ int32_t mb_host_frames_dropped(void) { return __atomic_load_n(&gl_dropped, __ATO
 // as it settles: each delta MBView.glPresentDelta says added here under gl_drawn_mu (counts summed, worsts the most, the
 // top rate the last said), taken whole and put back to none by the app's thread (@hostapi.present_sample), so a frame
 // settled is counted once however the two threads' turns fall. The frames shown late (jank) also kept from the run's
-// start for the frames' classes' `late` (present_late_total; -1 till the first delta: a device that says none).
+// start for the frames' classes' `late` (present_late_total; -1 till a delta settles a frame's showing: a device that
+// says none, or only GPU times, stays unknown).
 enum { PRESENT_FIELDS = 12 };
 static double present_acc[PRESENT_FIELDS];
 static int32_t present_has;
@@ -1853,7 +1857,8 @@ JNIEXPORT void JNICALL Java_dev_invar_MBView_glPresentDelta(JNIEnv *env, jclass 
   if (d[10] > present_acc[10]) present_acc[10] = d[10];
   if (d[11] > 0) present_acc[11] = d[11];
   present_has = 1;
-  present_late_total = (present_late_total < 0 ? 0 : present_late_total) + d[1];
+  // (lateness to the screen known only once a frame's showing was told: GPU times or a rate alone say nothing of it)
+  if (d[0] > 0) present_late_total = (present_late_total < 0 ? 0 : present_late_total) + d[1];
   pthread_mutex_unlock(&gl_drawn_mu);
 }
 

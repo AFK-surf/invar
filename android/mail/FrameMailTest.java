@@ -326,15 +326,15 @@ public final class FrameMailTest {
         Native n = new Native(log);
         FrameMail<String> m = new FrameMail<>(n);
         m.contextTold(m.contextMade());
-        FrameMail.Motion a = new FrameMail.Motion(true, true, false, 3, 8_333_333L, 120f);
-        FrameMail.Motion b = new FrameMail.Motion(false, false, true, 4, 16_666_667L, 120f);
+        FrameMail.Motion a = new FrameMail.Motion(true, true, false, false, 3, 8_333_333L, 120f);
+        FrameMail.Motion b = new FrameMail.Motion(false, false, true, true, 4, 16_666_667L, 120f);
         n.present();
         check(m.handOver(10, glyphs("a"), false, a), "A handed over with its motion");
         n.present();
         check(m.handOver(20, glyphs("b"), false, b), "B takes A's place");
         FrameMail.Taken<String> t1 = m.take();
         check(t1.took && t1.motion == b, "B's motion, not A's");
-        check(t1.motion.following && !t1.motion.active && t1.motion.continuityGen == 4 && t1.motion.periodNs == 16_666_667L,
+        check(t1.motion.following && t1.motion.paced && !t1.motion.active && t1.motion.continuityGen == 4 && t1.motion.periodNs == 16_666_667L,
                 "its fields kept");
         FrameMail.Taken<String> t2 = m.take();
         check(!t2.took && t2.motion == null, "nothing taken: none");
