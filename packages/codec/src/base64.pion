@@ -8,7 +8,7 @@ import "utf16"
 // page's script).
 
 ///|
-/// Bytes as base64 (standard, padded), delegated to official `base64` (`base64-v0.1.1`).
+/// Bytes as base64 (standard, padded), delegated to official `base64` (`base64-v0.1.2`).
 pub fn base64(b : Bytes) -> String {
   base64::encode(b)
 }
@@ -90,7 +90,7 @@ pub fn from_base64_exact(s : String) -> Option[Bytes] {
 }
 
 ///|
-/// Bytes in hex, two lowercase digits each, delegated to official `base64` (`base64-v0.1.1`).
+/// Bytes in hex, two lowercase digits each, delegated to official `base64` (`base64-v0.1.2`).
 pub fn hex(b : Bytes) -> String {
   base64::hex_encode(b)
 }

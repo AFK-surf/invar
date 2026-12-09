@@ -6,7 +6,7 @@ import "utf16"
 // decodeURIComponent throws) or leniently (what makes no character kept as written).
 
 ///|
-/// As JavaScript's encodeURIComponent, delegated to official `url` (`url-v0.1.2`).
+/// As JavaScript's encodeURIComponent, delegated to official `url` (`url-v0.1.3`).
 pub fn encode_uri_component(s : String) -> String {
   url::percent_encode(s, url::EncodeSet::Component)
 }

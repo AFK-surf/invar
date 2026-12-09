@@ -1,6 +1,6 @@
 import "webp"
 
-// Thin adapter over official `AFK-surf/pion-packages` `webp` (`webp-v0.2.1`).
+// Thin adapter over official `AFK-surf/pion-packages` `webp` (`webp-v0.2.2`).
 
 ///|
 /// The image's width, height and RGBA bytes, None where it is not a WebP this reads.
