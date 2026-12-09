@@ -2327,24 +2327,24 @@ static void test_all_scales_fine_gray_no_step(void) {
   // No step at the old 15 px/em line (1.25x: 11.9pt = 14.9 px, 12.1pt = 15.1 px): ink a pt^2 within 4%.
   const WCHAR line[] = {0x4E2D, 0x6587, 0x6392, 0x7248, L'H', L'a', L'm', L'b', L'u', L'r', L'g', 0};
   double per_pt2[2] = {0, 0};
-  const double near[2] = {11.9, 12.1};
+  const double around[2] = {11.9, 12.1};
   for (int k = 0; k < 2; k++) {
     long ink = 0;
     for (int ci = 0; line[ci]; ci++) {
       WCHAR ch[2] = {line[ci], 0};
-      IDWriteTextLayout *l = make_layout(ch, 1, near[k], 400, 0);
+      IDWriteTextLayout *l = make_layout(ch, 1, around[k], 400, 0);
       if (!l) continue;
       ClusterBounds cb = {};
       measure_bounds(l, 400, &cb);
       Drawn d = {};
-      draw_cluster(l, &cb, 1.25, 0.0, near[k], 400, &t, &d);
+      draw_cluster(l, &cb, 1.25, 0.0, around[k], 400, &t, &d);
       if (d.px) {
         for (int i = 0; i < d.pw * d.ph; i++) ink += d.px[i * 4 + 3];
       }
       free(d.px);
       l->Release();
     }
-    per_pt2[k] = ink / (near[k] * near[k]);
+    per_pt2[k] = ink / (around[k] * around[k]);
   }
   double step = per_pt2[1] / per_pt2[0];
   CHECK(step > 0.96 && step < 1.04);
