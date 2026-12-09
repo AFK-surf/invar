@@ -21,6 +21,14 @@
 #define MB_MIC_HOP 256
 #endif
 
+#ifndef MB_MIC_PCM_RATE
+#define MB_MIC_PCM_RATE 16000
+#endif
+
+#ifndef MB_MIC_PCM_CAP
+#define MB_MIC_PCM_CAP 16000
+#endif
+
 enum {
   MB_MIC_STATE_IDLE = 0,
   MB_MIC_STATE_STARTING = 1,
@@ -50,6 +58,18 @@ typedef struct MBMicDSP {
   int32_t since_eval;
   double dc_prev_x;
   double dc_prev_y;
+  int16_t pcm_ring[MB_MIC_PCM_CAP];
+  int32_t pcm_read_pos;
+  int32_t pcm_write_pos;
+  int32_t pcm_count;
+  double pcm_phase;
+  double pcm_prev_y;
+  int32_t pcm_has_prev;
+  double pcm_lp_rate;
+  double pcm_lp1_b0, pcm_lp1_b1, pcm_lp1_b2, pcm_lp1_a1, pcm_lp1_a2;
+  double pcm_lp2_b0, pcm_lp2_b1, pcm_lp2_b2, pcm_lp2_a1, pcm_lp2_a2;
+  double pcm_lp1_x1, pcm_lp1_x2, pcm_lp1_y1, pcm_lp1_y2;
+  double pcm_lp2_x1, pcm_lp2_x2, pcm_lp2_y1, pcm_lp2_y2;
 } MBMicDSP;
 
 static inline double mb_mic_clamp01(double v) {
@@ -128,6 +148,14 @@ static inline void mb_mic_dsp_set_state(MBMicDSP *d, int32_t state) {
     d->since_eval = 0;
     d->dc_prev_x = 0.0;
     d->dc_prev_y = 0.0;
+    d->pcm_read_pos = 0;
+    d->pcm_write_pos = 0;
+    d->pcm_count = 0;
+    d->pcm_phase = 0.0;
+    d->pcm_prev_y = 0.0;
+    d->pcm_has_prev = 0;
+    d->pcm_lp1_x1 = 0.0; d->pcm_lp1_x2 = 0.0; d->pcm_lp1_y1 = 0.0; d->pcm_lp1_y2 = 0.0;
+    d->pcm_lp2_x1 = 0.0; d->pcm_lp2_x2 = 0.0; d->pcm_lp2_y1 = 0.0; d->pcm_lp2_y2 = 0.0;
   }
   d->seq += 1;
   d->wake_pending = 1;
@@ -212,6 +240,74 @@ static inline void mb_mic_dsp_eval(MBMicDSP *d) {
   d->seq += 1;
 }
 
+static inline void mb_mic_biquad_lpf(double sr, double fc, double q,
+                                     double *b0, double *b1, double *b2, double *a1, double *a2) {
+  const double pi = 3.14159265358979323846;
+  double w0 = 2.0 * pi * fc / sr;
+  double cw = cos(w0);
+  double sw = sin(w0);
+  double alpha = sw / (2.0 * q);
+  double a0 = 1.0 + alpha;
+  *b0 = ((1.0 - cw) * 0.5) / a0;
+  *b1 = (1.0 - cw) / a0;
+  *b2 = ((1.0 - cw) * 0.5) / a0;
+  *a1 = (-2.0 * cw) / a0;
+  *a2 = (1.0 - alpha) / a0;
+}
+
+static inline void mb_mic_dsp_push_pcm16_sample(MBMicDSP *d, double y) {
+  double sr = d->sample_rate;
+  if (!(sr >= 8000.0 && sr <= 192000.0)) sr = 48000.0;
+  double fy = y;
+  if (sr > (double)MB_MIC_PCM_RATE) {
+    if (d->pcm_lp_rate != sr) {
+      double fc = 6500.0;
+      if (fc > sr * 0.45) fc = sr * 0.45;
+      mb_mic_biquad_lpf(sr, fc, 0.541196100146197,
+                        &d->pcm_lp1_b0, &d->pcm_lp1_b1, &d->pcm_lp1_b2, &d->pcm_lp1_a1, &d->pcm_lp1_a2);
+      mb_mic_biquad_lpf(sr, fc, 1.3065629648763766,
+                        &d->pcm_lp2_b0, &d->pcm_lp2_b1, &d->pcm_lp2_b2, &d->pcm_lp2_a1, &d->pcm_lp2_a2);
+      d->pcm_lp_rate = sr;
+    }
+    double y1 = d->pcm_lp1_b0 * fy + d->pcm_lp1_b1 * d->pcm_lp1_x1 + d->pcm_lp1_b2 * d->pcm_lp1_x2
+                - d->pcm_lp1_a1 * d->pcm_lp1_y1 - d->pcm_lp1_a2 * d->pcm_lp1_y2;
+    d->pcm_lp1_x2 = d->pcm_lp1_x1; d->pcm_lp1_x1 = fy;
+    d->pcm_lp1_y2 = d->pcm_lp1_y1; d->pcm_lp1_y1 = y1;
+    double y2 = d->pcm_lp2_b0 * y1 + d->pcm_lp2_b1 * d->pcm_lp2_x1 + d->pcm_lp2_b2 * d->pcm_lp2_x2
+                - d->pcm_lp2_a1 * d->pcm_lp2_y1 - d->pcm_lp2_a2 * d->pcm_lp2_y2;
+    d->pcm_lp2_x2 = d->pcm_lp2_x1; d->pcm_lp2_x1 = y1;
+    d->pcm_lp2_y2 = d->pcm_lp2_y1; d->pcm_lp2_y1 = y2;
+    fy = y2;
+  }
+  double step = (double)MB_MIC_PCM_RATE / sr;
+  if (!d->pcm_has_prev) {
+    d->pcm_prev_y = fy;
+    d->pcm_has_prev = 1;
+    d->pcm_phase = 0.0;
+  }
+  d->pcm_phase += step;
+  while (d->pcm_phase >= 1.0) {
+    d->pcm_phase -= 1.0;
+    double frac = step > 0.0 ? (1.0 - d->pcm_phase / step) : 1.0;
+    if (frac < 0.0) frac = 0.0;
+    if (frac > 1.0) frac = 1.0;
+    double s = d->pcm_prev_y + (fy - d->pcm_prev_y) * frac;
+    if (s > 1.0) s = 1.0;
+    if (s < -1.0) s = -1.0;
+    int32_t q = (int32_t)floor(s * 32767.0 + 0.5);
+    if (q > 32767) q = 32767;
+    if (q < -32768) q = -32768;
+    if (d->pcm_count >= MB_MIC_PCM_CAP) {
+      d->pcm_read_pos = (d->pcm_read_pos + 1) % MB_MIC_PCM_CAP;
+      d->pcm_count = MB_MIC_PCM_CAP - 1;
+    }
+    d->pcm_ring[d->pcm_write_pos] = (int16_t)q;
+    d->pcm_write_pos = (d->pcm_write_pos + 1) % MB_MIC_PCM_CAP;
+    d->pcm_count += 1;
+  }
+  d->pcm_prev_y = fy;
+}
+
 static inline int32_t mb_mic_dsp_push_sample(MBMicDSP *d, double raw) {
   if (!(raw == raw)) raw = 0.0;
   if (raw > 4.0) raw = 4.0;
@@ -220,6 +316,7 @@ static inline int32_t mb_mic_dsp_push_sample(MBMicDSP *d, double raw) {
   double y = raw - d->dc_prev_x + 0.995 * d->dc_prev_y;
   d->dc_prev_x = raw;
   d->dc_prev_y = y;
+  mb_mic_dsp_push_pcm16_sample(d, y);
   d->ring[d->write_pos] = (float)y;
   d->write_pos = (d->write_pos + 1) % MB_MIC_WIN;
   if (d->filled < MB_MIC_WIN) d->filled += 1;
@@ -323,4 +420,18 @@ static inline int32_t mb_mic_dsp_read(const MBMicDSP *d, double *out, int32_t ma
     out[4 + k] = d->band_vals[k];
   }
   return 4 + nb;
+}
+
+static inline int32_t mb_mic_dsp_read_pcm16(MBMicDSP *d, uint8_t *out, int32_t max_bytes) {
+  if (!d || !out || max_bytes < 2 || d->pcm_count <= 0) return 0;
+  int32_t max_samples = max_bytes / 2;
+  int32_t n = d->pcm_count < max_samples ? d->pcm_count : max_samples;
+  for (int32_t i = 0; i < n; i++) {
+    uint16_t u = (uint16_t)d->pcm_ring[d->pcm_read_pos];
+    d->pcm_read_pos = (d->pcm_read_pos + 1) % MB_MIC_PCM_CAP;
+    out[i * 2] = (uint8_t)(u & 0xFFu);
+    out[i * 2 + 1] = (uint8_t)((u >> 8) & 0xFFu);
+  }
+  d->pcm_count -= n;
+  return n * 2;
 }

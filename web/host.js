@@ -7177,6 +7177,26 @@ void main() {
   let micDcX = 0;
   let micDcY = 0;
   let micGestureCleanup = null;
+  const MIC_PCM_RATE = 16000;
+  const MIC_PCM_CAP = 16000;
+  const micPcmRing = new Int16Array(MIC_PCM_CAP);
+  let micPcmRead = 0;
+  let micPcmWrite = 0;
+  let micPcmCount = 0;
+  let micPcmPhase = 0;
+  let micPcmPrev = 0;
+  let micPcmHasPrev = false;
+  let micPcmDcX = 0;
+  let micPcmDcY = 0;
+  let micPcmLpRate = 0;
+  let micLp1B0 = 1, micLp1B1 = 0, micLp1B2 = 0, micLp1A1 = 0, micLp1A2 = 0;
+  let micLp2B0 = 1, micLp2B1 = 0, micLp2B2 = 0, micLp2A1 = 0, micLp2A2 = 0;
+  let micLp1X1 = 0, micLp1X2 = 0, micLp1Y1 = 0, micLp1Y2 = 0;
+  let micLp2X1 = 0, micLp2X2 = 0, micLp2Y1 = 0, micLp2Y2 = 0;
+  let micProcNode = null;
+  let micWorkletNode = null;
+  let micWorkletUrl = null;
+  let micSinkGain = null;
 
   function micRecomputeBands(sr, nb) {
     const rate = sr >= 8000 && sr <= 192000 ? sr : 48000;
@@ -7243,9 +7263,101 @@ void main() {
     micBands.fill(0);
     micDcX = 0;
     micDcY = 0;
+    micPcmRead = 0;
+    micPcmWrite = 0;
+    micPcmCount = 0;
+    micPcmPhase = 0;
+    micPcmPrev = 0;
+    micPcmHasPrev = false;
+    micPcmDcX = 0;
+    micPcmDcY = 0;
+    micLp1X1 = 0; micLp1X2 = 0; micLp1Y1 = 0; micLp1Y2 = 0;
+    micLp2X1 = 0; micLp2X2 = 0; micLp2Y1 = 0; micLp2Y2 = 0;
+  }
+
+  function micBiquadLpf(sr, fc, q) {
+    const w0 = (2 * Math.PI * fc) / sr;
+    const cw = Math.cos(w0);
+    const sw = Math.sin(w0);
+    const alpha = sw / (2 * q);
+    const a0 = 1 + alpha;
+    return [((1 - cw) * 0.5) / a0, (1 - cw) / a0, ((1 - cw) * 0.5) / a0, (-2 * cw) / a0, (1 - alpha) / a0];
+  }
+
+  function micPushPcmBlock(ch0, sr) {
+    const rate = sr >= 8000 && sr <= 192000 ? sr : 48000;
+    const needLp = rate > MIC_PCM_RATE;
+    if (needLp && micPcmLpRate !== rate) {
+      const fc = Math.min(6500, rate * 0.45);
+      [micLp1B0, micLp1B1, micLp1B2, micLp1A1, micLp1A2] = micBiquadLpf(rate, fc, 0.541196100146197);
+      [micLp2B0, micLp2B1, micLp2B2, micLp2A1, micLp2A2] = micBiquadLpf(rate, fc, 1.3065629648763766);
+      micPcmLpRate = rate;
+    }
+    const step = MIC_PCM_RATE / rate;
+    for (let i = 0; i < ch0.length; i++) {
+      let raw = ch0[i];
+      if (!Number.isFinite(raw)) raw = 0;
+      else if (raw > 4) raw = 4;
+      else if (raw < -4) raw = -4;
+      const y = raw - micPcmDcX + 0.995 * micPcmDcY;
+      micPcmDcX = raw;
+      micPcmDcY = y;
+      let fy = y;
+      if (needLp) {
+        const y1 = micLp1B0 * fy + micLp1B1 * micLp1X1 + micLp1B2 * micLp1X2 - micLp1A1 * micLp1Y1 - micLp1A2 * micLp1Y2;
+        micLp1X2 = micLp1X1; micLp1X1 = fy;
+        micLp1Y2 = micLp1Y1; micLp1Y1 = y1;
+        const y2 = micLp2B0 * y1 + micLp2B1 * micLp2X1 + micLp2B2 * micLp2X2 - micLp2A1 * micLp2Y1 - micLp2A2 * micLp2Y2;
+        micLp2X2 = micLp2X1; micLp2X1 = y1;
+        micLp2Y2 = micLp2Y1; micLp2Y1 = y2;
+        fy = y2;
+      }
+      if (!micPcmHasPrev) {
+        micPcmPrev = fy;
+        micPcmHasPrev = true;
+        micPcmPhase = 0;
+      }
+      micPcmPhase += step;
+      while (micPcmPhase >= 1) {
+        micPcmPhase -= 1;
+        let frac = step > 0 ? 1 - micPcmPhase / step : 1;
+        if (frac < 0) frac = 0;
+        else if (frac > 1) frac = 1;
+        let s = micPcmPrev + (fy - micPcmPrev) * frac;
+        if (s > 1) s = 1;
+        else if (s < -1) s = -1;
+        let q = Math.floor(s * 32767 + 0.5);
+        if (q > 32767) q = 32767;
+        else if (q < -32768) q = -32768;
+        if (micPcmCount >= MIC_PCM_CAP) {
+          micPcmRead = (micPcmRead + 1) % MIC_PCM_CAP;
+          micPcmCount = MIC_PCM_CAP - 1;
+        }
+        micPcmRing[micPcmWrite] = q;
+        micPcmWrite = (micPcmWrite + 1) % MIC_PCM_CAP;
+        micPcmCount++;
+      }
+      micPcmPrev = fy;
+    }
   }
 
   function micTeardown() {
+    if (micWorkletNode) {
+      try { micWorkletNode.port.onmessage = null; micWorkletNode.disconnect(); } catch (_) {}
+      micWorkletNode = null;
+    }
+    if (micWorkletUrl) {
+      try { URL.revokeObjectURL(micWorkletUrl); } catch (_) {}
+      micWorkletUrl = null;
+    }
+    if (micProcNode) {
+      try { micProcNode.onaudioprocess = null; micProcNode.disconnect(); } catch (_) {}
+      micProcNode = null;
+    }
+    if (micSinkGain) {
+      try { micSinkGain.disconnect(); } catch (_) {}
+      micSinkGain = null;
+    }
     if (micGestureCleanup) {
       micGestureCleanup();
       micGestureCleanup = null;
@@ -7357,6 +7469,58 @@ void main() {
       analyser.fftSize = MIC_WIN;
       analyser.smoothingTimeConstant = 0;
       src.connect(analyser);
+      const attachScriptProc = () => {
+        if (typeof ctx.createScriptProcessor !== 'function') return false;
+        try {
+          const proc = ctx.createScriptProcessor(2048, 1, 1);
+          const sink = ctx.createGain();
+          sink.gain.value = 0;
+          proc.onaudioprocess = (ev) => {
+            if (gen !== micGen || micState !== 2) return;
+            const buf = ev.inputBuffer;
+            if (buf && buf.numberOfChannels > 0) {
+              micPushPcmBlock(buf.getChannelData(0), ctx.sampleRate || 48000);
+            }
+          };
+          src.connect(proc);
+          proc.connect(sink);
+          sink.connect(ctx.destination);
+          micProcNode = proc;
+          micSinkGain = sink;
+          return true;
+        } catch (err) {
+          console.warn('invar: mic ScriptProcessor PCM capture failed', err);
+          return false;
+        }
+      };
+      const hasWorklet = !!(ctx.audioWorklet && typeof ctx.audioWorklet.addModule === 'function'
+        && typeof AudioWorkletNode === 'function' && typeof Blob === 'function'
+        && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function');
+      if (hasWorklet) {
+        const workletSrc = 'class InvarMicPcm extends AudioWorkletProcessor{process(i){const chs=i[0];if(!chs||!chs.length)return true;const c0=chs[0];if(!c0||!c0.length)return true;if(chs.length===1){this.port.postMessage(c0);return true;}const n=c0.length,m=new Float32Array(n),inv=1/chs.length;for(let c=0;c<chs.length;c++){const s=chs[c];if(!s)continue;for(let k=0;k<n;k++)m[k]+=s[k]*inv;}this.port.postMessage(m);return true;}}registerProcessor("invar-mic-pcm",InvarMicPcm);';
+        const url = URL.createObjectURL(new Blob([workletSrc], { type: 'application/javascript' }));
+        micWorkletUrl = url;
+        ctx.audioWorklet.addModule(url).then(() => {
+          if (gen !== micGen || !micCtx) return;
+          const node = new AudioWorkletNode(ctx, 'invar-mic-pcm');
+          const sink = ctx.createGain();
+          sink.gain.value = 0;
+          node.port.onmessage = (ev) => {
+            if (gen !== micGen || micState !== 2) return;
+            if (ev.data && ev.data.length) micPushPcmBlock(ev.data, ctx.sampleRate || 48000);
+          };
+          src.connect(node);
+          node.connect(sink);
+          sink.connect(ctx.destination);
+          micWorkletNode = node;
+          micSinkGain = sink;
+        }).catch(() => {
+          if (gen !== micGen || !micCtx) return;
+          if (!attachScriptProc()) console.warn('invar: mic PCM capture unavailable (AudioWorklet and ScriptProcessor failed)');
+        });
+      } else if (!attachScriptProc()) {
+        console.warn('invar: mic PCM capture unavailable in this browser context');
+      }
       micStream = stream;
       micCtx = ctx;
       micAnalyser = analyser;
@@ -7429,6 +7593,20 @@ void main() {
     out[3] = micPeak;
     for (let k = 0; k < nb; k++) out[4 + k] = micBands[k];
     return 4 + nb;
+  };
+
+  H.micReadPcm = (out, maxLen) => {
+    if (!out || maxLen < 2 || micPcmCount <= 0) return 0;
+    const maxSamples = (maxLen | 0) >> 1;
+    const n = Math.min(micPcmCount, maxSamples);
+    for (let i = 0; i < n; i++) {
+      const u = micPcmRing[micPcmRead] & 0xffff;
+      micPcmRead = (micPcmRead + 1) % MIC_PCM_CAP;
+      out[i * 2] = u & 0xff;
+      out[i * 2 + 1] = (u >> 8) & 0xff;
+    }
+    micPcmCount -= n;
+    return n * 2;
   };
 
   // ---- Device orientation / tilt stream (`DeviceOrientationEvent`, iOS Safari requestPermission) ----

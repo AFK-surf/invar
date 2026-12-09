@@ -395,6 +395,17 @@ pub fn MicStream::band_count(self : MicStream) -> Int {
   self.req_bands
 }
 
+/// Drains captured 16 kHz mono signed 16-bit little-endian PCM bytes into `out[0..<max_len]`.
+/// Backed by a process-wide single-consumer 1-second ring buffer (oldest samples dropped on
+/// overflow); multiple active `MicStream` instances share the same read cursor.
+/// Returns `0` if this stream is destroyed, not running, or no audio is buffered yet.
+pub fn MicStream::read_pcm(self : MicStream, out : FixedArray[Byte], max_len : Int) -> Int {
+  if self.destroyed || !self.running {
+    return 0
+  }
+  hostapi::mic_read_pcm(out, max_len)
+}
+
 /// Dispatches a host `outside_mic` (20) notification to all running `MicStream` instances.
 pub fn mic_on_outside(state_code : Int, seq : Int) -> Unit {
   let n = hostapi::mic_poll(mic_poll_buf, 4 + hostapi::mic_max_bands)
@@ -502,6 +513,8 @@ struct FakeMic {
   mut rms : Double
   mut peak : Double
   bands : FixedArray[Double]
+  pcm_bytes : Array[Byte]
+  mut pcm_read_off : Int
   mut start_calls : Int
   mut stop_calls : Int
   mut last_start_bands : Int
@@ -516,6 +529,8 @@ let fake_mic : FakeMic = FakeMic::{
   rms: 0.0,
   peak: 0.0,
   bands: FixedArray::make(hostapi::mic_max_bands, 0.0),
+  pcm_bytes: [],
+  pcm_read_off: 0,
   start_calls: 0,
   stop_calls: 0,
   last_start_bands: 0,
@@ -532,6 +547,8 @@ fn fake_mic_reset() -> Unit {
   for i = 0; i < hostapi::mic_max_bands; i = i + 1 {
     fake_mic.bands[i] = 0.0
   }
+  fake_mic.pcm_bytes.clear()
+  fake_mic.pcm_read_off = 0
   fake_mic.start_calls = 0
   fake_mic.stop_calls = 0
   fake_mic.last_start_bands = 0
@@ -563,6 +580,8 @@ fn fake_mic_install_hooks() -> Unit {
       for i = 0; i < hostapi::mic_max_bands; i = i + 1 {
         fake_mic.bands[i] = 0.0
       }
+      fake_mic.pcm_bytes.clear()
+      fake_mic.pcm_read_off = 0
       fake_mic.seq = fake_mic.seq + 1
     },
     fn(out : FixedArray[Double], max_len : Int) -> Int {
@@ -580,6 +599,58 @@ fn fake_mic_install_hooks() -> Unit {
       4 + nb
     },
   )
+  hostapi::set_mic_pcm_hook(fn(out : FixedArray[Byte], max_len : Int) -> Int {
+    let avail = fake_mic.pcm_bytes.length() - fake_mic.pcm_read_off
+    if max_len < 2 || avail < 2 {
+      return 0
+    }
+    let want = (max_len / 2) * 2
+    let n = if avail < want { (avail / 2) * 2 } else { want }
+    for i = 0; i < n; i = i + 1 {
+      out[i] = fake_mic.pcm_bytes[fake_mic.pcm_read_off + i]
+    }
+    fake_mic.pcm_read_off = fake_mic.pcm_read_off + n
+    if fake_mic.pcm_read_off >= fake_mic.pcm_bytes.length() {
+      fake_mic.pcm_bytes.clear()
+      fake_mic.pcm_read_off = 0
+    } else if fake_mic.pcm_read_off >= 4096 {
+      let rem = fake_mic.pcm_bytes.length() - fake_mic.pcm_read_off
+      for i = 0; i < rem; i = i + 1 {
+        fake_mic.pcm_bytes[i] = fake_mic.pcm_bytes[fake_mic.pcm_read_off + i]
+      }
+      while fake_mic.pcm_bytes.length() > rem {
+        let _ = fake_mic.pcm_bytes.pop()
+      }
+      fake_mic.pcm_read_off = 0
+    }
+    n
+  })
+}
+
+/// Pushes synthetic 16 kHz mono PCM16 bytes into the fake microphone ring for `Tester` tests.
+/// Matches the native 1-second (32,000-byte) ring capacity, dropping oldest samples on overflow.
+pub fn Tester::mic_push_pcm(self : Tester, pcm : Bytes) -> Unit {
+  let _ = self
+  fake_mic_install_hooks()
+  let cap = 32000
+  let n = (pcm.length() / 2) * 2
+  for i = 0; i < n; i = i + 1 {
+    fake_mic.pcm_bytes.push(pcm[i])
+  }
+  let unread = fake_mic.pcm_bytes.length() - fake_mic.pcm_read_off
+  if unread > cap {
+    fake_mic.pcm_read_off = fake_mic.pcm_bytes.length() - cap
+  }
+  if fake_mic.pcm_read_off >= 4096 {
+    let rem = fake_mic.pcm_bytes.length() - fake_mic.pcm_read_off
+    for i = 0; i < rem; i = i + 1 {
+      fake_mic.pcm_bytes[i] = fake_mic.pcm_bytes[fake_mic.pcm_read_off + i]
+    }
+    while fake_mic.pcm_bytes.length() > rem {
+      let _ = fake_mic.pcm_bytes.pop()
+    }
+    fake_mic.pcm_read_off = 0
+  }
 }
 
 /// Enables a deterministic fake microphone backend for this `Tester` run so `MicStream::start()`

@@ -255,6 +255,7 @@ int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t ph,
 int32_t mb_host_mic_start(int32_t bands);
 void mb_host_mic_stop(void);
 int32_t mb_host_mic_poll(double *out, int32_t max_len);
+int32_t mb_host_mic_read_pcm(uint8_t *out, int32_t max_len);
 void mb_mic_tell(mb_outside_fn f);
 int32_t mb_host_tilt_start(void);
 void mb_host_tilt_stop(void);
