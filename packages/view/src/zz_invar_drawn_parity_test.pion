@@ -49,6 +49,7 @@ fn dp_drawn_eq(a : Drawn, b : Drawn) -> Bool {
   physical_equal(a.runs_look, b.runs_look) &&
   a.runs_pressed == b.runs_pressed &&
   a.runs_picked == b.runs_picked &&
+  a.runs_picked_ink == b.runs_picked_ink &&
   physical_equal(a.runs_marks, b.runs_marks) &&
   a.shadow == b.shadow &&
   a.halo == b.halo &&
