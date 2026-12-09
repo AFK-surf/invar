@@ -279,10 +279,14 @@ public final class Picks {
         File cacheDir = appCtx.getCacheDir();
         new Thread(() -> {
             List<Uri> uris = new ArrayList<>();
+            JSONArray extraSkipped = new JSONArray();
             File takenFile = taken;
             if (takenFile != null && takenFile.length() > 0) {
-                if (k.holdAll && takenFile.length() <= MAX) {
-                    long len = takenFile.length();
+                long len = takenFile.length();
+                if (len > MAX) {
+                    Host.log("pick: " + takenFile.getName() + " is too big (" + len + " bytes)");
+                    extraSkipped.put(takenFile.getName());
+                } else if (k.holdAll) {
                     int h = holdStagedFile(takenFile, len);
                     synchronized (k) {
                         k.heldIds.add(h);
@@ -303,11 +307,13 @@ public final class Picks {
                         }
                     } catch (Exception e) {
                         Host.log("pick: " + takenFile + ": " + e);
+                        extraSkipped.put(takenFile.getName());
                     }
                 }
             }
             if (takenFile != null) takenFile.delete();
             if (!k.names.isEmpty() || data == null) {
+                postSkipped(id, extraSkipped);
                 done(id, k, k.names.isEmpty() ? -1 : 1);
                 return;
             }
@@ -319,9 +325,12 @@ public final class Picks {
             Bitmap photo = uris.isEmpty() && data.getExtras() != null ? (Bitmap) data.getExtras().get("data") : null;
             if (photo != null) {
                 String pname = "photo-" + System.currentTimeMillis() + ".jpg";
-                if (k.holdAll && cacheDir != null) {
-                    File stageDir = new File(cacheDir, ShareStore.PICKED_STAGED_DIR);
-                    if (stageDir.isDirectory() || stageDir.mkdirs()) {
+                if (k.holdAll) {
+                    File stageDir = cacheDir != null ? new File(cacheDir, ShareStore.PICKED_STAGED_DIR) : null;
+                    if (stageDir == null || (!stageDir.isDirectory() && !stageDir.mkdirs())) {
+                        Host.log("pick: " + pname + ": cannot create staging directory");
+                        extraSkipped.put(pname);
+                    } else {
                         File dest = new File(stageDir, "pick-" + ShareStore.nextToken(System.currentTimeMillis()) + ".jpg");
                         try (java.io.FileOutputStream fos = new java.io.FileOutputStream(dest)) {
                             photo.compress(Bitmap.CompressFormat.JPEG, 90, fos);
@@ -337,6 +346,7 @@ public final class Picks {
                         } catch (Exception e) {
                             dest.delete();
                             Host.log("pick: " + pname + ": " + e);
+                            extraSkipped.put(pname);
                         }
                     }
                 } else {
@@ -349,6 +359,7 @@ public final class Picks {
                     }
                 }
             }
+            postSkipped(id, extraSkipped);
             read(id, cr, cacheDir, k, uris);
             done(id, k, k.names.isEmpty() ? -1 : 1);
         }, "invar-pick").start();
@@ -386,7 +397,7 @@ public final class Picks {
                 skipped.put(name);
                 continue;
             }
-            if ((k.holdAll && size >= 0) || (k.hold && size > WHOLE)) {
+            if ((k.holdAll && size > 0) || (k.hold && size > WHOLE)) {
                 int h;
                 synchronized (Picks.class) {
                     h = nextHeld++;
@@ -400,9 +411,10 @@ public final class Picks {
                 }
                 continue;
             }
-            if (k.holdAll && size < 0) {
-                // Strict zero-copy mode with unknown-size document provider: stream directly to staged file
-                // using a single 64 KiB buffer (0 whole-file bytes in Java heap).
+            if (k.holdAll && size <= 0) {
+                // Strict zero-copy mode when provider reports unknown or 0 size (some cloud providers report 0 for
+                // non-empty entries): stream directly to staged file using a single 64 KiB buffer (0 heap buffering)
+                // so genuine 0-byte files stay 0 bytes and non-empty files get their exact real byte count.
                 if (stageDir == null) {
                     skipped.put(name);
                     continue;
@@ -493,13 +505,16 @@ public final class Picks {
                 skipped.put(name);
             }
         }
-        if (skipped.length() > 0) {
-            try {
-                Native.post("system", new JSONObject()
-                        .put("pick_skipped", new JSONObject().put("pick", id).put("names", skipped))
-                        .toString());
-            } catch (JSONException ignored) {
-            }
+        postSkipped(id, skipped);
+    }
+
+    private static void postSkipped(int id, JSONArray skipped) {
+        if (skipped == null || skipped.length() == 0) return;
+        try {
+            Native.post("system", new JSONObject()
+                    .put("pick_skipped", new JSONObject().put("pick", id).put("names", skipped))
+                    .toString());
+        } catch (JSONException ignored) {
         }
     }
 

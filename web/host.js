@@ -222,7 +222,7 @@
   let nextPick = 1, nextHeld = 1;
   H.pickStart = (kind) => {
     const id = nextPick++;
-    const k = kind & 15, hold = (kind & 16) !== 0, holdAll = hold && (kind & 32) !== 0;
+    const k = kind & 15, hold = (kind & 16) !== 0;
     const input = document.createElement('input');
     input.type = 'file';
     input.multiple = k !== 3;
@@ -247,7 +247,7 @@
       const out = [], heldIds = [];
       for (const f of input.files || []) {
         if (pick.cancelled) break;
-        if (holdAll || (hold && f.size > HOLD_OVER)) {
+        if (hold && f.size > HOLD_OVER) {
           const h = nextHeld++;
           heldFiles.set(h, f);
           heldIds.push(h);

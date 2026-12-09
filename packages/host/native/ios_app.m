@@ -3901,15 +3901,15 @@ static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL hold, BOOL hol
       NSString *stageDir = held_dir();
       for (NSURL *u in urls) {
         BOOL scoped = [u startAccessingSecurityScopedResource];
-        int32_t hid = (hold || holdAll) ? held_alloc_id() : 0;
-        NSString *stageName = hid > 0 ? [NSString stringWithFormat:@"held-%d", hid] : nil;
+        NSString *stageName = (hold || holdAll) ? [NSString stringWithFormat:@"held-%@", NSUUID.UUID.UUIDString] : nil;
         NSData *inlineData = nil;
         NSString *stagedPath = nil;
         MBIosPickOutcome res = mb_ios_read_or_stage_url(u, stageDir, stageName, kPickWholeMax, kPickMax, hold, holdAll,
                                                         copy_to_tmp, &inlineData, &stagedPath);
         if (scoped) [u stopAccessingSecurityScopedResource];
         if (!res.ok) continue;
-        if (res.staged && hid > 0 && stagedPath.length) {
+        if (res.staged && stagedPath.length) {
+          int32_t hid = held_alloc_id();
           held_register(hid, stagedPath, res.size, res.owned);
           [names addObject:u.lastPathComponent ?: @"file"];
           [datas addObject:[NSData data]];
@@ -3959,14 +3959,14 @@ static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL hold, BOOL hol
       @autoreleasepool {
         if (url) {
           // loadFileRepresentation's URL is deleted once this handler returns; always copy_to_tmp=YES when staging.
-          int32_t hid = (hold || holdAll) ? held_alloc_id() : 0;
-          NSString *stageName = hid > 0 ? [NSString stringWithFormat:@"held-%d", hid] : nil;
+          NSString *stageName = (hold || holdAll) ? [NSString stringWithFormat:@"held-%@", NSUUID.UUID.UUIDString] : nil;
           NSData *inlineData = nil;
           NSString *stagedPath = nil;
           MBIosPickOutcome res = mb_ios_read_or_stage_url(url, stageDir, stageName, kPickWholeMax, kPickMax, hold,
                                                           holdAll, YES, &inlineData, &stagedPath);
           if (res.ok) {
-            if (res.staged && hid > 0 && stagedPath.length) {
+            if (res.staged && stagedPath.length) {
+              int32_t hid = held_alloc_id();
               held_register(hid, stagedPath, res.size, res.owned);
               @synchronized(names) {
                 names[i] = url.lastPathComponent ?: @"photo";

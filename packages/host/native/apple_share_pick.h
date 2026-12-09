@@ -191,8 +191,24 @@ static inline MBIosPickOutcome mb_ios_read_or_stage_url(NSURL *u, NSString *stag
     return res;
   }
 
-  // Unified bounded 64 KiB streaming path: covers unknown-size streams (all modes) and <= wholeLimit inline reads
-  // (including files that grow past wholeLimit or maxLimit after stat).
+  // Fast path: known-size regular file for inline read (!holdAll && (!hold || fsize <= wholeLimit)).
+  // Keep NSDataReadingMappedIfSafe (clean mmap pages, avoiding dirty heap copies for large non-hold picks),
+  // verifying final mapped length against maxLimit (and falling through to streaming/spill if it grew past wholeLimit).
+  if (hasSize) {
+    NSData *mapped = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:nil];
+    if (!mapped || (uint64_t)mapped.length > maxLimit) return res;
+    if (!(hold && (uint64_t)mapped.length > wholeLimit)) {
+      if (outData) *outData = mapped;
+      res.ok = YES;
+      res.staged = NO;
+      res.owned = NO;
+      res.size = (uint64_t)mapped.length;
+      return res;
+    }
+  }
+
+  // Unified bounded 64 KiB streaming path: covers unknown-size streams (all modes) and files that grew past
+  // wholeLimit between stat and map.
   int inFd = open(fs, O_RDONLY);
   if (inFd < 0) return res;
 
