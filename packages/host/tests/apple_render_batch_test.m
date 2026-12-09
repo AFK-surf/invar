@@ -1304,9 +1304,9 @@ static void test_partial_encode_rects_cull_and_parity(void) {
     CHECK(pn == 1);
     CHECK(pictures_missing == 1);
   }
-  // (d) Off-rect kind==8 lens followed by in-rect adaptive ink (kind 10, b[23] > 0) after glass -1: lens MUST NOT be
-  //     culled because a drawn lens binds its own ltex/zeroed gu.ad_meta; partial redraw must match whole byte-for-byte.
-  {
+  // (d) Off-rect kind==8 lens followed by in-rect adaptive ink (both b[23] > 0 and bare b[23] < 0) after glass -1:
+  //     lens MUST NOT be culled because a drawn lens binds its own ltex/zeroed gu.ad_meta; partial == whole byte-for-byte.
+  for (int bare = 0; bare <= 1; bare++) {
     Scene sl = {.W = W, .H = H};
     add(&sl, 0, 0, W, H, 0, 0.96, 0.96, 0.97, 0);
     liquid(&sl, 12.0, 12.0, 120.0, 44.0, 2.0, 0.404, -1);
@@ -1315,15 +1315,15 @@ static void test_partial_encode_rects_cull_and_parity(void) {
     hl[4] = 20.0f; hl[7] = 2.0f; hl[11] = 1.0f; hl[12] = 2.0f; hl[14] = 4.0f;
     add(&sl, W - 120.0, H - 132.0, 40.0, 32.0, 0, 0.08, 0.12, 0.18, 0);
     add(&sl, W - 72.0, H - 132.0, 40.0, 32.0, 0, 0.12, 0.18, 0.24, 0);
-    // Adaptive icon (kind 10, b[23] > 0) inside glass -1's region, drawn AFTER the off-rect lens
+    // Adaptive icon (kind 10, b[23] > 0 or bare b[23] < 0) inside glass -1's region, drawn AFTER the off-rect lens
     float *ic = add(&sl, 40.0, 24.0, 20.0, 20.0, 10, 0.55, 0.55, 0.55, 0);
     ic[4] = 4.0f; ic[12] = 0.0f; ic[13] = 0.5f; ic[14] = 1.0f; ic[15] = 0.5f;
-    ic[21] = 72.0f; ic[22] = 34.0f; ic[23] = 120.0f;
+    ic[21] = 72.0f; ic[22] = 34.0f; ic[23] = bare ? -30.0f : 120.0f;
 
     id<MTLBuffer> buf0 = ring_put(sl.d, sl.n, 0.96, 0.96, 0.97, 1.0f);
     MBDirty dw = {0}; dw.told = 1; dw.whole = 1; dw.glass_closure = 1;
     id<MTLCommandBuffer> cb0 = [queue commandBuffer];
-    draw_parts(cb0, cv, buf0, sl.n, 0.96, 0.96, 0.97, 1.0, 0, &dw, 1.0 / 120.0, 30);
+    draw_parts(cb0, cv, buf0, sl.n, 0.96, 0.96, 0.97, 1.0, 0, &dw, 1.0 / 120.0, (uint64_t)(30 + bare * 2));
     [cb0 commit];
     [cb0 waitUntilCompleted];
 
@@ -1332,14 +1332,14 @@ static void test_partial_encode_rects_cull_and_parity(void) {
     MBDirty dp = {0}; dp.told = 1; dp.glass_closure = 1;
     dirty_add(&dp, 36.0, 20.0, 28.0, 28.0);
     id<MTLCommandBuffer> cbp = [queue commandBuffer];
-    draw_parts(cbp, cv, buf1, sl.n, 0.96, 0.96, 0.97, 1.0, 1, &dp, 1.0 / 120.0, 31);
+    draw_parts(cbp, cv, buf1, sl.n, 0.96, 0.96, 0.97, 1.0, 1, &dp, 1.0 / 120.0, (uint64_t)(31 + bare * 2));
     [cbp commit];
     [cbp waitUntilCompleted];
     int pw = 0, ph = 0, ww = 0, wh = 0;
     uint8_t *p_px = read_texture(cv, &pw, &ph);
 
     id<MTLCommandBuffer> cbw = [queue commandBuffer];
-    draw_parts(cbw, off_target, buf1, sl.n, 0.96, 0.96, 0.97, 1.0, 0, &dw, 1.0 / 120.0, 31);
+    draw_parts(cbw, off_target, buf1, sl.n, 0.96, 0.96, 0.97, 1.0, 0, &dw, 1.0 / 120.0, (uint64_t)(31 + bare * 2));
     [cbw commit];
     [cbw waitUntilCompleted];
     uint8_t *w_px = read_texture(off_target, &ww, &wh);

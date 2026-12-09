@@ -6238,8 +6238,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
           cut_changed = 1;
           continue;
         }
-        if ((((jk == 1 || jk == 3 || jk == 7 || jk == 10 || jk == 11) && jb[23] > 0.0f) ||
-             (jk == 7 && jb[23] < 0.0f && (!donor_of || donor_of[j] >= 0))) &&
+        if ((jk == 7 || ((jk == 0 || jk == 1 || jk == 3 || jk == 10 || jk == 11) && jb[23] != 0.0f)) &&
             (cut_changed || inst_in_px_rect(jb, sx, sy, rx0, ry0, rx1, ry1)))
           can_cull_lens = 0;
       }
