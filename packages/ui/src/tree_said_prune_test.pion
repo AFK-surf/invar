@@ -1,0 +1,65 @@
+// Regression tests for pruning tree_said_ids / tree_said_of when tree nodes unmount with a11y off.
+
+test "tree_said_ids: repeated mount/unmount of tree fields with a11y off keeps maps bounded" {
+  let open = signals::signal(true)
+  let f = Field::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { open.get() }, fn(slot : view::View) {
+      let _ = field(slot, f, label="Search")
+    }, at_once=true)
+  }, w=320.0, h=120.0)
+  t.draw()
+  let initial_ids = tree_said_ids.length()
+  let initial_of = tree_said_of.length()
+  debug_assert(initial_ids >= 1 && initial_ids == initial_of, "mounted field should register 1:1 said id: \{initial_ids}/\{initial_of}")
+
+  for _i in 0..<100 {
+    open.set(false)
+    t.draw()
+    debug_assert(tree_said_ids.length() == 0 && tree_said_of.length() == 0, "unmounted field must prune tree_said_ids/tree_said_of: \{tree_said_ids.length()}/\{tree_said_of.length()}")
+    open.set(true)
+    t.draw()
+    debug_assert(tree_said_ids.length() == initial_ids && tree_said_of.length() == initial_of, "remounted field must not grow tree_said_ids/tree_said_of: \{tree_said_ids.length()}/\{tree_said_of.length()}")
+  }
+}
+
+test "tree_said_ids: same-frame branch swap reusing node slot never orphans reverse entries" {
+  let branch = signals::signal(false)
+  let f_a = Field::new()
+  let f_b = Field::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { !branch.get() }, fn(slot : view::View) {
+      let _ = field(slot, f_a, label="A")
+    }, at_once=true)
+    root.show(fn() { branch.get() }, fn(slot : view::View) {
+      let _ = field(slot, f_b, label="B")
+    }, at_once=true)
+  }, w=320.0, h=120.0)
+  t.draw()
+  let base_ids = tree_said_ids.length()
+  debug_assert(base_ids >= 1 && base_ids == tree_said_of.length(), "initial 1:1 invariant failed")
+
+  for i in 0..<80 {
+    branch.set(i % 2 == 0)
+    t.draw()
+    debug_assert(tree_said_ids.length() == base_ids && tree_said_of.length() == base_ids, "same-frame swap must keep tree_said_ids/tree_said_of 1:1 bounded: \{tree_said_ids.length()}/\{tree_said_of.length()}")
+  }
+}
+
+test "tree_said_ids: unmounting focused tree field clears Ctx.focus cleanly after pruning" {
+  let open = signals::signal(true)
+  let f = Field::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { open.get() }, fn(slot : view::View) {
+      let _ = field(slot, f, label="Focused")
+    }, at_once=true)
+  }, w=320.0, h=120.0)
+  t.draw()
+  f.focus()
+  t.draw()
+  debug_assert(g().focus != 0, "focused field must set Ctx.focus")
+  open.set(false)
+  t.draw()
+  debug_assert(g().focus == 0, "unmounting focused field must clear Ctx.focus: \{g().focus}")
+  debug_assert(tree_said_ids.length() == 0 && tree_said_of.length() == 0, "unmounted focused field must prune said maps: \{tree_said_ids.length()}/\{tree_said_of.length()}")
+}

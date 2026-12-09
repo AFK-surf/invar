@@ -100,6 +100,9 @@ fn Tree::hot_marks_dead(self : Tree, n : Node) -> Unit {
   if n.input.drawn_clear is Some(_) {
     drawn_clear_count(self.perf_aux(), n.input.drawn_clear, -1)
   }
+  if n.input.on_wheel is Some(_) {
+    self.wheel_node_dead(n.draw_id)
+  }
 }
 
 ///|
@@ -185,6 +188,24 @@ fn Tree::wheel_node_said(self : Tree, id : NodeId) -> Unit {
   let ws = self.perf_aux().wheel_nodes
   if !ws.contains(id) {
     ws.push(id)
+  }
+}
+
+///|
+/// Remove a dying wheel node from `perf.wheel_nodes` so repeated mounts without wheel events cannot grow `wheel_nodes`
+/// unboundedly or make `wheel_node_said`'s `contains` check quadratic.
+fn Tree::wheel_node_dead(self : Tree, id : NodeId) -> Unit {
+  guard self.perf_aux_opt() is Some(aux) else { return }
+  let ws = aux.wheel_nodes
+  for i in 0..<ws.length() {
+    if ws[i] == id {
+      let last = ws.length() - 1
+      if i < last {
+        ws[i] = ws[last]
+      }
+      ws.truncate(last)
+      return
+    }
   }
 }
 
