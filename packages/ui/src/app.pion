@@ -301,7 +301,7 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   events_now == events_seen.v &&
   hand.typed.untracked() == typed_seen.v &&
   outside_events.v == outside_seen.v &&
-  messages_in.is_empty() &&
+  messages_in_empty() &&
   !messages_tail_owed() &&
   !view_deferred_fills() &&
   outside_tickets.is_empty() &&

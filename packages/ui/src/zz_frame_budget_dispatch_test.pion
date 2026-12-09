@@ -8,6 +8,13 @@ import "codec"
 import "hostapi"
 
 ///|
+fn p4_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+///|
 test "p4 messages: 4 x 6ms on_message_said handlers under 4ms budget run strictly 1 per frame in FIFO order" {
   let now_ms = signals::ref_new(100.0)
   set_work_clock(Some(fn() { now_ms.v }))
@@ -30,17 +37,17 @@ test "p4 messages: 4 x 6ms on_message_said handlers under 4ms budget run strictl
 
   // Frame 1: only m1 executes (6ms > 4ms budget); m2..m4 deferred.
   t.frame()
-  debug_assert(seen.length() == 1 && seen[0] == "m1", "Frame 1 must execute only m1, got \{seen.length()}")
-  debug_assert(!t.at_rest(), "must not be at_rest while tail remains")
+  p4_assert(seen.length() == 1 && seen[0] == "m1", "Frame 1 must execute only m1, got \{seen.length()}")
+  p4_assert(!t.at_rest(), "must not be at_rest while tail remains")
 
   // Frames 2..4: each executes exactly 1 message in FIFO order.
   t.frame()
-  debug_assert(seen.length() == 2 && seen[1] == "m2", "Frame 2 must execute m2, got \{seen.length()}")
+  p4_assert(seen.length() == 2 && seen[1] == "m2", "Frame 2 must execute m2, got \{seen.length()}")
   t.frame()
-  debug_assert(seen.length() == 3 && seen[2] == "m3", "Frame 3 must execute m3, got \{seen.length()}")
+  p4_assert(seen.length() == 3 && seen[2] == "m3", "Frame 3 must execute m3, got \{seen.length()}")
   t.frame()
-  debug_assert(seen.length() == 4 && seen[3] == "m4", "Frame 4 must execute m4, got \{seen.length()}")
-  debug_assert(t.at_rest(), "must be at_rest once all 4 messages drained")
+  p4_assert(seen.length() == 4 && seen[3] == "m4", "Frame 4 must execute m4, got \{seen.length()}")
+  p4_assert(t.at_rest(), "must be at_rest once all 4 messages drained")
 
   set_work_clock(None)
   t.dispose()
@@ -67,14 +74,14 @@ test "p4 messages: 4 x 6ms on_message handlers under 4ms budget run strictly 1 p
   t.post("p4_plain", "p4")
 
   t.frame()
-  debug_assert(seen.length() == 1 && seen[0] == "p1", "Frame 1 must execute only p1 (6ms), got \{seen.length()}")
+  p4_assert(seen.length() == 1 && seen[0] == "p1", "Frame 1 must execute only p1 (6ms), got \{seen.length()}")
   t.frame()
-  debug_assert(seen.length() == 2 && seen[1] == "p2", "Frame 2 must execute p2, got \{seen.length()}")
+  p4_assert(seen.length() == 2 && seen[1] == "p2", "Frame 2 must execute p2, got \{seen.length()}")
   t.frame()
-  debug_assert(seen.length() == 3 && seen[2] == "p3", "Frame 3 must execute p3, got \{seen.length()}")
+  p4_assert(seen.length() == 3 && seen[2] == "p3", "Frame 3 must execute p3, got \{seen.length()}")
   t.frame()
-  debug_assert(seen.length() == 4 && seen[3] == "p4", "Frame 4 must execute p4, got \{seen.length()}")
-  debug_assert(t.at_rest(), "must reach at_rest with zero residual wants_frame")
+  p4_assert(seen.length() == 4 && seen[3] == "p4", "Frame 4 must execute p4, got \{seen.length()}")
+  p4_assert(t.at_rest(), "must reach at_rest with zero residual wants_frame")
 
   set_work_clock(None)
   t.dispose()
@@ -103,11 +110,11 @@ test "p4 messages: byte cap defers oversized 2nd message via peek_bytes and admi
 
   // Frame 1: admits 1-byte "x", rejects 200-byte message via peek_bytes before copying.
   t.frame()
-  debug_assert(seen.length() == 1 && seen[0] == 1, "Frame 1 must admit only 1-byte message, got \{seen.length()}")
+  p4_assert(seen.length() == 1 && seen[0] == 1, "Frame 1 must admit only 1-byte message, got \{seen.length()}")
   // Frame 2: admits oversized 200-byte message because frame_msgs_popped == 0 (no livelock).
   t.frame()
-  debug_assert(seen.length() == 2 && seen[1] == 200, "Frame 2 must admit oversized message, got \{seen.length()}")
-  debug_assert(t.at_rest(), "must reach at_rest after oversized message drains")
+  p4_assert(seen.length() == 2 && seen[1] == 200, "Frame 2 must admit oversized message, got \{seen.length()}")
+  p4_assert(t.at_rest(), "must reach at_rest after oversized message drains")
   t.dispose()
 }
 
@@ -137,7 +144,7 @@ test "p4 messages: mid-dispatch invalidate_channel drops stale core items while 
   t.post("p4_core", "after_rejoin")
   t.frame()
   t.frame()
-  debug_assert(
+  p4_assert(
     core_seen.length() == 2 && core_seen[0] == "rejoin" && core_seen[1] == "after_rejoin",
     "in-stream rejoin must preserve suffix in FIFO order",
   )
@@ -150,13 +157,13 @@ test "p4 messages: mid-dispatch invalidate_channel drops stale core items while 
   t.post("p4_other", "keep_other")
   t.post("p4_core", "stale_2")
   t.frame()
-  debug_assert(core_seen.length() == 1 && core_seen[0] == "stop_now", "stale p4_core items must be dropped, got \{core_seen.length()}")
-  debug_assert(other_seen.length() == 1 && other_seen[0] == "keep_other", "unrelated channel must survive")
+  p4_assert(core_seen.length() == 1 && core_seen[0] == "stop_now", "stale p4_core items must be dropped, got \{core_seen.length()}")
+  p4_assert(other_seen.length() == 1 && other_seen[0] == "keep_other", "unrelated channel must survive")
 
   // 3. New generation posts on p4_core deliver cleanly.
   t.post("p4_core", "fresh_gen")
   t.frame()
-  debug_assert(core_seen.length() == 2 && core_seen[1] == "fresh_gen", "new generation post must deliver")
+  p4_assert(core_seen.length() == 2 && core_seen[1] == "fresh_gen", "new generation post must deliver")
   t.dispose()
 }
 
@@ -177,7 +184,7 @@ test "p4 messages: paused/hidden window keeps between-frame said delivery alive 
   on_app_state(0)
   t.post("p4_bg", "bg_paused")
   messages_between()
-  debug_assert(seen.length() == 1 && seen[0] == "bg_paused", "paused app must keep between-frame said delivery alive")
+  p4_assert(seen.length() == 1 && seen[0] == "bg_paused", "paused app must keep between-frame said delivery alive")
   on_app_state(3)
 
   // 2. Hidden window (`frame_hidden() == true`) also keeps between-frame said delivery alive.
@@ -185,7 +192,7 @@ test "p4 messages: paused/hidden window keeps between-frame said delivery alive 
   hostapi::host().frame_hidden = Some(fn() { hidden_flag.v })
   t.post("p4_bg", "bg_hidden")
   messages_between()
-  debug_assert(seen.length() == 2 && seen[1] == "bg_hidden", "hidden window must keep between-frame said delivery alive")
+  p4_assert(seen.length() == 2 && seen[1] == "bg_hidden", "hidden window must keep between-frame said delivery alive")
   hostapi::host().frame_hidden = Option::None
   t.dispose()
 }
@@ -233,9 +240,9 @@ test "p4 replay: automatic replay_mode bypasses tight frame budget from Frame 0 
     begun=fn() { set_frame_work_budget(0.01, max_msgs=1) },
   )
   let checked = rep.replay_frames(tape_log)
-  debug_assert(checked.length() >= 2, "replay must check recorded frames")
+  p4_assert(checked.length() >= 2, "replay must check recorded frames")
   for row in checked {
-    debug_assert(row.1 == row.2, "replay DRAWHASH mismatch at frame \{row.0}: expected=\{row.1} got=\{row.2}")
+    p4_assert(row.1 == row.2, "replay DRAWHASH mismatch at frame \{row.0}: expected=\{row.1} got=\{row.2}")
   }
   rep.dispose()
 }
@@ -270,25 +277,25 @@ test "p4 journal: HangSummary::worst_frame captures 30ms foreground frame over 6
 
   // Flush summary.
   journal_said_shown(500.0)
-  debug_assert(summaries.length() == 1, "expected 1 HangSummary")
+  p4_assert(summaries.length() == 1, "expected 1 HangSummary")
   match summaries[0].worst_frame() {
     Some(wf) => {
-      debug_assert((wf.total_ms - 30.0).abs() < 0.01, "worst total_ms must be 30.0 (not hidden 100.0), got \{wf.total_ms}")
-      debug_assert((wf.tree_ms - 20.0).abs() < 0.01, "worst tree_ms must deduct arrive_msgs (23-3=20), got \{wf.tree_ms}")
-      debug_assert((wf.msgs_ms - 4.0).abs() < 0.01, "worst msgs_ms must sum arrive+hand (3+1=4), got \{wf.msgs_ms}")
-      debug_assert((wf.paint_ms - 6.0).abs() < 0.01, "worst paint_ms must be 6.0, got \{wf.paint_ms}")
+      p4_assert((wf.total_ms - 30.0).abs() < 0.01, "worst total_ms must be 30.0 (not hidden 100.0), got \{wf.total_ms}")
+      p4_assert((wf.tree_ms - 20.0).abs() < 0.01, "worst tree_ms must deduct arrive_msgs (23-3=20), got \{wf.tree_ms}")
+      p4_assert((wf.msgs_ms - 4.0).abs() < 0.01, "worst msgs_ms must sum arrive+hand (3+1=4), got \{wf.msgs_ms}")
+      p4_assert((wf.paint_ms - 6.0).abs() < 0.01, "worst paint_ms must be 6.0, got \{wf.paint_ms}")
     }
-    None => debug_assert(false, "HangSummary::worst_frame must be Some")
+    None => p4_assert(false, "HangSummary::worst_frame must be Some")
   }
   // Verify HangSummary::json emits all 4 fields.
   match summaries[0].json() {
     codec::Json::Object(o) => {
-      debug_assert(o.get("worst_frame_ms") == Some(codec::Json::number(30.0)), "json worst_frame_ms must be 30.0")
-      debug_assert(o.get("worst_tree_ms") == Some(codec::Json::number(20.0)), "json worst_tree_ms must be 20.0")
-      debug_assert(o.get("worst_msgs_ms") == Some(codec::Json::number(4.0)), "json worst_msgs_ms must be 4.0")
-      debug_assert(o.get("worst_paint_ms") == Some(codec::Json::number(6.0)), "json worst_paint_ms must be 6.0")
+      p4_assert(o.get("worst_frame_ms") == Some(codec::Json::number(30.0)), "json worst_frame_ms must be 30.0")
+      p4_assert(o.get("worst_tree_ms") == Some(codec::Json::number(20.0)), "json worst_tree_ms must be 20.0")
+      p4_assert(o.get("worst_msgs_ms") == Some(codec::Json::number(4.0)), "json worst_msgs_ms must be 4.0")
+      p4_assert(o.get("worst_paint_ms") == Some(codec::Json::number(6.0)), "json worst_paint_ms must be 6.0")
     }
-    _ => debug_assert(false, "HangSummary::json must be Object")
+    _ => p4_assert(false, "HangSummary::json must be Object")
   }
   t.dispose()
 }
@@ -317,9 +324,9 @@ test "p4 journal: arrive_msgs deducted from tree and hand_msgs from build produc
       Entry::Work(w) =>
         match w.what {
           Done::Frame(f) => {
-            debug_assert((f.tree - 4.0).abs() < 0.01, "tree must be 9-5=4.0, got \{f.tree}")
-            debug_assert((f.messages - 6.0).abs() < 0.01, "messages must be 5+1=6.0, got \{f.messages}")
-            debug_assert((f.build - 2.0).abs() < 0.01, "build must be 3-1=2.0 (never negative!), got \{f.build}")
+            p4_assert((f.tree - 4.0).abs() < 0.01, "tree must be 9-5=4.0, got \{f.tree}")
+            p4_assert((f.messages - 6.0).abs() < 0.01, "messages must be 5+1=6.0, got \{f.messages}")
+            p4_assert((f.build - 2.0).abs() < 0.01, "build must be 3-1=2.0 (never negative!), got \{f.build}")
             checked = true
           }
           _ => ()
@@ -327,7 +334,7 @@ test "p4 journal: arrive_msgs deducted from tree and hand_msgs from build produc
       _ => ()
     }
   }
-  debug_assert(checked, "expected FrameDone entry in journal")
+  p4_assert(checked, "expected FrameDone entry in journal")
   t.dispose()
 }
 
@@ -341,16 +348,20 @@ test "p4 journal: paint_frame and looks_frame preserve arrive_msgs while resetti
     ink.set(0xFF333333L)
     true
   })
-  let t = Tester::tree(fn(root : view::View) {
-    root.box(fn(b) {
-      b.words(view::Live::Is("paint-msg")).ink(view::Live::By(fn() { ink.get() })) |> ignore
-    }) |> ignore
-  })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) {
+        b.words(view::Live::Is("paint-msg")).ink(view::Live::By(fn() { ink.get() })) |> ignore
+      }) |> ignore
+    },
+    begun=fn() { set_frame_work_budget(100.0) },
+  )
   t.draw()
   t.clock_frame()
   t.check_looks(false)
   journal_reset()
-  // Post a `said` message that costs 5ms in `messages_arrive` and only dirties ink (paint_frame).
+  // With frame budget enabled, `t.post` defers to `messages_arrive` inside the frame, which costs 5ms
+  // and only dirties ink (triggering `paint_frame` rather than a full build).
   t.post("p4_paint_msg", "ok")
   t.clock_frame()
   let entries = journal()
@@ -361,8 +372,8 @@ test "p4 journal: paint_frame and looks_frame preserve arrive_msgs while resetti
       Entry::Work(w) =>
         match w.what {
           Done::Frame(f) => {
-            debug_assert((f.messages - 5.0).abs() < 0.01, "paint/looks frame must preserve 5ms arrive_msgs, got \{f.messages}")
-            debug_assert(f.build >= 0.0 && f.tree >= 0.0, "buckets must remain non-negative")
+            p4_assert((f.messages - 5.0).abs() < 0.01, "paint/looks frame must preserve 5ms arrive_msgs, got \{f.messages}")
+            p4_assert(f.build >= 0.0 && f.tree >= 0.0, "buckets must remain non-negative")
             found = true
             break
           }
@@ -372,7 +383,117 @@ test "p4 journal: paint_frame and looks_frame preserve arrive_msgs while resetti
     }
     i = i - 1
   }
-  debug_assert(found, "expected FrameDone entry after paint_msg frame")
+  p4_assert(found, "expected FrameDone entry after paint_msg frame")
   set_work_clock(None)
+  t.dispose()
+}
+
+///|
+test "p4 messages: synchronous signal effect wall cost is billed per admitted item under 4ms budget" {
+  let clock = signals::ref_new(0.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  set_work_clock(Some(fn() { clock.v }))
+  let stops : Array[() -> Unit] = []
+  for i in 0..<4 {
+    let active = signals::signal(false)
+    stops.push(signals::effect(fn() { if active.get() { clock.v += 6.0 } }))
+    let ch = "p4_rx_" + i.to_string()
+    on_message_said(ch, fn(_, _) { active.set(true); true })
+    t.post(ch, "x")
+  }
+  t.frame()
+  let ms = clock.v
+  for stop in stops { stop() }
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(ms <= 6.0, "4ms deadline must stop after 1 separable 6ms reactive effect, got ms=\{ms}")
+}
+
+///|
+test "p4 messages: paused backlog respects byte cap on resume without double-counting ordinary posts" {
+  // 1. Two cheap ordinary posts under max_msgs=2 both deliver in Frame 1 (no double-count).
+  let log2 : Array[String] = []
+  on_message("p4_ord2", fn(j, _) { log2.push(j) })
+  let t1 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(0.0, max_msgs=2) })
+  t1.post("p4_ord2", "a")
+  t1.post("p4_ord2", "b")
+  t1.frame()
+  p4_assert(log2.length() == 2, "2 slots must dispatch 2 ordinary messages, got \{log2.length()}")
+  t1.dispose()
+
+  // 2. Resumed paused backlog respects max_bytes=10 strictly (3 x 10B -> 1 item / 10B in Frame 1).
+  let log_r : Array[String] = []
+  on_message("resume", fn(j, _) { log_r.push(j) })
+  let t2 = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(0.0, max_bytes=10) })
+  on_app_state(0)
+  t2.post("resume", "aaaa")
+  t2.post("resume", "bbbb")
+  t2.post("resume", "cccc")
+  messages_between()
+  on_app_state(3)
+  t2.frame()
+  p4_assert(log_r.length() == 1, "10-byte cap on resumed backlog must deliver 1 item, got \{log_r.length()}")
+  t2.frame()
+  p4_assert(log_r.length() == 2, "Frame 2 must deliver 2nd item, got \{log_r.length()}")
+  t2.frame()
+  p4_assert(log_r.length() == 3, "Frame 3 must deliver 3rd item, got \{log_r.length()}")
+  t2.dispose()
+}
+
+///|
+test "p4 messages: FakeHost two-queue snapshot defers handler self-post to next frame" {
+  let log : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(0.0, max_msgs=4) })
+  on_message_said("p4_self_post", fn(j, _) {
+    log.push(j)
+    if j == "a" { t.post("p4_self_post", "b") }
+    true
+  })
+  t.post("p4_self_post", "a")
+  t.frame()
+  p4_assert(log.length() == 1 && log[0] == "a", "self-post during handler must defer to next frame, got \{log.length()}")
+  t.frame()
+  p4_assert(log.length() == 2 && log[1] == "b", "deferred self-post must deliver on Frame 2")
+  t.dispose()
+}
+
+///|
+test "p4 messages: on_messages_ahead sees full bounded prefix with None for other channels and enables coalescing" {
+  let ahead_snapshots : Array[Int] = []
+  let ahead_nones : Array[Int] = []
+  let applied : Array[String] = []
+  let skip_next_delta = signals::ref_new(false)
+  on_messages_ahead("p4_core_a", fn(batch) {
+    ahead_snapshots.push(batch.length())
+    let mut nones = 0
+    let mut has_whole = false
+    for item in batch {
+      match item {
+        Some((j, _)) => if j == "whole" { has_whole = true }
+        Option::None => nones += 1
+      }
+    }
+    ahead_nones.push(nones)
+    skip_next_delta.v = has_whole
+  })
+  on_message_said("p4_core_a", fn(j, _) {
+    if j == "delta" && skip_next_delta.v {
+      return true
+    }
+    applied.push(j)
+    true
+  })
+  on_message_said("p4_side_a", fn(j, _) {
+    applied.push("side:" + j)
+    true
+  })
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(10.0, max_msgs=8) })
+  t.post("p4_core_a", "delta")
+  t.post("p4_side_a", "ping")
+  t.post("p4_core_a", "whole")
+  t.frame()
+  p4_assert(ahead_snapshots.length() == 1 && ahead_snapshots[0] == 3, "ahead must see full 3-item bounded prefix")
+  p4_assert(ahead_nones.length() == 1 && ahead_nones[0] == 1, "ahead must see None for interleaved other channel")
+  p4_assert(applied.length() == 2 && applied[0] == "side:ping" && applied[1] == "whole", "superseded delta must be coalesced away")
   t.dispose()
 }

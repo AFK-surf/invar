@@ -346,7 +346,7 @@ fn leaked_state() -> Array[String] {
   check("list_counts", list_counts.length() + list_keys_seen.length())
   check("timers", helds.length() + marks_at.length())
   check("drawing", dr.entries.length() + dr.overlay.length() + dr.raised.length() + dr.carry.length())
-  check("messages", fake_posted.length())
+  check("messages", fake_posted.length() + fake_posted_taken_len())
   check("inst_owners", inst_owners.owner.length())
   check("answering", if view::answer_marks_left() { 1 } else { 0 })
   check("hold collection", if view::hold_marks_left() { 1 } else { 0 })
@@ -1168,6 +1168,7 @@ fn Tester::frame_unasked(self : Tester, at : Double) -> Bool {
   !(self.fake.wake > self.fake.time + due_hair && self.fake.wake <= hair) &&
   !(c.waited_at() >= 0.0 && c.waited_at() <= hair) &&
   fake_posted.is_empty() &&
+  fake_posted_taken_len() == 0 &&
   tester_size.v is Option::None &&
   outside_events.v == outside_seen.v &&
   hand.typed.untracked() == typed_seen.v &&
@@ -1451,7 +1452,7 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   }
   // what was posted since the frame before, told as a device's host tells it, between frames, before this one begins
   // (messages.pion: messages_between takes what changes only signals now, what is left this frame's)
-  if fake_posted.length() > 0 {
+  if fake_posted.length() > 0 || fake_posted_taken_len() > 0 {
     on_outside(outside_posted, 0, 0)
   }
   self.fake.set_wanted(false)

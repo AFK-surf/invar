@@ -5,6 +5,13 @@
 import "signals"
 
 ///|
+fn p4_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+///|
 fn p4_arr_eq(a : Array[Int], b : Array[Int]) -> Bool {
   if a.length() != b.length() {
     return false
@@ -63,9 +70,9 @@ test "p4 list_window: progressive yield converges across frames with zero room f
   tree.frame(300.0, 240.0, now=0.0) |> ignore
   tree.end_frame_budget()
   let made_after_f1 = made_total.v
-  debug_assert(made_after_f1 >= 1 && made_after_f1 < 6, "Frame 1 should mount only a bounded prefix, got \{made_after_f1}")
-  debug_assert(tree.has_deferred_fills(), "Frame 1 must queue deferred fill for next frame")
-  debug_assert(tree.scroll_faults().is_empty(), "Zero scroll faults after yielded frame 1")
+  p4_assert(made_after_f1 >= 1 && made_after_f1 < 6, "Frame 1 should mount only a bounded prefix, got \{made_after_f1}")
+  p4_assert(tree.has_deferred_fills(), "Frame 1 must queue deferred fill for next frame")
+  p4_assert(tree.scroll_faults().is_empty(), "Zero scroll faults after yielded frame 1")
 
   // Subsequent frames progressively hydrate until complete with zero residual deferred fills.
   let mut frames = 1
@@ -75,16 +82,16 @@ test "p4 list_window: progressive yield converges across frames with zero room f
     tree.begin_frame_budget(fs + 1.0, fn() { now_ms.v })
     tree.frame(300.0, 240.0, now=frames.to_double() * 8.0) |> ignore
     tree.end_frame_budget()
-    debug_assert(tree.scroll_faults().is_empty(), "Zero scroll faults during continuation frame \{frames}")
+    p4_assert(tree.scroll_faults().is_empty(), "Zero scroll faults during continuation frame \{frames}")
   }
-  debug_assert(!tree.has_deferred_fills(), "Hydration must converge with zero residual deferred fills")
-  debug_assert(frames >= 2 && frames <= 12, "Hydration should span multiple frames and converge, frames=\{frames}")
+  p4_assert(!tree.has_deferred_fills(), "Hydration must converge with zero residual deferred fills")
+  p4_assert(frames >= 2 && frames <= 12, "Hydration should span multiple frames and converge, frames=\{frames}")
   match place.sight_now() {
     Some(sg) => {
-      debug_assert(sg.first == 0, "first visible row must be 0, got \{sg.first}")
-      debug_assert(sg.last >= 4, "viewport must be filled after convergence, last=\{sg.last}")
+      p4_assert(sg.first == 0, "first visible row must be 0, got \{sg.first}")
+      p4_assert(sg.last >= 4, "viewport must be filled after convergence, last=\{sg.last}")
     }
-    None => debug_assert(false, "sight_now must be Some after convergence")
+    None => p4_assert(false, "sight_now must be Some after convergence")
   }
   tree.dispose()
 }
@@ -100,6 +107,7 @@ test "p4 list_window: held row at bottom (at_foot=true, held=true) stays locked 
   let place : ListPlace[Int] = ListPlace::new()
   let now_ms = signals::ref_new(0.0)
   let tick_on_make = signals::ref_new(false)
+  let row10_id : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
   let tree = Tree::new(fn(root : View) {
     root.width(Is(Some(300.0))).height(Is(Some(200.0)))
     let _ = root.scrolls_window(
@@ -112,6 +120,10 @@ test "p4 list_window: held row at bottom (at_foot=true, held=true) stays locked 
         // Appended keys >= 12 are tall (140px) vs est=40px.
         let h = if k >= 12 { 140.0 } else { 40.0 }
         v.height(Is(Some(h))).ground(Is(0x111111FFL))
+        if k == 10 {
+          v.focusable(Is(true)) |> ignore
+          row10_id.v = Some(v.id())
+        }
         let _ = v.words(Is("row-" + k.to_string()))
       },
       est=40.0,
@@ -128,16 +140,17 @@ test "p4 list_window: held row at bottom (at_foot=true, held=true) stays locked 
   tree.begin_frame_budget(-1.0, fn() { now_ms.v })
   tree.frame(300.0, 200.0, now=16.0) |> ignore
   tree.end_frame_budget()
-  debug_assert(sc.at_foot(), "must start at foot")
+  p4_assert(sc.at_foot(), "must start at foot")
   let before_y = match p4_row_screen_y(tree, "row-10") {
     Some(y) => y
     None => {
-      debug_assert(false, "row-10 must be drawn before hold")
+      p4_assert(false, "row-10 must be drawn before hold")
       0.0
     }
   }
-  // Hold at bottom (`at_foot=true`, `held=true`, `follows_foot=false`), then append tall rows under tight budget.
-  sc.holds_here()
+  // Focus row 10 so `row_focus_holds` is active (`at_foot=true`, `held=true`, `follows_foot=false` even when keys append).
+  p4_assert(tree.focus_to(row10_id.v), "row-10 must accept focus")
+  p4_assert(tree.focus_row_list is Some(_), "focus must register row_focus_holds on list")
   tick_on_make.v = true
   let next_keys : Array[Int] = []
   for i in 0..<16 {
@@ -153,17 +166,17 @@ test "p4 list_window: held row at bottom (at_foot=true, held=true) stays locked 
     tree.end_frame_budget()
     match p4_row_screen_y(tree, "row-10") {
       Some(y) =>
-        debug_assert(
+        p4_assert(
           (y - before_y).abs() <= 1.0,
           "held row-10 screen-y drifted on frame \{f}: before=\{before_y}, now=\{y}",
         )
-      None => debug_assert(false, "held row-10 disappeared on frame \{f}")
+      None => p4_assert(false, "held row-10 disappeared on frame \{f}")
     }
     if !tree.has_deferred_fills() {
       break
     }
   }
-  debug_assert(!tree.has_deferred_fills(), "held append must converge")
+  p4_assert(!tree.has_deferred_fills(), "held append must converge")
   tree.dispose()
 }
 
@@ -206,13 +219,13 @@ test "p4 list_window: true follows_foot stays tail-locked across progressive hyd
       break
     }
   }
-  debug_assert(!tree.has_deferred_fills(), "follows_foot must converge")
+  p4_assert(!tree.has_deferred_fills(), "follows_foot must converge")
   match place.sight_now() {
     Some(sg) => {
-      debug_assert(sg.at_foot, "follows_foot must remain at_foot after progressive hydration")
-      debug_assert(sg.last == 24, "tail item 24 must be visible, got \{sg.last}")
+      p4_assert(sg.at_foot, "follows_foot must remain at_foot after progressive hydration")
+      p4_assert(sg.last == 24, "tail item 24 must be visible, got \{sg.last}")
     }
-    None => debug_assert(false, "sight_now must be Some")
+    None => p4_assert(false, "sight_now must be Some")
   }
   tree.dispose()
 }
@@ -251,11 +264,11 @@ test "p4 list_window: read-receipt safety suppresses whole and foot_whole for un
   tree.begin_frame_budget(f1 + 1.0, fn() { now_ms.v })
   tree.frame(300.0, 120.0, now=0.0) |> ignore
   tree.end_frame_budget()
-  debug_assert(tree.has_deferred_fills(), "Frame 1 must yield with rows 1 & 2 unmounted")
+  p4_assert(tree.has_deferred_fills(), "Frame 1 must yield with rows 1 & 2 unmounted")
   match place.sight_now() {
     Some(sg) => {
-      debug_assert(sg.whole != Some(2), "unmounted row 2 must NOT be reported as whole on partial frame")
-      debug_assert(!sg.foot_whole, "foot_whole must be false while row 2 is unmounted")
+      p4_assert(sg.whole != Some(2), "unmounted row 2 must NOT be reported as whole on partial frame")
+      p4_assert(!sg.foot_whole, "foot_whole must be false while row 2 is unmounted")
     }
     None => ()
   }
@@ -268,13 +281,13 @@ test "p4 list_window: read-receipt safety suppresses whole and foot_whole for un
     tree.frame(300.0, 120.0, now=step.to_double() * 8.0) |> ignore
     tree.end_frame_budget()
   }
-  debug_assert(!tree.has_deferred_fills(), "must finish hydrating 3 rows")
+  p4_assert(!tree.has_deferred_fills(), "must finish hydrating 3 rows")
   match place.sight_now() {
     Some(sg) => {
-      debug_assert(sg.whole == Some(2), "after full hydration whole must advance to Some(2)")
-      debug_assert(sg.foot_whole, "after full hydration foot_whole must be true")
+      p4_assert(sg.whole == Some(2), "after full hydration whole must advance to Some(2)")
+      p4_assert(sg.foot_whole, "after full hydration foot_whole must be true")
     }
-    None => debug_assert(false, "sight_now must be Some after full hydration")
+    None => p4_assert(false, "sight_now must be Some after full hydration")
   }
   tree.dispose()
 }
@@ -332,7 +345,7 @@ test "p4 list_window: deep jump, two simultaneous columns, and mid-hydration dis
   tree.begin_frame_budget(f1 + 1.0, fn() { now_ms.v })
   tree.frame(400.0, 200.0, now=0.0) |> ignore
   tree.end_frame_budget()
-  debug_assert(tree.has_deferred_fills(), "both columns should yield on frame 1")
+  p4_assert(tree.has_deferred_fills(), "both columns should yield on frame 1")
   // Dispose column B mid-hydration and ensure flush_deferred_fills handles dead NodeId safely!
   show_b.set(false)
   let mut step = 1
@@ -342,13 +355,13 @@ test "p4 list_window: deep jump, two simultaneous columns, and mid-hydration dis
     tree.begin_frame_budget(fs + 1.0, fn() { now_ms.v })
     tree.frame(400.0, 200.0, now=step.to_double() * 8.0) |> ignore
     tree.end_frame_budget()
-    debug_assert(tree.scroll_faults().is_empty(), "zero faults after disposing mid-hydration column")
+    p4_assert(tree.scroll_faults().is_empty(), "zero faults after disposing mid-hydration column")
   }
-  debug_assert(!tree.has_deferred_fills(), "column A must converge cleanly after column B disposed")
+  p4_assert(!tree.has_deferred_fills(), "column A must converge cleanly after column B disposed")
   match place_a.sight_now() {
     Some(sg) =>
-      debug_assert(sg.first <= 35 && sg.last >= 35, "deep jump target 35 must be visible after convergence, got [\{sg.first}..\{sg.last}]")
-    None => debug_assert(false, "column A sight_now must be Some")
+      p4_assert(sg.first <= 35 && sg.last >= 35, "deep jump target 35 must be visible after convergence, got [\{sg.first}..\{sg.last}]")
+    None => p4_assert(false, "column A sight_now must be Some")
   }
   tree.dispose()
 }
@@ -391,12 +404,12 @@ test "p4 list_window: yield followed by mid-frame key burst preserves same-frame
   }
   keys_sig.set(updated)
   tree.frame(300.0, 200.0, now=0.0) |> ignore
-  debug_assert(
+  p4_assert(
     made_total.v == made_after_yield,
     "mid-frame key burst on yielded frame_seq must not mount extra rows (before=\{made_after_yield}, after=\{made_total.v})",
   )
   tree.end_frame_budget()
-  debug_assert(tree.has_deferred_fills(), "deferred fill must remain queued after mid-frame burst")
+  p4_assert(tree.has_deferred_fills(), "deferred fill must remain queued after mid-frame burst")
 
   // Next frames converge cleanly to the updated 25-key list.
   let mut step = 1
@@ -407,6 +420,6 @@ test "p4 list_window: yield followed by mid-frame key burst preserves same-frame
     tree.frame(300.0, 200.0, now=step.to_double() * 8.0) |> ignore
     tree.end_frame_budget()
   }
-  debug_assert(!tree.has_deferred_fills(), "must converge after mid-frame burst")
+  p4_assert(!tree.has_deferred_fills(), "must converge after mid-frame burst")
   tree.dispose()
 }
