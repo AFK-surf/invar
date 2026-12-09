@@ -5,6 +5,7 @@
 // draws them): none of its buttons in the app's top row. A program that is an app (MBUI_APP_ID) runs once for its
 // person, put away to its icon among the desktop's as its window closes (linux_life.h).
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <epoxy/gl.h>
 #include <gtk/gtk.h>
 #ifdef GDK_WINDOWING_X11
@@ -2700,8 +2701,10 @@ double mb_host_mem_bytes(void) {
 typedef struct {
   int state;  // 0 asking, 1 answered, -1 called off or failed
   int told;
-  GPtrArray *names;  // char *
-  GPtrArray *bytes;  // GBytes *
+  int hold;   // 1: zero-copy metadata + local path via pk_info (kind & 16); 0: read whole
+  GPtrArray *names;    // char *
+  GPtrArray *bytes;    // GBytes *
+  GPtrArray *infos;    // char *: "0\t<size>\t<path>" when hold=1 (NULL otherwise)
   GPtrArray *dropped;  // GFile *: a drop's (drop_pick), read only once the app asks how it goes (mb_host_pick_state)
 } pick;
 static pick *picks;
@@ -2709,6 +2712,17 @@ static int npicks = 1;  // ids from 1
 
 static pick *pick_of(int32_t id) { return id > 0 && id < npicks ? &picks[id] : NULL; }
 static void drop_read_start(int32_t id, GPtrArray *files);  // a drop's files read (below)
+
+static void linux_pick_add_held_path(pick *k, const char *path, const char *basename_opt) {
+  if (!k || !path || !*path) return;
+  struct stat st;
+  if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || access(path, R_OK) != 0) return;
+  char *name = basename_opt && *basename_opt ? g_strdup(basename_opt) : g_path_get_basename(path);
+  if (!name) return;
+  g_ptr_array_add(k->names, name);
+  g_ptr_array_add(k->bytes, g_bytes_new(NULL, 0));
+  g_ptr_array_add(k->infos, g_strdup_printf("0\t%llu\t%s", (unsigned long long)st.st_size, path));
+}
 
 // The picks answered since the app was last told, told now, between frames (pick_tell): what was picked taken into
 // what reads it as it comes (ui's outside_take), a frame asked for only where something reads it.
@@ -2730,17 +2744,27 @@ static void pick_done(GObject *src, GAsyncResult *res, gpointer data) {
   pick *k = pick_of(GPOINTER_TO_INT(data));
   GListModel *files = gtk_file_dialog_open_multiple_finish(GTK_FILE_DIALOG(src), res, NULL);
   if (k && k->state == 0) {
-    k->state = files ? 1 : -1;
     for (guint i = 0; files && i < g_list_model_get_n_items(files); i++) {
       GFile *f = g_list_model_get_item(files, i);
-      char *data_ = NULL;
-      gsize n = 0;
-      if (g_file_load_contents(f, NULL, &data_, &n, NULL, NULL)) {
-        g_ptr_array_add(k->names, g_file_get_basename(f));
-        g_ptr_array_add(k->bytes, g_bytes_new_take(data_, n));
+      if (k->hold) {
+        char *path = g_file_get_path(f);
+        if (path) {
+          char *base = g_file_get_basename(f);
+          linux_pick_add_held_path(k, path, base);
+          g_free(base);
+          g_free(path);
+        }
+      } else {
+        char *data_ = NULL;
+        gsize n = 0;
+        if (g_file_load_contents(f, NULL, &data_, &n, NULL, NULL)) {
+          g_ptr_array_add(k->names, g_file_get_basename(f));
+          g_ptr_array_add(k->bytes, g_bytes_new_take(data_, n));
+        }
       }
       g_object_unref(f);
     }
+    k->state = (files && k->names->len > 0) ? 1 : -1;
   }
   if (files) g_object_unref(files);
   g_object_unref(src);
@@ -2748,22 +2772,35 @@ static void pick_done(GObject *src, GAsyncResult *res, gpointer data) {
 }
 
 int32_t mb_host_pick_start(int32_t kind) {
+  int hold = (kind & 16) != 0;
   int what = kind & 15;
-  if (!ws->win || (what != 1 && what != 2)) return 0;
+  if (what != 1 && what != 2) return 0;
+  const char *canned = getenv("MBUI_PICK_FILES");
+  if ((!canned || !*canned) && (!ws || !ws->win)) return 0;
   picks = realloc(picks, sizeof(pick) * (size_t)(npicks + 1));
   int id = npicks++;
-  picks[id] = (pick){0, 0, g_ptr_array_new_with_free_func(g_free),
-                     g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref)};
-  const char *canned = getenv("MBUI_PICK_FILES");
+  picks[id] = (pick){
+      .state = 0,
+      .told = 0,
+      .hold = hold,
+      .names = g_ptr_array_new_with_free_func(g_free),
+      .bytes = g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref),
+      .infos = hold ? g_ptr_array_new_with_free_func(g_free) : NULL,
+      .dropped = NULL,
+  };
   if (canned && *canned) {
     pick *k = &picks[id];
     char **paths = g_strsplit(canned, "|", -1);
     for (int i = 0; paths[i]; i++) {
-      char *data_ = NULL;
-      gsize n = 0;
-      if (*paths[i] && g_file_get_contents(paths[i], &data_, &n, NULL)) {
-        g_ptr_array_add(k->names, g_path_get_basename(paths[i]));
-        g_ptr_array_add(k->bytes, g_bytes_new_take(data_, n));
+      if (hold) {
+        linux_pick_add_held_path(k, paths[i], NULL);
+      } else {
+        char *data_ = NULL;
+        gsize n = 0;
+        if (*paths[i] && g_file_get_contents(paths[i], &data_, &n, NULL)) {
+          g_ptr_array_add(k->names, g_path_get_basename(paths[i]));
+          g_ptr_array_add(k->bytes, g_bytes_new_take(data_, n));
+        }
       }
     }
     g_strfreev(paths);
@@ -2819,10 +2856,12 @@ moonbit_bytes_t mb_host_pick_bytes(int32_t id, int32_t i) {
   if (n) memcpy(b, p, n);
   return b;
 }
-// (every one read whole: none held)
+// zero-copy metadata + path ("0\t<size>\t<path>") when started with hold=true, else ""
 moonbit_string_t mb_host_pick_info(int32_t id, int32_t i) {
-  (void)id, (void)i;
-  return moonbit_make_string_raw(0);
+  pick *k = pick_of(id);
+  return k && k->state == 1 && k->infos && i >= 0 && i < (int32_t)k->infos->len
+             ? mstr(g_ptr_array_index(k->infos, i))
+             : moonbit_make_string_raw(0);
 }
 void mb_host_pick_end(int32_t id) {
   pick *k = pick_of(id);
@@ -2830,6 +2869,7 @@ void mb_host_pick_end(int32_t id) {
   g_clear_pointer(&k->dropped, g_ptr_array_unref);
   g_ptr_array_set_size(k->names, 0);
   g_ptr_array_set_size(k->bytes, 0);
+  if (k->infos) g_ptr_array_set_size(k->infos, 0);
   k->state = -1;
   k->told = 1;
 }
@@ -2940,8 +2980,15 @@ static void drop_read_start(int32_t id, GPtrArray *files) {
 static int32_t drop_pick(GPtrArray *files) {
   picks = realloc(picks, sizeof(pick) * (size_t)(npicks + 1));
   int id = npicks++;
-  picks[id] = (pick){0, 0, g_ptr_array_new_with_free_func(g_free),
-                     g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref), files};
+  picks[id] = (pick){
+      .state = 0,
+      .told = 0,
+      .hold = 0,
+      .names = g_ptr_array_new_with_free_func(g_free),
+      .bytes = g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref),
+      .infos = NULL,
+      .dropped = files,
+  };
   return id;
 }
 

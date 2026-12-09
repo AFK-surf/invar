@@ -1,16 +1,17 @@
 // Files from outside the app on Windows, as mac_app.m has them: picked through the system's own dialog (pick.pion:
-// IFileOpenDialog over the window, on a thread of its own, so the window goes on drawing behind it), and let go on the
-// window from outside (packages/ui/src/drop.pion: the window an OLE drop target, Explorer's files as it holds them over it), each
-// read whole on a thread of its own and told as it is done, between frames (MB_OUTSIDE_PICK: WM_MB_PICKED, never left
-// for a frame to take as it begins). A file over 1 GB, or one
-// that cannot be read, is left out (over the attachment size limit). Folders let go come with their files,
-// named by their way down from where they were dropped ("照片/2026/a.jpg"), each folder itself named with a "/" at its
-// end and no bytes (so an empty one is made too); the system's hidden files of a folder (Thumbs.db, desktop.ini) left
-// out, as the Mac leaves out .DS_Store. MBUI_PICK_FILES="<path>|<path>…" answers every ask with those files at once,
-// no dialog (scripted runs). Included by win_app.c before win_device.h, whose clipboard reads read files with it (its
-// hwnd, scale above).
+// IFileOpenDialog over the window, on a thread of its own, so the window goes on drawing behind it — zero-copy
+// metadata + path when hold=true (`kind & 16`), or read whole when hold=false), and let go on the window from outside
+// (packages/ui/src/drop.pion: the window an OLE drop target, Explorer's files as it holds them over it), posting
+// `mbui.drop` with `"paths":[{"path","dir","size"}]` queried via metadata only and reading file bytes lazily only if
+// the app actually consumes `dropped_pick` / `mb_host_pick_state` (`forget_dropped` / `mb_host_pick_end` releases the
+// slot with zero disk reads). Whole-file reads cap at 1 GB; folders let go come with their files named by their way
+// down from where they were dropped ("照片/2026/a.jpg"), each folder itself named with a "/" at its end and no bytes;
+// the system's hidden files of a folder (Thumbs.db, desktop.ini) left out, as the Mac leaves out .DS_Store.
+// MBUI_PICK_FILES="<path>|<path>…" answers every ask with those files at once, no dialog (scripted runs).
+// Included by win_app.c before win_device.h, whose clipboard reads read files with it (its hwnd, scale above).
 #include <ole2.h>
 #include <shobjidl.h>
+#include <stdint.h>
 
 #pragma comment(lib, "uuid.lib")
 
@@ -23,17 +24,23 @@ typedef struct {
   WCHAR **names;
   unsigned char **datas;
   size_t *lens;
+  WCHAR **infos;
 } file_list;
 
 static void files_free(file_list *f) {
-  for (int i = 0; i < f->n; i++) free(f->names[i]), free(f->datas[i]);
+  for (int i = 0; i < f->n; i++) {
+    free(f->names[i]);
+    free(f->datas[i]);
+    if (f->infos) free(f->infos[i]);
+  }
   free(f->names);
   free(f->datas);
   free(f->lens);
+  free(f->infos);
   memset(f, 0, sizeof *f);
 }
 
-static int files_push(file_list *f, const WCHAR *name, unsigned char *data, size_t len) {
+static int files_push_info(file_list *f, const WCHAR *name, unsigned char *data, size_t len, const WCHAR *info) {
   if (f->n == f->cap) {
     int cap = f->cap ? f->cap * 2 : 8;
     WCHAR **names = (WCHAR **)realloc(f->names, sizeof(WCHAR *) * (size_t)cap);
@@ -42,14 +49,54 @@ static int files_push(file_list *f, const WCHAR *name, unsigned char *data, size
     if (datas) f->datas = datas;
     size_t *lens = (size_t *)realloc(f->lens, sizeof(size_t) * (size_t)cap);
     if (lens) f->lens = lens;
-    if (!names || !datas || !lens) return 0;
+    WCHAR **infos = (WCHAR **)realloc(f->infos, sizeof(WCHAR *) * (size_t)cap);
+    if (infos) f->infos = infos;
+    if (!names || !datas || !lens || !infos) return 0;
     f->cap = cap;
   }
-  f->names[f->n] = _wcsdup(name);
+  WCHAR *ndup = _wcsdup(name ? name : L"");
+  WCHAR *idup = info ? _wcsdup(info) : NULL;
+  if (!ndup || (info && !idup)) {
+    free(ndup);
+    free(idup);
+    return 0;
+  }
+  f->names[f->n] = ndup;
   f->datas[f->n] = data;
   f->lens[f->n] = len;
+  f->infos[f->n] = idup;
   f->n++;
   return 1;
+}
+
+static int files_push(file_list *f, const WCHAR *name, unsigned char *data, size_t len) {
+  return files_push_info(f, name, data, len, NULL);
+}
+
+// Zero-copy metadata-only inspection for hold=true (`kind & 16`): verifies `path` is a readable
+// regular file and records `"0\t<size>\t<path>"` in `infos` with NULL data and 0 bytes read.
+static int files_stat_held(file_list *f, const WCHAR *path, const WCHAR *name) {
+  if (!path || !*path) return 0;
+  DWORD at = GetFileAttributesW(path);
+  if (at == INVALID_FILE_ATTRIBUTES || (at & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+  HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (h == INVALID_HANDLE_VALUE) return 0;
+  BY_HANDLE_FILE_INFORMATION bhfi;
+  LARGE_INTEGER size;
+  int ok = GetFileInformationByHandle(h, &bhfi) && !(bhfi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+           GetFileSizeEx(h, &size) && size.QuadPart >= 0;
+  CloseHandle(h);
+  if (!ok) return 0;
+  size_t pn = wcslen(path);
+  size_t cap = pn + 48;
+  WCHAR *info = (WCHAR *)malloc(cap * sizeof(WCHAR));
+  if (!info) return 0;
+  _snwprintf(info, cap, L"0\t%llu\t%ls", (unsigned long long)size.QuadPart, path);
+  info[cap - 1] = 0;
+  int pushed = files_push_info(f, name, NULL, 0, info);
+  free(info);
+  return pushed;
 }
 
 // the file at `path` read whole, as `name`: 0 where it cannot be (gone, unreadable, over FILE_MOST)
@@ -139,6 +186,10 @@ typedef struct {
   volatile LONG done;  // 1 once read (by its thread)
   int told;            // told to the app (pick_tell)
   int state;           // 0 asking, 1 files, -1 none (called off, nothing readable)
+  int hold;            // 1: zero-copy metadata + path via pk_info (kind & 16); 0: read whole
+  int lazy_drop;       // 1: dropped paths stored lazily; reading starts only on mb_host_pick_state()
+  int reading;         // 1: worker thread active (must not be freed/reused by main thread)
+  int cancelled;       // 1: mb_host_pick_end() called while reading; worker frees slot on finish
   file_list files;
   // what its thread is to do: the dialog of `kind` (1 photos, 2 any files), or these paths (`folders`: walked into)
   int kind, folders;
@@ -148,6 +199,13 @@ typedef struct {
 static win_pick picks[PICK_MOST];
 static SRWLOCK picks_lock = SRWLOCK_INIT;
 static int32_t pick_next = 1;
+
+static void pick_free_paths(win_pick *p) {
+  for (int i = 0; i < p->npaths; i++) free(p->paths[i]);
+  free(p->paths);
+  p->paths = NULL;
+  p->npaths = 0;
+}
 
 static win_pick *pick_of(int32_t id) {
   for (int i = 0; i < PICK_MOST; i++)
@@ -163,33 +221,44 @@ static win_pick *pick_new(void) {
   for (int i = 0; i < PICK_MOST && !p; i++)
     if (!picks[i].id) p = &picks[i];
   for (int i = 0; i < PICK_MOST && !p; i++)
-    if (picks[i].told) {
+    if (picks[i].told && !picks[i].reading && !picks[i].lazy_drop) {
+      pick_free_paths(&picks[i]);
       files_free(&picks[i].files);
       p = &picks[i];
     }
   if (p) {
     memset(p, 0, sizeof *p);
-    p->id = pick_next++;
+    p->id = pick_next;
+    pick_next = (pick_next >= INT32_MAX || pick_next <= 0) ? 1 : (pick_next + 1);
   }
   ReleaseSRWLockExclusive(&picks_lock);
   return p;
 }
 
-// its paths read (walked into where they were let go), then said done
+// its paths read (walked into where they were let go, or stat-only when hold=1), then said done
 static void pick_read(win_pick *p) {
   file_list f = {0};
   for (int i = 0; i < p->npaths; i++) {
     if (p->folders) files_dropped(&f, p->paths[i], path_last(p->paths[i]), 0);
+    else if (p->hold) files_stat_held(&f, p->paths[i], path_last(p->paths[i]));
     else files_read(&f, p->paths[i], path_last(p->paths[i]));
     free(p->paths[i]);
   }
   free(p->paths);
   p->paths = NULL;
+  p->npaths = 0;
   AcquireSRWLockExclusive(&picks_lock);
+  if (p->cancelled) {
+    files_free(&f);
+    memset(p, 0, sizeof *p);
+    ReleaseSRWLockExclusive(&picks_lock);
+    return;
+  }
   p->files = f;
   p->state = f.n > 0 ? 1 : -1;
-  ReleaseSRWLockExclusive(&picks_lock);
+  p->reading = 0;
   InterlockedExchange(&p->done, 1);
+  ReleaseSRWLockExclusive(&picks_lock);
   mb_app_picked();
 }
 
@@ -242,20 +311,24 @@ static DWORD WINAPI pick_thread(void *arg) {
 }
 
 static int32_t pick_begin(win_pick *p) {
+  int32_t id = p->id;
   HANDLE t = CreateThread(NULL, 0, pick_thread, p, 0, NULL);
   if (!t) {
     pick_read(p);
-    return p->id;
+    return id;
   }
   CloseHandle(t);
-  return p->id;
+  return id;
 }
 
 int32_t mb_host_pick_start(int32_t kind) {
-  kind &= 15;  // (16: a big file may be held: none is here, each read whole)
+  int hold = (kind & 16) != 0;  // 16: zero-copy metadata + local path via pk_info (no file read into RAM)
+  kind &= 15;
   if (kind != 1 && kind != 2) return 0;  // (no camera here)
   win_pick *p = pick_new();
   if (!p) return 0;
+  p->hold = hold;
+  p->reading = 1;
   const WCHAR *canned = _wgetenv(L"MBUI_PICK_FILES");
   if (canned && *canned) {
     WCHAR *all = _wcsdup(canned), *next = NULL;
@@ -267,74 +340,243 @@ int32_t mb_host_pick_start(int32_t kind) {
   return pick_begin(p);
 }
 
-// Files let go on the window: read as a pick's, folders walked into (the drop's message names it)
-static int32_t drop_pick(WCHAR **paths, int n) {
+// Files let go on the window: paths stored lazily; reading begins ONLY when the app calls
+// mb_host_pick_state() (`dropped_pick`). `mb_host_pick_end()` (`forget_dropped`) frees with zero disk reads.
+static int32_t drop_pick(WCHAR *const *paths, int n) {
   win_pick *p = pick_new();
   if (!p) return 0;
+  AcquireSRWLockExclusive(&picks_lock);
   p->folders = 1;
+  p->lazy_drop = 1;
   for (int i = 0; i < n; i++) pick_paths_add(p, paths[i]);
-  return pick_begin(p);
+  int32_t id = p->id;
+  ReleaseSRWLockExclusive(&picks_lock);
+  return id;
 }
 
 // the picks read since the app was last told, told it now, between frames (win_app.c's WM_MB_PICKED)
 static void pick_tell(mb_outside_fn tell) {
+  int32_t ids[PICK_MOST], states[PICK_MOST];
+  int n = 0;
+  AcquireSRWLockExclusive(&picks_lock);
   for (int i = 0; i < PICK_MOST; i++) {
     win_pick *p = &picks[i];
-    if (!p->id || p->told || !InterlockedCompareExchange(&p->done, 1, 1)) continue;
+    if (!p->id || p->told || p->cancelled || p->reading || !InterlockedCompareExchange(&p->done, 1, 1)) continue;
     p->told = 1;
-    if (tell) tell(MB_OUTSIDE_PICK, p->id, p->state);
+    ids[n] = p->id;
+    states[n] = p->state;
+    n++;
+  }
+  ReleaseSRWLockExclusive(&picks_lock);
+  for (int i = 0; i < n; i++) {
+    if (tell) tell(MB_OUTSIDE_PICK, ids[i], states[i]);
   }
 }
 
 int32_t mb_host_pick_state(int32_t pid) {
+  win_pick *to_start = NULL;
+  int st = -1;
+  AcquireSRWLockExclusive(&picks_lock);
   win_pick *p = pick_of(pid);
-  return !p ? -1 : !p->told ? 0 : p->state;
+  if (p && !p->cancelled) {
+    if (p->lazy_drop) {
+      p->lazy_drop = 0;
+      p->reading = 1;
+      to_start = p;
+      st = 0;
+    } else {
+      st = !p->told ? 0 : p->state;
+    }
+  }
+  ReleaseSRWLockExclusive(&picks_lock);
+  if (to_start) {
+    pick_begin(to_start);
+    AcquireSRWLockExclusive(&picks_lock);
+    p = pick_of(pid);
+    st = (!p || p->cancelled) ? -1 : (!p->told ? 0 : p->state);
+    ReleaseSRWLockExclusive(&picks_lock);
+  }
+  return st;
 }
 
 int32_t mb_host_pick_count(int32_t pid) {
+  AcquireSRWLockExclusive(&picks_lock);
   win_pick *p = pick_of(pid);
-  return p && p->told ? p->files.n : 0;
+  int32_t n = (p && p->told && !p->cancelled) ? p->files.n : 0;
+  ReleaseSRWLockExclusive(&picks_lock);
+  return n;
 }
 
 moonbit_string_t mb_host_pick_name(int32_t pid, int32_t i) {
+  AcquireSRWLockExclusive(&picks_lock);
   win_pick *p = pick_of(pid);
-  const WCHAR *s = p && p->told && i >= 0 && i < p->files.n ? p->files.names[i] : L"";
+  const WCHAR *s = (p && p->told && !p->cancelled && i >= 0 && i < p->files.n && p->files.names[i]) ? p->files.names[i] : L"";
   int n = (int)wcslen(s);
   moonbit_string_t out = moonbit_make_string_raw(n);
   if (n) memcpy(out, s, (size_t)n * sizeof(WCHAR));
+  ReleaseSRWLockExclusive(&picks_lock);
   return out;
 }
 
-// every file read whole here (none held: pick.pion's Picked.held)
+// zero-copy metadata + path ("0\t<size>\t<path>") when started with hold=true, else ""
 moonbit_string_t mb_host_pick_info(int32_t pid, int32_t i) {
-  (void)pid, (void)i;
-  return moonbit_make_string_raw(0);
+  AcquireSRWLockExclusive(&picks_lock);
+  win_pick *p = pick_of(pid);
+  const WCHAR *s = (p && p->told && !p->cancelled && i >= 0 && i < p->files.n && p->files.infos && p->files.infos[i])
+                       ? p->files.infos[i]
+                       : L"";
+  int n = (int)wcslen(s);
+  moonbit_string_t out = moonbit_make_string_raw(n);
+  if (n) memcpy(out, s, (size_t)n * sizeof(WCHAR));
+  ReleaseSRWLockExclusive(&picks_lock);
+  return out;
 }
 
 moonbit_bytes_t mb_host_pick_bytes(int32_t pid, int32_t i) {
+  AcquireSRWLockExclusive(&picks_lock);
   win_pick *p = pick_of(pid);
-  size_t n = p && p->told && i >= 0 && i < p->files.n ? p->files.lens[i] : 0;
+  size_t n = (p && p->told && !p->cancelled && i >= 0 && i < p->files.n) ? p->files.lens[i] : 0;
   moonbit_bytes_t b = moonbit_make_bytes((int32_t)n, 0);
-  if (n) memcpy(b, p->files.datas[i], n);
+  if (n && p->files.datas[i]) memcpy(b, p->files.datas[i], n);
+  ReleaseSRWLockExclusive(&picks_lock);
   return b;
 }
 
 void mb_host_pick_end(int32_t pid) {
-  win_pick *p = pick_of(pid);
-  if (!p || !p->told) return;
   AcquireSRWLockExclusive(&picks_lock);
-  files_free(&p->files);
-  memset(p, 0, sizeof *p);
+  win_pick *p = pick_of(pid);
+  if (p) {
+    if (p->lazy_drop) {
+      pick_free_paths(p);
+      files_free(&p->files);
+      memset(p, 0, sizeof *p);
+    } else if (p->reading) {
+      p->cancelled = 1;
+    } else {
+      pick_free_paths(p);
+      files_free(&p->files);
+      memset(p, 0, sizeof *p);
+    }
+  }
   ReleaseSRWLockExclusive(&picks_lock);
 }
 
 // ---- let go on the window ----
 
 // where it is held, posted on `mbui.drop` as it moves ({"type":"over","x","y","wid"}, {"type":"left","wid"}), then let
-// go, its files read as a pick's ({"type":"drop","x","y","pick","wid"}). Each window of the run takes what is let go on
-// it (its own target: drop_targets, its number and whether what is held over it has files), where it is said in that
-// window's points and with its number.
+// go, with its metadata-only paths and lazy pick id ({"type":"drop","x","y","pick","paths":[{"path","dir","size"}],"wid"}).
+// Each window of the run takes what is let go on it (its own target: drop_targets, its number and whether what is held
+// over it has files), where it is said in that window's points and with its number.
 static void drop_post(const char *json) { mb_post("mbui.drop", json, strlen(json), NULL, 0); }
+
+typedef struct {
+  char *buf;
+  size_t len, cap;
+  int oom;
+} win_drop_sb;
+
+static void win_drop_sb_reserve(win_drop_sb *sb, size_t extra) {
+  if (sb->oom) return;
+  size_t need = sb->len + extra + 1;
+  if (need <= sb->cap) return;
+  size_t cap = sb->cap ? sb->cap * 2 : 256;
+  while (cap < need) cap *= 2;
+  char *nb = (char *)realloc(sb->buf, cap);
+  if (!nb) {
+    sb->oom = 1;
+    return;
+  }
+  sb->buf = nb;
+  sb->cap = cap;
+}
+
+static void win_drop_sb_puts(win_drop_sb *sb, const char *s) {
+  if (!s || sb->oom) return;
+  size_t n = strlen(s);
+  win_drop_sb_reserve(sb, n);
+  if (sb->oom) return;
+  memcpy(sb->buf + sb->len, s, n);
+  sb->len += n;
+  sb->buf[sb->len] = '\0';
+}
+
+static void win_drop_sb_put_json_str(win_drop_sb *sb, const char *s) {
+  win_drop_sb_puts(sb, "\"");
+  for (const unsigned char *p = (const unsigned char *)s; p && *p && !sb->oom; p++) {
+    unsigned char c = *p;
+    if (c == '"' || c == '\\') {
+      char esc[3] = {'\\', (char)c, 0};
+      win_drop_sb_puts(sb, esc);
+    } else if (c == '\b') win_drop_sb_puts(sb, "\\b");
+    else if (c == '\f') win_drop_sb_puts(sb, "\\f");
+    else if (c == '\n') win_drop_sb_puts(sb, "\\n");
+    else if (c == '\r') win_drop_sb_puts(sb, "\\r");
+    else if (c == '\t') win_drop_sb_puts(sb, "\\t");
+    else if (c < 0x20) {
+      char u[8];
+      snprintf(u, sizeof u, "\\u%04x", (unsigned)c);
+      win_drop_sb_puts(sb, u);
+    } else {
+      win_drop_sb_reserve(sb, 1);
+      if (!sb->oom) {
+        sb->buf[sb->len++] = (char)c;
+        sb->buf[sb->len] = '\0';
+      }
+    }
+  }
+  win_drop_sb_puts(sb, "\"");
+}
+
+// Builds `mbui.drop` payload with metadata-only `"paths":[{"path","dir","size"}]` (zero ReadFile).
+// Caller owns returned malloc'd UTF-8 JSON string (NULL on OOM).
+static char *win_drop_build_json(double x, double y, int pid, int wid, WCHAR *const *paths, int npaths) {
+  win_drop_sb sb = {0};
+  char head[160];
+  snprintf(head, sizeof head, "{\"type\":\"drop\",\"x\":%.1f,\"y\":%.1f,\"pick\":%d,\"paths\":[", x, y, pid);
+  win_drop_sb_puts(&sb, head);
+  int wrote = 0;
+  for (int i = 0; i < npaths && !sb.oom; i++) {
+    const WCHAR *wp = paths[i];
+    if (!wp || !*wp) continue;
+    int u8len = WideCharToMultiByte(CP_UTF8, 0, wp, -1, NULL, 0, NULL, NULL);
+    if (u8len <= 1) continue;
+    char *u8 = (char *)malloc((size_t)u8len);
+    if (!u8) {
+      sb.oom = 1;
+      break;
+    }
+    WideCharToMultiByte(CP_UTF8, 0, wp, -1, u8, u8len, NULL, NULL);
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    int ok = GetFileAttributesExW(wp, GetFileExInfoStandard, &fad) != 0;
+    int is_dir = ok && (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    unsigned long long sz =
+        (ok && !is_dir) ? (((unsigned long long)fad.nFileSizeHigh << 32) | (unsigned long long)fad.nFileSizeLow) : 0ULL;
+    if (ok && !is_dir && (fad.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && sz == 0) {
+      HANDLE h = CreateFileW(wp, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                             FILE_ATTRIBUTE_NORMAL, NULL);
+      if (h != INVALID_HANDLE_VALUE) {
+        LARGE_INTEGER lsz;
+        if (GetFileSizeEx(h, &lsz) && lsz.QuadPart > 0) sz = (unsigned long long)lsz.QuadPart;
+        CloseHandle(h);
+      }
+    }
+    win_drop_sb_puts(&sb, wrote ? ",{\"path\":" : "{\"path\":");
+    win_drop_sb_put_json_str(&sb, u8);
+    free(u8);
+    char tail[96];
+    snprintf(tail, sizeof tail, ",\"dir\":%s,\"size\":%llu}", is_dir ? "true" : "false", sz);
+    win_drop_sb_puts(&sb, tail);
+    wrote++;
+  }
+  char end[48];
+  snprintf(end, sizeof end, "],\"wid\":%d}", wid);
+  win_drop_sb_puts(&sb, end);
+  if (sb.oom) {
+    free(sb.buf);
+    return NULL;
+  }
+  return sb.buf;
+}
 
 typedef struct WinDropTarget {
   IDropTarget iface;  // (first: the target COM is given is the window's own)
@@ -412,11 +654,12 @@ static HRESULT STDMETHODCALLTYPE dt_drop(IDropTarget *t, IDataObject *data, DWOR
   *effect = DROPEFFECT_NONE;
   STGMEDIUM m;
   int pid = 0;
+  WCHAR **paths = NULL;
+  UINT got = 0;
   if (d->has_files && data && data->lpVtbl->GetData(data, &drop_files_format, &m) == S_OK) {
     HDROP h = (HDROP)GlobalLock(m.hGlobal);
     UINT n = h ? DragQueryFileW(h, 0xFFFFFFFF, NULL, 0) : 0;
-    WCHAR **paths = (WCHAR **)calloc(n ? n : 1, sizeof(WCHAR *));
-    UINT got = 0;
+    paths = (WCHAR **)calloc(n ? n : 1, sizeof(WCHAR *));
     for (UINT i = 0; paths && i < n; i++) {
       UINT len = DragQueryFileW(h, i, NULL, 0);
       WCHAR *p = (WCHAR *)calloc((size_t)len + 1, sizeof(WCHAR));
@@ -426,19 +669,26 @@ static HRESULT STDMETHODCALLTYPE dt_drop(IDropTarget *t, IDataObject *data, DWOR
     if (h) GlobalUnlock(m.hGlobal);
     ReleaseStgMedium(&m);
     if (got) pid = drop_pick(paths, (int)got);
-    for (UINT i = 0; i < got; i++) free(paths[i]);
-    free(paths);
   }
   d->has_files = 0;
   if (!pid) {
+    for (UINT i = 0; i < got; i++) free(paths[i]);
+    free(paths);
     dt_left(d);
     return S_OK;
   }
   double x, y;
   drop_at(d->wid, pt, &x, &y);
-  char b[160];
-  snprintf(b, sizeof b, "{\"type\":\"drop\",\"x\":%.1f,\"y\":%.1f,\"pick\":%d,\"wid\":%d}", x, y, pid, d->wid);
-  drop_post(b);
+  char *json = win_drop_build_json(x, y, pid, d->wid, paths, (int)got);
+  for (UINT i = 0; i < got; i++) free(paths[i]);
+  free(paths);
+  if (!json) {
+    mb_host_pick_end(pid);
+    dt_left(d);
+    return S_OK;
+  }
+  drop_post(json);
+  free(json);
   *effect = DROPEFFECT_COPY;
   return S_OK;
 }

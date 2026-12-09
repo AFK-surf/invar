@@ -14,6 +14,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/file.h>
+#include <unistd.h>
 #include <signal.h>
 #include <spawn.h>
 #include <crt_externs.h>
@@ -7835,28 +7836,40 @@ double mb_host_mem_bytes(void) {
 static NSMutableDictionary<NSNumber *, NSMutableDictionary *> *picks;
 static int32_t next_pick = 1;
 
-static void pick_told(int32_t pid, NSArray *names, NSArray *datas) {
+static void pick_told(int32_t pid, NSArray *names, NSArray *datas, NSArray *infos) {
   dispatch_async(dispatch_get_main_queue(), ^{
     NSMutableDictionary *p = picks[@(pid)];
     if (!p) return;
     p[@"names"] = names;
     p[@"datas"] = datas;
+    p[@"infos"] = infos ?: @[];
     p[@"state"] = @(names.count > 0 ? 1 : -1);
     mb_host_outside(MB_OUTSIDE_PICK, pid, names.count > 0 ? 1 : -1);
     [the_view requestFrame];
   });
 }
 
-static void pick_answer(int32_t pid, NSArray<NSURL *> *urls) {
+static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL hold) {
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    NSMutableArray *names = [NSMutableArray new], *datas = [NSMutableArray new];
+    NSMutableArray *names = [NSMutableArray new], *datas = [NSMutableArray new], *infos = [NSMutableArray new];
     for (NSURL *u in urls) {
+      if (hold) {
+        NSString *path = u.path;
+        if (!path.length) continue;
+        const char *fs = path.fileSystemRepresentation;
+        struct stat st;
+        if (!fs || stat(fs, &st) != 0 || !S_ISREG(st.st_mode) || access(fs, R_OK) != 0) continue;
+        [names addObject:u.lastPathComponent ?: @"file"];
+        [datas addObject:[NSData data]];
+        [infos addObject:[NSString stringWithFormat:@"0\t%llu\t%@", (unsigned long long)st.st_size, path]];
+        continue;
+      }
       NSData *d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:nil];
       if (!d || d.length > (1ull << 30)) continue;  // unreadable, or over 1 GB (over 1 GB limit)
       [names addObject:u.lastPathComponent ?: @"file"];
       [datas addObject:d];
     }
-    pick_told(pid, names, datas);
+    pick_told(pid, names, datas, infos);
   });
 }
 
@@ -7906,12 +7919,13 @@ static void drop_pick_read(int32_t pid, NSArray<NSURL *> *urls) {
         one(v, [top stringByAppendingString:[path substringFromIndex:base.length]]);
       }
     }
-    pick_told(pid, names, datas);
+    pick_told(pid, names, datas, @[]);
   });
 }
 
 int32_t mb_host_pick_start(int32_t kind) {
-  kind &= 15;  // (16: a big file may be held: none is here, each read whole)
+  BOOL hold = (kind & 16) != 0;  // 16: zero-copy metadata + local path via pk_info (no file read into RAM)
+  kind &= 15;
   if (kind != 1 && kind != 2) return 0;  // no camera here
   if (!picks) picks = [NSMutableDictionary new];
   int32_t pid = next_pick++;
@@ -7921,7 +7935,7 @@ int32_t mb_host_pick_start(int32_t kind) {
     NSMutableArray *urls = [NSMutableArray new];
     for (NSString *path in [@(canned) componentsSeparatedByString:@"|"])
       if (path.length) [urls addObject:[NSURL fileURLWithPath:path]];
-    pick_answer(pid, urls);
+    pick_answer(pid, urls, hold);
     return pid;
   }
   dispatch_async(dispatch_get_main_queue(), ^{
@@ -7934,11 +7948,14 @@ int32_t mb_host_pick_start(int32_t kind) {
     if (kind == 1) panel.allowedFileTypes = @[ @"public.image" ];
 #pragma clang diagnostic pop
     void (^done)(NSModalResponse) = ^(NSModalResponse r) {
-      if (r == NSModalResponseOK) pick_answer(pid, panel.URLs);
+      if (r == NSModalResponseOK) pick_answer(pid, panel.URLs, hold);
       else {
-        picks[@(pid)][@"state"] = @(-1);
-        mb_host_outside(MB_OUTSIDE_PICK, pid, -1);
-        [the_view requestFrame];
+        NSMutableDictionary *p = picks[@(pid)];
+        if (p) {
+          p[@"state"] = @(-1);
+          mb_host_outside(MB_OUTSIDE_PICK, pid, -1);
+          [the_view requestFrame];
+        }
       }
     };
     if (the_view.window) [panel beginSheetModalForWindow:the_view.window completionHandler:done];
@@ -7976,8 +7993,11 @@ moonbit_string_t mb_host_pick_name(int32_t pid, int32_t i) {
   return mb_string_from_ns(i >= 0 && i < (int32_t)names.count ? names[i] : @"");
 }
 
-// every file read whole here (none held: pick.pion's Picked.held)
-moonbit_string_t mb_host_pick_info(int32_t pid, int32_t i) { return moonbit_make_string_raw(0); }
+// zero-copy metadata + path ("0\t<size>\t<path>") when started with hold=true, else ""
+moonbit_string_t mb_host_pick_info(int32_t pid, int32_t i) {
+  NSArray *infos = picks[@(pid)][@"infos"];
+  return mb_string_from_ns(i >= 0 && i < (int32_t)infos.count ? infos[i] : @"");
+}
 
 moonbit_bytes_t mb_host_pick_bytes(int32_t pid, int32_t i) {
   NSArray<NSData *> *datas = picks[@(pid)][@"datas"];

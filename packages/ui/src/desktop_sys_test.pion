@@ -185,3 +185,23 @@ test "desktop_sys: gamepad_normalize_axis dead-zone and gamepads_follow polling"
   debug_assert(seen_count.v >= 3, "gamepads_follow notified on disconnect")
   t.dispose()
 }
+
+test "desktop_sys: Windows platform=3 drop paths_into delivers DroppedPath and forgets unread pick" {
+  let got_paths : signals::Ref[Array[DroppedPath]] = ref_new([])
+  let got_files : signals::Ref[Array[hostapi::Picked]] = ref_new([])
+  let fld = Field::new()
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      b.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(100.0)))
+      let _ = paths_into(b, fld, fn(ps : Array[DroppedPath]) { got_paths.v = ps })
+      let _ = files_into(b, fld, fn(fs : Array[hostapi::Picked]) { got_files.v = fs })
+    })
+  }, platform=3)
+  t.draw()
+  debug_assert(takes_drops(), "Windows platform=3 takes_drops")
+  t.drop_files(50.0, 50.0, [], paths=["C:\\Users\\lin\\video.mp4"])
+  t.draw()
+  debug_assert(got_paths.v.length() == 1 && got_paths.v[0].path == "C:\\Users\\lin\\video.mp4" && !got_paths.v[0].dir, "Windows paths_into received DroppedPath")
+  debug_assert(got_files.v.length() == 0, "paths_into took drop without reading files_into")
+  t.dispose()
+}

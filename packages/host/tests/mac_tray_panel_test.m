@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 static volatile sig_atomic_t crash_stage;
@@ -1399,6 +1400,103 @@ static void test_mac_latency_type_and_looked_at(MBView *v0) {
   the_view = saved_view;
 }
 
+static void test_desktop_zero_copy_pick(void) {
+  char tmpl[] = "/tmp/invar_mac_pick_XXXXXX";
+  char *dir = mkdtemp(tmpl);
+  CHECK(dir != NULL);
+  if (!dir) return;
+
+  NSString *base = @(dir);
+  NSString *smallPath = [base stringByAppendingPathComponent:@"hello.txt"];
+  NSString *tabPath = [base stringByAppendingPathComponent:@"a\tb.bin"];
+  NSString *sparsePath = [base stringByAppendingPathComponent:@"sparse_1_5g.bin"];
+  NSString *subDir = [base stringByAppendingPathComponent:@"subdir"];
+  NSString *noReadPath = [base stringByAppendingPathComponent:@"secret_000.bin"];
+  NSString *missingPath = [base stringByAppendingPathComponent:@"does_not_exist.bin"];
+
+  NSData *smallData = [@"hello-zero-copy" dataUsingEncoding:NSUTF8StringEncoding];
+  CHECK([smallData writeToFile:smallPath atomically:YES]);
+  NSData *tabData = [@"tab-payload" dataUsingEncoding:NSUTF8StringEncoding];
+  CHECK([tabData writeToFile:tabPath atomically:YES]);
+  CHECK([[NSFileManager defaultManager] createDirectoryAtPath:subDir withIntermediateDirectories:YES attributes:nil error:nil]);
+  CHECK([smallData writeToFile:noReadPath atomically:YES]);
+  CHECK(chmod(noReadPath.fileSystemRepresentation, 0000) == 0);
+
+  // Create a 1.5 GiB sparse file (0 disk blocks allocated): proves hold=true never reads into RAM
+  // and does NOT reject files > 1 GiB, while hold=false rejects > 1 GiB.
+  const off_t sparseSize = (off_t)(1536ULL * 1024ULL * 1024ULL);
+  int sfd = open(sparsePath.fileSystemRepresentation, O_CREAT | O_RDWR | O_TRUNC, 0600);
+  CHECK(sfd >= 0);
+  if (sfd >= 0) {
+    CHECK(ftruncate(sfd, sparseSize) == 0);
+    close(sfd);
+  }
+
+  NSString *canned = [@[ smallPath, tabPath, sparsePath, subDir, noReadPath, missingPath ] componentsJoinedByString:@"|"];
+  setenv("MBUI_PICK_FILES", canned.UTF8String, 1);
+
+  // 1. hold=true (Files=2 | 16 = 18): zero-copy metadata + path via mb_host_pick_info, 0 bytes read!
+  int32_t pid = mb_host_pick_start(2 + 16);
+  CHECK(pid > 0);
+  for (int i = 0; i < 200 && mb_host_pick_state(pid) == 0; i++) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+  }
+  CHECK(mb_host_pick_state(pid) == 1);
+  // Note: if running as root, chmod 000 may still be readable; non-root skips noReadPath.
+  int expectMin = (geteuid() == 0) ? 4 : 3;
+  int cnt = mb_host_pick_count(pid);
+  CHECK(cnt == expectMin);
+  if (cnt >= 3) {
+    NSString *n0 = mb_ns_from_string(mb_host_pick_name(pid, 0));
+    NSString *i0 = mb_ns_from_string(mb_host_pick_info(pid, 0));
+    moonbit_bytes_t b0 = mb_host_pick_bytes(pid, 0);
+    NSString *want0 = [NSString stringWithFormat:@"0\t%lu\t%@", (unsigned long)smallData.length, smallPath];
+    CHECK([n0 isEqualToString:@"hello.txt"]);
+    CHECK(Moonbit_array_length(b0) == 0);
+    CHECK([i0 isEqualToString:want0]);
+
+    NSString *n1 = mb_ns_from_string(mb_host_pick_name(pid, 1));
+    NSString *i1 = mb_ns_from_string(mb_host_pick_info(pid, 1));
+    moonbit_bytes_t b1 = mb_host_pick_bytes(pid, 1);
+    NSString *want1 = [NSString stringWithFormat:@"0\t%lu\t%@", (unsigned long)tabData.length, tabPath];
+    CHECK([n1 isEqualToString:@"a\tb.bin"]);
+    CHECK(Moonbit_array_length(b1) == 0);
+    CHECK([i1 isEqualToString:want1]);
+
+    NSString *n2 = mb_ns_from_string(mb_host_pick_name(pid, 2));
+    NSString *i2 = mb_ns_from_string(mb_host_pick_info(pid, 2));
+    moonbit_bytes_t b2 = mb_host_pick_bytes(pid, 2);
+    NSString *want2 = [NSString stringWithFormat:@"0\t%llu\t%@", (unsigned long long)sparseSize, sparsePath];
+    CHECK([n2 isEqualToString:@"sparse_1_5g.bin"]);
+    CHECK(Moonbit_array_length(b2) == 0);
+    CHECK([i2 isEqualToString:want2]);
+  }
+  mb_host_pick_end(pid);
+  CHECK(mb_host_pick_state(pid) == -1);
+
+  // 2. hold=false (Files=2): backward-compatible whole-file read into bytes, empty pk_info, >1 GiB skipped.
+  int32_t pid2 = mb_host_pick_start(2);
+  CHECK(pid2 > 0);
+  for (int i = 0; i < 200 && mb_host_pick_state(pid2) == 0; i++) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+  }
+  CHECK(mb_host_pick_state(pid2) == 1);
+  int cnt2 = mb_host_pick_count(pid2);
+  CHECK(cnt2 == (geteuid() == 0 ? 3 : 2));  // smallPath + tabPath (sparse 1.5 GiB skipped!)
+  if (cnt2 >= 1) {
+    NSString *i0 = mb_ns_from_string(mb_host_pick_info(pid2, 0));
+    moonbit_bytes_t b0 = mb_host_pick_bytes(pid2, 0);
+    CHECK(i0.length == 0);
+    CHECK(Moonbit_array_length(b0) == (int32_t)smallData.length);
+    CHECK(memcmp(b0, smallData.bytes, smallData.length) == 0);
+  }
+  mb_host_pick_end(pid2);
+
+  unsetenv("MBUI_PICK_FILES");
+  chmod(noReadPath.fileSystemRepresentation, 0600);
+  [[NSFileManager defaultManager] removeItemAtPath:base error:nil];
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   install_crash_handlers();
@@ -2214,6 +2312,7 @@ int main(void) {
       test_desktop_dock_and_permissions();
       test_fallback_display_link(v0);
       test_mac_latency_type_and_looked_at(v0);
+      test_desktop_zero_copy_pick();
     }
   }
   crash_stage = 7;

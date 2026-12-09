@@ -1160,3 +1160,62 @@ test "browser_get_cookies & browser_set_cookies_async: per-item validation, pars
   debug_assert(browser_get_cookies("acct-1", true) == 3 && browser_set_cookies_async("acct-1", true, false, [c0]) == 102, "restore restores async hooks")
   set_host_ext(prev)
 }
+
+test "pick: parse_pick_info preserves tabs in POSIX paths and hold=true dispatches kind+16 zero-copy metadata" {
+  debug_assert(parse_pick_info("") is None, "empty info returns None")
+  debug_assert(parse_pick_info("0\t123") is None, "missing second tab returns None")
+  debug_assert(parse_pick_info("-1\t10\t/tmp/a") is None, "negative held rejected")
+  debug_assert(parse_pick_info("0\t-5\t/tmp/a") is None, "negative size rejected")
+  debug_assert(parse_pick_info("abc\t10\t/tmp/a") is None, "non-numeric held rejected")
+  match parse_pick_info("0\t536870912\t/Users/lin/big video.mp4") {
+    Some((h, sz, src)) => debug_assert(h == 0 && sz == 536870912.0 && src == "/Users/lin/big video.mp4", "standard desktop path")
+    None => debug_assert(false, "expected Some for desktop path")
+  }
+  match parse_pick_info("0\t42\t/tmp/a\tb\tc.bin") {
+    Some((h, sz, src)) => debug_assert(h == 0 && sz == 42.0 && src == "/tmp/a\tb\tc.bin", "literal tabs preserved in src")
+    None => debug_assert(false, "expected Some for path with tabs")
+  }
+  match parse_pick_info("0\t5368709120\tC:\\Users\\lin\\archive.tar") {
+    Some((h, sz, src)) => debug_assert(h == 0 && sz == 5368709120.0 && src == "C:\\Users\\lin\\archive.tar", "64-bit >2 GiB size + Windows path")
+    None => debug_assert(false, "expected Some for >2 GiB Windows path")
+  }
+  match parse_pick_info("7\t20000000\t") {
+    Some((h, sz, src)) => debug_assert(h == 7 && sz == 20000000.0 && src == "", "mobile/web held id")
+    None => debug_assert(false, "expected Some for held id")
+  }
+
+  let started : Array[Int] = []
+  let ended : Array[Int] = []
+  let h = Host::noop()
+  h.pk_start = fn(k : Int) -> Int {
+    started.push(k)
+    started.length()
+  }
+  h.pk_state = fn(_id : Int) -> Int { 1 }
+  h.pk_count = fn(_id : Int) -> Int { 2 }
+  h.pk_name = fn(_id : Int, i : Int) -> String { if i == 0 { "big\tclip.mp4" } else { "small.txt" } }
+  h.pk_info = fn(_id : Int, i : Int) -> String { if i == 0 { "0\t536870912\t/tmp/dir\t1/big\tclip.mp4" } else { "" } }
+  h.pk_bytes = fn(_id : Int, i : Int) -> Bytes { if i == 0 { "".to_bytes() } else { "hello".to_bytes() } }
+  h.pk_end = fn(id : Int) { ended.push(id) }
+  set_host(h)
+
+  match pick(PickKind::Files, hold=true) {
+    Some(p) => {
+      debug_assert(started[0] == 18, "Files + hold=true passes kind=18")
+      match p.files() {
+        Some(fs) => {
+          debug_assert(fs.length() == 2, "2 entries returned")
+          debug_assert(fs[0].name == "big\tclip.mp4" && fs[0].bytes.length() == 0 && fs[0].held == 0 && fs[0].size == 536870912.0 && fs[0].src == "/tmp/dir\t1/big\tclip.mp4", "zero-copy entry parsed with tabs intact")
+          debug_assert(fs[1].name == "small.txt" && fs[1].bytes.length() == 5 && fs[1].held == 0 && fs[1].size == 5.0 && fs[1].src == "", "empty pk_info falls back to bytes.length")
+        }
+        None => debug_assert(false, "expected Some files")
+      }
+      debug_assert(ended.length() == 1 && ended[0] == 1, "pk_end called once")
+    }
+    None => debug_assert(false, "expected Some pick")
+  }
+  let _ = pick(PickKind::Photos, hold=true)
+  let _ = pick(PickKind::Files, hold=false)
+  debug_assert(started[1] == 17 && started[2] == 2, "Photos+hold=17 and Files+no-hold=2")
+  set_host(Host::noop())
+}

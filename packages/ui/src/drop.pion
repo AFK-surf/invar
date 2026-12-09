@@ -19,7 +19,7 @@ import "view"
 // (a composer's capsule), the view puts them in that field (Ctx::words_into); elsewhere nothing takes them. Under a
 // Tester: Tester::drop_words.
 //
-// Files from the Finder or a file manager (a host that knows where they are says so, macOS's and Linux's:
+// Files from the Finder, Explorer or a file manager (a host that knows where they are says so — macOS, Windows and Linux:
 // {"type":"drop",…,"paths":[{"path","dir","size"}]})
 // may be taken as where they are instead of read: by a box that takes them so (Ctx::paths_into: a chat's composer,
 // naming them by the station they are on); let go on a field no such box holds, as their paths, a line each, as a
@@ -128,8 +128,8 @@ fn tree_words_at(c : Ctx, x : Double, y : Double, words : String) -> TreeDropped
 }
 
 ///|
-/// Files of drop `pick` let go at (`x`, `y`) on the window's tree, with their paths where the host says them (the
-/// Finder's; Windows' says none): taken at once, not read, by the innermost of the node there and what holds it that
+/// Files of drop `pick` let go at (`x`, `y`) on the window's tree, with their paths where the host says them (macOS,
+/// Windows and Linux): taken at once, not read, by the innermost of the node there and what holds it that
 /// takes them by their paths (paths_into: on its field, or beside any); else read, by the innermost that takes them as
 /// files for its field (files_into: on it, or beside any), as the reading comes; else, beside any field, by one that
 /// takes them as files there (files_onto); else, with their paths, on a field their paths in where they were let go,
@@ -373,7 +373,7 @@ pub fn paths_into(v : view::View, field : Field, take : (Array[DroppedPath]) -> 
 ///|
 /// Files from outside let go on node `v` or what it holds, on `field` or beside any field (one let go on another field
 /// is that field's, their paths in it where the host says them), that nothing takes by their paths (paths_into: where
-/// it does not take them so, or the host says none, as Windows' does): read, and given to `take` as their reading
+/// it does not take them so, or the host says none): read, and given to `take` as their reading
 /// comes (a folder's by their way down, each folder itself named with a "/" at its end; none: called off). The
 /// innermost of what takes them first; an old view's box, Ctx::files_into. Only while `takes` says so, asked as they
 /// are let go. `v`.
