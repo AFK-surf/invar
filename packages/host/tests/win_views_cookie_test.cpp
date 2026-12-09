@@ -714,6 +714,41 @@ static void test_com_double_invariants(void) {
     std::wstring dir = kept_dir(p);
     CHECK(!dir.empty() && GetFileAttributesW(dir.c_str()) == INVALID_FILE_ATTRIBUTES);
   }
+
+  // 6. Persistent drain barrier: a 0-tab persistent op parks while BrowserProcessExited is pending,
+  //    resumes cleanly when win_cookie_finish_drain fires, and fails closed immediately if the
+  //    partition is dropped while draining.
+  {
+    std::string p = "win-drain-unit-" + std::to_string((unsigned)GetCurrentProcessId());
+    std::string phex = kept_hex(p);
+    U16Arg pu(p);
+    kept_cookie_draining[phex] = WinCookieDrain{};
+    g_posted_system.clear();
+    int32_t req1 = mb_host_browser_get_cookies(pu.ptr(), 1);
+    CHECK(req1 > 0);
+    drain_calls_and_messages();
+    CHECK(g_posted_system.empty());
+    CHECK(kept_cookie_draining.count(phex) == 1 && kept_cookie_draining[phex].waiter_qkeys.size() == 1);
+    win_cookie_finish_drain(phex);
+    std::string m1;
+    CHECK(wait_for_msg("\"id\":" + std::to_string(req1), 2000, m1) &&
+          m1.find("\"ok\":true") != std::string::npos &&
+          m1.find("\"cookies\":[]") != std::string::npos);
+    CHECK(kept_cookie_draining.count(phex) == 0);
+
+    // Drop partition while draining -> must wake and fail closed immediately.
+    kept_cookie_draining[phex] = WinCookieDrain{};
+    g_posted_system.clear();
+    int32_t req2 = mb_host_browser_get_cookies(pu.ptr(), 1);
+    CHECK(req2 > 0);
+    drain_calls_and_messages();
+    CHECK(g_posted_system.empty());
+    mb_host_browser_drop_partition(pu.ptr());
+    std::string m2;
+    CHECK(wait_for_msg("\"id\":" + std::to_string(req2), 2000, m2) &&
+          m2.find("\"ok\":false") != std::string::npos);
+    CHECK(kept_cookie_draining.count(phex) == 0);
+  }
 }
 
 static void test_live_webview2_e2e(void) {
@@ -788,6 +823,36 @@ static void test_live_webview2_e2e(void) {
         mr1.find("\"written\":1") != std::string::npos && mr1.find("\"skipped\":1") != std::string::npos);
   CHECK(got_r2 && mr2.find("\"ok\":true") != std::string::npos &&
         mr2.find("\"written\":0") != std::string::npos && mr2.find("\"skipped\":2") != std::string::npos);
+
+  // C1.5. Serial back-to-back 0-tab persistent ops across 6 rounds (12 close -> BrowserProcessExited
+  //       -> reopen cycles): every round's skip_existing=1 MUST skip both existing cookies and every
+  //       immediate get MUST observe both "sess" and "pref" (zero transient empty-jar races).
+  for (int round = 0; round < 6; round++) {
+    g_posted_system.clear();
+    int32_t sreq = mb_host_browser_set_cookies_async(ppu.ptr(), 1, 1, race_u.ptr());
+    CHECK(sreq > 0);
+    std::string ms;
+    bool got_s = wait_for_msg("\"id\":" + std::to_string(sreq), 20000, ms);
+    if (!got_s || ms.find("\"ok\":true") == std::string::npos ||
+        ms.find("\"written\":0") == std::string::npos || ms.find("\"skipped\":2") == std::string::npos) {
+      printf("  live serial round %d set FAILED: %s\n", round, ms.c_str());
+    }
+    CHECK(got_s && ms.find("\"ok\":true") != std::string::npos &&
+          ms.find("\"written\":0") != std::string::npos && ms.find("\"skipped\":2") != std::string::npos);
+
+    g_posted_system.clear();
+    int32_t greq = mb_host_browser_get_cookies(ppu.ptr(), 1);
+    CHECK(greq > 0);
+    std::string mg;
+    bool got_g = wait_for_msg("\"id\":" + std::to_string(greq), 20000, mg);
+    if (!got_g || mg.find("\"ok\":true") == std::string::npos ||
+        mg.find("\"sess\"") == std::string::npos || mg.find("\"pref\"") == std::string::npos) {
+      printf("  live serial round %d get FAILED: %s\n", round, mg.c_str());
+    }
+    CHECK(got_g && mg.find("\"ok\":true") != std::string::npos &&
+          mg.find("\"sess\"") != std::string::npos && mg.find("\"pref\"") != std::string::npos);
+  }
+  printf("  live serial 6x2 close-reopen cycles: ok\n");
 
   // C2. Live WebView2 same-batch duplicate keys: [{theme=light}, {theme=dark}] -> written=2, failed=0.
   {
