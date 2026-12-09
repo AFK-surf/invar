@@ -2699,21 +2699,23 @@ double mb_host_mem_bytes(void) {
 // begins). MBUI_PICK_FILES="<path>|<path>…" answers every ask with those files, no dialog (scripted runs; host_contract.sh
 // linux picked), told so too.
 typedef struct {
-  int state;  // 0 asking, 1 answered, -1 called off or failed
+  int state;    // 0 asking, 1 answered, -1 called off or failed
   int told;
-  int hold;   // 1: zero-copy metadata + local path via pk_info (kind & 16); 0: read whole
+  int by_path;  // 1: zero-copy metadata + local path via pk_info (kind & 32); 0: read whole (capped at 1 GiB)
   GPtrArray *names;    // char *
   GPtrArray *bytes;    // GBytes *
-  GPtrArray *infos;    // char *: "0\t<size>\t<path>" when hold=1 (NULL otherwise)
+  GPtrArray *infos;    // char *: "0\t<size>\t<path>" when by_path=1 (NULL otherwise)
   GPtrArray *dropped;  // GFile *: a drop's (drop_pick), read only once the app asks how it goes (mb_host_pick_state)
 } pick;
 static pick *picks;
 static int npicks = 1;  // ids from 1
 
+#define LINUX_PICK_FILE_MOST (1ull << 30)
+
 static pick *pick_of(int32_t id) { return id > 0 && id < npicks ? &picks[id] : NULL; }
 static void drop_read_start(int32_t id, GPtrArray *files);  // a drop's files read (below)
 
-static void linux_pick_add_held_path(pick *k, const char *path, const char *basename_opt) {
+static void linux_pick_add_path(pick *k, const char *path, const char *basename_opt) {
   if (!k || !path || !*path) return;
   struct stat st;
   if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || access(path, R_OK) != 0) return;
@@ -2746,20 +2748,31 @@ static void pick_done(GObject *src, GAsyncResult *res, gpointer data) {
   if (k && k->state == 0) {
     for (guint i = 0; files && i < g_list_model_get_n_items(files); i++) {
       GFile *f = g_list_model_get_item(files, i);
-      if (k->hold) {
+      if (k->by_path) {
         char *path = g_file_get_path(f);
         if (path) {
           char *base = g_file_get_basename(f);
-          linux_pick_add_held_path(k, path, base);
+          linux_pick_add_path(k, path, base);
           g_free(base);
           g_free(path);
         }
       } else {
-        char *data_ = NULL;
-        gsize n = 0;
-        if (g_file_load_contents(f, NULL, &data_, &n, NULL, NULL)) {
-          g_ptr_array_add(k->names, g_file_get_basename(f));
-          g_ptr_array_add(k->bytes, g_bytes_new_take(data_, n));
+        GFileInfo *fi = g_file_query_info(f, G_FILE_ATTRIBUTE_STANDARD_SIZE "," G_FILE_ATTRIBUTE_STANDARD_TYPE,
+                                          G_FILE_QUERY_INFO_NONE, NULL, NULL);
+        int ok_size = fi && g_file_info_get_file_type(fi) == G_FILE_TYPE_REGULAR &&
+                      (uint64_t)g_file_info_get_size(fi) <= LINUX_PICK_FILE_MOST;
+        if (fi) g_object_unref(fi);
+        if (ok_size) {
+          char *data_ = NULL;
+          gsize n = 0;
+          if (g_file_load_contents(f, NULL, &data_, &n, NULL, NULL)) {
+            if ((uint64_t)n <= LINUX_PICK_FILE_MOST) {
+              g_ptr_array_add(k->names, g_file_get_basename(f));
+              g_ptr_array_add(k->bytes, g_bytes_new_take(data_, n));
+            } else {
+              g_free(data_);
+            }
+          }
         }
       }
       g_object_unref(f);
@@ -2772,7 +2785,7 @@ static void pick_done(GObject *src, GAsyncResult *res, gpointer data) {
 }
 
 int32_t mb_host_pick_start(int32_t kind) {
-  int hold = (kind & 16) != 0;
+  int by_path = (kind & 32) != 0;  // 32: zero-copy metadata + path via pk_info (16 ignored: whole-file read)
   int what = kind & 15;
   if (what != 1 && what != 2) return 0;
   const char *canned = getenv("MBUI_PICK_FILES");
@@ -2782,24 +2795,32 @@ int32_t mb_host_pick_start(int32_t kind) {
   picks[id] = (pick){
       .state = 0,
       .told = 0,
-      .hold = hold,
+      .by_path = by_path,
       .names = g_ptr_array_new_with_free_func(g_free),
       .bytes = g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref),
-      .infos = hold ? g_ptr_array_new_with_free_func(g_free) : NULL,
+      .infos = by_path ? g_ptr_array_new_with_free_func(g_free) : NULL,
       .dropped = NULL,
   };
   if (canned && *canned) {
     pick *k = &picks[id];
     char **paths = g_strsplit(canned, "|", -1);
     for (int i = 0; paths[i]; i++) {
-      if (hold) {
-        linux_pick_add_held_path(k, paths[i], NULL);
+      if (by_path) {
+        linux_pick_add_path(k, paths[i], NULL);
       } else {
-        char *data_ = NULL;
-        gsize n = 0;
-        if (*paths[i] && g_file_get_contents(paths[i], &data_, &n, NULL)) {
-          g_ptr_array_add(k->names, g_path_get_basename(paths[i]));
-          g_ptr_array_add(k->bytes, g_bytes_new_take(data_, n));
+        struct stat st;
+        if (*paths[i] && stat(paths[i], &st) == 0 && S_ISREG(st.st_mode) &&
+            (uint64_t)st.st_size <= LINUX_PICK_FILE_MOST) {
+          char *data_ = NULL;
+          gsize n = 0;
+          if (g_file_get_contents(paths[i], &data_, &n, NULL)) {
+            if ((uint64_t)n <= LINUX_PICK_FILE_MOST) {
+              g_ptr_array_add(k->names, g_path_get_basename(paths[i]));
+              g_ptr_array_add(k->bytes, g_bytes_new_take(data_, n));
+            } else {
+              g_free(data_);
+            }
+          }
         }
       }
     }
@@ -2856,7 +2877,7 @@ moonbit_bytes_t mb_host_pick_bytes(int32_t id, int32_t i) {
   if (n) memcpy(b, p, n);
   return b;
 }
-// zero-copy metadata + path ("0\t<size>\t<path>") when started with hold=true, else ""
+// zero-copy metadata + path ("0\t<size>\t<path>") when started with by_path=true (kind & 32), else ""
 moonbit_string_t mb_host_pick_info(int32_t id, int32_t i) {
   pick *k = pick_of(id);
   return k && k->state == 1 && k->infos && i >= 0 && i < (int32_t)k->infos->len

@@ -17,12 +17,14 @@ pub enum PickKind {
 }
 
 ///|
-/// A file picked: its name and its bytes; or, when `hold=true`, either:
-/// - held by the host on mobile/web (`held > 0`, `bytes` empty, `size` exact byte count) to stream chunks
-///   through the host's picked-file store; or
-/// - on desktop (macOS / Windows / Linux), a zero-copy filesystem reference (`held == 0`, `bytes` empty,
-///   `size` exact byte count from filesystem metadata, `src` local absolute path) so callers can stream
-///   directly from disk in O(chunk) memory without reading the file into RAM.
+/// A file picked: its name and its bytes; or:
+/// - when `hold=true` on mobile/web: held by the host (`held > 0`, `bytes` empty, `size` exact byte count) to
+///   stream chunks through the host's picked-file store;
+/// - when `by_path=true` on desktop (macOS / Windows / Linux): a zero-copy filesystem reference (`held == 0`,
+///   `bytes` empty, `size` exact byte count from a point-in-time `stat` snapshot, `src` local absolute path) so
+///   callers can stream directly from disk in O(chunk) memory without reading the file into RAM. Because `size`
+///   is a point-in-time metadata snapshot, callers streaming from `src` should verify actual byte count / EOF on
+///   read in case the file changes between pick and upload.
 /// `src` may also carry a host-provided media/gallery URI on mobile (`""` where none).
 
 pub struct Picked {
@@ -51,20 +53,26 @@ pub fn Pick::id(self : Pick) -> Int {
 }
 
 ///|
-/// Asks the system for files of `kind`: None when this host cannot. `hold`: when true (16 added to the
-/// kind the host is told), mobile/web hosts may hold large files (`Picked.held > 0`) and desktop hosts
-/// (macOS / Windows / Linux) return zero-copy metadata + local absolute path (`Picked.held == 0`,
-/// `Picked.bytes` empty, `Picked.size` exact byte count, `Picked.src` local path) without reading file
-/// contents into memory; when false (default), every file is read whole into `Picked.bytes`.
-pub fn pick(kind : PickKind, hold? : Bool) -> Option[Pick] {
+/// Asks the system for files of `kind`: None when this host cannot.
+/// - `hold` (default false): adds bit `16` to the host kind so mobile/web hosts may hold large files
+///   (`Picked.held > 0`) instead of reading them whole into RAM. Desktop hosts keep whole-file reading for
+///   `hold=true` unless `by_path=true` is also set (preserving compatibility with callers that read `Picked.bytes`
+///   whenever `Picked.held == 0`).
+/// - `by_path` (default false): adds bit `32` to the host kind so desktop hosts (macOS / Windows / Linux) return
+///   zero-copy metadata + local absolute path (`Picked.held == 0`, `Picked.bytes` empty, `Picked.size` exact byte
+///   count from `stat`, `Picked.src` local path) without reading file contents into RAM; mobile/web hosts ignore
+///   bit `32`, so cross-platform streaming callers can pass `hold=true, by_path=true`.
+pub fn pick(kind : PickKind, hold? : Bool, by_path? : Bool) -> Option[Pick] {
   let hold = hold.unwrap_or(false)
+  let by_path = by_path.unwrap_or(false)
 
   let id = pk_start((match kind {
     PickKind::Photos => 1
     PickKind::Files => 2
     PickKind::Camera => 3
   }) +
-  (if hold { 16 } else { 0 }))
+  (if hold { 16 } else { 0 }) +
+  (if by_path { 32 } else { 0 }))
   if id == 0 {
     Option::None
   } else {

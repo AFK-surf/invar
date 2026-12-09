@@ -1,12 +1,13 @@
 // Files from outside the app on Windows, as mac_app.m has them: picked through the system's own dialog (pick.pion:
 // IFileOpenDialog over the window, on a thread of its own, so the window goes on drawing behind it — zero-copy
-// metadata + path when hold=true (`kind & 16`), or read whole when hold=false), and let go on the window from outside
-// (packages/ui/src/drop.pion: the window an OLE drop target, Explorer's files as it holds them over it), posting
-// `mbui.drop` with `"paths":[{"path","dir","size"}]` queried via metadata only and reading file bytes lazily only if
-// the app actually consumes `dropped_pick` / `mb_host_pick_state` (`forget_dropped` / `mb_host_pick_end` releases the
-// slot with zero disk reads). Whole-file reads cap at 1 GB; folders let go come with their files named by their way
-// down from where they were dropped ("照片/2026/a.jpg"), each folder itself named with a "/" at its end and no bytes;
-// the system's hidden files of a folder (Thumbs.db, desktop.ini) left out, as the Mac leaves out .DS_Store.
+// metadata + path when by_path=true (`kind & 32`), or read whole when by_path=false including hold=true), and let go
+// on the window from outside (packages/ui/src/drop.pion: the window an OLE drop target, Explorer's files as it holds
+// them over it), posting `mbui.drop` with `"paths":[{"path","dir","size"}]` queried via metadata only and reading file
+// bytes lazily only if the app actually consumes `dropped_pick` / `mb_host_pick_state` (`forget_dropped` /
+// `mb_host_pick_end` releases the slot with zero disk reads). Whole-file reads cap at 1 GB; folders let go come with
+// their files named by their way down from where they were dropped ("照片/2026/a.jpg"), each folder itself named with
+// a "/" at its end and no bytes; the system's hidden files of a folder (Thumbs.db, desktop.ini) left out, as the Mac
+// leaves out .DS_Store.
 // MBUI_PICK_FILES="<path>|<path>…" answers every ask with those files at once, no dialog (scripted runs).
 // Included by win_app.c before win_device.h, whose clipboard reads read files with it (its hwnd, scale above).
 #include <ole2.h>
@@ -73,9 +74,9 @@ static int files_push(file_list *f, const WCHAR *name, unsigned char *data, size
   return files_push_info(f, name, data, len, NULL);
 }
 
-// Zero-copy metadata-only inspection for hold=true (`kind & 16`): verifies `path` is a readable
+// Zero-copy metadata-only inspection for by_path=true (`kind & 32`): verifies `path` is a readable
 // regular file and records `"0\t<size>\t<path>"` in `infos` with NULL data and 0 bytes read.
-static int files_stat_held(file_list *f, const WCHAR *path, const WCHAR *name) {
+static int files_stat_path(file_list *f, const WCHAR *path, const WCHAR *name) {
   if (!path || !*path) return 0;
   DWORD at = GetFileAttributesW(path);
   if (at == INVALID_FILE_ATTRIBUTES || (at & FILE_ATTRIBUTE_DIRECTORY)) return 0;
@@ -99,8 +100,12 @@ static int files_stat_held(file_list *f, const WCHAR *path, const WCHAR *name) {
   return pushed;
 }
 
+// Monotonic counter of whole-file disk reads (inspected by win_files_test.c to verify zero-copy paths).
+static volatile LONG win_files_read_calls = 0;
+
 // the file at `path` read whole, as `name`: 0 where it cannot be (gone, unreadable, over FILE_MOST)
 static int files_read(file_list *f, const WCHAR *path, const WCHAR *name) {
+  InterlockedIncrement(&win_files_read_calls);
   HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                          FILE_FLAG_SEQUENTIAL_SCAN, NULL);
   if (h == INVALID_HANDLE_VALUE) return 0;
@@ -183,10 +188,11 @@ static void files_dropped(file_list *f, const WCHAR *path, const WCHAR *name, in
 #define PICK_MOST 32
 typedef struct {
   int32_t id;
+  uint64_t seq;        // allocation order for oldest-slot eviction
   volatile LONG done;  // 1 once read (by its thread)
   int told;            // told to the app (pick_tell)
   int state;           // 0 asking, 1 files, -1 none (called off, nothing readable)
-  int hold;            // 1: zero-copy metadata + path via pk_info (kind & 16); 0: read whole
+  int by_path;         // 1: zero-copy metadata + path via pk_info (kind & 32); 0: read whole
   int lazy_drop;       // 1: dropped paths stored lazily; reading starts only on mb_host_pick_state()
   int reading;         // 1: worker thread active (must not be freed/reused by main thread)
   int cancelled;       // 1: mb_host_pick_end() called while reading; worker frees slot on finish
@@ -199,6 +205,7 @@ typedef struct {
 static win_pick picks[PICK_MOST];
 static SRWLOCK picks_lock = SRWLOCK_INIT;
 static int32_t pick_next = 1;
+static uint64_t pick_seq = 1;
 
 static void pick_free_paths(win_pick *p) {
   for (int i = 0; i < p->npaths; i++) free(p->paths[i]);
@@ -213,34 +220,53 @@ static win_pick *pick_of(int32_t id) {
   return NULL;
 }
 
-// a slot for a new ask (the oldest one told and never taken let go first, as none is open past its answer): NULL
-// where every one is under way
+// A slot for a new ask: prefer an empty slot; else evict the oldest finished non-lazy slot; else evict
+// the oldest unconsumed lazy_drop slot (so non-ui hosts ignoring mbui.drop cannot wedge the 32-slot pool).
 static win_pick *pick_new(void) {
   AcquireSRWLockExclusive(&picks_lock);
   win_pick *p = NULL;
   for (int i = 0; i < PICK_MOST && !p; i++)
     if (!picks[i].id) p = &picks[i];
-  for (int i = 0; i < PICK_MOST && !p; i++)
-    if (picks[i].told && !picks[i].reading && !picks[i].lazy_drop) {
-      pick_free_paths(&picks[i]);
-      files_free(&picks[i].files);
-      p = &picks[i];
+  if (!p) {
+    win_pick *oldest = NULL;
+    for (int i = 0; i < PICK_MOST; i++) {
+      if (picks[i].told && !picks[i].reading && !picks[i].lazy_drop && (!oldest || picks[i].seq < oldest->seq))
+        oldest = &picks[i];
     }
+    if (oldest) {
+      pick_free_paths(oldest);
+      files_free(&oldest->files);
+      p = oldest;
+    }
+  }
+  if (!p) {
+    win_pick *oldest = NULL;
+    for (int i = 0; i < PICK_MOST; i++) {
+      if (picks[i].lazy_drop && !picks[i].reading && (!oldest || picks[i].seq < oldest->seq))
+        oldest = &picks[i];
+    }
+    if (oldest) {
+      pick_free_paths(oldest);
+      files_free(&oldest->files);
+      p = oldest;
+    }
+  }
   if (p) {
     memset(p, 0, sizeof *p);
     p->id = pick_next;
+    p->seq = pick_seq++;
     pick_next = (pick_next >= INT32_MAX || pick_next <= 0) ? 1 : (pick_next + 1);
   }
   ReleaseSRWLockExclusive(&picks_lock);
   return p;
 }
 
-// its paths read (walked into where they were let go, or stat-only when hold=1), then said done
+// its paths read (walked into where they were let go, or stat-only when by_path=1), then said done
 static void pick_read(win_pick *p) {
   file_list f = {0};
   for (int i = 0; i < p->npaths; i++) {
     if (p->folders) files_dropped(&f, p->paths[i], path_last(p->paths[i]), 0);
-    else if (p->hold) files_stat_held(&f, p->paths[i], path_last(p->paths[i]));
+    else if (p->by_path) files_stat_path(&f, p->paths[i], path_last(p->paths[i]));
     else files_read(&f, p->paths[i], path_last(p->paths[i]));
     free(p->paths[i]);
   }
@@ -322,12 +348,12 @@ static int32_t pick_begin(win_pick *p) {
 }
 
 int32_t mb_host_pick_start(int32_t kind) {
-  int hold = (kind & 16) != 0;  // 16: zero-copy metadata + local path via pk_info (no file read into RAM)
+  int by_path = (kind & 32) != 0;  // 32: zero-copy metadata + path via pk_info (16 ignored: whole-file read)
   kind &= 15;
   if (kind != 1 && kind != 2) return 0;  // (no camera here)
   win_pick *p = pick_new();
   if (!p) return 0;
-  p->hold = hold;
+  p->by_path = by_path;
   p->reading = 1;
   const WCHAR *canned = _wgetenv(L"MBUI_PICK_FILES");
   if (canned && *canned) {
@@ -418,7 +444,7 @@ moonbit_string_t mb_host_pick_name(int32_t pid, int32_t i) {
   return out;
 }
 
-// zero-copy metadata + path ("0\t<size>\t<path>") when started with hold=true, else ""
+// zero-copy metadata + path ("0\t<size>\t<path>") when started with by_path=true (kind & 32), else ""
 moonbit_string_t mb_host_pick_info(int32_t pid, int32_t i) {
   AcquireSRWLockExclusive(&picks_lock);
   win_pick *p = pick_of(pid);

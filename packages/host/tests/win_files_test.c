@@ -1,4 +1,4 @@
-// Native unit test for Windows desktop zero-copy file pick (`hold=true`) and OLE drop `"paths"` +
+// Native unit test for Windows desktop zero-copy file pick (`by_path=true`) and OLE drop `"paths"` +
 // lazy reading (`packages/host/native/win_files.h`).
 // Compiled & run on Windows CI (`win-shaders.yml`).
 #ifndef _WIN32_WINNT
@@ -14,6 +14,7 @@
 #include <windows.h>
 #include <winioctl.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -126,6 +127,89 @@ static int make_sparse_file(const WCHAR *path, unsigned long long size_bytes) {
   return ok;
 }
 
+// Minimal COM IDataObject returning CF_HDROP (DROPFILES HGLOBAL) to exercise dt_enter + dt_drop end-to-end.
+typedef struct {
+  IDataObject iface;
+  WCHAR *const *paths;
+  int npaths;
+} FakeDropDataObject;
+
+static HRESULT STDMETHODCALLTYPE fdo_qi(IDataObject *t, REFIID riid, void **out) {
+  if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IDataObject)) {
+    *out = t;
+    return S_OK;
+  }
+  *out = NULL;
+  return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE fdo_ref(IDataObject *t) {
+  (void)t;
+  return 1;
+}
+static HRESULT STDMETHODCALLTYPE fdo_query_get_data(IDataObject *t, FORMATETC *fmt) {
+  (void)t;
+  return (fmt && fmt->cfFormat == CF_HDROP && (fmt->tymed & TYMED_HGLOBAL)) ? S_OK : DV_E_FORMATETC;
+}
+static HRESULT STDMETHODCALLTYPE fdo_get_data(IDataObject *t, FORMATETC *fmt, STGMEDIUM *m) {
+  if (!fmt || !m || fmt->cfFormat != CF_HDROP || !(fmt->tymed & TYMED_HGLOBAL)) return DV_E_FORMATETC;
+  FakeDropDataObject *f = (FakeDropDataObject *)t;
+  size_t wchars = 1;  // trailing double NUL
+  for (int i = 0; i < f->npaths; i++) wchars += wcslen(f->paths[i]) + 1;
+  size_t total = sizeof(DROPFILES) + wchars * sizeof(WCHAR);
+  HGLOBAL hg = GlobalAlloc(GHND, total);
+  if (!hg) return E_OUTOFMEMORY;
+  DROPFILES *df = (DROPFILES *)GlobalLock(hg);
+  df->pFiles = sizeof(DROPFILES);
+  df->fWide = TRUE;
+  WCHAR *dst = (WCHAR *)((unsigned char *)df + sizeof(DROPFILES));
+  for (int i = 0; i < f->npaths; i++) {
+    size_t n = wcslen(f->paths[i]) + 1;
+    memcpy(dst, f->paths[i], n * sizeof(WCHAR));
+    dst += n;
+  }
+  *dst = 0;
+  GlobalUnlock(hg);
+  memset(m, 0, sizeof *m);
+  m->tymed = TYMED_HGLOBAL;
+  m->hGlobal = hg;
+  return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE fdo_get_data_here(IDataObject *t, FORMATETC *f, STGMEDIUM *m) {
+  (void)t; (void)f; (void)m; return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE fdo_canon(IDataObject *t, FORMATETC *in, FORMATETC *out) {
+  (void)t; (void)in; (void)out; return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE fdo_set_data(IDataObject *t, FORMATETC *f, STGMEDIUM *m, BOOL rel) {
+  (void)t; (void)f; (void)m; (void)rel; return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE fdo_enum_fmt(IDataObject *t, DWORD dir, IEnumFORMATETC **out) {
+  (void)t; (void)dir; (void)out; return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE fdo_dadvise(IDataObject *t, FORMATETC *f, DWORD fl, IAdviseSink *s, DWORD *c) {
+  (void)t; (void)f; (void)fl; (void)s; (void)c; return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE fdo_dunadvise(IDataObject *t, DWORD c) {
+  (void)t; (void)c; return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE fdo_enum_dadvise(IDataObject *t, IEnumSTATDATA **out) {
+  (void)t; (void)out; return E_NOTIMPL;
+}
+static IDataObjectVtbl fake_do_vtbl = {
+    .QueryInterface = fdo_qi,
+    .AddRef = fdo_ref,
+    .Release = fdo_ref,
+    .GetData = fdo_get_data,
+    .GetDataHere = fdo_get_data_here,
+    .QueryGetData = fdo_query_get_data,
+    .GetCanonicalFormatEtc = fdo_canon,
+    .SetData = fdo_set_data,
+    .EnumFormatEtc = fdo_enum_fmt,
+    .DAdvise = fdo_dadvise,
+    .DUnadvise = fdo_dunadvise,
+    .EnumDAdvise = fdo_enum_dadvise,
+};
+
 int main(void) {
   WCHAR tmp_base[MAX_PATH];
   DWORD tn = GetTempPathW(MAX_PATH, tmp_base);
@@ -149,8 +233,9 @@ int main(void) {
 
   const unsigned long long sparse_sz = 1536ULL * 1024ULL * 1024ULL;  // 1.5 GiB sparse
   int has_sparse = make_sparse_file(sparse_p, sparse_sz);
+  if (getenv("CI")) CHECK(has_sparse == 1);  // NTFS runner MUST cover >1 GiB sparse test
 
-  // 1. Zero-copy desktop pick: hold=true (Files=2 | 16 = 18) MUST NOT read file bytes into memory
+  // 1. Zero-copy desktop pick: by_path=true (2+16+32=50 and 2+32=34) MUST NOT call files_read()
   //    and MUST emit "0\t<size>\t<abs_path>" via mb_host_pick_info (even for >1 GiB sparse file!).
   WCHAR canned[MAX_PATH * 5];
   if (has_sparse) {
@@ -161,90 +246,148 @@ int main(void) {
   canned[MAX_PATH * 5 - 1] = 0;
   CHECK(SetEnvironmentVariableW(L"MBUI_PICK_FILES", canned));
 
-  int32_t pid = mb_host_pick_start(2 + 16);
-  CHECK(pid > 0);
-  wait_pick_done(pid);
-  CHECK(mb_host_pick_state(pid) == 1);
-  CHECK(mb_host_pick_count(pid) == (has_sparse ? 2 : 1));
+  LONG reads_before = InterlockedCompareExchange(&win_files_read_calls, 0, 0);
+  int32_t zc_kinds[2] = {2 + 16 + 32, 2 + 32};
+  for (int k = 0; k < 2; k++) {
+    int32_t pid = mb_host_pick_start(zc_kinds[k]);
+    CHECK(pid > 0);
+    wait_pick_done(pid);
+    CHECK(mb_host_pick_state(pid) == 1);
+    CHECK(mb_host_pick_count(pid) == (has_sparse ? 2 : 1));
 
-  moonbit_string_t n0 = mb_host_pick_name(pid, 0);
-  moonbit_string_t i0 = mb_host_pick_info(pid, 0);
-  moonbit_bytes_t b0 = mb_host_pick_bytes(pid, 0);
-  CHECK(wcscmp((const WCHAR *)n0, L"hello.txt") == 0);
-  CHECK(mb_bytes_len(b0) == 0);
-  WCHAR want_i0[MAX_PATH + 64];
-  _snwprintf(want_i0, MAX_PATH + 64, L"0\t19\t%ls", small_p);
-  want_i0[MAX_PATH + 63] = 0;
-  CHECK(wcscmp((const WCHAR *)i0, want_i0) == 0);
+    moonbit_string_t n0 = mb_host_pick_name(pid, 0);
+    moonbit_string_t i0 = mb_host_pick_info(pid, 0);
+    moonbit_bytes_t b0 = mb_host_pick_bytes(pid, 0);
+    CHECK(wcscmp((const WCHAR *)n0, L"hello.txt") == 0);
+    CHECK(mb_bytes_len(b0) == 0);
+    WCHAR want_i0[MAX_PATH + 64];
+    _snwprintf(want_i0, MAX_PATH + 64, L"0\t19\t%ls", small_p);
+    want_i0[MAX_PATH + 63] = 0;
+    CHECK(wcscmp((const WCHAR *)i0, want_i0) == 0);
 
-  if (has_sparse) {
-    moonbit_string_t n1 = mb_host_pick_name(pid, 1);
-    moonbit_string_t i1 = mb_host_pick_info(pid, 1);
-    moonbit_bytes_t b1 = mb_host_pick_bytes(pid, 1);
-    CHECK(wcscmp((const WCHAR *)n1, L"sparse_1_5g.bin") == 0);
-    CHECK(mb_bytes_len(b1) == 0);
-    WCHAR want_i1[MAX_PATH + 64];
-    _snwprintf(want_i1, MAX_PATH + 64, L"0\t%llu\t%ls", sparse_sz, sparse_p);
-    want_i1[MAX_PATH + 63] = 0;
-    CHECK(wcscmp((const WCHAR *)i1, want_i1) == 0);
-  }
-  mb_host_pick_end(pid);
-  CHECK(mb_host_pick_state(pid) == -1);
-
-  // 2. hold=false (Files=2): backward-compatible whole-file read into bytes, empty pk_info, >1 GiB skipped.
-  int32_t pid2 = mb_host_pick_start(2);
-  CHECK(pid2 > 0);
-  wait_pick_done(pid2);
-  CHECK(mb_host_pick_state(pid2) == 1);
-  CHECK(mb_host_pick_count(pid2) == 1);
-  moonbit_string_t i2_0 = mb_host_pick_info(pid2, 0);
-  moonbit_bytes_t b2_0 = mb_host_pick_bytes(pid2, 0);
-  CHECK(mb_str_len(i2_0) == 0);
-  CHECK(mb_bytes_len(b2_0) == 19 && memcmp(b2_0, "hello-win-zero-copy", 19) == 0);
-  mb_host_pick_end(pid2);
-  SetEnvironmentVariableW(L"MBUI_PICK_FILES", NULL);
-
-  // 3. WinDropTarget JSON `"paths"` metadata builder + lazy drop_pick + forget_dropped (ZERO disk reads).
-  WCHAR *drop_list[2] = {small_p, sub_dir};
-  LONG before_events = InterlockedCompareExchange(&g_picked_events, 0, 0);
-  for (int iter = 0; iter < 40; iter++) {  // > PICK_MOST (32) proves forget_dropped reclaims slots immediately!
-    int32_t dpid = drop_pick(drop_list, 2);
-    CHECK(dpid > 0);
-    if (iter == 0) {
-      char *json = win_drop_build_json(12.5, 34.0, dpid, 0, drop_list, 2);
-      CHECK(json != NULL);
-      if (json) {
-        const char *p = json;
-        jv root_j;
-        CHECK(jparse(&p, &root_j, 0) && root_j.kind == 'o');
-        const jv *paths_j = jget(&root_j, "paths");
-        CHECK(paths_j && paths_j->kind == 'a' && paths_j->n == 2);
-        if (paths_j && paths_j->kind == 'a' && paths_j->n == 2) {
-          const jv *e0 = &paths_j->at[0];
-          const jv *e1 = &paths_j->at[1];
-          const jv *d0 = jget(e0, "dir"), *s0 = jget(e0, "size"), *p0 = jget(e0, "path");
-          const jv *d1 = jget(e1, "dir"), *s1 = jget(e1, "size");
-          CHECK(d0 && d0->kind == 'f' && s0 && s0->kind == 'n' && strcmp(s0->s, "19") == 0);
-          CHECK(p0 && p0->kind == 's' && strstr(p0->s, "hello.txt") != NULL);
-          CHECK(d1 && d1->kind == 't' && s1 && s1->kind == 'n' && strcmp(s1->s, "0") == 0);
-        }
-        jv_free(&root_j);
-        free(json);
-      }
+    if (has_sparse) {
+      moonbit_string_t n1 = mb_host_pick_name(pid, 1);
+      moonbit_string_t i1 = mb_host_pick_info(pid, 1);
+      moonbit_bytes_t b1 = mb_host_pick_bytes(pid, 1);
+      CHECK(wcscmp((const WCHAR *)n1, L"sparse_1_5g.bin") == 0);
+      CHECK(mb_bytes_len(b1) == 0);
+      WCHAR want_i1[MAX_PATH + 64];
+      _snwprintf(want_i1, MAX_PATH + 64, L"0\t%llu\t%ls", sparse_sz, sparse_p);
+      want_i1[MAX_PATH + 63] = 0;
+      CHECK(wcscmp((const WCHAR *)i1, want_i1) == 0);
     }
-    mb_host_pick_end(dpid);
-    CHECK(mb_host_pick_state(dpid) == -1);
+    mb_host_pick_end(pid);
+    CHECK(mb_host_pick_state(pid) == -1);
   }
-  // Never spawned a single worker thread or fired mb_app_picked!
+  CHECK(InterlockedCompareExchange(&win_files_read_calls, 0, 0) == reads_before);
+
+  // 2. by_path=false — BOTH hold=true (2+16=18) AND hold=false (2): backward-compatible whole-file
+  //    read into bytes, empty pk_info, >1 GiB skipped (protects existing hold=true desktop callers).
+  int32_t whole_kinds[2] = {2 + 16, 2};
+  for (int k = 0; k < 2; k++) {
+    int32_t pid2 = mb_host_pick_start(whole_kinds[k]);
+    CHECK(pid2 > 0);
+    wait_pick_done(pid2);
+    CHECK(mb_host_pick_state(pid2) == 1);
+    CHECK(mb_host_pick_count(pid2) == 1);
+    moonbit_string_t i2_0 = mb_host_pick_info(pid2, 0);
+    moonbit_bytes_t b2_0 = mb_host_pick_bytes(pid2, 0);
+    CHECK(mb_str_len(i2_0) == 0);
+    CHECK(mb_bytes_len(b2_0) == 19 && memcmp(b2_0, "hello-win-zero-copy", 19) == 0);
+    mb_host_pick_end(pid2);
+  }
+
+  // 3. End-to-end WinDropTarget (dt_enter + dt_drop) with real CF_HDROP IDataObject:
+  //    emits metadata-only `"paths"` JSON with ZERO files_read() calls; forget_dropped reclaims slot.
+  WCHAR *drop_list[2] = {small_p, sub_dir};
+  LONG reads_before_drop = InterlockedCompareExchange(&win_files_read_calls, 0, 0);
+  LONG before_events = InterlockedCompareExchange(&g_picked_events, 0, 0);
+  win_slots[0].h = NULL;
+  win_slots[0].scale = 2.0;
+  WinDropTarget *dt = &drop_targets[0];
+  dt->iface.lpVtbl = &drop_vtbl;
+  dt->wid = 0;
+  dt->has_files = 0;
+  FakeDropDataObject fdo = { .iface = { .lpVtbl = &fake_do_vtbl }, .paths = drop_list, .npaths = 2 };
+  POINTL pt = {50, 100};
+  DWORD eff = 0;
+  CHECK(dt_enter(&dt->iface, &fdo.iface, 0, pt, &eff) == S_OK && eff == DROPEFFECT_COPY && dt->has_files == 1);
+  free(g_last_drop_json);
+  g_last_drop_json = NULL;
+  CHECK(dt_drop(&dt->iface, &fdo.iface, 0, pt, &eff) == S_OK && eff == DROPEFFECT_COPY && dt->has_files == 0);
+  CHECK(g_last_drop_json != NULL);
+  int32_t dt_pid = 0;
+  if (g_last_drop_json) {
+    const char *p = g_last_drop_json;
+    jv root_j;
+    CHECK(jparse(&p, &root_j, 0) && root_j.kind == 'o');
+    const jv *pick_j = jget(&root_j, "pick");
+    const jv *x_j = jget(&root_j, "x"), *y_j = jget(&root_j, "y");
+    CHECK(pick_j && pick_j->kind == 'n' && (dt_pid = atoi(pick_j->s)) > 0);
+    CHECK(x_j && x_j->kind == 'n' && strcmp(x_j->s, "25.0") == 0);
+    CHECK(y_j && y_j->kind == 'n' && strcmp(y_j->s, "50.0") == 0);
+    const jv *paths_j = jget(&root_j, "paths");
+    CHECK(paths_j && paths_j->kind == 'a' && paths_j->n == 2);
+    if (paths_j && paths_j->kind == 'a' && paths_j->n == 2) {
+      const jv *e0 = &paths_j->at[0], *e1 = &paths_j->at[1];
+      const jv *d0 = jget(e0, "dir"), *s0 = jget(e0, "size"), *p0 = jget(e0, "path");
+      const jv *d1 = jget(e1, "dir"), *s1 = jget(e1, "size");
+      CHECK(d0 && d0->kind == 'f' && s0 && s0->kind == 'n' && strcmp(s0->s, "19") == 0);
+      CHECK(p0 && p0->kind == 's' && strstr(p0->s, "hello.txt") != NULL);
+      CHECK(d1 && d1->kind == 't' && s1 && s1->kind == 'n' && strcmp(s1->s, "0") == 0);
+    }
+    jv_free(&root_j);
+  }
+  CHECK(dt_pid > 0);
+  mb_host_pick_end(dt_pid);
+  CHECK(mb_host_pick_state(dt_pid) == -1);
+  // Zero files_read() calls and zero worker completions across entire dt_drop + forget_dropped cycle!
+  CHECK(InterlockedCompareExchange(&win_files_read_calls, 0, 0) == reads_before_drop);
   CHECK(InterlockedCompareExchange(&g_picked_events, 0, 0) == before_events);
 
-  // 4. Lazy drop consumed via dropped_pick (mb_host_pick_state triggers background read):
+  // 4. Unconsumed lazy_drop slot eviction (> PICK_MOST = 32): never wedges IFileOpenDialog / pick_start.
+  int32_t leaked[36];
+  for (int iter = 0; iter < 36; iter++) {
+    leaked[iter] = drop_pick(drop_list, 2);
+    CHECK(leaked[iter] > 0);
+  }
+  CHECK(mb_host_pick_state(leaked[0]) == -1);  // oldest unconsumed lazy_drop was evicted
+  int32_t after_evict = mb_host_pick_start(2 + 32);
+  CHECK(after_evict > 0);
+  wait_pick_done(after_evict);
+  CHECK(mb_host_pick_state(after_evict) == 1);
+  mb_host_pick_end(after_evict);
+  for (int iter = 0; iter < 36; iter++) mb_host_pick_end(leaked[iter]);
+  CHECK(InterlockedCompareExchange(&win_files_read_calls, 0, 0) == reads_before_drop);
+  SetEnvironmentVariableW(L"MBUI_PICK_FILES", NULL);
+
+  // 5. Cancellation while reading == 1 (mb_host_pick_end marks cancelled; worker frees slot cleanly).
+  win_pick *cp = pick_new();
+  CHECK(cp != NULL);
+  if (cp) {
+    int32_t cpid = cp->id;
+    AcquireSRWLockExclusive(&picks_lock);
+    cp->by_path = 1;
+    cp->reading = 1;
+    pick_paths_add(cp, small_p);
+    ReleaseSRWLockExclusive(&picks_lock);
+    LONG ev_before = InterlockedCompareExchange(&g_picked_events, 0, 0);
+    mb_host_pick_end(cpid);
+    CHECK(cp->cancelled == 1 && cp->id == cpid);  // deferred until worker exits pick_read
+    CHECK(mb_host_pick_state(cpid) == -1);
+    pick_read(cp);  // deterministic in-thread completion exercises the cancelled cleanup branch
+    CHECK(cp->id == 0 && cp->cancelled == 0 && cp->reading == 0 && cp->files.n == 0);
+    CHECK(InterlockedCompareExchange(&g_picked_events, 0, 0) == ev_before);
+  }
+
+  // 6. Lazy drop consumed via dropped_pick (mb_host_pick_state triggers background read):
   int32_t lpid = drop_pick(drop_list, 2);
   CHECK(lpid > 0);
   CHECK(mb_host_pick_state(lpid) == 0);  // starts background read on first state query
   wait_pick_done(lpid);
   CHECK(mb_host_pick_state(lpid) == 1);
   CHECK(mb_host_pick_count(lpid) == 3);  // hello.txt, sub/, sub/child.txt
+  CHECK(InterlockedCompareExchange(&win_files_read_calls, 0, 0) > reads_before_drop);
   int saw_hello = 0, saw_sub = 0, saw_child = 0;
   for (int i = 0; i < mb_host_pick_count(lpid); i++) {
     const WCHAR *nm = (const WCHAR *)mb_host_pick_name(lpid, i);
@@ -265,6 +408,6 @@ int main(void) {
   free(g_last_drop_json);
 
   if (g_failed) return 1;
-  printf("win_files_test: ok\n");
+  printf("win_files_test: ok (has_sparse=%d)\n", has_sparse);
   return 0;
 }

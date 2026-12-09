@@ -99,68 +99,73 @@ int main(void) {
   char *canned = g_strdup_printf("%s|%s|%s|%s|%s|%s", small_p, tab_p, sparse_p, sub_dir, noread_p, missing_p);
   g_setenv("MBUI_PICK_FILES", canned, TRUE);
 
-  // 1. hold=true (Files=2 | 16 = 18): zero-copy metadata + path via pk_info, 0 bytes read.
-  int32_t pid = mb_host_pick_start(2 + 16);
-  assert(pid > 0);
-  pump_glib();
-  assert(g_last_kind == 3 && g_last_id == pid && g_last_val == 1);
-  assert(mb_host_pick_state(pid) == 1);
-  int expect_n = (geteuid() == 0) ? 4 : 3;
-  assert(mb_host_pick_count(pid) == expect_n);
+  // 1. by_path=true (Files=2 | 16 | 32 = 50 and Files=2 | 32 = 34): zero-copy metadata + path via pk_info, 0 bytes read.
+  int32_t zc_kinds[2] = {2 + 16 + 32, 2 + 32};
+  for (int k = 0; k < 2; k++) {
+    int32_t pid = mb_host_pick_start(zc_kinds[k]);
+    assert(pid > 0);
+    pump_glib();
+    assert(g_last_kind == 3 && g_last_id == pid && g_last_val == 1);
+    assert(mb_host_pick_state(pid) == 1);
+    int expect_n = (geteuid() == 0) ? 4 : 3;
+    assert(mb_host_pick_count(pid) == expect_n);
 
-  char *n0 = mstr_to_utf8(mb_host_pick_name(pid, 0));
-  char *i0 = mstr_to_utf8(mb_host_pick_info(pid, 0));
-  moonbit_bytes_t b0 = mb_host_pick_bytes(pid, 0);
-  char *want_i0 = g_strdup_printf("0\t14\t%s", small_p);
-  assert(strcmp(n0, "hello.txt") == 0);
-  assert(Moonbit_array_length(b0) == 0);
-  assert(strcmp(i0, want_i0) == 0);
+    char *n0 = mstr_to_utf8(mb_host_pick_name(pid, 0));
+    char *i0 = mstr_to_utf8(mb_host_pick_info(pid, 0));
+    moonbit_bytes_t b0 = mb_host_pick_bytes(pid, 0);
+    char *want_i0 = g_strdup_printf("0\t14\t%s", small_p);
+    assert(strcmp(n0, "hello.txt") == 0);
+    assert(Moonbit_array_length(b0) == 0);
+    assert(strcmp(i0, want_i0) == 0);
 
-  char *n1 = mstr_to_utf8(mb_host_pick_name(pid, 1));
-  char *i1 = mstr_to_utf8(mb_host_pick_info(pid, 1));
-  moonbit_bytes_t b1 = mb_host_pick_bytes(pid, 1);
-  char *want_i1 = g_strdup_printf("0\t8\t%s", tab_p);
-  assert(strcmp(n1, "a\tb.bin") == 0);
-  assert(Moonbit_array_length(b1) == 0);
-  assert(strcmp(i1, want_i1) == 0);
+    char *n1 = mstr_to_utf8(mb_host_pick_name(pid, 1));
+    char *i1 = mstr_to_utf8(mb_host_pick_info(pid, 1));
+    moonbit_bytes_t b1 = mb_host_pick_bytes(pid, 1);
+    char *want_i1 = g_strdup_printf("0\t8\t%s", tab_p);
+    assert(strcmp(n1, "a\tb.bin") == 0);
+    assert(Moonbit_array_length(b1) == 0);
+    assert(strcmp(i1, want_i1) == 0);
 
-  char *n2 = mstr_to_utf8(mb_host_pick_name(pid, 2));
-  char *i2 = mstr_to_utf8(mb_host_pick_info(pid, 2));
-  moonbit_bytes_t b2 = mb_host_pick_bytes(pid, 2);
-  char *want_i2 = g_strdup_printf("0\t%llu\t%s", (unsigned long long)sparse_sz, sparse_p);
-  assert(strcmp(n2, "sparse_1_5g.bin") == 0);
-  assert(Moonbit_array_length(b2) == 0);
-  assert(strcmp(i2, want_i2) == 0);
+    char *n2 = mstr_to_utf8(mb_host_pick_name(pid, 2));
+    char *i2 = mstr_to_utf8(mb_host_pick_info(pid, 2));
+    moonbit_bytes_t b2 = mb_host_pick_bytes(pid, 2);
+    char *want_i2 = g_strdup_printf("0\t%llu\t%s", (unsigned long long)sparse_sz, sparse_p);
+    assert(strcmp(n2, "sparse_1_5g.bin") == 0);
+    assert(Moonbit_array_length(b2) == 0);
+    assert(strcmp(i2, want_i2) == 0);
 
-  mb_host_pick_end(pid);
-  assert(mb_host_pick_state(pid) == -1);
-  assert(mb_host_pick_count(pid) == 0);
+    mb_host_pick_end(pid);
+    assert(mb_host_pick_state(pid) == -1);
+    assert(mb_host_pick_count(pid) == 0);
 
-  g_free(n0);
-  g_free(i0);
-  g_free(want_i0);
-  g_free(n1);
-  g_free(i1);
-  g_free(want_i1);
-  g_free(n2);
-  g_free(i2);
-  g_free(want_i2);
+    g_free(n0);
+    g_free(i0);
+    g_free(want_i0);
+    g_free(n1);
+    g_free(i1);
+    g_free(want_i1);
+    g_free(n2);
+    g_free(i2);
+    g_free(want_i2);
+  }
 
-  // 2. hold=false (Files=2): backward-compatible whole-file read into bytes, empty pk_info.
-  char *canned_small = g_strdup_printf("%s|%s", small_p, missing_p);
-  g_setenv("MBUI_PICK_FILES", canned_small, TRUE);
-  int32_t pid2 = mb_host_pick_start(2);
-  assert(pid2 > 0);
-  pump_glib();
-  assert(mb_host_pick_state(pid2) == 1);
-  assert(mb_host_pick_count(pid2) == 1);
-  char *i2_0 = mstr_to_utf8(mb_host_pick_info(pid2, 0));
-  moonbit_bytes_t b2_0 = mb_host_pick_bytes(pid2, 0);
-  assert(strcmp(i2_0, "") == 0);
-  assert(Moonbit_array_length(b2_0) == 14 && memcmp(b2_0, "hello-linux-zc", 14) == 0);
-  mb_host_pick_end(pid2);
-  g_free(i2_0);
-  g_free(canned_small);
+  // 2. by_path=false — BOTH hold=true (2+16=18) AND hold=false (2): backward-compatible whole-file read into
+  //    bytes, empty pk_info, and >1 GiB sparse file rejected by the 1 GiB cap!
+  int32_t whole_kinds[2] = {2 + 16, 2};
+  for (int k = 0; k < 2; k++) {
+    int32_t pid2 = mb_host_pick_start(whole_kinds[k]);
+    assert(pid2 > 0);
+    pump_glib();
+    assert(mb_host_pick_state(pid2) == 1);
+    int expect_whole = (geteuid() == 0) ? 3 : 2;  // small_p + tab_p (sparse 1.5 GiB skipped!)
+    assert(mb_host_pick_count(pid2) == expect_whole);
+    char *i2_0 = mstr_to_utf8(mb_host_pick_info(pid2, 0));
+    moonbit_bytes_t b2_0 = mb_host_pick_bytes(pid2, 0);
+    assert(strcmp(i2_0, "") == 0);
+    assert(Moonbit_array_length(b2_0) == 14 && memcmp(b2_0, "hello-linux-zc", 14) == 0);
+    mb_host_pick_end(pid2);
+    g_free(i2_0);
+  }
 
   g_unsetenv("MBUI_PICK_FILES");
   chmod(noread_p, 0600);

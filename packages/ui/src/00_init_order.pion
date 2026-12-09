@@ -606,7 +606,7 @@ let dropping : Dropping = Dropping::{ words: Option::None, paths: Option::None }
 
 let tree_drops : collections::OrderedMap[view::NodeId, TreeDrops] = collections::ordered_map_new()
 
-let files_on_tree_held : signals::Ref[Option[FilesOn]] = signals::ref_new(None)
+let files_on_tree_held : signals::Ref[Option[TreeDropHeld]] = signals::ref_new(None)
 
 let files_on : collections::OrderedMap[Int, FilesOn] = collections::ordered_map_new()
 
@@ -1588,15 +1588,7 @@ let init_drop : Unit = {
           match tree_paths_at(c, x, y, paths, id) {
             TreeDropped::Not => {
               let on_field = !paths.is_empty() && c.editors.contains(hit_in(c.hit_ids, c.hit_rects, x, y))
-              let take_tree = if on_field {
-                None
-              } else {
-                match tree_files_at(x, y) {
-                  (Some(f), _) => (f.take)(x, y)
-                  _ => None
-                }
-              }
-              match (if on_field { None } else if take_tree is Some(_) { take_tree } else { files_take_at(x, y) }) {
+              match (if on_field { None } else { files_take_at(x, y) }) {
                 Some(take) => take(Pick::waits([hostapi::dropped_pick(id)], "files dropped"))
                 // (taken by none as files: left to this frame's build, what takes them by their paths or reads them for
                 // its field (Ctx::paths_into, Ctx::files_into), else let go as it ends, drops_frame_end)

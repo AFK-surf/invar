@@ -17,13 +17,16 @@ pub struct Pick {
 }
 
 ///|
-/// Asks the system for files of `kind` (@hostapi.pick; `hold`: one too big to be read whole may be held by the host):
-/// None when this host cannot. `on_got`: given what was picked once (empty: called off), in the event that takes the
-/// answer, outside any tracking, to write state where no node waits on `Pick::files`.
-pub fn pick(kind : hostapi::PickKind, hold? : Bool, on_got? : (Array[hostapi::Picked]) -> Unit) -> Option[Pick] {
+/// Asks the system for files of `kind` (@hostapi.pick; `hold`: one too big to be read whole may be held by a
+/// mobile/web host; `by_path`: desktop hosts return zero-copy metadata + local absolute path via `Picked.src`
+/// without reading file contents into RAM): None when this host cannot. `on_got`: given what was picked once
+/// (empty: called off), in the event that takes the answer, outside any tracking, to write state where no node
+/// waits on `Pick::files`.
+pub fn pick(kind : hostapi::PickKind, hold? : Bool, by_path? : Bool, on_got? : (Array[hostapi::Picked]) -> Unit) -> Option[Pick] {
   let hold = hold.unwrap_or(false)
+  let by_path = by_path.unwrap_or(false)
 
-  match hostapi::pick(kind, hold=hold) {
+  match hostapi::pick(kind, hold=hold, by_path=by_path) {
     Some(h) => Some(Pick::waits([h], "a pick", on_got?=on_got))
     Option::None => Option::None
   }
@@ -264,13 +267,13 @@ fn FakeHost::gallery_read(self : FakeHost) -> Int {
       for p in photos {
         match self.image_sizes.get(p.src) {
           Some((w, h)) if w > 0 && h > 0 =>
-            rows.write_string(
-              "\{p.id}\t\{p.src}\t\{p.added}\t\{p.modified}\t\{p.taken}\t\{if p.video { 1 } else { 0 }}\t\{w}\t\{h}\n",
-            )
+          rows.write_string(
+            "\{p.id}\t\{p.src}\t\{p.added}\t\{p.modified}\t\{p.taken}\t\{if p.video { 1 } else { 0 }}\t\{w}\t\{h}\n",
+          )
           _ =>
-            rows.write_string(
-              "\{p.id}\t\{p.src}\t\{p.added}\t\{p.modified}\t\{p.taken}\t\{if p.video { 1 } else { 0 }}\n",
-            )
+          rows.write_string(
+            "\{p.id}\t\{p.src}\t\{p.added}\t\{p.modified}\t\{p.taken}\t\{if p.video { 1 } else { 0 }}\n",
+          )
         }
       }
       self.gallery_reads.push(FakeGalleryRead::{ rows: rows.to_string(), frame: self.gallery_frame, ended: false })
@@ -319,7 +322,7 @@ pub fn GalleryRead::photos(self : GalleryRead) -> Option[Array[hostapi::GalleryP
     for p in photos {
       match (images_said.get(p.src), hostapi::gallery_photo_dims(p.src)) {
         (Some(s), Some((w, h))) if w > 0 && h > 0 && s.size.untracked() is Option::None =>
-          s.size.set(Some((w.to_double(), h.to_double())))
+        s.size.set(Some((w.to_double(), h.to_double())))
         _ => ()
       }
     }

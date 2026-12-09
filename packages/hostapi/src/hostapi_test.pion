@@ -589,13 +589,13 @@ test "shader_hooks_validation_self_aliasing_and_reset" {
   shader_destroy(0)
   shader_destroy(-2)
   if shader_run(0, 1, 16, 16, u, 4, t, 0, 0) ||
-     shader_run(1, 0, 16, 16, u, 4, t, 0, 0) ||
-     shader_run(1, 1, 0, 16, u, 4, t, 0, 0) ||
-     shader_run(1, 1, 16, -4, u, 4, t, 0, 0) ||
-     shader_run(1, 1, 16, 16, u, -1, t, 0, 0) ||
-     shader_run(1, 1, 16, 16, u, 5, t, 0, 0) ||
-     shader_run(1, 1, 16, 16, u, 4, t, -1, 0) ||
-     shader_run(1, 1, 16, 16, u, 4, t, 3, 0) {
+  shader_run(1, 0, 16, 16, u, 4, t, 0, 0) ||
+  shader_run(1, 1, 0, 16, u, 4, t, 0, 0) ||
+  shader_run(1, 1, 16, -4, u, 4, t, 0, 0) ||
+  shader_run(1, 1, 16, 16, u, -1, t, 0, 0) ||
+  shader_run(1, 1, 16, 16, u, 5, t, 0, 0) ||
+  shader_run(1, 1, 16, 16, u, 4, t, -1, 0) ||
+  shader_run(1, 1, 16, 16, u, 4, t, 3, 0) {
     panic("shader_run must reject invalid ids, dims, or slice bounds")
   }
   // Self-aliasing: target layer id 7 cannot also be bound as an input texture
@@ -1074,17 +1074,17 @@ test "display capture hook: guards, system_display_capture parser, and save/rest
   // system_display_capture JSON parsing
   debug_assert(
     system_display_capture("{\"display_capture\":{\"id\":7,\"layer\":4000001,\"ok\":true,\"w\":1920,\"h\":1080}}")
-      == Some(DisplayCaptureResult::{ id: 7, layer_id: 4000001, ok: true, width: 1920, height: 1080 }),
+    == Some(DisplayCaptureResult::{ id: 7, layer_id: 4000001, ok: true, width: 1920, height: 1080 }),
     "parses successful capture result",
   )
   debug_assert(
     system_display_capture("{\"display_capture\":{\"id\":8,\"layer\":4000001,\"ok\":false,\"w\":0,\"h\":0}}")
-      == Some(DisplayCaptureResult::{ id: 8, layer_id: 4000001, ok: false, width: 0, height: 0 }),
+    == Some(DisplayCaptureResult::{ id: 8, layer_id: 4000001, ok: false, width: 0, height: 0 }),
     "parses failed capture result",
   )
   debug_assert(
     system_display_capture("{\"display_capture\":{\"id\":9,\"layer\":4000001,\"ok\":true,\"w\":0,\"h\":100}}")
-      == Some(DisplayCaptureResult::{ id: 9, layer_id: 4000001, ok: false, width: 0, height: 0 }),
+    == Some(DisplayCaptureResult::{ id: 9, layer_id: 4000001, ok: false, width: 0, height: 0 }),
     "ok:true with zero width downgrades to ok:false",
   )
   debug_assert(system_display_capture("{\"display_capture\":{\"id\":0,\"layer\":4000001,\"ok\":true,\"w\":10,\"h\":10}}") is None, "id<=0 rejected")
@@ -1161,7 +1161,7 @@ test "browser_get_cookies & browser_set_cookies_async: per-item validation, pars
   set_host_ext(prev)
 }
 
-test "pick: parse_pick_info preserves tabs in POSIX paths and hold=true dispatches kind+16 zero-copy metadata" {
+test "pick: parse_pick_info preserves tabs in POSIX paths and hold/by_path bitflags dispatch cleanly" {
   debug_assert(parse_pick_info("") is None, "empty info returns None")
   debug_assert(parse_pick_info("0\t123") is None, "missing second tab returns None")
   debug_assert(parse_pick_info("-1\t10\t/tmp/a") is None, "negative held rejected")
@@ -1199,9 +1199,9 @@ test "pick: parse_pick_info preserves tabs in POSIX paths and hold=true dispatch
   h.pk_end = fn(id : Int) { ended.push(id) }
   set_host(h)
 
-  match pick(PickKind::Files, hold=true) {
+  match pick(PickKind::Files, hold=true, by_path=true) {
     Some(p) => {
-      debug_assert(started[0] == 18, "Files + hold=true passes kind=18")
+      debug_assert(started[0] == 50, "Files + hold=true + by_path=true passes kind=50 (2+16+32)")
       match p.files() {
         Some(fs) => {
           debug_assert(fs.length() == 2, "2 entries returned")
@@ -1214,8 +1214,13 @@ test "pick: parse_pick_info preserves tabs in POSIX paths and hold=true dispatch
     }
     None => debug_assert(false, "expected Some pick")
   }
+  let _ = pick(PickKind::Files, by_path=true)
+  let _ = pick(PickKind::Photos, hold=true, by_path=true)
+  let _ = pick(PickKind::Files, hold=true)
   let _ = pick(PickKind::Photos, hold=true)
   let _ = pick(PickKind::Files, hold=false)
-  debug_assert(started[1] == 17 && started[2] == 2, "Photos+hold=17 and Files+no-hold=2")
+  debug_assert(started[1] == 34, "Files + by_path=true passes kind=34 (2+32)")
+  debug_assert(started[2] == 49, "Photos + hold=true + by_path=true passes kind=49 (1+16+32)")
+  debug_assert(started[3] == 18 && started[4] == 17 && started[5] == 2, "hold-only and plain kinds unchanged (18, 17, 2)")
   set_host(Host::noop())
 }

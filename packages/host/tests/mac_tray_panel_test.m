@@ -1435,62 +1435,70 @@ static void test_desktop_zero_copy_pick(void) {
   NSString *canned = [@[ smallPath, tabPath, sparsePath, subDir, noReadPath, missingPath ] componentsJoinedByString:@"|"];
   setenv("MBUI_PICK_FILES", canned.UTF8String, 1);
 
-  // 1. hold=true (Files=2 | 16 = 18): zero-copy metadata + path via mb_host_pick_info, 0 bytes read!
-  int32_t pid = mb_host_pick_start(2 + 16);
-  CHECK(pid > 0);
-  for (int i = 0; i < 200 && mb_host_pick_state(pid) == 0; i++) {
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
-  }
-  CHECK(mb_host_pick_state(pid) == 1);
-  // Note: if running as root, chmod 000 may still be readable; non-root skips noReadPath.
-  int expectMin = (geteuid() == 0) ? 4 : 3;
-  int cnt = mb_host_pick_count(pid);
-  CHECK(cnt == expectMin);
-  if (cnt >= 3) {
-    NSString *n0 = mb_ns_from_string(mb_host_pick_name(pid, 0));
-    NSString *i0 = mb_ns_from_string(mb_host_pick_info(pid, 0));
-    moonbit_bytes_t b0 = mb_host_pick_bytes(pid, 0);
-    NSString *want0 = [NSString stringWithFormat:@"0\t%lu\t%@", (unsigned long)smallData.length, smallPath];
-    CHECK([n0 isEqualToString:@"hello.txt"]);
-    CHECK(Moonbit_array_length(b0) == 0);
-    CHECK([i0 isEqualToString:want0]);
+  // 1. by_path=true (Files=2 | 16 | 32 = 50, and Files=2 | 32 = 34): zero-copy metadata + path via
+  //    mb_host_pick_info, 0 bytes read into RAM (even for 1.5 GiB sparse file!).
+  int32_t zc_kinds[2] = { 2 + 16 + 32, 2 + 32 };
+  for (int k = 0; k < 2; k++) {
+    int32_t pid = mb_host_pick_start(zc_kinds[k]);
+    CHECK(pid > 0);
+    for (int i = 0; i < 200 && mb_host_pick_state(pid) == 0; i++) {
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+    }
+    CHECK(mb_host_pick_state(pid) == 1);
+    // Note: if running as root, chmod 000 may still be readable; non-root skips noReadPath.
+    int expectMin = (geteuid() == 0) ? 4 : 3;
+    int cnt = mb_host_pick_count(pid);
+    CHECK(cnt == expectMin);
+    if (cnt >= 3) {
+      NSString *n0 = mb_ns_from_string(mb_host_pick_name(pid, 0));
+      NSString *i0 = mb_ns_from_string(mb_host_pick_info(pid, 0));
+      moonbit_bytes_t b0 = mb_host_pick_bytes(pid, 0);
+      NSString *want0 = [NSString stringWithFormat:@"0\t%lu\t%@", (unsigned long)smallData.length, smallPath];
+      CHECK([n0 isEqualToString:@"hello.txt"]);
+      CHECK(Moonbit_array_length(b0) == 0);
+      CHECK([i0 isEqualToString:want0]);
 
-    NSString *n1 = mb_ns_from_string(mb_host_pick_name(pid, 1));
-    NSString *i1 = mb_ns_from_string(mb_host_pick_info(pid, 1));
-    moonbit_bytes_t b1 = mb_host_pick_bytes(pid, 1);
-    NSString *want1 = [NSString stringWithFormat:@"0\t%lu\t%@", (unsigned long)tabData.length, tabPath];
-    CHECK([n1 isEqualToString:@"a\tb.bin"]);
-    CHECK(Moonbit_array_length(b1) == 0);
-    CHECK([i1 isEqualToString:want1]);
+      NSString *n1 = mb_ns_from_string(mb_host_pick_name(pid, 1));
+      NSString *i1 = mb_ns_from_string(mb_host_pick_info(pid, 1));
+      moonbit_bytes_t b1 = mb_host_pick_bytes(pid, 1);
+      NSString *want1 = [NSString stringWithFormat:@"0\t%lu\t%@", (unsigned long)tabData.length, tabPath];
+      CHECK([n1 isEqualToString:@"a\tb.bin"]);
+      CHECK(Moonbit_array_length(b1) == 0);
+      CHECK([i1 isEqualToString:want1]);
 
-    NSString *n2 = mb_ns_from_string(mb_host_pick_name(pid, 2));
-    NSString *i2 = mb_ns_from_string(mb_host_pick_info(pid, 2));
-    moonbit_bytes_t b2 = mb_host_pick_bytes(pid, 2);
-    NSString *want2 = [NSString stringWithFormat:@"0\t%llu\t%@", (unsigned long long)sparseSize, sparsePath];
-    CHECK([n2 isEqualToString:@"sparse_1_5g.bin"]);
-    CHECK(Moonbit_array_length(b2) == 0);
-    CHECK([i2 isEqualToString:want2]);
+      NSString *n2 = mb_ns_from_string(mb_host_pick_name(pid, 2));
+      NSString *i2 = mb_ns_from_string(mb_host_pick_info(pid, 2));
+      moonbit_bytes_t b2 = mb_host_pick_bytes(pid, 2);
+      NSString *want2 = [NSString stringWithFormat:@"0\t%llu\t%@", (unsigned long long)sparseSize, sparsePath];
+      CHECK([n2 isEqualToString:@"sparse_1_5g.bin"]);
+      CHECK(Moonbit_array_length(b2) == 0);
+      CHECK([i2 isEqualToString:want2]);
+    }
+    mb_host_pick_end(pid);
+    CHECK(mb_host_pick_state(pid) == -1);
   }
-  mb_host_pick_end(pid);
-  CHECK(mb_host_pick_state(pid) == -1);
 
-  // 2. hold=false (Files=2): backward-compatible whole-file read into bytes, empty pk_info, >1 GiB skipped.
-  int32_t pid2 = mb_host_pick_start(2);
-  CHECK(pid2 > 0);
-  for (int i = 0; i < 200 && mb_host_pick_state(pid2) == 0; i++) {
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+  // 2. by_path=false — BOTH hold=true (2+16=18) AND hold=false (2): backward-compatible whole-file
+  //    read into bytes, empty pk_info, >1 GiB skipped (protects existing hold=true desktop callers).
+  int32_t whole_kinds[2] = { 2 + 16, 2 };
+  for (int k = 0; k < 2; k++) {
+    int32_t pid2 = mb_host_pick_start(whole_kinds[k]);
+    CHECK(pid2 > 0);
+    for (int i = 0; i < 200 && mb_host_pick_state(pid2) == 0; i++) {
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+    }
+    CHECK(mb_host_pick_state(pid2) == 1);
+    int cnt2 = mb_host_pick_count(pid2);
+    CHECK(cnt2 == (geteuid() == 0 ? 3 : 2));  // smallPath + tabPath (sparse 1.5 GiB skipped!)
+    if (cnt2 >= 1) {
+      NSString *i0 = mb_ns_from_string(mb_host_pick_info(pid2, 0));
+      moonbit_bytes_t b0 = mb_host_pick_bytes(pid2, 0);
+      CHECK(i0.length == 0);
+      CHECK(Moonbit_array_length(b0) == (int32_t)smallData.length);
+      CHECK(memcmp(b0, smallData.bytes, smallData.length) == 0);
+    }
+    mb_host_pick_end(pid2);
   }
-  CHECK(mb_host_pick_state(pid2) == 1);
-  int cnt2 = mb_host_pick_count(pid2);
-  CHECK(cnt2 == (geteuid() == 0 ? 3 : 2));  // smallPath + tabPath (sparse 1.5 GiB skipped!)
-  if (cnt2 >= 1) {
-    NSString *i0 = mb_ns_from_string(mb_host_pick_info(pid2, 0));
-    moonbit_bytes_t b0 = mb_host_pick_bytes(pid2, 0);
-    CHECK(i0.length == 0);
-    CHECK(Moonbit_array_length(b0) == (int32_t)smallData.length);
-    CHECK(memcmp(b0, smallData.bytes, smallData.length) == 0);
-  }
-  mb_host_pick_end(pid2);
 
   unsetenv("MBUI_PICK_FILES");
   chmod(noReadPath.fileSystemRepresentation, 0600);

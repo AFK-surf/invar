@@ -7849,11 +7849,11 @@ static void pick_told(int32_t pid, NSArray *names, NSArray *datas, NSArray *info
   });
 }
 
-static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL hold) {
+static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL by_path) {
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     NSMutableArray *names = [NSMutableArray new], *datas = [NSMutableArray new], *infos = [NSMutableArray new];
     for (NSURL *u in urls) {
-      if (hold) {
+      if (by_path) {
         NSString *path = u.path;
         if (!path.length) continue;
         const char *fs = path.fileSystemRepresentation;
@@ -7924,7 +7924,7 @@ static void drop_pick_read(int32_t pid, NSArray<NSURL *> *urls) {
 }
 
 int32_t mb_host_pick_start(int32_t kind) {
-  BOOL hold = (kind & 16) != 0;  // 16: zero-copy metadata + local path via pk_info (no file read into RAM)
+  BOOL by_path = (kind & 32) != 0;  // 32: zero-copy metadata + local path via pk_info (16 ignored: whole-file read)
   kind &= 15;
   if (kind != 1 && kind != 2) return 0;  // no camera here
   if (!picks) picks = [NSMutableDictionary new];
@@ -7935,7 +7935,7 @@ int32_t mb_host_pick_start(int32_t kind) {
     NSMutableArray *urls = [NSMutableArray new];
     for (NSString *path in [@(canned) componentsSeparatedByString:@"|"])
       if (path.length) [urls addObject:[NSURL fileURLWithPath:path]];
-    pick_answer(pid, urls, hold);
+    pick_answer(pid, urls, by_path);
     return pid;
   }
   dispatch_async(dispatch_get_main_queue(), ^{
@@ -7948,7 +7948,7 @@ int32_t mb_host_pick_start(int32_t kind) {
     if (kind == 1) panel.allowedFileTypes = @[ @"public.image" ];
 #pragma clang diagnostic pop
     void (^done)(NSModalResponse) = ^(NSModalResponse r) {
-      if (r == NSModalResponseOK) pick_answer(pid, panel.URLs, hold);
+      if (r == NSModalResponseOK) pick_answer(pid, panel.URLs, by_path);
       else {
         NSMutableDictionary *p = picks[@(pid)];
         if (p) {
@@ -7993,7 +7993,7 @@ moonbit_string_t mb_host_pick_name(int32_t pid, int32_t i) {
   return mb_string_from_ns(i >= 0 && i < (int32_t)names.count ? names[i] : @"");
 }
 
-// zero-copy metadata + path ("0\t<size>\t<path>") when started with hold=true, else ""
+// zero-copy metadata + path ("0\t<size>\t<path>") when started with by_path=true (kind & 32), else ""
 moonbit_string_t mb_host_pick_info(int32_t pid, int32_t i) {
   NSArray *infos = picks[@(pid)][@"infos"];
   return mb_string_from_ns(i >= 0 && i < (int32_t)infos.count ? infos[i] : @"");
