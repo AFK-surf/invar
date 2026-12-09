@@ -4,15 +4,15 @@ version = 1
 [[package]]
 name = "base64"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:base64-v0.1.1"
-rev = "33b590922eac405a1e8b61f50734ba027316342d"
+ref = "tag:base64-v0.1.2"
+rev = "9afcbaf6fc0a23e4319b272463a36bac6cd86eec"
 subdir = "packages/base64"
 
 [[package]]
 name = "crypto"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:crypto-v0.7.1"
-rev = "84a5f7296d753d4e832a24ac250117d70444787c"
+ref = "tag:crypto-v0.8.1"
+rev = "9afcbaf6fc0a23e4319b272463a36bac6cd86eec"
 subdir = "packages/crypto"
 
 [[package]]
@@ -32,15 +32,15 @@ subdir = "packages/dmath"
 [[package]]
 name = "flate"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:flate-v0.1.2"
-rev = "74e989c4400eab539460d204c254ed7a8bb86ca0"
+ref = "tag:flate-v0.1.3"
+rev = "9afcbaf6fc0a23e4319b272463a36bac6cd86eec"
 subdir = "packages/flate"
 
 [[package]]
 name = "jpeg"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:jpeg-v0.1.0"
-rev = "a81b786f41d201304beb44d5593d29b01bac43f1"
+ref = "tag:jpeg-v0.1.1"
+rev = "9afcbaf6fc0a23e4319b272463a36bac6cd86eec"
 subdir = "packages/jpeg"
 
 [[package]]
@@ -67,8 +67,8 @@ subdir = "packages/thumbhash"
 [[package]]
 name = "url"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:url-v0.1.2"
-rev = "312dbe9a74c47daf3425acc0ec07e12e9be03050"
+ref = "tag:url-v0.1.3"
+rev = "9afcbaf6fc0a23e4319b272463a36bac6cd86eec"
 subdir = "packages/url"
 
 [[package]]
@@ -81,6 +81,6 @@ subdir = "packages/utf16"
 [[package]]
 name = "webp"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:webp-v0.2.1"
-rev = "dc81242be0cae4cbc96eee24344363db609c41c2"
+ref = "tag:webp-v0.2.2"
+rev = "9afcbaf6fc0a23e4319b272463a36bac6cd86eec"
 subdir = "packages/webp"

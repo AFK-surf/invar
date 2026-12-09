@@ -1,6 +1,6 @@
 import "jpeg"
 
-// Thin adapter over official `AFK-surf/pion-packages` `jpeg` (`jpeg-v0.1.0`), whose baseline encoder writes the bytes
+// Thin adapter over official `AFK-surf/pion-packages` `jpeg` (`jpeg-v0.1.1`), whose baseline encoder writes the bytes
 // this package's own encoder wrote: YCbCr 4:4:4, the Annex K tables scaled by a quality from 1 to 100 as libjpeg
 // scales them, the same on every host.
 

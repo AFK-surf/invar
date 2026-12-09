@@ -1,6 +1,6 @@
 import "crypto"
 
-// Thin re-export adapter over official `AFK-surf/pion-packages` `crypto` (`crypto-v0.7.1`).
+// Thin re-export adapter over official `AFK-surf/pion-packages` `crypto` (`crypto-v0.8.1`).
 
 ///|
 /// The SHA-256 of `data`, as 64 lowercase hex digits.
