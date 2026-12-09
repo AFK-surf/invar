@@ -2530,3 +2530,45 @@ test "p4 messages: overlapping spans distinguish callback before vs inside survi
   p4_assert(before.1 == "call,B:new" && before.0 <= 6.0, "callback before surviving B span must allow B to yield: peak=\{before.0} out=\{before.1}")
   p4_assert(inside.1 == "call,B:new" && inside.0 == 12.0, "callback inside surviving B span must commit B in same frame: peak=\{inside.0} out=\{inside.1}")
 }
+
+///|
+test "p4 messages: self-invalidating on_message_said still commits surviving enclosing supersession target" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  let clock = signals::ref_new(0.0)
+  let log : Array[String] = []
+  set_work_clock(Some(fn() { clock.v }))
+  on_messages_supersede("p4_si_sub", fn(came) {
+    let out = Array::make(came.length(), -1)
+    let mut last = -1
+    for i = came.length() - 1; i >= 0; i = i - 1 {
+      if came[i] is Some(_) {
+        if last > i {
+          out[i] = last
+        } else {
+          last = i
+        }
+      }
+    }
+    out
+  })
+  on_message_said("p4_si_sub", fn(json, _) {
+    log.push("sub:" + json)
+    true
+  })
+  on_message_said("p4_si_call", fn(_, _) {
+    clock.v += 6.0
+    log.push("call")
+    invalidate_channel("p4_si_call")
+    true
+  })
+  t.post("p4_si_sub", "old")
+  t.post("p4_si_call", "ok")
+  t.post("p4_si_sub", "new")
+  t.frame()
+  let f1 = log.join(",")
+  t.frame()
+  let f2 = log.join(",")
+  set_work_clock(None)
+  t.dispose()
+  p4_assert(f1 == "call,sub:new" && f2 == "call,sub:new", "self-invalidating said inside surviving supersession interval must commit target in frame 1: f1=\{f1} f2=\{f2}")
+}

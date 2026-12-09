@@ -353,7 +353,9 @@ fn record_active_skip(src_ord : Int, tgt_ord : Int, tgt_ch : String, tgt_ep : In
       chained = true
     }
   }
-  if !chained {
+  // An adjacent pair (`src_ord + 1 == tgt_ord`) has no integer order strictly between them, so no
+  // consumer can ever execute inside `(src_ord, tgt_ord)`. Skip tracking it to keep O(1) fast path.
+  if !chained && src_ord + 1 < tgt_ord {
     messages_active_skips.push((src_ord, tgt_ord, tgt_ch, tgt_ep))
   }
 }
@@ -374,23 +376,19 @@ fn prune_active_skip_target(ord : Int) -> Unit {
 }
 
 ///|
-/// Exact supersession commit obligation: `x_order` must commit in the current frame iff there is a
-/// live skipped-source -> replacement-target pair `(src_ord, tgt_ord, tgt_ch, tgt_ep)` with
-/// `x_order <= tgt_ord` that strictly encloses at least one consumer actually executed in this
-/// frame (`src_ord < exec_ord < tgt_ord`).
+/// Exact O(1)-per-skip supersession commit obligation: because execution is strictly FIFO
+/// (`order` strictly increasing), `frame_last_exec_order` is the maximum executed order in this
+/// frame and is always `< x_order <= tgt_ord`. Therefore an executed consumer lies strictly inside
+/// `(src_ord, tgt_ord)` iff `src_ord < frame_last_exec_order < tgt_ord`.
 fn must_commit_at(x_order : Int) -> Bool {
-  if x_order <= 0 || messages_active_skips.is_empty() || frame_exec_orders.is_empty() {
+  let last_exec = frame_last_exec_order.v
+  if x_order <= 0 || last_exec <= 0 || messages_active_skips.is_empty() {
     return false
   }
   for skip in messages_active_skips {
     let (src_ord, tgt_ord, tgt_ch, tgt_ep) = skip
-    if x_order > tgt_ord || channel_epoch(tgt_ch) != tgt_ep {
-      continue
-    }
-    for exec_ord in frame_exec_orders {
-      if exec_ord > src_ord && exec_ord < tgt_ord {
-        return true
-      }
+    if x_order <= tgt_ord && last_exec > src_ord && last_exec < tgt_ord && channel_epoch(tgt_ch) == tgt_ep {
+      return true
     }
   }
   false
@@ -560,7 +558,7 @@ fn frame_budget_begin(tw : Double) -> Unit {
   frame_msgs_bytes.v = 0
   frame_take_ran_this_frame.v = false
   frame_said_atomic_group.v = 0
-  frame_exec_orders.clear()
+  frame_last_exec_order.v = 0
   if messages_in_empty() && messages_staged_empty() {
     messages_active_skips.clear()
   }
@@ -600,7 +598,7 @@ fn frame_budget_end() -> Unit {
   frame_prefer_messages.v = frame_budget_enabled() && !inbound_ran && tree_frame_work_units() > 0 && pending_msgs
   frame_take_ran_this_frame.v = false
   frame_said_atomic_group.v = 0
-  frame_exec_orders.clear()
+  frame_last_exec_order.v = 0
   if messages_in_empty() && messages_staged_empty() {
     messages_active_skips.clear()
   }
@@ -624,7 +622,7 @@ fn messages_reset() -> Unit {
   frame_prefer_take.v = false
   frame_take_ran_this_frame.v = false
   frame_said_atomic_group.v = 0
-  frame_exec_orders.clear()
+  frame_last_exec_order.v = 0
   if messages_in_empty() && messages_staged_empty() {
     messages_active_skips.clear()
   }
@@ -819,12 +817,14 @@ fn try_said_in_frame(
         tape_line("MSG " + message_line(channel, json, bytes))
         taped = true
       }
+      let ran = signals::ref_new(false)
       let handled = signals::ref_new(false)
       let run_said = fn() {
         if channel_epoch(channel) != ep {
           handled.v = true
           return
         }
+        ran.v = true
         handled.v = said(json, bytes)
       }
       if wrap_event {
@@ -833,12 +833,14 @@ fn try_said_in_frame(
         run_said()
       }
       if handled.v {
+        if ran.v && order > 0 {
+          if order > frame_last_exec_order.v {
+            frame_last_exec_order.v = order
+          }
+          prune_active_skip_target(order)
+        }
         if channel_epoch(channel) == ep {
           messages_handed.v += 1
-          if order > 0 {
-            frame_exec_orders.push(order)
-            prune_active_skip_target(order)
-          }
           if ahead_group > 0 {
             frame_said_atomic_group.v = ahead_group
           }
@@ -846,6 +848,12 @@ fn try_said_in_frame(
         return true
       }
       if channel_epoch(channel) != ep {
+        if ran.v && order > 0 {
+          if order > frame_last_exec_order.v {
+            frame_last_exec_order.v = order
+          }
+          prune_active_skip_target(order)
+        }
         return true
       }
       if frame_budget_exceeded_now() {
@@ -1561,7 +1569,9 @@ fn take_messages() -> Unit {
           for item in batch {
             if channel_epoch(item.channel) == item.epoch {
               if item.order > 0 {
-                frame_exec_orders.push(item.order)
+                if item.order > frame_last_exec_order.v {
+                  frame_last_exec_order.v = item.order
+                }
                 prune_active_skip_target(item.order)
               }
               hand_on(item.channel, item.json, item.bytes, taped=item.taped)
@@ -1589,7 +1599,9 @@ fn take_messages() -> Unit {
     view_event(fn() {
       if channel_epoch(m.channel) == m.epoch {
         if m.order > 0 {
-          frame_exec_orders.push(m.order)
+          if m.order > frame_last_exec_order.v {
+            frame_last_exec_order.v = m.order
+          }
           prune_active_skip_target(m.order)
         }
         hand_on(m.channel, m.json, m.bytes, taped=m.taped)

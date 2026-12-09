@@ -1676,7 +1676,7 @@ let frame_take_ran_this_frame : signals::Ref[Bool] = signals::ref_new(false)
 
 let frame_said_atomic_group : signals::Ref[Int] = signals::ref_new(0)
 
-let frame_exec_orders : Array[Int] = []
+let frame_last_exec_order : signals::Ref[Int] = signals::ref_new(0)
 
 let messages_active_skips : Array[(Int, Int, String, Int)] = []
 
