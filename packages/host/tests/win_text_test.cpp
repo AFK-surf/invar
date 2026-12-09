@@ -6,16 +6,18 @@
 //   win_text_test.exe
 // Verifies:
 // 1. fine_cover_from_sum / fine_downsample_nogrow match float rounding for all 0..4080 sums.
-// 2. draw_fine with grow <= 0 allocates no float buffers, and with grow > 0 reuses Target::fine_a (no fine_g).
+// 2. draw_fine grows (grow > 0) straight from the locked bitmap: bit-exact with the reference, no buffer kept.
 // 3. drawn_ahead never blocks when drawing_mask has the requested phase set; it marks skip_mask and the worker frees
 //    its picture safely.
 // 4. mb_host_glyphs_ahead and rasterize ask for one phase only on first sight, and for the remaining ones only on a
 //    second distinct subpixel phase.
 // 5. ColorProbe tells colour and weight as an unconditional probe does.
-// 6. Target::rt is made only when draw_fine is not taken, and its failure zeroes Drawn.
+// 6. Target::rt is made only when draw_fine fails (never for gray text), and its failure zeroes Drawn.
 // 7. All 4 subpixel phases draw the same bytes from a reused ClusterBounds as from a fresh one.
 // 8. Diagonal fractions (style & 128): a typography of their own with frac, apart from tabular's and with it; keys apart
 //    from style 0's; "1/2" shaped with it no wider than without.
+// 9. Every scale and size on the 4x fine gray path (no hinted small path, no step at 15 px/em); the grow path timed
+//    against the old float-buffer one.
 // The threads ahead are not started (MB_WIN_AHEAD_NO_THREADS): the queues are read and drained here.
 #define MB_WIN_AHEAD_NO_THREADS 1
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -116,22 +118,23 @@ static void test_fine_math_and_reuse(void) {
   measure_bounds(l, 400, &cb);
   int pw = 24, ph = 32;
   uint8_t *out = (uint8_t *)calloc((size_t)pw * ph, 4);
-  CHECK(main_target.fine_a == NULL && main_target.fine_cap == 0);
   CHECK(draw_fine(l, 2.0, cb.x0, cb.y0, 0.0, pw, ph, 0.0, &main_target, out));
-  CHECK(main_target.fine_a == NULL && main_target.fine_cap == 0);
   int nonzero = 0;
   for (int i = 0; i < pw * ph; i++) {
     if (out[i * 4 + 3] > 0) nonzero++;
   }
   CHECK(nonzero > 0);
 
-  // Now with grow > 0: allocates once, then reuses the exact same pointer for same/smaller dimensions.
+  // Now with grow > 0: more ink than without, the same picture for the same draw (nothing held between draws).
+  long ink0 = 0, ink1 = 0;
+  for (int i = 0; i < pw * ph; i++) ink0 += out[i * 4 + 3];
   CHECK(draw_fine(l, 2.0, cb.x0, cb.y0, 0.0, pw, ph, 0.5, &main_target, out));
-  float *pa = main_target.fine_a;
-  size_t pcap = main_target.fine_cap;
-  CHECK(pa != NULL && pcap >= (size_t)(pw * FINE) * (size_t)(ph * FINE));
-  CHECK(draw_fine(l, 2.0, cb.x0, cb.y0, 0.0, pw - 2, ph - 2, 0.5, &main_target, out));
-  CHECK(main_target.fine_a == pa && main_target.fine_cap == pcap);
+  for (int i = 0; i < pw * ph; i++) ink1 += out[i * 4 + 3];
+  CHECK(ink1 > ink0);
+  uint8_t *again = (uint8_t *)calloc((size_t)pw * ph, 4);
+  CHECK(draw_fine(l, 2.0, cb.x0, cb.y0, 0.0, pw, ph, 0.5, &main_target, again));
+  CHECK(memcmp(out, again, (size_t)pw * ph * 4) == 0);
+  free(again);
   free(out);
 }
 
@@ -170,12 +173,11 @@ static void ref_fine_downsample_grow(const uint8_t *src, UINT stride, int pw, in
   free(g);
 }
 
-static void check_fine_grow_pair(const uint8_t *src, UINT stride, int pw, int ph, double grow, float **buf,
-                                 size_t *cap) {
+static void check_fine_grow_pair(const uint8_t *src, UINT stride, int pw, int ph, double grow) {
   size_t out_bytes = (size_t)pw * (size_t)ph * 4;
   uint8_t *got = (uint8_t *)calloc(out_bytes, 1);
   uint8_t *want = (uint8_t *)calloc(out_bytes, 1);
-  CHECK(fine_downsample_grow(src, stride, pw, ph, grow, buf, cap, got));
+  fine_downsample_grow(src, stride, pw, ph, grow, got);
   ref_fine_downsample_grow(src, stride, pw, ph, grow, want);
   CHECK(memcmp(got, want, out_bytes) == 0);
   free(got);
@@ -183,8 +185,6 @@ static void check_fine_grow_pair(const uint8_t *src, UINT stride, int pw, int ph
 }
 
 static void test_fine_downsample_grow_bit_exact(void) {
-  float *buf = NULL;
-  size_t cap = 0;
 
   // 1. 1x1 cell (4x4 fine) with mixed gray levels.
   {
@@ -196,7 +196,7 @@ static void test_fine_downsample_grow_bit_exact(void) {
       src[i * 4 + 2] = g;
       src[i * 4 + 3] = 255;
     }
-    check_fine_grow_pair(src, FINE * 4, 1, 1, 0.35, &buf, &cap);
+    check_fine_grow_pair(src, FINE * 4, 1, 1, 0.35);
   }
 
   // 2. All-white (empty) and all-black (solid) 8x8 pixel cells.
@@ -206,9 +206,9 @@ static void test_fine_downsample_grow_bit_exact(void) {
     UINT stride = (UINT)(fw * 4);
     uint8_t *src = (uint8_t *)malloc((size_t)fh * stride);
     memset(src, 255, (size_t)fh * stride);
-    check_fine_grow_pair(src, stride, pw, ph, 0.5, &buf, &cap);
+    check_fine_grow_pair(src, stride, pw, ph, 0.5);
     memset(src, 0, (size_t)fh * stride);
-    check_fine_grow_pair(src, stride, pw, ph, 0.5, &buf, &cap);
+    check_fine_grow_pair(src, stride, pw, ph, 0.5);
 
     // 3. Thin diagonal line (edge pixels with gradients).
     memset(src, 255, (size_t)fh * stride);
@@ -222,7 +222,7 @@ static void test_fine_downsample_grow_bit_exact(void) {
         p[3] = 255;
       }
     }
-    check_fine_grow_pair(src, stride, pw, ph, 0.45, &buf, &cap);
+    check_fine_grow_pair(src, stride, pw, ph, 0.45);
     free(src);
   }
 
@@ -267,7 +267,7 @@ static void test_fine_downsample_grow_bit_exact(void) {
             BYTE *src = NULL;
             lock->GetStride(&stride);
             lock->GetDataPointer(&bytes, &src);
-            check_fine_grow_pair(src, stride, pw, ph, grow, &buf, &cap);
+            check_fine_grow_pair(src, stride, pw, ph, grow);
             dw_checked++;
             lock->Release();
           }
@@ -277,7 +277,111 @@ static void test_fine_downsample_grow_bit_exact(void) {
     }
     CHECK(dw_checked == 6);
   }
+}
+
+// The grow path as it was (a float copy of the whole fine cover first, kept in a buffer), for the timing beside it.
+static bool old_fine_downsample_grow(const uint8_t *src, UINT stride, int pw, int ph, double grow, float **fine_a_buf,
+                                 size_t *fine_cap, uint8_t *px) {
+  int fw = pw * FINE, fh = ph * FINE;
+  size_t need = (size_t)fw * (size_t)fh;
+  if (need > *fine_cap) {
+    float *na = (float *)realloc(*fine_a_buf, sizeof(float) * need);
+    if (!na) return false;
+    *fine_a_buf = na;
+    *fine_cap = need;
+  }
+  // the cover, 0..1 (black on white at linear gamma: 255 less the green)
+  float *a = *fine_a_buf;
+  for (int y = 0; y < fh; y++) {
+    const uint8_t *s = src + (size_t)y * stride;
+    float *arow = a + (size_t)y * fw;
+    for (int x = 0; x < fw; x++) arow[x] = (255 - s[x * 4 + 1]) / 255.0f;
+  }
+  // (the step: an edge's cover goes from 0 to 1 within a fine pixel, where a central difference is a half; δ twice
+  // the distance moved)
+  float delta = (float)(2.0 * grow);
+  for (int y = 0; y < ph; y++) {
+    for (int x = 0; x < pw; x++) {
+      float sum = 0.0f;
+      int fy0 = y * FINE;
+      int fx0 = x * FINE;
+      for (int j = 0; j < FINE; j++) {
+        int fy = fy0 + j;
+        const float *row = a + (size_t)fy * fw;
+        const float *row_u = fy > 0 ? row - fw : NULL;
+        const float *row_d = fy + 1 < fh ? row + fw : NULL;
+        for (int k = 0; k < FINE; k++) {
+          int fx = fx0 + k;
+          float a_c = row[fx];
+          if (a_c >= 1.0f) {
+            sum += 1.0f;
+            continue;
+          }
+          float xl = fx > 0 ? row[fx - 1] : 0.0f;
+          float xr = fx + 1 < fw ? row[fx + 1] : 0.0f;
+          float yu = row_u ? row_u[fx] : 0.0f;
+          float yd = row_d ? row_d[fx] : 0.0f;
+          if (xr == xl && yd == yu) {
+            sum += a_c;
+            continue;
+          }
+          float gx = (xr - xl) * 0.5f;
+          float gy = (yd - yu) * 0.5f;
+          float v = a_c + delta * sqrtf(gx * gx + gy * gy);
+          sum += v > 1.0f ? 1.0f : v;
+        }
+      }
+      int c = (int)(sum * (255.0f / (FINE * FINE)) + 0.5f);
+      uint8_t *o = px + ((size_t)y * pw + x) * 4;
+      o[0] = o[1] = o[2] = o[3] = (uint8_t)(c > 255 ? 255 : c);
+    }
+  }
+  return true;
+}
+
+// Times fine_downsample_grow against the old float-buffer version on a 48 x 40 px cluster of real glyph-like strokes.
+static void bench_fine_downsample_grow(void) {
+  const int pw = 48, ph = 40, fw = pw * FINE, fh = ph * FINE;
+  UINT stride = (UINT)(fw * 4);
+  uint8_t *src = (uint8_t *)malloc((size_t)fh * stride);
+  for (int y = 0; y < fh; y++) {
+    for (int x = 0; x < fw; x++) {
+      // vertical and horizontal stems with soft edges, a diagonal, white between
+      int g = 255;
+      int sx = x % 40, sy = y % 36;
+      if (sx >= 10 && sx < 22) g = 0;
+      else if (sx == 9 || sx == 22) g = 128;
+      if (sy >= 6 && sy < 14) g = 0;
+      int dd = (x - y + 400) % 50;
+      if (dd < 6) g = 0;
+      uint8_t *p = src + (size_t)y * stride + (size_t)x * 4;
+      p[0] = p[1] = p[2] = (uint8_t)g;
+      p[3] = 255;
+    }
+  }
+  uint8_t *out_new = (uint8_t *)malloc((size_t)pw * ph * 4), *out_old = (uint8_t *)malloc((size_t)pw * ph * 4);
+  float *buf = NULL;
+  size_t cap = 0;
+  const int N = 400;
+  LARGE_INTEGER f, t0, t1, t2;
+  QueryPerformanceFrequency(&f);
+  old_fine_downsample_grow(src, stride, pw, ph, 0.3, &buf, &cap, out_old);
+  fine_downsample_grow(src, stride, pw, ph, 0.3, out_new);
+  CHECK(memcmp(out_new, out_old, (size_t)pw * ph * 4) == 0);
+  QueryPerformanceCounter(&t0);
+  for (int i = 0; i < N; i++) old_fine_downsample_grow(src, stride, pw, ph, 0.3, &buf, &cap, out_old);
+  QueryPerformanceCounter(&t1);
+  for (int i = 0; i < N; i++) fine_downsample_grow(src, stride, pw, ph, 0.3, out_new);
+  QueryPerformanceCounter(&t2);
+  double us_old = (t1.QuadPart - t0.QuadPart) * 1e6 / f.QuadPart / N;
+  double us_new = (t2.QuadPart - t1.QuadPart) * 1e6 / f.QuadPart / N;
+  printf("win_text: fine_downsample_grow 48x40 px: old %.1f us (float buffer %zu KB), new %.1f us (no buffer), x%.2f\n",
+         us_old, cap * sizeof(float) / 1024, us_new, us_old / us_new);
+  CHECK(us_new < us_old * 1.25);
   free(buf);
+  free(src);
+  free(out_new);
+  free(out_old);
 }
 
 static void drain_ahead_queues_test(void) {
@@ -460,7 +564,6 @@ static void target_release_test(Target *t) {
   if (t->fine_black) t->fine_black->Release();
   if (t->fine_rt) t->fine_rt->Release();
   if (t->fine_bitmap) t->fine_bitmap->Release();
-  free(t->fine_a);
   *t = {};
 }
 
@@ -513,7 +616,7 @@ static void test_lazy_target_and_failure_zero(void) {
   ClusterBounds cb = {};
   measure_bounds(l, 400, &cb);
 
-  // 1. draw_fine path (2.0x >= 15px and all 1.0x sizes) must NOT initialize t.rt or t.bitmap.
+  // 1. draw_fine path (every scale and size) must NOT initialize t.rt or t.bitmap.
   Target t = {};
   t.d2d = d2d;
   t.wic = wic;
@@ -529,15 +632,15 @@ static void test_lazy_target_and_failure_zero(void) {
   CHECK(d_1x.px != NULL && d_1x.pw > 0 && d_1x.ph > 0);
   CHECK(t.rt == NULL && t.bitmap == NULL);
   free(d_1x.px);
-  // At 1.25x with < 15px (10pt = 12.5px), small-gray direct target path stays untouched.
+  // At 1.25x with < 15px (10pt = 12.5px): the fine path too (no hinted direct target any more).
   Drawn d_hi_small = {};
   draw_cluster(l, &cb, 1.25, 0.0, 10.0, 400, &t, &d_hi_small);
   CHECK(d_hi_small.px != NULL && d_hi_small.pw > 0 && d_hi_small.ph > 0);
-  CHECK(t.rt != NULL && t.bitmap != NULL);
+  CHECK(t.rt == NULL && t.bitmap == NULL);
   free(d_hi_small.px);
   target_release_test(&t);
 
-  // 2. Forced target_ensure failure on non-fine path (1.25x, 10pt -> 12.5px < 15.0, t.d2d == NULL) must zero *d.
+  // 2. Forced fine and target failure (1.25x, 10pt -> 12.5px, t.d2d == NULL) must zero *d.
   Target t_fail = {};
   t_fail.d2d = NULL;
   t_fail.wic = wic;
@@ -1310,7 +1413,7 @@ static void test_measure_bounds_reorder_and_nogrow_parity(void) {
   }
 
   // 2. Verify reordered measure_bounds (SetMax before Draw) is bit-exact against old Draw-first RefColorProbe across
-  //    1.0x fine gray, 1.25x small gray (<15px), 2.0x fine gray (>=15px), styles (regular/italic/mono/serif), weights, emoji.
+  //    1.0x, 1.25x (<15px) and 2.0x (>=15px) fine gray, styles (regular/italic/mono/serif), weights, emoji.
   const WCHAR s_a[] = {L'A', 0};
   const WCHAR s_han[] = {0x4E2D, 0};
   const WCHAR s_emoji[] = {0xD83D, 0xDE00, 0};
@@ -2086,7 +2189,7 @@ static void test_text_oom_paths(void) {
 
 // 100% DPI (sc = 1.0) monochrome rendering: unified 4x unhinted grayscale (zero ClearType RGB chroma fringing),
 // Medium (500) synthetic weight works at 100% DPI too, and full-box CJK glyphs at 14pt bold keep aligned vertical ink
-// bounds without TrueType vertical-hinting bounce (while 125%+ <15px retains params_gray_small bit-exact).
+// bounds without TrueType vertical-hinting bounce.
 static void test_100pct_unhinted_grayscale_and_baseline_alignment(void) {
   init();
   if (!dw || !d2d || !wic) return;
@@ -2181,9 +2284,117 @@ static void test_100pct_unhinted_grayscale_and_baseline_alignment(void) {
          cjk_checked, min_top, max_top, min_bot, max_bot);
 }
 
+// Every scale (1.25x to 2x) and every size, small ones included, takes the 4x fine unhinted gray path: gray masks only, no
+// direct target made, the ink of a size just under 15 px/em and just over it the same for its size (no step where the
+// hinted small path used to begin), and full-box CJK glyphs at small sizes aligned without hinting's vertical bounce.
+static void test_all_scales_fine_gray_no_step(void) {
+  init();
+  if (!dw || !d2d || !wic) return;
+  Target t = {};
+  t.d2d = d2d;
+  t.wic = wic;
+  const double scales[4] = {1.25, 1.5, 1.75, 2.0};
+  const double sizes[5] = {9.0, 10.0, 11.0, 12.0, 13.0};
+  const WCHAR chars[4] = {L'H', L'g', 0x4E2D, 0x6C38};
+  int drawn = 0;
+  for (int si = 0; si < 4; si++) {
+    for (int zi = 0; zi < 5; zi++) {
+      for (int ci = 0; ci < 4; ci++) {
+        WCHAR ch[2] = {chars[ci], 0};
+        IDWriteTextLayout *l = make_layout(ch, 1, sizes[zi], 400, 0);
+        CHECK(l != NULL);
+        if (!l) continue;
+        ClusterBounds cb = {};
+        measure_bounds(l, 400, &cb);
+        Drawn d = {};
+        draw_cluster(l, &cb, scales[si], 0.0, sizes[zi], 400, &t, &d);
+        CHECK(d.px != NULL && !d.color);
+        CHECK(t.rt == NULL && t.bitmap == NULL);
+        if (d.px) {
+          for (int i = 0; i < d.pw * d.ph; i++) {
+            const uint8_t *p = d.px + (size_t)i * 4;
+            CHECK(p[0] == p[1] && p[1] == p[2] && p[2] == p[3]);
+          }
+          drawn++;
+        }
+        free(d.px);
+        l->Release();
+      }
+    }
+  }
+  CHECK(drawn == 4 * 5 * 4);
+
+  // No step at the old 15 px/em line (1.25x: 11.9pt = 14.9 px, 12.1pt = 15.1 px): ink a pt^2 within 4%.
+  const WCHAR line[] = {0x4E2D, 0x6587, 0x6392, 0x7248, L'H', L'a', L'm', L'b', L'u', L'r', L'g', 0};
+  double per_pt2[2] = {0, 0};
+  const double near[2] = {11.9, 12.1};
+  for (int k = 0; k < 2; k++) {
+    long ink = 0;
+    for (int ci = 0; line[ci]; ci++) {
+      WCHAR ch[2] = {line[ci], 0};
+      IDWriteTextLayout *l = make_layout(ch, 1, near[k], 400, 0);
+      if (!l) continue;
+      ClusterBounds cb = {};
+      measure_bounds(l, 400, &cb);
+      Drawn d = {};
+      draw_cluster(l, &cb, 1.25, 0.0, near[k], 400, &t, &d);
+      if (d.px) {
+        for (int i = 0; i < d.pw * d.ph; i++) ink += d.px[i * 4 + 3];
+      }
+      free(d.px);
+      l->Release();
+    }
+    per_pt2[k] = ink / (near[k] * near[k]);
+  }
+  double step = per_pt2[1] / per_pt2[0];
+  CHECK(step > 0.96 && step < 1.04);
+
+  // Full-box CJK at 11pt Bold, 1.25x and 1.5x: ink tops and bottoms within a pixel of one another.
+  const WCHAR han[] = {0x4F60, 0x773C, 0x5149, 0x5F88, 0x6BD2, 0x4ECE, 0x7B2C, 0x539F, 0x7406, 0x770B};
+  const double small_scales[2] = {1.25, 1.5};
+  int spread_ok = 0;
+  for (int si = 0; si < 2; si++) {
+    int min_top = 999, max_top = -999, min_bot = 999, max_bot = -999;
+    for (size_t ci = 0; ci < sizeof han / sizeof han[0]; ci++) {
+      WCHAR ch[2] = {han[ci], 0};
+      IDWriteTextLayout *l = make_layout(ch, 1, 11.0, 700, 0);
+      if (!l) continue;
+      ClusterBounds cb = {};
+      measure_bounds(l, 700, &cb);
+      Drawn d = {};
+      draw_cluster(l, &cb, small_scales[si], 0.0, 11.0, 700, &t, &d);
+      if (d.px) {
+        int oy_px = (int)floor(d.oy * small_scales[si] + 0.5);
+        int top = 999, bot = -999;
+        for (int y = 0; y < d.ph; y++) {
+          for (int x = 0; x < d.pw; x++) {
+            if (d.px[((size_t)y * d.pw + x) * 4 + 3] >= 64) {
+              if (oy_px + y < top) top = oy_px + y;
+              if (oy_px + y > bot) bot = oy_px + y;
+            }
+          }
+        }
+        if (top <= bot) {
+          if (top < min_top) min_top = top;
+          if (top > max_top) max_top = top;
+          if (bot < min_bot) min_bot = bot;
+          if (bot > max_bot) max_bot = bot;
+        }
+      }
+      free(d.px);
+      l->Release();
+    }
+    if (max_top - min_top <= 1 && max_bot - min_bot <= 1) spread_ok++;
+  }
+  CHECK(spread_ok == 2);
+  target_release_test(&t);
+  printf("win_text: all scales fine gray ok (drawn=%d, 14.9/15.1 px/em ink step=%.3f)\n", drawn, step);
+}
+
 int main(void) {
   test_fine_math_and_reuse();
   test_fine_downsample_grow_bit_exact();
+  bench_fine_downsample_grow();
   test_ahead_single_phase_and_nonblocking();
   test_ahead_lookahead_pop_and_fg_flush();
   test_paint_mask_dual_queue_and_first_block_priority();
@@ -2199,6 +2410,7 @@ int main(void) {
   test_perf70_ab_bench();
   test_text_oom_paths();
   test_100pct_unhinted_grayscale_and_baseline_alignment();
+  test_all_scales_fine_gray_no_step();
   if (failed) return 1;
   printf("win_text: ok\n");
   return 0;
