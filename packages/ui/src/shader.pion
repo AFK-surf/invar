@@ -278,6 +278,51 @@ pub fn ShaderTarget::rev(self : ShaderTarget) -> Int {
   self.rev_n
 }
 
+/// Renders a batch of indexed 2D textured triangle meshes into this 8-bit `ShaderTarget` via
+/// `hostapi::mesh_draw_batch` and bumps its reactive revision + window texture damage so bound
+/// `ui::shader_view` nodes repaint with the fresh GPU texture. Rejects float16 targets cleanly.
+pub fn ShaderTarget::draw_mesh_batch(
+  self : ShaderTarget,
+  clear : Bool,
+  verts : FixedArray[Float],
+  n_verts : Int,
+  indices : FixedArray[Int],
+  n_indices : Int,
+  cmds : FixedArray[Float],
+  n_cmds : Int,
+) -> Bool {
+  if !self.alive || self.lid <= 0 || self.f16 {
+    return false
+  }
+  let ok = hostapi::mesh_draw_batch(
+    self.lid,
+    self.pw,
+    self.ph,
+    clear,
+    verts,
+    n_verts,
+    indices,
+    n_indices,
+    cmds,
+    n_cmds,
+  )
+  if ok {
+    self.rev_n = self.rev_n + 1
+    self.rev_sig.set(self.rev_n)
+    let key = shader_target_src_prefix + self.lid.to_string()
+    shader_target_notify_changed(key)
+    let tid = hostapi::layer_tex_base + self.lid
+    bump_layer_tex_rev(tid)
+    let owner_wid = match shader_target_windows.get(key) {
+      Some(w) => w
+      Option::None => window_now.now
+    }
+    mark_window_tex_dirty(owner_wid, tid)
+    hostapi::request_frame()
+  }
+  ok
+}
+
 /// Stable virtual image URI for `View::image` (tracks reactive updates when read inside `View::Live::By`
 /// without allocating a new `images_said` entry per frame).
 pub fn ShaderTarget::src(self : ShaderTarget) -> String {

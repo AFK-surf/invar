@@ -735,6 +735,14 @@ typedef struct {
   const int32_t *tex_ids;
 } MBShaderRunArgs;
 
+typedef struct {
+  int32_t pw, ph, clear;
+  int32_t n_verts, n_indices, n_cmds;
+  const float *verts;
+  const int32_t *indices;
+  const float *cmds;
+} MBMeshDrawArgs;
+
 void mb_images_upload(void);
 
 static int32_t gl_sync_run(void) {
@@ -770,6 +778,13 @@ static int32_t gl_sync_run(void) {
     }
     case 9:
       return gl_layer_read_rgba(sync_ask.id, (uint8_t *)sync_ask.out, sync_ask.count);
+    case 10: {
+      const MBMeshDrawArgs *a = (const MBMeshDrawArgs *)sync_ask.in;
+      if (!a) return 0;
+      if (a->n_cmds > 0) mb_images_upload();
+      return gl_mesh_draw_batch(sync_ask.id, a->pw, a->ph, a->clear, a->verts, a->n_verts,
+                                a->indices, a->n_indices, a->cmds, a->n_cmds);
+    }
   }
   return 0;
 }
@@ -3233,6 +3248,15 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
   if (shader_id <= 0 || target_layer_id <= 0 || pw <= 0 || ph <= 0) return 0;
   MBShaderRunArgs args = {target_layer_id, pw, ph, n_uniforms, n_tex, flags, uniforms, tex_ids};
   return gl_sync(8, shader_id, &args, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+}
+
+int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t ph, int32_t clear,
+                                const float *verts, int32_t n_verts,
+                                const int32_t *indices, int32_t n_indices,
+                                const float *cmds, int32_t n_cmds) {
+  if (target_layer_id <= 0 || pw <= 0 || ph <= 0) return 0;
+  MBMeshDrawArgs args = {pw, ph, clear, n_verts, n_indices, n_cmds, verts, indices, cmds};
+  return gl_sync(10, target_layer_id, &args, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
 }
 
 static double android_mic_now_ms(void) {

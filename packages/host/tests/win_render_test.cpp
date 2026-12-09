@@ -2184,6 +2184,59 @@ static int run_warp_smoke(void) {
     ok &= tg_ok;
   }
 
+  // V17: 2D indexed mesh batch pass (mask_r MAX clipping + premul draw + multiply darkening)
+  {
+    const int MW = 64, MH = 64;
+    // Left half quad [-1..0, -1..1] (verts 0..3), full quad [-1..1, -1..1] (verts 4..7),
+    // top-left quad [-1..0, -1..0] (verts 8..11) in NDC (view = 0, 0, 1, 1; y negated in VS so -1 is top).
+    const float verts[12 * 4] = {
+      -1.0f, -1.0f, 0.0f, 0.0f,  0.0f, -1.0f, 1.0f, 0.0f, -1.0f,  1.0f, 0.0f, 1.0f,  0.0f,  1.0f, 1.0f, 1.0f,
+      -1.0f, -1.0f, 0.0f, 0.0f,  1.0f, -1.0f, 1.0f, 0.0f, -1.0f,  1.0f, 0.0f, 1.0f,  1.0f,  1.0f, 1.0f, 1.0f,
+      -1.0f, -1.0f, 0.0f, 0.0f,  0.0f, -1.0f, 1.0f, 0.0f, -1.0f,  0.0f, 0.0f, 1.0f,  0.0f,  0.0f, 1.0f, 1.0f,
+    };
+    const int32_t idx[6] = {0, 1, 2, 1, 3, 2};
+    // Pass 1: write left-half solid mask into RED channel of layer 901
+    const float mask_cmd[24] = {
+      0.0f, 6.0f, 0.0f, 0.0f, 0.0f, 3.0f, 2.0f, 1.0f,
+      0.0f, 0.0f, 1.0f, 1.0f,
+      0.0f, 0.0f, 0.0f, 0.0f,
+      0.0f, 0.0f, 0.0f, 0.0f,
+      1.0f, 1.0f, 1.0f, 0.0f,
+    };
+    int m1 = mb_host_mesh_draw_batch(901, MW, MH, 1, verts, 12, idx, 6, mask_cmd, 1);
+    // Pass 2: draw full quad tinted (0.2, 0.8, 0.4) masked by layer 901 RED, then multiply top-left by 0.5
+    const float main_cmds[48] = {
+      0.0f, 6.0f, 4.0f, 0.0f, (float)(MB_LAYER_TEX + 901), 0.0f, 0.0f, 1.0f,
+      0.0f, 0.0f, 1.0f, 1.0f,
+      1.0f, 0.0f, 0.0f, 0.0f,
+      0.0f, 0.0f, 0.0f, 0.0f,
+      0.2f, 0.8f, 0.4f, 0.0f,
+      0.0f, 6.0f, 8.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f,
+      0.0f, 0.0f, 1.0f, 1.0f,
+      0.0f, 0.0f, 0.0f, 0.0f,
+      0.0f, 0.0f, 0.0f, 0.0f,
+      0.5f, 0.5f, 0.5f, 0.0f,
+    };
+    int m2 = mb_host_mesh_draw_batch(902, MW, MH, 1, verts, 12, idx, 6, main_cmds, 2);
+    uint8_t px[MW * MH * 4];
+    memset(px, 0, sizeof px);
+    int rb = mb_host_layer_read_rgba(902, px, (int32_t)sizeof px);
+    const uint8_t *p_tl = px + (16 * MW + 16) * 4;
+    const uint8_t *p_bl = px + (48 * MW + 16) * 4;
+    const uint8_t *p_rt = px + (32 * MW + 48) * 4;
+    int v17_ok = m1 == 1 && m2 == 1 && rb == (MW * MH * 4) &&
+                 abs((int)p_bl[0] - 51) <= 2 && abs((int)p_bl[1] - 204) <= 2 && abs((int)p_bl[2] - 102) <= 2 && p_bl[3] == 255 &&
+                 abs((int)p_tl[0] - 26) <= 2 && abs((int)p_tl[1] - 102) <= 2 && abs((int)p_tl[2] - 51) <= 2 && p_tl[3] == 255 &&
+                 p_rt[0] == 0 && p_rt[1] == 0 && p_rt[2] == 0 && p_rt[3] == 0;
+    printf("  [%s] V17-MeshDrawBatch: bl=%d/%d/%d/%d tl=%d/%d/%d/%d rt=%d/%d/%d/%d\n",
+           v17_ok ? "PASS" : "FAIL",
+           p_bl[0], p_bl[1], p_bl[2], p_bl[3],
+           p_tl[0], p_tl[1], p_tl[2], p_tl[3],
+           p_rt[0], p_rt[1], p_rt[2], p_rt[3]);
+    mb_host_layer_destroy(901);
+    mb_host_layer_destroy(902);
+    ok &= v17_ok;
+  }
   return ok;
 }
 

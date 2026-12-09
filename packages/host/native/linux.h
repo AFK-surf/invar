@@ -82,6 +82,10 @@ void mb_host_shader_destroy(int32_t id);
 int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t pw, int32_t ph,
                            const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t n_tex,
                            int32_t flags);
+int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t ph, int32_t clear,
+                                const float *verts, int32_t n_verts,
+                                const int32_t *indices, int32_t n_indices,
+                                const float *cmds, int32_t n_cmds);
 int32_t mb_host_mic_start(int32_t bands);
 void mb_host_mic_stop(void);
 int32_t mb_host_mic_poll(double *out, int32_t max_len);

@@ -1553,6 +1553,38 @@ export function attachHostBridge(rt, perfHooks = {}) {
       }
       return H.shaderRun(shaderId | 0, targetLayerId | 0, physW | 0, physH | 0, u, nu, tids, nt, flags | 0) ? 1 : 0;
     },
+    mb_web_mesh_draw_batch(targetLayerId, physW, physH, clear, vertsPtr, nVerts, idxPtr, nIndices, cmdsPtr, nCmds) {
+      const H = host();
+      if (!H || !H.meshDrawBatch) return 0;
+      const nv = nVerts | 0;
+      const ni = nIndices | 0;
+      const nc = nCmds | 0;
+      if (nv < 0 || ni < 0 || nc < 0) return 0;
+      const mem = rt.getMemory();
+      if ((nv > 0 || ni > 0 || nc > 0) && !mem) return 0;
+      let verts = null;
+      if (nv > 0) {
+        const vp = Number(vertsPtr);
+        if (!vp || vp < 0 || (vp & 3) !== 0 || nv > Math.floor((mem.buffer.byteLength - vp) / 16)) return 0;
+        verts = new Float32Array(mem.buffer, vp, nv * 4);
+      }
+      let indices = null;
+      if (ni > 0) {
+        const ip = Number(idxPtr);
+        if (!ip || ip < 0 || (ip & 3) !== 0 || ni > Math.floor((mem.buffer.byteLength - ip) / 4)) return 0;
+        indices = new Int32Array(mem.buffer, ip, ni);
+      }
+      let cmds = null;
+      if (nc > 0) {
+        const cp = Number(cmdsPtr);
+        if (!cp || cp < 0 || (cp & 3) !== 0 || nc > Math.floor((mem.buffer.byteLength - cp) / 96)) return 0;
+        cmds = new Float32Array(mem.buffer, cp, nc * 24);
+      }
+      return H.meshDrawBatch(
+        targetLayerId | 0, physW | 0, physH | 0, (clear | 0) !== 0,
+        verts, nv, indices, ni, cmds, nc,
+      ) ? 1 : 0;
+    },
     mb_web_mic_start(bands) {
       const H = host();
       return H && H.micStart ? (H.micStart(bands | 0) ? 1 : 0) : 0;

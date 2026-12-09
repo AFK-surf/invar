@@ -6747,6 +6747,11 @@ static MBGlCustomShader *gl_shaders;
 static int gl_shaders_n, gl_shaders_cap;
 static GLuint gl_shader_vao;
 static int gl_f16_rt_ok = -1;
+static GLuint gl_mesh_prog;
+static GLuint gl_mesh_vao, gl_mesh_vbo, gl_mesh_ibo;
+static GLint gl_mesh_u_view = -1, gl_mesh_u_sel1 = -1, gl_mesh_u_sel2 = -1;
+static GLint gl_mesh_u_tint = -1, gl_mesh_u_params = -1, gl_mesh_u_flip = -1;
+static GLint gl_mesh_u_t0 = -1, gl_mesh_u_t1 = -1;
 
 static GLuint mb_layer_gl_tex(int id) {
   for (int i = 0; i < gl_layers_n; i++)
@@ -6763,6 +6768,8 @@ static void gl_layers_lost(void) {
   }
   gl_shader_vao = 0;
   gl_f16_rt_ok = -1;
+  gl_mesh_prog = 0;
+  gl_mesh_vao = gl_mesh_vbo = gl_mesh_ibo = 0;
 }
 
 static void gl_layer_destroy(int32_t id) {
@@ -7288,6 +7295,284 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
   glActiveTexture(GL_TEXTURE0);
   glBindVertexArray(0);
   glUseProgram(0);
+  glEnable(GL_BLEND);
+  glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
+  glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fb);
+  prog_now = 0;
+  prog_cur = NULL;
+  slots_invalidate_layer(target_layer_id);
+  canvas_ok = 0;
+  return 1;
+}
+
+static int gl_mesh_ensure_prog(void) {
+  if (gl_mesh_prog && gl_mesh_vao && gl_mesh_vbo && gl_mesh_ibo) return 1;
+  static const char *kVS =
+      "#version 300 es\n"
+      "precision highp float;\n"
+      "layout(location=0) in vec2 a_pos;\n"
+      "layout(location=1) in vec2 a_uv;\n"
+      "uniform vec4 u_view;\n"
+      "out vec2 v_uv;\n"
+      "out vec2 v_ndc;\n"
+      "void main() {\n"
+      "  vec2 p = vec2((a_pos.x - u_view.x) * u_view.z, -(a_pos.y - u_view.y) * u_view.w);\n"
+      "  gl_Position = vec4(p, 0.0, 1.0);\n"
+      "  v_uv = a_uv;\n"
+      "  v_ndc = p;\n"
+      "}\n";
+  static const char *kFS =
+      "#version 300 es\n"
+      "precision highp float;\n"
+      "in vec2 v_uv;\n"
+      "in vec2 v_ndc;\n"
+      "uniform vec4 u_sel1;\n"
+      "uniform vec4 u_sel2;\n"
+      "uniform vec4 u_tint;\n"
+      "uniform vec4 u_params;\n"
+      "uniform vec2 u_flip;\n"
+      "uniform sampler2D u_t0;\n"
+      "uniform sampler2D u_t1;\n"
+      "out vec4 o_col;\n"
+      "void main() {\n"
+      "  vec2 uv0 = vec2(v_uv.x, u_flip.x > 0.5 ? (1.0 - v_uv.y) : v_uv.y);\n"
+      "  vec4 c = u_params.y > 0.5 ? texture(u_t0, uv0) : vec4(1.0);\n"
+      "  c = vec4(c.rgb * u_tint.rgb, c.a);\n"
+      "  float mode = u_params.x;\n"
+      "  float alpha = u_tint.a;\n"
+      "  if (mode > 1.5) {\n"
+      "    float a = c.a * alpha;\n"
+      "    o_col = vec4(a, a, a, a);\n"
+      "    return;\n"
+      "  }\n"
+      "  float f = 1.0;\n"
+      "  float s1 = dot(u_sel1, vec4(1.0));\n"
+      "  float s2 = dot(u_sel2, vec4(1.0));\n"
+      "  if (s1 > 0.5 || s2 > 0.5) {\n"
+      "    vec2 scr = vec2(v_ndc.x * 0.5 + 0.5, u_flip.y > 0.5 ? (v_ndc.y * 0.5 + 0.5) : (0.5 - v_ndc.y * 0.5));\n"
+      "    vec4 m = texture(u_t1, clamp(scr, vec2(0.0), vec2(1.0)));\n"
+      "    if (s1 > 0.5) f *= dot(m, u_sel1);\n"
+      "    if (s2 > 0.5) f *= dot(m, u_sel2);\n"
+      "  }\n"
+      "  c *= alpha * f;\n"
+      "  if (mode > 0.5) {\n"
+      "    o_col = vec4(vec3(1.0 - c.a) + c.rgb, 1.0);\n"
+      "    return;\n"
+      "  }\n"
+      "  o_col = c;\n"
+      "}\n";
+  GLuint vs = glCreateShader(GL_VERTEX_SHADER);
+  glShaderSource(vs, 1, &kVS, NULL);
+  glCompileShader(vs);
+  GLint ok = 0;
+  glGetShaderiv(vs, GL_COMPILE_STATUS, &ok);
+  if (!ok) { glDeleteShader(vs); return 0; }
+  GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
+  glShaderSource(fs, 1, &kFS, NULL);
+  glCompileShader(fs);
+  glGetShaderiv(fs, GL_COMPILE_STATUS, &ok);
+  if (!ok) { glDeleteShader(vs); glDeleteShader(fs); return 0; }
+  GLuint p = glCreateProgram();
+  glAttachShader(p, vs);
+  glAttachShader(p, fs);
+  glLinkProgram(p);
+  glDeleteShader(vs);
+  glDeleteShader(fs);
+  glGetProgramiv(p, GL_LINK_STATUS, &ok);
+  if (!ok) { glDeleteProgram(p); return 0; }
+  if (gl_mesh_prog) glDeleteProgram(gl_mesh_prog);
+  gl_mesh_prog = p;
+  gl_mesh_u_view = glGetUniformLocation(p, "u_view");
+  gl_mesh_u_sel1 = glGetUniformLocation(p, "u_sel1");
+  gl_mesh_u_sel2 = glGetUniformLocation(p, "u_sel2");
+  gl_mesh_u_tint = glGetUniformLocation(p, "u_tint");
+  gl_mesh_u_params = glGetUniformLocation(p, "u_params");
+  gl_mesh_u_flip = glGetUniformLocation(p, "u_flip");
+  gl_mesh_u_t0 = glGetUniformLocation(p, "u_t0");
+  gl_mesh_u_t1 = glGetUniformLocation(p, "u_t1");
+  if (!gl_mesh_vao) glGenVertexArrays(1, &gl_mesh_vao);
+  if (!gl_mesh_vbo) glGenBuffers(1, &gl_mesh_vbo);
+  if (!gl_mesh_ibo) glGenBuffers(1, &gl_mesh_ibo);
+  return 1;
+}
+
+static int gl_mesh_f32_exact_int(float f, int32_t *out) {
+  if (!(f == f) || f < -16777216.0f || f > 16777216.0f) return 0;
+  int32_t v = (int32_t)f;
+  if ((float)v != f) return 0;
+  *out = v;
+  return 1;
+}
+
+static int32_t gl_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t ph, int32_t clear,
+                                  const float *verts, int32_t n_verts,
+                                  const int32_t *indices, int32_t n_indices,
+                                  const float *cmds, int32_t n_cmds) {
+  if (target_layer_id <= 0 || pw <= 0 || ph <= 0) return 0;
+  if (n_verts < 0 || n_indices < 0 || n_cmds < 0) return 0;
+  if (n_verts > 0 && !verts) return 0;
+  if (n_indices > 0 && !indices) return 0;
+  if (n_cmds > 0 && !cmds) return 0;
+  int32_t target_tid = MB_LAYER_TEX + target_layer_id;
+  for (int32_t i = 0; i < n_cmds; i++) {
+    const float *c = cmds + (size_t)i * 24;
+    int32_t io = 0, ic = 0, bv = 0, t0 = 0, t1 = 0, bm = 0, sm = 0;
+    if (!gl_mesh_f32_exact_int(c[0], &io) || !gl_mesh_f32_exact_int(c[1], &ic) ||
+        !gl_mesh_f32_exact_int(c[2], &bv) || !gl_mesh_f32_exact_int(c[3], &t0) ||
+        !gl_mesh_f32_exact_int(c[4], &t1) || !gl_mesh_f32_exact_int(c[5], &bm) ||
+        !gl_mesh_f32_exact_int(c[6], &sm)) return 0;
+    if (t0 == target_tid || t1 == target_tid) return 0;
+    if (bm < 0 || bm > 6 || sm < 0 || sm > 2) return 0;
+    if (ic < 3 || io < 0 || ic > n_indices - io || bv < 0 || bv >= n_verts) return 0;
+    int32_t max_rel = n_verts - bv;
+    for (int32_t k = 0; k < ic; k++) {
+      int32_t idx = indices[io + k];
+      if (idx < 0 || idx >= max_rel) return 0;
+    }
+  }
+  if (!gl_mesh_ensure_prog()) return 0;
+
+  MBOffLayer *L = NULL;
+  for (int i = 0; i < gl_layers_n; i++) {
+    if (gl_layers[i].id == target_layer_id) { L = &gl_layers[i]; break; }
+  }
+  if (L && L->tex && L->is_f16 != 0) return 0;
+  if (!L) {
+    if (gl_layers_n == gl_layers_cap) {
+      int ncap = gl_layers_cap ? gl_layers_cap * 2 : 16;
+      MBOffLayer *grown = (MBOffLayer *)realloc(gl_layers, (size_t)ncap * sizeof(MBOffLayer));
+      if (!grown) return 0;
+      gl_layers = grown;
+      gl_layers_cap = ncap;
+    }
+    L = &gl_layers[gl_layers_n++];
+    memset(L, 0, sizeof *L);
+    L->id = target_layer_id;
+  }
+
+  GLint prev_fb = 0;
+  GLint prev_vp[4] = {0, 0, 0, 0};
+  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fb);
+  glGetIntegerv(GL_VIEWPORT, prev_vp);
+
+  int fresh = 0;
+  if (!L->fb || L->pw != pw || L->ph != ph) {
+    fresh = 1;
+    if (L->fb) glDeleteFramebuffers(1, &L->fb);
+    if (L->tex) glDeleteTextures(1, &L->tex);
+    L->fb = L->tex = 0; L->pw = L->ph = 0; L->is_f16 = 0;
+    glGenTextures(1, &L->tex);
+    glBindTexture(GL_TEXTURE_2D, L->tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, pw, ph);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenFramebuffers(1, &L->fb);
+    glBindFramebuffer(GL_FRAMEBUFFER, L->fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, L->tex, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+      glDeleteFramebuffers(1, &L->fb);
+      glDeleteTextures(1, &L->tex);
+      L->fb = L->tex = 0;
+      glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fb);
+      return 0;
+    }
+    L->pw = pw; L->ph = ph; L->is_f16 = 0;
+  }
+
+  glBindFramebuffer(GL_FRAMEBUFFER, L->fb);
+  glViewport(0, 0, pw, ph);
+  glDisable(GL_SCISSOR_TEST);
+  glDisable(GL_CULL_FACE);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  if (clear || fresh) {
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+  }
+  if (n_cmds > 0 && n_verts > 0 && n_indices > 0) {
+    glEnable(GL_BLEND);
+    glUseProgram(gl_mesh_prog);
+    glBindVertexArray(gl_mesh_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, gl_mesh_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)n_verts * 4 * sizeof(float)), verts, GL_STREAM_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl_mesh_ibo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)n_indices * sizeof(int32_t)), indices, GL_STREAM_DRAW);
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    if (gl_mesh_u_t0 >= 0) glUniform1i(gl_mesh_u_t0, 0);
+    if (gl_mesh_u_t1 >= 0) glUniform1i(gl_mesh_u_t1, 1);
+    int cur_bm = -1;
+    int32_t cur_bv = -1;
+    for (int32_t i = 0; i < n_cmds; i++) {
+      const float *c = cmds + (size_t)i * 24;
+      int32_t io = (int32_t)c[0];
+      int32_t ic = (int32_t)c[1];
+      int32_t bv = (int32_t)c[2];
+      if (ic < 3 || io < 0 || io + ic > n_indices || bv < 0 || bv >= n_verts) continue;
+      int32_t t0 = (int32_t)c[3];
+      int32_t t1 = (int32_t)c[4];
+      int32_t bm = (int32_t)c[5];
+      if (bm < 0 || bm > 6) bm = 0;
+      if (bm != cur_bm) {
+        if (bm == 0) {
+          glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+          glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+          glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        } else if (bm == 1) {
+          glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+          glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+          glBlendFuncSeparate(GL_DST_COLOR, GL_ZERO, GL_ZERO, GL_ONE);
+        } else if (bm == 2) {
+          glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+          glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+          glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ONE, GL_ONE);
+        } else {
+          glColorMask(bm == 3 ? GL_TRUE : GL_FALSE, bm == 4 ? GL_TRUE : GL_FALSE,
+                      bm == 5 ? GL_TRUE : GL_FALSE, bm == 6 ? GL_TRUE : GL_FALSE);
+          glBlendEquationSeparate(GL_MAX, GL_MAX);
+          glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ONE, GL_ONE);
+        }
+        cur_bm = bm;
+      }
+      if (bv != cur_bv) {
+        uintptr_t base_off = (uintptr_t)bv * 16u;
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, (const void *)base_off);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, (const void *)(base_off + 8u));
+        cur_bv = bv;
+      }
+      if (gl_mesh_u_view >= 0) glUniform4f(gl_mesh_u_view, c[8], c[9], c[10], c[11]);
+      if (gl_mesh_u_sel1 >= 0) glUniform4f(gl_mesh_u_sel1, c[12], c[13], c[14], c[15]);
+      if (gl_mesh_u_sel2 >= 0) glUniform4f(gl_mesh_u_sel2, c[16], c[17], c[18], c[19]);
+      if (gl_mesh_u_tint >= 0) glUniform4f(gl_mesh_u_tint, c[20], c[21], c[22], c[7]);
+      if (gl_mesh_u_params >= 0) glUniform4f(gl_mesh_u_params, c[6], t0 > 0 ? 1.0f : 0.0f, 0.0f, 0.0f);
+      if (gl_mesh_u_flip >= 0) glUniform2f(gl_mesh_u_flip, t0 > MB_LAYER_TEX ? 1.0f : 0.0f, t1 > MB_LAYER_TEX ? 1.0f : 0.0f);
+      GLuint t0_gl = 0;
+      if (t0 > MB_LAYER_TEX) t0_gl = mb_layer_gl_tex(t0 - MB_LAYER_TEX);
+      else if (t0 > 0) t0_gl = image_tex(t0);
+      GLuint t1_gl = 0;
+      if (t1 > MB_LAYER_TEX) t1_gl = mb_layer_gl_tex(t1 - MB_LAYER_TEX);
+      else if (t1 > 0) t1_gl = image_tex(t1);
+      GLuint tex0 = t0_gl ? t0_gl : stand_tex;
+      GLuint tex1 = t1_gl ? t1_gl : stand_tex;
+      glActiveTexture(GL_TEXTURE0);
+      glBindTexture(GL_TEXTURE_2D, tex0);
+      glActiveTexture(GL_TEXTURE1);
+      glBindTexture(GL_TEXTURE_2D, tex1);
+      glDrawElements(GL_TRIANGLES, ic, GL_UNSIGNED_INT, (const void *)((uintptr_t)io * sizeof(uint32_t)));
+    }
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, stand_tex);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, stand_tex);
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    glUseProgram(0);
+  }
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+  glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   glEnable(GL_BLEND);
   glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
   glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fb);

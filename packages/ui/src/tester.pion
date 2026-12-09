@@ -757,6 +757,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     host_outside.v = Some(hostapi::host())
     host_ext_outside.v = Some(hostapi::host_ext())
     hostapi::save_shader_hooks()
+    hostapi::save_mesh_hook()
     hostapi::save_mic_hooks()
     hostapi::save_layer_read_hook()
     hostapi::save_tilt_hooks()
