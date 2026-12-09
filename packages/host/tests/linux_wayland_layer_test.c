@@ -982,7 +982,8 @@ static void scenario_v4_full(SharedLog *log) {
   mb_linux_test_bind_window_slot_opts(1, pop, 1, 0, 3, 0);
 
   // Case A: set_frame BEFORE initial show -> (40, 40, 260, 320) on output 0.
-  // Must grab EXCLUSIVE initially -> receive wl_keyboard.enter -> immediately drop to ON_DEMAND (2).
+  // Activatable overlay uses EXCLUSIVE (1) keyboard interactivity while visible so compositors
+  // deliver immediate keyboard input without bouncing focus back to the prior toplevel.
   mb_host_window_set_frame(1, 40.0, 40.0, 260.0, 320.0);
   mb_host_window_set_visible(1, 1);
   pump_gtk(120);
@@ -990,10 +991,9 @@ static void scenario_v4_full(SharedLog *log) {
   CHECK(log->xdg_toplevels_created == 3);  // did NOT create xdg_toplevel for wid=1!
   CHECK(log->layer_surfaces_created == 1);
   CHECK(log->kb_enter_count >= 1);
-  CHECK(log->commit_count >= 2);
-  if (log->commit_count >= 2) {
+  CHECK(log->commit_count == 1);
+  if (log->commit_count >= 1) {
     RecordedCommit c0 = log->commits[0];
-    RecordedCommit c1 = log->commits[1];
     CHECK(c0.is_layer == 1);
     CHECK(c0.output_idx == 0);
     CHECK(c0.layer == 3);  // OVERLAY
@@ -1001,12 +1001,12 @@ static void scenario_v4_full(SharedLog *log) {
     CHECK(c0.exclusive_zone == -1);
     CHECK(c0.m_top == 40 && c0.m_left == 40 && c0.m_right == 0 && c0.m_bottom == 0);
     CHECK(c0.width == 260 && c0.height == 320);
-    CHECK(c0.kb_mode == 1);  // initial EXCLUSIVE grab so compositor delivers wl_keyboard.enter
+    CHECK(c0.kb_mode == 1);  // stays EXCLUSIVE while visible (no bounce back to toplevel)
     CHECK(strcmp(c0.ns, "invar-overlay") == 0);
-    CHECK(c1.kb_mode == 2);  // dropped back to ON_DEMAND immediately after focus enter
   }
   CHECK(log->layer_acks >= 1);
   CHECK(log->last_layer_ack_serial == log->last_layer_sent_serial);
+  CHECK(drain_blur_count(1) == 0);  // opening must NOT emit spurious window_blur
 
   // Case B: live move while mapped -> (850, 190, 280, 340) on same output 0 (no recreation).
   int commits_before_b = log->commit_count;
@@ -1019,7 +1019,7 @@ static void scenario_v4_full(SharedLog *log) {
     CHECK(c.output_idx == 0);
     CHECK(c.m_top == 190 && c.m_left == 850);
     CHECK(c.width == 280 && c.height == 340);
-    CHECK(c.kb_mode == 2);  // stays ON_DEMAND
+    CHECK(c.kb_mode == 1);  // stays EXCLUSIVE
   }
 
   // Case C: invalid args ignored without disturbing active layer surface.
@@ -1030,10 +1030,12 @@ static void scenario_v4_full(SharedLog *log) {
   pump_gtk(40);
   CHECK(log->commit_count == commits_before_c);
 
-  // Case D: hide -> reposition -> re-show destroys old layer surface and creates fresh one at (120, 140).
+  // Case D: hide -> reposition -> re-show destroys old layer surface and creates fresh one at (120, 140),
+  // without emitting spurious window_blur on programmatic hide.
   mb_host_window_set_visible(1, 0);
   pump_gtk(80);
   CHECK(log->layer_surfaces_destroyed >= 1);
+  CHECK(drain_blur_count(1) == 0);
   mb_host_window_set_frame(1, 120.0, 140.0, 260.0, 320.0);
   mb_host_window_set_visible(1, 1);
   pump_gtk(120);
@@ -1043,7 +1045,7 @@ static void scenario_v4_full(SharedLog *log) {
     CHECK(c.output_idx == 0);
     CHECK(c.m_top == 140 && c.m_left == 120);
     CHECK(c.width == 260 && c.height == 320);
-    CHECK(c.kb_mode == 2);  // dropped back to ON_DEMAND after re-acquiring focus
+    CHECK(c.kb_mode == 1);
   }
 
   // Case E: live hop onto secondary monitor #1 (origin x=1600) -> global (1700, 60) => local margin (100, 60).
@@ -1056,26 +1058,28 @@ static void scenario_v4_full(SharedLog *log) {
     CHECK(c.output_idx == 1);
     CHECK(c.m_top == 60 && c.m_left == 100);
     CHECK(c.width == 260 && c.height == 360);
-    CHECK(c.kb_mode == 2);
+    CHECK(c.kb_mode == 1);
   }
   CHECK(drain_blur_count(1) == 0);  // internal output-hop remap must NOT emit spurious window_blur
 
-  // Case F: clicking outside sends wl_keyboard.leave -> emits {"window_blur":1}.
+  // Case F: if compositor sends wl_keyboard.leave while visible -> emits {"window_blur":1}.
   __atomic_store_n(&log->trigger_kb_blur, 1, __ATOMIC_RELEASE);
   pump_gtk(120);
   CHECK(__atomic_load_n(&log->kb_blur_sent, __ATOMIC_ACQUIRE) == 1);
   CHECK(drain_blur_count(1) == 1);
 
-  // Case G: window_front_here (op=2) on blurred mapped overlay re-acquires focus (EXCLUSIVE -> enter -> ON_DEMAND).
+  // Case G: window_front_here (op=2) on mapped overlay re-commits EXCLUSIVE keyboard interactivity.
   int enters_before_g = log->kb_enter_count;
   mb_host_windows(2, 1, NULL);
   pump_gtk(120);
   CHECK(log->kb_enter_count > enters_before_g);
   if (log->commit_count >= 1) {
-    CHECK(log->commits[log->commit_count - 1].kb_mode == 2);
+    CHECK(log->commits[log->commit_count - 1].kb_mode == 1);
   }
 
-  // Case H: noActivate overlay opens directly in ON_DEMAND (no EXCLUSIVE grab).
+  // Case H: noActivate overlay opens with NONE (0) — zero focus steal, zero spurious blur —
+  // then window_focus_no_activate (op=9) upgrades it to EXCLUSIVE (1) so keyboard input works,
+  // and hide->show resets it back to NONE (0).
   GtkWidget *hud = gtk_window_new();
   gtk_window_set_decorated(GTK_WINDOW(hud), FALSE);
   mb_linux_test_bind_window_slot_opts(3, hud, 1, 0, 3, 1);
@@ -1086,9 +1090,27 @@ static void scenario_v4_full(SharedLog *log) {
   pump_gtk(100);
   CHECK(log->layer_surfaces_created == 4);
   CHECK(log->kb_enter_count == enters_before_h);  // did NOT steal keyboard focus
+  CHECK(drain_blur_count(3) == 0);
   CHECK(log->commit_count > commits_before_h);
   if (log->commit_count > commits_before_h) {
-    CHECK(log->commits[commits_before_h].kb_mode == 2);  // ON_DEMAND directly
+    CHECK(log->commits[commits_before_h].kb_mode == 0);  // NONE on map
+  }
+  mb_host_windows(9, 3, NULL);  // window_focus_no_activate upgrades to EXCLUSIVE (1)
+  pump_gtk(100);
+  CHECK(log->kb_enter_count > enters_before_h);
+  if (log->commit_count >= 1) {
+    CHECK(log->commits[log->commit_count - 1].kb_mode == 1);
+  }
+  // Hide -> re-show resets noActivate overlay back to NONE (0).
+  mb_host_window_set_visible(3, 0);
+  pump_gtk(60);
+  CHECK(drain_blur_count(3) == 0);
+  int commits_before_h2 = log->commit_count;
+  mb_host_window_set_visible(3, 1);
+  pump_gtk(100);
+  CHECK(log->commit_count > commits_before_h2);
+  if (log->commit_count > commits_before_h2) {
+    CHECK(log->commits[log->commit_count - 1].kb_mode == 0);
   }
   mb_linux_test_bind_window_slot(3, NULL);
   gtk_window_destroy(GTK_WINDOW(hud));

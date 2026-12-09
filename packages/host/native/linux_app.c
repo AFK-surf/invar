@@ -1264,6 +1264,7 @@ static void sync_windows_visible(void) {
 static void linux_emit_window_blur(int wid) {
   if (wid <= 0 || wid >= MB_WINS) return;
   WinSlot *slot = &win_slots[wid];
+  if (!slot->win || !gtk_widget_get_visible(slot->win)) return;
   if (slot->layer_blur_sent || mb_linux_wayland_layer_is_remapping(wid)) return;
   slot->layer_blur_sent = 1;
   char b[64];
@@ -2649,6 +2650,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   if (wid < 0 || wid >= MB_WINS || !win_slots[wid].win) return;
   GtkWidget *w = win_slots[wid].win;
   if (!visible) {
+    mb_linux_wayland_layer_on_hide(wid);
     gtk_widget_set_visible(w, FALSE);
     mb_views_set_window_visible(wid, 0);
     return;

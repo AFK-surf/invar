@@ -4,11 +4,12 @@
 // libwayland-client's wl_proxy_* entry points solely for wl_surface objects explicitly registered as
 // layer-shell overlays so GTK4 creates a zwlr_layer_surface_v1 (layer=OVERLAY, anchor=TOP|LEFT,
 // exclusive_zone=-1, output-local logical margin + size) instead of an xdg_toplevel.
-// For activatable overlays on v4+, requests EXCLUSIVE keyboard interactivity on show/present so the
-// compositor delivers wl_keyboard.enter immediately, then drops to ON_DEMAND upon focus enter (or a
-// 250ms fail-open timeout) so typing works immediately AND clicking outside fires wl_keyboard.leave
-// (emitting window_blur). When zwlr_layer_shell_v1 is absent (e.g. pure GNOME Mutter), no wl_surface
-// is registered and all calls pass straight through to standard xdg_toplevel.
+// Activatable overlays use EXCLUSIVE keyboard interactivity while visible so compositors (e.g. Sway)
+// deliver keyboard input immediately without bouncing focus back to the prior toplevel; non-activating
+// overlays ("noActivate": true) start with NONE so they never steal focus on map, and upgrade to
+// EXCLUSIVE only when explicitly focused via window_focus_no_activate / window_front_here.
+// When zwlr_layer_shell_v1 is absent (e.g. pure GNOME Mutter), no wl_surface is registered and all
+// calls pass straight through to standard xdg_toplevel.
 #ifndef MB_LINUX_WAYLAND_LAYER_H
 #define MB_LINUX_WAYLAND_LAYER_H
 
@@ -342,8 +343,7 @@ typedef struct MbWlLayerSlot {
   int has_acked;
   int configured;
   int focused;
-  int kb_grabbing;
-  uint32_t kb_grab_gen;
+  uint32_t kb_mode;
   int remapping;
 } MbWlLayerSlot;
 
@@ -552,55 +552,6 @@ static void mb_linux_wayland_compute_placement(
   mb_linux_wayland_layer_margins(fx, fy, fw, fh, mon_x, mon_y, out_left, out_top, out_w, out_h);
 }
 
-// ---- Keyboard focus release (EXCLUSIVE -> ON_DEMAND on v4+) ----
-typedef struct MbWlKbReleaseCtx {
-  int slot_idx;
-  uint32_t gen;
-} MbWlKbReleaseCtx;
-
-static void mb_wl_release_kb_grab_slot(int slot_idx, uint32_t expected_gen, int check_gen) {
-  if (slot_idx < 0 || slot_idx >= MB_WL_MAX_SLOTS) return;
-  struct mb_zwlr_layer_surface_v1 *ls = NULL;
-  struct wl_surface *wl_surf = NULL;
-  GdkDisplay *disp = NULL;
-  uint32_t ver = 0;
-  pthread_mutex_lock(&mb_wl_mu);
-  MbWlLayerSlot *s = &mb_wl_slots[slot_idx];
-  ver = mb_wl_reg.layer_shell_ver;
-  if (s->active && s->layer_surf && s->kb_grabbing && ver >= 4 &&
-      (!check_gen || s->kb_grab_gen == expected_gen)) {
-    s->kb_grabbing = 0;
-    ls = s->layer_surf;
-    wl_surf = s->wl_surf;
-    disp = s->disp;
-  }
-  pthread_mutex_unlock(&mb_wl_mu);
-  if (ls && wl_surf) {
-    mb_wlr_surf_set_kb(ls, MB_WLR_KB_ON_DEMAND, ver);
-    mb_wl_real_surface_commit(wl_surf);
-    if (disp && GDK_IS_WAYLAND_DISPLAY(disp)) {
-      struct wl_display *wl_disp = gdk_wayland_display_get_wl_display(disp);
-      if (wl_disp) wl_display_flush(wl_disp);
-    }
-  }
-}
-
-static gboolean mb_wl_kb_release_timeout(gpointer data) {
-  MbWlKbReleaseCtx *ctx = (MbWlKbReleaseCtx *)data;
-  if (ctx) {
-    mb_wl_release_kb_grab_slot(ctx->slot_idx, ctx->gen, 1);
-    g_free(ctx);
-  }
-  return G_SOURCE_REMOVE;
-}
-
-static void mb_wl_schedule_kb_release(int slot_idx, uint32_t gen) {
-  MbWlKbReleaseCtx *ctx = g_new0(MbWlKbReleaseCtx, 1);
-  ctx->slot_idx = slot_idx;
-  ctx->gen = gen;
-  g_timeout_add(250, mb_wl_kb_release_timeout, ctx);
-}
-
 // ---- zwlr_layer_surface_v1 event callbacks -> synthesized xdg_toplevel/xdg_surface events ----
 static void mb_wlr_on_configure(
     void *data, struct mb_zwlr_layer_surface_v1 *ls, uint32_t serial, uint32_t width, uint32_t height) {
@@ -715,38 +666,42 @@ static int mb_linux_wayland_layer_has_surface(int wid) {
   return h;
 }
 
-// Called from GtkEventControllerFocus enter/leave: updates real keyboard focus state and, on enter
-// for v4+ layer surfaces that temporarily grabbed EXCLUSIVE keyboard interactivity on show/present,
-// immediately drops back to ON_DEMAND so clicking outside delivers wl_keyboard.leave -> window_blur.
+// Called from GtkEventControllerFocus / notify::is-active: tracks real keyboard focus state.
 static void mb_linux_wayland_layer_on_focus(int wid, int entered) {
-  int idx = -1;
-  int should_release = 0;
   pthread_mutex_lock(&mb_wl_mu);
-  idx = mb_wl_find_slot_by_wid_locked(wid);
+  int idx = mb_wl_find_slot_by_wid_locked(wid);
   if (idx >= 0) {
     mb_wl_slots[idx].focused = entered ? 1 : 0;
-    if (entered && mb_wl_slots[idx].kb_grabbing) should_release = 1;
   }
   pthread_mutex_unlock(&mb_wl_mu);
-  if (should_release) mb_wl_release_kb_grab_slot(idx, 0, 0);
 }
 
-// Request keyboard focus on an already-mapped activatable v4+ layer surface (window_front_here / present).
+// Called when a secondary window is explicitly hidden so a noActivate overlay resets to NONE
+// for its next show (while preserving kb_mode across internal cross-output remaps).
+static void mb_linux_wayland_layer_on_hide(int wid) {
+  pthread_mutex_lock(&mb_wl_mu);
+  int idx = mb_wl_find_slot_by_wid_locked(wid);
+  if (idx >= 0 && !mb_wl_slots[idx].remapping) {
+    mb_wl_slots[idx].kb_mode = mb_wl_slots[idx].no_activate ? MB_WLR_KB_NONE : MB_WLR_KB_EXCLUSIVE;
+    mb_wl_slots[idx].focused = 0;
+  }
+  pthread_mutex_unlock(&mb_wl_mu);
+}
+
+// Request keyboard focus on an overlay (window_front_here / window_focus_no_activate), including
+// noActivate panels that opened with keyboard_interactivity = NONE.
 static void mb_linux_wayland_layer_request_focus(int wid) {
-  int idx = -1;
-  uint32_t gen = 0, ver = 0;
+  uint32_t ver = 0;
   struct mb_zwlr_layer_surface_v1 *ls = NULL;
   struct wl_surface *wl_surf = NULL;
   GdkDisplay *disp = NULL;
   pthread_mutex_lock(&mb_wl_mu);
-  idx = mb_wl_find_slot_by_wid_locked(wid);
+  int idx = mb_wl_find_slot_by_wid_locked(wid);
   ver = mb_wl_reg.layer_shell_ver;
   if (idx >= 0) {
     MbWlLayerSlot *s = &mb_wl_slots[idx];
-    if (s->layer_surf && s->wl_surf && !s->no_activate && !s->focused && ver >= 4) {
-      s->kb_grabbing = 1;
-      s->kb_grab_gen++;
-      gen = s->kb_grab_gen;
+    s->kb_mode = MB_WLR_KB_EXCLUSIVE;
+    if (s->layer_surf && s->wl_surf) {
       ls = s->layer_surf;
       wl_surf = s->wl_surf;
       disp = s->disp;
@@ -754,13 +709,12 @@ static void mb_linux_wayland_layer_request_focus(int wid) {
   }
   pthread_mutex_unlock(&mb_wl_mu);
   if (ls && wl_surf) {
-    mb_wlr_surf_set_kb(ls, MB_WLR_KB_EXCLUSIVE, ver);
+    mb_wlr_surf_set_kb(ls, MB_WLR_KB_EXCLUSIVE, ver ? ver : 1);
     mb_wl_real_surface_commit(wl_surf);
     if (disp && GDK_IS_WAYLAND_DISPLAY(disp)) {
       struct wl_display *wl_disp = gdk_wayland_display_get_wl_display(disp);
       if (wl_disp) wl_display_flush(wl_disp);
     }
-    mb_wl_schedule_kb_release(idx, gen);
   }
 }
 
@@ -826,6 +780,7 @@ static int mb_linux_wayland_layer_sync(
         memset(&mb_wl_slots[i], 0, sizeof mb_wl_slots[i]);
         mb_wl_slots[i].active = 1;
         mb_wl_slots[i].wid = wid;
+        mb_wl_slots[i].kb_mode = no_activate ? MB_WLR_KB_NONE : MB_WLR_KB_EXCLUSIVE;
         break;
       }
     }
@@ -993,7 +948,6 @@ static struct wl_proxy *mb_wl_dispatch_marshal(
             s->applied_valid = 0;
             s->configured = 0;
             s->focused = 0;
-            s->kb_grabbing = 0;
             s->has_acked = 0;
             ver = mb_wl_reg.layer_shell_ver ? mb_wl_reg.layer_shell_ver : 1;
           }
@@ -1072,14 +1026,13 @@ static struct wl_proxy *mb_wl_dispatch_marshal(
         GdkDisplay *disp = s->disp;
         GtkWidget *win = s->win;
         int has_frame = s->has_frame;
-        int no_activate = s->no_activate;
+        uint32_t init_kb = s->kb_mode;
         double fx = s->req_x, fy = s->req_y, fw = s->req_w, fh = s->req_h;
         struct mb_zwlr_layer_surface_v1 *old_ls = s->layer_surf;
         s->layer_surf = NULL;
         s->applied_valid = 0;
         s->configured = 0;
         s->focused = 0;
-        s->kb_grabbing = 0;
         s->has_acked = 0;
         MbWlFakeProxy *surf_fp = mb_wl_fake_alloc_locked(MB_WL_FAKE_XDG_SURFACE, idx, interface, version);
         s->fake_surface = surf_fp;
@@ -1095,18 +1048,6 @@ static struct wl_proxy *mb_wl_dispatch_marshal(
           struct mb_zwlr_layer_surface_v1 *ls = mb_wlr_get_layer_surface(
               shell, wl_surf, wl_out, MB_WLR_LAYER_OVERLAY, "invar-overlay", shell_ver);
           if (ls) {
-            // On v4+, activatable overlays grab EXCLUSIVE briefly so the compositor grants immediate
-            // keyboard focus (enabling typing & click-outside wl_keyboard.leave -> window_blur), then
-            // drop to ON_DEMAND on GtkEventControllerFocus::enter (with a 250ms fail-open timeout).
-            uint32_t init_kb = MB_WLR_KB_NONE;
-            int need_kb_release = 0;
-            uint32_t grab_gen = 0;
-            if (no_activate) {
-              init_kb = shell_ver >= 4 ? MB_WLR_KB_ON_DEMAND : MB_WLR_KB_NONE;
-            } else {
-              init_kb = MB_WLR_KB_EXCLUSIVE;
-              if (shell_ver >= 4) need_kb_release = 1;
-            }
             pthread_mutex_lock(&mb_wl_mu);
             if (mb_wl_slots[idx].active && mb_wl_slots[idx].fake_surface == surf_fp) {
               mb_wl_slots[idx].layer_surf = ls;
@@ -1116,11 +1057,6 @@ static struct wl_proxy *mb_wl_dispatch_marshal(
               mb_wl_slots[idx].applied_top = top;
               mb_wl_slots[idx].applied_w = lw;
               mb_wl_slots[idx].applied_h = lh;
-              if (need_kb_release) {
-                mb_wl_slots[idx].kb_grabbing = 1;
-                mb_wl_slots[idx].kb_grab_gen++;
-                grab_gen = mb_wl_slots[idx].kb_grab_gen;
-              }
             }
             pthread_mutex_unlock(&mb_wl_mu);
             mb_wl_real.add_listener(
@@ -1130,7 +1066,6 @@ static struct wl_proxy *mb_wl_dispatch_marshal(
             mb_wlr_surf_set_margin(ls, top, 0, 0, left, shell_ver);
             mb_wlr_surf_set_size(ls, lw, lh, shell_ver);
             mb_wlr_surf_set_kb(ls, init_kb, shell_ver);
-            if (need_kb_release) mb_wl_schedule_kb_release(idx, grab_gen);
             return (struct wl_proxy *)surf_fp;
           }
           pthread_mutex_lock(&mb_wl_mu);
@@ -1304,7 +1239,6 @@ void wl_proxy_destroy(struct wl_proxy *proxy) {
         s->applied_valid = 0;
         s->configured = 0;
         s->focused = 0;
-        s->kb_grabbing = 0;
         s->has_acked = 0;
         ver = mb_wl_reg.layer_shell_ver ? mb_wl_reg.layer_shell_ver : 1;
       }
@@ -1392,6 +1326,7 @@ static inline int mb_linux_wayland_layer_supported(GdkDisplay *disp) { (void)dis
 static inline int mb_linux_wayland_layer_is_remapping(int wid) { (void)wid; return 0; }
 static inline int mb_linux_wayland_layer_has_surface(int wid) { (void)wid; return 0; }
 static inline void mb_linux_wayland_layer_on_focus(int wid, int entered) { (void)wid; (void)entered; }
+static inline void mb_linux_wayland_layer_on_hide(int wid) { (void)wid; }
 static inline void mb_linux_wayland_layer_request_focus(int wid) { (void)wid; }
 static inline void mb_linux_wayland_layer_unregister_slot(int wid) { (void)wid; }
 static inline int mb_linux_wayland_layer_sync(
