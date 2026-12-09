@@ -298,6 +298,7 @@ jobs:
             target/ios-host/bands_test
             target/ios-host/mac_updater_test
             target/ios-host/mac_tray_panel_test
+            target/ios-host/apple_share_pick_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Restore pion CAS cache
@@ -468,6 +469,7 @@ jobs:
             target/ios-host/bands_test
             target/ios-host/mac_updater_test
             target/ios-host/mac_tray_panel_test
+            target/ios-host/apple_share_pick_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Save pion cstub cache
@@ -1344,6 +1346,7 @@ jobs:
             node scripts/test-host-pdf.mjs & PIDS+=($!)
             node scripts/test-http-bridge.mjs & PIDS+=($!)
             node scripts/test-clipboard-bridge.mjs & PIDS+=($!)
+            node scripts/test-share-bridge.mjs & PIDS+=($!)
             (
               set -euo pipefail
               javac -d target/android_java \
@@ -1357,7 +1360,8 @@ jobs:
                 android/app/src/main/java/dev/invar/UrlLaunchQueue.java android/url/UrlLaunchQueueTest.java \
                 android/app/src/main/java/dev/invar/UpdatesQueue.java android/updates/UpdatesQueueTest.java \
                 android/app/src/main/java/dev/invar/NoticesQueue.java android/notices/NoticesQueueTest.java \
-                android/app/src/main/java/dev/invar/ThemePrefs.java android/theme/ThemePrefsTest.java
+                android/app/src/main/java/dev/invar/ThemePrefs.java android/theme/ThemePrefsTest.java \
+                android/app/src/main/java/dev/invar/ShareStore.java android/app/src/main/java/dev/invar/WebFileChooser.java android/shares/ShareStoreTest.java
               mkdir -p target/android_api_java
               javac -d target/android_api_java \
                 android/app/src/main/java/dev/invar/Natives.java \
@@ -1390,6 +1394,7 @@ jobs:
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.BrowserSettingsTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.DownloadNamesTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.BrowserProfilesTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.ShareStoreTest
               ) & JPIDS+=($!)
               (
                 java -XX:TieredStopAtLevel=1 -cp target/android_api_java com.example.app.ExternalNativesRuntimeTest

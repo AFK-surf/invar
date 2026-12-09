@@ -21,6 +21,8 @@ final class WebAuth {
     private static volatile int gen;
     /** The app has left the front since (the tab came over it): its coming back without the way back is giving up. */
     private static boolean left;
+    /** Cold-start OAuth callback URL buffered once (never logged or sent to system channel/tape) until taken. */
+    private static volatile String pendingCallback;
 
     private WebAuth() {}
 
@@ -37,6 +39,7 @@ final class WebAuth {
             int myGen = ++gen;
             waiting = true;
             left = false;
+            pendingCallback = null;
             java.util.function.BooleanSupplier stillWanted = () -> waiting && gen == myGen;
             Runnable failed = () -> {
                 if (!waiting || gen != myGen) return;
@@ -62,22 +65,40 @@ final class WebAuth {
         if (waiting) left = true;
     }
 
+    /** Pure scheme/host match for this build's OAuth callback URL ({@code <package>://auth/...}). */
+    static boolean matchesCallback(String ownScheme, String scheme, String host) {
+        return ownScheme != null && !ownScheme.isEmpty() && ownScheme.equals(scheme) && "auth".equals(host);
+    }
+
     /** An intent the app was brought back or started with: true when it is the browser coming back on the scheme. */
     static boolean took(Intent intent) {
         Uri data = intent != null ? intent.getData() : null;
         String own = scheme();
-        if (data == null || own.isEmpty() || !own.equals(data.getScheme()) || !"auth".equals(data.getHost())) return false;
+        if (data == null || !matchesCallback(own, data.getScheme(), data.getHost())) return false;
+        String url = data.toString();
+        intent.setData(null);
         if (!waiting) {
-            // (the process started anew meanwhile: nobody waits for it; signing in again starts another)
-            Host.log("web auth: came back with none waiting");
+            // The process was killed while the user was in the browser and cold-started on the callback intent:
+            // stash the callback URL in memory (never log its code/query or broadcast via system channel/tape)
+            // so the engine can consume it once via mb_host_web_auth_take_pending().
+            pendingCallback = url;
+            Host.log("web auth: buffered cold-start callback");
+            Host.requestFrame();
             return true;
         }
         waiting = false;
         gen++;
         Host.log("web auth: back from the browser");
-        Native.webAuthBack(data.toString(), null);
+        Native.webAuthBack(url, null);
         Host.requestFrame();
         return true;
+    }
+
+    /** Consumes and returns a buffered cold-start OAuth callback URL once (null when none). */
+    static synchronized String takePending() {
+        String url = pendingCallback;
+        pendingCallback = null;
+        return url;
     }
 
     /** MainActivity resumed: back in the app without the browser having come back is the session given up. */

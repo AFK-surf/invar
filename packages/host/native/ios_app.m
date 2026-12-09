@@ -16,6 +16,7 @@
 #import <mach/mach.h>
 #import <os/log.h>
 #import "apple.h"
+#import "apple_share_pick.h"
 #import "url_parts.h"
 #import "ios_theme_pref.h"
 #include <fcntl.h>
@@ -3135,26 +3136,26 @@ int32_t mb_host_system_dark(void) {
   return t.userInterfaceStyle == UIUserInterfaceStyleDark ? 1 : 0;
 }
 
-// Sharing out (@hostapi.share): the system's share sheet over the app, the words or the file (kept in a folder of the app's
-// own in its temporary directory). What comes in is the share extension's (shared_in, below).
+// Sharing out (@hostapi.share): the system's share sheet over the app, the words or the file (kept in a unique folder
+// in the temporary directory, including 0-byte files and dotfiles). What comes in is the share extension's (shared_in).
 int32_t mb_host_share(moonbit_string_t text, moonbit_string_t name, moonbit_string_t mime, moonbit_bytes_t data) {
   (void)mime;
   if (!the_controller) return 0;
   id item = mb_ns_from_string(text);
   int32_t n = Moonbit_array_length(data);
-  NSString *file = mb_ns_from_string(name).lastPathComponent;
-  if (n > 0 && file.length) {
-    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"mbui-shared"];
-    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    NSString *p = [dir stringByAppendingPathComponent:file];
-    if (![[NSData dataWithBytes:data length:n] writeToFile:p atomically:YES]) return 0;
+  NSString *rawName = mb_ns_from_string(name);
+  BOOL isFile = rawName.length > 0;
+  if (isFile) {
+    NSString *baseDir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"mbui-shared"];
+    NSString *p = mb_apple_stage_share_file(baseDir, rawName, data, n > 0 ? (size_t)n : 0);
+    if (!p) return 0;
     item = [NSURL fileURLWithPath:p];
   }
   UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[ item ] applicationActivities:nil];
   sheet.popoverPresentationController.sourceView = the_view;
   sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(the_view.bounds), CGRectGetMidY(the_view.bounds), 1, 1);
   [the_controller presentViewController:sheet animated:YES completion:nil];
-  say([NSString stringWithFormat:@"share: %s to the system's share sheet", n > 0 ? "a file" : "words"]);
+  say([NSString stringWithFormat:@"share: %s to the system's share sheet", isFile ? "a file" : "words"]);
   return 1;
 }
 
@@ -3206,21 +3207,14 @@ moonbit_string_t mb_host_shared_in(void) {
     if (!j) continue;
     NSDictionary *said = [NSJSONSerialization JSONObjectWithData:j options:0 error:nil];
     shared_files = [NSMutableArray new];
-    NSMutableArray *files = [NSMutableArray new];
-    for (NSDictionary *f in [said isKindOfClass:NSDictionary.class] ? said[@"files"] : nil) {
-      if (![f isKindOfClass:NSDictionary.class] || ![f[@"path"] isKindOfClass:NSString.class]) continue;
-      NSData *d = [NSData dataWithContentsOfURL:[dir URLByAppendingPathComponent:f[@"path"]]];
-      if (!d) continue;
-      [shared_files addObject:d];
-      [files addObject:@{@"name" : f[@"name"] ?: @"file", @"type" : f[@"type"] ?: @"", @"size" : @(d.length)}];
-    }
+    NSDictionary *out = mb_ios_build_shared_in_payload(dir, said, shared_files);
     [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
-    NSString *text = [said[@"text"] isKindOfClass:NSString.class] ? said[@"text"] : @"";
-    if (!text.length && !files.count) continue;
-    NSMutableDictionary *out = [@{@"text" : text} mutableCopy];
-    if (files.count) out[@"files"] = files;
-    if ([said[@"title"] isKindOfClass:NSString.class]) out[@"title"] = said[@"title"];
-    say([NSString stringWithFormat:@"shared in: %lu characters, %lu files", (unsigned long)text.length, (unsigned long)files.count]);
+    if (!out) continue;
+    NSString *text = [out[@"text"] isKindOfClass:NSString.class] ? out[@"text"] : @"";
+    NSArray *files = [out[@"files"] isKindOfClass:NSArray.class] ? out[@"files"] : @[];
+    NSArray *missing = [out[@"missing"] isKindOfClass:NSArray.class] ? out[@"missing"] : @[];
+    say([NSString stringWithFormat:@"shared in: %lu characters, %lu files, %lu missing",
+                                   (unsigned long)text.length, (unsigned long)files.count, (unsigned long)missing.count]);
     return shared_said(out);
   }
   share_look = NO;

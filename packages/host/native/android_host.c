@@ -2043,6 +2043,20 @@ const char *mb_host_app_scheme(void) {
   return kept;
 }
 
+// Consumes a buffered cold-start OAuth callback URL once (malloc'd UTF-8 string, caller frees; NULL when none).
+char *mb_host_web_auth_take_pending(void) {
+  JNIEnv *env = env_();
+  jclass c = web_auth_class(env);
+  jstring s = (jstring)(*env)->CallStaticObjectMethod(
+      env, c, (*env)->GetStaticMethodID(env, c, "takePending", "()Ljava/lang/String;"));
+  if (!s) return NULL;
+  const char *u = (*env)->GetStringUTFChars(env, s, NULL);
+  char *out = u ? strdup(u) : NULL;
+  if (u) (*env)->ReleaseStringUTFChars(env, s, u);
+  (*env)->DeleteLocalRef(env, s);
+  return out;
+}
+
 JNIEXPORT void JNICALL Java_dev_invar_Native_webAuthBack(JNIEnv *env, jclass c, jstring url, jstring error) {
   void (*done)(const char *, const char *, void *) = web_auth_done;
   web_auth_done = NULL;

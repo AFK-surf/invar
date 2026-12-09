@@ -133,19 +133,31 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
   [NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
   NSMutableArray<NSString *> *texts = [NSMutableArray new];
   NSMutableArray<NSDictionary *> *files = [NSMutableArray new];
+  NSMutableArray<NSDictionary *> *lost = [NSMutableArray new];
   __block NSString *title = @"";
   int order = 0;
   dispatch_group_t g = dispatch_group_create();
   NSObject *lock = [NSObject new];
   for (NSExtensionItem *item in self.extensionContext.inputItems) {
-    if (item.attributedContentText.string.length) [texts addObject:item.attributedContentText.string];
+    if (item.attributedContentText.string.length) {
+      @synchronized(lock) {
+        [texts addObject:item.attributedContentText.string];
+      }
+    }
     if (item.attributedTitle.string.length) title = item.attributedTitle.string;
     for (NSItemProvider *p in item.attachments) {
       int n = order++;
       dispatch_group_enter(g);
+      void (^missed)(NSString *) = ^(NSString *otherwise) {
+        NSString *name = p.suggestedName.length ? p.suggestedName : otherwise;
+        @synchronized(lock) {
+          [lost addObject:@{@"n" : @(n), @"name" : name}];
+        }
+      };
       if ([p hasItemConformingToTypeIdentifier:UTTypeURL.identifier] &&
           ![p hasItemConformingToTypeIdentifier:UTTypeFileURL.identifier]) {
         [p loadObjectOfClass:NSURL.class completionHandler:^(NSURL *u, NSError *e) {
+          if (!u.absoluteString.length) missed(UTTypeURL.localizedDescription ?: @"URL");
           @synchronized(lock) {
             // (a link the words already say, once)
             if (u.absoluteString.length && ![[texts componentsJoinedByString:@"\n"] containsString:u.absoluteString])
@@ -156,6 +168,7 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
       } else if ([p hasItemConformingToTypeIdentifier:UTTypePlainText.identifier] &&
                  ![p hasItemConformingToTypeIdentifier:UTTypeFileURL.identifier]) {
         [p loadObjectOfClass:NSString.class completionHandler:^(NSString *s, NSError *e) {
+          if (!s && e) missed(UTTypePlainText.localizedDescription ?: @"Text");
           @synchronized(lock) {
             if (s.length) [texts addObject:s];
           }
@@ -165,10 +178,13 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
         // a file: the provider's own copy of it, by the type it says first (a picture as the library keeps it, a
         // PDF, any document)
         NSString *type = p.registeredTypeIdentifiers.firstObject ?: UTTypeData.identifier;
+        UTType *t = [UTType typeWithIdentifier:type];
+        NSString *otherwise = [@"file" stringByAppendingPathExtension:t.preferredFilenameExtension ?: @"bin"];
         [p loadFileRepresentationForTypeIdentifier:type completionHandler:^(NSURL *url, NSError *e) {
-          if (url) {
-            UTType *t = [UTType typeWithIdentifier:type];
-            NSString *otherwise = [@"file" stringByAppendingPathExtension:t.preferredFilenameExtension ?: @"bin"];
+          if (!url) {
+            NSLog(@"share: a file not given: %@", e);
+            missed(otherwise);
+          } else {
             NSString *name = safe_name(p.suggestedName.length ? p.suggestedName : url.lastPathComponent, otherwise);
             if (!name.pathExtension.length && t.preferredFilenameExtension) name = [name stringByAppendingPathExtension:t.preferredFilenameExtension];
             NSString *mime = t.preferredMIMEType ?: @"";
@@ -182,12 +198,14 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
             } else {
               ok = [NSFileManager.defaultManager copyItemAtURL:url toURL:to error:&ce];
             }
-            if (ok) {
+            NSNumber *size = ok ? [NSFileManager.defaultManager attributesOfItemAtPath:to.path error:nil][NSFileSize] : nil;
+            if (ok && size) {
               @synchronized(lock) {
-                [files addObject:@{@"name" : name, @"type" : mime, @"path" : to.lastPathComponent, @"n" : @(n)}];
+                [files addObject:@{@"name" : name, @"type" : mime, @"path" : to.lastPathComponent, @"n" : @(n), @"size" : size}];
               }
             } else {
               NSLog(@"share: %@ not kept: %@", name, ce);
+              missed(name);
             }
           }
           dispatch_group_leave(g);
@@ -197,18 +215,25 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
   }
   dispatch_group_notify(g, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     NSString *text = [texts componentsJoinedByString:@"\n"];
-    if (!text.length && !files.count) {
+    if (!text.length && !files.count && !lost.count) {
       [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
       [self told:NO];
       return;
     }
     // (in the order they were shared, not the order they were read)
     [files sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) { return [a[@"n"] compare:b[@"n"]]; }];
+    [lost sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) { return [a[@"n"] compare:b[@"n"]]; }];
     NSMutableDictionary *said = [@{@"text" : text, @"files" : files} mutableCopy];
+    if (lost.count) {
+      NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:lost.count];
+      for (NSDictionary *m in lost) [names addObject:m[@"name"]];
+      said[@"missing"] = names;
+    }
     if (title.length && ![title isEqualToString:text]) said[@"title"] = title;
     NSData *json = [NSJSONSerialization dataWithJSONObject:said options:0 error:nil];
     BOOL ok = json && [json writeToURL:[dir URLByAppendingPathComponent:@"share.json"] atomically:YES];
-    NSLog(@"share: kept %lu characters, %lu files in %@", (unsigned long)text.length, (unsigned long)files.count, stamp);
+    NSLog(@"share: kept %lu characters, %lu files, %lu missing in %@", (unsigned long)text.length,
+          (unsigned long)files.count, (unsigned long)lost.count, stamp);
     [self told:ok];
   });
 }
