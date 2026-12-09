@@ -264,6 +264,7 @@ extern "C" fn c_gpu_ms() -> Double = "mb_host_gpu_ms"
 extern "C" fn c_frames_dropped() -> Int = "mb_host_frames_dropped"
 extern "C" fn c_gpu_sample(out : Ptr) -> Int = "mb_host_gpu_sample"
 extern "C" fn c_present_classes(out : Ptr, n : Int) -> Int = "mb_host_present_classes"
+extern "C" fn c_present_sample(out : Ptr) -> Int = "mb_host_present_sample"
 extern "C" fn c_cpu_ms() -> Double = "mb_host_cpu_ms"
 extern "C" fn c_thread_cpu_ms() -> Double = "mb_host_thread_cpu_ms"
 extern "C" fn c_display_hz() -> Double = "mb_host_display_hz"
@@ -1067,6 +1068,11 @@ fn gpu_sample() -> (Double, Int, Int) {
 }
 // (the frames' classes as the host tells them apart, its version (0: none): hostapi's present.pion)
 fn present_classes(out : FixedArray[Double]) -> Int { c_present_classes(array_data_ptr(out), out.length()) }
+// (what the screen did with the frames since last asked, taken: hostapi's present.pion; None nothing settled)
+let present_sample_buf : FixedArray[Double] = FixedArray::make(12, 0.0)
+fn present_sample() -> Option[hostapi::PresentSample] {
+  if c_present_sample(array_data_ptr(present_sample_buf)) == 0 { None } else { hostapi::PresentSample::of_slots(present_sample_buf) }
+}
 fn cpu_ms() -> Double { c_cpu_ms() }
 fn thread_cpu_ms() -> Double { c_thread_cpu_ms() }
 fn display_hz() -> Double { c_display_hz() }

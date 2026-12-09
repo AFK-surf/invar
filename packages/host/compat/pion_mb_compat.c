@@ -1736,3 +1736,12 @@ int32_t mb_host_present_classes(double *out, int32_t n) {
   return 0;
 }
 #endif
+
+// What the screen did with the frames (@hostapi.present_sample): Android's host says it (android_host.c, from
+// EGL_ANDROID_get_frame_timestamps); every other host says nothing settled (0), its frames' lateness read as before.
+#if !defined(__ANDROID__)
+int32_t mb_host_present_sample(double *out) {
+  (void)out;
+  return 0;
+}
+#endif

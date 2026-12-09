@@ -275,6 +275,8 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // (what the drawing side did with the frames before: GpuFrames telemetry)
   let (gms, dropped, _) = h_gpu_sample()
   gpu_frames_count(gms, dropped)
+  // (what the screen did with the frames before, as the host settled them: present_stats.pion)
+  present_sample_consume()
   // (the host's settings, each read of the host so: what read one built again as it changes, host_said.pion)
   host_settings_arrive()
   env_at_frame()

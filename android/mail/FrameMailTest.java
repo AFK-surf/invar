@@ -317,6 +317,50 @@ public final class FrameMailTest {
     }
 
     /**
+     * How a frame was made (Motion, PresentTracker's) goes with it alone: the newest handed over's taken (never the one
+     * whose place it took), none for the frame kept drawn again, none after a read back or a GL context made anew; the
+     * three-argument handOver says none.
+     */
+    static void motionOwnership() {
+        List<String> log = new ArrayList<>();
+        Native n = new Native(log);
+        FrameMail<String> m = new FrameMail<>(n);
+        m.contextTold(m.contextMade());
+        FrameMail.Motion a = new FrameMail.Motion(true, true, false, 3, 8_333_333L, 120f);
+        FrameMail.Motion b = new FrameMail.Motion(false, false, true, 4, 16_666_667L, 120f);
+        n.present();
+        check(m.handOver(10, glyphs("a"), false, a), "A handed over with its motion");
+        n.present();
+        check(m.handOver(20, glyphs("b"), false, b), "B takes A's place");
+        FrameMail.Taken<String> t1 = m.take();
+        check(t1.took && t1.motion == b, "B's motion, not A's");
+        check(t1.motion.following && !t1.motion.active && t1.motion.continuityGen == 4 && t1.motion.periodNs == 16_666_667L,
+                "its fields kept");
+        FrameMail.Taken<String> t2 = m.take();
+        check(!t2.took && t2.motion == null, "nothing taken: none");
+        check(m.redrawAsked(30, false), "a picture changed");
+        FrameMail.Taken<String> t3 = m.take();
+        check(t3.redraw && t3.motion == null, "the frame kept drawn again: none");
+        n.present();
+        check(m.handOver(40, glyphs("c"), false), "three-argument handOver");
+        FrameMail.Taken<String> t4 = m.take();
+        check(t4.took && t4.motion == null, "none said: none");
+        n.present();
+        check(m.handOver(50, glyphs("d"), false, a), "D for a read back");
+        FrameMail.Taken<String> s = m.takeForSync();
+        check(s.took && s.motion == null, "a read back carries none");
+        FrameMail.Taken<String> t5 = m.take();
+        check(t5.redraw && t5.motion == null, "nor the frame drawn after it");
+        n.present();
+        check(m.handOver(60, glyphs("e"), false, a), "E pending");
+        m.contextTold(m.contextMade());
+        n.present();
+        check(m.handOver(70, glyphs("f"), false), "F after a context made anew, none said");
+        FrameMail.Taken<String> t6 = m.take();
+        check(t6.took && t6.motion == null, "E's motion let go with it");
+    }
+
+    /**
      * Glyphs handed over with no frame after them (an atlas's pages given back as the app rests: MBView.glyphsOnly): taken
      * alone by the GL thread where no frame waits, else with the frame waiting, after its own, in the order put; let go
      * with a context gone, and not taken at all where the app's thread was not told of the context now.
@@ -464,6 +508,7 @@ public final class FrameMailTest {
         retiredOnceShown();
         contextAnew();
         pacedOwnership();
+        motionOwnership();
         glyphsAlone();
         cancelAwaitFresh();
         swapPhaseDropsAttributedToSameFrame();

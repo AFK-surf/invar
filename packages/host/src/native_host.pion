@@ -161,6 +161,7 @@ pub fn native_host() -> hostapi::Host {
   h.gpu_ms = gpu_ms
   h.frames_dropped = frames_dropped
   h.gpu_sample = Some(gpu_sample)
+  h.present_sample = Some(present_sample)
   h.cpu_ms = cpu_ms
   h.thread_cpu_ms = thread_cpu_ms
   h.display_hz = display_hz

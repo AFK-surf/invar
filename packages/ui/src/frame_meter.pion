@@ -446,7 +446,9 @@ pub struct WorstScene {
 /// What the drawing side did in a window, by class (@hostapi.present_classes): the host's version (0: it tells none
 /// apart), which classes it measured and estimated (hostapi present_cap_* bits), each class's count (-1: not known, never
 /// 0 for it), frames not drawn by the old count, and frames that would have been late by the old rule and are by the
-/// classes; each window's refresh period (ms) apart.
+/// classes; frames the screen showed late or never (`late_frames`) and the refreshes they missed (`missed_vsync`), as
+/// the host's screen said them (present_stats.pion: -1 a host that does not say); each window's refresh period (ms)
+/// apart.
 
 #derive(Eq)
 pub struct PresentDigest {
@@ -598,6 +600,9 @@ fn window_said(s : HangSummary) -> Unit {
     let (_, page, wid, period, rebuilt) = fw_worst_at.v
     Some(WorstScene::{ page, window_id: wid, period_ms: period, rebuilt, parts: named_ms(fw_worst_ms), counts: named(fw_worst_counts, fw_worst_tree) })
   }
+  // (the frames shown late and the refreshes missed, as the screen said them: present_stats.pion; -1 a host that
+  // does not say)
+  let ps = s.present_stats()
   let known = fn(cap : Int, n : Int) { if (present_win[7] & cap) != 0 || (present_win[8] & cap) != 0 { n } else { -1 } }
   let periods : Array[(Int, Double)] = []
   for e in fw_periods.to_array() {
@@ -611,8 +616,14 @@ fn window_said(s : HangSummary) -> Unit {
     busy: known(hostapi::present_cap_busy, present_win[1]),
     resource_failed: known(hostapi::present_cap_resource_failed, present_win[2]),
     device_lost: known(hostapi::present_cap_device_lost, present_win[3]),
-    late_frames: -1,
-    missed_vsync: -1,
+    late_frames: match ps {
+      Some(p) => p.jank
+      None => -1
+    },
+    missed_vsync: match ps {
+      Some(p) => p.missed_beats
+      None => -1
+    },
     legacy_dropped: s.gpu.dropped,
     late_by_legacy_rule: present_win[4],
     late_by_classes: present_win[5],

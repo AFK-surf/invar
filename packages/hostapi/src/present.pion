@@ -79,3 +79,67 @@ pub fn present_classes(out : FixedArray[Double]) -> Int {
     None => 0
   }
 }
+
+// ── what the screen did with the frames (present_sample) ──────────────────────────────────────────────────────────
+
+///|
+/// What the screen did with the frames the drawing side swapped, as they settled since the host was last asked (each
+/// frame counted once, by the time the display said it showed it, or never did): frames whose showing is known (not
+/// paced on purpose), those shown late or never shown (jank) and the refreshes they missed; of those, the ones part of
+/// an interaction (a finger down, a motion going on), their jank, and those drawn at a rate below the display's top
+/// (an adaptive display dropped to 60 or 90 Hz mid-interaction); frames whose GPU completion is known, those whose
+/// work took over 8.3 ms and 16.7 ms from the drawing thread's start to the GPU's completion, the worst (ms), the worst
+/// miss (ms) and the display's top rate (Hz, 0 not said). Android's host says it (EGL_ANDROID_get_frame_timestamps);
+/// others say none.
+
+#derive(Eq)
+pub struct PresentSample {
+  pub present_frames : Int
+  pub present_jank : Int
+  pub present_missed_beats : Int
+  pub active_frames : Int
+  pub active_jank : Int
+  pub active_low_hz : Int
+  pub true_gpu_frames : Int
+  pub true_gpu_over_8 : Int
+  pub true_gpu_over_16 : Int
+  pub true_gpu_worst_ms : Double
+  pub worst_miss_ms : Double
+  pub top_hz : Double
+}
+
+///|
+/// The fields a host fills (mb_host_present_sample), in PresentSample's order.
+pub let present_sample_slots : Int = 12
+
+///|
+/// A PresentSample of the host's `present_sample_slots` doubles (`a`, in its order; None where `a` is short).
+pub fn PresentSample::of_slots(a : FixedArray[Double]) -> Option[PresentSample] {
+  if a.length() < present_sample_slots {
+    return None
+  }
+  Some(PresentSample::{
+    present_frames: a[0].to_int(),
+    present_jank: a[1].to_int(),
+    present_missed_beats: a[2].to_int(),
+    active_frames: a[3].to_int(),
+    active_jank: a[4].to_int(),
+    active_low_hz: a[5].to_int(),
+    true_gpu_frames: a[6].to_int(),
+    true_gpu_over_8: a[7].to_int(),
+    true_gpu_over_16: a[8].to_int(),
+    true_gpu_worst_ms: a[9],
+    worst_miss_ms: a[10],
+    top_hz: a[11],
+  })
+}
+
+///|
+/// What the screen did with the frames since this was last asked, taken (the host's count put back to none): None where
+/// nothing settled since, or the host does not say (Host.present_sample None: every host but Android's).
+pub fn present_sample() -> Option[PresentSample] {
+  match current.v.present_sample {
+    Some(f) => f()
+    None => None
+  }
+}

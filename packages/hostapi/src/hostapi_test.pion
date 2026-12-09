@@ -1553,3 +1553,34 @@ test "mesh_draw_batch_validation_self_aliasing_and_save_restore" {
   }
   set_host_ext(prev)
 }
+
+test "present_sample: a host's 12 slots read in PresentSample's order; a short buffer or a host that says none is None" {
+  let a = FixedArray::make(present_sample_slots, 0.0)
+  for i in 0..<present_sample_slots {
+    a[i] = (i + 1).to_double()
+  }
+  a[9] = 12.5
+  a[10] = 33.25
+  a[11] = 120.0
+  match PresentSample::of_slots(a) {
+    Some(s) => {
+      debug_assert(s.present_frames == 1 && s.present_jank == 2 && s.present_missed_beats == 3, "counts in order")
+      debug_assert(s.active_frames == 4 && s.active_jank == 5 && s.active_low_hz == 6, "active in order")
+      debug_assert(s.true_gpu_frames == 7 && s.true_gpu_over_8 == 8 && s.true_gpu_over_16 == 9, "true GPU in order")
+      debug_assert(s.true_gpu_worst_ms == 12.5 && s.worst_miss_ms == 33.25 && s.top_hz == 120.0, "worsts and top rate")
+    }
+    None => debug_assert(false, "12 slots read")
+  }
+  debug_assert(PresentSample::of_slots(FixedArray::make(11, 0.0)) is None, "short: None")
+  let h = host()
+  let was = h.present_sample
+  h.present_sample = None
+  set_host(h)
+  debug_assert(present_sample() is None, "a host that says none")
+  h.present_sample = Some(fn() { PresentSample::of_slots(a) })
+  set_host(h)
+  debug_assert(present_sample() is Some(_), "a host that says")
+  h.present_sample = was
+  set_host(h)
+  debug_assert(present_sample() is None, "put back")
+}
