@@ -29,10 +29,13 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <algorithm>
+#include "win_a11y_embed.h"
 #ifndef MB_WIN_A11Y_TEST
 #include "win.h"
 
@@ -105,6 +108,9 @@ struct A11ySlot {
   std::unordered_map<int, Node> nodes;
   int focused = 0;
   bool asked = false;
+  bool host_enabled = false;
+  bool forgetting = false;
+  std::unordered_set<int> exported_ids;
   Root *root = NULL;
   std::unordered_map<int, Item *> items;
   std::vector<PropNote> pending_props;
@@ -117,6 +123,8 @@ struct A11ySlot {
 };
 
 A11ySlot g_a11y[MB_WINS];
+mb_embed_a11y_tree_fn g_embed_a11y_cb = NULL;
+uint64_t g_embed_a11y_cb_gen = 0;
 
 A11ySlot &slot_of(int wid) {
   if (wid < 0 || wid >= MB_WINS) wid = 0;
@@ -307,13 +315,22 @@ void ask(int wid, const Node *n, const char *action) {
 }
 
 // words a reader puts in the node's field, posted to the app (`set_text`, its words as JSON's)
-void ask_text(int wid, const Node *n, LPCWSTR text) {
+void ask_text_len(int wid, const Node *n, const wchar_t *text, size_t len) {
   if (!n || !n->widget) return;
   std::string j = "{\"id\":" + std::to_string(n->widget) + ",\"wid\":" + std::to_string(wid) +
                   ",\"action\":\"set_text\",\"text\":\"";
-  for (const wchar_t *p = text; p && *p; p++) {
-    unsigned c = *p;
-    if (c >= 0xD800 && c <= 0xDBFF && p[1] >= 0xDC00 && p[1] <= 0xDFFF) c = 0x10000 + ((c - 0xD800) << 10) + (p[1] - 0xDC00), p++;
+  for (size_t i = 0; text && i < len; i++) {
+    unsigned c = text[i];
+    if (c >= 0xD800 && c <= 0xDBFF) {
+      if (i + 1 < len && text[i + 1] >= 0xDC00 && text[i + 1] <= 0xDFFF) {
+        c = 0x10000 + ((c - 0xD800) << 10) + (text[i + 1] - 0xDC00);
+        i++;
+      } else {
+        c = 0xFFFD;
+      }
+    } else if (c >= 0xDC00 && c <= 0xDFFF) {
+      c = 0xFFFD;
+    }
     if (c == '"' || c == '\\') j += '\\', j += (char)c;
     else if (c < 0x20) {
       char e[8];
@@ -328,6 +345,105 @@ void ask_text(int wid, const Node *n, LPCWSTR text) {
   }
   j += "\"}";
   mb_post("a11y", j.data(), j.size(), NULL, 0);
+}
+
+void ask_text(int wid, const Node *n, LPCWSTR text) {
+  ask_text_len(wid, n, text, text ? wcslen(text) : 0);
+}
+
+struct EmbedNodeStrings {
+  std::wstring role;
+  std::wstring label;
+  std::wstring value;
+  std::wstring description;
+  std::wstring flags;
+  std::wstring actions;
+};
+
+void collect_embed_nodes(int wid,
+                         int id,
+                         int parent_shown_id,
+                         double ox,
+                         double oy,
+                         std::unordered_set<int> &visited,
+                         std::unordered_set<int> &emitted_ids,
+                         std::vector<EmbedNodeStrings> &strings,
+                         std::vector<MbEmbedA11yNode> &out) {
+  const Node *n = node_of(wid, id);
+  if (!n || !visited.insert(id).second) return;
+  double nx = id ? ox + n->x : 0.0;
+  double ny = id ? oy + n->y : 0.0;
+  int next_parent = parent_shown_id;
+  if (id != 0 && !n->has(L'v')) {
+    EmbedNodeStrings s;
+    s.role = n->role;
+    s.label = n->label;
+    s.value = n->value;
+    s.description = n->description;
+    s.flags = n->flags;
+    s.actions = n->actions;
+    strings.push_back(std::move(s));
+
+    MbEmbedA11yNode en = {};
+    en.id = n->id;
+    en.parent_id = parent_shown_id;
+    en.x = nx;
+    en.y = ny;
+    en.w = n->w;
+    en.h = n->h;
+    en.offscreen = is_offscreen(wid, n) ? 1 : 0;
+    en.has_range = n->range ? 1 : 0;
+    en.range_min = n->low;
+    en.range_val = n->at;
+    en.range_max = n->high;
+    // Tentatively store raw controls ID; validated against `emitted_ids` after DFS completes.
+    en.controls_id = n->controls > 0 ? n->controls : 0;
+    out.push_back(en);
+    emitted_ids.insert(n->id);
+    next_parent = n->id;
+  }
+  for (int kid : n->kids) {
+    collect_embed_nodes(wid, kid, next_parent, nx, ny, visited, emitted_ids, strings, out);
+  }
+}
+
+void emit_embed_a11y_snapshot(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  mb_embed_a11y_tree_fn cb = g_embed_a11y_cb;
+  A11ySlot &slot = g_a11y[wid];
+  if (!slot.host_enabled || slot.forgetting || !cb) {
+    slot.exported_ids.clear();
+    return;
+  }
+  std::unordered_set<int> visited;
+  std::unordered_set<int> emitted_ids;
+  std::vector<EmbedNodeStrings> strings;
+  std::vector<MbEmbedA11yNode> out;
+  visited.reserve(slot.nodes.size());
+  emitted_ids.reserve(slot.nodes.size());
+  strings.reserve(slot.nodes.size());
+  out.reserve(slot.nodes.size());
+  if (node_of(wid, 0)) {
+    collect_embed_nodes(wid, 0, 0, 0.0, 0.0, visited, emitted_ids, strings, out);
+  }
+  for (size_t i = 0; i < out.size(); i++) {
+    out[i].role = strings[i].role.c_str();
+    out[i].label = strings[i].label.c_str();
+    out[i].label_len = (int32_t)strings[i].label.size();
+    out[i].value = strings[i].value.c_str();
+    out[i].value_len = (int32_t)strings[i].value.size();
+    out[i].description = strings[i].description.c_str();
+    out[i].description_len = (int32_t)strings[i].description.size();
+    out[i].flags = strings[i].flags.c_str();
+    out[i].actions = strings[i].actions.c_str();
+    if (out[i].controls_id > 0 && !emitted_ids.count(out[i].controls_id)) {
+      out[i].controls_id = 0;
+    }
+  }
+  slot.exported_ids = emitted_ids;
+  int focused_id = effective_focus_id(wid);
+  if (focused_id > 0 && !emitted_ids.count(focused_id)) focused_id = 0;
+  cb((int32_t)wid, (int32_t)focused_id, out.empty() ? NULL : out.data(), (int32_t)out.size());
 }
 
 double scale_for(int wid) {
@@ -1058,7 +1174,7 @@ extern "C" {
 int32_t mb_host_a11y_on(void) {
   int wid = mb_app_wid();
   if (wid < 0 || wid >= MB_WINS) return 0;
-  return g_a11y[wid].asked && MB_A11Y_CLIENTS_LISTENING() ? 1 : 0;
+  return ((g_a11y[wid].asked && MB_A11Y_CLIENTS_LISTENING()) || g_a11y[wid].host_enabled) ? 1 : 0;
 }
 
 // What the widgets are now (@hostapi.a11y_tree: an update of them, a11y.pion's head: the nodes that changed, each whole,
@@ -1067,6 +1183,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
   int wid = mb_app_wid();
   if (wid < 0 || wid >= MB_WINS) return;
   A11ySlot &slot = g_a11y[wid];
+  if (slot.forgetting) return;
   const wchar_t *t = (const wchar_t *)s;
   size_t n = (size_t)Moonbit_array_length(s);
   bool full = false, head = false;
@@ -1214,6 +1331,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     slot.pending_shape = false;
     slot.pending_focus = false;
     slot.pending_offscreen_overflow = false;
+    if (slot.host_enabled) emit_embed_a11y_snapshot(wid);
     return;
   }
   if (full && (!slot.pending_props.empty() || !slot.pending_offscreen.empty())) {
@@ -1281,6 +1399,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     slot.flush_posted = true;
     mb_app_call(a11y_flush, (void *)(intptr_t)wid);
   }
+  if (slot.host_enabled) emit_embed_a11y_snapshot(wid);
 }
 
 // ---- the size of words ----
@@ -1337,9 +1456,116 @@ int mb_a11y_object(void *hwnd, uintptr_t wp, intptr_t lp, intptr_t *r) {
   return 1;
 }
 
+void mb_embed_set_a11y_callback(mb_embed_a11y_tree_fn fn) {
+  uint64_t my_gen = ++g_embed_a11y_cb_gen;
+  g_embed_a11y_cb = fn;
+  if (!fn) {
+    for (int k = 0; k < MB_WINS; k++) g_a11y[k].exported_ids.clear();
+    return;
+  }
+  bool woke = false;
+  for (int k = 0; k < MB_WINS; k++) {
+    if (g_embed_a11y_cb_gen != my_gen) break;
+    if (!g_a11y[k].host_enabled || g_a11y[k].forgetting) continue;
+    if (!woke) {
+      mb_app_wake();
+      woke = true;
+    }
+    if (!g_a11y[k].nodes.empty()) {
+      emit_embed_a11y_snapshot(k);
+    }
+  }
+}
+
+void mb_embed_set_a11y_enabled(int32_t wid, int32_t enabled) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  A11ySlot &slot = g_a11y[wid];
+  if (slot.forgetting) return;
+  bool next = enabled != 0;
+  if (slot.host_enabled == next) return;
+  slot.host_enabled = next;
+  if (next) {
+    mb_app_wake();
+    if (!slot.nodes.empty()) emit_embed_a11y_snapshot(wid);
+  } else {
+    slot.exported_ids.clear();
+  }
+}
+
+int32_t mb_embed_a11y_action(int32_t wid, int32_t node_id, const char *action) {
+  if (wid < 0 || wid >= MB_WINS || node_id <= 0 || !action) return 0;
+  A11ySlot &slot = g_a11y[wid];
+  if (!slot.host_enabled || slot.forgetting || !slot.exported_ids.count(node_id)) return 0;
+  const Node *n = node_of(wid, node_id);
+  if (!n || !n->widget || n->has(L'v') || n->has(L'd')) return 0;
+  if (!strcmp(action, "activate")) {
+    bool activatable = n->can(L'a') || n->has(L'c') ||
+                       n->role == L"Tab" || n->role == L"Option" ||
+                       n->role == L"Radio" || n->role == L"MenuItemRadio";
+    if (!activatable) return 0;
+    ask(wid, n, "activate");
+    return 1;
+  }
+  if (!strcmp(action, "focus")) {
+    if (!n->can(L'f')) return 0;
+    ask(wid, n, "focus");
+    return 1;
+  }
+  if (!strcmp(action, "expand")) {
+    if (!n->has(L'e')) return 0;
+    if (n->has(L'E')) return 1;
+    if (n->can(L'e')) {
+      ask(wid, n, "expand");
+      return 1;
+    }
+    if (n->can(L'a')) {
+      ask(wid, n, "activate");
+      return 1;
+    }
+    return 0;
+  }
+  if (!strcmp(action, "collapse")) {
+    if (!n->has(L'e')) return 0;
+    if (!n->has(L'E')) return 1;
+    if (n->can(L'c')) {
+      ask(wid, n, "collapse");
+      return 1;
+    }
+    if (n->can(L'a')) {
+      ask(wid, n, "activate");
+      return 1;
+    }
+    return 0;
+  }
+  if (!strcmp(action, "increment")) {
+    if (!n->can(L'i')) return 0;
+    ask(wid, n, "increment");
+    return 1;
+  }
+  if (!strcmp(action, "decrement")) {
+    if (!n->can(L'd')) return 0;
+    ask(wid, n, "decrement");
+    return 1;
+  }
+  return 0;
+}
+
+int32_t mb_embed_a11y_set_text(int32_t wid, int32_t node_id, const uint16_t *utf16, int32_t len) {
+  if (wid < 0 || wid >= MB_WINS || node_id <= 0 || len < 0 || (len > 0 && !utf16)) return 0;
+  A11ySlot &slot = g_a11y[wid];
+  if (!slot.host_enabled || slot.forgetting || !slot.exported_ids.count(node_id)) return 0;
+  const Node *n = node_of(wid, node_id);
+  if (!n || !n->widget || n->has(L'v') || !n->can(L't') || n->has(L'd')) return 0;
+  ask_text_len(wid, n, reinterpret_cast<const wchar_t *>(utf16), (size_t)len);
+  return 1;
+}
+
 void mb_a11y_forget(int wid) {
   if (wid < 0 || wid >= MB_WINS) return;
   A11ySlot &slot = g_a11y[wid];
+  if (slot.forgetting) return;
+  bool notify_embed = slot.host_enabled && g_embed_a11y_cb != NULL;
+  slot.forgetting = true;
   // Bump the surface-instance generation first so any COM client still holding
   // an old Root or Item reference for this slot immediately observes
   // UIA_E_ELEMENTNOTAVAILABLE even if a new surface later reuses `wid` and node IDs.
@@ -1347,6 +1573,7 @@ void mb_a11y_forget(int wid) {
   for (auto &kv : slot.items) kv.second->Release();
   slot.items.clear();
   slot.nodes.clear();
+  slot.exported_ids.clear();
   slot.pending_props.clear();
   slot.pending_offscreen.clear();
   slot.pending_shape = false;
@@ -1355,11 +1582,20 @@ void mb_a11y_forget(int wid) {
   slot.flush_posted = false;
   slot.focused = 0;
   slot.asked = false;
+  slot.host_enabled = false;
   if (slot.root) {
     slot.root->Release();
     slot.root = NULL;
   }
   slot.win = NULL;
+  if (notify_embed) {
+    mb_embed_a11y_tree_fn cb = g_embed_a11y_cb;
+    if (cb) cb((int32_t)wid, 0, NULL, 0);
+  }
+  slot.nodes.clear();
+  slot.exported_ids.clear();
+  slot.host_enabled = false;
+  slot.forgetting = false;
 }
 
 }  // extern "C"
