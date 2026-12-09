@@ -52,6 +52,8 @@ int mb_render_adaptive_settling_of(int wid);
 int mb_render_adaptive_step(int wid);
 // what drawing holds (the spare drawables, the glass's levels) given back, the frame shown kept (the window not in front)
 void mb_render_trim(void);
+// the same for the window drawn now alone (mb_render_use), what windows share kept: one window hidden, others shown
+void mb_render_trim_window(void);
 // iOS background/foreground lifecycle: release offscreen glass/canvas caches and block background drawable commits while
 // preserving CAMetalLayer's last valid full-size drawable for the App Switcher, then force a fresh whole frame on resume
 void mb_render_background(void);

@@ -3540,6 +3540,26 @@ static void window_ends_with_opener(void) {
   if (kill(pid, 0) != 0 && errno == ESRCH) exit(0);
 }
 
+static void trim_pion_runtime(void) {
+  static void (*fn)(void);
+  static int resolved;
+  if (!resolved) {
+    resolved = 1;
+    fn = (void (*)(void))dlsym(RTLD_DEFAULT, "pion_rt_trim");
+  }
+  if (fn) fn();
+}
+
+static void trim_render_window(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  // (one window hidden while others may stay shown: only what it alone holds; trim_all_renders gives back the shared
+  // glass once none is shown)
+  int back = win_active;
+  mb_render_use(wid);
+  mb_render_trim_window();
+  mb_render_use(back);
+}
+
 static void trim_all_renders(void) {
   if (win_slots.count < 2) {
     mb_render_trim();
@@ -3666,7 +3686,10 @@ static void finish_window_hide(NSWindow *w, MBWinSlot *slot, BOOL record_put_awa
     return;
   }
   [w orderOut:nil];
-  if (wid >= 0) mb_views_set_window_visible(wid, 0);
+  if (wid >= 0) {
+    mb_views_set_window_visible(wid, 0);
+    trim_render_window(wid);
+  }
   if (wid == 0 && record_put_away && !put_away_at) put_away_at = MB_HOST_MONO_NS() ?: 1;
   tell_state();
 }
@@ -5886,7 +5909,10 @@ static void tell_state_with_rebind(BOOL already_rebound) {
   window_seen = shown;
   int front = shown && MB_APP_IS_ACTIVE() && key;
   // (not shown: what drawing holds given back, the frame shown kept; a frame after makes what it needs again)
-  if (!shown) trim_all_renders();
+  if (!shown) {
+    trim_all_renders();
+    trim_pion_runtime();
+  }
   else if (!was_shown && !already_rebound) rebind_all_links();
   if (!state_cb) {
     if (shown && !was_shown) mb_host_request_frame();

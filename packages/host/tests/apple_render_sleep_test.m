@@ -1070,6 +1070,116 @@ int main(void) {
       CHECK(canvas_as_whole());
     }
     printf("apple_render_sleep_test: mb_render_skip_hidden_damage_invalidation ok\n");
+
+    // 13. One window hidden while another stays shown (mac_app.m finish_window_hide -> mb_render_trim_window): the
+    //     hidden window's canvas, drawables and adaptive textures go, while the shown window's adaptive glass, easing
+    //     from a light band to a dark one, keeps easing: every frame of it the same to the byte as when nothing was
+    //     hidden (mb_render_trim's glass_free would reset every window's adaptive state and cut it short).
+    {
+      CAMetalLayer *layer1 = [CAMetalLayer layer];
+      int sv_rb = ad_rb_force_off;
+      ad_rb_force_off = 1;  // (settled by time alone: the same frames each run)
+      mb_render_set_fixed_dt(1.0 / 120.0);
+      enum { STEPS = 160 };
+      static uint8_t *eased[2][STEPS];
+      int n_eased[2] = {0, 0}, settling_after[2] = {0, 0};
+      int fw = 0, fh = 0;
+      float ws[3 * MB_INST];
+      for (int hide = 0; hide < 2; hide++) {
+        mb_render_use(0);
+        glass_free();
+        mb_render_use(1);
+        mb_render_init(layer1);
+        layer1.allowsNextDrawableTimeout = NO;
+        mb_render_set_size(400, 300, 2.0);
+        shown_ok = 0;
+        mb_render_adaptive_reset();
+        mb_render_use(0);
+        mb_render_set_size(400, 300, 2.0);
+        shown_ok = 0;
+        mb_render_adaptive_reset();
+        // window 0: an adaptive capsule over a light band, then over a dark one: it starts easing
+        for (int f = 0; f < 2; f++) {
+          double band = f == 0 ? 1.0 : 0.02;
+          rect_at(ws, 0, 0, 400, 300, 0, 0.97, 0.97, 0.97, 0);
+          rect_at(ws + MB_INST, 0, 0, 400, 110, 0, band, band, band, 0);
+          float *g = ws + 2 * MB_INST;
+          rect_at(g, 120, 30, 160, 48, 6, 1, 1, 1, -1);
+          g[4] = 24.0f; g[6] = 1.0f; g[7] = 2.0f; g[11] = 0.404f; g[14] = -1.0f; g[15] = 1.0f; g[21] = 4.0f;
+          mb_host_render_dirty(0, 0, 400, 300);
+          mb_render_present(ws, 3, 1, 1, 1);
+          present_drain();
+          CHECK(inflight_drain_bounded(3, 3000) == 1);
+        }
+        CHECK(mb_render_adaptive_settling_of(0) == 1);
+        // window 1: a frame of its own (adaptive glass over a dark page), then hidden, or (the control) left shown
+        mb_render_use(1);
+        rect_at(ws, 0, 0, 400, 300, 0, 0.05, 0.05, 0.08, 0);
+        rect_at(ws + MB_INST, 0, 0, 400, 110, 0, 0.9, 0.9, 0.9, 0);
+        {
+          float *g = ws + 2 * MB_INST;
+          rect_at(g, 40, 160, 200, 48, 6, 1, 1, 1, -1);
+          g[4] = 24.0f; g[6] = 1.0f; g[7] = 2.0f; g[11] = 0.404f; g[14] = -1.0f; g[15] = 1.0f; g[21] = 4.0f;
+        }
+        mb_host_render_dirty(0, 0, 400, 300);
+        mb_render_present(ws, 3, 0.05, 0.05, 0.08);
+        present_drain();
+        CHECK(inflight_drain_bounded(3, 3000) == 1);
+        CHECK(render_wins[1].cv != nil);
+        if (hide) {
+          mb_render_trim_window();
+          CHECK(render_wins[1].cv == nil && render_wins[1].cv_ok == 0);
+          CHECK(CGSizeEqualToSize(layer1.drawableSize, CGSizeMake(1, 1)));
+          CHECK(render_wins[1].ad_tex[0] == nil && render_wins[1].ad_tex[1] == nil);
+          CHECK(render_wins[0].cv != nil);
+          CHECK(!CGSizeEqualToSize(layer.drawableSize, CGSizeMake(1, 1)));
+        }
+        mb_render_use(0);
+        settling_after[hide] = mb_render_adaptive_settling_of(0);
+        int k = 0;
+        while (k < STEPS && mb_render_adaptive_settling_of(0)) {
+          mb_render_adaptive_step(0);
+          present_drain();
+          CHECK(inflight_drain_bounded(3, 3000) == 1);
+          eased[hide][k++] = read_texture(render_wins[0].cv, &fw, &fh);
+        }
+        n_eased[hide] = k;
+      }
+      CHECK(settling_after[0] == 1 && settling_after[1] == 1);
+      CHECK(n_eased[0] > 1 && n_eased[0] < STEPS && n_eased[1] == n_eased[0]);
+      long differ = 0;
+      int n = n_eased[0] < n_eased[1] ? n_eased[0] : n_eased[1];
+      for (int k = 0; k < n; k++) {
+        size_t bytes = (size_t)fw * (size_t)fh * 4;
+        if (!eased[0][k] || !eased[1][k]) {
+          differ += 1;
+          continue;
+        }
+        for (size_t i = 0; i < bytes; i++) differ += eased[0][k][i] != eased[1][k][i];
+      }
+      CHECK(differ == 0);
+      // (and the eased frames really move: the first unlike the last)
+      CHECK(n > 1 && eased[0][0] && eased[0][n - 1] &&
+            memcmp(eased[0][0], eased[0][n - 1], (size_t)fw * (size_t)fh * 4) != 0);
+      for (int hide = 0; hide < 2; hide++)
+        for (int k = 0; k < n_eased[hide]; k++) free(eased[hide][k]);
+      // The last window shown hidden too (mac_app.m finish_window_hide trims it alone, then tell_state, nothing shown,
+      // trims all): what windows share given back though its layer was already trimmed to a pixel.
+      mb_render_use(1);
+      mb_render_trim_window();
+      CHECK(lv_w > 0);  // (window 0 still shown: the shared levels kept)
+      mb_render_use(0);
+      mb_render_trim_window();
+      CHECK(CGSizeEqualToSize(layer.drawableSize, CGSizeMake(1, 1)));
+      mb_render_trim();
+      CHECK(lv_w == 0 && !ltmp && !gtex && !bufs[0] && !bufs[1] && !bufs[2] && !read_tex && slots_total_bytes() == 0);
+      mb_render_set_size(400, 300, 2.0);
+      ad_rb_force_off = sv_rb;
+      mb_render_set_fixed_dt(0.0);
+      printf("apple_render_sleep_test: sibling_window_hide_keeps_adaptive_easing ok (%d eased frames, %ld bytes "
+             "differ, hidden canvas freed)\n",
+             n_eased[1], differ);
+    }
   }
   if (!failed) printf("apple_render_sleep_test: OK\n");
   return failed;

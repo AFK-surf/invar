@@ -409,7 +409,11 @@ static void test_lookahead(void) {
     CHECK(off.made == 0 && on.made > 0);
     CHECK(on.blurs == off.blurs);
     CHECK(on.enc < off.enc);
-    CHECK(on.blit < off.blit);
+    // (Apple GPUs: every per-frame copy is a render pass, no blit encoder at all; elsewhere fewer blits ahead)
+    if ([mb_render_device() supportsFamily:MTLGPUFamilyApple1])
+      CHECK(off.blit == 0 && on.blit == 0);
+    else
+      CHECK(on.blit < off.blit);
     printf("apple_render_batch_test: lookahead apart %.0fx%.0f@%.0fx: %d frames, enc %ld -> %ld, blit %ld -> %ld, "
            "made ahead %ld, %ld frames differ\n",
            dims[di].W, dims[di].H, dims[di].sc, F, off.enc, on.enc, off.blit, on.blit, on.made, differ);

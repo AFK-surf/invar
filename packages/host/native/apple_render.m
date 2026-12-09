@@ -161,6 +161,7 @@ typedef struct {
   // (each slot's last frame whose update left its state as it was: written as a command buffer completes)
   _Atomic uint64_t ad_conv_serial[MB_ADAPTIVE_MAX];
   id<MTLBuffer> ad_rb[MB_AD_RB_N];
+  id<MTLTexture> ad_rb_tex[MB_AD_RB_N];
   atomic_int ad_rb_busy[MB_AD_RB_N];
   int ad_rb_i, ad_rb_cur;
   uint32_t ad_track_mask;
@@ -363,7 +364,7 @@ static int atlas_reset_drain;
 // half floats), the copies they work in (level j is 1/2^j of the largest capture yet, the glass and the blur's margin
 // round it, not of the target: a composer's strip, not the window; tmp for a Gaussian's first half), the GPU's time of
 // the last frame done
-static id<MTLRenderPipelineState> ppipe, ppipe_deep, cpipe, adpipe, adpeakpipe, veilpipe;
+static id<MTLRenderPipelineState> ppipe, ppipe_deep, cpipe, csub_bgra, csub_rgba, csub_deep, adpipe, adpeakpipe, veilpipe;
 static id<MTLTexture> lv[4], ltmp;
 static int lv_w, lv_h;
 static _Atomic double last_gpu = -1.0;
@@ -2287,6 +2288,10 @@ MB_CORNER_SL
 "fragment float4 fcopy(float4 pos [[position]], texture2d<float, access::read> src [[texture(0)]]) {\n"
 "  return src.read(uint2(pos.xy));\n"
 "}\n"
+"fragment float4 fcopy_sub(float4 pos [[position]], texture2d<float, access::read> src [[texture(0)]],\n"
+"    constant int2& off [[buffer(0)]]) {\n"
+"  return src.read(uint2(int2(pos.xy) + off));\n"
+"}\n"
 "fragment float4 fpost(float4 pos [[position]], texture2d<float> src [[texture(0)]],\n"
 "    texture2d<float> lv1 [[texture(1)]], texture2d<float> lv2 [[texture(2)]], texture2d<float> lv3 [[texture(3)]],\n"
 "    constant PU& u [[buffer(0)]]) {\n"
@@ -2749,6 +2754,18 @@ static void prepare_gpu(void) {
   cd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
   cpipe = [dev newRenderPipelineStateWithDescriptor:cd error:&err];
   if (!cpipe) NSLog(@"copy pipeline: %@", err);
+  MTLRenderPipelineDescriptor *csd = [MTLRenderPipelineDescriptor new];
+  csd.vertexFunction = [lib newFunctionWithName:@"vpost"];
+  csd.fragmentFunction = [lib newFunctionWithName:@"fcopy_sub"];
+  csd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+  csub_bgra = [dev newRenderPipelineStateWithDescriptor:csd error:&err];
+  if (!csub_bgra) NSLog(@"copy sub bgra pipeline: %@", err);
+  csd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+  csub_rgba = [dev newRenderPipelineStateWithDescriptor:csd error:&err];
+  if (!csub_rgba) NSLog(@"copy sub rgba pipeline: %@", err);
+  csd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+  csub_deep = [dev newRenderPipelineStateWithDescriptor:csd error:&err];
+  if (!csub_deep) NSLog(@"copy sub deep pipeline: %@", err);
   MTLRenderPipelineDescriptor *ad = [MTLRenderPipelineDescriptor new];
   ad.vertexFunction = [lib newFunctionWithName:@"vpost"];
   ad.fragmentFunction = [lib newFunctionWithName:@"fad"];
@@ -3134,17 +3151,6 @@ static void ensure_blur_layer(int depth, int tw, int th) {
     bl_h = th;
   }
   if (!bl_tex[depth]) bl_tex[depth] = level_tex(MTLPixelFormatBGRA8Unorm, tw, th);
-}
-
-static void clear_tex(id<MTLCommandBuffer> cb, id<MTLTexture> tex) {
-  if (!cb || !tex) return;
-  MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-  rp.colorAttachments[0].texture = tex;
-  rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-  rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-  rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
-  id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
-  [e endEncoding];
 }
 
 // one pass of the blur: src into dst's top left (w × h); mode 1 halving, 2 a Gaussian of deviation sg along (dx, dy)
@@ -3558,6 +3564,51 @@ static int blurs_made;
 // would be left in, grab_blurred, holds it, the same texels to the byte), so no copy of it follows; a grab with no pass
 // at all (not halved, no Gaussian left) copied into it from the target at once. Returns 1 when every pass ran, 0 if any
 // transient texture allocation failed (leaving `out` incomplete so the caller must not mark its slot valid).
+// Bit-exact integer-texel rectangle copy via a render pass instead of MTLBlitCommandEncoder: 1 when copied (an empty
+// rectangle: nothing to copy), 0 when it could not be (no pipeline for `dst`'s format, no texture), `dst` left as it was.
+// On Apple Silicon (AGX), activating a blit encoder in a frame allocates a separate ~124 MB driver
+// channel in unmapped graphics footprint; using a render pass keeps all per-frame work on the
+// already-active render/tiler channel with bit-identical texel output.
+static int copy_rect_render(id<MTLCommandBuffer> cb, id<MTLTexture> src, int sx, int sy, int w, int h,
+                            id<MTLTexture> dst, int dx, int dy, BOOL clear_first) {
+  if (!cb || !src || !dst) return 0;
+  if (w <= 0 || h <= 0) return 1;
+  id<MTLRenderPipelineState> pipe =
+      dst.pixelFormat == MTLPixelFormatRGBA8Unorm     ? csub_rgba
+      : dst.pixelFormat == MTLPixelFormatRGBA16Float ? csub_deep
+                                                     : csub_bgra;
+  if (!pipe) return 0;
+  MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+  rp.colorAttachments[0].texture = dst;
+  if (clear_first) {
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+  } else if (dx == 0 && dy == 0 && w == (int)dst.width && h == (int)dst.height) {
+    rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+  } else {
+    rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+  }
+  rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+  id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
+  [e setRenderPipelineState:pipe];
+  [e setViewport:(MTLViewport){(double)dx, (double)dy, (double)w, (double)h, 0, 1}];
+  [e setScissorRect:(MTLScissorRect){(NSUInteger)dx, (NSUInteger)dy, (NSUInteger)w, (NSUInteger)h}];
+  [e setFragmentTexture:src atIndex:0];
+  int32_t off[2] = {sx - dx, sy - dy};
+  [e setFragmentBytes:off length:sizeof off atIndex:0];
+  [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+  [e endEncoding];
+  return 1;
+}
+
+static BOOL ad_rb_uses_shared_tex(void) {
+#if TARGET_OS_OSX
+  return dev && [dev supportsFamily:MTLGPUFamilyApple1];
+#else
+  return YES;
+#endif
+}
+
 static int blur_into(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m, id<MTLTexture> out) {
   if (!cb || !target || !out) return 0;
   blurs_made++;
@@ -3565,11 +3616,7 @@ static int blur_into(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab 
   int k = m->k;
   int raw_copy = !m->dual_scale && !m->progressive && !m->contained && k == 0 && m->sg <= 0.3f;
   if (!raw_copy && !lv[0]) return 0;
-  id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-  [bl copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(m->px0, m->py0, 0)
-           sourceSize:MTLSizeMake(m->w, m->h, 1) toTexture:(raw_copy ? out : lv[0]) destinationSlice:0
-     destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
-  [bl endEncoding];
+  if (!copy_rect_render(cb, target, m->px0, m->py0, m->w, m->h, raw_copy ? out : lv[0], 0, 0, NO)) return 0;
   if (raw_copy) return 1;
   int lw[4], lh[4];
   grab_levels(m, lw, lh);
@@ -4067,27 +4114,41 @@ static void ad_run_updates_batch(id<MTLCommandBuffer> cb, MBRenderWin *w, const 
       [pe endEncoding];
     }
   }
-  id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-  [bl copyFromTexture:w->ad_tex[cur] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-           sourceSize:MTLSizeMake(MB_ADAPTIVE_MAX, 1, 1) toTexture:w->ad_tex[nxt] destinationSlice:0 destinationLevel:0
-    destinationOrigin:MTLOriginMake(0, 0, 0)];
+  copy_rect_render(cb, w->ad_tex[cur], 0, 0, MB_ADAPTIVE_MAX, 1, w->ad_tex[nxt], 0, 0, NO);
   // (the state before the frame's first update read back is the slots' as the frame found them: each updated once)
   if (batch_mask && w->ad_rb_cur < 0) {
+    BOOL shared_tex = ad_rb_uses_shared_tex();
     for (int k = 0; k < MB_AD_RB_N; k++) {
       int idx = (w->ad_rb_i + k) % MB_AD_RB_N;
       if (atomic_load(&w->ad_rb_busy[idx])) continue;
-      if (!w->ad_rb[idx]) w->ad_rb[idx] = mb_new_buf(MB_ADAPTIVE_MAX * 4 * 2, MTLResourceStorageModeShared);
-      if (!w->ad_rb[idx]) break;
-      atomic_store(&w->ad_rb_busy[idx], 1);
-      [bl copyFromTexture:w->ad_tex[cur] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-               sourceSize:MTLSizeMake(MB_ADAPTIVE_MAX, 1, 1) toBuffer:w->ad_rb[idx] destinationOffset:0
-      destinationBytesPerRow:MB_ADAPTIVE_MAX * 4 destinationBytesPerImage:MB_ADAPTIVE_MAX * 4];
+      if (shared_tex) {
+        if (!w->ad_rb_tex[idx]) {
+          MTLTextureDescriptor *rtd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                         width:MB_ADAPTIVE_MAX
+                                                                                        height:2
+                                                                                     mipmapped:NO];
+          rtd.usage = MTLTextureUsageRenderTarget;
+          rtd.storageMode = MTLStorageModeShared;
+          w->ad_rb_tex[idx] = mb_new_tex(rtd);
+        }
+        if (!w->ad_rb_tex[idx]) break;
+        atomic_store(&w->ad_rb_busy[idx], 1);
+        copy_rect_render(cb, w->ad_tex[cur], 0, 0, MB_ADAPTIVE_MAX, 1, w->ad_rb_tex[idx], 0, 0, NO);
+      } else {
+        if (!w->ad_rb[idx]) w->ad_rb[idx] = mb_new_buf(MB_ADAPTIVE_MAX * 4 * 2, MTLResourceStorageModeShared);
+        if (!w->ad_rb[idx]) break;
+        atomic_store(&w->ad_rb_busy[idx], 1);
+        id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+        [bl copyFromTexture:w->ad_tex[cur] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                 sourceSize:MTLSizeMake(MB_ADAPTIVE_MAX, 1, 1) toBuffer:w->ad_rb[idx] destinationOffset:0
+        destinationBytesPerRow:MB_ADAPTIVE_MAX * 4 destinationBytesPerImage:MB_ADAPTIVE_MAX * 4];
+        [bl endEncoding];
+      }
       w->ad_rb_cur = idx;
       break;
     }
   }
   if (w->ad_rb_cur >= 0) w->ad_track_mask |= batch_mask;
-  [bl endEncoding];
   MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
   rp.colorAttachments[0].texture = w->ad_tex[nxt];
   rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
@@ -4140,16 +4201,22 @@ static void ad_rb_finish(id<MTLCommandBuffer> cb, id<MTLCommandBuffer> ccb, MBRe
   uint32_t mask = w->ad_track_mask;
   w->ad_rb_cur = -1;
   w->ad_track_mask = 0;
-  id<MTLBuffer> rb = w->ad_rb[idx];
-  if (!cb || !mask || !rb || !w->ad_tex[w->ad_cur]) {
+  BOOL shared_tex = ad_rb_uses_shared_tex();
+  id<MTLTexture> rb_tex = shared_tex ? w->ad_rb_tex[idx] : nil;
+  id<MTLBuffer> rb = shared_tex ? nil : w->ad_rb[idx];
+  if (!cb || !mask || (!rb_tex && !rb) || !w->ad_tex[w->ad_cur]) {
     atomic_store(&w->ad_rb_busy[idx], 0);
     return;
   }
-  id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-  [bl copyFromTexture:w->ad_tex[w->ad_cur] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-           sourceSize:MTLSizeMake(MB_ADAPTIVE_MAX, 1, 1) toBuffer:rb destinationOffset:MB_ADAPTIVE_MAX * 4
-  destinationBytesPerRow:MB_ADAPTIVE_MAX * 4 destinationBytesPerImage:MB_ADAPTIVE_MAX * 4];
-  [bl endEncoding];
+  if (rb_tex) {
+    copy_rect_render(cb, w->ad_tex[w->ad_cur], 0, 0, MB_ADAPTIVE_MAX, 1, rb_tex, 0, 1, NO);
+  } else {
+    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+    [bl copyFromTexture:w->ad_tex[w->ad_cur] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+             sourceSize:MTLSizeMake(MB_ADAPTIVE_MAX, 1, 1) toBuffer:rb destinationOffset:MB_ADAPTIVE_MAX * 4
+    destinationBytesPerRow:MB_ADAPTIVE_MAX * 4 destinationBytesPerImage:MB_ADAPTIVE_MAX * 4];
+    [bl endEncoding];
+  }
   w->ad_rb_i = (idx + 1) % MB_AD_RB_N;
   int wid = (int)(w - render_wins);
   unsigned epoch = (wid >= 0 && wid < MB_WINS) ? atomic_load(&win_ad_rb_epoch[wid]) : 0;
@@ -4157,8 +4224,20 @@ static void ad_rb_finish(id<MTLCommandBuffer> cb, id<MTLCommandBuffer> ccb, MBRe
     // (the frame's other command buffer, the canvas's its updates may be in, completed too)
     if (done.status == MTLCommandBufferStatusCompleted && (!ccb || ccb.status == MTLCommandBufferStatusCompleted) &&
         wid >= 0 && wid < MB_WINS && atomic_load(&win_ad_rb_epoch[wid]) == epoch) {
-      const uint8_t *prev = (const uint8_t *)rb.contents;
-      const uint8_t *next = prev + MB_ADAPTIVE_MAX * 4;
+      uint8_t rows[MB_ADAPTIVE_MAX * 4 * 2];
+      const uint8_t *prev = NULL;
+      const uint8_t *next = NULL;
+      if (rb_tex) {
+        [rb_tex getBytes:rows
+             bytesPerRow:MB_ADAPTIVE_MAX * 4
+              fromRegion:MTLRegionMake2D(0, 0, MB_ADAPTIVE_MAX, 2)
+             mipmapLevel:0];
+        prev = rows;
+        next = rows + MB_ADAPTIVE_MAX * 4;
+      } else {
+        prev = (const uint8_t *)rb.contents;
+        next = prev + MB_ADAPTIVE_MAX * 4;
+      }
       for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
         if (!(mask & (1u << s))) continue;
         int pt = prev[s * 4 + 0] * 256 + prev[s * 4 + 1], nt = next[s * 4 + 0] * 256 + next[s * 4 + 1];
@@ -4295,11 +4374,7 @@ static void veil_run_updates_items(id<MTLCommandBuffer> cb, MBRenderWin *w, cons
     return;
   }
   int cur = w->veil_cur, nxt = 1 - cur;
-  id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-  [bl copyFromTexture:w->veil_tex[cur] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-           sourceSize:MTLSizeMake(MB_VEIL_MAX, 1, 1) toTexture:w->veil_tex[nxt] destinationSlice:0 destinationLevel:0
-    destinationOrigin:MTLOriginMake(0, 0, 0)];
-  [bl endEncoding];
+  copy_rect_render(cb, w->veil_tex[cur], 0, 0, MB_VEIL_MAX, 1, w->veil_tex[nxt], 0, 0, NO);
   MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
   rp.colorAttachments[0].texture = w->veil_tex[nxt];
   rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
@@ -5956,12 +6031,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
             lw[j] = (lw[j - 1] + 1) / 2;
             lh[j] = (lh[j - 1] + 1) / 2;
           }
-          clear_tex(cb, lv[0]);
-          id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-          [bl copyFromTexture:bl_tex[bdepth] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(L.px0, L.py0, 0)
-                   sourceSize:MTLSizeMake(L.w, L.h, 1) toTexture:lv[0] destinationSlice:0 destinationLevel:0
-            destinationOrigin:MTLOriginMake(0, 0, 0)];
-          [bl endEncoding];
+          copy_rect_render(cb, bl_tex[bdepth], L.px0, L.py0, L.w, L.h, lv[0], 0, 0, YES);
           for (int j = 1; j <= k; j++)
             post_pass_clear(cb, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);
           if (sg > 0.3f) {
@@ -6607,7 +6677,10 @@ static void trim_gpu_buffers(void) {
     buf_cap[i] = 0;
   }
   for (int i = 0; i < MB_WINS; i++) {
-    for (int j = 0; j < MB_AD_RB_N; j++) render_wins[i].ad_rb[j] = nil;
+    for (int j = 0; j < MB_AD_RB_N; j++) {
+      render_wins[i].ad_rb[j] = nil;
+      render_wins[i].ad_rb_tex[j] = nil;
+    }
   }
   os_unfair_lock_lock(&present_mu);
   for (int i = 0; i < MB_POOL; i++) {
@@ -6642,8 +6715,22 @@ void mb_render_forget(int wid) {
 // frame after makes what it needs again at full size (mb_render_set_size). (The driver's own memory, 30 to 100 MB of
 // the footprint's "owned unmapped (graphics)", it gives back itself a second or two after the last frame: same_as_shown
 // and the caret at rest are what stop the frames.)
+// What windows share given back yet (glass levels and slots, the read back's texture, the ring, the frame pools)?
+static int shared_trimmed(void) {
+  os_unfair_lock_lock(&present_mu);
+  int pools = 0;
+  for (int i = 0; i < MB_POOL; i++) pools |= pool_bufs[i] != NULL;
+  os_unfair_lock_unlock(&present_mu);
+  return lv_w == 0 && !ltmp && !gtex && bl_w == 0 && slots_total_bytes() == 0 && !read_tex && !bufs[0] && !bufs[1] &&
+         !bufs[2] && !pools;
+}
+
 void mb_render_trim(void) {
-  if (!mlayer || CGSizeEqualToSize(mlayer.drawableSize, CGSizeMake(1, 1))) return;
+  if (!mlayer) return;
+  // (the window itself may be trimmed already, by mb_render_trim_window as it was hidden last of all: what windows
+  // share still given back then)
+  int layer_trimmed = CGSizeEqualToSize(mlayer.drawableSize, CGSizeMake(1, 1));
+  if (layer_trimmed && shared_trimmed()) return;
   // (what the queue holds drawn first; wait bounded for in-flight GPU work so a wedged GPU never hangs the main thread,
   // while ARC/Metal command buffers retain any still-referenced textures until completion)
   present_drain();
@@ -6654,6 +6741,36 @@ void mb_render_trim(void) {
   read_tex = nil;
   trim_gpu_buffers();
   // (and the canvas: the next frame drawn whole into one made again, not skipped as the same as before)
+  canvas = nil;
+  canvas_ok = 0;
+  shown_ok = 0;
+  dirty_told = dirty_whole = dirty_n = 0;
+  if (layer_trimmed) return;
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  mlayer.drawableSize = CGSizeMake(1, 1);
+  [CATransaction commit];
+}
+
+// What the window drawn now (mb_render_use) alone holds, given back as it alone is hidden while other windows stay
+// shown: its canvas, its drawables (shrunk to a pixel), its own adaptive and veil textures, readback buffers and
+// adaptive state. What windows share (the glass levels and slots, the instance ring, the frame pools) is left as it
+// is: freeing it here (glass_free resets every window's adaptive state) would cut short the glass easing in a
+// window still shown. All windows hidden, mb_render_trim gives back the shared part too.
+void mb_render_trim_window(void) {
+  if (!mlayer || CGSizeEqualToSize(mlayer.drawableSize, CGSizeMake(1, 1))) return;
+  present_drain();
+  inflight_drain_bounded(3, inflight_wait_drain_ms);
+  rw->ad_tex[0] = nil;
+  rw->ad_tex[1] = nil;
+  rw->ad_peak_tex = nil;
+  rw->veil_tex[0] = nil;
+  rw->veil_tex[1] = nil;
+  for (int j = 0; j < MB_AD_RB_N; j++) {
+    rw->ad_rb[j] = nil;
+    rw->ad_rb_tex[j] = nil;
+  }
+  ad_forget(rw);
   canvas = nil;
   canvas_ok = 0;
   shown_ok = 0;
@@ -7365,7 +7482,7 @@ static uint8_t *read_of(const float *f, int32_t count, const double bg[3], doubl
   if (!read_tex || (int)read_tex.width != w || (int)read_tex.height != h) {
     MTLTextureDescriptor *td = [MTLTextureDescriptor
         texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:NO];
-    td.usage = MTLTextureUsageRenderTarget;
+    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
 #if TARGET_OS_OSX
     // (an Apple GPU: the CPU reads what it drew where it drew it, no copy to sync; an Intel Mac's integrated GPU
     // shares memory too but keeps no texture shared, so it stays managed)
