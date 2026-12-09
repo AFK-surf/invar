@@ -664,3 +664,91 @@ test "p4 messages: on_messages_supersede stops after 1 slow independent message 
   set_work_clock(None)
   t2.dispose()
 }
+
+///|
+test "p4 messages: total host bytes copied stays within max_bytes even when supersede skips items" {
+  // Channel "p4_cap_q" (8B) + payload "v" (1B) = 9B per message; 36B cap must copy at most 4 items (36B).
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(0.0, max_bytes=36) })
+  on_message_said("p4_cap_q", fn(_, _) { true })
+  on_messages_supersede("p4_cap_q", fn(batch) {
+    let out = Array::make(batch.length(), batch.length() - 1)
+    out[batch.length() - 1] = -1
+    out
+  })
+  for _ in 0..<12 {
+    t.post("p4_cap_q", "v")
+  }
+  t.frame()
+  let popped = 12 - t.posted()
+  let copied = 9 * popped
+  t.dispose()
+  p4_assert(popped == 4 && copied == 36, "36B copy cap must pop exactly 4 items (36B), popped \{popped} (\{copied}B)")
+}
+
+///|
+test "p4 messages: declining said that invalidates its channel suppresses ordinary fallback in take_messages" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(0.0, max_msgs=8) })
+  let seen : Array[String] = []
+  on_message("p4_plain_lead", fn(_, _) { () })
+  on_message_said("p4_stop_ch", fn(_, _) {
+    invalidate_channel("p4_stop_ch")
+    false
+  })
+  on_message("p4_stop_ch", fn(j, _) { seen.push(j) })
+  t.post("p4_plain_lead", "first")
+  t.post("p4_stop_ch", "old")
+  t.frame()
+  t.dispose()
+  p4_assert(seen.is_empty(), "ordinary fallback must not receive invalidated message, got \{seen.length()}")
+}
+
+///|
+test "p4 messages: legacy on_messages_ahead chunk commits in one coherent reactive batch" {
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(6.0) })
+  let a = signals::signal(false)
+  let b = signals::signal(false)
+  let half = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    if a.get() != b.get() {
+      half.v += 1
+    }
+  })
+  on_messages_ahead("p4_pair_ch", fn(_) { () })
+  on_message_said("p4_pair_ch", fn(j, _) {
+    if j == "a" { a.set(true) } else { b.set(true) }
+    true
+  })
+  t.post("p4_pair_ch", "a")
+  t.post("p4_pair_ch", "b")
+  t.frame()
+  stop()
+  t.dispose()
+  p4_assert(half.v == 0, "legacy ahead chunk must commit atomically without half-committed observation, got \{half.v}")
+}
+
+///|
+test "p4 messages: supersession plan survives ordinary handler fallback inside committed range" {
+  let seen : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, begun=fn() { set_frame_work_budget(4.0) })
+  on_messages_supersede("p4_sup_vals", fn(batch) {
+    let plan = Array::make(batch.length(), -1)
+    if batch.length() == 4 {
+      plan[0] = 3
+      plan[2] = 3
+    }
+    plan
+  })
+  on_message("p4_sup_vals", fn(j, _) { seen.push(j) })
+  on_message_said("p4_sup_vals", fn(j, _) {
+    seen.push(j)
+    true
+  })
+  on_message("p4_sup_other", fn(_, _) { () })
+  t.post("p4_sup_vals", "snapshot-1")
+  t.post("p4_sup_other", "independent")
+  t.post("p4_sup_vals", "snapshot-2")
+  t.post("p4_sup_vals", "snapshot-3")
+  t.frame()
+  t.dispose()
+  p4_assert(seen.length() == 1 && seen[0] == "snapshot-3", "supersession must drop snapshot-1 and snapshot-2 across ordinary fallback, got \{seen.length()}")
+}
