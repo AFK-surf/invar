@@ -84,12 +84,17 @@ export async function initSite({ sculpture, brandKey }) {
       root.classList.add('is-theme-vt');
       const vt = document.startViewTransition(async () => {
         applyThemeMode(next, true);
-        // On the plates backdrop the other polarity's hero plate is fetched only now: hold the reveal until it
-        // has pixels (or 600 ms at most), so the circle never opens onto an empty stage.
-        const plate = Array.from(document.querySelectorAll('.hero .mobile-plate-img')).find((img) => img.offsetParent !== null);
-        if (plate && !(plate.complete && plate.naturalWidth > 0)) {
-          plate.loading = 'eager';
-          await Promise.race([plate.decode().catch(() => {}), new Promise((done) => setTimeout(done, 600))]);
+        // Images of the other polarity (plates, themed screenshots) are fetched only now. Hold the reveal until
+        // the ones on screen have pixels (600 ms at most), so the circle never opens onto an empty frame.
+        const vh = window.innerHeight;
+        const pending = Array.from(document.querySelectorAll('.mobile-plate-img, img[data-dark-src][data-light-src]')).filter((img) => {
+          if (img.offsetParent === null || (img.complete && img.naturalWidth > 0)) return false;
+          const box = img.getBoundingClientRect();
+          return box.bottom > 0 && box.top < vh;
+        });
+        if (pending.length) {
+          pending.forEach((img) => { img.loading = 'eager'; });
+          await Promise.race([Promise.all(pending.map((img) => img.decode().catch(() => {}))), new Promise((done) => setTimeout(done, 600))]);
         }
       });
       themeVt = vt;
@@ -135,8 +140,11 @@ export async function initSite({ sculpture, brandKey }) {
   const measureSeg = (seg) => {
     const on = seg.el.querySelector(':scope > .is-on');
     if (!on) return;
-    seg.el.style.setProperty('--seg-l', `${on.offsetLeft}px`);
-    seg.el.style.setProperty('--seg-r', `${seg.el.clientWidth - on.offsetLeft - on.offsetWidth}px`);
+    // Fractional boxes: offsetLeft/offsetWidth round each side on its own and leave the pill a pixel off.
+    const box = seg.el.getBoundingClientRect();
+    const r = on.getBoundingClientRect();
+    seg.el.style.setProperty('--seg-l', `${(r.left - box.left).toFixed(2)}px`);
+    seg.el.style.setProperty('--seg-r', `${(box.right - r.right).toFixed(2)}px`);
   };
   const syncSegs = () => segs.forEach(measureSeg);
   document.querySelectorAll('.seg').forEach((el) => {
