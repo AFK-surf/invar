@@ -58,7 +58,7 @@ static jmethodID m_posted;
 static jmethodID m_request_frame, m_wake_after, m_frames_paced, m_set_ime, m_clipboard_result, m_log, m_bench,
     m_exit, m_metrics, m_shape, m_glyph, m_glyph_put, m_generation, m_img_load, m_img_free, m_img_reload, m_bl_start, m_bl_port,
     m_bl_open, m_bl_back, m_bl_end, m_back_enabled, m_pk_start, m_pk_state, m_pk_count, m_pk_name, m_pk_bytes, m_pk_info,
-    m_pk_end, m_drive, m_ref_begin, m_ref_text, m_ref_end, m_ref_frame, m_text_key, m_v_open, m_v_site_name, m_v_drop_partition, m_v_place, m_v_close,
+    m_pk_end, m_pk_read, m_pk_release, m_drive, m_ref_begin, m_ref_text, m_ref_end, m_ref_frame, m_text_key, m_v_open, m_v_site_name, m_v_drop_partition, m_v_place, m_v_close,
     m_v_control, m_v_info, m_v_read_next, m_v_read_answer, m_v_site_next, m_v_site_body, m_v_site_head,
     m_v_site_chunk, m_v_site_end, m_v_site_state, m_v_site_load, m_v_tell, m_pdf_open, m_pdf_pages, m_pdf_size, m_pdf_load, m_pdf_close,
     m_save, m_system_dark, m_font_scale, m_native_pointing, m_keyboard, m_a11y_tree, m_set_dark, m_nt_show, m_nt_cancel, m_nt_state, m_nt_text, m_set_sideways, m_set_turnable, m_word_at,
@@ -219,6 +219,8 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_pk_info = (*env)->GetStaticMethodID(env, picks_cls, "info", "(II)Ljava/lang/String;");
   m_pk_bytes = (*env)->GetStaticMethodID(env, picks_cls, "bytes", "(II)[B");
   m_pk_end = (*env)->GetStaticMethodID(env, picks_cls, "end", "(I)V");
+  m_pk_read = (*env)->GetStaticMethodID(env, picks_cls, "read", "(IJJ)[B");
+  m_pk_release = (*env)->GetStaticMethodID(env, picks_cls, "release", "(I)V");
   keeps_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/Keeps"));
   m_kp_begin = (*env)->GetStaticMethodID(env, keeps_cls, "begin", "(Ljava/lang/String;Ljava/lang/String;I)I");
   m_kp_append = (*env)->GetStaticMethodID(env, keeps_cls, "append", "(I[B)I");
@@ -2100,6 +2102,54 @@ moonbit_bytes_t mb_host_pick_bytes(int32_t id, int32_t i) {
 void mb_host_pick_end(int32_t id) {
   JNIEnv *env = env_();
   (*env)->CallStaticVoidMethod(env, picks_cls, m_pk_end, id);
+}
+
+int mb_host_picked_read(int32_t file, int64_t start, int64_t end, uint8_t **out, size_t *out_len) {
+  if (!out || !out_len || file <= 0 || start < 0 || end < start) return -1;
+  *out = NULL;
+  *out_len = 0;
+  if (!vm || !picks_cls || !m_pk_read) return -1;
+  JNIEnv *env = post_env();
+  if (!env) return -1;
+  jbyteArray a = (jbyteArray)(*env)->CallStaticObjectMethod(env, picks_cls, m_pk_read, file, (jlong)start, (jlong)end);
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+    if (a) (*env)->DeleteLocalRef(env, a);
+    return -1;
+  }
+  if (!a) return -1;
+  jsize n = (*env)->GetArrayLength(env, a);
+  if (n < 0) {
+    (*env)->DeleteLocalRef(env, a);
+    return -1;
+  }
+  if (n == 0) {
+    (*env)->DeleteLocalRef(env, a);
+    return 0;
+  }
+  uint8_t *buf = (uint8_t *)malloc((size_t)n);
+  if (!buf) {
+    (*env)->DeleteLocalRef(env, a);
+    return -1;
+  }
+  (*env)->GetByteArrayRegion(env, a, 0, n, (jbyte *)buf);
+  (*env)->DeleteLocalRef(env, a);
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+    free(buf);
+    return -1;
+  }
+  *out = buf;
+  *out_len = (size_t)n;
+  return 0;
+}
+
+void mb_host_picked_release(int32_t file) {
+  if (file <= 0 || !vm || !picks_cls || !m_pk_release) return;
+  JNIEnv *env = post_env();
+  if (!env) return;
+  (*env)->CallStaticVoidMethod(env, picks_cls, m_pk_release, file);
+  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
 }
 
 // ---------------------------------------------------------------------------

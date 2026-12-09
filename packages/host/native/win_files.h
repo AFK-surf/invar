@@ -487,6 +487,17 @@ void mb_host_pick_end(int32_t pid) {
   ReleaseSRWLockExclusive(&picks_lock);
 }
 
+int mb_host_picked_read(int32_t file, int64_t start, int64_t end, uint8_t **out, size_t *out_len) {
+  (void)file;
+  (void)start;
+  (void)end;
+  if (out) *out = NULL;
+  if (out_len) *out_len = 0;
+  return -1;
+}
+
+void mb_host_picked_release(int32_t file) { (void)file; }
+
 // ---- let go on the window ----
 
 // where it is held, posted on `mbui.drop` as it moves ({"type":"over","x","y","wid"}, {"type":"left","wid"}), then let

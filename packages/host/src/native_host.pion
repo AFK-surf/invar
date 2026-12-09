@@ -255,6 +255,8 @@ pub fn native_host() -> hostapi::Host {
   h.pk_info = pk_info
   h.pk_end = pk_end
   h.pk_photo = pk_photo
+  h.pk_read = pk_read
+  h.pk_release = pk_release
   h.kp_begin = kp_begin
   h.kp_append = kp_append
   h.kp_finish = kp_finish

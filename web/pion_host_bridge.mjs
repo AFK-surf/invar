@@ -1879,6 +1879,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (H && H.pickEnd) H.pickEnd(id | 0);
     },
+    mb_web_pk_release(file) {
+      const H = host();
+      if (H && H.pickRelease) H.pickRelease(file | 0);
+    },
 
     // Keep / download / save & share
     mb_web_kp_begin(namePtr, nameLen, mimePtr, mimeLen, way) {

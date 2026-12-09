@@ -18,13 +18,18 @@ pub enum PickKind {
 
 ///|
 /// A file picked: its name and its bytes; or:
-/// - when `hold=true` on mobile/web: held by the host (`held > 0`, `bytes` empty, `size` exact byte count) to
-///   stream chunks through the host's picked-file store;
+/// - when `hold=true` on iOS/Android (or Linux non-local GVFS `by_path=true, hold=true`): held by the host
+///   (`held > 0`, `bytes` empty, `size` exact byte count) to stream chunks via `picked_read(held, start, end)` (capped
+///   at 16 MiB per call) and release via `picked_release(held)`. On Web, held files (`held > 0`) must be read
+///   asynchronously via the JS host bridge (`H.heldFile(held)`), so synchronous `picked_read` returns `None` while
+///   `picked_release(held)` drops the browser `File` reference;
 /// - when `by_path=true` on desktop (macOS / Windows / Linux): a zero-copy filesystem reference (`held == 0`,
 ///   `bytes` empty, `size` exact byte count from a point-in-time `stat` snapshot, `src` local absolute path) so
-///   callers can stream directly from disk in O(chunk) memory without reading the file into RAM. Because `size`
-///   is a point-in-time metadata snapshot, callers streaming from `src` should verify actual byte count / EOF on
-///   read in case the file changes between pick and upload.
+///   callers can stream directly from disk in O(chunk) memory without reading the file into RAM. On Linux GTK, if a
+///   non-local GVFS file has no local path and `hold=false`, the host falls back to a budget-capped (`<= 16 MiB`)
+///   in-memory read (`held == 0`, `bytes` populated, `src == ""`), so `by_path=true, hold=false` callers should check
+///   `bytes` before opening `src`. Because `size` is a point-in-time metadata snapshot, callers streaming from `src`
+///   should verify actual byte count / EOF on read in case the file changes between pick and upload.
 /// `src` may also carry a host-provided media/gallery URI on mobile (`""` where none).
 
 pub struct Picked {
@@ -95,6 +100,34 @@ pub fn dropped_pick(id : Int) -> Pick {
 /// the host has not read them yet.
 pub fn forget_dropped(id : Int) -> Unit {
   pk_end(id)
+}
+
+///|
+/// Reads up to 16 MiB of byte range `[start, end)` from a host-held picked file (`Picked.held > 0`) in O(chunk)
+/// memory. Safe to call from background `ui::Worker` threads on iOS, Android, and Linux.
+/// - Requests larger than 16 MiB are clamped to `[start, start + 16 MiB)` so a single call never allocates an entire
+///   large file; callers should advance `start` by `chunk.length()` until `Some(empty)` is returned.
+/// - Returns `Some(bytes)` on success (including `Some(empty)` at valid EOF when `start >= size` or `start == end`).
+/// - Returns `None` on invalid arguments (`file <= 0`, `start < 0`, `end < start`), unknown/released handle,
+///   unsupported host (macOS/Windows/Web — Web reads async via `H.heldFile`), or I/O error (fail-closed, never
+///   returning empty bytes on failure).
+pub fn picked_read(file : Int, start : Int64, end : Int64) -> Option[Bytes] {
+  if file <= 0 || start < 0L || end < start {
+    return Option::None
+  }
+  let max_chunk = 16777216L
+  let capped_end = if end - start > max_chunk { start + max_chunk } else { end }
+  pk_read(file, start, capped_end)
+}
+
+///|
+/// Releases a host-held picked file handle (`Picked.held > 0`), deleting any temporary staged copy on iOS/Linux and
+/// dropping the host reference on Android/Web. Idempotent no-op for `file <= 0`, already-released handles, or hosts
+/// without held files.
+pub fn picked_release(file : Int) -> Unit {
+  if file > 0 {
+    pk_release(file)
+  }
 }
 
 ///|

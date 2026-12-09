@@ -237,6 +237,11 @@ int32_t pion_mb_bytes_len(void *p) {
   return Moonbit_array_length(p);
 }
 
+int32_t pion_mb_bytes_len_opt(void *p) {
+  if (!p) return -1;
+  return Moonbit_array_length(p);
+}
+
 // ---- Upstream native declarations (unmodified native/*.m) ----
 
 typedef void (*mb_frame_fn)(double, double, double, double);
@@ -360,6 +365,8 @@ extern moonbit_string_t mb_host_pick_name(int32_t id, int32_t i);
 extern moonbit_bytes_t mb_host_pick_bytes(int32_t id, int32_t i);
 extern moonbit_string_t mb_host_pick_info(int32_t id, int32_t i);
 extern int32_t mb_host_pick_photo(moonbit_string_t src);
+extern int mb_host_picked_read(int32_t file, int64_t start, int64_t end, uint8_t **out, size_t *out_len);
+extern void mb_host_picked_release(int32_t file);
 
 extern int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t way);
 extern int32_t mb_host_keep_append(int32_t id, moonbit_bytes_t data);
@@ -1220,6 +1227,33 @@ int32_t pion_host_pk_photo(const char *src, int64_t len) {
   int32_t r = mb_host_pick_photo(ms);
   moonbit_decref(ms);
   return r;
+}
+
+#define PION_PICKED_READ_CHUNK_MAX (16LL << 20)
+
+void *pion_host_pk_read(int32_t file, int64_t start, int64_t end) {
+  if (file <= 0 || start < 0 || end < start) return NULL;
+  if (end - start > PION_PICKED_READ_CHUNK_MAX) {
+    end = start + PION_PICKED_READ_CHUNK_MAX;
+  }
+  uint8_t *buf = NULL;
+  size_t len = 0;
+  if (mb_host_picked_read(file, start, end, &buf, &len) != 0) {
+    free(buf);
+    return NULL;
+  }
+  if (len > (size_t)INT32_MAX) {
+    free(buf);
+    return NULL;
+  }
+  moonbit_bytes_t b = moonbit_make_bytes((int32_t)len, 0);
+  if (len > 0 && buf) memcpy(b, buf, len);
+  free(buf);
+  return mb_bytes_to_pion(b);
+}
+
+void pion_host_pk_release(int32_t file) {
+  mb_host_picked_release(file);
 }
 
 int32_t pion_host_kp_begin(const char *name, int64_t name_len, const char *mime, int64_t mime_len, int32_t way) {
