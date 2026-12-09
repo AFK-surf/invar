@@ -706,6 +706,10 @@ pub struct Tree {
   priv mut owning_depth : Int
   priv mut owner_maker_opt : Option[(Int) -> Option[signals::ReactiveNode]]
   priv mut words_measure_opt : Option[(Int, Double, flex::MeasureMode, Double, flex::MeasureMode) -> (Double, Double)]
+  priv mut frame_seq_num : Int
+  priv mut frame_deadline_ms : Double
+  priv mut frame_clock_fn : Option[() -> Double]
+  priv deferred_fills : Array[(NodeId, Int)]
 }
 
 ///|
@@ -1105,6 +1109,10 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     owning_depth: 0,
     owner_maker_opt: Option::None,
     words_measure_opt: Option::None,
+    frame_seq_num: 0,
+    frame_deadline_ms: -1.0,
+    frame_clock_fn: Option::None,
+    deferred_fills: [],
     boxes_held: 0,
     boxes_held_at: [],
     boxes_one_by_one: 0,
@@ -14998,6 +15006,9 @@ pub fn Tree::frame(self : Tree, w : Double, h : Double, now? : Double) -> Bool {
   }
   // run frame inside with_tree_room and keep paired self.room signal updated
   with_tree_room(self.room, fn() {
+    if self.rooming < 0 {
+      self.flush_deferred_fills() |> ignore
+    }
     if w != self.last_w || h != self.last_h {
       let w_changed = w != self.last_w
       let h_changed = h != self.last_h
@@ -15036,6 +15047,92 @@ pub fn Tree::frame(self : Tree, w : Double, h : Double, now? : Double) -> Bool {
     }
     drawn
   })
+}
+
+///|
+/// Begin a frame-owned work deadline for this tree. Increments the frame sequence counter so
+/// per-frame yield guards and next-frame deferred continuations never re-enter within the same frame.
+/// Passing `deadline_ms < 0.0` advances the frame sequence without activating a time limit.
+pub fn Tree::begin_frame_budget(self : Tree, deadline_ms : Double, clock : () -> Double) -> Unit {
+  self.frame_seq_num = self.frame_seq_num + 1
+  self.frame_deadline_ms = deadline_ms
+  self.frame_clock_fn = if deadline_ms >= 0.0 { Some(clock) } else { Option::None }
+}
+
+///|
+/// End the active frame work deadline on this tree.
+pub fn Tree::end_frame_budget(self : Tree) -> Unit {
+  self.frame_deadline_ms = -1.0
+  self.frame_clock_fn = Option::None
+}
+
+///|
+/// Monotonic frame sequence counter advanced by `begin_frame_budget`.
+pub fn Tree::frame_seq(self : Tree) -> Int {
+  self.frame_seq_num
+}
+
+///|
+/// Whether a positive frame deadline is currently active on this tree.
+pub fn Tree::frame_budget_active(self : Tree) -> Bool {
+  self.frame_deadline_ms >= 0.0
+}
+
+///|
+/// Whether the active frame work deadline has been reached.
+pub fn Tree::frame_budget_exceeded(self : Tree) -> Bool {
+  if self.frame_deadline_ms < 0.0 {
+    return false
+  }
+  match self.frame_clock_fn {
+    Some(now) => now() >= self.frame_deadline_ms
+    Option::None => false
+  }
+}
+
+///|
+/// Schedule a list container node (`id`) to resume its yielded fill on the next real frame,
+/// strictly outside `Tree::in_room`. Deduplicated per node id.
+pub fn Tree::defer_fill_next_frame(self : Tree, id : NodeId) -> Unit {
+  for entry in self.deferred_fills {
+    if entry.0 == id {
+      return
+    }
+  }
+  self.deferred_fills.push((id, self.frame_seq_num))
+}
+
+///|
+/// Whether any list container has deferred fill work pending for the next frame.
+pub fn Tree::has_deferred_fills(self : Tree) -> Bool {
+  !self.deferred_fills.is_empty()
+}
+
+///|
+/// Flush deferred list fills scheduled in earlier frames by marking each still-live node
+/// for layout outside `in_room`. Entries deferred during the current `frame_seq_num` stay
+/// queued for the next frame.
+pub fn Tree::flush_deferred_fills(self : Tree) -> Bool {
+  if self.deferred_fills.is_empty() || self.rooming >= 0 {
+    return false
+  }
+  let mut marked = false
+  let keep : Array[(NodeId, Int)] = []
+  let queued = self.deferred_fills.copy()
+  self.deferred_fills.clear()
+  for entry in queued {
+    let (id, seq) = entry
+    if self.frame_seq_num > 0 && seq == self.frame_seq_num {
+      keep.push(entry)
+    } else if id.at >= 0 && id.at < self.nodes.length() && self.nodes[id.at].live && self.nodes[id.at].gen == id.gen {
+      self.layout_marked_at(id.at)
+      marked = true
+    }
+  }
+  for entry in keep {
+    self.deferred_fills.push(entry)
+  }
+  marked
 }
 
 ///|

@@ -301,6 +301,8 @@ fn run_first_frame(run : String) -> Option[Double] {
 /// `time` 16 ms before it, and `run` this log, so that frame is drawn by the settings the run began with).
 pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String, String)] {
   self.reads_own()
+  let prev_replay = replay_mode.v
+  replay_mode.v = true
   let out = []
   let mut framed = false
   // an input handed on since the last frame: the next frame is its, drawn though at the Tester's own first frame's
@@ -418,6 +420,7 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
       ))
     }
   }
+  replay_mode.v = prev_replay
   out
 }
 

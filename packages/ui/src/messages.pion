@@ -150,10 +150,104 @@ fn frame_takes() -> Unit {
 }
 
 ///|
+/// Set the per-frame work budget (ms) and optional per-frame message count/byte caps.
+/// Passing `ms <= 0.0` (and no positive caps) disables frame budgeting (default).
+/// Budgets are automatically bypassed while recording (`taping()`) or replaying (`replay_mode`).
+pub fn set_frame_work_budget(ms : Double, max_msgs? : Int, max_bytes? : Int) -> Unit {
+  frame_work_budget_ms.v = if ms > 0.0 { ms } else { 0.0 }
+  frame_msgs_max.v = match max_msgs {
+    Some(n) if n > 0 => n
+    _ => 0
+  }
+  frame_msgs_max_bytes.v = match max_bytes {
+    Some(n) if n > 0 => n
+    _ => 0
+  }
+}
+
+///|
+/// Explicitly toggle replay mode, bypassing frame work budgets so recorded tapes reproduce
+/// frame-for-frame identical `DRAWHASH` sequences from Frame 0.
+pub fn set_replay_mode(on : Bool) -> Unit {
+  replay_mode.v = on
+}
+
+///|
+/// Advance the logical epoch of `channel`, drop all queued host messages for `channel`, and
+/// discard any stale buffered messages from earlier epochs on `channel`.
+pub fn invalidate_channel(channel : String) -> Unit {
+  let ep = channel_epoch(channel) + 1
+  channel_epochs.set(channel, ep)
+  hostapi::post_drop(channel)
+  if !messages_in.is_empty() {
+    let kept = collections::arr_filter(messages_in, fn(m) { m.0 != channel || m.3 == ep })
+    messages_in.clear()
+    messages_in.extend(kept)
+  }
+  if messages_tail_left.v && messages_in.is_empty() && hostapi::post_peek_bytes() < 0 {
+    messages_tail_left.v = false
+  }
+}
+
+///|
+fn channel_epoch(channel : String) -> Int {
+  channel_epochs.get(channel).unwrap_or(0)
+}
+
+///|
+fn frame_budget_enabled() -> Bool {
+  !taping() && !replay_mode.v && (frame_work_budget_ms.v > 0.0 || frame_msgs_max.v > 0 || frame_msgs_max_bytes.v > 0)
+}
+
+///|
+fn frame_budget_exceeded_now() -> Bool {
+  frame_budget_deadline_ms.v >= 0.0 && work_now() >= frame_budget_deadline_ms.v
+}
+
+///|
+fn messages_tail_owed() -> Bool {
+  messages_tail_left.v || !messages_in.is_empty()
+}
+
+///|
+fn frame_budget_begin(tw : Double) -> Unit {
+  frame_msgs_popped.v = 0
+  frame_msgs_bytes.v = 0
+  let deadline = if frame_budget_enabled() && frame_work_budget_ms.v > 0.0 {
+    tw + frame_work_budget_ms.v
+  } else {
+    -1.0
+  }
+  frame_budget_deadline_ms.v = deadline
+  match view_app.v {
+    Some(tree) => tree.begin_frame_budget(deadline, work_now)
+    Option::None => ()
+  }
+}
+
+///|
+fn frame_budget_end() -> Unit {
+  frame_budget_deadline_ms.v = -1.0
+  match view_app.v {
+    Some(tree) => tree.end_frame_budget()
+    Option::None => ()
+  }
+}
+
+///|
 fn messages_reset() -> Unit {
   fake_posted.clear()
   messages_in.clear()
-  said_left.v = 0
+  frame_work_budget_ms.v = 0.0
+  frame_msgs_max.v = 0
+  frame_msgs_max_bytes.v = 0
+  frame_budget_deadline_ms.v = -1.0
+  frame_msgs_popped.v = 0
+  frame_msgs_bytes.v = 0
+  replay_mode.v = false
+  channel_epochs.clear()
+  messages_tail_left.v = false
+  probe_arrive_msgs_ms.v = 0.0
   post_wakes.v = 0
   messages_handed.v = 0
   tape.v = None
@@ -224,18 +318,93 @@ fn fake_post(f : FakeHost, channel : String, json : String, bytes : Option[Bytes
 /// them on: take_messages).
 let messages_handed_between : signals::Ref[Int] = signals::ref_new(0)
 
+fn can_pop_next_budgeted(next_bytes : Int) -> Bool {
+  if next_bytes < 0 {
+    return false
+  }
+  if frame_msgs_popped.v == 0 {
+    return true
+  }
+  if frame_msgs_max.v > 0 && frame_msgs_popped.v >= frame_msgs_max.v {
+    return false
+  }
+  if frame_msgs_max_bytes.v > 0 && frame_msgs_bytes.v + next_bytes > frame_msgs_max_bytes.v {
+    return false
+  }
+  if frame_budget_exceeded_now() {
+    return false
+  }
+  true
+}
+
 fn messages_arrive() -> Unit {
+  let tm = work_now()
   messages_handed.v = messages_handed_between.v
   messages_handed_between.v = 0
-  let came : Array[(String, String, Option[Bytes])] = []
-  if hostapi::post_take() > 0 {
-    while hostapi::post_next() is Some((channel, json, b)) {
-      came.push((channel, json, if b.length() > 0 { Some(b) } else { Option::None }))
+  messages_tail_left.v = false
+  if !frame_budget_enabled() {
+    let came : Array[(String, String, Option[Bytes], Int)] = []
+    if hostapi::post_take() > 0 {
+      while hostapi::post_next() is Some((channel, json, b)) {
+        came.push((channel, json, if b.length() > 0 { Some(b) } else { Option::None }, channel_epoch(channel)))
+      }
+    }
+    messages_take(came)
+  } else {
+    hostapi::post_take() |> ignore
+    // Only pull from host queue for `said` dispatch while `messages_in` is empty (strict FIFO).
+    if messages_in.is_empty() && hostapi::post_peek_bytes() >= 0 {
+      view_event(fn() {
+        while messages_in.is_empty() {
+          let next_bytes = hostapi::post_peek_bytes()
+          if next_bytes < 0 {
+            break
+          }
+          if !can_pop_next_budgeted(next_bytes) {
+            messages_tail_left.v = true
+            break
+          }
+          guard hostapi::post_next() is Some((channel, json, b)) else { break }
+          let bytes = if b.length() > 0 { Some(b) } else { Option::None }
+          let ep = channel_epoch(channel)
+          frame_msgs_popped.v += 1
+          frame_msgs_bytes.v += next_bytes
+          if channel_epoch(channel) != ep {
+            continue
+          }
+          probe_message(channel, json, bytes)
+          match message_said.get(channel) {
+            Some(said) => {
+              match message_ahead.get(channel) {
+                Some(ahead) if !taping() => ahead([Some((json, bytes))])
+                _ => ()
+              }
+              if channel_epoch(channel) != ep {
+                continue
+              }
+              let mut taped = false
+              if taping() {
+                tape_line("MSG " + message_line(channel, json, bytes))
+                taped = true
+              }
+              if said(json, bytes) {
+                messages_handed.v += 1
+              } else {
+                messages_in.push((channel, json, bytes, ep, taped))
+              }
+            }
+            Option::None => messages_in.push((channel, json, bytes, ep, false))
+          }
+        }
+      }, what="messages")
+    }
+    if hostapi::post_peek_bytes() >= 0 {
+      messages_tail_left.v = true
     }
   }
-  messages_take(came)
   // (and what a core of its own runtime hands over, said to be there since the last: wake_frame)
   frame_takes()
+  probe_arrive_msgs_ms.v = probe_arrive_msgs_ms.v + (work_now() - tm)
   if messages_in.length() > 0 {
     outside_counted()
   }
@@ -251,12 +420,22 @@ fn messages_between() -> Unit {
     outside_counted()
     return
   }
+  // When frame budgeting is enabled and a visible window is presenting frames, defer draining to the
+  // next frame's budgeted `messages_arrive` instead of executing unbounded work between frames.
+  // When paused/backgrounded (`!app_visible()`) or hidden (`frame_hidden()`), keep between-frame `said` delivery alive.
+  if frame_budget_enabled() && app_visible() && !hostapi::frame_hidden() {
+    if hostapi::post_take() > 0 || hostapi::post_peek_bytes() >= 0 {
+      messages_tail_left.v = true
+      outside_left()
+    }
+    return
+  }
   if hostapi::post_take() == 0 {
     return
   }
-  let came : Array[(String, String, Option[Bytes])] = []
+  let came : Array[(String, String, Option[Bytes], Int)] = []
   while hostapi::post_next() is Some((channel, json, b)) {
-    came.push((channel, json, if b.length() > 0 { Some(b) } else { Option::None }))
+    came.push((channel, json, if b.length() > 0 { Some(b) } else { Option::None }, channel_epoch(channel)))
   }
   let before = messages_handed.v
   messages_take(came)
@@ -270,85 +449,122 @@ fn messages_between() -> Unit {
 ///|
 /// What came, in the order it came: while nothing is left for a handler, what changes only signals taken now
 /// (`on_message_said`); from the first that is not, it and all after it left for the frame (messages_in).
-fn messages_take(came : Array[(String, String, Option[Bytes])]) -> Unit {
+fn messages_take(came : Array[(String, String, Option[Bytes], Int)]) -> Unit {
   // (one event, at its own moment: what had ended by then settled before any handler runs, view_host.pion)
   view_event(fn() { messages_take_now(came) }, what="messages")
 }
 
 ///|
-fn messages_take_now(came : Array[(String, String, Option[Bytes])]) -> Unit {
+fn messages_take_now(came : Array[(String, String, Option[Bytes], Int)]) -> Unit {
   // (what comes after each, shown first to a channel that asks, as it sees it: on_messages_ahead)
   if messages_in.is_empty() && message_ahead.length() > 0 && !taping() {
     message_ahead.each(fn(channel, ahead) {
-      if collections::arr_iter(came).any(fn(m) { m.0 == channel }) {
-        ahead(collections::arr_map(came, fn(m) { if m.0 == channel { Some((m.1, m.2)) } else { None } }))
+      if collections::arr_iter(came).any(fn(m) { m.0 == channel && channel_epoch(m.0) == m.3 }) {
+        ahead(collections::arr_map(came, fn(m) { if m.0 == channel && channel_epoch(m.0) == m.3 { Some((m.1, m.2)) } else { None } }))
       }
     })
   }
   // (what changes only signals taken now, in the order they came, till one is left for its handler: messages_in)
   for m in came {
+    if channel_epoch(m.0) != m.3 {
+      continue
+    }
     probe_message(m.0, m.1, m.2)
+    let mut taped = false
     if messages_in.is_empty() {
       match message_said.get(m.0) {
         Some(said) => {
           if taping() {
             tape_line("MSG " + message_line(m.0, m.1, m.2))
+            taped = true
           }
           if said(m.1, m.2) {
             messages_handed.v += 1
             continue
           }
-          // (left: handed on as the frame is built, its MSG line on the tape already)
-          said_left.v = said_left.v + 1
         }
         Option::None => ()
       }
     }
-    messages_in.push(m)
+    if channel_epoch(m.0) == m.3 {
+      messages_in.push((m.0, m.1, m.2, m.3, taped))
+    }
   }
 }
-
-///|
-/// How many of the messages left for their handlers were put on the tape as they came (messages_arrive): not again as
-/// they are handed on.
-// kept across runs: taken as each frame's messages are handed on
-// moved to 00_init_order.pion: said_left
 
 ///|
 /// As a frame is built: all that was posted since the last (messages_arrive), handed to their handlers in the order
 /// posted (app.pion frame_body). What is posted meanwhile (a handler's own post, the other thread's) is the next frame's.
-/// They are handed on outside the frame's reading, as a handler of the hand's runs and as the runtime's timers do
-/// (fx_frame_start; frame_body runs under the frame's watch): what a handler reads is not the frame's to follow, so its
-/// changing later builds no frame whole (it did, once, till the next frame built whole read the watch anew), and what
-/// it changes is drawn by this frame all the same, read by the view after it. An effect one makes is owned by nothing
-/// (no owner set, whatever was set around the frame), let go only by the function `@signals.effect` gave back: never
-/// the frame's watch's, which let it go as it read the next frame ('s fault: files let go on 's folder,
-/// taken here, sent up by an effect that waits for their reading).
 fn take_messages() -> Unit {
   if messages_in.length() == 0 {
     return
   }
-  let taken = messages_in.copy()
-  messages_in.clear()
+  if !frame_budget_enabled() {
+    let taken = messages_in.copy()
+    messages_in.clear()
+    let was = signals::push_untracked()
+    let owner_depth = signals::push_owner(Option::None)
+    view_event(fn() {
+      for m in taken {
+        if channel_epoch(m.0) != m.3 {
+          continue
+        }
+        hand_on(m.0, m.1, m.2, taped=m.4)
+      }
+    }, what="messages")
+    signals::pop_owner(owner_depth)
+    signals::pop_untracked(was)
+    return
+  }
   let was = signals::push_untracked()
   let owner_depth = signals::push_owner(Option::None)
-  // (one event, as messages_take's between frames: what they tell is one change of the window's tree, committed whole
-  // once all of them are handed on, not a change of its own for each structure each marks)
   view_event(fn() {
-    for m in taken {
-      hand_on(m.0, m.1, m.2)
+    let mut ran_any = false
+    while !messages_in.is_empty() {
+      if ran_any &&
+      (frame_budget_exceeded_now() ||
+        (frame_msgs_max.v > 0 && frame_msgs_popped.v >= frame_msgs_max.v)) {
+        break
+      }
+      let m = collections::arr_remove(messages_in, 0)
+      if channel_epoch(m.0) != m.3 {
+        continue
+      }
+      let m_bytes = m.0.length() + m.1.length() + (match m.2 { Some(b) => b.length(), Option::None => 0 })
+      frame_msgs_popped.v += 1
+      frame_msgs_bytes.v += m_bytes
+      hand_on(m.0, m.1, m.2, taped=m.4)
+      ran_any = true
+    }
+    // If `messages_in` drained and budget remains, continue draining FIFO from host `post_taken`
+    // one item at a time so cheap `on_message` bursts still complete within one frame while slow
+    // handlers stop immediately after exceeding the deadline.
+    while messages_in.is_empty() {
+      let next_bytes = hostapi::post_peek_bytes()
+      if !can_pop_next_budgeted(next_bytes) {
+        break
+      }
+      guard hostapi::post_next() is Some((channel, json, b)) else { break }
+      let bytes = if b.length() > 0 { Some(b) } else { Option::None }
+      let ep = channel_epoch(channel)
+      frame_msgs_popped.v += 1
+      frame_msgs_bytes.v += next_bytes
+      if channel_epoch(channel) != ep {
+        continue
+      }
+      probe_message(channel, json, bytes)
+      hand_on(channel, json, bytes, taped=false)
     }
   }, what="messages")
   signals::pop_owner(owner_depth)
   signals::pop_untracked(was)
+  messages_tail_left.v = !messages_in.is_empty() || hostapi::post_peek_bytes() >= 0
 }
 
 ///|
-fn hand_on(channel : String, json : String, bytes : Option[Bytes]) -> Unit {
+fn hand_on(channel : String, json : String, bytes : Option[Bytes], taped~ : Bool = false) -> Unit {
   outside_came()
-  if said_left.v > 0 {
-    said_left.v = said_left.v - 1
-  } else if taping() {
+  if !taped && taping() {
     tape_line("MSG " + message_line(channel, json, bytes))
   }
   if channel == hostapi::system_channel {

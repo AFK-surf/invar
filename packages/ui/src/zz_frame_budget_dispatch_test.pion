@@ -1,0 +1,378 @@
+// End-to-end tests for frame-budgeted FIFO message dispatch, channel invalidation,
+// paused-window liveness, automatic replay bypass from Frame 0, and journal
+// foreground `WorstFrame` + non-negative bucket accounting.
+
+import "signals"
+import "view"
+import "codec"
+import "hostapi"
+
+///|
+test "p4 messages: 4 x 6ms on_message_said handlers under 4ms budget run strictly 1 per frame in FIFO order" {
+  let now_ms = signals::ref_new(100.0)
+  set_work_clock(Some(fn() { now_ms.v }))
+  let seen : Array[String] = []
+  on_message_said("p4_said", fn(json, _) {
+    now_ms.v = now_ms.v + 6.0
+    seen.push(json)
+    true
+  })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.words(view::Live::Is("said")) |> ignore }) |> ignore
+    },
+    begun=fn() { set_frame_work_budget(4.0) },
+  )
+  t.post("p4_said", "m1")
+  t.post("p4_said", "m2")
+  t.post("p4_said", "m3")
+  t.post("p4_said", "m4")
+
+  // Frame 1: only m1 executes (6ms > 4ms budget); m2..m4 deferred.
+  t.frame()
+  debug_assert(seen.length() == 1 && seen[0] == "m1", "Frame 1 must execute only m1, got \{seen.length()}")
+  debug_assert(!t.at_rest(), "must not be at_rest while tail remains")
+
+  // Frames 2..4: each executes exactly 1 message in FIFO order.
+  t.frame()
+  debug_assert(seen.length() == 2 && seen[1] == "m2", "Frame 2 must execute m2, got \{seen.length()}")
+  t.frame()
+  debug_assert(seen.length() == 3 && seen[2] == "m3", "Frame 3 must execute m3, got \{seen.length()}")
+  t.frame()
+  debug_assert(seen.length() == 4 && seen[3] == "m4", "Frame 4 must execute m4, got \{seen.length()}")
+  debug_assert(t.at_rest(), "must be at_rest once all 4 messages drained")
+
+  set_work_clock(None)
+  t.dispose()
+}
+
+///|
+test "p4 messages: 4 x 6ms on_message handlers under 4ms budget run strictly 1 per frame without batch overrun" {
+  let now_ms = signals::ref_new(100.0)
+  set_work_clock(Some(fn() { now_ms.v }))
+  let seen : Array[String] = []
+  on_message("p4_plain", fn(json, _) {
+    now_ms.v = now_ms.v + 6.0
+    seen.push(json)
+  })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.words(view::Live::Is("plain")) |> ignore }) |> ignore
+    },
+    begun=fn() { set_frame_work_budget(4.0) },
+  )
+  t.post("p4_plain", "p1")
+  t.post("p4_plain", "p2")
+  t.post("p4_plain", "p3")
+  t.post("p4_plain", "p4")
+
+  t.frame()
+  debug_assert(seen.length() == 1 && seen[0] == "p1", "Frame 1 must execute only p1 (6ms), got \{seen.length()}")
+  t.frame()
+  debug_assert(seen.length() == 2 && seen[1] == "p2", "Frame 2 must execute p2, got \{seen.length()}")
+  t.frame()
+  debug_assert(seen.length() == 3 && seen[2] == "p3", "Frame 3 must execute p3, got \{seen.length()}")
+  t.frame()
+  debug_assert(seen.length() == 4 && seen[3] == "p4", "Frame 4 must execute p4, got \{seen.length()}")
+  debug_assert(t.at_rest(), "must reach at_rest with zero residual wants_frame")
+
+  set_work_clock(None)
+  t.dispose()
+}
+
+///|
+test "p4 messages: byte cap defers oversized 2nd message via peek_bytes and admits it on next frame without livelock" {
+  let seen : Array[Int] = []
+  on_message_said("p4_bytes", fn(json, _) {
+    seen.push(json.length())
+    true
+  })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.words(view::Live::Is("bytes")) |> ignore }) |> ignore
+    },
+    begun=fn() { set_frame_work_budget(100.0, max_bytes=64) },
+  )
+  let big_sb = StringBuilder()
+  for _ in 0..<200 {
+    big_sb.write_char('A')
+  }
+  let big = big_sb.to_string()
+  t.post("p4_bytes", "x")
+  t.post("p4_bytes", big)
+
+  // Frame 1: admits 1-byte "x", rejects 200-byte message via peek_bytes before copying.
+  t.frame()
+  debug_assert(seen.length() == 1 && seen[0] == 1, "Frame 1 must admit only 1-byte message, got \{seen.length()}")
+  // Frame 2: admits oversized 200-byte message because frame_msgs_popped == 0 (no livelock).
+  t.frame()
+  debug_assert(seen.length() == 2 && seen[1] == 200, "Frame 2 must admit oversized message, got \{seen.length()}")
+  debug_assert(t.at_rest(), "must reach at_rest after oversized message drains")
+  t.dispose()
+}
+
+///|
+test "p4 messages: mid-dispatch invalidate_channel drops stale core items while preserving rejoin and other channels" {
+  let core_seen : Array[String] = []
+  let other_seen : Array[String] = []
+  on_message_said("p4_core", fn(json, _) {
+    core_seen.push(json)
+    if json == "stop_now" {
+      invalidate_channel("p4_core")
+    }
+    true
+  })
+  on_message_said("p4_other", fn(json, _) {
+    other_seen.push(json)
+    true
+  })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.words(view::Live::Is("inv")) |> ignore }) |> ignore
+    },
+    begun=fn() { set_frame_work_budget(100.0, max_msgs=1) },
+  )
+  // 1. In-stream rejoin -> value under max_msgs=1 preserves suffix in strict FIFO.
+  t.post("p4_core", "rejoin")
+  t.post("p4_core", "after_rejoin")
+  t.frame()
+  t.frame()
+  debug_assert(
+    core_seen.length() == 2 && core_seen[0] == "rejoin" && core_seen[1] == "after_rejoin",
+    "in-stream rejoin must preserve suffix in FIFO order",
+  )
+
+  // 2. Mid-dispatch invalidate_channel drops stale p4_core items without touching p4_other.
+  core_seen.clear()
+  set_frame_work_budget(100.0, max_msgs=10)
+  t.post("p4_core", "stop_now")
+  t.post("p4_core", "stale_1")
+  t.post("p4_other", "keep_other")
+  t.post("p4_core", "stale_2")
+  t.frame()
+  debug_assert(core_seen.length() == 1 && core_seen[0] == "stop_now", "stale p4_core items must be dropped, got \{core_seen.length()}")
+  debug_assert(other_seen.length() == 1 && other_seen[0] == "keep_other", "unrelated channel must survive")
+
+  // 3. New generation posts on p4_core deliver cleanly.
+  t.post("p4_core", "fresh_gen")
+  t.frame()
+  debug_assert(core_seen.length() == 2 && core_seen[1] == "fresh_gen", "new generation post must deliver")
+  t.dispose()
+}
+
+///|
+test "p4 messages: paused/hidden window keeps between-frame said delivery alive under frame budget" {
+  let seen : Array[String] = []
+  on_message_said("p4_bg", fn(json, _) {
+    seen.push(json)
+    true
+  })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.words(view::Live::Is("bg")) |> ignore }) |> ignore
+    },
+    begun=fn() { set_frame_work_budget(4.0, max_msgs=1) },
+  )
+  // 1. Paused/backgrounded app (`on_app_state(0)` -> `!app_visible()`) keeps between-frame said delivery alive.
+  on_app_state(0)
+  t.post("p4_bg", "bg_paused")
+  messages_between()
+  debug_assert(seen.length() == 1 && seen[0] == "bg_paused", "paused app must keep between-frame said delivery alive")
+  on_app_state(3)
+
+  // 2. Hidden window (`frame_hidden() == true`) also keeps between-frame said delivery alive.
+  let hidden_flag = signals::ref_new(true)
+  hostapi::host().frame_hidden = Some(fn() { hidden_flag.v })
+  t.post("p4_bg", "bg_hidden")
+  messages_between()
+  debug_assert(seen.length() == 2 && seen[1] == "bg_hidden", "hidden window must keep between-frame said delivery alive")
+  hostapi::host().frame_hidden = Option::None
+  t.dispose()
+}
+
+///|
+test "p4 replay: automatic replay_mode bypasses tight frame budget from Frame 0 with exact DRAWHASH parity" {
+  let label = signals::signal("init")
+  on_message_said("p4_rep", fn(json, _) {
+    label.set(json)
+    true
+  })
+  // Record a reference tape with multi-MSG frame (unbudgeted).
+  let rec = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) {
+        b.width(view::Live::Is(Some(180.0))).height(view::Live::Is(Some(40.0))).words(view::Live::By(fn() { label.get() })) |> ignore
+      }) |> ignore
+    },
+    w=200.0,
+    h=100.0,
+    stable=true,
+  )
+  rec.start_tape()
+  rec.frame()
+  rec.post("p4_rep", "step-1")
+  rec.post("p4_rep", "step-2")
+  rec.post("p4_rep", "step-3")
+  rec.frame()
+  let tape_log = rec.tape()
+  rec.dispose()
+
+  // Replay in a fresh Tester whose `begun` enables an aggressive 0.01ms / max_msgs=1 budget.
+  // Automatic `replay_mode` must bypass the budget from Frame 0 and match every DRAWHASH.
+  label.set("init")
+  let rep = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) {
+        b.width(view::Live::Is(Some(180.0))).height(view::Live::Is(Some(40.0))).words(view::Live::By(fn() { label.get() })) |> ignore
+      }) |> ignore
+    },
+    w=200.0,
+    h=100.0,
+    stable=true,
+    run=tape_log,
+    begun=fn() { set_frame_work_budget(0.01, max_msgs=1) },
+  )
+  let checked = rep.replay_frames(tape_log)
+  debug_assert(checked.length() >= 2, "replay must check recorded frames")
+  for row in checked {
+    debug_assert(row.1 == row.2, "replay DRAWHASH mismatch at frame \{row.0}: expected=\{row.1} got=\{row.2}")
+  }
+  rep.dispose()
+}
+
+///|
+test "p4 journal: HangSummary::worst_frame captures 30ms foreground frame over 60ms Present and ignores 100ms hidden frame" {
+  let summaries : Array[HangSummary] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words(view::Live::Is("journal")) |> ignore }) |> ignore
+  })
+  t.draw()
+  journal_reset()
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let c = g()
+
+  // Foreground presented frame: 30ms total (tree=20, msgs=4, paint=6) + 60ms Present (which would hide <50ms Frame in Stall contributors).
+  probe_arrive_msgs_ms.v = 3.0
+  probe_msgs_ms.v = 1.0
+  c.t_build = 1.0
+  c.t_layout = 0.0
+  c.t_paint = 6.0
+  journal_frame(c, 100.0, 123.0, 130.0, 190.0)
+
+  // Hidden / offscreen frame: 100ms total must NOT overwrite foreground worst_frame!
+  hostapi::host().frame_hidden = Some(fn() { true })
+  probe_arrive_msgs_ms.v = 0.0
+  probe_msgs_ms.v = 0.0
+  c.t_build = 0.0
+  c.t_paint = 20.0
+  journal_frame(c, 300.0, 380.0, 400.0, 410.0)
+  hostapi::host().frame_hidden = Option::None
+
+  // Flush summary.
+  journal_said_shown(500.0)
+  debug_assert(summaries.length() == 1, "expected 1 HangSummary")
+  match summaries[0].worst_frame() {
+    Some(wf) => {
+      debug_assert((wf.total_ms - 30.0).abs() < 0.01, "worst total_ms must be 30.0 (not hidden 100.0), got \{wf.total_ms}")
+      debug_assert((wf.tree_ms - 20.0).abs() < 0.01, "worst tree_ms must deduct arrive_msgs (23-3=20), got \{wf.tree_ms}")
+      debug_assert((wf.msgs_ms - 4.0).abs() < 0.01, "worst msgs_ms must sum arrive+hand (3+1=4), got \{wf.msgs_ms}")
+      debug_assert((wf.paint_ms - 6.0).abs() < 0.01, "worst paint_ms must be 6.0, got \{wf.paint_ms}")
+    }
+    None => debug_assert(false, "HangSummary::worst_frame must be Some")
+  }
+  // Verify HangSummary::json emits all 4 fields.
+  match summaries[0].json() {
+    codec::Json::Object(o) => {
+      debug_assert(o.get("worst_frame_ms") == Some(codec::Json::number(30.0)), "json worst_frame_ms must be 30.0")
+      debug_assert(o.get("worst_tree_ms") == Some(codec::Json::number(20.0)), "json worst_tree_ms must be 20.0")
+      debug_assert(o.get("worst_msgs_ms") == Some(codec::Json::number(4.0)), "json worst_msgs_ms must be 4.0")
+      debug_assert(o.get("worst_paint_ms") == Some(codec::Json::number(6.0)), "json worst_paint_ms must be 6.0")
+    }
+    _ => debug_assert(false, "HangSummary::json must be Object")
+  }
+  t.dispose()
+}
+
+///|
+test "p4 journal: arrive_msgs deducted from tree and hand_msgs from build produces exact non-negative buckets" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words(view::Live::Is("buckets")) |> ignore }) |> ignore
+  })
+  t.draw()
+  journal_reset()
+  let c = g()
+
+  // arrive=5ms, hand=1ms, other build=2ms (so c.t_build=3ms), tree work=4ms (so t0-tw=9ms).
+  probe_arrive_msgs_ms.v = 5.0
+  probe_msgs_ms.v = 1.0
+  c.t_build = 3.0
+  c.t_layout = 0.5
+  c.t_paint = 1.5
+  journal_frame(c, 10.0, 19.0, 24.0, 25.0)
+
+  let entries = journal()
+  let mut checked = false
+  for e in entries {
+    match e {
+      Entry::Work(w) =>
+        match w.what {
+          Done::Frame(f) => {
+            debug_assert((f.tree - 4.0).abs() < 0.01, "tree must be 9-5=4.0, got \{f.tree}")
+            debug_assert((f.messages - 6.0).abs() < 0.01, "messages must be 5+1=6.0, got \{f.messages}")
+            debug_assert((f.build - 2.0).abs() < 0.01, "build must be 3-1=2.0 (never negative!), got \{f.build}")
+            checked = true
+          }
+          _ => ()
+        }
+      _ => ()
+    }
+  }
+  debug_assert(checked, "expected FrameDone entry in journal")
+  t.dispose()
+}
+
+///|
+test "p4 journal: paint_frame and looks_frame preserve arrive_msgs while resetting hand_msgs" {
+  let ink = signals::signal(0xFF111111L)
+  let now_ms = signals::ref_new(100.0)
+  set_work_clock(Some(fn() { now_ms.v }))
+  on_message_said("p4_paint_msg", fn(_json, _) {
+    now_ms.v = now_ms.v + 5.0
+    ink.set(0xFF333333L)
+    true
+  })
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b.words(view::Live::Is("paint-msg")).ink(view::Live::By(fn() { ink.get() })) |> ignore
+    }) |> ignore
+  })
+  t.draw()
+  t.clock_frame()
+  t.check_looks(false)
+  journal_reset()
+  // Post a `said` message that costs 5ms in `messages_arrive` and only dirties ink (paint_frame).
+  t.post("p4_paint_msg", "ok")
+  t.clock_frame()
+  let entries = journal()
+  let mut found = false
+  let mut i = entries.length() - 1
+  while i >= 0 {
+    match entries[i] {
+      Entry::Work(w) =>
+        match w.what {
+          Done::Frame(f) => {
+            debug_assert((f.messages - 5.0).abs() < 0.01, "paint/looks frame must preserve 5ms arrive_msgs, got \{f.messages}")
+            debug_assert(f.build >= 0.0 && f.tree >= 0.0, "buckets must remain non-negative")
+            found = true
+            break
+          }
+          _ => ()
+        }
+      _ => ()
+    }
+    i = i - 1
+  }
+  debug_assert(found, "expected FrameDone entry after paint_msg frame")
+  set_work_clock(None)
+  t.dispose()
+}

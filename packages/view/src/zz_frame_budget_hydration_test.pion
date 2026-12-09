@@ -1,0 +1,412 @@
+// End-to-end contract tests for frame-budgeted progressive `list_window` hydration,
+// out-of-room next-frame continuation, post-measurement anchor preservation,
+// and read-receipt (`ListPlace::on_sight` / `sight_now`) safety on partial layouts.
+
+import "signals"
+
+///|
+fn p4_arr_eq(a : Array[Int], b : Array[Int]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn p4_row_screen_y(tree : Tree, word : String) -> Option[Double] {
+  let found : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+  tree.each_drawn(fn(c : Content, _x : Double, y : Double, _alpha : Double) {
+    if c.words == word {
+      found.v = Some(y)
+    }
+  })
+  found.v
+}
+
+///|
+test "p4 list_window: progressive yield converges across frames with zero room faults and matches unbudgeted layout" {
+  let all_keys : Array[Int] = []
+  for i in 0..<40 {
+    all_keys.push(i)
+  }
+  let keys_sig = signals::signal_by(all_keys, same=p4_arr_eq)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let now_ms = signals::ref_new(0.0)
+  let made_total = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.width(Is(Some(300.0))).height(Is(Some(240.0)))
+    let _ = root.scrolls_window(
+      sc,
+      fn() { keys_sig.get() },
+      fn(v : View, k : Int) {
+        made_total.v = made_total.v + 1
+        // Advance synthetic clock on every row mount so each frame yields after pass 1.
+        now_ms.v = now_ms.v + 5.0
+        let h = if k % 3 == 0 { 64.0 } else { 36.0 }
+        v.height(Is(Some(h))).ground(Is(0x222222FFL))
+        let _ = v.words(Is("item-" + k.to_string()))
+      },
+      est=40.0,
+      at_once=true,
+      place=place,
+    )
+  })
+  // Frame 1: tight 1.0 ms budget forces yield after pass 1.
+  let f1_start = now_ms.v
+  tree.begin_frame_budget(f1_start + 1.0, fn() { now_ms.v })
+  tree.frame(300.0, 240.0, now=0.0) |> ignore
+  tree.end_frame_budget()
+  let made_after_f1 = made_total.v
+  debug_assert(made_after_f1 >= 1 && made_after_f1 < 6, "Frame 1 should mount only a bounded prefix, got \{made_after_f1}")
+  debug_assert(tree.has_deferred_fills(), "Frame 1 must queue deferred fill for next frame")
+  debug_assert(tree.scroll_faults().is_empty(), "Zero scroll faults after yielded frame 1")
+
+  // Subsequent frames progressively hydrate until complete with zero residual deferred fills.
+  let mut frames = 1
+  while tree.has_deferred_fills() && frames < 20 {
+    frames = frames + 1
+    let fs = now_ms.v
+    tree.begin_frame_budget(fs + 1.0, fn() { now_ms.v })
+    tree.frame(300.0, 240.0, now=frames.to_double() * 8.0) |> ignore
+    tree.end_frame_budget()
+    debug_assert(tree.scroll_faults().is_empty(), "Zero scroll faults during continuation frame \{frames}")
+  }
+  debug_assert(!tree.has_deferred_fills(), "Hydration must converge with zero residual deferred fills")
+  debug_assert(frames >= 2 && frames <= 12, "Hydration should span multiple frames and converge, frames=\{frames}")
+  match place.sight_now() {
+    Some(sg) => {
+      debug_assert(sg.first == 0, "first visible row must be 0, got \{sg.first}")
+      debug_assert(sg.last >= 4, "viewport must be filled after convergence, last=\{sg.last}")
+    }
+    None => debug_assert(false, "sight_now must be Some after convergence")
+  }
+  tree.dispose()
+}
+
+///|
+test "p4 list_window: held row at bottom (at_foot=true, held=true) stays locked during yielded tall append" {
+  let initial : Array[Int] = []
+  for i in 0..<12 {
+    initial.push(i)
+  }
+  let keys_sig = signals::signal_by(initial, same=p4_arr_eq)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let now_ms = signals::ref_new(0.0)
+  let tick_on_make = signals::ref_new(false)
+  let tree = Tree::new(fn(root : View) {
+    root.width(Is(Some(300.0))).height(Is(Some(200.0)))
+    let _ = root.scrolls_window(
+      sc,
+      fn() { keys_sig.get() },
+      fn(v : View, k : Int) {
+        if tick_on_make.v {
+          now_ms.v = now_ms.v + 5.0
+        }
+        // Appended keys >= 12 are tall (140px) vs est=40px.
+        let h = if k >= 12 { 140.0 } else { 40.0 }
+        v.height(Is(Some(h))).ground(Is(0x111111FFL))
+        let _ = v.words(Is("row-" + k.to_string()))
+      },
+      est=40.0,
+      follows=fn() { true },
+      at_once=true,
+      place=place,
+    )
+  })
+  // Settle at bottom without budget.
+  tree.begin_frame_budget(-1.0, fn() { now_ms.v })
+  tree.frame(300.0, 200.0, now=0.0) |> ignore
+  tree.end_frame_budget()
+  place.to_end(glide=false)
+  tree.begin_frame_budget(-1.0, fn() { now_ms.v })
+  tree.frame(300.0, 200.0, now=16.0) |> ignore
+  tree.end_frame_budget()
+  debug_assert(sc.at_foot(), "must start at foot")
+  let before_y = match p4_row_screen_y(tree, "row-10") {
+    Some(y) => y
+    None => {
+      debug_assert(false, "row-10 must be drawn before hold")
+      0.0
+    }
+  }
+  // Hold at bottom (`at_foot=true`, `held=true`, `follows_foot=false`), then append tall rows under tight budget.
+  sc.holds_here()
+  tick_on_make.v = true
+  let next_keys : Array[Int] = []
+  for i in 0..<16 {
+    next_keys.push(i)
+  }
+  keys_sig.set(next_keys)
+  let mut f = 0
+  while f < 10 {
+    f = f + 1
+    let fs = now_ms.v
+    tree.begin_frame_budget(fs + 1.0, fn() { now_ms.v })
+    tree.frame(300.0, 200.0, now=16.0 + f.to_double() * 8.0) |> ignore
+    tree.end_frame_budget()
+    match p4_row_screen_y(tree, "row-10") {
+      Some(y) =>
+        debug_assert(
+          (y - before_y).abs() <= 1.0,
+          "held row-10 screen-y drifted on frame \{f}: before=\{before_y}, now=\{y}",
+        )
+      None => debug_assert(false, "held row-10 disappeared on frame \{f}")
+    }
+    if !tree.has_deferred_fills() {
+      break
+    }
+  }
+  debug_assert(!tree.has_deferred_fills(), "held append must converge")
+  tree.dispose()
+}
+
+///|
+test "p4 list_window: true follows_foot stays tail-locked across progressive hydration frames" {
+  let initial : Array[Int] = []
+  for i in 0..<25 {
+    initial.push(i)
+  }
+  let keys_sig = signals::signal_by(initial, same=p4_arr_eq)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let now_ms = signals::ref_new(0.0)
+  let tree = Tree::new(fn(root : View) {
+    root.width(Is(Some(300.0))).height(Is(Some(200.0)))
+    let _ = root.scrolls_window(
+      sc,
+      fn() { keys_sig.get() },
+      fn(v : View, k : Int) {
+        now_ms.v = now_ms.v + 5.0
+        let h = if k % 2 == 0 { 72.0 } else { 32.0 }
+        v.height(Is(Some(h))).ground(Is(0x111111FFL))
+        let _ = v.words(Is("msg-" + k.to_string()))
+      },
+      est=40.0,
+      follows=fn() { true },
+      at_once=true,
+      place=place,
+    )
+  })
+  place.to_end(glide=false)
+  let mut frames = 0
+  while frames < 20 {
+    frames = frames + 1
+    let fs = now_ms.v
+    tree.begin_frame_budget(fs + 1.0, fn() { now_ms.v })
+    tree.frame(300.0, 200.0, now=frames.to_double() * 8.0) |> ignore
+    tree.end_frame_budget()
+    if !tree.has_deferred_fills() {
+      break
+    }
+  }
+  debug_assert(!tree.has_deferred_fills(), "follows_foot must converge")
+  match place.sight_now() {
+    Some(sg) => {
+      debug_assert(sg.at_foot, "follows_foot must remain at_foot after progressive hydration")
+      debug_assert(sg.last == 24, "tail item 24 must be visible, got \{sg.last}")
+    }
+    None => debug_assert(false, "sight_now must be Some")
+  }
+  tree.dispose()
+}
+
+///|
+test "p4 list_window: read-receipt safety suppresses whole and foot_whole for unmounted rows until hydrated" {
+  // Exact 3-row x 40px in 120px viewport counterexample:
+  // Frame 1 hydrates only row 0 under forced yield -> whole=Some(0), foot_whole=false.
+  // Once rows 1 and 2 hydrate -> whole=Some(2), foot_whole=true.
+  let keys_sig = signals::signal_by([0, 1, 2], same=p4_arr_eq)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let sights : Array[(Option[Int], Bool)] = []
+  place.on_sight(fn(sg) {
+    sights.push((sg.whole, sg.foot_whole))
+  })
+  let now_ms = signals::ref_new(0.0)
+  let tree = Tree::new(fn(root : View) {
+    root.width(Is(Some(300.0))).height(Is(Some(120.0)))
+    let _ = root.scrolls_window(
+      sc,
+      fn() { keys_sig.get() },
+      fn(v : View, k : Int) {
+        now_ms.v = now_ms.v + 5.0
+        // Height differs slightly from est=30.0 so each unmeasured row forces another pass.
+        v.height(Is(Some(40.0))).ground(Is(0x111111FFL))
+        let _ = v.words(Is("m-" + k.to_string()))
+      },
+      est=30.0,
+      at_once=true,
+      place=place,
+    )
+  })
+  // Frame 1: tight budget hydrates only row 0 and yields before rows 1 & 2.
+  let f1 = now_ms.v
+  tree.begin_frame_budget(f1 + 1.0, fn() { now_ms.v })
+  tree.frame(300.0, 120.0, now=0.0) |> ignore
+  tree.end_frame_budget()
+  debug_assert(tree.has_deferred_fills(), "Frame 1 must yield with rows 1 & 2 unmounted")
+  match place.sight_now() {
+    Some(sg) => {
+      debug_assert(sg.whole != Some(2), "unmounted row 2 must NOT be reported as whole on partial frame")
+      debug_assert(!sg.foot_whole, "foot_whole must be false while row 2 is unmounted")
+    }
+    None => ()
+  }
+  // Finish hydrating remaining rows.
+  let mut step = 1
+  while tree.has_deferred_fills() && step < 10 {
+    step = step + 1
+    let fs = now_ms.v
+    tree.begin_frame_budget(fs + 1.0, fn() { now_ms.v })
+    tree.frame(300.0, 120.0, now=step.to_double() * 8.0) |> ignore
+    tree.end_frame_budget()
+  }
+  debug_assert(!tree.has_deferred_fills(), "must finish hydrating 3 rows")
+  match place.sight_now() {
+    Some(sg) => {
+      debug_assert(sg.whole == Some(2), "after full hydration whole must advance to Some(2)")
+      debug_assert(sg.foot_whole, "after full hydration foot_whole must be true")
+    }
+    None => debug_assert(false, "sight_now must be Some after full hydration")
+  }
+  tree.dispose()
+}
+
+///|
+test "p4 list_window: deep jump, two simultaneous columns, and mid-hydration dispose converge cleanly" {
+  let keys_a : Array[Int] = []
+  let keys_b : Array[Int] = []
+  for i in 0..<50 {
+    keys_a.push(i)
+    keys_b.push(i)
+  }
+  let sig_a = signals::signal_by(keys_a, same=p4_arr_eq)
+  let sig_b = signals::signal_by(keys_b, same=p4_arr_eq)
+  let show_b = signals::signal(true)
+  let sc_a = Scroll::list()
+  let sc_b = Scroll::list()
+  let place_a : ListPlace[Int] = ListPlace::new()
+  let place_b : ListPlace[Int] = ListPlace::new()
+  let now_ms = signals::ref_new(0.0)
+  let tree = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(200.0))).row(Is(true))
+    let _ = root.box(fn(left : View) {
+      left.width(Is(Some(200.0))).height(Is(Some(200.0)))
+      let _ = left.scrolls_window(
+        sc_a,
+        fn() { sig_a.get() },
+        fn(v : View, k : Int) {
+          now_ms.v = now_ms.v + 5.0
+          v.height(Is(Some(if k % 2 == 0 { 52.0 } else { 36.0 }))).words(Is("a-" + k.to_string())) |> ignore
+        },
+        est=40.0,
+        at_once=true,
+        place=place_a,
+      )
+    })
+    let _ = root.show(fn() { show_b.get() }, fn(right : View) {
+      right.width(Is(Some(200.0))).height(Is(Some(200.0)))
+      let _ = right.scrolls_window(
+        sc_b,
+        fn() { sig_b.get() },
+        fn(v : View, k : Int) {
+          now_ms.v = now_ms.v + 5.0
+          v.height(Is(Some(48.0))).words(Is("b-" + k.to_string())) |> ignore
+        },
+        est=40.0,
+        at_once=true,
+        place=place_b,
+      )
+    })
+  })
+  // Deep jump on column A while both columns hydrate under budget.
+  place_a.bring(35, glide=false)
+  let f1 = now_ms.v
+  tree.begin_frame_budget(f1 + 1.0, fn() { now_ms.v })
+  tree.frame(400.0, 200.0, now=0.0) |> ignore
+  tree.end_frame_budget()
+  debug_assert(tree.has_deferred_fills(), "both columns should yield on frame 1")
+  // Dispose column B mid-hydration and ensure flush_deferred_fills handles dead NodeId safely!
+  show_b.set(false)
+  let mut step = 1
+  while tree.has_deferred_fills() && step < 20 {
+    step = step + 1
+    let fs = now_ms.v
+    tree.begin_frame_budget(fs + 1.0, fn() { now_ms.v })
+    tree.frame(400.0, 200.0, now=step.to_double() * 8.0) |> ignore
+    tree.end_frame_budget()
+    debug_assert(tree.scroll_faults().is_empty(), "zero faults after disposing mid-hydration column")
+  }
+  debug_assert(!tree.has_deferred_fills(), "column A must converge cleanly after column B disposed")
+  match place_a.sight_now() {
+    Some(sg) =>
+      debug_assert(sg.first <= 35 && sg.last >= 35, "deep jump target 35 must be visible after convergence, got [\{sg.first}..\{sg.last}]")
+    None => debug_assert(false, "column A sight_now must be Some")
+  }
+  tree.dispose()
+}
+
+///|
+test "p4 list_window: yield followed by mid-frame key burst preserves same-frame guard and converges next frame" {
+  let initial : Array[Int] = []
+  for i in 0..<20 {
+    initial.push(i)
+  }
+  let keys_sig = signals::signal_by(initial, same=p4_arr_eq)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let now_ms = signals::ref_new(0.0)
+  let made_total = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.width(Is(Some(300.0))).height(Is(Some(200.0)))
+    let _ = root.scrolls_window(
+      sc,
+      fn() { keys_sig.get() },
+      fn(v : View, k : Int) {
+        made_total.v = made_total.v + 1
+        now_ms.v = now_ms.v + 5.0
+        v.height(Is(Some(44.0))).words(Is("burst-" + k.to_string())) |> ignore
+      },
+      est=36.0,
+      at_once=true,
+      place=place,
+    )
+  })
+  // Frame 1 yields after pass 1.
+  let f1 = now_ms.v
+  tree.begin_frame_budget(f1 + 1.0, fn() { now_ms.v })
+  tree.frame(300.0, 200.0, now=0.0) |> ignore
+  let made_after_yield = made_total.v
+  // Mid-frame key burst while still on the SAME frame_seq: must NOT expand unmeasured rows in same frame!
+  let updated : Array[Int] = []
+  for i in 0..<25 {
+    updated.push(i)
+  }
+  keys_sig.set(updated)
+  tree.frame(300.0, 200.0, now=0.0) |> ignore
+  debug_assert(
+    made_total.v == made_after_yield,
+    "mid-frame key burst on yielded frame_seq must not mount extra rows (before=\{made_after_yield}, after=\{made_total.v})",
+  )
+  tree.end_frame_budget()
+  debug_assert(tree.has_deferred_fills(), "deferred fill must remain queued after mid-frame burst")
+
+  // Next frames converge cleanly to the updated 25-key list.
+  let mut step = 1
+  while tree.has_deferred_fills() && step < 15 {
+    step = step + 1
+    let fs = now_ms.v
+    tree.begin_frame_budget(fs + 1.0, fn() { now_ms.v })
+    tree.frame(300.0, 200.0, now=step.to_double() * 8.0) |> ignore
+    tree.end_frame_budget()
+  }
+  debug_assert(!tree.has_deferred_fills(), "must converge after mid-frame burst")
+  tree.dispose()
+}

@@ -12,6 +12,7 @@
 //   mb_post_pending()                          whether something is posted that no frame has taken (a run to its
 //                                              rest is not at it while one is)
 #pragma once
+#include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -42,7 +43,8 @@ typedef struct mb_posted {
 } mb_posted;
 
 // posted, not taken; taken by the frame, not handed on yet; the one handed on now (its JSON and bytes read after)
-static mb_posted *post_head, *post_tail, *post_taken, *post_cur;
+static mb_posted *post_head, *post_tail, *post_taken, *post_taken_tail, *post_cur;
+static int32_t post_head_count, post_taken_count;
 
 // The host's: a frame asked for, from whatever thread posted.
 static void mb_post_wake(void);
@@ -65,6 +67,7 @@ void mb_post(const char *channel, const char *json, size_t len, const uint8_t *b
   if (post_tail) post_tail->next = m;
   else post_head = m;
   post_tail = m;
+  post_head_count++;
   POST_UNLOCK();
   // the first since the frame took the last: one frame, which takes this one and all that come before it
   if (first) mb_post_wake();
@@ -74,9 +77,10 @@ static int post_on(const mb_posted *m, const char *channel, size_t clen) {
   return m->clen == clen && memcmp(m->data, channel, clen) == 0;
 }
 
-static mb_posted *post_drop_from(mb_posted *m, const char *channel, size_t clen, mb_posted **last) {
+static mb_posted *post_drop_from(mb_posted *m, const char *channel, size_t clen, mb_posted **last, int32_t *kept) {
   mb_posted *keep = NULL, **at = &keep;
   *last = NULL;
+  int32_t count = 0;
   while (m) {
     mb_posted *next = m->next;
     if (post_on(m, channel, clen)) {
@@ -86,38 +90,69 @@ static mb_posted *post_drop_from(mb_posted *m, const char *channel, size_t clen,
       *at = m;
       at = &m->next;
       *last = m;
+      count++;
     }
     m = next;
   }
+  *kept = count;
   return keep;
 }
 
 void mb_post_drop(const char *channel) {
   size_t clen = channel ? strlen(channel) : 0;
   mb_posted *last;
+  int32_t kept = 0;
   POST_LOCK();
-  post_head = post_drop_from(post_head, channel, clen, &last);
+  post_head = post_drop_from(post_head, channel, clen, &last, &kept);
   post_tail = last;
-  post_taken = post_drop_from(post_taken, channel, clen, &last);
+  post_head_count = kept;
+  post_taken = post_drop_from(post_taken, channel, clen, &last, &kept);
+  post_taken_tail = last;
+  post_taken_count = kept;
   POST_UNLOCK();
+}
+
+void invar_host_post_drop_utf8(const char *channel, int64_t len) {
+  if (!channel || len <= 0) return;
+  char stack[128];
+  char *buf = (size_t)len < sizeof(stack) ? stack : (char *)malloc((size_t)len + 1);
+  if (!buf) return;
+  memcpy(buf, channel, (size_t)len);
+  buf[len] = '\0';
+  mb_post_drop(buf);
+  if (buf != stack) free(buf);
 }
 
 static inline int mb_post_pending(void) {
   POST_LOCK();
-  int n = post_head != NULL;
+  int n = post_head != NULL || post_taken != NULL;
   POST_UNLOCK();
   return n;
 }
 
 int32_t mb_host_post_take(void) {
   POST_LOCK();
-  // (what the last frame took and did not hand on stays first: none, as each frame hands on all it took)
-  mb_posted **at = &post_taken;
-  while (*at) at = &(*at)->next;
-  *at = post_head;
-  post_head = post_tail = NULL;
-  int32_t n = 0;
-  for (mb_posted *m = post_taken; m; m = m->next) n++;
+  // O(1) splice: un-popped messages from a budgeted frame stay ahead of newly posted arrivals in strict FIFO order.
+  if (post_head) {
+    if (post_taken_tail) post_taken_tail->next = post_head;
+    else post_taken = post_head;
+    post_taken_tail = post_tail;
+    post_taken_count += post_head_count;
+    post_head = post_tail = NULL;
+    post_head_count = 0;
+  }
+  int32_t n = post_taken_count;
+  POST_UNLOCK();
+  return n;
+}
+
+int32_t mb_host_post_peek_bytes(void) {
+  POST_LOCK();
+  int32_t n = -1;
+  if (post_taken) {
+    size_t total = post_taken->clen + post_taken->len + post_taken->blen;
+    n = total > (size_t)INT32_MAX ? INT32_MAX : (int32_t)total;
+  }
   POST_UNLOCK();
   return n;
 }
@@ -158,7 +193,11 @@ static moonbit_string_t post_string(const char *p, size_t len) {
 char *invar_host_post_next_utf8(void) {
   POST_LOCK();
   mb_posted *m = post_taken;
-  if (m) post_taken = m->next;
+  if (m) {
+    post_taken = m->next;
+    if (!post_taken) post_taken_tail = NULL;
+    if (post_taken_count > 0) post_taken_count--;
+  }
   POST_UNLOCK();
   free(post_cur);
   post_cur = m;
@@ -174,7 +213,11 @@ char *invar_host_post_json_utf8(void) {
 moonbit_string_t mb_host_post_next(void) {
   POST_LOCK();
   mb_posted *m = post_taken;
-  if (m) post_taken = m->next;
+  if (m) {
+    post_taken = m->next;
+    if (!post_taken) post_taken_tail = NULL;
+    if (post_taken_count > 0) post_taken_count--;
+  }
   POST_UNLOCK();
   free(post_cur);
   post_cur = m;

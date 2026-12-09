@@ -441,8 +441,13 @@
     else H.requestFrame();
   };
   H.postTake = () => {
-    postTaken = postTaken.concat(posted.splice(0));
+    if (posted.length > 0) postTaken = postTaken.concat(posted.splice(0));
     return postTaken.length;
+  };
+  H.postPeekBytes = () => {
+    if (postTaken.length === 0) return -1;
+    const m = postTaken[0];
+    return m[0].length + m[1].length + m[2].length;
   };
   H.postNext = () => {
     postCur = postTaken.shift() || null;
@@ -450,6 +455,11 @@
   };
   H.postJson = () => (postCur ? postCur[1] : '');
   H.postBytes = () => (postCur ? postCur[2] : new Uint8Array(0));
+  H.postDrop = (channel) => {
+    const ch = String(channel || '');
+    for (let i = posted.length - 1; i >= 0; i--) if (posted[i][0] === ch) posted.splice(i, 1);
+    postTaken = postTaken.filter((m) => m[0] !== ch);
+  };
   H.autoLaunch = () => false;
   H.setAutoLaunch = () => false;
   H.hotkeySet = () => false;

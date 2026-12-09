@@ -80,6 +80,8 @@ pub let bench_app : Int = 3
 
 let probe_msgs_ms : signals::Ref[Double] = signals::ref_new(0.0)
 
+let probe_arrive_msgs_ms : signals::Ref[Double] = signals::ref_new(0.0)
+
 let probe_last_t : signals::Ref[Double] = signals::ref_new(-1.0)
 
 let probe_on : signals::Ref[Int] = signals::ref_new(-1)
@@ -1340,6 +1342,8 @@ let mem_mb_clock : signals::Ref[Option[() -> Double]] = signals::ref_new(None)
 
 let summary_extras : signals::Ref[Array[(HangSummary, SummaryExtra)]] = signals::ref_new([])
 
+let journal_worst_frame : signals::Ref[Option[WorstFrame]] = signals::ref_new(Option::None)
+
 let journal_cap : Int = 1024
 
 let journal_floor_ms : Double = 1.0
@@ -1646,9 +1650,25 @@ let frame_woken : signals::Ref[Bool] = signals::ref_new(false)
 
 let frame_wake_asked : signals::Ref[Bool] = signals::ref_new(false)
 
-let messages_in : Array[(String, String, Option[Bytes])] = []
+let messages_in : Array[(String, String, Option[Bytes], Int, Bool)] = []
 
-let said_left : signals::Ref[Int] = signals::ref_new(0)
+let frame_work_budget_ms : signals::Ref[Double] = signals::ref_new(0.0)
+
+let frame_msgs_max : signals::Ref[Int] = signals::ref_new(0)
+
+let frame_msgs_max_bytes : signals::Ref[Int] = signals::ref_new(0)
+
+let frame_budget_deadline_ms : signals::Ref[Double] = signals::ref_new(-1.0)
+
+let frame_msgs_popped : signals::Ref[Int] = signals::ref_new(0)
+
+let frame_msgs_bytes : signals::Ref[Int] = signals::ref_new(0)
+
+let replay_mode : signals::Ref[Bool] = signals::ref_new(false)
+
+let channel_epochs : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+
+let messages_tail_left : signals::Ref[Bool] = signals::ref_new(false)
 
 let move_k : Double = flex::move_k
 

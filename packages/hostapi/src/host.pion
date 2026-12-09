@@ -193,7 +193,9 @@ pub struct Host {
   pub mut open_tab : (String) -> Bool
   pub mut hold_words : (String, String, String) -> Unit
   pub mut post_take : () -> Int
+  pub mut post_peek_bytes : () -> Int
   pub mut post_next : () -> Option[(String, String, Bytes)]
+  pub mut post_drop : (String) -> Unit
   pub mut ref_begin : (Double, Double, Double, Int) -> Unit
   pub mut ref_text : (String, Double, Int, Int, Double, Double, Int, FixedArray[Double]) -> Unit
   pub mut ref_end : (String) -> Bool
@@ -533,7 +535,9 @@ pub fn Host::noop() -> Host {
     open_tab: fn(_) { false },
     hold_words: fn(_, _, _) { () },
     post_take: fn() { 0 },
+    post_peek_bytes: fn() { -1 },
     post_next: fn() { Option::None },
+    post_drop: fn(_) { () },
     ref_begin: fn(_, _, _, _) { () },
     ref_text: fn(_, _, _, _, _, _, _, _) { () },
     ref_end: fn(_) { false },
@@ -2498,10 +2502,23 @@ pub fn post_take() -> Int {
 }
 
 ///|
+/// Byte length of the next message waiting in the host's taken queue (`-1` when empty), checked in O(1) before
+/// copying its payload via `post_next`.
+pub fn post_peek_bytes() -> Int {
+  (current.v.post_peek_bytes)()
+}
+
+///|
 /// The next message taken (`post_take`): its channel, its JSON and the bytes beside it (empty: none). None when all
-/// taken are handed on, or dropped since (`mb_post_drop`: a core stopped).
+/// taken are handed on, or dropped since (`post_drop`: a producer stopped).
 pub fn post_next() -> Option[(String, String, Bytes)] {
   (current.v.post_next)()
+}
+
+///|
+/// Drops queued messages on `channel` from the host's pending and taken queues (producer stopped / replaced).
+pub fn post_drop(channel : String) -> Unit {
+  (current.v.post_drop)(channel)
 }
 
 ///|
