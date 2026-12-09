@@ -653,6 +653,81 @@ fn tree_sels_key_now(tree : view::Tree) -> Option[TreeSelsKey] {
 }
 
 ///|
+/// Shared visible/hit-box resolution for a selectable paragraph node; returns `None` when completely clipped/empty.
+fn sel_target_boxes(
+  tree : view::Tree,
+  v : view::View,
+  cid : view::NodeId,
+  x : Double,
+  y : Double,
+  cw : Double,
+  ch : Double,
+  s : Double,
+) -> Option[(Double, Double, Double, Double, Double, Double, Double, Double)] {
+  let (bx0, by0, bx1, by1) = tree.seen_bounds(cid)
+  let x0 = dmax(x, bx0)
+  let y0 = dmax(y, by0)
+  let x1 = dmin(x + cw * s, bx1)
+  let y1 = dmin(y + ch * s, by1)
+  let (hx0, hy0, hx1, hy1) = match collections::opt_bind(v.lent(words_hit_boxes), fn(bid) { tree.view_of(bid) }) {
+    Some(box_v) => tree_seen_box(tree, box_v)
+    None => (x0, y0, x1, y1)
+  }
+  if (hx1 <= hx0 || hy1 <= hy0) && (x1 <= x0 || y1 <= y0) {
+    return Option::None
+  }
+  Some((x0, y0, x1, y1, hx0, hy0, hx1, hy1))
+}
+
+///|
+/// Shared `SelTarget` builder used by both `tree_sels()` and O(1) `tree_sel_for_key()`.
+fn sel_target_of(
+  tree : view::Tree,
+  v : view::View,
+  cid : view::NodeId,
+  layer : SelLayer,
+  base : SelKey,
+  place : Array[Int],
+  row_depth : Int,
+  c : view::Content,
+  x : Double,
+  y : Double,
+  s : Double,
+  boxes : (Double, Double, Double, Double, Double, Double, Double, Double),
+) -> SelTarget {
+  let (x0, y0, x1, y1, hx0, hy0, hx1, hy1) = boxes
+  let (r, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, c.w, tree.words_scale_of(cid), kept=c.words_breaks, tabular=c.words_tabular)
+  let of = v.lent(picked_ofs)
+  let shape = collections::opt_map(v.lent(words_shapes), fn(f) { f() })
+  ignore(r)
+  SelTarget::{
+    base: base,
+    layer: layer,
+    island: Option::None,
+    at: place,
+    row_depth: row_depth,
+    lay: lay,
+    text: lay.text,
+    ox: x,
+    oy: y,
+    x0: x0,
+    y0: y0,
+    x1: x1,
+    y1: y1,
+    hx0: hx0,
+    hy0: hy0,
+    hx1: hx1,
+    hy1: hy1,
+    sc: s,
+    center: if c.words_center { c.w } else { -1.0 },
+    node: Some(c.id),
+    of: of,
+    shape: shape,
+    runs: c.runs,
+  }
+}
+
+///|
 /// Direct O(1) lookup of a single paragraph `SelTarget` by its `SelKey` for `paint_finger_ends()`.
 /// Returns `(true, Some(t))` if visible, `(true, None)` if the owning node is alive and clipped/hidden,
 /// or `(false, None)` if the node was recycled/evicted and the caller must fall back to `tree_sels()`.
@@ -676,51 +751,11 @@ fn tree_sel_for_key(base : SelKey, want_layer : SelLayer) -> (Bool, Option[SelTa
   if c.runs.is_empty() || a <= 0.0 {
     return (true, Option::None)
   }
-  let (bx0, by0, bx1, by1) = tree.seen_bounds(nid)
-  let x0 = dmax(x, bx0)
-  let y0 = dmax(y, by0)
-  let x1 = dmin(x + c.w * s, bx1)
-  let y1 = dmin(y + c.h * s, by1)
-  let (hx0, hy0, hx1, hy1) = match collections::opt_bind(v.lent(words_hit_boxes), fn(bid) { tree.view_of(bid) }) {
-    Some(box_v) => tree_seen_box(tree, box_v)
-    None => (x0, y0, x1, y1)
-  }
-  if (hx1 <= hx0 || hy1 <= hy0) && (x1 <= x0 || y1 <= y0) {
+  guard sel_target_boxes(tree, v, nid, x, y, c.w, c.h, s) is Some(boxes) else {
     return (true, Option::None)
   }
-  let (r, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, c.w, tree.words_scale_of(nid), kept=c.words_breaks, tabular=c.words_tabular)
   let (place, row_depth) = tree_place_with_row(v)
-  let of = v.lent(picked_ofs)
-  let shape = collections::opt_map(v.lent(words_shapes), fn(f) { f() })
-  ignore(r)
-  (
-    true,
-    Some(SelTarget::{
-      base: base,
-      layer: layer,
-      island: Option::None,
-      at: place,
-      row_depth: row_depth,
-      lay: lay,
-      text: lay.text,
-      ox: x,
-      oy: y,
-      x0: x0,
-      y0: y0,
-      x1: x1,
-      y1: y1,
-      hx0: hx0,
-      hy0: hy0,
-      hx1: hx1,
-      hy1: hy1,
-      sc: s,
-      center: if c.words_center { c.w } else { -1.0 },
-      node: Some(c.id),
-      of: of,
-      shape: shape,
-      runs: c.runs,
-    }),
-  )
+  (true, Some(sel_target_of(tree, v, nid, layer, base, place, row_depth, c, x, y, s, boxes)))
 }
 
 ///|
@@ -729,6 +764,7 @@ fn tree_sel_for_key(base : SelKey, want_layer : SelLayer) -> (Bool, Option[SelTa
 /// (words_picked), drawn (not clear, not laid out nowhere), taking input (none under a modal layer over it), each with
 /// the part of it seen (what holds it cutting it: Tree::seen_bounds), laid out in its own terms as it draws them
 /// (view_runs_laid), as big as it is drawn; none with a finger's pointing.
+/// Callers MUST treat the returned `Array[SelTarget]` as read-only because cache hits return the cached snapshot directly.
 fn tree_sels(finger? : Bool) -> Array[SelTarget] {
   let finger = finger.unwrap_or(false)
 
@@ -753,6 +789,7 @@ fn tree_sels(finger? : Bool) -> Array[SelTarget] {
         }
         return out
       }
+      let place_memo = tree.sel_place_memo()
       tree.each_drawn_words_nodes_ord(fn(ord, node_at, cid, cw, ch, _clips, has_runs, x, y, a, s) {
         words_scope_seen.v = words_scope_seen.v + 1
         if ord >= region.inside_until && region.skips(ord, cid) {
@@ -764,52 +801,15 @@ fn tree_sels(finger? : Bool) -> Array[SelTarget] {
         match tree.view_of(cid) {
           // (where its words are picked, by the picker that picks them: not where a block in it was lent another)
           Some(v) if v.lent(words_picks) is Some(scope_id) && collections::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) => {
-            let (bx0, by0, bx1, by1) = tree.seen_bounds(cid)
-            let x0 = dmax(x, bx0)
-            let y0 = dmax(y, by0)
-            let x1 = dmin(x + cw * s, bx1)
-            let y1 = dmin(y + ch * s, by1)
-            let (hx0, hy0, hx1, hy1) = match collections::opt_bind(v.lent(words_hit_boxes), fn(bid) { tree.view_of(bid) }) {
-              Some(box_v) => tree_seen_box(tree, box_v)
-              None => (x0, y0, x1, y1)
-            }
-            if (hx1 <= hx0 || hy1 <= hy0) && (x1 <= x0 || y1 <= y0) {
+            guard sel_target_boxes(tree, v, cid, x, y, cw, ch, s) is Some(boxes) else {
               return false
             }
             let c = tree.paint_content_at(node_at)
-            let (r, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, c.w, tree.words_scale_of(cid), kept=c.words_breaks, tabular=c.words_tabular)
-            let (place, row_depth) = tree_place_with_row(v)
-            let base = tree_key(v)
-            let of = v.lent(picked_ofs)
-            let shape = collections::opt_map(v.lent(words_shapes), fn(f) { f() })
+            let (place, row_depth, row_owner, row_path) = place_memo.place_and_row(v)
+            let base = sel_words_key(view_tree_made.v, row_owner, row_path)
             // (who shows it, what it is of: what is picked of it told by them, picked_now)
             picked_shown_by(base, v, scope_id)
-            out.push(SelTarget::{
-              base: base,
-              layer: .TreeScope(tree.stack_of(cid), scope_id),
-              island: Option::None,
-              at: place,
-              row_depth: row_depth,
-              lay: lay,
-              text: lay.text,
-              ox: x,
-              oy: y,
-              x0: x0,
-              y0: y0,
-              x1: x1,
-              y1: y1,
-              hx0: hx0,
-              hy0: hy0,
-              hx1: hx1,
-              hy1: hy1,
-              sc: s,
-              center: if c.words_center { c.w } else { -1.0 },
-              node: Some(c.id),
-              of: of,
-              shape: shape,
-              runs: c.runs,
-            })
-            ignore(r)
+            out.push(sel_target_of(tree, v, cid, .TreeScope(tree.stack_of(cid), scope_id), base, place, row_depth, c, x, y, s, boxes))
           }
           _ => ()
         }
@@ -836,24 +836,7 @@ fn tree_sels(finger? : Bool) -> Array[SelTarget] {
 /// list's row's as its key's among the list's keys, whichever of its rows are made: View::row_order), and the index in
 /// that path where a `scrolls_window` row order was recorded (-1 if none).
 fn tree_place_with_row(v : view::View) -> (Array[Int], Int) {
-  let up : Array[Int] = []
-  let mut row_from_bottom = -1
-  let mut at = v
-  while at.parent() is Some(p) {
-    let i = match at.row_order() {
-      Some(i) => {
-        if row_from_bottom < 0 {
-          row_from_bottom = up.length()
-        }
-        i
-      }
-      Option::None => arr_search_by(p.kids(), fn(k) { k.id() == at.id() }).unwrap_or(0)
-    }
-    up.push(i)
-    at = p
-  }
-  let row_depth = if row_from_bottom >= 0 { up.length() - 1 - row_from_bottom } else { -1 }
-  (collections::arr_rev(up), row_depth)
+  v.sel_place()
 }
 
 ///|

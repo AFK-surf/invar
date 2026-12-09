@@ -221,6 +221,32 @@ pub fn View::runs_marks(self : View, into marks : Live[Array[RunsMark]], loc~ : 
 // kept across runs: what each node lends (View::lends), let go with it
 // moved to 00_init_order.pion: runs_picker
 
+/// Direct zero-allocation lookup of `child_at` inside `parent`'s ordered children array.
+fn node_kid_index(parent : Node, child_at : Int) -> Int {
+  let ks = parent.kids()
+  let n = ks.length()
+  let mut i = 0
+  while i < n {
+    if ks[i] == child_at {
+      return i
+    }
+    i = i + 1
+  }
+  0
+}
+
+fn arr_append_copy(prefix : Array[Int], tail : Int) -> Array[Int] {
+  let n = prefix.length()
+  let out : Array[Int] = Array::with_capacity(n + 1)
+  let mut i = 0
+  while i < n {
+    out.push(prefix[i])
+    i = i + 1
+  }
+  out.push(tail)
+  out
+}
+
 ///|
 /// Which row of a list made by its key (View::each) it is in, nearest it, and where it is in that row (its place among
 /// what holds it, each from the row down): the same while the row's key is there, whatever is made in it anew where it
@@ -228,20 +254,29 @@ pub fn View::runs_marks(self : View, into marks : Live[Array[RunsMark]], loc~ : 
 /// in (the number says which row, never where: given as it is first asked, it is compared, not ordered; where a row is
 /// among its list's keys now is View::row_order); the window's root and where it is from it where it is in none.
 pub fn View::row_place(self : View) -> (NodeId, Array[Int]) {
+  guard self.live() is Some(_) else { return (self.id(), []) }
+  let tree = self.tree
   let up : Array[Int] = []
-  let mut at = self
-  while at.live() is Some(_) && !collections::ordered_map_contains_mapkey(self.tree.rows_named, at.at) && at.parent() is Some(p) {
-    up.push(collections::arr_search_by(p.kids(), fn(k) { k.at == at.at }).unwrap_or(0))
-    at = p
+  let mut at = self.at
+  while !collections::ordered_map_contains_mapkey(tree.rows_named, at) {
+    let n = tree.nodes[at]
+    if n.parent < 0 {
+      return (NodeId::{ at: at, gen: n.gen }, collections::arr_rev(up))
+    }
+    up.push(node_kid_index(tree.nodes[n.parent], at))
+    at = n.parent
   }
   // (a page's list's row, or the block made in it (marked as an each's row is): known by its key's number in that list,
   // whatever node it is made in, read as its key is (a block taken for another key is that key's row from then))
-  match collections::ordered_map_get_mapkey(self.tree.rows_named, at.at) {
+  match collections::ordered_map_get_mapkey(tree.rows_named, at) {
     Some((list, number, _)) => {
       up.push(number())
       (list, collections::arr_rev(up))
     }
-    Option::None => (at.id(), collections::arr_rev(up))
+    Option::None => {
+      let n = tree.nodes[at]
+      (NodeId::{ at: at, gen: n.gen }, collections::arr_rev(up))
+    }
   }
 }
 
@@ -267,14 +302,223 @@ pub fn View::row_named(self : View) -> Option[(View, NodeId, () -> Int)] {
 /// Like `View::row_place`, using an already-resolved `list` and `row_num` without re-reading the row's reactive
 /// number signal.
 pub fn View::row_place_with(self : View, list : NodeId, row_num : Int) -> (NodeId, Array[Int]) {
+  guard self.live() is Some(_) else { return (list, [row_num]) }
+  let tree = self.tree
   let up : Array[Int] = []
-  let mut at = self
-  while at.live() is Some(_) && !collections::ordered_map_contains_mapkey(self.tree.rows_named, at.at) && at.parent() is Some(p) {
-    up.push(collections::arr_search_by(p.kids(), fn(k) { k.at == at.at }).unwrap_or(0))
-    at = p
+  let mut at = self.at
+  while !collections::ordered_map_contains_mapkey(tree.rows_named, at) {
+    let n = tree.nodes[at]
+    if n.parent < 0 {
+      break
+    }
+    up.push(node_kid_index(tree.nodes[n.parent], at))
+    at = n.parent
   }
   up.push(row_num)
   (list, collections::arr_rev(up))
+}
+
+///|
+/// Where `self` stands in the window's tree from the root down (replacing any `scrolls_window` row step with its
+/// `View::row_order`), along with the path index of the deepest such row step (`-1` if none).
+pub fn View::sel_place(self : View) -> (Array[Int], Int) {
+  guard self.live() is Some(_) else { return ([], -1) }
+  let tree = self.tree
+  let up : Array[Int] = []
+  let mut row_from_bottom = -1
+  let mut at = self.at
+  while true {
+    let n = tree.nodes[at]
+    if n.parent < 0 {
+      break
+    }
+    let idx = if n.is_each_row() {
+      match collections::ordered_map_get_mapkey(tree.rows_named, at) {
+        Some(r) => {
+          if row_from_bottom < 0 {
+            row_from_bottom = up.length()
+          }
+          (r.2)()
+        }
+        Option::None => node_kid_index(tree.nodes[n.parent], at)
+      }
+    } else {
+      node_kid_index(tree.nodes[n.parent], at)
+    }
+    up.push(idx)
+    at = n.parent
+  }
+  let row_depth = if row_from_bottom >= 0 { up.length() - 1 - row_from_bottom } else { -1 }
+  (collections::arr_rev(up), row_depth)
+}
+
+///|
+/// Ephemeral single-pass memo table for resolving both selection ordering paths (`View::sel_place`) and stable
+/// row-relative keys (`View::row_place`) across many paragraphs in one non-mutating tree walk without re-walking
+/// shared ancestors or linearly scanning large child lists. Never retain across tree mutations or frames.
+pub struct SelPlaceMemo {
+  tree : Tree
+  places : collections::OrderedMap[Int, (Array[Int], Int)]
+  rows : collections::OrderedMap[Int, (NodeId, Array[Int])]
+  big_kids : collections::OrderedMap[Int, collections::OrderedMap[Int, Int]]
+}
+
+///|
+/// Creates an ephemeral `SelPlaceMemo` scoped to a single read-only walk of `self`.
+pub fn Tree::sel_place_memo(self : Tree) -> SelPlaceMemo {
+  SelPlaceMemo::{
+    tree: self,
+    places: collections::ordered_map_new(),
+    rows: collections::ordered_map_new(),
+    big_kids: collections::ordered_map_new(),
+  }
+}
+
+fn SelPlaceMemo::kid_index(self : SelPlaceMemo, parent_at : Int, child_at : Int) -> Int {
+  let ks = self.tree.nodes[parent_at].kids()
+  let n = ks.length()
+  if n <= 16 {
+    let mut i = 0
+    while i < n {
+      if ks[i] == child_at {
+        return i
+      }
+      i = i + 1
+    }
+    return 0
+  }
+  let idx_map = match collections::ordered_map_get_mapkey(self.big_kids, parent_at) {
+    Some(m) => m
+    Option::None => {
+      let m : collections::OrderedMap[Int, Int] = collections::ordered_map_new_cap(n)
+      let mut i = n - 1
+      while i >= 0 {
+        collections::ordered_map_set_mapkey(m, ks[i], i)
+        i = i - 1
+      }
+      collections::ordered_map_set_mapkey(self.big_kids, parent_at, m)
+      m
+    }
+  }
+  collections::ordered_map_get_mapkey(idx_map, child_at).unwrap_or(0)
+}
+
+fn SelPlaceMemo::place_at(self : SelPlaceMemo, start : Int) -> (Array[Int], Int) {
+  match collections::ordered_map_get_mapkey(self.places, start) {
+    Some(hit) => return hit
+    Option::None => ()
+  }
+  let chain : Array[Int] = []
+  let mut cur = start
+  let mut base_path : Array[Int] = []
+  let mut base_row_depth = -1
+  while true {
+    match collections::ordered_map_get_mapkey(self.places, cur) {
+      Some((p, rd)) => {
+        base_path = p
+        base_row_depth = rd
+        break
+      }
+      Option::None => ()
+    }
+    let n = self.tree.nodes[cur]
+    if n.parent < 0 {
+      collections::ordered_map_set_mapkey(self.places, cur, (base_path, -1))
+      break
+    }
+    chain.push(cur)
+    cur = n.parent
+  }
+  let mut path = base_path
+  let mut row_depth = base_row_depth
+  let mut k = chain.length() - 1
+  while k >= 0 {
+    let node_at = chain[k]
+    let n = self.tree.nodes[node_at]
+    let idx = if n.is_each_row() {
+      match collections::ordered_map_get_mapkey(self.tree.rows_named, node_at) {
+        Some(r) => {
+          row_depth = path.length()
+          (r.2)()
+        }
+        Option::None => self.kid_index(n.parent, node_at)
+      }
+    } else {
+      self.kid_index(n.parent, node_at)
+    }
+    path = arr_append_copy(path, idx)
+    if k > 0 {
+      collections::ordered_map_set_mapkey(self.places, node_at, (path, row_depth))
+    }
+    k = k - 1
+  }
+  (path, row_depth)
+}
+
+fn SelPlaceMemo::row_place_at(self : SelPlaceMemo, start : Int) -> (NodeId, Array[Int]) {
+  match collections::ordered_map_get_mapkey(self.rows, start) {
+    Some(hit) => return hit
+    Option::None => ()
+  }
+  let chain : Array[Int] = []
+  let mut cur = start
+  let mut base_owner = NodeId::{ at: start, gen: self.tree.nodes[start].gen }
+  let mut base_path : Array[Int] = []
+  while true {
+    match collections::ordered_map_get_mapkey(self.rows, cur) {
+      Some((owner, p)) => {
+        base_owner = owner
+        base_path = p
+        break
+      }
+      Option::None => ()
+    }
+    match collections::ordered_map_get_mapkey(self.tree.rows_named, cur) {
+      Some((list, number, _)) => {
+        base_owner = list
+        base_path = [number()]
+        collections::ordered_map_set_mapkey(self.rows, cur, (base_owner, base_path))
+        break
+      }
+      Option::None => ()
+    }
+    let n = self.tree.nodes[cur]
+    if n.parent < 0 {
+      base_owner = NodeId::{ at: cur, gen: n.gen }
+      base_path = []
+      collections::ordered_map_set_mapkey(self.rows, cur, (base_owner, base_path))
+      break
+    }
+    chain.push(cur)
+    cur = n.parent
+  }
+  let mut path = base_path
+  let mut k = chain.length() - 1
+  while k >= 0 {
+    let node_at = chain[k]
+    let n = self.tree.nodes[node_at]
+    let idx = self.kid_index(n.parent, node_at)
+    path = arr_append_copy(path, idx)
+    if k > 0 {
+      collections::ordered_map_set_mapkey(self.rows, node_at, (base_owner, path))
+    }
+    k = k - 1
+  }
+  (base_owner, path)
+}
+
+///|
+/// Computes `(place, row_depth, row_owner, row_path)` for live node `v`, matching `(v.sel_place(), v.row_place())`
+/// bit-for-bit while reusing memoized ancestor paths and child-index maps within this pass.
+pub fn SelPlaceMemo::place_and_row(self : SelPlaceMemo, v : View) -> (Array[Int], Int, NodeId, Array[Int]) {
+  guard physical_equal(v.tree, self.tree) && v.live() is Some(_) else {
+    let (p, rd) = v.sel_place()
+    let (ro, rp) = v.row_place()
+    return (p, rd, ro, rp)
+  }
+  let (place, row_depth) = self.place_at(v.at)
+  let (row_owner, row_path) = self.row_place_at(v.at)
+  (place, row_depth, row_owner, row_path)
 }
 
 ///|

@@ -1969,79 +1969,86 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
         }
       } else if c.edge > 0 && c.edge_move(x, y, t) {
         quiet = edge_following
-      } else if picked.dragging && more {
+      } else if picked.dragging && more && !picked.spans.is_empty() {
         sel_move_deferred.v = true
         c.active = 0
         quiet = true
-      } else if picked.dragging {
-        sel_move_deferred.v = false
-        let (has_sel, changed) = c.select_move_changed(x, y)
-        if has_sel {
-          // picking words: the press is no tap
-          c.active = 0
-        }
-        if !changed && tree_picking() {
-          quiet = true
-        }
-      } else if c.editor_drag {
-        if more {
-          sel_move_deferred.v = true
-          quiet = true
-        } else {
+      } else {
+        let mut sel_handled = false
+        if picked.dragging {
           sel_move_deferred.v = false
-          match c.editors.get(c.active) {
-            Some(st) if c.clicks > 1 && (c.press_mods & mod_shift_key) == 0 =>
-            match st.local_point(x, y) {
-              Some((lx, ly)) => st.widen_to(lx, ly, by=if c.clicks == 2 { PickBy::Words } else { .Paragraphs })
-              Option::None => ()
-            }
-            Some(st) =>
-            match (st.tl, st.local_point(x, y)) {
-              (Some(tl), Some((lx, ly))) => st.caret_to_point(tl, lx, ly)
-              _ => ()
-            }
-            Option::None => ()
-          }
-        }
-      } else if !claim_move(c, x, y) {
-        // no one's yet: nothing moves
-        quiet = true
-      } else if sideways.contains(c.drag_scroll) &&
-      !sideways_move(c, c.drag_scroll, x, y) {
-        // dragged sideways (or not yet past the slop); moved up or down first, the list takes it below. Dragged across,
-        // where it is is what its paint reads (Ctx::sideways_drawn): the frame painted again, nothing built for it, as
-        // a list following the finger is (one up and down is placed as it is built: Ctx::capped)
-        quiet = c.dragging && sideways_across(c.drag_scroll)
-      } else if drags.contains(c.drag_scroll) {
-        if drag_move(c.drag_scroll, x, y) && !c.dragging {
-          c.dragging = true
-          c.active = 0
-        }
-      } else if c.drag_scroll != 0 && !captures.contains(c.drag_scroll) {
-        // a list follows the finger up and down
-        if !c.dragging {
-          let moved = y - c.press_y
-          let slop = touch_slop()
-          if moved.abs() > slop {
-            c.dragging = true
-            c.following = true
+          let (has_sel, changed) = c.select_move_changed(x, y)
+          if has_sel {
+            // picking words: the press is no tap
             c.active = 0
-            c.scroll_lets_go(c.drag_scroll)
-            // from where the slop ends, as Compose starts a drag: nothing
-            // jumps, and what moved past the slop is not lost
-            let past = if moved > 0.0 { moved - slop } else { moved + slop }
-            c.list_drag(c.drag_scroll, -past)
-          } else {
-            // (within the slop: nothing moves)
-            quiet = true
+            if !changed && tree_picking() {
+              quiet = true
+            }
+            sel_handled = true
           }
-        } else if second_ptr[2] > 0.0 && c.following {
-          // (a second finger down: the list follows it, above)
-          quiet = true
-        } else {
-          // (the list follows the finger: where it stands is its signal's, ListState::hand_moved)
-          c.list_drag(c.drag_scroll, -(y - c.last_y))
-          quiet = true
+        }
+        if !sel_handled {
+          if c.editor_drag {
+            if more {
+              sel_move_deferred.v = true
+              quiet = true
+            } else {
+              sel_move_deferred.v = false
+              match c.editors.get(c.active) {
+                Some(st) if c.clicks > 1 && (c.press_mods & mod_shift_key) == 0 =>
+                match st.local_point(x, y) {
+                  Some((lx, ly)) => st.widen_to(lx, ly, by=if c.clicks == 2 { PickBy::Words } else { .Paragraphs })
+                  Option::None => ()
+                }
+                Some(st) =>
+                match (st.tl, st.local_point(x, y)) {
+                  (Some(tl), Some((lx, ly))) => st.caret_to_point(tl, lx, ly)
+                  _ => ()
+                }
+                Option::None => ()
+              }
+            }
+          } else if !claim_move(c, x, y) {
+            // no one's yet: nothing moves
+            quiet = true
+          } else if sideways.contains(c.drag_scroll) &&
+          !sideways_move(c, c.drag_scroll, x, y) {
+            // dragged sideways (or not yet past the slop); moved up or down first, the list takes it below. Dragged across,
+            // where it is is what its paint reads (Ctx::sideways_drawn): the frame painted again, nothing built for it, as
+            // a list following the finger is (one up and down is placed as it is built: Ctx::capped)
+            quiet = c.dragging && sideways_across(c.drag_scroll)
+          } else if drags.contains(c.drag_scroll) {
+            if drag_move(c.drag_scroll, x, y) && !c.dragging {
+              c.dragging = true
+              c.active = 0
+            }
+          } else if c.drag_scroll != 0 && !captures.contains(c.drag_scroll) {
+            // a list follows the finger up and down
+            if !c.dragging {
+              let moved = y - c.press_y
+              let slop = touch_slop()
+              if moved.abs() > slop {
+                c.dragging = true
+                c.following = true
+                c.active = 0
+                c.scroll_lets_go(c.drag_scroll)
+                // from where the slop ends, as Compose starts a drag: nothing
+                // jumps, and what moved past the slop is not lost
+                let past = if moved > 0.0 { moved - slop } else { moved + slop }
+                c.list_drag(c.drag_scroll, -past)
+              } else {
+                // (within the slop: nothing moves)
+                quiet = true
+              }
+            } else if second_ptr[2] > 0.0 && c.following {
+              // (a second finger down: the list follows it, above)
+              quiet = true
+            } else {
+              // (the list follows the finger: where it stands is its signal's, ListState::hand_moved)
+              c.list_drag(c.drag_scroll, -(y - c.last_y))
+              quiet = true
+            }
+          }
         }
       }
       c.last_y = y

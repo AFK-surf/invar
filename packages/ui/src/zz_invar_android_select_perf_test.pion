@@ -259,3 +259,155 @@ test "android_select 05: word_at span cache preserves exact boundaries across re
   }
   t.dispose()
 }
+
+fn brute_place_with_row(v : view::View) -> (Array[Int], Int) {
+  let up : Array[Int] = []
+  let mut row_from_bottom = -1
+  let mut at = v
+  while at.parent() is Some(p) {
+    let i = match at.row_order() {
+      Some(i) => {
+        if row_from_bottom < 0 {
+          row_from_bottom = up.length()
+        }
+        i
+      }
+      Option::None => arr_search_by(p.kids(), fn(k) { k.id() == at.id() }).unwrap_or(0)
+    }
+    up.push(i)
+    at = p
+  }
+  let row_depth = if row_from_bottom >= 0 { up.length() - 1 - row_from_bottom } else { -1 }
+  (collections::arr_rev(up), row_depth)
+}
+
+test "android_select 06: SelPlaceMemo matches brute-force View::kids oracle on >16-child plain and scrolled scrolls_window trees" {
+  // Part A: plain deep tree with 28 rows (>16 triggers big_kids hash map) and 3 nested paragraphs per row.
+  {
+    let scroll = view::Scroll::new()
+    let leaves : Array[view::View] = []
+    let t = Tester::tree(fn(root : view::View) {
+      root.width(.Is(Some(412.0))).height(.Is(Some(892.0))) |> ignore
+      words_picked(root)
+      let _ = root.scrolls(scroll, fn(col : view::View) {
+        col.width(.Is(Some(412.0))) |> ignore
+        for i in 0..<28 {
+          let idx = i
+          let _ = col.box(fn(msg : view::View) {
+            for p in 0..<3 {
+              let _ = msg.box(fn(para : view::View) {
+                para.words_runs(.Is([text::plain("Plain \{idx}.\{p}")]), look=view::WordsLook::of(14.0, line=18.0)) |> ignore
+                leaves.push(para)
+              })
+            }
+          })
+        }
+      })
+    }, w=412.0, h=892.0, platform=2, pointing=Pointing::Finger)
+    t.frame(ms=16.0)
+    guard view_app.v is Some(tree) else { panic("missing tree") }
+    let memo = tree.sel_place_memo()
+    for v in leaves {
+      let (bp, brd) = brute_place_with_row(v)
+      let (sp, srd) = v.sel_place()
+      let (ro, rp) = v.row_place()
+      let (mp, mrd, mro, mrp) = memo.place_and_row(v)
+      android_sel_check(sp == bp && srd == brd, "plain sel_place mismatch")
+      android_sel_check(mp == bp && mrd == brd, "plain memo place mismatch")
+      android_sel_check(mro == ro && mrp == rp, "plain memo row_place mismatch")
+      // Also query parent (already cached as ancestor) to verify ancestor cache hit parity.
+      if v.parent() is Some(par) {
+        let (pbp, pbrd) = brute_place_with_row(par)
+        let (pro, prp) = par.row_place()
+        let (pmp, pmrd, pmro, pmrp) = memo.place_and_row(par)
+        android_sel_check(pmp == pbp && pmrd == pbrd && pmro == pro && pmrp == prp, "plain memo ancestor hit mismatch")
+      }
+    }
+    t.dispose()
+  }
+
+  // Part B: scrolled scrolls_window virtualized list (row_order != child index, 50 rows, scrolled to middle).
+  {
+    let scroll = view::Scroll::new()
+    let keys : Array[Int] = []
+    for i in 0..<50 {
+      keys.push(i)
+    }
+    let t = Tester::tree(fn(root : view::View) {
+      root.width(.Is(Some(412.0))).height(.Is(Some(600.0))) |> ignore
+      words_picked(root)
+      let _ = root.scrolls_window(scroll, fn() { keys }, est=48.0, fn(row : view::View, idx : Int) {
+        let _ = row.box(fn(card : view::View) {
+          for p in 0..<2 {
+            let _ = card.box(fn(para : view::View) {
+              para.words_runs(.Is([text::plain("WinRow \{idx}.\{p}")]), look=view::WordsLook::of(14.0, line=20.0)) |> ignore
+            })
+          }
+        })
+      })
+    }, w=412.0, h=600.0, platform=2, pointing=Pointing::Finger)
+    t.frame(ms=16.0)
+    scroll.put(620.0)
+    t.frame(ms=16.0)
+    tree_sels_cache.v = Option::None
+    let sels = tree_sels(finger=true)
+    android_sel_check(sels.length() >= 10, "expected >=10 visible window paragraphs, got \{sels.length()}")
+    guard view_app.v is Some(tree) else { panic("missing tree") }
+    let memo = tree.sel_place_memo()
+    for st in sels {
+      guard st.node is Some(nid) && tree.view_of(nid) is Some(v) else { panic("missing sel node") }
+      let (bp, brd) = brute_place_with_row(v)
+      let (ro, rp) = v.row_place()
+      let (mp, mrd, mro, mrp) = memo.place_and_row(v)
+      android_sel_check(st.at == bp && st.row_depth == brd, "window tree_sels place mismatch")
+      android_sel_check(mp == bp && mrd == brd, "window memo place mismatch")
+      android_sel_check(mro == ro && mrp == rp, "window memo row_place mismatch")
+      android_sel_check(st.base == sel_words_key(view_tree_made.v, ro, rp), "window tree_sels base key mismatch")
+      // Verify tree_sel_for_key (shared sel_target_of) matches tree_sels identically.
+      let (found, direct) = tree_sel_for_key(st.base, st.layer)
+      android_sel_check(found, "tree_sel_for_key must resolve visible paragraph")
+      match direct {
+        Some(dt) =>
+          android_sel_check(
+            dt.base == st.base && dt.at == st.at && dt.row_depth == st.row_depth && dt.text == st.text &&
+            dt.ox == st.ox && dt.oy == st.oy && dt.x0 == st.x0 && dt.y0 == st.y0 && dt.x1 == st.x1 && dt.y1 == st.y1,
+            "tree_sel_for_key parity mismatch",
+          )
+        Option::None => panic("tree_sel_for_key returned None for visible paragraph")
+      }
+    }
+    t.dispose()
+  }
+}
+
+test "android_select 07: empty mouse selection drag falls through to claim_move without clobbering active" {
+  let mut saw_moving = false
+  let mut saw_dy = 0.0
+  let t = Tester::new(fn(c : Ctx) {
+    let area_id = c.id("box")
+    let _ = c.drag_area(area_id, axis=.Vertical, w=.Px(200.0), h=.Px(160.0), fn() {
+      c.text("Tap", size=14.0) |> ignore
+    })
+    match c.drag_of(area_id) {
+      Some(d) if d.moving => {
+        saw_moving = true
+        saw_dy = d.dy
+      }
+      _ => ()
+    }
+  }, w=300.0, h=200.0, pointing=Pointing::Mouse)
+  t.frame(ms=16.0)
+  // Simulate picked.dragging true with empty selection (e.g., mouse press on text then drag with empty span).
+  old_pointer_now(0, 40.0, 20.0, 0, 0, 100.0)
+  picked.dragging = true
+  picked.spans.clear()
+  // Moving inside drag_area past touch slop with empty selection must still fall through to claim_move / drag_area.
+  old_pointer_now(1, 40.0, 60.0, 0, 0, 116.0)
+  old_pointer_now(1, 40.0, 90.0, 0, 0, 132.0)
+  t.frame(ms=16.0)
+  picked.dragging = false
+  old_pointer_now(2, 40.0, 90.0, 0, 0, 148.0)
+  t.frame(ms=16.0)
+  android_sel_check(saw_moving && saw_dy > 40.0, "empty selection drag must fall through to drag_area (saw_moving=\{saw_moving}, saw_dy=\{saw_dy})")
+  t.dispose()
+}
