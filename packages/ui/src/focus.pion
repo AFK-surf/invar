@@ -655,6 +655,7 @@ fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool) -> 
   if self.focus != was {
     tree_field_focus_went(was)
     doc_surface_hook_focus_went(was)
+    catcher_focus_went(self, was)
     tree_field_focus_came(self)
     doc_surface_hook_focus_came(self)
     if !building.v {

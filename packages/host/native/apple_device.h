@@ -147,11 +147,12 @@ static int mac_named_key_code(unsigned short keyCode) {
   }
 }
 
-static int catch_key_down(NSEvent *e) {
+static int catch_key_down_code(NSEvent *e, int *out_mods) {
   NSEventModifierFlags m = e.modifierFlags;
   int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
              ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
-  // ⌘Q quits still
+  if (out_mods) *out_mods = mods;
+  // ⌘Q quits the app
   if ((m & NSEventModifierFlagCommand) && [e.charactersIgnoringModifiers.lowercaseString isEqualToString:@"q"]) return 0;
   int named = mac_named_key_code(e.keyCode);
   int code = catch_code(named, e.charactersIgnoringModifiers, mods);
@@ -159,7 +160,6 @@ static int catch_key_down(NSEvent *e) {
     int ansi = mac_ansi_char(e.keyCode);
     if (ansi) code = 1000 + ansi;
   }
-  if (code) mb_cb.key(code, mods);
   return code;
 }
 

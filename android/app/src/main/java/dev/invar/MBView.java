@@ -1681,9 +1681,11 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         int[] k = Device.catchKey(e);
         if (k != null) {
             if (trackHeld) heldKeys.put(e.getKeyCode(), k[0]);
+            final boolean syntheticUp = !trackHeld;
             toApp(() -> {
                 if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
                 Native.key(k[0], k[1]);
+                if (syntheticUp) Native.outside(Native.OUTSIDE_KEY_UP, k[0], k[1]);
             });
             return true;
         }

@@ -30,7 +30,11 @@ pub fn key_catcher_node(parent : view::View, label : String, keys : (KeyIn) -> U
     .on_press(fn() { key_catcher_focus(id) })
     .owns(fn() {
       match g().dev.catchers.get(said) {
-        Option::Some(c) if physical_equal(c, st) => g().dev.catchers.remove(said)
+        Option::Some(c) if physical_equal(c, st) => {
+          st.held.clear()
+          st.told = Option::None
+          g().dev.catchers.remove(said)
+        }
         _ => ()
       }
     })

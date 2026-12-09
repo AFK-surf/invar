@@ -1,0 +1,180 @@
+import "signals"
+import "view"
+
+test "key_catcher_node defers Key(false) to real keyup, supports repeat, and pairs modifier-released chords" {
+  let events : Array[KeyIn] = []
+  let kc_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let kc = key_catcher_node(
+        root,
+        "remote",
+        fn(k : KeyIn) { events.push(k) },
+        fn(v : view::View) {
+          v.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(100.0))) |> ignore
+        },
+      )
+      kc_ref.v = Some(kc)
+    },
+    w=300.0,
+    h=200.0,
+    platform=0,
+  )
+  let kc = match kc_ref.v { Some(v) => v, None => panic() }
+  key_catcher_focus_set(kc, true)
+  t.draw()
+
+  // 1. Named key hold + repeat emits Key(true) only until real key_release arrives
+  t.key(key_right)
+  debug_assert(events.length() == 1, "keydown emits exactly one event")
+  debug_assert(events[0] == KeyIn::Key(true, "ArrowRight", "ArrowRight", 0), "keydown emits Key(true)")
+
+  t.key(key_right) // OS auto-repeat while held
+  debug_assert(events.length() == 2, "repeat emits second Key(true) with no premature Key(false)")
+  debug_assert(events[1] == KeyIn::Key(true, "ArrowRight", "ArrowRight", 0), "repeat is Key(true)")
+
+  t.key_release(key_right)
+  debug_assert(events.length() == 3, "real key_release emits Key(false)")
+  debug_assert(events[2] == KeyIn::Key(false, "ArrowRight", "ArrowRight", 0), "keyup matches ArrowRight")
+
+  // Duplicate stray release must not emit a second Key(false)
+  t.key_release(key_right)
+  debug_assert(events.length() == 3, "stray key_release is ignored")
+
+  // 2. Chord where modifier (Ctrl) is released BEFORE the letter key (C)
+  events.clear()
+  t.key(key_of_char('c'), mods=mod_ctrl)
+  debug_assert(events.length() == 1, "Ctrl+C down emits 1 event")
+  debug_assert(events[0] == KeyIn::Key(true, "c", "KeyC", key_in_ctrl), "Ctrl+C down")
+
+  t.key_release(key_of_char('c'), mods=0)
+  debug_assert(events.length() == 2, "C up after Ctrl released pairs with held KeyC")
+  debug_assert(events[1] == KeyIn::Key(false, "c", "KeyC", 0), "Key(false) preserves KeyC with current mods=0")
+
+  // 3. Shift+Ctrl+C down -> Shift released before C up keeps exact paired key "C" / "KeyC"
+  events.clear()
+  t.key(key_of_char('c'), mods=mod_ctrl | mod_shift_key)
+  debug_assert(events[0] == KeyIn::Key(true, "C", "KeyC", key_in_ctrl | key_in_shift), "Ctrl+Shift+C down")
+  t.key_release(key_of_char('c'), mods=mod_ctrl)
+  debug_assert(events[1] == KeyIn::Key(false, "C", "KeyC", key_in_ctrl), "Ctrl+Shift+C up after Shift release")
+
+  // 4. Plain printable text & IME text-originated synthetic keys keep existing semantics
+  events.clear()
+  on_text(0, "αβ\nγ", 0, 0)
+  t.draw()
+  debug_assert(events.length() == 4, "multi-line text emits Text, Enter down+up tap, Text")
+  debug_assert(events[0] == KeyIn::Text("αβ"), "first line text")
+  debug_assert(events[1] == KeyIn::Key(true, "Enter", "Enter", 0), "synthetic newline Enter down")
+  debug_assert(events[2] == KeyIn::Key(false, "Enter", "Enter", 0), "synthetic newline Enter up")
+  debug_assert(events[3] == KeyIn::Text("γ"), "second line text")
+
+  events.clear()
+  on_text(4, "", 1, 0)
+  t.draw()
+  debug_assert(events.length() == 2, "IME delete-around-caret emits Backspace down+up tap")
+  debug_assert(events[0] == KeyIn::Key(true, "Backspace", "Backspace", 0), "synthetic Backspace down")
+  debug_assert(events[1] == KeyIn::Key(false, "Backspace", "Backspace", 0), "synthetic Backspace up")
+
+  t.dispose()
+}
+
+test "key_catcher_node releases held keys on focus leave, modal cover, and re-entrant blur without double keyup" {
+  let events : Array[KeyIn] = []
+  let show_modal = signals::signal(false)
+  let blur_on_esc = signals::ref_new(false)
+  let kc_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let outer_key_ups : Array[Int] = []
+
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = on_key_up(root, fn(k : view::Key) -> Bool {
+        outer_key_ups.push(k.code)
+        true
+      })
+      let kc = key_catcher_node(
+        root,
+        "remote",
+        fn(k : KeyIn) {
+          events.push(k)
+          if blur_on_esc.v {
+            match k {
+              KeyIn::Key(true, "Escape", _, _) => {
+                blur_on_esc.v = false
+                match kc_ref.v {
+                  Some(v) => key_catcher_focus_set(v, false)
+                  None => ()
+                }
+              }
+              _ => ()
+            }
+          }
+        },
+        fn(v : view::View) {
+          v.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(100.0))) |> ignore
+        },
+      )
+      kc_ref.v = Some(kc)
+      let _ = root.box(fn(m : view::View) {
+        m
+          .stacked(view::Live::Is(10))
+          .modal(view::Live::By(fn() { show_modal.get() }))
+          .width(view::Live::Is(Some(120.0)))
+          .height(view::Live::Is(Some(60.0)))
+          |> ignore
+      })
+    },
+    w=300.0,
+    h=200.0,
+    platform=0,
+  )
+  let kc = match kc_ref.v { Some(v) => v, None => panic() }
+  key_catcher_focus_set(kc, true)
+  t.draw()
+
+  // 1. Focus leaves catcher while ArrowUp is held -> immediate Key(false), no double on later release
+  t.key(key_up)
+  debug_assert(events.length() == 1 && events[0] == KeyIn::Key(true, "ArrowUp", "ArrowUp", 0), "ArrowUp held")
+  key_catcher_focus_set(kc, false)
+  t.draw()
+  debug_assert(events.length() == 2 && events[1] == KeyIn::Key(false, "ArrowUp", "ArrowUp", 0), "focus leave releases held key")
+  t.key_release(key_up)
+  debug_assert(events.length() == 2, "later physical key_release does not double-fire Key(false)")
+
+  // 2. Modal opens over focused catcher while ArrowDown is held -> sync_ime releases held key
+  events.clear()
+  key_catcher_focus_set(kc, true)
+  t.draw()
+  t.key(key_down)
+  debug_assert(events.length() == 1 && events[0] == KeyIn::Key(true, "ArrowDown", "ArrowDown", 0), "ArrowDown held")
+  show_modal.set(true)
+  t.draw()
+  debug_assert(events.length() == 2 && events[1] == KeyIn::Key(false, "ArrowDown", "ArrowDown", 0), "modal cover releases held key")
+  t.key_release(key_down)
+  debug_assert(events.length() == 2, "post-modal physical key_release does not double-fire")
+  show_modal.set(false)
+  t.draw()
+
+  // 3. Re-entrant blur inside Key(true) callback immediately emits paired Key(false)
+  events.clear()
+  key_catcher_focus_set(kc, true)
+  t.draw()
+  blur_on_esc.v = true
+  t.key(key_escape)
+  debug_assert(events.length() == 2, "re-entrant blur emits down then immediate release")
+  debug_assert(events[0] == KeyIn::Key(true, "Escape", "Escape", 0), "Escape down")
+  debug_assert(events[1] == KeyIn::Key(false, "Escape", "Escape", 0), "Escape released on re-entrant blur")
+  t.key_release(key_escape)
+  debug_assert(events.length() == 2, "later Escape key_release does not double-fire")
+
+  // 4. Catcher consumes key_up for its own held key without leaking to ancestor on_key_up
+  events.clear()
+  outer_key_ups.clear()
+  key_catcher_focus_set(kc, true)
+  t.draw()
+  t.key(key_enter)
+  t.key_release(key_enter)
+  debug_assert(events.length() == 2, "Enter down+up delivered to catcher")
+  debug_assert(outer_key_ups.length() == 0, "catcher held key_up does not leak to ancestor on_key_up")
+
+  t.dispose()
+}

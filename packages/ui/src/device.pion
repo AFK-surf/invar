@@ -17,11 +17,13 @@ import "view"
 //   text committed            Text of each line, an Enter tapped between lines
 //   text composed             nothing yet: sent once committed, or as the composition is finished
 //   delete around the caret   while composing, the composition shortened; else that many Backspace, then Delete taps
-//   a named key               its tap (down, up): Enter, Backspace, Delete, Tab, Escape, the arrows, Home, End,
-//                             Page Up, Page Down, Space
-//   a character with Ctrl, Alt or ⌘ held   its key's tap (a shortcut: Ctrl+C is "c", KeyC, ctrl)
+//   a named key               down on keydown (Key(true, ...)), up on host outside_key_up or blur (Key(false, ...)):
+//                             Enter, Backspace, Delete, Tab, Escape, the arrows, Home, End, Page Up, Page Down, Insert,
+//                             F1–F12, ContextMenu, Space
+//   a character with Ctrl, Alt or ⌘ held   down on keydown, up on paired keyup/blur (a shortcut: Ctrl+C is "c", KeyC, ctrl)
 // Keys and codes are named as the DOM's KeyboardEvent names them (`key`, `code`); `mods` are a remote screen's bits
-// (key_in_alt, key_in_ctrl, key_in_meta, key_in_shift). The framework's keys are presses: a key comes as its tap.
+// (key_in_alt, key_in_ctrl, key_in_meta, key_in_shift). Text-originated synthetic keys (IME multi-line Enter, delete-around-caret)
+// still arrive as an immediate down+up tap.
 //
 //   CLIPSAID {"text":T,"picture":"none"|"png"|"too_large"|"unreadable","png":HEX}   the clipboard as the app took it
 
@@ -719,6 +721,7 @@ struct Catcher {
   mut told : Option[(KeyIn) -> Unit]
   mut paste_told : Option[(String) -> Unit]
   mut catch_close : Bool
+  held : collections::OrderedMap[Int, (String, String)]
 }
 
 ///|
@@ -746,6 +749,7 @@ fn Ctx::catcher_of(self : Ctx, id : Int) -> Catcher {
         told: Option::None,
         paste_told: Option::None,
         catch_close: false,
+        held: collections::ordered_map_new(),
       }
       self.dev.catchers.set(id, st)
       st
@@ -925,10 +929,118 @@ fn Catcher::put(self : Catcher, k : KeyIn) -> Unit {
 }
 
 ///|
-/// A key pressed and let go.
+/// A key pressed and let go (used for synthetic text-originated keys with no hardware key-up, such as
+/// multi-line Enter and IME delete-around-caret Backspace/Delete).
 fn Catcher::tap(self : Catcher, key : String, code : String, mods : Int) -> Unit {
   self.put(KeyIn::Key(true, key, code, mods))
   self.put(KeyIn::Key(false, key, code, mods))
+}
+
+///|
+/// A real key-down on a hardware/DOM keyboard: records `code -> (key, dom_code)` in `self.held`
+/// before delivering `KeyIn::Key(true, ...)` so a synchronous blur inside the callback releases it
+/// cleanly and a subsequent `outside_key_up` pairs `KeyIn::Key(false, ...)` without double-firing.
+fn Catcher::down(self : Catcher, code : Int, key : String, dom_code : String, mods : Int) -> Unit {
+  self.held.set(code, (key, dom_code))
+  self.put(KeyIn::Key(true, key, dom_code, mods))
+}
+
+///|
+/// A real key-up (`outside_key_up`) paired with a prior `Catcher::down`: pops `code` from `self.held`
+/// and delivers `KeyIn::Key(false, key, dom_code, mods)`. Returns `true` if `code` was held here.
+fn Catcher::up(self : Catcher, code : Int, mods : Int) -> Bool {
+  match self.held.get(code) {
+    Option::Some((key, dom_code)) => {
+      self.held.remove(code)
+      self.put(KeyIn::Key(false, key, dom_code, mods))
+      true
+    }
+    Option::None => false
+  }
+}
+
+///|
+/// Releases all keys currently held by this catcher (e.g. on focus loss or modal cover), emitting
+/// `KeyIn::Key(false, key, dom_code, 0)` for each after clearing `self.held` first for re-entrancy safety.
+fn Catcher::release_all(self : Catcher) -> Unit {
+  if self.held.is_empty() {
+    return
+  }
+  let entries : Array[(String, String)] = []
+  self.held.each(fn(_code, pair) { entries.push(pair) })
+  self.held.clear()
+  for pair in entries {
+    self.put(KeyIn::Key(false, pair.0, pair.1, 0))
+  }
+}
+
+fn catcher_release_safe(st : Catcher) -> Unit {
+  if st.held.is_empty() {
+    return
+  }
+  if building.v {
+    after_frame(fn() {
+      signals::batch(fn() { signals::untracked(fn() { st.release_all() }) })
+    })
+  } else {
+    signals::batch(fn() { signals::untracked(fn() { st.release_all() }) })
+  }
+}
+
+///|
+/// Called when focus moves away from `was`: releases any keys held by that catcher so remote screens
+/// never remain stuck repeating while focus is elsewhere in the app.
+fn catcher_focus_went(c : Ctx, was : Int) -> Unit {
+  if was == 0 {
+    return
+  }
+  match c.dev.catchers.get(was) {
+    Option::Some(st) => catcher_release_safe(st)
+    Option::None => ()
+  }
+}
+
+///|
+/// Called when IME/catcher focus allowance changes (e.g. a modal or sheet opens over a focused catcher):
+/// releases held keys on every catcher other than the currently allowed `focus`.
+fn catcher_release_unfocused(c : Ctx, focus : Int) -> Unit {
+  let to_release : Array[Catcher] = []
+  c.dev.catchers.each(fn(id, st) {
+    if id != focus && !st.held.is_empty() {
+      to_release.push(st)
+    }
+  })
+  for st in to_release {
+    catcher_release_safe(st)
+  }
+}
+
+///|
+/// A real key-up (`outside_key_up` / `view_key_up`): pairs back to the focused catcher first, or any
+/// catcher still holding `code` (e.g. if a modal just opened), emitting `KeyIn::Key(false, ...)`.
+fn catcher_key_up(c : Ctx, code : Int, mods : Int) -> Bool {
+  if code == 0 || c.dev.catchers.is_empty() {
+    return false
+  }
+  let m = key_in_mods(mods)
+  let focused = c.focus_allowed()
+  match c.dev.catchers.get(focused) {
+    Option::Some(st) =>
+      if st.up(code, m) {
+        return true
+      }
+    Option::None => ()
+  }
+  let mut matched : Option[Catcher] = Option::None
+  c.dev.catchers.each(fn(id, st) {
+    if matched is Option::None && id != focused && st.held.contains(code) {
+      matched = Option::Some(st)
+    }
+  })
+  match matched {
+    Option::Some(st) => st.up(code, m)
+    Option::None => false
+  }
 }
 
 ///|
@@ -955,7 +1067,7 @@ fn catcher_key(c : Ctx, code : Int, mods : Int) -> Bool {
   desk_key(code, mods, true)
   let m = key_in_mods(mods)
   match named_key(code) {
-    Some((k, kc)) => st.tap(k, kc, m)
+    Some((k, kc)) => st.down(code, k, kc, m)
     Option::None =>
     if code > 1000 {
       let ch = code - 1000
@@ -967,7 +1079,7 @@ fn catcher_key(c : Ctx, code : Int, mods : Int) -> Bool {
         } else {
           lower.unsafe_to_char().to_string()
         }
-        st.tap(key, code_of_char(lower), m)
+        st.down(code, key, code_of_char(lower), m)
       } else {
         st.put(KeyIn::Text(ch.unsafe_to_char().to_string()))
       }
