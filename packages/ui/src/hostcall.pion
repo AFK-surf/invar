@@ -126,6 +126,7 @@ pub struct FakeHost {
   priv mut local_fonts_info : String
   priv face_ligatures : collections::OrderedMap[Int, Bool]
   priv mut host_autospace : Bool
+  priv mut win_text_tuning : Bool
   priv families_given : collections::OrderedMap[Int, String]
   priv unreadable_fonts : Array[String]
   priv mut mods : Int
@@ -591,6 +592,11 @@ fn h_face_set_ligatures(face : Int, on : Bool) -> Unit {
 ///|
 fn h_set_host_autospace(on : Bool) -> Unit {
   hostapi::set_host_autospace(on)
+}
+
+///|
+fn h_set_win_text_tuning(on : Bool) -> Unit {
+  hostapi::set_win_text_tuning(on)
 }
 
 ///|

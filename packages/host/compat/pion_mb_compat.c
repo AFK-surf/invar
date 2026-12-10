@@ -297,6 +297,11 @@ extern void mb_host_face_set_ligatures(int32_t face, int32_t on);
 extern moonbit_string_t mb_host_local_font_info(void);
 #endif
 
+// Windows text tuning (win_text.cpp, ui::set_win_text_tuning): the other hosts draw text as they always do.
+#if !defined(_WIN32)
+void mb_host_set_win_text_tuning(int32_t on) { (void)on; }
+#endif
+
 extern void mb_host_text_menu_own(moonbit_string_t words);
 extern void mb_host_set_ime(int32_t active, double x, double y, double w, double h,
                             moonbit_string_t text, int32_t a, int32_t b);

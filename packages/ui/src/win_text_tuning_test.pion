@@ -1,0 +1,22 @@
+// ui::set_win_text_tuning reaches the host (Windows' text tuning; a no-op on the others) and reads back, off by default.
+
+import "view"
+
+fn wtt_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("win_text_tuning_test: " + msg)
+  }
+}
+
+test "win_text_tuning: off by default, set on and off through the host" {
+  let t = Tester::tree(fn(root : view::View) { root.width(.Is(Some(100.0))).height(.Is(Some(40.0))) }, w=100.0, h=40.0)
+  t.frame()
+  wtt_assert(!win_text_tuning(), "off by default")
+  wtt_assert(!t.fake.win_text_tuning, "host off by default")
+  set_win_text_tuning(true)
+  wtt_assert(win_text_tuning(), "on once set")
+  wtt_assert(t.fake.win_text_tuning, "host told on")
+  set_win_text_tuning(false)
+  wtt_assert(!win_text_tuning(), "off once set back")
+  wtt_assert(!t.fake.win_text_tuning, "host told off")
+}
