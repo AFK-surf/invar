@@ -2524,6 +2524,9 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       HWND t = wid >= 0 && wid < MB_WINS ? win_slots[wid].h : NULL;
       return t ? 8 | win_state_bits(t) : 0;
     }
+    // (whether what the frame under way presents is dropped, mb_host_present: built while its window is away)
+    case 11:
+      return !presenting;
     default: return 0;
   }
 }
