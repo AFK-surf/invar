@@ -1504,8 +1504,6 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (whether the last working out changed anything: worked out again with the same keys and no height told otherwise
   // (woken from rest, View::on_rest), what follows it is told nothing)
   let laid_changed = signals::ref_new(true)
-  // (the column as it was last counted, for what reads it once the list is let go: numbers alone)
-  let laid_seen : signals::Ref[Option[Column[Int]]] = signals::ref_new(Option::None)
   let laid = signals::computed_by(fn(_) {
     told.get()
     let ks = keys()
@@ -2175,7 +2173,6 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     laid_est.v = cur_est
     laid_gap.v = cur_gap
     heights_changed.clear()
-    laid_seen.v = Some(column)
     column
   }, same=fn(_, _) {
     // (worked out anew once after it rested: the same as it was told nothing; else told each time, as ever)
@@ -3361,14 +3358,6 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           }
         })
       }
-      // (what it had in sight as it was last counted, for what reads it once the list is let go)
-      let sight_seen : signals::Ref[Option[Option[Sight[Int]]]] = signals::ref_new(Option::None)
-      let sight_counted_now = p.sight_of
-      p.sight_of = fn() {
-        let now = sight_counted_now()
-        sight_seen.v = Some(now)
-        now
-      }
       // (told it only once something listens (ListPlace::on_sight): till then nothing of it is worked out or owed)
       let sight_tree = self.tree
       let sight_at = self.at
@@ -3576,24 +3565,16 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       // what made it, and its own (each reading the list's count, which holds the place and the list's View) would hold
       // the list and its tree for as long, the place and they holding each other)
       self.owns(fn() {
-        // (never asked before: counted as it goes, the list and its scroll still there; what that read again let go of
-        // with the list, as reading it after the list's own readers went keeps its count in the graph, holding it)
-        let sight_last = match sight_seen.v {
-          Some(seen) => seen
-          Option::None => {
-            let now = sight_counted_now()
-            laid.dispose()
-            now
-          }
-        }
-        let all_last = match laid_seen.v {
-          Some(c) => Some(counted(c))
-          Option::None => Option::None
-        }
+        // (counted as it goes, the list and its scroll still there: where it is then, whatever was read of it before.
+        // What that read let go of with the list: read after the list's own readers went, its count stays in the graph,
+        // holding it)
+        let sight_last = (p.sight_of)()
+        let all_last = counted(laid.untracked())
         let at_last = laid_at.copy()
+        laid.dispose()
         p.sight_of = fn() { sight_last }
         p.span_of = fn(a, b, measured) {
-          guard all_last is Some(all) else { return Option::None }
+          let all = all_last
           match (collections::ordered_map_get_mapkey(at_last, a), collections::ordered_map_get_mapkey(at_last, b)) {
             (Some(i), Some(j)) if i < all.length() && j < all.length() => {
               if measured {
@@ -3609,7 +3590,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           }
         }
         p.tall_of = fn(a) {
-          guard all_last is Some(all) else { return Option::None }
+          let all = all_last
           match collections::ordered_map_get_mapkey(at_last, a) {
             Some(i) if i < all.length() => Some(all.h(i))
             _ => Option::None

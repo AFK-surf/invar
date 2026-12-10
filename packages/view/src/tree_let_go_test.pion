@@ -176,3 +176,70 @@ test "tree let go: a list's place never asked keeps where it was at as the list 
   }
   tlg_check(!given.is_alive(), "its tree given back")
 }
+
+///|
+/// A tree holding a list of 100 rows (row 2 `tall2` tall, the rest 40), its place `place`, drawn; `before` done on it
+/// drawn, then the tree let go of; what marks it returned.
+fn tlg_placed(place : ListPlace[Int], tall2 : signals::Signal[Double], before : (Tree, Scroll) -> Unit) -> Weak[Int] {
+  let s = Scroll::list()
+  let keys : Array[Int] = []
+  for i in 0..<100 {
+    keys.push(i)
+  }
+  tlg_made(
+    fn(root : View) {
+      root.box(fn(p : View) {
+        p.width(200.0).height(120.0) |> ignore
+        p.scrolls_window(s, fn() { keys }, fn(slot : View, k : Int) {
+          slot.box(fn(b : View) {
+            if k == 2 {
+              b.height(fn() { Some(tall2.get()) }).words("row\{k}") |> ignore
+            } else {
+              b.height(40.0).words("row\{k}") |> ignore
+            }
+          })
+          |> ignore
+        }, est=40.0, place=place)
+        |> ignore
+      })
+      |> ignore
+    },
+    fn(tree) {
+      before(tree, s)
+      tree.dispose()
+    },
+  )
+}
+
+test "tree let go: a list's place read before keeps where it was at as the list is let go, not where it was read" {
+  // (read at its top, scrolled on, let go: where it was at then, row 10, never row 0 where it was read)
+  let place : ListPlace[Int] = ListPlace::new()
+  let given = tlg_placed(place, signals::signal(40.0), fn(tree, s) {
+    match place.sight_now() {
+      Some(sg) => tlg_check(sg.first == 0, "read at its top (\{sg.first})")
+      Option::None => tlg_check(false, "read at its top: none")
+    }
+    s.put(400.0)
+    tree.frame(200.0, 200.0, now=32.0)
+    tree.frame(200.0, 200.0, now=48.0)
+  })
+  match place.sight_now() {
+    Some(sg) => tlg_check(sg.first == 10, "where it was at as it was let go: row 10 (\{sg.first})")
+    Option::None => tlg_check(false, "where it was at: none read once it is let go")
+  }
+  tlg_check(!given.is_alive(), "its tree given back")
+}
+
+test "tree let go: a list's place read before counts its rows as they were as the list is let go" {
+  // (spans read, a row made taller, let go: its spans and heights as they were then)
+  let place : ListPlace[Int] = ListPlace::new()
+  let tall2 = signals::signal(40.0)
+  let given = tlg_placed(place, tall2, fn(tree, _) {
+    tlg_check(place.span_between(0, 3) == Some(120.0), "read before: \{place.span_between(0, 3).unwrap_or(-1.0)}")
+    tall2.set(100.0)
+    tree.frame(200.0, 200.0, now=32.0)
+    tree.frame(200.0, 200.0, now=48.0)
+  })
+  tlg_check(place.span_between(0, 3) == Some(180.0), "as it was let go: rows 0 to 3 180 apart (\{place.span_between(0, 3).unwrap_or(-1.0)})")
+  tlg_check(!given.is_alive(), "its tree given back")
+}
