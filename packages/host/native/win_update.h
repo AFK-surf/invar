@@ -1,7 +1,8 @@
 // Updates on Windows (@hostapi.app_version, update_fetch, update_apply, update_state), as mac_app.m's "Updates": the app keeping
 // itself current, as a desktop host app does (electron-updater's NsisUpdater). A newer build the core found
 // (`app.update`, its signature checked there: the release's installer, its sha256 and size the signed ones) downloaded
-// into the app's own folder (%LOCALAPPDATA%\<its id>\updates), picking up where a cut connection left off (the bytes so
+// into the app's own folder (<the app's data folder>\updates: win_life.h data_root, %LOCALAPPDATA%\<its id> unless
+// MBUI_DATA_DIR says another), picking up where a cut connection left off (the bytes so
 // far kept in `<name>.part`, the rest asked for as a range, a few times over with a growing pause while each try gets
 // further), checked against its size and SHA-256, then run as the desktop app's updater ran its installer (`--updated
 // /S --force-run`: the Windows installer helper, which ends this app, puts the new one in its place and opens it) as
@@ -136,15 +137,14 @@ moonbit_string_t mb_host_update_state(void) {
 
 static int update_fmt_path(WCHAR *dst, size_t cap, const WCHAR *fmt, ...);
 
-// Durable updater state directory: `%LOCALAPPDATA%\<app_id>\updater`.
+// Durable updater state directory: `<the app's data folder>\updater` (win_life.h data_root: `%LOCALAPPDATA%\<app_id>`
+// unless MBUI_DATA_DIR says another).
 static int update_state_dir(WCHAR *out, size_t cap) {
   const WCHAR *id = app_id();
   if (!id || !*id) return 0;
-  PWSTR local = NULL;
-  if (FAILED(SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, NULL, &local)) || !local) return 0;
-  int ok = update_fmt_path(out, cap, L"%ls\\%ls\\updater", local, id);
-  CoTaskMemFree(local);
-  return ok;
+  const WCHAR *root = data_root();
+  if (!root || !*root) return 0;
+  return update_fmt_path(out, cap, L"%ls\\updater", root);
 }
 
 static void update_log(const WCHAR *fmt, ...) {
@@ -185,7 +185,7 @@ static long long update_build_from_filename(const WCHAR *name) {
   return v;
 }
 
-// Read `%LOCALAPPDATA%\<app_id>\updater\state.json` into UTF-8 buffer (caller frees).
+// Read `<the app's data folder>\updater\state.json` (update_state_dir) into UTF-8 buffer (caller frees).
 static char *update_read_journal_text(void) {
   WCHAR sdir[MAX_PATH * 2], jpath[MAX_PATH * 2];
   if (!update_state_dir(sdir, MAX_PATH * 2) || !update_fmt_path(jpath, MAX_PATH * 2, L"%ls\\state.json", sdir)) return NULL;
@@ -349,7 +349,6 @@ typedef struct {
   WCHAR *url, *name;
   char sha256[65];
   ULONGLONG size;
-  WCHAR app_id[MAX_PATH];
   WCHAR dir[MAX_PATH];
   char *delta;  // the JSON the core gave for a delta, "" none
 } update_job;
@@ -714,15 +713,15 @@ static DWORD WINAPI update_thread(void *arg) {
   int dir_ok = 0, path_too_long = 0;
   HRESULT co_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
   if (SUCCEEDED(co_hr) || co_hr == RPC_E_CHANGED_MODE) {
-    PWSTR local = NULL;
-    if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, NULL, &local)) && local) {
-      if (!update_fmt_path(j->dir, MAX_PATH, L"%ls\\%ls\\updates", local, j->app_id)) {
+    // (<the app's data folder>\updates: win_life.h data_root)
+    const WCHAR *root = data_root();
+    if (root && *root) {
+      if (!update_fmt_path(j->dir, MAX_PATH, L"%ls\\updates", root)) {
         path_too_long = 1;
       } else {
         int mk = SHCreateDirectoryExW(NULL, j->dir, NULL);
         if (mk == ERROR_SUCCESS || mk == ERROR_ALREADY_EXISTS || mk == ERROR_FILE_EXISTS) dir_ok = 1;
       }
-      CoTaskMemFree(local);
     }
     if (SUCCEEDED(co_hr)) CoUninitialize();
   }
@@ -910,7 +909,6 @@ void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double 
   ReleaseSRWLockExclusive(&update_lock);
   for (int i = 0; i < 64; i++) j->sha256[i] = (char)sha256[i];
   j->size = (ULONGLONG)size;
-  lstrcpynW(j->app_id, app_id(), MAX_PATH);
   // the delta's JSON as UTF-8 ("" none)
   int dn = Moonbit_array_length(delta);
   int du = dn ? WideCharToMultiByte(CP_UTF8, 0, (LPCWCH)delta, dn, NULL, 0, NULL, NULL) : 0;
