@@ -10,6 +10,11 @@ import "collections"
 // it leaves the person's act what is kept (a press's callback pressing another node). A layer that gives the focus takes
 // it as it opens (View::layer_focus): what it gives the focus back to as it goes where nothing had the focus as it
 // opened (ui's layers' focus), a press of the pointer giving none.
+//
+// Where the focus goes back to is not what opened a layer: a layer's opener (Popover::opener, HoverCard::opener, what
+// View::opened_by says) is the part it belongs to, where it goes beside; the focus goes back to where the person's
+// hand was, the node they acted on, as a browser's focus scope gives back what had the focus as it opened. A press
+// whose callback presses another node that opens the layer: its opener that one, the focus back on the one pressed.
 
 ///|
 /// `f`, an input a person gave, as the tree's host hands it to the tree: what it is first dispatched to is what is acted
