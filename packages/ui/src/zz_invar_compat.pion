@@ -875,7 +875,7 @@ pub fn reset_glyph_atlas() -> Unit {
   paint_ahead_clear()
   fake_ahead_paint_count.v = 0
   view_blocks.clear()
-  ride_kept.clear()
+  ride_let_go_kept()
   words_forgotten()
   outside_came()
   // (made anew, what is drawn from them said by glyphs_held_drawn before a shelf is emptied, as atlas_for's are)
@@ -904,7 +904,7 @@ pub fn reset_glyph_atlas() -> Unit {
   paint_ahead_clear()
   fake_ahead_paint_count.v = 0
   view_blocks.clear()
-  ride_kept.clear()
+  ride_let_go_kept()
   view_due.v.set(view_due.v.untracked() + 1)
 }
 
