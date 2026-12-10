@@ -243,3 +243,70 @@ test "tree let go: a list's place read before counts its rows as they were as th
   tlg_check(place.span_between(0, 3) == Some(180.0), "as it was let go: rows 0 to 3 180 apart (\{place.span_between(0, 3).unwrap_or(-1.0)})")
   tlg_check(!given.is_alive(), "its tree given back")
 }
+
+///|
+/// A tree whose box 100 by 40 at its top left `box` says more of, `after` done with it drawn and marked; what marks it
+/// returned once nothing here holds it. What holds the tree for what it says is `tr`, let go of after.
+fn tlg_let_go_inside(box : (View, signals::Ref[Option[Tree]]) -> Unit, after : (Tree, signals::Ref[Option[Tree]]) -> Unit) -> Weak[Int] {
+  let tr : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let mark = Strong::new(1)
+  let seen = mark.downgrade()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(b : View) {
+      b.width(100.0).height(40.0) |> ignore
+      box(b, tr)
+    })
+    |> ignore
+  })
+  tr.v = Some(tree)
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  tree.timed_by(Some((fn() { mark.get().to_double() }, fn(_, _) { () })))
+  after(tree, tr)
+  tr.v = Option::None
+  seen
+}
+
+///|
+fn tlg_dispose_by(tr : signals::Ref[Option[Tree]]) -> Unit {
+  match tr.v {
+    Some(t) => t.dispose()
+    Option::None => ()
+  }
+}
+
+test "tree let go: one let go of from inside what it calls out to as it runs is given back" {
+  // (what reads whether the pointer is within it lets it go as the pointer comes in: what follows the pointer, written
+  // after, kept nothing)
+  let observed = tlg_let_go_inside(fn(_, _) { () }, fn(tree, tr) {
+    let stop = signals::effect(fn() {
+      if tree.root().pointer_within() {
+        tlg_dispose_by(tr)
+      }
+    })
+    tree.follow_point(20.0, 20.0, fn(_) { ignore(tree.gone) })
+    stop()
+    tlg_check(tree.gone, "let go of by what reads its pointer")
+  })
+  tlg_check(!observed.is_alive(), "let go of as its pointer came in: given back")
+  // (a press it answers, what follows its pointer and what is told the pointer moved over it, each letting it go)
+  let pressed = tlg_let_go_inside(fn(b, tr) { b.on_press(fn() { tlg_dispose_by(tr) }) |> ignore }, fn(tree, _) {
+    tree.press(10.0, 10.0) |> ignore
+  })
+  tlg_check(!pressed.is_alive(), "let go of by a press it answers: given back")
+  let told = tlg_let_go_inside(fn(b, _) { b.on_press(fn() { () }) |> ignore }, fn(tree, tr) {
+    tree.follow_point(10.0, 10.0, fn(_) { tlg_dispose_by(tr) })
+  })
+  tlg_check(!told.is_alive(), "let go of by what follows its pointer: given back")
+  let moved = tlg_let_go_inside(fn(b, tr) { b.on_press(fn() { () }).on_pointer_moved(fn() { tlg_dispose_by(tr) }) |> ignore }, fn(
+    tree,
+    _,
+  ) {
+    tree.follow_point(10.0, 10.0, fn(_) { () })
+  })
+  tlg_check(!moved.is_alive(), "let go of by what is told the pointer moved over it: given back")
+  // (a moment it waits for, reached as a frame runs)
+  let waited = tlg_let_go_inside(fn(b, tr) { b.at_moment(10.0, fn() { tlg_dispose_by(tr) }) |> ignore }, fn(tree, _) {
+    tree.frame(200.0, 200.0, now=16.0) |> ignore
+  })
+  tlg_check(!waited.is_alive(), "let go of at a moment it waited for: given back")
+}

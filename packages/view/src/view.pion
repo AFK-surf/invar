@@ -2267,6 +2267,23 @@ pub fn Tree::dispose(self : Tree) -> Unit {
     self.root().let_go()
     tree_disposing_depth.v = tree_disposing_depth.v - 1
   }
+  self.let_go_kept()
+}
+
+///|
+/// Let go of again where the tree was let go of as something of its own ran (what its event, its frame, its pointer's
+/// following called out to let it go, then wrote back what holds it as it went on: what follows the pointer, a press's
+/// state): all that holds anything let go of again, nothing done where it is not let go. Run as each way in from
+/// outside that calls out ends (Tree::event_said, Tree::frame, Tree::follow_point, Tree::point_at).
+fn Tree::gone_again(self : Tree) -> Unit {
+  guard self.gone else { return }
+  self.point_stopped()
+  self.let_go_kept()
+}
+
+///|
+/// What a tree let go of keeps let go of: all it keeps that may hold anything, its nodes but the root (Tree::dispose).
+fn Tree::let_go_kept(self : Tree) -> Unit {
   // (what it still prepared, of no node's or of one the root's going did not reach, ended Gone: prepare.pion)
   self.preps_clear()
   self.drain_parked_garbage()
@@ -14377,6 +14394,12 @@ pub fn Tree::input(self : Tree, at : Double, f : () -> Unit) -> Unit {
 /// `hand_now`, `sights_now`, and trailing `withins_owed_now` until the final sample (`more=false`), a mid-batch
 /// `@view.transition`, or the next frame.
 pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> Unit, brings? : Bool, more? : Bool) -> Unit {
+  self.event_said_once(at, said, f, brings?=brings, more?=more)
+  self.gone_again()
+}
+
+///|
+fn Tree::event_said_once(self : Tree, at : Double, said : () -> Unit, f : () -> Unit, brings? : Bool, more? : Bool) -> Unit {
   let brings = brings.unwrap_or(false)
   let more = more.unwrap_or(false)
 
@@ -15152,6 +15175,13 @@ pub fn View::steps(self : View, per_second : Int, count : Int, step : (Int, Doub
 /// composed again, what it holds left as it is (Tree::composed); the order made again where what is drawn was made,
 /// let go or moved among its siblings. Whether anything drawn changed.
 pub fn Tree::frame(self : Tree, w : Double, h : Double, now? : Double) -> Bool {
+  let drawn = self.frame_once(w, h, now?=now)
+  self.gone_again()
+  drawn
+}
+
+///|
+fn Tree::frame_once(self : Tree, w : Double, h : Double, now? : Double) -> Bool {
   // (its logic advanced to `now`, what the host has come to (the clock its drawing is sampled at may be a moment ahead:
   // when the frame is to be shown, Tree::at); none given, the clock's)
   let upto = match now {
@@ -20682,6 +20712,12 @@ fn Tree::pointed_fallback_above(self : Tree, at : Int) -> Option[NodeId] {
 /// topmost, is pointed at (View::pointed), nothing else; none where (x, y) is none (the pointer gone). The one it was
 /// over and the one it is over now told, nothing else.
 pub fn Tree::point_at(self : Tree, x : Double, y : Double) -> Unit {
+  self.point_at_once(x, y)
+  self.gone_again()
+}
+
+///|
+fn Tree::point_at_once(self : Tree, x : Double, y : Double) -> Unit {
   // (none: nothing followed, nothing pointed at from now)
   if x < 0.0 || y < 0.0 {
     self.pointer_now(x, y)
@@ -20709,6 +20745,12 @@ pub fn View::on_pointer_moved(self : View, f : () -> Unit) -> View {
 /// none (x or y below 0: nothing told, nothing followed), or the tree is let go. What is where, as the layout or the
 /// order changes, is followed by being said again (Tree::hits_said).
 pub fn Tree::follow_point(self : Tree, x : Double, y : Double, then : (Target) -> Unit) -> Unit {
+  self.follow_point_once(x, y, then)
+  self.gone_again()
+}
+
+///|
+fn Tree::follow_point_once(self : Tree, x : Double, y : Double, then : (Target) -> Unit) -> Unit {
   // (a tree let go of follows nothing: what is told it late, a pointer's move to a tree disposed, not kept by it,
   // `then` holding it)
   guard !self.gone else { return }
