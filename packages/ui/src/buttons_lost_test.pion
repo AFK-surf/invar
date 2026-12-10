@@ -3,6 +3,7 @@
 // goes to whatever is in front then, never to the app, so the node is told it went up as the window leaves the front
 // (view_buttons_lost), once, where the pointer was last told; the primary button and a finger are let go as before.
 
+import "signals"
 import "view"
 
 ///|
@@ -123,4 +124,51 @@ test "buttons lost: a secondary button held in a window beside the first is told
   if !(went.length() == 0) { panic("nothing in the first window: \{bl_said(went)}") }
   t.app_state(true, true)
   if !(bl_ups(side).length() == 1) { panic("nothing told again: \{bl_said(side)}") }
+}
+
+test "buttons lost: an up that closes another window beside lets that one be, closed, as the rest are let go" {
+  let went : Array[String] = []
+  let one : Array[String] = []
+  let two : Array[String] = []
+  let drags : Array[String] = []
+  let second = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) { bl_tree(root, went, drags) }, w=400.0, h=400.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, what : String) -> (view::View) -> Unit {
+    if what == "two" {
+      return fn(root : view::View) { bl_tree(root, two, drags) }
+    }
+    fn(root : view::View) {
+      let _ = root.fill().box(fn(b : view::View) {
+        let _ = b
+        .width(view::Live::Is(Some(200.0)))
+        .height(view::Live::Is(Some(200.0)))
+        .on_buttons(fn(e : view::Buttons) {
+          if e.went == view::ButtonWent::ButtonUp {
+            one.push("up \{e.button} held \{e.held} at \{e.wx.to_int()},\{e.wy.to_int()}")
+            // (the up closes the other window beside, as a page's own close would)
+            if second.v > 0 {
+              window_close_here(second.v)
+            }
+          }
+        })
+      })
+    }
+  })
+  t.draw()
+  let w1 = window_open_here("one")
+  let w2 = window_open_here("two")
+  if !(w1 > 0 && w2 > w1) { panic("two windows beside opened, the first before the second") }
+  second.v = w2
+  t.draw()
+  if !(window_frame(w1, 400.0, 400.0, 2.0, t.time() + 1.0)) { panic("the first window beside drew") }
+  if !(window_frame(w2, 400.0, 400.0, 2.0, t.time() + 1.0)) { panic("the second window beside drew") }
+  as_window(w1, fn() { on_pointer(0, 20.0, 30.0, 2) })
+  as_window(w2, fn() { on_pointer(0, 40.0, 50.0, 2) })
+  if !(two == ["down 2 held 2 at 40,50"]) { panic("the button down in the second window beside: \{bl_said(two)}") }
+  t.app_state(true, false)
+  if !(one == ["up 2 held 0 at 20,30"]) { panic("the first window beside's button up: \{bl_said(one)}") }
+  if windows_beside.contains(w2) { panic("the second window beside closed by the up") }
+  if bl_ups(two).length() != 0 { panic("nothing told in the window closed: \{bl_said(two)}") }
+  if window_slots.contains(w2) { panic("state made again for the window closed, left behind") }
+  t.app_state(true, true)
 }
