@@ -143,11 +143,11 @@ pub fn window_focused_id() -> Int {
 /// Whether the window whose tree reads it (current_window_id: the first, or one beside it as its own frame or input is
 /// dealt with) is shown now (window_visible_of).
 pub fn this_window_visible() -> Bool {
-  window_visible_of(current_window_id())
+  window_visible_of(reactive_window_id())
 }
 
 ///|
 /// Whether the window whose tree reads it is the one in front now (window_focused_of).
 pub fn this_window_focused() -> Bool {
-  window_focused_of(current_window_id())
+  window_focused_of(reactive_window_id())
 }
