@@ -23,6 +23,8 @@
 // Threads: UI thread owns View state, WebView2 events, and DComp presentation; Media Foundation callbacks and
 // background workers in win_player.h marshal back to the UI thread via mb_app_call.
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>  // EXPERIMENT (site stream 2): the loopback server
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <windowsx.h>
 #include <objbase.h>
@@ -221,8 +223,178 @@ static std::vector<std::pair<std::wstring, std::wstring>> jpairs(const std::wstr
 
 // ---------------------------------------------------------------------------
 
+// EXPERIMENT (site stream 2, never for main): a site's answer's body handed to WebView2 at its head as a stream that
+// is agile (IAgileObject, the free-threaded marshaler aggregated), so WebView2 may read it on a thread of its own and
+// its Read may wait for what the app sends; what each read gave, on which thread, how long it waited, and whether
+// WebView2 let it go before its end, said as SS2 lines (ms on one clock: ss2_ms). Also: the app's bytes to the page
+// through web messages and shared buffers, and through a loopback HTTP server (ss2_*, below).
+static DWORD ss2_ui_tid;
+extern "C" double ss2_ms(void) {
+  static LARGE_INTEGER f, t0;
+  LARGE_INTEGER now;
+  if (!f.QuadPart) {
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t0);
+  }
+  QueryPerformanceCounter(&now);
+  return (double)(now.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart;
+}
+static void vlog_stdout(const char *fmt, ...);
+static void ss2_let_go(void *ids);  // (on the UI thread: WebView2 let a stream go before its end)
+struct View;
+static void ss2_message(View *v, const wchar_t *text);  // (a page's SS2 words: the probe's, not the app's)
+class SiteStream : public IStream, public IAgileObject {
+ public:
+  SiteStream(int vid, int rid) : vid_(vid), rid_(rid) {
+    InitializeSRWLock(&lock_);
+    InitializeConditionVariable(&cv_);
+    ftm_hr_ = CoCreateFreeThreadedMarshaler(static_cast<IStream *>(this), &ftm_);
+  }
+  HRESULT ftm_hr() const { return ftm_hr_; }
+  void push(const uint8_t *p, size_t n) {
+    AcquireSRWLockExclusive(&lock_);
+    if (!ended_) {
+      buf_.insert(buf_.end(), p, p + n);
+      pushed_ += n;
+    }
+    ReleaseSRWLockExclusive(&lock_);
+    WakeAllConditionVariable(&cv_);
+  }
+  size_t waiting() {
+    AcquireSRWLockShared(&lock_);
+    size_t n = buf_.size();
+    ReleaseSRWLockShared(&lock_);
+    return n;
+  }
+  void finish(bool broken) {
+    AcquireSRWLockExclusive(&lock_);
+    ended_ = true;
+    broken_ = broken;
+    ReleaseSRWLockExclusive(&lock_);
+    WakeAllConditionVariable(&cv_);
+  }
+  // IUnknown
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **out) override {
+    if (!out) return E_POINTER;
+    *out = NULL;
+    if (iid == __uuidof(IUnknown) || iid == __uuidof(IStream) || iid == __uuidof(ISequentialStream)) {
+      *out = static_cast<IStream *>(this);
+    } else if (iid == __uuidof(IAgileObject)) {
+      *out = static_cast<IAgileObject *>(this);
+    } else if (iid == __uuidof(IMarshal) && ftm_) {
+      return ftm_->QueryInterface(iid, out);
+    } else {
+      return E_NOINTERFACE;
+    }
+    AddRef();
+    return S_OK;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refs_); }
+  ULONG STDMETHODCALLTYPE Release() override {
+    LONG r = InterlockedDecrement(&refs_);
+    if (r == 1 && responded_ && !host_dropped_) {
+      // (the host's own reference alone left: WebView2 has let it go)
+      AcquireSRWLockShared(&lock_);
+      bool early = !ended_ || !buf_.empty();
+      ReleaseSRWLockShared(&lock_);
+      vlog_stdout("SS2 stream-let-go %.1f req=%d tid=%lu early=%d reads=%ld ui_reads=%ld given=%llu pushed=%llu max_wait_ms=%.1f first_tid=%lu",
+                  ss2_ms(), rid_, GetCurrentThreadId(), early ? 1 : 0, reads_, ui_reads_, (unsigned long long)given_,
+                  (unsigned long long)pushed_, max_wait_, first_tid_);
+      int *ids = new int[2]{vid_, rid_};
+      if (!mb_app_call(ss2_let_go, ids)) delete[] ids;
+    }
+    if (r == 0) {
+      vlog_stdout("SS2 stream-released %.1f req=%d tid=%lu reads=%ld ui_reads=%ld given=%llu pushed=%llu max_wait_ms=%.1f first_tid=%lu",
+                  ss2_ms(), rid_, GetCurrentThreadId(), reads_, ui_reads_, (unsigned long long)given_,
+                  (unsigned long long)pushed_, max_wait_, first_tid_);
+      if (ftm_) ftm_->Release();
+      delete this;
+    }
+    return (ULONG)r;
+  }
+  void responded() { responded_ = true; }
+  // (the host's own reference let go: its end sent, or its view closed)
+  void drop() {
+    host_dropped_ = true;
+    Release();
+  }
+  // ISequentialStream: off the UI thread waits for what the app sends or its end; on it, at most 1 s (logged)
+  HRESULT STDMETHODCALLTYPE Read(void *pv, ULONG cb, ULONG *got) override {
+    LONG k = InterlockedIncrement(&reads_);
+    DWORD tid = GetCurrentThreadId();
+    bool ui = tid == ss2_ui_tid;
+    if (ui) InterlockedIncrement(&ui_reads_);
+    if (k == 1) first_tid_ = tid;
+    double t = ss2_ms();
+    AcquireSRWLockExclusive(&lock_);
+    while (buf_.empty() && !ended_) {
+      if (!SleepConditionVariableSRW(&cv_, &lock_, ui ? 1000 : INFINITE, 0)) break;
+    }
+    size_t n = buf_.size() < cb ? buf_.size() : (size_t)cb;
+    if (n) {
+      std::copy(buf_.begin(), buf_.begin() + n, (uint8_t *)pv);
+      buf_.erase(buf_.begin(), buf_.begin() + n);
+      given_ += n;
+    }
+    bool ended = ended_, broken = broken_;
+    ReleaseSRWLockExclusive(&lock_);
+    double w = ss2_ms() - t;
+    if (w > max_wait_) max_wait_ = w;
+    if (got) *got = (ULONG)n;
+    HRESULT hr = n ? S_OK : broken ? E_FAIL : S_FALSE;
+    if (k <= 3 || (ui && !n) || (!n && !ended))
+      vlog_stdout("SS2 read %.1f req=%d k=%ld tid=%lu ui=%d cb=%lu gave=%zu waited_ms=%.1f hr=0x%08lx", ss2_ms(), rid_, k,
+                  tid, ui ? 1 : 0, cb, n, w, (unsigned long)hr);
+    return hr;
+  }
+  HRESULT STDMETHODCALLTYPE Write(const void *, ULONG, ULONG *) override { return STG_E_ACCESSDENIED; }
+  HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER d, DWORD origin, ULARGE_INTEGER *pos) override {
+    // (where it is: what was given so far; to its start only where nothing was given yet)
+    if (d.QuadPart == 0 && (origin == STREAM_SEEK_CUR || (origin == STREAM_SEEK_SET && given_ == 0))) {
+      if (pos) pos->QuadPart = given_;
+      return S_OK;
+    }
+    vlog_stdout("SS2 seek-refused %.1f req=%d move=%lld origin=%lu", ss2_ms(), rid_, (long long)d.QuadPart, origin);
+    return STG_E_INVALIDFUNCTION;
+  }
+  HRESULT STDMETHODCALLTYPE SetSize(ULARGE_INTEGER) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CopyTo(IStream *, ULARGE_INTEGER, ULARGE_INTEGER *, ULARGE_INTEGER *) override {
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE Commit(DWORD) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE Revert() override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE LockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE UnlockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE Stat(STATSTG *st, DWORD) override {
+    vlog_stdout("SS2 stat %.1f req=%d tid=%lu", ss2_ms(), rid_, GetCurrentThreadId());
+    if (!st) return E_POINTER;
+    memset(st, 0, sizeof *st);
+    st->type = STGTY_STREAM;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE Clone(IStream **) override { return E_NOTIMPL; }
+
+ private:
+  ~SiteStream() {}
+  int vid_, rid_;
+  volatile LONG refs_ = 1, reads_ = 0, ui_reads_ = 0;
+  volatile bool responded_ = false, host_dropped_ = false;
+  DWORD first_tid_ = 0;
+  double max_wait_ = 0;
+  IUnknown *ftm_ = NULL;
+  HRESULT ftm_hr_ = E_FAIL;
+  SRWLOCK lock_;
+  CONDITION_VARIABLE cv_;
+  std::deque<uint8_t> buf_;
+  bool ended_ = false, broken_ = false;
+  unsigned long long pushed_ = 0, given_ = 0;
+};
+
 // One request of a site's page: what it asked, its deferral until the app answers it whole.
 struct Req {
+  SiteStream *pipe = NULL;  // EXPERIMENT (site stream 2): the answer streamed from its head on
+  unsigned long long pushed = 0;
+  bool whole = false;       // EXPERIMENT (site stream 2): a path with /whole/ answered as main does (all at its end)
   int rid;
   ComPtr<ICoreWebView2WebResourceRequestedEventArgs> args;
   ComPtr<ICoreWebView2Deferral> deferral;
@@ -1065,6 +1237,7 @@ static void on_request(View *v, ICoreWebView2WebResourceRequestedEventArgs *args
     return;
   }
   q->rid = ++v->next_req;
+  q->whole = uri && wcsstr(uri, L"/whole/") != NULL;  // EXPERIMENT (site stream 2)
   q->args = args;
   args->GetDeferral(&q->deferral);
   ComPtr<IStream> body;
@@ -1503,6 +1676,11 @@ static void configure_webview_core(View *v) {
               LPWSTR text = NULL;
               bool got = v && !v->closed && view_wants_bridge(v) &&
                          SUCCEEDED(a->TryGetWebMessageAsString(&text)) && text;
+              if (got && wcsncmp(text, L"SS2", 3) == 0) {  // EXPERIMENT (site stream 2)
+                ss2_message(v, text);
+                CoTaskMemFree(text);
+                return S_OK;
+              }
               if (got && v->kind == 2 && wcscmp(text, kDrawn) == 0) {
                 vlog("view %d: page drawn", v->vid);
                 tell(v, 1);
@@ -2617,6 +2795,10 @@ extern "C" void mb_host_view_close(int32_t vid) {
   v->grab_gen++;
   for (auto &kv : v->reqs) {
     if (kv.second->deferral) kv.second->deferral->Complete();
+    if (kv.second->pipe) {
+      kv.second->pipe->finish(true);
+      kv.second->pipe->drop();
+    }
     delete kv.second;
   }
   v->reqs.clear();
@@ -4416,12 +4598,41 @@ extern "C" void mb_host_view_site_head(int32_t vid, int32_t req, int32_t status,
     if (!q->headers.empty()) q->headers += L"\r\n";
     q->headers += h.first + L": " + h.second;
   }
+  // EXPERIMENT (site stream 2): answered now, its body the agile stream the chunks feed (but a /whole/ one: kept
+  // waiting, its deferral held, till its end, as main has every answer)
+  if (q->whole) {
+    vlog_stdout("SS2 whole-held %.1f req=%d", ss2_ms(), req);
+    return;
+  }
+  if (!env) return;
+  ss2_ui_tid = GetCurrentThreadId();
+  SiteStream *st = new (std::nothrow) SiteStream(vid, req);
+  if (!st) return;
+  ComPtr<ICoreWebView2WebResourceResponse> r;
+  HRESULT hr = env->CreateWebResourceResponse(st, q->status, reason(q->status), q->headers.c_str(), &r);
+  if (SUCCEEDED(hr)) hr = q->args->put_Response(r.Get());
+  vlog_stdout("SS2 respond %.1f req=%d status=%d ftm_hr=0x%08lx hr=0x%08lx", ss2_ms(), req, q->status,
+              (unsigned long)st->ftm_hr(), (unsigned long)hr);
+  if (FAILED(hr)) {
+    st->Release();
+    return;
+  }
+  st->responded();
+  q->pipe = st;
+  if (q->deferral) q->deferral->Complete();
+  q->deferral.Reset();
 }
 
 extern "C" void mb_host_view_site_chunk(int32_t vid, int32_t req, moonbit_bytes_t data) {
   Req *q = req_of(vid, req);
   if (!q || !q->headed) return;
   int32_t n = Moonbit_array_length(data);
+  if (q->pipe) {
+    q->pipe->push(data, (size_t)n);
+    q->pushed += (unsigned long long)n;
+    vlog_stdout("SS2 push %.1f req=%d n=%d pushed=%llu waiting=%zu", ss2_ms(), req, n, q->pushed, q->pipe->waiting());
+    return;
+  }
   q->data.insert(q->data.end(), data, data + n);
 }
 
@@ -4430,8 +4641,223 @@ extern "C" void mb_host_view_site_end(int32_t vid, int32_t req, moonbit_string_t
   Req *q = req_of(vid, req);
   if (!v || !q) return;
   v->reqs.erase(req);
-  finish(v, q, wstr(error));
+  if (q->pipe) {
+    std::wstring e = wstr(error);
+    vlog_stdout("SS2 end %.1f req=%d broken=%d pushed=%llu waiting=%zu", ss2_ms(), req, e.empty() ? 0 : 1, q->pushed,
+                q->pipe->waiting());
+    q->pipe->finish(!e.empty());
+    q->pipe->drop();
+    delete q;
+  } else {
+    if (q->whole) vlog_stdout("SS2 whole-end %.1f req=%d bytes=%zu", ss2_ms(), req, q->data.size());
+    finish(v, q, wstr(error));
+  }
   if (v->reqs.empty()) maybe_suspend(v);
+}
+
+// EXPERIMENT (site stream 2): WebView2 let a stream go before its end (on the UI thread): the app told, as a page's
+// letting go is told on the other hosts
+static void ss2_let_go(void *p) {
+  int *ids = (int *)p;
+  View *v = find(ids[0]);
+  int rid = ids[1];
+  delete[] ids;
+  if (!v) return;
+  auto it = v->reqs.find(rid);
+  if (it == v->reqs.end()) return;
+  Req *q = it->second;
+  v->reqs.erase(it);
+  vlog_stdout("SS2 gone %.1f req=%d", ss2_ms(), rid);
+  said_push(v, L"{\"gone\":" + std::to_wstring(rid) + L"}");
+  if (q->pipe) {
+    q->pipe->finish(true);
+    q->pipe->drop();
+  }
+  delete q;
+  mb_host_request_frame();
+  if (v->reqs.empty()) maybe_suspend(v);
+}
+
+// ---- EXPERIMENT (site stream 2): the app's bytes to the page by web messages and shared buffers ----
+// A page's "SS2GO json|shared N GAP BYTES": N messages, one each GAP ms (a thread's sleep, each posted on the UI
+// thread), BYTES each; the page echoes each ("SS2RX kind seq") and its end ("SS2RXEND kind count bytes"): the host says
+// each kind's round trips (p50, max) and how long the whole took. "SS2GO loop": the loopback server (below) started,
+// its port posted to the page. Any other SS2 line: the page's, said with the host's clock.
+struct Ss2Send {
+  int vid;
+  bool shared;
+  int seq, bytes;
+};
+static std::map<std::string, std::map<int, double>> ss2_tx;  // kind -> seq -> sent at
+static std::map<std::string, std::vector<double>> ss2_rtt;
+static void ss2_send_one(void *p) {
+  Ss2Send *m = (Ss2Send *)p;
+  View *v = find(m->vid);
+  const char *kind = m->shared ? "shared" : "json";
+  HRESULT hr = E_FAIL;
+  if (v && v->web && env) {
+    double t = ss2_ms();
+    if (m->shared) {
+      ComPtr<ICoreWebView2Environment12> e12;
+      ComPtr<ICoreWebView2_17> w17;
+      ComPtr<ICoreWebView2SharedBuffer> buf;
+      BYTE *at = NULL;
+      if (SUCCEEDED(hr = env.As(&e12)) && SUCCEEDED(hr = v->web.As(&w17)) &&
+          SUCCEEDED(hr = e12->CreateSharedBuffer((UINT64)m->bytes, &buf)) && SUCCEEDED(hr = buf->get_Buffer(&at))) {
+        memset(at, m->seq & 0xff, (size_t)m->bytes);
+        std::wstring extra = L"{\"ss2\":\"shared\",\"seq\":" + std::to_wstring(m->seq) + L"}";
+        hr = w17->PostSharedBufferToScript(buf.Get(), COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY, extra.c_str());
+      }
+    } else {
+      std::wstring js = L"{\"ss2\":\"json\",\"seq\":" + std::to_wstring(m->seq) + L",\"data\":\"" +
+                        std::wstring((size_t)((m->bytes + 2) / 3 * 4), L'A') + L"\"}";
+      hr = v->web->PostWebMessageAsJson(js.c_str());
+    }
+    ss2_tx[kind][m->seq] = t;
+    double took = ss2_ms() - t;
+    if (m->seq < 2 || FAILED(hr))
+      vlog_stdout("SS2 tx %.1f kind=%s seq=%d bytes=%d hr=0x%08lx post_ms=%.2f", t, kind, m->seq, m->bytes,
+                  (unsigned long)hr, took);
+  }
+  delete m;
+}
+static double ss2_pct(std::vector<double> v, double q) {
+  if (v.empty()) return -1;
+  std::sort(v.begin(), v.end());
+  return v[(size_t)((v.size() - 1) * q)];
+}
+
+// ---- the loopback server: http://127.0.0.1:<port>/stream?n=N&gap=G&bytes=B (chunked; forever=1: till the page
+// lets go), CORS and private-network preflights answered; what it wrote and when the page let go said ----
+static void ss2_conn(SOCKET c) {
+  char head[8192];
+  int got = 0;
+  while (got < (int)sizeof head - 1) {
+    int k = recv(c, head + got, (int)sizeof head - 1 - got, 0);
+    if (k <= 0) break;
+    got += k;
+    head[got] = 0;
+    if (strstr(head, "\r\n\r\n")) break;
+  }
+  head[got] = 0;
+  char method[16] = "", path[1024] = "";
+  sscanf(head, "%15s %1023s", method, path);
+  bool pna = strstr(head, "Access-Control-Request-Private-Network") != NULL;
+  vlog_stdout("SS2 loop-req %.1f method=%s path=%s pna_preflight=%d origin_seen=%d", ss2_ms(), method, path, pna ? 1 : 0,
+              strstr(head, "\r\nOrigin:") || strstr(head, "\r\norigin:") ? 1 : 0);
+  if (!strcmp(method, "OPTIONS")) {
+    const char *r =
+        "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET\r\n"
+        "Access-Control-Allow-Headers: *\r\nAccess-Control-Allow-Private-Network: true\r\nContent-Length: 0\r\n"
+        "Connection: close\r\n\r\n";
+    send(c, r, (int)strlen(r), 0);
+    closesocket(c);
+    return;
+  }
+  auto num = [&](const char *k, int d) {
+    const char *at = strstr(path, k);
+    return at ? atoi(at + strlen(k)) : d;
+  };
+  int n = num("n=", 20), gap = num("gap=", 50), bytes = num("bytes=", 4096), forever = num("forever=", 0);
+  if (bytes < 1) bytes = 1;
+  if (bytes > (1 << 22)) bytes = 1 << 22;
+  const char *h =
+      "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nAccess-Control-Allow-Origin: *\r\n"
+      "Access-Control-Allow-Private-Network: true\r\nCache-Control: no-store\r\nTransfer-Encoding: chunked\r\n"
+      "Connection: close\r\n\r\n";
+  bool ok = send(c, h, (int)strlen(h), 0) > 0;
+  std::vector<char> data((size_t)bytes, 'x');
+  int i = 0;
+  for (; ok && (forever || i < n); i++) {
+    if (gap > 0) Sleep((DWORD)gap);
+    char size[32];
+    int sl = snprintf(size, sizeof size, "%x\r\n", bytes);
+    ok = send(c, size, sl, 0) > 0 && send(c, data.data(), bytes, 0) > 0 && send(c, "\r\n", 2, 0) > 0;
+    if (ok && (i < 2 || i == n - 1)) vlog_stdout("SS2 loop-tx %.1f seq=%d bytes=%d", ss2_ms(), i, bytes);
+    if (forever && i > 2000) break;
+  }
+  if (ok) {
+    send(c, "0\r\n\r\n", 5, 0);
+    vlog_stdout("SS2 loop-end %.1f sent=%d", ss2_ms(), i);
+  } else {
+    vlog_stdout("SS2 loop-cancel %.1f at_seq=%d err=%d", ss2_ms(), i, WSAGetLastError());
+  }
+  closesocket(c);
+}
+static int ss2_loop_start(void) {
+  static int port = 0;
+  if (port) return port;
+  WSADATA w;
+  if (WSAStartup(MAKEWORD(2, 2), &w) != 0) return 0;
+  SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (s == INVALID_SOCKET) return 0;
+  sockaddr_in a = {};
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  a.sin_port = 0;
+  int alen = sizeof a;
+  if (bind(s, (sockaddr *)&a, sizeof a) != 0 || listen(s, 16) != 0 || getsockname(s, (sockaddr *)&a, &alen) != 0) {
+    vlog_stdout("SS2 loop-failed %.1f err=%d", ss2_ms(), WSAGetLastError());
+    closesocket(s);
+    return 0;
+  }
+  port = ntohs(a.sin_port);
+  std::thread([s] {
+    for (;;) {
+      SOCKET c = accept(s, NULL, NULL);
+      if (c == INVALID_SOCKET) return;
+      std::thread(ss2_conn, c).detach();
+    }
+  }).detach();
+  return port;
+}
+
+static void ss2_message(View *v, const wchar_t *text) {
+  std::string t = utf8(text);
+  double now = ss2_ms();
+  char kind[16] = "";
+  int n = 0, gap = 0, bytes = 0, seq = -1;
+  if (sscanf(t.c_str(), "SS2GO %15s %d %d %d", kind, &n, &gap, &bytes) >= 1) {
+    if (!strcmp(kind, "loop")) {
+      int port = ss2_loop_start();
+      vlog_stdout("SS2 loop-port %.1f port=%d", now, port);
+      std::wstring js = L"{\"ss2\":\"port\",\"port\":" + std::to_wstring(port) + L"}";
+      if (v->web) v->web->PostWebMessageAsJson(js.c_str());
+      return;
+    }
+    bool shared = !strncmp(kind, "shared", 6);
+    ss2_tx[kind].clear();
+    ss2_rtt[kind].clear();
+    int vid = v->vid;
+    vlog_stdout("SS2 go %.1f kind=%s n=%d gap=%d bytes=%d", now, kind, n, gap, bytes);
+    std::thread([vid, shared, n, gap, bytes] {
+      for (int i = 0; i < n; i++) {
+        if (gap > 0) Sleep((DWORD)gap);
+        Ss2Send *m = new Ss2Send{vid, shared, i, bytes};
+        if (!mb_app_call(ss2_send_one, m)) delete m;
+      }
+    }).detach();
+    return;
+  }
+  if (sscanf(t.c_str(), "SS2RX %15s %d", kind, &seq) == 2) {
+    auto &tx = ss2_tx[kind];
+    auto it = tx.find(seq);
+    if (it != tx.end()) ss2_rtt[kind].push_back(now - it->second);
+    return;
+  }
+  if (sscanf(t.c_str(), "SS2RXEND %15s", kind) == 1) {
+    auto &r = ss2_rtt[kind];
+    double first = 1e300, last = 0;
+    for (auto &kv : ss2_tx[kind]) {
+      if (kv.second < first) first = kv.second;
+      if (kv.second > last) last = kv.second;
+    }
+    vlog_stdout("SS2 channel %.1f kind=%s sent=%zu echoed=%zu rtt_p50_ms=%.1f rtt_p95_ms=%.1f rtt_max_ms=%.1f send_span_ms=%.1f page=%s",
+                now, kind, ss2_tx[kind].size(), r.size(), ss2_pct(r, 0.5), ss2_pct(r, 0.95), ss2_pct(r, 1.0),
+                ss2_tx[kind].empty() ? -1.0 : last - first, t.c_str() + 9);
+    return;
+  }
+  vlog_stdout("SS2PAGE %.1f %s", now, t.c_str() + (t.size() > 4 ? 4 : t.size()));
 }
 
 extern "C" moonbit_string_t mb_host_view_site_state(int32_t vid) {

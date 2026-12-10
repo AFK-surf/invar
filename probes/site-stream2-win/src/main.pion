@@ -1,0 +1,166 @@
+// Site stream probe, fourth round (not product code), for Windows, with exp/win-site-stream2's host. Two site views:
+// A (at /) tries each way of getting the app's bytes to its page as they come (an event stream, web messages, shared
+// buffers, a loopback HTTP server), then what a stuck answer holds up; B (at /b) fetches beside it throughout
+// (page.js, carried below as PAGE). The app paces its answers from a worker's ticks (10 ms); the host and the pages
+// say what they saw as SS2 lines on stdout.
+
+import "halt"
+import "host"
+import "hostapi"
+import "signals"
+import "ui"
+import "view"
+
+let PAGE : String = "<!doctype html><meta charset=utf-8><title>ss2</title><body>site stream probe<script>// (the probe's pages, fourth round. Page A (the site at /): each way of getting the app's bytes to it in turn, each\n// step under a deadline of its own (past it: `timeout`, and on); then what a stuck answer holds up. Page B (a second\n// site view at /b): a small fetch of its own host every 250 ms throughout, its slow ones and every 4th said, so a\n// stuck answer of A's is seen holding B's up or not. What they saw said as SS2 lines.)\nconst W = window.chrome && window.chrome.webview ? window.chrome.webview\n  : { postMessage: t => window.mbuiHost.post(t), addEventListener() {}, removeEventListener() {}, releaseBuffer() {} };\nconst say = s => W.postMessage('SS2 ' + s);\nconst now = () => performance.now();\nconst sleep = ms => new Promise(r => setTimeout(r, ms));\nconst until = (f, ms) => new Promise(r => { const t0 = now(); const k = setInterval(() => { if (f() || now() - t0 > ms) { clearInterval(k); r(f()); } }, 20); });\n// (a fetch read through under one deadline, the head's wait in it: `stopAfter` reads then let go; `ctl` to let go of\n// it from outside)\nasync function measure(tag, url, deadline, stopAfter, ctl) {\n  ctl = ctl || new AbortController();\n  const t0 = now();\n  let reads = 0, bytes = 0, first = -1, done = -1, err = '', head = -1;\n  const timer = setTimeout(() => { err = err || 'timeout'; ctl.abort(); }, deadline);\n  try {\n    const resp = await fetch(url, { signal: ctl.signal, cache: 'no-store' });\n    head = now() - t0;\n    const rd = resp.body.getReader();\n    for (;;) {\n      const r = await rd.read();\n      if (r.done) break;\n      reads++; bytes += r.value.length;\n      if (first < 0) first = now() - t0;\n      if (stopAfter && reads >= stopAfter) { await rd.cancel(); err = err || 'cancelled'; break; }\n    }\n  } catch (e) { err = err || ((e && e.name || 'error') + ':' + (e && e.message || '')); }\n  clearTimeout(timer);\n  done = now() - t0;\n  say(`fetch tag=${tag} head_ms=${head.toFixed(0)} reads=${reads} bytes=${bytes} first_ms=${first.toFixed(0)} done_ms=${done.toFixed(0)} err=${err}`);\n  return { reads, bytes, first, done, err, head };\n}\nconst incremental = m => m.reads > 3 && m.first >= 0 && m.first < m.done * 0.5 ? 1 : 0;\nasync function channel(kind, n, gap, bytes) {\n  let got = 0, sum = 0, t0 = now(), first = -1, last = -1;\n  const onMsg = e => {\n    const d = e.data;\n    if (!d || d.ss2 !== 'json') return;\n    got++; sum += d.data.length; if (first < 0) first = now() - t0; last = now() - t0;\n    W.postMessage('SS2RX ' + kind + ' ' + d.seq);\n  };\n  const onBuf = e => {\n    const d = e.additionalData;\n    const b = e.getBuffer();\n    got++; sum += b.byteLength; if (first < 0) first = now() - t0; last = now() - t0;\n    W.releaseBuffer(b);\n    W.postMessage('SS2RX ' + kind + ' ' + d.seq);\n  };\n  W.addEventListener('message', onMsg);\n  W.addEventListener('sharedbufferreceived', onBuf);\n  W.postMessage(`SS2GO ${kind} ${n} ${gap} ${bytes}`);\n  await until(() => got >= n, 4000 + n * gap * 2);\n  W.removeEventListener('message', onMsg);\n  W.removeEventListener('sharedbufferreceived', onBuf);\n  W.postMessage(`SS2RXEND ${kind} got=${got} bytes=${sum} first_ms=${first.toFixed(0)} last_ms=${last.toFixed(0)}`);\n  return got;\n}\nasync function sse(tag, url, want, deadline) {\n  const t0 = now(); const at = [];\n  let err = '';\n  const es = new EventSource(url);\n  es.onmessage = () => at.push(now() - t0);\n  es.onerror = () => { err = err || 'error'; };\n  await until(() => at.length >= want, deadline);\n  es.close();\n  if (at.length < want) err = err || 'timeout';\n  say(`sse tag=${tag} events=${at.length} first_ms=${(at[0] ?? -1).toFixed(0)} last_ms=${(at[at.length - 1] ?? -1).toFixed(0)} err=${err}`);\n  return at;\n}\nasync function pageB() {\n  say('B start');\n  for (let k = 0; ; k++) {\n    const t0 = now();\n    const ctl = new AbortController();\n    const timer = setTimeout(() => ctl.abort(), 3000);\n    let ok = 0;\n    try { ok = (await (await fetch('/s/small?b=' + k, { signal: ctl.signal, cache: 'no-store' })).text()) === 'small' ? 1 : 0; } catch (e) { ok = 0; }\n    clearTimeout(timer);\n    const ms = now() - t0;\n    if (!ok || ms > 300 || k % 4 === 0) say(`B-small k=${k} ok=${ok} ms=${ms.toFixed(0)}`);\n    await sleep(250);\n  }\n}\nasync function pageA() {\n  say('page start');\n  await sleep(500);\n  // 1. an event stream that ends after its 10 events (100 ms apart): as they come, or all at its end\n  const ev = await sse('sse', '/s/sse?n=10&gap=100', 10, 6000);\n  say(`JUDGE sse_incremental=${ev.length >= 3 && ev[0] < ev[ev.length - 1] * 0.6 ? 1 : 0} events=${ev.length}/10`);\n  // 2. web messages and shared buffers (each under its own deadline: channel's)\n  const j = await channel('json', 100, 10, 4096);\n  const jb = await channel('jsonbig', 20, 0, 1048576);\n  const s = await channel('shared', 100, 10, 65536);\n  const sb = await channel('sharedbig', 20, 0, 1048576);\n  say(`JUDGE channels json=${j}/100 jsonbig=${jb}/20 shared=${s}/100 sharedbig=${sb}/20`);\n  // 3. a loopback HTTP server's chunked answer\n  let port = 0;\n  W.addEventListener('message', e => { if (e.data && e.data.ss2 === 'port') port = e.data.port; });\n  W.postMessage('SS2GO loop');\n  await until(() => port > 0, 3000);\n  const loopUrl = q => `http://127.0.0.1:${port}/stream?${q}`;\n  if (port) {\n    const l = await measure('loop', loopUrl('n=40&gap=50&bytes=4096'), 8000);\n    say(`JUDGE loop_incremental=${incremental(l)} reads=${l.reads} first_ms=${l.first.toFixed(0)} done_ms=${l.done.toFixed(0)} bytes=${l.bytes}/163840 err=${l.err}`);\n    await measure('loop-cancel', loopUrl('forever=1&gap=50&bytes=4096'), 5000, 3);\n    await sleep(800);\n  } else say('JUDGE loop_incremental=0 no-port');\n  // 4. an answer the app never ends, held as main holds every answer (its deferral kept till its end): beside it, a\n  // small one of this view's, the loopback's (the real network stack), B's (said by B)\n  {\n    say('A-stuck-whole-start');\n    const ctl = new AbortController();\n    const stuck = measure('whole-stuck', '/s/whole/forever?gap=50&bytes=4096', 12000, 0, ctl);\n    await sleep(400);\n    const sm = await measure('whole-beside-same', '/s/small', 3000);\n    const lp = port ? await measure('whole-beside-loop', loopUrl('n=1&gap=0&bytes=16'), 3000) : { err: 'no-port', done: -1 };\n    await sleep(3000);\n    say('A-stuck-whole-end');\n    ctl.abort();\n    await stuck;\n    say(`JUDGE whole_blocks_same_view=${sm.err === 'timeout' ? 1 : 0} small_ms=${sm.done.toFixed(0)} err=${sm.err} whole_blocks_loop=${lp.err === 'timeout' ? 1 : 0} loop_ms=${lp.done.toFixed(0)} err=${lp.err}`);\n    await sleep(1500);\n  }\n  // 5. last (it may hold WebView2's reader for good): a streamed answer the app never ends, read on WebView2's own\n  // thread, which waits in it: beside it the loopback's and B's, then this view's own, then it let go\n  {\n    say('A-stuck-stream-start');\n    const ctl = new AbortController();\n    const stuck = measure('stream-stuck', '/s/forever?gap=50&bytes=4096', 15000, 0, ctl);\n    await sleep(400);\n    const lp = port ? await measure('stream-beside-loop', loopUrl('n=1&gap=0&bytes=16'), 3000) : { err: 'no-port', done: -1 };\n    await sleep(3000);\n    const sm = await measure('stream-beside-same', '/s/small', 3000);\n    say('A-stuck-stream-end');\n    ctl.abort();\n    await stuck;\n    say(`JUDGE stream_blocks_loop=${lp.err === 'timeout' ? 1 : 0} loop_ms=${lp.done.toFixed(0)} err=${lp.err} stream_blocks_same_view=${sm.err === 'timeout' ? 1 : 0} small_ms=${sm.done.toFixed(0)} err=${sm.err}`);\n    await sleep(2000);\n  }\n  say('page done');\n  window.mbuiHost.post('done');\n}\nif (window.mbuiHost) window.mbuiHost.post(location.pathname.startsWith('/b') ? 'alive-b' : 'alive');\nif (location.pathname.startsWith('/b')) pageB(); else pageA();\n</script></body>"
+
+// (the number after `key` in a path's query; `d` where none)
+fn qnum(path : String, key : String, d : Int) -> Int {
+  let parts = path.split(key)
+  if parts.length() < 2 {
+    return d
+  }
+  let b = parts[1].to_bytes()
+  let mut n = 0
+  let mut i = 0
+  let mut any = false
+  while i < b.length() && b[i].to_int() >= 48 && b[i].to_int() <= 57 {
+    n = n * 10 + (b[i].to_int() - 48)
+    any = true
+    i = i + 1
+  }
+  if any { n } else { d }
+}
+
+struct Pace {
+  reply : ui::SiteReply
+  mut left : Int
+  gap : Int
+  piece : Bytes
+  mut next : Double
+}
+
+pub fn main(w : World) -> Int {
+  host::install()
+  halt::println("SS2 app start")
+  hostapi::window_setup(400.0, 300.0, 900.0, 600.0)
+  let queue : ui::EventQueue[Int] = ui::EventQueue::new()
+  let paced : Array[Pace] = []
+  let t0 = signals::ref_new(-1.0)
+  let quit = signals::ref_new(false)
+  // (the site opened once the first frame is there: on Windows a view asked for before the window is made is refused,
+  // its id 0; then whether its page said it is up: else the run says why and ends, not 120 s of nothing)
+  let go = signals::signal(false)
+  let vid = signals::ref_new(-1)
+  let opened_at = signals::ref_new(-1.0)
+  let alive = signals::ref_new(false)
+  let _ = ui::on_before_frame(fn() {
+    let _ = queue.drain(fn(_ : Int) { () })
+    let now = hostapi::now()
+    if t0.v < 0.0 {
+      t0.v = now
+    }
+    if !go.get() {
+      go.set(true)
+    }
+    if vid.v == 0 {
+      halt::println("SS2 app FAIL the site view was not opened (view id 0: refused by the host)")
+      hostapi::exit(2)
+    }
+    if vid.v > 0 && opened_at.v < 0.0 {
+      opened_at.v = now
+      halt::println("SS2 app view id=" + vid.v.to_string())
+    }
+    if opened_at.v >= 0.0 && !alive.v && now - opened_at.v > 15000.0 {
+      halt::println("SS2 app FAIL no word from the site's page 15 s after it opened (view id=" + vid.v.to_string() + ")")
+      hostapi::exit(3)
+    }
+    let mut i = 0
+    while i < paced.length() {
+      let p = paced[i]
+      while !p.reply.gone() && p.left != 0 && now >= p.next {
+        p.reply.chunk(p.piece)
+        if p.left > 0 {
+          p.left = p.left - 1
+        }
+        p.next = p.next + p.gap.to_double()
+      }
+      if p.left == 0 && !p.reply.gone() {
+        p.reply.end()
+      }
+      if p.left == 0 || p.reply.gone() {
+        let _ = paced.remove(i)
+      } else {
+        i = i + 1
+      }
+    }
+    if quit.v || now - t0.v > 120000.0 {
+      halt::println("SS2 app done ms=" + (now - t0.v).to_int().to_string())
+      hostapi::exit(0)
+    }
+  })
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let mut n = 0
+      while n < 13000 {
+        sleep_ms(w, 10)
+        queue.emit(n)
+        n = n + 1
+      }
+    })
+    ui::run("site stream probe", fn(root : view::View) -> Unit {
+      let _ = root.fill()
+      root.show(fn() { go.get() }, fn(row : view::View) -> Unit {
+      let _ = row.fill()
+      let serve = fn(req : ui::SiteRequest, reply : ui::SiteReply) {
+        let path = req.path
+        let now = hostapi::now()
+        if path.starts_with("/s/small") {
+          reply.head(200, [("content-type", "text/plain")])
+          reply.chunk("small".to_bytes())
+          reply.end()
+        } else if path.starts_with("/s/stream") || path.starts_with("/s/forever") || path.starts_with("/s/whole/") {
+          reply.head(200, [("content-type", "application/octet-stream"), ("cache-control", "no-store")])
+          let n = if path.starts_with("/s/forever") || path.starts_with("/s/whole/forever") { -1 } else { qnum(path, "n=", 20) }
+          paced.push({ reply: reply, left: n, gap: qnum(path, "gap=", 50), piece: Bytes::new(qnum(path, "bytes=", 4096)), next: now })
+          ui::wake_now()
+        } else if path.starts_with("/s/sse") {
+          reply.head(200, [("content-type", "text/event-stream"), ("cache-control", "no-store")])
+          paced.push({ reply: reply, left: qnum(path, "n=", 10), gap: qnum(path, "gap=", 100), piece: "data: x\n\n".to_bytes(), next: now })
+          ui::wake_now()
+        } else if path == "/" || path.starts_with("/?") || path == "/b" {
+          reply.head(200, [("content-type", "text/html; charset=utf-8")])
+          reply.chunk(PAGE.to_bytes())
+          reply.end()
+        } else {
+          reply.head(404, [("content-type", "text/plain")])
+          reply.end()
+        }
+      }
+      let said = fn(t : String) {
+        // (where the host does not take the page's SS2 lines itself: said here)
+        if t.starts_with("SS2") {
+          halt::println(t)
+        }
+        if t == "alive" && !alive.v {
+          alive.v = true
+          halt::println("SS2 app page alive")
+        }
+        if t == "alive-b" {
+          halt::println("SS2 app page B alive")
+        }
+        if t == "done" {
+          quit.v = true
+          ui::wake_now()
+        }
+      }
+      // (A, the site at /, runs the steps; B, a second site view at /b, fetches beside it throughout)
+      let site = ui::NativeView::site("/", serve, said=said)
+      let site_b = ui::NativeView::site("/b", serve, said=said)
+      vid.v = if site_b.id() == 0 { 0 } else { site.id() }
+      let _ = ui::native(row, site).over(view::Live::Is(true), edges=(Some(0.0), Some(450.0), Some(0.0), Some(0.0)))
+      let _ = ui::native(row, site_b).over(view::Live::Is(true), edges=(Some(450.0), Some(0.0), Some(0.0), Some(0.0)))
+      })
+    })
+  })
+  0
+}
