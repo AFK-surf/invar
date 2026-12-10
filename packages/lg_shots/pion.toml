@@ -13,6 +13,9 @@ film = { path = "../film" }
 lg = { path = "../lg" }
 lg_pages = { path = "../lg_pages" }
 
+[dev-dependencies]
+pixels = { path = "../pixels" }
+
 [link.macos]
 frameworks = [
   "Foundation",

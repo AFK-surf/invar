@@ -1,3 +1,5 @@
+import "pixels"
+
 // Offscreen GPU pixel check: a held droplet's ring shadow is cut out of its own droplet with `View::clip_out`, which
 // shares the per-instance rounded outer-clip slot with an ancestor's rounded clip. Held at the edge of a card that clips
 // to its rounded corners, it must still stay inside that card: past 1pt outside the card's rounded outline the frame
@@ -40,27 +42,27 @@ fn drc_scene(root : view::View, clip : Bool) -> Unit {
 }
 
 fn drc_render(clip : Bool, tag : String) -> FixedArray[Byte] {
-  let path = "/tmp/invar_droplet_ring_clip_\{tag}_\{film::process_id()}.png"
   lg::set_dark(Some(false))
-  drc_check(film::picture(fn(root) { drc_scene(root, clip) }, path=path, w=400.0, h=230.0, scale=1.0, dark=false, at=1000.0, theme=lg::ui_theme), "film::picture must succeed (\{tag})")
-  host::install()
-  let id = hostapi::image_load(path, 512)
-  drc_check(id > 0, "image_load must return an id (\{tag})")
-  let info = FixedArray::make(4, 0.0)
-  let mut st = hostapi::image_info(id, info)
-  let mut tries = 0
-  while st == 0 && tries < 500 {
-    host::pump_main_loop(10.0)
-    st = hostapi::image_info(id, info)
-    tries += 1
+  // (the PNG read back and decoded here, at once: not handed to the host's image loader, whose decode runs behind and
+  // was only waited on so long, which a loaded CI runner could outlast)
+  let png = film::picture_bytes(fn(root) { drc_scene(root, clip) }, w=400.0, h=230.0, scale=1.0, dark=false, at=1000.0, theme=lg::ui_theme)
+  let bytes = match png {
+    Some(b) => b
+    None => {
+      drc_check(false, "film::picture must draw and write the frame (\{tag})")
+      Bytes::new(0)
+    }
   }
-  let _ = film::remove_file(path)
-  drc_check(st == 1, "the PNG must decode (\{tag}): state=\{st} after \{tries} tries")
-  let px = FixedArray::make(400 * 230 * 4, 0 as Byte)
-  let ok_px = hostapi::image_pixels(id, px)
-  hostapi::image_free(id)
-  drc_check(ok_px, "the PNG's pixels must read back (\{tag})")
-  px
+  match pixels::decode_png(bytes) {
+    Some((w, h, px)) => {
+      drc_check(w == 400 && h == 230, "the PNG must be 400 x 230 (\{tag}: \{w} x \{h})")
+      px
+    }
+    None => {
+      drc_check(false, "the PNG must decode (\{tag}, \{bytes.length()} bytes)")
+      FixedArray::make(0, 0 as Byte)
+    }
+  }
 }
 
 // How far a pixel lies outside a rounded rect (negative: inside).
