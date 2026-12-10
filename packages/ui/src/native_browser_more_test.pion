@@ -341,12 +341,16 @@ test "browser more: a record keeps no more of a new tab's or a hovered link's ad
       "{\"media_ask\":7,\"url\":\"https://meet.example:8443\",\"main_frame\":true,\"kinds\":[\"audio\",\"video\"]}",
     "media_ask redacts URL to origin and filters kinds",
   )
+  debug_assert(
+    kept("{\"media_ask\":8,\"url\":\"https://meet.example/x\",\"kinds\":[\"audio\"]}") == "{\"media_ask\":8,\"url\":\"https://meet.example\",\"kinds\":[\"audio\"]}",
+    "media_ask without main_frame kept without it",
+  )
   debug_assert(kept("{\"media_gone\":7}") == "{\"media_gone\":7}", "media_gone single kept")
   debug_assert(kept("{\"media_gone\":0}") == "{\"media_gone\":0}", "media_gone bulk kept")
 }
 
 test "browser more: media_ask delegates audio/video permissions with media_answer, fail-closed defaults, and close cleanup" {
-  let seen : Array[(Int, String, Bool, Array[String])] = []
+  let seen : Array[(Int, String, Option[Bool], Array[String])] = []
   let gone : Array[Int] = []
   let (t, vs) = open_browsers(
     ["https://meet.example/"],
@@ -364,11 +368,11 @@ test "browser more: media_ask delegates audio/video permissions with media_answe
   debug_assert(browser_settings_line(t, id) == "browser \{id} settings {\"media_ask\":true}", "settings: \{browser_settings_line(t, id)}")
 
   // Ask 1: video + audio canonicalized to ["audio", "video"], URL normalized to origin (case, default :443, path/query stripped)
-  let a1 = t.browser_asks_media(id, "HTTPS://MEET.EXAMPLE:443/call?tok=secret#x", ["video", "audio", "audio"], main_frame=true)
+  let a1 = t.browser_asks_media(id, "HTTPS://MEET.EXAMPLE:443/call?tok=secret#x", ["video", "audio", "audio"], main_frame=Some(true))
   // Ask 2: trailing DNS dot preserved as a distinct Web origin (RFC 6454 / WHATWG URL), non-default port preserved -> deny
-  let a2 = t.browser_asks_media(id, "https://meet.example.:8443/frame?x=1", ["audio"], main_frame=false)
-  // Ask 3: IPv6 + trailing slash -> left pending until single cancel / close
-  let a3 = t.browser_asks_media(id, "http://[::1]:80/cam/", ["video"], main_frame=true)
+  let a2 = t.browser_asks_media(id, "https://meet.example.:8443/frame?x=1", ["audio"], main_frame=Some(false))
+  // Ask 3: IPv6 + trailing slash, its host unable to tell which frame asked -> left pending until single cancel / close
+  let a3 = t.browser_asks_media(id, "http://[::1]:80/cam/", ["video"], main_frame=None)
   // Disallowed URLs / unknown kinds auto-denied immediately at host
   debug_assert(t.browser_asks_media(id, "file:///etc/passwd", ["audio"]) == 0, "file: auto-denied")
   debug_assert(t.browser_asks_media(id, "https://u:p@meet.example/", ["video"]) == 0, "userinfo auto-denied")
@@ -377,9 +381,9 @@ test "browser more: media_ask delegates audio/video permissions with media_answe
   debug_assert(a1 == 1 && a2 == 2 && a3 == 3, "monotonic ask ids")
   t.frame()
   debug_assert(seen.length() == 3, "three valid asks delivered: \{seen.length()}")
-  debug_assert(seen[0] == (1, "https://meet.example", true, ["audio", "video"]), "ask 1 normalized origin: \{seen[0].1}")
-  debug_assert(seen[1] == (2, "https://meet.example.:8443", false, ["audio"]), "ask 2 trailing dot & port preserved: \{seen[1].1}")
-  debug_assert(seen[2] == (3, "http://[::1]", true, ["video"]), "ask 3 ipv6 default port stripped: \{seen[2].1}")
+  debug_assert(seen[0] == (1, "https://meet.example", Some(true), ["audio", "video"]), "ask 1 normalized origin: \{seen[0].1}")
+  debug_assert(seen[1] == (2, "https://meet.example.:8443", Some(false), ["audio"]), "ask 2 trailing dot & port preserved: \{seen[1].1}")
+  debug_assert(seen[2] == (3, "http://[::1]", None, ["video"]), "ask 3 ipv6 default port stripped, frame untold: \{seen[2].1}")
   debug_assert(browser_media_origin("https://meet.example./room") != browser_media_origin("https://meet.example/room"), "trailing DNS dot remains distinct origin")
   debug_assert(t.browser_media_pending(id) == [1, 2, 3], "all three pending")
 
@@ -402,8 +406,8 @@ test "browser more: media_ask delegates audio/video permissions with media_answe
   debug_assert(t.browser_media_answers(id) == [(1, true), (2, false), (55, false), (56, false)], "hostile integer asks auto-denied; non-integer ignored")
 
   // Host single cancellation (e.g. Android onPermissionRequestCanceled) withdraws ask 3 and makes late media_answer a no-op
-  let a4 = t.browser_asks_media(id, "https://meet.example/a4", ["audio"], main_frame=true)
-  let a5 = t.browser_asks_media(id, "https://meet.example/a5", ["video"], main_frame=true)
+  let a4 = t.browser_asks_media(id, "https://meet.example/a4", ["audio"], main_frame=Some(true))
+  let a5 = t.browser_asks_media(id, "https://meet.example/a5", ["video"], main_frame=Some(true))
   t.frame()
   debug_assert(t.browser_media_pending(id) == [3, 4, 5], "asks 3, 4, 5 pending")
   t.browser_cancels_media(id, ask=a3)
@@ -423,7 +427,7 @@ test "browser more: media_ask delegates audio/video permissions with media_answe
   debug_assert(!t.views().contains("browser \{id} media 4 grant"), "late answer after bulk media_gone ignored")
 
   // Ask 6 left pending until view closes -> host auto-denies on close
-  let a6 = t.browser_asks_media(id, "https://meet.example/a6", ["video"], main_frame=true)
+  let a6 = t.browser_asks_media(id, "https://meet.example/a6", ["video"])
   t.frame()
   v.close()
   debug_assert(t.views().contains("browser \{id} media 6 deny closed"), "close auto-denied pending ask 6")
@@ -577,4 +581,24 @@ test "browser more: user_agent_app validation, serialization, and reactive page_
   t_site.frame()
   debug_assert(sv.page_icon() == "", "kind-3 site view ignores icon field: \{sv.page_icon()}")
   t_site.dispose()
+}
+
+test "browser more: media_ask's main_frame is told only where its host says true or false" {
+  let seen : Array[(Int, Option[Bool])] = []
+  let (t, vs) = open_browsers(["https://meet.example/"], fn(u) { NativeView::browser(u, media_ask=fn(ask, _, main_frame, _) { seen.push((ask, main_frame)) }) })
+  let id = vs[0].id()
+  t.browser_says(id, "{\"media_ask\":11,\"url\":\"https://meet.example/\",\"main_frame\":true,\"kinds\":[\"audio\"]}")
+  t.browser_says(id, "{\"media_ask\":12,\"url\":\"https://meet.example/\",\"main_frame\":false,\"kinds\":[\"audio\"]}")
+  t.browser_says(id, "{\"media_ask\":13,\"url\":\"https://meet.example/\",\"kinds\":[\"audio\"]}")
+  t.browser_says(id, "{\"media_ask\":14,\"url\":\"https://meet.example/\",\"main_frame\":1,\"kinds\":[\"audio\"]}")
+  t.browser_says(id, "{\"media_ask\":15,\"url\":\"https://meet.example/\",\"main_frame\":\"true\",\"kinds\":[\"audio\"]}")
+  t.browser_says(id, "{\"media_ask\":16,\"url\":\"https://meet.example/\",\"main_frame\":null,\"kinds\":[\"audio\"]}")
+  t.frame()
+  debug_assert(seen == [(11, Some(true)), (12, Some(false)), (13, None), (14, None), (15, None), (16, None)], "main_frame: \{seen.length()}")
+  // (the Tester's own asks: a main frame's by default, else as given, the key left out where none)
+  let a = t.browser_asks_media(id, "https://meet.example/", ["audio"])
+  let b = t.browser_asks_media(id, "https://meet.example/", ["audio"], main_frame=None)
+  t.frame()
+  debug_assert(seen.length() == 8 && seen[6] == (a, Some(true)) && seen[7] == (b, None), "tester asks")
+  vs[0].close()
 }

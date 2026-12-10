@@ -330,10 +330,10 @@ fn fake_parse_media_answer(text : String) -> Option[(Int, Bool)] {
 
 ///|
 /// Browser view `id`'s page requests camera/microphone capture permission for `url` and `kinds` (`"audio"`, `"video"`),
-/// with `main_frame` (default `true`). Returns the positive `ask` id handed to `media_ask` when delegated to the app,
+/// with `main_frame` (default `Some(true)`: `Some(false)` a subframe asked, `None` its host cannot tell, the key left
+/// out of what the host says). Returns the positive `ask` id handed to `media_ask` when delegated to the app,
 /// or `0` when the host auto-denies fail-closed (no `media_ask`, disallowed URL, invalid/empty kinds, or >= 64 pending).
-pub fn Tester::browser_asks_media(self : Tester, id : Int, url : String, kinds : Array[String], main_frame? : Bool) -> Int {
-  let main_frame = main_frame.unwrap_or(true)
+pub fn Tester::browser_asks_media(self : Tester, id : Int, url : String, kinds : Array[String], main_frame~ : Option[Bool] = Some(true)) -> Int {
   let f = self.fake
   guard f.browsers.get(id) is Some(b) else { return 0 }
   let mut has_audio = false
@@ -364,18 +364,7 @@ pub fn Tester::browser_asks_media(self : Tester, id : Int, url : String, kinds :
   let ask = b.media_ask_seq
   b.media_asks.set(ask, true)
   f.views.push("browser \{id} media ask \{ask}")
-  fake_site_push(
-    f,
-    id,
-    codec::Json::object(
-      collections::ordered_map_from_array([
-        ("media_ask", codec::Json::number(ask.to_double())),
-        ("url", codec::Json::string(url)),
-        ("main_frame", codec::Json::boolean(main_frame)),
-        ("kinds", codec::Json::array(clean)),
-      ]),
-    ).stringify(),
-  )
+  fake_site_push(f, id, fake_media_ask_said(ask, url, main_frame, clean))
   f.wants = true
   g().wants_frame = true
   ask
@@ -441,10 +430,10 @@ pub fn Tester::browser_media_answers(self : Tester, id : Int) -> Array[(Int, Boo
 ///|
 /// Site view `id`'s page requests camera/microphone capture permission (`kinds`: `"audio"`, `"video"`) from frame origin
 /// `origin` (default the site's own, `"site://svc"`), as its host sees it: delegated to the app (`media_ask`, told with
-/// `"url":"site://svc"`, `main_frame`) where the site was opened with `media_ask`, the request is the site's own origin,
+/// `"url":"site://svc"`, `main_frame` as `Tester::browser_asks_media`'s) where the site was opened with `media_ask`, the request is the site's own origin,
 /// its kinds are audio/video alone and fewer than 64 are pending; else denied by the host at once (fail-closed: noted
 /// "site ID media auto-deny"). Returns the positive `ask` id handed to the app, or `0` where denied.
-pub fn Tester::site_media_ask(self : Tester, id : Int, kinds : Array[String], origin~ : String = "site://svc", main_frame~ : Bool = true) -> Int {
+pub fn Tester::site_media_ask(self : Tester, id : Int, kinds : Array[String], origin~ : String = "site://svc", main_frame~ : Option[Bool] = Some(true)) -> Int {
   let f = self.fake
   guard f.site_medias.get(id) is Some(sm) else { return 0 }
   let mut has_audio = false
@@ -475,18 +464,7 @@ pub fn Tester::site_media_ask(self : Tester, id : Int, kinds : Array[String], or
   let ask = sm.seq
   sm.asks.set(ask, true)
   f.views.push("site \{id} media ask \{ask}")
-  fake_site_push(
-    f,
-    id,
-    codec::Json::object(
-      collections::ordered_map_from_array([
-        ("media_ask", codec::Json::number(ask.to_double())),
-        ("url", codec::Json::string("site://svc")),
-        ("main_frame", codec::Json::boolean(main_frame)),
-        ("kinds", codec::Json::array(clean)),
-      ]),
-    ).stringify(),
-  )
+  fake_site_push(f, id, fake_media_ask_said(ask, "site://svc", main_frame, clean))
   g().wants_frame = true
   ask
 }
@@ -563,4 +541,16 @@ pub fn Tester::site_say(self : Tester, id : Int, text : String, input_age_ms~ : 
 pub fn Tester::site_host_says(self : Tester, id : Int, event : String) -> Unit {
   fake_site_push(self.fake, id, event)
   g().wants_frame = true
+}
+
+///|
+/// (what a host says of a media capture ask: `main_frame` left out where it cannot tell which frame asked)
+fn fake_media_ask_said(ask : Int, url : String, main_frame : Option[Bool], kinds : Array[codec::Json]) -> String {
+  let kept : Array[(String, codec::Json)] = [("media_ask", codec::Json::number(ask.to_double())), ("url", codec::Json::string(url))]
+  match main_frame {
+    Some(m) => kept.push(("main_frame", codec::Json::boolean(m)))
+    None => ()
+  }
+  kept.push(("kinds", codec::Json::array(kinds)))
+  codec::Json::object(collections::ordered_map_from_array(kept)).stringify()
 }

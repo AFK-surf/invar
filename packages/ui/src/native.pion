@@ -91,7 +91,7 @@ pub struct NativeView {
   priv download : Option[(String, String) -> Unit]
   // (who is told of a site media capture permission request (`media_ask`), host cancellation (`media_gone`), and
   // pending ask ids awaiting `media_answer`)
-  priv media_ask : Option[(Int, String, Bool, Array[String]) -> Unit]
+  priv media_ask : Option[(Int, String, Option[Bool], Array[String]) -> Unit]
   priv media_gone : Option[(Int) -> Unit]
   priv media_asks : collections::OrderedMap[Int, Bool]
   // (a page's or a site's: how long before its last `said` a person's own input (a real pointer, touch or key press,
@@ -245,7 +245,7 @@ fn ensure_native_view_hooks() -> Unit {
 }
 
 ///|
-fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], media_ask? : Option[(Int, String, Bool, Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], background? : Int64, bridged? : Bool) -> NativeView {
+fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], media_ask? : Option[(Int, String, Option[Bool], Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], background? : Int64, bridged? : Bool) -> NativeView {
   ensure_native_view_hooks()
   // (`refused`: why it is not opened at all, the host never asked: a browser's first address not http(s))
   let refused = match refused { Some(v) => v, None => "" }
@@ -382,20 +382,26 @@ pub fn NativeView::page(html : String, said? : (String) -> Unit) -> NativeView {
 /// `media_ask`, where given, delegates the site's own camera/microphone permission requests (`getUserMedia`) to the
 /// app instead of denying them (fail-closed: without it every request is denied, no system prompt shown), with the
 /// same arguments and answer as a browser's (`NativeView::browser`'s `media_ask`, `NativeView::media_answer`): its
-/// origin always `"site://svc"`, each host checking the request comes from the site's own host itself (Apple's scheme
-/// of its own, host `svc`; Windows' and Android's intercepted host; Linux's scheme of its own) and denying any other,
-/// a frame of another origin in it included. Its `main_frame` is whether the main frame asked: told as it is on Apple
-/// (`WKFrameInfo.isMainFrame`) and Windows (WebView2's `ICoreWebView2_4::FrameCreated` giving each iframe a
-/// `ICoreWebView2Frame3::PermissionRequested` handler of its own; `false` for every ask once one iframe could not be
-/// given one), always `false` (fail-closed) on Linux (WebKitGTK 6.0 keeps frames of other origins out, but its
-/// `WebKitUserMediaPermissionRequest` cannot tell an iframe of the site's own host from its main frame) and Android
-/// (its WebView does not say which frame asked). `media_gone` is told of the asks its host withdraws (a new page
-/// committed, its process gone), as a browser's. A `start` with a line break, carriage return or NUL in it opens none
-/// (`page_error` says why).
+/// origin always `"site://svc"`. Apple, Windows and Android check the requesting frame's own origin is the site's
+/// (Apple's scheme of its own, host `svc`; Windows' and Android's intercepted host) and deny any other, a frame of
+/// another origin in it included; on Android a frame the site sandboxed (an opaque origin) is refused by the WebView
+/// itself before it asks, whatever its `allow`. Linux (WebKitGTK 6.0, whose request names neither the frame that asked
+/// nor its origin) checks its page's own address instead, and lets no document of another origin load in a site that
+/// asked for `media_ask`: every request there comes from a document the site served or wrote itself, so one from a
+/// frame the site sandboxed and handed capture to with `allow` (`allow="microphone *"`) is told as the site's too. Its
+/// `main_frame` is which of the site's frames asked, where its host can tell, as a browser's is
+/// (`NativeView::browser`): `Some(true)` / `Some(false)` on Apple, and on Windows while every iframe of it has a handler
+/// of its own; `None` on Windows once one could not be given one (or its iframes could not be watched), and always on
+/// Android and Linux, whose requests do not say which frame asked. Web's site frame (another origin's, given no camera
+/// or microphone) asks nothing. A frame of the site's own origin can run script in its main frame (and the main frame
+/// in it), so `main_frame` draws no line of trust between the frames of one origin: that line is the origin, and on
+/// Linux the site's own documents. `media_gone` is told of the asks its host withdraws (a new page committed, its
+/// process gone), as a browser's. A `start` with a line break, carriage return or NUL in it opens none (`page_error`
+/// says why).
 /// `bridged` (default `true`): when `false`, the host opens the site without injecting `window.mbuiHost`, its native
 /// message handler, or its audio hook in any frame, ignores `said`, and refuses `script` (for untrusted offline
 /// previews).
-pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit, leave? : (String) -> Unit, said? : (String) -> Unit, media_ask? : (Int, String, Bool, Array[String]) -> Unit, media_gone? : (Int) -> Unit, no_answer? : String, too_slow? : String, bridged? : Bool) -> NativeView {
+pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit, leave? : (String) -> Unit, said? : (String) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, media_gone? : (Int) -> Unit, no_answer? : String, too_slow? : String, bridged? : Bool) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let no_answer = match no_answer { Some(v) => v, None => "no answer in 60 s" }
   let too_slow = match too_slow { Some(v) => v, None => "read too slowly: stopped" }
@@ -519,15 +525,20 @@ fn site_start_ok(start : String) -> Bool {
 /// showing a system prompt). Its arguments are `(ask, origin, main_frame, kinds)`: a positive request id `ask` answered
 /// via `NativeView::media_answer(ask, grant)`, the requesting frame's normalized `http:` / `https:` origin
 /// (`scheme://host[:port]` with default ports 80/443 omitted, checked again via `browser_url_allowed`), whether the
-/// request came from the main frame (`true`/`false` on Apple `WKFrameInfo.isMainFrame` and on Windows WebView2, where
-/// `ICoreWebView2_4::FrameCreated` gives each iframe a `ICoreWebView2Frame3::PermissionRequested` handler of its own and
-/// every ask is told `false` once one iframe could not be given one; fail-closed `false` on Android WebView, whose API
-/// does not report frame level), and the requested capture kinds
-/// (`["audio"]`, `["video"]`, or `["audio", "video"]`; note that Windows WebView2 emits microphone and camera as two
-/// separate asks rather than one combined `["audio", "video"]` ask). Linux (WebKitGTK 6.0) always fails closed because
-/// `WebKitUserMediaPermissionRequest` discards the requesting frame's security origin. Hosts cap concurrent pending
-/// requests at 64, but pages can re-request after an answer; apps should throttle prompts or require user interaction
-/// before showing a modal dialog.
+/// request came from the main frame (`main_frame`: `Some(true)` the main frame asked, `Some(false)` an iframe did,
+/// `None` its host cannot tell which), and the requested capture kinds (`["audio"]`, `["video"]`, or
+/// `["audio", "video"]`; note that Windows WebView2 emits microphone and camera as two separate asks rather than one
+/// combined `["audio", "video"]` ask). `main_frame` is `Some(true)` / `Some(false)` on Apple (`WKFrameInfo.isMainFrame`)
+/// and on Windows WebView2, where `ICoreWebView2_4::FrameCreated` gives each iframe a
+/// `ICoreWebView2Frame3::PermissionRequested` handler of its own (an iframe's ask taken there is `Some(false)`); once
+/// one iframe could not be given one (or its iframes could not be watched at all), an ask reaching the web view's own
+/// handler may be its main frame's or an iframe's and is `None`. It is always `None` on Android, whose WebView does not
+/// say which frame asked. Linux (WebKitGTK 6.0) asks the app nothing and denies every request, because
+/// `WebKitUserMediaPermissionRequest` discards the requesting frame's security origin; Web has no browser view. Frames
+/// of one origin can run script in each other, so `main_frame` draws no line of trust between them: that line is the
+/// origin, the requesting frame's, as Apple, Windows and Android give it. Hosts cap concurrent pending requests at 64,
+/// but pages can re-request after an answer; apps should throttle prompts or require user interaction before showing a
+/// modal dialog.
 /// `media_gone`, where given, is called with each pending `ask` id withdrawn by the host (main-frame navigation commit,
 /// render-process termination, or Android `onPermissionRequestCanceled`) so the app can dismiss stale prompts; pending
 /// requests are also denied automatically when the view closes.
@@ -535,7 +546,7 @@ fn site_start_ok(start : String) -> Bool {
 /// `"Version/18.4 Safari/605.1.15"`), appends that application identifier to the platform WebView's default User-Agent
 /// (Apple `applicationNameForUserAgent`, WebView2 `put_UserAgent`, WebKitGTK `webkit_settings_set_user_agent`,
 /// Android `WebSettings.setUserAgentString`). Invalid strings refuse the view with `page_error`.
-pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, media_ask? : (Int, String, Bool, Array[String]) -> Unit, media_gone? : (Int) -> Unit, background? : Int64, user_agent_app? : String) -> NativeView {
+pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, media_gone? : (Int) -> Unit, background? : Int64, user_agent_app? : String) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let leave_gesture = match leave_gesture { Some(v) => v, None => fn(_, _) { } }
   let partition = match partition { Some(v) => v, None => "" }
@@ -2530,7 +2541,12 @@ fn NativeView::take_site(self : NativeView) -> Unit {
         let u = str("url")
         // (a site's: its own origin alone, as its host checked and named it; a browser's: an http(s) origin)
         let origin = if v.kind == 3 { if u == "site://svc" { u } else { "" } } else { browser_media_origin(u) }
-        let main_frame = m.get("main_frame") is Option::Some(.True)
+        // (whether the main frame asked: left out where its host cannot tell)
+        let main_frame : Option[Bool] = match m.get("main_frame") {
+          Option::Some(.True) => Some(true)
+          Option::Some(.False) => Some(false)
+          _ => Option::None
+        }
         let mut has_audio = false
         let mut has_video = false
         let mut bad_kind = false

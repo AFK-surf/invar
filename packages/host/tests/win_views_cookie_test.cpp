@@ -1901,9 +1901,15 @@ static bool said_has(View *v, const std::wstring &needle) {
   return !v->said.empty() && v->said.back().find(needle) != std::wstring::npos;
 }
 
+// (its last word a media ask told without which frame made it)
+static bool said_frame_untold(View *v) {
+  return said_has(v, L"\"media_ask\":") && v->said.back().find(L"main_frame") == std::wstring::npos;
+}
+
 // A media request told with whether its main frame made it: the web view's own handler's (media_main_frame) while
-// every iframe of the view is watched with a media handler of its own, an iframe's on that handler; each denied as
-// before where the app did not ask, and every other permission left alone.
+// every iframe of the view is watched with a media handler of its own, an iframe's on that handler, and neither said
+// where an iframe's could reach the web view's handler; each denied as before where the app did not ask, and every
+// other permission left alone.
 static void test_media_main_frame(View *site) {
   // a browser's (kind 5), beside the site's (kind 3) opened by test_site_media
   View *br = new View;
@@ -1917,15 +1923,16 @@ static void test_media_main_frame(View *site) {
   site->subframe_perm_unguarded = false;
   br->frame_created_watched = true;
   CHECK(media_main_frame(site) && media_main_frame(br) && !media_main_frame(NULL));
+  CHECK(media_view_frame(site) == 1 && media_view_frame(br) == 1 && media_view_frame(NULL) == -1);
   {
     FakePermArgs a(site_uri, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE);
     site->said.clear();
-    CHECK(handle_media_permission(site, &a, media_main_frame(site)) == S_OK);
+    CHECK(handle_media_permission(site, &a, media_view_frame(site)) == S_OK);
     CHECK(a.handled == TRUE && a.saves == FALSE && a.state_puts == 0 && a.deferrals == 1);
     CHECK(said_has(site, L"\"url\":\"site://svc\",\"main_frame\":true,\"kinds\":[\"audio\"]"));
     FakePermArgs b(L"https://example.com/room", COREWEBVIEW2_PERMISSION_KIND_CAMERA);
     br->said.clear();
-    CHECK(handle_media_permission(br, &b, media_main_frame(br)) == S_OK);
+    CHECK(handle_media_permission(br, &b, media_view_frame(br)) == S_OK);
     CHECK(b.handled == TRUE && b.saves == FALSE && b.state_puts == 0 && b.deferrals == 1);
     CHECK(said_has(br, L"\"main_frame\":true,\"kinds\":[\"video\"]"));
     CHECK(said_has(br, L"example.com"));
@@ -1966,18 +1973,22 @@ static void test_media_main_frame(View *site) {
     f.perm.Reset();
     g.perm.Reset();
   }
-  // (3) fail-closed: iframes not watched, or one that could not be given a handler, and every request reaching the
-  // web view's own handler is told as an iframe's
+  // (3) iframes not watched, or one that could not be given a handler: every request reaching the web view's own
+  // handler is told without `main_frame` (its main frame's and an iframe's cannot be told apart), never as either's
   {
     br->frame_created_watched = false;
-    CHECK(!media_main_frame(br));
+    CHECK(!media_main_frame(br) && media_view_frame(br) == -1);
     FakePermArgs b(L"https://example.com/", COREWEBVIEW2_PERMISSION_KIND_CAMERA);
     br->said.clear();
-    handle_media_permission(br, &b, media_main_frame(br));
-    CHECK(said_has(br, L"\"main_frame\":false"));
+    handle_media_permission(br, &b, media_view_frame(br));
+    CHECK(b.handled == TRUE && b.deferrals == 1 && said_frame_untold(br) && said_has(br, L"\"kinds\":[\"video\"]"));
     br->frame_created_watched = true;
     deny_pending_media(br, false);
 
+    // (an iframe given its own handler before another could not be: its asks still told as an iframe's after)
+    FakeFrame before;
+    attach_frame_permission(site, &before);
+    CHECK(before.adds == 1 && before.perm && !site->subframe_perm_unguarded);
     FakeFrame no3;
     no3.has3 = false;
     attach_frame_permission(site, &no3);
@@ -1996,10 +2007,27 @@ static void test_media_main_frame(View *site) {
     CHECK(site->subframe_perm_unguarded);
     FakePermArgs a(site_uri, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE);
     site->said.clear();
-    handle_media_permission(site, &a, media_main_frame(site));
-    CHECK(a.handled == TRUE && a.deferrals == 1 && said_has(site, L"\"main_frame\":false"));
+    CHECK(media_view_frame(site) == -1);
+    handle_media_permission(site, &a, media_view_frame(site));
+    CHECK(a.handled == TRUE && a.deferrals == 1 && said_frame_untold(site) &&
+          said_has(site, L"\"url\":\"site://svc\",\"kinds\":[\"audio\"]"));
+    FakePermArgs fb(site_uri, COREWEBVIEW2_PERMISSION_KIND_CAMERA);
+    CHECK(before.ask(fb) == S_OK);
+    CHECK(fb.handled == TRUE && fb.deferrals == 1 && said_has(site, L"\"url\":\"site://svc\",\"main_frame\":false,\"kinds\":[\"video\"]"));
     deny_pending_media(site, false);
-    CHECK(a.def.completes == 1 && a.state == COREWEBVIEW2_PERMISSION_STATE_DENY);
+    CHECK(a.def.completes == 1 && a.state == COREWEBVIEW2_PERMISSION_STATE_DENY && fb.def.completes == 1);
+    before.perm.Reset();
+    // its origin checked all the same while which frame asked cannot be told: another origin, an empty address or the
+    // site's host under another scheme or port denied by the host, never told to the app
+    std::wstring others[] = {L"https://elsewhere.example/call", L"", L"http" + site_uri.substr(5), site_host + L":8443/call"};
+    for (const std::wstring &o : others) {
+      FakePermArgs x(o, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE);
+      size_t n = site->said.size();
+      CHECK(media_view_frame(site) == -1);
+      CHECK(handle_media_permission(site, &x, media_view_frame(site)) == S_OK);
+      CHECK(x.handled == TRUE && x.state == COREWEBVIEW2_PERMISSION_STATE_DENY && x.deferrals == 0);
+      CHECK(site->said.size() == n && site->media_asks.empty());
+    }
     site->subframe_perm_unguarded = false;
   }
   // (4) any other permission left alone (not handled, not denied, not told), from the main frame or an iframe
@@ -2008,7 +2036,7 @@ static void test_media_main_frame(View *site) {
     attach_frame_permission(site, &f);
     FakePermArgs geo(site_uri, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION), geo2(site_uri, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION);
     size_t n = site->said.size();
-    CHECK(handle_media_permission(site, &geo, true) == S_OK);
+    CHECK(handle_media_permission(site, &geo, 1) == S_OK);
     CHECK(f.ask(geo2) == S_OK);
     for (FakePermArgs *g : {&geo, &geo2})
       CHECK(g->handled_puts == 0 && g->saves_puts == 0 && g->state_puts == 0 && g->deferrals == 0);
@@ -2019,12 +2047,12 @@ static void test_media_main_frame(View *site) {
   {
     FakePermArgs a(site_uri, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE);
     site->opts.media_ask = 0;
-    handle_media_permission(site, &a, true);
+    handle_media_permission(site, &a, 1);
     CHECK(a.handled == TRUE && a.state == COREWEBVIEW2_PERMISSION_STATE_DENY && a.deferrals == 0);
     site->opts.media_ask = 1;
     FakePermArgs b(site_uri, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE);
     b.has3 = false;
-    handle_media_permission(site, &b, true);
+    handle_media_permission(site, &b, 1);
     CHECK(b.state == COREWEBVIEW2_PERMISSION_STATE_DENY && b.deferrals == 0);
     CHECK(site->media_asks.empty());
   }

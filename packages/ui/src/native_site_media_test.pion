@@ -50,7 +50,7 @@ test "site media: without media_ask the host is told nothing new and denies ever
 }
 
 test "site media: media_ask delegates the site's own requests, answers once, withdraws and denies on close" {
-  let seen : Array[(Int, String, Bool, Array[String])] = []
+  let seen : Array[(Int, String, Option[Bool], Array[String])] = []
   let gone : Array[Int] = []
   let (t, v) = open_site_view(fn() {
     NativeView::site(
@@ -66,7 +66,7 @@ test "site media: media_ask delegates the site's own requests, answers once, wit
   debug_assert(t.views().contains("open \{id} 3 5"), "start's own length noted")
   debug_assert(t.site_media_ask_enabled(id), "media_ask on")
   let a1 = t.site_media_ask(id, ["video", "audio", "audio"])
-  let a2 = t.site_media_ask(id, ["audio"], main_frame=false)
+  let a2 = t.site_media_ask(id, ["audio"], main_frame=Some(false))
   // (another origin, a frame of another site's in it included, and kinds not audio/video: denied by the host)
   debug_assert(t.site_media_ask(id, ["audio"], origin="https://evil.example") == 0, "cross-origin denied")
   debug_assert(t.site_media_ask(id, ["display"]) == 0, "unknown kind denied")
@@ -74,8 +74,8 @@ test "site media: media_ask delegates the site's own requests, answers once, wit
   debug_assert(a1 == 1 && a2 == 2, "ask ids")
   t.frame()
   debug_assert(seen.length() == 2, "two delegated: \{seen.length()}")
-  debug_assert(seen[0] == (1, "site://svc", true, ["audio", "video"]), "ask 1: \{seen[0].1}")
-  debug_assert(seen[1] == (2, "site://svc", false, ["audio"]), "ask 2")
+  debug_assert(seen[0] == (1, "site://svc", Some(true), ["audio", "video"]), "ask 1: \{seen[0].1}")
+  debug_assert(seen[1] == (2, "site://svc", Some(false), ["audio"]), "ask 2")
   debug_assert(t.site_media_pending(id) == [1, 2], "both pending")
   v.media_answer(a1, true)
   v.media_answer(a1, false)
@@ -94,9 +94,11 @@ test "site media: media_ask delegates the site's own requests, answers once, wit
   debug_assert(seen.length() == 2, "none of them delegated")
   debug_assert(t.site_media_answers(id) == [(1, true), (40, false), (41, false), (42, false), (43, false)], "each denied")
 
-  // (withdrawn by its host: a new page, its process gone)
-  let a3 = t.site_media_ask(id, ["audio"])
+  // (withdrawn by its host: a new page, its process gone; this one asked where its host cannot tell which frame did,
+  // as Android's and Linux's: told without main_frame)
+  let a3 = t.site_media_ask(id, ["audio"], main_frame=None)
   t.frame()
+  debug_assert(seen.length() == 3 && seen[2] == (a3, "site://svc", None, ["audio"]), "ask 3: frame untold")
   t.site_cancels_media(id, ask=a2)
   t.frame()
   debug_assert(gone == [2], "single media_gone")

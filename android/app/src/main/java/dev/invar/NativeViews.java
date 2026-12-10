@@ -531,8 +531,8 @@ public final class NativeViews {
             try {
                 say(new org.json.JSONObject()
                         .put("media_ask", ask)
+                        // (no `main_frame`: its WebView does not say which frame asked)
                         .put("url", origin)
-                        .put("main_frame", false)
                         .put("kinds", kinds)
                         .toString());
             } catch (org.json.JSONException e) {
