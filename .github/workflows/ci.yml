@@ -454,7 +454,7 @@ jobs:
           exit "$FAIL"
 
       - name: Save native host cache (iOS archive + Apple native test binaries)
-        if: ${{ success() && steps.native-host-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -481,7 +481,7 @@ jobs:
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Save pion cstub cache
-        if: ${{ success() && steps.cstub-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.cstub-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -491,10 +491,10 @@ jobs:
 
       - name: Check pion CAS cache save budget
         id: cas-save-budget
-        # Only main seeds the shared CAS (PR-scoped copies are reachable only from their own PR and pushed the repo
-        # past the 10 GB cache cap). A PR still saves when no CAS for its toolchain exists at all (PION_SHA bump,
-        # runner image or cc change: cache-matched-key empty), so later pushes of that PR are not all cold.
-        if: ${{ (github.ref == 'refs/heads/main' || steps.cas-cache.outputs.cache-matched-key == '') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        # Only main seeds heavy caches (pion CAS, cstub, native host, Mesa shaders): a PR-scoped entry is reachable only
+        # from its own PR and PR copies pushed the repo past the 10 GB cache cap, evicting main's. PRs restore main's
+        # warm caches; a toolchain-bump PR with no matching CAS runs cold on every push (cold runs fit the 180s cap).
+        if: ${{ github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
           # Best-effort budget guard inside timeout-minutes: 3 (180s). Measured on PR #833 (job 148764264342): a cold
@@ -510,7 +510,7 @@ jobs:
           fi
 
       - name: Save pion CAS cache
-        if: ${{ steps.cas-save-budget.outputs.allow == 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow == 'true' }}
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -520,11 +520,11 @@ jobs:
 
       - name: Prepare partial pion CAS cache on cancel
         id: partial-cas-prep
-        if: ${{ cancelled() && (github.ref == 'refs/heads/main' || steps.cas-cache.outputs.cache-matched-key == '') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        if: ${{ cancelled() && github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         run: python3 scripts/ci-prepare-partial-cas.py
 
       - name: Save partial pion CAS cache on cancel
-        if: ${{ cancelled() && steps.partial-cas-prep.outputs.has_cas == 'true' }}
+        if: ${{ cancelled() && github.ref == 'refs/heads/main' && steps.partial-cas-prep.outputs.has_cas == 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
@@ -1213,7 +1213,7 @@ jobs:
           key: linux-apt-debs-v3-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg-lld
 
       - name: Save native host cache (Linux archive + native C test binaries)
-        if: ${{ success() && steps.native-host-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -1242,7 +1242,7 @@ jobs:
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Save pion cstub cache
-        if: ${{ success() && steps.cstub-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.cstub-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -1266,7 +1266,7 @@ jobs:
           fi
 
       - name: Save Mesa shader cache
-        if: ${{ (success() || cancelled()) && steps.mesa-cache-after.outputs.save == 'true' }}
+        if: ${{ !failure() && github.ref == 'refs/heads/main' && steps.mesa-cache-after.outputs.save == 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/mesa-shader-cache
@@ -1274,10 +1274,10 @@ jobs:
 
       - name: Check pion CAS cache save budget
         id: cas-save-budget
-        # Only main seeds the shared CAS (PR-scoped copies are reachable only from their own PR and pushed the repo
-        # past the 10 GB cache cap). A PR still saves when no CAS for its toolchain exists at all (PION_SHA bump,
-        # runner image or cc change: cache-matched-key empty), so later pushes of that PR are not all cold.
-        if: ${{ (github.ref == 'refs/heads/main' || steps.cas-cache.outputs.cache-matched-key == '') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        # Only main seeds heavy caches (pion CAS, cstub, native host, Mesa shaders): a PR-scoped entry is reachable only
+        # from its own PR and PR copies pushed the repo past the 10 GB cache cap, evicting main's. PRs restore main's
+        # warm caches; a toolchain-bump PR with no matching CAS runs cold on every push (cold runs fit the 180s cap).
+        if: ${{ github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
           # Best-effort budget guard: on Linux, zstdmt tar + cache upload empirically completes in <=5s (23/23 recent
@@ -1292,7 +1292,7 @@ jobs:
           fi
 
       - name: Save pion CAS cache
-        if: ${{ steps.cas-save-budget.outputs.allow == 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow == 'true' }}
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -1302,11 +1302,11 @@ jobs:
 
       - name: Prepare partial pion CAS cache on cancel
         id: partial-cas-prep
-        if: ${{ cancelled() && (github.ref == 'refs/heads/main' || steps.cas-cache.outputs.cache-matched-key == '') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        if: ${{ cancelled() && github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         run: python3 scripts/ci-prepare-partial-cas.py
 
       - name: Save partial pion CAS cache on cancel
-        if: ${{ cancelled() && steps.partial-cas-prep.outputs.has_cas == 'true' }}
+        if: ${{ cancelled() && github.ref == 'refs/heads/main' && steps.partial-cas-prep.outputs.has_cas == 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
