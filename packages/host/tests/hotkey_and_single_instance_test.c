@@ -27,6 +27,7 @@
 #include <wchar.h>
 #include "win_fg_take.h"
 #include "win_key_trace.h"
+#include "win_closing.h"
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -857,6 +858,25 @@ int main(void) {
     CHECK(mb_win_fg_took(1, 1));
     CHECK(!mb_win_fg_took(1, 0));
     CHECK(!mb_win_fg_took(0, 1));
+  }
+
+  // A window being closed (win_closing.h): its input, the input method's, focus and activation the app's no more; its
+  // close, destroy, painting and sizing as any window's.
+  {
+    const unsigned drops[] = {0x0100, 0x0101, 0x0102, 0x0104, 0x0109, 0x0200, 0x0201, 0x0202, 0x020A, 0x020E,
+                              0x0240, 0x0245, 0x0246, 0x0247, 0x024E, 0x010D, 0x010F, 0x0281, 0x0282, 0x0291,
+                              0x0006, 0x0007, 0x0008, 0x0020, 0x0021, 0x00FF, 0x0215, 0x0233, 0x02A1, 0x02A3,
+                              0x0319};
+    for (size_t i = 0; i < sizeof drops / sizeof drops[0]; i++) CHECK(mb_win_closing_drops(drops[i]));
+    // WM_CLOSE, WM_DESTROY, WM_NCDESTROY, WM_PAINT, WM_SIZE, WM_SHOWWINDOW, WM_TIMER, WM_WINDOWPOSCHANGED, WM_APP
+    const unsigned keeps[] = {0x0010, 0x0002, 0x0082, 0x000F, 0x0005, 0x0018, 0x0113, 0x0047, 0x8000};
+    for (size_t i = 0; i < sizeof keeps / sizeof keeps[0]; i++) CHECK(!mb_win_closing_drops(keeps[i]));
+#ifdef _WIN32
+    CHECK(mb_win_closing_drops(WM_KEYDOWN) && mb_win_closing_drops(WM_CHAR) && mb_win_closing_drops(WM_LBUTTONUP));
+    CHECK(mb_win_closing_drops(WM_MOUSEWHEEL) && mb_win_closing_drops(WM_IME_COMPOSITION));
+    CHECK(mb_win_closing_drops(WM_KILLFOCUS));
+    CHECK(!mb_win_closing_drops(WM_CLOSE) && !mb_win_closing_drops(WM_DESTROY) && !mb_win_closing_drops(WM_PAINT));
+#endif
   }
 
   // The keys MBUI_FG_TRACE names (win_key_trace.h): a short list of keys that type nothing; all else "char".

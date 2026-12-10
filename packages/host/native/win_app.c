@@ -33,6 +33,7 @@
 #include "win_ime.h"
 #include "win_pointer_route.h"
 #include "display_capture_math.h"
+#include "win_closing.h"
 #include "non_mod_keys.h"
 #include "win_system_tip.h"
 #include "win_quit.h"
@@ -321,6 +322,14 @@ static int win_render_suspended(void) { return !looked_at_run() && mb_win_suspen
 static inline int win_slot_live(const WinSlot *w) {
   return w && (w->h != NULL || w->is_embedded_texture != 0);
 }
+// Window `wid` beside the first, open and not being closed (op 3: its tree let go of, cloaked, its WM_CLOSE to come):
+// what the app does to a window by its id, and the frames, act on none other. NULL where it is none such.
+static WinSlot *win_slot_open(int wid) {
+  if (wid <= 0 || wid >= MB_WINS) return NULL;
+  WinSlot *s = &win_slots[wid];
+  return s->h && !s->closing ? s : NULL;
+}
+
 static int win_slot_away(const WinSlot *w) {
   if (!win_slot_live(w)) return 1;
   if (w->is_embedded_texture) {
@@ -1650,6 +1659,13 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   int k = win_of(h);
   if (k < 0 && win_making >= 0 && !win_slots[win_making].h) win_slots[k = win_making].h = h;
   if (k < 0) return DefWindowProcW(h, msg, wp, lp);
+  // (a window being closed: what comes to it till it is destroyed (keys, the pointer, the wheel, touch, the input
+  // method, focus and activation) handed to the app no more, its tree let go of; only what is the window's own undone)
+  if (k > 0 && win_slots[k].closing && mb_win_closing_drops(msg)) {
+    if (GetCapture() == h) ReleaseCapture();
+    if (msg == WM_KILLFOCUS) DestroyCaret();
+    return DefWindowProcW(h, msg, wp, lp);
+  }
   int back = win_active;
   win_use(k);
   LRESULT r = wndproc_here(h, msg, wp, lp);
@@ -2100,6 +2116,8 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (secret_off_pending) secret_off(0);
         return 0;
       }
+      // (a window being closed: nothing of it drawn, stepped or presented, its WM_CLOSE to come)
+      if (ws->closing) return 0;
       // (inside the system's move or size loop, its window's frames: the others' as the loop ends)
       if (wake_at >= 0 && mb_now_ms() >= wake_at) {
         wake_at = -1;
@@ -2616,7 +2634,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
       mb_host_request_frame();
     }
     for (int k = 0; k < MB_WINS; k++) {
-      if (!win_slot_live(&win_slots[k]) || win_slots[k].paced_at < 0.0) continue;
+      if (!win_slot_live(&win_slots[k]) || win_slots[k].closing || win_slots[k].paced_at < 0.0) continue;
       if (win_slot_away(&win_slots[k])) {
         mb_win_defer_frame_on_away(&win_slots[k].want_frame, &win_slots[k].paced_at, &win_slots[k].paced_margin,
                                    &win_slots[k].deferred_frame, 0);
@@ -2637,7 +2655,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     reset_all_last_begin();
     double next_wake = wake_at;
     for (int k = 0; k < MB_WINS; k++) {
-      if (!win_slot_live(&win_slots[k]) || win_slots[k].paced_at < 0.0) continue;
+      if (!win_slot_live(&win_slots[k]) || win_slots[k].closing || win_slots[k].paced_at < 0.0) continue;
       if (win_slot_away(&win_slots[k])) {
         mb_win_defer_frame_on_away(&win_slots[k].want_frame, &win_slots[k].paced_at, &win_slots[k].paced_margin,
                                    &win_slots[k].deferred_frame, 0);
@@ -2714,7 +2732,7 @@ void mb_host_request_frame(void) {
   int marked = 0;
   for (int k = 0; k < MB_WINS; k++) {
     if (embed_mode && k == 0) continue;
-    if (k == 0 || win_slot_live(&win_slots[k])) {
+    if (k == 0 || (win_slot_live(&win_slots[k]) && !win_slots[k].closing)) {
       win_slots[k].want_frame = 1;
       marked = 1;
     }
@@ -2723,7 +2741,8 @@ void mb_host_request_frame(void) {
 }
 
 void mb_host_request_frame_win(int wid) {
-  if (wid >= 0 && wid < MB_WINS && !(embed_mode && wid == 0) && (wid == 0 || win_slot_live(&win_slots[wid]))) {
+  if (wid >= 0 && wid < MB_WINS && !(embed_mode && wid == 0) &&
+      (wid == 0 || (win_slot_live(&win_slots[wid]) && !win_slots[wid].closing))) {
     win_slots[wid].want_frame = 1;
     if (embed_mode) embed_schedule_wake();
   }
@@ -3219,7 +3238,7 @@ static void win_sync_canvas_hover_cb(void *arg) {
   if (wid < 0 || wid >= MB_WINS) return;
   WinSlot *s = &win_slots[wid];
   s->hover_sync_pending = 0;
-  if (!s->h) return;
+  if (!s->h || s->closing) return;
   int back = win_active;
   win_use(wid);
   win_reconcile_right_down(win_logical_rbutton_down());
@@ -3607,7 +3626,8 @@ static int win_open(moonbit_string_t what) {
     // its place: down and to the right of the last of its role open now, else where the last of it was left
     const WinSlot *same = NULL;
     for (int i = 1; i < MB_WINS && w->role[0]; i++)
-      if (i != wid && win_slots[i].h && !strcmp(win_slots[i].role, w->role) && (!same || win_slots[i].opened > same->opened))
+      if (i != wid && win_slots[i].h && !win_slots[i].closing && !strcmp(win_slots[i].role, w->role) &&
+          (!same || win_slots[i].opened > same->opened))
         same = &win_slots[i];
     const RECT *kept = role_kept(w->role);
     if (same) {
@@ -3676,7 +3696,10 @@ static int win_open(moonbit_string_t what) {
 static HMONITOR win_monitor_at_cursor(void);
 
 int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
-  HWND h = wid > 0 && wid < MB_WINS ? win_slots[wid].h : NULL;
+  // (a window being closed none to act on: brought to the front, closed again, shown, moved, titled, its frame asked,
+  // its state or its input method's read: its tree let go of, its WM_CLOSE to come)
+  WinSlot *open_slot = win_slot_open(wid);
+  HWND h = open_slot ? open_slot->h : NULL;
   switch (op) {
     case 0: return !window_run();
     case 1: return win_open(what);
@@ -3703,8 +3726,12 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       if (h) {
         WinSlot *s = &win_slots[wid];
         win_restore_external_fg(s);
+        // (where it was, kept for the next of its role now: one opened as it closes goes there, not beside it)
+        role_keep(s);
         s->closing = 1;
         s->want_frame = 0;
+        s->paced_at = -1.0;
+        mb_non_mod_keys_clear(&s->phys_non_mod_keys);
         cloak(h, TRUE);
         PostMessageW(h, WM_CLOSE, 0, 0);
       }
@@ -3745,7 +3772,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 4: return win_active;
     case 5: {
       int target = wid < 0 ? win_active : wid;
-      HWND t = target >= 0 && target < MB_WINS ? win_slots[target].h : NULL;
+      HWND t = target == 0 ? win_slots[0].h : win_slot_open(target) ? win_slots[target].h : NULL;
       if (!t) return 0;
       int n = what ? Moonbit_array_length(what) : 0;
       WCHAR *title = (WCHAR *)calloc((size_t)n + 1, sizeof(WCHAR));
@@ -3757,7 +3784,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     }
     case 6: {
       int slot_live[MB_WINS];
-      for (int k = 0; k < MB_WINS; k++) slot_live[k] = win_slot_live(&win_slots[k]);
+      for (int k = 0; k < MB_WINS; k++) slot_live[k] = win_slot_live(&win_slots[k]) && !win_slots[k].closing;
       int target = mb_win_embed_resolve_op6_target(embed_mode, wid, win_active, MB_WINS, slot_live);
       if (target < 0) return 0;
       win_slots[target].want_frame = 1;
@@ -3768,7 +3795,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       return !presenting;
     // (what window `wid` is now: 8 | win_state_bits_slot, 0 none such)
     case 8: {
-      if (wid < 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return 0;
+      if (wid < 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid]) || win_slots[wid].closing) return 0;
       return 8 | win_state_bits_slot(&win_slots[wid]);
     }
     // (whether what the frame under way presents is dropped, mb_host_present: built while its window is away)
@@ -3777,7 +3804,8 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     // (window `wid`'s input method owed, 12, or said, 13: @hostapi.ime_owed, frame_before_key)
     case 12:
     case 13:
-      if (wid < 0 || wid >= MB_WINS || (wid > 0 && !win_slot_live(&win_slots[wid]))) return 0;
+      if (wid < 0 || wid >= MB_WINS || (wid > 0 && (!win_slot_live(&win_slots[wid]) || win_slots[wid].closing)))
+        return 0;
       win_slots[wid].ime_owed = op == 12;
       return 1;
     // (the app run again: @hostapi.relaunch, win_life.h)
@@ -3788,7 +3816,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
 }
 
 void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double h) {
-  if (wid < 0 || wid >= MB_WINS || !win_slots[wid].h) return;
+  if (wid < 0 || wid >= MB_WINS || !win_slots[wid].h || win_slots[wid].closing) return;
   if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) || w <= 0 || h <= 0) return;
   WinSlot *s = &win_slots[wid];
   double k = panel_dip_scale(s->h, s->panel, x, y);
@@ -3853,14 +3881,14 @@ int32_t mb_host_screen_full_bounds_at_cursor(double *out4) {
 }
 
 void mb_host_window_set_level(int32_t wid, int32_t level) {
-  if (wid < 0 || wid >= MB_WINS || level < 0 || level > 3 || !win_slots[wid].h) return;
+  if (wid < 0 || wid >= MB_WINS || level < 0 || level > 3 || !win_slots[wid].h || win_slots[wid].closing) return;
   WinSlot *s = &win_slots[wid];
   s->desired_level = level;
   win_apply_slot_level(s);
 }
 
 void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
-  if (wid < 0 || wid >= MB_WINS || !win_slots[wid].h) return;
+  if (wid < 0 || wid >= MB_WINS || !win_slots[wid].h || win_slots[wid].closing) return;
   WinSlot *s = &win_slots[wid];
   if ((GetWindowLongW(s->h, GWL_STYLE) & WS_CHILD) != 0) return;
   s->ignores_mouse = ignores ? 1 : 0;
@@ -4020,7 +4048,7 @@ static int32_t win_display_capture_monitor(HMONITOR mon, int32_t layer_id, int32
 
 int32_t mb_host_display_capture(int32_t wid, int32_t layer_id, int32_t max_dim) {
   if (wid < 0 || wid >= MB_WINS || layer_id <= 0 || max_dim < 0) return 0;
-  if (wid > 0 && !win_slots[wid].h) return 0;
+  if (wid > 0 && !win_slot_open(wid)) return 0;
   HWND ref = win_slots[wid].h ? win_slots[wid].h : hwnd;
   HMONITOR mon = ref ? MonitorFromWindow(ref, MONITOR_DEFAULTTONEAREST)
                      : MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
@@ -4038,8 +4066,9 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     else mb_host_window_hide();
     return;
   }
-  if (wid < 0 || wid >= MB_WINS || !win_slots[wid].h) return;
-  WinSlot *s = &win_slots[wid];
+  // (one being closed neither shown again nor given the keys, its restore_fg kept: win_slot_open)
+  WinSlot *s = win_slot_open(wid);
+  if (!s) return;
   if (!visible) {
     s->hidden_by_app = 1;
     mb_non_mod_keys_clear(&s->phys_non_mod_keys);
@@ -4154,8 +4183,9 @@ void mb_host_wake_after(double ms) {
 void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   // Always exit active-paint mode and flush deferred subpixel prewarm even when the window is hidden/minimized.
   mb_text_flush_ahead();
-  // (a frame built while the window is not shown: nothing of it on the screen)
-  if (!presenting) return;
+  // (a frame built while the window is not shown: nothing of it on the screen; nor one of a window the app closed in
+  // its own frame, its tree let go of, out of sight: no present, no beat owed for it)
+  if (!presenting || ws->closing) return;
   int orig_wid = win_active;
   uint64_t orig_gen = win_slots[orig_wid].live_gen;
   win_bg_set(ws, r, g, b);
@@ -4641,7 +4671,7 @@ void mb_host_set_back(mb_back_fn f) { back_cb = f; }
 // per-window back navigation toggle
 void mb_host_back_enabled(int32_t on) { if (ws) ws->back_on = on ? 1 : 0; }
 void mb_host_back_enabled_for(int32_t wid, int32_t on) {
-  if (wid >= 0 && wid < MB_WINS && (wid == 0 || win_slot_live(&win_slots[wid]))) {
+  if (wid >= 0 && wid < MB_WINS && (wid == 0 || (win_slot_live(&win_slots[wid]) && !win_slots[wid].closing))) {
     win_slots[wid].back_on = on ? 1 : 0;
   }
 }
@@ -4816,7 +4846,7 @@ static int win_apply_backdrop(int wid, int kind) {
   if (kind < 0 || kind > 5) return 0;
   if (wid < 0 || wid >= MB_WINS) return 0;
   WinSlot *w = &win_slots[wid];
-  if (!w->h || w->clear) return kind == 0 ? 1 : 0;
+  if (!w->h || w->clear || w->closing) return kind == 0 ? 1 : 0;
   if (kind == 0) {
     if (w->backdrop != 0) {
       DWORD bt = (DWORD)MB_DWMSBT_NONE;
