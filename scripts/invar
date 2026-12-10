@@ -3937,15 +3937,78 @@ def _pkg_name_from_toml(pkg_dir):
 
 
 WEB_DIST_STATE = os.path.join(INVAR_ROOT, "target", ".invar-web-dist-state.json")
+WEB_DIST_STATE_DIR = os.path.join(INVAR_ROOT, "target", ".invar-web-dist-state")
 
 
-def _web_dist_state_load():
+def _web_dist_state_path(norm_key):
+    digest = hashlib.sha256(norm_key.encode("utf-8")).hexdigest()[:32]
+    return os.path.join(WEB_DIST_STATE_DIR, f"{digest}.json")
+
+
+def _web_dist_state_load_for(key, norm_key):
+    path = _web_dist_state_path(norm_key)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            rec_dir = data.get("dir")
+            files = data.get("files")
+            if isinstance(rec_dir, str) and os.path.normcase(rec_dir) == norm_key and isinstance(files, dict):
+                return files
+        return {}
+    except (OSError, ValueError):
+        pass
+    # One-time fallback to the legacy single-file state if present.
     try:
         with open(WEB_DIST_STATE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
+            legacy = json.load(f)
+        if isinstance(legacy, dict):
+            prev = legacy.get(key)
+            if isinstance(prev, dict):
+                return prev
+            for d, files in legacy.items():
+                if isinstance(d, str) and os.path.normcase(d) == norm_key and isinstance(files, dict):
+                    return files
     except (OSError, ValueError):
-        return {}
+        pass
+    return {}
+
+
+def _web_dist_state_prune(keep_name):
+    try:
+        names = os.listdir(WEB_DIST_STATE_DIR)
+    except OSError:
+        return
+    for name in names:
+        if name == keep_name or name.startswith(".") or not name.endswith(".json"):
+            continue
+        p = os.path.join(WEB_DIST_STATE_DIR, name)
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        rec_dir = data.get("dir") if isinstance(data, dict) else None
+        if isinstance(rec_dir, str) and rec_dir and not os.path.isdir(rec_dir):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+    if os.path.isfile(WEB_DIST_STATE):
+        try:
+            with open(WEB_DIST_STATE, "r", encoding="utf-8") as f:
+                legacy = json.load(f)
+            if isinstance(legacy, dict):
+                all_migrated = True
+                for d in legacy:
+                    if isinstance(d, str) and d and os.path.isdir(d):
+                        if not os.path.isfile(_web_dist_state_path(os.path.normcase(os.path.realpath(d)))):
+                            all_migrated = False
+                            break
+                if all_migrated:
+                    os.unlink(WEB_DIST_STATE)
+        except (OSError, ValueError):
+            pass
 
 
 def _file_sha256(path):
@@ -3958,13 +4021,14 @@ def _file_sha256(path):
 
 def _web_dist_reconcile(out_dir, managed):
     """Remove from `out_dir` only the files an earlier build here wrote and this one did not, then
-    record what this build wrote, with each file's SHA-256. The record lives under target/, never
-    in `out_dir`, and a file is removed only while its bytes are still the ones that build wrote:
-    files the caller keeps there (their own .wasm, headers, ... even under a name an earlier build
-    used, as in a directory made again) are never touched."""
+    record what this build wrote, with each file's SHA-256. Each output dir has its own state file
+    under target/.invar-web-dist-state/ (never inside `out_dir`), so concurrent builds to different
+    output dirs cannot overwrite each other's records. A file is removed only while its bytes are
+    still the ones that build wrote: files the caller keeps there (their own .wasm, headers, ...
+    even under a name an earlier build used, as in a directory made again) are never touched."""
     key = os.path.realpath(out_dir)
-    state = _web_dist_state_load()
-    prev = state.get(key, {})
+    norm_key = os.path.normcase(key)
+    prev = _web_dist_state_load_for(key, norm_key)
     removed = []
     # (a record of names alone, from before the hashes, claims nothing: those files stay)
     if isinstance(prev, dict):
@@ -3983,8 +4047,6 @@ def _web_dist_reconcile(out_dir, managed):
                 removed.append(name)
             except OSError:
                 pass
-    # (records of output dirs that no longer exist, such as temporary ones, are dropped)
-    state = {d: files for d, files in state.items() if d != key and os.path.isdir(d)}
     written = {}
     for name in sorted(managed):
         path = os.path.join(out_dir, name)
@@ -3993,18 +4055,21 @@ def _web_dist_reconcile(out_dir, managed):
                 written[name] = _file_sha256(path)
         except OSError:
             pass
-    state[key] = written
-    os.makedirs(os.path.dirname(WEB_DIST_STATE), exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".invar-web-dist-state.", dir=os.path.dirname(WEB_DIST_STATE))
+    os.makedirs(WEB_DIST_STATE_DIR, exist_ok=True)
+    entry_path = _web_dist_state_path(norm_key)
+    entry_name = os.path.basename(entry_path)
+    fd, tmp = tempfile.mkstemp(prefix=f".{entry_name}.", dir=WEB_DIST_STATE_DIR)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(state, f, indent=2, sort_keys=True)
-        os.replace(tmp, WEB_DIST_STATE)
+            json.dump({"dir": key, "files": written}, f, indent=2, sort_keys=True)
+        os.replace(tmp, entry_path)
     except OSError:
         try:
             os.unlink(tmp)
         except OSError:
             pass
+    # (records of output dirs that no longer exist, such as temporary ones, are dropped)
+    _web_dist_state_prune(entry_name)
     return sorted(removed)
 
 

@@ -12093,20 +12093,26 @@ void main() {
       } else {
         if (typeof createImageBitmap !== 'function') return Promise.resolve(false);
         png = createImageBitmap(new Blob([bytes])).then((bmp) => {
-          const w = bmp.width, h = bmp.height;
-          if (!(w > 0 && h > 0)) throw new Error('empty picture');
-          if (typeof OffscreenCanvas !== 'undefined') {
-            const c = new OffscreenCanvas(w, h);
-            c.getContext('2d').drawImage(bmp, 0, 0);
+          try {
+            const w = bmp.width, h = bmp.height;
+            if (!(w > 0 && h > 0)) throw new Error('empty picture');
+            if (typeof OffscreenCanvas !== 'undefined') {
+              const c = new OffscreenCanvas(w, h);
+              const ctx = c.getContext('2d');
+              if (!ctx) throw new Error('no 2d context');
+              ctx.drawImage(bmp, 0, 0);
+              return c.convertToBlob({ type: 'image/png' });
+            }
+            const c = document.createElement('canvas');
+            c.width = w;
+            c.height = h;
+            const ctx = c.getContext('2d');
+            if (!ctx) throw new Error('no 2d context');
+            ctx.drawImage(bmp, 0, 0);
+            return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('no PNG'))), 'image/png'));
+          } finally {
             bmp.close?.();
-            return c.convertToBlob({ type: 'image/png' });
           }
-          const c = document.createElement('canvas');
-          c.width = w;
-          c.height = h;
-          c.getContext('2d').drawImage(bmp, 0, 0);
-          bmp.close?.();
-          return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('no PNG'))), 'image/png'));
         });
       }
       return cl.write([new ClipboardItem({ 'image/png': png })]).then(() => true, () => false);
