@@ -123,9 +123,9 @@ typedef struct {
   // and longer): how far its start (x), its length and its outer edge stood off the resting bar's, the progress the
   // glass started at, and how much of that shape is left (1 at the takeover, 0 once the tab row has left).
   CGFloat liveDX, liveDW, liveOuter, liveP0, liveShape;
-  // More rows than the menu has room for (a bar down a side is as long as it is; across the foot the menu grows no
+  // More rows than the menu has room for (down a side it grows no longer than `maxMenuLength`, across the foot no
   // taller than `maxMenuHeight`, 0 for no limit): how far the rows are scrolled, and where the finger was last.
-  CGFloat maxMenuHeight, scroll;
+  CGFloat maxMenuHeight, maxMenuLength, scroll;
   CGPoint lastPoint;
 
   // -- the indicator --
@@ -165,10 +165,13 @@ static inline CGFloat mbo_thickness(const MBOverflow *m) { return fmax(m->barFra
 
 static inline CGRect mbo_slot(const MBOverflow *m, int i);
 // The menu's length along the bar. Across the foot the bar's; down a side its rows are stacked along the bar, so it is
-// no longer than they are (fewer rows than the bar has room for leave no empty glass), at the overflow slot's end.
+// as long as they are, at the overflow slot's end: shorter than the bar (no empty glass) or past the bar's other end
+// (rows that scroll under a finger picking one move the row it is on), up to the room the screen has for it.
 static inline CGFloat mbo_menu_length(const MBOverflow *m) {
   CGFloat bar = m->barFrame.size.width;
-  return m->vertical ? fmin(bar, m->overflowCount * mbo_menu_row + mbo_menu_padding * 2) : bar;
+  if (!m->vertical) return bar;
+  CGFloat rows = m->overflowCount * mbo_menu_row + mbo_menu_padding * 2;
+  return m->maxMenuLength > 0 ? fmin(rows, fmax(bar, m->maxMenuLength)) : rows;
 }
 static inline bool mbo_more_at_end(const MBOverflow *m) {
   return CGRectGetMidX(mbo_slot(m, m->primaryCount)) > m->barFrame.size.width / 2;
@@ -186,10 +189,11 @@ static inline CGRect mbo_menu_frame(const MBOverflow *m) {
 static inline CGFloat mbo_menu_start(const MBOverflow *m) { return mbo_menu_frame(m).origin.x - m->barFrame.origin.x; }
 static inline CGFloat mbo_content_progress(const MBOverflow *m);
 // How much shorter than the bar the glass is now, for a menu shorter than the bar: none while the tab row still shows
-// (it is whole till then), all of it as the menu stands open.
+// (it is whole till then), all of it as the menu stands open. Below zero for a menu longer than the bar: the glass
+// grows past the bar's other end with its height (the tab row is whole in it all the way).
 static inline CGFloat mbo_shrink(const MBOverflow *m) {
   CGFloat less = m->barFrame.size.width - mbo_menu_length(m);
-  return less > 0 ? less * mbo_smoothstep(0.6, 1, mbo_content_progress(m)) : 0;
+  return less * (less > 0 ? mbo_smoothstep(0.6, 1, mbo_content_progress(m)) : mbo_smoothstep(0, 1, mbo_content_progress(m)));
 }
 // The glass's middle along the bar, off the resting bar's.
 static inline CGFloat mbo_glass_mid_off(const MBOverflow *m) {
