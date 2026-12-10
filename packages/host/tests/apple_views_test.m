@@ -1551,6 +1551,97 @@ static void run_canvas_hover_sync(void) {
   mb_views_use(0);
 }
 
+// Whether `c` is the sRGB colour 0xRRGGBBAA `rgba` (each part within a step of 8 bits).
+static BOOL is_srgb(CGColorRef c, uint32_t rgba) {
+  if (!c) return NO;
+  CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGColorRef m = CGColorCreateCopyByMatchingToColorSpace(srgb, kCGRenderingIntentDefault, c, NULL);
+  CGColorSpaceRelease(srgb);
+  if (!m) return NO;
+  BOOL ok = CGColorGetNumberOfComponents(m) == 4;
+  const CGFloat *k = CGColorGetComponents(m);
+  for (int i = 0; ok && i < 4; i++) ok = fabs(k[i] - (rgba >> (24 - 8 * i) & 255) / 255.0) < 0.6 / 255.0;
+  CGColorRelease(m);
+  return ok;
+}
+
+// A web view's backing (kinds 2, 3, 5): a view of its page's background colour under its web view in its box from its
+// open, taking no input, at its content's rect and cut to its corners as it is placed, recoloured as the app asks.
+static void check_bg_view(int32_t vid, uint32_t want, const char *label) {
+  MBNative *v = views[@(vid)];
+  CHECK(v && v.bg && v.content && v.box);
+  if (!v || !v.bg) {
+    fprintf(stderr, "apple_views_test: backing %s: none\n", label);
+    return;
+  }
+  CHECK([v.bg isKindOfClass:MBBackingView.class]);
+  CHECK(v.bg.superview == v.box && v.content.superview == v.box);
+  NSUInteger bi = [v.box.subviews indexOfObject:v.bg], ci = [v.box.subviews indexOfObject:v.content];
+  CHECK(bi != NSNotFound && ci != NSNotFound && bi < ci);  // under its web view
+  CHECK([v.bg hitTest:NSMakePoint(1, 1)] == nil);
+  CHECK(v.bg.wantsLayer && v.bg.layer);
+  CHECK(v.bgRgba == want);
+  if ((want & 255) == 0) {
+    CHECK(v.bg.hidden && v.bg.layer.backgroundColor == NULL);
+  } else {
+    CHECK(!v.bg.hidden && is_srgb(v.bg.layer.backgroundColor, want));
+  }
+}
+
+static void run_native_view_backing(void) {
+  CGRect fr = CGRectMake(0, 0, 800, 600);
+  PView *root = mb_views_root_of(0, fr);
+  mb_views_use(0);
+  int32_t white = mb_host_view_open(5, u16(@"https://example.invalid/"));
+  int32_t dark = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"bg\":505290495}"));  // 0x1E1E1EFF
+  int32_t clear = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"bg\":0}"));
+  int32_t page = mb_host_view_open(2, u16(@"<p>hi</p>"));
+  int32_t stream = open_stream();
+  CHECK(white > 0 && dark > 0 && clear > 0 && page > 0 && stream > 0);
+  check_bg_view(white, 0xFFFFFFFFu, "browser default");
+  check_bg_view(dark, 0x1E1E1EFFu, "browser dark");
+  check_bg_view(clear, 0, "browser transparent");
+  check_bg_view(page, 0xFFFFFFFFu, "page");
+  CHECK(views[@(stream)].bg == nil);  // (a stream's picture has none)
+
+  // placed: at its content's rect, its corners cut as its content's are; square again: no mask
+  MBNative *v = views[@(dark)];
+  mb_host_view_place(dark, 30, 40, 300, 200, 20, 30, 500, 400, 12, 12, 12, 12, 1);
+  CHECK(v.box.superview == root && !v.box.hidden);
+  CHECK(CGRectEqualToRect(v.bg.frame, v.content.frame));
+  CHECK(CGRectEqualToRect(v.bg.frame, CGRectMake(10, 10, 300, 200)));
+  CHECK([v.bg.layer.mask isKindOfClass:CAShapeLayer.class] && [v.content.layer.mask isKindOfClass:CAShapeLayer.class]);
+  if ([v.bg.layer.mask isKindOfClass:CAShapeLayer.class] && [v.content.layer.mask isKindOfClass:CAShapeLayer.class])
+    CHECK(CGPathEqualToPath(((CAShapeLayer *)v.bg.layer.mask).path, ((CAShapeLayer *)v.content.layer.mask).path));
+  mb_host_view_place(dark, 30, 40, 400, 250, 20, 30, 500, 400, 12, 12, 12, 12, 1);
+  CHECK(CGRectEqualToRect(v.bg.frame, CGRectMake(10, 10, 400, 250)));
+  mb_host_view_place(dark, 30, 40, 400, 250, 20, 30, 500, 400, 0, 0, 0, 0, 1);
+  CHECK(v.bg.layer.mask == nil && v.content.layer.mask == nil);
+  check_bg_view(dark, 0x1E1E1EFFu, "browser dark, placed");
+
+  // its colour as the app asks (view_tell 8): another, transparent (hidden), back; words that are no colour change it
+  // not; a page's (no browser's) stays
+  mb_host_view_tell(dark, 8, u16(@"4278190335"));  // 0xFF0000FF
+  check_bg_view(dark, 0xFF0000FFu, "browser red");
+  mb_host_view_tell(dark, 8, u16(@"0"));
+  check_bg_view(dark, 0, "browser made transparent");
+  mb_host_view_tell(dark, 8, u16(@"16711808"));  // 0x00FF0080: half transparent, shown so
+  check_bg_view(dark, 0x00FF0080u, "browser half green");
+  mb_host_view_tell(dark, 8, u16(@"garbage"));
+  check_bg_view(dark, 0x00FF0080u, "browser after no colour");
+  mb_host_view_tell(clear, 8, u16(@"4294967295"));
+  check_bg_view(clear, 0xFFFFFFFFu, "browser transparent made white");
+  mb_host_view_tell(page, 8, u16(@"4278190335"));
+  check_bg_view(page, 0xFFFFFFFFu, "page after a browser's colour");
+
+  // closed: let go of with its box
+  for (NSNumber *n in @[ @(white), @(dark), @(clear), @(page), @(stream) ]) {
+    MBNative *o = views[n];
+    mb_host_view_close(n.intValue);
+    CHECK(o.bg == nil && o.box.superview == nil);
+  }
+}
+
 int main(void) {
   @autoreleasepool {
     // (the views' own lines, vlog's on stdout, kept out of the check's)
@@ -1565,6 +1656,7 @@ int main(void) {
     run_browser_more();
     run_browser_downloads();
     run_browser_set_cookies();
+    run_native_view_backing();
     fflush(stdout);
     dup2(out, 1);
     close(out);

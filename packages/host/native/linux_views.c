@@ -369,6 +369,10 @@ typedef struct {
   double px, py, pw, ph;     // the page's rect within it
   double r[4];               // its corners (top left, then round it)
   double ox, oy, cw, ch;     // the part of the page its widget is (all of it but where it is too big: band)
+  // a web view's backing: its page's background colour filled at its rect under its page (what shows in the hole the
+  // app paints for it till its page draws, as it resizes, as it goes from page to page), none where transparent
+  GdkRGBA bg;
+  int has_bg;
 } Box;
 typedef struct {
   GtkWidgetClass parent;
@@ -397,14 +401,15 @@ static void box_snapshot(GtkWidget *w, GtkSnapshot *s) {
   graphene_rect_t clip = GRAPHENE_RECT_INIT(0, 0, (float)b->w, (float)b->h);
   gtk_snapshot_push_clip(s, &clip);
   int round = b->r[0] > 0 || b->r[1] > 0 || b->r[2] > 0 || b->r[3] > 0;
+  graphene_rect_t page = GRAPHENE_RECT_INIT((float)b->px, (float)b->py, (float)b->pw, (float)b->ph);
   if (round) {
     GskRoundedRect rr;
-    graphene_rect_t page = GRAPHENE_RECT_INIT((float)b->px, (float)b->py, (float)b->pw, (float)b->ph);
     graphene_size_t k[4];
     for (int i = 0; i < 4; i++) k[i] = GRAPHENE_SIZE_INIT((float)b->r[i], (float)b->r[i]);
     gsk_rounded_rect_init(&rr, &page, &k[0], &k[1], &k[2], &k[3]);
     gtk_snapshot_push_rounded_clip(s, &rr);
   }
+  if (b->has_bg && b->bg.alpha > 0.f) gtk_snapshot_append_color(s, &b->bg, &page);
   gtk_widget_snapshot_child(w, b->child, s);
   if (round) gtk_snapshot_pop(s);
   gtk_snapshot_pop(s);
@@ -2511,6 +2516,8 @@ static void make_web(View *v) {
       g_signal_connect(v->web, "mouse-target-changed", G_CALLBACK(on_mouse_target), id);
   }
   v->box = g_object_new(box_get_type(), NULL);
+  v->box->bg = bg;
+  v->box->has_bg = 1;
   v->box->child = v->web;
   gtk_widget_set_parent(v->web, GTK_WIDGET(v->box));
   GtkEventController *events = gtk_event_controller_legacy_new();
@@ -2818,6 +2825,12 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
     if (v->kind == 5 && v->web && digits && c <= 0xFFFFFFFFull) {
       GdkRGBA bg = {(c >> 24 & 255) / 255.f, (c >> 16 & 255) / 255.f, (c >> 8 & 255) / 255.f, (c & 255) / 255.f};
       wk.webkit_web_view_set_background_color(v->web, &bg);
+      // (its backing too)
+      if (v->box) {
+        v->box->bg = bg;
+        v->box->has_bg = 1;
+        gtk_widget_queue_draw(GTK_WIDGET(v->box));
+      }
     }
     g_free(t);
     return;

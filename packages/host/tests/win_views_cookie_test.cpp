@@ -5,6 +5,8 @@
 //   Part 2: Live Edge WebView2 Runtime E2E tests (0-tab persistent write/get/hostOnly vs .domain,
 //           overlapping skip_existing serialization, 0-side-effect get on nonexistent partition,
 //           0-tab ephemeral InPrivate anchor write/get/drop).
+//   Part 3: Deterministic DirectComposition doubles (a web view's solid backing under its content from its open:
+//           made, drawn on a real WARP device at a surface's atlas offset, placed, recoloured, rebuilt, let go of).
 #include "../native/win_views.cpp"
 
 #include <atomic>
@@ -17,6 +19,9 @@ struct PendingAppCall {
 };
 static std::deque<PendingAppCall> g_calls;
 static std::vector<std::string> g_posted_system;
+// (Part 3's composition doubles: NULL, as the host without a device, outside it)
+static void *g_stub_dcomp, *g_stub_ctx, *g_stub_under;
+static int g_commits, g_frame_commits;
 
 extern "C" {
 mb_callbacks mb_cb = {NULL, NULL, NULL, NULL, NULL};
@@ -36,11 +41,11 @@ void *mb_app_hwnd_of(int) { return NULL; }
 double mb_app_scale(void) { return 1.0; }
 int mb_app_wid(void) { return 0; }
 void *mb_render_device(void) { return NULL; }
-void *mb_render_context(void) { return NULL; }
-void *mb_render_dcomp(void) { return NULL; }
-void *mb_render_views_visual_of(int) { return NULL; }
-void mb_render_commit(void) {}
-void mb_render_commit_with_frame(void) {}
+void *mb_render_context(void) { return g_stub_ctx; }
+void *mb_render_dcomp(void) { return g_stub_dcomp; }
+void *mb_render_views_visual_of(int wid) { return wid == 0 ? g_stub_under : NULL; }
+void mb_render_commit(void) { g_commits++; }
+void mb_render_commit_with_frame(void) { g_frame_commits++; }
 void mb_render_commit_soon(void) {}
 int mb_stream_layers_here(void) { return 0; }
 void mb_stream_attach(int, void *) {}
@@ -1026,6 +1031,472 @@ static void test_live_webview2_e2e(void) {
   }
 }
 
+// ---- Part 3: a web view's solid backing, on DirectComposition doubles ----
+// Its visuals, clips, transforms and surfaces are doubles that keep what they were told; the one pixel of its backing
+// is drawn by win_views.cpp's own code with a real D3D11 context (WARP: no GPU) into a real texture at the offset the
+// surface's BeginDraw gives, as a surface in an atlas does, and read back.
+
+struct FakeUnk {
+  ULONG rc = 1;
+};
+#define FAKE_IUNKNOWN(T)                                                                     \
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **p) override {                 \
+    if (!p) return E_POINTER;                                                                \
+    if (riid == __uuidof(IUnknown)) {                                                         \
+      *p = static_cast<IUnknown *>(this);                                                    \
+      AddRef();                                                                              \
+      return S_OK;                                                                           \
+    }                                                                                        \
+    *p = NULL;                                                                               \
+    return E_NOINTERFACE;                                                                    \
+  }                                                                                          \
+  ULONG STDMETHODCALLTYPE AddRef(void) override { return ++u.rc; }                           \
+  ULONG STDMETHODCALLTYPE Release(void) override { return u.rc ? --u.rc : 0; } /* kept: g_fakes frees */
+
+class FakeVisual : public IDCompositionVisual {
+ public:
+  FakeUnk u;
+  float ox = 0, oy = 0;
+  bool has_rect = false;
+  D2D_RECT_F rect = {0, 0, 0, 0};
+  IDCompositionClip *clip = NULL;
+  IUnknown *content = NULL;
+  IDCompositionTransform *xf = NULL;
+  int interp = -1;
+  std::vector<IDCompositionVisual *> kids;  // the lowest first
+  FAKE_IUNKNOWN(FakeVisual)
+  HRESULT STDMETHODCALLTYPE SetOffsetX(float x) override { ox = x; return S_OK; }
+  HRESULT STDMETHODCALLTYPE SetOffsetX(IDCompositionAnimation *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE SetOffsetY(float y) override { oy = y; return S_OK; }
+  HRESULT STDMETHODCALLTYPE SetOffsetY(IDCompositionAnimation *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE SetTransform(const D2D_MATRIX_3X2_F &) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE SetTransform(IDCompositionTransform *t) override { xf = t; return S_OK; }
+  HRESULT STDMETHODCALLTYPE SetTransformParent(IDCompositionVisual *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE SetEffect(IDCompositionEffect *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE m) override {
+    interp = (int)m;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE SetBorderMode(DCOMPOSITION_BORDER_MODE) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE SetClip(const D2D_RECT_F &r) override {
+    has_rect = true, rect = r, clip = NULL;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE SetClip(IDCompositionClip *c) override {
+    has_rect = false, clip = c;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE SetContent(IUnknown *c) override { content = c; return S_OK; }
+  // (no reference visual: insertAbove TRUE puts it under all the others, FALSE over them; else over or under it)
+  HRESULT STDMETHODCALLTYPE AddVisual(IDCompositionVisual *v, BOOL above, IDCompositionVisual *ref) override {
+    if (!v || std::find(kids.begin(), kids.end(), v) != kids.end()) return E_INVALIDARG;
+    if (!ref) {
+      if (above) kids.insert(kids.begin(), v);
+      else kids.push_back(v);
+      return S_OK;
+    }
+    auto it = std::find(kids.begin(), kids.end(), ref);
+    if (it == kids.end()) return E_INVALIDARG;
+    kids.insert(above ? it + 1 : it, v);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE RemoveVisual(IDCompositionVisual *v) override {
+    auto it = std::find(kids.begin(), kids.end(), v);
+    if (it == kids.end()) return E_INVALIDARG;
+    kids.erase(it);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE RemoveAllVisuals(void) override {
+    kids.clear();
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE SetCompositeMode(DCOMPOSITION_COMPOSITE_MODE) override { return S_OK; }
+};
+
+class FakeScale : public IDCompositionScaleTransform {
+ public:
+  FakeUnk u;
+  float sx = -1, sy = -1, cx = -1, cy = -1;
+  FAKE_IUNKNOWN(FakeScale)
+  HRESULT STDMETHODCALLTYPE SetScaleX(float v) override { sx = v; return S_OK; }
+  HRESULT STDMETHODCALLTYPE SetScaleX(IDCompositionAnimation *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE SetScaleY(float v) override { sy = v; return S_OK; }
+  HRESULT STDMETHODCALLTYPE SetScaleY(IDCompositionAnimation *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE SetCenterX(float v) override { cx = v; return S_OK; }
+  HRESULT STDMETHODCALLTYPE SetCenterX(IDCompositionAnimation *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE SetCenterY(float v) override { cy = v; return S_OK; }
+  HRESULT STDMETHODCALLTYPE SetCenterY(IDCompositionAnimation *) override { return E_NOTIMPL; }
+};
+
+#define FAKE_CLIP_SET(name, field)                                                     \
+  HRESULT STDMETHODCALLTYPE name(float v) override { field = v; return S_OK; }         \
+  HRESULT STDMETHODCALLTYPE name(IDCompositionAnimation *) override { return E_NOTIMPL; }
+class FakeRectClip : public IDCompositionRectangleClip {
+ public:
+  FakeUnk u;
+  float l = -1, t = -1, r = -1, b = -1, tlx = -1, tly = -1, trx = -1, try_ = -1, blx = -1, bly = -1, brx = -1, bry = -1;
+  FAKE_IUNKNOWN(FakeRectClip)
+  FAKE_CLIP_SET(SetLeft, l)
+  FAKE_CLIP_SET(SetTop, t)
+  FAKE_CLIP_SET(SetRight, r)
+  FAKE_CLIP_SET(SetBottom, b)
+  FAKE_CLIP_SET(SetTopLeftRadiusX, tlx)
+  FAKE_CLIP_SET(SetTopLeftRadiusY, tly)
+  FAKE_CLIP_SET(SetTopRightRadiusX, trx)
+  FAKE_CLIP_SET(SetTopRightRadiusY, try_)
+  FAKE_CLIP_SET(SetBottomLeftRadiusX, blx)
+  FAKE_CLIP_SET(SetBottomLeftRadiusY, bly)
+  FAKE_CLIP_SET(SetBottomRightRadiusX, brx)
+  FAKE_CLIP_SET(SetBottomRightRadiusY, bry)
+};
+
+static ID3D11Device *g_bg_dev;
+static ID3D11DeviceContext *g_bg_ctx;
+static POINT g_bg_next_off = {37, 11};  // where the next surface's pixels are in its texture (its atlas)
+static int g_bg_begins, g_bg_ends, g_bg_held_over_end;
+
+class FakeSurface : public IDCompositionSurface {
+ public:
+  FakeUnk u;
+  UINT w = 0, h = 0;
+  DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+  DXGI_ALPHA_MODE alpha = DXGI_ALPHA_MODE_UNSPECIFIED;
+  POINT off = {0, 0};
+  ComPtr<ID3D11Texture2D> tex;  // its atlas: 64x32, all 0 but where it is drawn
+  bool drawing = false;
+  FAKE_IUNKNOWN(FakeSurface)
+  HRESULT STDMETHODCALLTYPE BeginDraw(const RECT *, REFIID riid, void **obj, POINT *o) override {
+    if (!obj || !o || drawing || !tex || riid != __uuidof(ID3D11Texture2D)) return E_INVALIDARG;
+    g_bg_begins++;
+    drawing = true;
+    *o = off;
+    tex.Get()->AddRef();
+    *obj = tex.Get();
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE EndDraw(void) override {
+    if (!drawing) return E_FAIL;
+    drawing = false;
+    g_bg_ends++;
+    // (the texture BeginDraw gave let go of before EndDraw: only this surface's reference to it left)
+    tex.Get()->AddRef();
+    if (tex.Get()->Release() != 1) g_bg_held_over_end++;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE SuspendDraw(void) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE ResumeDraw(void) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE Scroll(const RECT *, const RECT *, int, int) override { return E_NOTIMPL; }
+};
+
+static std::vector<FakeVisual *> g_fake_visuals;
+static std::vector<FakeScale *> g_fake_scales;
+static std::vector<FakeRectClip *> g_fake_clips;
+static std::vector<FakeSurface *> g_fake_surfaces;
+
+class FakeDComp : public IDCompositionDevice {
+ public:
+  FakeUnk u;
+  FAKE_IUNKNOWN(FakeDComp)
+  HRESULT STDMETHODCALLTYPE Commit(void) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE WaitForCommitCompletion(void) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE GetFrameStatistics(DCOMPOSITION_FRAME_STATISTICS *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateTargetForHwnd(HWND, BOOL, IDCompositionTarget **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateVisual(IDCompositionVisual **out) override {
+    FakeVisual *v = new FakeVisual;
+    g_fake_visuals.push_back(v);
+    *out = v;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE CreateSurface(UINT w, UINT h, DXGI_FORMAT f, DXGI_ALPHA_MODE a,
+                                          IDCompositionSurface **out) override {
+    if (!g_bg_dev) return E_FAIL;
+    FakeSurface *s = new FakeSurface;
+    g_fake_surfaces.push_back(s);
+    s->w = w, s->h = h, s->fmt = f, s->alpha = a, s->off = g_bg_next_off;
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = 64, d.Height = 32, d.MipLevels = 1, d.ArraySize = 1, d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    d.SampleDesc.Count = 1, d.Usage = D3D11_USAGE_DEFAULT, d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    std::vector<uint32_t> zero(64 * 32, 0);
+    D3D11_SUBRESOURCE_DATA init = {zero.data(), 64 * 4, 0};
+    if (FAILED(g_bg_dev->CreateTexture2D(&d, &init, &s->tex))) return E_FAIL;
+    *out = s;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE CreateVirtualSurface(UINT, UINT, DXGI_FORMAT, DXGI_ALPHA_MODE,
+                                                 IDCompositionVirtualSurface **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateSurfaceFromHandle(HANDLE, IUnknown **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateSurfaceFromHwnd(HWND, IUnknown **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateTranslateTransform(IDCompositionTranslateTransform **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateScaleTransform(IDCompositionScaleTransform **out) override {
+    FakeScale *s = new FakeScale;
+    g_fake_scales.push_back(s);
+    *out = s;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE CreateRotateTransform(IDCompositionRotateTransform **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateSkewTransform(IDCompositionSkewTransform **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateMatrixTransform(IDCompositionMatrixTransform **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateTransformGroup(IDCompositionTransform **, UINT, IDCompositionTransform **) override {
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE CreateTranslateTransform3D(IDCompositionTranslateTransform3D **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateScaleTransform3D(IDCompositionScaleTransform3D **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateRotateTransform3D(IDCompositionRotateTransform3D **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateMatrixTransform3D(IDCompositionMatrixTransform3D **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateTransform3DGroup(IDCompositionTransform3D **, UINT,
+                                                   IDCompositionTransform3D **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateEffectGroup(IDCompositionEffectGroup **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateRectangleClip(IDCompositionRectangleClip **out) override {
+    FakeRectClip *c = new FakeRectClip;
+    g_fake_clips.push_back(c);
+    *out = c;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE CreateAnimation(IDCompositionAnimation **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CheckDeviceState(BOOL *ok) override {
+    if (ok) *ok = TRUE;
+    return S_OK;
+  }
+};
+
+// The pixel at (x, y) of a surface's texture (0xAARRGGBB as BGRA in memory), read back from the device.
+static uint32_t bg_pixel(FakeSurface *s, int x, int y) {
+  if (!s || !s->tex) return 0xDEADBEEFu;
+  D3D11_TEXTURE2D_DESC d;
+  s->tex->GetDesc(&d);
+  d.Usage = D3D11_USAGE_STAGING, d.BindFlags = 0, d.CPUAccessFlags = D3D11_CPU_ACCESS_READ, d.MiscFlags = 0;
+  ComPtr<ID3D11Texture2D> st;
+  if (FAILED(g_bg_dev->CreateTexture2D(&d, NULL, &st))) return 0xDEADBEEFu;
+  g_bg_ctx->CopyResource(st.Get(), s->tex.Get());
+  D3D11_MAPPED_SUBRESOURCE m;
+  if (FAILED(g_bg_ctx->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) return 0xDEADBEEFu;
+  uint32_t px = *(const uint32_t *)((const uint8_t *)m.pData + (size_t)y * m.RowPitch + (size_t)x * 4);
+  g_bg_ctx->Unmap(st.Get(), 0);
+  return px;
+}
+
+static FakeVisual *fv(const ComPtr<IDCompositionVisual> &p) { return static_cast<FakeVisual *>(p.Get()); }
+static FakeSurface *bg_surface_of(View *v) {
+  return v && v->bg_vis ? static_cast<FakeSurface *>(fv(v->bg_vis)->content) : NULL;
+}
+static bool kid_of(FakeVisual *parent, const ComPtr<IDCompositionVisual> &k) {
+  return parent && k && std::find(parent->kids.begin(), parent->kids.end(), k.Get()) != parent->kids.end();
+}
+static int kid_at(FakeVisual *parent, const ComPtr<IDCompositionVisual> &k) {
+  auto it = std::find(parent->kids.begin(), parent->kids.end(), k.Get());
+  return it == parent->kids.end() ? -1 : (int)(it - parent->kids.begin());
+}
+
+// Its visuals as it opens, before any web view is made: its box among the window's, in it its backing (a holder over
+// one stretched pixel) and over that its content, its pixel `want` (0: none, nothing drawn).
+static void check_backing(FakeVisual *root, View *v, uint32_t want, const char *label) {
+  printf("win_views_cookie_test: backing %s\n", label);
+  CHECK(v != NULL);
+  if (!v) return;
+  CHECK(!v->ctl && !v->comp && !v->web);
+  CHECK(v->box && v->bg_holder && v->bg_vis && v->content);
+  if (!v->box || !v->bg_holder || !v->bg_vis || !v->content) return;
+  CHECK(kid_of(root, v->box));
+  FakeVisual *box = fv(v->box), *holder = fv(v->bg_holder), *bg = fv(v->bg_vis);
+  CHECK(box->kids.size() == 2);
+  CHECK(kid_at(box, v->bg_holder) == 0 && kid_at(box, v->content) == 1);  // its content over its backing
+  CHECK(holder->kids.size() == 1 && kid_of(holder, v->bg_vis));
+  CHECK(box->has_rect && box->rect.right == 0 && box->rect.bottom == 0);  // hidden till placed
+  CHECK(bg->interp == (int)DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+  FakeSurface *s = bg_surface_of(v);
+  if (!want) {
+    CHECK(s == NULL && !v->bg_surf && !v->bg_has_surf);
+    return;
+  }
+  CHECK(s != NULL && v->bg_has_surf && v->bg_surf.Get() == s);
+  if (!s) return;
+  CHECK(s->w == 1 && s->h == 1 && s->fmt == DXGI_FORMAT_B8G8R8A8_UNORM && s->alpha == DXGI_ALPHA_MODE_PREMULTIPLIED);
+  CHECK(!s->drawing);
+  CHECK(bg_pixel(s, s->off.x, s->off.y) == want);
+  CHECK(bg_pixel(s, 0, 0) == 0);  // nothing drawn but at its offset in its atlas
+  CHECK(bg_pixel(s, s->off.x + 1, s->off.y) == 0);
+}
+
+static void test_native_view_backing(void) {
+  D3D_FEATURE_LEVEL fl;
+  HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &g_bg_dev, &fl,
+                                 &g_bg_ctx);
+  CHECK(SUCCEEDED(hr) && g_bg_dev && g_bg_ctx);
+  if (FAILED(hr) || !g_bg_dev || !g_bg_ctx) return;
+  FakeDComp dcomp;
+  FakeVisual *root = new FakeVisual;  // the window's views' visual
+  g_fake_visuals.push_back(root);
+  int saved_env_state = env_state, saved_runtime = runtime;
+  // (a runtime there and its environment being made: views open, none of them made, nothing live asked)
+  runtime = 1;
+  env_state = 1;
+  g_stub_dcomp = &dcomp;
+  g_stub_ctx = g_bg_ctx;
+  g_stub_under = static_cast<IDCompositionVisual *>(root);
+  g_bg_begins = g_bg_ends = g_bg_held_over_end = 0;
+
+  // 1. Made as each opens, drawn in the colour its page shows before it draws.
+  U16Arg a_white("https://example.com/");
+  int v_white = mb_host_view_open(5, a_white.ptr());
+  check_backing(root, find(v_white), 0xFFFFFFFFu, "browser default (white)");
+  U16Arg a_dark("https://example.com/\n{\"bg\":505290495}");  // 0x1E1E1EFF
+  g_bg_next_off = POINT{5, 20};
+  int v_dark = mb_host_view_open(5, a_dark.ptr());
+  check_backing(root, find(v_dark), 0xFF1E1E1Eu, "browser dark");
+  U16Arg a_half("https://example.com/\n{\"bg\":862361984}");  // 0x33669980: WebView2 takes any alpha as all
+  int v_half = mb_host_view_open(5, a_half.ptr());
+  check_backing(root, find(v_half), 0xFF336699u, "browser partly transparent (drawn opaque)");
+  U16Arg a_clear("https://example.com/\n{\"bg\":0}");
+  int v_clear = mb_host_view_open(5, a_clear.ptr());
+  check_backing(root, find(v_clear), 0, "browser transparent");
+  U16Arg a_page("<p>hi</p>");
+  int v_page = mb_host_view_open(2, a_page.ptr());
+  check_backing(root, find(v_page), 0xFFFFFFFFu, "page (white)");
+  CHECK(g_bg_begins == 4 && g_bg_ends == 4 && g_bg_held_over_end == 0);
+  // (stacked as opened: each over the ones before it)
+  {
+    View *w = find(v_white), *p = find(v_page);
+    CHECK(w && p && kid_at(root, w->box) < kid_at(root, p->box));
+    CHECK(root->kids.size() == 5);
+  }
+
+  // 2. Placed with no web view made: its box at the clip, its backing at its rect, its corners round on both.
+  View *v = find(v_dark);
+  if (v) {
+    int frames = g_frame_commits, begins = g_bg_begins;
+    mb_host_view_place(v_dark, 10.25, 20, 300, 200, 5, 6, 500, 400, 8, 8, 8, 8, 1);
+    FakeVisual *box = fv(v->box), *holder = fv(v->bg_holder), *bg = fv(v->bg_vis), *content = fv(v->content);
+    CHECK(g_frame_commits == frames + 1);
+    CHECK(box->ox == 5 && box->oy == 6);
+    CHECK(box->has_rect && box->rect.left == 0 && box->rect.top == 0 && box->rect.right == 495 &&
+          box->rect.bottom == 394);
+    CHECK(content->ox == 5 && content->oy == 14);
+    CHECK(holder->ox == content->ox && holder->oy == content->oy);
+    FakeScale *sc = static_cast<FakeScale *>(v->bg_scale.Get());
+    CHECK(sc != NULL && bg->xf == static_cast<IDCompositionTransform *>(sc));
+    if (sc) CHECK(sc->sx == 300 && sc->sy == 200 && sc->cx == 0 && sc->cy == 0);
+    FakeRectClip *rc = static_cast<FakeRectClip *>(v->round.Get());
+    CHECK(rc != NULL);
+    CHECK(content->clip == static_cast<IDCompositionClip *>(rc) && holder->clip == static_cast<IDCompositionClip *>(rc));
+    CHECK(bg->clip == NULL);  // (the clip on the holder, never on the scaled pixel)
+    if (rc) CHECK(rc->l == 0 && rc->t == 0 && rc->r == 300 && rc->b == 200 && rc->tlx == 8 && rc->bry == 8);
+    CHECK(g_bg_begins == begins);  // its colour as it was: not drawn again
+    // resized: its pixel stretched to the new rect, not drawn again
+    mb_host_view_place(v_dark, 10.25, 20, 400, 250, 5, 6, 500, 400, 8, 8, 8, 8, 1);
+    if (sc) CHECK(sc->sx == 400 && sc->sy == 250);
+    if (rc) CHECK(rc->r == 400 && rc->b == 250);
+    CHECK(g_bg_begins == begins);
+    // corners square again: no clip on either
+    mb_host_view_place(v_dark, 10.25, 20, 400, 250, 5, 6, 500, 400, 0, 0, 0, 0, 1);
+    CHECK(!v->round && content->clip == NULL && holder->clip == NULL && !holder->has_rect);
+    // hidden: an empty clip on its box
+    mb_host_view_place(v_dark, 10.25, 20, 400, 250, 5, 6, 500, 400, 0, 0, 0, 0, 0);
+    CHECK(box->has_rect && box->rect.right == 0 && box->rect.bottom == 0);
+    mb_host_view_place(v_dark, 10.25, 20, 400, 250, 5, 6, 500, 400, 8, 8, 8, 8, 1);
+    CHECK(box->has_rect && box->rect.right == 495 && box->rect.bottom == 394);
+
+    // 3. Its colour changed as the app asks (view_tell 8), its web view made or not.
+    int commits = g_commits;
+    U16Arg c_red("4278190335");  // 0xFF0000FF
+    mb_host_view_tell(v_dark, 8, c_red.ptr());
+    CHECK(g_bg_begins == begins + 1 && g_commits == commits + 1);
+    CHECK(bg_pixel(bg_surface_of(v), bg_surface_of(v)->off.x, bg_surface_of(v)->off.y) == 0xFFFF0000u);
+    mb_host_view_tell(v_dark, 8, c_red.ptr());  // the same: nothing drawn, nothing committed
+    CHECK(g_bg_begins == begins + 1 && g_commits == commits + 1);
+    U16Arg c_none("0");
+    mb_host_view_tell(v_dark, 8, c_none.ptr());  // transparent: no pixel
+    CHECK(bg->content == NULL && !v->bg_surf && !v->bg_has_surf && g_commits == commits + 2);
+    mb_host_view_tell(v_dark, 8, c_none.ptr());
+    CHECK(g_commits == commits + 2);
+    U16Arg c_green("16711935");  // 0x00FF00FF
+    mb_host_view_tell(v_dark, 8, c_green.ptr());
+    CHECK(bg_surface_of(v) && bg_pixel(bg_surface_of(v), bg_surface_of(v)->off.x, bg_surface_of(v)->off.y) == 0xFF00FF00u);
+    CHECK(g_commits == commits + 3);
+    // (a page's is no browser's: its colour stays)
+    FakeSurface *ps = bg_surface_of(find(v_page));
+    int pb = g_bg_begins;
+    mb_host_view_tell(v_page, 8, c_red.ptr());
+    CHECK(g_bg_begins == pb && ps && bg_pixel(ps, ps->off.x, ps->off.y) == 0xFFFFFFFFu);
+
+    // As its web view is made (made: ensure_web_visuals again): the visuals placed kept, their clip as placed.
+    size_t nvis = g_fake_visuals.size();
+    IDCompositionVisual *was_box = v->box.Get();
+    CHECK(ensure_web_visuals(v));
+    CHECK(v->box.Get() == was_box && g_fake_visuals.size() == nvis);
+    CHECK(box->has_rect && box->rect.right == 495 && box->rect.bottom == 394);
+
+    // 4. The device lost and back: let go of and made again, its colour and place as they were.
+    int pos = kid_at(root, v->box);
+    mb_views_device_lost();
+    CHECK(!v->box && !v->bg_holder && !v->bg_vis && !v->bg_surf && !v->bg_scale && !v->content && !v->round);
+    CHECK(!v->bg_has_surf && v->bg_drawn == 0);
+    CHECK(root->kids.empty());
+    mb_views_device_restored();
+    CHECK(v->box && v->bg_holder && v->bg_vis && v->content && kid_of(root, v->box));
+    CHECK((int)root->kids.size() == 5 && kid_at(root, v->box) == pos);  // stacked where it was
+    if (v->box && v->bg_vis) {
+      FakeVisual *nbox = fv(v->box);
+      CHECK(nbox != box);
+      CHECK(nbox->has_rect && nbox->rect.right == 495 && nbox->rect.bottom == 394);
+      CHECK(kid_at(nbox, v->bg_holder) == 0 && kid_at(nbox, v->content) == 1);
+      FakeSurface *ns = bg_surface_of(v);
+      CHECK(ns && bg_pixel(ns, ns->off.x, ns->off.y) == 0xFF00FF00u);
+      FakeScale *nsc = static_cast<FakeScale *>(v->bg_scale.Get());
+      CHECK(nsc && nsc->sx == 400 && nsc->sy == 250 && fv(v->bg_vis)->xf == static_cast<IDCompositionTransform *>(nsc));
+      CHECK(v->round && fv(v->bg_holder)->clip == static_cast<IDCompositionClip *>(v->round.Get()));
+    }
+    // (the transparent one made again with no pixel)
+    View *vc = find(v_clear);
+    CHECK(vc && vc->box && vc->bg_vis && !vc->bg_surf && fv(vc->bg_vis)->content == NULL);
+  }
+
+  // 5. No context as it opens (the device's being made again): no pixel, then drawn as it is placed.
+  {
+    g_stub_ctx = NULL;
+    U16Arg a("https://example.com/");
+    int vid = mb_host_view_open(5, a.ptr());
+    View *w = find(vid);
+    CHECK(w && w->bg_vis && !w->bg_surf && !w->bg_has_surf);
+    g_stub_ctx = g_bg_ctx;
+    mb_host_view_place(vid, 0, 0, 100, 50, 0, 0, 100, 50, 0, 0, 0, 0, 1);
+    FakeSurface *s = bg_surface_of(w);
+    CHECK(s && bg_pixel(s, s->off.x, s->off.y) == 0xFFFFFFFFu);
+    mb_host_view_close(vid);
+  }
+
+  // 6. Failed with no web view (none to come): its visuals let go of; closed: its box off the window's.
+  {
+    View *w = find(v_white);
+    IDCompositionVisual *wb = w ? w->box.Get() : NULL;
+    if (w) fail(w, "test: no web view", E_FAIL);
+    CHECK(w && w->failed && !w->box && !w->bg_holder && !w->bg_vis && !w->bg_surf && !w->content);
+    CHECK(wb && std::find(root->kids.begin(), root->kids.end(), wb) == root->kids.end());
+  }
+  int opened[] = {v_white, v_dark, v_half, v_clear, v_page};
+  for (int vid : opened) mb_host_view_close(vid);
+  CHECK(root->kids.empty());
+  CHECK(g_bg_held_over_end == 0 && g_bg_begins == g_bg_ends);
+
+  // (as it was: no device, no views, nothing told)
+  g_stub_dcomp = g_stub_ctx = g_stub_under = NULL;
+  env_state = saved_env_state;
+  runtime = saved_runtime;
+  told.clear();
+  stoods.clear();
+  for (FakeSurface *s : g_fake_surfaces) delete s;
+  for (FakeScale *s : g_fake_scales) delete s;
+  for (FakeRectClip *c : g_fake_clips) delete c;
+  for (FakeVisual *f : g_fake_visuals) delete f;
+  g_fake_surfaces.clear();
+  g_fake_scales.clear();
+  g_fake_clips.clear();
+  g_fake_visuals.clear();
+  g_bg_ctx->Release();
+  g_bg_dev->Release();
+  g_bg_ctx = NULL;
+  g_bg_dev = NULL;
+}
+
 static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
   if (ep && ep->ExceptionRecord) {
     fprintf(stderr, "win_views_cookie_test: UNHANDLED EXCEPTION 0x%08lx at %p\n",
@@ -1043,7 +1514,9 @@ int main(void) {
   CHECK(SUCCEEDED(hr));
   printf("win_views_cookie_test: running Part 1 (COM doubles)...\n");
   test_com_double_invariants();
-  printf("win_views_cookie_test: Part 1 done (failed=%d), running Part 2 (live WebView2)...\n", g_failed);
+  printf("win_views_cookie_test: Part 1 done (failed=%d), running Part 3 (web view backing doubles)...\n", g_failed);
+  test_native_view_backing();
+  printf("win_views_cookie_test: Part 3 done (failed=%d), running Part 2 (live WebView2)...\n", g_failed);
   test_live_webview2_e2e();
   printf("win_views_cookie_test: Part 2 done (failed=%d), tearing down COM...\n", g_failed);
   // Release all static WebView2 ComPtrs BEFORE CoUninitialize() so process exit destructors
