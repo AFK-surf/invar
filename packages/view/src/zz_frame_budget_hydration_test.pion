@@ -591,3 +591,286 @@ test "p4 list_window: round-robin hydration hydrates stationary sibling while an
     "stationary sibling must hydrate under continuous sibling activity: still=\{still} jump=\{jump} scroll=\{scroll}",
   )
 }
+
+///|
+/// The list `keys_sig` gives, 300 by 200, following its foot, each row as tall as `tall_of` says, counted at `est` till
+/// measured; settled at its foot with no budget.
+fn p4_foot_list(keys_sig : signals::Signal[Array[Int]], sc : Scroll, place : ListPlace[Int], now_ms : signals::Ref[Double], tall_of : (Int) -> Double, est : Double) -> Tree {
+  let tree = Tree::new(fn(root : View) {
+    root.width(Is(Some(300.0))).height(Is(Some(200.0)))
+    let _ = root.scrolls_window(
+      sc,
+      fn() { keys_sig.get() },
+      fn(v : View, k : Int) {
+        v.height(Is(Some(tall_of(k)))).ground(Is(0x111111FFL))
+        let _ = v.words(Is("row-" + k.to_string()))
+      },
+      est=est,
+      follows=fn() { true },
+      at_once=true,
+      place=place,
+    )
+  })
+  tree.begin_frame_budget(-1.0, fn() { now_ms.v })
+  tree.frame(300.0, 200.0, now=0.0) |> ignore
+  tree.end_frame_budget()
+  place.to_end(glide=false)
+  tree.begin_frame_budget(-1.0, fn() { now_ms.v })
+  tree.frame(300.0, 200.0, now=16.0) |> ignore
+  tree.end_frame_budget()
+  tree
+}
+
+///|
+/// Where row `watch` and row `come` are drawn (-1000: not drawn) in each of six frames from the one `next` come in to
+/// the list of `first` settled at its foot (p4_foot_list; `from`: the row its following is limited by,
+/// ListPlace::follow_from), each frame under a budget; `spent`: a unit of the frame's work past its deadline before
+/// they come (the message that brings them). First of all where `watch` was before.
+fn p4_foot_arrival(first : Array[Int], next : Array[Int], tall_of : (Int) -> Double, est : Double, watch : Int, come : Int, from : Option[Int], spent : Bool) -> Array[(Double, Double)] {
+  let keys_sig = signals::signal_by(first, same=p4_arr_eq)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  place.follow_from(from, margin=0.0)
+  let now_ms = signals::ref_new(0.0)
+  let tree = p4_foot_list(keys_sig, sc, place, now_ms, tall_of, est)
+  p4_assert(sc.at_foot(), "must start at foot")
+  let y_of = fn(k : Int) {
+    match p4_row_screen_y(tree, "row-" + k.to_string()) {
+      Some(y) => y
+      None => -1000.0
+    }
+  }
+  let out : Array[(Double, Double)] = [(y_of(watch), y_of(come))]
+  let mut f = 0
+  while f < 6 {
+    f = f + 1
+    let fs = now_ms.v
+    tree.begin_frame_budget(fs + 1.0, fn() { now_ms.v })
+    if f == 1 {
+      if spent {
+        tree.note_frame_work_done()
+        now_ms.v = now_ms.v + 5.0
+      }
+      keys_sig.set(next)
+    }
+    tree.frame(300.0, 200.0, now=16.0 + f.to_double() * 16.0) |> ignore
+    tree.end_frame_budget()
+    out.push((y_of(watch), y_of(come)))
+  }
+  p4_assert(!tree.has_deferred_fills(), "spent=\{spent}: nothing left for a later frame")
+  tree.dispose()
+  out
+}
+
+///|
+/// The frames of a budget spent as the rows come the same as those of one not spent: each made in the frame it comes,
+/// what shows over it never where the height it is counted at (not its own) would put it. The frames of the one not
+/// spent.
+fn p4_foot_arrival_same(what : String, first : Array[Int], next : Array[Int], tall_of : (Int) -> Double, est : Double, watch : Int, come : Int, from : Option[Int]) -> Array[(Double, Double)] {
+  let free = p4_foot_arrival(first, next, tall_of, est, watch, come, from, false)
+  let spent = p4_foot_arrival(first, next, tall_of, est, watch, come, from, true)
+  p4_assert(free.length() == spent.length(), "\{what}: as many frames")
+  for f in 0..<free.length() {
+    let (fw, fc) = free[f]
+    let (sw, sc) = spent[f]
+    p4_assert(
+      (fw - sw).abs() <= 0.5 && (fc - sc).abs() <= 0.5,
+      "\{what}, frame \{f}: its budget spent, row-\{watch} at \{sw} and row-\{come} at \{sc}; not spent, at \{fw} and \{fc}",
+    )
+  }
+  free
+}
+
+///|
+fn p4_keys(n : Int) -> Array[Int] {
+  let keys : Array[Int] = []
+  for i in 0..<n {
+    keys.push(i)
+  }
+  keys
+}
+
+///|
+test "p4 list_window: a row come at the foot of a settled list that follows it is made in the frame it comes, the budget spent or not: what shows over it never further up than where it rests" {
+  // (a chat's list as its message is delivered: the core's message takes the frame's budget, then the row comes. Left
+  // for the next frame the row was counted at `est` (90) where it is 52 tall: what was read 38 too far up for a frame,
+  // then down again)
+  let frames = p4_foot_arrival_same("a row shorter than counted", p4_keys(12), p4_keys(13), fn(k) { if k >= 12 { 52.0 } else { 40.0 } }, 90.0, 11, 12, Option::None)
+  let before_y = frames[0].0
+  p4_assert(before_y > -999.0, "row-11 must be drawn at rest")
+  for f in 1..<frames.length() {
+    let (y, come) = frames[f]
+    p4_assert((y - (before_y - 52.0)).abs() <= 1.0, "frame \{f}: row-11 at \{y}, not up by the 52 of the row come (was \{before_y})")
+    p4_assert(come > -999.0, "frame \{f}: the row come at the foot not made")
+  }
+}
+
+///|
+test "p4 list_window: a row come at the foot taller than it is counted is made in the frame it comes: what shows over it not left short of where it rests" {
+  // (a picture sent: 150 tall, counted at 90. Left for the next frame what was read went up 90, then 60 more)
+  let frames = p4_foot_arrival_same("a row taller than counted", p4_keys(12), p4_keys(13), fn(k) { if k >= 12 { 150.0 } else { 40.0 } }, 90.0, 11, 12, Option::None)
+  let before_y = frames[0].0
+  for f in 1..<frames.length() {
+    let (y, come) = frames[f]
+    p4_assert((y - (before_y - 150.0)).abs() <= 1.0, "frame \{f}: row-11 at \{y}, not up by the 150 of the row come (was \{before_y})")
+    p4_assert(come > -999.0, "frame \{f}: the row come at the foot not made")
+  }
+}
+
+///|
+test "p4 list_window: the row at the foot gone for another is made in the frame it comes: what shows over it never where the height it is counted at would put it" {
+  // (a chat's row of what its agent does, gone for the one of how it ended: 52 tall gone, 30 tall come, counted at 90)
+  let next = p4_keys(12)
+  next.push(13)
+  let frames = p4_foot_arrival_same("the last row gone for another", p4_keys(13), next, fn(k) { if k == 12 { 52.0 } else if k == 13 { 30.0 } else { 40.0 } }, 90.0, 11, 13, Option::None)
+  let before_y = frames[0].0
+  for f in 1..<frames.length() {
+    let (y, come) = frames[f]
+    p4_assert((y - (before_y + 22.0)).abs() <= 1.0, "frame \{f}: row-11 at \{y}, not down by the 22 the foot row is shorter (was \{before_y})")
+    p4_assert(come > -999.0, "frame \{f}: the row come at the foot not made")
+  }
+}
+
+///|
+test "p4 list_window: a limit to its following that only the height a row come is counted at reaches does not keep that row from the frame it comes" {
+  // (ListPlace::follow_from at row 8, its top 40 under where the list shows from: a row 30 tall come leaves it at its
+  // foot, 10 short of the limit; counted at 90 the limit binds within the fill, before the row is measured)
+  let frames = p4_foot_arrival_same("a limit only est reaches", p4_keys(12), p4_keys(13), fn(k) { if k >= 12 { 30.0 } else { 40.0 } }, 90.0, 11, 12, Some(8))
+  let before_y = frames[0].0
+  for f in 1..<frames.length() {
+    let (y, come) = frames[f]
+    p4_assert((y - (before_y - 30.0)).abs() <= 1.0, "frame \{f}: row-11 at \{y}, not up by the 30 of the row come (was \{before_y})")
+    p4_assert(come > -999.0, "frame \{f}: the row come at the foot not made")
+  }
+}
+
+///|
+test "p4 list_window: a row made at the foot over a spent budget is a unit of the frame's work, none in a frame kept for the messages that wait" {
+  for kept in [false, true] {
+    let keys_sig = signals::signal_by(p4_keys(12), same=p4_arr_eq)
+    let sc = Scroll::list()
+    let place : ListPlace[Int] = ListPlace::new()
+    let now_ms = signals::ref_new(0.0)
+    let tree = p4_foot_list(keys_sig, sc, place, now_ms, fn(k) { if k >= 12 { 52.0 } else { 40.0 } }, 90.0)
+    tree.begin_frame_budget(now_ms.v + 1.0, fn() { now_ms.v })
+    if kept {
+      // (ui's frame before its messages arrive: Tree::set_frame_defer_hydration)
+      tree.set_frame_defer_hydration(true)
+    } else {
+      tree.note_frame_work_done()
+    }
+    now_ms.v = now_ms.v + 5.0
+    keys_sig.set(p4_keys(13))
+    tree.frame(300.0, 200.0, now=32.0) |> ignore
+    let units = tree.frame_rows_mounted()
+    tree.end_frame_budget()
+    p4_assert(p4_row_screen_y(tree, "row-12") is Some(_), "kept=\{kept}: the row come at the foot not made")
+    p4_assert(!tree.has_deferred_fills(), "kept=\{kept}: nothing left for a later frame")
+    // (the message's one and the row's, and one more for each pass that brings back a row the height counted let go)
+    p4_assert(if kept { units == 0 } else { units >= 2 }, "kept=\{kept}: \{units} units of work counted")
+    tree.dispose()
+  }
+}
+
+///|
+test "p4 list_window: more rows come at once than show under what stays keep to the budget: made over the frames after, at rest where an unbudgeted list puts them" {
+  // (ten come to the twelve, each counted at 90 in the 200 that show: none of what showed stays in sight as they are
+  // counted, so none is read where a row made late could put it off its place)
+  let rest : Array[Double] = []
+  for spent in [false, true] {
+    let keys_sig = signals::signal_by(p4_keys(12), same=p4_arr_eq)
+    let sc = Scroll::list()
+    let place : ListPlace[Int] = ListPlace::new()
+    let now_ms = signals::ref_new(0.0)
+    let made = signals::ref_new(0)
+    let tree = p4_foot_list(
+      keys_sig,
+      sc,
+      place,
+      now_ms,
+      fn(k) {
+        if k >= 12 {
+          made.v = made.v + 1
+          now_ms.v = now_ms.v + 5.0
+        }
+        40.0
+      },
+      90.0,
+    )
+    let mut f = 0
+    let mut first_made = 0
+    while f < 20 {
+      f = f + 1
+      let fs = now_ms.v
+      tree.begin_frame_budget(if spent { fs + 1.0 } else { -1.0 }, fn() { now_ms.v })
+      if f == 1 {
+        if spent {
+          tree.note_frame_work_done()
+          now_ms.v = now_ms.v + 5.0
+        }
+        keys_sig.set(p4_keys(22))
+      }
+      tree.frame(300.0, 200.0, now=16.0 + f.to_double() * 16.0) |> ignore
+      tree.end_frame_budget()
+      if f == 1 {
+        first_made = made.v
+      }
+    }
+    p4_assert(!tree.has_deferred_fills(), "spent=\{spent}: must converge")
+    if spent {
+      p4_assert(first_made < made.v, "all \{made.v} made in the frame they came, the budget spent")
+    }
+    match p4_row_screen_y(tree, "row-21") {
+      Some(y) => rest.push(y)
+      None => p4_assert(false, "spent=\{spent}: row-21 not drawn at rest")
+    }
+    p4_assert(sc.at_foot(), "spent=\{spent}: at its foot still")
+    tree.dispose()
+  }
+  p4_assert((rest[0] - rest[1]).abs() <= 0.5, "row-21 rests at \{rest[1]} under a budget, at \{rest[0]} without")
+}
+
+///|
+test "p4 list_window: a list still being made keeps to the budget: rows at its foot wait their frames" {
+  // (opened at its foot under a spent budget: not all of what shows made in the first frame, as before)
+  let keys_sig = signals::signal_by(p4_keys(25), same=p4_arr_eq)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let now_ms = signals::ref_new(0.0)
+  let made_total = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.width(Is(Some(300.0))).height(Is(Some(200.0)))
+    let _ = root.scrolls_window(
+      sc,
+      fn() { keys_sig.get() },
+      fn(v : View, k : Int) {
+        made_total.v = made_total.v + 1
+        now_ms.v = now_ms.v + 5.0
+        v.height(Is(Some(40.0))).ground(Is(0x111111FFL))
+        let _ = v.words(Is("row-" + k.to_string()))
+      },
+      est=90.0,
+      follows=fn() { true },
+      at_once=true,
+      place=place,
+    )
+  })
+  place.to_end(glide=false)
+  let f1 = now_ms.v
+  tree.begin_frame_budget(f1 + 1.0, fn() { now_ms.v })
+  tree.frame(300.0, 200.0, now=0.0) |> ignore
+  tree.end_frame_budget()
+  let after_first = made_total.v
+  p4_assert(tree.has_deferred_fills(), "the first frame must leave rows for the next")
+  let mut frames = 1
+  while tree.has_deferred_fills() && frames < 20 {
+    frames = frames + 1
+    let fs = now_ms.v
+    tree.begin_frame_budget(fs + 1.0, fn() { now_ms.v })
+    tree.frame(300.0, 200.0, now=frames.to_double() * 8.0) |> ignore
+    tree.end_frame_budget()
+  }
+  p4_assert(!tree.has_deferred_fills(), "must converge")
+  p4_assert(frames >= 3, "made over several frames, not all at once after the first (frames=\{frames}, first=\{after_first}, all=\{made_total.v})")
+  tree.dispose()
+}

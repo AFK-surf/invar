@@ -4663,6 +4663,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     let mut first_pass = true
     let mut budget_yielded = false
+    // (whether it follows its foot as this fill begins: a limit (ListPlace::follow_from) that only what a block not
+    // measured yet is counted at reaches lets go of the foot within a pass, before that block is measured)
+    let followed_foot = follows_foot
+    // (a block come under what shows to a list that follows its foot, made in this fill whatever the frame's budget:
+    // below)
+    let mut foot_arrival = false
     while again {
       again = false
       fill_passes.v = fill_passes.v + 1
@@ -4934,8 +4940,38 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       // revisiting already-measured rows whose heights are known so `to_show` contains a full
       // viewport at once). Unbudgeted / replay paths keep the original single-batch `show_only`.
       let needs_new_mount = collections::arr_iter(to_show).any(fn(k) { !collections::ordered_map_contains_mapkey(showing, k) })
-      if !self.tree.frame_budget_active() || !needs_new_mount {
-        if self.tree.frame_budget_active() {
+      // A block come under one that stays, to a list that follows its foot, never measured: it is counted at `est`
+      // until it is made, so left for a later frame it puts all that shows over it off its place by what `est` is
+      // out, and back as it is measured (a message come as its chat shows: 90 counted, 52 tall, what was read 38 up
+      // for the frames it waits, then down again). It is made and measured in the fill that takes it, whatever is
+      // left of the frame's budget: as many at most as show under the first that stays. A list still being made
+      // (nothing of it showing yet, or a fill that yielded not done) keeps to the budget, as do blocks come over all
+      // that stay (the foot holds those where they are): nothing they could put off its place is read yet.
+      if needs_new_mount && !foot_arrival && self.tree.frame_budget_active() && followed_foot && !yielded_incomplete.v {
+        let mut first_stays = -1
+        for k in to_show {
+          if collections::ordered_map_contains_mapkey(showing, k) && collections::ordered_map_get_mapkey(laid_at, k) is Some(i) && (first_stays < 0 || i < first_stays) {
+            first_stays = i
+          }
+        }
+        if first_stays >= 0 {
+          for k in to_show {
+            if !collections::ordered_map_contains_mapkey(showing, k) && collections::ordered_map_get_mapkey(laid_at, k) is Some(i) && i > first_stays && i < all.length() && !all.known(i) {
+              foot_arrival = true
+              break
+            }
+          }
+        }
+      }
+      if !self.tree.frame_budget_active() || !needs_new_mount || foot_arrival {
+        if foot_arrival && needs_new_mount {
+          // (a unit of the frame's work all the same, so what else waits this frame sees the budget spent; none in a
+          // frame kept for the messages that wait (Tree::set_frame_defer_hydration): they are let in first as before.
+          // No turn taken of the lists that wait theirs: Tree::note_frame_row_mounted_at's)
+          if !self.tree.frame_defer_hydration() {
+            self.tree.note_frame_work_done()
+          }
+        } else if self.tree.frame_budget_active() {
           self.tree.release_hydration_owner(self.at)
         }
         show_only(to_show)
@@ -5068,7 +5104,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       if budget_yielded {
         break
       }
-      if again && self.tree.frame_budget_exceeded() {
+      if again && !foot_arrival && self.tree.frame_budget_exceeded() {
         budget_yielded = true
         yielded_frame.v = self.tree.frame_seq()
         break
