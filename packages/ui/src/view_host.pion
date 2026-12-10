@@ -7855,6 +7855,30 @@ fn view_hold_lost() -> Unit {
 }
 
 ///|
+/// The window no longer in front (app_state_taken): the secondary and middle buttons held on a node of each window's
+/// tree let go of where its pointer was last told (Tree::buttons_off), each told it went up, as the host calling the
+/// press off says (view_buttons_took): the up the host will not send, the pointer released over another window.
+fn view_buttons_lost() -> Unit {
+  let off = fn() {
+    match view_app.v {
+      Some(tree) => {
+        let (x, y) = tree.pointer_said()
+        tree.buttons_off(x, y, view_moment())
+      }
+      Option::None => ()
+    }
+  }
+  if windows_beside.is_empty() {
+    off()
+    return
+  }
+  as_window(0, off)
+  for w in windows_open_here() {
+    as_window(w.0, off)
+  }
+}
+
+///|
 /// Whether a finger is held by the tree (on a node of its, or on nothing of the old views' after its hold was called
 /// off): all the pointer's events till it is let go are the tree's, a second finger's too, none an old view's.
 fn view_holds() -> Bool {

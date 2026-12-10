@@ -3293,6 +3293,8 @@ fn app_state_taken(s : Int) -> Unit {
     view_hold_lost()
     // (and what the old views hold of their own that is no finger: a back gesture, a press of the pointer's)
     view_captures_off(view_moment(), fn(_) { true })
+    // (and a secondary or middle button held on a node of a window's tree: its up goes to whatever is in front now)
+    view_buttons_lost()
   }
   match app_change.v {
     Some(f) => f((s & 1) != 0, (s & 2) != 0)
