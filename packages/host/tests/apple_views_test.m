@@ -90,6 +90,7 @@ void mb_post(const char *channel, const char *json, size_t len, const uint8_t *b
 - (void)setAllMediaPlaybackSuspended:(BOOL)s completionHandler:(void (^)(void))h { (void)s, (void)h; }
 - (void)stopLoading {}
 - (void)setNavigationDelegate:(id)d { (void)d; }
+- (void)setUIDelegate:(id)d { (void)d; }
 - (id)configuration { return nil; }
 - (void)loadHTMLString:(NSString *)s baseURL:(NSURL *)u { (void)s, (void)u; }
 - (void)evaluateJavaScript:(NSString *)js completionHandler:(void (^)(id, NSError *))h { (void)js, (void)h; }
@@ -1642,6 +1643,205 @@ static void run_native_view_backing(void) {
   }
 }
 
+// A media capture request's origin and frame as WebKit would give them (WebKit makes its own alone): duck-typed
+// stand-ins, the delegate asking only these of them.
+@interface MBFakeOrigin : NSObject
+@property(nonatomic, copy) NSString *protocol, *host;
+@property(nonatomic) NSInteger port;
+@end
+@implementation MBFakeOrigin
+@end
+@interface MBFakeFrame : NSObject
+@property(nonatomic, strong) MBFakeOrigin *securityOrigin;
+@property(nonatomic) BOOL mainFrame;
+@end
+@implementation MBFakeFrame
+- (BOOL)isMainFrame {
+  return self.mainFrame;
+}
+@end
+// What a page's script posts (WebKit makes its own alone): its body.
+@interface MBFakeScriptMessage : WKScriptMessage
+@property(nonatomic, strong) id fakeBody;
+@end
+@implementation MBFakeScriptMessage
+- (id)body {
+  return self.fakeBody;
+}
+@end
+
+// Site `v` asked for `type` capture from `protocol://host:port`: the decision WebKit had now (-1 none yet), its
+// handler kept in `*handler`'s place for a later one (decided writes to the int `*out`).
+static NSInteger site_media_port;  // (the next request's origin's port: 0 none)
+static void site_media_request(MBNative *v, NSString *protocol, NSString *host, BOOL main, WKMediaCaptureType type,
+                               int *out) API_AVAILABLE(macos(12.0)) {
+  MBFakeOrigin *o = [MBFakeOrigin new];
+  o.protocol = protocol;
+  o.host = host;
+  o.port = site_media_port;
+  MBFakeFrame *f = [MBFakeFrame new];
+  f.securityOrigin = o;
+  f.mainFrame = main;
+  *out = -1;
+  [v webView:v.web
+      requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)o
+                            initiatedByFrame:(WKFrameInfo *)f
+                                        type:type
+                             decisionHandler:^(WKPermissionDecision d) {
+                               *out = d == WKPermissionDecisionGrant ? 1 : 0;
+                             }];
+}
+
+// A site's media capture requests: its own origin alone (its scheme's host `svc`), told as `site://svc`, only where
+// the app asked (`media_ask`, its settings past its start read whole or refused); answered once, withdrawn on a new
+// page and denied as it closes. And a person's own input on a page (mb_views_note_input) told with what it says next
+// (`input_age_ms`, -1 before any).
+static void run_site_media_and_input(void) {
+  CGRect fr = CGRectMake(0, 0, 800, 600);
+  mb_views_root_of(0, fr);
+  mb_views_use(0);
+  // settings refused: not true or false, a field of another kind, not an object, not JSON, a second line
+  for (NSString *bad in @[ @"/\n{\"media_ask\":1}", @"/\n{\"media_ask\":true,\"partition\":\"x\"}", @"/\n[true]",
+                           @"/\n{bad", @"/\n{\"media_ask\":true}\n{}", @"/a\r\n{\"media_ask\":true}" ])
+    CHECK(mb_host_view_open(3, u16(bad)) == 0);
+  int32_t plain = mb_host_view_open(3, u16(@"/"));
+  int32_t off = mb_host_view_open(3, u16(@"/\n{\"media_ask\":false}"));
+  int32_t on = mb_host_view_open(3, u16(@"/call\n{\"media_ask\":true}"));
+  CHECK(plain > 0 && off > 0 && on > 0);
+  MBNative *vp = views[@(plain)], *vf = views[@(off)], *vo = views[@(on)];
+  CHECK(!vp.mediaAsk && !vf.mediaAsk && vo.mediaAsk);
+  CHECK(vp.web.UIDelegate == vp && vo.web.UIDelegate == vo);
+  // (its start alone loaded, its settings never in its address)
+  CHECK([vo.web.URL.path isEqualToString:@"/call"] || vo.web.URL == nil);
+  if (@available(macOS 12.0, *)) {
+    int d = -1;
+    // without media_ask: denied at once, nothing said
+    [vp.said removeAllObjects];
+    site_media_request(vp, kSiteScheme, @"svc", YES, WKMediaCaptureTypeCamera, &d);
+    CHECK(d == 0 && vp.said.count == 0);
+    site_media_request(vf, kSiteScheme, @"svc", YES, WKMediaCaptureTypeCamera, &d);
+    CHECK(d == 0);
+    // another origin, a frame of another site, the scheme's other host, another scheme's svc: denied, nothing said
+    [vo.said removeAllObjects];
+    site_media_request(vo, @"https", @"evil.example", NO, WKMediaCaptureTypeMicrophone, &d);
+    CHECK(d == 0);
+    site_media_request(vo, kSiteScheme, @"svc2", YES, WKMediaCaptureTypeMicrophone, &d);
+    CHECK(d == 0);
+    site_media_request(vo, @"mbui-other", @"svc", YES, WKMediaCaptureTypeMicrophone, &d);
+    CHECK(d == 0);
+    site_media_port = 8080;  // (its own scheme and host on a port: not its own origin)
+    site_media_request(vo, kSiteScheme, @"svc", YES, WKMediaCaptureTypeMicrophone, &d);
+    site_media_port = 0;
+    CHECK(d == 0);
+    CHECK(vo.said.count == 0 && vo.mediaAsks.count == 0);
+    // its own: told as site://svc, pending till answered
+    int d1 = -1, d2 = -1, d3 = -1;
+    site_media_request(vo, kSiteScheme.uppercaseString, @"SVC", YES, WKMediaCaptureTypeCameraAndMicrophone, &d1);
+    NSDictionary *e = last_said(vo);
+    CHECK(d1 == -1 && [e[@"media_ask"] intValue] == 1 && [e[@"url"] isEqualToString:@"site://svc"]);
+    CHECK([e[@"main_frame"] boolValue] && [e[@"kinds"] isEqual:(@[ @"audio", @"video" ])]);
+    site_media_request(vo, kSiteScheme, @"svc", NO, WKMediaCaptureTypeMicrophone, &d2);
+    e = last_said(vo);
+    CHECK(d2 == -1 && [e[@"media_ask"] intValue] == 2 && ![e[@"main_frame"] boolValue] && [e[@"kinds"] isEqual:@[ @"audio" ]]);
+    mb_host_view_tell(on, 10, u16(@"1:1"));
+    CHECK(d1 == 1);
+    mb_host_view_tell(on, 10, u16(@"1:0"));  // (answered once)
+    CHECK(d1 == 1);
+    mb_host_view_tell(on, 10, u16(@"2:0"));
+    CHECK(d2 == 0 && vo.mediaAsks.count == 0);
+    // a new page: pending ones denied, withdrawn (media_gone 0)
+    site_media_request(vo, kSiteScheme, @"svc", YES, WKMediaCaptureTypeCamera, &d3);
+    CHECK(d3 == -1 && vo.mediaAsks.count == 1);
+    [vo.said removeAllObjects];
+    [vo webView:vo.web didCommitNavigation:nil];
+    CHECK(d3 == 0 && vo.mediaAsks.count == 0);
+    CHECK([last_said(vo)[@"media_gone"] intValue] == 0);
+    // its process gone: the same
+    site_media_request(vo, kSiteScheme, @"svc", YES, WKMediaCaptureTypeCamera, &d3);
+    CHECK(d3 == -1);
+    [vo webViewWebContentProcessDidTerminate:vo.web];
+    CHECK(d3 == 0 && vo.mediaAsks.count == 0);
+    // closed: denied
+    site_media_request(vo, kSiteScheme, @"svc", YES, WKMediaCaptureTypeMicrophone, &d3);
+    CHECK(d3 == -1);
+    mb_host_view_close(on);
+    CHECK(d3 == 0 && vo.web.UIDelegate == nil);
+    // a browser's answer path unchanged: a site's answer never reaches a closed one
+    mb_host_view_tell(on, 10, u16(@"5:1"));
+  }
+  mb_host_view_close(off);
+
+  // a person's input: none yet (-1); a mouse down on the page, then what it says carries how long ago (>= 0)
+  NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 600)
+                                            styleMask:NSWindowStyleMaskTitled
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+  mb_views_forget(6);
+  PView *root = mb_views_root_of(6, fr);
+  [w.contentView addSubview:root];
+  mb_views_use(6);
+  int32_t site = mb_host_view_open(3, u16(@"/"));
+  MBNative *vs = views[@(site)];
+  place(site, 100, 100);
+  CHECK(vs.box.superview == root && vs.shown);
+  MBPageSays *says = [MBPageSays new];
+  says.view = vs;
+  MBFakeScriptMessage *m = [MBFakeScriptMessage new];
+  m.fakeBody = @"hi";
+  [vs.said removeAllObjects];
+  [says userContentController:vs.web.configuration.userContentController didReceiveScriptMessage:m];
+  NSDictionary *e = last_said(vs);
+  CHECK([e[@"said"] isEqualToString:@"hi"] && [e[@"input_age_ms"] doubleValue] == -1);
+  // (a press off the page, and a mouse move over it: none)
+  NSPoint off_page = [root convertPoint:NSMakePoint(20, 20) toView:nil];
+  NSPoint on_page = [root convertPoint:NSMakePoint(150, 140) toView:nil];
+  NSEvent *(^mouse)(NSEventType, NSPoint) = ^NSEvent *(NSEventType t, NSPoint p) {
+    return [NSEvent mouseEventWithType:t location:p modifierFlags:0 timestamp:0 windowNumber:w.windowNumber
+                               context:nil eventNumber:0 clickCount:1 pressure:1];
+  };
+  mb_views_note_input(6, mouse(NSEventTypeLeftMouseDown, off_page));
+  mb_views_note_input(6, mouse(NSEventTypeMouseMoved, on_page));
+  mb_views_note_input(5, mouse(NSEventTypeLeftMouseDown, on_page));  // (another window's)
+  CHECK(!vs.hasInput);
+  // (a page that lets every press through, or under what the app draws over it: none)
+  vs.touchMode = @"through";
+  mb_views_note_input(6, mouse(NSEventTypeLeftMouseDown, on_page));
+  CHECK(!vs.hasInput);
+  vs.touchMode = @"all";
+  vs.covers = @[ @140, @130, @160, @150 ];
+  mb_views_note_input(6, mouse(NSEventTypeRightMouseDown, on_page));
+  CHECK(!vs.hasInput);
+  vs.covers = @[];
+  mb_views_note_input(6, mouse(NSEventTypeLeftMouseDown, on_page));
+  CHECK(vs.hasInput);
+  [says userContentController:vs.web.configuration.userContentController didReceiveScriptMessage:m];
+  double age = [last_said(vs)[@"input_age_ms"] doubleValue];
+  CHECK(age >= 0 && age < 2000);
+  // (its age as the host counts it: from the press to the word)
+  vs.lastInputMs = CACurrentMediaTime() * 1000.0 - 1234;
+  [says userContentController:vs.web.configuration.userContentController didReceiveScriptMessage:m];
+  age = [last_said(vs)[@"input_age_ms"] doubleValue];
+  CHECK(age >= 1234 && age < 1234 + 1000);
+  // a key down with the window's first responder in the page: noted
+  vs.hasInput = NO;
+  [w makeFirstResponder:vs.web];
+  NSEvent *key = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
+                              windowNumber:w.windowNumber context:nil characters:@"a" charactersIgnoringModifiers:@"a"
+                                 isARepeat:NO keyCode:0];
+  CHECK([w.firstResponder isKindOfClass:NSView.class] && [(NSView *)w.firstResponder isDescendantOf:vs.box]);
+  mb_views_note_input(6, key);
+  CHECK(vs.hasInput);
+  // (a key down with the first responder elsewhere: none)
+  vs.hasInput = NO;
+  [w makeFirstResponder:nil];
+  mb_views_note_input(6, key);
+  CHECK(!vs.hasInput);
+  mb_host_view_close(site);
+  mb_host_view_close(plain);
+  mb_views_forget(6);
+  mb_views_use(0);
+}
+
 int main(void) {
   @autoreleasepool {
     // (the views' own lines, vlog's on stdout, kept out of the check's)
@@ -1657,6 +1857,7 @@ int main(void) {
     run_browser_downloads();
     run_browser_set_cookies();
     run_native_view_backing();
+    run_site_media_and_input();
     fflush(stdout);
     dup2(out, 1);
     close(out);

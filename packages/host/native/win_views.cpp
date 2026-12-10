@@ -282,6 +282,11 @@ struct View {
   bool fav_watched = false;
   int media_ask_seq = 0;
   std::map<int, MediaAsk> media_asks;
+  // a page's and a site's: when a person's own input last reached it (GetTickCount64, ms: a mouse button pressed down
+  // on it, handed to it by mb_views_input; a key WebView2 offers as an accelerator while it has the focus), never a
+  // page script's; told with each `said` as its age (`input_age_ms`, -1 where none came yet)
+  double last_input_ms = 0;
+  bool has_input = false;
   std::map<UINT64, bool> nav_gestures;
   int html_len = 0;
   ComPtr<ICoreWebView2CompositionController> comp;
@@ -1380,6 +1385,10 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                 FAILED(a->get_KeyEventKind(&kind)) || FAILED(a->get_VirtualKey(&key)) ||
                 (kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN))
               return S_OK;
+            // (a person's own key on its page: WebView2's from the system's keyboard, none a script makes; plain
+            // character keys are the page's alone and never offered here)
+            view->last_input_ms = (double)GetTickCount64();
+            view->has_input = true;
             int code = key == VK_LEFT ? 3 : key == VK_RIGHT ? 4 : key == VK_UP ? 5 : key == VK_DOWN ? 6 :
                        key == VK_RETURN ? 7 : key == VK_ESCAPE ? 17 : 0;
             if (!code) {
@@ -1415,6 +1424,10 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             } else if (got) {
               std::wstring e = L"{\"said\":";
               jstr(e, text);
+              // (with how long ago a person's own input last reached it: none of a script's counted; -1 none yet)
+              double age = v->has_input ? (double)GetTickCount64() - v->last_input_ms : -1.0;
+              if (v->has_input && age < 0) age = 0;
+              e += L",\"input_age_ms\":" + std::to_wstring((long long)age);
               e += L'}';
               v->said.push_back(e);
               bool first = !v->there;
@@ -1516,10 +1529,11 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
     }
     v->dl_watched = true;
   }
-  // site camera/microphone permission requests on kind-5 browsers: always intercept to suppress WebView2's default
-  // prompt and profile persistence (`SavesInProfile = FALSE`); defer to the app when `media_ask` is enabled, else
-  // deny immediately (fail-closed). If registration fails, tear down the view rather than navigating unguarded.
-  if (v->kind == 5) {
+  // camera/microphone permission requests on kind-5 browsers and kind-3 sites: always intercept to suppress WebView2's
+  // default prompt and profile persistence (`SavesInProfile = FALSE`); defer to the app when `media_ask` is enabled
+  // (a site's: from its own host alone, told as `site://svc`), else deny immediately (fail-closed). If registration
+  // fails, tear down the view rather than navigating unguarded.
+  if (v->kind == 5 || v->kind == 3) {
     HRESULT phr = v->web->add_PermissionRequested(
         Callback<ICoreWebView2PermissionRequestedEventHandler>(
             [vid](ICoreWebView2 *, ICoreWebView2PermissionRequestedEventArgs *a) -> HRESULT {
@@ -1537,8 +1551,8 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
               bool no_save_ok =
                   SUCCEEDED(a->QueryInterface(IID_PPV_ARGS(&a3))) && a3 && SUCCEEDED(a3->put_SavesInProfile(FALSE));
               View *v = find(vid);
-              if (!handled_ok || !no_save_ok || !v || v->closed || v->kind != 5 || !v->opts.media_ask ||
-                  v->media_asks.size() >= 64 || v->media_ask_seq >= INT_MAX) {
+              if (!handled_ok || !no_save_ok || !v || v->closed || (v->kind != 5 && v->kind != 3) ||
+                  !v->opts.media_ask || v->media_asks.size() >= 64 || v->media_ask_seq >= INT_MAX) {
                 a->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
                 return S_OK;
               }
@@ -1546,7 +1560,9 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
               std::string u;
               if (SUCCEEDED(a->get_Uri(&uri)) && uri) u = utf8(uri);
               CoTaskMemFree(uri);
-              if (u.empty() || !mb_download_url_ok(u.c_str())) {
+              // (a site's: its own host alone, a frame of another origin in it denied; a browser's: an http(s) one)
+              bool own = v->kind == 3 && !u.empty() && !path_of(uri_wide(u).c_str(), kSite).empty();
+              if (v->kind == 3 ? !own : (u.empty() || !mb_download_url_ok(u.c_str()))) {
                 a->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
                 return S_OK;
               }
@@ -1562,7 +1578,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
               v->media_asks[ask] = ma;
               // Pass WebView2's validated requesting URI straight to Pion's browser_media_origin without mb_url_said
               // (mb_host_canon strips trailing DNS dots, which would conflate distinct Web origins like example.com.).
-              std::wstring wu = uri_wide(u);
+              std::wstring wu = v->kind == 3 ? std::wstring(L"site://svc") : uri_wide(u);
               std::wstring e = L"{\"media_ask\":" + std::to_wstring(ask) + L",\"url\":";
               jstr(e, wu.c_str());
               e += L",\"main_frame\":false,\"kinds\":[\"";
@@ -1649,6 +1665,16 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             return S_OK;
           }).Get(),
       &tok);
+  if (v->kind == 3) {
+    // (a site's new document cancels its pending media prompts, as a browser's)
+    v->web->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>(
+                                   [vid](ICoreWebView2 *, ICoreWebView2ContentLoadingEventArgs *) -> HRESULT {
+                                     View *v = find(vid);
+                                     if (v && !v->closed) deny_pending_media(v, true);
+                                     return S_OK;
+                                   }).Get(),
+                               &tok);
+  }
   if (v->kind == 5) {
     // (a browser's load's steps: its content coming, its document read; a new document cancels pending media prompts)
     v->web->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>(
@@ -1732,6 +1758,8 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             // (a browser's: its page's process gone or hung, said, a reload brings it back; the browser's own process
             // gone, the web view done for: said as a failure, the app closes it and opens another)
             View *bv = find(vid);
+            // (a site's: its pending media prompts withdrawn, as a browser's)
+            if (bv && bv->kind == 3 && !bv->closed) deny_pending_media(bv, true);
             if (bv && bv->kind == 5 && !bv->closed) {
               // Cancel pending media prompts on any process failure (including subframe render process exit).
               deny_pending_media(bv, true);
@@ -2365,6 +2393,20 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     return v->vid;
   }
   if (kind != 2 && kind != 3 && kind != 5) return 0;
+  // (a site's start, and its settings past a line break: ui's NativeView::site, `media_ask` alone, read whole or
+  // refused: browser_settings.h's mb_site_settings)
+  std::wstring site_start = kind == 3 ? wstr(arg) : std::wstring();
+  int site_media_ask = 0;
+  size_t snl = site_start.find(L'\n');
+  if (snl != std::wstring::npos) {
+    std::string json = utf8(site_start.c_str() + snl + 1, (int)(site_start.size() - snl - 1));
+    site_start.resize(snl);
+    if (json.find('\0') != std::string::npos || site_start.find(L'\r') != std::wstring::npos ||
+        site_start.find(L'\0') != std::wstring::npos || !mb_site_settings(json.c_str(), &site_media_ask)) {
+      vlog("view: site refused its settings");
+      return 0;
+    }
+  }
   // (a browser's address, and its settings past a line break: ui's browser_settings, `partition` and `leave_zones`)
   std::wstring first = kind == 5 ? wstr(arg) : std::wstring();
   std::string partition;
@@ -2416,7 +2458,8 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     v->profile = browser_profile(v->gen);
     vlog("view %d: open browser", v->vid);
   } else {
-    v->start = wstr(arg);
+    v->start = site_start;
+    v->opts.media_ask = site_media_ask;
     if (v->start.empty()) v->start = L"/";
     vlog("view %d: open site at %s", v->vid, utf8(v->start.c_str()).c_str());
   }
@@ -4130,11 +4173,11 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
     }
     return;
   }
-  // a browser's media capture permission answer ("<ask>:1" grant, "<ask>:0" deny)
+  // a browser's or a site's media capture permission answer ("<ask>:1" grant, "<ask>:0" deny)
   if (what == 10) {
     std::string s = utf8(t.c_str());
     int ask = 0, grant = 0;
-    if (v->kind == 5 && !v->closed && mb_browser_media_answer_parse(s.c_str(), &ask, &grant)) {
+    if ((v->kind == 5 || v->kind == 3) && !v->closed && mb_browser_media_answer_parse(s.c_str(), &ask, &grant)) {
       auto it = v->media_asks.find(ask);
       if (it != v->media_asks.end()) {
         View::MediaAsk ma = it->second;
@@ -4424,6 +4467,12 @@ extern "C" int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp) {
     hovered = 0;
   }
   if (!v || !v->comp) return 0;
+  // (a person's own press on its page: the system's mouse, none a script makes)
+  if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN ||
+      msg == WM_LBUTTONDBLCLK) {
+    v->last_input_ms = (double)GetTickCount64();
+    v->has_input = true;
+  }
   // the wheel's upright scroll over a page that gives it to the canvas (a page in a list of messages)
   if (msg == WM_MOUSEWHEEL && v->touch == "vertical") return 0;
   hovered = v->vid;

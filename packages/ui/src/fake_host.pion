@@ -1993,9 +1993,15 @@ fn FakeHost::image_free(self : FakeHost, id : Int) -> Unit {
 fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
   // (a browser's first address, its settings past it (browser_settings) aside: refused as a host refuses it, none
   // opened)
-  let (arg, settings) = if kind == 5 { fake_browser_arg(arg) } else { (arg, "") }
+  let (arg, settings) = if kind == 5 || kind == 3 { fake_browser_arg(arg) } else { (arg, "") }
   if kind == 5 && !browser_url_allowed(arg) {
     self.views.push("refused open 5 \{arg}")
+    return 0
+  }
+  // (a site's settings past its start, as its host reads them: `media_ask` alone, else none opened)
+  let site_media_ask = if kind == 3 { fake_site_settings(settings) } else { Some(false) }
+  guard site_media_ask is Some(site_media_ask) else {
+    self.views.push("refused open 3 settings")
     return 0
   }
   let read = if kind == 5 { fake_browser_settings(settings) } else { Some(fake_browser_settings_none()) }
@@ -2006,6 +2012,12 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
   self.view_ids += 1
   self.views.push("open \{self.view_ids} \{kind} \{utf16::len(arg)}")
   self.view_kinds.set(self.view_ids, kind)
+  if kind == 3 {
+    self.site_medias.set(self.view_ids, FakeSiteMedia::{ media_ask: site_media_ask, seq: 0, asks: collections::ordered_map_new(), answers: [] })
+    if settings != "" {
+      self.views.push("site \{self.view_ids} settings \{settings}")
+    }
+  }
   if kind == 5 {
     // (a partition being deleted from the device (dropped, its old browsers not all closed, or its store not deleted
     // yet): a browser of it asked to keep it on the device has the run's store of it instead, never the old one;
@@ -2079,6 +2091,41 @@ struct FakeBrowser {
   mut progress : Double
   finds : Array[String]
   mut stops : Int
+}
+
+///|
+/// A fake site's (kind 3) media capture requests: whether the app asked for them (`media_ask`), the last ask id given,
+/// those pending and the answers its host had, in order (a withdrawn or closed one's a deny).
+struct FakeSiteMedia {
+  media_ask : Bool
+  mut seq : Int
+  asks : collections::OrderedMap[Int, Bool]
+  answers : Array[(Int, Bool)]
+}
+
+///|
+/// A site's settings past its start (ui's NativeView::site: `{"media_ask":true}`) as a host reads them: whether it asks
+/// for its media capture requests; None where refused (not one JSON object, a field other than `media_ask`, or one not
+/// true or false), opening no view.
+fn fake_site_settings(settings : String) -> Option[Bool] {
+  guard settings != "" else { return Some(false) }
+  // (no control character in it, raw, as every host reads it)
+  for i in 0..<utf16::len(settings) {
+    if utf16::code_unit_at(settings, i).to_int() < 0x20 {
+      return None
+    }
+  }
+  guard (match codec::parse_json(settings) { Ok(v) => Some(v), Err(_) => None }) is Some(.Object(m)) else { return None }
+  for k in m.keys() {
+    if k != "media_ask" {
+      return None
+    }
+  }
+  match m.get("media_ask") {
+    Option::Some(.True) => Some(true)
+    Option::Some(.False) | Option::None => Some(false)
+    _ => None
+  }
 }
 
 ///|
@@ -2327,6 +2374,18 @@ fn FakeHost::view_close(self : FakeHost, id : Int) -> Unit {
     Option::None => ()
   }
   self.browsers.remove(id)
+  // (a site's pending media asks denied as it closes, as its host does)
+  match self.site_medias.get(id) {
+    Some(sm) => {
+      for ask in sm.asks.keys() {
+        sm.answers.push((ask, false))
+        self.views.push("site \{id} media \{ask} deny closed")
+      }
+      sm.asks.clear()
+    }
+    Option::None => ()
+  }
+  self.site_medias.remove(id)
   // (the last browser of a partition whose deletion waited on it closed: deleted now)
   match closed {
     Some(b) if b.persistent && self.browser_deleting.contains(b.partition) => {
@@ -2479,6 +2538,22 @@ fn FakeHost::view_tell(self : FakeHost, id : Int, what : Int, text : String) -> 
           // (answer to an ask id that was not pending in fake host, e.g. synthetic browser_says fail-closed deny)
           b.media_answers.push((ask, grant))
           self.views.push("browser \{id} media \{ask} " + (if grant { "grant" } else { "deny" }) + " unpending")
+        }
+        Option::None => ()
+      }
+      return
+    }
+    _ => ()
+  }
+  // (a site's media capture answer, as its host takes it)
+  match self.site_medias.get(id) {
+    Some(sm) if what == 10 => {
+      match fake_parse_media_answer(text) {
+        Some((ask, grant)) => {
+          let pending = sm.asks.contains(ask)
+          sm.asks.remove(ask)
+          sm.answers.push((ask, grant))
+          self.views.push("site \{id} media \{ask} " + (if grant { "grant" } else { "deny" }) + (if pending { "" } else { " unpending" }))
         }
         Option::None => ()
       }

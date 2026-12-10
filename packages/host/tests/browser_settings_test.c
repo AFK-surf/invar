@@ -1,5 +1,5 @@
 // packages/host/native/browser_settings.h, url_parts.h and download_guard.h: a browser's settings (view_open kind 5)
-// read whole or refused, as Linux's and Windows' hosts read them; zones matched as hosts are (IPv6 in any form, IP
+// and a site's (kind 3) read whole or refused, as Linux's and Windows' hosts read them; zones matched as hosts are (IPv6 in any form, IP
 // zones exact); what a log says of an address; which downloads are told and the names they are told with.
 //   cc -Wall -Wextra -Werror -Wno-unused-function -Ipackages/host/native
 //     packages/host/tests/browser_settings_test.c -o target/browser_settings_test && target/browser_settings_test
@@ -505,6 +505,21 @@ int main(void) {
     CHECK(jq == "\"a\\\"b\\\\c\\n\"");
   }
 #endif
+  // a site's settings (view_open kind 3): `media_ask` true or false alone, read whole or refused
+  {
+    int ma = -1;
+    CHECK(mb_site_settings("{\"media_ask\":true}", &ma) && ma == 1);
+    CHECK(mb_site_settings(" {\"media_ask\":false} ", &ma) && ma == 0);
+    CHECK(mb_site_settings("{}", &ma) && ma == 0);
+    const char *bad[] = {"{\"media_ask\":1}", "{\"media_ask\":\"true\"}", "{\"media_ask\":true,\"x\":1}",
+                         "{\"partition\":\"a\"}", "[true]", "{\"media_ask\":true}x", "{bad", "", "null",
+                         "{\"media_ask\":true}\n{}", NULL};
+    for (int i = 0; bad[i]; i++) {
+      ma = -1;
+      CHECK(!mb_site_settings(bad[i], &ma) && ma == 0);
+    }
+    CHECK(!mb_site_settings(NULL, &ma) && ma == 0);
+  }
   if (failed) return 1;
   printf("browser_settings_test: ok\n");
   return 0;

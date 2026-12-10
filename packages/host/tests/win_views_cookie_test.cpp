@@ -7,6 +7,8 @@
 //           0-tab ephemeral InPrivate anchor write/get/drop).
 //   Part 3: Deterministic DirectComposition doubles (a web view's solid backing under its content from its open:
 //           made, drawn on a real WARP device at a surface's atlas offset, placed, recoloured, rebuilt, let go of).
+//   Part 4: A site's media capture requests on the same doubles (its settings read whole or refused, its pending
+//           asks answered once by view_tell 10, withdrawn and denied as it closes).
 #include "../native/win_views.cpp"
 
 #include <atomic>
@@ -1497,6 +1499,107 @@ static void test_native_view_backing(void) {
   g_bg_dev = NULL;
 }
 
+// ---- Part 4: a site's media capture requests (its settings, its answers, its pending ones denied) ----
+class FakeDeferral : public ICoreWebView2Deferral {
+ public:
+  FakeUnk u;
+  int completes = 0;
+  FAKE_IUNKNOWN(FakeDeferral)
+  HRESULT STDMETHODCALLTYPE Complete(void) override {
+    completes++;
+    return S_OK;
+  }
+};
+
+static void test_site_media(void) {
+  // a site's settings, as every host reads them: `media_ask` true or false alone
+  {
+    int ma = -1;
+    CHECK(mb_site_settings("{\"media_ask\":true}", &ma) && ma == 1);
+    CHECK(mb_site_settings("{}", &ma) && ma == 0);
+    const char *bad[] = {"{\"media_ask\":1}", "{\"media_ask\":true,\"x\":1}", "[true]", "{bad", "", NULL};
+    for (int i = 0; bad[i]; i++) CHECK(!mb_site_settings(bad[i], &ma) && ma == 0);
+  }
+  D3D_FEATURE_LEVEL fl;
+  HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &g_bg_dev, &fl,
+                                 &g_bg_ctx);
+  CHECK(SUCCEEDED(hr) && g_bg_dev && g_bg_ctx);
+  if (FAILED(hr) || !g_bg_dev || !g_bg_ctx) return;
+  FakeDComp dcomp;
+  FakeVisual *root = new FakeVisual;
+  g_fake_visuals.push_back(root);
+  int saved_env_state = env_state, saved_runtime = runtime;
+  runtime = 1;
+  env_state = 1;
+  g_stub_dcomp = &dcomp;
+  g_stub_ctx = g_bg_ctx;
+  g_stub_under = static_cast<IDCompositionVisual *>(root);
+
+  size_t before = views.size();
+  const char *refused[] = {"/\n{\"media_ask\":1}", "/\n{\"media_ask\":true,\"partition\":\"a\"}", "/\n[true]",
+                           "/\n{bad", "/a\r\n{\"media_ask\":true}", NULL};
+  for (int i = 0; refused[i]; i++) {
+    U16Arg a(refused[i]);
+    CHECK(mb_host_view_open(3, a.ptr()) == 0);
+  }
+  CHECK(views.size() == before);
+  U16Arg a_plain("/"), a_on("/call\n{\"media_ask\":true}"), a_page("<p>hi</p>");
+  int plain = mb_host_view_open(3, a_plain.ptr());
+  int on = mb_host_view_open(3, a_on.ptr());
+  int page = mb_host_view_open(2, a_page.ptr());
+  View *vp = find(plain), *vo = find(on), *vg = find(page);
+  CHECK(vp && vo && vg);
+  if (vp && vo && vg) {
+    CHECK(vp->kind == 3 && !vp->opts.media_ask && vp->start == L"/");
+    CHECK(vo->kind == 3 && vo->opts.media_ask && vo->start == L"/call");
+    CHECK(!vo->has_input && !vg->has_input);
+    // its pending asks answered once (view_tell 10), a page's never taken as one
+    FakeDeferral d1, d2, d3, dp;
+    View::MediaAsk m1, m2, m3, mp;
+    m1.deferral = &d1, m2.deferral = &d2, m3.deferral = &d3, mp.deferral = &dp;
+    vo->media_asks[1] = m1;
+    vo->media_asks[2] = m2;
+    vg->media_asks[1] = mp;
+    U16Arg grant1("1:1"), deny1("1:0"), bogus("x:1");
+    mb_host_view_tell(on, 10, grant1.ptr());
+    CHECK(d1.completes == 1 && vo->media_asks.count(1) == 0 && vo->media_asks.size() == 1);
+    mb_host_view_tell(on, 10, deny1.ptr());
+    mb_host_view_tell(on, 10, bogus.ptr());
+    CHECK(d1.completes == 1 && d2.completes == 0);
+    mb_host_view_tell(page, 10, grant1.ptr());
+    CHECK(dp.completes == 0 && vg->media_asks.size() == 1);
+    vg->media_asks.clear();
+    // withdrawn (a new page, its process gone): denied, told
+    vo->said.clear();
+    deny_pending_media(vo, true);
+    CHECK(d2.completes == 1 && vo->media_asks.empty());
+    CHECK(!vo->said.empty() && vo->said.back() == L"{\"media_gone\":0}");
+    // closed with one pending: denied
+    vo->media_asks[3] = m3;
+    mb_host_view_close(on);
+    CHECK(d3.completes == 1);
+  }
+  mb_host_view_close(plain);
+  mb_host_view_close(page);
+  g_stub_dcomp = g_stub_ctx = g_stub_under = NULL;
+  env_state = saved_env_state;
+  runtime = saved_runtime;
+  told.clear();
+  stoods.clear();
+  for (FakeSurface *fs : g_fake_surfaces) delete fs;
+  for (FakeScale *fs : g_fake_scales) delete fs;
+  for (FakeRectClip *c : g_fake_clips) delete c;
+  for (FakeVisual *f : g_fake_visuals) delete f;
+  g_fake_surfaces.clear();
+  g_fake_scales.clear();
+  g_fake_clips.clear();
+  g_fake_visuals.clear();
+  g_bg_ctx->Release();
+  g_bg_dev->Release();
+  g_bg_ctx = NULL;
+  g_bg_dev = NULL;
+}
+
 static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
   if (ep && ep->ExceptionRecord) {
     fprintf(stderr, "win_views_cookie_test: UNHANDLED EXCEPTION 0x%08lx at %p\n",
@@ -1516,7 +1619,9 @@ int main(void) {
   test_com_double_invariants();
   printf("win_views_cookie_test: Part 1 done (failed=%d), running Part 3 (web view backing doubles)...\n", g_failed);
   test_native_view_backing();
-  printf("win_views_cookie_test: Part 3 done (failed=%d), running Part 2 (live WebView2)...\n", g_failed);
+  printf("win_views_cookie_test: Part 3 done (failed=%d), running Part 4 (site media doubles)...\n", g_failed);
+  test_site_media();
+  printf("win_views_cookie_test: Part 4 done (failed=%d), running Part 2 (live WebView2)...\n", g_failed);
   test_live_webview2_e2e();
   printf("win_views_cookie_test: Part 2 done (failed=%d), tearing down COM...\n", g_failed);
   // Release all static WebView2 ComPtrs BEFORE CoUninitialize() so process exit destructors

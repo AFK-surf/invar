@@ -126,6 +126,28 @@ static inline int mb_browser_settings_opts(const char *json, char **partition, c
   return ok;
 }
 
+// A site's settings (@hostapi.view_open kind 3: what its `arg` holds past its start and a line break, ui's
+// NativeView::site: `{"media_ask":true}`), read as every host reads them: one JSON object and nothing after it, no
+// control character in it, `media_ask` (if there) true or false and no other field. 1 with it in `media_ask`, or 0
+// where refused (the view never opened).
+static inline int mb_site_settings(const char *json, int *media_ask) {
+  *media_ask = 0;
+  if (!json || mb_text_has_control(json)) return 0;
+  const char *p = json;
+  jv o;
+  int ok = jparse(&p, &o, 0) && o.kind == 'o';
+  if (ok) {
+    jws(&p);
+    ok = *p == 0;
+  }
+  for (int i = 0; ok && i < o.n; i++)
+    if (strcmp(o.keys[i], "media_ask") != 0) ok = 0;
+  if (ok) ok = mb_bs_flag(jget(&o, "media_ask"), media_ask);
+  if (!ok) *media_ask = 0;
+  jv_free(&o);
+  return ok;
+}
+
 // `json` read into `partition` and `zones` alone (mb_browser_settings_opts, its other fields checked all the same).
 static inline int mb_browser_settings(const char *json, char **partition, char ***zones, size_t *nz) {
   return mb_browser_settings_opts(json, partition, zones, nz, NULL);

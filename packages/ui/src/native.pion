@@ -93,6 +93,9 @@ pub struct NativeView {
   priv media_ask : Option[(Int, String, Bool, Array[String]) -> Unit]
   priv media_gone : Option[(Int) -> Unit]
   priv media_asks : collections::OrderedMap[Int, Bool]
+  // (a page's or a site's: how long before its last `said` a person's own input (a real pointer, touch or key press,
+  // as its host saw it: never a script's) last reached its view, in ms; -1 none yet, or no host's word of it)
+  priv mut last_said_input_age_ms : Double
   priv mut progress : Double
   priv mut hovered : String
   priv mut told_background : Int64
@@ -264,6 +267,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     media_ask: media_ask,
     media_gone: media_gone,
     media_asks: collections::ordered_map_new(),
+    last_said_input_age_ms: -1.0,
     progress: 0.0,
     hovered: "",
     told_background: background,
@@ -372,12 +376,40 @@ pub fn NativeView::page(html : String, said? : (String) -> Unit) -> NativeView {
 /// one whose page reads it so slowly that more than `site_backlog_max` of it waits is stopped with `too_slow` (the
 /// app's words for each: a person may read them on the page), and let go of (its `when_gone`); in the browser's frame
 /// it waits as a browser's request does.
-pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit, leave? : (String) -> Unit, said? : (String) -> Unit, no_answer? : String, too_slow? : String) -> NativeView {
+/// `media_ask`, where given, delegates the site's own camera/microphone permission requests (`getUserMedia`) to the
+/// app instead of denying them (fail-closed: without it every request is denied, no system prompt shown), with the
+/// same arguments and answer as a browser's (`NativeView::browser`'s `media_ask`, `NativeView::media_answer`): its
+/// origin always `"site://svc"`, each host checking the request comes from the site's own host itself (Apple's scheme
+/// of its own, host `svc`; Windows' and Android's intercepted host; Linux's scheme of its own) and denying any other,
+/// a frame of another origin in it included. `media_gone` is told of the asks its host withdraws (a new page
+/// committed, its process gone), as a browser's. A `start` with a line break, carriage return or NUL in it opens none
+/// (`page_error` says why).
+pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit, leave? : (String) -> Unit, said? : (String) -> Unit, media_ask? : (Int, String, Bool, Array[String]) -> Unit, media_gone? : (Int) -> Unit, no_answer? : String, too_slow? : String) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let no_answer = match no_answer { Some(v) => v, None => "no answer in 60 s" }
   let too_slow = match too_slow { Some(v) => v, None => "read too slowly: stopped" }
 
-  NativeView::make(3, start, Option::None, serve=Some(serve), leave=fn(u, _) { leave(u) }, said=said, no_answer=no_answer, too_slow=too_slow)
+  // (a start with a line break in it would be read by its host as settings past it: none opened, whatever was asked)
+  let refused = if site_start_ok(start) { "" } else { "blocked: a site start with a line break or NUL in it" }
+  match media_ask {
+    Option::None => NativeView::make(3, start, Option::None, serve=Some(serve), leave=fn(u, _) { leave(u) }, said=said, no_answer=no_answer, too_slow=too_slow, refused=refused, path=start)
+    Some(_) => {
+      NativeView::make(3, start + "\n{\"media_ask\":true}", Option::None, serve=Some(serve), leave=fn(u, _) { leave(u) }, said=said, no_answer=no_answer, too_slow=too_slow, refused=refused, path=start, media_ask=media_ask, media_gone=media_gone)
+    }
+  }
+}
+
+///|
+/// Whether a site's `start` may carry settings past it (no line break, carriage return or NUL in it).
+fn site_start_ok(start : String) -> Bool {
+  let n = utf16::len(start)
+  for i in 0..<n {
+    let c = utf16::code_unit_at(start, i).to_int()
+    if c == 0x0A || c == 0x0D || c == 0 {
+      return false
+    }
+  }
+  true
 }
 
 ///|
@@ -1355,15 +1387,34 @@ pub fn NativeView::clear_find(self : NativeView) -> Unit {
 }
 
 ///|
-/// Answers a pending site media capture permission request (`ask`, from `NativeView::browser`'s `media_ask` callback)
-/// via `view_tell 10` (`"<ask>:1"` to grant, `"<ask>:0"` to deny). Duplicate, unknown, or post-close answers are
-/// safely ignored.
+/// Answers a pending site media capture permission request (`ask`, from `NativeView::browser`'s or
+/// `NativeView::site`'s `media_ask` callback) via `view_tell 10` (`"<ask>:1"` to grant, `"<ask>:0"` to deny).
+/// Duplicate, unknown, or post-close answers are safely ignored.
 pub fn NativeView::media_answer(self : NativeView, ask : Int, grant : Bool) -> Unit {
-  if self.kind != 5 || self.id == 0 || self.closed || ask <= 0 || !self.media_asks.contains(ask) {
+  if (self.kind != 5 && self.kind != 3) || self.id == 0 || self.closed || ask <= 0 || !self.media_asks.contains(ask) {
     return
   }
   self.media_asks.remove(ask)
   h_view_tell(self.id, 10, "\{ask}:" + (if grant { "1" } else { "0" }))
+}
+
+///|
+/// How long before the last word a page's or a site's scripts said to the app (`said`) a person's own input last
+/// reached its view, in ms, as its host saw it: a real mouse button or key pressed down on it (macOS, Windows, Linux,
+/// Android), a finger touching down on it (iOS, Android, Linux), never anything its page's scripts can make. -1 where
+/// none had come by then (or its host does not say it; the browser's frames never do). Read within `said`, it is the
+/// word being heard's.
+pub fn NativeView::last_input_age_ms(self : NativeView) -> Double {
+  self.last_said_input_age_ms
+}
+
+///|
+/// Whether the last word a page's or a site's scripts said to the app (`said`) came within `window_ms` (default 5 s)
+/// of a person's own input reaching its view (`last_input_age_ms`): a gesture its page cannot forge, to gate what only
+/// a person's act should set off (going full screen, opening a prompt). False where no input had come, or `window_ms`
+/// is negative.
+pub fn NativeView::user_activated(self : NativeView, window_ms~ : Double = 5000.0) -> Bool {
+  window_ms >= 0.0 && self.last_said_input_age_ms >= 0.0 && self.last_said_input_age_ms <= window_ms
 }
 
 ///|
@@ -2361,6 +2412,13 @@ fn NativeView::take_site(self : NativeView) -> Unit {
       .Object(m) if v.kind == 5 && m.contains("said") => continue
       .Object(m) if m.get("said") is Option::Some(String(words)) => {
         heard = true
+        // (how long ago a person's own input reached the view, as its host saw it: set before `said` hears it, so that
+        // `last_input_age_ms` / `user_activated` within it are this word's; anything but a whole, finite, non-negative
+        // number of ms none (-1))
+        v.last_said_input_age_ms = match m.get("input_age_ms") {
+          Option::Some(.Number(n, _)) if n >= 0.0 && n <= 1.0e15 => n
+          _ => -1.0
+        }
         match v.said {
           Some(f) => f(words)
           Option::None => ()
@@ -2435,13 +2493,14 @@ fn NativeView::take_site(self : NativeView) -> Unit {
       // (a site media capture permission request: validated again here; strict positive integer ask id, normalized
       // origin, and audio/video kinds alone; unknown kinds, disallowed URLs, or missing handler immediately send a
       // fail-closed deny so the host never leaks a pending deferral/callback)
-      .Object(m) if v.kind == 5 && m.contains("media_ask") => {
+      .Object(m) if (v.kind == 5 || v.kind == 3) && m.contains("media_ask") => {
         let ask = match m.get("media_ask") {
           Option::Some(.Number(n, _)) if n.floor() == n && n >= 1.0 && n <= 2147483647.0 => n.to_int()
           _ => 0
         }
         let u = str("url")
-        let origin = browser_media_origin(u)
+        // (a site's: its own origin alone, as its host checked and named it; a browser's: an http(s) origin)
+        let origin = if v.kind == 3 { if u == "site://svc" { u } else { "" } } else { browser_media_origin(u) }
         let main_frame = m.get("main_frame") is Option::Some(.True)
         let mut has_audio = false
         let mut has_video = false
@@ -2483,7 +2542,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
       }
       // (a pending media permission request withdrawn by the host: `media_gone: ask` for one request, or `media_gone: 0`
       // for bulk cancellation on navigation commit / render-process termination)
-      .Object(m) if v.kind == 5 && m.contains("media_gone") => {
+      .Object(m) if (v.kind == 5 || v.kind == 3) && m.contains("media_gone") => {
         match m.get("media_gone") {
           Option::Some(.Number(n, _)) if n.floor() == n && n >= 0.0 && n <= 2147483647.0 => {
             let ask = n.to_int()

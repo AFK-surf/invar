@@ -610,6 +610,11 @@ void mb_views_forget(int wid) {
 @property(nonatomic) BOOL mediaAsk;
 @property(nonatomic) int32_t mediaAskSeq;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, void (^)(BOOL)> *mediaAsks;
+// a page's and a site's: when a person's own input last reached it (CACurrentMediaTime, ms: a real mouse button or key
+// pressed down on it on macOS, mb_views_note_input; a finger touching down on it on iOS, MBInputNote), never a page
+// script's; told with each `said` as its age (`input_age_ms`, -1 where none came yet)
+@property(nonatomic) double lastInputMs;
+@property(nonatomic) BOOL hasInput;
 // a page's and a site's: the scripts the app sent (view_tell 1), waiting for the page there (loaded, or said something
 // since it started); who takes a finger on it (view_tell 2: "all", "through", "pinch", "vertical") and the slop; how
 // long a site's request waits for its head before the app is told (view_tell 3); where the app draws what takes a press
@@ -1413,9 +1418,9 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   [self say:@{@"download" : s, @"name" : @(clean) ?: @""}];
 }
 
-// Site camera/microphone permission request (kind 5 only): fail-closed deny unless the app opted into `media_ask`,
-// the requesting frame's effective securityOrigin is a valid http(s) origin, and pending asks are under the per-view
-// cap. Every decisionHandler is guaranteed to be called once (via `view_tell 10`, navigation commit, process exit, or
+// Site camera/microphone permission request (a browser's, kind 5, or a site's, kind 3): fail-closed deny unless the
+// app opted into `media_ask`, the requesting frame's effective securityOrigin is a valid http(s) origin (a browser's)
+// or the site's own (its scheme's host `svc`, a site's), and pending asks are under the per-view cap. Every decisionHandler is guaranteed to be called once (via `view_tell 10`, navigation commit, process exit, or
 // view close).
 - (void)webView:(WKWebView *)wv
     requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
@@ -1426,25 +1431,36 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   (void)wv;
   (void)origin;  // topLevelOrigin; attribute to the requesting frame's effective securityOrigin instead
   WKSecurityOrigin *reqOrigin = frame ? frame.securityOrigin : nil;
-  if (self.kind != 5 || self.closed || !self.mediaAsk || !frame || !reqOrigin) {
+  if ((self.kind != 5 && self.kind != 3) || self.closed || !self.mediaAsk || !frame || !reqOrigin) {
     decisionHandler(WKPermissionDecisionDeny);
     return;
   }
   NSString *scheme = reqOrigin.protocol.lowercaseString;
   NSString *host = reqOrigin.host.lowercaseString;
-  if (!([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) || !host.length) {
-    decisionHandler(WKPermissionDecisionDeny);
-    return;
-  }
-  NSString *fmtHost = ([host containsString:@":"] && ![host hasPrefix:@"["]) ? [NSString stringWithFormat:@"[%@]", host] : host;
-  NSInteger port = reqOrigin.port;
-  BOOL defaultPort = port <= 0 || ([scheme isEqualToString:@"http"] && port == 80) || ([scheme isEqualToString:@"https"] && port == 443);
-  NSString *url = defaultPort ? [NSString stringWithFormat:@"%@://%@", scheme, fmtHost]
-                              : [NSString stringWithFormat:@"%@://%@:%ld", scheme, fmtHost, (long)port];
-  const char *cs = url.UTF8String;
-  if (!cs || !mb_download_url_ok(cs)) {
-    decisionHandler(WKPermissionDecisionDeny);
-    return;
+  NSString *url = nil;
+  if (self.kind == 3) {
+    // (a site's: its own scheme's own host alone, told as `site://svc`, never the platform's scheme; any other
+    // origin, a frame of another site in it included, denied)
+    if (![scheme isEqualToString:kSiteScheme.lowercaseString] || ![host isEqualToString:@"svc"] || reqOrigin.port != 0) {
+      decisionHandler(WKPermissionDecisionDeny);
+      return;
+    }
+    url = @"site://svc";
+  } else {
+    if (!([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) || !host.length) {
+      decisionHandler(WKPermissionDecisionDeny);
+      return;
+    }
+    NSString *fmtHost = ([host containsString:@":"] && ![host hasPrefix:@"["]) ? [NSString stringWithFormat:@"[%@]", host] : host;
+    NSInteger port = reqOrigin.port;
+    BOOL defaultPort = port <= 0 || ([scheme isEqualToString:@"http"] && port == 80) || ([scheme isEqualToString:@"https"] && port == 443);
+    url = defaultPort ? [NSString stringWithFormat:@"%@://%@", scheme, fmtHost]
+                      : [NSString stringWithFormat:@"%@://%@:%ld", scheme, fmtHost, (long)port];
+    const char *cs = url.UTF8String;
+    if (!cs || !mb_download_url_ok(cs)) {
+      decisionHandler(WKPermissionDecisionDeny);
+      return;
+    }
   }
   NSArray<NSString *> *kinds = nil;
   switch (type) {
@@ -1551,6 +1567,7 @@ static void refuse_download(MBNative *v, WKDownload *d) {
 
 // A browser's page's process ended (a crash, the system took its memory): said, not a blank page.
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)wv {
+  if (self.kind == 3 && !self.closed) [self denyPendingMediaNotify:YES];
   if (self.kind != 5 || self.closed) return;
   [self denyPendingMediaNotify:YES];
   self.pageIcon = @"";
@@ -1591,6 +1608,8 @@ static NSString *const kBrowserIconJS =
   if (self.kind == 5 && !self.closed) {
     self.pageIcon = @"";
     self.iconGen++;
+    [self denyPendingMediaNotify:YES];
+  } else if (self.kind == 3 && !self.closed) {
     [self denyPendingMediaNotify:YES];
   }
 }
@@ -2006,7 +2025,9 @@ static MBNative *open_video(int32_t vid, NSString *mime) {
 - (void)userContentController:(WKUserContentController *)uc didReceiveScriptMessage:(WKScriptMessage *)m {
   MBNative *v = self.view;
   if (!v || v.closed || ![m.body isKindOfClass:NSString.class]) return;
-  [v say:@{@"said" : m.body}];
+  // (with how long ago a person's own input last reached it: none of a script's counted; -1 where none came yet)
+  double age = v.hasInput ? fmax(0.0, CACurrentMediaTime() * 1000.0 - v.lastInputMs) : -1.0;
+  [v say:@{@"said" : m.body, @"input_age_ms" : @(age)}];
   BOOL first = !v.there;
   v.there = YES;
   if (first && v.mediaSuspended && v.web) {
@@ -2147,9 +2168,44 @@ static MBNative *open_web(int32_t vid, NSString *html) {
 }
 @end
 
-static MBNative *open_site(int32_t vid, NSString *start) {
+static BOOL browser_flag_ok(id x);
+
+// A site's settings past its start and a line break (ui's NativeView::site: `{"media_ask":true}`): one JSON object
+// whose `media_ask` (if there) is true or false and nothing else in it (browser_settings.h's mb_site_settings, the same
+// rule); NO where refused (the view not opened).
+static BOOL site_arg(NSString *arg, NSString **start, BOOL *mediaAsk) {
+  *start = arg;
+  *mediaAsk = NO;
+  NSRange nl = [arg rangeOfString:@"\n"];
+  if (nl.location == NSNotFound) return YES;
+  NSString *head = [arg substringToIndex:nl.location], *rest = [arg substringFromIndex:NSMaxRange(nl)];
+  for (NSUInteger i = 0; i < head.length; i++)
+    if ([head characterAtIndex:i] == '\r' || [head characterAtIndex:i] == 0) return NO;
+  for (NSUInteger i = 0; i < rest.length; i++)
+    if ([rest characterAtIndex:i] < 0x20) return NO;
+  NSData *d = [rest dataUsingEncoding:NSUTF8StringEncoding];
+  id o = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+  if (![o isKindOfClass:NSDictionary.class]) return NO;
+  for (id k in (NSDictionary *)o)
+    if (![k isEqual:@"media_ask"]) return NO;
+  id ma = o[@"media_ask"];
+  if (!browser_flag_ok(ma)) return NO;
+  *start = head;
+  *mediaAsk = [ma boolValue];
+  return YES;
+}
+
+static MBNative *open_site(int32_t vid, NSString *arg) {
   CFTimeInterval made_from = CACurrentMediaTime();
+  NSString *start = nil;
+  BOOL mediaAsk = NO;
+  if (!site_arg(arg, &start, &mediaAsk)) {
+    vlog(@"view %d: site refused its settings", vid);
+    return nil;
+  }
   MBNative *v = [MBNative new];
+  v.mediaAsk = mediaAsk;
+  v.mediaAsks = [NSMutableDictionary new];
   WKWebViewConfiguration *c = page_config(v);
   v.reqs = [NSMutableDictionary new];
   v.scale = 1;
@@ -2163,6 +2219,8 @@ static MBNative *open_site(int32_t vid, NSString *start) {
 #endif
   WKWebView *wv = [[WKWebView alloc] initWithFrame:CGRectZero configuration:c];
   wv.navigationDelegate = v;
+  // (its media capture requests denied unless the app asked for them, `media_ask`; a new window none, as without one)
+  wv.UIDelegate = v;
 #if TARGET_OS_OSX
   if (@available(macOS 12.0, *)) wv.underPageBackgroundColor = NSColor.whiteColor;
 #else
@@ -3253,6 +3311,33 @@ static MBNative *open_stream_view(int32_t vid, int32_t sid) {
 
 static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind == 5; }
 
+#if TARGET_OS_IOS
+// A finger touching down on a page (iOS): noted on it (lastInputMs), as a person's own input, and told with what it
+// says next (`input_age_ms`). It never recognizes anything, holds no touch back and cancels none: the page and the
+// app have every touch as before. UIKit's touches alone come here, none a page's script makes.
+@interface MBInputNote : UIGestureRecognizer
+@property(nonatomic, weak) MBNative *page;
+@end
+@implementation MBInputNote
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  MBNative *v = self.page;
+  if (v && !v.closed) {
+    v.lastInputMs = CACurrentMediaTime() * 1000.0;
+    v.hasInput = YES;
+  }
+  self.state = UIGestureRecognizerStateFailed;
+}
+- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)g {
+  (void)g;
+  return NO;
+}
+- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)g {
+  (void)g;
+  return NO;
+}
+@end
+#endif
+
 static void set_page_muted(WKWebView *wv, BOOL muted) {
 #if TARGET_OS_OSX
   if (!wv) return;
@@ -3378,6 +3463,14 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   if (is_page(v)) {
     v.bg = new_bg_view();
     [v.box addSubview:v.bg];
+#if TARGET_OS_IOS
+    MBInputNote *note = [[MBInputNote alloc] initWithTarget:nil action:nil];
+    note.page = v;
+    note.cancelsTouchesInView = NO;
+    note.delaysTouchesBegan = NO;
+    note.delaysTouchesEnded = NO;
+    [v.box addGestureRecognizer:note];
+#endif
   }
   [v.box addSubview:v.content];
   sync_bg_view(v);
@@ -3686,8 +3779,9 @@ void mb_host_view_close(int32_t vid) {
     if (v.browserWatched) {
       for (NSString *k in browser_watched()) [v.web removeObserver:v forKeyPath:k context:kBrowser];
       v.browserWatched = NO;
-      v.web.UIDelegate = nil;
     }
+    // (a browser's and a site's: its delegate let go of, nothing asked of it once closed)
+    if (v.kind == 5 || v.kind == 3) v.web.UIDelegate = nil;
     v.web.navigationDelegate = nil;
     [v.web.configuration.userContentController removeScriptMessageHandlerForName:@"mbui"];
     [v.web loadHTMLString:@"" baseURL:nil];
@@ -4130,10 +4224,10 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
     }
     return;
   }
-  // a browser's media capture permission answer ("<ask>:1" grant, "<ask>:0" deny)
+  // a browser's or a site's media capture permission answer ("<ask>:1" grant, "<ask>:0" deny)
   if (what == 10) {
     int ask = 0, grant = 0;
-    if (v.kind == 5 && !v.closed && mb_browser_media_answer_parse(t.UTF8String, &ask, &grant)) {
+    if ((v.kind == 5 || v.kind == 3) && !v.closed && mb_browser_media_answer_parse(t.UTF8String, &ask, &grant)) {
       void (^cb)(BOOL) = v.mediaAsks[@(ask)];
       if (cb) {
         [v.mediaAsks removeObjectForKey:@(ask)];
@@ -4239,6 +4333,41 @@ int mb_views_owns_view(id view) {
     if ([nv isDescendantOf:v.box]) return 1;
   }
   return 0;
+}
+
+// A person's own input on window `wid` (mac_app.m, as its window is sent the event, before anything else has it): a
+// mouse button pressed down on a page (the one on top at that point, shown, not under what the app draws over it that
+// takes a press, not one that lets every press through) or a key pressed down while the window's first responder is
+// in a page, noted on that page (lastInputMs) and told with what it says next (`input_age_ms`). Nothing a page's
+// script does comes here: AppKit's events alone.
+void mb_views_note_input(int wid, id event) {
+  NSEvent *e = [event isKindOfClass:NSEvent.class] ? (NSEvent *)event : nil;
+  if (wid < 0 || wid >= MB_WINS || !e) return;
+  PView *root = views_roots[wid];
+  if (!root || !root.window || e.window != root.window) return;
+  NSEventType t = e.type;
+  MBNative *hit = nil;
+  if (t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown || t == NSEventTypeOtherMouseDown) {
+    NSPoint q = [root convertPoint:e.locationInWindow fromView:nil];
+    PView *prev = views_root;
+    views_root = root;
+    hit = page_at(q.x, q.y);
+    views_root = prev;
+    if (hit && [hit.touchMode isEqualToString:@"through"]) hit = nil;
+  } else if (t == NSEventTypeKeyDown) {
+    NSResponder *fr = root.window.firstResponder;
+    if (![fr isKindOfClass:NSView.class]) return;
+    for (MBNative *v in views.allValues) {
+      if (!is_page(v) || v.closed || !v.shown || v.box.superview != root) continue;
+      if ([(NSView *)fr isDescendantOf:v.box]) {
+        hit = v;
+        break;
+      }
+    }
+  }
+  if (!hit || hit.closed) return;
+  hit.lastInputMs = CACurrentMediaTime() * 1000.0;
+  hit.hasInput = YES;
 }
 
 void mb_views_sync_hover(double x, double y, id event) {

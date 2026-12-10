@@ -694,6 +694,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     site_of: collections::ordered_map_new(),
     view_kinds: collections::ordered_map_new(),
     browsers: collections::ordered_map_new(),
+    site_medias: collections::ordered_map_new(),
     browser_kept: [],
     browser_deleted: [],
     browser_deleting: [],

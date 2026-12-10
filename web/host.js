@@ -8657,6 +8657,19 @@ void main() {
     // (X-Frame-Options, CSP frame-ancestors) and tells the app nothing of where it is, its title or its history (another
     // origin's): no view, so the app knows it cannot show one (NativeView::here false) rather than showing a blank frame)
     if (kind !== 1 && kind !== 2 && !(kind === 3 && H.siteFrame)) return 0;
+    // (a site's settings past its start and a line break, ui's NativeView::site: `media_ask` true or false alone, read
+    // whole or refused as every host reads them; none asked of the app here: its frame, another origin's, is given no
+    // camera or microphone, every request denied by the browser itself)
+    if (kind === 3 && arg.indexOf('\n') >= 0) {
+      const nl = arg.indexOf('\n');
+      const rest = arg.slice(nl + 1);
+      let o = null;
+      try { o = /[\u0000-\u001f\u007f]/.test(rest) ? null : JSON.parse(rest); } catch (e) { o = null; }
+      const ok = o !== null && typeof o === 'object' && !Array.isArray(o) &&
+        Object.keys(o).every((k) => k === 'media_ask') && (!('media_ask' in o) || typeof o.media_ask === 'boolean');
+      arg = arg.slice(0, nl);
+      if (!ok || /[\r\u0000]/.test(arg)) return 0;
+    }
     const id = ++nextView;
     // (in the window in place: its own document's, under its canvas)
     const mk = (tag) => (doc || document).createElement(tag);

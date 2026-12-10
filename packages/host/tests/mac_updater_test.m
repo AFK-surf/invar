@@ -196,6 +196,7 @@ int mb_views_owns_view(id view) {
 }
 void mb_views_sync_hover(double x, double y, id event) { (void)x, (void)y, (void)event; }
 void mb_views_clear_hover(id event) { (void)event; }
+void mb_views_note_input(int wid, id event) { (void)wid, (void)event; }
 void mb_views_set_window_visible(int wid, int visible) { (void)wid, (void)visible; }
 void mb_views_set_app_hidden(int hidden) { (void)hidden; }
 const char *mb_views_touch_at(double x, double y, double *slop) {

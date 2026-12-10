@@ -205,6 +205,8 @@ pub struct FakeHost {
   priv site_of : collections::OrderedMap[Int, Array[String]]
   priv view_kinds : collections::OrderedMap[Int, Int]
   priv browsers : collections::OrderedMap[Int, FakeBrowser]
+  // a site's (kind 3) media capture requests, as its host keeps them (`media_ask`: tester_browser.pion's site_media_*)
+  priv site_medias : collections::OrderedMap[Int, FakeSiteMedia]
   priv browser_drops : Array[String]
   // the partitions whose browsers' data is kept on the device (`persistent`), as a host keeps a store of them; those
   // deleted from it, in the order they were (Tester::browser_kept, Tester::browser_deleted)
