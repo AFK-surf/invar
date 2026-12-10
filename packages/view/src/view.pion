@@ -353,6 +353,7 @@ pub struct Node {
   priv mut left_at : Double
   priv mut coming : Bool
   priv mut inert : Bool
+  // (it draws between what it lays out or joins it: View::between, View::joined; told anew as it is laid out anew)
   // what few nodes have, each part made as it is first written (Node::input_mut and the others) and read
   // as its defaults until then (Node::input: no_node_input), so a node is one slab object of what every node reads
   priv mut input : NodeInput
@@ -603,6 +604,15 @@ pub struct Tree {
   priv mut sel_rev : Int
   // per-slot reactive order/park revisions, parked child -> source slot map, portal context origins, & per-node physical-parent revisions.
   priv slot_order_revs : collections::OrderedMap[Int, signals::Signal[Int]]
+  // (the holders that draw between what they lay out or join it, by index: View::between, View::joined)
+  priv holder_specs : collections::OrderedMap[Int, HolderSpec]
+  // (whether any is: a tree with none asks nothing more of it, a word read)
+  priv mut holders_any : Bool
+  // (those to be told this pass, laid out anew: Tree::holders_told)
+  priv holders_due : Array[Int]
+  // (how many times what a holder or what it lays out says of it changed: View::between, View::joined,
+  // View::joined_member, View::line_before_inset)
+  priv mut holders_said : Int
   priv parked_slots : collections::OrderedMap[Int, Int]
   priv context_origins : collections::OrderedMap[Int, (Int, signals::Signal[Option[NodeId]], signals::Ref[() -> Unit])]
   priv parent_revs : collections::OrderedMap[Int, (Int, signals::Signal[Int])]
@@ -1023,6 +1033,10 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     places_rev: 0,
     sel_rev: 0,
     slot_order_revs: collections::ordered_map_new(),
+    holder_specs: collections::ordered_map_new(),
+    holders_any: false,
+    holders_due: [],
+    holders_said: 0,
     parked_slots: collections::ordered_map_new(),
     context_origins: collections::ordered_map_new(),
     parent_revs: collections::ordered_map_new(),
@@ -2331,6 +2345,9 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.drawn_marks.clear()
   // clear per-slot order revision, parked-slot, portal context-origin, parent-rev, and focus-within chain tables on dispose.
   self.slot_order_revs.clear()
+  self.holder_specs.clear()
+  self.holders_any = false
+  self.holders_due.clear()
   self.parked_slots.clear()
   self.context_origins.clear()
   self.parent_revs.clear()
@@ -3911,6 +3928,10 @@ enum Prop {
   RunsPickedInk // View::runs_picked_ink
   SystemTip // View::system_tip
   Order // View::order
+  Between // View::between
+  Joined // View::joined
+  JoinedMember // View::joined_member
+  LineBeforeInset // View::line_before_inset
 }
 
 ///|
@@ -4045,6 +4066,10 @@ pub fn Prop::to_string(self : Prop) -> String {
       .RunsPickedInk => "RunsPickedInk" // View::runs_picked_ink
       .SystemTip => "SystemTip" // View::system_tip
       .Order => "Order" // View::order
+      .Between => "Between" // View::between
+      .Joined => "Joined" // View::joined
+      .JoinedMember => "JoinedMember" // View::joined_member
+      .LineBeforeInset => "LineBeforeInset" // View::line_before_inset
     })
   }
   show_run()
@@ -4237,6 +4262,10 @@ fn Prop::ord(self : Prop) -> Int {
     .RunsPickedInk => 120 // View::runs_picked_ink
     .SystemTip => 121 // View::system_tip
     .Order => 122 // View::order
+    .Between => 123 // View::between
+    .Joined => 124 // View::joined
+    .JoinedMember => 125 // View::joined_member
+    .LineBeforeInset => 126 // View::line_before_inset
   }
 }
 
@@ -5811,8 +5840,9 @@ pub fn View::corners(self : View, into corners : Live[Option[(Double, Double, Do
 }
 
 ///|
-/// How round its corners are said to be now, each (top left, then round it; its radius at each where it says none
-/// each: View::radius, View::corners), as what it is laid out to be is drawn: for what draws its ground on its way to
+/// How round its corners are said to be now, each (top left, then round it; those what holds it gives it where it is
+/// one of a joined group, View::joined; else its radius at each where it says none each: View::radius, View::corners),
+/// as what it is laid out to be is drawn: for what draws its ground on its way to
 /// it, read as that is drawn.
 pub fn View::corners_said(self : View) -> (Double, Double, Double, Double) {
   guard self.live() is Some(n) else { return (0.0, 0.0, 0.0, 0.0) }
@@ -10829,7 +10859,13 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   }
   // invalidate reused_root and comes caches on detach
   self.reparent_invalidate()
-  if n.input.owned { n.input.set_bit(input_inputs_own, false) }
+  if n.input.owned {
+    n.input.set_bit(input_inputs_own, false)
+    // (one drawing between or joining what it lays out: let go of what it says; a node holding no input part, none)
+    if n.input.bit(input_holder) {
+      self.holder_let_go(at)
+    }
+  }
   if n.inputs_in != 0 {
     n.inputs_in = 0
     self.perf.inputs_rev = self.perf.inputs_rev + 1
@@ -10990,7 +11026,13 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   n.parent = -1
   // invalidate reused_root and comes caches on parked detach
   self.reparent_invalidate()
-  if n.input.owned { n.input.set_bit(input_inputs_own, false) }
+  if n.input.owned {
+    n.input.set_bit(input_inputs_own, false)
+    // (one drawing between or joining what it lays out: let go of what it says; a node holding no input part, none)
+    if n.input.bit(input_holder) {
+      self.holder_let_go(at)
+    }
+  }
   if n.inputs_in != 0 {
     n.inputs_in = 0
     self.perf.inputs_rev = self.perf.inputs_rev + 1
@@ -15716,6 +15758,11 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
     }
   }
   // (what changed of its look alone: its content, nothing else)
+  // (what holders draw between what they lay out and the corners they give it, as it is laid out and stands now:
+  // View::between, View::joined)
+  if self.holders_any && !self.holders_due.is_empty() {
+    self.holders_told()
+  }
   for at in self.looks_due {
     let n = self.nodes[at]
     if n.live && n.look_due {
@@ -16202,8 +16249,15 @@ fn Tree::walk(self : Tree, at : Int, gen : Int, holder_laid : Bool) -> Unit {
     }
   }
   // (where it says shorter words, cuts in the middle, or drew some: what it draws decided anew, its own where it says none now)
-  if laid && (n.motion.shorter.length() > 0 || n.input.bit(input_cut_middle) || n.look.words_drawn is Some(_) || n.look.extra_part.runs_drawn is Some(_)) {
-    self.shorter_in(at)
+  // (one drawing between what it lays out or joining it: told where they stand now (Tree::holders_told), read with the
+  // rest, a node holding none paying nothing more)
+  if laid && (n.motion.shorter.length() > 0 || n.input.bit(input_cut_middle | input_holder) || n.look.words_drawn is Some(_) || n.look.extra_part.runs_drawn is Some(_)) {
+    if n.input.bit(input_holder) {
+      self.holder_due(at)
+    }
+    if n.motion.shorter.length() > 0 || n.input.bit(input_cut_middle) || n.look.words_drawn is Some(_) || n.look.extra_part.runs_drawn is Some(_) {
+      self.shorter_in(at)
+    }
   }
   self.place(at)
   if laid {

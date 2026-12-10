@@ -562,7 +562,6 @@ pub fn LiquidListRow::new(
 
 struct LiquidListItem {
   key : String
-  idx : Int
   has_press : Bool
   has_icon : Bool
   row : LiquidListRow
@@ -571,7 +570,6 @@ struct LiquidListItem {
 pub impl Eq for LiquidListItem {
   fn equal(self : LiquidListItem, other : LiquidListItem) -> Bool {
     self.key == other.key &&
-    self.idx == other.idx &&
     self.has_press == other.has_press &&
     self.has_icon == other.has_icon &&
     self.row.title == other.row.title &&
@@ -599,7 +597,7 @@ fn ovl_list_items(rows : Array[LiquidListRow]) -> Array[LiquidListItem] {
     let has_icon = match row.icon { Some(_) => true; None => false }
     let press_tag = if has_press { "p" } else { "s" }
     let key = if n == 0 { "\{press_tag}:\{row.title}" } else { "\{press_tag}:\{row.title}#\{n}" }
-    out.push(LiquidListItem::{ key, idx, has_press, has_icon, row })
+    out.push(LiquidListItem::{ key, has_press, has_icon, row })
     idx += 1
   }
   out
@@ -739,21 +737,23 @@ pub fn liquid_list_node(
     }
   }
   let use_capsule_rows = fn() -> Bool { bare || card_r() > row_cap + 0.5 }
-  let row_corners = fn(idx : Int) -> Option[(Double, Double, Double, Double)] {
+  // (edge-to-edge rows in a card: square, the first's top and the last's foot the card's, given them by the card as
+  // what it joins: View::joined below)
+  let row_corners = fn() -> Option[(Double, Double, Double, Double)] {
     match radius {
       Some(r) => Some((r, r, r, r))
-      None =>
-      if use_capsule_rows() {
-        Some((row_cap, row_cap, row_cap, row_cap))
-      } else {
-        let cr = card_r()
-        let n = rows().length()
-        let top = if idx == 0 { cr } else { 0.0 }
-        let foot = if idx == n - 1 { cr } else { 0.0 }
-        Some((top, top, foot, foot))
-      }
+      None => if use_capsule_rows() { Some((row_cap, row_cap, row_cap, row_cap)) } else { None }
     }
   }
+  // (where the line before a row starts and ends: from where its words start, past its icon where it has one, to its
+  // trailing edge in capsule lists, or to the card's edge in edge-to-edge ones)
+  let line_before = fn(has_icon : Bool) -> (Double, Double) {
+    let rpx = row_px_by()
+    let lead = if has_icon { rpx + ovl_toast_icon_size + ovl_list_row_gap } else { rpx }
+    if use_capsule_rows() { (lead, rpx) } else { (lead, 0.0) }
+  }
+  // (the room a line takes between two rows: its own, and a capsule list's room above and below it)
+  let line_room = fn() -> Double { if use_capsule_rows() { ovl_hairline_h + 2.0 * ovl_list_sep_py } else { ovl_hairline_h } }
   let meta_px_by = fn() -> Double {
     if bare {
       list_card_pad() + base_row_px
@@ -804,25 +804,14 @@ pub fn liquid_list_node(
       }
       if !show_dividers {
         card.gap(view::Live::Is(if bare { ovl_list_gap_flat } else { ovl_list_gap_nodiv })) |> ignore
+      } else {
+        // (a hairline between each two rows, drawn by the card in the room between them: View::between)
+        card.gap(view::Live::By(line_room)) |> ignore
+        card.between(view::Live::By(fn() { Some(view::between_line(ovl_hairline(is_dark_in(card)), width=ovl_hairline_h, inset=line_before(false))) })) |> ignore
       }
+      // (edge-to-edge rows: the card gives its first and last their outer corners)
+      card.joined(view::Live::By(fn() { if radius is None && !use_capsule_rows() { Some(view::joined_corners(card_r())) } else { None } })) |> ignore
       card.each(fn() { ovl_list_items(rows()) }, fn(it : LiquidListItem) -> String { it.key }, fn(slot : view::View, item_sig : signals::Signal[LiquidListItem]) -> Unit {
-        if show_dividers {
-          slot.show(fn() { item_sig.get().idx > 0 }, at_once=true, fn(sep : view::View) -> Unit {
-            // (from where the row's words start to the row's trailing edge in capsule lists, or to the card edge in edge-to-edge <=20pt cards)
-            sep.padding(view::Live::By(fn() {
-              let rpx = row_px_by()
-              let lead = if item_sig.get().has_icon { rpx + ovl_toast_icon_size + ovl_list_row_gap } else { rpx }
-              if use_capsule_rows() {
-                (lead, ovl_list_sep_py, rpx, ovl_list_sep_py)
-              } else {
-                (lead, 0.0, 0.0, 0.0)
-              }
-            }))
-            let _ = sep.box(fn(line : view::View) -> Unit {
-              let _ = line.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(fn() { ovl_hairline(is_dark_in(line)) }))
-            })
-          })
-        }
         let init_press = item_sig.untracked().has_press
         if init_press {
           let _ = headless::button(
@@ -838,6 +827,8 @@ pub fn liquid_list_node(
               }
             },
             disabled=fn() { item_sig.get().row.disabled },
+            // (the row is what the card lays out, joins and draws its lines between: the slot itself)
+            in_node=true,
             loc=loc,
             fn(r : view::View, btn : headless::Button) -> Unit {
               r
@@ -849,7 +840,8 @@ pub fn liquid_list_node(
                 (rpx, ovl_list_row_py, rpx, ovl_list_row_py)
               }))
               .gap(view::Live::Is(ovl_list_row_gap))
-              .corners(view::Live::By(fn() { row_corners(item_sig.get().idx) }))
+              .corners(view::Live::By(row_corners))
+              .line_before_inset(view::Live::By(fn() { Some(line_before(item_sig.get().has_icon)) }))
               .alpha(view::Live::By(fn() { if btn.disabled() { ovl_disabled_alpha } else { 1.0 } }))
               ovl_attach_row_ground(
                 r,
@@ -863,21 +855,21 @@ pub fn liquid_list_node(
             },
           )
         } else {
-          let _ = slot.box(fn(r : view::View) -> Unit {
-            r
-            .row(view::Live::Is(true))
-            .lines_up(view::Live::Is(Some(view::Along::Start)))
-            .min_height(view::Live::Is(Some(ovl_list_row_min_h)))
-            .padding(view::Live::By(fn() {
-              let rpx = row_px_by()
-              (rpx, ovl_list_row_py, rpx, ovl_list_row_py)
-            }))
-            .gap(view::Live::Is(ovl_list_row_gap))
-            .corners(view::Live::By(fn() { row_corners(item_sig.get().idx) }))
-            .ground(view::Live::By(fn() { if item_sig.get().row.active { ovl_row_selected(is_dark_in(r)) } else { clear } }))
-            .alpha(view::Live::By(fn() { if item_sig.get().row.disabled { ovl_disabled_alpha } else { 1.0 } }))
-            ovl_list_row_inner(r, item_sig)
-          })
+          // (the row is the slot itself: what the card lays out, joins and draws its lines between)
+          slot
+          .row(view::Live::Is(true))
+          .lines_up(view::Live::Is(Some(view::Along::Start)))
+          .min_height(view::Live::Is(Some(ovl_list_row_min_h)))
+          .padding(view::Live::By(fn() {
+            let rpx = row_px_by()
+            (rpx, ovl_list_row_py, rpx, ovl_list_row_py)
+          }))
+          .gap(view::Live::Is(ovl_list_row_gap))
+          .corners(view::Live::By(row_corners))
+          .line_before_inset(view::Live::By(fn() { Some(line_before(item_sig.get().has_icon)) }))
+          .ground(view::Live::By(fn() { if item_sig.get().row.active { ovl_row_selected(is_dark_in(slot)) } else { clear } }))
+          .alpha(view::Live::By(fn() { if item_sig.get().row.disabled { ovl_disabled_alpha } else { 1.0 } }))
+          ovl_list_row_inner(slot, item_sig)
         }
       })
     })

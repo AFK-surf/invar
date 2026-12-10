@@ -1,0 +1,56 @@
+// Node::laid_flow and Node::line_laid: what a holder laid out in its flow, in its order, on which line, read after its
+// layout as the layout itself takes it (flow_children), what it lays out over the rest and what its row left out aside.
+
+fn lf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("laid_flow_test: " + msg)
+  }
+}
+
+fn lf_box(w : Double) -> Node {
+  let n = Node::new()
+  n.style.set_width(Dim::Pt(w))
+  n.style.set_height(Dim::Pt(10.0))
+  n
+}
+
+test "laid_flow: contents lifted (read, not laid out again), none over the rest, in its order, a line each as wrapped" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  row.style.wrap = FlexWrap::Wrap
+  let a = lf_box(40.0)
+  let over = lf_box(10.0)
+  over.style.position = PositionType::Absolute
+  let c = Node::new()
+  c.style.display = Display::Contents
+  let x = lf_box(40.0)
+  let y = lf_box(40.0)
+  y.style.set_order(1)
+  c.add(x)
+  row.add(a)
+  row.add(over)
+  row.add(c)
+  row.add(y)
+  compute(row, width=100.0, height=100.0)
+  let laid = row.laid_flow()
+  lf_check(laid.length() == 3 && physical_equal(laid[0], a) && physical_equal(laid[1], x) && physical_equal(laid[2], y), "a, x (lifted), y (order 1): \{laid.length()}")
+  lf_check(a.line_laid() == 0 && x.line_laid() == 0 && y.line_laid() == 1, "y wrapped to the second line")
+  // (read, not laid out again: what the contents holds kept where it was laid)
+  lf_check(x.left == 40.0 && x.width == 40.0, "x kept where laid: \{x.left}, \{x.width}")
+}
+
+test "laid_flow: what its row left out aside, back as it is laid out again" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  row.style.fits = true
+  let a = lf_box(40.0)
+  let b = lf_box(40.0)
+  b.style.drop = 1
+  row.add(a)
+  row.add(b)
+  compute(row, width=60.0, height=20.0)
+  lf_check(b.left_out() && b.line_laid() == -1, "b left out")
+  lf_check(row.laid_flow().length() == 1 && physical_equal(row.laid_flow()[0], a), "a alone")
+  compute(row, width=100.0, height=20.0)
+  lf_check(row.laid_flow().length() == 2 && b.line_laid() == 0, "both, room for both")
+}

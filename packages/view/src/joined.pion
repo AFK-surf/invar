@@ -1,0 +1,397 @@
+// What a holder draws between what it lays out, and the corners it gives the first and last of it where they are
+// joined into one (a grouped list's rows, a group of buttons): worked out by the holder from how its layout laid them
+// out (Tree::holders_told), each pass it is laid out anew (what it or what it holds says of this lays it out anew);
+// nothing it holds reads anything of where it is among the rest.
+//
+// What it lays out, in what order, on which line: its layout's answer alone (flex's Node::laid_flow and
+// Node::line_laid), no rule of its own here: what a show, pick or each holds where it holds it, View::order, none of
+// display none, none taking no room holding nothing, none laid out over the rest (View::over: unlike CSS's
+// :first-child, which counts it), none its row left out (View::fits, View::drops); one on its way out as long as its
+// layout lays it out.
+
+///|
+/// A line between each two of what a holder lays out next to each other on one of its lines: `width` thick, in `ink`,
+/// in the middle of the room between the two, across that line (from the start of the first on it to the end of the
+/// last, across: a column's lines run along its width) less `inset`'s first at its start and its second at its end.
+#derive(Eq)
+pub struct Between {
+  ink : Int64
+  width : Double
+  inset : (Double, Double)
+}
+
+///|
+/// A line `width` thick in `ink`, `inset` in from the start and end of the line it is drawn across (Between).
+pub fn between_line(ink : Int64, width~ : Double = 1.0, inset~ : (Double, Double) = (0.0, 0.0)) -> Between {
+  Between::{ ink, width, inset }
+}
+
+///|
+/// What a holder joining what it lays out into one gives it: the first's outer corners and the last's `radius` round
+/// (along a row its left and right ones, down a column its top and bottom ones), all the rest square; and, where `seam`
+/// says (how thick, in what ink; 0 thick: none), a seam between each two of them (as a Between with no inset). Its own
+/// ground and edge are its own (View::ground, View::edge).
+#derive(Eq)
+pub struct Joined {
+  radius : Double
+  seam : (Double, Int64)
+}
+
+///|
+/// A joined group's corners `radius` round, seams `seam` (none by default).
+pub fn joined_corners(radius : Double, seam~ : (Double, Int64) = (0.0, 0L)) -> Joined {
+  Joined::{ radius, seam }
+}
+
+///|
+/// What a holder says of what it lays out: lines between, and joined.
+struct HolderSpec {
+  gen : Int
+  mut between : Option[Between]
+  mut joined : Option[Joined]
+  // (those it gave corners last: what it gives them no more is taken back)
+  mut cornered : Array[NodeId]
+  // (in Tree::holders_due)
+  mut due : Bool
+  // (how many times told, and of those how many worked out anew: Tree::holder_told)
+  mut told : Int
+  mut worked : Int
+  // (what it was last worked out from: what its layout laid out, in order, each one's box (left, top, width, height,
+  // line), whether a row, Tree::holders_said as it was; one on its way out whose corners it kept changes nothing drawn
+  // until it is gone, and coming back it is laid out again)
+  mut laid : Array[flex::Node]
+  mut boxes : Array[Double]
+  mut row : Bool
+  mut said : Int
+}
+
+///|
+/// The holder's spec for node `at` (made where none is).
+fn Tree::holder_spec(self : Tree, at : Int) -> HolderSpec {
+  let gen = self.nodes[at].gen
+  match self.holder_specs.get(at) {
+    Some(h) if h.gen == gen => h
+    _ => {
+      let h = HolderSpec::{ gen, between: Option::None, joined: Option::None, cornered: [], due: false, told: 0, worked: 0, laid: [], boxes: [], row: false, said: -1 }
+      self.holder_specs.set(at, h)
+      self.holders_any = true
+      self.nodes[at].input_mut().set_bit(input_holder, true)
+      h
+    }
+  }
+}
+
+///|
+/// A line between each two of what it lays out next to each other, as it changes (None: none): Between. Drawn by it
+/// over its ground, under what it holds, where what it holds is laid out as it stands; nothing it holds reads where it
+/// is. Paint's.
+pub fn View::between(self : View, into line : Live[Option[Between]], loc~ : String = "") -> View {
+  self.bind(loc=loc, .Between, line, .Layout, fn(b) {
+    self.tree.holder_spec(self.at).between = b
+    self.tree.holders_said = self.tree.holders_said + 1
+  })
+  self
+}
+
+///|
+/// What it lays out joined into one, as it changes (None: not): Joined. Each part draws its own ground and focus ring
+/// round the corners it is given (its own where it is given none), nothing it holds reading where it is. Paint's.
+pub fn View::joined(self : View, into j : Live[Option[Joined]], loc~ : String = "") -> View {
+  self.bind(loc=loc, .Joined, j, .Layout, fn(v) {
+    self.tree.holder_spec(self.at).joined = v
+    self.tree.holders_said = self.tree.holders_said + 1
+  })
+  self
+}
+
+///|
+/// Whether it is one of what its holder joins (View::joined), as it changes (true as made): one that is not keeps its
+/// own corners, the joined group's first and last found among the rest (a part of the group that is no button of it).
+pub fn View::joined_member(self : View, into on : Live[Bool], loc~ : String = "") -> View {
+  self.bind(loc=loc, .JoinedMember, on, .Layout, fn(v) {
+    self.tree.nodes[self.at].set_look_joined_out(!v)
+    self.tree.holders_said = self.tree.holders_said + 1
+  })
+  self
+}
+
+///|
+/// Where the line its holder draws **before it** (View::between: the one between it and what comes before it) starts
+/// and ends across the line it is on, as it changes (None: as its holder's Between says): what it alone knows, its
+/// words starting past an icon. Said of the first of what is laid out, it is ignored: no line comes before the first.
+pub fn View::line_before_inset(self : View, into inset : Live[Option[(Double, Double)]], loc~ : String = "") -> View {
+  self.bind(loc=loc, .LineBeforeInset, inset, .Layout, fn(v) {
+    self.tree.nodes[self.at].set_look_between_inset(v)
+    self.tree.holders_said = self.tree.holders_said + 1
+  })
+  self
+}
+
+///|
+/// The nodes holder `at` laid out in its flow, in the order it laid them out, as its layout says (flex's
+/// Node::laid_flow): what it holds through the slots of what comes and goes, their boxes its layout's children.
+fn Tree::flow_members(self : Tree, at : Int, out : Array[Int], laid? : Array[flex::Node]) -> Unit {
+  let laid = match laid {
+    Some(l) => l
+    None => self.nodes[at].flex.laid_flow()
+  }
+  if laid.is_empty() {
+    return
+  }
+  // (its boxes' nodes, as its layout holds their boxes: through the slots, none dead)
+  let boxes : Array[Int] = []
+  self.boxes_held(at, boxes)
+  let mut from = 0
+  for f in laid {
+    // (as held, but for View::order: each found from the one after the last, round to the start where not)
+    let n = boxes.length()
+    let mut found = -1
+    for k in 0..<n {
+      let i = (from + k) % n
+      if physical_equal(self.nodes[boxes[i]].flex, f) {
+        found = i
+        break
+      }
+    }
+    if found >= 0 {
+      out.push(boxes[found])
+      from = found + 1
+    }
+  }
+}
+
+///|
+/// Each of `laid`'s boxes, as a holder's spec keeps them: its left, top, width, height and line.
+fn boxes_of(laid : Array[flex::Node]) -> Array[Double] {
+  let out : Array[Double] = []
+  for f in laid {
+    out.push(f.left)
+    out.push(f.top)
+    out.push(f.width)
+    out.push(f.height)
+    out.push(f.line_laid().to_double())
+  }
+  out
+}
+
+///|
+/// Whether `laid` is what `spec` was last worked out from, each one where it was.
+fn laid_as_before(laid : Array[flex::Node], spec : HolderSpec) -> Bool {
+  let n = laid.length()
+  if n != spec.laid.length() {
+    return false
+  }
+  let b = spec.boxes
+  for i in 0..<n {
+    let f = laid[i]
+    let k = i * 5
+    if !physical_equal(f, spec.laid[i]) || f.left != b[k] || f.top != b[k + 1] || f.width != b[k + 2] || f.height != b[k + 3] || f.line_laid().to_double() != b[k + 4] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// The nodes whose boxes node `at`'s box holds, in the order held: its kids', through the slots.
+fn Tree::boxes_held(self : Tree, at : Int, out : Array[Int]) -> Unit {
+  for k in self.nodes[at].kids() {
+    let n = self.nodes[k]
+    if !n.live {
+      continue
+    }
+    if n.slot {
+      self.boxes_held(k, out)
+    } else {
+      out.push(k)
+    }
+  }
+}
+
+///|
+/// The lines between each two of `parts` laid out next to each other on one line (`row` a holder's along its width), in
+/// the middle of the room between them, across that line (`line_c0` / `line_c1`: each line's extent across) less
+/// `inset` (`own`: less the line before a part where it says, View::line_before_inset), `width` thick in `ink`: into
+/// `out`.
+fn Tree::lines_between(self : Tree, parts : Array[Int], row : Bool, line_c0 : Array[Double], line_c1 : Array[Double], ink : Int64, width : Double, inset : (Double, Double), own : Bool, out : Array[paint::Rect]) -> Unit {
+  for i in 1..<parts.length() {
+    let a = self.nodes[parts[i - 1]].flex
+    let b = self.nodes[parts[i]].flex
+    let line = b.line_laid()
+    if a.line_laid() != line || line < 0 || line >= line_c0.length() {
+      continue
+    }
+    let (s0, s1) = if own {
+      match self.nodes[parts[i]].look.extra_part.between_inset() {
+        Some(v) => v
+        Option::None => inset
+      }
+    } else {
+      inset
+    }
+    let (a0, a1, b0, b1) = if row {
+      (a.left, a.left + a.width, b.left, b.left + b.width)
+    } else {
+      (a.top, a.top + a.height, b.top, b.top + b.height)
+    }
+    let mid = (dmin(a1, b1) + dmax(a0, b0)) / 2.0
+    let c0 = line_c0[line]
+    let long = line_c1[line] - c0 - s0 - s1
+    if long <= 0.0 {
+      continue
+    }
+    if row {
+      out.push(paint::rect(mid - width / 2.0, c0 + s0, width, long, color=ink))
+    } else {
+      out.push(paint::rect(c0 + s0, mid - width / 2.0, long, width, color=ink))
+    }
+  }
+}
+
+///|
+/// Holder `at` saying nothing more of what it lays out, let go or no longer drawing between or joining it: its spec
+/// gone, a tree with none left asking nothing more of it.
+fn Tree::holder_let_go(self : Tree, at : Int) -> Unit {
+  self.holder_specs.remove(at)
+  let n = self.nodes[at]
+  if n.input.owned {
+    n.input.set_bit(input_holder, false)
+  }
+  self.holders_any = !self.holder_specs.is_empty()
+}
+
+///|
+/// Holder `at` to be told this pass, laid out anew (Tree::holders_told).
+fn Tree::holder_due(self : Tree, at : Int) -> Unit {
+  match self.holder_specs.get(at) {
+    Some(spec) if !spec.due => {
+      spec.due = true
+      self.holders_due.push(at)
+    }
+    _ => ()
+  }
+}
+
+///|
+/// What each holder that draws between what it lays out or joins it gives it now, as its layout laid them out (its
+/// order, its lines: flex's): its lines (its own rects), the corners of what it joins; each that changed drawn anew
+/// (Tree::look_marked_at). Told as it is laid out anew (Tree::walk), and only then: what it lays out, where, on which
+/// line, change as it is laid out anew alone, and what it or one of them says of it (View::between, View::joined,
+/// View::joined_member, View::line_before_inset) lays it out anew (their phase is Layout's). One not laid out anew pays
+/// nothing (one on its way out going or coming back lays it out anew).
+fn Tree::holders_told(self : Tree) -> Unit {
+  let due = self.holders_due.copy()
+  self.holders_due.clear()
+  for at in due {
+    match self.holder_specs.get(at) {
+      Some(spec) => {
+        spec.due = false
+        self.holder_told(at, spec)
+      }
+      Option::None => ()
+    }
+  }
+}
+
+///|
+/// Holder `at` told what it gives what it lays out now (Tree::holders_told); let go of where it says nothing now.
+fn Tree::holder_told(self : Tree, at : Int, spec : HolderSpec) -> Unit {
+  if at >= self.nodes.length() || !self.nodes[at].live || self.nodes[at].gen != spec.gen {
+    self.holder_specs.remove(at)
+    self.holders_any = !self.holder_specs.is_empty()
+    return
+  }
+  spec.told = spec.told + 1
+  let h = self.nodes[at]
+  let row = match h.flex.style.direction {
+    flex::FlexDirection::Row | flex::FlexDirection::RowReverse => true
+    _ => false
+  }
+  // (laid out anew as it was last worked out from, nothing said since: all as it is)
+  let laid = h.flex.laid_flow()
+  if spec.said == self.holders_said && spec.row == row && laid_as_before(laid, spec) {
+    return
+  }
+  spec.worked = spec.worked + 1
+  spec.said = self.holders_said
+  spec.row = row
+  spec.laid = laid
+  spec.boxes = boxes_of(laid)
+  let members : Array[Int] = []
+  self.flow_members(at, members, laid~)
+  // (each line's extent across: from the first start to the last end of those on it, by the line it is)
+  let line_c0 : Array[Double] = []
+  let line_c1 : Array[Double] = []
+  for m in members {
+    let f = self.nodes[m].flex
+    let l = f.line_laid()
+    let (c0, c1) = if row { (f.top, f.top + f.height) } else { (f.left, f.left + f.width) }
+    while line_c0.length() <= l {
+      line_c0.push(1.0e30)
+      line_c1.push(-1.0e30)
+    }
+    line_c0[l] = dmin(line_c0[l], c0)
+    line_c1[l] = dmax(line_c1[l], c1)
+  }
+  // (the lines: between each two laid out next to each other on one line, in the middle of the room between them,
+  // across that line less its inset)
+  let rects : Array[paint::Rect] = []
+  match spec.between {
+    Some(b) if b.width > 0.0 => self.lines_between(members, row, line_c0, line_c1, b.ink, b.width, b.inset, true, rects)
+    _ => ()
+  }
+  // (the corners: the first's and last's outer ones of those joined, the rest square)
+  let cornered : Array[NodeId] = []
+  match spec.joined {
+    Some(j) => {
+      let joined : Array[Int] = []
+      for m in members {
+        if !self.nodes[m].look.extra_part.joined_out() {
+          joined.push(m)
+        }
+      }
+      if j.seam.0 > 0.0 {
+        self.lines_between(joined, row, line_c0, line_c1, j.seam.1, j.seam.0, (0.0, 0.0), false, rects)
+      }
+      let r = j.radius
+      let n = joined.length()
+      for i, m in joined {
+        let (start, end) = (i == 0, i == n - 1)
+        let k = if row {
+          (if start { r } else { 0.0 }, if end { r } else { 0.0 }, if end { r } else { 0.0 }, if start { r } else { 0.0 })
+        } else {
+          (if start { r } else { 0.0 }, if start { r } else { 0.0 }, if end { r } else { 0.0 }, if end { r } else { 0.0 })
+        }
+        let mn = self.nodes[m]
+        if mn.look.extra_part.held_corners() != Some(k) {
+          mn.set_look_held_corners(Some(k))
+          self.look_marked_at(m)
+        }
+        cornered.push(NodeId::{ at: m, gen: mn.gen })
+      }
+    }
+    Option::None => ()
+  }
+  // (those given corners before and none now: their own again; but one on its way out, while it still joins them,
+  // leaves as it was)
+  for id in spec.cornered {
+    if spec.joined is Some(_) && self.alive_id(id) && !cornered.contains(id) && self.leaving_at(id.at) {
+      cornered.push(id)
+      continue
+    }
+    if self.alive_id(id) && !cornered.contains(id) && self.nodes[id.at].look.extra_part.held_corners() is Some(_) {
+      self.nodes[id.at].set_look_held_corners(Option::None)
+      self.look_marked_at(id.at)
+    }
+  }
+  spec.cornered = cornered
+  if h.look.extra_part.between_rects() != rects {
+    h.set_look_between_rects(rects)
+    self.look_marked_at(at)
+  }
+  // (one that draws no lines and joins nothing now, its corners all taken back: nothing left to work out, until it
+  // says either again)
+  if spec.between is Option::None && spec.joined is Option::None && spec.cornered.is_empty() {
+    self.holder_let_go(at)
+  }
+}

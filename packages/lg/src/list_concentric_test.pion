@@ -451,3 +451,12 @@ test "lg_bottom_tabs_min_width_never_overflows_a_narrow_window" {
   t.dispose()
   set_dark(None)
 }
+
+test "lg_list_rows_a_row_put_in_at_the_head_leaves_the_rest_as_they_were" {
+  // (where a row stands is the card's to know (View::between, View::joined), not the row's: a row put in at the head
+  // leaves every row after it the item it was, so none of them is told it changed)
+  let row = fn(t : String) { LiquidListRow::new(title=t, on_press=fn() { () }) }
+  let before = ovl_list_items([row("Wi-Fi"), row("Bluetooth")])
+  let after = ovl_list_items([row("Airplane Mode"), row("Wi-Fi"), row("Bluetooth")])
+  debug_assert(after.length() == 3 && after[1] == before[0] && after[2] == before[1], "the rows after the head the items they were")
+}

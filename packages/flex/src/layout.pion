@@ -3405,14 +3405,15 @@ fn fit_line(pool : Pool, flow : Array[Node], start : Int, end : Int, room : Doub
 }
 
 ///|
-/// Children taking part in layout: display: contents lifts its children up.
-fn flow_children(node : Node) -> Array[Node] {
+/// Children taking part in layout: display: contents lifts its children up (as laid out, of no size there: `zeroing`;
+/// read after, as they were laid out: not).
+fn flow_children(node : Node, zeroing~ : Bool = true) -> Array[Node] {
   // (one in it taking no room holding nothing: Style's gone_empty, Node's holds_gone; none such, none of theirs read)
   if node.holds_gone {
     if order_said.v {
-      return in_order(flow_children_gone(node))
+      return in_order(flow_children_gone(node, zeroing~))
     }
-    return flow_children_gone(node)
+    return flow_children_gone(node, zeroing~)
   }
   let kids = node.children
   let n = kids.length()
@@ -3437,8 +3438,10 @@ fn flow_children(node : Node) -> Array[Node] {
     match c.style.display {
       Display::DisplayNone => ()
       Display::Contents => {
-        zero(c)
-        for g in flow_children(c) {
+        if zeroing {
+          zero(c)
+        }
+        for g in flow_children(c, zeroing~) {
           out.push(g)
         }
       }
@@ -3483,15 +3486,17 @@ fn in_order(items : Array[Node]) -> Array[Node] {
 ///|
 /// flow_children of a node some of whose children may take no room holding nothing (Style's gone_empty): those that do
 /// left out as well.
-fn flow_children_gone(node : Node) -> Array[Node] {
+fn flow_children_gone(node : Node, zeroing~ : Bool = true) -> Array[Node] {
   let out = []
   for c in node.children {
     match c.style.display {
       Display::DisplayNone => ()
       Display::Flex if c.style.gone_empty() && holds_none(c) => ()
       Display::Contents => {
-        zero(c)
-        for g in flow_children(c) {
+        if zeroing {
+          zero(c)
+        }
+        for g in flow_children(c, zeroing~) {
           out.push(g)
         }
       }
@@ -4229,4 +4234,34 @@ fn first_in_pool(node : Node, b : Box, flow : Array[Node], pool : Pool, row : Bo
   }
   let top = on_grid(if rows_g > 0.0 { ((oy + y + dy) * rows_g + 0.5).floor() / rows_g } else { oy + y + dy })
   top + first_line_at(c, iw, ih, cb_w, cb_h, mid)
+}
+
+///|
+/// What it laid out in its flow as it was last laid out, in the order it laid them out: its layout's own (flow_children:
+/// display contents lifting its children up, none of display none, none taking no room holding nothing, Style's order),
+/// less what it laid out over the rest (PositionType::Absolute) and what its row left out (Node::left_out). Read only:
+/// what reads where a holder's parts stand among the rest (first, last, next to each other) reads it here, its own rule
+/// of none.
+pub fn Node::laid_flow(self : Node) -> Array[Node] {
+  // (flow_children's is an array of its own: those left aside taken out of it where it is)
+  let out = flow_children(self, zeroing=false)
+  let mut k = 0
+  for i in 0..<out.length() {
+    let c = out[i]
+    if c.style.position != PositionType::Absolute && !c.left_out() {
+      out[k] = c
+      k += 1
+    }
+  }
+  while out.length() > k {
+    ignore(out.pop())
+  }
+  out
+}
+
+///|
+/// Which line of its holder's flow it was laid out on as last laid out (Node::laid_flow's): 0 the first (all of a holder
+/// that does not wrap), -1 left out by its row.
+pub fn Node::line_laid(self : Node) -> Int {
+  (self.marks >> 32).to_int()
 }
