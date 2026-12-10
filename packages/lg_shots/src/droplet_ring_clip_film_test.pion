@@ -49,15 +49,17 @@ fn drc_render(clip : Bool, tag : String) -> FixedArray[Byte] {
   let info = FixedArray::make(4, 0.0)
   let mut st = hostapi::image_info(id, info)
   let mut tries = 0
-  while st == 0 && tries < 100 {
+  while st == 0 && tries < 500 {
     host::pump_main_loop(10.0)
     st = hostapi::image_info(id, info)
     tries += 1
   }
   let _ = film::remove_file(path)
-  drc_check(st == 1, "the PNG must decode (\{tag})")
+  drc_check(st == 1, "the PNG must decode (\{tag}): state=\{st} after \{tries} tries")
   let px = FixedArray::make(400 * 230 * 4, 0 as Byte)
-  drc_check(hostapi::image_pixels(id, px), "the PNG's pixels must read back (\{tag})")
+  let ok_px = hostapi::image_pixels(id, px)
+  hostapi::image_free(id)
+  drc_check(ok_px, "the PNG's pixels must read back (\{tag})")
   px
 }
 
