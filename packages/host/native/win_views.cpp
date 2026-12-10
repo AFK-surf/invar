@@ -56,6 +56,7 @@
 #include "download_guard.h"  // a download its page sets off: cancelled, told only where asked
 #include "web_audio_hook.h"
 #include "win.h"
+#include "data_root.h"  // its pages' WebView2 data folder (make_env)
 #include "win_suspend.h"  // mb_win_said_new
 #include <new>  // std::nothrow: no std::bad_alloc thrown across the C boundary
 
@@ -537,32 +538,14 @@ static bool browser_addr_ok(const std::wstring &u) {
   return auth.find(L'@') == std::wstring::npos;
 }
 
-// A tag of this program's own (FNV-1a of its path, hex): its WebView2 data folder and its browsers' profile kept apart
+// A tag of this program's own (FNV-1a of its path, hex: win_life.h's, data_root.h mb_program_tag): its WebView2 data
+// folder (where MBUI_DATA_DIR says none), its browsers' profile and a program that is no app's data folder kept apart
 // from another app's of the same user.
 // Empty where the program's path cannot be had: a browser then opens none (make_web), never one in a profile shared
 // with another app's.
 static std::wstring app_tag(void) {
-  static std::wstring tag;
-  if (!tag.empty()) return tag;
-  // (its whole path, however long: the buffer doubled while the path fills it)
-  std::wstring path(MAX_PATH, L'\0');
-  DWORD n = 0;
-  for (;;) {
-    n = GetModuleFileNameW(NULL, &path[0], (DWORD)path.size());
-    if (n == 0) return std::wstring();
-    if (n < path.size()) break;
-    if (path.size() >= 32768) return std::wstring();
-    path.resize(path.size() * 2);
-  }
-  uint32_t h = 2166136261u;
-  for (DWORD i = 0; i < n; i++) {
-    h ^= (uint32_t)towlower(path[i]);
-    h *= 16777619u;
-  }
-  wchar_t buf[16];
-  swprintf(buf, 16, L"%08x", h);
-  tag = buf;
-  return tag;
+  const wchar_t *tag = mb_win_program_tag();
+  return tag ? std::wstring(tag) : std::wstring();
 }
 
 // The browsers' profiles: those of a partition (NativeView::browser's `partition`, "" the default) one InPrivate
@@ -2035,7 +2018,8 @@ static const wchar_t *runtime_dir(void) {
 
 // ---- a partition kept on the device (NativeView::browser's `persistent`, a named partition's alone) ----
 // Its browsers' WebView2 environment of its own, in a user data folder of its own under the app's local data
-// (%LOCALAPPDATA%\<the app's id, or invar-<this program's tag>>\browser-partitions\<its hash>, browser_settings.h's
+// (<the app's data folder>\browser-partitions\<its hash>: win_life.h data_root, %LOCALAPPDATA%\<the app's id, or
+// invar-<this program's tag>> unless MBUI_DATA_DIR says another; browser_settings.h's
 // mb_browser_partition_hash: never the partition itself), checked to be the folder WebView2 uses (a policy or
 // WEBVIEW2_USER_DATA_FOLDER may make it another: then none, fail-closed), its profile not InPrivate and named by the
 // hash too. Dropped (browser_drop_partition): being deleted (kept_deleting, by its hash) from then till its folder is
@@ -2073,17 +2057,16 @@ static std::string kept_hex(const std::string &partition) {
 
 // The folder this app keeps its partitions in (empty: none can be had).
 static std::wstring kept_root(void) {
-  const wchar_t *aid = mb_win_app_id();
-  std::wstring id = aid && *aid ? std::wstring(aid) : app_tag().empty() ? std::wstring() : L"invar-" + app_tag();
-  if (id.empty() || id.find_first_of(L"\\/:") != std::wstring::npos || id[0] == L'.') return std::wstring();
-  PWSTR local = NULL;
-  if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, NULL, &local)) || !local) {
-    CoTaskMemFree(local);
-    return std::wstring();
+  const wchar_t *said = mb_win_data_said();
+  if (!said || !*said) {
+    // (as before MBUI_DATA_DIR: only where the folder named by the id is a single folder's)
+    const wchar_t *aid = mb_win_app_id();
+    std::wstring id = aid && *aid ? std::wstring(aid) : app_tag().empty() ? std::wstring() : L"invar-" + app_tag();
+    if (id.empty() || id.find_first_of(L"\\/:") != std::wstring::npos || id[0] == L'.') return std::wstring();
   }
-  std::wstring root = std::wstring(local) + L"\\" + id + L"\\browser-partitions";
-  CoTaskMemFree(local);
-  return root;
+  const wchar_t *root = mb_win_data_root();
+  if (!root || !*root) return std::wstring();
+  return std::wstring(root) + L"\\browser-partitions";
 }
 
 static std::wstring kept_wide(const std::string &ascii) { return std::wstring(ascii.begin(), ascii.end()); }
@@ -2415,11 +2398,16 @@ static void make_kept_web(View *v) {
 
 static void make_env(void) {
   env_state = 1;
-  wchar_t dir[MAX_PATH + 32];
-  DWORD n = GetTempPathW(MAX_PATH, dir);
-  // (this app's own: another app's run by the same user keeps its WebView2 data apart)
-  std::wstring folder = app_tag().empty() ? std::wstring(L"mbui-webview2") : L"mbui-webview2-" + app_tag();
-  wcscpy_s(dir + n, 32, folder.c_str());
+  // (this app's own, data_root.h mb_webview2_dir: <MBUI_DATA_DIR>\webview2, else in the temporary folder, kept apart
+  // from another app's run by the same user by this program's tag, and emptied as the system empties that folder)
+  const wchar_t *said = mb_win_data_said();
+  wchar_t temp[MAX_PATH + 1] = L"";
+  if (!said || !*said) {
+    DWORD n = GetTempPathW(MAX_PATH, temp);
+    temp[n <= MAX_PATH ? n : 0] = 0;
+  }
+  wchar_t dir[MAX_PATH * 2];
+  if (!mb_webview2_dir(said, temp, app_tag().c_str(), dir, MAX_PATH * 2)) dir[0] = 0;
   HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
       runtime_dir(), dir, NULL,
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(

@@ -1,6 +1,8 @@
 // Cross-platform unit tests for packages/host/native/hotkey_parse.h (including US ANSI
 // punctuation & editing keys checked against native macOS Carbon / Win32 SDK constants)
-// and packages/host/native/single_instance_env.h (MBUI_NO_SINGLE_INSTANCE & MBUI_SINGLE_INSTANCE).
+// and packages/host/native/single_instance_env.h (MBUI_NO_SINGLE_INSTANCE & MBUI_SINGLE_INSTANCE), and
+// packages/host/native/data_root.h (Windows' app data folder: MBUI_DATA_DIR, the folders as they were before it, this
+// program's tag as win_views.cpp worked it out).
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -19,6 +21,8 @@
 #include "win_backdrop.h"
 #include "display_capture_math.h"
 #include "non_mod_keys.h"
+#include "data_root.h"
+#include <wchar.h>
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -679,6 +683,106 @@ int main(void) {
     CHECK(mb_non_mod_seq_bump(&seq) == 0x7fffffff);
     CHECK(mb_non_mod_seq_bump(&seq) == 0);
     CHECK(mb_non_mod_seq_bump(&seq) == 1);
+  }
+
+  // Windows' app data folder (data_root.h).
+  {
+    wchar_t out[256];
+    const wchar_t *local = L"C:\\Users\\lin\\AppData\\Local";
+    // Without MBUI_DATA_DIR: the folders as they were made before, byte for byte.
+    CHECK(mb_data_root_default(local, L"dev.example.app", L"", out, 256) == 1);
+    CHECK(wcscmp(out, L"C:\\Users\\lin\\AppData\\Local\\dev.example.app") == 0);
+    CHECK(mb_data_root_default(local, L"", L"6380ef25", out, 256) == 1);
+    CHECK(wcscmp(out, L"C:\\Users\\lin\\AppData\\Local\\invar-6380ef25") == 0);
+    CHECK(mb_data_root_default(local, L"", L"", out, 256) == 0 && out[0] == 0);
+    CHECK(mb_data_root_default(L"", L"dev.example.app", L"", out, 256) == 0 && out[0] == 0);
+    CHECK(mb_data_root_default(local, L"dev.example.app", L"", out, 20) == 0 && out[0] == 0);
+    // The pages' WebView2 folder: in the temporary folder by this program's tag, as before; in the said folder else.
+    CHECK(mb_webview2_dir(L"", L"C:\\Users\\lin\\AppData\\Local\\Temp\\", L"6380ef25", out, 256) == 1);
+    CHECK(wcscmp(out, L"C:\\Users\\lin\\AppData\\Local\\Temp\\mbui-webview2-6380ef25") == 0);
+    CHECK(mb_webview2_dir(NULL, L"C:\\T\\", L"", out, 256) == 1 && wcscmp(out, L"C:\\T\\mbui-webview2") == 0);
+    CHECK(mb_webview2_dir(L"D:\\Data\\Example", L"C:\\T\\", L"6380ef25", out, 256) == 1);
+    CHECK(wcscmp(out, L"D:\\Data\\Example\\webview2") == 0);
+    // MBUI_DATA_DIR: an absolute folder, used as it is said (its trailing separators off, each a backslash: the
+    // shell's SHCreateDirectoryExW takes no other).
+    CHECK(mb_data_root_said(L"D:\\Data\\Example", 1, out, 256) == MB_DATA_ROOT_USED);
+    CHECK(wcscmp(out, L"D:\\Data\\Example") == 0);
+    CHECK(mb_data_root_said(L"d:/Data/Example//", 1, out, 256) == MB_DATA_ROOT_USED);
+    CHECK(wcscmp(out, L"d:\\Data\\Example") == 0);
+    CHECK(mb_data_root_said(L"//server/share/Example", 1, out, 256) == MB_DATA_ROOT_USED);
+    CHECK(wcscmp(out, L"\\\\server\\share\\Example") == 0);
+    CHECK(mb_data_root_said(L"D:\\My Data\\Example.app\\v1", 1, out, 256) == MB_DATA_ROOT_USED);
+    // ... not where it is not plain: the system would read it as another folder (C:\x\.. is C:\), or give it back in
+    // another form than it was given (WebView2, a kept partition's folder).
+    CHECK(mb_data_root_said(L"C:\\.", 1, out, 256) == MB_DATA_ROOT_NOT_PLAIN && out[0] == 0);
+    CHECK(mb_data_root_said(L"C:\\x\\..", 1, out, 256) == MB_DATA_ROOT_NOT_PLAIN);
+    CHECK(mb_data_root_said(L"D:\\Data\\.\\Example", 1, out, 256) == MB_DATA_ROOT_NOT_PLAIN);
+    CHECK(mb_data_root_said(L"D:\\Data\\..\\Example", 1, out, 256) == MB_DATA_ROOT_NOT_PLAIN);
+    CHECK(mb_data_root_said(L"D:\\Data\\\\Example", 1, out, 256) == MB_DATA_ROOT_NOT_PLAIN);
+    CHECK(mb_data_root_said(L"D:\\\\Data", 1, out, 256) == MB_DATA_ROOT_NOT_PLAIN);
+    CHECK(mb_data_root_said(L"D:/Data//Example", 1, out, 256) == MB_DATA_ROOT_NOT_PLAIN);
+    CHECK(mb_data_root_said(L"\\\\.\\C:\\foo", 1, out, 256) == MB_DATA_ROOT_NOT_PLAIN);
+    CHECK(mb_data_root_said(L"\\\\?\\C:\\foo", 1, out, 256) == MB_DATA_ROOT_NOT_PLAIN);
+    CHECK(mb_data_root_said(L"\\\\..\\share\\foo", 1, out, 256) == MB_DATA_ROOT_NOT_PLAIN);
+    CHECK(mb_data_root_said(L"\\\\server\\share\\\\foo", 1, out, 256) == MB_DATA_ROOT_NOT_PLAIN);
+    CHECK(mb_data_root_said(L"D:\\Data\\Example.", 1, out, 256) == MB_DATA_ROOT_NOT_PLAIN);
+    CHECK(mb_data_root_said(L"D:\\Data \\Example", 1, out, 256) == MB_DATA_ROOT_NOT_PLAIN);
+    CHECK(mb_data_root_said(L"D:\\Data:x\\Example", 1, out, 256) == MB_DATA_ROOT_NOT_PLAIN);
+    CHECK(mb_data_root_said(L"\\\\server\\share\\Example", 1, out, 256) == MB_DATA_ROOT_USED);
+    CHECK(wcscmp(out, L"\\\\server\\share\\Example") == 0);
+    CHECK(mb_data_root_said(L"\\\\server\\share", 1, out, 256) == MB_DATA_ROOT_USED);
+    // ... else not, and why, each its own: none, a %NAME% not read, not absolute, too long.
+    CHECK(mb_data_root_said(L"", 1, out, 256) == MB_DATA_ROOT_NOT_SAID && out[0] == 0);
+    CHECK(mb_data_root_said(NULL, 1, out, 256) == MB_DATA_ROOT_NOT_SAID);
+    CHECK(mb_data_root_said(L"%NOPE%\\Example", 1, out, 256) == MB_DATA_ROOT_NOT_EXPANDED && out[0] == 0);
+    CHECK(mb_data_root_said(L"D:\\Data", 0, out, 256) == MB_DATA_ROOT_NOT_EXPANDED);
+    CHECK(mb_data_root_said(L"Data\\Example", 1, out, 256) == MB_DATA_ROOT_NOT_ABSOLUTE);
+    CHECK(mb_data_root_said(L"\\Data\\Example", 1, out, 256) == MB_DATA_ROOT_NOT_ABSOLUTE);
+    CHECK(mb_data_root_said(L"D:Data", 1, out, 256) == MB_DATA_ROOT_NOT_ABSOLUTE);
+    CHECK(mb_data_root_said(L"D:\\", 1, out, 256) == MB_DATA_ROOT_NOT_ABSOLUTE);
+    CHECK(mb_data_root_said(L"\\\\server", 1, out, 256) == MB_DATA_ROOT_NOT_ABSOLUTE);
+    CHECK(mb_data_root_said(L"\\\\server\\", 1, out, 256) == MB_DATA_ROOT_NOT_ABSOLUTE);
+    wchar_t lng[200];
+    lng[0] = L'D', lng[1] = L':', lng[2] = L'\\';
+    for (int i = 3; i < 161; i++) lng[i] = L'a';
+    lng[161] = 0;  // 161 characters
+    CHECK(mb_data_root_said(lng, 1, out, 256) == MB_DATA_ROOT_TOO_LONG && out[0] == 0);
+    lng[160] = 0;  // 160
+    CHECK(mb_data_root_said(lng, 1, out, 256) == MB_DATA_ROOT_USED && wcslen(out) == 160);
+    // In the program's own folder (as an installer that puts it in %LOCALAPPDATA%\<id> has it), or beside it.
+    CHECK(mb_data_root_inside(L"C:\\Users\\lin\\AppData\\Local\\Example\\data",
+                              L"c:\\users\\lin\\appdata\\local\\example\\"));
+    CHECK(mb_data_root_inside(L"C:\\Apps\\Example", L"C:/Apps/Example"));
+    CHECK(!mb_data_root_inside(L"C:\\Apps\\Example-data", L"C:\\Apps\\Example\\"));
+    CHECK(!mb_data_root_inside(L"D:\\Data\\Example", L"C:\\Apps\\Example\\"));
+    // ... or in the one it was installed in, where it runs from an updater's slot (<root>\releases\<build>).
+    CHECK(mb_install_root_of(L"C:\\Users\\lin\\AppData\\Local\\Example\\releases\\42", out, 256) == 1);
+    CHECK(wcscmp(out, L"C:\\Users\\lin\\AppData\\Local\\Example") == 0);
+    CHECK(mb_install_root_of(L"C:\\Apps\\Example\\RELEASES\\1.2.3", out, 256) == 1);
+    CHECK(wcscmp(out, L"C:\\Apps\\Example") == 0);
+    CHECK(mb_install_root_of(L"C:\\Apps\\Example", out, 256) == 1 && wcscmp(out, L"C:\\Apps\\Example") == 0);
+    CHECK(mb_install_root_of(L"C:\\Apps\\releases-old\\42", out, 256) == 1);
+    CHECK(wcscmp(out, L"C:\\Apps\\releases-old\\42") == 0);
+    CHECK(mb_install_root_of(L"C:\\Apps\\myreleases\\42", out, 256) == 1);
+    CHECK(wcscmp(out, L"C:\\Apps\\myreleases\\42") == 0);
+    CHECK(mb_install_root_of(L"C:\\Apps\\Example\\releases\\42", out, 10) == 0 && out[0] == 0);
+    // ... none where that would be a drive's or a share's root alone (any folder of it would lie "in" it).
+    CHECK(mb_install_root_of(L"C:\\releases\\42", out, 256) == 0 && out[0] == 0);
+    CHECK(mb_install_root_of(L"\\\\server\\releases\\42", out, 256) == 0 && out[0] == 0);
+    CHECK(mb_install_root_of(L"\\\\server\\share\\releases\\42", out, 256) == 1);
+    CHECK(wcscmp(out, L"\\\\server\\share") == 0);
+    CHECK(mb_install_root_of(L"C:\\Users\\lin\\AppData\\Local\\Example\\releases\\42", out, 256) == 1);
+    CHECK(mb_data_root_inside(L"C:\\Users\\lin\\AppData\\Local\\Example\\data", out));
+    // This program's tag, as win_views.cpp's app_tag worked it out before it moved (values from that code).
+    const wchar_t *paths[] = {L"C:\\Program Files\\Example\\example.exe",
+                              L"C:\\Users\\lin\\AppData\\Local\\Programs\\Example\\Example.exe",
+                              L"D:\\apps\\Invar Demo\\DEMO.EXE"};
+    const wchar_t *tags[] = {L"6380ef25", L"82d1019a", L"db5affad"};
+    for (int i = 0; i < 3; i++) {
+      wchar_t tag[9];
+      mb_program_tag(paths[i], wcslen(paths[i]), tag);
+      CHECK(wcscmp(tag, tags[i]) == 0);
+    }
   }
 
   if (failed) return 1;

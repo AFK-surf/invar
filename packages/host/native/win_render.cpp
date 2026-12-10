@@ -2954,17 +2954,25 @@ static const UINT64 shader_fnv_start = 1469598103934665603ULL;
 // The folder the bytecode is kept in, found once ("": none is kept). MBUI_SHADERS names it where the program says so
 // (its environment or its own: win_life.h's app_env; %NAMES% in it read of the environment), for a program that keeps
 // its shaders and is no app (an app's id brings its one instance, its tray icon and its logs with it); else it is the
-// app's own, %LOCALAPPDATA%\<the app's id>\shaders. %LOCALAPPDATA% is read of the environment, not asked of the shell:
-// shell32 loaded for it here was 0.27 s of a start that took its shaders from the folder (measured, 2026-11-13).
+// app's own: <MBUI_DATA_DIR>\shaders where the program says its data folder (win_life.h data_said), else
+// %LOCALAPPDATA%\<the app's id>\shaders. That %LOCALAPPDATA% is read of the environment, not asked of the shell as the
+// other folders of the app's data are (data_root): shell32 loaded for it here was 0.27 s of a start that took its
+// shaders from the folder (measured, 2026-11-13). Keep it so.
 static wchar_t shader_dir[MAX_PATH * 2];
 static INIT_ONCE shader_dir_once = INIT_ONCE_STATIC_INIT;
 
 static BOOL CALLBACK shader_dir_find(PINIT_ONCE, PVOID, PVOID *) {
   wchar_t dir[MAX_PATH * 2] = L"";
   const wchar_t *said = mb_win_env(L"MBUI_SHADERS");
+  const wchar_t *data = NULL;
   if (said && *said) {
     DWORD n = ExpandEnvironmentStringsW(said, dir, MAX_PATH * 2);
     if (n == 0 || n > MAX_PATH * 2) return TRUE;
+  } else if ((data = mb_win_data_said()) && *data) {
+    const wchar_t *id = mb_win_app_id();
+    if (!id || !*id) return TRUE;
+    int m = _snwprintf(dir, MAX_PATH * 2, L"%ls\\shaders", data);
+    if (m < 0 || m >= MAX_PATH * 2) return TRUE;
   } else {
     const wchar_t *id = mb_win_app_id();
     wchar_t local[MAX_PATH];
