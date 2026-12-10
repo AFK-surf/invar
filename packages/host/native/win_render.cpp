@@ -8570,7 +8570,30 @@ static void win_track_stream_glass(RenderWin *w, const float *f, int32_t count) 
   w->stream_glass_n = out_n;
 }
 
+// The last present's call itself (Present / Present1, its retries included), in ms: what of a slow present was the
+// swap chain's, told apart from the rest of it (mb_render_present_opts).
+static double present_slow_call_ms;
+
+static int render_present_opts(const float *inst, int32_t count, double r, double g, double b, int must_present);
+
 int mb_render_present_opts(const float *inst, int32_t count, double r, double g, double b, int must_present) {
+  LARGE_INTEGER t0, t1, f;
+  QueryPerformanceFrequency(&f);
+  QueryPerformanceCounter(&t0);
+  present_slow_call_ms = 0.0;
+  int ok = render_present_opts(inst, count, r, g, b, must_present);
+  QueryPerformanceCounter(&t1);
+  double total = f.QuadPart > 0 ? (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart : 0.0;
+  // (a present that held the thread past MB_WIN_SLOW_SAY_MS said: its call to the swap chain apart from the rest)
+  if (total >= MB_WIN_SLOW_SAY_MS) {
+    fprintf(stdout, "win: present slow ms=%.0f call=%.0f other=%.0f\n", total, present_slow_call_ms,
+            total - present_slow_call_ms);
+    fflush(stdout);
+  }
+  return ok;
+}
+
+static int render_present_opts(const float *inst, int32_t count, double r, double g, double b, int must_present) {
   // Frame painting is complete: exit active-paint mode and flush any deferred foreground subpixel prewarm
   // before GPU submit / same_as_shown early return so workers run during present & inter-frame idle.
   mb_text_flush_ahead();
@@ -8684,6 +8707,7 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
       double present_call_ms = pres_freq.QuadPart > 0
                                    ? (double)(call_t1.QuadPart - call_t0.QuadPart) * 1000.0 / (double)pres_freq.QuadPart
                                    : 0.0;
+      present_slow_call_ms = present_call_ms;
       if (is_device_lost_hr(hr)) {
         InterlockedIncrement(&win_frames_dropped);
         rw->last_presented = 0;
@@ -8913,6 +8937,7 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   double present_call_ms = pres_freq.QuadPart > 0
                                ? (double)(call_t1.QuadPart - call_t0.QuadPart) * 1000.0 / (double)pres_freq.QuadPart
                                : 0.0;
+  present_slow_call_ms = present_call_ms;
   if (is_device_lost_hr(hr)) {
     InterlockedIncrement(&win_frames_dropped);
     rw->last_presented = 0;
