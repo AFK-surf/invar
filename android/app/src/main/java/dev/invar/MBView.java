@@ -141,6 +141,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         mail.resumeWait();
         setPreserveEGLContextOnPause(true);
         pacer.resetContinuity(System.nanoTime());
+        presentResetAsked = true;
         super.surfaceCreated(holder);
         if (Host.view == this) StreamLayer.parentFrom(this);
     }
@@ -159,6 +160,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         trim();
         Native.surfaceGone();
         pacer.resetContinuity(0L);
+        presentResetAsked = true;
         postToApp(pacer::surfaceReset);
         StreamLayer.parentGone(this);
         super.surfaceDestroyed(holder);
@@ -181,6 +183,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         pacer.setImeMoving(false);
         pacer.resetContinuity(0L);
+        presentResetAsked = true;
         // queued before the GL thread pauses (it takes its queue first): its context still current there if surface alive
         trim();
         if (!ONE && logic != null) {
@@ -452,6 +455,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         mine = ++setUp;
         glAlive = true;
         swapPending = false;
+        presentReset();
         mail.takeDropped();
         lastSwapNs = 0L;
         lastUploadNs = 0L;
@@ -514,6 +518,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             swapPending = false;
             mail.takeDropped();
             pacer.resetContinuity(System.nanoTime());
+            presentReset();
         }
         Native.resize(w, h);
         // (a new surface, told after it is made, or the same at another size: whatever was said of the rate, nothing said)
@@ -774,7 +779,11 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         boolean pacedBefore = pacer.isPacedActive();
         boolean pacedNow = pacer.applyRate(more, later, b.following, pacedRate, b.externalDemand);
         boolean pacedExit = pacer.consumePacedExit();
-        handOver(b.shows, pacedBefore || pacedNow || pacedExit || tk.picturedPaced);
+        // (how it was made, for what the screen does with it: PresentTracker; a finger down is an interaction even where
+        // nothing asks for the next vsync, its moves late by their own shows)
+        FrameMail.Motion motion = new FrameMail.Motion(more || later || b.following || pacer.touching, more || later,
+                b.following, pacedNow, tk.continuityGen, pacer.framePeriod, pacer.topRate);
+        handOver(b.shows, pacedBefore || pacedNow || pacedExit || tk.picturedPaced, motion);
         pacer.scheduleNext(more || later);
         NativeViews.framed(more || later);
         frameWorked(System.nanoTime() - began, glWorked.getAndSet(0L));
@@ -789,8 +798,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
      * glyphs it put in the atlases, the picture of it asked (MBText.refFrame) and its frame of a latency run; one still
      * waiting there replaced by it (FrameMail.handOver).
      */
-    private void handOver(long shows, boolean paced) {
-        if (mail.handOver(shows, MBText.placed, paced)) requestRender();
+    private void handOver(long shows, boolean paced, FrameMail.Motion motion) {
+        if (mail.handOver(shows, MBText.placed, paced, motion)) requestRender();
     }
 
     /** VSync-paced settle wakeup for adaptive glass (main thread Choreographer -> GLThread requestRender, capped <= 60 Hz). */
@@ -888,6 +897,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 swapD0, swapEnd, s1, FramePacer.cpuDeltaNanos(swapCpu0, cpu1), paced, true);
         recordGlTiming(timing, dropped);
         lastSwapNs = s1;
+        presentPoll();
         drainImageUploads();
     }
 
@@ -897,6 +907,64 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
      * measured, and {@code dropped} is frames handed over since the last never drawn (android_host.c).
      */
     private static native void glDrawn(double ms, double rawWallMs, boolean paced, boolean swapMeasured, int dropped);
+
+    /**
+     * What the screen did with the frames swapped since the last said (PresentTracker.take's {@link
+     * PresentTracker#FIELDS} fields), added to what the app's thread takes next (android_host.c, @hostapi.present_sample).
+     */
+    private static native void glPresentDelta(double[] delta);
+
+    // ---- what the screen did with the frames swapped (GL thread): PresentTracker ----
+
+    private final PresentTracker present = new PresentTracker();
+    private final double[] presentDelta = new double[PresentTracker.FIELDS];
+    private static final PresentTracker.Times presentTimes = Native::latencyTimes;
+    /** Whether the swaps' ids are asked for: not once the system said it has no EGL, no extension, or keeps no times. */
+    private boolean presentIds = true;
+    /** A continuity broken on the main thread (a pause, a surface gone or made): the GL thread lets the frames go. */
+    private volatile boolean presentResetAsked;
+    private final java.util.concurrent.atomic.AtomicBoolean presentPollPosted = new java.util.concurrent.atomic.AtomicBoolean();
+    private final Runnable presentPollOnGl = () -> {
+        if (!paused && glAlive && mine == setUp && Host.view == this && glCurrent()) presentPoll();
+    };
+
+    /** The frames in flight let go uncounted, the ids asked for again (GL thread: a surface made, or back). */
+    private void presentReset() {
+        presentResetAsked = false;
+        present.reset();
+        presentIds = true;
+    }
+
+    /**
+     * What the system says of the frames in flight read (GL thread, its surface current; never blocks), what settled
+     * told the app's thread at once; frames still in flight looked at again a while later should no frame come.
+     */
+    private void presentPoll() {
+        if (presentResetAsked) {
+            presentResetAsked = false;
+            present.reset();
+        }
+        if (present.inFlight() == 0) return;
+        present.poll(presentTimes, System.nanoTime());
+        if (present.take(presentDelta)) glPresentDelta(presentDelta);
+        if (present.inFlight() > 0 && presentPollPosted.compareAndSet(false, true)) {
+            Host.main.postDelayed(() -> {
+                presentPollPosted.set(false);
+                if (!paused && glAlive) queueEvent(presentPollOnGl);
+            }, 100);
+        }
+    }
+
+    /**
+     * The id of the swap about to present the app's frame taken (GL thread; Long.MIN_VALUE none asked): asked once per
+     * swap, and no more once the system said it cannot give one (no EGL -2, no extension -3, no times kept -4).
+     */
+    private long presentFrameId(FrameMail.Taken<MBText.Placed> t) {
+        if (!t.took || t.motion == null || !presentIds) return Long.MIN_VALUE;
+        long id = Native.latencyFrame();
+        if (id == -2 || id == -3 || id == -4) presentIds = false;
+        return id;
+    }
 
     /**
      * The frame handed over drawn (GL thread), the GL thread's queue's tasks before it done first and those after it
@@ -926,11 +994,13 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             Native.resize(getWidth(), getHeight());
             mine = ++setUp;
             contextMade(true);
+            presentReset();
             fresh = Math.max(fresh, 100);
         } else if (glAlive && trimPending) {
             trimPending = false;
             Native.trim();
         }
+        presentPoll();
         mail.awaitFresh(fresh);
         fresh = 0;
         long d0 = System.nanoTime();
@@ -974,7 +1044,9 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         mail.runAll(t.retire);
         showAt(t.shows);
         if (t.ref != null) MBText.frameDrawn(t.ref);
-        Latency.frameEnds(t.lat);
+        // (the swap's id asked once, for both what the screen does with it and a latency run's frame)
+        long frameId = presentFrameId(t);
+        Latency.frameEnds(t.lat, frameId);
         // what the app asked of it after: done now, but for what follows a frame handed over meanwhile
         mail.runTasks(mail.pendingSeqNow());
         // (the GL thread's time drawing and swapping it, its waiting for the app's frame left out, and the frames
@@ -984,6 +1056,13 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         swapCpu0 = cpu0;
         swapCpuEnd = android.os.Debug.threadCpuTimeNanos();
         swapPaced = framePaced;
+        if (frameId >= 0) {
+            FrameMail.Motion mo = t.motion;
+            // (jank: never for a frame made under the low-rate vote itself, its own; the GPU's time: the sleep of any
+            // swap timed as paced left out, framePaced, as the GL's work is)
+            present.submit(frameId, d0, swapEnd, FramePacer.cpuDeltaNanos(cpu0, swapCpuEnd), t.shows, mo.periodNs,
+                    mo.topRate, mo.continuityGen, mo.paced, framePaced, mo.active, mo.askedNext, mo.following, swapEnd);
+        }
         swapDropped = mailDropped;
         swapCtx = mine;
         swapHadApp = t.took;

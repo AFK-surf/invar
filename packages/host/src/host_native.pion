@@ -222,6 +222,7 @@ extern "C" fn c_thermal_throttled() -> Int = "mb_host_thermal_throttled"
 extern "C" fn c_gpu_ms() -> Double = "mb_host_gpu_ms"
 extern "C" fn c_frames_dropped() -> Int = "mb_host_frames_dropped"
 extern "C" fn c_gpu_sample(out : Ptr) -> Int = "mb_host_gpu_sample"
+extern "C" fn c_present_sample(out : Ptr) -> Int = "mb_host_present_sample"
 extern "C" fn c_cpu_ms() -> Double = "mb_host_cpu_ms"
 extern "C" fn c_thread_cpu_ms() -> Double = "mb_host_thread_cpu_ms"
 extern "C" fn c_display_hz() -> Double = "mb_host_display_hz"
@@ -855,6 +856,11 @@ let gpu_sample_buf : FixedArray[Double] = FixedArray::make(3, 0.0)
 fn gpu_sample() -> (Double, Int, Int) {
   let _ = c_gpu_sample(array_data_ptr(gpu_sample_buf))
   (gpu_sample_buf[0], gpu_sample_buf[1].to_int(), gpu_sample_buf[2].to_int())
+}
+// (what the screen did with the frames since last asked, taken: hostapi's present.pion; None nothing settled)
+let present_sample_buf : FixedArray[Double] = FixedArray::make(12, 0.0)
+fn present_sample() -> Option[hostapi::PresentSample] {
+  if c_present_sample(array_data_ptr(present_sample_buf)) == 0 { None } else { hostapi::PresentSample::of_slots(present_sample_buf) }
 }
 fn cpu_ms() -> Double { c_cpu_ms() }
 fn thread_cpu_ms() -> Double { c_thread_cpu_ms() }

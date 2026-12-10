@@ -1515,3 +1515,12 @@ int32_t pion_host_remove_file(const char *path, int64_t len) {
   buf[len] = '\0';
   return remove(buf) == 0 ? 1 : 0;
 }
+
+// What the screen did with the frames (@hostapi.present_sample): Android's host says it (android_host.c, from
+// EGL_ANDROID_get_frame_timestamps); every other host says nothing settled (0), its frames' lateness read as before.
+#if !defined(__ANDROID__)
+int32_t mb_host_present_sample(double *out) {
+  (void)out;
+  return 0;
+}
+#endif

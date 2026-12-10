@@ -95,6 +95,39 @@ fn FakeHost::display_hz(self : FakeHost) -> Double {
 }
 
 ///|
+/// What a Tester's host settled of its frames' showing since it was last asked (Tester::push_present_sample), summed as
+/// a host sums them; taken whole as the app asks (@hostapi.present_sample), put back as its host is made.
+let fake_present_samples : signals::Ref[Array[hostapi::PresentSample]] = signals::ref_new([])
+
+///|
+fn fake_present_take() -> Option[hostapi::PresentSample] {
+  let q = fake_present_samples.v
+  if q.is_empty() {
+    return None
+  }
+  fake_present_samples.v = []
+  let mut out = q[0]
+  for i in 1..<q.length() {
+    let s = q[i]
+    out = hostapi::PresentSample::{
+      present_frames: out.present_frames + s.present_frames,
+      present_jank: out.present_jank + s.present_jank,
+      present_missed_beats: out.present_missed_beats + s.present_missed_beats,
+      active_frames: out.active_frames + s.active_frames,
+      active_jank: out.active_jank + s.active_jank,
+      active_low_hz: out.active_low_hz + s.active_low_hz,
+      true_gpu_frames: out.true_gpu_frames + s.true_gpu_frames,
+      true_gpu_over_8: out.true_gpu_over_8 + s.true_gpu_over_8,
+      true_gpu_over_16: out.true_gpu_over_16 + s.true_gpu_over_16,
+      true_gpu_worst_ms: if s.true_gpu_worst_ms > out.true_gpu_worst_ms { s.true_gpu_worst_ms } else { out.true_gpu_worst_ms },
+      worst_miss_ms: if s.worst_miss_ms > out.worst_miss_ms { s.worst_miss_ms } else { out.worst_miss_ms },
+      top_hz: if s.top_hz > 0.0 { s.top_hz } else { out.top_hz },
+    }
+  }
+  Some(out)
+}
+
+///|
 /// Scripted system input (drive.pion): tap a matching notification (6), look for one (7), confirm none matches (14),
 /// resize the next frame (8), or let files go on the window as a file manager does (13: fake_drop_drive).
 fn FakeHost::drive(self : FakeHost, kind : Int, text : String) -> Bool {
@@ -4013,6 +4046,8 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.gpu_ms = fn() { self.gpu_ms }
   h.gpu_timing_flags = fn() { self.gpu_timing_flags }
   h.frames_dropped = fn() { self.frames_dropped }
+  fake_present_samples.v = []
+  h.present_sample = Some(fake_present_take)
   h.perf_state = fn() { self.perf_state() }
   h.set_perf = fn(a0) { self.set_perf(a0) }
   h.perf_line = fn(a0) { self.perf_line(a0) }

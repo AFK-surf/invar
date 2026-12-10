@@ -2946,6 +2946,14 @@ pub fn Tester::set_frames_dropped(self : Tester, n : Int) -> Unit {
 }
 
 ///|
+///|
+/// Simulate what the host's screen settled of the frames since the app last asked (@hostapi.present_sample: Android's
+/// EGL_ANDROID_get_frame_timestamps), added to what it holds till the next frame (or a summary sealed) takes it.
+pub fn Tester::push_present_sample(self : Tester, s : hostapi::PresentSample) -> Unit {
+  ignore(self)
+  fake_present_samples.v.push(s)
+}
+
 /// Simulate the wall-clock duration (ms) spent blocked inside `h_present` on each presented frame.
 pub fn Tester::set_present_ms(self : Tester, ms : Double) -> Unit {
   self.fake.present_ms = ms

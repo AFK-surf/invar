@@ -1,0 +1,246 @@
+import "hostapi"
+import "codec"
+import "signals"
+import "view"
+
+// present_stats.pion: what the host's screen settled (@hostapi.present_sample) summed into the summary window shown
+// (HangSummary::present_stats), let go of while away, each window begun again; HangSummary's late_to_screen and
+// moved_totals; HangSummary itself untouched.
+
+fn ps_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("present_stats_test: " + msg)
+  }
+}
+
+///|
+fn ps_tree(tick : signals::Signal[Int]) -> Tester {
+  Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b.width(200.0).height(40.0).words(view::Live::By(fn() { "tick \{tick.get()}" })) |> ignore
+    })
+    |> ignore
+  })
+}
+
+///|
+fn ps_step(t : Tester, tick : signals::Signal[Int]) -> Unit {
+  tick.set(tick.untracked() + 1)
+  t.fake.wants = true
+  t.frame(ms=16.0)
+}
+
+///|
+fn ps_sample(frames : Int, jank : Int, beats : Int, gpu_worst? : Double, miss? : Double) -> hostapi::PresentSample {
+  hostapi::PresentSample::{
+    present_frames: frames,
+    present_jank: jank,
+    present_missed_beats: beats,
+    active_frames: frames - 1,
+    active_jank: jank,
+    active_low_hz: 1,
+    true_gpu_frames: frames,
+    true_gpu_over_8: jank,
+    true_gpu_over_16: jank / 2,
+    true_gpu_worst_ms: gpu_worst.unwrap_or(9.0),
+    worst_miss_ms: miss.unwrap_or(16.7),
+    top_hz: 120.0,
+  }
+}
+
+///|
+fn ps_json_present(s : HangSummary) -> Option[codec::Json] {
+  match s.json() {
+    codec::Json::Object(o) => o.get("present")
+    _ => None
+  }
+}
+
+test "present_stats: samples summed into the window shown, the worsts the most, the window begun again" {
+  let tick = signals::signal(0)
+  let t = ps_tree(tick)
+  t.draw()
+  journal_reset()
+  let said : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { said.push(s) }))
+  t.push_present_sample(ps_sample(10, 2, 3, gpu_worst=12.5, miss=25.0))
+  ps_step(t, tick)
+  // two samples before one frame: the host's sum taken whole, once
+  t.push_present_sample(ps_sample(5, 1, 1, gpu_worst=30.0, miss=8.4))
+  t.push_present_sample(ps_sample(4, 0, 0, gpu_worst=2.0, miss=0.0))
+  ps_step(t, tick)
+  ps_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  ps_check(said.length() == 1, "one summary")
+  match said[0].present_stats() {
+    Some(p) => {
+      ps_check(p.frames == 19 && p.jank == 3 && p.missed_beats == 4, "summed: \{p.frames} \{p.jank} \{p.missed_beats}")
+      ps_check(p.active_frames == 16 && p.active_jank == 3 && p.active_low_hz == 3, "active summed: \{p.active_frames} \{p.active_jank} \{p.active_low_hz}")
+      ps_check(p.true_gpu_frames == 19 && p.true_gpu_over_8 == 3 && p.true_gpu_over_16 == 1, "true GPU summed")
+      ps_check(p.true_gpu_worst_ms == 30.0 && p.worst_miss_ms == 25.0 && p.top_hz == 120.0, "worsts the most, top rate said")
+    }
+    None => ps_check(false, "present_stats must be Some")
+  }
+  match ps_json_present(said[0]) {
+    Some(codec::Json::Object(o)) => {
+      ps_check(o.get("frames") == Some(codec::Json::number(19.0)), "json frames")
+      ps_check(o.get("jank") == Some(codec::Json::number(3.0)), "json jank")
+      ps_check(o.get("missed_beats") == Some(codec::Json::number(4.0)), "json missed_beats")
+      ps_check(o.get("true_gpu_over_16ms") == Some(codec::Json::number(1.0)), "json true_gpu_over_16ms")
+      ps_check(o.get("true_gpu_worst_ms") == Some(codec::Json::number(30.0)), "json true_gpu_worst_ms")
+      ps_check(o.get("top_hz") == Some(codec::Json::number(120.0)), "json top_hz")
+    }
+    _ => ps_check(false, "json present must be an object")
+  }
+  // the next window: nothing settled, a known 0 (its host says), no `present` in its JSON
+  ps_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  ps_check(said.length() == 2, "two summaries")
+  match said[1].present_stats() {
+    Some(p) => ps_check(p.frames == 0 && p.jank == 0 && p.true_gpu_frames == 0 && p.worst_miss_ms == 0.0, "begun again")
+    None => ps_check(false, "a host that says: a known 0, not None")
+  }
+  ps_check(ps_json_present(said[1]) is None, "no present JSON for a window with no frame settled")
+  hang_summary_told(None)
+  t.dispose()
+}
+
+test "present_stats: what settled while away is let go of, what settled before the seal is the window's own" {
+  let tick = signals::signal(0)
+  let t = ps_tree(tick)
+  t.draw()
+  journal_reset()
+  let said : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { said.push(s) }))
+  t.push_present_sample(ps_sample(6, 1, 2))
+  ps_step(t, tick)
+  // settled after the last frame, before the app was hidden: the window sealed takes it
+  t.push_present_sample(ps_sample(3, 1, 1))
+  journal_said_shown(t.fake.time + 1.0)
+  match said[0].present_stats() {
+    Some(p) => ps_check(p.frames == 9 && p.jank == 2 && p.missed_beats == 3, "the seal drains into its window: \{p.frames}")
+    None => ps_check(false, "Some")
+  }
+  // away: drained, never counted in the next window shown
+  hostapi::host().frame_hidden = Some(fn() { true })
+  t.push_present_sample(ps_sample(50, 40, 90))
+  ps_step(t, tick)
+  hostapi::host().frame_hidden = None
+  t.push_present_sample(ps_sample(2, 0, 0))
+  ps_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  match said[1].present_stats() {
+    Some(p) => ps_check(p.frames == 2 && p.jank == 0 && p.missed_beats == 0, "away's let go of: \{p.frames} \{p.jank}")
+    None => ps_check(false, "Some")
+  }
+  hang_summary_told(None)
+  t.dispose()
+}
+
+test "present_stats: a host that says nothing leaves it unknown; a run begun again lets what the host held go" {
+  let tick = signals::signal(0)
+  let t = ps_tree(tick)
+  t.draw()
+  journal_reset()
+  let said : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { said.push(s) }))
+  ps_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  ps_check(said[0].present_stats() is None, "never said: None")
+  ps_check(ps_json_present(said[0]) is None, "no present JSON")
+  // held by the host as the run begins again: the run before's, let go of
+  t.push_present_sample(ps_sample(7, 7, 7))
+  journal_reset()
+  hang_summary_told(Some(fn(s) { said.push(s) }))
+  ps_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  ps_check(said.length() == 2 && said[1].present_stats() is None, "the run before's not this run's")
+  hang_summary_told(None)
+  t.dispose()
+}
+
+test "present_stats: late_to_screen and moved_totals sum the window's bands, begun again with it" {
+  let tick = signals::signal(0)
+  let t = ps_tree(tick)
+  t.draw()
+  journal_reset()
+  let said : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { said.push(s) }))
+  ps_step(t, tick)
+  journal_late_bands[1] = 2
+  journal_late_bands[4] = 3
+  journal_extra_ms[0] = 41.5
+  let n = frame_band_ms.length() + 1
+  journal_bands[2 * n + 0] = journal_bands[2 * n + 0] + 4
+  journal_bands[2 * n + 5] = journal_bands[2 * n + 5] + 1
+  journal_bands[3 * n + 2] = journal_bands[3 * n + 2] + 2
+  journal_said_shown(t.fake.time + 1.0)
+  let s = said[0]
+  let (late, worst) = s.late_to_screen()
+  ps_check(late == 5 && worst == 41.5, "late_to_screen: \{late} \{worst}")
+  let mut moved = 0
+  for c in s.moved {
+    moved = moved + c
+  }
+  let mut laid = 0
+  for c in s.moved_laid {
+    laid = laid + c
+  }
+  ps_check(s.moved_totals() == (moved, laid), "moved_totals sums the bands")
+  ps_check(moved >= 5 && laid >= 2, "the bands set counted: \{moved} \{laid}")
+  ps_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  let (late2, worst2) = said[1].late_to_screen()
+  ps_check(late2 == 0 && worst2 == 0.0, "begun again: \{late2} \{worst2}")
+  // a summary not one of the recent kept (made here, not sealed): nothing known of it
+  let lone = HangSummary::{
+    shown_ms: s.shown_ms,
+    work_ms: s.work_ms,
+    frames: s.frames,
+    stalls: s.stalls,
+    late: s.late,
+    blocking: s.blocking,
+    still: s.still,
+    still_laid: s.still_laid,
+    moved: s.moved,
+    moved_laid: s.moved_laid,
+    by_page: s.by_page,
+    gpu: s.gpu,
+  }
+  ps_check(lone.late_to_screen() == (0, 0.0) && lone.present_stats() is None, "unkept: (0, 0) and None")
+  ps_check(lone.moved_totals() == s.moved_totals(), "moved_totals from its own fields")
+  hang_summary_told(None)
+  t.dispose()
+}
+
+test "present_stats: a host saying GPU times alone (paced frames, no frame's showing): known, its present frames 0" {
+  let tick = signals::signal(0)
+  let t = ps_tree(tick)
+  t.draw()
+  journal_reset()
+  let said : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { said.push(s) }))
+  t.push_present_sample(hostapi::PresentSample::{
+    present_frames: 0,
+    present_jank: 0,
+    present_missed_beats: 0,
+    active_frames: 0,
+    active_jank: 0,
+    active_low_hz: 0,
+    true_gpu_frames: 3,
+    true_gpu_over_8: 1,
+    true_gpu_over_16: 0,
+    true_gpu_worst_ms: 9.5,
+    worst_miss_ms: 0.0,
+    top_hz: 120.0,
+  })
+  ps_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  match said[0].present_stats() {
+    Some(p) => ps_check(p.frames == 0 && p.true_gpu_frames == 3, "GPU times summed, no present frame")
+    None => ps_check(false, "the host said: Some")
+  }
+  ps_check(ps_json_present(said[0]) is Some(_), "present JSON for GPU times alone")
+  hang_summary_told(None)
+  t.dispose()
+}

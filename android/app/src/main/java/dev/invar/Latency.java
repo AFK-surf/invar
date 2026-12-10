@@ -107,11 +107,19 @@ final class Latency {
 
     /** Frame `k` drawn, its swap next (the GL thread). */
     static void frameEnds(int k) {
+        frameEnds(k, Long.MIN_VALUE);
+    }
+
+    /**
+     * As {@link #frameEnds(int)}, the swap's id already asked by MBView (PresentTracker's, one ask per swap; Long.MIN_VALUE:
+     * not asked, asked here).
+     */
+    static void frameEnds(int k, long id) {
         if (!running || k < 0) return;
         synchronized (Latency.class) {
             Fr f = frames.get(k);
             f.end = System.nanoTime();
-            f.id = Native.latencyFrame();
+            f.id = id != Long.MIN_VALUE ? id : Native.latencyFrame();
         }
         settle(false);
     }

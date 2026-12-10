@@ -1627,7 +1627,7 @@ static unsigned (*lat_times)(void *, void *, lat_u64, int, const int *, long lon
 static void *(*lat_display)(void);
 static void *(*lat_surface)(int);
 static unsigned (*lat_attrib)(void *, void *, int, int);
-static void *lat_kept_on;
+static unsigned (*lat_query)(void *, void *, int, int *);
 
 JNIEXPORT jlong JNICALL Java_dev_invar_Native_latencyFrame(JNIEnv *env, jclass c) {
   if (!lat_next_id) {
@@ -1637,7 +1637,8 @@ JNIEXPORT jlong JNICALL Java_dev_invar_Native_latencyFrame(JNIEnv *env, jclass c
     lat_display = (void *(*)(void))dlsym(egl, "eglGetCurrentDisplay");
     lat_surface = (void *(*)(int))dlsym(egl, "eglGetCurrentSurface");
     lat_attrib = (unsigned (*)(void *, void *, int, int))dlsym(egl, "eglSurfaceAttrib");
-    if (!proc || !lat_display || !lat_surface || !lat_attrib) return -2;
+    lat_query = (unsigned (*)(void *, void *, int, int *))dlsym(egl, "eglQuerySurface");
+    if (!proc || !lat_display || !lat_surface || !lat_attrib || !lat_query) return -2;
     lat_times = (unsigned (*)(void *, void *, lat_u64, int, const int *, long long *))proc("eglGetFrameTimestampsANDROID");
     lat_next_id = (unsigned (*)(void *, void *, lat_u64 *))proc("eglGetNextFrameIdANDROID");
     if (!lat_times || !lat_next_id) {
@@ -1646,10 +1647,12 @@ JNIEXPORT jlong JNICALL Java_dev_invar_Native_latencyFrame(JNIEnv *env, jclass c
     }
   }
   void *d = lat_display(), *s = lat_surface(0x3059 /* EGL_DRAW */);
-  // (EGL_TIMESTAMPS_ANDROID: kept for the surface's frames from now on)
-  if (s != lat_kept_on) {
+  // (EGL_TIMESTAMPS_ANDROID: kept for the surface's frames from now on. Asked of the surface itself each time, never
+  // remembered by its address: one made anew as the app comes back may have the address of the one gone, and would be
+  // left untimed)
+  int kept = 0;
+  if (!lat_query(d, s, 0x3430, &kept) || !kept) {
     if (!lat_attrib(d, s, 0x3430, 1)) return -4;
-    lat_kept_on = s;
   }
   lat_u64 id;
   return lat_next_id(d, s, &id) ? (jlong)id : -5;
@@ -1771,6 +1774,44 @@ int32_t mb_host_gpu_timing(double *work_ms, double *raw_wall_ms, int32_t *flags)
 }
 
 int32_t mb_host_frames_dropped(void) { return __atomic_load_n(&gl_dropped, __ATOMIC_RELAXED); }
+
+// What the screen did with the frames the GL thread swapped (MBView's PresentTracker, EGL_ANDROID_get_frame_timestamps),
+// as it settles: each delta MBView.glPresentDelta says added here under gl_drawn_mu (counts summed, worsts the most, the
+// top rate the last said), taken whole and put back to none by the app's thread (@hostapi.present_sample), so a frame
+// settled is counted once however the two threads' turns fall.
+enum { PRESENT_FIELDS = 12 };
+static double present_acc[PRESENT_FIELDS];
+static int32_t present_has;
+
+JNIEXPORT void JNICALL Java_dev_invar_MBView_glPresentDelta(JNIEnv *env, jclass c, jdoubleArray delta) {
+  (void)c;
+  if (!delta || (*env)->GetArrayLength(env, delta) < PRESENT_FIELDS) return;
+  double d[PRESENT_FIELDS];
+  (*env)->GetDoubleArrayRegion(env, delta, 0, PRESENT_FIELDS, d);
+  pthread_mutex_lock(&gl_drawn_mu);
+  for (int i = 0; i < 9; i++) present_acc[i] += d[i];
+  if (d[9] > present_acc[9]) present_acc[9] = d[9];
+  if (d[10] > present_acc[10]) present_acc[10] = d[10];
+  if (d[11] > 0) present_acc[11] = d[11];
+  present_has = 1;
+  pthread_mutex_unlock(&gl_drawn_mu);
+}
+
+// (@hostapi.present_sample) What settled since the last taken into `out` (12: present frames, jank, missed beats,
+// active frames, active jank, active at a low rate, true GPU frames, over 8.3 ms, over 16.7 ms, the worst true GPU ms,
+// the worst miss ms, the top rate Hz), put back to none: 1, else 0 (nothing settled since).
+int32_t mb_host_present_sample(double *out) {
+  if (!out) return 0;
+  pthread_mutex_lock(&gl_drawn_mu);
+  int32_t had = present_has;
+  if (had) {
+    memcpy(out, present_acc, sizeof present_acc);
+    memset(present_acc, 0, sizeof present_acc);
+    present_has = 0;
+  }
+  pthread_mutex_unlock(&gl_drawn_mu);
+  return had;
+}
 
 // Coherent snapshot of (work_ms, dropped, flags) under gl_drawn_mu so the app thread cannot
 // observe a stall's dropped-frame burst on one frame and its gpu_ms on the next.

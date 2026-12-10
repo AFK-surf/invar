@@ -1,0 +1,134 @@
+// What the screen did with the window's frames (@hostapi.present_sample), as the host settles them: each frame counted
+// once, in the summary window shown when it settled (journal.pion's HangSummary::present_stats). Read as each frame
+// begins (on_frame, beside frame_watch.pion's gpu_frames_count) and as a window is sealed (journal_said_shown: what
+// the frames before the app was hidden settled is that window's); read while the window is away (hidden, paused),
+// let go of, never the next shown window's.
+
+///|
+/// What the screen did with a summary window's frames (hostapi::PresentSample's, summed over the window): frames whose
+/// showing is known, those shown late or never shown (jank) and the refreshes they missed; the ones part of an
+/// interaction, their jank, and those drawn below the display's top rate; frames whose GPU completion is known, over
+/// 8.3 ms and 16.7 ms from the drawing thread's start, the worst (ms); the worst miss (ms); the display's top rate (Hz,
+/// 0 not said).
+
+#derive(Eq)
+pub struct PresentStats {
+  pub frames : Int
+  pub jank : Int
+  pub missed_beats : Int
+  pub active_frames : Int
+  pub active_jank : Int
+  pub active_low_hz : Int
+  pub true_gpu_frames : Int
+  pub true_gpu_over_8 : Int
+  pub true_gpu_over_16 : Int
+  pub true_gpu_worst_ms : Double
+  pub worst_miss_ms : Double
+  pub top_hz : Double
+}
+
+///|
+/// The window's sums in PresentStats's order (hostapi::present_sample_slots), and whether its host ever said any (a
+/// window with none settled then a known 0, not unknown).
+let present_win_acc : FixedArray[Double] = FixedArray::make(12, 0.0)
+
+///|
+let present_said : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+/// What the host settled since it was last asked, taken: added to the window shown, or let go of while it is away.
+fn present_sample_consume() -> Unit {
+  let away = (journal_away.v && !journal_hidden.v) || hostapi::frame_hidden()
+  present_sample_arrive(away)
+}
+
+///|
+fn present_sample_arrive(away : Bool) -> Unit {
+  match hostapi::present_sample() {
+    Some(s) => {
+      present_said.v = true
+      if !away {
+        present_win_add(s)
+      }
+    }
+    None => ()
+  }
+}
+
+///|
+fn present_win_add(s : hostapi::PresentSample) -> Unit {
+  let a = present_win_acc
+  a[0] = a[0] + s.present_frames.to_double()
+  a[1] = a[1] + s.present_jank.to_double()
+  a[2] = a[2] + s.present_missed_beats.to_double()
+  a[3] = a[3] + s.active_frames.to_double()
+  a[4] = a[4] + s.active_jank.to_double()
+  a[5] = a[5] + s.active_low_hz.to_double()
+  a[6] = a[6] + s.true_gpu_frames.to_double()
+  a[7] = a[7] + s.true_gpu_over_8.to_double()
+  a[8] = a[8] + s.true_gpu_over_16.to_double()
+  if s.true_gpu_worst_ms > a[9] {
+    a[9] = s.true_gpu_worst_ms
+  }
+  if s.worst_miss_ms > a[10] {
+    a[10] = s.worst_miss_ms
+  }
+  if s.top_hz > 0.0 {
+    a[11] = s.top_hz
+  }
+}
+
+///|
+/// The window's stats as it is sealed (journal_said_shown: what the host settled up to now its own), begun again: None
+/// where its host never said any.
+fn present_window_take() -> Option[PresentStats] {
+  present_sample_arrive(false)
+  if !present_said.v {
+    return None
+  }
+  let a = present_win_acc
+  let s = PresentStats::{
+    frames: a[0].to_int(),
+    jank: a[1].to_int(),
+    missed_beats: a[2].to_int(),
+    active_frames: a[3].to_int(),
+    active_jank: a[4].to_int(),
+    active_low_hz: a[5].to_int(),
+    true_gpu_frames: a[6].to_int(),
+    true_gpu_over_8: a[7].to_int(),
+    true_gpu_over_16: a[8].to_int(),
+    true_gpu_worst_ms: a[9],
+    worst_miss_ms: a[10],
+    top_hz: a[11],
+  }
+  a.fill(0.0)
+  Some(s)
+}
+
+///|
+/// All of it put back as a run begins (journal_reset): what the host holds now let go of, from the run before.
+fn present_window_reset() -> Unit {
+  present_win_acc.fill(0.0)
+  present_said.v = false
+  hostapi::present_sample() |> ignore
+}
+
+///|
+/// The stats as JSON (HangSummary::json's `present`).
+pub fn PresentStats::json(self : PresentStats) -> codec::Json {
+  let n = fn(i : Int) { codec::Json::number(i.to_double()) }
+  codec::Json::object(collections::ordered_map_from_array([
+    ("frames", n(self.frames)),
+    ("jank", n(self.jank)),
+    ("missed_beats", n(self.missed_beats)),
+    ("active_frames", n(self.active_frames)),
+    ("active_jank", n(self.active_jank)),
+    ("active_low_hz", n(self.active_low_hz)),
+    ("true_gpu_frames", n(self.true_gpu_frames)),
+    ("true_gpu_over_8ms", n(self.true_gpu_over_8)),
+    ("true_gpu_over_16ms", n(self.true_gpu_over_16)),
+    ("true_gpu_worst_ms", codec::Json::number(journal_ms(self.true_gpu_worst_ms))),
+    ("worst_miss_ms", codec::Json::number(journal_ms(self.worst_miss_ms))),
+    ("top_hz", codec::Json::number(self.top_hz.round())),
+  ]))
+}

@@ -243,6 +243,7 @@ struct SummaryExtra {
   mem_peak_mb : Double
   gpu_by_page : Array[(String, Int, Int, Int, Int, Double, Int)]
   worst_frame : Option[WorstFrame]
+  present : Option[PresentStats]
 }
 
 ///|
@@ -533,6 +534,7 @@ fn journal_reset() -> Unit {
   journal_worst_frame.v = Option::None
   summary_extras.v = []
   gpu_frames_reset()
+  present_window_reset()
   paint_glyph_reset()
   journal_listens()
 }
@@ -1088,6 +1090,7 @@ fn journal_said_shown(at : Double) -> Unit {
     mem_peak_mb: journal_extra_ms[1],
     gpu_by_page: gpu_by_page,
     worst_frame: journal_worst_frame.v,
+    present: present_window_take(),
   }
   let summary = HangSummary::{
     shown_ms: if since < 0.0 { 0.0 } else { at - since },
@@ -1331,6 +1334,48 @@ pub fn HangSummary::worst_frame(self : HangSummary) -> Option[WorstFrame] {
 }
 
 ///|
+/// What the screen did with the window's frames (present_stats.pion), where its host says it (None: it does not, or
+/// the summary is not one of the recent kept).
+pub fn HangSummary::present_stats(self : HangSummary) -> Option[PresentStats] {
+  match summary_extra_of(self) {
+    Some(e) => e.present
+    Option::None => Option::None
+  }
+}
+
+///|
+/// The window's frames late to the screen by the app's own reckoning (@hostapi.frame_late: the vsyncs passed past the
+/// one after the frame before), all of `late_to_screen`'s bands summed, and the worst (ms): (0, 0) where none, or the
+/// summary is not one of the recent kept.
+pub fn HangSummary::late_to_screen(self : HangSummary) -> (Int, Double) {
+  match summary_extra_of(self) {
+    Some(e) => {
+      let mut n = 0
+      for c in e.late_counts {
+        n = n + c
+      }
+      (n, e.late_worst)
+    }
+    Option::None => (0, 0.0)
+  }
+}
+
+///|
+/// The window's frames after a finger's move, every band of `moved` summed, and those of them the tree laid out for
+/// (`moved_laid`'s).
+pub fn HangSummary::moved_totals(self : HangSummary) -> (Int, Int) {
+  let mut moved = 0
+  for c in self.moved {
+    moved = moved + c
+  }
+  let mut laid = 0
+  for c in self.moved_laid {
+    laid = laid + c
+  }
+  (moved, laid)
+}
+
+///|
 /// The summary as JSON (reports.pion's): its counts by what was shown as `by_page`, each name's [frames, stalls, late
 /// frames, blocking] (none said yet: under ""); what the drawing side did as `gpu`, where its host said any (a GPU
 /// time known, a frame never drawn).
@@ -1348,6 +1393,10 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
       }
       if e.mem_peak_mb > 0.0 {
         o.set("mem_peak_mb", codec::Json::number(journal_ms(e.mem_peak_mb)))
+      }
+      match e.present {
+        Some(p) if p.frames > 0 || p.true_gpu_frames > 0 => o.set("present", p.json())
+        _ => ()
       }
       match e.worst_frame {
         Some(wf) => {
