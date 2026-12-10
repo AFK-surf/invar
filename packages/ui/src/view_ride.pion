@@ -118,6 +118,7 @@ struct ListRiding {
   dy : Double
   hc : FixedArray[Double]
   clip : FixedArray[Double]
+  mut cycle_marks : Bool
   mut spoiled : Bool
   mut anew : Bool
   mut nodes : Int
@@ -133,6 +134,8 @@ struct ListRiding {
 struct ListHead {
   mut at : Int
   head : FixedArray[Float]
+  // A loose instance keeps its pre-scroll fields, move mask and list clip.
+  loose : Option[(Int, FixedArray[Double])]
   id : view::NodeId
   bx : Double
   by : Double
@@ -2119,7 +2122,7 @@ fn Ctx::island_painted(self : Ctx, c : view::Content, paint : () -> Unit) -> Uni
   // (what it asks of the frames as it is painted: a frame, a moment, a cycle, apart from what the rest of the frame asks;
   // a look by the clock it draws, cycle_look.pion's tag, worked out as the frame's paint ends)
   let (wants, wake, cycling) = (self.wants_frame, self.wake_at, self.cycling)
-  let tagged = cycle_tagged.v
+  let tagged = cycle_pass.v.last
   self.wants_frame = false
   self.wake_at = -1.0
   self.cycling = false
@@ -2130,7 +2133,7 @@ fn Ctx::island_painted(self : Ctx, c : view::Content, paint : () -> Unit) -> Uni
   let asked = self.wants_frame ||
   self.wake_at >= 0.0 ||
   self.cycling ||
-  cycle_tagged.v != tagged ||
+  cycle_pass.v.last != tagged ||
   self.moves_now()
   self.wants_frame = self.wants_frame || wants
   if wake >= 0.0 && (self.wake_at < 0.0 || wake < self.wake_at) {
@@ -2262,6 +2265,7 @@ fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x
     dx: dx,
     dy: dy,
     hc: hc,
+    cycle_marks: false,
     clip: ride_clip_at(clip_top()),
     spoiled: false,
     anew: false,
@@ -2321,7 +2325,10 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   // collapsing the whole list into a single host group: on every GIF frame tick only the GIF's standalone `kind 4`
   // instance changes while every unchanged row header matches byte-for-byte in `Damage::next`, avoiding both
   // per-tick host group rebuilds and >50% whole-window redraws (plus Liquid Glass backdrop re-blur).
-  if moving_gif {
+  // A cycle mark also keeps these row groups. Keep the loose instances in
+  // their paint order and place both kinds from the list offset in list_looks.
+  let scroll_looks = l.cycle_marks && !l.anew
+  if moving_gif || l.cycle_marks {
     ride_let_go(l.id)
     let s = self.inst
     guard l.k0 >= 0 && (l.k0 + n) * inst_size <= s.length() && e.length() >= 16 else {
@@ -2341,8 +2348,10 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     while q < n {
       let b = (l.k0 + q) * inst_size
       if s[b + 5] == 13.0f {
-        s[b] = (s[b].to_double() + l.dx).to_float()
-        s[b + 1] = (s[b + 1].to_double() + l.dy).to_float()
+        let bx = s[b].to_double()
+        let by = s[b + 1].to_double()
+        s[b] = (bx + l.dx).to_float()
+        s[b + 1] = (by + l.dy).to_float()
         if cut {
           let a16 = s[b + 16].to_double()
           let a17 = s[b + 17].to_double()
@@ -2360,12 +2369,26 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
             s[b + 19] = dmin(a19, h3).to_float()
           }
         }
+        if scroll_looks {
+          let head = FixedArray::make(inst_size, 0.0f)
+          s.blit_to(head, len=inst_size, src_offset=b)
+          list_heads.push(ListHead::{ at: l.k0 + q, head, loose: None, id: l.id, bx, by, s: l.s })
+        }
         let c = s[b + 14].to_double().to_int()
         q = q + (if c < 1 { 1 } else { c })
       } else {
-        list_put(s, b, ride_moves_fast(s, b, e0, e1, e2, e3, e_none, eo0, eo1, eo2, eo3), l.dx, l.dy, h0, h1, h2, h3)
+        let moves = ride_moves_fast(s, b, e0, e1, e2, e3, e_none, eo0, eo1, eo2, eo3)
+        if scroll_looks {
+          let base = FixedArray::make(inst_size, 0.0f)
+          s.blit_to(base, len=inst_size, src_offset=b)
+          list_heads.push(ListHead::{ at: l.k0 + q, head: base, loose: Some((moves, l.hc)), id: l.id, bx: l.dx, by: l.dy, s: l.s })
+        }
+        list_put(s, b, moves, l.dx, l.dy, h0, h1, h2, h3)
         q = q + 1
       }
+    }
+    if scroll_looks {
+      return
     }
     offsets_flat.push(l.by)
     match view_app.v {
@@ -2767,7 +2790,7 @@ fn Ctx::list_head_put(self : Ctx, at : Int, group : Int, first : Int, n : Int, s
   }
   let head = FixedArray::make(inst_size, 0.0f)
   a.blit_to(head, len=inst_size, src_offset=b)
-  list_heads.push(ListHead::{ at: at, head: head, id: id, bx: bx, by: by, s: s })
+  list_heads.push(ListHead::{ loose: None, at: at, head: head, id: id, bx: bx, by: by, s: s })
 }
 
 ///|

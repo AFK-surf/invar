@@ -503,3 +503,28 @@ test "way_go_in_box_constructor_respects_reduced_motion_without_untracked_read_f
   t2.dispose()
   ui::set_reduced_motion(Some(false))
 }
+
+test "breathe_look sleeps outside its clip and resumes at the visible phase" {
+  let y = signals::signal(300.0)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.box(fn(panel) {
+      panel.size(60.0, 60.0).clips(true)
+      panel.box(fn(mark) {
+        mark.size(12.0, 12.0).ground(0xff8800ffL).offset(fn() { (0.0, y.get()) })
+        breathe_look(mark, period_ms=800.0, low=0.25)
+      })
+    })
+  }, w=100.0, h=100.0, time=0.0)
+  t.check_looks(false)
+  t.frame_at(100.0)
+  debug_assert(t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "clipped breath should sleep")
+  y.set(20.0)
+  t.frame_at(400.0)
+  debug_assert(t.wanted_after() == 0.0, "visible breath should keep ticking")
+  let mut found = false
+  for row in t.drawn_instances() {
+    if row[1] == 20.0 && row[2] == 12.0 && row[11] == 0.25 { found = true }
+  }
+  debug_assert(found, "the first visible frame should draw the low point")
+  t.dispose()
+}

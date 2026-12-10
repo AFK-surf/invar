@@ -196,7 +196,7 @@ fn Ctx::row_drawing_cuts(self : Ctx, from : Int, clip : Array[Double], klass : A
   for j in from..<self.ninst {
     let b = j * inst_size
     let kind = a[b + 5]
-    if kind == 5.0f || kind == 6.0f || kind == 7.0f || kind == 9.0f || kind == 12.0f {
+    if kind == 5.0f || kind == 6.0f || kind == 7.0f || kind == 9.0f || kind == 12.0f || cycle_tag_of(a, b) > 0 {
       return false
     }
     let mut band = true
