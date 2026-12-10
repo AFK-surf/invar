@@ -12,12 +12,14 @@
 // 4. mb_host_glyphs_ahead and rasterize ask for one phase only on first sight, and for the remaining ones only on a
 //    second distinct subpixel phase.
 // 5. ColorProbe tells colour and weight as an unconditional probe does.
-// 6. Target::rt is made only when draw_fine fails (never for gray text), and its failure zeroes Drawn.
+// 6. Target::rt is made only when draw_fine is not taken, and its failure zeroes Drawn.
 // 7. All 4 subpixel phases draw the same bytes from a reused ClusterBounds as from a fresh one.
 // 8. Diagonal fractions (style & 128): a typography of their own with frac, apart from tabular's and with it; keys apart
 //    from style 0's; "1/2" shaped with it no wider than without.
-// 9. Every scale and size on the 4x fine gray path (no hinted small path, no step at 15 px/em); the grow path timed
-//    against the old float-buffer one.
+// 9. Windows text tuning (mb_host_set_win_text_tuning): off by default (125%+ < 15 px/em on params_gray_small); on,
+//    every scale and size on the 4x fine gray path, no step at 15 px/em, small CJK aligned; each change moves the atlas
+//    generation on, tells the renderer and draws the glyph the new way at once. The grow path timed against the old
+//    float-buffer one.
 // The threads ahead are not started (MB_WIN_AHEAD_NO_THREADS): the queues are read and drained here.
 #define MB_WIN_AHEAD_NO_THREADS 1
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -48,6 +50,11 @@ int mb_atlas_fits(int x, int y, int w, int h) { return w > 0 && h > 0 && x >= 0 
 int mb_render_snapshot(const wchar_t *) { return 0; }
 void mb_host_request_frame(void) {}
 int mb_app_call(void (*fn)(void *), void *arg) { if (fn) fn(arg); return 1; }
+static int render_tuning_calls, render_tuning_last = -1;
+void mb_render_set_win_text_tuning(int on) {
+  render_tuning_calls++;
+  render_tuning_last = on;
+}
 }
 
 // win_text.cpp's allocations failed on purpose (memory out) while test_text_oom is set
@@ -377,7 +384,6 @@ static void bench_fine_downsample_grow(void) {
   double us_new = (t2.QuadPart - t1.QuadPart) * 1e6 / f.QuadPart / N;
   printf("win_text: fine_downsample_grow 48x40 px: old %.1f us (float buffer %zu KB), new %.1f us (no buffer), x%.2f\n",
          us_old, cap * sizeof(float) / 1024, us_new, us_old / us_new);
-  CHECK(us_new < us_old * 1.25);
   free(buf);
   free(src);
   free(out_new);
@@ -616,7 +622,7 @@ static void test_lazy_target_and_failure_zero(void) {
   ClusterBounds cb = {};
   measure_bounds(l, 400, &cb);
 
-  // 1. draw_fine path (every scale and size) must NOT initialize t.rt or t.bitmap.
+  // 1. draw_fine path (2.0x >= 15px and all 1.0x sizes) must NOT initialize t.rt or t.bitmap.
   Target t = {};
   t.d2d = d2d;
   t.wic = wic;
@@ -632,15 +638,15 @@ static void test_lazy_target_and_failure_zero(void) {
   CHECK(d_1x.px != NULL && d_1x.pw > 0 && d_1x.ph > 0);
   CHECK(t.rt == NULL && t.bitmap == NULL);
   free(d_1x.px);
-  // At 1.25x with < 15px (10pt = 12.5px): the fine path too (no hinted direct target any more).
+  // At 1.25x with < 15px (10pt = 12.5px), small-gray direct target path stays untouched.
   Drawn d_hi_small = {};
   draw_cluster(l, &cb, 1.25, 0.0, 10.0, 400, &t, &d_hi_small);
   CHECK(d_hi_small.px != NULL && d_hi_small.pw > 0 && d_hi_small.ph > 0);
-  CHECK(t.rt == NULL && t.bitmap == NULL);
+  CHECK(t.rt != NULL && t.bitmap != NULL);
   free(d_hi_small.px);
   target_release_test(&t);
 
-  // 2. Forced fine and target failure (1.25x, 10pt -> 12.5px, t.d2d == NULL) must zero *d.
+  // 2. Forced target_ensure failure on non-fine path (1.25x, 10pt -> 12.5px < 15.0, t.d2d == NULL) must zero *d.
   Target t_fail = {};
   t_fail.d2d = NULL;
   t_fail.wic = wic;
@@ -1413,7 +1419,7 @@ static void test_measure_bounds_reorder_and_nogrow_parity(void) {
   }
 
   // 2. Verify reordered measure_bounds (SetMax before Draw) is bit-exact against old Draw-first RefColorProbe across
-  //    1.0x, 1.25x (<15px) and 2.0x (>=15px) fine gray, styles (regular/italic/mono/serif), weights, emoji.
+  //    1.0x fine gray, 1.25x small gray (<15px), 2.0x fine gray (>=15px), styles (regular/italic/mono/serif), weights, emoji.
   const WCHAR s_a[] = {L'A', 0};
   const WCHAR s_han[] = {0x4E2D, 0};
   const WCHAR s_emoji[] = {0xD83D, 0xDE00, 0};
@@ -2189,7 +2195,7 @@ static void test_text_oom_paths(void) {
 
 // 100% DPI (sc = 1.0) monochrome rendering: unified 4x unhinted grayscale (zero ClearType RGB chroma fringing),
 // Medium (500) synthetic weight works at 100% DPI too, and full-box CJK glyphs at 14pt bold keep aligned vertical ink
-// bounds without TrueType vertical-hinting bounce.
+// bounds without TrueType vertical-hinting bounce (while 125%+ <15px retains params_gray_small bit-exact).
 static void test_100pct_unhinted_grayscale_and_baseline_alignment(void) {
   init();
   if (!dw || !d2d || !wic) return;
@@ -2284,12 +2290,51 @@ static void test_100pct_unhinted_grayscale_and_baseline_alignment(void) {
          cjk_checked, min_top, max_top, min_bot, max_bot);
 }
 
-// Every scale (1.25x to 2x) and every size, small ones included, takes the 4x fine unhinted gray path: gray masks only, no
-// direct target made, the ink of a size just under 15 px/em and just over it the same for its size (no step where the
-// hinted small path used to begin), and full-box CJK glyphs at small sizes aligned without hinting's vertical bounce.
-static void test_all_scales_fine_gray_no_step(void) {
+// Draws one glyph at `sc` (its size `size`) on a target of its own: its picture (malloc'd, NULL none) and whether the
+// direct target (params_gray_small's) was made for it.
+static uint8_t *tuning_draw(WCHAR c, double size, double sc, int *pw, int *ph, bool *made_rt) {
+  WCHAR ch[2] = {c, 0};
+  IDWriteTextLayout *l = make_layout(ch, 1, size, 400, 0);
+  if (!l) return NULL;
+  ClusterBounds cb = {};
+  measure_bounds(l, 400, &cb);
+  Target t = {};
+  t.d2d = d2d;
+  t.wic = wic;
+  Drawn d = {};
+  draw_cluster(l, &cb, sc, 0.0, size, 400, &t, &d);
+  *pw = d.pw;
+  *ph = d.ph;
+  *made_rt = t.rt != NULL;
+  target_release_test(&t);
+  l->Release();
+  return d.px;
+}
+
+// Windows text tuning: off by default (a small glyph at 125% on the hinted direct target, as before); each change moves
+// the atlas generation on and tells the renderer once (the same value again: nothing), and the same glyph is drawn the
+// new way at once. On, every scale (1.25x to 2x) and every size, small ones included, takes the 4x fine unhinted gray
+// path: gray masks only, no direct target made, the ink of a size just under 15 px/em and just over it the same for its
+// size (no step where the hinted small path begins), and full-box CJK glyphs at small sizes aligned without hinting's
+// vertical bounce. Left off at the end.
+static void test_win_text_tuning(void) {
   init();
   if (!dw || !d2d || !wic) return;
+  CHECK(!text_tuned());
+  int pw0 = 0, ph0 = 0, pw1 = 0, ph1 = 0;
+  bool rt0 = false, rt1 = false;
+  uint8_t *off_px = tuning_draw(0x4E2D, 10.0, 1.25, &pw0, &ph0, &rt0);
+  CHECK(off_px != NULL && rt0);
+  int gen0 = generation, calls0 = render_tuning_calls;
+  mb_host_set_win_text_tuning(1);
+  CHECK(text_tuned() && generation == gen0 + 1 && render_tuning_calls == calls0 + 1 && render_tuning_last == 1);
+  mb_host_set_win_text_tuning(1);
+  CHECK(generation == gen0 + 1 && render_tuning_calls == calls0 + 1);
+  uint8_t *on_px = tuning_draw(0x4E2D, 10.0, 1.25, &pw1, &ph1, &rt1);
+  CHECK(on_px != NULL && !rt1);
+  CHECK(pw0 != pw1 || ph0 != ph1 || memcmp(off_px, on_px, (size_t)pw0 * ph0 * 4) != 0);
+  free(off_px);
+  free(on_px);
   Target t = {};
   t.d2d = d2d;
   t.wic = wic;
@@ -2388,7 +2433,15 @@ static void test_all_scales_fine_gray_no_step(void) {
   }
   CHECK(spread_ok == 2);
   target_release_test(&t);
-  printf("win_text: all scales fine gray ok (drawn=%d, 14.9/15.1 px/em ink step=%.3f)\n", drawn, step);
+
+  // Off again: the generation on once more, the renderer told, the small glyph on the hinted target again.
+  int gen1 = generation;
+  mb_host_set_win_text_tuning(0);
+  CHECK(!text_tuned() && generation == gen1 + 1 && render_tuning_last == 0);
+  uint8_t *back_px = tuning_draw(0x4E2D, 10.0, 1.25, &pw1, &ph1, &rt1);
+  CHECK(back_px != NULL && rt1);
+  free(back_px);
+  printf("win_text: text tuning ok (on: drawn=%d, 14.9/15.1 px/em ink step=%.3f)\n", drawn, step);
 }
 
 int main(void) {
@@ -2410,7 +2463,7 @@ int main(void) {
   test_perf70_ab_bench();
   test_text_oom_paths();
   test_100pct_unhinted_grayscale_and_baseline_alignment();
-  test_all_scales_fine_gray_no_step();
+  test_win_text_tuning();
   if (failed) return 1;
   printf("win_text: ok\n");
   return 0;

@@ -188,6 +188,9 @@ int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, double g
 // what the screen shows of the window's client area, as a PNG
 int mb_screen_snapshot(void *hwnd, const wchar_t *path);
 void mb_atlas_upload(int x, int y, int w, int h, const void *rgba);
+// text tuning on (1) or off (0): polarity-aware text gamma at every scale, kind 7 too (win_text.cpp
+// mb_host_set_win_text_tuning); the next frame drawn whole
+void mb_render_set_win_text_tuning(int on);
 // multi-page glyph atlas bounds check and device-lost notification
 // whether x, y, w × h lies in one page of the atlas (y: page * mb_atlas_size + where on it)
 int mb_atlas_fits(int x, int y, int w, int h);

@@ -530,6 +530,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     local_fonts_info: "",
     face_ligatures: collections::ordered_map_new(),
     host_autospace: true,
+    win_text_tuning: false,
     families_given: collections::ordered_map_new(),
     unreadable_fonts: [],
     mods: 0,

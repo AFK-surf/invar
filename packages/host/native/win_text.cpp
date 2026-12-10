@@ -56,7 +56,7 @@ static IDWriteFactory2 *dw;
 static IDWriteFontFallback *fallback;
 // Whether Segoe UI Emoji is here (init): what emoji_sequences sets its sequences in.
 static bool has_emoji_face;
-static IDWriteRenderingParams *params, *params_gray;
+static IDWriteRenderingParams *params, *params_gray, *params_gray_small;
 static ID2D1Factory *d2d;
 static IWICImagingFactory *wic;
 // Where a glyph is drawn: a bitmap of RT_SIZE pixels, Direct2D's target over it at the scale it was made for, white
@@ -146,14 +146,19 @@ static void init(void) {
   params = p2;
   // Monochrome text is covered as the Apple hosts cover it (the outline's own area of each pixel, unhinted, at linear
   // gamma with no contrast added). DirectWrite's antialiasing is 6x5 a pixel: drawn at four times the size (params_gray,
-  // draw_cluster's fine target) and averaged back, 24x20 a pixel. Every scale and every size takes this one path
-  // (paired with polarity-aware gamma in win_render.cpp): no ClearType RGB/BGR/OLED colour fringes, no TrueType
-  // vertical hinting moving a CJK glyph's baseline or its stems by a pixel, and no step in weight or shape where a size
-  // or a display scale crosses a threshold.
+  // draw_cluster's fine target) and averaged back, 24x20 a pixel. Under 125% DPI (100% DPI), every monochrome size uses
+  // this 4x unhinted grayscale path (paired with polarity-aware sRGB gamma in win_render.cpp), avoiding ClearType
+  // RGB/BGR/OLED color fringing and per-glyph TrueType vertical-hinting baseline jumps on CJK faces. At 125%+ DPI,
+  // small glyphs (< 15 px/em) keep params_gray_small, unless text tuning is on (mb_host_set_win_text_tuning): then
+  // every scale and size takes the 4x path.
   IDWriteRenderingParams2 *g2 = NULL;
   dw->CreateCustomRenderingParams(1.0f, 0.0f, 0.0f, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
                                   DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_GRID_FIT_MODE_DISABLED, &g2);
   params_gray = g2;
+  IDWriteRenderingParams2 *s2 = NULL;
+  dw->CreateCustomRenderingParams(1.0f, 0.0f, 0.0f, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
+                                  DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_GRID_FIT_MODE_DEFAULT, &s2);
+  params_gray_small = s2;
   D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), NULL, (void **)&d2d);
   CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory),
@@ -1844,6 +1849,23 @@ extern "C" void mb_text_set_scale(double scale) {
   reset_atlas();
 }
 
+// Windows text tuning (experimental, off by default; ui::set_win_text_tuning): on, gray text is drawn the 4x unhinted
+// way at every scale and size (no hinted params_gray_small below 15 px/em at 125%+) and win_render.cpp's polarity-aware
+// gamma runs at every scale, kind 7 (glass text) too, calibrated against macOS's own drawing at 2x. Changed, every
+// glyph is drawn again (as a scale change does) and the next frame drawn whole.
+static volatile LONG text_tuning;
+
+static bool text_tuned(void) { return InterlockedCompareExchange(&text_tuning, 0, 0) != 0; }
+
+extern "C" void mb_host_set_win_text_tuning(int32_t on) {
+  LONG v = on ? 1 : 0;
+  if (InterlockedExchange(&text_tuning, v) == v) return;
+  mb_render_set_win_text_tuning(v);
+  ahead_forget();
+  reset_atlas();
+  mb_host_request_frame();
+}
+
 // Draws nothing; tells whether any run of a layout comes from a color font
 // (emoji), the way the Core Text host checks kCTFontTraitColorGlyphs.
 struct ColorProbe : public IDWriteTextRenderer {
@@ -2004,10 +2026,10 @@ static void measure_bounds(IDWriteTextLayout *l, int weight, ClusterBounds *cb) 
 // dilation (its ink a point the same at 1, 1.5 and 2; render_words.sh, 2026-11-16).
 static const double MEDIUM_EM = 0.0075;
 
-// How far the edges of a cluster drawn in gray are moved out, in fine pixels (0: none). No stem darkening besides: drawn
-// with win_render.cpp's polarity-aware gamma, the light a line of text adds or takes away is within 2% of macOS's
-// own drawing at 2x (Inter, light and dark, 400 to 700, 100% to 200%), where moving every edge out makes dark-on-light
-// and light-on-dark text heavier alike.
+// How far the edges of a cluster drawn in gray are moved out, in fine pixels (0: none). No stem darkening besides: with
+// text tuning on, win_render.cpp's polarity-aware gamma puts the light a line of text adds or takes away within 2% of
+// macOS's own drawing at 2x (Inter, light and dark, 400 to 700, 100% to 200%), where moving every edge out makes
+// dark-on-light and light-on-dark text heavier alike.
 static double grown_fine(const ClusterBounds *cb, double size, int weight, double sc) {
   if (weight > 400 && weight < 700 && cb->static_weight > 0 && cb->static_weight <= 400)
     return MEDIUM_EM * (weight - 400) / 100.0 * size * sc * FINE;
@@ -2189,9 +2211,11 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
   d->h = ph / sc;
   d->ox = x0;
   d->oy = y0 - base;
-  // Monochrome text: 4x fine unhinted grayscale at every scale and size (the target below only for colour glyphs, or
-  // where the fine drawing could not be made).
-  if (mono) {
+  // Monochrome text: 4x fine unhinted grayscale for all sizes under 125% DPI and for >= 15 px/em at 125%+ DPI; at every
+  // scale and size with text tuning on. Small (< 15 px/em) glyphs at 125%+ DPI otherwise keep the direct
+  // params_gray_small path.
+  bool small_hinted = !text_tuned() && sc >= 1.25 && size * sc < 15.0;
+  if (mono && !small_hinted) {
     // (fallback on allocation/target failure: straight on the target below)
     uint8_t *px = (uint8_t *)MB_TEXT_MALLOC((size_t)pw * ph * 4);
     if (px && draw_fine(l, sc, x0, y0, dx, pw, ph, grown_fine(cb, size, weight, sc), t, px)) {
@@ -2208,7 +2232,8 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
     *d = {};
     return;
   }
-  // Color glyphs, or the draw_fine OOM fallback (params_gray).
+  // Color glyphs, < 15 px/em at 125%+ DPI without text tuning (params_gray_small), or draw_fine OOM fallback
+  // (params_gray).
   // Clip to the glyph's own bounds so Clear() does not wipe the entire 512x512 (1 MiB) WIC bitmap per glyph.
   FLOAT clip_w = (FLOAT)((pw < RT_SIZE ? pw + 1 : pw) / sc);
   FLOAT clip_h = (FLOAT)((ph < RT_SIZE ? ph + 1 : ph) / sc);
@@ -2217,7 +2242,7 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
   t->rt->Clear(mono ? D2D1::ColorF(1, 1, 1, 1) : D2D1::ColorF(0, 0, 0, 0));
   if (mono) {
     t->rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    t->rt->SetTextRenderingParams(params_gray);
+    t->rt->SetTextRenderingParams(small_hinted ? params_gray_small : params_gray);
   }
   t->rt->DrawTextLayout(D2D1::Point2F((FLOAT)(-x0 + dx), (FLOAT)-y0), l, mono ? t->black : t->white,
                         D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);

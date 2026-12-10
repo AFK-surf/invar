@@ -327,6 +327,7 @@ pub struct Host {
   pub mut has_local_fonts : () -> Bool
   pub mut face_set_ligatures : (Int, Bool) -> Unit
   pub mut set_host_autospace : (Bool) -> Unit
+  pub mut set_win_text_tuning : (Bool) -> Unit
   pub mut local_font_info : () -> String
   pub mut has_async_local_font_info : () -> Bool
 }
@@ -671,6 +672,7 @@ pub fn Host::noop() -> Host {
     has_local_fonts: fn() { false },
     face_set_ligatures: fn(_, _) { () },
     set_host_autospace: fn(_) { () },
+    set_win_text_tuning: fn(_) { () },
     local_font_info: fn() { "" },
     has_async_local_font_info: fn() { true },
   }
@@ -1571,6 +1573,14 @@ pub fn face_set_ligatures(face : Int, on : Bool) -> Unit {
 /// Whether the host's own CJK/Latin autospace is enabled (e.g. Core Text on macOS/iOS; env MBUI_AUTOSPACE takes priority).
 pub fn set_host_autospace(on : Bool) -> Unit {
   (current.v.set_host_autospace)(on)
+}
+
+///|
+/// Windows text tuning, experimental and off by default: 4x unhinted gray text at every scale and size with
+/// polarity-aware gamma calibrated against macOS's own 2x drawing (glass text too), taking effect at once. Nothing on
+/// the other hosts.
+pub fn set_win_text_tuning(on : Bool) -> Unit {
+  (current.v.set_win_text_tuning)(on)
 }
 
 ///|
