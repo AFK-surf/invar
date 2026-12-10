@@ -1023,9 +1023,14 @@ static int win_app_active = -1;
 static void win_sync_resign_levels(int active);
 static void secret_off(int quitting);
 
-// ---- the foreground taken for what a hotkey asked (win_fg_take.h) ----
+// ---- the foreground taken for what the user asked for (a hotkey, the tray icon: win_intent_at, win_fg_take.h) ----
 
-static double win_hotkey_at = -1.0;   // mb_now_ms as the last global hotkey fired (hotkey_fired), -1 once used
+// mb_now_ms as the user last asked for a window of ours in a way that may not count as our input (win_fg_take.h), -1
+// once used. Noted by: a global hotkey of either kind (hotkey_fired: WM_HOTKEY, the double-tap hook's WM_MB_DT_FIRE),
+// a click or Space / Enter on the notification area icon (tray_said: NIN_SELECT, NIN_KEYSELECT). Not by a toast
+// tapped (WM_MB_TAPPED) nor the app started again (life_handed, which the second instance hands the right with
+// AllowSetForegroundWindow): another entry the user asks a window by is added here.
+static double win_intent_at = -1.0;
 static volatile LONG win_nudge_busy;  // a SendInput of win_nudge not returned yet
 
 // MBUI_FG_TRACE=1: one stderr line per try (booleans only), for a probe on a real machine
@@ -1074,11 +1079,11 @@ static int win_focus_in(HWND h) {
 }
 
 // Top-level window `h` of this thread made the foreground window with the keys: 1 where it is (read back), 0 where
-// the system refused. Past the foreground lock only right after a hotkey (win_fg_take.h).
+// the system refused. Past the foreground lock only right after the user asked (win_intent_at, win_fg_take.h).
 static int win_take_foreground(HWND h) {
   if (!h) return 0;
   int plain = -1, nudged = -1;
-  int recent = mb_win_fg_hotkey_recent(mb_now_ms(), win_hotkey_at);
+  int recent = mb_win_fg_intent_recent(mb_now_ms(), win_intent_at);
   if (GetForegroundWindow() != h) {
     SetForegroundWindow(h);
     plain = GetForegroundWindow() == h;
@@ -1092,9 +1097,9 @@ static int win_take_foreground(HWND h) {
   if (fg && win_focus_in(h) < 0) SetFocus(h);
   int focus = win_focus_in(h) == 1;
   int took = mb_win_fg_took(fg, focus);
-  win_hotkey_at = mb_win_fg_hotkey_after(win_hotkey_at, nudged >= 0, took);
+  win_intent_at = mb_win_fg_intent_after(win_intent_at, nudged >= 0, took);
   if (win_fg_trace()) {
-    fprintf(stderr, "mbui-fg hotkey=%d plain=%c nudge=%c fg=%d focus=%d\n", recent,
+    fprintf(stderr, "mbui-fg intent=%d plain=%c nudge=%c fg=%d focus=%d\n", recent,
             plain < 0 ? '-' : '0' + plain, nudged < 0 ? '-' : '0' + nudged, fg, focus);
     fflush(stderr);
   }
