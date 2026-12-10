@@ -1,0 +1,75 @@
+// Regression test: `View::by_room` captures reactive context at creation time and restores it
+// when running deferred `make(held, room)` during the first flex layout.
+
+import "signals"
+
+test "by_room: restores creation-time reactive context on first layout" {
+  let active_ctx : signals::Ref[Int] = signals::ref_new(0)
+  signals::register_reactive_context(fn() -> (() -> (() -> Unit)) {
+    let captured = active_ctx.v
+    fn() -> (() -> Unit) {
+      let prev = active_ctx.v
+      if prev == captured {
+        return signals::reactive_context_noop_leave
+      }
+      active_ctx.v = captured
+      fn() -> Unit {
+        active_ctx.v = prev
+      }
+    }
+  })
+
+  let tick = signals::signal(0)
+  let seen_at_make : signals::Ref[Int] = signals::ref_new(0)
+  let seen_in_binding : signals::Ref[Int] = signals::ref_new(0)
+  let child_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+
+  // Create `View::by_room` while reactive context A (1) is active.
+  active_ctx.v = 1
+  let tree = Tree::new(fn(root : View) {
+    root.by_room(fn(held : View, _room : Room) {
+      seen_at_make.v = active_ctx.v
+      let child = held.box(fn(b : View) {
+        b.width(Live::By(fn() {
+          let _ = tick.get()
+          seen_in_binding.v = active_ctx.v
+          Some(if active_ctx.v == 1 { 120.0 } else { 40.0 })
+        }))
+        b.height(20.0) |> ignore
+      })
+      child_ref.v = Some(child)
+    }) |> ignore
+  })
+
+  // Switch to reactive context B (2) before the first layout triggers `by_room`'s `make`.
+  active_ctx.v = 2
+  tree.frame(300.0, 200.0, now=0.0)
+
+  debug_assert(active_ctx.v == 2, "caller reactive context restored after first layout: \{active_ctx.v}")
+  debug_assert(seen_at_make.v == 1, "by_room make sees creation-time context A (1), got \{seen_at_make.v}")
+  debug_assert(seen_in_binding.v == 1, "binding inside by_room sees creation-time context A (1), got \{seen_in_binding.v}")
+  match child_ref.v {
+    Some(child) => {
+      let (_, _, w, _) = child.rect()
+      debug_assert(w > 119.0 && w < 121.0, "child width reflects context A (120pt), got \{w}")
+    }
+    None => debug_assert(false, "by_room child should be created on first layout")
+  }
+
+  // Subsequent reactive re-evaluation while context B (2) is active still uses context A (1).
+  tick.set(1)
+  tree.frame(300.0, 200.0, now=16.0)
+
+  debug_assert(active_ctx.v == 2, "caller reactive context restored after update: \{active_ctx.v}")
+  debug_assert(seen_in_binding.v == 1, "re-evaluated binding keeps context A (1), got \{seen_in_binding.v}")
+  match child_ref.v {
+    Some(child) => {
+      let (_, _, w, _) = child.rect()
+      debug_assert(w > 119.0 && w < 121.0, "updated child width stays 120pt, got \{w}")
+    }
+    None => debug_assert(false, "by_room child should remain alive")
+  }
+
+  tree.dispose()
+  active_ctx.v = 0
+}
