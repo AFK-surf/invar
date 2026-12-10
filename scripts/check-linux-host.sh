@@ -52,6 +52,8 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/mic_dsp_test" ] \
   && [ -x "$OUT_DIR/midi_buf_test" ] \
   && [ -x "$OUT_DIR/linux_midi_test" ] \
+  && [ -x "$OUT_DIR/linux_keep_awake_test" ] \
+  && [ -x "$OUT_DIR/linux_keep_awake_bus_test" ] \
   && [ -x "$OUT_DIR/browser_settings_test" ] \
   && ( ! command -v c++ >/dev/null 2>&1 || [ -x "$OUT_DIR/browser_settings_test_cpp" ] ) \
   && [ -x "$OUT_DIR/compat_int32_stride_test" ] \
@@ -353,6 +355,16 @@ PID_GROUPS=$!
   fi
   "$OUT_DIR/midi_buf_test"
   "$OUT_DIR/linux_midi_test"
+  echo "==> display kept on (linux_keep_awake.h / linux_keep_awake_bus.h: the screen saver's Inhibit / UnInhibit) tests"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -std=c99 -O2 -Wall -Wextra -Werror \
+      -Ipackages/host/native packages/host/tests/linux_keep_awake_test.c -o "$OUT_DIR/linux_keep_awake_test"
+    # shellcheck disable=SC2046
+    $CC -O2 -Wall -Wextra -Werror -Ipackages/host/native packages/host/tests/linux_keep_awake_bus_test.c \
+      -o "$OUT_DIR/linux_keep_awake_bus_test" $(pkg-config --cflags --libs gio-2.0)
+  fi
+  "$OUT_DIR/linux_keep_awake_test"
+  "$OUT_DIR/linux_keep_awake_bus_test"
   echo "==> browser settings & zones (browser_settings.h / url_parts.h) unit test, as C and as C++ (Windows' host)"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -O2 -Wall -Wextra -Werror -Wno-unused-function \

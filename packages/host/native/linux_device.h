@@ -1,7 +1,9 @@
 // The device beyond the window on Linux (packages/hostapi/src/device.pion): a key catcher's keys, the clipboard read (words, a
-// picture as a PNG, files a file manager copied: GTK's clipboard, read as the system hands them over) and written. No
-// soft keyboard's height (0), no haptics, the display not kept on yet. Included by linux_app.c before its keys (its
-// area, ime_active, marked_len, mods_of, schedule above).
+// picture as a PNG, files a file manager copied: GTK's clipboard, read as the system hands them over) and written, the
+// display kept on (the session bus's screen saver). No soft keyboard's height (0), no haptics. Included by linux_app.c
+// before its keys (its area, ime_active, marked_len, mods_of, schedule above).
+
+#include "linux_keep_awake_bus.h"
 
 // ---- a key catcher (@hostapi.key_catch) ----
 
@@ -271,9 +273,12 @@ void mb_host_clip_set(moonbit_string_t text, moonbit_bytes_t png, moonbit_string
   else mb_host_clipboard_image(png);
 }
 
-// ---- the display not kept on yet; no haptics ----
+// ---- the display kept on (org.freedesktop.ScreenSaver on the session bus, linux_keep_awake.h); no haptics ----
 
-void mb_host_keep_awake(int32_t on) { (void)on; }
+static const char *app_name(void);  // linux_life.h
+
+// (on the GTK main thread, as the app's logic runs: each call started there, its answer read there)
+void mb_host_keep_awake(int32_t on) { keep_awake_on(on, app_name); }
 
 void mb_host_haptic(int32_t kind) { (void)kind; }
 void mb_host_ime_action(int32_t kind) { (void)kind; }

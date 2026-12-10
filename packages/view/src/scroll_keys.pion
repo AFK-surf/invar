@@ -140,13 +140,13 @@ fn Scroll::keyed(self : Scroll, v : View, t : Double, action : String) -> Bool {
   } else if action == scroll_line_up {
     self.moved(t, -scroll_key_line)
   } else if action == scroll_top {
-    self.sent(t, signals::untracked(fn() { self.top_now() }))
+    self.sent(t, signals::untracked(fn() { self.top_now() }), by_user=true)
   } else if action == scroll_foot {
     if (self.to_foot)(t) {
       // A page's list puts itself at its foot on its next layout.
       return true
     }
-    self.sent(t, self.most())
+    self.sent(t, self.most(), by_user=true)
   } else {
     return false
   }

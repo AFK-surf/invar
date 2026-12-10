@@ -72,7 +72,6 @@ typedef struct MBLinuxAlsa {
   int (*seq_create_simple_port)(void *seq, const char *name, unsigned int caps, unsigned int type);
   int (*seq_connect_from)(void *seq, int my_port, int src_client, int src_port);
   int (*seq_disconnect_from)(void *seq, int my_port, int src_client, int src_port);
-  int (*seq_poll_descriptors_count)(void *seq, short events);
   int (*seq_poll_descriptors)(void *seq, struct pollfd *pfds, unsigned int space, short events);
   int (*seq_event_input)(void *seq, mb_seq_event **ev);
   size_t (*client_info_sizeof)(void);
@@ -147,7 +146,6 @@ static int mb_linux_alsa_load(void) {
   MB_ALSA_SYM(seq_create_simple_port, "snd_seq_create_simple_port");
   MB_ALSA_SYM(seq_connect_from, "snd_seq_connect_from");
   MB_ALSA_SYM(seq_disconnect_from, "snd_seq_disconnect_from");
-  MB_ALSA_SYM(seq_poll_descriptors_count, "snd_seq_poll_descriptors_count");
   MB_ALSA_SYM(seq_poll_descriptors, "snd_seq_poll_descriptors");
   MB_ALSA_SYM(seq_event_input, "snd_seq_event_input");
   MB_ALSA_SYM(client_info_sizeof, "snd_seq_client_info_sizeof");

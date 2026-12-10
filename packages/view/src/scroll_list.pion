@@ -63,7 +63,8 @@ fn Past::shows(self : Past, t : Double) -> Double {
 
 ///|
 /// A page's list's wheel's notches easing in: from `x0`, `total` of them to come, set out at `v0` (points a ms) at `t0`
-/// (list_motion.pion's ease_come; as an old view's list's, ui's Ctx::ease_list).
+/// (list_motion.pion's ease_come; as an old view's list's, ui's Ctx::ease_list); `by_user`: the wheel's (true) or a
+/// glide its page asked for (false: Scroll::glide_to).
 struct Notch {
   x0 : Double
   total : Double
@@ -71,6 +72,7 @@ struct Notch {
   t0 : Double
   tau : Double
   end : Double
+  by_user : Bool
 }
 
 ///|
@@ -615,7 +617,7 @@ fn Scroll::notched(self : Scroll, v : View, t : Double, d : Double) -> Bool {
   (self.settle_off.v)()
   self.settle_off.v = fn() { }
   self.x.set(x0)
-  self.notch.set(Some(Notch::{ x0: x0, total: total, v0: v0, t0: t, tau: wheel_ease_ms, end: self.ease_drawn_end(x0, total, v0) }))
+  self.notch.set(Some(Notch::{ x0: x0, total: total, v0: v0, t0: t, tau: wheel_ease_ms, end: self.ease_drawn_end(x0, total, v0), by_user: true }))
   self.scrolled_at(t)
   self.list_settles(v, t)
   true
@@ -631,8 +633,8 @@ fn Scroll::glide_to(self : Scroll, v : View, t : Double, to : Double) -> Unit {
   }
   (self.settle_off.v)()
   self.settle_off.v = fn() { }
-  self.notch.set(Some(Notch::{ x0: x, total: to - x, v0: 0.0, t0: t, tau: wheel_ease_ms, end: self.ease_drawn_end(x, to - x, 0.0, most=dmax(self.most(), to)) }))
-  self.scrolled_at(t)
+  self.notch.set(Some(Notch::{ x0: x, total: to - x, v0: 0.0, t0: t, tau: wheel_ease_ms, end: self.ease_drawn_end(x, to - x, 0.0, most=dmax(self.most(), to)), by_user: false }))
+  self.scrolled_at(t, by_user=false)
   self.list_settles(v, t)
 }
 
@@ -658,7 +660,7 @@ fn Scroll::glide_on(self : Scroll, v : View, t : Double, to : Double, most : Dou
     return
   }
   let tau = if speed > 0.0 && speed * wheel_ease_ms > total { total / speed } else { wheel_ease_ms }
-  self.notch.set(Some(Notch::{ x0: x, total: total, v0: speed, t0: t, tau: tau, end: self.ease_drawn_end(x, total, speed, tau=tau, most=most) }))
+  self.notch.set(Some(Notch::{ x0: x, total: total, v0: speed, t0: t, tau: tau, end: self.ease_drawn_end(x, total, speed, tau=tau, most=most), by_user: n.by_user }))
   self.list_settles(v, t)
 }
 
@@ -679,7 +681,7 @@ fn Scroll::list_settles(self : Scroll, v : View, t : Double) -> Unit {
     let flung = self.fling.untracked()
     let notch = self.notch.untracked()
     if flung is Some(_) || notch is Some(_) {
-      self.scrolled_at(rest)
+      self.scrolled_at(rest, by_user=flung is Some(_) || (match notch { Some(n) => n.by_user, None => false }))
     }
     self.fling.set(Option::None)
     self.past.set(Option::None)

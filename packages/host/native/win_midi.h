@@ -272,7 +272,8 @@ extern "C" void mb_host_midi_stop(void) {
   win_midi_watch_stop_locked();
   for (int i = 0; i < MB_WIN_MIDI_MAX_OPEN; i++) {
     if (g_win_midi_open[i].handle != 0) {
-      hins[n++] = g_win_midi_open[i].hin;
+      /* A -1 slot is still opening (no HMIDIIN yet): cleared, nothing to close. */
+      if (g_win_midi_open[i].handle > 0 && g_win_midi_open[i].hin) hins[n++] = g_win_midi_open[i].hin;
       g_win_midi_open[i].handle = 0;
       g_win_midi_open[i].hin = NULL;
     }
