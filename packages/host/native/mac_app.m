@@ -5462,7 +5462,12 @@ static NSString *update_prepare_helper(NSString **why) {
 
 // How it goes, from the worker: kept and told on the main thread (where the frames read it).
 // percent == -2 preserves the current update_percent on the main thread without cross-thread reads.
+// (tests see each phase said: mac_updater_test.m)
+#ifndef UPDATE_SAID
+#define UPDATE_SAID(phase)
+#endif
 static void update_say(NSString *phase, int percent, NSString *error) {
+  UPDATE_SAID(phase);
   dispatch_async(dispatch_get_main_queue(), ^{
     int next_percent = percent == -2 ? update_percent : percent;
     BOOL changed = ![phase isEqualToString:update_phase] || next_percent != update_percent;
@@ -5742,10 +5747,13 @@ static void update_commit_health_once(void) {
 }
 
 // One try of the download (a data task, its bytes appended to the part as they come): whether the file is whole, or
-// why not (`retry`: a cut connection or the server's trouble, tried again; else given up at once).
+// why not (`retry`: a cut connection or the server's trouble, tried again; else given up at once; `longer`: more bytes
+// than the feed's size came, not the feed's file, which no try again of the same request mends). `fresh`: the whole of
+// it from its first byte, past any cache between (no range, no-cache).
 @interface MBUpdateFetch : NSObject <NSURLSessionDataDelegate>
 @property(nonatomic, strong) NSFileHandle *out;
 @property(nonatomic) long long done, size;
+@property(nonatomic) BOOL longer;
 @property(nonatomic) NSInteger status;
 @property(nonatomic, strong) NSError *error;
 @property(nonatomic, strong) dispatch_semaphore_t finished;
@@ -5763,6 +5771,12 @@ static void update_commit_health_once(void) {
   h(self.status == 200 || self.status == 206 ? NSURLSessionResponseAllow : NSURLSessionResponseCancel);
 }
 - (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)t didReceiveData:(NSData *)d {
+  if (self.longer) return;
+  if (self.size > 0 && self.done + (long long)d.length > self.size) {
+    self.longer = YES;
+    [t cancel];
+    return;
+  }
   [self.out writeData:d];
   self.done += d.length;
   if (self.size > 0) update_say(@"downloading", (int)(self.done * 100 / self.size), nil);
@@ -5773,7 +5787,8 @@ static void update_commit_health_once(void) {
 }
 @end
 
-static BOOL update_fetch(NSURL *url, NSString *part, long long size, BOOL *retry, NSString **why) {
+static BOOL update_fetch(NSURL *url, NSString *part, long long size, BOOL fresh, BOOL *retry, BOOL *longer, NSString **why) {
+  if (fresh) [NSFileManager.defaultManager removeItemAtPath:part error:NULL];
   if (![NSFileManager.defaultManager fileExistsAtPath:part])
     [NSFileManager.defaultManager createFileAtPath:part contents:nil attributes:nil];
   MBUpdateFetch *f = [MBUpdateFetch new];
@@ -5786,12 +5801,22 @@ static BOOL update_fetch(NSURL *url, NSString *part, long long size, BOOL *retry
   cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
   NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg delegate:f delegateQueue:nil];
   NSMutableURLRequest *rq = [NSMutableURLRequest requestWithURL:url];
-  if (f.done > 0) [rq setValue:[NSString stringWithFormat:@"bytes=%lld-", f.done] forHTTPHeaderField:@"Range"];
+  if (fresh) {
+    [rq setValue:@"no-cache" forHTTPHeaderField:@"Cache-Control"];
+    [rq setValue:@"no-cache" forHTTPHeaderField:@"Pragma"];
+  } else if (f.done > 0) {
+    [rq setValue:[NSString stringWithFormat:@"bytes=%lld-", f.done] forHTTPHeaderField:@"Range"];
+  }
   [[session dataTaskWithRequest:rq] resume];
   dispatch_semaphore_wait(f.finished, DISPATCH_TIME_FOREVER);
   [session finishTasksAndInvalidate];
   [f.out closeFile];
   *retry = NO;
+  *longer = f.longer;
+  if (f.longer) {
+    *why = [NSString stringWithFormat:@"more than the feed's %lld bytes came", size];
+    return NO;
+  }
   if (f.status == 416) return YES;
   if (f.status != 200 && f.status != 206) {
     *why = f.status ? [NSString stringWithFormat:@"status %ld", (long)f.status] : (f.error.localizedDescription ?: @"failed");
@@ -5856,25 +5881,42 @@ static NSString *update_get(NSString *dir, NSURL *url, NSString *sha256, long lo
   long long have = (long long)[[fm attributesOfItemAtPath:part error:NULL] fileSize];
   if (size > 0 && have > size) [fm removeItemAtPath:part error:NULL], have = 0;
   if (size > 0) update_say(@"downloading", (int)(have * 100 / size), nil);
+  // Bytes that are not the feed's (more than its size, another SHA-256) are never a cut connection: never "retrying".
+  // They are asked once more whole, past any cache between (a copy a cache kept of a file put again under its name,
+  // FB-138), then given up as "mismatch", what the app tells as such.
   const int retries = 6;
   int failures = 0;
+  BOOL fresh = NO, nowFresh = NO;
+  NSString *got = nil;
   for (;;) {
     long long before = (long long)[[fm attributesOfItemAtPath:part error:NULL] fileSize];
-    BOOL retry = NO;
+    BOOL retry = NO, longer = NO;
     *why = nil;
-    if (update_fetch(url, part, size, &retry, why)) break;
+    BOOL whole = update_fetch(url, part, size, nowFresh, &retry, &longer, why);
+    nowFresh = NO;
+    if (whole) {
+      got = update_sha256(part);
+      if ([got caseInsensitiveCompare:sha256] == NSOrderedSame) break;
+      *why = @"its SHA-256 is not the feed's";
+      longer = YES;
+    }
+    if (longer) {
+      update_log([NSString stringWithFormat:@"%@: not the feed's file: %@%@", url, *why, fresh ? @"" : @"; asked again whole, past caches"]);
+      [fm removeItemAtPath:part error:NULL];
+      if (fresh) {
+        *why = @"mismatch";
+        return nil;
+      }
+      fresh = nowFresh = YES;
+      update_say(@"downloading", 0, nil);
+      continue;
+    }
     if (!retry) return nil;
     if ((long long)[[fm attributesOfItemAtPath:part error:NULL] fileSize] > before) failures = 0;
     if (++failures >= retries) return nil;
     update_say(@"retrying", -2, nil);
     [NSThread sleepForTimeInterval:(double)(1 << (failures - 1))];
     update_say(@"downloading", -2, nil);
-  }
-  NSString *got = update_sha256(part);
-  if ([got caseInsensitiveCompare:sha256] != NSOrderedSame) {
-    [fm removeItemAtPath:part error:NULL];
-    *why = @"incomplete";
-    return nil;
   }
   if (![fm moveItemAtPath:part toPath:zip error:NULL]) {
     *why = @"incomplete";
