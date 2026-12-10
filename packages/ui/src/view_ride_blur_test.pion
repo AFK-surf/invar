@@ -1,0 +1,64 @@
+import "signals"
+import "view"
+
+///|
+/// A blurred node drawn last inside what holds others kept as it is drawn (a card, ride_holder): its blur layer closes
+/// before the card's own clip and edge do, the frame the card begins to be kept as the frames before and after it.
+test "a blur layer drawn last in a kept card closes before the card's clip and edge" {
+  let outside = signals::signal(0x336699FFL)
+  let edge_color = 0x123456FFL
+  let t = Tester::tree(fn(root) {
+    root.box(fn(card) {
+      card
+      .width(200.0)
+      .height(80.0)
+      .ground(0xFFFFFFFFL)
+      .edge((1.0, edge_color))
+      .clips(true)
+      card.box(fn(label) {
+        label.words("Brightness")
+      })
+      card.box(fn(blurred) {
+        blurred
+        .width(40.0)
+        .height(20.0)
+        .ground(0x00000040L)
+        .blur(3.0)
+      })
+    })
+    root.box(fn(after) {
+      after
+      .width(40.0)
+      .height(20.0)
+      .ground(fn() { outside.get() })
+    })
+  })
+  t.draw()
+  let mut frame = 0
+  while frame < 6 {
+    outside.set(if frame % 2 == 0 { 0x993366FFL } else { 0x336699FFL })
+    t.draw()
+    let sc = t.scene()
+    let mut push = -1
+    let mut pop = -1
+    let mut edge = -1
+    let mut k = 0
+    while k < sc.ninst {
+      let b = k * inst_size
+      let kind = sc.inst[b + 5].to_int()
+      if kind == 14 && sc.inst[b + 7] > 0.0 {
+        push = k
+      } else if kind == 15 && sc.inst[b + 7] > 0.0 {
+        pop = k
+      } else if kind == 0 && sc.inst[b + 2] >= 199.0 && sc.inst[b + 8] < 0.5 {
+        edge = k
+      }
+      k += 1
+    }
+    debug_assert(push >= 0 && pop > push, "frame \{frame}: expected the blurred node's layer (push \{push}, pop \{pop})")
+    debug_assert(edge >= 0 && edge > pop, "frame \{frame}: the card's edge (instance \{edge}) must be drawn after the blur layer closes (pop \{pop}), not inside it")
+    debug_assert(sc.inst[pop * inst_size + 17] == sc.inst[push * inst_size + 17], "frame \{frame}: the blur layer must close under the card's clip it opened in")
+    frame += 1
+  }
+  t.dispose()
+}
