@@ -19,6 +19,13 @@ jobs:
   macos-arm64:
     runs-on: macos-15
     timeout-minutes: 3
+    outputs:
+      # 'true' when this main run built new CAS entries and did not save them (it reached the save past the budget,
+      # or the save failed): macos-cas-seed then saves them, with the keys this job computed.
+      cas_owed: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.conclusion == 'success' && steps.cas-save.outcome != 'success' }}
+      cas_base: ${{ steps.pion-env.outputs.cas_base }}
+      cas_prefix: ${{ steps.pion-env.outputs.cas_prefix }}
+      cstub_key: ${{ steps.pion-env.outputs.cstub_key }}
     permissions:
       contents: read
       actions: write # Prune older main caches
@@ -521,12 +528,13 @@ jobs:
           # ended at 174s and the job was cancelled at 182s with every test green. The trim step above now evicts the
           # least recently used entries (the 169 MB -> 263 MB growth over a day of main pushes), and 145s leaves
           # ~28s for the save plus ~7s setup/post (a ~170 MB archive takes ~11s) while cold runs after a PION_SHA
-          # bump that reach this step by 145s still seed the CAS.
+          # bump that reach this step by 145s still seed the CAS. A run past the budget leaves the save to the
+          # macos-cas-seed job (see there): the next run is as cold as this one, so it would skip the save too.
           if [ "$ELAPSED" -le 145 ]; then
             echo "allow=true" >> "$GITHUB_OUTPUT"
           else
             echo "allow=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 145s best-effort budget inside 180s cap; this run's full CAS is skipped and deferred to the next warm run, while toolchain/native-host/cstub caches are already saved)"
+            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 145s best-effort budget inside 180s cap; the macos-cas-seed job saves it, while toolchain/native-host/cstub caches are already saved)"
           fi
 
       - name: Save pion CAS cache
@@ -585,6 +593,170 @@ jobs:
           fi
           if [ "$ELAPSED" -ge 165 ]; then
             echo "::warning title=CI near 180s hard timeout::macos-arm64 script elapsed ${ELAPSED}s (with ~5-8s setup/post, near 180s cap)"
+          fi
+
+  macos-cas-seed:
+    # Saves main's macOS pion CAS when macos-arm64 could not (cas_owed). A run that reaches its CAS save past the
+    # budget skips it, and the next run then restores the same stale CAS, is as cold, and skips it again: after
+    # edfc68a5 changed hostapi, main ran 151s and 160s to that step, saved nothing both times, and every pull
+    # request recompiled all that depends on hostapi (ws-test 123-144s against 79-95s before, jobs at 153-177s).
+    # (A third run saved it only because a faster runner brought it under the budget.) The tests and the save cannot
+    # share 180s on a cold run, so the save gets a job of its own: it runs the workspace tests again, alone on the
+    # runner, and saves the CAS they leave. `invar test` itself, not `pionc test --no-run`: that one compiles every
+    # C/Obj-C stub outside the CAS and links what depends on one under a key no test run looks up (pionc 0fdfa56994),
+    # which is every package under hostapi. 130s into the job it stops the run and saves that much as a partial CAS,
+    # so the next run starts further on. Skipped on pull requests and whenever macos-arm64 saved its own CAS.
+    # It only warms a cache: what goes wrong in it is said as a warning and never fails the run (continue-on-error).
+    # While it runs it holds main's concurrency group with the run it belongs to: a second push to main waiting behind
+    # it waits that much longer, and of several waiting only the newest is kept, as ever.
+    needs: macos-arm64
+    if: ${{ github.ref == 'refs/heads/main' && needs.macos-arm64.outputs.cas_owed == 'true' && vars.PION_RELEASE_URL_MACOS == '' }}
+    runs-on: macos-15
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: write # Prune older main caches
+    steps:
+      - name: Record job start
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Configure pion toolchain env
+        # What macos-arm64 exports for the toolchain cache's layout, so the entries built here are the ones it looks up.
+        run: |
+          {
+            echo "PIONC=$GITHUB_WORKSPACE/.pion/out/pionc2"
+            echo "PION_QBE=$GITHUB_WORKSPACE/.pion/out/qbe"
+            echo "PION_RT_LIB=$GITHUB_WORKSPACE/.pion/out/libpionrt.a"
+            echo "PION_RT_SIMD_LIB=$GITHUB_WORKSPACE/.pion/out/libpionrt_simd.a"
+            echo "PION_WASM_RT=$GITHUB_WORKSPACE/.pion/runtime/pion_wasm_rt.mjs"
+            echo "PION_CACHE_DIR=$RUNNER_TEMP/pion-cas"
+            echo "PION_CACHE_MAX_MB=1024"
+            echo "PION_STRICT_STUB=1"
+          } >> "$GITHUB_ENV"
+          echo "$GITHUB_WORKSPACE/.pion/out" >> "$GITHUB_PATH"
+
+      - name: Checkout invar
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs)
+        # The same paths and key as macos-arm64, which restored or built and saved this entry.
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .pion/out/pionc2
+            .pion/out/qbe
+            .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
+            .pion/runtime/pion_wasm_rt.mjs
+            .pion/runtime/pion_wasm_rt_web.mjs
+          key: pion-v6-macos-arm64-${{ env.PION_SHA }}
+          fail-on-cache-miss: true
+
+      - name: Restore pion CAS cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pion-cas
+          key: ${{ needs.macos-arm64.outputs.cas_base }}-full
+          restore-keys: |
+            ${{ needs.macos-arm64.outputs.cas_base }}-full-
+            ${{ needs.macos-arm64.outputs.cas_base }}
+            ${{ needs.macos-arm64.outputs.cas_prefix }}-
+
+      - name: Restore pion cstub cache (the native C/Obj-C .o macos-arm64 just compiled)
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ runner.temp }}/pion-cas/obj/cstub_*.o
+            ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
+          key: ${{ needs.macos-arm64.outputs.cstub_key }}
+
+      - name: Run the workspace tests for the CAS they leave, stopping in time to save
+        id: seed
+        run: |
+          set -u
+          SECONDS=0
+          chmod +x "$PIONC" "$PION_QBE"
+          mkdir -p "$PION_CACHE_DIR"
+          # macos-arm64's own command, so what it leaves in the CAS is what that job looks up.
+          python3 scripts/invar test --json > "$RUNNER_TEMP/seed.json" 2> "$RUNNER_TEMP/seed.err" &
+          PID=$!
+          echo "$PID" > "$RUNNER_TEMP/ci-bg.pids"
+          KIND=full
+          while kill -0 "$PID" 2>/dev/null; do
+            if [ "$(( $(date +%s) - JOB_START_EPOCH ))" -ge 130 ]; then
+              KIND=partial
+              echo "::warning title=Partial CAS seed::The tests were not done 130s into the job; saving what they have built, the next run goes on from there"
+              break
+            fi
+            sleep 1
+          done
+          if [ "$KIND" = full ]; then
+            RC=0
+            wait "$PID" || RC=$?
+            if [ "$RC" -ne 0 ]; then
+              KIND=partial
+              echo "::warning title=CAS seed tests failed::invar test exited $RC (macos-arm64 passed them on this commit); saving what they built"
+              tail -n 40 "$RUNNER_TEMP/seed.err" || true
+            fi
+          fi
+          # Stops whatever still runs and removes staging leftovers; sets has_cas when there is something to save.
+          python3 scripts/ci-prepare-partial-cas.py
+          echo "kind=$KIND" >> "$GITHUB_OUTPUT"
+          echo "seed-tests ${SECONDS}s kind=$KIND" >> "$RUNNER_TEMP/timings.txt"
+
+      - name: Trim pion CAS (pionc LRU)
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          PION_CAS_TRIM_MAX_MB: 800
+        run: python3 scripts/ci-trim-cas.py
+
+      - name: Check pion CAS cache save budget
+        id: cas-save-budget
+        # The run above stops by 130s; this is for what else can run late (a cache download that stalls): past 155s a
+        # ~11s save, with a stall of its own, could meet the 180s cap.
+        if: ${{ github.ref == 'refs/heads/main' && steps.seed.outputs.has_cas == 'true' }}
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          if [ "$ELAPSED" -le 155 ]; then
+            echo "allow=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "allow=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=CAS seed not saved::${ELAPSED}s into the job, too late to save inside the 180s cap; the next main run that owes a save tries again"
+          fi
+
+      - name: Save pion CAS cache
+        id: cas-save
+        if: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow == 'true' }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pion-cas
+          key: ${{ needs.macos-arm64.outputs.cas_base }}-${{ steps.seed.outputs.kind }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Prune older main caches (keep newest 2 per prefix)
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cas-save.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 170 ))" 2 pion-cas-v6-macos-arm64-
+
+      - name: Timing report
+        if: always()
+        run: python3 scripts/ci-timing-report.py
+
+      - name: Check 60s duration target
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Job macos-cas-seed duration: ${ELAPSED}s (script elapsed; runner setup/post adds ~5-8s)"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::macos-cas-seed took ${ELAPSED}s (target <= 60s, hard timeout 180s; excl. ~5-8s setup/post)"
           fi
 
   linux-x86_64:
