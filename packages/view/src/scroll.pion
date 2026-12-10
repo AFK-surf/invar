@@ -65,7 +65,7 @@ pub struct Scroll {
   priv mut caught_at : Double
   priv hand_on : signals::Signal[Bool]
   priv mut claimed : Bool
-  priv peers_scrolled : collections::OrderedMap[Int, (Double) -> Unit]
+  priv peers_scrolled : collections::OrderedMap[Int, (Double, Bool) -> Unit]
   priv peers_hosts : collections::OrderedMap[Int, (View, Scroll)]
   priv serial : Int
   priv as_list : Bool
@@ -508,7 +508,7 @@ pub fn Scroll::grew_above(self : Scroll, d : Double) -> Unit {
         _ => ()
       }
       match self.notch.get() {
-        Some(n) => self.notch.set(Some({ let base_1 : Notch = n; Notch::{ x0: n.x0 + d, total: base_1.total, v0: base_1.v0, t0: base_1.t0, tau: base_1.tau, end: base_1.end } }))
+        Some(n) => self.notch.set(Some({ let base_1 : Notch = n; Notch::{ x0: n.x0 + d, total: base_1.total, v0: base_1.v0, t0: base_1.t0, tau: base_1.tau, end: base_1.end, by_user: base_1.by_user } }))
         Option::None => ()
       }
       self.offset_said()
@@ -870,11 +870,13 @@ pub fn Scroll::glides_to_foot(self : Scroll) -> Bool {
 }
 
 ///|
-/// Scrolled by the hand at `t` (the wheel, a finger, a fling, a part brought into sight): what is told so told (its
-/// bar), and what hosts the tree that it moved (Scroll::offset_said).
-fn Scroll::scrolled_at(self : Scroll, t : Double) -> Unit {
+/// Scrolled at `t` (the wheel, a finger, a fling, its keys; a part brought into sight, a glide its page asked for):
+/// what is told so told (its bar), `by_user` whether the user's hand or keys moved it (false: the app's code did, its
+/// bar left as it is where it shows only by hand: View::scrolls' `bar_by_hand`), and what hosts the tree that it moved
+/// (Scroll::offset_said).
+fn Scroll::scrolled_at(self : Scroll, t : Double, by_user~ : Bool = true) -> Unit {
   { let iter_1 = collections::ordered_map_iter_lazy(self.peers_scrolled); while true { match (iter_1.next)() { Some((_, f)) => {
-    f(t)
+    f(t, by_user)
   }, None => break } } }
   self.offset_said()
 }
@@ -922,8 +924,9 @@ fn Scroll::moved(self : Scroll, t : Double, d : Double) -> Bool {
 }
 
 ///|
-/// Brought to `to` at `t`, as far as it can go (a part of it brought into sight): whether it moved.
-fn Scroll::sent(self : Scroll, t : Double, to : Double) -> Bool {
+/// Brought to `to` at `t`, as far as it can go (a part of it brought into sight; `by_user`: its keys' Home or End):
+/// whether it moved.
+fn Scroll::sent(self : Scroll, t : Double, to : Double, by_user~ : Bool = false) -> Bool {
   let was = self.stopped(t)
   // (brought over the top it is held at for what is tucked (a part of that brought into sight): its own top again)
   if to < signals::untracked(fn() { self.top_now() }) - 0.5 {
@@ -932,7 +935,7 @@ fn Scroll::sent(self : Scroll, t : Double, to : Double) -> Bool {
   let to = dclamp(to, 0.0, self.most())
   self.x.set(to)
   if to != was {
-    self.scrolled_at(t)
+    self.scrolled_at(t, by_user=by_user)
   }
   to != was
 }
@@ -1105,14 +1108,14 @@ pub fn View::scroll_holding(self : View, across? : Bool) -> Option[Scroll] {
 /// Convenience scrollable column without declaring a `Scroll` state up front: creates `Scroll::new()` when `scroll` is
 /// omitted, and fills its parent (`fill=true`) by default without overflowing flex containers.
 
-pub fn View::scroll_column(self : View, body : (View) -> Unit, scroll? : Scroll, fill? : Bool, bar? : ScrollBar, loc~ : String = "") -> View {
+pub fn View::scroll_column(self : View, body : (View) -> Unit, scroll? : Scroll, fill? : Bool, bar? : ScrollBar, bar_by_hand? : Bool, loc~ : String = "") -> View {
   let fill = fill.unwrap_or(true)
 
   let s = match scroll {
     Some(s) => s
     Option::None => Scroll::new()
   }
-  self.scrolls(s, body, bar?=bar, fill=false)
+  self.scrolls(s, body, bar?=bar, bar_by_hand?=bar_by_hand, fill=false)
   if fill {
     self.fill(loc=loc) |> ignore
   }
@@ -1136,10 +1139,14 @@ pub fn View::scroll_column(self : View, body : (View) -> Unit, scroll? : Scroll,
 /// as it is now (by default what covers its top), as an old view's list's bar does. `bar_here`: whether this one has
 /// its bar now, as that changes (one of several scrolled beside each other as one, Scroll::beside: the last of a long
 /// table's pieces, its bar under its last row alone): the bar drawn only while it says so; a hand
-/// on any of them shows it (Scroll's `peers_scrolled`). `for_in`: what holds the field whose choices it scrolls, its
-/// keyboard kept as a finger scrolls them (View::claims' `for_in`).
-pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Double, bar? : ScrollBar, bar_in? : Double, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), bar_here? : () -> Bool, for_in? : NodeId, fill? : Bool) -> View {
+/// on any of them shows it (Scroll's `peers_scrolled`). `bar_by_hand`: its bar woken only by the user (the pointer
+/// near it, the wheel, a finger, a fling, its thumb dragged, its keys), never by what the app's code scrolls (a part
+/// brought into sight, ListPlace's glides: a chat following its foot); false by default, every scroll wakes it.
+/// `for_in`: what holds the field whose choices it scrolls, its keyboard kept as a finger scrolls them (View::claims'
+/// `for_in`).
+pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Double, bar? : ScrollBar, bar_in? : Double, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), bar_here? : () -> Bool, for_in? : NodeId, fill? : Bool, bar_by_hand? : Bool) -> View {
   let bar_in = bar_in.unwrap_or(0.0)
+  let bar_by_hand = bar_by_hand.unwrap_or(false)
   let top_covered = match top_covered { Some(v) => v, None => fn() { 0.0 } }
   let fill = fill.unwrap_or(false)
 
@@ -1539,8 +1546,10 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           }
         })
         self.scroll_bar(s, b, state, bar_in=bar_in, bar_clear=bar_clear)
-        // (by the hand where it is on nothing by itself: Scroll::goes_on)
-        s.peers_scrolled.set(self.at, fn(t) {
+        // (by the hand where it is on nothing by itself: Scroll::goes_on; where it shows only by hand (`bar_by_hand`),
+        // nothing of what the app's code scrolls wakes it: shown already, it keeps its own time, its thumb following)
+        s.peers_scrolled.set(self.at, fn(t, by_user) {
+          guard by_user || !bar_by_hand else { return }
           state.woke(b, self, t, scrolled=true, by_hand=!signals::untracked(fn() { s.goes_on() }))
         })
       }

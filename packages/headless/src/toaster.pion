@@ -17,7 +17,7 @@ import "view"
 // The hand. A toast held and drawn to the right follows the finger (`ToastItem::dx`, never to the left); let go past a
 // third of its width as it would land from the finger's speed (@view.lands_past), or flicked (@view.flung_away), it
 // goes (`gone`), else it comes back (dx 0). Its action pressed (the pointer, a key, a screen reader) is taken once and
-// it goes (`acted` told its id); a look's own close (Comma's ✕) is `ToastItem::close`, gone as by itself, and holds the
+// it goes (`acted` told its id); a look's own close (an app's ✕) is `ToastItem::close`, gone as by itself, and holds the
 // toasts' time while it has the focus as an action does where the look says so (`ToastItem::holds_focus`). As one goes
 // (any of these, or no longer given) it is `live` no more and its time is let go: what is leaving takes no press, drag
 // or focus (View::leave), the structure holding it `leave` ms after it is no longer given, for its look's way out.

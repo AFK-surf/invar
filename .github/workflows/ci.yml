@@ -904,6 +904,8 @@ jobs:
             target/linux-host/mic_dsp_test
             target/linux-host/midi_buf_test
             target/linux-host/linux_midi_test
+            target/linux-host/linux_keep_awake_test
+            target/linux-host/linux_keep_awake_bus_test
             target/linux-host/browser_settings_test
             target/linux-host/browser_settings_test_cpp
             target/linux-host/compat_int32_stride_test
@@ -1244,6 +1246,8 @@ jobs:
             target/linux-host/mic_dsp_test
             target/linux-host/midi_buf_test
             target/linux-host/linux_midi_test
+            target/linux-host/linux_keep_awake_test
+            target/linux-host/linux_keep_awake_bus_test
             target/linux-host/browser_settings_test
             target/linux-host/browser_settings_test_cpp
             target/linux-host/compat_int32_stride_test

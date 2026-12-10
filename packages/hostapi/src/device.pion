@@ -141,7 +141,8 @@ pub fn ime_inset() -> Double {
 
 ///|
 /// The screen kept on (`on`) while the app is in front, or let sleep again (Android's FLAG_KEEP_SCREEN_ON, iOS's idle
-/// timer, macOS's display sleep assertion, Windows' execution state, a browser's wake lock).
+/// timer, macOS's display sleep assertion, Windows' execution state, Linux's org.freedesktop.ScreenSaver inhibition on the
+/// session bus, a browser's wake lock).
 pub fn keep_awake(on : Bool) -> Unit {
   dv_keep_awake(if on { 1 } else { 0 })
 }

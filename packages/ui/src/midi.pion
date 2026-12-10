@@ -249,7 +249,7 @@ fn midi_tell_inputs(a : MidiAccess) -> Unit {
   let devs = a.inputs_sig.get()
   let cbs = a.state_cbs.copy()
   for f in cbs {
-    if a.destroyed {
+    if a.destroyed || !a.running {
       break
     }
     f(devs)
@@ -369,8 +369,10 @@ fn midi_drain_host(state_code : Int, seq : Int) -> Unit {
     }
     code = midi_poll_buf[0].to_int()
     inputs_seq = midi_poll_buf[1].to_int()
+    // (read before what is told runs: an on_message that drains again overwrites the buffer)
+    let count = midi_poll_buf[3].to_int()
     midi_dispatch(n)
-    if midi_poll_buf[3].to_int() < midi_poll_cap {
+    if count < midi_poll_cap {
       break
     }
   }

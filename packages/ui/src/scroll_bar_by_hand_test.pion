@@ -1,0 +1,276 @@
+// A column's bar woken only by the user's hand (View::scrolls' `bar_by_hand`): what the app's code scrolls (a part
+// brought into sight, a page's list's glide to its foot) leaves it hidden; the pointer along its edge, the wheel (its
+// notches too), its thumb dragged and the column's keys still bring it out, and it fades as ever after. By default
+// every scroll wakes it, as before.
+
+import "view"
+
+///|
+/// The bar's ink of these tests alone: what is drawn of it found by it.
+let bbh_ink : Int64 = 0x13579BFFL
+
+///|
+fn bbh_bar() -> view::ScrollBar {
+  let b = tree_scroll_bar()
+  view::ScrollBar::{ ..b, ink: fn() { bbh_ink }, ink_held: fn() { bbh_ink } }
+}
+
+///|
+fn bbh_check(cond : Bool, msg : String) -> Unit {
+  debug_assert(cond, "scroll_bar_by_hand: " + msg)
+}
+
+///|
+/// How far the bar shows as drawn now (0 … 1): its thumb's ink, as faded.
+fn bbh_level() -> Double {
+  guard view_tree() is Some(tree) else { return 0.0 }
+  let mut most = 0.0
+  for e in tree.drawn_held() {
+    let (d, _, _) = e
+    if d.ground == bbh_ink && d.alpha > most {
+      most = d.alpha
+    }
+  }
+  most
+}
+
+///|
+/// Where the thumb is drawn now (its centre), shown.
+fn bbh_thumb() -> Option[(Double, Double)] {
+  guard view_tree() is Some(tree) else { return Option::None }
+  let thumbs = tree.thumbs_now()
+  for e in tree.drawn_held() {
+    let (d, _, _) = e
+    for th in thumbs {
+      if th == d.id && d.h > 4.0 {
+        return Some((d.x + d.w * 0.5, d.y + d.h * 0.5))
+      }
+    }
+  }
+  Option::None
+}
+
+///|
+/// A column of 40 rows 40pt tall in a 400 × 320 window, its bar ours, woken by hand alone where `by_hand`; `target`
+/// set to row 30's node.
+fn bbh_column(s : view::Scroll, by_hand : Bool, target : Array[view::NodeId]) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      root.scroll_box(fn(body : view::View) {
+        for i in 0..<40 {
+          body.box(fn(row : view::View) {
+            row.width(380.0).height(40.0).words(view::Live::Is("Row \{i}"), look=view::words_plain) |> ignore
+            if i == 30 {
+              target.push(row.id())
+            }
+          })
+        }
+      }, scroll=s, bar=bbh_bar(), bar_by_hand=by_hand)
+      |> ignore
+    },
+    w=400.0,
+    h=320.0,
+  )
+}
+
+///|
+/// A page's list of 60 rows 40pt tall (a chat's), its place `place`, its bar ours, woken by hand alone where `by_hand`.
+fn bbh_list(s : view::Scroll, place : view::ListPlace[Int], by_hand : Bool) -> Tester {
+  let keys : Array[Int] = []
+  for i in 0..<60 {
+    keys.push(i)
+  }
+  Tester::tree(
+    fn(root : view::View) {
+      root.list_reused(fn() { keys }, fn(row : view::View, k : () -> Int) {
+        row.width(380.0).height(40.0).words(view::Live::By(fn() { "Message \{k()}" }), look=view::words_plain) |> ignore
+      }, scroll=s, est=40.0, place=place, bar=bbh_bar(), bar_by_hand=by_hand, at_once=true)
+      |> ignore
+    },
+    w=400.0,
+    h=320.0,
+  )
+}
+
+///|
+/// Frames over `ms` (16ms each), the most the bar showed over them.
+fn bbh_frames_most(t : Tester, ms : Double) -> Double {
+  let mut most = bbh_level()
+  let mut gone = 0.0
+  while gone < ms {
+    t.frame(ms=16.0)
+    gone = gone + 16.0
+    let l = bbh_level()
+    if l > most {
+      most = l
+    }
+  }
+  most
+}
+
+///|
+/// Shown now and hidden again once it has been left alone past its hold and its fade, within 3s.
+fn bbh_shows_then_fades(t : Tester, what : String) -> Unit {
+  let most = bbh_frames_most(t, 240.0)
+  bbh_check(most > 0.9, what + " brings the bar out (\{most})")
+  // (left alone: gone within its hold and its fade of the last scroll (a glide's comes at its end))
+  let mut gone = 0.0
+  while bbh_level() > 0.0 && gone < 3000.0 {
+    t.frame(ms=16.0)
+    gone = gone + 16.0
+  }
+  bbh_check(bbh_level() == 0.0, what + ": the bar fades out after (\{bbh_level()})")
+  t.frame(ms=scrollbar_hold_ms + scrollbar_fade_ms)
+  bbh_check(bbh_level() == 0.0, what + ": and stays hidden (\{bbh_level()})")
+}
+
+test "scroll_bar_by_hand: a part brought into sight leaves the bar hidden" {
+  let s = view::Scroll::new()
+  let target : Array[view::NodeId] = []
+  let t = bbh_column(s, true, target)
+  t.frame(ms=16.0)
+  let tree = match view_tree() {
+    Some(tr) => tr
+    None => { bbh_check(false, "tree"); return }
+  }
+  bbh_check(bbh_level() == 0.0, "hidden at first")
+  tree.show_in_sight(target[0])
+  t.frame(ms=16.0)
+  bbh_check(s.at(tree) > 800.0, "row 30 brought into sight (\{s.at(tree)})")
+  let most = bbh_frames_most(t, 1400.0)
+  bbh_check(most == 0.0, "brought into sight by the app's code, the bar never shows (\{most})")
+  t.dispose()
+}
+
+test "scroll_bar_by_hand: a page's list gliding to its foot leaves the bar hidden" {
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let s = view::Scroll::list()
+  let t = bbh_list(s, place, true)
+  t.frame(ms=16.0)
+  let tree = match view_tree() {
+    Some(tr) => tr
+    None => { bbh_check(false, "tree"); return }
+  }
+  // (near its foot: the glide eases there rather than jumping)
+  s.put(1800.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let was = s.at(tree)
+  place.to_end()
+  let most = bbh_frames_most(t, 1400.0)
+  bbh_check(s.at(tree) > was + 100.0, "glided to its foot (\{was} → \{s.at(tree)})")
+  bbh_check(most == 0.0, "glided by the app's code, the bar never shows (\{most})")
+  t.dispose()
+}
+
+test "scroll_bar_by_hand: the wheel and its notches still bring the bar out, then it fades" {
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let s = view::Scroll::list()
+  let t = bbh_list(s, place, true)
+  t.frame(ms=16.0)
+  t.move_to(150.0, 150.0)
+  t.frame(ms=16.0)
+  bbh_check(bbh_level() == 0.0, "hidden at first")
+  t.wheel(150.0, 150.0, 60.0)
+  bbh_shows_then_fades(t, "the wheel")
+  // (a mouse wheel's notch: eased in, by the hand still)
+  finger_wheel(150.0, 150.0, 0.0, 80.0, 4)
+  t.frame(ms=16.0)
+  bbh_shows_then_fades(t, "a wheel's notch")
+  t.dispose()
+}
+
+test "scroll_bar_by_hand: the pointer along its edge and its thumb dragged bring the bar out" {
+  let s = view::Scroll::new()
+  let t = bbh_column(s, true, [])
+  t.frame(ms=16.0)
+  let tree = match view_tree() {
+    Some(tr) => tr
+    None => { bbh_check(false, "tree"); return }
+  }
+  t.move_to(150.0, 150.0)
+  t.frame(ms=16.0)
+  bbh_check(bbh_level() == 0.0, "hidden at first")
+  // (the pointer along its right edge)
+  t.move_to(395.0, 40.0)
+  let most = bbh_frames_most(t, 240.0)
+  bbh_check(most > 0.9, "the pointer along its edge brings the bar out (\{most})")
+  // (its thumb dragged: the column scrolls by the hand, the bar out while held)
+  let (x, y0) = match bbh_thumb() {
+    Some(p) => p
+    None => { bbh_check(false, "a thumb in sight"); return }
+  }
+  t.press_at(x, y0)
+  let before = s.at(tree)
+  let mut k = 1
+  while k <= 6 {
+    t.fake.time = t.fake.time + 16.0
+    t.move_to(x, y0 + k.to_double() * 15.0)
+    k += 1
+  }
+  t.frame(ms=16.0)
+  bbh_check(s.at(tree) > before + 50.0, "the thumb dragged scrolled the column (\{before} → \{s.at(tree)})")
+  bbh_check(bbh_level() > 0.9, "out while its thumb is held (\{bbh_level()})")
+  t.release(x, y0 + 90.0)
+  // (the pointer gone from its edge: it fades as ever)
+  t.move_to(150.0, 150.0)
+  t.frame(ms=16.0)
+  bbh_check(bbh_level() > 0.9, "still out just after it is let go (\{bbh_level()})")
+  t.frame(ms=scrollbar_hold_ms + scrollbar_fade_ms + 100.0)
+  t.frame(ms=16.0)
+  bbh_check(bbh_level() == 0.0, "fades out after it is let go (\{bbh_level()})")
+  t.dispose()
+}
+
+test "scroll_bar_by_hand: the column's keys (page down, Home, End) bring the bar out" {
+  let s = view::Scroll::new()
+  let t = bbh_column(s, true, [])
+  t.frame(ms=16.0)
+  let tree = match view_tree() {
+    Some(tr) => tr
+    None => { bbh_check(false, "tree"); return }
+  }
+  t.move_to(150.0, 150.0)
+  t.frame(ms=16.0)
+  bbh_check(bbh_level() == 0.0, "hidden at first")
+  // (page down: 16; End: 9; Home: 8, as the column's keys are bound)
+  t.key(16)
+  bbh_check(s.at(tree) > 100.0, "page down scrolled (\{s.at(tree)})")
+  bbh_shows_then_fades(t, "page down")
+  t.key(9)
+  bbh_check(s.at(tree) >= s.most() - 0.5, "End took it to its foot (\{s.at(tree)})")
+  bbh_shows_then_fades(t, "End")
+  t.key(8)
+  bbh_check(s.at(tree) <= 0.5, "Home took it to its top (\{s.at(tree)})")
+  bbh_shows_then_fades(t, "Home")
+  t.dispose()
+}
+
+test "scroll_bar_by_hand: by default what the app's code scrolls wakes the bar, as before" {
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let s = view::Scroll::list()
+  let t = bbh_list(s, place, false)
+  t.frame(ms=16.0)
+  let tree = match view_tree() {
+    Some(tr) => tr
+    None => { bbh_check(false, "tree"); return }
+  }
+  s.put(1800.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  bbh_check(bbh_level() == 0.0, "hidden at first (put is no scroll of the hand's)")
+  place.to_end()
+  bbh_shows_then_fades(t, "a glide to its foot (bar_by_hand off)")
+  let s2 = view::Scroll::new()
+  t.dispose()
+  let target : Array[view::NodeId] = []
+  let t2 = bbh_column(s2, false, target)
+  t2.frame(ms=16.0)
+  match view_tree() {
+    Some(tr) => tr.show_in_sight(target[0])
+    None => bbh_check(false, "tree")
+  }
+  t2.frame(ms=16.0)
+  bbh_shows_then_fades(t2, "a part brought into sight (bar_by_hand off)")
+  t2.dispose()
+}

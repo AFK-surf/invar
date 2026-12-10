@@ -84,6 +84,7 @@ pub fn clear_tree_theme() -> Unit {
 }
 
 // --- Scroll view convenience wrappers ---
+// (`bar_by_hand`: its bar woken only by the user's hand or keys, never by what the app's code scrolls: View::scrolls)
 
 pub fn scroll_box(
   parent : view::View,
@@ -91,6 +92,7 @@ pub fn scroll_box(
   scroll? : view::Scroll,
   fill~ : Bool = true,
   bar~ : Bool = true,
+  bar_by_hand~ : Bool = false,
   loc~ : String = "",
 ) -> view::View {
   let _ = loc
@@ -100,7 +102,7 @@ pub fn scroll_box(
   }
   parent.box(fn(vp : view::View) {
     let _ = if bar {
-      vp.scrolls(s, body, slop=touch_slop(), bar=tree_scroll_bar(), fill=false)
+      vp.scrolls(s, body, slop=touch_slop(), bar=tree_scroll_bar(), bar_by_hand=bar_by_hand, fill=false)
     } else {
       vp.scrolls(s, body, slop=touch_slop(), fill=false)
     }
@@ -116,6 +118,7 @@ pub fn scroll_row(
   scroll? : view::Scroll,
   fill~ : Bool = true,
   bar~ : Bool = true,
+  bar_by_hand~ : Bool = false,
   loc~ : String = "",
 ) -> view::View {
   let _ = loc
@@ -125,7 +128,7 @@ pub fn scroll_row(
   }
   parent.box(fn(vp : view::View) {
     let _ = if bar {
-      vp.scrolls(s, body, slop=touch_slop(), bar=tree_scroll_bar(), fill=false)
+      vp.scrolls(s, body, slop=touch_slop(), bar=tree_scroll_bar(), bar_by_hand=bar_by_hand, fill=false)
     } else {
       vp.scrolls(s, body, slop=touch_slop(), fill=false)
     }
