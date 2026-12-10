@@ -1,0 +1,78 @@
+import "collections"
+
+/// Signed vertical offsets at which every ordinary sticky descendant stays at
+/// its natural position. Retained list contents are recorded at offset zero.
+pub enum StickyScrollRange {
+  Free
+  DownTo(Double)
+  AlwaysPaint
+}
+
+pub fn Tree::sticky_scroll_range(self : Tree, id : NodeId) -> StickyScrollRange {
+  if !self.sticks_any() { return Free }
+  guard !self.order_due && self.alive_id(id) && self.in_order(id.at) else { return AlwaysPaint }
+  let root = self.order_of[id.at]
+  let end = self.order_end[root]
+  // Section headings have their own scroll-dependent displacement.
+  let sections = collections::ordered_map_iter_lazy(self.section_stickies)
+  while (sections.next)() is Some((at, gen)) {
+    if at >= self.order_of.length() { continue }
+    if self.nodes[at].gen == gen && self.order_of[at] >= root && self.order_of[at] < end { return AlwaysPaint }
+  }
+  let mut result = StickyScrollRange::Free
+  let stickies = collections::ordered_map_iter_lazy(self.stickies)
+  while (stickies.next)() is Some((at, entry)) {
+    if at >= self.order_of.length() { continue }
+    let i = self.order_of[at]
+    if i < root || i >= end || self.nodes[at].gen != entry.0 { continue }
+    match self.sticky_natural_range(root, i, entry.1) {
+      AlwaysPaint => return AlwaysPaint
+      Free => ()
+      DownTo(floor) => match result {
+        DownTo(prev) => result = DownTo(dmax(prev, floor))
+        _ => result = DownTo(floor)
+      }
+    }
+  }
+  result
+}
+
+fn Tree::sticky_natural_range(self : Tree, root : Int, i : Int, top : Double) -> StickyScrollRange {
+  let holder = self.order_holder[i]
+  guard holder >= root && self.order_holder[root] >= 0 else { return AlwaysPaint }
+  let scroller = self.nodes[self.order[root]]
+  guard scroller.scroll_off is Some(offset) && !offset.across else { return AlwaysPaint }
+  let n = self.nodes[self.order[i]]
+  let held = self.nodes[self.order[holder]]
+  let mut extra : Option[Double] = None
+  let mut natural = 0.0
+  let mut j = i
+  while j >= root {
+    let at = self.order[j]
+    let node = self.nodes[at]
+    if node.out { return Free }
+    if node.ls != 1.0 || node.look.extra_part.drawn_off != (0.0, 0.0) ||
+    node.motion.lift is Some(_) || node.motion.flip_in.2 != 1.0 || node.motion.flip_in.1 > 0.0 ||
+    (j != root && node.scroll_off is Some(_)) ||
+    (j != i && self.stickies.contains(at)) { return AlwaysPaint }
+    if j != i && extra is None {
+      if self.sticky_extra.get(at) is Some((gen, amount)) && gen == node.gen { extra = Some(amount) }
+    }
+    natural += node.ly
+    j = self.order_holder[j]
+  }
+  // The foot and the natural top translate together. A full-height avatar
+  // therefore never sticks, even after its holder has crossed the viewport.
+  let grid_row = scroller.input.bit(input_list_rows) && self.rows_grid > 0.0
+  let margin = if grid_row { 0.5 / self.rows_grid } else { 0.0 }
+  let most = held.lh + extra.unwrap_or(0.0) - n.lh - n.ly
+  // A sticky row directly under the scroller can snap independently of its holder.
+  if most + (if holder == root { margin } else { 0.0 }) <= 0.0 { return Free }
+  if self.drawn_scale(scroller.draw_id) != 1.0 { return AlwaysPaint }
+  // A virtual row can round its top down by half a row-grid pixel. Move the
+  // lower bound inward before rounding up to a physical pixel.
+  let raw = top - natural + margin
+  let grid = self.pixel_grid
+  let floor = if grid > 0.0 { (raw * grid).ceil() / grid } else { raw }
+  if floor > 0.0 { AlwaysPaint } else { DownTo(floor) }
+}

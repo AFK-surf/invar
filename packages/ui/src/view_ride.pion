@@ -112,6 +112,7 @@ fn ride_scrims() -> Int {
 struct ListRiding {
   inner_scrolls : Array[InnerScroll]
   clip_check : Option[ListClipCheck]
+  sticky_floor : Option[Double]
   id : view::NodeId
   by : Int
   rev : Int
@@ -144,6 +145,7 @@ struct ListRiding {
 /// column's offset then (list_looks), nothing painted for it.
 struct ListHead {
   clip_check : Option[ListClipCheck]
+  sticky_floor : Option[Double]
   mut at : Int
   head : FixedArray[Float]
   // A loose instance keeps its pre-scroll fields, move mask and list clip.
@@ -2286,14 +2288,14 @@ fn ride_glyphs_kept(kept : KeptGlyphs) -> Unit {
 /// window drawing it `s` times as big, (dx, dy) off that as the column has it scrolled now, the column's clip `hc` (the
 /// clip it is in now): what it holds drawn in a clip open from here (popped as it ends, with what it opened
 /// since there were `clips` clips and `rings` edges open: view_paint's).
-fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, dx : Double, dy : Double, clips : Int, rings : Int, clip_check : Option[ListClipCheck]) -> Unit {
+fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, dx : Double, dy : Double, clips : Int, rings : Int, clip_check : Option[ListClipCheck], sticky_floor : Option[Double]) -> Unit {
   let k = clip_top()
   let hc = ride_clip_at(k)
   push_unclipped()
   list_riding_moving_gif.v = false
   list_riding.v = (Some(ListRiding::{
     inner_scrolls: [],
-    clip_check,
+    clip_check, sticky_floor,
     id: id,
     by: by,
     rev: rev,
@@ -2429,7 +2431,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
         if scroll_looks {
           let head = FixedArray::make(inst_size, 0.0f)
           s.blit_to(head, len=inst_size, src_offset=b)
-          list_heads.push(ListHead::{ clip_check: l.clip_check, at: l.k0 + q, head, loose: None, id: l.id, bx, by, s: l.s })
+          list_heads.push(ListHead::{ clip_check: l.clip_check, sticky_floor: l.sticky_floor, at: l.k0 + q, head, loose: None, id: l.id, bx, by, s: l.s })
         }
         let c = s[b + 14].to_double().to_int()
         q = q + (if c < 1 { 1 } else { c })
@@ -2438,7 +2440,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
         if scroll_looks {
           let base = FixedArray::make(inst_size, 0.0f)
           s.blit_to(base, len=inst_size, src_offset=b)
-          list_heads.push(ListHead::{ clip_check: l.clip_check, at: l.k0 + q, head: base, loose: Some((moves, l.hc)), id: l.id, bx: l.dx, by: l.dy, s: l.s })
+          list_heads.push(ListHead::{ clip_check: l.clip_check, sticky_floor: l.sticky_floor, at: l.k0 + q, head: base, loose: Some((moves, l.hc)), id: l.id, bx: l.dx, by: l.dy, s: l.s })
         }
         list_put(s, b, moves, l.dx, l.dy, h0, h1, h2, h3)
         q = q + 1
@@ -2672,7 +2674,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   }
   ride_spans.push(l.k0)
   ride_heads.v = ride_heads.v + 1
-  self.list_head_put(l.k0, group, 0, n, 0.0, 0.0, 0.0, l.id, l.s, l.dx, l.dy, l.hc, clip_check=l.clip_check)
+  self.list_head_put(l.k0, group, 0, n, 0.0, 0.0, 0.0, l.id, l.s, l.dx, l.dy, l.hc, clip_check=l.clip_check, sticky_floor=l.sticky_floor)
 }
 
 ///|
@@ -2833,7 +2835,7 @@ fn Ctx::list_pictures_same(self : Ctx, k : RideKept) -> Bool {
 /// The header at instance `at` of a list drawn whole as one (ListHead): group `group`'s instances from `first`, `n` of
 /// them, their shapes' pieces `seg_by` on, moved by (bx, by) besides (dx, dy) as column's offset has it now, `s` the
 /// window's scale of it, cut to `hc`; said among the frame's list headers.
-fn Ctx::list_head_put(self : Ctx, at : Int, group : Int, first : Int, n : Int, seg_by : Double, bx : Double, by : Double, id : view::NodeId, s : Double, dx : Double, dy : Double, hc : FixedArray[Double], clip_check~ : Option[ListClipCheck] = None) -> Unit {
+fn Ctx::list_head_put(self : Ctx, at : Int, group : Int, first : Int, n : Int, seg_by : Double, bx : Double, by : Double, id : view::NodeId, s : Double, dx : Double, dy : Double, hc : FixedArray[Double], clip_check~ : Option[ListClipCheck] = None, sticky_floor~ : Option[Double] = None) -> Unit {
   let a = self.inst
   let b = at * inst_size
   a[b] = (bx + dx).to_float()
@@ -2846,7 +2848,7 @@ fn Ctx::list_head_put(self : Ctx, at : Int, group : Int, first : Int, n : Int, s
   list_head_clip(a, b, hc)
   let head = FixedArray::make(inst_size, 0.0f)
   a.blit_to(head, len=inst_size, src_offset=b)
-  list_heads.push(ListHead::{ clip_check, loose: None, at: at, head: head, id: id, bx: bx, by: by, s: s })
+  list_heads.push(ListHead::{ clip_check, sticky_floor, loose: None, at: at, head: head, id: id, bx: bx, by: by, s: s })
 }
 
 ///|
@@ -2950,7 +2952,7 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
 /// List kept `k` (ListRiding's) drawn again by its header alone, moved by (bx, by) from where it was kept and (dx, dy)
 /// as its column has it now, `s` the window's scale of it, cut to `hc`: its shapes' pieces put among the frame's, who
 /// drew what as kept.
-fn Ctx::list_again(self : Ctx, tree : view::Tree, k : RideKept, id : view::NodeId, bx : Double, by : Double, s : Double, dx : Double, dy : Double, hc : FixedArray[Double], clip_check~ : Option[ListClipCheck] = None) -> Unit {
+fn Ctx::list_again(self : Ctx, tree : view::Tree, k : RideKept, id : view::NodeId, bx : Double, by : Double, s : Double, dx : Double, dy : Double, hc : FixedArray[Double], clip_check~ : Option[ListClipCheck] = None, sticky_floor~ : Option[Double] = None) -> Unit {
   for source in k.inner_scrolls { self.list_flat_scroll(tree, source.by) }
   let seg_by = if k.segs.is_empty() {
     0.0
@@ -2963,7 +2965,7 @@ fn Ctx::list_again(self : Ctx, tree : view::Tree, k : RideKept, id : view::NodeI
   let n = k.out
   let at = self.ninst
   self.ride_copy(k, 0, n, 0.0, 0.0, seg_by)
-  self.list_head_put(at, k.group, 0, n, seg_by, bx, by, id, s, dx, dy, hc, clip_check=clip_check)
+  self.list_head_put(at, k.group, 0, n, seg_by, bx, by, id, s, dx, dy, hc, clip_check=clip_check, sticky_floor=sticky_floor)
 }
 
 /// Encode the current clip stack level in the instance header.

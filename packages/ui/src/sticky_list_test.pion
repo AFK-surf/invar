@@ -1,0 +1,84 @@
+import "view"
+
+test "sticky list retains idle avatars and paints on the boundary frame" {
+  for tall in [false, true] {
+    let s = view::Scroll::list()
+    let t = Tester::new(fn(_) { () }, platform=2, w=180.0, h=100.0)
+    t.set_groups(true)
+    t.check_looks(false)
+    set_view_app(fn(root : view::View) {
+      root.box(fn(panel : view::View) {
+        panel.width(180.0).height(100.0).clips(true)
+        panel.scrolls(s, fn(held : view::View) {
+          for i in 0..<16 {
+            held.box(fn(row : view::View) {
+              row.height(if tall && i == 2 { 90.0 } else { 24.0 }).shrink(0.0)
+              row.box(fn(avatar : view::View) {
+                avatar.width(20.0).height(24.0).sticky(Some(3.5)).ground(0xDD8833FFL) |> ignore
+              }) |> ignore
+            }) |> ignore
+          }
+        }) |> ignore
+      }) |> ignore
+    })
+    t.draw()
+    t.frame_at(t.time() + 16.0)
+    debug_assert(!list_heads.is_empty(), "idle sticky avatars blocked the list header")
+    s.put(12.0)
+    t.frame_at(t.time() + 16.0)
+    debug_assert(t.painted_why() == "", "safe offset repainted")
+    s.put(48.0)
+    t.frame_at(t.time() + 16.0)
+    if tall {
+      debug_assert(!offsets_flat.is_empty() && t.painted_why() != "", "sticky boundary was crossed without painting")
+      s.put(12.0)
+      t.frame_at(t.time() + 16.0)
+      debug_assert(!list_heads.is_empty(), "released sticky did not resume retained scrolling")
+    } else {
+      debug_assert(!list_heads.is_empty() && t.painted_why() == "", "short avatars repainted")
+    }
+    t.dispose()
+  }
+}
+
+test "sticky list retains windowed short rows during drag and glide" {
+  let s = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, platform=2, w=160.0, h=112.0)
+  t.set_groups(true)
+  t.check_looks(false)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(panel : view::View) {
+      panel.width(160.0).height(112.0).clips(true).radius(26.0)
+      panel.scrolls_window(s, fn() { [0, 1, 2, 3, 4, 5, 6, 7] }, est=120.0, follows=fn() { false }, fn(row : view::View, _) {
+        row.height(120.0)
+        row.box(fn(avatar : view::View) {
+          avatar.width(36.0).height(120.0).sticky(Some(0.0)).ground(0xEE8822FFL) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t.draw()
+  s.put(12.0)
+  t.frame_at(t.time() + 16.0)
+  t.frame_at(t.time() + 16.0)
+  let painted = paints_alone.v
+  let looks = t.looks_alone()
+  t.touch(0, 60.0, 92.0)
+  for i in 1..<5 {
+    t.advance(12.0)
+    t.touch(1, 60.0, 92.0 - i.to_double() * 6.0)
+    t.frame_at(t.time() + 1.0)
+    debug_assert(!list_heads.is_empty() && t.painted_why() == "" && t.built_why() == "", "windowed short avatar drag repainted")
+  }
+  t.advance(8.0)
+  t.touch(2, 60.0, 66.0)
+  guard s.glides_till() is Some(end) else { panic("expected a fling") }
+  let mut frames = 0
+  while t.time() < end {
+    t.frame_at(t.time() + 8.0)
+    debug_assert(!list_heads.is_empty() && t.painted_why() == "" && t.built_why() == "", "windowed short avatar glide repainted")
+    frames += 1
+  }
+  debug_assert(frames >= 27 && paints_alone.v == painted && t.looks_alone() > looks, "short avatars must ride the full glide")
+  t.dispose()
+}

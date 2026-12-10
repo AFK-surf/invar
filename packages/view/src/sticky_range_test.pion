@@ -1,0 +1,36 @@
+test "sticky range intersects extended feet and rounds inward on the pixel grid" {
+  let holders : Array[View] = []
+  let rows : Array[View] = []
+  let scroll = Scroll::list()
+  let tree = Tree::new(fn(root) {
+    root.box(fn(panel) {
+      panel.width(150.0).height(100.0)
+      panel.scrolls(scroll, fn(held) {
+        holders.push(held)
+        for i in 0..<12 {
+          held.box(fn(row) {
+            rows.push(row)
+            row.height(24.0).shrink(0.0)
+            if i == 2 || i == 4 {
+              row.box(fn(avatar) { avatar.width(20.0).height(24.0).sticky(Some(3.25)) |> ignore }) |> ignore
+            }
+          }) |> ignore
+        }
+      }) |> ignore
+    }) |> ignore
+  })
+  tree.set_pixel_grid(2.0)
+  tree.frame(150.0, 100.0, now=0.0)
+  let id = holders[0].id()
+  debug_assert(tree.sticky_scroll_range(id) is Free, "full-height avatars have no travel")
+  rows[4].sticky_foot_extra(36.0)
+  tree.frame(150.0, 100.0, now=16.0)
+  debug_assert(tree.sticky_scroll_range(id) is DownTo(y) && y == -92.5, "extended foot permits sticky travel")
+  rows[2].sticky_foot_extra(12.0)
+  tree.frame(150.0, 100.0, now=32.0)
+  debug_assert(tree.sticky_scroll_range(id) is DownTo(y) && y == -44.5, "use the first of the two inward-rounded bounds")
+  rows[2].scale(0.8)
+  tree.frame(150.0, 100.0, now=48.0)
+  debug_assert(tree.sticky_scroll_range(id) is AlwaysPaint, "a transformed sticky holder must use original placement")
+  tree.dispose()
+}

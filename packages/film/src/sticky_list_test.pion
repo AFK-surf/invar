@@ -1,0 +1,135 @@
+import "hostapi"
+import "ui"
+import "view"
+
+test "sticky avatars match flat Metal frames across a fling threshold" {
+  if !is_supported() { return }
+  for tall in [false, true] {
+    let scenario = if tall { 1 } else { 0 }
+    let paths : Array[String] = []
+    let lengths : Array[Int] = []
+    let expected_tops : Array[Int] = []
+    for mode in 0..<2 {
+      film_check(init_offscreen(180.0, 100.0, 2.0), "offscreen renderer")
+      let s = view::Scroll::list()
+      let last = ui::ref_new(FixedArray::make(0, 0.0f))
+      let holders : Array[view::View] = []
+      let t = ui::Tester::tree(fn(root : view::View) {
+        root.box(fn(panel : view::View) {
+          panel.width(180.0).height(100.0).clips(true)
+          panel.scrolls(s, fn(held : view::View) {
+            holders.push(held)
+            for i in 0..<18 {
+              held.box(fn(row : view::View) {
+                row.height(if tall && i == 2 { 90.0 } else { 24.0 }).shrink(0.0)
+                row.ground(if i % 2 == 0 { 0x446688FFL } else { 0x334455FFL })
+                row.box(fn(avatar : view::View) {
+                  avatar.width(20.0).height(24.0).sticky(Some(3.5)).ground(if i == 2 { 0xFF7733FFL } else { 0xDDDDDDFFL }) |> ignore
+                }) |> ignore
+              }) |> ignore
+            }
+          }) |> ignore
+        }) |> ignore
+      }, w=180.0, h=100.0, scale=2.0, platform=2, corners_held=false, begun=fn() {
+        patch_native_text_and_images(hostapi::host())
+        let h = hostapi::host()
+        h.groups_here = fn() { mode == 1 }
+        let present = h.present
+        h.present = fn(buf, n, r, g, b) {
+          let copy = FixedArray::make(n * 60, 0.0f)
+          buf.blit_to(copy, len=n * 60)
+          last.v = copy
+          present(buf, n, r, g, b)
+        }
+      })
+      t.check_looks(false)
+      let mut frame = 0
+      let mut pre = 0
+      let mut post = 0
+      let capture = fn(gliding : Bool) {
+        let buf = last.v
+        let n = buf.length() / 60
+        let mut group = false
+        let mut i = 0
+        while i < n {
+          if buf[i * 60 + 5] == 13.0f {
+            if buf[i * 60 + 18] > buf[i * 60 + 16] { group = true }
+            i += buf[i * 60 + 14].to_int()
+          } else { i += 1 }
+        }
+        let held = holders[0]
+        let distance = -held.tree.scroll_off_of(held.id(), t.time()).unwrap_or((0.0, 0.0)).1
+        // Natural pin starts above 44.5. The half row-pixel allowance
+        // and the 2x physical grid move the replay limit inward to 44.
+        let active = tall && distance > 44.0
+        if mode == 0 {
+          film_check(!group, "flat reference emitted a retained list")
+          let natural = (96.0 - 2.0 * distance).round().to_int()
+          expected_tops.push(if natural < 7 { 7 } else { natural })
+        } else {
+          film_check(group == !active, "frame \{frame} at \{distance}: expected group=\{!active}")
+          if gliding {
+            if active { post += 1 } else { pre += 1 }
+            if !active { film_check(t.painted_why() == "" && t.built_why() == "", "safe fling frame repainted") }
+          }
+        }
+        let path = "/tmp/invar_sticky_\{process_id()}_\{scenario}_\{mode}_\{frame}.png"
+        film_check(save_snapshot_inst(buf, n, 0.0, 0.0, 0.0, path), "render sticky frame")
+        paths.push(path)
+        frame += 1
+      }
+      s.put(4.0)
+      t.frame_at(t.time() + 16.0)
+      capture(false)
+      t.touch(0, 80.0, 85.0)
+      for i in 1..<5 {
+        t.advance(12.0)
+        t.touch(1, 80.0, 85.0 - i.to_double() * 6.0)
+        t.frame_at(t.time() + 1.0)
+        capture(false)
+      }
+      t.advance(8.0)
+      t.touch(2, 80.0, 59.0)
+      guard s.glides_till() is Some(end) else { panic("expected a fling") }
+      while t.time() < end {
+        t.frame_at(t.time() + 8.0)
+        capture(true)
+      }
+      if mode == 1 {
+        film_check(pre > 0 && (!tall || post > 0), "fling crossed the sticky threshold")
+      }
+      for off in [45.0, 44.5, 44.0, 12.0] {
+        s.put(off)
+        t.frame_at(t.time() + 16.0)
+        capture(false)
+      }
+      lengths.push(frame)
+      dispose_keeping_atlas(t, 2.0)
+    }
+    film_check(lengths[0] == lengths[1], "matched frame counts")
+    for i in 0..<lengths[0] {
+      let flat = decode_png_rgba(paths[i], 360, 200)
+      let group = decode_png_rgba(paths[i + lengths[0]], 360, 200)
+      film_check(flat.length() == 360 * 200 * 4 && group.length() == flat.length(), "decoded both frames")
+      if tall {
+        let mut top = 0
+        while top < 200 {
+          let at = (top * 360 + 12) * 4
+          if flat[at].to_int() == 255 && flat[at + 1].to_int() == 119 && flat[at + 2].to_int() == 51 { break }
+          top += 1
+        }
+        film_check(top == expected_tops[i], "frame \{i}: expected avatar at pixel \{expected_tops[i]}, found \{top}")
+      }
+      let mut different = 0
+      for j in 0..<flat.length() { if flat[j] != group[j] { different += 1 } }
+      film_check(different == 0, "sticky frame \{i} has \{different} unequal channels")
+    }
+    for name in paths { remove_file(name) |> ignore }
+  }
+}
+
+test "independent inner scrolling inside a retained sticky list" {
+  for across in [false, true] {
+    assert_inner_scroll(false, across, fn(avatar) { avatar.sticky(Some(3.5)) |> ignore })
+  }
+}

@@ -139,11 +139,15 @@ fn ListClipReplay::matches_at(self : ListClipReplay, dx : Double, dy : Double) -
   true
 }
 
-fn list_clip_changed(t : Double) -> Bool {
-  guard view_app.v is Some(tree) else { return false }
+fn list_replay_due(t : Double) -> Option[String] {
+  guard view_app.v is Some(tree) else { return None }
   for head in list_heads {
-    if head.clip_check is Some(check) && tree.scroll_off_of(head.id, t) is Some((x, y)) &&
-    !check.matches(head.s * x, head.s * y) { return true }
+    if head.sticky_floor is None && head.clip_check is None { continue }
+    guard tree.scroll_off_of(head.id, t) is Some((x, y)) else { continue }
+    if head.sticky_floor is Some(floor) && y < floor { return Some("a retained node reached its sticky boundary") }
+    if head.clip_check is Some(check) && !check.matches(head.s * x, head.s * y) {
+      return Some("a nested rounded clip changed its outer curve")
+    }
   }
-  false
+  None
 }
