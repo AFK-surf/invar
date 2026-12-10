@@ -1,0 +1,88 @@
+// A layer closed as a cause's change on its way out (closing its room down a column, no `leave` said) gives the focus
+// back as it is closed, as one shown with a `leave` does: the keys have somewhere to go meanwhile.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn lf_focus(t : ui::Tester) -> String {
+  match t.focused() {
+    Some(s) => s.label
+    None => "<none>"
+  }
+}
+
+fn lf_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("leaving focus: " + msg)
+  }
+}
+
+/// A sheet (a dialog: More, Other) opened by Open, and over it a dialog Top (Inner closes it, Keep does nothing) opened by
+/// More, each change a cause's; Top shown with no `leave`.
+fn lf_make(sheet : signals::Signal[Bool], top : signals::Signal[Bool]) -> ui::Tester {
+  ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(600.0)
+    headless::button(root, fn() { "Open" }, fn(_) { view::transition(fn() { sheet.set(true) }) }, fn(b, _) { b.width(80.0).height(32.0) |> ignore }) |> ignore
+    root.show(fn() { sheet.get() }, leave=300.0, fn(slot) {
+      headless::dialog(slot, fn() { "Sheet" }, fn() { true }, fn() { view::transition(fn() { sheet.set(false) }) }, fn(d, _) {
+        d.width(300.0).height(400.0).gap(8.0)
+        headless::button(d, fn() { "More" }, fn(_) { view::transition(fn() { top.set(true) }) }, fn(b, _) { b.width(80.0).height(32.0) |> ignore }) |> ignore
+        headless::button(d, fn() { "Other" }, fn(_) { () }, fn(b, _) { b.width(80.0).height(32.0) |> ignore }) |> ignore
+      }) |> ignore
+    })
+    root.show(fn() { top.get() }, fn(slot) {
+      headless::dialog(slot, fn() { "Top" }, fn() { true }, fn() { view::transition(fn() { top.set(false) }) }, fn(d, _) {
+        d.width(200.0).height(100.0)
+        headless::button(d, fn() { "Inner" }, fn(_) { view::transition(fn() { top.set(false) }) }, fn(b, _) { b.width(80.0).height(32.0) |> ignore }) |> ignore
+      }) |> ignore
+    })
+  })
+}
+
+fn lf_open_both(t : ui::Tester) -> Unit {
+  t.tab()
+  t.key(ui::key_code_enter)
+  t.run_for(400.0)
+  lf_assert(lf_focus(t) == "More", "the sheet open, the focus on More: \{lf_focus(t)}")
+  t.key(ui::key_code_enter)
+  t.run_for(400.0)
+  lf_assert(lf_focus(t) == "Inner", "Top open, the focus on Inner: \{lf_focus(t)}")
+}
+
+test "kit leaving focus: a layer closing its room gives the focus back as it is closed" {
+  let sheet = signals::signal(false)
+  let top = signals::signal(false)
+  let t = lf_make(sheet, top)
+  lf_open_both(t)
+  t.click(view::Role::Button, label="Inner")
+  t.run_for(16.0)
+  lf_assert(!top.get(), "Top closed, on its way out")
+  lf_assert(lf_focus(t) == "More", "16 ms on: the focus back on More, not nowhere: \{lf_focus(t)}")
+  // the keys have somewhere to go meanwhile
+  t.tab()
+  lf_assert(lf_focus(t) == "Other", "Tab on its way out: on to Other: \{lf_focus(t)}")
+  t.tab(back=true)
+  t.key(ui::key_code_enter)
+  t.run_for(16.0)
+  lf_assert(top.get(), "Enter on More on Top's way out: opens it again")
+  t.dispose()
+}
+
+test "kit leaving focus: shown again on its way out, the focus to what it opens on" {
+  let sheet = signals::signal(false)
+  let top = signals::signal(false)
+  let t = lf_make(sheet, top)
+  lf_open_both(t)
+  t.click(view::Role::Button, label="Inner")
+  t.run_for(16.0)
+  lf_assert(lf_focus(t) == "More", "back on More")
+  view::transition(fn() { top.set(true) })
+  t.run_for(16.0)
+  lf_assert(lf_focus(t) == "Inner", "shown again on its way out: the focus on Inner, what it opens on: \{lf_focus(t)}")
+  t.key(ui::key_escape)
+  t.run_for(400.0)
+  lf_assert(!top.get() && lf_focus(t) == "More", "closed again: back on More: \{lf_focus(t)}")
+  t.dispose()
+}

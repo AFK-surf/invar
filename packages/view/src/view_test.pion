@@ -1418,3 +1418,50 @@ test "on_key_first runs in first_only pass and on_key clears key_first" {
   debug_assert(!tree.key_at(17, 0, 30.0, first_only=true), "on_key resets key_first")
   tree.dispose()
 }
+
+test "a layer still on its own way out is not opened again as what holds it comes back" {
+  let outer_on = signals::signal(true)
+  let inner_on = signals::signal(true)
+  let inner : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { outer_on.get() }, fn(o : View) {
+      let _ = o.focus_opens_first()
+      o.show(fn() { inner_on.get() }, fn(i : View) {
+        let _ = i.focus_opens_first()
+        inner.v = Some(i.id())
+      }, leave=600.0)
+    }, leave=600.0)
+  })
+  // (what the host is told of the inner layer: opened, gone)
+  let told_opened = ref_new(0)
+  let told_gone = ref_new(0)
+  tree.on_layers_focus(fn(gone, opened) {
+    match inner.v {
+      Some(id) => {
+        told_gone.v = told_gone.v + array_filter(gone, fn(g) { g == id }).length()
+        told_opened.v = told_opened.v + array_filter(opened, fn(o) { o.0 == id }).length()
+      }
+      None => ()
+    }
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  let inner_id = match inner.v {
+    Some(id) => id
+    None => panic("no inner layer")
+  }
+  debug_assert(told_opened.v == 1 && told_gone.v == 0, "the inner layer opened")
+  // (the inner layer on its own way out, then the outer one on its way out too)
+  inner_on.set(false)
+  tree.frame(300.0, 200.0, now=16.0)
+  debug_assert(told_gone.v == 1, "the inner layer gone as it starts out")
+  outer_on.set(false)
+  tree.frame(300.0, 200.0, now=32.0)
+  // (the outer one back while the inner one is still on its own way out)
+  outer_on.set(true)
+  tree.frame(300.0, 200.0, now=48.0)
+  debug_assert(tree.leaving_at(inner_id.at), "the inner layer still on its own way out")
+  tree.frame(300.0, 200.0, now=1000.0)
+  debug_assert(!tree.alive_id(inner_id), "the inner layer let go at the end of its way out")
+  debug_assert(told_opened.v == 1 && told_gone.v == 1, "the inner layer neither opened again nor gone twice: opened \{told_opened.v}, gone \{told_gone.v}")
+  tree.dispose()
+}
