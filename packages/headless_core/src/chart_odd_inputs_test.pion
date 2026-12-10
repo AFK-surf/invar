@@ -1,0 +1,160 @@
+// Every public chart function given numbers that are not finite, below 0, or too large to step through: none panics,
+// none runs on without end, none gives back a coordinate that is not finite.
+
+fn co2_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chart_odd_inputs_test: " + msg)
+  }
+}
+
+let co2_nan : Double = 0.0 / 0.0
+
+let co2_inf : Double = 1.0 / 0.0
+
+/// Whether every number of `flat` is finite.
+fn co2_flat_ok(flat : Array[Double]) -> Bool {
+  for v in flat {
+    if !chart_is_finite(v) {
+      return false
+    }
+  }
+  true
+}
+
+/// Whether every point of `pts` is of two finite numbers.
+fn co2_pts_ok(pts : Array[(Double, Double)]) -> Bool {
+  for p in pts {
+    if !chart_is_finite(p.0) || !chart_is_finite(p.1) {
+      return false
+    }
+  }
+  true
+}
+
+test "odd inputs: dashes of a line of infinite, enormous or no length, and of patterns not finite, 0 or below 0" {
+  // (an infinite point is no point of it: one point left, none)
+  co2_check(dashes([(0.0, 0.0), (co2_inf, 0.0)], [3.0, 3.0]).is_empty(), "to infinity: none")
+  co2_check(dashes([(0.0, 0.0), (co2_nan, 1.0), (5.0, 0.0)], [1.0, 1.0]).length() == 3, "a NaN point left out: 0 … 5 in dashes of 1")
+  // (more dashes than dashes_most: the line whole, at once)
+  let big = dashes([(0.0, 0.0), (1.0e17, 0.0)], [3.0, 3.0])
+  co2_check(big.length() == 1 && big[0].length() == 2, "1e17 long: the line whole")
+  let past = dashes([(0.0, 0.0), (1.0e308, 0.0), (-1.0e308, 0.0)], [3.0, 3.0])
+  co2_check(past.length() == 1, "too long to measure: the line whole")
+  // (no length: none)
+  co2_check(dashes([(2.0, 2.0), (2.0, 2.0)], [3.0, 3.0]).is_empty(), "no length: none")
+  // (patterns: all 0, none of it a dash, below 0, not finite)
+  co2_check(dashes([(0.0, 0.0), (10.0, 0.0)], [0.0, 0.0]).length() == 1, "all 0: the line whole")
+  co2_check(dashes([(0.0, 0.0), (10.0, 0.0)], [0.0, 4.0]).is_empty(), "no dash, all gap: none")
+  co2_check(dashes([(0.0, 0.0), (10.0, 0.0)], [4.0, 0.0]).length() == 1, "no gap: the line whole")
+  co2_check(dashes([(0.0, 0.0), (10.0, 0.0)], [-3.0, 2.0]).is_empty(), "a dash below 0 is 0: all gap, none")
+  co2_check(dashes([(0.0, 0.0), (10.0, 0.0)], [co2_nan, co2_inf]).length() == 1, "not finite, as 0: the line whole")
+  // (a phase not finite: 0)
+  let d = dashes([(0.0, 0.0), (10.0, 0.0)], [3.0, 3.0], phase=co2_nan)
+  co2_check(d.length() == 2 && d[0][0].0 == 0.0, "phase NaN as 0")
+  for r in d {
+    co2_check(co2_pts_ok(r), "dash points finite")
+  }
+}
+
+test "odd inputs: curves through points not finite, alphas not a number, tolerances of none" {
+  let pts = [(0.0, 0.0), (co2_nan, 3.0), (10.0, co2_inf), (20.0, 5.0), (30.0, 2.0)]
+  for c in [Linear, MonotoneX, Natural, Step, StepBefore, StepAfter, CatmullRomClosed(co2_nan), CatmullRomClosed(-2.0), CatmullRomClosed(9.0)] {
+    let line = curve_points(pts, c, tolerance=co2_nan)
+    co2_check(line.length() >= 3 && co2_pts_ok(line), "the points not finite left out, the rest a finite curve")
+  }
+  // (a Bézier given with a number not finite is left out; one enormous cut in no more than 256 pieces)
+  let path = [MoveTo(0.0, 0.0), CubicTo(co2_inf, 0.0, 1.0, 1.0, 2.0, 2.0), CubicTo(0.0, 1.0e300, 1.0e300, 0.0, 3.0, 3.0)]
+  let flat = path_points(path, tolerance=0.0)
+  co2_check(co2_pts_ok(flat) && flat.length() <= 1 + 256, "finite, and at most 256 pieces: \{flat.length()}")
+}
+
+test "odd inputs: a stack and a pie of values not finite, a padding below 0 or past its most" {
+  let s = stack([[1.0, co2_nan], [co2_inf, 2.0]], offset=Expand)
+  for row in s.lo {
+    co2_check(co2_flat_ok(row), "lower values finite")
+  }
+  for row in s.hi {
+    co2_check(co2_flat_ok(row), "upper values finite")
+  }
+  co2_check(s.hi[0][1] == 0.0 && s.hi[1][1] == 1.0, "NaN as 0, its share of the point none")
+  let tau = 6.28318530717958647692
+  // (a padding below 0, or not a number: none)
+  let neg = pie([1.0, 1.0], pad=-0.5)
+  co2_check(neg[0].pad == 0.0 && (neg[0].end - neg[0].start - tau / 2.0).abs() < 1.0e-12, "padding below 0: none")
+  co2_check(pie([1.0, 1.0], pad=co2_nan)[0].pad == 0.0, "padding NaN: none")
+  // (a padding past the whole over their count: that)
+  let wide = pie([1.0, 1.0], pad=10.0)
+  co2_check(wide[0].pad == tau / 2.0 && wide[1].end == tau, "padding past its most: held to the whole over their count")
+  // (values, start and end not finite)
+  let odd = pie([co2_nan, co2_inf, 2.0], start=co2_nan, end=co2_inf)
+  co2_check(odd[0].start == 0.0 && odd[2].end == tau, "start NaN as 0, end infinite a whole turn on")
+  for sl in odd {
+    co2_check(chart_is_finite(sl.start) && chart_is_finite(sl.end), "slices finite")
+  }
+}
+
+test "odd inputs: a ring's piece and a box with corners NaN, infinite or below 0; radii and angles not finite" {
+  let f = PolarFrame::new(0.0, 0.0)
+  for c in [co2_nan, -4.0, co2_inf, 1.0e9] {
+    let p = ring_piece(f, 20.0, 50.0, 0.0, 1.0, corner=c, tol=co2_nan)
+    co2_check(p.0.length() > 4 && co2_flat_ok(p.0), "corner \{c}: a finite outline")
+    let r = rounded_rect(0.0, 0.0, 30.0, 20.0, (c, c, c, c), tol=co2_nan)
+    co2_check(r.0.length() > 4 && co2_flat_ok(r.0), "box corner \{c}: a finite outline")
+  }
+  co2_check(ring_piece(f, 20.0, co2_inf, 0.0, 1.0).0.is_empty() && ring_piece(f, 20.0, 50.0, co2_nan, 1.0).0.is_empty(), "an outer radius or angle not finite: none")
+  co2_check(co2_flat_ok(ring_piece(f, co2_nan, 50.0, 0.0, 1.0).0), "an inner radius NaN: as 0")
+  co2_check(rounded_rect(co2_nan, 0.0, 10.0, 10.0, (1.0, 1.0, 1.0, 1.0)).0.is_empty() && rounded_rect(0.0, 0.0, co2_inf, 10.0, (1.0, 1.0, 1.0, 1.0)).0.is_empty(), "a box not finite: none")
+  // (a frame not finite: its centre and start as 0)
+  let odd = PolarFrame::new(co2_nan, co2_inf, start=co2_nan)
+  let (x, y) = odd.point(10.0, 0.0)
+  co2_check(x == 0.0 && y == -10.0, "frame not finite: about 0, from 12 o'clock: \{x},\{y}")
+  co2_check(odd.point(co2_inf, co2_nan) == (0.0, 0.0) && f.polar_of(co2_nan, 1.0) == (0.0, 0.0), "a radius, angle or point not finite: the centre, 0")
+}
+
+test "odd inputs: radar points, radial bands, hits and thinned labels of numbers not finite" {
+  let f = PolarFrame::new(0.0, 0.0)
+  co2_check(co2_pts_ok(radar_points([co2_nan, co2_inf, 5.0], co2_nan, 10.0, f)), "radar: finite")
+  co2_check(co2_pts_ok(radar_points([5.0, 5.0], 10.0, co2_inf, f)), "radar, an infinite ring: finite")
+  co2_check(radial_bands(3, co2_nan, 10.0).is_empty() && radial_bands(3, 0.0, co2_inf).is_empty(), "radial bands not finite: none")
+  let rb = radial_bands(2, 0.0, 10.0, gap=co2_nan)
+  co2_check(rb.length() == 2 && rb[1].1 == 10.0, "a gap NaN: none")
+  co2_check(hit_polar_slice_in(f, 0.0, co2_nan, [0.0], [1.0], 1.0, -1.0) is None, "r1 NaN: no hit")
+  co2_check(hit_polar_slice_in(f, 0.0, 10.0, [co2_nan], [1.0], 1.0, -1.0) is None, "a slice of an angle not finite: never hit")
+  co2_check(hit_polar_slice_in(f, 0.0, 10.0, [0.0], [1.0], co2_inf, 0.0) is None, "a point not finite: no hit")
+  co2_check(thin_labels(5, co2_nan, 10.0) == [false, false, false, false, true], "width NaN: the last alone")
+  co2_check(thin_labels(5, 100.0, co2_nan) == [true, true, true, true, true], "gap NaN: all")
+  co2_check(thin_labels(5, 1.0e-300, 1.0e300) == [false, false, false, false, true], "a gap far past the width: the last alone")
+  co2_check(polygon([(0.0, co2_nan), (1.0, 1.0)]).0 == [1.0, 1.0], "polygon: the point not finite left out")
+  co2_check(area_under([(0.0, 0.0), (1.0, 1.0)], co2_inf).0.is_empty(), "area down to an infinite base: none")
+  co2_check(co2_flat_ok(band_between([(0.0, co2_nan), (1.0, 1.0)], [(0.0, 2.0), (co2_inf, 3.0)]).0), "band: finite")
+}
+
+test "odd inputs: the infinite ends of the table, each as said" {
+  let f = PolarFrame::new(0.0, 0.0)
+  let tau = 6.28318530717958647692
+  // (r0 infinite: 0, a slice to the centre)
+  let slice = ring_piece(f, co2_inf, 50.0, 0.0, 1.0)
+  co2_check(co2_flat_ok(slice.0) && slice.0[slice.0.length() - 1] == 0.0, "r0 infinite: a slice to the centre")
+  // (tolerances infinite: one piece; below 0: a millionth, finite)
+  co2_check(path_points([MoveTo(0.0, 0.0), CubicTo(0.0, 10.0, 10.0, 10.0, 10.0, 0.0)], tolerance=co2_inf).length() == 2, "path tolerance infinite: one piece")
+  co2_check(ring_piece(f, 0.0, 50.0, 0.0, 1.0, tol=co2_inf).0.length() == 6, "ring tolerance infinite: one piece an arc")
+  co2_check(rounded_rect(0.0, 0.0, 30.0, 20.0, (4.0, 4.0, 4.0, 4.0), tol=-1.0).0.length() > 16, "box tolerance below 0: fine")
+  // (a padding infinite: the whole turn over the count)
+  co2_check(pie([1.0, 2.0], pad=co2_inf)[0].pad == tau / 2.0, "pad infinite: half a turn each")
+  // (hits: r0 infinite no hit, r1 infinite no outer bound, r1 below 0 no hit)
+  co2_check(hit_polar_slice_in(f, co2_inf, 100.0, [0.0], [tau], 5.0, 0.0) is None, "r0 infinite: no hit")
+  co2_check(hit_polar_slice_in(f, 0.0, co2_inf, [0.0], [tau], 1.0e6, 0.0) == Some(0), "r1 infinite: no outer bound")
+  co2_check(hit_polar_slice_in(f, 0.0, -1.0, [0.0], [tau], 1.0, 0.0) is None, "r1 below 0: no hit")
+  // (labels: a width infinite or below 0, the last alone; a gap infinite, the last alone)
+  co2_check(thin_labels(3, co2_inf, 10.0) == [false, false, true] && thin_labels(3, -5.0, 10.0) == [false, false, true], "width infinite or below 0: the last alone")
+  co2_check(thin_labels(3, 100.0, co2_inf) == [false, false, true], "gap infinite: the last alone")
+}
+
+test "odd inputs: a NaN corner draws what a corner of 0 draws; a pattern whose sum overflows, the line whole" {
+  let f = PolarFrame::new(0.0, 0.0)
+  co2_check(ring_piece(f, 20.0, 50.0, 0.0, 1.0, corner=co2_nan).0 == ring_piece(f, 20.0, 50.0, 0.0, 1.0, corner=0.0).0, "ring: NaN corner as 0")
+  co2_check(ring_piece(f, 20.0, 50.0, 0.0, 1.0, corner=-3.0).0 == ring_piece(f, 20.0, 50.0, 0.0, 1.0, corner=0.0).0, "ring: corner below 0 as 0")
+  co2_check(rounded_rect(0.0, 0.0, 30.0, 20.0, (co2_nan, co2_nan, co2_nan, co2_nan)).0 == rounded_rect(0.0, 0.0, 30.0, 20.0, (0.0, 0.0, 0.0, 0.0)).0, "box: NaN radius as 0")
+  let d = dashes([(0.0, 0.0), (10.0, 0.0)], [1.0e308, 1.0e308])
+  co2_check(d.length() == 1 && d[0].length() == 2, "pattern summing past a Double: the line whole")
+}

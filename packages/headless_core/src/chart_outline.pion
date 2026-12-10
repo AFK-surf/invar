@@ -1,0 +1,260 @@
+// Outlines a chart fills (an area, a band between two lines, a bar with rounded corners) and the dashes it strokes (a
+// dashed gridline, a dashed series): flat points `(Array[Double], Bool)` as paint's shapes take them, nothing drawn here.
+
+///|
+/// A closed outline through `pts` (those of two finite numbers).
+pub fn polygon(pts : Array[(Double, Double)]) -> (Array[Double], Bool) {
+  let flat : Array[Double] = []
+  for p in chart_finite_points(pts) {
+    flat.push(p.0)
+    flat.push(p.1)
+  }
+  (flat, true)
+}
+
+///|
+/// The outline of what lies between the line through `top` and the line through `bottom` (each in the same direction,
+/// as a stacked area's two edges are): along `top`, then back along `bottom`; points not of two finite numbers left out.
+pub fn band_between(top : Array[(Double, Double)], bottom : Array[(Double, Double)]) -> (Array[Double], Bool) {
+  let flat : Array[Double] = []
+  let top = chart_finite_points(top)
+  let bottom = chart_finite_points(bottom)
+  for p in top {
+    flat.push(p.0)
+    flat.push(p.1)
+  }
+  let mut k = bottom.length() - 1
+  while k >= 0 {
+    flat.push(bottom[k].0)
+    flat.push(bottom[k].1)
+    k = k - 1
+  }
+  (flat, true)
+}
+
+///|
+/// The outline of the area between the line through `line` and the level `base` (a y): along the line, then down to the
+/// base under its last point and back under its first. Fewer than two points (of two finite numbers), or `base` not
+/// finite: none.
+pub fn area_under(line : Array[(Double, Double)], base : Double) -> (Array[Double], Bool) {
+  let flat : Array[Double] = []
+  let line = chart_finite_points(line)
+  let n = line.length()
+  if n < 2 || !chart_is_finite(base) {
+    return (flat, true)
+  }
+  for p in line {
+    flat.push(p.0)
+    flat.push(p.1)
+  }
+  flat.push(line[n - 1].0)
+  flat.push(base)
+  flat.push(line[0].0)
+  flat.push(base)
+  (flat, true)
+}
+
+///|
+/// The outline of a box at (`x`, `y`), `w` by `h`, its corners rounded to `radii` (top left, top right, bottom right,
+/// bottom left; Recharts' Bar `radius`), within `tol` of it: radii too large for the box shrunk together as CSS shrinks
+/// them (each by the same share, so no two that meet overlap). A box of no size, or a number of it not finite: none; a
+/// radius below 0 or not a number: 0. At most 1024 pieces a corner.
+pub fn rounded_rect(x : Double, y : Double, w : Double, h : Double, radii : (Double, Double, Double, Double), tol~ : Double = 0.25) -> (Array[Double], Bool) {
+  let flat : Array[Double] = []
+  if !chart_is_finite(x) || !chart_is_finite(y) || !chart_is_finite(w) || !chart_is_finite(h) || !(w > 0.0) || !(h > 0.0) {
+    return (flat, true)
+  }
+  // (a radius below 0 or not a number: none; infinite: as large as the box, shrunk below with the rest)
+  let rad = fn(r : Double) { if r > 0.0 { dmath::min(r, w + h) } else { 0.0 } }
+  let (tl0, tr0, br0, bl0) = radii
+  let tl = rad(tl0)
+  let tr = rad(tr0)
+  let br = rad(br0)
+  let bl = rad(bl0)
+  let mut f = 1.0
+  let shrink = fn(len : Double, a : Double, b : Double) {
+    if a + b > len {
+      f = dmath::min(f, len / (a + b))
+    }
+  }
+  shrink(w, tl, tr)
+  shrink(w, bl, br)
+  shrink(h, tl, bl)
+  shrink(h, tr, br)
+  let pi = 3.14159265358979323846
+  // (each corner a quarter circle about its centre, from one side to the next, clockwise on the screen)
+  let corner = fn(cx : Double, cy : Double, r : Double, from : Double) {
+    if r <= 1.0e-9 {
+      flat.push(cx)
+      flat.push(cy)
+      return
+    }
+    let t = if tol > 1.0e-6 { tol } else { 1.0e-6 }
+    let step = if r > t { 2.0 * dmath::acos(1.0 - t / r) } else { pi / 2.0 }
+    let n0 = dmath::ceil(pi / 2.0 / step).to_int()
+    let n = if n0 < 1 { 1 } else if n0 > 1024 { 1024 } else { n0 }
+    for k in 0..=n {
+      let a = from + pi / 2.0 * k.to_double() / n.to_double()
+      flat.push(cx + r * dmath::cos(a))
+      flat.push(cy + r * dmath::sin(a))
+    }
+  }
+  let rtl = tl * f
+  let rtr = tr * f
+  let rbr = br * f
+  let rbl = bl * f
+  corner(x + rtl, y + rtl, rtl, pi)
+  corner(x + w - rtr, y + rtr, rtr, pi * 1.5)
+  corner(x + w - rbr, y + h - rbr, rbr, 0.0)
+  corner(x + rbl, y + h - rbl, rbl, pi * 0.5)
+  (flat, true)
+}
+
+///|
+/// The dashes of the line through `pts` by `pattern` (SVG's `stroke-dasharray`: lengths of dash, gap, dash, gap …, an
+/// odd count of them repeated once to make it even; none, or none above 0, the whole line one dash), the pattern begun
+/// `phase` into it (SVG's `stroke-dashoffset`; not finite: 0): each dash a run of points along the line, its corners
+/// kept. Recharts' CartesianGrid `strokeDasharray="3 3"` is `[3.0, 3.0]`. Points not of two finite numbers are left out;
+/// a length of the pattern below 0 or not finite is 0. A line of no length, or of fewer than two points: none. A line
+/// that would come to more than `dashes_most` dashes (or too long to measure) is given back whole, one dash.
+pub fn dashes(pts : Array[(Double, Double)], pattern : Array[Double], phase~ : Double = 0.0) -> Array[Array[(Double, Double)]] {
+  let out : Array[Array[(Double, Double)]] = []
+  let line = chart_finite_points(pts)
+  let n = line.length()
+  if n < 2 {
+    return out
+  }
+  // (how far along the line each of its points is)
+  let along = Array::make(n, 0.0)
+  for i in 1..<n {
+    let dx = line[i].0 - line[i - 1].0
+    let dy = line[i].1 - line[i - 1].1
+    along[i] = along[i - 1] + dmath::sqrt(dx * dx + dy * dy)
+  }
+  let total = along[n - 1]
+  if !(total > 0.0) {
+    return out
+  }
+  let pat : Array[Double] = []
+  for v in pattern {
+    pat.push(if v > 0.0 && chart_is_finite(v) { v } else { 0.0 })
+  }
+  if pat.length() % 2 == 1 {
+    let k = pat.length()
+    for i in 0..<k {
+      pat.push(pat[i])
+    }
+  }
+  let mut period = 0.0
+  let mut dash_len = 0.0
+  for i, v in pat {
+    period = period + v
+    if i % 2 == 0 {
+      dash_len = dash_len + v
+    }
+  }
+  // (no pattern, or none of it a dash or none a gap: the whole line, one dash; or none where it has no dash at all)
+  // (a period not finite: lengths each finite, their sum past what a Double holds; as no pattern)
+  if pat.is_empty() || !(period > 0.0) || !chart_is_finite(period) || !chart_is_finite(total) {
+    out.push(line)
+    return out
+  }
+  if !(dash_len > 0.0) {
+    return out
+  }
+  if dash_len >= period {
+    out.push(line)
+    return out
+  }
+  // (how many rounds of the pattern the line takes: more dashes than dashes_most, the line whole)
+  let rounds = total / period + 2.0
+  if !(rounds * (pat.length() / 2).to_double() <= dashes_most.to_double()) {
+    out.push(line)
+    return out
+  }
+  let ph0 = if chart_is_finite(phase) { phase } else { 0.0 }
+  let ph = ph0 - dmath::floor(ph0 / period) * period
+  // (where each piece of the pattern starts in a round)
+  let starts = Array::make(pat.length(), 0.0)
+  for i in 1..<pat.length() {
+    starts[i] = starts[i - 1] + pat[i - 1]
+  }
+  // (each dash, from where its round starts by the round's number: nothing added up along the line to lose its place)
+  let mut seg = 0
+  let k_max = rounds.to_int()
+  for k in 0..=k_max {
+    let base = k.to_double() * period - ph
+    if base >= total {
+      break
+    }
+    let mut i = 0
+    while i < pat.length() {
+      let s0 = dmath::max(0.0, base + starts[i])
+      let s1 = dmath::min(total, base + starts[i] + pat[i])
+      if s1 > s0 {
+        // (the run from s0 to s1: where it starts, the line's points between, where it ends)
+        while seg < n - 2 && along[seg + 1] <= s0 {
+          seg = seg + 1
+        }
+        let run : Array[(Double, Double)] = [dashes_at(line, along, seg, s0)]
+        let mut j = seg + 1
+        while j < n && along[j] < s1 {
+          run.push(line[j])
+          j = j + 1
+        }
+        let mut e = seg
+        while e < n - 2 && along[e + 1] < s1 {
+          e = e + 1
+        }
+        run.push(dashes_at(line, along, e, s1))
+        out.push(run)
+      }
+      i = i + 2
+    }
+  }
+  out
+}
+
+///|
+/// The most dashes dashes gives a line before it gives it back whole.
+pub let dashes_most : Int = 100000
+
+///|
+/// The point `d` along the line, on its piece `seg` (from point `seg` to `seg` + 1).
+fn dashes_at(line : Array[(Double, Double)], along : Array[Double], seg : Int, d : Double) -> (Double, Double) {
+  let len = along[seg + 1] - along[seg]
+  let t = if len > 0.0 { dmath::max(0.0, dmath::min(1.0, (d - along[seg]) / len)) } else { 0.0 }
+  let (x0, y0) = line[seg]
+  let (x1, y1) = line[seg + 1]
+  (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
+}
+
+///|
+/// Which of `n` labels spread evenly over `width` keep showing, so that no two shown are closer than `min_gap`: every
+/// k-th, counted back from the last (the last always shown), k the fewest that leaves them that far apart. A `width`
+/// not above 0 or not finite: the last alone; a `min_gap` not above the spacing or not a number: all.
+pub fn thin_labels(n : Int, width : Double, min_gap : Double) -> Array[Bool] {
+  let out = Array::make(if n > 0 { n } else { 0 }, false)
+  if n <= 0 {
+    return out
+  }
+  if n == 1 {
+    out[0] = true
+    return out
+  }
+  let step = width / (n - 1).to_double()
+  let mut every = 1
+  if !(step > 0.0) || !chart_is_finite(step) {
+    // (no width, or none to speak of: the last alone)
+    every = n
+  } else if min_gap > step {
+    let k = min_gap / step
+    every = if k < n.to_double() { dmath::ceil(k).to_int() } else { n }
+  }
+  let mut i = n - 1
+  while i >= 0 {
+    out[i] = true
+    i = i - every
+  }
+  out
+}

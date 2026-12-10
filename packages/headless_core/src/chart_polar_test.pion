@@ -1,0 +1,149 @@
+// PolarFrame says where angles start and which way they turn; ring_piece, radar_points, radial_bands and
+// hit_polar_slice_in all go by it.
+
+fn cp_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chart_polar_test: " + msg)
+  }
+}
+
+fn cp_near(a : Double, b : Double, tol : Double) -> Bool {
+  (a - b).abs() <= tol
+}
+
+test "polar: a frame's 0 and its turn, d3's and Recharts'" {
+  let pi = 3.14159265358979323846
+  // (d3's: 12 o'clock, clockwise; a quarter turn is 3 o'clock)
+  let d3 = PolarFrame::new(100.0, 100.0)
+  let (x0, y0) = d3.point(10.0, 0.0)
+  let (x1, y1) = d3.point(10.0, pi / 2.0)
+  cp_check(cp_near(x0, 100.0, 1.0e-9) && cp_near(y0, 90.0, 1.0e-9), "d3's 0 at 12 o'clock: \{x0},\{y0}")
+  cp_check(cp_near(x1, 110.0, 1.0e-9) && cp_near(y1, 100.0, 1.0e-9), "d3's quarter turn at 3 o'clock: \{x1},\{y1}")
+  // (Recharts': 3 o'clock, counterclockwise; a quarter turn is 12 o'clock)
+  let rc = PolarFrame::new(100.0, 100.0, start=pi / 2.0, clockwise=false)
+  let (x2, y2) = rc.point(10.0, 0.0)
+  let (x3, y3) = rc.point(10.0, pi / 2.0)
+  cp_check(cp_near(x2, 110.0, 1.0e-9) && cp_near(y2, 100.0, 1.0e-9), "Recharts' 0 at 3 o'clock: \{x2},\{y2}")
+  cp_check(cp_near(x3, 100.0, 1.0e-9) && cp_near(y3, 90.0, 1.0e-9), "Recharts' quarter turn at 12 o'clock: \{x3},\{y3}")
+  // (a point's angle back, in either frame)
+  for f in [d3, rc] {
+    for a in [0.0, 0.3, 2.0, 4.5, 6.0] {
+      let (x, y) = f.point(7.0, a)
+      let (b, r) = f.polar_of(x, y)
+      cp_check(cp_near(a, b, 1.0e-9) && cp_near(r, 7.0, 1.0e-9), "angle \{a} back: \{b}, radius \{r}")
+    }
+  }
+}
+
+/// The angle (in `f`) and radius of every point of `outline`.
+fn cp_polar(f : PolarFrame, outline : (Array[Double], Bool)) -> Array[(Double, Double)] {
+  let out : Array[(Double, Double)] = []
+  let pts = outline.0
+  let mut i = 0
+  while i + 1 < pts.length() {
+    out.push(f.polar_of(pts[i], pts[i + 1]))
+    i = i + 2
+  }
+  out
+}
+
+/// The area of `outline` (the shoelace's, unsigned).
+fn cp_area(outline : (Array[Double], Bool)) -> Double {
+  let p = outline.0
+  let n = p.length() / 2
+  let mut s = 0.0
+  for i in 0..<n {
+    let j = (i + 1) % n
+    s = s + p[2 * i] * p[2 * j + 1] - p[2 * j] * p[2 * i + 1]
+  }
+  s.abs() / 2.0
+}
+
+test "polar: a ring's piece keeps within its radii and its angles, its area the sector's" {
+  let f = PolarFrame::new(0.0, 0.0)
+  let r0 = 40.0
+  let r1 = 80.0
+  let a0 = 0.5
+  let a1 = 1.7
+  let sector = (a1 - a0) / 2.0 * (r1 * r1 - r0 * r0)
+  let plain = ring_piece(f, r0, r1, a0, a1, tol=0.05)
+  for p in cp_polar(f, plain) {
+    cp_check(p.1 >= r0 - 1.0e-6 && p.1 <= r1 + 1.0e-6 && p.0 >= a0 - 1.0e-9 && p.0 <= a1 + 1.0e-9, "within: angle \{p.0}, radius \{p.1}")
+  }
+  cp_check((cp_area(plain) - sector).abs() / sector < 0.002, "its area the sector's: \{cp_area(plain)} of \{sector}")
+  // (rounded: within the same bounds, a little less area, more than the sector less its four corners' squares)
+  let c = 6.0
+  let round = ring_piece(f, r0, r1, a0, a1, corner=c, tol=0.05)
+  for p in cp_polar(f, round) {
+    cp_check(p.1 >= r0 - 1.0e-6 && p.1 <= r1 + 1.0e-6 && p.0 >= a0 - 1.0e-9 && p.0 <= a1 + 1.0e-9, "rounded within: angle \{p.0}, radius \{p.1}")
+  }
+  let ra = cp_area(round)
+  cp_check(ra < cp_area(plain) && ra > sector - 4.0 * c * c, "rounded, a little less: \{ra} of \{sector}")
+  // (its outer edge still reaches r1 between the corners)
+  let mut reach = 0.0
+  for p in cp_polar(f, round) {
+    reach = dmath::max(reach, p.1)
+  }
+  cp_check(cp_near(reach, r1, 1.0e-6), "reaches its outer radius: \{reach}")
+}
+
+test "polar: a corner as round as the piece leaves room for, a pie's slice to the centre, a whole ring" {
+  let f = PolarFrame::new(0.0, 0.0)
+  // (a thin piece: its corners no rounder than half its angle allows, nothing past its angles)
+  let thin = ring_piece(f, 50.0, 90.0, 1.0, 1.05, corner=20.0, tol=0.05)
+  for p in cp_polar(f, thin) {
+    cp_check(p.0 >= 1.0 - 1.0e-9 && p.0 <= 1.05 + 1.0e-9, "thin piece within its angles: \{p.0}")
+  }
+  // (a slice: its point at the centre)
+  let slice = ring_piece(f, 0.0, 50.0, 0.0, 1.0, tol=0.05)
+  let pts = slice.0
+  cp_check(pts[pts.length() - 2] == 0.0 && pts[pts.length() - 1] == 0.0, "a slice ends at the centre")
+  cp_check((cp_area(slice) - 0.5 * 50.0 * 50.0).abs() / (0.5 * 2500.0) < 0.002, "a slice's area: \{cp_area(slice)}")
+  // (empty, none)
+  cp_check(ring_piece(f, 10.0, 20.0, 1.0, 1.0).0.is_empty() && ring_piece(f, 20.0, 10.0, 0.0, 1.0).0.is_empty(), "empty pieces: none")
+  // (a whole ring: the outer circle and the inner one the other way round)
+  let whole = ring_piece(f, 30.0, 60.0, 0.0, 6.28318530717958647692, tol=0.05)
+  let pi = 3.14159265358979323846
+  cp_check((cp_area(whole) - pi * (3600.0 - 900.0)).abs() / (pi * 2700.0) < 0.003, "a ring's area: \{cp_area(whole)}")
+}
+
+test "polar: a radar's points along its axes, held to the ring" {
+  let f = PolarFrame::new(0.0, 0.0)
+  let pts = radar_points([50.0, 100.0, 150.0, -5.0], 100.0, 80.0, f)
+  cp_check(pts.length() == 4, "a point an axis")
+  let pi = 3.14159265358979323846
+  let want = [(40.0, 0.0), (80.0, pi / 2.0), (80.0, pi), (0.0, 0.0)]
+  for i in 0..<4 {
+    let (r, a) = want[i]
+    let (x, y) = f.point(r, a)
+    cp_check(cp_near(pts[i].0, x, 1.0e-9) && cp_near(pts[i].1, y, 1.0e-9), "axis \{i}: \{pts[i].0},\{pts[i].1}")
+  }
+}
+
+test "polar: radial bars' rings fill the space, their gaps between" {
+  let b = radial_bands(3, 30.0, 90.0, gap=6.0)
+  cp_check(b.length() == 3 && b[0].0 == 30.0 && cp_near(b[2].1, 90.0, 1.0e-9), "inner to outer: \{b[0].0} … \{b[2].1}")
+  cp_check(cp_near(b[1].0 - b[0].1, 6.0, 1.0e-9) && cp_near(b[0].1 - b[0].0, b[2].1 - b[2].0, 1.0e-9), "even, 6 apart")
+  cp_check(radial_bands(0, 0.0, 10.0).is_empty() && radial_bands(2, 10.0, 5.0).is_empty(), "none where there is no room")
+}
+
+test "polar: a slice hit in its frame, the old hit's answer in the old one's" {
+  let pi = 3.14159265358979323846
+  let f = PolarFrame::new(0.0, 0.0)
+  let starts = [0.0, pi / 2.0, pi]
+  let ends = [pi / 2.0, pi, 2.0 * pi]
+  // (3 o'clock is d3's quarter turn: the first slice ends there, the second starts)
+  cp_check(hit_polar_slice_in(f, 10.0, 50.0, starts, ends, 30.0, -0.01) == Some(0), "just above 3 o'clock: the first")
+  cp_check(hit_polar_slice_in(f, 10.0, 50.0, starts, ends, 30.0, 0.01) == Some(1), "just below: the second")
+  cp_check(hit_polar_slice_in(f, 10.0, 50.0, starts, ends, -30.0, 0.0) == Some(2), "9 o'clock: the third")
+  cp_check(hit_polar_slice_in(f, 10.0, 50.0, starts, ends, 5.0, 0.0) is None, "inside the hole: none")
+  cp_check(hit_polar_slice_in(f, 10.0, 50.0, starts, ends, 60.0, 0.0) is None, "outside: none")
+  // (the old hit's frame: counterclockwise from +x as atan2 measures it on a y-down screen, which turns clockwise
+  // there from 3 o'clock; the same slices hit the same)
+  let old = PolarFrame::new(0.0, 0.0, start=pi / 2.0, clockwise=true)
+  for p in [(30.0, 5.0), (-5.0, 30.0), (-30.0, -2.0), (10.0, -25.0)] {
+    let a = hit_polar_slice(0.0, 0.0, 10.0, 50.0, starts, ends, p.0, p.1)
+    let b = hit_polar_slice_in(old, 10.0, 50.0, starts, ends, p.0, p.1)
+    cp_check(a == b, "the old hit and the framed one agree at \{p.0},\{p.1}")
+  }
+}

@@ -1,0 +1,121 @@
+// Outlines a chart fills and the dashes it strokes.
+
+fn co_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chart_outline_test: " + msg)
+  }
+}
+
+fn co_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() <= 1.0e-9
+}
+
+/// The length along a run of points.
+fn co_len(run : Array[(Double, Double)]) -> Double {
+  let mut s = 0.0
+  for i in 1..<run.length() {
+    let dx = run[i].0 - run[i - 1].0
+    let dy = run[i].1 - run[i - 1].1
+    s = s + dmath::sqrt(dx * dx + dy * dy)
+  }
+  s
+}
+
+test "dashes: a straight line cut as SVG's stroke-dasharray cuts it" {
+  let d = dashes([(0.0, 0.0), (20.0, 0.0)], [3.0, 3.0])
+  // (dashes at 0-3, 6-9, 12-15, 18-20)
+  co_check(d.length() == 4, "four dashes: \{d.length()}")
+  co_check(co_near(d[0][0].0, 0.0) && co_near(d[0][d[0].length() - 1].0, 3.0), "the first 0 … 3")
+  co_check(co_near(d[1][0].0, 6.0) && co_near(d[1][d[1].length() - 1].0, 9.0), "the second 6 … 9")
+  co_check(co_near(d[3][0].0, 18.0) && co_near(d[3][d[3].length() - 1].0, 20.0), "the last cut short at the end, 18 … 20")
+}
+
+test "dashes: begun into the pattern by its phase, an odd pattern doubled" {
+  // (phase 4: the line begins 1 into the first gap; dashes at 2-5, 8-11)
+  let d = dashes([(0.0, 0.0), (12.0, 0.0)], [3.0, 3.0], phase=4.0)
+  co_check(d.length() == 2 && co_near(d[0][0].0, 2.0) && co_near(d[0][1].0, 5.0) && co_near(d[1][0].0, 8.0), "phase 4: 2 … 5, 8 … 11")
+  // (phase past the period and below 0: round it)
+  let e = dashes([(0.0, 0.0), (12.0, 0.0)], [3.0, 3.0], phase=-2.0)
+  co_check(co_near(e[0][0].0, 2.0) && co_near(e[0][1].0, 5.0) && co_near(e[1][0].0, 8.0), "phase -2 (4, round 6): as phase 4: \{e[0][0].0} … \{e[0][1].0}, \{e[1][0].0}")
+  // (phase 1: the line begins 1 into the first dash: 0 … 2, 5 … 8, 11 … 12)
+  let g = dashes([(0.0, 0.0), (12.0, 0.0)], [3.0, 3.0], phase=1.0)
+  co_check(g.length() == 3 && co_near(g[0][1].0, 2.0) && co_near(g[1][0].0, 5.0) && co_near(g[2][0].0, 11.0), "phase 1: 0 … 2, 5 … 8, 11 … 12")
+  // ([2] doubled: [2, 2])
+  let f = dashes([(0.0, 0.0), (8.0, 0.0)], [2.0])
+  co_check(f.length() == 2 && co_near(f[1][0].0, 4.0) && co_near(f[1][1].0, 6.0), "[2] as [2, 2]: 0 … 2, 4 … 6")
+}
+
+test "dashes: round a corner, the corner kept within a dash" {
+  let d = dashes([(0.0, 0.0), (4.0, 0.0), (4.0, 4.0)], [6.0, 2.0])
+  // (the first dash 0 … 6 along: over the corner at 4, to (4, 2))
+  co_check(d[0].length() == 3 && d[0][1] == (4.0, 0.0) && co_near(d[0][2].1, 2.0), "the corner kept in the first dash")
+  co_check(co_near(co_len(d[0]), 6.0), "a dash its length along the line: \{co_len(d[0])}")
+}
+
+test "dashes: no pattern, or none of length, the whole line one dash; under two points, none" {
+  let line = [(0.0, 0.0), (5.0, 5.0), (9.0, 1.0)]
+  co_check(dashes(line, []).length() == 1 && dashes(line, [0.0, 0.0]).length() == 1, "the whole line")
+  co_check(dashes([(1.0, 1.0)], [2.0, 2.0]).is_empty(), "one point: none")
+}
+
+/// The area of `outline` (the shoelace's, unsigned).
+fn co_area(outline : (Array[Double], Bool)) -> Double {
+  let p = outline.0
+  let n = p.length() / 2
+  let mut s = 0.0
+  for i in 0..<n {
+    let j = (i + 1) % n
+    s = s + p[2 * i] * p[2 * j + 1] - p[2 * j] * p[2 * i + 1]
+  }
+  s.abs() / 2.0
+}
+
+test "rounded_rect: a bar's top corners rounded, radii too big shrunk together" {
+  let pi = 3.14159265358979323846
+  let top = rounded_rect(10.0, 20.0, 40.0, 100.0, (4.0, 4.0, 0.0, 0.0), tol=0.01)
+  let want = 40.0 * 100.0 - 2.0 * (16.0 - pi * 4.0)
+  co_check((co_area(top) - want).abs() < 0.15, "area less its two rounded corners: \{co_area(top)} of \{want}")
+  for k in 0..<(top.0.length() / 2) {
+    let x = top.0[2 * k]
+    let y = top.0[2 * k + 1]
+    co_check(x >= 10.0 - 1.0e-9 && x <= 50.0 + 1.0e-9 && y >= 20.0 - 1.0e-9 && y <= 120.0 + 1.0e-9, "within the box: \{x},\{y}")
+  }
+  // (radii 30 on a box 40 wide: shrunk to 20 each, a half disc on top)
+  let pill = rounded_rect(0.0, 0.0, 40.0, 100.0, (30.0, 30.0, 0.0, 0.0), tol=0.01)
+  let half = 40.0 * 100.0 - (40.0 * 20.0 - pi * 400.0 / 2.0)
+  co_check((co_area(pill) - half).abs() < 0.6, "shrunk to a half disc: \{co_area(pill)} of \{half}")
+  co_check(rounded_rect(0.0, 0.0, 0.0, 10.0, (1.0, 1.0, 1.0, 1.0)).0.is_empty(), "no width: none")
+}
+
+test "band_between, area_under and polygon: the outlines a chart fills" {
+  let top = [(0.0, 10.0), (10.0, 5.0), (20.0, 8.0)]
+  let bottom = [(0.0, 20.0), (10.0, 18.0), (20.0, 20.0)]
+  let band = band_between(top, bottom)
+  co_check(band.1 && band.0 == [0.0, 10.0, 10.0, 5.0, 20.0, 8.0, 20.0, 20.0, 10.0, 18.0, 0.0, 20.0], "along the top, back along the bottom")
+  let under = area_under(top, 30.0)
+  co_check(under.0 == [0.0, 10.0, 10.0, 5.0, 20.0, 8.0, 20.0, 30.0, 0.0, 30.0], "along the line, down to the base and back")
+  co_check(area_under([(1.0, 1.0)], 5.0).0.is_empty(), "one point: no area")
+  co_check(polygon(top).0 == [0.0, 10.0, 10.0, 5.0, 20.0, 8.0] && polygon(top).1, "a polygon: its points, closed")
+}
+
+test "thin_labels: every k-th from the last, no two shown closer than asked" {
+  let t = thin_labels(10, 90.0, 25.0)
+  // (10 a 10 apart: every 3rd from the last, 9 6 3 0)
+  let shown : Array[Int] = []
+  for i, s in t {
+    if s {
+      shown.push(i)
+    }
+  }
+  co_check(shown == [0, 3, 6, 9], "9, 6, 3, 0 shown: \{shown.length()}")
+  co_check(thin_labels(5, 400.0, 10.0) == [true, true, true, true, true], "room for all: all")
+  co_check(thin_labels(1, 0.0, 10.0) == [true] && thin_labels(0, 10.0, 1.0).is_empty(), "one: shown; none: none")
+  co_check(thin_labels(3, 0.0, 10.0) == [false, false, true], "no width: the last alone")
+}
+
+test "dashes: an odd pattern repeated twice, so a phase into its second round lands on a gap" {
+  // ([3, 1, 2] is [3, 1, 2, 3, 1, 2]: dash 3, gap 1, dash 2, gap 3, dash 1, gap 2; phase 6 begins in the gap of 3)
+  let d = dashes([(0.0, 0.0), (12.0, 0.0)], [3.0, 1.0, 2.0], phase=6.0)
+  co_check(d.length() == 3, "three dashes: \{d.length()}")
+  co_check(co_near(d[0][0].0, 3.0) && co_near(d[0][1].0, 4.0) && co_near(d[1][0].0, 6.0) && co_near(d[1][1].0, 9.0) && co_near(d[2][0].0, 10.0), "phase 6: 3 … 4, 6 … 9, 10 … 12: \{d[0][0].0} … \{d[0][1].0}, \{d[1][0].0} … \{d[1][1].0}, \{d[2][0].0}")
+}

@@ -1,0 +1,53 @@
+// stack and pie put each series and slice where d3-shape puts it (chart_stack_d3_data_test.pion).
+
+fn cs_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chart_stack_test: " + msg)
+  }
+}
+
+fn cs_close(a : Double, b : Double) -> Bool {
+  (dmath::is_nan(a) && dmath::is_nan(b)) || (a - b).abs() <= 1.0e-9 * dmath::max(1.0, dmath::max(a.abs(), b.abs()))
+}
+
+test "stack: each offset and order stacks as d3-shape stacks" {
+  let vals = d3s_values()
+  let mut checked = 0
+  for e in d3s_expected() {
+    let (name, offset, order, want) = e
+    let got = stack(vals, offset=offset, order=order)
+    for s in 0..<want.length() {
+      let (place, lo, hi) = want[s]
+      cs_check(got.order[place] == s, "\{name}: series \{s} \{place}-th from the bottom, at \{got.order.index_of(s).unwrap_or(-1)}")
+      for j in 0..<lo.length() {
+        cs_check(cs_close(got.lo[s][j], lo[j]) && cs_close(got.hi[s][j], hi[j]), "\{name}: series \{s} at \{j}: \{got.lo[s][j]} … \{got.hi[s][j]}, d3 \{lo[j]} … \{hi[j]}")
+      }
+    }
+    checked = checked + 1
+  }
+  cs_check(checked == 25, "every offset by every order: \{checked}")
+}
+
+test "stack: nothing stacked, nothing" {
+  let s = stack([])
+  cs_check(s.order.is_empty() && s.lo.is_empty() && s.hi.is_empty(), "empty")
+}
+
+test "pie: slices as d3-shape cuts them, padded and over half a turn" {
+  let checks = [(d3p_plain(), 0.0, 6.28318530717958647692, 0.0), (d3p_pad(), 0.0, 6.28318530717958647692, 0.04), (d3p_half(), -1.5707963267948966, 1.5707963267948966, 0.0)]
+  for c in checks {
+    let (want, a0, a1, pad) = c
+    let got = pie(d3p_values(), start=a0, end=a1, pad=pad)
+    cs_check(got.length() == want.length(), "as many slices: \{got.length()}")
+    for i in 0..<want.length() {
+      cs_check(cs_close(got[i].start, want[i].0) && cs_close(got[i].end, want[i].1) && cs_close(got[i].pad, pad), "slice \{i}: \{got[i].start} … \{got[i].end}, d3 \{want[i].0} … \{want[i].1}")
+    }
+  }
+  cs_check(pie([]).is_empty(), "no values, no slices")
+}
+
+test "stack: series of equal sums kept in the order given, ascending or descending" {
+  let vals = [[1.0, 1.0], [2.0, 0.0], [0.0, 2.0]]
+  cs_check(stack(vals, order=Ascending).order == [0, 1, 2], "ascending, all equal: as given")
+  cs_check(stack(vals, order=Descending).order == [2, 1, 0], "descending, all equal: as given, reversed (d3's)")
+}

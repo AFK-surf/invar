@@ -1,0 +1,123 @@
+// curve_path draws what d3-shape draws (chart_curve_d3_data_test.pion); path_points follows it within its tolerance.
+
+fn cc_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chart_curve_test: " + msg)
+  }
+}
+
+fn cc_close(a : Double, b : Double) -> Bool {
+  (a - b).abs() <= 1.0e-9 * dmath::max(1.0, dmath::max(a.abs(), b.abs()))
+}
+
+fn cc_same(a : PathCmd, b : PathCmd) -> Bool {
+  match (a, b) {
+    (MoveTo(x0, y0), MoveTo(x1, y1)) | (LineTo(x0, y0), LineTo(x1, y1)) => cc_close(x0, x1) && cc_close(y0, y1)
+    (CubicTo(a0, a1, a2, a3, a4, a5), CubicTo(b0, b1, b2, b3, b4, b5)) =>
+    cc_close(a0, b0) && cc_close(a1, b1) && cc_close(a2, b2) && cc_close(a3, b3) && cc_close(a4, b4) && cc_close(a5, b5)
+    (ClosePath, ClosePath) => true
+    _ => false
+  }
+}
+
+fn cc_show(c : PathCmd) -> String {
+  match c {
+    MoveTo(x, y) => "M \{x} \{y}"
+    LineTo(x, y) => "L \{x} \{y}"
+    CubicTo(a, b, c, d, e, f) => "C \{a} \{b} \{c} \{d} \{e} \{f}"
+    ClosePath => "Z"
+  }
+}
+
+test "curve: draws each curve d3-shape draws, command by command" {
+  let sets = d3c_sets()
+  let mut checked = 0
+  for e in d3c_expected() {
+    let (name, curve, set, want) = e
+    let mut pts : Array[(Double, Double)] = []
+    for s in sets {
+      if s.0 == set {
+        pts = s.1
+      }
+    }
+    let got = curve_path(pts, curve)
+    cc_check(got.length() == want.length(), "\{name} through \{set}: \{got.length()} commands, d3 draws \{want.length()}")
+    for i in 0..<want.length() {
+      cc_check(cc_same(got[i], want[i]), "\{name} through \{set}, command \{i}: \{cc_show(got[i])}, d3 draws \{cc_show(want[i])}")
+    }
+    checked = checked + 1
+  }
+  cc_check(checked == 80, "every curve through every set checked: \{checked}")
+}
+
+test "curve: no points draw nothing" {
+  cc_check(curve_path([], MonotoneX).is_empty() && curve_points([], Natural).is_empty(), "nothing")
+}
+
+/// The distance from (px, py) to the nearest of the straight pieces through `line`.
+fn cc_dist(line : Array[(Double, Double)], px : Double, py : Double) -> Double {
+  let mut best = 1.0e18
+  for i in 0..<(line.length() - 1) {
+    let (x0, y0) = line[i]
+    let (x1, y1) = line[i + 1]
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let l2 = dx * dx + dy * dy
+    let t = if l2 > 0.0 { dmath::max(0.0, dmath::min(1.0, ((px - x0) * dx + (py - y0) * dy) / l2)) } else { 0.0 }
+    let ex = x0 + t * dx - px
+    let ey = y0 + t * dy - py
+    best = dmath::min(best, dmath::sqrt(ex * ex + ey * ey))
+  }
+  best
+}
+
+test "curve: its points keep within the tolerance of the curve, and pass through every point given" {
+  let pts = [(0.0, 10.0), (20.0, 30.0), (40.0, 25.0), (60.0, 60.0), (80.0, 60.0), (100.0, 5.0)]
+  for tol in [1.0, 0.25, 0.05] {
+    let path = curve_path(pts, Natural)
+    let line = path_points(path, tolerance=tol)
+    // (each given point is one of the points along it)
+    for p in pts {
+      let mut found = false
+      for q in line {
+        if q.0 == p.0 && q.1 == p.1 {
+          found = true
+        }
+      }
+      cc_check(found, "passes through (\{p.0}, \{p.1}) at tolerance \{tol}")
+    }
+    // (the curve, sampled finely, is never further from the points than the tolerance)
+    let mut cx = 0.0
+    let mut cy = 0.0
+    let mut worst = 0.0
+    for c in path {
+      match c {
+        MoveTo(x, y) | LineTo(x, y) => {
+          cx = x
+          cy = y
+        }
+        CubicTo(x1, y1, x2, y2, x, y) => {
+          for k in 0..=200 {
+            let t = k.to_double() / 200.0
+            let u = 1.0 - t
+            let bx = u * u * u * cx + 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t * x
+            let by = u * u * u * cy + 3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t * y
+            worst = dmath::max(worst, cc_dist(line, bx, by))
+          }
+          cx = x
+          cy = y
+        }
+        ClosePath => ()
+      }
+    }
+    cc_check(worst <= tol, "within \{tol} of the curve: \{worst} at most")
+  }
+}
+
+test "curve: a finer tolerance takes more points, a straight span none between its ends" {
+  let pts = [(0.0, 0.0), (10.0, 40.0), (20.0, 0.0)]
+  let coarse = curve_points(pts, MonotoneX, tolerance=1.0).length()
+  let fine = curve_points(pts, MonotoneX, tolerance=0.05).length()
+  cc_check(fine > coarse, "finer, more points: \{coarse} then \{fine}")
+  cc_check(curve_points([(0.0, 0.0), (10.0, 10.0), (20.0, 20.0)], Linear).length() == 3, "a straight line: its points alone")
+}

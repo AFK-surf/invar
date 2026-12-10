@@ -1,0 +1,148 @@
+import "headless_core"
+import "signals"
+import "view"
+
+// The point of a chart being read: the one under the pointer as it moves over the plot, or one moved to by the keyboard
+// (headless_core's data_step_of and data_walk) while the plot has the focus, or stepped to by a screen reader; what
+// the plot says (a Said of its caller's, for that point) as it changes. Its look (a crosshair, an active dot, a
+// tooltip, the focus ring) is its caller's, given the cursor to read. Recharts' Tooltip and `accessibilityLayer`;
+// shadcn's ChartTooltip.
+
+///|
+/// A plot's point being read, as its look reads it: each a reading, followed where a binding reads it.
+pub struct DataCursor {
+  priv node : view::View
+  priv keyed : signals::Signal[Int]
+  priv hovered : () -> Int
+  priv count : () -> Int
+}
+
+///|
+/// The point read now (-1: none): the one under the pointer while it is over one, else the one the keyboard or a screen
+/// reader moved to; none past the plot's points as they are now.
+pub fn DataCursor::active(self : DataCursor) -> Int {
+  let h = (self.hovered)()
+  let a = if h >= 0 { h } else { self.keyed.get() }
+  if a < 0 || a >= (self.count)() { -1 } else { a }
+}
+
+///|
+/// Whether the point read is the pointer's (not one moved to by keys or a screen reader).
+pub fn DataCursor::by_pointer(self : DataCursor) -> Bool {
+  (self.hovered)() >= 0
+}
+
+///|
+/// Whether the plot shows that it has the keyboard's focus (View::focus_shown): where its focus ring is drawn.
+pub fn DataCursor::focus_shown(self : DataCursor) -> Bool {
+  self.node.focus_shown()
+}
+
+///|
+/// Read point `i` (-1: none) as the keyboard would move to it: what a caller moving the reading itself says (a legend's
+/// entry pointed at, a point of another chart linked to it).
+pub fn DataCursor::set(self : DataCursor, i : Int) -> Unit {
+  self.keyed.set(i)
+}
+
+///|
+/// The plot read.
+pub fn DataCursor::node(self : DataCursor) -> view::View {
+  self.node
+}
+
+///|
+/// Make `plot` a reader of `count` points: the one under the pointer as `pick` says from where the pointer is in the
+/// plot's own terms (-1: none there; View::pointer_piece), followed; while it has the keyboard's focus (it takes the
+/// focus, by Tab and a press), the one its keys move to (data_step_of, `rtl` its ← and → the other way; data_walk, with
+/// `page` and `wraps`; `step` instead where a chart walks otherwise, told the step and the point read, answering the next
+/// or None where it takes no such key); a screen reader's step (View::on_step) one back or on; Escape lets the reading go
+/// where there is one, and is not taken where there is none (what holds the plot gets it). What it says is `said`
+/// of the point read (-1: none), as that changes: say a Slider with its range and value there (one read in steps, with
+/// Increment and Decrement) for a screen reader to step through it. The keyboard's reading is let go as the focus leaves
+/// it. `look` is given the plot and the cursor once, to draw what it reads. `pointer`: whether the pointer reads it
+/// (false: keys alone). `disabled`: no focus, keys or pointer while it says so.
+pub fn data_cursor(
+  plot : view::View,
+  count : () -> Int,
+  pick : (Double, Double) -> Int,
+  said : (Int) -> view::Said,
+  look : (view::View, DataCursor) -> Unit,
+  step? : (headless_core::DataStep, Int) -> Option[Int],
+  page? : Int,
+  wraps? : Bool,
+  rtl? : Bool,
+  pointer? : Bool,
+  disabled? : () -> Bool,
+) -> DataCursor {
+  let page = page.unwrap_or(0)
+  let wraps = wraps.unwrap_or(false)
+  let rtl = rtl.unwrap_or(false)
+  let pointer = pointer.unwrap_or(true)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let keyed = signals::signal(-1)
+  // (what the pointer is over within the plot alone: off it, or past its points, none, the keyboard's reading read)
+  let within = fn(x : Double, y : Double) -> Int {
+    let (_, _, w, h) = plot.rect()
+    if x < 0.0 || y < 0.0 || x > w || y > h { -1 } else { pick(x, y) }
+  }
+  let hovered = if pointer {
+    fn() -> Int {
+      if disabled() {
+        return -1
+      }
+      let p = plot.pointer_piece(within)
+      if p >= 0 && p < count() { p } else { -1 }
+    }
+  } else {
+    fn() -> Int { -1 }
+  }
+  let cur = DataCursor::{ node: plot, keyed: keyed, hovered: hovered, count: count }
+  let walk = fn(s : headless_core::DataStep) -> Option[Int] {
+    let from = keyed.untracked()
+    match step {
+      Some(f) => f(s, from)
+      Option::None => Some(headless_core::data_walk(s, from, count(), page=page, wraps=wraps))
+    }
+  }
+  let able = fn() { !disabled() }
+  look(plot, cur)
+  plot
+  .focusable(.By(able))
+  .says(.By(fn() { Some(said(cur.active())) }))
+  // (keys while it has the focus, none while disabled; Escape only where a point is read, so that one reading none lets
+  // it go on to what holds the plot: a dialog's, a sheet's, a popover's own Escape)
+  .on_focused_key(fn(k) {
+    if disabled() {
+      return false
+    }
+    match headless_core::data_step_of(k.code, k.mods, rtl=rtl) {
+      Some(headless_core::DataStep::Clear) if keyed.untracked() < 0 => false
+      Some(s) =>
+      match walk(s) {
+        Some(i) => {
+          keyed.set(i)
+          true
+        }
+        Option::None => false
+      }
+      Option::None => false
+    }
+  })
+  .on_step(fn(by) {
+    if !disabled() {
+      match walk(if by < 0 { headless_core::DataStep::Prev } else { headless_core::DataStep::Next }) {
+        Some(i) => keyed.set(i)
+        Option::None => ()
+      }
+    }
+  })
+  |> ignore
+  // (the focus leaving lets the keyboard's reading go)
+  plot.reacts(fn() { plot.focused() }, fn(f) {
+    if !f {
+      keyed.set(-1)
+    }
+  }, at_start=false)
+  cur
+}

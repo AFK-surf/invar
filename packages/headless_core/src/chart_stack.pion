@@ -1,0 +1,317 @@
+// Series stacked one on another (an area's or a bar's stack) and a whole cut into slices (a pie's), as d3-shape works
+// them out (d3-shape 3.2.0, ISC: its formulas restated, THIRD_PARTY_NOTICES.md), so a stack or a pie is where d3 and
+// Recharts put it.
+
+///|
+/// Where a stack's lowest series starts at each point (d3-shape's stack offsets; Recharts' `stackOffset`).
+/// - `None`: at 0, each series on the one before it (`stackOffsetNone`, "none").
+/// - `Expand`: the same, each point's values as shares of their sum, the stack 0 … 1 (`stackOffsetExpand`, "expand").
+/// - `Silhouette`: centred about 0 (`stackOffsetSilhouette`, "silhouette").
+/// - `Wiggle`: moved point by point so the layers' slopes cancel, a streamgraph's (`stackOffsetWiggle`, "wiggle").
+/// - `Sign`: the positive values stacked up from 0 and the negative down from it (`stackOffsetDiverging`, Recharts'
+///   "sign"): a bar chart's with values either side of 0.
+#derive(Eq)
+pub enum StackOffset {
+  None
+  Expand
+  Silhouette
+  Wiggle
+  Sign
+}
+
+///|
+/// Which series a stack puts lowest (d3-shape's stack orders).
+/// - `None`: as given (`stackOrderNone`).
+/// - `Ascending` / `Descending`: by the sum of each series' values, the smallest / largest lowest.
+/// - `InsideOut`: the series peaking earliest in the middle, the later ones out either side, by their sums
+///   (`stackOrderInsideOut`): a streamgraph's.
+/// - `Reverse`: as given, last lowest.
+#derive(Eq)
+pub enum StackOrder {
+  None
+  Ascending
+  Descending
+  InsideOut
+  Reverse
+}
+
+///|
+/// A stack (stack's): each series' lower and upper value at each point (`lo[s][j]`, `hi[s][j]`, series as given), and
+/// the order they are stacked in (`order[k]`: the series k-th from the bottom).
+pub struct StackLayout {
+  pub order : Array[Int]
+  pub lo : Array[Array[Double]]
+  pub hi : Array[Array[Double]]
+}
+
+///|
+/// The stack of `values` (`values[s][j]`: series `s` at point `j`, every series as many points as the first), stacked
+/// in `order` on the `offset` baseline, as d3-shape's `stack().offset(offset).order(order)` stacks them: a value missing
+/// or not finite stands as 0 (where d3 keeps a NaN: none comes out here).
+pub fn stack(values : Array[Array[Double]], offset~ : StackOffset = StackOffset::None, order~ : StackOrder = StackOrder::None) -> StackLayout {
+  let n = values.length()
+  let m = if n > 0 { values[0].length() } else { 0 }
+  // (each series' pairs as d3 starts them: [0, value])
+  let lo : Array[Array[Double]] = []
+  let hi : Array[Array[Double]] = []
+  for s in values {
+    lo.push(Array::make(m, 0.0))
+    let row = Array::make(m, 0.0)
+    for j in 0..<m {
+      // (a value missing, or not finite: 0, nothing on what is under it)
+      row[j] = if j < s.length() && chart_is_finite(s[j]) { s[j] } else { 0.0 }
+    }
+    hi.push(row)
+  }
+  let oz = stack_order(hi, order)
+  match offset {
+    StackOffset::None => stack_none(lo, hi, oz)
+    Expand => {
+      for j in 0..<m {
+        let mut y = 0.0
+        for i in 0..<n {
+          y = y + stack_or0(hi[i][j])
+        }
+        if y != 0.0 && !dmath::is_nan(y) {
+          for i in 0..<n {
+            hi[i][j] = hi[i][j] / y
+          }
+        }
+      }
+      stack_none(lo, hi, oz)
+    }
+    Silhouette => {
+      if n > 0 {
+        let s0 = oz[0]
+        for j in 0..<m {
+          let mut y = 0.0
+          for i in 0..<n {
+            y = y + stack_or0(hi[i][j])
+          }
+          lo[s0][j] = -y / 2.0
+          hi[s0][j] = hi[s0][j] + lo[s0][j]
+        }
+      }
+      stack_none(lo, hi, oz)
+    }
+    Wiggle => {
+      if n > 0 && m > 0 {
+        let s0 = oz[0]
+        let mut y = 0.0
+        for j in 1..<m {
+          let mut s1 = 0.0
+          let mut s2 = 0.0
+          for i in 0..<n {
+            let si = oz[i]
+            let sij0 = stack_or0(hi[si][j])
+            let sij1 = stack_or0(hi[si][j - 1])
+            let mut s3 = (sij0 - sij1) / 2.0
+            for k in 0..<i {
+              let sk = oz[k]
+              s3 = s3 + stack_or0(hi[sk][j]) - stack_or0(hi[sk][j - 1])
+            }
+            s1 = s1 + sij0
+            s2 = s2 + s3 * sij0
+          }
+          lo[s0][j - 1] = y
+          hi[s0][j - 1] = hi[s0][j - 1] + y
+          if s1 != 0.0 && !dmath::is_nan(s1) {
+            y = y - s2 / s1
+          }
+        }
+        lo[s0][m - 1] = y
+        hi[s0][m - 1] = hi[s0][m - 1] + y
+      }
+      stack_none(lo, hi, oz)
+    }
+    Sign => {
+      for j in 0..<m {
+        let mut yp = 0.0
+        let mut yn = 0.0
+        for k in 0..<n {
+          let i = oz[k]
+          let dy = hi[i][j] - lo[i][j]
+          if dy > 0.0 {
+            lo[i][j] = yp
+            yp = yp + dy
+            hi[i][j] = yp
+          } else if dy < 0.0 {
+            hi[i][j] = yn
+            yn = yn + dy
+            lo[i][j] = yn
+          } else {
+            lo[i][j] = 0.0
+            hi[i][j] = dy
+          }
+        }
+      }
+    }
+  }
+  StackLayout::{ order: oz, lo: lo, hi: hi }
+}
+
+///|
+/// d3's `|| 0`: a value that is not a number (or 0) as 0.
+fn stack_or0(v : Double) -> Double {
+  if dmath::is_nan(v) { 0.0 } else { v }
+}
+
+///|
+/// d3's offset/none.js: each series in `oz` on the one under it (its upper value, or its lower where that is not a
+/// number).
+fn stack_none(lo : Array[Array[Double]], hi : Array[Array[Double]], oz : Array[Int]) -> Unit {
+  let n = oz.length()
+  if n <= 1 {
+    return
+  }
+  let m = hi[oz[0]].length()
+  for k in 1..<n {
+    let s0 = oz[k - 1]
+    let s1 = oz[k]
+    for j in 0..<m {
+      let under = if dmath::is_nan(hi[s0][j]) { lo[s0][j] } else { hi[s0][j] }
+      lo[s1][j] = under
+      hi[s1][j] = hi[s1][j] + under
+    }
+  }
+}
+
+///|
+/// The series in the order `order` stacks them, from their values (`vals[s][j]`, before any offset).
+fn stack_order(vals : Array[Array[Double]], order : StackOrder) -> Array[Int] {
+  let n = vals.length()
+  let none : Array[Int] = []
+  for i in 0..<n {
+    none.push(i)
+  }
+  // (d3's sum: the values that are numbers, and not 0)
+  let sums = Array::make(n, 0.0)
+  for i in 0..<n {
+    let mut s = 0.0
+    for v in vals[i] {
+      if v != 0.0 && !dmath::is_nan(v) {
+        s = s + v
+      }
+    }
+    sums[i] = s
+  }
+  match order {
+    StackOrder::None => none
+    Reverse => stack_reversed(none)
+    Ascending => stack_sorted(none, sums)
+    Descending => stack_reversed(stack_sorted(none, sums))
+    InsideOut => {
+      // (d3's appearance: by where each peaks, the first highest value's point)
+      let peaks = Array::make(n, 0.0)
+      for i in 0..<n {
+        let mut j = 0
+        let mut best = -1.0 / 0.0
+        for k, v in vals[i] {
+          if v > best {
+            best = v
+            j = k
+          }
+        }
+        peaks[i] = j.to_double()
+      }
+      let by_peak = stack_sorted(none, peaks)
+      let mut top = 0.0
+      let mut bottom = 0.0
+      let tops : Array[Int] = []
+      let bottoms : Array[Int] = []
+      for j in by_peak {
+        if top < bottom {
+          top = top + sums[j]
+          tops.push(j)
+        } else {
+          bottom = bottom + sums[j]
+          bottoms.push(j)
+        }
+      }
+      let out = stack_reversed(bottoms)
+      for t in tops {
+        out.push(t)
+      }
+      out
+    }
+  }
+}
+
+///|
+/// `a` last first.
+fn stack_reversed(a : Array[Int]) -> Array[Int] {
+  let out : Array[Int] = []
+  let mut i = a.length() - 1
+  while i >= 0 {
+    out.push(a[i])
+    i = i - 1
+  }
+  out
+}
+
+///|
+/// `idx` sorted by `key` ascending, those of equal keys as they came (a stable sort, as JavaScript's).
+fn stack_sorted(idx : Array[Int], key : Array[Double]) -> Array[Int] {
+  let out = idx.copy()
+  for i in 1..<out.length() {
+    let c = out[i]
+    let mut j = i
+    while j > 0 && key[out[j - 1]] > key[c] {
+      out[j] = out[j - 1]
+      j = j - 1
+    }
+    out[j] = c
+  }
+  out
+}
+
+///|
+/// A pie's slice (pie's): from `start` to `end` (the frame's angles, radians), `pad` of that its share of the padding
+/// between slices (half of it at either end, for what draws it to leave).
+pub struct PieSlice {
+  pub start : Double
+  pub end : Double
+  pub pad : Double
+}
+
+///|
+/// The slices of `values` from `start` to `end` (radians, in a PolarFrame's angles; no more than a turn either way),
+/// in the order given, as d3-shape's `pie().sort(null).startAngle(start).endAngle(end).padAngle(pad)` cuts them: each its
+/// value's share of what is left once `pad` is taken from each (at most the whole over their count), a value not above
+/// 0 (or not finite) a slice of its padding alone; `pad` below 0 or not a number none, `start` not finite 0, `end` not
+/// finite a whole turn on. Recharts' Pie: `start` and `end` its `startAngle` and `endAngle` in radians in a frame
+/// counterclockwise from 3 o'clock, `pad` its `paddingAngle`.
+pub fn pie(values : Array[Double], start~ : Double = 0.0, end~ : Double = 6.28318530717958647692, pad~ : Double = 0.0) -> Array[PieSlice] {
+  let tau = 6.28318530717958647692
+  let n = values.length()
+  let out : Array[PieSlice] = []
+  if n == 0 {
+    return out
+  }
+  // (a start not finite: 0; an end not finite: a whole turn on; a padding below 0 or not a number: none)
+  let start = if chart_is_finite(start) { start } else { 0.0 }
+  let end = if chart_is_finite(end) { end } else { start + tau }
+  let pad = if pad > 0.0 { pad } else { 0.0 }
+  let da = dmath::min(tau, dmath::max(-tau, end - start))
+  let p = dmath::min(da.abs() / n.to_double(), pad)
+  let pa = p * (if da < 0.0 { -1.0 } else { 1.0 })
+  let mut sum = 0.0
+  // (a value not finite: as 0, a slice of its padding alone)
+  let vals : Array[Double] = []
+  for v in values {
+    vals.push(if chart_is_finite(v) { v } else { 0.0 })
+  }
+  for v in vals {
+    if v > 0.0 {
+      sum = sum + v
+    }
+  }
+  let k = if sum != 0.0 { (da - n.to_double() * pa) / sum } else { 0.0 }
+  let mut a0 = start
+  for v in vals {
+    let a1 = a0 + (if v > 0.0 { v * k } else { 0.0 }) + pa
+    out.push(PieSlice::{ start: a0, end: a1, pad: p })
+    a0 = a1
+  }
+  out
+}
