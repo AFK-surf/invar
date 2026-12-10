@@ -122,6 +122,7 @@ pub struct Content {
   pub runs_look : RunsLook
   pub runs_pressed : Int
   pub runs_picked : (Int, Int)
+  pub runs_picked_ink : Int64
   pub runs_marks : Array[RunsMark]
   pub shadow : (Double, Double, Int64)
   pub halo : (Double, Int64)
@@ -226,6 +227,7 @@ pub struct Drawn {
   pub runs_look : RunsLook
   pub runs_pressed : Int
   pub runs_picked : (Int, Int)
+  pub runs_picked_ink : Int64
   pub runs_marks : Array[RunsMark]
   pub shadow : (Double, Double, Int64)
   pub halo : (Double, Int64)
@@ -3705,6 +3707,7 @@ enum Prop {
   RingGapColor // View::ring_gap_color
   RingInset // View::ring_inset
   GroupAlpha // View::group_alpha
+  RunsPickedInk // View::runs_picked_ink
 }
 
 ///|
@@ -3836,6 +3839,7 @@ pub fn Prop::to_string(self : Prop) -> String {
       .RingGapColor => "RingGapColor" // View::ring_gap_color
       .RingInset => "RingInset" // View::ring_inset
       .GroupAlpha => "GroupAlpha" // View::group_alpha
+      .RunsPickedInk => "RunsPickedInk" // View::runs_picked_ink
     })
   }
   show_run()
@@ -4025,6 +4029,7 @@ fn Prop::ord(self : Prop) -> Int {
     .RingGapColor => 117 // View::ring_gap_color
     .RingInset => 118 // View::ring_inset
     .GroupAlpha => 119 // View::group_alpha
+    .RunsPickedInk => 120 // View::runs_picked_ink
   }
 }
 
@@ -17702,6 +17707,7 @@ fn unfolded_with_turn(
     runs_look: c.runs_look,
     runs_pressed: c.runs_pressed,
     runs_picked: c.runs_picked,
+    runs_picked_ink: c.runs_picked_ink,
     runs_marks: c.runs_marks,
     shadow: c.shadow,
     halo: c.halo,
@@ -17810,6 +17816,7 @@ fn node_unfolded_with_turn(
         runs_look: ext.runs_look,
         runs_pressed: ext.runs_pressed,
         runs_picked: ext.runs_picked,
+        runs_picked_ink: ext.runs_picked_ink,
         runs_marks: ext.runs_marks,
         shadow: ext.shadow,
         halo: ext.halo,

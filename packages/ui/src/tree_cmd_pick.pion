@@ -572,8 +572,13 @@ fn paint_cmd_hover(ctx : Ctx, c : view::Content, lay : RichLayout, center_in : D
           _ => lines.push(r)
         }
       }
-      let ground = (h.accent & 0xFFFFFF00L) | 0x26L
-      let line = (h.accent & 0xFFFFFF00L) | 0xE6L
+      let (ground, line) = if c.runs_picked_ink != 0L {
+        let hover_a = ((c.runs_picked_ink & 0xFFL) * 4L) / 5L
+        let g = (c.runs_picked_ink & 0xFFFFFF00L) | (if hover_a > 0L { hover_a } else { 0x26L })
+        (g, (c.runs_picked_ink & 0xFFFFFF00L) | 0xE6L)
+      } else {
+        ((h.accent & 0xFFFFFF00L) | 0x26L, (h.accent & 0xFFFFFF00L) | 0xE6L)
+      }
       let line_w = 1.5
       let round = 3.0
       for li, rect in lines {
@@ -605,7 +610,8 @@ fn paint_cmd_hover(ctx : Ctx, c : view::Content, lay : RichLayout, center_in : D
             _ => lines.push(r)
           }
         }
-        let line = (accent & 0xFFFFFF00L) | 0xE6L
+        let line_accent = if c.runs_picked_ink != 0L { c.runs_picked_ink } else { accent }
+        let line = (line_accent & 0xFFFFFF00L) | 0xE6L
         let line_w = 1.5
         for rect in lines {
           let dx = rich_shift_at(lay, rect.1 + rect.3 / 2.0, center_in)

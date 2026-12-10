@@ -186,6 +186,17 @@ pub fn View::runs_picked(self : View, into span : Live[(Int, Int)], loc~ : Strin
 }
 
 ///|
+/// Override colour for this node's pointer selection highlight (`View::runs_picked`) and Cmd/Ctrl quick-pick
+/// highlight/underline (`ui::words_cmd_pick`). `0L` uses the window's default selection colour and scope accent.
+
+pub fn View::runs_picked_ink(self : View, into ink : Live[Int64], loc~ : String = "") -> View {
+  let tree = self.tree
+  let at = self.at
+  self.bind(loc=loc, .RunsPickedInk, ink, .Paint, fn(c) { tree.nodes[at].set_look_runs_picked_ink(c) })
+  self
+}
+
+///|
 /// A part of a node's words in pieces marked under them (View::runs_marks): from, until (in their text's terms, as what
 /// is picked is), a ground in `ground`, and where `line` is not 0 a line under it in that colour, `line_w` thick at its
 /// foot (what is found: each a ground; the one gone to a line under it too); `round` above 0, its ground one a line,
