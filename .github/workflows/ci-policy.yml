@@ -15,8 +15,8 @@ permissions:
 jobs:
   ci-policy:
     # Org-wide CI policy gate: 3-minute job cap, timing steps, concurrency, and no heavy cache saves from PRs.
-    uses: AFK-surf/pion/.github/workflows/reusable-ci-policy.yml@38caa7f2d9f37575ba2c9fc0bd6abe768ee045cd
+    uses: AFK-surf/pion/.github/workflows/reusable-ci-policy.yml@9074c1b98d5a0709a0bccccf143e131339c7abd4
     with:
-      policy-ref: 38caa7f2d9f37575ba2c9fc0bd6abe768ee045cd
+      policy-ref: 9074c1b98d5a0709a0bccccf143e131339c7abd4
       max-timeout: 3
       forbid-pr-cache-save: true
