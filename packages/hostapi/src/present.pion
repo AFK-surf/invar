@@ -225,16 +225,18 @@ pub fn PresentStages::add(self : PresentStages, b : PresentStages) -> PresentSta
 /// the render passes the drawing makes: the frames timed (one drawn in `every`); the ms of each stage summed over them
 /// and a frame's most: the surface's pass (main: the ground, the instances, the glass drawn), the copies of it glass is
 /// captured from (capture), the blur passes (blur), the adaptive states' (adaptive), blur and offscreen layers'
-/// (layer), any other (other); the stages summed (total, to be read beside the frames' true GPU time, which also has
-/// what is no stage's) and a frame's most; the render passes switched to (queries) and a frame's most; the pixels the
+/// (layer), any other (other), and from the frame's drawing ended to the surface's swap returned (swap: what of the
+/// surface's pass a tiler runs only as it is swapped; -1 where the host says nothing after the swap); the stages summed
+/// (total, to be read beside the frames' true GPU time, which also has what is no stage's: total / true GPU time near 1,
+/// the stages say where the time goes; well short, the rest is the driver's and the queue's; well over, the timer's
+/// attribution on that GPU is not to be trusted, the stages read as shares alone) and a frame's most; the render passes
+/// switched to (queries, the swap's not counted) and a frame's most; the pixels the
 /// surface's pass drew, summed over the frames timed (Mpx, worked out on the CPU from the instances' rects: glass's,
 /// liquid and frosted, and the rest's), for what a window's frames drew beside its main ms (a page of more glass, of
 /// more content). Pixels drawn are not time: a tiler's tiles, loads and stores and texture bandwidth bend how one
-/// becomes the other. The last stage's query ends before the surface is swapped: where a tiler runs the surface's pass
-/// only at the swap, main may hold its commands and not its tiles' work; read `total_ms / frames` beside the frames'
-/// true GPU time (well short, and shorter the more the pass drew: main short; short by about the same in every
-/// window: the swap's and the driver's own). -1 where the host does not say (every host but Android's, and Android's without
-/// GL_EXT_disjoint_timer_query).
+/// becomes the other. Where a driver runs the surface's pass as main's query ends, swap is near 0 and main whole; where
+/// it runs it only at the swap, that work is in swap, main its commands alone. -1 where the host does not say (every
+/// host but Android's, and Android's without GL_EXT_disjoint_timer_query).
 
 #derive(Eq)
 pub struct GpuStages {
@@ -252,6 +254,8 @@ pub struct GpuStages {
   pub layer_worst_ms : Double
   pub other_ms : Double
   pub other_worst_ms : Double
+  pub swap_ms : Double
+  pub swap_worst_ms : Double
   pub total_ms : Double
   pub total_worst_ms : Double
   pub passes : Int
@@ -278,6 +282,8 @@ pub fn GpuStages::unknown() -> GpuStages {
     layer_worst_ms: -1.0,
     other_ms: -1.0,
     other_worst_ms: -1.0,
+    swap_ms: -1.0,
+    swap_worst_ms: -1.0,
     total_ms: -1.0,
     total_worst_ms: -1.0,
     passes: -1,
@@ -323,6 +329,8 @@ pub fn GpuStages::add(self : GpuStages, b : GpuStages) -> GpuStages {
     layer_worst_ms: stage_most(self.layer_worst_ms, b.layer_worst_ms),
     other_ms: stage_sum(self.other_ms, b.other_ms),
     other_worst_ms: stage_most(self.other_worst_ms, b.other_worst_ms),
+    swap_ms: stage_sum(self.swap_ms, b.swap_ms),
+    swap_worst_ms: stage_most(self.swap_worst_ms, b.swap_worst_ms),
     total_ms: stage_sum(self.total_ms, b.total_ms),
     total_worst_ms: stage_most(self.total_worst_ms, b.total_worst_ms),
     passes: stage_count(self.passes, b.passes),
@@ -333,10 +341,10 @@ pub fn GpuStages::add(self : GpuStages, b : GpuStages) -> GpuStages {
 }
 
 ///|
-/// The GPU stages of a host's doubles from `at` (GpuStages' order, 20 of them; unknown where `a` is shorter or they
+/// The GPU stages of a host's doubles from `at` (GpuStages' order, 22 of them; unknown where `a` is shorter or they
 /// are -1).
 fn gpu_stages_of_slots(a : FixedArray[Double], at : Int) -> GpuStages {
-  if a.length() < at + 20 || a[at] < 0.0 {
+  if a.length() < at + 22 || a[at] < 0.0 {
     return GpuStages::unknown()
   }
   GpuStages::{
@@ -354,20 +362,22 @@ fn gpu_stages_of_slots(a : FixedArray[Double], at : Int) -> GpuStages {
     layer_worst_ms: a[at + 11],
     other_ms: a[at + 12],
     other_worst_ms: a[at + 13],
-    total_ms: a[at + 14],
-    total_worst_ms: a[at + 15],
-    passes: a[at + 16].to_int(),
-    passes_worst: a[at + 17].to_int(),
-    glass_mpx: a[at + 18],
-    other_mpx: a[at + 19],
+    swap_ms: a[at + 14],
+    swap_worst_ms: a[at + 15],
+    total_ms: a[at + 16],
+    total_worst_ms: a[at + 17],
+    passes: a[at + 18].to_int(),
+    passes_worst: a[at + 19].to_int(),
+    glass_mpx: a[at + 20],
+    other_mpx: a[at + 21],
   }
 }
 
 ///|
 /// The fields a host fills (mb_host_present_sample), in PresentSample's order: its first twelve, then its stages'
-/// sixteen (PresentStages' order), then the GPU's stages' twenty (GpuStages' order). A host that fills the twelve
+/// sixteen (PresentStages' order), then the GPU's stages' twenty-two (GpuStages' order). A host that fills the twelve
 /// alone has its stages read as unknown, one that leaves the GPU's -1 (Apple's) its GPU stages.
-pub let present_sample_slots : Int = 48
+pub let present_sample_slots : Int = 50
 
 ///|
 /// The slots a host must fill at least (the twelve before the stages).

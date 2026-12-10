@@ -601,6 +601,7 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_surfaceCreated(JNIEnv *env, jcl
   // (a frame drawn in sixteen timed by stage, gles_render.h gl_gpu_stages_*: @hostapi.present_sample's GPU stages; one
   // in sixteen as what a timer query costs a tiler's driver is not known: a few a second are enough to read)
   gl_gpu_stages_enable(16, gs_proc);
+  gl_gpu_stages_swap_said(1);
   return images_lost(env) ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -704,6 +705,10 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_take(JNIEnv *env, jclass c, jbo
 JNIEXPORT void JNICALL Java_dev_invar_Native_dropPending(JNIEnv *env, jclass c) { fm_drop_pending(); }
 
 // (GL thread) the frame taken drawn (gl_present_kept: straight onto the surface or through the canvas)
+// (GL thread, MBView.finishSwap: right after the swap, the context current) a frame timed by stage has its swap stage
+// ended (gles_render.h gl_gpu_stages_swapped)
+JNIEXPORT void JNICALL Java_dev_invar_Native_gpuStagesSwapped(JNIEnv *env, jclass c) { gl_gpu_stages_swapped(); }
+
 JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c) {
   gl_present_kept(kept_count, kept_r, kept_g, kept_b);
   // (shown whole, no picture missing in it: the frames after it that show nothing new let go, fm_quiet)
@@ -1910,7 +1915,7 @@ JNIEXPORT void JNICALL Java_dev_invar_MBView_glPresentDelta(JNIEnv *env, jclass 
 // (@hostapi.present_sample) What settled since the last taken into `out` (12: present frames, jank, missed beats,
 // active frames, active jank, active at a low rate, true GPU frames, over 8.3 ms, over 16.7 ms, the worst true GPU ms,
 // the worst miss ms, the top rate Hz; Apple's stages, 12 to 27, not said: -1 as the app's side left them; then from 28
-// the GPU's time by stage, gles_render.h gl_gpu_stages_take's 20, left alone where it times none), put back to none:
+// the GPU's time by stage, gles_render.h gl_gpu_stages_take's 22, left alone where it times none), put back to none:
 // 1, else 0 (nothing settled or timed since).
 int32_t mb_host_present_sample(double *out) {
   if (!out) return 0;
@@ -1922,7 +1927,7 @@ int32_t mb_host_present_sample(double *out) {
     present_has = 0;
   }
   pthread_mutex_unlock(&gl_drawn_mu);
-  double gs_out[20];
+  double gs_out[22];
   if (gl_gpu_stages_take(gs_out) && gs_out[0] > 0) {
     memcpy(out + 28, gs_out, sizeof gs_out);
     if (!had) memset(out, 0, sizeof present_acc);

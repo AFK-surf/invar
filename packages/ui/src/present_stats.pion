@@ -196,6 +196,8 @@ pub fn present_gpu_json(self : hostapi::GpuStages) -> codec::Json {
     ("layer_worst_ms", ms(self.layer_worst_ms)),
     ("other_ms", ms(self.other_ms)),
     ("other_worst_ms", ms(self.other_worst_ms)),
+    ("swap_ms", ms(self.swap_ms)),
+    ("swap_worst_ms", ms(self.swap_worst_ms)),
     ("total_ms", ms(self.total_ms)),
     ("total_worst_ms", ms(self.total_worst_ms)),
     ("passes", n(self.passes)),

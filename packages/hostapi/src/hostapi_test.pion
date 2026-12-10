@@ -1700,9 +1700,9 @@ test "present_sample: a host's slots read in PresentSample's order (12 alone: st
       debug_assert(g.link_min_ms == 24.0 && g.link_max_ms == 25.0 && g.fallback_frames == 26, "link, fallback")
       debug_assert(g.windows == 27 && g.screens == 28, "windows, screens")
     }
-    None => debug_assert(false, "48 slots read")
+    None => debug_assert(false, "50 slots read")
   }
-  // (all 48: the GPU's stages from 28, in GpuStages' order)
+  // (all 50: the GPU's stages from 28, in GpuStages' order)
   match PresentSample::of_slots(all) {
     Some(s) => {
       let p = s.gpu
@@ -1710,10 +1710,11 @@ test "present_sample: a host's slots read in PresentSample's order (12 alone: st
       debug_assert(p.main_ms == 31.0 && p.main_worst_ms == 32.0 && p.capture_ms == 33.0 && p.capture_worst_ms == 34.0, "main, capture")
       debug_assert(p.blur_ms == 35.0 && p.blur_worst_ms == 36.0 && p.adaptive_ms == 37.0 && p.adaptive_worst_ms == 38.0, "blur, adaptive")
       debug_assert(p.layer_ms == 39.0 && p.layer_worst_ms == 40.0 && p.other_ms == 41.0 && p.other_worst_ms == 42.0, "layer, other")
-      debug_assert(p.total_ms == 43.0 && p.total_worst_ms == 44.0 && p.passes == 45 && p.passes_worst == 46, "total, passes")
-      debug_assert(p.glass_mpx == 47.0 && p.other_mpx == 48.0, "the pixels drawn")
+      debug_assert(p.swap_ms == 43.0 && p.swap_worst_ms == 44.0, "swap")
+      debug_assert(p.total_ms == 45.0 && p.total_worst_ms == 46.0 && p.passes == 47 && p.passes_worst == 48, "total, passes")
+      debug_assert(p.glass_mpx == 49.0 && p.other_mpx == 50.0, "the pixels drawn")
     }
-    None => debug_assert(false, "48 slots read")
+    None => debug_assert(false, "50 slots read")
   }
   // (Apple's: 28 filled, the rest -1 as the app's side leaves them: its stages known, the GPU's unknown; Android's: the
   // twelve and the GPU's, its stages -1: those unknown)
@@ -1729,7 +1730,7 @@ test "present_sample: a host's slots read in PresentSample's order (12 alone: st
   for i in 0..<12 {
     android[i] = 1.0
   }
-  for i in 28..<48 {
+  for i in 28..<50 {
     android[i] = 2.0
   }
   match PresentSample::of_slots(android) {

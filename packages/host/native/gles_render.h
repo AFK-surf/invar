@@ -9112,12 +9112,15 @@ static int gl_parts_whole = 0;
 // ends only where the frame binds another framebuffer to draw into, of another stage than the one before, and the
 // stage is what that framebuffer is: the surface or the canvas (main: the ground, the instances, glass drawn), lv[0]
 // (capture: the surface's copy for glass, resolved, and what a lookahead chain draws into it), the blur levels and the
-// slots' (blur), the adaptive states' (adaptive), the blur layers' and offscreen layers' (layer), any other (other).
+// slots' (blur), the adaptive states' (adaptive), the blur layers' and offscreen layers' (layer), any other (other); and
+// where the host has a place right after the surface's swap (gl_gpu_stages_swapped: Android's MBView.finishSwap), from
+// the frame's drawing ended to the swap returned (swap: what of the surface's pass a tiler runs only as it is swapped,
+// and the frame's last bookkeeping); without one that stage is unknown.
 // Queries follow one another, never nested; a frame is timed every `every` frames drawn (gl_present_kept), its results
 // taken as they come, frames later (never waited for: no glFinish), all of them let go where the GPU says its timer
 // was disjoint, and a frame that would need more than MB_GS_QUERIES of them is not timed at all. Off until the host
 // asks (gl_gpu_stages_enable); without the extension it never begins, and what it says is unknown, never 0.
-enum { MB_GS_MAIN, MB_GS_CAPTURE, MB_GS_BLUR, MB_GS_ADAPTIVE, MB_GS_LAYER, MB_GS_OTHER, MB_GS_N };
+enum { MB_GS_MAIN, MB_GS_CAPTURE, MB_GS_BLUR, MB_GS_ADAPTIVE, MB_GS_LAYER, MB_GS_OTHER, MB_GS_SWAP, MB_GS_N };
 #define MB_GS_QUERIES 48
 #define MB_GS_RING 4
 #ifndef GL_TIME_ELAPSED_EXT
@@ -9139,8 +9142,9 @@ typedef void (*mb_gs_end_fn)(GLenum);
 typedef void (*mb_gs_getuiv_fn)(GLuint, GLenum, GLuint *);
 typedef void (*mb_gs_getui64v_fn)(GLuint, GLenum, GLuint64 *);
 static struct {
-  // asked by the host (and every how many frames drawn), its functions found in the context now, the queries made
-  int on, every, ok;
+  // asked by the host (and every how many frames drawn, whether it says when the surface is swapped), its functions
+  // found in the context now, the queries made; the swap stage's query open (till gl_gpu_stages_swapped)
+  int on, every, ok, swap_hook, swap_open;
   void *(*proc)(const char *);
   mb_gs_gen_fn gen;
   mb_gs_del_fn del;
@@ -9154,15 +9158,15 @@ static struct {
   GLuint q[MB_GS_RING][MB_GS_QUERIES];
   unsigned char stage[MB_GS_RING][MB_GS_QUERIES];
   int n[MB_GS_RING];
-  // each slot: 0 free, 1 its results to take
+  // each slot: 0 free, 1 its results to take, 2 its queries in flight for a frame not counted (freed once done)
   int pending[MB_GS_RING];
   // GL calls of the timing in this context (gles_render_test bounds them)
   long calls;
   // the pixels the frame being timed draws into the surface's pass (gs_cover: glass, the rest; Mpx), and each ring
   // slot's, taken with its results
   double cover_g, cover_u, slot_g[MB_GS_RING], slot_u[MB_GS_RING];
-  // the CPU's time working them out, all told (ns: gles_render_test and the replay say it); drawing an instance's
-  // bands (draw_banded: counted once, as a whole, not again for each strip)
+  // the CPU's time working them out, all told (ns, built with MB_GS_COVER_TIMED: gles_render_test's); drawing an
+  // instance's bands (draw_banded: counted once, as a whole, not again for each strip)
   double cover_ns;
   int banding;
 } gs;
@@ -9171,29 +9175,46 @@ static struct {
 static pthread_mutex_t gs_mu = PTHREAD_MUTEX_INITIALIZER;
 static double gs_ms[MB_GS_N], gs_worst[MB_GS_N], gs_total, gs_total_worst, gs_passes, gs_passes_worst;
 static int gs_frames;
-// and the pixels of the frames timed that the surface's pass drew (gs_cover, Mpx): glass's, the rest's
+// and the pixels of the frames timed that the surface's pass drew (gs_cover, Mpx): glass's, the rest's; one frame in
+// how many is timed, as the host last said
 static double gs_cover_g, gs_cover_u;
+static int gs_every_said;
 
 // (the host, the drawing thread, its context current) time the frames' stages, one frame drawn in `every`, with the
 // extension's functions as `proc` finds them (eglGetProcAddress); 0 turns it off
 static void gl_gpu_stages_enable(int every, void *(*proc)(const char *)) {
-  gs.on = every > 0 && proc != NULL;
   gs.every = every > 0 ? every : 0;
   gs.proc = proc;
+  pthread_mutex_lock(&gs_mu);
+  gs_every_said = gs.every;
+  pthread_mutex_unlock(&gs_mu);
+  __atomic_store_n(&gs.on, every > 0 && proc != NULL, __ATOMIC_RELEASE);
 }
 
-// (the context gone or made anew: gl_setup, a trim) its queries and what was waiting forgotten, made again as needed
+// (the host, as gl_gpu_stages_enable) whether it calls gl_gpu_stages_swapped right after each swap, its context current
+static void gl_gpu_stages_swap_said(int on) { gs.swap_hook = on ? 1 : 0; }
+
+// (the context gone or made anew: gl_setup) its queries and what was waiting forgotten, made again as needed
 static void gs_lost(void) {
-  gs.ok = 0;
+  // (a query open in a context gone is gone with it: never ended)
+  gs.swap_open = 0;
+  __atomic_store_n(&gs.ok, 0, __ATOMIC_RELEASE);
   gs.timing = 0;
   gs.cur = -1;
   memset(gs.pending, 0, sizeof gs.pending);
   memset(gs.n, 0, sizeof gs.n);
 }
 
+typedef void (*mb_gs_getqiv_fn)(GLenum, GLenum, GLint *);
+#ifndef GL_QUERY_COUNTER_BITS_EXT
+#define GL_QUERY_COUNTER_BITS_EXT 0x8864
+#endif
+
+// (the drawing thread) whether the context times: the extension there, its functions found, its timer with bits (a
+// driver whose timer has none would say 0 ms for everything: not timing, unknown), the queries made
 static int gs_ready(void) {
   if (gs.ok) return gs.ok > 0;
-  gs.ok = -1;
+  __atomic_store_n(&gs.ok, -1, __ATOMIC_RELEASE);
   const char *ext = (const char *)glGetString(GL_EXTENSIONS);
   if (!gs.proc || !ext || !strstr(ext, "GL_EXT_disjoint_timer_query")) return 0;
   gs.gen = (mb_gs_gen_fn)gs.proc("glGenQueriesEXT");
@@ -9202,18 +9223,22 @@ static int gs_ready(void) {
   gs.end = (mb_gs_end_fn)gs.proc("glEndQueryEXT");
   gs.getuiv = (mb_gs_getuiv_fn)gs.proc("glGetQueryObjectuivEXT");
   gs.getui64v = (mb_gs_getui64v_fn)gs.proc("glGetQueryObjectui64vEXT");
-  if (!gs.gen || !gs.begin || !gs.end || !gs.getuiv || !gs.getui64v) return 0;
+  mb_gs_getqiv_fn getqiv = (mb_gs_getqiv_fn)gs.proc("glGetQueryivEXT");
+  if (!gs.gen || !gs.begin || !gs.end || !gs.getuiv || !gs.getui64v || !getqiv) return 0;
+  GLint bits = 0;
+  getqiv(GL_TIME_ELAPSED_EXT, GL_QUERY_COUNTER_BITS_EXT, &bits);
+  if (bits <= 0) return 0;
   for (int r = 0; r < MB_GS_RING; r++) gs.gen(MB_GS_QUERIES, gs.q[r]);
   gs.calls += MB_GS_RING;
   GLint disjoint = 0;
   glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);  // (cleared as it is read)
-  gs.ok = 1;
+  __atomic_store_n(&gs.ok, 1, __ATOMIC_RELEASE);
   return 1;
 }
 
 // The stage of drawing into framebuffer `fb`.
 static int gs_stage_of(GLuint fb) {
-  if (fb == target_fb || (canvas_fb && fb == canvas_fb)) return MB_GS_MAIN;
+  // (what is drawn into apart from the surface first: a blur layer's frame is target_fb while its content is drawn)
   if (lv[0].fb && fb == lv[0].fb) return MB_GS_CAPTURE;
   for (int j = 1; j < 5; j++)
     if (lv[j].fb && fb == lv[j].fb) return MB_GS_BLUR;
@@ -9230,30 +9255,30 @@ static int gs_stage_of(GLuint fb) {
     if (bl_py[j].fb && fb == bl_py[j].fb) return MB_GS_LAYER;
   for (int j = 0; j < gl_layers_n; j++)
     if (gl_layers[j].fb && fb == gl_layers[j].fb) return MB_GS_LAYER;
+  if (fb == target_fb || (canvas_fb && fb == canvas_fb)) return MB_GS_MAIN;
   return MB_GS_OTHER;
 }
 
-// (drawing into the surface's pass, a frame being timed) the pixels instances `first`..`first + n` of the frame can
-// write there, worked out on the CPU (no GL call): each one's rect (a shadow's with its blur round it), cut to its clip,
-// to what of the surface the app draws in and to the part drawn (cut), added to the glass's (`glass`) or the rest's.
-// Corners, what a fragment discards, and the strips a band draws in (draw_banded) not taken off: a stable over-count.
-static void gs_cover(int32_t first, int32_t n, int glass) {
-  if (!gs.timing || gs.banding || gs.cur != MB_GS_MAIN || !fbuf || n <= 0 || !(cur_scale > 0.0)) return;
+// (drawing into the surface's pass, a frame being timed) the pixels an instance `b` can write there, worked out on the
+// CPU (no GL call): its rect (a shadow's with its blur round it), cut to its clip, to what of the surface the app draws
+// in and to the part drawn (cut), added to the glass's (`glass`) or the rest's. Corners, what a fragment discards, and
+// the strips a band draws in (draw_banded) not taken off: a stable over-count.
+static void gs_cover_inst(const float *b, int glass) {
+  if (!gs.timing || gs.banding || gs.cur != MB_GS_MAIN || !(cur_scale > 0.0)) return;
+#ifdef MB_GS_COVER_TIMED
   struct timespec t0, t1;
   clock_gettime(CLOCK_MONOTONIC, &t0);
-  double s = cur_scale, wx0 = 0.0, wy0 = 0.0, wx1 = fb_w / s, wy1 = vhp / s;
-  if (cut_on) {
-    int top = vy0 + vhp;
-    wx0 = cut[0] / s;
-    wx1 = (cut[0] + cut[2]) / s;
-    wy0 = (top - (cut[1] + cut[3])) / s;
-    wy1 = (top - cut[1]) / s;
-  }
-  double a = 0.0;
-  for (int32_t i = first; i < first + n; i++) {
-    const float *b = fbuf + (size_t)i * MB_INST;
-    int kind = (int)(b[5] + 0.5f);
-    if (kind == 12 || kind == 13 || kind == 14 || kind == 15) continue;
+#endif
+  int kind = (int)(b[5] + 0.5f);
+  if (kind != 12 && kind != 13 && kind != 14 && kind != 15) {
+    double s = cur_scale, wx0 = 0.0, wy0 = 0.0, wx1 = fb_w / s, wy1 = vhp / s;
+    if (cut_on) {
+      int top = vy0 + vhp;
+      wx0 = cut[0] / s;
+      wx1 = (cut[0] + cut[2]) / s;
+      wy0 = (top - (cut[1] + cut[3])) / s;
+      wy1 = (top - cut[1]) / s;
+    }
     double x0 = b[0], y0 = b[1], x1 = (double)b[0] + b[2], y1 = (double)b[1] + b[3];
     if (kind == 2) {
       double e = fabs(b[4]) + fabs(b[7]) * 2.0 + 2.0;
@@ -9267,13 +9292,25 @@ static void gs_cover(int32_t first, int32_t n, int glass) {
     if (wy0 > y0) y0 = wy0;
     if (wx1 < x1) x1 = wx1;
     if (wy1 < y1) y1 = wy1;
-    if (x1 > x0 && y1 > y0) a += (x1 - x0) * (y1 - y0);
+    if (x1 > x0 && y1 > y0) {
+      double a = (x1 - x0) * (y1 - y0) * s * s / 1e6;
+      if (glass) gs.cover_g += a;
+      else gs.cover_u += a;
+    }
   }
-  a *= s * s / 1e6;
-  if (glass) gs.cover_g += a;
-  else gs.cover_u += a;
+#ifdef MB_GS_COVER_TIMED
   clock_gettime(CLOCK_MONOTONIC, &t1);
   gs.cover_ns += (t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec);
+#endif
+}
+
+// (as gs_cover_inst) instances `first`..`first + n` of the frame kept, the frame's own alone (fbuf's first kept_count:
+// what a pass draws from past them, a blur layer's composite or the ground of a part, is in the instance buffer alone
+// and told by its caller, gs_cover_inst)
+static void gs_cover(int32_t first, int32_t n, int glass) {
+  if (!gs.timing || gs.banding || gs.cur != MB_GS_MAIN || !fbuf || n <= 0) return;
+  int32_t end = first + n < kept_count ? first + n : kept_count;
+  for (int32_t i = first; i < end; i++) gs_cover_inst(fbuf + (size_t)i * MB_INST, glass);
 }
 
 static void gl_bind_fb(GLenum target, GLuint fb) {
@@ -9287,10 +9324,12 @@ static void gl_bind_fb(GLenum target, GLuint fb) {
     gs.calls++;
   }
   if (gs.n[r] >= MB_GS_QUERIES) {
-    // (more passes than it has queries for: the frame not timed)
+    // (more passes than it has queries for: the frame not timed, its queries let be till the GPU is done with them,
+    // the next frame timed in another slot)
     gs.timing = 0;
     gs.cur = -1;
-    gs.n[r] = 0;
+    gs.pending[r] = 2;
+    gs.slot = (r + 1) % MB_GS_RING;
     return;
   }
   gs.stage[r][gs.n[r]] = (unsigned char)st;
@@ -9311,13 +9350,18 @@ static void gs_poll(void) {
     if (disjoint) {
       memset(gs.pending, 0, sizeof gs.pending);
     } else {
-      for (int k = 1; k <= MB_GS_RING; k++) {
-        int r = (gs.slot + k) % MB_GS_RING;  // (oldest first)
+      for (int k = 0; k < MB_GS_RING; k++) {
+        int r = (gs.slot + k) % MB_GS_RING;  // (oldest first: the slot next written is the one written longest ago)
         if (!gs.pending[r]) continue;
         GLuint avail = 0;
         gs.getuiv(gs.q[r][gs.n[r] - 1], GL_QUERY_RESULT_AVAILABLE_EXT, &avail);
         gs.calls++;
         if (!avail) break;
+        if (gs.pending[r] == 2) {
+          // (a frame not timed for its passes: its queries done with, the slot free)
+          gs.pending[r] = 0;
+          continue;
+        }
         double ms[MB_GS_N] = {0}, whole = 0.0;
         for (int i = 0; i < gs.n[r]; i++) {
           GLuint64 ns = 0;
@@ -9325,6 +9369,13 @@ static void gs_poll(void) {
           gs.calls++;
           ms[gs.stage[r][i]] += (double)ns / 1e6;
           whole += (double)ns / 1e6;
+        }
+        // (the timer disjoint while they were read: these let go with the rest)
+        glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);
+        gs.calls++;
+        if (disjoint) {
+          memset(gs.pending, 0, sizeof gs.pending);
+          break;
         }
         pthread_mutex_lock(&gs_mu);
         gs_cover_g += gs.slot_g[r];
@@ -9335,8 +9386,11 @@ static void gs_poll(void) {
         }
         gs_total += whole;
         if (whole > gs_total_worst) gs_total_worst = whole;
-        gs_passes += gs.n[r];
-        if (gs.n[r] > gs_passes_worst) gs_passes_worst = gs.n[r];
+        // (the passes: the queries but the swap's)
+        int passes = 0;
+        for (int i = 0; i < gs.n[r]; i++) passes += gs.stage[r][i] != MB_GS_SWAP;
+        gs_passes += passes;
+        if (passes > gs_passes_worst) gs_passes_worst = passes;
         gs_frames++;
         pthread_mutex_unlock(&gs_mu);
         gs.pending[r] = 0;
@@ -9349,6 +9403,15 @@ static void gs_poll(void) {
 // and a slot is free
 static void gs_frame_begin(void) {
   if (!gs.on || !gs_ready()) return;
+  if (gs.swap_open) {
+    // (the frame before never told swapped: a pause, a surface gone; its swap query ended, the frame not counted, its
+    // queries let be till the GPU is done with them)
+    gs.end(GL_TIME_ELAPSED_EXT);
+    gs.calls++;
+    gs.swap_open = 0;
+    gs.pending[gs.slot] = 2;
+    gs.slot = (gs.slot + 1) % MB_GS_RING;
+  }
   gs_poll();
   gs.count++;
   gs.timing = 0;
@@ -9359,45 +9422,69 @@ static void gs_frame_begin(void) {
   gs.timing = 1;
 }
 
-// (as the frame's GL work ends, gl_present_kept) its last query ended, its results to be taken. That is before the
-// surface is swapped: a tiler that runs the surface's pass only as it is swapped may count the pass's commands in main
-// and not its tiles' work, main then short (the stages' sum well short of the frame's true GPU time, the shortfall
-// growing with the pixels the pass drew)
+// (as the frame's GL work ends, gl_present_kept) its last stage's query ended; where the host says the swap, the swap
+// stage's begun (a tiler that runs the surface's pass only as it is swapped has that work there, not in main), else
+// its results to be taken
 static void gs_frame_end(void) {
   if (!gs.timing) return;
   if (gs.cur >= 0) {
     gs.end(GL_TIME_ELAPSED_EXT);
     gs.calls++;
   }
-  if (gs.n[gs.slot] > 0) {
-    gs.slot_g[gs.slot] = gs.cover_g;
-    gs.slot_u[gs.slot] = gs.cover_u;
-    gs.pending[gs.slot] = 1;
-    gs.slot = (gs.slot + 1) % MB_GS_RING;
-  }
   gs.timing = 0;
   gs.cur = -1;
+  if (gs.n[gs.slot] <= 0) return;
+  gs.slot_g[gs.slot] = gs.cover_g;
+  gs.slot_u[gs.slot] = gs.cover_u;
+  if (gs.swap_hook && gs.n[gs.slot] < MB_GS_QUERIES) {
+    // (what follows to the swap timed apart, ended as the host says the surface is swapped)
+    gs.stage[gs.slot][gs.n[gs.slot]] = MB_GS_SWAP;
+    gs.begin(GL_TIME_ELAPSED_EXT, gs.q[gs.slot][gs.n[gs.slot]++]);
+    gs.calls++;
+    gs.swap_open = 1;
+    return;
+  }
+  if (gs.swap_hook) {
+    // (no query left for the swap: the frame not counted, its stages short of a part)
+    gs.n[gs.slot] = 0;
+    return;
+  }
+  gs.pending[gs.slot] = 1;
+  gs.slot = (gs.slot + 1) % MB_GS_RING;
 }
 
-// What was timed since last taken, put back to none (any thread): `out` (20): frames timed, one in how many, then each
-// stage's ms and a frame's most (main, capture, blur, adaptive, layer, other), the stages summed and a frame's most, the
+// (the host, its drawing thread, right after the surface's swap returned, its context current) the frame timed's swap
+// stage ended, its results to be taken; nothing where no frame was timed
+static void gl_gpu_stages_swapped(void) {
+  if (!gs.swap_open) return;
+  gs.end(GL_TIME_ELAPSED_EXT);
+  gs.calls++;
+  gs.swap_open = 0;
+  gs.pending[gs.slot] = 1;
+  gs.slot = (gs.slot + 1) % MB_GS_RING;
+}
+
+// What was timed since last taken, put back to none (any thread): `out` (22): frames timed, one in how many, then each
+// stage's ms and a frame's most (main, capture, blur, adaptive, layer, other, swap: -1 where the host says no swap), the
+// stages summed and a frame's most, the
 // queries (passes switched) and a frame's most, the pixels the surface's pass drew of glass and of the rest (Mpx,
 // summed). Whether it times at all (0: unknown, `out` left alone).
 static int gl_gpu_stages_take(double *out) {
   if (!__atomic_load_n(&gs.on, __ATOMIC_ACQUIRE) || __atomic_load_n(&gs.ok, __ATOMIC_ACQUIRE) <= 0) return 0;
   pthread_mutex_lock(&gs_mu);
   out[0] = gs_frames;
-  out[1] = gs.every;
+  out[1] = gs_every_said;
   for (int st = 0; st < MB_GS_N; st++) {
     out[2 + st * 2] = gs_ms[st];
     out[3 + st * 2] = gs_worst[st];
   }
-  out[14] = gs_total;
-  out[15] = gs_total_worst;
-  out[16] = gs_passes;
-  out[17] = gs_passes_worst;
-  out[18] = gs_cover_g;
-  out[19] = gs_cover_u;
+  if (!gs.swap_hook) out[2 + MB_GS_SWAP * 2] = out[3 + MB_GS_SWAP * 2] = -1.0;
+  out[16] = gs_total;
+  out[17] = gs_total_worst;
+  out[18] = gs_passes;
+  out[19] = gs_passes_worst;
+  out[20] = gs_cover_g;
+  out[21] = gs_cover_u;
   gs_cover_g = gs_cover_u = 0.0;
   memset(gs_ms, 0, sizeof gs_ms);
   memset(gs_worst, 0, sizeof gs_worst);
@@ -10179,6 +10266,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           glBindBuffer(GL_ARRAY_BUFFER, vbo);
           glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)((size_t)(pieces + 1) * MB_INST * sizeof(float)),
                           MB_INST * sizeof(float), comp);
+          gs_cover_inst(comp, 0);
           draw_run(pieces + 1, 1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, stand_tex);
@@ -10255,6 +10343,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           glBindBuffer(GL_ARRAY_BUFFER, vbo);
           glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)((size_t)(pieces + 1) * MB_INST * sizeof(float)),
                           MB_INST * sizeof(float), comp);
+          gs_cover_inst(comp, 0);
           draw_run(pieces + 1, 1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, stand_tex);

@@ -301,6 +301,59 @@ test "p4 journal: HangSummary::worst_frame captures 30ms foreground frame over 6
 }
 
 ///|
+test "p4 journal: the worst frame's CPU time, its longest part by its kind's name, and its glyphs' time" {
+  let summaries : Array[HangSummary] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words(view::Live::Is("journal")) |> ignore }) |> ignore
+  })
+  t.draw()
+  journal_reset()
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let c = g()
+  probe_arrive_msgs_ms.v = 0.0
+  probe_msgs_ms.v = 0.0
+  c.t_build = 0.0
+  c.t_paint = 90.0
+  // a frame of 100 ms wall whose thread had 12 ms of CPU (held, not working); its parts: glyphs 30 ms, a part made at
+  // a place (its place never said) 55 ms, the tree's layout 4 ms
+  let notes : Array[(String, Double)] = [("paint glyphs", 30.0), ("part src/app/chat_row.pion:120", 55.0), ("tree layout", 4.0)]
+  journal_frame(c, 100.0, 180.0, 200.0, 205.0, cw=1000.0, c3=1012.0, c4=1013.0, frame_notes=Some(notes))
+  // a lighter frame after it: not the worst
+  journal_frame(c, 300.0, 310.0, 312.0, 313.0, cw=2000.0, c3=2011.0, c4=2011.5, frame_notes=Some([("svg raster", 8.0)]))
+  journal_said_shown(500.0)
+  p4_assert(summaries.length() == 1, "expected 1 HangSummary")
+  match summaries[0].worst_frame_why() {
+    Some(w) => {
+      p4_assert((w.cpu_ms - 12.0).abs() < 0.01, "cpu_ms the thread's: 12 of 100 ms wall, got \{w.cpu_ms}")
+      p4_assert(w.note == "part" && (w.note_ms - 55.0).abs() < 0.01, "the longest part by its kind: \{w.note} \{w.note_ms}")
+      p4_assert((w.glyph_ms - 30.0).abs() < 0.01, "the glyphs' 30 ms, got \{w.glyph_ms}")
+    }
+    None => p4_assert(false, "worst_frame_why must be Some")
+  }
+  match summaries[0].json() {
+    codec::Json::Object(o) => {
+      p4_assert(o.get("worst_cpu_ms") == Some(codec::Json::number(12.0)), "json worst_cpu_ms")
+      p4_assert(o.get("worst_note") == Some(codec::Json::string("part")), "json worst_note: the kind, never the place")
+      p4_assert(o.get("worst_note_ms") == Some(codec::Json::number(55.0)), "json worst_note_ms")
+      p4_assert(o.get("worst_glyph_ms") == Some(codec::Json::number(30.0)), "json worst_glyph_ms")
+      p4_assert(o.get("worst_frame_ms") == Some(codec::Json::number(100.0)), "json worst_frame_ms as before")
+    }
+    _ => p4_assert(false, "HangSummary::json must be Object")
+  }
+  // a host that says no CPU time: -1, not 0; a frame with no part told: "" and 0
+  journal_reset()
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  journal_frame(c, 600.0, 650.0, 660.0, 661.0)
+  journal_said_shown(800.0)
+  match summaries[1].worst_frame_why() {
+    Some(w) => p4_assert(w.cpu_ms == -1.0 && w.note == "" && w.note_ms == 0.0 && w.glyph_ms == 0.0, "unknown CPU -1, no part")
+    None => p4_assert(false, "worst_frame_why must be Some")
+  }
+  hang_summary_told(None)
+  t.dispose()
+}
+
+///|
 test "p4 journal: arrive_msgs deducted from tree and hand_msgs from build produces exact non-negative buckets" {
   let t = Tester::tree(fn(root : view::View) {
     root.box(fn(b) { b.words(view::Live::Is("buckets")) |> ignore }) |> ignore
@@ -322,15 +375,15 @@ test "p4 journal: arrive_msgs deducted from tree and hand_msgs from build produc
   for e in entries {
     match e {
       Entry::Work(w) =>
-        match w.what {
-          Done::Frame(f) => {
-            p4_assert((f.tree - 4.0).abs() < 0.01, "tree must be 9-5=4.0, got \{f.tree}")
-            p4_assert((f.messages - 6.0).abs() < 0.01, "messages must be 5+1=6.0, got \{f.messages}")
-            p4_assert((f.build - 2.0).abs() < 0.01, "build must be 3-1=2.0 (never negative!), got \{f.build}")
-            checked = true
-          }
-          _ => ()
+      match w.what {
+        Done::Frame(f) => {
+          p4_assert((f.tree - 4.0).abs() < 0.01, "tree must be 9-5=4.0, got \{f.tree}")
+          p4_assert((f.messages - 6.0).abs() < 0.01, "messages must be 5+1=6.0, got \{f.messages}")
+          p4_assert((f.build - 2.0).abs() < 0.01, "build must be 3-1=2.0 (never negative!), got \{f.build}")
+          checked = true
         }
+        _ => ()
+      }
       _ => ()
     }
   }
@@ -371,15 +424,15 @@ test "p4 journal: paint_frame and looks_frame preserve arrive_msgs while resetti
   while i >= 0 {
     match entries[i] {
       Entry::Work(w) =>
-        match w.what {
-          Done::Frame(f) => {
-            p4_assert((f.messages - 5.0).abs() < 0.01, "paint/looks frame must preserve 5ms arrive_msgs, got \{f.messages}")
-            p4_assert(f.build >= 0.0 && f.tree >= 0.0, "buckets must remain non-negative")
-            found = true
-            break
-          }
-          _ => ()
+      match w.what {
+        Done::Frame(f) => {
+          p4_assert((f.messages - 5.0).abs() < 0.01, "paint/looks frame must preserve 5ms arrive_msgs, got \{f.messages}")
+          p4_assert(f.build >= 0.0 && f.tree >= 0.0, "buckets must remain non-negative")
+          found = true
+          break
         }
+        _ => ()
+      }
       _ => ()
     }
     i = i - 1
@@ -559,11 +612,11 @@ test "p4 messages: ahead-promised bounded chunk commits atomically in one frame 
     for item in batch {
       match item {
         Some((j, _)) =>
-          if j == "old_a" {
-            saw_first = true
-          } else if j == "new_a" && saw_first {
-            voided_count.v += 1
-          }
+        if j == "old_a" {
+          saw_first = true
+        } else if j == "new_a" && saw_first {
+          voided_count.v += 1
+        }
         Option::None => ()
       }
     }
@@ -629,11 +682,11 @@ test "p4 messages: on_messages_supersede stops after 1 slow independent message 
     while i >= 0 {
       match batch[i] {
         Some((j, _)) =>
-          if j == "whole_a" {
-            whole_a_idx = i
-          } else if j == "delta_a" && whole_a_idx > i {
-            out[i] = whole_a_idx
-          }
+        if j == "whole_a" {
+          whole_a_idx = i
+        } else if j == "delta_a" && whole_a_idx > i {
+          out[i] = whole_a_idx
+        }
         Option::None => ()
       }
       i = i - 1

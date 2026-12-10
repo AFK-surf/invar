@@ -1360,6 +1360,8 @@ let summary_extras : signals::Ref[Array[(HangSummary, SummaryExtra)]] = signals:
 
 let journal_worst_frame : signals::Ref[Option[WorstFrame]] = signals::ref_new(Option::None)
 
+let journal_worst_why : signals::Ref[Option[WorstFrameWhy]] = signals::ref_new(Option::None)
+
 let journal_cap : Int = 1024
 
 let journal_floor_ms : Double = 1.0
