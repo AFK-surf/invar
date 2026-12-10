@@ -248,7 +248,7 @@ static gboolean on_tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
 // as that frame ends, its first picture on the screen the app's page drawn (at its size as laid out: drawn again in the
 // snapshot where that is another), not its ground for the page's first moments.
 static int window_held, window_shown, window_to_show;
-static int window_hidden = 0;
+static int window_hidden = 0;  // (also said in linux_life.h, whose bring_back clears it)
 typedef int32_t (*mb_window_close_fn)(void);
 static mb_window_close_fn window_close_cb = NULL;
 static int dark_pending = -1;
@@ -1450,10 +1450,27 @@ static void linux_attach_focus_blur(GtkWidget *win, int wid) {
   gtk_widget_add_controller(win, fc);
 }
 
+// Hide to tray (@hostapi.set_hide_to_tray): the first window minimized goes to the app's icon among the desktop's
+// (its StatusNotifierItem) instead, hidden; only while that icon is shown (linux_can_hide_to_tray, linux_life.h).
+static int hide_to_tray_enabled = 0;
+static guint minimize_to_tray_id = 0;
+static gboolean minimize_to_tray_cb(gpointer data);
+
+// whether the first window's surface is minimized now
+static int first_minimized(void) {
+  GtkWidget *w = win_slots[0].win;
+  GdkSurface *surf = w ? gtk_native_get_surface(GTK_NATIVE(w)) : NULL;
+  return surf && GDK_IS_TOPLEVEL(surf) && (gdk_toplevel_get_state(GDK_TOPLEVEL(surf)) & GDK_TOPLEVEL_STATE_MINIMIZED);
+}
+
 // (a window's is-active or visible changed, data its number: o the GtkWindow; or its surface's state, o the
 // GdkSurface: minimized or back)
 static void on_active(GObject *o, GParamSpec *p, gpointer data) {
   sync_windows_visible();
+  // (the first minimized by the desktop while the app hides to the tray: to its icon, once this notification is done)
+  if (!GTK_IS_WINDOW(o) && GPOINTER_TO_INT(data) == 0 && hide_to_tray_enabled && !minimize_to_tray_id &&
+      first_minimized())
+    minimize_to_tray_id = g_idle_add_full(G_PRIORITY_HIGH_IDLE, minimize_to_tray_cb, NULL, NULL);
   if (GTK_IS_WINDOW(o)) {
     int wid = GPOINTER_TO_INT(data);
     if (gtk_window_is_active(GTK_WINDOW(o))) {
@@ -1607,6 +1624,52 @@ static void on_win_realize(GtkWidget *w, gpointer data) {
 // the app's life: once for its person, put away to its icon, links, the network, sleep; and its updates
 #include "linux_life.h"
 #include "linux_update.h"
+
+void mb_host_window_hide(void);
+
+// What is on its way to hide the first window, called off as it is brought back (linux_life.h bring_back): a hide put
+// off past a snapshot (deferred_hide_cb), a minimize on its way to the tray (minimize_to_tray_cb); else either would
+// hide it again right after.
+static void first_hides_called_off(void) {
+  if (win_slots[0].defer_hide_id) {
+    g_source_remove(win_slots[0].defer_hide_id);
+    win_slots[0].defer_hide_id = 0;
+  }
+  win_slots[0].defer_hide = 0;
+  if (minimize_to_tray_id) {
+    g_source_remove(minimize_to_tray_id);
+    minimize_to_tray_id = 0;
+  }
+}
+static void (*life_before_bring_back)(void) = first_hides_called_off;
+
+// The first window minimized while the app hides to the tray: hidden to its icon instead (1, back as it was, not
+// minimized, once shown again); else 0, minimized as before (no icon to come back by: never out of reach).
+static int linux_minimize_to_tray(void) {
+  if (!win_slots[0].win || !mb_tray_minimize_to_tray(hide_to_tray_enabled, linux_can_hide_to_tray(), 1)) return 0;
+  fprintf(stdout, "linux: minimized, to its icon\n");
+  fflush(stdout);
+  if (first_minimized()) gtk_window_unminimize(GTK_WINDOW(win_slots[0].win));
+  mb_host_window_hide();
+  // (put away, not hidden by the app: its icon or the app brings it back, as put_away's; tray_hidden marked by it)
+  window_hidden = 0;
+  return 1;
+}
+
+static gboolean minimize_to_tray_cb(gpointer data) {
+  (void)data;
+  minimize_to_tray_id = 0;
+  if (first_minimized() && gtk_widget_get_visible(win_slots[0].win)) linux_minimize_to_tray();
+  return G_SOURCE_REMOVE;
+}
+
+// Whether the first window minimized goes to the app's icon (@hostapi.set_hide_to_tray): turned on, one already
+// minimized goes to it now; turned off, one hidden there stays till the icon (or the app) brings it back.
+void mb_host_set_hide_to_tray(int32_t enabled) {
+  hide_to_tray_enabled = enabled ? 1 : 0;
+  if (enabled && win_slots[0].win && gtk_widget_get_visible(win_slots[0].win) && first_minimized())
+    linux_minimize_to_tray();
+}
 
 // ---- the system's settings: its colours, its words' size and face, its animations ----
 
@@ -2870,6 +2933,18 @@ void mb_host_window_center(void) {}
 static gboolean deferred_hide_cb(gpointer data);
 
 void mb_host_window_hide(void) {
+  if (hide_to_tray_enabled && win_slots[0].win && !window_run()) {
+    int how = mb_tray_hide_on_hide(1, linux_can_hide_to_tray(), gtk_widget_get_visible(win_slots[0].win));
+    // (no icon to come back by: minimized instead, never out of reach; mb_host_window_show restores it)
+    if (how == MB_TRAY_HIDE_MINIMIZE) {
+      fprintf(stdout, "linux: hidden with no icon to come back by, minimized\n");
+      fflush(stdout);
+      window_hidden = 0;
+      gtk_window_minimize(GTK_WINDOW(win_slots[0].win));
+      return;
+    }
+    if (how == MB_TRAY_HIDE_TO_TRAY) tray_hidden = 1;
+  }
   window_hidden = 1;
   mb_non_mod_keys_clear(&win_slots[0].phys_non_mod_keys);
   if (win_slots[0].win) {
@@ -2907,11 +2982,13 @@ void mb_host_window_show(void) {
   }
   int was_hidden = window_hidden;
   window_hidden = 0;
-  if (win_slots[0].win && (was_hidden || !gtk_widget_get_visible(win_slots[0].win))) {
+  int minimized = win_slots[0].win && first_minimized();
+  if (win_slots[0].win && (was_hidden || !gtk_widget_get_visible(win_slots[0].win) || minimized)) {
     if (window_held && !window_shown) {
       window_to_show = 0;
       window_shown = 1;
     }
+    if (minimized) gtk_window_unminimize(GTK_WINDOW(win_slots[0].win));
     bring_back();
     linux_apply_x11_frame(0);
     sync_windows_visible();
@@ -3249,6 +3326,7 @@ void mb_host_window_drag(void) {
 // linux_life.h); no Snap Layouts here (window_snap, window_snap_state: Windows').
 void mb_host_window_act(int32_t what) {
   if (!ws->win) return;
+  if (what == 1 && win_active == 0 && linux_minimize_to_tray()) return;
   if (what == 1) gtk_window_minimize(GTK_WINDOW(ws->win));
   else if (what == 2 && gtk_window_is_maximized(GTK_WINDOW(ws->win))) gtk_window_unmaximize(GTK_WINDOW(ws->win));
   else if (what == 2) gtk_window_maximize(GTK_WINDOW(ws->win));

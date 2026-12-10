@@ -177,6 +177,34 @@ static int fake_app_active = -1;
 }
 @end
 
+// The first window as hide to tray sees it (an MBWindow: its miniaturize: is the host's), shown or minimized as a test
+// says, ordered out and front without the window server.
+@interface MockTrayWindow : MBWindow
+@property(nonatomic) BOOL mockVisible;
+@property(nonatomic) BOOL mockMini;
+@property(nonatomic) int orderOutCalls;
+@property(nonatomic) int makeKeyCalls;
+@end
+@implementation MockTrayWindow
+- (BOOL)isVisible { return self.mockVisible; }
+- (BOOL)isMiniaturized { return self.mockMini; }
+- (NSWindowOcclusionState)occlusionState { return self.mockVisible ? NSWindowOcclusionStateVisible : 0; }
+- (void)makeKeyAndOrderFront:(id)sender {
+  (void)sender;
+  self.makeKeyCalls++;
+  self.mockVisible = YES;
+}
+- (void)orderOut:(id)sender {
+  (void)sender;
+  self.orderOutCalls++;
+  self.mockVisible = NO;
+}
+- (void)deminiaturize:(id)sender {
+  (void)sender;
+  self.mockMini = NO;
+}
+@end
+
 // Minimal runtime and renderer/views stubs for linking mac_app.m without the Pion runtime or GPU swapchain.
 moonbit_string_t moonbit_make_string_raw(int32_t size) {
   int32_t n = size > 0 ? size : 0;
@@ -3321,6 +3349,297 @@ static void test_mac_system_tip(MBView *v0, MBWinSlot *s0) {
   mb_cb = saved_cb;
 }
 
+// Hide to tray (@hostapi.set_hide_to_tray): the first window minimized goes to the tray (no Genie), the app out of the
+// Dock only once the window is ordered out (after a full-screen exit), back in it as the window is brought back; the
+// tray's panel keeps it out; never without a tray icon; only the Dock exit it made is undone.
+static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
+  NSWindow *saved_win = s0.win;
+  BOOL saved_started = host_run_started;
+  int saved_embed = embed_mode;
+  int saved_pending = dock_visible_pending;
+  NSApplicationActivationPolicy saved_policy = NSApp.activationPolicy;
+  BOOL saved_bundle = fake_in_bundle;
+  BOOL had_tray = tray_item != nil;
+  if (!had_tray)
+    mb_host_menu_setup(mb_string_from_ns(
+        @"[{\"role\":\"tray\",\"macos\":true,\"title\":\"T\",\"items\":[{\"title\":\"Quit\",\"role\":\"quit\"}]}]"));
+  CHECK(tray_item != nil);
+  embed_mode = 0;
+  host_run_started = YES;
+  dock_visible_pending = -1;
+  fake_in_bundle = YES;
+  hide_to_tray_enabled = 0;
+  tray_demoted = NO;
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+
+  MockTrayWindow *mw = [[MockTrayWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
+                                                         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                                                   NSWindowStyleMaskMiniaturizable
+                                                           backing:NSBackingStoreBuffered
+                                                             defer:YES];
+  mw.delegate = app_delegate;
+  s0.win = mw;
+  void (^reset)(void) = ^{
+    mw.mockVisible = YES;
+    mw.mockMini = NO;
+    mw.orderOutCalls = 0;
+    cancel_pending_hide(s0);
+    window_hidden = 0;
+    put_away_at = 0;
+  };
+
+  // a. Off (the default): minimize is the system's; nothing leaves the Dock.
+  reset();
+  CHECK(mac_minimize_to_tray(mw) == NO);
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular);
+
+  // b. Turned on with the window shown: nothing changes yet.
+  mb_host_set_hide_to_tray(1);
+  CHECK(hide_to_tray_enabled == 1);
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular && tray_demoted == NO);
+
+  // c. Minimized (MBWindow miniaturize:): ordered out instead, then Accessory.
+  [mw miniaturize:nil];
+  CHECK(mw.orderOutCalls == 1 && mw.mockVisible == NO && mw.mockMini == NO);
+  CHECK(window_hidden == 1);
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyAccessory && tray_demoted == YES);
+  // only the first window: another window of the run minimizes as before
+  {
+    MockStateWindow *ow = [[MockStateWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100)
+                                                             styleMask:NSWindowStyleMaskTitled
+                                                               backing:NSBackingStoreBuffered
+                                                                 defer:YES];
+    CHECK(mac_minimize_to_tray(ow) == NO);
+  }
+
+  // d. The tray's panel brought front keeps the app out of the Dock.
+  MBWinSlot *ps = [MBWinSlot new];
+  ps.wid = 7;
+  ps.panel = YES;
+  MockFullScreenWindow *pw = [[MockFullScreenWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 200)
+                                                                     styleMask:NSWindowStyleMaskBorderless
+                                                                       backing:NSBackingStoreBuffered
+                                                                         defer:YES];
+  ps.win = pw;
+  ps.view = v0;
+  win_slots[@7] = ps;
+  bring_slot_front(ps);
+  CHECK(pw.mockVisible == YES);
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyAccessory && tray_demoted == YES);
+  [win_slots removeObjectForKey:@7];
+
+  // e. Brought back (tray, notification, link): Regular before ordered front, window_hidden cleared, and the
+  // activation asked again on the next turn of the run loop.
+  bring_back();
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular && tray_demoted == NO);
+  CHECK(mw.mockVisible == YES && window_hidden == 0);
+  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  CHECK(mw.mockVisible == YES);
+
+  // f. Closed (an app bundle's put away): ordered out, then Accessory; a regular window beside it shown keeps the Dock.
+  reset();
+  MBWinSlot *rs = [MBWinSlot new];
+  rs.wid = 8;
+  MockFullScreenWindow *rw = [[MockFullScreenWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 200)
+                                                                     styleMask:NSWindowStyleMaskTitled
+                                                                       backing:NSBackingStoreBuffered
+                                                                         defer:YES];
+  rw.mockVisible = YES;
+  rs.win = rw;
+  rs.view = v0;
+  win_slots[@8] = rs;
+  CHECK([app_delegate windowShouldClose:mw] == NO);
+  CHECK(mw.orderOutCalls == 1 && put_away_at != 0);
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular && tray_demoted == NO);
+  [win_slots removeObjectForKey:@8];
+  bring_back();
+  reset();
+  CHECK([app_delegate windowShouldClose:mw] == NO);
+  CHECK(mw.orderOutCalls == 1);
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyAccessory && tray_demoted == YES);
+
+  // g. Turned off while in the tray: back in the Dock at once, the window left hidden.
+  mb_host_set_hide_to_tray(0);
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular && tray_demoted == NO);
+  CHECK(mw.mockVisible == NO);
+  CHECK(mac_minimize_to_tray(mw) == NO);
+
+  // h. Turned on with the window already hidden: to the tray now. set_dock_visible(false) then makes Accessory the
+  // app's own: brought back, it stays out of the Dock.
+  mb_host_set_hide_to_tray(1);
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyAccessory && tray_demoted == YES);
+  mb_host_set_dock_visible(0);
+  CHECK(tray_demoted == NO);
+  bring_back();
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyAccessory);
+  mb_host_set_dock_visible(1);
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular);
+  dock_visible_pending = -1;
+
+  // i. Turned on with the window minimized: out of the Dock's minimized windows (ordered out), then Accessory.
+  reset();
+  mb_host_set_hide_to_tray(0);
+  mw.mockMini = YES;
+  mb_host_set_hide_to_tray(1);
+  CHECK(mw.orderOutCalls == 1 && window_hidden == 1);
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyAccessory && tray_demoted == YES);
+  bring_back();
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular && mw.mockMini == NO && mw.mockVisible == YES);
+
+  // j. No tray icon: minimize stays the system's, a hidden window keeps the Dock (never out of reach).
+  reset();
+  NSStatusItem *saved_tray = tray_item;
+  tray_item = nil;
+  CHECK(mac_minimize_to_tray(mw) == NO);
+  mb_host_window_hide();
+  CHECK(mw.orderOutCalls == 1);
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular && tray_demoted == NO);
+  tray_item = saved_tray;
+  bring_back();
+
+  // k. Full screen: closed, the Dock left only after the window has left its Space and is ordered out.
+  reset();
+  MockFullScreenWindow *fw = [[MockFullScreenWindow alloc]
+      initWithContentRect:NSMakeRect(0, 0, 400, 300)
+                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
+                  backing:NSBackingStoreBuffered
+                    defer:YES];
+  fw.delegate = app_delegate;
+  fw.mockVisible = YES;
+  fw.mockFullScreen = YES;
+  s0.win = fw;
+  s0.fullScreenOn = YES;
+  s0.fullScreenEntering = NO;
+  s0.fullScreenExiting = NO;
+  CHECK([app_delegate windowShouldClose:fw] == NO);
+  CHECK(fw.toggleFullScreenCalls == 1 && fw.orderOutCalls == 0);
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular && tray_demoted == NO);
+  // (a turn on mid-exit waits for it too)
+  mb_host_set_hide_to_tray(1);
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular);
+  fw.mockFullScreen = NO;
+  [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidExitFullScreenNotification object:fw];
+  CHECK(fw.orderOutCalls == 1);
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyAccessory && tray_demoted == YES);
+  bring_back();
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular && tray_demoted == NO);
+  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+
+  // m. A regular window of the run shown while the first is in the tray (window_set_visible): the Dock back first; the
+  // last such hidden again: out of it again. A panel shown so leaves the app out of the Dock.
+  reset();
+  s0.win = mw;
+  s0.fullScreenOn = NO;
+  mb_host_window_hide();
+  CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyAccessory && tray_demoted == YES);
+  {
+    MBWinSlot *ms = [MBWinSlot new];
+    ms.wid = 9;
+    MockFullScreenWindow *mwin = [[MockFullScreenWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 200)
+                                                                         styleMask:NSWindowStyleMaskTitled
+                                                                           backing:NSBackingStoreBuffered
+                                                                             defer:YES];
+    ms.win = mwin;
+    ms.view = v0;
+    win_slots[@9] = ms;
+    MBWinSlot *pp = [MBWinSlot new];
+    pp.wid = 10;
+    pp.panel = YES;
+    MockFullScreenWindow *pwin = [[MockFullScreenWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 200)
+                                                                         styleMask:NSWindowStyleMaskBorderless
+                                                                           backing:NSBackingStoreBuffered
+                                                                             defer:YES];
+    pp.win = pwin;
+    pp.view = v0;
+    win_slots[@10] = pp;
+    BOOL held = v0.held;
+    v0.held = NO;
+    mb_host_window_set_visible(10, 1);
+    CHECK(pwin.mockVisible == YES);
+    CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyAccessory && tray_demoted == YES);
+    mb_host_window_set_visible(9, 1);
+    CHECK(mwin.mockVisible == YES);
+    CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular && tray_demoted == NO);
+    mb_host_window_set_visible(9, 0);
+    CHECK(mwin.mockVisible == NO);
+    CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyAccessory && tray_demoted == YES);
+    // (closed instead: the same)
+    mb_host_window_set_visible(9, 1);
+    CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular);
+    mwin.mockVisible = NO;
+    win_closed(9);
+    CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyAccessory && tray_demoted == YES);
+    mb_host_window_set_visible(10, 0);
+    [win_slots removeObjectForKey:@10];
+
+    // n. Brought back from the tray: the second activation a turn later fronts the first again, unless another window
+    // was brought front after it (front_gen).
+    mw.makeKeyCalls = 0;
+    // (a block queued after bring_back's has run once this one has: the main queue is FIFO)
+    void (^drain_main)(void) = ^{
+      __block BOOL drained = NO;
+      dispatch_async(dispatch_get_main_queue(), ^{ drained = YES; });
+      pump_until(^BOOL { return drained; }, 5.0);
+      CHECK(drained);
+    };
+    bring_back();
+    CHECK(mw.makeKeyCalls == 1);
+    drain_main();
+    CHECK(mw.makeKeyCalls == 2);
+    mb_host_window_hide();
+    CHECK(tray_demoted == YES);
+    win_slots[@9] = ms;
+    mwin.mockVisible = NO;
+    mw.makeKeyCalls = 0;
+    bring_back();
+    mb_host_window_set_visible(9, 1);
+    drain_main();
+    CHECK(mw.makeKeyCalls == 1);
+    mwin.mockVisible = NO;
+    [win_slots removeObjectForKey:@9];
+    v0.held = held;
+  }
+
+  // o. window_show on a minimized first window: deminiaturized and fronted.
+  reset();
+  mb_host_set_hide_to_tray(0);
+  mw.mockMini = YES;
+  mb_host_window_show();
+  CHECK(mw.mockMini == NO && mw.mockVisible == YES);
+  mb_host_set_hide_to_tray(1);
+
+  // l. The tray icon taken away while the window is in the tray: back in the Dock, whose icon brings it back.
+  if (!had_tray) {
+    reset();
+    s0.win = mw;
+    mb_host_window_hide();
+    CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyAccessory && tray_demoted == YES);
+    mb_host_menu_setup(mb_string_from_ns(@"[]"));
+    CHECK(tray_item == nil);
+    CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular && tray_demoted == NO);
+    bring_back();
+  }
+
+  fw.delegate = nil;
+  mw.delegate = nil;
+  s0.win = saved_win;
+  s0.fullScreenOn = NO;
+  cancel_pending_hide(s0);
+  window_hidden = 0;
+  put_away_at = 0;
+  hide_to_tray_enabled = 0;
+  tray_demoted = NO;
+  host_run_started = saved_started;
+  embed_mode = saved_embed;
+  dock_visible_pending = saved_pending;
+  fake_in_bundle = saved_bundle;
+  [NSApp setActivationPolicy:saved_policy];
+  // (the app left inactive as it was found: bring_back activates it, and the tests after this one read whether real
+  // pointer events reach a window, mac_system_tip's probe, by that)
+  [NSApp deactivate];
+  pump_until(^BOOL { return !NSApp.isActive; }, 2.0);
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   g_self_exe_path = (argc > 0 && argv && argv[0]) ? argv[0] : NULL;
@@ -3905,6 +4224,10 @@ int main(int argc, char **argv) {
       s0.win = w0;
       fake_in_bundle = NO;
     }
+
+    // 6z. Hide to tray: minimize / close to the tray icon, Accessory only after the window is out, Regular back.
+    crash_stage = 60;
+    test_hide_to_tray(v0, s0);
 
     // 7. Paired hardware/logical key-up emission (MB_OUTSIDE_KEY_UP = 19) via MBView keyDown -> mb_window_send_event_pre.
     {

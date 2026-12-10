@@ -575,6 +575,9 @@ static void bring_back(void) {
   }
   ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
   SetForegroundWindow(hwnd);
+  // (hidden by the app before, mb_host_window_hide, or to the tray: shown again now, as mb_host_window_show has it)
+  window_hidden = 0;
+  tray_hidden = 0;
   if (put_away_at) {
     say_shown(put_away_at);
     put_away_at = 0;
@@ -596,8 +599,9 @@ static int put_away(void) {
   if (window_run()) return 0;
   if (!*app_id()) {
     int beside = 0;
+    // (a window beside it on the screen: not a tray panel hidden till its icon is clicked)
     for (int k = 1; k < MB_WINS; k++)
-      if (win_slots[k].h) beside = 1;
+      if (win_slots[k].h && IsWindowVisible(win_slots[k].h)) beside = 1;
     if (!beside) return 0;
     fprintf(stdout, "win: closed, hidden while a window beside it is open\n");
     fflush(stdout);
@@ -607,7 +611,7 @@ static int put_away(void) {
     return 1;
   }
   place_keep();
-  if (!tray_on) {
+  if (!win_can_hide_to_tray()) {
     fprintf(stdout, "win: put away, minimized (no notification area)\n");
     fflush(stdout);
     ShowWindow(hwnd, SW_MINIMIZE);
@@ -617,6 +621,7 @@ static int put_away(void) {
   fflush(stdout);
   ShowWindow(hwnd, SW_HIDE);
   if (!put_away_at) put_away_at = GetTickCount64();
+  tray_hidden = 1;
   tell_state();
   return 1;
 }
@@ -1018,6 +1023,35 @@ static void tray_put_ex(int force) {
 }
 
 static void tray_put(void) { tray_put_ex(0); }
+
+// Whether the first window can go to the icon in the notification area: the icon is there (put again once where it
+// went, Explorer's restart missed), in the run of the app's own (not a window run of its own).
+static int win_can_hide_to_tray(void) {
+  if (window_run() || !hwnd) return 0;
+  if (!tray_on && (*app_id() || tray_left_event)) tray_put_ex(tray_left_event);
+  return tray_on != 0;
+}
+
+// The first window minimized while the app hides to the tray (@hostapi.set_hide_to_tray): hidden to its icon instead,
+// off the taskbar, its placement kept (1); else 0, minimized as before.
+static int win_minimize_to_tray(void) {
+  if (!hwnd || !mb_tray_minimize_to_tray(hide_to_tray_enabled, hide_to_tray_enabled && win_can_hide_to_tray(), 1))
+    return 0;
+  fprintf(stdout, "win: minimized, to its icon in the notification area\n");
+  fflush(stdout);
+  place_keep();
+  mb_host_window_hide();
+  return 1;
+}
+
+// Whether the first window minimized goes to the icon in the notification area (@hostapi.set_hide_to_tray): turned on,
+// one already minimized goes to it now (off the taskbar); turned off, one in the tray stays there till its icon (or the
+// app) brings it back, only minimizing from then on being as before.
+void mb_host_set_hide_to_tray(int32_t enabled) {
+  hide_to_tray_enabled = enabled ? 1 : 0;
+  if (!enabled || !hwnd) return;
+  if (IsIconic(hwnd) && IsWindowVisible(hwnd) && win_can_hide_to_tray()) mb_host_window_hide();
+}
 
 static void tray_gone(void) {
   if (tray_on) Shell_NotifyIconW(NIM_DELETE, &tray);
@@ -1714,9 +1748,25 @@ static void life_start(const WCHAR *title) {
 static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
   if (taskbar_created && msg == taskbar_created) {
     tray_put_ex(tray_left_event);
+    // (the icon not put again while the first is hidden to it: back on the taskbar, minimized, never out of reach)
+    if (hwnd && mb_tray_lost_restores(tray_on, tray_hidden, IsWindowVisible(hwnd) != 0)) {
+      fprintf(stdout, "win: no icon in the notification area again, minimized to the taskbar\n");
+      fflush(stdout);
+      ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+      window_hidden = 0;
+      tray_hidden = 0;
+      tell_state();
+    }
     return 0;
   }
   switch (msg) {
+    // minimized (its button, the taskbar's, the system menu's) while the app hides to the tray: to its icon instead
+    case WM_SYSCOMMAND:
+      if ((wp & 0xFFF0) == SC_MINIMIZE && win_minimize_to_tray()) {
+        *r = 0;
+        return 1;
+      }
+      return 0;
     case WM_CLOSE:
       if (window_close_cb && !window_close_cb()) {
         *r = 0;

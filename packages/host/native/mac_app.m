@@ -433,6 +433,19 @@ static BOOL window_is_full_screen(NSWindow *w);
 static void cancel_pending_hide(MBWinSlot *slot);
 static void slot_revealed(MBWinSlot *slot);
 static void hide_window_safely(NSWindow *w, MBWinSlot *slot, BOOL record_put_away);
+// Hide to tray (@hostapi.set_hide_to_tray): the first window minimized or put away goes to the tray icon, and the app
+// leaves the Dock (Accessory) while that window is out of sight, coming back to it (Regular) as the window is brought
+// back. tray_demoted: the Dock left by this alone, what bring_back undoes (never the app's own Accessory:
+// set_dock_visible(false), LSUIElement).
+static int hide_to_tray_enabled = 0;
+static BOOL tray_demoted = NO;
+static BOOL mac_can_hide_to_tray(void);
+static BOOL mac_minimize_to_tray(NSWindow *w);
+static void mac_tray_demote(void);
+static BOOL mac_tray_promote(void);
+static void mac_sync_tray_dock_policy(void);
+// (each window brought front bumps it: bring_back's second activation, a turn later, only while none came after it)
+static uint64_t front_gen;
 static void pause_all_links(void);
 static void rebind_all_links(void);
 static void trim_all_renders(void);
@@ -2455,6 +2468,12 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
   if (mb_window_send_event_pre(self, e)) return;
   [super sendEvent:e];
 }
+// The first window minimized (its button, Cmd+M, a double click on its title bar, the app's own) goes to the tray icon
+// instead while the app hides to it (mac_minimize_to_tray): no Genie into the Dock first, the window gone after.
+- (void)miniaturize:(id)sender {
+  if (mac_minimize_to_tray(self)) return;
+  [super miniaturize:sender];
+}
 // A scripted run's window keeps the size it was given (MBUI_WIN) on a screen shorter than it (a virtual machine's):
 // AppKit would shrink it to the screen, and the run's page would not be the one its test replays (a 390×844 phone's).
 // Borderless overlay windows also keep exact caller-specified coordinates (e.g. `screen_work_area()`).
@@ -2654,7 +2673,7 @@ void mb_host_window_show(void) {
   window_hidden = 0;
   cancel_pending_hide(win_slots[@0]);
   NSWindow *w = win_slots[@0].win ?: the_view.window;
-  if (w && (was_hidden || !w.isVisible)) {
+  if (w && (was_hidden || !w.isVisible || w.isMiniaturized)) {
     if (window_held && !window_shown) {
       window_shown = YES;
       window_to_show = NO;
@@ -3067,6 +3086,10 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   slot.revealing = YES;
   slot_revealed(slot);
   cancel_pending_hide(slot);
+  front_gen++;
+  // (a window of the run's own shown while the first is in the tray: the app back in the Dock first; a panel leaves it
+  // out)
+  if (!slot.panel && !slot.embedded) mac_tray_promote();
   if (slot.view.held) {
     // Non-reentrant reveal: let the view's own frame pass run held_shown().
     mac_apply_slot_level(slot);
@@ -3481,6 +3504,8 @@ static void win_closed(int wid) {
   mb_views_forget(wid);
   mb_render_forget(wid);
   if (!embed_mode && !in_bundle() && !window_run() && win_slots.count == 1 && !win_slots[@0].win.visible) exit(0);
+  // (the last window shown beside the first in the tray closed: the app out of the Dock again)
+  mac_sync_tray_dock_policy();
   tell_state();
   dispatch_async(dispatch_get_main_queue(), ^{
     if (outside_cb) outside_cb(MB_OUTSIDE_WINDOW, wid, -1);
@@ -3789,6 +3814,7 @@ static int window_state_bits(NSWindow *w) {
 
 static int32_t mac_focus_window_no_activate(MBWinSlot *slot) {
   if (!slot || !slot.win) return 0;
+  front_gen++;
   slot.hiddenByApp = NO;
   cancel_pending_hide(slot);
   if (slot.win.miniaturized) [slot.win deminiaturize:nil];
@@ -4108,6 +4134,9 @@ static void finish_window_hide(NSWindow *w, MBWinSlot *slot, BOOL record_put_awa
   }
   if (wid == 0 && record_put_away && !put_away_at) put_away_at = MB_HOST_MONO_NS() ?: 1;
   tell_state();
+  // (out of the Dock only now: after a full-screen window has left its Space and is ordered out; or the last window
+  // shown beside the first in the tray hidden)
+  mac_sync_tray_dock_policy();
 }
 
 // Ordering out an NSWindow while macOS keeps it in a native full-screen Space leaves the user stranded on a black
@@ -4208,6 +4237,10 @@ static void full_screen_did_fail_exit(NSWindow *w) {
 
 static void bring_slot_front(MBWinSlot *slot) {
   if (!slot || !slot.win) return;
+  // (a window of the run's own brought out while the first is in the tray: the app back in the Dock with it; the tray's
+  // panel leaves it out)
+  front_gen++;
+  if (!slot.panel && !slot.embedded) mac_tray_promote();
   if (slot.win.miniaturized) [slot.win deminiaturize:nil];
   if (!slot.win.isVisible || slot.win.isMiniaturized || (slot.win.occlusionState & NSWindowOcclusionStateVisible) == 0)
     slot.revealing = YES;
@@ -4228,6 +4261,9 @@ static void bring_back(void) {
   // (the first's, whichever window is in place: asked from one beside it, op 2 with wid 0)
   NSWindow *w = win_slots[@0].win ?: the_view.window;
   if (!w) return;
+  // (back in the Dock first, as it left it to the tray: a window ordered front in an Accessory app gets no Dock icon)
+  BOOL promoted = mac_tray_promote();
+  uint64_t gen = ++front_gen;
   cancel_pending_hide(win_slots[@0]);
   if (win_slots[@0] && (!w.isVisible || w.isMiniaturized || (w.occlusionState & NSWindowOcclusionStateVisible) == 0))
     win_slots[@0].revealing = YES;
@@ -4238,6 +4274,17 @@ static void bring_back(void) {
   [w makeKeyAndOrderFront:nil];
   mb_views_set_window_visible(0, 1);
   [NSApp activateIgnoringOtherApps:YES];
+  if (promoted) {
+    // (the window server takes the change of policy over a turn of the run loop and can drop the activation asked in
+    // the same one: asked again on the next)
+    __weak NSWindow *weak_w = w;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      NSWindow *ww = weak_w;
+      if (!ww || window_hidden || !ww.isVisible || front_gen != gen) return;
+      [NSApp activateIgnoringOtherApps:YES];
+      [ww makeKeyAndOrderFront:nil];
+    });
+  }
   if (put_away_at) {
     say_shown(put_away_at);
     put_away_at = 0;
@@ -4811,10 +4858,14 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
     }
     made_tray_menu = tmenu;
     made_tray_items = titems;
+    // (a tray icon given while the first window is already out of sight, started hidden: to it now)
+    if (window_hidden) mac_tray_demote();
   } else if (tray_item) {
     tray_left_event = NO;
     [NSStatusBar.systemStatusBar removeStatusItem:tray_item];
     tray_item = nil;
+    // (no tray icon to bring the window back by: the app back in the Dock, whose icon does)
+    mac_tray_promote();
     tray_base_image = nil;
     tray_base_title = nil;
     tray_top_line = nil;
@@ -5350,7 +5401,11 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     BOOL accessory = dock_visible_pending >= 0
                          ? (dock_visible_pending == 0)
                          : [[NSBundle.mainBundle objectForInfoDictionaryKey:@"LSUIElement"] boolValue];
-    [NSApp setActivationPolicy:(latency_run() || accessory) ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
+    // (started out of sight to a tray icon given before the run: in the tray from the start, no Dock icon shown first)
+    BOOL to_tray = !accessory && !latency_run() && !embed_mode && window_hidden && hide_to_tray_enabled && tray_item;
+    [NSApp setActivationPolicy:(latency_run() || accessory || to_tray) ? NSApplicationActivationPolicyAccessory
+                                                                      : NSApplicationActivationPolicyRegular];
+    if (to_tray) tray_demoted = YES;
     host_run_started = YES;
     if (latency_run())
       [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical
@@ -5499,6 +5554,8 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     if (!latency_run() && !window_hidden && !accessory) [NSApp activateIgnoringOtherApps:YES];
     // closed, the program ends (an app's bundle's window is put away instead: MBAppDelegate windowShouldClose)
     w.delegate = app_delegate;
+    // (started out of sight with a tray icon given before the run: in the tray, out of the Dock)
+    if (window_hidden) mac_tray_demote();
     [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillCloseNotification
                                                       object:w
                                                        queue:nil
@@ -6059,6 +6116,8 @@ int32_t mb_host_open_url(moonbit_string_t s) {
 void mb_host_set_dock_visible(int32_t visible) {
   if (embed_mode || latency_run()) return;
   dock_visible_pending = visible ? 1 : 0;
+  // (the app's own say from now on: hide to tray no longer puts it back in the Dock)
+  tray_demoted = NO;
   // Never mutate an embedding host's NSApp before mb_host_run() claims standalone app ownership.
   if (!host_run_started || !NSApp) return;
   NSApplicationActivationPolicy want =
@@ -6073,6 +6132,81 @@ void mb_host_set_dock_visible(int32_t visible) {
       [prevKey makeKeyAndOrderFront:nil];
     }
   }
+}
+
+// Hide to tray: only with a tray icon to bring the window back by, in a run of the app's own (not embedded, not
+// measuring latency).
+static BOOL mac_can_hide_to_tray(void) {
+  return !embed_mode && !latency_run() && host_run_started && NSApp && tray_item != nil;
+}
+
+// The first window minimized while the app hides to the tray: put away to it instead (YES), else minimized (NO).
+static BOOL mac_minimize_to_tray(NSWindow *w) {
+  if (!w || win_of(w) != 0 || !hide_to_tray_enabled || !mac_can_hide_to_tray()) return NO;
+  mb_host_window_hide();
+  return YES;
+}
+
+// The first window out of sight (ordered out, no full-screen exit pending) and no other window of the app's shown: the
+// app out of the Dock, to its tray icon.
+static void mac_tray_demote(void) {
+  if (!hide_to_tray_enabled || !mac_can_hide_to_tray()) return;
+  MBWinSlot *s0 = win_slots[@0];
+  NSWindow *w = s0.win ?: the_view.window;
+  if (!w || w.isVisible || (s0 && s0.hideAfterFullScreenExit)) return;
+  for (NSNumber *k in win_slots) {
+    MBWinSlot *o = win_slots[k];
+    if (k.intValue == 0 || o.panel || o.embedded || !o.win) continue;
+    if (o.win.isVisible && !o.win.isMiniaturized) return;
+  }
+  if (NSApp.activationPolicy != NSApplicationActivationPolicyRegular) return;
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+  tray_demoted = YES;
+}
+
+// The Dock as the windows are now (one source for every change of them): out while the first is in the tray and no
+// other regular window is shown (mac_tray_demote's own test), back in once one is (a panel never counts; only a Dock
+// exit hide to tray made is undone: mac_tray_promote).
+static void mac_sync_tray_dock_policy(void) {
+  if (!tray_demoted && !hide_to_tray_enabled) return;
+  BOOL shown = NO;
+  for (NSNumber *k in win_slots) {
+    MBWinSlot *o = win_slots[k];
+    if (o.panel || o.embedded || !o.win) continue;
+    if (o.win.isVisible && !o.win.isMiniaturized && !(k.intValue == 0 && window_hidden)) shown = YES;
+  }
+  if (shown) mac_tray_promote();
+  else mac_tray_demote();
+}
+
+// Back in the Dock where hide to tray took the app out of it: YES when the policy changed now.
+static BOOL mac_tray_promote(void) {
+  if (!tray_demoted) return NO;
+  tray_demoted = NO;
+  if (embed_mode || latency_run() || !NSApp) return NO;
+  if (NSApp.activationPolicy == NSApplicationActivationPolicyRegular) return NO;
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+  return YES;
+}
+
+// Whether the first window minimized or put away goes to the tray icon (@hostapi.set_hide_to_tray): turned on, a
+// window already minimized or hidden goes to it now; turned off, the app is back in the Dock (its window left hidden,
+// brought back by the Dock's icon or the tray's).
+void mb_host_set_hide_to_tray(int32_t enabled) {
+  hide_to_tray_enabled = enabled ? 1 : 0;
+  if (!enabled) {
+    mac_tray_promote();
+    return;
+  }
+  if (!mac_can_hide_to_tray()) return;
+  NSWindow *w = win_slots[@0].win ?: the_view.window;
+  if (!w) return;
+  // (minimized: out of the Dock's minimized windows too, ordered out, then Accessory as finish_window_hide has it)
+  if (w.isMiniaturized) {
+    mb_host_window_hide();
+    return;
+  }
+  if (window_hidden || !w.isVisible) mac_tray_demote();
 }
 
 static NSString *mac_permission_settings_url(int32_t kind) {

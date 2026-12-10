@@ -198,6 +198,9 @@ fn FakeHost::install_desktop_system_hooks(self : FakeHost) -> Unit {
       true
     },
   )
+  hostapi::set_hide_to_tray_hook(fn(enabled : Bool) -> Unit {
+    self.lifecycle_log.push(if enabled { "hide_to_tray:1" } else { "hide_to_tray:0" })
+  })
 }
 
 fn fake_cookie_ascii_lower(s : String) -> String {
