@@ -141,6 +141,9 @@ fn start_host_window(title : String) -> Unit {
   // (the app's own bench, bench_app: the framework's does not run beside it)
   bench.mode = if bench.host == bench_app { 0 } else { bench.host }
   drive_init_or_fail()
+  // (what every node shares, found written by a layout and put back: said on the log, the app going on; a test's tree
+  // fails on it as it is let go, view's Tree::dispose)
+  view::on_shared_mended(fn(names) { h_log("view: shared defaults (\{names}) were written; put back") })
   hostapi::set_back(fn(k, x, p, e) { in_host_window(fn() { on_back(k, x, p, e) }) })
   hostapi::set_window_key(fn(code, mods) {
     let taken = signals::ref_new(false)

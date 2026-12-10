@@ -14,7 +14,7 @@ import "collections"
 //
 // A dead slot releases its own parts before entering the free list. Its generation still guards callbacks and handles.
 // The flex tombstone is never put in a layout. Tree::made installs a fresh flex box before making the slot live.
-let dead_flex_node : flex::Node = flex::Node::new()
+let dead_flex_cell : signals::Ref[flex::Node] = signals::ref_new(flex::Node::new())
 
 // kept across runs, never changed (a tuple is never written in place, an array only through Node::kids_mut, a
 // closure only called): what every node starts with, shared by all, nothing made for it
@@ -326,15 +326,21 @@ struct LookImage {
 }
 
 // kept across runs, never written: what every look that draws no picture reads (Look::image_mut makes its own)
-let no_look_image : LookImage = LookImage::{
-  owned: false,
-  image: Option::None,
-  image_for: (0.0, 0.0),
-  image_cover: false,
-  image_contain: false,
-  image_cover_at: Option::None,
-  image_fade: false,
-  image_in: Option::None,
+let no_look_image : LookImage = pristine_look_image_new()
+
+///|
+/// What a look that draws no picture reads, made anew.
+fn pristine_look_image_new() -> LookImage {
+  LookImage::{
+    owned: false,
+    image: Option::None,
+    image_for: (0.0, 0.0),
+    image_cover: false,
+    image_contain: false,
+    image_cover_at: Option::None,
+    image_fade: false,
+    image_in: Option::None,
+  }
 }
 
 ///|
@@ -902,6 +908,7 @@ fn Node::props_mut(self : Node) -> Array[(Int, () -> Unit)] {
 /// Whether it holds only the defaults (what the shared one must always hold: never written).
 fn NodeInput::holds_defaults(self : NodeInput) -> Bool {
   self.bones == 0L &&
+  self.system_tip is Option::None &&
   self.said is Option::None &&
   self.bit(input_allow_ellipsis) == false &&
   self.bit(input_cut_middle) == false &&
@@ -1094,7 +1101,7 @@ fn LookImage::holds_defaults(self : LookImage) -> Bool {
 
 ///|
 fn dead_flex_untouched() -> Bool {
-  let box = dead_flex_node
+  let box = dead_flex_cell.v
   !box.room &&
   !box.holds_gone &&
   box.dirty &&
@@ -1118,7 +1125,7 @@ fn dead_flex_untouched() -> Bool {
 ///|
 /// Compare the public Flex style state to a fresh style, including NaN-valued unset fields.
 fn flex_style_has_defaults(style : flex::Style) -> Bool {
-  let fresh = flex::Style::new()
+  let fresh = pristine_flex_style
   style.display == fresh.display &&
   style.position == fresh.position &&
   style.direction == fresh.direction &&
@@ -1189,10 +1196,11 @@ fn flex_style_has_defaults(style : flex::Style) -> Bool {
 }
 
 ///|
-/// Whether every value shared by the nodes that say nothing of it still holds what it started with (nothing wrote
-/// into one): checked as a tree is let go, in tests and dev builds.
-fn shared_defaults_untouched() -> Bool {
+/// Whether every value shared by the nodes that say nothing of it holds what it started with (nothing wrote into one):
+/// checked as each layout begins (Tree::laid_out), one that does not put back (shared_defaults_mended).
+fn shared_defaults_intact() -> Bool {
   no_kids.length() == 0 &&
+  no_life_callbacks.length() == 0 &&
   dead_flex_untouched() &&
   !no_node_input.owned &&
   no_node_input.holds_defaults() &&
@@ -1202,8 +1210,72 @@ fn shared_defaults_untouched() -> Bool {
   no_node_life.holds_defaults() &&
   !no_look_image.owned &&
   no_look_image.holds_defaults() &&
-  default_look == Look::fresh() &&
-  default_look_extra == LookExtra::fresh()
+  default_look == pristine_look &&
+  default_look_extra == pristine_look_extra
+}
+
+///|
+/// shared_defaults_intact, and none was ever found written and put back (shared_defaults_mended): what a test's tree is
+/// held to as it is let go (Tree::dispose).
+fn shared_defaults_untouched() -> Bool {
+  shared_defaults_intact() && shared_mends.v == 0
+}
+
+///|
+/// What of the values every node shares until it writes its own (shared_defaults_intact) was found written, each put
+/// back as it was made, in place (every node that reads it reads the default again), its name said ("" when none):
+/// checked as each layout begins (Tree::laid_out). Counted (shared_mends, which holds a test's tree to none as it is
+/// let go) and told (on_shared_mended: a host logs it).
+fn shared_defaults_mended() -> String {
+  let out : Array[String] = []
+  if no_kids.length() != 0 {
+    no_kids.truncate(0)
+    out.push("kids")
+  }
+  if !dead_flex_untouched() {
+    dead_flex_cell.v = flex::Node::new()
+    out.push("flex box")
+  }
+  if no_node_input.owned || !no_node_input.holds_defaults() {
+    no_node_input.mend_from(NodeInput::new())
+    out.push("input")
+  }
+  if no_node_motion.owned || !no_node_motion.holds_defaults() {
+    no_node_motion.mend_from(NodeMotion::new())
+    out.push("motion")
+  }
+  if no_node_life.owned || !no_node_life.holds_defaults() || no_life_callbacks.length() != 0 {
+    // (its callback lists are one shared empty list, which a fresh part shares too: emptied first)
+    no_life_callbacks.truncate(0)
+    no_node_life.mend_from(NodeLife::new())
+    out.push("life")
+  }
+  if no_look_image.owned || !no_look_image.holds_defaults() {
+    no_look_image.mend_from(LookImage::{ ..pristine_look_image_new(), owned: false })
+    out.push("look image")
+  }
+  if default_look != pristine_look {
+    default_look.mend_from(Look::fresh())
+    out.push("look")
+  }
+  if default_look_extra != pristine_look_extra {
+    default_look_extra.mend_from(LookExtra::fresh())
+    out.push("look extra")
+  }
+  if out.length() == 0 {
+    return ""
+  }
+  shared_mends.v = shared_mends.v + 1
+  let said = out.join(", ")
+  (shared_mended_hook.v)(said)
+  said
+}
+
+///|
+/// What is told, with what was put back (shared_defaults_mended), each time a layout finds a value every node shares
+/// written: a host logs it, nothing by default.
+pub fn on_shared_mended(f : (String) -> Unit) -> Unit {
+  shared_mended_hook.v = f
 }
 // ---------------------------------------------------------------------------------------------------------------
 // Fields written where the value may be the default: into the node's own part, or a part made only for what is not the
@@ -2532,4 +2604,235 @@ fn NodeInput::bit(self : NodeInput, b : Int64) -> Bool {
 ///|
 fn NodeInput::set_bit(self : NodeInput, b : Int64, value : Bool) -> Unit {
   self.bits = if value { self.bits | b } else { self.bits & b.lnot() }
+}
+
+///|
+// What a look and its extra part start as, made once: what default_look and default_look_extra are held to
+// (shared_defaults_intact) without making a look each time.
+let pristine_look : Look = Look::fresh()
+let pristine_flex_style : flex::Style = flex::Style::new()
+let pristine_look_extra : LookExtra = LookExtra::fresh()
+
+///|
+// (shared_defaults_mended)
+let shared_mends : signals::Ref[Int] = signals::ref_new(0)
+let shared_mended_hook : signals::Ref[(String) -> Unit] = signals::ref_new(fn(_s : String) { () })
+
+///|
+fn NodeInput::mend_from(self : NodeInput, d : NodeInput) -> Unit {
+  self.bones = d.bones
+  self.said = d.said
+  self.on_press = d.on_press
+  self.on_double_press = d.on_double_press
+  self.on_step = d.on_step
+  self.on_menu = d.on_menu
+  self.on_wheel = d.on_wheel
+  self.wheel_said = d.wheel_said
+  self.on_key = d.on_key
+  self.key_said = d.key_said
+  self.on_back = d.on_back
+  self.on_back_step = d.on_back_step
+  self.on_forward = d.on_forward
+  self.on_forward_step = d.on_forward_step
+  self.forward_when = d.forward_when
+  self.pressed_cell = d.pressed_cell
+  self.pointed_cell = d.pointed_cell
+  self.ground_read = d.ground_read
+  self.ground_over_read = d.ground_over_read
+  self.on_pointer_moved = d.on_pointer_moved
+  self.pointed_in_cell = d.pointed_in_cell
+  self.within_cell = d.within_cell
+  self.piece_cell = d.piece_cell
+  self.said_cell = d.said_cell
+  self.input_cell = d.input_cell
+  self.cursor = d.cursor
+  self.system_tip = d.system_tip
+  self.beside = d.beside
+  self.beside_last = d.beside_last
+  self.beside_slide = d.beside_slide
+  self.beside_point = d.beside_point
+  self.beside_piece = d.beside_piece
+  self.focus_keys = d.focus_keys
+  self.focused_cell = d.focused_cell
+  self.focus_within_cell = d.focus_within_cell
+  self.row_cell = d.row_cell
+  self.size_cell = d.size_cell
+  self.tucked_under = d.tucked_under
+  self.drawn_clear = d.drawn_clear
+  self.bar_near = d.bar_near
+  self.bar_near_cell = d.bar_near_cell
+  self.shows = d.shows
+  self.shows_room = d.shows_room
+  self.claims = d.claims
+  self.claims_from = d.claims_from
+  self.claims_said = d.claims_said
+  self.hold_only = d.hold_only
+  self.claims_for = d.claims_for
+  self.focus_shown_cell = d.focus_shown_cell
+  self.on_drag = d.on_drag
+  self.takes = d.takes
+  self.takes_units = d.takes_units
+  self.takes_ver = d.takes_ver
+  self.drag_end = d.drag_end
+  self.bits = d.bits
+}
+
+///|
+fn NodeMotion::mend_from(self : NodeMotion, d : NodeMotion) -> Unit {
+  self.drawn_words = d.drawn_words
+  self.went = d.went
+  self.alpha_animating = d.alpha_animating
+  self.line_gap = d.line_gap
+  self.shorter = d.shorter
+  self.shrink_said = d.shrink_said
+  self.min_w_said = d.min_w_said
+  self.max_w_said = d.max_w_said
+  self.min_w_within = d.min_w_within
+  self.max_w_within = d.max_w_within
+  self.scroll_across = d.scroll_across
+  self.scroll_had_siblings = d.scroll_had_siblings
+  self.scroll_shown = d.scroll_shown
+  self.scroll_by = d.scroll_by
+  self.drawn_off = d.drawn_off
+  self.glyphs_fn = d.glyphs_fn
+  self.moved_by = d.moved_by
+  self.moved = d.moved
+  self.flip_in = d.flip_in
+  self.flip_across = d.flip_across
+  self.flip_round = d.flip_round
+  self.moved_holds = d.moved_holds
+  self.moved_ends = d.moved_ends
+  self.span = d.span
+  self.back_at = d.back_at
+  self.back_from = d.back_from
+  self.going = d.going
+  self.come_said = d.come_said
+  self.come_off = d.come_off
+  self.come_wake = d.come_wake
+  self.clips_said = d.clips_said
+  self.clips_down = d.clips_down
+  self.come_uncut = d.come_uncut
+  self.come_open_top = d.come_open_top
+  self.stack = d.stack
+  self.share = d.share
+  self.share_flight = d.share_flight
+  self.share_route = d.share_route
+  self.in_flight = d.in_flight
+  self.share_stays = d.share_stays
+  self.share_with_stays = d.share_with_stays
+  self.share_told = d.share_told
+  self.flight_mark = d.flight_mark
+  self.flights_within = d.flights_within
+  self.lift = d.lift
+  self.overlay_alpha = d.overlay_alpha
+  self.overlay_dx = d.overlay_dx
+  self.overlay_dy = d.overlay_dy
+  self.placed_overlay_dx = d.placed_overlay_dx
+  self.placed_overlay_dy = d.placed_overlay_dy
+  self.placed_beside_ls = d.placed_beside_ls
+  self.has_placed_beside_ls = d.has_placed_beside_ls
+  self.overlay_scale = d.overlay_scale
+  self.overlay_ground_drawn = d.overlay_ground_drawn
+  self.overlay_ground_drawn_fn = d.overlay_ground_drawn_fn
+  self.overlay_slots = d.overlay_slots
+  self.overlay_next = d.overlay_next
+}
+
+///|
+fn NodeLife::mend_from(self : NodeLife, d : NodeLife) -> Unit {
+  self.drops = d.drops
+  self.drop_next = d.drop_next
+  self.leavings = d.leavings
+  self.backs = d.backs
+  self.props = d.props
+  self.prop_mask_lo = d.prop_mask_lo
+  self.prop_mask_hi = d.prop_mask_hi
+  self.back_said = d.back_said
+  self.forward_said = d.forward_said
+  self.fingers = d.fingers
+  self.fault_to = d.fault_to
+  self.grid_put = d.grid_put
+  self.near_rest = d.near_rest
+  self.before_let_go = d.before_let_go
+  self.source = d.source
+  self.kids_removing = d.kids_removing
+}
+
+///|
+fn LookImage::mend_from(self : LookImage, d : LookImage) -> Unit {
+  self.image = d.image
+  self.image_for = d.image_for
+  self.image_cover = d.image_cover
+  self.image_contain = d.image_contain
+  self.image_cover_at = d.image_cover_at
+  self.image_fade = d.image_fade
+  self.image_in = d.image_in
+}
+
+///|
+fn Look::mend_from(self : Look, d : Look) -> Unit {
+  self.ground = d.ground
+  self.ground_over = d.ground_over
+  self.ink = d.ink
+  self.words = d.words
+  self.words_drawn = d.words_drawn
+  self.words_look = d.words_look
+  self.edge = d.edge
+  self.image_part = d.image_part
+  self.bits = d.bits
+  self.radius = d.radius
+  self.alpha = d.alpha
+  self.dx = d.dx
+  self.dy = d.dy
+  self.scale = d.scale
+  self.pivot = d.pivot
+  self.words_tabular = d.words_tabular
+  self.extra_part = d.extra_part
+}
+
+///|
+fn LookExtra::mend_from(self : LookExtra, d : LookExtra) -> Unit {
+  self.runs = d.runs
+  self.runs_drawn = d.runs_drawn
+  self.runs_look = d.runs_look
+  self.runs_pressed = d.runs_pressed
+  self.runs_picked = d.runs_picked
+  self.runs_picked_ink = d.runs_picked_ink
+  self.runs_marks = d.runs_marks
+  self.shadow = d.shadow
+  self.halo = d.halo
+  self.rects = d.rects
+  self.shapes = d.shapes
+  self.tint = d.tint
+  self.lines = d.lines
+  self.ring = d.ring
+  self.focus_ring = d.focus_ring
+  self.ring_gap_color = d.ring_gap_color
+  self.ring_inset = d.ring_inset
+  self.group_alpha = d.group_alpha
+  self.corners = d.corners
+  self.glass = d.glass
+  self.blur = d.blur
+  self.adaptive_ink = d.adaptive_ink
+  self.content_lens = d.content_lens
+  self.sx = d.sx
+  self.sy = d.sy
+  self.scale_shift = d.scale_shift
+  self.scale_peak = d.scale_peak
+  self.scale_for_beside = d.scale_for_beside
+  self.turn = d.turn
+  self.turn_drawn = d.turn_drawn
+  self.fades = d.fades
+  self.stretch = d.stretch
+  self.drawn_off = d.drawn_off
+  self.drawn_exact = d.drawn_exact
+  self.ground_drawn = d.ground_drawn
+  self.cut_soft = d.cut_soft
+  self.drawn_as = d.drawn_as
+  self.clips_past = d.clips_past
+  self.fades_past_in = d.fades_past_in
+  self.fades_past = d.fades_past
+  self.glyphs_said = d.glyphs_said
+  self.ellipsis_past = d.ellipsis_past
+  self.picture = d.picture
 }
