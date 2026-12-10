@@ -135,6 +135,7 @@ fn window_open_register(open_arg : String, shows : String, caller : String) -> I
   let open_gen = window_open_seq.v
   window_live_gen[wid] = open_gen
   windows_beside.set(wid, shows)
+  windows_ever_beside.v = true
   window_state_opened(wid)
   wid
 }
@@ -486,9 +487,11 @@ fn window_closed_heard(wid : Int) -> Unit {
 
 ///|
 /// What the host hands now (a frame, input) done as the window it is of: that window put in place for it, the first
-/// put back after. A run of one window does it as it is.
+/// put back after; what is of a window closed since (input still on its way to it) dropped. A run that never opened a
+/// window beside the first does it as it is, asking the host nothing; once one has been open, even with none open now,
+/// the host is asked (the last one closed may still be handed what came to it, never the first's).
 fn in_host_window(f : () -> Unit) -> Unit {
-  if windows_beside.is_empty() && window_now.now == 0 {
+  if !windows_ever_beside.v && window_now.now == 0 {
     f()
     return
   }
