@@ -1,34 +1,58 @@
 import "collections"
 
-// What an activation was dispatched to: a press's node (a pointer's, a finger's, View::press), the node with the focus
-// that Enter or Space pressed, the default Enter pressed, the node a screen reader activated, the node whose key
-// handler or action took a key. It is so from its dispatch to the end of the outermost event it is handled in, what
-// that event commits included (the structures a change of state it made mounts as its batch ends: a layer shown for an
-// `open` it set), and none outside one (Tree::event_said lets it go). A layer that gives the focus takes it as it
-// opens (View::layer_focus): what it gives the focus back to as it goes where nothing had the focus as it opened
-// (ui's layers' focus), a press of the pointer giving none.
+// What a person acted on: in an input a person gave, handed to the tree by its host (a press of the pointer or a
+// finger let go on what takes it, a key, a screen reader's Activate: Tree::from_person), the first node it was
+// dispatched to (its on_press, its key handler or action ran for it and took it). It is so from that dispatch till
+// the input is done and the outermost event it is in has ended, what that commits included (the structures a change of
+// state it made mounts as its batch ends: a layer shown for an `open` it set), and none outside: let go in one place
+// (Tree::acted_done), as the last of the two ends. What code does on its own (View::press, Tree::ask_action
+// or Tree::key_at called by an app, a reaction, a moment come due) is no person's act: it is not kept, and in an input
+// it leaves the person's act what is kept (a press's callback pressing another node). A layer that gives the focus takes
+// it as it opens (View::layer_focus): what it gives the focus back to as it goes where nothing had the focus as it
+// opened (ui's layers' focus), a press of the pointer giving none.
 
 ///|
-/// `f`, run as what an activation of node `id` does (its on_press, its key's): `id` what is acted on (Tree::acted_on_now)
-/// till the outermost event it is in ends; outside one, while `f` runs. One activation run by another's (a press's
-/// callback pressing another node: View::press) leaves the outer one what is acted on: the person acted on that one.
-fn Tree::acting(self : Tree, id : NodeId, f : () -> Unit) -> Unit {
-  let was = self.acted_on
-  if self.cause_at >= 0.0 && was is Some(_) {
-    f()
-    return
-  }
-  self.acted_on = Some(id)
+/// `f`, an input a person gave, as the tree's host hands it to the tree: what it is first dispatched to is what is acted
+/// on (Tree::acted_on_now) till `f` ends; nested, the outer one's.
+pub fn Tree::from_person(self : Tree, f : () -> Unit) -> Unit {
+  self.person_inputs += 1
   f()
-  if self.cause_at < 0.0 {
-    self.acted_on = was
+  self.person_inputs -= 1
+  self.acted_done()
+}
+
+///|
+/// What a person acted on let go of, where neither a person's input nor an event is under way any more (each counts
+/// itself in and out: Tree::from_person, Tree::event_said): the one place it is.
+fn Tree::acted_done(self : Tree) -> Unit {
+  if self.person_inputs == 0 && self.events_open == 0 {
+    self.acted_on = Option::None
   }
 }
 
 ///|
-/// The node the press, key or screen reader's activation being handled now was dispatched to (its on_press, its key
-/// handler or action ran for it), from its dispatch to the end of the outermost event it is in; None outside one, or
-/// where it is let go.
+/// Node `id` dispatched to: what is acted on where this is a person's input and nothing is yet. Whether it was made so
+/// (to be let go of again where `id` does not take what was dispatched: Tree::acted_not).
+fn Tree::acted(self : Tree, id : NodeId) -> Bool {
+  if self.person_inputs > 0 && self.acted_on is Option::None {
+    self.acted_on = Some(id)
+    true
+  } else {
+    false
+  }
+}
+
+///|
+/// What Tree::acted made so let go of again (`set`: it did): the node did not take what was dispatched to it.
+fn Tree::acted_not(self : Tree, set : Bool) -> Unit {
+  if set {
+    self.acted_on = Option::None
+  }
+}
+
+///|
+/// The node a person acted on in the input being handled now (Tree::from_person): the first a press, a key or a screen
+/// reader's Activate was dispatched to and taken by; None outside a person's input, or where it is let go.
 pub fn Tree::acted_on_now(self : Tree) -> Option[NodeId] {
   match self.acted_on {
     Some(id) if self.alive_id(id) => Some(id)

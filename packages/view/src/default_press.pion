@@ -79,7 +79,8 @@ pub fn Tree::press_default_at(self : Tree, at : Double, from~ : Option[NodeId]) 
       Some(f) => {
         pressed.v = true
         let held = self.press_stays(id)
-        self.acting(id, f)
+        self.acted(id) |> ignore
+        f()
         held()
       }
       Option::None => ()

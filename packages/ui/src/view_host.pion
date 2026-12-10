@@ -7619,7 +7619,8 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
       view_held.v = None
       let fid = tree_field_pressing(id)
       if tree.press_held(id) && tree.target_at(x, y) == view::Target::Pressed(id) {
-        tapped.v = tree.run_press_at(id, at, place=(x, y))
+        // (a press a person let go on it: Tree::from_person)
+        tree.from_person(fn() { tapped.v = tree.run_press_at(id, at, place=(x, y)) })
         // (a ground round a field given its presses: the field's tap, as its own press is on the field itself)
         if tapped.v && fid != id {
           tree_field_tapped(fid)
@@ -9066,7 +9067,15 @@ fn view_key(code : Int, mods : Int) -> Bool {
       Option::None => ()
     }
     in_on_key.v = true
-    let took = view_key(code, mods)
+    // (a key a person gave: Tree::from_person, what it is dispatched to the act's)
+    let took = match view_app.v {
+      Some(t) => {
+        let r = ref_new(false)
+        t.from_person(fn() { r.v = view_key(code, mods) })
+        r.v
+      }
+      Option::None => view_key(code, mods)
+    }
     in_on_key.v = false
     if took {
       return true
@@ -10001,7 +10010,10 @@ fn tree_said_action(id : Int, action : view::Action) -> Bool {
       match action {
         .Activate if free => {
           // (taken, its press found and done as one event of this moment: Tree::activate_at)
-          if tree.activate_at(nid, view_moment()) {
+          // (a screen reader's Activate, a person's: Tree::from_person)
+          let ran = ref_new(false)
+          tree.from_person(fn() { ran.v = tree.activate_at(nid, view_moment()) })
+          if ran.v {
             h_frame_owed()
           }
         }
