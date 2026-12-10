@@ -155,6 +155,10 @@ void mb_render_pace(void);
 // A present or the compositor's beat that held the window's thread this long (ms) or longer is said on the log, with
 // its parts (win_render.cpp mb_render_present_opts, win_app.c frames_paced_with): one that took seconds shows where.
 #define MB_WIN_SLOW_SAY_MS 500.0
+// What the window's thread is doing now (a static string: "idle" waiting for messages, "dispatch", "frame", "present",
+// "pace", "destroy", "release", ...), and of which window (-1 none): a watchdog thread says on the log, each second,
+// a stage held 2 s or longer (win_app.c win_stage_watch), so a thread that does not come back says where it is.
+void mb_win_stage(const char *what, int wid);
 void mb_render_pace_resize(void);
 void mb_render_pace_skipped(void);
 void mb_render_set_sizing(int on);

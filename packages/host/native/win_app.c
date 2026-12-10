@@ -33,6 +33,7 @@
 #include "win_ime.h"
 #include "win_pointer_route.h"
 #include "display_capture_math.h"
+#include "win_closing.h"
 #include "non_mod_keys.h"
 #include "win_system_tip.h"
 #include "win_quit.h"
@@ -326,6 +327,37 @@ static WinSlot *win_slot_open(int wid) {
   if (wid <= 0 || wid >= MB_WINS) return NULL;
   WinSlot *s = &win_slots[wid];
   return s->h && !s->closing ? s : NULL;
+}
+
+// ---- what the window's thread is doing (mb_win_stage), watched ----
+static const char *volatile win_stage_what = "start";
+static volatile LONG win_stage_wid = -1, win_stage_msg;
+static volatile LONGLONG win_stage_at;
+void mb_win_stage(const char *what, int wid) {
+  win_stage_what = what;
+  win_stage_wid = wid;
+  win_stage_at = (LONGLONG)GetTickCount64();
+}
+// The message being dispatched (its id, as the stuck line says it).
+static void win_stage_dispatch(UINT msg) {
+  win_stage_msg = (LONG)msg;
+  mb_win_stage("dispatch", -1);
+}
+// Each second, a stage other than "idle" held 2 s or longer said on the log: where the thread is, of which window,
+// how long, the message it was dispatching last. Started once, as the loop starts.
+static DWORD WINAPI win_stage_watch(LPVOID arg) {
+  (void)arg;
+  for (;;) {
+    Sleep(1000);
+    const char *what = (const char *)win_stage_what;
+    LONGLONG at = win_stage_at;
+    LONGLONG held = (LONGLONG)GetTickCount64() - at;
+    if (!what || !strcmp(what, "idle") || held < 2000) continue;
+    fprintf(stderr, "win: stuck stage=%s wid=%ld msg=0x%04lx for=%lldms\n", what, (long)win_stage_wid,
+            (unsigned long)win_stage_msg, (long long)held);
+    fflush(stderr);
+  }
+  return 0;
 }
 
 static int win_slot_away(const WinSlot *w) {
@@ -777,6 +809,7 @@ static void held_shown_now(void) {
 static void frames_paced_with(void (*pace_fn)(void)) {
   if (win0_reveal == 2) mb_render_finish();
   double t0 = mb_now_ms();
+  mb_win_stage("pace", -1);
   pace_fn();
   double waited = mb_now_ms() - t0;
   // (the compositor's beat waited for longer than any frame should: said, with how long, as the present's is)
@@ -815,6 +848,7 @@ static int frames_round(void) {
       any = 1;
       int back = win_active;
       win_use(k);
+      mb_win_stage("frame", k);
       draw_frame();
       win_put_back(back);
     } else {
@@ -825,6 +859,7 @@ static int frames_round(void) {
           win_slots[k].deferred_frame = 1;
         } else {
           uint64_t orig_gen = win_slots[k].live_gen;
+          mb_win_stage("adaptive", k);
           int step_res = mb_render_adaptive_step(k);
           int same_slot = (win_slots[k].live_gen == orig_gen && win_slot_live(&win_slots[k]));
           if (step_res > 0) {
@@ -1664,6 +1699,13 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   int k = win_of(h);
   if (k < 0 && win_making >= 0 && !win_slots[win_making].h) win_slots[k = win_making].h = h;
   if (k < 0) return DefWindowProcW(h, msg, wp, lp);
+  // (a window being closed: what comes to it till it is destroyed (keys, the pointer, the wheel, touch, the input
+  // method, focus and activation) handed to the app no more, its tree let go of; only what is the window's own undone)
+  if (k > 0 && win_slots[k].closing && mb_win_closing_drops(msg)) {
+    if (GetCapture() == h) ReleaseCapture();
+    if (msg == WM_KILLFOCUS) DestroyCaret();
+    return DefWindowProcW(h, msg, wp, lp);
+  }
   int back = win_active;
   win_use(k);
   LRESULT r = wndproc_here(h, msg, wp, lp);
@@ -1800,6 +1842,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (!embed_mode) PostMessageW(hwnd, WM_MB_STATE, 0, 0);
         break;
       case WM_DESTROY:
+        mb_win_stage("destroy", win_active);
         if (lock_win == win_active) lock_set(0);
         if (sizing && sizing_win == win_active) {
           sizing = 0;
@@ -2591,6 +2634,10 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   ws->want_frame = 1;
   wake_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                       TIMER_MODIFY_STATE | SYNCHRONIZE);
+  {
+    HANDLE watch = CreateThread(NULL, 0, win_stage_watch, NULL, 0, NULL);
+    if (watch) CloseHandle(watch);
+  }
 
   for (;;) {
     MSG m, move_msg;
@@ -2607,6 +2654,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
       if (m.message == WM_MOUSEMOVE) {
         if (has_move && move_msg.hwnd != m.hwnd) {
           TranslateMessage(&move_msg);
+          win_stage_dispatch(move_msg.message);
           DispatchMessageW(&move_msg);
         }
         move_msg = m;
@@ -2615,24 +2663,28 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
         if (has_move) {
           has_move = 0;
           TranslateMessage(&move_msg);
+          win_stage_dispatch(move_msg.message);
           DispatchMessageW(&move_msg);
         }
         TranslateMessage(&m);
+        win_stage_dispatch(m.message);
         DispatchMessageW(&m);
       }
       if (any_want_frame() && mb_now_ms() - drain_began >= 4.0) break;
     }
     if (has_move) {
       TranslateMessage(&move_msg);
+      win_stage_dispatch(move_msg.message);
       DispatchMessageW(&move_msg);
     }
+    mb_win_stage("loop", -1);
     double now = mb_now_ms();
     if (wake_at >= 0.0 && now >= wake_at) {
       wake_at = -1.0;
       mb_host_request_frame();
     }
     for (int k = 0; k < MB_WINS; k++) {
-      if (!win_slot_live(&win_slots[k]) || win_slots[k].paced_at < 0.0) continue;
+      if (!win_slot_live(&win_slots[k]) || win_slots[k].closing || win_slots[k].paced_at < 0.0) continue;
       if (win_slot_away(&win_slots[k])) {
         mb_win_defer_frame_on_away(&win_slots[k].want_frame, &win_slots[k].paced_at, &win_slots[k].paced_margin,
                                    &win_slots[k].deferred_frame, 0);
@@ -2653,7 +2705,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     reset_all_last_begin();
     double next_wake = wake_at;
     for (int k = 0; k < MB_WINS; k++) {
-      if (!win_slot_live(&win_slots[k]) || win_slots[k].paced_at < 0.0) continue;
+      if (!win_slot_live(&win_slots[k]) || win_slots[k].closing || win_slots[k].paced_at < 0.0) continue;
       if (win_slot_away(&win_slots[k])) {
         mb_win_defer_frame_on_away(&win_slots[k].want_frame, &win_slots[k].paced_at, &win_slots[k].paced_margin,
                                    &win_slots[k].deferred_frame, 0);
@@ -2662,6 +2714,8 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
       double sleep_at = win_slots[k].paced_at + win_slots[k].paced_margin;
       if (next_wake < 0.0 || sleep_at < next_wake) next_wake = sleep_at;
     }
+    // (waiting for messages or the next frame's time: not stuck however long)
+    mb_win_stage("idle", -1);
     if (next_wake < 0.0) {
       MsgWaitForMultipleObjectsEx(0, NULL, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     } else {
@@ -2730,7 +2784,7 @@ void mb_host_request_frame(void) {
   int marked = 0;
   for (int k = 0; k < MB_WINS; k++) {
     if (embed_mode && k == 0) continue;
-    if (k == 0 || win_slot_live(&win_slots[k])) {
+    if (k == 0 || (win_slot_live(&win_slots[k]) && !win_slots[k].closing)) {
       win_slots[k].want_frame = 1;
       marked = 1;
     }
@@ -3236,7 +3290,7 @@ static void win_sync_canvas_hover_cb(void *arg) {
   if (wid < 0 || wid >= MB_WINS) return;
   WinSlot *s = &win_slots[wid];
   s->hover_sync_pending = 0;
-  if (!s->h) return;
+  if (!s->h || s->closing) return;
   int back = win_active;
   win_use(wid);
   win_reconcile_right_down(win_logical_rbutton_down());
@@ -3392,9 +3446,11 @@ static void win_closed(int wid) {
   drop_stop(wid);
   mb_views_forget(wid);
   mb_a11y_forget(wid);
+  mb_win_stage("release", wid);
   mb_render_forget(wid);
   if (closed_h) mb_win_badge_closed(closed_h);
   win_slot_fresh(&win_slots[wid]);
+  mb_win_stage("closed", wid);
   if (embed_mode) {
     // If the host destroyed the parent/child HWND directly (not via mb_embed_detach),
     // notify Pion synchronously before this wid can be reused so window_trees[wid]
@@ -3624,7 +3680,8 @@ static int win_open(moonbit_string_t what) {
     // its place: down and to the right of the last of its role open now, else where the last of it was left
     const WinSlot *same = NULL;
     for (int i = 1; i < MB_WINS && w->role[0]; i++)
-      if (i != wid && win_slots[i].h && !strcmp(win_slots[i].role, w->role) && (!same || win_slots[i].opened > same->opened))
+      if (i != wid && win_slots[i].h && !win_slots[i].closing && !strcmp(win_slots[i].role, w->role) &&
+          (!same || win_slots[i].opened > same->opened))
         same = &win_slots[i];
     const RECT *kept = role_kept(w->role);
     if (same) {
@@ -3723,8 +3780,12 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       if (h) {
         WinSlot *s = &win_slots[wid];
         win_restore_external_fg(s);
+        // (where it was, kept for the next of its role now: one opened as it closes goes there, not beside it)
+        role_keep(s);
         s->closing = 1;
         s->want_frame = 0;
+        s->paced_at = -1.0;
+        mb_non_mod_keys_clear(&s->phys_non_mod_keys);
         cloak(h, TRUE);
         PostMessageW(h, WM_CLOSE, 0, 0);
       }

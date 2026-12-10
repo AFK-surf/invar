@@ -3226,6 +3226,29 @@ static void compile_batch(const ShaderSpec *specs, ID3DBlob **out, int n) {
   }
 }
 
+// The adapter a device was made on said on the log as it is made: its name, vendor and device ids, and whether it
+// draws in software (WARP, or an adapter the system says is software: a machine with no GPU of its own, a remote or
+// virtual one), where a frame costs far more.
+static void win_adapter_say(ID3D11Device *d, D3D_DRIVER_TYPE type) {
+  IDXGIDevice *xd = NULL;
+  IDXGIAdapter *a = NULL;
+  IDXGIAdapter1 *a1 = NULL;
+  DXGI_ADAPTER_DESC1 desc;
+  memset(&desc, 0, sizeof desc);
+  int known = 0;
+  if (SUCCEEDED(d->QueryInterface(__uuidof(IDXGIDevice), (void **)&xd)) && xd && SUCCEEDED(xd->GetAdapter(&a)) && a &&
+      SUCCEEDED(a->QueryInterface(__uuidof(IDXGIAdapter1), (void **)&a1)) && a1 && SUCCEEDED(a1->GetDesc1(&desc)))
+    known = 1;
+  if (a1) a1->Release();
+  if (a) a->Release();
+  if (xd) xd->Release();
+  int software = type == D3D_DRIVER_TYPE_WARP || (known && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) ||
+                 (known && desc.VendorId == 0x1414 && desc.DeviceId == 0x8c);
+  fprintf(stderr, "win: adapter \"%ls\" vendor=0x%04x device=0x%04x software=%d\n", known ? desc.Description : L"?",
+          known ? desc.VendorId : 0u, known ? desc.DeviceId : 0u, software);
+  fflush(stderr);
+}
+
 static HRESULT make_device(D3D_DRIVER_TYPE type, UINT flags) {
   D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
   ID3D11Device *new_dev = NULL;
@@ -3238,6 +3261,7 @@ static HRESULT make_device(D3D_DRIVER_TYPE type, UINT flags) {
     ctx = new_ctx;
     InterlockedIncrement64(&g_device_gen);
     ReleaseSRWLockExclusive(&dev_lock);
+    win_adapter_say(new_dev, type);
     return hr;
   }
   if (new_ctx) new_ctx->Release();
@@ -8595,6 +8619,7 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   QueryPerformanceCounter(&t0);
   present_slow_call_ms = 0.0;
   int wid = (int)(rw - render_wins);
+  mb_win_stage("present", wid);
   int ok = render_present_opts(inst, count, r, g, b, must_present);
   present_slow_say("frame", wid, t0);
   return ok;
@@ -8708,9 +8733,11 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
       UINT sync_interval = win_present_sync_interval();
       LARGE_INTEGER pres_freq = {}, call_t0 = {}, call_t1 = {};
       QueryPerformanceFrequency(&pres_freq);
+      mb_win_stage("present-call", (int)(rw - render_wins));
       QueryPerformanceCounter(&call_t0);
       HRESULT hr = chain->Present(sync_interval, DXGI_PRESENT_DO_NOT_WAIT);
       QueryPerformanceCounter(&call_t1);
+      mb_win_stage("present-after", (int)(rw - render_wins));
       double present_call_ms = pres_freq.QuadPart > 0
                                    ? (double)(call_t1.QuadPart - call_t0.QuadPart) * 1000.0 / (double)pres_freq.QuadPart
                                    : 0.0;
@@ -8933,6 +8960,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   UINT pflags = ((!must_present || embed_mode_render) && (flip_chain || dcomp)) ? DXGI_PRESENT_DO_NOT_WAIT : 0;
   int max_attempts = win_present_max_attempts(pflags, rw->present_drop_streak);
   LARGE_INTEGER call_t0 = {}, call_t1 = {};
+  mb_win_stage("present-call", (int)(rw - render_wins));
   QueryPerformanceCounter(&call_t0);
   HRESULT hr = S_OK;
   for (int attempt = 0; attempt < max_attempts; attempt++) {
@@ -8945,6 +8973,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
                                ? (double)(call_t1.QuadPart - call_t0.QuadPart) * 1000.0 / (double)pres_freq.QuadPart
                                : 0.0;
   present_slow_call_ms = present_call_ms;
+  mb_win_stage("present-after", (int)(rw - render_wins));
   if (is_device_lost_hr(hr)) {
     InterlockedIncrement(&win_frames_dropped);
     rw->last_presented = 0;
@@ -9062,6 +9091,7 @@ int mb_render_adaptive_step(int wid) {
   LARGE_INTEGER t0;
   QueryPerformanceCounter(&t0);
   present_slow_call_ms = 0.0;
+  mb_win_stage("adaptive-present", wid);
   int res = render_adaptive_step(wid);
   present_slow_say("adaptive", wid, t0);
   return res;
@@ -9223,6 +9253,7 @@ static int render_adaptive_step(int wid) {
   LARGE_INTEGER step_call_t0, step_call_t1, step_freq;
   QueryPerformanceFrequency(&step_freq);
   QueryPerformanceCounter(&step_call_t0);
+  mb_win_stage("adaptive-call", wid);
   for (int attempt = 0; attempt < max_attempts; attempt++) {
     hr = use_p1 ? chain->Present1(sync_interval, pflags, &pp) : chain->Present(sync_interval, pflags);
     if (hr != DXGI_ERROR_WAS_STILL_DRAWING || pflags == 0 || attempt + 1 >= max_attempts) break;
@@ -9769,6 +9800,7 @@ static int win_try_recover_hardware(void) {
 
 static void win_handle_device_lost(void) {
   if (dev_rebuilding) return;
+  mb_win_stage("device-rebuild", -1);
   fprintf(stderr, "win_render: D3D11 device lost, tearing down and rebuilding\n");
   win_device_teardown();
   win_device_rebuild();

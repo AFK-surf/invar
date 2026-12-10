@@ -140,6 +140,7 @@ const wchar_t *mb_win_env(const wchar_t *name) {
 }
 const wchar_t *mb_win_app_id(void) { return L""; }
 const wchar_t *mb_win_data_said(void) { return L""; }
+void mb_win_stage(const char *, int) {}
 static int test_request_frame_calls = 0;
 static int test_wake_after_calls = 0;
 static double test_last_wake_ms = -1.0;

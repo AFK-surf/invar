@@ -31,6 +31,7 @@ enum { MB_OUTSIDE_PICK = 3 };
 typedef struct {
   HWND h;
   double scale;
+  int closing;
 } WinSlot;
 static WinSlot win_slots[MB_WINS];
 static HWND hwnd = NULL;

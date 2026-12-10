@@ -488,7 +488,8 @@ static int win_state_bits(HWND h) {
                                h ? (GetForegroundWindow() == h) : 0, win_render_suspended());
 }
 static int win_state_bits_slot(const WinSlot *s) {
-  if (!win_slot_live(s)) return 0;
+  // (one being closed neither shown nor in front, as op 8 says it)
+  if (!win_slot_live(s) || s->closing) return 0;
   if (s->is_embedded_texture) {
     return mb_win_state_bits_for(1, s->ext_visible != 0, 0, s->ext_focused != 0, win_render_suspended());
   }
