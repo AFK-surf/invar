@@ -50,7 +50,9 @@ test "perf90: fused View::bind and lazy Tree::structured_by settle preserve coun
 
   tree.frame(240.0, 120.0, now=0.0)
   let held0 = tree.bindings_held()
-  v90_check(held0 >= 2, "expected >= 2 bindings held")
+  // (the width's closure reads nothing that changes: set once, no binding held for it)
+  v90_check(held0 >= 1, "expected >= 1 binding held")
+  v90_check(tree.work().bound_once >= 1, "the constant width set once")
   v90_check(shown_count.v == 0, "expected shown_count == 0 initially")
 
   // Updating color triggers one apply and restores `looks_reading = false`; writing same value again does not.

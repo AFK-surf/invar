@@ -1,0 +1,118 @@
+// A table of 1000 keyed rows of a dozen nodes each (an orders table: number, avatar with initials, name, status pill,
+// progress bar, amount, a rule; the row's ground follows the pointer), as a dashboard builds it with `View::each`:
+// the frame after its rows are sorted the other way, after a filter hides every row and brings them back, and after
+// the page holding it is put away and built again. pionc bench only.
+
+import "signals"
+import "view"
+
+///|
+fn orders_row(row : view::View, i : Int) -> Unit {
+  row.height(view::Live::Is(Some(52.0)))
+  row.box(fn(cells) {
+    cells
+      .row(view::Live::Is(true))
+      .height(view::Live::Is(Some(51.0)))
+      .padding(view::Live::Is((24.0, 0.0, 24.0, 0.0)))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .points(view::Live::Is(true))
+      .ground(view::Live::By(fn() { if cells.pointed() { 0xEEF2FFFFL } else { 0xFFFFFFFFL } }))
+    cells.box(fn(c) { c.width(view::Live::Is(Some(116.0))).words(view::Live::Is("#\{10200 + i}"), ink=0x6B7280FFL) |> ignore })
+    cells.box(fn(c) {
+      c.width(view::Live::Is(Some(300.0))).row(view::Live::Is(true)).gap(view::Live::Is(12.0))
+      c.box(fn(a) {
+        a
+          .width(view::Live::Is(Some(28.0)))
+          .height(view::Live::Is(Some(28.0)))
+          .radius(view::Live::Is(14.0))
+          .bg(0xF87171FFL)
+          .center()
+          .box(fn(t) { t.words(view::Live::Is("OS"), ink=0xFFFFFFFFL) |> ignore })
+        |> ignore
+      })
+      c.box(fn(t) { t.words(view::Live::Is("Customer \{i}"), ink=0x111827FFL) |> ignore })
+    })
+    cells.box(fn(c) {
+      c.width(view::Live::Is(Some(160.0))).row(view::Live::Is(true))
+      c.box(fn(p) {
+        p
+          .height(view::Live::Is(Some(22.0)))
+          .radius(view::Live::Is(11.0))
+          .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+          .bg(0xDCFCE7FFL)
+          .box(fn(t) { t.words(view::Live::Is("Paid"), ink=0x166534FFL) |> ignore })
+        |> ignore
+      })
+    })
+    cells.box(fn(c) {
+      c.fill().row(view::Live::Is(true))
+      c.box(fn(track) {
+        track.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(6.0))).radius(view::Live::Is(3.0)).bg(0xE5E7EBFFL)
+        track.box(fn(f) {
+          f.width(view::Live::Is(Some((i * 37 % 101).to_double() * 1.2))).height(view::Live::Is(Some(6.0))).bg(0x4F46E5FFL)
+          |> ignore
+        })
+      })
+    })
+    cells.box(fn(c) { c.width(view::Live::Is(Some(120.0))).words(view::Live::Is("$\{i * 79}.19"), ink=0x111827FFL) |> ignore })
+  })
+  row.box(fn(rule) { rule.height(view::Live::Is(Some(1.0))).bg(0xF3F4F6FFL) |> ignore })
+}
+
+///|
+fn orders_table(root : view::View, shown : signals::Signal[Bool], rows : signals::Signal[Array[Int]]) -> Unit {
+  root.show(fn() { shown.get() }, fn(page) {
+    scroll_box(page, fn(body) {
+      body.each(fn() { rows.get() }, fn(k : Int) { k }, fn(row, k : signals::Signal[Int]) { orders_row(row, k.untracked()) })
+    })
+  })
+}
+
+///|
+fn orders_keys(n : Int, reversed : Bool) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<n {
+    out.push(if reversed { n - 1 - i } else { i })
+  }
+  out
+}
+
+///|
+bench "orders table 1000 rows: sorted the other way" {
+  let shown = signals::signal(true)
+  let rows = signals::signal(orders_keys(1000, false))
+  let t = Tester::tree(fn(root) { orders_table(root, shown, rows) }, w=1040.0, h=736.0, scroll_each_limit=0)
+  let mut flip = false
+  bench_loop {
+    flip = !flip
+    rows.set(orders_keys(1000, flip))
+    t.frame(ms=16.0)
+  }
+  t.dispose()
+}
+
+///|
+bench "orders table 1000 rows: filtered to none and back" {
+  let shown = signals::signal(true)
+  let rows = signals::signal(orders_keys(1000, false))
+  let t = Tester::tree(fn(root) { orders_table(root, shown, rows) }, w=1040.0, h=736.0, scroll_each_limit=0)
+  let mut none = false
+  bench_loop {
+    none = !none
+    rows.set(if none { [] } else { orders_keys(1000, false) })
+    t.frame(ms=16.0)
+  }
+  t.dispose()
+}
+
+///|
+bench "orders table 1000 rows: page put away and built again" {
+  let shown = signals::signal(true)
+  let rows = signals::signal(orders_keys(1000, false))
+  let t = Tester::tree(fn(root) { orders_table(root, shown, rows) }, w=1040.0, h=736.0, scroll_each_limit=0)
+  bench_loop {
+    shown.set(!shown.untracked())
+    t.frame(ms=16.0)
+  }
+  t.dispose()
+}

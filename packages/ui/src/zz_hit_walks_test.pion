@@ -1,0 +1,48 @@
+// A press and its let go on a row of a long table with a hover on each row: what each event walks of the tree to find
+// what the pointer is on (view's Work::found_walked), asked several times in one event at one point, walked once.
+
+import "view"
+
+///|
+fn hit_walks_table(root : view::View, n : Int) -> Unit {
+  scroll_box(root, fn(body) {
+    for i in 0..<n {
+      body.box(fn(row) {
+        row.height(view::Live::Is(Some(52.0)))
+        row.box(fn(cells) {
+          cells
+            .row(view::Live::Is(true))
+            .height(view::Live::Is(Some(51.0)))
+            .points(view::Live::Is(true))
+            .ground(view::Live::By(fn() { if cells.pointed() { 0xEEF2FFFFL } else { 0xFFFFFFFFL } }))
+          cells.box(fn(c) { c.width(view::Live::Is(Some(116.0))).words(view::Live::Is("#\{i}"), ink=0x6B7280FFL) |> ignore })
+          cells.box(fn(c) { c.width(view::Live::Is(Some(116.0))).words(view::Live::Is("$\{i}.19"), ink=0x111827FFL) |> ignore })
+        })
+      })
+    }
+  })
+}
+
+///|
+test "hit walks: one walk of the tree per point an event asks of it" {
+  let t = Tester::tree(fn(root) { hit_walks_table(root, 400) }, w=600.0, h=700.0, scroll_each_limit=0)
+  t.frame(ms=16.0)
+  let tree = match view_tree() { Some(tr) => tr; None => { debug_assert(false, "no tree"); return } }
+  t.move_to(300.0, 200.0)
+  t.frame(ms=16.0)
+  // (one walk: what a walk visits at that point as it stands)
+  let w0 = tree.work().found_walked
+  let _ = tree.target_at(300.0, 200.0)
+  let one = tree.work().found_walked - w0
+  let w1 = tree.work().found_walked
+  t.press_at(300.0, 200.0)
+  let press = tree.work().found_walked - w1
+  let w2 = tree.work().found_walked
+  t.release(300.0, 200.0)
+  let release = tree.work().found_walked - w2
+  t.frame(ms=16.0)
+  debug_assert(one > 300, "one walk visits every row's hover (\{one})")
+  debug_assert(press <= 2 * one, "a press walks the tree at most twice: one walk \{one}, the press \{press}")
+  debug_assert(release <= 2 * one, "a let go walks the tree at most twice: one walk \{one}, the let go \{release}")
+  t.dispose()
+}

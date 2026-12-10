@@ -84,7 +84,7 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
         // over what holds it): filling it; else not, down a column as tall as what it holds, so View::resizes and
         // View::comes make their way there. Set on its layout alone, left once its own View::grow is said, by
         // View::sets_together too)
-        if held.live() is Some(hn) && !hn.input.grow_said {
+        if held.live() is Some(hn) && !hn.draw_flag(node_grow_said) {
           let want = if tree.by_room_fills_down(x.at) { 1.0 } else { 0.0 }
           if hn.flex.style.grow != want {
             hn.flex.style.grow = want

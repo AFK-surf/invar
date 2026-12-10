@@ -294,6 +294,8 @@ pub struct Work {
   pub mut drawn_boxes : Int
   pub mut settles : Int
   pub mut found_walked : Int
+  // (bindings whose closure read nothing that changes, set once and let go: View::bind)
+  pub mut bound_once : Int
   pub mut near_kept : Int
   pub mut inputs_walked : Int
   pub mut order_copied : Int
@@ -576,6 +578,17 @@ pub struct Tree {
   inputs_in : Array[Int]
   mut inputs_whole : Bool
   mut point_said : Int
+  // (what a finger at a point is for, as one batch of an event found it (Tree::target_at): asked again in that batch at
+  // the same point, nothing a point hits changed (`hits`), nothing held otherwise and no View::takes asked, the same,
+  // the tree not walked again for it. `hit_batch`: the batch it is of, a new one each batch an event runs)
+  mut hit_batch : Int
+  mut hit_kept : Option[(Double, Double, Int, Int, Option[NodeId], Target, Bool)]
+  mut hit_takes_asked : Bool
+  // (the point followed now (Tree::follow_point): where, what it found there as of which count of `hits` and what was
+  // pointed at alone then, and whom it tells: the same point followed again with nothing changed told that again)
+  mut point_at : (Double, Double)
+  mut point_found : Option[(Target, Option[NodeId], Int)]
+  mut point_then : (Target) -> Unit
   mut hits : Int
   mut ticking : Bool
   mut laying : Bool
@@ -1002,6 +1015,12 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     inputs_in: [],
     inputs_whole: false,
     point_said: 0,
+    hit_batch: 0,
+    hit_kept: Option::None,
+    hit_takes_asked: false,
+    point_at: (-1.0, -1.0),
+    point_found: Option::None,
+    point_then: fn(_) { },
     hits: 0,
     ticking: false,
     laying: false,
@@ -1161,6 +1180,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
       drawn_boxes: 0,
       settles: 0,
       found_walked: 0,
+      bound_once: 0,
       near_kept: 0,
       inputs_walked: 0,
       order_copied: 0,
@@ -2240,7 +2260,7 @@ fn Tree::structure_done(self : Tree, f : () -> Unit) -> Unit {
 ///|
 /// What it did so far.
 pub fn Tree::work(self : Tree) -> Work {
-  { let base_1 : Work = self.work; Work::{ besides: base_1.besides, made: base_1.made, let_go: base_1.let_go, bound: base_1.bound, same: base_1.same, computes: base_1.computes, laid: base_1.laid, visited: base_1.visited, measured: base_1.measured, instances: base_1.instances, composed: base_1.composed, changes: base_1.changes, orders: base_1.orders, boxes_walked: base_1.boxes_walked, structure: base_1.structure, pulled: base_1.pulled, drawn_boxes: base_1.drawn_boxes, settles: base_1.settles, found_walked: base_1.found_walked, near_kept: base_1.near_kept, inputs_walked: base_1.inputs_walked, order_copied: base_1.order_copied, passes: base_1.passes, again: self.work.again.copy(), bindings_run: base_1.bindings_run } }
+  { let base_1 : Work = self.work; Work::{ besides: base_1.besides, made: base_1.made, let_go: base_1.let_go, bound: base_1.bound, same: base_1.same, computes: base_1.computes, laid: base_1.laid, visited: base_1.visited, measured: base_1.measured, instances: base_1.instances, composed: base_1.composed, changes: base_1.changes, orders: base_1.orders, boxes_walked: base_1.boxes_walked, structure: base_1.structure, pulled: base_1.pulled, drawn_boxes: base_1.drawn_boxes, settles: base_1.settles, found_walked: base_1.found_walked, bound_once: base_1.bound_once, near_kept: base_1.near_kept, inputs_walked: base_1.inputs_walked, order_copied: base_1.order_copied, passes: base_1.passes, again: self.work.again.copy(), bindings_run: base_1.bindings_run } }
 }
 
 ///|
@@ -4430,11 +4450,28 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
         tree.change_ended()
       }
       (b.run)()
+      // (what it read can never change (a closure of constants, or of what it reads untracked): set once, as a value
+      // is (Live::Is), its watch and run let go now, nothing kept of it on the node; a node of a long list made of
+      // such closures keeps none of their watches)
+      if b.live && w.reads_nothing() {
+        b.live = false
+        b.run = bound_runs_not
+        b.watch = Option::None
+        w.stop()
+        tree.work.bound_once = tree.work.bound_once + 1
+        // (still said bound, as what reads the node's properties asks (Node::prop_has): nothing to stop)
+        n.prop_set(prop.ord(), bound_once_stop)
+        return
+      }
       tree.bindings = tree.bindings + 1
       n.prop_set(prop.ord(), tree.bound_stop_fn(b))
     }
   }
 }
+
+///|
+/// What lets go of a binding set once (View::bind's, its closure reading nothing that changes): nothing is left of it.
+let bound_once_stop : () -> Unit = fn() { }
 
 ///|
 /// What a property of node `at` set again marks, by its phase (View::bind).
@@ -4649,7 +4686,7 @@ fn View::apply_grow(self : View, g : Double) -> Unit {
 
 pub fn View::grow(self : View, into g : Live[Double], loc~ : String = "") -> View {
   if self.live() is Some(n) {
-    n.input_mut().grow_said = true
+    n.set_draw_flag(node_grow_said, true)
   }
   match g {
     Live::Is(v) => {
@@ -5192,7 +5229,8 @@ pub fn Tree::claimers_at(self : Tree, x : Double, y : Double, from? : NodeId, th
           self.near_said_at(n, cid, cw, ch, cx, cy, s, x, y, least, o, near)
         }
         false
-      }, inputs_only=true)
+      // (what bounds input passed over where (x, y) is outside it, as Tree::target_at's walk passes it)
+      }, inputs_only=true, has_point=true, px=x, py=y)
       match found.v {
         Some((id, o, box)) => {
           let n = self.nodes[id.at]
@@ -14274,10 +14312,12 @@ pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> U
 
   // (in an event already: its moment, settled as it began)
   if self.cause_at >= 0.0 {
+    self.hits_batch_next()
     signals::start_batch()
     signals::untracked(said)
     signals::untracked(f)
     signals::end_batch()
+    self.hits_batch_next()
     return
   }
   // only store Tree in global active_event_tree when batch_owed_at >= 0.0 so normal events never freeze Tree
@@ -14300,24 +14340,29 @@ pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> U
   self.cause_at = at
   self.committing += 1
   // (its facts told before it is taken: what is bound to them so as it is found)
+  self.hits_batch_next()
   signals::start_batch()
   signals::untracked(said)
   signals::end_batch()
   if brings {
     self.bring_to(at)
   }
+  self.hits_batch_next()
   signals::start_batch()
   signals::untracked(f)
   signals::end_batch()
+  self.hits_batch_next()
   self.committing -= 1
   self.modals_settled(withins=!more)
   // (what waits for it committed whole, each a change of its own of this moment, in order)
   while self.afters.length() > 0 {
     let next = collections::arr_remove(self.afters, 0)
     self.committing += 1
+    self.hits_batch_next()
     signals::start_batch()
     signals::untracked(next)
     signals::end_batch()
+    self.hits_batch_next()
     self.committing -= 1
     self.modals_settled(withins=!more)
   }
@@ -19511,6 +19556,7 @@ fn Tree::takes_here_mode(
   if !tracked && n.input.takes is Option::None {
     return true
   }
+  self.hit_takes_asked = true
   if tracked {
     self.takes_here(n, lx, ly, cw, ch, at)
   } else {
@@ -19556,6 +19602,19 @@ fn Tree::finger_on(self : Tree, c : Content, cx : Double, cy : Double, s : Doubl
 /// when not nested (falling back to fresh scratch buffers if re-entered from `View::takes` / `on_target`), records
 /// `target_last_from_near = (res != top)` before returning `res`, and clears scratch arrays before release.
 fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool) -> Target {
+  // (asked untracked again in the batch of an event that found it, nothing changed since: as it found it)
+  let keeps = !tracked && self.committing > 0 && self.cause_at >= 0.0
+  if keeps {
+    match self.hit_kept {
+      Some((kx, ky, batch, hits, held, res, from_near)) if kx == x && ky == y && batch == self.hit_batch && hits == self.hits && held == self.held => {
+        self.perf_aux().target_last_from_near = from_near
+        return res
+      }
+      _ => ()
+    }
+  }
+  let asked_was = self.hit_takes_asked
+  self.hit_takes_asked = false
   // (the logic's moment, what is where taken as of then: View::takes)
   let at = self.logic_said()
   let least = self.least_now()
@@ -19679,7 +19738,21 @@ fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool) ->
     aux.target_scratch_busy = false
   }
   aux.target_last_from_near = from_near
+  // (kept only where no View::takes was asked: what one says may change with what it reads, untracked here)
+  self.hit_kept = if keeps && pooled && !self.hit_takes_asked {
+    Some((x, y, self.hit_batch, self.hits, self.held, res, from_near))
+  } else {
+    Option::None
+  }
+  self.hit_takes_asked = asked_was || self.hit_takes_asked
   res
+}
+
+///|
+/// A batch of an event begun or ended: what a point was found to be for in the one before asked anew (Tree::target_at).
+fn Tree::hits_batch_next(self : Tree) -> Unit {
+  self.hit_batch = self.hit_batch + 1
+  self.hit_kept = Option::None
 }
 
 ///|
@@ -20577,12 +20650,28 @@ pub fn Tree::follow_point(self : Tree, x : Double, y : Double, then : (Target) -
     }
   }
   self.pointer_now(x, y)
+  // (the point followed now followed again, the pointer not moved and nothing a point hits changed since it was found
+  // (`hits`), what it was over as it was found: what it found told again, to whom asks now, and the follow kept; no
+  // walk of the tree again for what it already follows. A pointer's event asks so of each window more than once.)
+  if !moved.v && x >= 0.0 && y >= 0.0 && self.point_stop is Some(_) && self.point_at == (x, y) {
+    match self.point_found {
+      Some((t, hover, hits)) if hits == self.hits && hover == self.points_hover => {
+        self.point_then = then
+        then(t)
+        return
+      }
+      _ => ()
+    }
+  }
   self.point_stopped()
+  self.point_found = Option::None
   // (what it was over, said anew as it is found)
   self.points_hover = Option::None
   if x < 0.0 || y < 0.0 {
     return
   }
+  self.point_at = (x, y)
+  self.point_then = then
   // (this one the one followed from now: what it is first told may let it go (another point, none, the tree let go),
   // which this one's number then no longer is)
   let mine = self.point_said
@@ -20600,7 +20689,12 @@ pub fn Tree::follow_point(self : Tree, x : Double, y : Double, then : (Target) -
     (t, p)
   }, fn(found) {
     self.points_hover = found.1
-    then(found.0)
+    if self.point_said == mine {
+      self.point_found = Some((found.0, found.1, self.hits))
+      (self.point_then)(found.0)
+    } else {
+      then(found.0)
+    }
   })
   if self.gone || self.point_said != mine {
     stop()
@@ -21038,6 +21132,7 @@ pub fn Tree::unfollow(self : Tree) -> Unit {
 fn Tree::point_stopped(self : Tree) -> Unit {
   // (what is being made to follow one no longer the one: Tree::follow_point)
   self.point_said = self.point_said + 1
+  self.point_found = Option::None
   match self.point_stop {
     Some(stop) => stop()
     Option::None => ()

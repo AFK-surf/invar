@@ -40,8 +40,11 @@ let node_structure_box : Int = 1 << 12
 let node_structure_own : Int = 1 << 13
 let node_structure_synced : Int = 1 << 14
 let node_each_row : Int = 1 << 15
+// (its View::grow said by its maker: no layout of a room's sets it then, room.pion; a flag of its own, no input part made
+// for it)
+let node_grow_said : Int = 1 << 16
 let node_held_flags : Int = draw_has_off | node_words_as_said | node_structure_box |
-node_structure_own | node_structure_synced | node_each_row
+node_structure_own | node_structure_synced | node_each_row | node_grow_said
 let content_flags : Int = content_ready | content_draws_any | content_seen |
 content_focused | content_clips_self | (3 << content_clips_way_shift) | content_cached
 
@@ -558,7 +561,6 @@ struct NodeInput {
   mut focused_cell : Option[signals::Signal[Bool]]
   mut focus_within_cell : Option[signals::Signal[Bool]]
   mut row_cell : Option[signals::Signal[Bool]]
-  mut grow_said : Bool
   mut size_cell : Option[signals::Signal[Option[(Double, Double)]]]
   mut size_seen : Bool
   mut bounds_input : Bool
@@ -660,7 +662,6 @@ fn NodeInput::new() -> NodeInput {
     focused_cell: Option::None,
     focus_within_cell: Option::None,
     row_cell: Option::None,
-    grow_said: false,
     size_cell: Option::None,
     size_seen: false,
     bounds_input: false,
@@ -1033,7 +1034,6 @@ fn NodeInput::holds_defaults(self : NodeInput) -> Bool {
   self.focused_cell is Option::None &&
   self.focus_within_cell is Option::None &&
   self.row_cell is Option::None &&
-  self.grow_said == false &&
   self.size_cell is Option::None &&
   self.size_seen == false &&
   self.bounds_input == false &&

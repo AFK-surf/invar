@@ -5284,6 +5284,10 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                               NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable;
     if (setup_inset) style |= NSWindowStyleMaskFullSizeContentView;
+    // MBUI_FRAME=none: the main window without the system's frame (no title bar, no buttons, no resize edges), the
+    // app's content the whole window; a kiosk's, or a benchmark's that reads the window's pixels.
+    const char *frame_kind = getenv("MBUI_FRAME");
+    if (frame_kind && strcmp(frame_kind, "none") == 0) style = NSWindowStyleMaskBorderless;
     // (its frame's answers before its slot is: buttons_inset_of)
     making_inset = setup_inset ? 1 : 0;
     NSWindow *w = [[MBWindow alloc] initWithContentRect:r styleMask:style backing:NSBackingStoreBuffered defer:NO];
