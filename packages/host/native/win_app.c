@@ -1032,8 +1032,10 @@ static void secret_off(int quitting);
 // tapped (WM_MB_TAPPED) nor the app started again (life_handed, which the second instance hands the right with
 // AllowSetForegroundWindow): another entry the user asks a window by is added here.
 static double win_intent_at = -1.0;
-// the process and thread of the window in front as the user acted (win_fg_take.h mb_win_fg_user_left; 0 none)
+// the process and thread of the window in front as the user acted, and whether this program has been in front since
+// (win_fg_take.h mb_win_fg_user_left; 0 none)
 static DWORD win_intent_fg_pid, win_intent_fg_tid;
+static int win_intent_been_front;
 
 // The user's act noted (a hotkey, the icon chosen): when, and who was in front then.
 static void win_intent_note(void) {
@@ -1041,6 +1043,7 @@ static void win_intent_note(void) {
   HWND fg = GetForegroundWindow();
   win_intent_fg_pid = 0;
   win_intent_fg_tid = fg ? GetWindowThreadProcessId(fg, &win_intent_fg_pid) : 0;
+  win_intent_been_front = win_intent_fg_pid == GetCurrentProcessId();
 }
 static volatile LONG win_nudge_busy;  // a SendInput of win_nudge not returned yet
 
@@ -1098,7 +1101,8 @@ static int win_take_foreground(HWND h) {
   HWND now = GetForegroundWindow();
   if (now != h) {
     DWORD now_pid = 0, now_tid = now ? GetWindowThreadProcessId(now, &now_pid) : 0;
-    left = mb_win_fg_user_left(GetCurrentProcessId(), win_intent_fg_pid, win_intent_fg_tid, now_pid, now_tid);
+    left = mb_win_fg_user_left(GetCurrentProcessId(), win_intent_fg_pid, win_intent_fg_tid, win_intent_been_front,
+                               now_pid, now_tid);
     SetForegroundWindow(h);
     plain = GetForegroundWindow() == h;
     if (mb_win_fg_should_nudge(plain, recent, left, win_nudge_busy != 0)) {
@@ -1107,6 +1111,8 @@ static int win_take_foreground(HWND h) {
     }
   }
   int fg = GetForegroundWindow() == h;
+  // (this program in front since the act: any other program in front from now on is the user's going)
+  if (fg) win_intent_been_front = 1;
   // (in front with no focus anywhere: the window itself takes the keys; a focus already in it, a web view's, kept)
   if (fg && win_focus_in(h) < 0) SetFocus(h);
   int focus = win_focus_in(h) == 1;
@@ -1755,6 +1761,8 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   if (h != hwnd) {
     switch (msg) {
       case WM_ACTIVATEAPP:
+        // (this program in front: since the user's act, any other program in front later is their going)
+        if (wp) win_intent_been_front = 1;
         win_sync_resign_levels(wp != 0);
         if (!embed_mode) PostMessageW(hwnd, WM_MB_STATE, 0, 0);
         break;

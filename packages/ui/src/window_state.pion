@@ -140,8 +140,9 @@ pub fn window_focused_id() -> Int {
 }
 
 ///|
-/// Whether the window whose tree reads it (current_window_id: the first, or one beside it as its own frame or input is
-/// dealt with) is shown now (window_visible_of).
+/// Whether the window whose tree reads it (reactive_window_id: the one the reading closure is of, even as it is read
+/// again from another window's moment; else the first, or one beside it as its own frame or input is dealt with) is
+/// shown now (window_visible_of).
 pub fn this_window_visible() -> Bool {
   window_visible_of(reactive_window_id())
 }

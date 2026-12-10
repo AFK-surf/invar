@@ -830,27 +830,40 @@ int main(void) {
     CHECK(!mb_win_fg_should_nudge(0, 1, 1, 0));
     {
       const unsigned long self = 100, np = 200, other = 300;
-      // In front as they acted: another program's window (Notepad, the double tap pressed in it): still in front, no
-      // going; another program's now, or the same program's other thread, they went.
-      CHECK(!mb_win_fg_user_left(self, np, 7, np, 7));
-      CHECK(mb_win_fg_user_left(self, np, 7, other, 9));
-      CHECK(mb_win_fg_user_left(self, np, 7, np, 8));
+      // This program not in front since the act. In front as they acted: another program's window (Notepad, the double
+      // tap pressed in it): still in front, no going; another program's now, or the same program's other thread, they
+      // went.
+      CHECK(!mb_win_fg_user_left(self, np, 7, 0, np, 7));
+      CHECK(mb_win_fg_user_left(self, np, 7, 0, other, 9));
+      CHECK(mb_win_fg_user_left(self, np, 7, 0, np, 8));
       // ... a window of this program's in front now (its first window brought back, another of its windows): no going.
-      CHECK(!mb_win_fg_user_left(self, np, 7, self, 1));
-      CHECK(!mb_win_fg_user_left(self, np, 7, self, 2));
-      // In front as they acted: this program's own (its window in front, the hotkey pressed in it): one of its windows
-      // now, no going; another program's now, they went.
-      CHECK(!mb_win_fg_user_left(self, self, 1, self, 1));
-      CHECK(!mb_win_fg_user_left(self, self, 1, self, 3));
-      CHECK(mb_win_fg_user_left(self, self, 1, np, 7));
-      // None in front now (read as the foreground changes hands): no going.
-      CHECK(!mb_win_fg_user_left(self, np, 7, 0, 0));
+      CHECK(!mb_win_fg_user_left(self, np, 7, 0, self, 1));
+      CHECK(!mb_win_fg_user_left(self, np, 7, 1, self, 2));
+      // This program in front since (the panel took the keys): any other program in front after is their going, the
+      // one they acted in too: Escape closed the panel and gave Notepad the foreground back, they type on in it, and a
+      // message, a timer or the first window brought back within the 5 s sends nothing; or they clicked back on it with
+      // the panel open.
+      CHECK(mb_win_fg_user_left(self, np, 7, 1, np, 7));
+      CHECK(mb_win_fg_user_left(self, np, 7, 1, other, 9));
+      CHECK(!mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 3000.0, fired),
+                                    mb_win_fg_user_left(self, np, 7, 1, np, 7), 0));
+      // In front as they acted: this program's own (its window in front, the hotkey pressed in it, been in front so):
+      // one of its windows now, no going; another program's now, they went.
+      CHECK(!mb_win_fg_user_left(self, self, 1, 1, self, 1));
+      CHECK(!mb_win_fg_user_left(self, self, 1, 1, self, 3));
+      CHECK(mb_win_fg_user_left(self, self, 1, 1, np, 7));
+      // None in front now (read as the foreground changes hands): no going, been in front or not.
+      CHECK(!mb_win_fg_user_left(self, np, 7, 0, 0, 0));
+      CHECK(!mb_win_fg_user_left(self, np, 7, 1, 0, 0));
       // None in front as they acted (the desktop's): any other program's now, they went.
-      CHECK(mb_win_fg_user_left(self, 0, 0, np, 7));
-      CHECK(!mb_win_fg_user_left(self, 0, 0, 0, 0));
+      CHECK(mb_win_fg_user_left(self, 0, 0, 0, np, 7));
+      CHECK(!mb_win_fg_user_left(self, 0, 0, 0, 0, 0));
       // The window in front as they acted gone, its handle another program's window's since: told apart by its
       // process and thread, never by the handle (the compare takes none).
-      CHECK(mb_win_fg_user_left(self, np, 7, other, 7));
+      CHECK(mb_win_fg_user_left(self, np, 7, 0, other, 7));
+      // The probe's round 29 so: the first window brought back took the foreground (been in front), then the panel's
+      // try finds this program in front: no going, and its plain try takes it.
+      CHECK(!mb_win_fg_user_left(self, np, 7, 1, self, 1));
     }
     // The window in front before a panel, given the foreground back as it hides: kept only where the panel took it,
     // so a refused panel never gives it to a window the user has since left.

@@ -29,15 +29,18 @@ static inline int mb_win_fg_intent_recent(double now_ms, double intent_ms) {
   return intent_ms >= 0.0 && now_ms >= intent_ms && now_ms - intent_ms <= MB_WIN_FG_INTENT_GRACE_MS;
 }
 
-// Whether the user has gone to another program since their act: the window in front now is another program's (by its
-// process, `now_pid`, and thread, `now_tid`: a window's handle may be another's once it is gone) than the one in front
-// as they acted (`act_pid`, `act_tid`). In front now: none (0, read as the foreground changes hands) is no going; this
-// program's own (`self_pid`), any of its windows, none either; the one in front as they acted, even where that was
-// another program's (the double tap pressed in it), none either. Their act's window then spent: what the app does
-// after it never takes the foreground back from where they went.
+// Whether the user has gone to another program since their act: another program's window is in front now (by its
+// process, `now_pid`, and thread, `now_tid`: a window's handle may be another's once it is gone) after this program has
+// been in front since the act (`been_front`: then any other program's in front is the user's going, the one they acted
+// in too: Escape giving the foreground back to it as the panel closed, or a click on it), or, before that, another than
+// the one in front as they acted (`act_pid`, `act_tid`: the double tap pressed in it, still in front as the app takes
+// its time). None in front now (0, read as the foreground changes hands) and this program's own (`self_pid`) are no
+// going. Their act's window then spent: what the app does after it never takes the foreground back from where they
+// went.
 static inline int mb_win_fg_user_left(unsigned long self_pid, unsigned long act_pid, unsigned long act_tid,
-                                      unsigned long now_pid, unsigned long now_tid) {
+                                      int been_front, unsigned long now_pid, unsigned long now_tid) {
   if (now_pid == 0 || now_pid == self_pid) return 0;
+  if (been_front) return 1;
   return !(now_pid == act_pid && now_tid == act_tid);
 }
 
