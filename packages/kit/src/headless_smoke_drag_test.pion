@@ -1,0 +1,155 @@
+// Smoke tests of the main pointer / keyboard / disabled / focus paths of RangeSlider, Split and NumberInput, mounted
+// in `ui::Tester`.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn sm_pair_same(a : (Double, Double), b : (Double, Double)) -> Bool {
+  a.0 == b.0 && a.1 == b.1
+}
+
+// A 200-point track over [0, 100] whose 20-point thumbs stand where their values are (2 points a unit), so a press
+// lands where a person sees the thumb.
+fn sm_range(vals : signals::Signal[(Double, Double)], off : signals::Signal[Bool]) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.width(400.0).height(200.0).pad(50.0)
+    headless::range_slider(root, fn() { "Price" }, fn() { vals.get() }, min=0.0, max=100.0, step=1.0, fn(lo, hi) { vals.set((lo, hi)) }, fn(track, rs) {
+      track.width(200.0).height(20.0).row(true)
+      rs.thumb(track, headless::RangeThumb::Low, fn() { "Minimum" }, fn(th, _) {
+        th.width(20.0).height(20.0).margin(fn() { (vals.get().0 * 2.0 - 10.0, 0.0, 0.0, 0.0) })
+      })
+      rs.thumb(track, headless::RangeThumb::High, fn() { "Maximum" }, fn(th, _) {
+        th.width(20.0).height(20.0).margin(fn() { (vals.get().1 * 2.0 - 10.0 - (vals.get().0 * 2.0 + 10.0), 0.0, 0.0, 0.0) })
+      })
+    }, min_gap=10.0, disabled=fn() { off.get() })
+
+  }
+}
+
+test "kit_headless_range_slider_drag_each_thumb_track_press_picks_nearest_gap_kept" {
+  let vals : signals::Signal[(Double, Double)] = signals::signal_by((20.0, 80.0), same=sm_pair_same)
+  let off = signals::signal(false)
+  let t = ui::Tester::tree(sm_range(vals, off))
+  // thumbs: low centre x = 50 + 40 = 90, high centre x = 50 + 160 = 210, y = 60
+  let (lx, ly, lw, lh) = t.get(view::Role::Slider, label="Minimum").rect
+  sm_assert((lx + lw / 2.0 - 90.0).abs() < 1.0 && (ly + lh / 2.0 - 60.0).abs() < 1.0, "low thumb at (90, 60), got (\{lx + lw / 2.0}, \{ly + lh / 2.0})")
+  t.drag(90.0, 60.0, 130.0, 60.0)
+  sm_assert(vals.get().0 == 40.0 && vals.get().1 == 80.0, "drag low thumb 40pt right -> low 40, got (\{vals.get().0}, \{vals.get().1})")
+  t.drag(210.0, 60.0, 170.0, 60.0)
+  sm_assert(vals.get().1 == 60.0, "drag high thumb 40pt left -> high 60, got \{vals.get().1}")
+  t.drag(170.0, 60.0, 60.0, 60.0)
+  sm_assert(vals.get().1 == 50.0, "drag high past low stops at low + gap (50), got \{vals.get().1}")
+  t.tap(240.0, 60.0)
+  sm_assert(vals.get().1 == 95.0, "tap on track at 95 moves nearest (high) there, got \{vals.get().1}")
+}
+
+test "kit_headless_range_slider_keys_on_each_thumb_one_tab_stop_each_disabled" {
+  let vals : signals::Signal[(Double, Double)] = signals::signal_by((20.0, 80.0), same=sm_pair_same)
+  let off = signals::signal(false)
+  let t = ui::Tester::tree(sm_range(vals, off))
+  t.tab()
+  sm_assert(sm_focused_label(t) == "Minimum", "Tab on Minimum, got " + sm_focused_label(t))
+  t.key(ui::key_code_right)
+  sm_assert(vals.get().0 == 21.0, "→ low +1, got \{vals.get().0}")
+  t.key(ui::key_code_page_up)
+  sm_assert(vals.get().0 == 31.0, "PageUp low +10, got \{vals.get().0}")
+  t.key(ui::key_code_end)
+  sm_assert(vals.get().0 == 70.0, "End low to high - gap, got \{vals.get().0}")
+  t.key(ui::key_code_home)
+  sm_assert(vals.get().0 == 0.0, "Home low to min, got \{vals.get().0}")
+  t.tab()
+  sm_assert(sm_focused_label(t) == "Maximum", "Tab on Maximum, got " + sm_focused_label(t))
+  t.key(ui::key_code_home)
+  sm_assert(vals.get().1 == 10.0, "Home high to low + gap, got \{vals.get().1}")
+  off.set(true)
+  t.draw()
+  let before = vals.get()
+  t.drag(70.0, 60.0, 150.0, 60.0)
+  t.tap(240.0, 60.0)
+  t.key(ui::key_code_right)
+  sm_assert(sm_pair_same(vals.get(), before), "disabled: no drag, tap or key moves, got (\{vals.get().0}, \{vals.get().1})")
+}
+
+test "kit_headless_split_drag_moves_double_click_resets_arrows_home_end_step_disabled" {
+  let at = signals::signal(200.0)
+  let off = signals::signal(false)
+  let resets = signals::ref_new(0)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(600.0).height(300.0).row(true)
+    root.box(fn(l : view::View) { l.width(fn() { Some(at.get()) }).height(300.0) })
+    headless::split(root, fn() { "Sidebar" }, fn() { at.get() }, min=100.0, max=400.0, step=0.0, fn(x) { at.set(x) }, fn(h, _) { h.width(8.0).height(300.0) }, reset=fn() { resets.v += 1; at.set(200.0) }, disabled=fn() { off.get() })
+
+  })
+  let (hx, _, hw, _) = t.get(view::Role::Separator, label="Sidebar").rect
+  sm_assert((hx - 200.0).abs() < 0.5, "handle at 200, got \{hx}")
+  t.drag(hx + hw / 2.0, 150.0, hx + hw / 2.0 + 50.0, 150.0)
+  sm_assert((at.get() - 250.0).abs() < 0.5, "drag 50 right -> 250, got \{at.get()}")
+  t.drag(254.0, 150.0, 0.0, 150.0)
+  sm_assert(at.get() == 100.0, "drag far left clamps to 100, got \{at.get()}")
+  t.tap(104.0, 150.0)
+  t.run_for(50.0)
+  t.tap(104.0, 150.0)
+  sm_assert(resets.v == 1 && at.get() == 200.0, "double click resets, resets=\{resets.v} at=\{at.get()}")
+  t.tab()
+  sm_assert(sm_focused_label(t) == "Sidebar", "Tab on handle, got " + sm_focused_label(t))
+  t.key(ui::key_code_right)
+  sm_assert(at.get() == 215.0, "→ steps by (max-min)/20 = 15, got \{at.get()}")
+  t.key(ui::key_code_end)
+  sm_assert(at.get() == 400.0, "End to max, got \{at.get()}")
+  t.key(ui::key_code_home)
+  sm_assert(at.get() == 100.0, "Home to min, got \{at.get()}")
+  off.set(true)
+  t.draw()
+  t.drag(104.0, 150.0, 300.0, 150.0)
+  t.key(ui::key_code_right)
+  sm_assert(at.get() == 100.0, "disabled: no drag, no key, got \{at.get()}")
+}
+
+test "kit_headless_number_input_buttons_tap_and_hold_repeat_field_keys_bounds_disable_buttons_disabled" {
+  let num = signals::signal(5.0)
+  let off = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(200.0).row(true)
+    let ni = headless::NumberInput::new(fn() { num.get() }, fn(x) { num.set(x) }, min=0.0, max=20.0, step=1.0, large_step=5.0, disabled=fn() { off.get() })
+    ni.decrement_button(root, fn() { "Less" }, fn(b, _) { b.width(30.0).height(30.0) })
+    root.box(fn(f : view::View) {
+      f.width(80.0).height(30.0)
+      ni.field(f, fn() { "Count" })
+    })
+    ni.increment_button(root, fn() { "More" }, fn(b, _) { b.width(30.0).height(30.0) })
+  })
+  t.click(view::Role::Button, label="More")
+  sm_assert(num.get() == 6.0, "tap More +1, got \{num.get()}")
+  t.click(view::Role::Button, label="Less")
+  sm_assert(num.get() == 5.0, "tap Less -1, got \{num.get()}")
+  let (mx, my, mw, mh) = t.get(view::Role::Button, label="More").rect
+  t.press_at(mx + mw / 2.0, my + mh / 2.0)
+  t.run_for(400.0 + 70.0 * 3.0 + 10.0)
+  t.release(mx + mw / 2.0, my + mh / 2.0)
+  t.run_for(200.0)
+  sm_assert(num.get() == 9.0, "hold More 400ms + 3 intervals: 4 repeats, no extra on release -> 9, got \{num.get()}")
+  // keys on the field
+  t.tab()
+  t.tab()
+  sm_assert(sm_focused_label(t) == "Count", "Tab Tab on field, got " + sm_focused_label(t))
+  t.key(ui::key_code_up)
+  sm_assert(num.get() == 10.0, "↑ +1, got \{num.get()}")
+  t.key(ui::key_code_page_down)
+  sm_assert(num.get() == 5.0, "PageDown -5, got \{num.get()}")
+  t.key(ui::key_code_end)
+  sm_assert(num.get() == 20.0, "End to max, got \{num.get()}")
+  sm_assert(t.get(view::Role::Button, label="More").disabled, "More disabled at max")
+  t.key(ui::key_code_home)
+  sm_assert(num.get() == 0.0, "Home to min, got \{num.get()}")
+  sm_assert(t.get(view::Role::Button, label="Less").disabled, "Less disabled at min")
+  t.click(view::Role::Button, label="Less")
+  sm_assert(num.get() == 0.0, "Less at min takes no tap, got \{num.get()}")
+  off.set(true)
+  t.draw()
+  t.tab()
+  t.click(view::Role::Button, label="More")
+  t.key(ui::key_code_up)
+  sm_assert(num.get() == 0.0, "disabled: no tap, no key, got \{num.get()}")
+}

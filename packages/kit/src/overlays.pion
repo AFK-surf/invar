@@ -174,7 +174,6 @@ pub fn hover_card(
         let (ov_look, _) = motion::overlay_presence(c, enter=motion::pop_in, exit=motion::pop_out)
         c
           .over(view::Live::Is(true))
-          .points(view::Live::Is(true))
           .padding(view::Live::Is((lk.pad, lk.pad, lk.pad, lk.pad)))
           .corners(view::Live::Is(Some((lk.radius, lk.radius, lk.radius, lk.radius))))
           .ground(view::Live::By(fn() -> Int64 { ui::tree_theme().surface }))

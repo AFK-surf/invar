@@ -282,7 +282,8 @@ pub fn Menu::sub_trigger(self : Menu, parent : view::View, sub : Submenu, label 
 /// `close_key` (← by default) close it and give the keys back to its trigger. `look` as a menu's: given its node and
 /// the `Menu` its items are made by, once as it is made, all that is drawn of it and where it goes (beside its trigger:
 /// View::beside). Its caller makes it while it shows (View::show). Opened by the keys, the keys go to its first enabled
-/// item as it is made. The node.
+/// item as it is made. Its ground takes a drag that does nothing (as `HoverCard::card`'s), which takes a press before
+/// an `on_press` hung on this node itself: hang one on a node inside it. The node.
 
 pub fn Submenu::menu(self : Submenu, parent : view::View, look : (view::View, Menu) -> Unit, label? : () -> String, close_key? : Int, rtl? : Bool, wraps? : Bool, typeahead? : Bool, made_for? : String, loc~ : String = "") -> view::View {
   let wraps = wraps.unwrap_or(true)
@@ -293,6 +294,9 @@ pub fn Submenu::menu(self : Submenu, parent : view::View, look : (view::View, Me
     Option::None => if rtl.unwrap_or(self.rtl) { group_key_right } else { group_key_left }
   }
   let v = menu(parent, fn(v, m) {
+    // (the pointer over its padding is over it, and a press there is its own, not one outside it: before its look, which
+    // may attach a drag of its own)
+    v.on_drag(fn(_) { })
     self.inner.v = Some(m)
     self.shown.set(Some(v))
     v.owns(fn() {

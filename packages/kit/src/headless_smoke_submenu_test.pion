@@ -1,0 +1,61 @@
+// A submenu's own padding, where no item takes a press, is the submenu's: the pointer resting there keeps it open, and a
+// press there does not close one opened by touch (`Submenu::open_touch`, closed by a press outside it).
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+test "kit_headless_submenu_a_touch_opened_submenu_stays_open_on_a_press_on_its_own_padding" {
+  let sub_open = signals::signal(false)
+  let sub = headless::Submenu::new(fn() { sub_open.get() }, fn(on) { sub_open.set(on) })
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(500.0).height(400.0)
+    root.box(fn(row : view::View) {
+      row.row(true)
+      headless::menu(row, fn(mv, m) {
+        m.sub_trigger(mv, sub, fn() { "Share" }, fn(it, _) { it.width(120.0).height(24.0) })
+      }, label=fn() { "Main" })
+      row.show(fn() { sub_open.get() }, fn(s) {
+        sub.menu(s, fn(sv, sm) {
+          sv.pad(20.0)
+          sm.item(sv, fn() { "Mail" }, fn(_) { () }, fn(it, _) { it.width(120.0).height(24.0) })
+        }, label=fn() { "Share menu" })
+      })
+    })
+  })
+  sub.open_touch()
+  t.draw()
+  sm_assert(sub_open.get(), "open by touch")
+  let (mx, my, mw, mh) = t.get(view::Role::Menu, label="Share menu").rect
+  // its top-left padding corner, inside the submenu but on no item
+  t.tap(mx + 5.0, my + 5.0)
+  sm_assert(sub_open.get(), "a tap on the submenu's own padding keeps it open (menu at \{mx},\{my} \{mw}x\{mh})")
+}
+
+test "kit_headless_submenu_the_pointer_resting_on_the_submenu_s_padding_keeps_it_open" {
+  let sub_open = signals::signal(false)
+  let sub = headless::Submenu::new(fn() { sub_open.get() }, fn(on) { sub_open.set(on) })
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(500.0).height(400.0)
+    root.box(fn(row : view::View) {
+      row.row(true)
+      headless::menu(row, fn(mv, m) {
+        m.sub_trigger(mv, sub, fn() { "Share" }, fn(it, _) { it.width(120.0).height(24.0) })
+      }, label=fn() { "Main" })
+      row.show(fn() { sub_open.get() }, fn(s) {
+        sub.menu(s, fn(sv, sm) {
+          sv.pad(20.0)
+          sm.item(sv, fn() { "Mail" }, fn(_) { () }, fn(it, _) { it.width(120.0).height(24.0) })
+        }, label=fn() { "Share menu" })
+      })
+    })
+  })
+  t.move_to(60.0, 12.0)
+  t.run_for(300.0)
+  sm_assert(sub_open.get(), "open after hover")
+  let (mx, my, _, _) = t.get(view::Role::Menu, label="Share menu").rect
+  t.move_to(mx + 5.0, my + 5.0)
+  t.run_for(500.0)
+  sm_assert(sub_open.get(), "the pointer on the submenu's padding keeps it open")
+}

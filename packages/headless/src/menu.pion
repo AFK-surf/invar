@@ -283,7 +283,9 @@ fn focus_in(v : view::View, or_none : Bool) -> Bool {
 /// and how it is laid out. `on_close` told by Escape, and by `close_key` (a submenu's arrow toward its parent), while
 /// the focus is in it; `wraps`: whether ↓ past the last item comes to the first, and ↑ before the first to the last;
 /// `disabled` while none of it takes a press or the focus; `takes_focus`: the menu itself takes the focus as it is given
-/// it (one opened by the pointer, its keys from nowhere), no key pressing it, one stop of Tab's; `roving`: Tab stops on
+/// it (one opened by the pointer, its keys from nowhere), no key pressing it, one stop of Tab's: a menu in a popover or a
+/// dialog (Popover::content, dialog, overlay: the focus given to the first stop of Tab's in it as it opens) passes true,
+/// or the focus lands on that layer's own ground, outside the menu, and its keys reach no item; `roving`: Tab stops on
 /// one of its items (the last that had the focus, else the first); `typeahead`: letters typed go to the next item whose
 /// label begins with them, `typeahead_ms` how long after a letter the next is typed with it. Its node.
 

@@ -280,7 +280,8 @@ pub fn tooltip_bubble(parent : view::View, label : () -> String, look : (view::V
 
 ///|
 /// How long a mouse rests on a tooltip's trigger before it shows (ms), and how soon after another tooltip closed one
-/// shows at once: the legacy controls' (`kit`'s `tooltip`) defaults, which invar's tips go by.
+/// shows at once, for a caller that asks for the legacy controls' timing (`kit`'s `tooltip`). `TooltipGroup::new`'s own
+/// defaults are 400 ms and 300 ms (`window_tooltip_group` takes them); this delay is not one of them.
 // moved to 00_init_order.pion: tooltip_delay_ms
 
 ///|

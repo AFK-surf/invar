@@ -1,0 +1,252 @@
+// Smoke tests of the main pointer / keyboard / disabled / focus paths of a popover menu, Menubar, context_menu and
+// Submenu, mounted in `ui::Tester`.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn sm_center(t : ui::Tester, role : view::Role, label : String) -> (Double, Double) {
+  let (x, y, w, h) = t.get(role, label=label).rect
+  (x + w / 2.0, y + h / 2.0)
+}
+
+fn sm_popover_menu(open : signals::Signal[Bool], acts : Array[String], trig_off : signals::Signal[Bool], takes_focus~ : Bool = true) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    let pop = headless::Popover::new(fn() { open.get() }, fn(on) { open.set(on) })
+    root.box(fn(host : view::View) {
+      pop.trigger(host, fn() { "Actions" }, fn(v, _) { v.width(100.0).height(30.0) }, disabled=fn() { trig_off.get() })
+      pop.layer(host, fn() { "Actions menu" }, fn(p, _) {
+        headless::menu(p, fn(mv, m) {
+          for k in ["Copy", "Cut", "Paste"] {
+            m.item(mv, fn() { k }, fn(_) { acts.push(k); open.set(false) }, fn(it, _) { it.width(120.0).height(24.0) }, disabled=if k == "Cut" { fn() { true } } else { fn() { false } })
+          }
+        }, label=fn() { "Edit" }, on_close=fn() { open.set(false) }, takes_focus=takes_focus)
+      })
+    })
+    root.box(fn(b : view::View) { b.width(100.0).height(40.0).says(Some(view::said(view::Role::Text, label="outside"))) })
+  }
+}
+
+test "kit_headless_popover_menu_tap_opens_tap_item_acts_and_closes_focus_back_to_trigger" {
+  let open = signals::signal(false)
+  let acts : Array[String] = []
+  let trig_off = signals::signal(false)
+  let t = ui::Tester::tree(sm_popover_menu(open, acts, trig_off))
+  t.click(view::Role::Button, label="Actions")
+  sm_assert(open.get(), "tap trigger opens")
+  sm_assert(t.get(view::Role::Button, label="Actions").expanded == Some(true), "trigger read out expanded")
+  sm_assert(t.query(view::Role::MenuItem, label="Paste") is Some(_), "menu items shown")
+  t.click(view::Role::MenuItem, label="Cut")
+  sm_assert(acts.length() == 0 && open.get(), "disabled Cut: no act, menu stays")
+  t.click(view::Role::MenuItem, label="Paste")
+  sm_assert(acts == ["Paste"], "tap Paste acts, got " + acts.join(","))
+  sm_assert(!open.get(), "menu closed after act")
+  t.run_for(300.0)
+  sm_assert(t.query(view::Role::MenuItem, label="Paste") is None, "items gone after close")
+  sm_assert(sm_focused_label(t) == "Actions", "focus back on trigger after pointer act, got " + sm_focused_label(t))
+}
+
+test "kit_headless_popover_menu_outside_press_closes_trigger_tap_toggles_disabled_trigger" {
+  let open = signals::signal(false)
+  let acts : Array[String] = []
+  let trig_off = signals::signal(false)
+  let t = ui::Tester::tree(sm_popover_menu(open, acts, trig_off))
+  t.click(view::Role::Button, label="Actions")
+  sm_assert(open.get(), "opened")
+  t.tap(390.0, 390.0)
+  sm_assert(!open.get(), "outside press closes")
+  t.run_for(300.0)
+  t.click(view::Role::Button, label="Actions")
+  sm_assert(open.get(), "reopened")
+  t.click(view::Role::Button, label="Actions")
+  sm_assert(!open.get(), "trigger tap closes")
+  t.run_for(300.0)
+  trig_off.set(true)
+  t.draw()
+  t.click(view::Role::Button, label="Actions")
+  sm_assert(!open.get(), "disabled trigger opens nothing")
+}
+
+test "kit_headless_popover_menu_takes_focus_keyboard_opens_onto_the_menu_arrows_pass_disabled_enter_acts_esca" {
+  let open = signals::signal(false)
+  let acts : Array[String] = []
+  let trig_off = signals::signal(false)
+  let t = ui::Tester::tree(sm_popover_menu(open, acts, trig_off, takes_focus=true))
+  t.tab()
+  sm_assert(sm_focused_label(t) == "Actions", "Tab on trigger, got " + sm_focused_label(t))
+  t.key(ui::key_enter)
+  sm_assert(open.get(), "Enter opens")
+  sm_assert(sm_focused_label(t) == "Edit", "focus on the menu, got " + sm_focused_label(t))
+  t.key(ui::key_code_down)
+  sm_assert(sm_focused_label(t) == "Copy", "↓ onto first item, got " + sm_focused_label(t))
+  t.key(ui::key_code_down)
+  sm_assert(sm_focused_label(t) == "Paste", "↓ passes disabled Cut, got " + sm_focused_label(t))
+  t.key(ui::key_code_home)
+  sm_assert(sm_focused_label(t) == "Copy", "Home to Copy, got " + sm_focused_label(t))
+  t.key(1000 + 'p'.to_int())
+  sm_assert(sm_focused_label(t) == "Paste", "typeahead p to Paste, got " + sm_focused_label(t))
+  t.key(ui::key_enter)
+  sm_assert(acts == ["Paste"] && !open.get(), "Enter acts and closes")
+  t.run_for(300.0)
+  sm_assert(sm_focused_label(t) == "Actions", "focus back on trigger, got " + sm_focused_label(t))
+  t.key(ui::key_space)
+  sm_assert(open.get(), "Space opens")
+  t.key(ui::key_escape)
+  sm_assert(!open.get(), "Escape closes")
+  t.run_for(300.0)
+  sm_assert(sm_focused_label(t) == "Actions", "focus back on trigger after Escape, got " + sm_focused_label(t))
+}
+
+test "kit_headless_popover_menu_takes_focus_pointer_opened_menu_takes_onto_its_first_item" {
+  let open = signals::signal(false)
+  let acts : Array[String] = []
+  let trig_off = signals::signal(false)
+  let t = ui::Tester::tree(sm_popover_menu(open, acts, trig_off, takes_focus=true))
+  t.click(view::Role::Button, label="Actions")
+  sm_assert(open.get(), "tap opens")
+  sm_assert(sm_focused_label(t) == "Edit", "focus on the menu, got " + sm_focused_label(t))
+  t.key(ui::key_code_down)
+  sm_assert(sm_focused_label(t) == "Copy", "↓ onto Copy, got " + sm_focused_label(t))
+}
+
+test "kit_headless_menubar_tap_opens_closes_hover_switches_while_open_one_tab_stop_arrows_escape_disabled" {
+  let active : signals::Signal[Option[String]] = signals::signal_by(None, same=fn(a, b) { a == b })
+  let off = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(b : view::View) { b.width(40.0).height(20.0).focusable(true).says(Some(view::said(view::Role::Button, label="before"))) })
+    headless::menubar(root, fn() { "App" }, fn() { active.get() }, fn(k) { active.set(k) }, fn(v, mb) {
+      v.row(true)
+      for k in ["File", "Edit", "View"] {
+        mb.trigger(v, k, fn() { k }, fn(it, _) { it.width(60.0).height(24.0) }, disabled=if k == "View" { fn() { true } } else { fn() { false } })
+      }
+    }, disabled=fn() { off.get() })
+
+    root.box(fn(b : view::View) { b.width(40.0).height(20.0).focusable(true).says(Some(view::said(view::Role::Button, label="after"))) })
+  })
+  t.click(view::Role::MenuItem, label="File")
+  sm_assert(active.get() == Some("File"), "tap File opens it")
+  let (ex, ey) = sm_center(t, view::Role::MenuItem, "Edit")
+  t.move_to(ex, ey)
+  sm_assert(active.get() == Some("Edit"), "hover Edit while open switches")
+  let (vx, vy) = sm_center(t, view::Role::MenuItem, "View")
+  t.move_to(vx, vy)
+  sm_assert(active.get() == Some("Edit"), "hover disabled View does not switch")
+  t.click(view::Role::MenuItem, label="Edit")
+  sm_assert(active.get() == None, "tap open Edit closes")
+  t.click(view::Role::MenuItem, label="View")
+  sm_assert(active.get() == None, "disabled View takes no tap")
+  t.move_to(390.0, 290.0)
+  // keyboard
+  t.tab()
+  t.tab()
+  sm_assert(sm_focused_label(t) == "File", "Tab 2 on File, got " + sm_focused_label(t))
+  t.key(ui::key_code_right)
+  sm_assert(sm_focused_label(t) == "Edit", "→ to Edit, got " + sm_focused_label(t))
+  t.key(ui::key_code_right)
+  sm_assert(sm_focused_label(t) == "File", "→ wraps past disabled View to File, got " + sm_focused_label(t))
+  t.key(ui::key_code_down)
+  sm_assert(active.get() == Some("File"), "↓ opens File")
+  t.key(ui::key_code_right)
+  sm_assert(active.get() == Some("Edit"), "→ while open switches to Edit")
+  t.key(ui::key_escape)
+  sm_assert(active.get() == None && sm_focused_label(t) == "Edit", "Escape closes keeping focus on Edit, got " + sm_focused_label(t))
+  t.key(ui::key_enter)
+  sm_assert(active.get() == Some("Edit"), "Enter opens Edit")
+  t.key(ui::key_escape)
+  t.tab()
+  sm_assert(sm_focused_label(t) == "after", "Tab leaves the menubar in one stop, got " + sm_focused_label(t))
+  off.set(true)
+  t.draw()
+  t.click(view::Role::MenuItem, label="File")
+  sm_assert(active.get() == None, "disabled menubar takes no tap")
+}
+
+test "kit_headless_context_menu_right_click_and_shift_f10_contextmenu_key_open_at_the_point_disabled_none" {
+  let opened : Array[(Double, Double)] = []
+  let off = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(300.0).pad(20.0)
+    headless::context_menu(root, fn(m) { opened.push((m.wx, m.wy)) }, fn(v) {
+      v.width(200.0).height(100.0)
+      v.box(fn(b : view::View) { b.width(60.0).height(30.0).focusable(true).says(Some(view::said(view::Role::Button, label="cell"))) })
+    }, disabled=fn() { off.get() })
+
+  })
+  t.right_click(100.0, 80.0)
+  sm_assert(opened.length() == 1, "right click opens, got \{opened.length()}")
+  let (x, y) = opened[0]
+  sm_assert((x - 100.0).abs() < 0.5 && (y - 80.0).abs() < 0.5, "opened at the click point, got (\{x}, \{y})")
+  t.tab()
+  t.key(ui::key_code_context_menu)
+  sm_assert(opened.length() == 2, "ContextMenu key on focused child opens, got \{opened.length()}")
+  t.key(ui::key_code_f10, mods=ui::mod_shift_key)
+  sm_assert(opened.length() == 3, "Shift+F10 opens, got \{opened.length()}")
+  off.set(true)
+  t.draw()
+  t.right_click(100.0, 80.0)
+  t.key(ui::key_code_context_menu)
+  sm_assert(opened.length() == 3, "disabled opens nothing, got \{opened.length()}")
+}
+
+test "kit_headless_submenu_tap_opens_hover_opens_after_delay_and_leaving_closes_escape_move_focus_disabled" {
+  let sub_open = signals::signal(false)
+  let acts : Array[String] = []
+  let sub_off = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(500.0).height(400.0)
+    let sub = headless::Submenu::new(fn() { sub_open.get() }, fn(on) { sub_open.set(on) })
+    root.box(fn(row : view::View) {
+      row.row(true)
+      headless::menu(row, fn(mv, m) {
+        m.item(mv, fn() { "New" }, fn(_) { acts.push("New") }, fn(it, _) { it.width(120.0).height(24.0) })
+        m.sub_trigger(mv, sub, fn() { "Share" }, fn(it, _) { it.width(120.0).height(24.0) }, disabled=fn() { sub_off.get() })
+        m.item(mv, fn() { "Quit" }, fn(_) { acts.push("Quit") }, fn(it, _) { it.width(120.0).height(24.0) })
+      }, label=fn() { "Main" })
+      row.show(fn() { sub_open.get() }, fn(s) {
+        sub.menu(s, fn(sv, sm) {
+          for k in ["Mail", "Link"] {
+            sm.item(sv, fn() { k }, fn(_) { acts.push(k); sub_open.set(false) }, fn(it, _) { it.width(120.0).height(24.0) })
+          }
+        }, label=fn() { "Share menu" })
+      })
+    })
+  })
+  t.click(view::Role::MenuItem, label="Share")
+  sm_assert(sub_open.get(), "tap Share opens submenu")
+  sm_assert(t.get(view::Role::MenuItem, label="Share").expanded == Some(true), "Share read out expanded")
+  t.click(view::Role::MenuItem, label="Link")
+  sm_assert(acts == ["Link"] && !sub_open.get(), "tap Link acts and closes, got " + acts.join(","))
+  // hover
+  let (sx, sy) = sm_center(t, view::Role::MenuItem, "Share")
+  t.move_to(sx, sy)
+  t.run_for(100.0)
+  sm_assert(!sub_open.get(), "not yet open 100ms after hover")
+  t.run_for(200.0)
+  sm_assert(sub_open.get(), "open after hover delay")
+  t.move_to(10.0, 390.0)
+  t.run_for(400.0)
+  sm_assert(!sub_open.get(), "closed after leaving both")
+  // keyboard
+  t.key(ui::key_code_down)
+  t.key(ui::key_code_down)
+  sm_assert(sm_focused_label(t) == "Share", "↓↓ onto Share, got " + sm_focused_label(t))
+  t.key(ui::key_code_right)
+  sm_assert(sub_open.get(), "→ opens")
+  t.run_for(32.0)
+  sm_assert(sm_focused_label(t) == "Mail", "→ puts focus on Mail, got " + sm_focused_label(t))
+  t.key(ui::key_code_left)
+  sm_assert(!sub_open.get() && sm_focused_label(t) == "Share", "← closes and returns focus to Share, got " + sm_focused_label(t))
+  t.key(ui::key_enter)
+  t.run_for(32.0)
+  sm_assert(sub_open.get() && sm_focused_label(t) == "Mail", "Enter opens onto Mail, got " + sm_focused_label(t))
+  t.key(ui::key_escape)
+  sm_assert(!sub_open.get() && sm_focused_label(t) == "Share", "Escape closes and returns focus to Share, got " + sm_focused_label(t))
+  sub_off.set(true)
+  t.draw()
+  t.click(view::Role::MenuItem, label="Share")
+  t.key(ui::key_code_right)
+  sm_assert(!sub_open.get(), "disabled Share opens nothing")
+}

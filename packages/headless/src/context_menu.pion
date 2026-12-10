@@ -9,9 +9,9 @@ import "view"
 // Disabled, it opens nothing (a finger's long press on it is taken all the same, felt and its press called off: the
 // framework has no word yet for a node that asks for no menu now).
 //
-// The keyboard: no key asks for it yet. The hosts send no Shift+F10 nor the ContextMenu key (view's key codes, ui's
-// desktop.pion), so a caller gives the keys another way to the same menu (a button in the row, an action of its keymap)
-// until they do.
+// The keyboard: the ContextMenu key and Shift+F10 (ui's `key_code_context_menu`, `key_code_f10`, sent by the hosts) ask
+// for it where the keyboard's focus is, on the area or in what it holds (ui's view_host: Tree::menu_for, outside an
+// input method's composition), `on_open` told the focused node's middle (a field's caret), as the pointer's point is.
 
 ///|
 /// `parent` (or a node made in it) made what asks for a context menu: `on_open` told where it was asked for (a right

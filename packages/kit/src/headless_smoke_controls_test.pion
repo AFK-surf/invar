@@ -1,0 +1,241 @@
+// Smoke tests of the main pointer / keyboard / disabled / focus paths of Form/Fieldset, Breadcrumbs, Pagination, Link,
+// InputOtp, TagGroup, ScrollShadow and Meter, mounted in `ui::Tester`.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+test "kit_headless_form_submit_button_tap_and_enter_submit_valid_values_invalid_shows_error_fieldset_form_dis" {
+  let name = signals::signal("")
+  let submitted : Array[String] = []
+  let fs_off = signals::signal(false)
+  let form_off = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    headless::form(root, fn() { "Profile" }, fn(vals) { submitted.push(vals.get("name").unwrap_or("?")) }, fn(fv, f) {
+      f.register_field("name", fn() { name.get() }, validate=fn(s) { if s == "" { Some("Name is required") } else { None } }, owner=fv)
+      f.field_error(fv, "name", fn(e, _) { e.width(200.0).height(20.0) })
+      headless::fieldset(fv, fn() { "Actions" }, fn(gv, _) {
+        headless::button(gv, fn() { "Save" }, fn(_) { f.submit() }, fn(b, _) { b.width(80.0).height(30.0) }, default_on=fn() { true })
+      }, disabled=fn() { fs_off.get() })
+    }, disabled=fn() { form_off.get() })
+
+  })
+  t.click(view::Role::Button, label="Save")
+  sm_assert(submitted.length() == 0, "empty name: not submitted")
+  sm_assert(t.query(view::Role::Status, label="Name is required") is Some(_), "error shown")
+  name.set("Ada")
+  t.draw()
+  t.click(view::Role::Button, label="Save")
+  sm_assert(submitted == ["Ada"], "tap Save submits, got " + submitted.join(","))
+  t.tab()
+  sm_assert(sm_focused_label(t) == "Save", "Tab on Save, got " + sm_focused_label(t))
+  t.key(ui::key_enter)
+  sm_assert(submitted == ["Ada", "Ada"], "Enter on Save submits")
+  t.key(ui::key_space)
+  sm_assert(submitted.length() == 3, "Space on Save submits")
+  fs_off.set(true)
+  t.draw()
+  t.click(view::Role::Button, label="Save")
+  t.key(ui::key_enter)
+  sm_assert(submitted.length() == 3, "fieldset disabled: no tap, no Enter")
+  t.tab()
+  sm_assert(sm_focused_label(t) == "<none>", "fieldset disabled: Save takes no focus, got " + sm_focused_label(t))
+  fs_off.set(false)
+  form_off.set(true)
+  t.draw()
+  t.click(view::Role::Button, label="Save")
+  sm_assert(submitted.length() == 3, "form disabled: no tap")
+}
+
+test "kit_headless_breadcrumbs_tap_and_enter_on_a_link_current_page_inert_collapse_expands" {
+  let went : Array[Int] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(600.0).height(200.0)
+    headless::breadcrumbs(root, fn() { 5 }, fn(v, bc) {
+      v.row(true)
+      v.each(fn() { bc.slots() }, fn(s) { match s { headless::BreadcrumbSlot::Item(i) => "i\{i}"; headless::BreadcrumbSlot::Ellipsis => "e" } }, fn(v, slot) {
+        match slot.untracked() {
+          headless::BreadcrumbSlot::Item(i) =>
+          bc.item(v, i, fn() { "Crumb \{i}" }, fn(_) { went.push(i) }, fn(n, _) { n.width(80.0).height(24.0) })
+          headless::BreadcrumbSlot::Ellipsis =>
+          v.box(fn(e : view::View) { e.width(30.0).height(24.0).presses(true).focusable(true).on_press(fn() { bc.expand() }).says(Some(view::said(view::Role::Button, label="Show path"))) })
+        }
+      })
+    }, max_items=3)
+
+  })
+  sm_assert(t.query(view::Role::Link, label="Crumb 1") is None, "collapsed: Crumb 1 hidden")
+  t.click(view::Role::Link, label="Crumb 0")
+  sm_assert(went == [0], "tap Crumb 0 goes, got \{went.length()}")
+  t.click(view::Role::Link, label="Crumb 4")
+  sm_assert(went == [0], "tap current page does nothing")
+  t.tab()
+  sm_assert(sm_focused_label(t) == "Crumb 0", "Tab on Crumb 0, got " + sm_focused_label(t))
+  t.key(ui::key_enter)
+  sm_assert(went == [0, 0], "Enter goes")
+  t.key(ui::key_space)
+  sm_assert(went == [0, 0], "Space does not activate a link")
+  t.tab()
+  t.tab()
+  t.tab()
+  sm_assert(sm_focused_label(t) != "Crumb 4", "current page is no Tab stop")
+  t.click(view::Role::Button, label="Show path")
+  sm_assert(t.query(view::Role::Link, label="Crumb 1") is Some(_), "ellipsis expands: Crumb 1 shown")
+}
+
+test "kit_headless_pagination_tap_page_prev_next_roving_arrows_one_tab_stop_disabled" {
+  let page = signals::signal(3)
+  let off = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(600.0).height(200.0)
+    root.box(fn(b : view::View) { b.width(40.0).height(20.0).focusable(true).says(Some(view::said(view::Role::Button, label="before"))) })
+    headless::pagination(root, fn() { 5 }, fn() { page.get() }, fn(p) { page.set(p) }, fn(v, pg) {
+      v.row(true)
+      pg.prev_button(v, fn(b, _) { b.width(40.0).height(30.0) })
+      for i in 1..=5 {
+        pg.page_button(v, i, fn(b, _) { b.width(30.0).height(30.0) })
+      }
+      pg.next_button(v, fn(b, _) { b.width(40.0).height(30.0) })
+    }, disabled=fn() { off.get() })
+
+    root.box(fn(b : view::View) { b.width(40.0).height(20.0).focusable(true).says(Some(view::said(view::Role::Button, label="after"))) })
+  })
+  t.click(view::Role::Button, label="Page 5")
+  sm_assert(page.get() == 5, "tap Page 5, got \{page.get()}")
+  sm_assert(t.get(view::Role::Button, label="Next page").disabled, "Next disabled on last page")
+  t.click(view::Role::Button, label="Previous page")
+  sm_assert(page.get() == 4, "tap Previous, got \{page.get()}")
+  t.click(view::Role::Button, label="Next page")
+  sm_assert(page.get() == 5, "tap Next, got \{page.get()}")
+  t.tab()
+  t.tab()
+  sm_assert(sm_focused_label(t) == "Page 5", "Tab 2 on the current page, got " + sm_focused_label(t))
+  t.key(ui::key_code_left)
+  sm_assert(sm_focused_label(t) == "Page 4", "← to Page 4, got " + sm_focused_label(t))
+  t.key(ui::key_enter)
+  sm_assert(page.get() == 4, "Enter goes to 4, got \{page.get()}")
+  t.key(ui::key_code_home)
+  sm_assert(sm_focused_label(t) == "Previous page", "Home to Previous, got " + sm_focused_label(t))
+  t.tab()
+  sm_assert(sm_focused_label(t) == "after", "Tab leaves pagination in one stop, got " + sm_focused_label(t))
+  off.set(true)
+  t.draw()
+  t.click(view::Role::Button, label="Page 1")
+  sm_assert(page.get() == 4, "disabled: no tap, got \{page.get()}")
+}
+
+test "kit_headless_link_tap_and_enter_activate_once_space_does_not_disabled" {
+  let hits = signals::ref_new(0)
+  let off = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(300.0).height(100.0)
+    headless::link(root, fn() { "Docs" }, fn(_) { hits.v += 1 }, fn(v, _) { v.width(60.0).height(20.0) }, href=fn() { "https://example.com" }, disabled=fn() { off.get() })
+  })
+  t.click(view::Role::Link, label="Docs")
+  sm_assert(hits.v == 1, "tap activates once, got \{hits.v}")
+  t.tab()
+  t.key(ui::key_enter)
+  sm_assert(hits.v == 2, "Enter activates, got \{hits.v}")
+  t.key(ui::key_space)
+  sm_assert(hits.v == 2, "Space does not, got \{hits.v}")
+  off.set(true)
+  t.draw()
+  t.click(view::Role::Link, label="Docs")
+  t.key(ui::key_enter)
+  sm_assert(hits.v == 2, "disabled: nothing, got \{hits.v}")
+}
+
+test "kit_headless_input_otp_tap_a_slot_focuses_the_root_on_that_slot_tab_focuses_commit_fills_and_completes" {
+  let done : Array[String] = []
+  let off = signals::signal(false)
+  let otp = headless::InputOtp::new(4, value="12", on_complete=fn(s) { done.push(s) }, disabled=fn() { off.get() })
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(300.0).height(100.0)
+    otp.root(root, fn(v, o) {
+      v.row(true)
+      for i in 0..<4 {
+        o.slot_node(v, i, fn(s, _) { s.width(30.0).height(40.0) })
+      }
+    })
+  })
+  t.click(view::Role::Group, label="Digit 1")
+  sm_assert(otp.focused(), "tap Digit 1 focuses the OTP")
+  sm_assert(otp.active_index() == 0, "active slot is 1st, got \{otp.active_index()}")
+  sm_assert(sm_focused_label(t) == "One-time code", "focus on the OTP root, got " + sm_focused_label(t))
+  otp.commit_text("1234", selection_start=4, selection_end=4)
+  sm_assert(done == ["1234"], "complete once")
+  // the root alone takes no typed text: what feeds it is the look's (an outer field)
+  otp.clear()
+  t.type_text("5")
+  sm_assert(otp.value() == "", "typing into the bare root writes nothing (by design: no text path in headless)")
+  off.set(true)
+  t.draw()
+  t.tab()
+  t.click(view::Role::Group, label="Digit 1")
+  otp.commit_text("9", selection_start=1, selection_end=1)
+  sm_assert(otp.value() == "", "disabled: no commit")
+}
+
+test "kit_headless_tag_group_tap_selects_arrows_rove_backspace_removes_and_moves_focus_one_tab_stop_disabled" {
+  let tags : signals::Signal[Array[String]] = signals::signal_by(["red", "green", "blue"], same=fn(_a, _b) { false })
+  let sel = signals::signal("")
+  let off = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(200.0)
+    headless::tag_group(root, fn() { "Colors" }, fn(v, tg) {
+      v.row(true)
+      v.each(fn() { tags.get() }, fn(s) { s }, fn(row, item) {
+        let k = item.untracked()
+        tg.tag(row, k, fn() { k }, fn(n, _, _) { n.width(60.0).height(24.0) })
+      })
+    }, is_selected=fn(k : String) { sel.get() == k }, on_select=fn(k : String) { sel.set(k) }, on_remove=fn(k : String) { tags.set(sm_without(tags.untracked(), k)) }, disabled=fn() { off.get() })
+
+    root.box(fn(b : view::View) { b.width(40.0).height(20.0).focusable(true).says(Some(view::said(view::Role::Button, label="after"))) })
+  })
+  t.click(view::Role::Option, label="green")
+  sm_assert(sel.get() == "green", "tap green selects, got " + sel.get())
+  t.tab()
+  sm_assert(sm_focused_label(t) == "green", "Tab on selected green, got " + sm_focused_label(t))
+  t.key(ui::key_code_right)
+  sm_assert(sm_focused_label(t) == "blue", "→ to blue, got " + sm_focused_label(t))
+  t.key(ui::key_space)
+  sm_assert(sel.get() == "blue", "Space selects blue, got " + sel.get())
+  t.key(ui::key_code_backspace)
+  t.run_for(32.0)
+  sm_assert(tags.get() == ["red", "green"], "Backspace removes blue")
+  sm_assert(sm_focused_label(t) == "green", "focus moves to neighbour green, got " + sm_focused_label(t))
+  t.tab()
+  sm_assert(sm_focused_label(t) == "after", "Tab leaves the group in one stop, got " + sm_focused_label(t))
+  off.set(true)
+  t.draw()
+  t.click(view::Role::Option, label="red")
+  sm_assert(sel.get() == "blue", "disabled: no tap")
+}
+
+test "kit_headless_scroll_shadow_wheel_scrolling_turns_the_edge_shadows" {
+  let sc = view::Scroll::plain()
+  let sh = headless::scroll_shadow(sc, threshold=1.0)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(200.0).height(200.0)
+    root.box(fn(b : view::View) {
+      b.width(200.0).height(100.0).scrolls(sc, fn(inner) { inner.width(200.0).height(400.0) })
+    })
+  })
+  sm_assert(!signals::untracked(fn() { sh.has_start() }) && signals::untracked(fn() { sh.has_end() }), "at top: end only")
+  t.wheel(100.0, 50.0, 150.0)
+  t.run_for(500.0)
+  sm_assert(signals::untracked(fn() { sh.has_start() }), "after wheel down: start shadow")
+}
+
+test "kit_headless_meter_read_out_takes_no_press_and_no_focus" {
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(200.0).height(100.0)
+    headless::meter(root, fn() { "Disk" }, fn() { 40.0 }, fn(v, _) { v.width(100.0).height(10.0) })
+  })
+  let m = t.get(view::Role::Meter, label="Disk")
+  sm_assert(m.actions.length() == 0, "no actions")
+  t.tab()
+  sm_assert(sm_focused_label(t) == "<none>", "no focus")
+}
