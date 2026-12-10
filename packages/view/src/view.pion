@@ -536,6 +536,8 @@ pub struct Tree {
   // (the node the activation being handled was dispatched to: Tree::acted_on_now; and, for each layer that gives the
   // focus, the one it was as the layer opened: Tree::acted_opener_of)
   mut acted_on : Option[NodeId]
+  mut person_inputs : Int
+  mut events_open : Int
   layer_acted : collections::OrderedMap[NodeId, NodeId]
   // track whether host has registered on_layers_focus
   mut has_layers_focus : Bool
@@ -961,6 +963,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     focus_first_takes: collections::ordered_map_new(),
     layer_openers: collections::ordered_map_new(),
     acted_on: Option::None,
+    person_inputs: 0,
+    events_open: 0,
     layer_acted: collections::ordered_map_new(),
     has_layers_focus: false,
     point_stop: Option::None,
@@ -8997,15 +9001,14 @@ pub fn Tree::key_at(self : Tree, code : Int, mods : Int, at : Double, above? : I
       guard n.live && n.gen == id.gen && n.input.key_said == said && !self.pressless_at(id.at) else {
         continue
       }
-      // (asked as what the key is dispatched to, kept so where it takes it: Tree::acted_on_now)
-      let was = self.acted_on
-      self.acted_on = Some(id)
+      // (dispatched to it: what a person acted on where it takes it, Tree::acted)
+      let set = self.acted(id)
       if signals::untracked(fn() { f(Key::{ code: code, mods: mods, at: t }) }) {
         last_key_taker_id.v = Some(id) // record exact key-down taker for paired key-up
         took.v = true
         break
       }
-      self.acted_on = was
+      self.acted_not(set)
     }
   })
   took.v
@@ -14416,13 +14419,10 @@ pub fn Tree::input(self : Tree, at : Double, f : () -> Unit) -> Unit {
 /// `hand_now`, `sights_now`, and trailing `withins_owed_now` until the final sample (`more=false`), a mid-batch
 /// `@view.transition`, or the next frame.
 pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> Unit, brings? : Bool, more? : Bool) -> Unit {
-  let outermost = self.cause_at < 0.0
+  self.events_open += 1
   self.event_said_once(at, said, f, brings?=brings, more?=more)
-  // (what an activation in it was dispatched to is so till the outermost event it is in ends: Tree::acted_on_now; let
-  // go there, the tree let go meanwhile or not)
-  if outermost {
-    self.acted_on = Option::None
-  }
+  self.events_open -= 1
+  self.acted_done()
   self.gone_again()
 }
 
@@ -20214,7 +20214,8 @@ pub fn Tree::activate_at(self : Tree, id : NodeId, at : Double) -> Bool {
       Some(f) => {
         pressed.v = true
         let held = self.press_stays(id)
-        self.acting(id, f)
+        self.acted(id) |> ignore
+        f()
         held()
       }
       Option::None => ()
@@ -20365,7 +20366,8 @@ pub fn Tree::run_press_at(self : Tree, id : NodeId, at : Double, place? : (Doubl
       (true, Some(f), _) | (false, _, Some(f)) | (true, None, Some(f)) => {
         pressed.v = true
         let held = self.press_stays(id)
-        self.acting(id, f)
+        self.acted(id) |> ignore
+        f()
         held()
       }
       _ => ()
