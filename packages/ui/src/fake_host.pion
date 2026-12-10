@@ -803,6 +803,14 @@ fn FakeHost::set_host_autospace(self : FakeHost, on : Bool) -> Unit {
 }
 
 ///|
+fn FakeHost::set_win_text_tuning(self : FakeHost, on : Bool) -> Unit {
+  self.win_text_tuning = on
+  if self.live is Some(l) {
+    (l.host.set_win_text_tuning)(on)
+  }
+}
+
+///|
 fn FakeHost::local_font_info(self : FakeHost) -> String {
   if self.local_fonts_info != "" {
     return self.local_fonts_info
@@ -4037,6 +4045,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.local_font_families = fn() { self.local_font_families() }
   h.face_set_ligatures = fn(a0, a1) { self.face_set_ligatures(a0, a1) }
   h.set_host_autospace = fn(a0) { self.set_host_autospace(a0) }
+  h.set_win_text_tuning = fn(a0) { self.set_win_text_tuning(a0) }
   h.local_font_info = fn() { self.local_font_info() }
   h.has_async_local_font_info = fn() { self.has_async_local_font_info() }
   h.atlas_generation = fn() { self.atlas_generation() }

@@ -706,6 +706,8 @@ let faces_no_lig : FixedArray[Bool] = FixedArray::make(hostapi::faces_most, fals
 
 let cjk_autospace_on : signals::Ref[Bool] = signals::ref_new(true)
 
+let win_text_tuning_on : signals::Ref[Bool] = signals::ref_new(false)
+
 let local_font_info_sig : signals::Signal[String] = signals::signal("")
 
 let local_font_info_asked : signals::Ref[Bool] = signals::ref_new(false)

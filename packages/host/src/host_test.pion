@@ -1657,6 +1657,9 @@ test "native_host wires all 8 synced hooks cleanly" {
   let _sr = (h.screen_reader_on)()
   (h.set_host_autospace)(false)
   (h.set_host_autospace)(true)
+  // (Windows text tuning: a no-op on the other hosts)
+  (h.set_win_text_tuning)(true)
+  (h.set_win_text_tuning)(false)
   let _hidden = h.frame_hidden()
   (h.dv_ime_let_go)()
 }
