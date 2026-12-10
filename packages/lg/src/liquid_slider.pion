@@ -507,7 +507,7 @@ pub fn liquid_slider_node(
                   .offset(view::Live::By(fn() { (reach + ring_x(rs), -thumb_h_px / 2.0) }))
                   .ground(view::Live::Is(clear))
                   .edge(view::Live::By(fn() { lg_slider_held_ring(lens(rs), is_dark_in(rs)) }))
-                  // No blur layer while the ring is not drawn (an empty blurred node is never built the same twice).
+                  // No blur layer while the ring is not drawn: an offscreen blur pass over nothing is pure cost.
                   .blur(view::Live::By(fn() { if lg_slider_held_ring(lens(rs), is_dark_in(rs)).0 > 0.0 { slider_held_ring_blur } else { 0.0 } }))
                   .ground_drawn(view::Live::By(fn() {
                     let g = thumb_shape(rs)
