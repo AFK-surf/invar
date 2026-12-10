@@ -491,17 +491,22 @@ jobs:
 
       - name: Check pion CAS cache save budget
         id: cas-save-budget
-        if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        # Only main seeds the shared CAS (PR-scoped copies are reachable only from their own PR and pushed the repo
+        # past the 10 GB cache cap). A PR still saves when no CAS for its toolchain exists at all (PION_SHA bump,
+        # runner image or cc change: cache-matched-key empty), so later pushes of that PR are not all cold.
+        if: ${{ (github.ref == 'refs/heads/main' || steps.cas-cache.outputs.cache-matched-key == '') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
-          # Best-effort budget guard: keep >=35s headroom inside timeout-minutes: 3 (180s, incl. ~5s setup/post)
-          # on macOS where CAS upload latency has observed spikes up to ~31s. Because step timeout-minutes is
-          # integer-minute bounded (1m = 60s), a ~55s upload stall starting earlier (e.g. ~125s) can still hit the cap.
-          if [ "$ELAPSED" -le 145 ]; then
+          # Best-effort budget guard inside timeout-minutes: 3 (180s). Measured on PR #833 (job 148764264342): a cold
+          # run reaches this step at ~140s, tar + upload of the ~170 MB archive takes ~11s and setup/post ~3s; the
+          # warm re-run finishes in ~92s. 155s leaves ~25s for the upload and post steps, so cold main runs after a
+          # PION_SHA bump (149-159s before) seed the CAS instead of skipping it. Upload spikes up to ~31s have been
+          # seen: a save started near 155s can still hit the cap (step timeout-minutes is whole minutes).
+          if [ "$ELAPSED" -le 155 ]; then
             echo "allow=true" >> "$GITHUB_OUTPUT"
           else
             echo "allow=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 145s best-effort budget inside 180s cap; this run's full CAS is skipped and deferred to the next warm run, while toolchain/native-host/cstub caches are already saved)"
+            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 155s best-effort budget inside 180s cap; this run's full CAS is skipped and deferred to the next warm run, while toolchain/native-host/cstub caches are already saved)"
           fi
 
       - name: Save pion CAS cache
@@ -515,7 +520,7 @@ jobs:
 
       - name: Prepare partial pion CAS cache on cancel
         id: partial-cas-prep
-        if: ${{ cancelled() && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        if: ${{ cancelled() && (github.ref == 'refs/heads/main' || steps.cas-cache.outputs.cache-matched-key == '') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         run: python3 scripts/ci-prepare-partial-cas.py
 
       - name: Save partial pion CAS cache on cancel
@@ -1269,7 +1274,10 @@ jobs:
 
       - name: Check pion CAS cache save budget
         id: cas-save-budget
-        if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        # Only main seeds the shared CAS (PR-scoped copies are reachable only from their own PR and pushed the repo
+        # past the 10 GB cache cap). A PR still saves when no CAS for its toolchain exists at all (PION_SHA bump,
+        # runner image or cc change: cache-matched-key empty), so later pushes of that PR are not all cold.
+        if: ${{ (github.ref == 'refs/heads/main' || steps.cas-cache.outputs.cache-matched-key == '') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
           # Best-effort budget guard: on Linux, zstdmt tar + cache upload empirically completes in <=5s (23/23 recent
@@ -1294,7 +1302,7 @@ jobs:
 
       - name: Prepare partial pion CAS cache on cancel
         id: partial-cas-prep
-        if: ${{ cancelled() && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        if: ${{ cancelled() && (github.ref == 'refs/heads/main' || steps.cas-cache.outputs.cache-matched-key == '') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         run: python3 scripts/ci-prepare-partial-cas.py
 
       - name: Save partial pion CAS cache on cancel
