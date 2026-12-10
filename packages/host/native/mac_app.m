@@ -6215,6 +6215,13 @@ static void tell_state_with_rebind(BOOL already_rebound) {
       if (w.isKeyWindow) key = 1;
     }
   window_seen = shown;
+  // Disarm the 0.25s wedged-link watchdog on any window that is currently hidden, minimized, or
+  // occluded: macOS legitimately stops ticking hidden/occluded links, so leaving linkAskedAt armed
+  // across occlusion would falsely trigger synchronous drawFrame recovery when the window returns.
+  for (NSNumber *k in win_slots) {
+    MBView *v = win_slots[k].view;
+    if (v && !view_window_shown(v)) v.linkAskedAt = 0;
+  }
   int front = shown && MB_APP_IS_ACTIVE() && key;
   if (shown && !was_shown && !already_rebound) rebind_all_links();
   if (!state_cb) {
