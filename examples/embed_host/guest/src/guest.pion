@@ -168,6 +168,17 @@ pub extern "C" fn guest_embed_frames(wid : Int) -> Int {
   }
 }
 
+/// The field of surface `wid` given the keyboard's focus (`on` != 0) or let go of, from outside that surface's frames
+/// and events, as an embedder's own code does when it hands a surface what it shows.
+pub extern "C" fn guest_embed_focus(wid : Int, on : Int) -> Unit {
+  ui::in_window(wid, fn() -> Unit {
+    match fields_by_wid.get(wid) {
+      Some(f) => if on != 0 { f.focus() } else { f.let_go() }
+      None => ()
+    }
+  })
+}
+
 pub extern "C" fn guest_embed_has_ime_text(wid : Int, expected_cstr : Ptr) -> Int {
   let expected = cstr_to_str(expected_cstr)
   match fields_by_wid.get(wid) {

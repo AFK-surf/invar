@@ -99,6 +99,8 @@ static int go_back(void);
 // non-canvas window chrome, or outside the window)
 @property(nonatomic) BOOL canvasHovered;
 @property(nonatomic) BOOL hoverSyncPending;
+// an embedded surface's: its window's `visible` is observed (viewWillMoveToWindow:)
+@property(nonatomic) BOOL watchesWindow;
 @end
 
 // The view of the window drawn or handing input now (win_use: the first's between them), and its box below.
@@ -899,6 +901,23 @@ static void apply_link_rate(MBView *v) {
   return [super hitTest:p];
 }
 - (BOOL)wantsUpdateLayer { return YES; }
+
+// An embedder shows and hides the window a surface is in with no word to the app, and no notice of ours comes for a
+// window that is not ours (win_open's). A frame asked for while it is out of sight is kept (requestFrame: wantFrame,
+// the link left paused), and nothing drew it once the window was shown: the surface stayed as it was last presented,
+// and what the app had done meanwhile (a field given the focus: the input method told at a frame's end) reached the
+// host only with the frame the first input asked for, that input lost to it. The window's `visible` is watched while
+// the surface is in it, and a frame asked for as the window is shown (as a window of ours is, uncovered).
+- (void)viewWillMoveToWindow:(NSWindow *)w {
+  [super viewWillMoveToWindow:w];
+  if (self.watchesWindow) [self.window removeObserver:self forKeyPath:@"visible"];
+  self.watchesWindow = w && embed_mode && win_slots[@(self.wid)].embedded;
+  if (self.watchesWindow) [w addObserver:self forKeyPath:@"visible" options:0 context:NULL];
+}
+
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)o change:(NSDictionary *)change context:(void *)ctx {
+  if (o == self.window && self.window.visible) [self requestFrame];
+}
 
 - (void)viewDidMoveToWindow {
   [super viewDidMoveToWindow];

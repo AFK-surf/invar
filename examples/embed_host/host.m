@@ -19,6 +19,7 @@ typedef void (*detach_fn)(int wid);
 typedef void *(*view_fn)(int wid);
 typedef int (*frames_fn)(int wid);
 typedef int (*has_ime_fn)(int wid, const char *expected);
+typedef void (*focus_fn)(int wid, int on);
 
 static BOOL ax_tree_contains(id root, NSString *needle) {
   if (!root) return NO;
@@ -91,9 +92,10 @@ int main(int argc, const char **argv) {
     frames_fn guest_key_up = (frames_fn)dlsym(lib, "guest_embed_key_up_count");
     frames_fn guest_space_on = (frames_fn)dlsym(lib, "guest_embed_space_on_count");
     frames_fn guest_space_off = (frames_fn)dlsym(lib, "guest_embed_space_off_count");
+    focus_fn guest_focus = (focus_fn)dlsym(lib, "guest_embed_focus");
     if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames ||
         !guest_has_ime || !guest_has_submitted || !guest_key_down || !guest_key_up ||
-        !guest_space_on || !guest_space_off) {
+        !guest_space_on || !guest_space_off || !guest_focus) {
       fprintf(stderr, "FAIL: missing guest_embed_* symbols\n");
       return 1;
     }
@@ -404,6 +406,63 @@ int main(int argc, const char **argv) {
       fprintf(stderr, "FAIL: Gate 4 — Surface B stopped rendering after Surface A detached (%d -> %d)\n",
               fB_before, fB_after);
       return 1;
+    }
+
+    // Gate 4c: a surface whose window the host shows only after the app gave its field the focus (a palette opened
+    // by a shortcut: what it shows handed over first, its window shown after), twice over, the window hidden between.
+    // The frame asked for while the window was out of sight MUST be drawn once it is shown, with no input to wake it,
+    // and every key typed then MUST reach the field (the first was lost: the host had not been told of the field).
+    {
+      NSWindow *winC = [[NSWindow alloc] initWithContentRect:NSMakeRect(780, 100, 300, 500)
+                                                   styleMask:style
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+      winC.releasedWhenClosed = NO;
+      int widC = guest_attach((__bridge void *)winC.contentView, "Late", 0);
+      NSView *viewC = widC > 0 ? (__bridge NSView *)guest_view(widC) : nil;
+      if (!viewC) {
+        fprintf(stderr, "FAIL: Gate 4c — attach into a hidden window failed (wid=%d)\n", widC);
+        return 1;
+      }
+      const char *typed[2] = {"ab", "abcd"};
+      unsigned short codes[2][2] = {{0, 11}, {8, 2}};
+      for (int round = 0; round < 2; round++) {
+        const char *want = typed[round];
+        guest_focus(widC, 0);
+        guest_focus(widC, 1);
+        pump_runloop_ms(60);
+        int before = guest_frames(widC);
+        [winC orderFront:nil];
+        [winC makeFirstResponder:viewC];
+        if (!pump_until(2000.0, ^BOOL { return guest_frames(widC) > before; })) {
+          fprintf(stderr, "FAIL: Gate 4c — round %d: the frame asked for while hidden was not drawn once shown\n", round);
+          return 1;
+        }
+        for (int k = 0; k < 2; k++) {
+          NSString *ch = [NSString stringWithFormat:@"%c", want[round * 2 + k]];
+          for (int up = 0; up < 2; up++) {
+            [winC sendEvent:[NSEvent keyEventWithType:up ? NSEventTypeKeyUp : NSEventTypeKeyDown
+                                             location:NSZeroPoint
+                                        modifierFlags:0
+                                            timestamp:NSProcessInfo.processInfo.systemUptime
+                                         windowNumber:winC.windowNumber
+                                              context:nil
+                                           characters:ch
+                          charactersIgnoringModifiers:ch
+                                            isARepeat:NO
+                                              keyCode:codes[round][k]]];
+          }
+        }
+        if (!pump_until(2000.0, ^BOOL { return guest_has_ime(widC, want) != 0; })) {
+          fprintf(stderr, "FAIL: Gate 4c — round %d: keys typed after the window was shown did not all reach the field (want \"%s\")\n",
+                  round, want);
+          return 1;
+        }
+        [winC orderOut:nil];
+        pump_runloop_ms(60);
+      }
+      guest_detach(widC);
+      [winC close];
     }
 
     // Gate 5: 100 consecutive attach/detach cycles in a loop (slot recycling + leak/crash check).
