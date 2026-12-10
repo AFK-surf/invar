@@ -142,8 +142,13 @@ fn Scroll::keyed(self : Scroll, v : View, t : Double, action : String) -> Bool {
   } else if action == scroll_top {
     self.sent(t, signals::untracked(fn() { self.top_now() }), by_user=true)
   } else if action == scroll_foot {
+    let was_at_foot = signals::untracked(fn() { self.at_foot_now() })
     if (self.to_foot)(t) {
-      // A page's list puts itself at its foot on its next layout.
+      // A page's list puts itself at its foot on its next layout: moved by the keys, so its bar woken now as a
+      // column's is by them (where it shows only by hand too: View::scrolls' `bar_by_hand`), unless it was there.
+      if !was_at_foot {
+        self.scrolled_at(t, by_user=true)
+      }
       return true
     }
     self.sent(t, self.most(), by_user=true)

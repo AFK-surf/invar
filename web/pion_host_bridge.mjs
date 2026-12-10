@@ -1930,6 +1930,49 @@ export function attachHostBridge(rt, perfHooks = {}) {
         }
       });
     },
+    // A picture put on the clipboard, the browser's answer told to `web_clipboard_set_done(id, ok)` as its write settles
+    // (@hostapi.clipboard_set_image_then). Begun at once, within the press that asked for it. False with no bytes, no
+    // `navigator.clipboard.write` / `ClipboardItem`, a write refused or thrown, or (without the page's host's own
+    // `clipboardImageThen`, which turns other pictures into PNG) bytes that are not a PNG.
+    mb_web_clipboard_image_then(dataPtr, dataLen, id) {
+      const H = host();
+      const bytes = u8Slice(dataPtr, dataLen);
+      clipWriteAttempt++;
+      const seq = ++clipWriteSeq;
+      clipInFlight.add(seq);
+      let p;
+      try {
+        if (!bytes.length) {
+          p = Promise.resolve(false);
+        } else if (H && H.clipboardImageThen) {
+          p = Promise.resolve(H.clipboardImageThen(bytes));
+        } else {
+          const nav = typeof navigator !== "undefined" ? navigator : null;
+          const cl = nav && nav.clipboard ? nav.clipboard : null;
+          const isPng = bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e &&
+            bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+          if (cl && cl.write && typeof ClipboardItem !== "undefined" && isPng) {
+            const item = new ClipboardItem({ "image/png": new Blob([bytes], { type: "image/png" }) });
+            p = Promise.resolve(cl.write([item])).then(() => true, () => false);
+          } else {
+            p = Promise.resolve(false);
+          }
+        }
+      } catch (e) {
+        p = Promise.resolve(false);
+      }
+      p.then((ok) => ok === true, () => false).then((ok) => {
+        finishClipWrite(seq, ok, () => {
+          secretCopied = null;
+          secretSeq = 0;
+          secretClearPending = false;
+        });
+        if ((id | 0) !== 0) {
+          const exp = rt.getExports();
+          if (exp && exp.web_clipboard_set_done) exp.web_clipboard_set_done(id | 0, ok ? 1 : 0);
+        }
+      });
+    },
     mb_web_cl_read() {
       const H = host();
       return H && H.clipRead ? (H.clipRead() | 0) : 0;

@@ -53,6 +53,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/midi_buf_test" ] \
   && [ -x "$OUT_DIR/linux_midi_test" ] \
   && [ -x "$OUT_DIR/linux_keep_awake_test" ] \
+  && [ -x "$OUT_DIR/linux_keep_stage_test" ] \
   && [ -x "$OUT_DIR/linux_keep_awake_bus_test" ] \
   && [ -x "$OUT_DIR/browser_settings_test" ] \
   && ( ! command -v c++ >/dev/null 2>&1 || [ -x "$OUT_DIR/browser_settings_test_cpp" ] ) \
@@ -217,6 +218,8 @@ REQUIRED_SYMS=(
   mb_midi_tell
   pion_host_midi_inputs
   pion_host_midi_open
+  mb_host_clipboard_image_result
+  pion_host_clipboard_image_result
   mb_host_wake_now
   mb_host_wake_now_ptr
   invar_host_app_calls_utf8
@@ -365,6 +368,12 @@ PID_GROUPS=$!
   fi
   "$OUT_DIR/linux_keep_awake_test"
   "$OUT_DIR/linux_keep_awake_bus_test"
+  echo "==> a keep's part file made exclusively (keep_stage.h: never over or through a file or link at its name) test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -std=c99 -O2 -Wall -Wextra -Werror \
+      -Ipackages/host/native packages/host/tests/linux_keep_stage_test.c -o "$OUT_DIR/linux_keep_stage_test"
+  fi
+  "$OUT_DIR/linux_keep_stage_test"
   echo "==> browser settings & zones (browser_settings.h / url_parts.h) unit test, as C and as C++ (Windows' host)"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -O2 -Wall -Wextra -Werror -Wno-unused-function \

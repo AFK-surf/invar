@@ -4,6 +4,7 @@
 import "hostapi"
 import "collections"
 import "pixels"
+import "signals"
 
 ///|
 let clipboard_svg_default_px : Int = 2048
@@ -138,24 +139,60 @@ fn clipboard_svg_px(natural_side : Double) -> Int {
 }
 
 ///|
-/// Puts the picture `data` (an image file's bytes) on the system's clipboard as an image other apps paste.
-/// Vector pictures (SVG) are rasterized to PNG first so native clipboards that decode only raster formats accept them;
-/// returns false without touching the clipboard when `data` is empty or an SVG cannot be rasterized.
-pub fn clipboard_set_image(data : Bytes, natural_side? : Double) -> Bool {
-  let natural_side = match natural_side { Some(v) => v, None => 0.0 }
+/// The bytes to put on the clipboard for the picture `data`: the picture itself, or an SVG rasterized to PNG; None
+/// when `data` is empty or an SVG cannot be rasterized.
+fn clipboard_image_payload(data : Bytes, natural_side : Double) -> Option[Bytes] {
   if data.length() == 0 {
-    return false
+    return Option::None
   }
   if looks_like_svg(data) {
-    match vector_clipboard_png(data, clipboard_svg_px(natural_side)) {
-      Some(png) => {
-        hostapi::clipboard_set_image(png)
+    vector_clipboard_png(data, clipboard_svg_px(natural_side))
+  } else {
+    Some(data)
+  }
+}
+
+///|
+/// Puts the picture `data` (an image file's bytes) on the system's clipboard as an image other apps paste.
+/// Vector pictures (SVG) are rasterized to PNG first so native clipboards that decode only raster formats accept them;
+/// returns false without touching the clipboard when `data` is empty or an SVG cannot be rasterized, and false when
+/// the host says at once that it refused the write (@hostapi.clipboard_set_image_then: another program holding the
+/// clipboard, a picture it could not read, no picture clipboard). A host that answers only later (a page) is taken as
+/// having written it: use `clipboard_set_image_then` to be told. A host with only the old unconfirmed hook
+/// (`clipboard_set_image`, no `clipboard_set_image_then`) is used as before and taken as having written it.
+pub fn clipboard_set_image(data : Bytes, natural_side? : Double) -> Bool {
+  let natural_side = match natural_side { Some(v) => v, None => 0.0 }
+  match clipboard_image_payload(data, natural_side) {
+    Some(payload) =>
+    match hostapi::host().clipboard_set_image_then {
+      Some(f) => {
+        // (0: not answered before returning, 1: taken, 2: refused)
+        let told : signals::Ref[Int] = signals::ref_new(0)
+        f(payload, fn(ok : Bool) {
+          if told.v == 0 {
+            told.v = if ok { 1 } else { 2 }
+          }
+        })
+        told.v != 2
+      }
+      Option::None => {
+        hostapi::clipboard_set_image(payload)
         true
       }
-      Option::None => false
     }
-  } else {
-    hostapi::clipboard_set_image(data)
-    true
+    Option::None => false
+  }
+}
+
+///|
+/// A picture put on the clipboard as `clipboard_set_image` puts it, `done` told once whether the system took it
+/// (@hostapi.clipboard_set_image_then), on the asking window's next frame (same frame-boundary and window-lifetime
+/// rules as `clipboard_set_then`). Empty bytes or an SVG that cannot be rasterized are told false without touching the
+/// clipboard; a host with no confirming hook is told false.
+pub fn clipboard_set_image_then(data : Bytes, done : (Bool) -> Unit, natural_side? : Double) -> Unit {
+  let natural_side = match natural_side { Some(v) => v, None => 0.0 }
+  match clipboard_image_payload(data, natural_side) {
+    Some(payload) => clipboard_write_then(fn(cb) { hostapi::clipboard_set_image_then(payload, cb) }, done)
+    Option::None => clipboard_write_then(fn(cb) { cb(false) }, done)
   }
 }

@@ -1669,3 +1669,24 @@ test "present_sample: a host's 12 slots read in PresentSample's order; a short b
   set_host(h)
   debug_assert(present_sample() is None, "put back")
 }
+
+test "clipboard_set_image_then: requires explicit confirmation hook, noop reports false without writing" {
+  let put : Array[Int] = []
+  let told : Array[Bool] = []
+  let h = Host::noop()
+  h.clipboard_set_image = fn(b : Bytes) { put.push(b.length()) }
+  set_host(h)
+  let png = "PNG!".to_bytes()
+  clipboard_set_image_then(png, fn(ok : Bool) { told.push(ok) })
+  debug_assert(put.is_empty(), "unconfirmed host must not write via the old image hook")
+  debug_assert(told.length() == 1 && !told[0], "Host::noop / unconfirmed host reports false")
+  h.clipboard_set_image_then = Some(fn(b : Bytes, done : (Bool) -> Unit) {
+    put.push(100 + b.length())
+    done(b.length() > 3)
+  })
+  clipboard_set_image_then(png, fn(ok : Bool) { told.push(ok) })
+  clipboard_set_image_then("PN".to_bytes(), fn(ok : Bool) { told.push(ok) })
+  debug_assert(put.length() == 2 && put[0] == 104 && put[1] == 102, "own image_then hook used")
+  debug_assert(told.length() == 3 && told[1] && !told[2], "own image_then answers passed on")
+  set_host(Host::noop())
+}

@@ -246,6 +246,38 @@ test "scroll_bar_by_hand: the column's keys (page down, Home, End) bring the bar
   t.dispose()
 }
 
+test "scroll_bar_by_hand: End on a page's list (far from its foot and near it) brings the bar out" {
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let s = view::Scroll::list()
+  let t = bbh_list(s, place, true)
+  t.frame(ms=16.0)
+  let tree = match view_tree() {
+    Some(tr) => tr
+    None => { bbh_check(false, "tree"); return }
+  }
+  t.move_to(150.0, 150.0)
+  t.frame(ms=16.0)
+  bbh_check(bbh_level() == 0.0, "hidden at first")
+  // (far: from its top, End (9) takes the list to its foot, the keys' doing: the bar out)
+  t.key(9)
+  bbh_shows_then_fades(t, "End from the top")
+  bbh_check(s.at(tree) >= s.most() - 0.5, "End took the list to its foot (\{s.at(tree)} of \{s.most()})")
+  // (near its foot: put a little short of it by the app's code (no bar), then End)
+  s.put(s.most() - 60.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let was = s.at(tree)
+  bbh_check(was < s.most() - 30.0, "put short of its foot (\{was} of \{s.most()})")
+  bbh_check(bbh_frames_most(t, 160.0) == 0.0, "put by the app's code, the bar stays hidden")
+  t.key(9)
+  bbh_shows_then_fades(t, "End near its foot")
+  bbh_check(s.at(tree) >= s.most() - 0.5, "End took it to its foot again (\{s.at(tree)} of \{s.most()})")
+  // (at its foot already: End moves nothing, the bar stays hidden)
+  t.key(9)
+  bbh_check(bbh_frames_most(t, 480.0) == 0.0, "End at its foot moves nothing and wakes nothing")
+  t.dispose()
+}
+
 test "scroll_bar_by_hand: by default what the app's code scrolls wakes the bar, as before" {
   let place : view::ListPlace[Int] = view::ListPlace::new()
   let s = view::Scroll::list()
@@ -273,4 +305,78 @@ test "scroll_bar_by_hand: by default what the app's code scrolls wakes the bar, 
   t2.frame(ms=16.0)
   bbh_shows_then_fades(t2, "a part brought into sight (bar_by_hand off)")
   t2.dispose()
+}
+
+///|
+/// How far the tree's own bar (tree_scroll_bar, whose ink is the theme's words' at a share) shows as drawn now (0 … 1).
+fn bbh_thumb_level() -> Double {
+  guard view_tree() is Some(tree) else { return 0.0 }
+  let bar = tree_scroll_bar()
+  let ink = (bar.ink)()
+  let ink_held = (bar.ink_held)()
+  let mut most = 0.0
+  for e in tree.drawn_held() {
+    let (d, _, _) = e
+    if (d.ground == ink || d.ground == ink_held) && d.alpha > most {
+      most = d.alpha
+    }
+  }
+  most
+}
+
+///|
+/// A JSX `<Scroll>` of 40 rows 40pt tall in a 400 × 320 window, its bar woken by hand alone where `by_hand`; `target`
+/// set to row 30's node.
+fn bbh_jsx_column(s : view::Scroll, by_hand : Bool, target : Array[view::NodeId]) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      <Scroll in={root} scroll={s} bar_by_hand={by_hand}>
+        <Box ref_view={fn(body : view::View) {
+          for i in 0..<40 {
+            body.box(fn(row : view::View) {
+              row.width(380.0).height(40.0).words(view::Live::Is("Row \{i}"), look=view::words_plain) |> ignore
+              if i == 30 {
+                target.push(row.id())
+              }
+            })
+          }
+        }} />
+      </Scroll>
+    },
+    w=400.0,
+    h=320.0,
+  )
+}
+
+test "scroll_bar_by_hand: JSX <Scroll bar_by_hand> passes it on (the app's scroll leaves the bar hidden)" {
+  for by_hand in [false, true] {
+    let s = view::Scroll::new()
+    let target : Array[view::NodeId] = []
+    let t = bbh_jsx_column(s, by_hand, target)
+    t.frame(ms=16.0)
+    let tree = match view_tree() {
+      Some(tr) => tr
+      None => { bbh_check(false, "tree"); return }
+    }
+    bbh_check(bbh_thumb_level() == 0.0, "JSX: hidden at first (\{bbh_thumb_level()} by_hand=\{by_hand})")
+    tree.show_in_sight(target[0])
+    t.frame(ms=16.0)
+    bbh_check(s.at(tree) > 800.0, "JSX: row 30 brought into sight (\{s.at(tree)})")
+    let mut most = bbh_thumb_level()
+    let mut gone = 0.0
+    while gone < 400.0 {
+      t.frame(ms=16.0)
+      gone = gone + 16.0
+      let l = bbh_thumb_level()
+      if l > most {
+        most = l
+      }
+    }
+    if by_hand {
+      bbh_check(most == 0.0, "JSX bar_by_hand: the app's scroll never shows the bar (\{most})")
+    } else {
+      bbh_check(most > 0.9, "JSX default: the app's scroll shows the bar (\{most})")
+    }
+    t.dispose()
+  }
 }

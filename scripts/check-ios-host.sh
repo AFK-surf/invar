@@ -186,6 +186,8 @@ REQUIRED_SYMS=(
   _pion_host_present
   _pion_host_shape
   _pion_host_pump_main_loop
+  _mb_host_clipboard_image_result
+  _pion_host_clipboard_image_result
 )
 
 MISSING=0
