@@ -171,7 +171,7 @@ pub fn Tester::unnamed_press_faults(self : Tester) -> Array[String] {
 
 ///|
 /// Non-virtualized `View::scrolls` containers whose descendant `View::each` renders more than `limit` live items.
-/// Virtualized lists (`View::scrolls_window`, `View::scrolls_reused`, `View::list_reused`) are excluded.
+/// Virtualized lists (`View::scrolls_window`, `View::scrolls_reused`, `View::list_reused`, `View::list_uniform`) are excluded.
 pub fn Tester::scroll_each_faults(self : Tester, limit? : Int) -> Array[String] {
   let limit = limit.unwrap_or(50)
 

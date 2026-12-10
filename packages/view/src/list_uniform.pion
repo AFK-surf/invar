@@ -1,0 +1,398 @@
+import "collections"
+import "signals"
+
+// A page's list whose rows are all one height: where each row lies is worked out from its number alone, so nothing is
+// kept for a row that does not show. What holds the rows: its head, a spacer as tall as the rows over those that show,
+// the rows that show (and `overscan` more on each side) in their order, a spacer as tall as the rows under them, its
+// foot. A row that stays in sight as it is scrolled keeps its node and its number; one that leaves is given to the row
+// that comes in, told its new number as an answer; one too many is put by (`spare_most` of them) to be taken again.
+
+///|
+/// How many rows over and under what shows a uniform list makes where it is not said (View::list_uniform's `overscan`).
+let list_uniform_overscan : Int = 4
+
+///|
+/// A row's height or gap as it is said, made safe: a gap NaN, infinite or not over 0 is none; a row's height so is 1.
+fn list_uniform_clean(v : Double, none : Double) -> Double {
+  if v > 0.0 && !v.is_nan() && !v.is_inf() {
+    v
+  } else {
+    none
+  }
+}
+
+///|
+/// The rows `[first, last]` that meet what shows (`x` down what is held, `vh` tall, the rows from `top` down) of `n`
+/// rows each `rh` tall `stride` apart, `over` more on each side: `(0, -1)` where none does.
+fn list_uniform_window(n : Int, rh : Double, stride : Double, top : Double, x : Double, vh : Double, over : Int) -> (Int, Int) {
+  guard n > 0 && vh > 0.0 && stride > 0.0 else { return (0, -1) }
+  let y0 = x - top
+  let y1 = y0 + vh
+  let f = if y0 <= 0.0 { 0 } else { (y0 / stride).floor().to_int() }
+  // (the last row whose top is over what shows' foot)
+  let l = if y1 <= 0.0 { -1 } else { (y1 / stride).ceil().to_int() - 1 }
+  let f = collections::int_min(collections::int_max(f, 0), n - 1)
+  let l = collections::int_min(collections::int_max(l, f - 1), n - 1)
+  // (a row past `rh` of its stride lies in the gap: the one after it is the first)
+  let f = if f < n - 1 && y0 >= f.to_double() * stride + rh { f + 1 } else { f }
+  let first = collections::int_max(0, f - over)
+  let last = collections::int_min(n - 1, collections::int_max(l, f - 1) + over)
+  if last < first {
+    (0, -1)
+  } else {
+    (first, last)
+  }
+}
+
+///|
+/// A page's list of `count()` rows all `row_height` tall (`row_height_by` where it changes), `gap` (`gap_by`) apart, row
+/// `i` made by `make` in its own node with what says its number (`fn() { i }`, read where it is bound: the node is
+/// given to another row as it is scrolled, the number then that row's). Where each row lies is its number times its
+/// height and gap, on the host's pixels as a page's list's rows are (rows_slot_on): nothing is kept for a row out of
+/// sight, so a list of a million rows costs as one of a screenful, laid out, scrolled or changed. Only the rows that
+/// show and `overscan` (4) more on each side are made; those that stay in sight as it is scrolled keep their node, those
+/// that leave are given to those that come in (their focus, press and pointer let go first), the rest put by.
+/// A row's node is given to another row as it is scrolled: what the row makes for itself in `make` (a
+/// `signals::signal` of its own, what it measured) goes with the node, so state that belongs to one row number reads
+/// `i()` (or is kept by the caller, by number), never only what `make` set up for the row it was first made for.
+/// `head` / `foot`: built over the first row and under the last, each as tall as what it holds. `count()` shrinking puts
+/// it no further than it can go then. Its scroll (`scroll`, else a `Scroll::list()`) is a page's list's: its bar (`bar`,
+/// `bar_by_hand`), its keys (Home, End, Page Up, Page Down), what a test reads of it (Tree::lists_seen,
+/// Tester::list_row_boxes) and asks of it (Tree::list_bring, Tree::list_to_end). `fill` (true): View::fill on it first.
+/// Rows of different heights: View::list_reused.
+pub fn View::list_uniform(
+  self : View,
+  count : () -> Int,
+  row_height : Double,
+  make : (View, () -> Int) -> Unit,
+  scroll? : Scroll,
+  row_height_by? : () -> Double,
+  gap? : Double,
+  gap_by? : () -> Double,
+  overscan? : Int,
+  bar? : ScrollBar,
+  bar_by_hand? : Bool,
+  fill? : Bool,
+  head? : (View) -> Unit,
+  foot? : (View) -> Unit,
+  loc~ : String = "",
+) -> View {
+  let fill = fill.unwrap_or(true)
+  let gap = gap.unwrap_or(0.0)
+  let over = collections::int_max(0, overscan.unwrap_or(list_uniform_overscan))
+
+  guard self.live() is Some(_) else { return self }
+  if fill {
+    self.fill(loc=loc) |> ignore
+  }
+  let s = match scroll {
+    Some(s) => s
+    Option::None => Scroll::list()
+  }
+  let tree = self.tree
+  // (how many rows, how tall each and the gap between them, on the host's pixels: read where called)
+  let rows_now = fn() { collections::int_max(0, count()) }
+  let rh_now = fn() {
+    let h = match row_height_by {
+      Some(f) => f()
+      Option::None => row_height
+    }
+    rows_slot_on(list_uniform_clean(h, 1.0), tree.rows_grid_now())
+  }
+  let rg_now = fn() {
+    let g = list_uniform_clean(
+      match gap_by {
+        Some(f) => f()
+        Option::None => gap
+      },
+      0.0,
+    )
+    if g > 0.0 {
+      rows_slot_on(g, tree.rows_grid_now())
+    } else {
+      0.0
+    }
+  }
+  let items_of = fn(n : Int, rh : Double, rg : Double) {
+    if n <= 0 {
+      0.0
+    } else {
+      n.to_double() * rh + (n - 1).to_double() * rg
+    }
+  }
+  // (its head's and foot's heights as its fill last measured them, on the host's pixels)
+  let head_h : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
+  let foot_h : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
+  let head_v : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let foot_v : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  // (the spacers over and under the rows made, and how tall each row and the gap between them are laid out)
+  let top_h : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
+  let bot_h : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
+  let rh_s : signals::Signal[Double] = signals::signal(1.0, same=fn(a, b) { a == b })
+  let rg_s : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
+  // (the rows made, in their order, each with its number; those put by, each with what wakes it)
+  let slots : Array[(View, signals::Signal[Int])] = []
+  let spare : Array[(View, signals::Signal[Int], () -> Unit)] = []
+  let slots_v : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  // (how tall what shows was last given by its fill: where nothing has said how big it shows yet)
+  let vh_given : signals::Ref[Double] = signals::ref_new(0.0)
+  // (what its rows and head and foot were last laid out as: another of them, its keys changed, Scroll::keys_changed)
+  let laid_as : signals::Ref[Option[(Int, Double, Double, Double, Double)]] = signals::ref_new(Option::None)
+  let whole_now = fn() {
+    signals::untracked(fn() { head_h.get() + items_of(rows_now(), rh_now(), rg_now()) + foot_h.get() })
+  }
+  let vh_now = fn() {
+    match s.seen.get() {
+      Some((_, h)) if h > 0.0 => h
+      _ => vh_given.v
+    }
+  }
+  // (the rows that should be made, with where it is and how tall it shows: its place clamped to how far it can go)
+  let want = fn(n : Int, rh : Double, rg : Double, hh : Double, fh : Double, x : Double, vh : Double) {
+    let whole = hh + items_of(n, rh, rg) + fh
+    let x = dclamp(x, 0.0, dmax(0.0, whole - vh))
+    list_uniform_window(n, rh, rh + rg, hh, x, vh, over)
+  }
+  // (a row's node given another number: what the hand, the pointer and the focus had in it let go first, so none of it
+  // is carried to the row it now shows; the number told as an answer, nothing in it making its way)
+  let rebind = fn(v : View, idx : signals::Signal[Int], i : Int) {
+    guard idx.untracked() != i else { return }
+    if v.alive() {
+      if tree.pointed_within_at(v.at) {
+        tree.pointed_to(tree.pointed_fallback_above(v.at))
+      }
+      tree.hold_lost_in(v.at)
+      tree.focus_lost_in(v.at)
+    }
+    answering(within=v, fn() { idx.set(i) })
+  }
+  let made_row = fn(box : View, i : Int) -> (View, signals::Signal[Int]) {
+    let idx : signals::Signal[Int] = signals::signal(i, same=fn(a, b) { a == b })
+    let list_id = self.id()
+    let v = box.box(fn(v : View) {
+      v.height(Live::By(fn() { Some(rh_s.get()) })).shrink(Live::Is(0.0)) |> ignore
+      let v_at = v.at
+      tree.nodes[v_at].set_draw_flag(node_each_row, true)
+      // (known by its number as the row it shows: Tree::lists_seen, View::row_place)
+      let named = (list_id, fn() { idx.untracked() }, fn() { idx.untracked() })
+      tree.rows_named.set(v_at, named)
+      v.owns(fn() {
+        if collections::ordered_map_get_mapkey(tree.rows_named, v_at) is Some(r) && physical_equal(r.2, named.2) {
+          tree.rows_named.remove(v_at)
+        }
+      })
+      |> ignore
+      make(v, fn() { idx.get() })
+    })
+    (v, idx)
+  }
+  // (the rows `[first, last]` made, in their order: those already made for one of them kept as they are, those for none
+  // given to the others, then those put by, then new ones; any left put by or let go; the spacers as tall as the rows
+  // over and under them)
+  let apply = fn(n : Int, rh : Double, rg : Double, first : Int, last : Int, hh : Double, fh : Double) {
+    guard self.alive() && slots_v.v is Some(box) && box.alive() else { return }
+    let stride = rh + rg
+    // (how tall a row and a gap are, told before any row is made or taken: each bound at that height first)
+    rh_s.set(rh)
+    rg_s.set(rg)
+    let want_n = if last >= first { last - first + 1 } else { 0 }
+    let placed : Array[Option[(View, signals::Signal[Int])]] = Array::make(want_n, Option::None)
+    let free : Array[(View, signals::Signal[Int])] = []
+    for r in slots {
+      let i = r.1.untracked()
+      if i >= first && i <= last && r.0.alive() && placed[i - first] is Option::None {
+        placed[i - first] = Some(r)
+      } else if r.0.alive() {
+        free.push(r)
+      }
+    }
+    let next : Array[(View, signals::Signal[Int])] = []
+    for j in 0..<want_n {
+      let i = first + j
+      match placed[j] {
+        Some(r) => next.push(r)
+        Option::None =>
+        match free.pop() {
+          Some(r) => {
+            rebind(r.0, r.1, i)
+            next.push(r)
+          }
+          Option::None => {
+            // (one put by and alive still, those gone dropped: its number told before it wakes, in one answer, so
+            // nothing in it woken reads the number it was put by with, which may be past the count now)
+            let mut taken : Option[(View, signals::Signal[Int], () -> Unit)] = Option::None
+            while taken is Option::None {
+              match spare.pop() {
+                Some(r) if r.0.alive() => taken = Some(r)
+                Some(_) => ()
+                Option::None => break
+              }
+            }
+            match taken {
+              Some((v, idx, wake)) => {
+                box.take_in(v)
+                answering(within=v, fn() {
+                  idx.set(i)
+                  wake()
+                })
+                next.push((v, idx))
+              }
+              Option::None => next.push(made_row(box, i))
+            }
+          }
+        }
+      }
+    }
+    for r in free {
+      if spare.length() < spare_most {
+        let wake = box.park(r.0)
+        if r.0.alive() && tree.nodes[r.0.at].parent < 0 {
+          spare.push((r.0, r.1, wake))
+        }
+      } else {
+        box.drop(r.0)
+      }
+    }
+    slots.clear()
+    slots.extend(next)
+    // (its rows' nodes in their order, where they are not so already)
+    match box.live() {
+      Some(sn) => {
+        let kids = sn.kids()
+        let mut moved = kids.length() != next.length()
+        for k = 0; !moved && k < next.length(); k = k + 1 {
+          moved = kids[k] != next[k].0.at
+        }
+        if moved {
+          let kids = sn.kids_mut()
+          kids.clear()
+          tree.marked_up(box.at, true, true, false, false, true)
+          for r in next {
+            kids.push(r.0.at)
+          }
+          tree.bump_slot_order_rev(box.at)
+          box.boxes_again()
+        }
+      }
+      Option::None => ()
+    }
+    let items = items_of(n, rh, rg)
+    let top = if want_n > 0 { first.to_double() * stride } else { 0.0 }
+    let vis = if want_n > 0 { want_n.to_double() * rh + (want_n - 1).to_double() * rg } else { 0.0 }
+    top_h.set(top)
+    bot_h.set(dmax(0.0, items - top - vis))
+    // (its rows another count or height, or its head or foot another height: what it holds another length)
+    let now = Some((n, rh, rg, hh, fh))
+    if laid_as.v != now {
+      if laid_as.v is Some(_) {
+        s.keys_changed()
+        // (what it holds laid out again: not its own node, which may be laying it out now, Tree::in_room)
+        tree.layout_marked_at(box.at)
+      }
+      laid_as.v = now
+    }
+  }
+  // (its fill, as it is laid out: its head and foot measured at the width it is laid out at, the rows that show made)
+  s.fill = fn(w, h, performing) {
+    match h {
+      Some((Some(exact), _)) => vh_given.v = exact
+      Some((Option::None, most)) => vh_given.v = dmin(whole_now(), most)
+      Option::None => ()
+    }
+    guard performing && w is Some(w) else { return }
+    let g = tree.rows_grid_now()
+    match head_v.v {
+      Some(hv) if hv.alive() => head_h.set(rows_slot_on(tree.height_in(hv.at, self.at, w), g))
+      _ => ()
+    }
+    match foot_v.v {
+      Some(fv) if fv.alive() => {
+        let fh = rows_slot_on(tree.height_in(fv.at, self.at, w), g)
+        s.foot_tall = fh
+        foot_h.set(fh)
+      }
+      _ => ()
+    }
+    signals::untracked(fn() {
+      let (n, rh, rg, hh, fh) = (rows_now(), rh_now(), rg_now(), head_h.get(), foot_h.get())
+      let (first, last) = want(n, rh, rg, hh, fh, s.drawn(tree), vh_now())
+      apply(n, rh, rg, first, last, hh, fh)
+    })
+  }
+  s.whole = Some(whole_now)
+  let out = self.scrolls(s, bar?=bar, bar_by_hand?=bar_by_hand, fn(held : View) {
+    match head {
+      Some(make_head) =>
+      held.box(fn(o : View) {
+        o.height(Live::By(fn() { Some(head_h.get()) })).shrink(Live::Is(0.0)) |> ignore
+        o.box(fn(hv : View) {
+          hv.shrink(Live::Is(0.0)) |> ignore
+          head_v.v = Some(hv)
+          make_head(hv)
+        })
+        |> ignore
+      })
+      |> ignore
+      Option::None => ()
+    }
+    held.box(fn(t : View) { t.height(Live::By(fn() { Some(top_h.get()) })).shrink(Live::Is(0.0)) |> ignore }) |> ignore
+    held.box(fn(b : View) {
+      b.gap(Live::By(fn() { rg_s.get() })).shrink(Live::Is(0.0)) |> ignore
+      slots_v.v = Some(b)
+    })
+    |> ignore
+    held.box(fn(t : View) { t.height(Live::By(fn() { Some(bot_h.get()) })).shrink(Live::Is(0.0)) |> ignore }) |> ignore
+    match foot {
+      Some(make_foot) =>
+      held.box(fn(o : View) {
+        o.height(Live::By(fn() { Some(foot_h.get()) })).shrink(Live::Is(0.0)) |> ignore
+        o.box(fn(fv : View) {
+          fv.shrink(Live::Is(0.0)) |> ignore
+          foot_v.v = Some(fv)
+          make_foot(fv)
+        })
+        |> ignore
+      })
+      |> ignore
+      Option::None => ()
+    }
+  })
+  // (the rows that should be made, worked out again as its rows, where it is or how tall it shows change: only a change
+  // of which rows those are makes or moves any)
+  self.reacts(fn() {
+    let (n, rh, rg, hh, fh) = (rows_now(), rh_now(), rg_now(), head_h.get(), foot_h.get())
+    let (first, last) = want(n, rh, rg, hh, fh, s.drawn(tree), vh_now())
+    (n, rh, rg, first, last, hh, fh)
+  }, fn(r) {
+    let (n, rh, rg, first, last, hh, fh) = r
+    apply(n, rh, rg, first, last, hh, fh)
+  })
+  self.owns(fn() {
+    for r in spare {
+      r.0.let_go()
+    }
+    spare.clear()
+  })
+  |> ignore
+  // (what a test reads of it and asks of it, as of any page's list: Tree::lists_seen, Tree::list_bring, list_to_end)
+  let asked_at = self.at
+  tree.lists_asked.set(asked_at, ListAsked::{
+    scroll: s,
+    count: fn() { signals::untracked(rows_now) },
+    bring: fn(i, glide) {
+      let (n, rh, rg, hh) = signals::untracked(fn() { (rows_now(), rh_now(), rg_now(), head_h.get()) })
+      guard i >= 0 && i < n else { return }
+      let most = dmax(0.0, whole_now() - signals::untracked(vh_now))
+      let to = dclamp(hh + i.to_double() * (rh + rg), 0.0, most)
+      if glide {
+        s.glide_to(self, self.cause_at(), to)
+      } else {
+        s.put(to)
+      }
+    },
+    to_end: fn() { s.to_foot() },
+    way_steady: fn() { (-1.0, false, []) },
+  })
+  self.owns(fn() { tree.lists_asked.remove(asked_at) }) |> ignore
+  out
+}

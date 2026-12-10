@@ -243,3 +243,33 @@ test "list sight: motion reduced between keys coming at its foot and the frame t
 test "list sight: motion reduced between keys coming at the foot of a flips list and the frame that takes them" {
   lsr_reduced_late(true)
 }
+
+///|
+/// Keys come at its foot in one event, what it has in sight first listened to in a later event before the frame that
+/// draws them: told whole at its foot all the same (what came is owed as it is drawn whole, whoever listens by then).
+fn lsr_listened_after(reduced_motion : Bool, at_once : Bool) -> Unit {
+  let clock = signals::ref_new(0.0)
+  let reduced = signals::ref_new(reduced_motion)
+  let keys = signals::signal([1, 2, 3])
+  let place : ListPlace[Int] = ListPlace::new()
+  let t = lsr_list(keys, place, clock, reduced, at_once=at_once)
+  lsr_step(t, clock, 0.0)
+  lsr_step(t, clock, 16.0)
+  lsr_say(t, clock, keys, [1, 2, 3, 4, 5])
+  let told : Array[Option[Int]] = []
+  t.event(clock.v, fn() { place.on_sight(fn(sg) { told.push(sg.whole) }) })
+  lsr_step(t, clock, 16.0)
+  lsr_assert_foot(place, 5, "listened to after the keys came")
+  lsr_assert(told.length() > 0 && told[told.length() - 1] == Some(5), "told whole at 5")
+  t.dispose()
+}
+
+///|
+test "list sight: an at_once list listened to in a later event than its keys came in is told them whole" {
+  lsr_listened_after(false, true)
+}
+
+///|
+test "list sight: a list with motion reduced listened to in a later event than its keys came in is told them whole" {
+  lsr_listened_after(true, false)
+}

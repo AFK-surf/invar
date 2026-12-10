@@ -1,0 +1,146 @@
+import "collections"
+import "signals"
+
+// Sorting a long list's rows in place, one frame each: View::list_reused (its keys reordered) against
+// View::list_uniform (what each row shows reordered), and mounting either.
+
+fn lub_keys(n : Int, down : Bool) -> Array[Int] {
+  collections::arr_makei(n, fn(i) { if down { n - 1 - i } else { i } })
+}
+
+///|
+/// A list_reused of `n` rows 44pt tall in 300 × 440, its keys flipped between ascending and descending each step.
+fn lub_reused(n : Int, at_once~ : Bool = true) -> (() -> Unit, () -> Unit) {
+  let up = lub_keys(n, false)
+  let down = lub_keys(n, true)
+  let keys = signals::signal(up)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(440.0)))
+      p.list_reused(fn() { keys.get() }, fn(v : View, k : () -> Int) {
+        v.height(Is(Some(44.0))).words(Live::By(fn() { "row\{k()}" })) |> ignore
+      }, est=44.0, at_once=at_once) |> ignore
+    }) |> ignore
+  })
+  let now = signals::ref_new(0.0)
+  t.frame(300.0, 440.0, now=0.0)
+  let flip = signals::ref_new(false)
+  (fn() {
+    flip.v = !flip.v
+    keys.set(if flip.v { down } else { up })
+    now.v = now.v + 16.0
+    t.frame(300.0, 440.0, now=now.v) |> ignore
+  }, fn() { t.dispose() })
+}
+
+///|
+/// A list_uniform of `n` rows 44pt tall in 300 × 440, what its rows show flipped between ascending and descending.
+fn lub_uniform(n : Int) -> (() -> Unit, () -> Unit) {
+  let up = lub_keys(n, false)
+  let down = lub_keys(n, true)
+  let data = signals::signal(up)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(440.0)))
+      p.list_uniform(fn() { data.get().length() }, 44.0, fn(v : View, i : () -> Int) {
+        v.words(Live::By(fn() { "row\{data.get()[i()]}" })) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let now = signals::ref_new(0.0)
+  t.frame(300.0, 440.0, now=0.0)
+  let flip = signals::ref_new(false)
+  (fn() {
+    flip.v = !flip.v
+    data.set(if flip.v { down } else { up })
+    now.v = now.v + 16.0
+    t.frame(300.0, 440.0, now=now.v) |> ignore
+  }, fn() { t.dispose() })
+}
+
+///|
+bench "list sort: list_reused 100000 rows, keys reversed, one frame" {
+  let (step, done) = lub_reused(100_000)
+  bench_loop {
+    step()
+  }
+  done()
+}
+
+///|
+bench "list sort: list_uniform 100000 rows, data reversed, one frame" {
+  let (step, done) = lub_uniform(100_000)
+  bench_loop {
+    step()
+  }
+  done()
+}
+
+///|
+bench "list sort: list_reused 1000000 rows, keys reversed, one frame" {
+  let (step, done) = lub_reused(1_000_000)
+  bench_loop {
+    step()
+  }
+  done()
+}
+
+///|
+bench "list sort: list_uniform 1000000 rows, data reversed, one frame" {
+  let (step, done) = lub_uniform(1_000_000)
+  bench_loop {
+    step()
+  }
+  done()
+}
+
+///|
+bench "list mount: list_reused 1000000 rows, first frame" {
+  let up = lub_keys(1_000_000, false)
+  bench_loop {
+    let t = Tree::new(fn(root : View) {
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(440.0)))
+        p.list_reused(fn() { up }, fn(v : View, k : () -> Int) {
+          v.height(Is(Some(44.0))).words(Live::By(fn() { "row\{k()}" })) |> ignore
+        }, est=44.0, at_once=true) |> ignore
+      }) |> ignore
+    })
+    t.frame(300.0, 440.0, now=0.0) |> ignore
+    t.dispose()
+  }
+}
+
+///|
+bench "list mount: list_uniform 1000000 rows, first frame" {
+  bench_loop {
+    let t = Tree::new(fn(root : View) {
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(440.0)))
+        p.list_uniform(fn() { 1_000_000 }, 44.0, fn(v : View, i : () -> Int) {
+          v.words(Live::By(fn() { "row\{i()}" })) |> ignore
+        }) |> ignore
+      }) |> ignore
+    })
+    t.frame(300.0, 440.0, now=0.0) |> ignore
+    t.dispose()
+  }
+}
+
+///|
+bench "list sort: list_reused 100000 rows (ways on), keys reversed, one frame" {
+  let (step, done) = lub_reused(100_000, at_once=false)
+  bench_loop {
+    step()
+  }
+  done()
+}
+
+///|
+bench "list sort: list_reused 1000000 rows (ways on), keys reversed, one frame" {
+  let (step, done) = lub_reused(1_000_000, at_once=false)
+  bench_loop {
+    step()
+  }
+  done()
+}
