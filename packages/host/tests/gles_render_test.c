@@ -135,9 +135,11 @@ static void checked_blit_fb(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx
   epoxy_glBlitFramebuffer(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, filter);
 }
 
+static void sim_tiles_unloaded(void);
 static int plain_draws;
 static void checked_draw_arrays(GLenum mode, GLint first, GLsizei count) {
   plain_draws++;
+  sim_tiles_unloaded();
   pass_first(PO_LOAD);
   feedback_seen();
   epoxy_glDrawArrays(mode, first, count);
@@ -146,6 +148,7 @@ static void checked_draw_arrays(GLenum mode, GLint first, GLsizei count) {
 static int instanced_draws;
 static void checked_draw_arrays_instanced(GLenum mode, GLint first, GLsizei count, GLsizei n) {
   instanced_draws++;
+  sim_tiles_unloaded();
   pass_first(PO_LOAD);
   feedback_seen();
   epoxy_glDrawArraysInstanced(mode, first, count, n);
@@ -226,10 +229,53 @@ static void checked_uniform4fv(GLint loc, GLsizei count, const GLfloat *val) {
 
 static int fb_invalidates;
 static int fb_invalidates_while_scissored;
+// The framebuffers that keep state from one pass to the next, each pass drawing only the slots that changed (ad_fb,
+// veil_fb, ad_peak_fb): how often one was discarded, all told. Never: see sim_sticky_discard.
+static int kept_state_discards;
+// A tiler as some phones have it, played on llvmpipe (which runs each call in turn and shows none of this): what
+// glInvalidateFramebuffer discards stays discarded until a pass draws into it, a glBlitFramebuffer between the two (run
+// apart from the pass) not counted, and that pass begins without a load, its tiles holding what the pass before left in
+// them. On: as the first draw (or scissored clear) after a discard is made, the whole attachment is filled with
+// SIM_TILE (a light page); a clear of all of it first, and nothing is.
+#define SIM_DISCARDED_MAX 16
+static int sim_sticky_discard;
+static GLuint sim_discarded[SIM_DISCARDED_MAX];
+static int sim_discarded_n;
+static const GLfloat SIM_TILE[4] = {0xF5 / 255.0f, 0xF3 / 255.0f, 0xEF / 255.0f, 1.0f};
+static int sim_discarded_take(void) {
+  GLint fb = 0;
+  epoxy_glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
+  for (int i = 0; i < sim_discarded_n; i++) {
+    if (sim_discarded[i] != (GLuint)fb) continue;
+    sim_discarded[i] = sim_discarded[--sim_discarded_n];
+    return 1;
+  }
+  return 0;
+}
+static void sim_tiles_unloaded(void) {
+  if (!sim_discarded_n || !sim_discarded_take()) return;
+  GLboolean scissored = epoxy_glIsEnabled(GL_SCISSOR_TEST);
+  GLfloat was[4];
+  epoxy_glGetFloatv(GL_COLOR_CLEAR_VALUE, was);
+  epoxy_glDisable(GL_SCISSOR_TEST);
+  epoxy_glClearColor(SIM_TILE[0], SIM_TILE[1], SIM_TILE[2], SIM_TILE[3]);
+  epoxy_glClear(GL_COLOR_BUFFER_BIT);
+  epoxy_glClearColor(was[0], was[1], was[2], was[3]);
+  if (scissored) epoxy_glEnable(GL_SCISSOR_TEST);
+}
 static void checked_invalidate_fb(GLenum target, GLsizei numAttachments, const GLenum *attachments) {
   fb_invalidates++;
   if (glIsEnabled(GL_SCISSOR_TEST)) fb_invalidates_while_scissored++;
   pass_first(PO_DISCARD);
+  GLint fb = 0;
+  epoxy_glGetIntegerv(target == GL_READ_FRAMEBUFFER ? GL_READ_FRAMEBUFFER_BINDING : GL_DRAW_FRAMEBUFFER_BINDING, &fb);
+  int cat = pass_cat((GLuint)fb);
+  if (cat == PC_AD || cat == PC_VEIL || cat == PC_AD_PEAK) kept_state_discards++;
+  if (sim_sticky_discard && fb != 0 && target != GL_READ_FRAMEBUFFER) {
+    int known = 0;
+    for (int i = 0; i < sim_discarded_n; i++) known |= sim_discarded[i] == (GLuint)fb;
+    if (!known && sim_discarded_n < SIM_DISCARDED_MAX) sim_discarded[sim_discarded_n++] = (GLuint)fb;
+  }
   epoxy_glInvalidateFramebuffer(target, numAttachments, attachments);
 }
 
@@ -242,6 +288,9 @@ static int fb_scratch_clear_max_w;
 static int fb_scratch_clear_max_h;
 static void checked_clear(GLbitfield mask) {
   pass_first(glIsEnabled(GL_SCISSOR_TEST) ? PO_CLEAR_PART : PO_CLEAR_FULL);
+  // (sim_sticky_discard: a clear of a part begins the pass as a draw does; one of all of it leaves nothing to load)
+  if (glIsEnabled(GL_SCISSOR_TEST)) sim_tiles_unloaded();
+  else if (sim_discarded_n) (void)sim_discarded_take();
   if (track_scratch_clears && current_draw_fb != 0 &&
       current_draw_fb != scratch_clear_ignore_fb && current_draw_fb != scratch_clear_ignore_fb2) {
     if (glIsEnabled(GL_SCISSOR_TEST)) {
@@ -2159,6 +2208,73 @@ int main(void) {
       CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
       printf("gles_render: adaptive_readback_scroll_fences ok (fast=%d slow=%d still7=%d still=%d settled at frame %d)\n",
              fast_fences, slow_fences, still_fences_7, fences_made, settled_at);
+    }
+
+    // (c2) two adaptive liquid capsules, a dark line in each, over a light page; what is behind the first alone changes
+    //      frame after frame, so each pass eases its slot alone (ad_run_updates_batch) and the second's state is kept
+    //      by the pass's copy of the states: on a tiler whose discards outlast a copy (sim_sticky_discard) as on
+    //      llvmpipe, the second's line stays dark. (A discard before that copy left the second's texel what the tiles
+    //      last held, a light page read as a dark backdrop's state: light ink on light glass, a frame at a time.)
+    {
+      fb_w = 300;
+      fb_h = 600;
+      cur_w = 150.0;
+      cur_h = 300.0;
+      cur_scale = 2.0;
+      target_fb = test_fb;
+      gl_set_fixed_dt(1.0 / 120.0);
+      int f0 = failed;
+      enum { K_N = 6 };
+      float ks[K_N * MB_INST];
+      rect_at(ks, 0, 0, 150, 300, 0, 0.96, 0.95, 0.94, 0, 150.0, 300.0);
+      rect_at(ks + MB_INST, 0, 30, 150, 24, 0, 0.80, 0.80, 0.80, 0, 150.0, 300.0);  // (behind the first: what changes)
+      for (int c = 0; c < 2; c++) {
+        double y = 20.0 + 140.0 * c;
+        float *g = ks + (2 + 2 * c) * MB_INST, *ink = g + MB_INST;
+        rect_at(g, 15, y, 120, 80, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, -70 - c, 150.0, 300.0);
+        g[4] = 20.0; g[6] = 1.0; g[7] = 2.0;
+        g[11] = 0x67 / 255.0; g[13] = 10.0; g[14] = -1.0; g[15] = 1.0;
+        rect_at(ink, 55, y + 30, 24, 20, 10, 0.14, 0.15, 0.17, 0, 150.0, 300.0);
+        ink[4] = 6.0;
+        ink[12] = 0.1; ink[13] = 0.5; ink[14] = 0.9; ink[15] = 0.5;
+        ink[21] = 75.0; ink[22] = y + 40.0; ink[23] = 40.0;
+      }
+      const size_t ink_at[2] = {((size_t)(fb_h - 1 - 60 * 2) * (size_t)fb_w + 67 * 2) * 4,
+                                ((size_t)(fb_h - 1 - 200 * 2) * (size_t)fb_w + 67 * 2) * 4};
+      int worst[2][2] = {{0, 0}, {0, 0}};
+      int eased[2][2] = {{0, 0}, {0, 0}};
+      for (int sim = 0; sim < 2; sim++) {
+        sim_sticky_discard = sim;
+        sim_discarded_n = 0;
+        ks[MB_INST + 8] = ks[MB_INST + 9] = ks[MB_INST + 10] = 0.80f;
+        glass_forget();
+        gl_adaptive_reset();
+        gl_present(ks, K_N, 0.96, 0.95, 0.94);
+        int sid[2] = {-1, -1};
+        for (int i = 0; i < MB_ADAPTIVE_MAX; i++)
+          if (ad_slots[i].active) sid[ad_slots[i].cy > 130.0f] = i;
+        CHECK(sid[0] >= 0 && sid[1] >= 0 && sid[0] != sid[1]);
+        if (sid[0] < 0 || sid[1] < 0) continue;
+        uint64_t at0[2] = {ad_slots[sid[0]].updated_serial, ad_slots[sid[1]].updated_serial};
+        for (int f = 0; f < 24; f++) {
+          ks[MB_INST + 8] = ks[MB_INST + 9] = ks[MB_INST + 10] = (float)(0.80 + 0.02 * (f % 5));
+          gl_present(ks, K_N, 0.96, 0.95, 0.94);
+          unsigned char *px = pixels_of_fb(test_fb);
+          for (int c = 0; c < 2; c++)
+            if (px[ink_at[c]] > worst[sim][c]) worst[sim][c] = px[ink_at[c]];
+          free(px);
+        }
+        for (int c = 0; c < 2; c++) eased[sim][c] = ad_slots[sid[c]].updated_serial > at0[c];
+      }
+      sim_sticky_discard = 0;
+      sim_discarded_n = 0;
+      // (the frames did ease the first's slot and leave the second's to the copy: what the test is of)
+      CHECK(eased[0][0] && !eased[0][1] && eased[1][0] && !eased[1][1]);
+      CHECK(worst[0][0] < 64 && worst[0][1] < 64);
+      CHECK(worst[1][0] < 64 && worst[1][1] < 64);
+      CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+      printf("gles_render: adaptive_state_kept_past_discards %s (line at its lightest: %d %d, sticky discards %d %d)\n",
+             failed == f0 ? "ok" : "FAILED", worst[0][0], worst[0][1], worst[1][0], worst[1][1]);
     }
 
     // (d) mixed kinds in one run, one draw a group, the same to the byte as one draw a kind
@@ -4526,6 +4642,9 @@ int main(void) {
   eglDestroyContext(dpy, ctx);
   eglTerminate(dpy);
 
+  // (in every frame above: the adaptive capsules' and the bare words' states and peaks never discarded,
+  // sim_sticky_discard)
+  CHECK(kept_state_discards == 0);
   if (!failed) printf("gles_render_test: OK\n");
   return failed;
 }
