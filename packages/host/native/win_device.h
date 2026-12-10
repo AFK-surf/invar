@@ -273,28 +273,60 @@ static HGLOBAL clipboard_utf16_crlf(const WCHAR *s, int n) {
   return h;
 }
 
+// A picture's blobs (PNG bytes under the registered format `f`, and/or a CF_DIB) on the clipboard, in place of what it
+// held. Takes ownership of both: those the clipboard does not take are freed. 1 only when the clipboard was opened
+// and emptied and at least one blob was taken; 0 otherwise (another program holding it, nothing to put).
+static int clipboard_put_image(UINT f, HGLOBAL h, HGLOBAL dib) {
+  if (h && !f) {
+    GlobalFree(h);
+    h = NULL;
+  }
+  if (!h && !dib) return 0;
+  if (!OpenClipboard(hwnd)) {
+    if (h) GlobalFree(h);
+    if (dib) GlobalFree(dib);
+    return 0;
+  }
+  if (!EmptyClipboard()) {
+    CloseClipboard();
+    if (h) GlobalFree(h);
+    if (dib) GlobalFree(dib);
+    return 0;
+  }
+  int put = 0;
+  if (h) {
+    if (SetClipboardData(f, h)) put = 1;
+    else GlobalFree(h);
+  }
+  if (dib) {
+    if (SetClipboardData(CF_DIB, dib)) put = 1;
+    else GlobalFree(dib);
+  }
+  CloseClipboard();
+  return put;
+}
+
 // A PNG on the clipboard, in place of what it held: under "PNG" (browsers, Office read it, its pixels as they are) and
 // as a bitmap, CF_DIB (Windows makes CF_BITMAP and CF_DIBV5 of it): what Paint, chat apps and the clipboard's history
 // (Win+V) take, none of which reads "PNG" (2026-10-27: 分享图片's 复制图片 put nothing they could paste). Either alone
 // when the other cannot be made.
-static void clipboard_png(const unsigned char *png, size_t n) {
+static int clipboard_png(const unsigned char *png, size_t n) {
+  // Decode first so truncated or corrupt bytes starting with the PNG signature never clobber the clipboard.
+  HGLOBAL dib = mb_dib_of_png(png, n);
+  if (!dib) return 0;
   UINT f = RegisterClipboardFormatW(L"PNG");
   HGLOBAL h = f ? GlobalAlloc(GMEM_MOVEABLE, n) : NULL;
   if (h) {
-    memcpy(GlobalLock(h), png, n);
-    GlobalUnlock(h);
+    void *p = GlobalLock(h);
+    if (p) {
+      memcpy(p, png, n);
+      GlobalUnlock(h);
+    } else {
+      GlobalFree(h);
+      h = NULL;
+    }
   }
-  HGLOBAL dib = mb_dib_of_png(png, n);
-  if (!h && !dib) return;
-  if (!OpenClipboard(hwnd)) {
-    if (h) GlobalFree(h);
-    if (dib) GlobalFree(dib);
-    return;
-  }
-  EmptyClipboard();
-  if (h && !SetClipboardData(f, h)) GlobalFree(h);
-  if (dib && !SetClipboardData(CF_DIB, dib)) GlobalFree(dib);
-  CloseClipboard();
+  return clipboard_put_image(f, h, dib);
 }
 
 void mb_host_clip_set(moonbit_string_t text, moonbit_bytes_t png, moonbit_string_t label) {
@@ -304,7 +336,7 @@ void mb_host_clip_set(moonbit_string_t text, moonbit_bytes_t png, moonbit_string
     mb_host_clipboard_set(text);
     return;
   }
-  clipboard_png(png, n);
+  (void)clipboard_png(png, n);
 }
 
 // ---- the display kept on; no haptics ----

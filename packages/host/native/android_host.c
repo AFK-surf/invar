@@ -1443,9 +1443,14 @@ void mb_host_text_menu_own(moonbit_string_t words) {
   (*env)->DeleteLocalRef(env, j);
 }
 
-// A picture on the clipboard (@hostapi.clipboard_set_image): none here (Android's clipboard takes a picture only as a
-// content URI another app can read).
-void mb_host_clipboard_image(moonbit_bytes_t data) { (void)data; }
+// A picture on the clipboard (@hostapi.clipboard_set_image / clipboard_set_image_then): none here (Android's clipboard
+// takes a picture only as a content URI another app can read), so never said to be put there: 0.
+int32_t mb_host_clipboard_image_result(moonbit_bytes_t data) {
+  (void)data;
+  return 0;
+}
+
+void mb_host_clipboard_image(moonbit_bytes_t data) { (void)mb_host_clipboard_image_result(data); }
 
 // Words on the clipboard, and whether the clipboard service took them (Host.clipboardSetResult,
 // @hostapi.clipboard_set_then): 0 with no activity or service, or where it refused them.

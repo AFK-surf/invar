@@ -310,6 +310,7 @@ extern int32_t mb_host_clipboard_set_result(moonbit_string_t s);
 extern void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html);
 extern int32_t mb_host_clipboard_set_html_result(moonbit_string_t text, moonbit_string_t html);
 extern void mb_host_clipboard_image(moonbit_bytes_t data);
+extern int32_t mb_host_clipboard_image_result(moonbit_bytes_t data);
 extern void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms);
 extern int32_t mb_host_clipboard_secret_result(moonbit_string_t s, double clear_ms);
 extern void mb_host_log(moonbit_string_t s);
@@ -939,6 +940,17 @@ void pion_host_clipboard_image(const uint8_t *data, int64_t len) {
   moonbit_bytes_t mb = pion_mb_bytes_from_raw(data, len);
   mb_host_clipboard_image(mb);
   moonbit_decref(mb);
+}
+
+// A picture on the clipboard, and whether the host put it there (@hostapi.clipboard_set_image_then): 1 put, 0 not
+// (no bytes, too many to copy, or the host refused or could not read them).
+int32_t pion_host_clipboard_image_result(const uint8_t *data, int64_t len) {
+  if (!data || len <= 0 || len > INT32_MAX) return 0;
+  moonbit_bytes_t mb = pion_mb_bytes_from_raw(data, len);
+  if (!mb) return 0;
+  int32_t put = mb_host_clipboard_image_result(mb);
+  moonbit_decref(mb);
+  return put ? 1 : 0;
 }
 
 void pion_host_clipboard_secret(const char *s, int64_t len, double clear_ms) {

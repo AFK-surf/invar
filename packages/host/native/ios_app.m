@@ -2232,11 +2232,20 @@ void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
   (void)mb_host_clipboard_set_html_result(text, html);
 }
 
-// A picture on the clipboard (@hostapi.clipboard_set_image): the image the bytes are, as other apps paste one.
-void mb_host_clipboard_image(moonbit_bytes_t data) {
-  UIImage *img = [UIImage imageWithData:[NSData dataWithBytes:data length:Moonbit_array_length(data)]];
-  if (img) UIPasteboard.generalPasteboard.image = img;
+// A picture on the clipboard (@hostapi.clipboard_set_image / clipboard_set_image_then): the image the bytes are, as
+// other apps paste one. 1 put, 0 not (no bytes, not a picture UIImage reads, no pasteboard).
+int32_t mb_host_clipboard_image_result(moonbit_bytes_t data) {
+  size_t len = data ? (size_t)Moonbit_array_length(data) : 0;
+  if (!len) return 0;
+  UIImage *img = [UIImage imageWithData:[NSData dataWithBytes:data length:len]];
+  if (!img) return 0;
+  UIPasteboard *pb = UIPasteboard.generalPasteboard;
+  if (!pb) return 0;
+  pb.image = img;
+  return 1;
 }
+
+void mb_host_clipboard_image(moonbit_bytes_t data) { (void)mb_host_clipboard_image_result(data); }
 
 // A secret on the clipboard (@hostapi.clipboard_set_secret / clipboard_set_secret_then, as Android's sensitive clip
 // cleared later): kept to this device (not handed to the person's other devices' universal clipboard), and gone from

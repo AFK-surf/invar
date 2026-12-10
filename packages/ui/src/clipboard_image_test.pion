@@ -4,6 +4,7 @@ import "hostapi"
 import "collections"
 import "signals"
 import "pixels"
+import "view"
 
 ///|
 fn clip_test_check(cond : Bool, msg : String) -> Unit {
@@ -66,6 +67,9 @@ test "clipboard_set_image rasterizes opaque SVG via VecParsedPremul, reuses pars
   let t = Tester::new(fn(_) { () }, w=200.0, h=200.0)
   let h = hostapi::host()
   let prev = h.clipboard_set_image
+  // (the old unconfirmed hook alone: the compat path, written and taken as true)
+  let prev_then = h.clipboard_set_image_then
+  h.clipboard_set_image_then = Option::None
   let got : Array[Bytes] = []
   h.clipboard_set_image = fn(b) {
     got.push(b)
@@ -116,6 +120,7 @@ test "clipboard_set_image rasterizes opaque SVG via VecParsedPremul, reuses pars
     "draw_px sequence matches [..., 4096, 1, 2048, 20]",
   )
   h.clipboard_set_image = prev
+  h.clipboard_set_image_then = prev_then
   t.draw()
   vector_parsed_clear()
   vector_pictures.v = VecNone
@@ -127,6 +132,9 @@ test "clipboard_set_image preserves alpha for translucent SVG, rejects unrasteri
   let t = Tester::new(fn(_) { () }, w=200.0, h=200.0)
   let h = hostapi::host()
   let prev = h.clipboard_set_image
+  // (the old unconfirmed hook alone: the compat path, written and taken as true)
+  let prev_then = h.clipboard_set_image_then
+  h.clipboard_set_image_then = Option::None
   let got : Array[Bytes] = []
   h.clipboard_set_image = fn(b) {
     got.push(b)
@@ -202,7 +210,90 @@ test "clipboard_set_image preserves alpha for translucent SVG, rejects unrasteri
     Option::None => clip_test_check(false, "Ctx::copy_image SVG PNG failed to decode")
   }
   h.clipboard_set_image = prev
+  h.clipboard_set_image_then = prev_then
   t.draw()
+  vector_parsed_clear()
+  vector_pictures.v = VecNone
+  t.dispose()
+}
+
+///|
+test "clipboard_set_image and clipboard_set_image_then: the host's real answer, refused and unwired told false" {
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("x"), look=view::words_plain)
+  })
+  let png = collections::bytes_from_array([
+    0x89.to_byte(), 0x50.to_byte(), 0x4E.to_byte(), 0x47.to_byte(),
+    0x0D.to_byte(), 0x0A.to_byte(), 0x1A.to_byte(), 0x0A.to_byte(),
+  ])
+  // 1. Taken: the synchronous call returns true, the picture is kept, one confirmed write asked.
+  clip_test_check(clipboard_set_image(png), "taken picture returns true")
+  clip_test_check(t.clipboard_image() == Some(8), "picture kept")
+  clip_test_check(t.clipboard_writes() == 1, "one confirmed write asked")
+  // 2. Refused at once (another program holding the clipboard, no picture clipboard): false, clipboard as it was.
+  t.clipboard_refuses(true)
+  let other = collections::bytes_from_array([0xFF.to_byte(), 0xD8.to_byte(), 0xFF.to_byte()])
+  clip_test_check(!clipboard_set_image(other), "refused picture returns false")
+  clip_test_check(t.clipboard_image() == Some(8), "refused write leaves the clipboard as it was")
+  // 3. clipboard_set_image_then: refused told false on the next frame, never before it returns.
+  let told : Array[Bool] = []
+  clipboard_set_image_then(other, fn(ok : Bool) { told.push(ok) })
+  clip_test_check(told.length() == 0, "never told before it returns")
+  clip_test_check(!t.at_rest(), "not at rest while the answer waits")
+  t.frame(ms=16.0)
+  clip_test_check(told.length() == 1 && !told[0], "refused told false")
+  clip_test_check(t.clipboard_image() == Some(8), "still as it was")
+  // 4. Taken through clipboard_set_image_then: told true, picture kept.
+  t.clipboard_refuses(false)
+  clipboard_set_image_then(other, fn(ok : Bool) { told.push(ok) })
+  t.frame(ms=16.0)
+  clip_test_check(told.length() == 2 && told[1], "taken told true")
+  clip_test_check(t.clipboard_image() == Some(3), "new picture kept")
+  clip_test_check(t.clipboard_writes() == 4, "four confirmed writes asked")
+  // 5. Empty bytes: told false without asking the host.
+  clipboard_set_image_then(collections::bytes_from_array([]), fn(ok : Bool) { told.push(ok) })
+  t.frame(ms=16.0)
+  clip_test_check(told.length() == 3 && !told[2], "empty told false")
+  clip_test_check(t.clipboard_writes() == 4, "empty never reaches the host")
+  // 6. SVG rasterized, then refused by the host: false both ways, the host asked with the PNG.
+  set_vector_pictures(fn(_, _) {
+    Some((1, 1, FixedArray::from_array([0x10.to_byte(), 0x20.to_byte(), 0x30.to_byte(), 0xFF.to_byte()])))
+  })
+  let svg = clip_test_ascii("<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>")
+  let h = hostapi::host()
+  let prev_then = h.clipboard_set_image_then
+  let asked : Array[Bytes] = []
+  h.clipboard_set_image_then = Some(fn(b : Bytes, done : (Bool) -> Unit) {
+    asked.push(b)
+    done(false)
+  })
+  clip_test_check(!clipboard_set_image(svg, natural_side=1.0), "SVG refused by the host returns false")
+  clipboard_set_image_then(svg, fn(ok : Bool) { told.push(ok) }, natural_side=1.0)
+  t.frame(ms=16.0)
+  clip_test_check(told.length() == 4 && !told[3], "SVG refused told false")
+  clip_test_check(asked.length() == 2 && pixels::is_png(asked[0]) && pixels::is_png(asked[1]), "host asked with PNG")
+  // 7. Unrasterizable SVG: false at once, host never asked.
+  set_vector_pictures(fn(_, _) { Option::None })
+  clip_test_check(!clipboard_set_image(svg), "unrasterizable SVG returns false")
+  clipboard_set_image_then(svg, fn(ok : Bool) { told.push(ok) })
+  t.frame(ms=16.0)
+  clip_test_check(told.length() == 5 && !told[4] && asked.length() == 2, "unrasterizable SVG never reaches the host")
+  // 8. A host that answers only later (a page): the synchronous call keeps reporting true, the _then call waits.
+  let held : Array[(Bool) -> Unit] = []
+  h.clipboard_set_image_then = Some(fn(_b : Bytes, done : (Bool) -> Unit) { held.push(done) })
+  clip_test_check(clipboard_set_image(png), "unanswered async write taken as true")
+  clipboard_set_image_then(png, fn(ok : Bool) { told.push(ok) })
+  t.frame(ms=16.0)
+  clip_test_check(told.length() == 5, "not told before the host answers")
+  held[1](false)
+  t.frame(ms=16.0)
+  clip_test_check(told.length() == 6 && !told[5], "late refusal told false")
+  // 9. Unwired: no confirming hook and the old hook a no-op stays the compat path (true); hostapi's _then says false.
+  h.clipboard_set_image_then = Option::None
+  clipboard_set_image_then(png, fn(ok : Bool) { told.push(ok) })
+  t.frame(ms=16.0)
+  clip_test_check(told.length() == 7 && !told[6], "unwired host told false, never a false success")
+  h.clipboard_set_image_then = prev_then
   vector_parsed_clear()
   vector_pictures.v = VecNone
   t.dispose()

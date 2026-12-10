@@ -48,6 +48,7 @@
 #include "app_calls.h"  // the app's own calls
 #include "url_parts.h"  // what the log says of an address (mb_url_said)
 #include "done_watch.h"
+#include "keep_stage.h"  // a keep's part file, made exclusively
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -4193,35 +4194,22 @@ void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
 // The last secret copied taken off (@hostapi.clipboard_secret_off), unless something else was copied since.
 void mb_host_clipboard_secret_off(void) { secret_off(0); }
 
-// A picture on the clipboard (@hostapi.clipboard_set_image): PNG bytes go straight under "PNG" with a bitmap copy
-// (win_device.h clipboard_png); other WIC-decodable formats (JPEG, WebP, GIF, BMP, ...) are turned upright by EXIF
-// orientation and put under both "PNG" and CF_DIB. Unreadable bytes are put nowhere.
-void mb_host_clipboard_image(moonbit_bytes_t data) {
-  int n = Moonbit_array_length(data);
-  if (n <= 0) return;
+// A picture on the clipboard (@hostapi.clipboard_set_image / clipboard_set_image_then): PNG bytes go straight under
+// "PNG" with a bitmap copy (win_device.h clipboard_png); other WIC-decodable formats (JPEG, WebP, GIF, BMP, ...) are
+// turned upright by EXIF orientation and put under both "PNG" and CF_DIB. Unreadable bytes are put nowhere. 1 put
+// (the clipboard opened, emptied and at least one format taken), 0 not.
+int32_t mb_host_clipboard_image_result(moonbit_bytes_t data) {
+  int n = data ? Moonbit_array_length(data) : 0;
+  if (n <= 0) return 0;
   static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
-  if (n >= 8 && memcmp(data, sig, 8) == 0) {
-    clipboard_png(data, (size_t)n);
-    return;
-  }
+  if (n >= 8 && memcmp(data, sig, 8) == 0) return clipboard_png(data, (size_t)n) ? 1 : 0;
   HGLOBAL h = NULL, dib = NULL;
-  if (!mb_clipboard_image_prepare(data, (size_t)n, &h, &dib)) return;
+  if (!mb_clipboard_image_prepare(data, (size_t)n, &h, &dib)) return 0;
   UINT f = h ? RegisterClipboardFormatW(L"PNG") : 0;
-  if (h && !f) {
-    GlobalFree(h);
-    h = NULL;
-  }
-  if (!h && !dib) return;
-  if (!OpenClipboard(hwnd)) {
-    if (h) GlobalFree(h);
-    if (dib) GlobalFree(dib);
-    return;
-  }
-  EmptyClipboard();
-  if (h && !SetClipboardData(f, h)) GlobalFree(h);
-  if (dib && !SetClipboardData(CF_DIB, dib)) GlobalFree(dib);
-  CloseClipboard();
+  return clipboard_put_image(f, h, dib) ? 1 : 0;
 }
+
+void mb_host_clipboard_image(moonbit_bytes_t data) { (void)mb_host_clipboard_image_result(data); }
 
 
 void mb_host_log(moonbit_string_t s) {
@@ -5153,7 +5141,9 @@ static win_keep *keep_of(int32_t id) { return id > 0 && id < nkeeps ? &keeps[id]
 static void keep_fail(win_keep *k) {
   if (k->part != INVALID_HANDLE_VALUE) CloseHandle(k->part);
   k->part = INVALID_HANDLE_VALUE;
-  DeleteFileW(k->tmp);
+  // (only a part file this keep made itself is ever deleted: `tmp` is empty where none was made)
+  if (k->tmp[0]) DeleteFileW(k->tmp);
+  k->tmp[0] = 0;
   k->state = -1;
 }
 
@@ -5168,10 +5158,12 @@ int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t
   memset(k, 0, sizeof *k);
   keep_safe(name, k->name);
   wchar_t t[MAX_PATH];
-  GetTempPathW(MAX_PATH, t);
-  _snwprintf(k->tmp, MAX_PATH, L"%lsmbui-keep-%lu-%d.part", t, (unsigned long)GetCurrentProcessId(), id);
-  k->tmp[MAX_PATH - 1] = 0;
-  k->part = CreateFileW(k->tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, NULL);
+  DWORD tn = GetTempPathW(MAX_PATH, t);
+  // (a new part file of its own, keep_stage.h: never over, nor through, a file or link already at its name)
+  k->part = tn > 0 && tn < MAX_PATH
+                ? mb_keep_stage_open_w(t, (unsigned long)GetCurrentProcessId(), id, k->tmp, MAX_PATH)
+                : INVALID_HANDLE_VALUE;
+  if (k->part == INVALID_HANDLE_VALUE) k->tmp[0] = 0;
   k->state = k->part == INVALID_HANDLE_VALUE ? -1 : 0;
   return id;
 }

@@ -106,6 +106,7 @@ pub struct Host {
   pub mut clipboard_secret_off : () -> Unit
   pub mut clipboard_id : Int
   pub mut clipboard_set_image : (Bytes) -> Unit
+  pub mut clipboard_set_image_then : Option[(Bytes, (Bool) -> Unit) -> Unit]
   pub mut bench_mode : () -> Int
   pub mut set_outside : ((Int, Int, Int) -> Unit) -> Bool
   pub mut answers_by_frame : (Int) -> Bool
@@ -452,6 +453,7 @@ pub fn Host::noop() -> Host {
     clipboard_secret_off: fn() { () },
     clipboard_id: next_clipboard_id(),
     clipboard_set_image: fn(_) { () },
+    clipboard_set_image_then: Option::None,
     bench_mode: fn() { 0 },
     set_outside: fn(_) { false },
     answers_by_frame: fn(_) { false },
@@ -853,6 +855,17 @@ pub fn Host::clipboard_set_html_then(self : Host, text : String, html : String, 
     } else {
       done(false)
     }
+  }
+}
+
+///|
+/// A picture put on the clipboard (as clipboard_set_image), `done` told once whether the host put it there. Only
+/// reports true when an explicit confirming hook (`clipboard_set_image_then`) confirms the write; hosts without one
+/// (including `Host::noop()`) report false without touching the clipboard.
+pub fn Host::clipboard_set_image_then(self : Host, data : Bytes, done : (Bool) -> Unit) -> Unit {
+  match self.clipboard_set_image_then {
+    Some(f) => f(data, done)
+    Option::None => done(false)
   }
 }
 
@@ -1770,6 +1783,16 @@ pub fn clipboard_secret_off() -> Unit {
 /// with no such clipboard (a browser's page, Android) puts nothing.
 pub fn clipboard_set_image(data : Bytes) -> Unit {
   (current.v.clipboard_set_image)(data)
+}
+
+///|
+/// A picture put on the system's clipboard as `clipboard_set_image`, `done` told once whether the system took it:
+/// false where the bytes are empty or not a picture the host can read, the system refused the write (another program
+/// holding the clipboard on Windows, a pasteboard that took nothing, no window's clipboard yet on Linux), the host has
+/// no picture clipboard (Android), or the page may not write one (no `ClipboardItem`, not focused, not allowed). The
+/// native hosts say it before this returns; a page says it later, as the browser's write settles.
+pub fn clipboard_set_image_then(data : Bytes, done : (Bool) -> Unit) -> Unit {
+  current.v.clipboard_set_image_then(data, done)
 }
 
 ///|

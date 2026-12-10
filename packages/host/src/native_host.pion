@@ -142,6 +142,7 @@ pub fn native_host() -> hostapi::Host {
   h.clipboard_set_html = Some(clipboard_set_html)
   h.clipboard_set_html_then = Some(clipboard_set_html_then)
   h.clipboard_set_image = clipboard_set_image
+  h.clipboard_set_image_then = Some(clipboard_set_image_then)
   h.clipboard_set_secret = clipboard_set_secret
   h.clipboard_set_secret_then = Some(clipboard_set_secret_then)
   h.clipboard_secret_off = clipboard_secret_off

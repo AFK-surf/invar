@@ -5771,30 +5771,36 @@ void mb_host_clipboard_secret_off(void) {
   secret_count = -1;
 }
 
-// A picture on the clipboard (@hostapi.clipboard_set_image): write raw PNG on NSPasteboardTypePNG first so modern
-// consumers (Slack, Electron, browsers, Preview) receive the exact compressed PNG with pHYs/DPI intact instead of a
-// huge uncompressed TIFF, while keeping TIFF on the same pasteboard item for legacy AppKit consumers.
-void mb_host_clipboard_image(moonbit_bytes_t data) {
-  size_t len = (size_t)Moonbit_array_length(data);
-  if (!len) return;
+// A picture on the clipboard (@hostapi.clipboard_set_image / clipboard_set_image_then): write raw PNG on
+// NSPasteboardTypePNG first so modern consumers (Slack, Electron, browsers, Preview) receive the exact compressed PNG
+// with pHYs/DPI intact instead of a huge uncompressed TIFF, while keeping TIFF on the same pasteboard item for legacy
+// AppKit consumers. 1 taken (writeObjects: said so; a secret copied before is no longer ours to take off), 0 not (no
+// bytes, not a picture NSImage reads, no pasteboard, or the pasteboard refused).
+int32_t mb_host_clipboard_image_result(moonbit_bytes_t data) {
+  size_t len = data ? (size_t)Moonbit_array_length(data) : 0;
+  if (!len) return 0;
   NSData *raw = [NSData dataWithBytes:data length:len];
   NSImage *img = [[NSImage alloc] initWithData:raw];
-  if (!img) return;
+  if (!img) return 0;
   NSPasteboard *pb = [NSPasteboard generalPasteboard];
-  [pb clearContents];
+  if (!pb) return 0;
   BOOL isPng = len >= 8 && data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47 &&
                data[4] == 0x0D && data[5] == 0x0A && data[6] == 0x1A && data[7] == 0x0A;
+  id obj = img;
   if (isPng) {
     NSPasteboardItem *item = [NSPasteboardItem new];
-    [item setData:raw forType:NSPasteboardTypePNG];
+    if (![item setData:raw forType:NSPasteboardTypePNG]) return 0;
     NSData *tiff = [img TIFFRepresentation];
     if (tiff) [item setData:tiff forType:NSPasteboardTypeTIFF];
-    [pb writeObjects:@[ item ]];
-  } else {
-    [pb writeObjects:@[ img ]];
+    obj = item;
   }
+  [pb clearContents];
+  if (![pb writeObjects:@[ obj ]]) return 0;
+  secret_count = -1;
+  return 1;
 }
 
+void mb_host_clipboard_image(moonbit_bytes_t data) { (void)mb_host_clipboard_image_result(data); }
 
 void mb_host_log(moonbit_string_t s) {
   fprintf(stdout, "%s\n", mb_ns_from_string(s).UTF8String);

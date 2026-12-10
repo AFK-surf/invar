@@ -577,22 +577,24 @@ pub fn Show(
 /// Scrollable viewport JSX component.
 /// Delegates to `ui::scroll_box` (vertical) or `ui::scroll_row` (horizontal) so `.fill()`,
 /// `ui::tree_scroll_bar()`, and `ui::touch_slop()` are wired automatically with zero scroll faults.
+/// `bar_by_hand`: its bar woken only by the user (pointer, wheel, thumb, keys), not by what the app scrolls.
 pub fn Scroll(
   parent : view::View,
   horizontal~ : Bool = false,
   scroll? : view::Scroll,
+  bar_by_hand~ : Bool = false,
   children~ : (view::View) -> Unit,
   loc~ : String = "",
 ) -> view::View {
   if horizontal {
     match scroll {
-      Some(s) => scroll_row(parent, children, scroll=s, loc=loc)
-      None => scroll_row(parent, children, loc=loc)
+      Some(s) => scroll_row(parent, children, scroll=s, bar_by_hand=bar_by_hand, loc=loc)
+      None => scroll_row(parent, children, bar_by_hand=bar_by_hand, loc=loc)
     }
   } else {
     match scroll {
-      Some(s) => scroll_box(parent, children, scroll=s, loc=loc)
-      None => scroll_box(parent, children, loc=loc)
+      Some(s) => scroll_box(parent, children, scroll=s, bar_by_hand=bar_by_hand, loc=loc)
+      None => scroll_box(parent, children, bar_by_hand=bar_by_hand, loc=loc)
     }
   }
 }

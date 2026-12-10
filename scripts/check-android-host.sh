@@ -259,6 +259,7 @@ if [ -n "$NDK_CC" ]; then
     mb_host_clipboard_set_result
     mb_host_clipboard_set_html_result
     mb_host_clipboard_secret_result
+    mb_host_clipboard_image_result
     mb_host_system_dark
     mb_host_a11y_on
     mb_host_a11y_tree
@@ -290,6 +291,7 @@ if [ -n "$NDK_CC" ]; then
     pion_host_run
     pion_host_present
     pion_host_shape
+    pion_host_clipboard_image_result
     Java_dev_invar_Native_start
     Java_dev_invar_Native_frame
     Java_dev_invar_Native_surfaceCreated

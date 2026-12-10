@@ -1656,6 +1656,10 @@ test "native_host wires all 8 synced hooks cleanly" {
     Some(_) => ()
     None => assert(false, "clipboard_set_secret_then must be wired")
   }
+  match h.clipboard_set_image_then {
+    Some(_) => ()
+    None => assert(false, "clipboard_set_image_then must be wired")
+  }
   let hz = (h.display_hz)()
   assert(hz >= 0.0, "display_hz must be non-negative, got \{hz}")
   let _sr = (h.screen_reader_on)()
@@ -1666,6 +1670,25 @@ test "native_host wires all 8 synced hooks cleanly" {
   (h.set_win_text_tuning)(false)
   let _hidden = h.frame_hidden()
   (h.dv_ime_let_go)()
+}
+
+test "native clipboard_set_image_then: bytes no host can read told false at once, the clipboard untouched" {
+  let h = native_host()
+  let told : Array[Bool] = []
+  // (no bytes: refused before the system is asked)
+  h.clipboard_set_image_then(Bytes::new(0), fn(ok : Bool) { told.push(ok) })
+  assert(told.length() == 1 && !told[0], "empty picture told false before returning")
+  // (bytes that are no picture: the host's decoder refuses them, nothing written, answered before returning)
+  h.clipboard_set_image_then("not a picture at all".to_bytes(), fn(ok : Bool) { told.push(ok) })
+  assert(told.length() == 2 && !told[1], "undecodable picture told false before returning")
+  // (a PNG signature with no image after it: still nothing a decoder takes)
+  let sig = Bytes::new(8)
+  let head = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+  for i in 0..<8 {
+    sig[i] = head[i].to_byte()
+  }
+  h.clipboard_set_image_then(sig, fn(ok : Bool) { told.push(ok) })
+  assert(told.length() == 3 && !told[2], "truncated PNG told false before returning")
 }
 
 extern "C" fn test_mb_post(
