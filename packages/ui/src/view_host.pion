@@ -2128,22 +2128,30 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let has_clip_outs = !view::clip_outs_kept().is_empty()
   let particling : Array[ParticleAt] = []
   let fast_fade_scopes : Array[(Int, view::NodeId, Int)] = []
-  let close_fast_fade = fn(next : Option[view::NodeId]) {
+  // (the fast fades open closed, the innermost first, while `should_close` says so of the next: what it ran over
+  // recorded on its particle flight)
+  let close_fast_fade_if = fn(should_close : (view::NodeId) -> Bool) {
     while fast_fade_scopes.length() > 0 {
       let (p_idx, nid, fk0) = fast_fade_scopes[fast_fade_scopes.length() - 1]
-      match next {
-        Some(nx) if tree.holds_in_order(nid, nx) => break
-        _ => {
-          fast_fade_scopes.pop()
-          if p_idx < particling.length() && self.ninst > fk0 {
-            particling[p_idx].fast_fade.push((fk0, self.ninst))
-          }
-        }
+      if !should_close(nid) {
+        break
+      }
+      fast_fade_scopes.pop()
+      if p_idx < particling.length() && self.ninst > fk0 {
+        particling[p_idx].fast_fade.push((fk0, self.ninst))
       }
     }
     if fast_fade_scopes.is_empty() {
       rare_open.v = rare_open.v & rm_fast_fade.lnot()
     }
+  }
+  let close_fast_fade = fn(next : Option[view::NodeId]) {
+    close_fast_fade_if(fn(nid) {
+      match next {
+        Some(nx) => !tree.holds_in_order(nid, nx)
+        None => true
+      }
+    })
   }
   let rm_nested_effects = rm_blurring | rm_perspectiving | rm_particling
   // Close ready `blurring`, `perspectiving`, and `particling` scopes in strict LIFO order
@@ -2445,10 +2453,6 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         _ => ()
       }
     }
-    // (what fades fast as it flies apart closed before the effects round it, as the paths that close at a node do)
-    if (rare_open.v & rm_fast_fade) != 0 {
-      close_fast_fade(next)
-    }
     if (rare_open.v & rm_nested_effects) != 0 {
       close_nested_effects(fn(sid) { tree.holds_in_order(l.id, sid) })
     }
@@ -2555,10 +2559,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // before anything round it is closed)
     while riding_now() is Some(r) && !tree.holds_in_order(r.id, cid) {
       // (a blur, perspective or particle scope opened inside it (which spoils it) closed first, before its clips and
-      // edges, as close_list_riding does: else its layer would take in the edge of what it is drawn in; what fades fast
-      // in a particle flight closed before that, as at a node)
+      // edges, as close_list_riding does: else its layer would take in the edge of what it is drawn in; the fast fades
+      // inside it closed before that, as at a node, and only those: one round it stays open)
       if (rare_open.v & rm_fast_fade) != 0 {
-        close_fast_fade(Some(cid))
+        close_fast_fade_if(fn(nid) { tree.holds_in_order(r.id, nid) })
       }
       if (rare_open.v & rm_nested_effects) != 0 {
         close_nested_effects(fn(sid) { tree.holds_in_order(r.id, sid) })
@@ -3803,7 +3807,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   view_skip_end()
   while riding_now() is Some(r) {
     if (rare_open.v & rm_fast_fade) != 0 {
-      close_fast_fade(Option::None)
+      close_fast_fade_if(fn(nid) { tree.holds_in_order(r.id, nid) })
     }
     if (rare_open.v & rm_nested_effects) != 0 {
       close_nested_effects(fn(sid) { tree.holds_in_order(r.id, sid) })
