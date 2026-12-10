@@ -3,7 +3,7 @@
 // and packages/host/native/single_instance_env.h (MBUI_NO_SINGLE_INSTANCE & MBUI_SINGLE_INSTANCE),
 // packages/host/native/data_root.h (Windows' app data folder: MBUI_DATA_DIR, the folders as they were before it, this
 // program's tag as win_views.cpp worked it out), and the foreground taken for what a hotkey asked
-// (packages/host/native/win_fg_take.h).
+// (packages/host/native/win_fg_take.h), and the keys MBUI_FG_TRACE may name (packages/host/native/win_key_trace.h).
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -25,6 +25,7 @@
 #include "data_root.h"
 #include <wchar.h>
 #include "win_fg_take.h"
+#include "win_key_trace.h"
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -831,6 +832,27 @@ int main(void) {
     CHECK(mb_win_fg_took(1, 1));
     CHECK(!mb_win_fg_took(1, 0));
     CHECK(!mb_win_fg_took(0, 1));
+  }
+
+  // The keys MBUI_FG_TRACE names (win_key_trace.h): a short list of keys that type nothing; all else "char".
+  {
+    const unsigned named[] = {0x1B, 0x0D, 0x09, 0x08, 0x2E, 0x25, 0x26, 0x27, 0x28, 0x24, 0x23, 0x21, 0x22,
+                              0x70, 0x7B, 0x87, 0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C};
+    for (size_t i = 0; i < sizeof named / sizeof named[0]; i++) CHECK(mb_win_trace_vk_named(named[i]));
+    // Letters, digits, Space, the number pad's digits and point, punctuation, an input method's VK_PROCESSKEY (229),
+    // a packet's VK_PACKET, F-keys past F24, anything unknown: not named.
+    const unsigned typed[] = {'A', 'Z', '0', '9', 0x20, 0x60, 0x69, 0x6E, 0x6A, 0xBA, 0xC0, 0xDE, 0xE5, 0xE7, 0x88,
+                              0x5D, 0x2D, 0x00, 0xFF};
+    for (size_t i = 0; i < sizeof typed / sizeof typed[0]; i++) CHECK(!mb_win_trace_vk_named(typed[i]));
+#ifdef _WIN32
+    CHECK(mb_win_trace_vk_named(VK_ESCAPE) && mb_win_trace_vk_named(VK_F24) && mb_win_trace_vk_named(VK_RWIN));
+    CHECK(!mb_win_trace_vk_named(VK_PROCESSKEY) && !mb_win_trace_vk_named(VK_NUMPAD5) && !mb_win_trace_vk_named(VK_DECIMAL));
+#endif
+    // The app's key codes of those keys (Escape 17 among them), and none of a character's or Ctrl+A/C/X's.
+    CHECK(mb_win_trace_code_named(17) && mb_win_trace_code_named(7) && mb_win_trace_code_named(1));
+    CHECK(mb_win_trace_code_named(42) && mb_win_trace_code_named(53) && mb_win_trace_code_named(15));
+    CHECK(!mb_win_trace_code_named(0) && !mb_win_trace_code_named(12) && !mb_win_trace_code_named(14));
+    CHECK(!mb_win_trace_code_named(54) && !mb_win_trace_code_named(1000 + 'a') && !mb_win_trace_code_named(1032));
   }
 
   if (failed) return 1;

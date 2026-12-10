@@ -27,6 +27,7 @@
 #include "win_reveal.h"
 #include "win_suspend.h"
 #include "win_fg_take.h"
+#include "win_key_trace.h"
 #include "win_backdrop.h"
 #include "win_embed_sched.h"
 #include "win_ime.h"
@@ -1173,6 +1174,13 @@ static void win_held_release_all(void) {
 
 static void win_emit_key(int32_t code, int32_t mods) {
   if (ws->cur_down_active && code != 0) win_held_record(ws->cur_down_vk, code);
+  // (MBUI_FG_TRACE: the key handed to the app, as which window's; named only from a short list of keys that type
+  // nothing, win_key_trace.h: what the person types stays out of the log)
+  if (win_fg_trace()) {
+    if (mb_win_trace_code_named(code)) fprintf(stderr, "mbui-fg key_to_app wid=%d code=%d\n", win_active, (int)code);
+    else fprintf(stderr, "mbui-fg key_to_app wid=%d code=char\n", win_active);
+    fflush(stderr);
+  }
   mb_cb.key(code, mods);
 }
 
@@ -2251,6 +2259,14 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL: wheel(wp, lp, 0); return 0;
     case WM_MOUSEHWHEEL: wheel(wp, lp, 1); return 0;
     case WM_KEYDOWN:
+      // (MBUI_FG_TRACE: a key at this window's procedure, its virtual key only where it is on a short list of keys
+      // that type nothing, win_key_trace.h; any other only as a key that came, no scan code ever: what the person
+      // types, an input method's keys too, stays out of the log)
+      if (win_fg_trace()) {
+        if (mb_win_trace_vk_named((unsigned)wp)) fprintf(stderr, "mbui-fg keydown wid=%d vk=%u\n", win_active, (unsigned)wp);
+        else fprintf(stderr, "mbui-fg keydown wid=%d vk=char\n", win_active);
+        fflush(stderr);
+      }
       frame_before_key();
       if (!win_key_event_is_modifier(h, wp, lp)) {
         mb_non_mod_keys_down(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
@@ -2467,6 +2483,10 @@ static void run_script_step(int step) {
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer_fn,
                  mb_wheel_fn wheel_fn, mb_key_fn key, mb_text_fn text) {
   mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
+  win_loop_tid = GetCurrentThreadId();
+  // (hotkeys set on another thread before this loop began: their window's messages pumped by none, so never fired)
+  if (hk_hwnd && GetWindowThreadProcessId(hk_hwnd, NULL) != win_loop_tid)
+    fprintf(stderr, "win: hotkeys were set on a thread other than the app's: they will not fire\n");
   script = getenv("MBUI_SCRIPT");
   shot_dir = _wgetenv(L"MBUI_SHOT_DIR");
   // (an app's console is attached in win_life.h life_begin; single-instance/identity/logs run there by
@@ -2716,6 +2736,7 @@ static DWORD g_embed_ui_tid = 0;
 void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer_fn, mb_wheel_fn wheel_fn,
                     mb_key_fn key, mb_text_fn text) {
   g_embed_ui_tid = GetCurrentThreadId();
+  win_loop_tid = g_embed_ui_tid;
   if (embed_mode && embed_msg_hwnd) {
     mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
     return;

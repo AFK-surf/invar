@@ -1598,6 +1598,8 @@ static int win_hotkey_next_id = 0x4D00;
 static SRWLOCK win_dt_lock = SRWLOCK_INIT;
 static mb_dt_slot win_dt_slots[MB_WIN_HOTKEY_MAX];
 static mb_dt_win_tracker win_dt_tr;
+static HWND hk_hwnd;      // the app's hotkeys' window (hk_window)
+static DWORD win_loop_tid;  // the thread whose loop runs the app (mb_host_run, mb_embed_start): 0 till it starts
 static HWND win_dt_hwnd;
 static HANDLE win_dt_thread;
 static DWORD win_dt_thread_id;
@@ -1720,7 +1722,7 @@ static int win_dt_hooks_ensure(void) {
   if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
   if (win_dt_thread) {
     AcquireSRWLockExclusive(&win_dt_lock);
-    win_dt_hwnd = hwnd;
+    win_dt_hwnd = hk_hwnd;
     ReleaseSRWLockExclusive(&win_dt_lock);
     return 1;
   }
@@ -1728,7 +1730,7 @@ static int win_dt_hooks_ensure(void) {
   if (!win_dt_ready_evt) return 0;
   win_dt_init_ok = 0;
   AcquireSRWLockExclusive(&win_dt_lock);
-  win_dt_hwnd = hwnd;
+  win_dt_hwnd = hk_hwnd;
   ReleaseSRWLockExclusive(&win_dt_lock);
   win_dt_thread = CreateThread(NULL, 0, win_dt_thread_proc, NULL, 0, &win_dt_thread_id);
   if (!win_dt_thread) {
@@ -1745,7 +1747,7 @@ static int win_dt_hooks_ensure(void) {
 static void hotkeys_clear_all(void) {
   for (int i = 0; i < MB_WIN_HOTKEY_MAX; i++) {
     if (win_hotkeys[i].used) {
-      if (hwnd && !win_hotkeys[i].is_double_tap) UnregisterHotKey(hwnd, win_hotkeys[i].num_id);
+      if (hk_hwnd && !win_hotkeys[i].is_double_tap) UnregisterHotKey(hk_hwnd, win_hotkeys[i].num_id);
       free(win_hotkeys[i].id);
       memset(&win_hotkeys[i], 0, sizeof win_hotkeys[i]);
     }
@@ -1771,6 +1773,44 @@ static void hotkey_fired(int num_id) {
   }
 }
 
+// The window the hotkeys are the app's by (RegisterHotKey's, and the double-tap hook's WM_MB_DT_FIRE): a message-only
+// window of the thread that sets them, the one whose loop runs the app (ui::run builds its first tree there, before
+// the first window is made). The app's, not a window's: made as the first hotkey is set, before or after the first
+// window, kept for the run. Its messages come through every loop of the thread, a window being moved or sized too
+// (DispatchMessage of the system's own loops), never a thread message such a loop would drop. (hk_hwnd: above)
+static LRESULT CALLBACK hk_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_HOTKEY || msg == WM_MB_DT_FIRE) {
+    hotkey_fired((int)wp);
+    return 0;
+  }
+  return DefWindowProcW(h, msg, wp, lp);
+}
+static void hotkeys_clear_all(void);
+// 0 where called on a thread whose messages nobody pumps, as far as can be told: once the app's loop has started, any
+// thread but its; once the window is made, any thread but its maker's (the hotkey would be registered and never come).
+// Before both, which thread will run the loop is not known yet: "on the app's thread" is the caller's to keep.
+static int hk_window(void) {
+  DWORD me = GetCurrentThreadId();
+  if (win_loop_tid && me != win_loop_tid) return 0;
+  if (hk_hwnd) return GetWindowThreadProcessId(hk_hwnd, NULL) == me;
+  WNDCLASSEXW wc;
+  memset(&wc, 0, sizeof wc);
+  wc.cbSize = sizeof wc;
+  wc.lpfnWndProc = hk_wndproc;
+  wc.hInstance = GetModuleHandleW(NULL);
+  wc.lpszClassName = L"InvarHotkeys";
+  if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return 0;
+  hk_hwnd = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, wc.hInstance, NULL);
+  if (!hk_hwnd) return 0;
+  // (an app's own run: cleared at exit as at its quit, win_quit_clean. Not in a DLL embedded in another program:
+  // there the CRT runs atexit under the loader lock, and win_dt_hooks_stop would wait out its 500 ms for a hook
+  // thread that needs that lock to end. There, as before this window, nothing of the host's clears them (an
+  // embedded run has no quit of its own, mb_win_quit_run): the app's hotkey_clear does, or the end of the process,
+  // which takes the hotkeys, this window and the hook thread with it)
+  if (!win_is_embedded_dll()) atexit(hotkeys_clear_all);
+  return 1;
+}
+
 static char *mb_win_utf8_from_mbt(moonbit_string_t s) {
   int n = Moonbit_array_length(s);
   int u = WideCharToMultiByte(CP_UTF8, 0, (LPCWCH)s, n, NULL, 0, NULL, NULL);
@@ -1782,7 +1822,8 @@ static char *mb_win_utf8_from_mbt(moonbit_string_t s) {
 }
 
 int32_t mb_host_hotkey_set(moonbit_string_t id_s, moonbit_string_t accel_s) {
-  if (!hwnd) return 0;
+  // (any time on the app's thread, its first window made or not: hk_window)
+  if (!hk_window()) return 0;
   char *id_c = mb_win_utf8_from_mbt(id_s);
   char *accel_c = mb_win_utf8_from_mbt(accel_s);
   if (!id_c || !accel_c || !*id_c || !*accel_c) {
@@ -1817,7 +1858,7 @@ int32_t mb_host_hotkey_set(moonbit_string_t id_s, moonbit_string_t accel_s) {
       return 0;
     }
     if (existing >= 0) {
-      if (!win_hotkeys[slot].is_double_tap) UnregisterHotKey(hwnd, win_hotkeys[slot].num_id);
+      if (!win_hotkeys[slot].is_double_tap) UnregisterHotKey(hk_hwnd, win_hotkeys[slot].num_id);
       free(win_hotkeys[slot].id);
       memset(&win_hotkeys[slot], 0, sizeof win_hotkeys[slot]);
     }
@@ -1851,13 +1892,13 @@ int32_t mb_host_hotkey_set(moonbit_string_t id_s, moonbit_string_t accel_s) {
   }
   int num_id = win_hotkey_next_id++;
   if (win_hotkey_next_id >= 0xBFFF) win_hotkey_next_id = 0x4D00;
-  if (!RegisterHotKey(hwnd, num_id, mods, (UINT)vk)) {
+  if (!RegisterHotKey(hk_hwnd, num_id, mods, (UINT)vk)) {
     free(id_c);
     return 0;
   }
   int was_dt = (existing >= 0 && win_hotkeys[slot].is_double_tap);
   if (existing >= 0) {
-    if (!was_dt) UnregisterHotKey(hwnd, win_hotkeys[slot].num_id);
+    if (!was_dt) UnregisterHotKey(hk_hwnd, win_hotkeys[slot].num_id);
     free(win_hotkeys[slot].id);
     memset(&win_hotkeys[slot], 0, sizeof win_hotkeys[slot]);
   }
@@ -1885,7 +1926,7 @@ void mb_host_hotkey_clear(moonbit_string_t id_s) {
   for (int i = 0; i < MB_WIN_HOTKEY_MAX; i++) {
     if (win_hotkeys[i].used && win_hotkeys[i].id && strcmp(win_hotkeys[i].id, id_c) == 0) {
       was_dt = win_hotkeys[i].is_double_tap;
-      if (hwnd && !was_dt) UnregisterHotKey(hwnd, win_hotkeys[i].num_id);
+      if (hk_hwnd && !was_dt) UnregisterHotKey(hk_hwnd, win_hotkeys[i].num_id);
       free(win_hotkeys[i].id);
       memset(&win_hotkeys[i], 0, sizeof win_hotkeys[i]);
       if (was_dt) {
@@ -1910,7 +1951,6 @@ static void life_start(const WCHAR *title) {
   taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
   tray_put();
   atexit(tray_gone);
-  atexit(hotkeys_clear_all);
   atexit(life_suspend_stop);
   if (window_up) SetEvent(window_up);
   network_look();
@@ -1960,11 +2000,6 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       return 1;
     case WM_MB_TRAY:
       tray_said(wp, lp);
-      *r = 0;
-      return 1;
-    case WM_HOTKEY:
-    case WM_MB_DT_FIRE:
-      hotkey_fired((int)wp);
       *r = 0;
       return 1;
     case WM_MB_NETWORK:
