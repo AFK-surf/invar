@@ -10,17 +10,33 @@ cd "$ROOT"
 SKIP_WS_PION_TESTS="${INVAR_SKIP_WORKSPACE_PION_TESTS:-0}"
 SKIP_DAMAGE_PARITY="${INVAR_SKIP_DAMAGE_PARITY:-0}"
 REUSE_ARCHIVE=0
+BUILD_ONLY=0
 for arg in "$@"; do
   case "$arg" in
     --skip-workspace-pion-tests) SKIP_WS_PION_TESTS=1 ;;
     --skip-damage-parity) SKIP_DAMAGE_PARITY=1 ;;
     --reuse-archive) REUSE_ARCHIVE=1 ;;
+    --build-only) BUILD_ONLY=1 ;;
     *)
       echo "Unknown argument: $arg" >&2
       exit 2
       ;;
   esac
 done
+
+# --build-only builds the archive and every native test program but runs none of them (nor the pionc
+# parity/workspace tests): CI builds and saves them before its test step, which then runs with --reuse-archive.
+if [ "$BUILD_ONLY" = "1" ]; then
+  SKIP_WS_PION_TESTS=1
+  SKIP_DAMAGE_PARITY=1
+fi
+run_t() {
+  if [ "$BUILD_ONLY" = "1" ]; then
+    echo "  BUILT  (not run: --build-only) $*"
+    return 0
+  fi
+  "$@"
+}
 
 CC="${CC:-cc}"
 OUT_DIR="${INVAR_LINUX_OUT:-$ROOT/target/linux-host}"
@@ -116,7 +132,7 @@ fi
       -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/gles_render_test.c -o "$OUT_DIR/gles_render_test" $EPOXY_ZLIB_FLAGS -lm
   fi
-  LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS="${LP_NUM_THREADS:-1}" "$OUT_DIR/gles_render_test"
+  run_t env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS="${LP_NUM_THREADS:-1}" "$OUT_DIR/gles_render_test"
   echo "  [timing] gles_render_test: ${SECONDS}s"
 ) > "$TEST_LOG_DIR/gles_render_test.log" 2>&1 &
 PID_GLES=$!
@@ -318,7 +334,7 @@ fi
     $CC -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
       -Ipackages/host/native packages/host/native/groups_test.c -o "$OUT_DIR/groups_test" -lm
   fi
-  "$OUT_DIR/groups_test"
+  run_t "$OUT_DIR/groups_test"
   echo "  [timing] groups_test: ${SECONDS}s"
 ) > "$TEST_LOG_DIR/groups_test.log" 2>&1 &
 PID_GROUPS=$!
@@ -330,25 +346,25 @@ PID_GROUPS=$!
     $CC -O2 -Wall -Wextra -Werror \
       -Ipackages/host/native packages/host/tests/raw_premul_test.c -o "$OUT_DIR/raw_premul_test" -lm
   fi
-  "$OUT_DIR/raw_premul_test"
+  run_t "$OUT_DIR/raw_premul_test"
   echo "==> glass damage closure (glass_damage.h) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -O2 -Wall -Wextra -Werror \
       -Ipackages/host/native packages/host/tests/glass_damage_test.c -o "$OUT_DIR/glass_damage_test" -lm
   fi
-  "$OUT_DIR/glass_damage_test"
+  run_t "$OUT_DIR/glass_damage_test"
   echo "==> hotkey parser & single-instance env (hotkey_parse.h / single_instance_env.h) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -O2 -Wall -Wextra -Werror \
       -Ipackages/host/native packages/host/tests/hotkey_and_single_instance_test.c -o "$OUT_DIR/hotkey_and_single_instance_test"
   fi
-  "$OUT_DIR/hotkey_and_single_instance_test"
+  run_t "$OUT_DIR/hotkey_and_single_instance_test"
   echo "==> microphone DSP (mic_dsp.h) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -O2 -Wall -Wextra -Werror \
       -Ipackages/host/native packages/host/tests/mic_dsp_test.c -o "$OUT_DIR/mic_dsp_test" -lm
   fi
-  "$OUT_DIR/mic_dsp_test"
+  run_t "$OUT_DIR/mic_dsp_test"
   echo "==> MIDI input core (midi_buf.h) and ALSA sequencer host (linux_midi.h) tests"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -std=c99 -O2 -Wall -Wextra -Werror \
@@ -356,8 +372,8 @@ PID_GROUPS=$!
     $CC -O2 -Wall -Wextra -Werror -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/linux_midi_test.c -o "$OUT_DIR/linux_midi_test" -ldl -lpthread
   fi
-  "$OUT_DIR/midi_buf_test"
-  "$OUT_DIR/linux_midi_test"
+  run_t "$OUT_DIR/midi_buf_test"
+  run_t "$OUT_DIR/linux_midi_test"
   echo "==> display kept on (linux_keep_awake.h / linux_keep_awake_bus.h: the screen saver's Inhibit / UnInhibit) tests"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -std=c99 -O2 -Wall -Wextra -Werror \
@@ -366,26 +382,26 @@ PID_GROUPS=$!
     $CC -O2 -Wall -Wextra -Werror -Ipackages/host/native packages/host/tests/linux_keep_awake_bus_test.c \
       -o "$OUT_DIR/linux_keep_awake_bus_test" $(pkg-config --cflags --libs gio-2.0)
   fi
-  "$OUT_DIR/linux_keep_awake_test"
-  "$OUT_DIR/linux_keep_awake_bus_test"
+  run_t "$OUT_DIR/linux_keep_awake_test"
+  run_t "$OUT_DIR/linux_keep_awake_bus_test"
   echo "==> a keep's part file made exclusively (keep_stage.h: never over or through a file or link at its name) test"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -std=c99 -O2 -Wall -Wextra -Werror \
       -Ipackages/host/native packages/host/tests/linux_keep_stage_test.c -o "$OUT_DIR/linux_keep_stage_test"
   fi
-  "$OUT_DIR/linux_keep_stage_test"
+  run_t "$OUT_DIR/linux_keep_stage_test"
   echo "==> browser settings & zones (browser_settings.h / url_parts.h) unit test, as C and as C++ (Windows' host)"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -O2 -Wall -Wextra -Werror -Wno-unused-function \
       -Ipackages/host/native packages/host/tests/browser_settings_test.c -o "$OUT_DIR/browser_settings_test"
   fi
-  "$OUT_DIR/browser_settings_test"
+  run_t "$OUT_DIR/browser_settings_test"
   if command -v c++ >/dev/null 2>&1; then
     if [ "$REUSE_OK" -ne 1 ]; then
       c++ -x c++ -O2 -Wall -Wextra -Werror -Wno-unused-function \
         -Ipackages/host/native packages/host/tests/browser_settings_test.c -o "$OUT_DIR/browser_settings_test_cpp"
     fi
-    "$OUT_DIR/browser_settings_test_cpp"
+    run_t "$OUT_DIR/browser_settings_test_cpp"
   fi
   echo "==> compat 4-byte FixedArray[Int] FFI stride (pion_mb_compat.c) guard-page test"
   if [ "$REUSE_OK" -ne 1 ]; then
@@ -395,7 +411,7 @@ PID_GROUPS=$!
       packages/host/tests/compat_int32_stride_test.c "$OUT_DIR/compat_int32_stride_compat.o" \
       -o "$OUT_DIR/compat_int32_stride_test"
   fi
-  "$OUT_DIR/compat_int32_stride_test"
+  run_t "$OUT_DIR/compat_int32_stride_test"
   echo "==> Linux grab_page / player op 23 cancel (linux_views.c / linux_player.h) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
@@ -404,7 +420,7 @@ PID_GROUPS=$!
       packages/host/tests/linux_grab_page_test.c -o "$OUT_DIR/linux_grab_page_test" \
       $(pkg-config --libs gtk4 gdk-pixbuf-2.0 epoxy) -lm
   fi
-  "$OUT_DIR/linux_grab_page_test"
+  run_t "$OUT_DIR/linux_grab_page_test"
   echo "==> Linux desktop zero-copy file pick (linux_app.c) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
@@ -413,7 +429,7 @@ PID_GROUPS=$!
       -o "$OUT_DIR/linux_pick_test" \
       $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
   fi
-  "$OUT_DIR/linux_pick_test"
+  run_t "$OUT_DIR/linux_pick_test"
   echo "==> Linux GTK4/X11 window_set_frame & SNI multi-monitor (linux_app.c / linux_life.h) test"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
@@ -423,11 +439,11 @@ PID_GROUPS=$!
       $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
   fi
   if [ -n "${DISPLAY:-}" ]; then
-    GDK_BACKEND=x11 "$OUT_DIR/linux_frame_sni_test"
+    run_t env GDK_BACKEND=x11 "$OUT_DIR/linux_frame_sni_test"
   elif command -v xvfb-run >/dev/null 2>&1; then
-    GDK_BACKEND=x11 xvfb-run -a -s "-screen 0 1600x1000x24" "$OUT_DIR/linux_frame_sni_test"
+    run_t env GDK_BACKEND=x11 xvfb-run -a -s "-screen 0 1600x1000x24" "$OUT_DIR/linux_frame_sni_test"
   else
-    "$OUT_DIR/linux_frame_sni_test"
+    run_t "$OUT_DIR/linux_frame_sni_test"
   fi
   echo "==> Linux GTK4/Wayland zwlr_layer_shell_v1 overlay positioning (linux_wayland_layer.h) E2E test"
   if [ "$REUSE_OK" -ne 1 ]; then
@@ -437,7 +453,7 @@ PID_GROUPS=$!
       -o "$OUT_DIR/linux_wayland_layer_test" \
       $(pkg-config --libs $PKG_LIBS wayland-server) -lm -ldl -lpthread
   fi
-  "$OUT_DIR/linux_wayland_layer_test"
+  run_t "$OUT_DIR/linux_wayland_layer_test"
 ) > "$TEST_LOG_DIR/raw_premul_test.log" 2>&1 &
 PID_PREMUL=$!
 
@@ -458,10 +474,10 @@ PID_PREMUL=$!
     fi
     echo "  SKIP: dbus-run-session not found on this machine"
   elif [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
-    env -u MBUI_APP_ID -u MBUI_NO_SINGLE_INSTANCE -u MBUI_SINGLE_INSTANCE -u MBUI_WINDOW \
+    run_t env -u MBUI_APP_ID -u MBUI_NO_SINGLE_INSTANCE -u MBUI_SINGLE_INSTANCE -u MBUI_WINDOW \
       dbus-run-session -- "$OUT_DIR/linux_single_instance_test"
   elif command -v xvfb-run >/dev/null 2>&1; then
-    env -u MBUI_APP_ID -u MBUI_NO_SINGLE_INSTANCE -u MBUI_SINGLE_INSTANCE -u MBUI_WINDOW \
+    run_t env -u MBUI_APP_ID -u MBUI_NO_SINGLE_INSTANCE -u MBUI_SINGLE_INSTANCE -u MBUI_WINDOW \
       xvfb-run -a dbus-run-session -- "$OUT_DIR/linux_single_instance_test"
   elif [ "${CI:-}" = "true" ] || [ "${INVAR_REQUIRE_DBUS:-0}" = "1" ]; then
     echo "ERROR: no DISPLAY/WAYLAND_DISPLAY and xvfb-run not found in CI / INVAR_REQUIRE_DBUS=1" >&2
@@ -483,7 +499,7 @@ PID_SI=$!
       -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/app_calls_post_utf8_test.c -o "$OUT_DIR/app_calls_post_utf8_test" -pthread
   fi
-  "$OUT_DIR/app_calls_post_utf8_test"
+  run_t "$OUT_DIR/app_calls_post_utf8_test"
 ) > "$TEST_LOG_DIR/app_calls_post_utf8_test.log" 2>&1 &
 PID_APP_CALLS=$!
 
@@ -496,7 +512,7 @@ PID_APP_CALLS=$!
       packages/host/tests/linux_text_test.c -o "$OUT_DIR/linux_text_test" \
       $(pkg-config --libs pangocairo pangoft2 fontconfig) -lm -pthread
   fi
-  ASAN_OPTIONS=detect_leaks=0 "$OUT_DIR/linux_text_test"
+  run_t env ASAN_OPTIONS=detect_leaks=0 "$OUT_DIR/linux_text_test"
 ) > "$TEST_LOG_DIR/linux_text_test.log" 2>&1 &
 PID_TEXT=$!
 
@@ -570,15 +586,15 @@ void invar_soup_abi_check(void) {
 }
 EOF
   fi
-  "$OUT_DIR/linux_launch_test"
+  run_t "$OUT_DIR/linux_launch_test"
   LDCONFIG_BIN="$(command -v ldconfig || command -v /sbin/ldconfig || command -v /usr/sbin/ldconfig || true)"
   if ( [ -n "$LDCONFIG_BIN" ] && "$LDCONFIG_BIN" -p 2>/dev/null | grep -q 'libsoup-3\.0\.so\.0' ) || pkg-config --exists libsoup-3.0 2>/dev/null; then
-    INVAR_REQUIRE_LIBSOUP=1 "$OUT_DIR/linux_updater_test"
+    run_t env INVAR_REQUIRE_LIBSOUP=1 "$OUT_DIR/linux_updater_test"
   else
-    "$OUT_DIR/linux_updater_test"
+    run_t "$OUT_DIR/linux_updater_test"
   fi
-  "$OUT_DIR/stream_pace_test"
-  "$OUT_DIR/frame_pace_test"
+  run_t "$OUT_DIR/stream_pace_test"
+  run_t "$OUT_DIR/frame_pace_test"
   echo "  [timing] pace_launch_updater_tests: ${SECONDS}s"
 ) > "$TEST_LOG_DIR/pace_launch_test.log" 2>&1 &
 PID_PACE=$!
