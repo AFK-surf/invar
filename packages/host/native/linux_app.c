@@ -26,6 +26,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "linux.h"
+#include "start_marks.h"  // EXPERIMENT (start marks, the baseline's)
 #include "linux_launch.h"
 #include "linux_frame_math.h"
 #include "linux_wayland_layer.h"
@@ -2025,6 +2026,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   g_free(t);
   win_parts();
   g_signal_connect(ws->area, "realize", G_CALLBACK(on_realize), NULL);
+  mb_start_mark("window made");
   drop_start();
   // (held: out of sight till the app shows it, its frames drawn meanwhile: held_frame)
   if (window_held && !window_shown) {
@@ -2038,6 +2040,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     window_shown = 1;
     gtk_window_present(GTK_WINDOW(ws->win));
   }
+  mb_start_mark(window_shown && !window_hidden ? "shown" : "kept out of sight");
   gtk_widget_grab_focus(ws->area);
   schedule();
   run_loop();
@@ -2415,6 +2418,11 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   if (!presenting) return;  // (built while no window is on the screen: away_frame)
   gl_current();  // (the frame may have opened a web view)
   mb_render_present(buf, count, r, g, b);
+  static int presented_first;
+  if (!presented_first && win_active == 0) {
+    presented_first = 1;
+    mb_start_mark("first frame presented");
+  }
 }
 
 // What the input method was composing let go by the field itself (ime_let_go):
