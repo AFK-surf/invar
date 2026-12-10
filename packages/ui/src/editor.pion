@@ -2123,6 +2123,14 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
   if standalone_encode.v {
     return
   }
+  // (the host takes what it is told as the window in place's, hostapi::window_current, and can be told of no other:
+  // from a moment that is not this window's own (in_window from outside its frames and events: an embedder handing a
+  // surface what it shows, another window's handler) nothing is said and nothing kept as said, its window's next frame
+  // says it. Said then, it went to another window's view, or to none, and this window's was never told)
+  if !in_frame.v && hostapi::window_current() != window_now.now {
+    h_frame_owed()
+    return
+  }
   // (the focus where what is typed may go into it now: one a modal layer of the window's tree keeps from input, none's,
   // its input method put away while the layer is over it, its focus kept for it (Ctx::typing_allowed); while a sheet
   // sinks away over it, its input method stays put away until the sheet has gone: Ctx::ime_held_by_sheet)

@@ -1,0 +1,39 @@
+// The host takes what it is told of the input method as the window in place's (hostapi::window_current): what a
+// window is given from a moment that is not its own (in_window from outside its frames and events, as an embedder
+// hands a surface what it shows) says nothing then, to that window's view or another's, and its next frame says it.
+
+import "view"
+
+test "ime window in place: a Field given the focus from outside its window's moments is told at that window's frame" {
+  let here = Field::new(text="abc")
+  let there = Field::new(text="xyz")
+  let t = Tester::tree(fn(root : view::View) { let _ = field(root, here, max_lines=1, label="A") }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) { let _ = field(root, there, max_lines=1, label="B") }
+  })
+  let wid = window_open_here("secondary")
+  debug_assert(wid > 0, "window opens")
+  window_frame(wid, 400.0, 300.0, 2.0, 10.0)
+  t.frame()
+  debug_assert(!t.fake.ime_active, "no field has the keyboard yet")
+  // (the host's window in place is the first, hostapi::window_current() == 0: nothing of `wid` is said to it)
+  let told = t.fake.ime_told
+  as_window(wid, fn() {
+    there.focus()
+    debug_assert(there.focused(), "the field has the focus")
+  })
+  debug_assert(t.fake.ime_told == told && !t.fake.ime_active, "nothing said as the first window's, told \{t.fake.ime_told - told}")
+  // (its own frame, the window in place then its: said, with its words)
+  t.frame()
+  debug_assert(t.fake.ime_active && t.fake.ime_text == "xyz", "said at its frame, got \{t.fake.ime_active} \{t.fake.ime_text}")
+  // (let go of the same way: said at its frame too, not left on)
+  let told = t.fake.ime_told
+  as_window(wid, fn() { there.let_go() })
+  debug_assert(t.fake.ime_told == told && t.fake.ime_active, "nor its letting go, told \{t.fake.ime_told - told}")
+  t.frame()
+  debug_assert(!t.fake.ime_active, "let go of at its frame")
+  // (from its own moment, the host handing it input: said at once, no frame waited for)
+  t.in_window(wid, fn() { there.focus() })
+  debug_assert(t.fake.ime_active && t.fake.ime_text == "xyz", "at once in its own moment")
+  t.dispose()
+}
