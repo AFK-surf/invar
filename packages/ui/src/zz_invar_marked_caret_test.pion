@@ -110,3 +110,45 @@ test "marked caret: clamps negative/overflow ranges and respects UTF-16 length f
   debug_assert(snap_end.0.length() == 1, "clamped surrogate marked range draws valid caret")
   t.dispose()
 }
+
+test "marked clear: empty kind=1 and idle kind=2 preserve committed selection without deleting text" {
+  let f = Field::new()
+  let t = marked_field_tester(f, 200.0)
+  // Full selection + empty setMarkedText:@"" (macOS/Windows IME cancel or clear) must preserve text and selection.
+  f.set("wid", caret=3)
+  f.pick(0, 3)
+  t.draw()
+  on_text(1, "", 0, 0)
+  t.draw()
+  debug_assert(f.text() == "wid", "empty kind=1 must preserve full-selected text, got \{f.text()}")
+  let (s0, s1) = f.selection()
+  debug_assert(s0 == 0 && s1 == 3, "empty kind=1 must preserve full selection, got (\{s0}, \{s1})")
+  debug_assert(!f.composing(), "empty kind=1 must leave composing=false")
+
+  // Mid-word selection + empty kind=1 must preserve selected slice and selection bounds.
+  f.pick(1, 2)
+  t.draw()
+  on_text(1, "", 0, 0)
+  t.draw()
+  debug_assert(f.text() == "wid", "empty kind=1 must preserve mid-selected text, got \{f.text()}")
+  let (m0, m1) = f.selection()
+  debug_assert(m0 == 1 && m1 == 2, "empty kind=1 must preserve mid selection, got (\{m0}, \{m1})")
+
+  // Idle kind=2 (unmarkText with no active marked text) while text is selected must also preserve selection.
+  on_text(2, "", 0, 0)
+  t.draw()
+  debug_assert(f.text() == "wid", "idle kind=2 must preserve selected text, got \{f.text()}")
+  let (u0, u1) = f.selection()
+  debug_assert(u0 == 1 && u1 == 2, "idle kind=2 must preserve selection, got (\{u0}, \{u1})")
+
+  // Non-empty kind=1 still replaces selection as expected, and subsequent empty kind=1 clears only marked text.
+  on_text(1, "ni", 0, 2)
+  t.draw()
+  debug_assert(f.composing(), "non-empty kind=1 starts composition")
+  debug_assert(f.text() == "wd", "non-empty kind=1 replaces selected slice, got \{f.text()}")
+  on_text(1, "", 0, 0)
+  t.draw()
+  debug_assert(!f.composing(), "empty kind=1 clears active composition")
+  debug_assert(f.text() == "wd", "empty kind=1 leaves remaining committed text intact, got \{f.text()}")
+  t.dispose()
+}
