@@ -141,6 +141,7 @@ extern "C" fn c_face_add_bytes(face : Int, data : Ptr, data_len : Int64, weight 
 extern "C" fn c_face_add_family(face : Int, family : Ptr, family_len : Int64) -> Int = "pion_host_face_add_family"
 extern "C" fn c_face_set_ligatures(face : Int, on : Int) -> Unit = "pion_host_face_set_ligatures"
 extern "C" fn c_set_host_autospace(on : Int) -> Unit = "mb_host_set_host_autospace"
+extern "C" fn c_set_win_text_tuning(on : Int) -> Unit = "mb_host_set_win_text_tuning"
 extern "C" fn c_local_font_families() -> Ptr = "pion_host_local_font_families"
 extern "C" fn c_local_font_info() -> Ptr = "pion_host_local_font_info"
 extern "C" fn c_atlas_generation() -> Int = "mb_host_atlas_generation"
@@ -633,6 +634,10 @@ fn face_set_ligatures(face : Int, on : Bool) -> Unit {
 
 fn set_host_autospace(on : Bool) -> Unit {
   c_set_host_autospace(if on { 1 } else { 0 })
+}
+
+fn set_win_text_tuning(on : Bool) -> Unit {
+  c_set_win_text_tuning(if on { 1 } else { 0 })
 }
 
 fn local_font_families() -> String { take_c_str(c_local_font_families()) }

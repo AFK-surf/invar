@@ -104,6 +104,7 @@ pub fn native_host() -> hostapi::Host {
   h.face_add_family = face_add_family
   h.face_set_ligatures = face_set_ligatures
   h.set_host_autospace = set_host_autospace
+  h.set_win_text_tuning = set_win_text_tuning
   h.local_font_families = local_font_families
   h.local_font_info = local_font_info
   h.has_local_fonts = fn() -> Bool {

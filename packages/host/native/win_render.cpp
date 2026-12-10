@@ -91,6 +91,16 @@ extern "C" void mb_render_set_video_support(int on) {
   video_support = on != 0;
 }
 
+// Windows text tuning (win_text.cpp mb_host_set_win_text_tuning): the shader's cbuffer U text_tuning, 1 on and 0 off.
+static float text_tuning;
+extern "C" void mb_host_render_dirty(double x, double y, double w, double h);
+extern "C" void mb_render_set_win_text_tuning(int on) {
+  float v = on ? 1.0f : 0.0f;
+  if (v == text_tuning) return;
+  text_tuning = v;
+  mb_host_render_dirty(0, 0, -1, -1);
+}
+
 static ID3D11Device *dev;
 static ID3D11DeviceContext *ctx;
 static SRWLOCK dev_lock = SRWLOCK_INIT;
@@ -420,7 +430,8 @@ static const char *shader_src =
     "#define ALL_KINDS 0\n"
     "#endif\n"
     "// (inv_atlas: 1 over a page's side, atlas_side; a glyph on page p is p * atlas_side down past its place in it)\n"
-    "cbuffer U : register(b0) { float2 vp; float scale; float inv_atlas; float2 origin; float atlas_side; float _pad2; };\n"
+    "// (text_tuning: 1 with Windows text tuning on, mb_render_set_win_text_tuning; 0 off)\n"
+    "cbuffer U : register(b0) { float2 vp; float scale; float inv_atlas; float2 origin; float atlas_side; float text_tuning; };\n"
     "// glass (packages/ui/src/glass.pion): where a point is in the blurred copy under it (uv = p * gmap.xy + gmap.zw, kept in guvc),\n"
     "// a liquid group's bounds, shapes, corners (x of each), how many\n"
     "cbuffer G : register(b1) { float4 gmap; float4 guvc; float4 ggb; float4 gshape[8]; float4 grad[8]; float4 gmisc; float4 gad_box[16]; float4 gad_meta; };\n"
@@ -455,6 +466,20 @@ static const char *shader_src =
     "}\n"
     "float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }\n"
     "static float mb_ink_luma(float3 c) { return dot(c * c, float3(0.2126, 0.7152, 0.0722)); }\n"
+    "// A gray glyph's linear cover blended in sRGB gives a dark ink more light taken away than its outline covers and a\n"
+    "// light ink less light added, the more so the more of its pixels are partly covered: the fewer pixels a point.\n"
+    "// Polarity-aware gamma: a dark ink's partial cover through 1 - (1 - c)^(1/g), a light ink's through c^(1/g), by\n"
+    "// the ink's luma between them; 0 and 1 kept. With text tuning on, g gives the light back as macOS draws it at 2x (the\n"
+    "// light a line of text adds or takes away, measured against Apple's own drawing): 1.45 at 1x (and below), less by a\n"
+    "// scale, 1 (as is) from 2x. Off, as before: 1.8 at 1x, 1 by 1.25x.\n"
+    "float3 mb_text_gamma(float3 c, float3 ink) {\n"
+    "  c = saturate(c);\n"
+    "  float inv_g = text_tuning >= 0.5 ? 1.0 / (1.0 + 0.45 * saturate(2.0 - scale))\n"
+    "                                   : lerp(1.0 / 1.8, 1.0, smoothstep(1.0, 1.25, scale));\n"
+    "  float3 ed = lerp(1.0 - pow(max(1.0 - c, 1e-6), inv_g), 1.0, step(1.0 - 1e-6, c));\n"
+    "  float3 el = pow(max(c, 1e-6), inv_g) * step(1e-6, c);\n"
+    "  return lerp(ed, el, luma(ink));\n"
+    "}\n"
     "float mb_backdrop_luma_rect(float2 c, float2 h, float hole_y) {\n"
     "  float sum = 0.0;\n"
     "  float mx1 = -1.0, mx2 = -1.0;\n"
@@ -1251,24 +1276,18 @@ static const char *shader_src =
     "    float4 t = atlas.SampleLevel(samp, float3(uv, layer), 0);\n"
     "    if (kind == 1) {\n"
     "      // (a mask drawn in gray has its three the same as its alpha: as before; a glyph drawn larger or smaller than\n"
-    "      // its picture, its stripes no longer on the screen's: smoothly blend into gray so micro-scales do not snap).\n"
-    "      // Under 125% DPI, linear coverage blended in sRGB bloats dark-on-light strokes and thins light-on-dark\n"
-    "      // strokes; polarity-aware gamma (1.8 at 1x, smoothly 1.0 by 1.25x so 125%+ stays bit-exact) keeps both crisp.\n"
+    "      // its picture, its stripes no longer on the screen's: smoothly blend into gray so micro-scales do not snap;\n"
+    "      // then polarity-aware gamma, mb_text_gamma: under 125% DPI, or at every scale with text tuning on)\n"
     "      float3 cov = lerp(t.rgb, t.aaa, smoothstep(0.05, 0.20, max(off.x, off.y)));\n"
-    "      if (scale < 1.25) {\n"
-    "        float fg_luma = luma(col.rgb);\n"
-    "        float inv_g = lerp(1.0 / 1.8, 1.0, smoothstep(1.0, 1.25, scale));\n"
-    "        float3 c = saturate(cov);\n"
-    "        float3 ed = lerp(1.0 - pow(max(1.0 - c, 1e-6), inv_g), 1.0, step(1.0 - 1e-6, c));\n"
-    "        float3 el = pow(max(c, 1e-6), inv_g) * step(1e-6, c);\n"
-    "        cov = lerp(ed, el, fg_luma);\n"
-    "      }\n"
+    "      if (text_tuning >= 0.5 || scale < 1.25) cov = mb_text_gamma(cov, col.rgb);\n"
     "      stripes = cov * (col.a * cover);\n"
     "      striped = true;\n"
     "      return float4(col.rgb * stripes, dot(stripes, float3(1.0, 1.0, 1.0) / 3.0));\n"
     "    }\n"
     "    if (kind == 7) {\n"
-    "      return (float4(col.rgb, 1.0) * (t.a * col.a)) * cover;\n"
+    "      // (inked by what is under it: with text tuning on, the same gamma by the ink it took)\n"
+    "      float a7 = text_tuning >= 0.5 ? mb_text_gamma(t.aaa, col.rgb).x : t.a;\n"
+    "      return (float4(col.rgb, 1.0) * (a7 * col.a)) * cover;\n"
     "    }\n"
     "    return (t * col.a) * cover;\n"
     "  }\n"
@@ -6685,7 +6704,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
     if (count <= 0 && (!overalloc_rtv || clear_win)) return;
   }
   struct { float vp[2]; float scale; float inv_atlas; float origin[2]; float pad2[2]; } u = {
-    {(float)vw, (float)vh}, (float)vscale, 1.0f / (float)mb_atlas_size, {0, 0}, {(float)mb_atlas_size, 0}};
+    {(float)vw, (float)vh}, (float)vscale, 1.0f / (float)mb_atlas_size, {0, 0}, {(float)mb_atlas_size, text_tuning}};
   ctx->UpdateSubresource(ubuf, 0, NULL, &u, 0, 0);
   if (count <= 0) {
     // over-allocated opaque swap chain with empty instance list: fill [0..pw, 0..ph] with ground, leave margin transparent
@@ -7080,7 +7099,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         ctx->RSSetViewports(1, &lvp);
         ctx->RSSetState(raster);
         struct { float vp[2]; float scale; float inv_atlas; float origin[2]; float pad2[2]; } lu = {
-          {(float)lpw / sc_f, (float)lph / sc_f}, sc_f, 1.0f / (float)mb_atlas_size, {ox, oy}, {(float)mb_atlas_size, 0}};
+          {(float)lpw / sc_f, (float)lph / sc_f}, sc_f, 1.0f / (float)mb_atlas_size, {ox, oy}, {(float)mb_atlas_size, text_tuning}};
         ctx->UpdateSubresource(ubuf, 0, NULL, &lu, 0, 0);
         ctx->PSSetShaderResources(0, 1, &atlas_srv);
         ctx->VSSetShaderResources(2, 1, &stand_srv);

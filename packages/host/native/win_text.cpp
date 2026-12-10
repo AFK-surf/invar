@@ -77,8 +77,6 @@ struct Target {
   ID2D1RenderTarget *fine_rt;
   ID2D1SolidColorBrush *fine_black;
   double fine_scale;
-  float *fine_a;
-  size_t fine_cap;
 };
 static Target main_target;
 static double text_scale = 1;
@@ -151,7 +149,8 @@ static void init(void) {
   // draw_cluster's fine target) and averaged back, 24x20 a pixel. Under 125% DPI (100% DPI), every monochrome size uses
   // this 4x unhinted grayscale path (paired with polarity-aware sRGB gamma in win_render.cpp), avoiding ClearType
   // RGB/BGR/OLED color fringing and per-glyph TrueType vertical-hinting baseline jumps on CJK faces. At 125%+ DPI,
-  // small glyphs (< 15 px/em) keep params_gray_small so 125%/150%/200% rendering stays bit-exact unchanged.
+  // small glyphs (< 15 px/em) keep params_gray_small, unless text tuning is on (mb_host_set_win_text_tuning): then
+  // every scale and size takes the 4x path.
   IDWriteRenderingParams2 *g2 = NULL;
   dw->CreateCustomRenderingParams(1.0f, 0.0f, 0.0f, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
                                   DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_GRID_FIT_MODE_DISABLED, &g2);
@@ -1850,6 +1849,23 @@ extern "C" void mb_text_set_scale(double scale) {
   reset_atlas();
 }
 
+// Windows text tuning (experimental, off by default; ui::set_win_text_tuning): on, gray text is drawn the 4x unhinted
+// way at every scale and size (no hinted params_gray_small below 15 px/em at 125%+) and win_render.cpp's polarity-aware
+// gamma runs at every scale, kind 7 (glass text) too, calibrated against macOS's own drawing at 2x. Changed, every
+// glyph is drawn again (as a scale change does) and the next frame drawn whole.
+static volatile LONG text_tuning;
+
+static bool text_tuned(void) { return InterlockedCompareExchange(&text_tuning, 0, 0) != 0; }
+
+extern "C" void mb_host_set_win_text_tuning(int32_t on) {
+  LONG v = on ? 1 : 0;
+  if (InterlockedExchange(&text_tuning, v) == v) return;
+  mb_render_set_win_text_tuning(v);
+  ahead_forget();
+  reset_atlas();
+  mb_host_request_frame();
+}
+
 // Draws nothing; tells whether any run of a layout comes from a color font
 // (emoji), the way the Core Text host checks kCTFontTraitColorGlyphs.
 struct ColorProbe : public IDWriteTextRenderer {
@@ -2010,7 +2026,10 @@ static void measure_bounds(IDWriteTextLayout *l, int weight, ClusterBounds *cb) 
 // dilation (its ink a point the same at 1, 1.5 and 2; render_words.sh, 2026-11-16).
 static const double MEDIUM_EM = 0.0075;
 
-// How far the edges of a cluster drawn in gray are moved out, in fine pixels (0: none).
+// How far the edges of a cluster drawn in gray are moved out, in fine pixels (0: none). No stem darkening besides: with
+// text tuning on, win_render.cpp's polarity-aware gamma puts the light a line of text adds or takes away within 2% of
+// macOS's own drawing at 2x (Inter, light and dark, 400 to 700, 100% to 200%), where moving every edge out makes
+// dark-on-light and light-on-dark text heavier alike.
 static double grown_fine(const ClusterBounds *cb, double size, int weight, double sc) {
   if (weight > 400 && weight < 700 && cb->static_weight > 0 && cb->static_weight <= 400)
     return MEDIUM_EM * (weight - 400) / 100.0 * size * sc * FINE;
@@ -2084,47 +2103,45 @@ static void fine_downsample_nogrow(const uint8_t *src, UINT stride, int pw, int 
   }
 }
 
-static bool fine_downsample_grow(const uint8_t *src, UINT stride, int pw, int ph, double grow, float **fine_a_buf,
-                                 size_t *fine_cap, uint8_t *px) {
+// (the cover of each of the 256 grays a fine pixel can be, black on white at linear gamma: 255 less the green; the same
+// float the cover was always made with, so what is grown is bit for bit what it was)
+struct FineCover {
+  float c[256];
+  FineCover() {
+    for (int g = 0; g < 256; g++) c[g] = (255 - g) / 255.0f;
+  }
+};
+static const FineCover fine_cover;
+
+// The cover read straight from the locked bitmap (its green, through fine_cover), no copy of it made: no memory taken.
+// A fine pixel past the cluster's fw × fh (the bitmap's row or column beyond, or before its first) counts as no cover.
+static void fine_downsample_grow(const uint8_t *src, UINT stride, int pw, int ph, double grow, uint8_t *px) {
+  const float *cv = fine_cover.c;
   int fw = pw * FINE, fh = ph * FINE;
-  size_t need = (size_t)fw * (size_t)fh;
-  if (need > *fine_cap) {
-    float *na = (float *)realloc(*fine_a_buf, sizeof(float) * need);
-    if (!na) return false;
-    *fine_a_buf = na;
-    *fine_cap = need;
-  }
-  // the cover, 0..1 (black on white at linear gamma: 255 less the green)
-  float *a = *fine_a_buf;
-  for (int y = 0; y < fh; y++) {
-    const uint8_t *s = src + (size_t)y * stride;
-    float *arow = a + (size_t)y * fw;
-    for (int x = 0; x < fw; x++) arow[x] = (255 - s[x * 4 + 1]) / 255.0f;
-  }
   // (the step: an edge's cover goes from 0 to 1 within a fine pixel, where a central difference is a half; δ twice
   // the distance moved)
   float delta = (float)(2.0 * grow);
   for (int y = 0; y < ph; y++) {
-    for (int x = 0; x < pw; x++) {
+    uint8_t *o = px + (size_t)y * pw * 4;
+    for (int x = 0; x < pw; x++, o += 4) {
       float sum = 0.0f;
-      int fy0 = y * FINE;
       int fx0 = x * FINE;
       for (int j = 0; j < FINE; j++) {
-        int fy = fy0 + j;
-        const float *row = a + (size_t)fy * fw;
-        const float *row_u = fy > 0 ? row - fw : NULL;
-        const float *row_d = fy + 1 < fh ? row + fw : NULL;
+        int fy = y * FINE + j;
+        const uint8_t *row = src + (size_t)fy * stride;
+        const uint8_t *row_u = fy > 0 ? row - stride : NULL;
+        const uint8_t *row_d = fy + 1 < fh ? row + stride : NULL;
         for (int k = 0; k < FINE; k++) {
           int fx = fx0 + k;
-          float a_c = row[fx];
+          float a_c = cv[row[fx * 4 + 1]];
           if (a_c >= 1.0f) {
             sum += 1.0f;
             continue;
           }
-          float xl = fx > 0 ? row[fx - 1] : 0.0f;
-          float xr = fx + 1 < fw ? row[fx + 1] : 0.0f;
-          float yu = row_u ? row_u[fx] : 0.0f;
-          float yd = row_d ? row_d[fx] : 0.0f;
+          float xl = fx > 0 ? cv[row[fx * 4 - 3]] : 0.0f;
+          float xr = fx + 1 < fw ? cv[row[fx * 4 + 5]] : 0.0f;
+          float yu = row_u ? cv[row_u[fx * 4 + 1]] : 0.0f;
+          float yd = row_d ? cv[row_d[fx * 4 + 1]] : 0.0f;
           if (xr == xl && yd == yu) {
             sum += a_c;
             continue;
@@ -2136,11 +2153,9 @@ static bool fine_downsample_grow(const uint8_t *src, UINT stride, int pw, int ph
         }
       }
       int c = (int)(sum * (255.0f / (FINE * FINE)) + 0.5f);
-      uint8_t *o = px + ((size_t)y * pw + x) * 4;
       o[0] = o[1] = o[2] = o[3] = (uint8_t)(c > 255 ? 255 : c);
     }
   }
-  return true;
 }
 
 static bool draw_fine(IDWriteTextLayout *l, double sc, double x0, double y0, double dx, int pw, int ph, double grow,
@@ -2169,9 +2184,9 @@ static bool draw_fine(IDWriteTextLayout *l, double sc, double x0, double y0, dou
     lock->Release();
     return true;
   }
-  bool ok = fine_downsample_grow(src, stride, pw, ph, grow, &t->fine_a, &t->fine_cap, px);
+  fine_downsample_grow(src, stride, pw, ph, grow, px);
   lock->Release();
-  return ok;
+  return true;
 }
 
 // A cluster's layout drawn in white at `sc` pixels a point (shifted horizontally by `dx` points for its
@@ -2196,9 +2211,11 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
   d->h = ph / sc;
   d->ox = x0;
   d->oy = y0 - base;
-  // Monochrome text: 4x fine unhinted grayscale for all sizes under 125% DPI and for >= 15 px/em at 125%+ DPI.
-  // Small (< 15 px/em) glyphs at 125%+ DPI keep the direct params_gray_small path unchanged.
-  if (mono && (sc < 1.25 || size * sc >= 15.0)) {
+  // Monochrome text: 4x fine unhinted grayscale for all sizes under 125% DPI and for >= 15 px/em at 125%+ DPI; at every
+  // scale and size with text tuning on. Small (< 15 px/em) glyphs at 125%+ DPI otherwise keep the direct
+  // params_gray_small path.
+  bool small_hinted = !text_tuned() && sc >= 1.25 && size * sc < 15.0;
+  if (mono && !small_hinted) {
     // (fallback on allocation/target failure: straight on the target below)
     uint8_t *px = (uint8_t *)MB_TEXT_MALLOC((size_t)pw * ph * 4);
     if (px && draw_fine(l, sc, x0, y0, dx, pw, ph, grown_fine(cb, size, weight, sc), t, px)) {
@@ -2215,7 +2232,8 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
     *d = {};
     return;
   }
-  // Color glyphs, < 15 px/em at 125%+ DPI (params_gray_small), or draw_fine OOM fallback (params_gray).
+  // Color glyphs, < 15 px/em at 125%+ DPI without text tuning (params_gray_small), or draw_fine OOM fallback
+  // (params_gray).
   // Clip to the glyph's own bounds so Clear() does not wipe the entire 512x512 (1 MiB) WIC bitmap per glyph.
   FLOAT clip_w = (FLOAT)((pw < RT_SIZE ? pw + 1 : pw) / sc);
   FLOAT clip_h = (FLOAT)((ph < RT_SIZE ? ph + 1 : ph) / sc);
@@ -2224,7 +2242,7 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
   t->rt->Clear(mono ? D2D1::ColorF(1, 1, 1, 1) : D2D1::ColorF(0, 0, 0, 0));
   if (mono) {
     t->rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    t->rt->SetTextRenderingParams(sc >= 1.25 && size * sc < 15.0 ? params_gray_small : params_gray);
+    t->rt->SetTextRenderingParams(small_hinted ? params_gray_small : params_gray);
   }
   t->rt->DrawTextLayout(D2D1::Point2F((FLOAT)(-x0 + dx), (FLOAT)-y0), l, mono ? t->black : t->white,
                         D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);

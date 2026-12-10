@@ -2072,7 +2072,8 @@ static int run_warp_smoke(void) {
     ok &= v16_ok;
   }
 
-  // V-text-gamma: kind == 1 polarity-aware gamma under 125% DPI (1.0x) vs exact linear blend at 1.25x and 1.5x.
+  // V-text-gamma: without Windows text tuning (the default), kind == 1 polarity-aware gamma under 125% DPI (1.0x) vs
+  // exact linear blend at 1.25x and 1.5x, and kind == 7 linear.
   {
     uint8_t patch[4 * 4 * 4];
     const uint8_t col_cov[4] = {0, 128, 128, 255};
@@ -2141,6 +2142,86 @@ static int run_warp_smoke(void) {
              okh ? "PASS" : "FAIL", sc, d_pm, l_pm);
       tg_ok &= okh;
     }
+
+    // kind 7 (glass text) without text tuning: the linear blend at 1.0x too (128/255 -> ~127 / ~128)
+    {
+      int n = 0;
+      push_inst(g_inst, &n, 12.0, 12.0, 4.0, 4.0, 0.0, 7.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
+      if (!render_rgba(g_inst, n, 1.0, 1.0, 1.0, 1.0, GW, GH, grgba)) return 0;
+      int d_pm = grgba[(13 * GW + 13) * 4 + 0];
+      n = 0;
+      push_inst(g_inst, &n, 12.0, 12.0, 4.0, 4.0, 0.0, 7.0, 0.0, 0.0,
+                1.0, 1.0, 1.0, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
+      if (!render_rgba(g_inst, n, 0.0, 0.0, 0.0, 1.0, GW, GH, grgba)) return 0;
+      int l_pm = grgba[(13 * GW + 13) * 4 + 0];
+      int ok7 = (d_pm >= 124 && d_pm <= 130) && (l_pm >= 125 && l_pm <= 131);
+      printf("  [%s] V-text-gamma kind 7 1.00x linear untouched: dark_pm=%d(want 127) light_pm=%d(want 128)\n",
+             ok7 ? "PASS" : "FAIL", d_pm, l_pm);
+      tg_ok &= ok7;
+    }
+    ok &= tg_ok;
+  }
+
+  // V-text-gamma-tuned: with Windows text tuning on (mb_render_set_win_text_tuning), kind == 1 and kind == 7 (glass
+  // text) polarity-aware gamma at every scale: g = 1 + 0.45 * clamp(2 - scale, 0, 1), a dark ink's half cover lighter
+  // and a light ink's brighter than the linear blend by the same, nothing at 2x; cover 0 and 1 exactly the ground and
+  // the ink at every scale. Off again after.
+  {
+    mb_render_set_win_text_tuning(1);
+    uint8_t patch[4 * 4 * 4];
+    const uint8_t col_cov[4] = {0, 128, 128, 255};
+    for (int y = 0; y < 4; y++) {
+      for (int x = 0; x < 4; x++) {
+        uint8_t c = col_cov[x];
+        uint8_t *p = patch + (y * 4 + x) * 4;
+        p[0] = p[1] = p[2] = p[3] = c;
+      }
+    }
+    mb_atlas_upload(16, 16, 4, 4, patch);
+
+    const int GW = 64, GH = 64;
+    uint8_t grgba[GW * GH * 4];
+    float g_inst[INST_SIZE * 2];
+    int tg_ok = 1;
+    const double scales[5] = {1.0, 1.25, 1.5, 1.75, 2.0};
+    const int kinds[2] = {1, 7};
+    int prev_dark[2] = {-1, -1}, prev_light[2] = {-1, -1};
+    for (int ki = 0; ki < 2; ki++) {
+      for (int si = 0; si < 5; si++) {
+        double sc = scales[si];
+        double g = 1.0 + 0.45 * (2.0 - sc > 1.0 ? 1.0 : 2.0 - sc);
+        double c = 128.0 / 255.0;
+        int want_dark = (int)floor(255.0 * pow(1.0 - c, 1.0 / g) + 0.5);
+        int want_light = (int)floor(255.0 * pow(c, 1.0 / g) + 0.5);
+        int px0 = (int)floor(12.0 * sc + 0.5), py0 = (int)floor(12.0 * sc + 0.5);
+        // (dark ink on white, then light ink on black)
+        int got[2][3];
+        for (int pol = 0; pol < 2; pol++) {
+          double ink = pol ? 1.0 : 0.0, ground = pol ? 0.0 : 1.0;
+          int n = 0;
+          push_inst(g_inst, &n, px0 / sc, py0 / sc, 4.0 / sc, 4.0 / sc, 0.0, (double)kinds[ki], 0.0, 0.0,
+                    ink, ink, ink, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
+          if (!render_rgba(g_inst, n, ground, ground, ground, sc, GW, GH, grgba)) return 0;
+          got[pol][0] = grgba[((py0 + 1) * GW + px0) * 4 + 0];
+          got[pol][1] = grgba[((py0 + 1) * GW + px0 + 1) * 4 + 0];
+          got[pol][2] = grgba[((py0 + 1) * GW + px0 + 3) * 4 + 0];
+        }
+        int ends = got[0][0] == 255 && got[0][2] == 0 && got[1][0] == 0 && got[1][2] == 255;
+        int mids = abs(got[0][1] - want_dark) <= 2 && abs(got[1][1] - want_light) <= 2;
+        // (the correction falls as the scale rises: on white a dark ink's half cover darker each step, on black a light
+        // ink's dimmer)
+        int mono = (prev_dark[ki] < 0 || got[0][1] <= prev_dark[ki]) && (prev_light[ki] < 0 || got[1][1] <= prev_light[ki]);
+        prev_dark[ki] = got[0][1];
+        prev_light[ki] = got[1][1];
+        int okv = ends && mids && mono;
+        printf("  [%s] V-text-gamma-tuned kind %d %.2fx (g %.3f): dark-on-light %d/%d(want %d)/%d light-on-dark %d/%d(want %d)/%d\n",
+               okv ? "PASS" : "FAIL", kinds[ki], sc, g, got[0][0], got[0][1], want_dark, got[0][2], got[1][0],
+               got[1][1], want_light, got[1][2]);
+        tg_ok &= okv;
+      }
+    }
+    mb_render_set_win_text_tuning(0);
     ok &= tg_ok;
   }
 

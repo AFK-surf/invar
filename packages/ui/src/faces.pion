@@ -253,6 +253,21 @@ pub fn cjk_autospace() -> Bool {
 }
 
 ///|
+/// Windows text tuning, experimental and off by default: on, Windows draws gray text 4x unhinted at every scale and size
+/// with polarity-aware gamma calibrated against macOS's own 2x drawing (glass text too); it takes effect at once, every
+/// glyph drawn again. The other hosts draw text as they always do.
+pub fn set_win_text_tuning(on : Bool) -> Unit {
+  win_text_tuning_on.v = on
+  h_set_win_text_tuning(on)
+}
+
+///|
+/// Whether Windows text tuning was asked for (set_win_text_tuning).
+pub fn win_text_tuning() -> Bool {
+  win_text_tuning_on.v
+}
+
+///|
 /// Face `face` given up: its words in the system's face again.
 pub fn face_clear(face : Int) -> Unit {
   if face <= 0 || face >= hostapi::faces_most {
@@ -410,6 +425,7 @@ fn faces_reset() -> Unit {
   words_shaped_in.set(0)
   faces_env_read.v = false
   cjk_autospace_on.v = true
+  win_text_tuning_on.v = false
   local_font_info_sig.set("")
   local_font_info_asked.v = false
   for i in 0..<faces_given.length() {
