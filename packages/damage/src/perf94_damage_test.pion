@@ -430,15 +430,18 @@ test "perf94: randomized 100-frame differential parity against 6-pass glass/blur
     }
 
     let got = d.next(s1, n1, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0, groups=true)
-    // Compute base dirty rects without glass/blur/group expansion by running on copies of s0/s1 where special kinds stay
-    // only in `ref_d` and verifying exact expansion equivalence when `got` is non-empty and non-whole.
-    let (u1, un1) = ref_d.units_of(s1, n1)
-    let seg1 = pieces_from(u1, un1)
-    let seg0 = pieces_from(ref_d.prev, ref_d.n)
+    // Replay the changed regions with unknown draw order. Each must then close over every
+    // capture in the current scene, even when the ordinary diff was strictly above it.
     if got.length() > 0 && got[0].2 >= 0.0 {
-      // Every glass/blur/group rect from the 6-pass reference that meets `got` must already be held by `got`.
-      let (ref_expanded, _) = d94_expand_ref(ref_d, u1, seg1, ref_d.prev, seg0, got, 400.0, 800.0)
-      d94_check(d94_rects_eq(got, ref_expanded), "step " + step.to_string() + ": fixed point against 6-pass reference")
+      let _ = ref_d.next(s1, n1, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0, groups=true)
+      let seg = pieces_from(ref_d.prev, ref_d.n)
+      let (expected, _) = d94_expand_ref(ref_d, ref_d.prev, seg, ref_d.prev, seg, got, 400.0, 800.0)
+      let known : Array[(Double, Double, Double, Double)] = []
+      for r in got {
+        known.push((r.0, r.1, r.0 + r.2, r.1 + r.3))
+      }
+      let actual = ref_d.next(s1, n1, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0, known=known, groups=true)
+      d94_check(d94_rects_eq(actual, expected), "step " + step.to_string() + ": unknown order against 6-pass reference")
     }
   }
 }
