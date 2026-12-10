@@ -52,8 +52,6 @@ import java.util.Set;
  * before: the person never sees a delta fail. It is kept with what was asked for, so a later run takes the same way.
  */
 final class Updates {
-    /** Tries in a row that got no further before a download gives up (pauses 1, 2, 4, 8, 16 s between them). */
-    static final int RETRIES = 6;
     /** How long the app is out of sight before a build ready is put in place. */
     static final long AWAY_MS = 10 * 60_000L;
     static final int FETCH_JOB = 7201, AWAY_JOB = 7202;
@@ -499,12 +497,7 @@ final class Updates {
                 Q.progress(UpdatesQueue.DOWNLOADING, size > 0 ? (int) (Math.min(part.length(), size) * 100 / size) : -1);
             }
         }
-        whole(url, part, size);
-        String got = sha256(part);
-        if (!got.equalsIgnoreCase(sha256)) {
-            part.delete();
-            throw new IOException("incomplete");
-        }
+        String got = UpdateFetch.verified(Q, Host::log, url, part, size, sha256);
         if (!part.renameTo(apk)) throw new IOException("incomplete");
         Host.log("update: " + name + " downloaded (" + apk.length() + " bytes), sha256 " + got + " as the feed says");
         return apk;
@@ -556,69 +549,13 @@ final class Updates {
         return apk;
     }
 
-    /** `url` downloaded into `part` till it is `size` bytes (or whole, size unknown), picking up where it was left. */
+    /** `url` downloaded into `part` till it is `size` bytes (UpdateFetch.whole). */
     private static void whole(String url, File part, long size) throws IOException, InterruptedException {
-        if (size > 0 && part.length() > size) part.delete();
-        int failures = 0;
-        while (size <= 0 || part.length() < size) {
-            long before = part.length();
-            try {
-                if (fetch(url, part, size)) break;
-            } catch (IOException e) {
-                if (part.length() > before) failures = 0;
-                if (++failures >= RETRIES) throw e;
-                Q.progress(UpdatesQueue.RETRYING, Q.percent());
-                Thread.sleep(1000L << (failures - 1));
-                Q.progress(UpdatesQueue.DOWNLOADING, Q.percent());
-            }
-        }
-    }
-
-    /** One try: appends to `part` from where it ends. Whether the file is whole. */
-    static boolean fetch(String url, File part, long size) throws IOException {
-        long have = part.length();
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-        conn.setConnectTimeout(15_000);
-        conn.setReadTimeout(30_000);
-        if (have > 0) conn.setRequestProperty("Range", "bytes=" + have + "-");
-        try {
-            int status = conn.getResponseCode();
-            if (status == 416) return true;
-            if (status >= 500) throw new IOException("status " + status);
-            if (status != 200 && status != 206) throw new IllegalStateException("status " + status);
-            boolean append = status == 206;
-            long done = append ? have : 0;
-            try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(part, append)) {
-                byte[] buf = new byte[64 * 1024];
-                int n;
-                while ((n = in.read(buf)) >= 0) {
-                    out.write(buf, 0, n);
-                    done += n;
-                    int p = size > 0 ? (int) (done * 100 / size) : -1;
-                    if (p != Q.percent()) Q.progress(null, p);
-                }
-            }
-            if (size > 0 && done < size) throw new IOException("connection closed at " + done + " of " + size);
-            return true;
-        } finally {
-            conn.disconnect();
-        }
+        UpdateFetch.whole(Q, url, part, size, false);
     }
 
     static String sha256(File f) throws IOException {
-        try {
-            MessageDigest d = MessageDigest.getInstance("SHA-256");
-            try (InputStream in = new FileInputStream(f)) {
-                byte[] buf = new byte[64 * 1024];
-                int n;
-                while ((n = in.read(buf)) >= 0) d.update(buf, 0, n);
-            }
-            StringBuilder sb = new StringBuilder();
-            for (byte b : d.digest()) sb.append(String.format("%02x", b));
-            return sb.toString();
-        } catch (java.security.NoSuchAlgorithmException e) {
-            throw new IOException(e);
-        }
+        return UpdateFetch.sha256(f);
     }
 
     /**

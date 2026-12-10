@@ -46,6 +46,9 @@ static void json_put(GString *b, const char *s) {
   if (s) g_string_append(b, s);
 }
 
+static int said_retrying = 0;
+#define UPDATE_SAID(phase) (strcmp((phase), "retrying") ? (void)0 : (void)said_retrying++)
+
 #include "linux_slot_path.h"
 #include "linux_update.h"
 
@@ -412,6 +415,116 @@ static void test_dlopen_libsoup(const char *tmp) {
   g_free(url);
 }
 
+// A server on 127.0.0.1 answering each request in turn with one of `answers`, each request's head kept.
+typedef struct {
+  int listen_fd, count;
+  const char *answers[4];
+  char asked[4][2048];
+} ScriptedServer;
+
+static gpointer scripted_thread(gpointer arg) {
+  ScriptedServer *srv = (ScriptedServer *)arg;
+  for (int i = 0; i < srv->count; i++) {
+    int cfd = accept(srv->listen_fd, NULL, NULL);
+    if (cfd < 0) break;
+    size_t got = 0;
+    while (got + 1 < sizeof srv->asked[i]) {
+      ssize_t n = recv(cfd, srv->asked[i] + got, sizeof srv->asked[i] - 1 - got, 0);
+      if (n <= 0) break;
+      got += (size_t)n;
+      srv->asked[i][got] = '\0';
+      if (strstr(srv->asked[i], "\r\n\r\n")) break;
+    }
+    send_all(cfd, srv->answers[i], strlen(srv->answers[i]));
+    close(cfd);
+  }
+  close(srv->listen_fd);
+  return NULL;
+}
+
+static char *scripted_start(ScriptedServer *srv, GThread **th) {
+  int lfd = socket(AF_INET, SOCK_STREAM, 0);
+  assert(lfd >= 0);
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof addr);
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  assert(bind(lfd, (struct sockaddr *)&addr, sizeof addr) == 0);
+  assert(listen(lfd, 8) == 0);
+  socklen_t alen = sizeof addr;
+  assert(getsockname(lfd, (struct sockaddr *)&addr, &alen) == 0);
+  srv->listen_fd = lfd;
+  *th = g_thread_new("scripted", scripted_thread, srv);
+  return g_strdup_printf("http://127.0.0.1:%u/releases/app-0.1.7-x64-linux.tar.gz", (unsigned)ntohs(addr.sin_port));
+}
+
+// FB-138: a data center kept the first of two packages put under one name and answered it (longer) against a feed
+// naming the second's size and SHA-256. Bytes that are not the feed's are asked once more whole, then given up as
+// "mismatch": never "retrying", never six downloads of the whole file.
+static void test_not_the_feeds_file(const char *tmp) {
+  if (!mb_soup_load()) {
+    printf("linux_updater_test: libsoup-3.0.so.0 not installed; skipped not-the-feed's-file subtest\n");
+    return;
+  }
+  char *dir = g_build_filename(tmp, "fetch", NULL);
+  assert(g_mkdir_with_parents(dir, 0700) == 0);
+  char *want = g_compute_checksum_for_string(G_CHECKSUM_SHA256, "0123456789abcdef", 16);
+  const char *name = "app-0.1.7-x64-linux.tar.gz";
+  char *part = g_strdup_printf("%s/%s.part", dir, name);
+
+  // 1. a cache's longer copy, then the origin's own bytes, asked whole again with no-cache: taken.
+  {
+    ScriptedServer srv = {.count = 2,
+                          .answers = {"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n0123456789abcdefXXXX",
+                                      "HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n0123456789abcdef"}};
+    GThread *th;
+    char *url = scripted_start(&srv, &th);
+    char *why = NULL;
+    said_retrying = 0;
+    char *got = update_get(dir, url, want, 16, name, &why);
+    g_thread_join(th);
+    assert(got != NULL);
+    assert(said_retrying == 0);
+    assert(g_strrstr(srv.asked[1], "Range:") == NULL && g_strrstr(srv.asked[1], "no-cache") != NULL);
+    g_unlink(got);
+    g_free(got), g_free(why), g_free(url);
+  }
+
+  // 2. longer every time: two asks, then "mismatch", nothing kept.
+  {
+    ScriptedServer srv = {.count = 2,
+                          .answers = {"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n0123456789abcdefXXXX",
+                                      "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n0123456789abcdefXXXX"}};
+    GThread *th;
+    char *url = scripted_start(&srv, &th);
+    char *why = NULL;
+    said_retrying = 0;
+    assert(update_get(dir, url, want, 16, name, &why) == NULL);
+    g_thread_join(th);
+    assert(said_retrying == 0);
+    assert(why && !strcmp(why, "mismatch"));
+    assert(!g_file_test(part, G_FILE_TEST_EXISTS));
+    g_free(why), g_free(url);
+  }
+
+  // 3. the right size, other bytes, twice: "mismatch" after one more ask.
+  {
+    ScriptedServer srv = {.count = 2,
+                          .answers = {"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\nfedcba9876543210",
+                                      "HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\nfedcba9876543210"}};
+    GThread *th;
+    char *url = scripted_start(&srv, &th);
+    char *why = NULL;
+    said_retrying = 0;
+    assert(update_get(dir, url, want, 16, name, &why) == NULL);
+    g_thread_join(th);
+    assert(said_retrying == 0);
+    assert(why && !strcmp(why, "mismatch"));
+    g_free(why), g_free(url);
+  }
+  g_free(part), g_free(want), g_free(dir);
+}
+
 int main(void) {
   char tmpl[] = "/tmp/invar_linux_updater_test_XXXXXX";
   char *tmp = mkdtemp(tmpl);
@@ -425,6 +538,7 @@ int main(void) {
   test_slot_launcher_resolution(tmp);
   test_bad_build_and_health_commit(tmp);
   test_dlopen_libsoup(tmp);
+  test_not_the_feeds_file(tmp);
 
   char *rm_argv[] = {"rm", "-rf", tmp, NULL};
   g_spawn_sync(NULL, rm_argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, NULL, NULL);

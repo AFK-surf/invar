@@ -91,7 +91,12 @@ static int update_powering_off_now(void) {
   return 1;
 }
 
+// (tests see each phase said: win_updater_test.c)
+#ifndef UPDATE_SAID
+#define UPDATE_SAID(phase)
+#endif
 static void update_say(const char *phase, int percent, const WCHAR *error) {
+  UPDATE_SAID(phase);
   AcquireSRWLockExclusive(&update_lock);
   int changed = strcmp(phase, update_phase) != 0 || percent != update_percent;
   lstrcpynA(update_phase, phase, sizeof update_phase);
@@ -393,9 +398,27 @@ static void update_leave_only(const WCHAR *dir, const WCHAR *const *keep) {
   FindClose(h);
 }
 
-// One try: the rest of the file (from what `part` holds) appended to it. 1 whole, 0 to try again (a cut connection,
-// the server's trouble), -1 given up (why in `why`).
-static int update_try(const WCHAR *url, ULONGLONG size, const WCHAR *part, WCHAR *why) {
+// What the server says the whole file is: Content-Range's total on a 206, Content-Length on a 200; 0 not said.
+static ULONGLONG update_total_said(HINTERNET r, DWORD status) {
+  WCHAR v[128];
+  DWORD n = sizeof v;
+  if (!WinHttpQueryHeaders(r, status == 206 ? WINHTTP_QUERY_CONTENT_RANGE : WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, v,
+                           &n, WINHTTP_NO_HEADER_INDEX))
+    return 0;
+  const WCHAR *at = v;
+  if (status == 206) {
+    at = wcschr(v, L'/');
+    if (!at || at[1] == L'*') return 0;
+    at++;
+  }
+  return _wcstoui64(at, NULL, 10);
+}
+
+// One try: the rest of the file (from what `part` holds) appended to it; `fresh`, the whole of it from its first byte
+// past any cache between (no range, WINHTTP_FLAG_REFRESH, no-cache). 1 whole, 0 to try again (a cut connection, the
+// server's trouble), -1 given up (why in `why`), -2 not the file the feed says: the server's is of another size (its
+// total said, or more bytes than the feed's size came), which no try again of the same request mends.
+static int update_try(const WCHAR *url, ULONGLONG size, const WCHAR *part, WCHAR *why, int fresh) {
   URL_COMPONENTS u;
   memset(&u, 0, sizeof u);
   u.dwStructSize = sizeof u;
@@ -408,30 +431,41 @@ static int update_try(const WCHAR *url, ULONGLONG size, const WCHAR *part, WCHAR
     lstrcpynW(why, L"not a URL", 300);
     return -1;
   }
+  if (fresh) DeleteFileW(part);
   ULONGLONG have = file_size(part);
   if (have > size) DeleteFileW(part), have = 0;
   if (have == size) return 1;
   HINTERNET s = WinHttpOpen(app_name(L"mbui"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   HINTERNET c = s ? WinHttpConnect(s, host, u.nPort, 0) : NULL;
   HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                       u.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
+                                       (u.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) | (fresh ? WINHTTP_FLAG_REFRESH : 0))
                   : NULL;
   int result = 0;
-  WCHAR range[64] = L"";
-  if (have) _snwprintf(range, 64, L"Range: bytes=%llu-", have);
+  WCHAR headers[128] = L"";
+  if (fresh) lstrcpynW(headers, L"Cache-Control: no-cache\r\nPragma: no-cache", 128);
+  else if (have) _snwprintf(headers, 128, L"Range: bytes=%llu-", have);
   DWORD status = 0, sn = sizeof status;
-  if (r && WinHttpSendRequest(r, have ? range : WINHTTP_NO_ADDITIONAL_HEADERS, have ? (DWORD)-1 : 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+  if (r && WinHttpSendRequest(r, headers[0] ? headers : WINHTTP_NO_ADDITIONAL_HEADERS, headers[0] ? (DWORD)-1 : 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
       WinHttpReceiveResponse(r, NULL) &&
       WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &sn,
                           WINHTTP_NO_HEADER_INDEX)) {
     if (status == 200 && have) DeleteFileW(part), have = 0;  // (the whole of it again: no range there)
-    if (status == 200 || status == 206) {
+    ULONGLONG total = (status == 200 || status == 206) ? update_total_said(r, status) : 0;
+    if (total && total != size) {
+      _snwprintf(why, 300, L"the server's file is %llu bytes, the feed's %llu", total, size);
+      result = -2;
+    } else if (status == 200 || status == 206) {
       HANDLE f = CreateFileW(part, FILE_APPEND_DATA, 0, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
       if (f != INVALID_HANDLE_VALUE) {
         static unsigned char buf[1 << 16];
         DWORD n = 0;
         int last = -1;
         while (WinHttpReadData(r, buf, sizeof buf, &n) && n > 0) {
+          if (have + n > size) {
+            _snwprintf(why, 300, L"more than the feed's %llu bytes came", size);
+            result = -2;
+            break;
+          }
           DWORD put = 0;
           if (!WriteFile(f, buf, n, &put, NULL) || put != n) break;
           have += n;
@@ -439,7 +473,7 @@ static int update_try(const WCHAR *url, ULONGLONG size, const WCHAR *part, WCHAR
           if (percent != last) update_say("downloading", percent, NULL), last = percent;
         }
         CloseHandle(f);
-        result = have == size ? 1 : 0;
+        if (result != -2) result = have == size ? 1 : 0;
       }
     } else if (status >= 400 && status < 500 && status != 408 && status != 429) {
       _snwprintf(why, 300, L"HTTP %lu", status);
@@ -453,7 +487,9 @@ static int update_try(const WCHAR *url, ULONGLONG size, const WCHAR *part, WCHAR
 }
 
 // `file` downloaded (its bytes so far in `<file>.part`; the file there already taken where its SHA-256 is the one asked
-// for) and checked against `sha256`: 1, or 0 and why not.
+// for) and checked against `sha256`: 1, or 0 and why not. Bytes that are not the feed's (another size, another SHA-256)
+// are never a cut connection: never "retrying". They are asked once more whole, past any cache between (a copy a cache
+// kept of a file put again under its name, FB-138), then given up as "mismatch", what the app tells as such.
 static int update_get(const WCHAR *url, ULONGLONG size, const char *sha256, const WCHAR *file, WCHAR *why) {
   WCHAR part[MAX_PATH * 2];
   _snwprintf(part, MAX_PATH * 2, L"%ls.part", file);
@@ -462,10 +498,30 @@ static int update_get(const WCHAR *url, ULONGLONG size, const char *sha256, cons
   if (sum[0] && !_stricmp(sum, sha256)) return 1;
   // how far from the first: what an earlier try kept (0 none), not "not known" till the first bytes come
   if (size) update_say("downloading", (int)(file_size(part) * 100 / size), NULL);
-  int got = 0;
-  for (int failures = 0; got == 0;) {
+  int got = 0, fresh = 0, now_fresh = 0;
+  for (int failures = 0;;) {
     ULONGLONG before = file_size(part);
-    got = update_try(url, size, part, why);
+    why[0] = 0;
+    got = update_try(url, size, part, why, now_fresh);
+    now_fresh = 0;
+    if (got == 1) {
+      file_sha256(part, sum);
+      if (!_stricmp(sum, sha256)) break;
+      lstrcpynW(why, L"its SHA-256 is not the signed one", 300);
+      got = -2;
+    }
+    if (got == -2) {
+      update_log(L"%ls: not the feed's file: %ls%ls", url, why, fresh ? L"" : L"; asked again whole, past caches");
+      DeleteFileW(part);
+      if (fresh) {
+        lstrcpynW(why, L"mismatch", 300);
+        got = -1;
+        break;
+      }
+      fresh = now_fresh = 1;
+      update_say("downloading", 0, NULL);
+      continue;
+    }
     if (got != 0) break;
     if (file_size(part) > before) failures = 0;
     if (++failures >= 5) break;
@@ -474,16 +530,9 @@ static int update_get(const WCHAR *url, ULONGLONG size, const char *sha256, cons
     // on this thread of its own)
     Sleep(1000u << (failures - 1));
   }
-  if (got == 1) {
-    file_sha256(part, sum);
-    if (_stricmp(sum, sha256) != 0) {
-      DeleteFileW(part);
-      lstrcpynW(why, L"not the signed one (SHA-256)", 300);
-      got = -1;
-    } else if (!MoveFileExW(part, file, MOVEFILE_REPLACE_EXISTING)) {
-      _snwprintf(why, 300, L"not kept (%lu)", GetLastError());
-      got = -1;
-    }
+  if (got == 1 && !MoveFileExW(part, file, MOVEFILE_REPLACE_EXISTING)) {
+    _snwprintf(why, 300, L"not kept (%lu)", GetLastError());
+    got = -1;
   }
   if (got != 1 && !why[0]) lstrcpynW(why, L"not downloaded", 300);
   return got == 1;
