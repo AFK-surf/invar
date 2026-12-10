@@ -794,12 +794,13 @@ static void test_ios_nav_overflow(void) {
     CHECK(r.landedShut == 1 && m.liveShape == 0 && m.liveP0 == 0 && r.maxW <= 244.5);
   }
 
-  // 12. More rows than the room: a bar down a side is as long as it is (here room for four of six), the menu across
-  // the foot no taller than it is let. The rows start where the chosen place's row shows; a finger held by an end of
-  // the room scrolls them under it, a tick for each row that comes under it, and stops at the last.
+  // 12. More rows than the room: the menu down a side no longer than it is let (here the bar's own length, room for
+  // four of six), the menu across the foot no taller. The rows start where the chosen place's row shows; a finger held
+  // by an end of the room scrolls them under it, a tick for each row that comes under it, and stops at the last.
   {
     MBOverflow m = overflow_bar(true, true, false);
     m.barFrame = CGRectMake(200, 600, 212, 48);
+    m.maxMenuLength = 212;
     m.overflowCount = 6;
     m.activeRow = 5;
     double now = 9;
@@ -865,6 +866,60 @@ static void test_ios_nav_overflow(void) {
     MBOverflow h = overflow_bar(false, false, false);
     h.overflowCount = 1;
     CHECK(mbo_menu_frame(&h).size.width == h.barFrame.size.width && mbo_menu_start(&h) == 0);
+  }
+  // 14. More rows than a bar down a side is long, with room past it: the menu is as long as its rows, from the
+  // overflow slot's end of the bar past the other (either end, as the bar is mirrored), and nothing scrolls: a finger
+  // held by either end of the rows moves none, and each row is where it finds it. The glass is never shorter than the
+  // bar, lands on the menu's frame and is the bar again when shut. Let less than its rows, the menu is that long (never
+  // shorter than the bar) and scrolls the rest.
+  for (int mirrored = 0; mirrored < 2; mirrored++) {
+    MBOverflow m = overflow_bar(true, mirrored, false);
+    m.barFrame = CGRectMake(200, 600, 212, 48);
+    m.overflowCount = 6;
+    m.maxMenuLength = 500;
+    CGRect menu = mbo_menu_frame(&m);
+    bool atEnd = mbo_more_at_end(&m);
+    CHECK(atEnd == !mirrored && menu.size.width == 6 * 48 + 16 && mbo_max_scroll(&m) == 0);
+    CHECK(fabs((atEnd ? CGRectGetMaxX(menu) : menu.origin.x) - (atEnd ? CGRectGetMaxX(m.barFrame) : m.barFrame.origin.x)) < 0.001);
+    CHECK(CGRectContainsRect(menu, CGRectMake(200, 600 + 48 - menu.size.height, 212, menu.size.height)));
+    m.activeRow = 5;
+    double now = 30;
+    mbo_open(&m, false, false, CGPointZero, false, CGRectZero, 0, 0, now);
+    CHECK(m.scroll == 0 && mbo_glass_bounds(&m).size.width == m.barFrame.size.width);
+    for (int i = 0; i < 240 && m.isMorphing; i++) {
+      now += 1.0 / 120;
+      mbo_step_morph(&m, now);
+      CGFloat w = mbo_glass_length(&m);
+      CHECK(w >= m.barFrame.size.width - 0.001 && w <= menu.size.width + 0.001);
+    }
+    CGRect glass = mbo_glass_bounds(&m);
+    CGPoint mid = mbo_glass_center(&m);
+    CHECK(!m.isMorphing && m.isOpen);
+    CHECK(rect_near(CGRectMake(mid.x - glass.size.width / 2, mid.y - glass.size.height / 2, glass.size.width, glass.size.height), menu, 0.001));
+    for (int i = 0; i < 6; i++) {
+      CGRect row = mbo_row_frame(&m, i);
+      CHECK(row.origin.x >= mbo_menu_padding - 0.001 && CGRectGetMaxX(row) <= menu.size.width - mbo_menu_padding + 0.001);
+      CHECK(mbo_row_at(&m, CGPointMake(menu.origin.x + CGRectGetMidX(row), menu.origin.y + 40)) == i);
+      CHECK(fabs(mbo_row_in_bar(&m, i).origin.x - mbo_glass_shift(&m).x - row.origin.x) < 0.001);
+    }
+    for (int end = 0; end < 2; end++) {
+      CGRect row = mbo_row_frame(&m, end ? 5 : 0);
+      CGPoint held = CGPointMake(menu.origin.x + CGRectGetMidX(row), menu.origin.y + 100);
+      mbo_begin_tracking(&m, held);
+      CHECK(m.hoveredRow == (end ? 5 : 0));
+      for (int i = 0; i < 120; i++) CHECK(mbo_autoscroll(&m, 1.0 / 120) == MBOTrackNone && m.scroll == 0);
+      int picked = -1;
+      CHECK(mbo_end_tracking(&m, held, &picked) == MBOTrackPick && picked == (end ? 5 : 0));
+    }
+    mbo_close(&m, now);
+    OverflowRun r = overflow_run(&m, &now, 120);
+    CHECK(r.landedShut == 1 && mbo_glass_bounds(&m).size.width == m.barFrame.size.width);
+    m.maxMenuLength = 260;
+    CHECK(mbo_menu_frame(&m).size.width == 260 && mbo_max_scroll(&m) == 6 * 48 - 244);
+    m.maxMenuLength = 100;
+    CHECK(mbo_menu_frame(&m).size.width == 212);
+    m.maxMenuLength = 0;
+    CHECK(mbo_menu_frame(&m).size.width == 6 * 48 + 16);
   }
 }
 
