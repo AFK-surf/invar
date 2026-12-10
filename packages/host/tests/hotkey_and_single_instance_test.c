@@ -1,8 +1,9 @@
 // Cross-platform unit tests for packages/host/native/hotkey_parse.h (including US ANSI
 // punctuation & editing keys checked against native macOS Carbon / Win32 SDK constants)
-// and packages/host/native/single_instance_env.h (MBUI_NO_SINGLE_INSTANCE & MBUI_SINGLE_INSTANCE), and
+// and packages/host/native/single_instance_env.h (MBUI_NO_SINGLE_INSTANCE & MBUI_SINGLE_INSTANCE),
 // packages/host/native/data_root.h (Windows' app data folder: MBUI_DATA_DIR, the folders as they were before it, this
-// program's tag as win_views.cpp worked it out).
+// program's tag as win_views.cpp worked it out), and the foreground taken for what a hotkey asked
+// (packages/host/native/win_fg_take.h).
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -23,6 +24,7 @@
 #include "non_mod_keys.h"
 #include "data_root.h"
 #include <wchar.h>
+#include "win_fg_take.h"
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -783,6 +785,52 @@ int main(void) {
       mb_program_tag(paths[i], wcslen(paths[i]), tag);
       CHECK(wcscmp(tag, tags[i]) == 0);
     }
+  }
+
+  // The foreground taken for what a hotkey asked (win_fg_take.h): past the lock only right after a hotkey.
+  {
+    const double fired = 10000.0;
+    // Within the window: a refused plain try sends the input and tries again (in the callback, after a first frame).
+    CHECK(mb_win_fg_hotkey_recent(fired, fired));
+    CHECK(mb_win_fg_hotkey_recent(fired + 300.0, fired));
+    CHECK(mb_win_fg_hotkey_recent(fired + MB_WIN_FG_HOTKEY_GRACE_MS, fired));
+    CHECK(mb_win_fg_should_nudge(0, mb_win_fg_hotkey_recent(fired + 16.0, fired), 0));
+    // Outside it (the app fronting itself as a message comes), before any hotkey, or with the clock gone back: no
+    // input, the plain try's answer stands (false).
+    CHECK(!mb_win_fg_hotkey_recent(fired + MB_WIN_FG_HOTKEY_GRACE_MS + 1.0, fired));
+    CHECK(!mb_win_fg_hotkey_recent(fired, -1.0));
+    CHECK(!mb_win_fg_hotkey_recent(fired - 1.0, fired));
+    CHECK(!mb_win_fg_should_nudge(0, mb_win_fg_hotkey_recent(fired + 60000.0, fired), 0));
+    CHECK(!mb_win_fg_took(0, 0));
+    // A plain try that took it (a RegisterHotKey hotkey, the app in front already) sends nothing, as before.
+    CHECK(!mb_win_fg_should_nudge(1, 1, 0));
+    // An earlier SendInput not returned: none more, the try answers as it stands.
+    CHECK(!mb_win_fg_should_nudge(0, 1, 1));
+    // One hotkey lets the host send the input at most once, and only until something takes the foreground:
+    // used up where the input was sent (taken, or refused as an elevated window in front refuses it) ...
+    CHECK(mb_win_fg_hotkey_after(fired, 1, 1) < 0.0);
+    CHECK(!mb_win_fg_hotkey_recent(fired + 300.0, mb_win_fg_hotkey_after(fired, 1, 1)));
+    CHECK(mb_win_fg_hotkey_after(fired, 1, 0) < 0.0);
+    CHECK(!mb_win_fg_should_nudge(0, mb_win_fg_hotkey_recent(fired + 50.0, mb_win_fg_hotkey_after(fired, 1, 0)), 0));
+    // ... and where the plain try took it (a RegisterHotKey chord, the app in front already): a call 1 s later from
+    // anything else (a message, the tray, the first window brought back) after the user has gone elsewhere sends
+    // nothing.
+    CHECK(mb_win_fg_hotkey_after(fired, 0, 1) < 0.0);
+    CHECK(!mb_win_fg_should_nudge(0, mb_win_fg_hotkey_recent(fired + 1000.0, mb_win_fg_hotkey_after(fired, 0, 1)), 0));
+    // Kept only where nothing was sent and nothing taken (no hotkey chance spent).
+    CHECK(mb_win_fg_hotkey_after(fired, 0, 0) == fired);
+    // The window in front before a panel, given the foreground back as it hides: kept only where the panel took it,
+    // so a refused panel never gives it to a window the user has since left.
+    {
+      int before_window = 0;
+      CHECK(mb_win_fg_restore_to(1, &before_window) == (void *)&before_window);
+      CHECK(mb_win_fg_restore_to(0, &before_window) == (void *)0);
+      CHECK(mb_win_fg_restore_to(1, (void *)0) == (void *)0);
+    }
+    // Taken: in front and with the keys, both read back; either alone is not.
+    CHECK(mb_win_fg_took(1, 1));
+    CHECK(!mb_win_fg_took(1, 0));
+    CHECK(!mb_win_fg_took(0, 1));
   }
 
   if (failed) return 1;

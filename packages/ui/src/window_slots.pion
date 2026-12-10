@@ -275,7 +275,8 @@ pub fn screen_full_bounds_at_cursor() -> (Double, Double, Double, Double) {
 ///|
 /// Brings secondary window `wid` (`> 0`) to the front and (for floating panels) gives it keyboard focus
 /// without stealing foreground app activation (restoring the prior external foreground app on hide/close
-/// on Windows). Returns whether the window is still open.
+/// on Windows). Returns whether the window is still open; on Windows, for a panel, whether it took the keys
+/// (hostapi::window_focus_no_activate).
 pub fn window_focus_no_activate(wid : Int) -> Bool {
   hostapi::window_focus_no_activate(wid)
 }
@@ -314,7 +315,8 @@ pub fn set_window_title_of(wid : Int, title : String) -> Unit {
 }
 
 ///|
-/// Window `wid` beside the first brought to the front: whether it is open still.
+/// Window `wid` beside the first brought to the front: whether it is open still (Windows: whether it took the
+/// foreground and the keys, hostapi::window_front_id / window_focus_no_activate).
 /// When `activate=false`, delegates to `hostapi::window_focus_no_activate(wid)` so floating panels take
 /// keyboard focus without activating the host application (`activate=true` preserves standard activating behavior).
 pub fn window_front_here(wid : Int, activate~ : Bool = true) -> Bool {
