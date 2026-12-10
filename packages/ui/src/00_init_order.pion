@@ -46,6 +46,11 @@ let frame_afters : signals::Ref[Array[() -> Unit]] = signals::ref_new([])
 
 let drawn_frame_afters : signals::Ref[Array[() -> Unit]] = signals::ref_new([])
 
+// What after_frame was told in an event between frames, each with the window it was told as (its id, the instance's
+// generation): one for all windows, as event_depth is, so the event's end runs it whichever window that was
+// (app.pion's event_afters_run).
+let event_afters : Array[(Int, Int, () -> Unit)] = []
+
 let pass_look : signals::Ref[Option[(Ctx, Int, Int) -> Bool]] = signals::ref_new(None)
 
 let frame_said : signals::Ref[Option[(Ctx, Int) -> Unit]] = signals::ref_new(None)

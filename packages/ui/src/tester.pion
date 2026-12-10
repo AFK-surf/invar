@@ -132,6 +132,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   // A run can end with a frame's resource handover still queued. Finish it before resetting the next run.
   frame_afters_run()
   frame_afters.v = []
+  event_afters.clear()
   // (what waited for a frame drawn that never came: none of this run's)
   drawn_frame_afters.v = []
   the_ctx.v.let_go()

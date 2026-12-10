@@ -109,7 +109,7 @@ fn Tester::draw_owed_said(self : Tester, n : Int) -> Option[String] {
       if c.read_back_moved {
         return Some("Tester::draw: what the view reads (\{c.read_back_key}) still changes after \{n} frames: it does not converge",)
       }
-      if !frame_afters.v.is_empty() {
+      if !frame_afters.v.is_empty() || event_afters.length() > 0 {
         return Some("Tester::draw: after_frame_cbs still pending after \{n} frames: it does not converge")
       }
       return Option::None
@@ -132,7 +132,7 @@ fn Tester::draw_owed_said(self : Tester, n : Int) -> Option[String] {
 /// motion said that starts at the next frame, the host's events, a frame asked for. A motion going on is not.
 fn Tester::owed_now(self : Tester) -> Bool {
   let c = g()
-  c.took_input || c.read_back_moved || c.motion_unstarted || self.fake.wanted() || !frame_afters.v.is_empty() || c.frame_by is Some(_)
+  c.took_input || c.read_back_moved || c.motion_unstarted || self.fake.wanted() || !frame_afters.v.is_empty() || event_afters.length() > 0 || c.frame_by is Some(_)
 }
 
 ///|
