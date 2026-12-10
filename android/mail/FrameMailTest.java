@@ -512,81 +512,112 @@ public final class FrameMailTest {
         check(frame6Dropped == 0, "next healthy frame sees 0 spilled drops: " + frame6Dropped);
     }
 
+    /** A frame the app made and handed over, its view saying it may be let go as showing nothing new. */
+    private static boolean frameQ(FrameMail<String> m, Native n, long shows, String... g) {
+        n.present();
+        return m.handOver(shows, glyphs(g), false, null, true);
+    }
+
     /** A frame made that shows nothing new (quiet): let go, never handed over, with nothing else riding on a frame drawn. */
     static void quietFrames() {
         List<String> log = new ArrayList<>();
         Native n = new Native(log);
         FrameMail<String> m = new FrameMail<>(n);
         m.contextTold(m.contextMade());
-        check(frame(m, n, 10, "a"), "a frame handed over");
+        check(frameQ(m, n, 10, "a"), "a frame handed over");
         FrameMail.Taken<String> t = draw(m, log);
         check(t.took && !t.afterQuiet, "drawn, after nothing let go");
         // (a spinner between its steps: said to differ nowhere)
         n.still = true;
         long made = m.made();
         int published = n.published;
-        for (int k = 0; k < 5; k++) check(!frame(m, n, 20 + k), "quiet frame " + k + " not handed over (no swap)");
+        for (int k = 0; k < 5; k++) check(!frameQ(m, n, 20 + k), "quiet frame " + k + " not handed over (no swap)");
         check(n.published == published && n.droppedMade == 5 && m.quiet() == 5, "let go, none published");
         check(m.made() == made + 5, "each counted as made (awaitFresh)");
         check(!m.pending() && !m.take().took, "nothing to draw");
         // (the step: what is shown after them is not chained to the frame shown before)
         n.still = false;
-        check(frame(m, n, 30, "b"), "the next that differs handed over");
+        check(frameQ(m, n, 30, "b"), "the next that differs handed over");
         t = draw(m, log);
         check(t.took && t.afterQuiet, "taken after quiet frames: PresentTracker not to chain it");
-        check(frame(m, n, 40, "c"), "one after it");
+        check(frameQ(m, n, 40, "c"), "one after it");
         t = draw(m, log);
         check(t.took && !t.afterQuiet, "said once, to the first taken after them");
 
         // what rides on a frame drawn keeps a quiet frame handed over (drawn as any)
         n.still = true;
-        check(frame(m, n, 50, "g"), "glyphs to put in the atlases: handed over");
+        check(frameQ(m, n, 50, "g"), "glyphs to put in the atlases: handed over");
         draw(m, log);
         m.task(() -> log.add("t"));
-        check(frame(m, n, 51), "a GL task waiting: handed over");
+        check(frameQ(m, n, 51), "a GL task waiting: handed over");
         draw(m, log);
         m.retire(() -> log.add("free"));
-        check(frame(m, n, 52), "something to let go once a frame is shown: handed over");
+        check(frameQ(m, n, 52), "something to let go once a frame is shown: handed over");
         draw(m, log);
         check(log.contains("t") && log.contains("free"), "the task and the retire done with it: " + log);
         n.still = false;
-        check(frame(m, n, 53), "a frame waiting");
+        check(frameQ(m, n, 53), "a frame waiting");
         n.still = true;
-        check(frame(m, n, 54), "one made while another waits: handed over in its place");
+        check(frameQ(m, n, 54), "one made while another waits: handed over in its place");
         check(m.takeDropped() == 1, "the one waiting replaced");
         draw(m, log);
         check(m.redrawAsked(55, false), "the frame kept owed a drawing");
-        check(frame(m, n, 56), "a redraw owed: handed over");
+        check(frameQ(m, n, 56), "a redraw owed: handed over");
         draw(m, log);
         // (glyphs handed over alone, no frame to take them yet)
         check(m.glyphsOnly(glyphs("p")), "glyphs alone");
-        check(frame(m, n, 57), "glyphs waiting for a frame: handed over");
+        check(frameQ(m, n, 57), "glyphs waiting for a frame: handed over");
         t = draw(m, log);
         check(t.glyphs.equals(List.of("p")), "they go with it: " + t.glyphs);
-        check(!frame(m, n, 58), "with none of those: let go");
+        check(!frameQ(m, n, 58), "with none of those: let go");
 
         // (read back: the frame taken for it is not shown, what was let go before the next taken's to be after)
         n.still = false;
-        check(frame(m, n, 60), "a frame");
+        check(frameQ(m, n, 60), "a frame");
         draw(m, log);
         n.still = true;
-        check(!frame(m, n, 61), "quiet");
+        check(!frameQ(m, n, 61), "quiet");
         n.still = false;
-        check(frame(m, n, 62), "handed over");
+        check(frameQ(m, n, 62), "handed over");
         FrameMail.Taken<String> s = m.takeForSync();
         check(s.took && !s.afterQuiet, "taken for a read back: never swapped itself");
-        check(frame(m, n, 63), "the next");
+        check(frameQ(m, n, 63), "the next");
         t = draw(m, log);
         check(t.took && t.afterQuiet, "the next taken after the quiet frames, read back between: " + t.afterQuiet);
 
         // (a GL context made anew: the frames let go before it are not the new surface's)
         n.still = true;
-        check(!frame(m, n, 70), "quiet");
+        check(!frameQ(m, n, 70), "quiet");
         m.contextTold(m.contextMade());
         n.still = false;
-        check(frame(m, n, 71), "the first for the new context");
+        check(frameQ(m, n, 71), "the first for the new context");
         t = draw(m, log);
         check(t.took && !t.afterQuiet, "nothing let go since the context was made");
+
+        // what its view says: a native view's picture came with it (it reaches the surface only as a frame is drawn,
+        // NativeViews.latch), or the view's drawing not the one set up or not the last drawn (another view's GL
+        // context): handed over, drawn
+        n.still = true;
+        check(!frameQ(m, n, 80), "quiet, as its view may");
+        long q = m.quiet();
+        n.present();
+        check(m.handOver(81, glyphs(), false, null, FrameMail.mayQuiet(true, 3, 3, 3)), "a picture with it: handed over");
+        t = draw(m, log);
+        check(t.took && m.quiet() == q, "drawn (its picture latched), not let go");
+        n.present();
+        check(m.handOver(82, glyphs(), false, null, FrameMail.mayQuiet(false, 3, 4, 3)), "another view set up since: handed over");
+        draw(m, log);
+        n.present();
+        check(m.handOver(83, glyphs(), false, null, FrameMail.mayQuiet(false, 3, 3, 4)), "another view drew last: handed over");
+        draw(m, log);
+        n.present();
+        check(m.handOver(84, glyphs(), false, null, FrameMail.mayQuiet(false, 0, 0, 0)), "a view never set up: handed over");
+        draw(m, log);
+        n.present();
+        check(!m.handOver(85, glyphs(), false, null, FrameMail.mayQuiet(false, 3, 3, 3)), "its own, set up, the last drawn: let go");
+        n.present();
+        check(m.handOver(86, glyphs(), false), "handed over where its view says nothing (mayQuiet false)");
+        draw(m, log);
     }
 
     public static void main(String[] args) {

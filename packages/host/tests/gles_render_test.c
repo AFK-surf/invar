@@ -1146,6 +1146,18 @@ static void fm_made_frame(const double *said, int n_said, double w, double h, do
   memset(f, 0, MB_INST * sizeof(float));
 }
 
+// (what eases, as fm_quiet asks it: how often asked, and what the surface was said to show as it was)
+static int fm_settle_asked, fm_settle_saw_shown;
+static int fm_still(void) {
+  fm_settle_asked++;
+  fm_settle_saw_shown = __atomic_load_n(&fm_shown_ok, __ATOMIC_ACQUIRE);
+  return 0;
+}
+static int fm_easing(void) {
+  fm_settle_asked++;
+  return 1;
+}
+
 // frame_mail.h's frames that show nothing new (fm_quiet): let go only where told no part, as the one handed over
 // before, nothing waiting or let go undrawn, nothing easing, and the surface showing the frame kept whole (fm_shown,
 // set by the drawing thread once it is drawn so: android_host.c).
@@ -1156,52 +1168,52 @@ static void frame_mail_quiet_test(void) {
   fm_shown(0);
   // the first frame: whole; drawn, the surface showing it
   fm_made_frame(all, 1, 351, 805, 1, 1, 1);
-  CHECK(!fm_quiet(0));
+  CHECK(!fm_quiet(fm_still));
   CHECK(fm_publish());
   CHECK(fm_take(&got));
   fm_keep(&got, 1);
   CHECK(dirty_told && dirty_whole);
   // (taken, not drawn yet: a frame showing nothing new of it is handed over, its drawing not known whole)
   fm_made_frame(nothing, 1, 351, 805, 1, 1, 1);
-  CHECK(!fm_quiet(0));
+  CHECK(!fm_quiet(fm_still));
   fm_shown(1);
-  CHECK(fm_quiet(0));
+  CHECK(fm_quiet(fm_still));
   // (adaptive glass easing: its frames drawn)
-  CHECK(!fm_quiet(1));
+  CHECK(!fm_quiet(fm_easing));
   fm_drop_made();
   CHECK(!fm_made.has && !fm_publish());
   // what it said: a part, all of it, nothing said at all
   fm_made_frame(part, 1, 351, 805, 1, 1, 1);
-  CHECK(!fm_quiet(0));
+  CHECK(!fm_quiet(fm_still));
   fm_drop_made();
   fm_made_frame(all, 1, 351, 805, 1, 1, 1);
-  CHECK(!fm_quiet(0));
+  CHECK(!fm_quiet(fm_still));
   fm_drop_made();
   fm_made_frame(NULL, 0, 351, 805, 1, 1, 1);
-  CHECK(!fm_quiet(0));
+  CHECK(!fm_quiet(fm_still));
   fm_drop_made();
   // (presented twice in one frame: the second joined to the first's part)
   fm_made_frame(part, 1, 351, 805, 1, 1, 1);
   fm_made_frame(nothing, 1, 351, 805, 1, 1, 1);
-  CHECK(!fm_quiet(0));
+  CHECK(!fm_quiet(fm_still));
   fm_drop_made();
   // laid out at another size or scale, on another ground
   fm_made_frame(nothing, 1, 351, 600, 1, 1, 1);
-  CHECK(!fm_quiet(0));
+  CHECK(!fm_quiet(fm_still));
   fm_drop_made();
   fm_made_frame(nothing, 1, 351, 805, 0, 0, 0);
-  CHECK(!fm_quiet(0));
+  CHECK(!fm_quiet(fm_still));
   fm_drop_made();
   fm_said(0, 0, 0, 0);
   float *f = fm_present(MB_INST, 1, 1, 1, 1, 351, 805, 2.0);
   memset(f, 0, MB_INST * sizeof(float));
-  CHECK(!fm_quiet(0));
+  CHECK(!fm_quiet(fm_still));
   fm_drop_made();
   // a frame waiting: one showing nothing new of it handed over in its place (both drawn as one)
   fm_made_frame(part, 1, 351, 805, 1, 1, 1);
   CHECK(fm_publish());
   fm_made_frame(nothing, 1, 351, 805, 1, 1, 1);
-  CHECK(!fm_quiet(0));
+  CHECK(!fm_quiet(fm_still));
   CHECK(fm_publish());
   CHECK(fm_pending.said.told && fm_pending.said.n == 1);
   CHECK(fm_take(&got));
@@ -1212,14 +1224,14 @@ static void frame_mail_quiet_test(void) {
   CHECK(fm_publish());
   fm_drop_pending();
   fm_made_frame(nothing, 1, 351, 805, 1, 1, 1);
-  CHECK(!fm_quiet(0));
+  CHECK(!fm_quiet(fm_still));
   CHECK(fm_publish());
   CHECK(fm_pending.said.whole);
   CHECK(fm_take(&got));
   fm_keep(&got, 1);
   fm_shown(1);
   fm_made_frame(nothing, 1, 351, 805, 1, 1, 1);
-  CHECK(fm_quiet(0));
+  CHECK(fm_quiet(fm_still));
   fm_drop_made();
   // a frame taken only for a read back (glSync): not shown, nothing after it let go till one is drawn whole
   fm_made_frame(part, 1, 351, 805, 1, 1, 1);
@@ -1227,19 +1239,30 @@ static void frame_mail_quiet_test(void) {
   CHECK(fm_take(&got));
   fm_keep(&got, 0);
   fm_made_frame(nothing, 1, 351, 805, 1, 1, 1);
-  CHECK(!fm_quiet(0));
+  CHECK(!fm_quiet(fm_still));
   fm_drop_made();
   // a picture missing in the frame drawn (fm_shown(0) by the host): the next drawn
   fm_shown(0);
   fm_made_frame(nothing, 1, 351, 805, 1, 1, 1);
-  CHECK(!fm_quiet(0));
+  CHECK(!fm_quiet(fm_still));
   CHECK(fm_publish());
   CHECK(fm_take(&got));
   fm_keep(&got, 1);
   CHECK(!dirty_whole && dirty_told && dirty_n == 0);
   fm_shown(1);
   fm_made_frame(nothing, 1, 351, 805, 1, 1, 1);
-  CHECK(fm_quiet(0));
+  CHECK(fm_quiet(fm_still));
+  fm_drop_made();
+  // (what eases asked only once the surface is said to show the frame kept: the drawing thread says what eases, then
+  // that it is shown, so read the other way round what eases is never older than what is shown)
+  fm_made_frame(nothing, 1, 351, 805, 1, 1, 1);
+  fm_shown(0);
+  fm_settle_asked = 0;
+  CHECK(!fm_quiet(fm_still));
+  CHECK(fm_settle_asked == 0);
+  fm_shown(1);
+  CHECK(fm_quiet(fm_still));
+  CHECK(fm_settle_asked == 1 && fm_settle_saw_shown == 1);
   fm_drop_made();
   dirty_told = dirty_whole = dirty_n = 0;
   if (failed == f0) printf("gles_render: frame_mail_quiet ok\n");

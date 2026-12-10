@@ -52,8 +52,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
      * each view's own set when it set it up. Two views (MainActivity's and an OverActivity's) each have a context of
      * their own; one drawn after the other set it up in its own sets it up again in its own first.
      */
-    private static int setUp;
-    private int mine;
+    private static volatile int setUp;
+    private volatile int mine;
+    /** The drawing (its view's {@code mine}) that last drew on a surface (GL threads): FrameMail.mayQuiet. */
+    private static volatile int drawnBy;
     final float density;
     /** View generation assigned by Host.attachView (guards queued input across view switches). */
     volatile int viewGen;
@@ -789,7 +791,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         // nothing asks for the next vsync, its moves late by their own shows)
         FrameMail.Motion motion = new FrameMail.Motion(more || later || b.following || pacer.touching, more || later,
                 b.following, pacedNow, tk.continuityGen, pacer.framePeriod, pacer.topRate);
-        handOver(b.shows, pacedBefore || pacedNow || pacedExit || tk.picturedPaced, motion);
+        // (one a native view's picture came with is drawn whatever the app said of it: the picture is put on the surface
+        // only as a frame is drawn, NativeViews.latch)
+        handOver(b.shows, pacedBefore || pacedNow || pacedExit || tk.picturedPaced, motion,
+                FrameMail.mayQuiet(pictured, mine, setUp, drawnBy));
         pacer.scheduleNext(more || later);
         NativeViews.framed(more || later);
         frameWorked(System.nanoTime() - began, glWorked.getAndSet(0L));
@@ -804,8 +809,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
      * glyphs it put in the atlases, the picture of it asked (MBText.refFrame) and its frame of a latency run; one still
      * waiting there replaced by it (FrameMail.handOver).
      */
-    private void handOver(long shows, boolean paced, FrameMail.Motion motion) {
-        if (mail.handOver(shows, MBText.placed, paced, motion)) requestRender();
+    private void handOver(long shows, boolean paced, FrameMail.Motion motion, boolean mayQuiet) {
+        if (mail.handOver(shows, MBText.placed, paced, motion, mayQuiet)) requestRender();
     }
 
     /** VSync-paced settle wakeup for adaptive glass (main thread Choreographer -> GLThread requestRender, capped <= 60 Hz). */
@@ -1027,6 +1032,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             MBText.upload(mail.takeGlyphs());
             Native.redraw();
         }
+        drawnBy = mine;
         int mailDropped = mail.takeDropped();
         // Zero glGetError() overhead on healthy frames: reads sticky allocation-site GL_OUT_OF_MEMORY flag only.
         // On OOM, C already evicted glass/blur caches and armed a 15s solid-glass fallback via thermal_throttled().

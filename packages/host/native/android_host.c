@@ -671,7 +671,7 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_publish(JNIEnv *env, jclass c) 
 // (the app's thread, under MBView's lock, as a frame ends) whether the frame made shows nothing new (frame_mail.h
 // fm_quiet): adaptive glass easing never is
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_quiet(JNIEnv *env, jclass c) {
-  return fm_quiet(gl_adaptive_settling()) ? JNI_TRUE : JNI_FALSE;
+  return fm_quiet(gl_adaptive_settling) ? JNI_TRUE : JNI_FALSE;
 }
 
 // (the app's thread, under MBView's lock) the frame made let go, not handed over: nothing drawn, no swap

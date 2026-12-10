@@ -168,14 +168,17 @@ static void fm_shown(int ok) { __atomic_store_n(&fm_shown_ok, ok ? 1 : 0, __ATOM
 // (the app's thread, under the lock, as a frame ends) whether the frame made shows nothing new, to be let go
 // (fm_drop_made) rather than handed over: said to differ nowhere, laid out at the size and on the ground of the one
 // handed over before, no frame waiting nor one let go undrawn since, the surface showing the frame kept whole, and
-// nothing easing (`settling`: adaptive glass still easing, every frame of it drawn).
-static int fm_quiet(int settling) {
-  if (!fm_made.has || fm_pending.has || fm_dropped || settling) return 0;
+// nothing easing (`settling()`: adaptive glass still easing, every frame of it drawn). The drawing thread says what
+// eases as it draws, then that the surface shows it (fm_shown): read the other way round, shown first, so what eases
+// is never older than what is shown.
+static int fm_quiet(int (*settling)(void)) {
+  if (!fm_made.has || fm_pending.has || fm_dropped) return 0;
   if (!fm_made.said.told || fm_made.said.whole || fm_made.said.n != 0) return 0;
   if (fm_made.w != fm_last_w || fm_made.h != fm_last_h || fm_made.scale != fm_last_scale || fm_made.r != fm_last_r ||
       fm_made.g != fm_last_g || fm_made.b != fm_last_b)
     return 0;
-  return __atomic_load_n(&fm_shown_ok, __ATOMIC_ACQUIRE);
+  if (!__atomic_load_n(&fm_shown_ok, __ATOMIC_ACQUIRE)) return 0;
+  return !settling();
 }
 
 // (the app's thread, under the lock) the frame made let go, not handed over (fm_quiet): its buffer kept for the next

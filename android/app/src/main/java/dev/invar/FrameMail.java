@@ -185,7 +185,19 @@ final class FrameMail<G> {
      * {@code pacedBefore || pacedNow} to cover the single-frame asynchronous transition entering or leaving 20 Hz.
      */
     synchronized boolean handOver(long shows, List<G> placed, boolean paced) {
-        return handOver(shows, placed, paced, null);
+        return handOver(shows, placed, paced, null, false);
+    }
+
+    /**
+     * Whether a frame the app made may be let go as showing nothing new, as far as its view can say (the rest is
+     * {@link Frames#quiet}): no native view's picture came with it ({@code pictured}: a picture changes no part the app
+     * says differs, and only a frame drawn puts it on the surface, NativeViews.latch), and the view's own drawing is the
+     * one set up ({@code mine == setUp}, never 0) and the last drawn on the surface ({@code drawnBy}): MainActivity's view
+     * and an OverActivity's each draw in a GL context of their own, and what one drew says nothing of what the other's
+     * surface shows.
+     */
+    static boolean mayQuiet(boolean pictured, int mine, int setUp, int drawnBy) {
+        return !pictured && mine != 0 && mine == setUp && drawnBy == mine;
     }
 
     /**
@@ -193,6 +205,14 @@ final class FrameMail<G> {
      * never what the one whose place it took said (like {@code shows}).
      */
     synchronized boolean handOver(long shows, List<G> placed, boolean paced, Motion motion) {
+        return handOver(shows, placed, paced, motion, false);
+    }
+
+    /**
+     * As {@link #handOver(long, List, boolean, Motion)}, let go instead where it shows nothing new and its view says it
+     * may ({@code mayQuiet}: {@link #mayQuiet}).
+     */
+    synchronized boolean handOver(long shows, List<G> placed, boolean paced, Motion motion, boolean mayQuiet) {
         if (appGen != contextGen) {
             // (made before the app's thread was told of the GL context now: its glyphs are in an atlas gone)
             if (f.publish()) f.dropPending();
@@ -204,10 +224,11 @@ final class FrameMail<G> {
         // (a new surface's GL thread waiting for the app's frame: awaitFresh, whether or not this one presented)
         notifyAll();
         // A frame that shows nothing new (said to differ nowhere, the surface showing the frame kept whole) let go, never
-        // handed over, so nothing is drawn or swapped for it: only where nothing else rides on a frame drawn (a frame
-        // waiting, the frame kept owed a drawing, the GL context's tasks, glyphs to put in the atlases, what is let go
-        // once a frame is shown), which then draws it as any.
-        if (pendingSeq < 0 && !redrawOwed && tasks.isEmpty() && placed.isEmpty() && pendingGlyphs.isEmpty()
+        // handed over, so nothing is drawn or swapped for it: only where its view says it may (no native view's picture
+        // with it, its drawing the one set up and the last drawn: mayQuiet) and nothing else rides on a frame drawn (a
+        // frame waiting, the frame kept owed a drawing, the GL context's tasks, glyphs to put in the atlases, what is let
+        // go once a frame is shown), which then draws it as any.
+        if (mayQuiet && pendingSeq < 0 && !redrawOwed && tasks.isEmpty() && placed.isEmpty() && pendingGlyphs.isEmpty()
                 && retiring.isEmpty() && pendingRetire.isEmpty() && f.quiet()) {
             f.dropMade();
             quiet++;
