@@ -692,7 +692,7 @@ pub fn Host::window_corner_at(self : Host, k : Int) -> Double {
 
 ///|
 /// Native system window backdrop material behind transparent regions of a desktop window.
-#derive(Eq, Show)
+#derive(Eq)
 pub enum WindowBackdrop {
   None
   UnderWindow
