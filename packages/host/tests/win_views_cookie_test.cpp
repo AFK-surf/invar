@@ -8,7 +8,8 @@
 //   Part 3: Deterministic DirectComposition doubles (a web view's solid backing under its content from its open:
 //           made, drawn on a real WARP device at a surface's atlas offset, placed, recoloured, rebuilt, let go of).
 //   Part 4: A site's media capture requests on the same doubles (its settings read whole or refused, its pending
-//           asks answered once by view_tell 10, withdrawn and denied as it closes).
+//           asks answered once by view_tell 10, withdrawn and denied as it closes; a site's and a browser's told as
+//           the main frame's or an iframe's, fail-closed where an iframe could not be watched).
 #include "../native/win_views.cpp"
 
 #include <atomic>
@@ -1726,6 +1727,323 @@ class FakeDeferral : public ICoreWebView2Deferral {
   }
 };
 
+// A media request's arguments as WebView2 hands them (...Args, ...Args2, ...Args3: `has2` / `has3` false, a runtime
+// without them), keeping what it was told.
+class FakePermArgs : public ICoreWebView2PermissionRequestedEventArgs3 {
+ public:
+  FakeUnk u;
+  std::wstring uri;
+  COREWEBVIEW2_PERMISSION_KIND kind;
+  bool has2 = true, has3 = true;
+  int handled_puts = 0, saves_puts = 0, state_puts = 0, deferrals = 0;
+  BOOL handled = FALSE, saves = TRUE;
+  COREWEBVIEW2_PERMISSION_STATE state = COREWEBVIEW2_PERMISSION_STATE_DEFAULT;
+  FakeDeferral def;
+  FakePermArgs(const std::wstring &u_, COREWEBVIEW2_PERMISSION_KIND k) : uri(u_), kind(k) {}
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **p) override {
+    if (!p) return E_POINTER;
+    *p = NULL;
+    if (riid == __uuidof(IUnknown) || riid == __uuidof(ICoreWebView2PermissionRequestedEventArgs))
+      *p = static_cast<ICoreWebView2PermissionRequestedEventArgs *>(this);
+    else if (riid == __uuidof(ICoreWebView2PermissionRequestedEventArgs2) && has2)
+      *p = static_cast<ICoreWebView2PermissionRequestedEventArgs2 *>(this);
+    else if (riid == __uuidof(ICoreWebView2PermissionRequestedEventArgs3) && has3)
+      *p = static_cast<ICoreWebView2PermissionRequestedEventArgs3 *>(this);
+    if (!*p) return E_NOINTERFACE;
+    AddRef();
+    return S_OK;
+  }
+  ULONG STDMETHODCALLTYPE AddRef(void) override { return ++u.rc; }
+  ULONG STDMETHODCALLTYPE Release(void) override { return u.rc ? --u.rc : 0; }
+  HRESULT STDMETHODCALLTYPE get_Uri(LPWSTR *out) override {
+    if (!out) return E_POINTER;
+    *out = dup_cotask_wstr(uri);
+    return *out ? S_OK : E_OUTOFMEMORY;
+  }
+  HRESULT STDMETHODCALLTYPE get_PermissionKind(COREWEBVIEW2_PERMISSION_KIND *out) override {
+    if (!out) return E_POINTER;
+    *out = kind;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_IsUserInitiated(BOOL *out) override {
+    if (!out) return E_POINTER;
+    *out = TRUE;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_State(COREWEBVIEW2_PERMISSION_STATE *out) override {
+    if (!out) return E_POINTER;
+    *out = state;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE put_State(COREWEBVIEW2_PERMISSION_STATE s) override {
+    state_puts++;
+    state = s;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GetDeferral(ICoreWebView2Deferral **out) override {
+    if (!out) return E_POINTER;
+    deferrals++;
+    def.AddRef();
+    *out = &def;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_Handled(BOOL *out) override {
+    if (!out) return E_POINTER;
+    *out = handled;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE put_Handled(BOOL b) override {
+    handled_puts++;
+    handled = b;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_SavesInProfile(BOOL *out) override {
+    if (!out) return E_POINTER;
+    *out = saves;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE put_SavesInProfile(BOOL b) override {
+    saves_puts++;
+    saves = b;
+    return S_OK;
+  }
+};
+
+// An iframe (ICoreWebView2Frame, and ...Frame3 unless `has3` is false), keeping the media handler it was given
+// (`add_fails`: refusing it).
+class FakeFrame : public ICoreWebView2Frame3 {
+ public:
+  FakeUnk u;
+  bool has3 = true, add_fails = false;
+  int adds = 0;
+  ComPtr<ICoreWebView2FramePermissionRequestedEventHandler> perm;
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **p) override {
+    if (!p) return E_POINTER;
+    *p = NULL;
+    if (riid == __uuidof(IUnknown) || riid == __uuidof(ICoreWebView2Frame))
+      *p = static_cast<ICoreWebView2Frame *>(this);
+    else if ((riid == __uuidof(ICoreWebView2Frame2) || riid == __uuidof(ICoreWebView2Frame3)) && has3)
+      *p = static_cast<ICoreWebView2Frame3 *>(this);
+    if (!*p) return E_NOINTERFACE;
+    AddRef();
+    return S_OK;
+  }
+  ULONG STDMETHODCALLTYPE AddRef(void) override { return ++u.rc; }
+  ULONG STDMETHODCALLTYPE Release(void) override { return u.rc ? --u.rc : 0; }
+  HRESULT STDMETHODCALLTYPE get_Name(LPWSTR *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE add_NameChanged(ICoreWebView2FrameNameChangedEventHandler *, EventRegistrationToken *) override {
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE remove_NameChanged(EventRegistrationToken) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE AddHostObjectToScriptWithOrigins(LPCWSTR, VARIANT *, UINT32, LPCWSTR *) override {
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE RemoveHostObjectFromScript(LPCWSTR) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE add_Destroyed(ICoreWebView2FrameDestroyedEventHandler *, EventRegistrationToken *) override {
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE remove_Destroyed(EventRegistrationToken) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE IsDestroyed(BOOL *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE add_NavigationStarting(ICoreWebView2FrameNavigationStartingEventHandler *,
+                                                   EventRegistrationToken *) override {
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE remove_NavigationStarting(EventRegistrationToken) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE add_ContentLoading(ICoreWebView2FrameContentLoadingEventHandler *,
+                                               EventRegistrationToken *) override {
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE remove_ContentLoading(EventRegistrationToken) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE add_NavigationCompleted(ICoreWebView2FrameNavigationCompletedEventHandler *,
+                                                    EventRegistrationToken *) override {
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE remove_NavigationCompleted(EventRegistrationToken) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE add_DOMContentLoaded(ICoreWebView2FrameDOMContentLoadedEventHandler *,
+                                                 EventRegistrationToken *) override {
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE remove_DOMContentLoaded(EventRegistrationToken) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE ExecuteScript(LPCWSTR, ICoreWebView2ExecuteScriptCompletedHandler *) override {
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE PostWebMessageAsJson(LPCWSTR) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE PostWebMessageAsString(LPCWSTR) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE add_WebMessageReceived(ICoreWebView2FrameWebMessageReceivedEventHandler *,
+                                                   EventRegistrationToken *) override {
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE remove_WebMessageReceived(EventRegistrationToken) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE add_PermissionRequested(ICoreWebView2FramePermissionRequestedEventHandler *h,
+                                                    EventRegistrationToken *tok) override {
+    adds++;
+    if (add_fails) return E_FAIL;
+    if (!h || !tok) return E_POINTER;
+    perm = h;
+    tok->value = adds;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE remove_PermissionRequested(EventRegistrationToken) override {
+    perm.Reset();
+    return S_OK;
+  }
+  // a request of the iframe's, as WebView2 raises it on the frame's handler first
+  HRESULT ask(FakePermArgs &a) {
+    if (!perm) return E_UNEXPECTED;
+    return perm->Invoke(this, &a);
+  }
+};
+
+class FakeFrameCreatedArgs : public ICoreWebView2FrameCreatedEventArgs {
+ public:
+  FakeUnk u;
+  ICoreWebView2Frame *frame = NULL;  // none: get_Frame fails
+  FAKE_IUNKNOWN(FakeFrameCreatedArgs)
+  HRESULT STDMETHODCALLTYPE get_Frame(ICoreWebView2Frame **out) override {
+    if (!out) return E_POINTER;
+    *out = frame;
+    if (!frame) return E_FAIL;
+    frame->AddRef();
+    return S_OK;
+  }
+};
+
+static bool said_has(View *v, const std::wstring &needle) {
+  return !v->said.empty() && v->said.back().find(needle) != std::wstring::npos;
+}
+
+// A media request told with whether its main frame made it: the web view's own handler's (media_main_frame) while
+// every iframe of the view is watched with a media handler of its own, an iframe's on that handler; each denied as
+// before where the app did not ask, and every other permission left alone.
+static void test_media_main_frame(View *site) {
+  // a browser's (kind 5), beside the site's (kind 3) opened by test_site_media
+  View *br = new View;
+  br->vid = 900001;
+  br->kind = 5;
+  br->opts.media_ask = 1;
+  views[br->vid] = br;
+  std::wstring site_uri = site_host + L"/call";
+  // (1) main frame: every iframe watched, none refused
+  site->frame_created_watched = true;
+  site->subframe_perm_unguarded = false;
+  br->frame_created_watched = true;
+  CHECK(media_main_frame(site) && media_main_frame(br) && !media_main_frame(NULL));
+  {
+    FakePermArgs a(site_uri, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE);
+    site->said.clear();
+    CHECK(handle_media_permission(site, &a, media_main_frame(site)) == S_OK);
+    CHECK(a.handled == TRUE && a.saves == FALSE && a.state_puts == 0 && a.deferrals == 1);
+    CHECK(said_has(site, L"\"url\":\"site://svc\",\"main_frame\":true,\"kinds\":[\"audio\"]"));
+    FakePermArgs b(L"https://example.com/room", COREWEBVIEW2_PERMISSION_KIND_CAMERA);
+    br->said.clear();
+    CHECK(handle_media_permission(br, &b, media_main_frame(br)) == S_OK);
+    CHECK(b.handled == TRUE && b.saves == FALSE && b.state_puts == 0 && b.deferrals == 1);
+    CHECK(said_has(br, L"\"main_frame\":true,\"kinds\":[\"video\"]"));
+    CHECK(said_has(br, L"example.com"));
+    deny_pending_media(site, false);
+    deny_pending_media(br, false);
+    CHECK(a.def.completes == 1 && b.def.completes == 1);
+  }
+  // (2) an iframe's, on the handler its frame was given as it was made: told as an iframe's, never as the main
+  // frame's, and marked handled (so the web view's own handler never sees it)
+  {
+    FakeFrame f;
+    FakeFrameCreatedArgs fc;
+    fc.frame = &f;
+    on_frame_created(site, &fc);
+    CHECK(f.adds == 1 && f.perm && !site->subframe_perm_unguarded && media_main_frame(site));
+    FakePermArgs a(site_uri, COREWEBVIEW2_PERMISSION_KIND_CAMERA);
+    site->said.clear();
+    CHECK(f.ask(a) == S_OK);
+    CHECK(a.handled == TRUE && a.handled_puts == 1 && a.saves == FALSE && a.saves_puts == 1 && a.deferrals == 1);
+    CHECK(said_has(site, L"\"url\":\"site://svc\",\"main_frame\":false,\"kinds\":[\"video\"]"));
+    // another origin's iframe in a site: denied, handled all the same
+    FakePermArgs x(L"https://elsewhere.example/", COREWEBVIEW2_PERMISSION_KIND_MICROPHONE);
+    size_t n = site->said.size();
+    CHECK(f.ask(x) == S_OK);
+    CHECK(x.handled == TRUE && x.state == COREWEBVIEW2_PERMISSION_STATE_DENY && x.deferrals == 0);
+    CHECK(site->said.size() == n);
+    FakeFrame g;
+    attach_frame_permission(br, &g);
+    FakePermArgs b(L"https://example.com/embed", COREWEBVIEW2_PERMISSION_KIND_MICROPHONE);
+    br->said.clear();
+    CHECK(g.ask(b) == S_OK);
+    CHECK(b.handled == TRUE && b.saves == FALSE && said_has(br, L"\"main_frame\":false,\"kinds\":[\"audio\"]"));
+    CHECK(!br->subframe_perm_unguarded && media_main_frame(br));
+    deny_pending_media(site, false);
+    deny_pending_media(br, false);
+    CHECK(a.def.completes == 1 && b.def.completes == 1);
+    // (the handlers hold the view's id alone: let go of with the frames)
+    f.perm.Reset();
+    g.perm.Reset();
+  }
+  // (3) fail-closed: iframes not watched, or one that could not be given a handler, and every request reaching the
+  // web view's own handler is told as an iframe's
+  {
+    br->frame_created_watched = false;
+    CHECK(!media_main_frame(br));
+    FakePermArgs b(L"https://example.com/", COREWEBVIEW2_PERMISSION_KIND_CAMERA);
+    br->said.clear();
+    handle_media_permission(br, &b, media_main_frame(br));
+    CHECK(said_has(br, L"\"main_frame\":false"));
+    br->frame_created_watched = true;
+    deny_pending_media(br, false);
+
+    FakeFrame no3;
+    no3.has3 = false;
+    attach_frame_permission(site, &no3);
+    CHECK(no3.adds == 0 && site->subframe_perm_unguarded && !media_main_frame(site));
+    site->subframe_perm_unguarded = false;
+    FakeFrame refusing;
+    refusing.add_fails = true;
+    attach_frame_permission(site, &refusing);
+    CHECK(refusing.adds == 1 && !refusing.perm && site->subframe_perm_unguarded);
+    site->subframe_perm_unguarded = false;
+    FakeFrameCreatedArgs none;
+    on_frame_created(site, &none);
+    CHECK(site->subframe_perm_unguarded);
+    site->subframe_perm_unguarded = false;
+    on_frame_created(site, NULL);
+    CHECK(site->subframe_perm_unguarded);
+    FakePermArgs a(site_uri, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE);
+    site->said.clear();
+    handle_media_permission(site, &a, media_main_frame(site));
+    CHECK(a.handled == TRUE && a.deferrals == 1 && said_has(site, L"\"main_frame\":false"));
+    deny_pending_media(site, false);
+    CHECK(a.def.completes == 1 && a.state == COREWEBVIEW2_PERMISSION_STATE_DENY);
+    site->subframe_perm_unguarded = false;
+  }
+  // (4) any other permission left alone (not handled, not denied, not told), from the main frame or an iframe
+  {
+    FakeFrame f;
+    attach_frame_permission(site, &f);
+    FakePermArgs geo(site_uri, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION), geo2(site_uri, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION);
+    size_t n = site->said.size();
+    CHECK(handle_media_permission(site, &geo, true) == S_OK);
+    CHECK(f.ask(geo2) == S_OK);
+    for (FakePermArgs *g : {&geo, &geo2})
+      CHECK(g->handled_puts == 0 && g->saves_puts == 0 && g->state_puts == 0 && g->deferrals == 0);
+    CHECK(site->said.size() == n);
+    f.perm.Reset();
+  }
+  // denied as before: the app did not ask, or a runtime that cannot keep it out of the profile
+  {
+    FakePermArgs a(site_uri, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE);
+    site->opts.media_ask = 0;
+    handle_media_permission(site, &a, true);
+    CHECK(a.handled == TRUE && a.state == COREWEBVIEW2_PERMISSION_STATE_DENY && a.deferrals == 0);
+    site->opts.media_ask = 1;
+    FakePermArgs b(site_uri, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE);
+    b.has3 = false;
+    handle_media_permission(site, &b, true);
+    CHECK(b.state == COREWEBVIEW2_PERMISSION_STATE_DENY && b.deferrals == 0);
+    CHECK(site->media_asks.empty());
+  }
+  site->frame_created_watched = false;
+  views.erase(br->vid);
+  delete br;
+}
+
 static void test_site_media(void) {
   // a site's settings, as every host reads them: `media_ask` / `bridged` true or false
   {
@@ -1797,6 +2115,8 @@ static void test_site_media(void) {
     deny_pending_media(vo, true);
     CHECK(d2.completes == 1 && vo->media_asks.empty());
     CHECK(!vo->said.empty() && vo->said.back() == L"{\"media_gone\":0}");
+    // main frame or iframe, told apart (and fail-closed where they cannot be)
+    test_media_main_frame(vo);
     // closed with one pending: denied
     vo->media_asks[3] = m3;
     mb_host_view_close(on);

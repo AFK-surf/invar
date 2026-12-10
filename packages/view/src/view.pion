@@ -15343,7 +15343,18 @@ fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
     self.marked()
   }
   // (what a change told in this frame's bindings left under a still pointer, at that change's moment)
+  let hand_was_owed = self.hand_owed
   self.hand_now()
+  // (what the hand told (a row's look as the pointer comes over it or leaves it, the scroll under it moved) laid out in
+  // this same frame, not the next one: once, where the hand was worked out here and the frame's own passes did not
+  // stop at their bound (what that left is the next frame's, as it is without the hand)
+  if hand_was_owed && !self.hand_owed && !self.handing && !self.in_change() && self.due &&
+  self.laid_passes < laid_passes_most && !self.laid_left() {
+    let laying_was = self.laying
+    self.laying = true
+    self.laid_out(upto)
+    self.laying = laying_was
+  }
   self.sights_now()
   self.clear_unsettled()
   if !self.in_change() && !self.ways_going_at(upto) {
@@ -15694,15 +15705,36 @@ fn Tree::scrolls_shown_at(self : Tree, t : Double) -> Unit {
   // (laid out inside a change (Tree::laid_now as it is told: a list at its foot laid out as far as the keys it brings are
   // counted, before it takes them): none of that drawn, where it stood as the change came kept)
   guard !self.in_change() else { return }
+  let mut under_pointer = false
   { let iter_6 = collections::ordered_map_iter_lazy(self.lists_scrolled); while true { match (iter_6.next)() { Some((at, _)) => {
     let n = self.nodes[at]
     guard n.live && n.scroll_held >= 0 && n.scroll_held < self.nodes.length() else { continue }
     let h = self.nodes[n.scroll_held]
     match h.scroll_off {
-      Some(o) if h.live => h.motion_mut().scroll_shown = Some(o.at(t))
+      Some(o) if h.live => {
+        let cur = o.at(t)
+        if h.motion.scroll_shown is Some(was) && was != cur && self.pointer_xy.0 >= 0.0 && self.within(at) {
+          under_pointer = true
+        }
+        h.motion_mut().scroll_shown = Some(cur)
+      }
       _ => ()
     }
   }, None => break } } }
+  // (one moved by itself under a still pointer (a wheel's notches easing in, a fling's glide), nothing laid out or
+  // placed to say so: what the pointer is over worked out again as it is drawn, not only once all of it comes to rest
+  // (Tree::hand_at_end), at the logic's moment, never the drawn clock's)
+  if under_pointer {
+    self.hits = self.hits + 1
+    if !self.handing {
+      self.hand_owed = true
+      self.hand_owed_at = dmax(self.hand_owed_at, self.logic)
+    }
+    if !self.withins_passing {
+      self.pointer_still_holds() |> ignore
+      self.withins_tell_guarded()
+    }
+  }
 }
 
 ///|
@@ -19794,6 +19826,13 @@ pub fn Tree::on_offset(self : Tree, moved : (NodeId) -> Unit) -> Unit {
 fn Tree::offset_told(self : Tree, at : Int) -> Unit {
   guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return }
   let id = NodeId::{ at: at, gen: self.nodes[at].gen }
+  // (what a point hits moved under it, nothing laid out or placed to say so: what a still pointer is over worked out
+  // again, at the change's moment in one (Tree::hits_bump), else at the logic's (Scroll::put between events))
+  self.hits_bump()
+  if !self.handing && !self.laying && !self.ticking && !self.bound_by_clock && !self.hand_owed {
+    self.hand_owed = true
+    self.hand_owed_at = dmax(self.hand_owed_at, self.cause_now())
+  }
   if self.pointer_xy.0 >= 0.0 {
     if self.withins_passing {
       self.pointer_again = true
