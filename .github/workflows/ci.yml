@@ -224,7 +224,7 @@ jobs:
         env:
           CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion') }}
           CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h') }}
-          NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-ios-host.sh', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/gles_*', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/tests/linux_*', '!packages/host/tests/gles_*', '!packages/host/tests/win_*') }}
+          NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-ios-host.sh', 'scripts/native-fingerprint.py', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/gles_*', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/tests/linux_*', '!packages/host/tests/gles_*', '!packages/host/tests/win_*') }}
         run: |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
@@ -282,8 +282,12 @@ jobs:
           rm -f "${{ runner.temp }}/cc_fp.txt" "${{ runner.temp }}/ios_sdk_fp.txt" "${{ runner.temp }}/mac_sdk_fp.txt"
           echo "env_fp=${ImageOS:-macos}-${CC_FP}" >> "$GITHUB_OUTPUT"
           echo "pion_id=${PION_ID}" >> "$GITHUB_OUTPUT"
-          # check-ios-host.sh owns native test cc flags (hashed via NATIVE_HASH); bump v3 when cache layout changes.
-          echo "native_host_key=native-host-v3-macos-arm64-${ImageOS:-macos}-${CC_FP}-ios${IOS_SDK_FP}-mac${MAC_SDK_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
+          # check-ios-host.sh owns native test cc flags (hashed via NATIVE_HASH); bump v4 when cache layout changes.
+          # An exact hit reuses every output; otherwise the newest entry under the prefix comes back and
+          # check-ios-host.sh --incremental rebuilds only the targets whose fingerprinted inputs changed.
+          NATIVE_HOST_PREFIX="native-host-v4-macos-arm64-${ImageOS:-macos}-${CC_FP}-ios${IOS_SDK_FP}-mac${MAC_SDK_FP}"
+          echo "native_host_prefix=${NATIVE_HOST_PREFIX}" >> "$GITHUB_OUTPUT"
+          echo "native_host_key=${NATIVE_HOST_PREFIX}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
           CSTUB_PREFIX="pion-cstub-v1-macos-arm64-${ImageOS:-macos}-${CC_FP}-mac${MAC_SDK_FP}"
           echo "cstub_prefix=${CSTUB_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cstub_key=${CSTUB_PREFIX}-${CSTUB_HASH}" >> "$GITHUB_OUTPUT"
@@ -296,31 +300,12 @@ jobs:
         id: native-host-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: |
-            target/ios-host/libinvar_host_ios.a
-            target/ios-host/apple_grab_nav_test
-            target/ios-host/apple_text_test
-            target/ios-host/raw_premul_test
-            target/ios-host/glass_damage_test
-            target/ios-host/hotkey_and_single_instance_test
-            target/ios-host/mic_dsp_test
-            target/ios-host/midi_buf_test
-            target/ios-host/present_settle_test
-            target/ios-host/apple_midi_test
-            target/ios-host/compat_int32_stride_test
-            target/ios-host/ios_ime_test
-            target/ios-host/apple_render_sleep_test
-            target/ios-host/apple_render_atlas_test
-            target/ios-host/apple_render_veil_test
-            target/ios-host/apple_render_batch_test
-            target/ios-host/apple_views_test
-            target/ios-host/apple_stream_ack_test
-            target/ios-host/app_calls_post_utf8_test
-            target/ios-host/bands_test
-            target/ios-host/mac_updater_test
-            target/ios-host/mac_tray_panel_test
-            target/ios-host/apple_share_pick_test
+          # The whole directory: the archive, its objects, every test program and each target's fingerprint stamp
+          # (restore and save must name the same paths, or the cache version differs and nothing is ever found).
+          path: target/ios-host
           key: ${{ steps.pion-env.outputs.native_host_key }}
+          restore-keys: |
+            ${{ steps.pion-env.outputs.native_host_prefix }}-
 
       - name: Build Apple native host and tests (native host cache miss)
         # Built alone, before the pipelined step, so main saves the cache right after (next step) and a run cut off
@@ -331,37 +316,17 @@ jobs:
         run: |
           SECONDS=0
           trap 'rc=$?; echo "apple-native-build ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
-          INVAR_IOS_CC_JOBS=3 bash scripts/check-ios-host.sh --with-native-tests --build-only
+          # --incremental: from the previous entry (restore-keys) only the targets whose inputs changed are rebuilt.
+          INVAR_IOS_CC_JOBS=3 bash scripts/check-ios-host.sh --with-native-tests --build-only --incremental
 
       - name: Save native host cache (iOS archive + Apple native test binaries)
         # main only (PRs restore main's): right after the build, before anything that could run out of time.
         if: ${{ success() && github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: |
-            target/ios-host/libinvar_host_ios.a
-            target/ios-host/apple_grab_nav_test
-            target/ios-host/apple_text_test
-            target/ios-host/raw_premul_test
-            target/ios-host/glass_damage_test
-            target/ios-host/hotkey_and_single_instance_test
-            target/ios-host/mic_dsp_test
-            target/ios-host/midi_buf_test
-            target/ios-host/present_settle_test
-            target/ios-host/apple_midi_test
-            target/ios-host/compat_int32_stride_test
-            target/ios-host/ios_ime_test
-            target/ios-host/apple_render_sleep_test
-            target/ios-host/apple_render_atlas_test
-            target/ios-host/apple_render_veil_test
-            target/ios-host/apple_render_batch_test
-            target/ios-host/apple_views_test
-            target/ios-host/apple_stream_ack_test
-            target/ios-host/app_calls_post_utf8_test
-            target/ios-host/bands_test
-            target/ios-host/mac_updater_test
-            target/ios-host/mac_tray_panel_test
-            target/ios-host/apple_share_pick_test
+          # The whole directory: the archive, its objects, every test program and each target's fingerprint stamp
+          # (restore and save must name the same paths, or the cache version differs and nothing is ever found).
+          path: target/ios-host
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Restore pion CAS cache
@@ -519,9 +484,24 @@ jobs:
           PION_CAS_TRIM_MAX_MB: 800
         run: python3 scripts/ci-trim-cas.py
 
+      - name: Check pion cstub cache save budget
+        id: cstub-save-budget
+        # The save takes 1-3 s, but what runs after it (the CAS budget check, timing report, post checkout and the
+        # runner's own "Complete job", 2-4 s of it orphan-process cleanup) took ~11 s outside JOB_START_EPOCH in job
+        # 149305861514, which ended at 184 s with every step green. Past 165 s skip it.
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.cstub-cache.outputs.cache-hit != 'true' }}
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          if [ "$ELAPSED" -le 165 ]; then
+            echo "allow=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "allow=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Skip cstub cache save::${{ github.job }} is ${ELAPSED}s in (> 165s): saving now could meet the 180s cap"
+          fi
+
       - name: Save pion cstub cache
         id: cstub-save
-        if: ${{ success() && github.ref == 'refs/heads/main' && steps.cstub-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.cstub-cache.outputs.cache-hit != 'true' && steps.cstub-save-budget.outputs.allow == 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -1139,63 +1119,6 @@ jobs:
             target/linux-host/frame_pace_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
-      - name: Build Linux native host and tests (native host cache miss)
-        # Built alone, before the pipelined step, so main saves the cache right after (next step) and a run cut off
-        # later still leaves it. It needs the dev packages the background apt install brings, so it waits for that.
-        # The pipelined step then runs these programs (--reuse-archive), building none.
-        id: native-build
-        if: steps.native-host-cache.outputs.cache-hit != 'true'
-        run: |
-          SECONDS=0
-          trap 'rc=$?; echo "linux-native-build ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
-          APT_PID="$(cat "$RUNNER_TEMP/apt.pid" 2>/dev/null || true)"
-          while [ ! -f "$RUNNER_TEMP/apt.rc" ]; do
-            if [ -z "$APT_PID" ] || ! kill -0 "$APT_PID" 2>/dev/null; then
-              [ -f "$RUNNER_TEMP/apt.rc" ] && break
-              echo "::error::Background Linux apt install exited without writing apt.rc"
-              exit 1
-            fi
-            sleep 0.2
-          done
-          echo "apt ready after ${SECONDS}s (rc=$(cat "$RUNNER_TEMP/apt.rc"))"
-          [ "$(cat "$RUNNER_TEMP/apt.rc")" = "0" ] || { echo "::error::Linux apt dependency install failed"; exit 1; }
-          INVAR_LINUX_CC_JOBS=4 bash scripts/check-linux-host.sh --build-only --skip-workspace-pion-tests --skip-damage-parity
-
-      - name: Save native host cache (Linux archive + native C test binaries)
-        # main only (PRs restore main's): right after the build, before anything that could run out of time.
-        if: ${{ success() && github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            target/linux-host/libinvar_host_linux.a
-            target/linux-host/cache-meta.txt
-            target/linux-host/groups_test
-            target/linux-host/raw_premul_test
-            target/linux-host/glass_damage_test
-            target/linux-host/hotkey_and_single_instance_test
-            target/linux-host/mic_dsp_test
-            target/linux-host/midi_buf_test
-            target/linux-host/linux_midi_test
-            target/linux-host/linux_keep_awake_test
-            target/linux-host/linux_keep_stage_test
-            target/linux-host/linux_keep_awake_bus_test
-            target/linux-host/browser_settings_test
-            target/linux-host/browser_settings_test_cpp
-            target/linux-host/compat_int32_stride_test
-            target/linux-host/linux_grab_page_test
-            target/linux-host/linux_pick_test
-            target/linux-host/linux_frame_sni_test
-            target/linux-host/linux_wayland_layer_test
-            target/linux-host/gles_render_test
-            target/linux-host/app_calls_post_utf8_test
-            target/linux-host/linux_text_test
-            target/linux-host/linux_launch_test
-            target/linux-host/linux_updater_test
-            target/linux-host/linux_single_instance_test
-            target/linux-host/stream_pace_test
-            target/linux-host/frame_pace_test
-          key: ${{ steps.pion-env.outputs.native_host_key }}
-
       - name: Restore pion CAS cache
         id: cas-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -1234,6 +1157,69 @@ jobs:
         run: |
           BYTES=$(du -sb "$MESA_SHADER_CACHE_DIR" 2>/dev/null | awk '{print $1}')
           echo "bytes=${BYTES:-0}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Linux native host and tests (native host cache miss)
+        # Built alone, before the pipelined step, so main saves the cache right after (next step) and a run cut off
+        # later still leaves it. It needs the dev packages the background apt install brings, so it waits for that,
+        # after the CAS, cstub and Mesa restores, which download while apt still runs.
+        # The pipelined step then runs these programs (--reuse-archive), building none.
+        id: native-build
+        if: steps.native-host-cache.outputs.cache-hit != 'true'
+        run: |
+          SECONDS=0
+          trap 'rc=$?; echo "linux-native-build ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
+          APT_PID="$(cat "$RUNNER_TEMP/apt.pid" 2>/dev/null || true)"
+          while [ ! -f "$RUNNER_TEMP/apt.rc" ]; do
+            if [ -z "$APT_PID" ] || ! kill -0 "$APT_PID" 2>/dev/null; then
+              [ -f "$RUNNER_TEMP/apt.rc" ] && break
+              echo "::error::Background Linux apt install exited without writing apt.rc"
+              cat "$RUNNER_TEMP/ci-logs/apt.log" 2>/dev/null || true
+              exit 1
+            fi
+            sleep 0.2
+          done
+          echo "apt ready after ${SECONDS}s (rc=$(cat "$RUNNER_TEMP/apt.rc"))"
+          if [ "$(cat "$RUNNER_TEMP/apt.rc")" != "0" ]; then
+            echo "::error::Linux apt dependency install failed"
+            cat "$RUNNER_TEMP/ci-logs/apt.log" 2>/dev/null || true
+            exit 1
+          fi
+          INVAR_LINUX_CC_JOBS=4 bash scripts/check-linux-host.sh --build-only --skip-workspace-pion-tests --skip-damage-parity
+
+      - name: Save native host cache (Linux archive + native C test binaries)
+        # main only (PRs restore main's): right after the build, before anything that could run out of time.
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            target/linux-host/libinvar_host_linux.a
+            target/linux-host/cache-meta.txt
+            target/linux-host/groups_test
+            target/linux-host/raw_premul_test
+            target/linux-host/glass_damage_test
+            target/linux-host/hotkey_and_single_instance_test
+            target/linux-host/mic_dsp_test
+            target/linux-host/midi_buf_test
+            target/linux-host/linux_midi_test
+            target/linux-host/linux_keep_awake_test
+            target/linux-host/linux_keep_stage_test
+            target/linux-host/linux_keep_awake_bus_test
+            target/linux-host/browser_settings_test
+            target/linux-host/browser_settings_test_cpp
+            target/linux-host/compat_int32_stride_test
+            target/linux-host/linux_grab_page_test
+            target/linux-host/linux_pick_test
+            target/linux-host/linux_frame_sni_test
+            target/linux-host/linux_wayland_layer_test
+            target/linux-host/gles_render_test
+            target/linux-host/app_calls_post_utf8_test
+            target/linux-host/linux_text_test
+            target/linux-host/linux_launch_test
+            target/linux-host/linux_updater_test
+            target/linux-host/linux_single_instance_test
+            target/linux-host/stream_pace_test
+            target/linux-host/frame_pace_test
+          key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Run apt deps, checks, audits, unit tests, Linux host, MT stress & CLI E2E (pipelined)
         id: linux-ci
