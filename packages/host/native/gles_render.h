@@ -2125,9 +2125,11 @@ static const char *FS_RECT =
     "uniform float u_scale;\n"
     "uniform float u_top;\n"
     "uniform vec2 u_origin;\n"
+    "// (as the main programs': 0 but for a rect drawn off the surface by a lookahead chain)\n"
+    "uniform vec2 u_fc;\n"
     "out vec4 o;\n"
     "void main() {\n"
-    "  vec2 p = vec2(gl_FragCoord.x, u_top - gl_FragCoord.y) / u_scale;\n"
+    "  vec2 p = vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y)) / u_scale;\n"
     "  if (p.x < v_clip.x || p.y < v_clip.y || p.x > v_clip.z || p.y > v_clip.w) discard;\n"
     "  vec2 hs = v_rect.zw * 0.5;\n"
     "  vec2 q = abs(p - (v_rect.xy + hs)) - hs;\n"
@@ -2554,7 +2556,7 @@ static inline int gl_atlas_side_for(int colour) {
 static GLuint prog_flat;
 static GLint uf_vp;
 static GLuint prog_rect;
-static GLint ur_vp = -1, ur_scale = -1, ur_top = -1;
+static GLint ur_vp = -1, ur_scale = -1, ur_top = -1, ur_fc = -1;
 static GLint pu_src, pu_lv1, pu_lv2, pu_lv3, pu_a, pu_b, pu_c;
 static GLint adu_bd, adu_prev, adu_peak, adu_map, adu_uvc, adu_box, adu_param;
 static GLint adpu_bd, adpu_map, adpu_uvc, adpu_box;
@@ -3254,6 +3256,7 @@ static void ensure_prog_rect_impl(int cache_only) {
   ur_vp = glGetUniformLocation(prog_rect, "u_vp");
   ur_scale = glGetUniformLocation(prog_rect, "u_scale");
   ur_top = glGetUniformLocation(prog_rect, "u_top");
+  ur_fc = glGetUniformLocation(prog_rect, "u_fc");
 }
 
 // Cold-start Android splash frames emit 6 instances (1 ground + 5 mascot SDF rects; Starting->Stacked emits 8 before
@@ -3559,7 +3562,7 @@ static void gl_setup(void) {
   uf_vp = -1;
   prog_rect = 0;
   prog_rect_failed = 0;
-  ur_vp = ur_scale = ur_top = -1;
+  ur_vp = ur_scale = ur_top = ur_fc = -1;
   post = 0;
   ad_prog = 0;
   ad_peak_prog = 0;
@@ -3987,6 +3990,48 @@ typedef struct {
   float src_dx, src_db;
 } Grab;
 
+static int inst_inked(const float *b);
+static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0, int rx1, int ry1);
+
+// Whether nothing a capture of glass [start, end) (its own bounds x0, y0, x1, y1, points) is made for can show: the
+// glass, its capture's glass further on, the adaptive ink after it up to the next glass (what it is inked by: the
+// capture bound), and the bare words a donor of it serves, all outside the window (a tab bar of a page moved off it,
+// under a page over it as it slides: a capture of the window's edge row, blurred, for nothing). Such glass is neither
+// captured nor drawn (grab_of_with_donors: 0).
+static int glass_unseen(const float *f, int32_t start, int32_t end, int32_t count, const int *donor_of, float x0,
+                        float y0, float x1, float y1) {
+  if (!(cur_w > 0.0) || !(cur_h > 0.0) || fb_w <= 0 || vhp <= 0) return 0;
+  // (what liquid glass draws past its own bounds: its rim and droplet, 9 pt at most (inst_in_px_rect), and some)
+  const float pad = 12.0f;
+  float vw = (float)cur_w, vh = (float)cur_h;
+  if (x1 + pad > 0.0f && x0 - pad < vw && y1 + pad > 0.0f && y0 - pad < vh) return 0;
+  // (turned: its bounds are not where it is drawn)
+  for (int32_t i = start; i < end; i++)
+    if (f[(size_t)i * MB_INST + 32] != 0.0f) return 0;
+  float sx = (float)fb_w / vw, sy = (float)vhp / vh;
+  float tid = f[(size_t)start * MB_INST + 20];
+  int other_glass = 0;
+  for (int32_t i = end; i < count; i++) {
+    const float *b = f + (size_t)i * MB_INST;
+    int k = (int)(b[5] + 0.5f);
+    if (k == 12) continue;
+    if (b[20] < 0.0f && b[20] != tid) other_glass = 1;
+    int reads = 0;
+    if (b[20] == tid) {
+      // (its capture's glass again: its own bounds, as far out as liquid's merge reaches)
+      float g = pad + fmaxf(b[23], 0.0f) + 8.0f;
+      if (b[32] != 0.0f || (fmaxf(b[0], b[0] + b[2]) + g > 0.0f && fminf(b[0], b[0] + b[2]) - g < vw &&
+                            fmaxf(b[1], b[1] + b[3]) + g > 0.0f && fminf(b[1], b[1] + b[3]) - g < vh))
+        return 0;
+      continue;
+    }
+    if (!other_glass && b[20] >= 0.0f && inst_inked(b)) reads = 1;
+    if (donor_of && (float)donor_of[i] == tid) reads = 1;
+    if (reads && inst_in_px_rect(b, sx, sy, 0, 0, fb_w, vhp)) return 0;
+  }
+  return 1;
+}
+
 // The capture the run [start, end) of glass makes, frosted glass of the same capture further on (glass.pion
 // shares_capture) under it too, and the boxes the bare adaptive words after it (till the next glass) sample, but those a
 // donor's capture serves (donor_of[i] below 0: compute_donor_plan); 0 when none of it shows, or it is outside the part
@@ -4080,6 +4125,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
     if (bx1 > x1) x1 = bx1;
     if (by1 > y1) y1 = by1;
   }
+  if (x1 > x0 && y1 > y0 && glass_unseen(f, start, end, count, donor_of, x0, y0, x1, y1)) return 0;
   // (what bare adaptive words after it sample, behind their whole box (glass_damage.h mb_bare_text_box): in the capture
   // too, not clamped to its edge)
   float cap_x0 = x0, cap_y0 = y0, cap_x1 = x1, cap_y1 = y1;
@@ -4247,12 +4293,26 @@ static level *grab_blurred(const Grab *m) {
 // (how many: packages/host/tests/gles_render_test.c, a blur shown again as kept is none)
 static int blurs_made;
 
-// Glass drawn over a capture's copy in lv[0] before it is blurred (the lookahead chain, in capture below): groups of
-// glass whose own captures are made this frame (their runs [start, end), each the grab it shows and its blur, in bt, bw
-// x bh), in the frame's order.
-#define MB_CHAIN_MAX 8
+// What is drawn over a capture's copy in lv[0] before it is blurred (the lookahead chain, in capture below): the
+// instances of the frame between the capture made and this one (its glass first) that can write a pixel inside it, in
+// the frame's order, as ops: glass whose own capture is made this frame (its run [start, end), the grab it shows and
+// its blur, in bt, bw x bh; drawn, or only shown: bound as the frame binds it after its capture, for the adaptive ink
+// after it), more of the glass bound (a run of the same capture further on, no other glass between: `drawn` with it, or
+// only its adaptive mask advanced), and runs of other instances, each [start, end) a run the frame draws in one go
+// (fast: by the rect program).
+#define MB_CHAIN_MAX 16
+#define MB_CHAIN_OPS_MAX 96
+enum { MB_CHAIN_GLASS = 0, MB_CHAIN_SHOWN = 1, MB_CHAIN_RUN = 2, MB_CHAIN_MORE = 3 };
 typedef struct {
-  int n;
+  unsigned char type, fast, drawn;
+  short g;
+  int32_t start, end;
+} gl_chain_op;
+typedef struct {
+  int n;  // (ops that draw: glass drawn, runs)
+  int ops_n, ng, needs_ad, allow_fast;
+  int32_t count;
+  gl_chain_op op[MB_CHAIN_OPS_MAX];
   int32_t start[MB_CHAIN_MAX], end[MB_CHAIN_MAX];
   Grab grab[MB_CHAIN_MAX];
   GLuint bt[MB_CHAIN_MAX];
@@ -4260,16 +4320,29 @@ typedef struct {
 } gl_chain_draw;
 // (the next blur_into's, set around slot_blur by capture; NULL: the copy is target_fb's alone)
 static const gl_chain_draw *blur_chain;
+// (runs of instances other than glass drawn into lv[0] by chains, more of a capture bound so drawn, and instances drawn
+// there in strips: chat_scroll_profile, plain_chain)
+static int lookahead_chain_runs, lookahead_chain_more, lookahead_chain_bands;
 static void use_prog(int group);
 static void draw_run(int32_t first, int32_t n);
+static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_flat_compile);
 static void main_bindings(void);
 static void ad_fill_uniforms(void);
+static int ad_advance_cur_mask(const float *f, int32_t start, int32_t end, const float gb[4], uint64_t serial,
+                               int reset);
+static uint32_t ad_cur_mask;
+static uint64_t ad_frame_serial;
+// (draw_banded into lv[0] for a chain: its strips, the target's, moved by (-x, -y) and cut to w x h)
+static int band_lv_on, band_lv_x, band_lv_y, band_lv_w, band_lv_h;
+#define MB_CULL_SPLIT_GAP 16
 
-// The chain's glass drawn into lv[0], which holds grab m's copy of target_fb (lv[0]'s (0, 0) the surface's (m->px0,
-// m->pb0)): each group as the frame draws it into target_fb (its capture shown, its program, its instances, the
-// adaptive state as it is then), at the very pixel positions (the viewport moved by whole pixels, u_fc taking each
-// fragment back to the surface's pixel), so what lands in the copy is, to the byte, what target_fb would hold there
-// had the glass been drawn into it first and the copy taken after.
+// The chain drawn into lv[0], which holds grab m's copy of target_fb (lv[0]'s (0, 0) the surface's (m->px0, m->pb0)):
+// each op as the frame draws it into target_fb (glass: its capture shown, its adaptive mask advanced, its program, its
+// instances; a run: its program, its picture, the adaptive state as it is then, the instances of it that can reach the
+// copy, drawn as the frame draws them, rects by the rect program, strips by draw_banded), at the very pixel positions
+// (the viewport moved by whole pixels, u_fc taking each fragment back to the surface's pixel, draw_banded's strips
+// moved as well), so what lands in the copy is, to the byte, what target_fb would hold there had all of it been drawn
+// into it first and the copy taken after.
 static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
   glBindFramebuffer(GL_FRAMEBUFFER, lv[0].fb);
   glViewport(-m->px0, vy0 - m->pb0, fb_w, vhp);
@@ -4288,19 +4361,91 @@ static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
   memcpy(was_rad, grad, sizeof grad);
   int was_n = gn;
   float was_through = gthrough;
+  uint32_t was_mask = ad_cur_mask;
   cur_fcx = (float)m->px0;
   cur_fcy = (float)m->pb0;
+  prog_gen++;
   ad_fill_uniforms();
-  for (int i = 0; i < c->n; i++) {
-    const float *a = fbuf + (size_t)c->start[i] * MB_INST;
+  float sx = cur_w > 0.0 ? (float)fb_w / (float)cur_w : (float)cur_scale;
+  float sy = cur_h > 0.0 ? (float)vhp / (float)cur_h : (float)cur_scale;
+  int top = vy0 + vhp;
+  int rx0 = m->px0, rx1 = m->px0 + m->w, ry0 = top - (m->pb0 + m->h), ry1 = top - m->pb0;
+  for (int i = 0; i < c->ops_n; i++) {
+    const gl_chain_op *o = &c->op[i];
+    const float *a = fbuf + (size_t)o->start * MB_INST;
     int kind = (int)(a[5] + 0.5f);
-    int merged_liquid = kind == 6 && a[23] > 0.0f;
-    show_blur(&c->grab[i], c->bt[i], c->bw[i], c->bh[i]);
-    glActiveTexture(GL_TEXTURE2);
-    glBindTexture(GL_TEXTURE_2D, bd_tex ? bd_tex : stand_tex);
-    prog_gen++;
-    use_prog(prog_group_of(kind, a[23]));
-    draw_run(c->start[i], merged_liquid ? 1 : c->end[i] - c->start[i]);
+    if (o->type == MB_CHAIN_MORE) {
+      // (as the frame draws a run of the capture bound again: no capture made, the mask advanced on)
+      ad_advance_cur_mask(fbuf, o->start, o->end, ggb, ad_frame_serial, 0);
+      if (o->drawn) {
+        use_prog(prog_group_of(kind, a[23]));
+        draw_run(o->start, kind == 6 && a[23] > 0.0f ? 1 : o->end - o->start);
+        lookahead_chain_more++;
+      }
+      continue;
+    }
+    if (o->type != MB_CHAIN_RUN) {
+      int g = o->g;
+      int merged_liquid = kind == 6 && a[23] > 0.0f;
+      show_blur(&c->grab[g], c->bt[g], c->bw[g], c->bh[g]);
+      glActiveTexture(GL_TEXTURE2);
+      glBindTexture(GL_TEXTURE_2D, bd_tex ? bd_tex : stand_tex);
+      prog_gen++;
+      ad_advance_cur_mask(fbuf, c->start[g], c->end[g], ggb, ad_frame_serial, 1);
+      if (o->type == MB_CHAIN_GLASS) {
+        use_prog(prog_group_of(kind, a[23]));
+        draw_run(c->start[g], merged_liquid ? 1 : c->end[g] - c->start[g]);
+      }
+      continue;
+    }
+    int tid = (int)a[20];
+    GLuint t = tid ? image_tex(tid) : stand_tex;
+    if (!t) continue;
+    if (o->fast) {
+      if (prog_now != prog_rect) {
+        prog_now = prog_rect;
+        prog_cur = NULL;
+        glUseProgram(prog_rect);
+      }
+      glUniform2f(ur_vp, (float)cur_w, (float)cur_h);
+      glUniform1f(ur_scale, (float)cur_scale);
+      glUniform1f(ur_top, (float)(vy0 + vhp));
+      glUniform2f(ur_fc, cur_fcx, cur_fcy);
+    } else {
+      use_prog(prog_group_of(kind, a[23]));
+    }
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, t);
+    if (!o->fast) set_img_mips(tid ? image_mips(tid) : 1);
+    // (the instances that can reach the copy, split where MB_CULL_SPLIT_GAP in a row cannot: the part drawn's way)
+    int32_t cur = o->start;
+    while (cur < o->end) {
+      while (cur < o->end && !inst_in_px_rect(fbuf + (size_t)cur * MB_INST, sx, sy, rx0, ry0, rx1, ry1)) cur++;
+      if (cur >= o->end) break;
+      int32_t a0 = cur, hi = cur + 1;
+      int32_t j = hi;
+      while (j < o->end) {
+        if (inst_in_px_rect(fbuf + (size_t)j * MB_INST, sx, sy, rx0, ry0, rx1, ry1)) {
+          hi = j + 1;
+        } else if (j - hi + 1 >= MB_CULL_SPLIT_GAP) {
+          break;
+        }
+        j++;
+      }
+      if (tid == 0) {
+        band_lv_on = 1;
+        band_lv_x = m->px0;
+        band_lv_y = m->pb0;
+        band_lv_w = m->w;
+        band_lv_h = m->h;
+        draw_banded(a0, hi, c->count, c->allow_fast);
+        band_lv_on = 0;
+      } else {
+        draw_run(a0, hi - a0);
+      }
+      cur = j + 1;
+    }
+    lookahead_chain_runs++;
   }
   cur_fcx = cur_fcy = 0.0f;
   bd_tex = was_bd;
@@ -4311,6 +4456,9 @@ static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
   memcpy(grad, was_rad, sizeof grad);
   gn = was_n;
   gthrough = was_through;
+  ad_cur_mask = was_mask;
+  glActiveTexture(GL_TEXTURE1);
+  glBindTexture(GL_TEXTURE_2D, stand_tex);
   glActiveTexture(GL_TEXTURE2);
   glBindTexture(GL_TEXTURE_2D, bd_tex ? bd_tex : stand_tex);
   prog_gen++;
@@ -4609,14 +4757,12 @@ static uint32_t ad_track_mask;
 static uint64_t ad_conv_serial[MB_ADAPTIVE_MAX];
 static mb_ad_slot ad_slots[MB_ADAPTIVE_MAX];
 static double ad_last_time, ad_fixed_dt;
-static uint64_t ad_frame_serial;
 static int ad_settling;
 // 1 = update adaptive state, 0 = read-only, -1 = stateless
 static int ad_mode = 1;
 static double ad_cur_dt = 0.0;
 static float gad_box[MB_ADAPTIVE_MAX * 4];
 static int gad_n;
-static uint32_t ad_cur_mask;
 
 static void ad_forget(void) {
   memset(ad_slots, 0, sizeof ad_slots);
@@ -6896,7 +7042,6 @@ static int grab_in_any_rect(const Grab *m, const int (*rects)[4], int n_rects) {
 // Conservative CPU scissor test for non-glass instance `b` against top-down pixel rect [rx0, ry0, rx1, ry1): as far as
 // the vertex shader grows it (kind 2 a shadow's blur, kinds 0/4/5/8 1pt of edge, a tail's or a droplet's reach), within
 // its clip (16..19) and its outer clip (40..43, where 44..47 say it has one), every turned one (32) kept, 2px spare.
-#define MB_CULL_SPLIT_GAP 16
 static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0, int rx1, int ry1) {
   int kind = (int)(b[5] + 0.5f);
   if (kind == 12) return 0;
@@ -7035,36 +7180,233 @@ static int run_all_glass(const float *f, int32_t start, int32_t end) {
   return 1;
 }
 
-// What a capture of `box` (points) needs drawn over target_fb as it is at `from` for it to be what target_fb holds at
-// `to`: the groups of `src` (glass whose captures are made) of [from, to) that can write a pixel inside box, their
-// indices into src written into `which` in order; -1 when any other instance can (or a lens or a blur layer is there),
-// or more than `max` groups do.
-static int chain_plan(const float *f, int32_t from, int32_t to, int32_t count, const float box[4],
-                      const gl_chain_src *src, int src_n, int *which, int max) {
+// The boxes (x0, y0, x1, y1, points) of the adaptive states liquid glass [start, ...) of grab m updates
+// (ad_collect_and_match's items: merged, the group's bounds; else each adaptive instance of its capture), at most max,
+// into out; how many (max when there may be more).
+static int ad_item_boxes(const float *f, int32_t start, int32_t count, const Grab *m, float *out, int max) {
+  const float *a = f + (size_t)start * MB_INST;
+  if ((int)(a[5] + 0.5f) != 6 || max <= 0) return 0;
   int n = 0;
-  int32_t seg = from;  // (the run since the last of src's groups: all of it untouched, checked as one)
-  for (int32_t j = from; j < to; j++) {
+  if (a[23] > 0.0f) {
+    if (a[14] < -0.5f && !(a[7] <= 0.1f && a[11] < 0.12f)) {
+      memcpy(out, m->gb, 4 * sizeof(float));
+      n = 1;
+    }
+    return n;
+  }
+  for (int32_t i = start; i < count; i++) {
+    const float *b = f + (size_t)i * MB_INST;
+    if (b[20] != a[20] || (int)(b[5] + 0.5f) != 6 || b[23] > 0.0f) continue;
+    if (b[14] >= -0.5f || (b[7] <= 0.1f && b[11] < 0.12f)) continue;
+    if (n >= max) return max;
+    out[n * 4 + 0] = fminf(b[0], b[0] + b[2]);
+    out[n * 4 + 1] = fminf(b[1], b[1] + b[3]);
+    out[n * 4 + 2] = fmaxf(b[0], b[0] + b[2]);
+    out[n * 4 + 3] = fmaxf(b[1], b[1] + b[3]);
+    n++;
+  }
+  return n;
+}
+
+// Whether box g (points) reaches any of `later` (2.5 pt round each: a state within 2 pt, or whose box holds it).
+static int chain_reaches_later(const float *g, const float *later, int later_n) {
+  // (-1: more than were listed)
+  if (later_n < 0) return 1;
+  for (int i = 0; i < later_n; i++) {
+    const float *l = later + i * 4;
+    if (g[2] >= l[0] - 2.5f && g[0] <= l[2] + 2.5f && g[3] >= l[1] - 2.5f && g[1] <= l[3] + 2.5f) return 1;
+  }
+  return 0;
+}
+
+// Whether any adaptive state of src[w]'s glass (ad_item_boxes) has its centre where `later` reaches (a state updated
+// after it within 2 pt: what its glass reads, ad_sample, and the mask after it, ad_advance_cur_mask, may be that
+// one), or it has more than can be listed.
+static int chain_own_reach_later(const float *f, int32_t count, const gl_chain_src *src, int w, const float *later,
+                                 int later_n) {
+  float own[MB_ADAPTIVE_MAX * 4];
+  int on = ad_item_boxes(f, src[w].start, count, &src[w].grab, own, MB_ADAPTIVE_MAX);
+  if (on >= MB_ADAPTIVE_MAX) return 1;
+  for (int k = 0; k < on; k++) {
+    float cx = (own[k * 4] + own[k * 4 + 2]) * 0.5f, cy = (own[k * 4 + 1] + own[k * 4 + 3]) * 0.5f;
+    float oc[4] = {cx, cy, cx, cy};
+    if (chain_reaches_later(oc, later, later_n)) return 1;
+  }
+  return 0;
+}
+
+// An op put in c ([start, end), `type`; w: the glass of src it shows, else -1): 0 when it holds no more.
+static int chain_push(gl_chain_draw *c, int type, int fast, int drawn, int32_t start, int32_t end,
+                      const gl_chain_src *src, int w) {
+  if (c->ops_n >= MB_CHAIN_OPS_MAX || (w >= 0 && c->ng >= MB_CHAIN_MAX)) return 0;
+  gl_chain_op *o = &c->op[c->ops_n++];
+  o->type = (unsigned char)type;
+  o->fast = (unsigned char)fast;
+  o->drawn = (unsigned char)drawn;
+  o->g = -1;
+  o->start = start;
+  o->end = end;
+  if (w >= 0) {
+    o->g = (short)c->ng;
+    c->start[c->ng] = src[w].start;
+    c->end[c->ng] = src[w].end;
+    c->grab[c->ng] = src[w].grab;
+    c->bt[c->ng] = src[w].slot->bt;
+    c->bw[c->ng] = src[w].slot->bw;
+    c->bh[c->ng] = src[w].slot->bh;
+    c->ng++;
+  }
+  return 1;
+}
+
+// What a capture of `box` (points) needs drawn over target_fb as it is at `from` (a capture made there, its glass's run
+// first) for it to be what target_fb holds at `to`, into *c (its ops, in the frame's order): of [from, to), the glass
+// of `src` (glass whose captures are made this frame, its adaptive update done) and more of the capture bound (a run of
+// the same capture id further on, no other glass between: the frame draws it with that capture) that can write a pixel
+// inside box, drawn; the runs of other instances the frame draws there, any of whose instances can
+// (region_untouched_in_range), drawn too; where one of them is inked by what is behind it (adaptive ink), the glass
+// before it shown first. How many ops draw, or -1 when it cannot be so drawn: glass whose capture is not made, a lens
+// that can reach box, a blur layer, a native view, a stream's or view's picture, an image with no texture yet, bare
+// adaptive words (their eased state is made after the captures: veil_run_updates), words a donor serves, ink after
+// glass whose capture is not made (what it is inked by not yet known), ink that adaptive states updated after this
+// capture can reach (`later`, `later_n`: the boxes of the adaptive states the lookahead may update from here on, before
+// the frame draws the ink, -1 more than listed; what the ink reads, ad_sample_ink: a state within 2 pt of its centre or
+// whose box holds it, and the mask it is drawn with, ad_advance_cur_mask: states within 2 pt of its glass's, the same
+// only where none can reach), or more ops than it holds.
+static int chain_plan(const float *f, int32_t from, int32_t to, int32_t count, int32_t pieces, const float box[4],
+                      const gl_chain_src *src, int src_n, const int *donor_of, const float *later, int later_n,
+                      gl_chain_draw *c) {
+  c->n = c->ops_n = c->ng = c->needs_ad = 0;
+  int allow = pieces > MB_TINY_FRAME_PIECES;
+  c->allow_fast = allow;
+  c->count = count;
+  // (the glass bound as the frame draws: its capture made (known), src[state]; `shown`: its op not put in yet (-1:
+  // drawn or shown already); `bound`: its capture id, as the frame's)
+  int known = 0, shown = -1, bound = 0, state = -1;
+  for (int32_t j = from; j < to;) {
     const float *b = f + (size_t)j * MB_INST;
     int kind = (int)(b[5] + 0.5f);
-    if (kind == 8 || kind == 14 || kind == 15) return -1;
-    if (b[20] >= 0.0f) continue;
-    int w = -1;
-    for (int si = 0; si < src_n; si++) {
-      if ((int)b[20] == src[si].tid && j == src[si].start && src[si].end <= to) {
-        w = si;
-        break;
-      }
+    if (kind == 12) {
+      j++;
+      continue;
     }
-    if (w < 0) continue;
-    if (j > seg && !region_untouched_in_range(f, seg, j, count, box)) return -1;
-    seg = src[w].end;
-    j = seg - 1;
-    if (region_untouched_in_range(f, src[w].start, src[w].end, count, box)) continue;
-    if (n >= max) return -1;
-    which[n++] = w;
+    if (kind == 14 || kind == 15) return -1;
+    if (kind == 8) {
+      int32_t cn = (int32_t)(b[12] + 0.5f);
+      if (cn < 0) cn = 0;
+      if (j + 1 + cn > count) cn = count - j - 1;
+      if (!region_untouched_in_range(f, j, j + 1 + cn, count, box)) return -1;
+      // (a lens drawn leaves its backdrop's map bound, and glass after it captured anew: the frame's `bound` 0)
+      known = 0;
+      shown = -1;
+      bound = 0;
+      j += 1 + cn;
+      continue;
+    }
+    int tid = (int)b[20];
+    if (tid < 0) {
+      int32_t e = j + 1;
+      while (e < to && (int)f[(size_t)e * MB_INST + 20] == tid) {
+        int ek = (int)(f[(size_t)e * MB_INST + 5] + 0.5f);
+        if (ek == 8 || ek == 14 || ek == 15) break;
+        e++;
+      }
+      int touches = !region_untouched_in_range(f, j, e, count, box);
+      int w = -1;
+      if (tid == bound) {
+        // more of the capture bound (no capture made: the frame's `bound`), drawn with it, the adaptive mask on
+        if (!known || src[state].tid != tid) {
+          if (touches) return -1;
+          known = 0;
+          shown = -1;
+          j = e;
+          continue;
+        }
+        // (drawn as the frame draws it: one program, its adaptive states its capture's own, none updated after)
+        if (touches && (!run_all_glass(f, j, e) ||
+                        (kind == 6 && chain_own_reach_later(f, count, src, state, later, later_n))))
+          return -1;
+        if (shown >= 0 && !chain_push(c, MB_CHAIN_SHOWN, 0, 0, src[shown].start, src[shown].end, src, shown)) return -1;
+        shown = -1;
+        if (!chain_push(c, MB_CHAIN_MORE, 0, touches, j, e, src, -1)) return -1;
+      } else {
+        for (int si = 0; si < src_n; si++) {
+          if (tid == src[si].tid && j == src[si].start && src[si].end == e) {
+            w = si;
+            break;
+          }
+        }
+        bound = tid;
+        if (w < 0) {
+          if (touches) return -1;
+          known = 0;
+          shown = -1;
+          j = e;
+          continue;
+        }
+        known = 1;
+        state = shown = w;
+        if (touches) {
+          if (kind == 6 && chain_own_reach_later(f, count, src, w, later, later_n)) return -1;
+          if (!chain_push(c, MB_CHAIN_GLASS, 0, 1, j, e, src, w)) return -1;
+          shown = -1;
+        }
+      }
+      if (touches) {
+        c->n++;
+        if (kind == 6) c->needs_ad = 1;
+      }
+      j = e;
+      continue;
+    }
+    // a run as the frame draws it (draw_into_rects): one picture, one program, one donor, rects by the rect program or
+    // not
+    int grp = prog_group_of(kind, b[23]);
+    int fast = tid == 0 && kind == 0 && fast_rect_enabled() && is_simple_rect(f, j) && prog_rect_ready(allow);
+    int run_donor = donor_of ? donor_of[j] : 0;
+    int32_t e = j + 1;
+    while (e < pieces && (int)f[(size_t)e * MB_INST + 20] == tid) {
+      int k = (int)(f[(size_t)e * MB_INST + 5] + 0.5f);
+      if (k == 8 || k == 14 || k == 15) break;
+      if (prog_group_of(k, f[(size_t)e * MB_INST + 23]) != grp || (gl_batch_split_kinds && k != kind)) break;
+      if (tid == 0 && kind == 0 && (prog_rect || (allow && !prog_rect_failed)) && fast_rect_enabled() &&
+          is_simple_rect(f, e) != fast)
+        break;
+      if ((donor_of ? donor_of[e] : 0) != run_donor) break;
+      e++;
+    }
+    if (e > to) return -1;
+    int any = 0, inked = 0;
+    for (int32_t i = j; i < e; i++) {
+      const float *bi = f + (size_t)i * MB_INST;
+      if (region_untouched_in_range(f, i, i + 1, count, box)) continue;
+      int ki = (int)(bi[5] + 0.5f);
+      if (ki == 9) return -1;
+      if (inst_inked(bi)) {
+        // (its adaptive centre: slots 21, 22)
+        float ac[4] = {bi[21], bi[22], bi[21], bi[22]};
+        if ((ki == 7 && bi[23] < 0.0f) || !known || chain_reaches_later(ac, later, later_n)) return -1;
+        inked = 1;
+      }
+      any = 1;
+    }
+    if (any) {
+      if (run_donor < 0 || tid > MB_STREAM_TEX || (tid > 0 && !image_tex(tid))) return -1;
+      // (the adaptive mask it is drawn with: its glass's states, each the one within 2 pt of its centre)
+      if (inked && chain_own_reach_later(f, count, src, state, later, later_n)) return -1;
+      // (a tiny frame's rect and strip programs only where made already: the frame's choice the same then)
+      if (tid == 0 && !allow && (!prog_rect || !prog_flat)) return -1;
+      if (inked) {
+        if (shown >= 0 && !chain_push(c, MB_CHAIN_SHOWN, 0, 0, src[shown].start, src[shown].end, src, shown)) return -1;
+        shown = -1;
+        c->needs_ad = 1;
+      }
+      if (!chain_push(c, MB_CHAIN_RUN, fast, 1, j, e, src, -1)) return -1;
+      c->n++;
+    }
+    j = e;
   }
-  if (to > seg && !region_untouched_in_range(f, seg, to, count, box)) return -1;
-  return n;
+  return c->n;
 }
 
 // What the run [start, end) of glass sees (`pieces`: where the frame's shapes' pieces start, `r`, `g`, `b` the ground it
@@ -7249,26 +7591,26 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
             float box[4] = {(float)gg->gm.px0 / sc, (float)(gg->gm.top - (gg->gm.pb0 + gg->gm.h)) / sc,
                             (float)(gg->gm.px0 + gg->gm.w) / sc, (float)(gg->gm.top - gg->gm.pb0) / sc};
             gl_chain_draw chain;
-            chain.n = 0;
+            chain.n = chain.ops_n = chain.needs_ad = 0;
             if (!region_untouched_in_range(f, start, gg->start, count, box)) {
-              int cw[MB_CHAIN_MAX];
+              // (the adaptive states of liquid glass the lookahead may update from here on, before the frame draws
+              // what the chain would: its own, the groups' after it; each where ad_collect_and_match puts it)
+              float later[MB_GLASS_GROUPS_MAX * 4];
+              int later_n = 0;
+              for (int gl = gj; gl < groups_n && later_n >= 0; gl++) {
+                if (groups[gl].skind != 6 || !groups[gl].has_grab) continue;
+                int room = MB_GLASS_GROUPS_MAX - later_n;
+                int got = ad_item_boxes(f, groups[gl].start, count, &groups[gl].gm, later + later_n * 4, room);
+                later_n = got >= room ? -1 : later_n + got;
+              }
               int cn = !lookahead_chain_off && !cut_on && chain_src_n > 0
-                           ? chain_plan(f, start, gg->start, count, box, chain_src, chain_src_n, cw, MB_CHAIN_MAX)
+                           ? chain_plan(f, start, gg->start, count, pieces, box, chain_src, chain_src_n, donor_of,
+                                        later, later_n, &chain)
                            : -1;
               if (cn <= 0) {
                 if (gg->skind == 6) ad_barrier = 1;
                 continue;
               }
-              for (int ci = 0; ci < cn; ci++) {
-                const gl_chain_src *cs = &chain_src[cw[ci]];
-                chain.start[ci] = cs->start;
-                chain.end[ci] = cs->end;
-                chain.grab[ci] = cs->grab;
-                chain.bt[ci] = cs->slot->bt;
-                chain.bw[ci] = cs->slot->bw;
-                chain.bh[ci] = cs->slot->bh;
-              }
-              chain.n = cn;
             }
             uint64_t mg = gg->pre_missed ? pre_slots_gen : 0ull;
             Grab gshow;
@@ -7279,12 +7621,10 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
             if (!sj) {
               sj_rebl = 1;
               int blur_okj = 0;
-              // (liquid glass drawn in the chain reads its adaptive state: the updates gathered so far, its own among
-              // them, made first; each slot's row is its own, so the batch split is the same as one)
-              int chain_liquid = 0;
-              for (int ci = 0; ci < chain.n; ci++)
-                if ((int)(f[(size_t)chain.start[ci] * MB_INST + 5] + 0.5f) == 6) chain_liquid = 1;
-              if (chain_liquid && la_ad_n > 0) {
+              // (liquid glass and adaptive ink drawn in the chain read the adaptive state: the updates gathered so far,
+              // the glass's own among them, made first; each slot's row is its own, so the batch split is the same as
+              // one)
+              if (chain.n > 0 && chain.needs_ad && la_ad_n > 0) {
                 ad_run_updates_batch(la_ad_batch, la_ad_n, ad_cur_dt);
                 la_ad_n = 0;
               }
@@ -8198,6 +8538,17 @@ static double gl_dirty_union_area(const double r[][4], int n, double cw, double 
   return area;
 }
 
+// A frame told in parts drawn whole straight onto the surface, not its parts onto the canvas and the canvas then copied
+// onto the surface whole: on a tiler (Android's GPUs) that copy alone moves the surface twice (read, write), and the
+// canvas's pass loads and stores it, four times the one store of a frame drawn whole (its glass outside the parts shown
+// from the slots kept: no capture made anew there); where a frame drawn whole costs more than moving it (a desktop's
+// GPU drawing in place, llvmpipe) the parts alone are drawn.
+#ifdef __ANDROID__
+static int gl_parts_whole = 1;
+#else
+static int gl_parts_whole = 0;
+#endif
+
 static void gl_present_kept(int32_t count, double r, double g, double b) {
   ad_poll_readbacks();
   glass_drawn = 0;
@@ -8210,7 +8561,8 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
   compute_donor_plan(fbuf, count, (float)(cur_w > 0.0 ? cur_w : fb_w / (cur_scale > 0.0 ? cur_scale : 1.0)),
                      (float)(cur_h > 0.0 ? cur_h : fb_h / (cur_scale > 0.0 ? cur_scale : 1.0)), (float)cur_scale);
   donor_plan_ready = 1;
-  int whole = !dirty_told || dirty_whole || pictures_missing || views_drawn_in();
+  // (a frame told in parts drawn whole all the same, gl_parts_whole: whole, what it no longer shows let go of)
+  int whole = !dirty_told || dirty_whole || pictures_missing || views_drawn_in() || (!offscreen && gl_parts_whole);
   if (!whole && gl_adaptive_settling()) {
     for (int i = 0; i < MB_ADAPTIVE_MAX; i++) {
       if (ad_slots[i].active && ad_slots[i].settle_left > 0.0)
@@ -8289,7 +8641,7 @@ static void gl_present_drawn(int32_t count, double r, double g, double b) {
   if (offscreen) {
     draw_parts(target_fb, canvas_ok);
     canvas_ok = 1;
-  } else if (!dirty_told || dirty_whole || pictures_missing) {
+  } else if (!dirty_told || dirty_whole || pictures_missing || gl_parts_whole) {
     dirty_told = dirty_whole = dirty_n = 0;
     canvas_ok = 0;
     draw_into(target_fb, 0);
@@ -8552,11 +8904,25 @@ static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_fla
         glUseProgram(st[k].flat ? prog_flat : prog_now);
         if (st[k].flat) glUniform2f(uf_vp, (float)cur_w, (float)cur_h);
       }
-      glScissor(st[k].x0, top - st[k].y1, st[k].x1 - st[k].x0, st[k].y1 - st[k].y0);
+      if (band_lv_on) {
+        // (into lv[0] for a lookahead chain: the strip moved to where the copy is, cut to it)
+        if (k == 0) lookahead_chain_bands++;
+        int x0 = st[k].x0 - band_lv_x, y0 = top - st[k].y1 - band_lv_y;
+        int x1 = st[k].x1 - band_lv_x, y1 = top - st[k].y0 - band_lv_y;
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > band_lv_w) x1 = band_lv_w;
+        if (y1 > band_lv_h) y1 = band_lv_h;
+        if (x1 <= x0 || y1 <= y0) continue;
+        glScissor(x0, y0, x1 - x0, y1 - y0);
+      } else {
+        glScissor(st[k].x0, top - st[k].y1, st[k].x1 - st[k].x0, st[k].y1 - st[k].y0);
+      }
       draw_run(i, 1);
     }
     if (n > 0 && st[n - 1].flat) glUseProgram(prog_now);
-    if (cut_on) glScissor(cut[0], cut[1], cut[2], cut[3]);
+    if (band_lv_on) glScissor(0, 0, band_lv_w, band_lv_h);
+    else if (cut_on) glScissor(cut[0], cut[1], cut[2], cut[3]);
     else glDisable(GL_SCISSOR_TEST);
     s = i + 1;
   }
@@ -9367,6 +9733,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             glUniform2f(ur_vp, (float)cur_w, (float)cur_h);
             glUniform1f(ur_scale, (float)cur_scale);
             glUniform1f(ur_top, (float)(vy0 + vhp));
+            glUniform2f(ur_fc, cur_fcx, cur_fcy);
           } else {
             use_prog(grp);
           }
