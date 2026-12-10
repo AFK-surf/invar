@@ -716,6 +716,8 @@ pub struct Tree {
   priv mut hydration_rr_last : Int
   priv mut frame_clock_fn : Option[() -> Double]
   priv deferred_fills : Array[(NodeId, Int)]
+  // (the versions of content it prepares a step at a time: prepare.pion)
+  priv preps : PrepBook
 }
 
 ///|
@@ -1123,6 +1125,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     hydration_rr_last: -1,
     frame_clock_fn: Option::None,
     deferred_fills: [],
+    preps: PrepBook::new(),
     boxes_held: 0,
     boxes_held_at: [],
     boxes_one_by_one: 0,
@@ -2259,6 +2262,8 @@ pub fn Tree::dispose(self : Tree) -> Unit {
     self.root().let_go()
     tree_disposing_depth.v = tree_disposing_depth.v - 1
   }
+  // (what it still prepared, of no node's or of one the root's going did not reach, ended Gone: prepare.pion)
+  self.preps_clear()
   self.drain_parked_garbage()
   self.unsettled_at = -1.0
   self.batch_owed_at = -1.0

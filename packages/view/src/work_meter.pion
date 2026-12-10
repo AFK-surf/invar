@@ -19,7 +19,8 @@ import "signals"
 /// ahead (ready or not, the host does not say), refused for an atlas with no room, refused as no glyph (too big, none
 /// drawn), uploaded into the atlas and their pixels, the messages handed on as they arrived and as the frame took
 /// them and their bytes, the frames built again (a build) and those painted alone (no build), and segments begun inside
-/// another of the same tree (re-entered, counted inside the outer one).
+/// another of the same tree (re-entered, counted inside the outer one), and the steps of content prepared a turn at a
+/// time (prepare.pion).
 
 #derive(Eq)
 pub enum WorkCount {
@@ -42,11 +43,12 @@ pub enum WorkCount {
   RebuildFrames
   RepaintFrames
   Reentered
+  PrepSteps
 }
 
 ///|
 /// How many counts a meter keeps (WorkCount's variants).
-pub let work_counts_n : Int = 19
+pub let work_counts_n : Int = 20
 
 ///|
 /// What a meter times, by index into its times (`WorkMeter::ms`, ms on its clock): its outermost segments in all, the
@@ -86,6 +88,7 @@ pub fn WorkCount::at(self : WorkCount) -> Int {
     RebuildFrames => 16
     RepaintFrames => 17
     Reentered => 18
+    PrepSteps => 19
   }
 }
 
@@ -112,6 +115,7 @@ pub fn WorkCount::name(self : WorkCount) -> String {
     RebuildFrames => "rebuild_frames"
     RepaintFrames => "repaint_frames"
     Reentered => "reentered"
+    PrepSteps => "prep_steps"
   }
 }
 
@@ -137,6 +141,7 @@ pub let work_counts_all : Array[WorkCount] = [
   WorkCount::RebuildFrames,
   WorkCount::RepaintFrames,
   WorkCount::Reentered,
+  WorkCount::PrepSteps,
 ]
 
 ///|

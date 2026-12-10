@@ -312,6 +312,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   messages_in_empty() &&
   !messages_tail_owed() &&
   !view_deferred_fills() &&
+  !view_preps_pending() &&
   outside_tickets.is_empty() &&
   outside_takers.is_empty() &&
   views_stirred.is_empty() &&
@@ -464,8 +465,9 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   }
   // (what its steps handed the app took: the next frame's input, perf.pion)
   perf_input_taken(work_now() - td)
-  // (a layout read back that moved, or budgeted messages/list hydration deferred to next frame)
-  if c.read_back_moved || messages_tail_owed() || view_deferred_fills() {
+  // (a layout read back that moved, budgeted messages/list hydration deferred to next frame, or content still being
+  // prepared: prepare_lane.pion)
+  if c.read_back_moved || messages_tail_owed() || view_deferred_fills() || view_preps_pending() {
     c.wants_frame = true
   }
   // whether the frame left nothing that ends to come (Ctx::at_rest): said of a run, asserted (Tester::at_rest), never

@@ -1,0 +1,52 @@
+import "view"
+
+// The frame's turn of the window tree's preparation lane (view's prepare.pion): after the messages are taken and what
+// the host answered is handed on (frame_drawn), before what came is brought (view_arrived), so a version published by
+// it is laid out and drawn by the frame that published it. Under a budget, messages taken and still to be handed on as
+// the frame is built (take_messages) go first: the lane passes its turn to them and is owed a step on the next. One
+// event, the frame's: what a step or a publication changes is told the tree as any change in the frame is. The
+// window's tree alone: another window's versions wait for that window's frame, its own tree's due asking for it
+// (Tree::on_due).
+
+///|
+fn preps_by_the_frame() -> Unit {
+  match view_app.v {
+    Some(tree) if tree.preps_pending() > 0 => {
+      // (messages taken under a budget are handed on as the frame is built, after this: theirs is the turn before the
+      // lane's, the lane owed its step on the next frame)
+      let defer = frame_budget_enabled() && !messages_in_empty()
+      view_event(fn() { tree.prep_frame(defer=defer) |> ignore }, what="prepare")
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Whether the window's tree has versions in preparation: a frame after this one for them.
+fn view_preps_pending() -> Bool {
+  match view_app.v {
+    Some(tree) => tree.preps_pending() > 0
+    None => false
+  }
+}
+
+///|
+/// A preparer of the window's tree in place now (view's Tree::preparer: its versions end as the tree goes), for what
+/// has no node of its own to hang one on (a handler, a worker's answer); None with no tree in place. One with a node
+/// to go with is that node's: View::preparer.
+pub fn preparer[T]() -> Option[view::Preparer[T]] {
+  match view_app.v {
+    Some(tree) => Some(tree.preparer())
+    None => None
+  }
+}
+
+///|
+/// How many versions the window's tree is preparing now (view's Tree::preps_pending).
+pub fn Tester::preps_pending(self : Tester) -> Int {
+  self.reads_own()
+  match view_app.v {
+    Some(tree) => tree.preps_pending()
+    None => 0
+  }
+}
