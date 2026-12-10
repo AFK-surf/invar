@@ -13,9 +13,9 @@ test "bound once: a closure of constants holds no binding, one of a signal does"
         .width(fn() { Some(100.0) })
         .height(fn() { Some(20.0) })
         .ground(fn() { ink.get() })
-     
+
     })
-   
+
   })
   tree.frame(200.0, 100.0, now=0.0)
   debug_assert(tree.work().bound_once == 2, "the two constant closures set once (\{tree.work().bound_once})")

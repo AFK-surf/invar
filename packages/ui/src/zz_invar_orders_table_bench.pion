@@ -28,7 +28,7 @@ fn orders_row(row : view::View, i : Int) -> Unit {
           .bg(0xF87171FFL)
           .center()
           .box(fn(t) { t.words("OS", ink=0xFFFFFFFFL) })
-       
+
       })
       c.box(fn(t) { t.words("Customer \{i}", ink=0x111827FFL) })
     })
@@ -41,7 +41,7 @@ fn orders_row(row : view::View, i : Int) -> Unit {
           .padding((10.0, 0.0, 10.0, 0.0))
           .bg(0xDCFCE7FFL)
           .box(fn(t) { t.words("Paid", ink=0x166534FFL) })
-       
+
       })
     })
     cells.box(fn(c) {
@@ -50,7 +50,7 @@ fn orders_row(row : view::View, i : Int) -> Unit {
         track.width(120.0).height(6.0).radius(3.0).bg(0xE5E7EBFFL)
         track.box(fn(f) {
           f.width((i * 37 % 101).to_double() * 1.2).height(6.0).bg(0x4F46E5FFL)
-         
+
         })
       })
     })

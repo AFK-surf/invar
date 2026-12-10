@@ -19562,7 +19562,11 @@ fn Tree::takes_here_mode(
   if !tracked && n.input.takes is Option::None {
     return true
   }
-  self.hit_takes_asked = true
+  // (what a View::takes says may change with what it reads: a finding that asked one is kept for none (Tree::target_at,
+  // Tree::follow_point); one that only follows whether the node says one (takes_said's count) is told by that count)
+  if n.input.takes is Some(_) {
+    self.hit_takes_asked = true
+  }
   if tracked {
     self.takes_here(n, lx, ly, cw, ch, at)
   } else {
