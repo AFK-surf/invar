@@ -1,0 +1,517 @@
+import "collections"
+import "signals"
+import "paint"
+import "view"
+
+// Compare every instance field delivered to the host, including pivot, opacity and clip.
+fn cycle_mark_frames(fast : Bool) -> Array[Array[Array[Double]]] {
+  let t = Tester::tree(fn(root : view::View) {
+    root.pad(20.0)
+    root.box(fn(mark : view::View) {
+      mark.width(20.0).height(12.0).ground(0xff8800ffL)
+      if fast {
+        cycle_look(mark, 800.0, fn(p) { look(alpha=0.5 + 0.5 * p, rot=p * 6.0) }, resident=true)
+      } else {
+        mark.alpha(fn() { 0.5 + 0.5 * mark.cycle_resident(800.0) })
+        mark.turn(fn() { mark.cycle_resident(800.0) * 6.0 }, drawn=true)
+      }
+    })
+  }, w=300.0, h=200.0, time=0.0)
+  t.check_looks(false)
+  t.frame_at(100.0)
+  let start = t.looks_alone()
+  let frames = []
+  for i in 2..<22 {
+    t.frame_at(i.to_double() * 100.0)
+    frames.push(t.drawn_instances())
+    if fast {
+      debug_assert(t.painted_why() == "", "painted at step \{i}: \{t.painted_why()}")
+    }
+  }
+  if fast {
+    debug_assert(t.looks_alone() - start == 20, "expected 20 looks frames, got \{t.looks_alone() - start}")
+  }
+  t.dispose()
+  frames
+}
+
+test "view cycle look advances two seconds without painting" {
+  let before = cycle_mark_frames(false)
+  let after = cycle_mark_frames(true)
+  debug_assert(!before[0].is_empty() && before[0] != before[1], "reference marker must animate")
+  for i in 0..<20 {
+    debug_assert(before[i] == after[i], "cycle differs from bound alpha/turn at step \{i}")
+  }
+}
+
+test "view cycle look sleeps outside its active window and follows its node lifetime" {
+  let quiet = signals::signal(false)
+  let alpha = signals::signal(1.0)
+  let off = signals::signal(0.0)
+  let show = signals::signal(true)
+  let saved : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(panel : view::View) {
+      panel.width(60.0).height(60.0).clips(true).quiet_cycles(quiet).alpha(alpha)
+      panel.show(at_once=true, fn() { show.get() }, fn(mark) {
+        mark.width(20.0).height(12.0).offset(fn() { (0.0, off.get()) }).ground(0xff8800ffL)
+        saved.v = Some(mark)
+        cycle_look(mark, 5000.0, fn(p) { look(alpha=if p >= 0.85 { 0.5 } else { 1.0 }) }, resident=true, wake_from=4250.0)
+      })
+    })
+  }, w=300.0, h=200.0, time=0.0)
+  t.check_looks(false)
+  t.frame_at(100.0)
+  let inf = Double::from_bits(0x7ff0000000000000L)
+  debug_assert(t.wanted_after() == 4300.0, "sleep to active step: \{t.wanted_after()}")
+  t.frame_at(4300.0)
+  debug_assert(t.wanted_after() == 4400.0, "active resident step")
+  quiet.set(true)
+  t.draw()
+  debug_assert(t.wanted_after() == inf, "covered")
+  quiet.set(false)
+  t.draw()
+  debug_assert(t.wanted_after() == 4400.0, "uncovered")
+  alpha.set(0.0)
+  t.draw()
+  debug_assert(t.wanted_after() == inf, "transparent ancestor")
+  alpha.set(1.0)
+  off.set(61.0)
+  t.draw()
+  debug_assert(t.wanted_after() == inf, "outside clip")
+  off.set(0.0)
+  set_motion_chosen(Some(true))
+  t.draw()
+  debug_assert(t.wanted_after() == inf, "reduced motion")
+  set_motion_chosen(None)
+  let mark = collections::opt_unwrap(saved.v)
+  for wake in [800.0, 1600.0, 1.0e-14] {
+    cycle_look(mark, 800.0, fn(p) { look(rot=p) }, resident=true, wake_from=wake)
+    t.frame_at(4800.0)
+    debug_assert(t.wanted_after() == 4900.0, "resident wake must advance to the next step")
+  }
+  cycle_look(mark, 800.0, fn(p) { look(rot=p) }, held=false)
+  t.draw()
+  debug_assert(t.wanted_after() == 0.0, "replacement should request frames")
+  cycle_look_clear(mark)
+  t.draw()
+  debug_assert(t.wanted_after() == inf, "cleared")
+  cycle_look(mark, 800.0, fn(p) { look(rot=p) })
+  show.set(false)
+  t.draw()
+  debug_assert(view_cycle_looks.is_empty() && t.wanted_after() == inf, "removed")
+  t.dispose()
+}
+
+fn cycle_list_frames(fast : Bool) -> Array[FixedArray[Float]] {
+  let s = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, platform=2, w=400.0, h=600.0, time=0.0)
+  t.check_looks(false)
+  t.set_groups(true)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(400.0).height(600.0)
+      col.scrolls_window(s, fn() { collections::arr_makei(24, fn(k) { k }) }, est=48.0, follows=fn() { false }, fn(row, i) {
+        row.height(48.0).ground(0x888888ffL)
+        if i == 2 {
+          row.box(fn(mark : view::View) {
+            mark.width(12.0).height(12.0).ground(0xff8800ffL)
+            if fast {
+              cycle_look(mark, 1000.0, fn(p) { look(alpha=0.5 + 0.5 * p) }, resident=true)
+            } else {
+              mark.alpha(fn() { 0.5 + 0.5 * mark.cycle_resident(1000.0) })
+            }
+          })
+        }
+      })
+    })
+  })
+  t.draw()
+  t.frame_at(100.0)
+  let groups = ride_groups_made.v
+  let before = t.looks_alone()
+  let capture = fn() -> FixedArray[Float] {
+    let c = g()
+    let frame = inst_copy(c.inst, 0, c.ninst * inst_size)
+    for at in ride_spans {
+      ride_draw_out(frame, at)
+    }
+    frame
+  }
+  let frames = [capture()]
+  t.frame_at(200.0)
+  frames.push(capture())
+  if fast {
+    debug_assert(t.looks_alone() == before + 1, "static list repainted")
+  }
+  t.wheel_phase(160.0, 160.0, 40.0, 4)
+  t.frame_at(216.0)
+  frames.push(capture())
+  let scrolling = t.looks_alone()
+  t.frame_at(232.0)
+  frames.push(capture())
+  if fast {
+    debug_assert(arr_any(list_heads, fn(h) { h.loose is None }), "missing static row group")
+    debug_assert(offsets_flat.is_empty(), "mixed list must track scroll without repaint")
+    debug_assert(t.looks_alone() == scrolling + 1 && ride_groups_made.v == groups, "scroll or step repainted the list: \{t.painted_why()}")
+  }
+  t.dispose()
+  frames
+}
+
+test "view cycle look retains grouped rows while its marker and list move" {
+  let before = cycle_list_frames(false)
+  let after = cycle_list_frames(true)
+  for i in 0..<before.length() {
+    debug_assert(before[i].length() == after[i].length(), "list draw count at step \{i}")
+    for j in 0..<before[i].length() {
+      debug_assert(before[i][j] == after[i][j], "list step \{i} instance \{j / inst_size} field \{j % inst_size}: \{before[i][j]} vs \{after[i][j]}")
+    }
+  }
+  let mut moved = false
+  let mut stepped = false
+  for i in 0..<(before[0].length() / inst_size) {
+    let b = i * inst_size
+    if before[0][b + 5] == 0.0f && before[0][b + 8] == 1.0f && before[0][b + 2] == 12.0f {
+      stepped = before[1][b + 11] > before[0][b + 11]
+      moved = before[3][b + 1] < before[2][b + 1]
+    }
+  }
+  debug_assert(stepped && moved, "reference mark must breathe and scroll")
+}
+
+test "view cycle look spinner paces from damage on looks frames" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(mark : view::View) {
+      mark.width(12.0).height(12.0).lines([
+        paint::line(paint::arc(6.0, 6.0, 5.0, from=0.0, sweep=6.283185307179586), width=2.0, color=0xccccccffL),
+        paint::line(paint::arc(6.0, 6.0, 5.0, from=0.0, sweep=1.5707963267948966), width=2.0, color=0x3366ccffL),
+      ])
+      cycle_look(mark, 800.0, fn(p) { look(rot=p * 6.283185307179586) })
+    })
+  }, platform=2, w=400.0, h=600.0, time=0.0)
+  t.check_looks(false)
+  let before = t.looks_alone()
+  for i in 1..<10 {
+    t.frame_at(i.to_double() * 1000.0 / 120.0)
+  }
+  debug_assert(t.looks_alone() >= before + 8, "spinner must use looks frames")
+  debug_assert(presented.step() is Some(_) && t.frames_paced() == 30.0, "expected a measured 30 Hz cycle, got \{t.frames_paced()}")
+  t.dispose()
+}
+
+test "view cycle look uses painted shadow bounds at the clip edge" {
+  let y = signals::signal(61.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(panel) {
+      panel.width(60.0).height(60.0).clips(true)
+      panel.box(fn(mark) {
+        mark.width(12.0).height(12.0).ground(0xff8800ffL)
+          .offset(fn() { (0.0, y.get()) }).shadow((8.0, -8.0, 0x000000ffL))
+        cycle_look(mark, 800.0, fn(p) { look(dy= -10.0, alpha=0.4 + 0.5 * p) }, resident=true)
+      })
+    })
+  }, w=300.0, h=200.0, time=0.0)
+  t.check_looks(false)
+  t.frame_at(100.0)
+  let shadows = sl_of_kind(g(), 2.0)
+  debug_assert(shadows.length() == 1, "one painted shadow")
+  let b = shadows[0]
+  debug_assert(g().inst[b + 1] == 43.0f && g().inst[b + 11] == 0.4625f, "shadow position and current phase")
+  debug_assert(t.wanted_after() == 200.0, "visible shadow must advance")
+  y.set(200.0)
+  t.draw()
+  debug_assert(t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "all painted extents outside clip")
+  t.dispose()
+}
+
+test "view cycle look may enter the clip on a later step" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(panel) {
+      panel.width(60.0).height(60.0).clips(true)
+      panel.box(fn(mark) {
+        mark.width(12.0).height(12.0).offset(fn() { (0.0, 300.0) }).ground(0xff8800ffL)
+        cycle_look(mark, 800.0, fn(p) { look(dy=if p >= 0.5 { -280.0 } else { 0.0 }) }, resident=true)
+      })
+    })
+  }, w=300.0, h=200.0, time=0.0)
+  t.check_looks(false)
+  t.frame_at(100.0)
+  debug_assert(t.wanted_after() == 200.0, "later phase reaches clip")
+  t.frame_at(400.0)
+  debug_assert(arr_any(t.drawn_instances(), fn(row) { row[2] == 12.0 && row[1] == 20.0 }), "mark re-enters")
+  t.dispose()
+}
+
+fn cycle_material_fields(fast : Bool) -> Array[Array[Double]] {
+  let t = Tester::tree(fn(root : view::View) {
+    let animate = fn(mark : view::View) {
+      if fast {
+        cycle_look(mark, 800.0, fn(p) { look(alpha=1.0 - p) }, resident=true)
+      } else {
+        mark.alpha(fn() { 1.0 - mark.cycle_resident(800.0) })
+      }
+    }
+    root.box(fn(mark) {
+      mark.size(24.0, 24.0).ground(0xff8800ffL)
+        .gradient(Some(paint::linear_gradient(from=0xff0000ffL, to=0x00ff0080L)))
+      animate(mark)
+    })
+    root.box(fn(glass) {
+      glass.size(100.0, 40.0).glass(Some(paint::Glass::liquid(adaptive=true)))
+      glass.box(fn(words) {
+        words.words("AB", look=view::WordsLook::of(20.0)).ink(0x000000ffL)
+          .glyphs_by(0, fn(_, at) {
+            if at.index == 1 { view::GlyphLook::of(color=0xff3333ffL) } else { view::GlyphLook::still() }
+          })
+        animate(words)
+      })
+    })
+  }, w=200.0, h=120.0, time=0.0)
+  t.check_looks(false)
+  t.frame_at(400.0)
+  let fields = []
+  for kind in [16.0, 7.0, 1.0] {
+    let hits = sl_of_kind(g(), kind)
+    debug_assert(hits.length() == 1, "expected one material of kind \{kind}")
+    let row = collections::arr_makei(inst_size, fn(i) { g().inst[hits[0] + i].to_double() })
+    debug_assert(row[11] == 0.5, "animated opacity for kind \{kind}")
+    if kind == 16.0 {
+      debug_assert((row[15] - 64.0 / 255.0).abs() < 1.0e-6, "gradient end opacity")
+    }
+    fields.push(row)
+  }
+  t.dispose()
+  fields
+}
+
+test "view cycle look preserves gradient and glyph sampling fields" {
+  debug_assert(cycle_material_fields(false) == cycle_material_fields(true), "all host fields must match the reference")
+}
+
+test "view cycle look scales glyph geometry without changing atlas or ink parameters" {
+  for kind in [1.0f, 3.0f, 7.0f, 16.0f] {
+    let a = FixedArray::make(inst_size, 0.0f)
+    a[2] = 10.0f
+    a[3] = 8.0f
+    a[5] = kind
+    for i in [6, 7, 12, 13, 14, 15, 21, 22, 23] { a[i] = i.to_float() }
+    look_inst(a, 0, look(scale=2.0, dx=3.0, dy=4.0, alpha=0.5), 0.0, 0.0)
+    debug_assert(a[0] == 3.0f && a[1] == 4.0f && a[2] == 20.0f && a[3] == 16.0f, "drawn geometry")
+    for i in [6, 7, 12, 13, 14, 15, 21, 22, 23] {
+      let expected = if kind == 16.0f && i == 15 { 7.5f } else { i.to_float() }
+      debug_assert(a[i] == expected, "sampling field \{i} of kind \{kind}")
+    }
+  }
+  let rect = FixedArray::make(inst_size, 0.0f)
+  rect[21] = 10.0f
+  rect[22] = 20.0f
+  rect[23] = -15.0f
+  look_inst(rect, 0, look(scale=2.0), 0.0, 0.0)
+  debug_assert(rect[21] == 10.0f && rect[22] == 20.0f && rect[23] == -15.0f, "backdrop sampling coordinates")
+}
+
+test "view cycle look tags remain exact and stale drawings cannot capture a reused tag" {
+  let c = Ctx::new()
+  c.nodes.push(Node::new())
+  push_clip(0.0, 0.0, 100.0, 100.0)
+  let cy = CycleLook::{ period: 800.0, resident: true, held: false, same_box: false, node: None,
+    wake_from: 0.0, look: fn(_) { look(alpha=0.25) }, loc: "" }
+  let record = Drawing::new()
+  cycle_looks_begin()
+  cycle_pass.v.last = 16777216
+  c.emit_rect(0.0, 0.0, 4.0, 4.0, 0.0, 0xffffffffL, 0.0, 0L, 1.0)
+  c.emit_rect(8.0, 0.0, 4.0, 4.0, 0.0, 0xffffffffL, 0.0, 0L, 1.0)
+  cycle_tag(c.inst, 0, 1, cy)
+  cycle_tag(c.inst, 1, 2, CycleLook::{ ..cy, look: fn(_) { look(alpha=0.75) } })
+  debug_assert(cycle_tag_of(c.inst, 0) == 16777217 && cycle_tag_of(c.inst, inst_size) == 16777218, "adjacent exact tags")
+  record.cycle_pass = Some(cycle_pass.v)
+  for i in 0..<inst_size { record.insts.push(c.inst[i]) }
+  c.draw_drawing(record, 0, look())
+  c.cycle_looks()
+  debug_assert(c.inst[11] == 0.25f && c.inst[inst_size + 11] == 0.75f && c.inst[2 * inst_size + 11] == 0.25f, "same paint replay")
+  cycle_looks_begin()
+  cycle_pass.v.last = 16777216
+  c.ninst = 0
+  c.emit_rect(0.0, 0.0, 4.0, 4.0, 0.0, 0xffffffffL, 0.0, 0L, 1.0)
+  cycle_tag(c.inst, 0, 1, cy)
+  c.draw_drawing(record.copy(), 0, look())
+  c.cycle_looks()
+  debug_assert(c.inst[11] == 0.25f && c.inst[inst_size + 11] == 1.0f && c.inst[inst_size + 20] == 0.0f, "old recording stays independent")
+  cycle_looks_begin()
+  pop_clip()
+}
+
+fn cycle_native_scroll(fast : Bool) -> Array[Double] {
+  let s = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, platform=2, w=400.0, h=600.0, time=0.0)
+  t.check_looks(false)
+  t.set_groups(true)
+  let key = ref_new(0)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(400.0).height(600.0)
+      col.scrolls_window(s, fn() { collections::arr_makei(24, fn(k) { k }) }, est=48.0, follows=fn() { false }, fn(row, i) {
+        row.height(48.0).ground(0x888888ffL)
+        if i == 2 {
+          row.box(fn(mark) {
+            mark.width(12.0).height(12.0).ground(0xff8800ffL)
+            if fast {
+              cycle_look(mark, 1000.0, fn(p) { look(alpha=p) }, resident=true)
+            } else {
+              mark.alpha(fn() { mark.cycle_resident(1000.0) })
+            }
+          })
+        }
+        if i == 3 {
+          let nv = NativeView::page("<p>hello</p>")
+          key.v = nv.id()
+          native(row, nv).width(60.0).height(24.0)
+        }
+      })
+    })
+  })
+  t.draw()
+  t.frame_at(100.0)
+  let sample = fn() -> (Double, Double) {
+    let mut hole = -10000.0
+    for u in t.drawn_instances() {
+      if u[5] == 9.0 { hole = u[1] }
+    }
+    let got = collections::opt_unwrap(t.fake.view_at.get(key.v))
+    (hole, got.1)
+  }
+  let (hole, native_y) = sample()
+  debug_assert(hole == 144.0 && hole == native_y, "initial native placement")
+  let frames = [hole]
+  t.wheel_phase(160.0, 160.0, 40.0, 4)
+  for i in 0..<10 {
+    t.frame_at(216.0 + 16.0 * i.to_double())
+    let (hole, native_y) = sample()
+    debug_assert((hole - native_y).abs() < 1.0e-4, "native placement at frame \{i}: \{hole} vs \{native_y}")
+    frames.push(hole)
+  }
+  t.dispose()
+  frames
+}
+
+test "view cycle look keeps native placements in sync throughout a scroll" {
+  let reference = cycle_native_scroll(false)
+  debug_assert(reference[2] == 111.0, "reference must scroll")
+  debug_assert(cycle_native_scroll(true) == reference, "all placements match reference")
+}
+
+test "view cycle look continuous opacity wakes on the first visible repaint" {
+  let y = signals::signal(300.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(panel) {
+      panel.size(60.0, 60.0).clips(true)
+      panel.box(fn(mark) {
+        mark.size(12.0, 12.0).ground(0xff8800ffL).offset(fn() { (0.0, y.get()) })
+        cycle_look(mark, 800.0, fn(p) { look(alpha=0.5 + 0.5 * p) }, same_box=true)
+      })
+    })
+  }, w=300.0, h=200.0, time=0.0)
+  t.check_looks(false)
+  t.frame_at(100.0)
+  debug_assert(t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "clipped opacity should sleep")
+  y.set(24.0)
+  t.frame_at(200.0)
+  debug_assert(t.wanted_after() == 0.0, "visible opacity should request the next frame")
+  debug_assert(arr_any(t.drawn_instances(), fn(row) { row[1] == 24.0 && row[11] == 0.625 }), "resume at the current phase")
+  t.frame_at(400.0)
+  debug_assert(arr_any(t.drawn_instances(), fn(row) { row[1] == 24.0 && row[11] == 0.75 }), "next frame advances")
+  t.dispose()
+}
+
+test "view cycle look continuous opacity wakes as a retained list scrolls" {
+  let s = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, platform=2, w=400.0, h=600.0, time=0.0)
+  t.check_looks(false)
+  t.set_groups(true)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(col) {
+      col.size(400.0, 600.0)
+      col.scrolls_window(s, fn() { collections::arr_makei(24, fn(i) { i }) }, est=48.0, follows=fn() { false }, fn(row, i) {
+        row.height(48.0).ground(0x888888ffL)
+        if i == 1 {
+          row.box(fn(mark) {
+            mark.size(12.0, 12.0).ground(0xff8800ffL)
+            cycle_look(mark, 1024.0, fn(p) { look(alpha=0.5 + 0.5 * p) }, same_box=true)
+          })
+        }
+      })
+    })
+  })
+  s.put(80.0)
+  t.draw()
+  t.frame_at(128.0)
+  let mark = fn() { collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(row) { row[2] == 12.0 && row[8] == 1.0 })) }
+  debug_assert(mark()[1] + 12.0 < 0.0, "the retained mark starts above the list")
+  debug_assert(t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "clipped list should sleep")
+  t.wheel_phase(160.0, 160.0, -40.0, 4)
+  let mut entered = false
+  for i in 1..<21 {
+    let now = 128.0 + 16.0 * i.to_double()
+    let before = t.looks_alone()
+    t.frame_at(now)
+    let row = mark()
+    if !entered && row[1] + 12.0 > 0.0 {
+      debug_assert(t.looks_alone() == before + 1, "mark enters on a looks-only frame")
+      debug_assert(row[11] == 0.5 + 0.5 * now / 1024.0, "first visible frame samples the clock")
+      entered = true
+    }
+  }
+  t.frame_at(2048.0)
+  debug_assert(entered && t.wanted_after() == 0.0, "visible mark keeps ticking after the glide")
+  t.dispose()
+}
+
+test "view cycle look culls a static turn and keeps its visible corner ticking" {
+  let y = signals::signal(300.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(panel) {
+      panel.size(60.0, 60.0).clips(true)
+      panel.box(fn(mark) {
+        mark.size(48.0, 12.0).ground(0xff8800ffL).offset(fn() { (0.0, y.get()) }).turn(0.25, drawn=true)
+        cycle_look(mark, 800.0, fn(p) { look(alpha=0.5 + 0.5 * p) }, resident=true)
+      })
+    })
+  }, w=300.0, h=200.0, time=0.0)
+  t.check_looks(false)
+  t.frame_at(100.0)
+  debug_assert(t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "rotated mark is far outside clip")
+  // The unturned top edge is at 64, but its left corner turns up to y=58.25.
+  y.set(64.0)
+  t.frame_at(200.0)
+  debug_assert(t.wanted_after() == 300.0, "rotated corner intersects clip")
+  t.frame_at(300.0)
+  debug_assert(arr_any(t.drawn_instances(), fn(row) { row[32] == 0.25 && row[11] == 0.6875 }), "corner advances")
+  t.dispose()
+}
+
+test "view cycle look scales only the geometry and stroke width of a quadratic Bezier" {
+  let sc = Scene::new()
+  sc.emit_quad_bezier(20.0, 100.0, 120.0, 0.0, 220.0, 100.0, 6.0, rgba(30, 120, 240, 255))
+  let c = Ctx::new()
+  c.inst = sc.inst
+  c.ninst = 1
+  c.width = 300.0
+  c.height = 200.0
+  let before = inst_copy(c.inst, 0, inst_size)
+  cycle_looks_begin()
+  let cy = CycleLook::{ period: 800.0, resident: true, held: false, same_box: false, node: None,
+    wake_from: 0.0, look: fn(_) { look(scale=0.25) }, loc: "" }
+  cycle_tag(c.inst, 0, 1, cy)
+  c.cycle_looks()
+  for i in 0..<inst_size {
+    let want = match i {
+      0 => before[0] + before[2] * 0.375f
+      1 => before[1] + before[3] * 0.375f
+      2 | 3 | 4 => before[i] * 0.25f
+      _ => before[i]
+    }
+    debug_assert(c.inst[i] == want, "quadratic field \{i}: \{c.inst[i]} vs \{want}")
+  }
+  cycle_looks_begin()
+}

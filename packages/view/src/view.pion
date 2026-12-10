@@ -1750,7 +1750,7 @@ pub fn Tree::resident_read(self : Tree) -> Bool {
 /// intersects the window and its ancestors' clip bounds at the moment's layout/offsets. When `allow_self_alpha_zero` is
 /// true, `at`'s own zero opacity does not hide it (a `View::cycle` fade-from-0 starts at alpha 0 at `t == 0`), while
 /// any zero-alpha ancestor still hides it.
-fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool) -> Bool {
+fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool, layout_bounds~ : Bool = true) -> Bool {
   let chain = []
   let mut i = at
   let mut top = -1
@@ -1845,7 +1845,7 @@ fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool) -> B
     if s <= 0.0 || (a <= 0.0001 && (!allow_self_alpha_zero || idx != at)) {
       return false
     }
-    if k > 0 && m.motion.clips_said {
+    if layout_bounds && k > 0 && m.motion.clips_said {
       let my0 = y
       let my1 = y + dmax(0.0, m.lh + m.look.extra_part.clips_past + self.fades_past_now(idx)) * s
       if my0 > cy0 {
@@ -1870,7 +1870,7 @@ fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool) -> B
     }
   }
   let n = self.nodes[at]
-  if n.bit(node_placed) && (n.lw > 0.0 || n.lh > 0.0) {
+  if layout_bounds && n.bit(node_placed) && (n.lw > 0.0 || n.lh > 0.0) {
     // Generous pad keeps scaled/shadowed/overhanging marks animating right up to the clip edge.
     let pad = 32.0 * s
     let nx0 = x - pad
@@ -1890,6 +1890,14 @@ fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool) -> B
 /// and need not wake the display link every step.
 fn Tree::resident_visible(self : Tree, at : Int) -> Bool {
   self.node_visible(at, allow_self_alpha_zero=false)
+}
+
+///|
+/// Whether a decoration painted on this node can currently advance its clock.
+pub fn View::cycle_visible(self : View) -> Bool {
+  self.alive() && signals::untracked(fn() {
+    !self.tree.quiet_cycles_at(self.at) && self.tree.node_visible(self.at, allow_self_alpha_zero=false, layout_bounds=false)
+  })
 }
 
 ///|
