@@ -685,16 +685,19 @@ fn View::layer_focus(self : View, target : Option[NodeId]) -> View {
   tree.acted_open(layer)
   tree.focus_opened.push((layer, target))
   tree.modals_told()
-  self.reacts(fn() { self.leaving() }, fn(leaving) {
-    if leaving {
-      went()
-    } else if gone.v {
+  // (told as it, or what holds it, starts leaving and as it comes back, however it goes: with a show's `leave`, or
+  // closing its room down a column on a cause's change, where what is leaving reads nothing of its leaving: so the
+  // focus given back as it is closed, the same either way)
+  self.on_leaving(went) |> ignore
+  self.on_back(fn() {
+    // (not while it is still on its own way out: what holds it come back tells it back too, View::come_back)
+    if gone.v && !tree.leaving_at(layer.at) {
       gone.v = false
       tree.acted_open(layer)
       tree.focus_opened.push((layer, target))
       tree.modals_told()
     }
-  })
+  }) |> ignore
   self.owns(went)
   self.owns(fn() { tree.layer_acted.remove(layer) })
   self
