@@ -116,7 +116,7 @@ test "reused: fixed-width subtree hits cache despite 1-ULP subtraction noise fro
   child.style.direction = FlexDirection::Column
   child.style.grow = 1.0
   let leaf = Node::new()
-  leaf.set_measure(Some(fn(w : Double, wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+  leaf.measure = Some(fn(w : Double, wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
     measures[0] += 1
     let width = match wm {
       MeasureMode::Exactly => w
@@ -124,7 +124,7 @@ test "reused: fixed-width subtree hits cache despite 1-ULP subtraction noise fro
       MeasureMode::Undefined => 300.0
     }
     (width, 40.0)
-  }))
+  })
   child.add(leaf)
   root.add(child)
   let widths = [900.1, 900.3, 900.7, 901.13, 812.73, 745.19]
@@ -137,7 +137,7 @@ test "reused: fixed-width subtree hits cache despite 1-ULP subtraction noise fro
     let w = widths[i]
     root.style.set_width(Dim::Pt(w))
     root.style.set_padding_right(Dim::Pt(w - fixed))
-    root.set_dirty(true)
+    root.dirty = true
     compute(root, width=w, height=600.0, round=false, reuse=true)
     debug_assert(measures[0] == initial, "fixed-width subtree must hit reuse cache without re-measuring leaf")
     debug_assert((child.width - fixed).abs() < 1.0e-6, "child keeps the fixed width")
@@ -155,7 +155,7 @@ test "reused: a fixed-width child is not laid again when width minus padding_rig
   child.style.direction = FlexDirection::Column
   child.style.grow = 1.0
   let leaf = Node::new()
-  leaf.set_measure(Some(fn(w : Double, wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+  leaf.measure = Some(fn(w : Double, wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
     measures[0] += 1
     let width = match wm {
       MeasureMode::Exactly => w
@@ -163,7 +163,7 @@ test "reused: a fixed-width child is not laid again when width minus padding_rig
       MeasureMode::Undefined => 300.0
     }
     (width, 40.0)
-  }))
+  })
   child.add(leaf)
   root.add(child)
   let widths = [800.0, 900.0, 820.5, 1100.0, 1300.25, 800.0]
@@ -176,7 +176,7 @@ test "reused: a fixed-width child is not laid again when width minus padding_rig
     let w = widths[i]
     root.style.set_width(Dim::Pt(w))
     root.style.set_padding_right(Dim::Pt(w - fixed))
-    root.set_dirty(true)
+    root.dirty = true
     compute(root, width=w, height=600.0, round=false, reuse=true)
     debug_assert(child.laid_out_at() == laid, "the fixed-width child is reused, not laid again")
     debug_assert(measures[0] == initial, "and its leaf is not measured again")

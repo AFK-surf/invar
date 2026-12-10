@@ -44,7 +44,7 @@ fn Tree::along_row_at(self : Tree, at : Int) -> Bool {
   let p = self.column_of(at)
   guard p >= 0 else { return false }
   let ps = self.nodes[p].flex.style
-  guard ps.direction == flex::FlexDirection::Row && ps.wrap() == flex::FlexWrap::NoWrap else { return false }
+  guard ps.direction == flex::FlexDirection::Row && ps.wrap == flex::FlexWrap::NoWrap else { return false }
   // (the row's own item holding it: the slot holding it there, or it)
   let mut item = at
   while item >= 0 && self.nodes[item].parent != p {
@@ -85,7 +85,7 @@ fn Tree::in_row_with_siblings(self : Tree, at : Int) -> Bool {
       item = self.nodes[item].parent
     }
     if ps.direction == flex::FlexDirection::Row {
-      guard ps.wrap() == flex::FlexWrap::NoWrap else { return false }
+      guard ps.wrap == flex::FlexWrap::NoWrap else { return false }
       for k in self.nodes[p].kids() {
         if k != item && self.takes_room(k) {
           return true
@@ -120,7 +120,7 @@ fn Tree::makes_way(self : Tree, at : Int) -> Bool {
 /// its width along a row it makes its way along, else its height.
 fn Tree::along_now(self : Tree, at : Int, at_ms : Double) -> Double {
   let n = self.nodes[at]
-  match (n.bit(node_coming), flex::come_state(n.flex.style, at_ms)) {
+  match (n.coming, flex::come_state(n.flex.style, at_ms)) {
     (true, Some((h, _))) => h
     _ => if self.along_row_at(at) { n.flex.width } else { n.flex.height }
   }

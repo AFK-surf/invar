@@ -48,26 +48,6 @@ node_structure_own | node_structure_synced | node_each_row | node_grow_said
 let content_flags : Int = content_ready | content_draws_any | content_seen |
 content_focused | content_clips_self | (3 << content_clips_way_shift) | content_cached
 
-// Node's `bits`: one each of what a node says yes or no to (Node::bit, set_bit)
-let node_leave_told : Int = 1
-let node_boxes_due : Int = 2
-let node_hosted : Int = 4
-let node_look_due : Int = 8
-let node_place_due : Int = 16
-let node_placed : Int = 32
-let node_out : Int = 64
-let node_coming : Int = 128
-let node_inert : Int = 256
-
-fn Node::bit(self : Node, b : Int) -> Bool {
-  (self.bits & b) != 0
-}
-
-fn Node::set_bit(self : Node, b : Int, value : Bool) -> Unit {
-  self.bits = if value { self.bits | b } else { self.bits & b.lnot() }
-}
-
-///|
 fn Node::draw_flag(self : Node, flag : Int) -> Bool {
   (self.draw_flags & flag) != 0
 }
@@ -178,7 +158,7 @@ fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content 
     runs_marks: n.look.extra_part.runs_marks,
     shadow: n.look.extra_part.shadow,
     halo: n.look.extra_part.halo,
-    hosted: n.bit(node_hosted),
+    hosted: n.hosted,
     clips: n.look.clips(),
     clips_self: n.draw_flag(content_clips_self),
     clips_way: (n.draw_flags >> content_clips_way_shift) & 3,
@@ -1115,14 +1095,14 @@ fn LookImage::holds_defaults(self : LookImage) -> Bool {
 ///|
 fn dead_flex_untouched() -> Bool {
   let box = dead_flex_node
-  !box.room() &&
-  !box.holds_gone() &&
-  box.dirty() &&
-  !box.p_ok() &&
+  !box.room &&
+  !box.holds_gone &&
+  box.dirty &&
+  !box.p_ok &&
   !box.left_out() &&
   box.laid_out_at() == -1 &&
   box.cache_gen == -1 &&
-  box.pre_gen() == -1 &&
+  box.pre_gen == -1 &&
   box.cache.length() == 0 &&
   box.pre.is_empty() &&
   box.children.is_empty() &&
@@ -1142,21 +1122,21 @@ fn flex_style_has_defaults(style : flex::Style) -> Bool {
   style.display == fresh.display &&
   style.position == fresh.position &&
   style.direction == fresh.direction &&
-  style.wrap() == fresh.wrap() &&
+  style.wrap == fresh.wrap &&
   style.justify == fresh.justify &&
   style.align_items == fresh.align_items &&
   style.align_self == fresh.align_self &&
-  style.align_content() == fresh.align_content() &&
+  style.align_content == fresh.align_content &&
   style.grow == fresh.grow &&
   style.shrink == fresh.shrink &&
-  style.aspect() == fresh.aspect() &&
-  style.overflow() == fresh.overflow() &&
-  style.drop() == fresh.drop() &&
-  style.fits() == fresh.fits() &&
-  style.one_of() == fresh.one_of() &&
-  style.stretch_past_max() == fresh.stretch_past_max() &&
-  style.fit_need().to_bits() == fresh.fit_need().to_bits() &&
-  style.soft_min().to_bits() == fresh.soft_min().to_bits() &&
+  style.aspect == fresh.aspect &&
+  style.overflow == fresh.overflow &&
+  style.drop == fresh.drop &&
+  style.fits == fresh.fits &&
+  style.one_of == fresh.one_of &&
+  style.stretch_past_max == fresh.stretch_past_max &&
+  style.fit_need.to_bits() == fresh.fit_need.to_bits() &&
+  style.soft_min.to_bits() == fresh.soft_min.to_bits() &&
   style.get_basis() == fresh.get_basis() &&
   style.get_width() == fresh.get_width() &&
   style.get_height() == fresh.get_height() &&
@@ -1213,7 +1193,6 @@ fn flex_style_has_defaults(style : flex::Style) -> Bool {
 /// into one): checked as a tree is let go, in tests and dev builds.
 fn shared_defaults_untouched() -> Bool {
   no_kids.length() == 0 &&
-  flex::shared_empties_untouched() &&
   dead_flex_untouched() &&
   !no_node_input.owned &&
   no_node_input.holds_defaults() &&

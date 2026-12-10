@@ -9,7 +9,7 @@ pub fn Tree::words_beside_faults(self : Tree) -> Array[String] {
   let out : Array[String] = []
   for at in 0..<self.nodes.length() {
     let n = self.nodes[at]
-    if !n.live || !n.flex.has_measure() || n.flex.room() || n.flex.children.is_empty() || !n.flex.holds_in_flow() {
+    if !n.live || !n.flex.has_measure() || n.flex.room || n.flex.children.is_empty() || !n.flex.holds_in_flow() {
       continue
     }
     let id = NodeId::{ at: at, gen: n.gen }

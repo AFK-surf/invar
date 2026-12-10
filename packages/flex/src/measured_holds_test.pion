@@ -10,7 +10,7 @@ fn mh_check(cond : Bool, msg : String) -> Unit {
 /// A node measured as `w` × `h` (as wide as it is offered where that is less), telling its baseline at `base`.
 fn mh_words(w : Double, h : Double, base : Double) -> Node {
   let n = Node::new()
-  n.set_measure(Some(fn(width : Double, wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+  n.measure = Some(fn(width : Double, wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
     let fw = match wm {
       MeasureMode::Exactly => width
       MeasureMode::AtMost => if width < w { width } else { w }
@@ -18,7 +18,7 @@ fn mh_words(w : Double, h : Double, base : Double) -> Node {
     }
     first_line_told(base, h / 2.0)
     (fw, h)
-  }))
+  })
   n
 }
 

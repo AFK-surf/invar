@@ -15,7 +15,7 @@ test "soft_min: one line of words holding only what lies over them gives way as 
           }
           w.words("Crowded words", look=WordsLook::of(12.0, line=16.0, wrap=false)) |> ignore
         })
-        soft.push(w.tree.nodes[w.at].flex.style.soft_min())
+        soft.push(w.tree.nodes[w.at].flex.style.soft_min)
       })
       |> ignore
     })

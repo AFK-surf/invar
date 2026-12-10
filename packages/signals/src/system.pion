@@ -53,35 +53,16 @@ struct NodeSlot {
   mut subs : Int
   mut subs_tail : Int
   mut flags : Int
-  // its kind (kind_signal and the others) in the low four bits, and its yes-or-no states above them (slot_holds,
-  // slot_broadcast, slot_alive: NodeSlot::bit): fields of their own took a word each
-  mut kb : Int
+  mut kind : Int
   mut effect_fn : Option[() -> Option[() -> Unit]]
   mut watch_id : Int
   mut update_fn : Option[(Int) -> Bool]
   mut cleanup : Option[() -> Unit]
   mut on_dispose : Option[() -> Unit]
   mut on_free : Option[() -> Unit]
-}
-
-let slot_kind_mask : Int = 15
-let slot_holds : Int = 16
-let slot_broadcast : Int = 32
-let slot_alive : Int = 64
-
-///|
-fn NodeSlot::kind(self : NodeSlot) -> Int {
-  self.kb & slot_kind_mask
-}
-
-///|
-fn NodeSlot::bit(self : NodeSlot, b : Int) -> Bool {
-  (self.kb & b) != 0
-}
-
-///|
-fn NodeSlot::set_bit(self : NodeSlot, b : Int, value : Bool) -> Unit {
-  self.kb = if value { self.kb | b } else { self.kb & b.lnot() }
+  mut holds : Bool
+  mut broadcast : Bool
+  mut alive : Bool
 }
 
 struct WatchSlot {
@@ -217,13 +198,16 @@ fn alloc_node(
       s.subs = -1
       s.subs_tail = -1
       s.flags = flags
-      s.kb = kind | slot_alive
+      s.kind = kind
       s.effect_fn = effect_fn
       s.watch_id = watch_id
       s.update_fn = update_fn
       s.cleanup = None
       s.on_dispose = None
       s.on_free = None
+      s.holds = false
+      s.broadcast = false
+      s.alive = true
       id
     }
     None => {
@@ -235,13 +219,16 @@ fn alloc_node(
         subs: -1,
         subs_tail: -1,
         flags,
-        kb: kind | slot_alive,
+        kind,
         effect_fn,
         watch_id,
         update_fn,
         cleanup: None,
         on_dispose: None,
         on_free: None,
+        holds: false,
+        broadcast: false,
+        alive: true,
       })
       id
     }
@@ -250,11 +237,11 @@ fn alloc_node(
 
 fn free_node(id : Int) -> Unit {
   let s = g.nodes[id]
-  if !s.bit(slot_alive) {
+  if !s.alive {
     return
   }
-  s.set_bit(slot_alive, false)
-  s.set_bit(slot_broadcast, false)
+  s.alive = false
+  s.broadcast = false
   s.flags = flag_none
   s.deps = -1
   s.deps_tail = -1
@@ -266,14 +253,14 @@ fn free_node(id : Int) -> Unit {
   s.cleanup = None
   s.on_dispose = None
   s.on_free = None
-  s.set_bit(slot_holds, false)
+  s.holds = false
   g.live_nodes -= 1
   g.free_nodes.push(id)
 }
 
 fn release_node_slot(id : Int, expected_gen : Int) -> Unit {
   let s = g.nodes[id]
-  if !s.bit(slot_alive) || s.gen != expected_gen || (s.kind() != kind_signal && s.kind() != kind_computed) || s.subs >= 0 || s.deps >= 0 {
+  if !s.alive || s.gen != expected_gen || (s.kind != kind_signal && s.kind != kind_computed) || s.subs >= 0 || s.deps >= 0 {
     return
   }
   let on_free = s.on_free
@@ -349,7 +336,7 @@ fn node_handle(id : Int) -> ReactiveNode {
 fn link_nodes(dep : Int, sub : Int, version : Int) -> Unit {
   let dep_slot = g.nodes[dep]
   let sub_slot = g.nodes[sub]
-  if dep_slot.bit(slot_holds) && !sub_slot.bit(slot_holds) {
+  if dep_slot.holds && !sub_slot.holds {
     holds_up(sub)
   }
   let prev_dep = sub_slot.deps_tail
@@ -386,11 +373,11 @@ fn link_nodes(dep : Int, sub : Int, version : Int) -> Unit {
 
 fn holds_up(node_id : Int) -> Unit {
   let slot = g.nodes[node_id]
-  slot.set_bit(slot_holds, true)
+  slot.holds = true
   let mut l = slot.subs
   while l >= 0 {
     let sub_id = g.links[l].sub
-    if !g.nodes[sub_id].bit(slot_holds) {
+    if !g.nodes[sub_id].holds {
       holds_up(sub_id)
     }
     l = g.links[l].next_sub
@@ -409,7 +396,7 @@ fn unlink_edge(link_id : Int, sub : Int) -> Int {
   let prev_sub = l.prev_sub
   free_link(link_id)
 
-  if sub >= 0 && g.nodes[sub].bit(slot_alive) {
+  if sub >= 0 && g.nodes[sub].alive {
     let sub_slot = g.nodes[sub]
     if next_dep >= 0 {
       debug_assert(g.links[next_dep].alive, "unlink_edge: next_dep link must be alive")
@@ -425,7 +412,7 @@ fn unlink_edge(link_id : Int, sub : Int) -> Int {
     }
   }
 
-  if dep >= 0 && g.nodes[dep].bit(slot_alive) {
+  if dep >= 0 && g.nodes[dep].alive {
     let dep_slot = g.nodes[dep]
     if next_sub >= 0 {
       debug_assert(g.links[next_sub].alive, "unlink_edge: next_sub link must be alive")
@@ -455,7 +442,7 @@ fn propagate(start : Int, inner_write : Bool) -> Unit {
   let mut link_id = start
   let mut link_gen = g.links[start].gen
   let start_dep = g.links[start].dep
-  let mut cur_broadcast = start_dep >= 0 && g.nodes[start_dep].bit(slot_alive) && g.nodes[start_dep].bit(slot_broadcast)
+  let mut cur_broadcast = start_dep >= 0 && g.nodes[start_dep].alive && g.nodes[start_dep].broadcast
   let mut next = g.links[start].next_sub
   let mut next_gen = if next >= 0 { g.links[next].gen } else { 0 }
   let mut next_broadcast = cur_broadcast
@@ -464,7 +451,7 @@ fn propagate(start : Int, inner_write : Bool) -> Unit {
   while true {
     if link_id >= 0 && g.links[link_id].alive && g.links[link_id].gen == link_gen {
       let sub = g.links[link_id].sub
-      if sub >= 0 && g.nodes[sub].bit(slot_alive) {
+      if sub >= 0 && g.nodes[sub].alive {
         let sub_slot = g.nodes[sub]
         let sub_gen = sub_slot.gen
         let mut flags = sub_slot.flags
@@ -493,10 +480,10 @@ fn propagate(start : Int, inner_write : Bool) -> Unit {
             exempt_woken += g.queued_length - before_q
           }
         }
-        if (flags & flag_mutable) != 0 && g.nodes[sub].bit(slot_alive) && g.nodes[sub].gen == sub_gen {
+        if (flags & flag_mutable) != 0 && g.nodes[sub].alive && g.nodes[sub].gen == sub_gen {
           let sub_subs = g.nodes[sub].subs
           if sub_subs >= 0 && g.links[sub_subs].alive {
-            let child_broadcast = cur_broadcast || sub_slot.bit(slot_broadcast)
+            let child_broadcast = cur_broadcast || sub_slot.broadcast
             link_id = sub_subs
             link_gen = g.links[sub_subs].gen
             cur_broadcast = child_broadcast
@@ -549,7 +536,7 @@ fn propagate(start : Int, inner_write : Bool) -> Unit {
       Some(f) => f
       None => (-1, 0)
     }
-    if n >= 0 && g.nodes[n].bit(slot_alive) && g.nodes[n].gen == n_gen {
+    if n >= 0 && g.nodes[n].alive && g.nodes[n].gen == n_gen {
       let ns = g.nodes[n]
       if (ns.flags & (flag_pending | flag_dirty)) != 0 {
         ns.flags = ns.flags | flag_recursed
@@ -584,8 +571,8 @@ enum CheckDirty {
 fn abort_check_dirty(depth : Int, start_sub : Int, start_sub_gen : Int) -> CheckDirty {
   unwind_check_frames(depth)
   // Fail-open when start_sub is still alive (graph mutated mid-check); return Clean if start_sub itself was disposed.
-  if start_sub >= 0 && g.nodes[start_sub].bit(slot_alive) && g.nodes[start_sub].gen == start_sub_gen &&
-  (g.nodes[start_sub].flags & flag_dispose_after_update) == 0 && g.nodes[start_sub].flags != 0 {
+  if start_sub >= 0 && g.nodes[start_sub].alive && g.nodes[start_sub].gen == start_sub_gen &&
+    (g.nodes[start_sub].flags & flag_dispose_after_update) == 0 && g.nodes[start_sub].flags != 0 {
     CheckDirty::Dirty
   } else {
     CheckDirty::Clean
@@ -593,7 +580,7 @@ fn abort_check_dirty(depth : Int, start_sub : Int, start_sub_gen : Int) -> Check
 }
 
 fn check_dirty(start : Int, start_sub : Int) -> CheckDirty {
-  if start < 0 || start_sub < 0 || !g.links[start].alive || !g.nodes[start_sub].bit(slot_alive) {
+  if start < 0 || start_sub < 0 || !g.links[start].alive || !g.nodes[start_sub].alive {
     return CheckDirty::Clean
   }
   let start_sub_gen = g.nodes[start_sub].gen
@@ -606,11 +593,11 @@ fn check_dirty(start : Int, start_sub : Int) -> CheckDirty {
   let mut recursed = false
   while true {
     if link_id < 0 || !g.links[link_id].alive || g.links[link_id].gen != link_gen ||
-    sub < 0 || !g.nodes[sub].bit(slot_alive) || g.nodes[sub].gen != sub_gen || g.links[link_id].sub != sub {
+      sub < 0 || !g.nodes[sub].alive || g.nodes[sub].gen != sub_gen || g.links[link_id].sub != sub {
       return abort_check_dirty(check_depth, start_sub, start_sub_gen)
     }
     let dep = g.links[link_id].dep
-    if dep < 0 || !g.nodes[dep].bit(slot_alive) {
+    if dep < 0 || !g.nodes[dep].alive {
       return abort_check_dirty(check_depth, start_sub, start_sub_gen)
     }
     let dep_gen = g.nodes[dep].gen
@@ -619,13 +606,13 @@ fn check_dirty(start : Int, start_sub : Int) -> CheckDirty {
       dirty = true
     } else if (flags & (flag_mutable | flag_dirty)) == (flag_mutable | flag_dirty) {
       if update_node(dep) {
-        let subs = if g.nodes[dep].bit(slot_alive) && g.nodes[dep].gen == dep_gen { g.nodes[dep].subs } else { -1 }
+        let subs = if g.nodes[dep].alive && g.nodes[dep].gen == dep_gen { g.nodes[dep].subs } else { -1 }
         if subs >= 0 && g.links[subs].alive && g.links[subs].next_sub >= 0 {
           shallow_propagate(subs)
         }
         dirty = true
       }
-      if !g.nodes[sub].bit(slot_alive) || g.nodes[sub].gen != sub_gen {
+      if !g.nodes[sub].alive || g.nodes[sub].gen != sub_gen {
         return abort_check_dirty(check_depth, start_sub, start_sub_gen)
       }
     } else if (flags & (flag_mutable | flag_pending)) == (flag_mutable | flag_pending) {
@@ -666,15 +653,15 @@ fn check_dirty(start : Int, start_sub : Int) -> CheckDirty {
         None => return CheckDirty::Clean
       }
       if dirty {
-        let subs = if sub >= 0 && g.nodes[sub].bit(slot_alive) && g.nodes[sub].gen == sub_gen { g.nodes[sub].subs } else { -1 }
+        let subs = if sub >= 0 && g.nodes[sub].alive && g.nodes[sub].gen == sub_gen { g.nodes[sub].subs } else { -1 }
         if subs < 0 {
           dirty = false
         } else if update_node(sub) {
-          let subs_after = if g.nodes[sub].bit(slot_alive) && g.nodes[sub].gen == sub_gen { g.nodes[sub].subs } else { -1 }
+          let subs_after = if g.nodes[sub].alive && g.nodes[sub].gen == sub_gen { g.nodes[sub].subs } else { -1 }
           if subs_after >= 0 && g.links[subs_after].alive && g.links[subs_after].next_sub >= 0 {
             shallow_propagate(subs_after)
           }
-          if psub < 0 || !g.nodes[psub].bit(slot_alive) || g.nodes[psub].gen != psub_gen {
+          if psub < 0 || !g.nodes[psub].alive || g.nodes[psub].gen != psub_gen {
             return abort_check_dirty(check_depth, start_sub, start_sub_gen)
           }
           link_id = pl
@@ -684,11 +671,11 @@ fn check_dirty(start : Int, start_sub : Int) -> CheckDirty {
           continue
         }
         dirty = false
-      } else if !recursed && sub >= 0 && g.nodes[sub].bit(slot_alive) && g.nodes[sub].gen == sub_gen {
+      } else if !recursed && sub >= 0 && g.nodes[sub].alive && g.nodes[sub].gen == sub_gen {
         g.nodes[sub].flags = g.nodes[sub].flags & bit_not(flag_pending)
       }
       if pl < 0 || !g.links[pl].alive || g.links[pl].gen != pl_gen ||
-      psub < 0 || !g.nodes[psub].bit(slot_alive) || g.nodes[psub].gen != psub_gen {
+        psub < 0 || !g.nodes[psub].alive || g.nodes[psub].gen != psub_gen {
         return abort_check_dirty(check_depth, start_sub, start_sub_gen)
       }
       link_id = pl
@@ -706,7 +693,7 @@ fn check_dirty(start : Int, start_sub : Int) -> CheckDirty {
     if to_top {
       continue
     }
-    if dirty && sub >= 0 && g.nodes[sub].bit(slot_alive) && g.nodes[sub].gen == start_sub_gen && g.nodes[sub].flags != 0 {
+    if dirty && sub >= 0 && g.nodes[sub].alive && g.nodes[sub].gen == start_sub_gen && g.nodes[sub].flags != 0 {
       return CheckDirty::Dirty
     } else if recursed {
       return CheckDirty::HoldPending
@@ -727,7 +714,7 @@ fn shallow_propagate(start : Int) -> Unit {
     let next_id = g.links[link_id].next_sub
     let next_gen = if next_id >= 0 { g.links[next_id].gen } else { 0 }
     let sub = g.links[link_id].sub
-    if sub >= 0 && g.nodes[sub].bit(slot_alive) {
+    if sub >= 0 && g.nodes[sub].alive {
       let flags = g.nodes[sub].flags
       if (flags & (flag_pending | flag_dirty)) == flag_pending {
         g.nodes[sub].flags = flags | flag_dirty

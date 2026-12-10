@@ -264,7 +264,7 @@ fn Tree::near_said_at(self : Tree, n : Node, id : NodeId, cw : Double, ch : Doub
   if x < x0 - least || x >= x1 + least || y < y0 - least || y >= y1 + least || !press_small(x0, y0, x1, y1, least) {
     return
   }
-  if n.input.bit(input_points) || n.bit(node_hosted) || n.input.takes is Some(_) || n.as_drawn() {
+  if n.input.bit(input_points) || n.hosted || n.input.takes is Some(_) || n.as_drawn() {
     return
   }
   if self.pressless_at(id.at) {

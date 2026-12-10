@@ -587,7 +587,7 @@ fn Tree::hang_of(self : Tree, at : Int) -> (Double, Double, Double, Double) {
   let walk : Array[Int] = if n.look.clips() { [] } else { n.kids().copy() }
   while walk.pop() is Some(k) {
     let m = self.nodes[k]
-    guard m.live && !m.bit(node_out) else { continue }
+    guard m.live && !m.out else { continue }
     if !m.slot && m.lw > 0.0 && m.lh > 0.0 {
       let (kx, ky, _, ks) = self.projected(k, drawn=true)
       hang = (dmax(hang.0, x - kx), dmax(hang.1, y - ky), dmax(hang.2, kx + m.lw * ks - x1), dmax(hang.3, ky + m.lh * ks - y1))
@@ -607,7 +607,7 @@ fn Tree::rides_said_way(self : Tree, at : Int) -> Bool {
   let mut p = at
   while p >= 0 {
     let n = self.nodes[p]
-    if n.live && n.bit(node_coming) && (collections::ordered_map_contains_mapkey(self.come_ways_lead, p) || (n.input.bit(input_list_key_way) && n.flex.style.come_spec() is Some(_))) {
+    if n.live && n.coming && (collections::ordered_map_contains_mapkey(self.come_ways_lead, p) || (n.input.bit(input_list_key_way) && n.flex.style.come_spec() is Some(_))) {
       return true
     }
     // (or a page's list's block on its one way (`flips`, Tree's flip_rows): drawn off where it is laid out as that way
@@ -1071,7 +1071,7 @@ fn Tree::stays_end(self : Tree, id : String) -> Option[Int] {
   guard collections::ordered_map_get_mapkey(self.shared_stays, id) is Some(all) else { return Option::None }
   for at in all {
     let n = self.nodes[at]
-    guard n.live && n.bit(node_placed) && self.attached(at) else { continue }
+    guard n.live && n.placed && self.attached(at) else { continue }
     let (x, y, _, s) = self.projected(at, drawn=true)
     let (w, h) = (n.lw * s, n.lh * s)
     let (bx0, by0, bx1, by1) = self.stays_bounds(at)
@@ -1507,7 +1507,7 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
       }
     }
     if idx != at && m.look.clips() {
-      let clips_self = m.look.clips() && m.bit(node_coming) && !m.motion.come_uncut
+      let clips_self = m.look.clips() && m.coming && !m.motion.come_uncut
       let way = if m.motion.clips_said {
         if m.motion.clips_down {
           1
@@ -1515,7 +1515,7 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
           0
         }
         // clip horizontally (way=2) for any active come_across resize as well as along_row slots
-      } else if (m.bit(node_coming) && m.flex.style.come_across()) || self.along_row_at(idx) {
+      } else if (m.coming && m.flex.style.come_across()) || self.along_row_at(idx) {
         2
       } else if m.motion.come_open_top {
         3
@@ -1730,7 +1730,7 @@ fn Tree::departs_leaving(self : Tree, v : View) -> Unit {
 fn Tree::departs_of(self : Tree, v : View) -> Array[Int] {
   let found : Array[Int] = []
   self.shared_in(v.at, found)
-  collections::arr_filter(found, fn(at) { self.nodes[at].bit(node_placed) })
+  collections::arr_filter(found, fn(at) { self.nodes[at].placed })
 }
 
 ///|
@@ -3315,7 +3315,7 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
   }, None => break } } }
   guard feet.length() > 0 else { return }
   { let iter_2 = collections::ordered_map_iter_lazy(resized.copy()); while true { match (iter_2.next)() { Some((at, t)) => {
-    guard t == cause && self.nodes[at].live && self.nodes[at].bit(node_coming) else { continue }
+    guard t == cause && self.nodes[at].live && self.nodes[at].coming else { continue }
     let st = self.nodes[at].flex.style
     guard st.come_at() == t else { continue }
     let mut p = at

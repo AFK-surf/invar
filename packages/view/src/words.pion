@@ -1204,11 +1204,11 @@ pub fn View::wraps(self : View, into lines : Live[Option[Double]], reverse? : Bo
     n.set_line_gap(lines)
     match lines {
       Some(g) => {
-        st.set_wrap(if reverse { .WrapReverse } else { .Wrap })
+        st.wrap = if reverse { .WrapReverse } else { .Wrap }
         st.set_gap_row(.Pt(g))
       }
       Option::None => {
-        st.set_wrap(.NoWrap)
+        st.wrap = .NoWrap
         // (one line: its gap's, the same both ways)
         st.set_gap_row(st.get_gap_col())
       }
@@ -1264,7 +1264,7 @@ pub fn View::min_height_share(self : View, into share : Live[Option[Double]], lo
 /// open worked out from the other (a picture laid out as wide as it is given, as tall as it is drawn then). Layout's.
 
 pub fn View::aspect(self : View, into wide_for_tall : Live[Double], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Aspect, wide_for_tall, .Layout, fn(a) { self.tree.nodes[self.at].flex.style.set_aspect(a) })
+  self.bind(loc=loc, .Aspect, wide_for_tall, .Layout, fn(a) { self.tree.nodes[self.at].flex.style.aspect = a })
   self
 }
 
@@ -1292,7 +1292,7 @@ pub fn View::gone_empty(self : View, into on : Live[Bool], loc~ : String = "") -
         at = self.tree.nodes[at].parent
       }
       if at >= 0 {
-        self.tree.nodes[at].flex.set_holds_gone(true)
+        self.tree.nodes[at].flex.holds_gone = true
       }
     }
   })

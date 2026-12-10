@@ -232,7 +232,7 @@ pub fn Tree::press_boxes(self : Tree) -> Array[(NodeId, (Double, Double, Double,
   self.each_drawn_nodes_in_order(fn(_, _, node_at, cx, cy, alpha, s, _, _) {
     let n = nodes[node_at]
     if alpha <= 0.01 ||
-    n.bit(node_hosted) ||
+    n.hosted ||
     (n.input.bit(input_points) && n.input.hold_only is Option::None) ||
     (n.input.on_press is Option::None && n.input.on_drag is Option::None) ||
     n.input.bit(input_as_ground) ||

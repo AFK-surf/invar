@@ -224,7 +224,7 @@ fn dp_verify_tree(t : Tree, label : String) -> Unit {
   })
   let mut wi = 0
   t.each_drawn_words_scaled(
-    fn(id) { t.nodes[id.at].bit(node_hosted) },
+    fn(id) { t.nodes[id.at].hosted },
     fn(id, x, y, w, h, a, s, words, words_look, words_breaks) {
       dp_assert(wi < ref_words.length(), label + ": each_drawn_words_scaled overflow")
       let r = ref_words[wi]
@@ -257,7 +257,7 @@ fn dp_verify_tree(t : Tree, label : String) -> Unit {
     },
     draws_at=fn(at, _, _) {
       let n = t.nodes[at]
-      n.look.words != "" || n.bit(node_hosted)
+      n.look.words != "" || n.hosted
     },
   )
   dp_assert(ihi == ref_ih.length(), label + ": each_drawn_id_hosted count mismatch")

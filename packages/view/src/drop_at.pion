@@ -44,7 +44,7 @@ fn Tree::node_draws_at(self : Tree, at : Int) -> Bool {
       ext.glass is Some(_) ||
       ext.blur > 0.0 ||
       ext.shadow.0 > 0.0 ||
-      n.bit(node_hosted)
+      n.hosted
     }
   }
 }
@@ -69,7 +69,7 @@ pub fn Tree::drop_at(self : Tree, x : Double, y : Double) -> Option[DropOn] {
     if n.input.hold_only is Some(_) || self.pressless_own_at(cid.at) {
       return false
     }
-    if n.bit(node_hosted) {
+    if n.hosted {
       // (an old view's own modal layers are its own to say, as it says the point is its own: only the tree's keep it)
       let lx = (x - cx) / s
       let ly = (y - cy) / s

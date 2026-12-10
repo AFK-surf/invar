@@ -530,7 +530,7 @@ fn Tree::inputs_down(self : Tree, at : Int, above : Bool) -> Unit {
   let n = self.nodes[at]
   guard n.live else { return }
   self.work.inputs_walked += 1
-  let off = above || n.left_at >= 0.0 || n.bit(node_inert) || n.bit(node_out) || n.input.bones != 0L
+  let off = above || n.left_at >= 0.0 || n.inert || n.out || n.input.bones != 0L
   match n.input.input_cell {
     Some(s) => s.set(!off)
     Option::None => ()
@@ -872,8 +872,8 @@ fn tree_focus_order_walk(out_cap : Array[FocusAt], self_cap : Tree, at : Int) ->
   if !n.live {
     return
   }
-  if (n.bit(node_hosted) || (n.input.bit(input_focusable) && n.input.bit(input_focus_tab))) && self_cap.keys_at(at) {
-    out_cap.push(FocusAt::{ id: NodeId::{ at: at, gen: n.gen }, hosted: n.bit(node_hosted), keys: n.input.focus_keys })
+  if (n.hosted || (n.input.bit(input_focusable) && n.input.bit(input_focus_tab))) && self_cap.keys_at(at) {
+    out_cap.push(FocusAt::{ id: NodeId::{ at: at, gen: n.gen }, hosted: n.hosted, keys: n.input.focus_keys })
   }
   for k in self_cap.kids_in_order(at) {
     tree_focus_order_walk(out_cap, self_cap, k)

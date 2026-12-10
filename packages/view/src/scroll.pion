@@ -1220,7 +1220,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   }
   // (what it holds laid out as tall as it is, whatever room it has: its content's own height, as CSS's overflow scroll
   // has it)
-  self.tree.nodes[self.at].flex.style.set_overflow(flex::Overflow::Scroll)
+  self.tree.nodes[self.at].flex.style.overflow = flex::Overflow::Scroll
   self.tree.soft_min_applied(self.at)
   self.tree.layout_marked_at(self.at)
   // (how far it can go and how big it shows what it holds, worked out as it is laid out, in that same layout: what it
@@ -1399,8 +1399,8 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   }
   match self.live() {
     Some(n) => {
-      n.flex.set_room(true)
-      n.flex.set_measure(Some(fn(w, wm, h, hm) {
+      n.flex.room = true
+      n.flex.measure = Some(fn(w, wm, h, hm) {
         guard inner.v is Some(held) && held.alive() else { return (0.0, 0.0) }
         let performing = flex::performing()
         let marked = tree.in_room(me, fn() {
@@ -1477,7 +1477,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           }
         })
         (if marked { 1.0 } else { 0.0 }, 0.0)
-      }))
+      })
     }
     Option::None => ()
   }

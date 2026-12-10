@@ -504,7 +504,7 @@ pub struct SaidPass {
 /// what a column scrolls (one hosting an old view never: what that old view says is read out in its place).
 fn Tree::said_entry_at(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
-  if n.bit(node_hosted) || at == 0 {
+  if n.hosted || at == 0 {
     return false
   }
   n.input.said is Some(_) || (n.parent >= 0 && self.nodes[n.parent].scroll_held == at)
@@ -660,7 +660,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     let i : collections::Cell[Int] = collections::Cell::{ v: at }
     while i.v >= 0 {
       let m = self.nodes[i.v]
-      if !m.live || m.bit(node_out) || m.input.bit(input_said_hidden) || m.left_at >= 0.0 || m.input.bones != 0L {
+      if !m.live || m.out || m.input.bit(input_said_hidden) || m.left_at >= 0.0 || m.input.bones != 0L {
         return false
       }
       i.v = m.parent
@@ -760,12 +760,12 @@ fn said_order_walk_fast(
   // (left out of its row: none of it read out, Tree::out_at; nor where it is said to be laid out nowhere now
   // (View::laid_nowhere), as what it says is as of now, before the layout that leaves it out: never what it says now
   // where it was laid out before)
-  if !n.live || n.bit(node_out) || n.flex.style.display == flex::DisplayNone {
+  if !n.live || n.out || n.flex.style.display == flex::DisplayNone {
     return
   }
   // (leaving, or in its bones: none of it read out, View::bones)
   let hid = hid || n.input.bit(input_said_hidden) || n.left_at >= 0.0 || n.input.bones != 0L
-  let cur_pressless_own = pressless_own || n.left_at >= 0.0 || n.bit(node_inert) || n.input.bones != 0L
+  let cur_pressless_own = pressless_own || n.left_at >= 0.0 || n.inert || n.input.bones != 0L
   let cur_in_modal = in_modal || at == modal_at
   let cur_fast = fast_proj && n.motion.lift is Option::None
   let mut cur_x = px
@@ -786,7 +786,7 @@ fn said_order_walk_fast(
   }
   let mut next_parent = parent
   let mut next_depth = depth
-  if n.input.said is Some(_) || n.bit(node_hosted) {
+  if n.input.said is Some(_) || n.hosted {
     let id = NodeId::{ at: at, gen: n.gen }
     let rect = if anc_out {
       (0.0, 0.0, 0.0, 0.0)
@@ -794,13 +794,13 @@ fn said_order_walk_fast(
       if n.content_ready() {
         let (w, h) = n.content_size()
         if cur_fast {
-          if n.bit(node_hosted) {
+          if n.hosted {
             (cur_x, cur_y, w * cur_s, h * cur_s)
           } else {
             (cur_dx, cur_dy, w * cur_s, h * cur_s)
           }
         } else {
-          let (rx, ry, _ra, rs) = self.projected(at, drawn=!n.bit(node_hosted))
+          let (rx, ry, _ra, rs) = self.projected(at, drawn=!n.hosted)
           (rx, ry, w * rs, h * rs)
         }
       } else {
@@ -815,7 +815,7 @@ fn said_order_walk_fast(
     out.push(SaidNode::{
       id: id,
       said: n.input.said,
-      hosted: n.bit(node_hosted),
+      hosted: n.hosted,
       allowed: allowed,
       hidden: hid,
       disabled: !allowed || cur_pressless_own,
@@ -909,13 +909,13 @@ fn words_within_walk_fast(
   }
   for k in self.kids_in_order(at) {
     let kn = self.nodes[k]
-    if !kn.live || kn.bit(node_out) || kn.input.bit(input_said_hidden) || kn.left_at >= 0.0 || kn.input.bones != 0L {
+    if !kn.live || kn.out || kn.input.bit(input_said_hidden) || kn.left_at >= 0.0 || kn.input.bones != 0L {
       continue
     }
     match kn.input.said {
       Some(s) if s.label != "" => put(s.label)
       _ =>
-      if kn.bit(node_hosted) {
+      if kn.hosted {
         put(hosted(NodeId::{ at: k, gen: kn.gen }))
       } else {
         let k_can_draw = if at == 0 && kn.parent != 0 {
@@ -931,11 +931,11 @@ fn words_within_walk_fast(
 
 fn tree_said_pass_gather_one(read_cap_1 : (Int) -> Bool, self_cap_1 : Tree, k : Int, out : Array[SaidKid], crossed : signals::Ref[Bool]) -> Unit {
   let kn = self_cap_1.nodes[k]
-  if !kn.live || kn.bit(node_out) || kn.input.bit(input_said_hidden) || kn.left_at >= 0.0 || kn.input.bones != 0L {
+  if !kn.live || kn.out || kn.input.bit(input_said_hidden) || kn.left_at >= 0.0 || kn.input.bones != 0L {
     return
   }
   let id = NodeId::{ at: k, gen: kn.gen }
-  if kn.bit(node_hosted) {
+  if kn.hosted {
     out.push(SaidKid::Hosts(id))
     crossed.v = true
   } else if read_cap_1(k) {
@@ -949,7 +949,7 @@ fn tree_said_pass_gather_one(read_cap_1 : (Int) -> Bool, self_cap_1 : Tree, k : 
 
 fn tree_said_pass_walk(entry_cap : (Int, Option[NodeId], Double, Double, Double, Bool, Bool) -> Unit, known_cap : (NodeId) -> Bool, read_cap_2 : (Int) -> Bool, seen_cap : Int, self_cap_2 : Tree, sticks_any_cap : Bool, at : Int, parent : Option[NodeId], px : Double, py : Double, ps : Double, room_y : Double, room_s : Double, held_y : Double, held_s : Double, held_lh : Double, extra : Double, all : Bool, forced : Bool) -> Unit {
   let n = self_cap_2.nodes[at]
-  if !n.live || n.bit(node_out) || n.input.bit(input_said_hidden) || n.left_at >= 0.0 || n.input.bones != 0L {
+  if !n.live || n.out || n.input.bit(input_said_hidden) || n.left_at >= 0.0 || n.input.bones != 0L {
     return
   }
   // (nothing of it changed, nor what holds it: as the pass before found it)
@@ -1006,10 +1006,10 @@ fn tree_said_pass_walk(entry_cap : (Int, Option[NodeId], Double, Double, Double,
 
 fn tree_said_pass_says_any(self_cap_3 : Tree, k : Int) -> Bool {
   let n = self_cap_3.nodes[k]
-  if !n.live || n.bit(node_out) {
+  if !n.live || n.out {
     return false
   }
-  if n.input.said is Some(_) || n.bit(node_hosted) {
+  if n.input.said is Some(_) || n.hosted {
     return true
   }
   let kids = self_cap_3.kids_in_order(k)
