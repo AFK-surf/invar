@@ -14,8 +14,10 @@ import "collections"
 // none listens to (no ListPlace::on_sight) has nothing of it worked out or owed, at any moment. A key coming by data
 // on its way in is not seen whole, nor the list at its foot with all of it there whole, till that key is drawn whole:
 // at its way's end, told then once (its way's end a moment the hand is found again at); where it comes at once (an
-// answer's, an at_once list's, motion reduced), in the change (a chat
-// told a message read before its words showed). Where the list is (`at_foot`, `from_foot`) is as it lays out.
+// answer's, an at_once list's, motion reduced, a list whose keys move with no way set out), in the change, or where the
+// change has it not drawn yet, once the layout after it draws it whole (else a chat is told a message read before its
+// words show, or never told it read). Where the list is (`at_foot`, `from_foot`) is as it
+// lays out.
 
 ///|
 /// What a page's list (View::scrolls_window) has in sight, counted by its keys' blocks (its head and its foot never
