@@ -1285,11 +1285,14 @@ test "lg_slider_thumb_shadow_rest_to_held_matches_ios_and_never_drops_out" {
     // 1. Rest: the white knob has no stroke and exactly one soft shadow (iOS 27 UISlider), same in light and dark.
     debug_assert(slider_thumb_shadow_now(t) == Some(rest), "resting slider thumb must draw the rest shadow (dark=\{dark})")
     debug_assert(t.drawn_glass().length() == 0, "resting slider must emit 0 glass (dark=\{dark})")
+    let mut white_knobs = 0
     for d in t.drawn() {
       if d.ground == white && (d.w - slider_thumb_w).abs() < 0.5 && (d.h - slider_thumb_h).abs() < 0.5 {
+        white_knobs += 1
         debug_assert(d.edge.0 == 0.0, "resting white slider knob must have no stroke (dark=\{dark})")
       }
     }
+    debug_assert(white_knobs == 1, "expected exactly 1 resting white slider knob (dark=\{dark}, got \{white_knobs})")
     assert_apple_ui(t, label="slider rest shadow (dark=\{dark})")
     // 2. Press and hold: the shadow morphs monotonically into the held droplet's shadow, present on every frame.
     let sr = require_drawn(t, "Brightness", view::Role::Slider)
