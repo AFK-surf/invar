@@ -778,7 +778,14 @@ static void held_shown_now(void) {
 // What the frames presented since the last round owe the compositor waited for, and what was held shown then.
 static void frames_paced_with(void (*pace_fn)(void)) {
   if (win0_reveal == 2) mb_render_finish();
+  double t0 = mb_now_ms();
   pace_fn();
+  double waited = mb_now_ms() - t0;
+  // (the compositor's beat waited for longer than any frame should: said, with how long, as the present's is)
+  if (waited >= MB_WIN_SLOW_SAY_MS) {
+    fprintf(stderr, "win: pace slow ms=%.0f\n", waited);
+    fflush(stderr);
+  }
   held_shown_now();
 }
 
