@@ -1,0 +1,22 @@
+import "lg"
+import "ui"
+import "view"
+
+test "worker app renders with zero nested glass and zero scroll faults" {
+  let worker = ui::Worker::inline(fn(cmd : Cmd, emit : (Ev) -> Unit) -> Unit {
+    match cmd {
+      Cmd::Ping => emit(Ev::Pong("Pong!"))
+    }
+  })
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit { build_view(root, worker) },
+    w=640.0,
+    h=480.0,
+    scale=2.0,
+    theme=lg::ui_theme,
+  )
+  t.frame()
+  lg::assert_no_nested_glass(t, label="worker_app")
+  debug_assert(t.scroll_faults().length() == 0, "expected 0 scroll faults")
+  t.dispose()
+}

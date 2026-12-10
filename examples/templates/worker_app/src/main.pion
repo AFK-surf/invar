@@ -1,0 +1,24 @@
+import "host"
+import "lg"
+import "ui"
+import "view"
+
+pub fn handle_cmd(_world : World, cmd : Cmd, emit : (Ev) -> Unit) -> Unit {
+  match cmd {
+    Cmd::Ping => emit(Ev::Pong("Pong!"))
+  }
+}
+
+pub fn main(world : World) -> Int {
+  host::install()
+  ui::set_tree_theme(lg::ui_theme)
+  let (worker, ctx) : (ui::Worker[Cmd, Ev], ui::WorkerCtx[Cmd, Ev]) = ui::Worker::pair()
+  scope(world, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      ctx.run_loop(fn(cmd : Cmd, emit : (Ev) -> Unit) { handle_cmd(world, cmd, emit) })
+    })
+    ui::run("Invar Worker App", fn(root : view::View) { build_view(root, worker) })
+    worker.close()
+  })
+  0
+}

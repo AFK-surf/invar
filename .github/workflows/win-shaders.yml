@@ -296,12 +296,12 @@ jobs:
           '@
           . .\build_win_shaders\tests.ps1
 
-          # The builds share the runner with the two longest tests whose programs are cached (now pass1_warp_smoke and
-          # win_views_cookie_test, ~50 s each): those two start with the builds and nothing else starts here, so they run
-          # side by side, as on a run with nothing to build, instead of one here and one in the test step. The builds
-          # mostly wait rather than compute (job 149370119456: win_ime_test 8.6 s of wall for 0.16 s of compiler CPU),
-          # so the two extra processes do not slow them. The step ends when all of them have; the cache is saved (next
-          # step) and the test step runs the rest.
+          # The builds share the runner with the two longest tests (pass1_warp_smoke and win_views_cookie_test, ~50 s
+          # each) when their programs are cached: they start with the builds and nothing else starts here, so they run
+          # side by side, as on a run with nothing to build, instead of one here and one in the test step. A long test
+          # whose program is being rebuilt runs in the test step and no shorter test takes its place (a few seconds of
+          # gain for a build slot). The step ends when all of them have; the cache is saved (next step) and the test
+          # step runs the rest.
           function Start-BuildItem($entry) {
             $t = $entry.Target
             New-Item -ItemType Directory -Force -Path "build_win_shaders\obj\$($t.Name)" | Out-Null
@@ -328,15 +328,58 @@ jobs:
           $nextIdx = 0
           $early = @()
           if ($dirty.Count -gt 0) {
-            # (specs are listed longest first; a long test whose program is being rebuilt waits for the test step)
-            $early = @($specs | Where-Object {
+            # (specs are listed longest first)
+            $early = @($specs | Select-Object -First 2 | Where-Object {
               -not $dirtyOut.ContainsKey([System.IO.Path]::GetFullPath($_.Exe).ToLowerInvariant())
-            } | Select-Object -First 2)
+            })
             foreach ($spec in $early) { $running.Add((Start-TestProc $spec)) }
           }
-          # The two tests count against the cores: builds that compute do not crowd the tests that have time limits.
-          $maxBuilds = [Math]::Max(2, [Environment]::ProcessorCount - $early.Count)
+          # --- Runner load while the builds run (only when there is something to build) ---------------------------------
+          # Every 3 s: the processor queue length, and the processes whose CPU time grew most since the previous sample.
+          # Started before the builds, stopped after them; printed at the end of this step.
+          $loadSampler = $null
+          $loadFlag = Join-Path $env:RUNNER_TEMP 'win-shaders-sampling'
+          if ($dirty.Count -gt 0) {
+            Set-Content -Path $loadFlag -Value '1'
+            # Diagnostics only: if the sampler cannot start or report, the step says so and goes on.
+            try {
+            $loadSampler = Start-ThreadJob -ArgumentList $loadFlag -ScriptBlock {
+              param($flag)
+              $sw = [System.Diagnostics.Stopwatch]::StartNew()
+              $prev = @{}
+              foreach ($p in Get-Process) { if ($null -ne $p.CPU) { $prev["$($p.Id)"] = $p.CPU } }
+              while (Test-Path $flag) {
+                # (3 s between samples, but the step is not held up by more than half a second once the builds end)
+                for ($k = 0; $k -lt 6 -and (Test-Path $flag); $k++) { Start-Sleep -Milliseconds 500 }
+                if (-not (Test-Path $flag)) { break }
+                $q = 'n/a'
+                try { $q = [int](Get-Counter '\System\Processor Queue Length' -ErrorAction Stop).CounterSamples[0].CookedValue } catch {}
+                $grew = @()
+                $cur = @{}
+                foreach ($p in Get-Process) {
+                  if ($null -eq $p.CPU) { continue }
+                  $id = "$($p.Id)"
+                  $cur[$id] = $p.CPU
+                  $before = if ($prev.ContainsKey($id)) { $prev[$id] } else { 0.0 }
+                  $d = $p.CPU - $before
+                  if ($d -gt 0.05) { $grew += [PSCustomObject]@{ Name = $p.ProcessName; D = $d } }
+                }
+                $prev = $cur
+                $top = ($grew | Sort-Object D -Descending | Select-Object -First 5 |
+                  ForEach-Object { '{0} {1:N1}s' -f $_.Name, $_.D }) -join ', '
+                '  +{0,5:N1}s  queue={1}  cpu grew: {2}' -f $sw.Elapsed.TotalSeconds, $q, $top
+              }
+            }
+            } catch {
+              Write-Host "runner load sampling not started: $($_.Exception.Message)"
+              $loadSampler = $null
+            }
+          }
           while ($nextIdx -lt $dirty.Count -or $running.Count -gt 0) {
+            # Tests still running count against the cores, so builds that compute do not crowd tests that have time
+            # limits; their slots go back to the builds as each ends (job 149401728568 built 13 programs two at a time
+            # for 79 s after its two tests beside them had ended at +10 s).
+            $maxBuilds = [Math]::Max(2, [Environment]::ProcessorCount - @($running | Where-Object { $_.Kind -eq 'test' }).Count)
             while ($nextIdx -lt $dirty.Count -and @($running | Where-Object { $_.Kind -eq 'build' }).Count -lt $maxBuilds) {
               $buildState[$dirty[$nextIdx].Target.Name] = 'running'
               $running.Add((Start-BuildItem $dirty[$nextIdx]))
@@ -360,6 +403,21 @@ jobs:
             }
             if (-not $exited -and $running.Count -gt 0) {
               Start-Sleep -Milliseconds 25
+            }
+          }
+
+          if ($null -ne $loadSampler) {
+            Remove-Item -Path $loadFlag -ErrorAction SilentlyContinue
+            $cores = 'n/a'
+            try {
+              $cpus = @(Get-CimInstance Win32_Processor -ErrorAction Stop)
+              $cores = '{0} physical, {1} logical' -f ($cpus | Measure-Object NumberOfCores -Sum).Sum, ($cpus | Measure-Object NumberOfLogicalProcessors -Sum).Sum
+            } catch {}
+            Write-Host "=== runner load while building (every 3 s; the clock starts with the builds; cores: $cores) ==="
+            try {
+              Receive-Job -Job $loadSampler -Wait -AutoRemoveJob | ForEach-Object { Write-Host $_ }
+            } catch {
+              Write-Host "runner load sampling failed: $($_.Exception.Message)"
             }
           }
 

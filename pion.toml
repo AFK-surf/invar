@@ -83,6 +83,10 @@ members = [
   "examples/worker_app/mt_stress",
   "examples/atlas_pages_check",
   "examples/embed_host/guest",
+
+  # Scaffold templates: `invar new` copies their src/* (examples/templates/README.md)
+  "examples/templates/jsx_app",
+  "examples/templates/worker_app",
 ]
 
 [workspace.dependencies]

@@ -1,0 +1,24 @@
+import "lg"
+import "ui"
+import "view"
+
+test "jsx app builds cleanly with zero nested glass and zero scroll faults" {
+  let worker = ui::Worker::inline(fn(cmd : Cmd, emit : (Ev) -> Unit) -> Unit {
+    match cmd {
+      Cmd::Refresh => emit(Ev::Refreshed("Synced"))
+    }
+  })
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit { build_view(root, worker) },
+    w=640.0,
+    h=480.0,
+    scale=2.0,
+    theme=lg::ui_theme,
+  )
+  t.frame()
+  lg::assert_apple_ui(t, label="jsx_app_initial")
+  worker.send(Cmd::Refresh)
+  t.frame()
+  lg::assert_apple_ui(t, label="jsx_app_refreshed")
+  t.dispose()
+}

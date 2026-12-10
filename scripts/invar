@@ -3632,6 +3632,20 @@ frameworks = [
 """
 
 
+# jsx-app and worker-app give every new app the src/* of a workspace member under examples/templates/, unchanged, so
+# the workspace tests build and run exactly what users start from (examples/templates/README.md).
+TEMPLATE_SOURCES = ("src/view.pion", "src/main.pion", "src/app_test.pion")
+
+
+def _template_sources(tdir):
+    out = {}
+    for rel in TEMPLATE_SOURCES:
+        # Text mode with universal newlines: a checkout with CRLF line ends still gives the same app as before.
+        with open(os.path.join(INVAR_ROOT, "examples", "templates", tdir, rel), "r", encoding="utf-8") as f:
+            out[rel] = f.read()
+    return out
+
+
 def cmd_new(args):
     out_dir = os.path.abspath(args.dir)
     pkg_name = args.name or os.path.basename(out_dir).replace("-", "_")
@@ -3670,112 +3684,7 @@ def cmd_new(args):
             f'lg = {{ path = "{pkgs_path}/lg" }}\n\n'
             + MACOS_FRAMEWORKS_TOML
         )
-        files["src/view.pion"] = r"""// Render-thread view built with Pion-JSX + Apple scroll-under PageShell (zero blocking IO, zero World).
-import "lg"
-import "signals"
-import "ui"
-import "view"
-
-pub enum Cmd {
-  Refresh
-}
-
-pub enum Ev {
-  Refreshed(String)
-}
-
-pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
-  let status = signals::signal("Ready")
-  let count = signals::signal(0)
-  worker.bind(fn(ev : Ev) -> Unit {
-    match ev {
-      Ev::Refreshed(msg) => {
-        count.set(count.get() + 1)
-        status.set(msg)
-      }
-    }
-  })
-  <lg::PageShell
-    in={root}
-    title="Invar App"
-    subtitle_by=>{ status.get() }
-    trailing={fn(tr : view::View) -> Unit {
-      <lg::BarPillGroup in={tr} height={36.0} label="Toolbar">
-        <lg::Button flat ghost height={32.0} pad_x={8.5} label="Refresh" on_press=>{ worker.send(Cmd::Refresh) }>
-          <lg::Icon kind={.Refresh} size={15.0} />
-        </lg::Button>
-        <lg::Button flat ghost height={32.0} pad_x={8.5} label="Settings" on_press=>{ () }>
-          <lg::Icon kind={.Settings} size={15.0} />
-        </lg::Button>
-      </lg::BarPillGroup>
-    }}
-  >
-    <ui::Col pad={16.0} gap={12.0}>
-      <lg::SurfaceCard pad={12.0} gap={10.0} label="Status">
-        <ui::Row gap={8.0} align={.Middle}>
-          <lg::Icon kind={.Sparkles} size={16.0} color_by=>{ lg::surface().accent } />
-          <ui::Text text="Apple Two-Layer Surface" size={15.0} weight={600} color_by=>{ lg::surface().ink } />
-          <lg::Badge label_by=>{ status.get() } tone={.Success} dot />
-        </ui::Row>
-        <ui::Text text_by=>{ "Refreshes: \{count.get()}" } size={13.5} color_by=>{ lg::surface().ink_secondary } />
-        <ui::Row gap={8.0} align={.Middle}>
-          <lg::Button label="Refresh Now" prominent on_press=>{ worker.send(Cmd::Refresh) } />
-        </ui::Row>
-      </lg::SurfaceCard>
-    </ui::Col>
-  </lg::PageShell>
-}
-"""
-        files["src/main.pion"] = """import "host"
-import "lg"
-import "ui"
-import "view"
-
-pub fn handle_cmd(_world : World, cmd : Cmd, emit : (Ev) -> Unit) -> Unit {
-  match cmd {
-    Cmd::Refresh => emit(Ev::Refreshed("Synced"))
-  }
-}
-
-pub fn main(world : World) -> Int {
-  host::install()
-  ui::set_tree_theme(lg::ui_theme)
-  let (worker, ctx) : (ui::Worker[Cmd, Ev], ui::WorkerCtx[Cmd, Ev]) = ui::Worker::pair()
-  scope(world, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit {
-      ctx.run_loop(fn(cmd : Cmd, emit : (Ev) -> Unit) { handle_cmd(world, cmd, emit) })
-    })
-    ui::run("Invar JSX App", fn(root : view::View) { build_view(root, worker) })
-    worker.close()
-  })
-  0
-}
-"""
-        files["src/app_test.pion"] = """import "lg"
-import "ui"
-import "view"
-
-test "jsx app builds cleanly with zero nested glass and zero scroll faults" {
-  let worker = ui::Worker::inline(fn(cmd : Cmd, emit : (Ev) -> Unit) -> Unit {
-    match cmd {
-      Cmd::Refresh => emit(Ev::Refreshed("Synced"))
-    }
-  })
-  let t = ui::Tester::tree(
-    fn(root : view::View) -> Unit { build_view(root, worker) },
-    w=640.0,
-    h=480.0,
-    scale=2.0,
-    theme=lg::ui_theme,
-  )
-  t.frame()
-  lg::assert_apple_ui(t, label="jsx_app_initial")
-  worker.send(Cmd::Refresh)
-  t.frame()
-  lg::assert_apple_ui(t, label="jsx_app_refreshed")
-  t.dispose()
-}
-"""
+        files.update(_template_sources("jsx_app"))
     elif tpl == "worker-app":
         files["pion.toml"] = (
             f'[package]\nname = "{pkg_name}"\nversion = "0.1.0"\n\n'
@@ -3787,95 +3696,7 @@ test "jsx app builds cleanly with zero nested glass and zero scroll faults" {
             f'lg = {{ path = "{pkgs_path}/lg" }}\n\n'
             + MACOS_FRAMEWORKS_TOML
         )
-        files["src/view.pion"] = """import "lg"
-import "signals"
-import "ui"
-import "view"
-
-pub enum Cmd {
-  Ping
-}
-
-pub enum Ev {
-  Pong(String)
-}
-
-pub fn build_view(root : view::View, worker : ui::Worker[Cmd, Ev]) -> Unit {
-  let status = signals::signal("Idle")
-  worker.bind(fn(ev : Ev) -> Unit {
-    match ev {
-      Ev::Pong(msg) => status.set(msg)
-    }
-  })
-  root.pad_all(16.0).gap_px(12.0)
-  ui::scroll_box(root, fn(body : view::View) -> Unit {
-    lg::liquid_panel_node(
-      body,
-      fn(p : view::View) -> Unit {
-        p.box(fn(w : view::View) -> Unit {
-          w.words(status, look=lg::words_at(15.0))
-        })
-        lg::liquid_button_node(
-          p,
-          fn() { "Ping Worker" },
-          fn() { worker.send(Cmd::Ping) },
-          flat=true,
-        )
-      },
-      gap=10.0,
-      label=fn() { "Worker" },
-    )
-  })
-}
-"""
-        files["src/main.pion"] = """import "host"
-import "lg"
-import "ui"
-import "view"
-
-pub fn handle_cmd(_world : World, cmd : Cmd, emit : (Ev) -> Unit) -> Unit {
-  match cmd {
-    Cmd::Ping => emit(Ev::Pong("Pong!"))
-  }
-}
-
-pub fn main(world : World) -> Int {
-  host::install()
-  ui::set_tree_theme(lg::ui_theme)
-  let (worker, ctx) : (ui::Worker[Cmd, Ev], ui::WorkerCtx[Cmd, Ev]) = ui::Worker::pair()
-  scope(world, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit {
-      ctx.run_loop(fn(cmd : Cmd, emit : (Ev) -> Unit) { handle_cmd(world, cmd, emit) })
-    })
-    ui::run("Invar Worker App", fn(root : view::View) { build_view(root, worker) })
-    worker.close()
-  })
-  0
-}
-"""
-        files["src/app_test.pion"] = """import "lg"
-import "ui"
-import "view"
-
-test "worker app renders with zero nested glass and zero scroll faults" {
-  let worker = ui::Worker::inline(fn(cmd : Cmd, emit : (Ev) -> Unit) -> Unit {
-    match cmd {
-      Cmd::Ping => emit(Ev::Pong("Pong!"))
-    }
-  })
-  let t = ui::Tester::tree(
-    fn(root : view::View) -> Unit { build_view(root, worker) },
-    w=640.0,
-    h=480.0,
-    scale=2.0,
-    theme=lg::ui_theme,
-  )
-  t.frame()
-  lg::assert_no_nested_glass(t, label="worker_app")
-  debug_assert(t.scroll_faults().length() == 0, "expected 0 scroll faults")
-  t.dispose()
-}
-"""
+        files.update(_template_sources("worker_app"))
     else:  # web-app
         files["pion.toml"] = (
             f'[package]\nname = "{pkg_name}"\nversion = "0.1.0"\n\n'

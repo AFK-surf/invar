@@ -4,7 +4,7 @@
 # Usage:
 #   bash scripts/test-invar-cli.sh                              # full suite
 #   bash scripts/test-invar-cli.sh --only-ws-test-json <path>   # only validate a saved `invar test --json`
-#   bash scripts/test-invar-cli.sh --only-macos-native          # only macOS-native CLI tests (jsx-app [link.macos] test + Metal invar shot)
+#   bash scripts/test-invar-cli.sh --only-macos-native          # only macOS-native CLI tests (scaffolds equal their templates + Metal invar shot)
 #
 # INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1 skips the workspace `invar test --json` validation in step 5b so a
 # caller can run the suite alongside its own workspace test run and validate that run's JSON afterwards
@@ -151,6 +151,87 @@ print('OK: jsx-app test (%d passed)' % d['total_passed'])
 " "$jsx_tst"
 }
 
+# A scaffolded app's src/* is copied from a workspace member under examples/templates/, which ws-test builds and tests
+# on every run (and on Linux too), sharing the workspace's CAS. Building and testing the scaffold itself here compiled
+# the whole ui/lg/host stack a second time under other CAS keys (it sits outside the workspace), 72-100s beside ws-test
+# on a deep change. Instead this asserts that the scaffold is that member: the same src/* byte for byte, and a
+# pion.toml that differs from the member's only in [package].name and the dependencies' paths.
+run_step6_scaffold_matches_template() {
+  local app_dir="$1" tdir="$2"
+  python3 -B - "$app_dir" "$ROOT/examples/templates/$tdir" <<'PYEOF'
+import os, re, sys
+
+app, member = sys.argv[1], sys.argv[2]
+
+def files_under(root, sub):
+    out = {}
+    for d, _, names in os.walk(os.path.join(root, sub)):
+        for n in names:
+            p = os.path.join(d, n)
+            with open(p, "rb") as f:
+                out[os.path.relpath(p, root)] = f.read()
+    return out
+
+a_src, m_src = files_under(app, "src"), files_under(member, "src")
+assert sorted(a_src) == sorted(m_src), f"src files differ: scaffold {sorted(a_src)}, template {sorted(m_src)}"
+for rel in sorted(a_src):
+    assert a_src[rel] == m_src[rel], f"{rel} differs from examples/templates/{os.path.basename(member)}/{rel}"
+
+def parse_toml(path):
+    """Sections -> keys -> values, for what these manifests use (strings, arrays, inline tables); fails on the rest."""
+    lines = []
+    with open(path, encoding="utf-8") as f:
+        for ln in f.read().splitlines():
+            lines.append(re.sub(r'#(?=(?:[^"]*"[^"]*")*[^"]*$).*', "", ln))
+    out, sec, i = {}, None, 0
+    while i < len(lines):
+        ln = lines[i].strip()
+        i += 1
+        if not ln:
+            continue
+        m = re.fullmatch(r"\[([^\]]+)\]", ln)
+        if m:
+            sec = m.group(1).strip()
+            assert sec not in out, f"{path}: section [{sec}] twice"
+            out[sec] = {}
+            continue
+        m = re.fullmatch(r"([A-Za-z0-9_.-]+)\s*=\s*(.*)", ln)
+        assert m and sec is not None, f"{path}: cannot read line {ln!r}"
+        key, val = m.group(1), m.group(2)
+        while val.count("[") > val.count("]") or val.count("{") > val.count("}"):
+            assert i < len(lines), f"{path}: unterminated value for {key}"
+            val += " " + lines[i].strip()
+            i += 1
+        if val.startswith("{"):
+            items = re.findall(r'([A-Za-z0-9_.-]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^,}]+)', val[1:-1])
+            val = {k: v.strip() for k, v in items}
+        elif val.startswith("["):
+            val = re.findall(r'"(?:[^"\\]|\\.)*"|[^,\s\[\]]+', val[1:-1])
+        assert key not in out[sec], f"{path}: [{sec}] {key} twice"
+        out[sec][key] = val
+    return out
+
+a_toml = parse_toml(os.path.join(app, "pion.toml"))
+m_toml = parse_toml(os.path.join(member, "pion.toml"))
+# What is set aside below must still be right: a name, and dependency paths that lead to packages.
+for root, t in ((app, a_toml), (member, m_toml)):
+    name = t.get("package", {}).get("name", "").strip('"')
+    assert name, f"{root}/pion.toml: no [package].name"
+    for dep, spec in t.get("dependencies", {}).items():
+        if isinstance(spec, dict) and "path" in spec:
+            dep_dir = os.path.normpath(os.path.join(root, spec["path"].strip('"')))
+            assert os.path.isfile(os.path.join(dep_dir, "pion.toml")), f"{root}/pion.toml: {dep} path {dep_dir} has no pion.toml"
+for t in (a_toml, m_toml):
+    t.get("package", {}).pop("name", None)
+    for dep in t.get("dependencies", {}).values():
+        if isinstance(dep, dict):
+            dep.pop("path", None)
+assert a_toml == m_toml, f"pion.toml differs beyond the name and paths:\n  scaffold {a_toml}\n  template {m_toml}"
+print("OK: scaffold equals examples/templates/%s (%d src files; pion.toml equal but for the name and paths)"
+      % (os.path.basename(member), len(a_src)))
+PYEOF
+}
+
 run_step11_shot() {
   echo "=== 11. invar shot (--list, fresh output tracking, unknown preset rejection, scale override) ==="
   local shot_bin="$TMP/lg_shots_bin"
@@ -223,10 +304,13 @@ if [ "$ONLY_MACOS_NATIVE" -eq 1 ]; then
   (
     set -euo pipefail
     SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-mac-step6 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
-    echo "=== 6 (macOS native). invar new jsx-app + native [link.macos] test ==="
+    echo "=== 6 (macOS native). invar new jsx-app / worker-app equal their examples/templates members ==="
     JSX_DIR="$TMP/my_jsx_app"
     run_step6_jsx_new "$JSX_DIR"
-    run_step6_jsx_test "$JSX_DIR"
+    run_step6_scaffold_matches_template "$JSX_DIR" jsx_app
+    WORKER_DIR="$TMP/my_worker_app"
+    "$INVAR" new --template worker-app --json "$WORKER_DIR" > /dev/null
+    run_step6_scaffold_matches_template "$WORKER_DIR" worker_app
   ) > "$TMP/log_step6_mac.txt" 2>&1 &
   PID_MAC_STEP6=$!
 
