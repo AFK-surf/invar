@@ -8,55 +8,55 @@ import "view"
 
 ///|
 fn orders_row(row : view::View, i : Int) -> Unit {
-  row.height(view::Live::Is(Some(52.0)))
+  row.height(52.0)
   row.box(fn(cells) {
     cells
-      .row(view::Live::Is(true))
-      .height(view::Live::Is(Some(51.0)))
-      .padding(view::Live::Is((24.0, 0.0, 24.0, 0.0)))
-      .lines_up(view::Live::Is(Some(view::Along::Middle)))
-      .points(view::Live::Is(true))
-      .ground(view::Live::By(fn() { if cells.pointed() { 0xEEF2FFFFL } else { 0xFFFFFFFFL } }))
-    cells.box(fn(c) { c.width(view::Live::Is(Some(116.0))).words(view::Live::Is("#\{10200 + i}"), ink=0x6B7280FFL) |> ignore })
+      .row(true)
+      .height(51.0)
+      .padding((24.0, 0.0, 24.0, 0.0))
+      .lines_up(view::Along::Middle)
+      .points(true)
+      .ground(fn() { if cells.pointed() { 0xEEF2FFFFL } else { 0xFFFFFFFFL } })
+    cells.box(fn(c) { c.width(116.0).words("#\{10200 + i}", ink=0x6B7280FFL) })
     cells.box(fn(c) {
-      c.width(view::Live::Is(Some(300.0))).row(view::Live::Is(true)).gap(view::Live::Is(12.0))
+      c.width(300.0).row(true).gap(12.0)
       c.box(fn(a) {
         a
-          .width(view::Live::Is(Some(28.0)))
-          .height(view::Live::Is(Some(28.0)))
-          .radius(view::Live::Is(14.0))
+          .width(28.0)
+          .height(28.0)
+          .radius(14.0)
           .bg(0xF87171FFL)
           .center()
-          .box(fn(t) { t.words(view::Live::Is("OS"), ink=0xFFFFFFFFL) |> ignore })
-        |> ignore
+          .box(fn(t) { t.words("OS", ink=0xFFFFFFFFL) })
+       
       })
-      c.box(fn(t) { t.words(view::Live::Is("Customer \{i}"), ink=0x111827FFL) |> ignore })
+      c.box(fn(t) { t.words("Customer \{i}", ink=0x111827FFL) })
     })
     cells.box(fn(c) {
-      c.width(view::Live::Is(Some(160.0))).row(view::Live::Is(true))
+      c.width(160.0).row(true)
       c.box(fn(p) {
         p
-          .height(view::Live::Is(Some(22.0)))
-          .radius(view::Live::Is(11.0))
-          .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+          .height(22.0)
+          .radius(11.0)
+          .padding((10.0, 0.0, 10.0, 0.0))
           .bg(0xDCFCE7FFL)
-          .box(fn(t) { t.words(view::Live::Is("Paid"), ink=0x166534FFL) |> ignore })
-        |> ignore
+          .box(fn(t) { t.words("Paid", ink=0x166534FFL) })
+       
       })
     })
     cells.box(fn(c) {
-      c.fill().row(view::Live::Is(true))
+      c.fill().row(true)
       c.box(fn(track) {
-        track.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(6.0))).radius(view::Live::Is(3.0)).bg(0xE5E7EBFFL)
+        track.width(120.0).height(6.0).radius(3.0).bg(0xE5E7EBFFL)
         track.box(fn(f) {
-          f.width(view::Live::Is(Some((i * 37 % 101).to_double() * 1.2))).height(view::Live::Is(Some(6.0))).bg(0x4F46E5FFL)
-          |> ignore
+          f.width((i * 37 % 101).to_double() * 1.2).height(6.0).bg(0x4F46E5FFL)
+         
         })
       })
     })
-    cells.box(fn(c) { c.width(view::Live::Is(Some(120.0))).words(view::Live::Is("$\{i * 79}.19"), ink=0x111827FFL) |> ignore })
+    cells.box(fn(c) { c.width(120.0).words("$\{i * 79}.19", ink=0x111827FFL) })
   })
-  row.box(fn(rule) { rule.height(view::Live::Is(Some(1.0))).bg(0xF3F4F6FFL) |> ignore })
+  row.box(fn(rule) { rule.height(1.0).bg(0xF3F4F6FFL) })
 }
 
 ///|

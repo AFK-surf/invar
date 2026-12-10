@@ -2119,7 +2119,11 @@ pub fn Watch::touch(self : Watch) -> Unit {
 /// told it since: what it worked out then it works out for ever, nothing ever marks it again (one its caller may let go
 /// at once, keeping what it found).
 pub fn Watch::reads_nothing(self : Watch) -> Bool {
-  watch_alive(self) && g.nodes[self.node_id].deps < 0 && !g.watches[self.watch_id].stale &&
+  if !watch_alive(self) {
+    return false
+  }
+  let own = g.watches[self.watch_id]
+  !own.gone && !own.resting && !own.stale && g.nodes[self.node_id].deps < 0 &&
   (g.nodes[self.node_id].flags & (flag_dirty | flag_pending)) == 0
 }
 

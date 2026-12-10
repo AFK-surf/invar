@@ -1,5 +1,6 @@
 // A press and its let go on a row of a long table with a hover on each row: what each event walks of the tree to find
-// what the pointer is on (view's Work::found_walked), asked several times in one event at one point, walked once.
+// what the pointer is on (view's Work::found_walked). Asked five times at one point in a press, it is walked three times:
+// once for what a press there is for, twice for the follow of the point, which the press changes what it read.
 
 import "view"
 
@@ -8,15 +9,15 @@ fn hit_walks_table(root : view::View, n : Int) -> Unit {
   scroll_box(root, fn(body) {
     for i in 0..<n {
       body.box(fn(row) {
-        row.height(view::Live::Is(Some(52.0)))
+        row.height(52.0)
         row.box(fn(cells) {
           cells
-            .row(view::Live::Is(true))
-            .height(view::Live::Is(Some(51.0)))
-            .points(view::Live::Is(true))
-            .ground(view::Live::By(fn() { if cells.pointed() { 0xEEF2FFFFL } else { 0xFFFFFFFFL } }))
-          cells.box(fn(c) { c.width(view::Live::Is(Some(116.0))).words(view::Live::Is("#\{i}"), ink=0x6B7280FFL) |> ignore })
-          cells.box(fn(c) { c.width(view::Live::Is(Some(116.0))).words(view::Live::Is("$\{i}.19"), ink=0x111827FFL) |> ignore })
+            .row(true)
+            .height(51.0)
+            .points(true)
+            .ground(fn() { if cells.pointed() { 0xEEF2FFFFL } else { 0xFFFFFFFFL } })
+          cells.box(fn(c) { c.width(116.0).words("#\{i}", ink=0x6B7280FFL) })
+          cells.box(fn(c) { c.width(116.0).words("$\{i}.19", ink=0x111827FFL) })
         })
       })
     }
@@ -32,7 +33,7 @@ test "hit walks: one walk of the tree per point an event asks of it" {
   t.frame(ms=16.0)
   // (one walk: what a walk visits at that point as it stands)
   let w0 = tree.work().found_walked
-  let _ = tree.target_at(300.0, 200.0)
+  tree.target_at(300.0, 200.0)
   let one = tree.work().found_walked - w0
   let w1 = tree.work().found_walked
   t.press_at(300.0, 200.0)
@@ -42,7 +43,7 @@ test "hit walks: one walk of the tree per point an event asks of it" {
   let release = tree.work().found_walked - w2
   t.frame(ms=16.0)
   debug_assert(one > 300, "one walk visits every row's hover (\{one})")
-  debug_assert(press <= 2 * one, "a press walks the tree at most twice: one walk \{one}, the press \{press}")
-  debug_assert(release <= 2 * one, "a let go walks the tree at most twice: one walk \{one}, the let go \{release}")
+  debug_assert(press <= 3 * one, "a press walks the tree at most three times: one walk \{one}, the press \{press}")
+  debug_assert(release <= 3 * one, "a let go walks the tree at most three times: one walk \{one}, the let go \{release}")
   t.dispose()
 }

@@ -588,6 +588,7 @@ pub struct Tree {
   // pointed at alone then, and whom it tells: the same point followed again with nothing changed told that again)
   mut point_at : (Double, Double)
   mut point_found : Option[(Target, Option[NodeId], Int)]
+  mut point_bound : Option[Bound]
   mut point_then : (Target) -> Unit
   mut hits : Int
   mut ticking : Bool
@@ -1020,6 +1021,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     hit_takes_asked: false,
     point_at: (-1.0, -1.0),
     point_found: Option::None,
+    point_bound: Option::None,
     point_then: fn(_) { },
     hits: 0,
     ticking: false,
@@ -3336,7 +3338,7 @@ fn bound_pop_scopes(scopes : Array[Int]) -> Unit {
 /// A binding's work out of `read`, followed: run now, and as what it read changes, marked stale and queued for the
 /// next frame (Tree::frame runs the queue first), however often it changed meanwhile; there it is read anew and its
 /// value handed to `then`. What stops it (it follows nothing, runs no more, and lets go of what it holds).
-fn Tree::queued[T](self : Tree, read : () -> T, then : (T) -> Unit, at? : Int, moves_hits? : Bool, may_draw? : Bool) -> () -> Unit {
+fn Tree::queued[T](self : Tree, read : () -> T, then : (T) -> Unit, at? : Int, moves_hits? : Bool, may_draw? : Bool, bound? : (Bound) -> Unit) -> () -> Unit {
   let at = at.unwrap_or(-1)
   let moves_hits = moves_hits.unwrap_or(true)
   let may_draw = may_draw.unwrap_or(false)
@@ -3361,6 +3363,10 @@ fn Tree::queued[T](self : Tree, read : () -> T, then : (T) -> Unit, at? : Int, m
     run: bound_runs_not,
   }
   let w = self.bound_init(b)
+  match bound {
+    Some(f) => f(b)
+    Option::None => ()
+  }
   // Keep stack save/restore order in sync with fused `View::bind`.
   b.run = fn() {
     if !self.bound_run_preflight(b, w) {
@@ -20650,10 +20656,12 @@ pub fn Tree::follow_point(self : Tree, x : Double, y : Double, then : (Target) -
     }
   }
   self.pointer_now(x, y)
-  // (the point followed now followed again, the pointer not moved and nothing a point hits changed since it was found
-  // (`hits`), what it was over as it was found: what it found told again, to whom asks now, and the follow kept; no
-  // walk of the tree again for what it already follows. A pointer's event asks so of each window more than once.)
-  if !moved.v && x >= 0.0 && y >= 0.0 && self.point_stop is Some(_) && self.point_at == (x, y) {
+  // (the point followed now followed again, the pointer not moved, nothing a point hits changed since it was found
+  // (`hits`), what it was over as it was found, its finding asked no View::takes (what one says may change with what
+  // it reads) and nothing it read changed since (its watch neither marked nor queued nor stale), and none told it
+  // to find it anew (Tree::points_anew): what it found told again, to whom asks now, and the follow kept; no walk of
+  // the tree again for what it already follows. A pointer's event asks so of each window more than once.)
+  if !moved.v && x >= 0.0 && y >= 0.0 && self.point_stop is Some(_) && self.point_at == (x, y) && self.point_kept_clean() {
     match self.point_found {
       Some((t, hover, hits)) if hits == self.hits && hover == self.points_hover => {
         self.point_then = then
@@ -20675,7 +20683,11 @@ pub fn Tree::follow_point(self : Tree, x : Double, y : Double, then : (Target) -
   // (this one the one followed from now: what it is first told may let it go (another point, none, the tree let go),
   // which this one's number then no longer is)
   let mine = self.point_said
+  // (whether its last finding asked a View::takes: then what it found is never told again for it)
+  let takes_asked = signals::ref_new(false)
   let stop = self.queued(fn() {
+    let asked_was = self.hit_takes_asked
+    self.hit_takes_asked = false
     let (t, from_near) = self.target_in(x, y, tracked=true)
     let p = match (from_near, t, self.points_over(x, y)) {
       (true, Pressed(tid), Some(pid)) | (true, Dragged(tid), Some(pid)) =>
@@ -20686,16 +20698,18 @@ pub fn Tree::follow_point(self : Tree, x : Double, y : Double, then : (Target) -
       }
       (_, _, p) => p
     }
+    takes_asked.v = self.hit_takes_asked
+    self.hit_takes_asked = asked_was || self.hit_takes_asked
     (t, p)
   }, fn(found) {
     self.points_hover = found.1
     if self.point_said == mine {
-      self.point_found = Some((found.0, found.1, self.hits))
+      self.point_found = if takes_asked.v { Option::None } else { Some((found.0, found.1, self.hits)) }
       (self.point_then)(found.0)
     } else {
       then(found.0)
     }
-  })
+  }, bound=fn(b) { self.point_bound = Some(b) })
   if self.gone || self.point_said != mine {
     stop()
   } else {
@@ -21128,11 +21142,35 @@ pub fn Tree::unfollow(self : Tree) -> Unit {
 }
 
 ///|
+/// What the point followed (Tree::follow_point) was found to be for is found anew when it is next followed, the tree
+/// walked again: for what hosts the tree, where what it says a point is for changed outside the tree (Tree::on_target's
+/// answers: what of an old view a node yields to), which the tree's own count of changes (`hits`) cannot know.
+pub fn Tree::points_anew(self : Tree) -> Unit {
+  self.point_found = Option::None
+}
+
+///|
+/// Whether the follow of the point followed now read nothing changed since it last ran: its watch live, neither marked,
+/// queued nor stale (Tree::follow_point tells what it found again only then).
+fn Tree::point_kept_clean(self : Tree) -> Bool {
+  match self.point_bound {
+    Some(b) =>
+    b.live && !b.queued && !b.marked &&
+    (match b.watch {
+      Some(w) => !w.gone() && !w.is_stale() && !w.changed_as_read()
+      Option::None => false
+    })
+    Option::None => false
+  }
+}
+
+///|
 /// What follows the point let go (Tree::follow_point): told nothing more.
 fn Tree::point_stopped(self : Tree) -> Unit {
   // (what is being made to follow one no longer the one: Tree::follow_point)
   self.point_said = self.point_said + 1
   self.point_found = Option::None
+  self.point_bound = Option::None
   match self.point_stop {
     Some(stop) => stop()
     Option::None => ()

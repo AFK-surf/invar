@@ -10,12 +10,12 @@ test "bound once: a closure of constants holds no binding, one of a signal does"
     root.box(fn(b) {
       at.v = b.at
       b
-        .width(Live::By(fn() { Some(100.0) }))
-        .height(Live::By(fn() { Some(20.0) }))
-        .ground(Live::By(fn() { ink.get() }))
-      |> ignore
+        .width(fn() { Some(100.0) })
+        .height(fn() { Some(20.0) })
+        .ground(fn() { ink.get() })
+     
     })
-    |> ignore
+   
   })
   tree.frame(200.0, 100.0, now=0.0)
   debug_assert(tree.work().bound_once == 2, "the two constant closures set once (\{tree.work().bound_once})")
