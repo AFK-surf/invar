@@ -362,6 +362,7 @@ static const GUID mb_guid_console_display_state = {
 static HPOWERNOTIFY power_display_notify;
 static HMODULE wts_mod;
 static int wts_registered;
+static HANDLE route_watch;
 typedef BOOL(WINAPI *mb_wts_reg_fn)(HWND, DWORD);
 typedef BOOL(WINAPI *mb_wts_unreg_fn)(HWND);
 typedef BOOL(WINAPI *mb_wts_query_fn)(HANDLE, DWORD, WTS_INFO_CLASS, LPWSTR *, DWORD *);
@@ -470,6 +471,10 @@ static void life_suspend_stop(void) {
     mb_wts_unreg_fn unreg = (mb_wts_unreg_fn)GetProcAddress(wts_mod, "WTSUnRegisterSessionNotification");
     if (unreg) unreg(hwnd);
     wts_registered = 0;
+  }
+  if (route_watch) {
+    CancelMibChangeNotify2(route_watch);
+    route_watch = NULL;
   }
 }
 
@@ -760,6 +765,15 @@ static void life_ensure_started(void) {
   life_logs();
 }
 
+// Whether this code is loaded inside an embedded DLL rather than the host EXE.
+static int win_is_embedded_dll(void) {
+  HMODULE self_mod = NULL;
+  return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCWSTR)&win_is_embedded_dll, &self_mod) &&
+         self_mod && self_mod != GetModuleHandleW(NULL);
+}
+
 // As the program starts, before main (the C runtime's initializers, .CRT$XCU): its console, and unless
 // MBUI_SINGLE_INSTANCE=gui defers GUI lifecycle to mb_host_run(), its single-instance handover, identity, and logs.
 static void __cdecl life_begin(void) {
@@ -767,13 +781,7 @@ static void __cdecl life_begin(void) {
   // when loaded as an embedded DLL inside a host process (e.g. Chromium) —
   // doing so under DllMain's loader lock can deadlock or fastfail, and must
   // never ExitProcess or overwrite the host's AppUserModelID.
-  HMODULE self_mod = NULL;
-  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                             GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                         (LPCWSTR)&life_begin, &self_mod) &&
-      self_mod && self_mod != GetModuleHandleW(NULL)) {
-    return;
-  }
+  if (win_is_embedded_dll()) return;
   life_console();
   if (!single_instance_deferred()) life_ensure_started();
 }
@@ -787,7 +795,8 @@ __declspec(allocate(".CRT$XCU")) void(__cdecl *mb_win_life_begins)(void) = life_
 static VOID CALLBACK window_opener_ended(PVOID data, BOOLEAN timed) {
   (void)data;
   (void)timed;
-  ExitProcess(0);
+  if (win_is_embedded_dll()) return;
+  TerminateProcess(GetCurrentProcess(), 0);
 }
 
 // A window of the app's own ends with the run that opened it, however that ends (a window run by hand, with no
@@ -1016,13 +1025,58 @@ static void tray_gone(void) {
 }
 
 static void update_on_quit(void);
+static void hotkeys_clear_all(void);
+
+static volatile LONG win_quitting_flag = 0;
+
+static DWORD WINAPI win_quit_failsafe_thread(LPVOID param) {
+  uint32_t code = (uint32_t)(uintptr_t)param;
+  Sleep(2000);
+  TerminateProcess(GetCurrentProcess(), (UINT)code);
+  return 0;
+}
+
+static void win_quit_arm_failsafe(uint32_t code) {
+  HANDLE t = CreateThread(NULL, 0, win_quit_failsafe_thread, (LPVOID)(uintptr_t)code, 0, NULL);
+  if (t) CloseHandle(t);
+}
+
+static void win_quit_hide_windows(void) {
+  for (int k = 0; k < MB_WINS; k++) {
+    HWND h = win_slots[k].h;
+    if (h && IsWindowVisible(h)) ShowWindow(h, SW_HIDE);
+  }
+  if (hwnd && IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_HIDE);
+}
+
+static void win_quit_secret_off(void) { secret_off(1); }
+
+static void win_quit_flush_stdio(void) { fflush(NULL); }
+
+static void win_quit_terminate(uint32_t code) { TerminateProcess(GetCurrentProcess(), (UINT)code); }
+
+static void win_quit_clean(int32_t code) {
+  MbWinQuitHooks hooks = {
+      .embed_mode = embed_mode,
+      .is_embedded_dll = win_is_embedded_dll(),
+      .arm_failsafe = win_quit_arm_failsafe,
+      .place_keep = place_keep,
+      .hide_windows = win_quit_hide_windows,
+      .tray_gone = tray_gone,
+      .hotkeys_clear_all = hotkeys_clear_all,
+      .life_suspend_stop = life_suspend_stop,
+      .secret_off = win_quit_secret_off,
+      .update_on_quit = update_on_quit,
+      .logs_end = logs_end,
+      .flush_stdio = win_quit_flush_stdio,
+      .terminate_process = win_quit_terminate,
+  };
+  mb_win_quit_run(&win_quitting_flag, code, &hooks);
+}
 
 // the app quits: its icon taken from the notification area first (else it lingers there until pointed at)
 static void quit(void) {
-  place_keep();
-  tray_gone();
-  update_on_quit();
-  exit(0);
+  win_quit_clean(0);
 }
 
 // `in`'s words with {app} the app's name, as UTF-16
@@ -1645,9 +1699,8 @@ static void life_start(const WCHAR *title) {
   atexit(hotkeys_clear_all);
   atexit(life_suspend_stop);
   if (window_up) SetEvent(window_up);
-  HANDLE watch = NULL;
   network_look();
-  NotifyRouteChange2(AF_UNSPEC, network_changed, NULL, FALSE, &watch);
+  if (!route_watch) NotifyRouteChange2(AF_UNSPEC, network_changed, NULL, FALSE, &route_watch);
   links_claimed();
   const WCHAR *link = started_with();
   if (link) say_link(link, (int)wcslen(link));
