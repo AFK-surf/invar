@@ -1,0 +1,275 @@
+// A chart about a centre (a pie's, a ring's, a radar's, radial bars'): where its angles start and which way they turn
+// said once (PolarFrame) and every point, outline and hit worked out by it.
+
+///|
+/// The angles of a chart about (`cx`, `cy`) on the screen (y down): 0 at `start` (radians clockwise from 12 o'clock
+/// on the screen), turning clockwise or not. d3-shape's (and Recharts' RadialBar's and Pie's once in radians) are
+/// these:
+/// - d3's `pie` and `arc`: `start` 0, `clockwise` true (12 o'clock, clockwise);
+/// - Recharts' Pie, RadialBar and polar axes: `start` π/2 (3 o'clock), `clockwise` false (degrees counterclockwise);
+/// - a radar's first axis at the top, the rest clockwise: `start` 0, `clockwise` true.
+#derive(Eq)
+pub struct PolarFrame {
+  pub cx : Double
+  pub cy : Double
+  pub start : Double
+  pub clockwise : Bool
+}
+
+///|
+/// A frame about (`cx`, `cy`): from 12 o'clock clockwise unless said otherwise.
+pub fn PolarFrame::new(cx : Double, cy : Double, start~ : Double = 0.0, clockwise~ : Bool = true) -> PolarFrame {
+  PolarFrame::{ cx: cx, cy: cy, start: start, clockwise: clockwise }
+}
+
+///|
+/// `x`, or `or` where it is not finite.
+fn polar_fin(x : Double, or : Double) -> Double {
+  if chart_is_finite(x) { x } else { or }
+}
+
+///|
+/// The screen's angle (clockwise from 12 o'clock) of the frame's angle `a` (its start, or `a`, not finite: 0).
+fn PolarFrame::screen(self : PolarFrame, a : Double) -> Double {
+  let st = polar_fin(self.start, 0.0)
+  let a = polar_fin(a, 0.0)
+  if self.clockwise { st + a } else { st - a }
+}
+
+///|
+/// The point at the frame's angle `a` and radius `r` (either not finite: 0; the frame's centre or start not finite: 0).
+pub fn PolarFrame::point(self : PolarFrame, r : Double, a : Double) -> (Double, Double) {
+  let s = self.screen(a)
+  let r = polar_fin(r, 0.0)
+  (polar_fin(self.cx, 0.0) + r * dmath::sin(s), polar_fin(self.cy, 0.0) - r * dmath::cos(s))
+}
+
+///|
+/// The frame's angle of (`x`, `y`), in 0 … τ, and its distance from the centre (either not finite: 0 and 0).
+pub fn PolarFrame::polar_of(self : PolarFrame, x : Double, y : Double) -> (Double, Double) {
+  let tau = 6.28318530717958647692
+  if !chart_is_finite(x) || !chart_is_finite(y) {
+    return (0.0, 0.0)
+  }
+  let cx = polar_fin(self.cx, 0.0)
+  let cy = polar_fin(self.cy, 0.0)
+  let st = polar_fin(self.start, 0.0)
+  let s = dmath::atan2(x - cx, cy - y)
+  let a = if self.clockwise { s - st } else { st - s }
+  let k = dmath::floor(a / tau)
+  let mut r = a - k * tau
+  if r < 0.0 {
+    r = r + tau
+  }
+  if r >= tau {
+    r = r - tau
+  }
+  let dx = x - cx
+  let dy = y - cy
+  (r, dmath::sqrt(dx * dx + dy * dy))
+}
+
+///|
+/// How many straight pieces keep an arc of radius `r` over `sweep` radians within `tol` of it (at least one).
+fn polar_pieces(r : Double, sweep : Double, tol : Double) -> Int {
+  let t = if tol > 1.0e-6 { tol } else { 1.0e-6 }
+  if !(r > t) || !chart_is_finite(r) || !chart_is_finite(sweep) {
+    return 1
+  }
+  let step = 2.0 * dmath::acos(1.0 - t / r)
+  if !(step > 0.0) {
+    return 1
+  }
+  let k = sweep.abs() / step
+  if !(k <= 4096.0) {
+    return 4096
+  }
+  let n = dmath::ceil(k).to_int()
+  if n < 1 { 1 } else { n }
+}
+
+///|
+/// The points of an arc of radius `r` from the frame's angle `a0` to `a1`, ends included, within `tol` of it.
+fn polar_arc(frame : PolarFrame, r : Double, a0 : Double, a1 : Double, tol : Double, out : Array[Double]) -> Unit {
+  let n = polar_pieces(r, a1 - a0, tol)
+  for k in 0..=n {
+    let (x, y) = frame.point(r, a0 + (a1 - a0) * k.to_double() / n.to_double())
+    out.push(x)
+    out.push(y)
+  }
+}
+
+///|
+/// The points of a fillet of radius `c` about (`fx`, `fy`) from (`x0`, `y0`) to (`x1`, `y1`) (both on it), the short way
+/// round, the first left out (it is the point before), the last kept.
+fn polar_fillet(fx : Double, fy : Double, c : Double, x0 : Double, y0 : Double, x1 : Double, y1 : Double, tol : Double, out : Array[Double]) -> Unit {
+  let pi = 3.14159265358979323846
+  let b0 = dmath::atan2(y0 - fy, x0 - fx)
+  let b1 = dmath::atan2(y1 - fy, x1 - fx)
+  // (the short way: the difference brought into -π … π by a remainder, no loop)
+  let raw = b1 - b0
+  let mut d = raw - 2.0 * pi * dmath::floor((raw + pi) / (2.0 * pi))
+  if !chart_is_finite(d) {
+    d = 0.0
+  }
+  let n = polar_pieces(c, d, tol)
+  for k in 1..<n {
+    let b = b0 + d * k.to_double() / n.to_double()
+    out.push(fx + c * dmath::cos(b))
+    out.push(fy + c * dmath::sin(b))
+  }
+  out.push(x1)
+  out.push(y1)
+}
+
+///|
+/// The outline of a ring's piece in `frame` between radii `r0` (0: a pie's slice, to the centre) and `r1`, from the
+/// frame's angle `a0` to `a1` (`a1` past `a0`), its four corners rounded to `corner` (d3's `arc().cornerRadius`, Recharts'
+/// `cornerRadius`: no more than half the ring's width, and no more than the piece's angle leaves room for), within `tol`
+/// of the true outline: a closed outline (`true`), none where the piece is empty. `r0` below 0 or not finite: 0;
+/// `r1`, `a0` or `a1` not finite: none; `corner` below 0 or not a number: none; at most 4096 pieces an arc.
+pub fn ring_piece(frame : PolarFrame, r0 : Double, r1 : Double, a0 : Double, a1 : Double, corner~ : Double = 0.0, tol~ : Double = 0.25) -> (Array[Double], Bool) {
+  let out : Array[Double] = []
+  // (an inner radius below 0 or not finite: 0; an outer one or an angle not finite: none; tolerance as polar_pieces)
+  let inner = if r0 > 0.0 && chart_is_finite(r0) { r0 } else { 0.0 }
+  let sweep = a1 - a0
+  if !chart_is_finite(r1) || !chart_is_finite(a0) || !chart_is_finite(a1) || !(sweep > 0.0) || !(r1 > inner) {
+    return (out, true)
+  }
+  let tau = 6.28318530717958647692
+  // (a whole ring: two circles, the inner one the other way round, no corners to round)
+  if sweep >= tau - 1.0e-9 {
+    polar_arc(frame, r1, a0, a0 + tau, tol, out)
+    // (the inner circle the other way round, joined to the outer by a seam either way along it: nothing between them
+    // filled by the nonzero rule)
+    if inner > 0.0 {
+      polar_arc(frame, inner, a0 + tau, a0, tol, out)
+    }
+    return (out, true)
+  }
+  // (the corner as round as the ring's width and the piece's angle at the outer and inner edge leave room for)
+  let half_w = (r1 - inner) / 2.0
+  let s2 = dmath::sin(dmath::min(sweep / 2.0, 1.5707963267948966))
+  let c_out_max = r1 * s2 / (1.0 + s2)
+  // (a corner below 0, not a number: none; past what the ring and the angle leave room for, or infinite: that)
+  let want = if corner > 0.0 { corner } else { 0.0 }
+  let c = dmath::min(want, dmath::min(half_w, c_out_max))
+  if c <= 1.0e-9 {
+    polar_arc(frame, r1, a0, a1, tol, out)
+    if inner > 1.0e-9 {
+      polar_arc(frame, inner, a1, a0, tol, out)
+    } else {
+      out.push(frame.cx)
+      out.push(frame.cy)
+    }
+    return (out, true)
+  }
+  // (outer corners: a fillet's centre at r1 - c, c from the piece's edge)
+  let d_out = dmath::asin(dmath::min(1.0, c / (r1 - c)))
+  let foot_out = (r1 - c) * dmath::cos(d_out)
+  let (s0x, s0y) = frame.point(foot_out, a0)
+  let (f0x, f0y) = frame.point(r1 - c, a0 + d_out)
+  let (t0x, t0y) = frame.point(r1, a0 + d_out)
+  out.push(s0x)
+  out.push(s0y)
+  polar_fillet(f0x, f0y, c, s0x, s0y, t0x, t0y, tol, out)
+  polar_arc(frame, r1, a0 + d_out, a1 - d_out, tol, out)
+  let (f1x, f1y) = frame.point(r1 - c, a1 - d_out)
+  let (e1x, e1y) = frame.point(foot_out, a1)
+  let (u1x, u1y) = frame.point(r1, a1 - d_out)
+  polar_fillet(f1x, f1y, c, u1x, u1y, e1x, e1y, tol, out)
+  // (inner corners: a fillet's centre at inner + c, c from the edge; a slice to the centre has none, its point there)
+  // (inner: a fillet's centre at inner + c, its angle from the edge no more than half the piece's)
+  let ci = dmath::min(c, inner * s2 / dmax1(1.0 - s2))
+  if inner > 1.0e-9 && ci > 1.0e-9 {
+    let d_in = dmath::asin(dmath::min(1.0, ci / (inner + ci)))
+    let foot_in = (inner + ci) * dmath::cos(d_in)
+    let (g1x, g1y) = frame.point(foot_in, a1)
+    out.push(g1x)
+    out.push(g1y)
+    let (h1x, h1y) = frame.point(inner + ci, a1 - d_in)
+    let (v1x, v1y) = frame.point(inner, a1 - d_in)
+    polar_fillet(h1x, h1y, ci, g1x, g1y, v1x, v1y, tol, out)
+    polar_arc(frame, inner, a1 - d_in, a0 + d_in, tol, out)
+    let (h0x, h0y) = frame.point(inner + ci, a0 + d_in)
+    let (g0x, g0y) = frame.point(foot_in, a0)
+    let (v0x, v0y) = frame.point(inner, a0 + d_in)
+    polar_fillet(h0x, h0y, ci, v0x, v0y, g0x, g0y, tol, out)
+  } else if inner > 1.0e-9 {
+    polar_arc(frame, inner, a1, a0, tol, out)
+  } else {
+    out.push(frame.cx)
+    out.push(frame.cy)
+  }
+  (out, true)
+}
+
+///|
+/// `x`, or a hair above 0 where it is not above that (a divisor).
+fn dmax1(x : Double) -> Double {
+  if x > 1.0e-12 { x } else { 1.0e-12 }
+}
+
+///|
+/// The points of a radar's series in `frame`: `values[i]` along axis `i` of `values.length()` evenly round from the
+/// frame's 0, at `r` times its share of `max` (no further than `r`, none below the centre; a value, `max` or `r` not
+/// finite, or `r` below 0: at the centre).
+pub fn radar_points(values : Array[Double], max : Double, r : Double, frame : PolarFrame) -> Array[(Double, Double)] {
+  let tau = 6.28318530717958647692
+  let n = values.length()
+  let out : Array[(Double, Double)] = []
+  let r = if r > 0.0 && chart_is_finite(r) { r } else { 0.0 }
+  for i, v in values {
+    let share = if max > 0.0 && chart_is_finite(max) && chart_is_finite(v) { dmath::max(0.0, dmath::min(1.0, v / max)) } else { 0.0 }
+    out.push(frame.point(r * share, tau * i.to_double() / n.to_double()))
+  }
+  out
+}
+
+///|
+/// The rings `n` radial bars go in, from `inner` out to `outer`, `gap` between them: each (its inner radius, its
+/// outer), the first innermost. `inner` or `outer` not finite: none; `gap` below 0 or not finite: none.
+pub fn radial_bands(n : Int, inner : Double, outer : Double, gap~ : Double = 0.0) -> Array[(Double, Double)] {
+  let out : Array[(Double, Double)] = []
+  if n <= 0 || !chart_is_finite(inner) || !chart_is_finite(outer) || !(outer > inner) {
+    return out
+  }
+  let g = if gap > 0.0 && chart_is_finite(gap) { gap } else { 0.0 }
+  let w = dmath::max(0.0, (outer - inner - g * (n - 1).to_double()) / n.to_double())
+  for i in 0..<n {
+    let r0 = inner + i.to_double() * (w + g)
+    out.push((r0, r0 + w))
+  }
+  out
+}
+
+///|
+/// Which of the slices (`starts[i]` to `ends[i]`, the frame's angles, `ends[i]` past `starts[i]`) between radii `r0`
+/// and `r1` holds (`x`, `y`), the first that does (hit_polar_slice's, in a frame). `x` or `y` not finite, or `r1` not
+/// a number: none; a slice whose angles are not finite: never hit.
+pub fn hit_polar_slice_in(frame : PolarFrame, r0 : Double, r1 : Double, starts : Array[Double], ends : Array[Double], x : Double, y : Double) -> Option[Int] {
+  let tau = 6.28318530717958647692
+  let n = if starts.length() < ends.length() { starts.length() } else { ends.length() }
+  if !chart_is_finite(x) || !chart_is_finite(y) || n == 0 || dmath::is_nan(r1) {
+    return None
+  }
+  let (a, r) = frame.polar_of(x, y)
+  let lo = if r0 > 0.0 { r0 } else { 0.0 }
+  if r < lo || r > r1 {
+    return None
+  }
+  for i in 0..<n {
+    let span = ends[i] - starts[i]
+    if span > 0.0 && chart_is_finite(starts[i]) && chart_is_finite(span) {
+      if span >= tau - 1.0e-9 {
+        return Some(i)
+      }
+      let k = dmath::floor((a - starts[i]) / tau)
+      let off = a - starts[i] - k * tau
+      if off <= span + 1.0e-9 {
+        return Some(i)
+      }
+    }
+  }
+  None
+}

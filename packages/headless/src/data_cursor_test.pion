@@ -1,0 +1,203 @@
+// data_cursor: the point read by the pointer over the plot, the keyboard while it has the focus, a screen reader's step;
+// said as it changes.
+
+import "signals"
+import "view"
+import "headless_core"
+
+fn dcu_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("data_cursor_test: " + msg)
+  }
+}
+
+/// A plot 200 by 100 at the root's top left reading `n()` points, each 40 wide from its left; the cursor, the plot,
+/// and the points it was said at.
+fn dcu_tree(n : () -> Int, rtl~ : Bool = false, wraps~ : Bool = false, disabled~ : () -> Bool = fn() { false }) -> (view::Tree, Array[DataCursor], Array[view::View]) {
+  let cur : Array[DataCursor] = []
+  let plots : Array[view::View] = []
+  let tree = view::Tree::new(fn(root : view::View) {
+    root.box(fn(plot : view::View) {
+      plot.width(Some(200.0)).height(Some(100.0)) |> ignore
+      plots.push(plot)
+      cur.push(
+        data_cursor(plot, n, fn(x, _y) { (x / 40.0).floor().to_int() }, fn(i) { view::said(view::Role::Slider, label="Visitors", value=if i < 0 { "" } else { "point \{i}" }) }, fn(_, _) { () }, rtl=rtl, wraps=wraps, disabled=disabled),
+      )
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  (tree, cur, plots)
+}
+
+fn dcu_key(tree : view::Tree, code : Int, at : Double) -> Bool {
+  let took = tree.key_at(code, 0, at)
+  tree.frame(300.0, 200.0, now=at)
+  took
+}
+
+test "data_cursor: keys move the point read while the plot has the focus, from the newest, held to its points" {
+  let (tree, cur, plots) = dcu_tree(fn() { 5 })
+  let c = cur[0]
+  dcu_check(c.active() == -1, "none read at first")
+  dcu_check(!dcu_key(tree, headless_core::key_right, 10.0), "not focused: the key not taken")
+  plots[0].ask_focus() |> ignore
+  tree.frame(300.0, 200.0, now=20.0)
+  dcu_check(dcu_key(tree, headless_core::key_right, 30.0) && c.active() == 4, "→ from none: the newest, 4: \{c.active()}")
+  dcu_check(dcu_key(tree, headless_core::key_right, 40.0) && c.active() == 4, "→ at the last: held there")
+  dcu_check(dcu_key(tree, headless_core::key_left, 50.0) && c.active() == 3, "←: back one")
+  dcu_check(dcu_key(tree, headless_core::key_home, 60.0) && c.active() == 0, "Home: the first")
+  dcu_check(dcu_key(tree, headless_core::key_page_down, 70.0) && c.active() == 1, "Page Down: a page (a sixth of 5, at least 1) on")
+  dcu_check(dcu_key(tree, headless_core::key_end, 80.0) && c.active() == 4, "End: the last")
+  dcu_check(dcu_key(tree, headless_core::key_escape, 90.0) && c.active() == -1, "Escape: none")
+  dcu_check(!dcu_key(tree, headless_core::key_enter, 100.0), "another key: not taken")
+  // (read set below 0 by its caller: none, -1)
+  c.set(-5)
+  tree.frame(300.0, 200.0, now=110.0)
+  dcu_check(c.active() == -1, "set below 0: none read, -1: \{c.active()}")
+  tree.dispose()
+}
+
+test "data_cursor: said as the point read changes" {
+  let (tree, _cur, plots) = dcu_tree(fn() { 5 })
+  let said_value = fn() {
+    match tree.said_of(plots[0].id()) {
+      Some(s) => s.value
+      Option::None => "none said"
+    }
+  }
+  dcu_check(said_value() == "", "nothing read: said so: \{said_value()}")
+  plots[0].ask_focus() |> ignore
+  tree.frame(300.0, 200.0, now=10.0)
+  dcu_key(tree, headless_core::key_left, 20.0) |> ignore
+  dcu_check(said_value() == "point 4", "← from none: point 4 said: \{said_value()}")
+  tree.dispose()
+}
+
+test "data_cursor: right to left the arrows the other way, and wrapping round where asked" {
+  let (tree, cur, plots) = dcu_tree(fn() { 3 }, rtl=true, wraps=true)
+  plots[0].ask_focus() |> ignore
+  tree.frame(300.0, 200.0, now=10.0)
+  dcu_key(tree, headless_core::key_left, 20.0) |> ignore
+  dcu_check(cur[0].active() == 2, "← right to left from none: the newest")
+  dcu_key(tree, headless_core::key_left, 30.0) |> ignore
+  dcu_check(cur[0].active() == 0, "← right to left at the last, wrapping: the first: \{cur[0].active()}")
+  dcu_key(tree, headless_core::key_right, 40.0) |> ignore
+  dcu_check(cur[0].active() == 2, "→ right to left at the first, wrapping: the last: \{cur[0].active()}")
+  tree.dispose()
+}
+
+test "data_cursor: the pointer reads the point under it, over the keyboard's, and lets it go as it leaves" {
+  let (tree, cur, plots) = dcu_tree(fn() { 5 })
+  let c = cur[0]
+  plots[0].ask_focus() |> ignore
+  tree.frame(300.0, 200.0, now=10.0)
+  dcu_key(tree, headless_core::key_home, 20.0) |> ignore
+  dcu_check(c.active() == 0, "Home: the first, before the pointer: \{c.active()}, focused \{plots[0].focused()}")
+  tree.point_at(130.0, 50.0)
+  tree.frame(300.0, 200.0, now=30.0)
+  dcu_check(c.active() == 3 && c.by_pointer(), "the pointer over point 3: \{c.active()}, focused \{plots[0].focused()}")
+  tree.point_at(250.0, 150.0)
+  tree.frame(300.0, 200.0, now=40.0)
+  dcu_check(c.active() == 0 && !c.by_pointer(), "the pointer gone: the keyboard's again: \{c.active()}, focused \{plots[0].focused()}")
+  // (below the plot, over the x of point 1: off it, nothing read by the pointer)
+  tree.point_at(50.0, 150.0)
+  tree.frame(300.0, 200.0, now=45.0)
+  dcu_check(c.active() == 0 && !c.by_pointer(), "the pointer under the plot reads nothing: \{c.active()}")
+  tree.dispose()
+}
+
+test "data_cursor: the keyboard's reading let go as the focus leaves, none past the points there are" {
+  let n = signals::signal(5)
+  let (tree, cur, plots) = dcu_tree(fn() { n.get() })
+  let c = cur[0]
+  plots[0].ask_focus() |> ignore
+  tree.frame(300.0, 200.0, now=10.0)
+  dcu_key(tree, headless_core::key_end, 20.0) |> ignore
+  dcu_check(c.active() == 4, "the last read")
+  n.set(3)
+  tree.frame(300.0, 200.0, now=30.0)
+  dcu_check(c.active() == -1, "its points down to 3: point 4 is none")
+  tree.focus_to(None) |> ignore
+  tree.frame(300.0, 200.0, now=40.0)
+  n.set(5)
+  tree.frame(300.0, 200.0, now=50.0)
+  dcu_check(c.active() == -1, "the focus gone: the keyboard's reading let go")
+  tree.dispose()
+}
+
+test "data_cursor: a screen reader's step moves it one back or on" {
+  let (tree, cur, plots) = dcu_tree(fn() { 5 })
+  tree.step_at(plots[0].id(), 1, 10.0) |> ignore
+  tree.frame(300.0, 200.0, now=10.0)
+  dcu_check(cur[0].active() == 4, "a step on from none: the newest: \{cur[0].active()}")
+  tree.step_at(plots[0].id(), -1, 20.0) |> ignore
+  tree.frame(300.0, 200.0, now=20.0)
+  dcu_check(cur[0].active() == 3, "a step back: 3: \{cur[0].active()}")
+  tree.dispose()
+}
+
+test "data_cursor: disabled, no focus, no keys, nothing under the pointer" {
+  let off = signals::signal(true)
+  let (tree, cur, plots) = dcu_tree(fn() { 5 }, disabled=fn() { off.get() })
+  dcu_check(!plots[0].ask_focus(), "takes no focus")
+  tree.point_at(50.0, 50.0)
+  tree.frame(300.0, 200.0, now=10.0)
+  dcu_check(cur[0].active() == -1, "the pointer reads nothing")
+  off.set(false)
+  tree.frame(300.0, 200.0, now=20.0)
+  dcu_check(cur[0].active() == 1, "enabled again: the pointer reads point 1: \{cur[0].active()}")
+  // (focused, then disabled: its keys taken no more)
+  tree.point_at(250.0, 150.0)
+  plots[0].ask_focus() |> ignore
+  tree.frame(300.0, 200.0, now=30.0)
+  off.set(true)
+  tree.frame(300.0, 200.0, now=40.0)
+  dcu_check(!dcu_key(tree, headless_core::key_home, 50.0) && cur[0].active() == -1, "disabled: Home not taken, nothing read")
+  tree.dispose()
+}
+
+test "data_step_of and data_walk: the keys a plot takes and where they go" {
+  dcu_check(headless_core::data_step_of(headless_core::key_left, headless_core::mod_ctrl) is None, "Ctrl+←: none")
+  dcu_check(headless_core::data_step_of(headless_core::key_left, headless_core::mod_shift) == Some(headless_core::DataStep::Prev), "Shift+←: back")
+  dcu_check(headless_core::data_walk(headless_core::DataStep::Next, -1, 10, rest=2) == 2, "from none, a step on starts at rest")
+  dcu_check(headless_core::data_walk(headless_core::DataStep::PageNext, 0, 30, page=0) == 5, "a page: a sixth of 30")
+  dcu_check(headless_core::data_walk(headless_core::DataStep::Next, 3, 0) == -1, "no points: none")
+}
+
+test "data_cursor: Escape reading nothing goes on to what holds the plot; reading a point, it lets the point go" {
+  let closed : Array[Int] = []
+  let cur : Array[DataCursor] = []
+  let plots : Array[view::View] = []
+  let tree = view::Tree::new(fn(root : view::View) {
+    // (a dialog's own Escape: closes it)
+    root.box(fn(dialog : view::View) {
+      dialog.on_key(fn(k) {
+        if k.code == headless_core::key_escape {
+          closed.push(1)
+          true
+        } else {
+          false
+        }
+      })
+      |> ignore
+      dialog.box(fn(plot : view::View) {
+        plot.width(Some(200.0)).height(Some(100.0)) |> ignore
+        plots.push(plot)
+        cur.push(data_cursor(plot, fn() { 5 }, fn(x, _y) { (x / 40.0).floor().to_int() }, fn(_) { view::said(view::Role::Slider, label="Visitors") }, fn(_, _) { () }))
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  plots[0].ask_focus() |> ignore
+  tree.frame(300.0, 200.0, now=10.0)
+  dcu_key(tree, headless_core::key_end, 20.0) |> ignore
+  dcu_check(cur[0].active() == 4, "a point read")
+  dcu_key(tree, headless_core::key_escape, 30.0) |> ignore
+  dcu_check(cur[0].active() == -1 && closed.is_empty(), "Escape lets the point go, the dialog left open")
+  dcu_key(tree, headless_core::key_escape, 40.0) |> ignore
+  dcu_check(closed.length() == 1, "Escape reading nothing: the dialog's, it closes")
+  tree.dispose()
+}

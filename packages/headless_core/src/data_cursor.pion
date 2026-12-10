@@ -1,0 +1,86 @@
+// Which point of a chart is being read, and how the keyboard moves it (headless's data_cursor binds them to a plot).
+
+///|
+/// What a key asks of the point being read: one back or on (`Prev`, `Next`), across (`Up`, `Down`: another series, a
+/// chart that has them; as back and on where it has none), a page back or on, the first or the last, or none read any
+/// more (`Clear`).
+#derive(Eq)
+pub enum DataStep {
+  Prev
+  Next
+  Up
+  Down
+  PagePrev
+  PageNext
+  First
+  Last
+  Clear
+}
+
+///|
+/// The step key `code` asks for with modifiers `mods` (none, or Shift alone), as a plot reading its points takes them: ←
+/// and → back and on (the other way round where `rtl`), ↑ and ↓ Up and Down, Page Up and Page Down a page back and on,
+/// Home and End the ends, Escape none any more. Any other key, or other modifiers: none.
+pub fn data_step_of(code : Int, mods : Int, rtl~ : Bool = false) -> Option[DataStep] {
+  if mods != 0 && mods != mod_shift {
+    return None
+  }
+  if code == key_left {
+    Some(if rtl { DataStep::Next } else { DataStep::Prev })
+  } else if code == key_right {
+    Some(if rtl { DataStep::Prev } else { DataStep::Next })
+  } else if code == key_up {
+    Some(DataStep::Up)
+  } else if code == key_down {
+    Some(DataStep::Down)
+  } else if code == key_page_up {
+    Some(DataStep::PagePrev)
+  } else if code == key_page_down {
+    Some(DataStep::PageNext)
+  } else if code == key_home {
+    Some(DataStep::First)
+  } else if code == key_end {
+    Some(DataStep::Last)
+  } else if code == key_escape {
+    Some(DataStep::Clear)
+  } else {
+    None
+  }
+}
+
+///|
+/// The point read after `step` from `cur` (-1: none) among `n`: one back or on (Up and Down as back and on), `page` back or
+/// on (0: about a sixth of them, at least one), an end, or none (-1) for Clear; from none, a step back or on starts at
+/// `rest` (-1: the last, the newest of a series). `wraps`: one on from the last is the first, and back. Held to 0 … n -
+/// 1; with no points, none for every step.
+pub fn data_walk(step : DataStep, cur : Int, n : Int, page~ : Int = 0, rest~ : Int = -1, wraps~ : Bool = false) -> Int {
+  if n <= 0 {
+    return -1
+  }
+  let clamp = fn(i : Int) { if i < 0 { 0 } else if i > n - 1 { n - 1 } else { i } }
+  let pg = if page > 0 { page } else { dmath::max(1.0, dmath::round(n.to_double() / 6.0)).to_int() }
+  let start = if rest < 0 { n - 1 } else { clamp(rest) }
+  match step {
+    DataStep::Prev | DataStep::Up =>
+    if cur < 0 {
+      start
+    } else if cur == 0 && wraps {
+      n - 1
+    } else {
+      clamp(cur - 1)
+    }
+    DataStep::Next | DataStep::Down =>
+    if cur < 0 {
+      start
+    } else if cur >= n - 1 && wraps {
+      0
+    } else {
+      clamp(cur + 1)
+    }
+    DataStep::PagePrev => clamp(if cur < 0 { start } else { cur - pg })
+    DataStep::PageNext => clamp(if cur < 0 { start } else { cur + pg })
+    DataStep::First => 0
+    DataStep::Last => n - 1
+    DataStep::Clear => -1
+  }
+}

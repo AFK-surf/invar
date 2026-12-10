@@ -1,0 +1,427 @@
+// Curves through a chart's points (a line's, an area's edge), as d3-shape draws them (d3-shape 3.2.0, ISC: its
+// formulas restated, THIRD_PARTY_NOTICES.md), so a chart drawn by them is drawn as one by d3 or Recharts is: the same
+// path, command by command; and the points along it (curve_points) for a line or an outline to be drawn by.
+
+///|
+/// How a curve goes through its points (d3-shape's curve factories; Recharts' `type`).
+/// - `Linear`: straight from each to the next (`curveLinear`, "linear").
+/// - `MonotoneX`: a cubic that never swings past the points between them along x (`curveMonotoneX`, "monotone").
+/// - `Natural`: the natural cubic spline, its second derivative 0 at the ends (`curveNatural`, "natural").
+/// - `Step`, `StepBefore`, `StepAfter`: across then up or down, half way (`curveStep`, "step"), at once (`curveStepBefore`,
+///   "stepBefore") or at the next point (`curveStepAfter`, "stepAfter").
+/// - `CatmullRomClosed(alpha)`: a closed Catmull–Rom spline through them all, back to the first
+///   (`curveCatmullRomClosed.alpha(alpha)`: 0 uniform, 0.5 centripetal as d3's default, 1 chordal): a radar's smooth line.
+#derive(Eq)
+pub enum Curve {
+  Linear
+  MonotoneX
+  Natural
+  Step
+  StepBefore
+  StepAfter
+  CatmullRomClosed(Double)
+}
+
+///|
+/// One command of a path (d3-path's): move to a point, a line to one, a cubic Bézier by two controls to one, or close back
+/// to where the path began.
+#derive(Eq)
+pub enum PathCmd {
+  MoveTo(Double, Double)
+  LineTo(Double, Double)
+  CubicTo(Double, Double, Double, Double, Double, Double)
+  ClosePath
+}
+
+///|
+/// The path `curve` draws through `pts`, command by command as d3-shape's `line().curve(curve)` draws it: no points, no
+/// path; one (or all the same, for MonotoneX), a move to it closed there. A point either of whose numbers is not finite
+/// is left out (d3's `line().defined`); `CatmullRomClosed`'s alpha is held to 0 … 1 (not a number: 0.5).
+pub fn curve_path(pts : Array[(Double, Double)], curve : Curve) -> Array[PathCmd] {
+  // (a point not of two finite numbers is no point of it: left out, as d3's line leaves out one not `defined`)
+  let pts = chart_finite_points(pts)
+  let out = match curve {
+    Linear => curve_linear(pts)
+    MonotoneX => curve_monotone_x(pts)
+    Natural => curve_natural(pts)
+    Step => curve_step(pts, 0.5)
+    StepBefore => curve_step(pts, 0.0)
+    StepAfter => curve_step(pts, 1.0)
+    // (alpha held to 0 … 1, d3's 0.5 where it is not a number)
+    CatmullRomClosed(alpha) => curve_catmull_rom_closed(pts, if alpha >= 0.0 { dmath::min(alpha, 1.0) } else if alpha < 0.0 { 0.0 } else { 0.5 })
+  }
+  // (a path of one point alone is closed there, as d3's line closes it: a dot where it is drawn round)
+  if out.length() == 1 {
+    out.push(ClosePath)
+  }
+  out
+}
+
+///|
+fn curve_linear(pts : Array[(Double, Double)]) -> Array[PathCmd] {
+  let out : Array[PathCmd] = []
+  for i, p in pts {
+    out.push(if i == 0 { MoveTo(p.0, p.1) } else { LineTo(p.0, p.1) })
+  }
+  out
+}
+
+///|
+/// d3's step.js: `t` 0 before, 1 after, 0.5 half way.
+fn curve_step(pts : Array[(Double, Double)], t : Double) -> Array[PathCmd] {
+  let out : Array[PathCmd] = []
+  let n = pts.length()
+  if n == 0 {
+    return out
+  }
+  out.push(MoveTo(pts[0].0, pts[0].1))
+  for i in 1..<n {
+    let (x0, y0) = pts[i - 1]
+    let (x, y) = pts[i]
+    if t <= 0.0 {
+      out.push(LineTo(x0, y))
+      out.push(LineTo(x, y))
+    } else {
+      let x1 = x0 * (1.0 - t) + x * t
+      out.push(LineTo(x1, y0))
+      out.push(LineTo(x1, y))
+    }
+  }
+  if 0.0 < t && t < 1.0 && n >= 2 {
+    out.push(LineTo(pts[n - 1].0, pts[n - 1].1))
+  }
+  out
+}
+
+///|
+/// d3's sign in monotone.js: -1 below 0, else 1 (NaN and both zeros 1).
+fn mono_sign(x : Double) -> Double {
+  if x < 0.0 { -1.0 } else { 1.0 }
+}
+
+///|
+/// d3's slope3: the slope at (x1, y1) between (x0, y0) and (x2, y2) that keeps the curve monotone (Steffen's), 0 where
+/// it comes out not a number.
+fn mono_slope3(x0 : Double, y0 : Double, x1 : Double, y1 : Double, x2 : Double, y2 : Double) -> Double {
+  let h0 = x1 - x0
+  let h1 = x2 - x1
+  // (as d3's `h0 || h1 < 0 && -0`: an empty span divides by a zero of the other's sign)
+  let d0 = if h0 != 0.0 { h0 } else if h1 < 0.0 { -0.0 } else { 0.0 }
+  let d1 = if h1 != 0.0 { h1 } else if h0 < 0.0 { -0.0 } else { 0.0 }
+  let s0 = (y1 - y0) / d0
+  let s1 = (y2 - y1) / d1
+  let p = (s0 * h1 + s1 * h0) / (h0 + h1)
+  let m = dmath::min(dmath::min(s0.abs(), s1.abs()), 0.5 * p.abs())
+  let r = (mono_sign(s0) + mono_sign(s1)) * m
+  if dmath::is_nan(r) { 0.0 } else { r }
+}
+
+///|
+/// d3's slope2: the slope at an end from the slope `t` next to it.
+fn mono_slope2(x0 : Double, y0 : Double, x1 : Double, y1 : Double, t : Double) -> Double {
+  let h = x1 - x0
+  if h != 0.0 && !dmath::is_nan(h) { (3.0 * (y1 - y0) / h - t) / 2.0 } else { t }
+}
+
+///|
+/// d3's monotone.js (`curveMonotoneX`): points the same as the one before them left out, as d3 leaves them.
+fn curve_monotone_x(pts : Array[(Double, Double)]) -> Array[PathCmd] {
+  let out : Array[PathCmd] = []
+  let nan = 0.0 / 0.0
+  let mut x0 = nan
+  let mut y0 = nan
+  let mut x1 = nan
+  let mut y1 = nan
+  let mut t0 = nan
+  let mut state = 0
+  let seg = fn(xa : Double, ya : Double, xb : Double, yb : Double, ta : Double, tb : Double) {
+    let dx = (xb - xa) / 3.0
+    out.push(CubicTo(xa + dx, ya + dx * ta, xb - dx, yb - dx * tb, xb, yb))
+  }
+  for p in pts {
+    let (x, y) = p
+    if x == x1 && y == y1 {
+      continue
+    }
+    let mut t1 = nan
+    if state == 0 {
+      state = 1
+      out.push(MoveTo(x, y))
+    } else if state == 1 {
+      state = 2
+    } else if state == 2 {
+      state = 3
+      t1 = mono_slope3(x0, y0, x1, y1, x, y)
+      seg(x0, y0, x1, y1, mono_slope2(x0, y0, x1, y1, t1), t1)
+    } else {
+      t1 = mono_slope3(x0, y0, x1, y1, x, y)
+      seg(x0, y0, x1, y1, t0, t1)
+    }
+    x0 = x1
+    x1 = x
+    y0 = y1
+    y1 = y
+    t0 = t1
+  }
+  if state == 2 {
+    out.push(LineTo(x1, y1))
+  } else if state == 3 {
+    seg(x0, y0, x1, y1, t0, mono_slope2(x0, y0, x1, y1, t0))
+  }
+  out
+}
+
+///|
+/// d3's natural.js controlPoints: the two controls of each span of the natural cubic spline through `x` (one coordinate).
+fn natural_controls(x : Array[Double]) -> (Array[Double], Array[Double]) {
+  let n = x.length() - 1
+  let a = Array::make(n, 0.0)
+  let b = Array::make(n, 0.0)
+  let r = Array::make(n, 0.0)
+  a[0] = 0.0
+  b[0] = 2.0
+  r[0] = x[0] + 2.0 * x[1]
+  for i in 1..<(n - 1) {
+    a[i] = 1.0
+    b[i] = 4.0
+    r[i] = 4.0 * x[i] + 2.0 * x[i + 1]
+  }
+  a[n - 1] = 2.0
+  b[n - 1] = 7.0
+  r[n - 1] = 8.0 * x[n - 1] + x[n]
+  for i in 1..<n {
+    let m = a[i] / b[i - 1]
+    b[i] = b[i] - m
+    r[i] = r[i] - m * r[i - 1]
+  }
+  a[n - 1] = r[n - 1] / b[n - 1]
+  let mut i = n - 2
+  while i >= 0 {
+    a[i] = (r[i] - a[i + 1]) / b[i]
+    i = i - 1
+  }
+  b[n - 1] = (x[n] + a[n - 1]) / 2.0
+  for k in 0..<(n - 1) {
+    b[k] = 2.0 * x[k + 1] - a[k + 1]
+  }
+  (a, b)
+}
+
+///|
+/// d3's natural.js (`curveNatural`): two points, a line between them.
+fn curve_natural(pts : Array[(Double, Double)]) -> Array[PathCmd] {
+  let out : Array[PathCmd] = []
+  let n = pts.length()
+  if n == 0 {
+    return out
+  }
+  out.push(MoveTo(pts[0].0, pts[0].1))
+  if n == 2 {
+    out.push(LineTo(pts[1].0, pts[1].1))
+  } else if n > 2 {
+    let xs : Array[Double] = []
+    let ys : Array[Double] = []
+    for p in pts {
+      xs.push(p.0)
+      ys.push(p.1)
+    }
+    let (px0, px1) = natural_controls(xs)
+    let (py0, py1) = natural_controls(ys)
+    for i in 1..<n {
+      out.push(CubicTo(px0[i - 1], py0[i - 1], px1[i - 1], py1[i - 1], xs[i], ys[i]))
+    }
+  }
+  out
+}
+
+///|
+/// d3's catmullRomClosed.js (`curveCatmullRomClosed.alpha(alpha)`): the curve through every point and back to the
+/// first, by the point after the last and before the first in turn; one point, a move and a close; two, a line and a
+/// close.
+fn curve_catmull_rom_closed(pts : Array[(Double, Double)], alpha : Double) -> Array[PathCmd] {
+  let out : Array[PathCmd] = []
+  let n = pts.length()
+  if n == 0 {
+    return out
+  }
+  let eps = 1.0e-12
+  let nan = 0.0 / 0.0
+  // (the last three points seen, the three first kept to go round to at the end, and the spans' lengths raised to alpha)
+  let mut x0 = nan
+  let mut y0 = nan
+  let mut x1 = nan
+  let mut y1 = nan
+  let mut x2 = nan
+  let mut y2 = nan
+  let mut x3 = nan
+  let mut y3 = nan
+  let mut x4 = nan
+  let mut y4 = nan
+  let mut x5 = nan
+  let mut y5 = nan
+  let mut l01_a = 0.0
+  let mut l12_a = 0.0
+  let mut l23_a = 0.0
+  let mut l01_2a = 0.0
+  let mut l12_2a = 0.0
+  let mut l23_2a = 0.0
+  let mut state = 0
+  let step = fn(x : Double, y : Double) {
+    if state != 0 {
+      let x23 = x2 - x
+      let y23 = y2 - y
+      l23_2a = dmath::pow(x23 * x23 + y23 * y23, alpha)
+      l23_a = dmath::sqrt(l23_2a)
+    }
+    if state == 0 {
+      state = 1
+      x3 = x
+      y3 = y
+    } else if state == 1 {
+      state = 2
+      x4 = x
+      y4 = y
+      out.push(MoveTo(x, y))
+    } else if state == 2 {
+      state = 3
+      x5 = x
+      y5 = y
+    } else {
+      // (catmullRom.js's point: the controls of the span x1 → x2)
+      let mut cx1 = x1
+      let mut cy1 = y1
+      let mut cx2 = x2
+      let mut cy2 = y2
+      if l01_a > eps {
+        let a = 2.0 * l01_2a + 3.0 * l01_a * l12_a + l12_2a
+        let m = 3.0 * l01_a * (l01_a + l12_a)
+        cx1 = (x1 * a - x0 * l12_2a + x2 * l01_2a) / m
+        cy1 = (y1 * a - y0 * l12_2a + y2 * l01_2a) / m
+      }
+      if l23_a > eps {
+        let b = 2.0 * l23_2a + 3.0 * l23_a * l12_a + l12_2a
+        let m = 3.0 * l23_a * (l23_a + l12_a)
+        cx2 = (x2 * b + x1 * l23_2a - x * l12_2a) / m
+        cy2 = (y2 * b + y1 * l23_2a - y * l12_2a) / m
+      }
+      out.push(CubicTo(cx1, cy1, cx2, cy2, x2, y2))
+    }
+    l01_a = l12_a
+    l12_a = l23_a
+    l01_2a = l12_2a
+    l12_2a = l23_2a
+    x0 = x1
+    x1 = x2
+    x2 = x
+    y0 = y1
+    y1 = y2
+    y2 = y
+  }
+  for p in pts {
+    step(p.0, p.1)
+  }
+  if state == 1 {
+    out.push(MoveTo(x3, y3))
+    out.push(ClosePath)
+  } else if state == 2 {
+    out.push(LineTo(x3, y3))
+    out.push(ClosePath)
+  } else if state == 3 {
+    step(x3, y3)
+    step(x4, y4)
+    step(x5, y5)
+  }
+  out
+}
+
+///|
+/// The points along `path` (curve_path's), each Bézier cut into straight pieces no further than `tolerance` from it (in
+/// the points' units; a chart's, its points), for a line or an outline to be drawn by: one run of points (a close adds
+/// nothing: an outline is closed by being one). Each command's end point is a point of it, as given. At most 256 pieces
+/// a Bézier, whatever the tolerance (below a millionth, or not a number: a millionth); a command with a number that is
+/// not finite left out.
+pub fn path_points(path : Array[PathCmd], tolerance~ : Double = 0.25) -> Array[(Double, Double)] {
+  let out : Array[(Double, Double)] = []
+  let tol = if tolerance > 1.0e-6 { tolerance } else { 1.0e-6 }
+  let mut cx = 0.0
+  let mut cy = 0.0
+  for c in path {
+    // (a command any of whose numbers is not finite: left out, nothing of it drawn)
+    if !chart_cmd_finite(c) {
+      continue
+    }
+    match c {
+      MoveTo(x, y) | LineTo(x, y) => {
+        out.push((x, y))
+        cx = x
+        cy = y
+      }
+      CubicTo(x1, y1, x2, y2, x, y) => {
+        // (how many pieces keep each within the tolerance: a cubic is no further than |B''|max / 8 / n² from n even
+        // chords of it, |B''| at most 6 times the larger of its controls' second differences)
+        let ax = cx - 2.0 * x1 + x2
+        let ay = cy - 2.0 * y1 + y2
+        let bx = x1 - 2.0 * x2 + x
+        let by = y1 - 2.0 * y2 + y
+        let m = dmath::max(dmath::sqrt(ax * ax + ay * ay), dmath::sqrt(bx * bx + by * by))
+        let need = 0.75 * m / tol
+        let pieces = if need <= 1.0 { 1 } else if need <= 65536.0 { dmath::ceil(dmath::sqrt(need)).to_int() } else { 256 }
+        let k_max = if pieces < 1 { 1 } else if pieces > 256 { 256 } else { pieces }
+        for k in 1..<k_max {
+          let t = k.to_double() / k_max.to_double()
+          let u = 1.0 - t
+          let a = u * u * u
+          let b = 3.0 * u * u * t
+          let d = 3.0 * u * t * t
+          let e = t * t * t
+          out.push((a * cx + b * x1 + d * x2 + e * x, a * cy + b * y1 + d * y2 + e * y))
+        }
+        out.push((x, y))
+        cx = x
+        cy = y
+      }
+      ClosePath => ()
+    }
+  }
+  out
+}
+
+///|
+/// The points along the curve through `pts` (curve_path, then path_points).
+pub fn curve_points(pts : Array[(Double, Double)], curve : Curve, tolerance~ : Double = 0.25) -> Array[(Double, Double)] {
+  path_points(curve_path(pts, curve), tolerance=tolerance)
+}
+
+///|
+/// `pts` but those either of whose numbers is not finite.
+fn chart_finite_points(pts : Array[(Double, Double)]) -> Array[(Double, Double)] {
+  let mut all = true
+  for p in pts {
+    if !chart_is_finite(p.0) || !chart_is_finite(p.1) {
+      all = false
+      break
+    }
+  }
+  if all {
+    return pts
+  }
+  let out : Array[(Double, Double)] = []
+  for p in pts {
+    if chart_is_finite(p.0) && chart_is_finite(p.1) {
+      out.push(p)
+    }
+  }
+  out
+}
+
+///|
+/// Whether every number of `c` is finite.
+fn chart_cmd_finite(c : PathCmd) -> Bool {
+  match c {
+    MoveTo(x, y) | LineTo(x, y) => chart_is_finite(x) && chart_is_finite(y)
+    CubicTo(a, b, c, d, e, f) =>
+    chart_is_finite(a) && chart_is_finite(b) && chart_is_finite(c) && chart_is_finite(d) && chart_is_finite(e) &&
+    chart_is_finite(f)
+    ClosePath => true
+  }
+}

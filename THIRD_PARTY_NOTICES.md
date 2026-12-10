@@ -443,3 +443,31 @@ PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
     `packages/host/tools/fetch-webview2.sh`.
   - Subject to the Microsoft Software License Terms for Microsoft.Web.WebView2
     1.0.4258.31 (<https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4258.31/License>).
+
+---
+
+## 20. `d3-shape` 3.2.0
+
+- **Files**: `packages/headless_core/src/chart_curve.pion`, `packages/headless_core/src/chart_stack.pion`, and the reference
+  values in `packages/headless_core/src/chart_curve_d3_data_test.pion` and `chart_stack_d3_data_test.pion`.
+- **Source**: <https://github.com/d3/d3-shape/tree/v3.2.0>
+- **License**: ISC (reproduced below)
+- **Copyright**: `Copyright 2010-2022 Mike Bostock`
+- **Modifications**: The curve (`curveLinear`, `curveMonotoneX`, `curveNatural`, `curveStep*`, `curveCatmullRomClosed`),
+  stack (offsets and orders) and pie formulas restated in Pion; the test values were taken from d3-shape 3.2.0's output.
+
+```
+Copyright 2010-2022 Mike Bostock
+
+Permission to use, copy, modify, and/or distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright notice
+and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
+```
