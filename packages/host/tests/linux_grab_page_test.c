@@ -12,6 +12,7 @@
 // ---- Minimal host stubs required to link linux_views.c standalone ----
 static int req_frame_count = 0;
 void mb_host_request_frame(void) { req_frame_count++; }
+void mb_app_outside_frame(void) { mb_host_request_frame(); }
 void mb_app_wake(void) {}
 static GPtrArray *posted_system = NULL;
 void mb_post(const char *channel, const char *json, size_t len, const uint8_t *bytes, size_t blen) {

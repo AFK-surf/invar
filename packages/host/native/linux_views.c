@@ -535,7 +535,7 @@ static void outside(View *v, int state) {
   g_queue_push_tail(&told, GINT_TO_POINTER(v->vid));
   g_queue_push_tail(&told, GINT_TO_POINTER(state));
   vlog("view %d: told %d", v->vid, state);
-  mb_host_request_frame();
+  mb_app_outside_frame();
 }
 
 static void tell(View *v, int state) {
@@ -553,7 +553,8 @@ static void fail(View *v, const char *why) {
 
 static void say(View *v, GString *e) {
   g_queue_push_tail(&v->said, g_string_free(e, FALSE));
-  mb_host_request_frame();
+  // (the page's, not the app's: taken as a frame begins, built where no window is on the screen too, linux.h)
+  mb_app_outside_frame();
 }
 
 // a JSON string's text, quoted
@@ -1154,7 +1155,7 @@ static void grab_done(GObject *web, GAsyncResult *res, gpointer data) {
   vlog("view %d: page %s", v->vid, v->still_state == 2 ? "grabbed" : "not grabbed");
   g_queue_push_tail(&grabs, GINT_TO_POINTER(v->vid));
   g_queue_push_tail(&grabs, GINT_TO_POINTER(v->still_state == 2 ? 1 : -1));
-  mb_host_request_frame();
+  mb_app_outside_frame();
 }
 
 // What its page shows now, as a PNG: `still` once it is here, told as a grab (op 23 cancels; stale results dropped).
@@ -1166,7 +1167,7 @@ static void grab_page(View *v) {
     v->still_state = -1;
     g_queue_push_tail(&grabs, GINT_TO_POINTER(v->vid));
     g_queue_push_tail(&grabs, GINT_TO_POINTER(-1));
-    mb_host_request_frame();
+    mb_app_outside_frame();
     return;
   }
   GrabReq *req = g_new(GrabReq, 1);

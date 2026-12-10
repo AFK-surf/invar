@@ -175,4 +175,19 @@ static inline double mb_win_paced_fallback_ms(double hz) {
   return 0.0;
 }
 
+// The views' words for the app, as a frame begins (win_views.cpp's mb_views_waiting): `arrived` all that ever came
+// (counted as each comes), `waiting` those not taken yet. From outside, a frame built for them while the window is
+// away, where one came since the last look, or the frame since took some and more wait (a frame takes so many of a
+// view's at most); not for words nobody takes (a view whose app hears none), which only stand there.
+typedef struct {
+  unsigned long long arrived, waiting;  // as the last look saw them
+} MbWinSaid;
+static inline int mb_win_said_new(MbWinSaid *seen, unsigned long long arrived, unsigned long long waiting) {
+  unsigned long long came = arrived - seen->arrived;
+  int took = waiting < seen->waiting + came;
+  seen->arrived = arrived;
+  seen->waiting = waiting;
+  return came > 0 || (took && waiting > 0);
+}
+
 #endif

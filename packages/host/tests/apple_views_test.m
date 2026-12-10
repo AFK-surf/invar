@@ -58,6 +58,8 @@ void mb_host_outside(int32_t kind, int32_t id, int32_t state) {
   outside_last_state = state;
 }
 void mb_host_request_frame(void) { request_frame_count++; }
+// (what came from outside: a frame asked as any, mac_app.m builds it off the screen too)
+void mb_host_outside_frame(void) { mb_host_request_frame(); }
 void mb_app_sync_canvas_hover(int wid) {
   canvas_hover_sync_calls++;
   canvas_hover_sync_last_wid = wid;

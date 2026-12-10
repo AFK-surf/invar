@@ -1582,7 +1582,8 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   NSData *d = [NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
   if (!d) return;
   [self.said addObject:[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding]];
-  mb_host_request_frame();
+  // (the page's, not the app's: taken as a frame begins, built where the window is out of sight too, apple.h)
+  mb_host_outside_frame();
 }
 
 - (void)webView:(WKWebView *)wv didStartProvisionalNavigation:(WKNavigation *)n {

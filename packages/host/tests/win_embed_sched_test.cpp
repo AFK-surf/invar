@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "win_embed_sched.h"
+#include "win_suspend.h"
 
 static void test_burst_coalescing(void) {
   MbWinEmbedSched s;
@@ -381,7 +382,52 @@ static void test_embed_bucketed_swapchain_resize(void) {
   assert(mb_win_embed_plan_bucket_size(360, 1080, 360, 1080, 1, 0, 0, 16384, &tw, &th) == 0);
 }
 
+// The views' words as each frame begins while the window is away (win_suspend.h's mb_win_said_new, win_views.cpp's
+// mb_views_waiting): every word come since is from outside, whatever the queue's length; words left after a frame took
+// some make one more; words nobody takes make one frame as they come, none after. Kept per view (View::said_seen).
+static void test_views_said_new(void) {
+  MbWinSaid seen = {0, 0};
+  unsigned long long arrived = 0, waiting = 0;
+  // a word a frame, three times: each a frame (the queue one long each time)
+  for (int i = 0; i < 3; i++) {
+    arrived++, waiting++;
+    assert(mb_win_said_new(&seen, arrived, waiting) == 1);
+    waiting--;  // (that frame took it)
+  }
+  assert(mb_win_said_new(&seen, arrived, waiting) == 0);
+  // two taken, two come: the same length, still a frame
+  arrived += 2, waiting += 2;
+  assert(mb_win_said_new(&seen, arrived, waiting) == 1);
+  waiting -= 2;
+  arrived += 2, waiting += 2;
+  assert(mb_win_said_new(&seen, arrived, waiting) == 1);
+  waiting -= 2;
+  assert(mb_win_said_new(&seen, arrived, waiting) == 0);
+  // a hundred come: a frame takes 64, the 36 left another, then none
+  arrived += 100, waiting += 100;
+  assert(mb_win_said_new(&seen, arrived, waiting) == 1);
+  waiting -= 64;
+  assert(mb_win_said_new(&seen, arrived, waiting) == 1);
+  waiting -= 36;
+  assert(mb_win_said_new(&seen, arrived, waiting) == 0);
+  assert(mb_win_said_new(&seen, arrived, waiting) == 0);
+  // a view whose app hears none: its word a frame as it comes, then never again however often looked at
+  MbWinSaid deaf = {0, 0};
+  unsigned long long deaf_arrived = 1, deaf_waiting = 1;
+  assert(mb_win_said_new(&deaf, deaf_arrived, deaf_waiting) == 1);
+  for (int i = 0; i < 5; i++) assert(mb_win_said_new(&deaf, deaf_arrived, deaf_waiting) == 0);
+  // (a word for the heard view beside it meanwhile: that view's frame, the deaf one making none)
+  arrived++, waiting++;
+  assert(mb_win_said_new(&seen, arrived, waiting) == 1);
+  assert(mb_win_said_new(&deaf, deaf_arrived, deaf_waiting) == 0);
+  waiting--;
+  assert(mb_win_said_new(&seen, arrived, waiting) == 0);
+  assert(mb_win_said_new(&deaf, deaf_arrived, deaf_waiting) == 0);
+  printf("views_said_new: ok\n");
+}
+
 int main(void) {
+  test_views_said_new();
   test_burst_coalescing();
   test_in_tick_suppression_and_rearm();
   test_op6_target_resolution();

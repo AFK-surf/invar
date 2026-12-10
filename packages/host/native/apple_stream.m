@@ -52,6 +52,7 @@ __asm__(".linker_option \"-framework\", \"CoreVideo\"");
 __asm__(".linker_option \"-framework\", \"AVFoundation\"");
 
 void mb_host_request_frame(void);
+void mb_host_outside_frame(void);  // apple.h
 
 // A frame decoded, kept until shown or passed over: a pixel buffer (H.264) or a texture (JPEG).
 @interface MBStreamFrame : NSObject
@@ -212,7 +213,7 @@ static void say(MBStream *s, NSString *e) {
   dispatch_async(dispatch_get_main_queue(), ^{
     MBStream *live = stream_of(sid);
     if (live && live.display) mb_host_outside(MB_OUTSIDE_STREAMED, sid, 0);
-    else mb_host_request_frame();
+    else mb_host_outside_frame();
   });
 }
 

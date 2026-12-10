@@ -460,7 +460,8 @@ static void update_on_quit(void);
 static int window_hidden = 0;
 
 // While the window is not shown (minimized, put away to the notification area: win_life.h), the app goes on as what
-// comes from outside asks (a message posted: the core's words, the system's say; an outside wait done: mb_app_wake),
+// comes from outside asks (a message posted: the core's words, the system's say; an outside wait done: mb_app_wake; a
+// page's words, a site's request, a view's word: mb_views_waiting),
 // its frame built at the window's last size and nothing presented: what to show then is the app's (a notification of
 // what the core said); what it asks for itself (a motion's frames, its timers) waits till it is shown again, when
 // what is owed is drawn at once.
@@ -559,7 +560,10 @@ static void draw_frame(void) {
   ws->want_frame = 0;
   ws->paced_at = -1.0;
   ws->paced_margin = 0.0;
-  int outside = outside_asked;
+  // (what a page or a site said, a view's word: from outside too, as a message posted; its words are taken as the
+  // frame begins, so a frame is built for them while the window is away)
+  int views_said = mb_views_waiting();  // (asked every frame: it keeps what it saw for the next)
+  int outside = outside_asked || views_said;
   outside_asked = 0;
   mb_images_tell(outside_cb);
   mb_views_tell(outside_cb);

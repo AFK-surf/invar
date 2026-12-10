@@ -285,10 +285,17 @@ static void schedule_all(void) {
 static gint waking;
 static gint posting;  // a told of what was posted asked of the main loop, not yet run (mb_post_wake)
 static void update_commit_health_once(void);
+// A frame being built (on_render's, away_frame's): an away frame asked meanwhile (a nested main loop's: a system
+// dialog the frame opened) is built once that frame is done (away_owed), never inside it.
+static int building;
+static int away_owed;
+static void away_frame_soon(void);
 static gboolean wake_idle(gpointer data) {
   (void)data;
   g_atomic_int_set(&waking, 0);
   schedule_all();
+  // (come from outside: built while no window is on the screen too, away_frame)
+  away_frame_soon();
   if (window_hidden) update_commit_health_once();
   return G_SOURCE_REMOVE;
 }
@@ -305,8 +312,15 @@ void mb_app_wake(void) {
 static gboolean posted_idle(gpointer data) {
   (void)data;
   g_atomic_int_set(&posting, 0);
+  // (a frame asked for in the telling, where something is left for one: built while no window is on the screen too,
+  // away_frame; one the first window had asked of itself before is not, as win_app.c's told_between)
+  WinSlot *o = &win_slots[0];
+  int was = o->want_frame;
+  o->want_frame = 0;
   if (outside_cb) outside_cb(MB_OUTSIDE_POSTED, 0, 0);
   else mb_app_wake();
+  if (o->want_frame) away_frame_soon();
+  o->want_frame |= was;
   return G_SOURCE_REMOVE;
 }
 
@@ -595,8 +609,14 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
   ws->paced_at = -1.0;
   double prev_building = building_for;
   building_for = mb_now_ms();
+  building++;
   mb_cb.frame(w, h, ws->scale, now);
+  building--;
   building_for = prev_building;
+  if (!building && away_owed) {
+    away_owed = 0;
+    away_frame_soon();
+  }
   if ((mb_render_take_gpu_error() & 1) != 0) {
     int64_t now_ns = linux_monotonic_ns();
     int already_solid = (linux_oom_solid_until_ns > now_ns);
@@ -629,6 +649,98 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
     gtk_gl_area_queue_render(a);
   }
   return TRUE;
+}
+
+// While no window of the run is on the screen (minimized, unmapped, hidden, put away; one the compositor suspended), no
+// frame clock ticks, and a frame asked for from outside (a worker's wake, what was posted, a page's word, a picture
+// decoded) waited till a window was shown again, what it brought with it. Built here instead, as win_app.c's
+// draw_frame builds one asked from outside (outside_asked) and the Mac's away_frame: the first window's, at its last
+// size, nothing presented (presenting 0: hostapi::frame_unpresented, which the app builds and lays out by and draws
+// nothing of), once for what comes in one turn of the main loop. What the frame asks of itself (a motion's frames, its
+// timers) is kept asked for (want_frame, its tick callback) and drawn as the window is shown again.
+static int presenting = 1;
+static guint away_source;
+// Frames built while no window was on the screen, none drawn since: the first window shown again draws one at once
+// (away_back), whatever said it is shown (mapped, no longer minimized or suspended), not only a change of what the app
+// is told of it (app_state's), which a compositor's suspension leaves alone.
+static int away_built;
+static int win_state_bits(GtkWidget *w);
+static int looked_at_run(void);
+static int run_away(void) {
+  for (int k = 0; k < MB_WINS; k++) {
+    GtkWidget *w = win_slots[k].win;
+    if (!w || !(win_state_bits(w) & 1)) continue;
+#if GTK_CHECK_VERSION(4, 12, 0)
+    GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(w));
+    if (surf && GDK_IS_TOPLEVEL(surf) && (gdk_toplevel_get_state(GDK_TOPLEVEL(surf)) & GDK_TOPLEVEL_STATE_SUSPENDED))
+      continue;
+#endif
+    return 0;
+  }
+  return 1;
+}
+static void away_frame_soon(void);
+static gboolean away_frame(gpointer data) {
+  (void)data;
+  away_source = 0;
+  if (building) {
+    away_owed = 1;
+    return G_SOURCE_REMOVE;
+  }
+  WinSlot *o = &win_slots[0];
+  if (!mb_cb.frame || !o->want_frame || !o->area || !gtk_widget_get_realized(o->area)) return G_SOURCE_REMOVE;
+  // (none drawn yet: nothing to build at; a window held as it opens is held_frame's; a scripted or recorded run's
+  // frames are its own)
+  if (o->frame_w <= 0 || o->frame_h <= 0 || (window_held && !window_shown) || looked_at_run() || !run_away())
+    return G_SOURCE_REMOVE;
+  int back = win_active;
+  win_use(0);
+  gtk_gl_area_make_current(GTK_GL_AREA(o->area));
+  gl_current();
+  if (!gtk_gl_area_get_error(GTK_GL_AREA(o->area))) {
+    o->want_frame = 0;
+    building++;
+    // (what came meanwhile made ready and told as any frame tells it, on_render)
+    mb_images_upload();
+    mb_streams_upload();
+    mb_players_upload();
+    mb_images_tell(outside_cb);
+    device_tell(outside_cb);
+    update_tell(outside_cb);
+    mb_views_tell(outside_cb);
+    mb_mic_tell(outside_cb);
+    mb_midi_tell(outside_cb);
+    int was_presenting = presenting;
+    presenting = 0;
+    double prev_building = building_for;
+    building_for = mb_now_ms();
+    mb_cb.frame(o->frame_w, o->frame_h, o->scale, building_for);
+    building_for = prev_building;
+    presenting = was_presenting;
+    away_built = 1;
+    building--;
+  }
+  win_put_back(back);
+  if (!building && away_owed) {
+    away_owed = 0;
+    away_frame_soon();
+  }
+  return G_SOURCE_REMOVE;
+}
+static void away_frame_soon(void) {
+  if (!away_source) away_source = g_idle_add(away_frame, NULL);
+}
+// A window of the run on the screen again after frames were built out of sight: a frame of every window asked for, the
+// first drawing whole what those frames owe it (hostapi::frame_unpresented's: painted by the first frame presented).
+static void away_back(void) {
+  if (!away_built || run_away()) return;
+  away_built = 0;
+  schedule_all();
+}
+
+void mb_app_outside_frame(void) {
+  schedule_all();
+  away_frame_soon();
 }
 
 // the framebuffer's size in pixels (the canvas's, at the window's scale), as it changes
@@ -1246,6 +1358,7 @@ static int win_state_bits(GtkWidget *w) {
 
 // the window shown and in front (is-active) or not: 1 while shown, | 2 while in front
 static void app_state(void) {
+  away_back();
   GtkWidget *first = win_slots[0].win;
   if (!state_cb || !first) return;
   // (shown: any window of the run's, the first put away and another open among them)
@@ -1478,6 +1591,7 @@ static void linux_apply_window_frame(int wid) {
 static void on_win_map(GtkWidget *w, gpointer data) {
   (void)w;
   linux_apply_window_frame(GPOINTER_TO_INT(data));
+  away_back();
 }
 
 static void on_win_realize(GtkWidget *w, gpointer data) {
@@ -1607,6 +1721,15 @@ static void run_script_step(int step) {
 
 // GLib's loop, run here: its sources (GTK's events, its frame clock, what other threads ask for) as they come, and the
 // app's wake (@hostapi.wake_after) as the longest it waits for them, as Windows' loop waits (win_app.c): no timer.
+// The app's wake met: a frame of every window asked for, drawn as its frame clock next ticks (none while no window is on
+// the screen: drawn as one is shown again, not built out of sight, as away_frame builds only what comes from outside).
+static void wake_due(double now) {
+  if (wake_at >= 0.0 && now >= wake_at) {
+    wake_at = -1.0;
+    schedule_all();
+  }
+}
+
 static void run_loop(void) {
   GMainContext *ctx = g_main_context_default();
   g_main_context_acquire(ctx);
@@ -1614,10 +1737,7 @@ static void run_loop(void) {
   gint alloc = 0;
   for (;;) {
     double now = mb_now_ms();
-    if (wake_at >= 0.0 && now >= wake_at) {
-      wake_at = -1.0;
-      schedule_all();
-    }
+    wake_due(now);
     for (int k = 0; k < MB_WINS; k++) {
       if (win_slots[k].win && win_slots[k].paced_at >= 0.0 && now >= win_slots[k].paced_at) {
         win_slots[k].paced_at = -1.0;
@@ -2131,6 +2251,8 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       GtkWidget *t = wid >= 0 && wid < MB_WINS ? win_slots[wid].win : NULL;
       return t ? 8 | win_state_bits(t) : 0;
     }
+    // (the frame being built is put on no screen: one built while no window is shown, away_frame)
+    case 11: return !presenting;
     case 9:
       if (!w) return 0;
       gtk_window_unminimize(GTK_WINDOW(w));
@@ -2221,6 +2343,7 @@ void mb_host_wake_after(double ms) {
 
 // (the frame as the app gave it, its groups' headers drawn out by the renderer as it takes it: groups.h)
 void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
+  if (!presenting) return;  // (built while no window is on the screen: away_frame)
   gl_current();  // (the frame may have opened a web view)
   mb_render_present(buf, count, r, g, b);
 }
@@ -2987,6 +3110,34 @@ void mb_linux_test_bind_window_slot(int32_t wid, GtkWidget *win) {
   mb_linux_test_bind_window_slot_opts(wid, win, 0, borderless, 0, 0);
 }
 
+// (a test's: window `wid`'s canvas made as win_parts makes it, its GL context GLES 3, and the size its last frame was
+// built at, for packages/host/tests/linux_away_test.c)
+GtkWidget *mb_linux_test_canvas(int32_t wid, double w, double h) {
+  if (wid < 0 || wid >= MB_WINS) return NULL;
+  WinSlot *o = &win_slots[wid];
+  o->area = g_object_new(canvas_get_type(), NULL);
+  g_signal_connect(o->area, "create-context", G_CALLBACK(canvas_context), NULL);
+  gtk_gl_area_set_allowed_apis(GTK_GL_AREA(o->area), GDK_GL_API_GLES);
+  gtk_gl_area_set_required_version(GTK_GL_AREA(o->area), 3, 0);
+  gtk_gl_area_set_auto_render(GTK_GL_AREA(o->area), FALSE);
+  o->scale = 1.0;
+  o->frame_w = w;
+  o->frame_h = h;
+  return o->area;
+}
+
+// (a test's: the app's wake met as the run's loop meets it; what window `wid` is owed, 1 a frame asked for, | 2 its
+// frame clock asked to tick for it)
+void mb_linux_test_wake_due(void) { wake_due(mb_now_ms()); }
+int32_t mb_linux_test_owed(int32_t wid) {
+  if (wid < 0 || wid >= MB_WINS) return 0;
+  return (win_slots[wid].want_frame ? 1 : 0) | (win_slots[wid].tick_id ? 2 : 0);
+}
+// (a test's: the frame window `wid` was asked for dropped, as if drawn)
+void mb_linux_test_drop_owed(int32_t wid) {
+  if (wid >= 0 && wid < MB_WINS) win_slots[wid].want_frame = 0;
+}
+
 void mb_linux_test_set_in_snapshot(int32_t wid, int32_t depth) {
   if (wid < 0 || wid >= MB_WINS) return;
   win_slots[wid].in_snapshot = depth > 0 ? depth : 0;
@@ -3660,8 +3811,14 @@ static int picks_telling;
 static gboolean picks_idle(gpointer data) {
   (void)data;
   picks_telling = 0;
+  // (a frame asked for in the telling built while no window is on the screen too, as posted_idle's)
+  WinSlot *o = &win_slots[0];
+  int was = o->want_frame;
+  o->want_frame = 0;
   if (outside_cb) pick_tell(outside_cb);
   else schedule();
+  if (o->want_frame) away_frame_soon();
+  o->want_frame |= was;
   return G_SOURCE_REMOVE;
 }
 static void picks_wake(void) {

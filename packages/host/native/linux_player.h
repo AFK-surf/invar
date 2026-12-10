@@ -220,7 +220,7 @@ static void player_tell(Player *p, int state) {
   g_queue_push_tail(&told, GINT_TO_POINTER(p->vid));
   g_queue_push_tail(&told, GINT_TO_POINTER(state < 0 ? -1 : state));
   vlog("view %d: told %d", p->vid, state);
-  mb_host_request_frame();
+  mb_app_outside_frame();
 }
 
 // A grab of its frame done (`still`: the picture, taken; NULL none), told between frames (mb_views_tell) as a page's
@@ -231,7 +231,7 @@ static void player_grabbed(Player *p, GBytes *still) {
   p->still_state = still ? 2 : -1;
   g_queue_push_tail(&grabs, GINT_TO_POINTER(p->vid));
   g_queue_push_tail(&grabs, GINT_TO_POINTER(still ? 1 : -1));
-  mb_host_request_frame();
+  mb_app_outside_frame();
 }
 
 static void on_error(void *bus, void *msg, gpointer data) {

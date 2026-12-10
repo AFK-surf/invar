@@ -662,6 +662,10 @@ static double settle_clock;        // ms, the frames' clock
 static double settle_wake = -1;    // when the app asked to be woken, on that clock (-1: not)
 static BOOL app_wants;             // the app (or the host for it) asked for a frame since the last one began
 static BOOL in_app_frame;          // the app's frame is being built (what it asks for there, its frame's end says)
+// A frame from outside asked while the app's frame was being built (a nested run loop's: a sheet the frame ran), with no
+// window shown: built once that frame is done (away_frame), not inside it, nor left till another comes.
+static BOOL away_frame_after;
+static void away_frame_soon(void);
 static BOOL script_wants;          // the script goes on (its next step)
 static int awaiting;               // what the app awaits from the host, as its last frame said
 static char awaited_what[2048];    // what it awaits, as its last frame said
@@ -1120,6 +1124,10 @@ static double record_t0 = -1;
   if (!settle && wake_for >= 0) wake_arm(wake_for);
   [CATransaction commit];
   in_app_frame = NO;
+  if (away_frame_after) {
+    away_frame_after = NO;
+    away_frame_soon();
+  }
   // Only clear revealing if it was already armed before mb_cb.frame: if the callback itself called
   // mb_host_window_set_visible(wid, 1), keep revealing armed for the next frame that actually presents it.
   if (was_revealing && drawn_slot) drawn_slot.revealing = NO;
@@ -3260,9 +3268,24 @@ void mb_host_window_drag(void) {
   [w performWindowDragWithEvent:e];
 }
 
-// The window's own buttons, the app's to draw where the system draws none (@hostapi.window_act, window_zoomed,
-// window_snap, window_snap_state): Windows' alone; the system's here.
-void mb_host_window_act(int32_t what) { (void)what; }
+// The window's own buttons, the app's to draw where the system draws none (@hostapi.window_zoomed, window_snap,
+// window_snap_state): Windows' alone; the system's here. What they do, asked by the app (@hostapi.window_act: a button
+// of its own, a shortcut): the window in place minimized into the Dock, zoomed or back as it was, closed as its close
+// button closes it (windowShouldClose: first); an embedder's surface is the embedder's to do so with.
+void mb_host_window_act(int32_t what) {
+  MBWinSlot *slot = win_slots[@(win_active)];
+  NSWindow *w = slot ? slot.win : the_view.window;
+  if (!w || (slot && slot.embedded) || what < 1 || what > 3) return;
+  // (done after the frame or the handler the app asked it in, as window op 3's close: never in the middle of drawing it)
+  __weak NSWindow *ww = w;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    NSWindow *x = ww;
+    if (!x) return;
+    if (what == 1) [x miniaturize:nil];
+    else if (what == 2) [x zoom:nil];
+    else [x performClose:nil];
+  });
+}
 int32_t mb_host_window_zoomed(void) { return 0; }
 void mb_host_window_snap(double x, double y, double w, double h) { (void)x, (void)y, (void)w, (void)h; }
 int32_t mb_host_window_snap_state(void) { return 0; }
@@ -5565,11 +5588,19 @@ void mb_host_frame_awaiting(int32_t n, moonbit_string_t what) {
   snprintf(awaited_what, sizeof awaited_what, "%s", mb_ns_from_string(what).UTF8String ?: "");
 }
 
+// What the host did for the app told as it comes (a picture decoded, a view ready or waiting on the app, an update's
+// step, a pick read): the app takes it now and asks for a frame only where something is left for one, which is built
+// where no window is shown (away_frame_soon), as win_app.c's told_between has it.
+static void away_frame_soon(void);
 void mb_host_outside(int32_t kind, int32_t id, int32_t state) {
+  BOOL was = outside_frame_asked;
+  outside_frame_asked = NO;
   if (outside_cb) outside_cb(kind, id, state);
   if (!outside_cb || (kind == MB_OUTSIDE_IMAGE && settle && awaiting > 0)) {
     mb_host_request_frame();
   }
+  if (outside_frame_asked) away_frame_soon();
+  outside_frame_asked |= was;
 }
 
 double mb_host_event_time(void) { return event_time; }
@@ -5602,12 +5633,57 @@ void mb_host_gpu_failed(void) {
   }
 }
 
+// No window of the run is on the screen (put away, minimized, covered, the app hidden): no display link ticks, so a
+// frame asked from outside (what was posted, a worker's wake, a page's word) waited until a window was shown again, and
+// a tray's click (`tray_activate`) never opened its panel. Built here instead, at the first window's last size and
+// nothing presented (drawFrameHere, mb_host_present; the app's hostapi::frame_unpresented), as win_app.c's draw_frame
+// builds one asked from outside (outside_asked): one for each telling, so what a frame asks of itself (a motion's
+// frames, its timers) still waits till a window is shown.
+static void away_frame(BOOL asked) {
+  if (!asked || embed_mode || !mb_cb.frame) return;
+  MBView *v = win_slots[@0].view ?: the_view;
+  if (in_app_frame) {
+    away_frame_after = YES;
+    return;
+  }
+  if (settle || record_dir || looked_at_run() || window_seen || !v || !v.wantFrame || v.held) return;
+  if (window_held && !window_shown) return;
+  // (no size to build at: a window never laid out)
+  if (v.bounds.size.width <= 0 || v.bounds.size.height <= 0) return;
+  frame_late = 0;
+  v.lastTick = -1.0;
+  [v drawFrame];
+}
+
+// A frame asked from outside on the main thread, built while no window is shown (away_frame) once the main queue comes
+// to it: what comes in one turn of it (a page's dozen words, a decoded picture and its reader) is taken by one frame.
+static BOOL away_frame_owed;
+static void away_frame_soon(void) {
+  if (away_frame_owed) return;
+  away_frame_owed = YES;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    away_frame_owed = NO;
+    away_frame(YES);
+  });
+}
+
+// A frame asked for by what comes from outside the app on the main thread (a native view's page said something or
+// asks the site, a microphone's or MIDI's input came): as any (mb_host_request_frame), and built where no window is
+// shown (away_frame_soon), not left until one is.
+void mb_host_outside_frame(void) {
+  mb_host_request_frame();
+  away_frame_soon();
+}
+
+// A worker's wake (@hostapi.wake_now, ui's EventQueue::emit and Worker), on whatever thread: asked once till the main
+// thread takes it (a burst of emits, one frame), its frame built where no window is shown, as Windows' WM_APP's.
 static atomic_int wake_now_pending;
 void mb_host_wake_now(void) {
   if (atomic_exchange_explicit(&wake_now_pending, 1, memory_order_acq_rel)) return;
   dispatch_async(dispatch_get_main_queue(), ^{
     atomic_store_explicit(&wake_now_pending, 0, memory_order_release);
     mb_host_request_frame();
+    away_frame(YES);
   });
 }
 
@@ -5616,21 +5692,6 @@ void mb_host_wake_now(void) {
 // taken, so a post after the take finds it clear and asks again), as Linux's (linux_app.c posting): a burst of posts
 // from a core's thread, each the first since a frame took the last, queues one block, not one each.
 static atomic_int post_woken;
-
-// No window of the run is on the screen (put away, minimized, covered, the app hidden): no display link ticks, so the
-// frame that hands on what was posted waited until a window was shown again, and a tray's click (`tray_activate`)
-// never opened its panel. Built here instead, at the first window's last size and nothing presented (drawFrameHere,
-// mb_host_present), as win_app.c's told_between builds it: one for each telling, so what a frame asks of itself (a
-// motion's frames, its timers) still waits till a window is shown.
-static void away_frame(BOOL asked) {
-  if (!asked || embed_mode || !mb_cb.frame) return;
-  MBView *v = win_slots[@0].view ?: the_view;
-  if (settle || record_dir || looked_at_run() || window_seen || in_app_frame || !v || !v.wantFrame || v.held) return;
-  if (window_held && !window_shown) return;
-  frame_late = 0;
-  v.lastTick = -1.0;
-  [v drawFrame];
-}
 
 static void mb_post_wake(void) {
   if (atomic_exchange_explicit(&post_woken, 1, memory_order_acq_rel)) return;
