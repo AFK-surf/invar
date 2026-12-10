@@ -380,7 +380,7 @@ fn Scroll::past_held(self : Scroll, t : Double) -> Unit {
 /// heights, no further than one; iOS: on the rubber band), as an old view's list's (ui's Ctx::feed, Ctx::pull).
 fn Scroll::dragged(self : Scroll, v : View, t : Double, d : Double) -> Unit {
   let x = self.stopped(t)
-  let (feel, density) = (v.tree.list_feel)()
+  let (feel, density) = (v.tree.by_host.list_feel)()
   let h = dmax((self.tall)(), 1.0)
   let mut d = d
   match self.past.untracked() {
@@ -421,7 +421,7 @@ fn Scroll::dragged(self : Scroll, v : View, t : Double, d : Double) -> Unit {
 fn Scroll::let_go(self : Scroll, v : View, t : Double) -> Unit {
   let x0 = self.stopped(t)
   let speed = self.hand_v
-  let (feel, density) = (v.tree.list_feel)()
+  let (feel, density) = (v.tree.by_host.list_feel)()
   let h = dmax((self.tall)(), 1.0)
   let past = self.past.untracked()
   let way : ListWay = ListWay::{ feel: feel, dist: 0.0, dur: 0.0, eats: 0.0, over: 0.0, edge: 0, h: h, px: h * density, hit: Option::None, same: 0.0 }
@@ -673,7 +673,7 @@ fn Scroll::list_settles(self : Scroll, v : View, t : Double) -> Unit {
   // (what it does by itself set going or stopped: drawn moved by it from now, Scroll::offset_said)
   self.offset_said()
   guard signals::untracked(fn() { self.rest_now() }) is Some(rest) else { return }
-  (v.tree.glides)(self.serial, fn() { self.glides_till() })
+  (v.tree.by_host.glides)(self.serial, fn() { self.glides_till() })
   ignore(t)
   v.tree.hand_at_end(rest)
   self.settle_off.v = v.at_moment(rest, fn() {

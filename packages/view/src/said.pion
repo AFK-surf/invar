@@ -581,7 +581,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     Some(m) => (m.at, m.gen)
     Option::None => (-1, -1)
   }
-  let held = match self.held_under_of {
+  let held = match self.by_host.held_under_of {
     Some(f) => f()
     Option::None => self.held_under
   }

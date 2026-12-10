@@ -70,8 +70,8 @@ pub fn View::tracks(self : View, cells : () -> Array[Array[TrackCell]], room : (
           TrackCell::Said(runs, look, set) => {
             tree.work.measured = tree.work.measured + 1
             TrackExtent::{
-              least: (tree.measure_runs_least)(runs, look, set, scale),
-              whole: (tree.measure_runs)(runs, look, set, -1.0, scale).0,
+              least: (tree.by_host.measure_runs_least)(runs, look, set, scale),
+              whole: (tree.by_host.measure_runs)(runs, look, set, -1.0, scale).0,
               wide: false,
             }
           }

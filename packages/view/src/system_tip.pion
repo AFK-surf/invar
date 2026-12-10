@@ -30,7 +30,7 @@ pub fn View::system_tip(self : View, into text : Live[Option[String]], loc~ : St
       }
       // (a still pointer over it shown the new words at once, what hosts the tree told (Tree::on_cursor: ui's
       // view_cursor_tell, view_tip_tell): nothing drawn for it, no frame asked)
-      signals::untracked(self.tree.on_cursor)
+      signals::untracked(self.tree.by_host.on_cursor)
     }
   }
   match text {

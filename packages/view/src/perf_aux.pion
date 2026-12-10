@@ -307,9 +307,8 @@ fn Tree::perf_aux(self : Tree) -> PerfAux {
 
 ///|
 fn Tree::perf_aux_clear(self : Tree) -> Unit {
-  let aux = self.perf
-  aux.reset()
-  aux.cleared = true
+  self.perf.reset()
+  self.perf.cleared = true
 }
 
 ///|

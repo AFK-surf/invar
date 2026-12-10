@@ -384,12 +384,6 @@ pub struct Tree {
   mut cause_at : Double
   // keep sibling reactive effects within the same flush sharing one cause_at
   mut flush_cause_at : Double
-  measure : (String, WordsLook, Double, Double) -> (Double, Double)
-  measure_runs : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double)
-  measure_shorter : (String, Array[String], WordsLook, Double, Double) -> Double
-  measure_kept : (String, WordsLook, Double, Double) -> (Double, Double)
-  measure_runs_kept : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double)
-  measure_runs_least : (Array[text::Run], WordsLook, RunsLook, Double) -> Double
   mut measuring_tabular : Option[Bool]
   mut measuring_origin_x : Double
   mut measuring_origin_known : Bool
@@ -502,7 +496,6 @@ pub struct Tree {
   priv drawn_path : Array[Int]
   mut hosting : Int
   mut held_under : Int
-  mut held_under_of : Option[() -> Int]
   modals : Array[Int]
   backs : Array[Int]
   forwards : Array[Int]
@@ -515,19 +508,6 @@ pub struct Tree {
   mut through : Option[Through]
   mut through_cover : Option[NodeId]
   mut hold_in : Option[HoldIn]
-  mut hold_in_off : () -> Unit
-  mut on_through : (Target, Double, Double, Double, Handed) -> Unit
-  mut hosts_at : (NodeId, Double, Double) -> Option[Int]
-  mut retarget : (Target, Array[Target], Double, Double) -> Target
-  mut glides : (Int, () -> Option[Double]) -> Unit
-  mut glides_gone : (Int) -> Unit
-  mut moves : (String, String, (Double) -> Double) -> Unit
-  mut offset_moved : (NodeId) -> Unit
-  mut list_feel : () -> (ListFeel, Double)
-  mut drags_scroll : () -> Bool
-  mut motion_reduced : () -> Bool
-  mut press_least : () -> Double
-  mut twice_feel : () -> (Double, Double)
   mut last_press : Option[(NodeId, Double, Double, Double)]
   env : Env
   laid_waits : Array[() -> Unit]
@@ -535,9 +515,7 @@ pub struct Tree {
   mut pointed : Option[NodeId]
   mut lit_every : Bool
   mut pointer_xy : (Double, Double)
-  mut old_scroll_here : () -> Bool
   mut key_point : (Double, Double)
-  mut old_there : (NodeId, Double, Double) -> Bool
   mut points_hover : Option[NodeId]
   scrolls_at : collections::OrderedMap[Int, Scroll]
   priv reused_slots : collections::OrderedMap[Int, ReusedSlot]
@@ -553,15 +531,11 @@ pub struct Tree {
   mut focus_row_list : Option[NodeId]
   mut focus_row_n : Int
   mut focus_parked : Option[(NodeId, Bool)]
-  mut on_focus_lost : (NodeId) -> Unit
-  mut on_outs : () -> Unit
-  mut on_focus_asked : Option[(NodeId, Bool) -> Unit]
   focus_opened : Array[(NodeId, Option[NodeId])]
   focus_gone : Array[NodeId]
   focus_firsts : collections::OrderedSet[NodeId]
   focus_first_takes : collections::OrderedMap[NodeId, (Said) -> Bool]
   layer_openers : collections::OrderedMap[NodeId, Opener]
-  mut on_layers_focus : (Array[NodeId], Array[(NodeId, Option[NodeId])]) -> Unit
   // track whether host has registered on_layers_focus
   mut has_layers_focus : Bool
   mut point_stop : Option[() -> Unit]
@@ -606,7 +580,6 @@ pub struct Tree {
   hand_ends : collections::OrderedSet[Double]
   mut hand_ends_done : Double
   mut looks_reading : Bool
-  mut hand : (Double) -> Unit
   mut bones_set : Int
   mut behind_set : Int
   mut transitions_only_set : Int
@@ -696,12 +669,9 @@ pub struct Tree {
   mut boxes_held : Int
   boxes_held_at : Array[Int]
   mut boxes_one_by_one : Int
-  mut on_due : () -> Unit
-  mut on_cursor : () -> Unit
   // whether any node of it ever said a system tip (View::system_tip): none, none looked for under the pointer
   mut tips_said : Bool
   hands : signals::Signal[Bool]
-  mut on_modals : () -> Unit
   priv shared_live : collections::OrderedMap[String, Int]
   priv mut shared_n : Int
   priv shared_moving : collections::OrderedMap[String, Int]
@@ -738,6 +708,8 @@ pub struct Tree {
   priv deferred_fills : Array[(NodeId, Int)]
   // (the versions of content it prepares a step at a time: prepare.pion)
   priv preps : PrepBook
+  // (what its host says to it: TreeSaid)
+  mut by_host : TreeSaid
 }
 
 ///|
@@ -843,15 +815,18 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     time: time,
     cause_at: -1.0,
     flush_cause_at: -1.0,
-    measure: measure,
-    measure_runs: measure_runs,
-    measure_shorter: match measure_shorter {
-      Some(f) => f
-      Option::None => fn(words, shorter, look, room, scale) { shorter_w_by(measure, words, shorter, look, room, scale) }
+    by_host: TreeSaid::{
+      ..TreeSaid::none(),
+      measure,
+      measure_runs,
+      measure_shorter: match measure_shorter {
+        Some(f) => f
+        Option::None => fn(words, shorter, look, room, scale) { shorter_w_by(measure, words, shorter, look, room, scale) }
+      },
+      measure_kept: measure_kept.unwrap_or(measure),
+      measure_runs_kept: measure_runs_kept.unwrap_or(measure_runs),
+      measure_runs_least,
     },
-    measure_kept: measure_kept.unwrap_or(measure),
-    measure_runs_kept: measure_runs_kept.unwrap_or(measure_runs),
-    measure_runs_least: measure_runs_least,
     measuring_tabular: Option::None,
     measuring_origin_x: 0.0,
     measuring_origin_known: false,
@@ -944,7 +919,6 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     drawn_path: [],
     hosting: -1,
     held_under: -2,
-    held_under_of: Option::None,
     modals: [],
     backs: [],
     forwards: [],
@@ -957,19 +931,6 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     through: Option::None,
     through_cover: Option::None,
     hold_in: Option::None,
-    hold_in_off: fn() { },
-    on_through: fn(_, _, _, _, _) { },
-    hosts_at: fn(_, _, _) { Option::None },
-    retarget: fn(t, _, _, _) { t },
-    glides: fn(_, _) { },
-    glides_gone: fn(_) { },
-    moves: fn(_, _, _) { },
-    offset_moved: fn(_) { },
-    list_feel: fn() { (ListFeel::Desktop, 1.0) },
-    drags_scroll: fn() { true },
-    motion_reduced: fn() { false },
-    press_least: fn() { 0.0 },
-    twice_feel: fn() { (double_press_ms, double_press_slop) },
     last_press: Option::None,
     env: Env::new(),
     laid_waits: [],
@@ -977,9 +938,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     pointed: Option::None,
     lit_every: false,
     pointer_xy: (-1.0, -1.0),
-    old_scroll_here: fn() { false },
     key_point: (-1.0, -1.0),
-    old_there: fn(_, _, _) { true },
     points_hover: Option::None,
     scrolls_at: collections::ordered_map_new(),
     reused_slots: collections::ordered_map_new(),
@@ -995,15 +954,11 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     focus_row_n: 0,
     focus_parked: Option::None,
     focus_visible: false,
-    on_focus_lost: fn(_) { },
-    on_outs: fn() { },
-    on_focus_asked: Option::None,
     focus_opened: [],
     focus_gone: [],
     focus_firsts: collections::ordered_set_from_array([]),
     focus_first_takes: collections::ordered_map_new(),
     layer_openers: collections::ordered_map_new(),
-    on_layers_focus: fn(_, _) { },
     has_layers_focus: false,
     point_stop: Option::None,
     gone: false,
@@ -1041,7 +996,6 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     hand_ends: collections::ordered_set_from_array([]),
     hand_ends_done: -1.0,
     looks_reading: false,
-    hand: fn(_) { },
     bones_set: 0,
     behind_set: 0,
     transitions_only_set: 0,
@@ -1116,11 +1070,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     rows_lists: [],
     thumbs: collections::ordered_map_new(),
     rows_grid_said: signals::signal(0.0),
-    on_due: fn() { },
-    on_cursor: fn() { },
     tips_said: false,
     hands: signals::signal(true),
-    on_modals: fn() { },
     shared_live: collections::ordered_map_new(),
     shared_n: 0,
     shared_moving: collections::ordered_map_new(),
@@ -2280,6 +2231,29 @@ pub fn Tree::alive(self : Tree) -> Int {
 }
 
 ///|
+// What a tree keeps that may hold anything and Tree::dispose keeps, with why: all else that may (a closure, a View, a
+// table or a struct of them) it lets go of, or the tree is held by it for good, nothing collecting a ring of holders
+// (`invar audit`, INVAR_E015, reads this list and Tree::dispose).
+//   kept: room — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
+//   kept: clock — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
+//   kept: beat — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
+//   kept: resident — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
+//   kept: places — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
+//   kept: room_w — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
+//   kept: room_h — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
+//   kept: clear — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
+//   kept: away_sig — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
+//   kept: pressed_anywhere — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
+//   kept: held_anywhere — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
+//   kept: tapped_anywhere — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
+//   kept: words_redone — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
+//   kept: face_redone — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
+//   kept: outs_said — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
+//   kept: rows_grid_said — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
+//   kept: hands — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
+//   kept: time — the clock it was made with (Tree::new), of whoever made it
+//   kept: timed — what times its work (Tree::timed_by), said and unsaid by whoever times it; read of a tree let go of
+///|
 /// The whole tree let go: every node's scope stopped, what goes with it run, callbacks and measures dropped.
 pub fn Tree::dispose(self : Tree) -> Unit {
   // nothing wrote into what nodes share until they write their own (zz_invar_node_parts.pion)
@@ -2380,6 +2354,45 @@ pub fn Tree::dispose(self : Tree) -> Unit {
   self.afters.clear()
   self.held_tracks.clear()
   self.thumbs.clear()
+  // (what its host said to it (TreeSaid), each holding the tree it hosts as a rule (view_host.pion's view_wire_tree
+  // and the measures it makes it with), and what its nodes said, each let go of with its node and left here: let go
+  // of, or the tree is held by them for good, nothing given back. The clock that times its work, which holds no tree,
+  // kept)
+  self.by_host = TreeSaid::none()
+  self.flip_gone.clear()
+  self.flip_lists.clear()
+  self.old_built_waits.clear()
+  self.shown_bys.clear()
+  self.focus_first_takes.clear()
+  self.sight_tellers.clear()
+  self.shakes_said.clear()
+  self.alone_asks.clear()
+  self.rows_named.clear()
+  self.rows_order_by_number.clear()
+  self.carried.clear()
+  // (what its lists, their rows' ways and their flights said, each a View or a closure of the tree's: let go of, each
+  // removed with its node as a rule and kept there by the table's own remove, and some never removed)
+  self.come_groups.clear()
+  self.list_inner.clear()
+  self.come_ways_said.clear()
+  self.come_ways_lead.clear()
+  self.carried_rows.clear()
+  self.flip_rows.clear()
+  self.lists_scrolled.clear()
+  self.lists_asked.clear()
+  self.section_lists.clear()
+  self.reveals.clear()
+  self.swaps.clear()
+  self.incoming.clear()
+  self.flights.clear()
+  self.held_kept = []
+  self.frame_clock_fn = Option::None
+  // (what it is drawn by (Tree::drawn_by), its keys, what times its frames' work and what it prepares, each said by its
+  // host or of its nodes: let go of)
+  self.env.let_go()
+  self.keyed.let_go()
+  self.meter.let_go()
+  self.preps.let_go()
 }
 
 ///|
@@ -2542,7 +2555,7 @@ fn Tree::marked(self : Tree) -> Unit {
       self.telling_due = true
       while true {
         self.due_frame_taken = false
-        (self.on_due)()
+        (self.by_host.on_due)()
         // (a host that took a frame synchronously needs to hear of work left after that frame; a layout alone is not
         // a frame and does not consume the notification)
         if !self.due_frame_taken || !self.due {
@@ -7712,7 +7725,7 @@ pub fn Tree::stack_takes(self : Tree, x : Double, y : Double) -> Int {
 /// asked (an input's moment: one it dismissed at that moment holding nothing from then; Tree::hold_under says it as each
 /// frame ends, what follows it told then).
 pub fn Tree::held_under_by(self : Tree, f : () -> Int) -> Unit {
-  self.held_under_of = Some(f)
+  self.by_host.held_under_of = Some(f)
 }
 
 ///|
@@ -8031,7 +8044,7 @@ fn Tree::modals_now(self : Tree) -> Unit {
   self.inputs_told()
   // (what hosts it holds of its own, asked whether it may still take input, whatever changed it: a modal layer, a node
   // let go, leaving, said to take no press)
-  (self.on_modals)()
+  (self.by_host.on_modals)()
 }
 
 ///|
@@ -8122,7 +8135,7 @@ pub fn Tree::allows(self : Tree, id : NodeId) -> Bool {
 /// Where the old frame's topmost modal layer is in the window's stack of layers (Tree::hold_under): as it is as asked
 /// where what hosts it said how to ask it, else as last told.
 fn Tree::held_under_now(self : Tree) -> Int {
-  match self.held_under_of {
+  match self.by_host.held_under_of {
     Some(f) => f()
     Option::None => self.held_under
   }
@@ -8232,9 +8245,9 @@ fn Tree::words_measure_of(self : Tree) -> Option[(Int, Double, flex::MeasureMode
         tree.measuring_origin_known = true
         // (its line breaks kept where it says so, View::words_breaks: measured on their lines as written)
         let (mw, mh) = if look.extra_part.runs.is_empty() {
-          (if look.words_breaks { tree.measure_kept } else { tree.measure })(look.words, look.words_look, offered, scale)
+          (if look.words_breaks { tree.by_host.measure_kept } else { tree.by_host.measure })(look.words, look.words_look, offered, scale)
         } else {
-          (if look.words_breaks { tree.measure_runs_kept } else { tree.measure_runs })(
+          (if look.words_breaks { tree.by_host.measure_runs_kept } else { tree.by_host.measure_runs })(
             look.extra_part.runs,
             look.words_look,
             look.extra_part.runs_look,
@@ -8255,7 +8268,7 @@ fn Tree::words_measure_of(self : Tree) -> Option[(Int, Double, flex::MeasureMode
         nd.motion.shorter.length() > 0 &&
         wm == .AtMost &&
         mw > offered + 0.5 {
-          (tree.measure_shorter)(look.words, nd.motion.shorter, look.words_look, offered, scale)
+          (tree.by_host.measure_shorter)(look.words, nd.motion.shorter, look.words_look, offered, scale)
         } else {
           mw
         }
@@ -12202,7 +12215,7 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
     }
     match (had.v, leave_of) {
       (Some((was, v)), Some(of)) if !keeps && was != k && !at_once && v.alive() && slot.tree.transition_gate(v.at) => {
-        let ms = if signals::untracked(slot.tree.motion_reduced) { 0.0 } else { of(was, k) }
+        let ms = if signals::untracked(slot.tree.by_host.motion_reduced) { 0.0 } else { of(was, k) }
         if ms > 0.0 {
           slot.tree.work.structure = slot.tree.work.structure + 1
           had.v = Option::None
@@ -13064,7 +13077,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
           // set out, answering.pion, transition.pion)
           let quiet = answered.v || tree.answer_holds(v.at) || !tree.transition_gate(v.at)
           if v.live() is Some(_) &&
-          !signals::untracked(tree.motion_reduced) &&
+          !signals::untracked(tree.by_host.motion_reduced) &&
           !quiet &&
           !tree.nowhere_at(self.at) {
             tell(v.at)
@@ -13081,7 +13094,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   guard self.alive() &&
   v.live() is Some(n) &&
   tree.last_w >= 0.0 &&
-  !signals::untracked(tree.motion_reduced) &&
+  !signals::untracked(tree.by_host.motion_reduced) &&
   // (in what is laid out nowhere (a page under the one on top): there at once, as it is shown again (Tree::nowhere_at))
   !tree.nowhere_at(self.at) &&
   (if across { tree.in_row_with_siblings(v.at) } else { tree.makes_way(v.at) }) &&
@@ -13710,7 +13723,7 @@ fn View::goes(self : View, v : View, ms : Double, at_once : Bool, swaps? : Bool)
   // (in what is laid out nowhere, outside a transition where only one moves it, or when motion is reduced:
   // gone at once, no way closed, nothing left fading or holding an unmount timer)
   let quiet = !self.tree.transition_gate(v.at)
-  if self.tree.nowhere_at(self.at) || quiet || signals::untracked(self.tree.motion_reduced) {
+  if self.tree.nowhere_at(self.at) || quiet || signals::untracked(self.tree.by_host.motion_reduced) {
     if quiet {
       self.tree.answer_mark(v.at)
     }
@@ -16066,7 +16079,7 @@ fn Tree::outs_told(self : Tree) -> Unit {
   match self.focus_parked {
     Some((p, v)) if self.focused is Option::None && self.alive_id(p) && !self.out_at(p.at) && self.can_focus(p) => {
       self.focus_parked = Option::None
-      match self.on_focus_asked {
+      match self.by_host.on_focus_asked {
         Some(f) => f(p, v)
         Option::None => self.focus_set(Some(p), v)
       }
@@ -16075,7 +16088,7 @@ fn Tree::outs_told(self : Tree) -> Unit {
   }
   // (what hosts it told in the same change: the focus it keeps in what was left out let go of, and given back as that
   // is laid out again, as the tree's own is: Tree::on_outs)
-  (self.on_outs)()
+  (self.by_host.on_outs)()
   // (what takes input told anew in what was left out or came back alone, not all of it: whether each takes input reads
   // what holds it, and only these changed of that)
   for at in gone {
@@ -16204,7 +16217,7 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
     // (along a row alone, as an old view's least of one-line words is: in a column, cut to the column's width)
     Option::None =>
     if shorter && along {
-      .Pt((self.measure)(n.motion.shorter[n.motion.shorter.length() - 1], n.look.words_look, -1.0, self.words_scale_at(at)).0)
+      .Pt((self.by_host.measure)(n.motion.shorter[n.motion.shorter.length() - 1], n.look.words_look, -1.0, self.words_scale_at(at)).0)
     } else {
       .Auto
     }
@@ -16367,7 +16380,7 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
         match c.motion.min_w_said {
           Some(Some(w)) => if c.motion.min_w_within { .Within(w) } else { .Pt(w) }
           _ =>
-          .Pt((self.measure)(
+          .Pt((self.by_host.measure)(
             c.motion.shorter[c.motion.shorter.length() - 1],
             c.look.words_look,
             -1.0,
@@ -16597,7 +16610,7 @@ fn words_middle_cut(s : String, fits : (String) -> Bool) -> String {
 fn Tree::shorter_in(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   let w = n.flex.width
-  let fits = fn(s : String) { (self.measure)(s, n.look.words_look, -1.0, self.words_scale_at(at)).0 <= w + 0.5 }
+  let fits = fn(s : String) { (self.by_host.measure)(s, n.look.words_look, -1.0, self.words_scale_at(at)).0 <= w + 0.5 }
   let mut shown : Option[String] = Option::None
   // (one line's words alone: words that wrap have the room of their lines, as an old view's do; none said now, its own)
   if n.look.extra_part.runs.is_empty() && !n.look.words_look.wrap && !fits(n.look.words) {
@@ -16624,7 +16637,7 @@ fn Tree::shorter_in(self : Tree, at : Int) -> Unit {
     let rlook = n.look.extra_part.runs_look
     let scale = self.words_scale_at(at)
     let fits_runs = fn(rs : Array[text::Run]) -> Bool {
-      (self.measure_runs)(rs, look, rlook, -1.0, scale).0 <= w + 0.5
+      (self.by_host.measure_runs)(rs, look, rlook, -1.0, scale).0 <= w + 0.5
     }
     if !fits_runs(runs) {
       // Truncate the longest non-empty text run without an inline drawing (tie-breaking toward later runs).
@@ -19364,14 +19377,14 @@ pub fn Tree::press(self : Tree, x : Double, y : Double) -> Bool {
 ///|
 /// What hosts the tree told as there is first something for a frame to do (it asks for a frame).
 pub fn Tree::on_due(self : Tree, f : () -> Unit) -> Unit {
-  self.on_due = f
+  self.by_host.on_due = f
 }
 
 ///|
 /// What hosts the tree told as a node's pointer's shape is said anew (View::cursor), at that change: what shows the
 /// pointer's shape again where that is the shape the pointer shows; no frame asked for it.
 pub fn Tree::on_cursor(self : Tree, f : () -> Unit) -> Unit {
-  self.on_cursor = f
+  self.by_host.on_cursor = f
 }
 
 ///|
@@ -19379,7 +19392,7 @@ pub fn Tree::on_cursor(self : Tree, f : () -> Unit) -> Unit {
 /// go, leaving, said to take no press), once the change doing it is committed whole: what it holds of its own (a press
 /// held on an old view, a back gesture) asks whether it may still take input (Tree::takes_presses), at that cause.
 pub fn Tree::on_modals(self : Tree, f : () -> Unit) -> Unit {
-  self.on_modals = f
+  self.by_host.on_modals = f
 }
 
 ///|
@@ -19904,7 +19917,7 @@ fn Tree::chosen(self : Tree, found : Array[Target], x : Double, y : Double) -> T
     return Target::Nothing
   }
   let t = found[len - 1]
-  let said = (self.retarget)(t, found, x, y)
+  let said = (self.by_host.retarget)(t, found, x, y)
   if found.contains(said) {
     said
   } else {
@@ -19920,7 +19933,7 @@ fn Tree::chosen(self : Tree, found : Array[Target], x : Double, y : Double) -> T
 /// Callback contract: `found` is a transient per-call scratch buffer valid only during the invocation of `f`
 /// (cleared once hit-testing finishes); callers MUST NOT retain a reference to `found` past returning from `f`.
 pub fn Tree::on_target(self : Tree, f : (Target, Array[Target], Double, Double) -> Target) -> Unit {
-  self.retarget = f
+  self.by_host.retarget = f
 }
 
 ///|
@@ -19929,8 +19942,8 @@ pub fn Tree::on_target(self : Tree, f : (Target, Array[Target], Double, Double) 
 /// held again, stopped), what waits on what moves (a test's run to rest) reading it as an old view's list's glide; and,
 /// `gone`, as that column is let go.
 pub fn Tree::on_glides(self : Tree, glides : (Int, () -> Option[Double]) -> Unit, gone : (Int) -> Unit) -> Unit {
-  self.glides = glides
-  self.glides_gone = gone
+  self.by_host.glides = glides
+  self.by_host.glides_gone = gone
 }
 
 ///|
@@ -19938,7 +19951,7 @@ pub fn Tree::on_glides(self : Tree, glides : (Int, () -> Option[Double]) -> Unit
 /// for what moves again), what it is and who told it, and when it is at rest as of a moment (-1 done), what waits on
 /// what moves (a test's run to rest, Tester::moving, rest_of) reading it as an old view's motion.
 pub fn Tree::on_moves(self : Tree, moves : (String, String, (Double) -> Double) -> Unit) -> Unit {
-  self.moves = moves
+  self.by_host.moves = moves
 }
 
 ///|
@@ -19946,7 +19959,7 @@ pub fn Tree::on_moves(self : Tree, moves : (String, String, (Double) -> Double) 
 /// `what` what it is and who told it (what a test names it by: Tester::rest_of), `rest` when it is at rest as of a
 /// moment (-1 done). Only what waits on what moves reads it; how it is drawn is the node's own (its look's moment).
 pub fn View::said_moving(self : View, key : String, what : String, rest : (Double) -> Double) -> Unit {
-  (self.tree.moves)(key, what, rest)
+  (self.tree.by_host.moves)(key, what, rest)
 }
 
 ///|
@@ -19954,7 +19967,7 @@ pub fn View::said_moving(self : View, key : String, what : String, rest : (Doubl
 /// list up and down, its bar's thumb), which column (`moved`): nothing of it placed or drawn anew, so nothing asks a
 /// frame for it but this; where it moved, as of the moment drawn, is Tree::scroll_off_of's.
 pub fn Tree::on_offset(self : Tree, moved : (NodeId) -> Unit) -> Unit {
-  self.offset_moved = moved
+  self.by_host.offset_moved = moved
 }
 
 ///|
@@ -19991,7 +20004,7 @@ fn Tree::offset_told(self : Tree, at : Int) -> Unit {
       }
     }
   }
-  (self.offset_moved)(id)
+  (self.by_host.offset_moved)(id)
 }
 
 ///|
@@ -20071,7 +20084,7 @@ fn Tree::once_laid_out(self : Tree, f : () -> Unit) -> Unit {
 /// lists: an old view's list's way there), and how many pixels a point is there (Android's fling and stretch are in
 /// them); none said, the desktop's, at 1.
 pub fn Tree::lists_feel(self : Tree, f : () -> (ListFeel, Double)) -> Unit {
-  self.list_feel = f
+  self.by_host.list_feel = f
 }
 
 ///|
@@ -20083,7 +20096,13 @@ pub fn Tree::lists_feel(self : Tree, f : () -> (ListFeel, Double)) -> Unit {
 /// The bridge of the old frames' saying (ui's Ctx::mouse_drags_lists, the last said holding): once the frames are
 /// nodes, the tree's own.
 pub fn Tree::pointer_drags_scroll(self : Tree, f : () -> Bool) -> Unit {
-  self.drags_scroll = f
+  self.by_host.drags_scroll = f
+}
+
+///|
+/// Whether the pointer drags what scrolls now, as Tree::pointer_drags_scroll said it.
+pub fn Tree::pointer_drags_scroll_now(self : Tree) -> Bool {
+  (self.by_host.drags_scroll)()
 }
 
 ///|
@@ -20091,7 +20110,7 @@ pub fn Tree::pointer_drags_scroll(self : Tree, f : () -> Bool) -> Unit {
 /// (`View::comes`, `View::goes`/`View::show(..., leave=...)`, `View::pop_leaves`, `View::pick(..., leave=/leave_of=...)`)
 /// settles immediately with no way or lingering leave timer; none said, not.
 pub fn Tree::reduces_motion(self : Tree, f : () -> Bool) -> Unit {
-  self.motion_reduced = f
+  self.by_host.motion_reduced = f
 }
 
 ///|
@@ -20690,6 +20709,9 @@ pub fn View::on_pointer_moved(self : View, f : () -> Unit) -> View {
 /// none (x or y below 0: nothing told, nothing followed), or the tree is let go. What is where, as the layout or the
 /// order changes, is followed by being said again (Tree::hits_said).
 pub fn Tree::follow_point(self : Tree, x : Double, y : Double, then : (Target) -> Unit) -> Unit {
+  // (a tree let go of follows nothing: what is told it late, a pointer's move to a tree disposed, not kept by it,
+  // `then` holding it)
+  guard !self.gone else { return }
   // (the pointer moved: what it is over as this is first told told so after `then`, View::on_pointer_moved, whoever
   // follows it (Tree::point_at, what hosts the tree); what comes under it after as the layout or the order changes, or
   // the same point followed again, not)
@@ -21226,6 +21248,9 @@ fn Tree::point_stopped(self : Tree) -> Unit {
   self.point_said = self.point_said + 1
   self.point_found = Option::None
   self.point_bound = Option::None
+  // (what it told what it found to, which holds the tree (it tells the tree's own nodes): let go of, or the tree is
+  // held by it for good. A follow let go of tells only its own `then`; one followed after says its own)
+  self.point_then = fn(_) { }
   match self.point_stop {
     Some(stop) => stop()
     Option::None => ()
@@ -21560,7 +21585,7 @@ fn Tree::hand_now(self : Tree) -> Unit {
   self.hand_owed_at = -1.0
   self.handing = true
   self.hand_at = at
-  (self.hand)(at)
+  (self.by_host.hand)(at)
   self.handing = false
 }
 
@@ -21575,7 +21600,7 @@ pub fn Tree::brought_at(self : Tree) -> Double {
 /// What hosts the tree is told as what a still pointer is over may have changed, at the moment it did (a change's, a
 /// way's end): the hand worked out there, nowhere else but at an input (Tree::point_at, what hosts the tree).
 pub fn Tree::on_hand(self : Tree, hand : (Double) -> Unit) -> Unit {
-  self.hand = hand
+  self.by_host.hand = hand
 }
 
 ///|

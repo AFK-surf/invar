@@ -7015,7 +7015,7 @@ fn view_claimed_extra(tree : view::Tree, slot : Int, x : Double, y : Double, at 
 /// it. Not where the pointer drags nothing that scrolls (a desktop's mouse: Tree::pointer_drags_scroll), as its own
 /// claims are not. Whether it was caught.
 fn view_caught(tree : view::Tree, x : Double, y : Double, at : Double) -> Bool {
-  guard (tree.drags_scroll)() else { return false }
+  guard tree.pointer_drags_scroll_now() else { return false }
   guard view_down.v is Some((_, _, chain, _)) else { return false }
   let mut k = 0
   while k < chain.length() {

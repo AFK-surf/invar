@@ -1,0 +1,178 @@
+// A tree let go of is given back: what it keeps that holds it (what follows its pointer, what its host said to it)
+// holds it no more once it is done with (Tree::point_stopped, Tree::dispose). Seen by a mark the tree alone holds
+// (Tree::timed_by, nothing that holds the tree): dead once the tree is given back, alive while anything still holds it.
+
+///|
+fn tlg_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("tree_let_go_test: " + msg)
+  }
+}
+
+///|
+/// A tree whose pointer is followed at (40, 10), told to `then` (which holds the tree, as a host's does), then done
+/// with as `done` says; what marks it returned once nothing here holds it.
+fn tlg_followed(done : (Tree) -> Unit, said_by_host? : Bool, follows? : Bool) -> Weak[Int] {
+  let said_by_host = said_by_host.unwrap_or(false)
+  let follows = follows.unwrap_or(true)
+  let mark = Strong::new(1)
+  let seen = mark.downgrade()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(v : View) { v.width(80.0).height(20.0) |> ignore }) |> ignore
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  tree.timed_by(Some((fn() { mark.get().to_double() }, fn(_, _) { () })))
+  if said_by_host {
+    // (what a host says to the tree it hosts, each holding that tree)
+    tree.on_due(fn() { ignore(tree.gone) })
+    tree.on_cursor(fn() { ignore(tree.gone) })
+    tree.on_modals(fn() { ignore(tree.gone) })
+    tree.on_outs(fn() { ignore(tree.gone) })
+    tree.hosts_at(fn(_, _, _) { if tree.gone { None } else { None } })
+    tree.on_target(fn(t, _, _, _) { if tree.gone { t } else { t } })
+    tree.on_layers_focus(fn(_, _) { ignore(tree.gone) })
+    tree.on_focus_lost(fn(_) { ignore(tree.gone) })
+    tree.on_focus_asked(fn(_, _) { ignore(tree.gone) })
+    tree.on_through(fn(_, _, _, _, _) { ignore(tree.gone) })
+    tree.on_glides(fn(_, _) { ignore(tree.gone) }, fn(_) { ignore(tree.gone) })
+    tree.on_offset(fn(_) { ignore(tree.gone) })
+    tree.lists_feel(fn() { if tree.gone { (ListFeel::Desktop, 1.0) } else { (ListFeel::Desktop, 1.0) } })
+    tree.twice_within(fn() { if tree.gone { (300.0, 4.0) } else { (300.0, 4.0) } })
+    tree.held_under_by(fn() { if tree.gone { 0 } else { 0 } })
+  }
+  if follows {
+    tree.follow_point(40.0, 10.0, fn(_) { ignore(tree.gone) })
+  }
+  done(tree)
+  seen
+}
+
+test "tree let go: one whose pointer was followed is given back once it is no more followed and let go" {
+  let unfollowed = tlg_followed(fn(tree) {
+    tree.unfollow()
+    tree.dispose()
+  })
+  tlg_check(!unfollowed.is_alive(), "followed, unfollowed, let go: given back")
+  let left = tlg_followed(fn(tree) {
+    tree.follow_point(-1.0, -1.0, fn(_) { () })
+    tree.dispose()
+  })
+  tlg_check(!left.is_alive(), "followed, the pointer gone from it, let go: given back")
+  let disposed = tlg_followed(fn(tree) { tree.dispose() })
+  tlg_check(!disposed.is_alive(), "followed and let go: given back")
+  // (no more followed, never let go: given back as nothing holds it, as one never followed is)
+  let only_unfollowed = tlg_followed(fn(tree) { tree.unfollow() })
+  tlg_check(!only_unfollowed.is_alive(), "followed and unfollowed: given back")
+  let only_left = tlg_followed(fn(tree) { tree.follow_point(-1.0, -1.0, fn(_) { () }) })
+  tlg_check(!only_left.is_alive(), "followed, the pointer gone from it: given back")
+}
+
+test "tree let go: what its host said to it holds it no more once it is let go" {
+  let disposed = tlg_followed(fn(tree) { tree.dispose() }, said_by_host=true, follows=false)
+  tlg_check(!disposed.is_alive(), "told by its host and let go: given back")
+  let followed = tlg_followed(fn(tree) { tree.dispose() }, said_by_host=true)
+  tlg_check(!followed.is_alive(), "told by its host, followed and let go: given back")
+}
+
+test "tree let go: one never followed nor told by a host is given back as it is let go" {
+  // (what the rest stands on: a tree held by nothing of its own is given back, let go of or not)
+  let plain = tlg_followed(fn(tree) { tree.dispose() }, follows=false)
+  tlg_check(!plain.is_alive(), "let go: given back")
+  let never = tlg_followed(fn(_) { () }, follows=false)
+  tlg_check(!never.is_alive(), "never let go, held by nothing: given back")
+}
+
+///|
+/// A tree built by `build`, drawn twice, marked, then done with as `done` says; what marks it returned.
+fn tlg_made(build : (View) -> Unit, done : (Tree) -> Unit) -> Weak[Int] {
+  let mark = Strong::new(1)
+  let seen = mark.downgrade()
+  let tree = Tree::new(build)
+  tree.frame(200.0, 200.0, now=0.0)
+  tree.frame(200.0, 200.0, now=16.0)
+  tree.timed_by(Some((fn() { mark.get().to_double() }, fn(_, _) { () })))
+  done(tree)
+  seen
+}
+
+test "tree let go: one holding a windowed list is given back as it is let go" {
+  // (what its list keeps of its rows (its Views, its ways, its scroll), each holding the tree)
+  let listed = tlg_made(
+    fn(root : View) {
+      root.box(fn(p : View) {
+        p.width(200.0).height(120.0) |> ignore
+        p.scrolls_window(Scroll::list(), fn() { [1, 2, 3] }, fn(slot : View, k : Int) {
+          slot.box(fn(b : View) { b.height(40.0).words("row\{k}") |> ignore }) |> ignore
+        }, est=40.0)
+        |> ignore
+      })
+      |> ignore
+    },
+    fn(tree) { tree.dispose() },
+  )
+  tlg_check(!listed.is_alive(), "a windowed list drawn, let go: given back")
+}
+
+test "tree let go: what its host said it is drawn by holds it no more once it is let go" {
+  let drawn = tlg_made(fn(root : View) { root.box(fn(v : View) { v.width(80.0).height(20.0) |> ignore }) |> ignore }, fn(
+    tree,
+  ) {
+    // (what a host says a tree is drawn by, each holding the tree it hosts)
+    tree.drawn_by(
+      words_scale=fn() { if tree.gone { 1.0 } else { 1.0 } },
+      pixel_scale=fn() { if tree.gone { 1.0 } else { 1.0 } },
+      glass_solid=fn() { tree.gone },
+      keyboard_inset=fn() { if tree.gone { 0.0 } else { 0.0 } },
+      image_ready=fn(_, _) { tree.gone },
+      image_ask=fn(_, _) { ignore(tree.gone) },
+      focus_let_go=fn() { ignore(tree.gone) },
+    )
+    tree.dispose()
+  })
+  tlg_check(!drawn.is_alive(), "told what it is drawn by, let go: given back")
+}
+
+test "tree let go: a pointer followed after it is let go holds it no more" {
+  // (a pointer's move told late, to a tree let go of: `then` not kept, nothing followed)
+  let late = tlg_made(fn(root : View) { root.box(fn(v : View) { v.width(80.0).height(20.0) |> ignore }) |> ignore }, fn(
+    tree,
+  ) {
+    tree.dispose()
+    tree.follow_point(40.0, 10.0, fn(_) { ignore(tree.gone) })
+  })
+  tlg_check(!late.is_alive(), "let go, then followed: given back")
+}
+
+test "tree let go: a list's place never asked keeps where it was at as the list is let go, the tree given back" {
+  // (what records where the reader left the list reads its place once the page is let go: where it was then, nothing of
+  // the list held for it)
+  let place : ListPlace[Int] = ListPlace::new()
+  let s = Scroll::list()
+  let keys : Array[Int] = []
+  for i in 0..<100 {
+    keys.push(i)
+  }
+  let given = tlg_made(
+    fn(root : View) {
+      root.box(fn(p : View) {
+        p.width(200.0).height(120.0) |> ignore
+        p.scrolls_window(s, fn() { keys }, fn(slot : View, k : Int) {
+          slot.box(fn(b : View) { b.height(40.0).words("row\{k}") |> ignore }) |> ignore
+        }, est=40.0, place=place)
+        |> ignore
+      })
+      |> ignore
+    },
+    fn(tree) {
+      s.put(400.0)
+      tree.frame(200.0, 200.0, now=32.0)
+      tree.frame(200.0, 200.0, now=48.0)
+      tree.dispose()
+    },
+  )
+  match place.sight_now() {
+    Some(sg) => tlg_check(sg.first == 10, "where it was at: row 10 at its top (\{sg.first})")
+    Option::None => tlg_check(false, "where it was at: none read once it is let go")
+  }
+  tlg_check(!given.is_alive(), "its tree given back")
+}

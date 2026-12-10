@@ -143,7 +143,8 @@ fn Scroll::set_notch_landed(self : Scroll, v : Bool) -> Unit {
 fn Scroll::set_follows_said(self : Scroll, f : Option[() -> Bool]) -> Unit {
   match f {
     Some(cb) => scroll_follows_said.set(self.serial, cb)
-    Option::None => scroll_follows_said.remove(self.serial)
+    // (let go of, not only removed: what said it holds the tree it was said in, and the table is kept across runs)
+    Option::None => collections::ordered_map_let_go(scroll_follows_said, self.serial)
   }
 }
 
@@ -151,7 +152,8 @@ fn Scroll::set_follows_said(self : Scroll, f : Option[() -> Bool]) -> Unit {
 fn Scroll::set_glides_foot_said(self : Scroll, f : Option[() -> Bool]) -> Unit {
   match f {
     Some(cb) => scroll_glides_foot_said.set(self.serial, cb)
-    Option::None => scroll_glides_foot_said.remove(self.serial)
+    // (let go of, not only removed: what said it holds the tree it was said in, and the table is kept across runs)
+    Option::None => collections::ordered_map_let_go(scroll_glides_foot_said, self.serial)
   }
 }
 
@@ -970,7 +972,7 @@ fn Scroll::flung(self : Scroll, v : View, t : Double) -> Unit {
   self.fling.set(Some(Fling::{ x0: x0, v0: v0, t0: t, end_t: end_t, end_x: end_x, till: bound, way: Option::None }))
   self.scrolled_at(t)
   // (what hosts the tree told it glides, which column it is and how to ask it when it ends now: Tree::on_glides)
-  (v.tree.glides)(self.serial, fn() { self.glides_till() })
+  (v.tree.by_host.glides)(self.serial, fn() { self.glides_till() })
   // (at rest at its end, said on the timeline: then nothing reads the time for it)
   v.tree.hand_at_end(end_t)
   self.settle_off.v = v.at_moment(end_t, fn() {
@@ -1073,7 +1075,7 @@ fn Scroll::edge_planned(self : Scroll, v : View, e : Edge, x0 : Double, t : Doub
   self.edge.set(Some(Edge::{ x0: x0, v: e.v, t0: t, bound: bound, end_t: end_t, parked: false }))
   self.scrolled_at(t)
   // (what hosts the tree told it goes on by itself, till when as it is asked: Tree::on_glides)
-  (v.tree.glides)(self.serial, fn() { self.glides_till() })
+  (v.tree.by_host.glides)(self.serial, fn() { self.glides_till() })
   v.tree.hand_at_end(end_t)
   self.settle_off.v = v.at_moment(end_t, fn() {
     self.settle_off.v = fn() { }
@@ -1175,7 +1177,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   let slop = fn() {
     match slop {
       Some(v) => v
-      Option::None => if s.as_list { list_slop((self.tree.list_feel)().0) } else { 8.0 }
+      Option::None => if s.as_list { list_slop((self.tree.by_host.list_feel)().0) } else { 8.0 }
     }
   }
   s.host = Some(self)
@@ -1621,9 +1623,11 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       Some(o) if physical_equal(o, s) => self.tree.scrolls_at.remove(self.at)
       _ => ()
     }
-    s.peers_scrolled.remove(self.at)
+    // (let go of, not only removed: what it was told by and the View it was hosted by hold the tree, and the scroll
+    // may outlive it, held by what made it)
+    collections::ordered_map_let_go(s.peers_scrolled, self.at)
     match collections::ordered_map_get_mapkey(s.peers_hosts, self.at) {
-      Some((h, _)) if h.same(self) => s.peers_hosts.remove(self.at)
+      Some((h, _)) if h.same(self) => collections::ordered_map_let_go(s.peers_hosts, self.at)
       _ => ()
     }
     guard s.host is Some(h) && h.same(self) else { return }
@@ -1697,7 +1701,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     s.mount_gen.set(s.mount_gen.untracked() + 1)
     s.to_foot = fn(_) { false }
     // (no glide of it told any more: Tree::on_glides)
-    (self.tree.glides_gone)(s.serial)
+    (self.tree.by_host.glides_gone)(s.serial)
   })
   // (the soft keyboard come up or gone down: what the focus is kept in sight by down it placed anew in this same pass,
   // whether anything laid out reads the keyboard or not (Tree::holds_now: its room read as it is now))
@@ -1766,7 +1770,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // it moves up or down past the slop, more than across, the way it can still go: else what holds it is asked)
   .claims(fn(dx, dy) {
     // (not by a pointer that drags nothing that scrolls, up or down or across: Tree::pointer_drags_scroll)
-    if !(self.tree.drags_scroll)() {
+    if !(self.tree.by_host.drags_scroll)() {
       s.claimed = false
       return false
     }
@@ -1775,7 +1779,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     let (along, other) = if across { (dx, dy) } else { (dy, dx) }
     // (a page's list's pulled past its end, where its platform's is)
     let can = (if along < 0.0 { x < s.most() } else { x > 0.0 }) ||
-    (s.as_list && (self.tree.list_feel)().0 != Desktop)
+    (s.as_list && (self.tree.by_host.list_feel)().0 != Desktop)
     // allow zoomed list to claim 2D pan past slop (scroll_zoom)
     let takes = (along.abs() > slop() && along.abs() >= other.abs() && can) || s.zoom_claims(dx, dy, slop())
     s.claimed = takes

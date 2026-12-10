@@ -303,7 +303,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         }
         // (in what is laid out nowhere, or when motion is reduced: what showed gone and what shows now there at once,
         // at rest, no way and nothing fading (Tree::nowhere_at / Tree::reduces_motion))
-        if tree.nowhere_at(slot.at) || signals::untracked(tree.motion_reduced) {
+        if tree.nowhere_at(slot.at) || signals::untracked(tree.by_host.motion_reduced) {
           // (and what an earlier change, made while it showed, still had on its way: gone, at rest, now)
           for e in leaving_faders {
             if e.0.live() is Some(_) {

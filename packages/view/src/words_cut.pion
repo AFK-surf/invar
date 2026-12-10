@@ -95,9 +95,9 @@ fn Tree::words_cut_at(self : Tree, at : Int) -> Bool {
   let look = if l.words_look.max_lines > 0 { WordsLook::{ ..l.words_look, max_lines: 0 } } else { l.words_look }
   let measured = fn(width : Double) {
     if runs {
-      (self.measure_runs)(l.extra_part.runs, look, l.extra_part.runs_look, width, scale)
+      (self.by_host.measure_runs)(l.extra_part.runs, look, l.extra_part.runs_look, width, scale)
     } else {
-      (self.measure)(l.words, look, width, scale)
+      (self.by_host.measure)(l.words, look, width, scale)
     }
   }
   if l.words_look.wrap {

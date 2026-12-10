@@ -408,7 +408,7 @@ fn window_put_in(wid : Int) -> Bool {
   window_now.now = wid
   match window_slots.get(wid) {
     Some(put) => {
-      window_slots.remove(wid)
+      collections::ordered_map_let_go(window_slots, wid)
       run_window_restores(put)
       drain_window_dirty_tids(wid)
       glyphs_moved_since()
@@ -437,7 +437,7 @@ fn window_gone(wid : Int) -> Unit {
     run_let_go()
     the_ctx.v.let_go()
     window_put_in(0)
-    window_slots.remove(wid)
+    collections::ordered_map_let_go(window_slots, wid)
     clear_window_dirty_tids(wid)
   }
   match window_trees.get(wid) {
@@ -446,13 +446,14 @@ fn window_gone(wid : Int) -> Unit {
       if r.alive() {
         key_down_target_by_tree.remove(r.tree_id())
       }
+      view_skip_let_go(t.phys_id())
     }
     None => ()
   }
   windows_beside.remove(wid)
   window_state_closed(wid)
   tips_told_forget(wid)
-  window_trees.remove(wid)
+  collections::ordered_map_let_go(window_trees, wid)
   window_key_up_by_win.remove(wid)
   snapshot_clear_window(wid)
   perspective_clear_window(wid)

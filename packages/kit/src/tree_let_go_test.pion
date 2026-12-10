@@ -1,0 +1,241 @@
+import "hostapi"
+import "signals"
+import "ui"
+import "view"
+
+// A window's tree, wired to its host as any app's is (ui's view_host.pion: view_build_tree, view_wire_tree), given back
+// once its window is let go: by its Tester (Tester::dispose, view_forget); a window beside the first closed
+// (window_close_here) by the end of its run, the first's kept meanwhile. Seen by a mark
+// only the tree holds (Tree::timed_by, which nothing of its holds the tree by): dead once the tree is given back.
+//
+// Here, not among ui's own tests: a test there holding a Strong / Weak has pionc judge ui's own generic EventQueue
+// (its Mutex of `Ev`) as one that may hide such a handle, and ui's tests are built no more (E_NOT_SEND).
+
+///|
+fn tlgu_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    abort("tree_let_go_test: " + msg)
+  }
+}
+
+///|
+/// The window's tree in place now, marked by a mark only it holds; what sees that mark returned.
+fn tlgu_mark() -> Weak[Int] {
+  let mark = Strong::new(1)
+  let seen = mark.downgrade()
+  match ui::view_tree() {
+    Some(tr) => tr.timed_by(Some((fn() { mark.get().to_double() }, fn(_, _) { () })))
+    Option::None => tlgu_check(false, "a window with no tree")
+  }
+  seen
+}
+
+///|
+fn tlgu_page(root : view::View) -> Unit {
+  root.box(fn(b : view::View) {
+    b.width(120.0).height(44.0).ground(0x2244CCFFL).says(view::said(view::Role::Button, label="Go")).on_press(fn() { () }) |> ignore
+  })
+  |> ignore
+}
+
+///|
+/// A Tester's window, `frames` drawn, its pointer followed over its button and pressed where `pointed`, let go of with
+/// its Tester; what sees its tree's mark.
+fn tlgu_tester_let_go(frames : Int, pointed : Bool) -> Weak[Int] {
+  let t = ui::Tester::tree(fn(root : view::View) { tlgu_page(root) })
+  for _ in 0..<frames {
+    t.frame()
+  }
+  let seen = tlgu_mark()
+  if pointed {
+    t.move_to(30.0, 20.0)
+    t.frame()
+    t.click(view::Role::Button, label="Go")
+    t.frame()
+  }
+  t.dispose()
+  seen
+}
+
+test "tree let go: a Tester's window's tree, wired to its host, is given back as the Tester is let go" {
+  tlgu_check(!tlgu_tester_let_go(0, false).is_alive(), "made, never drawn: given back")
+  tlgu_check(!tlgu_tester_let_go(2, false).is_alive(), "drawn: given back")
+  tlgu_check(!tlgu_tester_let_go(1, true).is_alive(), "drawn, pointed at and pressed: given back")
+}
+
+///|
+/// A window opened beside the first, its tree made and drawn, closed; what sees its tree's mark and the first's, and
+/// the Tester for the rest.
+fn tlgu_beside_closed() -> (Weak[Int], Weak[Int], ui::Tester) {
+  let t = ui::Tester::tree(fn(root : view::View) { tlgu_page(root) }, windows_beside=true)
+  ui::set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit { fn(root : view::View) { tlgu_page(root) } })
+  t.draw()
+  let first = tlgu_mark()
+  let wid = ui::window_open_here("side")
+  tlgu_check(wid > 0, "the window beside opened")
+  t.draw()
+  let mut side = Weak::empty() as Weak[Int]
+  ui::as_window(wid, fn() {
+    side = tlgu_mark()
+  })
+  t.draw()
+  t.draw()
+  ui::window_close_here(wid)
+  t.draw()
+  (side, first, t)
+}
+
+test "tree let go: a window beside the first, drawn and closed, has its tree given back as it closes, the first's kept" {
+  let (side, first, t) = tlgu_beside_closed()
+  tlgu_check(!side.is_alive(), "the closed window's tree given back as it closed")
+  tlgu_check(first.is_alive(), "the first window's tree kept while its window is")
+  t.dispose()
+  tlgu_check(!first.is_alive(), "the first window's tree given back with its Tester")
+}
+
+test "tree let go: a surface embedded and let go has its tree given back as it is let go" {
+  let t = ui::Tester::tree(fn(root : view::View) { tlgu_page(root) }, windows_beside=true)
+  ui::set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit { fn(root : view::View) { tlgu_page(root) } })
+  let next = signals::ref_new(100)
+  let h = hostapi::host()
+  h.embed_attach = Some(fn(_, _) {
+    next.v = next.v + 1
+    next.v
+  })
+  h.embed_detach = Some(fn(_) { () })
+  hostapi::set_host(h)
+  t.draw()
+  let wid = ui::embed_attach(ptr_null(), "sidebar")
+  t.draw()
+  let mut seen = Weak::empty() as Weak[Int]
+  ui::as_window(wid, fn() {
+    seen = tlgu_mark()
+  })
+  t.draw()
+  ui::embed_detach(wid)
+  t.draw()
+  tlgu_check(!seen.is_alive(), "the surface's tree given back as it was let go")
+  t.dispose()
+}
+
+///|
+/// A Tester's window holding what `build` makes, drawn, `poke`d, drawn again and let go of with its Tester; what sees
+/// its tree's mark.
+fn tlgu_made(build : (view::View) -> Unit, poke : (ui::Tester) -> Unit) -> Weak[Int] {
+  let t = ui::Tester::tree(build)
+  t.frame()
+  t.frame()
+  let seen = tlgu_mark()
+  poke(t)
+  t.frame()
+  t.frame()
+  t.dispose()
+  seen
+}
+
+///|
+fn tlgu_rows(n : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<n {
+    out.push(i)
+  }
+  out
+}
+
+test "tree let go: a window holding a scroll box is given back as it is let go" {
+  // (the least that held it: a words, a scroll box with a words in it)
+  let boxed = tlgu_made(
+    fn(root : view::View) {
+      root.fill() |> ignore
+      root.box(fn(b : view::View) { b.words("Top") |> ignore }) |> ignore
+      ui::scroll_box(root, fn(b : view::View) { b.words("Inside") |> ignore }) |> ignore
+    },
+    fn(_) { () },
+  )
+  tlgu_check(!boxed.is_alive(), "a scroll box: given back")
+}
+
+test "tree let go: a window holding a page's list, empty or not, windowed or reused, is given back as it is let go" {
+  for n in [0, 50] {
+    let windowed = tlgu_made(
+      fn(root : view::View) {
+        root.fill() |> ignore
+        root.scrolls_window(view::Scroll::list(), fn() { tlgu_rows(n) }, fn(row : view::View, k : Int) {
+          row.height(40.0).words("Row \{k}") |> ignore
+        })
+        |> ignore
+      },
+      fn(_) { () },
+    )
+    tlgu_check(!windowed.is_alive(), "a windowed list of \{n}: given back")
+    let reused = tlgu_made(
+      fn(root : view::View) {
+        root.fill() |> ignore
+        root.scrolls_reused(view::Scroll::list(), fn() { tlgu_rows(n) }, fn(row : view::View, k : () -> Int) {
+          row.height(40.0).words(fn() { "Row \{k()}" }) |> ignore
+        })
+        |> ignore
+      },
+      fn(_) { () },
+    )
+    tlgu_check(!reused.is_alive(), "a reused list of \{n}: given back")
+  }
+}
+
+///|
+/// A window holding a bit of all: a field, rows pointed at and pressed, a menu opened and closed, a list, a scroll box,
+/// what reads a signal kept outside it, and a way under way as it is let go.
+fn tlgu_all(outside : signals::Signal[Int]) -> Weak[Int] {
+  let menu_open = signals::signal(true)
+  let shown = signals::signal(true)
+  let field = Field::new(text="hello")
+  tlgu_made(
+    fn(root : view::View) {
+      root.fill() |> ignore
+      root.gap(8.0) |> ignore
+      text_field(root, field, placeholder="Name") |> ignore
+      for i in 0..<3 {
+        root.box(fn(b : view::View) {
+          b.height(44.0).ground(0x2244CCFFL).says(view::said(view::Role::Button, label="Row \{i}")).on_press(fn() { () })
+          |> ignore
+        })
+        |> ignore
+      }
+      dropdown_menu(root, [menu_item("copy", "Copy")], fn() { menu_open.get() }, fn(_) { () }, fn() { menu_open.set(false) })
+      |> ignore
+      // (room under the menu where it opens: no words under its own as it goes)
+      root.box(fn(b : view::View) { b.height(120.0) |> ignore }) |> ignore
+      root.box(fn(b : view::View) { b.words(fn() { "Seen \{outside.get()}" }) |> ignore }) |> ignore
+      root.show(fn() { shown.get() }, fn(v : view::View) { v.height(30.0).ground(0x22AA44FFL) |> ignore })
+      ui::scroll_box(root, fn(b : view::View) {
+        b.scrolls_window(view::Scroll::list(), fn() { tlgu_rows(20) }, fn(row : view::View, k : Int) {
+          row.height(40.0).words("Row \{k}") |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    fn(t) {
+      t.move_to(30.0, 120.0)
+      t.frame()
+      t.click(view::Role::Button, label="Row 1")
+      t.frame()
+      menu_open.set(false)
+      t.frame()
+      // (a way set going, let go of before it ends)
+      view::transition(fn() { shown.set(false) })
+      t.frame()
+    },
+  )
+}
+
+test "tree let go: a window holding a bit of all is given back as it is let go, round after round" {
+  // (a signal kept outside the window, read by what it holds: its readers let go with it, the signal outliving it)
+  let outside = signals::signal(1)
+  for round in 0..<50 {
+    let seen = tlgu_all(outside)
+    tlgu_check(!seen.is_alive(), "round \{round}: given back")
+  }
+  outside.set(2)
+  tlgu_check(outside.get() == 2, "the signal outside outlives the windows")
+}

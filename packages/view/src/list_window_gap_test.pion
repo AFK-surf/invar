@@ -961,7 +961,7 @@ test "scrolls_window gap: leaves_room foot_room and flip_takes account for inter
   lwg_assert_close(r10_bot, 240.0, "flips flip_takes consumes full h+gap leaving 0 residual foot_room (kills M8)")
   // 3. Under motion_reduced=true, transition-remove row 10 (leaves_room=true): bypasses fade and FlipWay `down`
   // fallback so `M7_gone_end` alone sets `foot_room = 40 + 14 = 54` -> row 8 stays at 146 (kills M7).
-  t_b.motion_reduced = fn() { true }
+  t_b.by_host.motion_reduced = fn() { true }
   transition(fn() { keys_b.set([1, 2, 3, 4, 5, 6, 7, 8]) })
   clock_b.v = clock_b.v + 16.0
   t_b.frame(300.0, 240.0, now=clock_b.v)

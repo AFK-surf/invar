@@ -255,21 +255,21 @@ fn Tree::focus_lost_in(self : Tree, at : Int) -> Unit {
     return
   }
   self.focus_set(Option::None, false)
-  (self.on_focus_lost)(f)
+  (self.by_host.on_focus_lost)(f)
 }
 
 ///|
 /// What hosts the tree told as the focus on one of its nodes is let go of at a cause (the node let go, leaving, said to
 /// take no press or no focus, a modal layer over it): which it was.
 pub fn Tree::on_focus_lost(self : Tree, f : (NodeId) -> Unit) -> Unit {
-  self.on_focus_lost = f
+  self.by_host.on_focus_lost = f
 }
 
 ///|
 /// What hosts the tree gives the node that asks for the focus (View::ask_focus): its own focus moved to it, `visible`
 /// or not, and the tree told back of it as any move of that focus is (one focus, read on either side).
 pub fn Tree::on_focus_asked(self : Tree, f : (NodeId, Bool) -> Unit) -> Unit {
-  self.on_focus_asked = Some(f)
+  self.by_host.on_focus_asked = Some(f)
 }
 
 ///|
@@ -279,7 +279,7 @@ pub fn Tree::on_focus_asked(self : Tree, f : (NodeId, Bool) -> Unit) -> Unit {
 pub fn View::ask_focus(self : View, visible? : Bool) -> Bool {
   let visible = visible.unwrap_or(false)
 
-  match self.tree.on_focus_asked {
+  match self.tree.by_host.on_focus_asked {
     Some(f) => {
       f(self.id(), visible)
       signals::untracked(fn() { self.focused() })
@@ -704,7 +704,7 @@ fn View::layer_focus(self : View, target : Option[NodeId]) -> View {
 /// the focus left where it is, what is over it giving back what had it before it).
 // retain initial-mount focus_opened until host registers on_layers_focus
 pub fn Tree::on_layers_focus(self : Tree, f : (Array[NodeId], Array[(NodeId, Option[NodeId])]) -> Unit) -> Unit {
-  self.on_layers_focus = f
+  self.by_host.on_layers_focus = f
   self.has_layers_focus = true
   if self.focus_opened.length() > 0 || self.focus_gone.length() > 0 {
     self.layers_focus_told()
@@ -760,7 +760,7 @@ fn Tree::layers_focus_told(self : Tree) -> Unit {
       Option::None => ()
     }
   }
-  (self.on_layers_focus)(gone, collections::arr_map(by, fn(e) { e.0 }))
+  (self.by_host.on_layers_focus)(gone, collections::arr_map(by, fn(e) { e.0 }))
 }
 
 ///|
@@ -841,7 +841,7 @@ pub fn Tree::focus_blind(self : Tree) -> Array[NodeId] {
 /// after the tree's own focus in it is let go of or given back: the focus it keeps itself in what is left out (an old
 /// view's field, hosted in a node of it) let go of then and given back as that is laid out again (Tree::focus_parked's).
 pub fn Tree::on_outs(self : Tree, f : () -> Unit) -> Unit {
-  self.on_outs = f
+  self.by_host.on_outs = f
 }
 
 ///|

@@ -33,7 +33,7 @@ pub fn Tree::hold_in_found(self : Tree, x : Double, y : Double, at : Double) -> 
   self.hold_in_let_go()
   guard self.hold_found(x, y) is Some((id, ms, slop)) else { return }
   self.hold_in = Some(HoldIn::{ node: id, finger: 0, down_at: at, x0: x, y0: y, x: x, y: y, slop: slop })
-  self.hold_in_off = self.handle(0).at_moment(at + ms, fn() { self.hold_in_due() })
+  self.by_host.hold_in_off = self.handle(0).at_moment(at + ms, fn() { self.hold_in_due() })
 }
 
 ///|
@@ -147,8 +147,8 @@ pub fn Tree::hold_in_moved(self : Tree, x : Double, y : Double) -> Unit {
 ///|
 /// The finger waited on let go, called off, or another come: nothing of it the gesture's.
 pub fn Tree::hold_in_let_go(self : Tree) -> Unit {
-  (self.hold_in_off)()
-  self.hold_in_off = fn() { }
+  (self.by_host.hold_in_off)()
+  self.by_host.hold_in_off = fn() { }
   self.hold_in = Option::None
 }
 
@@ -157,7 +157,7 @@ pub fn Tree::hold_in_let_go(self : Tree) -> Unit {
 /// long as since it went down.
 fn Tree::hold_in_due(self : Tree) -> Unit {
   guard self.hold_in is Some(h) else { return }
-  self.hold_in_off = fn() { }
+  self.by_host.hold_in_off = fn() { }
   self.hold_in = Option::None
   self.laid_now(via=10)
   guard self.alive_id(h.node) && self.nodes[h.node.at].input.hold_only is Some(_) else { return }
