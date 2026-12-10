@@ -376,7 +376,7 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
       dh > 0.0 &&
       dmin(dy + dh, seen_end) > dmax(dy, seen_top)
       let anew = dh < 1.0 ||
-      (m.coming && now - m.flex.style.come_at() < 0.5 * period) ||
+      (m.bit(node_coming) && now - m.flex.style.come_at() < 0.5 * period) ||
       (collections::ordered_map_contains_mapkey(flip_new, k) && set_out >= 0.0 && now - set_out < 0.5 * period)
       let faint = dh < 1.0 || da < 0.5 || m.left_at >= 0.0
       rows.push((order, num, y, dh, shows, anew, faint))

@@ -64,12 +64,12 @@ fn Tree::hold_found(self : Tree, x : Double, y : Double) -> Option[(NodeId, Doub
       match n.input.hold_only {
         Some((ms, slop)) => hold.v = Some((o, cid, ms, slop))
         Option::None =>
-        if (!n.input.points && ((n.input.on_drag is Some(_) && n.input.claims is Option::None) || n.input.on_press is Some(_))) ||
-        n.hosted ||
-        n.input.top_row {
+        if (!n.input.bit(input_points) && ((n.input.on_drag is Some(_) && n.input.claims is Option::None) || n.input.on_press is Some(_))) ||
+        n.bit(node_hosted) ||
+        n.input.bit(input_top_row) {
           taker.v = o
           taker_box.v = (cx, cy, cx + cw * s, cy + ch * s)
-        } else if !n.input.points && self.covers_at(cid, a, x, y) {
+        } else if !n.input.bit(input_points) && self.covers_at(cid, a, x, y) {
           match hold.v {
             Some((_, hid, _, _)) if self.covers_over(hid, cid) => hold.v = Option::None
             _ => ()

@@ -117,7 +117,7 @@ test "perf90: Scroll::drawn_off matches Scroll::drawn_by bit-for-bit across grid
   let pasts = [0.0, 4.25, -7.8]
 
   // Mode 1: rows_grid > 0 with list_rows = true (2.75x, 3.0x, 2.0x).
-  tree.nodes[at].input_mut().list_rows = true
+  tree.nodes[at].input_mut().set_bit(input_list_rows, true)
   for g in [2.75, 3.0, 2.0] {
     tree.rows_grid = g
     tree.pixel_grid = g
@@ -132,7 +132,7 @@ test "perf90: Scroll::drawn_off matches Scroll::drawn_by bit-for-bit across grid
   }
 
   // Mode 2: pixel_grid > 0 without list_rows.
-  if tree.nodes[at].input.owned { tree.nodes[at].input.list_rows = false }
+  if tree.nodes[at].input.owned { tree.nodes[at].input.set_bit(input_list_rows, false) }
   tree.rows_grid = 0.0
   tree.pixel_grid = 2.75
   let by_px = sc.drawn_by(tree, at)

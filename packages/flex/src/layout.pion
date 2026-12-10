@@ -1,6 +1,5 @@
 import "collections"
 
-
 // A flexbox layout engine following the CSS Flexible Box algorithm with
 // Yoga's defaults and rounding, checked against Yoga's tests (generated
 // from Chrome). Sizes are border-box; NaN means "not known".
@@ -382,11 +381,11 @@ fn box_uses_cb_height(kinds : Int64) -> Bool {
 fn touch(node : Node) -> Unit {
   if node.cache_gen != generation.v {
     node.cache_gen = generation.v
-    if !reusing.v || node.dirty {
-      node.cache_used = 0
-      node.p_ok = false
-      node.dirty = false
-      node.pre_gen = -1
+    if !reusing.v || node.dirty() {
+      node.set_cache_used(0)
+      node.set_p_ok(false)
+      node.set_dirty(false)
+      node.set_pre_gen(-1)
       // (where its first line is, as its measure tells it again: first_line_at)
       node.first_baseline = undef
       node.first_line_mid = undef
@@ -604,8 +603,8 @@ pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, re
 
   let outer = start_layout()
   // The old views and the window tree alternate on Android, each on its own grid.
-  let fresh = root.cache_gen == -1 && (root.gens & LO32).to_int() == -1 && root.cache_used == 0
-  reusing.v = reuse && !round && (grid == root.laid_grid || (fresh && grid == 0.0))
+  let fresh = root.cache_gen == -1 && (root.gens & LO32).to_int() == -1 && root.cache_used() == 0
+  reusing.v = reuse && !round && (grid == root.laid_grid() || (fresh && grid == 0.0))
   placing_grid.v = grid
   absolute_seen.v = false
   let b = box_of(root.style, width, height)
@@ -641,7 +640,7 @@ pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, re
   if round {
     round_layout(root, 0.0, 0.0)
   }
-  root.laid_grid = if round { undef } else { grid }
+  root.set_laid_grid(if round { undef } else { grid })
   finish_layout(outer)
 }
 
@@ -650,7 +649,7 @@ pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, re
 /// its size is then what it was asked, whatever is under it; what is under it may be laid out again alone
 /// (relayout), nothing above it, where what holds it gave it that size by none of what it holds.
 pub fn Node::laid_given(self : Node) -> Bool {
-  self.p_ok && known(self.p_kw) && known(self.p_kh) && kind_at(self.style.dim_kinds, DIM_HEIGHT) == LEN_PT
+  self.p_ok() && known(self.p_kw) && known(self.p_kh) && kind_at(self.style.dim_kinds, DIM_HEIGHT) == LEN_PT
 }
 
 ///|
@@ -784,7 +783,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     // the size it is to have, or for a root, its containing block: those
     // two say it all.)
     if reusing.v &&
-    node.p_ok &&
+    node.p_ok() &&
     (
       (node.p_kw == kw && node.p_kh == kh && node.p_cbw == cb_w && node.p_cbh == cb_h) ||
       (same(node.p_kw, kw) && same(node.p_kh, kh) && laid_in_cb(node, kw, kh, cb_w, cb_h))
@@ -798,7 +797,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     }
   } else {
     let c = node.cache
-    let n = node.cache_used
+    let n = node.cache_used()
     // a size found in another containing block holds in this one when the
     // node's box takes nothing from it (what is inside it is laid out in
     // the node's own content box), and the node was asked for the same
@@ -811,7 +810,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       any_w = !box_uses_cb_width(kinds)
       any_h = !box_uses_cb_height(kinds)
     }
-    let leaf = node.children.length() == 0 && !node.room
+    let leaf = node.children.length() == 0 && !node.room()
     let mut k = 0
     while k < n {
       let c4 = c[k + 4]
@@ -838,7 +837,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
   let w = size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, perform)
   let h = out_h.v
   if perform {
-    node.p_ok = true
+    node.set_p_ok(true)
     node.p_kw = kw
     node.p_kh = kh
     node.p_cbw = cb_w
@@ -854,15 +853,17 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       return w
     }
   }
-  let mut n = node.cache_used
+  let mut n = node.cache_used()
   if n >= 8 * 16 {
     n = 0
   }
   let mut c = node.cache
   if n + 8 > c.length() {
-    // Start a cold leaf with one entry. Containers are commonly sized
-    // both for their basis and their cross axis during the first layout.
-    let first = if reusing.v || node.children.length() > 0 || node.room { 16 } else { 8 }
+    // Start a cold leaf with one entry, also in a compute that reuses (a
+    // leaf of a list's thousands of rows is mostly asked one size: a second
+    // grows it). Containers are commonly sized both for their basis and
+    // their cross axis during the first layout.
+    let first = if node.children.length() > 0 || node.room() { 16 } else { 8 }
     let more = FixedArray::make(if n == 0 { first } else { n * 2 }, 0.0)
     for i in 0..<n {
       more[i] = c[i]
@@ -878,7 +879,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
   c[n + 5] = cb_h
   c[n + 6] = w
   c[n + 7] = h
-  node.cache_used = n + 8
+  node.set_cache_used(n + 8)
   out_h.v = h
   w
 }
@@ -993,7 +994,7 @@ fn size_uncached_raw(node : Node, s : Style, kw : Double, kh : Double, aw : Doub
   box_fill(b, s, cb_w, cb_h)
   // Max sizes cap what a stretch-past-max item asks for. A size
   // already given by the parent takes precedence on that axis alone.
-  if s.stretch_past_max {
+  if s.stretch_past_max() {
     if known(kw) && known(b.max_w) {
       b.max_w = undef
     }
@@ -1018,11 +1019,11 @@ fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw :
     h = b.min_h
   }
   // aspect ratio fills in the missing side, from the other as its min and max leave it (as CSS's)
-  if s.aspect > 0.0 {
+  if s.aspect() > 0.0 {
     if known(w) && !known(h) {
-      h = clamp_size(w, soft_floor(node.style, b.min_w), b.max_w) / s.aspect
+      h = clamp_size(w, soft_floor(node.style, b.min_w), b.max_w) / s.aspect()
     } else if known(h) && !known(w) {
-      w = clamp_size(h, b.min_h, b.max_h) * s.aspect
+      w = clamp_size(h, b.min_h, b.max_h) * s.aspect()
     }
   }
   if known(w) {
@@ -1035,7 +1036,7 @@ fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw :
   let pbh = b.pbh()
   // leaves measured from their content
   if node.has_measure() {
-    if !node.room && node.children.length() == 0 {
+    if !node.room() && node.children.length() == 0 {
       if known(w) && known(h) {
         out_h.v = h
         return w
@@ -1378,7 +1379,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   let pbw = b.pbw()
   let pbh = b.pbh()
   // (whether any it holds may take no room holding nothing: none, none of theirs read for it)
-  let gone_kids = node.holds_gone
+  let gone_kids = node.holds_gone()
   // the content box, when known
   let inner_w = if known(w0) { fmax(w0 - pbw, 0.0) } else { undef }
   let inner_h = if known(h0) { fmax(h0 - pbh, 0.0) } else { undef }
@@ -1403,7 +1404,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   let avail_cross = if row { avail_inner_h } else { avail_inner_w }
   // (what it holds sized by what each holds along its main axis with no bound where it scrolls (CSS's and Yoga's overflow:
   // scroll): its content runs on past it, its own size bound as ever; across, bound as ever, its words wrapping)
-  let held_main = if s.overflow == Overflow::Scroll { undef } else { avail_main }
+  let held_main = if s.overflow() == Overflow::Scroll { undef } else { avail_main }
   // (down a page's list's rows on a host's pixels (Style's rows_grid), all that is added down it whole pixels: each row's
   // height (below), the gap between rows, their margins, the column's padding over them, what its justifying puts over
   // and between them; so where each row's top is, put on the grid's own number for it, is the same whatever order it was
@@ -1431,7 +1432,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   // view's View::by_room, which makes what it holds by that room): what that made or changed in it laid out in this
   // same layout, below; where it came out otherwise (its first answer more than 0), nothing it was measured to come to
   // before kept (another room's, or what it held before)
-  if node.has_measure() && node.room {
+  if node.has_measure() && node.room() {
     let wm = if known(inner_w) {
       Exactly
     } else if known(avail_inner_w) {
@@ -1451,10 +1452,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     let (changed, _) = node.call_measure(if known(avail_inner_w) { avail_inner_w } else { 0.0 }, wm, if known(avail_inner_h) { avail_inner_h } else { 0.0 }, hm)
     performing_now.v = was_performing
     if changed > 0.0 {
-      node.pre_gen = -1
-      node.cache_used = 0
+      node.set_pre_gen(-1)
+      node.set_cache_used(0)
       // (what it holds changed as it was measured: its place worked out before no longer to be kept)
-      node.p_ok = false
+      node.set_p_ok(false)
     }
   }
   // flex items, from the pool of this depth
@@ -1482,9 +1483,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   // (no row that leaves out what it has not the room for: nothing made for it, the shared empty arrays)
   let mut fit_fixed = no_fit_main
   let mut fit_no_shrink = no_fit_keep
-  let flow = if s.one_of && row {
+  let flow = if s.one_of() && row {
     first_fit(flow, if known(avail_main) { avail_main } else { 1.0e9 }, cb_w, cb_h)
-  } else if s.fits && row && known(avail_main) {
+  } else if s.fits() && row && known(avail_main) {
     let (kept, fixed, no_shrink) = fit_flow(flow, avail_main, gap_main, cb_w, cb_h)
     fit_fixed = fixed
     fit_no_shrink = no_shrink
@@ -1500,8 +1501,8 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   let pre = node.pre
   let mut fast = perform &&
   pre_enabled.v &&
-  !node.dirty &&
-  node.pre_gen == generation.v &&
+  !node.dirty() &&
+  node.pre_gen() == generation.v &&
   pre.length() >= 6 &&
   known(w0) &&
   w0 == pre[0] &&
@@ -1547,10 +1548,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       { f[i + MAIN_POS] = pre[p + 2] }
       { f[i + CROSS_POS] = pre[p + 3] }
       { flags[k] = if cs.position == PositionType::Relative && (cs.dim_kinds & INSET_KIND_MASK) != 0L {
-          INSET
-        } else {
-          0
-        } }
+        INSET
+      } else {
+        0
+      } }
       k = k + 1
     }
     pool.count = k
@@ -1591,11 +1592,11 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       // Touch each item up front, including ones that can skip size_node.
       if c.cache_gen != gen_now {
         c.cache_gen = gen_now
-        if !reusing_now || c.dirty {
-          c.cache_used = 0
-          c.p_ok = false
-          c.dirty = false
-          c.pre_gen = -1
+        if !reusing_now || c.dirty() {
+          c.set_cache_used(0)
+          c.set_p_ok(false)
+          c.set_dirty(false)
+          c.set_pre_gen(-1)
         }
       }
       // use this depth's item scratch for each sibling.
@@ -1641,7 +1642,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       if stretch {
         fl = fl | STRETCH
         any_stretch = true
-        if cs.stretch_past_max {
+        if cs.stretch_past_max() {
           fl = fl | PAST_MAX
         }
       }
@@ -1681,7 +1682,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       }
       // (in a row that wraps by its items' least, one that gives way never less than what it holds at their least:
       // Style's wrap_least)
-      let min_main = if row && s.wrap != FlexWrap::NoWrap && s.wrap_least() && cs.shrink != 0.0 {
+      let min_main = if row && s.wrap() != FlexWrap::NoWrap && s.wrap_least() && cs.shrink != 0.0 {
         cb_fresh = false
         let least = least_held(c, cb_w, cb_h)
         if known(min_main) {
@@ -1700,12 +1701,12 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       }
       let max_main = if row { cb.max_w } else { cb.max_h }
       { f[i + MIN_MAIN] = min_main }
-      { f[i + SOFT_MIN] = if row && !(s.fits && cs.drop != 0) {
+      { f[i + SOFT_MIN] = if row && !(s.fits() && cs.drop() != 0) {
         // (a row kept no narrower than what it holds that leaves out what has not the room: its words cut short under
         // four of their size, fit_soft_held; -1.0 defers soft_min_of until last_resort sees overflow)
-        if cs.soft_min >= 0.0 {
-          cs.soft_min
-        } else if (cs.dim_kinds & STYLE_MIN_HELD) != 0L || cs.soft_min < 0.0 {
+        if cs.soft_min() >= 0.0 {
+          cs.soft_min()
+        } else if (cs.dim_kinds & STYLE_MIN_HELD) != 0L || cs.soft_min() < 0.0 {
           -1.0
         } else {
           undef
@@ -1739,7 +1740,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       let fixed_main = if j < fit_fixed.length() { fit_fixed[j] } else { undef }
       let no_shrink = j < fit_no_shrink.length() && fit_no_shrink[j]
       // (what a row may leave out is kept whole while it is there)
-      { f[i + SHRINK] = if (s.fits && cs.drop != 0) || no_shrink { 0.0 } else { cs.shrink } }
+      { f[i + SHRINK] = if (s.fits() && cs.drop() != 0) || no_shrink { 0.0 } else { cs.shrink } }
       // flex base size
       // (a container sized by what it holds counts a growing item at the more of its flex basis and what it holds, as
       // Chrome sizes one: flex: 1 1 0 words in a fit-content card are as wide as they are, not nothing; flex: 1 1 200
@@ -1769,19 +1770,19 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       if !known(basis) {
         // size from content: cross known if fixed or stretched in a known line
         let mut kc = cross_style
-        if !known(kc) && stretch && known(inner_cross) && s.wrap == FlexWrap::NoWrap {
+        if !known(kc) && stretch && known(inner_cross) && s.wrap() == FlexWrap::NoWrap {
           kc = fmax(inner_cross - margin_cross, 0.0)
         }
         let avail_m = if known(held_main) { held_main - margin_main } else { undef }
         let avail_c = if known(avail_cross) { avail_cross - margin_cross } else { undef }
         if cb_fresh &&
         !reusing_now &&
-        c.cache_used == 0 &&
+        c.cache_used() == 0 &&
         !c.has_measure() &&
-        !c.room &&
+        !c.room() &&
         (no_come || (!known(c_come.come_now) && c_come.come_k == 1.0)) &&
-        !cs.stretch_past_max &&
-        !(cs.aspect > 0.0) &&
+        !cs.stretch_past_max() &&
+        !(cs.aspect() > 0.0) &&
         c.children.length() == 0 {
           // Empty leaf with no measure or aspect ratio: compute exact size_with_box result from `cb`
           // and populate the same 8-slot `c.cache` entry as `size_node` so a subsequent `reuse=true`
@@ -1800,7 +1801,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
             h = cb.min_h
           }
           if known(w) {
-            let flo = if cs.soft_min >= 0.0 { soft_floor(cs, cb.min_w) } else { cb.min_w }
+            let flo = if cs.soft_min() >= 0.0 { soft_floor(cs, cb.min_w) } else { cb.min_w }
             if known(flo) || known(cb.max_w) {
               w = clamp_size(w, flo, cb.max_w)
             }
@@ -1837,7 +1838,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           cache[5] = cb_h
           cache[6] = cw
           cache[7] = ch
-          c.cache_used = 8
+          c.set_cache_used(8)
           basis = if row { cw } else { ch }
         } else {
           let cw = if row {
@@ -1853,7 +1854,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         }
         if known(declared) {
           basis = fmax(basis, declared)
-        } else if row && cs.fits && is_row(cs.direction) && (!cs.one_of || one_of_has_drop(c)) {
+        } else if row && cs.fits() && is_row(cs.direction) && (!cs.one_of() || one_of_has_drop(c)) {
           { flags[k] = flags[k] | FITS }
           any_fits = true
         }
@@ -1957,7 +1958,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     }
     // lines
     let lines = pool.lines
-    let wrap = s.wrap != FlexWrap::NoWrap
+    let wrap = s.wrap() != FlexWrap::NoWrap
     let line_limit = if known(inner_main) { inner_main } else { avail_main }
     let mut start = 0
     let mut sum = 0.0
@@ -2097,7 +2098,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       }
       if known(space) {
         resolve_flexible(pool, ln.start, ln.end, items_hyp, space - gaps)
-        if row && s.overflow != Overflow::Scroll {
+        if row && s.overflow() != Overflow::Scroll {
           last_resort(pool, flow, ln.start, ln.end, space - gaps, cb_w, cb_h)
         }
       } else {
@@ -2226,7 +2227,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     // align-content: stretch lines when the container is taller than them
     if wrap {
       let free = cross_size - lines_cross
-      if s.align_content == Align::Stretch && free > 0.0 && nl > 0 {
+      if s.align_content() == Align::Stretch && free > 0.0 && nl > 0 {
         let extra = free / nl.to_double()
         for ln in lines {
           ln.cross = ln.cross + extra
@@ -2258,7 +2259,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       total_cross = total_cross + ln.cross
     }
     let free_cross = cross_size - total_cross
-    let lead = distribute(if wrap { s.align_content } else { Align::FlexStart }, free_cross, nl, true)
+    let lead = distribute(if wrap { s.align_content() } else { Align::FlexStart }, free_cross, nl, true)
     let between = out_b.v
     let mut cp = lead
     for ln in lines {
@@ -2267,7 +2268,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     }
     // place items in each line
     let reverse = is_reverse(s.direction)
-    let wrap_reverse = s.wrap == FlexWrap::WrapReverse
+    let wrap_reverse = s.wrap() == FlexWrap::WrapReverse
     // the flags of an item's auto margins at the start and end of each axis
     let a_start_bit = if row { AUTO_L } else { AUTO_T }
     let a_end_bit = if row { AUTO_R } else { AUTO_B }
@@ -2369,7 +2370,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     !perform &&
     flow.length() == init_flow_len &&
     spill_gen.v == init_spill_gen &&
-    s.wrap == FlexWrap::NoWrap &&
+    s.wrap() == FlexWrap::NoWrap &&
     known(w0) &&
     !known(h0) &&
     !b.of_cb_w &&
@@ -2380,8 +2381,8 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     (if row {
       !cross_by_height &&
       !any_baseline &&
-      !s.fits &&
-      !s.one_of &&
+      !s.fits() &&
+      !s.one_of() &&
       !comes_across &&
       cross_size >= lines_cross &&
       (!known(avail_inner_h) || avail_inner_h >= cross_size) &&
@@ -2394,7 +2395,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       gap_main >= 0.0 &&
       kind_at(s.dim_kinds, DIM_GAP_ROW) < LEN_PCT &&
       single_line_hyp == main_size &&
-      (s.overflow == Overflow::Scroll || !known(avail_inner_h) || avail_inner_h >= main_size) &&
+      (s.overflow() == Overflow::Scroll || !known(avail_inner_h) || avail_inner_h >= main_size) &&
       fmax(fh - pbh, 0.0) == main_size &&
       fmax(fh - pbh, 0.0) - single_line_gaps == single_line_items_hyp
     })
@@ -2427,9 +2428,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         { pre[j + 2] = f[i + MAIN_POS] }
         { pre[j + 3] = f[i + CROSS_POS] }
       }
-      node.pre_gen = generation.v
+      node.set_pre_gen(generation.v)
     } else if !perform {
-      node.pre_gen = -1
+      node.set_pre_gen(-1)
     }
     fw
   }
@@ -2475,14 +2476,14 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         ns.padding_top_v == 0.0 &&
         ns.padding_right_v == 0.0 &&
         ns.padding_bottom_v == 0.0 &&
-        !(ns.soft_min >= 0.0) {
+        !(ns.soft_min() >= 0.0) {
           rw = fmax(iw, 0.0)
           rh = fmax(ih, 0.0)
         } else {
           let ib = pool.item
           box_fill(ib, ns, cb_w, cb_h)
-          let max_w = if ns.stretch_past_max { undef } else { ib.max_w }
-          let max_h = if ns.stretch_past_max { undef } else { ib.max_h }
+          let max_w = if ns.stretch_past_max() { undef } else { ib.max_w }
+          let max_h = if ns.stretch_past_max() { undef } else { ib.max_h }
           let w = clamp_size(iw, soft_floor(ns, ib.min_w), max_w)
           let h = clamp_size(ih, ib.min_h, max_h)
           let ipbw = ib.pbw()
@@ -2491,7 +2492,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           rh = fmax(h - ipbh, 0.0) + ipbh
         }
         counters[0] = counters[0] + 1
-        n.p_ok = true
+        n.set_p_ok(true)
         n.p_kw = iw
         n.p_kh = ih
         n.p_cbw = cb_w
@@ -2560,7 +2561,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       }
     }
     // what its row left out, nowhere (its line said so), the rest on theirs
-    if s.fits {
+    if s.fits() {
       let mut j = 0
       for c in all {
         if j < flow.length() && physical_equal(flow[j], c) {
@@ -2586,11 +2587,11 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
 ///|
 /// Whether a `one_of` row has any non-absolute candidate with `drop > 0` (participates in stepped degradation).
 fn one_of_has_drop(node : Node) -> Bool {
-  if !(node.style.one_of && is_row(node.style.direction)) {
+  if !(node.style.one_of() && is_row(node.style.direction)) {
     return false
   }
   for k in flow_children(node) {
-    if k.style.position != PositionType::Absolute && k.style.drop > 0 {
+    if k.style.position != PositionType::Absolute && k.style.drop() > 0 {
       return true
     }
   }
@@ -2636,12 +2637,12 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, hyp_cap : Double) -> F
       }
       cands_node.push(k)
       cands_w.push(undef)
-      cands_drop.push(k.style.drop)
+      cands_drop.push(k.style.drop())
     }
     let min_w = row_item_min(c, b, cb_w, cb_h)
     return .FitOneOf(b.pbw(), mar, min_w, b.max_w, cands_node, cands_w, cands_drop, collections::cell(0))
   }
-  if cs.fits && !cs.one_of && is_row(cs.direction) && !known(b.w) {
+  if cs.fits() && !cs.one_of() && is_row(cs.direction) && !known(b.w) {
     let parts = flow_children(c)
     let gap = edge_of(kind_at(cs.dim_kinds, DIM_GAP_COL), cs.gap_col_v, undef)
     let kids = []
@@ -2650,16 +2651,16 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, hyp_cap : Double) -> F
       if k.style.position == PositionType::Absolute {
         continue
       }
-      if k.style.drop == -1 {
+      if k.style.drop() == -1 {
         more_idx = kids.length()
       }
       kids.push(fit_item_build(k, undef, undef, undef))
     }
     let min_w = row_item_min(c, b, cb_w, cb_h)
-    return .FitRow(b.pbw(), mar, gap, min_w, b.max_w, hyp_cap, more_idx, kids, cs.drop, collections::cell(true))
+    return .FitRow(b.pbw(), mar, gap, min_w, b.max_w, hyp_cap, more_idx, kids, cs.drop(), collections::cell(true))
   }
   let least = if known(b.min_w) { b.min_w } else { 0.0 }
-  let w = if cs.drop != 0 || cs.fit_whole() || (cs.shrink == 0.0 && !known(b.w)) {
+  let w = if cs.drop() != 0 || cs.fit_whole() || (cs.shrink == 0.0 && !known(b.w)) {
     size_node(c, undef, undef, undef, undef, cb_w, cb_h, false)
   } else if cs.min_held() {
     row_item_min(c, b, cb_w, cb_h)
@@ -2676,7 +2677,7 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, hyp_cap : Double) -> F
       raw
     }
   }
-  .FitLeaf(w + mar, cs.drop, collections::cell(cs.drop != -1))
+  .FitLeaf(w + mar, cs.drop(), collections::cell(cs.drop() != -1))
 }
 
 ///|
@@ -2818,7 +2819,7 @@ fn fit_flow(flow : Array[Node], room : Double, gap : Double, cb_w : Double, cb_h
   let mut any_work = false
   for c in flow {
     if c.style.position != PositionType::Absolute &&
-    (c.style.drop != 0 || one_of_has_drop(c) || (c.style.fits && !c.style.one_of && is_row(c.style.direction))) {
+    (c.style.drop() != 0 || one_of_has_drop(c) || (c.style.fits() && !c.style.one_of() && is_row(c.style.direction))) {
       any_work = true
       break
     }
@@ -2835,7 +2836,7 @@ fn fit_flow(flow : Array[Node], room : Double, gap : Double, cb_w : Double, cb_h
     }
     let idx = items.length()
     flow_to_item[j] = idx
-    if c.style.drop == -1 {
+    if c.style.drop() == -1 {
       more_idx = idx
     }
     items.push(fit_item_build(c, cb_w, cb_h, undef))
@@ -2964,7 +2965,7 @@ fn row_item_min(c : Node, cb : Box, cb_w : Double, cb_h : Double) -> Double {
   // would be: what changes in it makes it so again, as anything it holds changing lays its line out again)
   if c.style.min_held() {
     // (a row that leaves out what has not the room: what it keeps once all that may leave has, fit_least_held)
-    let held = if c.style.fits && is_row(c.style.direction) {
+    let held = if c.style.fits() && is_row(c.style.direction) {
       fit_least_held(c, cb, true)
     } else {
       size_node(c, undef, undef, undef, undef, cb_w, cb_h, false)
@@ -2989,7 +2990,7 @@ fn row_item_min(c : Node, cb : Box, cb_w : Double, cb_h : Double) -> Double {
 /// it comes to as a last resort (fit_soft_held).
 fn fit_least_held(c : Node, cb : Box, cut_kept : Bool) -> Double {
   let parts = flow_children(c)
-  if c.style.one_of {
+  if c.style.one_of() {
     let mut last = -1
     for j, k in parts {
       if k.style.position != PositionType::Absolute {
@@ -3005,7 +3006,7 @@ fn fit_least_held(c : Node, cb : Box, cut_kept : Bool) -> Double {
   }
   let mut may_leave = false
   for k in parts {
-    if k.style.position != PositionType::Absolute && k.style.drop > 0 {
+    if k.style.position != PositionType::Absolute && k.style.drop() > 0 {
       may_leave = true
       break
     }
@@ -3015,11 +3016,11 @@ fn fit_least_held(c : Node, cb : Box, cut_kept : Bool) -> Double {
   let mut prev_gap = false
   for k in parts {
     let s = k.style
-    if s.position == PositionType::Absolute || s.drop > 0 || (s.drop == -1 && !may_leave) {
+    if s.position == PositionType::Absolute || s.drop() > 0 || (s.drop() == -1 && !may_leave) {
       continue
     }
     let kb = box_for(k, undef, undef)
-    let least = if s.drop == -1 {
+    let least = if s.drop() == -1 {
       size_node(k, undef, undef, undef, undef, undef, undef, false)
     } else {
       part_least(k, kb, if cut_kept { kept_of(k, undef, undef) } else { undef })
@@ -3048,8 +3049,8 @@ fn fit_least_held(c : Node, cb : Box, cut_kept : Bool) -> Double {
 /// cut short kept (fit_least_held), as an old view's `keep` comes down to its soft_least; NaN none.
 fn fit_soft_held(c : Node, cb : Box) -> Double {
   let s = c.style
-  if s.soft_min >= 0.0 || !s.fits || s.one_of || !is_row(s.direction) {
-    return s.soft_min
+  if s.soft_min() >= 0.0 || !s.fits() || s.one_of() || !is_row(s.direction) {
+    return s.soft_min()
   }
   let soft = fit_least_held(c, cb, false)
   if known(cb.min_w) {
@@ -3066,19 +3067,19 @@ fn fit_soft_held(c : Node, cb : Box) -> Double {
 /// can yield).
 fn soft_min_of(c : Node, cb : Box) -> Double {
   let s = c.style
-  if s.soft_min >= 0.0 {
-    return s.soft_min
+  if s.soft_min() >= 0.0 {
+    return s.soft_min()
   }
-  if s.min_held() && s.fits && !s.one_of && is_row(s.direction) {
+  if s.min_held() && s.fits() && !s.one_of() && is_row(s.direction) {
     return fit_soft_held(c, cb)
   }
-  if s.soft_min < 0.0 && s.overflow == Overflow::Visible && c.children.length() > 0 {
+  if s.soft_min() < 0.0 && s.overflow() == Overflow::Visible && c.children.length() > 0 {
     let parts = flow_children(c)
-    let along = is_row(s.direction) && s.wrap == FlexWrap::NoWrap
+    let along = is_row(s.direction) && s.wrap() == FlexWrap::NoWrap
     let mut may_leave = false
     if along {
       for k in parts {
-        if k.style.position != PositionType::Absolute && k.style.drop > 0 {
+        if k.style.position != PositionType::Absolute && k.style.drop() > 0 {
           may_leave = true
           break
         }
@@ -3091,7 +3092,7 @@ fn soft_min_of(c : Node, cb : Box) -> Double {
     let mut widest = 0.0
     for k in parts {
       let ks = k.style
-      if ks.position == PositionType::Absolute || (along && (ks.drop > 0 || (ks.drop == -1 && !may_leave))) {
+      if ks.position == PositionType::Absolute || (along && (ks.drop() > 0 || (ks.drop() == -1 && !may_leave))) {
         continue
       }
       let kb = box_for(k, undef, undef)
@@ -3156,8 +3157,8 @@ fn part_least(k : Node, kb : Box, kept : Double) -> Double {
 /// beside what may), down a column (or a row that wraps) the widest, with its padding and border.
 fn kept_of(c : Node, cb_w : Double, cb_h : Double) -> Double {
   let s = c.style
-  if known(s.fit_need) {
-    return s.fit_need
+  if known(s.fit_need()) {
+    return s.fit_need()
   }
   if c.has_measure() {
     if !known(s.cut_least()) {
@@ -3166,15 +3167,15 @@ fn kept_of(c : Node, cb_w : Double, cb_h : Double) -> Double {
     let b = box_for(c, cb_w, cb_h)
     return fmin(size_node(c, undef, undef, undef, undef, cb_w, cb_h, false), s.cut_least() + b.pbw())
   }
-  if s.overflow != Overflow::Visible || c.children.length() == 0 {
+  if s.overflow() != Overflow::Visible || c.children.length() == 0 {
     return undef
   }
   let parts = flow_children(c)
-  let along = is_row(s.direction) && s.wrap == FlexWrap::NoWrap
+  let along = is_row(s.direction) && s.wrap() == FlexWrap::NoWrap
   let mut may_leave = false
   if along {
     for k in parts {
-      if k.style.position != PositionType::Absolute && k.style.drop > 0 {
+      if k.style.position != PositionType::Absolute && k.style.drop() > 0 {
         may_leave = true
         break
       }
@@ -3187,16 +3188,16 @@ fn kept_of(c : Node, cb_w : Double, cb_h : Double) -> Double {
   let mut widest = 0.0
   for k in parts {
     let ks = k.style
-    if ks.position == PositionType::Absolute || (along && (ks.drop > 0 || (ks.drop == -1 && !may_leave))) {
+    if ks.position == PositionType::Absolute || (along && (ks.drop() > 0 || (ks.drop() == -1 && !may_leave))) {
       continue
     }
     let kb = box_for(k, undef, undef)
     let kept = kept_of(k, undef, undef)
     // (what an old view says it keeps is its own: an resolved box says its own too, so what it holds is not summed here)
-    if known(kept) && !known(ks.fit_need) {
+    if known(kept) && !known(ks.fit_need()) {
       any = true
     }
-    let least = (if along && ks.drop == -1 {
+    let least = (if along && ks.drop() == -1 {
       size_node(k, undef, undef, undef, undef, undef, undef, false)
     } else {
       part_least(k, kb, kept)
@@ -3256,7 +3257,7 @@ fn least_held(c : Node, cb_w : Double, cb_h : Double) -> Double {
     return 0.0
   }
   let b = box_for(c, cb_w, cb_h)
-  let wraps = c.style.wrap != FlexWrap::NoWrap
+  let wraps = c.style.wrap() != FlexWrap::NoWrap
   let mut content = 0.0
   let mut gaps = 0
   let mut prev_gap = false
@@ -3376,7 +3377,7 @@ fn fit_line(pool : Pool, flow : Array[Node], start : Int, end : Int, room : Doub
 /// Children taking part in layout: display: contents lifts its children up.
 fn flow_children(node : Node) -> Array[Node] {
   // (one in it taking no room holding nothing: Style's gone_empty, Node's holds_gone; none such, none of theirs read)
-  if node.holds_gone {
+  if node.holds_gone() {
     return flow_children_gone(node)
   }
   let kids = node.children
@@ -3463,7 +3464,7 @@ fn laid_none(n : Node, gone : Bool) -> Bool {
 /// Whether all node `n` holds is laid out nowhere (laid_none), or it holds nothing.
 fn holds_none(n : Node) -> Bool {
   for c in n.children {
-    if !laid_none(c, n.holds_gone) && !nothing_made(c) {
+    if !laid_none(c, n.holds_gone()) && !nothing_made(c) {
       return false
     }
   }
@@ -3502,7 +3503,7 @@ fn forget(n : Node) -> Unit {
   n.top = 0.0
   n.width = 0.0
   n.height = 0.0
-  n.p_ok = false
+  n.set_p_ok(false)
   n.gens = (n.gens & HI32) | (generation.v.to_int64() & LO32)
   for c in n.children {
     forget(c)
@@ -3710,8 +3711,8 @@ fn resolve_flexible(pool : Pool, a : Int, b : Int, sum_hyp : Double, space : Dou
 /// The least width a node takes when it is given one: its min-width, or less down to its least as a last resort
 /// (Style's soft_min), which only a row's last_resort gives it.
 fn soft_floor(s : Style, min_w : Double) -> Double {
-  if s.soft_min >= 0.0 && (!known(min_w) || s.soft_min < min_w) {
-    s.soft_min
+  if s.soft_min() >= 0.0 && (!known(min_w) || s.soft_min() < min_w) {
+    s.soft_min()
   } else {
     min_w
   }
@@ -3797,7 +3798,7 @@ fn last_resort(pool : Pool, flow : Array[Node], a : Int, b : Int, space : Double
 /// position in its parent when it has no insets. (ox, oy): the parent's
 /// border box in cb's.
 fn layout_static_absolute(cb : Node, node : Node, ox : Double, oy : Double) -> Unit {
-  let gone = node.holds_gone
+  let gone = node.holds_gone()
   // re-check node.children.length() each step because a measure callback may mutate node.children
   let mut i = 0
   while i < node.children.length() {
@@ -3892,13 +3893,13 @@ fn place_absolute(cb : Node, parent : Node, c : Node, ox : Double, oy : Double) 
   (if row {
     static_offset(ps.justify, free_w, is_reverse(ps.direction))
   } else {
-    static_offset(item_align(ps, cs), free_w, ps.wrap == FlexWrap::WrapReverse)
+    static_offset(item_align(ps, cs), free_w, ps.wrap() == FlexWrap::WrapReverse)
   })
   let static_y = pb.bor_t +
   pb.pad_t +
   b.mar_t +
   (if row {
-    static_offset(item_align(ps, cs), free_h, ps.wrap == FlexWrap::WrapReverse)
+    static_offset(item_align(ps, cs), free_h, ps.wrap() == FlexWrap::WrapReverse)
   } else {
     static_offset(ps.justify, free_h, is_reverse(ps.direction))
   })
@@ -4025,7 +4026,7 @@ fn first_kept(node : Node, b : Box) -> Unit {
 /// (first_in_pool), or its foot, or its middle, holding none.
 fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Double, mid : Bool) -> Double {
   if n.children.length() == 0 {
-    if n.has_measure() && !n.room {
+    if n.has_measure() && !n.room() {
       // (told nothing since it last changed: asked at its size now, as a fresh tree asks it, never a size given it
       // having kept it from being measured)
       if !known(n.first_baseline) && !known(n.first_line_mid) {
@@ -4051,13 +4052,13 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
   !known(n.style.content_share()) &&
   !known(n.style.come_style.come_now) &&
   n.style.rows_grid() == 0.0 &&
-  !n.holds_gone &&
-  !n.style.fits {
+  !n.holds_gone() &&
+  !n.style.fits() {
     let c = n.children[0]
     if c.children.length() == 0 &&
     c.has_measure() &&
-    !c.room &&
-    c.style.drop == 0 &&
+    !c.room() &&
+    c.style.drop() == 0 &&
     c.style.position != PositionType::Absolute &&
     c.style.display != Display::DisplayNone &&
     kind_at(c.style.dim_kinds, DIM_MARGIN_TOP) != LEN_AUTO &&
@@ -4068,7 +4069,7 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
       (n.style.direction == FlexDirection::Column && n.style.justify == Align::FlexStart) ||
       (
         n.style.direction == FlexDirection::Row &&
-        n.style.wrap == FlexWrap::NoWrap &&
+        n.style.wrap() == FlexWrap::NoWrap &&
         (
           n.style.align_items == Align::FlexStart ||
           n.style.align_items == Align::Stretch ||
@@ -4126,7 +4127,7 @@ fn first_in_pool(node : Node, b : Box, flow : Array[Node], pool : Pool, row : Bo
     let c = flow[pool.at[k]]
     if c.style.position == Absolute ||
     c.style.display == DisplayNone ||
-    (node.holds_gone && c.style.gone_empty() && holds_none(c)) {
+    (node.holds_gone() && c.style.gone_empty() && holds_none(c)) {
       continue
     }
     if item_align(node.style, c.style) == want {

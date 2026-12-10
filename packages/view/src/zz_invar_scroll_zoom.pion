@@ -202,7 +202,7 @@ fn Scroll::zoom_hand(self : Scroll, d : Drag, tree : Tree, slop : Double) -> Boo
 /// that is a gesture still waiting on a tap, a hold or its slop (Tree::yields) over a page's list that zooms, the hold
 /// handed to that list with both, what had it called off (Off). Whether it was.
 fn Tree::zoom_hand(self : Tree, id : NodeId, finger : Int, x : Double, y : Double, t : Double) -> Bool {
-  guard !scroll_zooms.v.is_empty() && self.downs.length() == 1 && self.nodes[id.at].input.yields else { return false }
+  guard !scroll_zooms.v.is_empty() && self.downs.length() == 1 && self.nodes[id.at].input.bit(input_yields) else { return false }
   let mut at = self.nodes[id.at].parent
   let mut to : Option[NodeId] = Option::None
   while at >= 0 && at < self.nodes.length() {

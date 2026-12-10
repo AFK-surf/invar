@@ -20,7 +20,7 @@ pub fn View::default_press(self : View, into on : Live[Bool]) -> View {
   n.prop_stop(Prop::DefaultPress.ord())
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
-    guard n.input.default_press != on else { return }
+    guard n.input.bit(input_default_press) != on else { return }
     n.set_default_press(on)
     if on {
       self.tree.defaults_set += 1
@@ -57,7 +57,7 @@ pub fn Tree::default_of(self : Tree, from : Option[NodeId]) -> Option[NodeId] {
     _ => ()
   }
   let found : Array[Int] = []
-  self.topmost_from(top, fn(n) { n.input.default_press }, found)
+  self.topmost_from(top, fn(n) { n.input.bit(input_default_press) }, found)
   let taking = collections::arr_filter(found, fn(i) { self.nodes[i].input.on_press is Some(_) && !self.pressless_at(i) })
   match taking {
     arr_1 if (arr_1).length() == 1 && (match arr_1[0] { one => true, _ => false }) => match arr_1[0] { one => Some(NodeId::{ at: one, gen: self.nodes[one].gen }), _ => panic("unreachable") }

@@ -94,7 +94,7 @@ fn hot_pressless_ref(t : Tree, at : Int) -> Bool {
   let mut i = at
   while i >= 0 {
     let n = t.nodes[i]
-    if n.left_at >= 0.0 || n.inert || n.out || n.input.bones != 0L {
+    if n.left_at >= 0.0 || n.bit(node_inert) || n.bit(node_out) || n.input.bones != 0L {
       return true
     }
     i = n.parent

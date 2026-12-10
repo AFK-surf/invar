@@ -1,28 +1,20 @@
-// A full struct literal gives the compiler a 29-field size guard: adding a
+// A full struct literal gives the compiler a 21-field size guard: adding a
 // field without updating the size budget fails to type-check this test.
-test "compact style stays within the 29-field native slab budget" {
+test "compact style stays within the 21-field native slab budget" {
   let s = Style::{
     display: Display::Flex,
     position: PositionType::Relative,
     direction: FlexDirection::Column,
-    wrap: FlexWrap::NoWrap,
     justify: Align::FlexStart,
     align_items: Align::Stretch,
     align_self: Align::Auto,
-    align_content: Align::FlexStart,
     grow: 0.0,
     shrink: 0.0,
-    aspect: 0.0,
-    overflow: Overflow::Visible,
-    drop: 0,
-    fits: false,
-    one_of: false,
-    fit_need: undef,
-    soft_min: undef,
-    stretch_past_max: false,
     dim_kinds: DIM_KINDS_DEFAULT,
     extra_dims: no_extra_dims,
     come_style: no_come_style,
+    more: no_style_more,
+    soft_min_v: undef,
     width_v: 0.0,
     height_v: 0.0,
     padding_left_v: 0.0,
@@ -32,7 +24,7 @@ test "compact style stays within the 29-field native slab budget" {
     gap_row_v: 0.0,
     gap_col_v: 0.0,
   }
-  debug_assert(physical_equal(s.come_style, no_come_style), "256 bytes: 29 eight-byte slots plus a 24-byte header")
+  debug_assert(physical_equal(s.come_style, no_come_style), "192 bytes: 21 eight-byte slots plus a 24-byte header")
 }
 
 fn shared_defaults_untouched(s : Style) -> Unit {

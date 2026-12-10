@@ -74,7 +74,7 @@ fn Ctx::left_out_after_layout(self : Ctx) -> Unit {
   self.left_ids.clear()
   for i in 0..<self.count {
     let n = self.nodes[i]
-    if n.parent >= 0 && n.fl.left_out() && self.nodes[n.parent].fl.style.fits {
+    if n.parent >= 0 && n.fl.left_out() && self.nodes[n.parent].fl.style.fits() {
       n.opacity = 0.0
       if n.id != 0 {
         self.left_ids.set(n.id, true)

@@ -18,7 +18,7 @@ pub fn View::in_use(self : View, into on : Live[Bool]) -> View {
   n.prop_stop(Prop::InUse.ord())
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
-    guard n.input.behind == on else { return }
+    guard n.input.bit(input_behind) == on else { return }
     n.set_behind(!on)
     if on {
       self.tree.behind_set -= 1
@@ -53,7 +53,7 @@ fn Tree::in_use_at(self : Tree, at : Int) -> Bool {
   }
   let mut i = at
   while i >= 0 {
-    if self.nodes[i].input.behind {
+    if self.nodes[i].input.bit(input_behind) {
       return false
     }
     i = self.nodes[i].parent

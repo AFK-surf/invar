@@ -14,7 +14,7 @@ fn al_leaf(w : Double, h : Double) -> Node {
 
 fn al_text(len : Int) -> Node {
   let n = Node::new()
-  n.measure = Some(fn(w : Double, wm : MeasureMode, h : Double, hm : MeasureMode) -> (Double, Double) {
+  n.set_measure(Some(fn(w : Double, wm : MeasureMode, h : Double, hm : MeasureMode) -> (Double, Double) {
     ignore(h)
     ignore(hm)
     let natural = len.to_double() * 8.0
@@ -25,7 +25,7 @@ fn al_text(len : Int) -> Node {
       let lines = (natural / fmax(w, 1.0)).ceil()
       (w, 16.0 * lines)
     }
-  })
+  }))
   n
 }
 
@@ -59,11 +59,11 @@ test "alloc: new nodes share the empty size cache until one keeps a size, then i
   let wrapper = Node::new()
   wrapper.style.direction = FlexDirection::Row
   wrapper.add(a)
-  a.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) { (30.0, 10.0) })
+  a.set_measure(Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) { (30.0, 10.0) }))
   root.add(wrapper)
   compute(root, reuse=true, round=false)
-  debug_assert(a.cache_used > 0, "a kept the sizes it was measured at")
-  debug_assert(a.cache.length() >= a.cache_used, "in a cache of its own")
+  debug_assert(a.cache_used() > 0, "a kept the sizes it was measured at")
+  debug_assert(a.cache.length() >= a.cache_used(), "in a cache of its own")
   debug_assert(!physical_equal(a.cache, no_cache), "not the shared one")
   debug_assert(no_cache.length() == 0, "the shared one still empty")
   debug_assert(physical_equal(b.cache, no_cache) && b.cache.length() == 0, "b untouched")
@@ -130,15 +130,15 @@ test "alloc: rows that leave out what has no room and plain rows at one depth sh
   let make_fits = fn() -> Node {
     let r = Node::new()
     r.style.direction = FlexDirection::Row
-    r.style.fits = true
+    r.style.set_fits(true)
     r.style.set_height(Dim::Pt(30.0))
     let title = al_leaf(60.0, 20.0)
     r.add(title)
     let btn = al_leaf(50.0, 20.0)
-    btn.style.drop = 1
+    btn.style.set_drop(1)
     r.add(btn)
     let more = al_leaf(20.0, 20.0)
-    more.style.drop = -1
+    more.style.set_drop(-1)
     r.add(more)
     r
   }
@@ -204,7 +204,7 @@ test "alloc: pool room reserved for a long flow, then a short one, then long aga
   let make = fn(n : Int) -> Node {
     let root = Node::new()
     root.style.direction = FlexDirection::Row
-    root.style.wrap = FlexWrap::Wrap
+    root.style.set_wrap(FlexWrap::Wrap)
     root.style.set_width(Dim::Pt(300.0))
     for i in 0..<n {
       let w = al_text(1 + i % 7)
@@ -252,13 +252,13 @@ test "alloc: a measure that lays out another tree in the middle of a layout leav
       let n = Node::new()
       let len = 3 + i
       n.style.set_padding_top(Dim::Pt(2.0 + i.to_double()))
-      n.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+      n.set_measure(Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
         if nested {
           // re-entrant: a whole layout of another tree from inside this one's (one pool depth further down)
           compute(other, width=400.0, round=false, reuse=true, grid=3.0)
         }
         (len.to_double() * 10.0, 12.0)
-      })
+      }))
       root.add(n)
     }
     root
@@ -338,7 +338,7 @@ test "alloc: stretching past max overrides only the known axis" {
   let n = al_text(20)
   n.style.set_max_width(Dim::Pt(50.0))
   n.style.set_max_height(Dim::Pt(30.0))
-  n.style.stretch_past_max = true
+  n.style.set_stretch_past_max(true)
 
   let w = size_node(n, 90.0, undef, 90.0, 200.0, 200.0, 200.0, false)
   debug_assert(w == 90.0 && out_h.v == 30.0, "given width wins, height max still applies")
@@ -365,11 +365,11 @@ test "alloc: grid changes discard layouts and local dirty reuse matches a cold c
   compute(root, width=1280.0, height=800.0, round=false, reuse=true, grid=3.0)
   debug_assert(counters[2] > measure_before, "new grid invalidates layout")
   word.style.set_width(Dim::Pt(32.0))
-  word.dirty = true
-  run.dirty = true
-  line.dirty = true
-  root.children[0].dirty = true
-  root.dirty = true
+  word.set_dirty(true)
+  run.set_dirty(true)
+  line.set_dirty(true)
+  root.children[0].set_dirty(true)
+  root.set_dirty(true)
   let hits = counters[1]
   let measures = counters[2]
   compute(root, width=1280.0, height=800.0, round=false, reuse=true, grid=3.0)
@@ -402,13 +402,13 @@ test "alloc: shared measure_ctx and unboxed Style::set_*_pt/auto match Dim APIs"
   root.style.set_padding_pt(4.0, 6.0, 8.0, 10.0)
   root.style.set_gap_pt(5.0, 7.0)
   let a = Node::new()
-  a.measure_tag = 0
-  a.measure_ctx = shared_ctx
+  a.set_measure_tag(0)
+  a.set_measure_ctx(shared_ctx)
   a.style.set_min_height_pt(20.0)
   a.style.set_basis_pt(30.0)
   let b = Node::new()
-  b.measure_tag = 1
-  b.measure_ctx = shared_ctx
+  b.set_measure_tag(1)
+  b.set_measure_ctx(shared_ctx)
   root.add(a)
   root.add(b)
   debug_assert(a.has_measure() && b.has_measure(), "has_measure sees measure_ctx")
@@ -417,13 +417,13 @@ test "alloc: shared measure_ctx and unboxed Style::set_*_pt/auto match Dim APIs"
   debug_assert(b.left == 4.0 && b.top == 41.0 && b.width == 75.0 && b.height == 22.0, "b laid out via measure_ctx + gap_pt")
 
   // Explicit measure overrides measure_ctx; clear_measure clears both
-  b.measure = Some(fn(_w, _wm, _h, _hm) { (99.0, 12.0) })
-  b.dirty = true
-  root.dirty = true
+  b.set_measure(Some(fn(_w, _wm, _h, _hm) { (99.0, 12.0) }))
+  b.set_dirty(true)
+  root.set_dirty(true)
   compute(root, round=false)
   debug_assert(b.width == 99.0 && b.height == 12.0, "explicit measure takes precedence over measure_ctx")
   b.clear_measure()
-  debug_assert(!b.has_measure() && b.measure is None && b.measure_ctx is None && b.measure_tag == -1, "clear_measure clears both")
+  debug_assert(!b.has_measure() && b.measure() is None && b.measure_ctx() is None && b.measure_tag() == -1, "clear_measure clears both")
 
   // Unboxed auto setters reset kind & value identically to Dim::Auto
   a.style.set_width_pt(50.0)

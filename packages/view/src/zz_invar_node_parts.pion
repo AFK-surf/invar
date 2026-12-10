@@ -48,6 +48,26 @@ node_structure_own | node_structure_synced | node_each_row | node_grow_said
 let content_flags : Int = content_ready | content_draws_any | content_seen |
 content_focused | content_clips_self | (3 << content_clips_way_shift) | content_cached
 
+// Node's `bits`: one each of what a node says yes or no to (Node::bit, set_bit)
+let node_leave_told : Int = 1
+let node_boxes_due : Int = 2
+let node_hosted : Int = 4
+let node_look_due : Int = 8
+let node_place_due : Int = 16
+let node_placed : Int = 32
+let node_out : Int = 64
+let node_coming : Int = 128
+let node_inert : Int = 256
+
+fn Node::bit(self : Node, b : Int) -> Bool {
+  (self.bits & b) != 0
+}
+
+fn Node::set_bit(self : Node, b : Int, value : Bool) -> Unit {
+  self.bits = if value { self.bits | b } else { self.bits & b.lnot() }
+}
+
+///|
 fn Node::draw_flag(self : Node, flag : Int) -> Bool {
   (self.draw_flags & flag) != 0
 }
@@ -158,13 +178,13 @@ fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content 
     runs_marks: n.look.extra_part.runs_marks,
     shadow: n.look.extra_part.shadow,
     halo: n.look.extra_part.halo,
-    hosted: n.hosted,
-    clips: n.look.clips,
+    hosted: n.bit(node_hosted),
+    clips: n.look.clips(),
     clips_self: n.draw_flag(content_clips_self),
     clips_way: (n.draw_flags >> content_clips_way_shift) & 3,
-    words_center: n.look.words_center,
-    words_breaks: n.look.words_breaks,
-    words_optical: n.look.words_optical,
+    words_center: n.look.words_center(),
+    words_breaks: n.look.words_breaks(),
+    words_optical: n.look.words_optical(),
     words_tabular: n.look.words_tabular,
     glyphs_said: n.look.extra_part.glyphs_said,
     ellipsis_past: n.look.extra_part.ellipsis_past,
@@ -466,7 +486,7 @@ let default_look : Look = Look::fresh()
 /// How a node looks that says nothing of how it looks, made anew.
 fn Look::fresh() -> Look {
   Look::{
-    owned: false,
+    bits: 0,
     ground: 0L,
     ground_over: 0L,
     ink: 0L,
@@ -481,10 +501,6 @@ fn Look::fresh() -> Look {
     dy: 0.0,
     scale: 1.0,
     pivot: Pivot::At(0.5, 0.5),
-    clips: false,
-    words_center: false,
-    words_breaks: false,
-    words_optical: false,
     words_tabular: Option::None,
     extra_part: default_look_extra,
   }
@@ -493,8 +509,8 @@ fn Look::fresh() -> Look {
 ///|
 /// Its own look to write into (how it is drawn), made from `default_look` the first time it is written.
 fn Node::look_mut(self : Node) -> Look {
-  if !self.look.owned {
-    let l = Look::{ ..default_look, owned: true }
+  if !self.look.owned() {
+    let l = Look::{ ..default_look, bits: default_look.bits | look_owned }
     self.look = l
     l
   } else {
@@ -511,21 +527,14 @@ struct NodeInput {
   mut bones : Int64
   // (what it says it is: View::says)
   mut said : Option[Said]
-  mut allow_ellipsis : Bool
-  mut cut_middle : Bool
-  mut offset_snap : Bool
   mut on_press : Option[() -> Unit]
   mut on_double_press : Option[() -> Unit]
   mut on_step : Option[(Int) -> Unit]
-  mut top_row : Bool
-  mut moves_window : Bool
   mut on_menu : Option[(Menu) -> Unit]
   mut on_wheel : Option[(Wheel) -> Bool]
   mut wheel_said : Int
-  mut wheel_passes : Bool
   mut on_key : Option[(Key) -> Bool]
   // priority key handler flag (View::on_key_first)
-  mut key_first : Bool
   mut key_said : Int
   mut on_back : Option[() -> Unit]
   mut on_back_step : Option[(BackStep) -> Unit]
@@ -538,74 +547,41 @@ struct NodeInput {
   mut ground_over_read : Int
   mut on_pointer_moved : Option[() -> Unit]
   mut pointed_in_cell : Option[signals::Signal[Bool]]
-  mut within_last : Bool
   mut within_cell : Option[signals::Signal[Bool]]
   mut piece_cell : Option[(signals::Signal[Int], (Double, Double) -> Int)]
   mut said_cell : Option[signals::Signal[Int]]
   mut input_cell : Option[signals::Signal[Bool]]
-  mut focusable : Bool
   mut cursor : Option[Cursor]
   // the system's own hover tip over it (View::system_tip)
   mut system_tip : Option[String]
-  mut as_ground : Bool
   mut beside : Option[Beside]
   mut beside_last : Option[(Double, Double, Double, Double)]
   mut beside_slide : Option[() -> Option[(Double, Double, Double, Double, Double)]]
-  mut beside_unplaced : Bool
   mut beside_point : Option[(Double, Double)]
   mut beside_piece : Option[(Double, Double) -> Option[(Double, Double, Double, Double)]]
-  mut default_press : Bool
   mut focus_keys : Int
-  mut focus_tab : Bool
-  mut tab_by_stop : Bool
   mut focused_cell : Option[signals::Signal[Bool]]
   mut focus_within_cell : Option[signals::Signal[Bool]]
   mut row_cell : Option[signals::Signal[Bool]]
   mut size_cell : Option[signals::Signal[Option[(Double, Double)]]]
-  mut size_seen : Bool
-  mut bounds_input : Bool
   mut tucked_under : Option[(Int, () -> Double)]
   mut drawn_clear : Option[NodeId]
   mut bar_near : Double
-  mut bar_across : Bool
-  mut points : Bool
-  mut points_said : Bool
-  mut takes_unseen : Bool
   mut bar_near_cell : Option[signals::Signal[Bool]]
-  mut inputs_own : Bool
   mut shows : Option[(Double, Double) -> Double]
-  mut shows_across : Bool
   mut shows_room : Option[() -> (Double, Double, Double)]
   mut claims : Option[(Double, Double) -> Bool]
   mut claims_from : Option[(Double, Double) -> Bool]
   mut claims_said : Int
-  mut yields : Bool
   mut hold_only : Option[(Double, Double)]
-  mut claims_scroll : Bool
   mut claims_for : Option[NodeId]
-  mut list_rows : Bool
   mut focus_shown_cell : Option[signals::Signal[Bool]]
   mut on_drag : Option[(Drag) -> Unit]
-  mut drags_whole : Bool
-  mut drag_captures : Bool
   mut takes : Option[Takes]
   mut takes_units : Array[(signals::Computed[Array[(Double, Double, Double, Double)]], Double, Double, Double)]
   mut takes_ver : Option[signals::Signal[Int]]
   mut drag_end : Option[() -> Unit]
-  mut along_row : Bool
-  mut alone : Bool
-  mut said_hidden : Bool
-  mut behind : Bool
-  mut transitions_only : Bool
-  mut bone_whole : Bool
-  mut cut : Bool
-  mut list_key_way : Bool
-  mut modal : Bool
-  mut back_goes_on : Bool
-  mut leaves_typing : Bool
-  mut over_all : Bool
-  mut over_scrim : Bool
-  mut scrim : Bool
+  mut bits : Int64
 }
 
 ///|
@@ -614,20 +590,13 @@ fn NodeInput::new() -> NodeInput {
     owned: true,
     bones: 0L,
     said: Option::None,
-    allow_ellipsis: false,
-    cut_middle: false,
-    offset_snap: false,
     on_press: Option::None,
     on_double_press: Option::None,
     on_step: Option::None,
-    top_row: false,
-    moves_window: false,
     on_menu: Option::None,
     on_wheel: Option::None,
     wheel_said: 0,
-    wheel_passes: false,
     on_key: Option::None,
-    key_first: false,
     key_said: 0,
     on_back: Option::None,
     on_back_step: Option::None,
@@ -640,73 +609,40 @@ fn NodeInput::new() -> NodeInput {
     ground_over_read: 0,
     on_pointer_moved: Option::None,
     pointed_in_cell: Option::None,
-    within_last: false,
     within_cell: Option::None,
     piece_cell: Option::None,
     said_cell: Option::None,
     input_cell: Option::None,
-    focusable: false,
     cursor: Option::None,
     system_tip: Option::None,
-    as_ground: false,
     beside: Option::None,
     beside_last: Option::None,
     beside_slide: Option::None,
-    beside_unplaced: false,
     beside_point: Option::None,
     beside_piece: Option::None,
-    default_press: false,
     focus_keys: 0,
-    focus_tab: true,
-    tab_by_stop: false,
     focused_cell: Option::None,
     focus_within_cell: Option::None,
     row_cell: Option::None,
     size_cell: Option::None,
-    size_seen: false,
-    bounds_input: false,
     tucked_under: Option::None,
     drawn_clear: Option::None,
     bar_near: 0.0,
-    bar_across: false,
-    points: false,
-    points_said: false,
-    takes_unseen: false,
     bar_near_cell: Option::None,
-    inputs_own: false,
     shows: Option::None,
-    shows_across: false,
     shows_room: Option::None,
     claims: Option::None,
     claims_from: Option::None,
     claims_said: 0,
-    yields: false,
     hold_only: Option::None,
-    claims_scroll: false,
     claims_for: Option::None,
-    list_rows: false,
     focus_shown_cell: Option::None,
     on_drag: Option::None,
-    drags_whole: false,
-    drag_captures: false,
     takes: Option::None,
     takes_units: [],
     takes_ver: Option::None,
     drag_end: Option::None,
-    along_row: false,
-    alone: false,
-    said_hidden: false,
-    behind: false,
-    transitions_only: false,
-    bone_whole: false,
-    cut: false,
-    list_key_way: false,
-    modal: false,
-    back_goes_on: false,
-    leaves_typing: false,
-    over_all: false,
-    over_scrim: false,
-    scrim: false,
+    bits: input_focus_tab,
   }
 }
 
@@ -987,20 +923,20 @@ fn Node::props_mut(self : Node) -> Array[(Int, () -> Unit)] {
 fn NodeInput::holds_defaults(self : NodeInput) -> Bool {
   self.bones == 0L &&
   self.said is Option::None &&
-  self.allow_ellipsis == false &&
-  self.cut_middle == false &&
-  self.offset_snap == false &&
+  self.bit(input_allow_ellipsis) == false &&
+  self.bit(input_cut_middle) == false &&
+  self.bit(input_offset_snap) == false &&
   self.on_press is Option::None &&
   self.on_double_press is Option::None &&
   self.on_step is Option::None &&
-  self.top_row == false &&
-  self.moves_window == false &&
+  self.bit(input_top_row) == false &&
+  self.bit(input_moves_window) == false &&
   self.on_menu is Option::None &&
   self.on_wheel is Option::None &&
   self.wheel_said == 0 &&
-  self.wheel_passes == false &&
+  self.bit(input_wheel_passes) == false &&
   self.on_key is Option::None &&
-  self.key_first == false &&
+  self.bit(input_key_first) == false &&
   self.key_said == 0 &&
   self.on_back is Option::None &&
   self.on_back_step is Option::None &&
@@ -1014,71 +950,71 @@ fn NodeInput::holds_defaults(self : NodeInput) -> Bool {
   self.on_pointer_moved is Option::None &&
   self.pointed_in_cell is Option::None &&
   self.within_cell is Option::None &&
-  self.within_last == false &&
+  self.bit(input_within_last) == false &&
   self.piece_cell is Option::None &&
   self.said_cell is Option::None &&
   self.input_cell is Option::None &&
-  self.focusable == false &&
+  self.bit(input_focusable) == false &&
   self.cursor is Option::None &&
-  self.as_ground == false &&
+  self.bit(input_as_ground) == false &&
   self.beside is Option::None &&
   self.beside_last is Option::None &&
   self.beside_slide is Option::None &&
-  self.beside_unplaced == false &&
+  self.bit(input_beside_unplaced) == false &&
   self.beside_point is Option::None &&
   self.beside_piece is Option::None &&
-  self.default_press == false &&
+  self.bit(input_default_press) == false &&
   self.focus_keys == 0 &&
-  self.focus_tab == true &&
-  self.tab_by_stop == false &&
+  self.bit(input_focus_tab) == true &&
+  self.bit(input_tab_by_stop) == false &&
   self.focused_cell is Option::None &&
   self.focus_within_cell is Option::None &&
   self.row_cell is Option::None &&
   self.size_cell is Option::None &&
-  self.size_seen == false &&
-  self.bounds_input == false &&
+  self.bit(input_size_seen) == false &&
+  self.bit(input_bounds_input) == false &&
   self.tucked_under is Option::None &&
   self.drawn_clear is Option::None &&
   self.bar_near == 0.0 &&
-  self.bar_across == false &&
-  self.points == false &&
-  self.points_said == false &&
-  self.takes_unseen == false &&
+  self.bit(input_bar_across) == false &&
+  self.bit(input_points) == false &&
+  self.bit(input_points_said) == false &&
+  self.bit(input_takes_unseen) == false &&
   self.bar_near_cell is Option::None &&
-  self.inputs_own == false &&
+  self.bit(input_inputs_own) == false &&
   self.shows is Option::None &&
-  self.shows_across == false &&
+  self.bit(input_shows_across) == false &&
   self.shows_room is Option::None &&
   self.claims is Option::None &&
   self.claims_from is Option::None &&
   self.claims_said == 0 &&
-  self.yields == false &&
+  self.bit(input_yields) == false &&
   self.hold_only is Option::None &&
-  self.claims_scroll == false &&
+  self.bit(input_claims_scroll) == false &&
   self.claims_for is Option::None &&
-  self.list_rows == false &&
+  self.bit(input_list_rows) == false &&
   self.focus_shown_cell is Option::None &&
   self.on_drag is Option::None &&
-  self.drags_whole == false &&
-  self.drag_captures == false &&
+  self.bit(input_drags_whole) == false &&
+  self.bit(input_drag_captures) == false &&
   self.takes is Option::None &&
   self.takes_units.length() == 0 &&
   self.takes_ver is Option::None &&
   self.drag_end is Option::None &&
-  self.along_row == false &&
-  self.alone == false &&
-  self.said_hidden == false &&
-  self.behind == false &&
-  self.transitions_only == false &&
-  self.bone_whole == false &&
-  self.cut == false &&
-  self.list_key_way == false &&
-  self.modal == false &&
-  self.back_goes_on == false &&
-  self.leaves_typing == false &&
-  self.over_all == false &&
-  self.over_scrim == false &&
-  self.scrim == false
+  self.bit(input_along_row) == false &&
+  self.bit(input_alone) == false &&
+  self.bit(input_said_hidden) == false &&
+  self.bit(input_behind) == false &&
+  self.bit(input_transitions_only) == false &&
+  self.bit(input_bone_whole) == false &&
+  self.bit(input_cut) == false &&
+  self.bit(input_list_key_way) == false &&
+  self.bit(input_modal) == false &&
+  self.bit(input_back_goes_on) == false &&
+  self.bit(input_leaves_typing) == false &&
+  self.bit(input_over_all) == false &&
+  self.bit(input_over_scrim) == false &&
+  self.bit(input_scrim) == false
 }
 
 ///|
@@ -1179,14 +1115,14 @@ fn LookImage::holds_defaults(self : LookImage) -> Bool {
 ///|
 fn dead_flex_untouched() -> Bool {
   let box = dead_flex_node
-  !box.room &&
-  !box.holds_gone &&
-  box.dirty &&
-  !box.p_ok &&
+  !box.room() &&
+  !box.holds_gone() &&
+  box.dirty() &&
+  !box.p_ok() &&
   !box.left_out() &&
   box.laid_out_at() == -1 &&
   box.cache_gen == -1 &&
-  box.pre_gen == -1 &&
+  box.pre_gen() == -1 &&
   box.cache.length() == 0 &&
   box.pre.is_empty() &&
   box.children.is_empty() &&
@@ -1206,21 +1142,21 @@ fn flex_style_has_defaults(style : flex::Style) -> Bool {
   style.display == fresh.display &&
   style.position == fresh.position &&
   style.direction == fresh.direction &&
-  style.wrap == fresh.wrap &&
+  style.wrap() == fresh.wrap() &&
   style.justify == fresh.justify &&
   style.align_items == fresh.align_items &&
   style.align_self == fresh.align_self &&
-  style.align_content == fresh.align_content &&
+  style.align_content() == fresh.align_content() &&
   style.grow == fresh.grow &&
   style.shrink == fresh.shrink &&
-  style.aspect == fresh.aspect &&
-  style.overflow == fresh.overflow &&
-  style.drop == fresh.drop &&
-  style.fits == fresh.fits &&
-  style.one_of == fresh.one_of &&
-  style.stretch_past_max == fresh.stretch_past_max &&
-  style.fit_need.to_bits() == fresh.fit_need.to_bits() &&
-  style.soft_min.to_bits() == fresh.soft_min.to_bits() &&
+  style.aspect() == fresh.aspect() &&
+  style.overflow() == fresh.overflow() &&
+  style.drop() == fresh.drop() &&
+  style.fits() == fresh.fits() &&
+  style.one_of() == fresh.one_of() &&
+  style.stretch_past_max() == fresh.stretch_past_max() &&
+  style.fit_need().to_bits() == fresh.fit_need().to_bits() &&
+  style.soft_min().to_bits() == fresh.soft_min().to_bits() &&
   style.get_basis() == fresh.get_basis() &&
   style.get_width() == fresh.get_width() &&
   style.get_height() == fresh.get_height() &&
@@ -1277,6 +1213,7 @@ fn flex_style_has_defaults(style : flex::Style) -> Bool {
 /// into one): checked as a tree is let go, in tests and dev builds.
 fn shared_defaults_untouched() -> Bool {
   no_kids.length() == 0 &&
+  flex::shared_empties_untouched() &&
   dead_flex_untouched() &&
   !no_node_input.owned &&
   no_node_input.holds_defaults() &&
@@ -1315,9 +1252,9 @@ fn Node::set_said(self : Node, v : Option[Said]) -> Unit {
 ///|
 fn Node::set_moves_window(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.moves_window = v
+    self.input.set_bit(input_moves_window, v)
   } else if v != false {
-    self.input_mut().moves_window = v
+    self.input_mut().set_bit(input_moves_window, v)
   }
 }
 
@@ -1369,9 +1306,9 @@ fn Node::set_ground_over_read(self : Node, v : Int) -> Unit {
 ///|
 fn Node::set_focusable(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.focusable = v
+    self.input.set_bit(input_focusable, v)
   } else if v != false {
-    self.input_mut().focusable = v
+    self.input_mut().set_bit(input_focusable, v)
   }
 }
 
@@ -1396,9 +1333,9 @@ fn Node::set_system_tip(self : Node, v : Option[String]) -> Unit {
 ///|
 fn Node::set_beside_unplaced(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.beside_unplaced = v
+    self.input.set_bit(input_beside_unplaced, v)
   } else if v != false {
-    self.input_mut().beside_unplaced = v
+    self.input_mut().set_bit(input_beside_unplaced, v)
   }
 }
 
@@ -1414,9 +1351,9 @@ fn Node::set_beside_piece(self : Node, v : Option[(Double, Double) -> Option[(Do
 ///|
 fn Node::set_default_press(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.default_press = v
+    self.input.set_bit(input_default_press, v)
   } else if v != false {
-    self.input_mut().default_press = v
+    self.input_mut().set_bit(input_default_press, v)
   }
 }
 
@@ -1432,18 +1369,18 @@ fn Node::set_focus_keys(self : Node, v : Int) -> Unit {
 ///|
 fn Node::set_focus_tab(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.focus_tab = v
+    self.input.set_bit(input_focus_tab, v)
   } else if v != true {
-    self.input_mut().focus_tab = v
+    self.input_mut().set_bit(input_focus_tab, v)
   }
 }
 
 ///|
 fn Node::set_bounds_input(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.bounds_input = v
+    self.input.set_bit(input_bounds_input, v)
   } else if v != false {
-    self.input_mut().bounds_input = v
+    self.input_mut().set_bit(input_bounds_input, v)
   }
 }
 
@@ -1468,45 +1405,45 @@ fn Node::set_bar_near(self : Node, v : Double) -> Unit {
 ///|
 fn Node::set_bar_across(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.bar_across = v
+    self.input.set_bit(input_bar_across, v)
   } else if v != false {
-    self.input_mut().bar_across = v
+    self.input_mut().set_bit(input_bar_across, v)
   }
 }
 
 ///|
 fn Node::set_points(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.points = v
+    self.input.set_bit(input_points, v)
   } else if v != false {
-    self.input_mut().points = v
+    self.input_mut().set_bit(input_points, v)
   }
 }
 
 ///|
 fn Node::set_takes_unseen(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.takes_unseen = v
+    self.input.set_bit(input_takes_unseen, v)
   } else if v != false {
-    self.input_mut().takes_unseen = v
+    self.input_mut().set_bit(input_takes_unseen, v)
   }
 }
 
 ///|
 fn Node::set_inputs_own(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.inputs_own = v
+    self.input.set_bit(input_inputs_own, v)
   } else if v != false {
-    self.input_mut().inputs_own = v
+    self.input_mut().set_bit(input_inputs_own, v)
   }
 }
 
 ///|
 fn Node::set_shows_across(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.shows_across = v
+    self.input.set_bit(input_shows_across, v)
   } else if v != false {
-    self.input_mut().shows_across = v
+    self.input_mut().set_bit(input_shows_across, v)
   }
 }
 
@@ -1540,18 +1477,18 @@ fn Node::set_claims_said(self : Node, v : Int) -> Unit {
 ///|
 fn Node::set_yields(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.yields = v
+    self.input.set_bit(input_yields, v)
   } else if v != false {
-    self.input_mut().yields = v
+    self.input_mut().set_bit(input_yields, v)
   }
 }
 
 ///|
 fn Node::set_claims_scroll(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.claims_scroll = v
+    self.input.set_bit(input_claims_scroll, v)
   } else if v != false {
-    self.input_mut().claims_scroll = v
+    self.input_mut().set_bit(input_claims_scroll, v)
   }
 }
 
@@ -1567,63 +1504,63 @@ fn Node::set_claims_for(self : Node, v : Option[NodeId]) -> Unit {
 ///|
 fn Node::set_drags_whole(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.drags_whole = v
+    self.input.set_bit(input_drags_whole, v)
   } else if v != false {
-    self.input_mut().drags_whole = v
+    self.input_mut().set_bit(input_drags_whole, v)
   }
 }
 
 ///|
 fn Node::set_drag_captures(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.drag_captures = v
+    self.input.set_bit(input_drag_captures, v)
   } else if v != false {
-    self.input_mut().drag_captures = v
+    self.input_mut().set_bit(input_drag_captures, v)
   }
 }
 
 ///|
 fn Node::set_behind(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.behind = v
+    self.input.set_bit(input_behind, v)
   } else if v != false {
-    self.input_mut().behind = v
+    self.input_mut().set_bit(input_behind, v)
   }
 }
 
 ///|
 fn Node::set_bone_whole(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.bone_whole = v
+    self.input.set_bit(input_bone_whole, v)
   } else if v != false {
-    self.input_mut().bone_whole = v
+    self.input_mut().set_bit(input_bone_whole, v)
   }
 }
 
 ///|
 fn Node::set_cut(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.cut = v
+    self.input.set_bit(input_cut, v)
   } else if v != false {
-    self.input_mut().cut = v
+    self.input_mut().set_bit(input_cut, v)
   }
 }
 
 ///|
 fn Node::set_modal(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.modal = v
+    self.input.set_bit(input_modal, v)
   } else if v != false {
-    self.input_mut().modal = v
+    self.input_mut().set_bit(input_modal, v)
   }
 }
 
 ///|
 fn Node::set_over_all(self : Node, v : Bool) -> Unit {
   if self.input.owned {
-    self.input.over_all = v
+    self.input.set_bit(input_over_all, v)
   } else if v != false {
-    self.input_mut().over_all = v
+    self.input_mut().set_bit(input_over_all, v)
   }
 }
 
@@ -2043,7 +1980,7 @@ fn Node::set_look_adaptive_ink(self : Node, v : Bool) -> Unit {
 
 ///|
 fn Node::set_look_alpha(self : Node, v : Double) -> Unit {
-  if self.look.owned {
+  if self.look.owned() {
     self.look.alpha = v
   } else if v != default_look.alpha {
     self.look_mut().alpha = v
@@ -2084,12 +2021,12 @@ fn Node::set_look_group_alpha(self : Node, v : Double) -> Unit {
 
 ///|
 fn Node::set_look_clips(self : Node, v : Bool) -> Unit {
-  if self.look.owned {
+  if self.look.owned() {
     self.preserve_content()
-    self.look.clips = v
-  } else if v != default_look.clips {
+    self.look.set_clips(v)
+  } else if v != default_look.clips() {
     self.preserve_content()
-    self.look_mut().clips = v
+    self.look_mut().set_clips(v)
   }
 }
 
@@ -2146,7 +2083,7 @@ fn Node::set_look_drawn_off(self : Node, v : (Double, Double)) -> Unit {
 
 ///|
 fn Node::set_look_dx(self : Node, v : Double) -> Unit {
-  if self.look.owned {
+  if self.look.owned() {
     self.look.dx = v
   } else if v != default_look.dx {
     self.look_mut().dx = v
@@ -2155,7 +2092,7 @@ fn Node::set_look_dx(self : Node, v : Double) -> Unit {
 
 ///|
 fn Node::set_look_dy(self : Node, v : Double) -> Unit {
-  if self.look.owned {
+  if self.look.owned() {
     self.look.dy = v
   } else if v != default_look.dy {
     self.look_mut().dy = v
@@ -2164,7 +2101,7 @@ fn Node::set_look_dy(self : Node, v : Double) -> Unit {
 
 ///|
 fn Node::set_look_edge(self : Node, v : (Double, Int64)) -> Unit {
-  if self.look.owned {
+  if self.look.owned() {
     self.preserve_content()
     self.look.edge = v
   } else if v != default_look.edge {
@@ -2228,7 +2165,7 @@ fn Node::set_look_glyphs_said(self : Node, v : Int) -> Unit {
 
 ///|
 fn Node::set_look_ground(self : Node, v : Int64) -> Unit {
-  if self.look.owned {
+  if self.look.owned() {
     self.preserve_content()
     self.look.ground = v
   } else if v != default_look.ground {
@@ -2246,7 +2183,7 @@ fn Node::set_look_ground_drawn(self : Node, v : GroundShape) -> Unit {
 
 ///|
 fn Node::set_look_ground_over(self : Node, v : Int64) -> Unit {
-  if self.look.owned {
+  if self.look.owned() {
     self.preserve_content()
     self.look.ground_over = v
   } else if v != default_look.ground_over {
@@ -2265,7 +2202,7 @@ fn Node::set_look_halo(self : Node, v : (Double, Int64)) -> Unit {
 
 ///|
 fn Node::set_look_ink(self : Node, v : Int64) -> Unit {
-  if self.look.owned {
+  if self.look.owned() {
     self.preserve_content()
     self.look.ink = v
   } else if v != default_look.ink {
@@ -2292,7 +2229,7 @@ fn Node::set_look_picture(self : Node, v : Option[pixels::Vector]) -> Unit {
 
 ///|
 fn Node::set_look_pivot(self : Node, v : Pivot) -> Unit {
-  if self.look.owned {
+  if self.look.owned() {
     self.look.pivot = v
   } else if v != default_look.pivot {
     self.look_mut().pivot = v
@@ -2301,7 +2238,7 @@ fn Node::set_look_pivot(self : Node, v : Pivot) -> Unit {
 
 ///|
 fn Node::set_look_radius(self : Node, v : Double) -> Unit {
-  if self.look.owned {
+  if self.look.owned() {
     self.preserve_content()
     self.look.radius = v
   } else if v != default_look.radius {
@@ -2399,7 +2336,7 @@ fn Node::set_look_runs_pressed(self : Node, v : Int) -> Unit {
 
 ///|
 fn Node::set_look_scale(self : Node, v : Double) -> Unit {
-  if self.look.owned {
+  if self.look.owned() {
     self.look.scale = v
   } else if v != default_look.scale {
     self.look_mut().scale = v
@@ -2490,7 +2427,7 @@ fn Node::set_look_turn_drawn(self : Node, v : Bool) -> Unit {
 
 ///|
 fn Node::set_look_words(self : Node, v : String) -> Unit {
-  if self.look.owned {
+  if self.look.owned() {
     self.preserve_content()
     self.look.words = v
   } else if v != default_look.words {
@@ -2501,29 +2438,29 @@ fn Node::set_look_words(self : Node, v : String) -> Unit {
 
 ///|
 fn Node::set_look_words_breaks(self : Node, v : Bool) -> Unit {
-  if self.look.owned {
+  if self.look.owned() {
     self.preserve_content()
-    self.look.words_breaks = v
-  } else if v != default_look.words_breaks {
+    self.look.set_words_breaks(v)
+  } else if v != default_look.words_breaks() {
     self.preserve_content()
-    self.look_mut().words_breaks = v
+    self.look_mut().set_words_breaks(v)
   }
 }
 
 ///|
 fn Node::set_look_words_center(self : Node, v : Bool) -> Unit {
-  if self.look.owned {
+  if self.look.owned() {
     self.preserve_content()
-    self.look.words_center = v
-  } else if v != default_look.words_center {
+    self.look.set_words_center(v)
+  } else if v != default_look.words_center() {
     self.preserve_content()
-    self.look_mut().words_center = v
+    self.look_mut().set_words_center(v)
   }
 }
 
 ///|
 fn Node::set_look_words_drawn(self : Node, v : Option[String]) -> Unit {
-  if self.look.owned {
+  if self.look.owned() {
     self.preserve_content()
     self.look.words_drawn = v
   } else if v is Some(_) {
@@ -2534,7 +2471,7 @@ fn Node::set_look_words_drawn(self : Node, v : Option[String]) -> Unit {
 
 ///|
 fn Node::set_look_words_look(self : Node, v : WordsLook) -> Unit {
-  if self.look.owned {
+  if self.look.owned() {
     self.preserve_content()
     self.look.words_look = v
   } else if v != default_look.words_look {
@@ -2545,22 +2482,75 @@ fn Node::set_look_words_look(self : Node, v : WordsLook) -> Unit {
 
 ///|
 fn Node::set_look_words_optical(self : Node, v : Bool) -> Unit {
-  if self.look.owned {
+  if self.look.owned() {
     self.preserve_content()
-    self.look.words_optical = v
-  } else if v != default_look.words_optical {
+    self.look.set_words_optical(v)
+  } else if v != default_look.words_optical() {
     self.preserve_content()
-    self.look_mut().words_optical = v
+    self.look_mut().set_words_optical(v)
   }
 }
 
 ///|
 fn Node::set_look_words_tabular(self : Node, v : Option[Bool]) -> Unit {
-  if self.look.owned {
+  if self.look.owned() {
     self.preserve_content()
     self.look.words_tabular = v
   } else if v is Some(_) {
     self.preserve_content()
     self.look_mut().words_tabular = v
   }
+}
+
+// NodeInput's `bits`: one each of its yes-or-no states (NodeInput::bit, set_bit): a field of its own each took a word
+let input_allow_ellipsis : Int64 = 1L << 0
+let input_cut_middle : Int64 = 1L << 1
+let input_offset_snap : Int64 = 1L << 2
+let input_top_row : Int64 = 1L << 3
+let input_moves_window : Int64 = 1L << 4
+let input_wheel_passes : Int64 = 1L << 5
+let input_key_first : Int64 = 1L << 6
+let input_within_last : Int64 = 1L << 7
+let input_focusable : Int64 = 1L << 8
+let input_as_ground : Int64 = 1L << 9
+let input_beside_unplaced : Int64 = 1L << 10
+let input_default_press : Int64 = 1L << 11
+let input_focus_tab : Int64 = 1L << 12
+let input_tab_by_stop : Int64 = 1L << 13
+let input_size_seen : Int64 = 1L << 14
+let input_bounds_input : Int64 = 1L << 15
+let input_bar_across : Int64 = 1L << 16
+let input_points : Int64 = 1L << 17
+let input_points_said : Int64 = 1L << 18
+let input_takes_unseen : Int64 = 1L << 19
+let input_inputs_own : Int64 = 1L << 20
+let input_shows_across : Int64 = 1L << 21
+let input_yields : Int64 = 1L << 22
+let input_claims_scroll : Int64 = 1L << 23
+let input_list_rows : Int64 = 1L << 24
+let input_drags_whole : Int64 = 1L << 25
+let input_drag_captures : Int64 = 1L << 26
+let input_along_row : Int64 = 1L << 27
+let input_alone : Int64 = 1L << 28
+let input_said_hidden : Int64 = 1L << 29
+let input_behind : Int64 = 1L << 30
+let input_transitions_only : Int64 = 1L << 31
+let input_bone_whole : Int64 = 1L << 32
+let input_cut : Int64 = 1L << 33
+let input_list_key_way : Int64 = 1L << 34
+let input_modal : Int64 = 1L << 35
+let input_back_goes_on : Int64 = 1L << 36
+let input_leaves_typing : Int64 = 1L << 37
+let input_over_all : Int64 = 1L << 38
+let input_over_scrim : Int64 = 1L << 39
+let input_scrim : Int64 = 1L << 40
+
+///|
+fn NodeInput::bit(self : NodeInput, b : Int64) -> Bool {
+  (self.bits & b) != 0L
+}
+
+///|
+fn NodeInput::set_bit(self : NodeInput, b : Int64, value : Bool) -> Unit {
+  self.bits = if value { self.bits | b } else { self.bits & b.lnot() }
 }

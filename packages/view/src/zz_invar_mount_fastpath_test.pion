@@ -95,7 +95,7 @@ test "mount fastpath: Live::Is builders match sets_together ownership, reactive 
   debug_assert(n.flex.style.direction == flex::FlexDirection::Column, "static row stopped old Live::By")
   debug_assert(n.flex.style.gap_col_value() == 12.0, "static gap stopped old Live::By")
   debug_assert(n.look.alpha == 0.5, "static alpha stopped old Live::By")
-  debug_assert(!n.look.clips, "static clips stopped old Live::By")
+  debug_assert(!n.look.clips(), "static clips stopped old Live::By")
   debug_assert(n.look.words == "static", "static words stopped old Live::By")
   debug_assert(n.flex.style.min_height_value() == 99.0, "explicit min_height dropped sets_together ownership")
   debug_assert(n.flex.style.padding_left_value() == 10.0 && n.flex.style.padding_top_value() == 10.0, "explicit pad dropped sets_together ownership")
@@ -128,8 +128,8 @@ test "mount fastpath: shared words measure_ctx, words_runs clearing, NodeLife la
   let b = nodes_out[1]
   let na = t.nodes[a.at]
   let nb = t.nodes[b.at]
-  debug_assert(na.flex.measure is None && na.flex.measure_ctx is Some(_) && na.flex.measure_tag == a.at, "a uses shared measure_ctx")
-  debug_assert(nb.flex.measure is None && nb.flex.measure_ctx is Some(_) && nb.flex.measure_tag == b.at, "b uses shared measure_ctx")
+  debug_assert(na.flex.measure() is None && na.flex.measure_ctx() is Some(_) && na.flex.measure_tag() == a.at, "a uses shared measure_ctx")
+  debug_assert(nb.flex.measure() is None && nb.flex.measure_ctx() is Some(_) && nb.flex.measure_tag() == b.at, "b uses shared measure_ctx")
   debug_assert(nb.flex.width == 48.0 && nb.flex.height == 16.0, "shared measure_ctx measured b accurately")
   debug_assert(no_life_callbacks.is_empty(), "shared empty NodeLife sentinel must stay empty")
 

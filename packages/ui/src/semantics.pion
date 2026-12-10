@@ -261,7 +261,7 @@ fn Ctx::semantics_old(self : Ctx) -> (Array[SemNode], Array[Int]) {
     let p = n.parent
     let parent_out = if p >= 0 { up[p] } else { -1 }
     // (a part its row left out, Ctx::box `drop`: laid out nowhere, not read out either)
-    let left = p >= 0 && n.fl.left_out() && self.nodes[p].fl.style.fits
+    let left = p >= 0 && n.fl.left_out() && self.nodes[p].fl.style.fits()
     // (and what a page's bones are made of, wherever it was built: bones.pion)
     let parent_hid = (p >= 0 && hid[p]) || n.sem_hid || left || n.bones != 0L
     let parent_named = p >= 0 && named[p]

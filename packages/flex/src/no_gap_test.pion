@@ -99,7 +99,7 @@ test "no_gap: active spacer participates in come_k gap scaling on both top and b
 test "no_gap: wrapping row ignores gap around no_gap items" {
   let row = Node::new()
   row.style.direction = FlexDirection::Row
-  row.style.wrap = FlexWrap::Wrap
+  row.style.set_wrap(FlexWrap::Wrap)
   row.style.set_width(Dim::Pt(100.0))
   row.style.set_gap_col(Dim::Pt(10.0))
 
