@@ -1534,8 +1534,11 @@ pub fn screen_full_bounds_at_cursor() -> (Double, Double, Double, Double) {
 /// - Windows: for `"panel": true`, records any external foreground `HWND` before focusing the unowned
 ///   `WS_EX_TOOLWINDOW` panel (without raising the main window) and restores that external `HWND` when
 ///   the panel is hidden or closed (unless the user already switched to another window); for non-panel
-///   windows, raises with `SWP_NOACTIVATE`.
-/// Returns `false` if `wid <= 0`, the window is closed, or the platform does not support secondary windows.
+///   windows, raises with `SWP_NOACTIVATE`. Within 2 s of a global hotkey (either kind) a refused
+///   `SetForegroundWindow` is retried once after one empty `SendInput` (DESKTOP.md, foreground lock); never otherwise.
+/// Returns `false` if `wid <= 0`, the window is closed, or the platform does not support secondary windows; on Windows
+/// also when a panel did not end up the foreground window with the keyboard focus (read back): it is shown then, but
+/// takes no keys and is told no `window_blur`, so an app that would start on it (a microphone) falls back.
 pub fn window_focus_no_activate(wid : Int) -> Bool {
   if wid <= 0 {
     return false

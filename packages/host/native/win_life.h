@@ -737,14 +737,16 @@ static ULONGLONG put_away_at;  // GetTickCount64's as the window was closed (0: 
 static ULONGLONG asleep_at;    // as the PC went to sleep (0: awake)
 
 static int first_hidden_bare;  // a bare run's first hidden as it closed while another was open (put_away)
+static int win_brought_took;   // whether the last bring_back left the first window in front with the keys
 static void bring_back(void) {
+  win_brought_took = 0;
   if (!hwnd) return;
   if (put_away_at || IsIconic(hwnd) || !IsWindowVisible(hwnd)) {
     fprintf(stdout, "win: brought back\n");
     fflush(stdout);
   }
   ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
-  SetForegroundWindow(hwnd);
+  win_brought_took = win_take_foreground(hwnd);
   // (hidden by the app before, mb_host_window_hide, or to the tray: shown again now, as mb_host_window_show has it)
   window_hidden = 0;
   tray_hidden = 0;
@@ -1754,6 +1756,8 @@ static void hotkeys_clear_all(void) {
 static void hotkey_fired(int num_id) {
   for (int i = 0; i < MB_WIN_HOTKEY_MAX; i++) {
     if (win_hotkeys[i].used && win_hotkeys[i].num_id == num_id && win_hotkeys[i].id) {
+      // (the user's own hotkey, either kind: what it brings up may take the foreground for a moment, win_fg_take.h)
+      win_hotkey_at = mb_now_ms();
       WCHAR w[256];
       int n = MultiByteToWideChar(CP_UTF8, 0, win_hotkeys[i].id, -1, w, 256);
       if (n <= 1) return;

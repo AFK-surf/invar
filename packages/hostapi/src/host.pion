@@ -1150,7 +1150,8 @@ pub fn window_open_id(what : String) -> Int {
 
 ///|
 /// Window `wid` of this run (window_open_id) out of the Dock where it was minimized and to the front: whether it is
-/// still open.
+/// still open (Windows: whether it ended up the foreground window with the keys, the system's foreground lock past
+/// only within 2 s of a global hotkey, DESKTOP.md).
 pub fn window_front_id(wid : Int) -> Bool {
   (current.v.window_front_id)(wid)
 }
