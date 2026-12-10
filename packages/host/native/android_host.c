@@ -435,6 +435,8 @@ static int image_new(void) {
 // the programs the GL thread has none of made ahead on a thread of their own (progs_ahead_start below)
 #define MB_PROGS_AHEAD 1
 #include "gles_render.h"
+// (frame_mail.h's, below: whether the surface shows the frame kept whole, told as it is drawn, made or sized anew)
+static void fm_shown(int ok);
 
 #ifdef MB_PROGS_AHEAD
 // Programs made ahead (gles_render.h gl_progs_ahead): a thread of their own, low in priority, in a context of its own
@@ -582,6 +584,7 @@ static int64_t oom_solid_until_ns;
 
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_surfaceCreated(JNIEnv *env, jclass c) {
   __atomic_store_n(&oom_solid_until_ns, 0, __ATOMIC_RELAXED);
+  fm_shown(0);
   gl_setup();
   return images_lost(env) ? JNI_TRUE : JNI_FALSE;
 }
@@ -591,6 +594,7 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_atlasTexture(JNIEnv *env, jclass c)
 JNIEXPORT jint JNICALL Java_dev_invar_Native_colourAtlasTexture(JNIEnv *env, jclass c) { return (jint)catlas; }
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_resize(JNIEnv *env, jclass c, jint w, jint h) {
+  fm_shown(0);
   fb_w = w;
   fb_h = h;
   // (a surface made again or changed, the context kept: its framebuffer checked anew as the next frame is drawn)
@@ -598,7 +602,10 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_resize(JNIEnv *env, jclass c, jint 
 }
 
 // Over another app (OverActivity: Native.overOther): what the app does not paint stays clear, the app under it shows.
-JNIEXPORT void JNICALL Java_dev_invar_Native_overOther(JNIEnv *env, jclass c, jboolean on) { over_other = on ? 1 : 0; }
+JNIEXPORT void JNICALL Java_dev_invar_Native_overOther(JNIEnv *env, jclass c, jboolean on) {
+  over_other = on ? 1 : 0;
+  fm_shown(0);
+}
 
 // The device slowed for its heat (MainActivity's thermal listener: PowerManager's status moderate or worse; main thread),
 // or recovering from a GL_OUT_OF_MEMORY allocation failure (GL thread sets a bounded monotonic deadline so the next
@@ -659,6 +666,15 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
 // (the app's thread, under MBView's lock, as a frame ends) the frame made handed over: whether there was one
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_publish(JNIEnv *env, jclass c) { return fm_publish() ? JNI_TRUE : JNI_FALSE; }
 
+// (the app's thread, under MBView's lock, as a frame ends) whether the frame made shows nothing new (frame_mail.h
+// fm_quiet): adaptive glass easing never is
+JNIEXPORT jboolean JNICALL Java_dev_invar_Native_quiet(JNIEnv *env, jclass c) {
+  return fm_quiet(gl_adaptive_settling) ? JNI_TRUE : JNI_FALSE;
+}
+
+// (the app's thread, under MBView's lock) the frame made let go, not handed over: nothing drawn, no swap
+JNIEXPORT void JNICALL Java_dev_invar_Native_dropMade(JNIEnv *env, jclass c) { fm_drop_made(); }
+
 // (GL thread, under MBView's lock) the frame pending taken as the one kept (fbuf), to be drawn (Native.draw) or, not
 // `shown`, only read back (MBView.glSync): whether there was one
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_take(JNIEnv *env, jclass c, jboolean shown) {
@@ -673,7 +689,11 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_take(JNIEnv *env, jclass c, jbo
 JNIEXPORT void JNICALL Java_dev_invar_Native_dropPending(JNIEnv *env, jclass c) { fm_drop_pending(); }
 
 // (GL thread) the frame taken drawn (gl_present_kept: straight onto the surface or through the canvas)
-JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c) { gl_present_kept(kept_count, kept_r, kept_g, kept_b); }
+JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c) {
+  gl_present_kept(kept_count, kept_r, kept_g, kept_b);
+  // (shown whole, no picture missing in it: the frames after it that show nothing new let go, fm_quiet)
+  fm_shown(!encode_missing);
+}
 
 void mb_render_adaptive_reset(void) { gl_adaptive_reset(); }
 
@@ -684,7 +704,10 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_adaptiveSettling(JNIEnv *env, j
 }
 
 // (MBView.trim, GL thread, its context current: the view paused, the system short of memory)
-JNIEXPORT void JNICALL Java_dev_invar_Native_trim(JNIEnv *env, jclass c) { mb_render_trim(); }
+JNIEXPORT void JNICALL Java_dev_invar_Native_trim(JNIEnv *env, jclass c) {
+  mb_render_trim();
+  fm_shown(0);
+}
 
 // (MBView.drawOnGl, GL thread): reads & clears sticky allocation-site GL_OUT_OF_MEMORY flag (1) without calling
 // glGetError(); on OOM, arms a 15-second solid-glass fallback via mb_host_thermal_throttled() immediately on frame 1.
@@ -706,13 +729,15 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_redraw(JNIEnv *env, jclass c) {
     glDisable(GL_SCISSOR_TEST);
     glClearColor(0, 0, 0, 0);
     glClear(GL_COLOR_BUFFER_BIT);
+    fm_shown(0);
     return;
   }
   if (gl_adaptive_settling()) {
     gl_adaptive_step();
-    return;
+  } else {
+    draw_kept();
   }
-  draw_kept();
+  fm_shown(!encode_missing);
 }
 
 // What the app's thread asks of the GL context and waits for (a read back), done there (Native.glSync, from

@@ -1391,6 +1391,11 @@ final class MBText {
         return true;
     }
 
+    /** Whether a picture is asked of the frame being made (refFrame): it is drawn then, whatever it shows. */
+    static boolean frameAsked() {
+        return frameName != null;
+    }
+
     /** The picture asked of the frame being made (refFrame), taken with it as it is handed over (the app's thread). */
     static String takeFrameName() {
         String name = frameName;
