@@ -356,7 +356,54 @@ public final class PresentTrackerTest {
         check(d[0] == 2 && d[1] == 1 && d[2] == 3, "its own deadline missed by 3: " + d[1] + " " + d[2]);
     }
 
+    /**
+     * A spinner stepping every 100 ms at 120 Hz, the frames between its steps let go as showing nothing new (FrameMail's
+     * quiet frames, never swapped): the step after them, chained to the one before by its asking for the next vsync,
+     * would count the 11 refreshes the screen stood still on purpose as missed. Unchained, it owes its own shows.
+     */
+    static void quietFramesNotMissed() {
+        long shows = 1000 * MS, step = 12 * P120;
+        // (as before: chained, the still refreshes counted as missed)
+        PresentTracker was = new PresentTracker();
+        Times tw = new Times();
+        frame(was, 1, shows - 4 * MS, shows, true, false);
+        tw.say(1, shows - 2 * MS, shows);
+        frame(was, 2, shows + step - 4 * MS, shows + step, true, false);
+        tw.say(2, shows + step - 2 * MS, shows + step);
+        was.poll(tw, shows + step + P120);
+        double[] dw = taken(was);
+        check(dw[1] == 1 && dw[2] == 11, "chained across the still refreshes: 11 missed beats: " + dw[1] + " " + dw[2]);
+
+        PresentTracker p = new PresentTracker();
+        Times t = new Times();
+        frame(p, 1, shows - 4 * MS, shows, true, false);
+        t.say(1, shows - 2 * MS, shows);
+        p.submit(2, shows + step - 4 * MS, shows + step - 2 * MS, 2 * MS, shows + step, P120, 120f, 1, false, false, true,
+                true, false, true, shows + step - 2 * MS);
+        t.say(2, shows + step - 2 * MS, shows + step);
+        p.poll(t, shows + step + P120);
+        double[] d = taken(p);
+        check(d[0] == 2 && d[1] == 0 && d[2] == 0, "after quiet frames, shown when it owed: no jank: " + d[1] + " " + d[2]);
+        // (late against its own shows it still is)
+        p.submit(3, shows + 2 * step - 4 * MS, shows + 2 * step - 2 * MS, 2 * MS, shows + 2 * step, P120, 120f, 1, false,
+                false, true, true, false, true, shows + 2 * step - 2 * MS);
+        t.say(3, shows + 2 * step - 2 * MS, shows + 2 * step);
+        p.submit(4, shows + 3 * step - 4 * MS, shows + 3 * step - 2 * MS, 2 * MS, shows + 3 * step, P120, 120f, 1, false,
+                false, true, true, false, true, shows + 3 * step - 2 * MS);
+        t.say(4, shows + 3 * step - 2 * MS, shows + 3 * step + 2 * P120);
+        p.poll(t, shows + 3 * step + 3 * P120);
+        d = taken(p);
+        check(d[1] == 1 && d[2] == 2, "after quiet frames, two refreshes past its own shows: 2 missed: " + d[1] + " " + d[2]);
+        // (the frame after it chained again)
+        frame(p, 5, shows + 3 * step + 2 * P120, shows + 3 * step + 3 * P120, true, true);
+        t.say(5, shows + 3 * step + 3 * P120 - MS, shows + 3 * step + 5 * P120);
+        p.poll(t, shows + 3 * step + 6 * P120);
+        d = taken(p);
+        check(d[1] == 1 && d[2] == 2, "the next chained to it: a refresh skipped between them counted: " + d[1] + " " + d[2]);
+    }
+
     public static void main(String[] args) {
+        quietFramesNotMissed();
         silentDeviceTellsNothing();
         pacedOnlyTellsGpuAlone();
         ltpoRampFirstActiveFrame();

@@ -31,6 +31,15 @@ final class FrameMail<G> {
         /** The frame made handed over (Native.publish): whether there was one. */
         boolean publish();
 
+        /**
+         * Whether the frame made shows nothing new (Native.quiet, a latency run, a picture asked of it or a shot never):
+         * said to differ nowhere, nothing waiting, the surface showing the frame kept whole.
+         */
+        boolean quiet();
+
+        /** The frame made let go, not handed over (Native.dropMade): nothing drawn, no swap. */
+        void dropMade();
+
         /** The frame pending taken (Native.take): to be drawn, or only read back. */
         boolean take(boolean shown);
 
@@ -73,6 +82,11 @@ final class FrameMail<G> {
         boolean paced;
         /** How the app's frame taken was made (PresentTracker's), null for the frame kept drawn again or none said. */
         Motion motion;
+        /**
+         * Frames that showed nothing new were let go (no swap) since the frame taken before it: what the screen showed
+         * stood still on purpose, the refreshes between not this one's to miss (PresentTracker, unchained).
+         */
+        boolean afterQuiet;
         /** Done once it is drawn: what the frames it took the place of on the screen no longer use. */
         final ArrayList<Runnable> retire = new ArrayList<>();
     }
@@ -128,6 +142,9 @@ final class FrameMail<G> {
     private int pendingLat = -1;
     private boolean pendingPaced;
     private Motion pendingMotion;
+    // frames let go as showing nothing new since the last handed over (its afterQuiet), and in all
+    private boolean quietSince, pendingAfterQuiet;
+    private long quiet;
     // the frame kept owed a drawing, when it is shown then, the picture asked of it, its frame of a latency run
     private boolean redrawOwed;
     private long redrawShows;
@@ -168,7 +185,19 @@ final class FrameMail<G> {
      * {@code pacedBefore || pacedNow} to cover the single-frame asynchronous transition entering or leaving 20 Hz.
      */
     synchronized boolean handOver(long shows, List<G> placed, boolean paced) {
-        return handOver(shows, placed, paced, null);
+        return handOver(shows, placed, paced, null, false);
+    }
+
+    /**
+     * Whether a frame the app made may be let go as showing nothing new, as far as its view can say (the rest is
+     * {@link Frames#quiet}): no native view's picture came with it ({@code pictured}: a picture changes no part the app
+     * says differs, and only a frame drawn puts it on the surface, NativeViews.latch), and the view's own drawing is the
+     * one set up ({@code mine == setUp}, never 0) and the last drawn on the surface ({@code drawnBy}): MainActivity's view
+     * and an OverActivity's each draw in a GL context of their own, and what one drew says nothing of what the other's
+     * surface shows.
+     */
+    static boolean mayQuiet(boolean pictured, int mine, int setUp, int drawnBy) {
+        return !pictured && mine != 0 && mine == setUp && drawnBy == mine;
     }
 
     /**
@@ -176,6 +205,14 @@ final class FrameMail<G> {
      * never what the one whose place it took said (like {@code shows}).
      */
     synchronized boolean handOver(long shows, List<G> placed, boolean paced, Motion motion) {
+        return handOver(shows, placed, paced, motion, false);
+    }
+
+    /**
+     * As {@link #handOver(long, List, boolean, Motion)}, let go instead where it shows nothing new and its view says it
+     * may ({@code mayQuiet}: {@link #mayQuiet}).
+     */
+    synchronized boolean handOver(long shows, List<G> placed, boolean paced, Motion motion, boolean mayQuiet) {
         if (appGen != contextGen) {
             // (made before the app's thread was told of the GL context now: its glyphs are in an atlas gone)
             if (f.publish()) f.dropPending();
@@ -186,6 +223,18 @@ final class FrameMail<G> {
         made++;
         // (a new surface's GL thread waiting for the app's frame: awaitFresh, whether or not this one presented)
         notifyAll();
+        // A frame that shows nothing new (said to differ nowhere, the surface showing the frame kept whole) let go, never
+        // handed over, so nothing is drawn or swapped for it: only where its view says it may (no native view's picture
+        // with it, its drawing the one set up and the last drawn: mayQuiet) and nothing else rides on a frame drawn (a
+        // frame waiting, the frame kept owed a drawing, the GL context's tasks, glyphs to put in the atlases, what is let
+        // go once a frame is shown), which then draws it as any.
+        if (mayQuiet && pendingSeq < 0 && !redrawOwed && tasks.isEmpty() && placed.isEmpty() && pendingGlyphs.isEmpty()
+                && retiring.isEmpty() && pendingRetire.isEmpty() && f.quiet()) {
+            f.dropMade();
+            quiet++;
+            quietSince = true;
+            return false;
+        }
         if (!f.publish()) return false;
         int lat = f.built();
         // (the frame waiting, never drawn: its place taken by this one)
@@ -199,6 +248,9 @@ final class FrameMail<G> {
         pendingLat = lat;
         pendingPaced = paced;
         pendingMotion = motion;
+        // (one waiting whose place this takes was after them too)
+        pendingAfterQuiet = pendingAfterQuiet || quietSince;
+        quietSince = false;
         pendingGlyphs.addAll(placed);
         placed.clear();
         String ref = f.frameName();
@@ -275,6 +327,7 @@ final class FrameMail<G> {
         }
         pendingPaced = false;
         pendingMotion = null;
+        pendingAfterQuiet = quietSince = false;
         redrawOwed = false;
         redrawPaced = false;
         return ++contextGen;
@@ -325,6 +378,8 @@ final class FrameMail<G> {
             pendingPaced = false;
             t.motion = pendingMotion;
             pendingMotion = null;
+            t.afterQuiet = pendingAfterQuiet;
+            pendingAfterQuiet = false;
             redrawPaced = false;
         }
         t.redraw = redrawOwed;
@@ -373,8 +428,11 @@ final class FrameMail<G> {
         redrawShows = pendingShows;
         redrawPaced = pendingPaced;
         pendingPaced = false;
-        // (drawn again as the frame kept: no swap of its own to follow on the screen)
+        // (drawn again as the frame kept: no swap of its own to follow on the screen; the frames let go before it, the
+        // next taken's to be after)
         pendingMotion = null;
+        quietSince = quietSince || pendingAfterQuiet;
+        pendingAfterQuiet = false;
         if (pendingRef != null) redrawRef = pendingRef;
         pendingRef = null;
         owedRetire.addAll(pendingRetire);
@@ -428,6 +486,10 @@ final class FrameMail<G> {
 
     synchronized long made() {
         return made;
+    }
+
+    synchronized long quiet() {
+        return quiet;
     }
 
     synchronized boolean pending() {

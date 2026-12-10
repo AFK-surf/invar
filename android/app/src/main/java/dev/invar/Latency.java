@@ -69,6 +69,11 @@ final class Latency {
         return 1;
     }
 
+    /** Whether a run is going on: its frames each drawn and timed, none let go as showing nothing new. */
+    static boolean running() {
+        return running;
+    }
+
     /** A frame begins (the app's thread, MBView.frameOnApp; the GL thread's with ONE). */
     static void frameBegins() {
         if (running) frameStart = System.nanoTime();

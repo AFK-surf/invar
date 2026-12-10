@@ -18,6 +18,9 @@ package dev.invar;
  *   <li>Unchained (the first frame of a motion, after a rest or a frame never shown): how far past its expected
  *   presentation time ({@code shows}) it landed, {@code round(late / period)} where it passed half a period.
  * </ul>
+ * Never chained: a frame after frames let go as showing nothing new (FrameMail's quiet frames, no swap for them): the
+ * screen stood still on purpose, as a rest, so the refreshes between it and the frame shown before are none it missed
+ * (a spinner stepping every 100 ms is not 11 refreshes late each step); it owes what its own {@code shows} says.
  * Never jank: a frame paced on purpose (made under the 20 Hz low-rate vote: its slowness asked for; the first made as
  * the vote ends, a display still ramping up from it, is counted as any), one whose times never came
  * (still pending after 500 ms, its id no longer kept, more than 16 in flight: retired silently, the chain broken so
@@ -61,6 +64,7 @@ final class PresentTracker {
     private final boolean[] active = new boolean[SLOTS];
     private final boolean[] askedNext = new boolean[SLOTS];
     private final boolean[] following = new boolean[SLOTS];
+    private final boolean[] afterQuiet = new boolean[SLOTS];
     private int head, count;
     private final long[] t = new long[4];
 
@@ -90,11 +94,24 @@ final class PresentTracker {
     void submit(long frameId, long drawStartNs, long drawEndNs, long cpuDeltaNs, long showsNs, long framePeriodNs,
                 float top, long continuityGen, boolean isPaced, boolean isGpuPaced, boolean isActive,
                 boolean isAskedNext, boolean isFollowing, long submittedNs) {
+        submit(frameId, drawStartNs, drawEndNs, cpuDeltaNs, showsNs, framePeriodNs, top, continuityGen, isPaced,
+                isGpuPaced, isActive, isAskedNext, isFollowing, false, submittedNs);
+    }
+
+    /**
+     * As {@link #submit(long, long, long, long, long, long, float, long, boolean, boolean, boolean, boolean, boolean,
+     * long)}, after frames let go as showing nothing new ({@code isAfterQuiet}: never chained to the frame shown before).
+     */
+    void submit(long frameId, long drawStartNs, long drawEndNs, long cpuDeltaNs, long showsNs, long framePeriodNs,
+                float top, long continuityGen, boolean isPaced, boolean isGpuPaced, boolean isActive,
+                boolean isAskedNext, boolean isFollowing, boolean isAfterQuiet, long submittedNs) {
         if (frameId < 0) return;
         int i;
+        boolean again = false;
         if (count > 0 && id[slot(count - 1)] == frameId) {
             // (no swap since the last kept: the same frame drawn again, the newest said of it)
             i = slot(count - 1);
+            again = true;
         } else {
             if (count == SLOTS) {
                 // (its times never read: let go uncounted, the next not blamed for it)
@@ -118,6 +135,8 @@ final class PresentTracker {
         active[i] = isActive;
         askedNext[i] = isAskedNext;
         following[i] = isFollowing;
+        // (the same frame said again keeps that frames were let go before it)
+        afterQuiet[i] = isAfterQuiet || (again && afterQuiet[i]);
         submitted[i] = submittedNs;
     }
 
@@ -255,8 +274,8 @@ final class PresentTracker {
         long missed = 0;
         double missMs = 0;
         // (a gap of 2 s or more is a rest: the frame after it owes what its own shows says, as a motion's first)
-        boolean chained = prevPresentNs > 0 && gen[i] == prevGen && p > 0 && (prevAskedNext || following[i])
-                && present - prevPresentNs < GAP_MOST_NS;
+        boolean chained = !afterQuiet[i] && prevPresentNs > 0 && gen[i] == prevGen && p > 0
+                && (prevAskedNext || following[i]) && present - prevPresentNs < GAP_MOST_NS;
         if (chained) {
             long gap = present - prevPresentNs;
             if (gap > p * 3L / 2L) {
