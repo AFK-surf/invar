@@ -374,7 +374,7 @@ fn inbox_thread_row(
               .shrink(view::Live::Is(0.0))
               .scale(view::Live::By(fn() { lg::clamp(unread_way.shown(dot), 0.0, 1.0) }), about=view::Pivot::At(0.5, 0.5))
               .ground(view::Live::By(fn() { lg::alpha(lg::colors_in(dot).accent, lg::clamp(unread_way.shown(dot), 0.0, 1.0)) }))
-            })
+            }, along_row=true)
             hdr.box(fn(nm : view::View) -> Unit {
               let _ = nm
               .grow(view::Live::Is(1.0))
