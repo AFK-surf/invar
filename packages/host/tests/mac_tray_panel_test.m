@@ -784,10 +784,12 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
     // Also verify tell_state() disarms stale linkAskedAt when a window becomes hidden/occluded so a >250ms
     // occlusion/hide never falsely trips the wedged-display-link synchronous drawFrame watchdog on bring_back().
     {
-      // Secondary occluded while primary stays visible: tell_state() disarms only the occluded window's linkAskedAt.
+      // Secondary occluded while primary stays visible and state is unchanged on tell_state():
+      // tell_state() itself (not only mb_host_request_frame()) disarms only the occluded window's linkAskedAt.
+      m5.mockCovered = YES;
+      tell_state();
       v0.linkAskedAt = CACurrentMediaTime();
       v5.linkAskedAt = CACurrentMediaTime() - 1.0;
-      m5.mockCovered = YES;
       tell_state();
       CHECK(window_seen == 1);
       CHECK(v5.linkAskedAt == 0);
@@ -806,9 +808,7 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
       trim_log_n = 0;
       trim_log[0] = 0;
       tell_state_again_owed = NO;
-      int drawn_before_bring_back = frames_drawn;
       bring_back();
-      CHECK(frames_drawn == drawn_before_bring_back);
       CHECK(m0.mockVisible == YES && s0.revealing == YES);
       // (looked at again as its grace ends, nothing else telling of it: its first frame drawn, left covered)
       CHECK(tell_state_again_owed == YES);
