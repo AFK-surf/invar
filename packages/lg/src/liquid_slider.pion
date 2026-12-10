@@ -340,7 +340,7 @@ pub fn liquid_slider_node(
         } else {
           [(0.0, 0.0, w, h)]
         }
-      }) |> ignore
+      })
       s.reacts(at_start=false, value, fn(v : Double) -> Unit { if !on_thumb.v && dd.target() != v { dd.update_value(v) } })
       let _ = s.box(fn(visual : view::View) -> Unit {
         visual.width_share(view::Live::Is(1.0)).height(view::Live::Is(Some(thumb_h_px)))

@@ -50,9 +50,10 @@ pub fn keys_system() -> Int {
 ///|
 /// The system this program plays from now on, over its host's (None: its host's again), as a Tester plays its
 /// `platform`: a run on one system made as another's (a phone's screens and flows recorded on a Mac: sffix's and the
-/// app's MBUI_PLATFORM). What the app reads of the system (platform, and by it the hand's default: pointing) and how its
-/// touches and fields feel (feel_as) are that system's; the host's own keys and window stay its own. A program's, said
-/// as it starts (a Tester's own is Tester::new's `platform`).
+/// app's MBUI_PLATFORM). What the app reads of the system (platform, and by it the hand: pointing, over what its host's
+/// events say they came from; set_pointing alone says otherwise) and how its touches and fields feel (feel_as) are that
+/// system's; the host's own keys and window stay its own. A program's, said as it starts (a Tester's own is
+/// Tester::new's `platform`, its host's).
 pub fn set_platform(p : Option[Int]) -> Unit {
   said_platform.v = p.unwrap_or(-1)
 }
@@ -75,8 +76,12 @@ pub enum Pointing {
 /// never these by them. Read so: what reads it as it is built is built again as it changes (hand.pion).
 pub fn pointing() -> Pointing {
   hand.pointing.get()
+  // (who says it, first to last: the program itself (set_pointing); the system it plays (set_platform), whose hand it
+  // is whatever its host's events come from; its host, by each pointer's event (event_finger), then as it started
+  // (@hostapi.pointing); its system's)
   match said_pointing.v {
     Some(p) => p
+    Option::None if said_platform.v >= 0 => platform_pointing(said_platform.v)
     Option::None =>
     match host_pointing.v {
       Some(p) => p
@@ -92,7 +97,9 @@ pub fn pointing() -> Pointing {
 
 ///|
 /// What the host last said a pointer's event came from (@hostapi.event_finger), on a machine that has both a touch
-/// screen and a mouse (Windows'): the hand of the moment from then on. None: nothing said.
+/// screen and a mouse (Windows', a browser's, Linux's; a touch screen's finger says a finger by its touches): the hand
+/// of the moment from then on, unless the program says its hand (set_pointing) or the system it plays (set_platform).
+/// None: nothing said.
 // kept across runs: put back by each Tester (reset_globals)
 // moved to 00_init_order.pion: host_pointing
 

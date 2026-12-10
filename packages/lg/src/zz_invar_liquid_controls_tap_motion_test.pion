@@ -744,3 +744,89 @@ test "lg_slider_finger_off_the_thumb_leaves_the_press_to_the_list_and_the_focus_
   ui::set_reduced_motion(None)
   set_dark(None)
 }
+
+test "lg_slider_answers_each_press_by_the_hand_the_host_says_it_came_from" {
+  // On a machine with a touch screen and a mouse (a browser, Linux, Windows) the host says what each pointer's event came
+  // from: after a finger, a mouse's click on the track jumps there and drags on (macOS 27); after a mouse, a finger's on
+  // the track does nothing (iOS 27).
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+  let level = signals::signal(50.0)
+  let t = lg_case(
+    fn(p : view::View) -> Unit {
+      p.box(fn(slot : view::View) -> Unit {
+        slot.width(274.0)
+        liquid_slider_node(slot, fn() { level.get() }, fn(v : Double) -> Unit { level.set(v) }, fn() { "Either hand" })
+      })
+    },
+  )
+  t.run_for(springs_out)
+  let r = require_drawn(t, "Either hand", view::Role::Slider)
+  let cy = r.y + r.h / 2.0
+  // 1. A finger on the track: nothing.
+  t.host_says_finger(Some(true))
+  t.tap(r.x + r.w * 0.1, cy)
+  t.run_for(springs_out)
+  debug_assert(ui::pointing() == ui::Pointing::Finger, "the host said a finger")
+  debug_assert(level.get() == 50.0, "a finger's tap on the track must not move it (\{level.get()})")
+  // 2. Then the mouse on the track: it jumps there and drags on.
+  t.host_says_finger(Some(false))
+  t.press_at(r.x + r.w * 0.85, cy)
+  t.run_for(200.0)
+  debug_assert(ui::pointing() == ui::Pointing::Mouse, "the host said a mouse")
+  debug_assert(level.get() > 75.0, "after a finger, a mouse's press on the track must jump there (\{level.get()})")
+  let mut x = r.x + r.w * 0.85
+  for _ in 0..<10 {
+    x = x - r.w * 0.03
+    t.move_to(x, cy)
+    t.run_for(16.6666666667)
+  }
+  debug_assert(level.get() < 65.0, "and drag on (\{level.get()})")
+  t.release(x, cy)
+  t.run_for(springs_out)
+  // 3. Then a finger on the track again: nothing.
+  let before = level.get()
+  t.host_says_finger(Some(true))
+  t.tap(r.x + r.w * 0.95, cy)
+  t.run_for(springs_out)
+  debug_assert(level.get() == before, "after a mouse, a finger's tap on the track must not move it (\{level.get()} vs \{before})")
+  t.dispose()
+  ui::set_reduced_motion(None)
+  set_dark(None)
+}
+
+test "lg_slider_in_a_program_playing_a_phone_keeps_a_finger_whatever_the_host_says" {
+  // Who says the hand, first to last: the program (set_pointing), the system it plays (set_platform), its host's events.
+  // A program playing iOS on a machine whose host says every pointer's event is a mouse's keeps a finger: a click on the
+  // slider's track does nothing, until the program itself says a mouse.
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+  let level = signals::signal(50.0)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    p.box(fn(slot : view::View) -> Unit {
+      slot.width(274.0)
+      liquid_slider_node(slot, fn() { level.get() }, fn(v : Double) -> Unit { level.set(v) }, fn() { "Played" })
+    })
+  })
+  ui::set_platform(Some(1))
+  t.host_says_finger(Some(false))
+  t.run_for(springs_out)
+  let r = require_drawn(t, "Played", view::Role::Slider)
+  let cy = r.y + r.h / 2.0
+  debug_assert(ui::pointing() == ui::Pointing::Finger, "a program playing iOS has a finger before any event")
+  t.tap(r.x + r.w * 0.9, cy)
+  t.run_for(springs_out)
+  debug_assert(ui::pointing() == ui::Pointing::Finger, "the host's mouse does not take a program playing iOS off its finger")
+  debug_assert(level.get() == 50.0, "so a click on the track does nothing (\{level.get()})")
+  // The program says a mouse itself: the track answers as macOS's.
+  ui::set_pointing(Some(ui::Pointing::Mouse))
+  t.tap(r.x + r.w * 0.9, cy)
+  t.run_for(springs_out)
+  debug_assert(ui::pointing() == ui::Pointing::Mouse, "set_pointing says the hand over the system played")
+  debug_assert(level.get() > 80.0, "a mouse's click on the track jumps there (\{level.get()})")
+  ui::set_pointing(None)
+  ui::set_platform(None)
+  t.dispose()
+  ui::set_reduced_motion(None)
+  set_dark(None)
+}
