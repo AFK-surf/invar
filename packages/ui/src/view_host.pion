@@ -11384,6 +11384,12 @@ fn yields_published(c : Ctx) -> Unit {
   }
   yields_seen.v = now
   yields_said.v = yields_said.v + 1
+  // (what a node yields to is the host's, unknown to the tree's count of what a point hits: the point followed found
+  // anew, not told as it was found before)
+  match view_app.v {
+    Some(t) => t.points_anew()
+    Option::None => ()
+  }
   view_pointed_again()
 }
 

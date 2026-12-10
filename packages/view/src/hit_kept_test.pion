@@ -1,0 +1,65 @@
+// What the tree keeps of a point's finding (Tree::follow_point's, Tree::target_at's within a batch of an event) is told
+// again only while nothing it read changed: a View::takes reading a signal, or a change of what a point hits, finds it
+// anew.
+
+import "signals"
+
+///|
+fn hit_kept_tree(enabled : signals::Signal[Bool], held : signals::Ref[Option[View]]) -> Tree {
+  Tree::new(fn(root) {
+    root.width(400.0).height(300.0)
+    root.box(fn(a) {
+      a
+        .width(100.0)
+        .height(40.0)
+        .on_press(fn() { })
+        .takes(fn(w, h, _) { if enabled.get() { [(0.0, 0.0, w, h)] } else { [] } })
+    })
+    root.box(fn(c) {
+      held.v = Some(c)
+      c.width(100.0).height(40.0).on_press(fn() { })
+    })
+  })
+}
+
+///|
+test "follow point: what a View::takes reads changing is found anew at the same point" {
+  let enabled = signals::signal(true)
+  let held : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = hit_kept_tree(enabled, held)
+  tree.frame(400.0, 300.0, now=0.0)
+  let told : Array[Target] = []
+  tree.follow_point(50.0, 20.0, fn(t) { told.push(t) })
+  debug_assert(told.length() == 1 && told[0] is Target::Pressed(_), "the node is found where it takes the point")
+  enabled.set(false)
+  tree.follow_point(50.0, 20.0, fn(t) { told.push(t) })
+  debug_assert(told[told.length() - 1] == Target::Nothing, "it takes the point no more: nothing found there")
+  tree.dispose()
+}
+
+///|
+test "target at: kept in a batch only while no View::takes was asked and nothing a point hits changed" {
+  let enabled = signals::signal(true)
+  let held : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = hit_kept_tree(enabled, held)
+  tree.frame(400.0, 300.0, now=0.0)
+  let found : Array[Target] = []
+  tree.event_said(16.0, fn() { }, fn() {
+    // (a View::takes asked: what it said is not kept)
+    found.push(tree.target_at(50.0, 20.0))
+    enabled.set(false)
+    found.push(tree.target_at(50.0, 20.0))
+    // (none asked, then what a point hits changes: found anew)
+    found.push(tree.target_at(50.0, 60.0))
+    match held.v {
+      Some(c) => c.let_go()
+      Option::None => ()
+    }
+    found.push(tree.target_at(50.0, 60.0))
+  })
+  debug_assert(found[0] is Target::Pressed(_), "the first node takes the point at first")
+  debug_assert(found[1] == Target::Nothing, "its View::takes says no more: nothing there")
+  debug_assert(found[2] is Target::Pressed(_), "the second node takes its point")
+  debug_assert(found[3] == Target::Nothing, "the second node let go: nothing there")
+  tree.dispose()
+}

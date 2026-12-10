@@ -1,0 +1,31 @@
+// A binding whose closure reads nothing that changes is set once and let go (View::bind): no watch held for it,
+// its property still said bound; one that reads a signal stays and follows it.
+
+import "signals"
+
+test "bound once: a closure of constants holds no binding, one of a signal does" {
+  let ink = signals::signal(0x112233FFL)
+  let at = signals::ref_new(-1)
+  let tree = Tree::new(fn(root) {
+    root.box(fn(b) {
+      at.v = b.at
+      b
+        .width(fn() { Some(100.0) })
+        .height(fn() { Some(20.0) })
+        .ground(fn() { ink.get() })
+
+    })
+
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  debug_assert(tree.work().bound_once == 2, "the two constant closures set once (\{tree.work().bound_once})")
+  debug_assert(tree.bindings_held() == 1, "only the signal's binding held (\{tree.bindings_held()})")
+  let n = tree.nodes[at.v]
+  debug_assert(n.prop_has(Prop::Width.ord()) && n.prop_has(Prop::Height.ord()), "set once, still said bound")
+  debug_assert(n.flex.width == 100.0 && n.flex.height == 20.0, "laid out as they said")
+  let bound = tree.work().bound
+  ink.set(0x445566FFL)
+  tree.frame(200.0, 100.0, now=16.0)
+  debug_assert(tree.work().bound == bound + 1, "the signal's binding follows it")
+  tree.dispose()
+}

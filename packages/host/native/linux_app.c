@@ -1820,6 +1820,10 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   window_front_listen();
   char *t = utf8(title);
   gtk_window_set_title(GTK_WINDOW(ws->win), t);
+  // MBUI_FRAME=none: the main window without the system's frame (no title bar, no shadow, no resize edges: GTK's
+  // decorations off), the app's content the whole window; a kiosk's, or a benchmark's that reads the window's pixels.
+  const char *frame_kind = getenv("MBUI_FRAME");
+  if (frame_kind && strcmp(frame_kind, "none") == 0) gtk_window_set_decorated(GTK_WINDOW(ws->win), FALSE);
   // MBUI_WIN=<w>x<h>: the area's size in points (a phone's, for the narrow layouts); else the app's own
   // (@hostapi.window_setup); 900 x 720 by default
   double ww = setup_w > 0 ? setup_w : 900, wh = setup_h > 0 ? setup_h : 720;
