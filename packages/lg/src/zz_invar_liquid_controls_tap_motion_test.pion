@@ -189,9 +189,9 @@ test "lg_slider_mouse_track_click_jumps_lifts_the_droplet_without_stretch_and_dr
 
   let level = signals::signal(15.0)
   let t = lg_case(fn(p : view::View) -> Unit {
-    let _ = p.box(fn(slot : view::View) -> Unit {
-      slot.width(view::Live::Is(Some(260.0)))
-      let _ = liquid_slider_node(slot, fn() { level.get() }, fn(v : Double) -> Unit { level.set(v) }, fn() { "Output" })
+    p.box(fn(slot : view::View) -> Unit {
+      slot.width(260.0)
+      liquid_slider_node(slot, fn() { level.get() }, fn(v : Double) -> Unit { level.set(v) }, fn() { "Output" })
     })
   })
   let r = require_drawn(t, "Output", view::Role::Slider)
@@ -269,9 +269,9 @@ test "lg_slider_mouse_track_click_jumps_lifts_the_droplet_without_stretch_and_dr
   // finger_only_lens=true suppresses mouse track tap lens while still updating value
   let level2 = signals::signal(15.0)
   let t2 = lg_case(fn(p : view::View) -> Unit {
-    let _ = p.box(fn(slot : view::View) -> Unit {
-      slot.width(view::Live::Is(Some(260.0)))
-      let _ = liquid_slider_node(
+    p.box(fn(slot : view::View) -> Unit {
+      slot.width(260.0)
+      liquid_slider_node(
         slot,
         fn() { level2.get() },
         fn(v : Double) -> Unit { level2.set(v) },
@@ -554,9 +554,9 @@ test "lg_slider_finger_takes_hold_only_on_its_thumb_like_ios" {
   let dd = DampedDrag::new(50.0, lo=0.0, hi=100.0, held_scale=slider_thumb_held_scale)
   let t = lg_case(
     fn(p : view::View) -> Unit {
-      let _ = p.box(fn(slot : view::View) -> Unit {
-        slot.width(view::Live::Is(Some(274.0)))
-        let _ = liquid_slider_node(slot, fn() { level.get() }, fn(v : Double) -> Unit { level.set(v) }, fn() { "Brightness" }, drag=dd)
+      p.box(fn(slot : view::View) -> Unit {
+        slot.width(274.0)
+        liquid_slider_node(slot, fn() { level.get() }, fn(v : Double) -> Unit { level.set(v) }, fn() { "Brightness" }, drag=dd)
       })
     },
     finger=true,
@@ -607,6 +607,8 @@ test "lg_slider_finger_takes_hold_only_on_its_thumb_like_ios" {
     reset()
     t.press_at(cx + dx, cy + dy)
     t.run_for(300.0)
+    // (held or not, going down beside the thumb moves nothing: a held thumb holds where it is)
+    debug_assert(level.get() == 50.0, "a finger going down \{dx}, \{dy}pt from the thumb's middle must not move it (\{level.get()})")
     let dir = if dx < 0.0 { -1.0 } else { 1.0 }
     let mut x = cx + dx
     for _ in 0..<10 {
@@ -645,6 +647,100 @@ test "lg_slider_finger_takes_hold_only_on_its_thumb_like_ios" {
   t.assert_idle()
   assert_apple_ui(t, label="lg_slider_finger_settled")
   t.dispose()
+  ui::set_reduced_motion(None)
+  set_dark(None)
+}
+
+test "lg_slider_finger_off_the_thumb_leaves_the_press_to_the_list_and_the_focus_where_it_was" {
+  // A finger going down on a Slider's track off its thumb is not the slider's: in a list it scrolls the list, as on iOS
+  // 27, and it does not take the focus.
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+  let level = signals::signal(50.0)
+  let t = lg_case(
+    fn(p : view::View) -> Unit {
+      p.height(520.0)
+      ui::scroll_box(p, fn(col : view::View) -> Unit {
+        col.gap(16.0)
+        col.box(fn(top : view::View) -> Unit {
+          top.width(200.0).height(40.0).words("Top")
+        })
+        col.box(fn(slot : view::View) -> Unit {
+          slot.width(274.0)
+          liquid_slider_node(slot, fn() { level.get() }, fn(v : Double) -> Unit { level.set(v) }, fn() { "In a list" })
+        })
+        col.box(fn(filler : view::View) -> Unit {
+          filler.width(200.0).height(2000.0)
+        })
+      }) |> ignore
+    },
+    finger=true,
+  )
+  t.run_for(springs_out)
+  // (where the list's first row, the words "Top", is drawn)
+  let top_y = fn() -> Double {
+    let mut y = -1.0
+    for d in t.drawn() {
+      if d.words == "Top" {
+        y = d.y
+      }
+    }
+    y
+  }
+  let top0 = top_y()
+  let r = require_drawn(t, "In a list", view::Role::Slider)
+  let cy = r.y + r.h / 2.0
+  // 1. Down on the track near its right end (the thumb is at the middle), then up the page: the list scrolls.
+  let x = r.x + r.w * 0.95
+  t.press_at(x, cy)
+  t.run_for(16.6666666667)
+  let mut y = cy
+  for _ in 0..<12 {
+    y = y - 12.0
+    t.move_to(x, y)
+    t.run_for(16.6666666667)
+  }
+  t.release(x, y)
+  t.run_for(springs_out)
+  let top1 = top_y()
+  debug_assert(top1 < top0 - 60.0, "a finger going up from a slider's track must scroll its list (Top \{top0} -> \{top1})")
+  debug_assert(level.get() == 50.0, "scrolling over a slider's track must not move it (\{level.get()})")
+  t.dispose()
+  // 2. Focus: a slider held by its thumb takes it; a tap on another's track off its thumb does not take it.
+  let a = signals::signal(50.0)
+  let b = signals::signal(50.0)
+  let t2 = lg_case(
+    fn(p : view::View) -> Unit {
+      p.box(fn(slot : view::View) -> Unit {
+        slot.width(274.0)
+        liquid_slider_node(slot, fn() { a.get() }, fn(v : Double) -> Unit { a.set(v) }, fn() { "Slider A" })
+      })
+      p.box(fn(slot : view::View) -> Unit {
+        slot.width(274.0)
+        liquid_slider_node(slot, fn() { b.get() }, fn(v : Double) -> Unit { b.set(v) }, fn() { "Slider B" })
+      })
+    },
+    finger=true,
+  )
+  t2.run_for(springs_out)
+  let ra = require_drawn(t2, "Slider A", view::Role::Slider)
+  let rb = require_drawn(t2, "Slider B", view::Role::Slider)
+  let ax = ra.x + slider_thumb_x_for(ra.w, slider_thumb_w, 0.5, false) + slider_thumb_w / 2.0
+  t2.tap(ax, ra.y + ra.h / 2.0)
+  t2.run_for(springs_out)
+  let focused = fn() -> String {
+    match t2.focused() {
+      Some(n) => n.label
+      None => ""
+    }
+  }
+  debug_assert(focused() == "Slider A", "a finger on Slider A's thumb takes the focus (\{focused()})")
+  t2.tap(rb.x + rb.w * 0.95, rb.y + rb.h / 2.0)
+  t2.run_for(springs_out)
+  // (the tap is the page's, as one on its empty ground: B never takes the focus)
+  debug_assert(focused() != "Slider B", "a finger's tap on Slider B's track off its thumb must not focus B (\{focused()})")
+  debug_assert(b.get() == 50.0, "and must not move Slider B (\{b.get()})")
+  t2.dispose()
   ui::set_reduced_motion(None)
   set_dark(None)
 }
