@@ -8330,9 +8330,12 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
   damage_pins.mask = 0;
   if (dirty_told && !dirty_whole && dirty_n) atlas_flush();
   double key[7] = {(double)fb_w, (double)fb_h, vscale, last_bg[0], last_bg[1], last_bg[2], (double)rw->clear};
+  // Keep D3D11 on the conservative capture-expansion path until WARP partial-vs-cold pixel parity tests land.
+  (void)adaptive_damage;
+  (void)&damage_capture;
   if (dirty_told && !dirty_whole && *kept && dirty_n &&
       !mb_glass_damage_plan(last_inst, count, dirty, &dirty_n, fb_w / vscale, fb_h / vscale, vscale,
-                              active_donor_of(), adaptive_damage ? NULL : damage_capture, key, is_host_backdrop))
+                              active_donor_of(), NULL, key, is_host_backdrop))
     dirty_whole = 1;
   D3D11_RECT parts[MB_PARTS];
   int np = take_parts(fb_w, fb_h, *kept, parts);
