@@ -230,7 +230,10 @@ pub fn PresentStages::add(self : PresentStages, b : PresentStages) -> PresentSta
 /// surface's pass drew, summed over the frames timed (Mpx, worked out on the CPU from the instances' rects: glass's,
 /// liquid and frosted, and the rest's), for what a window's frames drew beside its main ms (a page of more glass, of
 /// more content). Pixels drawn are not time: a tiler's tiles, loads and stores and texture bandwidth bend how one
-/// becomes the other. -1 where the host does not say (every host but Android's, and Android's without
+/// becomes the other. The last stage's query ends before the surface is swapped: where a tiler runs the surface's pass
+/// only at the swap, main may hold its commands and not its tiles' work; read `total_ms / frames` beside the frames'
+/// true GPU time (well short, and shorter the more the pass drew: main short; short by about the same in every
+/// window: the swap's and the driver's own). -1 where the host does not say (every host but Android's, and Android's without
 /// GL_EXT_disjoint_timer_query).
 
 #derive(Eq)

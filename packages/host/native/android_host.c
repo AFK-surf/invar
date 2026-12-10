@@ -598,8 +598,9 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_surfaceCreated(JNIEnv *env, jcl
   __atomic_store_n(&oom_solid_until_ns, 0, __ATOMIC_RELAXED);
   fm_shown(0);
   gl_setup();
-  // (a frame drawn in four timed by stage, gles_render.h gl_gpu_stages_*: @hostapi.present_sample's GPU stages)
-  gl_gpu_stages_enable(4, gs_proc);
+  // (a frame drawn in sixteen timed by stage, gles_render.h gl_gpu_stages_*: @hostapi.present_sample's GPU stages; one
+  // in sixteen as what a timer query costs a tiler's driver is not known: a few a second are enough to read)
+  gl_gpu_stages_enable(16, gs_proc);
   return images_lost(env) ? JNI_TRUE : JNI_FALSE;
 }
 

@@ -9359,7 +9359,10 @@ static void gs_frame_begin(void) {
   gs.timing = 1;
 }
 
-// (as the frame's GL work ends, gl_present_kept) its last query ended, its results to be taken
+// (as the frame's GL work ends, gl_present_kept) its last query ended, its results to be taken. That is before the
+// surface is swapped: a tiler that runs the surface's pass only as it is swapped may count the pass's commands in main
+// and not its tiles' work, main then short (the stages' sum well short of the frame's true GPU time, the shortfall
+// growing with the pixels the pass drew)
 static void gs_frame_end(void) {
   if (!gs.timing) return;
   if (gs.cur >= 0) {

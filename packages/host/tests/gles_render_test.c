@@ -5631,6 +5631,20 @@ int main(void) {
       (void)keep_every;
       free(a);
     }
+    // one frame in `every` timed (Android's 16: two in 32), the rest not touched
+    {
+      gl_gpu_stages_enable(16, test_gs_proc);
+      memset(gs.pending, 0, sizeof gs.pending);
+      gs.count = 0;
+      int timed = 0;
+      long c0 = gs.calls;
+      for (int k = 0; k < 32; k++) {
+        gs_frame_begin();
+        timed += gs.timing;
+        gs_frame_end();
+      }
+      CHECK(timed == 2 && gs.calls == c0);
+    }
     gl_gpu_stages_enable(0, NULL);
     glass_free();
     mb_render_trim();
