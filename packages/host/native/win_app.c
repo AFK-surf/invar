@@ -415,6 +415,7 @@ static double mb_now_ms(void) {
   QueryPerformanceCounter(&t);
   return qpc_ms(t.QuadPart);
 }
+#include "start_marks.h"  // EXPERIMENT (start marks, the baseline's): a start's stages said
 
 // How much later than its time the frame before reached the screen (mb_host_frame_late, as the Apple hosts and
 // Android say it): a frame begun right after the one before (the frames running on: Present waits for the display's
@@ -2587,12 +2588,15 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     window_center_pending = 0;
     center_hwnd(hwnd);
   }
+  mb_start_mark("window made");
   if (!mb_render_init(hwnd)) exit(1);
   render_ready = 1;
   if (setup_backdrop != 0) win_apply_backdrop(0, setup_backdrop);
+  mb_start_mark("renderer made");
   // (held: out of sight till the app shows it, mb_host_window_show; shown at once where DWM cannot cloak it)
   if (window_held && !window_shown && !cloak(hwnd, TRUE)) window_shown = 1;
   if (!window_hidden) ShowWindow(hwnd, show);
+  mb_start_mark(window_hidden || (window_held && !window_shown) ? "kept out of sight" : "shown");
   life_start(t);
   auto_launch_heal();
   drop_start(0);
@@ -4199,6 +4203,11 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   // (a window held whose frame this is: shown once the compositor has it, held_shown_now)
   int must_present = mb_win_must_present(ws->held, orig_wid == 0, win0_reveal, window_to_show, window_shown);
   int presented = mb_render_present_opts(buf, count, r, g, b, must_present);
+  static int presented_first;
+  if (presented && !presented_first && orig_wid == 0) {
+    presented_first = 1;
+    mb_start_mark("first frame presented");
+  }
   // Guard against re-entrant detach/reopen inside the texture-ready callback so
   // bookkeeping is never written onto slot 0 or a newly created surface.
   if (orig_wid < 0 || orig_wid >= MB_WINS ||
