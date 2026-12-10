@@ -1,0 +1,189 @@
+import "view"
+
+// after_frame called in a key event of a window beside the first: run as that event ends, no frame waited for.
+test "after_frame from a beside window's key event runs as the event ends" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(_root : view::View) { () } })
+  let layer = window_open_here("layer")
+  let panel = window_open_here("panel")
+  window_frame(layer, 400.0, 300.0, 2.0, 10.0)
+  window_frame(panel, 400.0, 300.0, 2.0, 10.0)
+  t.frame()
+  debug_assert(windows_open_here().length() == 2, "two open")
+  let ran = signals::ref_new(0)
+  let back = t.fake.window_at
+  t.fake.window_at = panel
+  in_host_window(fn() {
+    view_event(fn() {
+      after_frame(fn() { ran.v += 1; window_close_here(panel) })
+      after_frame(fn() { ran.v += 1; window_close_here(layer) })
+    }, what="key")
+  })
+  t.fake.window_at = back
+  debug_assert(ran.v == 2, "both ran as the event ended, ran \{ran.v}")
+  debug_assert(windows_open_here().length() == 0, "both closed, open \{windows_open_here().length()}")
+  t.dispose()
+}
+
+// The same through the host's key path: the panel tree's on_key_first takes Escape.
+test "after_frame from a beside window's on_key_first runs as the key event ends" {
+  let ran = signals::ref_new(0)
+  let at_key = signals::ref_new(-1)
+  let wids = signals::ref_new((0, 0))
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, what : String) {
+    fn(root : view::View) {
+      if what == "panel" {
+        root.on_key_first(fn(k : view::Key) -> Bool {
+          guard k.code == key_escape else { return false }
+          at_key.v = current_window_id()
+          let (layer, panel) = wids.v
+          after_frame(fn() { ran.v += 1; window_close_here(panel) })
+          after_frame(fn() { ran.v += 1; window_close_here(layer) })
+          true
+        }) |> ignore
+      }
+    }
+  })
+  let layer = window_open_here("layer")
+  let panel = window_open_here("panel")
+  wids.v = (layer, panel)
+  window_frame(layer, 400.0, 300.0, 2.0, 10.0)
+  window_frame(panel, 400.0, 300.0, 2.0, 10.0)
+  t.frame()
+  let back = t.fake.window_at
+  t.fake.window_at = panel
+  in_host_window(fn() { on_key(key_escape, 0) })
+  t.fake.window_at = back
+  debug_assert(at_key.v == panel, "taken in the panel, at \{at_key.v}")
+  debug_assert(ran.v == 2, "both ran as the key event ended, ran \{ran.v}")
+  debug_assert(windows_open_here().length() == 0, "both closed, open \{windows_open_here().length()}")
+  t.dispose()
+}
+
+// An event of one window that does something as another (as_window, a node of the other's tree): what it leaves for
+// after_frame there runs as the event ends, as that other window's, no frame of either waited for.
+test "after_frame said as another window in an event runs as the event ends" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(_root : view::View) { () } })
+  let layer = window_open_here("layer")
+  let panel = window_open_here("panel")
+  window_frame(layer, 400.0, 300.0, 2.0, 10.0)
+  window_frame(panel, 400.0, 300.0, 2.0, 10.0)
+  t.frame()
+  let ran_as : Array[Int] = []
+  let back = t.fake.window_at
+  t.fake.window_at = panel
+  in_host_window(fn() {
+    view_event(fn() {
+      as_window(layer, fn() {
+        after_frame(fn() {
+          ran_as.push(current_window_id())
+          window_close_here(layer)
+        })
+      })
+      after_frame(fn() {
+        ran_as.push(current_window_id())
+        window_close_here(panel)
+      })
+    }, what="key")
+  })
+  t.fake.window_at = back
+  debug_assert(ran_as.length() == 2, "both ran as the event ended, ran \{ran_as.length()}")
+  debug_assert(ran_as[0] == layer && ran_as[1] == panel, "each as its own window, ran as \{ran_as[0]} \{ran_as[1]}")
+  debug_assert(windows_open_here().length() == 0, "both closed, open \{windows_open_here().length()}")
+  t.dispose()
+}
+
+// The same from the first window's event (a message between frames) to a window beside it.
+test "after_frame said as a beside window in the first window's event runs as the event ends" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(_root : view::View) { () } })
+  let panel = window_open_here("panel")
+  window_frame(panel, 400.0, 300.0, 2.0, 10.0)
+  t.frame()
+  let ran = signals::ref_new(0)
+  view_event(fn() {
+    as_window(panel, fn() { after_frame(fn() { ran.v += 1 }) })
+  }, what="messages")
+  debug_assert(ran.v == 1, "ran as the event ended, ran \{ran.v}")
+  t.dispose()
+}
+
+// A window closed in an event, its tree let go of then: what its letting go leaves for after_frame still runs.
+test "after_frame said as a window's tree is let go of in an event runs as the event ends" {
+  let ran = signals::ref_new(0)
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) { root.owns(fn() { after_frame(fn() { ran.v += 1 }) }) |> ignore }
+  })
+  let panel = window_open_here("panel")
+  window_frame(panel, 400.0, 300.0, 2.0, 10.0)
+  t.frame()
+  let back = t.fake.window_at
+  t.fake.window_at = panel
+  in_host_window(fn() { view_event(fn() { window_close_here(panel) }, what="key") })
+  t.fake.window_at = back
+  debug_assert(windows_open_here().length() == 0, "closed")
+  debug_assert(ran.v == 1, "what its letting go left ran as the event ended, ran \{ran.v}")
+  t.dispose()
+}
+
+// In a frame of the first window, as a beside window: what is left there runs by that frame's end at the latest.
+test "after_frame said as another window in a frame runs by the frame's end" {
+  let ran = signals::ref_new(0)
+  let wid = signals::ref_new(0)
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(_root : view::View) { () } })
+  wid.v = window_open_here("panel")
+  window_frame(wid.v, 400.0, 300.0, 2.0, 10.0)
+  t.frame()
+  let hook = on_before_frame(fn() {
+    if ran.v == 0 {
+      as_window(wid.v, fn() { after_frame(fn() { ran.v += 1 }) })
+    }
+  })
+  view_event(fn() { () }, what="messages")
+  t.frame()
+  remove_before_frame(hook)
+  debug_assert(ran.v == 1, "ran by the frame's end, ran \{ran.v}")
+  t.dispose()
+}
+
+// The downstream's shape: Escape taken in the panel's key event; the panel's own handler and a node of the layer's tree
+// (done as the layer's window: in_tree_window) each leave their window's close for after_frame. Both closed as the key
+// event ends.
+test "after_frame from the panel's key event and the layer tree's node both close as the event ends" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(_root : view::View) { () } })
+  let layer = window_open_here("layer")
+  let panel = window_open_here("panel")
+  window_frame(layer, 400.0, 300.0, 2.0, 10.0)
+  window_frame(panel, 400.0, 300.0, 2.0, 10.0)
+  t.frame()
+  let layer_tree = match window_trees.get(layer) {
+    Some(tr) => tr
+    None => abort("the layer's tree")
+  }
+  let ran_as : Array[Int] = []
+  let back = t.fake.window_at
+  t.fake.window_at = panel
+  in_host_window(fn() {
+    view_event(fn() {
+      after_frame(fn() {
+        ran_as.push(current_window_id())
+        window_close_here(panel)
+      })
+      in_tree_window(layer_tree, fn() {
+        after_frame(fn() {
+          ran_as.push(current_window_id())
+          window_close_here(layer)
+        })
+      })
+    }, what="key")
+  })
+  t.fake.window_at = back
+  debug_assert(ran_as.length() == 2, "both ran as the event ended, ran \{ran_as.length()}")
+  debug_assert(windows_open_here().length() == 0, "both closed, open \{windows_open_here().length()}")
+  t.dispose()
+}
