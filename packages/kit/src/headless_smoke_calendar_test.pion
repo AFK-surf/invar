@@ -1,0 +1,336 @@
+// Smoke tests of `headless::calendar` bound to a `headless_core::CalendarCore`, mounted in `ui::Tester`: the pointer
+// (a press picks, a resting pointer previews a range), the keys (arrows over disabled days, Page Down turning the month
+// and the focus following into it, Enter), disabled days and turn buttons, the one stop of Tab's, two months shown, and
+// what is read out (Grid, ColumnHeader, RowHeader, GridCell with today said current).
+
+import "headless"
+import "headless_core"
+import "signals"
+import "ui"
+import "view"
+
+fn cal_d(y : Int, m : Int, d : Int) -> headless_core::CalDate {
+  headless_core::CalDate::new(y, m, d)
+}
+
+fn cal_focused(t : ui::Tester) -> String {
+  match t.focused() {
+    Some(s) => s.label
+    None => "<none>"
+  }
+}
+
+/// A calendar of `core` with `months` grids, each 6 weeks of 7 days (positions kept, dates following the month), week
+/// numbers and the two turn buttons.
+fn cal_mount(root : view::View, core : headless_core::CalendarCore, months : Int) -> Unit {
+  root.width(700.0).height(400.0)
+  headless::calendar(root, core, fn() { "Due date" }, fn(v, cal) {
+    v.row(true)
+    cal.prev_month(v, fn(b, _) { b.width(24.0).height(24.0) }) |> ignore
+    for i in 0..<months {
+      cal.grid(v, i, fn(gv, g) {
+        gv.width(300.0)
+        gv.box(fn(head) {
+          head.row(true)
+          for c in 0..<7 {
+            g.weekday(head, c, fn(h) { h.width(30.0).height(20.0) }) |> ignore
+          }
+        })
+        |> ignore
+        for w in 0..<6 {
+          g.week(gv, fn(row) {
+            row.row(true)
+            g.week_number(row, fn() { g.weeks()[w][0] }, fn(n, _) { n.width(30.0).height(30.0) }) |> ignore
+            // (each day made anew as the month turns, keyed by its date: a turn tells the week's list, not each day)
+            row.each(fn() { g.weeks()[w] }, fn(d : headless_core::CalDate) { d.to_epoch_days() }, fn(c, item) {
+              c.width(30.0).height(30.0)
+              g.day(c, fn() { item.get() }, fn(_v, _) { () }, in_node=true) |> ignore
+            }, at_once=true)
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    }
+    cal.next_month(v, fn(b, _) { b.width(24.0).height(24.0) }) |> ignore
+  })
+  |> ignore
+}
+
+/// Tab on past the turn buttons to the calendar's stop (at most three times).
+fn cal_tab_in(t : ui::Tester) -> Unit {
+  t.tab()
+  let mut n = 0
+  while n < 3 && cal_focused(t).contains("Go to the") {
+    t.tab()
+    n = n + 1
+  }
+}
+
+/// How many days are a stop of Tab's now (a day takes the focus: its semantics say it can be focused).
+fn cal_tab_stops(t : ui::Tester) -> Int {
+  let mut n = 0
+  for s in t.semantics() {
+    if s.role == view::Role::GridCell && !s.hidden {
+      for a in s.actions {
+        if a == view::Action::Focus {
+          n = n + 1
+        }
+      }
+    }
+  }
+  n
+}
+
+/// The calendar's invariant: exactly one day is a stop of Tab's (or, `none_can`, none: no day can take the focus).
+fn cal_one_stop(t : ui::Tester, at : String, none_can~ : Bool = false) -> Unit {
+  t.draw()
+  let n = cal_tab_stops(t)
+  sm_assert(n == (if none_can { 0 } else { 1 }), "\{at}: \{n} stops of Tab's among the days")
+}
+
+fn cal_weekend(d : headless_core::CalDate) -> Bool {
+  d.weekday() == 0 || d.weekday() == 6
+}
+
+test "kit_headless_calendar_press_picks_arrows_pass_disabled_days_page_down_turns_and_the_focus_follows" {
+  let picked : signals::Signal[Option[headless_core::CalDate]] = signals::signal_by(None, same=fn(a, b) { a == b })
+  let core = headless_core::CalendarCore::new(
+    cal_d(2026, 3, 13),
+    today=cal_d(2026, 3, 10),
+    is_disabled=cal_weekend,
+    start_month=cal_d(2026, 3, 1),
+    selected=fn() { picked.get() },
+    on_selected=fn(v) { picked.set(v) },
+  )
+  let t = ui::Tester::tree(fn(root) { cal_mount(root, core, 1) }, w=800.0, h=500.0)
+  // read out
+  sm_assert(t.query(view::Role::Group, label="Due date") is Some(_), "the calendar group")
+  sm_assert(t.query(view::Role::Grid, label="March 2026") is Some(_), "the month's grid")
+  sm_assert(t.query(view::Role::ColumnHeader, label="Wednesday") is Some(_), "weekday headers")
+  sm_assert(t.query(view::Role::RowHeader, label="Week 10") is Some(_), "week numbers (Mar 1 2026: week 10)")
+  // (weeks from Sundays, week 1 holding January 1st: the row from Sun Apr 5 is week 15, ISO's 14; Sun Mar 1's ISO week
+  // is 9, a number no row shows here)
+  sm_assert(t.query(view::Role::RowHeader, label="Week 15") is Some(_), "the locale's week numbers, not ISO's")
+  sm_assert(t.query(view::Role::RowHeader, label="Week 9") is None, "no ISO week number")
+  sm_assert(t.query(view::Role::GridCell, label="Today, Tuesday, March 10, 2026") is Some(_), "days by their dates, today said so in its name")
+  t.set_a11y(true)
+  t.draw()
+  sm_assert(t.a11y_dump().contains("GridCell \"Today, Tuesday, March 10, 2026\" current=date"), "today said current: " + t.a11y_dump())
+  sm_assert(!t.a11y_dump().contains("GridCell \"Wednesday, March 11, 2026\" current"), "only today")
+  // pointer
+  t.click(view::Role::GridCell, label="Tuesday, March 17, 2026")
+  sm_assert(picked.get() == Some(cal_d(2026, 3, 17)), "a press picks")
+  sm_assert(t.get(view::Role::GridCell, label="Tuesday, March 17, 2026").selected == Some(true), "read out selected")
+  t.click(view::Role::GridCell, label="Saturday, March 21, 2026")
+  sm_assert(picked.get() == Some(cal_d(2026, 3, 17)), "a disabled day takes no press")
+  // keys: Tab stops on the focused day alone
+  cal_tab_in(t)
+  sm_assert(cal_focused(t) == "Tuesday, March 17, 2026", "Tab onto the focused day, got " + cal_focused(t))
+  t.key(ui::key_code_right)
+  t.key(ui::key_code_right)
+  t.key(ui::key_code_right)
+  sm_assert(cal_focused(t) == "Friday, March 20, 2026", "three days on, got " + cal_focused(t))
+  t.key(ui::key_code_right)
+  sm_assert(cal_focused(t) == "Monday, March 23, 2026", "over the weekend, got " + cal_focused(t))
+  t.key(ui::key_code_page_down)
+  t.draw()
+  sm_assert(t.query(view::Role::Grid, label="April 2026") is Some(_), "Page Down turned the month")
+  cal_one_stop(t, "after Page Down")
+  sm_assert(cal_focused(t) == "Thursday, April 23, 2026", "the focus followed into April, got " + cal_focused(t))
+  t.key(ui::key_enter)
+  sm_assert(picked.get() == Some(cal_d(2026, 4, 23)), "Enter picks the focused day")
+  // turn buttons: the start month is March
+  t.click(view::Role::Button, label="Go to the Previous Month")
+  t.draw()
+  sm_assert(t.query(view::Role::Grid, label="March 2026") is Some(_), "back to March")
+  sm_assert(t.get(view::Role::Button, label="Go to the Previous Month").disabled, "no month before the start month")
+  t.click(view::Role::Button, label="Go to the Next Month")
+  t.draw()
+  sm_assert(t.query(view::Role::Grid, label="April 2026") is Some(_), "on to April")
+}
+
+test "kit_headless_calendar_two_months_the_focus_crosses_without_turning_and_a_resting_pointer_previews_a_range" {
+  let core = headless_core::CalendarCore::new(cal_d(2026, 3, 31), mode=headless_core::CalendarMode::Range, months=2)
+  let t = ui::Tester::tree(fn(root) { cal_mount(root, core, 2) }, w=800.0, h=500.0)
+  sm_assert(t.query(view::Role::Grid, label="March 2026") is Some(_) && t.query(view::Role::Grid, label="April 2026") is Some(_), "two months")
+  cal_tab_in(t)
+  sm_assert(cal_focused(t) == "Tuesday, March 31, 2026", "Tab onto Mar 31, got " + cal_focused(t))
+  t.key(ui::key_code_right)
+  t.draw()
+  sm_assert(cal_focused(t) == "Wednesday, April 1, 2026", "into April's grid, got " + cal_focused(t))
+  sm_assert(t.query(view::Role::Grid, label="March 2026") is Some(_), "no turn: March still first")
+  cal_one_stop(t, "two months, the focus in the second")
+  // a range: a start picked, a resting pointer previews to it
+  t.key(ui::key_space)
+  sm_assert(core.pending_start() == Some(cal_d(2026, 4, 1)), "Space started a range")
+  // (Apr 6 is shown twice: outside March's month and in April's; April's is the second)
+  let target = t.get(view::Role::GridCell, label="Monday, April 6, 2026", within=t.get(view::Role::Grid, label="April 2026"))
+  let (x, y, w, h) = target.rect
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.draw()
+  sm_assert(core.hovered() == Some(cal_d(2026, 4, 6)), "the resting pointer told the core")
+  sm_assert(core.preview_range() == Some(headless_core::DateRange::{ start: cal_d(2026, 4, 1), end: cal_d(2026, 4, 6) }), "previewed")
+  t.click(view::Role::GridCell, label="Monday, April 6, 2026", within=t.get(view::Role::Grid, label="April 2026"))
+  sm_assert(core.range() == Some(headless_core::DateRange::{ start: cal_d(2026, 4, 1), end: cal_d(2026, 4, 6) }), "picked")
+}
+
+test "kit_headless_calendar_disabled_takes_no_press_no_focus" {
+  let off = signals::signal(true)
+  let core = headless_core::CalendarCore::new(cal_d(2026, 3, 13))
+  let t = ui::Tester::tree(fn(root) {
+    root.width(400.0).height(400.0)
+    headless::calendar(root, core, fn() { "Off" }, fn(v, cal) {
+      cal.grid(v, 0, fn(gv, g) {
+        for w in 0..<6 {
+          g.week(gv, fn(row) {
+            row.row(true)
+            for d in 0..<7 {
+              g.day(row, fn() { g.weeks()[w][d] }, fn(c, _) { c.width(30.0).height(30.0) }) |> ignore
+            }
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    }, disabled=fn() { off.get() })
+    |> ignore
+  })
+  t.click(view::Role::GridCell, label="Monday, March 16, 2026")
+  sm_assert(core.selected() is None, "disabled: no pick")
+  t.tab()
+  sm_assert(cal_focused(t) == "<none>", "disabled: no stop of Tab's, got " + cal_focused(t))
+  off.set(false)
+  t.draw()
+  t.tab()
+  sm_assert(cal_focused(t) == "Friday, March 13, 2026", "enabled: Tab onto the focused day, got " + cal_focused(t))
+}
+
+test "kit_headless_calendar_keys_are_its_own_only_while_the_focus_is_in_a_month" {
+  let core = headless_core::CalendarCore::new(cal_d(2026, 3, 13))
+  let t = ui::Tester::tree(fn(root) { cal_mount(root, core, 1) }, w=800.0, h=500.0)
+  // the focus on the previous-month button, outside the month's grid
+  t.tab()
+  sm_assert(cal_focused(t) == "Go to the Previous Month", "the button first, got " + cal_focused(t))
+  t.key(ui::key_code_right)
+  t.key(ui::key_code_page_down)
+  sm_assert(core.focused() == cal_d(2026, 3, 13) && core.view_month() == (2026, 3), "keys outside the grid move nothing")
+}
+
+test "kit_headless_calendar_a_day_shown_twice_stops_tab_only_in_its_own_month" {
+  // (Apr 2 is shown outside March's month and in April's: Tab stops on April's alone)
+  let core = headless_core::CalendarCore::new(cal_d(2026, 3, 20), months=2)
+  core.focus_date(cal_d(2026, 4, 2))
+  let t = ui::Tester::tree(fn(root) { cal_mount(root, core, 2) }, w=800.0, h=500.0)
+  sm_assert(t.query(view::Role::Grid, label="March 2026") is Some(_), "March first")
+  cal_tab_in(t)
+  let april = t.get(view::Role::GridCell, label="Thursday, April 2, 2026", within=t.get(view::Role::Grid, label="April 2026"))
+  match t.focused() {
+    Some(f) => sm_assert(f.id == april.id, "the focus on April's Apr 2")
+    None => sm_assert(false, "a day focused")
+  }
+  t.tab()
+  sm_assert(cal_focused(t) != "Thursday, April 2, 2026", "no second stop on the same date, got " + cal_focused(t))
+}
+
+test "kit_headless_calendar_the_focus_onto_a_day_shown_outside_its_month_keeps_the_month" {
+  // (react-day-picker's goToDay: Apr 1 is shown in March's grid, so the month stays and the focus is on that cell)
+  let core = headless_core::CalendarCore::new(cal_d(2026, 3, 31))
+  let t = ui::Tester::tree(fn(root) { cal_mount(root, core, 1) }, w=800.0, h=500.0)
+  cal_tab_in(t)
+  t.key(ui::key_code_right)
+  t.draw()
+  sm_assert(t.query(view::Role::Grid, label="March 2026") is Some(_), "no turn")
+  sm_assert(cal_focused(t) == "Wednesday, April 1, 2026", "the focus on the outside day, got " + cal_focused(t))
+  t.key(ui::key_code_page_down)
+  t.draw()
+  sm_assert(t.query(view::Role::Grid, label="May 2026") is Some(_), "May 1 is not shown in March's grid: turned")
+  sm_assert(cal_focused(t) == "Friday, May 1, 2026", "the focus followed, got " + cal_focused(t))
+}
+
+test "kit_headless_calendar_one_stop_of_tab_s_through_turns_onto_disabled_days" {
+  let core = headless_core::CalendarCore::new(cal_d(2026, 3, 18), is_disabled=cal_weekend)
+  let t = ui::Tester::tree(fn(root) { cal_mount(root, core, 1) }, w=800.0, h=500.0)
+  cal_one_stop(t, "at the start")
+  t.click(view::Role::Button, label="Go to the Next Month")
+  cal_one_stop(t, "April, the 18th a Saturday")
+  cal_tab_in(t)
+  sm_assert(cal_focused(t) == "Monday, April 20, 2026", "Tab reaches April's grid, got " + cal_focused(t))
+  t.click(view::Role::Button, label="Go to the Next Month")
+  cal_one_stop(t, "May")
+  // a month with no enabled day: no day is a stop; the turn buttons still are
+  let off = headless_core::CalendarCore::new(cal_d(2026, 3, 18), is_disabled=fn(d) { d.month == 4 })
+  let t2 = ui::Tester::tree(fn(root) { cal_mount(root, off, 1) }, w=800.0, h=500.0)
+  t2.click(view::Role::Button, label="Go to the Next Month")
+  cal_one_stop(t2, "April all disabled", none_can=true)
+  t2.tab()
+  sm_assert(cal_focused(t2).contains("Go to the"), "a turn button keeps a stop, got " + cal_focused(t2))
+}
+
+test "kit_headless_calendar_rtl_mirrors_the_arrows_and_a_pointer_leaving_clears_the_hover" {
+  let core = headless_core::CalendarCore::new(cal_d(2026, 3, 18), mode=headless_core::CalendarMode::Range)
+  let t = ui::Tester::tree(fn(root) {
+    root.width(700.0).height(400.0)
+    headless::calendar(root, core, fn() { "RTL" }, fn(v, cal) {
+      cal.grid(v, 0, fn(gv, g) {
+        for w in 0..<6 {
+          g.week(gv, fn(row) {
+            row.row(true)
+            row.each(fn() { g.weeks()[w] }, fn(d : headless_core::CalDate) { d.to_epoch_days() }, fn(c, item) {
+              c.width(30.0).height(30.0)
+              g.day(c, fn() { item.get() }, fn(_v, _) { () }, in_node=true) |> ignore
+            }, at_once=true)
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    }, rtl=true)
+    |> ignore
+  }, w=800.0, h=500.0)
+  t.tab()
+  t.key(ui::key_code_left)
+  sm_assert(cal_focused(t) == "Thursday, March 19, 2026", "RTL: left goes on a day, got " + cal_focused(t))
+  t.key(ui::key_code_right)
+  sm_assert(cal_focused(t) == "Wednesday, March 18, 2026", "RTL: right goes back, got " + cal_focused(t))
+  let target = t.get(view::Role::GridCell, label="Friday, March 20, 2026")
+  let (x, y, w, h) = target.rect
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.draw()
+  sm_assert(core.hovered() == Some(cal_d(2026, 3, 20)), "resting: told")
+  t.move_to(790.0, 490.0)
+  t.draw()
+  sm_assert(core.hovered() is None, "left: cleared")
+}
+
+test "kit_headless_calendar_fixed_cells_given_new_dates_keep_the_focus_following" {
+  // (a look that keeps 42 cells and gives them the turned month's dates: each cell's old date let go of)
+  let core = headless_core::CalendarCore::new(cal_d(2026, 3, 18))
+  let t = ui::Tester::tree(fn(root) {
+    root.width(700.0).height(400.0)
+    headless::calendar(root, core, fn() { "Fixed" }, fn(v, cal) {
+      cal.grid(v, 0, fn(gv, g) {
+        for w in 0..<6 {
+          g.week(gv, fn(row) {
+            row.row(true)
+            for d in 0..<7 {
+              g.day(row, fn() { g.weeks()[w][d] }, fn(c, _) { c.width(30.0).height(30.0) }) |> ignore
+            }
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=800.0, h=500.0, fanout_limit=0)
+  t.tab()
+  t.key(ui::key_code_page_down)
+  t.draw()
+  sm_assert(cal_focused(t) == "Saturday, April 18, 2026", "followed into April, got " + cal_focused(t))
+  cal_one_stop(t, "after the turn")
+  t.key(ui::key_code_page_up)
+  t.draw()
+  sm_assert(cal_focused(t) == "Wednesday, March 18, 2026", "back to March, got " + cal_focused(t))
+  cal_one_stop(t, "back")
+}

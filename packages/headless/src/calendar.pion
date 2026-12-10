@@ -1,0 +1,601 @@
+import "collections"
+import "headless_core"
+import "signals"
+import "view"
+
+// The calendar: one or more month grids of days to pick from, bound to a `headless_core::CalendarCore` (which holds
+// the focus, the months shown and the selection, or reads and writes the caller's: its `selected` / `on_selected` and
+// the rest). Nothing here is drawn or laid out: the look makes every part, by the parts' builders.
+//
+// Read out (WAI-ARIA's date grid): the calendar a `Group` called by its label; each month a `Grid` called by its month
+// ("March 2026"); its weeks `Row`s; the weekdays' names `ColumnHeader`s, week numbers `RowHeader`s ("Week 12"); each
+// day a `GridCell` called by its date ("Monday, March 16, 2026", today "Today, ...", or the caller's `day_label`), selected as it is, today
+// said `current` (a date), a disabled one taking no press.
+//
+// Keys, while the focus is in a month: one day is the stop of Tab's, the core's focused one (a day of its own month);
+// ← → a day (mirrored where `rtl`), ↑ ↓ a week, Home / End the week's first and last, Page Up / Down a month (with
+// Shift a year), each passing over disabled days, the months turning as the focus leaves them (the core's `on_key`),
+// the focus following to that day's node once it is laid out; Enter or Space picks the focused day, Escape lets go of a
+// range being picked. A press picks a day; a pointer resting on one tells the core (`set_hover`: a range's preview).
+// The previous and next month buttons turn the months, disabled where the core can turn no further.
+//
+// What a day reads of the core goes through keyed sets the calendar keeps (`signals::Keyed`, by the day's epoch day):
+// a change of the focus, the selection, the range, its preview, today or of being disabled tells only the days it
+// moves between, and a month's dates are worked out once a grid (its `CalendarGrid::weeks`), not once a day.
+
+///|
+/// A calendar as its look reads it, to make its months (`Calendar::grid`) and its turn buttons by.
+pub struct Calendar {
+  priv core : headless_core::CalendarCore
+  priv rtl : Bool
+  priv off : () -> Bool
+  priv day_label : (headless_core::CalDate, Bool) -> String
+  priv days : Array[CalendarDayEntry]
+  priv k_focus : signals::Keyed[Int]
+  priv k_selected : signals::Keyed[Int]
+  priv k_start : signals::Keyed[Int]
+  priv k_end : signals::Keyed[Int]
+  priv k_in : signals::Keyed[Int]
+  priv k_preview : signals::Keyed[Int]
+  priv k_today : signals::Keyed[Int]
+  priv k_off : signals::Keyed[Int]
+  priv k_own_any : signals::Keyed[Int]
+}
+
+/// The epoch days of `r` (none: none).
+/// The epoch days of `r` within `shown` (the first and last day the grids show): a range of decades is told only for
+/// the days on screen.
+fn cal_range_keys(r : Option[headless_core::DateRange], shown : (Int, Int)) -> Array[Int] {
+  match r {
+    Some(x) => {
+      let from = if x.start.to_epoch_days() > shown.0 { x.start.to_epoch_days() } else { shown.0 }
+      let until = if x.end.to_epoch_days() < shown.1 { x.end.to_epoch_days() } else { shown.1 }
+      let out : Array[Int] = []
+      for k in from..=until {
+        out.push(k)
+      }
+      out
+    }
+    None => []
+  }
+}
+
+/// The first and last epoch days the grids of `core`'s months shown show.
+fn cal_shown_span(core : headless_core::CalendarCore) -> (Int, Int) {
+  let (y, m) = core.shown_month(0)
+  let first = core.grid_dates(y, m)
+  let (ly, lm) = core.shown_month(core.months() - 1)
+  let last = core.grid_dates(ly, lm)
+  if first.length() == 0 || last.length() == 0 {
+    (0, -1)
+  } else {
+    (first[0].to_epoch_days(), last[last.length() - 1].to_epoch_days())
+  }
+}
+
+fn cal_key_of(d : Option[headless_core::CalDate]) -> Array[Int] {
+  match d {
+    Some(x) => [x.to_epoch_days()]
+    None => []
+  }
+}
+
+/// A day's English name: "Monday, March 16, 2026", today "Today, Monday, March 16, 2026".
+fn cal_day_label_en(d : headless_core::CalDate, today : Bool) -> String {
+  if today { "Today, " + d.spoken_en() } else { d.spoken_en() }
+}
+
+///|
+/// The calendar's keyed sets kept as the core changes (each told only of what it reads).
+fn Calendar::keep_keyed(self : Calendar, v : view::View) -> Unit {
+  v.reacts(fn() { [self.core.focused().to_epoch_days()] }, fn(ks : Array[Int]) { self.k_focus.set(ks) })
+  v.reacts(
+    fn() {
+      match self.core.mode() {
+        headless_core::CalendarMode::Single => cal_key_of(self.core.selected())
+        headless_core::CalendarMode::Multiple => {
+          let out : Array[Int] = []
+          for d in self.core.selected_many() {
+            out.push(d.to_epoch_days())
+          }
+          out
+        }
+        headless_core::CalendarMode::Range =>
+        match self.core.range() {
+          Some(r) => [r.start.to_epoch_days(), r.end.to_epoch_days()]
+          None => cal_key_of(self.core.pending_start())
+        }
+      }
+    },
+    fn(ks : Array[Int]) { self.k_selected.set(ks) },
+  )
+  v.reacts(
+    fn() {
+      match self.core.range() {
+        Some(r) => [r.start.to_epoch_days()]
+        None => cal_key_of(self.core.pending_start())
+      }
+    },
+    fn(ks : Array[Int]) { self.k_start.set(ks) },
+  )
+  v.reacts(
+    fn() {
+      match self.core.range() {
+        Some(r) => [r.end.to_epoch_days()]
+        None => []
+      }
+    },
+    fn(ks : Array[Int]) { self.k_end.set(ks) },
+  )
+  v.reacts(fn() { cal_range_keys(self.core.range(), cal_shown_span(self.core)) }, fn(ks : Array[Int]) { self.k_in.set(ks) })
+  v.reacts(fn() { cal_range_keys(self.core.preview_range(), cal_shown_span(self.core)) }, fn(ks : Array[Int]) {
+    self.k_preview.set(ks)
+  })
+  v.reacts(fn() { cal_key_of(self.core.today()) }, fn(ks : Array[Int]) { self.k_today.set(ks) })
+  // (the days of the months shown, in their own months: a day shown outside its month is the stop of Tab's only where
+  // no grid shows it in its own)
+  v.reacts(
+    fn() {
+      let out : Array[Int] = []
+      for i in 0..<self.core.months() {
+        let (y, m) = self.core.shown_month(i)
+        let first = headless_core::CalDate::new(y, m, 1).to_epoch_days()
+        for j in 0..<headless_core::days_in_month(y, m) {
+          out.push(first + j)
+        }
+      }
+      out
+    },
+    fn(ks : Array[Int]) { self.k_own_any.set(ks) },
+  )
+  v.reacts(
+    fn() {
+      if (self.off)() {
+        let out : Array[Int] = []
+        for i in 0..<self.core.months() {
+          let (y, m) = self.core.shown_month(i)
+          for d in self.core.grid_dates(y, m) {
+            out.push(d.to_epoch_days())
+          }
+        }
+        out
+      } else {
+        []
+      }
+    },
+    fn(ks : Array[Int]) { self.k_off.set(ks) },
+  )
+}
+
+///|
+/// The core it is bound to: its months, focus and selection (`view_month`, `month_choices`, `go_to_month`, ...).
+pub fn Calendar::core(self : Calendar) -> headless_core::CalendarCore {
+  self.core
+}
+
+///|
+/// Whether the whole calendar is disabled (as its caller says).
+pub fn Calendar::disabled(self : Calendar) -> Bool {
+  (self.off)()
+}
+
+/// A day the calendar keeps while its node lives: its node, its date now (as epoch days) and whether that is of its
+/// grid's month, each read without following when the focus is given (Calendar::node_of).
+struct CalendarDayEntry {
+  node : view::View
+  key : () -> Int
+  own : () -> Bool
+}
+
+/// The live node of the day showing `key` now: one of its own grid's month first (a date shown twice, two months on
+/// screen), else one shown outside its month.
+fn Calendar::node_of(self : Calendar, key : Int) -> Option[view::View] {
+  let mut outside : Option[view::View] = None
+  for e in self.days {
+    if e.node.alive() && signals::untracked(e.key) == key {
+      if signals::untracked(e.own) {
+        return Some(e.node)
+      }
+      if outside is None {
+        outside = Some(e.node)
+      }
+    }
+  }
+  outside
+}
+
+///|
+/// A month grid of a calendar as its look reads it, to make its weeks, weekday names, week numbers and days by.
+pub struct CalendarGrid {
+  priv cal : Calendar
+  priv offset : Int
+  priv month_now : () -> (Int, Int)
+  priv weeks_now : () -> Array[Array[headless_core::CalDate]]
+  priv k_own : signals::Keyed[Int]
+}
+
+///|
+/// The month it shows (followed: the calendar's first shown month, `offset` months on).
+pub fn CalendarGrid::month(self : CalendarGrid) -> (Int, Int) {
+  (self.month_now)()
+}
+
+///|
+/// The dates it shows by week, each week 7 days from the core's week start (followed: as its month turns; worked out
+/// once a grid).
+pub fn CalendarGrid::weeks(self : CalendarGrid) -> Array[Array[headless_core::CalDate]] {
+  (self.weeks_now)()
+}
+
+fn cal_weeks_same(a : Array[Array[headless_core::CalDate]], b : Array[Array[headless_core::CalDate]]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i].length() != b[i].length() {
+      return false
+    }
+    for j in 0..<a[i].length() {
+      if a[i][j] != b[i][j] {
+        return false
+      }
+    }
+  }
+  true
+}
+
+/// The dates of the grid of (`year`, `month`) by week.
+fn cal_weeks(core : headless_core::CalendarCore, ym : (Int, Int)) -> Array[Array[headless_core::CalDate]] {
+  let (y, m) = ym
+  let all = core.grid_dates(y, m)
+  let out : Array[Array[headless_core::CalDate]] = []
+  let mut i = 0
+  while i < all.length() {
+    let week : Array[headless_core::CalDate] = []
+    for j in 0..<7 {
+      if i + j < all.length() {
+        week.push(all[i + j])
+      }
+    }
+    out.push(week)
+    i = i + 7
+  }
+  out
+}
+
+///|
+/// The weekday shown in `column` (0 Sunday ... 6 Saturday: the core's week start, `column` days on).
+pub fn CalendarGrid::weekday_at(self : CalendarGrid, column : Int) -> Int {
+  ((self.cal.core.week_start() + column) % 7 + 7) % 7
+}
+
+///|
+/// A day of a calendar's month as its look reads it: each a reading, followed where a binding reads it (told only as
+/// that day's own state changes).
+pub struct CalendarDay {
+  priv node : view::View
+  priv cal : Calendar
+  priv date : () -> headless_core::CalDate
+  priv own : () -> Bool
+  priv off : () -> Bool
+}
+
+fn CalendarDay::key(self : CalendarDay) -> Int {
+  (self.date)().to_epoch_days()
+}
+
+///|
+/// The day's date (as it is now: a day made by `View::each` keyed by its date keeps it).
+pub fn CalendarDay::date(self : CalendarDay) -> headless_core::CalDate {
+  (self.date)()
+}
+
+///|
+/// Whether it is selected (the single date, one of the many, or a range's end or start).
+pub fn CalendarDay::selected(self : CalendarDay) -> Bool {
+  self.cal.k_selected.has(self.key())
+}
+
+///|
+/// Whether it starts the range (or the range being picked).
+pub fn CalendarDay::range_start(self : CalendarDay) -> Bool {
+  self.cal.k_start.has(self.key())
+}
+
+///|
+/// Whether it ends the range.
+pub fn CalendarDay::range_end(self : CalendarDay) -> Bool {
+  self.cal.k_end.has(self.key())
+}
+
+///|
+/// Whether it is in the range, its ends too.
+pub fn CalendarDay::in_range(self : CalendarDay) -> Bool {
+  self.cal.k_in.has(self.key())
+}
+
+///|
+/// Whether it is in the range a pointer or the focus previews while one is picked.
+pub fn CalendarDay::preview(self : CalendarDay) -> Bool {
+  self.cal.k_preview.has(self.key())
+}
+
+///|
+/// Whether it is today (the core's `today`).
+pub fn CalendarDay::today(self : CalendarDay) -> Bool {
+  self.cal.k_today.has(self.key())
+}
+
+///|
+/// Whether it is shown outside its month (a day of the month before or after).
+pub fn CalendarDay::outside(self : CalendarDay) -> Bool {
+  !(self.own)()
+}
+
+///|
+/// Whether it is disabled (the calendar, or the core's rules for it): it takes no press and no focus.
+pub fn CalendarDay::disabled(self : CalendarDay) -> Bool {
+  (self.off)()
+}
+
+///|
+/// Whether it is hidden: a day before the first month or after the last one can turn to (react-day-picker hides
+/// them; it takes no press and no focus, as a disabled one).
+pub fn CalendarDay::hidden(self : CalendarDay) -> Bool {
+  self.cal.core.is_hidden(headless_core::CalDate::from_epoch_days(self.key()))
+}
+
+///|
+/// Whether it is the core's focused day (the stop of Tab's), whether the keyboard's focus is on it or not.
+pub fn CalendarDay::focused(self : CalendarDay) -> Bool {
+  self.cal.k_focus.has(self.key())
+}
+
+///|
+/// Whether it has the keyboard's focus and that shows (View::focus_shown).
+pub fn CalendarDay::focus_shown(self : CalendarDay) -> Bool {
+  self.node.focus_shown()
+}
+
+///|
+/// Whether a pointer rests over it now (View::pointed): a mouse's, never a finger's.
+pub fn CalendarDay::hovered(self : CalendarDay) -> Bool {
+  self.node.pointed()
+}
+
+///|
+/// Whether press feedback shows on it now (View::press_shown).
+pub fn CalendarDay::pressed(self : CalendarDay) -> Bool {
+  self.node.press_shown()
+}
+
+///|
+/// A calendar in `parent` bound to `core`, called `label`; `rtl`: ← and → mirrored; `disabled` while none of it takes a
+/// press or the focus; `day_label`: what a day is called, given whether it is today (by default "Monday, March 16,
+/// 2026", today "Today, Monday, March 16, 2026": iOS and Linux read out no `current`, so the name says it, as
+/// react-day-picker's does). `look` is given its node
+/// and the `Calendar` its months and buttons are made by, once as it is made. Its node.
+
+pub fn calendar(parent : view::View, core : headless_core::CalendarCore, label : () -> String, look : (view::View, Calendar) -> Unit, rtl? : Bool, disabled? : () -> Bool, day_label? : (headless_core::CalDate, Bool) -> String, made_for? : String, loc~ : String = "") -> view::View {
+  let cal = Calendar::{
+    core,
+    rtl: rtl.unwrap_or(false),
+    off: match disabled { Some(v) => v, None => fn() { false } },
+    day_label: match day_label { Some(f) => f, None => cal_day_label_en },
+    days: [],
+    k_focus: signals::keyed(),
+    k_selected: signals::keyed(),
+    k_start: signals::keyed(),
+    k_end: signals::keyed(),
+    k_in: signals::keyed(),
+    k_preview: signals::keyed(),
+    k_today: signals::keyed(),
+    k_off: signals::keyed(),
+    k_own_any: signals::keyed(),
+  }
+  parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
+    cal.keep_keyed(v)
+    look(v, cal)
+    v.says(.By(fn() { Some(view::said(.Group, label=label())) })) |> ignore
+  })
+}
+
+///|
+/// The month grid `offset` months after the calendar's first shown one (0: that one) in `parent` (`parent` itself
+/// where `in_node`), called `label` (by default its month: "March 2026"), taking the calendar's keys while the focus is
+/// in it. `look` is given its node and the `CalendarGrid` its parts are made by, once as it is made. Its node.
+
+pub fn Calendar::grid(self : Calendar, parent : view::View, offset : Int, look : (view::View, CalendarGrid) -> Unit, label? : () -> String, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
+  let month_now = parent.memo(fn() { self.core.shown_month(offset) }, same=fn(a, b) { a.0 == b.0 && a.1 == b.1 })
+  let weeks_now = parent.memo_by(fn() { cal_weeks(self.core, month_now()) }, fn(a, b) { cal_weeks_same(a, b) })
+  // (the days of its month, keyed: a turn tells the days that come into it or leave it)
+  let k_own : signals::Keyed[Int] = signals::keyed()
+  parent.reacts(month_now, fn(ym : (Int, Int)) {
+    let (y, m) = ym
+    let first = headless_core::CalDate::new(y, m, 1).to_epoch_days()
+    let out : Array[Int] = []
+    for i in 0..<headless_core::days_in_month(y, m) {
+      out.push(first + i)
+    }
+    k_own.set(out)
+  })
+  let g = CalendarGrid::{ cal: self, offset, month_now, weeks_now, k_own }
+  let name = match label {
+    Some(f) => f
+    None =>
+    fn() {
+      let (y, m) = g.month()
+      "\{headless_core::month_name_en(m)} \{y}"
+    }
+  }
+  let setup = fn(v : view::View) {
+    look(v, g)
+    v
+    .says(.By(fn() { Some(view::said(.Grid, label=name())) }))
+    .on_key(fn(k) {
+      if (self.off)() || !focus_in(v, false) {
+        return false
+      }
+      // (Enter and Space are the focused day's own: its press)
+      if k.code == headless_core::key_enter || k.code == headless_core::key_space {
+        return false
+      }
+      let took = self.core.on_key(k.code, shift=(k.mods & mod_shift) != 0, rtl=self.rtl)
+      if took {
+        self.follow_focus(v)
+      }
+      took
+    })
+    |> ignore
+  }
+  if in_node.unwrap_or(false) {
+    setup(parent)
+    parent
+  } else {
+    parent.box(loc=loc, made_for=made_for.unwrap_or(loc), setup)
+  }
+}
+
+/// The keyboard's focus asked onto the node of the core's focused day once what changed is laid out (a turned month's
+/// days made anew), shown.
+fn Calendar::follow_focus(self : Calendar, from : view::View) -> Unit {
+  from.at_moment(from.cause_at(), fn() {
+    let target = self.core.focused().to_epoch_days()
+    match self.node_of(target) {
+      Some(n) => n.ask_focus(visible=true) |> ignore
+      None => ()
+    }
+  }, later=true)
+  |> ignore
+}
+
+///|
+/// A week of the grid in `parent` (`parent` itself where `in_node`: the row a structure made), read out as a `Row`.
+/// `look` is given its node once as it is made. Its node.
+
+pub fn CalendarGrid::week(self : CalendarGrid, parent : view::View, look : (view::View) -> Unit, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
+  ignore(self)
+  let setup = fn(v : view::View) {
+    look(v)
+    v.says(.Is(Some(view::said(.Row)))) |> ignore
+  }
+  if in_node.unwrap_or(false) {
+    setup(parent)
+    parent
+  } else {
+    parent.box(loc=loc, made_for=made_for.unwrap_or(loc), setup)
+  }
+}
+
+///|
+/// The name of the weekday in `column` in `parent`, a `ColumnHeader` called `label` (by default its English name:
+/// "Monday"). `look` is given its node once as it is made. Its node.
+
+pub fn CalendarGrid::weekday(self : CalendarGrid, parent : view::View, column : Int, look : (view::View) -> Unit, label? : () -> String, made_for? : String, loc~ : String = "") -> view::View {
+  let wd = self.weekday_at(column)
+  let name = match label { Some(f) => f, None => fn() { headless_core::weekday_names_en[wd] } }
+  parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
+    look(v)
+    v.says(.By(fn() { Some(view::said(.ColumnHeader, label=name())) })) |> ignore
+  })
+}
+
+///|
+/// The number of the week holding `date` (followed; the core's `week_number`, ISO's where `iso`) in `parent`, a
+/// `RowHeader` called "Week N" (or `label`'s words for N). `look` is given its node and the number once as it is made.
+/// Its node.
+
+pub fn CalendarGrid::week_number(self : CalendarGrid, parent : view::View, date : () -> headless_core::CalDate, look : (view::View, () -> Int) -> Unit, iso? : Bool, label? : (Int) -> String, made_for? : String, loc~ : String = "") -> view::View {
+  let iso = iso.unwrap_or(false)
+  let n = fn() { self.cal.core.week_number(date(), iso~) }
+  let name = match label { Some(f) => f, None => fn(k : Int) { "Week \{k}" } }
+  parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
+    look(v, n)
+    v.says(.By(fn() { Some(view::said(.RowHeader, label=name(n()))) })) |> ignore
+  })
+}
+
+///|
+/// The day of `date` (followed: a day made by `View::each` keyed by its date keeps it) of the grid's month in `parent`
+/// (`parent` itself where `in_node`), a `GridCell`: the stop of Tab's where it is the core's focused day and a day of
+/// this month (not one shown outside it); a press, Enter or Space on it picks it; a pointer resting on it tells the
+/// core. `look` is given its node and its `CalendarDay` once as it is made. Its node.
+
+pub fn CalendarGrid::day(self : CalendarGrid, parent : view::View, date : () -> headless_core::CalDate, look : (view::View, CalendarDay) -> Unit, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
+  let cal = self.cal
+  let setup = fn(v : view::View) {
+    // (its date, and whether it is of the grid's month, each read once a day; what changes of its state is told by
+    // the calendar's keyed sets, to it alone)
+    let key = v.memo(fn() { date().to_epoch_days() })
+    let own = fn() { self.k_own.has(key()) }
+    let off = fn() {
+      let d = headless_core::CalDate::from_epoch_days(key())
+      cal.k_off.has(key()) || cal.core.is_disabled(d) || cal.core.is_hidden(d)
+    }
+    let able = fn() { !off() }
+    // (kept while it lives: what the focus is given to is found by its date now, a look's fixed cells given other
+    // dates as the month turns included)
+    cal.days.push(CalendarDayEntry::{ node: v, key, own })
+    v.owns(fn() {
+      collections::arr_retain(cal.days, fn(e) { e.node.id() != v.id() })
+    })
+    |> ignore
+    v.reacts(fn() { v.pointed() }, fn(p : Bool) {
+      let d = headless_core::CalDate::from_epoch_days(signals::untracked(key))
+      if p && signals::untracked(able) {
+        cal.core.set_hover(Some(d))
+      } else if !p && cal.core.hovered() == Some(d) {
+        cal.core.set_hover(None)
+      }
+    }, at_start=false)
+    let day = CalendarDay::{ node: v, cal, date, own, off }
+    look(v, day)
+    v
+    .presses(.By(able))
+    .focusable(.By(fn() { able() && cal.k_focus.has(key()) && (own() || !cal.k_own_any.has(key())) }))
+    .says(
+      .By(fn() {
+        let k = key()
+        Some(
+          view::said(
+            .GridCell,
+            label=(cal.day_label)(headless_core::CalDate::from_epoch_days(k), cal.k_today.has(k)),
+            selected=cal.k_selected.has(k),
+            current?=if cal.k_today.has(k) { Some(view::SaidCurrent::Date) } else { None },
+          ),
+        )
+      }),
+    )
+    .on_press(fn() {
+      if off() {
+        return
+      }
+      cal.core.select(headless_core::CalDate::from_epoch_days(key())) |> ignore
+    })
+    |> ignore
+  }
+  if in_node.unwrap_or(false) {
+    setup(parent)
+    parent
+  } else {
+    parent.box(loc=loc, made_for=made_for.unwrap_or(loc), setup)
+  }
+}
+
+///|
+/// The button turning the months back one in `parent`, called `label` (by default "Go to the Previous Month"),
+/// disabled where the core can turn no further back (or the calendar is). `look` is given its node and its `Button`
+/// once as it is made. Its node.
+
+pub fn Calendar::prev_month(self : Calendar, parent : view::View, look : (view::View, Button) -> Unit, label? : () -> String, made_for? : String, loc~ : String = "") -> view::View {
+  button(parent, label.unwrap_or(fn() { "Go to the Previous Month" }), fn(_b) { self.core.prev_month() }, look, disabled=fn() { (self.off)() || !self.core.can_prev_month() }, made_for?=made_for, loc=loc)
+}
+
+///|
+/// The button turning the months on one in `parent`, called `label` (by default "Go to the Next Month"), disabled
+/// where the core can turn no further on (or the calendar is). `look` is given its node and its `Button` once as it is
+/// made. Its node.
+
+pub fn Calendar::next_month(self : Calendar, parent : view::View, look : (view::View, Button) -> Unit, label? : () -> String, made_for? : String, loc~ : String = "") -> view::View {
+  button(parent, label.unwrap_or(fn() { "Go to the Next Month" }), fn(_b) { self.core.next_month() }, look, disabled=fn() { (self.off)() || !self.core.can_next_month() }, made_for?=made_for, loc=loc)
+}

@@ -1,0 +1,253 @@
+// CalendarCore as react-day-picker (v9) behaves: arrows over disabled days, several months shown, the months one can
+// turn to, week numbers, `required`, the `Extend` range rule and its limits, `max_selected`, and the selection and
+// month held by the caller.
+
+fn rdp_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("calendar_rdp_test: " + msg)
+  }
+}
+
+fn rdp_d(y : Int, m : Int, d : Int) -> CalDate {
+  CalDate::new(y, m, d)
+}
+
+fn rdp_weekend(d : CalDate) -> Bool {
+  d.weekday() == 0 || d.weekday() == 6
+}
+
+test "calendar: arrows pass over disabled days in their direction; none enabled, the focus stays" {
+  let cal = CalendarCore::new(rdp_d(2026, 3, 13), is_disabled=rdp_weekend)
+  // Friday Mar 13 -> right: Sat, Sun disabled -> Monday Mar 16
+  rdp_assert(cal.on_key(key_right) && cal.focused() == rdp_d(2026, 3, 16), "right over the weekend: \{cal.focused().format_iso()}")
+  rdp_assert(cal.on_key(key_left) && cal.focused() == rdp_d(2026, 3, 13), "left back over it")
+  // up from a Saturday (focused by hand): each step a week lands on a Saturday, a year of them: the focus stays
+  cal.focus_date(rdp_d(2026, 3, 21))
+  rdp_assert(cal.on_key(key_up) && cal.focused() == rdp_d(2026, 3, 21), "up through Saturdays only: stays")
+  // RTL mirrors: left is +1 day
+  cal.focus_date(rdp_d(2026, 3, 13))
+  rdp_assert(cal.on_key(key_left, rtl=true) && cal.focused() == rdp_d(2026, 3, 16), "RTL left over the weekend")
+  // Page Down onto a disabled day goes on a month more: Apr 18 2026 is a Saturday -> May 18
+  cal.focus_date(rdp_d(2026, 3, 18))
+  rdp_assert(cal.on_key(key_page_down) && cal.focused() == rdp_d(2026, 5, 18), "Page Down past a disabled Apr 18: \{cal.focused().format_iso()}")
+  // Home onto a disabled week start (Sunday) stays
+  rdp_assert(cal.on_key(key_home) && cal.focused() == rdp_d(2026, 5, 18), "Home onto a disabled Sunday stays")
+}
+
+test "calendar: with two months shown, the focus turns them only as it leaves their days" {
+  let cal = CalendarCore::new(rdp_d(2026, 3, 30), months=2)
+  rdp_assert(cal.view_month() == (2026, 3) && cal.months() == 2, "March and April shown")
+  rdp_assert(cal.shown_month(1) == (2026, 4), "the second month")
+  cal.on_key(key_down) |> ignore
+  rdp_assert(cal.focused() == rdp_d(2026, 4, 6) && cal.view_month() == (2026, 3), "into April: no turn")
+  // (April's grid shows May 1..9 outside its month: no turn, as react-day-picker's goToDay)
+  cal.focus_date(rdp_d(2026, 5, 1))
+  rdp_assert(cal.view_month() == (2026, 3), "a day April's grid shows: no turn")
+  cal.focus_date(rdp_d(2026, 5, 12))
+  rdp_assert(cal.view_month() == (2026, 5), "past every day shown: May first")
+  // (May's grid shows Apr 26..30: no turn for them; Apr 20 is not shown)
+  cal.focus_date(rdp_d(2026, 4, 30))
+  rdp_assert(cal.view_month() == (2026, 5), "a day May's grid shows: no turn")
+  cal.focus_date(rdp_d(2026, 4, 20))
+  rdp_assert(cal.view_month() == (2026, 4), "back past every day shown: April first")
+  // the months one can turn to keep all shown ones in them
+  let bound = CalendarCore::new(rdp_d(2026, 4, 2), months=2, end_month=rdp_d(2026, 4, 1))
+  rdp_assert(bound.view_month() == (2026, 3), "the last two months end at the end month")
+  rdp_assert(!bound.can_next_month() && bound.can_prev_month(), "no next, a previous")
+  bound.next_month()
+  rdp_assert(bound.view_month() == (2026, 3), "next goes nowhere")
+}
+
+test "calendar: start_month / end_month bound the turns, not the days; dropdown choices" {
+  let cal = CalendarCore::new(rdp_d(2026, 3, 10), start_month=rdp_d(2026, 2, 20), end_month=rdp_d(2026, 4, 3))
+  rdp_assert(cal.can_prev_month() && cal.can_next_month(), "March: both ways")
+  cal.prev_month()
+  rdp_assert(cal.view_month() == (2026, 2) && !cal.can_prev_month(), "February: the first")
+  cal.go_to_month(2025, 6)
+  rdp_assert(cal.view_month() == (2026, 2), "kept to the start month")
+  cal.go_to_month(2027, 1)
+  rdp_assert(cal.view_month() == (2026, 4) && !cal.can_next_month(), "kept to the end month")
+  rdp_assert(!cal.is_disabled(rdp_d(2026, 1, 15)), "a day before the start month is not disabled by it")
+  let ms = cal.month_choices(2026)
+  rdp_assert(ms.length() == 12 && !ms[0].1 && ms[1].1 && ms[3].1 && !ms[4].1, "Feb..Apr can be turned to")
+  rdp_assert(cal.year_choices() == [2026], "one year")
+  let open = CalendarCore::new(rdp_d(2026, 3, 10), today=rdp_d(2026, 12, 10))
+  let ys = open.year_choices()
+  rdp_assert(ys.length() == 101 && ys[0] == 1926 && ys[100] == 2026, "100 years back to today's year")
+  // min/max dates still bound the turns where no start/end month is given (as before)
+  let mm = CalendarCore::new(rdp_d(2026, 3, 10), min_date=rdp_d(2026, 3, 1))
+  rdp_assert(!mm.can_prev_month(), "min date's month is the first")
+}
+
+test "calendar: week numbers, the locale's (week 1 holds January 1st) and ISO 8601" {
+  rdp_assert(rdp_d(2026, 1, 1).week_of_year() == 1, "Jan 1 2026: week 1")
+  rdp_assert(rdp_d(2025, 12, 31).week_of_year() == 1, "Dec 31 2025 is in Jan 1 2026's week")
+  rdp_assert(rdp_d(2025, 12, 27).week_of_year() == 52, "Sat Dec 27 2025: week 52")
+  rdp_assert(rdp_d(2026, 12, 27).week_of_year() == 1, "Sun Dec 27 2026 starts the week of Jan 1 2027")
+  rdp_assert(rdp_d(2026, 3, 15).week_of_year() == 12, "Sun Mar 15 2026: week 12")
+  rdp_assert(rdp_d(2026, 1, 1).iso_week() == 1 && rdp_d(2025, 12, 29).iso_week() == 1, "ISO week 1 of 2026 from Mon Dec 29")
+  rdp_assert(rdp_d(2027, 1, 1).iso_week() == 53, "Jan 1 2027: ISO week 53 of 2026")
+  let cal = CalendarCore::new(rdp_d(2026, 3, 10), week_start=1)
+  rdp_assert(cal.week_number(rdp_d(2026, 3, 15)) == 11 && cal.week_number(rdp_d(2026, 3, 15), iso=true) == 11, "Monday weeks")
+}
+
+test "calendar: required, max_selected" {
+  let single = CalendarCore::new(rdp_d(2026, 3, 10), required=false)
+  single.select(rdp_d(2026, 3, 11)) |> ignore
+  single.select(rdp_d(2026, 3, 11)) |> ignore
+  rdp_assert(single.selected() is None, "not required: pressed again, cleared")
+  let kept = CalendarCore::new(rdp_d(2026, 3, 10))
+  kept.select(rdp_d(2026, 3, 11)) |> ignore
+  kept.select(rdp_d(2026, 3, 11)) |> ignore
+  rdp_assert(kept.selected() == Some(rdp_d(2026, 3, 11)), "by default a single date is kept (as before)")
+  let many = CalendarCore::new(rdp_d(2026, 3, 10), mode=CalendarMode::Multiple, required=true, max_selected=2)
+  many.select(rdp_d(2026, 3, 11)) |> ignore
+  many.select(rdp_d(2026, 3, 11)) |> ignore
+  rdp_assert(many.selected_many() == [rdp_d(2026, 3, 11)], "required: the last kept")
+  many.select(rdp_d(2026, 3, 9)) |> ignore
+  rdp_assert(many.selected_many() == [rdp_d(2026, 3, 9), rdp_d(2026, 3, 11)], "two, sorted")
+  many.select(rdp_d(2026, 3, 20)) |> ignore
+  rdp_assert(many.selected_many() == [rdp_d(2026, 3, 20)], "a third past max: starts again from it")
+  let free = CalendarCore::new(rdp_d(2026, 3, 10), mode=CalendarMode::Multiple)
+  free.select(rdp_d(2026, 3, 11)) |> ignore
+  free.select(rdp_d(2026, 3, 11)) |> ignore
+  rdp_assert(free.selected_many().length() == 0, "by default the last can go (as before)")
+}
+
+test "calendar: the Extend range rule is react-day-picker's addToRange" {
+  let cal = CalendarCore::new(rdp_d(2026, 3, 10), mode=CalendarMode::Range, range_rule=CalendarRangeRule::Extend)
+  let r = fn(a : Int, b : Int) -> Option[DateRange] { Some(DateRange::{ start: rdp_d(2026, 3, a), end: rdp_d(2026, 3, b) }) }
+  cal.select(rdp_d(2026, 3, 10)) |> ignore
+  rdp_assert(cal.range() == r(10, 10) && cal.pending_start() is None, "first press: that day")
+  cal.select(rdp_d(2026, 3, 14)) |> ignore
+  rdp_assert(cal.range() == r(10, 14), "after: the end moves")
+  cal.select(rdp_d(2026, 3, 8)) |> ignore
+  rdp_assert(cal.range() == r(8, 14), "before: the start moves")
+  cal.select(rdp_d(2026, 3, 12)) |> ignore
+  rdp_assert(cal.range() == r(8, 12), "inside: the end moves")
+  cal.select(rdp_d(2026, 3, 12)) |> ignore
+  rdp_assert(cal.range() == r(12, 12), "on an end: that day alone")
+  cal.select(rdp_d(2026, 3, 12)) |> ignore
+  rdp_assert(cal.range() is None, "a one-day range pressed again: cleared (not required)")
+  // limits: at least 2 nights, at most 4
+  let lim = CalendarCore::new(rdp_d(2026, 3, 10), mode=CalendarMode::Range, range_rule=CalendarRangeRule::Extend, range_min_days=2, range_max_days=4)
+  lim.select(rdp_d(2026, 3, 10)) |> ignore
+  rdp_assert(lim.range() is None && lim.pending_start() == Some(rdp_d(2026, 3, 10)), "with a minimum: a start alone")
+  lim.select(rdp_d(2026, 3, 11)) |> ignore
+  rdp_assert(lim.range() is None && lim.pending_start() == Some(rdp_d(2026, 3, 11)), "one night, under the minimum: again from it")
+  lim.select(rdp_d(2026, 3, 14)) |> ignore
+  rdp_assert(lim.range() == r(11, 14), "three nights")
+  lim.select(rdp_d(2026, 3, 20)) |> ignore
+  rdp_assert(lim.range() is None && lim.pending_start() == Some(rdp_d(2026, 3, 20)), "nine nights, over the maximum: again from it")
+  // the Anchor rule (default) keeps the limits too
+  let anchor = CalendarCore::new(rdp_d(2026, 3, 10), mode=CalendarMode::Range, range_max_days=3)
+  anchor.select(rdp_d(2026, 3, 10)) |> ignore
+  anchor.select(rdp_d(2026, 3, 20)) |> ignore
+  rdp_assert(anchor.range() is None && anchor.pending_start() == Some(rdp_d(2026, 3, 20)), "anchor over the maximum: again")
+  // required keeps a one-day range
+  let req = CalendarCore::new(rdp_d(2026, 3, 10), mode=CalendarMode::Range, range_rule=CalendarRangeRule::Extend, required=true)
+  req.select(rdp_d(2026, 3, 10)) |> ignore
+  req.select(rdp_d(2026, 3, 10)) |> ignore
+  rdp_assert(req.range() == r(10, 10), "required: kept")
+}
+
+test "calendar: the selection and the month shown held by the caller" {
+  let sel : signals::Signal[Option[CalDate]] = signals::signal_by(Some(rdp_d(2026, 3, 3)), same=fn(a, b) { a == b })
+  let month : signals::Signal[CalDate] = signals::signal_by(rdp_d(2026, 3, 1), same=fn(a, b) { a == b })
+  let told = signals::ref_new(0)
+  let cal = CalendarCore::new(
+    rdp_d(2026, 3, 10),
+    required=false,
+    selected=fn() { sel.get() },
+    on_selected=fn(v) {
+      told.v = told.v + 1
+      sel.set(v)
+    },
+    month=fn() { month.get() },
+    on_month=fn(d) { month.set(d) },
+  )
+  rdp_assert(cal.selected() == Some(rdp_d(2026, 3, 3)), "the caller's date read")
+  let mut shown = false
+  for c in cal.month_grid() {
+    if c.date == rdp_d(2026, 3, 3) && c.is_selected {
+      shown = true
+    }
+  }
+  rdp_assert(shown, "the grid shows it selected")
+  cal.select(rdp_d(2026, 3, 12)) |> ignore
+  rdp_assert(told.v == 1 && sel.get() == Some(rdp_d(2026, 3, 12)), "a press told to the caller")
+  sel.set(None)
+  rdp_assert(cal.selected() is None, "the caller cleared it")
+  cal.next_month()
+  rdp_assert(month.get() == rdp_d(2026, 4, 1) && cal.view_month() == (2026, 4), "a turn told as the first of the month")
+  month.set(rdp_d(2026, 9, 17))
+  rdp_assert(cal.view_month() == (2026, 9), "the caller's month read")
+  let range : signals::Signal[Option[DateRange]] = signals::signal_by(None, same=fn(a, b) { a == b })
+  let rc = CalendarCore::new(rdp_d(2026, 3, 10), mode=CalendarMode::Range, range=fn() { range.get() }, on_range=fn(v) { range.set(v) })
+  rc.select(rdp_d(2026, 3, 10)) |> ignore
+  rc.select(rdp_d(2026, 3, 12)) |> ignore
+  rdp_assert(range.get() == Some(DateRange::{ start: rdp_d(2026, 3, 10), end: rdp_d(2026, 3, 12) }), "the range told to the caller")
+}
+
+test "calendar: days of months one cannot turn to are hidden, and the arrows pass over them" {
+  let cal = CalendarCore::new(rdp_d(2026, 3, 2), start_month=rdp_d(2026, 3, 1), end_month=rdp_d(2026, 3, 1))
+  rdp_assert(cal.is_hidden(rdp_d(2026, 2, 28)) && cal.is_hidden(rdp_d(2026, 4, 1)) && !cal.is_hidden(rdp_d(2026, 3, 31)), "outside March hidden")
+  rdp_assert(!cal.is_disabled(rdp_d(2026, 2, 28)), "hidden is not disabled")
+  rdp_assert(cal.on_key(key_left) && cal.focused() == rdp_d(2026, 3, 1), "to Mar 1")
+  rdp_assert(cal.on_key(key_left) && cal.focused() == rdp_d(2026, 3, 1), "Feb 28 hidden: stays (each day before it hidden too)")
+}
+
+test "calendar: a turn or the initial date never leaves the focus on a day that cannot take it" {
+  // weekends disabled: from Wed Mar 18, next month lands on Sat Apr 18 -> on to Mon Apr 20
+  let cal = CalendarCore::new(rdp_d(2026, 3, 18), is_disabled=rdp_weekend)
+  cal.next_month()
+  rdp_assert(cal.focused() == rdp_d(2026, 4, 20), "a turn onto a Saturday: the next weekday, \{cal.focused().format_iso()}")
+  // the month's last days disabled: back to the nearest before
+  let end_off = CalendarCore::new(rdp_d(2026, 3, 30), is_disabled=fn(d) { d.month == 4 && d.day >= 25 })
+  end_off.next_month()
+  rdp_assert(end_off.focused() == rdp_d(2026, 4, 24), "no day after: the nearest before, \{end_off.focused().format_iso()}")
+  // the initial date disabled, or before the start month
+  let init_off = CalendarCore::new(rdp_d(2026, 3, 14), is_disabled=rdp_weekend)
+  rdp_assert(init_off.focused() == rdp_d(2026, 3, 16), "a disabled initial date: the next that can")
+  let early = CalendarCore::new(rdp_d(2026, 1, 10), start_month=rdp_d(2026, 3, 1))
+  rdp_assert(early.view_month() == (2026, 3) && early.focused() == rdp_d(2026, 3, 10), "before the start month: that day of it")
+  // a whole month disabled: the focus stays on the day it came to
+  let all_off = CalendarCore::new(rdp_d(2026, 3, 10), is_disabled=fn(d) { d.month == 4 })
+  all_off.next_month()
+  rdp_assert(all_off.focused() == rdp_d(2026, 4, 10), "nothing can: that day still")
+}
+
+test "calendar: hidden days are never selected nor focused; one night is a minimum of 1" {
+  let cal = CalendarCore::new(rdp_d(2026, 3, 10), start_month=rdp_d(2026, 3, 1), end_month=rdp_d(2026, 3, 1))
+  rdp_assert(!cal.select(rdp_d(2026, 2, 28)) && cal.selected() is None, "a hidden day is not selected")
+  cal.focus_date(rdp_d(2026, 4, 2))
+  rdp_assert(cal.focused() == rdp_d(2026, 3, 10), "a hidden day takes no focus")
+  let rc = CalendarCore::new(rdp_d(2026, 3, 10), mode=CalendarMode::Range, start_month=rdp_d(2026, 3, 1), end_month=rdp_d(2026, 3, 1))
+  rdp_assert(!rc.set_range(Some(DateRange::{ start: rdp_d(2026, 3, 30), end: rdp_d(2026, 4, 2) })), "a range ending on a hidden day")
+  let min1 = CalendarCore::new(rdp_d(2026, 3, 10), mode=CalendarMode::Range, range_min_days=1)
+  min1.select(rdp_d(2026, 3, 10)) |> ignore
+  min1.select(rdp_d(2026, 3, 10)) |> ignore
+  rdp_assert(min1.range() is None && min1.pending_start() == Some(rdp_d(2026, 3, 10)), "the same day twice: no 0-night range")
+  min1.select(rdp_d(2026, 3, 11)) |> ignore
+  rdp_assert(min1.range() == Some(DateRange::{ start: rdp_d(2026, 3, 10), end: rdp_d(2026, 3, 11) }), "one night")
+}
+
+test "calendar: Shift+Page Up / Down a year; Extend with a minimum starts again on an end; many held by the caller" {
+  let cal = CalendarCore::new(rdp_d(2026, 3, 10))
+  rdp_assert(cal.on_key(key_page_down, shift=true) && cal.focused() == rdp_d(2027, 3, 10), "Shift+Page Down: a year on")
+  rdp_assert(cal.on_key(key_page_up, shift=true) && cal.focused() == rdp_d(2026, 3, 10), "Shift+Page Up: a year back")
+  let ex = CalendarCore::new(rdp_d(2026, 3, 10), mode=CalendarMode::Range, range_rule=CalendarRangeRule::Extend, range_min_days=2)
+  ex.select(rdp_d(2026, 3, 10)) |> ignore
+  ex.select(rdp_d(2026, 3, 14)) |> ignore
+  rdp_assert(ex.range() == Some(DateRange::{ start: rdp_d(2026, 3, 10), end: rdp_d(2026, 3, 14) }), "four nights")
+  ex.select(rdp_d(2026, 3, 14)) |> ignore
+  rdp_assert(ex.range() is None && ex.pending_start() == Some(rdp_d(2026, 3, 14)), "an end pressed with a minimum: a start alone")
+  let held : signals::Signal[Array[CalDate]] = signals::signal_by([rdp_d(2026, 3, 2)], same=fn(a, b) { a == b })
+  let many = CalendarCore::new(rdp_d(2026, 3, 10), mode=CalendarMode::Multiple, many=fn() { held.get() }, on_many=fn(v) { held.set(v) })
+  rdp_assert(many.selected_many() == [rdp_d(2026, 3, 2)], "the caller's dates read")
+  many.select(rdp_d(2026, 3, 1)) |> ignore
+  rdp_assert(held.get() == [rdp_d(2026, 3, 1), rdp_d(2026, 3, 2)], "a press written to the caller, sorted")
+  // week numbers where the locale's and ISO's differ: Sun Mar 15 2026 is week 12 from Sundays, ISO week 11
+  let us = CalendarCore::new(rdp_d(2026, 3, 10))
+  rdp_assert(us.week_number(rdp_d(2026, 3, 15)) == 12 && us.week_number(rdp_d(2026, 3, 15), iso=true) == 11, "12 and 11")
+}

@@ -122,6 +122,9 @@ test "calendar: single mode, keyboard grid navigation, min/max clamping, and dis
     "set_range rejected in Single mode",
   )
 
+  // The initial date, a disabled Sunday, gave the focus to the nearest day after it that can take it.
+  cc_assert(cal.focused() == CalDate::new(2026, 3, 16), "initial focus settled onto Monday Mar 16")
+  cal.focus_date(CalDate::new(2026, 3, 15))
   // key_right -> Monday Mar 16 -> key_enter selects it; RTL mirrors left/right.
   cc_assert(cal.on_key(key_right), "key_right")
   cc_assert(cal.focused() == CalDate::new(2026, 3, 16), "focused Mar 16")
@@ -134,9 +137,12 @@ test "calendar: single mode, keyboard grid navigation, min/max clamping, and dis
   // Home/End with Monday week_start: Mar 18 (Wed) -> Home=Mar 16 (Mon), End=Mar 22 (Sun).
   cal.focus_date(CalDate::new(2026, 3, 18))
   cc_assert(cal.on_key(key_home) && cal.focused() == CalDate::new(2026, 3, 16), "Home = Monday")
-  cc_assert(cal.on_key(key_end) && cal.focused() == CalDate::new(2026, 3, 22), "End = Sunday")
+  // End lands on Sunday Mar 22, a disabled weekend day: End again from there goes nowhere, so the focus stays
+  // (react-day-picker's getNextFocus finds no enabled day).
+  cc_assert(cal.on_key(key_end) && cal.focused() == CalDate::new(2026, 3, 16), "End onto a disabled Sunday stays on Monday")
 
-  // PageDown crosses into April 2026, clamped to max_date Apr 20.
+  // PageDown crosses into April 2026, clamped to max_date Apr 20 (from Friday Mar 27).
+  cal.focus_date(CalDate::new(2026, 3, 27))
   cc_assert(cal.on_key(key_page_down), "PageDown")
   cc_assert(cal.focused() == CalDate::new(2026, 4, 20), "clamped to max_date")
   cc_assert(cal.view_month() == (2026, 4), "view_month moved to Apr 2026")

@@ -1,0 +1,96 @@
+import "headless_core"
+import "signals"
+import "view"
+
+// The calendar's map from a date to its day's node: a look's fixed cells given new dates as the month turns leave no
+// date behind them, and each date shown maps to a live day of it.
+
+fn cdt_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("calendar_days_test: " + msg)
+  }
+}
+
+test "calendar: fixed cells given a turned month's dates keep one entry a shown date" {
+  let core = headless_core::CalendarCore::new(headless_core::CalDate::new(2026, 3, 18))
+  let held : signals::Ref[Option[Calendar]] = signals::ref_new(None)
+  let t = view::Tree::new(fn(root : view::View) {
+    calendar(root, core, fn() { "Fixed" }, fn(v, cal) {
+      held.v = Some(cal)
+      cal.grid(v, 0, fn(gv, g) {
+        for w in 0..<6 {
+          g.week(gv, fn(row) {
+            for d in 0..<7 {
+              g.day(row, fn() { g.weeks()[w][d] }, fn(_c, _) { () }) |> ignore
+            }
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    })
+    |> ignore
+  }, time=fn() { 0.0 })
+  t.frame(400.0, 400.0, now=0.0)
+  let cal = match held.v {
+    Some(c) => c
+    None => panic("calendar_days_test: no calendar")
+  }
+  let check = fn(y : Int, m : Int, at : String) {
+    for d in core.grid_dates(y, m) {
+      let k = d.to_epoch_days()
+      match cal.node_of(k) {
+        Some(n) => {
+          let mut shows = false
+          for e in cal.days {
+            if e.node.id() == n.id() {
+              shows = signals::untracked(e.key) == k
+            }
+          }
+          cdt_assert(shows, "\{at}: \{d.format_iso()} maps to a day showing it")
+        }
+        None => cdt_assert(false, "\{at}: \{d.format_iso()} maps to no day")
+      }
+    }
+  }
+  cdt_assert(cal.days.length() == 42, "42 days: \{cal.days.length()}")
+  check(2026, 3, "March")
+  core.next_month()
+  t.frame(400.0, 400.0, now=16.0)
+  cdt_assert(cal.days.length() == 42, "still 42 days: \{cal.days.length()}")
+  check(2026, 4, "April")
+  cdt_assert(cal.node_of(headless_core::CalDate::new(2026, 3, 1).to_epoch_days()) is None, "March 1 is shown no more")
+  t.dispose()
+}
+
+test "calendar: a range of decades is told only for the days on screen; weekday columns wrap both ways" {
+  let core = headless_core::CalendarCore::new(headless_core::CalDate::new(2026, 3, 18), mode=headless_core::CalendarMode::Range)
+  let held : signals::Ref[Option[Calendar]] = signals::ref_new(None)
+  let grid : signals::Ref[Option[CalendarGrid]] = signals::ref_new(None)
+  let t = view::Tree::new(fn(root : view::View) {
+    calendar(root, core, fn() { "Span" }, fn(v, cal) {
+      held.v = Some(cal)
+      cal.grid(v, 0, fn(_gv, g) { grid.v = Some(g) }) |> ignore
+    })
+    |> ignore
+  }, time=fn() { 0.0 })
+  t.frame(400.0, 400.0, now=0.0)
+  core.set_range(Some(headless_core::DateRange::normalized(headless_core::CalDate::new(1990, 1, 1), headless_core::CalDate::new(2060, 1, 1)))) |> ignore
+  t.frame(400.0, 400.0, now=16.0)
+  match held.v {
+    Some(cal) => cdt_assert(cal.k_in.count() == 41, "the days on screen from Jan 1 1990 (the grid starts Dec 31), not 25 000: \{cal.k_in.count()}")
+    None => cdt_assert(false, "no calendar")
+  }
+  // (March 2026 shown, inside the range: its 42 days, not the decades before and after them)
+  core.go_to_month(2026, 3)
+  t.frame(400.0, 400.0, now=32.0)
+  match held.v {
+    Some(cal) => cdt_assert(cal.k_in.count() == 42, "the 42 days on screen: \{cal.k_in.count()}")
+    None => cdt_assert(false, "no calendar")
+  }
+  match grid.v {
+    Some(g) => cdt_assert(g.weekday_at(-1) == 6 && g.weekday_at(7) == 0 && g.weekday_at(-8) == 6, "columns wrap")
+    None => cdt_assert(false, "no grid")
+  }
+  t.dispose()
+}
