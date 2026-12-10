@@ -6,7 +6,7 @@
 // hotkey_and_single_instance_test.c. Keys, characters and dead keys (WM_KEYFIRST..WM_KEYLAST), the mouse
 // (WM_MOUSEFIRST..WM_MOUSELAST), its hover and leave, the capture changing, touch and pen (WM_TOUCH, WM_POINTER*), the
 // input method's (WM_IME_*), raw input, focus and activation (WM_SETFOCUS, WM_KILLFOCUS, WM_ACTIVATE, WM_MOUSEACTIVATE),
-// the cursor asked for, and dropped files: none handed to the app (the window's own undone: its capture released,
+// the cursor asked for, app commands (a back key), and dropped files: none handed to the app (the window's own undone: its capture released,
 // its caret let go). Its close and destroy, painting, sizing and the rest go on as for any window.
 static inline int mb_win_closing_drops(unsigned msg) {
   if (msg >= 0x0100u && msg <= 0x0109u) return 1;  // WM_KEYFIRST .. WM_KEYLAST
@@ -25,6 +25,7 @@ static inline int mb_win_closing_drops(unsigned msg) {
     case 0x0233u:  // WM_DROPFILES
     case 0x02A1u:  // WM_MOUSEHOVER
     case 0x02A3u:  // WM_MOUSELEAVE
+    case 0x0319u:  // WM_APPCOMMAND (a mouse's or keyboard's back key: the app's back)
       return 1;
     default:
       return 0;
