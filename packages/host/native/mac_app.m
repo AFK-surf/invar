@@ -3932,6 +3932,12 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     // (the app run again: @hostapi.relaunch, below)
     case 14:
       return mac_relaunch();
+    // (hostapi::window_make, window_ready: AppKit needs no window made ahead of the tree, whose calls of the host work
+    // without one; 17, a start's stage, said by the desktop hosts that measure theirs)
+    case 15:
+    case 16:
+    case 17:
+      return 1;
     default: return 0;
   }
 }

@@ -330,6 +330,8 @@ void mb_win_badge_dpi(void *hwnd, int n, unsigned dpi);
 void mb_win_badge_closed(void *hwnd);
 // the run's first window (HWND: its life, its notifications), and the scale (pixels per point) of the window in place
 void *mb_app_hwnd(void);
+// the first window's renderer made now, where the window is (win_app.c win_render_first); 0: none
+int mb_app_render_first(void);
 double mb_app_scale(void);
 double mb_app_scale_for(int wid);
 // the window of the run in place now (0 the first: drawn, or handing input), its HWND; window `wid`'s HWND (NULL:

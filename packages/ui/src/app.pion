@@ -64,6 +64,8 @@ struct Bench {
 pub fn run_legacy_ctx(title : String, view : (Ctx) -> Unit, tree? : (view::View) -> Unit, theme? : () -> Theme, transitions_only? : Bool) -> Unit {
   // (an app's run on a host: what faults is told and its boundary shows it, the app going on: @view's boundary.pion)
   view::faults_stop.v = false
+  // (the window made, out of sight, before the tree: what the tree asks of the host as it is built is done then)
+  let _ = hostapi::window_make(title)
   match tree {
     Some(make) => {
       let made = if transitions_only.unwrap_or(true) {
@@ -87,6 +89,7 @@ pub fn run_legacy_ctx(title : String, view : (Ctx) -> Unit, tree? : (view::View)
       set_view_app(fn(root) { old(root, view, loc="app.pion:102:31").grow(.Is(1.0)) |> ignore }, theme?=theme)
     }
   }
+  hostapi::start_mark("tree built")
   start_host_window(title)
 }
 
@@ -98,6 +101,9 @@ pub fn run(title : String, tree : (view::View) -> Unit, theme? : () -> Theme, tr
   let transitions_only = transitions_only.unwrap_or(true)
 
   view::faults_stop.v = false
+  // (the window made, out of sight, before the tree: what the tree asks of the host as it is built (a native view, a
+  // window of its own, its icon's menu, a wake) is done then; shown by start_host_window's run, as ever)
+  let _ = hostapi::window_make(title)
   let made = if transitions_only {
     fn(root : view::View) {
       root.transitions_only()
@@ -107,6 +113,7 @@ pub fn run(title : String, tree : (view::View) -> Unit, theme? : () -> Theme, tr
     tree
   }
   set_view_app(made, theme?=theme)
+  hostapi::start_mark("tree built")
   start_host_window(title)
 }
 

@@ -2784,8 +2784,10 @@ int32_t mb_host_window_front(moonbit_string_t what) { (void)what; return 0; }
 // The windows of this run (@hostapi.windows_in_process and the rest: host_native.pion's `windows`): none but its own
 // here.
 int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
-  (void)op, (void)wid, (void)what;
-  return 0;
+  (void)wid, (void)what;
+  // (no windows of the app's own here: its one surface needs nothing made ahead of its tree, so 15, made, and 16, there,
+  // are true; hostapi::window_make)
+  return op == 15 || op == 16;
 }
 void mb_host_set_cursor(int32_t kind) { (void)kind; }
 // The system's own hover tip (@hostapi.system_tip): none here. This host tells the app of no mouse resting over it (a

@@ -2636,7 +2636,12 @@ static void make_web(View *v) {
 int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   if (kind == 1) return player_open(arg);
   if (kind != 2 && kind != 3 && kind != 5) return 0;
-  if (!mb_app_under() || !wk_here()) return 0;
+  // (before the window is made, none: said, as WebKitGTK missing is not; hostapi::window_make makes it ahead of the tree)
+  if (!mb_app_under()) {
+    vlog("view: opened before the window is made: refused (hostapi::window_make first)");
+    return 0;
+  }
+  if (!wk_here()) return 0;
   // (a NUL anywhere in a browser's or a site's arg: refused, as its C string would end there and its settings be cut
   // short)
   if (kind == 5 || kind == 3)

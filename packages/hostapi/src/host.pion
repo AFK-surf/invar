@@ -77,6 +77,9 @@ pub struct Host {
   pub mut frame_unpresented : Option[() -> Bool]
   pub mut ime_owed : Option[(Int, Bool) -> Unit]
   pub mut relaunch : Option[() -> Bool]
+  pub mut window_make : Option[(String) -> Bool]
+  pub mut window_ready : Option[() -> Bool]
+  pub mut start_mark : Option[(String) -> Unit]
   pub mut wake_after : (Double) -> Unit
   pub mut font_metrics : (Double, Int, Int, FixedArray[Double]) -> Unit
   pub mut shape : (String, Double, Int, Int, FixedArray[Double]) -> Int
@@ -428,6 +431,9 @@ pub fn Host::noop() -> Host {
     frame_unpresented: Option::None,
     ime_owed: Option::None,
     relaunch: Option::None,
+    window_make: Option::None,
+    window_ready: Option::None,
+    start_mark: Option::None,
     wake_after: fn(_) { () },
     font_metrics: fn(_, _, _, _) { () },
     shape: fn(_, _, _, _, _) { 0 },
@@ -832,6 +838,30 @@ pub fn Host::relaunch(self : Host) -> Bool {
 }
 
 ///|
+pub fn Host::window_make(self : Host, title : String) -> Bool {
+  match self.window_make {
+    Some(f) => f(title)
+    Option::None => true
+  }
+}
+
+///|
+pub fn Host::window_ready(self : Host) -> Bool {
+  match self.window_ready {
+    Some(f) => f()
+    Option::None => true
+  }
+}
+
+///|
+pub fn Host::start_mark(self : Host, stage : String) -> Unit {
+  match self.start_mark {
+    Some(f) => f(stage)
+    Option::None => ()
+  }
+}
+
+///|
 pub fn Host::words_spaced(self : Host) -> Int {
   match self.words_spaced {
     Some(f) => f()
@@ -1111,6 +1141,35 @@ pub fn window_act(what : Int) -> Unit {
 /// then.
 pub fn relaunch() -> Bool {
   current.v.relaunch()
+}
+
+///|
+/// The app's first window and what draws it made ready before the app builds its first tree, out of sight (`title`
+/// its title), so that what the tree asks of the host as it is built (a native view opened, a window of its own, its
+/// icon's menu, a wake, a hotkey) is done then, as it is anywhere after: on Windows and Linux the first window, its
+/// views' surface and the system's toolkit (COM's apartment, GTK) exist only once made, and a call that needed them
+/// came to nothing before. `ui::run` says it first; an app that builds its tree itself (`set_view_app`, then `run`)
+/// says it before, or `run` makes the window as it begins, as it always has. Shown as ever, by `run` (or
+/// `window_show` after `window_hold`): made, it is not seen. Once: again, nothing. True where the window is there to
+/// take the tree's calls, or the host needs none made ahead (Apple's, a phone's, the web's: their calls work without
+/// it); false where none is made (an app embedded in another program's window, whose program has the windows).
+pub fn window_make(title : String) -> Bool {
+  current.v.window_make(title)
+}
+
+///|
+/// Whether the app's first window is made (window_make, run): what a host call that needs it (a native view opened on
+/// Windows or Linux) needs. True on the hosts that need none.
+pub fn window_ready() -> Bool {
+  current.v.window_ready()
+}
+
+///|
+/// A stage of the app's start, said on stdout with the host's time where the run was started with MBUI_START_MARKS=1
+/// (`START <ms> <stage>`, beside the host's own: the window made, its renderer, shown, the first frame presented; the
+/// desktop hosts'). Nothing otherwise.
+pub fn start_mark(stage : String) -> Unit {
+  current.v.start_mark(stage)
 }
 
 ///|

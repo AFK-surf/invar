@@ -2547,7 +2547,14 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     vlog("view: browser refused its first address");
     return 0;
   }
-  if (!mb_render_dcomp() || !runtime_here()) return 0;
+  // (the first window's renderer made now where a tree being built opens a view before it shows: win_app.c
+  // win_render_first; before the window itself is made, none: said, as a runtime missing is not)
+  if (!mb_render_dcomp()) mb_app_render_first();
+  if (!mb_render_dcomp()) {
+    if (!mb_app_hwnd()) vlog("view: opened before the window is made: refused (hostapi::window_make first)");
+    return 0;
+  }
+  if (!runtime_here()) return 0;
   View *v = new (std::nothrow) View;
   if (!v) return 0;
   v->vid = ++next_vid;

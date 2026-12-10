@@ -26,6 +26,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "linux.h"
+#include "start_marks.h"  // MBUI_START_MARKS: a start's stages said (on mb_now_ms's clock)
 #include "linux_launch.h"
 #include "linux_frame_math.h"
 #include "linux_wayland_layer.h"
@@ -1977,11 +1978,22 @@ static void win_parts(void) {
   gtk_window_set_child(GTK_WINDOW(ws->win), overlay);
 }
 
-void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer_fn, mb_wheel_fn wheel_fn,
-                 mb_key_fn key, mb_text_fn text) {
-  mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
-  script = getenv("MBUI_SCRIPT");
-  shot_dir = getenv("MBUI_SHOT_DIR");
+// (the app's callbacks before mb_host_run hands them over: none of its own is called while the first window is made
+// ahead of it, linux_make_first)
+static void no_frame(double w, double h, double s, double t) { (void)w, (void)h, (void)s, (void)t; }
+static void no_pointer(int32_t k, double x, double y, int32_t b) { (void)k, (void)x, (void)y, (void)b; }
+static void no_wheel(double x, double y, double dx, double dy, int32_t m) { (void)x, (void)y, (void)dx, (void)dy, (void)m; }
+static void no_key(int32_t c, int32_t m) { (void)c, (void)m; }
+static void no_text(int32_t k, moonbit_string_t s, int32_t a, int32_t b) { (void)k, (void)s, (void)a, (void)b; }
+
+// The first window made, not shown (@hostapi.window_make, before the app builds its first tree; else mb_host_run): the
+// run's single instance where MBUI_SINGLE_INSTANCE=gui deferred it, GTK, the window at its size with its canvas and
+// the GtkFixed its native views go in, out of sight. What a tree being built asks of the host that needs the window (its
+// views, window_open) is so done as it asks. 1: there (made now or before).
+static char *first_title;
+static int linux_make_first(moonbit_string_t title) {
+  if (ws->win) return 1;
+  if (!mb_cb.frame) mb_cb = (mb_callbacks){no_frame, no_pointer, no_wheel, no_key, no_text};
   // this machine's name (MBUI_MACHINE, @ui.env): what a station added from here is called (sfbase local_machine_name)
   if (!getenv("MBUI_MACHINE")) setenv("MBUI_MACHINE", g_get_host_name(), 0);
   setlocale(LC_ALL, "");
@@ -2003,8 +2015,8 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   ws->min_h = setup_min_h;
   ws->win = gtk_window_new();
   window_front_listen();
-  char *t = utf8(title);
-  gtk_window_set_title(GTK_WINDOW(ws->win), t);
+  first_title = title ? utf8(title) : g_strdup("");
+  gtk_window_set_title(GTK_WINDOW(ws->win), first_title);
   // MBUI_FRAME=none: the main window without the system's frame (no title bar, no shadow, no resize edges: GTK's
   // decorations off), the app's content the whole window; a kiosk's, or a benchmark's that reads the window's pixels.
   const char *frame_kind = getenv("MBUI_FRAME");
@@ -2020,11 +2032,21 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   g_signal_connect(ws->win, "notify::visible", G_CALLBACK(on_active), NULL);
   g_signal_connect_after(ws->win, "realize", G_CALLBACK(on_win_realize), NULL);
   g_signal_connect_after(ws->win, "map", G_CALLBACK(on_win_map), NULL);
-  life_start(t);
-  auto_launch_heal();
-  g_free(t);
   win_parts();
   g_signal_connect(ws->area, "realize", G_CALLBACK(on_realize), NULL);
+  mb_start_mark("window made");
+  return 1;
+}
+
+void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer_fn, mb_wheel_fn wheel_fn,
+                 mb_key_fn key, mb_text_fn text) {
+  mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
+  script = getenv("MBUI_SCRIPT");
+  shot_dir = getenv("MBUI_SHOT_DIR");
+  // (made already where the app said window_make before its tree; else here, as a run that did not)
+  linux_make_first(title);
+  life_start(first_title);
+  auto_launch_heal();
   drop_start();
   // (held: out of sight till the app shows it, its frames drawn meanwhile: held_frame)
   if (window_held && !window_shown) {
@@ -2038,6 +2060,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     window_shown = 1;
     gtk_window_present(GTK_WINDOW(ws->win));
   }
+  mb_start_mark(window_shown && !window_hidden ? "shown" : "kept out of sight");
   gtk_widget_grab_focus(ws->area);
   schedule();
   run_loop();
@@ -2320,6 +2343,16 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 11: return !presenting;
     // (the app run again: @hostapi.relaunch, linux_update.h)
     case 14: return relaunch();
+    // the first window made, out of sight, before the app's tree (@hostapi.window_make: `what` its title); whether it is
+    // there (@hostapi.window_ready); a stage of the start said (@hostapi.start_mark, MBUI_START_MARKS)
+    case 15: return linux_make_first(what);
+    case 16: return ws->win != NULL || win_slots[0].win != NULL;
+    case 17: {
+      char *u = what ? utf8(what) : NULL;
+      mb_start_mark(u ? u : "");
+      g_free(u);
+      return 1;
+    }
     case 9:
       if (!w) return 0;
       gtk_window_unminimize(GTK_WINDOW(w));
@@ -2415,6 +2448,11 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   if (!presenting) return;  // (built while no window is on the screen: away_frame)
   gl_current();  // (the frame may have opened a web view)
   mb_render_present(buf, count, r, g, b);
+  static int presented_first;
+  if (!presented_first && win_active == 0) {
+    presented_first = 1;
+    mb_start_mark("first frame presented");
+  }
 }
 
 // What the input method was composing let go by the field itself (ime_let_go):

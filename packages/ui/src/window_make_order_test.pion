@@ -1,0 +1,55 @@
+// ui::run makes the host's first window before it builds the app's tree (hostapi::window_make), so that what the tree
+// asks of the host as it is built finds the window there; it says the tree built (hostapi::start_mark), then runs.
+
+test "run: the window made before the tree is built, then the tree, then the host's run" {
+  let f = FakeHost::new()
+  let prev_ext = hostapi::host_ext()
+  let old = f.install()
+  let h = hostapi::host()
+  let order : Array[String] = []
+  h.window_make = Some(fn(title : String) -> Bool {
+    order.push("window_make " + title)
+    true
+  })
+  h.start_mark = Some(fn(stage : String) { order.push("mark " + stage) })
+  h.run = fn(title, _frame, _ptr, _wheel, _key, _text) { order.push("run " + title) }
+  run("Order", fn(_root : view::View) { order.push("tree") })
+  view_forget()
+  hostapi::set_host(old)
+  hostapi::set_host_ext(prev_ext)
+  debug_assert(order.length() == 4, "window_make, tree, mark, run: \{order.length()}")
+  debug_assert(order[0] == "window_make Order", order[0])
+  debug_assert(order[1] == "tree", order[1])
+  debug_assert(order[2] == "mark tree built", order[2])
+  debug_assert(order[3] == "run Order", order[3])
+}
+
+test "run: a host with no window_make (the web's, a test's) runs as before" {
+  let f = FakeHost::new()
+  let prev_ext = hostapi::host_ext()
+  let old = f.install()
+  let h = hostapi::host()
+  let ran = ref_new(false)
+  h.window_make = None
+  h.run = fn(_title, _frame, _ptr, _wheel, _key, _text) { ran.v = true }
+  run("Plain", fn(_root : view::View) { () })
+  view_forget()
+  hostapi::set_host(old)
+  hostapi::set_host_ext(prev_ext)
+  debug_assert(ran.v, "run without window_make")
+}
+
+test "a native view the host refuses before its window is made says why" {
+  let t = Tester::tree(fn(_root : view::View) { () }, w=200.0, h=100.0)
+  let h = hostapi::host()
+  let was_open = h.view_open
+  let was_ready = h.window_ready
+  h.view_open = fn(_kind, _arg) { 0 }
+  h.window_ready = Some(fn() -> Bool { false })
+  let v = NativeView::site("/", fn(_req, _reply) { () })
+  h.view_open = was_open
+  h.window_ready = was_ready
+  debug_assert(v.id() == 0, "refused")
+  debug_assert(v.page_error().contains("before the app's window was made"), v.page_error())
+  t.dispose()
+}

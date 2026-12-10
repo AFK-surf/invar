@@ -344,6 +344,7 @@ static void win_put_back(int wid) {
 static int win_making = -1;
 // guard focus callbacks before renderer is ready
 static int render_ready;
+static int first_show = SW_SHOWDEFAULT;  // how the first window is shown (place_put_back's, win_make_first)
 static int embed_mode;
 static HWND embed_msg_hwnd;
 static MbWinEmbedSched embed_sched;
@@ -403,6 +404,7 @@ static double mb_now_ms(void) {
   QueryPerformanceCounter(&t);
   return qpc_ms(t.QuadPart);
 }
+#include "start_marks.h"  // MBUI_START_MARKS: a start's stages said (on mb_now_ms's clock)
 
 // How much later than its time the frame before reached the screen (mb_host_frame_late, as the Apple hosts and
 // Android say it): a frame begun right after the one before (the frames running on: Present waits for the display's
@@ -2486,15 +2488,26 @@ static void run_script_step(int step) {
 // ---------------------------------------------------------------------------
 // The host API MoonBit calls
 
-void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer_fn,
-                 mb_wheel_fn wheel_fn, mb_key_fn key, mb_text_fn text) {
-  mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
-  win_loop_tid = GetCurrentThreadId();
-  // (hotkeys set on another thread before this loop began: their window's messages pumped by none, so never fired)
-  if (hk_hwnd && GetWindowThreadProcessId(hk_hwnd, NULL) != win_loop_tid)
-    fprintf(stderr, "win: hotkeys were set on a thread other than the app's: they will not fire\n");
-  script = getenv("MBUI_SCRIPT");
-  shot_dir = _wgetenv(L"MBUI_SHOT_DIR");
+// (the app's callbacks before mb_host_run hands them over: none of its own is called while the first window is made
+// ahead of it, win_make_first)
+static void no_frame(double w, double h, double s, double t) { (void)w, (void)h, (void)s, (void)t; }
+static void no_pointer(int32_t k, double x, double y, int32_t b) { (void)k, (void)x, (void)y, (void)b; }
+static void no_wheel(double x, double y, double dx, double dy, int32_t m) { (void)x, (void)y, (void)dx, (void)dy, (void)m; }
+static void no_key(int32_t c, int32_t m) { (void)c, (void)m; }
+static void no_text(int32_t k, moonbit_string_t s, int32_t a, int32_t b) { (void)k, (void)s, (void)a, (void)b; }
+
+// The first window made, not shown (@hostapi.window_make, before the app builds its first tree; else mb_host_run): the
+// run's start (single instance, identity, logs where MBUI_SINGLE_INSTANCE=gui deferred them), COM's apartment, the
+// window's class and the window, at its size and where it was last left, out of sight. What a tree being built asks of
+// the host that needs the window (its views, window_open, its icon's menu, a wake) is so done as it asks. Its renderer
+// is made as it shows (mb_host_run), or sooner where a view asks for it (win_render_first): till then the renderer's
+// start thread (win_render.cpp warm_make) goes on beside the tree. 1: there (made now or before); 0: not here (an
+// embedded run's: the program that embeds it has the windows).
+static WCHAR *first_title;
+static int win_make_first(moonbit_string_t title) {
+  if (embed_mode) return 0;
+  if (hwnd) return 1;
+  if (!mb_cb.frame) mb_cb = (mb_callbacks){no_frame, no_pointer, no_wheel, no_key, no_text};
   // (an app's console is attached in win_life.h life_begin; single-instance/identity/logs run there by
   // default, or here when MBUI_SINGLE_INSTANCE=gui defers GUI lifecycle past CLI argument handling)
   life_ensure_started();
@@ -2515,11 +2528,13 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   wc.hIconSm = own_icon(GetSystemMetrics(SM_CXSMICON));
   wc.lpszClassName = cls;
   RegisterClassExW(&wc);
-  int n = Moonbit_array_length(title);
+  int n = title ? Moonbit_array_length(title) : 0;
   WCHAR *given = (WCHAR *)calloc((size_t)n + 1, sizeof(WCHAR));
-  memcpy(given, title, (size_t)n * sizeof(WCHAR));
+  if (n) memcpy(given, title, (size_t)n * sizeof(WCHAR));
   // (the app's name, as its identity says it, where it has one: what its taskbar button and Alt+Tab show)
-  const WCHAR *t = app_name(given);
+  first_title = _wcsdup(app_name(given));
+  free(given);
+  const WCHAR *t = first_title;
   DWORD style = WS_OVERLAPPEDWINDOW;
   // MBUI_WIN=<w>x<h>: the client area's size in points (a phone's, for the narrow layouts); else the app's own
   // (@hostapi.window_setup); 900 x 720 by default
@@ -2547,23 +2562,50 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   // (SWP_FRAMECHANGED: its frame asked for again, an inset window's without the title bar: WM_NCCALCSIZE)
   SetWindowPos(hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED);
   ImmAssociateContextEx(hwnd, NULL, 0);  // no input method until an editor has focus
-  // (where it was last left, an app's: win_life.h place_put_back)
-  int show = place_put_back();
+  // (where it was last left, an app's: win_life.h place_put_back; how to show it, kept for mb_host_run)
+  first_show = place_put_back();
   // apply deferred window centering and hidden startup state
   if (window_center_pending) {
     window_center_pending = 0;
     center_hwnd(hwnd);
   }
+  mb_start_mark("window made");
+  return 1;
+}
+
+// The first window's renderer (D3D11, its swap chain, the composition its views are put in), made once: as it shows
+// (mb_host_run), or sooner where the tree being built opens a view (win_views.cpp: mb_app_render_first). 0: no window
+// yet, or none could be made.
+static int win_render_first(void) {
+  if (render_ready) return 1;
+  if (!hwnd || embed_mode) return 0;
   if (!mb_render_init(hwnd)) exit(1);
   render_ready = 1;
   if (setup_backdrop != 0) win_apply_backdrop(0, setup_backdrop);
+  mb_start_mark("renderer made");
+  return 1;
+}
+int mb_app_render_first(void) { return win_render_first(); }
+
+void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer_fn,
+                 mb_wheel_fn wheel_fn, mb_key_fn key, mb_text_fn text) {
+  mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
+  win_loop_tid = GetCurrentThreadId();
+  // (hotkeys set on another thread before this loop began: their window's messages pumped by none, so never fired)
+  if (hk_hwnd && GetWindowThreadProcessId(hk_hwnd, NULL) != win_loop_tid)
+    fprintf(stderr, "win: hotkeys were set on a thread other than the app's: they will not fire\n");
+  script = getenv("MBUI_SCRIPT");
+  shot_dir = _wgetenv(L"MBUI_SHOT_DIR");
+  // (made already where the app said window_make before its tree; else here, as a run that did not)
+  win_make_first(title);
+  win_render_first();
   // (held: out of sight till the app shows it, mb_host_window_show; shown at once where DWM cannot cloak it)
   if (window_held && !window_shown && !cloak(hwnd, TRUE)) window_shown = 1;
-  if (!window_hidden) ShowWindow(hwnd, show);
-  life_start(t);
+  if (!window_hidden) ShowWindow(hwnd, first_show);
+  mb_start_mark(window_hidden || (window_held && !window_shown) ? "kept out of sight" : "shown");
+  life_start(first_title);
   auto_launch_heal();
   drop_start(0);
-  free(given);
   ws->want_frame = 1;
   wake_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                       TIMER_MODIFY_STATE | SYNCHRONIZE);
@@ -3769,6 +3811,18 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     // (the app run again: @hostapi.relaunch, win_life.h)
     case 14:
       return relaunch();
+    // the first window made, out of sight, before the app's tree (@hostapi.window_make: `what` its title); whether it is
+    // there (@hostapi.window_ready); a stage of the start said (@hostapi.start_mark, MBUI_START_MARKS)
+    case 15:
+      return win_make_first(what);
+    case 16:
+      return hwnd != NULL && !embed_mode;
+    case 17: {
+      char *u = what ? utf8_of(what, Moonbit_array_length(what)) : NULL;
+      mb_start_mark(u ? u : "");
+      free(u);
+      return 1;
+    }
     default: return 0;
   }
 }
@@ -4148,6 +4202,11 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   // (a window held whose frame this is: shown once the compositor has it, held_shown_now)
   int must_present = mb_win_must_present(ws->held, orig_wid == 0, win0_reveal, window_to_show, window_shown);
   int presented = mb_render_present_opts(buf, count, r, g, b, must_present);
+  static int presented_first;
+  if (presented && !presented_first && orig_wid == 0) {
+    presented_first = 1;
+    mb_start_mark("first frame presented");
+  }
   // Guard against re-entrant detach/reopen inside the texture-ready callback so
   // bookkeeping is never written onto slot 0 or a newly created surface.
   if (orig_wid < 0 || orig_wid >= MB_WINS ||

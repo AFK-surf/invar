@@ -323,6 +323,11 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
   }
   if v.id == 0 {
     v.state.set(-1)
+    // (opened before the app's first window was made, on a host whose views need it: said so, not taken for a host
+    // with no views; ui::run makes it first, hostapi::window_make)
+    if v.refused == "" && !hostapi::window_ready() {
+      v.refused = "opened before the app's window was made (hostapi::window_make)"
+    }
     // (a browser's address allowed here, but no view of the host's: none on this host, or the host refused it)
     if kind == 5 && v.refused == "" {
       v.refused = "no browser view on this host"
