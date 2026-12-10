@@ -235,6 +235,8 @@ void mb_render_target(int pw, int ph, double w, double h, double scale) {
   GLint fb = 0;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fb);
   target_fb = (GLuint)fb;
+  // (whatever GTK draws into, told each frame: framebuffer 0 checked as it is drawn into, as an area's is)
+  gl_surface_told();
   fb_w = pw;
   fb_h = ph;
   cur_w = w;

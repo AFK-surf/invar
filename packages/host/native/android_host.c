@@ -593,6 +593,8 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_colourAtlasTexture(JNIEnv *env, jcl
 JNIEXPORT void JNICALL Java_dev_invar_Native_resize(JNIEnv *env, jclass c, jint w, jint h) {
   fb_w = w;
   fb_h = h;
+  // (a surface made again or changed, the context kept: its framebuffer checked anew as the next frame is drawn)
+  gl_surface_told();
 }
 
 // Over another app (OverActivity: Native.overOther): what the app does not paint stays clear, the app under it shows.

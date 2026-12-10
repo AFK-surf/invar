@@ -80,6 +80,28 @@ static void feedback_seen(void) {
 
 static int vbo_uploads;
 static size_t vbo_upload_bytes;
+
+// How each render pass (a draw framebuffer bound in place of another) begins, by what kind of framebuffer it is: a
+// tiler (TBDR) loads what the attachment held into its tiles unless the pass begins with a discard
+// (glInvalidateFramebuffer) or a clear. PASS_OPS on: counted (chat_scroll_profile).
+enum { PC_TARGET, PC_CANVAS, PC_LV0, PC_LV, PC_SLOT, PC_AD, PC_AD_PEAK, PC_BL_PY, PC_VEIL, PC_OTHER, PC_N };
+enum { PO_LOAD, PO_DISCARD, PO_CLEAR_FULL, PO_CLEAR_PART, PO_N };
+static const char *const pc_names[PC_N] = {"target", "canvas", "lv0", "lv1-4", "slot", "ad_fb", "ad_peak_fb", "bl_py",
+                                           "veil_fb", "other"};
+static int pass_ops_on;
+static int pass_ops[PC_N][PO_N];
+static int pass_pending;
+static GLuint pass_fb;
+static int pass_cat(GLuint fb);
+static void pass_open(GLuint fb) {
+  pass_pending = 1;
+  pass_fb = fb;
+}
+static void pass_first(int op) {
+  if (!pass_pending) return;
+  pass_pending = 0;
+  if (pass_ops_on) pass_ops[pass_cat(pass_fb)][op]++;
+}
 static int fb_blits;
 static int fb_binds;
 static int target_fb_resolves;
@@ -97,6 +119,7 @@ static void checked_buffer_data(GLenum target, GLsizeiptr size, const void *data
 static void checked_bind_fb(GLenum target, GLuint fb) {
   fb_binds++;
   if (target == GL_FRAMEBUFFER || target == GL_DRAW_FRAMEBUFFER) {
+    if (fb != current_draw_fb) pass_open(fb);
     if (tracked_target_fb && current_draw_fb == tracked_target_fb && fb != tracked_target_fb) {
       target_fb_resolves++;
     }
@@ -108,10 +131,14 @@ static void checked_bind_fb(GLenum target, GLuint fb) {
 static void checked_blit_fb(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GLint dx1, GLint dy1,
                             GLbitfield mask, GLenum filter) {
   fb_blits++;
+  pass_first(PO_LOAD);
   epoxy_glBlitFramebuffer(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, filter);
 }
 
+static int plain_draws;
 static void checked_draw_arrays(GLenum mode, GLint first, GLsizei count) {
+  plain_draws++;
+  pass_first(PO_LOAD);
   feedback_seen();
   epoxy_glDrawArrays(mode, first, count);
 }
@@ -119,6 +146,7 @@ static void checked_draw_arrays(GLenum mode, GLint first, GLsizei count) {
 static int instanced_draws;
 static void checked_draw_arrays_instanced(GLenum mode, GLint first, GLsizei count, GLsizei n) {
   instanced_draws++;
+  pass_first(PO_LOAD);
   feedback_seen();
   epoxy_glDrawArraysInstanced(mode, first, count, n);
 }
@@ -201,6 +229,7 @@ static int fb_invalidates_while_scissored;
 static void checked_invalidate_fb(GLenum target, GLsizei numAttachments, const GLenum *attachments) {
   fb_invalidates++;
   if (glIsEnabled(GL_SCISSOR_TEST)) fb_invalidates_while_scissored++;
+  pass_first(PO_DISCARD);
   epoxy_glInvalidateFramebuffer(target, numAttachments, attachments);
 }
 
@@ -212,6 +241,7 @@ static int fb_scratch_clears_unscissored;
 static int fb_scratch_clear_max_w;
 static int fb_scratch_clear_max_h;
 static void checked_clear(GLbitfield mask) {
+  pass_first(glIsEnabled(GL_SCISSOR_TEST) ? PO_CLEAR_PART : PO_CLEAR_FULL);
   if (track_scratch_clears && current_draw_fb != 0 &&
       current_draw_fb != scratch_clear_ignore_fb && current_draw_fb != scratch_clear_ignore_fb2) {
     if (glIsEnabled(GL_SCISSOR_TEST)) {
@@ -286,10 +316,14 @@ static void checked_use_program(GLuint p) {
 #endif
 // Keep the glass-slot byte cap small in this software-llvmpipe test harness so the budget-reuse
 // regression test saturates the cap quickly without rasterizing tens of megabytes of blur passes.
+// (-DMB_GLASS_CACHE_MAX_BYTES=... for chat_scroll_profile's numbers at a phone's cap, 32 MB: no slot made anew a frame)
+#ifndef MB_GLASS_CACHE_MAX_BYTES
 #define MB_GLASS_CACHE_MAX_BYTES ((size_t)4 * 1024 * 1024)
+#endif
 #include "gles_render.h"
 
 int mb_atlas_pages_said;
+
 
 static int failed;
 
@@ -359,6 +393,175 @@ static void reset_counters(GLuint fb) {
   current_draw_fb = fb;
 }
 
+static int pass_cat(GLuint fb) {
+  if (fb == 0 || fb == tracked_target_fb) return PC_TARGET;
+  if (fb == canvas_fb) return PC_CANVAS;
+  if (fb == lv[0].fb) return PC_LV0;
+  for (int j = 1; j < 5; j++)
+    if (fb == lv[j].fb) return PC_LV;
+  for (int i = 0; i < MB_GLASS_SLOTS; i++)
+    if (fb == slots[i].bfb) return PC_SLOT;
+  if (fb == ad_fb[0] || fb == ad_fb[1]) return PC_AD;
+  if (fb == ad_peak_fb) return PC_AD_PEAK;
+  for (int j = 0; j < 5; j++)
+    if (fb == bl_py[j].fb) return PC_BL_PY;
+  if (fb == veil_fb[0] || fb == veil_fb[1]) return PC_VEIL;
+  return PC_OTHER;
+}
+
+static uint64_t fnv64(const unsigned char *p, size_t n) {
+  uint64_t h = 1469598103934665603ull;
+  for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 1099511628211ull;
+  return h;
+}
+
+static double now_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6;
+}
+
+static void liquid_at(float *d, double x, double y, double w, double h, double radius, double tid, double cw, double ch,
+                      int dark) {
+  rect_at(d, x, y, w, h, 6, dark ? 0.16 : 1.0, dark ? 0.16 : 1.0, dark ? 0.17 : 1.0, tid, cw, ch);
+  d[4] = radius;
+  d[6] = 1.15;
+  d[7] = 1.2;
+  d[11] = 0.404;
+  d[12] = 0.25;
+  d[13] = 10.0;
+  d[14] = -1.0;
+  d[21] = 20.0;
+  d[22] = 0.06;
+}
+
+// A phone's chat scrolled (351 x 805 pt @3x, 1053 x 2415 px): 250 bubbles and lines of text, a progressive blur at
+// the top and the foot the full width, two liquid glass capsules at the top, a liquid glass composer at the foot and a
+// jump-to-the-foot capsule floating above it; one message an image under a blur layer (kinds 14, 15: a spoiler).
+// `scroll`: how far the messages have moved up (pt). Returns the count.
+#define CHAT_W 351.0
+#define CHAT_H 805.0
+#define CHAT_MAX 320
+static int chat_scene(float *sc, double scroll, int dark) {
+  int n = 0;
+  const double W = CHAT_W, H = CHAT_H;
+  const double bg = dark ? 0.0 : 1.0;
+  (void)bg;
+  // 50 messages: a bubble and 4 lines of text each (250 instances)
+  double y = 120.0 - scroll;
+  for (int m = 0; m < 50; m++) {
+    int mine = (m % 3) == 1;
+    double bw = 180.0 + (double)((m * 37) % 90), bh = 64.0 + (double)((m * 23) % 40);
+    double bx = mine ? W - 12.0 - bw : 12.0;
+    float *d = sc + n++ * MB_INST;
+    if (mine) rect_at(d, bx, y, bw, bh, 0, 0.0, 0.48, 1.0, 0, W, H);
+    else rect_at(d, bx, y, bw, bh, 0, dark ? 0.15 : 0.91, dark ? 0.15 : 0.91, dark ? 0.16 : 0.93, 0, W, H);
+    d[4] = 18.0;
+    for (int l = 0; l < 4; l++) {
+      double lw = bw - 28.0 - (double)(((m + l) * 13) % 50);
+      float *t = sc + n++ * MB_INST;
+      double ink = mine ? 1.0 : (dark ? 0.92 : 0.08);
+      rect_at(t, bx + 14.0, y + 10.0 + l * 12.5, lw, 9.0, 0, ink, ink, ink, 0, W, H);
+      t[4] = 2.0;
+    }
+    if (m == 7) {
+      float *bl = sc + n++ * MB_INST;
+      rect_at(bl, bx + 14.0, y + 8.0, 140.0, 48.0, 14, 0, 0, 0, 0, W, H);
+      bl[7] = 6.0;
+      rect_at(sc + n++ * MB_INST, bx + 18.0, y + 12.0, 60.0, 40.0, 0, 0.95, 0.55, 0.1, 0, W, H);
+      rect_at(sc + n++ * MB_INST, bx + 84.0, y + 16.0, 64.0, 30.0, 0, 0.1, 0.6, 0.35, 0, W, H);
+      rect_at(sc + n++ * MB_INST, bx + 14.0, y + 8.0, 140.0, 48.0, 15, 0, 0, 0, 0, W, H);
+    }
+    y += bh + 10.0;
+  }
+  // top scroll edge: progressive blur the full width
+  float *d = sc + n++ * MB_INST;
+  rect_at(d, 0, 0, W, 110, 5, dark ? 0.0 : 0.96, dark ? 0.0 : 0.96, dark ? 0.0 : 0.97, -40, W, H);
+  d[6] = 1.0;
+  d[7] = 8.5;
+  d[11] = 0.0;
+  d[15] = 1.0;
+  d[22] = -1.0;
+  d[54] = 110.0;
+  d[55] = 66.0;
+  // two glass capsules at the top: back button, trailing pill group (each with its icon on it)
+  liquid_at(sc + n++ * MB_INST, 16, 54, 44, 44, 22, -41, W, H, dark);
+  rect_at(sc + n++ * MB_INST, 30, 68, 16, 16, 0, dark ? 0.9 : 0.1, dark ? 0.9 : 0.1, dark ? 0.9 : 0.1, 0, W, H);
+  liquid_at(sc + n++ * MB_INST, 247, 54, 88, 44, 22, -42, W, H, dark);
+  rect_at(sc + n++ * MB_INST, 262, 68, 16, 16, 0, dark ? 0.9 : 0.1, dark ? 0.9 : 0.1, dark ? 0.9 : 0.1, 0, W, H);
+  rect_at(sc + n++ * MB_INST, 304, 68, 16, 16, 0, dark ? 0.9 : 0.1, dark ? 0.9 : 0.1, dark ? 0.9 : 0.1, 0, W, H);
+  // foot scroll edge: progressive blur the full width
+  d = sc + n++ * MB_INST;
+  rect_at(d, 0, H - 120, W, 120, 5, dark ? 0.0 : 0.96, dark ? 0.0 : 0.96, dark ? 0.0 : 0.97, -43, W, H);
+  d[6] = 1.0;
+  d[7] = 8.5;
+  d[11] = 0.0;
+  d[15] = 1.0;
+  d[22] = -1.0;
+  d[52] = H - 120;
+  d[53] = 64.0;
+  // jump-to-the-foot capsule floating above the composer, then the composer and what is on it
+  liquid_at(sc + n++ * MB_INST, 155, H - 150, 40, 40, 20, -44, W, H, dark);
+  rect_at(sc + n++ * MB_INST, 167, H - 138, 16, 16, 0, dark ? 0.9 : 0.1, dark ? 0.9 : 0.1, dark ? 0.9 : 0.1, 0, W, H);
+  liquid_at(sc + n++ * MB_INST, 12, H - 92, 327, 48, 24, -45, W, H, dark);
+  rect_at(sc + n++ * MB_INST, 32, H - 76, 140, 14, 0, 0.55, 0.55, 0.58, 0, W, H);
+  rect_at(sc + n++ * MB_INST, 299, H - 84, 32, 32, 0, 0.0, 0.48, 1.0, 0, W, H);
+  return n;
+}
+
+typedef struct {
+  int frames, fb_binds, fb_blits, resolves, blurs, batched, status_checks, invalidates, draws, programs;
+  int ops[PC_N][PO_N];
+  double ms;
+} chat_stats;
+
+static void chat_stats_begin(GLuint target) {
+  reset_counters(target);
+  fb_status_checks = 0;
+  fb_invalidates = 0;
+  plain_draws = 0;
+  instanced_draws = 0;
+  use_program_calls = 0;
+  lookahead_batched = 0;
+  memset(pass_ops, 0, sizeof pass_ops);
+  pass_pending = 0;
+  pass_ops_on = 1;
+}
+
+static void chat_stats_end(chat_stats *st, int frames, int blurs0, double ms) {
+  pass_ops_on = 0;
+  st->frames = frames;
+  st->fb_binds = fb_binds;
+  st->fb_blits = fb_blits;
+  st->resolves = target_fb_resolves;
+  st->blurs = blurs_made - blurs0;
+  st->batched = lookahead_batched;
+  st->status_checks = fb_status_checks;
+  st->invalidates = fb_invalidates;
+  st->draws = plain_draws + instanced_draws;
+  st->programs = use_program_calls;
+  memcpy(st->ops, pass_ops, sizeof pass_ops);
+  st->ms = ms;
+}
+
+static void chat_stats_print(const char *label, const chat_stats *st) {
+  double f = st->frames > 0 ? (double)st->frames : 1.0;
+  printf("gles_render_test: chat_profile %s frames=%d per-frame: fb_binds=%.1f fb_blits=%.1f target_fb_resolves=%.1f "
+         "blurs_made=%.1f lookahead_batched=%.1f glCheckFramebufferStatus=%.1f invalidates=%.1f draws=%.1f "
+         "glUseProgram=%.1f ms=%.2f\n",
+         label, st->frames, st->fb_binds / f, st->fb_blits / f, st->resolves / f, st->blurs / f, st->batched / f,
+         st->status_checks / f, st->invalidates / f, st->draws / f, st->programs / f, st->ms / f);
+  for (int c = 0; c < PC_N; c++) {
+    int tot = 0;
+    for (int o = 0; o < PO_N; o++) tot += st->ops[c][o];
+    if (!tot) continue;
+    printf("gles_render_test: chat_profile %s   passes[%s]=%.1f load=%.1f discard=%.1f clear_full=%.1f "
+           "clear_part=%.1f\n",
+           label, pc_names[c], tot / f, st->ops[c][PO_LOAD] / f, st->ops[c][PO_DISCARD] / f,
+           st->ops[c][PO_CLEAR_FULL] / f, st->ops[c][PO_CLEAR_PART] / f);
+  }
+}
+
 int main(void) {
   EGLDisplay dpy = eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
   if (dpy == EGL_NO_DISPLAY || !eglInitialize(dpy, NULL, NULL)) {
@@ -366,7 +569,9 @@ int main(void) {
     return 1;
   }
   eglBindAPI(EGL_OPENGL_ES_API);
+  // (RGBA 8888 as a phone's window: chat_scroll_profile draws onto a pbuffer of it as framebuffer 0)
   static const EGLint cfg_want[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+                                    EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
                                     EGL_NONE};
   EGLConfig cfg = NULL;
   EGLint ncfg = 0;
@@ -4064,6 +4269,250 @@ int main(void) {
     if (failed == f0) {
       printf("gles_render: bands_border_and_tail_parity ok\n");
     }
+  }
+
+  // A lens (kind 8) wholly outside the one part drawn, bare adaptive words after it (before the next glass) inside it:
+  // the lens drawn all the same (it leaves its backdrop's map set, which the words read, as the frame drawn whole has
+  // it: apple_render.m's guard, #824), the part the same to the byte as the frame drawn whole.
+  {
+    int f0 = failed;
+    fb_w = 300;
+    fb_h = 600;
+    cur_w = 150.0;
+    cur_h = 300.0;
+    cur_scale = 2.0;
+    offscreen = 0;
+    target_fb = test_fb;
+    canvas_lost();
+    glass_forget();
+    gl_adaptive_reset();
+    {
+      unsigned char cover[16 * 16];
+      memset(cover, 255, sizeof cover);
+      glActiveTexture(GL_TEXTURE0);
+      glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
+      gl_atlas_sub(0, 0, 0, 16, 16, cover);
+    }
+    float sc[(8 + MB_VEIL_MAX) * MB_INST];
+    int n = 0;
+    rect_at(sc + n++ * MB_INST, 0, 0, 150, 300, 0, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
+    rect_at(sc + n++ * MB_INST, 0, 180, 150, 120, 0, 0.96, 0.97, 0.99, 0, 150.0, 300.0);
+    // (as many bare words before as there are states to hold them over time: those after the lens read what is
+    // behind them each frame, through the backdrop's map)
+    for (int i = 0; i < MB_VEIL_MAX; i++) {
+      double x = 4.0 + 16.0 * (i % 8), y = 112.0 + 16.0 * (i / 8);
+      rect_at(sc + n * MB_INST, x, y, 12, 12, 7, 0.10, 0.10, 0.12, 0, 150.0, 300.0);
+      sc[n * MB_INST + 6] = 20.0 + i;
+      sc[n * MB_INST + 14] = 16.0;
+      sc[n * MB_INST + 15] = 16.0;
+      sc[n * MB_INST + 21] = (float)(x + 6.0);
+      sc[n * MB_INST + 22] = (float)(y + 6.0);
+      sc[n * MB_INST + 23] = -(6.0 * 4096.0 + 6.0);
+      n++;
+    }
+    rect_at(sc + n * MB_INST, 100, 20, 40, 30, 6, 1.0, 1.0, 1.0, -2, 150.0, 300.0);  // a liquid capsule
+    sc[n * MB_INST + 4] = 15.0;
+    sc[n * MB_INST + 6] = 1.0;
+    sc[n * MB_INST + 7] = 2.0;
+    sc[n * MB_INST + 11] = 0.404;
+    sc[n * MB_INST + 15] = 1.0;
+    sc[n * MB_INST + 21] = 4.0;
+    n++;
+    rect_at(sc + n * MB_INST, 4, 70, 60, 40, 8, 1.0, 1.0, 1.0, 0, 150.0, 300.0);  // a lens, far above the part
+    sc[n * MB_INST + 4] = 12.0;
+    sc[n * MB_INST + 7] = 3.0;
+    sc[n * MB_INST + 11] = 1.0;
+    sc[n * MB_INST + 12] = 1.0;
+    sc[n * MB_INST + 15] = 1.0;
+    n++;
+    rect_at(sc + n++ * MB_INST, 14, 80, 20, 20, 0, 0.05, 0.05, 0.05, 0, 150.0, 300.0);  // its child
+    int words = n;
+    rect_at(sc + n * MB_INST, 60, 230, 16, 16, 7, 0.10, 0.10, 0.12, 0, 150.0, 300.0);  // bare adaptive words
+    sc[n * MB_INST + 6] = 9.0;
+    sc[n * MB_INST + 12] = 0.0;
+    sc[n * MB_INST + 13] = 0.0;
+    sc[n * MB_INST + 14] = 16.0;
+    sc[n * MB_INST + 15] = 16.0;
+    sc[n * MB_INST + 21] = 68.0;
+    sc[n * MB_INST + 22] = 238.0;
+    sc[n * MB_INST + 23] = -(8.0 * 4096.0 + 8.0);
+    n++;
+    rect_at(sc + n++ * MB_INST, 100, 260, 20, 20, 0, 0.9, 0.1, 0.1, 0, 150.0, 300.0);
+    for (int k = 0; k < 4; k++) gl_present(sc, n, 1.0, 1.0, 1.0);
+    int same = 1;
+    for (int k = 0; k < 3; k++) {
+      sc[(n - 1) * MB_INST + 9] = (float)(0.1 + 0.2 * k);
+      gl_dirty_add(54, 224, 70, 60);
+      gl_present(sc, n, 1.0, 1.0, 1.0);
+      CHECK(canvas_ok == 1);
+      same &= surface_as_fresh(test_fb);
+    }
+    CHECK(same);
+    (void)words;
+    CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+    if (failed == f0) printf("gles_render: lens_cull_keeps_adaptive_ink ok\n");
+  }
+
+  // chat_scroll_profile: a phone's chat (351 x 805 pt @3x, 1053 x 2415 px) scrolled whole frame after frame, then
+  // still with 3 small parts changed a frame, light and dark, drawn into a framebuffer of its own and onto the surface
+  // itself (framebuffer 0: an RGBA 8888 pbuffer standing in for the window). What each frame costs is printed: the
+  // framebuffers bound, blits, target resolves, blurs, completeness checks, draws, programs, and how each render pass
+  // begins by its framebuffer (a tiler loads what the attachment held unless the pass begins with a discard or a
+  // clear); `frames_hash` hashes each target's frames, so two builds compare to the byte. Locked: framebuffer 0 never
+  // checked for completeness frame after frame (the surface's own: told as it is made or resized), the canvas shown
+  // onto it without loading it, every capture into lv[0] and every dark glass's peak row begun without a load.
+  // GLES_CHAT_PROFILE=1: the long run (light and dark, 24 frames scrolled and 12 still).
+  {
+    int f0 = failed;
+    double profile_t0 = now_ms();
+    const int PW = 1053, PH = 2415;
+    int save_fb_w = fb_w, save_fb_h = fb_h, save_off = offscreen;
+    double save_w = cur_w, save_h = cur_h, save_sc = cur_scale;
+    GLuint save_target = target_fb;
+    static const EGLint pb_attrs[] = {EGL_WIDTH, 1053, EGL_HEIGHT, 2415, EGL_NONE};
+    EGLSurface pb = ncfg > 0 ? eglCreatePbufferSurface(dpy, cfg, pb_attrs) : EGL_NO_SURFACE;
+    CHECK(pb != EGL_NO_SURFACE);
+    if (pb != EGL_NO_SURFACE && eglMakeCurrent(dpy, pb, pb, ctx)) {
+      GLuint own_tex = 0, own_fb = 0;
+      glGenTextures(1, &own_tex);
+      glBindTexture(GL_TEXTURE_2D, own_tex);
+      glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, PW, PH);
+      glGenFramebuffers(1, &own_fb);
+      glBindFramebuffer(GL_FRAMEBUFFER, own_fb);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, own_tex, 0);
+      CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+      static float sc[CHAT_MAX * MB_INST];
+      int long_run = getenv("GLES_CHAT_PROFILE") != NULL;
+      const int WARM = long_run ? 3 : 2, SCROLL = long_run ? 24 : 2, PARTS = long_run ? 12 : 2;
+      const int FRAMES = WARM + SCROLL + PARTS;
+      size_t bytes = (size_t)PW * PH * 4;
+      unsigned char **kept = calloc((size_t)FRAMES, sizeof *kept);
+      uLongf *kept_n = calloc((size_t)FRAMES, sizeof *kept_n);
+      unsigned char *was = malloc(bytes);
+      // (light and dark in the long run; dark alone in CI: it draws all light does, and the dark glass's peak pass)
+      for (int dark = long_run ? 0 : 1; dark < 2; dark++) {
+        const char *lab = dark ? "dark" : "light";
+        int diff_frames = 0, diff_max = 0;
+        long diff_bytes = 0;
+        // [0]: a framebuffer of its own (frames kept), [1]: framebuffer 0 (the surface: compared with them)
+        for (int t = 0; t < 2; t++) {
+          GLuint fb = t == 0 ? own_fb : 0;
+          offscreen = 0;
+          fb_w = PW;
+          fb_h = PH;
+          cur_w = CHAT_W;
+          cur_h = CHAT_H;
+          cur_scale = 3.0;
+          target_fb = fb;
+          glass_free();
+          gl_adaptive_reset();
+          mb_render_trim();
+          dirty_told = dirty_whole = dirty_n = 0;
+          double bgc = dark ? 0.0 : 1.0;
+          uint64_t frames_hash = 1469598103934665603ull;
+          chat_stats st_scroll, st_parts;
+          int b0 = 0;
+          double ms = 0.0, scroll = 0.0;
+          for (int fi = 0; fi < FRAMES; fi++) {
+            int n = chat_scene(sc, scroll, dark);
+            if (fi >= WARM + SCROLL) {
+              // still: a line of text, the composer's placeholder and the jump icon changed
+              float v = (float)(0.2 + 0.05 * (fi % 4));
+              float *line = sc + (5 * 5 + 2) * MB_INST;  // (message 5's second line)
+              line[8] = v;
+              sc[(n - 2) * MB_INST + 9] = v;
+              sc[(n - 4) * MB_INST + 10] = v;
+              gl_dirty_add(line[0], line[1], line[2], line[3]);
+              gl_dirty_add(32, CHAT_H - 76, 140, 14);
+              gl_dirty_add(167, CHAT_H - 138, 16, 16);
+            } else if (fi >= WARM) {
+              // scrolled: what the app says changed is all of it
+              gl_dirty_add(0, 0, CHAT_W, CHAT_H);
+            }
+            if (fi == WARM || fi == WARM + SCROLL) {
+              if (fi == WARM + SCROLL) chat_stats_end(&st_scroll, SCROLL, b0, ms);
+              chat_stats_begin(fb);
+              b0 = blurs_made;
+              ms = 0.0;
+            }
+            // (each frame's passes from the first bind on, as a frame begins with none bound)
+            current_draw_fb = (GLuint)-1;
+            pass_pending = 0;
+            double t0 = now_ms();
+            gl_present(sc, n, bgc, bgc, bgc);
+            glFinish();
+            ms += now_ms() - t0;
+            int on = pass_ops_on;
+            pass_ops_on = 0;
+            unsigned char *px = pixels_of_fb(fb);
+            uint64_t h = fnv64(px, bytes);
+            frames_hash = (frames_hash ^ h) * 1099511628211ull;
+            if (t == 0) {
+              uLongf zn = compressBound((uLong)bytes);
+              kept[fi] = malloc(zn);
+              CHECK(compress2(kept[fi], &zn, px, (uLong)bytes, 1) == Z_OK);
+              kept_n[fi] = zn;
+            } else {
+              uLongf un = (uLongf)bytes;
+              CHECK(uncompress(was, &un, kept[fi], kept_n[fi]) == Z_OK && un == bytes);
+              if (memcmp(was, px, bytes) != 0) {
+                diff_frames++;
+                for (size_t q = 0; q < bytes; q++) {
+                  int d = abs((int)was[q] - (int)px[q]);
+                  if (d) diff_bytes++;
+                  if (d > diff_max) diff_max = d;
+                }
+              }
+              free(kept[fi]);
+              kept[fi] = NULL;
+            }
+            free(px);
+            glBindFramebuffer(GL_FRAMEBUFFER, fb);
+            pass_ops_on = on;
+            if (fi < WARM + SCROLL) scroll += 9.7;
+          }
+          chat_stats_end(&st_parts, PARTS, b0, ms);
+          CHECK(canvas_fb != 0 && canvas_ok == 1);
+          CHECK(surface_as_fresh(fb));
+          char l[64];
+          snprintf(l, sizeof l, "%s scroll %s", lab, t == 0 ? "fbo" : "fb0");
+          chat_stats_print(l, &st_scroll);
+          snprintf(l, sizeof l, "%s 3-rect %s", lab, t == 0 ? "fbo" : "fb0");
+          chat_stats_print(l, &st_parts);
+          printf("gles_render_test: chat_profile %s %s frames=%d frames_hash=%016llx\n", lab, t == 0 ? "fbo" : "fb0",
+                 FRAMES, (unsigned long long)frames_hash);
+          if (t == 1) {
+            // framebuffer 0: never checked for completeness frame after frame; the canvas shown onto it whole without
+            // a load
+            CHECK(st_scroll.status_checks == 0 && st_parts.status_checks <= 1);  // (1: the canvas made, once)
+            CHECK(st_parts.ops[PC_TARGET][PO_LOAD] == 0 && st_parts.ops[PC_TARGET][PO_DISCARD] == PARTS);
+          }
+          // every capture into lv[0] begun without a load (cleared within the capture first: #605's way)
+          CHECK(st_scroll.ops[PC_LV0][PO_LOAD] == 0 && st_parts.ops[PC_LV0][PO_LOAD] == 0);
+          CHECK(st_scroll.ops[PC_AD_PEAK][PO_LOAD] == 0 && st_parts.ops[PC_AD_PEAK][PO_LOAD] == 0);
+        }
+        // The same frames on framebuffer 0 as in a framebuffer of its own: llvmpipe draws a pbuffer (B8G8R8A8) and an
+        // RGBA8 texture each its own way, at most a step of 1 apart in a few pixels (as before this test was written).
+        printf("gles_render_test: chat_profile %s fb0_vs_fbo diff_frames=%d diff_bytes=%ld max_diff=%d\n", lab,
+               diff_frames, diff_bytes, diff_max);
+        CHECK(diff_max <= 1 && diff_bytes <= (long)(bytes / 1000));
+      }
+      free(was);
+      free(kept_n);
+      free(kept);
+      CHECK(feedback_loops == 0);
+      CHECK(glGetError() == GL_NO_ERROR);
+      glass_free();
+      mb_render_trim();
+      glDeleteFramebuffers(1, &own_fb);
+      glDeleteTextures(1, &own_tex);
+      eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx);
+    }
+    if (pb != EGL_NO_SURFACE) eglDestroySurface(dpy, pb);
+    fb_w = save_fb_w; fb_h = save_fb_h; cur_w = save_w; cur_h = save_h; cur_scale = save_sc; target_fb = save_target;
+    offscreen = save_off;
+    glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+    if (failed == f0) printf("gles_render: chat_scroll_profile ok (%.0f ms)\n", now_ms() - profile_t0);
   }
 
   glass_free();
