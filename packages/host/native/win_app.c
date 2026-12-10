@@ -5076,19 +5076,18 @@ int32_t mb_host_window_inset(void) { return ws->inset && !ws->full_screen; }
 // monitor's whole rectangle (the taskbar's too); back to its place, its styles and its frame as they were.
 // What the app said of its first window before it was made, done as it is shown (first_said_done, mb_host_run): full
 // screen, minimized or zoomed or closed (window_act), its tip over a box.
-static int first_full_screen;
-static int first_act;
+static mb_first_said first_said;
 static char *first_tip;
 static int64_t first_tip_len;
 static double first_tip_box[4];
 static int first_held(void) { return !hwnd && first_promised && !embed_mode && win_active == 0; }
 int32_t mb_host_full_screen(void) {
-  if (first_held()) return first_full_screen;
+  if (first_held()) return first_said.full_screen;
   return ws->h && ws->full_screen ? 1 : 0;
 }
 void mb_host_set_full_screen(int32_t on) {
   if (first_held()) {
-    first_full_screen = on != 0;
+    first_said.full_screen = on != 0;
     return;
   }
   HWND h = ws->h;
@@ -5138,7 +5137,7 @@ double mb_host_window_corner(void) {
     if (get && get(&v) == 0) build = (int)v.dwBuildNumber;
   }
   // (the first window not made yet: as it is to be shown, not zoomed, full screen as said)
-  if (first_held()) return build < 22000 || first_full_screen || first_act == 2 ? 0 : 8;
+  if (first_held()) return build < 22000 || first_said.full_screen || first_said.act == 2 ? 0 : 8;
   if (build < 22000 || !ws->h || IsZoomed(ws->h) || ws->full_screen) return 0;
   return 8;
 }
@@ -5186,7 +5185,7 @@ void mb_host_window_drag(void) {
 // closed as its close button closes it (put away to the notification area: win_life.h).
 void mb_host_window_act(int32_t what) {
   if (first_held()) {
-    if (what >= 1 && what <= 3) first_act = what == 2 && first_act == 2 ? 0 : what;
+    mb_first_said_act(&first_said, what);
     return;
   }
   if (!ws->h) return;
@@ -5198,7 +5197,7 @@ void mb_host_window_act(int32_t what) {
 
 // Whether the window is maximized now (@hostapi.window_zoomed).
 int32_t mb_host_window_zoomed(void) {
-  if (first_held()) return first_act == 2;
+  if (first_held()) return first_said.act == 2;
   return ws->h && IsZoomed(ws->h) ? 1 : 0;
 }
 
@@ -5274,6 +5273,7 @@ void mb_host_system_tip(const char *text, int64_t len, double x, double y, doubl
       first_tip_len = len;
     }
     first_tip_box[0] = x, first_tip_box[1] = y, first_tip_box[2] = w, first_tip_box[3] = h;
+    first_said.tip = 1;
     return;
   }
   if (!ws->h) return;
@@ -5282,13 +5282,16 @@ void mb_host_system_tip(const char *text, int64_t len, double x, double y, doubl
 
 // What the app said of its first window before it was made (first_held), done as it is shown (mb_host_run).
 static void first_said_done(void) {
-  if (first_full_screen) mb_host_set_full_screen(1);
-  if (first_act) mb_host_window_act(first_act);
-  if (first_tip) mb_host_system_tip(first_tip, first_tip_len, first_tip_box[0], first_tip_box[1], first_tip_box[2],
-                                    first_tip_box[3]);
+  int due[3], n = mb_first_said_due(&first_said, due);
+  for (int k = 0; k < n; k++) {
+    if (due[k] == MB_FIRST_DUE_FULL_SCREEN) mb_host_set_full_screen(1);
+    else if (due[k] == MB_FIRST_DUE_ACT) mb_host_window_act(first_said.act);
+    else mb_host_system_tip(first_tip, first_tip_len, first_tip_box[0], first_tip_box[1], first_tip_box[2],
+                            first_tip_box[3]);
+  }
   free(first_tip);
   first_tip = NULL;
-  first_act = first_full_screen = 0;
+  memset(&first_said, 0, sizeof first_said);
 }
 
 // Windows' transparency effects (Settings > Personalization > Colors) turned off: glass drawn solid.

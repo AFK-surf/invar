@@ -54,4 +54,24 @@ static inline int mb_first_need(int made, int promised, int on_app_thread) {
   return MB_FIRST_MAKE;
 }
 
+// What the app says of its first window before it is made (win_app.c first_held), done as it is shown (first_said_done),
+// in this order: full screen, then minimized / zoomed / closed (window_act's 1 / 2 / 3: a zoom said twice undone), then
+// its tip over a box.
+typedef struct {
+  int full_screen, act, tip;
+} mb_first_said;
+enum { MB_FIRST_DUE_FULL_SCREEN = 1, MB_FIRST_DUE_ACT = 2, MB_FIRST_DUE_TIP = 3 };
+static inline void mb_first_said_act(mb_first_said *s, int what) {
+  if (what < 1 || what > 3) return;
+  s->act = what == 2 && s->act == 2 ? 0 : what;
+}
+// What is due as it is shown, in order (`out` room for 3). The count.
+static inline int mb_first_said_due(const mb_first_said *s, int *out) {
+  int n = 0;
+  if (s->full_screen) out[n++] = MB_FIRST_DUE_FULL_SCREEN;
+  if (s->act) out[n++] = MB_FIRST_DUE_ACT;
+  if (s->tip) out[n++] = MB_FIRST_DUE_TIP;
+  return n;
+}
+
 #endif

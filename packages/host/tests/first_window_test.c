@@ -42,6 +42,25 @@ int main(void) {
   CHECK(mb_first_need(0, 1, 0) == MB_FIRST_REFUSE);
   CHECK(mb_first_need(0, 0, 1) == MB_FIRST_REFUSE);
 
+  // what is said of the window before it is made: done as it is shown, in order, none lost
+  mb_first_said said = {0, 0, 0};
+  int due[3] = {0, 0, 0};
+  CHECK(mb_first_said_due(&said, due) == 0);
+  said.full_screen = 1;
+  mb_first_said_act(&said, 1);
+  said.tip = 1;
+  CHECK(mb_first_said_due(&said, due) == 3);
+  CHECK(due[0] == MB_FIRST_DUE_FULL_SCREEN && due[1] == MB_FIRST_DUE_ACT && due[2] == MB_FIRST_DUE_TIP);
+  CHECK(said.act == 1);
+  mb_first_said_act(&said, 2);
+  CHECK(said.act == 2);  // zoomed, said after minimized: the last said
+  mb_first_said_act(&said, 2);
+  CHECK(said.act == 0);  // a zoom said twice: undone, as on a window there
+  mb_first_said_act(&said, 3);
+  CHECK(said.act == 3);  // closed as it is shown
+  mb_first_said_act(&said, 9);
+  CHECK(said.act == 3);  // none such: nothing
+
   if (failures) return 1;
   printf("first_window_test: ok\n");
   return 0;
