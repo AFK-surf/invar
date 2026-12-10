@@ -175,6 +175,9 @@ typedef struct WinSlot {
   // transparent borderless child window (win_open clear), floating panel mode, overlay level, resign step-down, click-through, and app-managed visibility/cloak override
   int clear, panel, borderless, desired_level, step_down_on_resign, no_activate, ignores_mouse, layered_by_ignores,
       hidden_by_app, keep_cloaked;
+  // the app closed it (mb_host_windows op 3): its tree let go of already, out of sight at once (cloaked), drawn and
+  // presented no more, till its WM_CLOSE is taken and it is destroyed (win_slot_fresh clears it)
+  int closing;
   // External-process foreground HWND captured before focusing a floating panel, restored on hide/close if panel still owns focus.
   HWND restore_fg;
   // created with WS_EX_NOREDIRECTIONBITMAP (no GDI redirection bitmap; DWM backdrop needs no -1 frame extension)
@@ -553,6 +556,11 @@ static void frame_counted(void) {
 }
 
 static void draw_frame(void) {
+  // (a window the app closed: nothing of it drawn or presented, nor waited for, as its WM_CLOSE comes)
+  if (ws->closing) {
+    ws->want_frame = 0;
+    return;
+  }
   int pw = 0, ph = 0;
   int visible = 0, iconic = 0;
   if (ws->is_embedded_texture) {
@@ -739,7 +747,7 @@ void mb_host_set_window_close(mb_window_close_fn f) { window_close_cb = f; }
 static void held_shown_now(void) {
   for (int k = 1; k < MB_WINS; k++) {
     WinSlot *w = &win_slots[k];
-    if (!w->h || w->held != 2) continue;
+    if (!w->h || w->held != 2 || w->closing) continue;
     w->held = 0;
     if (w->hidden_by_app) {
       ShowWindow(w->h, SW_HIDE);
@@ -777,7 +785,7 @@ static void frames_paced_resize(void) { frames_paced_with(mb_render_pace_resize)
 
 static int any_want_frame(void) {
   for (int k = 0; k < MB_WINS; k++) {
-    if (!win_slot_live(&win_slots[k])) continue;
+    if (!win_slot_live(&win_slots[k]) || win_slots[k].closing) continue;
     if (win_slots[k].want_frame ||
         mb_win_should_step_adaptive(mb_render_adaptive_settling(k), win_slot_away(&win_slots[k])))
       return 1;
@@ -794,7 +802,7 @@ static int frames_round(void) {
     win_slots[k].submitted_this = 0;
   }
   for (int k = 0; k < MB_WINS; k++) {
-    if (!win_slot_live(&win_slots[k])) continue;
+    if (!win_slot_live(&win_slots[k]) || win_slots[k].closing) continue;
     if (win_slots[k].want_frame) {
       any = 1;
       int back = win_active;
@@ -3747,10 +3755,16 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
         return 1;
       }
       return win_take_foreground(h);
-    // (closed after the frame the app asked it in: never in the middle of drawing it)
+    // (closed after the frame the app asked it in: never in the middle of drawing it. Its tree is let go of already
+    // (ui's window_close_inner): it goes out of sight now (cloaked) and is drawn, presented and waited for no more, so
+    // nothing that holds up the frames after (a present, the compositor) keeps it on the screen till WM_CLOSE is taken)
     case 3:
       if (h) {
-        win_restore_external_fg(&win_slots[wid]);
+        WinSlot *s = &win_slots[wid];
+        win_restore_external_fg(s);
+        s->closing = 1;
+        s->want_frame = 0;
+        cloak(h, TRUE);
         PostMessageW(h, WM_CLOSE, 0, 0);
       }
       return 0;
