@@ -42,6 +42,7 @@
 #include <algorithm>
 #include <climits>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -50,6 +51,7 @@
 #include <vector>
 #include "WebView2.h"
 #include "mini_json.h"  // a browser's settings (view_open kind 5)
+#include "cdp_probe_ops.h"  // EXPERIMENT (cdp probe)
 #include "url_parts.h"  // a browser's zones (leave_zones)
 #include "browser_settings.h"  // a browser's settings (view_open kind 5)
 #include "win_cookie_buf.h"    // pre-open/ephemeral cookie buffer & flush policy
@@ -251,6 +253,11 @@ struct View {
   bool shown = false, placed = false;
   bool is_visible = true, suspended = false, suspending = false, muted = false;
   bool loaded = false, failed = false, closed = false, told = false, loading = true;
+  bool probe_off = false;  // EXPERIMENT (cdp probe): kept off the screen whatever the app places (view_tell 99)
+  std::vector<std::wstring> probe_waiting;  // EXPERIMENT (cdp probe): orders told before its web view was made
+  bool probe_out = false;     // EXPERIMENT (cdp probe): its content moved far outside the window, kept visible
+  int probe_retries = 0;      // EXPERIMENT (cdp probe): loads of its start left to try where one fails
+  std::string probe_retry_tag;
   std::string html;    // a page's
   std::wstring start;  // a site's first path; a browser's first address
   std::wstring error;  // a browser's (kind 5): why its last page did not load (empty: none)
@@ -372,6 +379,7 @@ static void said_push(View *v, std::wstring e) {
   v->said_arrived++;
 }
 
+static void cdp_probe(View *v, const std::wstring &text);  // EXPERIMENT (cdp probe)
 static View *find(int vid) {
   auto it = views.find(vid);
   return it == views.end() ? NULL : it->second;
@@ -782,7 +790,7 @@ static bool win_is_visible(int wid) {
 // Whether WebView2 should keep its controller visible: a view on screen in a visible window, or one whose frame or
 // snapshot is being captured.
 static bool should_be_visible(const View *v) {
-  if (v->wid < 0) return false;
+  if (v->wid < 0 || v->probe_off) return false;
   bool on_screen = v->shown && v->placed && win_is_visible(v->wid);
   if (v->snapping || v->still_state == 1) return true;
   return on_screen;
@@ -801,6 +809,7 @@ static bool can_suspend(const View *v) {
 static void resume_view(View *v) {
   if (!v || v->closed || !v->web) return;
   if (v->suspended) {
+    vlog_stdout("CDPPROBE resumed vid=%d", v->vid);  // EXPERIMENT (cdp probe)
     ComPtr<ICoreWebView2_3> w3;
     if (SUCCEEDED(v->web.As(&w3))) w3->Resume();
     v->suspended = false;
@@ -821,6 +830,7 @@ static void maybe_suspend(View *v) {
         view->suspending = false;
         if (SUCCEEDED(r) && ok) {
           view->suspended = true;
+          vlog_stdout("CDPPROBE suspended vid=%d", view->vid);  // EXPERIMENT (cdp probe)
           if (should_be_visible(view) || !can_suspend(view)) resume_view(view);
         } else {
           run_scripts(view);
@@ -889,7 +899,7 @@ static void apply_place(View *v) {
   // pixel off the hole's edge)
   double px0 = round(v->x * s), py0 = round(v->y * s);
   double pw = fmax(0, round((v->x + fmax(0, v->w)) * s) - px0), ph = fmax(0, round((v->y + fmax(0, v->h)) * s) - py0);
-  v->content->SetOffsetX((float)(px0 - bx));
+  v->content->SetOffsetX((float)(px0 - bx + (v->probe_out ? 30000 : 0)));  // EXPERIMENT (cdp probe): probe_out
   v->content->SetOffsetY((float)(py0 - by));
   RECT r = {0, 0, (LONG)pw, (LONG)ph};
   if (v->ctl) v->ctl->put_Bounds(r);
@@ -1283,6 +1293,17 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
   v->progress = 1;
   mb_host_request_frame();
   if (v->closed) return;
+  if (v->probe_retries > 0 || !v->probe_retry_tag.empty()) {  // EXPERIMENT (cdp probe): load_retry
+    vlog_stdout("CDPPROBE %s vid=%d load ok=%d status=%d web_error=%d left=%d", v->probe_retry_tag.c_str(), v->vid,
+                ok ? 1 : 0, code, (int)st, v->probe_retries);
+    if (!ok && code == 0 && v->probe_retries > 0 && v->web) {
+      v->probe_retries--;
+      v->web->Navigate(v->start.c_str());
+    } else {
+      v->probe_retries = 0;
+      v->probe_retry_tag.clear();
+    }
+  }
   if (ok || code > 0) {
     v->there = true;
     if (v->muted && v->web && !v->suspended) {
@@ -1529,6 +1550,8 @@ static void configure_webview_core(View *v) {
             }).Get(),
         &tok);
   }
+  // EXPERIMENT (cdp probe): a browser's page of the probe's own, never the network's
+  if (v->kind == 5) v->web->AddWebResourceRequestedFilter(L"https://probe.invalid/*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
   // (a browser's requests are the web's: none of them the app's to answer; for sites/pages use ICoreWebView2_22's
   // request-source-kinds filter so sandboxed/opaque-origin iframes and workers are intercepted too)
   if (v->kind != 5) {
@@ -1605,6 +1628,14 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
           [vid](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *a) -> HRESULT {
             View *v = find(vid);
             if (v && v->kind != 5) on_request(v, a);
+            // EXPERIMENT (cdp probe): the probe's page, for a browser
+            if (v && v->kind == 5) {
+              static const char page[] =
+                  "<!doctype html><title>probe</title><script>document.cookie='probe_browser=1; path=/; secure';"
+                  "window.__keys='';addEventListener('keydown',function(e){window.__keys+=e.key});"
+                  "</script><body style='background:#ccd'>probe</body>";
+              respond(a, 200, L"Content-Type: text/html; charset=utf-8", page, sizeof page - 1);
+            }
             return S_OK;
           }).Get(),
       &tok);
@@ -1916,6 +1947,10 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
     win_cookie_finish_drain_partition(v->partition);
   }
   vlog("view %d: web view made", vid);
+  // EXPERIMENT (cdp probe): the orders told before it was made
+  std::vector<std::wstring> waiting;
+  waiting.swap(v->probe_waiting);
+  for (auto &t : waiting) cdp_probe(v, t);
 }
 
 // What is done as view `vid`'s web view is made (or is not): made, or let go of where the view closed or its partition
@@ -4260,8 +4295,464 @@ extern "C" moonbit_bytes_t mb_host_view_still(int32_t vid) {
 // What the app tells a view beyond its controls (host_native.pion view_tell): a script for its page, who takes the
 // mouse on it ("through": the canvas, "vertical": the canvas its wheel's upright scroll), a site's settings (WebView2
 // waits on a request's deferral as long as the app takes: no head wait here).
+// ===== EXPERIMENT (exp/win-cdp-probe, never merged): the DevTools protocol through a view, for a probe =====
+// view_tell(vid, 99, json): {"tag":T,"call":METHOD,"params":"<json text>","session":1,"seek":"a,b"} a call (on the
+// view's last attached session where "session"); {"tag":T,"listen":EVENT} a receiver; {"tag":T,"info":1} what it runs
+// in; {"devtools":0|1}; {"state":"a"|"a0"|"b"|"c"|"show"}; {"tag":T,"offthread":METHOD}; {"tag":T,"latency":N}.
+// Every outcome one CDPPROBE line on stdout: counts, HRESULTs and times, no content.
+static double cdp_ms(void) {
+  static LARGE_INTEGER f, t0;
+  LARGE_INTEGER now;
+  if (!f.QuadPart) {
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t0);
+  }
+  QueryPerformanceCounter(&now);
+  return (double)(now.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart;
+}
+static DWORD cdp_ui_tid;
+struct CdpCall {
+  std::string tag, method, seek;
+  int vid = 0, kind = 0;
+  double t0 = 0;
+  bool done = false;
+};
+static std::map<int, CdpCall> cdp_calls;
+static int cdp_next;
+static std::map<int, std::wstring> cdp_sessions;  // vid -> the session its last attach gave
+static std::vector<ComPtr<ICoreWebView2DevToolsProtocolEventReceiver>> cdp_receivers;
+static int count_of(const std::string &s, const char *needle) {
+  int n = 0;
+  for (size_t i = s.find(needle); i != std::string::npos; i = s.find(needle, i + 1)) n++;
+  return n;
+}
+static void cdp_timeout(void *arg) {
+  int id = (int)(intptr_t)arg;
+  auto it = cdp_calls.find(id);
+  if (it == cdp_calls.end() || it->second.done) return;
+  CdpCall &c = it->second;
+  vlog_stdout("CDPPROBE %s vid=%d kind=%d method=%s timeout ms=%.0f", c.tag.c_str(), c.vid, c.kind, c.method.c_str(),
+              cdp_ms() - c.t0);
+  c.done = true;
+}
+static void cdp_result(int id, HRESULT hr, LPCWSTR json) {
+  auto it = cdp_calls.find(id);
+  if (it == cdp_calls.end() || it->second.done) return;
+  CdpCall &c = it->second;
+  c.done = true;
+  std::string r = json ? utf8(json) : std::string();
+  std::string extra;
+  if (!c.seek.empty()) {
+    size_t from = 0;
+    while (from <= c.seek.size()) {
+      size_t comma = c.seek.find(',', from);
+      std::string name = c.seek.substr(from, comma == std::string::npos ? std::string::npos : comma - from);
+      if (!name.empty())
+        extra += " seen_" + name + "=" +
+                 (r.find("\"name\":\"" + name + "\"") != std::string::npos || r.find(name + "=") != std::string::npos
+                      ? "1"
+                      : "0");
+      if (comma == std::string::npos) break;
+      from = comma + 1;
+    }
+    extra += " cookies=" + std::to_string(count_of(r, "\"name\":"));
+  }
+  if (SUCCEEDED(hr) && (c.method == "Runtime.evaluate" || c.method == "Page.createIsolatedWorld")) {
+    // (what it gave: a value, a context; at most 160 bytes, on one line)
+    std::string got = r.substr(0, 160);
+    for (char &ch : got)
+      if (ch == '\n' || ch == '\r' || ch == ' ') ch = '_';
+    extra += " res=" + got;
+  }
+  if (FAILED(hr)) {
+    // (what it said of why: its words alone, at most 200 bytes, on one line)
+    std::string why = r.substr(0, 200);
+    for (char &ch : why)
+      if (ch == '\n' || ch == '\r' || ch == ' ') ch = '_';
+    extra += " err=" + why;
+  }
+  int targets = count_of(r, "\"targetId\"");
+  size_t sp = r.find("\"sessionId\":\"");
+  if (sp != std::string::npos) {
+    size_t a = sp + 13, b = r.find('"', a);
+    if (b != std::string::npos) {
+      std::string sid = r.substr(a, b - a);
+      cdp_sessions[c.vid] = std::wstring(sid.begin(), sid.end());
+      extra += " session=1";
+    }
+  }
+  vlog_stdout("CDPPROBE %s vid=%d kind=%d method=%s hr=0x%08lx ok=%d ms=%.1f len=%zu targets=%d pages=%d others=%d cb_ui=%d%s",
+              c.tag.c_str(), c.vid, c.kind, c.method.c_str(), (unsigned long)hr, SUCCEEDED(hr) ? 1 : 0, cdp_ms() - c.t0,
+              r.size(), targets, count_of(r, "\"type\":\"page\""),
+              targets - count_of(r, "\"type\":\"page\""), GetCurrentThreadId() == cdp_ui_tid ? 1 : 0, extra.c_str());
+}
+static void cdp_call(View *v, const std::string &tag, const std::wstring &method, const std::wstring &params,
+                     bool on_session, const std::string &seek,
+                     std::function<void(HRESULT, double, const std::string &)> after = nullptr) {
+  int id = ++cdp_next;
+  CdpCall &c = cdp_calls[id];
+  c.tag = tag, c.method = utf8(method.c_str()), c.seek = seek, c.vid = v->vid, c.kind = v->kind, c.t0 = cdp_ms();
+  std::thread([id] {
+    Sleep(10000);
+    mb_app_call(cdp_timeout, (void *)(intptr_t)id);
+  }).detach();
+  auto done = Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+      [id, after](HRESULT hr, LPCWSTR json) -> HRESULT {
+        double t0 = cdp_calls.count(id) ? cdp_calls[id].t0 : cdp_ms();
+        cdp_result(id, hr, json);
+        if (after) after(hr, cdp_ms() - t0, json ? utf8(json) : std::string());
+        return S_OK;
+      });
+  HRESULT hr = E_NOINTERFACE;
+  if (on_session) {
+    ComPtr<ICoreWebView2_11> w11;
+    auto it = cdp_sessions.find(v->vid);
+    if (it == cdp_sessions.end()) hr = E_INVALIDARG;
+    else if (SUCCEEDED(v->web.As(&w11)))
+      hr = w11->CallDevToolsProtocolMethodForSession(it->second.c_str(), method.c_str(), params.c_str(), done.Get());
+  } else {
+    hr = v->web->CallDevToolsProtocolMethod(method.c_str(), params.c_str(), done.Get());
+  }
+  if (FAILED(hr)) {
+    c.done = true;
+    vlog_stdout("CDPPROBE %s vid=%d kind=%d method=%s call_hr=0x%08lx ok=0", tag.c_str(), v->vid, v->kind,
+                c.method.c_str(), (unsigned long)hr);
+    if (after) after(hr, 0, std::string());
+  }
+}
+static void cdp_latency(int vid, std::string tag, int left, std::shared_ptr<std::vector<double>> ms) {
+  View *v = find(vid);
+  if (!v || !v->web || left <= 0) {
+    std::vector<double> m = *ms;
+    std::sort(m.begin(), m.end());
+    vlog_stdout("CDPPROBE %s latency n=%zu p50_ms=%.1f max_ms=%.1f", tag.c_str(), m.size(),
+                m.empty() ? -1.0 : m[m.size() / 2], m.empty() ? -1.0 : m.back());
+    return;
+  }
+  cdp_call(v, tag + "-one", L"Runtime.evaluate", L"{\"expression\":\"1+1\"}", false, "",
+           [vid, tag, left, ms](HRESULT hr, double t, const std::string &) {
+             if (SUCCEEDED(hr)) ms->push_back(t);
+             cdp_latency(vid, tag, left - 1, ms);
+           });
+}
+static std::string field_of(const std::string &r, const char *key, size_t from = 0) {
+  std::string k = std::string("\"") + key + "\":\"";
+  size_t a = r.find(k, from);
+  if (a == std::string::npos) return std::string();
+  a += k.size();
+  size_t b = r.find('"', a);
+  return b == std::string::npos ? std::string() : r.substr(a, b - a);
+}
+// (from this view: another target than its own attached to, flattened, and one call made on that session; a target
+// made and closed) each step's line as any call's
+static void cdp_attach_other(View *v, const std::string &tag) {
+  int vid = v->vid;
+  cdp_call(v, tag + "-own", L"Target.getTargetInfo", L"{}", false, "",
+           [vid, tag](HRESULT, double, const std::string &own_r) {
+             View *v = find(vid);
+             if (!v) return;
+             std::string own = field_of(own_r, "targetId");
+             cdp_call(v, tag + "-list", L"Target.getTargets", L"{}", false, "",
+                      [vid, tag, own](HRESULT, double, const std::string &r) {
+                        View *v = find(vid);
+                        if (!v) return;
+                        std::string other;
+                        for (size_t at = r.find("\"targetId\":\""); at != std::string::npos && other.empty();
+                             at = r.find("\"targetId\":\"", at + 1)) {
+                          std::string id = field_of(r, "targetId", at);
+                          if (!id.empty() && id != own) other = id;
+                        }
+                        vlog_stdout("CDPPROBE %s other_target=%d own_known=%d", tag.c_str(), other.empty() ? 0 : 1,
+                                    own.empty() ? 0 : 1);
+                        if (other.empty()) return;
+                        std::wstring params = L"{\"targetId\":\"" + std::wstring(other.begin(), other.end()) +
+                                              L"\",\"flatten\":true}";
+                        cdp_call(v, tag + "-attach", L"Target.attachToTarget", params, false, "",
+                                 [vid, tag](HRESULT, double, const std::string &) {
+                                   View *v = find(vid);
+                                   if (!v || !cdp_sessions.count(vid)) {
+                                     vlog_stdout("CDPPROBE %s-session no-session", tag.c_str());
+                                     return;
+                                   }
+                                   cdp_call(v, tag + "-session", L"Runtime.evaluate", L"{\"expression\":\"1+1\"}",
+                                            true, "");
+                                 });
+                      });
+           });
+}
+static void cdp_create_close(View *v, const std::string &tag) {
+  int vid = v->vid;
+  cdp_call(v, tag + "-create", L"Target.createTarget", L"{\"url\":\"about:blank\"}", false, "",
+           [vid, tag](HRESULT hr, double, const std::string &r) {
+             View *v = find(vid);
+             std::string id = field_of(r, "targetId");
+             if (!v || FAILED(hr) || id.empty()) return;
+             cdp_call(v, tag + "-close", L"Target.closeTarget",
+                      L"{\"targetId\":\"" + std::wstring(id.begin(), id.end()) + L"\"}", false, "");
+           });
+}
+static void cdp_offthread(View *v, const std::string &tag, const std::wstring &method) {
+  ComPtr<ICoreWebView2> raw = v->web;
+  IStream *marshaled = NULL;
+  HRESULT mh = CoMarshalInterThreadInterfaceInStream(IID_ICoreWebView2, v->web.Get(), &marshaled);
+  std::string t = tag;
+  std::wstring m = method;
+  std::thread([raw, marshaled, mh, t, m] {
+    HRESULT ci = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    auto cb = [t](const char *how) {
+      return Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+          [t, how](HRESULT hr, LPCWSTR) -> HRESULT {
+            vlog_stdout("CDPPROBE %s %s completed hr=0x%08lx cb_ui=%d", t.c_str(), how, (unsigned long)hr,
+                        GetCurrentThreadId() == cdp_ui_tid ? 1 : 0);
+            return S_OK;
+          });
+    };
+    HRESULT r1 = raw->CallDevToolsProtocolMethod(m.c_str(), L"{\"expression\":\"1+1\"}", cb("raw").Get());
+    HRESULT r2 = E_FAIL;
+    ComPtr<ICoreWebView2> w;
+    if (SUCCEEDED(mh) && marshaled && SUCCEEDED(CoGetInterfaceAndReleaseStream(marshaled, IID_PPV_ARGS(&w))))
+      r2 = w->CallDevToolsProtocolMethod(m.c_str(), L"{\"expression\":\"1+1\"}", cb("marshaled").Get());
+    vlog_stdout("CDPPROBE %s offthread_raw hr=0x%08lx marshal hr=0x%08lx marshaled hr=0x%08lx", t.c_str(),
+                (unsigned long)r1, (unsigned long)mh, (unsigned long)r2);
+    w.Reset();
+    if (SUCCEEDED(ci)) CoUninitialize();
+  }).detach();
+}
+static void cdp_probe(View *v, const std::wstring &text) {
+  cdp_ui_tid = GetCurrentThreadId();
+  std::string j = utf8(text.c_str());
+  const char *p = j.c_str();
+  jv o;
+  memset(&o, 0, sizeof o);
+  if (!jparse(&p, &o, 0)) {
+    vlog_stdout("CDPPROBE bad-json");
+    return;
+  }
+  const char *tg = cdp_str(&o, "tag");
+  std::string tag = tg ? tg : "-";
+  int op = cdp_op_of(&o);
+  if (!v->web) {
+    // (its web view not made yet: done once it is, in the order told)
+    vlog_stdout("CDPPROBE %s vid=%d op=%s deferred-no-web ms=%.1f", tag.c_str(), v->vid, cdp_op_name(op), cdp_ms());
+    v->probe_waiting.push_back(text);
+  } else if (op == CDP_OP_UNKNOWN) {
+    vlog_stdout("CDPPROBE %s vid=%d op=unknown text=%s", tag.c_str(), v->vid, j.c_str());
+  } else if (op == CDP_OP_CALL) {
+    const char *m = cdp_str(&o, "call");
+    const char *pr = cdp_str(&o, "params"), *sk = cdp_str(&o, "seek");
+    std::string ms(m), ps(pr ? pr : "{}");
+    cdp_call(v, tag, std::wstring(ms.begin(), ms.end()), uri_wide(ps), jnum(&o, "session", 0) != 0, sk ? sk : "");
+  } else if (op == CDP_OP_LISTEN) {
+    const char *ev = cdp_str(&o, "listen");
+    std::string es(ev);
+    std::wstring name(es.begin(), es.end());
+    ComPtr<ICoreWebView2DevToolsProtocolEventReceiver> rc;
+    HRESULT hr = v->web->GetDevToolsProtocolEventReceiver(name.c_str(), &rc);
+    HRESULT h2 = E_FAIL;
+    if (SUCCEEDED(hr) && rc) {
+      int vid = v->vid;
+      auto seen = std::make_shared<int>(0);
+      EventRegistrationToken tok;
+      h2 = rc->add_DevToolsProtocolEventReceived(
+          Callback<ICoreWebView2DevToolsProtocolEventReceivedEventHandler>(
+              [vid, tag, es, seen](ICoreWebView2 *, ICoreWebView2DevToolsProtocolEventReceivedEventArgs *) -> HRESULT {
+                if (++*seen <= 5)
+                  vlog_stdout("CDPPROBE event %s vid=%d name=%s n=%d ms=%.1f", tag.c_str(), vid, es.c_str(), *seen,
+                              cdp_ms());
+                return S_OK;
+              })
+              .Get(),
+          &tok);
+      cdp_receivers.push_back(rc);
+    }
+    vlog_stdout("CDPPROBE %s vid=%d kind=%d listen=%s receiver_hr=0x%08lx add_hr=0x%08lx", tag.c_str(), v->vid, v->kind,
+                es.c_str(), (unsigned long)hr, (unsigned long)h2);
+  } else if (op == CDP_OP_INFO) {
+    UINT32 bpid = 0;
+    v->web->get_BrowserProcessId(&bpid);
+    std::string udf = "-", prof = "-";
+    BOOL inprivate = FALSE;
+    ComPtr<ICoreWebView2_2> w2;
+    ComPtr<ICoreWebView2Environment> e;
+    ComPtr<ICoreWebView2Environment7> e7;
+    LPWSTR f = NULL;
+    if (SUCCEEDED(v->web.As(&w2)) && SUCCEEDED(w2->get_Environment(&e)) && SUCCEEDED(e.As(&e7)) &&
+        SUCCEEDED(e7->get_UserDataFolder(&f)) && f) {
+      unsigned h = 2166136261u;
+      for (const wchar_t *c = f; *c; c++) h = (h ^ (unsigned)towlower(*c)) * 16777619u;
+      char hb[16];
+      snprintf(hb, 16, "%08x", h);
+      udf = hb;
+    }
+    CoTaskMemFree(f);
+    ComPtr<ICoreWebView2_13> w13;
+    ComPtr<ICoreWebView2Profile> pf;
+    LPWSTR pn = NULL;
+    if (SUCCEEDED(v->web.As(&w13)) && SUCCEEDED(w13->get_Profile(&pf)) && pf) {
+      if (SUCCEEDED(pf->get_ProfileName(&pn)) && pn) prof = utf8(pn);
+      pf->get_IsInPrivateModeEnabled(&inprivate);
+    }
+    CoTaskMemFree(pn);
+    vlog_stdout("CDPPROBE %s vid=%d kind=%d bpid=%u udf=%s profile=%s inprivate=%d", tag.c_str(), v->vid, v->kind,
+                bpid, udf.c_str(), prof.c_str(), inprivate ? 1 : 0);
+  } else if (op == CDP_OP_DEVTOOLS) {
+    ComPtr<ICoreWebView2Settings> st;
+    HRESULT hr = v->web->get_Settings(&st);
+    BOOL on = jnum(&o, "devtools", 0) != 0;
+    if (SUCCEEDED(hr)) hr = st->put_AreDevToolsEnabled(on);
+    vlog_stdout("CDPPROBE %s devtools vid=%d on=%d hr=0x%08lx", tag.c_str(), v->vid, on ? 1 : 0, (unsigned long)hr);
+  } else if (op == CDP_OP_STATE || op == CDP_OP_WHERE) {
+    const char *stt = op == CDP_OP_STATE ? cdp_str(&o, "state") : "where";
+    std::string st(stt);
+    HWND hw = (HWND)mb_app_hwnd_of(v->wid >= 0 ? v->wid : 0);
+    static HWND cover = NULL;  // (a window of the probe's own over the app's, topmost, never focused)
+    static RECT was_at = {};
+    if (st == "a") v->probe_off = true;
+    else if (st == "a0") v->probe_off = false;
+    else if (st == "cover" && !cover) {
+      RECT r = {};
+      GetWindowRect(hw, &r);
+      cover = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, r.left,
+                              r.top, r.right - r.left, r.bottom - r.top, NULL, NULL, GetModuleHandleW(NULL), NULL);
+      if (cover) ShowWindow(cover, SW_SHOWNOACTIVATE);
+    } else if (st == "uncover" && cover) {
+      DestroyWindow(cover);
+      cover = NULL;
+    } else if (st == "winoff") {
+      GetWindowRect(hw, &was_at);
+      int right = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+      SetWindowPos(hw, NULL, right + 200, was_at.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    } else if (st == "winon") {
+      SetWindowPos(hw, NULL, was_at.left, was_at.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    } else if (st == "viewout" || st == "viewback") {
+      v->probe_out = st == "viewout";
+      apply_place(v);
+      mb_render_commit();
+    }
+    else if (st == "b") ShowWindow(hw, SW_MINIMIZE);
+    else if (st == "c") ShowWindow(hw, SW_HIDE);
+    else if (st == "show") ShowWindow(hw, SW_RESTORE), ShowWindow(hw, SW_SHOW);
+    apply_visibility(v);
+    // (where the window is: shown, minimized, the foreground's, covered by another's at its middle (occluded as
+    // Chromium may count it); the view's own visibility as the host has it and as its controller says)
+    RECT wr = {};
+    GetWindowRect(hw, &wr);
+    POINT mid = {(wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2};
+    HWND at = WindowFromPoint(mid);
+    BOOL cv = FALSE;
+    if (v->ctl) v->ctl->get_IsVisible(&cv);
+    vlog_stdout("CDPPROBE %s state=%s vid=%d visible=%d iconic=%d foreground=%d covered=%d view_visible=%d ctrl_visible=%d suspended=%d ms=%.1f",
+                tag.c_str(), st.c_str(), v->vid, IsWindowVisible(hw) ? 1 : 0, IsIconic(hw) ? 1 : 0,
+                GetForegroundWindow() == hw ? 1 : 0, at && GetAncestor(at, GA_ROOT) != hw ? 1 : 0,
+                should_be_visible(v) ? 1 : 0, cv ? 1 : 0, v->suspended ? 1 : 0, cdp_ms());
+  } else if (op == CDP_OP_OFFTHREAD) {
+    const char *om = cdp_str(&o, "offthread");
+    std::string ms(om);
+    cdp_offthread(v, tag, std::wstring(ms.begin(), ms.end()));
+  } else if (op == CDP_OP_ATTACH) {
+    cdp_attach_other(v, tag);
+  } else if (op == CDP_OP_CREATE) {
+    cdp_create_close(v, tag);
+  } else if (op == CDP_OP_STORAGE_CTX) {
+    // (Storage.getCookies for the view's own browser context, named: without one it reads the default context's)
+    int vid = v->vid;
+    cdp_call(v, tag + "-info", L"Target.getTargetInfo", L"{}", false, "",
+             [vid, tag](HRESULT, double, const std::string &r) {
+               View *v = find(vid);
+               if (!v || !v->web) return;
+               std::string ctx = field_of(r, "browserContextId");
+               vlog_stdout("CDPPROBE %s context_known=%d", tag.c_str(), ctx.empty() ? 0 : 1);
+               std::wstring params = ctx.empty() ? L"{}" : L"{\"browserContextId\":\"" + std::wstring(ctx.begin(), ctx.end()) + L"\"}";
+               cdp_call(v, tag, L"Storage.getCookies", params, false, "probe_page,probe_site,probe_browser");
+             });
+  } else if (op == CDP_OP_PREVIEW) {
+    // (ICoreWebView2::CapturePreview, PNG: whether it comes, how big, how long; 10 s at most)
+    IStream *st = SHCreateMemStream(NULL, 0);
+    int id = ++cdp_next;
+    CdpCall &c = cdp_calls[id];
+    c.tag = tag, c.method = "CapturePreview", c.vid = v->vid, c.kind = v->kind, c.t0 = cdp_ms();
+    std::thread([id] {
+      Sleep(10000);
+      mb_app_call(cdp_timeout, (void *)(intptr_t)id);
+    }).detach();
+    HRESULT hr = st ? v->web->CapturePreview(
+                          COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, st,
+                          Callback<ICoreWebView2CapturePreviewCompletedHandler>([id, st](HRESULT r) -> HRESULT {
+                            auto it = cdp_calls.find(id);
+                            if (it != cdp_calls.end() && !it->second.done) {
+                              CdpCall &c = it->second;
+                              c.done = true;
+                              STATSTG info = {};
+                              st->Stat(&info, STATFLAG_NONAME);
+                              vlog_stdout("CDPPROBE %s vid=%d kind=%d method=CapturePreview hr=0x%08lx ok=%d ms=%.1f len=%llu",
+                                          c.tag.c_str(), c.vid, c.kind, (unsigned long)r, SUCCEEDED(r) ? 1 : 0,
+                                          cdp_ms() - c.t0, (unsigned long long)info.cbSize.QuadPart);
+                            }
+                            st->Release();
+                            return S_OK;
+                          }).Get())
+                    : E_OUTOFMEMORY;
+    if (FAILED(hr)) {
+      c.done = true;
+      vlog_stdout("CDPPROBE %s vid=%d kind=%d method=CapturePreview call_hr=0x%08lx ok=0", tag.c_str(), v->vid, v->kind,
+                  (unsigned long)hr);
+      if (st) st->Release();
+    }
+  } else if (op == CDP_OP_XCTX) {
+    // (another view's frame and a world of its own made there, by that view's channel; then this view's channel asked
+    // to evaluate in that world's context and to make a world in that frame: whose page answers, or a refusal)
+    int skind = (int)jnum(&o, "xctx", 3), vid = v->vid;
+    View *src = NULL;
+    for (auto &kv : views)
+      if (kv.second->kind == skind && kv.second->web && kv.second != v) src = kv.second;
+    if (!src) {
+      vlog_stdout("CDPPROBE %s vid=%d no-source-kind=%d", tag.c_str(), v->vid, skind);
+    } else {
+      int svid = src->vid;
+      cdp_call(src, tag + "-src-tree", L"Page.getFrameTree", L"{}", false, "",
+               [vid, svid, tag](HRESULT, double, const std::string &tree) {
+                 View *src = find(svid);
+                 std::string fid = field_of(tree, "id");
+                 vlog_stdout("CDPPROBE %s src_frame_known=%d", tag.c_str(), fid.empty() ? 0 : 1);
+                 if (!src || fid.empty()) return;
+                 std::wstring wf(fid.begin(), fid.end());
+                 cdp_call(src, tag + "-src-world", L"Page.createIsolatedWorld",
+                          L"{\"frameId\":\"" + wf + L"\",\"worldName\":\"probe-src\"}", false, "",
+                          [vid, svid, tag, wf](HRESULT, double, const std::string &w) {
+                            size_t at = w.find("\"executionContextId\":");
+                            long ctx = at == std::string::npos ? 0 : strtol(w.c_str() + at + 21, NULL, 10);
+                            vlog_stdout("CDPPROBE %s src_context=%ld", tag.c_str(), ctx);
+                            View *src = find(svid), *me = find(vid);
+                            std::wstring ev = L"{\"expression\":\"location.href\",\"contextId\":" +
+                                              std::to_wstring(ctx) + L"}";
+                            if (src) cdp_call(src, tag + "-eval-own", L"Runtime.evaluate", ev, false, "");
+                            if (me && me->web) {
+                              cdp_call(me, tag + "-eval-ctx", L"Runtime.evaluate", ev, false, "");
+                              cdp_call(me, tag + "-world-frame", L"Page.createIsolatedWorld",
+                                       L"{\"frameId\":\"" + wf + L"\",\"worldName\":\"probe-x\"}", false, "");
+                            }
+                          });
+               });
+    }
+  } else if (op == CDP_OP_LOAD_RETRY) {
+    // (its start loaded again, up to N more times while a load fails: each load's outcome said, on_nav_done)
+    v->probe_retries = (int)jnum(&o, "load_retry", 3);
+    v->probe_retry_tag = tag;
+    HRESULT hr = v->web->Navigate(v->start.c_str());
+    vlog_stdout("CDPPROBE %s vid=%d load_retry tries=%d navigate_hr=0x%08lx", tag.c_str(), v->vid, v->probe_retries,
+                (unsigned long)hr);
+  } else if (op == CDP_OP_LATENCY) {
+    cdp_latency(v->vid, tag, (int)jnum(&o, "latency", 20), std::make_shared<std::vector<double>>());
+  }
+  jv_free(&o);
+}
+
 extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
   View *v = find(vid);
+  if (v && what == 99) {  // EXPERIMENT (cdp probe)
+    cdp_probe(v, wstr(text));
+    return;
+  }
   if (v && what == 5) {
     // raised over all the others (the app paints it after them)
     v->z = ++next_z;

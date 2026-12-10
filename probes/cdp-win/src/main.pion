@@ -1,0 +1,205 @@
+// DevTools protocol probe (not product code), for Windows, with exp/win-cdp-probe's host (view_tell 99), its third
+// round: the cookie boundary (the browser's page loaded for sure first), and every way off the screen with every way of
+// a picture of it (q3, the browser view). Three views
+// side by side: a page (kind 2), a site (kind 3), a browser (kind 5, on the host's own https://probe.invalid page). A
+// schedule of steps, each a view_tell(99, json), the host saying every outcome as a CDPPROBE line on stdout. A worker
+// ticks every 250 ms (ui::EventQueue: a wake from outside), so the steps go on with the window minimized or hidden.
+
+import "halt"
+import "host"
+import "hostapi"
+import "signals"
+import "ui"
+import "view"
+
+let PAGE : String = "<!doctype html><title>page</title><script>document.cookie='probe_page=1; path=/; secure';window.__keys='';addEventListener('keydown',function(e){window.__keys+=e.key});</script><body style='background:#dcd'>page</body>"
+let SITE : String = "<!doctype html><title>site</title><script>document.cookie='probe_site=1; path=/; secure';window.__keys='';addEventListener('keydown',function(e){window.__keys+=e.key});</script><body style='background:#cdc'>site</body>"
+
+// (a JSON string's text: quotes and backslashes escaped)
+fn q(s : String) -> String {
+  s.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
+fn call(tag : String, method : String, params : String) -> String {
+  "{\"tag\":\"" + tag + "\",\"call\":\"" + method + "\",\"params\":\"" + q(params) + "\"}"
+}
+
+fn seek(tag : String, method : String, names : String) -> String {
+  seek_with(tag, method, "{}", names)
+}
+
+fn seek_with(tag : String, method : String, params : String, names : String) -> String {
+  "{\"tag\":\"" + tag + "\",\"call\":\"" + method + "\",\"params\":\"" + q(params) + "\",\"seek\":\"" + names + "\"}"
+}
+
+fn listen(tag : String, event : String) -> String {
+  "{\"tag\":\"" + tag + "\",\"listen\":\"" + event + "\"}"
+}
+
+fn op(tag : String, key : String, value : String) -> String {
+  "{\"tag\":\"" + tag + "\",\"" + key + "\":" + value + "}"
+}
+
+// (time in ms after the views open, which view: 0 page, 1 site, 2 browser, the JSON told)
+fn steps() -> Array[(Int, Int, String)] {
+  let s : Array[(Int, Int, String)] = []
+  // (one off-screen way X, from `t` for 14 s: put so, a page loaded there, every way of a picture tried at once, where
+  // it is again at the end (woken or not), put back)
+  let way = fn(t : Int, x : String, put : String, back : String) {
+    s.push((t, 2, op("q3" + x, "state", "\"" + put + "\"")))
+    s.push((t + 200, 2, listen("q3" + x + "-load", "Page.loadEventFired")))
+    s.push((t + 500, 2, call("q3" + x + "-nav", "Page.navigate", "{\"url\":\"https://probe.invalid/" + x + "\"}")))
+    s.push((t + 2500, 2, op("q3" + x + "-where", "where", "1")))
+    s.push((t + 2700, 2, call("q3" + x + "-shot", "Page.captureScreenshot", "{}")))
+    s.push((t + 2700, 2, call("q3" + x + "-shot2", "Page.captureScreenshot", "{\"fromSurface\":false}")))
+    s.push((t + 2700, 2, call("q3" + x + "-beyond", "Page.captureScreenshot", "{\"captureBeyondViewport\":true}")))
+    s.push((t + 2700, 2, op("q3" + x + "-preview", "preview", "1")))
+    s.push((t + 3000, 2, call("q3" + x + "-front", "Page.bringToFront", "{}")))
+    s.push((t + 3100, 2, call("q3" + x + "-front-shot", "Page.captureScreenshot", "{}")))
+    s.push((t + 3200, 2, call("q3" + x + "-focus", "Emulation.setFocusEmulationEnabled", "{\"enabled\":true}")))
+    s.push((t + 3300, 2, call("q3" + x + "-focus-shot", "Page.captureScreenshot", "{}")))
+    s.push((t + 13400, 2, op("q3" + x + "-where2", "where", "1")))
+    s.push((t + 13500, 2, call("q3" + x + "-unfocus", "Emulation.setFocusEmulationEnabled", "{\"enabled\":false}")))
+    if back != "" {
+      s.push((t + 13600, 2, op("q3" + x + "-back", "state", "\"" + back + "\"")))
+    }
+  }
+  // the browser's own page loaded for sure first (again while a load fails, each said)
+  s.push((1500, 2, op("q2-load", "load_retry", "3")))
+  // q2: what each runs in
+  for k in 0..<3 {
+    s.push((4000, k, op("q2-info", "info", "1")))
+  }
+  // q1: calls and events with DevTools off (as it is)
+  for k in 0..<3 {
+    s.push((5000, k, call("q1-off-eval", "Runtime.evaluate", "{\"expression\":\"1+1\"}")))
+    s.push((5600, k, listen("q1-off-load", "Page.loadEventFired")))
+    s.push((5900, k, call("q1-off-pageenable", "Page.enable", "{}")))
+    s.push((6200, k, call("q1-off-reload", "Page.reload", "{}")))
+  }
+  // q2: each page's own cookies as its page has them, then as the channels see them (no context named; the view's
+  // own context named)
+  for k in 0..<3 {
+    s.push((10000, k, seek_with("q2-doccookie", "Runtime.evaluate", "{\"expression\":\"document.cookie\"}", "probe_page,probe_site,probe_browser")))
+  }
+  s.push((10500, 2, seek("q2-cookies-browser", "Network.getAllCookies", "probe_page,probe_site,probe_browser")))
+  s.push((10500, 1, seek("q2-cookies-site", "Network.getAllCookies", "probe_page,probe_site,probe_browser")))
+  s.push((11000, 2, seek("q2-storage-browser", "Storage.getCookies", "probe_page,probe_site,probe_browser")))
+  s.push((11300, 2, op("q2-storage-browser-ctx", "storage_ctx", "1")))
+  s.push((11600, 1, op("q2-storage-site-ctx", "storage_ctx", "1")))
+  // q3: on the screen (the control), then each way off it, one at a time
+  way(13000, "on", "where", "")
+  way(27000, "a", "a", "a0")
+  way(41000, "b", "b", "show")
+  way(55000, "c", "c", "show")
+  way(69000, "cover", "cover", "uncover")
+  way(83000, "winoff", "winoff", "winon")
+  way(97000, "viewout", "viewout", "viewback")
+  s.push((111000, 2, op("q3-end-where", "where", "1")))
+  // q5: another view's frame and context used from this one's channel (the browser's, the site's as the other; and
+  // the other way round)
+  s.push((112000, 2, op("q5-xctx-browser", "xctx", "3")))
+  s.push((113500, 1, op("q5-xctx-site", "xctx", "5")))
+  // q5: a script added for new documents with no world named and with one: whether the page's own scripts see it
+  s.push((115000, 2, call("q5-inject-main", "Page.addScriptToEvaluateOnNewDocument", "{\"source\":\"window.__injMain=1\"}")))
+  s.push((115100, 2, call("q5-inject-world", "Page.addScriptToEvaluateOnNewDocument", "{\"source\":\"window.__injIso=1\",\"worldName\":\"probe\"}")))
+  s.push((115300, 2, call("q5-inject-reload", "Page.reload", "{}")))
+  s.push((117000, 2, call("q5-inject-seen", "Runtime.evaluate", "{\"expression\":\"'main='+typeof window.__injMain+',iso='+typeof window.__injIso\"}")))
+  // q6: focus emulation and input sent to the browser view hidden (suspended), then shown: whether it is woken, where
+  // the keys land (each page keeps the keys it saw in __keys)
+  s.push((118000, 2, op("q6-hide", "state", "\"c\"")))
+  s.push((121000, 2, op("q6-where", "where", "1")))
+  s.push((121200, 2, call("q6-focus", "Emulation.setFocusEmulationEnabled", "{\"enabled\":true}")))
+  s.push((121400, 2, call("q6-key-down", "Input.dispatchKeyEvent", "{\"type\":\"keyDown\",\"key\":\"q\",\"text\":\"q\"}")))
+  s.push((121500, 2, call("q6-key-up", "Input.dispatchKeyEvent", "{\"type\":\"keyUp\",\"key\":\"q\"}")))
+  s.push((121600, 2, call("q6-text", "Input.insertText", "{\"text\":\"x\"}")))
+  s.push((121700, 2, call("q6-mouse-down", "Input.dispatchMouseEvent", "{\"type\":\"mousePressed\",\"x\":20,\"y\":20,\"button\":\"left\",\"clickCount\":1}")))
+  s.push((121800, 2, call("q6-mouse-up", "Input.dispatchMouseEvent", "{\"type\":\"mouseReleased\",\"x\":20,\"y\":20,\"button\":\"left\",\"clickCount\":1}")))
+  s.push((122500, 2, op("q6-where2", "where", "1")))
+  for k in 0..<3 {
+    s.push((123000, k, call("q6-keys-hidden", "Runtime.evaluate", "{\"expression\":\"'keys='+(window.__keys||'')\"}")))
+  }
+  s.push((124000, 2, op("q6-show", "state", "\"show\"")))
+  s.push((125000, 2, call("q6-key-down-shown", "Input.dispatchKeyEvent", "{\"type\":\"keyDown\",\"key\":\"w\",\"text\":\"w\"}")))
+  s.push((125100, 2, call("q6-key-up-shown", "Input.dispatchKeyEvent", "{\"type\":\"keyUp\",\"key\":\"w\"}")))
+  for k in 0..<3 {
+    s.push((126000, k, call("q6-keys-shown", "Runtime.evaluate", "{\"expression\":\"'keys='+(window.__keys||'')\"}")))
+  }
+  s.push((126500, 2, call("q6-unfocus", "Emulation.setFocusEmulationEnabled", "{\"enabled\":false}")))
+  s
+}
+
+pub fn main(w : World) -> Int {
+  host::install()
+  // (CDPPROBE_DUMP=1: every step said as it would be told, and nothing else: run.ps1's list of what to expect, and
+  // the self-check of the host's reading of them, tests/cdp_probe_ops_test.c)
+  if ui::env("CDPPROBE_DUMP") == "1" {
+    for st in steps() {
+      let (t, k, json) = st
+      halt::println("CDPSTEP " + t.to_string() + " " + k.to_string() + " " + json)
+    }
+    return 0
+  }
+  halt::println("CDPPROBE start")
+  hostapi::window_setup(400.0, 300.0, 1200.0, 420.0)
+  let queue : ui::EventQueue[Int] = ui::EventQueue::new()
+  let go = signals::signal(false)
+  let ids : Array[Int] = [0, 0, 0]
+  let t0 = signals::ref_new(-1.0)
+  let next = signals::ref_new(0)
+  let plan = steps()
+  let _ = ui::on_before_frame(fn() {
+    if !go.get() {
+      go.set(true)
+    }
+    let _ = queue.drain(fn(_ : Int) { () })
+    let now = hostapi::now()
+    if t0.v < 0.0 && ids[2] != 0 {
+      t0.v = now
+    }
+    if t0.v < 0.0 {
+      return
+    }
+    let el = (now - t0.v).to_int()
+    while next.v < plan.length() && plan[next.v].0 <= el {
+      let (_, k, json) = plan[next.v]
+      hostapi::view_tell(ids[k], 99, json)
+      next.v = next.v + 1
+    }
+    if el > 128000 {
+      halt::println("CDPPROBE done ms=" + el.to_string())
+      hostapi::exit(0)
+    }
+  })
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let mut n = 0
+      while n < 620 {
+        sleep_ms(w, 250)
+        queue.emit(n)
+        n = n + 1
+      }
+    })
+    ui::run("cdp probe", fn(root : view::View) -> Unit {
+      let _ = root.fill()
+      root.show(fn() { go.get() }, fn(row : view::View) -> Unit {
+        let _ = row.fill()
+        let page = ui::NativeView::page(PAGE)
+        let site = ui::NativeView::site("/", fn(req : ui::SiteRequest, reply : ui::SiteReply) {
+          let _ = req
+          reply.head(200, [("content-type", "text/html; charset=utf-8")])
+          reply.chunk(SITE.to_bytes())
+          reply.end()
+        })
+        let browser = ui::NativeView::browser("https://probe.invalid/start")
+        ids[0] = page.id()
+        ids[1] = site.id()
+        ids[2] = browser.id()
+        let _ = ui::native(row, page).over(view::Live::Is(true), edges=(Some(0.0), Some(800.0), Some(0.0), Some(0.0)))
+        let _ = ui::native(row, site).over(view::Live::Is(true), edges=(Some(400.0), Some(400.0), Some(0.0), Some(0.0)))
+        let _ = ui::native(row, browser).over(view::Live::Is(true), edges=(Some(800.0), Some(0.0), Some(0.0), Some(0.0)))
+      })
+    })
+  })
+  0
+}
