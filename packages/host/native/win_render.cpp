@@ -3226,6 +3226,29 @@ static void compile_batch(const ShaderSpec *specs, ID3DBlob **out, int n) {
   }
 }
 
+// The adapter a device was made on said on the log as it is made: its name, vendor and device ids, and whether it
+// draws in software (WARP, or an adapter the system says is software: a machine with no GPU of its own, a remote or
+// virtual one), where a frame costs far more.
+static void win_adapter_say(ID3D11Device *d, D3D_DRIVER_TYPE type) {
+  IDXGIDevice *xd = NULL;
+  IDXGIAdapter *a = NULL;
+  IDXGIAdapter1 *a1 = NULL;
+  DXGI_ADAPTER_DESC1 desc;
+  memset(&desc, 0, sizeof desc);
+  int known = 0;
+  if (SUCCEEDED(d->QueryInterface(__uuidof(IDXGIDevice), (void **)&xd)) && xd && SUCCEEDED(xd->GetAdapter(&a)) && a &&
+      SUCCEEDED(a->QueryInterface(__uuidof(IDXGIAdapter1), (void **)&a1)) && a1 && SUCCEEDED(a1->GetDesc1(&desc)))
+    known = 1;
+  if (a1) a1->Release();
+  if (a) a->Release();
+  if (xd) xd->Release();
+  int software = type == D3D_DRIVER_TYPE_WARP || (known && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) ||
+                 (known && desc.VendorId == 0x1414 && desc.DeviceId == 0x8c);
+  fprintf(stderr, "win: adapter \"%ls\" vendor=0x%04x device=0x%04x software=%d\n", known ? desc.Description : L"?",
+          known ? desc.VendorId : 0u, known ? desc.DeviceId : 0u, software);
+  fflush(stderr);
+}
+
 static HRESULT make_device(D3D_DRIVER_TYPE type, UINT flags) {
   D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
   ID3D11Device *new_dev = NULL;
@@ -3238,6 +3261,7 @@ static HRESULT make_device(D3D_DRIVER_TYPE type, UINT flags) {
     ctx = new_ctx;
     InterlockedIncrement64(&g_device_gen);
     ReleaseSRWLockExclusive(&dev_lock);
+    win_adapter_say(new_dev, type);
     return hr;
   }
   if (new_ctx) new_ctx->Release();
@@ -8602,7 +8626,37 @@ static void win_track_stream_glass(RenderWin *w, const float *f, int32_t count) 
   w->stream_glass_n = out_n;
 }
 
+// The last present's call itself (Present / Present1, its retries included), in ms: what of a slow present was the
+// swap chain's, told apart from the rest of it (mb_render_present_opts).
+static double present_slow_call_ms;
+
+static int render_present_opts(const float *inst, int32_t count, double r, double g, double b, int must_present);
+
+// A present that held the thread past MB_WIN_SLOW_SAY_MS said on the log (stderr, as the renderer's other lines: the
+// log file takes it, a GUI program's stdout going nowhere): which window's, what kind (`what`: a frame's, an adaptive
+// step's), how long in all, and its call to the swap chain apart from the rest.
+static void present_slow_say(const char *what, int wid, LARGE_INTEGER t0) {
+  LARGE_INTEGER t1, f;
+  QueryPerformanceFrequency(&f);
+  QueryPerformanceCounter(&t1);
+  double total = f.QuadPart > 0 ? (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart : 0.0;
+  if (total < MB_WIN_SLOW_SAY_MS) return;
+  fprintf(stderr, "win: present slow wid=%d what=%s ms=%.0f call=%.0f other=%.0f\n", wid, what, total,
+          present_slow_call_ms, total - present_slow_call_ms);
+  fflush(stderr);
+}
+
 int mb_render_present_opts(const float *inst, int32_t count, double r, double g, double b, int must_present) {
+  LARGE_INTEGER t0;
+  QueryPerformanceCounter(&t0);
+  present_slow_call_ms = 0.0;
+  int wid = (int)(rw - render_wins);
+  int ok = render_present_opts(inst, count, r, g, b, must_present);
+  present_slow_say("frame", wid, t0);
+  return ok;
+}
+
+static int render_present_opts(const float *inst, int32_t count, double r, double g, double b, int must_present) {
   // Frame painting is complete: exit active-paint mode and flush any deferred foreground subpixel prewarm
   // before GPU submit / same_as_shown early return so workers run during present & inter-frame idle.
   mb_text_flush_ahead();
@@ -8716,6 +8770,7 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
       double present_call_ms = pres_freq.QuadPart > 0
                                    ? (double)(call_t1.QuadPart - call_t0.QuadPart) * 1000.0 / (double)pres_freq.QuadPart
                                    : 0.0;
+      present_slow_call_ms = present_call_ms;
       if (is_device_lost_hr(hr)) {
         InterlockedIncrement(&win_frames_dropped);
         rw->last_presented = 0;
@@ -8945,6 +9000,7 @@ int mb_render_present_opts(const float *inst, int32_t count, double r, double g,
   double present_call_ms = pres_freq.QuadPart > 0
                                ? (double)(call_t1.QuadPart - call_t0.QuadPart) * 1000.0 / (double)pres_freq.QuadPart
                                : 0.0;
+  present_slow_call_ms = present_call_ms;
   if (is_device_lost_hr(hr)) {
     InterlockedIncrement(&win_frames_dropped);
     rw->last_presented = 0;
@@ -9055,7 +9111,19 @@ int mb_render_adaptive_settling(int wid) {
   return (w->ad_settling || win_stream_glass_dirty_bits(w) != 0) ? 1 : 0;
 }
 
+static int render_adaptive_step(int wid);
+
+// An adaptive step presents on its own (not through mb_render_present_opts): timed and said the same way.
 int mb_render_adaptive_step(int wid) {
+  LARGE_INTEGER t0;
+  QueryPerformanceCounter(&t0);
+  present_slow_call_ms = 0.0;
+  int res = render_adaptive_step(wid);
+  present_slow_say("adaptive", wid, t0);
+  return res;
+}
+
+static int render_adaptive_step(int wid) {
   if (wid < 0 || wid >= MB_WINS) return 0;
   RenderWin *back = rw;
   rw = &render_wins[wid];
@@ -9208,11 +9276,18 @@ int mb_render_adaptive_step(int wid) {
     pp.pDirtyRects = dr;
   }
   int max_attempts = win_present_max_attempts(pflags, rw->present_drop_streak);
+  LARGE_INTEGER step_call_t0, step_call_t1, step_freq;
+  QueryPerformanceFrequency(&step_freq);
+  QueryPerformanceCounter(&step_call_t0);
   for (int attempt = 0; attempt < max_attempts; attempt++) {
     hr = use_p1 ? chain->Present1(sync_interval, pflags, &pp) : chain->Present(sync_interval, pflags);
     if (hr != DXGI_ERROR_WAS_STILL_DRAWING || pflags == 0 || attempt + 1 >= max_attempts) break;
     win_sleep_short_ms(2);
   }
+  QueryPerformanceCounter(&step_call_t1);
+  present_slow_call_ms = step_freq.QuadPart > 0 ? (double)(step_call_t1.QuadPart - step_call_t0.QuadPart) * 1000.0 /
+                                                      (double)step_freq.QuadPart
+                                                : 0.0;
   if (is_device_lost_hr(hr)) {
     InterlockedIncrement(&win_frames_dropped);
     rw->last_presented = 0;

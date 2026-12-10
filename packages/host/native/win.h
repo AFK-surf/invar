@@ -152,6 +152,9 @@ void mb_render_set_video_support(int on);
 // the wait for the compositor (as many of its beats as mb_frame_beats says) once a round of the windows' frames is
 // presented, not after each window's: two windows drawing on did not halve their rate
 void mb_render_pace(void);
+// A present or the compositor's beat that held the window's thread this long (ms) or longer is said on the log, with
+// its parts (win_render.cpp mb_render_present_opts, win_app.c frames_paced_with): one that took seconds shows where.
+#define MB_WIN_SLOW_SAY_MS 500.0
 void mb_render_pace_resize(void);
 void mb_render_pace_skipped(void);
 void mb_render_set_sizing(int on);
