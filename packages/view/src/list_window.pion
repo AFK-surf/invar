@@ -1383,6 +1383,14 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (`flips`: the keys come by data its page says come, since its way was last worked out: only a change that brings one
   // sets a way out, the rest (caught up, an answer's) there at once as they are)
   let flip_came : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  // (those let go of with no way set out for them (motion reduced, told outside a transition, none that moves): there
+  // at once, so what is in sight owed as of now, as for a key come with no way (came_unseen))
+  let flip_came_at_once = fn() {
+    if flip_came.length() > 0 {
+      flip_came.clear()
+      self.tree.sight_owe(self.tree.logic_said())
+    }
+  }
   // (a way made anew at each change, none like another: each said is told, none compared)
   let flip_way : signals::Signal[Option[flex::FlipWay]] = signals::signal_by(Option::None, same=fn(_, _) { false })
   // (`flips`: how far what each change set out has gone, by the change's moment, as long as it goes: its end, and its
@@ -6544,7 +6552,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       guard !signals::untracked(self.tree.motion_reduced) else {
         steady_left.v = flip_steady_left(base_was, ks)
         // (nothing set out: none of them on a way, none kept as coming by one)
-        flip_came.clear()
+        flip_came_at_once()
         return
       }
       if flip_pending_at.v == at {
@@ -6737,7 +6745,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     flip_takes.v = []
                   }
                   came_once.v = Some(false)
-                  flip_came.clear()
+                  flip_came_at_once()
                   moved_now.v = collections::ordered_map_new()
                   flip_ride(was, ks)
                   return
@@ -6748,7 +6756,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     flip_takes.v = []
                   }
                   came_once.v = Some(false)
-                  flip_came.clear()
+                  flip_came_at_once()
                   moved_now.v = collections::ordered_map_new()
                   self.tree.answer_mark(self.at)
                   (flip_end_off.v)()
@@ -6899,7 +6907,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 c
               }
             }
-            flip_came.clear()
+            if came { flip_came.clear() } else { flip_came_at_once() }
             if quiet {
               moved_now.v = collections::ordered_map_new()
               self.tree.answer_mark(self.at)

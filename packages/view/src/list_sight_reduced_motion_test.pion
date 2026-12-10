@@ -139,7 +139,7 @@ fn lsr_reduced(flips : Bool, at_once : Bool) -> Unit {
   lsr_assert(told.length() > 0, "told")
   let last = told[told.length() - 1]
   lsr_assert(last.0 == Some(8) && last.1, "last told " + lsr_key(last.0) + " \{last.1}")
-  // motion back: one come is seen whole at its way's end, not before (at once, where the list has its keys so)
+  // motion back: a key come is not whole on its way, told whole at its way's end (an at_once list's whole at once)
   reduced.v = false
   lsr_say(t, clock, keys, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
   lsr_step(t, clock, 16.0)
@@ -173,4 +173,73 @@ test "list sight: one come at its foot with motion is whole at its way's end" {
   lsr_step(t, clock, 16.0)
   lsr_assert_foot(place, 4, "its way's end")
   t.dispose()
+}
+
+///|
+/// Keys come at its foot by a change told outside a transition (nothing set out for it: there at once, as it rests),
+/// with motion: whole as the frame that draws them is done.
+fn lsr_quiet(flips : Bool) -> Unit {
+  let clock = signals::ref_new(0.0)
+  let reduced = signals::ref_new(false)
+  let keys = signals::signal([0, 1, 2, 3])
+  let place : ListPlace[Int] = ListPlace::new()
+  place.on_sight(fn(_) { () })
+  let t = lsr_list(keys, place, clock, reduced, flips=flips)
+  lsr_step(t, clock, 0.0)
+  lsr_step(t, clock, 16.0)
+  lsr_assert_foot(place, 3, "first layout")
+  t.event(clock.v, fn() { keys.set([0, 1, 2, 3, 4]) })
+  lsr_step(t, clock, 16.0)
+  lsr_assert_foot(place, 4, "one come quietly")
+  t.event(clock.v, fn() { keys.set([0, 1, 2, 3, 4, 5, 6]) })
+  lsr_step(t, clock, 16.0)
+  lsr_assert_foot(place, 6, "two come quietly")
+  t.dispose()
+}
+
+///|
+test "list sight: keys come at its foot outside a transition, with motion, are whole at once" {
+  lsr_quiet(false)
+}
+
+///|
+test "list sight: keys come at its foot of a list whose keys move (flips) outside a transition are whole at once" {
+  lsr_quiet(true)
+}
+
+///|
+/// A key come at its foot in a transition with motion, motion then reduced before the next frame: the way set out as it
+/// came goes on, and it is told whole at that way's end, not before; from then on keys come whole at once.
+fn lsr_reduced_late(flips : Bool) -> Unit {
+  let clock = signals::ref_new(0.0)
+  let reduced = signals::ref_new(false)
+  let keys = signals::signal([0, 1, 2, 3])
+  let place : ListPlace[Int] = ListPlace::new()
+  place.on_sight(fn(_) { () })
+  let t = lsr_list(keys, place, clock, reduced, flips=flips)
+  lsr_step(t, clock, 0.0)
+  lsr_step(t, clock, 16.0)
+  lsr_assert_foot(place, 3, "first layout")
+  lsr_say(t, clock, keys, [0, 1, 2, 3, 4])
+  reduced.v = true
+  lsr_step(t, clock, 16.0)
+  // (its way, set out as they came, goes on to its end: told whole then)
+  lsr_assert_on_way(place, 4)
+  lsr_step(t, clock, 2000.0)
+  lsr_step(t, clock, 16.0)
+  lsr_assert_foot(place, 4, "come with motion, its way's end with it reduced")
+  lsr_say(t, clock, keys, [0, 1, 2, 3, 4, 5])
+  lsr_step(t, clock, 16.0)
+  lsr_assert_foot(place, 5, "come with motion reduced")
+  t.dispose()
+}
+
+///|
+test "list sight: motion reduced between keys coming at its foot and the frame that takes them" {
+  lsr_reduced_late(false)
+}
+
+///|
+test "list sight: motion reduced between keys coming at the foot of a flips list and the frame that takes them" {
+  lsr_reduced_late(true)
 }
