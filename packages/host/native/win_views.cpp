@@ -1449,6 +1449,97 @@ static void unwatch_frames(View *v) {
   v->frame_created_watched = false;
 }
 
+static bool view_wants_bridge(const View *v) {
+  return v && v->kind != 5 && !(v->kind == 3 && v->unbridged);
+}
+
+static void configure_webview_core(View *v) {
+  bool want_bridge = view_wants_bridge(v);
+  ComPtr<ICoreWebView2Settings> s;
+  if (SUCCEEDED(v->web->get_Settings(&s))) {
+    s->put_IsScriptEnabled(TRUE);
+    s->put_AreDevToolsEnabled(FALSE);
+    s->put_IsStatusBarEnabled(FALSE);
+    s->put_IsZoomControlEnabled(FALSE);
+    s->put_AreHostObjectsAllowed(FALSE);
+    // the page's way to the app (mbuiHost.post), its own messages, nothing else of the app's;
+    // a browser's or an unbridged site's page none
+    s->put_IsWebMessageEnabled(want_bridge ? TRUE : FALSE);
+    if (v->kind == 5 && v->opts.user_agent_app[0]) {
+      ComPtr<ICoreWebView2Settings2> s2;
+      if (SUCCEEDED(s.As(&s2)) && s2) {
+        LPWSTR base_ua = NULL;
+        if (SUCCEEDED(s2->get_UserAgent(&base_ua)) && base_ua) {
+          std::wstring ua(base_ua);
+          CoTaskMemFree(base_ua);
+          if (!ua.empty()) ua += L' ';
+          ua += uri_wide(v->opts.user_agent_app);
+          s2->put_UserAgent(ua.c_str());
+        }
+      }
+    }
+  }
+  int vid = v->vid;
+  EventRegistrationToken tok;
+  // (a browser's page, or an unbridged site's: nothing of the app's in it: no host script, no bridge, no audio hook,
+  // no WebMessageReceived handler)
+  if (want_bridge) {
+    v->audio_tok = new_audio_token();
+    static const char kAudioHook[] = MB_WEB_AUDIO_HOOK_JS;
+    std::wstring init_js = L"window.mbuiHost={post:function(t){window.chrome.webview.postMessage(String(t))}};";
+    init_js.append(kAudioHook, kAudioHook + sizeof(kAudioHook) - 1);
+    init_js += L"('";
+    init_js += v->audio_tok;
+    init_js += L"');";
+    v->web->AddScriptToExecuteOnDocumentCreated(init_js.c_str(), NULL);
+    v->web->add_WebMessageReceived(
+        Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+            [vid](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *a) -> HRESULT {
+              View *v = find(vid);
+              LPWSTR text = NULL;
+              bool got = v && !v->closed && view_wants_bridge(v) &&
+                         SUCCEEDED(a->TryGetWebMessageAsString(&text)) && text;
+              if (got && v->kind == 2 && wcscmp(text, kDrawn) == 0) {
+                vlog("view %d: page drawn", v->vid);
+                tell(v, 1);
+                apply_visibility(v);
+              } else if (got) {
+                std::wstring e = L"{\"said\":";
+                jstr(e, text);
+                // (with how long ago a person's own input last reached it: none of a script's counted; -1 none yet)
+                double age = v->has_input ? (double)GetTickCount64() - v->last_input_ms : -1.0;
+                if (v->has_input && age < 0) age = 0;
+                e += L",\"input_age_ms\":" + std::to_wstring((long long)age);
+                e += L'}';
+                v->said.push_back(e);
+                bool first = !v->there;
+                v->there = true;
+                if (first && v->muted && v->web && !v->suspended) {
+                  eval_page_audio(v, L"suspend");
+                }
+                run_scripts(v);
+                mb_host_request_frame();
+              }
+              CoTaskMemFree(text);
+              return S_OK;
+            }).Get(),
+        &tok);
+  }
+  // (a browser's requests are the web's: none of them the app's to answer; for sites/pages use ICoreWebView2_22's
+  // request-source-kinds filter so sandboxed/opaque-origin iframes and workers are intercepted too)
+  if (v->kind != 5) {
+    std::wstring filter = std::wstring(v->kind == 3 ? kSite : kPage) + L"/*";
+    ComPtr<ICoreWebView2_22> w22;
+    if (SUCCEEDED(v->web.As(&w22)) && w22) {
+      w22->AddWebResourceRequestedFilterWithRequestSourceKinds(
+          filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+          COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL);
+    } else {
+      v->web->AddWebResourceRequestedFilter(filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+    }
+  }
+}
+
 static void made(View *v, ICoreWebView2CompositionController *cc) {
   v->comp = cc;
   // (its visuals made as it opened, its backing placed since: made here only where they could not be then)
@@ -1475,29 +1566,6 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
     if (v->wid == mb_app_wid()) c3->put_RasterizationScale(v->raster = scale_now());
   }
   if (v->zoom != 1) v->ctl->put_ZoomFactor(v->zoom);
-  ComPtr<ICoreWebView2Settings> s;
-  if (SUCCEEDED(v->web->get_Settings(&s))) {
-    s->put_IsScriptEnabled(TRUE);
-    s->put_AreDevToolsEnabled(FALSE);
-    s->put_IsStatusBarEnabled(FALSE);
-    s->put_IsZoomControlEnabled(FALSE);
-    s->put_AreHostObjectsAllowed(FALSE);
-    // the page's way to the app (mbuiHost.post), its own messages, nothing else of the app's; a browser's page none
-    s->put_IsWebMessageEnabled(v->kind == 5 ? FALSE : TRUE);
-    if (v->kind == 5 && v->opts.user_agent_app[0]) {
-      ComPtr<ICoreWebView2Settings2> s2;
-      if (SUCCEEDED(s.As(&s2)) && s2) {
-        LPWSTR base_ua = NULL;
-        if (SUCCEEDED(s2->get_UserAgent(&base_ua)) && base_ua) {
-          std::wstring ua(base_ua);
-          CoTaskMemFree(base_ua);
-          if (!ua.empty()) ua += L' ';
-          ua += uri_wide(v->opts.user_agent_app);
-          s2->put_UserAgent(ua.c_str());
-        }
-      }
-    }
-  }
   int vid = v->vid;
   EventRegistrationToken tok;
   // A page can hold keyboard focus. Offer its accelerator keys to the app's window-wide handler first; other keys
@@ -1527,62 +1595,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             return S_OK;
           }).Get(),
       &tok);
-  // (a browser's page, or an unbridged site's: nothing of the app's in it: no host script, no bridge, no audio hook)
-  if (v->kind != 5 && !(v->kind == 3 && v->unbridged)) {
-    v->audio_tok = new_audio_token();
-    static const char kAudioHook[] = MB_WEB_AUDIO_HOOK_JS;
-    std::wstring init_js = L"window.mbuiHost={post:function(t){window.chrome.webview.postMessage(String(t))}};";
-    init_js.append(kAudioHook, kAudioHook + sizeof(kAudioHook) - 1);
-    init_js += L"('";
-    init_js += v->audio_tok;
-    init_js += L"');";
-    v->web->AddScriptToExecuteOnDocumentCreated(init_js.c_str(), NULL);
-  }
-  v->web->add_WebMessageReceived(
-      Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-          [vid](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *a) -> HRESULT {
-            View *v = find(vid);
-            LPWSTR text = NULL;
-            bool got = v && !v->closed && v->kind != 5 && !(v->kind == 3 && v->unbridged) &&
-                       SUCCEEDED(a->TryGetWebMessageAsString(&text)) && text;
-            if (got && v->kind == 2 && wcscmp(text, kDrawn) == 0) {
-              vlog("view %d: page drawn", v->vid);
-              tell(v, 1);
-              apply_visibility(v);
-            } else if (got) {
-              std::wstring e = L"{\"said\":";
-              jstr(e, text);
-              // (with how long ago a person's own input last reached it: none of a script's counted; -1 none yet)
-              double age = v->has_input ? (double)GetTickCount64() - v->last_input_ms : -1.0;
-              if (v->has_input && age < 0) age = 0;
-              e += L",\"input_age_ms\":" + std::to_wstring((long long)age);
-              e += L'}';
-              v->said.push_back(e);
-              bool first = !v->there;
-              v->there = true;
-              if (first && v->muted && v->web && !v->suspended) {
-                eval_page_audio(v, L"suspend");
-              }
-              run_scripts(v);
-              mb_host_request_frame();
-            }
-            CoTaskMemFree(text);
-            return S_OK;
-          }).Get(),
-      &tok);
-  // (a browser's requests are the web's: none of them the app's to answer; for sites/pages use ICoreWebView2_22's
-  // request-source-kinds filter so sandboxed/opaque-origin iframes and workers are intercepted too)
-  if (v->kind != 5) {
-    std::wstring filter = std::wstring(v->kind == 3 ? kSite : kPage) + L"/*";
-    ComPtr<ICoreWebView2_22> w22;
-    if (SUCCEEDED(v->web.As(&w22)) && w22) {
-      w22->AddWebResourceRequestedFilterWithRequestSourceKinds(
-          filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-          COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL);
-    } else {
-      v->web->AddWebResourceRequestedFilter(filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
-    }
-  }
+  configure_webview_core(v);
   v->web->add_WebResourceRequested(
       Callback<ICoreWebView2WebResourceRequestedEventHandler>(
           [vid](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *a) -> HRESULT {

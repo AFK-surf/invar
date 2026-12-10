@@ -1066,17 +1066,17 @@ static void test_live_webview2_e2e(void) {
       sv->web = site_web;
       views[sv->vid] = sv;
 
-      // Wire the exact filter + handlers used by on_web_ready for an unbridged site (no AddScriptToExecuteOnDocumentCreated).
-      std::wstring filter = std::wstring(kSite) + L"/*";
-      ComPtr<ICoreWebView2_22> w22;
-      if (SUCCEEDED(site_web.As(&w22)) && w22) {
-        CHECK(SUCCEEDED(w22->AddWebResourceRequestedFilterWithRequestSourceKinds(
-            filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-            COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL)));
-      } else {
-        CHECK(SUCCEEDED(site_web->AddWebResourceRequestedFilter(filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)));
-      }
-      EventRegistrationToken req_tok = {}, msg_tok = {}, frame_tok = {};
+      // Run the exact production WebView2 core initializer (`configure_webview_core`) on this unbridged site:
+      // must disable IsWebMessageEnabled, skip init script + WebMessageReceived registration, and install
+      // the ICoreWebView2_22 all-source-kinds resource filter.
+      configure_webview_core(sv);
+      CHECK(sv->audio_tok.empty());
+      ComPtr<ICoreWebView2Settings> site_settings;
+      BOOL web_msg_enabled = TRUE;
+      CHECK(SUCCEEDED(site_web->get_Settings(&site_settings)) && site_settings != NULL &&
+            SUCCEEDED(site_settings->get_IsWebMessageEnabled(&web_msg_enabled)) && web_msg_enabled == FALSE);
+
+      EventRegistrationToken req_tok = {}, frame_tok = {};
       bool saw_shell = false, saw_doc = false;
       ComPtr<ICoreWebView2Frame2> sub_frame;
       bool sub_loaded = false;
@@ -1129,17 +1129,6 @@ static void test_live_webview2_e2e(void) {
                 return S_OK;
               }).Get(),
           &req_tok);
-      site_web->add_WebMessageReceived(
-          Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-              [sv](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *a) -> HRESULT {
-                LPWSTR text = NULL;
-                bool got = sv && !sv->closed && sv->kind != 5 && !(sv->kind == 3 && sv->unbridged) &&
-                           SUCCEEDED(a->TryGetWebMessageAsString(&text)) && text;
-                if (got) sv->said.push_back(L"{\"said\":\"UNEXPECTED\"}");
-                CoTaskMemFree(text);
-                return S_OK;
-              }).Get(),
-          &msg_tok);
       ComPtr<ICoreWebView2_4> w4;
       if (SUCCEEDED(site_web.As(&w4)) && w4) {
         w4->add_FrameCreated(
@@ -2089,6 +2078,7 @@ static void test_site_media(void) {
     CHECK(vp->kind == 3 && !vp->opts.media_ask && !vp->unbridged && vp->start == L"/");
     CHECK(vo->kind == 3 && vo->opts.media_ask && !vo->unbridged && vo->start == L"/call");
     CHECK(vu->kind == 3 && !vu->opts.media_ask && vu->unbridged && vu->start == L"/");
+    CHECK(view_wants_bridge(vp) && view_wants_bridge(vo) && !view_wants_bridge(vu) && view_wants_bridge(vg));
     U16Arg sc("window.__nope=1");
     mb_host_view_tell(ub, 1, sc.ptr());
     CHECK(vu->scripts.empty());
