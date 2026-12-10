@@ -10,9 +10,14 @@ import "collections"
 
 ///|
 /// `f`, run as what an activation of node `id` does (its on_press, its key's): `id` what is acted on (Tree::acted_on_now)
-/// till the outermost event it is in ends; outside one, while `f` runs.
+/// till the outermost event it is in ends; outside one, while `f` runs. One activation run by another's (a press's
+/// callback pressing another node: View::press) leaves the outer one what is acted on: the person acted on that one.
 fn Tree::acting(self : Tree, id : NodeId, f : () -> Unit) -> Unit {
   let was = self.acted_on
+  if self.cause_at >= 0.0 && was is Some(_) {
+    f()
+    return
+  }
   self.acted_on = Some(id)
   f()
   if self.cause_at < 0.0 {
