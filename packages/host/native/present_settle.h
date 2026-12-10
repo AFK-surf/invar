@@ -1,0 +1,460 @@
+// What the screen did with the frames a window presented (@hostapi.present_sample), settled the way Android's
+// PresentTracker (android/app/src/main/java/dev/invar/PresentTracker.java) settles them, line for line: each frame
+// drawn is kept by its number until the system says when its GPU work completed and when the display showed it,
+// then settled once, oldest first. A frame the display never showed (after the display was seen to show any), shown
+// past what it owed, or shown with refreshes gone stale since the frame before in a motion going on, is jank, counted
+// with the refreshes it missed; how long its GPU work took from the drawing thread's start is counted apart. Never
+// jank: a frame paced on purpose, one whose times never came (still pending after 500 ms, more than 16 in flight:
+// retired silently, the chain broken), a display that never says when a frame was shown, anything across a reset.
+// packages/host/tests/present_settle_test.c runs PresentTrackerTest's scenarios on it with the same numbers.
+//
+// Below it, what the Apple renderer (apple_render.m) keeps around it, all without a lock or an allocation:
+//   MBPresentSaid  a window's table the system's answers are written into from Metal's threads (a drawable's
+//                  presented handler, a command buffer's completed handler), read by the thread that settles
+//   MBPresentAcc   the process's sums of what settled and of where the drawing side's time went (the stages), added
+//                  to by the drawing side, taken whole by the app's thread (mb_host_present_sample)
+#pragma once
+
+#include <math.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <string.h>
+
+enum { MB_PS_SLOTS = 16, MB_PS_FIELDS = 12 };
+#define MB_PS_PENDING (-2LL)
+#define MB_PS_INVALID (-1LL)
+#define MB_PS_RETIRE_NS 500000000LL
+#define MB_PS_GPU_OVER_8_NS 8333333LL
+#define MB_PS_GPU_OVER_16_NS 16666667LL
+#define MB_PS_GPU_MOST_NS 60000000000LL
+#define MB_PS_GAP_MOST_NS 2000000000LL
+
+// Fills out[0] (rendering complete) and out[1] (display present) for frame `id` (ns; -1 never, -2 not yet): 1, else 0
+// (its id no longer kept).
+typedef int (*mb_ps_read_fn)(void *ctx, int64_t id, int64_t out[2]);
+
+typedef struct {
+  int64_t id[MB_PS_SLOTS], draw_start[MB_PS_SLOTS], draw_end[MB_PS_SLOTS], cpu_delta[MB_PS_SLOTS];
+  int64_t shows[MB_PS_SLOTS], period[MB_PS_SLOTS], gen[MB_PS_SLOTS], submitted[MB_PS_SLOTS];
+  float top[MB_PS_SLOTS];
+  uint8_t paced[MB_PS_SLOTS], gpu_paced[MB_PS_SLOTS], active[MB_PS_SLOTS], asked_next[MB_PS_SLOTS];
+  uint8_t following[MB_PS_SLOTS], after_quiet[MB_PS_SLOTS];
+  int head, count;
+  int64_t prev_present, prev_gen;
+  int prev_asked_next, saw_present;
+  int present_frames, present_jank, present_missed, active_frames, active_jank, active_low_hz;
+  int gpu_frames, gpu_over_8, gpu_over_16;
+  double gpu_worst_ms, worst_miss_ms, top_hz;
+  int changed;
+} MBPresentTracker;
+
+static inline int mb_ps_slot(const MBPresentTracker *t, int k) { return (t->head + k) % MB_PS_SLOTS; }
+
+// (Java's Math.round of a positive quotient)
+static inline int64_t mb_ps_round(double x) { return (int64_t)floor(x + 0.5); }
+
+static inline void mb_ps_retire(MBPresentTracker *t, int silently) {
+  t->head = (t->head + 1) % MB_PS_SLOTS;
+  t->count--;
+  if (silently) t->prev_present = 0;
+}
+
+// Frame `frame_id` drawn (PresentTracker.submit): a negative id keeps nothing; the same id as the last kept is the same
+// frame said again.
+static inline void mb_ps_submit(MBPresentTracker *t, int64_t frame_id, int64_t draw_start, int64_t draw_end,
+                                int64_t cpu_delta, int64_t shows, int64_t period, float top, int64_t gen, int paced,
+                                int gpu_paced, int active, int asked_next, int following, int after_quiet,
+                                int64_t submitted) {
+  if (frame_id < 0) return;
+  int i, again = 0;
+  if (t->count > 0 && t->id[mb_ps_slot(t, t->count - 1)] == frame_id) {
+    i = mb_ps_slot(t, t->count - 1);
+    again = 1;
+  } else {
+    if (t->count == MB_PS_SLOTS) {
+      t->head = (t->head + 1) % MB_PS_SLOTS;
+      t->count--;
+      t->prev_present = 0;
+    }
+    i = mb_ps_slot(t, t->count);
+    t->count++;
+  }
+  t->id[i] = frame_id;
+  t->draw_start[i] = draw_start;
+  t->draw_end[i] = draw_end;
+  t->cpu_delta[i] = cpu_delta;
+  t->shows[i] = shows;
+  t->period[i] = period;
+  t->top[i] = top;
+  t->gen[i] = gen;
+  t->paced[i] = (uint8_t)(paced != 0);
+  t->gpu_paced[i] = (uint8_t)(gpu_paced != 0);
+  t->active[i] = (uint8_t)(active != 0);
+  t->asked_next[i] = (uint8_t)(asked_next != 0);
+  t->following[i] = (uint8_t)(following != 0);
+  t->after_quiet[i] = (uint8_t)(after_quiet != 0 || (again && t->after_quiet[i]));
+  t->submitted[i] = submitted;
+}
+
+static inline void mb_ps_top(MBPresentTracker *t, int i) {
+  if (t->top[i] > 0) t->top_hz = t->top[i];
+}
+
+static inline void mb_ps_gpu(MBPresentTracker *t, int i, int64_t rendering_complete) {
+  if (rendering_complete <= 0) return;
+  int64_t start = t->draw_start[i];
+  if (t->gpu_paced[i] && t->cpu_delta[i] >= 0) {
+    int64_t s = t->draw_end[i] - t->cpu_delta[i];
+    if (s > start) start = s;
+  }
+  int64_t ns = rendering_complete - start;
+  if (ns < 0 || ns > MB_PS_GPU_MOST_NS) return;
+  t->gpu_frames++;
+  if (ns > MB_PS_GPU_OVER_8_NS) t->gpu_over_8++;
+  if (ns > MB_PS_GPU_OVER_16_NS) t->gpu_over_16++;
+  double ms = ns / 1e6;
+  if (ms > t->gpu_worst_ms) t->gpu_worst_ms = ms;
+  mb_ps_top(t, i);
+  t->changed = 1;
+}
+
+static inline void mb_ps_settle(MBPresentTracker *t, int i, int64_t present) {
+  if (present > 0) t->saw_present = 1;
+  if (t->paced[i]) {
+    t->prev_present = 0;
+    return;
+  }
+  if (present <= 0) {
+    t->prev_present = 0;
+    if (present != MB_PS_INVALID || !t->saw_present) return;
+    t->present_frames++;
+    t->present_jank++;
+    t->present_missed++;
+    if (t->active[i]) {
+      t->active_frames++;
+      t->active_jank++;
+    }
+    mb_ps_top(t, i);
+    t->changed = 1;
+    return;
+  }
+  int64_t p = t->period[i];
+  t->present_frames++;
+  if (t->active[i]) {
+    t->active_frames++;
+    if (t->top[i] > 0 && p > (int64_t)(1.25e9 / (double)t->top[i])) t->active_low_hz++;
+  }
+  int64_t missed = 0;
+  double miss_ms = 0;
+  int chained = !t->after_quiet[i] && t->prev_present > 0 && t->gen[i] == t->prev_gen && p > 0 &&
+                (t->prev_asked_next || t->following[i]) && present - t->prev_present < MB_PS_GAP_MOST_NS;
+  if (chained) {
+    int64_t gap = present - t->prev_present;
+    if (gap > p * 3 / 2) {
+      missed = mb_ps_round((double)gap / (double)p) - 1;
+      if (missed < 1) missed = 1;
+      miss_ms = (double)(gap - p) / 1e6;
+    }
+  } else if (t->shows[i] > 0 && p > 0 && present > t->shows[i] + p / 2) {
+    missed = mb_ps_round((double)(present - t->shows[i]) / (double)p);
+    if (missed < 1) missed = 1;
+    miss_ms = (double)(present - t->shows[i]) / 1e6;
+  }
+  if (missed > 0) {
+    t->present_jank++;
+    t->present_missed += missed > INT32_MAX ? INT32_MAX : (int)missed;
+    if (miss_ms > t->worst_miss_ms) t->worst_miss_ms = miss_ms;
+    if (t->active[i]) t->active_jank++;
+  }
+  t->prev_present = present;
+  t->prev_gen = t->gen[i];
+  t->prev_asked_next = t->asked_next[i];
+  mb_ps_top(t, i);
+  t->changed = 1;
+}
+
+// What the system says of the frames in flight now (PresentTracker.poll): those settled, oldest first, up to the first
+// still pending. Whether anything settled since the last take.
+static inline int mb_ps_poll(MBPresentTracker *t, mb_ps_read_fn read, void *ctx, int64_t now) {
+  int64_t v[2];
+  while (t->count > 0) {
+    int i = t->head;
+    if (!read(ctx, t->id[i], v)) {
+      mb_ps_retire(t, 1);
+      continue;
+    }
+    if (v[1] == MB_PS_PENDING) {
+      if (now - t->submitted[i] <= MB_PS_RETIRE_NS) break;
+      mb_ps_gpu(t, i, v[0]);
+      mb_ps_retire(t, 1);
+      continue;
+    }
+    mb_ps_gpu(t, i, v[0]);
+    mb_ps_settle(t, i, v[1]);
+    mb_ps_retire(t, 0);
+  }
+  return t->changed;
+}
+
+// A continuity ended (the app gone to the background, a window trimmed or let go of: PresentTracker.reset): what the
+// system already said settled as it would be, every frame shown at its time; a frame the display has not said it
+// showed, or said it never did (the system lets go of what is in flight as it hides the app), let go uncounted, never
+// jank: nothing after is chained to what came before.
+static inline int mb_ps_wind_down(MBPresentTracker *t, mb_ps_read_fn read, void *ctx) {
+  int64_t v[2];
+  while (t->count > 0) {
+    int i = t->head;
+    if (read(ctx, t->id[i], v) && v[1] > 0) {
+      mb_ps_gpu(t, i, v[0]);
+      mb_ps_settle(t, i, v[1]);
+      mb_ps_retire(t, 0);
+    } else {
+      mb_ps_retire(t, 1);
+    }
+  }
+  return t->changed;
+}
+
+static inline void mb_ps_reset(MBPresentTracker *t) {
+  t->head = 0;
+  t->count = 0;
+  t->prev_present = 0;
+  t->prev_asked_next = 0;
+  t->saw_present = 0;
+}
+
+// What settled since the last take into `out` (MB_PS_FIELDS, PresentTracker.take's order), put back to none: whether
+// anything settled.
+static inline int mb_ps_take(MBPresentTracker *t, double out[MB_PS_FIELDS]) {
+  if (!t->changed) return 0;
+  out[0] = t->present_frames;
+  out[1] = t->present_jank;
+  out[2] = t->present_missed;
+  out[3] = t->active_frames;
+  out[4] = t->active_jank;
+  out[5] = t->active_low_hz;
+  out[6] = t->gpu_frames;
+  out[7] = t->gpu_over_8;
+  out[8] = t->gpu_over_16;
+  out[9] = t->gpu_worst_ms;
+  out[10] = t->worst_miss_ms;
+  out[11] = t->top_hz;
+  t->present_frames = t->present_jank = t->present_missed = t->active_frames = t->active_jank = t->active_low_hz = 0;
+  t->gpu_frames = t->gpu_over_8 = t->gpu_over_16 = 0;
+  t->gpu_worst_ms = t->worst_miss_ms = t->top_hz = 0;
+  t->changed = 0;
+  return 1;
+}
+
+// ── A window's table of what the system said (Metal's threads write, the settling thread reads) ──────────────────────
+// Frame `fid` has slot fid % 16 (16 in flight at most: the tracker's own bound). The drawing side puts the frame there
+// as it presents it: its drawable, by the object's address (`who`) and its id (drawableID). A presented handler finds
+// its drawable's slot by both and writes the time it was shown, then marks the slot with both (release); a completed
+// handler writes its frame's GPU end and marks it with the frame's number. A mark that is not the slot's frame's own is
+// a stale writer's (a handler past its frame's retirement, or for a window let go of since): read as not said yet.
+// Why both: a drawable alive in its handler has an address no other live drawable has, and no frame put since its own
+// was put can hold its address (its own was alive all the while), so a handler never takes a frame for another's, even
+// where a window's slot was given to a new window whose layer and drawable ids began again (mb_render_forget).
+
+typedef struct {
+  _Atomic int64_t frame[MB_PS_SLOTS];
+  _Atomic uint64_t drawable[MB_PS_SLOTS], who[MB_PS_SLOTS];
+  _Atomic int64_t present[MB_PS_SLOTS], gpu_end[MB_PS_SLOTS];
+  _Atomic uint64_t present_mark[MB_PS_SLOTS], present_who[MB_PS_SLOTS];
+  _Atomic int64_t gpu_mark[MB_PS_SLOTS];
+} MBPresentSaid;
+
+// (the settling thread, before it presents frame `fid` with drawable `drawable_id` at address `who`)
+// (the marks put back first, then the drawable told with release: a handler that reads it (acquire) sees the marks put
+// back before it writes its own, never after)
+static inline void mb_ps_said_put(MBPresentSaid *s, int64_t fid, uint64_t drawable_id, uint64_t who) {
+  if (fid < 0) return;
+  int k = (int)(fid % MB_PS_SLOTS);
+  atomic_store_explicit(&s->present_mark[k], 0, memory_order_relaxed);
+  atomic_store_explicit(&s->present_who[k], 0, memory_order_relaxed);
+  atomic_store_explicit(&s->gpu_mark[k], -1, memory_order_relaxed);
+  atomic_store_explicit(&s->who[k], who, memory_order_release);
+  atomic_store_explicit(&s->drawable[k], drawable_id + 1, memory_order_release);
+  atomic_store_explicit(&s->frame[k], fid, memory_order_release);
+}
+
+// A table put back to none, each slot as its own atomics (a window let go of: no frame of it is ever read again, and a
+// handler late for one of its drawables matches nothing).
+static inline void mb_ps_said_clear(MBPresentSaid *s) {
+  for (int k = 0; k < MB_PS_SLOTS; k++) {
+    atomic_store_explicit(&s->drawable[k], 0, memory_order_relaxed);
+    atomic_store_explicit(&s->who[k], 0, memory_order_relaxed);
+    atomic_store_explicit(&s->present_mark[k], 0, memory_order_relaxed);
+    atomic_store_explicit(&s->present_who[k], 0, memory_order_relaxed);
+    atomic_store_explicit(&s->gpu_mark[k], -1, memory_order_relaxed);
+    atomic_store_explicit(&s->frame[k], -1, memory_order_release);
+  }
+}
+
+// (a presented handler, any thread) drawable `drawable_id` at address `who` shown at `present` ns (MB_PS_INVALID:
+// never): 1 where its frame is still kept
+static inline int mb_ps_said_present(MBPresentSaid *s, uint64_t drawable_id, uint64_t who, int64_t present) {
+  if (!who) return 0;
+  for (int k = 0; k < MB_PS_SLOTS; k++) {
+    if (atomic_load_explicit(&s->drawable[k], memory_order_acquire) != drawable_id + 1 ||
+        atomic_load_explicit(&s->who[k], memory_order_acquire) != who)
+      continue;
+    atomic_store_explicit(&s->present[k], present, memory_order_relaxed);
+    atomic_store_explicit(&s->present_who[k], who, memory_order_relaxed);
+    atomic_store_explicit(&s->present_mark[k], drawable_id + 1, memory_order_release);
+    return 1;
+  }
+  return 0;
+}
+
+// (a completed handler, any thread) frame `fid`'s GPU work ended at `end` ns
+static inline void mb_ps_said_gpu(MBPresentSaid *s, int64_t fid, int64_t end) {
+  if (fid < 0) return;
+  int k = (int)(fid % MB_PS_SLOTS);
+  atomic_store_explicit(&s->gpu_end[k], end, memory_order_relaxed);
+  atomic_store_explicit(&s->gpu_mark[k], fid, memory_order_release);
+}
+
+// (mb_ps_read_fn over a MBPresentSaid)
+static inline int mb_ps_said_read(void *ctx, int64_t fid, int64_t out[2]) {
+  MBPresentSaid *s = (MBPresentSaid *)ctx;
+  if (fid < 0) return 0;
+  int k = (int)(fid % MB_PS_SLOTS);
+  if (atomic_load_explicit(&s->frame[k], memory_order_acquire) != fid) return 0;
+  uint64_t d = atomic_load_explicit(&s->drawable[k], memory_order_relaxed);
+  uint64_t w = atomic_load_explicit(&s->who[k], memory_order_relaxed);
+  // (a slot never put, a table all zero: no frame of it, whatever its marks)
+  if (d == 0 || w == 0) return 0;
+  out[1] = atomic_load_explicit(&s->present_mark[k], memory_order_acquire) == d &&
+                   atomic_load_explicit(&s->present_who[k], memory_order_relaxed) == w
+               ? atomic_load_explicit(&s->present[k], memory_order_relaxed)
+               : MB_PS_PENDING;
+  out[0] = atomic_load_explicit(&s->gpu_mark[k], memory_order_acquire) == fid
+               ? atomic_load_explicit(&s->gpu_end[k], memory_order_relaxed)
+               : MB_PS_PENDING;
+  return 1;
+}
+
+// ── The process's sums (@hostapi.present_sample's 28 slots) ─────────────────────────────────────────────────────────
+// 0-11 PresentTracker's (above); then the drawing side's stages: 12 frames timed; for the wait from the frame handed
+// over to its drawing begun (queue), for a buffer of the ring (ring: the GPU's frames in flight all held), for a
+// drawable (drawable), the rest of the drawing (encode: the instances put in, encoded, committed) and the whole drawing
+// (job), each the frames that took longer than the display's frame and the longest (ms): 13-22; the display link's
+// frame, shortest and longest (ms, 23-24); frames whose tick was not the display's own (a timer standing in for it:
+// 25); the windows of the run and the screens (26-27, as last said).
+enum {
+  MB_PS_ALL = 28,
+  MB_PS_STAGE_FRAMES = 12,
+  MB_PS_QUEUE = 0,
+  MB_PS_RING = 1,
+  MB_PS_DRAWABLE = 2,
+  MB_PS_ENCODE = 3,
+  MB_PS_JOB = 4,
+  MB_PS_STAGES = 5,
+  MB_PS_LINK_MIN = 23,
+  MB_PS_LINK_MAX = 24,
+  MB_PS_FALLBACK = 25,
+  MB_PS_WINDOWS = 26,
+  MB_PS_SCREENS = 27,
+};
+
+typedef struct {
+  _Atomic uint64_t v[MB_PS_ALL];  // each a double's bits
+  _Atomic int changed;
+  _Atomic int64_t late_total;  // frames settled as jank since the run began (-1: no frame's showing said yet)
+} MBPresentAcc;
+
+static inline uint64_t mb_ps_bits(double d) {
+  uint64_t u;
+  memcpy(&u, &d, sizeof u);
+  return u;
+}
+static inline double mb_ps_dbl(uint64_t u) {
+  double d;
+  memcpy(&d, &u, sizeof d);
+  return d;
+}
+
+static inline void mb_ps_acc_init(MBPresentAcc *a) {
+  for (int k = 0; k < MB_PS_ALL; k++) atomic_store(&a->v[k], mb_ps_bits(0));
+  // (the windows and screens unknown till the host says them)
+  atomic_store(&a->v[MB_PS_WINDOWS], mb_ps_bits(-1));
+  atomic_store(&a->v[MB_PS_SCREENS], mb_ps_bits(-1));
+  atomic_store(&a->changed, 0);
+  atomic_store(&a->late_total, -1);
+}
+
+static inline void mb_ps_acc_add(MBPresentAcc *a, int k, double d) {
+  uint64_t was = atomic_load_explicit(&a->v[k], memory_order_relaxed);
+  while (!atomic_compare_exchange_weak_explicit(&a->v[k], &was, mb_ps_bits(mb_ps_dbl(was) + d), memory_order_relaxed,
+                                                memory_order_relaxed)) {
+  }
+}
+
+// (the most; `least`: the least above 0, 0 none yet)
+static inline void mb_ps_acc_most(MBPresentAcc *a, int k, double d, int least) {
+  uint64_t was = atomic_load_explicit(&a->v[k], memory_order_relaxed);
+  for (;;) {
+    double w = mb_ps_dbl(was);
+    int better = least ? (d > 0 && (w <= 0 || d < w)) : d > w;
+    if (!better) return;
+    if (atomic_compare_exchange_weak_explicit(&a->v[k], &was, mb_ps_bits(d), memory_order_relaxed,
+                                              memory_order_relaxed))
+      return;
+  }
+}
+
+// What a tracker settled (mb_ps_take's `d`) added: counts summed, worsts the most, the top rate the last said; the
+// frames shown late counted from the run's start once a frame's showing was told (Android's present_late_total).
+static inline void mb_ps_acc_settled(MBPresentAcc *a, const double d[MB_PS_FIELDS]) {
+  for (int k = 0; k < 9; k++)
+    if (d[k] != 0) mb_ps_acc_add(a, k, d[k]);
+  mb_ps_acc_most(a, 9, d[9], 0);
+  mb_ps_acc_most(a, 10, d[10], 0);
+  if (d[11] > 0) atomic_store_explicit(&a->v[11], mb_ps_bits(d[11]), memory_order_relaxed);
+  if (d[0] > 0) {
+    int64_t was = atomic_load_explicit(&a->late_total, memory_order_relaxed);
+    while (!atomic_compare_exchange_weak_explicit(&a->late_total, &was, (was < 0 ? 0 : was) + (int64_t)d[1],
+                                                  memory_order_relaxed, memory_order_relaxed)) {
+    }
+  }
+  atomic_store_explicit(&a->changed, 1, memory_order_release);
+}
+
+// A frame's drawing timed: each stage's `ms` (below 0: not timed) against the display's frame `period_ms`, the link's
+// frame and whether its tick was a timer's.
+static inline void mb_ps_acc_stages(MBPresentAcc *a, const double ms[MB_PS_STAGES], double period_ms, double link_ms,
+                                    int fallback) {
+  mb_ps_acc_add(a, MB_PS_STAGE_FRAMES, 1);
+  for (int s = 0; s < MB_PS_STAGES; s++) {
+    if (ms[s] < 0) continue;
+    if (period_ms > 0 && ms[s] > period_ms) mb_ps_acc_add(a, 13 + 2 * s, 1);
+    mb_ps_acc_most(a, 14 + 2 * s, ms[s], 0);
+  }
+  if (link_ms > 0) {
+    mb_ps_acc_most(a, MB_PS_LINK_MIN, link_ms, 1);
+    mb_ps_acc_most(a, MB_PS_LINK_MAX, link_ms, 0);
+  }
+  if (fallback) mb_ps_acc_add(a, MB_PS_FALLBACK, 1);
+  atomic_store_explicit(&a->changed, 1, memory_order_release);
+}
+
+static inline void mb_ps_acc_said(MBPresentAcc *a, int windows, int screens) {
+  atomic_store_explicit(&a->v[MB_PS_WINDOWS], mb_ps_bits(windows), memory_order_relaxed);
+  atomic_store_explicit(&a->v[MB_PS_SCREENS], mb_ps_bits(screens), memory_order_relaxed);
+}
+
+// What was added since the last take into `out` (MB_PS_ALL), taken whole: 1, else 0 (nothing since). A writer between
+// the flag and the slots is taken now or with the next take, never lost or counted twice; the windows and screens
+// are said as they are, never taken.
+static inline int mb_ps_acc_take(MBPresentAcc *a, double out[MB_PS_ALL]) {
+  if (!atomic_exchange_explicit(&a->changed, 0, memory_order_acquire)) return 0;
+  for (int k = 0; k < MB_PS_ALL; k++) {
+    if (k == MB_PS_WINDOWS || k == MB_PS_SCREENS) {
+      out[k] = mb_ps_dbl(atomic_load_explicit(&a->v[k], memory_order_relaxed));
+    } else {
+      out[k] = mb_ps_dbl(atomic_exchange_explicit(&a->v[k], mb_ps_bits(0), memory_order_relaxed));
+    }
+  }
+  return 1;
+}

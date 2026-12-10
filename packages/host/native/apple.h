@@ -49,6 +49,11 @@ void mb_render_adaptive_reset(void);
 int mb_render_adaptive_settling(void);
 int mb_render_adaptive_settling_of(int wid);
 int mb_render_adaptive_step(int wid);
+// How the next frame is made, for what the screen does with it (present_settle.h): the display link's frame (s), the
+// display's top rate (Hz), whether it follows a frame that asked for it, paced on purpose, a timer standing in for the
+// link; and the run's windows and screens.
+void mb_render_frame_motion(int wid, double period_s, double top_hz, int follows, int paced, int fallback);
+void mb_render_said_windows(int windows, int screens);
 // what drawing holds (the spare drawables, the glass's levels) given back, the frame shown kept (the window not in front)
 void mb_render_trim(void);
 // iOS background/foreground lifecycle: release offscreen glass/canvas caches and block background drawable commits while

@@ -19,6 +19,7 @@ static void *test_next_realloc(void *p, size_t n) {
 #define MB_RENDER_NEXT_REALLOC(p, n) test_next_realloc((p), (n))
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#define MB_RENDER_TEST_HOOKS 1
 #import "apple_render.m"
 #pragma clang diagnostic pop
 
@@ -30,6 +31,7 @@ int mb_views_count(void) { return 0; }
 void mb_views_draw_under(CGContextRef ctx, double scale) { (void)ctx, (void)scale; }
 void mb_text_set_scale(double scale) { (void)scale; }
 void mb_text_flush_ahead(void) {}
+void mb_host_gpu_failed(void) {}
 
 static int failed;
 
@@ -475,6 +477,188 @@ static void test_settle_not_dropped(CAMetalLayer *layer) {
   present_drain();
   free(s.d);
   if (failed == f0) printf("apple_render_batch_test: settle_frame_not_dropped ok\n");
+}
+
+// 3b. What the screen does with the frames and where the drawing's time goes (present_settle.h,
+// @hostapi.present_sample): the presented handler is a block that captures nothing (handed to each drawable, it copies
+// nothing: no allocation a frame); each frame's stages timed against the link's frame the host's tick said, a frame
+// held waiting behind the queue counted over it; a tick's motion taken by its frame alone; a frame after ones let go
+// as showing nothing new marked so; the sums taken whole, once.
+static void plain_frame(Scene *s, double mark_x) {
+  s->n = 0;
+  add(s, 0, 0, s->W, s->H, 0, 0.97, 0.97, 0.97, 0);
+  float *m = add(s, mark_x, 200, 20, 20, 0, 0.9, 0.1, 0.1, 0);
+  m[4] = 4;
+}
+
+static void test_present_stages(CAMetalLayer *layer) {
+  int f0 = failed;
+#if MB_PS_SHOWN
+  const char *cls = class_getName(object_getClass((id)ps_shown));
+  CHECK(cls && strstr(cls, "GlobalBlock") != NULL);
+#endif
+  mb_render_init(layer);
+  mb_render_set_size(400, 300, 2);
+  // (no glass left settling from the tests before: a frame the same as the one shown is let go)
+  glass_free();
+  mb_render_adaptive_reset();
+  present_drain();
+  double out[MB_PS_ALL];
+  mb_host_present_sample(out);
+  int sub0 = atomic_load(&ps_test_submitted);
+  Scene s = {.W = 400, .H = 300};
+  // a timer's tick (macOS 13), 120 Hz
+  mb_render_frame_motion(0, 1.0 / 120.0, 120, 0, 0, 1);
+  plain_frame(&s, 20);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  CHECK(rw->ps_next_period_s == 0 && rw->ps_next_fallback == 0 && rw->ps_top_hz == 120);
+  present_drain();
+  // the queue busy 30 ms with something else (another window's drawable): the next frame waits behind it
+  dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+  dispatch_async(present_q, ^{
+    dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+  });
+  mb_render_frame_motion(0, 1.0 / 120.0, 120, 1, 0, 0);
+  plain_frame(&s, 60);
+  mb_host_render_dirty(0, 190, 400, 40);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  usleep(30000);
+  dispatch_semaphore_signal(gate);
+  present_drain();
+  // the same frame again, its tick paced and a timer's: let go as showing nothing new, the tick's motion put back with it
+  mb_render_frame_motion(0, 1.0 / 30.0, 120, 0, 1, 1);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  CHECK(rw->ps_quiet == 1);
+  CHECK(rw->ps_next_period_s == 0 && rw->ps_next_paced == 0 && rw->ps_next_fallback == 0 && rw->ps_top_hz == 120);
+  // the next frame made outside a tick (a resize's): no link frame, not paced, no timer's, after the quiet frame
+  plain_frame(&s, 100);
+  mb_host_render_dirty(0, 190, 400, 40);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  CHECK(rw->ps_quiet == 0);
+  present_drain();
+  int drawn = atomic_load(&ps_test_submitted) - sub0;
+  CHECK(drawn == 3);  // (every frame on the 120 Hz window had a drawable, each kept for its showing)
+  {
+    MBPresentTracker *t = &win_ps[0];
+    int last = (t->head + t->count - 1) % MB_PS_SLOTS;
+    CHECK(t->count > 0 && t->after_quiet[last] == 1 && t->period[last] == 8333333 && t->paced[last] == 0);
+  }
+  // a 60 Hz display: its frames' stages timed, none kept for their showing (no presented handler: Metal's own
+  // allocation a frame not paid where frames are not missed)
+  mb_render_frame_motion(0, 1.0 / 60.0, 60, 1, 0, 0);
+  plain_frame(&s, 140);
+  mb_host_render_dirty(0, 190, 400, 40);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  present_drain();
+  CHECK(atomic_load(&ps_test_submitted) - sub0 == drawn);
+  CHECK(mb_host_present_sample(out) == 1);
+  CHECK(out[MB_PS_STAGE_FRAMES] == 4);
+  CHECK(out[13] >= 1 && out[14] >= 25.0);  // queue: the frame held behind the queue, over a 120 Hz frame
+  CHECK(out[MB_PS_FALLBACK] == 1);         // (the timer's tick that made no frame counted nothing)
+  CHECK(fabs(out[MB_PS_LINK_MIN] - 1000.0 / 120.0) < 1e-6 && fabs(out[MB_PS_LINK_MAX] - 1000.0 / 60.0) < 1e-6);
+  CHECK(out[22] > 0);  // the whole drawing timed
+  CHECK(mb_host_present_sample(out) == 0);
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: present_stages ok\n");
+}
+
+// The display's answers said by the test (no presented handler): frame `k` of window `wid`'s table, the k-th kept from
+// the last, shown at `ns` (MB_PS_INVALID never).
+static void ps_test_say(int wid, int back, int64_t ns) {
+  int64_t fid = win_ps_seq[wid] - back;
+  int k = (int)(fid % MB_PS_SLOTS);
+  uint64_t id_ = atomic_load(&win_ps_said[wid].drawable[k]) - 1, who = atomic_load(&win_ps_said[wid].who[k]);
+  CHECK(atomic_load(&win_ps_said[wid].frame[k]) == fid && mb_ps_said_present(&win_ps_said[wid], id_, who, ns));
+}
+
+// The app gone to the background with frames in flight (P1-2): what the display said before counted, the frames it let
+// go of as it hid the app (told never shown) no jank, nothing left kept; the last frames of a burst settled 150 ms after
+// it without a frame after (ps_settle_timer); two windows on displays of their own rates (P1-3): a frame of the 60 Hz
+// window made outside a tick never takes the 120 Hz window's rate.
+static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
+  int f0 = failed;
+  ps_test_no_handler = 1;
+  mb_render_init(layer);
+  mb_render_set_size(400, 300, 2);
+  glass_free();
+  mb_render_adaptive_reset();
+  present_drain();
+  double out[MB_PS_ALL];
+  mb_host_present_sample(out);
+  Scene s = {.W = 400, .H = 300};
+  double t0 = CACurrentMediaTime();
+  for (int k = 0; k < 3; k++) {
+    mb_render_frame_motion(0, 1.0 / 120.0, 120, k > 0, 0, 0);
+    plain_frame(&s, 20 + 40 * k);
+    mb_host_render_dirty(0, 0, 400, 300);
+    mb_render_present(s.d, s.n, 1, 1, 1);
+    present_drain();
+  }
+  CHECK(win_ps[0].count == 3);
+  int64_t at = ps_ns(t0) + 20 * 1000000LL;
+  ps_test_say(0, 2, at);
+  ps_test_say(0, 1, at + 8333333);
+  ps_test_say(0, 0, MB_PS_INVALID);  // (let go of by the system as the app went to the background)
+  mb_render_background();
+  CHECK(win_ps[0].count == 0);
+  CHECK(ps_timer_armed == 0);  // (the settle timer set never to fire)
+  CHECK(mb_host_present_sample(out) == 1 && out[0] == 2 && out[1] == 0 && out[2] == 0 && out[4] == 0);
+  mb_render_foreground();
+  // the last frames of a burst: settled by the timer, no frame drawn after; during the burst the timer is set about
+  // once (setting a dispatch timer allocates: never each frame), and after it settles exactly once
+  mb_host_present_sample(out);
+  int sets0 = atomic_load(&ps_test_timer_sets), settles0 = atomic_load(&ps_test_settles);
+  double burst0 = CACurrentMediaTime();
+  for (int k = 0; k < 12; k++) {
+    mb_render_frame_motion(0, 1.0 / 120.0, 120, k > 0, 0, 0);
+    plain_frame(&s, 200 + 10 * k);
+    mb_host_render_dirty(0, 0, 400, 300);
+    mb_render_present(s.d, s.n, 1, 1, 1);
+    present_drain();
+  }
+  int sets_burst = atomic_load(&ps_test_timer_sets) - sets0;
+  // (12 frames: one setting, and one more for each 150 ms the burst took, never one a frame)
+  CHECK(sets_burst >= 1 && sets_burst <= 1 + (int)((CACurrentMediaTime() - burst0) / 0.150) && sets_burst < 12);
+  printf("apple_render_batch_test: 12 frames in %.1f ms set the settle timer %d times\n",
+         (CACurrentMediaTime() - burst0) * 1000.0, sets_burst);
+  CHECK(atomic_load(&ps_test_settles) == settles0);
+  for (int k = 11; k >= 0; k--) ps_test_say(0, k, ps_ns(CACurrentMediaTime()) - k * 8333333LL);
+  usleep(400000);
+  present_drain();
+  CHECK(atomic_load(&ps_test_settles) - settles0 == 1);
+  CHECK(win_ps[0].count == 0);
+  CHECK(mb_host_present_sample(out) == 1 && out[0] == 12);
+  // two windows: 0 on a 120 Hz display, 1 on a 60 Hz one; window 1's frame made outside a tick right after window 0's
+  // tick keeps nothing (its own rate: none said, not 120)
+  mb_render_use(1);
+  mb_render_init(layer2);
+  mb_render_set_size(400, 300, 2);
+  int sub0 = atomic_load(&ps_test_submitted);
+  mb_render_use(0);
+  mb_render_frame_motion(0, 1.0 / 120.0, 120, 1, 0, 0);
+  mb_render_use(1);
+  plain_frame(&s, 120);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present(s.d, s.n, 1, 1, 1);  // (outside a tick, window 1 never ticked: no rate of its own, never window 0's)
+  mb_render_frame_motion(1, 1.0 / 60.0, 60, 0, 0, 0);
+  plain_frame(&s, 160);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present(s.d, s.n, 1, 1, 1);  // (its own tick at 60 Hz)
+  plain_frame(&s, 200);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present(s.d, s.n, 1, 1, 1);  // (outside a tick after it: its own 60 Hz kept)
+  present_drain();
+  CHECK(atomic_load(&ps_test_submitted) == sub0 && win_ps[1].count == 0);
+  CHECK(render_wins[0].ps_next_follows == 1 && render_wins[0].ps_top_hz == 120);  // (window 0's tick still its own)
+  mb_render_use(0);
+  ps_next_clear(rw);
+  mb_render_forget(1);
+  CHECK(atomic_load(&win_layer_id[1]) == 0);
+  ps_test_no_handler = 0;
+  mb_host_present_sample(out);
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: present_wind_down ok\n");
 }
 
 // frames drawn whole offscreen: a capsule's band turned from light to dark (at once: `ramp` 0; else over that many
@@ -1080,6 +1264,12 @@ int main(void) {
     test_lookahead();
     test_settle_not_dropped(layer);
     test_settle_keeps_app_frame(layer);
+    test_present_stages(layer);
+    {
+      CAMetalLayer *layer2 = [CAMetalLayer layer];
+      layer2.allowsNextDrawableTimeout = NO;
+      test_present_wind_down(layer, layer2);
+    }
     test_ad_converge();
     test_backdrop_back();
     test_long_run();

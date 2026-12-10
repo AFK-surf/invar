@@ -45,6 +45,7 @@ fn ps_sample(frames : Int, jank : Int, beats : Int, gpu_worst? : Double, miss? :
     true_gpu_worst_ms: gpu_worst.unwrap_or(9.0),
     worst_miss_ms: miss.unwrap_or(16.7),
     top_hz: 120.0,
+    stages: hostapi::PresentStages::unknown(),
   }
 }
 
@@ -101,6 +102,95 @@ test "present_stats: samples summed into the window shown, the worsts the most, 
     None => ps_check(false, "a host that says: a known 0, not None")
   }
   ps_check(ps_json_present(said[1]) is None, "no present JSON for a window with no frame settled")
+  hang_summary_told(None)
+  t.dispose()
+}
+
+///|
+fn ps_stages(frames : Int, drawable_over : Int, drawable_worst : Double, link_min : Double, link_max : Double, windows : Int) -> hostapi::PresentStages {
+  hostapi::PresentStages::{
+    frames,
+    queue_over: 0,
+    queue_worst_ms: 0.5,
+    ring_over: 0,
+    ring_worst_ms: 0.1,
+    drawable_over,
+    drawable_worst_ms: drawable_worst,
+    encode_over: 0,
+    encode_worst_ms: 2.0,
+    job_over: drawable_over,
+    job_worst_ms: drawable_worst + 2.0,
+    link_min_ms: link_min,
+    link_max_ms: link_max,
+    fallback_frames: 0,
+    windows,
+    screens: 1,
+  }
+}
+
+test "present_stats: a host's stages summed into the window (unknown till said), in its JSON, begun again" {
+  let tick = signals::signal(0)
+  let t = ps_tree(tick)
+  t.draw()
+  journal_reset()
+  let said : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { said.push(s) }))
+  // Android's: no stages said, unknown in the window
+  t.push_present_sample(ps_sample(4, 0, 0))
+  ps_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  match said[0].present_stats() {
+    Some(p) => ps_check(p.stages == hostapi::PresentStages::unknown(), "no stages said: unknown, never 0")
+    None => ps_check(false, "Some")
+  }
+  // Apple's: stages said, summed over the samples of the window
+  let a = { ..ps_sample(10, 1, 1), stages: ps_stages(10, 3, 14.5, 8.3, 16.7, 1) }
+  let b = { ..ps_sample(5, 0, 0), stages: ps_stages(5, 1, 30.0, 8.2, 8.4, 2) }
+  t.push_present_sample(a)
+  ps_step(t, tick)
+  t.push_present_sample(b)
+  ps_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  match said[1].present_stats() {
+    Some(p) => {
+      let g = p.stages
+      ps_check(g.frames == 15 && g.drawable_over == 4 && g.job_over == 4, "counts summed: \{g.frames} \{g.drawable_over}")
+      ps_check(g.drawable_worst_ms == 30.0 && g.job_worst_ms == 32.0, "worsts the most: \{g.drawable_worst_ms}")
+      ps_check(g.link_min_ms == 8.2 && g.link_max_ms == 16.7, "link span: \{g.link_min_ms} \{g.link_max_ms}")
+      ps_check(g.windows == 2 && g.screens == 1, "windows as last said")
+    }
+    None => ps_check(false, "Some")
+  }
+  match ps_json_present(said[1]) {
+    Some(codec::Json::Object(o)) => {
+      match o.get("stages") {
+        Some(codec::Json::Object(g)) => {
+          ps_check(g.get("drawable_over") == Some(codec::Json::number(4.0)), "json drawable_over")
+          ps_check(g.get("drawable_worst_ms") == Some(codec::Json::number(30.0)), "json drawable_worst_ms")
+          ps_check(g.get("link_max_ms") == Some(codec::Json::number(16.7)), "json link_max_ms")
+        }
+        _ => ps_check(false, "json stages must be an object")
+      }
+    }
+    _ => ps_check(false, "json present must be an object")
+  }
+  // Android's window (stages unknown): its `present` JSON the same, to the byte, as before stages were added
+  match ps_json_present(said[0]) {
+    Some(j) => {
+      ps_check(
+        j.stringify() == "{\"frames\":4,\"jank\":0,\"missed_beats\":0,\"active_frames\":3,\"active_jank\":0,\"active_low_hz\":1,\"true_gpu_frames\":4,\"true_gpu_over_8ms\":0,\"true_gpu_over_16ms\":0,\"true_gpu_worst_ms\":9,\"worst_miss_ms\":16.7,\"top_hz\":120}",
+        "Android's present JSON unchanged: \{j.stringify()}",
+      )
+    }
+    None => ps_check(false, "Android's window has present JSON")
+  }
+  // the next window begun again: unknown till said
+  ps_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  match said[2].present_stats() {
+    Some(p) => ps_check(p.stages == hostapi::PresentStages::unknown(), "begun again: unknown")
+    None => ps_check(false, "Some")
+  }
   hang_summary_told(None)
   t.dispose()
 }
@@ -233,6 +323,7 @@ test "present_stats: a host saying GPU times alone (paced frames, no frame's sho
     true_gpu_worst_ms: 9.5,
     worst_miss_ms: 0.0,
     top_hz: 120.0,
+    stages: hostapi::PresentStages::unknown(),
   })
   ps_step(t, tick)
   journal_said_shown(t.fake.time + 1.0)

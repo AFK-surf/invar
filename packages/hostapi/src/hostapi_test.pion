@@ -823,9 +823,9 @@ test "clipboard_set_secret_then: requires explicit confirmation hook, noop repor
   set_host(Host::noop())
 }
 
-test "present_sample: a host's 12 slots read in PresentSample's order; a short buffer or a host that says none is None" {
-  let a = FixedArray::make(present_sample_slots, 0.0)
-  for i in 0..<present_sample_slots {
+test "present_sample: a host's slots read in PresentSample's order (12 alone: stages unknown); a short buffer or a host that says none is None" {
+  let a = FixedArray::make(present_sample_slots_least, 0.0)
+  for i in 0..<present_sample_slots_least {
     a[i] = (i + 1).to_double()
   }
   a[9] = 12.5
@@ -840,7 +840,33 @@ test "present_sample: a host's 12 slots read in PresentSample's order; a short b
     }
     None => debug_assert(false, "12 slots read")
   }
-  debug_assert(PresentSample::of_slots(FixedArray::make(11, 0.0)) is None, "short: None")
+  debug_assert(PresentSample::of_slots(FixedArray::make(present_sample_slots_least - 1, 0.0)) is None, "short: None")
+  // (a host that fills twelve alone, Android's: its stages unknown, every field -1, never 0)
+  let twelve = FixedArray::make(present_sample_slots_least, 1.0)
+  match PresentSample::of_slots(twelve) {
+    Some(s) => {
+      debug_assert(s.stages == PresentStages::unknown() && !s.stages.known(), "twelve slots: stages unknown")
+      debug_assert(s.stages.frames == -1 && s.stages.queue_worst_ms == -1.0 && s.stages.screens == -1, "unknown is -1")
+    }
+    None => debug_assert(false, "twelve slots read")
+  }
+  // (Apple's: all 28, the stages in PresentStages' order)
+  let all = FixedArray::make(present_sample_slots, 0.0)
+  for i in 0..<present_sample_slots {
+    all[i] = (i + 1).to_double()
+  }
+  match PresentSample::of_slots(all) {
+    Some(s) => {
+      let g = s.stages
+      debug_assert(s.top_hz == 12.0 && g.known(), "the twelve, then the stages")
+      debug_assert(g.frames == 13 && g.queue_over == 14 && g.queue_worst_ms == 15.0 && g.ring_over == 16, "queue, ring")
+      debug_assert(g.ring_worst_ms == 17.0 && g.drawable_over == 18 && g.drawable_worst_ms == 19.0, "drawable")
+      debug_assert(g.encode_over == 20 && g.encode_worst_ms == 21.0 && g.job_over == 22 && g.job_worst_ms == 23.0, "job")
+      debug_assert(g.link_min_ms == 24.0 && g.link_max_ms == 25.0 && g.fallback_frames == 26, "link, fallback")
+      debug_assert(g.windows == 27 && g.screens == 28, "windows, screens")
+    }
+    None => debug_assert(false, "28 slots read")
+  }
   let h = host()
   let was = h.present_sample
   h.present_sample = None

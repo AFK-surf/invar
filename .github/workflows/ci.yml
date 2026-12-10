@@ -275,6 +275,7 @@ jobs:
             target/ios-host/glass_damage_test
             target/ios-host/hotkey_and_single_instance_test
             target/ios-host/mic_dsp_test
+            target/ios-host/present_settle_test
             target/ios-host/compat_int32_stride_test
             target/ios-host/ios_ime_test
             target/ios-host/apple_render_sleep_test
@@ -594,6 +595,7 @@ jobs:
             target/ios-host/glass_damage_test
             target/ios-host/hotkey_and_single_instance_test
             target/ios-host/mic_dsp_test
+            target/ios-host/present_settle_test
             target/ios-host/compat_int32_stride_test
             target/ios-host/ios_ime_test
             target/ios-host/apple_render_sleep_test

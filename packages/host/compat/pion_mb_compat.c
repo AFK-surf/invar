@@ -1522,8 +1522,9 @@ int32_t pion_host_remove_file(const char *path, int64_t len) {
 }
 
 // What the screen did with the frames (@hostapi.present_sample): Android's host says it (android_host.c, from
-// EGL_ANDROID_get_frame_timestamps); every other host says nothing settled (0), its frames' lateness read as before.
-#if !defined(__ANDROID__)
+// EGL_ANDROID_get_frame_timestamps) and Apple's (apple_render.m, from its drawables' presented handlers); every other
+// host says nothing settled (0), its frames' lateness read as before.
+#if !defined(__ANDROID__) && !defined(__APPLE__)
 int32_t mb_host_present_sample(double *out) {
   (void)out;
   return 0;

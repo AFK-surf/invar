@@ -211,6 +211,10 @@ int mb_render_adaptive_step(int wid) {
   (void)wid;
   return 0;
 }
+void mb_render_frame_motion(int wid, double period_s, double top_hz, int follows, int paced, int fallback) {
+  (void)wid, (void)period_s, (void)top_hz, (void)follows, (void)paced, (void)fallback;
+}
+void mb_render_said_windows(int windows, int screens) { (void)windows, (void)screens; }
 int mb_render_snapshot(const char *path) {
   (void)path;
   return 1;

@@ -15,6 +15,7 @@
 // the numbers of an instance (packages/ui/src/scene.pion)
 #define MB_INST 60
 #include "glass_damage.h"
+#include "present_settle.h"
 
 static id<MTLDevice> dev;
 static id<MTLCommandQueue> queue;
@@ -76,6 +77,13 @@ typedef struct {
   float through_tid[MB_THROUGH];
   uint64_t atlas_seq;
   NSMutableDictionary<NSNumber *, id> *texs;
+  // (how it was made, for what the screen does with it: present_settle.h. When it was handed over (the earliest of the
+  // frames it took the place of), the display link's frame and the display's top rate as it was made, whether it
+  // followed a frame that asked for the next (a motion going on), was paced on purpose, came from a timer standing in
+  // for the display's link, came after frames let go as showing nothing new, and its window's continuity)
+  double handed_at, period_s, top_hz;
+  int follows, paced, fallback, after_quiet;
+  int64_t ps_gen;
 }
 @end
 
@@ -166,6 +174,16 @@ typedef struct {
   uint32_t ad_track_mask;
   int last_through_n;
   float last_through_tid[MB_THROUGH];
+  // How the window's frames are made, for what the screen does with them (present_settle.h; the main thread's): its
+  // continuity, whether frames were let go as showing nothing new since the last handed over, the size it was drawn
+  // at, how the next frame is made as its tick said it (mb_render_frame_motion: taken by that frame, or put back by a
+  // tick that makes none: ps_next_clear) and the display's top rate as its last tick said it (kept for its frames made
+  // outside a tick). What the presenting queue and Metal's threads touch lives outside it (win_ps, win_ps_said).
+  int64_t ps_gen;
+  int ps_quiet;
+  int ps_tw, ps_th;
+  double ps_next_period_s, ps_top_hz;
+  int ps_next_follows, ps_next_paced, ps_next_fallback;
   uint64_t last_atlas_seq;
   uint64_t shown_atlas_overwrite_seq;
   id<MTLTexture> veil_tex[2];
@@ -289,6 +307,97 @@ static atomic_uint win_ad_rb_epoch[MB_WINS];
 // Monotonic per-slot close generation incremented ONLY by mb_render_forget() so Metal completion handlers can
 // distinguish a closed window slot from transient adaptive-readback resets (glass_free/memory_warning).
 static atomic_uint win_forget_epoch[MB_WINS];
+
+// The process's sums of what the screen did with the frames and of where the drawing side's time went
+// (@hostapi.present_sample: present_settle.h's MBPresentAcc), taken whole by mb_host_present_sample.
+static MBPresentAcc ps_acc;
+// What the screen did with each window's frames, outside MBRenderWin as the epochs above are, so nothing that runs off
+// the main thread ever reads a field the main thread resets whole (mb_render_forget's `*w = ...`) or an ARC pointer:
+//   win_ps        the frames kept till the system says when they were shown: the presenting queue's alone (its tx
+//                 frames, drawn on the main thread, are never kept), put back on it (dispatch_sync) as a window is let go
+//                 of, trimmed or the app goes to the background
+//   win_ps_said   what Metal's threads said of them (presented and completed handlers), each slot its own atomics
+//   win_ps_seq    the frames' numbers, never begun again for a slot given to a new window: a completed handler late for
+//                 a frame of the window before names a number no frame of the new one has
+//   win_layer_id  each window's layer as an address alone (mb_render_init, 0 once let go of): a presented handler finds
+//                 its window by it with an atomic read, never touching render_wins
+static MBPresentTracker win_ps[MB_WINS];
+static MBPresentSaid win_ps_said[MB_WINS];
+static int64_t win_ps_seq[MB_WINS];
+static _Atomic uintptr_t win_layer_id[MB_WINS];
+// (fires 150 ms after the last frame drawn with frames still kept, on the presenting queue: what the system said of the
+// last frames of a burst settled before the summary window is sealed, not only as the next frame is drawn). Armed only
+// as frames are kept and it is not armed already; a frame drawn meanwhile only notes its time (ps_last_drawn), and the
+// timer, firing before 150 ms have passed since, arms itself again for what is left. Setting a dispatch timer allocates
+// (one malloc_type_calloc a call, measured with dtrace on macOS 27.0.1: 2007 in 2000 calls), so it is never set each
+// frame: a burst of frames sets it about once every 150 ms, then once to settle. The presenting queue's alone.
+static dispatch_source_t ps_settle_timer;
+static int ps_timer_armed;
+static double ps_last_drawn;
+#ifdef MB_RENDER_TEST_HOOKS
+// (the timer's settings and its settlings, counted for the tests)
+static atomic_int ps_test_timer_sets, ps_test_settles;
+#endif
+
+// (the presenting queue) The settle timer set to fire `secs` from now, or never (secs < 0).
+static void ps_timer_set(double secs) {
+  ps_timer_armed = secs >= 0;
+  dispatch_source_set_timer(ps_settle_timer,
+                            secs >= 0 ? dispatch_time(DISPATCH_TIME_NOW, (int64_t)(secs * 1e9)) : DISPATCH_TIME_FOREVER,
+                            DISPATCH_TIME_FOREVER, 20 * NSEC_PER_MSEC);
+#ifdef MB_RENDER_TEST_HOOKS
+  atomic_fetch_add(&ps_test_timer_sets, 1);
+#endif
+}
+
+static inline int64_t ps_ns(double s) { return (int64_t)llround(s * 1e9); }
+
+// (the presenting queue) What window `wid`'s screen said of its frames since the last settled, added to the process's
+// sums.
+static void ps_poll(int wid, double now) {
+  MBPresentTracker *t = &win_ps[wid];
+  if (t->count == 0 && !t->changed) return;
+  mb_ps_poll(t, mb_ps_said_read, &win_ps_said[wid], ps_ns(now));
+  double d[MB_PS_FIELDS];
+  if (mb_ps_take(t, d)) mb_ps_acc_settled(&ps_acc, d);
+}
+
+// (the presenting queue) Window `wid`'s continuity ended (the app to the background, the window trimmed or let go of):
+// what the screen already said counted, the frames in flight let go of uncounted (mb_ps_wind_down), nothing after
+// chained to them.
+static void ps_wind_down(int wid, int unused) {
+  (void)unused;
+  MBPresentTracker *t = &win_ps[wid];
+  mb_ps_wind_down(t, mb_ps_said_read, &win_ps_said[wid]);
+  mb_ps_reset(t);
+  double d[MB_PS_FIELDS];
+  if (mb_ps_take(t, d)) mb_ps_acc_settled(&ps_acc, d);
+}
+
+// (the main thread) How window `w`'s next frame is made, as its tick said it, put back: taken by the frame it made, or by
+// a tick that made none (the same frame as shown, no room, the app in the background, a window hidden), so a frame made
+// later outside a tick (a resize's) never takes a stale link frame, pacing or timer of it. The display's top rate is
+// kept: the window's own, for its frames made outside a tick.
+static void ps_next_clear(MBRenderWin *w) {
+  w->ps_next_period_s = 0;
+  w->ps_next_follows = w->ps_next_paced = w->ps_next_fallback = 0;
+}
+
+// (the presenting queue, ps_settle_timer) Every window's frames still kept settled as far as the system said, once 150 ms
+// have passed since the last frame drawn; before then, the timer armed again for what is left.
+static void ps_settle_all(void) {
+  ps_timer_armed = 0;
+  double now = CACurrentMediaTime(), left = 0.150 - (now - ps_last_drawn);
+  if (left > 0.001) {
+    ps_timer_set(left);
+    return;
+  }
+#ifdef MB_RENDER_TEST_HOOKS
+  atomic_fetch_add(&ps_test_settles, 1);
+#endif
+  for (int i = 0; i < MB_WINS; i++)
+    if (win_ps[i].count > 0) ps_poll(i, now);
+}
 
 // A part said to differ added to `d`: past as many as it keeps, the last grown round it.
 static void dirty_add(MBDirty *d, double x, double y, double w, double h) {
@@ -2776,9 +2885,19 @@ static void prepare_gpu(void) {
   });
 }
 
+static void ps_settle_all(void);
+
 __attribute__((constructor)) static void prepare(void) {
+  mb_ps_acc_init(&ps_acc);
+  for (int i = 0; i < MB_WINS; i++) mb_ps_said_clear(&win_ps_said[i]);
   present_q = dispatch_queue_create("mbui.present", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
                                                                                            QOS_CLASS_USER_INTERACTIVE, 0));
+  ps_settle_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, present_q);
+  dispatch_source_set_event_handler(ps_settle_timer, ^{
+    ps_settle_all();
+  });
+  dispatch_source_set_timer(ps_settle_timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+  dispatch_resume(ps_settle_timer);
   inflight = dispatch_semaphore_create(3);
   prepared = dispatch_group_create();
   kinds_made = dispatch_group_create();
@@ -2788,6 +2907,7 @@ __attribute__((constructor)) static void prepare(void) {
 void mb_render_init(CAMetalLayer *layer) {
   dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
   mlayer = layer;
+  atomic_store_explicit(&win_layer_id[rw - render_wins], (uintptr_t)(__bridge void *)layer, memory_order_release);
   layer.device = dev;
   layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
   // frames are drawn into canvas (where glass copies out what is drawn so far) and copied into the drawable by a
@@ -6622,6 +6742,13 @@ void mb_render_forget(int wid) {
   gpu_retry_state[wid].due_us = 0;
   gpu_retry_state[wid].gen++;
   os_unfair_lock_unlock(&gpu_retry_mu);
+  // (what the screen did with its frames let go of on the presenting queue, which alone keeps them; no handler late for
+  // one of its drawables finds the window again, nor writes into the table of the window given its slot)
+  atomic_store_explicit(&win_layer_id[wid], 0, memory_order_release);
+  dispatch_sync(present_q, ^{
+    ps_wind_down(wid, 0);
+    mb_ps_said_clear(&win_ps_said[wid]);
+  });
   MBRenderWin *w = &render_wins[wid];
   free(w->inst);
   *w = (MBRenderWin){.w = 800, .h = 600, .scale = 2, .ad_rb_cur = -1};
@@ -6640,6 +6767,12 @@ void mb_render_trim(void) {
   // while ARC/Metal command buffers retain any still-referenced textures until completion)
   present_drain();
   inflight_drain_bounded(3, inflight_wait_drain_ms);
+  {
+    int wid = (int)(rw - render_wins);
+    dispatch_sync(present_q, ^{
+      ps_wind_down(wid, 0);
+    });
+  }
   glass_free();
   glass_idle_frames = 0;
   // (and the read back's texture, the size of the last picture read: made again by the next read)
@@ -6663,6 +6796,9 @@ void mb_render_trim(void) {
 // keeps the last valid full-size App Switcher snapshot.
 void mb_render_background(void) {
   if (atomic_exchange(&render_bg, 1)) return;
+  // (what comes after the app is back is a continuity of its own: nothing chained across, present_settle.h; what the
+  // screen said of the frames before it counted, those in flight let go of uncounted: ps_wind_down below)
+  for (int i = 0; i < MB_WINS; i++) render_wins[i].ps_gen++;
   __attribute__((objc_precise_lifetime)) MBFrame *dropped[MB_WINS] = {nil};
   os_unfair_lock_lock(&present_mu);
   for (int i = 0; i < MB_WINS; i++) {
@@ -6676,6 +6812,11 @@ void mb_render_background(void) {
   for (int i = 0; i < MB_WINS; i++) dropped[i] = nil;
   present_drain();
   inflight_drain_bounded(3, inflight_wait_drain_ms);
+  dispatch_sync(present_q, ^{
+    for (int i = 0; i < MB_WINS; i++) ps_wind_down(i, 0);
+    // (nothing kept left to settle: the timer set never to fire)
+    if (ps_timer_armed) ps_timer_set(-1);
+  });
   glass_free();
   glass_idle_frames = 0;
   read_tex = nil;
@@ -6886,6 +7027,49 @@ static double apple_cb_gpu_sec(id<MTLCommandBuffer> cb, int *bad) {
   return dt;
 }
 
+// ---- what the screen did with the frames (present_settle.h) ----
+// (the simulator's Metal tells no drawable's showing: no presentedTime, drawableID or presented handler there; its
+// frames' stages are timed all the same)
+#if TARGET_OS_SIMULATOR
+#define MB_PS_SHOWN 0
+#else
+#define MB_PS_SHOWN 1
+#endif
+#if MB_PS_SHOWN
+// A frame's drawable, shown (or not) by the display: its showing (presentedTime, CACurrentMediaTime's clock; 0: never
+// shown) written into its window's table, the slot found by the drawable's address and id together. Called on Metal's
+// thread for it; a block that captures nothing, so handing it to each drawable copies nothing of ours (a global block),
+// and it takes no lock.
+// Against the main thread, which sets a window's layer (mb_render_init) and lets a window go (mb_render_forget: its
+// MBRenderWin put back to none, the slot given to the next window opened, whose drawable ids begin again): nothing here
+// reads render_wins. The window is found by win_layer_id, an atomic address compared and never used as an object; its
+// table is win_ps_said, outside MBRenderWin, each slot its own atomics. What is written is decided by the table: only a
+// slot whose frame was put with this very drawable (its address and id: present_settle.h, MBPresentSaid) takes the
+// answer, and this drawable, alive in its handler, is no other live drawable, so an answer for a window let go of never
+// lands in the frames of the window given its slot (its table cleared as it was let go of, on the presenting queue). A
+// write that matched just before the clear and lands after leaves marks no frame of the next window has, read as not
+// said. Every window whose layer is the drawable's is tried, not the first alone.
+static void (^const ps_shown)(id<MTLDrawable>) = ^(id<MTLDrawable> d) {
+  uint64_t who = (uint64_t)(uintptr_t)(__bridge void *)d;
+  uint64_t id_ = (uint64_t)d.drawableID;
+  uintptr_t l = (uintptr_t)(__bridge void *)((id<CAMetalDrawable>)d).layer;
+  if (!l) return;
+  double at = d.presentedTime;
+  int64_t ns = at > 0 ? (int64_t)llround(at * 1e9) : MB_PS_INVALID;
+  for (int i = 0; i < MB_WINS; i++)
+    if (atomic_load_explicit(&win_layer_id[i], memory_order_acquire) == l &&
+        mb_ps_said_present(&win_ps_said[i], id_, who, ns))
+      return;
+};
+#endif
+
+#ifdef MB_RENDER_TEST_HOOKS
+// (the frames timed and kept for their showing, counted for the tests; the presented handler left off, the tests saying
+// what the display said themselves)
+static atomic_int ps_test_submitted;
+static int ps_test_no_handler;
+#endif
+
 static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   // (a settle step's frame once all its glass has settled, read back as such since it was asked for: nothing of it
   // would differ from the frame on the screen, so nothing is drawn, the settling ended)
@@ -6899,6 +7083,13 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     if (now_us < backoff_until) return drop_frame(w, 0, 0);
   }
   double p0 = CACurrentMediaTime();
+  // (what the screen said of the window's frames kept, settled: on the presenting queue alone, which keeps them)
+  int ps_wid = (int)(w - render_wins);
+  // (drawn on the presenting queue: neither in the main thread's transaction, tx, nor on the main thread for
+  // MBUI_PARTIAL_CHECK's comparison, check, which draws with tx 0 there: what the frames kept and the settle timer
+  // hold, the presenting queue alone touches)
+  int on_q = !tx && !check;
+  if (on_q) ps_poll(ps_wid, p0);
   int wait_ms = tx ? inflight_wait_tx_ms : inflight_wait_frame_ms;
   dispatch_time_t wait_dl = dispatch_time(DISPATCH_TIME_NOW, (int64_t)((uint64_t)(wait_ms > 0 ? wait_ms : 0) * NSEC_PER_MSEC));
   if (inflight && dispatch_semaphore_wait(inflight, wait_dl) != 0) return drop_frame(w, 0, 0);
@@ -7028,6 +7219,18 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   at_win = NULL;
   __block dispatch_semaphore_t sem = inflight;
   MBRenderWin *win = w;
+  // (the frame's number for what the screen does with it, its drawable put in the window's table before it is
+  // presented: present_settle.h. Only on a display faster than 60 Hz, where frames are missed: Metal keeps each
+  // presented handler in an allocation of its own (one malloc_type_malloc a call, measured with dtrace on macOS 27,
+  // even for a block that captures nothing), which a 60 Hz window does not pay for)
+  // (a frame drawn on the main thread, in its transaction or checked, is not kept: what is kept is the presenting
+  // queue's alone)
+  int64_t fid = MB_PS_SHOWN && on_q && drawable && fr->top_hz > 60.0 ? ++win_ps_seq[ps_wid] : -1;
+#if MB_PS_SHOWN
+  if (fid >= 0)
+    mb_ps_said_put(&win_ps_said[ps_wid], fid, (uint64_t)drawable.drawableID,
+                   (uint64_t)(uintptr_t)(__bridge void *)drawable);
+#endif
   int cb_wid = (int)(w - render_wins);
   unsigned cb_fep = (cb_wid >= 0 && cb_wid < MB_WINS) ? atomic_load_explicit(&win_forget_epoch[cb_wid], memory_order_relaxed) : 0;
   [pcb addCompletedHandler:^(id<MTLCommandBuffer> done) {
@@ -7040,6 +7243,8 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
       if (slot_alive) gpu_record_success(win);
       int bad = 0;
       double g_sec = apple_cb_gpu_sec(ccb, &bad) + apple_cb_gpu_sec(done, &bad);
+      // (by the frame's number, never begun again for the slot: late for a window let go of, it names no frame kept)
+      if (slot_alive && fid >= 0 && done.GPUEndTime > 0) mb_ps_said_gpu(&win_ps_said[cb_wid], fid, ps_ns(done.GPUEndTime));
       if (!bad && isfinite(g_sec) && g_sec >= 0.0 && g_sec <= MB_APPLE_GPU_SEC_MAX) {
         atomic_store_explicit(&last_gpu, g_sec * 1000.0, memory_order_relaxed);
         if (g_sec > 0.0) atomic_fetch_add_explicit(&gpu_total_us, (uint64_t)(g_sec * 1e6 + 0.5), memory_order_relaxed);
@@ -7048,6 +7253,13 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     if (sem) dispatch_semaphore_signal(sem);
   }];
   if (drawable) mb_latency_presenting(drawable, fr->lat, p0, p1, p2, p3);
+#if MB_PS_SHOWN
+#ifdef MB_RENDER_TEST_HOOKS
+  if (ps_test_no_handler) {
+  } else
+#endif
+  if (fid >= 0) [drawable addPresentedHandler:ps_shown];
+#endif
   if (drawable && tx) {
     [pcb commit];
     [pcb waitUntilScheduled];
@@ -7060,7 +7272,32 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   at_through_n = 0;
   glass_idle_tick(fr->glass);
   present_drawn++;
-  present_probe(p1 - p0, e0 - p1, p3 - p2, (p2 - e0) + (CACurrentMediaTime() - p3));
+  double p4 = CACurrentMediaTime();
+  present_probe(p1 - p0, e0 - p1, p3 - p2, (p2 - e0) + (p4 - p3));
+  // what the screen does with it, kept till the system says (none for a frame with no drawable: it never reaches the
+  // screen, its drawing counted below); where its drawing's time went, against the display's frame
+  double period_s = fr->period_s > 0 ? fr->period_s : (fr->top_hz > 0 ? 1.0 / fr->top_hz : 0);
+  if (fid >= 0) {
+    mb_ps_submit(&win_ps[ps_wid], fid, ps_ns(p0), ps_ns(p4), -1, 0, ps_ns(period_s), (float)fr->top_hz, fr->ps_gen,
+                 fr->paced || fr->is_settle, 0, fr->follows, 0, fr->follows, fr->after_quiet, ps_ns(p4));
+#ifdef MB_RENDER_TEST_HOOKS
+    atomic_fetch_add(&ps_test_submitted, 1);
+#endif
+  }
+  // (frames still kept: settled 150 ms after the last drawn, if no frame drawn sooner settles them; the timer armed only
+  // where it is not, the frame's time noted alone otherwise: ps_settle_timer)
+  if (on_q && win_ps[ps_wid].count > 0) {
+    ps_last_drawn = p4;
+    if (!ps_timer_armed) ps_timer_set(0.150);
+  }
+  double ms[MB_PS_STAGES] = {
+      !tx && fr->handed_at > 0 ? (p0 - fr->handed_at) * 1000.0 : -1.0,
+      (p1 - p0) * 1000.0,
+      (p3 - p2) * 1000.0,
+      ((p2 - p1) + (p4 - p3)) * 1000.0,
+      (p4 - p0) * 1000.0,
+  };
+  mb_ps_acc_stages(&ps_acc, ms, period_s * 1000.0, fr->period_s * 1000.0, fr->fallback);
   if (check && checked > 0) check_part(cb, checked, w);
   return drawable != nil;
 }
@@ -7083,6 +7320,7 @@ static void present_job(MBRenderWin *w) {
 
 void mb_render_skip_hidden(void) {
   if (rw) {
+    ps_next_clear(rw);
     shown_ok = 0;
     rw->said.told = 1;
     rw->said.whole = 1;
@@ -7105,6 +7343,7 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
   // the frame as floats, its groups' headers drawn out (groups.h): made once, compared, handed over, kept
   float *f = next_room(count);
   if (!f) {
+    ps_next_clear(rw);
     // (no room for the frame, memory out: nothing drawn of it, the next drawn whole, as a frame in the background)
     shown_ok = 0;
     rw->said.told = 1;
@@ -7129,6 +7368,9 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
     mb_text_flush_ahead();
     // (pages given back with no frame drawn after: done on the queue, so their memory goes now)
     atlas_ops_kick();
+    // (the screen stood still on purpose: the next frame shown is not chained to the one before it, present_settle.h)
+    rw->ps_quiet = 1;
+    ps_next_clear(rw);
     return;
   }
   if (rw->shown_atlas_overwrite_seq != ow) {
@@ -7142,6 +7384,23 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
   fr->clear = rw->clear;
   fr->tw = (int)mlayer.drawableSize.width;
   fr->th = (int)mlayer.drawableSize.height;
+  // (how it was made, for what the screen does with it: the host's tick said it, mb_render_frame_motion; a new size
+  // begins a continuity of its own)
+  if (fr->tw != rw->ps_tw || fr->th != rw->ps_th) {
+    rw->ps_tw = fr->tw;
+    rw->ps_th = fr->th;
+    rw->ps_gen++;
+  }
+  fr->handed_at = CACurrentMediaTime();
+  fr->period_s = rw->ps_next_period_s;
+  fr->top_hz = rw->ps_top_hz;
+  fr->follows = rw->ps_next_follows;
+  fr->paced = rw->ps_next_paced;
+  fr->fallback = rw->ps_next_fallback;
+  fr->after_quiet = rw->ps_quiet;
+  fr->ps_gen = rw->ps_gen;
+  rw->ps_quiet = 0;
+  ps_next_clear(rw);
   // (whether it has glass, which copies what is drawn under it out of what it is drawn into: slot 20 negative)
   int has_ad = 0;
   for (int32_t i = 0; i < count; i++) {
@@ -7204,6 +7463,9 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
       if (was->tw != fr->tw || was->th != fr->th || was->scale != fr->scale) fr->parts.whole = fr->parts.told = 1;
       if (was->lat >= 0 && lat >= 0) merged = was->lat;
       else if (was->lat >= 0) fr->lat = was->lat;
+      // (waiting since the one it took the place of was handed over; let go after quiet frames if that one was)
+      if (was->handed_at > 0) fr->handed_at = was->handed_at;
+      fr->after_quiet |= was->after_quiet;
     }
     w->pending = fr;
     if (was && !was->is_settle) atomic_fetch_add_explicit(&present_dropped, 1, memory_order_relaxed);
@@ -7292,6 +7554,8 @@ int mb_render_adaptive_step(int wid) {
     fr->th = (int)w->layer.drawableSize.height;
     fr->glass = 1;
     fr->is_settle = 1;
+    fr->handed_at = CACurrentMediaTime();
+    fr->ps_gen = w->ps_gen;
     fr->parts = sd;
     fr->through_n = w->last_through_n;
     memcpy(fr->through_tid, w->last_through_tid, sizeof fr->through_tid);
@@ -7928,6 +8192,30 @@ double mb_host_gpu_ms(void) { return atomic_load_explicit(&last_gpu, memory_orde
 uint64_t mb_host_gpu_total_us(void) { return atomic_load_explicit(&gpu_total_us, memory_order_relaxed); }
 
 int32_t mb_host_frames_dropped(void) { return atomic_load_explicit(&present_dropped, memory_order_relaxed); }
+
+// How window `wid`'s next frame is made (its tick, main thread, before it builds the frame): the display link's frame
+// (s; 0 none: not a tick's), the display's top rate (Hz), whether it follows a frame that asked for the next at the
+// refresh after it (a motion going on), whether it is paced on purpose (a rate below the display's asked for: never
+// jank), whether the tick was a timer standing in for the display's link (macOS 13's MBFallbackDisplayLink).
+void mb_render_frame_motion(int wid, double period_s, double top_hz, int follows, int paced, int fallback) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  MBRenderWin *w = &render_wins[wid];
+  w->ps_next_period_s = period_s > 0 && period_s < 1.0 ? period_s : 0;
+  w->ps_top_hz = top_hz > 0 ? top_hz : 0;
+  w->ps_next_follows = follows != 0;
+  w->ps_next_paced = paced != 0;
+  w->ps_next_fallback = fallback != 0;
+}
+
+// The run's windows and the screens there are (the host, as they change).
+void mb_render_said_windows(int windows, int screens) { mb_ps_acc_said(&ps_acc, windows, screens); }
+
+// (@hostapi.present_sample) What settled since the last taken into `out` (28: present_settle.h's MBPresentAcc, the
+// first 12 as Android's), put back to none: 1, else 0 (nothing since). No lock: each slot taken by an atomic exchange.
+int32_t mb_host_present_sample(double *out) {
+  if (!out) return 0;
+  return mb_ps_acc_take(&ps_acc, out);
+}
 
 int32_t mb_host_gpu_sample(double *out) {
   out[0] = mb_host_gpu_ms();

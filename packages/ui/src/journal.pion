@@ -1395,7 +1395,7 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
         o.set("mem_peak_mb", codec::Json::number(journal_ms(e.mem_peak_mb)))
       }
       match e.present {
-        Some(p) if p.frames > 0 || p.true_gpu_frames > 0 => o.set("present", p.json())
+        Some(p) if p.frames > 0 || p.true_gpu_frames > 0 || p.stages.known() => o.set("present", p.json())
         _ => ()
       }
       match e.worst_frame {
