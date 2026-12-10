@@ -241,7 +241,12 @@ static gboolean update_said(gpointer p) {
   return G_SOURCE_REMOVE;
 }
 
+// (tests see each phase said: linux_updater_test.c)
+#ifndef UPDATE_SAID
+#define UPDATE_SAID(phase)
+#endif
 static void update_say(const char *phase, int percent, const char *error) {
+  UPDATE_SAID(phase);
   update_word *w = g_new0(update_word, 1);
   w->phase = phase, w->percent = percent, w->error = g_strdup(error ? error : "");
   g_main_context_invoke(NULL, update_said, w);
@@ -255,7 +260,8 @@ static void update_tell(mb_outside_fn tell) {
 }
 
 // One try of the download (its bytes appended to the part as they come): whether the file is whole, or why not
-// (`retry`: a cut connection or the server's trouble, tried again; else given up at once).
+// (`retry`: 1 a cut connection or the server's trouble, tried again; 2 more bytes than the feed's size came, not the
+// feed's file, which no try again of the same request mends; else given up at once).
 static int update_fetch_with_soup(const MbSoupApi *soup, const char *url, const char *part, gint64 size, int *retry,
                                   char **why) {
   *retry = 0;
@@ -305,13 +311,21 @@ static int update_fetch_with_soup(const MbSoupApi *soup, const char *url, const 
     char buf[1 << 16];
     gssize n;
     int said = -1;
+    int longer = 0;
     while (out && (n = g_input_stream_read(in, buf, sizeof buf, NULL, &e)) > 0) {
+      if (size > 0 && done + n > size) {
+        longer = 1;
+        break;
+      }
       if (fwrite(buf, 1, (size_t)n, out) != (size_t)n) break;
       done += n;
       int now = size > 0 ? (int)(done * 100 / size) : -1;
       if (now != said) update_say("downloading", said = now, NULL);
     }
-    if (e) {
+    if (longer) {
+      *why = g_strdup_printf("more than the feed's %" G_GINT64_FORMAT " bytes came", size);
+      *retry = 2;
+    } else if (e) {
       *why = g_strdup(e->message);
       *retry = 1;
     } else if (!out || (size > 0 && done < size)) {
@@ -399,13 +413,38 @@ static char *update_get(const char *dir, const char *url, const char *sha256, gi
   // how far from the first: what an earlier try kept (0 none), not "not known" till the first bytes come
   if (size > 0) update_say("downloading", (int)(file_size(part) * 100 / size), NULL);
   // tries in a row that got no further before it gives up (pauses of 1, 2, 4, 8, 16 s between them)
+  // Bytes that are not the feed's (more than its size, another SHA-256) are never a cut connection: never "retrying".
+  // They are asked once more whole (every ask says no-cache: past a copy a cache kept of a file put again under its
+  // name, FB-138), then given up as "mismatch", what the app tells as such.
   const int retries = 6;
-  int failures = 0;
+  int failures = 0, fresh = 0;
+  char *got = NULL;
   for (;;) {
     gint64 before = file_size(part);
     int retry = 0;
     g_clear_pointer(why, g_free);
-    if (update_fetch(url, part, size, &retry, why)) break;
+    if (update_fetch(url, part, size, &retry, why)) {
+      got = update_sha256(part);
+      if (!g_ascii_strcasecmp(got, sha256)) break;
+      g_clear_pointer(&got, g_free);
+      g_free(*why);
+      *why = g_strdup("its SHA-256 is not the feed's");
+      retry = 2;
+    }
+    if (retry == 2) {
+      char *said = g_strdup_printf("%s: not the feed's file: %s%s", url, *why, fresh ? "" : "; asked again whole");
+      update_log(said);
+      g_free(said);
+      g_unlink(part);
+      if (fresh) {
+        g_free(*why);
+        *why = g_strdup("mismatch");
+        goto fail;
+      }
+      fresh = 1;
+      update_say("downloading", 0, NULL);
+      continue;
+    }
     if (!retry) goto fail;
     if (file_size(part) > before) failures = 0;
     if (++failures >= retries) goto fail;
@@ -413,8 +452,7 @@ static char *update_get(const char *dir, const char *url, const char *sha256, gi
     g_usleep((gulong)(1 << (failures - 1)) * G_USEC_PER_SEC);
     update_say("downloading", update_percent, NULL);
   }
-  char *got = update_sha256(part);
-  if (g_ascii_strcasecmp(got, sha256) != 0 || g_rename(part, tgz) != 0) {
+  if (g_rename(part, tgz) != 0) {
     g_unlink(part);
     g_free(got);
     g_free(*why);

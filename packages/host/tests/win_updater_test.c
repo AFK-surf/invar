@@ -11,6 +11,7 @@
 #define _UNICODE
 #endif
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
 #include <windows.h>
 #include <shellapi.h>
 #include <objbase.h>
@@ -62,7 +63,149 @@ static size_t json_put(char *b, size_t o, size_t cap, const WCHAR *s, int n) {
   return o;
 }
 
+static volatile LONG said_retrying = 0;
+static void write_utf8_file(const WCHAR *path, const char *text);
+#define UPDATE_SAID(phase) (strcmp((phase), "retrying") ? (void)0 : (void)InterlockedIncrement(&said_retrying))
+
 #include "win_update.h"
+
+// A server on 127.0.0.1 answering each request in turn with one of `answers` (status line and headers, then the body),
+// each request's head kept: what the updater asks and how (Range, no-cache).
+typedef struct {
+  SOCKET listen;
+  int port, count;
+  const char *answers[4];
+  char asked[4][2048];
+} test_server;
+
+static DWORD WINAPI test_serve(LPVOID arg) {
+  test_server *t = (test_server *)arg;
+  for (int i = 0; i < t->count; i++) {
+    SOCKET c = accept(t->listen, NULL, NULL);
+    if (c == INVALID_SOCKET) break;
+    int got = 0;
+    while (got < (int)sizeof t->asked[i] - 1) {
+      int n = recv(c, t->asked[i] + got, (int)sizeof t->asked[i] - 1 - got, 0);
+      if (n <= 0) break;
+      got += n;
+      t->asked[i][got] = 0;
+      if (strstr(t->asked[i], "\r\n\r\n")) break;
+    }
+    send(c, t->answers[i], (int)strlen(t->answers[i]), 0);
+    shutdown(c, SD_SEND);
+    closesocket(c);
+  }
+  return 0;
+}
+
+static HANDLE test_server_start(test_server *t) {
+  t->listen = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  assert(t->listen != INVALID_SOCKET);
+  struct sockaddr_in a;
+  memset(&a, 0, sizeof a);
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  assert(bind(t->listen, (struct sockaddr *)&a, sizeof a) == 0);
+  assert(listen(t->listen, 4) == 0);
+  int len = sizeof a;
+  assert(getsockname(t->listen, (struct sockaddr *)&a, &len) == 0);
+  t->port = ntohs(a.sin_port);
+  HANDLE th = CreateThread(NULL, 0, test_serve, t, 0, NULL);
+  assert(th != NULL);
+  return th;
+}
+
+// FB-138: a data center kept the first of two installers put under one name and answered it (4 bytes longer) against a
+// feed naming the second's size and SHA-256. Bytes that are not the feed's are asked once more whole, past caches, then
+// given up as "mismatch": never "retrying" (「网络中断，正在继续下载」), never five downloads of the whole file.
+static void test_not_the_feeds_file(const WCHAR *dir) {
+  WCHAR file[MAX_PATH * 2], part[MAX_PATH * 2], url[256], why[300];
+  assert(update_fmt_path(file, MAX_PATH * 2, L"%ls\\app-0.1.7-x64-win.exe", dir));
+  assert(update_fmt_path(part, MAX_PATH * 2, L"%ls.part", file));
+  char want[65];
+  write_utf8_file(file, "0123456789abcdef");
+  file_sha256(file, want);
+  DeleteFileW(file);
+
+  // 1. a cache's longer copy (its Content-Length says so), then the origin's own bytes asked past it: taken.
+  {
+    test_server t = {.count = 2,
+                     .answers = {"HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\n0123456789abcdefXXXX",
+                                 "HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n0123456789abcdef"}};
+    HANDLE th = test_server_start(&t);
+    _snwprintf(url, 256, L"http://127.0.0.1:%d/releases/app-0.1.7-x64-win.exe", t.port);
+    said_retrying = 0;
+    why[0] = 0;
+    assert(update_get(url, 16, want, file, why) == 1);
+    assert(WaitForSingleObject(th, 10000) == WAIT_OBJECT_0);
+    CloseHandle(th);
+    closesocket(t.listen);
+    assert(said_retrying == 0);
+    assert(strstr(t.asked[0], "Range:") == NULL);
+    assert(strstr(t.asked[1], "Cache-Control: no-cache") != NULL && strstr(t.asked[1], "Pragma: no-cache") != NULL);
+    assert(strstr(t.asked[1], "Range:") == NULL);
+    char got[65];
+    file_sha256(file, got);
+    assert(!_stricmp(got, want));
+    DeleteFileW(file);
+  }
+
+  // 2. longer every time, its length unsaid (more bytes than the feed's size came): two asks, then "mismatch".
+  {
+    test_server t = {.count = 2,
+                     .answers = {"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n0123456789abcdefXXXX",
+                                 "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n0123456789abcdefXXXX"}};
+    HANDLE th = test_server_start(&t);
+    _snwprintf(url, 256, L"http://127.0.0.1:%d/releases/app-0.1.7-x64-win.exe", t.port);
+    said_retrying = 0;
+    why[0] = 0;
+    assert(update_get(url, 16, want, file, why) == 0);
+    assert(WaitForSingleObject(th, 10000) == WAIT_OBJECT_0);
+    CloseHandle(th);
+    closesocket(t.listen);
+    assert(said_retrying == 0);
+    assert(!wcscmp(why, L"mismatch"));
+    assert(GetFileAttributesW(part) == INVALID_FILE_ATTRIBUTES);
+    assert(GetFileAttributesW(file) == INVALID_FILE_ATTRIBUTES);
+  }
+
+  // 3. the right size, other bytes, twice (a 206's total the feed's): "mismatch" after one ask past caches.
+  {
+    test_server t = {.count = 2,
+                     .answers = {"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\nfedcba9876543210",
+                                 "HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\nfedcba9876543210"}};
+    HANDLE th = test_server_start(&t);
+    _snwprintf(url, 256, L"http://127.0.0.1:%d/releases/app-0.1.7-x64-win.exe", t.port);
+    said_retrying = 0;
+    why[0] = 0;
+    assert(update_get(url, 16, want, file, why) == 0);
+    assert(WaitForSingleObject(th, 10000) == WAIT_OBJECT_0);
+    CloseHandle(th);
+    closesocket(t.listen);
+    assert(said_retrying == 0);
+    assert(!wcscmp(why, L"mismatch"));
+  }
+
+  // 4. a resumed download whose 206 says another total: no bytes appended to the part, asked again whole.
+  {
+    write_utf8_file(part, "01234567");
+    test_server t = {.count = 2,
+                     .answers = {"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 8-19/20\r\nContent-Length: 12\r\nConnection: close\r\n\r\n89abcdefXXXX",
+                                 "HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n0123456789abcdef"}};
+    HANDLE th = test_server_start(&t);
+    _snwprintf(url, 256, L"http://127.0.0.1:%d/releases/app-0.1.7-x64-win.exe", t.port);
+    said_retrying = 0;
+    why[0] = 0;
+    assert(update_get(url, 16, want, file, why) == 1);
+    assert(WaitForSingleObject(th, 10000) == WAIT_OBJECT_0);
+    CloseHandle(th);
+    closesocket(t.listen);
+    assert(said_retrying == 0);
+    assert(strstr(t.asked[0], "Range: bytes=8-") != NULL);
+    assert(strstr(t.asked[1], "Range:") == NULL && strstr(t.asked[1], "Cache-Control: no-cache") != NULL);
+    DeleteFileW(file);
+  }
+}
 
 static void write_utf8_file(const WCHAR *path, const char *text) {
   FILE *f = _wfopen(path, L"wb");
@@ -206,7 +349,15 @@ int wmain(int argc, wchar_t **argv) {
     assert(lines == 1);
   }
 
-  // 4. `update_mark_powering_off()` blocks quit-time staging and `mb_host_update_apply()`.
+  // 4. Bytes that are not the feed's file: never a cut connection (FB-138).
+  {
+    WSADATA wsa;
+    assert(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+    test_not_the_feeds_file(sdir);
+    WSACleanup();
+  }
+
+  // 5. `update_mark_powering_off()` blocks quit-time staging and `mb_host_update_apply()`.
   WCHAR fake_setup[MAX_PATH * 2];
   assert(update_fmt_path(fake_setup, MAX_PATH * 2, L"%ls\\fake-setup.exe", sdir));
   write_utf8_file(fake_setup, "not-a-real-pe");
