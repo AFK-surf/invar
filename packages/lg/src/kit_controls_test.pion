@@ -1147,7 +1147,11 @@ test "lg_held_droplets_shadow_free_and_regular_bar_keeps_shadow" {
       }
     }
     debug_assert(droplets_seen == 4, "expected 4 pressed droplet lenses (Switch/Slider/Segmented/overlay), got \{droplets_seen}")
+    // Each pressed droplet's shadow is its bezel ring's (iOS 27), cast by a blurred node under its glass, never an
+    // outer drop shadow: exactly 1 ring each for Slider, Switch and Segmented.
     debug_assert(slider_held_rings(t_ctrl) == 1, "pressed Slider must draw exactly 1 bezel-ring shadow (dark=\{dark})")
+    debug_assert(droplet_rings(t_ctrl, toggle_droplet_ring) == 1, "pressed Switch must draw exactly 1 bezel-ring shadow (dark=\{dark})")
+    debug_assert(droplet_rings(t_ctrl, seg_droplet_ring) == 1, "pressed Segmented must draw exactly 1 bezel-ring shadow (dark=\{dark})")
     let sc_c = t_ctrl.scene()
     let mut ctrl_shadows = 0
     let mut kc = 0
@@ -1253,7 +1257,7 @@ fn slider_ring_alpha(t : ui::Tester) -> Int {
   let mut a = 0
   for d in t.drawn() {
     let (w, c) = d.edge
-    if w == slider_held_ring_width && d.blur == slider_held_ring_blur && (c >> 8) == 0L && (c & 0xFFL) > 0L {
+    if w == slider_held_ring_width && (c >> 8) == 0L && (c & 0xFFL) > 0L {
       n += 1
       a = (c & 0xFFL).to_int()
     }
@@ -1270,7 +1274,7 @@ test "lg_slider_held_ring_blurs_only_while_its_edge_is_drawn" {
     let mut i = 0
     while i <= 1000 {
       let press = i.to_double() / 1000.0
-      let (w, c) = lg_slider_held_ring(press, dark)
+      let (w, c) = lg_droplet_ring_edge(slider_droplet_ring, press, dark)
       let shown = (c & 0xFFL) != 0L
       debug_assert(shown == (w > 0.0), "ring width must be 0 exactly when its alpha byte is 0 (dark=\{dark}, press=\{press})")
       if !shown && press > 0.15 {
@@ -1298,11 +1302,8 @@ test "lg_slider_held_ring_blurs_only_while_its_edge_is_drawn" {
     let mut frames = 0
     while frames < 40 {
       t.run_for(a_frame)
-      for d in t.drawn() {
-        if d.edge.0 == slider_held_ring_width || (d.blur > 0.0 && d.ground == clear && d.edge.0 == 0.0) {
-          debug_assert((d.blur > 0.0) == ((d.edge.1 & 0xFFL) != 0L), "ring blur must be on exactly while its edge is drawn (dark=\{dark}, frame \{frames})")
-        }
-      }
+      let (_, tied) = droplet_ring_alpha(t, slider_droplet_ring)
+      debug_assert(tied, "ring blur must be on exactly while its edge is drawn (dark=\{dark}, frame \{frames})")
       frames += 1
     }
     t.dispose()
@@ -1310,21 +1311,118 @@ test "lg_slider_held_ring_blurs_only_while_its_edge_is_drawn" {
 }
 
 fn slider_held_rings(t : ui::Tester) -> Int {
+  droplet_rings(t, slider_droplet_ring)
+}
+
+// How many bezel-ring shadows of `ring` are drawn (a clear node edged in black at its width).
+fn droplet_rings(t : ui::Tester, ring : DropletRing) -> Int {
   let mut n = 0
   for d in t.drawn() {
     let (w, c) = d.edge
-    if w == slider_held_ring_width && d.blur == slider_held_ring_blur && (c >> 8) == 0L && (c & 0xFFL) > 0L {
+    if w == ring.width && (c >> 8) == 0L && (c & 0xFFL) > 0L {
       n += 1
     }
   }
   n
 }
 
+// The strongest bezel-ring shadow of `ring` drawn (alpha byte, 0 when none), and whether the blur layers at its blur
+// are open exactly as many as its rings are drawn (no blur over nothing).
+fn droplet_ring_alpha(t : ui::Tester, ring : DropletRing) -> (Int, Bool) {
+  let mut a = 0
+  let mut rings = 0
+  let mut blurs = 0
+  for d in t.drawn() {
+    let (w, c) = d.edge
+    if w == ring.width && (c >> 8) == 0L && (c & 0xFFL) > 0L {
+      a = dmax(a.to_double(), (c & 0xFFL).to_int().to_double()).to_int()
+      rings += 1
+    }
+    if d.blur == ring.blur {
+      blurs += 1
+    }
+  }
+  (a, rings == blurs)
+}
+
+test "lg_toggle_and_segmented_held_droplets_cast_their_bezel_ring_shadow_like_ios" {
+  ui::set_glass_solid(None)
+  for dark in [false, true] {
+    let on = signals::signal(true)
+    let sw_dd = DampedDrag::new(1.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+    let seg_i = signals::signal(0)
+    let seg_dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=ctrl_seg_held_scale)
+    let t = lg_case(
+      fn(p : view::View) -> Unit {
+        surface_section_node(p, fn(c : view::View) -> Unit {
+          liquid_toggle_node(c, fn() { on.get() }, fn(v) { on.set(v) }, fn() { "SW" }, drag=sw_dd)
+        })
+        surface_section_node(p, fn(c : view::View) -> Unit {
+          liquid_segmented_node(c, fn() { ["One", "Two", "Three"] }, fn() { seg_i.get() }, fn(i) { seg_i.set(i) }, width=240.0, drag=seg_dd)
+        })
+      },
+      dark=dark,
+    )
+    t.run_for(springs_out)
+    for ring in [toggle_droplet_ring, seg_droplet_ring] {
+      debug_assert(droplet_rings(t, ring) == 0, "resting controls draw no bezel-ring shadow (dark=\{dark})")
+    }
+    let full = fn(ring : DropletRing) -> Int { (alpha(black, if dark { ring.alpha_dark } else { ring.alpha }) & 0xFFL).to_int() }
+    // Press and hold both: each ring fades in one way, never jumping, its blur on exactly while it is drawn.
+    sw_dd.press()
+    seg_dd.press()
+    let mut last_sw = 0
+    let mut last_seg = 0
+    let mut i = 0
+    while i < 60 {
+      t.run_for(a_frame)
+      let (a_sw, tied_sw) = droplet_ring_alpha(t, toggle_droplet_ring)
+      let (a_seg, tied_seg) = droplet_ring_alpha(t, seg_droplet_ring)
+      debug_assert(tied_sw && tied_seg, "a ring blurs exactly while it is drawn (dark=\{dark}, frame \{i})")
+      debug_assert(a_sw >= last_sw && a_seg >= last_seg, "rings only fade in while lifting (dark=\{dark}, frame \{i})")
+      debug_assert(a_sw - last_sw <= full(toggle_droplet_ring) / 2 + 1 && a_seg - last_seg <= full(seg_droplet_ring) / 2 + 1, "rings must not jump in (dark=\{dark}, frame \{i})")
+      last_sw = a_sw
+      last_seg = a_seg
+      i += 1
+    }
+    debug_assert(last_sw == full(toggle_droplet_ring) && last_seg == full(seg_droplet_ring), "held droplets cast their full rings (dark=\{dark})")
+    debug_assert(droplet_rings(t, toggle_droplet_ring) == 1 && droplet_rings(t, seg_droplet_ring) == 1, "each held droplet casts exactly 1 ring (dark=\{dark})")
+    for d in t.drawn() {
+      match d.glass {
+        Some(g) =>
+        if g.droplet_role == 2 || g.droplet_role == 3 {
+          debug_assert(d.shadow == shadow_none, "the droplet glass itself stays shadow-free (role \{g.droplet_role}, dark=\{dark})")
+        }
+        None => ()
+      }
+    }
+    assert_apple_ui(t, label="held toggle + segmented rings (dark=\{dark})")
+    // Let go: each ring fades out one way, never jumping, and is gone once settled.
+    sw_dd.release()
+    seg_dd.release()
+    i = 0
+    while i < 60 {
+      t.run_for(a_frame)
+      let (a_sw, tied_sw) = droplet_ring_alpha(t, toggle_droplet_ring)
+      let (a_seg, tied_seg) = droplet_ring_alpha(t, seg_droplet_ring)
+      debug_assert(tied_sw && tied_seg, "a ring blurs exactly while it is drawn (dark=\{dark}, settling frame \{i})")
+      debug_assert(a_sw <= last_sw && a_seg <= last_seg, "rings only fade out while settling (dark=\{dark}, frame \{i})")
+      debug_assert(last_sw - a_sw <= full(toggle_droplet_ring) / 2 + 1 && last_seg - a_seg <= full(seg_droplet_ring) / 2 + 1, "rings must not jump out (dark=\{dark}, frame \{i})")
+      last_sw = a_sw
+      last_seg = a_seg
+      i += 1
+    }
+    t.run_for(springs_out)
+    debug_assert(droplet_rings(t, toggle_droplet_ring) == 0 && droplet_rings(t, seg_droplet_ring) == 0, "settled controls draw no ring (dark=\{dark})")
+    t.dispose()
+  }
+}
+
 test "lg_slider_rest_shadow_hands_over_to_bezel_ring_shadow_like_ios_and_never_drops_out" {
   ui::set_glass_solid(None)
   let rest_full = (alpha(black, slider_thumb_shadow_alpha) & 0xFFL).to_int()
   for dark in [false, true] {
-    let ring_full = (alpha(black, slider_held_ring_strength(dark)) & 0xFFL).to_int()
+    let ring_full = (alpha(black, (if dark { slider_held_ring_alpha_dark } else { slider_held_ring_alpha })) & 0xFFL).to_int()
     let v = signals::signal(50.0)
     let t = lg_case(
       fn(p : view::View) -> Unit {
@@ -1400,4 +1498,75 @@ test "lg_slider_rest_shadow_hands_over_to_bezel_ring_shadow_like_ios_and_never_d
     debug_assert(slider_rest_shadow_alpha(t) == rest_full && slider_ring_alpha(t) == 0, "settled slider thumb must regain its rest shadow and drop the ring (dark=\{dark})")
     t.dispose()
   }
+}
+
+test "lg_slider_droplet_jelly_stretches_while_speeding_squashes_after_stopping_and_settles_like_ios" {
+  ui::set_glass_solid(None)
+  let v = signals::signal(85.0)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    p.box(fn(b : view::View) -> Unit {
+      b.width(273.0)
+      liquid_slider_node(b, fn() { v.get() }, fn(x : Double) -> Unit { v.set(x) }, fn() { "S" })
+    })
+  })
+  t.run_for(springs_out)
+  let sr = require_drawn(t, "S", view::Role::Slider)
+  let cy = sr.y + sr.h / 2.0
+  let mut x = sr.x + 19.0 + (sr.w - 38.0) * 0.85
+  t.press_at(x, cy)
+  t.run_for(800.0)
+  let g0 = t.drawn_glass()
+  debug_assert(g0.length() == 1, "held slider shows 1 droplet")
+  let (rest_w, rest_h) = (g0[0].2, g0[0].3)
+  // 1. ~480pt/s to the left for 160pt: it stretches (wider, flatter), its area about kept.
+  let mut max_w = 0.0
+  let mut min_h = 1000.0
+  let mut i = 0
+  while i < 20 {
+    x = x - 8.0
+    t.move_to(x, cy)
+    t.run_for(a_frame)
+    let g = t.drawn_glass()
+    max_w = dmax(max_w, g[0].2)
+    min_h = dmin(min_h, g[0].3)
+    debug_assert(((g[0].2 * g[0].3) / (rest_w * rest_h) - 1.0).abs() < 0.03, "the jelly keeps the droplet's area (frame \{i})")
+    i += 1
+  }
+  debug_assert(max_w > rest_w + 3.0 && min_h < rest_h - 2.0, "speeding up stretches the droplet (W \{max_w} vs \{rest_w}, H \{min_h} vs \{rest_h})")
+  // 2. The finger stops: it squashes past round (narrower, taller), then settles back within a motion's budget.
+  let mut min_w = 1000.0
+  let mut max_h = 0.0
+  let mut ms = 0.0
+  while ms < ui::move_most_ms + 300.0 {
+    t.run_for(a_frame)
+    ms += a_frame
+    let g = t.drawn_glass()
+    min_w = dmin(min_w, g[0].2)
+    max_h = dmax(max_h, g[0].3)
+  }
+  debug_assert(min_w < rest_w - 3.0 && max_h > rest_h + 2.0, "stopping squashes the droplet past round (W \{min_w}, H \{max_h})")
+  let g1 = t.drawn_glass()
+  debug_assert((g1[0].2 - rest_w).abs() < 0.3 && (g1[0].3 - rest_h).abs() < 0.3, "the jelly settles back to the held droplet (\{g1[0].2} x \{g1[0].3} vs \{rest_w} x \{rest_h})")
+  // 3. Flung into the right end and stopped there: the rebound never reaches past where the droplet comes to rest.
+  let mut i2 = 0
+  while i2 < 16 {
+    x = x + 14.0
+    t.move_to(x, cy)
+    t.run_for(a_frame)
+    i2 += 1
+  }
+  let mut max_right = 0.0
+  ms = 0.0
+  while ms < ui::move_most_ms + 300.0 {
+    t.run_for(a_frame)
+    ms += a_frame
+    let g = t.drawn_glass()
+    max_right = dmax(max_right, g[0].0 + g[0].2)
+  }
+  let gr = t.drawn_glass()
+  debug_assert(max_right <= gr[0].0 + gr[0].2 + 0.5, "the rebound at the track's end stays within the resting droplet (\{max_right} vs \{gr[0].0 + gr[0].2})")
+  t.release(x, cy)
+  t.run_for(springs_out)
+  t.assert_idle()
+  t.dispose()
 }

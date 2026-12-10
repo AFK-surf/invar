@@ -536,6 +536,24 @@ pub fn liquid_segmented_node(
             lens_mounted.set(true)
           }
         })
+        // Held lens shadow (iOS 27): its bezel ring's, over the labels and under the lens mounted next.
+        lg_droplet_ring_node(
+          inner,
+          seg_droplet_ring,
+          fn() { lens_mounted.get() },
+          fn(n : view::View) -> Double { lens(n) },
+          fn(n : view::View) -> view::GroundShape { lens_shape(n) },
+          0.0,
+          fn() { inner_h() },
+          max_w=fn() {
+            let mut m = 0.0
+            for g in geoms() {
+              m = dmax(m, g.1)
+            }
+            m + 20.0 + ctrl_seg_max_grow_x + 8.0
+          },
+          max_h=fn() { total_h() + 13.0 + 8.0 },
+        )
         inner.show(
           fn() { lens_mounted.get() },
           fn(gl : view::View) -> Unit {
