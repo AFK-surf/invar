@@ -701,6 +701,8 @@ pub struct Tree {
   priv ways_set : Array[WaySet]
   priv answer_marks_at : Array[Int]
   priv answer_marks_time : Array[Double]
+  priv answer_marks_gen : Array[Int]
+  priv answer_marks_held : Array[NodeId]
   priv mut binding_answered : Bool
   priv mut lifting : Bool
   priv mut laids : Int
@@ -1111,6 +1113,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     ways_set: [],
     answer_marks_at: [],
     answer_marks_time: [],
+    answer_marks_gen: [],
+    answer_marks_held: [],
     binding_answered: false,
     lifting: false,
     laids: 0,
@@ -11940,8 +11944,13 @@ pub fn View::show(self : View, when : () -> Bool, then : (View) -> Unit, leave? 
             let none = slot.tree.structural(v, said)
             // (under a page's list, as a key coming, `leave` or not: pick_leave.pion's head)
             let held = !first.v && !at_once && !none && slot.tree.pick_held(v)
-            if !first.v && !at_once && (leave <= 0.0 || held) && !none {
+            let arrives = !first.v && !at_once && (leave <= 0.0 || held) && !none
+            if arrives {
               slot.arrives(v)
+            } else if !first.v && !none {
+              // (there in this change at once, no way made: marked as what arrives is where an answer told it or only a
+              // transition moves it, View::comes)
+              slot.tree.answer_mark_quiet(v.at)
             }
             if held {
               held_on_way(v, false)
@@ -11963,6 +11972,11 @@ pub fn View::show(self : View, when : () -> Bool, then : (View) -> Unit, leave? 
           slot.pop_leaves(v, leave)
           gone.v = Option::None
           return
+        }
+        // (gone at once, no way closed: View::goes marks it outside a transition where only one moves it, not where an
+        // answer told it)
+        if at_once && leave <= 0.0 {
+          slot.tree.answer_mark_quiet(v.at)
         }
         gone.v = if slot.goes(v, if held { 0.0 } else { leave }, !held && (at_once || leave > 0.0), swaps=true) {
           Some(v)
@@ -12239,6 +12253,10 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
         match reused {
           Some((pv, wake)) if pv.alive() => {
             slot.take_in(pv)
+            // (taken in again in this change, no way made: marked as View::comes marks one, asked as it is taken in,
+            // before what tells it again as an answer (`answering` within it, held till the change is told whole) or
+            // the page's own `on_take` changes what holds it then)
+            slot.tree.answer_mark_quiet(pv.at)
             match on_take {
               Some(f) => f(pv, k)
               Option::None => ()
@@ -12250,7 +12268,10 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
             let said = slot.tree.said_count
             let v = slot.structure_box(fn(v) { (k.make)(v) }, loc=loc)
             let none = slot.tree.structural(v, said)
-            if tall == tall && !at_once {
+            if tall == tall && at_once {
+              // (in the place of the one before in this change, no way made: marked as View::comes marks one)
+              slot.tree.answer_mark_quiet(v.at)
+            } else if tall == tall {
               if none && tall >= 0.5 {
                 // (one that made nothing: its way closes from as tall as the one before was to nothing, and stays there, a
                 // box taking no room holding nothing closing its padding with it (flex's come_fill, nothing_made))
@@ -12399,13 +12420,17 @@ fn each_by_setup[K : collections::Hash + Eq + collections::MapKey](
     Some(e) => Some((e.keys_of, fn(ks) { e.keys = ks }))
     Option::None => Option::None
   }
+  // (once made with what holds it, what comes or goes at once with no way in a change told where only a transition
+  // moves it outside one, or as an answer, marked so as View::comes marks one: Tree::answer_mark_quiet)
+  let marks = signals::ref_new(false)
   let on_len = fn(len : Int) {
     slot.tree.holding_boxes(fn() {
-      each_change_k(slot, len, rows, gone_rows, key_at, make_row, set_row, drop_row, leave, ways, from, loc, kept, splits, pop_leave)
+      each_change_k(slot, len, rows, gone_rows, key_at, make_row, set_row, drop_row, leave, ways, from, loc, kept, splits, pop_leave, marks.v && at_once, marks.v)
     })
   }
   let finish = fn(stop : () -> Unit) {
     way.v = !at_once && leave <= 0.0
+    marks.v = true
     slot.owns(stop)
     // (what it put by let go with it: held by nothing, let go by nothing else)
     match kept {
@@ -12485,7 +12510,7 @@ fn View::each_by[T : Eq, K : collections::Hash + Eq + collections::MapKey](self 
 ///|
 /// What View::each does as its items are `0..len`: rows made for keys come, kept for keys staying, let go for keys gone,
 /// put in their order. Parameterized only on `K` (item `T` signals stay in `View::each_by`'s dense `row_sigs` table).
-fn each_change_k[K : collections::Hash + Eq + collections::MapKey](slot : View, len : Int, rows : collections::OrderedMap[K, (View, Int)], gone_rows : collections::OrderedMap[K, (View, Int)], key_at : (Int) -> K, make_row : (View, Int, String) -> (View, Int, Bool), set_row : (Int, Int) -> Unit, drop_row : (Int) -> Unit, leave : Double, way : (K, View, Bool) -> Bool, from : (K, View) -> Double, loc : String, kept : Option[EachKept[K]], splits : (K) -> Bool, pop_leave : Bool) -> Unit {
+fn each_change_k[K : collections::Hash + Eq + collections::MapKey](slot : View, len : Int, rows : collections::OrderedMap[K, (View, Int)], gone_rows : collections::OrderedMap[K, (View, Int)], key_at : (Int) -> K, make_row : (View, Int, String) -> (View, Int, Bool), set_row : (Int, Int) -> Unit, drop_row : (Int) -> Unit, leave : Double, way : (K, View, Bool) -> Bool, from : (K, View) -> Double, loc : String, kept : Option[EachKept[K]], splits : (K) -> Bool, pop_leave : Bool, at_once : Bool, marks : Bool) -> Unit {
   guard slot.live() is Some(sn) else { return }
   slot.tree.work.structure = slot.tree.work.structure + 1
   let seen : collections::OrderedMap[K, Bool] = collections::ordered_map_new()
@@ -12497,6 +12522,9 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](slot : View, 
     let (v, id, has_content) = make_row(slot, idx, loc)
     if has_content && way(k, v, true) {
       slot.comes(v, from(k, v), 1.0) |> ignore
+    } else if has_content && marks {
+      // (there in this change at once, no way made: marked as View::comes marks one)
+      slot.tree.answer_mark_quiet(v.at)
     }
     rows.set(k, (v, id))
     made_now.push(v.at)
@@ -12537,6 +12565,9 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](slot : View, 
         }
         // (put by as its key left, kept: taken in again, no way in: each_kept.pion)
         _ if each_kept_takes(slot, kept, k, idx, set_row, drop_row) is Some(r) => {
+          if marks {
+            slot.tree.answer_mark_quiet(r.0.at)
+          }
           rows.set(k, r)
           order.push(r.0.at)
         }
@@ -12572,6 +12603,15 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](slot : View, 
             if each_try_pop_leave(slot, r.0, pop_leave, leave, no_kept) {
               drop_row(r.1)
               continue
+            }
+            // (gone at once with no way closed, or put by (each_kept_parks, before any `leave`): marked as View::comes
+            // marks one, asked before it goes)
+            let put_by = match kept {
+              Some(e) => e.keys.contains(k)
+              Option::None => false
+            }
+            if marks && ((at_once && leave <= 0.0) || put_by) {
+              slot.tree.answer_mark_quiet(r.0.at)
             }
             if !each_kept_parks(slot, kept, k, r) {
               if slot.goes(r.0, leave, !way(k, r.0, false)) {
@@ -12724,10 +12764,14 @@ pub fn View::each_of[T](self : View, items : () -> Array[T], row : (View, T) -> 
   let gone_rows : Array[(T, View)] = []
   // (the rows made with what holds them: there at once)
   let way = signals::ref_new(false)
+  // (once made with what holds it, what comes or goes at once with no way in a change told where only a transition
+  // moves it outside one, or as an answer, marked so as View::comes marks one: Tree::answer_mark_quiet)
+  let marks = signals::ref_new(false)
   let stop = slot.tree.structured(fn() { TheseItems::{ _0: items() } }, fn(all) {
-    slot.tree.holding_boxes(fn() { each_of_change(slot, all._0, rows, gone_rows, row, leave, way.v, loc) })
+    slot.tree.holding_boxes(fn() { each_of_change(slot, all._0, rows, gone_rows, row, leave, way.v, loc, marks.v && at_once, marks.v) })
   })
   way.v = !at_once && leave <= 0.0
+  marks.v = true
   slot.owns(stop) |> ignore
 }
 
@@ -12754,7 +12798,7 @@ impl[T] Eq for TheseItems[T] {
 ///|
 /// What View::each_of does as its items are `all`: rows made for objects come, kept for those staying, let go for those
 /// gone, put in their order; an object found among `rows` by being it (physical_equal).
-fn each_of_change[T](slot : View, all : Array[T], rows : Array[(T, View)], gone_rows : Array[(T, View)], row : (View, T) -> Unit, leave : Double, way : Bool, loc : String) -> Unit {
+fn each_of_change[T](slot : View, all : Array[T], rows : Array[(T, View)], gone_rows : Array[(T, View)], row : (View, T) -> Unit, leave : Double, way : Bool, loc : String, at_once : Bool, marks : Bool) -> Unit {
   guard slot.live() is Some(sn) else { return }
   slot.tree.work.structure = slot.tree.work.structure + 1
   let now : Array[(T, View)] = []
@@ -12786,6 +12830,9 @@ fn each_of_change[T](slot : View, all : Array[T], rows : Array[(T, View)], gone_
           }, loc=loc)
           if way {
             slot.comes(v, 0.0, 1.0) |> ignore
+          } else if marks {
+            // (there in this change at once, no way made: marked as View::comes marks one)
+            slot.tree.answer_mark_quiet(v.at)
           }
           now.push((it, v))
           order.push(v.at)
@@ -12799,6 +12846,10 @@ fn each_of_change[T](slot : View, all : Array[T], rows : Array[(T, View)], gone_
     sn.begin_kids_removal()
   }
   for r in rows {
+    // (gone at once, no way closed: marked as View::comes marks one, asked before it goes)
+    if at_once && leave <= 0.0 {
+      slot.tree.answer_mark_quiet(r.1.at)
+    }
     if slot.goes(r.1, leave, !way) {
       gone_rows.push(r)
     }

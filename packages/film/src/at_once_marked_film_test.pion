@@ -1,0 +1,43 @@
+// A row added at once by a tap (View::switch_by) offscreen, told outside a transition: marked as an answer's change is
+// (view's transition.pion, answer_marked.pion), what is under it stepping with it is no jolt (ui's sizes_steady.pion).
+
+import "signals"
+import "ui"
+import "view"
+
+test "film_at_once_switch_by_tap_adds_row" {
+  let n = signals::signal(1)
+  let path = "/tmp/invar_film_at_once_\{process_id()}.png"
+  let ok = picture(
+    fn(root : view::View) -> Unit {
+      root.box(fn(c : view::View) -> Unit {
+        c.as_col().width(240.0).gap(6.0) |> ignore
+        c.box(fn(b : view::View) -> Unit {
+          b.width(180.0).height(32.0).ground(ui::rgba(60, 120, 220, 255)).words("Add row").ink(ui::rgba(255, 255, 255, 255)).on_press(fn() -> Unit {
+            n.set(n.get() + 1)
+          }) |> ignore
+        })
+        |> ignore
+        c.box(fn(card : view::View) -> Unit {
+          card.ground(ui::rgba(238, 238, 238, 255)) |> ignore
+          card.switch_by(fn() { n.get() }, fn(v, k) {
+            for _ in 0..<k {
+              v.box(fn(r : view::View) { r.height(52.5).ground(ui::rgba(0, 170, 0, 255)) |> ignore }) |> ignore
+            }
+          })
+        })
+        |> ignore
+        c.box(fn(s : view::View) -> Unit { s.height(40.0).ground(ui::rgba(204, 34, 68, 255)) |> ignore }) |> ignore
+      })
+      |> ignore
+    },
+    path=path,
+    w=240.0,
+    h=320.0,
+    scale=1.0,
+    script="wait 300\ntap Add row\nwait 600",
+  )
+  let _ = remove_file(path)
+  debug_assert(ok, "the script must run")
+  debug_assert(n.untracked() == 2, "the tap added a row")
+}

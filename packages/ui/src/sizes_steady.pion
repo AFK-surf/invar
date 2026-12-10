@@ -19,7 +19,10 @@ import "signals"
 // nor, in a frame the hand did something since the one before (the wheel, a key: rows_steady_hand), what a column of the
 // tree's moves by how far it is scrolled alone other than what it holds (its bar's thumb): a trackpad's wheel or a page
 // key takes the column as far as it says in that frame, its thumb along with it, as what it holds is measured with the
-// scroll taken out; nor while it does not show. Held on every frame a Tester draws, as rows_steady.pion's rule; its
+// scroll taken out; nor while it does not show. Nor, in the frame that shows it, what is in the column of a change
+// done at once and marked so (Tree::answer_mark: an answer's, or one told outside a transition where only a transition
+// moves it, whatever made it at once; answer_marked.pion, transition.pion), but for what is on a way not at its end then
+// (Tree::on_way_at): a step of that is said as ever. Held on every frame a Tester draws, as rows_steady.pion's rule; its
 // known faults a file at a time (`sizes_steady_known`), each bar only falling.
 //
 // Across as down (the user, 2026-11-17, after under one's own message jumped 39 pt to its end with every test green:
@@ -808,8 +811,8 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
             }
           }
           let roots : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
-          for at in marked {
-            guard of.get(at) is Some(i) else { continue }
+          for a in marked {
+            guard of.get(a.at) is Some(i) else { continue }
             // (up to what scrolls round it, else the outermost but one: the page it is on, never all of the window)
             let mut q = i
             let mut root = -1

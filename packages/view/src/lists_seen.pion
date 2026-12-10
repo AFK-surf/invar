@@ -272,7 +272,7 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
     let mut answered_here = false
     for let mut ai = 0; ai < answered.length(); ai = ai + 1 {
       let ans = answered[ai]
-      if self.holds_node_at(at, ans) && !self.on_way_at(ans, now, within=at) {
+      if self.holds_node_at(at, ans.at) && !self.answered_on_way(ans, now, within=at) {
         answered_here = true
         break
       }
