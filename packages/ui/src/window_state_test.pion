@@ -525,3 +525,28 @@ test "display_capture_to_target reactive update and orphan cleanup through Teste
   debug_assert(saw_orphan_destroy, "late completion for destroyed ShaderTarget cleans up orphaned layer")
   t.dispose()
 }
+
+// A window beside the first reads whether it is in front in a `reacts` of its own tree: the host's state told between
+// frames re-reads it as the first window is in place, and what it reads is still its own window's, not the first's
+// (reactive_window_id: a panel told it has the keys, then lost them).
+test "window state: this_window_focused and this_window_visible in a beside window's reacts are its own, read again from the first's moment" {
+  let seen : Array[String] = []
+  let seen_shown : Array[String] = []
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.reacts(fn() { this_window_focused() }, fn(f : Bool) { seen.push(if f { "front" } else { "back" }) }, at_start=true)
+      root.reacts(fn() { this_window_visible() }, fn(v : Bool) { seen_shown.push(if v { "shown" } else { "hidden" }) }, at_start=true)
+    }
+  })
+  let w1 = window_open_here("panel")
+  t.draw()
+  t.set_window_state(0, true, true)
+  t.set_window_state(w1, true, true)
+  t.set_window_state(w1, true, false)
+  t.set_window_state(w1, false, false)
+  debug_assert(seen.join(" ") == "back front back", "the panel's own, told as it changed, got \{seen.join(" ")}")
+  debug_assert(seen_shown.join(" ") == "shown hidden", "and whether it is shown, its own too, got \{seen_shown.join(" ")}")
+  window_close_here(w1)
+  t.dispose()
+}
