@@ -1093,7 +1093,8 @@ test "lg_held_droplets_shadow_free_and_regular_bar_keeps_shadow" {
     debug_assert(shadow_insts == 2, "drawlist must contain Regular bar shadow + lifted Tab lens grounding shadow (dark=\{dark}, got \{shadow_insts})")
     t_tab.dispose()
 
-    // 2. Pressed Toggle, Slider, Segmented, and liquid_lens_overlay_node emit 0 outer shadows.
+    // 2. Pressed Toggle, Slider, Segmented, and liquid_lens_overlay_node emit 0 outer shadows; the pressed Slider's
+    //    droplet darkens the card only through its blurred bezel-ring node (iOS 27 UISlider), not a drop shadow.
     let sw_on = signals::signal(true)
     let sw_dd = DampedDrag::new(1.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
     let sl_v = signals::signal(50.0)
@@ -1146,6 +1147,7 @@ test "lg_held_droplets_shadow_free_and_regular_bar_keeps_shadow" {
       }
     }
     debug_assert(droplets_seen == 4, "expected 4 pressed droplet lenses (Switch/Slider/Segmented/overlay), got \{droplets_seen}")
+    debug_assert(slider_held_rings(t_ctrl) == 1, "pressed Slider must draw exactly 1 bezel-ring shadow (dark=\{dark})")
     let sc_c = t_ctrl.scene()
     let mut ctrl_shadows = 0
     let mut kc = 0
@@ -1227,5 +1229,175 @@ test "lg_held_droplets_shadow_free_and_regular_bar_keeps_shadow" {
     debug_assert(ctab_lens_inst == 1, "collapsible tabs drawlist must contain pressed lens slot 7 == -64.0 (dark=\{dark})")
     debug_assert(ctab_shadows == 3, "collapsible tabs drawlist must contain bar + action orb + lifted lens shadows (3) (dark=\{dark}, got \{ctab_shadows})")
     t_ctab.dispose()
+  }
+}
+
+// The Slider's resting thumb drop shadow strength (alpha byte, 0 when none drawn).
+fn slider_rest_shadow_alpha(t : ui::Tester) -> Int {
+  let mut n = 0
+  let mut a = 0
+  for d in t.drawn() {
+    let (b, dy, c) = d.shadow
+    if (c & 0xFFL) > 0L && b == slider_thumb_shadow_blur && dy == slider_thumb_shadow_dy && (c >> 8) == 0L {
+      n += 1
+      a = (c & 0xFFL).to_int()
+    }
+  }
+  debug_assert(n <= 1, "slider must draw at most 1 resting thumb shadow")
+  a
+}
+
+// The Slider's held bezel-ring shadow strength (alpha byte of its black edge, 0 when none drawn).
+fn slider_ring_alpha(t : ui::Tester) -> Int {
+  let mut n = 0
+  let mut a = 0
+  for d in t.drawn() {
+    let (w, c) = d.edge
+    if w == slider_held_ring_width && d.blur == slider_held_ring_blur && (c >> 8) == 0L && (c & 0xFFL) > 0L {
+      n += 1
+      a = (c & 0xFFL).to_int()
+    }
+  }
+  debug_assert(n <= 1, "slider must draw at most 1 bezel-ring shadow")
+  a
+}
+
+test "lg_slider_held_ring_blurs_only_while_its_edge_is_drawn" {
+  // Across every press, the ring's edge and its blur are on together: an edge whose alpha byte rounds to 0 is not
+  // drawn, and a blurred node that draws nothing must not open a blur layer.
+  for dark in [false, true] {
+    let mut faint = 0
+    let mut i = 0
+    while i <= 1000 {
+      let press = i.to_double() / 1000.0
+      let (w, c) = lg_slider_held_ring(press, dark)
+      let shown = (c & 0xFFL) != 0L
+      debug_assert(shown == (w > 0.0), "ring width must be 0 exactly when its alpha byte is 0 (dark=\{dark}, press=\{press})")
+      if !shown && press > 0.15 {
+        faint += 1
+      }
+      i += 1
+    }
+    debug_assert(faint > 0, "expected a faint press range past 0.15 whose ring rounds to alpha 0 (dark=\{dark})")
+  }
+  ui::set_glass_solid(None)
+  for dark in [false, true] {
+    let v = signals::signal(50.0)
+    let dd = DampedDrag::new(50.0, lo=0.0, hi=100.0, held_scale=slider_thumb_held_scale)
+    let t = lg_case(
+      fn(p : view::View) -> Unit {
+        p.box(fn(b : view::View) -> Unit {
+          b.width(280.0)
+          liquid_slider_node(b, fn() { v.get() }, fn(x : Double) -> Unit { v.set(x) }, fn() { "Brightness" }, drag=dd)
+        })
+      },
+      dark=dark,
+    )
+    t.run_for(springs_out)
+    dd.press()
+    let mut frames = 0
+    while frames < 40 {
+      t.run_for(a_frame)
+      for d in t.drawn() {
+        if d.edge.0 == slider_held_ring_width || (d.blur > 0.0 && d.ground == clear && d.edge.0 == 0.0) {
+          debug_assert((d.blur > 0.0) == ((d.edge.1 & 0xFFL) != 0L), "ring blur must be on exactly while its edge is drawn (dark=\{dark}, frame \{frames})")
+        }
+      }
+      frames += 1
+    }
+    t.dispose()
+  }
+}
+
+fn slider_held_rings(t : ui::Tester) -> Int {
+  let mut n = 0
+  for d in t.drawn() {
+    let (w, c) = d.edge
+    if w == slider_held_ring_width && d.blur == slider_held_ring_blur && (c >> 8) == 0L && (c & 0xFFL) > 0L {
+      n += 1
+    }
+  }
+  n
+}
+
+test "lg_slider_rest_shadow_hands_over_to_bezel_ring_shadow_like_ios_and_never_drops_out" {
+  ui::set_glass_solid(None)
+  let rest_full = (alpha(black, slider_thumb_shadow_alpha) & 0xFFL).to_int()
+  for dark in [false, true] {
+    let ring_full = (alpha(black, slider_held_ring_strength(dark)) & 0xFFL).to_int()
+    let v = signals::signal(50.0)
+    let t = lg_case(
+      fn(p : view::View) -> Unit {
+        surface_section_node(p, fn(c : view::View) -> Unit {
+          c.box(fn(b : view::View) -> Unit {
+            b.width(280.0)
+            liquid_slider_node(b, fn() { v.get() }, fn(x : Double) -> Unit { v.set(x) }, fn() { "Brightness" })
+          })
+        })
+      },
+      dark=dark,
+    )
+    t.run_for(springs_out)
+    // 1. Rest: the white knob has no stroke and one soft drop shadow (iOS 27 UISlider); no ring yet.
+    debug_assert(slider_rest_shadow_alpha(t) == rest_full, "resting slider thumb must draw the full rest shadow (dark=\{dark})")
+    debug_assert(slider_ring_alpha(t) == 0, "resting slider must draw no bezel-ring shadow (dark=\{dark})")
+    debug_assert(t.drawn_glass().length() == 0, "resting slider must emit 0 glass (dark=\{dark})")
+    let mut white_knobs = 0
+    for d in t.drawn() {
+      if d.ground == white && (d.w - slider_thumb_w).abs() < 0.5 && (d.h - slider_thumb_h).abs() < 0.5 {
+        white_knobs += 1
+        debug_assert(d.edge.0 == 0.0, "resting white slider knob must have no stroke (dark=\{dark})")
+      }
+    }
+    debug_assert(white_knobs == 1, "expected exactly 1 resting white slider knob (dark=\{dark}, got \{white_knobs})")
+    assert_apple_ui(t, label="slider rest shadow (dark=\{dark})")
+    // 2. Press and hold: the rest shadow fades out while the bezel ring fades in, one way each, never both gone.
+    let sr = require_drawn(t, "Brightness", view::Role::Slider)
+    let cx = sr.x + sr.w / 2.0
+    let cy = sr.y + sr.h / 2.0
+    t.press_at(cx, cy)
+    let mut last_s = rest_full
+    let mut last_r = 0
+    let mut i = 0
+    while i < 60 {
+      t.run_for(a_frame)
+      let s = slider_rest_shadow_alpha(t)
+      let r = slider_ring_alpha(t)
+      debug_assert(s <= last_s && r >= last_r, "lifting must only fade the rest shadow out and the ring in (dark=\{dark}, frame \{i})")
+      debug_assert(last_s - s <= rest_full / 2 + 1 && r - last_r <= ring_full / 2 + 1, "shadows must not jump while lifting (dark=\{dark}, frame \{i})")
+      debug_assert(s * ring_full + r * rest_full >= rest_full * ring_full * 9 / 10, "rest shadow + ring must never drop out while lifting (dark=\{dark}, frame \{i}: \{s}, \{r})")
+      last_s = s
+      last_r = r
+      i += 1
+    }
+    debug_assert(last_s == 0 && last_r == ring_full, "held slider must show only the full bezel-ring shadow (dark=\{dark})")
+    debug_assert(slider_held_rings(t) == 1, "held slider must draw exactly 1 bezel-ring node (dark=\{dark})")
+    debug_assert(t.drawn_glass().length() == 1, "held slider must mount 1 lens glass (dark=\{dark})")
+    for d in t.drawn() {
+      match d.glass {
+        Some(g) =>
+        if g.droplet_role == 1 {
+          debug_assert(d.shadow == shadow_none, "the droplet glass itself stays shadow-free (dark=\{dark})")
+        }
+        None => ()
+      }
+    }
+    // 3. Release: back the same way, never both gone, never jumping.
+    t.release(cx, cy)
+    i = 0
+    while i < 60 {
+      t.run_for(a_frame)
+      let s = slider_rest_shadow_alpha(t)
+      let r = slider_ring_alpha(t)
+      debug_assert(s >= last_s && r <= last_r, "settling must only fade the ring out and the rest shadow in (dark=\{dark}, frame \{i})")
+      debug_assert(s - last_s <= rest_full / 2 + 1 && last_r - r <= ring_full / 2 + 1, "shadows must not jump while settling (dark=\{dark}, frame \{i})")
+      debug_assert(s * ring_full + r * rest_full >= rest_full * ring_full * 9 / 10, "rest shadow + ring must never drop out while settling (dark=\{dark}, frame \{i}: \{s}, \{r})")
+      last_s = s
+      last_r = r
+      i += 1
+    }
+    t.run_for(springs_out)
+    debug_assert(slider_rest_shadow_alpha(t) == rest_full && slider_ring_alpha(t) == 0, "settled slider thumb must regain its rest shadow and drop the ring (dark=\{dark})")
+    t.dispose()
   }
 }

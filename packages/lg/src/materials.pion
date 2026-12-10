@@ -186,9 +186,44 @@ fn lg_clear_lens_glass(
   )
 }
 
-/// Lifted thumb drop shadow for Slider and Toggle (shadow-free held droplets).
+/// Lifted thumb drop shadow for Toggle (shadow-free held droplet; Slider uses `lg_slider_thumb_shadow`).
 fn lg_thumb_lift_shadow(_press : Double) -> (Double, Double, Int64) {
   shadow_none
+}
+
+/// Resting Slider thumb drop shadow (`press` in `0.0..1.0`), matched to iOS 27's UISlider: the white knob is told
+/// apart from a white grouped card by a soft ambient shadow, not a stroke. It fades out on the curve the solid knob
+/// fades on while the held droplet's bezel-ring shadow (`lg_slider_held_ring`) fades in on the same curve, so one of
+/// them is always there and neither jumps.
+fn lg_slider_thumb_shadow(press : Double) -> (Double, Double, Int64) {
+  let k = 1.0 - lm_smoothstep(0.15, 0.75, clamp(press, 0.0, 1.0))
+  if k <= 0.0 {
+    shadow_none
+  } else {
+    (slider_thumb_shadow_blur, slider_thumb_shadow_dy, alpha(black, slider_thumb_shadow_alpha * k))
+  }
+}
+
+/// Held Slider droplet shadow (`press` in `0.0..1.0`) as the edge (width, colour) of a blurred, lowered capsule:
+/// iOS 27's droplet darkens the card only under its refracting bezel ring, its middle lets light through.
+fn lg_slider_held_ring(press : Double, dark : Bool) -> (Double, Int64) {
+  let q = lm_smoothstep(0.15, 0.75, clamp(press, 0.0, 1.0))
+  let c = alpha(black, slider_held_ring_strength(dark) * q)
+  // Judge by the colour as drawn: once its alpha byte rounds to 0 the edge is not drawn at all.
+  if (c & 0xFFL) == 0L {
+    (0.0, clear)
+  } else {
+    (slider_held_ring_width, c)
+  }
+}
+
+/// Held Slider droplet ring shadow strength: iOS 27 casts a much darker one over dark cards.
+fn slider_held_ring_strength(dark : Bool) -> Double {
+  if dark {
+    slider_held_ring_alpha_dark
+  } else {
+    slider_held_ring_alpha
+  }
 }
 
 /// Lifted loupe drop shadow for Segmented (shadow-free held droplets).
