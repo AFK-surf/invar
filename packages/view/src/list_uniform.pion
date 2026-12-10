@@ -192,6 +192,9 @@ pub fn View::list_uniform(
   let apply = fn(n : Int, rh : Double, rg : Double, first : Int, last : Int, hh : Double, fh : Double) {
     guard self.alive() && slots_v.v is Some(box) && box.alive() else { return }
     let stride = rh + rg
+    // (how tall a row and a gap are, told before any row is made or taken: each bound at that height first)
+    rh_s.set(rh)
+    rg_s.set(rg)
     let want_n = if last >= first { last - first + 1 } else { 0 }
     let placed : Array[Option[(View, signals::Signal[Int])]] = Array::make(want_n, Option::None)
     let free : Array[(View, signals::Signal[Int])] = []
@@ -214,15 +217,28 @@ pub fn View::list_uniform(
             rebind(r.0, r.1, i)
             next.push(r)
           }
-          Option::None =>
-          match spare.pop() {
-            Some((v, idx, wake)) if v.alive() => {
-              box.take_in(v)
-              wake()
-              answering(within=v, fn() { idx.set(i) })
-              next.push((v, idx))
+          Option::None => {
+            // (one put by and alive still, those gone dropped: its number told before it wakes, in one answer, so
+            // nothing in it woken reads the number it was put by with, which may be past the count now)
+            let mut taken : Option[(View, signals::Signal[Int], () -> Unit)] = Option::None
+            while taken is Option::None {
+              match spare.pop() {
+                Some(r) if r.0.alive() => taken = Some(r)
+                Some(_) => ()
+                Option::None => break
+              }
             }
-            _ => next.push(made_row(box, i))
+            match taken {
+              Some((v, idx, wake)) => {
+                box.take_in(v)
+                answering(within=v, fn() {
+                  idx.set(i)
+                  wake()
+                })
+                next.push((v, idx))
+              }
+              Option::None => next.push(made_row(box, i))
+            }
           }
         }
       }
@@ -263,8 +279,6 @@ pub fn View::list_uniform(
     let items = items_of(n, rh, rg)
     let top = if want_n > 0 { first.to_double() * stride } else { 0.0 }
     let vis = if want_n > 0 { want_n.to_double() * rh + (want_n - 1).to_double() * rg } else { 0.0 }
-    rh_s.set(rh)
-    rg_s.set(rg)
     top_h.set(top)
     bot_h.set(dmax(0.0, items - top - vis))
     // (its rows another count or height, or its head or foot another height: what it holds another length)

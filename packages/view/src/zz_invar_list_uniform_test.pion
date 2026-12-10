@@ -308,3 +308,63 @@ test "list_uniform: a row height NaN or none is 1, overscan under 0 is 0, a cons
   debug_assert(made.v == 5, "rows 0..4 meet 10 points, none over: \{made.v}")
   t.dispose()
 }
+
+test "list_uniform: a row taken back from those put by wakes with its new number, never one past the count" {
+  let n = signals::signal(1000)
+  let woke : Array[(Int, Int, NodeId)] = []
+  let past : Array[(Int, Int)] = []
+  let rows : Array[(View, () -> Int)] = []
+  let sc = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(440.0)))
+      p.list_uniform(fn() { n.get() }, 44.0, fn(v : View, i : () -> Int) {
+        rows.push((v, i))
+        // (what the row reads of its number as it is bound, and as it wakes from being put by: the count read with it
+        // changed while it was put by, so this binding is worked out again as it wakes)
+        v.reacts(fn() { (i(), n.get()) }, fn(r) {
+          let (k, c) = r
+          if k >= c {
+            past.push((k, c))
+          }
+        })
+        v.on_rest(fn() { () }, wake=fn() { woke.push((i(), n.untracked(), v.id())) }) |> ignore
+        v.words(Live::By(fn() { "row\{i()}" })) |> ignore
+      }, scroll=sc) |> ignore
+    }) |> ignore
+  })
+  t.frame(300.0, 440.0, now=0.0)
+  let list = lu_list(t)
+  sc.put(500.0 * 44.0)
+  t.frame(300.0, 440.0, now=16.0)
+  debug_assert(lu_rows(t, vh=440.0)[0].0 == 500, "at row 500")
+  // (one row: the rest put by, their numbers 500 and on)
+  n.set(1)
+  t.frame(300.0, 440.0, now=32.0)
+  debug_assert(lu_slots(t, list).length() == 1, "one row held")
+  // (five: four taken back from those put by)
+  n.set(5)
+  t.frame(300.0, 440.0, now=48.0)
+  let held = lu_slots(t, list)
+  debug_assert(held.length() == 5, "five rows held, got \{held.length()}")
+  lu_ascending(held, "five")
+  debug_assert(woke.length() > 0, "rows put by woke as they were taken back")
+  for w in woke {
+    let (k, c, id) = w
+    debug_assert(k < c, "a row woke with number \{k} of \{c}")
+    let mut shows = -1
+    for r in rows {
+      if r.0.id() == id {
+        shows = signals::untracked(r.1)
+      }
+    }
+    debug_assert(k == shows, "a row woke with number \{k} while it shows \{shows}")
+  }
+  debug_assert(past.is_empty(), "a row read a number past the count: \{if past.is_empty() { -1 } else { past[0].0 }} of \{if past.is_empty() { -1 } else { past[0].1 }}")
+  let drawn = lu_rows(t)
+  debug_assert(drawn.length() == 5, "five drawn, got \{drawn.length()}")
+  for j in 0..<5 {
+    debug_assert(drawn[j].0 == j, "row \{j} drawn as row\{j}, got row\{drawn[j].0}")
+  }
+  t.dispose()
+}
