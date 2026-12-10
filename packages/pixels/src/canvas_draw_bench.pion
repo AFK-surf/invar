@@ -1,0 +1,34 @@
+// Canvas::draw on a large picture made a little smaller (an upload made to fit 4096 across) and on a small one made
+// ten times larger: pionc bench --filter "canvas draw" packages/pixels
+
+///|
+/// `n` bytes of noise, the same each time.
+fn bench_bytes(n : Int) -> FixedArray[Byte] {
+  let a = FixedArray::make(n, 0.to_byte())
+  let mut s = 42UL
+  for i in 0..<n {
+    s = s * 6364136223846793005UL + 1442695040888963407UL
+    a[i] = ((s >> 56).to_int() & 0xFF).to_byte()
+  }
+  a
+}
+
+bench "canvas draw: 4800x3200 made 4096x2731" {
+  let src = bench_bytes(4800 * 3200 * 4)
+  let c = Canvas::new(4096, 2731)
+  bench_loop {
+    c.fill(0x336699C0L)
+    c.draw(4800, 3200, src, (0, 0, 4800, 3200), (0.0, 0.0, 4096.0, 2731.0))
+    black_box(c.pixels()[0])
+  }
+}
+
+bench "canvas draw: 120x80 made 1200x800" {
+  let src = bench_bytes(120 * 80 * 4)
+  let c = Canvas::new(1200, 800)
+  bench_loop {
+    c.fill(0x336699C0L)
+    c.draw(120, 80, src, (0, 0, 120, 80), (0.0, 0.0, 1200.0, 800.0))
+    black_box(c.pixels()[0])
+  }
+}

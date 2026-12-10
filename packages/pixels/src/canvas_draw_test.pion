@@ -1,0 +1,232 @@
+// Canvas::draw against the straightforward form it was first written in, byte for byte: the faster form works out
+// each row's and column's samples once and reads the source directly, and must leave every byte as this one does.
+
+///|
+/// `Canvas::draw` as first written: every sample of every pixel reads its four source pixels through a closure.
+fn draw_reference(self : Canvas, sw : Int, src : FixedArray[Byte], from : (Int, Int, Int, Int), to : (Double, Double, Double, Double), premultiplied : Bool) -> Unit {
+  let (fx0, fy0, fx1, fy1) = from
+  let (tx0, ty0, tx1, ty1) = to
+  if fx1 <= fx0 || fy1 <= fy0 || tx1 <= tx0 || ty1 <= ty0 {
+    return
+  }
+  let kx = (fx1 - fx0).to_double() / (tx1 - tx0)
+  let ky = (fy1 - fy0).to_double() / (ty1 - ty0)
+  let nx = clamp_int(kx.ceil().to_int(), 1, 8)
+  let ny = clamp_int(ky.ceil().to_int(), 1, 8)
+  let at = fn(x : Int, y : Int, c : Int) -> Double {
+    let x = clamp_int(x, fx0, fx1 - 1)
+    let y = clamp_int(y, fy0, fy1 - 1)
+    let i = (y * sw + x) * 4
+    let v = src[i + c].to_int().to_double()
+    if premultiplied || c == 3 {
+      v
+    } else {
+      v * src[i + 3].to_int().to_double() / 255.0
+    }
+  }
+  let px0 = clamp_int(tx0.floor().to_int(), 0, self.w)
+  let px1 = clamp_int(tx1.ceil().to_int(), 0, self.w)
+  let py0 = clamp_int(ty0.floor().to_int(), 0, self.h)
+  let py1 = clamp_int(ty1.ceil().to_int(), 0, self.h)
+  let sum = FixedArray::make(4, 0.0)
+  for py in py0..<py1 {
+    for px in px0..<px1 {
+      let cover = overlap(px.to_double(), tx0, tx1) * overlap(py.to_double(), ty0, ty1)
+      if cover <= 0.0 {
+        continue
+      }
+      for c in 0..<4 {
+        sum[c] = 0.0
+      }
+      for j in 0..<ny {
+        for i in 0..<nx {
+          let dx = px.to_double() + (i.to_double() + 0.5) / nx.to_double()
+          let dy = py.to_double() + (j.to_double() + 0.5) / ny.to_double()
+          let sx = fx0.to_double() + (dx - tx0) * kx - 0.5
+          let sy = fy0.to_double() + (dy - ty0) * ky - 0.5
+          let x0 = sx.floor().to_int()
+          let y0 = sy.floor().to_int()
+          let ax = sx - x0.to_double()
+          let ay = sy - y0.to_double()
+          for c in 0..<4 {
+            let top = at(x0, y0, c) * (1.0 - ax) + at(x0 + 1, y0, c) * ax
+            let bottom = at(x0, y0 + 1, c) * (1.0 - ax) + at(x0 + 1, y0 + 1, c) * ax
+            sum[c] = sum[c] + top * (1.0 - ay) + bottom * ay
+          }
+        }
+      }
+      let n = (nx * ny).to_double()
+      let o = (py * self.w + px) * 4
+      let a = sum[3] / n / 255.0 * cover
+      for c in 0..<4 {
+        let s = sum[c] / n * cover
+        let d = self.px[o + c].to_int().to_double()
+        self.px[o + c] = clamp_int((s + d * (1.0 - a)).round().to_int(), 0, 255).to_byte()
+      }
+    }
+  }
+}
+
+// ---------- SplitMix64 ----------
+
+///|
+struct DrawRng {
+  mut s : UInt64
+}
+
+///|
+fn DrawRng::next(self : DrawRng) -> UInt64 {
+  self.s = self.s + 0x9E3779B97F4A7C15UL
+  let mut z = self.s
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL
+  z ^ (z >> 31)
+}
+
+///|
+/// Uniform in `0 ..< n` (0 where `n <= 0`).
+fn DrawRng::below(self : DrawRng, n : Int) -> Int {
+  if n <= 0 {
+    return 0
+  }
+  (self.next() >> 33).to_int() % n
+}
+
+///|
+/// A multiple of 1/8 (so exact) or of 1/7 (so not) in `lo ..< hi`.
+fn DrawRng::coord(self : DrawRng, lo : Int, hi : Int) -> Double {
+  let whole = (lo + self.below(hi - lo)).to_double()
+  match self.below(3) {
+    0 => whole
+    1 => whole + self.below(8).to_double() / 8.0
+    _ => whole + self.below(7).to_double() / 7.0
+  }
+}
+
+///|
+/// `n` bytes from `rng`; where `alpha` is said, every fourth one (from the fourth) is it.
+fn draw_bytes(rng : DrawRng, n : Int, alpha? : Int) -> FixedArray[Byte] {
+  let a = FixedArray::make(n, 0.to_byte())
+  for i in 0..<n {
+    a[i] = match alpha {
+      Some(v) => if i % 4 == 3 { v.to_byte() } else { self_byte(rng) }
+      None => self_byte(rng)
+    }
+  }
+  a
+}
+
+///|
+fn self_byte(rng : DrawRng) -> Byte {
+  ((rng.next() >> 56).to_int() & 0xFF).to_byte()
+}
+
+///|
+/// Draws `src` into two canvases of `cw` × `ch` holding the same `under`, one as `draw` does it and one as
+/// `draw_reference` does, and stops at the first byte where they differ.
+fn draw_same(label : String, cw : Int, ch : Int, under : FixedArray[Byte], sw : Int, sh : Int, src : FixedArray[Byte], from : (Int, Int, Int, Int), to : (Double, Double, Double, Double), premultiplied : Bool) -> Unit {
+  let got = Canvas::new(cw, ch)
+  let want = Canvas::new(cw, ch)
+  for i in 0..<(cw * ch * 4) {
+    got.px[i] = under[i]
+    want.px[i] = under[i]
+  }
+  got.draw(sw, sh, src, from, to, premultiplied=premultiplied)
+  draw_reference(want, sw, src, from, to, premultiplied)
+  for i in 0..<(cw * ch * 4) {
+    if got.px[i] != want.px[i] {
+      panic("\{label}: byte \{i} (pixel \{i / 4 % cw}, \{i / 4 / cw}, channel \{i % 4}) is \{got.px[i].to_int()}, was \{want.px[i].to_int()}")
+    }
+  }
+}
+
+///|
+/// Both as premultiplied and not, over a clear canvas and over one with something in it.
+fn draw_same_all(label : String, rng : DrawRng, cw : Int, ch : Int, sw : Int, sh : Int, src : FixedArray[Byte], from : (Int, Int, Int, Int), to : (Double, Double, Double, Double)) -> Unit {
+  let clear = FixedArray::make(cw * ch * 4, 0.to_byte())
+  let busy = draw_bytes(rng, cw * ch * 4)
+  for premultiplied in [true, false] {
+    draw_same("\{label} (premultiplied \{premultiplied}, clear)", cw, ch, clear, sw, sh, src, from, to, premultiplied)
+    draw_same("\{label} (premultiplied \{premultiplied}, over)", cw, ch, busy, sw, sh, src, from, to, premultiplied)
+  }
+}
+
+///|
+test "a picture drawn: byte for byte as first written, made larger, smaller, unevenly, from a part, past the edges" {
+  let rng = DrawRng::{ s: 7UL }
+  let src = draw_bytes(rng, 12 * 9 * 4)
+  let opaque = draw_bytes(rng, 12 * 9 * 4, alpha=255)
+  let clear = draw_bytes(rng, 12 * 9 * 4, alpha=0)
+  let whole = (0, 0, 12, 9)
+  // made larger, smaller, the same, unevenly
+  draw_same_all("larger", rng, 40, 30, 12, 9, src, whole, (0.0, 0.0, 40.0, 30.0))
+  draw_same_all("smaller", rng, 5, 4, 12, 9, src, whole, (0.0, 0.0, 5.0, 4.0))
+  draw_same_all("much smaller, more than 8 across a pixel", rng, 2, 1, 12, 9, src, whole, (0.0, 0.0, 1.0, 1.0))
+  draw_same_all("same size", rng, 12, 9, 12, 9, src, whole, (0.0, 0.0, 12.0, 9.0))
+  draw_same_all("same size, moved by a half", rng, 14, 11, 12, 9, src, whole, (0.5, 0.5, 12.5, 9.5))
+  draw_same_all("wider, shorter", rng, 30, 4, 12, 9, src, whole, (0.0, 0.0, 30.0, 4.0))
+  draw_same_all("narrower, taller", rng, 3, 25, 12, 9, src, whole, (0.0, 0.0, 3.0, 25.0))
+  // a part of it
+  draw_same_all("a part, larger", rng, 20, 20, 12, 9, src, (3, 2, 8, 7), (1.0, 2.0, 19.0, 17.0))
+  draw_same_all("a part, smaller", rng, 6, 6, 12, 9, src, (2, 1, 11, 8), (0.0, 0.0, 4.0, 3.0))
+  draw_same_all("one pixel of it", rng, 6, 6, 12, 9, src, (5, 4, 6, 5), (1.0, 1.0, 5.0, 5.0))
+  // past the canvas's edges, partly and wholly
+  draw_same_all("past the left and top", rng, 10, 10, 12, 9, src, whole, (-4.5, -3.25, 6.0, 5.0))
+  draw_same_all("past the right and bottom", rng, 10, 10, 12, 9, src, whole, (6.0, 5.5, 18.0, 14.0))
+  draw_same_all("past every edge", rng, 6, 5, 12, 9, src, whole, (-3.0, -2.0, 9.0, 8.0))
+  draw_same_all("wholly to the left", rng, 6, 5, 12, 9, src, whole, (-20.0, 0.0, -1.0, 5.0))
+  draw_same_all("wholly below", rng, 6, 5, 12, 9, src, whole, (0.0, 5.0, 6.0, 9.0))
+  draw_same_all("wholly past the right", rng, 6, 5, 12, 9, src, whole, (6.5, 0.0, 12.0, 5.0))
+  // ones and lines, of the picture and of the rect
+  let one = draw_bytes(rng, 4)
+  let row = draw_bytes(rng, 7 * 4)
+  let col = draw_bytes(rng, 7 * 4)
+  draw_same_all("1 by 1 to 1 by 1", rng, 3, 3, 1, 1, one, (0, 0, 1, 1), (1.0, 1.0, 2.0, 2.0))
+  draw_same_all("1 by 1 made large", rng, 9, 7, 1, 1, one, (0, 0, 1, 1), (0.5, 0.25, 8.5, 6.75))
+  draw_same_all("1 by 7 made large", rng, 9, 9, 7, 1, row, (0, 0, 7, 1), (0.0, 0.0, 9.0, 9.0))
+  draw_same_all("7 by 1 made large", rng, 9, 9, 1, 7, col, (0, 0, 1, 7), (0.0, 0.0, 9.0, 9.0))
+  draw_same_all("1 by 7 to a column", rng, 4, 9, 7, 1, row, (0, 0, 7, 1), (1.0, 0.0, 2.0, 9.0))
+  draw_same_all("into 1 by 1", rng, 3, 3, 12, 9, src, whole, (1.0, 1.0, 2.0, 2.0))
+  draw_same_all("into a row", rng, 9, 3, 12, 9, src, whole, (0.0, 1.0, 9.0, 2.0))
+  draw_same_all("into a column", rng, 3, 9, 12, 9, src, whole, (1.0, 0.0, 2.0, 9.0))
+  draw_same_all("into less than a pixel", rng, 3, 3, 12, 9, src, whole, (1.25, 1.5, 1.75, 1.875))
+  // nothing, where either rect is empty or turned over
+  draw_same_all("from nothing across", rng, 4, 4, 12, 9, src, (3, 0, 3, 9), (0.0, 0.0, 4.0, 4.0))
+  draw_same_all("from nothing down", rng, 4, 4, 12, 9, src, (0, 5, 12, 2), (0.0, 0.0, 4.0, 4.0))
+  draw_same_all("into nothing across", rng, 4, 4, 12, 9, src, whole, (2.0, 0.0, 2.0, 4.0))
+  draw_same_all("into nothing down", rng, 4, 4, 12, 9, src, whole, (0.0, 3.0, 4.0, -1.0))
+  // with what it is drawn over, clear and opaque pictures
+  draw_same_all("opaque", rng, 15, 11, 12, 9, opaque, whole, (0.0, 0.0, 15.0, 11.0))
+  draw_same_all("clear", rng, 15, 11, 12, 9, clear, whole, (0.0, 0.0, 15.0, 11.0))
+  draw_same_all("opaque, smaller", rng, 5, 5, 12, 9, opaque, whole, (0.25, 0.5, 4.75, 4.5))
+  // an empty canvas
+  draw_same_all("into an empty canvas", rng, 0, 0, 12, 9, src, whole, (0.0, 0.0, 4.0, 4.0))
+}
+
+///|
+test "a picture drawn: byte for byte as first written, over 400 rects chosen at random" {
+  let rng = DrawRng::{ s: 0x5EED0FD4A7UL }
+  for k in 0..<400 {
+    let sw = 1 + rng.below(13)
+    let sh = 1 + rng.below(13)
+    let src = match rng.below(4) {
+      0 => draw_bytes(rng, sw * sh * 4, alpha=255)
+      1 => draw_bytes(rng, sw * sh * 4, alpha=0)
+      _ => draw_bytes(rng, sw * sh * 4)
+    }
+    // mostly within the picture, now and then empty or turned over
+    let fx0 = rng.below(sw)
+    let fy0 = rng.below(sh)
+    let fx1 = if rng.below(20) == 0 { rng.below(sw + 1) } else { fx0 + 1 + rng.below(sw - fx0) }
+    let fy1 = if rng.below(20) == 0 { rng.below(sh + 1) } else { fy0 + 1 + rng.below(sh - fy0) }
+    let cw = rng.below(17)
+    let ch = rng.below(17)
+    let tx0 = rng.coord(-6, cw + 3)
+    let ty0 = rng.coord(-6, ch + 3)
+    let tx1 = if rng.below(20) == 0 { rng.coord(-6, cw + 6) } else { tx0 + 0.125 + rng.coord(0, 3 * (cw + 2)) }
+    let ty1 = if rng.below(20) == 0 { rng.coord(-6, ch + 6) } else { ty0 + 0.125 + rng.coord(0, 3 * (ch + 2)) }
+    let under = draw_bytes(rng, cw * ch * 4)
+    let premultiplied = rng.below(2) == 0
+    draw_same("random \{k}: \{sw}x\{sh} (\{fx0}, \{fy0}, \{fx1}, \{fy1}) to \{cw}x\{ch} (\{tx0}, \{ty0}, \{tx1}, \{ty1}) premultiplied \{premultiplied}", cw, ch, under, sw, sh, src, (fx0, fy0, fx1, fy1), (tx0, ty0, tx1, ty1), premultiplied)
+  }
+}
