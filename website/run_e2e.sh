@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # End-to-end verification of the pure-Pion Invar official website SSG, Wasm32 physics runtime,
-# and `website/phone_demo` Apple UI + 60fps motion gates.
+# and `website/phone_demo` Apple UI + 60fps motion gates, and `lg::Slider`'s finger / mouse input in a browser.
 # Usage: sh website/run_e2e.sh [path/to/pionc]
 set -eu
 
@@ -128,5 +128,24 @@ if grep -qE '^import .*pion_wasm_rt_web\.mjs' "$TMPD/dist_shell/sculpture-hero.m
   echo "FAIL: sculpture-hero.mjs must load pion_wasm_rt_web.mjs dynamically so --shell-only works" >&2
   exit 1
 fi
+
+# 4. In a browser: on a touch screen beside a mouse, `lg::Slider` answers each pointer's event by the hand it came from
+# (the web host's @hostapi.event_finger): a finger's tap on the track leaves it, a mouse's click after it jumps and drags
+# on. It drives the Liquid Glass Studio (packages/lg_web). INVAR_E2E_LG_WEB_WASM names an lg_web.wasm built already (CI:
+# the web check's), INVAR_E2E_WAIT_FILE a file holding its build's exit status once it is written; else it is built here.
+if [ -n "${INVAR_E2E_LG_WEB_WASM:-}" ]; then
+  if [ -n "${INVAR_E2E_WAIT_FILE:-}" ]; then
+    WAIT_END=$(( $(date +%s) + 150 ))
+    while [ ! -f "$INVAR_E2E_WAIT_FILE" ] && [ "$(date +%s)" -lt "$WAIT_END" ]; do sleep 0.2; done
+    if [ ! -f "$INVAR_E2E_WAIT_FILE" ] || [ "$(tr -d '[:space:]' < "$INVAR_E2E_WAIT_FILE")" != "0" ]; then
+      echo "FAIL: the lg_web.wasm build waited for ($INVAR_E2E_WAIT_FILE) did not finish cleanly" >&2
+      exit 1
+    fi
+  fi
+  PIONC="$PIONC" python3 scripts/invar web build --pkg packages/lg_web --prebuilt-wasm "$INVAR_E2E_LG_WEB_WASM" --out "$TMPD/lg_web" >/dev/null
+else
+  PIONC="$PIONC" python3 scripts/invar web build --pkg packages/lg_web --out "$TMPD/lg_web" >/dev/null
+fi
+node website/e2e/slider_hand.mjs "$TMPD/lg_web"
 
 echo "PASS: invar website pure-Pion SSG + wasm32 brand_rt + phone_demo tests & audit E2E"
