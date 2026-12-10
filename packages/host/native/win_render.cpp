@@ -5759,8 +5759,11 @@ static DXGI_FORMAT level_format(const level *l) {
 
 static size_t level_bytes(const level *l) { return l->t ? (size_t)l->w * (size_t)l->h * 4 : 0; }
 
+static MBGlassDamagePins damage_pins;
+
 static void slots_free(void) {
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+    if (damage_pins.mask & (1u << i)) continue;
     level_release(&gslots[i].bt);
     free(gslots[i].under);
     gslots[i] = GlassSlot{};
@@ -6325,7 +6328,7 @@ static void slots_evict_budget(int keep_idx) {
     int victim = -1;
     for (int j = 0; j < MB_GLASS_SLOTS; j++) {
       if (j == keep_idx || !gslots[j].bt.t) continue;
-      if (donor_slot_mask & (1u << j)) continue;
+      if ((damage_pins.mask | donor_slot_mask) & (1u << j)) continue;
       if (gslots[j].used > gslots_frame_clock) continue;
       if (victim < 0 || (!gslots[j].valid && gslots[victim].valid) ||
           (gslots[j].valid == gslots[victim].valid && gslots[j].used < gslots[victim].used)) {
@@ -6366,7 +6369,7 @@ static int slot_fill(const Grab *m, level *Lp, int tid) {
     int has_bt = bt->t != NULL;
     if (tid != 0 && gslots[j].valid && has_bt && gslots[j].tid == tid) same_tid_cnt++;
     // (a donor's slot, the words it serves still to draw this pass: kept)
-    if (donor_slot_mask & (1u << j)) continue;
+    if ((damage_pins.mask | donor_slot_mask) & (1u << j)) continue;
     if (fallback < 0 || gslots[j].used < gslots[fallback].used) fallback = j;
     if (gslots[j].used > gslots_frame_clock) continue;
     int reuse_tex = 0;
@@ -6475,8 +6478,9 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
   double key[7] = {(double)pw, (double)ph, vscale, (double)bg[0], (double)bg[1], (double)bg[2], (double)clear};
   // During interactive live resize of this window, (pw, ph) changes every frame so glass cache slots never hit;
   // skip under_take CPU scans and slot_fill CreateTexture2D/eviction churn until resize settles.
-  int known = !rw_is_resizing(rw) && own_target && under_take(f, start, count, pieces, &m, pw, ph);
-  int slot = known ? slot_same(&m, key) : -1;
+  int slot = own_target ? mb_damage_slot(&damage_pins, start) : -1;
+  int known = slot < 0 && !rw_is_resizing(rw) && own_target && under_take(f, start, count, pieces, &m, pw, ph);
+  if (known) slot = slot_same(&m, key);
   int tid = (int)f[start * MB_INST + 20];
   int reblurred = slot < 0;
   if (slot >= 0) {
@@ -6761,6 +6765,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
     while (start < count) {
       int tid = (int)f[start * MB_INST + 20];
       int kind0 = (int)(f[start * MB_INST + 5] + 0.5f);
+      if (mb_glass_binding_boundary(kind0)) bound = 0;
       if (kind0 == 14) {
         if (bdepth >= MB_BLUR_LAYERS) {
           bover++;
@@ -7076,14 +7081,12 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
             can_cull_lens = 0;
         }
         if (can_cull_lens) {
-          bound = 0;
           start += 1 + child_n;
           continue;
         }
         if (!ensure_lens_levels(lpw, lph)) {
           // (glass_free unbound every slot, the atlas's too, and the capture: the pipeline bound again for what
           // follows, the next glass captured anew)
-          bound = 0;
           main_state(cur_rtv, pw, ph);
           start += 1 + child_n;
           continue;
@@ -7170,7 +7173,6 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         ctx->DrawInstanced(6, 1, 0, (UINT)start);
         encode_inst_submitted++;
         encode_lens_drawn++;
-        bound = 0;
         start += 1 + child_n;
         continue;
       }
@@ -7613,6 +7615,20 @@ static int win_inst_same_with_veil(const RenderWin *w, const float *next, const 
   return 1;
 }
 
+static int damage_capture(const float *f, int32_t start, int32_t end, int32_t count, int32_t pieces,
+                            const double *key, double *bounds) {
+  Grab m;
+  int pw = (int)key[0], ph = (int)key[1];
+  if (!grab_of_with_donors(&m, f, start, end, count, pw, ph, active_donor_of())) return 0;
+  if (bounds) {
+    bounds[0] = m.px0 / vscale; bounds[1] = m.py0 / vscale;
+    bounds[2] = (m.px0 + m.w) / vscale; bounds[3] = (m.py0 + m.h) / vscale;
+    return 1;
+  }
+  if (rw_is_resizing(rw) || !under_take(f, start, count, pieces, &m, pw, ph)) return 0;
+  return mb_damage_pin(&damage_pins, start, slot_same(&m, key), MB_GLASS_SLOTS - MB_MAX_DONORS - 1);
+}
+
 static int submit(const float *inst, int32_t count, double r, double g, double b, int *parts_out = NULL,
                   D3D11_RECT *cuts = NULL, int adaptive_damage = 0, const float *preconverted = NULL,
                   int32_t preconverted_count = 0) {
@@ -7705,9 +7721,12 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
   compute_donor_plan(last_inst, count, (float)(vw > 0 ? vw : (double)fb_w / (vscale > 0.0 ? vscale : 1.0)),
                      (float)(vh > 0 ? vh : (double)fb_h / (vscale > 0.0 ? vscale : 1.0)), (float)vscale);
   donor_plan_ready = 1;
-  if (adaptive_damage && !dirty_whole &&
-      !mb_glass_damage_expand(last_inst, count, dirty, &dirty_n, fb_w / vscale, fb_h / vscale, vscale,
-                              active_donor_of()))
+  damage_pins.mask = 0;
+  if (dirty_told && !dirty_whole && dirty_n) atlas_flush();
+  double key[7] = {(double)fb_w, (double)fb_h, vscale, last_bg[0], last_bg[1], last_bg[2], (double)rw->clear};
+  if (dirty_told && !dirty_whole && *kept && dirty_n &&
+      !mb_glass_damage_plan(last_inst, count, dirty, &dirty_n, fb_w / vscale, fb_h / vscale, vscale,
+                              active_donor_of(), adaptive_damage ? NULL : damage_capture, key, NULL))
     dirty_whole = 1;
   D3D11_RECT parts[MB_PARTS];
   int np = take_parts(fb_w, fb_h, *kept, parts);
@@ -7716,6 +7735,7 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
     encode_rects(target, fb_w, fb_h, count, last_bg, last_inst, np < 0 ? NULL : parts, np);
     missing = encode_missing;
   }
+  damage_pins.mask = 0;
   donor_plan_ready = 0;
   if (np != 0) pictures_missing = missing;
   *kept = 1;

@@ -1,5 +1,4 @@
-// Close host-added dirty rectangles over every glass capture they meet. Invar's damage pass does the same for its own
-// rectangles, but adaptive settle frames are added by the hosts after that calculation.
+// Close dirty rectangles over captures that must read the target during this partial frame.
 #ifndef MB_GLASS_DAMAGE_H
 #define MB_GLASS_DAMAGE_H
 
@@ -25,38 +24,47 @@ static inline void mb_bare_text_boxf(const float *a, float *cx, float *cy, float
 typedef struct {
   float id;
   double x0, y0, x1, y1, blur, refract, rim;
+  int32_t start, end;
+  int can_probe, cached;
 } MBGlassDamage;
 
-// Rectangles are x, y, width, height in points. Updates *pn after clipping empty rectangles and merging overlapping
-// dirty rectangles. Returns 0 on allocation failure so the caller can redraw the whole frame. Bounds conservatively
-// contain grab_of's captures, with padding for host rounding.
-static int mb_glass_damage_expand(const float *f, int32_t count, double rects[][4], int *pn,
-                                  double width, double height, double scale, const int *donor_of) {
-  int n = pn ? *pn : 0;
-  if (n <= 0) {
-    if (pn) *pn = 0;
-    return 1;
+// A lens or a layer boundary ends explicit sharing, including in a partial pass
+// where that subtree is culled. Ordinary image draws keep the glass sampler.
+static inline int mb_glass_binding_boundary(int kind) {
+  return kind == 8 || kind == 14 || kind == 15;
+}
+
+// With bounds, measure the actual grab in points. Without bounds, reserve an exact cache hit through the last part.
+typedef int (*MBGlassDamageProbe)(const float *, int32_t, int32_t, int32_t, int32_t, const double *, double *);
+
+typedef struct {
+  uint32_t mask;
+  int32_t start[32];
+} MBGlassDamagePins;
+
+static inline int mb_damage_pin(MBGlassDamagePins *pins, int32_t start, int slot, int limit) {
+  if (slot < 0 || slot >= 32) return 0;
+  uint32_t bit = (uint32_t)1 << slot;
+  if (pins->mask & bit) return pins->start[slot] == start;
+  int used = 0;
+  for (uint32_t v = pins->mask; v; v &= v - 1) used++;
+  if (used >= limit) return 0;
+  pins->mask |= bit;
+  pins->start[slot] = start;
+  return 1;
+}
+
+static inline int mb_damage_slot(const MBGlassDamagePins *pins, int32_t start) {
+  uint32_t mask = pins->mask;
+  for (int i = 0; mask; i++, mask >>= 1) {
+    if ((mask & 1u) && pins->start[i] == start) return i;
   }
-  int kept = 0;
-  for (int i = 0; i < n; i++) {
-    double x0 = fmax(0.0, rects[i][0]), y0 = fmax(0.0, rects[i][1]);
-    double x1 = fmin(width, rects[i][0] + rects[i][2]);
-    double y1 = fmin(height, rects[i][1] + rects[i][3]);
-    if (x1 <= x0 || y1 <= y0) continue;
-    rects[kept][0] = x0; rects[kept][1] = y0;
-    rects[kept][2] = x1 - x0; rects[kept][3] = y1 - y0;
-    kept++;
-  }
-  n = kept;
-  *pn = n;
-  if (!n) return 1;
-  int total = 0;
-  for (int32_t i = 0; i < count; i++) if (f[(size_t)i * MB_INST + 20] < 0.0f) total++;
-  if (!total) return 1;
-  MBGlassDamage *groups = (MBGlassDamage *)malloc((size_t)total * sizeof(*groups));
-  if (!groups) return 0;
-  int ng = 0;
-  int cur_g = -1;
+  return -1;
+}
+
+static int mb_damage_uncached_groups(const float *f, int32_t count, MBGlassDamage *groups, double width,
+                                     double height, double scale, const int *donor_of) {
+  int ng = 0, cur_g = -1;
   for (int32_t i = 0; i < count; ) {
     const float *a = f + (size_t)i * MB_INST;
     int kind = (int)(a[5] + 0.5f);
@@ -72,6 +80,10 @@ static int mb_glass_damage_expand(const float *f, int32_t count, double rects[][
       double y0 = kind == 6 ? a[1] : fmax(a[1], a[17]);
       double x1 = kind == 6 ? a[0] + a[2] : fmin(a[0] + a[2], a[18]);
       double y1 = kind == 6 ? a[1] + a[3] : fmin(a[1] + a[3], a[19]);
+      if (kind == 5 && a[21] == 0 && a[22] == 0 && a[23] < -0.5f && a[23] > -2.5f) {
+        x0 = fmax(a[0] - 8, a[16]); y0 = fmax(a[1] - 8, a[17]);
+        x1 = fmin(a[0] + a[2] + 8, a[18]); y1 = fmin(a[1] + a[3] + 8, a[19]);
+      }
       if (kind != 6 && (x1 <= x0 || y1 <= y0)) {
         if (kind == 5) cur_g = -1;
         i++;
@@ -82,12 +94,14 @@ static int mb_glass_damage_expand(const float *f, int32_t count, double rects[][
       int is_contained = (kind == 5 && a[7] < 0.0f);
       int is_progressive = (kind == 5 && a[22] < -0.5f);
       double blur = (is_contained || is_progressive || (kind == 6 && a[7] < 0.0f)) ? 0.0 : fabs(a[7]);
-      double refract = kind == 6 ? fmax(0.0, a[21] * (1.0 + fabs(a[22]))) : 0.0;
-      double rim = kind == 6 ? fmax(a[23], 0.0) : 0.0;
+      if (kind == 6 && a[7] >= -0.001f && a[7] < 0.1f && a[11] > 0.01f && a[11] < 0.12f) blur = 1.2;
+      double clear_scale = kind == 6 && fabs(a[7]) < 0.01 && a[11] > 0.005 && a[11] < 0.31 ? 2.2 : 1.0;
+      double refract = kind == 6 ? fmax(0.0, a[21] * clear_scale * (1.0 + fabs(a[22]))) : 0.0;
+      double rim = kind == 6 ? (a[23] < -0.5f ? 8.0 : fmax(a[23], 0.0)) : 0.0;
       int k = 0;
       while (k < ng && groups[k].id != a[20]) k++;
       if (k == ng) {
-        MBGlassDamage g = {a[20], x0, y0, x1, y1, blur, refract, rim};
+        MBGlassDamage g = {a[20], x0, y0, x1, y1, blur, refract, rim, 0, 0, 0, 0};
         groups[ng++] = g;
       } else {
         MBGlassDamage *g = &groups[k];
@@ -114,16 +128,93 @@ static int mb_glass_damage_expand(const float *f, int32_t count, double rects[][
     }
     i++;
   }
-  if (!ng) {
-    free(groups);
-    return 1;
-  }
   for (int j = 0; j < ng; j++) {
     MBGlassDamage *g = &groups[j];
     // A merged group's first rim and blur can apply to its other shapes; bound all of them conservatively.
     double m = 3.0 * g->blur + g->refract + 2.0 * g->rim + 2.0 + 2.0 / (scale > 0.0 ? scale : 1.0);
     g->x0 = fmax(0.0, g->x0 - m); g->y0 = fmax(0.0, g->y0 - m);
     g->x1 = fmin(width, g->x1 + m); g->y1 = fmin(height, g->y1 + m);
+  }
+  return ng;
+}
+
+// Rectangles are x, y, width, height in points. Updates *pn after clipping empty rectangles and merging overlapping
+// dirty rectangles. Returns 0 on allocation failure so the caller can redraw the whole frame. Bounds conservatively
+// contain grab_of's captures, with padding for host rounding.
+static int mb_glass_damage_plan(const float *f, int32_t count, double rects[][4], int *pn,
+                                double width, double height, double scale, const int *donor_of,
+                                MBGlassDamageProbe probe, const double *key, int (*host_backdrop)(int, int)) {
+  int n = pn ? *pn : 0;
+  if (n <= 0) {
+    if (pn) *pn = 0;
+    return 1;
+  }
+  int kept = 0;
+  for (int i = 0; i < n; i++) {
+    double x0 = fmax(0.0, rects[i][0]), y0 = fmax(0.0, rects[i][1]);
+    double x1 = fmin(width, rects[i][0] + rects[i][2]);
+    double y1 = fmin(height, rects[i][1] + rects[i][3]);
+    if (x1 <= x0 || y1 <= y0) continue;
+    rects[kept][0] = x0; rects[kept][1] = y0;
+    rects[kept][2] = x1 - x0; rects[kept][3] = y1 - y0;
+    kept++;
+  }
+  n = kept;
+  *pn = n;
+  if (!n) return 1;
+  int total = 0;
+  for (int32_t i = 0; i < count; i++) if (f[(size_t)i * MB_INST + 20] < 0.0f) total++;
+  if (!total) return 1;
+  MBGlassDamage *groups = (MBGlassDamage *)malloc((size_t)total * sizeof(*groups));
+  if (!groups) return 0;
+  int ng = 0;
+  int32_t pieces = count;
+  while (pieces > 0 && (int)(f[(size_t)(pieces - 1) * MB_INST + 5] + 0.5f) == 12) pieces--;
+  if (probe) {
+    int bound = 0, depth = 0;
+    for (int32_t start = 0; start < pieces;) {
+      const float *a = f + (size_t)start * MB_INST;
+      int kind = (int)(a[5] + 0.5f), tid = (int)a[20];
+      if (mb_glass_binding_boundary(kind)) bound = 0;
+      if (kind == 8) {
+        int children = (int)(a[12] + 0.5f);
+        start += 1 + (children < 0 ? 0 : children > pieces - start - 1 ? pieces - start - 1 : children);
+        continue;
+      }
+      if (kind == 14 || kind == 15) {
+        if (kind == 14) depth++;
+        else if (depth) depth--;
+        start++;
+        continue;
+      }
+      if (tid >= 0) {
+        if (bound && tid > 0 && host_backdrop && host_backdrop(kind, tid)) bound = 0;
+        start++;
+        continue;
+      }
+      int32_t end = start + 1;
+      while (end < pieces && (int)f[(size_t)end * MB_INST + 20] == tid) {
+        int k = (int)(f[(size_t)end * MB_INST + 5] + 0.5f);
+        if (k == 8 || k == 14 || k == 15 || (k == 9) != (kind == 9)) break;
+        end++;
+      }
+      if (tid != bound) {
+        double box[4];
+        if (probe(f, start, end, count, pieces, key, box)) {
+          MBGlassDamage *g = &groups[ng++];
+          // take_parts rounds the incoming damage out and adds a pixel.
+          double pad = 2.0 / scale;
+          g->x0 = fmax(0, box[0] - pad); g->y0 = fmax(0, box[1] - pad);
+          g->x1 = fmin(width, box[2] + pad); g->y1 = fmin(height, box[3] + pad);
+          g->start = start; g->end = end; g->cached = -1;
+          g->can_probe = !depth && (kind == 5 || kind == 6);
+        }
+        bound = tid;
+      }
+      start = end;
+    }
+  } else {
+    ng = mb_damage_uncached_groups(f, count, groups, width, height, scale, donor_of);
   }
   for (int i = 0; i < n; i++) {
     rects[i][2] += rects[i][0];
@@ -138,11 +229,12 @@ static int mb_glass_damage_expand(const float *f, int32_t count, double rects[][
         MBGlassDamage *g = &groups[j];
         if (g->x1 <= g->x0 || g->y1 <= g->y0 || x0 >= g->x1 || x1 <= g->x0 ||
             y0 >= g->y1 || y1 <= g->y0) continue;
-        if (x0 > g->x0 || y0 > g->y0 || x1 < g->x1 || y1 < g->y1) {
-          x0 = fmin(x0, g->x0); y0 = fmin(y0, g->y0);
-          x1 = fmax(x1, g->x1); y1 = fmax(y1, g->y1);
-          changed = 1;
-        }
+        if (g->cached < 0)
+          g->cached = g->can_probe && probe && probe(f, g->start, g->end, count, pieces, key, NULL);
+        if (g->cached || (x0 <= g->x0 && y0 <= g->y0 && x1 >= g->x1 && y1 >= g->y1)) continue;
+        x0 = fmin(x0, g->x0); y0 = fmin(y0, g->y0);
+        x1 = fmax(x1, g->x1); y1 = fmax(y1, g->y1);
+        changed = 1;
       }
       rects[i][0] = x0; rects[i][1] = y0; rects[i][2] = x1; rects[i][3] = y1;
     }
@@ -173,5 +265,9 @@ static int mb_glass_damage_expand(const float *f, int32_t count, double rects[][
   *pn = n;
   free(groups);
   return 1;
+}
+static inline int mb_glass_damage_expand(const float *f, int32_t count, double rects[][4], int *pn,
+                                         double width, double height, double scale, const int *donor_of) {
+  return mb_glass_damage_plan(f, count, rects, pn, width, height, scale, donor_of, NULL, NULL, NULL);
 }
 #endif

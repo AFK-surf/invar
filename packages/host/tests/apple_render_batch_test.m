@@ -1251,6 +1251,171 @@ static void test_next_room_oom(void) {
   if (failed == f0) printf("apple_render_batch_test: next_room_oom ok\n");
 }
 
+// Read both targets back, as the device partial-frame checker does. Rebuild the
+// reference captures from scratch so a poisoned partial-frame slot cannot mask an error.
+static void test_partial_check_current_frame(CAMetalLayer *layer, int poison) {
+  mb_render_init(layer);
+  mb_render_set_size(320, 230, 2);
+  mb_render_adaptive_reset();
+  slots_invalidate();
+  int saved = partial_check;
+  partial_check = 1;
+  Scene s = {.W = 320, .H = 230};
+  add(&s, 0, 0, s.W, s.H, 0, 0.9, 0.9, 0.9, 0);
+  frosted(&s, 55, 145, 190, 40, 3, -1);
+  float *cursor = add(&s, 90, 154, 2, 18, 0, 0.1, 0.2, 0.4, 0);
+  mb_host_render_dirty(0, 0, -1, -1);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  int slot = -1;
+  for (int i = 0; i < MB_GLASS_SLOTS; i++)
+    if (slots[i].valid && slots[i].tid == -1 && slot_bt[i]) slot = i;
+  CHECK(slot >= 0);
+  if (slot < 0) {
+    partial_check = saved;
+    free(s.d);
+    return;
+  }
+  id<MTLTexture> texture = slot_bt[slot];
+  uint64_t gen = slots[slot].gen;
+  if (poison) {
+    // Replace only the pixels. The real key and generation still match.
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = texture;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(1, 0, 0, 1);
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    [[cb renderCommandEncoderWithDescriptor:pass] endEncoding];
+    [cb commit]; [cb waitUntilCompleted];
+    cursor[8] = 0.7f;
+    mb_host_render_dirty(0, 0, -1, -1);
+    mb_render_present(s.d, s.n, 1, 1, 1);
+  }
+  int before = partial_frames, failures = partial_check_failures;
+  cursor[8] = 0.95f;
+  mb_host_render_dirty(88, 152, 6, 22);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  CHECK(partial_frames == before + 1 && partial_check_failures == failures + poison);
+  CHECK(poison ? partial_check_bytes > 0 : partial_check_bytes == 0);
+  CHECK(slots[slot].valid && slots[slot].gen == gen && slot_bt[slot] == texture);
+  partial_check = 0;
+  int blurs = blurs_made;
+  unsigned last_used = slots[slot].used;
+  cursor[8] = 0.3f;
+  mb_host_render_dirty(88, 152, 6, 22);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  present_drain();
+  CHECK(slots[slot].used > last_used && blurs_made == blurs && sc.width == 14 && sc.height == 46);
+  printf("partial checker %s: %ld bytes apart, following frame %d new blurs\n",
+         poison ? "corrupt" : "warm", partial_check_bytes, blurs_made - blurs);
+  partial_check = saved;
+  if (poison) slots_invalidate();
+  free(s.d);
+}
+
+static void test_shared_glass_binding(int kind) {
+  const int W = 320, H = 230;
+  mb_render_init_offscreen(W, H, 2);
+  at_w = W; at_h = H; at_scale = 2;
+  ensure_canvas(rw, W * 2, H * 2);
+  slots_invalidate();
+  at_texs = @{@1: stand_tex};
+  Scene s = {.W = W, .H = H};
+  page(&s, 0, 0.96);
+  frosted(&s, 55, 145, 190, 40, 3, -1);
+  float *middle = add(&s, 50, 50, 2, 2, kind, 1, 1, 1, kind == 4 ? 1 : 0);
+  if (kind == 8) {
+    middle[12] = 1;
+    add(&s, 50, 50, 2, 2, 0, 1, 1, 1, 0);
+  } else if (kind == 14) {
+    middle[6] = 1;
+    add(&s, 50, 50, 2, 2, 15, 1, 1, 1, 0);
+  }
+  float *cursor = add(&s, 90, 154, 2, 18, 0, 0.1, 0.2, 0.4, 0);
+  frosted(&s, 90, 155, 80, 20, 3, -1);
+  MBDirty whole = {.told = 1, .whole = 1}, part = {.told = 1};
+  dirty_add(&part, 88, 152, 6, 22);
+  for (int partial = 0; partial <= 1; partial++) {
+    if (partial) cursor[8] = 0.95f;
+    id<MTLBuffer> buf = ring_put(s.d, s.n, 0.96, 0.96, 0.96, 1);
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    int before = blurs_made;
+    draw_parts(cb, rw->cv, buf, s.n, 0.96, 0.96, 0.96, partial, partial ? &part : &whole, -1, 0);
+    [cb commit]; [cb waitUntilCompleted];
+    CHECK(cb.status == MTLCommandBufferStatusCompleted);
+    CHECK(blurs_made - before == (kind == 4 ? 1 : 2) - partial);
+    if (partial) {
+      printf("shared glass, kind %d: scissor %lux%lu, new blurs %d\n", kind,
+             (unsigned long)sc.width, (unsigned long)sc.height, blurs_made - before);
+      CHECK(sc.width == (kind == 4 ? 14 : 210) && sc.height == (kind == 4 ? 46 : 90));
+    }
+  }
+  at_texs = nil;
+  free(s.d);
+}
+
+static void test_glass_overlay_damage(void) {
+  const int W = 320, H = 230, scale = 2;
+  mb_render_init_offscreen(W, H, scale);
+  at_w = W; at_h = H; at_scale = scale; at_through_n = 0;
+  ensure_canvas(rw, W * scale, H * scale);
+  Scene s = {.W = W, .H = H};
+  page(&s, 0, 0.96);
+  float *band = frosted(&s, 0, 158, W, 60, 5, -31);
+  band[22] = -1; band[52] = 158; band[53] = 60;
+  liquid(&s, 55, 145, 190, 40, 3, 0.404, -32);
+  float *cursor = add(&s, 90, 154, 2, 18, 0, 0.06, 0.18, 0.92, 0);
+  MBDirty whole = { .told = 1, .whole = 1 };
+  MBDirty part = { .told = 1 };
+  dirty_add(&part, 88, 152, 6, 22);
+  for (int mode = 0; mode < 3; mode++) {
+    slots_invalidate();
+    id<MTLBuffer> old = ring_put(s.d, s.n, 0.96, 0.96, 0.96, 1);
+    id<MTLCommandBuffer> warm = [queue commandBuffer];
+    draw_parts(warm, rw->cv, old, s.n, 0.96, 0.96, 0.96, 0, &whole, -1, 0);
+    [warm commit]; [warm waitUntilCompleted];
+    if (mode == 1) slots_invalidate();
+    if (mode == 2) {
+      // A miss before a hit. Force allocation to prefer the later capture's
+      // slot unless the damage planner has reserved it.
+      for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+        if (slots[i].tid == -31) slots[i].valid = 0;
+        slots[i].used = slots[i].tid == -32 ? 0 : slots_clock + 1;
+      }
+    }
+    cursor[8] = 1.0f - cursor[8];
+    id<MTLBuffer> buf = ring_put(s.d, s.n, 0.96, 0.96, 0.96, 1);
+    long before = blurs_made;
+    id<MTLCommandBuffer> partial = [queue commandBuffer];
+    int np = draw_parts(partial, rw->cv, buf, s.n, 0.96, 0.96, 0.96, 1, &part, -1, 0);
+    [partial commit]; [partial waitUntilCompleted];
+    MTLScissorRect drawn = sc;
+    long blurred = blurs_made - before;
+    CHECK(np == 1);
+    CHECK(blurred == (mode == 0 ? 0 : mode == 1 ? 2 : 1));
+    CHECK(mode == 0 ? sc.width == 14 && sc.height == 46 : sc.width == W * scale);
+    int w = 0, h = 0, fw = 0, fh = 0;
+    uint8_t *px = read_texture(rw->cv, &w, &h);
+    slots_invalidate();
+    id<MTLCommandBuffer> ref = [queue commandBuffer];
+    draw_parts(ref, off_target, buf, s.n, 0.96, 0.96, 0.96, 0, &whole, -1, 0);
+    [ref commit]; [ref waitUntilCompleted];
+    uint8_t *all = read_texture(off_target, &fw, &fh);
+    CHECK(px && all && w == W * scale && h == H * scale && fw == w && fh == h);
+    if (px && all && fw == w && fh == h) {
+      int different = 0;
+      for (int i = 0; i < w * h; i++) different += memcmp(px + 4 * i, all + 4 * i, 4) != 0;
+      printf("glass overlay %s: scissor %lux%lu, blurs %ld, pixels different %d/%d\n",
+             mode == 0 ? "hit" : mode == 1 ? "cold" : "mixed", (unsigned long)drawn.width,
+             (unsigned long)drawn.height, blurred, different, w * h);
+      CHECK(different == 0);
+    }
+    free(px); free(all);
+  }
+  free(s.d);
+}
+
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -1276,6 +1441,12 @@ int main(void) {
     test_wave5b_dark_peak_and_clear_elision();
     test_rounded_clip_culling_parity();
     test_next_room_oom();
+    test_partial_check_current_frame(layer, 0);
+    test_partial_check_current_frame(layer, 1);
+    test_shared_glass_binding(4);
+    test_shared_glass_binding(8);
+    test_shared_glass_binding(14);
+    test_glass_overlay_damage();
   }
   if (failed) {
     fprintf(stderr, "apple_render_batch_test: %d failed\n", failed);

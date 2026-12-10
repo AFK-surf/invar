@@ -4522,7 +4522,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     let margin = (isContained || isProgressive) ? 0 : 3 * blur + (kind === 6 ? f32[a + 21] * clearRefractScale * (1 + Math.abs(f32[a + 22])) + Math.max(f32[a + 23], 0) : 0) + 2;
     let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
     let mN = 0;
-    grabShape.fill(0); grabRad.fill(0);
+    if (!boundsOnly) { grabShape.fill(0); grabRad.fill(0); }
     const mShape = grabShape, mRad = grabRad;
     for (let i = start; i < end; i++) {
       const b = i * INST;
@@ -4531,7 +4531,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (kind === 6) {
         const m = Math.max(unmergedLiquid ? f32[b + 23] : f32[a + 23], 0) + ((unmergedLiquid && f32[b + 23] < -0.5) ? 8 : 0);
         bx0 = f32[b] - m; by0 = f32[b + 1] - m; bx1 = f32[b] + f32[b + 2] + m; by1 = f32[b + 1] + f32[b + 3] + m;
-        if (mergedLiquid && mN < 8) {
+        if (!boundsOnly && mergedLiquid && mN < 8) {
           for (let k = 0; k < 4; k++) mShape[mN * 4 + k] = f32[b + k];
           if (Math.max(f32[b + 36], f32[b + 37], f32[b + 38], f32[b + 39]) > 0) {
             for (let k = 0; k < 4; k++) mRad[mN * 4 + k] = f32[b + 36 + k];
@@ -4679,7 +4679,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     };
   }
 
-  // Host-added adaptive settle regions must include every capture they touch, including other captures they then reach.
   // (how many instances after the lens at `i` are its children, of the `n`)
   function lensChildren(i, n) {
     let c = Math.round(f32[i * INST + 12]);
@@ -4688,35 +4687,65 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return c;
   }
 
-  function closeAdaptiveParts(parts, count, donorOf = null) {
+  // A lens or layer starts a new capture scope. Images (including streams and
+  // layer textures) use texture unit 1 and leave the glass on unit 2.
+  function resetsGlassBinding(kind) {
+    return kind === 8 || kind === 14 || kind === 15;
+  }
+
+  function closeGlassParts(parts, count, donorOf, key) {
     if (!parts || !parts.length || count <= 0) return;
     const W = rtW(), Hh = rtH();
     const grabs = [], wasCut = cutOn;
     cutOn = false;
-    for (let start = 0; start < count;) {
-      // (a lens's children are drawn in its own pass, their glass not at all: drawFrame)
-      if (Math.round(f32[start * INST + 5]) === 8) {
-        start += 1 + lensChildren(start, count);
+    let pieces = count, depth = 0, bound = 0;
+    while (pieces > 0 && Math.round(f32[(pieces - 1) * INST + 5]) === 12) pieces--;
+    for (let start = 0; start < pieces;) {
+      const kind = Math.round(f32[start * INST + 5]);
+      const tid = f32[start * INST + 20] | 0;
+      if (kind === 12) { start++; continue; }
+      if (resetsGlassBinding(kind)) bound = 0;
+      if (kind === 8) {
+        start += 1 + lensChildren(start, pieces);
         continue;
       }
-      const tid = f32[start * INST + 20];
+      if (kind === 14 || kind === 15) {
+        if (kind === 14) depth++;
+        else if (depth) depth--;
+        start++;
+        continue;
+      }
+      if (tid >= 0 || tid === bound) { start++; continue; }
       let end = start + 1;
-      while (end < count && f32[end * INST + 20] === tid && Math.round(f32[end * INST + 5]) !== 8) end++;
-      if (tid < 0) {
-        const m = grabOf(start, end, count, donorOf);
-        if (m) grabs.push([Math.max(0, m.px0 - 1), Math.max(0, m.pb0 - 1),
-          Math.min(W, m.px0 + m.w + 1), Math.min(Hh, m.pb0 + m.h + 1)]);
+      while (end < pieces && (f32[end * INST + 20] | 0) === tid && Math.round(f32[end * INST + 5]) === kind) end++;
+      bound = tid;
+      const m = grabOf(start, end, count, donorOf, true);
+      if (m) {
+        const box = [Math.max(0, m.px0 - 1), Math.max(0, m.pb0 - 1),
+          Math.min(W, m.px0 + m.w + 1), Math.min(Hh, m.pb0 + m.h + 1)];
+        grabs.push({ start, end, box, probe: key && !depth && (kind === 5 || kind === 6), hit: false });
       }
       start = end;
     }
-    cutOn = wasCut;
     let changed;
     do {
       changed = false;
       for (const p of parts) {
         let x0 = p[0], y0 = p[1], x1 = x0 + p[2], y1 = y0 + p[3];
-        for (const g of grabs) {
+        for (const grab of grabs) {
+          const g = grab.box;
           if (x0 >= g[2] || x1 <= g[0] || y0 >= g[3] || y1 <= g[1]) continue;
+          if (grab.probe) {
+            grab.probe = false;
+            const m = grabOf(grab.start, grab.end, count, donorOf);
+            const slot = underTake(grab.start, count, pieces, m, donorOf) && slotSame(m, key);
+            if (slot && slot.bt && (damagePinnedSlots.has(slot) || damagePinnedSlots.size < GLASS_SLOTS - MAX_DONORS - 1)) {
+              damagePinnedSlots.add(slot);
+              damageHits.set(grab.start, slot);
+              grab.hit = true;
+            }
+          }
+          if (grab.hit) continue;
           if (x0 > g[0] || y0 > g[1] || x1 < g[2] || y1 < g[3]) {
             x0 = Math.min(x0, g[0]); y0 = Math.min(y0, g[1]);
             x1 = Math.max(x1, g[2]); y1 = Math.max(y1, g[3]);
@@ -4743,6 +4772,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         }
       }
     } while (changed);
+    cutOn = wasCut;
   }
 
   function grabLevels(m) {
@@ -5272,6 +5302,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   let donorOfBuf = new Int32Array(0);
   const donorEligTids = new Set();
   const donorPinnedSlots = new Set();
+  const damagePinnedSlots = new Set();
+  const damageHits = new Map();
   let donorDelegatedCount = 0;
   let donorPlanReady = false;
   let lastCapturedSlotIdx = -1;
@@ -5449,7 +5481,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     let t0 = -1, t1 = -1, t2 = -1, t3 = -1, t4 = -1, fallback = -1;
     for (let i = 0; i < GLASS_SLOTS; i++) {
       // (a donor's slot, the words it serves still to draw this pass: kept)
-      if (donorPinnedSlots.has(i)) continue;
+      if (donorPinnedSlots.has(i) || damagePinnedSlots.has(glassSlots[i])) continue;
       const s = glassSlots[i];
       if (fallback < 0 || s.used < glassSlots[fallback].used) fallback = i;
       if (s.used > frameClock) continue;
@@ -5523,8 +5555,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const m = grabOf(start, end, count, donorOf);
     if (!m) return false;
     const key = [rtW(), rtH(), rtScale(), r, g, b];
-    const known = underTake(start, count, pieces, m, donorOf);
-    let s = known ? slotSame(m, key) : null;
+    let s = target === cv?.fb ? damageHits.get(start) : null;
+    const known = s || underTake(start, count, pieces, m, donorOf);
+    if (!s && known) s = slotSame(m, key);
     let reblurred = false;
     if (!s) {
       reblurred = true;
@@ -6813,7 +6846,11 @@ void main() {
       return;
     }
     const parts = takeParts(cvOk);
-    if (parts && adaptiveDamage) closeAdaptiveParts(parts, n, n > 0 ? donorOfBuf : null);
+    damagePinnedSlots.clear();
+    damageHits.clear();
+    curW = canvas.width; curH = canvas.height; curScale = dpr;
+    if (parts) closeGlassParts(parts, n, n > 0 ? donorOfBuf : null,
+      adaptiveDamage ? null : [curW, curH, dpr, r, g, b]);
     target = cv.fb;
     // the frame's instances and its shapes' pieces uploaded once, whether drawn whole or a part at a time (each part
     // uploaded them all again: a list scrolled spent a fifth of its frames in bufferData)
@@ -6832,6 +6869,8 @@ void main() {
       missing = any;
     }
     donorPlanReady = false;
+    damagePinnedSlots.clear();
+    damageHits.clear();
     adFinalizeFrame(!parts, adFrameSerial);
     glassIdleTick();
     cvOk = !missing;
@@ -6992,6 +7031,7 @@ void main() {
       const tid = f32[start * INST + 20] | 0;
       const kind = Math.round(f32[start * INST + 5]);
       if (kind === 12) { start++; continue; }
+      if (resetsGlassBinding(kind)) bound = 0;
       if (kind === 14) {
         if (bstack.length >= BLUR_LAYERS) {
           bover++;
@@ -7024,7 +7064,6 @@ void main() {
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
         mainState();
-        bound = 0;
         start++;
         continue;
       }
@@ -7093,7 +7132,6 @@ void main() {
           cut[0] = origCut0; cut[1] = origCut1; cut[2] = origCut2; cut[3] = origCut3;
         }
         mainState();
-        bound = 0;
         blComp.set(f32.subarray(start * INST, (start + 1) * INST));
         blComp[0] = L.px0 / sc;
         blComp[1] = L.py0 / sc;
@@ -7281,7 +7319,6 @@ void main() {
         bdTex = prevBd;
         gl.activeTexture(gl.TEXTURE2);
         gl.bindTexture(gl.TEXTURE_2D, bdTex || standTex);
-        bound = 0;
         start += 1 + childN;
         continue;
       }
