@@ -8,10 +8,10 @@ import "view"
 
 ///|
 fn bl_tree(root : view::View, went : Array[String], drags : Array[String]) -> Unit {
-  let _ = root.fill().box(fn(b : view::View) {
-    let _ = b
-    .width(view::Live::Is(Some(200.0)))
-    .height(view::Live::Is(Some(200.0)))
+  root.fill().box(fn(b : view::View) {
+    b
+    .width(200.0)
+    .height(200.0)
     .on_buttons(fn(e : view::Buttons) {
       let w = match e.went {
         view::ButtonWent::ButtonDown => "down"
@@ -138,10 +138,10 @@ test "buttons lost: an up that closes another window beside lets that one be, cl
       return fn(root : view::View) { bl_tree(root, two, drags) }
     }
     fn(root : view::View) {
-      let _ = root.fill().box(fn(b : view::View) {
-        let _ = b
-        .width(view::Live::Is(Some(200.0)))
-        .height(view::Live::Is(Some(200.0)))
+      root.fill().box(fn(b : view::View) {
+        b
+        .width(200.0)
+        .height(200.0)
         .on_buttons(fn(e : view::Buttons) {
           if e.went == view::ButtonWent::ButtonUp {
             one.push("up \{e.button} held \{e.held} at \{e.wx.to_int()},\{e.wy.to_int()}")
