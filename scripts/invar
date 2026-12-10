@@ -2966,6 +2966,173 @@ def _collect_pkg_pion_files(pkg_dir):
     return prod_files, test_files
 
 
+# E015: whatever a view::Tree keeps that may hold anything (a closure, a View, a signal, ...) is let go of by
+# Tree::dispose, or named in the list of what it keeps with why. A tree let go of and still holding what holds it
+# (a closure of its host's, a View of its own, each holding the tree) is never given back: nothing here collects rings.
+# The same holds within each struct the tree keeps whose `let_go` dispose calls (`self.f.let_go()`).
+_E015_SCALARS = {"Int", "Int64", "UInt", "UInt64", "Double", "Float", "Bool", "String", "Unit", "Byte", "Char"}
+_E015_WRAPPERS = {"Array", "FixedArray", "Option", "collections::OrderedMap", "collections::OrderedSet", "Map"}
+
+
+def _e015_code(line):
+    # a line without its `//` comment and string literals
+    return re.sub(r"//.*", "", re.sub(r'"(?:\\.|[^"\\])*"', '""', line))
+
+
+def _e015_fields(body):
+    # (name, type, line offset) of each field of a struct body, a type over many lines joined
+    out = []
+    cur = ""
+    start = 0
+    for i, raw in enumerate(body.split("\n")):
+        line = _e015_code(raw).strip()
+        if not line:
+            continue
+        if not cur:
+            start = i
+        cur = (cur + " " + line).strip()
+        if cur.count("[") == cur.count("]") and cur.count("(") == cur.count(")") and ":" in cur:
+            decl = re.sub(r"^(?:pub |priv )?(?:mut )?", "", cur)
+            name, ty = decl.split(":", 1)
+            out.append((name.strip(), ty.strip(), start))
+            cur = ""
+    return out
+
+
+def _run_tree_dispose_audit(root, add_diag):
+    view_src = os.path.join(root, "packages", "view", "src")
+    if not os.path.isdir(view_src):
+        return
+    files = {}
+    for fn in sorted(os.listdir(view_src)):
+        if fn.endswith(".pion") and not fn.endswith("_test.pion"):
+            with open(os.path.join(view_src, fn), "r", encoding="utf-8", errors="replace") as f:
+                files[f"packages/view/src/{fn}"] = f.read()
+    structs = {}
+    enums = {}
+    struct_at = {}
+    for rel, text in files.items():
+        for m in re.finditer(r"^(?:pub |priv )?(?:val )?struct (\w+)(?:\[[^\]]*\])? \{\n(.*?)^\}", text, re.S | re.M):
+            structs[m.group(1)] = _e015_fields(m.group(2))
+            struct_at[m.group(1)] = (rel, text.count("\n", 0, m.start()) + 2)
+        for m in re.finditer(r"^(?:pub |priv )?enum (\w+)(?:\[[^\]]*\])? \{\n(.*?)^\}", text, re.S | re.M):
+            enums[m.group(1)] = "\n".join(_e015_code(x) for x in m.group(2).split("\n"))
+    if "Tree" not in structs:
+        add_diag("INVAR_E015_TREE_DISPOSE_KEEPS", "error", "packages/view/src", 1,
+                 "`pub struct Tree` not found", "Update the E015 audit in scripts/invar if Tree moved.")
+        return
+    # what each struct and enum of view may hold, worked out together till nothing changes (types naming each other
+    # included): each holds anything where a field (a variant's payload) names a closure or a type that may
+    def payloads(body):
+        # each variant's payload, all of it after its name (nested brackets and tuples whole)
+        out = []
+        for line in body.split("\n"):
+            rest = re.sub(r"^\s*[A-Za-z_][A-Za-z0-9_]*", "", line).strip()
+            if rest:
+                out.append(rest)
+        return out
+
+    held_by = {t: False for t in list(structs) + list(enums)}
+    parts = {t: [ft for _, ft, _ in structs[t]] for t in structs}
+    parts.update({t: payloads(enums[t]) for t in enums})
+
+    def holds(ty):
+        # whether `ty` may hold anything: no where it holds numbers, words and what holds only those
+        if "->" in ty:
+            return True
+        for t in re.findall(r"[A-Za-z_][A-Za-z0-9_:]*", ty):
+            if t in _E015_SCALARS or t in _E015_WRAPPERS:
+                continue
+            if t not in held_by or held_by[t]:
+                return True  # of another package, or a View / signal: may hold anything
+        return False
+
+    changed = True
+    while changed:
+        changed = False
+        for t in held_by:
+            if not held_by[t] and any(holds(x) for x in parts[t]):
+                held_by[t] = True
+                changed = True
+
+    def body_of(owner, method):
+        pat = re.compile(r"^(?:pub )?fn " + re.escape(owner) + r"::" + re.escape(method) + r"\(self[^\n]*\{\n(.*?)^\}", re.S | re.M)
+        for rel, text in files.items():
+            m = pat.search(text)
+            if m:
+                return rel, text.count("\n", 0, m.start()) + 1, "\n".join(_e015_code(x) for x in m.group(1).split("\n"))
+        return None
+
+    def reached(owner, method):
+        # the body of `owner::method` and of every `owner` method it calls on `self`, as far as they go
+        seen = set()
+        todo = [method]
+        text = []
+        while todo:
+            m = todo.pop()
+            if m in seen:
+                continue
+            seen.add(m)
+            b = body_of(owner, m)
+            if b is None:
+                continue
+            text.append(b[2])
+            todo.extend(re.findall(r"\bself\.(\w+)\(", b[2]))
+        return "\n".join(text)
+
+    # what is kept, with why: `//   kept: <field> — <why>` (or `<Struct>.<field>`) anywhere in packages/view/src
+    kept = {}
+    for rel, text in files.items():
+        for i, line in enumerate(text.split("\n"), 1):
+            m = re.match(r"^\s*//\s*kept: ([\w.]+) — (\S.*)$", line)
+            if m:
+                kept[m.group(1)] = (rel, i, m.group(2))
+
+    used_kept = set()
+
+    def missing(owner, method):
+        # what `owner` keeps that may hold anything and `owner::method` (with what it calls on `self`) lets go of
+        # nowhere, nor is named kept: (field, type, line offset); None where there is no such method
+        if body_of(owner, method) is None:
+            return None
+        body = reached(owner, method)
+        out = []
+        for name, ty, off in structs[owner]:
+            if not holds(ty):
+                continue
+            key = name if owner == "Tree" else f"{owner}.{name}"
+            if key in kept:
+                used_kept.add(key)
+                continue
+            f = re.escape(name)
+            if re.search(r"\bself\." + f + r"\s*=(?!=)", body) or re.search(r"\bself\." + f + r"\.clear\(\)", body):
+                continue
+            # (a struct of its own let go of by a method of its own, which lets go of all it keeps so)
+            inner = re.sub(r"[^A-Za-z0-9_].*$", "", ty.strip())
+            if inner in structs and any(
+                missing(inner, m) == [] for m in sorted(set(re.findall(r"\bself\." + f + r"\.(\w+)\(\)", body)))
+            ):
+                continue
+            out.append((name, ty, off))
+        return out
+
+    rel_s, line_s = struct_at["Tree"]
+    gaps = missing("Tree", "dispose")
+    if gaps is None:
+        add_diag("INVAR_E015_TREE_DISPOSE_KEEPS", "error", rel_s, line_s, "`Tree::dispose` not found",
+                 "Update the E015 audit in scripts/invar if Tree::dispose moved.")
+        return
+    for name, ty, off in gaps:
+        add_diag("INVAR_E015_TREE_DISPOSE_KEEPS", "error", rel_s, line_s + off,
+                 f"`Tree.{name} : {ty}` may hold what holds the tree, and `Tree::dispose` neither lets it go nor is it named kept",
+                 f"Let it go in `Tree::dispose` (`self.{name} = ...`, `.clear()`, or a method of its own letting go of all it keeps), or add `// kept: {name} — <why it holds nothing that holds the tree>`.")
+    for key, (rel, line, _why) in kept.items():
+        if key not in used_kept:
+            add_diag("INVAR_E015_TREE_DISPOSE_KEEPS", "error", rel, line,
+                     f"`kept: {key}` names no field that may hold anything",
+                     "Remove the stale entry from the list of what Tree::dispose keeps.")
+
+
 def _run_dep_hygiene_audit(target_dir, add_diag):
     """E012/E013: Flag test-only `[dependencies]` and unused `[dependencies]`/`[dev-dependencies]`."""
     import_pat = re.compile(r'^\s*(?:pub\s+)?import\s+"([^"]+)"', re.M)
@@ -3362,6 +3529,10 @@ def _cmd_audit_body(
 
     # E012: Guard against test-only dependencies creeping into [dependencies]
     _run_dep_hygiene_audit(target_dir, add_diag)
+
+    # E015: what a view::Tree keeps that may hold anything let go of by Tree::dispose, or named kept with why
+    if not is_external_app:
+        _run_tree_dispose_audit(os.path.abspath(target_dir) if target_dir else os.path.abspath(INVAR_ROOT), add_diag)
 
     # E014: Non-test UI/lg/glass framework sources MUST use `panic(...)`, never release-elided `debug_assert(...)`
     e014_pkgs = ("ui", "lg", "glass")

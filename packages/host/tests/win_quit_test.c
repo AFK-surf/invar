@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include "win_quit.h"
+#include "relaunch_argv.h"
 
 static char trace_buf[1024];
 static uint32_t last_failsafe_code = 999u;
@@ -138,6 +139,58 @@ static void verify_subprocess(const char *mode, DWORD want_exit, const char *wan
   assert_eq_str(got, want_log, mode);
 }
 
+// 5. The app run again (@hostapi.relaunch): what a run does when asked, and the command line the new one gets (the
+// link it was started with, the argument started_with found, left out; the rest as it was, character for character).
+static void expect_drop(const wchar_t *cmd, int drop, const wchar_t *want, const char *label) {
+  wchar_t out[512];
+  size_t n = mb_win_cmdline_drop(cmd, drop, out, 512);
+  if (n == (size_t)-1 || wcscmp(out, want) != 0 || n != wcslen(want)) {
+    fprintf(stderr, "FAIL %s: got '%ls', want '%ls'\n", label, n == (size_t)-1 ? L"(too long)" : out, want);
+    exit(1);
+  }
+}
+
+static void test_relaunch(void) {
+  // (relaunch_argv.h's, the three desktops': embedded, a window beside the first, quitting, asked already, an update
+  // that runs the app again, a program to run)
+  assert_eq_int(mb_relaunch_plan(0, 0, 0, 0, 0, 1), MB_RELAUNCH_SPAWN, "relaunch: the app's own run");
+  assert_eq_int(mb_relaunch_plan(1, 0, 0, 0, 0, 1), MB_RELAUNCH_NOT, "relaunch: embedded, or a DLL in another program");
+  assert_eq_int(mb_relaunch_plan(0, 1, 0, 0, 0, 1), MB_RELAUNCH_NOT, "relaunch: a window beside the first");
+  assert_eq_int(mb_relaunch_plan(0, 0, 1, 0, 0, 1), MB_RELAUNCH_NOT, "relaunch: quitting already");
+  assert_eq_int(mb_relaunch_plan(0, 0, 0, 1, 0, 1), MB_RELAUNCH_NOT, "relaunch: asked already");
+  assert_eq_int(mb_relaunch_plan(0, 0, 0, 0, 1, 1), MB_RELAUNCH_BY_UPDATE, "relaunch: an update runs it again");
+  assert_eq_int(mb_relaunch_plan(0, 0, 0, 1, 1, 1), MB_RELAUNCH_NOT, "relaunch: an update, asked already: once");
+  assert_eq_int(mb_relaunch_plan(0, 0, 1, 0, 1, 1), MB_RELAUNCH_NOT, "relaunch: an update, quitting already");
+  assert_eq_int(mb_relaunch_plan(1, 0, 0, 0, 1, 1), MB_RELAUNCH_NOT, "relaunch: embedded, update or not");
+  assert_eq_int(mb_relaunch_plan(0, 0, 0, 0, 0, 0), MB_RELAUNCH_NOT, "relaunch: no program to run");
+  assert_eq_int(mb_relaunch_plan(0, 0, 0, 0, 1, 0), MB_RELAUNCH_BY_UPDATE, "relaunch: an update, no program needed");
+
+  // (no link: all of it, character for character, its blanks and quotes as they were)
+  expect_drop(L"\"C:\\Program Files\\App\\app.exe\"  --flag   \"a b\"", 0,
+              L"\"C:\\Program Files\\App\\app.exe\"  --flag   \"a b\"", "no link: as it was");
+  expect_drop(L"app.exe", 0, L"app.exe", "the program alone");
+  expect_drop(L"app.exe --x", 5, L"app.exe --x", "a number past the last: as it was");
+  // (the link last, first, in the middle; quoted; with its blanks before it)
+  expect_drop(L"app.exe --x myapp://open/1", 2, L"app.exe --x", "link last");
+  expect_drop(L"app.exe myapp://open/1 --x", 1, L"app.exe --x", "link first");
+  expect_drop(L"\"C:\\A B\\app.exe\" --a \"myapp://open?q=a b\" --b", 2, L"\"C:\\A B\\app.exe\" --a --b",
+              "link quoted, in the middle");
+  // (the same link twice: the one started_with found, the first, alone left out)
+  expect_drop(L"app.exe myapp://x --y myapp://x", 1, L"app.exe --y myapp://x", "link twice: the first alone");
+  // (quotes and backslashes in the arguments before it counted as CommandLineToArgvW counts them)
+  expect_drop(L"app.exe \"a \\\" b\" myapp://x --z", 2, L"app.exe \"a \\\" b\" --z", "escaped quote before");
+  expect_drop(L"app.exe \"a \"\" b\" myapp://x", 2, L"app.exe \"a \"\" b\"", "doubled quote before");
+  expect_drop(L"app.exe \"c:\\dir\\\\\" myapp://x", 2, L"app.exe \"c:\\dir\\\\\"", "backslashes before a quote");
+  // (too small a buffer: said so)
+  {
+    wchar_t tiny[4];
+    if (mb_win_cmdline_drop(L"app.exe --x", 0, tiny, 4) != (size_t)-1) {
+      fprintf(stderr, "FAIL relaunch: too small a buffer not said\n");
+      exit(1);
+    }
+  }
+}
+
 int main(int argc, char **argv) {
   if (argc == 4 && strcmp(argv[1], "--child") == 0) {
     return run_child_case(argv[2], argv[3]);
@@ -221,6 +274,8 @@ int main(int argc, char **argv) {
     assert_eq_int((int)quitting, 0, "is_embedded_dll leaves quitting unset");
     assert_eq_str(trace_buf, "", "is_embedded_dll zero side effects");
   }
+
+  test_relaunch();
 
   // 4. Real subprocesses with an atexit 0xC000000D trap must exit cleanly via TerminateProcess.
   verify_subprocess("clean", 0,

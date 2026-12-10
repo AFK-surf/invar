@@ -46,6 +46,8 @@ public final class Native {
     static native void dropPending();
     /** The frame taken drawn (GL thread). */
     static native void draw();
+    /** Right after the surface's swap (GL thread, the context current): a frame timed by stage has its swap stage ended. */
+    static native void gpuStagesSwapped();
     /** Whether adaptive liquid glass is still settling temporally on the GL thread. */
     static native boolean adaptiveSettling();
     /** What drawing holds beyond its frames given back (GL thread, its context current: MBView.trim). */

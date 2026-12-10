@@ -40,7 +40,7 @@ pub enum Handed {
 /// went down, as one change of that moment, the cover's hold already ended. What routes a finger's events routes them
 /// so from then.
 pub fn Tree::on_through(self : Tree, f : (Target, Double, Double, Double, Handed) -> Unit) -> Unit {
-  self.on_through = f
+  self.by_host.on_through = f
 }
 
 ///|
@@ -49,7 +49,7 @@ pub fn Tree::on_through(self : Tree, f : (Target, Double, Double, Double, Handed
 /// (View::gesture's `through`: only to the one found as it went down), and as a press or the pointer on it is found
 /// (where it has nothing, what is drawn over it is reached from round it: Tree::reached). Not said: nothing.
 pub fn Tree::hosts_at(self : Tree, f : (NodeId, Double, Double) -> Option[Int]) -> Unit {
-  self.hosts_at = f
+  self.by_host.hosts_at = f
 }
 
 ///|
@@ -114,7 +114,7 @@ fn Tree::target_under(self : Tree, id : NodeId, x : Double, y : Double) -> (Targ
   })
   // (what takes it there of what was found, as the host says it: as the tree finds it anywhere, Tree::chosen)
   match self.chosen(found, x, y) {
-    Target::Hosted(h) => (Target::Hosted(h), (self.hosts_at)(h, x, y))
+    Target::Hosted(h) => (Target::Hosted(h), (self.by_host.hosts_at)(h, x, y))
     t => (t, Option::None)
   }
 }
@@ -137,7 +137,7 @@ fn Tree::through_takes(self : Tree, th : Through, x : Double, y : Double) -> Boo
   guard signals::untracked(fn() { self.takes_here(n, x - d.x, y - d.y, d.w, d.h, at) }) else { return false }
   match th.under {
     Target::Dragged(_) => n.input.on_drag is Some(_) && n.drag_said == th.said
-    Target::Hosted(_) => n.bit(node_hosted) && th.token is Some(_) && (self.hosts_at)(u, x, y) == th.token
+    Target::Hosted(_) => n.bit(node_hosted) && th.token is Some(_) && (self.by_host.hosts_at)(u, x, y) == th.token
     _ => false
   }
 }
@@ -206,7 +206,7 @@ fn Tree::hand_on(self : Tree, th : Through, why : Handed, x : Double, y : Double
       self.downs.clear()
       self.downs.push(th.finger)
       let (nx, ny, ns) = self.placed(u.at)
-      (self.on_through)(th.under, x, y, th.down_at, why)
+      (self.by_host.on_through)(th.under, x, y, th.down_at, why)
       let (dx, dy) = match why {
         Handed::Held => (x, y)
         Handed::Moved(x0, y0) => (x0, y0)
@@ -261,7 +261,7 @@ fn Tree::hand_on(self : Tree, th : Through, why : Handed, x : Double, y : Double
         })
       }
     }
-    Target::Hosted(_) => (self.on_through)(th.under, x, y, th.down_at, why)
+    Target::Hosted(_) => (self.by_host.on_through)(th.under, x, y, th.down_at, why)
     _ => ()
   }
 }

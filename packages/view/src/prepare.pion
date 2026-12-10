@@ -123,7 +123,7 @@ fn Tree::prep_add(self : Tree, task : PrepTask) -> Unit {
   let was_empty = self.preps.tasks.is_empty()
   self.preps.tasks.push(task)
   if was_empty && !self.gone {
-    (self.on_due)()
+    (self.by_host.on_due)()
   }
 }
 
@@ -261,6 +261,12 @@ fn Tree::preps_clear(self : Tree) -> Unit {
     }
   }
   book.starved = false
+}
+
+///|
+/// What is prepared let go of, its tree's let go of (Tree::dispose, after Tree::preps_clear ended each): none kept.
+fn PrepBook::let_go(self : PrepBook) -> Unit {
+  self.tasks.clear()
 }
 
 ///|

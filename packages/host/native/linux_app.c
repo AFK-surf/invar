@@ -2318,6 +2318,8 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     }
     // (the frame being built is put on no screen: one built while no window is shown, away_frame)
     case 11: return !presenting;
+    // (the app run again: @hostapi.relaunch, linux_update.h)
+    case 14: return relaunch();
     case 9:
       if (!w) return 0;
       gtk_window_unminimize(GTK_WINDOW(w));
@@ -2681,6 +2683,7 @@ int32_t mb_host_bench_mode(void) {
 }
 
 void mb_host_exit(int32_t code) {
+  life_quitting = 1;
   if (code == 0) update_on_quit();
   exit(code);
 }

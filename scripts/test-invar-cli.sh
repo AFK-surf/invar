@@ -658,6 +658,72 @@ with tempfile.TemporaryDirectory() as td:
     assert e014 == expected, f"unexpected E014: got {e014}, want {expected}"
 print("OK: INVAR_E014_RELEASE_ELIDED_AUDIT_GATE audit guard (ui/lg/glass non-test scan, comments/strings/tests ignored)")
 PY
+
+  # 3e. Verify INVAR_E015_TREE_DISPOSE_KEEPS: what a view::Tree keeps that may hold anything let go of by
+  # Tree::dispose (or a method of a struct of its own it calls), or named kept with why
+  python3 -B - "$INVAR" <<'PY'
+import json, os, subprocess, sys, tempfile
+
+invar_cli = sys.argv[1]
+with tempfile.TemporaryDirectory() as td:
+    ws = os.path.join(td, "ws")
+    os.makedirs(os.path.join(ws, "packages", "view", "src"))
+    open(os.path.join(ws, "packages", "view", "src", "view.pion"), "w").write(
+        "pub struct Tree {\n"                                   # 1
+        "  n : Int\n"                                           # 2  numbers: holds nothing
+        "  plain : Array[(Int, Plain)]\n"                       # 3  a struct of numbers: holds nothing
+        "  priv mut f : Array[() -> Unit] // released\n"        # 4
+        "  g : collections::OrderedMap[\n"                      # 5  over two lines, left: reported at 5
+        "    Int, (Double) -> Double]\n"                        # 6
+        "  inner : Inner\n"                                     # 7  let go of by Inner::let_go, which misses one
+        "  whole : Whole\n"                                     # 8  let go of by Whole::let_go, all of it
+        "  s : signals::Signal[Int]\n"                          # 9  kept, with why
+        "  v : Option[View]\n"                                  # 10 left
+        "  e : En\n"                                            # 11 an enum holding a closure: left
+        "  a : Ra\n"                                            # 12 types naming each other, one holding a View: left
+        "  b : Rb\n"                                            # 13 holding it through the other: left
+        "  p : Nested\n"                                        # 14 a payload with brackets in it: left
+        "  q : Pairs\n"                                         # 15 bracketed numbers alone: holds nothing
+        "}\n"
+        "struct Plain {\n  a : Int\n  b : Array[Double]\n}\n"
+        "struct Inner {\n  mut a : () -> Unit\n  b : Array[View]\n}\n"
+        "struct Whole {\n  mut a : () -> Unit\n}\n"
+        "enum En {\n  None\n  Some((Int) -> Int)\n}\n"
+        "struct Ra {\n  b : Rb\n  v : View\n}\n"
+        "struct Rb {\n  a : Ra\n}\n"
+        "enum Nested {\n  Pair((Int, Int), View)\n}\n"
+        "enum Pairs {\n  Pair((Int, Int), Double)\n}\n"
+        "// kept: s — a signal of its own\n"
+        "// kept: gone_field — stale\n"
+        "fn Inner::let_go(self : Inner) -> Unit {\n  self.a = fn() { }\n}\n"
+        "fn Whole::let_go(self : Whole) -> Unit {\n  self.a = fn() { }\n}\n"
+        "fn Tree::helper(self : Tree) -> Unit {\n  self.f.clear()\n}\n"
+        "pub fn Tree::dispose(self : Tree) -> Unit {\n"
+        "  // self.g.clear() in a comment does not count\n"
+        "  if self.v == None { () }\n"
+        "  self.helper()\n"
+        "  self.inner.let_go()\n"
+        "  self.whole.let_go()\n"
+        "}\n"
+    )
+    r = subprocess.run([sys.executable, invar_cli, "audit", "--no-reactive", "--json", ws], capture_output=True, text=True)
+    d = json.loads(r.stdout)
+    got = sorted((x["file"], x["line"], x["message"].split("`")[1]) for x in d["diagnostics"] if x["code"] == "INVAR_E015_TREE_DISPOSE_KEEPS")
+    f = "packages/view/src/view.pion"
+    expected = sorted([
+        (f, 5, "Tree.g : collections::OrderedMap[ Int, (Double) -> Double]"),
+        (f, 7, "Tree.inner : Inner"),
+        (f, 10, "Tree.v : Option[View]"),
+        (f, 11, "Tree.e : En"),
+        (f, 12, "Tree.a : Ra"),
+        (f, 13, "Tree.b : Rb"),
+        (f, 14, "Tree.p : Nested"),
+        (f, 46, "kept: gone_field"),
+    ])
+    assert r.returncode != 0, f"expected audit to fail on E015, got rc=0: {d}"
+    assert got == expected, f"unexpected E015: got {got}, want {expected}"
+print("OK: INVAR_E015_TREE_DISPOSE_KEEPS audit guard (fields over lines, structs and enums of numbers, let_go of its own, kept list)")
+PY
 ) > "$TMP/log_s1_3.txt" 2>&1 &
 PID_S1_3=$!
 

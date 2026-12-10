@@ -158,13 +158,44 @@ fn start_host_window(title : String) -> Unit {
 // moved to 00_init_order.pion: frame_afters
 
 ///|
-/// Run at the end of the current frame, or of the current outside event between frames; otherwise run now.
+/// Run at the end of the current frame, or of the current outside event between frames; otherwise run now. Told in an
+/// event as another window (as_window, a node of another window's tree), it runs as that event ends all the same, as
+/// the window it was told as: never left for that window's next frame, which may not come.
 pub fn after_frame(f : () -> Unit) -> Unit {
-  if frame_running.v || event_depth.v > 0 {
+  if frame_running.v {
     frame_afters.v.push(f)
+  } else if event_depth.v > 0 {
+    event_afters.push((window_now.now, window_active_gen.v, f))
   } else {
     f()
   }
+}
+
+///|
+/// What after_frame was told in events (event_afters), each as the window it was told as where that one is open still,
+/// as the window in place where it has closed (what it does of that window then nothing, as after its close): run as
+/// the outermost event ends between frames, or as a frame ends where the event was in one. As frame_afters, at most 64
+/// passes of what they tell in turn, the rest left for a frame asked for.
+fn event_afters_run_passes(passes_used : Int) -> Int {
+  let passes_most = 64
+  let mut passes = passes_used
+  while event_afters.length() > 0 && passes < passes_most {
+    passes = passes + 1
+    let pending = event_afters.copy()
+    event_afters.clear()
+    for item in pending {
+      let (wid, gen, f) = item
+      if wid == 0 || (windows_beside.contains(wid) && (gen == 0 || window_gen_is(wid, gen))) {
+        in_window(wid, f)
+      } else {
+        f()
+      }
+    }
+  }
+  if event_afters.length() > 0 {
+    h_request_frame()
+  }
+  passes
 }
 
 ///|
@@ -206,6 +237,7 @@ fn frame_afters_run_passes(passes_used : Int) -> Int {
 ///|
 fn frame_afters_run() -> Unit {
   frame_afters_run_passes(0) |> ignore
+  event_afters_run_passes(0) |> ignore
 }
 
 ///|
@@ -473,6 +505,8 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   view_frame_end(c, tree_clock=tree_clock, tree_cycle=tree_cycle)
   frame_budget_end()
   let mut afters_passes = frame_afters_run_passes(0)
+  // (what an event in this frame told after_frame as another window: by this frame's end)
+  let mut event_passes = event_afters_run_passes(0)
   drawn_frame_afters_run()
   // what of the widgets changed, for a screen reader reading them, as the frame left them (its layers, its focus, where
   // what a page in the hand moved is: a11y.pion): as its paint left them, none for a frame not painted
@@ -588,11 +622,16 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     hostapi::frame_awaiting(rt.awaiting(), what)
   }
   afters_passes = frame_afters_run_passes(afters_passes)
+  event_passes = event_afters_run_passes(event_passes)
   drawn_frame_afters_run()
   if !frame_afters.v.is_empty() {
     afters_passes = frame_afters_run_passes(afters_passes)
   }
+  if event_afters.length() > 0 {
+    event_passes = event_afters_run_passes(event_passes)
+  }
   ignore(afters_passes)
+  ignore(event_passes)
   // (a tip said anew in its tree while another window was in place, told now it is: system_tip.pion)
   view_tips_owed_tell()
   journal_frame_ended(t4, c4=c4)

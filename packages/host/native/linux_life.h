@@ -198,7 +198,10 @@ static int put_away(void) {
 
 static void update_on_quit(void);
 
+// (quitting: told to @hostapi.relaunch, linux_update.h, which does nothing then)
+static int life_quitting;
 static void quit(void) {
+  life_quitting = 1;
   update_on_quit();
   exit(0);
 }

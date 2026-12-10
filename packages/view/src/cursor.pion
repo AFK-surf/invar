@@ -87,7 +87,7 @@ pub fn View::cursor(self : View, into shape : Live[Option[Cursor]], loc~ : Strin
       // (a still pointer over it shown it anew at once, what hosts the tree told (Tree::on_cursor: ui's
       // view_cursor_tell): nothing drawn for a shape, no frame asked; what the host reads to tell it follows nothing
       // and is no snapshot of the box being made)
-      signals::untracked(self.tree.on_cursor)
+      signals::untracked(self.tree.by_host.on_cursor)
     }
   }
   match shape {
@@ -145,7 +145,7 @@ pub fn Tree::cursor_of(self : Tree, id : NodeId) -> Cursor {
 pub fn Tree::hand_over_presses(self : Tree, on : Bool) -> Unit {
   if signals::untracked(fn() { self.hands.get() }) != on {
     self.hands.set(on)
-    signals::untracked(self.on_cursor)
+    signals::untracked(self.by_host.on_cursor)
   }
 }
 

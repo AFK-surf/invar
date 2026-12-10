@@ -23,6 +23,7 @@
 #include "linux_soup.h"
 #include "linux_spawn_env.h"
 #include "update_delta.h"
+#include "relaunch_argv.h"  // the app run again (relaunch)
 
 static char *own_exe;  // the program's path as it started (inside `$XDG_DATA_HOME/<id>/releases/<build>/`)
 static const char *update_phase = "idle";  // idle | downloading | retrying | ready | installing | failed
@@ -689,6 +690,63 @@ static gboolean update_again(gpointer data) {
   }
   quit();
   return G_SOURCE_REMOVE;
+}
+
+// The app run again (@hostapi.relaunch: window op 14). What it does as relaunch_argv.h's mb_relaunch_plan says for
+// this run (a window of the app's own beside the first, quitting (life_quitting), asked already, the slot updater
+// started to run the app again (update_again's update_applying_now), its program and arguments had): a shell started
+// now that waits for this process to be gone (up to 5 s, as Windows' waits; the GApplication's name on the session
+// bus, the app's one run, let go with it) and then runs this program with its arguments but for the link it was started
+// with (the first of the app's schemes among them: started_with's), and its environment but, in a run the host started
+// again on software GL (INVAR_SW_FALLBACK=1), for the three it set for that (INVAR_SW_FALLBACK, LIBGL_ALWAYS_SOFTWARE,
+// LP_NUM_THREADS: mb_linux_clean_spawn_env), so the run again tries the hardware first; then this one quits, after the
+// handler or frame that asked. The shell inherits no descriptor but the three standard ones (GLib's spawn closes the
+// rest), so nothing of this run's is held past it. 1: under way (or the slot updater does it); 0: nothing done.
+static int relaunch_asked;
+static gboolean relaunch_quit(gpointer data) {
+  (void)data;
+  quit();
+  return G_SOURCE_REMOVE;
+}
+static int relaunch(void) {
+  gchar *all = NULL;
+  gsize n = 0;
+  int have = own_exe && g_file_get_contents("/proc/self/cmdline", &all, &n, NULL) && n > 0;
+  int plan = mb_relaunch_plan(0, window_run(), life_quitting, relaunch_asked, update_applying_now, have);
+  if (plan != MB_RELAUNCH_SPAWN) {
+    g_free(all);
+    if (plan == MB_RELAUNCH_BY_UPDATE) relaunch_asked = 1;
+    return plan == MB_RELAUNCH_BY_UPDATE;
+  }
+  GPtrArray *args = g_ptr_array_new();
+  for (gsize i = 0; i < n; i += strnlen(all + i, n - i) + 1) g_ptr_array_add(args, all + i);
+  int argc = (int)args->len, drop = 0;
+  for (int i = 1; i < argc && !drop; i++)
+    if (app_link(g_ptr_array_index(args, i))) drop = i;
+  const char **kept = g_new0(const char *, argc + 1);
+  int kn = mb_relaunch_argv((char *const *)args->pdata, argc, drop, kept);
+  char script[512];
+  int ok = kn > 0 && mb_relaunch_wait_script(script, sizeof script, (long)getpid(), 100, 0);
+  // (the shell, its words, the program, the program's arguments after its own name, and the end)
+  const char **sh = g_new0(const char *, (kn > 0 ? kn : 1) + 4);
+  sh[0] = "/bin/sh", sh[1] = "-c", sh[2] = script, sh[3] = own_exe;
+  for (int i = 1; i < kn; i++) sh[3 + i] = kept[i];
+  char **clean_env = mb_linux_clean_spawn_env();
+  GError *e = NULL;
+  ok = ok && g_spawn_async(NULL, (char **)sh, clean_env, G_SPAWN_DEFAULT, NULL, NULL, NULL, &e);
+  fprintf(stdout, "linux: relaunch: %s%s\n", ok ? "started, this one quits" : "not started: ",
+          ok ? "" : (e ? e->message : "?"));
+  fflush(stdout);
+  g_clear_error(&e);
+  g_strfreev(clean_env);
+  g_free(sh);
+  g_free(kept);
+  g_ptr_array_free(args, TRUE);
+  g_free(all);
+  if (!ok) return 0;
+  relaunch_asked = 1;
+  g_idle_add(relaunch_quit, NULL);
+  return 1;
 }
 
 typedef struct {

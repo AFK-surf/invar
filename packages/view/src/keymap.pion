@@ -357,6 +357,17 @@ pub fn Tree::keys_ended(self : Tree) -> KeysEnd {
 }
 
 ///|
+/// What the keys of a tree let go of keep let go of with it (Tree::dispose): its nodes' keys and what ends a sequence
+/// under way, none ended.
+// kept: KeyBook.pending — a signal of the tree's own: what holds it is what reads it, a binding of the tree's nodes
+// kept: KeyBook.ended — a signal of the tree's own: what holds it is what reads it, a binding of the tree's nodes
+fn KeyBook::let_go(self : KeyBook) -> Unit {
+  self.nodes.clear()
+  self.pending_off = fn() { }
+  self.pending_from = Option::None
+}
+
+///|
 /// The sequence under way ended, `why`; nothing where none is.
 fn Tree::keys_end(self : Tree, why : KeysEnd) -> Unit {
   let book = self.keyed

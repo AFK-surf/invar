@@ -237,12 +237,81 @@ pub struct WorstFrame {
 }
 
 ///|
+/// More of the worst frame (WorstFrame's, apart so its literals stand): the thread's CPU time in it (-1 where the
+/// host does not say; far less than its total: the thread held, waiting, not working), the part of it that took the
+/// longest as the journal was told it (@hostapi.work_part, work_took: a name from the code, never from what the app
+/// shows: frame_note_name; "" none) and its ms, and the glyphs painted ("paint glyphs", 0 none).
+#derive(Eq)
+pub struct WorstFrameWhy {
+  pub cpu_ms : Double
+  pub note : String
+  pub note_ms : Double
+  pub glyph_ms : Double
+}
+
+///|
+/// The names of an app's own parts (what it gives @hostapi.work_part or work_took: a core's messages decoded, applied
+/// to its signals, its effects run) a summary may say as they are (frame_note_name), beside invar's: each a constant of
+/// the app's code, never anything made of what it shows or of a key, a place or a person's words. Said again, nothing
+/// more (an app says them as it starts).
+pub fn worst_note_names(names : Array[String]) -> Unit {
+  for n in names {
+    if !worst_note_said.contains(n) {
+      worst_note_said.push(n)
+    }
+  }
+}
+
+///|
+/// A part's name as a summary says it: the code's own names as they are (invar's, and those the app said:
+/// worst_note_names), those that carry a place or a key ("part <where it was made>", "old <where>", "after <key>") by
+/// their kind alone, any other "other" (no name of what the app shows leaves in a summary).
+fn frame_note_name(what : String) -> String {
+  if worst_note_said.contains(what) {
+    return what
+  }
+  match what {
+    "paint glyphs" | "svg raster" | "gif frame" | "tree structures" | "tree bindings" | "tree layout" | "tree placing" |
+    "present/host" | "present/shots" | "present/trim_images" => what
+    _ =>
+    if what.starts_with("part ") {
+      "part"
+    } else if what.starts_with("old ") {
+      "old"
+    } else if what.starts_with("after ") {
+      "after"
+    } else {
+      "other"
+    }
+  }
+}
+
+///|
+/// The longest part of a frame's notes (its name as frame_note_name says it, its ms; "" and 0 none) and its glyphs'.
+fn frame_notes_why(notes : Array[(String, Double)]) -> (String, Double, Double) {
+  let mut note = ""
+  let mut note_ms = 0.0
+  let mut glyph_ms = 0.0
+  for n in notes {
+    if n.0 == "paint glyphs" {
+      glyph_ms = n.1
+    }
+    if n.1 > note_ms {
+      note = frame_note_name(n.0)
+      note_ms = n.1
+    }
+  }
+  (note, note_ms, glyph_ms)
+}
+
+///|
 struct SummaryExtra {
   late_counts : Array[Int]
   late_worst : Double
   mem_peak_mb : Double
   gpu_by_page : Array[(String, Int, Int, Int, Int, Double, Int)]
   worst_frame : Option[WorstFrame]
+  worst_why : Option[WorstFrameWhy]
   present : Option[PresentStats]
   digest : PresentDigest
 }
@@ -533,6 +602,7 @@ fn journal_reset() -> Unit {
   journal_late_bands.fill(0)
   journal_extra_ms.fill(0.0)
   journal_worst_frame.v = Option::None
+  journal_worst_why.v = Option::None
   summary_extras.v = []
   gpu_frames_reset()
   present_window_reset()
@@ -824,6 +894,11 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
     }
   }
   let (gms, gdrop, gslow) = gpu_frame_consume()
+  // (what of the frame its worst would say, before its notes are told on: journal_work adds the cpu and gpu's to them)
+  let (why_note, why_note_ms, why_glyph_ms) = match frame_notes {
+    Some(ns) => frame_notes_why(ns)
+    Option::None => ("", 0.0, 0.0)
+  }
   let frame_done = Frame(FrameDone::{
     tree: tree_ms,
     messages: msgs,
@@ -868,6 +943,12 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
           tree_ms: tree_ms,
           msgs_ms: msgs,
           paint_ms: c.t_paint,
+        })
+        journal_worst_why.v = Some(WorstFrameWhy::{
+          cpu_ms: journal_cpu_delta(cw, c3),
+          note: why_note,
+          note_ms: why_note_ms,
+          glyph_ms: why_glyph_ms,
         })
       }
     }
@@ -1094,6 +1175,7 @@ fn journal_said_shown(at : Double) -> Unit {
     mem_peak_mb: journal_extra_ms[1],
     gpu_by_page: gpu_by_page,
     worst_frame: journal_worst_frame.v,
+    worst_why: journal_worst_why.v,
     present,
     // (what the drawing side did with the frames by class, as the window's digest will say it: frame_meter.pion)
     digest: present_digest_now(present, gpu.dropped),
@@ -1122,13 +1204,14 @@ fn journal_said_shown(at : Double) -> Unit {
   journal_late_bands.fill(0)
   journal_extra_ms.fill(0.0)
   journal_worst_frame.v = Option::None
+  journal_worst_why.v = Option::None
   shown_counts.fill(0)
   // (the names begun again, the one shown now first: a long run's names past the most are told apart again)
   shown_names.clear()
   shown_slot.v = shown_slot_of(shown_said.v)
   if hang_summary_tell.v is Some(f) {
     signals::untracked(fn() { f(summary) })
-  }  // (the window's own digest, apart from the summary: frame_meter.pion)
+  } // (the window's own digest, apart from the summary: frame_meter.pion)
   window_sealed(summary)
 }
 
@@ -1341,6 +1424,15 @@ pub fn HangSummary::worst_frame(self : HangSummary) -> Option[WorstFrame] {
 }
 
 ///|
+/// More of the heaviest foreground presented frame of this summary window (its CPU time, its longest part, its glyphs).
+pub fn HangSummary::worst_frame_why(self : HangSummary) -> Option[WorstFrameWhy] {
+  match summary_extra_of(self) {
+    Some(e) => e.worst_why
+    Option::None => Option::None
+  }
+}
+
+///|
 /// What the screen did with the window's frames (present_stats.pion), where its host says it (None: it does not, or
 /// the summary is not one of the recent kept).
 pub fn HangSummary::present_stats(self : HangSummary) -> Option[PresentStats] {
@@ -1413,7 +1505,7 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
         o.set("mem_peak_mb", codec::Json::number(journal_ms(e.mem_peak_mb)))
       }
       match e.present {
-        Some(p) if p.frames > 0 || p.true_gpu_frames > 0 || p.stages.known() => o.set("present", p.json())
+        Some(p) if p.frames > 0 || p.true_gpu_frames > 0 || p.stages.known() || p.gpu.known() => o.set("present", p.json())
         _ => ()
       }
       match e.worst_frame {
@@ -1422,6 +1514,15 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
           o.set("worst_tree_ms", codec::Json::number(journal_ms(wf.tree_ms)))
           o.set("worst_msgs_ms", codec::Json::number(journal_ms(wf.msgs_ms)))
           o.set("worst_paint_ms", codec::Json::number(journal_ms(wf.paint_ms)))
+        }
+        Option::None => ()
+      }
+      match e.worst_why {
+        Some(w) => {
+          o.set("worst_cpu_ms", codec::Json::number(if w.cpu_ms < 0.0 { -1.0 } else { journal_ms(w.cpu_ms) }))
+          o.set("worst_note", codec::Json::string(w.note))
+          o.set("worst_note_ms", codec::Json::number(journal_ms(w.note_ms)))
+          o.set("worst_glyph_ms", codec::Json::number(journal_ms(w.glyph_ms)))
         }
         Option::None => ()
       }

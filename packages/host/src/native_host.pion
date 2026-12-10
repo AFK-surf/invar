@@ -102,6 +102,7 @@ pub fn native_host() -> hostapi::Host {
   h.frame_hidden = Some(fn() -> Bool { windows(7, 0, "") != 0 })
   h.frame_unpresented = Some(fn() -> Bool { windows(11, 0, "") != 0 })
   h.ime_owed = Some(fn(wid : Int, owed : Bool) -> Unit { let _ = windows(if owed { 12 } else { 13 }, wid, "") })
+  h.relaunch = Some(fn() -> Bool { windows(14, 0, "") != 0 })
   h.wake_after = wake_after
   h.font_metrics = font_metrics
   h.shape = shape

@@ -822,6 +822,10 @@ int main(void) {
     CHECK(!mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 1000.0, mb_win_fg_intent_after(fired, 0, 1)), 0));
     // Kept only where nothing was sent and nothing taken (no hotkey chance spent).
     CHECK(mb_win_fg_intent_after(fired, 0, 0) == fired);
+    // 5 s: a call 2.5 s after the act (a slow first frame before the app's callback) still sends the input.
+    CHECK(MB_WIN_FG_INTENT_GRACE_MS == 5000.0);
+    CHECK(mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(fired + 2500.0, fired), 0));
+    CHECK(mb_win_fg_intent_recent(fired + 5000.0, fired) && !mb_win_fg_intent_recent(fired + 5001.0, fired));
     // The window in front before a panel, given the foreground back as it hides: kept only where the panel took it,
     // so a refused panel never gives it to a window the user has since left.
     {

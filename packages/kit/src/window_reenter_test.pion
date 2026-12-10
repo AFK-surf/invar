@@ -1,0 +1,230 @@
+import "hostapi"
+import "signals"
+import "ui"
+import "view"
+
+// A `reacts` callback of a surface's tree that, before it returns, enters that same surface again with `ui::in_window`
+// and writes what it shows, in one batch: a panel's `show` closes, a line of words and a list of rows change. As an
+// overlay does as a press outside its panel closes it: the callback asks what hosts it to close, and that, in the same
+// stack, writes the closed state into the surface. The callback runs once, the surface is entered once, it closes, its
+// frames draw after, and its tree is given back once it is let go (a mark only the tree holds: tree_let_go_test.pion).
+
+///|
+fn wre_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    abort("window_reenter_test: " + msg)
+  }
+}
+
+///|
+/// What the surface shows, and how often the callback ran and entered the surface again.
+struct ReenterState {
+  open : signals::Signal[Bool]
+  query : signals::Signal[String]
+  rows : signals::Signal[Array[Int]]
+  trigger : signals::Signal[Int]
+  fired : signals::Ref[Int]
+  entered : signals::Ref[Int]
+  wid : signals::Ref[Int]
+}
+
+///|
+fn ReenterState::new() -> ReenterState {
+  let rows : Array[Int] = []
+  for i in 0..<40 {
+    rows.push(i)
+  }
+  ReenterState::{
+    open: signals::signal(true),
+    query: signals::signal("abc"),
+    rows: signals::signal(rows),
+    trigger: signals::signal(0),
+    fired: signals::ref_new(0),
+    entered: signals::ref_new(0),
+    wid: signals::ref_new(0),
+  }
+}
+
+///|
+/// What the host pushes back in the callback's stack: the surface entered again, what it shows written in one batch.
+fn wre_push_closed(s : ReenterState) -> Unit {
+  s.fired.v = s.fired.v + 1
+  ui::in_window(s.wid.v, fn() -> Unit {
+    s.entered.v = s.entered.v + 1
+    signals::batch(fn() -> Unit {
+      s.open.set(false)
+      s.query.set("")
+      s.rows.set([])
+    })
+  })
+}
+
+///|
+/// A panel shown while open (a line of words, a scroller of rows), and the observer: on a press anywhere in the window
+/// (`by_press`), or on `trigger` changing.
+fn wre_page(root : view::View, s : ReenterState, by_press : Bool) -> Unit {
+  root.fill() |> ignore
+  if by_press {
+    let mut last_down = signals::untracked(fn() -> Int { root.window_downs() })
+    root.reacts(fn() -> Int { root.window_downs() }, fn(cnt : Int) -> Unit {
+      if cnt == last_down {
+        return
+      }
+      last_down = cnt
+      if !s.open.untracked() {
+        return
+      }
+      wre_push_closed(s)
+    })
+  } else {
+    root.reacts(fn() -> Int { s.trigger.get() }, fn(n : Int) -> Unit {
+      if n == 0 || !s.open.untracked() {
+        return
+      }
+      wre_push_closed(s)
+    })
+  }
+  root.show(fn() { s.open.get() }, at_once=true, fn(panel : view::View) -> Unit {
+    panel.width(300.0).height(240.0) |> ignore
+    panel.box(fn(line : view::View) { line.words(view::Live::By(fn() { s.query.get() })) |> ignore }) |> ignore
+    panel.scroll_box(fn(body : view::View) -> Unit {
+      body.each(fn() { s.rows.get() }, fn(i : Int) { i }, fn(row : view::View, it : signals::Signal[Int]) -> Unit {
+        row.words(view::Live::By(fn() { "row \{it.get()}" })) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  |> ignore
+}
+
+test "window reenter: a reacts callback on a press enters its own window again and writes what it shows (a Tester's window)" {
+  let s = ReenterState::new()
+  let t = ui::Tester::tree(fn(root : view::View) { wre_page(root, s, true) }, w=600.0, h=400.0)
+  t.draw()
+  let seen = tlgu_mark()
+  for r in 0..<5 {
+    let rows : Array[Int] = []
+    for i in 0..<40 {
+      rows.push(i + r)
+    }
+    signals::batch(fn() -> Unit {
+      s.open.set(true)
+      s.query.set("abc\{r}")
+      s.rows.set(rows)
+    })
+    t.draw()
+    t.draw()
+    wre_check(s.open.untracked(), "round \{r}: open before the press")
+    // a press outside the panel
+    t.tap(560.0, 380.0)
+    t.draw()
+    t.draw()
+    wre_check(s.fired.v == r + 1, "round \{r}: the callback ran once for the press (\{s.fired.v})")
+    wre_check(s.entered.v == r + 1, "round \{r}: the window entered again from the callback (\{s.entered.v})")
+    wre_check(!s.open.untracked(), "round \{r}: closed by what was written in the callback's stack")
+    t.draw()
+  }
+  t.dispose()
+  wre_check(!seen.is_alive(), "its tree given back as its Tester is let go")
+}
+
+test "window reenter: a reacts callback of an embedded surface enters that surface again and writes what it shows" {
+  let s = ReenterState::new()
+  let t = ui::Tester::tree(fn(root : view::View) { root.fill() |> ignore }, windows_beside=true)
+  ui::set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit { fn(root : view::View) { wre_page(root, s, false) } })
+  let next = signals::ref_new(100)
+  let h = hostapi::host()
+  h.embed_attach = Some(fn(_, _) {
+    next.v = next.v + 1
+    next.v
+  })
+  h.embed_detach = Some(fn(_) { () })
+  hostapi::set_host(h)
+  t.draw()
+  let wid = ui::embed_attach(ptr_null(), "panel")
+  wre_check(wid > 0, "the surface attached")
+  s.wid.v = wid
+  t.draw()
+  t.draw()
+  let mut seen = Weak::empty() as Weak[Int]
+  ui::as_window(wid, fn() { seen = tlgu_mark() })
+  for r in 0..<5 {
+    let rows : Array[Int] = []
+    for i in 0..<40 {
+      rows.push(i + r)
+    }
+    ui::in_window(wid, fn() -> Unit {
+      signals::batch(fn() -> Unit {
+        s.open.set(true)
+        s.query.set("abc\{r}")
+        s.rows.set(rows)
+      })
+    })
+    t.draw()
+    t.draw()
+    wre_check(s.open.untracked(), "round \{r}: open before the trigger")
+    // what an event of the surface's own window changes, changed from inside that window
+    ui::in_window(wid, fn() -> Unit { s.trigger.set(r + 1) })
+    t.draw()
+    t.draw()
+    wre_check(s.fired.v == r + 1, "round \{r}: the callback ran once (\{s.fired.v})")
+    wre_check(s.entered.v == r + 1, "round \{r}: the surface entered again from the callback (\{s.entered.v})")
+    wre_check(!s.open.untracked(), "round \{r}: closed by what was written in the callback's stack")
+    t.draw()
+  }
+  ui::embed_detach(wid)
+  t.draw()
+  wre_check(!seen.is_alive(), "the surface's tree given back as it is let go")
+  t.dispose()
+}
+
+test "window reenter: a reacts callback of an embedded surface on a press there enters that surface again and writes what it shows" {
+  // (the press made in the surface's own window, as a pointer's there would be: as_window, then the Tester's tap)
+  let s = ReenterState::new()
+  let t = ui::Tester::tree(fn(root : view::View) { root.fill() |> ignore }, windows_beside=true, w=600.0, h=400.0)
+  ui::set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit { fn(root : view::View) { wre_page(root, s, true) } })
+  let next = signals::ref_new(100)
+  let h = hostapi::host()
+  h.embed_attach = Some(fn(_, _) {
+    next.v = next.v + 1
+    next.v
+  })
+  h.embed_detach = Some(fn(_) { () })
+  hostapi::set_host(h)
+  t.draw()
+  let wid = ui::embed_attach(ptr_null(), "panel")
+  wre_check(wid > 0, "the surface attached")
+  s.wid.v = wid
+  t.draw()
+  t.draw()
+  let mut seen = Weak::empty() as Weak[Int]
+  ui::as_window(wid, fn() { seen = tlgu_mark() })
+  for r in 0..<5 {
+    let rows : Array[Int] = []
+    for i in 0..<40 {
+      rows.push(i + r)
+    }
+    ui::in_window(wid, fn() -> Unit {
+      signals::batch(fn() -> Unit {
+        s.open.set(true)
+        s.query.set("abc\{r}")
+        s.rows.set(rows)
+      })
+    })
+    t.draw()
+    t.draw()
+    wre_check(s.open.untracked(), "round \{r}: open before the press")
+    ui::as_window(wid, fn() { t.tap(560.0, 380.0) })
+    t.draw()
+    t.draw()
+    wre_check(s.fired.v == r + 1, "round \{r}: the callback ran once for the press (\{s.fired.v})")
+    wre_check(s.entered.v == r + 1, "round \{r}: the surface entered again from the callback (\{s.entered.v})")
+    wre_check(!s.open.untracked(), "round \{r}: closed by what was written in the callback's stack")
+    t.draw()
+  }
+  ui::embed_detach(wid)
+  t.draw()
+  wre_check(!seen.is_alive(), "the surface's tree given back as it is let go")
+  t.dispose()
+}

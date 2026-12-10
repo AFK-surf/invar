@@ -555,7 +555,7 @@ fn build_secondary_tree_here(
       window_live_gen.remove(wid)
       windows_beside.remove(wid)
       window_state_closed(wid)
-      window_slots.remove(wid)
+      collections::ordered_map_let_go(window_slots, wid)
     }
     if open_gen > 0 {
       evict_window_instance(open_gen)
@@ -672,7 +672,12 @@ pub fn in_window(wid : Int, body : () -> Unit) -> Unit {
           if target_is_disposing {
             disposing_window_slots.remove(target_gen)
           } else {
-            window_slots.remove(wid)
+            // (let go of, not only removed, here and as `prev` is put back below: what puts a window back holds its
+            // tree. Paid at each switch between windows: the table made anew, as many steps as windows are open,
+            // none where one is. Kept as an emptied entry instead, `window_slots.contains` would say a window kept
+            // what it does not, which window_gone and window_close_inner ask. Gone once an OrderedMap's remove lets
+            // go of what it removes)
+            collections::ordered_map_let_go(window_slots, wid)
           }
           run_window_restores(restore_list)
           glyphs_moved_since()
@@ -734,7 +739,7 @@ pub fn in_window(wid : Int, body : () -> Unit) -> Unit {
       } else if stored_prev_slot {
         match window_slots.get(prev) {
           Some(restore_list) => {
-            window_slots.remove(prev)
+            collections::ordered_map_let_go(window_slots, prev)
             run_window_restores(restore_list)
             glyphs_moved_since()
           }
@@ -891,7 +896,7 @@ fn dispose_detached_tree(
     let restore_prev = if stored_prev0 {
       match window_slots.get(0) {
         Some(latest) => {
-          window_slots.remove(0)
+          collections::ordered_map_let_go(window_slots, 0)
           latest
         }
         None => cur_saved
@@ -967,7 +972,7 @@ fn dispose_primary_tree(t : view::Tree) -> Unit {
   host_said_detached.v = false
   match window_slots.get(0) {
     Some(restore0) => {
-      window_slots.remove(0)
+      collections::ordered_map_let_go(window_slots, 0)
       run_window_restores(restore0)
     }
     None => ()
@@ -986,7 +991,7 @@ fn dispose_primary_tree(t : view::Tree) -> Unit {
     host_said_detached.v = prev_det
     let restore_prev = match window_slots.get(prev_w) {
       Some(latest) => {
-        window_slots.remove(prev_w)
+        collections::ordered_map_let_go(window_slots, prev_w)
         latest
       }
       None => prev_saved
@@ -1059,7 +1064,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
     None => 0
   }
   let tree_opt = window_trees.get(wid)
-  window_trees.remove(wid)
+  collections::ordered_map_let_go(window_trees, wid)
   window_live_gen.remove(wid)
   if live_gen > 0 {
     window_closing_gen[wid] = live_gen
@@ -1098,6 +1103,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
           disposing_window_detached[live_gen] = window_host_detached.v
         }
         t.dispose()
+        view_skip_let_go(t.phys_id())
         view_app.v = None
         if ui_ctx_epoch.v == close_epoch {
           dispose_secondary_window_runtime()
@@ -1130,7 +1136,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
     }
   }
   if ui_ctx_epoch.v == close_epoch && window_live_gen.get(wid).is_none() {
-    window_slots.remove(wid)
+    collections::ordered_map_let_go(window_slots, wid)
   }
   if live_gen > 0 && !window_is_building(wid, live_gen) {
     evict_window_instance(live_gen)
@@ -1169,9 +1175,9 @@ fn windows_reset_checked() -> Bool {
       None => 0
     }
     let k_slot = window_slots.get(k)
-    window_trees.remove(k)
+    collections::ordered_map_let_go(window_trees, k)
     window_live_gen.remove(k)
-    window_slots.remove(k)
+    collections::ordered_map_let_go(window_slots, k)
     match tree_opt {
       Some(t) => {
         dispose_detached_tree(
@@ -1181,6 +1187,7 @@ fn windows_reset_checked() -> Bool {
           k_slot,
           already_active=window_now.now == k && (k_gen == 0 || window_active_gen.v == k_gen),
         )
+        view_skip_let_go(t.phys_id())
         if ui_ctx_epoch.v != pre_epoch {
           return false
         }

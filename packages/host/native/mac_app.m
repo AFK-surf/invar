@@ -18,6 +18,10 @@
 #include <signal.h>
 #include <spawn.h>
 #include <crt_externs.h>
+#include "relaunch_argv.h"  // the app run again (mac_relaunch)
+// (@hostapi.relaunch's facts, mac_relaunch: asked already; the app quitting (mb_host_exit, applicationWillTerminate:);
+// an update's helper, or the app put in place and reopened, running it again as this one quits)
+static BOOL relaunch_asked, mac_quitting, update_reopens;
 #include <dlfcn.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -3845,6 +3849,7 @@ static int32_t mac_focus_window_no_activate(MBWinSlot *slot) {
 // 2 with `wid` 0 brings the first back (put away or hidden: bring_back). 6 a frame of the window in place, 7 whether
 // its frame is hidden, 8 what window `wid` is now (8 | window_state_bits; 0: none such), 9 order front + panel keyboard
 // focus without activating the app.
+static int32_t mac_relaunch(void);
 int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
   switch (op) {
     case 0: return !window_run() && !latency_run() && !record_dir;
@@ -3924,6 +3929,9 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       v.imeOwed = op == 12;
       return v ? 1 : 0;
     }
+    // (the app run again: @hostapi.relaunch, below)
+    case 14:
+      return mac_relaunch();
     default: return 0;
   }
 }
@@ -4419,6 +4427,7 @@ static BOOL tray_left_event;
 }
 - (void)applicationWillTerminate:(NSNotification *)n {
   (void)n;
+  mac_quitting = YES;
   update_apply_at_quit();
 }
 @end
@@ -6454,6 +6463,7 @@ int32_t mb_host_bench_mode(void) {
 #endif
 
 void mb_host_exit(int32_t code) {
+  mac_quitting = YES;
   if (code != 0) {
     exit(code);
   }
@@ -7688,6 +7698,7 @@ static BOOL update_startup_check(void) {
       if (MB_MAC_UPDATER_SPAWN_ACCEPT(helper, args, acceptPath, &why)) {
         update_log([NSString stringWithFormat:@"startup recovery accepted handoff for phase %@; exiting for restore", phase]);
         update_applying_now = YES;
+        update_reopens = YES;
         MB_MAC_TERMINATE();
         return YES;
       }
@@ -7735,6 +7746,7 @@ static BOOL update_startup_check(void) {
               [fm removeItemAtPath:update_pending_apply_path() error:NULL];
               update_log([NSString stringWithFormat:@"deferred next-launch handoff accepted for build %lld; exiting", newBuild]);
               update_applying_now = YES;
+              update_reopens = YES;
               MB_MAC_TERMINATE();
               return YES;
             }
@@ -8189,6 +8201,76 @@ static NSURL *update_stage(NSString *zip, NSString *activeStagedPath, long long 
   return app;
 }
 
+// The app run again (@hostapi.relaunch: window op 14). What it does as relaunch_argv.h's mb_relaunch_plan says for this
+// run (embedded in another program's window, a window of the app's own beside the first, quitting (mac_quitting),
+// asked already, an update's helper or the app put in place and reopened as this one quits (update_reopens: not one
+// only put in place at quit, update_apply_at_quit), a program to run): a shell started now that waits for this process
+// to be gone (up to 5 s, as Windows' waits: relaunch_argv.h) and then opens the app's bundle again through
+// LaunchServices (the app's one run: what it opens with a second time goes to the run there; the opener's environment
+// goes with it) or, a program run bare, runs it, with this one's environment and arguments (the system's own `-psn_`
+// left out: a link comes as an Apple event, not in them); then this one quits as the app's Quit does (mb_host_exit),
+// after the handler or frame that asked. The shell inherits no descriptor but those of the three standard ones that
+// are open (mac_relaunch_spawn). 1: under way (or the update does it); 0: nothing done. A downloaded update put in
+// place as this one quits (update_apply_at_quit) is what runs.
+
+// `argv` (/bin/sh and its words) started on its own, its session its own, with this process's environment and
+// standard descriptors where they are open (one closed is not asked for: posix_spawn would refuse the whole spawn).
+__attribute__((unused)) static int mac_relaunch_spawn(char *const *argv) {
+  posix_spawnattr_t attr;
+  posix_spawn_file_actions_t actions;
+  posix_spawnattr_init(&attr);
+  posix_spawn_file_actions_init(&actions);
+  short flags = POSIX_SPAWN_CLOEXEC_DEFAULT;
+#ifdef POSIX_SPAWN_SETSID
+  flags |= POSIX_SPAWN_SETSID;
+#endif
+  posix_spawnattr_setflags(&attr, flags);
+  for (int fd = 0; fd <= 2; fd++)
+    if (fcntl(fd, F_GETFD) != -1) posix_spawn_file_actions_addinherit_np(&actions, fd);
+  pid_t child = 0;
+  int rc = posix_spawn(&child, argv[0], &actions, &attr, argv, *_NSGetEnviron());
+  posix_spawn_file_actions_destroy(&actions);
+  posix_spawnattr_destroy(&attr);
+  return rc;
+}
+
+// (the shell started, and this one quitting after it: a test's own in their place)
+#ifndef MB_MAC_RELAUNCH_SPAWN
+#define MB_MAC_RELAUNCH_SPAWN(argv) mac_relaunch_spawn(argv)
+#endif
+#ifndef MB_MAC_RELAUNCH_QUIT
+#define MB_MAC_RELAUNCH_QUIT() mb_host_exit(0)
+#endif
+
+static int32_t mac_relaunch(void) {
+  BOOL bundle = in_bundle();
+  NSString *target = bundle ? NSBundle.mainBundle.bundlePath : NSBundle.mainBundle.executablePath;
+  int plan = mb_relaunch_plan(embed_mode, window_run(), mac_quitting, relaunch_asked, update_reopens, target.length > 0);
+  if (plan == MB_RELAUNCH_BY_UPDATE) relaunch_asked = YES;
+  if (plan != MB_RELAUNCH_SPAWN) return plan == MB_RELAUNCH_BY_UPDATE;
+  NSArray<NSString *> *all = NSProcessInfo.processInfo.arguments;
+  NSMutableArray<NSString *> *kept = [NSMutableArray array];
+  for (NSUInteger i = 1; i < all.count; i++)
+    if (![all[i] hasPrefix:@"-psn_"]) [kept addObject:all[i]];
+  char script[512];
+  if (!mb_relaunch_wait_script(script, sizeof script, (long)getpid(), 100, bundle)) return 0;
+  NSUInteger argc = 4 + kept.count;
+  char **argv = calloc(argc + 1, sizeof(char *));
+  if (!argv) return 0;
+  argv[0] = "/bin/sh", argv[1] = "-c", argv[2] = script, argv[3] = (char *)target.fileSystemRepresentation;
+  for (NSUInteger i = 0; i < kept.count; i++) argv[4 + i] = (char *)kept[i].UTF8String;
+  int rc = MB_MAC_RELAUNCH_SPAWN(argv);
+  free(argv);
+  fprintf(stdout, "mac: relaunch: %s%s\n", rc == 0 ? "started, this one quits" : "not started: ", rc == 0 ? "" : strerror(rc));
+  fflush(stdout);
+  if (rc != 0) return 0;
+  relaunch_asked = YES;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    MB_MAC_RELAUNCH_QUIT();
+  });
+  return 1;
+}
+
 // Defer quit-time updates to the next launch of this known-good bundle by writing `<state_dir>/pending-apply.json`
 // when an external updater helper is configured; for standalone apps without a bundled helper, falls back to atomic
 // in-place `replaceItemAtURL` (skipped during OS power-off/reboot).
@@ -8382,6 +8464,9 @@ void mb_host_update_apply(moonbit_string_t said) {
       NSString *logPath = update_log_path();
       dispatch_async(dispatch_get_main_queue(), ^{
         MB_MAC_UPDATER_REOPEN(appPath, logPath);
+        // (put in place and reopened, this one quitting now: @hostapi.relaunch's to leave to it; set here alone, so a
+        // failed apply, or one still being checked, leaves relaunch as it was)
+        update_reopens = YES;
         MB_MAC_TERMINATE();
       });
       return;
@@ -8428,6 +8513,7 @@ void mb_host_update_apply(moonbit_string_t said) {
     }
     update_log([NSString stringWithFormat:@"updater helper accepted build %lld; terminating app", newBuild]);
     dispatch_async(dispatch_get_main_queue(), ^{
+      update_reopens = YES;  // (its helper reopens it, this one quitting now: as the in-place replace above)
       MB_MAC_TERMINATE();
     });
   });
