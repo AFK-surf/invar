@@ -122,10 +122,18 @@ pub fn assert_no_nested_glass(
   }
 }
 
-/// One-stop Apple Two-Layer UI audit gate:
+/// Apple-style craft audit policy: the style-agnostic `ui::AuditPolicy::default()` (what `t.assert_ui_craft` runs)
+/// plus concentric corners (`with_concentric_corners`, `ui::Tester::corner_faults`), the corner grammar `lg` builds on.
+/// Compose further with `with_check` / `with_shadow_clip` and run it with `t.assert_audit_with(lg::apple_audit_policy())`.
+pub fn apple_audit_policy() -> ui::AuditPolicy {
+  ui::AuditPolicy::default().with_concentric_corners()
+}
+
+/// One-stop Apple Two-Layer UI audit gate, for UIs built on `lg`:
 /// 1. `assert_no_nested_glass` (zero overlapping/nested glass + content-layer coverage guard + zero unasked faults)
 /// 2. `t.assert_scrollable` (zero silent-non-scrolling faults)
-/// 3. `t.assert_ui_craft` (first-line alignment, concentric corners, contrast, hit-target, and overflow craft gates)
+/// 3. `t.assert_audit_with(apple_audit_policy())`: the style-agnostic `t.assert_ui_craft` gates (first-line alignment,
+///    corner clearance, hit-target, and overflow) plus concentric corners
 pub fn assert_apple_ui(
   t : ui::Tester,
   label~ : String = "scene",
@@ -139,5 +147,5 @@ pub fn assert_apple_ui(
     allow_large_overlay=allow_large_overlay,
   )
   t.assert_scrollable(label=label)
-  t.assert_ui_craft(label=label)
+  t.assert_audit_with(apple_audit_policy(), label=label)
 }

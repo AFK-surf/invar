@@ -671,8 +671,10 @@ pub fn Tester::assert_shadow_clip(
   )
 }
 
-/// Combined UI craft audit aggregating room, scroll, corner, corner-clearance, unseen-press, focus-visible, text-overflow, first-line, line-start, and clipped-ancestor shadow gates.
-/// Delegates directly to `self.audit_with(AuditPolicy::default())`.
+/// Combined style-agnostic UI craft audit aggregating room, scroll, corner-clearance, unseen-press, focus-visible, text-overflow, first-line, line-start, and clipped-ancestor shadow gates.
+/// Delegates directly to `self.audit_with(AuditPolicy::default())`. Concentric corners (`corner_faults`) are a
+/// design-language rule, not a style-agnostic one: a style library that holds it opts in with
+/// `AuditPolicy::with_concentric_corners()` (the Apple-style `lg` gate does, through `lg::apple_audit_policy()`).
 pub fn Tester::ui_craft_audit(self : Tester) -> Array[String] {
   self.audit_with(AuditPolicy::default())
 }
@@ -682,8 +684,8 @@ pub fn Tester::assert_ui_craft(self : Tester, label~ : String = "") -> Unit {
   assert_fault_list("ui_craft_audit", self.ui_craft_audit(), label)
 }
 
-/// Composable, style-agnostic audit policy aggregating `ui::Tester` layout, scroll, a11y,
-/// reactivity, contrast, and custom library-level checks (e.g. glass nesting) into one reusable value.
+/// Composable audit policy aggregating `ui::Tester` layout, scroll, a11y, reactivity, contrast, opt-in
+/// design-language rules (`with_concentric_corners`), and custom library-level checks (e.g. glass nesting) into one reusable value.
 pub struct AuditPolicy {
   pub room : Bool
   pub tree_room : Bool
@@ -710,12 +712,13 @@ pub struct AuditPolicy {
 }
 
 /// Default craft audit policy matching `Tester::ui_craft_audit()` (`sigma=2.0`, `include_viewport=false`).
+/// Style-agnostic: the concentric-corner gate (`corner`) is off; turn it on with `with_concentric_corners()`.
 pub fn AuditPolicy::default() -> AuditPolicy {
   AuditPolicy::{
     room: true,
     tree_room: true,
     scroll: true,
-    corner: true,
+    corner: false,
     corner_clearance: true,
     corner_min_clearance: 4.0,
     corner_min_radius: 14.0,
@@ -739,7 +742,8 @@ pub fn AuditPolicy::default() -> AuditPolicy {
 
 /// Strict policy enabling all craft gates plus reactivity (`fanout`, `unnamed_press`, `untracked_read`,
 /// `effect_in_view`), `a11y` (validates accessibility mirror parity once `Tester::set_a11y(true)` and `frame()` have run),
-/// and viewport shadow-clip checks (`sigma=2.5`, `include_viewport=true`).
+/// and viewport shadow-clip checks (`sigma=2.5`, `include_viewport=true`). Like `default()` it stays style-agnostic:
+/// concentric corners stay off unless `with_concentric_corners()` adds them.
 pub fn AuditPolicy::strict() -> AuditPolicy {
   AuditPolicy::{
     ..AuditPolicy::default(),
@@ -772,6 +776,12 @@ pub fn AuditPolicy::with_corner_clearance(
   let c = if min_clearance.is_nan() || min_clearance < 0.0 { 0.0 } else { min_clearance }
   let r = if min_radius.is_nan() || min_radius < 0.0 { 0.0 } else { min_radius }
   AuditPolicy::{ ..self, corner_clearance: true, corner_min_clearance: c, corner_min_radius: r }
+}
+
+/// Return a copy of `self` with the concentric-corner gate (`Tester::corner_faults`) enabled: a design-language rule
+/// for style libraries whose rounded containers nest their inner corners concentrically (`lg::apple_audit_policy()`).
+pub fn AuditPolicy::with_concentric_corners(self : AuditPolicy) -> AuditPolicy {
+  AuditPolicy::{ ..self, corner: true }
 }
 
 /// Return a copy of `self` with an additional domain-specific fault checker appended (pure, non-mutating).

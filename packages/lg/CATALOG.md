@@ -135,7 +135,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 | 连续平面→玻璃浮升容器 | `lg::lg_glass_lift_surface`（静止 `strength <= 0.001` 零玻璃，浮起渐现） | 严禁手动插值 `Glass::liquid` 或静止留 `alpha=0` 玻璃 |
 | 毛细融合 / 放大镜 / 自适应亮度 / 渐进模糊 | `lg::liquid_merge_node` / `lg::liquid_magnifier_node` / `lg::liquid_adaptive_surface_node` / `lg::liquid_progressive_blur_node` | 严禁手调 shader 参数 |
 | 自定义 SVG 字符串图标 / 多色 SVG | `packages/ui_svg`：`<ui_svg::SvgIcon>` / `<ui_svg::Svg>` / `ui_svg::register` | 严禁把原始 `<svg>` 手工改写成近似几何多边形或拼接 `View::shapes` |
-| 单测苹果双层 UI 门禁 | `lg::assert_apple_ui` / `lg::audit_glass` / `lg::assert_no_nested_glass` / `lg::count_liquid_glass` | 严禁肉眼检查代替自动门禁 |
+| 单测苹果双层 UI 门禁 | `lg::assert_apple_ui` / `lg::apple_audit_policy` / `lg::audit_glass` / `lg::assert_no_nested_glass` / `lg::count_liquid_glass` | 严禁肉眼检查代替自动门禁 |
 | 纵向/横向可滚动区域 | `ui::scroll_box` / `ui::scroll_row` / `kit::scroll_area` | 严禁在已有兄弟节点的容器上直接 `.scrolls(...)` 或遗漏 Flex 祖先 `.fill()` / `min_height(0)` |
 
 ---
@@ -219,9 +219,9 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 
 ## 六、审计门禁（Audit Gates）
 
-### `lg::assert_apple_ui`、`lg::audit_glass`、`lg::assert_no_nested_glass` & `lg::count_liquid_glass`
+### `lg::assert_apple_ui`、`lg::apple_audit_policy`、`lg::audit_glass`、`lg::assert_no_nested_glass` & `lg::count_liquid_glass`
 - **`lg::audit_glass(t, label~="scene", max_glass_coverage~=0.45, allow_large_overlay~=false)`**：同时检测 Law 2 玻璃重叠/嵌套、Law 1 内容层滥用液态玻璃（总面积 > 45% 或单块 > 65%w × 55%h）与 `t.unasked_faults()`。
-- **`lg::assert_apple_ui(t, label~="scene", max_glass_coverage~=0.45, allow_large_overlay~=false)`**：一站式校验 `assert_no_nested_glass` + `t.assert_scrollable()` + `t.assert_ui_craft()`（含圆角径向净空门禁 `t.corner_clearance_faults()`：容器 `radius >= 14pt` 时，文字与内嵌直角子盒距圆角弧须保留 `>= 4pt` 净空；对自带 `padding` 的插槽如 `liquid_sheet_node`/`liquid_drawer_node` 的 `body(b)`，文字应放进子盒 `b.box(fn(t) { t.words(...) })`，因 `View::words` 直接挂在容器节点自身时不计入该节点自身 `padding`）。
+- **`lg::assert_apple_ui(t, label~="scene", max_glass_coverage~=0.45, allow_large_overlay~=false)`**：一站式校验 `assert_no_nested_glass` + `t.assert_scrollable()` + `t.assert_audit_with(lg::apple_audit_policy())`。`lg::apple_audit_policy()` = 风格无关的 `ui::AuditPolicy::default()`（即 `t.assert_ui_craft()`）+ 同心圆角（`with_concentric_corners()`，`t.corner_faults()`）：同心圆角是苹果风格的设计语言规则，只由 `lg` 门禁打开，其它风格库跑 `t.assert_ui_craft()` 或自己的 `ui::AuditPolicy`。`t.assert_ui_craft()` 含圆角径向净空门禁 `t.corner_clearance_faults()`：容器 `radius >= 14pt` 时，文字与内嵌直角子盒距圆角弧须保留 `>= 4pt` 净空；对自带 `padding` 的插槽如 `liquid_sheet_node`/`liquid_drawer_node` 的 `body(b)`，文字应放进子盒 `b.box(fn(t) { t.words(...) })`，因 `View::words` 直接挂在容器节点自身时不计入该节点自身 `padding`。
 ```pion
 lg::assert_apple_ui(t, label="main_screen")
 ```

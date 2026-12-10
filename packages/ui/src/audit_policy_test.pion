@@ -127,3 +127,40 @@ test "AuditPolicy composes default, strict, custom shadow_clip, and library-leve
   ap_assert(t3.a11y_faults().is_empty(), "clear_on_press must sync a11y mirror with zero faults")
   t3.dispose()
 }
+
+// A card (r=16, pad=8) holding a rounded box (r=14) that is not concentric with it (r <= 16 - 8 + 1.5).
+fn ap_off_concentric_tree() -> Tester {
+  Tester::tree(fn(root : view::View) {
+    root.box(fn(card : view::View) {
+      card.width(200.0).height(120.0).pad(8.0).radius(16.0).ground(rgba(30, 30, 36, 255))
+      card.box(fn(inner : view::View) {
+        inner.width(120.0).height(48.0).radius(14.0).ground(rgba(60, 64, 76, 255))
+      })
+    })
+  })
+}
+
+test "concentric corners are an opt-in design-language gate, off in the style-agnostic default and strict policies" {
+  let base = AuditPolicy::default()
+  let apple = base.with_concentric_corners()
+  let t = ap_off_concentric_tree()
+  t.frame()
+  let corners = t.corner_faults()
+  ap_assert(!corners.is_empty(), "off-concentric inner box must trip corner_faults (got 0)")
+  let craft = t.ui_craft_audit()
+  ap_assert(craft.is_empty(), "style-agnostic ui_craft_audit must not hold concentric corners, got \{craft.length()}")
+  t.assert_ui_craft(label="off-concentric")
+  ap_assert(t.audit_with(AuditPolicy::strict()).is_empty(), "strict policy must not hold concentric corners")
+  let opted = t.audit_with(apple)
+  ap_assert(opted.length() == corners.length(), "with_concentric_corners must report exactly the \{corners.length()} corner faults, got \{opted.length()}")
+  let mut i = 0
+  while i < corners.length() {
+    ap_assert(opted[i] == corners[i], "with_concentric_corners fault \{i} must be corner_faults()[\{i}]")
+    i += 1
+  }
+  t.dispose()
+
+  ap_assert(!base.corner && !AuditPolicy::strict().corner, "default and strict leave concentric corners off")
+  ap_assert(apple.corner && !base.corner, "with_concentric_corners turns the gate on without mutating base")
+  ap_assert(apple.corner_clearance && apple.room && apple.scroll, "with_concentric_corners keeps every other default gate")
+}

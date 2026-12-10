@@ -194,6 +194,8 @@ pub fn Tester::effect_in_view_faults(self : Tester) -> Array[String] {
 
 ///|
 /// Lightweight audit of the current frame with zero extra frames drawn (skips unasked_faults and contrast_faults).
+/// It includes concentric corners (`corner_faults`), a design-language rule of the Apple-style `lg`; non-Apple style
+/// libraries run `assert_ui_craft()` or their own `AuditPolicy` instead.
 pub fn Tester::light_audit(self : Tester) -> Array[String] {
   collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(self.tree_room_faults(), self.squeeze_faults()), self.corner_faults()), self.first_line_faults()), self.unseen_press_faults()), self.fixed_outgrown()), self.unnamed_press_faults()), self.untracked_read_faults()), self.scroll_each_faults()), self.effect_in_view_faults()), self.fanout_faults()), self.hold_faults()), self.waterfall_faults())
 
@@ -212,6 +214,8 @@ fn Tester::assert_clean_said(self : Tester, loc~ : String = "") -> Option[String
 
 ///|
 /// Assert that `light_audit()` reports no faults on the current frame.
+/// Like `light_audit()` it holds concentric corners (Apple-style `lg`); non-Apple style libraries use `assert_ui_craft()`
+/// or their own `AuditPolicy`.
 
 pub fn Tester::assert_clean(self : Tester, loc~ : String = "") -> Unit {
   match self.assert_clean_said(loc=loc) {

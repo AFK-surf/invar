@@ -80,7 +80,9 @@ test "gate 1b: corner_clearance_faults catches cramped large-radius popover text
   let bad_fs = t_cramped.corner_clearance_faults()
   debug_assert(bad_fs.length() > 0, "cramped R=24pt pad=6pt popover must trigger corner_clearance_faults")
   debug_assert(bad_fs[0].starts_with("corner_clearance:"), "fault must carry corner_clearance: prefix")
-  let disabled = t_cramped.audit_with(AuditPolicy::{ ..AuditPolicy::default(), corner_clearance: false, corner: false })
+  // The default policy leaves concentric corners off (an opt-in design-language rule), so dropping
+  // corner_clearance alone leaves nothing to report.
+  let disabled = t_cramped.audit_with(AuditPolicy::{ ..AuditPolicy::default(), corner_clearance: false })
   debug_assert(disabled.is_empty(), "disabling corner_clearance suppresses the gate")
   t_cramped.dispose()
 
