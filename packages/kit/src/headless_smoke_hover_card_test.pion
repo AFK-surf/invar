@@ -1,0 +1,187 @@
+// HoverCard's pointer paths where neither its trigger nor its card takes a press of its own (a name, a link's words, a
+// card of words): hover opens it, the pointer crossing onto the card keeps it, a press on the card's ground keeps it;
+// and a trigger that takes a press keeps it while hover opens its card.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+test "kit_headless_hover_card_a_trigger_that_takes_no_press_opens_its_card_on_hover" {
+  let open = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    let hc = headless::HoverCard::new(fn() { open.get() }, fn(on) { open.set(on) })
+    root.box(fn(trig : view::View) {
+      trig.width(80.0).height(24.0).says(Some(view::said(view::Role::Link, label="@ada")))
+      hc.trigger(trig)
+    })
+    root.show(fn() { hc.open() }, fn(slot) {
+      hc.card(slot, fn() { "Ada card" }, fn(c) { c.width(160.0).height(80.0) })
+    })
+  })
+  t.move_to(40.0, 12.0)
+  t.run_for(1000.0)
+  sm_assert(open.get(), "hover card opens 1000ms after the pointer came onto its trigger (open_delay_ms 300)")
+}
+
+test "kit_headless_hover_card_the_pointer_crossing_onto_a_card_that_takes_no_press_keeps_it_open" {
+  let open = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    let hc = headless::HoverCard::new(fn() { open.get() }, fn(on) { open.set(on) })
+    root.box(fn(trig : view::View) {
+      trig.width(80.0).height(24.0).says(Some(view::said(view::Role::Link, label="@ada")))
+      hc.trigger(trig)
+    })
+    root.show(fn() { hc.open() }, fn(slot) {
+      hc.card(slot, fn() { "Ada card" }, fn(c) { c.width(160.0).height(80.0) })
+    })
+  })
+  t.move_to(40.0, 12.0)
+  t.run_for(400.0)
+  sm_assert(open.get(), "open over the trigger")
+  // the card stands below the trigger: (0..160, 24..104)
+  t.move_to(40.0, 60.0)
+  t.run_for(400.0)
+  sm_assert(open.get(), "the pointer on the card (no press of its own) keeps it open")
+}
+
+test "kit_headless_hover_card_a_press_inside_the_card_on_its_ground_keeps_it_open" {
+  let open = signals::signal(false)
+  let follows = signals::ref_new(0)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    let hc = headless::HoverCard::new(fn() { open.get() }, fn(on) { open.set(on) })
+    root.box(fn(trig : view::View) {
+      trig.width(80.0).height(24.0).says(Some(view::said(view::Role::Link, label="@ada")))
+      hc.trigger(trig)
+    })
+    root.show(fn() { hc.open() }, fn(slot) {
+      hc.card(slot, fn() { "Ada card" }, fn(c) {
+        c.width(160.0).height(80.0)
+        c.box(fn(b : view::View) { b.width(60.0).height(24.0).presses(true).on_press(fn() { follows.v += 1 }).says(Some(view::said(view::Role::Button, label="Follow"))) })
+      })
+    })
+  })
+  t.move_to(40.0, 12.0)
+  t.run_for(400.0)
+  sm_assert(open.get(), "open over the trigger")
+  t.move_to(120.0, 80.0)
+  t.run_for(300.0)
+  sm_assert(open.get(), "open with the pointer on the card")
+  // a press on Follow (takes a press) keeps it: (0..60, 24..48)
+  t.click(view::Role::Button, label="Follow")
+  t.run_for(300.0)
+  sm_assert(open.get() && follows.v == 1, "click on Follow in the card keeps it open")
+  // a press on the card's ground, where nothing takes a press: (120, 80)
+  t.move_to(120.0, 80.0)
+  t.press_at(120.0, 80.0)
+  sm_assert(open.get(), "press going down on the card's ground keeps it open")
+  t.release(120.0, 80.0)
+  t.run_for(300.0)
+  sm_assert(open.get(), "still open after the press on its ground is let go")
+}
+
+test "kit_headless_hover_card_a_trigger_that_takes_a_press_keeps_its_press_while_hover_opens_its_card" {
+  let open = signals::signal(false)
+  let presses = signals::ref_new(0)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    let hc = headless::HoverCard::new(fn() { open.get() }, fn(on) { open.set(on) })
+    root.box(fn(trig : view::View) {
+      trig.width(80.0).height(24.0).presses(true).on_press(fn() { presses.v += 1 }).says(Some(view::said(view::Role::Link, label="@ada")))
+      hc.trigger(trig)
+    })
+    root.show(fn() { hc.open() }, fn(slot) {
+      hc.card(slot, fn() { "Ada card" }, fn(c) { c.width(160.0).height(80.0) })
+    })
+  })
+  t.move_to(40.0, 12.0)
+  t.run_for(400.0)
+  sm_assert(open.get(), "hover opens the card of a pressable trigger")
+  t.tap(40.0, 12.0)
+  sm_assert(presses.v == 1, "the trigger still takes its press, got \{presses.v}")
+  t.run_for(400.0)
+  sm_assert(open.get(), "a press on a trigger that takes one keeps its card open")
+}
+
+test "kit_headless_hover_card_a_press_on_a_trigger_that_takes_no_press_keeps_its_card_open" {
+  let open = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    let hc = headless::HoverCard::new(fn() { open.get() }, fn(on) { open.set(on) })
+    root.box(fn(trig : view::View) {
+      trig.width(80.0).height(24.0).says(Some(view::said(view::Role::Link, label="@ada")))
+      hc.trigger(trig)
+    })
+    root.show(fn() { hc.open() }, fn(slot) {
+      hc.card(slot, fn() { "Ada card" }, fn(c) { c.width(160.0).height(80.0) })
+    })
+  })
+  t.move_to(40.0, 12.0)
+  t.run_for(400.0)
+  sm_assert(open.get(), "open over the trigger")
+  t.tap(40.0, 12.0)
+  sm_assert(open.get(), "a press on the trigger (no press of its own) is not one outside the card")
+  t.run_for(1000.0)
+  sm_assert(open.get(), "still open with the pointer resting on the trigger")
+}
+
+test "kit_headless_hover_card_a_press_on_a_kept_node_that_takes_no_press_keeps_it_open" {
+  let open = signals::signal(false)
+  let kept : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    let hc = headless::HoverCard::new(fn() { open.get() }, fn(on) { open.set(on) }, keeps=fn() {
+      match kept.v {
+        Some(k) => [k]
+        None => []
+      }
+    })
+    root.box(fn(trig : view::View) {
+      trig.width(80.0).height(24.0).says(Some(view::said(view::Role::Link, label="@ada")))
+      hc.trigger(trig)
+    })
+    // a bar far from the trigger and the card, kept: (300..380, 300..340)
+    root.box(fn(k : view::View) {
+      k.over(true).over_at((Some(300.0), Some(300.0), None, None)).width(80.0).height(40.0)
+      kept.v = Some(k)
+    })
+    root.show(fn() { hc.open() }, fn(slot) {
+      hc.card(slot, fn() { "Ada card" }, fn(c) { c.width(160.0).height(80.0) })
+    })
+  })
+  t.move_to(40.0, 12.0)
+  t.run_for(400.0)
+  sm_assert(open.get(), "open over the trigger")
+  t.press_at(340.0, 320.0)
+  sm_assert(open.get(), "a press on a kept node (no press of its own) is not one outside the card")
+  t.release(340.0, 320.0)
+  t.press_at(200.0, 380.0)
+  sm_assert(!open.get(), "a press elsewhere closes it")
+  t.release(200.0, 380.0)
+}
+
+test "kit_headless_hover_card_the_pointer_on_a_yielded_node_that_takes_no_press_opens_nothing" {
+  let open = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    let hc = headless::HoverCard::new(fn() { open.get() }, fn(on) { open.set(on) })
+    root.box(fn(trig : view::View) {
+      trig.width(160.0).height(24.0).row(true).says(Some(view::said(view::Role::Link, label="@ada")))
+      // an inner part the trigger yields to, taking no press of its own: (80..160, 0..24)
+      let inner = trig.box(fn(i : view::View) { i.over(true).over_at((Some(80.0), Some(0.0), None, None)).width(80.0).height(24.0) })
+      hc.trigger(trig, yields_to=inner)
+    })
+    root.show(fn() { hc.open() }, fn(slot) {
+      hc.card(slot, fn() { "Ada card" }, fn(c) { c.width(160.0).height(80.0) })
+    })
+  })
+  t.move_to(120.0, 12.0)
+  t.run_for(1000.0)
+  sm_assert(!open.get(), "the pointer on the yielded part opens no card")
+  t.move_to(40.0, 12.0)
+  t.run_for(1000.0)
+  sm_assert(open.get(), "the pointer on the rest of the trigger opens it")
+}

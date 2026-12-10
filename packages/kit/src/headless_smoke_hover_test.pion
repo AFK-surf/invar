@@ -1,0 +1,200 @@
+// Smoke tests of the main pointer / keyboard / disabled / focus paths of HoverCard, TooltipGroup, hover_reveal and
+// toaster, mounted in `ui::Tester`.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn sm_without(a : Array[String], id : String) -> Array[String] {
+  let out : Array[String] = []
+  for x in a {
+    if x != id {
+      out.push(x)
+    }
+  }
+  out
+}
+
+fn sm_opt_int_same(a : Option[Int], b : Option[Int]) -> Bool {
+  a == b
+}
+
+test "kit_headless_hover_card_hover_opens_after_delay_bridge_to_card_keeps_it_leaving_closes_tab_opens_escape" {
+  let open = signals::signal(false)
+  let off = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    let hc = headless::HoverCard::new(fn() { open.get() }, fn(on) { open.set(on) })
+    root.box(fn(trig : view::View) {
+      trig.width(80.0).height(24.0).focusable(true).says(Some(view::said(view::Role::Link, label="@ada")))
+      hc.trigger(trig, disabled=fn() { off.get() })
+    })
+    root.show(fn() { hc.open() }, fn(slot) {
+      hc.card(slot, fn() { "Ada card" }, fn(c) { c.width(160.0).height(80.0) })
+    })
+    root.box(fn(b : view::View) { b.over_at((Some(300.0), Some(300.0), None, None)).width(40.0).height(20.0).focusable(true).says(Some(view::said(view::Role::Button, label="after"))) })
+  })
+  // trigger at (0..80, 0..24); card below at (0..160, 24..104)
+  t.move_to(40.0, 12.0)
+  t.run_for(200.0)
+  sm_assert(!open.get(), "not open 200ms after hover")
+  t.run_for(150.0)
+  sm_assert(open.get(), "open after 300ms")
+  sm_assert(t.query(view::Role::Group, label="Ada card") is Some(_), "card said")
+  t.move_to(40.0, 60.0)
+  t.run_for(400.0)
+  sm_assert(open.get(), "pointer on the card keeps it open")
+  t.move_to(350.0, 350.0)
+  t.run_for(100.0)
+  sm_assert(open.get(), "still open 100ms after leaving")
+  t.run_for(100.0)
+  sm_assert(!open.get(), "closed 150ms after leaving both")
+  // keyboard
+  t.tab()
+  sm_assert(open.get(), "Tab onto the trigger opens at once")
+  t.key(ui::key_escape)
+  sm_assert(!open.get(), "Escape closes")
+  t.tab()
+  sm_assert(sm_focused_label(t) == "after", "Tab on after, got " + sm_focused_label(t))
+  t.tab(back=true)
+  sm_assert(open.get(), "Tab back onto trigger opens again")
+  t.tab()
+  sm_assert(!open.get(), "focus leaving closes at once")
+  // disabled
+  off.set(true)
+  t.draw()
+  t.move_to(40.0, 12.0)
+  t.run_for(500.0)
+  sm_assert(!open.get(), "disabled: hover opens nothing")
+}
+
+test "kit_headless_tooltip_hover_opens_after_delay_neighbour_opens_at_once_press_closes_tab_opens_escape_clos" {
+  let shown : signals::Signal[Option[Int]] = signals::signal_by(None, same=sm_opt_int_same)
+  let off = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(300.0)
+    root.keymap(view::Keymap::new(headless::tooltip_keys))
+    let g = headless::TooltipGroup::new(fn() { shown.get() }, fn(k) { shown.set(k) })
+    root.box(fn(bar : view::View) {
+      bar.row(true)
+      for i in [1, 2] {
+        bar.box(fn(b : view::View) {
+          b.width(40.0).height(40.0).focusable(true).presses(true).on_press(fn() { () }).says(Some(view::said(view::Role::Button, label="Tool \{i}")))
+          g.trigger(b, i, disabled=if i == 2 { fn() { off.get() } } else { fn() { false } })
+        })
+      }
+      bar.box(fn(b : view::View) { b.width(40.0).height(40.0).focusable(true).says(Some(view::said(view::Role::Button, label="Plain"))) })
+    })
+    root.show(fn() { shown.get() is Some(_) }, fn(slot) {
+      headless::tooltip_bubble(slot, fn() { "Tip" }, fn(tip) { tip.width(60.0).height(20.0) })
+    })
+  })
+  t.move_to(20.0, 20.0)
+  t.run_for(300.0)
+  sm_assert(shown.get() is None, "no tip 300ms after hover")
+  t.run_for(150.0)
+  sm_assert(shown.get() == Some(1), "tip 1 after 400ms")
+  sm_assert(t.query(view::Role::Tooltip, label="Tip") is Some(_), "tooltip said")
+  t.move_to(60.0, 20.0)
+  sm_assert(shown.get() == Some(2), "neighbour's tip at once (warm)")
+  t.press_at(60.0, 20.0)
+  sm_assert(shown.get() is None, "press going down closes")
+  t.release(60.0, 20.0)
+  t.move_to(300.0, 250.0)
+  t.run_for(1000.0)
+  // keyboard
+  t.tab()
+  sm_assert(shown.get() == Some(1), "Tab onto Tool 1 opens its tip at once")
+  t.key(ui::key_escape)
+  sm_assert(shown.get() is None, "Escape closes")
+  t.tab()
+  sm_assert(shown.get() == Some(2), "Tab on to Tool 2 opens its tip")
+  t.tab()
+  sm_assert(shown.get() is None, "focus leaving closes")
+  // disabled
+  off.set(true)
+  t.draw()
+  t.move_to(60.0, 20.0)
+  t.run_for(800.0)
+  sm_assert(shown.get() is None, "disabled trigger opens no tip")
+}
+
+test "kit_headless_hover_reveal_action_shows_and_takes_taps_only_while_hovered_tab_reaches_it_and_shows_it" {
+  let presses = signals::ref_new(0)
+  let row_presses = signals::ref_new(0)
+  let shown_now = signals::ref_new(fn() { false })
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(row : view::View) {
+      row.width(300.0).height(40.0).row(true).presses(true).on_press(fn() { row_presses.v += 1 }).says(Some(view::said(view::Role::Button, label="Row")))
+      row.box(fn(sp : view::View) { sp.width(200.0).height(40.0) })
+      let act = row.box(fn(a : view::View) {
+        a.width(40.0).height(40.0).presses(true).focusable(true).on_press(fn() { presses.v += 1 }).says(Some(view::said(view::Role::Button, label="Remove")))
+
+      })
+      let hr = headless::hover_reveal(row, act)
+      shown_now.v = fn() { hr.shown() }
+    })
+  })
+  sm_assert(!signals::untracked(shown_now.v), "hidden at rest")
+  // a finger's tap where the hidden action is lands on the row
+  t.host_says_finger(Some(true))
+  t.tap(220.0, 20.0)
+  sm_assert(presses.v == 0, "tap on hidden action does not press it")
+  sm_assert(row_presses.v == 1, "tap on hidden action presses the row, got \{row_presses.v}")
+  t.host_says_finger(Some(false))
+  t.move_to(100.0, 20.0)
+  sm_assert(signals::untracked(shown_now.v), "shown while pointer over the row")
+  t.tap(220.0, 20.0)
+  sm_assert(presses.v == 1, "click on shown action presses it, got \{presses.v}")
+  t.move_to(390.0, 290.0)
+  sm_assert(!signals::untracked(shown_now.v), "hidden after pointer leaves")
+  t.tab()
+  t.tab()
+  sm_assert(sm_focused_label(t) == "Remove", "Tab reaches hidden action, got " + sm_focused_label(t))
+  sm_assert(signals::untracked(shown_now.v), "focus shown on it shows it")
+  t.key(ui::key_enter)
+  sm_assert(presses.v == 2, "Enter presses it, got \{presses.v}")
+}
+
+test "kit_headless_toaster_action_tap_acts_once_and_goes_time_out_goes_hover_holds_the_time_tab_to_action" {
+  let toasts : signals::Signal[Array[String]] = signals::signal_by(["a", "b"], same=fn(_x, _y) { false })
+  let acted : Array[String] = []
+  let gone : Array[String] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    headless::toaster(root, fn() { toasts.get() }, fn(s) { s }, fn(s) { ("Saved " + s, "") }, fn(_) { 1000.0 }, fn(r) { r.width(300.0) }, fn(b, item) {
+      b.width(300.0).height(50.0).row(true)
+      b.box(fn(sp : view::View) { sp.width(200.0).height(50.0) })
+      b.box(fn(a : view::View) {
+        a.width(60.0).height(30.0)
+        let id = signals::untracked(fn() { item.toast() })
+        item.action(a, fn() { "Undo " + id })
+      })
+    }, fn(id) { acted.push(id); toasts.set(sm_without(toasts.untracked(), id)) }, fn(id) { gone.push(id); toasts.set(sm_without(toasts.untracked(), id)) }, key="smoke")
+
+  })
+  sm_assert(t.query(view::Role::Status, label="Saved a") is Some(_), "toast a said")
+  t.click(view::Role::Button, label="Undo a")
+  sm_assert(acted == ["a"], "tap Undo a acts once, got " + acted.join(","))
+  sm_assert(t.query(view::Role::Button, label="Undo a") is None, "a's action is gone: no second tap to take")
+  sm_assert(acted == ["a"], "acted once")
+  // hover holds the time of all
+  let (bx, by, _, bh) = t.get(view::Role::Status, label="Saved b").rect
+  t.move_to(bx + 20.0, by + bh / 2.0)
+  t.run_for(1500.0)
+  sm_assert(gone.length() == 0, "hover holds the time")
+  t.move_to(390.0, 390.0)
+  t.run_for(1100.0)
+  sm_assert(gone == ["b"], "b goes by itself once the pointer leaves, got " + gone.join(","))
+  // keyboard: a new toast, Tab to its action, Enter
+  toasts.set(["c"])
+  t.draw()
+  t.tab()
+  sm_assert(sm_focused_label(t) == "Undo c", "Tab on Undo c, got " + sm_focused_label(t))
+  t.run_for(1500.0)
+  sm_assert(gone.length() == 1, "focus on action holds the time")
+  t.key(ui::key_enter)
+  sm_assert(acted == ["a", "c"], "Enter acts on c, got " + acted.join(","))
+}

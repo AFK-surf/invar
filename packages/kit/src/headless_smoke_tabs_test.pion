@@ -1,0 +1,94 @@
+// Smoke tests of the main pointer / keyboard / disabled / focus paths of Tabs and Accordion, mounted in `ui::Tester`.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn sm_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("smoke: " + msg)
+  }
+}
+
+fn sm_focused_label(t : ui::Tester) -> String {
+  match t.focused() {
+    Some(s) => s.label
+    None => "<none>"
+  }
+}
+
+test "kit_headless_tabs_pointer_keyboard_disabled_and_the_one_tab_stop" {
+  let chosen = signals::signal("a")
+  let off = signals::signal(false)
+  let picks : Array[String] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(300.0)
+    let tabs = headless::Tabs::new(fn() { chosen.get() }, fn(k) { picks.push(k); chosen.set(k) }, disabled=fn() { off.get() })
+    tabs.list(root, fn() { "Sections" }, fn(v, g) {
+      v.row(true)
+      for k in ["a", "b", "c"] {
+        g.item(v, fn() { k }, fn() { "Tab " + k }, fn(it, _) { it.width(80.0).height(32.0) })
+      }
+    })
+
+    for k in ["a", "b", "c"] {
+      tabs.panel(root, k, fn() { "Panel " + k }, fn(p, _) { p.width(200.0).height(40.0) }, fn(_) { () })
+    }
+  })
+  // pointer
+  t.click(view::Role::Tab, label="Tab b")
+  sm_assert(chosen.get() == "b", "tap on Tab b chooses b, got " + chosen.get())
+  sm_assert(t.get(view::Role::Tab, label="Tab b").selected == Some(true), "Tab b read out selected")
+  sm_assert(t.query(view::Role::TabPanel, label="Panel b") is Some(_), "panel b shown")
+  sm_assert(t.query(view::Role::TabPanel, label="Panel a") is None, "panel a hidden")
+  // keyboard (auto activation): a tap does not take the keyboard's focus here, so Tab in first; one Tab stop: from
+  // outside, Tab lands on the chosen tab
+  sm_assert(sm_focused_label(t) == "<none>" || sm_focused_label(t) == "Tab b", "focus after tap: " + sm_focused_label(t))
+  if sm_focused_label(t) == "<none>" {
+    t.tab()
+  }
+  sm_assert(sm_focused_label(t) == "Tab b", "Tab lands on chosen Tab b, got " + sm_focused_label(t))
+  t.key(ui::key_code_right)
+  sm_assert(chosen.get() == "c", "→ from b chooses c, got " + chosen.get())
+  t.key(ui::key_code_home)
+  sm_assert(chosen.get() == "a", "Home chooses a, got " + chosen.get())
+  t.key(ui::key_code_end)
+  sm_assert(chosen.get() == "c", "End chooses c, got " + chosen.get())
+  t.key(ui::key_code_right)
+  sm_assert(chosen.get() == "a", "→ wraps from c to a, got " + chosen.get())
+  sm_assert(sm_focused_label(t) == "Tab a", "focus follows to Tab a, got " + sm_focused_label(t))
+  chosen.set("b")
+  t.draw()
+  let n = picks.length()
+  // disabled
+  off.set(true)
+  t.draw()
+  t.click(view::Role::Tab, label="Tab c")
+  sm_assert(chosen.get() == "b", "disabled: tap does not choose, got " + chosen.get())
+  t.key(ui::key_code_right)
+  sm_assert(chosen.get() == "b" && picks.length() == n, "disabled: keys do not choose")
+}
+
+test "kit_headless_tabs_tab_stops_once_on_the_chosen_tab" {
+  let chosen = signals::signal("b")
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(b : view::View) { b.width(40.0).height(20.0).focusable(true).says(Some(view::said(view::Role::Button, label="before"))) })
+    let tabs = headless::Tabs::new(fn() { chosen.get() }, fn(k) { chosen.set(k) })
+    tabs.list(root, fn() { "Sections" }, fn(v, g) {
+      v.row(true)
+      for k in ["a", "b", "c"] {
+        g.item(v, fn() { k }, fn() { "Tab " + k }, fn(it, _) { it.width(80.0).height(32.0) })
+      }
+    })
+
+    root.box(fn(b : view::View) { b.width(40.0).height(20.0).focusable(true).says(Some(view::said(view::Role::Button, label="after"))) })
+  })
+  t.tab()
+  sm_assert(sm_focused_label(t) == "before", "first Tab on before, got " + sm_focused_label(t))
+  t.tab()
+  sm_assert(sm_focused_label(t) == "Tab b", "second Tab on the chosen tab, got " + sm_focused_label(t))
+  t.tab()
+  sm_assert(sm_focused_label(t) == "after", "third Tab leaves the list, got " + sm_focused_label(t))
+}

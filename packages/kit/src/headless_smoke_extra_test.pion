@@ -1,0 +1,102 @@
+// Smoke tests of headless components with no styled user in the repository besides the ones asked for: InlineEdit,
+// Reorder (keyboard; its pointer drag is its caller's to wire) and choice, mounted in `ui::Tester`.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+test "kit_headless_inline_edit_tap_preview_edits_enter_commits_and_returns_focus_escape_cancels_outside_press" {
+  let text = signals::signal("Title")
+  let commits : Array[String] = []
+  let off = signals::signal(false)
+  let ie = headless::InlineEdit::new(fn() { text.get() }, fn(s) { commits.push(s); text.set(s) }, disabled=fn() { off.get() }, submit_on_blur=true, commit_on_outside_press=true)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(p : view::View) {
+      p.width(120.0).height(24.0).says(Some(view::said(view::Role::Button, label="Edit title")))
+      ie.preview(p)
+    })
+    root.show(fn() { ie.editing() }, fn(slot) {
+      slot.box(fn(e : view::View) {
+        e.width(120.0).height(24.0).says(Some(view::said(view::Role::TextField, label="Title field")))
+        ie.editor(e)
+      })
+    })
+  })
+  t.click(view::Role::Button, label="Edit title")
+  sm_assert(ie.editing(), "tap preview starts editing")
+  t.run_for(32.0)
+  sm_assert(sm_focused_label(t) == "Title field", "editor takes the focus, got " + sm_focused_label(t))
+  ie.set_draft("New")
+  t.key(ui::key_enter)
+  sm_assert(!ie.editing() && commits == ["New"], "Enter commits")
+  t.run_for(32.0)
+  sm_assert(sm_focused_label(t) == "Edit title", "focus back on preview, got " + sm_focused_label(t))
+  t.key(ui::key_enter)
+  sm_assert(ie.editing(), "Enter on preview starts editing")
+  t.run_for(32.0)
+  ie.set_draft("Other")
+  t.key(ui::key_escape)
+  sm_assert(!ie.editing() && commits == ["New"] && text.get() == "New", "Escape cancels")
+  t.click(view::Role::Button, label="Edit title")
+  t.run_for(32.0)
+  ie.set_draft("Outside")
+  t.tap(390.0, 290.0)
+  sm_assert(!ie.editing() && commits == ["New", "Outside"], "outside press commits (submit_on_blur), got " + commits.join(","))
+  off.set(true)
+  t.draw()
+  t.click(view::Role::Button, label="Edit title")
+  sm_assert(!ie.editing(), "disabled: tap does not edit")
+}
+
+test "kit_headless_reorder_space_grabs_arrows_move_enter_commits_escape_cancels_keyboard_no_built_in_pointer" {
+  let items : signals::Signal[Array[String]] = signals::signal_by(["a", "b", "c"], same=fn(_x, _y) { false })
+  let moves : Array[(String, Int, Int)] = []
+  let ro = headless::Reorder::new(fn() { items.get() }, fn(k, from, to) { moves.push((k, from, to)); items.set(headless::reorder_apply(items.untracked(), from, to)) }, axis=headless::GroupAxis::Vertical)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(300.0).height(300.0)
+    for k in ["a", "b", "c"] {
+      root.box(fn(r : view::View) {
+        r.width(100.0).height(30.0).says(Some(view::said(view::Role::ListItem, label="Item " + k)))
+        ro.item(r, k)
+      })
+    }
+  })
+  t.tab()
+  sm_assert(sm_focused_label(t) == "Item a", "Tab on Item a, got " + sm_focused_label(t))
+  t.key(ui::key_space)
+  sm_assert(ro.active() is Some(_), "Space grabs")
+  t.key(ui::key_code_down)
+  t.key(ui::key_code_down)
+  t.key(ui::key_enter)
+  sm_assert(moves.length() == 1 && moves[0].1 == 0 && moves[0].2 == 2, "↓↓ Enter commits a 0 -> 2")
+  sm_assert(items.get() == ["b", "c", "a"], "order b c a")
+  t.key(ui::key_space)
+  t.key(ui::key_code_up)
+  t.key(ui::key_escape)
+  sm_assert(moves.length() == 1 && ro.active() is None, "Escape cancels")
+  // the item takes a drag of no kind by itself: a drag over it moves nothing
+  t.drag(50.0, 15.0, 50.0, 80.0)
+  sm_assert(moves.length() == 1 && ro.active() is None, "pointer drag on an item does nothing without caller wiring")
+}
+
+test "kit_headless_choice_tap_and_enter_space_choose_disabled" {
+  let chosen = signals::signal("")
+  let off = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(300.0).height(200.0)
+    for k in ["x", "y"] {
+      headless::choice(root, headless::ChoiceKind::Radio, fn() { "Opt " + k }, fn() { chosen.get() == k }, fn(_) { chosen.set(k) }, fn(v, _) { v.width(80.0).height(24.0) }, disabled=fn() { off.get() })
+    }
+  })
+  t.click(view::Role::Radio, label="Opt y")
+  sm_assert(chosen.get() == "y", "tap chooses y")
+  t.tab()
+  t.key(ui::key_space)
+  sm_assert(chosen.get() == "x", "Space on Opt x chooses it, got " + chosen.get())
+  off.set(true)
+  t.draw()
+  t.click(view::Role::Radio, label="Opt y")
+  sm_assert(chosen.get() == "x", "disabled: no tap")
+}

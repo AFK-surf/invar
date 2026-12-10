@@ -1,0 +1,152 @@
+// Smoke tests of the main pointer / keyboard / disabled / focus paths of Accordion, ToggleGroup and RadioGroup,
+// mounted in `ui::Tester`.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+test "kit_headless_accordion_header_tap_opens_closes_arrows_home_end_move_focus_disabled_header_and_whole" {
+  let open : signals::Signal[Array[String]] = signals::signal_by([], same=fn(_a, _b) { false })
+  let off = signals::signal(false)
+  let b_off = signals::signal(false)
+  let toggles : Array[String] = []
+  let is_open = fn(k : String) { open.get().contains(k) }
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    headless::accordion(root, is_open, fn(k) {
+      toggles.push(k)
+      let cur = open.untracked()
+      if cur.contains(k) { open.set([]) } else { open.set([k]) }
+    }, fn(v, a) {
+      for k in ["a", "b", "c"] {
+        a.trigger(v, k, fn() { "Head " + k }, fn(h, _) { h.width(200.0).height(30.0) }, disabled=if k == "b" { fn() { b_off.get() } } else { fn() { false } })
+        a.panel(v, k, fn() { "Body " + k }, fn(p) { p.width(200.0).height(20.0) })
+      }
+    }, disabled=fn() { off.get() })
+
+  })
+  t.click(view::Role::Button, label="Head a")
+  sm_assert(open.get() == ["a"], "tap Head a opens a")
+  sm_assert(t.get(view::Role::Button, label="Head a").expanded == Some(true), "Head a expanded")
+  sm_assert(t.query(view::Role::Region, label="Body a") is Some(_), "Body a shown")
+  t.click(view::Role::Button, label="Head b")
+  sm_assert(open.get() == ["b"], "tap Head b opens b (single)")
+  t.click(view::Role::Button, label="Head b")
+  sm_assert(open.get() == [], "tap open Head b closes it (collapsible)")
+  // keyboard
+  t.tab()
+  sm_assert(sm_focused_label(t) == "Head a", "Tab on Head a, got " + sm_focused_label(t))
+  t.key(ui::key_code_down)
+  sm_assert(sm_focused_label(t) == "Head b", "↓ to Head b, got " + sm_focused_label(t))
+  t.key(ui::key_enter)
+  sm_assert(open.get() == ["b"], "Enter opens b")
+  t.key(ui::key_space)
+  sm_assert(open.get() == [], "Space closes b")
+  t.key(ui::key_code_end)
+  sm_assert(sm_focused_label(t) == "Head c", "End to Head c, got " + sm_focused_label(t))
+  t.key(ui::key_code_home)
+  sm_assert(sm_focused_label(t) == "Head a", "Home to Head a, got " + sm_focused_label(t))
+  t.key(ui::key_code_up)
+  sm_assert(sm_focused_label(t) == "Head c", "↑ wraps to Head c, got " + sm_focused_label(t))
+  // a disabled header: passed by, takes no tap
+  b_off.set(true)
+  t.draw()
+  t.key(ui::key_code_home)
+  t.key(ui::key_code_down)
+  sm_assert(sm_focused_label(t) == "Head c", "↓ passes disabled Head b, got " + sm_focused_label(t))
+  let n = toggles.length()
+  t.click(view::Role::Button, label="Head b")
+  sm_assert(toggles.length() == n, "disabled Head b takes no tap")
+  // the whole accordion disabled
+  off.set(true)
+  t.draw()
+  t.click(view::Role::Button, label="Head a")
+  sm_assert(toggles.length() == n, "disabled accordion takes no tap")
+  t.key(ui::key_enter)
+  sm_assert(toggles.length() == n, "disabled accordion takes no Enter")
+}
+
+test "kit_headless_toggle_group_tap_turns_roving_arrows_turn_nothing_one_tab_stop_disabled" {
+  let on : signals::Signal[String] = signals::signal("")
+  let off = signals::signal(false)
+  let turns : Array[(String, Bool)] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(b : view::View) { b.width(40.0).height(20.0).focusable(true).says(Some(view::said(view::Role::Button, label="before"))) })
+    headless::toggle_group(root, fn() { "Align" }, fn(k : String) { on.get() == k }, fn(k, to) {
+      turns.push((k, to))
+      on.set(if to { k } else { "" })
+    }, fn(v, g) {
+      v.row(true)
+      for k in ["left", "center", "right"] {
+        g.item(v, k, fn() { k }, fn(it, _) { it.width(60.0).height(30.0) })
+      }
+    }, kind=headless::ToggleGroupKind::Single, disabled=fn() { off.get() })
+
+    root.box(fn(b : view::View) { b.width(40.0).height(20.0).focusable(true).says(Some(view::said(view::Role::Button, label="after"))) })
+  })
+  t.click(view::Role::Button, label="center")
+  sm_assert(on.get() == "center", "tap center turns it on, got '" + on.get() + "'")
+  sm_assert(t.get(view::Role::Button, label="center").pressed == Some(true), "center read out pressed")
+  t.click(view::Role::Button, label="center")
+  sm_assert(on.get() == "", "tap center again turns it off")
+  t.click(view::Role::Button, label="right")
+  // keyboard: Tab in from before stops once on the group (the one on), arrows move focus only
+  t.tab()
+  sm_assert(sm_focused_label(t) == "before", "Tab 1 on before, got " + sm_focused_label(t))
+  t.tab()
+  sm_assert(sm_focused_label(t) == "right", "Tab 2 on the item on (right), got " + sm_focused_label(t))
+  let n = turns.length()
+  t.key(ui::key_code_right)
+  sm_assert(sm_focused_label(t) == "left", "→ wraps to left, got " + sm_focused_label(t))
+  t.key(ui::key_code_end)
+  sm_assert(sm_focused_label(t) == "right", "End to right, got " + sm_focused_label(t))
+  sm_assert(turns.length() == n, "arrows turn nothing")
+  t.key(ui::key_code_home)
+  t.key(ui::key_space)
+  sm_assert(on.get() == "left", "Space turns left on, got '" + on.get() + "'")
+  t.tab()
+  sm_assert(sm_focused_label(t) == "after", "Tab leaves the group in one stop, got " + sm_focused_label(t))
+  // disabled
+  off.set(true)
+  t.draw()
+  t.tab(back=true)
+  sm_assert(sm_focused_label(t) == "before", "disabled group is no Tab stop, got " + sm_focused_label(t))
+  let m = turns.length()
+  t.click(view::Role::Button, label="center")
+  sm_assert(turns.length() == m, "disabled group takes no tap")
+}
+
+test "kit_headless_radio_group_tap_checks_arrows_check_disabled_item_passed_disabled_group_inert" {
+  let chosen = signals::signal("x")
+  let off = signals::signal(false)
+  let picks : Array[String] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(300.0)
+    headless::radio_group(root, fn() { "Size" }, fn() { chosen.get() }, fn(k) { picks.push(k); chosen.set(k) }, fn(v, g) {
+      for k in ["x", "y", "z"] {
+        g.item(v, fn() { k }, fn() { "Size " + k }, fn(it, _) { it.width(100.0).height(28.0) }, disabled=if k == "y" { fn() { true } } else { fn() { false } })
+      }
+    }, axis=headless::GroupAxis::Vertical, disabled=fn() { off.get() })
+
+  })
+  t.click(view::Role::Radio, label="Size z")
+  sm_assert(chosen.get() == "z", "tap Size z checks it")
+  sm_assert(t.get(view::Role::Radio, label="Size z").check == Some(view::Check::On), "Size z read out checked")
+  let n = picks.length()
+  t.click(view::Role::Radio, label="Size y")
+  sm_assert(picks.length() == n, "disabled radio takes no tap")
+  t.tab()
+  sm_assert(sm_focused_label(t) == "Size z", "Tab on the checked radio, got " + sm_focused_label(t))
+  t.key(ui::key_code_down)
+  sm_assert(chosen.get() == "x", "↓ wraps past disabled y to x, got " + chosen.get())
+  t.key(ui::key_code_down)
+  sm_assert(chosen.get() == "z", "↓ passes disabled y to z, got " + chosen.get())
+  off.set(true)
+  t.draw()
+  let m = picks.length()
+  t.click(view::Role::Radio, label="Size x")
+  t.key(ui::key_code_down)
+  sm_assert(picks.length() == m, "disabled group takes no tap and no key")
+}

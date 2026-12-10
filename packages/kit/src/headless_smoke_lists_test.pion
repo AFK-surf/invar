@@ -1,0 +1,240 @@
+// Smoke tests of the main pointer / keyboard / disabled / focus paths of Listbox, Tree, Combobox (+ cmdk rows) and
+// Table, mounted in `ui::Tester`.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn sm_opt_str_same(a : Option[String], b : Option[String]) -> Bool {
+  a == b
+}
+
+test "kit_headless_listbox_tap_selects_arrows_rove_enter_space_select_typeahead_disabled" {
+  let sel = signals::signal("")
+  let off = signals::signal(false)
+  let picks : Array[String] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    headless::listbox(root, fn() { "Fruit" }, fn(k : String) { sel.get() == k }, fn(k) { picks.push(k); sel.set(k) }, fn(v, lb) {
+      for k in ["apple", "banana", "cherry", "date"] {
+        lb.option(v, k, fn() { k }, fn(o, _) { o.width(120.0).height(24.0) }, disabled=if k == "cherry" { fn() { true } } else { fn() { false } })
+      }
+    }, disabled=fn() { off.get() })
+
+  })
+  t.click(view::Role::Option, label="banana")
+  sm_assert(sel.get() == "banana", "tap banana selects it, got '" + sel.get() + "'")
+  sm_assert(t.get(view::Role::Option, label="banana").selected == Some(true), "banana read out selected")
+  let n = picks.length()
+  t.click(view::Role::Option, label="cherry")
+  sm_assert(picks.length() == n, "disabled cherry takes no tap")
+  t.tab()
+  sm_assert(sm_focused_label(t) == "banana", "Tab on selected banana, got " + sm_focused_label(t))
+  t.key(ui::key_code_down)
+  sm_assert(sm_focused_label(t) == "date", "↓ passes disabled cherry to date, got " + sm_focused_label(t))
+  t.key(ui::key_enter)
+  sm_assert(sel.get() == "date", "Enter selects date, got '" + sel.get() + "'")
+  t.key(ui::key_code_home)
+  sm_assert(sm_focused_label(t) == "apple", "Home to apple, got " + sm_focused_label(t))
+  t.key(ui::key_space)
+  sm_assert(sel.get() == "apple", "Space selects apple, got '" + sel.get() + "'")
+  t.key(1000 + 'd'.to_int())
+  sm_assert(sm_focused_label(t) == "date", "typeahead d to date, got " + sm_focused_label(t))
+  off.set(true)
+  t.draw()
+  let m = picks.length()
+  t.click(view::Role::Option, label="banana")
+  t.key(ui::key_enter)
+  sm_assert(picks.length() == m, "disabled list takes no tap and no Enter")
+}
+
+test "kit_headless_tree_tap_selects_expands_descends_collapses_ascends_focus_back_to_parent_on_collapse" {
+  let sel = signals::signal("")
+  let exp : signals::Signal[Array[String]] = signals::signal_by([], same=fn(_a, _b) { false })
+  let off = signals::signal(false)
+  let picks : Array[String] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    headless::tree(root, fn() { "Files" }, fn(k : String) { sel.get() == k }, fn(k) { picks.push(k); sel.set(k) }, fn(k) { exp.get().contains(k) }, fn(k, to) {
+      let cur : Array[String] = []
+      for x in exp.untracked() { if x != k { cur.push(x) } }
+      if to { cur.push(k) }
+      exp.set(cur)
+    }, fn(v, tr) {
+      tr.item(v, "src", fn() { "src" }, fn(o, _) { o.width(160.0).height(24.0) }, has_children=fn() { true })
+      v.show(fn() { exp.get().contains("src") }, fn(kids) {
+        tr.item(kids, "main", fn() { "main" }, fn(o, _) { o.width(160.0).height(24.0) }, parent_key="src", level=2)
+        tr.item(kids, "lib", fn() { "lib" }, fn(o, _) { o.width(160.0).height(24.0) }, parent_key="src", level=2)
+      })
+      tr.item(v, "docs", fn() { "docs" }, fn(o, _) { o.width(160.0).height(24.0) })
+    }, disabled=fn() { off.get() })
+
+  })
+  t.click(view::Role::Option, label="docs")
+  sm_assert(sel.get() == "docs", "tap docs selects it")
+  t.tab()
+  sm_assert(sm_focused_label(t) == "docs", "Tab on selected docs, got " + sm_focused_label(t))
+  t.key(ui::key_code_up)
+  sm_assert(sm_focused_label(t) == "src", "↑ to src, got " + sm_focused_label(t))
+  t.key(ui::key_code_right)
+  sm_assert(exp.get().contains("src"), "→ expands src")
+  t.key(ui::key_code_right)
+  sm_assert(sm_focused_label(t) == "main", "→ again descends to main, got " + sm_focused_label(t))
+  t.key(ui::key_code_down)
+  sm_assert(sm_focused_label(t) == "lib", "↓ to lib, got " + sm_focused_label(t))
+  t.key(ui::key_enter)
+  sm_assert(sel.get() == "lib", "Enter selects lib, got " + sel.get())
+  t.key(ui::key_code_left)
+  sm_assert(sm_focused_label(t) == "src", "← from leaf ascends to src, got " + sm_focused_label(t))
+  t.key(ui::key_code_left)
+  sm_assert(!exp.get().contains("src"), "← collapses src")
+  t.key(ui::key_code_end)
+  sm_assert(sm_focused_label(t) == "docs", "End to docs, got " + sm_focused_label(t))
+  // a tap on a child after expanding, then collapse by the caller: focus back on the parent
+  exp.set(["src"])
+  t.draw()
+  t.key(ui::key_code_home)
+  t.key(ui::key_code_down)
+  sm_assert(sm_focused_label(t) == "main", "on main before collapse, got " + sm_focused_label(t))
+  exp.set([])
+  t.draw()
+  sm_assert(sm_focused_label(t) == "src", "collapse returns focus to src, got " + sm_focused_label(t))
+  off.set(true)
+  t.draw()
+  let m = picks.length()
+  t.click(view::Role::Option, label="docs")
+  t.key(ui::key_enter)
+  sm_assert(picks.length() == m, "disabled tree takes no tap and no Enter")
+}
+
+test "kit_headless_combobox_tap_on_an_option_chooses_disabled_option_and_whole_inert_list_focus_by_tab_with_f" {
+  let active : signals::Signal[Option[String]] = signals::signal_by(None, same=sm_opt_str_same)
+  let chosen : signals::Signal[Option[String]] = signals::signal_by(None, same=sm_opt_str_same)
+  let off = signals::signal(false)
+  let closes = signals::ref_new(0)
+  let rows = headless::cmdk_filter([headless::cmdk_item("open", "Open File", group="File"), headless::cmdk_item("new", "New Window", group="File"), headless::cmdk_item("prefs", "Settings", group="App", disabled=true), headless::cmdk_item("quit", "Quit", group="App")], "")
+  let keys = headless::cmdk_keys(rows)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    headless::combobox(root, fn() { "Commands" }, fn() { keys }, fn() { active.get() }, fn(k) { active.set(k) }, fn(k) { chosen.set(Some(k)) }, fn(v, cb) {
+      cb.listbox(v, fn(lv) {
+        for row in rows {
+          if row is headless::CmdkEntry::Item(item, _) {
+            let k = item.key
+            let label = item.label
+            cb.option(lv, fn() { k }, fn() { label }, fn(o, _) { o.width(160.0).height(24.0) })
+          }
+        }
+      })
+    }, chosen=fn() { chosen.get() }, key_disabled=fn(k) { k == "prefs" }, disabled=fn() { off.get() }, on_close=fn() { closes.v += 1 }, field=false)
+
+  })
+  t.click(view::Role::Option, label="New Window")
+  sm_assert(chosen.get() == Some("new"), "tap New Window chooses it")
+  sm_assert(active.get() == Some("new"), "tap makes it active")
+  sm_assert(t.get(view::Role::Option, label="New Window").selected == Some(true), "New Window read out selected")
+  t.click(view::Role::Option, label="Settings")
+  sm_assert(chosen.get() == Some("new"), "disabled Settings takes no tap")
+  // keyboard: with no field the list takes the focus by Tab
+  t.tab()
+  sm_assert(sm_focused_label(t) == "Commands", "Tab on the list, got " + sm_focused_label(t))
+  t.key(ui::key_code_down)
+  sm_assert(active.get() == Some("quit"), "↓ from new passes disabled prefs to quit")
+  t.key(ui::key_code_home)
+  sm_assert(active.get() == Some("open"), "Home to open")
+  t.key(ui::key_code_end)
+  sm_assert(active.get() == Some("quit"), "End to quit")
+  t.key(ui::key_space)
+  sm_assert(chosen.get() == Some("quit"), "Space chooses quit")
+  t.key(ui::key_escape)
+  sm_assert(closes.v == 1, "Escape tells on_close")
+  off.set(true)
+  t.draw()
+  t.click(view::Role::Option, label="Open File")
+  t.key(ui::key_enter)
+  sm_assert(chosen.get() == Some("quit"), "disabled combobox takes no tap and no Enter")
+}
+
+test "kit_headless_cmdk_move_by_item_and_group_wrap_keep" {
+  let rows = headless::cmdk_filter([headless::cmdk_item(1, "Open File", group="File"), headless::cmdk_item(2, "New Window", group="File"), headless::cmdk_item(3, "Settings", group="App", disabled=true), headless::cmdk_item(4, "Quit", group="App")], "")
+  sm_assert(headless::cmdk_move(rows, Some(1), headless::CmdkMove::LastItem) == Some(4), "LastItem 4")
+  sm_assert(headless::cmdk_move(rows, Some(4), headless::CmdkMove::FirstItem) == Some(1), "FirstItem 1")
+  sm_assert(headless::cmdk_move(rows, Some(4), headless::CmdkMove::NextItem, wraps=true) == Some(1), "NextItem wraps to 1")
+  sm_assert(headless::cmdk_move(rows, Some(4), headless::CmdkMove::NextItem) == Some(4), "NextItem stays without wraps")
+  sm_assert(headless::cmdk_move(rows, Some(4), headless::CmdkMove::PrevGroup) == Some(1), "PrevGroup to File's first")
+  let f = headless::cmdk_filter([headless::cmdk_item(1, "Open File"), headless::cmdk_item(2, "Quit")], "qu")
+  sm_assert(headless::cmdk_keys(f) == [2], "query qu shows Quit alone")
+}
+
+test "kit_headless_table_a_sort_header_is_said_with_its_direction_but_takes_no_press_and_no_focus" {
+  let dir : signals::Signal[Option[headless::TableSortDir]] = signals::signal_by(None, same=fn(a, b) { a == b })
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(300.0)
+    headless::table(root, fn(v, tb) {
+      tb.row(v, fn(line, tr) {
+        line.row(true)
+        tr.sort_header(line, fn() { "Name" }, fn() { dir.get() }, fn(c) { c.width(100.0).height(24.0) })
+        tr.header(line, fn(c) { c.width(100.0).height(24.0) }, label=fn() { "Price" })
+      })
+      tb.row(v, fn(line, tr) {
+        line.row(true)
+        tr.cell(line, fn(c) { c.width(100.0).height(24.0) }, label=fn() { "Pear" })
+        tr.cell(line, fn(c) { c.width(100.0).height(24.0) }, label=fn() { "3" })
+      })
+    }, label=fn() { "Prices" })
+
+  })
+  sm_assert(t.query(view::Role::Table, label="Prices") is Some(_), "table said")
+  sm_assert(t.query(view::Role::Cell, label="Pear") is Some(_), "cell said")
+  dir.set(Some(headless::TableSortDir::Asc))
+  t.draw()
+  let h = t.get(view::Role::ColumnHeader, label="Name, ascending")
+  sm_assert(h.actions.length() == 0, "sort header offers no action (no press to sort)")
+  t.tab()
+  sm_assert(sm_focused_label(t) == "<none>", "sort header takes no focus, got " + sm_focused_label(t))
+}
+
+test "kit_headless_combobox_with_a_field_typing_filters_enter_by_the_keymap_from_the_field_tap_on_an_option_k" {
+  let all = ["apple", "apricot", "banana"]
+  let fld = ui::Field::new()
+  let query = signals::signal("")
+  let active : signals::Signal[Option[String]] = signals::signal_by(None, same=sm_opt_str_same)
+  let chosen : signals::Signal[Option[String]] = signals::signal_by(None, same=sm_opt_str_same)
+  let keys = fn() {
+    let q = query.get()
+    let out : Array[String] = []
+    for k in all {
+      if q == "" || k.contains(q) {
+        out.push(k)
+      }
+    }
+    out
+  }
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    root.keymap(view::Keymap::new(headless::combobox_keys))
+    headless::combobox(root, fn() { "Fruit" }, keys, fn() { active.get() }, fn(k) { active.set(k) }, fn(k) { chosen.set(Some(k)) }, fn(v, cb) {
+      ui::field(v, fld, max_lines=1, label="Fruit field", edited=fn(s) { query.set(s) })
+      cb.listbox(v, fn(lv) {
+        lv.each(keys, fn(k) { k }, fn(row, item) {
+          let k = item.untracked()
+          cb.option(row, fn() { k }, fn() { k }, fn(o, _) { o.width(160.0).height(24.0) }, in_node=true)
+        })
+      })
+    }, chosen=fn() { chosen.get() })
+
+  })
+  t.click(view::Role::TextField, label="Fruit field")
+  sm_assert(sm_focused_label(t) == "Fruit field", "tap on the field focuses it, got " + sm_focused_label(t))
+  t.type_text("ap")
+  sm_assert(query.get() == "ap", "typing filters, query '" + query.get() + "'")
+  sm_assert(t.query(view::Role::Option, label="banana") is None, "banana filtered out")
+  t.key(ui::key_code_down)
+  sm_assert(active.get() == Some("apricot"), "↓ from the field moves active to apricot")
+  t.key(ui::key_enter)
+  sm_assert(chosen.get() == Some("apricot"), "Enter from the field chooses apricot")
+  t.click(view::Role::Option, label="apple")
+  sm_assert(chosen.get() == Some("apple"), "tap apple chooses it")
+  sm_assert(sm_focused_label(t) == "Fruit field", "the field keeps the focus after a tap on an option, got " + sm_focused_label(t))
+}
