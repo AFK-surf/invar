@@ -22,6 +22,12 @@ let placing_grid : collections::Cell[Double] = collections::cell(0.0)
 
 let absolute_seen : collections::Cell[Bool] = collections::cell(false)
 
+///|
+/// Whether any node of the run has been said to be of an order other than 0 (Style::set_order): till then no holder reads
+/// what it holds for their orders as it lays them out (in_order). Never cleared: once said, every layout after reads
+/// them (one whose order goes back to 0 is put back by the sort itself, those of order 0 as they came).
+let order_said : collections::Cell[Bool] = collections::cell(false)
+
 let performing_now : collections::Cell[Bool] = collections::cell(false)
 
 let generation : collections::Cell[Int] = collections::cell(0)

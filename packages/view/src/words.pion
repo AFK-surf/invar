@@ -1341,6 +1341,38 @@ pub fn View::fills_across(self : View, into on : Live[Bool], loc~ : String = "")
 }
 
 ///|
+/// Where it lines up across what holds it, whatever that lines up what it holds by (View::lines_up), as it changes:
+/// at its start, in its middle or at its end there, as big across as what it holds comes to, never stretched (flex's
+/// align-self: flex-start, center, flex-end; CSS's w-fit in a column); None, as what holds it lines it up. Its start
+/// and end are those View::lines_up says: one said of each lands in the same place (a view's layout has no direction of
+/// its own: right to left, Start is still the left of a column, as it is for View::lines_up). It and
+/// View::fills_across say the same thing of it, so the last of them said stands. Layout's.
+pub fn View::lined_up(self : View, into along : Live[Option[Along]], loc~ : String = "") -> View {
+  self.bind(loc=loc, .FillsAcross, along, .Layout, fn(a) {
+    self.tree.nodes[self.at].flex.style.align_self = match a {
+      Option::None => flex::Align::Auto
+      Some(Along::Start) => .FlexStart
+      Some(Along::Middle) => .Center
+      Some(Along::End) => .FlexEnd
+    }
+  })
+  self
+}
+
+///|
+/// Where it is laid out among what its holder lays out, as it changes (CSS's flex `order`, `order-first` /
+/// `order-last`): those of a lower order first, those of the same in the order they are held in; 0 as made. Its
+/// holder's layout alone, a row's, a column's or one that wraps: it is still drawn, found, read out and gone to by Tab
+/// in the order it is held in, where it was made. Unlike CSS's, it does not change which is drawn over which where
+/// they overlap: that stays the order they are held in. Its cost: once any node of the run is said to be of an order
+/// other than 0, every layout after that reads, in every holder, the order of each of what it holds (a pass over them
+/// each time it lays them out); till then, none. Layout's.
+pub fn View::order(self : View, into order : Live[Int], loc~ : String = "") -> View {
+  self.bind(loc=loc, .Order, order, .Layout, fn(o) { self.tree.nodes[self.at].flex.style.set_order(o) })
+  self
+}
+
+///|
 /// Where what a node holds lies along the way it lays them out (View::lies_along; flex's justify): at its start, in its
 /// middle, at its end, or `Between`, the first at its start and the last at its end, what is left of its room shared
 /// out between them (each line's, where it wraps; one alone at its start). Along is the other thing: which end of

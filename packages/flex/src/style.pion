@@ -193,6 +193,7 @@ struct ExtraDims {
   mut inset_top_v : Double
   mut inset_right_v : Double
   mut inset_bottom_v : Double
+  mut order : Int
 }
 
 ///|
@@ -218,6 +219,7 @@ fn ExtraDims::new() -> ExtraDims {
     inset_top_v: 0.0,
     inset_right_v: 0.0,
     inset_bottom_v: 0.0,
+    order: 0,
   }
 }
 
@@ -243,6 +245,7 @@ fn ExtraDims::zero(self : ExtraDims) -> Unit {
   self.inset_top_v = 0.0
   self.inset_right_v = 0.0
   self.inset_bottom_v = 0.0
+  self.order = 0
 }
 
 ///|
@@ -694,6 +697,26 @@ pub fn Style::content_share(self : Style) -> Double {
 pub fn Style::set_content_share(self : Style, v : Double) -> Unit {
   if !physical_equal(self.extra_dims, no_extra_dims) || v.to_bits() != no_extra_dims.content_share.to_bits() {
     self.extra().content_share = v
+  }
+}
+
+///|
+/// Where it is laid out among what its holder lays out (CSS's flex `order`): those of a lower order first, those of the
+/// same in the order they are held in; 0 by default. Its holder's layout alone: what it holds is drawn, found, read out
+/// and gone to by Tab in the order it is held in. Until any node of the run is said to be of an order other than 0, no
+/// holder reads what it holds for their orders; from then on every holder does, each time it lays them out.
+pub fn Style::order(self : Style) -> Int {
+  self.extra_dims.order
+}
+
+///|
+pub fn Style::set_order(self : Style, v : Int) -> Unit {
+  if v != 0 {
+    // (the one place a node's order is said other than 0: from now on every holder puts what it holds in order)
+    order_said.v = true
+  }
+  if !physical_equal(self.extra_dims, no_extra_dims) || v != no_extra_dims.order {
+    self.extra().order = v
   }
 }
 

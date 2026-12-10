@@ -1,0 +1,27 @@
+// One line of words in a crowded row gives way down to its padding (Style's soft_min); one holding only what lies over
+// it (a line under a link, a caret) is laid out by its words (flex's measured_holds), so it gives way the same.
+
+test "soft_min: one line of words holding only what lies over them gives way as one holding nothing" {
+  let soft : Array[Double] = []
+  for over in [false, true] {
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(r : View) {
+        r.row(true).width(Some(40.0))
+        let w = r.box(fn(w : View) {
+          w.padding((6.0, 0.0, 6.0, 0.0))
+          // (what lies over it made before its words are set: the words set on a node already holding it)
+          if over {
+            w.box(fn(l : View) { l.over(true).points(false).height(Some(1.0)) |> ignore }) |> ignore
+          }
+          w.words("Crowded words", look=WordsLook::of(12.0, line=16.0, wrap=false)) |> ignore
+        })
+        soft.push(w.tree.nodes[w.at].flex.style.soft_min())
+      })
+      |> ignore
+    })
+    tree.dispose()
+  }
+  if !(soft.length() == 2 && soft[0] == 12.0 && soft[1] == 12.0) {
+    panic("soft_min_over_test: its padding its floor (12), whether a line lies over it or not: \{soft[0]}, \{soft[1]}")
+  }
+}
