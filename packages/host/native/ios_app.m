@@ -3706,6 +3706,11 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
   return 0;
 }
 void mb_host_set_cursor(int32_t kind) { (void)kind; }
+// The system's own hover tip (@hostapi.system_tip): none here. This host tells the app of no mouse resting over it (an
+// iPad's pointer's hover is not handed on), so none is told here; nothing shown if one were.
+void mb_host_system_tip(const char *text, int64_t len, double x, double y, double w, double h) {
+  (void)text, (void)len, (void)x, (void)y, (void)w, (void)h;
+}
 // The number on the app's icon on the home screen (@hostapi.set_badge): what waits for the person; 0 none. (Shown once
 // the person let the app's notifications show badges: asked with them.)
 void mb_host_set_badge(int32_t n) {

@@ -50,6 +50,7 @@ pub fn Box(
   into shown? : view::Live[Bool],
   shown_by? : () -> Bool,
   cursor? : view::Cursor,
+  system_tip? : String,
   on_press? : () -> Unit,
   ref_view? : (view::View) -> Unit,
   children? : (view::View) -> Unit,
@@ -250,6 +251,10 @@ pub fn Box(
       }
       None => ()
     }
+    match system_tip {
+      Some(t) => v.system_tip(Some(t), loc=loc) |> ignore
+      None => ()
+    }
     match on_press {
       Some(f) => {
         let _ = v.on_press(f)
@@ -310,6 +315,7 @@ pub fn Row(
   into shown? : view::Live[Bool],
   shown_by? : () -> Bool,
   cursor? : view::Cursor,
+  system_tip? : String,
   on_press? : () -> Unit,
   ref_view? : (view::View) -> Unit,
   children? : (view::View) -> Unit,
@@ -357,6 +363,7 @@ pub fn Row(
     shown?=shown,
     shown_by?=shown_by,
     cursor?=cursor,
+    system_tip?=system_tip,
     on_press?=on_press,
     ref_view?=ref_view,
     children?=children,
@@ -407,6 +414,7 @@ pub fn Col(
   into shown? : view::Live[Bool],
   shown_by? : () -> Bool,
   cursor? : view::Cursor,
+  system_tip? : String,
   on_press? : () -> Unit,
   ref_view? : (view::View) -> Unit,
   children? : (view::View) -> Unit,
@@ -454,6 +462,7 @@ pub fn Col(
     shown?=shown,
     shown_by?=shown_by,
     cursor?=cursor,
+    system_tip?=system_tip,
     on_press?=on_press,
     ref_view?=ref_view,
     children?=children,

@@ -53,6 +53,9 @@ extern int32_t mb_host_screen_full_bounds(int32_t wid, double *out4);
 extern int32_t mb_host_screen_work_area_at_cursor(double *out4);
 extern int32_t mb_host_screen_full_bounds_at_cursor(double *out4);
 extern void mb_linux_test_bind_window_slot(int32_t wid, GtkWidget *win);
+extern void mb_host_system_tip(const char *text, int64_t len, double x, double y, double w, double h);
+extern const char *mb_linux_test_tip(int32_t wid, double *box4);
+extern void mb_linux_test_tip_canvas(int32_t wid, GtkWidget *area);
 
 static int g_failed = 0;
 #define CHECK(cond)                                                                                   \
@@ -351,12 +354,136 @@ static void test_real_x11_window_frame(void) {
   gtk_window_destroy(GTK_WINDOW(win));
   pump_gtk_x11(x11_display_of(disp), fn_sync);
 }
+// The system's own hover tip (mb_host_system_tip, linux_app.c on_query_tip): GTK's tooltip of the canvas, the same
+// code the app runs, over a real X11 window with the pointer warped onto it: the words and box kept, the tip GTK shows
+// (its GtkTooltipWindow mapped, its label the words) over the box the pointer rests in, the box beside it, the words
+// changed under a still pointer, taken away as none is said and as the pointer leaves.
+typedef int (*x_warp_fn)(Display *, Window, Window, int, int, unsigned int, unsigned int, int, int);
+
+// (the words of the tooltip GTK shows now under `w`, NULL none)
+static const char *tip_label_under(GtkWidget *w, int in_tip) {
+  int tip = in_tip || !strcmp(G_OBJECT_TYPE_NAME(w), "GtkTooltipWindow");
+  if (tip && !gtk_widget_get_mapped(w)) return NULL;
+  if (tip && GTK_IS_LABEL(w)) return gtk_label_get_text(GTK_LABEL(w));
+  for (GtkWidget *c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c)) {
+    const char *t = tip_label_under(c, tip);
+    if (t) return t;
+  }
+  return NULL;
+}
+
+static int tip_wait(GtkWidget *win, Display *xd, x_sync_fn fn_sync, const char *want, int ms) {
+  for (int waited = 0; waited <= ms; waited += 25) {
+    while (g_main_context_iteration(NULL, FALSE)) {}
+    if (xd && fn_sync) fn_sync(xd, False);
+    const char *t = tip_label_under(win, 0);
+    if (want ? (t && !strcmp(t, want)) : !t) return 1;
+    g_usleep(25000);
+  }
+  const char *t = tip_label_under(win, 0);
+  fprintf(stderr, "  system tip: wanted %s, shown %s\n", want ? want : "(none)", t ? t : "(none)");
+  return 0;
+}
+
+static void tip_say(const char *words, double x, double y, double w, double h) {
+  mb_host_system_tip(words, (int64_t)strlen(words), x, y, w, h);
+}
+
+static void test_real_x11_system_tip(void) {
+  // (what is kept, display or not)
+  double box[4] = {0};
+  tip_say("Alice", 10, 20, 80, 40);
+  const char *kept = mb_linux_test_tip(0, box);
+  CHECK(kept && !strcmp(kept, "Alice") && box[0] == 10 && box[1] == 20 && box[2] == 80 && box[3] == 40);
+  mb_host_system_tip("", 0, 0, 0, 0, 0);
+  CHECK(mb_linux_test_tip(0, NULL) == NULL);
+  tip_say("X", 0, 0, 0, 10);
+  CHECK(mb_linux_test_tip(0, NULL) == NULL);
+
+  GdkDisplay *disp = gdk_display_get_default();
+  if (!disp || !GDK_IS_X11_DISPLAY(disp)) return;
+  void *xh = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+  if (!xh) xh = dlopen("libX11.so", RTLD_LAZY | RTLD_LOCAL);
+  CHECK(xh != NULL);
+  if (!xh) return;
+  x_sync_fn fn_sync = NULL;
+  x_warp_fn fn_warp = NULL;
+  *(void **)&fn_sync = dlsym(xh, "XSync");
+  *(void **)&fn_warp = dlsym(xh, "XWarpPointer");
+  CHECK(fn_sync && fn_warp);
+  if (!fn_sync || !fn_warp) return;
+  Display *xd = x11_display_of(disp);
+
+  GtkWidget *win = gtk_window_new();
+  gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
+  gtk_window_set_default_size(GTK_WINDOW(win), 400, 200);
+  GtkWidget *area = gtk_drawing_area_new();
+  gtk_widget_set_hexpand(area, TRUE);
+  gtk_widget_set_vexpand(area, TRUE);
+  gtk_window_set_child(GTK_WINDOW(win), area);
+  mb_linux_test_tip_canvas(0, area);
+  gtk_window_present(GTK_WINDOW(win));
+  pump_gtk_x11(xd, fn_sync);
+  GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(win));
+  CHECK(surf && GDK_IS_X11_SURFACE(surf));
+  if (!surf || !GDK_IS_X11_SURFACE(surf)) return;
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  Window xid = gdk_x11_surface_get_xid(surf);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  int sc = gdk_surface_get_scale_factor(surf);
+  if (sc < 1) sc = 1;
+  // (the pointer onto the canvas at (x, y) points, as a person's move: X11 tells GTK of the motion)
+  #define TIP_POINT(px, py)                                                     \
+    do {                                                                        \
+      fn_warp(xd, None, xid, 0, 0, 0, 0, (int)((px) * sc), (int)((py) * sc));    \
+      fn_sync(xd, False);                                                       \
+    } while (0)
+
+  TIP_POINT(60, 70);
+  tip_say("Tip A", 20, 40, 100, 60);
+  TIP_POINT(61, 71);
+  CHECK(tip_wait(win, xd, fn_sync, "Tip A", 3000));
+  // (straight on to B beside it)
+  TIP_POINT(160, 70);
+  tip_say("Tip B", 120, 40, 100, 60);
+  TIP_POINT(161, 71);
+  CHECK(tip_wait(win, xd, fn_sync, "Tip B", 3000));
+  // (its words changed under the still pointer)
+  tip_say("Tip B (changed)", 120, 40, 100, 60);
+  CHECK(tip_wait(win, xd, fn_sync, "Tip B (changed)", 3000));
+  // (none said: taken away)
+  mb_host_system_tip("", 0, 0, 0, 0, 0);
+  CHECK(tip_wait(win, xd, fn_sync, NULL, 3000));
+  // (a box said that the pointer is not in: GTK asked where the pointer is, none shown there)
+  tip_say("Elsewhere", 300, 40, 50, 60);
+  TIP_POINT(161, 72);
+  for (int waited = 0; waited < 800; waited += 25) {
+    while (g_main_context_iteration(NULL, FALSE)) {}
+    g_usleep(25000);
+  }
+  CHECK(tip_label_under(win, 0) == NULL);
+  // (said again, then the pointer gone off the window: taken away by GTK itself)
+  tip_say("Tip B", 120, 40, 100, 60);
+  TIP_POINT(162, 72);
+  CHECK(tip_wait(win, xd, fn_sync, "Tip B", 3000));
+  fn_warp(xd, None, DefaultRootWindow(xd), 0, 0, 0, 0, 1590, 990);
+  fn_sync(xd, False);
+  CHECK(tip_wait(win, xd, fn_sync, NULL, 3000));
+  #undef TIP_POINT
+  printf("linux_frame_sni_test: system tip shown checks ran (GTK's own tooltip over a real X11 window)\n");
+
+  mb_host_system_tip("", 0, 0, 0, 0, 0);
+  mb_linux_test_tip_canvas(0, NULL);
+  gtk_window_destroy(GTK_WINDOW(win));
+  pump_gtk_x11(xd, fn_sync);
+}
 #endif
 
 int main(void) {
   test_frame_math();
 #ifdef GDK_WINDOWING_X11
   test_real_x11_window_frame();
+  test_real_x11_system_tip();
 #endif
   if (g_failed) return 1;
   printf("linux_frame_sni_test: ok\n");

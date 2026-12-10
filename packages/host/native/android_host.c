@@ -2788,6 +2788,11 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
   return 0;
 }
 void mb_host_set_cursor(int32_t kind) { (void)kind; }
+// The system's own hover tip (@hostapi.system_tip): none here. This host tells the app of no mouse resting over it (a
+// mouse's or a stylus's hover is not handed on), so none is told here; nothing shown if one were.
+void mb_host_system_tip(const char *text, int64_t len, double x, double y, double w, double h) {
+  (void)text, (void)len, (void)x, (void)y, (void)w, (void)h;
+}
 void mb_host_set_badge(int32_t n) { (void)n; }
 // The menu bar (@hostapi.menu_setup): none here.
 void mb_host_menu_setup(moonbit_string_t json) { (void)json; }

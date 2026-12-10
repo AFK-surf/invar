@@ -2732,6 +2732,253 @@ static void test_mac_native_view_canvas_leave(MBView *v0, MBWinSlot *s0) {
   mb_cb.pointer = saved_ptr;
 }
 
+// 20. The system's own hover tip (mb_host_system_tip, @hostapi.system_tip): AppKit's tool tip of the window's view,
+// the same code the app runs. (a) What AppKit holds, always: one tool tip of the box, its words the owner's, the same
+// said again nothing new, the box or words changed a new one, none none, each window its own. (b) Shown, where this
+// session hands a real moved mouse to the view (the app's pointer callback called for it): the tip shown over the box
+// the pointer rests in, the box beside it, the words changed under a still pointer, taken away as none is said and as
+// the pointer leaves. The app not the active one there, this test's own window alone set to show tips while inactive
+// (allowsToolTipsWhenApplicationIsInactive), to see the mechanism; the app's code never sets it. Where no real move
+// reaches the view, it says why on one line (with what it saw) and checks no showing.
+@interface MBTipProbe : NSResponder
+@property(nonatomic) int entered;
+@end
+@implementation MBTipProbe
+- (void)mouseEntered:(NSEvent *)e {
+  (void)e;
+  self.entered++;
+}
+@end
+
+static void tip_pump(BOOL (^cond)(void), double timeoutSec) {
+  CFTimeInterval deadline = CACurrentMediaTime() + timeoutSec;
+  while (!cond() && CACurrentMediaTime() < deadline) {
+    NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                    untilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]
+                                       inMode:NSDefaultRunLoopMode
+                                      dequeue:YES];
+    if (e) [NSApp sendEvent:e];
+  }
+}
+
+// (the words of a view or of what it holds, as shown)
+static NSString *tip_words_in(NSView *v) {
+  if ([v isKindOfClass:NSTextField.class]) return ((NSTextField *)v).stringValue;
+  if ([v isKindOfClass:NSTextView.class]) return ((NSTextView *)v).string;
+  for (NSView *c in v.subviews) {
+    NSString *w = tip_words_in(c);
+    if (w.length) return w;
+  }
+  id a = v.accessibilityValue ?: v.accessibilityLabel;
+  return [a isKindOfClass:NSString.class] ? a : nil;
+}
+
+// (the tool tip window AppKit shows now, in this process, and its words; nil none)
+static NSWindow *tip_shown(NSString **words) {
+  for (NSWindow *w in NSApp.windows) {
+    if (!w.isVisible || w.alphaValue <= 0.01) continue;
+    if ([NSStringFromClass(w.class) rangeOfString:@"ToolTip"].location == NSNotFound) continue;
+    if (words) *words = tip_words_in(w.contentView);
+    return w;
+  }
+  if (words) *words = nil;
+  return nil;
+}
+
+// (the pointer put at `p` in view `v` and a move there handed to the window server, as a person's)
+static void tip_point(MBView *v, NSPoint p) {
+  NSPoint s = [v.window convertPointToScreen:[v convertPoint:p toView:nil]];
+  CGFloat top = NSScreen.screens.firstObject.frame.size.height;
+  CGPoint q = CGPointMake(s.x, top - s.y);
+  CGWarpMouseCursorPosition(q);
+  CGEventRef ev = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, q, kCGMouseButtonLeft);
+  if (ev) {
+    CGEventPost(kCGHIDEventTap, ev);
+    CFRelease(ev);
+  }
+}
+
+static void tip_say(NSString *words, NSRect box) {
+  const char *u = words.UTF8String;
+  mb_host_system_tip(u, (int64_t)strlen(u), box.origin.x, box.origin.y, box.size.width, box.size.height);
+}
+
+static int tip_pointer_calls;
+static void tip_pointer_cb(int32_t kind, double x, double y, int32_t button) {
+  (void)kind, (void)x, (void)y, (void)button;
+  tip_pointer_calls++;
+}
+static void tip_wheel_cb(double x, double y, double dx, double dy, int32_t phase) {
+  (void)x, (void)y, (void)dx, (void)dy, (void)phase;
+}
+static void tip_text_cb(int32_t kind, moonbit_string_t s, int32_t a, int32_t b) { (void)kind, (void)s, (void)a, (void)b; }
+
+static void test_mac_system_tip(MBView *v0, MBWinSlot *s0) {
+  int back = win_active;
+  // (what a real mouse over the window hands the app: the app's own callbacks, as a run has them; put back after)
+  mb_callbacks saved_cb = mb_cb;
+  mb_cb.pointer = tip_pointer_cb;
+  mb_cb.wheel = tip_wheel_cb;
+  mb_cb.text = tip_text_cb;
+  if (!mb_cb.key) mb_cb.key = dummy_key;
+  if (!mb_cb.frame) mb_cb.frame = dummy_frame;
+  win_use(0);
+  // (a) what AppKit holds
+  NSRect a = NSMakeRect(10, 20, 80, 40);
+  tip_say(@"Alice 张", a);
+  NSToolTipTag tag = s0.tipTag;
+  MBTipOwner *owner = s0.tipOwner;
+  CHECK(tag != 0 && owner != nil);
+  CHECK(NSEqualRects(owner.box, a));
+  CHECK([[owner view:v0 stringForToolTip:tag point:NSMakePoint(20, 30) userData:NULL] isEqualToString:@"Alice 张"]);
+  tip_say(@"Alice 张", a);
+  CHECK(s0.tipTag == tag && s0.tipOwner == owner);
+  tip_say(@"Alice 张", NSMakeRect(90, 20, 80, 40));
+  CHECK(s0.tipTag != 0 && s0.tipOwner != owner && NSEqualRects(s0.tipOwner.box, NSMakeRect(90, 20, 80, 40)));
+  owner = s0.tipOwner;
+  tip_say(@"Bob", NSMakeRect(90, 20, 80, 40));
+  CHECK(s0.tipOwner != owner && [s0.tipOwner.text isEqualToString:@"Bob"]);
+  mb_host_system_tip("", 0, 0, 0, 0, 0);
+  CHECK(s0.tipTag == 0 && s0.tipOwner == nil);
+  mb_host_system_tip("x", 1, 0, 0, 0, 10);
+  CHECK(s0.tipTag == 0 && s0.tipOwner == nil);
+
+  // (b) shown: its own window, in front
+  NSRect frame = NSMakeRect(200, 200, 400, 200);
+  MBWindow *w = [[MBWindow alloc] initWithContentRect:frame
+                                            styleMask:NSWindowStyleMaskTitled
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+  NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 400, 200)];
+  MBView *v = [[MBView alloc] initWithFrame:NSMakeRect(0, 0, 400, 200)];
+  v.wid = 9;
+  [box addSubview:v];
+  w.contentView = box;
+  MBWinSlot *s = [MBWinSlot new];
+  s.wid = 9;
+  s.win = w;
+  s.box = box;
+  s.view = v;
+  s.a11yNodes = [NSMutableDictionary new];
+  s.a11yElements = [NSMutableDictionary new];
+  win_slots[@9] = s;
+  win_use(9);
+  // (each window its own: the first's none, this one's its own)
+  tip_say(@"Ninth", NSMakeRect(0, 0, 10, 10));
+  CHECK(s.tipTag != 0 && s0.tipTag == 0);
+  mb_host_system_tip("", 0, 0, 0, 0, 0);
+  CHECK(s.tipTag == 0);
+
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+  [w makeKeyAndOrderFront:nil];
+  [NSApp activateIgnoringOtherApps:YES];
+  // (a mouse's move over the view handed to it as AppKit hands one, here and on a runner alike: the app's callbacks
+  // take it, nothing in the test left unset)
+  NSEvent *moved = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:NSMakePoint(60, 130) modifierFlags:0
+                                     timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:w.windowNumber
+                                       context:nil eventNumber:0 clickCount:0 pressure:0];
+  [v mouseEntered:moved];
+  [v mouseMoved:moved];
+  [v mouseExited:moved];
+  CHECK(tip_pointer_calls > 0);
+  // (activated as a run is, waited for: AppKit shows no tool tip for an app not active)
+  tip_pump(^BOOL { return NSApp.isActive; }, 2.0);
+  MBTipProbe *probe = [MBTipProbe new];
+  NSTrackingArea *ta = [[NSTrackingArea alloc]
+      initWithRect:NSMakeRect(300, 100, 60, 60)
+           options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways
+             owner:probe
+          userInfo:nil];
+  [v addTrackingArea:ta];
+  tip_pump(^BOOL { return NO; }, 0.3);
+  // (whether a person's move reaches this view: the app's pointer callback called by AppKit for a real event)
+  int calls_before = tip_pointer_calls;
+  tip_point(v, NSMakePoint(330, 130));
+  tip_pump(^BOOL { return tip_pointer_calls > calls_before; }, 2.0);
+  int real_calls = tip_pointer_calls - calls_before;
+  [v removeTrackingArea:ta];
+  void (^diag)(const char *) = ^(const char *at) {
+    NSDictionary *sd = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    NSPoint m = NSEvent.mouseLocation;
+    NSMutableArray *classes = [NSMutableArray array];
+    for (NSWindow *x in NSApp.windows)
+      [classes addObject:[NSString stringWithFormat:@"%@%s", NSStringFromClass(x.class), x.isVisible ? "(visible)" : ""]];
+    printf("mac_system_tip: diag[%s]: real pointer events=%d (all %d), tracking entered=%d, app active=%d, window key=%d "
+           "visible=%d, mouse=(%.0f,%.0f) window frame=%s, screen locked=%s, may post events=%d, windows=%s\n",
+           at, real_calls, tip_pointer_calls, probe.entered, (int)NSApp.isActive, (int)w.isKeyWindow, (int)w.isVisible,
+           m.x, m.y, NSStringFromRect(w.frame).UTF8String,
+           [[sd[@"CGSSessionScreenIsLocked"] description] UTF8String] ?: "(none)", (int)AXIsProcessTrusted(),
+           [classes componentsJoinedByString:@", "].UTF8String);
+  };
+  diag("probe");
+  if (real_calls == 0) {
+    printf("mac_system_tip: SKIP shown checks: no real mouse event reached the view (see diag[probe])\n");
+  } else {
+    // (an app a runner does not let come to the front: this test's own window alone shows tips while inactive, so the
+    // mechanism under test is seen; the app's code never sets it: the system's way)
+    BOOL active = NSApp.isActive;
+    if (!active) w.allowsToolTipsWhenApplicationIsInactive = YES;
+    printf("mac_system_tip: shown checks under %s\n",
+           active ? "the app active" : "the app inactive + the test window's allowsToolTipsWhenApplicationIsInactive");
+    NSRect ra = NSMakeRect(20, 40, 100, 60), rb = NSMakeRect(120, 40, 100, 60);
+    __block NSString *seen = nil;
+    BOOL (^shows)(NSString *) = ^BOOL(NSString *want) {
+      NSString *t = nil;
+      NSWindow *tw = tip_shown(&t);
+      seen = t;
+      return tw && [t isEqualToString:want];
+    };
+    // (resting in A: shown at the system's own delay, measured as it is)
+    tip_point(v, NSMakePoint(60, 70));
+    tip_say(@"Tip A", ra);
+    CFTimeInterval t0 = CACurrentMediaTime();
+    tip_pump(^BOOL { return shows(@"Tip A"); }, 3.0);
+    CFTimeInterval waited = CACurrentMediaTime() - t0;
+    printf("mac_system_tip: A: %s after %.0f ms (AppKit's own initial delay, unchanged)\n", seen.UTF8String ?: "(nothing)",
+           waited * 1000);
+    if (!shows(@"Tip A")) diag("A");
+    CHECK(shows(@"Tip A"));
+    // (the rest at a short delay, said in this process's own defaults only)
+    [[NSUserDefaults standardUserDefaults] registerDefaults:@{@"NSInitialToolTipDelay" : @150}];
+    // (straight on to B beside it)
+    tip_point(v, NSMakePoint(160, 70));
+    tip_say(@"Tip B", rb);
+    t0 = CACurrentMediaTime();
+    tip_pump(^BOOL { return shows(@"Tip B"); }, 2.0);
+    printf("mac_system_tip: A to B: %s after %.0f ms\n", seen.UTF8String ?: "(nothing)", (CACurrentMediaTime() - t0) * 1000);
+    if (!shows(@"Tip B")) diag("A to B");
+    CHECK(shows(@"Tip B"));
+    // (its words changed under the still pointer)
+    tip_say(@"Tip B (changed)", rb);
+    t0 = CACurrentMediaTime();
+    tip_pump(^BOOL { return shows(@"Tip B (changed)"); }, 2.0);
+    printf("mac_system_tip: words changed: %s after %.0f ms\n", seen.UTF8String ?: "(nothing)",
+           (CACurrentMediaTime() - t0) * 1000);
+    if (!shows(@"Tip B (changed)")) diag("words changed");
+    CHECK(shows(@"Tip B (changed)"));
+    // (none said: taken away)
+    mb_host_system_tip("", 0, 0, 0, 0, 0);
+    tip_pump(^BOOL { return tip_shown(NULL) == nil; }, 2.0);
+    if (tip_shown(NULL)) diag("none said");
+    CHECK(tip_shown(NULL) == nil);
+    // (said again, then the pointer gone out of the window: taken away by AppKit itself)
+    tip_say(@"Tip B", rb);
+    tip_pump(^BOOL { return shows(@"Tip B"); }, 2.0);
+    if (!shows(@"Tip B")) diag("said again");
+    CHECK(shows(@"Tip B"));
+    tip_point(v, NSMakePoint(-60, 70));
+    tip_pump(^BOOL { return tip_shown(NULL) == nil; }, 2.0);
+    if (tip_shown(NULL)) diag("pointer out");
+    CHECK(tip_shown(NULL) == nil);
+    printf("mac_system_tip: shown checks ran (%d pointer events handed to the app)\n", tip_pointer_calls);
+  }
+  mb_host_system_tip("", 0, 0, 0, 0, 0);
+  [w orderOut:nil];
+  [win_slots removeObjectForKey:@9];
+  win_use(back);
+  mb_cb = saved_cb;
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   g_self_exe_path = (argc > 0 && argv && argv[0]) ? argv[0] : NULL;
@@ -3612,6 +3859,7 @@ int main(int argc, char **argv) {
       test_mac_non_mod_keys_held(v0, s0);
       test_mac_native_view_canvas_leave(v0, s0);
       test_mac_host_exit_lifecycle();
+      test_mac_system_tip(v0, s0);
     }
   }
   crash_stage = 7;

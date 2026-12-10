@@ -451,6 +451,7 @@ fn window_gone(wid : Int) -> Unit {
   }
   windows_beside.remove(wid)
   window_state_closed(wid)
+  tips_told_forget(wid)
   window_trees.remove(wid)
   window_key_up_by_win.remove(wid)
   snapshot_clear_window(wid)

@@ -4689,6 +4689,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.pdf_page_load = fn(a0, a1, a2) { self.pdf_page_load(a0, a1, a2) }
   h.pdf_close = fn(a0) { self.pdf_close(a0) }
   h.set_cursor = fn(a0) { self.set_cursor(a0) }
+  h.system_tip = Some(fn(a0, a1, a2, a3, a4) { self.system_tip(a0, a1, a2, a3, a4) })
   h.set_badge = fn(a0) { self.set_badge(a0) }
   h.app_said = fn(a0) { self.app_said(a0) }
   h.app_tell = fn(a0, a1) { self.app_tell(a0, a1) }

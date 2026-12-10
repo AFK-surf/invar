@@ -652,7 +652,7 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
   // layers do)
   t.on_layers_focus(fn(gone, opened) { view_layers_focus(t, gone, opened) })
   // (a node's pointer's shape said anew: shown at once where the pointer shows it, no frame for it)
-  t.on_cursor(view_cursor_tell)
+  t.on_cursor(fn() { view_cursor_said(tree_wid) })
   t.on_due(fn() {
     // (a window of the run's tree marked while another window is in place, in that one's frame or between: a frame
     // asked of the host, which draws every window's, and nothing of the one in place's said for it: window_slots.pion)
@@ -11285,6 +11285,7 @@ fn view_cursor_tell() -> Unit {
     desk.shown = kind
     h_set_cursor(kind)
   }
+  view_tip_tell()
 }
 
 ///|

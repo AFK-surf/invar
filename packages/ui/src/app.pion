@@ -593,6 +593,8 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     afters_passes = frame_afters_run_passes(afters_passes)
   }
   ignore(afters_passes)
+  // (a tip said anew in its tree while another window was in place, told now it is: system_tip.pion)
+  view_tips_owed_tell()
   journal_frame_ended(t4, c4=c4)
   // (as many as were set by its end: what is set after, a cause of the next: frame_quiet)
   frame_end_sets.v = signals::sets_said()

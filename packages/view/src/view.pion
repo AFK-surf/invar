@@ -684,6 +684,8 @@ pub struct Tree {
   mut boxes_one_by_one : Int
   mut on_due : () -> Unit
   mut on_cursor : () -> Unit
+  // whether any node of it ever said a system tip (View::system_tip): none, none looked for under the pointer
+  mut tips_said : Bool
   hands : signals::Signal[Bool]
   mut on_modals : () -> Unit
   priv shared_live : collections::OrderedMap[String, Int]
@@ -1093,6 +1095,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     rows_grid_said: signals::signal(0.0),
     on_due: fn() { },
     on_cursor: fn() { },
+    tips_said: false,
     hands: signals::signal(true),
     on_modals: fn() { },
     shared_live: collections::ordered_map_new(),
@@ -3825,6 +3828,7 @@ enum Prop {
   RingInset // View::ring_inset
   GroupAlpha // View::group_alpha
   RunsPickedInk // View::runs_picked_ink
+  SystemTip // View::system_tip
 }
 
 ///|
@@ -3957,6 +3961,7 @@ pub fn Prop::to_string(self : Prop) -> String {
       .RingInset => "RingInset" // View::ring_inset
       .GroupAlpha => "GroupAlpha" // View::group_alpha
       .RunsPickedInk => "RunsPickedInk" // View::runs_picked_ink
+      .SystemTip => "SystemTip" // View::system_tip
     })
   }
   show_run()
@@ -4147,6 +4152,7 @@ fn Prop::ord(self : Prop) -> Int {
     .RingInset => 118 // View::ring_inset
     .GroupAlpha => 119 // View::group_alpha
     .RunsPickedInk => 120 // View::runs_picked_ink
+    .SystemTip => 121 // View::system_tip
   }
 }
 

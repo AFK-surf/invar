@@ -741,6 +741,8 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     ime_kind: 0,
     back_on_by_wid: Map::new(),
     cursor_id: 0,
+    system_tips: Map::new(),
+    system_tips_told: 0,
     non_clock_requested: false,
     clock_frame_wanted: false,
     last_shape_style: 0,
