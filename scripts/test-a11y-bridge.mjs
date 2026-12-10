@@ -101,14 +101,17 @@ const send = (wire) => bridge.mb_web_a11y_tree(wire, wire.length);
 
 const US = "\x1f";
 // N id role flags x y w h label value desc low at high actions widget kids [controls activeDescendant [clip
-// roleDescription current]]
-const node = (id, role, { flags = "", x = 0, y = 0, w = 10, h = 10, label = "", value = "", description = "", actions = "", kids = [], controls = "", activeDescendant = "", roleDescription = "", current = "" } = {}) => {
+// roleDescription current [haspopup]]]
+const node = (id, role, { flags = "", x = 0, y = 0, w = 10, h = 10, label = "", value = "", description = "", actions = "", kids = [], controls = "", activeDescendant = "", roleDescription = "", current = "", haspopup = "" } = {}) => {
   const parts = ["N", id, role, flags, x, y, w, h, label, value, description, "", "", "", actions, id, kids.join(",")];
-  if (controls || activeDescendant || roleDescription || current) {
+  if (controls || activeDescendant || roleDescription || current || haspopup) {
     parts.push(String(controls || ""), String(activeDescendant || ""));
   }
-  if (roleDescription || current) {
+  if (roleDescription || current || haspopup) {
     parts.push("", roleDescription, current);
+  }
+  if (haspopup) {
+    parts.push(haspopup);
   }
   return parts.join(US);
 };
@@ -352,6 +355,22 @@ check("Link activates on Enter only (not Space), and non-empty labels expose ari
   const nent = nestedLink.dispatch("keydown", { key: "Enter" });
   assert.equal(nent.defaultPrevented, true, "Enter on nested Link activates Link");
   assert.deepEqual(posted.map(([, p]) => [p.action, p.id]), [["activate", 11]]);
+});
+
+check("haspopup comes and goes as aria-haspopup", () => {
+  send(tree(true, [
+    node(0, "Region", { kids: [60, 61] }),
+    node(60, "Button", { label: "More", flags: "e", actions: "a", haspopup: "menu" }),
+    node(61, "Link", { label: "Docs", actions: "a" }),
+  ]));
+  assert.equal(elOf(60).getAttribute("aria-haspopup"), "menu");
+  assert.equal(elOf(61).getAttribute("aria-haspopup"), null);
+  send(tree(false, [
+    node(60, "Button", { label: "More", flags: "e", actions: "a" }),
+    node(61, "Link", { label: "Docs", actions: "a", haspopup: "dialog" }),
+  ]));
+  assert.equal(elOf(60).getAttribute("aria-haspopup"), null);
+  assert.equal(elOf(61).getAttribute("aria-haspopup"), "dialog");
 });
 
 check("tree, grid and row header roles; roledescription and current come and go", () => {

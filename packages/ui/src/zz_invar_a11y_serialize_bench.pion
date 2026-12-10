@@ -26,6 +26,7 @@ bench "a11y: serialize 200 semantic nodes x50" {
     clip: Option::None,
     role_description: "",
     current: "",
+    haspopup: "",
   })
   for i in 1..<201 {
     nodes.push(A11yNode::{
@@ -48,6 +49,7 @@ bench "a11y: serialize 200 semantic nodes x50" {
       clip: Option::None,
       role_description: "",
       current: "",
+      haspopup: "",
     })
   }
   let mut total = 0

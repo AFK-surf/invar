@@ -70,6 +70,7 @@ struct Node {
   int id = 0, parent = 0, widget = 0, controls = 0, active_descendant = 0;
   std::wstring role, flags, label, value, description, actions;
   std::wstring role_description, current;  // aria-roledescription ("" its role's), aria-current ("" none)
+  std::wstring haspopup;                   // aria-haspopup ("" none)
   double x = 0, y = 0, w = 0, h = 0;
   bool has_clip = false;
   double clip_x = 0, clip_y = 0, clip_w = 0, clip_h = 0;
@@ -79,6 +80,22 @@ struct Node {
   bool has(wchar_t flag) const { return flags.find(flag) != std::wstring::npos; }
   bool can(wchar_t action) const { return actions.find(action) != std::wstring::npos; }
 };
+
+// The localized control type a reader says of a node, as a change tells it: its role description, else its role's own
+// (as GetPropertyValue answers it).
+static std::wstring localized_type(const Node &x) {
+  return !x.role_description.empty() ? x.role_description : x.role == L"Alert" ? L"alert" : L"";
+}
+
+// A node's ARIA properties, as GetPropertyValue answers them and a change tells them: `current=<value>` and
+// `haspopup=<value>`, `;` between them, or none.
+static std::wstring aria_properties(const Node &x) {
+  std::wstring out;
+  if (!x.current.empty()) out = L"current=" + x.current;
+  if (!x.haspopup.empty()) out += (out.empty() ? L"" : L";") + std::wstring(L"haspopup=") + x.haspopup;
+  return out;
+}
+
 
 struct PropNote {
   enum Kind { Str, I4, Bool, R8 };
@@ -641,8 +658,8 @@ class Item : public IRawElementProviderSimple,
         else if (n->role == L"Alert") put_bstr(v, L"alert");
         break;
       case UIA_AriaPropertiesPropertyId:
-        // (aria-current: UIA has no property of its own; Narrator reads ARIA's)
-        if (!n->current.empty()) put_bstr(v, L"current=" + n->current);
+        // (aria-current, aria-haspopup: UIA has no properties of their own; Narrator reads ARIA's)
+        if (!n->current.empty() || !n->haspopup.empty()) put_bstr(v, aria_properties(*n));
         break;
       case UIA_LandmarkTypePropertyId:
         if (n->role == L"Navigation") put_i4(v, UIA_NavigationLandmarkTypeId);
@@ -1020,17 +1037,6 @@ void queue_offscreen(int wid, int id, bool was_b, bool now_b) {
   }
 }
 
-// The localized control type a reader says of a node, as a change tells it: its role description, else its role's own
-// (as GetPropertyValue answers it).
-static std::wstring localized_type(const Node &x) {
-  return !x.role_description.empty() ? x.role_description : x.role == L"Alert" ? L"alert" : L"";
-}
-
-// A node's ARIA properties as a change tells them: `current=<value>`, or none.
-static std::wstring aria_properties(const Node &x) {
-  return x.current.empty() ? L"" : L"current=" + x.current;
-}
-
 void reconcile_pending_props(int wid) {
   A11ySlot &slot = slot_of(wid);
   auto toggle = [](const Node &x) {
@@ -1240,6 +1246,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     if (f.size() > 18 && !f[18].empty()) d.active_descendant = (int)number(f[18]);
     if (f.size() > 20) d.role_description = a11y_unescape(f[20]);
     if (f.size() > 21) d.current = f[21];
+    if (f.size() > 22) d.haspopup = f[22];
     if (f.size() > 19 && !f[19].empty()) {
       double vals[4] = {0.0, 0.0, 0.0, 0.0};
       int vi = 0;
@@ -1412,7 +1419,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
         p.was_s = localized_type(o), p.now_s = localized_type(d);
         queue_prop(wid, std::move(p));
       }
-      if (o.current != d.current) {
+      if (o.current != d.current || o.haspopup != d.haspopup) {
         PropNote p;
         p.id = d.id, p.prop = UIA_AriaPropertiesPropertyId, p.kind = PropNote::Str;
         p.was_s = aria_properties(o), p.now_s = aria_properties(d);

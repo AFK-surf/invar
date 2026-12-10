@@ -289,5 +289,6 @@ fn make_said(
     active_descendant: None,
     role_description: "",
     current: None,
+    haspopup: None,
   })
 }

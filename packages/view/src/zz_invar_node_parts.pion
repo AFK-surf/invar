@@ -581,6 +581,9 @@ struct NodeInput {
   mut bones : Int64
   // (what it says it is: View::says)
   mut said : Option[Said]
+  // (what View::says was given, and what View::says_over adds to it, in the order told: the two are bound as one)
+  mut said_source : Option[Live[Option[Said]]]
+  mut said_overs : Option[Array[(Said) -> Said]]
   mut on_press : Option[() -> Unit]
   mut on_double_press : Option[() -> Unit]
   mut on_step : Option[(Int) -> Unit]
@@ -644,6 +647,8 @@ fn NodeInput::new() -> NodeInput {
     owned: true,
     bones: 0L,
     said: Option::None,
+    said_source: Option::None,
+    said_overs: Option::None,
     on_press: Option::None,
     on_double_press: Option::None,
     on_step: Option::None,
@@ -1008,6 +1013,8 @@ fn NodeInput::holds_defaults(self : NodeInput) -> Bool {
   self.bit(input_within_last) == false &&
   self.piece_cell is Option::None &&
   self.said_cell is Option::None &&
+  self.said_source is Option::None &&
+  self.said_overs is Option::None &&
   self.input_cell is Option::None &&
   self.bit(input_focusable) == false &&
   self.cursor is Option::None &&

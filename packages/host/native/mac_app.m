@@ -6627,6 +6627,8 @@ int32_t mb_host_keyboard(void) { return 1; }
 // aria-roledescription ("" its role's); aria-current ("" none), said as WebKit and Chromium say it: the AXARIACurrent
 // attribute (exposed; not verified by a VoiceOver reading here)
 @property(nonatomic, copy) NSString *roleDescription, *current;
+// aria-haspopup ("" none), said as WebKit says it: AXHasPopup, and AXPopupValue its ARIA value
+@property(nonatomic, copy) NSString *haspopup;
 @property(nonatomic) NSRect rel;
 @property(nonatomic) BOOL range;
 @property(nonatomic) double low, at, high;
@@ -6898,7 +6900,9 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
   A11Y_USE_WIN(self.wid);
   NSArray *names = [super accessibilityAttributeNames];
   MBA11yNode *n = self.node;
-  if (n.current.length && ![names containsObject:@"AXARIACurrent"]) return [names arrayByAddingObject:@"AXARIACurrent"];
+  if (n.current.length && ![names containsObject:@"AXARIACurrent"]) names = [names arrayByAddingObject:@"AXARIACurrent"];
+  if (n.haspopup.length && ![names containsObject:@"AXHasPopup"])
+    names = [names arrayByAddingObjectsFromArray:@[ @"AXHasPopup", @"AXPopupValue" ]];
   return names;
 }
 - (id)accessibilityAttributeValue:(NSAccessibilityAttributeName)attribute {
@@ -6906,6 +6910,14 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
   if ([attribute isEqualToString:@"AXARIACurrent"]) {
     MBA11yNode *n = self.node;
     return n.current.length ? n.current : nil;
+  }
+  if ([attribute isEqualToString:@"AXHasPopup"]) {
+    MBA11yNode *n = self.node;
+    return n.haspopup.length ? @YES : nil;
+  }
+  if ([attribute isEqualToString:@"AXPopupValue"]) {
+    MBA11yNode *n = self.node;
+    return n.haspopup.length ? n.haspopup : nil;
   }
   return [super accessibilityAttributeValue:attribute];
 }
@@ -7143,6 +7155,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     n.activeDescendant = f.count > 18 ? f[18].intValue : 0;
     n.roleDescription = f.count > 20 ? a11y_unescape(f[20]) : @"";
     n.current = f.count > 21 ? f[21] : @"";
+    n.haspopup = f.count > 22 ? f[22] : @"";
     MBA11yNode *o = a11y_nodes[@(n.nid)];
     if (o) {
       n.parent = o.parent;
@@ -7152,6 +7165,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
       if (![o.label isEqualToString:n.label]) [titled addObject:n];
       if (![o.value isEqualToString:n.value] || ![o.flags isEqualToString:n.flags] || o.at != n.at ||
           o.controls != n.controls || o.activeDescendant != n.activeDescendant || ![o.current isEqualToString:n.current] ||
+          ![o.haspopup isEqualToString:n.haspopup] ||
           ![o.roleDescription isEqualToString:n.roleDescription])
         [valued addObject:n];
     } else {

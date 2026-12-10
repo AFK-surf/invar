@@ -478,6 +478,12 @@ export function attachHostBridge(rt, perfHooks = {}) {
       semanticChanged = true;
     }
 
+    if (!last || last.haspopup !== node.haspopup) {
+      if (node.haspopup) el.setAttribute("aria-haspopup", node.haspopup);
+      else el.removeAttribute("aria-haspopup");
+      semanticChanged = true;
+    }
+
     if (!last || last.activeDescendant !== node.activeDescendant) {
       if (node.activeDescendant && node.activeDescendant !== "0") {
         el.setAttribute("aria-activedescendant", "invar-a11y-" + node.activeDescendant);
@@ -554,6 +560,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
       activeDescendant: node.activeDescendant,
       roleDescription: node.roleDescription,
       current: node.current,
+      haspopup: node.haspopup,
       actions: node.actions,
       disabled,
       x: last ? last.x : node.x,
@@ -723,6 +730,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
           activeDescendant: parts.length > 18 ? (parts[18] || "") : "",
           roleDescription: parts.length > 20 ? unescapeSemField(parts[20] || "") : "",
           current: parts.length > 21 ? (parts[21] || "") : "",
+          haspopup: parts.length > 22 ? (parts[22] || "") : "",
         });
       }
     }
