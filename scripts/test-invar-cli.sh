@@ -598,6 +598,20 @@ assert chk_reals == ws_members, (
 )
 print('OK: pion.toml [workspace] members matches discover_workspace_pkgs(\"check\") (%d packages)' % len(ws_members))
 " "$INVAR"
+  # A workspace run's failed assertion is told on stderr by the package's manifest name (`pion panic at
+  # <name>/src/...`), not its directory: _filter_stderr_for_pkg must keep that line, and leave out another
+  # package's panic and the GL logs around it.
+  assert_py "
+import importlib.machinery, importlib.util, os, sys
+loader = importlib.machinery.SourceFileLoader('invar_cli_filter', sys.argv[1])
+spec = importlib.util.spec_from_loader('invar_cli_filter', loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+err = 'mbui: program rect made on the GL thread in 1.0 ms\\npion panic at film/src/y_test.pion:12: another package failed\\npion panic at lg_shots/src/x_test.pion:57: the sentinel failed\\nmbui: program ui made'
+got = mod._filter_stderr_for_pkg(err, os.path.join(mod.INVAR_ROOT, 'packages', 'lg_shots'), 'packages/lg_shots', pname='lg_shots')
+assert got == 'pion panic at lg_shots/src/x_test.pion:57: the sentinel failed', f'panic line not kept: {got!r}'
+print('OK: workspace test stderr keeps a package panic named by its manifest name')
+" "$INVAR"
 
   wait_ready_file "${INVAR_CLI_WAIT_WS_CHECK_FILE:-}" "cli-wait-ws-check" "ws-check"
   if [ -n "${INVAR_CLI_TEST_WS_CHECK_JSON:-}" ] && [ -f "$INVAR_CLI_TEST_WS_CHECK_JSON" ]; then

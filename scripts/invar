@@ -895,6 +895,7 @@ def _map_file_to_pkg_spec(file_path, pkg_dir_pairs):
 
 
 _STDERR_NOISE_RE = re.compile(r"^mbui:\s+program\s+\S+\s+made on the GL thread\b")
+_STDERR_PANIC_PKG_RE = re.compile(r"\bpion panic at ([A-Za-z0-9_]+)/src/")
 _STDERR_DIAG_RE = re.compile(
     r"(?:^|\b)(?:panic|assertion|assert|fatal|abort(?:ed)?|sig(?:segv|abrt|bus|fpe|ill|kill|term|trap)"
     r"|segmentation\s+fault|bus\s+error|illegal\s+instruction|killed|error\[|error:|could not|cannot|failed)(?:\b|$)",
@@ -904,7 +905,8 @@ _STDERR_DIAG_RE = re.compile(
 
 def _filter_stderr_for_pkg(err_text, pdir_real, spec, pname="", fail_names=None):
     """Extract stderr lines relevant to a failing package without letting unrelated shader/info
-    logs drown out panic, assertion, or signal diagnostics."""
+    logs drown out panic, assertion, or signal diagnostics. A package's own lines are matched by its
+    directory, by `pname::` and by `<pname>/src/`, the way pionc names a failing test's source."""
     raw = (err_text or "").strip()
     if not raw:
         return ""
@@ -923,6 +925,8 @@ def _filter_stderr_for_pkg(err_text, pdir_real, spec, pname="", fail_names=None)
         needles.append("/" + spec + "/")
     if pname:
         needles.append(pname + "::")
+        # (pionc names a failing test's source by its package's manifest name: `pion panic at lg_shots/src/x_test.pion:43`)
+        needles.append(" " + pname + "/src/")
     for fn in (fail_names or ()):
         if isinstance(fn, str) and fn:
             needles.append(fn)
@@ -934,6 +938,10 @@ def _filter_stderr_for_pkg(err_text, pdir_real, spec, pname="", fail_names=None)
             pkg_lines.append((idx, ln))
             continue
         if "passed in isolation" in ln and ln.lstrip().startswith("warning:"):
+            continue
+        # (another package's panic, named by its manifest name, is that package's to show, not this one's)
+        other = _STDERR_PANIC_PKG_RE.search(ln)
+        if other and pname and other.group(1) != pname:
             continue
         if _STDERR_DIAG_RE.search(ln):
             diag_lines.append((idx, ln))
