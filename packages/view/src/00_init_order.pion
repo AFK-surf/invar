@@ -298,6 +298,9 @@ let notches : collections::OrderedMap[NodeId, (Double, Double, Double)] = collec
 
 let shadows_out : collections::OrderedMap[NodeId, Bool] = collections::ordered_map_new()
 
+// View::shadow_ring: (ring width, how far in its outer cut is pulled) of each node whose shadow is a hollow ring
+let shadow_rings : collections::OrderedMap[NodeId, (Double, Double)] = collections::ordered_map_new()
+
 let cuts_across : collections::OrderedMap[NodeId, (Double, Double)] = collections::ordered_map_new()
 
 // rounded-rect exclusion clipping side table (View::clip_out)

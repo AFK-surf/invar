@@ -35,7 +35,8 @@ import "view"
 //   (none where 53, 55 are 0); 56-59 the same across: from its left, 0 at 56
 //   and whole 57 right of it; from its right, 0 at 58 and whole 59 left of it.
 // kinds: 0 rounded rect, 1 glyph (alpha mask), 2 shadow (12 > 0: only
-// outside its box, which is 13 above it; 12 < 0: only inside its box, cast by
+// outside its box, which is 13 above it; 12 = 2: a hollow ring of it, 14 wide,
+// its cut 15 inside its box (View::shadow_ring); 12 < 0: only inside its box, cast by
 // its edge moved by 13, 14 and pulled in by 15, CSS's inset box-shadow:
 // emit_inset_shadow), 3 color glyph, 4 image (12-15 its
 // uv rect, 0-1), 5 frosted glass, 6 liquid glass, 7 a glyph in liquid glass

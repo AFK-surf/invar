@@ -2366,6 +2366,50 @@ test "54b non-glass shadow_outside propagates to kind 2 instance c2.x" {
   t.dispose()
 }
 
+test "54c shadow_ring emits a kind 2 hollow ring (c2 = (2, dy, width, inward)) and None takes it back" {
+  let ring : signals::Signal[Option[(Double, Double)]] = signals::signal(Some((6.5, 0.8)))
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(a : view::View) {
+        let _ = a
+        .over_xy(10.0, 10.0)
+        .size(80.0, 40.0)
+        .radius(view::Live::Is(20.0))
+        .ground(view::Live::Is(0x00000000L))
+        .shadow(view::Live::Is((2.5, 7.0, 0x0000001AL)))
+        .shadow_ring(view::Live::By(fn() { ring.get() }))
+      })
+    },
+    w=240.0,
+    h=100.0,
+  )
+  let c2_of = fn() -> Array[Double] {
+    let out : Array[Double] = []
+    for row in t.drawn_instances() {
+      if row.length() >= 16 && (row[5] - 2.0).abs() < 1.0e-5 {
+        out.push(row[12])
+        out.push(row[13])
+        out.push(row[14])
+        out.push(row[15])
+      }
+    }
+    out
+  }
+  let c = c2_of()
+  debug_assert(c.length() == 4, "one kind 2 instance for the ring, got \{c.length() / 4}")
+  debug_assert(c[0] == 2.0 && c[1] == 7.0 && c[2] == 6.5 && (c[3] - 0.8).abs() < 1.0e-6, "ring c2 must be (2, 7, 6.5, 0.8), got \{c[0]}, \{c[1]}, \{c[2]}, \{c[3]}")
+  // a width of 0 is no ring: a whole shadow (not outside, shadow_outside not set)
+  ring.set(Some((0.0, 1.0)))
+  t.frame()
+  let c0 = c2_of()
+  debug_assert(c0.length() == 4 && c0[0] == 0.0 && c0[2] == 0.0 && c0[3] == 0.0, "no ring: c2 (0, 0, 0, 0), got \{c0.length()} values")
+  ring.set(None)
+  t.frame()
+  let cn = c2_of()
+  debug_assert(cn.length() == 4 && cn[0] == 0.0 && cn[2] == 0.0, "None: c2.x 0, got \{cn.length()} values")
+  t.dispose()
+}
+
 test "55 adaptive liquid glass slot 14, kind 7 glyphs, kind 10 lines, kind 11 shapes, and opaque suspension (#8094)" {
   let adapt_no_spot = paint::Glass::liquid(blur=2.0, adaptive=true)
   let adapt_spot = paint::Glass::liquid(blur=2.0, adaptive=true, spot=Some((10.0, 12.0)))

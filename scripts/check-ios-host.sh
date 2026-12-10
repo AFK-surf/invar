@@ -316,6 +316,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     && [ -x "$OUT_DIR/apple_render_atlas_test" ] \
     && [ -x "$OUT_DIR/apple_render_veil_test" ] \
     && [ -x "$OUT_DIR/apple_render_batch_test" ] \
+    && [ -x "$OUT_DIR/apple_render_shadow_test" ] \
     && [ -x "$OUT_DIR/apple_views_test" ] \
     && [ -x "$OUT_DIR/apple_stream_ack_test" ] \
     && [ -x "$OUT_DIR/app_calls_post_utf8_test" ] \
@@ -432,6 +433,17 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     "$OUT_DIR/apple_render_batch_test"
   ) > "$TEST_LOG_DIR/apple-render-batch.log" 2>&1 &
   PID_BATCH=$!
+
+  (
+    set -euo pipefail
+    if [ "$TESTS_REUSE" -ne 1 ]; then
+      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_shadow_test.m \
+        -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+        -o "$OUT_DIR/apple_render_shadow_test"
+    fi
+    "$OUT_DIR/apple_render_shadow_test"
+  ) > "$TEST_LOG_DIR/apple-render-shadow.log" 2>&1 &
+  PID_SHADOW=$!
 
   (
     set -euo pipefail
@@ -575,6 +587,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   wait "$PID_ATLAS" || AN_FAIL=1
   wait "$PID_VEIL" || AN_FAIL=1
   wait "$PID_BATCH" || AN_FAIL=1
+  wait "$PID_SHADOW" || AN_FAIL=1
   wait "$PID_VIEWS" || AN_FAIL=1
   wait "$PID_STREAM_ACK" || AN_FAIL=1
   wait "$PID_APP_CALLS" || AN_FAIL=1
@@ -587,7 +600,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     wait "$PID_MAC_SYNTAX" || AN_FAIL=1
   fi
   cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" \
-    "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-atlas.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-batch.log" \
+    "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-atlas.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-batch.log" "$TEST_LOG_DIR/apple-render-shadow.log" \
     "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" \
     "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
   if [ "$AN_FAIL" -ne 0 ]; then

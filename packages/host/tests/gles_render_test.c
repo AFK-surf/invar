@@ -466,6 +466,47 @@ static unsigned char *pixels_of_fb(GLuint fb) {
   return px;
 }
 
+
+// corner.sl's shadow (mb_erf, mb_shadow_row, mb_shadow) worked out on the CPU in float as the shaders do: what the
+// hollow ring shadow (kind 2, c2 = (2, dy, width, inward): View::shadow_ring) is checked against
+static float ref_erf(float x) {
+  float sg = x < 0.0f ? -1.0f : (x > 0.0f ? 1.0f : 0.0f);
+  float a = fabsf(x);
+  float t = 1.0f + (0.278393f + (0.230389f + 0.078108f * (a * a)) * a) * a;
+  t = t * t;
+  return sg - sg / (t * t);
+}
+static float ref_shadow_row(float x, float y, float sigma, float r, float hx, float hy) {
+  float delta = fminf(hy - r - fabsf(y), 0.0f);
+  float curved = hx - r + sqrtf(fmaxf(0.0f, r * r - delta * delta));
+  float k = 0.7071067811865476f / sigma;
+  return 0.5f * (ref_erf((x + curved) * k) - ref_erf((x - curved) * k));
+}
+static float ref_shadow(float px, float py, float hx, float hy, float r, float sigma) {
+  float rr = fminf(r, fminf(hx, hy));
+  float lo = fminf(fmaxf(-3.0f * sigma, py - hy), py + hy);
+  float hi = fminf(fmaxf(3.0f * sigma, py - hy), py + hy);
+  float st = (hi - lo) / 4.0f;
+  float y = lo + st * 0.5f;
+  float v = 0.0f;
+  for (int i = 0; i < 4; i++) {
+    float g = expf(-(y * y) / (2.0f * sigma * sigma)) / (2.5066282746310002f * sigma);
+    v += ref_shadow_row(px, py - y, sigma, rr, hx, hy) * g * st;
+    y += st;
+  }
+  return v;
+}
+// The hollow ring before its outer cut, unclamped: the shape (half sides hx, hy, corners r) blurred less the shape
+// pulled in by w blurred alike, at p from its middle.
+static float ref_ring_raw(float px, float py, float hx, float hy, float r, float sigma, float w) {
+  return ref_shadow(px, py, hx, hy, r, sigma) - ref_shadow(px, py, fmaxf(hx - w, 0.0f), fmaxf(hy - w, 0.0f), fmaxf(r - w, 0.0f), sigma);
+}
+// A capsule's signed distance (half sides hx >= hy, its ends round), at p from its middle.
+static float ref_sd_capsule(float px, float py, float hx, float hy) {
+  float qx = fmaxf(fabsf(px) - (hx - hy), 0.0f);
+  return sqrtf(qx * qx + py * py) - hy;
+}
+
 static int max_pixel_diff(const unsigned char *a, const unsigned char *b, size_t nbytes) {
   int md = 0;
   for (size_t i = 0; i < nbytes; i++) {
@@ -3610,6 +3651,101 @@ int main(void) {
         if (failed == f0) {
           printf("gles_render: surface_layers_gradient_and_inset_shadow ok (fringe=%d top=%d mid=%d/%d bot=%d sharp=%d/%d/%d soft=%d/%d)\n",
                  g_fringe, g_top_r, g_mid_r, g_mid_b, g_bot_b, in_sharp_top, in_sharp_side, in_sharp_mid, in_soft_top, in_soft_out);
+        }
+      }
+
+      // kind == 2 hollow ring shadow (c2 = (2, dy, width, inward): View::shadow_ring) against corner.sl's shadow
+      // worked out on the CPU: the ring (the shape blurred less the shape pulled in by width blurred alike) only outside
+      // the outline it is lowered from, that cut pulled `inward` inside it (negative: pushed out past it, a shadow
+      // narrower than what casts it). Cases: a slider droplet's (6.5pt ring, 2.5 blur), a segmented lens's (3.6pt, 3.0
+      // blur, -0.5 inward), one let 2pt in under a glass rim, and c2.z == 0 (an outside shadow as before).
+      {
+        int f0 = failed;
+        // (x, y, w, h of the outline it is cast from; blur, dy, ring width, inward)
+        const float rc[4][8] = {
+          {30.0f, 40.0f, 90.0f, 38.0f, 2.5f, 7.25f, 6.5f, 0.8f},
+          {30.0f, 40.0f, 90.0f, 30.0f, 3.0f, 7.6f, 3.6f, -0.5f},
+          {30.0f, 40.0f, 90.0f, 38.0f, 2.5f, 7.0f, 6.3f, 2.0f},
+          {30.0f, 40.0f, 90.0f, 38.0f, 2.5f, 7.0f, 0.0f, 0.0f},
+        };
+        int worst[4] = {0, 0, 0, 0}, peak[4] = {0, 0, 0, 0}, cut_leak[4] = {0, 0, 0, 0}, kept[4] = {0, 0, 0, 0};
+        for (int k = 0; k < 4; k++) {
+          float ox = rc[k][0], oy = rc[k][1], ow = rc[k][2], oh = rc[k][3];
+          float sg = rc[k][4], dy = rc[k][5], rw = rc[k][6], in = rc[k][7];
+          float hx = ow * 0.5f, hy = oh * 0.5f;
+          float sl[MB_INST];
+          rect_at(sl, ox, oy + dy, ow, oh, 2, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
+          sl[4] = hy; sl[7] = sg; sl[36] = sl[37] = sl[38] = sl[39] = hy;
+          sl[12] = rw > 0.0f ? 2.0f : 1.0f; sl[13] = dy; sl[14] = rw; sl[15] = in;
+          glass_forget(); gl_adaptive_reset(); canvas_lost();
+          gl_present(sl, 1, 0.0, 0.0, 0.0);
+          unsigned char *pr = pixels_of_fb(test_fb);
+          for (int py = 0; py < 300 && py < fb_h; py++) {
+            for (int px = 0; px < fb_w; px++) {
+              float x = (px + 0.5f) / 2.0f, y = (py + 0.5f) / 2.0f;
+              float cx = ox + hx, cy = oy + dy + hy;
+              // (its outer cut: the outline it is lowered from, `in` inside it)
+              float db = ref_sd_capsule(x - cx, y - (cy - dy), hx, hy);
+              int got = pr[((size_t)(fb_h - 1 - py) * (size_t)fb_w + (size_t)px) * 4];
+              if (got > peak[k]) peak[k] = got;
+              if (db + in < -1.0f) {
+                if (got > cut_leak[k]) cut_leak[k] = got;
+              } else if (db + in > 1.0f) {
+                float a = rw > 0.0f ? fmaxf(ref_ring_raw(x - cx, y - cy, hx, hy, hy, sg, rw), 0.0f) : ref_shadow(x - cx, y - cy, hx, hy, hy, sg);
+                int want = (int)lroundf(a * 255.0f);
+                int dd = abs(got - want);
+                if (dd > worst[k]) worst[k] = dd;
+                if (got > 0) kept[k]++;
+              }
+            }
+          }
+          free(pr);
+          CHECK(worst[k] <= 2 && cut_leak[k] == 0 && kept[k] > 200 && peak[k] > 10);
+        }
+        // the narrow ring is narrower and fainter than the wide one's, and the ring lies under the solid shadow
+        CHECK(peak[1] < peak[0] && peak[0] <= peak[3]);
+        // corner.sl's shadow less itself pulled in, before it is clamped: how far below 0 it dips and how sharply it
+        // steps from one half point to the next, over every ring here (a 3.6pt and a 6.5pt one, sigma 2.5 and 3) and a
+        // band of 40pt round each outline
+        float least = 0.0f, step = 0.0f, bend = 0.0f;
+        for (int k = 0; k < 3; k++) {
+          float hx = rc[k][2] * 0.5f, hy = rc[k][3] * 0.5f, sg = rc[k][4], rw = rc[k][6];
+          for (float y = -hy - 20.0f; y <= hy + 20.0f; y += 0.5f) {
+            float last = ref_ring_raw(-hx - 20.0f, y, hx, hy, hy, sg, rw), last_d = 0.0f;
+            for (float x = -hx - 19.5f; x <= hx + 20.0f; x += 0.5f) {
+              float v = ref_ring_raw(x, y, hx, hy, hy, sg, rw);
+              if (v < least) least = v;
+              float d = v - last;
+              if (fabsf(d) > step) step = fabsf(d);
+              if (x > -hx - 19.0f && fabsf(d - last_d) > bend) bend = fabsf(d - last_d);
+              last = v;
+              last_d = d;
+            }
+          }
+          // (and down each column: corner.sl samples its blur down, four rows, where a step would show)
+          for (float x = -hx - 20.0f; x <= hx + 20.0f; x += 0.5f) {
+            float last = ref_ring_raw(x, -hy - 20.0f, hx, hy, hy, sg, rw), last_d = 0.0f;
+            for (float y = -hy - 19.5f; y <= hy + 20.0f; y += 0.5f) {
+              float v = ref_ring_raw(x, y, hx, hy, hy, sg, rw);
+              if (v < least) least = v;
+              float d = v - last;
+              if (fabsf(d) > step) step = fabsf(d);
+              if (y > -hy - 19.0f && fabsf(d - last_d) > bend) bend = fabsf(d - last_d);
+              last = v;
+              last_d = d;
+            }
+          }
+        }
+        // (a Gaussian edge of sigma 2.5 climbs at most 1 / (sqrt(2 pi) 2.5) = 0.16 a point, 0.08 a half point: no step
+        // much past that (0.0805 measured), and its slope turns smoothly, by at most 0.025 a half point (0.019 measured))
+        CHECK(least >= -0.004f && step <= 0.085f && bend <= 0.025f);
+        CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+        if (failed == f0) {
+          printf("gles_render: hollow_ring_shadow ok (worst diff %d/%d/%d/%d, peak %d/%d/%d/%d, kept %d/%d/%d/%d, raw least %.5f step %.4f bend %.4f)\n",
+                 worst[0], worst[1], worst[2], worst[3], peak[0], peak[1], peak[2], peak[3], kept[0], kept[1], kept[2], kept[3], least, step, bend);
+        } else {
+          printf("gles_render: hollow_ring_shadow FAILED (worst diff %d/%d/%d/%d, leak %d/%d/%d/%d, peak %d/%d/%d/%d, kept %d/%d/%d/%d, raw least %.5f step %.4f bend %.4f)\n",
+                 worst[0], worst[1], worst[2], worst[3], cut_leak[0], cut_leak[1], cut_leak[2], cut_leak[3], peak[0], peak[1], peak[2], peak[3], kept[0], kept[1], kept[2], kept[3], least, step, bend);
         }
       }
 

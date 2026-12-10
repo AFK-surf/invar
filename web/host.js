@@ -2925,6 +2925,16 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         o = vec4(col.rgb, 1.0) * col.a * sa;
         return;
       }
+      // a hollow ring of it, outside its box alone (c2.x 2, View::shadow_ring): the shape blurred less the shape pulled
+      // in by c2.z blurred alike, cut where its box (c2.y above it) is, that cut pulled c2.w inside the box
+      if (v_c2.x > 1.5) {
+        float sg = max(v_p.w, 0.25);
+        float ra = max(mb_shadow(p - c, hs, rad, sg) - mb_shadow(p - c, max(hs - vec2(v_c2.z), vec2(0.0)), max(rad - v_c2.z, 0.0), sg), 0.0);
+        vec2 rq = p - c + vec2(0.0, v_c2.y);
+        float rdb = mb_sd_box(rq, hs, mb_corner_of(rq, v_rr), band);
+        o = vec4(col.rgb, 1.0) * col.a * ra * clamp(0.5 + (rdb + v_c2.w) * u_scale, 0.0, 1.0);
+        return;
+      }
       // as Core Animation's: the shape blurred, sigma its radius (corner.sl mb_shadow)
       float a = mb_shadow(p - c, hs, rad, max(v_p.w, 0.25));
       // glass's: only outside its box (c2.y above it)
@@ -6356,6 +6366,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (kind === 2) {
       // (inside its box alone, an inset shadow: drawn whole)
       if (f32[a + 12] < -0.5) return -1;
+      // (a hollow ring whose cut is let in past its box, 12 at 2 and 15 above 0 (View::shadow_ring): inside it too)
+      if (f32[a + 12] > 1.5 && f32[a + 15] > 0) return -1;
       if (f32[a + 12] > 0.5) {
         if (!mbInside(a, f32[a + 13], 0, scale, bandHole)) return -1;
       } else {

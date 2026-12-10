@@ -2124,6 +2124,102 @@ function buildHtmlPage(programs) {
             [gFringe, gTop[0], gMid[0], gMid[2], gBot[2], gCornerOut, gCornerIn[0], gCornerIn[2], inSharpTop, inSharpSide, inSharpMid, inSoftTop, inSoftOut, in2SharpTop, in2SharpSide, in2SharpMid, in2SoftTop, in2SoftOut],
             'fringe [85..125], topR>=230, midRB [115..140], botB>=230, cornerOut==0, cornerInRB [115..140], sharpTop>=230/side<=2/mid==0, softTop>=100/out==0, FS(2)==FS(-1)');
 
+          // V18b: kind == 2 hollow ring shadow (c2 = (2, dy, width, inward): View::shadow_ring) against corner.sl's shadow
+          // worked out on the CPU in float32 (as gles_render_test's hollow_ring_shadow, win_render_test's V16b and
+          // apple_render_shadow_test check theirs): a slider droplet's ring (6.5pt, blur 2.5), a segmented lens's (3.6pt,
+          // blur 3.0, its cut pushed 0.5pt out), one let 2pt in, and c2.z == 0 (an outside shadow as before, c2.x 1).
+          // Within 2 levels where its cut is clear of it, 0 more than 1pt inside its cut; FS(2) the same as FS(-1).
+          {
+            const f = Math.fround;
+            const rErf = (x) => {
+              const sg = x < 0 ? -1 : (x > 0 ? 1 : 0);
+              const a = Math.abs(x);
+              let t = f(1 + f(f(0.278393 + f(f(0.230389 + f(0.078108 * f(a * a))) * a)) * a));
+              t = f(t * t);
+              return f(sg - f(sg / f(t * t)));
+            };
+            const rRow = (x, y, sigma, r, hx, hy) => {
+              const delta = Math.min(f(hy - r - Math.abs(y)), 0);
+              const curved = f(f(hx - r) + Math.sqrt(Math.max(0, f(f(r * r) - f(delta * delta)))));
+              const k = f(0.7071067811865476 / sigma);
+              return f(0.5 * f(rErf(f(f(x + curved) * k)) - rErf(f(f(x - curved) * k))));
+            };
+            const rShadow = (px, py, hx, hy, r, sigma) => {
+              const rr = Math.min(r, Math.min(hx, hy));
+              const lo = Math.min(Math.max(-3 * sigma, py - hy), py + hy);
+              const hi = Math.min(Math.max(3 * sigma, py - hy), py + hy);
+              const st = f((hi - lo) / 4);
+              let y = f(lo + st * 0.5);
+              let v = 0;
+              for (let i = 0; i < 4; i++) {
+                const g = f(Math.exp(-(y * y) / (2 * sigma * sigma)) / (2.5066282746310002 * sigma));
+                v = f(v + f(f(rRow(px, f(py - y), sigma, rr, hx, hy) * g) * st));
+                y = f(y + st);
+              }
+              return v;
+            };
+            const rRing = (px, py, hx, hy, r, sigma, w) =>
+              rShadow(px, py, hx, hy, r, sigma) - rShadow(px, py, Math.max(hx - w, 0), Math.max(hy - w, 0), Math.max(r - w, 0), sigma);
+            const sdCapsule = (px, py, hx, hy) => {
+              const qx = Math.max(Math.abs(px) - (hx - hy), 0);
+              return Math.sqrt(qx * qx + py * py) - hy;
+            };
+            const rc = [
+              [30, 25, 90, 38, 2.5, 7.25, 6.5, 0.8],
+              [30, 25, 90, 30, 3.0, 7.6, 3.6, -0.5],
+              [30, 25, 90, 38, 2.5, 7.0, 6.3, 2.0],
+              [30, 25, 90, 38, 2.5, 7.0, 0.0, 0.0],
+            ];
+            const worst = [0, 0, 0, 0], leak = [0, 0, 0, 0], peak = [0, 0, 0, 0], kept = [0, 0, 0, 0];
+            let k2Same = true;
+            const drawRing = (prog, k) => {
+              const [ox, oy, ow, oh, sg, dy, rw, inw] = rc[k];
+              gl.useProgram(prog);
+              gl.clearColor(0, 0, 0, 1);
+              gl.clear(gl.COLOR_BUFFER_BIT);
+              resetAttrs();
+              gl.vertexAttrib4f(0, ox, oy + dy, ow, oh);
+              gl.vertexAttrib4f(1, oh / 2, 2.0, 0.0, sg);
+              gl.vertexAttrib4f(2, 1.0, 1.0, 1.0, 1.0);
+              gl.vertexAttrib4f(3, rw > 0 ? 2.0 : 1.0, dy, rw, inw);
+              gl.vertexAttrib4f(9, oh / 2, oh / 2, oh / 2, oh / 2);
+              gl.drawArrays(gl.TRIANGLES, 0, 6);
+              const buf = new Uint8Array(Ws * Hs * 4);
+              gl.readPixels(0, 0, Ws, Hs, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+              return buf;
+            };
+            for (let k = 0; k < 4; k++) {
+              const [ox, oy, ow, oh, sg, dy, rw, inw] = rc[k];
+              const hx = ow / 2, hy = oh / 2;
+              const buf = drawRing(monoP, k);
+              const buf2 = drawRing(k2P, k);
+              for (let i = 0; i < buf.length; i += 4) if (buf[i] !== buf2[i]) { k2Same = false; break; }
+              for (let py = 0; py < Hs; py++) {
+                for (let px = 0; px < Ws; px++) {
+                  const x = (px + 0.5) / Ss, y = (py + 0.5) / Ss;
+                  const cx = ox + hx, cy = oy + dy + hy;
+                  const db = sdCapsule(x - cx, y - (cy - dy), hx, hy);
+                  const got = buf[((Hs - 1 - py) * Ws + px) * 4];
+                  if (got > peak[k]) peak[k] = got;
+                  if (db + inw < -1) {
+                    if (got > leak[k]) leak[k] = got;
+                  } else if (db + inw > 1) {
+                    const a = rw > 0 ? Math.max(rRing(x - cx, y - cy, hx, hy, hy, sg, rw), 0) : rShadow(x - cx, y - cy, hx, hy, hy, sg);
+                    const dd = Math.abs(got - Math.round(a * 255));
+                    if (dd > worst[k]) worst[k] = dd;
+                    if (got > 0) kept[k]++;
+                  }
+                }
+              }
+            }
+            gl.useProgram(monoP);
+            let v18bOk = k2Same && peak[1] < peak[0] && peak[0] <= peak[3];
+            for (let k = 0; k < 4; k++) v18bOk = v18bOk && worst[k] <= 2 && leak[k] === 0 && kept[k] > 200 && peak[k] > 10;
+            pushVec('V18b hollow ring shadow (kind 2, c2.x 2: View::shadow_ring) vs CPU corner.sl, FS(-1) & FS(2)', v18bOk,
+              [...worst, ...leak, ...peak, ...kept, k2Same ? 1 : 0],
+              'worst<=2, leak==0, kept>200, peak>10 per case; narrow ring fainter than wide, wide <= solid; FS(2)==FS(-1)');
+          }
+
           // V19: Shader-level WebGL2 FBO offscreen layer sampling with flipped-UV (v0=1, dv=-1) + circular clip_out (orc < 0).
           const layerTex = gl.createTexture();
           gl.activeTexture(gl.TEXTURE1);
@@ -2861,7 +2957,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 8,
+      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 25 && hostPassed === hostChecks.length && hostChecks.length === 8,
       passed,
       total: programs.length,
       drawPassed,

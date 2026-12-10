@@ -3807,6 +3807,7 @@ enum Prop {
   EdgeDashed
   Notch
   ShadowOut
+  ShadowRing // View::shadow_ring
   CutAcross
   Magnifies
   Sticky
@@ -3939,6 +3940,7 @@ pub fn Prop::to_string(self : Prop) -> String {
       .EdgeDashed => "EdgeDashed"
       .Notch => "Notch"
       .ShadowOut => "ShadowOut"
+      .ShadowRing => "ShadowRing" // View::shadow_ring
       .CutAcross => "CutAcross"
       .Magnifies => "Magnifies"
       .Sticky => "Sticky"
@@ -4147,6 +4149,7 @@ fn Prop::ord(self : Prop) -> Int {
     .RingInset => 118 // View::ring_inset
     .GroupAlpha => 119 // View::group_alpha
     .RunsPickedInk => 120 // View::runs_picked_ink
+    .ShadowRing => 121 // View::shadow_ring
   }
 }
 
@@ -5836,6 +5839,38 @@ pub fn View::shadow_outside(self : View, into out : Live[Bool], loc~ : String = 
 }
 
 ///|
+/// Its shadow (View::shadow) drawn as a hollow ring, outside its outline only, as it changes: `(width, inward)` the
+/// ring's width in from the shadow's own outline (the shadow's shape less that shape pulled in by `width`, each blurred
+/// as the shadow is, so the band is soft on both sides) and how far in from its outline the cut that keeps it outside
+/// lies (0: at the outline; above it, that far inside it: a shadow grown past what casts it, or a little of it let in
+/// under a glass rim); None (or a width of 0): a whole shadow as View::shadow_outside says. Implies shadow_outside.
+/// The renderers' kind 2 with `c2 = (2, dy, width, inward)`: paint's.
+
+pub fn View::shadow_ring(self : View, into ring : Live[Option[(Double, Double)]], loc~ : String = "") -> View {
+  let id = self.id()
+  let tree = self.tree
+  self.owns(fn() {
+    if shadow_rings.contains(id) {
+      shadow_rings.remove(id)
+      tree.paint_map_clear(id.at, paint_map_shadow_ring)
+    }
+  })
+  self.bind(loc=loc, .ShadowRing, ring, .Paint, fn(r) {
+    match r {
+      Some((w, inward)) if w > 0.0 => {
+        shadow_rings.set(id, (w, inward))
+        tree.paint_map_set(id.at, paint_map_shadow_ring)
+      }
+      _ => {
+        shadow_rings.remove(id)
+        tree.paint_map_clear(id.at, paint_map_shadow_ring)
+      }
+    }
+  })
+  self
+}
+
+///|
 /// Where across it cuts what it holds, where it clips (View::clips), as it changes (from and to in its own terms; none
 /// between them: nothing of what it holds drawn; None: all of it), as an old view's Ctx::cut_across_by: paint's.
 
@@ -5920,6 +5955,12 @@ pub fn shadows_out_kept() -> collections::OrderedMap[NodeId, Bool] {
 }
 
 ///|
+/// The `View::shadow_ring` side table for per-window state swapping (`ui/window_kept`).
+pub fn shadow_rings_kept() -> collections::OrderedMap[NodeId, (Double, Double)] {
+  shadow_rings
+}
+
+///|
 pub fn cuts_across_kept() -> collections::OrderedMap[NodeId, (Double, Double)] {
   cuts_across
 }
@@ -5950,6 +5991,14 @@ pub fn Tree::notch_of(self : Tree, id : NodeId) -> (Double, Double, Double) {
 
 ///|
 /// Whether node `id`'s shadow is cast outside its outline alone (View::shadow_outside).
+pub fn Tree::shadow_ring_of(self : Tree, id : NodeId) -> Option[(Double, Double)] {
+  if shadow_rings.is_empty() || !self.paint_map_has(id.at, paint_map_shadow_ring) || !self.alive_id(id) {
+    return Option::None
+  }
+  shadow_rings.get(id)
+}
+
+///|
 pub fn Tree::shadow_outside_of(self : Tree, id : NodeId) -> Bool {
   !shadows_out.is_empty() &&
   self.paint_map_has(id.at, paint_map_shadow_out) &&

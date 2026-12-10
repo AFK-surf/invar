@@ -619,7 +619,7 @@ fn Tree::alone_due_popped(self : Tree, at : Int) -> Unit {
 }
 
 ///|
-// paint_map_bits helpers (bit 1 = shown_bys, bit 2 = section_slots, bit 4 = words_edges, bit 8 = scroll_held, bit 16 = sticky, bit 32 = section_sticky, bit 64 = reveal, bit 128 = magnifies, bit 256 = cut_across, bit 512 = notch, bit 1024 = shadow_outside, bit 2048 = edge_dashed, bit 4096 = clip_out, bit 8192 = gradient, bit 16384 = inset_shadows)
+// paint_map_bits helpers (bit 1 = shown_bys, bit 2 = section_slots, bit 4 = words_edges, bit 8 = scroll_held, bit 16 = sticky, bit 32 = section_sticky, bit 64 = reveal, bit 128 = magnifies, bit 256 = cut_across, bit 512 = notch, bit 1024 = shadow_outside, bit 2048 = edge_dashed, bit 4096 = clip_out, bit 8192 = gradient, bit 16384 = inset_shadows, bit 32768 = shadow_ring)
 let paint_map_shown_by : Int = 1
 let paint_map_section_slot : Int = 2
 let paint_map_words_edge : Int = 4
@@ -636,6 +636,7 @@ let paint_map_edge_dashed : Int = 2048
 let paint_map_clip_out : Int = 4096
 let paint_map_gradient : Int = 8192
 let paint_map_inset_shadows : Int = 16384
+let paint_map_shadow_ring : Int = 32768
 let empty_paint_bits : Array[Int] = []
 
 ///|

@@ -237,6 +237,19 @@ static void test_border_ring_and_shadow_negative_slot23(void) {
   inst[23] = -1.0f;
   check(mb_bands(inst, 0, 1, 2.0f, to, out) == -1,
         "kind==2 shadow with a[23]<0 must draw whole");
+
+  // Hollow ring shadow (kind == 2, a[12] == 2: View::shadow_ring): bands like an outer-only one while its cut lies on
+  // or outside its box (a[15] <= 0), drawn whole once its cut is let in past it (a[15] > 0: it draws inside the box).
+  init_inst(inst, 40.0f, 40.0f, 320.0f, 240.0f, 2.0f);
+  inst[7] = 12.0f;
+  inst[12] = 2.0f;
+  inst[14] = 6.5f;
+  inst[15] = -0.5f;
+  check(mb_bands(inst, 0, 1, 2.0f, to, out) > 0,
+        "large hollow ring shadow cut at or outside its box should band");
+  inst[15] = 0.8f;
+  check(mb_bands(inst, 0, 1, 2.0f, to, out) == -1,
+        "hollow ring shadow whose cut is let in past its box must draw whole");
 }
 
 static void test_shadow_under_tailed_bubble_and_small_rect(void) {

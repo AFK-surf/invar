@@ -103,6 +103,46 @@ static void push_inst(
   (*count)++;
 }
 
+// corner.sl's shadow (mb_erf, mb_shadow_row, mb_shadow) worked out on the CPU in float as the shaders do: what the
+// hollow ring shadow (kind 2, c2 = (2, dy, width, inward): View::shadow_ring) is checked against
+static float ref_erf(float x) {
+  float sg = x < 0.0f ? -1.0f : (x > 0.0f ? 1.0f : 0.0f);
+  float a = fabsf(x);
+  float t = 1.0f + (0.278393f + (0.230389f + 0.078108f * (a * a)) * a) * a;
+  t = t * t;
+  return sg - sg / (t * t);
+}
+static float ref_shadow_row(float x, float y, float sigma, float r, float hx, float hy) {
+  float delta = fminf(hy - r - fabsf(y), 0.0f);
+  float curved = hx - r + sqrtf(fmaxf(0.0f, r * r - delta * delta));
+  float k = 0.7071067811865476f / sigma;
+  return 0.5f * (ref_erf((x + curved) * k) - ref_erf((x - curved) * k));
+}
+static float ref_shadow(float px, float py, float hx, float hy, float r, float sigma) {
+  float rr = fminf(r, fminf(hx, hy));
+  float lo = fminf(fmaxf(-3.0f * sigma, py - hy), py + hy);
+  float hi = fminf(fmaxf(3.0f * sigma, py - hy), py + hy);
+  float st = (hi - lo) / 4.0f;
+  float y = lo + st * 0.5f;
+  float v = 0.0f;
+  for (int i = 0; i < 4; i++) {
+    float g = expf(-(y * y) / (2.0f * sigma * sigma)) / (2.5066282746310002f * sigma);
+    v += ref_shadow_row(px, py - y, sigma, rr, hx, hy) * g * st;
+    y += st;
+  }
+  return v;
+}
+// The hollow ring before its outer cut, unclamped: the shape (half sides hx, hy, corners r) blurred less the shape
+// pulled in by w blurred alike, at p from its middle.
+static float ref_ring_raw(float px, float py, float hx, float hy, float r, float sigma, float w) {
+  return ref_shadow(px, py, hx, hy, r, sigma) - ref_shadow(px, py, fmaxf(hx - w, 0.0f), fmaxf(hy - w, 0.0f), fmaxf(r - w, 0.0f), sigma);
+}
+// A capsule's signed distance (half sides hx >= hy, its ends round), at p from its middle.
+static float ref_sd_capsule(float px, float py, float hx, float hy) {
+  float qx = fmaxf(fabsf(px) - (hx - hy), 0.0f);
+  return sqrtf(qx * qx + py * py) - hy;
+}
+
 static int render_and_sample(
     const float *inst, int count,
     double bg_r, double bg_g, double bg_b,
@@ -1379,6 +1419,57 @@ static int run_warp_smoke(void) {
            v16_ok ? "PASS" : "FAIL", g_fringe, g_top_r, g_mid_r, g_mid_b, g_bot_b, g_corner_out,
            in_sharp_top, in_sharp_side, in_sharp_mid, in_soft_top, in_soft_out);
     ok &= v16_ok;
+  }
+
+  // V16b-Hollow-Ring-Shadow: kind == 2 with c2 = (2, dy, width, inward) (View::shadow_ring) against corner.sl's shadow
+  // worked out on the CPU (as gles_render_test's hollow_ring_shadow): a slider droplet's ring (6.5pt, blur 2.5), a
+  // segmented lens's (3.6pt, blur 3.0, its cut pushed 0.5pt out), one let 2pt in, and c2.z == 0 (an outside shadow as
+  // before). Within 2 levels where its cut is clear of it, 0 more than 1pt inside its cut.
+  {
+    const int W = 320, H = 240;
+    static uint8_t rbuf[320 * 240 * 4];
+    const float rc[4][8] = {
+      {30.0f, 25.0f, 90.0f, 38.0f, 2.5f, 7.25f, 6.5f, 0.8f},
+      {30.0f, 25.0f, 90.0f, 30.0f, 3.0f, 7.6f, 3.6f, -0.5f},
+      {30.0f, 25.0f, 90.0f, 38.0f, 2.5f, 7.0f, 6.3f, 2.0f},
+      {30.0f, 25.0f, 90.0f, 38.0f, 2.5f, 7.0f, 0.0f, 0.0f},
+    };
+    int worst[4] = {0, 0, 0, 0}, leak[4] = {0, 0, 0, 0}, peak[4] = {0, 0, 0, 0}, kept[4] = {0, 0, 0, 0};
+    for (int k = 0; k < 4; k++) {
+      float ox = rc[k][0], oy = rc[k][1], ow = rc[k][2], oh = rc[k][3];
+      float sg = rc[k][4], dy = rc[k][5], rw = rc[k][6], in = rc[k][7];
+      float hx = ow * 0.5f, hy = oh * 0.5f;
+      float r_inst[INST_SIZE];
+      int ns = 0;
+      push_inst(r_inst, &ns, ox, oy + dy, ow, oh, hy, 2.0, 0.0, sg,
+                1.0, 1.0, 1.0, 1.0, rw > 0.0f ? 2.0 : 1.0, dy, rw, in, 0.0, 0.0, 0.0, 0.0);
+      if (!render_rgba(r_inst, ns, 0.0, 0.0, 0.0, 2.0, W, H, rbuf)) return 0;
+      for (int py = 0; py < H; py++) {
+        for (int px = 0; px < W; px++) {
+          float x = (px + 0.5f) / 2.0f, y = (py + 0.5f) / 2.0f;
+          float cx = ox + hx, cy = oy + dy + hy;
+          float db = ref_sd_capsule(x - cx, y - (cy - dy), hx, hy);
+          int got = rbuf[((size_t)py * (size_t)W + (size_t)px) * 4u];
+          if (got > peak[k]) peak[k] = got;
+          if (db + in < -1.0f) {
+            if (got > leak[k]) leak[k] = got;
+          } else if (db + in > 1.0f) {
+            float a = rw > 0.0f ? fmaxf(ref_ring_raw(x - cx, y - cy, hx, hy, hy, sg, rw), 0.0f) : ref_shadow(x - cx, y - cy, hx, hy, hy, sg);
+            int want = (int)lroundf(a * 255.0f);
+            int dd = abs(got - want);
+            if (dd > worst[k]) worst[k] = dd;
+            if (got > 0) kept[k]++;
+          }
+        }
+      }
+    }
+    int v16b_ok = 1;
+    for (int k = 0; k < 4; k++) v16b_ok &= worst[k] <= 2 && leak[k] == 0 && kept[k] > 200 && peak[k] > 10;
+    v16b_ok &= peak[1] < peak[0] && peak[0] <= peak[3];
+    printf("  [%s] V16b-Hollow-Ring-Shadow: worst=(%d,%d,%d,%d) leak=(%d,%d,%d,%d) peak=(%d,%d,%d,%d) kept=(%d,%d,%d,%d)\n",
+           v16b_ok ? "PASS" : "FAIL", worst[0], worst[1], worst[2], worst[3], leak[0], leak[1], leak[2], leak[3],
+           peak[0], peak[1], peak[2], peak[3], kept[0], kept[1], kept[2], kept[3]);
+    ok &= v16b_ok;
   }
 
   // V17-Frame-Snapshot: D3D11 WARP runtime pixel verification for mb_host_layer_render / MB_LAYER_TEX +

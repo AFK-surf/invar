@@ -285,8 +285,10 @@ static int mb_bands(const float *f, int32_t i, int32_t count, float scale, MBStr
   if (kind == 2) {
     // (inside its box alone, an inset shadow: drawn whole)
     if (a[12] < -0.5f) return -1;
+    // (a hollow ring whose cut is let in past its box, c2.x 2 and 15 above 0 (View::shadow_ring): inside it too)
+    if (a[12] > 1.5f && a[15] > 0.0f) return -1;
     if (a[12] > 0.5f) {
-      // only outside its box, 13 above it: nothing inside the box
+      // only outside its box, 13 above it (15 below it pushed further out): nothing inside the box
       if (!mb_inside(a, a[13], 0, scale, &hole)) return -1;
     } else {
       // under the box drawn right after it, opaque: what it writes inside that box written over whole (alpha 1,

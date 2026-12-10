@@ -4956,8 +4956,14 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     Option::None =>
     if blur > 0.0 {
       // (outside its outline alone where it says so, View::shadow_outside: as an old view's box's `shadow_out`)
-      let out = tree.shadow_outside_of(cid)
-      self.push_inst(0.0, dy, cw, ch, radius, 2.0, 0.0, blur, cast, 1.0, if out { 1.0 } else { 0.0 }, if out { dy } else { 0.0 }, 0.0, 0.0)
+      // (and a hollow ring of it, outside its outline alone, where it says so: View::shadow_ring)
+      let (ring_w, ring_in) = match tree.shadow_ring_of(cid) {
+        Some(r) => r
+        Option::None => (0.0, 0.0)
+      }
+      // (c2.x 2 a ring, 1 a whole shadow outside its outline, 0 a whole one)
+      let out = if ring_w > 0.0 { 2.0 } else if tree.shadow_outside_of(cid) { 1.0 } else { 0.0 }
+      self.push_inst(0.0, dy, cw, ch, radius, 2.0, 0.0, blur, cast, 1.0, out, if out > 0.0 { dy } else { 0.0 }, ring_w, ring_in)
       self.apply_corners_last(corners)
     }
   }
