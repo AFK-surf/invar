@@ -4,7 +4,7 @@
 # Usage:
 #   bash scripts/test-invar-cli.sh                              # full suite
 #   bash scripts/test-invar-cli.sh --only-ws-test-json <path>   # only validate a saved `invar test --json`
-#   bash scripts/test-invar-cli.sh --only-macos-native          # only macOS-native CLI tests (jsx-app [link.macos] test + Metal invar shot)
+#   bash scripts/test-invar-cli.sh --only-macos-native          # only macOS-native CLI tests (jsx-app [link.macos] check + Metal invar shot)
 #
 # INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1 skips the workspace `invar test --json` validation in step 5b so a
 # caller can run the suite alongside its own workspace test run and validate that run's JSON afterwards
@@ -151,6 +151,44 @@ print('OK: jsx-app test (%d passed)' % d['total_passed'])
 " "$jsx_tst"
 }
 
+# macOS stands in for building and testing a scaffolded jsx-app: the scaffold lives outside the workspace, so
+# pionc keys its path dependencies (ui, lg, host, ...) apart from the workspace's and compiled that whole stack a
+# second time on every deep change (72-100s beside ws-test on a cold run). What that run proved on macOS beyond
+# Linux's step 6 (new + check --fmt + test + audit of the same template) was that the template's [link.macos]
+# links. This asserts the scaffold's [link.macos] (frameworks and libs) equals examples/jsx_app's, which ws-test
+# builds, links and tests on macOS on every run. It holds only while examples/jsx_app stays a workspace member
+# with a test and a [link.macos] section: drop either and this check no longer stands for the scaffold.
+run_step6_macos_link_matches_example() {
+  local jsx_dir="$1"
+  python3 -B - "$jsx_dir/pion.toml" "$ROOT/examples/jsx_app/pion.toml" <<'PYEOF'
+import re, sys
+
+def link_macos(path):
+    txt = open(path, encoding="utf-8").read()
+    m = re.search(r"^\[link\.macos\]\s*\n(.*?)(?=^\[|\Z)", txt, re.S | re.M)
+    assert m, f"{path}: no [link.macos] section"
+    sec = re.sub(r"#[^\n]*", "", m.group(1))
+
+    def arr(key):
+        a = re.search(r"\b" + key + r"\s*=\s*\[(.*?)\]", sec, re.S)
+        return sorted(re.findall(r'"([^"]+)"', a.group(1))) if a else []
+
+    return {"frameworks": arr("frameworks"), "libs": arr("libs")}
+
+scaffold = link_macos(sys.argv[1])
+example = link_macos(sys.argv[2])
+assert scaffold["frameworks"], "scaffolded jsx-app lists no macOS frameworks"
+for key in ("frameworks", "libs"):
+    only_s = sorted(set(scaffold[key]) - set(example[key]))
+    only_e = sorted(set(example[key]) - set(scaffold[key]))
+    assert not only_s and not only_e, (
+        f"[link.macos] {key} differ: only in the scaffold {only_s}, only in examples/jsx_app {only_e}"
+    )
+print("OK: scaffolded jsx-app [link.macos] equals examples/jsx_app's (%d frameworks, %d libs), which ws-test links on macOS"
+      % (len(scaffold["frameworks"]), len(scaffold["libs"])))
+PYEOF
+}
+
 run_step11_shot() {
   echo "=== 11. invar shot (--list, fresh output tracking, unknown preset rejection, scale override) ==="
   local shot_bin="$TMP/lg_shots_bin"
@@ -223,10 +261,10 @@ if [ "$ONLY_MACOS_NATIVE" -eq 1 ]; then
   (
     set -euo pipefail
     SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-mac-step6 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
-    echo "=== 6 (macOS native). invar new jsx-app + native [link.macos] test ==="
+    echo "=== 6 (macOS native). invar new jsx-app + [link.macos] equals examples/jsx_app's ==="
     JSX_DIR="$TMP/my_jsx_app"
     run_step6_jsx_new "$JSX_DIR"
-    run_step6_jsx_test "$JSX_DIR"
+    run_step6_macos_link_matches_example "$JSX_DIR"
   ) > "$TMP/log_step6_mac.txt" 2>&1 &
   PID_MAC_STEP6=$!
 
