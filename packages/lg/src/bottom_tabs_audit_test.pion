@@ -1,4 +1,4 @@
-// End-to-end `lg::assert_apple_ui` & `ui::Tester::assert_ui_craft` regression gates for
+// End-to-end `lg::assert_apple_ui` (`lg::apple_audit_policy`: `ui::Tester::assert_ui_craft` plus concentric corners) regression gates for
 // `liquid_bottom_tabs_node`, `liquid_collapsible_tabs_node`, and overlay/navigation components.
 
 import "signals"

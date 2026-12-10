@@ -1,0 +1,39 @@
+// `lg::apple_audit_policy` / `lg::assert_apple_ui` hold concentric corners, which the style-agnostic
+// `ui::Tester::assert_ui_craft` leaves to style libraries.
+
+import "ui"
+import "view"
+
+test "lg apple_audit_policy holds concentric corners that the style-agnostic ui_craft_audit leaves out" {
+  let p = apple_audit_policy()
+  // A card (r=16, pad=8) holding a rounded box (r=14) not concentric with it.
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(card : view::View) {
+      card
+      .width(.Is(Some(200.0)))
+      .height(.Is(Some(120.0)))
+      .pad(.Is(8.0))
+      .radius(.Is(16.0))
+      .ground(.Is(ui::rgba(30, 30, 36, 255)))
+      let _ = card.box(fn(inner : view::View) {
+        let _ = inner
+        .width(.Is(Some(120.0)))
+        .height(.Is(Some(48.0)))
+        .radius(.Is(14.0))
+        .ground(.Is(ui::rgba(60, 64, 76, 255)))
+      })
+    })
+  })
+  t.frame()
+  let corners = t.corner_faults()
+  debug_assert(!corners.is_empty(), "off-concentric inner box must trip corner_faults")
+  debug_assert(t.ui_craft_audit().is_empty(), "ui_craft_audit must not report concentric corners")
+  let apple = t.audit_with(p)
+  debug_assert(apple.length() == corners.length(), "apple_audit_policy must report the \{corners.length()} corner faults, got \{apple.length()}")
+  for f in corners {
+    debug_assert(apple.contains(f), "apple_audit_policy must report \{f}")
+  }
+  t.dispose()
+  debug_assert(p.corner, "apple_audit_policy must turn on concentric corners")
+  debug_assert(!ui::AuditPolicy::default().corner, "ui::AuditPolicy::default must stay style-agnostic")
+}
