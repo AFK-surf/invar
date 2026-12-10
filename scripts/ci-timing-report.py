@@ -13,6 +13,13 @@ if os.path.exists(timings):
     for r in rows:
         print("  %-18s %6s  %s" % (r[0], r[1], " ".join(r[2:])))
 
+cache_stats = os.path.join(tmp, "ccache-stats.txt")
+if os.path.exists(cache_stats):
+    print("== compiler cache (ccache) ==")
+    for ln in open(cache_stats):
+        if ln.strip():
+            print("  " + ln.strip())
+
 cpu = os.path.join(tmp, "cpu.log")
 if os.path.exists(cpu):
     ncpu = os.cpu_count() or 1

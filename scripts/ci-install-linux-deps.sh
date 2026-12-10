@@ -17,7 +17,7 @@ DEBS_DIR="/tmp/apt-debs"
 NICE_LEVEL=""
 FILTER_ONLY=0
 DPKG_STATUS_FILE=""
-APT_PKGS="${INVAR_CI_APT_PKGS:-libgtk-4-dev libsoup-3.0-dev libepoxy-dev libpango1.0-dev libfontconfig1-dev libgdk-pixbuf-2.0-dev zlib1g-dev pkg-config libgl1-mesa-dri ffmpeg lld}"
+APT_PKGS="${INVAR_CI_APT_PKGS:-libgtk-4-dev libsoup-3.0-dev libepoxy-dev libpango1.0-dev libfontconfig1-dev libgdk-pixbuf-2.0-dev zlib1g-dev pkg-config libgl1-mesa-dri ffmpeg lld ccache}"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in

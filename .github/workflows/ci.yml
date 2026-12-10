@@ -875,8 +875,11 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/apt-debs
-          # v3 adds lld so pionc2 (#336) auto-selects ld.lld on native Linux ELF hosts.
-          key: linux-apt-debs-v3-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg-lld
+          # v3 added lld so pionc2 (#336) auto-selects ld.lld on native Linux ELF hosts; v4 adds ccache (v4, not v3-...-ccache:
+          # that key was once saved holding two versions of some packages).
+          key: linux-apt-debs-v4-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache
+          # No restore-keys: the directory must hold what one install downloaded (one version of each package);
+          # an older set restored under it would be saved again together with the newer versions.
 
       - name: Start Linux apt install (background)
         run: |
@@ -896,7 +899,7 @@ jobs:
             echo "apt ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true
             printf "%s\n" "$rc" > "$RUNNER_TEMP/apt.rc.tmp"
             mv -f "$RUNNER_TEMP/apt.rc.tmp" "$RUNNER_TEMP/apt.rc"
-          ' _ "${{ steps.apt-cache.outputs.cache-hit }}" \
+          ' _ "${{ steps.apt-cache.outputs.cache-hit || 'false' }}" \
             > "${{ runner.temp }}/ci-logs/apt.log" 2>&1 < /dev/null &
           echo "$!" > "${{ runner.temp }}/apt.pid"
 
@@ -1078,8 +1081,13 @@ jobs:
           CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
           echo "env_fp=${ImageOS:-linux}-${CC_FP}" >> "$GITHUB_OUTPUT"
           echo "pion_id=${PION_ID}" >> "$GITHUB_OUTPUT"
-          # check-linux-host.sh --reuse-archive also verifies pkg-config --modversion via cache-meta.txt; bump v4 when cache layout changes.
-          echo "native_host_key=native-host-v4-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
+          # check-linux-host.sh --reuse-archive also verifies pkg-config --modversion via cache-meta.txt; bump v5 when cache layout changes.
+          echo "native_host_key=native-host-v5-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
+          # The compiler cache the native build uses on a native host cache miss: it recompiles only the translation
+          # units whose preprocessed source (or compiler) changed. Rolls under its prefix, saved by main only.
+          CCACHE_PREFIX="ccache-v1-linux-x86_64-${ImageOS:-linux}-${CC_FP}"
+          echo "ccache_prefix=${CCACHE_PREFIX}" >> "$GITHUB_OUTPUT"
+          echo "ccache_key=${CCACHE_PREFIX}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
           CSTUB_PREFIX="pion-cstub-v1-linux-x86_64-${ImageOS:-linux}-${CC_FP}"
           echo "cstub_prefix=${CSTUB_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cstub_key=${CSTUB_PREFIX}-${CSTUB_HASH}" >> "$GITHUB_OUTPUT"
@@ -1113,43 +1121,33 @@ jobs:
         id: native-host-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: |
-            target/linux-host/libinvar_host_linux.a
-            target/linux-host/cache-meta.txt
-            target/linux-host/groups_test
-            target/linux-host/raw_premul_test
-            target/linux-host/glass_damage_test
-            target/linux-host/hotkey_and_single_instance_test
-            target/linux-host/mic_dsp_test
-            target/linux-host/midi_buf_test
-            target/linux-host/linux_midi_test
-            target/linux-host/linux_keep_awake_test
-            target/linux-host/linux_keep_stage_test
-            target/linux-host/linux_keep_awake_bus_test
-            target/linux-host/browser_settings_test
-            target/linux-host/browser_settings_test_cpp
-            target/linux-host/compat_int32_stride_test
-            target/linux-host/linux_grab_page_test
-            target/linux-host/linux_pick_test
-            target/linux-host/linux_frame_sni_test
-            target/linux-host/linux_away_test
-            target/linux-host/linux_wayland_layer_test
-            target/linux-host/gles_render_test
-            target/linux-host/app_calls_post_utf8_test
-            target/linux-host/linux_text_test
-            target/linux-host/linux_launch_test
-            target/linux-host/linux_updater_test
-            target/linux-host/linux_single_instance_test
-            target/linux-host/stream_pace_test
-            target/linux-host/frame_pace_test
+          # The whole output directory: the script's own reuse check names the files it needs (it once needed one this
+          # list lacked, so every hit rebuilt everything); restore and save name the same path.
+          path: target/linux-host
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
+      - name: Restore compiler cache
+        # Downloaded only on a native host cache miss (the build below then uses it); on a hit only looked up, so main
+        # can tell it has no compiler cache yet and seed one.
+        id: ccache-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ steps.pion-env.outputs.ccache_key }}
+          restore-keys: |
+            ${{ steps.pion-env.outputs.ccache_prefix }}-
+          lookup-only: ${{ steps.native-host-cache.outputs.cache-hit == 'true' }}
+
       - name: Build Linux native host and tests (native host cache miss)
-        # Built alone, before the pipelined step, so main saves the cache right after (next step) and a run cut off
-        # later still leaves it. It needs the dev packages the background apt install brings, so it waits for that.
-        # The pipelined step then runs these programs (--reuse-archive), building none.
+        # main only: built alone, before the pipelined step, so main saves the cache right after (next step) and a run
+        # cut off later still leaves it; the pipelined step then runs these programs (--reuse-archive), building none.
+        # A pull request saves nothing, so it builds them inside the pipelined step instead, beside the workspace tests,
+        # rather than holding every check back until they are built (40s in job 149573638178).
+        # It needs the dev packages the background apt install brings, so it waits for that. Also on main when there is
+        # no compiler cache under the prefix at all (the first run after it appears, or after eviction): the programs
+        # are rebuilt once, through ccache, so the next native change finds its objects.
         id: native-build
-        if: steps.native-host-cache.outputs.cache-hit != 'true'
+        if: ${{ github.ref == 'refs/heads/main' && (steps.native-host-cache.outputs.cache-hit != 'true' || steps.ccache-cache.outputs.cache-matched-key == '') }}
         run: |
           SECONDS=0
           trap 'rc=$?; echo "linux-native-build ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
@@ -1164,43 +1162,36 @@ jobs:
           done
           echo "apt ready after ${SECONDS}s (rc=$(cat "$RUNNER_TEMP/apt.rc"))"
           [ "$(cat "$RUNNER_TEMP/apt.rc")" = "0" ] || { echo "::error::Linux apt dependency install failed"; exit 1; }
-          INVAR_LINUX_CC_JOBS=4 bash scripts/check-linux-host.sh --build-only --skip-workspace-pion-tests --skip-damage-parity
+          # Every cc / c++ the script runs goes through ccache (its masquerade directory first on PATH, so the plain
+          # `c++` calls are covered too). content: the compiler is identified by its bytes, not its mtime and size,
+          # so a runner image with another compiler never reuses an object.
+          export PATH="/usr/lib/ccache:$PATH" CCACHE_DIR="$RUNNER_TEMP/ccache" CCACHE_BASEDIR="$GITHUB_WORKSPACE" \
+            CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=200M
+          mkdir -p "$CCACHE_DIR"
+          ccache --zero-stats > /dev/null || true
+          rc=0
+          INVAR_LINUX_CC_JOBS=4 bash scripts/check-linux-host.sh --build-only --skip-workspace-pion-tests --skip-damage-parity || rc=$?
+          bash scripts/ci-ccache-stats.sh linux-native-build
+          exit "$rc"
 
       - name: Save native host cache (Linux archive + native C test binaries)
         # main only (PRs restore main's): right after the build, before anything that could run out of time.
         if: ${{ success() && github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: |
-            target/linux-host/libinvar_host_linux.a
-            target/linux-host/cache-meta.txt
-            target/linux-host/groups_test
-            target/linux-host/raw_premul_test
-            target/linux-host/glass_damage_test
-            target/linux-host/hotkey_and_single_instance_test
-            target/linux-host/mic_dsp_test
-            target/linux-host/midi_buf_test
-            target/linux-host/linux_midi_test
-            target/linux-host/linux_keep_awake_test
-            target/linux-host/linux_keep_stage_test
-            target/linux-host/linux_keep_awake_bus_test
-            target/linux-host/browser_settings_test
-            target/linux-host/browser_settings_test_cpp
-            target/linux-host/compat_int32_stride_test
-            target/linux-host/linux_grab_page_test
-            target/linux-host/linux_pick_test
-            target/linux-host/linux_frame_sni_test
-            target/linux-host/linux_away_test
-            target/linux-host/linux_wayland_layer_test
-            target/linux-host/gles_render_test
-            target/linux-host/app_calls_post_utf8_test
-            target/linux-host/linux_text_test
-            target/linux-host/linux_launch_test
-            target/linux-host/linux_updater_test
-            target/linux-host/linux_single_instance_test
-            target/linux-host/stream_pace_test
-            target/linux-host/frame_pace_test
+          # The whole output directory: the script's own reuse check names the files it needs (it once needed one this
+          # list lacked, so every hit rebuilt everything); restore and save name the same path.
+          path: target/linux-host
           key: ${{ steps.pion-env.outputs.native_host_key }}
+
+      - name: Save compiler cache
+        # main only, as the native host cache, right after the build and before anything that could run out of time.
+        id: ccache-save
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.native-build.conclusion == 'success' && steps.ccache-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ steps.pion-env.outputs.ccache_key }}
 
       - name: Restore pion CAS cache
         id: cas-cache
@@ -1297,13 +1288,6 @@ jobs:
           ) > "${{ runner.temp }}/ci-logs/damage-parity-rel.log" 2>&1 &
           PID_DAMAGE_REL=$!; track_pid "$PID_DAMAGE_REL"
 
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "reactive-audit ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done reactive-audit (${SECONDS}s, rc=$rc)"' EXIT
-            nice -n 5 bash scripts/test-reactive-audit.sh
-          ) > "${{ runner.temp }}/ci-logs/reactive-audit.log" 2>&1 &
-          PID_REACTIVE=$!; track_pid "$PID_REACTIVE"
-
           FAIL=0
           APT_STAGE_OK=1
           while [ ! -f "${{ runner.temp }}/apt.rc" ]; do
@@ -1328,7 +1312,7 @@ jobs:
             fi
           fi
 
-          # Launch apt-dependent heavy work immediately instead of waiting on reactive-audit.
+          # Launch apt-dependent heavy work immediately.
           PID_DOCTOR=""
           PID_WS_TEST=""
           PID_HOST=""
@@ -1347,12 +1331,23 @@ jobs:
               set -euo pipefail
               SECONDS=0; trap 'rc=$?; echo "linux-host ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done linux-host (${SECONDS}s, rc=$rc)"' EXIT
               LINUX_HOST_ARGS=(--skip-workspace-pion-tests --skip-damage-parity)
-              # (built by the step before on a cache miss: only run here)
+              # (on main, built by the step before on a cache miss: only run here; a pull request builds them here,
+              # through the compiler cache restored before, see the build step)
               if [ "${{ steps.native-host-cache.outputs.cache-hit }}" = "true" ] || [ "${{ steps.native-build.outcome }}" = "success" ]; then
                 LINUX_HOST_ARGS+=(--reuse-archive)
+                INVAR_LINUX_CC_JOBS=2 nice -n 2 bash scripts/check-linux-host.sh "${LINUX_HOST_ARGS[@]}"
+              else
+                export PATH="/usr/lib/ccache:$PATH" CCACHE_DIR="$RUNNER_TEMP/ccache" CCACHE_BASEDIR="$GITHUB_WORKSPACE" \
+                  CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=200M
+                mkdir -p "$CCACHE_DIR"
+                ccache --zero-stats > /dev/null || true
+                hrc=0
+                INVAR_LINUX_CC_JOBS=3 nice -n 2 bash scripts/check-linux-host.sh "${LINUX_HOST_ARGS[@]}" || hrc=$?
+                bash scripts/ci-ccache-stats.sh linux-host-build
+                exit "$hrc"
               fi
-              INVAR_LINUX_CC_JOBS=2 nice -n 2 bash scripts/check-linux-host.sh "${LINUX_HOST_ARGS[@]}"
-            ) > "${{ runner.temp }}/ci-logs/linux-host.log" 2>&1 &
+            # (told as it runs, each line marked, as well as kept: a run cut off at the cap still shows it)
+            ) > >(tee "${{ runner.temp }}/ci-logs/linux-host.log" | sed -u 's/^/[linux-host] /' >&3) 2>&1 &
             PID_HOST=$!; track_pid "$PID_HOST"
           else
             # Release any native_cas.ready waiters immediately if apt failed.
@@ -1427,7 +1422,6 @@ jobs:
             FAIL=1
           }
 
-          wait "$PID_REACTIVE" || { echo "::error::Reactive audit tests failed"; FAIL=1; }
           wait "$PID_DAMAGE_REL" || { echo "::error::packages/damage/parity (debug + --release) tests failed"; FAIL=1; }
           wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
           if [ -n "$PID_DOCTOR" ]; then
@@ -1454,16 +1448,11 @@ jobs:
           fi
           echo "=== Workspace type-check ==="
           cat "${{ runner.temp }}/ci-logs/ws-check.log"
-          echo "=== Reactive audit tests ==="
-          cat "${{ runner.temp }}/ci-logs/reactive-audit.log"
           echo "=== damage/parity (debug + --release) ==="
           cat "${{ runner.temp }}/ci-logs/damage-parity-rel.log"
           echo "=== MT stress ==="
           cat "${{ runner.temp }}/ci-logs/mt-stress.log"
-          if [ -f "${{ runner.temp }}/ci-logs/linux-host.log" ]; then
-            echo "=== Linux host check ==="
-            cat "${{ runner.temp }}/ci-logs/linux-host.log"
-          fi
+          # (the Linux host check's log was told as it ran, its lines marked [linux-host])
           if [ -f "${{ runner.temp }}/ci-logs/cli-e2e.log" ]; then
             echo "=== invar CLI E2E ==="
             cat "${{ runner.temp }}/ci-logs/cli-e2e.log"
@@ -1476,7 +1465,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/apt-debs
-          key: linux-apt-debs-v3-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg-lld
+          key: linux-apt-debs-v4-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache
 
       - name: Trim pion CAS (pionc LRU)
         # Before the cstub and CAS saves, so both archive the trimmed CAS. Runs on every ref (about a second) so the
@@ -1559,7 +1548,7 @@ jobs:
         # rolling prefix (restores read the newest; the second covers a run that restored it before this delete);
         # toolchain, apt and native-host caches are left alone. Pull requests only list (dry run) so the script runs
         # on this runner OS on every PR. Best effort, about a second, stopping 6s before the 180s cap.
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && (steps.cstub-save.outcome == 'success' || steps.cas-save.outcome == 'success' || steps.mesa-save.outcome == 'success'))) }}
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && (steps.cstub-save.outcome == 'success' || steps.cas-save.outcome == 'success' || steps.mesa-save.outcome == 'success' || steps.ccache-save.outcome == 'success'))) }}
         continue-on-error: true
         timeout-minutes: 1
         env:
@@ -1569,10 +1558,13 @@ jobs:
           CAS_SAVE: ${{ steps.cas-save.outcome }}
           MESA_SAVE: ${{ steps.mesa-save.outcome }}
           MESA_PREFIX: ${{ steps.pion-env.outputs.mesa_shader_prefix }}
+          CCACHE_SAVE: ${{ steps.ccache-save.outcome }}
+          CCACHE_PREFIX: ${{ steps.pion-env.outputs.ccache_prefix }}
         run: |
           PREFIXES=()
           if [ "$PRUNE_DRY_RUN" = 1 ] || [ "$CAS_SAVE" = success ]; then PREFIXES+=(pion-cas-v6-linux-x86_64-); fi
           if [ "$PRUNE_DRY_RUN" = 1 ] || [ "$CSTUB_SAVE" = success ]; then PREFIXES+=(pion-cstub-v1-linux-x86_64-); fi
+          if [ -n "$CCACHE_PREFIX" ] && { [ "$PRUNE_DRY_RUN" = 1 ] || [ "$CCACHE_SAVE" = success ]; }; then PREFIXES+=("${CCACHE_PREFIX}-"); fi
           # Per CPU fingerprint: other runner SKUs' Mesa caches are not stale copies of this one.
           if [ -n "$MESA_PREFIX" ] && { [ "$PRUNE_DRY_RUN" = 1 ] || [ "$MESA_SAVE" = success ]; }; then PREFIXES+=("${MESA_PREFIX}-"); fi
           bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 174 ))" 2 "${PREFIXES[@]}"
@@ -1637,7 +1629,7 @@ jobs:
           path: ${{ runner.temp }}/android-compile-jars
           key: android-compile-jars-v1-${{ hashFiles('scripts/fetch-android-compile-jars.py') }}
 
-      - name: Check that every wasm32 check runs in exactly one job
+      - name: Check that every check moved between jobs runs in exactly one
         run: python3 scripts/ci-check-placement.py --self-test
 
       # The wasm32 checks (lg_web web check, website E2E, CLI steps 7-8c) run here, beside the Node/Java/Android
@@ -1811,6 +1803,14 @@ jobs:
           ) > "${{ runner.temp }}/ci-logs/web-check.log" 2>&1 &
           PID_WEB_CHECK=$!
 
+          # (here, not in linux-x86_64: it reads no build output and the native job has no core to spare)
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; echo "reactive-audit ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done reactive-audit (${SECONDS}s, rc=$rc)"' EXIT
+            nice -n 5 bash scripts/test-reactive-audit.sh
+          ) > "${{ runner.temp }}/ci-logs/reactive-audit.log" 2>&1 &
+          PID_REACTIVE=$!
+
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; echo "site-e2e ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done site-e2e (${SECONDS}s, rc=$rc)"' EXIT
@@ -1964,6 +1964,9 @@ jobs:
           wait "$PID_SITE_E2E" || { echo "::error::Official website E2E failed"; FAIL=1; }
           echo "=== Official website E2E ==="
           cat "${{ runner.temp }}/ci-logs/site-e2e.log" || true
+          wait "$PID_REACTIVE" || { echo "::error::Reactive audit tests failed"; FAIL=1; }
+          echo "=== Reactive audit tests ==="
+          cat "${{ runner.temp }}/ci-logs/reactive-audit.log" || true
           wait "$PID_CLI_WEB" || { echo "::error::invar CLI E2E web steps failed"; FAIL=1; }
           echo "=== invar CLI E2E (web steps 7, 8, 8b, 8c) ==="
           cat "${{ runner.temp }}/ci-logs/cli-web.log" || true

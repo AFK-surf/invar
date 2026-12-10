@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Fail unless every wasm32 check runs in exactly one CI job.
+"""Fail unless every check that moved between CI jobs runs in exactly one of them.
 
-The wasm32 checks (the lg_web web check, the website E2E, and steps 7, 8, 8b, 8c of the CLI suite) run in
-one job and are left out of the other, by two switches: `--only-web` on one invocation of
-scripts/test-invar-cli.sh, `--skip-web` on another. Drop the first and those steps run nowhere; drop the second
+The wasm32 checks (the lg_web web check, the website E2E, and steps 7, 8, 8b, 8c of the CLI suite) and the
+reactive audit tests run in one job and are left out of the other. The CLI steps are split by two switches:
+`--only-web` on one invocation of scripts/test-invar-cli.sh, `--skip-web` on another. Drop the first and those steps run nowhere; drop the second
 and they run twice. Nothing else would notice, so this reads the workflows and says where each check runs:
 
-  * the web check and the website E2E: the jobs whose run text (comments left out) calls them;
+  * the web check, the website E2E and the reactive audit tests: the jobs whose run text (comments left out)
+    calls them;
   * the CLI steps: for each call of scripts/test-invar-cli.sh, the steps that the script itself reports for
     those arguments (`--plan`), so the answer comes from the switch the script runs on, not from a copy of it.
 
@@ -31,6 +32,7 @@ CLI = "scripts/test-invar-cli.sh"
 COMMANDS = {
     "web-check": re.compile(r"scripts/invar web check\b"),
     "site-e2e": re.compile(r"website/run_e2e\.sh\b"),
+    "reactive-audit": re.compile(r"scripts/test-reactive-audit\.sh\b"),
 }
 CLI_WEB_STEPS = ["7", "8", "8b", "8c"]
 JOB_RE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
@@ -140,13 +142,13 @@ def load(root: Path) -> tuple[dict[str, str], str]:
 
 def report(errors: list[str], where: dict[str, list[str]], tag: str = "FAIL") -> None:
     for check, at in where.items():
-        print(f"  {check:<10} {'; '.join(at) if at else '(nowhere)'}")
+        print(f"  {check:<14} {'; '.join(at) if at else '(nowhere)'}")
     for e in errors:
         print(f"{tag}: {e}")
 
 
 def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
-    """Break the workflows the two likely ways; each must fail."""
+    """Break the workflows the likely ways (each moved check dropped or run twice, the CLI split undone); each must fail."""
     problems = []
     cases = []
     only = [(wf, l) for wf, t in workflows.items() for l in t.splitlines() if CLI in l and "--only-web" in l]
@@ -158,6 +160,14 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
     wf, line = skip[0]
     cases.append(("neither side skipping (`--skip-web` dropped)",
                   {**workflows, wf: workflows[wf].replace(line, line.replace(" --skip-web", ""), 1)}))
+    for moved, pat in COMMANDS.items():
+        hits = [(wf, l) for wf, t in workflows.items() for l in t.splitlines()
+                if pat.search(l) and not l.lstrip().startswith("#")]
+        if len(hits) != 1:
+            return problems + [f"self-test: expected one call of {moved}, found {len(hits)}"]
+        wf, line = hits[0]
+        cases.append((f"the {moved} call removed", {**workflows, wf: workflows[wf].replace(line + "\n", "", 1)}))
+        cases.append((f"the {moved} call twice", {**workflows, wf: workflows[wf].replace(line + "\n", line + "\n" + line + "\n", 1)}))
     for name, broken in cases:
         errors, where = check(broken, script, root)
         print(f"self-test, {name} (must fail):")
@@ -170,13 +180,13 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
 def main() -> int:
     workflows, script = load(ROOT)
     errors, where = check(workflows, script, ROOT)
-    print("Where each wasm32 check runs:")
+    print("Where each moved check runs:")
     report(errors, where)
     if "--self-test" in sys.argv[1:]:
         errors += self_test(workflows, script, ROOT)
     if errors:
         return 1
-    print("OK: every wasm32 check runs in exactly one job")
+    print("OK: every moved check runs in exactly one job")
     return 0
 
 
