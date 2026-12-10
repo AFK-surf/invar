@@ -3975,6 +3975,11 @@ typedef struct {
   float fade[4], fadex[4];
   float gb[4], shape[32], rad[32];
   MBContained edge;
+  // (shown from a slot kept of this glass where it stood before, everything under it moved with it: src_on, the slot's
+  // capture (src_*) and how far it has moved since, in the surface's pixels (src_dx right, src_db up): slot_match_shifted.
+  // 0 in a grab made of a frame: never part of what a slot keeps)
+  int src_on, src_px0, src_pb0, src_w, src_h, src_vis_x, src_vis_y, src_vis_w, src_vis_h;
+  float src_dx, src_db;
 } Grab;
 
 // The capture the run [start, end) of glass makes, frosted glass of the same capture further on (glass.pion
@@ -4190,12 +4195,22 @@ static void grab_levels(const Grab *m, int lw[4], int lh[4]) {
 
 static void grab_map_uvc(const Grab *m, int bw, int bh, float map[4], float uvc[4]) {
   int lw[4], lh[4];
+  Grab src;
+  if (m->src_on) {
+    // (a slot's capture shown moved: its own rectangle and visible box, where it now is)
+    src = *m;
+    src.w = m->src_w; src.h = m->src_h;
+    src.vis_x = m->src_vis_x; src.vis_y = m->src_vis_y; src.vis_w = m->src_vis_w; src.vis_h = m->src_vis_h;
+    m = &src;
+  }
   grab_levels(m, lw, lh);
-  int sk = m->progressive ? 0 : m->k, px0 = m->px0, pb0 = m->pb0, top = m->top;
+  int sk = m->progressive ? 0 : m->k, top = m->top;
+  float px0 = m->src_on ? (float)m->src_px0 + m->src_dx : (float)m->px0;
+  float pb0 = m->src_on ? (float)m->src_pb0 + m->src_db : (float)m->pb0;
   float sc = (float)cur_scale;
   float d = (float)(1 << sk);
   map[0] = sc / d / bw; map[1] = -sc / d / bh;
-  map[2] = -(float)px0 / d / bw; map[3] = (float)(top - pb0) / d / bh;
+  map[2] = -px0 / d / bw; map[3] = ((float)top - pb0) / d / bh;
   if (m->progressive) {
     uvc[0] = ((float)m->vis_x + 0.5f) / bw; uvc[1] = ((float)m->vis_y + 0.5f) / bh;
     uvc[2] = ((float)(m->vis_x + m->vis_w) - 0.5f) / bw; uvc[3] = ((float)(m->vis_y + m->vis_h) - 0.5f) / bh;
@@ -4404,6 +4419,11 @@ typedef struct {
   int tid;
   unsigned used;
   uint64_t gen;
+  // (the first instance of the glass it was made for, and the pieces of the shapes' bands under it in the order they are
+  // (kind 11: 4 numbers a piece): what slot_match_shifted compares where it has moved)
+  float ginst[MB_INST];
+  float *kseg;
+  size_t kseg_cap, kseg_n;
 } glass_slot;
 static glass_slot slots[MB_GLASS_SLOTS];
 static unsigned slots_clock;
@@ -4440,6 +4460,10 @@ static void slots_drop_textures(void) {
 static float *under_now;
 static size_t under_now_cap, under_now_n;
 static int32_t under_whole, under_picked;
+// (and the pieces of its shapes' bands, in their order: 4 numbers a piece; where it is of, in points)
+static float *under_kseg;
+static size_t under_kseg_cap, under_kseg_n;
+static float under_dep[4];
 
 #define MB_ADAPTIVE_MAX 16
 #define MB_AD_PEAK_W 32
@@ -5243,6 +5267,7 @@ static void shrink_levels(int w, int h) {
 // The glass's own textures given back, in the context they were made in (current): the levels, the slots' copies and
 // what each slot was of. The next capture makes what it needs again at its size (ensure_levels, slot_blur), its blur
 // the same to the byte (a blur is of what is drawn under it, not of what was kept).
+static void under_scratch_free(void);
 static void glass_free(void) {
   for (int j = 0; j < 5; j++)
     if (lv[j].t) {
@@ -5263,7 +5288,11 @@ static void glass_free(void) {
     free(s->under);
     s->under = NULL;
     s->under_cap = s->under_n = 0;
+    free(s->kseg);
+    s->kseg = NULL;
+    s->kseg_cap = s->kseg_n = 0;
   }
+  under_scratch_free();
   for (int i = 0; i < 2; i++) {
     if (ad_fb[i]) glDeleteFramebuffers(1, &ad_fb[i]);
     if (ad_tex[i]) glDeleteTextures(1, &ad_tex[i]);
@@ -5371,7 +5400,94 @@ static int reaches(const float *f, int32_t i, int32_t run, const float g[4]) {
 static const int *active_donor_of(void);
 static GLuint mb_layer_gl_tex(int id);
 
-static int under_dep_rect(const float *f, int32_t start, int32_t count, const Grab *m, float dep[4]) {
+// The last instance before `start` that wholly covers dep (points) with opaque paint, overwriting every pixel of it whatever
+// was drawn there before: a plain rect (is_simple_rect: no image, border, notch, turn, fade, rounded corner or clip corner
+// within its reach) of whole alpha, its rect and clip (and outer clip) over all of dep but `slack` (points) at each side;
+// none inside a blur layer (drawn into the layer's own target) or a lens (into the lens's); 0: none. What is drawn before
+// it is no part of what a capture within dep copies, unless something drawn after it shows a capture made before it (a
+// glass of the same capture id, bare words a donor drawn before it serves): then 0 (under_floor_ok).
+static int32_t under_floor_of(const float *f, int32_t start, const float dep[4], float slack) {
+  float e = 0.002f / (float)cur_scale;
+  float x0 = dep[0] + slack + e, y0 = dep[1] + slack + e, x1 = dep[2] - slack - e, y1 = dep[3] - slack - e;
+  // (dep no wider than its slack: nothing taken as covering it)
+  if (x0 >= x1 || y0 >= y1) return 0;
+  int32_t fl = 0;
+  int in_blur = 0;
+  for (int32_t i = 0; i < start; i++) {
+    const float *b = f + (size_t)i * MB_INST;
+    int k = (int)(b[5] + 0.5f);
+    if (k == 8) {
+      int32_t cn = (int32_t)(b[12] + 0.5f);
+      if (cn < 0) cn = 0;
+      if (i + 1 + cn > start) cn = start - i - 1;
+      i += cn;
+      continue;
+    }
+    if (k == 14) { in_blur++; continue; }
+    if (k == 15) { if (in_blur > 0) in_blur--; continue; }
+    if (in_blur > 0 || k != 0 || b[11] < 1.0f) continue;
+    if (b[0] > x0 || b[1] > y0 || b[0] + b[2] < x1 || b[1] + b[3] < y1) continue;
+    if (b[16] > x0 || b[17] > y0 || b[18] < x1 || b[19] < y1) continue;
+    if ((b[44] > 0.0f || b[45] > 0.0f || b[46] > 0.0f || b[47] > 0.0f) &&
+        (b[40] > x0 || b[41] > y0 || b[42] < x1 || b[43] < y1)) continue;
+    if (!is_simple_rect(f, i)) continue;
+    fl = i;
+  }
+  return fl;
+}
+
+// Whether an instance is inked by what is behind it (adaptive ink: the backdrop bound, the adaptive states (u_ad, all of
+// the frame's so far) and bare words' states (u_veil)): kind 7, and lines, shapes' bands, glyphs, rects and shadows with
+// slot 23 said (prog_group_of's adaptive programs), bubbles' tails apart.
+static int inst_inked(const float *b) {
+  int k = (int)(b[5] + 0.5f);
+  if (k == 7) return 1;
+  if (b[23] == 0.0f) return 0;
+  if ((k == 0 || k == 5) && b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f && b[23] > -2.5f) return 0;
+  return k == 0 || k == 1 || k == 2 || k == 3 || k == 10 || k == 11;
+}
+
+// Whether nothing in [fl, start) shows a capture made before fl: no glass of a capture id drawn before fl too (glass.pion
+// shares_capture), no bare words a donor drawn before fl serves, and no adaptive ink at all where glass is drawn before
+// fl (what it is inked by, the backdrop bound and the adaptive states, may be that glass's).
+static int under_floor_ok(const float *f, int32_t fl, int32_t start, const int *donor_of) {
+  if (fl <= 0) return 1;
+  int glass_before = 0;
+  for (int32_t i = 0; i < fl && !glass_before; i++) glass_before = f[(size_t)i * MB_INST + 20] < 0.0f;
+  float tids[64];
+  int nt = 0;
+  for (int32_t i = fl; i < start; i++) {
+    if (glass_before && inst_inked(f + (size_t)i * MB_INST)) return 0;
+    float t = f[(size_t)i * MB_INST + 20];
+    float dt = (donor_of && donor_of[i] < 0) ? (float)donor_of[i] : 0.0f;
+    for (int q = 0; q < 2; q++) {
+      float v = q == 0 ? t : dt;
+      if (v >= 0.0f) continue;
+      int seen = 0;
+      for (int u = 0; u < nt; u++) {
+        if (tids[u] == v) { seen = 1; break; }
+      }
+      if (seen) continue;
+      if (nt >= 64) return 0;
+      tids[nt++] = v;
+    }
+  }
+  if (nt == 0) return 1;
+  for (int32_t i = 0; i < fl; i++) {
+    float t = f[(size_t)i * MB_INST + 20];
+    if (t >= 0.0f) continue;
+    for (int u = 0; u < nt; u++) {
+      if (tids[u] == t) return 0;
+    }
+  }
+  return 1;
+}
+
+// (0: under_floor_of not used, all the frame before a capture looked at, as before it was: gles_render_test's)
+static int under_floor_off;
+
+static int under_dep_rect(const float *f, int32_t start, int32_t count, const Grab *m, float dep[4], float slack,
+                          int32_t *floor_out) {
   float sc = (float)cur_scale;
   dep[0] = (float)m->px0 / sc;
   dep[1] = (float)(m->top - (m->pb0 + m->h)) / sc;
@@ -5381,10 +5497,18 @@ static int under_dep_rect(const float *f, int32_t start, int32_t count, const Gr
   float seen_tids[32];
   int seen_n = 0;
   int converged = 0;
+  // (the floor taken again each pass as dep grows: never later than before, as a larger dep has no more rects covering
+  // it; converged when a pass from it adds nothing, dep then what it covers, all that reaches dep from it on looked at)
+  int32_t fl = 0;
   for (int pass = 0; pass < 32; pass++) {
     int grew = 0;
     int fwd = (pass & 1) != 0;
-    for (int32_t i = fwd ? 0 : start - 1; fwd ? (i < start) : (i >= 0); i += fwd ? 1 : -1) {
+    if (!under_floor_off) {
+      int32_t nf = under_floor_of(f, start, dep, slack);
+      if (nf < fl || pass == 0) fl = nf;
+      if (fl > 0 && !under_floor_ok(f, fl, start, donor_of)) fl = 0;
+    }
+    for (int32_t i = fwd ? fl : start - 1; fwd ? (i < start) : (i >= fl); i += fwd ? 1 : -1) {
       const float *bi = f + (size_t)i * MB_INST;
       float tid = bi[20];
       int k = (int)(bi[5] + 0.5f);
@@ -5475,6 +5599,7 @@ static int under_dep_rect(const float *f, int32_t start, int32_t count, const Gr
     }
     if (!grew) { converged = 1; break; }
   }
+  if (floor_out) *floor_out = fl;
   return converged;
 }
 
@@ -5501,13 +5626,49 @@ static void under_mark_shape_segs(const float *bi, int32_t seg_insts, uint64_t s
   if (d1 > *max_seg) *max_seg = d1;
 }
 
+// The 4 numbers of piece p of the frame's shapes (kind 12 data from `pieces` on: six to an instance, in its fours 0, 2, 3,
+// 4, 6 and 7, mb_seg_slot), or NULL past them.
+static const float *seg_piece(const float *f, int32_t count, int32_t pieces, int32_t p) {
+  if (p < 0) return NULL;
+  int32_t d = pieces + p / 6;
+  if (d >= count) return NULL;
+  int q = p % 6;
+  q = q + (q >= 1 ? 1 : 0) + (q >= 4 ? 1 : 0);
+  return f + (size_t)d * MB_INST + (size_t)q * 4;
+}
+
+// (0: out of memory, what the capture is of not known)
+static int under_kseg_add(const float *f, int32_t count, int32_t pieces, const float *bi) {
+  int32_t first = (int32_t)(bi[12] + 0.5f), sn = (int32_t)(bi[13] + 0.5f);
+  if (sn <= 0) return 1;
+  size_t need = under_kseg_n + (size_t)sn * 4;
+  if (need > under_kseg_cap) {
+    float *nk = (float *)realloc(under_kseg, need * 2 * sizeof(float));
+    if (!nk) return 0;
+    under_kseg = nk;
+    under_kseg_cap = need * 2;
+  }
+  for (int32_t q = 0; q < sn; q++) {
+    const float *pc = seg_piece(f, count, pieces, first + q);
+    float *o = under_kseg + under_kseg_n + (size_t)q * 4;
+    if (pc) memcpy(o, pc, 4 * sizeof(float));
+    else o[0] = o[1] = o[2] = o[3] = NAN;
+  }
+  under_kseg_n = need;
+  return 1;
+}
+
 // What the capture of the run at start is of (under_now): exact spatial dependency closure of every instance before
 // start whose pixels (directly, or transitively through an earlier glass capture or adaptive ink sample) reach into
-// the capture's rectangle, plus only the kind-12 segment data instances referenced by reaching kind-11 shapes.
-// 0 when a stream or a native view's picture is among them.
-static int under_take(const float *f, int32_t start, int32_t count, int32_t pieces, const Grab *m) {
+// the capture's rectangle (from the floor on: under_floor_of, `slack` its), plus only the kind-12 segment data
+// instances referenced by reaching kind-11 shapes, and those shapes' pieces in their order (under_kseg); where it is of
+// (under_dep). 0 when a stream or a native view's picture is among them.
+static int under_take(const float *f, int32_t start, int32_t count, int32_t pieces, const Grab *m, float slack) {
   float dep[4];
-  if (!under_dep_rect(f, start, count, m, dep)) return 0;
+  int32_t fl = 0;
+  under_kseg_n = 0;
+  if (!under_dep_rect(f, start, count, m, dep, slack, &fl)) return 0;
+  memcpy(under_dep, dep, sizeof dep);
   int32_t seg_insts = count > pieces ? (count - pieces) : 0;
   uint64_t seg_bits[MB_SEG_BITS_WORDS];
   int seg_bits_init = 0, seg_overflow = 0;
@@ -5519,8 +5680,8 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
   }
   float *o = under_now;
   int in_blur = 0, blur_hit = 0;
-  int32_t picked = 0, run = 0;
-  for (int32_t i = 0; i < start; i++) {
+  int32_t picked = 0, run = fl;
+  for (int32_t i = fl; i < start; i++) {
     float tid = f[(size_t)i * MB_INST + 20];
     if (i > 0 && tid != f[(size_t)(i - 1) * MB_INST + 20]) run = i;
     int k = (int)(f[(size_t)i * MB_INST + 5] + 0.5f);
@@ -5537,6 +5698,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
             if (!mb_layer_gl_tex(jtid - MB_LAYER_TEX)) return 0;
           } else if (jtid > MB_STREAM_TEX) return 0;
           int kj = (int)(bj[5] + 0.5f);
+          if (kj == 11 && !under_kseg_add(f, count, pieces, bj)) return 0;
           if (kj == 11 && seg_insts > 0) {
             if (!seg_bits_init) {
               memset(seg_bits, 0, sizeof seg_bits);
@@ -5573,6 +5735,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
       if (!mb_layer_gl_tex(itid - MB_LAYER_TEX)) return 0;
     } else if (itid > MB_STREAM_TEX) return 0;
     const float *bi = f + (size_t)i * MB_INST;
+    if (k == 11 && !under_kseg_add(f, count, pieces, bi)) return 0;
     if (k == 11 && seg_insts > 0) {
       if (!seg_bits_init) {
         memset(seg_bits, 0, sizeof seg_bits);
@@ -5635,15 +5798,16 @@ static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count
   }
   if (cand_n == 0) return NULL;
   float dep[4];
-  if (!under_dep_rect(f, start, count, m, dep)) return NULL;
+  int32_t fl = 0;
+  if (!under_dep_rect(f, start, count, m, dep, 0.0f, &fl)) return NULL;
   int32_t seg_insts = count > pieces ? (count - pieces) : 0;
   uint64_t seg_bits[MB_SEG_BITS_WORDS];
   int seg_bits_init = 0, seg_overflow = 0;
   int32_t min_seg = seg_insts, max_seg = -1;
   uint32_t alive = (cand_n == 32) ? ~0u : ((1u << cand_n) - 1u);
   int in_blur = 0, blur_hit = 0;
-  int32_t matched = 0, run = 0;
-  for (int32_t i = 0; i < start; i++) {
+  int32_t matched = 0, run = fl;
+  for (int32_t i = fl; i < start; i++) {
     float tid = f[(size_t)i * MB_INST + 20];
     if (i > 0 && tid != f[(size_t)(i - 1) * MB_INST + 20]) run = i;
     int k = (int)(f[(size_t)i * MB_INST + 5] + 0.5f);
@@ -5765,6 +5929,393 @@ static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count
     if (alive & (1u << c)) return cands[c];
   }
   return NULL;
+}
+
+// A capture shown from a slot kept of the same glass where it stood before, where it and everything under it have moved
+// the same way (a page sliding in or out, a pushed page's parallax: nav_view.pion): slot_match_shifted, 0 off
+// (gles_render_test's); how many captures it has spared.
+static int glass_shift_off;
+static int glass_shift_hits;
+// What moves a slot may be shown by: MB_SHIFT_ANY (the default) any, a fraction of a pixel sampled between the slot's
+// (bilinear) as a blur made now draws what is under it at that fraction (a step of up to some 20 of 255 at sharp edges
+// where a progressive blur is still sharp, gles_render_test's nav_exit_slide_profile), but not for glass that has come
+// to rest on whole pixels: a fraction of a pixel's move from a slot is not taken there, the glass blurred anew as sharp
+// as it is; MB_SHIFT_TEXELS only whole pixels, its capture's rectangle moved by the same, so the capture holds the same
+// pixels at the same places and its blur is the same but at the capture's own edges (where one made now clamps).
+enum { MB_SHIFT_TEXELS = 0, MB_SHIFT_ANY = 1 };
+#ifndef MB_GLASS_SHIFT_DEFAULT
+#define MB_GLASS_SHIFT_DEFAULT MB_SHIFT_ANY
+#endif
+static int glass_shift_mode = MB_GLASS_SHIFT_DEFAULT;
+
+#define MB_SHIFT_TOL 0.002f
+
+static int shift_near(float u, float v) { return fabsf(u - v) <= MB_SHIFT_TOL; }
+
+static int bits_eq(float u, float v) { return memcmp(&u, &v, sizeof u) == 0; }
+
+// One edge of a clip (or an outer clip) where both have moved by d: moved with it, or both past the region `dep` (shrunk
+// by `slack` points: the pixel the capture's edge only partly takes) by more than its corners' radii, cutting nothing
+// in it either way. `lo`: an edge on dep's low side (x0, y0).
+static int shift_edge_eq(float u, float s, float d, float dep_edge, float slack, float r, int lo, int strict) {
+  if (shift_near(u, s + d)) return 1;
+  if (strict) return 0;
+  if (lo) return u <= dep_edge + slack - r && s + d <= dep_edge + slack - r;
+  return u >= dep_edge - slack + r && s + d >= dep_edge - slack + r;
+}
+
+// A clip (16-19, its corners' radii and smoothness 24-31; or an outer one, 40-51) where both have moved: its edges moved,
+// or past dep either way by as far as its corners reach in along it (a smooth corner's 1.75 r + 1, as
+// mb_rect_avoids_clip_corners); every edge moved where the clip is in the turned instance's own space (32 turned, 35
+// not said), where a radius is below 0 (an outer clip cut out: what it does not cover is drawn) or where dep is no wider
+// than its slack.
+static int shift_clip_eq(const float *u, const float *s, const float *ur, const float *sr, float dx, float dy,
+                         const float dep[4], float slack, int strict) {
+  float r = 0.0f;
+  for (int i = 0; i < 4; i++) {
+    if (!bits_eq(ur[i], sr[i])) return 0;
+    if (ur[i] < 0.0f) strict = 1;
+    if (ur[i] > r) r = ur[i];
+  }
+  if (dep[2] - dep[0] <= 2.0f * slack + 2.0f * MB_SHIFT_TOL || dep[3] - dep[1] <= 2.0f * slack + 2.0f * MB_SHIFT_TOL)
+    strict = 1;
+  float reach = r > 0.0f ? 1.75f * r + 1.0f : 0.0f;
+  return shift_edge_eq(u[0], s[0], dx, dep[0], slack, reach, 1, strict) &&
+         shift_edge_eq(u[1], s[1], dy, dep[1], slack, reach, 1, strict) &&
+         shift_edge_eq(u[2], s[2], dx, dep[2], slack, reach, 0, strict) &&
+         shift_edge_eq(u[3], s[3], dy, dep[3], slack, reach, 0, strict);
+}
+
+typedef struct {
+  float from[32], to[32];
+  int n;
+} shift_tid_map;
+
+// Whether instance u (the frame's) is s (a slot's) moved by dx, dy as far as anything in `dep` shows: its rect moved; its
+// clips moved, or cutting nothing in dep either way; the numbers that are a place where they are one (a turn's middle, a
+// fade's start, bare words' or ink's middle) as they were or moved; a glass's capture id one for one with the slot's; a
+// shape band's pieces (compared apart) where they are among the frame's; all else the same to the bit.
+static int inst_shift_eq(const float *u, const float *s, float dx, float dy, const float dep[4], float slack,
+                         shift_tid_map *tm) {
+  int kind = (int)(u[5] + 0.5f);
+  if (!bits_eq(u[5], s[5])) return 0;
+  // (kind 17, a picture's quad in perspective: its numbers are not where it is as others' are; never taken as moved)
+  if (kind == 17) return 0;
+  // (a clip in the turned instance's own space: every edge moved with it)
+  int local_clip = u[32] != 0.0f && u[35] <= 0.5f;
+  int inked = inst_inked(u);
+  for (int i = 0; i < MB_INST; i++) {
+    switch (i) {
+      case 0: if (!shift_near(u[0], s[0] + dx)) return 0; break;
+      case 1: if (!shift_near(u[1], s[1] + dy)) return 0; break;
+      case 16: if (!shift_clip_eq(u + 16, s + 16, u + 24, s + 24, dx, dy, dep, slack, local_clip)) return 0; break;
+      case 17: case 18: case 19: break;
+      case 40: {
+        int u_on = u[44] != 0.0f || u[45] != 0.0f || u[46] != 0.0f || u[47] != 0.0f;
+        int s_on = s[44] != 0.0f || s[45] != 0.0f || s[46] != 0.0f || s[47] != 0.0f;
+        if (u_on != s_on) return 0;
+        if (u_on) {
+          if (!shift_clip_eq(u + 40, s + 40, u + 44, s + 44, dx, dy, dep, slack, local_clip)) return 0;
+        } else {
+          for (int q = 0; q < 4; q++) {
+            float d = (q & 1) ? dy : dx;
+            if (!bits_eq(u[40 + q], s[40 + q]) && !shift_near(u[40 + q], s[40 + q] + d)) return 0;
+          }
+        }
+        break;
+      }
+      case 41: case 42: case 43: break;
+      case 20:
+        if (u[20] < 0.0f && s[20] < 0.0f) {
+          int found = 0;
+          for (int q = 0; q < tm->n; q++) {
+            if (bits_eq(tm->from[q], s[20]) || bits_eq(tm->to[q], u[20])) {
+              if (!bits_eq(tm->from[q], s[20]) || !bits_eq(tm->to[q], u[20])) return 0;
+              found = 1;
+              break;
+            }
+          }
+          if (!found) {
+            if (tm->n >= 32) return 0;
+            tm->from[tm->n] = s[20];
+            tm->to[tm->n] = u[20];
+            tm->n++;
+          }
+        } else if (!bits_eq(u[20], s[20])) {
+          return 0;
+        }
+        break;
+      case 12:
+        if (kind == 11) break;
+        if (!bits_eq(u[12], s[12])) return 0;
+        break;
+      case 33: case 34: {
+        float d = i == 33 ? dx : dy;
+        if (u[32] != 0.0f) {
+          if (!shift_near(u[i], s[i] + d)) return 0;
+        } else if (!bits_eq(u[i], s[i]) && !shift_near(u[i], s[i] + d)) {
+          return 0;
+        }
+        break;
+      }
+      case 21: case 22: {
+        // (where adaptive ink is sampled, in the window: moved with it; a notch's, a refraction's, a gradient's way and
+        // all else of these: as they were)
+        float d = i == 21 ? dx : dy;
+        if (inked ? !shift_near(u[i], s[i] + d) : !bits_eq(u[i], s[i])) return 0;
+        break;
+      }
+      case 52: case 54: case 56: case 58: {
+        // (where a fade starts, in the window: moved with it where it fades; as it was where it does not)
+        float d = (i == 56 || i == 58) ? dx : dy;
+        if (u[i + 1] > 0.0f || s[i + 1] > 0.0f ? !shift_near(u[i], s[i] + d) : !bits_eq(u[i], s[i])) return 0;
+        break;
+      }
+      default:
+        if (!bits_eq(u[i], s[i])) return 0;
+    }
+  }
+  return 1;
+}
+
+static float *shift_t;
+static size_t shift_t_cap;
+static int32_t *shift_pick;
+static size_t shift_pick_cap;
+static size_t *shift_koff;
+
+// (what working out captures keeps between them given back: glass_free)
+static void under_scratch_free(void) {
+  free(under_kseg);
+  under_kseg = NULL;
+  under_kseg_cap = under_kseg_n = 0;
+  free(shift_t);
+  shift_t = NULL;
+  shift_t_cap = 0;
+  free(shift_pick);
+  shift_pick = NULL;
+  free(shift_koff);
+  shift_koff = NULL;
+  shift_pick_cap = 0;
+}
+
+// What a capture of glass at `start` would show, kept: a slot made for the same glass (the same blur, its first instance
+// the same where it has moved by dx, dy, every number else as it was) whose capture holds the whole of this one where it
+// was before, and whose instances under it, moved by dx, dy, are what is under this one now: every one in the slot that,
+// moved, reaches what this capture is of (the same selection as under_take: the floor, lenses, blur layers whole), one for
+// one with this capture's own (inst_shift_eq), the pieces of their shapes the same. Then what this glass shows of the
+// slot's blur is where it was (`show`: the grab with src_*), not blurred again: the same pixels as a blur made now but
+// where the capture's edge has moved (a blur made now clamps at its own edge; the slot's has what was past it) and to the
+// sampling of a blur moved by a fraction of its pixels. NULL when none: the capture blurred anew. Its under_now is this
+// capture's (taken with a pixel's slack at the floor: the pixel a page's edge takes partly).
+static glass_slot *slot_match_shifted(const float *f, int32_t start, int32_t count, int32_t pieces, const Grab *m,
+                                      const double key[9], uint64_t min_gen, Grab *show) {
+  if (glass_shift_off || m->contained || m->src_on) return NULL;
+  const float *a = f + (size_t)start * MB_INST;
+  float sc = (float)cur_scale;
+  // (where any move is taken, a pixel's slack for where the capture and the slot's were rounded to pixels; none where
+  // only whole pixels are, the capture's rectangle moved by them)
+  float ptol = glass_shift_mode == MB_SHIFT_ANY ? 1.0f : 0.0f;
+  glass_slot *cands[MB_GLASS_SLOTS];
+  float cdx[MB_GLASS_SLOTS], cdy[MB_GLASS_SLOTS], cpx[MB_GLASS_SLOTS], cpb[MB_GLASS_SLOTS];
+  int cand_n = 0;
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+    glass_slot *s = &slots[i];
+    if (!s->valid || !s->bt || s->whole != 0 || (min_gen != 0 && s->gen <= min_gen)) continue;
+    if (memcmp(s->key, key, sizeof s->key) != 0) continue;
+    const Grab *g = &s->grab;
+    if (g->contained || g->src_on || g->k != m->k || g->progressive != m->progressive ||
+        g->dual_scale != m->dual_scale || g->through != m->through || g->top != m->top || !bits_eq(g->sg, m->sg) ||
+        !bits_eq(g->sp, m->sp) || !bits_eq(g->dual_w, m->dual_w) || !bits_eq(g->dual_wsp, m->dual_wsp))
+      continue;
+    const float *gi = s->ginst;
+    if (!bits_eq(gi[5], a[5]) || !bits_eq(gi[2], a[2]) || !bits_eq(gi[3], a[3])) continue;
+    float dx = a[0] - gi[0], dy = a[1] - gi[1];
+    // (a glass that has not moved: slot_match_under's alone, none of this looked at frame after frame as a list scrolls
+    // under it)
+    if (fabsf(dx) <= MB_SHIFT_TOL && fabsf(dy) <= MB_SHIFT_TOL) continue;
+    // (the capture now, where it was before, within the slot's: a pixel's slack for where each was rounded to pixels)
+    float dpx = dx * sc, dpb = -dy * sc;
+    if (glass_shift_mode == MB_SHIFT_TEXELS) {
+      float rx = roundf(dpx), rb = roundf(dpb);
+      if (fabsf(dpx - rx) > 1.0f / 256.0f || fabsf(dpb - rb) > 1.0f / 256.0f || m->px0 - g->px0 != (int)rx ||
+          m->pb0 - g->pb0 != (int)rb)
+        continue;
+      dpx = rx;
+      dpb = rb;
+    } else if ((fabsf(dpx - roundf(dpx)) > 1.0f / 256.0f || fabsf(dpb - roundf(dpb)) > 1.0f / 256.0f) &&
+               fabsf(a[0] * sc - roundf(a[0] * sc)) <= 1.0f / 256.0f &&
+               fabsf(a[1] * sc - roundf(a[1] * sc)) <= 1.0f / 256.0f) {
+      // (a glass come to rest on whole pixels not shown from a slot a fraction of a pixel off: blurred anew, as sharp as
+      // it is, and kept as it is from then on, slot_match_under's)
+      continue;
+    }
+    if ((float)m->px0 - dpx < (float)g->px0 - ptol || (float)(m->px0 + m->w) - dpx > (float)(g->px0 + g->w) + ptol ||
+        (float)m->pb0 - dpb < (float)g->pb0 - ptol || (float)(m->pb0 + m->h) - dpb > (float)(g->pb0 + g->h) + ptol)
+      continue;
+    if (m->progressive) {
+      // (what it shows of its blur, within what the slot's shows; its fades moved with it, the blur made by them)
+      if ((float)(m->px0 + m->vis_x) - dpx < (float)(g->px0 + g->vis_x) - ptol ||
+          (float)(m->px0 + m->vis_x + m->vis_w) - dpx > (float)(g->px0 + g->vis_x + g->vis_w) + ptol ||
+          (float)(m->pb0 + m->vis_y) - dpb < (float)(g->pb0 + g->vis_y) - ptol ||
+          (float)(m->pb0 + m->vis_y + m->vis_h) - dpb > (float)(g->pb0 + g->vis_y + g->vis_h) + ptol)
+        continue;
+      int fades_ok = 1;
+      for (int q = 0; q < 4 && fades_ok; q += 2) {
+        if (!bits_eq(m->fade[q + 1], g->fade[q + 1]) || !bits_eq(m->fadex[q + 1], g->fadex[q + 1])) fades_ok = 0;
+        else if (m->fade[q + 1] > 0.0f && !shift_near(m->fade[q], g->fade[q] + dy)) fades_ok = 0;
+        else if (m->fade[q + 1] <= 0.0f && !bits_eq(m->fade[q], g->fade[q])) fades_ok = 0;
+        else if (m->fadex[q + 1] > 0.0f && !shift_near(m->fadex[q], g->fadex[q] + dx)) fades_ok = 0;
+        else if (m->fadex[q + 1] <= 0.0f && !bits_eq(m->fadex[q], g->fadex[q])) fades_ok = 0;
+      }
+      if (!fades_ok) continue;
+    }
+    cands[cand_n] = s;
+    cdx[cand_n] = dx;
+    cdy[cand_n] = dy;
+    cpx[cand_n] = dpx;
+    cpb[cand_n] = dpb;
+    cand_n++;
+  }
+  if (cand_n == 0) return NULL;
+  // (where any move is taken, a pixel's slack at the floor: a page's edge at a fraction of a pixel takes the capture's
+  // first column partly, what was under it there then in it in part, as it never was in the slot's)
+  float slack = glass_shift_mode == MB_SHIFT_ANY ? 1.0f / sc : 0.0f;
+  if (!under_take(f, start, count, pieces, m, slack)) return NULL;
+  const float *dep = under_dep;
+  int32_t un = under_picked;
+  for (int c = 0; c < cand_n; c++) {
+    glass_slot *s = cands[c];
+    float dx = cdx[c], dy = cdy[c];
+    shift_tid_map tm;
+    tm.n = 0;
+    if (!inst_shift_eq(a, s->ginst, dx, dy, dep, slack, &tm)) continue;
+    int32_t tn = s->picked;
+    size_t need = (size_t)tn * MB_INST;
+    if (need > shift_t_cap) {
+      float *nt = (float *)realloc(shift_t, need * 2 * sizeof(float));
+      if (!nt) return NULL;
+      shift_t = nt;
+      shift_t_cap = need * 2;
+    }
+    if ((size_t)tn > shift_pick_cap) {
+      int32_t *np = (int32_t *)realloc(shift_pick, (size_t)tn * 2 * sizeof(int32_t));
+      if (!np) return NULL;
+      shift_pick = np;
+      size_t *nk = (size_t *)realloc(shift_koff, (size_t)tn * 2 * sizeof(size_t));
+      if (!nk) return NULL;
+      shift_koff = nk;
+      shift_pick_cap = (size_t)tn * 2;
+    }
+    if (tn > 0 && (!shift_t || !shift_pick || !shift_koff)) return NULL;
+    // (the slot's instances moved: where they are and what cuts them, so the same selection reaches what it reached)
+    size_t koff = 0;
+    int has17 = 0;
+    for (int32_t i = 0; i < tn && !has17; i++) has17 = (int)(s->under[(size_t)i * MB_INST + 5] + 0.5f) == 17;
+    if (has17) continue;
+    for (int32_t i = 0; i < tn; i++) {
+      float *t = shift_t + (size_t)i * MB_INST;
+      memcpy(t, s->under + (size_t)i * MB_INST, MB_INST * sizeof(float));
+      t[0] += dx; t[1] += dy;
+      t[16] += dx; t[17] += dy; t[18] += dx; t[19] += dy;
+      t[40] += dx; t[41] += dy; t[42] += dx; t[43] += dy;
+      if (t[32] != 0.0f) { t[33] += dx; t[34] += dy; }
+      shift_koff[i] = koff;
+      if ((int)(t[5] + 0.5f) == 11) {
+        int32_t sn = (int32_t)(t[13] + 0.5f);
+        if (sn > 0) koff += (size_t)sn * 4;
+      }
+    }
+    if (koff != s->kseg_n) continue;
+    // (the same selection as under_take's, of the slot's instances moved, against what this capture is of)
+    int32_t fl = under_floor_off ? 0 : under_floor_of(shift_t, tn, dep, slack);
+    if (fl > 0 && !under_floor_ok(shift_t, fl, tn, NULL)) fl = 0;
+    int32_t pn = 0;
+    int in_blur = 0, blur_hit = 0, ok = 1;
+    int32_t run = fl;
+    for (int32_t i = fl; i < tn && ok; i++) {
+      const float *bi = shift_t + (size_t)i * MB_INST;
+      if (i > 0 && bi[20] != bi[20 - MB_INST]) run = i;
+      int k = (int)(bi[5] + 0.5f);
+      if (k == 8) {
+        int32_t cn = (int32_t)(bi[12] + 0.5f);
+        if (cn < 0) cn = 0;
+        if (i + 1 + cn > tn) cn = tn - i - 1;
+        if ((in_blur > 0 && blur_hit) || reaches(shift_t, i, run, dep)) {
+          for (int32_t j = i; j <= i + cn; j++) {
+            if (pn >= un) { ok = 0; break; }
+            shift_pick[pn++] = j;
+          }
+        }
+        i += cn;
+        run = i + 1;
+        continue;
+      }
+      int take;
+      if (k == 14) {
+        if (in_blur == 0) blur_hit = reaches(shift_t, i, run, dep);
+        in_blur++;
+        take = blur_hit;
+      } else if (k == 15) {
+        take = blur_hit;
+        if (in_blur > 0) {
+          in_blur--;
+          if (in_blur == 0) blur_hit = 0;
+        }
+      } else {
+        take = (in_blur > 0 && blur_hit) || reaches(shift_t, i, run, dep);
+      }
+      if (!take) continue;
+      if (pn >= un) { ok = 0; break; }
+      shift_pick[pn++] = i;
+    }
+    if (!ok || pn != un) continue;
+    size_t ukoff = 0;
+    for (int32_t j = 0; j < un && ok; j++) {
+      int32_t i = shift_pick[j];
+      const float *u = under_now + (size_t)j * MB_INST;
+      const float *sv = s->under + (size_t)i * MB_INST;
+      if (!inst_shift_eq(u, sv, dx, dy, dep, slack, &tm)) { ok = 0; break; }
+      if ((int)(u[5] + 0.5f) == 11) {
+        int32_t sn = (int32_t)(u[13] + 0.5f);
+        if (sn > 0) {
+          size_t nb = (size_t)sn * 4;
+          if (ukoff + nb > under_kseg_n || shift_koff[i] + nb > s->kseg_n ||
+              memcmp(under_kseg + ukoff, s->kseg + shift_koff[i], nb * sizeof(float)) != 0)
+            ok = 0;
+          ukoff += nb;
+        }
+      }
+    }
+    if (!ok) continue;
+    *show = *m;
+    show->src_on = 1;
+    show->src_px0 = s->grab.px0;
+    show->src_pb0 = s->grab.pb0;
+    show->src_w = s->grab.w;
+    show->src_h = s->grab.h;
+    show->src_vis_x = s->grab.vis_x;
+    show->src_vis_y = s->grab.vis_y;
+    show->src_vis_w = s->grab.vis_w;
+    show->src_vis_h = s->grab.vis_h;
+    show->src_dx = cpx[c];
+    show->src_db = cpb[c];
+    glass_shift_hits++;
+    return s;
+  }
+  return NULL;
+}
+
+// A slot to show for the capture at `start`: one of what is under it now (slot_match_under), or one of the same
+// moved with it (slot_match_shifted). `show`: the grab to show it by (m, or m with where the slot's capture now is).
+static glass_slot *slot_find(const float *f, int32_t start, int32_t count, int32_t pieces, const Grab *m,
+                             const double key[9], uint64_t min_gen, Grab *show) {
+  glass_slot *s = slot_match_under(f, start, count, pieces, m, key, min_gen);
+  if (s) {
+    *show = *m;
+    return s;
+  }
+  return slot_match_shifted(f, start, count, pieces, m, key, min_gen, show);
 }
 
 static uint32_t lookahead_slot_mask;
@@ -6171,9 +6722,21 @@ static void slot_show(const Grab *m, glass_slot *s) {
   show_blur(m, s->bt, s->bw, s->bh);
 }
 
-static void slot_keep(glass_slot *s, const Grab *m, const double key[9]) {
+static void slot_keep(glass_slot *s, const Grab *m, const double key[9], const float *ginst) {
+  memcpy(s->ginst, ginst, sizeof s->ginst);
+  if (s->kseg_cap < under_kseg_n) {
+    float *nk = (float *)realloc(s->kseg, under_kseg_n * sizeof(float));
+    // (out of memory: not kept, blurred anew next time)
+    if (!nk) return;
+    s->kseg = nk;
+    s->kseg_cap = under_kseg_n;
+  }
+  if (under_kseg_n) memcpy(s->kseg, under_kseg, under_kseg_n * sizeof(float));
+  s->kseg_n = under_kseg_n;
   if (s->under_cap < under_now_n) {
-    s->under = (float *)realloc(s->under, under_now_n * sizeof(float));
+    float *nu = (float *)realloc(s->under, under_now_n * sizeof(float));
+    if (!nu) return;
+    s->under = nu;
     s->under_cap = under_now_n;
   }
   memcpy(s->under, under_now, under_now_n * sizeof(float));
@@ -6365,6 +6928,8 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
         m = pre_hits[h].grab;
         shows = 1;
         s = hs;
+        // (shown moved: what is behind the glass's adaptive ink and bare words taken again)
+        reblurred = m.src_on;
       }
       break;
     }
@@ -6404,8 +6969,13 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
   if (shows) {
     if (!s) {
       uint64_t min_gen = (g_idx >= 0 && groups[g_idx].pre_missed) ? pre_slots_gen : 0ull;
-      s = slot_match_under(f, start, count, pieces, &m, key, min_gen);
+      Grab mshow;
+      s = slot_find(f, start, count, pieces, &m, key, min_gen, &mshow);
       if (s && tid != 0) s->tid = tid;
+      if (s && mshow.src_on) {
+        m = mshow;
+        reblurred = 1;
+      }
       if (!s) {
         reblurred = 1;
         switched = 1;
@@ -6421,10 +6991,10 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
         int blur_ok = 0;
         s = slot_blur(&m, frame_clock, tid, &blur_ok);
         if (!blur_ok) encode_missing = 1;
-        int known = blur_ok && !encode_missing ? under_take(f, start, count, pieces, &m) : 0;
+        int known = blur_ok && !encode_missing ? under_take(f, start, count, pieces, &m, 0.0f) : 0;
         // (an image drawn under it that had no texture yet: it comes under the same instances, so this blur is not kept
         // to be shown again as theirs)
-        if (known && !encode_missing) slot_keep(s, &m, key);
+        if (known && !encode_missing) slot_keep(s, &m, key, f + (size_t)start * MB_INST);
         s->used = ++slots_clock;
         // Lookahead-capture subsequent spatially-independent glass groups while target_fb is already resolved.
         gl_ad_batch la_ad_batch[MB_ADAPTIVE_MAX];
@@ -6491,16 +7061,18 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
               continue;
             }
             uint64_t mg = gg->pre_missed ? pre_slots_gen : 0ull;
-            glass_slot *sj = slot_match_under(f, gg->start, count, pieces, &gg->gm, key, mg);
+            Grab gshow;
+            glass_slot *sj = slot_find(f, gg->start, count, pieces, &gg->gm, key, mg, &gshow);
             if (sj && gg->tid != 0) sj->tid = gg->tid;
-            int sj_rebl = 0;
+            int sj_rebl = sj ? gshow.src_on : 0;
+            if (!sj) gshow = gg->gm;
             if (!sj) {
               sj_rebl = 1;
               int blur_okj = 0;
               sj = slot_blur(&gg->gm, frame_clock, gg->tid, &blur_okj);
               if (!blur_okj) encode_missing = 1;
-              int knownj = blur_okj && !encode_missing ? under_take(f, gg->start, count, pieces, &gg->gm) : 0;
-              if (knownj && !encode_missing) slot_keep(sj, &gg->gm, key);
+              int knownj = blur_okj && !encode_missing ? under_take(f, gg->start, count, pieces, &gg->gm, 0.0f) : 0;
+              if (knownj && !encode_missing) slot_keep(sj, &gg->gm, key, f + (size_t)gg->start * MB_INST);
               sj->used = ++slots_clock;
               lookahead_batched++;
             }
@@ -6512,7 +7084,7 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
             }
             int sj_ad_done = 0, sj_veil_done = 0;
             float mapj[4], uvcj[4];
-            grab_map_uvc(&gg->gm, sj->bw, sj->bh, mapj, uvcj);
+            grab_map_uvc(&gshow, sj->bw, sj->bh, mapj, uvcj);
             if (gg->skind == 6 && !ad_barrier && ad_mode > 0 && ad_cur_dt >= 0.0) {
               int ad_used = 0;
               for (int ai = 0; ai < MB_ADAPTIVE_MAX; ai++) {
@@ -6532,7 +7104,7 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
               }
               if (ad_used + gg_ad_need <= MB_ADAPTIVE_MAX) {
                 gl_ad_pend tmp[MB_ADAPTIVE_MAX];
-                int nu = ad_collect_and_match(f, gg->start, gg->end, count, &gg->gm, sj_rebl, sj->gen, ad_cur_dt, ad_frame_serial, tmp);
+                int nu = ad_collect_and_match(f, gg->start, gg->end, count, &gshow, sj_rebl, sj->gen, ad_cur_dt, ad_frame_serial, tmp);
                 if (nu > 0) {
                   int sid_clash = (la_ad_n + nu > MB_ADAPTIVE_MAX);
                   for (int k = 0; k < nu && !sid_clash; k++) {
@@ -6573,7 +7145,7 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
             lh->start = gg->start;
             lh->slot = sj;
             lh->gen = sj->gen;
-            lh->grab = gg->gm;
+            lh->grab = gshow;
             lh->ad_done = sj_ad_done;
             lh->veil_done = sj_veil_done;
             lh->reblurred = sj_rebl;
@@ -7890,7 +8462,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         for (int gi = 0; gi < groups_n; gi++) {
           gl_glass_group *gg = &groups[gi];
           if (gg->skind != 6 || !gg->in_any_rect) continue;
-          glass_slot *sl = slot_match_under(fbuf, gg->start, count, pieces, &gg->gm, key, 0ull);
+          Grab gshow;
+          glass_slot *sl = slot_find(fbuf, gg->start, count, pieces, &gg->gm, key, 0ull, &gshow);
           if (sl && gg->tid != 0) sl->tid = gg->tid;
           if (sl && sl->bt) {
             if (pre_hits_n < MB_GLASS_GROUPS_MAX) {
@@ -7899,17 +8472,17 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
               ph->start = gg->start;
               ph->slot = sl;
               ph->gen = sl->gen;
-              ph->grab = gg->gm;
+              ph->grab = gshow;
               ph->ad_done = 0;
               ph->veil_done = 0;
               ph->reblurred = 0;
             }
             if (pre_n < MB_ADAPTIVE_MAX) {
               gl_ad_pend tmp[MB_ADAPTIVE_MAX];
-              int nu = ad_collect_and_match(fbuf, gg->start, gg->end, count, &gg->gm, 0, sl->gen, ad_cur_dt, ad_frame_serial, tmp);
+              int nu = ad_collect_and_match(fbuf, gg->start, gg->end, count, &gshow, gshow.src_on, sl->gen, ad_cur_dt, ad_frame_serial, tmp);
               if (nu > 0) {
                 float map[4], uvc[4];
-                grab_map_uvc(&gg->gm, sl->bw, sl->bh, map, uvc);
+                grab_map_uvc(&gshow, sl->bw, sl->bh, map, uvc);
                 for (int i = 0; i < nu && pre_n < MB_ADAPTIVE_MAX; i++) {
                   pre_batch[pre_n].p = tmp[i];
                   pre_batch[pre_n].bt = sl->bt;
@@ -8299,6 +8872,16 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
               can_cull = 0;
           }
           if (can_cull) {
+            // (an image among its children with no texture yet: the frame is not kept as drawn whole, as when the
+            // lens is drawn: apple_render.m's culled lens)
+            for (int32_t ci = start + 1; ci < start + 1 + child_n; ci++) {
+              int ctid = (int)fbuf[ci * MB_INST + 20];
+              int ck = (int)(fbuf[ci * MB_INST + 5] + 0.5f);
+              if (ck == 5 || ck == 6 || ck == 8 || ck == 9 || ck == 12 || ck == 14 || ck == 15 || ctid <= 0 ||
+                  ctid > MB_STREAM_TEX)
+                continue;
+              if (!image_tex(ctid)) encode_missing = 1;
+            }
             start += 1 + child_n;
             continue;
           }
