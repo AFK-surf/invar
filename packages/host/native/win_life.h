@@ -937,6 +937,35 @@ static void life_logs(void) {
 
 static int life_started;
 
+// Started by a run of the app's that is quitting to be run again (@hostapi.relaunch, relaunch below): MBUI_RELAUNCH_WAIT
+// its process, as a handle it handed this one alone (life_begin, first). Waited for before anything of the app's is taken (its
+// single-instance mutex, its tray icon, its hot keys, its files), so this run never finds it still holding them:
+// the handle is signalled once that process is gone and all it held let go. Up to 5 s: the one quitting ends itself
+// 2 s after it begins to (win_quit.h's failsafe), and its window's thread may take a moment to come to its quit; past
+// that this run goes on as any start does: a single-instance app's hands what it was started with to the one still
+// there and ends (life_single: never two running the app's code; the one there may be quitting), one that is not
+// single-instance runs beside it. While it waits this process is in the process table beside the one it waits for,
+// running none of the app's code (DESKTOP.md). The variable is anyone's to set: what it names is waited for only
+// where it is a process's handle, not this one's.
+static void relaunch_wait(void) {
+  WCHAR v[40];
+  DWORD n = GetEnvironmentVariableW(L"MBUI_RELAUNCH_WAIT", v, 40);
+  if (!n || n >= 40) return;
+  SetEnvironmentVariableW(L"MBUI_RELAUNCH_WAIT", NULL);
+  HANDLE h = (HANDLE)(uintptr_t)wcstoull(v, NULL, 16);
+  DWORD pid = h ? GetProcessId(h) : 0;
+  if (!pid || pid == GetCurrentProcessId()) {
+    fprintf(stdout, "win: relaunch: no process to wait for (%ls)\n", v);
+    fflush(stdout);
+    return;
+  }
+  DWORD w = WaitForSingleObject(h, 5000);
+  CloseHandle(h);
+  fprintf(stdout, "win: relaunch: the run before (%lu) %s\n", (unsigned long)pid,
+          w == WAIT_OBJECT_0 ? "gone" : "still there after 5 s: going on");
+  fflush(stdout);
+}
+
 static void life_ensure_started(void) {
   if (life_started) return;
   life_started = 1;
@@ -965,6 +994,10 @@ static void __cdecl life_begin(void) {
   // doing so under DllMain's loader lock can deadlock or fastfail, and must
   // never ExitProcess or overwrite the host's AppUserModelID.
   if (win_is_embedded_dll()) return;
+  // (before anything of the app's runs, deferred single-instance or not: its main's workers too would meet the run
+  // before still there. A C runtime initializer of the program's own, run by mainCRTStartup after the loader is done,
+  // not under its lock as a DLL's DllMain is (a DLL returned above): waiting here, up to 5 s, holds nothing else.)
+  relaunch_wait();
   life_console();
   if (!single_instance_deferred()) life_ensure_started();
 }
@@ -1289,6 +1322,135 @@ static void win_quit_clean(int32_t code) {
 // the app quits: its icon taken from the notification area first (else it lingers there until pointed at)
 static void quit(void) {
   win_quit_clean(0);
+}
+
+// The app run again (@hostapi.relaunch: window op 14), on the window's thread. What it does as relaunch_argv.h's
+// mb_relaunch_plan says for this run (embedded or a DLL in another program, a window beside the first, quitting
+// (win_quitting_flag), asked already, an update's installer started to run the app again (update_runs_again), its
+// program's path had, its window there). The new process started now with this one's program, environment and command
+// line but for the link it was started with (started_with: that one alone, the first argument of the app's schemes,
+// left out; any other kept as it is), handed this process (its handle and its standard handles the only ones it
+// inherits, nothing else of this one's held past it) to wait for before it takes anything of the app's (relaunch_wait,
+// the handle's number in its environment block alone: this process's own environment never written, so nothing it
+// starts meanwhile takes it); then this one quits as an update's installer has it quit (WM_MB_QUIT: whatever its
+// windows' close does, put away to the tray or not). 1: under way (or the installer does it); 0: nothing done.
+static volatile LONG relaunch_asked;
+static int update_runs_again(void);  // win_update.h: an installer started to run the app again as this one quits
+static int relaunch(void) {
+  WCHAR exe[MAX_PATH * 2];
+  DWORD en = GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
+  int plan = mb_relaunch_plan(embed_mode || win_is_embedded_dll(), window_run(),
+                              InterlockedCompareExchange(&win_quitting_flag, 0, 0) != 0,
+                              InterlockedCompareExchange(&relaunch_asked, 0, 0) != 0, update_runs_again(),
+                              en && en < MAX_PATH * 2 && hwnd);
+  if (plan == MB_RELAUNCH_BY_UPDATE) InterlockedExchange(&relaunch_asked, 1);
+  if (plan != MB_RELAUNCH_SPAWN) return plan == MB_RELAUNCH_BY_UPDATE;
+  // (the link's place among the arguments, as started_with found it: the first of the app's schemes)
+  int drop = 0, argc = 0;
+  WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  for (int i = 1; argv && i < argc && !drop; i++)
+    if (app_link(argv[i])) drop = i;
+  if (argv) LocalFree(argv);
+  const WCHAR *line = GetCommandLineW();
+  size_t cap = wcslen(line) + 1;
+  WCHAR *cmd = (WCHAR *)malloc(cap * sizeof(WCHAR));
+  if (!cmd || mb_win_cmdline_drop(line, drop, cmd, cap) == (size_t)-1) {
+    free(cmd);
+    return 0;
+  }
+  HANDLE self = NULL;
+  if (!DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(), &self,
+                       SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, TRUE, 0)) {
+    free(cmd);
+    return 0;
+  }
+  // (this one's environment, with the handle's number said in it for that process alone)
+  WCHAR *envs = GetEnvironmentStringsW();
+  size_t have = 0;
+  for (const WCHAR *e = envs; e && *e; e += wcslen(e) + 1) have += wcslen(e) + 1;
+  WCHAR *block = envs ? (WCHAR *)calloc(have + 64, sizeof(WCHAR)) : NULL;
+  if (block) {
+    WCHAR *at = block;
+    for (const WCHAR *e = envs; *e; e += wcslen(e) + 1) {
+      if (!_wcsnicmp(e, L"MBUI_RELAUNCH_WAIT=", 19)) continue;
+      size_t len = wcslen(e);
+      memcpy(at, e, (len + 1) * sizeof(WCHAR));
+      at += len + 1;
+    }
+    at += _snwprintf(at, 60, L"MBUI_RELAUNCH_WAIT=%llx", (unsigned long long)(uintptr_t)self) + 1;
+    *at = 0;
+  }
+  if (envs) FreeEnvironmentStringsW(envs);
+  // (and its standard handles where it has them, as the Mac's and Linux's new process has them: what it writes goes
+  // where this one's went; made inheritable for it alone, as they were again after)
+  HANDLE inherit[4] = {self, NULL, NULL, NULL}, std3[3];
+  DWORD was_flags[3] = {0, 0, 0};
+  int marked[3] = {0, 0, 0}, hn = 1;
+  std3[0] = GetStdHandle(STD_INPUT_HANDLE), std3[1] = GetStdHandle(STD_OUTPUT_HANDLE),
+  std3[2] = GetStdHandle(STD_ERROR_HANDLE);
+  for (int i = 0; i < 3; i++) {
+    HANDLE h = std3[i];
+    int seen = 0;
+    for (int j = 0; j < hn; j++) seen |= inherit[j] == h;
+    if (!h || h == INVALID_HANDLE_VALUE) {
+      std3[i] = NULL;
+      continue;
+    }
+    if (seen) continue;
+    if (GetHandleInformation(h, &was_flags[i]) && SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) {
+      marked[i] = 1;
+      inherit[hn++] = h;
+    } else {
+      std3[i] = NULL;
+    }
+  }
+  SIZE_T an = 0;
+  InitializeProcThreadAttributeList(NULL, 1, 0, &an);
+  LPPROC_THREAD_ATTRIBUTE_LIST al = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(an);
+  int listed = block && al && InitializeProcThreadAttributeList(al, 1, 0, &an);
+  if (listed &&
+      !UpdateProcThreadAttribute(al, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, hn * sizeof(HANDLE), NULL, NULL)) {
+    DeleteProcThreadAttributeList(al);
+    listed = 0;
+  }
+  BOOL ok = FALSE;
+  DWORD err = 0;
+  PROCESS_INFORMATION pi;
+  memset(&pi, 0, sizeof pi);
+  if (listed) {
+    STARTUPINFOEXW si;
+    memset(&si, 0, sizeof si);
+    si.StartupInfo.cb = sizeof si;
+    si.lpAttributeList = al;
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = std3[0];
+    si.StartupInfo.hStdOutput = std3[1];
+    si.StartupInfo.hStdError = std3[2];
+    ok = CreateProcessW(exe, cmd, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT, block,
+                        NULL, &si.StartupInfo, &pi);
+    err = ok ? 0 : GetLastError();
+    DeleteProcThreadAttributeList(al);
+  } else {
+    err = GetLastError();
+  }
+  for (int i = 0; i < 3; i++)
+    if (marked[i]) SetHandleInformation(std3[i], HANDLE_FLAG_INHERIT, was_flags[i] & HANDLE_FLAG_INHERIT);
+  free(al);
+  free(block);
+  CloseHandle(self);
+  free(cmd);
+  if (!ok) {
+    fprintf(stdout, "win: relaunch: not started (%lu)\n", (unsigned long)err);
+    fflush(stdout);
+    return 0;
+  }
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  InterlockedExchange(&relaunch_asked, 1);
+  fprintf(stdout, "win: relaunch: %lu started, this one quits\n", (unsigned long)pi.dwProcessId);
+  fflush(stdout);
+  PostMessageW(hwnd, WM_MB_QUIT, 0, 0);
+  return 1;
 }
 
 // `in`'s words with {app} the app's name, as UTF-16

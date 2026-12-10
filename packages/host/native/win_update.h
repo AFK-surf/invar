@@ -66,6 +66,8 @@ static WCHAR update_file[MAX_PATH], update_ready[MAX_PATH * 2], update_ready_dir
 static char update_ready_sha256[65];
 static volatile LONG update_working, update_untold;
 static volatile LONG update_app_ready, update_health_sent, update_applying_now;
+// (an installer started to run the app again as this one quits: @hostapi.relaunch's, win_life.h)
+static int update_runs_again(void) { return InterlockedCompareExchange(&update_applying_now, 0, 0) != 0; }
 static volatile LONG system_powering_off;
 static ULONGLONG system_powering_off_at;
 
