@@ -1328,12 +1328,12 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
 static void set_web_background(View *v, unsigned long rgba);
 static void win_cookie_finish_drain_partition(const std::string &partition);
 
-// A camera or microphone request of a site's (kind 3) or a browser's (kind 5) web view, from its main frame or (told
-// `main_frame:false`) one of its iframes: always marked handled (an iframe's then never reaches the web view's own
-// handler) and kept out of its profile; deferred to the app as `media_ask` where it asked for them (a site's from its
-// own host alone, told as `site://svc`; a browser's from an http(s) address), else denied. Any other permission is
-// left as it is.
-static HRESULT handle_media_permission(View *v, ICoreWebView2PermissionRequestedEventArgs *a, bool is_main_frame) {
+// A camera or microphone request of a site's (kind 3) or a browser's (kind 5) web view, from its main frame (`frame`
+// 1, told `main_frame:true`), one of its iframes (0, told `main_frame:false`) or either, which cannot be told (-1, told
+// without `main_frame`): always marked handled (an iframe's then never reaches the web view's own handler) and kept
+// out of its profile; deferred to the app as `media_ask` where it asked for them (a site's from its own host alone,
+// told as `site://svc`; a browser's from an http(s) address), else denied. Any other permission is left as it is.
+static HRESULT handle_media_permission(View *v, ICoreWebView2PermissionRequestedEventArgs *a, int frame) {
   if (!a) return S_OK;
   COREWEBVIEW2_PERMISSION_KIND pkind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
   if (FAILED(a->get_PermissionKind(&pkind))) return S_OK;
@@ -1375,7 +1375,8 @@ static HRESULT handle_media_permission(View *v, ICoreWebView2PermissionRequested
   std::wstring wu = v->kind == 3 ? std::wstring(L"site://svc") : uri_wide(u);
   std::wstring e = L"{\"media_ask\":" + std::to_wstring(ask) + L",\"url\":";
   jstr(e, wu.c_str());
-  e += is_main_frame ? L",\"main_frame\":true" : L",\"main_frame\":false";
+  if (frame > 0) e += L",\"main_frame\":true";
+  else if (frame == 0) e += L",\"main_frame\":false";
   e += L",\"kinds\":[\"";
   e += kname;
   e += L"\"]}";
@@ -1386,8 +1387,9 @@ static HRESULT handle_media_permission(View *v, ICoreWebView2PermissionRequested
 
 // An iframe of its page (ICoreWebView2_4's FrameCreated) given its own media permission handler
 // (ICoreWebView2Frame3, which WebView2 also raises for the iframe's own nested ones), so its requests are told as an
-// iframe's. One it cannot be given marks the view's for good: its main frame's are told `main_frame:false` from then on
-// (an iframe's request could reach the web view's handler). The handler holds the view's id alone, never the frame.
+// iframe's. One it cannot be given marks the view's for good: what reaches the web view's handler is told without
+// `main_frame` from then on (an iframe's request could reach it as well as its main frame's). The handler holds the
+// view's id alone, never the frame.
 static void attach_frame_permission(View *v, ICoreWebView2Frame *frame) {
   if (!v) return;
   ComPtr<ICoreWebView2Frame3> f3;
@@ -1397,12 +1399,12 @@ static void attach_frame_permission(View *v, ICoreWebView2Frame *frame) {
       FAILED(f3->add_PermissionRequested(
           Callback<ICoreWebView2FramePermissionRequestedEventHandler>(
               [vid](ICoreWebView2Frame *, ICoreWebView2PermissionRequestedEventArgs2 *a) -> HRESULT {
-                return handle_media_permission(find(vid), a, false);
+                return handle_media_permission(find(vid), a, 0);
               })
               .Get(),
           &tok))) {
     v->subframe_perm_unguarded = true;
-    vlog("view %d: an iframe's media requests could not be told apart; its main frame's told as an iframe's", vid);
+    vlog("view %d: an iframe's media requests could not be told apart; its main frame's told as either's", vid);
   }
 }
 
@@ -1411,14 +1413,14 @@ static void on_frame_created(View *v, ICoreWebView2FrameCreatedEventArgs *a) {
   ComPtr<ICoreWebView2Frame> frame;
   if (!a || FAILED(a->get_Frame(&frame)) || !frame) {
     v->subframe_perm_unguarded = true;
-    vlog("view %d: an iframe made could not be had; its main frame's media requests told as an iframe's", v->vid);
+    vlog("view %d: an iframe made could not be had; its main frame's media requests told as either's", v->vid);
     return;
   }
   attach_frame_permission(v, frame.Get());
 }
 
 // Its iframes watched as they are made (before anything loads in it, so none is missed); not watched, every media
-// request it makes is told `main_frame:false`.
+// request it makes is told without `main_frame` (which frame asked cannot be told).
 static void watch_frames(View *v) {
   if (!v || !v->web || v->frame_created_watched) return;
   ComPtr<ICoreWebView2_4> w4;
@@ -1431,14 +1433,19 @@ static void watch_frames(View *v) {
                                       })
                                       .Get(),
                                   &v->frame_created_tok))) {
-    vlog("view %d: its iframes could not be watched; its media requests told as an iframe's", vid);
+    vlog("view %d: its iframes could not be watched; its media requests told without which frame asked", vid);
     return;
   }
   v->frame_created_watched = true;
 }
 
-// Whether a request reaching its web view's own handler is its main frame's: every iframe of it watched so far.
+// Whether a request reaching its web view's own handler is its main frame's: every iframe of it watched so far (else
+// it may be an iframe's as well).
 static bool media_main_frame(const View *v) { return v && v->frame_created_watched && !v->subframe_perm_unguarded; }
+
+// What a request reaching its web view's own handler is told as (handle_media_permission's `frame`): its main frame's
+// (1) while media_main_frame, else either's (-1, told without `main_frame`).
+static int media_view_frame(const View *v) { return media_main_frame(v) ? 1 : -1; }
 
 static void unwatch_frames(View *v) {
   if (!v || !v->frame_created_watched) return;
@@ -1683,14 +1690,14 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
   // (a site's: from its own host alone, told as `site://svc`), else deny immediately (fail-closed). Each iframe's
   // requests are taken first by its own frame's handler (watch_frames: told `main_frame:false`, marked handled so they
   // never reach the web view's), so what reaches the web view's handler is the main frame's, told `main_frame:true`
-  // only while every frame made so far is watched. If registration fails, tear down the view rather than navigating
-  // unguarded.
+  // while every frame made so far is watched, else told without `main_frame` (it may be an iframe's). If registration
+  // fails, tear down the view rather than navigating unguarded.
   if (v->kind == 5 || v->kind == 3) {
     HRESULT phr = v->web->add_PermissionRequested(
         Callback<ICoreWebView2PermissionRequestedEventHandler>(
             [vid](ICoreWebView2 *, ICoreWebView2PermissionRequestedEventArgs *a) -> HRESULT {
               View *v = find(vid);
-              return handle_media_permission(v, a, media_main_frame(v));
+              return handle_media_permission(v, a, media_view_frame(v));
             })
             .Get(),
         &v->perm_tok);

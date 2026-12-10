@@ -1353,9 +1353,11 @@ static void on_web_gone(GtkWidget *web, int reason, gpointer data) {
 // 6.0 discards the requesting frame's security origin when constructing WebKitUserMediaPermissionRequest, so
 // attributing a request to webkit_web_view_get_uri() would misattribute cross-origin iframe requests to the top-level
 // page. Always fail-closed deny for browsers until WebKitGTK exposes the requesting frame origin. A site's (kind 3)
-// that asked (`media_ask`): every frame of it is its own (on_policy lets no frame of another origin load in it then),
-// so a request while its page is its own is its own, told to the app as `site://svc` (audio and video alone; display
-// capture and any other denied), held till answered (view_tell 10), at most 64 at once; else denied.
+// that asked (`media_ask`): no document of another origin loads in it then (on_policy), so while its page is its own
+// every request comes from a document the site served or wrote itself, its main frame's or a frame's, a frame it
+// sandboxed (an opaque origin) and handed capture to with `allow` included; each is told to the app as the site's,
+// `site://svc`, without `main_frame` (the request says neither which frame asked nor its origin; audio and video alone;
+// display capture and any other denied), held till answered (view_tell 10), at most 64 at once; else denied.
 static gboolean on_permission(GtkWidget *web, void *req, gpointer data) {
   (void)web;
   if (!req || !wk_user_media_req_type) return FALSE;
@@ -1375,7 +1377,7 @@ static gboolean on_permission(GtkWidget *web, void *req, gpointer data) {
       v->media_req[v->n_media] = g_object_ref(req);
       v->n_media++;
       GString *e = g_string_new(NULL);
-      g_string_printf(e, "{\"media_ask\":%d,\"url\":\"site://svc\",\"main_frame\":false,\"kinds\":[%s]}", ask,
+      g_string_printf(e, "{\"media_ask\":%d,\"url\":\"site://svc\",\"kinds\":[%s]}", ask,
                       audio && video ? "\"audio\",\"video\"" : audio ? "\"audio\"" : "\"video\"");
       say(v, e);
       return TRUE;
