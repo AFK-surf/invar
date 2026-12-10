@@ -1,0 +1,208 @@
+// Unit tests for `ui::MidiAccess`: the `sysex: false` length table and filtering, device list
+// parsing, shared host sessions and handles across accesses, fan-out, reactive inputs and
+// `on_state_change` on hot-plugging, automatic closing of unplugged inputs, `bind(v)` unmount
+// cleanup, terminal states, and the `Tester::midi_*` helpers.
+
+import "hostapi"
+import "signals"
+import "view"
+
+fn midi_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("midi_test failed: " + msg)
+  }
+}
+
+fn midi_same_data(a : Array[Int], b : Array[Int]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+test "ui: midi_message_length / midi_message_valid follow MIDI 1.0 with sysex: false" {
+  for s in 0..<0x80 {
+    midi_check(midi_message_length(s) == 0, "data bytes are not status bytes")
+  }
+  midi_check(midi_message_length(0x80) == 3 && midi_message_length(0xBF) == 3, "note/cc are 3 bytes")
+  midi_check(midi_message_length(0xC0) == 2 && midi_message_length(0xDF) == 2, "program/pressure are 2 bytes")
+  midi_check(midi_message_length(0xE5) == 3, "pitch bend is 3 bytes")
+  midi_check(midi_message_length(0xF0) == 0 && midi_message_length(0xF7) == 0, "SysEx is never delivered")
+  midi_check(midi_message_length(0xF1) == 2 && midi_message_length(0xF2) == 3 && midi_message_length(0xF3) == 2, "system common")
+  midi_check(midi_message_length(0xF4) == 0 && midi_message_length(0xF5) == 0, "undefined system common")
+  midi_check(midi_message_length(0xF6) == 1 && midi_message_length(0xF8) == 1 && midi_message_length(0xFF) == 1, "1-byte messages")
+  midi_check(midi_message_length(0xF9) == 0 && midi_message_length(0xFD) == 0, "undefined real-time")
+  midi_check(midi_message_length(0x100) == 0 && midi_message_length(-1) == 0, "out of byte range")
+  midi_check(midi_message_valid([0x90, 60, 100]) && midi_message_valid([0xC1, 5]) && midi_message_valid([0xF8]), "valid messages")
+  midi_check(!midi_message_valid([]) && !midi_message_valid([0x90, 60]) && !midi_message_valid([0x90, 60, 100, 1]), "wrong lengths")
+  midi_check(!midi_message_valid([0x90, 0x80, 1]) && !midi_message_valid([0xB0, 7, -1]), "data bytes must be < 0x80")
+  midi_check(!midi_message_valid([0xF0, 1, 0xF7]) && !midi_message_valid([60, 1, 2]), "SysEx and stray data")
+}
+
+test "ui: midi_parse_inputs reads host device lists" {
+  let d = midi_parse_inputs("[{\"id\":\"a\",\"name\":\"Keys \\\"1\\\"\"},{\"id\":\"\",\"name\":\"x\"},{\"name\":\"y\"},{\"id\":\"a\",\"name\":\"dup\"},{\"id\":\"b\"},7]")
+  midi_check(d.length() == 2, "malformed and repeated entries are skipped")
+  midi_check(d[0] == MidiDevice::{ id: "a", name: "Keys \"1\"" }, "escaped names parse")
+  midi_check(d[1] == MidiDevice::{ id: "b", name: "MIDI Input" }, "a missing name falls back")
+  midi_check(midi_parse_inputs("not json").length() == 0 && midi_parse_inputs("{}").length() == 0, "garbage gives no inputs")
+  midi_check(MidiState::from_code(hostapi::midi_state_active).to_code() == 1 && MidiState::from_code(99).to_code() == 3, "state codes")
+}
+
+test "ui: midi MidiAccess sessions, shared handles, fan-out, hot-plug, unmount and terminal states" {
+  midi_clear_all()
+  let show_b = signals::signal(true)
+  let a_ref : Array[Option[MidiAccess]] = [None]
+  let b_ref : Array[Option[MidiAccess]] = [None]
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      let a = MidiAccess::new()
+      a.bind(root)
+      a_ref[0] = Some(a)
+      let _ = root.show(
+        fn() { show_b.get() },
+        fn(child : view::View) -> Unit {
+          let b = MidiAccess::new()
+          b.bind(child)
+          b_ref[0] = Some(b)
+        },
+      )
+    },
+    w=200.0,
+    h=120.0,
+  )
+  let a = match a_ref[0] { Some(x) => x; None => panic("missing a") }
+  let b = match b_ref[0] { Some(x) => x; None => panic("missing b") }
+
+  // No backend: start fails cleanly as Unavailable; nothing opens.
+  midi_check(!a.start(), "start without a host MIDI backend returns false")
+  midi_check(a.state().to_code() == hostapi::midi_state_unavailable && !a.is_active(), "missing backend is Unavailable")
+  midi_check(!a.open_input("k1", fn(_m : MidiMessage) { () }), "nothing opens while not active")
+
+  // Reactive inputs: an effect follows a.inputs().
+  let seen_counts : Array[Int] = []
+  let stop_effect = signals::effect(fn() { seen_counts.push(a.inputs().length()) })
+
+  t.midi_enable()
+  let keys = MidiDevice::{ id: "k1", name: "Keys" }
+  let pads = MidiDevice::{ id: "p1", name: "Pads" }
+  t.midi_set_inputs([keys])
+  midi_check(a.start() && b.start() && a.start(), "both accesses start (idempotent)")
+  midi_check(fake_midi.start_calls == 1, "one host session for two accesses")
+  midi_check(a.is_active() && b.is_active() && midi_active_count() == 2, "both active")
+  midi_check(a.inputs().length() == 1 && a.inputs()[0] == keys && b.inputs()[0] == keys, "inputs listed at start")
+  midi_check(seen_counts.length() >= 2 && seen_counts[seen_counts.length() - 1] == 1, "inputs are reactive")
+
+  // Hot-plug: both told, lists follow.
+  let a_told : Array[Int] = []
+  let b_told : Array[Int] = []
+  a.on_state_change(fn(devs : Array[MidiDevice]) { a_told.push(devs.length()) })
+  b.on_state_change(fn(devs : Array[MidiDevice]) { b_told.push(devs.length()) })
+  t.midi_set_inputs([keys, pads])
+  midi_check(a_told.length() == 1 && a_told[0] == 2 && b_told.length() == 1, "on_state_change on plug-in")
+  midi_check(a.inputs().length() == 2 && b.inputs()[1] == pads, "inputs follow plug-in")
+  t.midi_set_inputs([keys, pads])
+  midi_check(a_told.length() == 1, "an unchanged list tells nobody")
+
+  // One host handle for an input opened by both; messages fan out.
+  let a_msgs : Array[MidiMessage] = []
+  let b_msgs : Array[MidiMessage] = []
+  midi_check(a.open_input("k1", fn(m : MidiMessage) { a_msgs.push(m) }), "a opens k1")
+  midi_check(b.open_input("k1", fn(m : MidiMessage) { b_msgs.push(m) }), "b opens k1")
+  midi_check(fake_midi.open_calls == 1 && midi_open_handle_count() == 1, "k1 shares one host handle")
+  midi_check(!a.open_input("nope", fn(_m : MidiMessage) { () }) && !a.is_input_open("nope"), "unknown inputs do not open")
+  midi_check(a.is_input_open("k1") && b.is_input_open("k1") && !a.is_input_open("p1"), "is_input_open")
+
+  t.midi_push("k1", [0x90, 60, 100], time=12.5)
+  midi_check(a_msgs.length() == 1 && b_msgs.length() == 1, "note on fans out")
+  midi_check(a_msgs[0].input == "k1" && midi_same_data(a_msgs[0].data, [0x90, 60, 100]) && a_msgs[0].time == 12.5, "message bytes, input and time")
+  t.midi_push("k1", [0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7])
+  t.midi_push("k1", [0x90, 60])
+  t.midi_push("k1", [0x90, 0x80, 1])
+  t.midi_push("k1", [0xF9])
+  midi_check(a_msgs.length() == 1, "SysEx, short, bad-data and undefined messages are dropped")
+  t.midi_push("k1", [0xF8])
+  t.midi_push("k1", [0xC2, 7])
+  midi_check(a_msgs.length() == 3 && midi_same_data(a_msgs[1].data, [0xF8]) && midi_same_data(a_msgs[2].data, [0xC2, 7]), "1- and 2-byte messages")
+  t.midi_push("p1", [0x90, 1, 1])
+  midi_check(a_msgs.length() == 3 && b_msgs.length() == 3, "inputs not opened deliver nothing")
+
+  // Re-opening replaces the callback without a second host handle.
+  let a_msgs2 : Array[MidiMessage] = []
+  midi_check(a.open_input("k1", fn(m : MidiMessage) { a_msgs2.push(m) }) && fake_midi.open_calls == 2 && midi_open_handle_count() == 1, "re-open replaces the callback")
+  t.midi_push("k1", [0x80, 60, 0])
+  midi_check(a_msgs.length() == 3 && a_msgs2.length() == 1 && b_msgs.length() == 4, "replaced callback receives")
+
+  // Closing for one access keeps the handle for the other.
+  a.close_input("k1")
+  a.close_input("k1")
+  midi_check(!a.is_input_open("k1") && fake_midi.close_calls == 0 && midi_open_handle_count() == 1, "handle kept while b reads it")
+  t.midi_push("k1", [0xB0, 7, 99])
+  midi_check(a_msgs2.length() == 1 && b_msgs.length() == 5, "only b receives after a closes")
+
+  // Unplugging an open input closes it everywhere and tells.
+  midi_check(a.open_input("p1", fn(m : MidiMessage) { a_msgs.push(m) }), "a opens p1")
+  let a_told_before = a_told.length()
+  t.midi_set_inputs([keys])
+  midi_check(!a.is_input_open("p1") && midi_open_handle_count() == 1, "unplugged p1 closed automatically")
+  midi_check(a_told.length() == a_told_before + 1 && a_told[a_told.length() - 1] == 1, "unplug tells on_state_change")
+  midi_check(a.inputs().length() == 1 && b.inputs().length() == 1, "inputs follow unplug")
+  t.midi_set_inputs([])
+  midi_check(!b.is_input_open("k1") && midi_open_handle_count() == 0 && fake_midi.close_calls == 2, "last input unplugged: all handles closed")
+  midi_check(b_told[b_told.length() - 1] == 0, "b told of the empty list")
+
+  // Unmounting b's view destroys it; the session stays for a.
+  t.midi_set_inputs([keys])
+  midi_check(b.open_input("k1", fn(m : MidiMessage) { b_msgs.push(m) }), "b reopens k1")
+  show_b.set(false)
+  t.frame()
+  midi_check(midi_active_count() == 1 && !b.start() && !b.is_input_open("k1"), "unmount destroys b")
+  midi_check(midi_open_handle_count() == 0 && fake_midi.stop_calls == 0, "b's handle closed, session kept for a")
+
+  // Stopping the last access ends the session.
+  a.stop()
+  a.stop()
+  midi_check(fake_midi.stop_calls == 1 && a.state().to_code() == hostapi::midi_state_idle && a.inputs().length() == 0, "last stop ends the host session")
+  midi_check(seen_counts[seen_counts.length() - 1] == 0, "inputs reactive on stop")
+
+  // Restart, then a terminal Error ends every access; later starts fail with it.
+  midi_check(a.start() && fake_midi.start_calls == 2 && a.inputs().length() == 1, "restart lists inputs again")
+  midi_check(a.open_input("k1", fn(_m : MidiMessage) { () }), "a reopens k1")
+  t.midi_set_state(MidiState::Error)
+  midi_check(a.state().to_code() == hostapi::midi_state_error && midi_active_count() == 0, "Error ends running accesses")
+  midi_check(!a.is_input_open("k1") && midi_open_handle_count() == 0 && fake_midi.stop_calls == 2, "Error releases the host session")
+  midi_check(!a.start() && a.state().to_code() == hostapi::midi_state_error, "start after Error fails with Error")
+  t.midi_set_state(MidiState::Idle)
+  midi_check(a.start() && a.is_active(), "recovers once the host recovers")
+  stop_effect()
+  t.dispose()
+  midi_check(midi_active_count() == 0 && midi_open_handle_count() == 0, "dispose clears every access")
+}
+
+test "ui: midi hooks of the host come back after Tester::dispose" {
+  midi_clear_all()
+  let starts = [0]
+  hostapi::set_midi_hooks(
+    fn() -> Bool {
+      starts[0] = starts[0] + 1
+      false
+    },
+    fn() -> Unit { () },
+    fn() -> String { "[]" },
+    fn(_id : String) -> Int { 0 },
+    fn(_h : Int) -> Unit { () },
+    fn(_out : FixedArray[Double], _max_len : Int) -> Int { 0 },
+  )
+  let t = Tester::tree(fn(root : view::View) -> Unit { root.fill() }, w=80.0, h=60.0)
+  t.midi_enable()
+  let a = MidiAccess::new()
+  midi_check(a.start() && starts[0] == 0, "the fake backend is used inside the run")
+  t.dispose()
+  midi_check(!hostapi::midi_start() && starts[0] == 1, "the host's own hooks are back after dispose")
+  hostapi::reset_midi_hooks()
+}

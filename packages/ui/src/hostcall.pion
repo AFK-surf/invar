@@ -1179,6 +1179,10 @@ fn on_outside(kind : Int, id : Int, state : Int) -> Unit {
     tilt_on_outside(id, state)
     return
   }
+  if kind == hostapi::outside_midi {
+    midi_on_outside(id, state)
+    return
+  }
   if kind == outside_gpu_reset {
     gpu_surface_reset()
     return

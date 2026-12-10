@@ -575,6 +575,7 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
   update_tell(outside_cb);
   mb_views_tell(outside_cb);
   mb_mic_tell(outside_cb);
+  mb_midi_tell(outside_cb);
   int w = draw_lw, h = draw_lh;
   if (w <= 0 || h <= 0 || ws->fb_pw <= 0 || ws->fb_ph <= 0) return TRUE;
   double was = ws->scale;

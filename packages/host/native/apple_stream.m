@@ -1910,3 +1910,4 @@ int mb_stream_grab(int sid, mb_stream_grabbed_fn done, void *arg) {
 
 #include "apple_mic.h"
 #include "apple_tilt.h"
+#include "apple_midi.h"

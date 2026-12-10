@@ -112,6 +112,15 @@ struct TiltHooks {
   mut poll : (FixedArray[Double], Int) -> Int
 }
 
+struct MidiHooks {
+  mut start : () -> Bool
+  mut stop : () -> Unit
+  mut inputs : () -> String
+  mut open : (String) -> Int
+  mut close : (Int) -> Unit
+  mut poll : (FixedArray[Double], Int) -> Int
+}
+
 struct WindowOverlayHooks {
   mut screen_work_area : (Int) -> (Double, Double, Double, Double)
   mut window_set_level : (Int, Int) -> Unit
@@ -145,6 +154,17 @@ fn tilt_hooks_noop() -> TiltHooks {
   TiltHooks::{
     start: fn() -> Bool { false },
     stop: fn() -> Unit { () },
+    poll: fn(_out : FixedArray[Double], _max_len : Int) -> Int { 0 },
+  }
+}
+
+fn midi_hooks_noop() -> MidiHooks {
+  MidiHooks::{
+    start: fn() -> Bool { false },
+    stop: fn() -> Unit { () },
+    inputs: fn() -> String { "[]" },
+    open: fn(_id : String) -> Int { 0 },
+    close: fn(_handle : Int) -> Unit { () },
     poll: fn(_out : FixedArray[Double], _max_len : Int) -> Int { 0 },
   }
 }
@@ -225,6 +245,7 @@ let mic_hooks : MicHooks = mic_hooks_noop()
 let mic_pcm_hook : MicPcmHook = mic_pcm_hook_noop()
 let layer_read_hooks : LayerReadHooks = layer_read_hooks_noop()
 let tilt_hooks : TiltHooks = tilt_hooks_noop()
+let midi_hooks : MidiHooks = midi_hooks_noop()
 
 /// Base texture id for retained physical-pixel GPU offscreen layers (`layer_tex_base + id`).
 /// `3 << 22 = 12582912` stays strictly inside IEEE-754 f32 exact integer range (`<= 2^24`).
@@ -287,6 +308,16 @@ pub let tilt_state_error : Int = 5
 
 /// Outside-event kind (`21`) posted by hosts when device tilt/orientation state or angles update.
 pub let outside_tilt : Int = 21
+
+/// MIDI input state codes returned in `midi_poll` slot `0` and `outside_midi` (`25`) events.
+pub let midi_state_idle : Int = 0
+pub let midi_state_active : Int = 1
+pub let midi_state_unavailable : Int = 2
+pub let midi_state_error : Int = 3
+
+/// Outside-event kind (`25`) posted by hosts when MIDI messages arrive, inputs are plugged in or
+/// out, or the MIDI state changes (`id` = state, `state` = inputs sequence).
+pub let outside_midi : Int = 25
 
 /// Installs the active microphone amplitude & frequency-band hooks alongside `HostExt`.
 pub fn set_mic_hooks(
@@ -703,6 +734,61 @@ pub fn reset_tilt_hooks() -> Unit {
 let saved_tilt_hooks : TiltHooks = tilt_hooks_noop()
 let has_saved_tilt_hooks : Array[Bool] = [false]
 
+/// Installs the active MIDI 1.0 input hooks (`sysex: false`) alongside `HostExt`.
+pub fn set_midi_hooks(
+  start : () -> Bool,
+  stop : () -> Unit,
+  inputs : () -> String,
+  open : (String) -> Int,
+  close : (Int) -> Unit,
+  poll : (FixedArray[Double], Int) -> Int,
+) -> Unit {
+  midi_hooks.start = start
+  midi_hooks.stop = stop
+  midi_hooks.inputs = inputs
+  midi_hooks.open = open
+  midi_hooks.close = close
+  midi_hooks.poll = poll
+}
+
+/// Resets MIDI input hooks to no-ops (also called automatically by `set_host_ext`).
+pub fn reset_midi_hooks() -> Unit {
+  let d = midi_hooks_noop()
+  midi_hooks.start = d.start
+  midi_hooks.stop = d.stop
+  midi_hooks.inputs = d.inputs
+  midi_hooks.open = d.open
+  midi_hooks.close = d.close
+  midi_hooks.poll = d.poll
+}
+
+let saved_midi_hooks : MidiHooks = midi_hooks_noop()
+let has_saved_midi_hooks : Array[Bool] = [false]
+
+/// Saves the currently installed MIDI hooks so a test harness can restore them after `set_host_ext`.
+pub fn save_midi_hooks() -> Unit {
+  saved_midi_hooks.start = midi_hooks.start
+  saved_midi_hooks.stop = midi_hooks.stop
+  saved_midi_hooks.inputs = midi_hooks.inputs
+  saved_midi_hooks.open = midi_hooks.open
+  saved_midi_hooks.close = midi_hooks.close
+  saved_midi_hooks.poll = midi_hooks.poll
+  has_saved_midi_hooks[0] = true
+}
+
+/// Restores MIDI hooks previously captured by `save_midi_hooks` (if any).
+pub fn restore_midi_hooks() -> Unit {
+  if has_saved_midi_hooks[0] {
+    has_saved_midi_hooks[0] = false
+    midi_hooks.start = saved_midi_hooks.start
+    midi_hooks.stop = saved_midi_hooks.stop
+    midi_hooks.inputs = saved_midi_hooks.inputs
+    midi_hooks.open = saved_midi_hooks.open
+    midi_hooks.close = saved_midi_hooks.close
+    midi_hooks.poll = saved_midi_hooks.poll
+  }
+}
+
 /// Saves the currently installed tilt hooks so a test harness can restore them after `set_host_ext`.
 pub fn save_tilt_hooks() -> Unit {
   saved_tilt_hooks.start = tilt_hooks.start
@@ -926,6 +1012,7 @@ pub fn set_host_ext(ext : HostExt) -> Unit {
   reset_mic_hooks()
   reset_layer_read_hook()
   reset_tilt_hooks()
+  reset_midi_hooks()
   reset_window_overlay_hooks()
   reset_desktop_system_hooks()
   reset_browser_cookie_hooks()
@@ -1230,6 +1317,50 @@ pub fn tilt_poll(out : FixedArray[Double], max_len : Int) -> Int {
     return 0
   }
   (tilt_hooks.poll)(out, max_len)
+}
+
+/// Starts MIDI 1.0 input access (Web MIDI `requestMIDIAccess({ sysex: false })`). Returns `false`
+/// when no host MIDI backend is installed or the platform has none (`midi_state_unavailable`).
+pub fn midi_start() -> Bool {
+  (midi_hooks.start)()
+}
+
+/// Stops MIDI input access: every open input is closed and queued messages are dropped.
+pub fn midi_stop() -> Unit {
+  (midi_hooks.stop)()
+}
+
+/// The MIDI inputs now present, as a JSON array `[{"id":"...","name":"..."}]` (`"[]"` while
+/// stopped or without a backend). Ids are stable across re-plugging where the platform allows.
+pub fn midi_inputs() -> String {
+  (midi_hooks.inputs)()
+}
+
+/// Opens the input `id` (from `midi_inputs`); returns its handle (`> 0`), or `0` when it cannot.
+pub fn midi_open(id : String) -> Int {
+  if id.length() == 0 {
+    return 0
+  }
+  (midi_hooks.open)(id)
+}
+
+/// Closes an input handle from `midi_open` (unknown handles are ignored).
+pub fn midi_close(handle : Int) -> Unit {
+  if handle > 0 {
+    (midi_hooks.close)(handle)
+  }
+}
+
+/// Drains queued MIDI messages into `out` without heap allocation:
+/// `[state, inputs_seq, dropped, n, (handle, packed, time_ms) * n]`, where
+/// `packed = (len << 24) | (b0 << 16) | (b1 << 8) | b2` (1..3 bytes, SysEx never included) and
+/// `time_ms` is on the `now()` clock. Returns `4 + 3n`, or `0` if `max_len < 4`,
+/// `max_len > out.length()`, or no host MIDI backend is installed.
+pub fn midi_poll(out : FixedArray[Double], max_len : Int) -> Int {
+  if max_len < 4 || max_len > out.length() {
+    return 0
+  }
+  (midi_hooks.poll)(out, max_len)
 }
 
 pub fn set_window_close(f : () -> Bool) -> Unit {

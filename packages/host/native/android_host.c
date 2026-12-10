@@ -3519,6 +3519,39 @@ int32_t mb_host_tilt_poll(double *out, int32_t max_len) {
   return 5;
 }
 
+// MIDI 1.0 input: not offered on Android yet (no android.media.midi bridge); a clean Unavailable.
+static int32_t g_midi_state = 0;  // MB_MIDI_STATE_IDLE
+static int32_t g_midi_seq = 0;
+
+int32_t mb_host_midi_start(void) {
+  g_midi_state = 2;  // MB_MIDI_STATE_UNAVAILABLE
+  return 0;
+}
+
+void mb_host_midi_stop(void) { g_midi_state = 0; }
+
+char *mb_host_midi_inputs(void) {
+  char *s = (char *)malloc(3);
+  if (s) memcpy(s, "[]", 3);
+  return s;
+}
+
+int32_t mb_host_midi_open(const char *id) {
+  (void)id;
+  return 0;
+}
+
+void mb_host_midi_close(int32_t handle) { (void)handle; }
+
+int32_t mb_host_midi_poll(double *out, int32_t max_len) {
+  if (!out || max_len < 4) return 0;
+  out[0] = (double)g_midi_state;
+  out[1] = (double)g_midi_seq;
+  out[2] = 0.0;
+  out[3] = 0.0;
+  return 4;
+}
+
 JNIEXPORT void JNICALL Java_dev_invar_Native_tiltSample(JNIEnv *env, jclass c, jdouble pitch, jdouble roll, jdouble yaw,
                                                         jint gen) {
   (void)env;

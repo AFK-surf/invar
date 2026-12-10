@@ -3309,6 +3309,7 @@ int32_t mb_host_av1_here(void) { return av1_decoder_here(); }
 }  // extern "C"
 
 #include "win_mic.h"
+#include "win_midi.h"
 
 // Desktop Windows reports Unavailable (4) cleanly for device-orientation tilt.
 static int32_t g_win_tilt_state = 0;

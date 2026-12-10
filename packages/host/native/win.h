@@ -40,6 +40,7 @@ enum {
   MB_OUTSIDE_MIC = 20,
   MB_OUTSIDE_TILT = 21,
   MB_OUTSIDE_NOTICE = 24,
+  MB_OUTSIDE_MIDI = 25,
 };
 
 // The windows of one run (win_app.c: mb_host_windows), the first 0: at most this many open at once
@@ -263,6 +264,14 @@ void mb_mic_tell(mb_outside_fn f);
 int32_t mb_host_tilt_start(void);
 void mb_host_tilt_stop(void);
 int32_t mb_host_tilt_poll(double *out, int32_t max_len);
+// MIDI 1.0 input, `sysex: false` (win_midi.h): inputs is a malloc'd UTF-8 JSON array the caller frees
+int32_t mb_host_midi_start(void);
+void mb_host_midi_stop(void);
+char *mb_host_midi_inputs(void);
+int32_t mb_host_midi_open(const char *id);
+void mb_host_midi_close(int32_t handle);
+int32_t mb_host_midi_poll(double *out, int32_t max_len);
+void mb_midi_tell(mb_outside_fn f);
 void *mb_stream_srv(int id);
 uint64_t mb_stream_frame_seq(int id);
 void *mb_stream_external_bgra(int32_t id, int32_t w, int32_t h);

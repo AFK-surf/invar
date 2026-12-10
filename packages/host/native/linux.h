@@ -15,7 +15,8 @@ typedef void (*mb_outside_fn)(int32_t, int32_t, int32_t);
 enum { MB_OUTSIDE_IMAGE = 1, MB_OUTSIDE_VIEW = 2, MB_OUTSIDE_PICK = 3, MB_OUTSIDE_GRAB = 6, MB_OUTSIDE_UPDATE = 7,
        MB_OUTSIDE_STREAM = 8, MB_OUTSIDE_CLIP = 9, MB_OUTSIDE_POSTED = 11,
        MB_OUTSIDE_STOOD = 13, MB_OUTSIDE_WINDOW = 17, MB_OUTSIDE_SPACE = 18, MB_OUTSIDE_KEY_UP = 19,
-       MB_OUTSIDE_MIC = 20, MB_OUTSIDE_TILT = 21, MB_OUTSIDE_GPU_RESET = 22, MB_OUTSIDE_NOTICE = 24 };
+       MB_OUTSIDE_MIC = 20, MB_OUTSIDE_TILT = 21, MB_OUTSIDE_GPU_RESET = 22, MB_OUTSIDE_NOTICE = 24,
+       MB_OUTSIDE_MIDI = 25 };
 
 // The windows of one run (linux_app.c: mb_host_windows), the first 0: at most this many open at once
 #define MB_WINS 16
@@ -94,6 +95,14 @@ void mb_mic_tell(mb_outside_fn f);
 int32_t mb_host_tilt_start(void);
 void mb_host_tilt_stop(void);
 int32_t mb_host_tilt_poll(double *out, int32_t max_len);
+// MIDI 1.0 input, `sysex: false` (linux_midi.h): inputs is a malloc'd UTF-8 JSON array the caller frees
+int32_t mb_host_midi_start(void);
+void mb_host_midi_stop(void);
+char *mb_host_midi_inputs(void);
+int32_t mb_host_midi_open(const char *id);
+void mb_host_midi_close(int32_t handle);
+int32_t mb_host_midi_poll(double *out, int32_t max_len);
+void mb_midi_tell(mb_outside_fn f);
 unsigned mb_stream_tex(int id);
 void mb_streams_upload(void);
 void mb_streams_lost(void);

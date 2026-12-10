@@ -235,6 +235,12 @@ if [ -n "$NDK_CC" ]; then
     mb_host_tilt_start
     mb_host_tilt_stop
     mb_host_tilt_poll
+    mb_host_midi_start
+    mb_host_midi_stop
+    mb_host_midi_inputs
+    mb_host_midi_open
+    mb_host_midi_close
+    mb_host_midi_poll
     mb_host_glass_light_angle
     mb_host_window_center
     mb_host_window_hide
