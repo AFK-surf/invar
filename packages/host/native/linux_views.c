@@ -1105,7 +1105,12 @@ static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer dat
     // only the page given (about:blank, and its frames' about:srcdoc): no link followed, nothing else loaded
     int ok = type == WK_POLICY_NAVIGATION && !g_ascii_strncasecmp(u, "about:", 6);
     if (ok) wk.webkit_policy_decision_use(decision);
-    else wk.webkit_policy_decision_ignore(decision), vlog("view %d: navigation to %s cancelled", v->vid, u);
+    else {
+      // (its scheme and host alone: a link in the page may carry a code or a token)
+      char said[320];
+      wk.webkit_policy_decision_ignore(decision);
+      vlog("view %d: navigation to %s cancelled", v->vid, mb_url_said(u, said, sizeof said));
+    }
     return TRUE;
   }
   // a site: its own pages, and any frame in it, as Apple's has it. WebKitGTK does not say whether a navigation is its
@@ -1323,7 +1328,8 @@ static gboolean on_load_failed(GtkWidget *web, int event, const char *uri, GErro
   // kept for the next; no error page of WebKit's (its load would start as a page of its own and its error be lost):
   // the app shows why. Its address not logged (the open web's: a query may carry a token).
   if (v->kind == 5) {
-    vlog("view %d: browser page could not be loaded: %s", v->vid, e->message);
+    // (its kind and code: WebKit's words may carry the address or a path)
+    vlog("view %d: browser page could not be loaded: %s %d", v->vid, g_quark_to_string(e->domain), e->code);
     v->loading = 0;
     v->icon_gen++;
     set_icon(v, NULL);
@@ -1331,7 +1337,9 @@ static gboolean on_load_failed(GtkWidget *web, int event, const char *uri, GErro
     tell(v, 1);
     return TRUE;
   }
-  vlog("view %d: %s could not be loaded: %s", v->vid, uri ? uri : "its page", e->message);
+  char said[320];
+  vlog("view %d: %s could not be loaded: %s %d", v->vid, uri ? mb_url_said(uri, said, sizeof said) : "its page",
+       g_quark_to_string(e->domain), e->code);
   fail(v, "the page could not be loaded");
   return FALSE;
 }
@@ -2680,7 +2688,7 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     v->opts.media_ask = site_media_ask;
     v->unbridged = !site_bridged;
     if (!v->start || !*v->start) g_free(v->start), v->start = g_strdup("/");
-    vlog("view %d: open site at %s", v->vid, v->start);
+    vlog("view %d: open site at a path of %lu", v->vid, (unsigned long)strlen(v->start));
   }
   View **end = &views;
   while (*end) end = &(*end)->next;

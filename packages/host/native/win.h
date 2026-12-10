@@ -311,6 +311,8 @@ const wchar_t *mb_win_env(const wchar_t *name);
 void mb_win_notify_start(void);
 void mb_win_notify_refresh(void);
 int32_t mb_notice_drive(int32_t tap, const wchar_t *text);
+// whether someone stands for this run (win_app.c looked_at_run: scripted, driven…): a notification's words on the log
+int mb_win_looked_at_run(void);
 // background shell launch queue (win_notify.cpp, unrelated to notifications: lives there to reuse the existing
 // Windows C++17 translation unit without changing build scripts): opens URLs and reveals files on a dedicated STA thread
 int32_t mb_win_launch_url(const wchar_t *url);

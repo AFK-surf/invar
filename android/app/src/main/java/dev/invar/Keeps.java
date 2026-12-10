@@ -66,7 +66,7 @@ public final class Keeps {
         try {
             k.out = new FileOutputStream(k.part);
         } catch (IOException e) {
-            Host.log("keep " + safe + ": " + e);
+            Host.log("keep a file (name of " + safe.length() + "): " + e.getClass().getSimpleName());
             k.state = -1;
         }
         keeps.put(id, k);
@@ -81,7 +81,7 @@ public final class Keeps {
             k.size += data.length;
             return 1;
         } catch (IOException e) {
-            Host.log("keep " + k.name + ": " + e);
+            Host.log("keep a file (name of " + k.name.length() + "): " + e.getClass().getSimpleName());
             close(k);
             done(k, -1, "");
             return 0;
@@ -125,10 +125,10 @@ public final class Keeps {
             whole.put(MediaStore.Downloads.IS_PENDING, 0);
             cr.update(uri, whole, null, null);
             String shown = nameOf(cr, uri, k.name);
-            Host.log("keep: " + shown + " (" + k.size + " bytes) in Downloads");
+            Host.log("keep: a file (name of " + shown.length() + ", " + k.size + " bytes) in Downloads");
             done(k, 1, "Download/" + shown);
         } catch (Exception e) {
-            Host.log("keep " + k.name + ": " + e);
+            Host.log("keep a file (name of " + k.name.length() + "): " + e.getClass().getSimpleName());
             if (uri != null) try { cr.delete(uri, null, null); } catch (Exception ignored) { }
             done(k, -1, "");
         }
@@ -162,10 +162,10 @@ public final class Keeps {
             whole.put(MediaStore.MediaColumns.IS_PENDING, 0);
             cr.update(uri, whole, null, null);
             String shown = nameOf(cr, uri, k.name);
-            Host.log("keep: " + shown + " (" + k.size + " bytes) in " + dir);
+            Host.log("keep: a file (name of " + shown.length() + ", " + k.size + " bytes) in " + dir);
             done(k, 1, dir + "/" + shown);
         } catch (Exception e) {
-            Host.log("keep " + k.name + ": " + e);
+            Host.log("keep a file (name of " + k.name.length() + "): " + e.getClass().getSimpleName());
             if (uri != null) try { cr.delete(uri, null, null); } catch (Exception ignored) { }
             done(k, -1, "");
         }
@@ -199,10 +199,10 @@ public final class Keeps {
             try {
                 copy(cr, uri, k);
                 String shown = nameOf(cr, uri, k.name);
-                Host.log("keep: " + shown + " (" + k.size + " bytes) where chosen");
+                Host.log("keep: a file (name of " + shown.length() + ", " + k.size + " bytes) where chosen");
                 done(k, 1, shown);
             } catch (Exception e) {
-                Host.log("keep " + k.name + ": " + e);
+                Host.log("keep a file (name of " + k.name.length() + "): " + e.getClass().getSimpleName());
                 done(k, -1, "");
             }
         }, "mbui-keep").start();
@@ -293,7 +293,7 @@ public final class Keeps {
                 return out.toByteArray();
             }
         } catch (Exception e) {
-            Host.log("keep: " + where + " not read back: " + e);
+            Host.log("keep: a file (of " + where.length() + ") not read back: " + e.getClass().getSimpleName());
             return null;
         }
     }

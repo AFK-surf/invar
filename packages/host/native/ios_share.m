@@ -182,7 +182,7 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
         NSString *otherwise = [@"file" stringByAppendingPathExtension:t.preferredFilenameExtension ?: @"bin"];
         [p loadFileRepresentationForTypeIdentifier:type completionHandler:^(NSURL *url, NSError *e) {
           if (!url) {
-            NSLog(@"share: a file not given: %@", e);
+            NSLog(@"share: a file not given: %@ %ld", e.domain, (long)e.code);
             missed(otherwise);
           } else {
             NSString *name = safe_name(p.suggestedName.length ? p.suggestedName : url.lastPathComponent, otherwise);
@@ -204,7 +204,8 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
                 [files addObject:@{@"name" : name, @"type" : mime, @"path" : to.lastPathComponent, @"n" : @(n), @"size" : size}];
               }
             } else {
-              NSLog(@"share: %@ not kept: %@", name, ce);
+              NSLog(@"share: a file (name of %lu) not kept: %@ %ld", (unsigned long)name.length, ce.domain,
+                    (long)ce.code);
               missed(name);
             }
           }

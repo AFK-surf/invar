@@ -5818,9 +5818,10 @@ static void wake_arm(double at) {
 // driven, recorded, settled or latency-measured one (MBUI_LATENCY), a bench's (scripts/textdiff.sh's MBUI_BENCH), one
 // that takes pictures (MBUI_SHOT_DIR) or is given its window (MBUI_WIN). The app as people run it is none of these.
 static int looked_at_run(void) {
-  return script || settle || record_dir || shot_path || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64") ||
-         getenv("MBUI_BENCH") || getenv("MBUI_SHOT_DIR") || getenv("MBUI_WIN") || getenv("MBUI_RECORD") ||
-         latency_run();
+  // (MBUI_SCRIPT read as well as `script`, which is set only as the window runs: asked before, the same answer)
+  return script || settle || record_dir || shot_path || getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") ||
+         getenv("MBUI_DRIVE_B64") || getenv("MBUI_BENCH") || getenv("MBUI_SHOT_DIR") || getenv("MBUI_WIN") ||
+         getenv("MBUI_RECORD") || latency_run();
 }
 
 // A frame for what moves on by the clock that needs only `hz` frames a second (@hostapi.frames_paced, said in the
@@ -8320,14 +8321,17 @@ int32_t mb_host_perf_open(int32_t go) { (void)go; return 0; }
 
 // A file shown chosen in its folder in the Finder (@hostapi.reveal_file: 在访达中显示), or whether that can be done
 // here (go 0): it can. Only a file that is there; a scripted run (MBUI_SCRIPT, MBUI_DRIVE) says it on the log alone
-// (reveal-file: …), opening nothing on the machine it runs on.
+// (reveal-file: <path>), opening nothing on the machine it runs on. Any other run says how long its path is
+// (reveal-file: path=<n>, UTF-16 code units): a file's name is the person's.
 int32_t mb_host_reveal_file(moonbit_string_t s, int32_t go) {
   if (!go) return 1;
   NSString *path = mb_ns_from_string(s);
   if (path.length == 0 || ![NSFileManager.defaultManager fileExistsAtPath:path]) return 0;
-  fprintf(stdout, "reveal-file: %s\n", path.UTF8String);
+  BOOL scripted = getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64");
+  if (scripted) fprintf(stdout, "reveal-file: %s\n", path.UTF8String);
+  else fprintf(stdout, "reveal-file: path=%lu\n", (unsigned long)path.length);
   fflush(stdout);
-  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 1;
+  if (scripted) return 1;
   [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ [NSURL fileURLWithPath:path] ]];
   return 1;
 }
@@ -8348,8 +8352,11 @@ void mb_host_set_dark(int32_t dark) {
 // tag (a newer one with the same tag replaces it), what it opens in its userInfo, a tap bringing the app to the front
 // with that (the center's delegate, set before the app runs: a tap that launched it comes too); shown while the app is
 // in front as well (the app decides what to show). A bare executable has no bundle for the center (it throws): what
-// would be shown is only kept there. Either way it is kept (one per tag) and said on the log (NOTICE <tag>\t<title>\t
-// <body>), and a scripted run taps one by its words (drive 6), which gives the app what it opens as a tap would.
+// would be shown is only kept there. Either way it is kept (one per tag) and said on the log: its tag and how long its
+// title and body are (NOTICE <tag>\ttitle=<n>\tbody=<n>, in UTF-16 code units), never its words, which are the
+// person's (stdout goes wherever the app's output is kept); a run someone stands for (looked_at_run: scripted,
+// driven…) says them (NOTICE <tag>\t<title>\t<body>), as a scripted run taps one by its words (drive 6), which gives
+// the app what it opens as a tap would.
 // The framework is asked for by this object itself (its load command), so no app's link flags have to name it.
 __asm__(".linker_option \"-framework\", \"UserNotifications\"");
 
@@ -8468,7 +8475,11 @@ void mb_host_notice_show(moonbit_string_t channel, moonbit_string_t tag, moonbit
   notice_drop(t);
   NSArray<NSString *> *n = @[ t, mb_ns_from_string(title), mb_ns_from_string(body), mb_ns_from_string(opens) ];
   [notices addObject:n];
-  fprintf(stdout, "NOTICE %s\t%s\t%s\n", n[0].UTF8String, n[1].UTF8String, n[2].UTF8String);
+  if (looked_at_run())
+    fprintf(stdout, "NOTICE %s\t%s\t%s\n", n[0].UTF8String, n[1].UTF8String, n[2].UTF8String);
+  else
+    fprintf(stdout, "NOTICE %s\ttitle=%lu\tbody=%lu\n", n[0].UTF8String, (unsigned long)n[1].length,
+            (unsigned long)n[2].length);
   fflush(stdout);
   if (!notice_system()) return;
   NSString *tid = [t copy];

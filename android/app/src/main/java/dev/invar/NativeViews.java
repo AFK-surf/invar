@@ -955,7 +955,10 @@ public final class NativeViews {
         v.picture = new Picture(id);
         v.picture.make();
         views.put(id, v);
-        Host.log("view " + id + ": open " + (kind == 1 ? "video " + arg : kind == 2 ? "page of " + arg.length() + " characters" : kind == 5 ? "browser" : "site at " + arg));
+        // (of a video its address's scheme and host, of a site how long its path is: they may be the person's)
+        Host.log("view " + id + ": open " + (kind == 1 ? "video " + Host.said(arg)
+                : kind == 2 ? "page of " + arg.length() + " characters"
+                : kind == 5 ? "browser" : "site at a path of " + arg.length()));
         Host.main.post(() -> {
             if ((kind == 3 || kind == 5) && cookiesClearing) {
                 afterCookies.add(() -> make(v, kind));
@@ -1785,10 +1788,10 @@ public final class NativeViews {
         try (OutputStream out = c.getContentResolver().openOutputStream(uri)) {
             if (out == null) return false;
             out.write(data);
-            Host.log("saved " + name + " (" + data.length + " bytes) to Downloads");
+            Host.log("saved a file (name of " + name.length() + ", " + data.length + " bytes) to Downloads");
             return true;
         } catch (IOException e) {
-            Host.log("save " + name + ": " + e);
+            Host.log("save a file (name of " + name.length() + "): " + e.getClass().getSimpleName());
             return false;
         }
     }
@@ -2683,7 +2686,8 @@ public final class NativeViews {
                         state = -1;
                     }
                     playing = 0;
-                    Host.log("view " + id + ": cannot play: " + e.getErrorCodeName() + " " + e.getMessage());
+                    // (its code alone: its message may name the address)
+                    Host.log("view " + id + ": cannot play: " + e.getErrorCodeName());
                     tell(-1);
                     stood();
                 }
@@ -3356,7 +3360,8 @@ public final class NativeViews {
                     if (state == 0) {
                         state = 1;
                         framed = 1;
-                        Host.log("view " + id + ": site page loaded (" + path + ")");
+                        Host.log("view " + id + ": site page loaded (a path of "
+                                + (path == null ? 0 : path.length()) + ")");
                     }
                     stood();
                     pageReady(view);

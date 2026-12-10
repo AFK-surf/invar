@@ -3878,6 +3878,7 @@ static int looked_at_run(void) {
                : 0;
   return cached;
 }
+int mb_win_looked_at_run(void) { return looked_at_run(); }
 
 // A frame for what moves on by the clock that needs fewer (@hostapi.frames_paced): scheduled on this window's
 // vblank grid via high-resolution waitable timer when display timing is available, else drawn on the next beat.
@@ -5082,7 +5083,9 @@ int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data);  // belo
 // A file shown chosen in its folder in Explorer (@hostapi.reveal_file: Reveal in Explorer), or whether that can be
 // done here (go 0): it can. Synchronous existence check stays by contract so missing files return 0 immediately; the
 // Explorer/Shell COM work runs on the shared serial STA launch worker (with URL launches) so the UI thread never
-// blocks. Scripted runs (MBUI_SCRIPT, MBUI_DRIVE, MBUI_DRIVE_B64) log alone.
+// blocks. Scripted runs (MBUI_SCRIPT, MBUI_DRIVE, MBUI_DRIVE_B64) log alone (its path, the line as it is); any other
+// logs how long its path is (reveal-file: path=<n>, UTF-16 code units), as the log is a file kept on the device
+// (win_logs.h) and a file's name is the person's.
 int32_t mb_host_reveal_file(moonbit_string_t s, int32_t go) {
   if (!go) return 1;
   int n = Moonbit_array_length(s);
@@ -5093,10 +5096,15 @@ int32_t mb_host_reveal_file(moonbit_string_t s, int32_t go) {
   for (int i = 0; i < n; i++) if (w[i] == L'/') w[i] = L'\\';
   int ok = 0;
   if (GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES) {
-    mb_host_log(s);
     if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) {
+      mb_host_log(s);
       ok = 1;
     } else {
+      char said[48];
+      int k = snprintf(said, sizeof said, "reveal-file: path=%d", n);
+      fprintf(stdout, "%s\n", said);
+      fflush(stdout);
+      mb_win_log_utf8(said, (size_t)k);
       ok = mb_win_reveal_file(w);
     }
   }

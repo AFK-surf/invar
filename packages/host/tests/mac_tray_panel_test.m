@@ -16,6 +16,7 @@
 //     -framework UserNotifications -framework Security -o target/mac_tray_panel_test && target/mac_tray_panel_test
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
 #include <execinfo.h>
 #include <math.h>
 #include <signal.h>
@@ -1948,9 +1949,10 @@ static void test_mac_latency_type_and_looked_at(MBView *v0) {
   // 3. `MBUI_LATENCY=1` alone counts as `looked_at_run()` so frames still present on a locked screen.
   const char *env_keys[] = {
       "MBUI_DRIVE", "MBUI_DRIVE_B64", "MBUI_BENCH", "MBUI_SHOT_DIR", "MBUI_WIN", "MBUI_RECORD", "MBUI_LATENCY",
+      "MBUI_SCRIPT",
   };
-  NSString *saved_env[7];
-  for (int i = 0; i < 7; i++) {
+  NSString *saved_env[8];
+  for (int i = 0; i < 8; i++) {
     const char *v = getenv(env_keys[i]);
     saved_env[i] = v ? [NSString stringWithUTF8String:v] : nil;
     unsetenv(env_keys[i]);
@@ -1971,7 +1973,7 @@ static void test_mac_latency_type_and_looked_at(MBView *v0) {
   CHECK(sleep_holds_links() == NO);
   CHECK(active_window_hidden() == 0);
 
-  for (int i = 0; i < 7; i++) {
+  for (int i = 0; i < 8; i++) {
     if (saved_env[i]) setenv(env_keys[i], saved_env[i].UTF8String, 1);
     else unsetenv(env_keys[i]);
   }
@@ -1989,6 +1991,132 @@ static void test_mac_latency_type_and_looked_at(MBView *v0) {
   v0.imeActive = saved_ime;
   mb_cb.pointer = saved_ptr;
   the_view = saved_view;
+}
+
+// What mb_host_notice_show says on stdout for `title` and `body` (a bare executable: kept, shown by no center).
+static NSString *notice_said(NSString *title, NSString *body) {
+  fflush(stdout);
+  FILE *f = tmpfile();
+  if (!f) return @"";
+  int saved = dup(fileno(stdout));
+  dup2(fileno(f), fileno(stdout));
+  mb_host_notice_show(mb_string_from_ns(@""), mb_string_from_ns(@"chat-7"), mb_string_from_ns(title),
+                      mb_string_from_ns(body), mb_string_from_ns(@"/o/chat-7"));
+  fflush(stdout);
+  dup2(saved, fileno(stdout));
+  close(saved);
+  rewind(f);
+  char buf[512];
+  size_t n = fread(buf, 1, sizeof buf - 1, f);
+  buf[n] = 0;
+  fclose(f);
+  notice_drop(@"chat-7");
+  return [NSString stringWithUTF8String:buf] ?: @"";
+}
+
+// What mb_host_reveal_file says on stdout for an existing file `path` (the Finder told nothing: its call swapped out).
+static int reveals_asked;
+static NSString *reveal_said(NSString *path) {
+  Method m = class_getInstanceMethod(NSWorkspace.class, @selector(activateFileViewerSelectingURLs:));
+  IMP was = method_setImplementation(m, imp_implementationWithBlock(^(id ws, NSArray *urls) {
+                                        (void)ws, (void)urls;
+                                        reveals_asked++;
+                                      }));
+  fflush(stdout);
+  FILE *f = tmpfile();
+  int saved = dup(fileno(stdout));
+  dup2(fileno(f), fileno(stdout));
+  int32_t ok = mb_host_reveal_file(mb_string_from_ns(path), 1);
+  fflush(stdout);
+  dup2(saved, fileno(stdout));
+  close(saved);
+  method_setImplementation(m, was);
+  rewind(f);
+  char buf[1024];
+  size_t n = fread(buf, 1, sizeof buf - 1, f);
+  buf[n] = 0;
+  fclose(f);
+  CHECK(ok == 1);
+  return [NSString stringWithUTF8String:buf] ?: @"";
+}
+
+// A file's name is the person's: on the log only in a scripted run, else how long its path is (UTF-16 code units).
+static void test_reveal_log_path(void) {
+  NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"Tax return 2026 caf\u00e9.pdf"];
+  [@"x" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  const char *keys[] = {"MBUI_SCRIPT", "MBUI_DRIVE", "MBUI_DRIVE_B64"};
+  NSString *saved_env[3];
+  for (int i = 0; i < 3; i++) {
+    const char *v = getenv(keys[i]);
+    saved_env[i] = v ? [NSString stringWithUTF8String:v] : nil;
+    unsetenv(keys[i]);
+  }
+  reveals_asked = 0;
+  NSString *said = reveal_said(path);
+  NSString *want = [NSString stringWithFormat:@"reveal-file: path=%lu\n", (unsigned long)path.length];
+  CHECK([said isEqualToString:want] && ![said containsString:@"Tax"] && reveals_asked == 1);
+  if (![said isEqualToString:want]) fprintf(stderr, "  said: %s", said.UTF8String);
+
+  setenv("MBUI_DRIVE", "reveal", 1);
+  reveals_asked = 0;
+  said = reveal_said(path);
+  want = [NSString stringWithFormat:@"reveal-file: %@\n", path];
+  CHECK([said isEqualToString:want] && reveals_asked == 0);
+  if (![said isEqualToString:want]) fprintf(stderr, "  said: %s", said.UTF8String);
+
+  for (int i = 0; i < 3; i++) {
+    if (saved_env[i]) setenv(keys[i], saved_env[i].UTF8String, 1);
+    else unsetenv(keys[i]);
+  }
+  [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+}
+
+// A notification's words are the person's: on the log only in a run someone stands for (looked_at_run), else its tag
+// and how long its title and body are (UTF-16 code units).
+static void test_notice_log_words(void) {
+  const char *env_keys[] = {
+      "MBUI_DRIVE", "MBUI_DRIVE_B64", "MBUI_BENCH", "MBUI_SHOT_DIR", "MBUI_WIN", "MBUI_RECORD", "MBUI_LATENCY",
+      "MBUI_SCRIPT",
+  };
+  NSString *saved_env[8];
+  for (int i = 0; i < 8; i++) {
+    const char *v = getenv(env_keys[i]);
+    saved_env[i] = v ? [NSString stringWithUTF8String:v] : nil;
+    unsetenv(env_keys[i]);
+  }
+  const char *saved_script = script;
+  int saved_settle = settle;
+  const char *saved_record = record_dir;
+  const char *saved_shot = shot_path;
+  script = NULL;
+  settle = 0;
+  record_dir = NULL;
+  shot_path = NULL;
+  CHECK(!notice_system());
+  NSString *title = @"Lunch at noon?", *body = @"Sam: the usual place, caf\u00e9 by the river \U0001F35C";
+
+  CHECK(looked_at_run() == 0);
+  NSString *said = notice_said(title, body);
+  CHECK([said isEqualToString:@"NOTICE chat-7\ttitle=14\tbody=42\n"]);
+  CHECK(![said containsString:@"Lunch"] && ![said containsString:@"river"]);
+  if (![said isEqualToString:@"NOTICE chat-7\ttitle=14\tbody=42\n"]) fprintf(stderr, "  said: %s", said.UTF8String);
+
+  setenv("MBUI_DRIVE", "notice Lunch", 1);
+  CHECK(looked_at_run() != 0);
+  said = notice_said(title, body);
+  NSString *words = @"NOTICE chat-7\tLunch at noon?\tSam: the usual place, caf\u00e9 by the river \U0001F35C\n";
+  CHECK([said isEqualToString:words]);
+  if (![said isEqualToString:words]) fprintf(stderr, "  said: %s", said.UTF8String);
+  unsetenv("MBUI_DRIVE");
+
+  for (int i = 0; i < 8; i++) {
+    if (saved_env[i]) setenv(env_keys[i], saved_env[i].UTF8String, 1);
+    else unsetenv(env_keys[i]);
+  }
+  script = saved_script;
+  settle = saved_settle;
+  record_dir = saved_record;
+  shot_path = saved_shot;
 }
 
 static void test_desktop_zero_copy_pick(void) {
@@ -4071,6 +4199,8 @@ int main(int argc, char **argv) {
       test_fallback_display_link(v0);
       test_promotion_frame_rate_range(v0);
       test_mac_latency_type_and_looked_at(v0);
+      test_notice_log_words();
+      test_reveal_log_path();
       test_desktop_zero_copy_pick();
       test_mac_non_mod_keys_held(v0, s0);
       test_mac_native_view_canvas_leave(v0, s0);

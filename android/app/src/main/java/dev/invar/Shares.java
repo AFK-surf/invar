@@ -104,24 +104,24 @@ final class Shares {
                         if (!c.isNull(1)) size = c.getLong(1);
                     }
                 } catch (Exception e) {
-                    Host.log("shared in: " + e);
+                    Host.log("shared in: " + e.getClass().getSimpleName());
                 }
                 if (name == null || name.isEmpty()) name = "file";
                 if (size > MAX) {
-                    Host.log("shared in: " + name + " is too big (" + size + " bytes)");
+                    Host.log("shared in: a file (name of " + name.length() + ") is too big (" + size + " bytes)");
                     missing.put(name);
                     continue;
                 }
                 File dest = new File(batchDir, (idx++) + ".bin");
                 try (InputStream in = cr.openInputStream(u)) {
                     if (in == null) {
-                        Host.log("shared in: " + name + ": stream unavailable");
+                        Host.log("shared in: a file (name of " + name.length() + "): stream unavailable");
                         missing.put(name);
                         continue;
                     }
                     long written = ShareStore.streamToFile(in, dest, MAX);
                     if (written < 0) {
-                        Host.log("shared in: " + name + " exceeded 1 GiB while streaming");
+                        Host.log("shared in: a file (name of " + name.length() + ") exceeded 1 GiB while streaming");
                         missing.put(name);
                         continue;
                     }
@@ -140,7 +140,7 @@ final class Shares {
                     files.put(entry);
                 } catch (Exception e) {
                     dest.delete();
-                    Host.log("shared in: " + name + ": " + e);
+                    Host.log("shared in: a file (name of " + name.length() + "): " + e.getClass().getSimpleName());
                     missing.put(name);
                 }
             }
@@ -216,7 +216,8 @@ final class Shares {
             }
             // Untaken batch replaced before the app saw it: release held handles and delete staged files.
             cleanupItems(replaced, true);
-            Host.log("shared in: " + words.length() + " characters" + (subject != null ? " (" + subject + ")" : "")
+            Host.log("shared in: " + words.length() + " characters"
+                    + (subject != null ? " (subject of " + subject.length() + ")" : "")
                     + (files.length() > 0 ? ", " + files.length() + " files" : "")
                     + (missing != null && missing.length() > 0 ? ", " + missing.length() + " missing" : ""));
             Host.requestFrame();
@@ -261,7 +262,7 @@ final class Shares {
         try {
             return ShareStore.readAndDeleteStaged(target, MAX);
         } catch (IOException | OutOfMemoryError e) {
-            Host.log("shared in read failed: " + e);
+            Host.log("shared in read failed: " + e.getClass().getSimpleName());
             return new byte[0];
         }
     }
@@ -277,7 +278,7 @@ final class Shares {
             try {
                 staged = ShareStore.stageOut(c.getCacheDir(), shareName, data, System.currentTimeMillis());
             } catch (IOException e) {
-                Host.log("share: " + e);
+                Host.log("share: " + e.getClass().getSimpleName());
                 return false;
             }
             Uri uri = new Uri.Builder()
@@ -292,7 +293,8 @@ final class Shares {
                     .putExtra(Intent.EXTRA_STREAM, uri)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             send.setClipData(ClipData.newRawUri(staged.displayName, uri));
-            Host.log("share: " + staged.displayName + " (" + data.length + " bytes, " + resolvedMime + ") to the system's share sheet");
+            Host.log("share: a file (name of " + String.valueOf(staged.displayName).length() + ", " + data.length
+                    + " bytes, " + resolvedMime + ") to the system's share sheet");
         } else {
             String body = text == null ? "" : text;
             send.setType("text/plain").putExtra(Intent.EXTRA_TEXT, body);

@@ -199,8 +199,11 @@ static gboolean on_close(GtkWindow *w, gpointer data) {
 // server KDE's and the others run) when the program is an app: one per tag (sent with it as its id: a newer one
 // replaces it), clicked it brings the app to the front with what it opens (the app's `notice` action, its target the
 // tag and what it opens). A program that is none shows nothing: what would be shown is only kept. Either way it is kept
-// (one per tag) and said on the log (NOTICE <tag>\t<title>\t<body>), and a scripted run clicks one by its words
-// (drive 6), which gives the app what it opens as a click would. What the desktop allows is not asked here (it shows
+// (one per tag) and said on the log: its tag and how long its title and body are (NOTICE <tag>\ttitle=<n>\tbody=<n>,
+// in UTF-8 bytes), never its words, which are the person's (an app started from its .desktop file has its stdout in
+// the person's journal); a run someone stands for (linux_app.c looked_at_run: scripted, driven…) says them (NOTICE
+// <tag>\t<title>\t<body>), as a scripted run clicks one by its words (drive 6), which gives the app what it opens as a
+// click would. What the desktop allows is not asked here (it shows
 // an app's unless the person turned them off in its settings, which it does not tell): allowed where the program is
 // an app.
 
@@ -249,6 +252,8 @@ static void on_notice(GSimpleAction *a, GVariant *v, gpointer data) {
   notice_clicked(tag, opens);
 }
 
+static int looked_at_run(void);  // linux_app.c
+
 void mb_host_notice_show(moonbit_string_t channel, moonbit_string_t tag, moonbit_string_t title, moonbit_string_t body,
                          moonbit_string_t opens) {
   (void)channel;  // one kind of notification here: the desktop's settings list the app's, not channels
@@ -257,7 +262,11 @@ void mb_host_notice_show(moonbit_string_t channel, moonbit_string_t tag, moonbit
   if (!notices) notices = g_ptr_array_new_with_free_func(notice_free);
   notice_drop(n->tag);
   g_ptr_array_add(notices, n);
-  fprintf(stdout, "NOTICE %s\t%s\t%s\n", n->tag, n->title, n->body);
+  if (looked_at_run())
+    fprintf(stdout, "NOTICE %s\t%s\t%s\n", n->tag, n->title, n->body);
+  else
+    fprintf(stdout, "NOTICE %s\ttitle=%lu\tbody=%lu\n", n->tag, (unsigned long)strlen(n->title),
+            (unsigned long)strlen(n->body));
   fflush(stdout);
   if (!life_app) return;
   GNotification *g = g_notification_new(n->title);

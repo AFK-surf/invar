@@ -348,7 +348,7 @@
       a.remove();
       k.state = 1;
     } catch (e) {
-      H.log('keep ' + k.name + ': ' + e);
+      H.log('keep a file (name of ' + String(k.name).length + '): ' + (e && e.name ? e.name : 'failed'));
       k.state = 3;
     }
     k.parts = [];
@@ -394,13 +394,19 @@
   H.pushService = '';
   H.noticeTapped = (opens) => { noticeOpened = String(opens); H.requestFrame(); };
   const canNotify = () => typeof Notification !== 'undefined';
+  // One not shown, said on the log: its words only where a test drives the page (navigator.webdriver, as LOGS_MOST),
+  // which checks one by them; else its tag and how long its title and body are (UTF-16 code units), as they are the
+  // person's.
+  const noticeSaid = (tag, title, body) => typeof navigator !== 'undefined' && navigator.webdriver
+    ? 'NOTICE ' + tag + '\t' + title + '\t' + body
+    : 'NOTICE ' + tag + '\ttitle=' + String(title).length + '\tbody=' + String(body).length;
   H.noticeShow = (channel, tag, title, body, opens) => {
-    if (!canNotify() || Notification.permission !== 'granted') { H.log('NOTICE ' + tag + '\t' + title + '\t' + body); return; }
+    if (!canNotify() || Notification.permission !== 'granted') { H.log(noticeSaid(tag, title, body)); return; }
     try {
       const n = new Notification(title, { body, tag: tag || undefined });
       n.onclick = () => { window.focus(); n.close(); H.noticeTapped(opens); };
       if (tag) { notices.get(tag)?.close(); notices.set(tag, n); }
-    } catch (e) { H.log('NOTICE ' + tag + '\t' + title + '\t' + body); }
+    } catch (e) { H.log(noticeSaid(tag, title, body)); }
   };
   H.noticeCancel = (tag) => { notices.get(tag)?.close(); notices.delete(tag); };
   // 0 what the browser lets the page show (1 granted, 2 denied, 4 default: never answered, and its prompt shown each

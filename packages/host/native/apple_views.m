@@ -1248,7 +1248,8 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   if (self.item.status == AVPlayerItemStatusFailed && !self.failed) {
     self.playerFailure = player_failure(self.item.error);
     self.failed = YES;
-    vlog(@"view %d: failed: %@", self.vid, self.item.error.localizedDescription);
+    // (its domain and code alone: the system's words may name the file or the address)
+    vlog(@"view %d: failed: %@ %ld", self.vid, self.item.error.domain, (long)self.item.error.code);
   }
   if (self.playerLayer.readyForDisplay && !self.frameLogged) {
     self.frameLogged = YES;
@@ -1343,7 +1344,12 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   }
   // only the page given (about:blank, and its frames' about:srcdoc): no link followed, nothing else loaded
   BOOL ok = [a.request.URL.scheme isEqualToString:@"about"];
-  if (!ok) vlog(@"view %d: navigation to %@ cancelled", self.vid, a.request.URL.absoluteString);
+  if (!ok) {
+    // (its scheme and host alone: a link in the page may carry a code or a token)
+    char said[320];
+    vlog(@"view %d: navigation to %s cancelled", self.vid,
+         mb_url_said(a.request.URL.absoluteString.UTF8String, said, sizeof said));
+  }
   decide(ok ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 
@@ -1714,7 +1720,9 @@ static NSString *new_audio_token(void) {
     }
     [self refreshSnap];
     mb_host_request_frame();
-    if (!self.loaded) vlog(@"view %d: %@ page loaded (%@)", self.vid, self.kind == 5 ? @"browser" : @"site", wv.URL.path);
+    if (!self.loaded)
+      vlog(@"view %d: %@ page loaded (a path of %lu)", self.vid, self.kind == 5 ? @"browser" : @"site",
+           (unsigned long)wv.URL.path.length);
   }
   if (self.kind == 3 || self.kind == 5) [self tell:1];
   if (self.closed || self.loaded) return;
@@ -1767,7 +1775,8 @@ static NSString *new_audio_token(void) {
     self.pageIcon = @"";
     self.iconGen++;
     self.pageError = e.localizedDescription ?: @"the page could not be loaded";
-    vlog(@"view %d: browser page failed: %@", self.vid, self.pageError);
+    // (its domain and code on the log: the system's words, the app's to show, may carry the address)
+    vlog(@"view %d: browser page failed: %@ %ld", self.vid, e.domain, (long)e.code);
     [self tell:1];
     mb_host_request_frame();
     return;
@@ -1775,7 +1784,7 @@ static NSString *new_audio_token(void) {
   if (self.loaded || self.closed) return;
   self.failed = YES;
   [self tell:-1];
-  vlog(@"view %d: page failed: %@", self.vid, e.localizedDescription);
+  vlog(@"view %d: page failed: %@ %ld", self.vid, e.domain, (long)e.code);
   mb_host_request_frame();
 }
 - (void)webView:(WKWebView *)wv didFailNavigation:(WKNavigation *)n withError:(NSError *)e {
@@ -2251,7 +2260,8 @@ static MBNative *open_site(int32_t vid, NSString *arg) {
   v.bgRgba = 0xFFFFFFFFu;  // (white, as its web view's)
   NSString *s = start.length ? start : @"/";
   [wv loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"%@://svc%@", kSiteScheme, s]]]];
-  vlog(@"view %d: open site at %@ (%.0f ms)", vid, s, (CACurrentMediaTime() - made_from) * 1000);
+  vlog(@"view %d: open site at a path of %lu (%.0f ms)", vid, (unsigned long)s.length,
+       (CACurrentMediaTime() - made_from) * 1000);
   return v;
 }
 
@@ -4970,11 +4980,11 @@ static NSString *keep_into(NSString *dir, NSString *n, NSData *d) {
     if ([fm fileExistsAtPath:p]) continue;
     NSError *e = nil;
     if ([d writeToFile:p options:NSDataWritingWithoutOverwriting error:&e]) {
-      vlog(@"saved %@ (%lu bytes)", p, (unsigned long)d.length);
+      vlog(@"saved a file (a path of %lu, %lu bytes)", (unsigned long)p.length, (unsigned long)d.length);
       return p;
     }
     if (![fm fileExistsAtPath:p]) {
-      vlog(@"save %@ failed: %@", p, e.localizedDescription);
+      vlog(@"save of a file (a path of %lu) failed: %@ %ld", (unsigned long)p.length, e.domain, (long)e.code);
       return nil;
     }
   }
@@ -5047,11 +5057,11 @@ static NSString *keep_move_into(NSString *dir, MBKeep *k) {
     NSError *e = nil;
     // (a move across volumes is a copy: moveItemAtPath does it, never over a file there)
     if ([fm moveItemAtPath:k.part toPath:p error:&e]) {
-      vlog(@"saved %@", p);
+      vlog(@"saved a file (a path of %lu)", (unsigned long)p.length);
       return p;
     }
     if (![fm fileExistsAtPath:p]) {
-      vlog(@"save %@ failed: %@", p, e.localizedDescription);
+      vlog(@"save of a file (a path of %lu) failed: %@ %ld", (unsigned long)p.length, e.domain, (long)e.code);
       return nil;
     }
   }
@@ -5065,7 +5075,7 @@ static NSString *keep_move_into(NSString *dir, MBKeep *k) {
 static NSMutableSet *keep_sheets;
 @implementation MBKeepSheet
 - (void)documentPicker:(UIDocumentPickerViewController *)c didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-  vlog(@"keep: exported to %@", urls.firstObject.path);
+  vlog(@"keep: exported (a path of %lu)", (unsigned long)urls.firstObject.path.length);
   keep_answer(self.keep, 1, urls.firstObject.lastPathComponent ?: self.keep.name);
   [keep_sheets removeObject:self];
 }
@@ -5086,7 +5096,7 @@ static void keep_photos(MBKeep *k) {
   };
   [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly handler:^(PHAuthorizationStatus st) {
     if (st != PHAuthorizationStatusAuthorized && st != PHAuthorizationStatusLimited) {
-      vlog(@"keep %@: not allowed into Photos (%ld)", k.name, (long)st);
+      vlog(@"keep a file (name of %lu): not allowed into Photos (%ld)", (unsigned long)k.name.length, (long)st);
       answer(NO);
       return;
     }
@@ -5096,8 +5106,10 @@ static void keep_photos(MBKeep *k) {
           else [PHAssetChangeRequest creationRequestForAssetFromImageAtFileURL:u];
         }
      completionHandler:^(BOOL ok, NSError *e) {
-       if (ok) vlog(@"keep %@: into Photos", k.name);
-       else vlog(@"keep %@ into Photos: %@", k.name, e.localizedDescription);
+       if (ok) vlog(@"keep a file (name of %lu): into Photos", (unsigned long)k.name.length);
+       else
+         vlog(@"keep a file (name of %lu) into Photos: %@ %ld", (unsigned long)k.name.length, e.domain,
+              (long)e.code);
        answer(ok);
      }];
   }];
@@ -5129,7 +5141,7 @@ int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t
   k.part = [dir stringByAppendingPathComponent:k.name];
   if ([fm createFileAtPath:k.part contents:nil attributes:nil]) k.out = [NSFileHandle fileHandleForWritingAtPath:k.part];
   if (!k.out) {
-    vlog(@"keep %@: no part file", k.name);
+    vlog(@"keep a file (name of %lu): no part file", (unsigned long)k.name.length);
     k.state = -1;
   }
   keeps[@(k.kid)] = k;
@@ -5142,7 +5154,7 @@ int32_t mb_host_keep_append(int32_t kid, moonbit_bytes_t data) {
   NSError *e = nil;
   NSData *d = [NSData dataWithBytesNoCopy:data length:Moonbit_array_length(data) freeWhenDone:NO];
   if (![k.out writeData:d error:&e]) {
-    vlog(@"keep %@: %@", k.name, e.localizedDescription);
+    vlog(@"keep a file (name of %lu): %@ %ld", (unsigned long)k.name.length, e.domain, (long)e.code);
     keep_answer(k, -1, nil);
     return 0;
   }
@@ -5188,8 +5200,8 @@ void mb_host_keep_finish(int32_t kid) {
                                                     resultingItemURL:&got
                                                                error:&e]
                     : [NSFileManager.defaultManager moveItemAtURL:[NSURL fileURLWithPath:k.part] toURL:u error:&e];
-      if (ok) vlog(@"saved %@", u.path);
-      else vlog(@"save %@ failed: %@", u.path, e.localizedDescription);
+      if (ok) vlog(@"saved a file (a path of %lu)", (unsigned long)u.path.length);
+      else vlog(@"save of a file (a path of %lu) failed: %@ %ld", (unsigned long)u.path.length, e.domain, (long)e.code);
       dispatch_async(dispatch_get_main_queue(), ^{ keep_answer(k, ok ? 1 : -1, u.path); });
     });
   };

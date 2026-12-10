@@ -1223,7 +1223,11 @@ static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
   } else {
     // only the page given: no link followed, nothing else loaded
     ok = about || !path_of(u.c_str(), kPage).empty();
-    if (!ok) vlog("view %d: navigation to %s cancelled", v->vid, utf8(u.c_str()).c_str());
+    if (!ok) {
+      // (its scheme and host alone: a link in the page may carry a code or a token)
+      char said[320];
+      vlog("view %d: navigation to %s cancelled", v->vid, mb_url_said(utf8(u.c_str()).c_str(), said, sizeof said));
+    }
   }
   if (!ok) a->put_Cancel(TRUE);
   else {
@@ -2586,7 +2590,7 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     v->opts.media_ask = site_media_ask;
     v->unbridged = !site_bridged;
     if (v->start.empty()) v->start = L"/";
-    vlog("view %d: open site at %s", v->vid, utf8(v->start.c_str()).c_str());
+    vlog("view %d: open site at a path of %lu", v->vid, (unsigned long)v->start.size());
   }
   views[v->vid] = v;
   // (its box and backing there at once: the hole the app paints for it shows the page's background colour from its

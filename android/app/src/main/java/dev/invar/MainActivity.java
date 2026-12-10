@@ -44,6 +44,7 @@ public class MainActivity extends Activity {
         // drive it (a script typing and sending) or turn on what writes down what it shows (MBUI_DRAW_LOG,
         // MBUI_TEXT_RECORD).
         boolean hooks = testHooks();
+        Host.hooks = hooks;
         // The app's own defaults first (its manifest's <meta-data android:name="dev.invar.env" android:value="K=V;…">: a
         // build's settings, as the app mbui's release says where its updates come from), the intent's over them.
         String defaults = null;
@@ -79,7 +80,7 @@ public class MainActivity extends Activity {
                 try {
                     Os.setenv(kv.substring(0, eq), kv.substring(eq + 1), true);
                 } catch (ErrnoException e) {
-                    Host.log("env " + kv + ": " + e);
+                    Host.log("env " + kv.substring(0, eq) + ": " + e);  // (its name alone: a value may be a script)
                 }
             }
         }

@@ -70,6 +70,8 @@ public final class Host {
         });
     }
     static String script;
+    /** Whether this run took its intent's test hooks (MainActivity.testHooks): an emulator's, or a debug build's. */
+    static volatile boolean hooks;
     static int bench;
     /** A picture at a declared moment (--ei shot_at MS; -1: none): MBView's frames on a clock of their own. */
     static int shotAt = -1;
@@ -81,8 +83,23 @@ public final class Host {
     /** The soft keyboard's height over the app's view, in px, as it moves (MainActivity): MBView lays out above it. */
     static volatile int imeBottom;
 
-    /** MBUI_IME_LOG=1: what the input method asks of the field, and what it is told, on the log. */
-    static boolean imeLog() { return "1".equals(android.system.Os.getenv("MBUI_IME_LOG")); }
+    /**
+     * MBUI_IME_LOG=1: what the input method asks of the field, and what it is told (the person's words), on the log;
+     * taken only with the test hooks (as {@link #driven}), so no build's own environment turns it on for a person.
+     */
+    static boolean imeLog() { return hooks && "1".equals(android.system.Os.getenv("MBUI_IME_LOG")); }
+
+    /**
+     * Whether someone drives this run: the test hooks taken ({@link MainActivity}'s testHooks) and a script,
+     * MBUI_SCRIPT, MBUI_DRIVE or MBUI_DRIVE_B64 given. Only such a run's log has what the person gave (a
+     * notification's words, a link they opened), which its script checks; any other's has how long it is (UTF-16 code
+     * units) or of a link its scheme and host, as the log is logcat's and the app's file, and a bug report takes it.
+     */
+    static boolean driven() {
+        return hooks && (script != null || android.system.Os.getenv("MBUI_SCRIPT") != null
+                || android.system.Os.getenv("MBUI_DRIVE") != null
+                || android.system.Os.getenv("MBUI_DRIVE_B64") != null);
+    }
 
     /** The activity resumed, and its window with the focus (MainActivity): what Native.appState is told. */
     static volatile boolean resumed, focused;

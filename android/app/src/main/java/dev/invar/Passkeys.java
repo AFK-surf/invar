@@ -105,7 +105,7 @@ final class Passkeys {
             Host.main.post(() -> Api34.start(id, entry, origin, reqStr, clientData, clientHash));
             return id;
         } catch (Throwable t) {
-            Host.log("passkeys: bad ask: " + t);
+            Host.log("passkeys: bad ask: " + t.getClass().getSimpleName());  // (its message may quote the ask)
             return 0;
         }
     }
@@ -350,7 +350,7 @@ final class Passkeys {
                 finish(id, "0" + SEP + credHex + SEP + authHex + SEP + sigHex + SEP + userHex
                         + SEP + SEP + clientHex + SEP);
             } catch (Throwable t) {
-                Host.log("passkeys: bad assertion JSON: " + t);
+                Host.log("passkeys: bad assertion JSON: " + t.getClass().getSimpleName());
                 finish(id, failed(-1, t.getMessage()));
             }
         }
