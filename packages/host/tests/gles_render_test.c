@@ -1,7 +1,9 @@
 // Headless EGL/GLES3 regression tests for packages/host/native/gles_render.h:
 // verifies lookahead glass batching, direct-to-slot blur, VBO trailing kind-12 trimming,
 // exact kind-12 shape-segment slicing with zero-copy fast-reject slot matching,
-// conservative blocking rules, slot-pinning budget, and partial multi-rect redraws.
+// conservative blocking rules, slot-pinning budget, and partial multi-rect redraws; what is under an opaque ground left
+// out of a capture (under_floor), a slot shown where its glass and all under it have moved (nav_exit_slide_profile),
+// and each render pass's pixels (chat_scroll_profile, GLES_PASS_LOG=1).
 #include <epoxy/gl.h>
 #include <epoxy/egl.h>
 #include <math.h>
@@ -128,16 +130,58 @@ static void checked_bind_fb(GLenum target, GLuint fb) {
   epoxy_glBindFramebuffer(target, fb);
 }
 
+// (pixels written by the post passes (one triangle over the viewport, cut by the scissor) and by blits, by what kind of
+// framebuffer they are written into: chat_scroll_profile's; instanced draws not counted)
+static double pass_px[PC_N];
+static int pass_log;
+static int pass_post_draws[PC_N];
+static GLint vp_now[4];
+static void checked_viewport(GLint x, GLint y, GLsizei w, GLsizei h) {
+  vp_now[0] = x; vp_now[1] = y; vp_now[2] = w; vp_now[3] = h;
+  epoxy_glViewport(x, y, w, h);
+}
+static double px_in_view(void) {
+  double w = vp_now[2], h = vp_now[3];
+  if (epoxy_glIsEnabled(GL_SCISSOR_TEST)) {
+    GLint b[4];
+    epoxy_glGetIntegerv(GL_SCISSOR_BOX, b);
+    double x0 = fmax(vp_now[0], b[0]), y0 = fmax(vp_now[1], b[1]);
+    double x1 = fmin(vp_now[0] + vp_now[2], b[0] + b[2]), y1 = fmin(vp_now[1] + vp_now[3], b[1] + b[3]);
+    w = fmax(x1 - x0, 0.0);
+    h = fmax(y1 - y0, 0.0);
+  }
+  return w * h;
+}
 static void checked_blit_fb(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GLint dx1, GLint dy1,
                             GLbitfield mask, GLenum filter) {
   fb_blits++;
+  if (pass_ops_on) pass_px[pass_cat(current_draw_fb)] += fabs((double)(dx1 - dx0) * (double)(dy1 - dy0));
+  if (pass_log)
+    printf("gles_render_test:     blit into %s %dx%d (%.0fk px)\n", pc_names[pass_cat(current_draw_fb)], dx1 - dx0,
+           dy1 - dy0, fabs((double)(dx1 - dx0) * (double)(dy1 - dy0)) / 1000.0);
   pass_first(PO_LOAD);
   epoxy_glBlitFramebuffer(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, filter);
 }
 
 static int plain_draws;
+static float u4_last[2][4];
+static void checked_uniform4f(GLint loc, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
+  memcpy(u4_last[0], u4_last[1], sizeof u4_last[0]);
+  u4_last[1][0] = x; u4_last[1][1] = y; u4_last[1][2] = z; u4_last[1][3] = w;
+  epoxy_glUniform4f(loc, x, y, z, w);
+}
+static int pass_cat(GLuint fb);
 static void checked_draw_arrays(GLenum mode, GLint first, GLsizei count) {
   plain_draws++;
+  if (pass_log) {
+    printf("gles_render_test:     pass into %s %dx%d (%.0fk px) mode=%.0f sg=%.2f\n", pc_names[pass_cat(current_draw_fb)],
+           vp_now[2], vp_now[3], px_in_view() / 1000.0, u4_last[0][2], u4_last[0][3]);
+  }
+  if (pass_ops_on) {
+    int c = pass_cat(current_draw_fb);
+    pass_px[c] += px_in_view();
+    pass_post_draws[c]++;
+  }
   pass_first(PO_LOAD);
   feedback_seen();
   epoxy_glDrawArrays(mode, first, count);
@@ -283,6 +327,10 @@ static void checked_clear(GLbitfield mask) {
 #define glInvalidateFramebuffer checked_invalidate_fb
 #undef glClear
 #define glClear checked_clear
+#undef glViewport
+#define glViewport checked_viewport
+#undef glUniform4f
+#define glUniform4f checked_uniform4f
 
 // (fences made: the adaptive state's read back, ad_rb_finish, the only one gles_render.h makes)
 static int fences_made;
@@ -512,6 +560,8 @@ static int chat_scene(float *sc, double scroll, int dark) {
 typedef struct {
   int frames, fb_binds, fb_blits, resolves, blurs, batched, status_checks, invalidates, draws, programs;
   int ops[PC_N][PO_N];
+  double px[PC_N];
+  int post_draws[PC_N];
   double ms;
 } chat_stats;
 
@@ -524,6 +574,8 @@ static void chat_stats_begin(GLuint target) {
   use_program_calls = 0;
   lookahead_batched = 0;
   memset(pass_ops, 0, sizeof pass_ops);
+  memset(pass_px, 0, sizeof pass_px);
+  memset(pass_post_draws, 0, sizeof pass_post_draws);
   pass_pending = 0;
   pass_ops_on = 1;
 }
@@ -541,6 +593,8 @@ static void chat_stats_end(chat_stats *st, int frames, int blurs0, double ms) {
   st->draws = plain_draws + instanced_draws;
   st->programs = use_program_calls;
   memcpy(st->ops, pass_ops, sizeof pass_ops);
+  memcpy(st->px, pass_px, sizeof pass_px);
+  memcpy(st->post_draws, pass_post_draws, sizeof pass_post_draws);
   st->ms = ms;
 }
 
@@ -556,10 +610,304 @@ static void chat_stats_print(const char *label, const chat_stats *st) {
     for (int o = 0; o < PO_N; o++) tot += st->ops[c][o];
     if (!tot) continue;
     printf("gles_render_test: chat_profile %s   passes[%s]=%.1f load=%.1f discard=%.1f clear_full=%.1f "
-           "clear_part=%.1f\n",
+           "clear_part=%.1f post_draws=%.1f post+blit_px=%.0fk\n",
            label, pc_names[c], tot / f, st->ops[c][PO_LOAD] / f, st->ops[c][PO_DISCARD] / f,
-           st->ops[c][PO_CLEAR_FULL] / f, st->ops[c][PO_CLEAR_PART] / f);
+           st->ops[c][PO_CLEAR_FULL] / f, st->ops[c][PO_CLEAR_PART] / f, st->post_draws[c] / f, st->px[c] / f / 1000.0);
   }
+}
+
+
+// A page of a phone's nav stack at x = ox, cut to [cx0, cx1] across (the window, or the strip a covered page shows while
+// the page over it slides: nav_view.pion's nav_clips), its glass's capture ids from *tid down (each frame numbers its
+// captures in the order they are drawn). home: the root page (a list of rows, a progressive blur and a title capsule at
+// the top, a progressive blur and a tab bar of liquid glass at the foot); else a chat (the messages of chat_scene, its
+// bars). Each page an opaque ground of its own first.
+static void nav_page_clip(float *d, double cx0, double cx1) {
+  d[16] = (float)cx0;
+  d[18] = (float)cx1;
+}
+
+static int nav_page(float *sc, int n, int home, double ox, double cx0, double cx1, int *tid, int dark) {
+  const double W = CHAT_W, H = CHAT_H;
+  int n0 = n;
+  float *d = sc + n++ * MB_INST;
+  rect_at(d, ox, 0, W, H, 0, dark ? 0.0 : 1.0, dark ? 0.0 : 1.0, dark ? 0.0 : 1.0, 0, W, H);
+  if (home) {
+    for (int r = 0; r < 14; r++) {
+      double y = 96.0 + r * 58.0;
+      d = sc + n++ * MB_INST;
+      rect_at(d, ox + 16, y, W - 32, 50, 0, dark ? 0.12 : 0.95, dark ? 0.12 : 0.95, dark ? 0.13 : 0.96, 0, W, H);
+      d[4] = 12.0;
+      d = sc + n++ * MB_INST;
+      rect_at(d, ox + 26, y + 9, 32, 32, 0, 0.2 + 0.05 * (r % 5), 0.5, 0.9 - 0.06 * (r % 7), 0, W, H);
+      d[4] = 16.0;
+      double ink = dark ? 0.92 : 0.08;
+      rect_at(sc + n++ * MB_INST, ox + 70, y + 11, 120 + (r * 17) % 90, 10, 0, ink, ink, ink, 0, W, H);
+      rect_at(sc + n++ * MB_INST, ox + 70, y + 29, 80 + (r * 29) % 120, 8, 0, 0.55, 0.55, 0.58, 0, W, H);
+    }
+    d = sc + n++ * MB_INST;
+    rect_at(d, ox, 0, W, 110, 5, dark ? 0.0 : 0.96, dark ? 0.0 : 0.96, dark ? 0.0 : 0.97, (*tid)--, W, H);
+    d[6] = 1.0; d[7] = 8.5; d[11] = 0.0; d[15] = 1.0; d[22] = -1.0; d[54] = 110.0; d[55] = 66.0;
+    liquid_at(sc + n++ * MB_INST, ox + 16, 54, 132, 44, 22, (*tid)--, W, H, dark);
+    rect_at(sc + n++ * MB_INST, ox + 34, 70, 96, 12, 0, dark ? 0.9 : 0.1, dark ? 0.9 : 0.1, dark ? 0.9 : 0.1, 0, W, H);
+    d = sc + n++ * MB_INST;
+    rect_at(d, ox, H - 120, W, 120, 5, dark ? 0.0 : 0.96, dark ? 0.0 : 0.96, dark ? 0.0 : 0.97, (*tid)--, W, H);
+    d[6] = 1.0; d[7] = 8.5; d[11] = 0.0; d[15] = 1.0; d[22] = -1.0; d[52] = H - 120; d[53] = 64.0;
+    liquid_at(sc + n++ * MB_INST, ox + 16, H - 84, W - 32, 62, 31, (*tid)--, W, H, dark);
+    for (int t = 0; t < 4; t++)
+      rect_at(sc + n++ * MB_INST, ox + 50 + t * 76, H - 66, 24, 24, 0, t == 0 ? 0.0 : 0.5, t == 0 ? 0.48 : 0.5,
+              t == 0 ? 1.0 : 0.52, 0, W, H);
+  } else {
+    static float msg[CHAT_MAX * MB_INST];
+    int mn = chat_scene(msg, 0.0, dark);
+    for (int i = 0; i < mn; i++) {
+      d = sc + n++ * MB_INST;
+      memcpy(d, msg + (size_t)i * MB_INST, MB_INST * sizeof(float));
+      d[0] += (float)ox;
+      if (d[20] < 0.0f) d[20] = (float)(*tid - (int)(-40.0f - d[20] + 0.5f));
+    }
+    *tid -= 6;
+  }
+  for (int i = n0; i < n; i++) nav_page_clip(sc + (size_t)i * MB_INST, cx0, cx1);
+  return n;
+}
+
+// The exit of a chat (NavTransition::layered: the chat sliding out to the right, the root page under it coming in from
+// 28% to the left, dimmed and cut to the strip it shows; the chat's edge a hairline): p 0 the chat in place, 1 gone.
+// p < 0: the root page alone; p > 1: the chat alone (each at rest).
+// (CHAT_MAX instances at most a page: 2 * CHAT_MAX a frame)
+static int nav_exit_scene(float *sc, double p, int dark, double snap) {
+  const double W = CHAT_W, H = CHAT_H;
+  int n = 0, tid = -1;
+  if (p < 0.0) return nav_page(sc, 0, 1, 0.0, 0.0, W, &tid, dark);
+  if (p > 1.0) return nav_page(sc, 0, 0, 0.0, 0.0, W, &tid, dark);
+  double cx = p * W, hx = -(1.0 - p) * 0.28 * W;
+  // (snap > 0: where each page is put on the device's pixels, snap of them a point)
+  if (snap > 0.0) {
+    cx = round(cx * snap) / snap;
+    hx = round(hx * snap) / snap;
+  }
+  int h0 = n;
+  n = nav_page(sc, n, 1, hx, 0.0, cx, &tid, dark);
+  (void)h0;
+  // (the root page's scrim, drawn over what it holds)
+  float *d = sc + n++ * MB_INST;
+  rect_at(d, hx, 0, W, H, 0, 0, 0, 0, 0, W, H);
+  d[11] = (float)(0.12 * (1.0 - p));
+  nav_page_clip(d, 0.0, cx);
+  n = nav_page(sc, n, 0, cx, cx, W, &tid, dark);
+  d = sc + n++ * MB_INST;
+  rect_at(d, cx, 0, 1.0, H, 0, 0, 0, 0, 0, W, H);
+  d[11] = (float)(0.08 * (1.0 - p));
+  nav_page_clip(d, cx, W);
+  return n;
+}
+
+
+// One run of the chat's exit (nav_exit_scene: the root page at rest, the chat at rest, then SLIDE frames of it sliding
+// out), on framebuffer `fb` of pw x ph, glass shown moved as `shift` says (-1: never, glass_shift_off; else
+// glass_shift_mode). Each slide frame's blurs, captures shown moved and target resolves added up in `st`; each frame
+// kept (`keep`) or compared with what is kept there (`cmp`): how many bytes differ, and the most, away from where a
+// capture's edge moves (30 pt from the window's left and right edges and from the chat's) and in those bands.
+// (and the root page at rest again after, its last frame: NAV_FRAMES - 1)
+enum { NAV_REST = 2, NAV_SLIDE = 12, NAV_FRAMES = 2 * NAV_REST + NAV_SLIDE + 1 };
+typedef struct {
+  int blurs, hits, resolves, rest_blurs[2], end_hits, end_diff;
+  double ms;
+  long all_bytes, mid_bytes, edge_bytes;
+  int mid_max, edge_max;
+  double mid_sum;
+} nav_stats;
+
+static void nav_exit_run(GLuint fb, int pw, int ph, double scale, int shift, double snap, unsigned char **keep,
+                         unsigned char *const *cmp, nav_stats *st, const char *label) {
+  static float sc[2 * CHAT_MAX * MB_INST];
+  size_t bytes = (size_t)pw * ph * 4;
+  memset(st, 0, sizeof *st);
+  offscreen = 0;
+  fb_w = pw;
+  fb_h = ph;
+  cur_w = CHAT_W;
+  cur_h = CHAT_H;
+  cur_scale = scale;
+  target_fb = fb;
+  glass_free();
+  gl_adaptive_reset();
+  mb_render_trim();
+  dirty_told = dirty_whole = dirty_n = 0;
+  glass_shift_off = shift < 0;
+  glass_shift_mode = shift < 0 ? MB_SHIFT_TEXELS : shift;
+  // (adaptive ink eased by a frame's time, the same in each run)
+  gl_set_fixed_dt(1.0 / 120.0);
+  for (int fi = 0; fi < NAV_FRAMES; fi++) {
+    double p, cx = 0.0;
+    int end = fi == NAV_FRAMES - 1;
+    int slide = fi >= 2 * NAV_REST && !end;
+    if (fi < NAV_REST || end) p = -1.0;
+    else if (!slide) p = 2.0;
+    else {
+      double t = (double)(fi - 2 * NAV_REST + 1) / (double)(NAV_SLIDE + 1);
+      p = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);
+      cx = p * CHAT_W;
+      if (snap > 0.0) cx = round(cx * snap) / snap;
+    }
+    int n = nav_exit_scene(sc, p, 1, snap);
+    CHECK(n <= 2 * CHAT_MAX);
+    gl_dirty_add(0, 0, CHAT_W, CHAT_H);
+    reset_counters(fb);
+    int b0 = blurs_made, h0 = glass_shift_hits;
+    current_draw_fb = (GLuint)-1;
+    double t0 = now_ms();
+    gl_present(sc, n, 0.0, 0.0, 0.0);
+    glFinish();
+    if (slide) {
+      st->ms += now_ms() - t0;
+      st->blurs += blurs_made - b0;
+      st->hits += glass_shift_hits - h0;
+      st->resolves += target_fb_resolves;
+    } else if (fi == 0 || fi == NAV_REST) {
+      st->rest_blurs[fi == 0 ? 0 : 1] = blurs_made - b0;
+    } else if (end) {
+      st->end_hits = glass_shift_hits - h0;
+    }
+    unsigned char *px = pixels_of_fb(fb);
+    // (GLES_NAV_DUMP=dir: each frame's pixels written there, bottom row first, RGBA)
+    if (getenv("GLES_NAV_DUMP")) {
+      char fn[512];
+      snprintf(fn, sizeof fn, "%s/%s_f%02d_%dx%d.rgba", getenv("GLES_NAV_DUMP"), label, fi, pw, ph);
+      FILE *fo = fopen(fn, "wb");
+      if (fo) {
+        fwrite(px, 1, (size_t)pw * ph * 4, fo);
+        fclose(fo);
+      }
+    }
+    if (keep) {
+      keep[fi] = px;
+      continue;
+    }
+    const unsigned char *was = cmp[fi];
+    if (end) st->end_diff = memcmp(was, px, (size_t)pw * ph * 4) != 0;
+    double band = 30.0 * scale;
+    for (int y = 0; y < ph; y++) {
+      for (int x = 0; x < pw; x++) {
+        size_t q = ((size_t)y * pw + x) * 4;
+        int near_edge = x < band || x >= pw - band || (slide && fabs(x - cx * scale) < band);
+        for (int c = 0; c < 4; c++) {
+          int dd = abs((int)was[q + c] - (int)px[q + c]);
+          if (!dd) continue;
+          st->all_bytes++;
+          if (near_edge) {
+            st->edge_bytes++;
+            if (dd > st->edge_max) st->edge_max = dd;
+          } else {
+            st->mid_bytes++;
+            st->mid_sum += dd;
+            if (dd > st->mid_max) st->mid_max = dd;
+          }
+        }
+      }
+    }
+    free(px);
+  }
+  glass_shift_off = 0;
+  glass_shift_mode = MB_GLASS_SHIFT_DEFAULT;
+  gl_set_fixed_dt(0.0);
+  (void)bytes;
+}
+
+static void nav_stats_print(const char *label, const nav_stats *st, size_t bytes) {
+  double f = (double)NAV_SLIDE;
+  printf("gles_render_test: nav_exit_profile %s rest blurs: root=%d chat=%d; slide frames=%d per-frame: blurs_made=%.2f "
+         "shifted_hits=%.2f target_fb_resolves=%.2f ms=%.2f\n",
+         label, st->rest_blurs[0], st->rest_blurs[1], NAV_SLIDE, st->blurs / f, st->hits / f, st->resolves / f,
+         st->ms / f);
+}
+
+static void nav_diff_print(const char *label, const nav_stats *st, size_t bytes) {
+  printf("gles_render_test: nav_exit_profile %s vs blurred anew: diff_bytes=%ld (%.4f%% of %d frames) "
+         "away_from_edges: diff_bytes=%ld max_diff=%d mean=%.2f; edge_bands: diff_bytes=%ld max_diff=%d\n",
+         label, st->all_bytes, 100.0 * st->all_bytes / (double)(bytes * NAV_SLIDE), NAV_SLIDE, st->mid_bytes,
+         st->mid_max, st->mid_bytes ? st->mid_sum / st->mid_bytes : 0.0, st->edge_bytes, st->edge_max);
+}
+
+
+// A progressive blur across the top (kind 5, a scroll edge's), x0..x1 by h points, its capture id `tid`.
+static void prog_top_at(float *d, double x0, double x1, double h, double tid, double cw, double ch) {
+  rect_at(d, x0, 0, x1 - x0, h, 5, 0.95, 0.95, 0.96, tid, cw, ch);
+  d[6] = 1.08; d[7] = 8.0; d[11] = 0.2; d[15] = 1.0; d[22] = -1.0; d[54] = (float)h; d[55] = (float)(h / 2.0);
+  d[16] = (float)x0;
+  d[18] = (float)x1;
+}
+
+// Whether the frame `sc` (n instances) drawn now, kept captures shown, is the same to the byte as drawn cold, every
+// capture blurred anew (`blurs`: how many it made with them kept).
+static int same_as_cold(const float *sc, int n, int *blurs) {
+  int b0 = blurs_made;
+  gl_present(sc, n, 1.0, 1.0, 1.0);
+  if (blurs) *blurs = blurs_made - b0;
+  unsigned char *warm = pixels_of_fb(target_fb);
+  glass_forget();
+  canvas_lost();
+  gl_present(sc, n, 1.0, 1.0, 1.0);
+  unsigned char *cold = pixels_of_fb(target_fb);
+  int same = memcmp(warm, cold, (size_t)fb_w * (size_t)fb_h * 4u) == 0;
+  free(warm);
+  free(cold);
+  return same;
+}
+
+
+// A page at (ox, oy) for shift_adversarial: its ground (cut to the window), a rect under a progressive blur across its
+// top (the window's width less 10 pt), each variant changing that rect in one way that is not moved with the page.
+enum { SHV_NONE, SHV_FADE, SHV_INK, SHV_ORC_OUT, SHV_K17, SHV_TURN_LOCAL, SHV_SMOOTH_CLIP, SHV_N };
+static int shift_variant_scene(float *a, double ox, double oy, int v, double W, double H) {
+  int n = 0;
+  rect_at(a + n * MB_INST, ox, oy, W, H, 0, 0.97, 0.97, 0.98, 0, W, H);
+  a[n * MB_INST + 16] = (float)ox;
+  a[n * MB_INST + 17] = (float)oy;
+  n++;
+  float *c = a + n++ * MB_INST;
+  rect_at(c, ox + 20, oy + 10, 50, 12, 0, 0.1, 0.2, 0.6, 0, W, H);
+  c[16] = (float)ox;
+  c[17] = (float)oy;
+  switch (v) {
+    case SHV_FADE:  // (fading from 8 pt down from the window's top, where the page is not)
+      c[52] = 8.0f;
+      c[53] = 6.0f;
+      break;
+    case SHV_INK:  // (a bare adaptive tint sampling at a place in the window that stays)
+      c[21] = 45.0f;
+      c[22] = 16.0f;
+      c[23] = -(25.0f * 4096.0f + 6.0f);
+      break;
+    case SHV_ORC_OUT:  // (a rounded hole cut out of it, staying in the window)
+      c[40] = 30.0f; c[41] = 12.0f; c[42] = 50.0f; c[43] = 20.0f;
+      c[44] = c[45] = c[46] = c[47] = -3.0f;
+      break;
+    case SHV_K17:
+      c[5] = 17.0f;
+      break;
+    case SHV_TURN_LOCAL:  // (turned about its middle, its clip in its own space: its right edge stays in the window)
+      c[32] = 0.05f;
+      c[33] = (float)(ox + 45);
+      c[34] = (float)(oy + 16);
+      c[35] = 0.0f;
+      c[18] = (float)(W + 2.0);
+      break;
+    case SHV_SMOOTH_CLIP:  // (a smooth-cornered clip whose right edge stays 9 pt past the window's: its corner reaches in)
+      c[18] = (float)(W + 9.0);
+      c[24] = c[25] = c[26] = c[27] = 6.0f;
+      break;
+    default:
+      break;
+  }
+  prog_top_at(a + n * MB_INST, ox, W, 40, -1, W, H);
+  a[n * MB_INST + 1] = (float)oy;
+  a[n * MB_INST + 2] = (float)(W - 10.0);
+  a[n * MB_INST + 17] = (float)oy;
+  a[n * MB_INST + 54] = (float)(oy + 40.0);
+  n++;
+  return n;
 }
 
 int main(void) {
@@ -3029,11 +3377,31 @@ int main(void) {
           sc_unc0[1 * MB_INST + 16] = 0.0; // remove hard clip at seam
           memcpy(sc_unc1, sc_unc0, (size_t)n * MB_INST * sizeof(float));
           sc_unc1[1 * MB_INST + 8] = 0.90; // change color
+          // (what reaches looks at alone: the left pane's own ground, an opaque rect over all its capture, not taken as
+          // the floor under it, under_floor_of)
+          under_floor_off = 1;
           glass_forget(); canvas_lost();
           gl_present(sc_unc0, n, 1.0, 1.0, 1.0);
           int bu = blurs_made;
           gl_present(sc_unc1, n, 1.0, 1.0, 1.0);
           CHECK(blurs_made - bu == 2);
+          under_floor_off = 0;
+          // (the floor on: the left pane's ground covers its capture whole, the neighbour before it none of it: the left
+          // pane's blur kept, the frame as drawn cold)
+          glass_forget(); canvas_lost();
+          gl_present(sc_unc0, n, 1.0, 1.0, 1.0);
+          bu = blurs_made;
+          gl_present(sc_unc1, n, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bu == 1);
+          {
+            unsigned char *pk = pixels_of_fb(test_fb);
+            glass_forget(); canvas_lost();
+            gl_present(sc_unc1, n, 1.0, 1.0, 1.0);
+            unsigned char *pc = pixels_of_fb(test_fb);
+            CHECK(memcmp(pk, pc, (size_t)fb_w * (size_t)fb_h * 4u) == 0);
+            free(pk);
+            free(pc);
+          }
 
           // Safety B: rounded-clipped neighbor at x = seam MUST conservatively invalidate left pane (2 blurs)
           float sc_rnd0[8 * MB_INST], sc_rnd1[8 * MB_INST];
@@ -3041,11 +3409,27 @@ int main(void) {
           sc_rnd0[1 * MB_INST + 24] = sc_rnd0[1 * MB_INST + 25] = sc_rnd0[1 * MB_INST + 26] = sc_rnd0[1 * MB_INST + 27] = 6.0;
           memcpy(sc_rnd1, sc_rnd0, (size_t)n * MB_INST * sizeof(float));
           sc_rnd1[1 * MB_INST + 8] = 0.90;
+          under_floor_off = 1;
           glass_forget(); canvas_lost();
           gl_present(sc_rnd0, n, 1.0, 1.0, 1.0);
           int br = blurs_made;
           gl_present(sc_rnd1, n, 1.0, 1.0, 1.0);
           CHECK(blurs_made - br == 2);
+          under_floor_off = 0;
+          glass_forget(); canvas_lost();
+          gl_present(sc_rnd0, n, 1.0, 1.0, 1.0);
+          br = blurs_made;
+          gl_present(sc_rnd1, n, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - br == 1);
+          {
+            unsigned char *pk = pixels_of_fb(test_fb);
+            glass_forget(); canvas_lost();
+            gl_present(sc_rnd1, n, 1.0, 1.0, 1.0);
+            unsigned char *pc = pixels_of_fb(test_fb);
+            CHECK(memcmp(pk, pc, (size_t)fb_w * (size_t)fb_h * 4u) == 0);
+            free(pk);
+            free(pc);
+          }
 
           // Safety C (2.75x): non-pixel-aligned seam 79.4 (ceil(79.4*2.75)=219, px 218 center=79.4545>79.4) MUST invalidate
           if (si == 2) {
@@ -4326,7 +4710,6 @@ int main(void) {
     sc[n * MB_INST + 15] = 1.0;
     n++;
     rect_at(sc + n++ * MB_INST, 14, 80, 20, 20, 0, 0.05, 0.05, 0.05, 0, 150.0, 300.0);  // its child
-    int words = n;
     rect_at(sc + n * MB_INST, 60, 230, 16, 16, 7, 0.10, 0.10, 0.12, 0, 150.0, 300.0);  // bare adaptive words
     sc[n * MB_INST + 6] = 9.0;
     sc[n * MB_INST + 12] = 0.0;
@@ -4348,7 +4731,6 @@ int main(void) {
       same &= surface_as_fresh(test_fb);
     }
     CHECK(same);
-    (void)words;
     CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
     if (failed == f0) printf("gles_render: lens_cull_keeps_adaptive_ink ok\n");
   }
@@ -4441,10 +4823,14 @@ int main(void) {
             // (each frame's passes from the first bind on, as a frame begins with none bound)
             current_draw_fb = (GLuint)-1;
             pass_pending = 0;
+            // (GLES_PASS_LOG=1: the first scrolled frame's post passes and blits, each, on framebuffer 0)
+            pass_log = getenv("GLES_PASS_LOG") && t == 1 && fi == WARM;
+            if (pass_log) printf("gles_render_test: chat_profile %s pass log (scrolled frame):\n", lab);
             double t0 = now_ms();
             gl_present(sc, n, bgc, bgc, bgc);
             glFinish();
             ms += now_ms() - t0;
+            pass_log = 0;
             int on = pass_ops_on;
             pass_ops_on = 0;
             unsigned char *px = pixels_of_fb(fb);
@@ -4516,6 +4902,288 @@ int main(void) {
     offscreen = save_off;
     glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
     if (failed == f0) printf("gles_render: chat_scroll_profile ok (%.0f ms)\n", now_ms() - profile_t0);
+  }
+
+
+  // under_floor: what is drawn before an opaque rect covering all of a capture (a page's ground over the page under it)
+  // is no part of what the capture is of. Changed under such a rect: the capture kept, the frame as drawn cold; not
+  // kept where the rect misses a fraction of a pixel of it, where it is drawn into a blur layer, where glass after it
+  // shows a capture made before it (one capture id both sides), or where glass after it reaches past it (what a capture
+  // is of grows with what it shows: the floor taken again, earlier).
+  {
+    int f0 = failed;
+    double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
+    cur_scale = 2.0;
+    cur_w = (double)fb_w / 2.0;
+    cur_h = (double)fb_h / 2.0;
+    const double W = cur_w, H = cur_h;
+    float a[12 * MB_INST];
+    int n, blurs;
+    // (a) covered: changed under the ground, kept
+    n = 0;
+    rect_at(a + n++ * MB_INST, 10, 4, 60, 30, 0, 0.9, 0.1, 0.1, 0, W, H);  // what is covered (the page under)
+    rect_at(a + n++ * MB_INST, 0, 0, W, H, 0, 0.97, 0.97, 0.98, 0, W, H);  // the page's ground
+    rect_at(a + n++ * MB_INST, 20, 10, 50, 12, 0, 0.1, 0.2, 0.6, 0, W, H);
+    prog_top_at(a + n++ * MB_INST, 0, W, 40, -1, W, H);
+    glass_forget(); canvas_lost();
+    gl_present(a, n, 1.0, 1.0, 1.0);
+    a[9] = 0.8;
+    CHECK(same_as_cold(a, n, &blurs) && blurs == 0);
+    under_floor_off = 1;
+    glass_forget(); canvas_lost();
+    gl_present(a, n, 1.0, 1.0, 1.0);
+    a[9] = 0.4;
+    CHECK(same_as_cold(a, n, &blurs) && blurs == 1);
+    under_floor_off = 0;
+    // (b) the ground a quarter of a pixel short of the capture's left edge: blurred anew
+    a[1 * MB_INST + 0] = 0.125f;
+    glass_forget(); canvas_lost();
+    gl_present(a, n, 1.0, 1.0, 1.0);
+    a[9] = 0.6;
+    CHECK(same_as_cold(a, n, &blurs) && blurs == 1);
+    a[1 * MB_INST + 0] = 0.0f;
+    // (c) the ground drawn into a blur layer: blurred anew
+    {
+      float b[12 * MB_INST];
+      int m = 0;
+      rect_at(b + m++ * MB_INST, 10, 4, 60, 30, 0, 0.9, 0.1, 0.1, 0, W, H);
+      rect_at(b + m * MB_INST, 0, 0, W, 60, 14, 0, 0, 0, 0, W, H);
+      b[m++ * MB_INST + 7] = 2.0;
+      rect_at(b + m++ * MB_INST, 0, 0, W, H, 0, 0.97, 0.97, 0.98, 0, W, H);
+      rect_at(b + m++ * MB_INST, 0, 0, W, 60, 15, 0, 0, 0, 0, W, H);
+      prog_top_at(b + m++ * MB_INST, 0, W, 40, -1, W, H);
+      glass_forget(); canvas_lost();
+      gl_present(b, m, 1.0, 1.0, 1.0);
+      b[9] = 0.7;
+      CHECK(same_as_cold(b, m, &blurs) && blurs == 1);
+    }
+    // (d) a capture made before the ground shown after it (one capture id both sides): blurred anew
+    {
+      float b[12 * MB_INST];
+      int m = 0;
+      rect_at(b + m++ * MB_INST, 10, 4, 60, 30, 0, 0.9, 0.1, 0.1, 0, W, H);
+      prog_top_at(b + m++ * MB_INST, 0, W / 2, 40, -1, W, H);
+      rect_at(b + m++ * MB_INST, 0, 0, W, H, 0, 0.97, 0.97, 0.98, 0, W, H);
+      prog_top_at(b + m++ * MB_INST, W / 2, W, 40, -1, W, H);  // (frosted glass of the same capture further on)
+      prog_top_at(b + m++ * MB_INST, 0, W, 50, -2, W, H);
+      glass_forget(); canvas_lost();
+      gl_present(b, m, 1.0, 1.0, 1.0);
+      b[9] = 0.7;
+      CHECK(same_as_cold(b, m, &blurs) && blurs >= 2);
+    }
+    // (e) liquid glass after the ground reaching past what it covers: what the capture is of grows past it, the floor
+    // taken again before it: blurred anew
+    {
+      float b[12 * MB_INST];
+      int m = 0;
+      rect_at(b + m++ * MB_INST, 10, 44, 60, 30, 0, 0.9, 0.1, 0.1, 0, W, H);  // below the ground's band
+      rect_at(b + m++ * MB_INST, 0, 0, W, 40, 0, 0.97, 0.97, 0.98, 0, W, H);  // a ground over the top 40 pt alone
+      liquid_at(b + m++ * MB_INST, 20, 26, 60, 24, 12, -1, W, H, 0);          // over its foot and past it
+      prog_top_at(b + m++ * MB_INST, 0, W, 36, -2, W, H);
+      glass_forget(); canvas_lost();
+      gl_present(b, m, 1.0, 1.0, 1.0);
+      b[9] = 0.7;
+      CHECK(same_as_cold(b, m, &blurs) && blurs == 2);
+      // (and with the red rect inside the ground's band and the liquid glass's capture wholly within it: both kept)
+      b[1] = 4.0f;
+      b[3] = 12.0f;
+      b[2 * MB_INST + 1] = 10.0f;
+      b[2 * MB_INST + 3] = 12.0f;
+      b[2 * MB_INST + 21] = 2.0f;
+      b[2 * MB_INST + 7] = 0.5f;
+      glass_forget(); canvas_lost();
+      gl_present(b, m, 1.0, 1.0, 1.0);
+      b[9] = 0.4;
+      CHECK(same_as_cold(b, m, &blurs) && blurs == 0);
+    }
+    CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+    cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
+    glass_forget(); canvas_lost();
+    if (failed == f0) printf("gles_render: under_floor ok\n");
+  }
+
+  // shift_rest_guard: glass moved a fraction of a pixel with all under it shown from its slot while it is off the pixel
+  // grid (MB_SHIFT_ANY), never once it comes to rest on whole pixels (its first instance's x and y on the device's
+  // pixels: 10 pt at 2x here): there it is blurred anew, the frame as drawn cold.
+  {
+    int f0 = failed;
+    double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
+    cur_scale = 2.0;
+    cur_w = (double)fb_w / 2.0;
+    cur_h = (double)fb_h / 2.0;
+    const double W = cur_w, H = cur_h;
+    float a[6 * MB_INST];
+    int n;
+    double xs[3] = {10.0, 10.25, 10.0};
+    int hits[3], blurs[3];
+    glass_forget(); canvas_lost();
+    for (int k = 0; k < 3; k++) {
+      double x = xs[k];
+      n = 0;
+      rect_at(a + n++ * MB_INST, x, 0, W, H, 0, 0.97, 0.97, 0.98, 0, W, H);
+      rect_at(a + n++ * MB_INST, x + 20, 10, 50, 12, 0, 0.1, 0.2, 0.6, 0, W, H);
+      rect_at(a + n++ * MB_INST, x + 30, 26, 70, 6, 0, 0.8, 0.3, 0.1, 0, W, H);
+      prog_top_at(a + n++ * MB_INST, x, W, 40, -1, W, H);
+      a[(n - 1) * MB_INST + 2] = (float)(W - 10.0);
+      for (int i = 0; i < n; i++) a[i * MB_INST + 16] = (float)x;
+      int h0 = glass_shift_hits, b0 = blurs_made;
+      if (k == 2) {
+        // (the slot made at x = 10 gone, the one at 10.25 left: what the glass come back to rest could be shown from)
+        for (int i = 0; i < MB_GLASS_SLOTS; i++)
+          if (slots[i].valid && slots[i].ginst[0] == 10.0f) slots[i].valid = 0;
+        int b;
+        CHECK(same_as_cold(a, n, &b));
+        hits[k] = glass_shift_hits - h0;
+        blurs[k] = b;
+      } else {
+        // (at 10.25, half a pixel off the grid: shown from the slot made at 10; then made anew there too, a slot of its
+        // own)
+        gl_present(a, n, 1.0, 1.0, 1.0);
+        hits[k] = glass_shift_hits - h0;
+        blurs[k] = blurs_made - b0;
+        if (k == 1) {
+          glass_shift_off = 1;
+          gl_present(a, n, 1.0, 1.0, 1.0);
+          glass_shift_off = 0;
+        }
+      }
+    }
+    // (back at 10, the slot at 10.25 alone: not shown from it, blurred anew)
+    CHECK(blurs[0] == 1 && hits[1] == 1 && blurs[1] == 0 && hits[2] == 0 && blurs[2] == 1);
+    CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+    cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
+    glass_forget(); canvas_lost();
+    if (failed == f0) printf("gles_render: shift_rest_guard ok\n");
+  }
+
+  // shift_adversarial: a page moved a fraction of a pixel (all of it but one thing in each variant) shown from the slot
+  // made where it was only where everything under its glass moved with it: a fade's start, adaptive ink's sampling
+  // point, an outer clip cut out, a turned instance's own clip, a smooth corner reaching in, a picture in perspective
+  // (kind 17) each keep it from being; the frame as drawn cold. And the floor not taken where adaptive ink after it can
+  // be inked by glass before it.
+  {
+    int f0 = failed;
+    double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
+    cur_scale = 2.0;
+    cur_w = (double)fb_w / 2.0;
+    cur_h = (double)fb_h / 2.0;
+    const double W = cur_w, H = cur_h;
+    float a[8 * MB_INST];
+    for (int v = 0; v < SHV_N; v++) {
+      glass_forget(); canvas_lost();
+      int n = shift_variant_scene(a, 10.0, 4.0, v, W, H);
+      gl_present(a, n, 1.0, 1.0, 1.0);
+      n = shift_variant_scene(a, 10.25, 4.5, v, W, H);
+      int h0 = glass_shift_hits, b;
+      int same = same_as_cold(a, n, &b);
+      int hits = glass_shift_hits - h0;
+      if (v == SHV_NONE) {
+        CHECK(hits == 1 && b == 0);
+      } else {
+        CHECK(hits == 0 && b == 1);
+        CHECK(same);
+      }
+      if (failed != f0) fprintf(stderr, "gles_render_test: shift_adversarial variant %d hits=%d blurs=%d\n", v, hits, b);
+    }
+    // (glass, then the floor, then adaptive ink, then glass: what is under the floor changed, both blurred anew)
+    {
+      int n = 0;
+      rect_at(a + n++ * MB_INST, 10, 4, 60, 30, 0, 0.9, 0.1, 0.1, 0, W, H);
+      liquid_at(a + n++ * MB_INST, 20, 6, 60, 24, 12, -1, W, H, 0);
+      rect_at(a + n++ * MB_INST, 0, 0, W, H, 0, 0.97, 0.97, 0.98, 0, W, H);
+      rect_at(a + n * MB_INST, 30, 12, 16, 16, 7, 0.10, 0.10, 0.12, 0, W, H);
+      a[n * MB_INST + 6] = 9.0f;
+      a[n * MB_INST + 14] = 16.0f;
+      a[n * MB_INST + 15] = 16.0f;
+      a[n * MB_INST + 21] = 38.0f;
+      a[n * MB_INST + 22] = 20.0f;
+      a[n * MB_INST + 23] = -(8.0f * 4096.0f + 8.0f);
+      n++;
+      prog_top_at(a + n++ * MB_INST, 0, W, 40, -2, W, H);
+      glass_forget(); canvas_lost();
+      gl_present(a, n, 1.0, 1.0, 1.0);
+      a[9] = 0.7f;
+      int b;
+      CHECK(same_as_cold(a, n, &b) && b == 2);
+    }
+    CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+    cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
+    glass_forget(); canvas_lost();
+    if (failed == f0) printf("gles_render: shift_adversarial ok\n");
+  }
+
+  // nav_exit_slide_profile: a chat leaving (351 x 805 pt; @3x in the long run, GLES_CHAT_PROFILE=1; @1x in CI): the root
+  // page at rest, the chat at rest (each glass blurred once and kept), then 12 frames of the chat sliding out to the
+  // right over the root page coming in (nav_exit_scene: each page's ground opaque, the root page cut to the strip it
+  // shows, dimmed). Drawn from the same start with glass_shift_off and with each glass_shift_mode, pages put where the
+  // slide has them and put on whole pixels (as the device's): printed, each slide frame's blurs, captures shown moved and
+  // target resolves; and how frames with captures shown moved differ from those blurred anew. Locked: whole pixels
+  // (MB_SHIFT_TEXELS) the chat's top bar not blurred again, every frame as blurred anew but where a capture's edge moved
+  // (by 1 at most, llvmpipe's 8-bit blends), fractions of pixels not taken by it; any move (MB_SHIFT_ANY, the default)
+  // under half the blurs and fewer target resolves, its error printed; the root page at rest again on whole pixels after
+  // the slide shown from no slot moved, as blurred anew to the byte.
+  {
+    int f0 = failed;
+    double profile_t0 = now_ms();
+    int long_run = getenv("GLES_CHAT_PROFILE") != NULL;
+    const double SC = long_run ? 3.0 : 1.0;
+    const int PW = (int)(CHAT_W * SC + 0.5), PH = (int)(CHAT_H * SC + 0.5);
+    int save_fb_w = fb_w, save_fb_h = fb_h, save_off = offscreen;
+    double save_w = cur_w, save_h = cur_h, save_sc = cur_scale;
+    GLuint save_target = target_fb;
+    GLuint own_tex = 0, own_fb = 0;
+    glGenTextures(1, &own_tex);
+    glBindTexture(GL_TEXTURE_2D, own_tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, PW, PH);
+    glGenFramebuffers(1, &own_fb);
+    glBindFramebuffer(GL_FRAMEBUFFER, own_fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, own_tex, 0);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    size_t bytes = (size_t)PW * PH * 4;
+    unsigned char *anew[NAV_FRAMES], *anew_px[NAV_FRAMES];
+    nav_stats off, off_px, tex, tex_px, any;
+    nav_exit_run(own_fb, PW, PH, SC, -1, 0.0, anew, NULL, &off, "off");
+    nav_exit_run(own_fb, PW, PH, SC, MB_SHIFT_TEXELS, 0.0, NULL, anew, &tex, "texels");
+    nav_exit_run(own_fb, PW, PH, SC, MB_SHIFT_ANY, 0.0, NULL, anew, &any, "any");
+    nav_exit_run(own_fb, PW, PH, SC, -1, SC, anew_px, NULL, &off_px, "px_off");
+    nav_exit_run(own_fb, PW, PH, SC, MB_SHIFT_TEXELS, SC, NULL, anew_px, &tex_px, "px_texels");
+    nav_stats_print("shift_off", &off, bytes);
+    nav_stats_print("shift_texels", &tex, bytes);
+    nav_diff_print("shift_texels", &tex, bytes);
+    nav_stats_print("shift_any", &any, bytes);
+    nav_diff_print("shift_any", &any, bytes);
+    nav_stats_print("whole_px shift_off", &off_px, bytes);
+    nav_stats_print("whole_px shift_texels", &tex_px, bytes);
+    nav_diff_print("whole_px shift_texels", &tex_px, bytes);
+    // (each glass blurred once at rest: the root page's 4, the chat's 6)
+    CHECK(off.rest_blurs[0] == 4 && off.rest_blurs[1] == 6);
+    // whole pixels only (MB_SHIFT_TEXELS): fractions of a pixel never shown moved, the frames the same to the byte
+    CHECK(tex.hits == 0 && tex.all_bytes == 0 && tex.blurs == off.blurs);
+    // whole pixels: the chat's progressive blur at the top kept every frame (its back button and composer reach past its
+    // edge into the root page under it, the root page's captures stay at the window's edge as it moves, and what the
+    // spoiler at the foot blurs is cut by the window's edge as it goes: blurred anew); every pixel as blurred anew but
+    // where a capture's edge moved
+    CHECK(tex_px.hits >= NAV_SLIDE && tex_px.blurs + tex_px.hits == off_px.blurs);
+    CHECK(tex_px.mid_max <= 1);
+    // any move (the default): more kept (the root page's too), fewer target resolves; at rest again on whole pixels the
+    // root page shown from nothing a fraction of a pixel off, the frame as blurred anew to the byte
+    CHECK(any.hits > tex_px.hits && any.blurs + any.hits == off.blurs);
+    CHECK(any.blurs * 2 < off.blurs && any.resolves < off.resolves);
+    CHECK(any.end_hits == 0 && !any.end_diff && !tex.end_diff && !tex_px.end_diff);
+    for (int fi = 0; fi < NAV_FRAMES; fi++) {
+      free(anew[fi]);
+      free(anew_px[fi]);
+    }
+    CHECK(feedback_loops == 0);
+    CHECK(glGetError() == GL_NO_ERROR);
+    glass_free();
+    mb_render_trim();
+    glDeleteFramebuffers(1, &own_fb);
+    glDeleteTextures(1, &own_tex);
+    fb_w = save_fb_w; fb_h = save_fb_h; cur_w = save_w; cur_h = save_h; cur_scale = save_sc; target_fb = save_target;
+    offscreen = save_off;
+    glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+    if (failed == f0) printf("gles_render: nav_exit_slide_profile ok (%.0f ms)\n", now_ms() - profile_t0);
   }
 
   glass_free();
