@@ -8,7 +8,13 @@ import "view"
 let springs_out : Double = 1000.0
 let a_frame : Double = ui::input_step_ms
 
-fn lg_case(make : (view::View) -> Unit, dark~ : Bool = false, w~ : Double = 800.0, h~ : Double = 600.0) -> ui::Tester {
+fn lg_case(
+  make : (view::View) -> Unit,
+  dark~ : Bool = false,
+  w~ : Double = 800.0,
+  h~ : Double = 600.0,
+  finger~ : Bool = false,
+) -> ui::Tester {
   set_dark(Some(dark))
   ui::Tester::tree(
     fn(root : view::View) -> Unit {
@@ -25,7 +31,10 @@ fn lg_case(make : (view::View) -> Unit, dark~ : Bool = false, w~ : Double = 800.
     w=w,
     h=h,
     theme=ui_theme,
-    platform=0,
+    // (a finger on iOS when `finger`, else the pointer on a desktop)
+    platform=if finger { 1 } else { 0 },
+    pointing=if finger { ui::Pointing::Finger } else { ui::Pointing::Mouse },
+    native=if finger { ui::Pointing::Finger } else { ui::Pointing::Mouse },
     dark=dark,
   )
 }
