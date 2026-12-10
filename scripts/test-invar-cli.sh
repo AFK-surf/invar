@@ -1070,6 +1070,68 @@ assert not os.path.exists(os.path.join(out, '_redirects')), 'untouched stale _re
 assert not os.path.exists(os.path.join(out, 'lg_web.wasm')), 'untouched stale lg_web.wasm still removed'
 print('OK: a rewritten _headers is kept; untouched stale files are removed')
 " "$SHARED_OUT"
+  # Parallel invar web build processes targeting distinct output dirs must never clobber each
+  # other's dist-state records (regression guard for per-dir state files).
+  CONC_BASE="$TMP/concurrent-dist-out"
+  mkdir -p "$CONC_BASE"
+  CONC_PIDS=()
+  for i in 1 2 3 4; do
+    (
+      set -euo pipefail
+      d="$CONC_BASE/out_$i"
+      "$INVAR" web build --pkg "$ROOT/packages/lg_web" --out "$d" --prebuilt-wasm "$LG_WASM_OUT" --json >/dev/null
+      "$INVAR" web build --pkg "$WEB_DIR" --out "$d" --prebuilt-wasm "$MY_WEB_WASM" --json >/dev/null
+      test ! -e "$d/lg_web.wasm"
+      test ! -e "$d/_headers"
+      test -f "$d/my_web_app.wasm"
+      "$INVAR" web build --pkg "$ROOT/packages/lg_web" --out "$d" --prebuilt-wasm "$LG_WASM_OUT" --json >/dev/null
+      test ! -e "$d/my_web_app.wasm"
+      test -f "$d/lg_web.wasm"
+    ) &
+    CONC_PIDS+=($!)
+  done
+  for p in "${CONC_PIDS[@]}"; do
+    wait "$p"
+  done
+  # Isolated unit test for legacy single-file migration and deleted-dir pruning.
+  assert_py "
+import hashlib, importlib.machinery, importlib.util, json, os, shutil, sys, tempfile
+invar_path = sys.argv[1]
+loader = importlib.machinery.SourceFileLoader('invar_cli_mod', invar_path)
+spec = importlib.util.spec_from_loader('invar_cli_mod', loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+with tempfile.TemporaryDirectory() as td:
+    mod.WEB_DIST_STATE = os.path.join(td, '.invar-web-dist-state.json')
+    mod.WEB_DIST_STATE_DIR = os.path.join(td, '.invar-web-dist-state')
+    d1 = os.path.join(td, 'd1')
+    d2 = os.path.join(td, 'd2')
+    os.makedirs(d1); os.makedirs(d2)
+    old_f = os.path.join(d1, 'old.wasm')
+    new_f = os.path.join(d1, 'new.wasm')
+    keep_f = os.path.join(d2, 'app.wasm')
+    open(old_f, 'wb').write(b'old-bytes')
+    open(new_f, 'wb').write(b'new-bytes')
+    open(keep_f, 'wb').write(b'app-bytes')
+    # Seed legacy single-file state covering d1 and d2
+    with open(mod.WEB_DIST_STATE, 'w', encoding='utf-8') as f:
+        json.dump({
+            os.path.realpath(d1): {'old.wasm': hashlib.sha256(b'old-bytes').hexdigest()},
+            os.path.realpath(d2): {'app.wasm': hashlib.sha256(b'app-bytes').hexdigest()},
+        }, f)
+    removed = mod._web_dist_reconcile(d1, ['new.wasm'])
+    assert removed == ['old.wasm'], f'expected legacy old.wasm removed, got {removed}'
+    assert not os.path.exists(old_f)
+    assert os.path.isfile(mod.WEB_DIST_STATE), 'legacy kept until d2 also migrates'
+    mod._web_dist_reconcile(d2, ['app.wasm'])
+    assert not os.path.exists(mod.WEB_DIST_STATE), 'legacy removed once all existing dirs migrated'
+    d2_state = mod._web_dist_state_path(os.path.normcase(os.path.realpath(d2)))
+    assert os.path.isfile(d2_state), 'per-dir state file created for d2'
+    shutil.rmtree(d2)
+    mod._web_dist_reconcile(d1, ['new.wasm'])
+    assert not os.path.exists(d2_state), 'state file for deleted dir d2 pruned'
+print('OK: concurrent per-dir web dist state, legacy migration, and deleted-dir pruning')
+" "$INVAR"
 )
 ) > "$TMP/log_step7_8b.txt" 2>&1 &
 PID_STEP7_8B=$!
