@@ -281,6 +281,7 @@ struct View {
   EventRegistrationToken fav_tok = {};
   bool fav_watched = false;
   int media_ask_seq = 0;
+  bool unbridged = false;
   std::map<int, MediaAsk> media_asks;
   // a page's and a site's: when a person's own input last reached it (GetTickCount64, ms: a mouse button pressed down
   // on it, handed to it by mb_views_input; a key WebView2 offers as an accelerator while it has the focus), never a
@@ -1135,7 +1136,7 @@ static void finish(View *v, Req *q, const std::wstring &error) {
 
 // What waits for the page runs, once it is there.
 static void run_scripts(View *v) {
-  if (!v->there || !v->web || v->closed || v->scripts.empty()) return;
+  if (!v->there || !v->web || v->closed || v->unbridged || v->scripts.empty()) return;
   if (v->suspended) resume_view(v);
   if (v->suspended || v->suspending) return;
   std::vector<std::wstring> pending;
@@ -1400,8 +1401,8 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             return S_OK;
           }).Get(),
       &tok);
-  // (a browser's page: nothing of the app's in it: no script of the host's, no bridge, no audio hook)
-  if (v->kind != 5) {
+  // (a browser's page, or an unbridged site's: nothing of the app's in it: no host script, no bridge, no audio hook)
+  if (v->kind != 5 && !(v->kind == 3 && v->unbridged)) {
     v->audio_tok = new_audio_token();
     static const char kAudioHook[] = MB_WEB_AUDIO_HOOK_JS;
     std::wstring init_js = L"window.mbuiHost={post:function(t){window.chrome.webview.postMessage(String(t))}};";
@@ -1416,7 +1417,8 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
           [vid](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *a) -> HRESULT {
             View *v = find(vid);
             LPWSTR text = NULL;
-            bool got = v && !v->closed && v->kind != 5 && SUCCEEDED(a->TryGetWebMessageAsString(&text)) && text;
+            bool got = v && !v->closed && v->kind != 5 && !(v->kind == 3 && v->unbridged) &&
+                       SUCCEEDED(a->TryGetWebMessageAsString(&text)) && text;
             if (got && v->kind == 2 && wcscmp(text, kDrawn) == 0) {
               vlog("view %d: page drawn", v->vid);
               tell(v, 1);
@@ -1442,10 +1444,18 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             return S_OK;
           }).Get(),
       &tok);
-  // (a browser's requests are the web's: none of them the app's to answer)
+  // (a browser's requests are the web's: none of them the app's to answer; for sites/pages use ICoreWebView2_22's
+  // request-source-kinds filter so sandboxed/opaque-origin iframes and workers are intercepted too)
   if (v->kind != 5) {
     std::wstring filter = std::wstring(v->kind == 3 ? kSite : kPage) + L"/*";
-    v->web->AddWebResourceRequestedFilter(filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+    ComPtr<ICoreWebView2_22> w22;
+    if (SUCCEEDED(v->web.As(&w22)) && w22) {
+      w22->AddWebResourceRequestedFilterWithRequestSourceKinds(
+          filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+          COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL);
+    } else {
+      v->web->AddWebResourceRequestedFilter(filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+    }
   }
   v->web->add_WebResourceRequested(
       Callback<ICoreWebView2WebResourceRequestedEventHandler>(
@@ -2393,16 +2403,18 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     return v->vid;
   }
   if (kind != 2 && kind != 3 && kind != 5) return 0;
-  // (a site's start, and its settings past a line break: ui's NativeView::site, `media_ask` alone, read whole or
-  // refused: browser_settings.h's mb_site_settings)
+  // (a site's start, and its settings past a line break: ui's NativeView::site, `media_ask` / `bridged`, read whole or
+  // refused: browser_settings.h's mb_site_settings_opts)
   std::wstring site_start = kind == 3 ? wstr(arg) : std::wstring();
   int site_media_ask = 0;
+  int site_bridged = 1;
   size_t snl = site_start.find(L'\n');
   if (snl != std::wstring::npos) {
     std::string json = utf8(site_start.c_str() + snl + 1, (int)(site_start.size() - snl - 1));
     site_start.resize(snl);
     if (json.find('\0') != std::string::npos || site_start.find(L'\r') != std::wstring::npos ||
-        site_start.find(L'\0') != std::wstring::npos || !mb_site_settings(json.c_str(), &site_media_ask)) {
+        site_start.find(L'\0') != std::wstring::npos ||
+        !mb_site_settings_opts(json.c_str(), &site_media_ask, &site_bridged)) {
       vlog("view: site refused its settings");
       return 0;
     }
@@ -2460,6 +2472,7 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   } else {
     v->start = site_start;
     v->opts.media_ask = site_media_ask;
+    v->unbridged = !site_bridged;
     if (v->start.empty()) v->start = L"/";
     vlog("view %d: open site at %s", v->vid, utf8(v->start.c_str()).c_str());
   }
@@ -4155,7 +4168,7 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
   }
   if (!v || v->kind < 2) return;
   // (a browser's page runs nothing of the app's)
-  if (what == 1 && v->kind == 5) {
+  if (what == 1 && (v->kind == 5 || v->unbridged)) {
     vlog("view %d: browser refused a script", vid);
     return;
   }

@@ -482,6 +482,7 @@ public final class NativeViews {
          * pending ones awaiting view_tell 10, each with what it may be granted.
          */
         boolean mediaAsk;
+        boolean unbridged;
         final java.util.HashMap<Integer, android.webkit.PermissionRequest> mediaAsks = new java.util.HashMap<>();
         final java.util.HashMap<Integer, String[]> mediaAskRes = new java.util.HashMap<>();
         int mediaAskSeq;
@@ -626,15 +627,16 @@ public final class NativeViews {
         }
 
         void runScripts() {
-            if (!there || web == null || closed) return;
+            if (!there || web == null || closed || unbridged) return;
             for (String js : scripts) web.evaluateJavascript(js, null);
             scripts.clear();
         }
 
         /** A script the app sent: run in the page there, or kept until it is (any thread). */
         void script(String js) {
+            if (unbridged) return;
             Host.main.post(() -> {
-                if (closed) return;
+                if (closed || unbridged) return;
                 scripts.add(js);
                 runScripts();
             });
@@ -924,14 +926,14 @@ public final class NativeViews {
             }
             arg = arg.substring(0, nl);
         }
-        // a site's settings past its start and a line break (ui's NativeView::site: `media_ask` alone, read whole or
-        // refused as the other hosts read it: BrowserSettings.siteMediaAsk)
-        int siteMediaAsk = 0;
+        // a site's settings past its start and a line break (ui's NativeView::site: `media_ask` / `bridged`, read whole
+        // or refused as the other hosts read it: BrowserSettings.siteSettings)
+        int siteFlags = 0;
         if (kind == 3 && arg != null && arg.indexOf('\n') >= 0) {
             int nl = arg.indexOf('\n');
-            siteMediaAsk = BrowserSettings.siteMediaAsk(arg.substring(nl + 1));
+            siteFlags = BrowserSettings.siteSettings(arg.substring(nl + 1));
             arg = arg.substring(0, nl);
-            if (siteMediaAsk < 0 || arg.indexOf('\r') >= 0 || arg.indexOf('\0') >= 0) {
+            if (siteFlags < 0 || arg.indexOf('\r') >= 0 || arg.indexOf('\0') >= 0) {
                 Host.log("view: site refused its settings");
                 return 0;
             }
@@ -945,7 +947,10 @@ public final class NativeViews {
         // a stream's picture on a layer of its own under the canvas (kind 4, `arg` the stream's id): StreamLayer's
         if (kind == 4) return StreamLayer.open(id, arg) ? id : 0;
         NView v = kind == 1 ? new Video(id, arg) : kind == 2 ? new Page(id, arg) : kind == 5 ? new Browser(id, arg, bs) : new Site(id, arg);
-        if (kind == 3) v.mediaAsk = siteMediaAsk == 1;
+        if (kind == 3) {
+            v.mediaAsk = (siteFlags & 1) != 0;
+            v.unbridged = (siteFlags & 2) != 0;
+        }
         // (its picture's SurfaceTexture made here, before the view is: attached to the GL context as it is first latched)
         v.picture = new Picture(id);
         v.picture.make();
@@ -1541,8 +1546,8 @@ public final class NativeViews {
                 if (v.clip != null && v.clip.getParent() != null) v.clip.bringToFront();
             });
         } else if (what == 1) {
-            // (a browser's page runs nothing of the app's)
-            if (v instanceof Browser) Host.log("view " + id + ": browser refused a script");
+            // (a browser's page or an unbridged site runs nothing of the app's)
+            if (v instanceof Browser || v.unbridged) Host.log("view " + id + ": refused a script");
             else v.script(text);
         } else if (what == 2) {
             String[] p = text.split(" ");
@@ -3253,7 +3258,7 @@ public final class NativeViews {
             // (all of its page drawn, as a page's: its picture is moved by the canvas)
             st.setOffscreenPreRaster(true);
             CookieManager.getInstance().setAcceptCookie(true);
-            bridge(web);
+            if (!unbridged) bridge(web);
             web.setWebChromeClient(new WebChromeClient() {
                 @Override
                 public boolean onJsAlert(WebView view, String url, String message, android.webkit.JsResult result) {

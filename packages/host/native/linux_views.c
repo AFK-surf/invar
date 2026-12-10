@@ -478,6 +478,7 @@ typedef struct View {
   // the links hovered told to the app, its background); what it was last asked to find (NULL none) and the link last
   // told as hovered (NULL none)
   mb_browser_opts opts;
+  int unbridged;
   char *find;
   char *hovered;
   GtkWidget *web;  // WebKitWebView
@@ -826,7 +827,7 @@ static void req_free(Req *q) {
 
 // What waits for the page runs, once it is there.
 static void run_scripts(View *v) {
-  if (!v->there || !v->web) return;
+  if (!v->there || !v->web || v->unbridged) return;
   for (guint i = 0; i < v->scripts->len; i++)
     wk.webkit_web_view_evaluate_javascript(v->web, g_ptr_array_index(v->scripts, i), -1, NULL, NULL, NULL, NULL, NULL);
   g_ptr_array_set_size(v->scripts, 0);
@@ -2533,8 +2534,8 @@ static char *browser_arg(View *v, char *arg) {
 
 static void make_web(View *v) {
   void *ucm = wk.webkit_user_content_manager_new();
-  // (a browser's page: nothing of the app's in it: no script of the host's, no message handler, no audio hook)
-  if (v->kind != 5) {
+  // (a browser's page, or an unbridged site's: nothing of the app's in it: no host script, no message handler, no audio hook)
+  if (v->kind != 5 && !(v->kind == 3 && v->unbridged)) {
     void *host_script = wk.webkit_user_script_new(
         "window.mbuiHost={post:function(t){window.webkit.messageHandlers.mbui.postMessage(String(t))}};", WK_TOP_FRAME,
         WK_AT_DOCUMENT_START, NULL, NULL);
@@ -2633,14 +2634,15 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
         vlog("view: %s refused its settings", kind == 3 ? "site" : "browser");
         return 0;
       }
-  // (a site's start, and its settings past a line break, ui's NativeView::site: `media_ask` alone, read whole or
-  // refused: browser_settings.h's mb_site_settings)
+  // (a site's start, and its settings past a line break, ui's NativeView::site: `media_ask` / `bridged`, read whole or
+  // refused: browser_settings.h's mb_site_settings_opts)
   char *site_start = kind == 3 ? utf8(arg) : NULL;
   int site_media_ask = 0;
+  int site_bridged = 1;
   char *snl = site_start ? strchr(site_start, '\n') : NULL;
   if (snl) {
     *snl = 0;
-    if (strchr(site_start, '\r') || !mb_site_settings(snl + 1, &site_media_ask)) {
+    if (strchr(site_start, '\r') || !mb_site_settings_opts(snl + 1, &site_media_ask, &site_bridged)) {
       vlog("view: site refused its settings");
       g_free(site_start);
       return 0;
@@ -2673,6 +2675,7 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   } else {
     v->start = site_start;
     v->opts.media_ask = site_media_ask;
+    v->unbridged = !site_bridged;
     if (!v->start || !*v->start) g_free(v->start), v->start = g_strdup("/");
     vlog("view %d: open site at %s", v->vid, v->start);
   }
@@ -2904,7 +2907,7 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
     return;
   }
   // (a browser's page runs nothing of the app's)
-  if (what == 1 && v->kind == 5) {
+  if (what == 1 && (v->kind == 5 || v->unbridged)) {
     vlog("view %d: browser refused a script", vid);
     return;
   }

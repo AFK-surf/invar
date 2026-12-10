@@ -505,20 +505,24 @@ int main(void) {
     CHECK(jq == "\"a\\\"b\\\\c\\n\"");
   }
 #endif
-  // a site's settings (view_open kind 3): `media_ask` true or false alone, read whole or refused
+  // a site's settings (view_open kind 3): `media_ask` / `bridged` true or false, read whole or refused
   {
-    int ma = -1;
+    int ma = -1, br = -1;
     CHECK(mb_site_settings("{\"media_ask\":true}", &ma) && ma == 1);
     CHECK(mb_site_settings(" {\"media_ask\":false} ", &ma) && ma == 0);
     CHECK(mb_site_settings("{}", &ma) && ma == 0);
-    const char *bad[] = {"{\"media_ask\":1}", "{\"media_ask\":\"true\"}", "{\"media_ask\":true,\"x\":1}",
-                         "{\"partition\":\"a\"}", "[true]", "{\"media_ask\":true}x", "{bad", "", "null",
-                         "{\"media_ask\":true}\n{}", NULL};
+    CHECK(mb_site_settings_opts("{}", &ma, &br) && ma == 0 && br == 1);
+    CHECK(mb_site_settings_opts("{\"bridged\":false}", &ma, &br) && ma == 0 && br == 0);
+    CHECK(mb_site_settings_opts("{\"bridged\":true}", &ma, &br) && ma == 0 && br == 1);
+    CHECK(mb_site_settings_opts("{\"media_ask\":true,\"bridged\":false}", &ma, &br) && ma == 1 && br == 0);
+    const char *bad[] = {"{\"media_ask\":1}", "{\"media_ask\":\"true\"}", "{\"bridged\":0}", "{\"bridged\":\"false\"}",
+                         "{\"media_ask\":true,\"x\":1}", "{\"partition\":\"a\"}", "[true]", "{\"media_ask\":true}x",
+                         "{bad", "", "null", "{\"media_ask\":true}\n{}", NULL};
     for (int i = 0; bad[i]; i++) {
-      ma = -1;
-      CHECK(!mb_site_settings(bad[i], &ma) && ma == 0);
+      ma = -1, br = -1;
+      CHECK(!mb_site_settings_opts(bad[i], &ma, &br) && ma == 0 && br == 1);
     }
-    CHECK(!mb_site_settings(NULL, &ma) && ma == 0);
+    CHECK(!mb_site_settings_opts(NULL, &ma, &br) && ma == 0 && br == 1);
   }
   if (failed) return 1;
   printf("browser_settings_test: ok\n");

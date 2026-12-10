@@ -68,14 +68,19 @@ public final class BrowserSettingsTest {
         expect("colour empty", BrowserSettings.colour(new BrowserSettings.Num("")), -1L);
         expect("colour sign", BrowserSettings.colour(new BrowserSettings.Num("-1")), -1L);
         expect("colour not a number", BrowserSettings.colour("12"), -1L);
-        // a site's settings (kind 3): `media_ask` true or false alone, as browser_settings.h's mb_site_settings
+        // a site's settings (kind 3): `media_ask` / `bridged` true or false, as browser_settings.h's mb_site_settings_opts
         expect("site media_ask true", BrowserSettings.siteMediaAsk("{\"media_ask\":true}"), 1);
         expect("site media_ask false", BrowserSettings.siteMediaAsk(" {\"media_ask\":false} "), 0);
         expect("site empty", BrowserSettings.siteMediaAsk("{}"), 0);
-        for (String bad : new String[] {"{\"media_ask\":1}", "{\"media_ask\":\"true\"}", "{\"media_ask\":true,\"x\":1}",
-                "{\"partition\":\"a\"}", "[true]", "{\"media_ask\":true}x", "{bad", "", "null", "{\"media_ask\":true}\n{}"})
-            expect("site refused: " + bad.replace("\n", "\\n"), BrowserSettings.siteMediaAsk(bad), -1);
-        expect("site null refused", BrowserSettings.siteMediaAsk(null), -1);
+        expect("site settings default", BrowserSettings.siteSettings("{}"), 0);
+        expect("site settings unbridged", BrowserSettings.siteSettings("{\"bridged\":false}"), 2);
+        expect("site settings bridged true", BrowserSettings.siteSettings("{\"bridged\":true}"), 0);
+        expect("site settings both", BrowserSettings.siteSettings("{\"media_ask\":true,\"bridged\":false}"), 3);
+        for (String bad : new String[] {"{\"media_ask\":1}", "{\"media_ask\":\"true\"}", "{\"bridged\":0}",
+                "{\"bridged\":\"false\"}", "{\"media_ask\":true,\"x\":1}", "{\"partition\":\"a\"}", "[true]",
+                "{\"media_ask\":true}x", "{bad", "", "null", "{\"media_ask\":true}\n{}"})
+            expect("site refused: " + bad.replace("\n", "\\n"), BrowserSettings.siteSettings(bad), -1);
+        expect("site null refused", BrowserSettings.siteSettings(null), -1);
         if (failures > 0) {
             System.err.println("BrowserSettingsTest: " + failures + " failed");
             System.exit(1);

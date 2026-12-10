@@ -138,14 +138,37 @@ test "site media: a host refuses settings other than media_ask" {
   let t = Tester::tree(fn(_root : view::View) { () })
   t.frame()
   debug_assert(h_view_open(3, "/\n{\"media_ask\":1}") == 0, "not a boolean")
+  debug_assert(h_view_open(3, "/\n{\"bridged\":0}") == 0, "bridged not a boolean")
   debug_assert(h_view_open(3, "/\n{\"media_ask\":true,\"x\":1}") == 0, "unknown field")
   debug_assert(h_view_open(3, "/\n[true]") == 0, "not an object")
   debug_assert(h_view_open(3, "/\n{bad") == 0, "not JSON")
   debug_assert(h_view_open(3, "/\n{\t\"media_ask\":true}") == 0, "a control character")
   debug_assert(h_view_open(3, "/\n{\"media_ask\":true}\r") == 0, "a carriage return")
   let ok = h_view_open(3, "/\n{\"media_ask\":false}")
-  debug_assert(ok > 0 && !t.site_media_ask_enabled(ok), "false: none asked")
+  debug_assert(ok > 0 && !t.site_media_ask_enabled(ok) && t.site_bridged(ok), "false: none asked, bridged default")
   h_view_close(ok)
+  let ub = h_view_open(3, "/\n{\"bridged\":false}")
+  debug_assert(ub > 0 && !t.site_bridged(ub) && !t.site_media_ask_enabled(ub), "unbridged opened")
+  h_view_tell(ub, 1, "window.__nope=1")
+  debug_assert(t.view_scripts(ub).length() == 0, "host refuses script on unbridged site")
+  h_view_close(ub)
+}
+
+test "site unbridged: bridged=false disables host bridge, ignores said, and refuses script" {
+  let heard : Array[String] = []
+  let (t, v) = open_site_view(fn() {
+    NativeView::site("/", site_serve_none, said=fn(w) { heard.push(w) }, bridged=false)
+  })
+  let id = v.id()
+  debug_assert(id > 0 && v.here() && !t.site_bridged(id), "opened unbridged")
+  v.script("window.mbuiHost && mbuiHost.post('x')")
+  t.frame()
+  debug_assert(t.view_scripts(id).length() == 0, "ui ignores script on unbridged site")
+  t.site_host_says(id, "{\"said\":\"leaked\"}")
+  t.frame()
+  debug_assert(heard.length() == 0, "said callback ignored on unbridged site")
+  v.close()
+  t.frame()
 }
 
 test "site said: input_age_ms is the host's word of a person's input, read within said" {
