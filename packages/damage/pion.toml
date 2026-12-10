@@ -4,6 +4,7 @@ version = "0.1.0"
 
 license = "MIT"
 [dependencies]
+paint = { path = "../paint" }
 halt = { path = "../halt" }
 
 [render_thread]

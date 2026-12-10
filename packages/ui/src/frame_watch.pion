@@ -1220,6 +1220,8 @@ fn frame_draw_pass(
     "a list scrolled without changing its rows"
   } else if paint_told != "" {
     paint_told
+  } else if list_clip_changed(t) {
+    "a nested rounded clip changed its outer curve"
   } else if paint.is_stale() {
     if paint_clock_at.v != "" {
       "the clock read as it was painted at \{said_clock(paint_clock_at.v, paint_clock_who.v)}"

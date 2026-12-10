@@ -1410,6 +1410,10 @@ pub fn View::morph_overlay(
     Some(gf) => {
       let n = tree.nodes[at]
       if n.live && n.gen == gen {
+        if tree.position_grounds.get(at) != Some(gen) {
+          tree.position_grounds.set(at, gen)
+          tree.position_ground_index = None
+        }
         slot.ground_drawn_fn = Some(gf)
         n.recompute_morph_overlays()
         tree.place_marked_at(at)
@@ -1459,6 +1463,11 @@ pub fn View::morph_overlay(
       }
       n.recompute_morph_overlays()
       tree.place_marked_at(at)
+    }
+    if ground_drawn_fn is Some(_) && tree.position_grounds.get(at) is Some(g) && g == gen &&
+    (!n.live || n.gen != gen || n.motion.overlay_ground_drawn_fn is None) {
+      tree.position_grounds.remove(at)
+      tree.position_ground_index = None
     }
   }
   unown_ref.v = Some(self.owns_while(cleanup))

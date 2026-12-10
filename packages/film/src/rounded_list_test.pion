@@ -1,0 +1,161 @@
+import "hostapi"
+import "ui"
+import "view"
+
+test "rounded viewport renders the same pixels with retained and flat rows" {
+  if !is_supported() { return }
+  // Vary the number of viewport masks, local clip order, and sticky or
+  // position-dependent descendants along the same drag and glide.
+  for scenario in 0..<15 {
+    let square_pair = scenario == 12 || scenario == 13
+    let square_parent = scenario == 14
+    let nested = (scenario >= 2 && scenario <= 5) || square_pair
+    let square_child = (scenario >= 6 && scenario <= 8) || square_pair
+    let sticky = scenario == 8 || scenario == 11 || scenario == 13
+    let position_clip = scenario == 9
+    let position_leaf = scenario == 10 || scenario == 11
+    let dynamic_corners = scenario == 4
+    let cut_across = scenario == 5 || scenario == 7 || scenario == 8
+    let row_height = if scenario == 1 { 160.0 } else { 40.0 }
+    let paths : Array[String] = []
+    let flat_steps = ui::ref_new(0)
+    let counts : Array[Int] = []
+    for mode in 0..<2 {
+      film_check(init_offscreen(200.0, 160.0, 2.0), "offscreen renderer")
+      let scroll = view::Scroll::list()
+      let last = ui::ref_new(FixedArray::make(0, 0.0f))
+      let t = ui::Tester::tree(fn(root : view::View) {
+        root.box(fn(outer : view::View) {
+          outer.width(200.0).height(160.0)
+          if nested { outer.clips(true).radius(38.0) |> ignore }
+          outer.box(fn(p : view::View) {
+            p.width(200.0).height(160.0).clips(true)
+            if scenario != 0 && (!sticky || square_pair) { p.corners((26.0, 12.0, 16.0, 24.0)) |> ignore }
+            if nested { p.over_xy(4.0, 3.0).width(192.0).height(154.0) |> ignore }
+            p.scrolls_window(scroll, fn() { [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] }, est=row_height, follows=fn() { false }, fn(row : view::View, i : Int) {
+              row.height(row_height).ground(if i % 2 == 0 { 0x2288AAFFL } else { 0xBB4411FFL })
+              if sticky && !position_leaf {
+                row.box(fn(mark : view::View) { mark.over_xy(75.0, 0.0).width(8.0).height(row_height).sticky(Some(0.0)).ground(0x777777FFL) |> ignore }) |> ignore
+              }
+              for side in 0..<2 {
+                row.box(fn(avatar : view::View) {
+                  avatar.over_xy(if side == 0 { 3.0 } else { 161.0 }, 2.0).width(36.0).height(36.0)
+                  if position_clip || position_leaf {
+                    avatar.morph_overlay(ground_drawn_fn=fn(_, py, _, _) {
+                      let radius = if py < (if position_clip { 0.0 } else { 30.0 }) { 0.0 } else { 16.0 }
+                      view::GroundShape::{ ..view::ground_as_laid, corners: Some((radius, radius, radius, radius)) }
+                    }) |> ignore
+                  }
+                  if position_leaf {
+                    avatar.ground(0xEEEEDDFFL)
+                    if sticky { avatar.sticky(Some(3.5)) |> ignore }
+                    return
+                  }
+                  avatar.clips(true)
+                  if dynamic_corners {
+                    avatar.ground_drawn(view::GroundShape::{ ..view::ground_as_laid, corners: Some((15.0, 15.0, 15.0, 15.0)) }) |> ignore
+                  } else if !square_pair && !square_parent { avatar.radius(15.0) |> ignore }
+                  if cut_across { avatar.cut_across(Some((2.0, 33.0))) |> ignore }
+                  avatar.box(fn(tile : view::View) {
+                    tile.fill()
+                    if scenario != 1 && scenario != 3 {
+                      tile.over_xy(2.0, 3.0).width(33.0).height(30.0).clips(true)
+                      if dynamic_corners {
+                        tile.ground_drawn(view::GroundShape::{ ..view::ground_as_laid, corners: Some((9.0, 9.0, 9.0, 9.0)) }) |> ignore
+                      } else if !square_child { tile.radius(if square_parent { 11.0 } else { 9.0 }) |> ignore }
+                    }
+                    tile.box(fn(fill : view::View) { fill.fill().ground(0xEEEEDDFFL) |> ignore }) |> ignore
+                  }) |> ignore
+                }) |> ignore
+              }
+            }) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }, w=200.0, h=160.0, scale=2.0, platform=2, corners_held=false, begun=fn() {
+        patch_native_text_and_images(hostapi::host())
+        let h = hostapi::host()
+        h.groups_here = fn() { mode == 1 }
+        let present = h.present
+        h.present = fn(buf, n, r, g, b) {
+          let copy = FixedArray::make(n * 60, 0.0f)
+          buf.blit_to(copy, len=n * 60)
+          last.v = copy
+          present(buf, n, r, g, b)
+        }
+      })
+      t.check_looks(false)
+      let mut steps = 0
+      let capture = fn(label : String) {
+        let buf = last.v
+        let n = buf.length() / 60
+        film_check(n > 0, "received a frame")
+        let mut group = false
+        let mut j = 0
+        while j < n {
+          if buf[j * 60 + 5] == 13.0f {
+            if buf[j * 60 + 18] > buf[j * 60 + 16] { group = true }
+            j += buf[j * 60 + 14].to_int()
+          } else { j += 1 }
+        }
+        if mode == 0 || scenario <= 1 {
+          film_check(group == (mode == 1), "viewport header at \{scenario}/\{label}")
+        } else if !group {
+          flat_steps.v += 1
+        }
+        if scenario == 1 && mode == 1 && steps >= 4 {
+          film_check(t.painted_why() == "" && t.built_why() == "", "gesture frame \{label} repainted: \{t.painted_why()} \{t.built_why()}")
+        }
+        let path = "/tmp/invar_round_\{process_id()}_\{scenario}_\{mode}_\{label}.png"
+        film_check(save_snapshot_inst(buf, n, 0.0, 0.0, 0.0, path), "draw grouped or flat frame")
+        paths.push(path)
+        steps += 1
+      }
+      let offsets = if square_pair || square_parent { [0.0, 0.25, 1.25, 5.75, 15.2, 21.9, 39.5] } else if position_leaf { [4.0, 10.0, 25.0, 45.0] } else { [0.0, 8.0, 17.0, 39.5] }
+      for offset in offsets {
+        scroll.put(offset)
+        t.frame_at(t.time() + 16.0)
+        capture(offset.to_string())
+      }
+      t.touch(0, 80.0, 112.0)
+      for i in 1..<5 {
+        t.advance(12.0)
+        t.touch(1, 80.0, 112.0 - i.to_double() * 6.0)
+        t.frame_at(t.time() + 1.0)
+        capture("drag" + i.to_string())
+      }
+      t.advance(8.0)
+      t.touch(2, 80.0, 84.0)
+      guard scroll.glides_till() is Some(end) else { panic("expected a fling") }
+      let interval = if scenario == 1 { 8.0 } else { 16.0 }
+      while t.time() < end {
+        t.frame_at(t.time() + interval)
+        capture("fling" + steps.to_string())
+      }
+      counts.push(steps)
+      dispose_keeping_atlas(t, 2.0)
+    }
+    film_check(counts[0] == counts[1] && counts[0] > 8, "matched drag and glide frames")
+    if scenario == 1 { film_check(counts[0] - 8 >= 27, "compared at least 27 glide frames") }
+    if scenario == 2 { film_check(flat_steps.v > 0 && flat_steps.v < counts[1], "representable frames grouped and ambiguous frames painted") }
+    let first = decode_png_rgba(paths[0], 400, 320)
+    let moving = decode_png_rgba(paths[3], 400, 320)
+    let mut moved = false
+    for j in 0..<first.length() {
+      if first[j] != moving[j] {
+        moved = true
+        break
+      }
+    }
+    film_check(first.length() == 400 * 320 * 4 && moved, "scrolling changed the native image")
+    for i in 0..<counts[0] {
+      let flat = decode_png_rgba(paths[i], 400, 320)
+      let grouped = decode_png_rgba(paths[i + counts[0]], 400, 320)
+      let mut different = 0
+      for j in 0..<flat.length() {
+        if flat[j] != grouped[j] { different += 1 }
+      }
+      film_check(different == 0, "scenario=\{scenario} frame \{i} has \{different} unequal channels")
+    }
+    for name in paths { remove_file(name) |> ignore }
+  }
+}

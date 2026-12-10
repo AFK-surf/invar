@@ -2127,22 +2127,6 @@ let clip_cut_least : Double = 0.01
 
 let clip_cut_tie : Double = 1.0e-6
 
-let clip_arc_steps : Int = 8
-
-let clip_arc_cos : FixedArray[Double] = collections::fixed_array_makei(clip_arc_steps + 1, fn(i) {
-  dmath::cos(half_pi * i.to_double() / clip_arc_steps.to_double())
-})
-
-let clip_arc_sin : FixedArray[Double] = collections::fixed_array_makei(clip_arc_steps + 1, fn(i) {
-  dmath::sin(half_pi * i.to_double() / clip_arc_steps.to_double())
-})
-
-let clip_arc_e : signals::Ref[Double] = signals::ref_new(-1.0)
-
-let clip_arc_cos_e : FixedArray[Double] = FixedArray::make(clip_arc_steps + 1, 0.0)
-
-let clip_arc_sin_e : FixedArray[Double] = FixedArray::make(clip_arc_steps + 1, 0.0)
-
 let tie_slack : Double = 1.0e-6
 
 let glyphs_carried : FixedArray[Double] = [0.0, 0.0]

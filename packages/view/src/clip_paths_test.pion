@@ -1,0 +1,131 @@
+fn nested_test_boxes(v : View, depth : Int) -> Unit {
+  if depth == 0 {
+    v.box(fn(leaf) { leaf.width(12.0).height(12.0).ground(0xCC7722FFL) |> ignore }) |> ignore
+  } else {
+    v.box(fn(child) {
+      child.width(80.0).height(80.0).clips(true).radius(12.0)
+      nested_test_boxes(child, depth - 1)
+    }) |> ignore
+  }
+}
+
+test "nested clip path construction stays within its entry budget" {
+  for depth in [31, 32, 64] {
+    let held : Array[View] = []
+    let tree = Tree::new(fn(root) {
+      held.push(root)
+      nested_test_boxes(root, depth)
+    })
+    tree.frame(120.0, 120.0, now=0.0)
+    // A live corner provider counts the clip nodes actually examined. An
+    // implementation that drops its paths only after walking all 64 will fail.
+    let mut visited = 0
+    for node in tree.nodes {
+      if node.live && node.look.clips() {
+        node.set_overlay_ground_drawn_fn(Some(fn(_, _, _, _) {
+          visited += 1
+          ground_as_laid
+        }))
+      }
+    }
+    let result = tree.nested_clip_paths(held[0].id(), false)
+    debug_assert(visited == (if depth == 31 { 31 } else { 32 }), "examined \{visited} clip nodes at depth \{depth}")
+    if depth == 31 {
+      guard result is Some(paths) else { panic("31 masks fit within the path budget") }
+      let mut entries = 0
+      for path in paths { entries += path.length() }
+      debug_assert(entries == 495, "preserve all paths below the budget")
+    } else {
+      debug_assert(result is None, "deep masks must exceed the path budget")
+    }
+    tree.dispose()
+  }
+}
+
+test "clip replay accounts for viewport masks and both local nesting orders" {
+  for kind in 0..<5 {
+    let held : Array[View] = []
+    let tree = Tree::new(fn(root) {
+      held.push(root)
+      root.box(fn(mask) {
+        mask.width(60.0).height(60.0).clips(true)
+        if kind < 3 { mask.radius(10.0) |> ignore }
+        if kind == 1 { mask.cut_across(Some((2.0, 30.0))) |> ignore }
+        mask.box(fn(child) {
+          child.width(40.0).height(40.0)
+          if kind >= 2 { child.clips(true) |> ignore }
+          if kind == 4 { child.radius(8.0) |> ignore }
+          child.box(fn(fill) { fill.fill().ground(0xCC7722FFL) |> ignore }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    })
+    tree.frame(100.0, 100.0, now=0.0)
+    for outer in [false, true] {
+      guard tree.nested_clip_paths(held[0].id(), outer) is Some(paths) else { panic("short path exceeded budget") }
+      let expected = if outer { if kind >= 2 { 2 } else { 1 } } else if kind == 0 || kind == 3 { 0 } else { 1 }
+      debug_assert(paths.length() == expected, "viewport outer=\{outer}, local case=\{kind}")
+    }
+    tree.dispose()
+  }
+}
+
+test "only active ground callbacks within the holder block translation" {
+  let views : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    views.push(root)
+    for _ in 0..<2 {
+      root.box(fn(child) { views.push(child) }) |> ignore
+    }
+  })
+  tree.frame(100.0, 100.0, now=0.0)
+  let add = fn() { views[1].morph_overlay(ground_drawn_fn=fn(_, _, _, _) { ground_as_laid }) }
+  let first = add()
+  let second = add()
+  debug_assert(tree.has_position_ground_in(views[0].id()) && tree.has_position_ground_in(views[1].id()), "holder and provider move together")
+  debug_assert(!tree.has_position_ground_in(views[2].id()), "sibling remains independent")
+  second()
+  debug_assert(tree.position_grounds_any(), "earlier provider remains active")
+  first()
+  debug_assert(!tree.position_grounds_any(), "last provider was removed")
+  tree.dispose()
+}
+
+test "position ground queries reuse one linear prefix for a full draw order" {
+  for n in [64, 128] {
+    let cells : Array[View] = []
+    let holders : Array[View] = []
+    let tree = Tree::new(fn(root) {
+      holders.push(root)
+      for side in 0..<2 {
+        root.box(fn(holder) {
+          holders.push(holder)
+          for _ in 0..<n {
+            holder.box(fn(cell) {
+              cells.push(cell)
+              if side == 0 {
+                cell.morph_overlay(ground_drawn_fn=fn(_, _, _, _) { ground_as_laid }) |> ignore
+              }
+            }) |> ignore
+          }
+        }) |> ignore
+      }
+    })
+    tree.frame(300.0, 300.0, now=0.0)
+    debug_assert(tree.has_position_ground_in(holders[1].id()), "provider subtree")
+    guard tree.position_ground_index is Some(first) else { panic("missing index") }
+    debug_assert(first.prefix.length() == tree.order.length() + 1 && first.prefix[tree.order.length()] == n, "one entry per painted node")
+    for i in 0..<cells.length() {
+      debug_assert(tree.has_position_ground_in(cells[i].id()) == (i < n), "subtree membership")
+      guard tree.position_ground_index is Some(current) else { panic("dropped index") }
+      debug_assert(physical_equal(current.prefix, first.prefix), "sibling queries must reuse the same prefix")
+    }
+    // Splicing an ordinary node shifts subtree endpoints without changing the provider set.
+    holders[1].box(fn(_) { () }) |> ignore
+    debug_assert(tree.has_position_ground_in(holders[1].id()) && !tree.has_position_ground_in(holders[2].id()), "pending order uses logical ancestry")
+    tree.frame(300.0, 300.0, now=16.0)
+    debug_assert(!tree.has_position_ground_in(holders[2].id()), "sibling after splice")
+    guard tree.position_ground_index is Some(next) else { panic("missing updated index") }
+    debug_assert(next.prefix.length() == first.prefix.length() + 1, "new draw order is indexed")
+    tree.dispose()
+  }
+}

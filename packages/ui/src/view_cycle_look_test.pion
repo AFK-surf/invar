@@ -105,10 +105,16 @@ test "view cycle look sleeps outside its active window and follows its node life
 
 fn cycle_list_frames(fast : Bool) -> Array[FixedArray[Float]] {
   let s = view::Scroll::list()
+  let warm = signals::signal(false)
   let t = Tester::new(fn(_) { () }, platform=2, w=400.0, h=600.0, time=0.0)
   t.check_looks(false)
   t.set_groups(true)
   set_view_app(fn(root : view::View) {
+    // One sibling repaint after the cold frame lets static rows replay as group headers
+    // even when wheel scrolling itself stays on the zero-repaint looks path.
+    root.box(fn(w : view::View) {
+      w.over(true).width(1.0).height(1.0).ground(fn() { if warm.get() { 0x010101ffL } else { 0x020202ffL } }) |> ignore
+    }) |> ignore
     root.box(fn(col : view::View) {
       col.width(400.0).height(600.0)
       col.scrolls_window(s, fn() { collections::arr_makei(24, fn(k) { k }) }, est=48.0, follows=fn() { false }, fn(row, i) {
@@ -127,6 +133,7 @@ fn cycle_list_frames(fast : Bool) -> Array[FixedArray[Float]] {
     })
   })
   t.draw()
+  warm.set(true)
   t.frame_at(100.0)
   let groups = ride_groups_made.v
   let before = t.looks_alone()

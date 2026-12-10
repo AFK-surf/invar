@@ -74,7 +74,7 @@ test "perf92: merge_liquid_layers bounded [lo..<hi] preserves untouched prefix/s
   list_heads.clear()
   let head_ats = [2, 14, 18, 27]
   for at in head_ats {
-    list_heads.push(ListHead::{ loose: None, at: at, head: FixedArray::make(inst_size, 0.0), id: view::NodeId::{ at: at, gen: 0 }, bx: 0.0, by: 0.0, s: 1.0 })
+    list_heads.push(ListHead::{ clip_check: None, loose: None, at: at, head: FixedArray::make(inst_size, 0.0), id: view::NodeId::{ at: at, gen: 0 }, bx: 0.0, by: 0.0, s: 1.0 })
   }
   c.merge_liquid_layers(0, [u92_slot(1, 12, 13, 12, 15, 10.0), u92_slot(2, 16, 17, 16, 19, 64.0)])
   let remapped_ride_spans = ride_spans.copy()

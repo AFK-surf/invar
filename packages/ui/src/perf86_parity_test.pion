@@ -17,7 +17,7 @@ fn u86_make_ride_kept(
   moves_union : Int,
 ) -> RideKept {
   RideKept::{
-    rev: 1,
+    inner_scrolls: [], rev: 1,
     x: 0.0,
     y: 0.0,
     a: 1.0,

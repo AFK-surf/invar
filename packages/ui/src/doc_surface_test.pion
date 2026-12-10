@@ -1112,7 +1112,6 @@ test "doc_surface_cmd_v_clipboard_files_and_png_paste" {
   t.dispose()
 }
 
-
 test "doc_surface_paint_cache_never_keeps_lines_the_clip_culled" {
   // A block painted while its lower lines lie past the scroller's clip (emit_text culls them) must not cache that
   // culled paint: scrolled wholly into sight, every line of it is drawn.
@@ -2310,7 +2309,7 @@ test "flat_from_and_raise_ranges_flatten_overlapping_span_and_prune_list_heads" 
       c.inst.blit_to(inst, len=inst_size, src_offset=(start + j) * inst_size, dst_offset=j * inst_size)
     }
     RideKept::{
-      rev: 0, x: 0.0, y: 0.0, a: 1.0, ux: 0.0, uy: 0.0, scale: 1.0, zoom: 1.0,
+      inner_scrolls: [], rev: 0, x: 0.0, y: 0.0, a: 1.0, ux: 0.0, uy: 0.0, scale: 1.0, zoom: 1.0,
       glyphs: 0, owned: false, clip: FixedArray::make(16, 0.0), inst: inst,
       moves: FixedArray::make(count, 0), segs: [], seg0: 0, pack: SegPack::new(),
       spots: empty_ride_spots, owners_o: [], owners_x0: [], owners_x1: [],
@@ -2336,7 +2335,7 @@ test "flat_from_and_raise_ranges_flatten_overlapping_span_and_prune_list_heads" 
   let h_trail = FixedArray::make(inst_size, 0.0f)
   h_trail[5] = 13.0f
   h_trail[14] = 2.0f
-  list_heads.push(ListHead::{ loose: None, at: 8, head: h_trail, id: view::NodeId::{ at: 3, gen: 0 }, bx: 0.0, by: 0.0, s: 1.0 })
+  list_heads.push(ListHead::{ clip_check: None, loose: None, at: 8, head: h_trail, id: view::NodeId::{ at: 3, gen: 0 }, bx: 0.0, by: 0.0, s: 1.0 })
 
   // Raise range [(4, 6)] (straddles group 9992 at [3, 7), disjoint from group 9991 at [0, 3), precedes trailing [8, 10)).
   c.raise_ranges([(4, 6)])

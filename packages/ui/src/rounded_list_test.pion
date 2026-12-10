@@ -1,0 +1,110 @@
+import "collections"
+import "view"
+import "signals"
+
+test "rounded viewport keeps the scrolling content in a host group" {
+  let tint = signals::signal(0xEEEEDDFFL)
+  let s = view::Scroll::list()
+  let t = Tester::new(fn(_c) { () }, platform=2, w=200.0, h=160.0)
+  t.set_groups(true)
+  t.check_looks(false)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(panel : view::View) {
+      panel.width(200.0).height(160.0).clips(true).radius(26.0)
+      panel.scrolls_window(s, fn() { collections::arr_makei(80, fn(k) { k }) }, est=160.0, follows=fn() { false }, fn(row : view::View, i : Int) {
+        row.height(160.0).ground(if i % 2 == 0 { 0x2288AAFFL } else { 0xBB4411FFL })
+        row.box(fn(avatar : view::View) {
+          avatar.width(36.0).height(36.0).clips(true).radius(15.0)
+          avatar.box(fn(fill : view::View) {
+            fill.fill()
+            if i == 0 { fill.ground(tint) |> ignore } else { fill.ground(0xEEEEDDFFL) |> ignore }
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t.draw()
+  t.frame_at(t.time() + 16.0)
+  debug_assert(!list_heads.is_empty(), "rounded viewport fell back to flat painting")
+  // Stay inside one mounted row band so a row entering the window cannot own a paint.
+  s.put(20.0)
+  t.frame_at(t.time() + 16.0)
+  t.frame_at(t.time() + 16.0)
+  let painted = paints_alone.v
+  let looked = t.looks_alone()
+  t.touch(0, 80.0, 112.0)
+  for i in 1..<5 {
+    t.advance(12.0)
+    t.touch(1, 80.0, 112.0 - i.to_double() * 6.0)
+    t.frame_at(t.time() + 1.0)
+    debug_assert(t.painted_why() == "" && t.built_why() == "", "drag frame repainted: \{t.painted_why()}")
+  }
+  t.advance(8.0)
+  t.touch(2, 80.0, 84.0)
+  guard s.glides_till() is Some(end) else { panic("drag must start a fling") }
+  let start = t.time()
+  let mut frames = 0
+  while t.time() + 8.0 < end {
+    t.frame_at(t.time() + 8.0)
+    debug_assert(t.painted_why() == "" && t.built_why() == "", "fling frame repainted: \{t.painted_why()}")
+    frames += 1
+    if !offsets_flat.is_empty() { panic("list returned to flat painting during fling") }
+  }
+  if !(end > start && frames > 0 && t.looks_alone() > looked && paints_alone.v == painted) {
+    panic("fling frames=\{frames}, elapsed=\{end-start}, looks=\{t.looks_alone()-looked}, paints=\{paints_alone.v-painted}")
+  }
+  t.frame_at(end + 1.0)
+  // A visual change in the same batch as a retained offset must still reach paint.
+  let before = paints_alone.v
+  tint.set(0xEE1100FFL)
+  s.put(23.0)
+  t.frame_at(t.time() + 16.0)
+  debug_assert(paints_alone.v > before || t.built_why() != "", "the changed avatar must repaint")
+  t.dispose()
+}
+
+test "rounded viewport replays a retained list containing retained row headers" {
+  let color = signals::signal(0x226688FFL)
+  let scroll = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, w=160.0, h=120.0, platform=2)
+  t.check_looks(false)
+  t.set_groups(true)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(panel : view::View) {
+      panel.width(160.0).height(120.0).radius(26.0).clips(true)
+      panel.scrolls(scroll, fn(held : view::View) {
+        for i in 0..<8 {
+          held.box(fn(row : view::View) {
+            row.width(160.0).height(40.0).shrink(0.0)
+            if i == 0 { row.ground(color) |> ignore } else { row.ground(0xBB4411FFL) |> ignore }
+            row.box(fn(dot : view::View) { dot.width(20.0).height(20.0).ground(0xFFAA11FFL) |> ignore }) |> ignore
+          }) |> ignore
+        }
+      }) |> ignore
+    }) |> ignore
+  })
+  t.draw()
+  color.set(0x441122FFL)
+  t.frame_at(t.time() + 16.0)
+  debug_assert(!list_heads.is_empty(), "expected a list header")
+  let h = list_heads[0]
+  guard ride_groups.get(h.head[12].to_int()) is Some(group) else { panic("missing retained list") }
+  debug_assert(group.heads, "expected retained row headers inside the list")
+  scroll.put(8.0)
+  t.frame_at(t.time() + 16.0)
+  debug_assert(t.painted_why() == "", "retained rows scrolled without repainting")
+  let expanded = FixedArray::make(group.out * inst_size, 0.0f)
+  h.head.blit_to(expanded, len=inst_size)
+  expanded[1] = -8.0f
+  ride_draw_out(expanded, 0)
+  debug_assert(expanded[1] == -8.0f && expanded[24] == 26.0f, "expanded row moved within the fixed viewport")
+  t.dispose()
+}
+
+test "a clip ending at the device origin is invisible across the antialias band" {
+  for scale in [1.0f, 2.0f, 3.0f] {
+    debug_assert(clip_before_pixels(0.0f, 0.0f, scale), "empty clip")
+    debug_assert(clip_before_pixels(0.0f, 1.4210855e-14f, scale), "translation residue at the origin")
+    debug_assert(!clip_before_pixels(0.0f, 0.125f / scale, scale), "first pixel is partly covered")
+  }
+}

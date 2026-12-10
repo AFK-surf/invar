@@ -227,7 +227,7 @@ fn view_handed_comes(c : Ctx) -> Unit {
 // moved to 00_init_order.pion: view_due
 
 ///|
-/// How many times what a point would hit may have changed, as the tree said it when it was last brought (Tree::hits_said):
+/// How many times what a point would hit may have changed, as the tree said it when it was last brought (Tree::hit_regions_said):
 /// past it, what a paint finds changed (view_brought).
 // kept across runs: only a count
 // moved to 00_init_order.pion: view_hits_seen
@@ -1366,7 +1366,7 @@ fn view_brought(tree : view::Tree, told? : Bool) -> Unit {
   })
   let taken = view_changes_taken(tree)
   old_place(tree)
-  let hits = tree.hits_said()
+  let hits = tree.hit_regions_said()
   let changed = drawn || taken || hits != view_hits_seen.v
   view_hits_seen.v = hits
   if !told {
@@ -2241,10 +2241,14 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (none said anywhere: nothing of it looked at, node by node)
   let reveals = tree.reveals_any()
   let sticks = tree.sticks_drawn()
+  let position_grounds = tree.position_grounds_any()
+  let draw_changes = fn(id : view::NodeId) {
+    (position_grounds && tree.has_position_ground_in(id)) || (reveals && tree.reveal_in(id, self.clock))
+  }
   // (what draws differently frame by frame as it is: revealed on its way, or holding what is held at a top as what
   // scrolls it moves; never kept and moved whole)
   let unsteady = fn(id : view::NodeId) {
-    (sticks && tree.has_sticky_in(id)) || (reveals && tree.reveal_in(id, self.clock))
+    (sticks && tree.has_sticky_in(id)) || draw_changes(id)
   }
   // what the old frame puts over all of it at its root (its layers: the overlays its views open, menus, sheets,
   // dialogs, raised to the root's end; what is built around the old views over them, a splash), over the tree, in their
@@ -2285,7 +2289,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (what a column scrolls by its offset alone (@view.Tree::scroll_off_of: a page's list's held, its bar's thumb) drawn
   // whole as one where it is placed in the column, a header moving it as the column scrolls (ListRiding): where it is
   // in no row nor list drawn so, nothing round it faded, stretched (Android's list at an end) or over a scrim, its clip
-  // square, the host keeping groups and the frame drawn for it; found as the walk comes to it, before what draws it,
+  // representable, the host keeping groups and the frame drawn for it; found as the walk comes to it, before what draws it,
   // `grouping` till then. Else drawn where the column has it, its column's offset moving it painted anew
   // (offsets_flat).)
   offsets_flat.clear()
@@ -2351,7 +2355,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       _ => ()
     }
   }
-  let grouping : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let grouping : signals::Ref[Option[(view::NodeId, Option[ListClipCheck])]] = signals::ref_new(None)
   let offsets = fn(c : view::Content) -> Bool {
     // what holds a column scrolled by its offset alone moves with the clock: never passed over whole
     // (zz_invar_view_skip.pion)
@@ -2360,12 +2364,6 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       view_skip_spoil()
     }
     let k = clip_top()
-    let square = clip_stack[k + 4] == 0.0 &&
-    clip_stack[k + 5] == 0.0 &&
-    clip_stack[k + 6] == 0.0 &&
-    clip_stack[k + 7] == 0.0 &&
-    !clip_has_outer(k) &&
-    clip_out_top() < 0
     // (what holds others being drawn to be kept round it let be: it moves as nothing of theirs tells)
     ride_holder_out()
     let whole = ridings.is_empty() &&
@@ -2380,20 +2378,33 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     groups_on() &&
     c.bones == 0L &&
     !c.hosted &&
-    square
+    clip_out_top() < 0 && !clip_is_apart(k) &&
+    (!has_clip_outs || (clip_stack[k + 4] == 0.0 && clip_stack[k + 5] == 0.0 && clip_stack[k + 6] == 0.0 && clip_stack[k + 7] == 0.0 && !clip_has_outer(k)) ||
+      !arr_any(view::clip_outs_kept().keys(), fn(node) { tree.holds_in_order(c.id, node) }))
     if whole {
-      grouping.v = Some(c.id)
-      false
-    } else {
-      let by = tree.scroll_off_by(c.id)
-      offsets_flat.push(by)
-      // (its column going on by itself: painted anew each frame till that ends, as it is drawn moved so)
-      match tree.glide_end_of(by) {
-        Some(end) => self.now_before(end, loc="view_host.pion:1969") |> ignore
-        None => ()
+      let check = list_clip_check(tree, c.id, k, self.scale)
+      let safe = match check {
+        Some(proof) => {
+          let scale = tree.drawn_scale(c.id)
+          let (x, y) = tree.scroll_off_of(c.id, self.clock).unwrap_or((0.0, 0.0))
+          proof.matches(scale * x, scale * y)
+        }
+        None => true
       }
-      true
+      if safe {
+        grouping.v = Some((c.id, check))
+        return false
+      }
     }
+    let by = tree.scroll_off_by(c.id)
+    // A row containing an independently scrolled subtree must be visited when
+    // its enclosing list is recorded again. The list itself may still ride.
+    ride_spoil()
+    if list_riding.v is Some(list) && tree.scroll_off_of(c.id, self.clock) is Some(offset) {
+      list.inner_scrolls.push(InnerScroll::{ id: c.id, by, offset })
+    }
+    self.list_flat_scroll(tree, by)
+    true
   }
   let painted : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   let paint_layers_under = fn(stack : Int) {
@@ -2430,7 +2441,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let has_scrolled = scrolled_len > 0
   let scrolled0 = if scrolled_len == 1 { scrolled[0] } else { view::NodeId::{ at: -1, gen: -1 } }
   let has_raised = !raised.is_empty()
-  let has_unsteady = sticks || reveals
+  let has_unsteady = sticks || reveals || position_grounds
   let has_tree_scrims = tree.scrims_up()
   let close_list_riding = fn(l : ListRiding, next : Option[view::NodeId]) {
     if (rare_open.v & rm_nested_effects) != 0 && (rare_open.v & rm_raising) != 0 {
@@ -2718,15 +2729,15 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // (what a column scrolls by its offset alone, drawn whole as one (`offsets`): drawn again by its header alone where
     // nothing of it changed since, all it holds passed over; else begun, in a clip open from here, its open clip closed
     // with it)
-    if grouping.v is Some(gid) && gid == cid {
+    if grouping.v is Some((gid, check)) && gid == cid {
       grouping.v = None
       let (ox, oy) = tree.scroll_off_of(cid, self.clock).unwrap_or((0.0, 0.0))
       let in_unsnapped_scope = (rare_open.v & (rm_perspectiving | rm_lifting)) != 0
       match (if in_unsnapped_scope { Option::None } else { self.list_kept_for_at(tree, cid, x, y, a, ux, uy, s) }) {
         Some(k) => {
           let at = clip_top()
-          let hc = collections::fixed_array_makei(4, fn(j) { clip_stack[at + j] })
-          self.list_again(k, cid, x - k.x, y - k.y, s, s * ox, s * oy, hc)
+          let hc = ride_clip_at(at)
+          self.list_again(tree, k, cid, x - k.x, y - k.y, s, s * ox, s * oy, hc, clip_check=check)
           view_paint_work.copied = view_paint_work.copied + k.nodes
           // what it holds drawn as kept, its extent not measured (zz_invar_view_skip.pion)
           view_skip_spoil()
@@ -2735,7 +2746,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         Option::None => {
           let c0 = clipping.length()
           let r0 = ring_buf.ids.length()
-          self.list_ride_begin_at(cid, tree.scroll_off_by(cid), paint_rev, x, y, a, ux, uy, s, s * ox, s * oy, c0, r0)
+          self.list_ride_begin_at(cid, tree.scroll_off_by(cid), paint_rev, x, y, a, ux, uy, s, s * ox, s * oy, c0, r0, check)
           if in_unsnapped_scope {
             match list_riding.v {
               Some(l) => l.spoiled = true
@@ -3476,9 +3487,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // own as what it holds ends)
       match tree.cut_across_of(cid) {
         Some((from, to)) => {
-          let from = dclamp(from, 0.0, cw)
-          let to = dclamp(to, 0.0, cw)
-          push_clip_intersect(x + from * s, y, x + dmax(from, to) * s, y + clip_h)
+          push_across_clip(x, y, cw, clip_h, s, from, to)
           clipping.push(cid)
         }
         None => ()
@@ -11903,6 +11912,12 @@ fn view_offset_moved(col : view::NodeId) -> Unit {
       paint_said.v = "a column moved what it drew in the window's terms"
     }
   }
+  // A retained column moves its hit regions with its header. Consume just
+  // offset_told's own hit revision. An independent hit change still wakes paint.
+  if view_app.v is Some(tree) && tree.hit_regions_said() == view_hits_seen.v + 1 &&
+  arr_any(list_heads, fn(head) { tree.scroll_off_by(head.id) == col.at }) {
+    view_hits_seen.v = tree.hit_regions_said()
+  }
   // (in a frame not painted yet, that frame draws it where it is now)
   if !frame_running.v || paint_phase.v != 0 {
     h_frame_owed()
@@ -11967,4 +11982,19 @@ fn view_hand_at(tree : view::Tree, at : Double) -> Unit {
     }
     _ => ()
   }
+}
+
+fn Ctx::list_flat_scroll(self : Ctx, tree : view::Tree, by : Int) -> Unit {
+  offsets_flat.push(by)
+  // (its column going on by itself: painted anew each frame till that ends, as it is drawn moved so)
+  match tree.glide_end_of(by) {
+    Some(end) => self.now_before(end, loc="view_host.pion:1969") |> ignore
+    None => ()
+  }
+}
+
+fn push_across_clip(x : Double, y : Double, w : Double, h : Double, s : Double, from : Double, to : Double) -> Unit {
+  let start = dclamp(from, 0.0, w)
+  let end = dmax(start, dclamp(to, 0.0, w))
+  push_clip_intersect(x + start * s, y, x + end * s, y + h)
 }

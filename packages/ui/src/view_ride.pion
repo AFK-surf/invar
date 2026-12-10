@@ -34,8 +34,16 @@ struct RideSpot {
 }
 
 ///|
+/// An independent scroller baked into a retained list at this offset.
+struct InnerScroll {
+  id : view::NodeId
+  by : Int
+  offset : (Double, Double)
+}
+
 /// What a row drew, kept to draw it again (Ctx::ride_again).
 struct RideKept {
+  inner_scrolls : Array[InnerScroll]
   rev : Int
   x : Double
   y : Double
@@ -80,6 +88,7 @@ struct RideKept {
 
 ///|
 // kept across runs: empty immutable sentinels reused by `RideKept` to avoid empty-array allocations
+let empty_inner_scrolls : Array[InnerScroll] = []
 let empty_ride_ints : Array[Int] = []
 let empty_ride_doubles : Array[Double] = []
 let empty_ride_spots : Array[RideSpot] = []
@@ -101,6 +110,8 @@ fn ride_scrims() -> Int {
 /// instances worked on as the frame ends, an old view, bones: ride_groupable's) drawn out moved and cut so in its place
 /// (list_put).
 struct ListRiding {
+  inner_scrolls : Array[InnerScroll]
+  clip_check : Option[ListClipCheck]
   id : view::NodeId
   by : Int
   rev : Int
@@ -132,6 +143,7 @@ struct ListRiding {
 /// column's offset) and how big the window draws it; its header's 0, 1 written anew at each frame's moment by the
 /// column's offset then (list_looks), nothing painted for it.
 struct ListHead {
+  clip_check : Option[ListClipCheck]
   mut at : Int
   head : FixedArray[Float]
   // A loose instance keeps its pre-scroll fields, move mask and list clip.
@@ -393,13 +405,24 @@ fn ride_draw_out(s : FixedArray[Float], at : Int) -> Unit {
   let id = s[b + 12].to_double().to_int()
   match ride_groups.get(id) {
     Some(k) => {
-
+      let n = s[b + 14].to_int()
+      let rounded = damage::group_clip_round(s, b)
+      let header = if rounded {
+        let h = FixedArray::make(inst_size, 0.0f)
+        s.blit_to(h, len=inst_size, src_offset=b)
+        Some(h)
+      } else { None }
+      let h0 = if rounded { 0.0 } else { s[b + 16].to_double() }
+      let h1 = if rounded { 0.0 } else { s[b + 17].to_double() }
+      let h2 = if rounded { 0.0 } else { s[b + 18].to_double() }
+      let h3 = if rounded { 0.0 } else { s[b + 19].to_double() }
       if k.heads {
-        ride_put_out(k, s, at, s[b].to_double(), s[b + 1].to_double(), s[b + 15].to_double(), s[b + 16].to_double(), s[b + 17].to_double(), s[b + 18].to_double(), s[b + 19].to_double()) |> ignore
+        ride_put_out(k, s, at, s[b].to_double(), s[b + 1].to_double(), s[b + 15].to_double(), h0, h1, h2, h3) |> ignore
       } else {
-        let first = s[b + 13].to_double().to_int()
-        let n = s[b + 14].to_double().to_int()
-        ride_put(k, first, n, s, at, s[b].to_double(), s[b + 1].to_double(), s[b + 15].to_double(), s[b + 16].to_double(), s[b + 17].to_double(), s[b + 18].to_double(), s[b + 19].to_double())
+        ride_put(k, s[b + 13].to_int(), n, s, at, s[b].to_double(), s[b + 1].to_double(), s[b + 15].to_double(), h0, h1, h2, h3)
+      }
+      if header is Some(h) {
+        for i in 0..<n { damage::group_round_cut(s, b + i * inst_size, h) }
       }
     }
     _ => { halt::saying("flat_from: group \{id} let go", loc="view_ride.pion:378:47") }
@@ -442,7 +465,26 @@ fn ride_put_out(k : RideKept, s : FixedArray[Float], at : Int, dx : Double, dy :
           (dmax(a[b + 16].to_double(), h0), dmax(a[b + 17].to_double(), h1), dmin(a[b + 18].to_double(), h2), dmin(a[b + 19].to_double(), h3))
         }
         let n = a[b + 14].to_double().to_int()
-        ride_put(r, a[b + 13].to_double().to_int(), n, s, q, a[b].to_double() + dx, a[b + 1].to_double() + dy, a[b + 15].to_double() + seg_by, c0, c1, c2, c3)
+        if r.heads || damage::group_clip_round(a, b) {
+          let dest = q * inst_size
+          a.blit_to(s, src_offset=b, dst_offset=dest, len=inst_size)
+          s[dest] += dx.to_float()
+          s[dest + 1] += dy.to_float()
+          s[dest + 15] += seg_by.to_float()
+          let late = cut && damage::group_clip_round(a, b)
+          if !late {
+            s[dest + 16] = c0.to_float()
+            s[dest + 17] = c1.to_float()
+            s[dest + 18] = c2.to_float()
+            s[dest + 19] = c3.to_float()
+          }
+          ride_draw_out(s, q)
+          if late {
+            for j in q..<q + n { inst_cut_to(s, j * inst_size, h0, h1, h2, h3) }
+          }
+        } else {
+          ride_put(r, a[b + 13].to_double().to_int(), n, s, q, a[b].to_double() + dx, a[b + 1].to_double() + dy, a[b + 15].to_double() + seg_by, c0, c1, c2, c3)
+        }
         q = q + n
         i = i + 1
       }
@@ -989,6 +1031,7 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
     collections::arr_map(r.spots, fn(s) { { let base_1 : RideSpot = s; RideSpot::{ at: s.at - r.k0, end: s.end - r.k0, c: base_1.c, x: base_1.x, y: base_1.y, ux: base_1.ux, uy: base_1.uy, s: base_1.s, a: base_1.a, clip: base_1.clip, apart: base_1.apart, window: base_1.window } } })
   }
   let kept : RideKept = RideKept::{
+    inner_scrolls: empty_inner_scrolls,
     rev: r.rev,
     x: r.x,
     y: r.y,
@@ -2241,14 +2284,16 @@ fn ride_glyphs_kept(kept : KeptGlyphs) -> Unit {
 /// What column `by` scrolls by its offset alone (node `c`: a page's list's held, its bar's thumb) begun being drawn
 /// whole as one (ListRiding), at (x, y) where it is placed in the column, as opaque as `a`, laid out at (ux, uy), the
 /// window drawing it `s` times as big, (dx, dy) off that as the column has it scrolled now, the column's clip `hc` (the
-/// clip it is in now, square): what it holds drawn in a clip open from here (popped as it ends, with what it opened
+/// clip it is in now): what it holds drawn in a clip open from here (popped as it ends, with what it opened
 /// since there were `clips` clips and `rings` edges open: view_paint's).
-fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, dx : Double, dy : Double, clips : Int, rings : Int) -> Unit {
+fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, dx : Double, dy : Double, clips : Int, rings : Int, clip_check : Option[ListClipCheck]) -> Unit {
   let k = clip_top()
-  let hc = collections::fixed_array_makei(4, fn(j) { clip_stack[k + j] })
+  let hc = ride_clip_at(k)
   push_unclipped()
   list_riding_moving_gif.v = false
   list_riding.v = (Some(ListRiding::{
+    inner_scrolls: [],
+    clip_check,
     id: id,
     by: by,
     rev: rev,
@@ -2293,6 +2338,11 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   }
   let e = l.clip
   let (h0, h1, h2, h3) = (l.hc[0], l.hc[1], l.hc[2], l.hc[3])
+  let rounded = if !ride_clip_square(l.hc) {
+    let header = FixedArray::make(inst_size, 0.0f)
+    list_head_clip(header, 0, l.hc)
+    Some(header)
+  } else { None }
   // drawn out moved and cut in its place: its rows' headers drawn out first, each instance then moved and cut in its
   // place
   let flat = fn() {
@@ -2301,7 +2351,14 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     let s = self.inst
     for i in 0..<n {
       let b = (l.k0 + i) * inst_size
-      list_put(s, b, ride_moves(s, b, e), l.dx, l.dy, h0, h1, h2, h3)
+      let moves = ride_moves(s, b, e)
+      match rounded {
+        Some(header) => {
+          list_move(s, b, moves, l.dx, l.dy)
+          damage::group_round_cut(s, b, header)
+        }
+        None => list_put(s, b, moves, l.dx, l.dy, h0, h1, h2, h3)
+      }
     }
     offsets_flat.push(l.by)
     // (its column going on by itself (a fling, a wheel's notches easing in, what shows past an end going back): painted
@@ -2317,7 +2374,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   }
   // (what is never kept as one group, known before its instances are gathered for it: drawn out at once, none of them
   // copied nor their moves worked out for a group it is not, each frame a list holds an old view)
-  if l.spoiled || !groups_on() || dr.mode != 0 || shooting.v {
+  if l.spoiled || ((moving_gif || l.cycle_marks) && rounded is Some(_)) || !groups_on() || dr.mode != 0 || shooting.v {
     flat()
     return
   }
@@ -2372,7 +2429,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
         if scroll_looks {
           let head = FixedArray::make(inst_size, 0.0f)
           s.blit_to(head, len=inst_size, src_offset=b)
-          list_heads.push(ListHead::{ at: l.k0 + q, head, loose: None, id: l.id, bx, by, s: l.s })
+          list_heads.push(ListHead::{ clip_check: l.clip_check, at: l.k0 + q, head, loose: None, id: l.id, bx, by, s: l.s })
         }
         let c = s[b + 14].to_double().to_int()
         q = q + (if c < 1 { 1 } else { c })
@@ -2381,7 +2438,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
         if scroll_looks {
           let base = FixedArray::make(inst_size, 0.0f)
           s.blit_to(base, len=inst_size, src_offset=b)
-          list_heads.push(ListHead::{ at: l.k0 + q, head: base, loose: Some((moves, l.hc)), id: l.id, bx: l.dx, by: l.dy, s: l.s })
+          list_heads.push(ListHead::{ clip_check: l.clip_check, at: l.k0 + q, head: base, loose: Some((moves, l.hc)), id: l.id, bx: l.dx, by: l.dy, s: l.s })
         }
         list_put(s, b, moves, l.dx, l.dy, h0, h1, h2, h3)
         q = q + 1
@@ -2556,6 +2613,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     return
   }
   let kept : RideKept = RideKept::{
+    inner_scrolls: l.inner_scrolls,
     rev: l.rev,
     x: l.x,
     y: l.y,
@@ -2614,7 +2672,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   }
   ride_spans.push(l.k0)
   ride_heads.v = ride_heads.v + 1
-  self.list_head_put(l.k0, group, 0, n, 0.0, 0.0, 0.0, l.id, l.s, l.dx, l.dy, l.hc)
+  self.list_head_put(l.k0, group, 0, n, 0.0, 0.0, 0.0, l.id, l.s, l.dx, l.dy, l.hc, clip_check=l.clip_check)
 }
 
 ///|
@@ -2775,7 +2833,7 @@ fn Ctx::list_pictures_same(self : Ctx, k : RideKept) -> Bool {
 /// The header at instance `at` of a list drawn whole as one (ListHead): group `group`'s instances from `first`, `n` of
 /// them, their shapes' pieces `seg_by` on, moved by (bx, by) besides (dx, dy) as column's offset has it now, `s` the
 /// window's scale of it, cut to `hc`; said among the frame's list headers.
-fn Ctx::list_head_put(self : Ctx, at : Int, group : Int, first : Int, n : Int, seg_by : Double, bx : Double, by : Double, id : view::NodeId, s : Double, dx : Double, dy : Double, hc : FixedArray[Double]) -> Unit {
+fn Ctx::list_head_put(self : Ctx, at : Int, group : Int, first : Int, n : Int, seg_by : Double, bx : Double, by : Double, id : view::NodeId, s : Double, dx : Double, dy : Double, hc : FixedArray[Double], clip_check~ : Option[ListClipCheck] = None) -> Unit {
   let a = self.inst
   let b = at * inst_size
   a[b] = (bx + dx).to_float()
@@ -2785,12 +2843,10 @@ fn Ctx::list_head_put(self : Ctx, at : Int, group : Int, first : Int, n : Int, s
   a[b + 13] = first.to_float()
   a[b + 14] = n.to_float()
   a[b + 15] = seg_by.to_float()
-  for j in 0..<4 {
-    a[b + 16 + j] = hc[j].to_float()
-  }
+  list_head_clip(a, b, hc)
   let head = FixedArray::make(inst_size, 0.0f)
   a.blit_to(head, len=inst_size, src_offset=b)
-  list_heads.push(ListHead::{ loose: None, at: at, head: head, id: id, bx: bx, by: by, s: s })
+  list_heads.push(ListHead::{ clip_check, loose: None, at: at, head: head, id: id, bx: bx, by: by, s: s })
 }
 
 ///|
@@ -2877,8 +2933,13 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
   ride_scrims() == k.scrims &&
   ride_whole(x - k.x, self.scale) &&
   ride_whole(y - k.y, self.scale)
+  if !fits { return None }
+  for source in k.inner_scrolls {
+    if tree.scroll_off_of(source.id, self.clock) != Some(source.offset) ||
+    (tree.glide_end_of(source.by) is Some(end) && self.clock < end) { return None }
+  }
   // (its pictures drawing what they drew: Ctx::list_pictures_same)
-  if fits && (k.pictures.is_empty() || self.list_pictures_same(k)) {
+  if k.pictures.is_empty() || self.list_pictures_same(k) {
     Some(k)
   } else {
     Option::None
@@ -2889,7 +2950,8 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
 /// List kept `k` (ListRiding's) drawn again by its header alone, moved by (bx, by) from where it was kept and (dx, dy)
 /// as its column has it now, `s` the window's scale of it, cut to `hc`: its shapes' pieces put among the frame's, who
 /// drew what as kept.
-fn Ctx::list_again(self : Ctx, k : RideKept, id : view::NodeId, bx : Double, by : Double, s : Double, dx : Double, dy : Double, hc : FixedArray[Double]) -> Unit {
+fn Ctx::list_again(self : Ctx, tree : view::Tree, k : RideKept, id : view::NodeId, bx : Double, by : Double, s : Double, dx : Double, dy : Double, hc : FixedArray[Double], clip_check~ : Option[ListClipCheck] = None) -> Unit {
+  for source in k.inner_scrolls { self.list_flat_scroll(tree, source.by) }
   let seg_by = if k.segs.is_empty() {
     0.0
   } else {
@@ -2901,5 +2963,17 @@ fn Ctx::list_again(self : Ctx, k : RideKept, id : view::NodeId, bx : Double, by 
   let n = k.out
   let at = self.ninst
   self.ride_copy(k, 0, n, 0.0, 0.0, seg_by)
-  self.list_head_put(at, k.group, 0, n, seg_by, bx, by, id, s, dx, dy, hc)
+  self.list_head_put(at, k.group, 0, n, seg_by, bx, by, id, s, dx, dy, hc, clip_check=clip_check)
+}
+
+/// Encode the current clip stack level in the instance header.
+fn list_head_clip(a : FixedArray[Float], b : Int, hc : FixedArray[Double]) -> Unit {
+  for j in 0..<4 { a[b + 16 + j] = hc[j].to_float() }
+  if hc.length() < clip_n {
+    for j in 24..<32 { a[b + j] = 0.0f }
+    for j in 40..<52 { a[b + j] = 0.0f }
+    return
+  }
+  for j in 0..<8 { a[b + 24 + j] = hc[4 + j].to_float() }
+  for j in 0..<12 { a[b + 40 + j] = hc[12 + j].to_float() }
 }

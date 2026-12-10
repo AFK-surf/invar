@@ -1,3 +1,5 @@
+import "paint"
+
 // Headers (kind 13) drawn out as the native hosts draw them (packages/host/native/groups.h), in Pion: a frame that says
 // kept groups by their headers alone as the instances it stands for, for what compares or looks at whole frames.
 // Kept the same as groups.h to the bit (packages/damage/parity).
@@ -51,6 +53,7 @@ pub fn Groups::drop(self : Groups, id : Int) -> Unit {
 /// after it, in float32 matching the native renderers (`groups.h`) bit-for-bit.
 pub fn Groups::draw_out(self : Groups, inst : FixedArray[Float], count : Int) -> FixedArray[Float] {
   let out = make_floats(count * inst_size, f0)
+  let cuts : Array[(FixedArray[Float], Bool)] = []
   let mut k = 0
   while k < count {
     let o = k * inst_size
@@ -58,11 +61,11 @@ pub fn Groups::draw_out(self : Groups, inst : FixedArray[Float], count : Int) ->
       blit_floats(inst, o, out, o, inst_size)
       k += 1
     } else {
-      let h : FixedArray[Float] = make_floats(20, f0)
-      for j in 0..<20 {
+      let h : FixedArray[Float] = make_floats(inst_size, f0)
+      for j in 0..<inst_size {
         h[j] = inst[o + j]
       }
-      k += self.group_out(out, k, count - k, h, 0)
+      k += self.group_out(out, k, count - k, h, 0, cuts)
     }
   }
   out
@@ -79,7 +82,8 @@ pub fn Groups::draw_out_floats(self : Groups, inst : FixedArray[Float], count : 
 }
 
 /// Header `h`'s group drawn out from instance `at` of `out`, `room` at most: how many it drew.
-fn Groups::group_out(self : Groups, out : FixedArray[Float], at : Int, room : Int, h : FixedArray[Float], depth : Int) -> Int {
+fn Groups::group_out(self : Groups, out : FixedArray[Float], at : Int, room : Int, h : FixedArray[Float], depth : Int, cuts : Array[(FixedArray[Float], Bool)]) -> Int {
+  let rounded = group_clip_round(h, 0)
   let first = h[13].to_int()
   let mut n = h[14].to_int()
   if n < 1 {
@@ -92,7 +96,8 @@ fn Groups::group_out(self : Groups, out : FixedArray[Float], at : Int, room : In
   if depth >= group_depth {
     return n
   }
-  let cut = !(h[16] == f0 && h[17] == f0 && h[18] == f0 && h[19] == f0)
+  if rounded { cuts.push((h, true)) }
+  let cut = !rounded && !(h[16] == f0 && h[17] == f0 && h[18] == f0 && h[19] == f0)
   match self.kept.get(h[12].to_int()) {
     Some(g) => {
       if g.heads {
@@ -102,38 +107,41 @@ fn Groups::group_out(self : Groups, out : FixedArray[Float], at : Int, room : In
           let o = i * inst_size
           if g.inst[o + 5] == f13 {
             // (a header in it: moved with it, cut to as much of both clips)
-            let hv : FixedArray[Float] = make_floats(20, f0)
-            for j in 0..<20 {
+            let hv : FixedArray[Float] = make_floats(inst_size, f0)
+            for j in 0..<inst_size {
               hv[j] = g.inst[o + j]
             }
             hv[0] += h[0]
             hv[1] += h[1]
             hv[15] += h[15]
-            if cut {
+            let defer_rect = cut && group_clip_round(hv, 0)
+            if defer_rect {
+              cuts.push((h, false))
+            } else if cut {
               if hv[16] == f0 && hv[17] == f0 && hv[18] == f0 && hv[19] == f0 {
-                for j in 16..<20 {
-                  hv[j] = h[j]
-                }
+                h.blit_to(hv, src_offset=16, dst_offset=16, len=4)
               } else {
                 clip_to(hv, 16, h)
               }
             }
-            w += self.group_out(out, at + w, n - w, hv, depth + 1)
+            w += self.group_out(out, at + w, n - w, hv, depth + 1, cuts)
+            if defer_rect { cuts.pop() }
           } else {
-            inst_out(out, at + w, g, i, h, cut)
+            inst_out(out, at + w, g, i, h, cut, cuts)
             w += 1
           }
           i += 1
         }
       } else if first >= 0 && first + n <= g.n {
         for i in 0..<n {
-          inst_out(out, at + i, g, first + i, h, cut)
+          inst_out(out, at + i, g, first + i, h, cut, cuts)
         }
       }
     }
     // (one not kept: nothing drawn there)
     None => ()
   }
+  if rounded { cuts.pop() }
   n
 }
 
@@ -165,7 +173,7 @@ fn clip_moved(a : Float, b : Float) -> Bool {
 }
 
 /// Instance `i` of `g` as instance `at` of `out`, moved and cut as header `h` says (groups.h `mb_group_inst_moved`).
-fn inst_out(out : FixedArray[Float], at : Int, g : KeptGroup, i : Int, h : FixedArray[Float], cut : Bool) -> Unit {
+fn inst_out(out : FixedArray[Float], at : Int, g : KeptGroup, i : Int, h : FixedArray[Float], cut : Bool, cuts : Array[(FixedArray[Float], Bool)]) -> Unit {
   let b = at * inst_size
   blit_floats(g.inst, i * inst_size, out, b, inst_size)
   let dx = h[0]
@@ -208,9 +216,15 @@ fn inst_out(out : FixedArray[Float], at : Int, g : KeptGroup, i : Int, h : Fixed
       }
     }
   }
-  if !cut {
-    return
+  if cut { group_rect_cut(out, b, h) }
+  // Only real members reach this point. Padding for a missing child stays zero.
+  for let mut j = cuts.length() - 1; j >= 0; j = j - 1 {
+    let (header, round) = cuts[j]
+    if round { group_round_cut(out, b, header) } else { group_rect_cut(out, b, header) }
   }
+}
+
+pub fn group_rect_cut(out : FixedArray[Float], b : Int, h : FixedArray[Float]) -> Unit {
   let square = out[b + 24] == f0 && out[b + 25] == f0 && out[b + 26] == f0 && out[b + 27] == f0
   let no_outer = out[b + 40] == f0 && out[b + 41] == f0 && out[b + 42] == f0 && out[b + 43] == f0
   let outer_out = out[b + 44] < f0 || out[b + 45] < f0 || out[b + 46] < f0 || out[b + 47] < f0
@@ -244,4 +258,123 @@ fn inst_out(out : FixedArray[Float], at : Int, g : KeptGroup, i : Int, h : Fixed
   } else {
     clip_to(out, b + 40, h)
   }
+}
+
+/// Whether the group viewport carries a rounded intersection.
+pub fn group_clip_round(h : FixedArray[Float], b : Int) -> Bool {
+  for j in 0..<4 {
+    if h[b + 24 + j] > f0 || h[b + 44 + j] > f0 { return true }
+  }
+  false
+}
+
+/// Clip a moved instance to a fixed viewport. Preserve a shared corner only once:
+/// the fragment shader multiplies the coverage of the two clip slots.
+pub fn group_round_cut(e : FixedArray[Float], b : Int, h : FixedArray[Float]) -> Unit {
+  if e[b + 5] == 12.0f { return }
+  let x0 = e[b + 16]
+  let y0 = e[b + 17]
+  let x1 = e[b + 18]
+  let y1 = e[b + 19]
+  clip_to(e, b + 16, h)
+  if e[b + 18] <= e[b + 16] || e[b + 19] <= e[b + 17] {
+    e[b + 16] = f0
+    e[b + 17] = f0
+    e[b + 18] = -1.0f
+    e[b + 19] = -1.0f
+    for j in 24..<32 { e[b + j] = f0 }
+    for j in 40..<52 { e[b + j] = f0 }
+    return
+  }
+  let mut check_parent = false
+  for j in 0..<4 {
+    let xi = if j == 0 || j == 3 { 0 } else { 2 }
+    let yi = if j < 2 { 1 } else { 3 }
+    let x = e[b + 16 + xi]
+    let y = e[b + 16 + yi]
+    let own = !clip_moved(x, if xi == 0 { x0 } else { x1 }) && !clip_moved(y, if yi == 1 { y0 } else { y1 })
+    let parent = (x.to_double()-h[16 + xi].to_double()).abs() < 1.0e-6 && (y.to_double()-h[16 + yi].to_double()).abs() < 1.0e-6
+    let r = h[24 + j]
+    if parent && (!own || r > e[b + 24 + j]) {
+      e[b + 24 + j] = r
+      e[b + 28 + j] = h[28 + j]
+    } else if !own {
+      e[b + 24 + j] = f0
+      e[b + 28 + j] = f0
+    }
+    if r > f0 && !parent {
+      let reach = r * (1.0f + 0.25f * h[28 + j])
+      if (x - h[16 + xi]).abs() < reach && (y - h[16 + yi]).abs() < reach { check_parent = true }
+    }
+  }
+  // An exclusion belongs to the subtree. The scene walker gives it priority.
+  if e[b + 44] < f0 || e[b + 45] < f0 || e[b + 46] < f0 || e[b + 47] < f0 { return }
+  let own = clip_depth(e, b + 40, b + 44, e, b)
+  let mut best = if own > 0.01 { own } else { 0.01 }
+  let mut from = if own > 0.01 { -2 } else { -1 }
+  if check_parent {
+    let d = clip_depth(h, 16, 24, e, b)
+    if d > best {
+      best = d
+      from = 16
+    }
+  }
+  let beyond = clip_depth(h, 40, 44, e, b)
+  if beyond > 0.01 && (beyond > best || (from == 16 && beyond >= best - 1.0e-6 && group_outer_covers(h))) {
+    from = 40
+  }
+  if from >= 0 {
+    let radii = if from == 16 { 24 } else { 44 }
+    h.blit_to(e, src_offset=from, dst_offset=b + 40, len=4)
+    h.blit_to(e, src_offset=radii, dst_offset=b + 44, len=8)
+  } else if from == -1 {
+    for j in 40..<52 { e[b + j] = f0 }
+  }
+}
+
+fn clip_depth(h : FixedArray[Float], rect : Int, r : Int, e : FixedArray[Float], b : Int) -> Double {
+  if h[r] <= f0 && h[r + 1] <= f0 && h[r + 2] <= f0 && h[r + 3] <= f0 { return -1.0e9 }
+  paint::clip_cut_depth_raw(
+    h[rect].to_double(),
+    h[rect + 1].to_double(),
+    h[rect + 2].to_double(),
+    h[rect + 3].to_double(),
+    h[r].to_double(),
+    h[r + 1].to_double(),
+    h[r + 2].to_double(),
+    h[r + 3].to_double(),
+    h[r + 4].to_double(),
+    h[r + 5].to_double(),
+    h[r + 6].to_double(),
+    h[r + 7].to_double(),
+    e[b + 16].to_double(),
+    e[b + 17].to_double(),
+    e[b + 18].to_double(),
+    e[b + 19].to_double(),
+    e[b + 24].to_double(),
+    e[b + 25].to_double(),
+    e[b + 26].to_double(),
+    e[b + 27].to_double(),
+    e[b + 28].to_double(),
+    e[b + 29].to_double(),
+    e[b + 30].to_double(),
+    e[b + 31].to_double()
+  )
+}
+
+// Equal-depth candidates use the enclosing curve if it contains the inner
+// rectangle and reproduces every rounded corner (scene.pion, clip_curves_of).
+fn group_outer_covers(h : FixedArray[Float]) -> Bool {
+  for j in 0..<4 {
+    let diff = h[16 + j].to_double() - h[40 + j].to_double()
+    if (j < 2 && diff < -1.0e-6) || (j >= 2 && diff > 1.0e-6) { return false }
+    if h[24 + j] > f0 {
+      let x = if j == 0 || j == 3 { 0 } else { 2 }
+      let y = if j < 2 { 1 } else { 3 }
+      if (h[16 + x].to_double()-h[40 + x].to_double()).abs() >= 1.0e-6 ||
+      (h[16 + y].to_double()-h[40 + y].to_double()).abs() >= 1.0e-6 ||
+      h[24 + j] != h[44 + j] || h[28 + j] != h[48 + j] { return false }
+    }
+  }
+  true
 }

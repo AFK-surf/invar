@@ -81,6 +81,17 @@ fn head_put(r : Rnd, a : FixedArray[Float], k : Int, id : Int, first : Int, n : 
       a[o + j] = r.num().to_float()
     }
   }
+  if r.below(3) == 0 {
+    a[o + 16] = 0.0f
+    a[o + 17] = 0.0f
+    a[o + 18] = 120.0f
+    a[o + 19] = 100.0f
+    for j in 0..<4 {
+      a[o + 24 + j] = r.below(32).to_float()
+      a[o + 28 + j] = r.below(101).to_float() / 100.0f
+    }
+  }
+
 }
 
 /// Groups 1..40, each past the first ten with headers of some before it and of itself; every number of it said to both.
@@ -193,4 +204,105 @@ test "groups: a cut by a hair keeps a rounded clip's corners, one by more square
   assert_parity(cut_foot_corner(902, 99.5) == 26.0, "a cut of 0.5 keeps them")
   assert_parity(cut_foot_corner(903, 99.4) == 0.0, "a cut of 0.6 squares them")
   assert_parity(cut_foot_corner(904, 98.0) == 0.0, "a cut of 2 squares them")
+}
+
+test "rounded viewport replays two clip slots in the same order on both hosts" {
+  let groups = damage::Groups::new()
+  let leaf = zeros_f(60)
+  let moves = zeros(1)
+  moves[0] = 255.0
+  // The tile has an asymmetric local clip and an enclosing avatar. Translation
+  // changes which viewport corners cut into the tile's visible rectangle.
+  leaf[2] = 33.0f
+  leaf[3] = 30.0f
+  leaf[16] = 167.0f
+  leaf[17] = 80.0f
+  leaf[18] = 200.0f
+  leaf[19] = 110.0f
+  leaf[40] = 165.0f
+  leaf[41] = 78.0f
+  leaf[42] = 201.0f
+  leaf[43] = 114.0f
+  for j in 0..<4 {
+    leaf[24 + j] = (9 + j).to_float()
+    leaf[28 + j] = 1.0f
+    leaf[44 + j] = 15.0f
+    leaf[48 + j] = 0.3f
+  }
+  let id = 915
+  groups.set(id, leaf, moves, 1)
+  c_group_set(id, array_data_ptr(leaf), array_data_ptr(moves), 1)
+  let h = zeros_f(60)
+  h[5] = 13.0f
+  h[12] = id.to_float()
+  h[14] = 1.0f
+  h[16] = 4.0f
+  h[17] = 3.0f
+  h[18] = 196.0f
+  h[19] = 157.0f
+  h[42] = 200.0f
+  h[43] = 160.0f
+  for j in 0..<4 {
+    h[24 + j] = (14 + j).to_float()
+    h[28 + j] = 1.0f
+    h[44 + j] = 38.0f
+    h[48 + j] = 1.0f
+  }
+  let bits = zeros(60)
+  for step in 0..<400 {
+    h[1] = (step.to_double() * 0.5 - 100.0).to_float()
+    assert_parity(c_floats(array_data_ptr(bits), array_data_ptr(h), 1) == 1, "expanded one tile")
+    let out = groups.draw_out(h, 1)
+    for slot in 0..<60 {
+      assert_parity(out[slot].to_bits().to_double() == bits[slot], "offset step \{step}, slot \{slot}")
+    }
+  }
+  c_group_drop(id)
+}
+
+test "zero-sized members and missing groups under nested viewport clips" {
+  let gs = damage::Groups::new()
+  let moves = zeros(1)
+  let leaf = zeros_f(60)
+  leaf[0] = 7.0f
+  let row = zeros_f(60)
+  row[5] = 13.0f
+  row[12] = 301.0f
+  row[14] = 1.0f
+  row[18] = 50.0f
+  row[19] = 50.0f
+  row[24] = 5.0f
+  let outer = zeros_f(60)
+  outer[5] = 13.0f
+  outer[12] = 302.0f
+  outer[14] = 1.0f
+  outer[16] = 5.0f
+  outer[17] = 5.0f
+  outer[18] = 40.0f
+  outer[19] = 40.0f
+  gs.set(301, leaf, moves, 1)
+  gs.set(302, row, moves, 1)
+  c_group_set(301, array_data_ptr(leaf), array_data_ptr(moves), 1)
+  c_group_set(302, array_data_ptr(row), array_data_ptr(moves), 1)
+  let raw = zeros(60)
+  assert_parity(c_floats(array_data_ptr(raw), array_data_ptr(outer), 1) == 1, "one output")
+  let out = gs.draw_out(outer, 1)
+  for j in 0..<60 {
+    assert_parity(raw[j] == out[j].to_bits().to_double(), "slot \{j}: C bits=\{raw[j]}, Pion bits=\{out[j].to_bits()}")
+  }
+  leaf[0] = 0.0f
+  gs.set(301, leaf, moves, 1)
+  c_group_set(301, array_data_ptr(leaf), array_data_ptr(moves), 1)
+  let zero_member = gs.draw_out(outer, 1)
+  assert_parity(c_floats(array_data_ptr(raw), array_data_ptr(outer), 1) == 1, "actual all-zero member")
+  assert_parity(zero_member[18] != 0.0f, "an actual member receives the empty intersection")
+  for j in 0..<60 { assert_parity(raw[j] == zero_member[j].to_bits().to_double(), "zero member slot") }
+  gs.drop(301)
+  c_group_drop(301)
+  let missing = gs.draw_out(outer, 1)
+  assert_parity(c_floats(array_data_ptr(raw), array_data_ptr(outer), 1) == 1, "missing child retains its slot")
+  for j in 0..<60 {
+    assert_parity(raw[j] == 0.0 && missing[j].to_bits() == 0, "missing child slot must be zero")
+  }
+  c_group_drop(302)
 }

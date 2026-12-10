@@ -566,50 +566,11 @@ fn clip_cutting_raw(
 // moved to 00_init_order.pion: clip_cut_tie
 
 ///|
-/// The points a corner's curve is taken at (`clip_cut_depth_raw`): its quarter in eight steps, each angle's cosine and
-/// sine.
-// moved to 00_init_order.pion: clip_arc_steps
-
-///|
-// kept across runs: a value worked out once
-// moved to 00_init_order.pion: clip_arc_cos
-
-///|
-// kept across runs: a value worked out once
-// moved to 00_init_order.pion: clip_arc_sin
-
-///|
-/// The curve's points (clip_arc_cos, clip_arc_sin) each to the power `e` (det_pow), for the `e` last asked: a curve as
-/// smooth as the one before it (most are not smooth at all) not worked out again.
-fn clip_arc_powers(e : Double) -> Unit {
-  if e == clip_arc_e.v {
-    return
-  }
-  clip_arc_e.v = e
-  for q in 0..=clip_arc_steps {
-    clip_arc_cos_e[q] = paint::det_pow(clip_arc_cos[q], e)
-    clip_arc_sin_e[q] = paint::det_pow(clip_arc_sin[q], e)
-  }
-}
-
-///|
-// kept across runs: worked out again only for another power (clip_arc_powers)
-// moved to 00_init_order.pion: clip_arc_e
-
-///|
-// kept across runs: as clip_arc_e
-// moved to 00_init_order.pion: clip_arc_cos_e
-
-///|
-// kept across runs: as clip_arc_e
-// moved to 00_init_order.pion: clip_arc_sin_e
-
-///|
 /// How far the clip of 12 numbers at `o` in `at` (its rect, its corners, how smooth) cuts into a shape of rect (x0 y0
 /// x1 y1), corners `r` as smooth as `sm`: the most of the shape past that clip's curves (≤ 0: none of it). Only its
 /// corners count (sd_clip's, each against its own corner point). Its distance is a convex shape's, convex: across the
 /// shape it is most on its edge, along a straight one at its ends; so the shape's corners are what is measured, a
-/// square one its point, a round one along its curve (clip_arc_steps; a smooth one as sd_corner draws it, |x|^n + |y|^n
+/// square one its point, a round one along its curve (eight intervals; a smooth one as sd_corner draws it, |x|^n + |y|^n
 /// = R^n). A corner of the shape outside the square a curve of that clip lies in is not measured against it.
 fn clip_cut_depth_arr(
   at : Array[Double],
@@ -634,7 +595,7 @@ fn clip_cut_depth_arr(
   if or0 <= 0.0 && or1 <= 0.0 && or2 <= 0.0 && or3 <= 0.0 {
     return -1.0e9
   }
-  clip_cut_depth_raw(
+  paint::clip_cut_depth_raw(
     at[o],
     at[o + 1],
     at[o + 2],
@@ -687,7 +648,7 @@ fn clip_cut_depth_inst_raw(
   if or0 <= 0.0 && or1 <= 0.0 && or2 <= 0.0 && or3 <= 0.0 {
     return -1.0e9
   }
-  clip_cut_depth_raw(
+  paint::clip_cut_depth_raw(
     at[o].to_double(),
     at[o + 1].to_double(),
     at[o + 2].to_double(),
@@ -740,7 +701,7 @@ fn clip_cut_depth_fixed_raw(
   if or0 <= 0.0 && or1 <= 0.0 && or2 <= 0.0 && or3 <= 0.0 {
     return -1.0e9
   }
-  clip_cut_depth_raw(
+  paint::clip_cut_depth_raw(
     at[o],
     at[o + 1],
     at[o + 2],
@@ -766,163 +727,6 @@ fn clip_cut_depth_fixed_raw(
     s2,
     s3,
   )
-}
-
-///|
-/// Zero-allocation scalar core measuring how deeply an outer clip's rounded corners cut into `(x0, y0, x1, y1)`: the
-/// outer clip's rect `(ox0, oy0, ox1, oy1)`, its corners `or0..or3` as smooth as `os0..os3`.
-fn clip_cut_depth_raw(
-  ox0 : Double,
-  oy0 : Double,
-  ox1 : Double,
-  oy1 : Double,
-  or0 : Double,
-  or1 : Double,
-  or2 : Double,
-  or3 : Double,
-  os0 : Double,
-  os1 : Double,
-  os2 : Double,
-  os3 : Double,
-  x0 : Double,
-  y0 : Double,
-  x1 : Double,
-  y1 : Double,
-  r0 : Double,
-  r1 : Double,
-  r2 : Double,
-  r3 : Double,
-  s0 : Double,
-  s1 : Double,
-  s2 : Double,
-  s3 : Double,
-) -> Double {
-  let ohx = dmax((ox1 - ox0) / 2.0, 0.0)
-  let ohy = dmax((oy1 - oy0) / 2.0, 0.0)
-  let mut most = -1.0e9
-  for j in 0..<4 {
-    let rr = match j {
-      0 => or0
-      1 => or1
-      2 => or2
-      _ => or3
-    }
-    if rr <= 0.0 {
-      continue
-    }
-    let ss = match j {
-      0 => os0
-      1 => os1
-      2 => os2
-      _ => os3
-    }
-    let reach = rr * (1.0 + (paint::smooth_scale - 1.0) * ss)
-    let left = j == 0 || j == 3
-    let top = j < 2
-    let kx = if left { ox0 } else { ox1 }
-    let ky = if top { oy0 } else { oy1 }
-    let ix = if left { 1.0 } else { -1.0 }
-    let iy = if top { 1.0 } else { -1.0 }
-    // the square its curve lies in
-    let zx0 = if left { kx } else { kx - reach }
-    let zx1 = if left { kx + reach } else { kx }
-    let zy0 = if top { ky } else { ky - reach }
-    let zy1 = if top { ky + reach } else { ky }
-    if x1 <= zx0 || x0 >= zx1 || y1 <= zy0 || y0 >= zy1 {
-      continue
-    }
-    let vx = dmax(ohx, reach)
-    let vy = dmax(ohy, reach)
-    // the shape's corners within that square
-    for i in 0..<4 {
-      let sl = i == 0 || i == 3
-      let st = i < 2
-      let cx = if sl { x0 } else { x1 }
-      let cy = if st { y0 } else { y1 }
-      let jx = if sl { 1.0 } else { -1.0 }
-      let jy = if st { 1.0 } else { -1.0 }
-      let sr = match i {
-        0 => r0
-        1 => r1
-        2 => r2
-        _ => r3
-      }
-      let si = match i {
-        0 => s0
-        1 => s1
-        2 => s2
-        _ => s3
-      }
-      if sr <= 0.0 {
-        if cx >= zx0 && cx <= zx1 && cy >= zy0 && cy <= zy1 {
-          most = dmax(most, clip_past_raw(cx, cy, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3, kx, ky, ix, iy, vx, vy, rr, ss))
-        }
-        continue
-      }
-      // (the same corner, as round or rounder: its curve within that one's, the clip's own: no cut)
-      if cx == kx && cy == ky && sr >= rr {
-        continue
-      }
-      let sreach = sr * (1.0 + (paint::smooth_scale - 1.0) * si)
-      // (its curve's square, met by that one)
-      let ax0 = if sl { cx } else { cx - sreach }
-      let ax1 = if sl { cx + sreach } else { cx }
-      let ay0 = if st { cy } else { cy - sreach }
-      let ay1 = if st { cy + sreach } else { cy }
-      if ax1 < zx0 || ax0 > zx1 || ay1 < zy0 || ay0 > zy1 {
-        continue
-      }
-      let e = 2.0 / (2.0 + (paint::smooth_exponent - 2.0) * si)
-      clip_arc_powers(e)
-      for q in 0..=clip_arc_steps {
-        let ux = sreach * clip_arc_cos_e[q]
-        let uy = sreach * clip_arc_sin_e[q]
-        // from its curve's middle out towards the corner; what of it is past the shape's rect is none of it
-        let px = cx + jx * (sreach - ux)
-        let py = cy + jy * (sreach - uy)
-        if px >= x0 && px <= x1 && py >= y0 && py <= y1 {
-          most = dmax(most, clip_past_raw(px, py, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3, kx, ky, ix, iy, vx, vy, rr, ss))
-        }
-      }
-    }
-  }
-  most
-}
-
-///|
-/// How far past the curve of a clip's corner (at `kx` `ky`, inwards `ix` `iy`, its reach `vx` `vy`, radius `rr` as
-/// smooth as `ss`) the point (`px`, `py`) of a shape (x0 y0 x1 y1, corners `r0..r3` as smooth as `s0..s3`) is
-/// (clip_cut_depth_raw): none of it where the shape's own curves cut it away (a square corner beside a frame's corner
-/// it shares). A function of its own, not a closure: one made for each corner measured.
-fn clip_past_raw(
-  px : Double,
-  py : Double,
-  x0 : Double,
-  y0 : Double,
-  x1 : Double,
-  y1 : Double,
-  r0 : Double,
-  r1 : Double,
-  r2 : Double,
-  r3 : Double,
-  s0 : Double,
-  s1 : Double,
-  s2 : Double,
-  s3 : Double,
-  kx : Double,
-  ky : Double,
-  ix : Double,
-  iy : Double,
-  vx : Double,
-  vy : Double,
-  rr : Double,
-  ss : Double,
-) -> Double {
-  if paint::sd_clip_raw(px, py, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3) > clip_cut_least {
-    -1.0e9
-  } else {
-    paint::sd_corner(dmax(vx - (px - kx) * ix, 0.0), dmax(vy - (py - ky) * iy, 0.0), vx, vy, rr, ss)
-  }
 }
 
 ///|

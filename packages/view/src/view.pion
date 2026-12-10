@@ -570,6 +570,7 @@ pub struct Tree {
   mut point_bound : Option[Bound]
   mut point_then : (Target) -> Unit
   mut hits : Int
+  mut capture_hits : Int
   mut ticking : Bool
   mut laying : Bool
   mut binding_running : Int
@@ -659,6 +660,8 @@ pub struct Tree {
   mut room_marks : Int
   room_spill : Array[Int]
   mut pixel_grid : Double
+  mut position_ground_index : Option[PositionGroundIndex]
+  position_grounds : collections::OrderedMap[Int, Int]
   stickies : collections::OrderedMap[Int, (Int, Double)]
   sticky_extra : collections::OrderedMap[Int, (Int, Double)]
   priv section_stickies : collections::OrderedMap[Int, Int]
@@ -1000,6 +1003,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     point_bound: Option::None,
     point_then: fn(_) { },
     hits: 0,
+    capture_hits: 0,
     ticking: false,
     laying: false,
     binding_running: 0,
@@ -1080,6 +1084,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     room_marks: 0,
     room_spill: [],
     pixel_grid: 0.0,
+    position_ground_index: None,
+    position_grounds: collections::ordered_map_new(),
     stickies: collections::ordered_map_new(),
     sticky_extra: collections::ordered_map_new(),
     section_stickies: collections::ordered_map_new(),
@@ -2348,6 +2354,8 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.holders_any = false
   self.holders_due.clear()
   self.parked_slots.clear()
+  self.position_ground_index = None
+  self.position_grounds.clear()
   self.context_origins.clear()
   self.parent_revs.clear()
   self.combobox_scope_lenders = 0
@@ -2857,6 +2865,7 @@ fn Tree::place_marked_at(self : Tree, at : Int, hits~ : Bool = true) -> Unit {
 /// The order the nodes are drawn in to be made again (one made, let go or moved among its siblings).
 fn Tree::order_marked(self : Tree) -> Unit {
   self.order_whole = true
+  self.position_ground_index = None
   self.order_due = true
   self.hits_bump()
   self.marked()
@@ -2867,6 +2876,7 @@ fn Tree::order_marked(self : Tree) -> Unit {
 /// it holds): from what holds it there (Tree::order_again), the rest as it is.
 fn Tree::order_marked_in(self : Tree, at : Int) -> Unit {
   self.order_in.push(at)
+  self.position_ground_index = None
   self.order_due = true
   self.hits_bump()
   self.marked()
@@ -2877,6 +2887,7 @@ fn Tree::order_marked_in(self : Tree, at : Int) -> Unit {
 /// order as it was (Tree::order_spliced); else from `h` as any change there is (Tree::order_marked_in).
 fn Tree::order_put_in(self : Tree, at : Int, h : Int) -> Unit {
   self.order_ins.push((at, h))
+  self.position_ground_index = None
   self.order_due = true
   self.hits = self.hits + 1
   self.marked()
@@ -2889,6 +2900,7 @@ fn Tree::order_taken_out(self : Tree, at : Int, gen : Int, parent : Int) -> Unit
   self.order_outs.push(at)
   self.order_outs.push(gen)
   self.order_outs.push(parent)
+  self.position_ground_index = None
   self.order_due = true
   self.hits = self.hits + 1
   self.marked()
@@ -3063,6 +3075,7 @@ fn Tree::order_spliced(self : Tree) -> Bool {
 /// (Tree::order_marked_in), what it holds put in its place and the rest moved past it, all of it where the root's
 /// changed, where that is not known, or where more than a few did.
 fn Tree::order_again(self : Tree) -> Unit {
+  self.position_ground_index = None
   self.draws_rev = self.draws_rev + 1
   self.places_rev = self.places_rev + 1
   self.draws_any_rev = self.draws_any_rev + 1
@@ -17460,6 +17473,106 @@ pub fn Tree::drawn_rev(self : Tree, id : NodeId) -> Int {
   self.nodes[id.at].drawn_rev
 }
 
+struct PositionGroundIndex {
+  prefix : FixedArray[Int]
+  logical : FixedArray[Int]
+}
+
+// Index the current draw order. For slots and providers outside that order,
+// holds_in_order uses logical ancestry instead. Mark each logical ancestor at
+// most twice: bit 1 for any provider, bit 2 for a provider outside draw order.
+fn Tree::index_position_grounds(self : Tree) -> PositionGroundIndex {
+  let prefix = FixedArray::make(self.order.length() + 1, 0)
+  let logical = FixedArray::make(self.nodes.length(), 0)
+  let iter = collections::ordered_map_iter_lazy(self.position_grounds)
+  while (iter.next)() is Some((at, gen)) {
+    if !self.alive_id(NodeId::{ at, gen }) { continue }
+    let ordered = !self.order_due && at < self.order_of.length() && self.in_order(at)
+    if ordered { prefix[self.order_of[at] + 1] = 1 }
+    let mask = if ordered { 1 } else { 3 }
+    let mut parent = at
+    while parent >= 0 && (logical[parent] & mask) != mask {
+      logical[parent] = logical[parent] | mask
+      parent = self.nodes[parent].parent
+    }
+  }
+  for i in 1..<prefix.length() { prefix[i] += prefix[i - 1] }
+  let index = PositionGroundIndex::{ prefix, logical }
+  self.position_ground_index = Some(index)
+  index
+}
+
+/// Whether moving this subtree can change a ground callback's window coordinates.
+pub fn Tree::has_position_ground_in(self : Tree, id : NodeId) -> Bool {
+  if self.position_grounds.is_empty() || !self.alive_id(id) { return false }
+  let index = match self.position_ground_index {
+    Some(index) => index
+    None => self.index_position_grounds()
+  }
+  if id.at >= index.logical.length() { return false }
+  if self.order_due || id.at >= self.order_of.length() || !self.in_order(id.at) {
+    return (index.logical[id.at] & 1) != 0
+  }
+  let root = self.order_of[id.at]
+  (index.logical[id.at] & 2) != 0 || index.prefix[self.order_end[root]] > index.prefix[root]
+}
+
+pub fn Tree::position_grounds_any(self : Tree) -> Bool {
+  !self.position_grounds.is_empty()
+}
+
+/// Local masks whose order with the viewport can change a retained corner.
+/// None means the paths exceed the replay budget and require a normal paint.
+pub fn Tree::nested_clip_paths(self : Tree, id : NodeId, viewport_has_outer : Bool) -> Option[Array[Array[NodeId]]] {
+  let paths : Array[Array[NodeId]] = []
+  guard self.alive_id(id) && self.in_order(id.at) else { return Some(paths) }
+  let first = self.order_of[id.at]
+  let mut i = first
+  let mut rounds = 0
+  let mut entries = 0
+  let ancestors : Array[(Int, NodeId, Bool)] = []
+  while i < self.order_end[first] {
+    while !ancestors.is_empty() && ancestors[ancestors.length() - 1].0 <= i {
+      if ancestors[ancestors.length() - 1].2 { rounds -= 1 }
+      ancestors.pop()
+    }
+    let n = self.nodes[self.order[i]]
+    if n.out {
+      i = self.order_end[i]
+      continue
+    }
+    if n.look.clips() && (self.order_end[i] > i + 1 || n.draw_flag(content_clips_self)) {
+      let way = (n.draw_flags >> content_clips_way_shift) & 3
+      let corners = if !n.draw_flag(content_clips_self) && way == 0 && self.ground_drawn_of(n.draw_id).corners is Some(shape) {
+        Some(shape)
+      } else { n.look.extra_part.corners }
+      let round = match corners {
+        Some((a,b,c,d)) => a > 0.0 || b > 0.0 || c > 0.0 || d > 0.0
+        None => n.look.radius > 0.0
+      }
+      if round { rounds += 1 }
+      ancestors.push((self.order_end[i], n.draw_id, round))
+      // The horizontal cut is pushed immediately after this node's own mask.
+      if viewport_has_outer || (rounds > 0 && (ancestors.length() >= 2 ||
+        (!n.draw_flag(content_clips_self) && self.cut_across_of(n.draw_id) is Some(_)))) {
+        // Bound both path copying here and the work replayed on each offset.
+        entries += ancestors.length()
+        if entries > 512 { return None }
+        let path : Array[NodeId] = []
+        for entry in ancestors { path.push(entry.1) }
+        paths.push(path)
+      }
+    }
+    i += 1
+  }
+  Some(paths)
+}
+
+/// Scroll translation used by projected bounds, at the tree's displayed time.
+pub fn Tree::placed_scroll_offset(self : Tree, id : NodeId) -> (Double, Double) {
+  self.scroll_off_of(id, self.clock.untracked()).unwrap_or((0.0, 0.0))
+}
+
 ///|
 /// The count of changes to where any node is drawn as the walk works it out (Tree::each_drawn_in_order, drawn_one), but
 /// by the clock: while it is what it was and no node from `id` to the root is drawn off by a column at a moment
@@ -20746,6 +20859,7 @@ fn Tree::held_to(self : Tree, h : Option[NodeId], immediate? : Bool) -> Unit {
     self.press_shown_update(h, immediate)
     // (what a still pointer is over worked out again: held by what captures it, nothing else is pointed at; let go, what
     // is under it is again: Tree::pointed_of)
+    self.capture_hits += 1
     self.hits_bump()
   }
 }
@@ -21499,6 +21613,13 @@ pub fn Tree::pointed_to(self : Tree, now : Option[NodeId]) -> Unit {
 /// is worked out again past one, not every frame.
 pub fn Tree::hits_said(self : Tree) -> Int {
   self.hits
+}
+
+///|
+/// Revision of hit regions, excluding pointer capture. Capture changes who receives
+/// input at the same coordinates. Its visual feedback is tracked by pressed cells.
+pub fn Tree::hit_regions_said(self : Tree) -> Int {
+  self.hits - self.capture_hits
 }
 
 ///|

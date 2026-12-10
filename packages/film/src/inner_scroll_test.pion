@@ -1,0 +1,140 @@
+import "hostapi"
+import "ui"
+import "view"
+
+fn assert_inner_scroll(rounded : Bool, across : Bool, decorate : (view::View) -> Unit) -> Unit {
+  if !is_supported() { return }
+  let paths : Array[String] = []
+  let lengths : Array[Int] = []
+  for mode in 0..<2 {
+    film_check(init_offscreen(180.0, 100.0, 2.0), "offscreen renderer")
+    let s = view::Scroll::list()
+    let inner = if across { view::Scroll::across() } else { view::Scroll::new() }
+    let last = ui::ref_new(FixedArray::make(0, 0.0f))
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.box(fn(panel : view::View) {
+        panel.width(180.0).height(100.0).clips(true)
+        if rounded { panel.radius(22.0) |> ignore }
+        panel.scrolls(s, fn(held : view::View) {
+          for i in 0..<18 {
+            held.box(fn(row : view::View) {
+              row.height(24.0).shrink(0.0)
+              row.ground(if i % 2 == 0 { 0x446688FFL } else { 0x334455FFL })
+              if i == 1 {
+                row.box(fn(ip : view::View) {
+                  ip.over_xy(45.0, 0.0).width(50.0).height(24.0).clips(true)
+                  ip.scrolls(inner, fn(ih : view::View) {
+                    if across { ih.row(true) |> ignore }
+                    for q in 0..<15 {
+                      ih.box(fn(ir : view::View) { ir.width(if across { 20.0 } else { 50.0 }).height(if across { 24.0 } else { 20.0 }).shrink(0.0).ground(if q % 2 == 0 { 0xAA2200FFL } else { 0x1155EEFFL }) |> ignore }) |> ignore
+                    }
+                  }) |> ignore
+                }) |> ignore
+              }
+              row.box(fn(avatar : view::View) {
+                decorate(avatar)
+                avatar.width(20.0).height(24.0).ground(if i == 2 { 0xFF7733FFL } else { 0xDDDDDDFFL }) |> ignore
+              }) |> ignore
+            }) |> ignore
+          }
+        }) |> ignore
+      }) |> ignore
+    }, w=180.0, h=100.0, scale=2.0, platform=2, corners_held=false, begun=fn() {
+      patch_native_text_and_images(hostapi::host())
+      let h = hostapi::host()
+      h.groups_here = fn() { mode == 1 }
+      let present = h.present
+      h.present = fn(buf, n, r, g, b) {
+        let copy = FixedArray::make(n * 60, 0.0f)
+        buf.blit_to(copy, len=n * 60)
+        last.v = copy
+        present(buf, n, r, g, b)
+      }
+    })
+    t.check_looks(false)
+    let mut frame = 0
+    let capture = fn() {
+      let buf = last.v
+      let n = buf.length() / 60
+      let path = "/tmp/invar_inner_\{process_id()}_\{rounded}_\{across}_\{mode}_\{frame}.png"
+      film_check(save_snapshot_inst(buf, n, 0.0, 0.0, 0.0, path), "render independent inner scroll frame")
+      paths.push(path)
+      frame += 1
+    }
+    s.put(4.0)
+    t.frame_at(t.time() + 16.0)
+    capture()
+    for off in [10.0, 25.0, 45.0] {
+      inner.put(off)
+      t.frame_at(t.time() + 16.0)
+      capture()
+    }
+    if across {
+      // Horizontal scrolling changes placement. Capture its settling frame
+      // before measuring movement of the outer list alone.
+      t.frame_at(t.time() + 16.0)
+      capture()
+    }
+    // A stationary inner column does not invalidate header-only movement.
+    let looks = t.looks_alone()
+    for off in [6.0, 8.0, 4.0] {
+      s.put(off)
+      t.frame_at(t.time() + 16.0)
+      if mode == 1 {
+        film_check(t.painted_why() == "" && t.built_why() == "", "outer \{off} across=\{across} paint=\{t.painted_why()} build=\{t.built_why()}")
+        let buf = last.v
+        let mut slot = 0
+        let mut found = false
+        while slot < buf.length() / 60 {
+          let at = slot * 60
+          if buf[at + 5] == 13.0f {
+            if buf[at + 18] == 180.0f && buf[at + 19] == 100.0f { found = true }
+            slot += buf[at + 14].to_int()
+          } else { slot += 1 }
+        }
+        film_check(found, "missing outer viewport header")
+      }
+      capture()
+    }
+    if mode == 1 { film_check(t.looks_alone() > looks, "outer list moved on looks-only frames") }
+    if !across {
+      t.touch(0, 70.0, 37.0)
+      for i in 1..<5 {
+        t.advance(12.0)
+        t.touch(1, 70.0, 37.0 - i.to_double() * 4.0)
+        t.frame_at(t.time() + 1.0)
+        capture()
+      }
+      t.advance(8.0)
+      t.touch(2, 70.0, 20.0)
+      guard inner.glides_till() is Some(end) else { panic("expected an independent inner fling") }
+      while t.time() < end {
+        t.frame_at(t.time() + 16.0)
+        capture()
+      }
+    }
+    lengths.push(frame)
+    dispose_keeping_atlas(t, 2.0)
+  }
+  film_check(lengths[0] == lengths[1], "matched frame counts")
+  let previous = decode_png_rgba(paths[2], 360, 200)
+  let moved = decode_png_rgba(paths[3], 360, 200)
+  let mut changed = false
+  for j in 0..<previous.length() {
+    if previous[j] != moved[j] { changed = true; break }
+  }
+  film_check(changed, "the inner content moved between its final offsets")
+  for i in 0..<lengths[0] {
+    let flat = decode_png_rgba(paths[i], 360, 200)
+    let group = decode_png_rgba(paths[i + lengths[0]], 360, 200)
+    film_check(flat.length() == 360 * 200 * 4 && group.length() == flat.length(), "decoded both frames")
+    let mut different = 0
+    for j in 0..<flat.length() { if flat[j] != group[j] { different += 1 } }
+    film_check(different == 0, "independent inner scroll frame \{i} has \{different} unequal channels")
+  }
+  for name in paths { remove_file(name) |> ignore }
+}
+
+test "independent inner scrolling inside a retained rounded list" {
+  for across in [false, true] { assert_inner_scroll(true, across, fn(_) { () }) }
+}

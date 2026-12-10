@@ -508,7 +508,40 @@ static void test_cull(void) {
   forget();
 }
 
+// A viewport containing a retained row. The outer mask must remain on the
+// window while the row crosses its left corner. Lens children keep their slots.
+static void test_rounded_viewport(void) {
+  float leaf[2 * N], row[N], frame[2 * N], out[2 * N];
+  double moves[2] = {15, 15};
+  inst_at(leaf, 0, 0, 0);
+  leaf[16] = -1000;
+  leaf[17] = -1000;
+  inst_at(leaf + N, 2, 2, 0);
+  leaf[N + 16] = 2;
+  leaf[N + 17] = 2;
+  leaf[N + 18] = 22;
+  leaf[N + 19] = 22;
+  for (int i = 0; i < 4; ++i)
+    leaf[N + 24 + i] = 5;
+  mb_host_group_set(71, leaf, moves, 2);
+  head_at(row, 0, 0, 71, 0, 2);
+  mb_host_group_set(72, row, moves, 1);
+  head_at(frame, 0, -1, 72, 0, 2);
+  frame[18] = 120;
+  frame[19] = 80;
+  frame[24] = 26;
+  frame[28] = 1;
+  CHECK(mb_groups_floats_all(out, frame, 2) == 2);
+  CHECK(out[24] == 26 && out[28] == 1 && out[44] == 0);
+  CHECK(out[N + 17] == 1 && out[N + 24] == 5 && out[N + 44] == 26 && out[N + 48] == 1);
+  CHECK(mb_groups_floats(out, frame, 2) == 2);
+  frame[1] = -2000;
+  CHECK(mb_groups_floats(out, frame, 2) == 0);
+  forget();
+}
+
 int main(void) {
+  test_rounded_viewport();
   test_cull();
   test_round();
   test_no_room();
