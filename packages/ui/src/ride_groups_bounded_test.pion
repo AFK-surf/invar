@@ -1,0 +1,141 @@
+// A row kept to be composed again (ride_kept) owns one group of instances (ride_groups, the compared frames' and the
+// host's copy). Whatever drops the row lets its group go with it: rows made again after glyphs moved (view_glyphs_held)
+// or the atlas reset (reset_glyph_atlas) never leave the group they had behind. Two windows drawn at different
+// scales move every glyph on every frame (one glyph cache, keyed without its scale): a run of them for hours kept
+// thousands of orphaned groups per minute, in the runtime and in the host, till the process ran out of memory.
+
+import "collections"
+import "hostapi"
+import "signals"
+import "view"
+
+///|
+fn rgb_tree(root : view::View, tick : signals::Signal[Int], tag : String) -> Unit {
+  let _ = root.fill().box(fn(col : view::View) {
+    for k in 0..<12 {
+      col.box(fn(wrap : view::View) {
+        let _ = old(wrap, fn(c : Ctx) {
+          c.text(tag + " island \{k} with a message body") |> ignore
+        })
+        .width(view::Live::Is(Some(400.0)))
+        .height(view::Live::Is(Some(24.0)))
+      })
+    }
+    col.box(fn(b : view::View) {
+      let _ = b.words(view::Live::By(fn() { tag + " tick #\{tick.get()}" }), look=view::words_plain)
+    })
+  })
+}
+
+///|
+/// The groups the rows kept in place own (each its own), and whether ride_groups holds exactly those.
+fn rgb_owned_exactly() -> (Int, Bool) {
+  let owned : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  for id in ride_kept.keys() {
+    match ride_kept.get(id) {
+      Some(k) if k.group >= 0 => owned.set(k.group, true)
+      _ => ()
+    }
+  }
+  let mut same = owned.length() == ride_groups.length()
+  { let iter_1 = collections::ordered_map_iter_lazy(ride_groups); while true { match (iter_1.next)() { Some((g, _)) => {
+    if !owned.contains(g) {
+      same = false
+    }
+  }, None => break } } }
+  (owned.length(), same)
+}
+
+///|
+/// The groups a host holds, as group_set and group_drop leave them (host/native/groups.h's table).
+fn rgb_host_groups() -> collections::OrderedMap[Int, Bool] {
+  let live : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let h = hostapi::host()
+  h.group_set = fn(id, _inst, _moves, _n) { live.set(id, true) }
+  h.group_drop = fn(id) { live.remove(id) }
+  live
+}
+
+test "ride groups: two windows at different scales leave no group behind" {
+  let tick = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) { rgb_tree(root, tick, "main") }, w=800.0, h=900.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { rgb_tree(root, tick, "side") }
+  })
+  let live = rgb_host_groups()
+  t.check_looks(false)
+  t.draw()
+  let wid = window_open_here("chat")
+  debug_assert(wid > 0, "the window beside opened")
+  t.draw()
+  // (the first window at the Tester's scale, 2; the one beside, as a monitor of another density puts it, at 1.5:
+  // each frame of either finds the other's glyphs placed at the other scale)
+  let mut moves_at = glyph_moves.v
+  let mut reserved_most = 0
+  for round in 0..<200 {
+    tick.set(round)
+    t.draw()
+    debug_assert(window_frame(wid, 480.0, 720.0, 1.5, t.time() + 1.0), "the window beside drew")
+    let (owned, exact) = rgb_owned_exactly()
+    debug_assert(exact, "round \{round}: the first window's ride_groups holds \{ride_groups.length()} groups, its rows own \{owned}")
+    as_window(wid, fn() {
+      let (owned1, exact1) = rgb_owned_exactly()
+      debug_assert(exact1, "round \{round}: the window beside's ride_groups holds \{ride_groups.length()} groups, its rows own \{owned1}")
+    })
+    if round == 10 {
+      reserved_most = ride_groups_reserved.length()
+      moves_at = glyph_moves.v
+    }
+  }
+  // (the glyphs did move every frame: what this run is about)
+  debug_assert(glyph_moves.v > moves_at + 100, "glyphs moved \{glyph_moves.v - moves_at} times in 190 rounds")
+  debug_assert(
+    ride_groups_reserved.length() <= reserved_most,
+    "group ids held process-wide grew from \{reserved_most} to \{ride_groups_reserved.length()}",
+  )
+  // (the host holds the groups both windows' rows own, 13 each, and none let go)
+  debug_assert(live.length() <= 2 * 13, "the host holds \{live.length()} groups for 26 rows")
+  window_close_here(wid)
+  t.draw()
+  t.dispose()
+}
+
+test "ride groups: glyphs forgotten every frame in one window leave no group behind" {
+  let tick = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) { rgb_tree(root, tick, "one") }, w=800.0, h=900.0)
+  let live = rgb_host_groups()
+  t.check_looks(false)
+  t.draw()
+  t.draw()
+  let base = live.length()
+  for round in 0..<100 {
+    // (every shelf emptied for another, as a full atlas does: each kept row draws from where a glyph no longer is)
+    glyphs_forget()
+    tick.set(round)
+    t.draw()
+    let (owned, exact) = rgb_owned_exactly()
+    debug_assert(exact, "round \{round}: ride_groups holds \{ride_groups.length()} groups, the rows own \{owned}")
+  }
+  debug_assert(live.length() <= base, "the host holds \{live.length()} groups, \{base} at the start")
+  t.dispose()
+}
+
+test "ride groups: the atlas reset lets the rows' groups go" {
+  let tick = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) { rgb_tree(root, tick, "one") }, w=800.0, h=900.0)
+  let live = rgb_host_groups()
+  t.check_looks(false)
+  t.draw()
+  t.draw()
+  let base = live.length()
+  debug_assert(base > 0, "the rows' groups are with the host")
+  for round in 0..<20 {
+    reset_glyph_atlas()
+    tick.set(round)
+    t.draw()
+    let (owned, exact) = rgb_owned_exactly()
+    debug_assert(exact, "round \{round}: ride_groups holds \{ride_groups.length()} groups, the rows own \{owned}")
+  }
+  debug_assert(live.length() <= base, "the host holds \{live.length()} groups, \{base} at the start")
+  t.dispose()
+}
