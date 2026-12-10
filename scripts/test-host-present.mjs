@@ -163,6 +163,73 @@ function changedShapes(a, b) {
   return runs;
 }
 
+test('an overlay keeps its small scissor until the glass needs a new backdrop', () => {
+  const W = 320, Hh = 230;
+  const cursor = inst(90, 154, 2, 18, 0);
+  const parts = [inst(0, 0, W, Hh, 0), inst(90, 154, 2, 18, 0), liquid(55, 145, 190, 40, -1), cursor];
+  const frame = { buf: new Float64Array(parts.length * INST), n: parts.length };
+  parts.forEach((p, i) => frame.buf.set(p, i * INST));
+  const { H, gl } = settled(frame, { w: W, h: Hh });
+  const dirty = [[88, 152, 6, 22]];
+  frame.buf[3 * INST + 8] = 0.9;
+  gl.recording(true);
+  presentDamaged(H, frame, dirty);
+  assert.equal(captureBlits(gl, W * 2, Hh * 2), 0);
+  assert.ok(gl.ops.some(([op, , , w, h]) => op === 'scissor' && w === 14 && h === 46));
+  frame.buf[INST + 8] = 0.8;
+  gl.recording(true);
+  presentDamaged(H, frame, dirty);
+  assert.equal(captureBlits(gl, W * 2, Hh * 2), 1);
+  assert.ok(gl.ops.some(([op, , , w, h]) => op === 'scissor' && w >= 190 * 2 && h >= 40 * 2));
+});
+
+test('shared frosted glass keeps its capture across rects, images and view holes', () => {
+  const w = 320, h = 230;
+  const layerId = 1;
+  for (const middle of [inst(50, 50, 2, 2, 0), inst(50, 50, 2, 2, 4, 12582912 + layerId),
+    inst(50, 50, 2, 2, 9, 8388609)]) {
+    const { H, gl } = makeHost({ shadow: true, w, h });
+    assert.equal(H.layerRender(layerId, 2, 2, 1, inst(0, 0, 2, 2, 0), 1), 1);
+    const first = inst(55, 145, 190, 40, 5, -1), shared = inst(90, 155, 80, 20, 5, -1);
+    for (const glass of [first, shared]) { glass[6] = 1; glass[7] = 3; glass[15] = 1; }
+    const parts = [inst(0, 0, w, h, 0), first, middle, shared, inst(90, 154, 2, 18, 0)];
+    const frame = { buf: new Float64Array(parts.length * INST), n: parts.length };
+    parts.forEach((p, i) => frame.buf.set(p, i * INST));
+    gl.recording(true);
+    presentDamaged(H, frame);
+    assert.equal(captureBlits(gl, w * 2, h * 2), 1);
+    presentDamaged(H, frame, [[0, 0, 1, 1]]);
+    frame.buf[4 * INST + 8] = 0.95;
+    gl.recording(true);
+    presentDamaged(H, frame, [[88, 152, 6, 22]]);
+    assert.equal(captureBlits(gl, w * 2, h * 2), 0);
+    const scissors = gl.ops.filter(([op]) => op === 'scissor');
+    assert.ok(scissors.length > 0);
+    for (const rect of scissors) assert.deepEqual(rect.slice(1), [175, 111, 14, 46]);
+  }
+});
+
+test('lenses and layers end the binding for later glass', () => {
+  const w = 320, h = 230;
+  const lens = inst(50, 50, 2, 2, 8);
+  lens[12] = 1;
+  const layer = inst(50, 50, 2, 2, 14);
+  layer[6] = 1; // Passthrough layer with its own render target.
+  for (const barrier of [[lens, inst(50, 50, 2, 2, 0)], [layer, inst(50, 50, 2, 2, 15)]]) {
+    const parts = [inst(0, 0, w, h, 0), liquid(55, 145, 190, 40, -1), ...barrier,
+      inst(90, 154, 2, 18, 0), liquid(90, 155, 80, 20, -1)];
+    const frame = { buf: new Float64Array(parts.length * INST), n: parts.length };
+    parts.forEach((p, i) => frame.buf.set(p, i * INST));
+    const { H, gl } = settled(frame, { w, h });
+    frame.buf[(parts.length - 2) * INST + 8] = 0.95;
+    gl.recording(true);
+    presentDamaged(H, frame, [[88, 152, 6, 22]]);
+    assert.equal(captureBlits(gl, w * 2, h * 2), 1);
+    const scissor = gl.ops.filter(([op]) => op === 'scissor').at(-1);
+    assert.ok(scissor[3] >= 160 && scissor[4] >= 40);
+  }
+});
+
 test('shapes\' pieces: only the rows that changed uploaded, the texture always the frame\'s', () => {
   // (40 shapes of 120 pieces: 6 rows of the texture, one shape's within 2)
   const dense = (o = {}) => small({ segsPer: 120, ...o });

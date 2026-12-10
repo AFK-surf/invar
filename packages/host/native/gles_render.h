@@ -6860,6 +6860,7 @@ static int donor_plan_ok;
 static int donor_force_off;
 static int donor_occ_scans;
 static uint32_t donor_slot_mask;
+static MBGlassDamagePins damage_pins;
 static glass_slot *last_captured_slot;
 
 static const int *active_donor_of(void) {
@@ -7120,7 +7121,7 @@ static void slots_evict_budget(int keep_idx, unsigned frame_clock, int allow_fra
     int victim = -1;
     for (int j = 0; j < MB_GLASS_SLOTS; j++) {
       if (j == keep_idx || !slots[j].bt) continue;
-      if ((donor_slot_mask | lookahead_slot_mask) & (1u << j)) continue;
+      if ((damage_pins.mask | donor_slot_mask | lookahead_slot_mask) & (1u << j)) continue;
       if (!allow_frame_slots && slots[j].used > frame_clock) continue;
       if (victim < 0 || (!slots[j].valid && slots[victim].valid) ||
           (slots[j].valid == slots[victim].valid && slots[j].used < slots[victim].used)) {
@@ -7159,7 +7160,7 @@ static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int tid, int *
     glass_slot *s = &slots[i];
     int has_bt = s->bt != 0;
     if (tid != 0 && s->valid && has_bt && s->tid == tid) same_tid_cnt++;
-    if ((donor_slot_mask | lookahead_slot_mask) & (1u << i)) continue;
+    if ((damage_pins.mask | donor_slot_mask | lookahead_slot_mask) & (1u << i)) continue;
     if (fallback < 0 || s->used < slots[fallback].used) fallback = i;
     if (s->used > frame_clock) continue;
     int reuse_tex = has_bt && s->bf == fmt && s->bw >= gw && s->bh >= gh &&
@@ -7198,7 +7199,7 @@ static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int tid, int *
   if (idx < 0) {
     // (unreachable under the MB_GLASS_SLOTS - MB_MAX_DONORS - 1 lookahead pin cap: a guard, a donor's slot kept)
     for (int i = 0; i < MB_GLASS_SLOTS; i++) {
-      if (donor_slot_mask & (1u << i)) continue;
+      if ((damage_pins.mask | donor_slot_mask) & (1u << i)) continue;
       if (idx < 0 || slots[i].used < slots[idx].used) idx = i;
     }
     if (idx < 0) idx = 0;
@@ -7731,7 +7732,13 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
     if (!s) {
       uint64_t min_gen = (g_idx >= 0 && groups[g_idx].pre_missed) ? pre_slots_gen : 0ull;
       Grab mshow;
-      s = slot_find(f, start, count, pieces, &m, key, min_gen, &mshow);
+      int pinned = mb_damage_slot(&damage_pins, start);
+      if (pinned >= 0) {
+        s = &slots[pinned];
+        mshow = m;
+      } else {
+        s = slot_find(f, start, count, pieces, &m, key, min_gen, &mshow);
+      }
       if (s && tid != 0) s->tid = tid;
       if (s && mshow.src_on) {
         m = mshow;
@@ -7846,7 +7853,7 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
             }
             if (already) continue;
             if (*la_hits_n >= MB_GLASS_GROUPS_MAX || la_added >= MB_LOOKAHEAD_MAX ||
-                mb_popcount32(donor_slot_mask | lookahead_slot_mask) >= MB_GLASS_SLOTS - MB_MAX_DONORS - 1) break;
+                mb_popcount32(damage_pins.mask | donor_slot_mask | lookahead_slot_mask) >= MB_GLASS_SLOTS - MB_MAX_DONORS - 1) break;
             float box[4] = {(float)gg->gm.px0 / sc, (float)(gg->gm.top - (gg->gm.pb0 + gg->gm.h)) / sc,
                             (float)(gg->gm.px0 + gg->gm.w) / sc, (float)(gg->gm.top - gg->gm.pb0) / sc};
             gl_chain_draw chain;
@@ -9093,6 +9100,19 @@ static int gl_parts_whole = 1;
 static int gl_parts_whole = 0;
 #endif
 
+static int damage_capture(const float *f, int32_t start, int32_t end, int32_t count, int32_t pieces,
+                            const double *key, double *bounds) {
+  Grab m;
+  if (cut_on || !grab_of_with_donors(&m, f, start, end, count, active_donor_of())) return 0;
+  if (bounds) {
+    bounds[0] = m.px0 / cur_scale; bounds[1] = (m.top - m.pb0 - m.h) / cur_scale;
+    bounds[2] = (m.px0 + m.w) / cur_scale; bounds[3] = (m.top - m.pb0) / cur_scale;
+    return 1;
+  }
+  glass_slot *s = slot_match_under(f, start, count, pieces, &m, key, 0);
+  return s && mb_damage_pin(&damage_pins, start, (int)(s - slots), MB_GLASS_SLOTS - MB_MAX_DONORS - 1);
+}
+
 static void gl_present_kept(int32_t count, double r, double g, double b) {
   ad_poll_readbacks();
   glass_drawn = 0;
@@ -9119,8 +9139,17 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
       if (v->who != 0.0f && v->settle_left > 0.0)
         gl_dirty_add(v->cx - v->hx - 2.0, v->cy - v->hy - 2.0, v->hx * 2.0 + 4.0, v->hy * 2.0 + 4.0);
     }
-    if (!dirty_whole && !mb_glass_damage_expand(fbuf, count, dirty, &dirty_n, fb_w / cur_scale, fb_h / cur_scale,
-                                                 cur_scale, active_donor_of()))
+  }
+  damage_pins.mask = 0;
+  if (!whole && !dirty_whole && dirty_n) {
+    int vh = (int)(cur_h * cur_scale + 0.5);
+    int height = vh > 0 && vh < fb_h ? vh : fb_h;
+    double stretch_w = (int)(cur_w * cur_scale + 0.5) != fb_w ? cur_w : 0.0;
+    double stretch_h = height == fb_h && (int)(cur_h * cur_scale + 0.5) != fb_h ? cur_h : 0.0;
+    double key[9] = {fb_w, fb_h, cur_scale, r, g, b, over_other, stretch_w, stretch_h};
+    int probe = !cut_on && vhp == height && vy0 == fb_h - height && !gl_adaptive_settling();
+    if (!mb_glass_damage_plan(fbuf, count, dirty, &dirty_n, fb_w / cur_scale, fb_h / cur_scale,
+                                                 cur_scale, active_donor_of(), probe ? damage_capture : NULL, key, NULL))
       dirty_whole = 1;
   }
   if (!offscreen && !whole && dirty_told && !dirty_whole && dirty_n > 0 && cur_w > 0.0 && cur_h > 0.0) {
@@ -9128,6 +9157,7 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
   }
   if (dirty_whole) whole = 1;
   gl_present_drawn(count, r, g, b);
+  damage_pins.mask = 0;
   donor_plan_ready = 0;
   ad_rb_finish(ad_frame_serial);
   ad_finalize_frame(whole, ad_frame_serial);
@@ -9740,6 +9770,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     while (start < pieces) {
       int tid = (int)fbuf[start * MB_INST + 20];
       int kind = (int)(fbuf[start * MB_INST + 5] + 0.5f);
+      if (mb_glass_binding_boundary(kind)) bound = 0;
       if (kind == 14) {
         if (bdepth >= MB_BLUR_LAYERS) {
           bover++;
@@ -10124,7 +10155,6 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         bd_tex = prev_bd;
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_2D, bd_tex ? bd_tex : stand_tex);
-        bound = 0;
         start += 1 + child_n;
         continue;
       }
