@@ -13,7 +13,8 @@ import "view"
 // list, ← in RTL) goes in to the content's first link, and Tab goes from the trigger through the content's links on to
 // the item after it, Shift+Tab back the same way, where the app's keymap holds `navigation_menu_keys` (as it holds
 // `tooltip_keys`: Tab is the keymap's before any node's keys); a closed content's links are no Tab stops. In a content the arrows go
-// along its links the same way; Escape closes it, the focus back on its trigger; a link followed in it closes it, the
+// along its links the same way; Escape closes it wherever the focus is (the overlay stack), the focus back on its
+// trigger where it was in it; a link followed in it closes it, the
 // focus back on its trigger; the focus going out of the menu from it closes it. A trigger is read out a `Button`,
 // expanded while its content is open; a link a `Link`, the current page as such (`current`). Nothing here is drawn or
 // laid out: where the content goes, how it comes in (`direction`), a viewport round it and an indicator under the
@@ -120,6 +121,9 @@ pub struct NavigationMenu[K] {
   priv contents : signals::Ref[Array[NavContent[K]]]
   priv contents_made : signals::Signal[Int]
   priv dir : signals::Signal[Int]
+  // (the moment Tab was passed on out of the menu from a content whose trigger is the list's last: the list not to take
+  // that same key into the content again as it is asked of it)
+  priv tab_out : signals::Ref[Double]
 }
 
 ///|
@@ -290,11 +294,15 @@ pub fn navigation_menu[K : Eq](
       contents,
       contents_made: made,
       dir: signals::signal(0),
+      tab_out: signals::ref_new(-1.0),
     }
     // Which way the open content came: from the item before it in the list as it reads (from the end: 1), after it
-    // (-1), or from none (0) (Radix's `data-motion`).
+    // (-1), or from none (0): from the content shown just before it alone, none after one closed (Radix's
+    // `data-motion`, from its `previousValue`: navigation-menu.tsx 988-1006).
+    let shown_before : signals::Ref[Option[K]] = signals::ref_new(Option::None)
     v.reacts(open, fn(now) {
-      let before = signals::untracked(fn() { nm.intent.glided_from_key() })
+      let before = shown_before.v
+      shown_before.v = now
       nm.dir.set(match (before, now) {
         (Some(a), Some(b)) => {
           let pa = signals::untracked(fn() { nm.place_of(a) })
@@ -314,23 +322,6 @@ pub fn navigation_menu[K : Eq](
         nm.intent.open_now(v, Option::None)
       }
     })
-    // Escape with the focus on a trigger whose content is open: closed.
-    v.on_focused_key(fn(k) {
-      if k.code != menu_key_escape || k.mods != 0 {
-        return false
-      }
-      match signals::untracked(open) {
-        Some(cur) =>
-        match nm.trigger_of(cur) {
-          Some(t) if t.has_focus_within() => {
-            nm.intent.open_now(t, Option::None)
-            true
-          }
-          _ => false
-        }
-        Option::None => false
-      }
-    })
   })
 }
 
@@ -343,6 +334,10 @@ pub fn NavigationMenu::list[K : Eq](self : NavigationMenu[K], parent : view::Vie
     // Tab and Shift+Tab through an open trigger's content (the keymap's `navigation_menu_keys`), as Radix's focus
     // proxy puts it there: else left to Tab's own way.
     l.on_action(navigation_menu_tab_on, fn(_) {
+      if self.tab_out.v == l.cause_at() {
+        self.tab_out.v = -1.0
+        return false
+      }
       if (self.off)() || !focus_in(l, false) {
         return false
       }
@@ -530,6 +525,10 @@ pub fn NavigationMenu::content[K : Eq](self : NavigationMenu[K], parent : view::
               return true
             }
           }
+          // (its trigger the list's last: the focus to it, Tab's own way on from there, out of the menu: Radix's focus
+          // proxy, 1066-1071)
+          t.ask_focus(visible=true) |> ignore
+          self.tab_out.v = c.cause_at()
           false
         }
         Option::None => false
@@ -537,22 +536,34 @@ pub fn NavigationMenu::content[K : Eq](self : NavigationMenu[K], parent : view::
     }
     c.on_action(navigation_menu_tab_on, fn(_) { tab(false) })
     c.on_action(navigation_menu_tab_back, fn(_) { tab(true) })
-    c.on_focused_key(fn(k) {
-      if k.mods != 0 {
+    // (its own keys and Escape in one handler: a node has one; Escape asked whatever has the focus, the rest only with
+    // the focus in it)
+    let (stack, _entry) = overlay_join(c, fn(_how) { self.close_content(key, c) }, fn() { false }, true, false, self.trigger_of(key))
+    c.takes_back(fn() { stack.escape(OverlayDismiss::Back) |> ignore }) |> ignore
+    c.on_key(fn(k) {
+      if k.code == menu_key_escape && k.mods == 0 {
+        return stack.escape(OverlayDismiss::Escape)
+      }
+      if k.mods != 0 || !c.has_focus_within() {
         return false
       }
-      if k.code == menu_key_escape {
-        self.close_content(key, c)
-        return true
-      }
+      // (the arrows and Home End the content's, at its ends too: Radix's focus group prevents them all, 1267-1284)
       match links.step(k.code, self.rtl) {
         Some(target) => {
           target.ask_focus(visible=true) |> ignore
           true
         }
-        Option::None => false
+        Option::None =>
+        k.code == group_key_left ||
+        k.code == group_key_right ||
+        k.code == group_key_up ||
+        k.code == group_key_down ||
+        k.code == group_key_home ||
+        k.code == group_key_end
       }
     })
+    // Escape and the system's back close it wherever the focus is (on its trigger, another, in it, nowhere), as a
+    // layer of the overlay stack does (Radix's DismissableLayer): the focus back on its trigger where it was in it.
     look(c, NavigationContent::{ node: c, links, dir: fn() { self.dir.get() }, close: fn() { self.close_content(key, c) } })
     content(c)
   }

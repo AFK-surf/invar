@@ -702,3 +702,119 @@ test "kit_headless_navigation_menu_an_arrow_at_the_end_of_the_list_is_the_lists_
   nm_assert(outer_keys.length() == 0, "the arrows at the end are the list's: none reach what holds it: \{outer_keys.length()}")
   t.dispose()
 }
+
+/// A menu of two triggers alone (`Open a`, `Open b`: the last item a trigger), a control after it, what holds the menu
+/// taking every key it is given (`outer`).
+fn nm_two(open : signals::Signal[Option[String]], outer : Array[Int]) -> ui::Tester {
+  ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(400.0).keymap(view::Keymap::new(headless::navigation_menu_keys))
+    root.box(fn(page : view::View) {
+      page.on_focused_key(fn(k) {
+        outer.push(k.code)
+        k.code != ui::key_escape
+      }) |> ignore
+      headless::navigation_menu(page, fn() { "Main" }, fn() { open.get() }, fn(k) { open.set(k) }, fn(v, nm) {
+        nm.list(v, fn(l) {
+          l.row(true).height(30.0).width(160.0)
+          for key in ["a", "b"] {
+            nm.trigger(l, key, fn() { "Open \{key}" }, fn(tv, _d) { tv.width(80.0).height(30.0) |> ignore }) |> ignore
+          }
+        }) |> ignore
+        v.box(fn(area : view::View) {
+          area.over_at((Some(0.0), Some(40.0), None, None)).width(200.0).height(60.0)
+          for key in ["a", "b"] {
+            let here : signals::Ref[Option[headless::NavigationContent]] = signals::ref_new(None)
+            nm.content(area, key, fn(_c, nc) { here.v = Some(nc) }, fn(c) {
+              match here.v {
+                Some(nc) => nc.link(c, fn() { "\{key} one" }, fn(_) { () }, fn(lv, _l) { lv.width(200.0).height(30.0) |> ignore }) |> ignore
+                None => ()
+              }
+            })
+          }
+        })
+      }) |> ignore
+      page.box(fn(o : view::View) {
+        o.over_at((Some(300.0), Some(350.0), None, None)).width(60.0).height(30.0).focusable(true).presses(true).on_press(fn() { () }).says(Some(view::said(view::Role::Button, label="Outside"))) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+}
+
+test "kit_headless_navigation_menu_tab_past_the_last_triggers_content_goes_out_of_the_menu" {
+  let open : signals::Signal[Option[String]] = signals::signal_by(None, same=nm_same)
+  let outer : Array[Int] = []
+  let t = nm_two(open, outer)
+  t.tab()
+  t.tab()
+  nm_assert(nm_focus(t) == "Open b", "on the last trigger")
+  t.key(ui::key_code_enter)
+  t.run_for(16.0)
+  t.tab()
+  nm_assert(nm_focus(t) == "b one", "into its content: \{nm_focus(t)}")
+  t.tab()
+  t.run_for(16.0)
+  nm_assert(nm_focus(t) == "Outside", "Tab past its last link: out of the menu, not round to its first item: \{nm_focus(t)}")
+  nm_assert(open.get() is None, "the focus out of the menu: closed")
+  t.dispose()
+}
+
+test "kit_headless_navigation_menu_escape_closes_it_wherever_the_focus_is" {
+  let open : signals::Signal[Option[String]] = signals::signal_by(None, same=nm_same)
+  let outer : Array[Int] = []
+  let t = nm_two(open, outer)
+  // opened by the pointer: the focus nowhere
+  t.press_at(40.0, 15.0)
+  t.release(40.0, 15.0)
+  nm_assert(open.get() == Some("a"), "a press opens a")
+  t.key(ui::key_escape)
+  nm_assert(open.get() is None, "Escape with the focus nowhere: closed")
+  // opened by the keys, the focus moved on to b
+  t.tab()
+  t.key(ui::key_code_enter)
+  t.run_for(16.0)
+  t.key(ui::key_code_right)
+  nm_assert(nm_focus(t) == "Open b" && open.get() == Some("a"), "a open, the focus on b")
+  t.key(ui::key_escape)
+  nm_assert(open.get() is None, "Escape with the focus on another trigger: closed")
+  t.dispose()
+}
+
+test "kit_headless_navigation_menu_the_arrows_at_either_end_of_the_list_and_of_a_content_are_theirs" {
+  let open : signals::Signal[Option[String]] = signals::signal_by(None, same=nm_same)
+  let outer : Array[Int] = []
+  let t = nm_two(open, outer)
+  t.tab()
+  for code in [ui::key_code_left, ui::key_code_up, ui::key_code_home] {
+    t.key(code)
+  }
+  nm_assert(nm_focus(t) == "Open a" && outer.length() == 0, "at the first item ← ↑ Home are the list's: \{outer.length()}")
+  t.key(ui::key_code_end)
+  t.key(ui::key_code_right)
+  t.key(ui::key_code_end)
+  nm_assert(nm_focus(t) == "Open b" && outer.length() == 0, "at the last item → End are the list's: \{outer.length()}")
+  t.key(ui::key_code_enter)
+  t.run_for(16.0)
+  t.key(ui::key_code_down)
+  nm_assert(nm_focus(t) == "b one", "in b's content")
+  for code in [ui::key_code_up, ui::key_code_left, ui::key_code_down, ui::key_code_right, ui::key_code_home, ui::key_code_end] {
+    t.key(code)
+  }
+  nm_assert(nm_focus(t) == "b one" && outer.length() == 0, "at a content's ends the arrows are its: \{outer.length()}")
+  t.dispose()
+}
+
+test "kit_headless_navigation_menu_a_content_opened_after_one_closed_comes_from_no_side" {
+  let m = nm_menu()
+  let t = m.t
+  t.move_to(40.0, 15.0)
+  t.run_for(250.0)
+  t.move_to(120.0, 15.0)
+  nm_assert(m.open.get() == Some("b") && m.dir.get() == 1, "a to b while a shows: from the end")
+  t.move_to(500.0, 300.0)
+  t.run_for(200.0)
+  nm_assert(m.open.get() is None, "closed")
+  t.move_to(40.0, 15.0)
+  nm_assert(m.open.get() == Some("a"), "warm: a at once")
+  nm_assert(m.dir.get() == 0, "none shown just before it: from no side: \{m.dir.get()}")
+  t.dispose()
+}
