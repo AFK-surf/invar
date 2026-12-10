@@ -480,6 +480,16 @@ jobs:
             target/ios-host/apple_share_pick_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
+      - name: Trim pion CAS (pionc LRU)
+        # Before the cstub and CAS saves, so both archive the trimmed CAS. Runs on every ref (about a second) so the
+        # trim is exercised and its per-kind report shows on PRs too. 800 MB: pionc evicts down to 80% (640 MB) and
+        # final binaries down to 24% (192 MB), which still holds the ~190 MB of test binaries one run links.
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          PION_CAS_TRIM_MAX_MB: 800
+        run: python3 scripts/ci-trim-cas.py
+
       - name: Save pion cstub cache
         if: ${{ success() && github.ref == 'refs/heads/main' && steps.cstub-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -497,16 +507,18 @@ jobs:
         if: ${{ github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
-          # Best-effort budget guard inside timeout-minutes: 3 (180s). Measured on PR #833 (job 148764264342): a cold
-          # run reaches this step at ~140s, tar + upload of the ~170 MB archive takes ~11s and setup/post ~3s; the
-          # warm re-run finishes in ~92s. 155s leaves ~25s for the upload and post steps, so cold main runs after a
-          # PION_SHA bump (149-159s before) seed the CAS instead of skipping it. Upload spikes up to ~31s have been
-          # seen: a save started near 155s can still hit the cap (step timeout-minutes is whole minutes).
-          if [ "$ELAPSED" -le 155 ]; then
+          # Best-effort budget guard inside timeout-minutes: 3 (180s), counted from JOB_START_EPOCH, which misses
+          # "Set up job" (~2s) and everything after the save (timing report, post checkout, complete job: ~5s).
+          # Job 148865905448 started the save at 152s: tar (8.5s) + upload (13.5s, with a 9s stall) of a 263 MB CAS
+          # ended at 174s and the job was cancelled at 182s with every test green. The trim step above now evicts the
+          # least recently used entries (the 169 MB -> 263 MB growth over a day of main pushes), and 145s leaves
+          # ~28s for the save plus ~7s setup/post (a ~170 MB archive takes ~11s) while cold runs after a PION_SHA
+          # bump that reach this step by 145s still seed the CAS.
+          if [ "$ELAPSED" -le 145 ]; then
             echo "allow=true" >> "$GITHUB_OUTPUT"
           else
             echo "allow=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 155s best-effort budget inside 180s cap; this run's full CAS is skipped and deferred to the next warm run, while toolchain/native-host/cstub caches are already saved)"
+            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 145s best-effort budget inside 180s cap; this run's full CAS is skipped and deferred to the next warm run, while toolchain/native-host/cstub caches are already saved)"
           fi
 
       - name: Save pion CAS cache
@@ -1241,6 +1253,16 @@ jobs:
             target/linux-host/frame_pace_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
+      - name: Trim pion CAS (pionc LRU)
+        # Before the cstub and CAS saves, so both archive the trimmed CAS. Runs on every ref (about a second) so the
+        # trim is exercised and its per-kind report shows on PRs too. 800 MB: pionc evicts down to 80% (640 MB) and
+        # final binaries down to 24% (192 MB), which still holds the ~190 MB of test binaries one run links.
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          PION_CAS_TRIM_MAX_MB: 800
+        run: python3 scripts/ci-trim-cas.py
+
       - name: Save pion cstub cache
         if: ${{ success() && github.ref == 'refs/heads/main' && steps.cstub-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -1281,14 +1303,15 @@ jobs:
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
           # Best-effort budget guard: on Linux, zstdmt tar + cache upload empirically completes in <=5s (23/23 recent
-          # runs), so allowing saves up to 162s (~18s headroom inside the 180s cap) breaks the stale/partial-CAS skip
-          # loop for ~146-162s runs. Because step timeout-minutes is integer-minute bounded (1m = 60s), a severe upload
-          # stall can still hit the 180s job cap.
-          if [ "$ELAPSED" -le 162 ]; then
+          # runs; job 148867821541: 235 MB in 5s), so allowing saves up to 160s breaks the stale/partial-CAS skip
+          # loop for ~146-160s runs. JOB_START_EPOCH misses "Set up job" (~1s) and the post steps (~4s), so 160s
+          # leaves ~15s (3x the slowest save seen) after the trim step above. Because step timeout-minutes is
+          # integer-minute bounded (1m = 60s), a severe upload stall can still hit the 180s job cap.
+          if [ "$ELAPSED" -le 160 ]; then
             echo "allow=true" >> "$GITHUB_OUTPUT"
           else
             echo "allow=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 162s best-effort budget inside 180s cap; this run's full CAS is skipped and deferred to the next warm run, while toolchain/native-host/cstub caches are already saved)"
+            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 160s best-effort budget inside 180s cap; this run's full CAS is skipped and deferred to the next warm run, while toolchain/native-host/cstub caches are already saved)"
           fi
 
       - name: Save pion CAS cache
