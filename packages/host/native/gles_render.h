@@ -4899,13 +4899,10 @@ static void ad_run_updates_batch(const gl_ad_batch *items, int n_upd, double dt)
   ad_track_mask |= batch_mask;
   glBindFramebuffer(GL_READ_FRAMEBUFFER, ad_fb[cur]);
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, ad_fb[nxt]);
-#ifdef GL_ES_VERSION_3_0
-  {
-    // (the state copied whole, unscissored, over all of the other: nothing it held is loaded)
-    const GLenum att = GL_COLOR_ATTACHMENT0;
-    glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
-  }
-#endif
+  // Never discarded first (glInvalidateFramebuffer), whole though the copy is: the slots this pass does not draw keep
+  // their state by the copy alone, and a tiler that copies outside the pass after it begins that pass, drawn a slot at
+  // a time under the scissor, without loading what was discarded, so they read what its tiles last held (a light page:
+  // light ink on light glass, a frame at a time). 16 texels: no load worth saving.
   glBlitFramebuffer(0, 0, MB_ADAPTIVE_MAX, 1, 0, 0, MB_ADAPTIVE_MAX, 1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
   glBindFramebuffer(GL_FRAMEBUFFER, ad_fb[nxt]);
   glViewport(0, 0, MB_ADAPTIVE_MAX, 1);
@@ -5124,13 +5121,8 @@ static int veil_run_updates(const float *f, int32_t start, int32_t end, int32_t 
       glDisable(GL_SCISSOR_TEST);
       glBindFramebuffer(GL_READ_FRAMEBUFFER, veil_fb[veil_cur]);
       glBindFramebuffer(GL_DRAW_FRAMEBUFFER, veil_fb[1 - veil_cur]);
-#ifdef GL_ES_VERSION_3_0
-      {
-        // (the states copied whole, unscissored, over all of the other: nothing it held is loaded)
-        const GLenum att = GL_COLOR_ATTACHMENT0;
-        glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
-      }
-#endif
+      // (never discarded first: the words this pass does not draw keep their state by the copy alone, as
+      // ad_run_updates_batch's slots)
       glBlitFramebuffer(0, 0, MB_VEIL_MAX, 1, 0, 0, MB_VEIL_MAX, 1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
       glBindFramebuffer(GL_FRAMEBUFFER, veil_fb[1 - veil_cur]);
       glViewport(0, 0, MB_VEIL_MAX, 1);
