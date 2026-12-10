@@ -45,6 +45,9 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
       measured: [],
     }
     let made = signals::ref_new(false)
+    let ctx_enter : signals::Ref[Option[() -> (() -> Unit)]] = signals::ref_new(
+      signals::capture_reactive_context(),
+    )
     let held = x.box(loc=loc, fn(_) { })
     n.flex.room = true
     n.flex.measure = Some(fn(w, wm, h, hm) {
@@ -60,7 +63,18 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
         if !made.v {
           made.v = true
           room.wide.set(w)
-          held.owning(fn() { make(held, room) })
+          let enter_opt = ctx_enter.v
+          ctx_enter.v = None
+          match enter_opt {
+            Some(enter) => {
+              let leave = enter()
+              held.owning(fn() { make(held, room) })
+              if !physical_equal(leave, signals::reactive_context_noop_leave) {
+                leave()
+              }
+            }
+            None => held.owning(fn() { make(held, room) })
+          }
         } else {
           room.wide.set(w)
         }
