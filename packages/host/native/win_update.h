@@ -76,7 +76,7 @@ static ULONGLONG system_powering_off_at;
 // launcher watchdog rolls back and quarantines the new build after its 20s health timeout.
 void mb_host_update_mark_ready(void) {
   InterlockedExchange(&update_app_ready, 1);
-  if (hwnd) mb_app_wake();
+  mb_app_wake();  // (posted to the first window, or held for it: post_hwnd)
 }
 
 static void update_mark_powering_off(void) {
@@ -984,7 +984,7 @@ void mb_host_update_apply(moonbit_string_t said) {
     InterlockedExchange(&update_applying_now, 1);
     update_log(L"%ls run: this one quits", file);
     fflush(stdout);
-    PostMessageW(hwnd, WM_MB_QUIT, 0, 0);
+    PostMessageW(post_hwnd(), WM_MB_QUIT, 0, 0);
   } else {
     _snwprintf(why, 300, L"the installer did not start (%lu)", GetLastError());
     update_say("failed", -1, why);

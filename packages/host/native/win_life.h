@@ -1233,13 +1233,11 @@ static void tray_put_ex(int force) {
   }
 }
 
-static void tray_put(void) { tray_put_ex(0); }
-
 // Whether the first window can go to the icon in the notification area: the icon is there (put again once where it
 // went, Explorer's restart missed), in the run of the app's own (not a window run of its own).
 static int win_can_hide_to_tray(void) {
   if (window_run() || !hwnd) return 0;
-  if (!tray_on && (*app_id() || tray_left_event)) tray_put_ex(tray_left_event);
+  if (!tray_on && mb_tray_put_at_start(*app_id() != 0, tray_left_event)) tray_put_ex(tray_left_event);
   return tray_on != 0;
 }
 
@@ -1449,7 +1447,7 @@ static int relaunch(void) {
   InterlockedExchange(&relaunch_asked, 1);
   fprintf(stdout, "win: relaunch: %lu started, this one quits\n", (unsigned long)pi.dwProcessId);
   fflush(stdout);
-  PostMessageW(hwnd, WM_MB_QUIT, 0, 0);
+  PostMessageW(post_hwnd(), WM_MB_QUIT, 0, 0);
   return 1;
 }
 
@@ -1623,7 +1621,7 @@ static int network_seen;
 // a route changed (NotifyRouteChange2's, on a thread of its own): looked at on the window's
 static void CALLBACK network_changed(PVOID ctx, PMIB_IPFORWARD_ROW2 row, MIB_NOTIFICATION_TYPE type) {
   (void)ctx, (void)row, (void)type;
-  if (hwnd) PostMessageW(hwnd, WM_MB_NETWORK, 0, 0);
+  if (post_hwnd()) PostMessageW(post_hwnd(), WM_MB_NETWORK, 0, 0);
 }
 
 // another way out than the one before (not the first seen, nor none): said
@@ -2114,7 +2112,8 @@ static void life_start(const WCHAR *title) {
   window_ends_with_opener();
   window_title = _wcsdup(title);
   taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
-  tray_put();
+  // (an app id's, or a tray menu's that asked for its left click before the window was made: mb_host_menu_setup)
+  if (!tray_on) tray_put_ex(mb_tray_put_at_start(*app_id() != 0, tray_left_event));
   atexit(tray_gone);
   atexit(life_suspend_stop);
   if (window_up) SetEvent(window_up);
@@ -2173,13 +2172,13 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       return 1;
     case WM_ACTIVATEAPP:
       win_sync_resign_levels(wp != 0);
-      PostMessageW(hwnd, WM_MB_STATE, 0, 0);
+      PostMessageW(post_hwnd(), WM_MB_STATE, 0, 0);
       return 0;
     case WM_ACTIVATE:
     case WM_SHOWWINDOW:
     case WM_SIZE:
       // (told after the window has it: what IsWindowVisible, IsIconic and the foreground say then)
-      PostMessageW(hwnd, WM_MB_STATE, 0, 0);
+      PostMessageW(post_hwnd(), WM_MB_STATE, 0, 0);
       return 0;
     case WM_MB_STATE:
       tell_state();

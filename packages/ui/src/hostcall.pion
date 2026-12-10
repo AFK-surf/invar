@@ -1420,7 +1420,9 @@ fn view_kind_name(kind : Int, arg : String) -> String {
 ///|
 fn h_view_open(kind : Int, arg : String) -> Int {
   let id = hostapi::view_open(kind, arg)
+  hostapi::start_mark("view: back in the app")
   outside_start(outside_view, id, "view \{id} (kind \{kind}, \{view_kind_name(kind, arg)})")
+  hostapi::start_mark("view: its outside call kept")
   id
 }
 

@@ -71,6 +71,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_keep_awake_test" ] \
   && [ -x "$OUT_DIR/linux_keep_stage_test" ] \
   && [ -x "$OUT_DIR/tray_hide_test" ] \
+  && [ -x "$OUT_DIR/first_window_test" ] \
   && [ -x "$OUT_DIR/linux_keep_awake_bus_test" ] \
   && [ -x "$OUT_DIR/browser_settings_test" ] \
   && ( ! command -v c++ >/dev/null 2>&1 || [ -x "$OUT_DIR/browser_settings_test_cpp" ] ) \
@@ -398,6 +399,12 @@ PID_GROUPS=$!
       -Ipackages/host/native packages/host/tests/tray_hide_test.c -o "$OUT_DIR/tray_hide_test"
   fi
   run_t "$OUT_DIR/tray_hide_test"
+  echo "==> the Windows host before its first window is made (first_window.h) test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -std=c99 -O2 -Wall -Wextra -Werror \
+      -Ipackages/host/native packages/host/tests/first_window_test.c -o "$OUT_DIR/first_window_test"
+  fi
+  run_t "$OUT_DIR/first_window_test"
   echo "==> browser settings & zones (browser_settings.h / url_parts.h) unit test, as C and as C++ (Windows' host)"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -O2 -Wall -Wextra -Werror -Wno-unused-function \

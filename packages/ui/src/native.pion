@@ -337,10 +337,12 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     open_views.push(v)
     // (how it stands as it opens; from now on, as its host says it changes)
     v.stood()
+    hostapi::start_mark("view: how it stands asked")
     // a site's host told how long a request waits for its head and how much of an answer may wait to be read
     if kind == 3 {
       h_view_tell(v.id, 3, codec::Json::object(({ let pairs_1 = [("head_wait_ms", codec::Json::number(site_head_wait_ms)), ("backlog", codec::Json::number(site_backlog_max.to_double()))]; collections::ordered_map_from_array(pairs_1) })).stringify())
     }
+    hostapi::start_mark("view: made in the app")
   }
   v
 }

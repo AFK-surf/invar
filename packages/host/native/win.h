@@ -332,6 +332,8 @@ void mb_win_badge_closed(void *hwnd);
 void *mb_app_hwnd(void);
 // whether the run's first frame is done (win_app.c draw_frame), and the views opened before it made once it is
 int mb_app_first_frame_done(void);
+int mb_app_first_promised(void);
+void mb_app_start_mark(const char *stage);  // start_marks.h mb_start_mark, for the host's other files  // the first window promised (hostapi::window_make), made or not yet
 void mb_views_after_first_frame(void);
 double mb_app_scale(void);
 double mb_app_scale_for(int wid);

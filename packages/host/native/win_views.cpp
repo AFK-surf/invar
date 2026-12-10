@@ -2511,6 +2511,7 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     return v->vid;
   }
   if (kind != 2 && kind != 3 && kind != 5) return 0;
+  mb_app_start_mark("view: open asked of the host");
   // (a site's start, and its settings past a line break: ui's NativeView::site, `media_ask` / `bridged`, read whole or
   // refused: browser_settings.h's mb_site_settings_opts)
   std::wstring site_start = kind == 3 ? wstr(arg) : std::wstring();
@@ -2551,14 +2552,15 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     vlog("view: browser refused its first address");
     return 0;
   }
-  // (before the window is made, none: said, as a runtime missing is not; before the run's first frame is drawn (the
-  // app's first tree), taken now and made once that frame is done: mb_views_after_first_frame)
-  if (!mb_app_hwnd()) {
+  // (before a window is promised, none: said, as a runtime missing is not; before the run's first frame is drawn (the
+  // app's first tree, the window made or not), taken now and made once that frame is done: mb_views_after_first_frame)
+  if (!mb_app_hwnd() && !mb_app_first_promised()) {
     vlog("view: opened before the window is made: refused (hostapi::window_make first)");
     return 0;
   }
   // (the runtime looked for then too: finding it takes a tenth of a second the first time, measured, which the first
   // frame does not wait for; none then, the view fails, as one that could not be made)
+  mb_app_start_mark("view: its settings read");
   bool later = !mb_app_first_frame_done();
   if (!later && !mb_render_dcomp()) return 0;
   if (!later && !runtime_here()) return 0;
@@ -2586,18 +2588,22 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     // (its profile and its partition's generation taken now: one dropped before its web view is made is not its)
     v->gen = browser_gen_of(partition);
     v->profile = browser_profile(v->gen);
+    mb_app_start_mark("view: its id taken, its profile");
     vlog("view %d: open browser", v->vid);
   } else {
     v->start = site_start;
     v->opts.media_ask = site_media_ask;
     v->unbridged = !site_bridged;
     if (v->start.empty()) v->start = L"/";
+    mb_app_start_mark("view: its id taken");
     vlog("view %d: open site at a path of %lu", v->vid, (unsigned long)v->start.size());
   }
+  mb_app_start_mark("view: said in the log");
   views[v->vid] = v;
   if (later) {
     v->make_after_frame = true;
     vlog("view %d: made once the first frame is drawn", v->vid);
+    mb_app_start_mark("view: open answered (made after the first frame)");
     return v->vid;
   }
   // (its box and backing there at once: the hole the app paints for it shows the page's background colour from its
@@ -4543,6 +4549,7 @@ extern "C" void mb_views_after_first_frame(void) {
   std::vector<View *> due;
   for (auto &kv : views)
     if (kv.second && kv.second->make_after_frame && !kv.second->closed) due.push_back(kv.second);
+  if (!due.empty()) mb_app_start_mark("view: made after the first frame");
   for (View *v : due) {
     v->make_after_frame = false;
     if (!mb_render_dcomp()) {
@@ -4553,12 +4560,14 @@ extern "C" void mb_views_after_first_frame(void) {
       fail(v, "no WebView2 runtime", E_FAIL);
       continue;
     }
+    mb_app_start_mark("view: the runtime found");
     if (env_state >= 0) ensure_web_visuals(v);
     if (env_state == 2) make_web(v);
     else if (env_state == 0) make_env();
     else if (env_state < 0) fail(v, "no WebView2 environment", E_FAIL);
     // (its place as last told: placed before it had a box)
     if (v->placed) apply_place(v);
+    mb_app_start_mark("view: its web view asked for");
   }
   if (!due.empty()) mb_render_commit();
 }

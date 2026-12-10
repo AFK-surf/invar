@@ -36,6 +36,13 @@ int main(void) {
   CHECK(mb_tray_lost_restores(0, 0, 0) == 0);
   CHECK(mb_tray_lost_restores(0, 1, 1) == 0);
 
+
+  // the run's start: an app id puts it; a tray menu said with "left":"event" before the window puts it without one
+  CHECK(mb_tray_put_at_start(1, 0) == 1);
+  CHECK(mb_tray_put_at_start(1, 1) == 1);
+  CHECK(mb_tray_put_at_start(0, 1) == 1);
+  CHECK(mb_tray_put_at_start(0, 0) == 0);
+
   if (failures) return 1;
   printf("tray_hide_test: ok\n");
   return 0;
