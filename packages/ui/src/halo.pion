@@ -343,8 +343,12 @@ fn halo_cell(key : Int, p : HaloPicture, sc : Double) -> Option[Glyph] {
     }
     _ => ()
   }
+  // (one placed before, at another scale, let go of: what drew from it looks again; one put there for the first time
+  // moves nothing another window drew)
+  if text_cache.glyphs.get(key) is Some(was) && was.plot >= 0 {
+    glyph_moves.v += 1
+  }
   text_cache.glyphs.remove(key)
-  glyph_moves.v += 1
   let (atlas, _) = atlas_for(false)
   if !atlas.holds(p.w, p.h) {
     return Option::None
