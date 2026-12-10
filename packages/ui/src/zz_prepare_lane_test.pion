@@ -1,0 +1,383 @@
+// End-to-end tests of the frame's preparation lane (prepare_lane.pion over view's prepare.pion) in a Tester: steps per
+// frame bounded by the shared deadline and metered (WorkCount::PrepSteps, the frame's segment), the same at 1x and 10x
+// the data; a navigation committed by its input with the body prepared after it, the shown version still acting and
+// its clock-driven looks going; superseded, cancelled and finished versions leaving the app at rest (no frame asked);
+// windows kept apart; and fair turns with messages and a list's rows under one deadline.
+
+import "signals"
+import "view"
+
+///|
+fn prl_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+///|
+fn prl_ints(a : Array[Int]) -> String {
+  let parts : Array[String] = []
+  for x in a {
+    parts.push(x.to_string())
+  }
+  "[" + parts.join(",") + "]"
+}
+
+///|
+/// A step summing `n` items `chunk` a step, each step costing `cost` on the work clock `now`.
+fn prl_sum_step(n : Int, chunk : Int, now : signals::Ref[Double], cost : Double) -> () -> view::Step[Int] {
+  let next = signals::ref_new(0)
+  let sum = signals::ref_new(0)
+  fn() {
+    let end = if next.v + chunk < n { next.v + chunk } else { n }
+    for i in next.v..<end {
+      sum.v = sum.v + i
+    }
+    next.v = end
+    now.v = now.v + cost
+    if next.v >= n {
+      view::Step::Ready(sum.v)
+    } else {
+      view::Step::More
+    }
+  }
+}
+
+///|
+fn prl_held(held : signals::Ref[Option[view::Preparer[Int]]]) -> view::Preparer[Int] {
+  match held.v {
+    Some(p) => p
+    None => panic()
+  }
+}
+
+///|
+/// Prepares `n` items (10 a step, 1 ms a step) under a 4 ms frame budget: the frames it took, the most steps and the
+/// longest segment (ms) of any one frame.
+fn prl_scaled(n : Int) -> (Int, Int, Double) {
+  let now = signals::ref_new(100.0)
+  set_work_clock(Some(fn() { now.v }))
+  let held : signals::Ref[Option[view::Preparer[Int]]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let p : view::Preparer[Int] = root.preparer()
+      held.v = Some(p)
+      root.pick(fn() {
+        match p.shown() {
+          Some(s) => s.value
+          None => -1
+        }
+      }, fn(v, sum) { v.words("sum \{sum}") })
+    },
+    begun=fn() { set_frame_work_budget(4.0) },
+  )
+  t.draw()
+  let p = prl_held(held)
+  p.prepare(prl_sum_step(n, 10, now, 1.0)) |> ignore
+  let mut frames = 0
+  let mut max_steps = 0
+  let mut max_seg = 0.0
+  while p.busy() && frames < 1000 {
+    t.frame(ms=16.0)
+    frames = frames + 1
+    let steps = frame_work_last(view::WorkCount::PrepSteps)
+    if steps > max_steps {
+      max_steps = steps
+    }
+    let seg = frame_work_last_ms(FramePart::Seg)
+    if seg > max_seg {
+      max_seg = seg
+    }
+  }
+  t.frame(ms=16.0)
+  prl_check(t.find("sum \{n * (n - 1) / 2}") is Some(_), "the whole sum shown once published")
+  t.frame(ms=16.0)
+  prl_check(t.at_rest() && !t.fake.wanted(), "at rest after: \{t.rest_why()}")
+  set_work_clock(None)
+  t.dispose()
+  (frames, max_steps, max_seg)
+}
+
+///|
+test "prepare lane: 1x and 10x data hold the same per-frame bound (steps and segment), only the frames grow" {
+  let (f1, s1, g1) = prl_scaled(200)
+  let (f10, s10, g10) = prl_scaled(2000)
+  // 4 ms a frame, 1 ms a step: four steps a frame, the frame's whole segment no longer than the budget
+  prl_check(s1 == 4 && s10 == 4, "steps per frame bounded alike: 1x \{s1}, 10x \{s10}")
+  prl_check(g1 <= 4.0 + 1e-9 && g10 <= 4.0 + 1e-9, "segment bounded alike: 1x \{g1} ms, 10x \{g10} ms")
+  // (the real scale reached: 20 and 200 steps)
+  prl_check(f1 == 5 && f10 == 50, "frames grow with the data alone: 1x \{f1}, 10x \{f10}")
+}
+
+///|
+test "prepare lane: navigation commits at its input; body prepared after, the shown version acting and its clock going" {
+  let now = signals::ref_new(100.0)
+  set_work_clock(Some(fn() { now.v }))
+  let route = signals::signal("A")
+  let held : signals::Ref[Option[view::Preparer[Int]]] = signals::ref_new(None)
+  let acted : Array[Int] = []
+  // (an action of version 1's body kept past it: a stale handler, called once that version is no longer shown)
+  let stale : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
+  let nav_steps = signals::ref_new(0)
+  let body_step = signals::ref_new(prl_sum_step(300, 10, now, 3.0))
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let p : view::Preparer[Int] = root.preparer()
+      held.v = Some(p)
+      root.gap(8.0)
+      root.box(fn(b) { b.words(fn() { "title " + route.get() }) }).height(40.0)
+      root.box(fn(b) { b.words("open B") }).height(40.0).on_press(fn() {
+        // (the input writes the route at once, the body asked for its version: the shell is this input's)
+        route.set("B")
+        p.prepare(fn() {
+          nav_steps.v = nav_steps.v + 1
+          (body_step.v)()
+        })
+        |> ignore
+      })
+      // (a look driven by the clock: a fade over two seconds, its binding going all the while)
+      root.box(fn(b) { b.words("beat") }).alpha(fn() { 1.0 - dmin(1.0, root.drawn_until(1.0e12) / 2000.0) })
+      root.pick(fn() {
+        match p.shown() {
+          Some(s) => s.gen
+          None => 0
+        }
+      }, fn(v, g) {
+        v.box(fn(b) { b.words("body \{g}") }).height(40.0)
+        let act = fn() { p.act(g, fn() { acted.push(g) }) }
+        if g == 1 {
+          stale.v = act
+        }
+        v.box(fn(b) { b.words("act \{g}") }).height(40.0).on_press(fn() { act() |> ignore })
+      })
+    },
+    begun=fn() { set_frame_work_budget(4.0) },
+  )
+  t.draw()
+  let p = prl_held(held)
+  // version 1 (A's body) prepared and shown first
+  p.prepare(prl_sum_step(10, 10, now, 0.0)) |> ignore
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  prl_check(t.find("body 1") is Some(_) && t.find("title A") is Some(_), "A shown")
+  // the input: the title is B's in its own frame, the body still version 1, version 2 asked
+  let (ox, oy) = t.find("open B").unwrap_or((0.0, 0.0))
+  t.tap(ox, oy)
+  prl_check(t.find("title B") is Some(_), "the route committed in the input's frame")
+  prl_check(t.find("body 1") is Some(_) && p.busy(), "body 1 shown while version 2 prepares")
+  // the frames while it prepares: the shown body acts, the clock-driven look goes on, the steps bounded
+  let alphas : Array[Double] = []
+  let mut frames = 0
+  while p.busy() && frames < 40 {
+    t.frame(ms=16.0)
+    frames = frames + 1
+    prl_check(frame_work_last(view::WorkCount::PrepSteps) <= 2, "at most two 3 ms steps under 4 ms")
+    for w in t.words() {
+      if w.0 == "beat" {
+        alphas.push(w.5)
+      }
+    }
+    if frames == 2 {
+      let (ax, ay) = t.find("act 1").unwrap_or((0.0, 0.0))
+      t.tap(ax, ay)
+    }
+  }
+  prl_check(acted == [1], "the shown version acted while the next prepared: \{prl_ints(acted)}")
+  // (30 steps of 3 ms, two a frame under 4 ms: 15 frames, those the taps' own draws took among them)
+  prl_check(nav_steps.v == 30 && frames >= 8, "the body took its frames: \{frames}")
+  let mut going = true
+  for i in 1..<alphas.length() {
+    if !(alphas[i] < alphas[i - 1]) {
+      going = false
+    }
+  }
+  prl_check(alphas.length() >= 5 && going, "the clock-driven look went on every frame")
+  t.frame(ms=16.0)
+  prl_check(t.find("body 2") is Some(_) && t.find("body 1") is None, "version 2 published as one change")
+  // version 1's action, kept past it: refused
+  prl_check(!(stale.v)() && acted == [1], "an action of a version no longer shown is refused")
+  set_work_clock(None)
+  t.dispose()
+}
+
+///|
+test "prepare lane: superseded, cancelled and finished versions leave the app at rest, no frame asked" {
+  let held : signals::Ref[Option[view::Preparer[Int]]] = signals::ref_new(None)
+  let ends : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let p : view::Preparer[Int] = root.preparer()
+    held.v = Some(p)
+    root.words("still")
+  })
+  t.draw()
+  t.frame(ms=16.0)
+  prl_check(t.at_rest() && !t.fake.wanted(), "at rest before: \{t.rest_why()}")
+  let p = prl_held(held)
+  // asked between frames: a frame asked of the host, once
+  let wakes = t.fake.wakes()
+  p.prepare(fn() { view::Step::More }, on_cancel=fn(why) { ends.push("a:" + why.name()) }) |> ignore
+  prl_check(t.fake.wanted(), "a frame asked for the lane")
+  prl_check(t.preps_pending() == 1, "one pending")
+  p.prepare(fn() { view::Step::More }, on_cancel=fn(why) { ends.push("b:" + why.name()) }) |> ignore
+  prl_check(t.fake.wakes() - wakes <= 1, "from none to some once: \{t.fake.wakes() - wakes}")
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  prl_check(!t.at_rest(), "not at rest while preparing")
+  let steps = signals::ref_new(0)
+  p.prepare(fn() {
+    steps.v = steps.v + 1
+    if steps.v >= 3 { view::Step::Ready(1) } else { view::Step::More }
+  })
+  |> ignore
+  prl_check(ends == ["a:superseded", "b:superseded"], "a and b ended once: \{ends.join(",")}")
+  for _ in 0..<3 {
+    t.frame(ms=16.0)
+  }
+  prl_check(steps.v == 3 && t.preps_pending() == 0, "finished in three frames")
+  t.frame(ms=16.0)
+  prl_check(t.at_rest() && !t.fake.wanted(), "at rest once finished: \{t.rest_why()}")
+  // one more, cancelled: at rest the frame after
+  p.prepare(fn() { view::Step::More }, on_cancel=fn(why) { ends.push("c:" + why.name()) }) |> ignore
+  t.frame(ms=16.0)
+  p.cancel()
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  prl_check(ends[ends.length() - 1] == "c:cancelled" && t.preps_pending() == 0, "c cancelled")
+  prl_check(t.at_rest() && !t.fake.wanted(), "at rest once cancelled: \{t.rest_why()}")
+  // over its step limit, and over its frame limit: at rest in the frame of its last step, no frame more asked
+  p.prepare(fn() { view::Step::More }, on_cancel=fn(why) { ends.push("d:" + why.name()) }, max_steps=2) |> ignore
+  t.frame(ms=16.0)
+  prl_check(!t.at_rest(), "d going after its first step")
+  t.frame(ms=16.0)
+  prl_check(ends[ends.length() - 1] == "d:over_limit" && !p.busy() && t.preps_pending() == 0, "d over its limit in its last step's frame")
+  prl_check(t.at_rest() && !t.fake.wanted(), "at rest in that frame: \{t.rest_why()}")
+  p.prepare(fn() { view::Step::More }, on_cancel=fn(why) { ends.push("e:" + why.name()) }, max_frames=2) |> ignore
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  prl_check(ends[ends.length() - 1] == "e:over_limit" && t.preps_pending() == 0, "e over its limit in its last frame")
+  prl_check(t.at_rest() && !t.fake.wanted(), "at rest in that frame: \{t.rest_why()}")
+  t.dispose()
+}
+
+///|
+test "prepare lane: two windows each step their own tree's versions alone, in their own window" {
+  let mine : signals::Ref[Option[view::Preparer[Int]]] = signals::ref_new(None)
+  let beside : signals::Ref[Option[view::Preparer[Int]]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    mine.v = Some(root.preparer())
+    root.words("first")
+  }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      beside.v = Some(root.preparer())
+      root.words("beside")
+    }
+  })
+  let w1 = window_open_here("beside")
+  t.draw()
+  prl_check(w1 > 0, "a window beside the first")
+  let pa = prl_held(mine)
+  let pb = prl_held(beside)
+  let a_in : Array[Int] = []
+  let b_in : Array[Int] = []
+  pa.prepare(fn() {
+    a_in.push(current_window_id())
+    if a_in.length() >= 3 { view::Step::Ready(1) } else { view::Step::More }
+  })
+  |> ignore
+  pb.prepare(fn() {
+    b_in.push(current_window_id())
+    if b_in.length() >= 5 { view::Step::Ready(2) } else { view::Step::More }
+  })
+  |> ignore
+  for _ in 0..<8 {
+    t.frame(ms=16.0)
+  }
+  prl_check(a_in == [0, 0, 0], "the first's steps in the first window alone: \{prl_ints(a_in)}")
+  prl_check(b_in.length() == 5, "the beside's five steps: \{prl_ints(b_in)}")
+  for w in b_in {
+    prl_check(w == w1, "the beside's steps in its own window: \{prl_ints(b_in)}")
+  }
+  prl_check(pa.shown_gen() == 1 && pb.shown_gen() == 1, "each published its own")
+  t.dispose()
+}
+
+///|
+test "prepare lane: fair turns with messages and list rows under one deadline, none starved, all converge" {
+  let now = signals::ref_new(100.0)
+  set_work_clock(Some(fn() { now.v }))
+  let seen : Array[String] = []
+  on_message("prl_fair", fn(json, _) {
+    now.v = now.v + 6.0
+    seen.push(json)
+  })
+  let keys : Array[Int] = []
+  for i in 0..<30 {
+    keys.push(i)
+  }
+  let made = signals::ref_new(0)
+  let held : signals::Ref[Option[view::Preparer[Int]]] = signals::ref_new(None)
+  let sc = view::Scroll::list()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      held.v = Some(root.preparer())
+      root.box(fn(b) {
+        b.scrolls_window(sc, fn() { keys }, fn(v, k) {
+          made.v = made.v + 1
+          now.v = now.v + 5.0
+          v.height(36.0)
+          v.words("row \{k}")
+        }, est=36.0)
+        |> ignore
+      }).height(600.0)
+    },
+    begun=fn() { set_frame_work_budget(4.0) },
+  )
+  let p = prl_held(held)
+  for i in 0..<6 {
+    t.post("prl_fair", "m\{i}")
+  }
+  let steps = signals::ref_new(0)
+  p.prepare(fn() {
+    steps.v = steps.v + 1
+    now.v = now.v + 3.0
+    if steps.v >= 6 { view::Step::Ready(1) } else { view::Step::More }
+  })
+  |> ignore
+  // per frame: what each lane did; a lane with work left never two frames running with nothing done
+  let mut frames = 0
+  let mut idle_msgs = 0
+  let mut idle_rows = 0
+  let mut idle_prep = 0
+  let mut worst_over = 0.0
+  while (seen.length() < 6 || p.busy() || made.v < 16) && frames < 60 {
+    let m0 = seen.length()
+    let r0 = made.v
+    let s0 = steps.v
+    let start = now.v
+    t.frame(ms=16.0)
+    frames = frames + 1
+    let over = now.v - start - 4.0
+    if over > worst_over {
+      worst_over = over
+    }
+    idle_msgs = if seen.length() == m0 && m0 < 6 { idle_msgs + 1 } else { 0 }
+    idle_rows = if made.v == r0 && r0 < 16 { idle_rows + 1 } else { 0 }
+    idle_prep = if steps.v == s0 && p.busy() { idle_prep + 1 } else { 0 }
+    prl_check(idle_msgs < 2 && idle_prep < 2, "frame \{frames}: messages idle \{idle_msgs}, preparation idle \{idle_prep}")
+    prl_check(idle_rows < 3, "frame \{frames}: rows idle \{idle_rows}")
+  }
+  prl_check(seen.length() == 6 && !p.busy() && steps.v == 6, "messages and preparation converged in \{frames} frames")
+  prl_check(seen == ["m0", "m1", "m2", "m3", "m4", "m5"], "messages in order: \{seen.join(",")}")
+  // (each lane at most one unit past the deadline: a row 5, a message 6, a step 3; met: a message and a step, 5 over)
+  prl_check(worst_over <= 5.0 + 6.0 + 3.0, "no frame past the deadline by more than one unit a lane: \{worst_over}")
+  for _ in 0..<40 {
+    if t.at_rest() {
+      break
+    }
+    t.frame(ms=16.0)
+  }
+  prl_check(t.at_rest() && !t.fake.wanted(), "at rest after: \{t.rest_why()}")
+  set_work_clock(None)
+  t.dispose()
+}

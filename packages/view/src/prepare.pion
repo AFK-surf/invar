@@ -1,0 +1,521 @@
+import "signals"
+
+// Content prepared a bounded step at a time, across frames, and cancelled at any point: the frame's third budgeted
+// lane beside the messages handed on (ui's messages.pion) and a list's rows mounted (list_window.pion), all three
+// sharing the tree's one deadline and its count of the units this frame admitted (Tree::frame_rows_mounted).
+//
+// Explicit, never implied: nothing of a structure (show, pick, each, structured_by) is put off by it. A preparer is
+// asked for a version (Preparer::prepare) with the data of that version fixed in its step: each turn the step does a
+// bounded piece and says More, or Ready with what it made. Ready, the version is published: the preparer's own signal
+// set (Preparer::shown) in one event, read where the content is shown by the slot that already owns it (a `pick`, a
+// `show`, an `each`), which makes its one ordinary synchronous change as for any other write (its leaving, its
+// arrivals and shared flights paired in that change). Until then what was shown stays shown, live, and taking input
+// (nothing rested), its actions told apart by the version they were shown for (Preparer::act).
+//
+// A step never builds nodes: it works out data. It runs outside any tracking and owner, in no structure's change.
+// After every call of the app's own code (a step, `on_ready`, `on_cancel`) the version asked is looked at again: one
+// superseded, cancelled, or whose owner went inside that call publishes nothing, and each version ends exactly once
+// (published, or ended with why: PrepEnd).
+//
+// Per frame (Tree::prep_frame): the first step is admitted where no unit ran before it or the deadline is not yet
+// reached, and no lane ahead of it still has this frame's work to do (messages to hand on), or where the lane was passed
+// over on its last turn (no lane starves: it is owed a step next frame, at most one over the deadline); after
+// it, steps run round the preparers while the deadline holds, none past it (at most one step over), and with no
+// deadline each preparer takes its `per_frame` steps (one by default). Nothing finishes the rest at once: a version
+// still unready at its limit (`max_steps`, `max_frames`) ends OverLimit, what was shown left shown.
+
+///|
+/// What one step of a preparation says: more to do (asked again on a later turn), or done, with what it made.
+pub enum Step[T] {
+  More
+  Ready(T)
+}
+
+///|
+/// Why a version asked of a preparer ended without being published: a newer version asked of it (Superseded), the
+/// preparer told to stop (Cancelled), its owner node let go or its tree disposed (Gone), or its step or frame limit
+/// reached first (OverLimit).
+#derive(Eq)
+pub enum PrepEnd {
+  Superseded
+  Cancelled
+  Gone
+  OverLimit
+}
+
+///|
+pub fn PrepEnd::name(self : PrepEnd) -> String {
+  match self {
+    Superseded => "superseded"
+    Cancelled => "cancelled"
+    Gone => "gone"
+    OverLimit => "over_limit"
+  }
+}
+
+///|
+/// A version published: its number (as Preparer::prepare returned it) and what its preparation made.
+pub struct Prepared[T] {
+  gen : Int
+  value : T
+}
+
+///|
+/// One version in preparation as its tree holds it (its type let go of): a step run, its end, and its limits.
+struct PrepTask {
+  id : Int
+  // (one step run: true where the version ended in it, published or not)
+  run : () -> Bool
+  // (ended without being published, with why: once, nothing after the first)
+  stop : (PrepEnd) -> Unit
+  per_frame : Int
+  max_steps : Int
+  max_frames : Int
+  mut steps : Int
+  mut frames : Int
+  mut ran_now : Int
+}
+
+///|
+/// What a tree prepares: the versions in preparation in the order asked, the lane's turn round them, and whether the
+/// lane was passed over on its last turn (owed a step on its next).
+struct PrepBook {
+  tasks : Array[PrepTask]
+  mut next_id : Int
+  mut rr : Int
+  mut starved : Bool
+  mut published : Int
+  mut ended : Int
+}
+
+///|
+fn PrepBook::new() -> PrepBook {
+  PrepBook::{ tasks: [], next_id: 0, rr: 0, starved: false, published: 0, ended: 0 }
+}
+
+///|
+/// The most steps one frame's lane runs where its deadline never comes (a clock that does not move, as a test's may):
+/// a guard against a step that never says Ready, never a pace (a real frame's deadline comes long before it).
+let prep_lane_ceiling : Int = 1024
+
+///|
+fn Tree::prep_find(self : Tree, id : Int) -> Int {
+  let tasks = self.preps.tasks
+  for i in 0..<tasks.length() {
+    if tasks[i].id == id {
+      return i
+    }
+  }
+  -1
+}
+
+///|
+fn Tree::prep_remove(self : Tree, id : Int) -> Unit {
+  let i = self.prep_find(id)
+  if i >= 0 {
+    self.preps.tasks.remove(i) |> ignore
+  }
+}
+
+///|
+/// A version handed to the lane: a frame asked of what hosts the tree where it is the first (from none, once).
+fn Tree::prep_add(self : Tree, task : PrepTask) -> Unit {
+  let was_empty = self.preps.tasks.is_empty()
+  self.preps.tasks.push(task)
+  if was_empty && !self.gone {
+    (self.on_due)()
+  }
+}
+
+///|
+/// How many versions are being prepared on this tree now (none: nothing of the lane keeps a frame coming).
+pub fn Tree::preps_pending(self : Tree) -> Int {
+  self.preps.tasks.length()
+}
+
+///|
+/// How many versions this tree has published, and how many ended unpublished, since it was made.
+pub fn Tree::preps_settled(self : Tree) -> (Int, Int) {
+  (self.preps.published, self.preps.ended)
+}
+
+///|
+/// Whether the lane was passed over on its last turn (the deadline gone before it came): owed a step on its next.
+pub fn Tree::prep_starved(self : Tree) -> Bool {
+  self.preps.starved
+}
+
+///|
+/// The frame's turn of the preparation lane (once a frame, after the messages it takes: ui's frame_drawn; a tree with
+/// no host's frame, by whoever frames it, inside Tree::begin_frame_budget / end_frame_budget): steps run as the head
+/// of prepare.pion says, each counted as one of the frame's budgeted units (Tree::note_frame_work_done) and as a
+/// WorkCount::PrepSteps of the meter open. `defer`: work of a lane before it in the frame's order is still to come in
+/// this frame (messages taken, to be handed on as the frame is built): the lane passes its turn to it, owed a step on
+/// its next (where it was passed over last time, it takes that step all the same). The number of steps run.
+pub fn Tree::prep_frame(self : Tree, defer? : Bool) -> Int {
+  let defer = defer.unwrap_or(false)
+  let book = self.preps
+  if book.tasks.is_empty() || self.gone {
+    book.starved = false
+    return 0
+  }
+  let budget = self.frame_budget_active()
+  // (the first step: none before it, the deadline still to come, nothing owed before it; or owed for being passed over
+  // last time)
+  if !book.starved && (defer || (self.frame_rows_mounted > 0 && self.frame_budget_exceeded())) {
+    book.starved = true
+    return 0
+  }
+  // (owed, with work ahead of it still to come this frame: its one step, no more)
+  let owed_only = book.starved && defer
+  book.starved = false
+  // (the versions as the lane's turn began, the first of them the next round from last time: one asked in a step is
+  // the next frame's)
+  let n = book.tasks.length()
+  let start = book.rr % n
+  book.rr = book.rr + 1
+  let ids : Array[Int] = []
+  for k in 0..<n {
+    ids.push(book.tasks[(start + k) % n].id)
+  }
+  for id in ids {
+    let i = self.prep_find(id)
+    if i >= 0 {
+      book.tasks[i].ran_now = 0
+    }
+  }
+  let mut ran = 0
+  let mut going = true
+  while going {
+    let mut any = false
+    for id in ids {
+      if ran >= prep_lane_ceiling || (owed_only && ran > 0) {
+        going = false
+        break
+      }
+      let i = self.prep_find(id)
+      if i < 0 {
+        continue
+      }
+      let task = book.tasks[i]
+      if ran > 0 {
+        if budget {
+          if self.frame_budget_exceeded() {
+            going = false
+            break
+          }
+        } else if task.ran_now >= (if task.per_frame > 0 { task.per_frame } else { 1 }) {
+          continue
+        }
+      }
+      if task.per_frame > 0 && task.ran_now >= task.per_frame {
+        continue
+      }
+      if task.max_steps > 0 && task.steps >= task.max_steps {
+        (task.stop)(PrepEnd::OverLimit)
+        continue
+      }
+      // (its frames are those it stepped in: one passed over by the others' work loses none of them)
+      if task.ran_now == 0 {
+        task.frames = task.frames + 1
+      }
+      task.ran_now = task.ran_now + 1
+      task.steps = task.steps + 1
+      ran = ran + 1
+      any = true
+      self.note_frame_work_done()
+      meter_add(WorkCount::PrepSteps, 1)
+      let ended = (task.run)()
+      // (its last step taken and still more to do: over its limit now, not a frame later)
+      if !ended && task.max_steps > 0 && task.steps >= task.max_steps {
+        (task.stop)(PrepEnd::OverLimit)
+      }
+    }
+    if !any {
+      going = false
+    }
+  }
+  // (its last frame done and still unready: over its limit now, no frame asked for it)
+  for id in ids {
+    let i = self.prep_find(id)
+    if i >= 0 {
+      let task = book.tasks[i]
+      if task.ran_now > 0 && task.max_frames > 0 && task.frames >= task.max_frames {
+        (task.stop)(PrepEnd::OverLimit)
+      }
+    }
+  }
+  ran
+}
+
+///|
+/// Every version in preparation on the tree ended Gone (its tree disposed): each told once, none published.
+fn Tree::preps_clear(self : Tree) -> Unit {
+  let book = self.preps
+  while !book.tasks.is_empty() {
+    let task = book.tasks[0]
+    (task.stop)(PrepEnd::Gone)
+    // (a stop that kept it: taken off all the same)
+    if book.tasks.length() > 0 && book.tasks[0].id == task.id {
+      book.tasks.remove(0) |> ignore
+    }
+  }
+  book.starved = false
+}
+
+///|
+/// Prepares versions of one piece of content on a tree, one at a time (a newer asked supersedes the one before), and
+/// publishes each made in full as one change: see the head of prepare.pion.
+pub struct Preparer[T] {
+  priv tree : Tree
+  // (the node it goes with: -1, the tree's own)
+  priv owner_at : Int
+  priv owner_gen : Int
+  priv mut alive : Bool
+  priv mut gen : Int
+  priv mut task : Int
+  priv mut stop_now : Option[(PrepEnd) -> Unit]
+  priv out : signals::Signal[Option[Prepared[T]]]
+}
+
+///|
+fn prepared_same[T](a : Option[Prepared[T]], b : Option[Prepared[T]]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => x.gen == y.gen
+    _ => false
+  }
+}
+
+///|
+/// A preparer of the tree's own: its versions end Gone as the tree is disposed.
+pub fn Tree::preparer[T](self : Tree) -> Preparer[T] {
+  Preparer::{
+    tree: self,
+    owner_at: -1,
+    owner_gen: 0,
+    alive: !self.gone,
+    gen: 0,
+    task: -1,
+    stop_now: None,
+    out: signals::signal_by(None, same=prepared_same),
+  }
+}
+
+///|
+/// A preparer that goes with this node: as the node is let go, the version in preparation ends Gone and nothing more is
+/// asked of it (Preparer::prepare returns -1).
+pub fn View::preparer[T](self : View) -> Preparer[T] {
+  let p : Preparer[T] = Preparer::{
+    tree: self.tree,
+    owner_at: self.at,
+    owner_gen: self.gen,
+    alive: self.live() is Some(_),
+    gen: 0,
+    task: -1,
+    stop_now: None,
+    out: signals::signal_by(None, same=prepared_same),
+  }
+  if p.alive {
+    self.owns(fn() { p.dispose() })
+  }
+  p
+}
+
+///|
+fn Preparer::owner_live[T](self : Preparer[T]) -> Bool {
+  if self.tree.gone {
+    return false
+  }
+  if self.owner_at < 0 {
+    return true
+  }
+  let at = self.owner_at
+  at < self.tree.nodes.length() && self.tree.nodes[at].live && self.tree.nodes[at].gen == self.owner_gen
+}
+
+///|
+/// The version in preparation ended with `why`, if one is (its `on_cancel` told once).
+fn Preparer::end_now[T](self : Preparer[T], why : PrepEnd) -> Unit {
+  // (an on_cancel that asks again is superseded in turn: at most as many as it asks)
+  while true {
+    match self.stop_now {
+      Some(stop) => stop(why)
+      None => break
+    }
+  }
+}
+
+///|
+/// Asks for a new version: `step` called a turn at a time on later frames (never in this call), the data it prepares
+/// fixed as it was asked (taken into its closure, never read live), till it says Ready; then published (Preparer::shown,
+/// in one event) and `on_ready` told what it made. Any version still in preparation ends Superseded first (its
+/// `on_cancel` told). `per_frame`: at most that many of its steps a frame (0, as the deadline allows; with none, one).
+/// `max_steps` / `max_frames` (0, none; its frames, those it took a step in): unready by then, it ends OverLimit, what
+/// was shown left shown. Its version's
+/// number (rising), or -1 where the preparer's owner is gone.
+pub fn Preparer::prepare[T](
+  self : Preparer[T],
+  step : () -> Step[T],
+  on_ready? : (T) -> Unit,
+  on_cancel? : (PrepEnd) -> Unit,
+  per_frame? : Int,
+  max_steps? : Int,
+  max_frames? : Int,
+) -> Int {
+  if !self.alive || !self.owner_live() {
+    self.dispose()
+    return -1
+  }
+  self.end_now(PrepEnd::Superseded)
+  // (the one ended may have asked for a version itself in its on_cancel, ended in turn just now; or gone)
+  if !self.alive {
+    return -1
+  }
+  self.gen = self.gen + 1
+  let g = self.gen
+  let tree = self.tree
+  let book = tree.preps
+  let id = book.next_id
+  book.next_id = book.next_id + 1
+  let done = signals::ref_new(false)
+  let stop = fn(why : PrepEnd) {
+    if done.v {
+      return
+    }
+    done.v = true
+    tree.prep_remove(id)
+    if self.task == id {
+      self.task = -1
+      self.stop_now = None
+    }
+    book.ended = book.ended + 1
+    match on_cancel {
+      Some(f) => signals::untracked(fn() { f(why) })
+      None => ()
+    }
+  }
+  let run = fn() -> Bool {
+    if done.v {
+      return true
+    }
+    if !self.alive || !self.owner_live() {
+      stop(PrepEnd::Gone)
+      return true
+    }
+    let was = signals::push_untracked()
+    let depth = signals::push_owner(None)
+    let said = step()
+    signals::pop_owner(depth)
+    signals::pop_untracked(was)
+    // (what the step did looked at again: ended inside it, superseded, its owner gone)
+    if done.v {
+      return true
+    }
+    if self.gen != g || self.task != id {
+      stop(PrepEnd::Superseded)
+      return true
+    }
+    if !self.alive || !self.owner_live() {
+      stop(PrepEnd::Gone)
+      return true
+    }
+    match said {
+      Step::More => false
+      Step::Ready(v) => {
+        done.v = true
+        tree.prep_remove(id)
+        self.task = -1
+        self.stop_now = None
+        tree.event(tree.time_now(), fn() {
+          // (asked again or gone between: nothing published of it)
+          if self.gen != g || !self.alive || !self.owner_live() {
+            return
+          }
+          book.published = book.published + 1
+          self.out.set(Some(Prepared::{ gen: g, value: v }))
+          // (what the set ran at once (a watch, an effect outside a batch) may have asked again or disposed it: its
+          // on_ready told only of the version still its newest)
+          if self.gen != g || !self.alive || !self.owner_live() {
+            return
+          }
+          match on_ready {
+            Some(f) => f(v)
+            None => ()
+          }
+        })
+        true
+      }
+    }
+  }
+  self.task = id
+  self.stop_now = Some(stop)
+  tree.prep_add(PrepTask::{
+    id,
+    run,
+    stop,
+    per_frame: per_frame.unwrap_or(0),
+    max_steps: max_steps.unwrap_or(0),
+    max_frames: max_frames.unwrap_or(0),
+    steps: 0,
+    frames: 0,
+    ran_now: 0,
+  })
+  g
+}
+
+///|
+/// The version in preparation, if one is, ended Cancelled; what was shown stays shown.
+pub fn Preparer::cancel[T](self : Preparer[T]) -> Unit {
+  self.end_now(PrepEnd::Cancelled)
+}
+
+///|
+/// Nothing more asked of it: the version in preparation ended Gone. Its owner node let go does this.
+pub fn Preparer::dispose[T](self : Preparer[T]) -> Unit {
+  if !self.alive {
+    return
+  }
+  self.alive = false
+  self.end_now(PrepEnd::Gone)
+}
+
+///|
+/// Whether a version is being prepared now.
+pub fn Preparer::busy[T](self : Preparer[T]) -> Bool {
+  self.task >= 0
+}
+
+///|
+/// The newest version asked (0 before any).
+pub fn Preparer::asked[T](self : Preparer[T]) -> Int {
+  self.gen
+}
+
+///|
+/// The version published last, read as a signal is (what reads it in a `show`, a `pick`, a binding, changes with it
+/// in one change): None before any.
+pub fn Preparer::shown[T](self : Preparer[T]) -> Option[Prepared[T]] {
+  self.out.get()
+}
+
+///|
+/// The number of the version published last, read outside any tracking (0 before any).
+pub fn Preparer::shown_gen[T](self : Preparer[T]) -> Int {
+  match self.out.untracked() {
+    Some(p) => p.gen
+    None => 0
+  }
+}
+
+///|
+/// An action of what was shown for version `gen` (its rows, its buttons): `f` done only where that version is still
+/// the one shown and the preparer not gone (disposed, its node let go), else refused (an action of content no longer
+/// shown never reaches what replaced it). Whether it ran.
+pub fn Preparer::act[T](self : Preparer[T], gen : Int, f : () -> Unit) -> Bool {
+  if !self.alive || !self.owner_live() || gen <= 0 || gen != self.shown_gen() {
+    return false
+  }
+  f()
+  true
+}

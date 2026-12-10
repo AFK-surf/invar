@@ -87,7 +87,7 @@ let frame_parts_all : Array[FramePart] = [
 let fw_last_ms : FixedArray[Double] = FixedArray::make(9, 0.0)
 
 ///|
-let fw_last_counts : FixedArray[Int] = FixedArray::make(19, 0)
+let fw_last_counts : FixedArray[Int] = FixedArray::make(view::work_counts_n, 0)
 
 ///|
 let fw_last_tree : FixedArray[Int] = FixedArray::make(10, 0)
@@ -99,10 +99,10 @@ let fw_win_sum_ms : FixedArray[Double] = FixedArray::make(9, 0.0)
 let fw_win_max_ms : FixedArray[Double] = FixedArray::make(9, 0.0)
 
 ///|
-let fw_win_counts : FixedArray[Int] = FixedArray::make(19, 0)
+let fw_win_counts : FixedArray[Int] = FixedArray::make(view::work_counts_n, 0)
 
 ///|
-let fw_win_max_counts : FixedArray[Int] = FixedArray::make(19, 0)
+let fw_win_max_counts : FixedArray[Int] = FixedArray::make(view::work_counts_n, 0)
 
 ///|
 let fw_win_tree : FixedArray[Int] = FixedArray::make(10, 0)
@@ -114,7 +114,7 @@ let fw_win_max_tree : FixedArray[Int] = FixedArray::make(10, 0)
 let fw_worst_ms : FixedArray[Double] = FixedArray::make(9, 0.0)
 
 ///|
-let fw_worst_counts : FixedArray[Int] = FixedArray::make(19, 0)
+let fw_worst_counts : FixedArray[Int] = FixedArray::make(view::work_counts_n, 0)
 
 ///|
 let fw_worst_tree : FixedArray[Int] = FixedArray::make(10, 0)
