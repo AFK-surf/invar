@@ -163,13 +163,13 @@ test "flex 10: gap row and column" {
 test "flex 11: aspect ratio fills missing dimension" {
   let root = Node::new()
   root.style.set_width(pt(100.0))
-  root.style.aspect = 2.0
+  root.style.set_aspect(2.0)
   compute(root)
   check_rect(root, 0.0, 0.0, 100.0, 50.0, "aspect w->h")
 
   let r2 = Node::new()
   r2.style.set_height(pt(40.0))
-  r2.style.aspect = 2.5
+  r2.style.set_aspect(2.5)
   compute(r2)
   check_rect(r2, 0.0, 0.0, 100.0, 40.0, "aspect h->w")
 }
@@ -208,7 +208,7 @@ test "flex 13: nested flex containers" {
 test "flex 14: flex-wrap wraps into multiple lines with align-content" {
   let root = Node::new()
   root.style.direction = FlexDirection::Row
-  root.style.wrap = FlexWrap::Wrap
+  root.style.set_wrap(FlexWrap::Wrap)
   root.style.set_width(pt(100.0))
   root.style.set_gap_row(pt(10.0))
   let a = Node::new(); a.style.set_width(pt(60.0)); a.style.set_height(pt(20.0)); root.add(a)
@@ -222,7 +222,7 @@ test "flex 14: flex-wrap wraps into multiple lines with align-content" {
 test "flex 15: wrap-reverse flips cross axis" {
   let root = Node::new()
   root.style.direction = FlexDirection::Row
-  root.style.wrap = FlexWrap::WrapReverse
+  root.style.set_wrap(FlexWrap::WrapReverse)
   root.style.set_width(pt(100.0)); root.style.set_height(pt(100.0))
   let a = Node::new(); a.style.set_width(pt(60.0)); a.style.set_height(pt(20.0)); root.add(a)
   let b = Node::new(); b.style.set_width(pt(60.0)); b.style.set_height(pt(30.0)); root.add(b)
@@ -310,15 +310,15 @@ test "flex 22: leaf measure function and baseline alignment" {
   root.style.align_items = Align::Baseline
   root.style.set_width(pt(200.0))
   let a = Node::new()
-  a.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+  a.set_measure(Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
     first_line_told(14.0, 8.0)
     (40.0, 20.0)
-  })
+  }))
   let b = Node::new()
-  b.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+  b.set_measure(Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
     first_line_told(24.0, 14.0)
     (40.0, 30.0)
-  })
+  }))
   root.add(a)
   root.add(b)
   compute(root)
@@ -352,8 +352,8 @@ test "flex 24: reuse cache skips clean subtrees" {
   debug_assert(a.laid_out_at() == gen1, "clean subtree reused")
   // Dirty only b and root
   b.style.set_height(pt(80.0))
-  b.dirty = true
-  root.dirty = true
+  b.set_dirty(true)
+  root.set_dirty(true)
   compute(root, round=false, reuse=true)
   debug_assert(a.laid_out_at() == gen1, "a still reused")
   debug_assert(b.laid_out_at() == computes() && near_f(b.height, 80.0), "b relaid")
@@ -362,11 +362,11 @@ test "flex 24: reuse cache skips clean subtrees" {
 test "flex 25: fits row drops overflow items and shows ellipsis" {
   let root = Node::new()
   root.style.direction = FlexDirection::Row
-  root.style.fits = true
+  root.style.set_fits(true)
   root.style.set_width(pt(100.0)); root.style.set_height(pt(30.0))
   let title = Node::new(); title.style.set_width(pt(60.0)); root.add(title)
-  let btn = Node::new(); btn.style.set_width(pt(50.0)); btn.style.drop = 1; root.add(btn)
-  let more = Node::new(); more.style.set_width(pt(20.0)); more.style.drop = -1; root.add(more)
+  let btn = Node::new(); btn.style.set_width(pt(50.0)); btn.style.set_drop(1) ; root.add(btn)
+  let more = Node::new(); more.style.set_width(pt(20.0)); more.style.set_drop(-1) ; root.add(more)
   compute(root)
   debug_assert(!title.left_out(), "title kept")
   debug_assert(btn.left_out(), "btn dropped")
@@ -448,7 +448,7 @@ test "flex 28: NoWrap column with rows_grid=1.0 skips pre-pass reuse and matches
   let make_col = fn() -> (Node, Node, Node) {
     let col = Node::new()
     col.style.direction = FlexDirection::Column
-    col.style.wrap = FlexWrap::NoWrap
+    col.style.set_wrap(FlexWrap::NoWrap)
     col.style.set_width(pt(100.0))
     col.style.set_rows_grid(1.0)
 
@@ -503,13 +503,13 @@ test "flex 29: layout_static_absolute handles re-entrant shrink of node.children
   second.style.set_height(pt(20.0))
 
   let mut shrunk = false
-  first.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+  first.set_measure(Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
     if !shrunk {
       shrunk = true
       let _ = root.children.pop()
     }
     (80.0, 30.0)
-  })
+  }))
 
   root.add(first)
   root.add(second)
@@ -524,10 +524,10 @@ test "a flex measurement can remove a later sibling" {
   root.style.set_width(pt(300.0))
   root.style.set_height(pt(200.0))
   let first = Node::new()
-  first.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+  first.set_measure(Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
     if root.children.length() == 2 { let _ = root.children.pop() }
     (80.0, 30.0)
-  })
+  }))
   root.add(first)
   root.add(Node::new())
   compute(root)

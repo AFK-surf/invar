@@ -42,12 +42,12 @@ pub fn View::focusable(self : View, into on : Live[Bool], keys? : Int, tab? : Bo
   n.prop_stop(Prop::Focusable.ord())
   // (its `tab` the last said of Tab's stop on it: View::tab_stop said before let go of)
   n.prop_stop(Prop::TabStop.ord())
-  if n.input.owned { n.input.tab_by_stop = false }
+  if n.input.owned { n.input.set_bit(input_tab_by_stop, false) }
   // (`tell`: said by this call, not as what a binding read changed (Tree::structured marks the tree for that):
   // what is read out of it told by the frame then owed, where it changed)
   let set = fn(on : Bool, tell : Bool) {
     guard self.live() is Some(n) else { return }
-    let was = (n.input.focusable, n.input.focus_keys, n.input.focus_tab)
+    let was = (n.input.bit(input_focusable), n.input.focus_keys, n.input.bit(input_focus_tab))
     n.set_focusable(on)
     self.tree.soft_min_applied(self.at)
     self.tree.soft_min_applied_kids(self.at)
@@ -55,7 +55,7 @@ pub fn View::focusable(self : View, into on : Live[Bool], keys? : Int, tab? : Bo
     n.set_focus_keys(keys)
     // (Tab's stop on it View::tab_stop's where that was said after this: not undone as whether it takes the focus
     // changes)
-    if !n.input.tab_by_stop {
+    if !n.input.bit(input_tab_by_stop) {
       n.set_focus_tab(tab)
     }
     if tell && was != (on, keys, tab) {
@@ -211,7 +211,7 @@ pub fn Tree::focus_to(self : Tree, id : Option[NodeId], visible? : Bool, within?
   let ok = match id {
     Some(i) =>
     self.can_focus(i) ||
-    (self.typing_left_under() && self.alive_id(i) && self.nodes[i.at].input.focusable && self.keys_own(i))
+    (self.typing_left_under() && self.alive_id(i) && self.nodes[i.at].input.bit(input_focusable) && self.keys_own(i))
     Option::None => true
   }
   if !ok {
@@ -422,7 +422,7 @@ pub fn View::shows(self : View, f : (Double, Double) -> Double, across? : Bool, 
 /// presses, under no modal layer that does not hold it, in use): what a screen reader may give it.
 pub fn Tree::can_focus(self : Tree, id : NodeId) -> Bool {
   // (held by no node from the root (put by: View::park): not to be focused, as it is in no focus order)
-  self.alive_id(id) && self.nodes[id.at].input.focusable && self.keys_at(id.at) && self.held_from_root(id.at)
+  self.alive_id(id) && self.nodes[id.at].input.bit(input_focusable) && self.keys_at(id.at) && self.held_from_root(id.at)
 }
 
 ///|
@@ -530,7 +530,7 @@ fn Tree::inputs_down(self : Tree, at : Int, above : Bool) -> Unit {
   let n = self.nodes[at]
   guard n.live else { return }
   self.work.inputs_walked += 1
-  let off = above || n.left_at >= 0.0 || n.inert || n.out || n.input.bones != 0L
+  let off = above || n.left_at >= 0.0 || n.bit(node_inert) || n.bit(node_out) || n.input.bones != 0L
   match n.input.input_cell {
     Some(s) => s.set(!off)
     Option::None => ()
@@ -663,7 +663,7 @@ pub fn Tree::opener_of(self : Tree, layer : NodeId) -> Option[Opener] {
 /// Whether node `id` could be given the focus as a layer over it goes (View::opened_by): it lives, is not leaving and
 /// takes the focus (View::focusable); what a modal layer over it keeps from input may still be given it, as that goes.
 pub fn Tree::focus_back_takes(self : Tree, id : NodeId) -> Bool {
-  self.alive_id(id) && !self.leaving_at(id.at) && self.nodes[id.at].input.focusable
+  self.alive_id(id) && !self.leaving_at(id.at) && self.nodes[id.at].input.bit(input_focusable)
 }
 
 ///|
@@ -771,10 +771,10 @@ fn Tree::layers_focus_told(self : Tree) -> Unit {
 pub fn View::tab_stop(self : View, into on : Live[Bool]) -> View {
   guard self.live() is Some(n) else { return self }
   n.prop_stop(Prop::TabStop.ord())
-  n.input_mut().tab_by_stop = true
+  n.input_mut().set_bit(input_tab_by_stop, true)
   let set = fn(v : Bool, tell : Bool) {
     guard self.live() is Some(n) else { return }
-    let was = n.input.focus_tab
+    let was = n.input.bit(input_focus_tab)
     n.set_focus_tab(v)
     if tell && was != v {
       self.tree.marked()
@@ -814,7 +814,7 @@ pub fn Tree::focus_blind(self : Tree) -> Array[NodeId] {
       continue
     }
     let n = self.nodes[fa.id.at]
-    if n.input.as_ground {
+    if n.input.bit(input_as_ground) {
       continue
     }
     match n.input.said {
@@ -872,8 +872,8 @@ fn tree_focus_order_walk(out_cap : Array[FocusAt], self_cap : Tree, at : Int) ->
   if !n.live {
     return
   }
-  if (n.hosted || (n.input.focusable && n.input.focus_tab)) && self_cap.keys_at(at) {
-    out_cap.push(FocusAt::{ id: NodeId::{ at: at, gen: n.gen }, hosted: n.hosted, keys: n.input.focus_keys })
+  if (n.bit(node_hosted) || (n.input.bit(input_focusable) && n.input.bit(input_focus_tab))) && self_cap.keys_at(at) {
+    out_cap.push(FocusAt::{ id: NodeId::{ at: at, gen: n.gen }, hosted: n.bit(node_hosted), keys: n.input.focus_keys })
   }
   for k in self_cap.kids_in_order(at) {
     tree_focus_order_walk(out_cap, self_cap, k)

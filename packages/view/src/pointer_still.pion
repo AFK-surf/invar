@@ -69,7 +69,7 @@ fn Tree::pointer_observations(self : Tree) -> PointerStill {
       self.pointer_box(at),
       self.input_bounds(NodeId::{ at: at, gen: gen, }),
       n.input.bar_near,
-      n.input.bar_across,
+      n.input.bit(input_bar_across),
       cell.untracked(),
       bar_at == Some(at),
     ))

@@ -24,7 +24,7 @@ fn fl_row_of(align : Align, items : Array[Node]) -> Node {
 /// middle `line / 2.0`.
 fn fl_frac_words_node(nat_w : Double, line : Double, base : Double) -> Node {
   let n = Node::new()
-  n.measure = Some(fn(width, wm, _h, _hm) {
+  n.set_measure(Some(fn(width, wm, _h, _hm) {
     let w = match wm {
       MeasureMode::Exactly => width
       MeasureMode::AtMost => if width < nat_w { width } else { nat_w }
@@ -32,7 +32,7 @@ fn fl_frac_words_node(nat_w : Double, line : Double, base : Double) -> Node {
     }
     first_line_told(base, line / 2.0)
     (w, line)
-  })
+  }))
   n
 }
 
@@ -62,7 +62,7 @@ fn fl_single_leaf_wrapper_row(
   wrap.style.set_padding_right(Dim::Pt(2.0))
   wrap.style.set_border_top(Dim::Pt(bor_t))
   wrap.style.set_border_bottom(Dim::Pt(bor_t))
-  wrap.style.fits = force_slow
+  wrap.style.set_fits(force_slow)
   wrap.add(tag)
   let root = fl_row_of(row_align, [title, wrap])
   (root, title, wrap)
@@ -123,10 +123,10 @@ test "first_line_at single-leaf wrapper fast path matches slow path bit-for-bit 
 test "first_line_at falls back to slow path when a fits wrapper drops its sole child" {
   let title = fl_frac_words_node(120.0, 22.0, 18.0)
   let tag = fl_frac_words_node(80.0, 16.0, 12.0)
-  tag.style.drop = 1
+  tag.style.set_drop(1)
   let wrap = Node::new()
   wrap.style.direction = FlexDirection::Row
-  wrap.style.fits = true
+  wrap.style.set_fits(true)
   wrap.style.set_width(Dim::Pt(40.0))
   wrap.style.set_height(Dim::Pt(20.0))
   wrap.add(tag)

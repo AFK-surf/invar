@@ -123,10 +123,10 @@ pub fn Tree::cursor_of(self : Tree, id : NodeId) -> Cursor {
     Some(c) => c
     Option::None => {
       let interactive_role = match n.input.said {
-        Some(s) if !n.input.as_ground => role_is_interactive(s.role)
+        Some(s) if !n.input.bit(input_as_ground) => role_is_interactive(s.role)
         _ => false
       }
-      if (n.input.on_press is Some(_) || interactive_role) && !n.input.points && self.takes_presses(id) {
+      if (n.input.on_press is Some(_) || interactive_role) && !n.input.bit(input_points) && self.takes_presses(id) {
         self.pressed_shape()
       } else {
         Cursor::Arrow
@@ -166,12 +166,12 @@ pub fn Tree::pressed_shape(self : Tree) -> Cursor {
 /// over it (View::cursor: that is how it looks, not what it is).
 pub fn View::as_ground(self : View) -> View {
   guard self.live() is Some(n) else { return self }
-  n.input_mut().as_ground = true
+  n.input_mut().set_bit(input_as_ground, true)
   self
 }
 
 ///|
 /// Whether node `id` is a ground, no control (View::as_ground); none gone is.
 pub fn Tree::is_ground(self : Tree, id : NodeId) -> Bool {
-  self.alive_id(id) && self.nodes[id.at].input.as_ground
+  self.alive_id(id) && self.nodes[id.at].input.bit(input_as_ground)
 }

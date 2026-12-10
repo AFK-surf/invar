@@ -61,7 +61,7 @@ pub fn View::takes_back(self : View, f : () -> Unit) -> View {
 /// (Tree::back_taker). Not said, a modal layer over what holds a gesture calls it off (Tree::back_lost_in).
 pub fn View::held_back_goes_on(self : View) -> View {
   guard self.live() is Some(n) else { return self }
-  n.input_mut().back_goes_on = true
+  n.input_mut().set_bit(input_back_goes_on, true)
   self
 }
 
@@ -382,6 +382,6 @@ fn Tree::forward_lost_in(self : Tree, at : Int) -> Unit {
 /// field's or anything else's under it.
 pub fn View::leaves_typing(self : View) -> View {
   guard self.live() is Some(n) else { return self }
-  n.input_mut().leaves_typing = true
+  n.input_mut().set_bit(input_leaves_typing, true)
   self
 }

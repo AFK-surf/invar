@@ -28,10 +28,10 @@ test "perf_aux epoch rollover avoids 0 and clears stamp arrays for all 4 epochs"
     tree.layout_marks_invalidate()
     debug_assert(aux.layout_mark_epoch == 1, "layout_mark_epoch must roll over to 1, got \{aux.layout_mark_epoch}")
     debug_assert(aux.layout_mark_seen[at] == 0, "layout_mark_seen must be cleared on rollover")
-    tree.nodes[0].flex.dirty = false
-    tree.nodes[at].flex.dirty = false
+    tree.nodes[0].flex.set_dirty(false)
+    tree.nodes[at].flex.set_dirty(false)
     tree.layout_marked_at(at)
-    debug_assert(tree.nodes[0].flex.dirty, "root flex must be marked dirty after layout_mark_epoch rollover")
+    debug_assert(tree.nodes[0].flex.dirty(), "root flex must be marked dirty after layout_mark_epoch rollover")
   }
 
   // 2. alone_epoch rollover from INT_MAX and -1 -> 1 (never 0) and alone_due_push enqueues node

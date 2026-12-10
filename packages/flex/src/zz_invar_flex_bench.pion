@@ -4,13 +4,13 @@
 ///|
 fn bench_word(len : Int) -> Node {
   let n = Node::new()
-  n.measure = Some(fn(w : Double, wm : MeasureMode, h : Double, hm : MeasureMode) -> (Double, Double) {
+  n.set_measure(Some(fn(w : Double, wm : MeasureMode, h : Double, hm : MeasureMode) -> (Double, Double) {
     ignore(h)
     ignore(hm)
     let natural = len.to_double() * 7.25
     let width = if wm == MeasureMode::Undefined || natural <= w { natural } else { w }
     (width, 17.0)
-  })
+  }))
   n
 }
 
@@ -26,7 +26,7 @@ fn bench_line(i : Int) -> Node {
   line.add(gutter)
   let run = Node::new()
   run.style.direction = FlexDirection::Row
-  run.style.wrap = FlexWrap::Wrap
+  run.style.set_wrap(FlexWrap::Wrap)
   run.style.grow = 1.0
   run.style.shrink = 1.0
   run.style.set_min_width(Dim::Pt(0.0))
@@ -51,7 +51,7 @@ fn bench_doc(lines : Int) -> Node {
   root.style.set_width(Dim::Pt(1280.0))
   root.style.set_height(Dim::Pt(800.0))
   let scroller = Node::new()
-  scroller.style.overflow = Overflow::Scroll
+  scroller.style.set_overflow(Overflow::Scroll)
   scroller.style.grow = 1.0
   scroller.style.shrink = 1.0
   scroller.style.set_basis(Dim::Pt(0.0))
@@ -96,11 +96,11 @@ bench "flex layout 42k nodes reuse one dirty word" {
   bench_loop {
     flip = 1 - flip
     word.style.set_width(if flip == 0 { Dim::Auto } else { Dim::Pt(30.0) })
-    word.dirty = true
-    run.dirty = true
-    line.dirty = true
-    scroller.dirty = true
-    root.dirty = true
+    word.set_dirty(true)
+    run.set_dirty(true)
+    line.set_dirty(true)
+    scroller.set_dirty(true)
+    root.set_dirty(true)
     compute(black_box(root), width=1280.0, height=800.0, round=false, reuse=true)
   }
   black_box(root) |> ignore

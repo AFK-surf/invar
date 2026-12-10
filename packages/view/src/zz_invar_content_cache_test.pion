@@ -193,7 +193,7 @@ test "content cache: focus, clipping, and bones keep their committed values" {
     let _ = root.box(fn(b : View) {
       children.push(b)
       b.focusable(Is(true)).focus_ring(Is(Some((2.0, 1.0, 0xFFFFFFffL))))
-        .clips(Is(true), down=false)
+      .clips(Is(true), down=false)
       let _ = b.box(fn(label : View) {
         children.push(label)
         let _ = label.words(Is("text"))
@@ -301,12 +301,12 @@ test "look extra: every original field still participates in Eq" {
   compare("dy", Look::{ ..original, dy: 1.0 }, true)
   compare("scale", Look::{ ..original, scale: 2.0 }, true)
   compare("pivot", Look::{ ..original, pivot: Pivot::Drawn }, true)
-  compare("clips", Look::{ ..original, clips: true }, true)
-  compare("words_center", Look::{ ..original, words_center: true }, true)
-  compare("words_breaks", Look::{ ..original, words_breaks: true }, true)
-  compare("words_optical", Look::{ ..original, words_optical: true }, true)
+  compare("clips", Look::{ ..original, bits: original.bits | look_clips }, true)
+  compare("words_center", Look::{ ..original, bits: original.bits | look_words_center }, true)
+  compare("words_breaks", Look::{ ..original, bits: original.bits | look_words_breaks }, true)
+  compare("words_optical", Look::{ ..original, bits: original.bits | look_words_optical }, true)
   compare("words_tabular", Look::{ ..original, words_tabular: Some(true) }, true)
-  compare("owned", Look::{ ..original, owned: true }, false)
+  compare("owned", Look::{ ..original, bits: original.bits | look_owned }, false)
   compare("runs", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, runs: [words_run("run")] } }, true)
   compare("runs_drawn", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, runs_drawn: Some([words_run("elided")]) } }, true)
   compare("runs_look", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, runs_look: RunsLook::{ ..runs_plain, link: 1L } } }, true)
@@ -600,7 +600,6 @@ test "content cache: scalar plain leaf check leaves admission untouched and reje
   }
   t.dispose()
 }
-
 
 test "paint order: scalar queries match node IDs before and after rebuilding order" {
   let held : Array[View] = []

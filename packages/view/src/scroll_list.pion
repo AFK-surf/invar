@@ -82,7 +82,7 @@ fn Scroll::drawn_off(self : Scroll, tree : Tree, at : Int, x : Double, past : Do
   ignore(self)
   let d = -x + past
   let n = tree.nodes[at]
-  if tree.rows_grid > 0.0 && n.input.list_rows {
+  if tree.rows_grid > 0.0 && n.input.bit(input_list_rows) {
     let g = tree.rows_grid
     let first = tree.first_row(at)
     guard first >= 0 else { return d }
@@ -110,7 +110,7 @@ fn Scroll::drawn_off(self : Scroll, tree : Tree, at : Int, x : Double, past : Do
 fn Scroll::drawn_by(self : Scroll, tree : Tree, at : Int) -> (Double) -> Double {
   ignore(self)
   let n = tree.nodes[at]
-  if tree.rows_grid > 0.0 && n.input.list_rows {
+  if tree.rows_grid > 0.0 && n.input.bit(input_list_rows) {
     let g = tree.rows_grid
     let first = tree.first_row(at)
     guard first >= 0 else { return fn(d) { d } }
@@ -149,7 +149,7 @@ fn Scroll::ease_drawn_end(self : Scroll, x0 : Double, total : Double, v0 : Doubl
   let at = tree.nodes[v.at].scroll_held
   guard at >= 0 else { return bound }
   let n = tree.nodes[at]
-  guard (tree.rows_grid > 0.0 && n.input.list_rows) || tree.pixel_grid > 0.0 else { return bound }
+  guard (tree.rows_grid > 0.0 && n.input.bit(input_list_rows)) || tree.pixel_grid > 0.0 else { return bound }
   let most = most.unwrap_or(self.most())
   let past = self.past_moved(tree.logic_said())
   let by = self.drawn_by(tree, at)
