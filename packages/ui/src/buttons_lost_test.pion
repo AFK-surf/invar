@@ -1,0 +1,126 @@
+// A secondary or middle button held on a node that takes them whole (View::on_buttons) as the window leaves the front
+// while still shown (another app's window brought over it, another tab of a browser chosen by the keyboard): the up
+// goes to whatever is in front then, never to the app, so the node is told it went up as the window leaves the front
+// (view_buttons_lost), once, where the pointer was last told; the primary button and a finger are let go as before.
+
+import "view"
+
+///|
+fn bl_tree(root : view::View, went : Array[String], drags : Array[String]) -> Unit {
+  let _ = root.fill().box(fn(b : view::View) {
+    let _ = b
+    .width(view::Live::Is(Some(200.0)))
+    .height(view::Live::Is(Some(200.0)))
+    .on_buttons(fn(e : view::Buttons) {
+      let w = match e.went {
+        view::ButtonWent::ButtonDown => "down"
+        view::ButtonWent::ButtonMoved => "moved"
+        view::ButtonWent::ButtonUp => "up"
+      }
+      went.push("\{w} \{e.button} held \{e.held} at \{e.wx.to_int()},\{e.wy.to_int()}")
+    })
+    .on_drag(fn(d : view::Drag) { drags.push(d.kind.to_string()) })
+  })
+}
+
+///|
+fn bl_said(a : Array[String]) -> String {
+  let mut out = ""
+  for w in a {
+    out = out + "[" + w + "] "
+  }
+  out
+}
+
+///|
+fn bl_ups(went : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for w in went {
+    if w.starts_with("up ") {
+      out.push(w)
+    }
+  }
+  out
+}
+
+test "buttons lost: a secondary button held as the window leaves the front is told it went up, once" {
+  let went : Array[String] = []
+  let drags : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) { bl_tree(root, went, drags) }, w=400.0, h=400.0)
+  t.draw()
+  t.button_down(50.0, 50.0, 2)
+  t.move_to(60.0, 70.0)
+  if !(went.length() >= 2 && went[0] == "down 2 held 2 at 50,50") { panic("down and a move told: \{bl_said(went)}") }
+  if !(bl_ups(went).length() == 0) { panic("no up before the window leaves the front: \{bl_said(went)}") }
+  // (shown still, no longer in front: the up goes to another app's window)
+  t.app_state(true, false)
+  let ups = bl_ups(went)
+  if !(ups == ["up 2 held 0 at 60,70"]) { panic("one up of the secondary button where the pointer last was: \{bl_said(went)}") }
+  // (the button up over the other app, the window in front again: nothing told twice, nothing held)
+  let told = went.length()
+  t.app_state(true, true)
+  t.button_up(60.0, 70.0, 2)
+  if !(went.length() == told) { panic("nothing told after the up: \{bl_said(went)}") }
+  if !(drags.length() == 0) { panic("no drag of the primary button's: \{bl_said(drags)}") }
+}
+
+test "buttons lost: the middle button, and both held, each told it went up as the window leaves the front" {
+  let went : Array[String] = []
+  let drags : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) { bl_tree(root, went, drags) }, w=400.0, h=400.0)
+  t.draw()
+  t.button_down(40.0, 40.0, 3)
+  t.app_state(true, false)
+  if !(bl_ups(went) == ["up 3 held 0 at 40,40"]) { panic("the middle button's up: \{bl_said(went)}") }
+  t.app_state(true, true)
+  went.clear()
+  t.button_down(30.0, 30.0, 2)
+  t.button_down(30.0, 30.0, 3)
+  t.app_state(true, false)
+  if !(bl_ups(went) == ["up 2 held 4 at 30,30", "up 3 held 0 at 30,30"]) { panic("both buttons up, each once: \{bl_said(went)}") }
+  t.app_state(true, true)
+  if !(bl_ups(went).length() == 2) { panic("nothing told again as the window comes back to the front: \{bl_said(went)}") }
+}
+
+test "buttons lost: the primary button's drag is called off as before, nothing told of the other buttons" {
+  let went : Array[String] = []
+  let drags : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) { bl_tree(root, went, drags) }, w=400.0, h=400.0)
+  t.draw()
+  finger(0, 50.0, 50.0)
+  t.draw()
+  finger(1, 90.0, 90.0)
+  t.draw()
+  if !(drags.contains("Down") && drags.contains("Moved")) { panic("the drag under way: \{bl_said(drags)}") }
+  t.app_state(true, false)
+  if !(drags[drags.length() - 1] == "Off") { panic("the drag called off as the window leaves the front: \{bl_said(drags)}") }
+  let ended = drags.length()
+  t.app_state(true, true)
+  finger(2, 90.0, 90.0)
+  t.draw()
+  if !(drags.length() == ended) { panic("nothing of the drag after it was called off: \{bl_said(drags)}") }
+  if !(went.length() == 0) { panic("nothing told of the secondary or middle buttons: \{bl_said(went)}") }
+}
+
+test "buttons lost: a secondary button held in a window beside the first is told it went up" {
+  let went : Array[String] = []
+  let side : Array[String] = []
+  let drags : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) { bl_tree(root, went, drags) }, w=400.0, h=400.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { bl_tree(root, side, drags) }
+  })
+  t.draw()
+  let wid = window_open_here("side")
+  if !(wid > 0) { panic("the window beside opened") }
+  t.draw()
+  if !(window_frame(wid, 400.0, 400.0, 2.0, t.time() + 1.0)) { panic("the window beside drew") }
+  as_window(wid, fn() { on_pointer(0, 20.0, 30.0, 2) })
+  if !(side == ["down 2 held 2 at 20,30"]) { panic("the button down in the window beside: \{bl_said(side)}") }
+  if !(went.length() == 0) { panic("nothing in the first window: \{bl_said(went)}") }
+  t.app_state(true, false)
+  if !(bl_ups(side) == ["up 2 held 0 at 20,30"]) { panic("the window beside's button up: \{bl_said(side)}") }
+  if !(went.length() == 0) { panic("nothing in the first window: \{bl_said(went)}") }
+  t.app_state(true, true)
+  if !(bl_ups(side).length() == 1) { panic("nothing told again: \{bl_said(side)}") }
+}
