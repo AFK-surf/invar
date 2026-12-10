@@ -4362,8 +4362,10 @@ fn view_glyphs_held(_tree : view::Tree, sc : Double) -> Unit {
   if stale.length() > 0 || rows.length() > 0 {
     ride_glyphs_gone.v = ride_glyphs_gone.v + 1
   }
+  // (each with its group: a row made again takes a group of its own, the old one let go of by the runtime, by what
+  // compares frames and by the host, ride_let_go; dropped bare, it was held by all three for the rest of the run)
   for id in rows {
-    ride_kept.remove(id)
+    ride_let_go(id)
   }
 }
 
