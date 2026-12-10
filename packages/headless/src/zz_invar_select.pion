@@ -75,7 +75,11 @@ pub struct Selector[K] {
   priv options_rev : signals::Signal[Int]
   priv scope_nodes : Array[view::View]
   priv scope_rev : signals::Signal[Int]
-  priv press_count : signals::Signal[Int]
+  priv trigger_at : signals::Ref[Option[view::View]]
+  priv clears : Array[view::View]
+  priv popups : Array[view::View]
+  priv layers : Array[view::View]
+  priv stack_at : signals::Ref[Option[OverlayStack]]
   priv alive_sig : signals::Signal[Bool]
   priv ta_buf : signals::Ref[String]
   priv ta_at : signals::Ref[Double]
@@ -377,41 +381,6 @@ fn Selector::add_scope_inner[K : Eq](self : Selector[K], v : view::View, lend_co
 /// directly on the focused input element.
 pub fn Selector::add_scope[K : Eq](self : Selector[K], v : view::View) -> Unit {
   self.add_scope_inner(v, self.filterable)
-}
-
-/// Guard a pressable node inside this selector's scope so pointer-down on it does not
-/// prematurely close the popup when a sibling Field blurs before pointer-up delivers `on_press`.
-pub fn Selector::guard_press[K](self : Selector[K], v : view::View) -> Unit {
-  if !v.alive() || !physical_equal(v.tree, self.node.tree) {
-    return
-  }
-  let held = signals::ref_new(false)
-  v.reacts(
-    fn() -> Bool { v.pressed() },
-    fn(p : Bool) -> Unit {
-      if p && !held.v {
-        held.v = true
-        self.press_count.set(self.press_count.untracked() + 1)
-      } else if !p && held.v {
-        held.v = false
-        let cur = self.press_count.untracked()
-        self.press_count.set(if cur > 0 { cur - 1 } else { 0 })
-      }
-    },
-    at_start=false,
-  )
-  let _ = v.owns(fn() {
-    if held.v {
-      held.v = false
-      let cur = self.press_count.untracked()
-      self.press_count.set(if cur > 0 { cur - 1 } else { 0 })
-    }
-  })
-}
-
-/// Whether a pointer press is currently held on any guarded node inside this selector's scope (tracked, O(1)).
-pub fn Selector::press_in_scope[K](self : Selector[K]) -> Bool {
-  self.press_count.get() > 0
 }
 
 pub fn Selector::is_selected[K : Eq](self : Selector[K], key : K) -> Bool {
@@ -892,7 +861,11 @@ pub fn selector[K : Eq](
       options_rev: signals::signal(0),
       scope_nodes: [],
       scope_rev: signals::signal(0),
-      press_count: signals::signal(0),
+      trigger_at: signals::ref_new(Option::None),
+      clears: [],
+      popups: [],
+      layers: [],
+      stack_at: signals::ref_new(Option::None),
       alive_sig: signals::signal(true),
       ta_buf: signals::ref_new(""),
       ta_at: signals::ref_new(-10000.0),
@@ -906,7 +879,10 @@ pub fn selector[K : Eq](
     // `ui::Field` registered via `add_scope` receive ancestor-scoped (`within=held`) host key events
     // without clobbering any key handler installed by `look`.
     let drop_root_key = v.on_key_removable(fn(k : view::Key) -> Bool {
-      if !sel.alive_sig.untracked() || !v.alive() || !signals::untracked(fn() -> Bool { v.focus_within() }) || !sel.owns_focus() {
+      if !sel.alive_sig.untracked() || !v.alive() {
+        return false
+      }
+      if !(signals::untracked(fn() -> Bool { v.focus_within() }) && sel.owns_focus()) && !sel.keys_from_nowhere() {
         return false
       }
       sel.handle_key(k, v.cause_at())
@@ -953,50 +929,16 @@ pub fn selector[K : Eq](
       },
       at_start=false,
     )
-    // Unified blur-close watcher: closes popup when focus leaves selector scope,
-    // keeping it alive across pointer-down -> pointer-up on guarded nodes inside scope.
-    let had_focus = signals::ref_new(false)
-    let was_pressing = signals::ref_new(false)
-    v.reacts(
-      fn() -> Int {
-        (if sel.focus_in_scope() { 2 } else { 0 }) + (if sel.press_in_scope() { 1 } else { 0 })
-      },
-      fn(bits : Int) -> Unit {
-        let f = bits >= 2
-        let p = (bits % 2) == 1
-        if p {
-          was_pressing.v = true
-        }
-        if f {
-          had_focus.v = true
-          if !p {
-            was_pressing.v = false
-          }
-          return
-        }
-        if p {
-          return
-        }
-        if !had_focus.v {
-          was_pressing.v = false
-          return
-        }
-        had_focus.v = false
-        if was_pressing.v {
-          was_pressing.v = false
-          if sel.is_open_now() {
-            let _ = v.at_moment(v.cause_at() + 0.001, fn() -> Unit {
-              if !sel.owns_focus() && sel.press_count.untracked() == 0 && sel.is_open_now() {
-                sel.set_open(false)
-              }
-            }, later=true)
-          }
-        } else if sel.is_open_now() {
-          sel.set_open(false)
-        }
-      },
-      at_start=false,
-    )
+    // Blur-close: while it is open, the focus gone to another node outside the selector's scope (Tab, a field
+    // clicked, the app moving it) closes the popup. The focus only let go of (a press on the popup's ground or scroll
+    // bar, the app letting go of it) closes nothing: a press outside is the overlay stack's to close it for
+    // (Selector::popup), and the keys are taken from nowhere while it is open.
+    v.reacts(fn() -> (Bool, Bool) { (sel.focus_in_scope(), v.tree.root().focus_within()) }, fn(now : (Bool, Bool)) {
+      let (inside, anywhere) = now
+      if !inside && anywhere && sel.is_open_now() {
+        sel.set_open(false)
+      }
+    }, at_start=false)
   }
   if in_node {
     setup(parent)
@@ -1018,6 +960,14 @@ pub fn Selector::trigger[K : Eq](
   let setup = fn(v : view::View) {
     let same_tree = v.alive() && physical_equal(v.tree, self.node.tree)
     let able = fn() -> Bool { !(self.off)() }
+    if same_tree {
+      self.trigger_at.v = Some(v)
+      v.owns(fn() {
+        if self.trigger_at.v is Some(t) && t.id() == v.id() {
+          self.trigger_at.v = Option::None
+        }
+      })
+    }
     look(v, self)
     let _ = v
     .presses(view::Live::By(able))
@@ -1064,10 +1014,11 @@ pub fn Selector::clear_button[K : Eq](
     fn(v : view::View) {
       if v.alive() && physical_equal(v.tree, self.node.tree) {
         self.clear(clear_query=clear_query)
+        self.focus_back_if_none()
       }
     },
     fn(v : view::View, b : Button) {
-      self.guard_press(v)
+      self.keep_while_alive(self.clears, v)
       look(v, b)
     },
     disabled=self.off,
@@ -1077,7 +1028,114 @@ pub fn Selector::clear_button[K : Eq](
   )
 }
 
-/// Mount the popup listbox (`Role::Listbox`) tracked by `Selector::controls_id`.
+/// `v` (of this selector's tree) in `nodes` till it is let go.
+fn Selector::keep_while_alive[K](self : Selector[K], nodes : Array[view::View], v : view::View) -> Unit {
+  if !v.alive() || !physical_equal(v.tree, self.node.tree) {
+    return
+  }
+  nodes.push(v)
+  v.owns(fn() { view::array_retain(nodes, fn(n : view::View) -> Bool { n.id() != v.id() }) })
+}
+
+/// What a press on is not outside the popup (headless::overlay's `keeps`): each node of its scope but its layers and
+/// what they hold (its trigger, a field added to it: a layer is found where it is pressed, as what clips it shows it)
+/// and its clear buttons, wherever each is mounted.
+fn Selector::kept_nodes[K](self : Selector[K]) -> Array[view::View] {
+  let out : Array[view::View] = []
+  for n in self.scope_nodes {
+    if n.alive() && !view::array_any(self.layers, fn(l : view::View) -> Bool { l.alive() && n.tree.holds(l.id(), n.id()) }) {
+      out.push(n)
+    }
+  }
+  for n in self.clears {
+    if n.alive() {
+      out.push(n)
+    }
+  }
+  out
+}
+
+/// `v` a layer of its tree's overlay stack for this selector's popup, as `headless::overlay` makes one but for the
+/// focus, which it neither takes as it opens nor gives back as it goes (it never had it: the trigger or a field of the
+/// scope keeps it, and a press outside leaves it where that press puts it): a press outside it, its trigger (the
+/// anchor) and what it keeps (Selector::kept_nodes) closes it, one layer at a time, as Escape and back do; a press on
+/// its own ground is its own.
+fn Selector::popup_layer[K : Eq](self : Selector[K], v : view::View) -> Unit {
+  self.keep_while_alive(self.layers, v)
+  let (stack, entry) = overlay_join(
+    v,
+    fn(_how : OverlayDismiss) { self.set_open(false) },
+    fn() { false },
+    true,
+    true,
+    self.trigger_at.v,
+    keeps=fn() { self.kept_nodes() },
+  )
+  self.stack_at.v = Some(stack)
+  let off = entry.inert
+  v.hides(.By(off)).presses(.By(fn() { !off() })).on_drag(fn(_) { () })
+  overlay_wire_dismiss(v, stack, entry)
+}
+
+/// Whether the keys come to it with the focus nowhere: while it is open (a press on its popup's ground or scroll bar
+/// let go of the focus; the app did), as a menu's and a combobox's come (their `focus_in`, or none).
+fn Selector::keys_from_nowhere[K](self : Selector[K]) -> Bool {
+  self.is_open_now() && self.node.tree.focused_now().0 is Option::None && self.popup_on_top()
+}
+
+/// Whether a layer of its popup is the topmost of its overlay stack that Escape or a press outside closes and that is
+/// not inert (OverlayStack::top_where, as the stack decides those): none of another's over it to take the keys.
+fn Selector::popup_on_top[K](self : Selector[K]) -> Bool {
+  guard self.stack_at.v is Some(stack) else { return false }
+  let i = stack.top_where(fn(e) { e.escape || e.outside })
+  guard i >= 0 else { return false }
+  let top = stack.entries[i].id
+  view::array_any(self.layers, fn(l : view::View) -> Bool { l.alive() && l.id() == top })
+}
+
+/// The focus to the trigger, unshown, where nothing has it now: after something was done in the popup by the pointer
+/// (an option chosen, the clear button pressed), so the keys go on from the trigger. A field of its scope that has it
+/// keeps it.
+fn Selector::focus_back_if_none[K](self : Selector[K]) -> Unit {
+  if self.node.tree.focused_now().0 is Option::None && self.trigger_at.v is Some(t) && t.alive() {
+    t.ask_focus(visible=false)
+  }
+}
+
+/// Mount the popup (whatever is drawn round the listbox, scrolled or not, wherever it is mounted: in place or in a
+/// layer of its own over all), a layer of its tree's overlay stack: a press outside it, the trigger and the clear
+/// buttons closes it, as Escape and back do; a press in it (an option, its ground, its padding, its scroll bar) is its
+/// own. The focus is left where it is: on the trigger or a field of the scope, nowhere after a press on its ground (the
+/// keys still its own while it is open), on the trigger after an option is chosen by the pointer. `look` makes all of
+/// it, the listbox (Selector::listbox) in it. A popup that scrolls, or pads the listbox, must be one: a bare listbox is
+/// a layer of its own, and a scroll bar or padding round it is outside it.
+pub fn Selector::popup[K : Eq](
+  self : Selector[K],
+  parent : view::View,
+  look : (view::View) -> Unit,
+  in_node~ : Bool = false,
+  made_for? : String,
+  loc~ : String = "",
+) -> view::View {
+  let setup = fn(v : view::View) {
+    if v.alive() && physical_equal(v.tree, self.node.tree) {
+      self.keep_while_alive(self.popups, v)
+      self.add_scope_inner(v, false)
+      self.popup_layer(v)
+    }
+    look(v)
+  }
+  if in_node {
+    setup(parent)
+    parent
+  } else {
+    parent.box(setup, made_for?=made_for, loc=loc)
+  }
+}
+
+/// Mount the popup listbox (`Role::Listbox`) tracked by `Selector::controls_id`. Not in a `Selector::popup` of its
+/// selector, it is a layer of the overlay stack itself (a press outside it closes it): then a scroll bar or padding
+/// round it is outside it, so a popup that scrolls or pads it puts it in a `Selector::popup`.
 pub fn Selector::listbox[K : Eq](
   self : Selector[K],
   parent : view::View,
@@ -1091,6 +1149,11 @@ pub fn Selector::listbox[K : Eq](
     if v.alive() && physical_equal(v.tree, self.node.tree) {
       self.listbox_id.set(Some(v.id()))
       self.add_scope_inner(v, false)
+      // (not in a popup of its own (Selector::popup): a layer of the overlay stack itself, so that a press outside
+      // closes it all the same)
+      if !view::array_any(self.popups, fn(p : view::View) -> Bool { p.alive() && v.tree.holds(p.id(), v.id()) }) {
+        self.popup_layer(v)
+      }
       let _ = v.owns(fn() {
         if select_same_node_id_opt(self.listbox_id.untracked(), Some(v.id())) {
           self.listbox_id.set(Option::None)
@@ -1165,7 +1228,6 @@ pub fn Selector::option[K : Eq](
           self.options_rev.set(self.options_rev.untracked() + 1)
         }
       })
-      self.guard_press(v)
     }
     look(v, is_active, is_sel)
     if same_tree {
@@ -1183,6 +1245,7 @@ pub fn Selector::option[K : Eq](
     .on_press(fn() {
       if same_tree && signals::untracked(able) {
         self.choose(key)
+        self.focus_back_if_none()
       }
     })
   }

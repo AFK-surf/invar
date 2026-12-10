@@ -1,0 +1,776 @@
+// Pointer use of `headless::Selector` under `ui::Tester`. A press in the open popup (an option, its ground, its scroll
+// bar, a clear button) is the popup's: it chooses, scrolls or clears, never closes it but as choosing closes a single
+// select. A press outside it (`Selector::popup`, a layer of the overlay stack; a bare listbox joins as one) closes it,
+// one layer at a time, the focus left where that press puts it. A press on the popup's ground lets go of the focus and
+// the keys go on from nowhere while it is open; an option chosen or the clear button pressed by the pointer gives it
+// to the trigger. The app letting go of the focus closes nothing. Keys unchanged.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+struct SpRig {
+  t : ui::Tester
+  sel : headless::Selector[Int]
+  opens : Array[Bool]
+  picks : Array[Array[Int]]
+  dialog_closes : signals::Ref[Int]
+}
+
+/// A selector over `n` items "Item 1".."Item n" (`off` disabled), its popup a listbox of 28pt options 10pt apart, in
+/// `Selector::popup` 180pt wide padded 8pt (`bare`: the listbox alone, as before there was a popup). The listbox
+/// scrolled in a column `scroll_h` high (0: none); a clear button (`clear`: 1 in the popup, 2 beside the trigger, 3 in
+/// the root outside the selector); the popup mounted `detached` in a box of the root's after the selector (as an
+/// overlay's host is), drawn off down by `slide`; the selector's node 200pt wide (`wide`: 300pt; the trigger 120pt); a button "Next"
+/// beside it and a plain box below; all of it in a dialog (`in_dialog`), whose `on_close` is counted.
+fn sp_rig(
+  multiple~ : Bool = false,
+  field~ : Option[ui::Field] = None,
+  off~ : Int = 0,
+  n~ : Int = 3,
+  scroll_h~ : Double = 0.0,
+  clear~ : Int = 0,
+  detached~ : Bool = false,
+  bare~ : Bool = false,
+  wide~ : Bool = false,
+  in_dialog~ : Bool = false,
+  slide? : signals::Signal[Double],
+  pointing? : ui::Pointing,
+) -> SpRig {
+  let empty : Option[headless::Selector[Int]] = None
+  let ref_s = ui::ref_new(empty)
+  let opens : Array[Bool] = []
+  let picks : Array[Array[Int]] = []
+  let dialog_closes = signals::ref_new(0)
+  let keys : Array[Int] = []
+  for k in 1..=n {
+    keys.push(k)
+  }
+  let body = fn(root : view::View) -> Unit {
+    let no_popup : Option[(view::View) -> Unit] = None
+    let make_popup = signals::ref_new(no_popup)
+    // (a row: the selector, a clear button outside it, the next control; what the popup pushes down when it opens in
+    // place has no name on it)
+    root.box(fn(line) {
+      line.row(true)
+      headless::selector(
+        line,
+        fn() { "Fruit" },
+        fn() { keys },
+        fn() { keys },
+        fn(k) { "Item \{k}" },
+        fn(sv, s) {
+          ref_s.v = Some(s)
+          // (wide enough for its popup, so that what is beside it stays put as it opens)
+          sv.width(if wide { 300.0 } else { 200.0 })
+          s.trigger(sv, fn(v, _) {
+            v.width(120.0).height(30.0)
+          })
+          if clear == 2 {
+            s.clear_button(sv, fn(v, _) { v.width(60.0).height(30.0) })
+          }
+          if field is Some(f) {
+            sv.box(fn(group) {
+              s.add_scope(group)
+              ui::field(group, f, label="Query", max_lines=1, leaves=[ui::key_code_down, ui::key_code_up, ui::key_enter])
+            })
+          }
+          let list = fn(at : view::View) -> Unit {
+            s.listbox(at, fn(l) {
+              l.gap(10.0)
+              for k in keys {
+                s.option(l, k, fn() { "Item \{k}" }, fn(v, _, _) {
+                  v.width(120.0).height(28.0)
+                })
+              }
+            })
+          }
+          let inside = fn(p : view::View) -> Unit {
+            if slide is Some(d) {
+              p.drawn_off(fn() { (0.0, d.get()) })
+            }
+            if clear == 1 {
+              s.clear_button(p, fn(v, _) { v.width(60.0).height(30.0) })
+            }
+            if scroll_h > 0.0 {
+              p.box(fn(col) {
+                col.width(140.0).height(scroll_h)
+                ui::scroll_box(col, list)
+              })
+            } else {
+              list(p)
+            }
+          }
+          let popup = fn(p : view::View) -> Unit {
+            if bare {
+              p.box(inside)
+            } else {
+              s.popup(p, fn(pop) {
+                pop.width(180.0).pad(8.0)
+                inside(pop)
+              })
+            }
+          }
+          if detached {
+            make_popup.v = Some(popup)
+          } else {
+            sv.show(fn() { s.is_open() }, popup)
+          }
+        },
+        multiple=multiple,
+        filterable=field is Some(_),
+        key_disabled=fn(k) { k == off },
+        on_open_change=fn(o) { opens.push(o) },
+        on_selection_change=fn(ks) { picks.push(ks) },
+      )
+      if clear == 3 {
+        if ref_s.v is Some(s) {
+          s.clear_button(line, fn(v, _) { v.width(60.0).height(30.0) })
+        }
+      }
+      line.box(fn(nb) {
+        nb.height(30.0)
+        button(nb, "Next", fn() { () })
+      })
+    })
+    // (somewhere outside the selector to press)
+    root.box(fn(b) { b.width(200.0).height(40.0) })
+    // (an overlay's host, apart from the selector: what the popup is mounted in where it is `detached`)
+    match (ref_s.v, make_popup.v) {
+      (Some(s), Some(popup)) => root.box(fn(h) { h.show(fn() { s.is_open() }, popup) })
+      _ => root
+    }
+  }
+  let t = ui::Tester::tree(pointing?=pointing, native?=pointing, fn(root : view::View) {
+    if in_dialog {
+      headless::dialog(root, fn() { "Form" }, fn() { true }, fn() { dialog_closes.v = dialog_closes.v + 1 }, fn(d, _) {
+        body(d)
+      })
+    } else {
+      body(root)
+    }
+  })
+  let sel = match ref_s.v {
+    Some(x) => x
+    None => panic("missing selector")
+  }
+  SpRig::{ t, sel, opens, picks, dialog_closes }
+}
+
+fn sp_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn sp_b(a : Array[Bool]) -> String {
+  let mut out = "["
+  for b in a {
+    out = out + (if b { "open;" } else { "close;" })
+  }
+  out + "]"
+}
+
+fn sp_i(a : Array[Int]) -> String {
+  let mut out = "["
+  for k in a {
+    out = out + "\{k};"
+  }
+  out + "]"
+}
+
+fn sp_p(a : Array[Array[Int]]) -> String {
+  let mut out = "["
+  for ks in a {
+    out = out + sp_i(ks)
+  }
+  out + "]"
+}
+
+fn sp_mid(t : ui::Tester, label : String) -> (Double, Double) {
+  let (x, y, w, h) = t.get(view::Role::Option, label=label).rect
+  (x + w / 2.0, y + h / 2.0)
+}
+
+fn sp_trigger_mid(t : ui::Tester) -> (Double, Double) {
+  let (x, y, w, h) = t.get(view::Role::Combobox, label="Fruit").rect
+  (x + w / 2.0, y + h / 2.0)
+}
+
+/// A press down and up at (x, y), a frame each.
+fn sp_tap(r : SpRig, x : Double, y : Double) -> Unit {
+  r.t.press_at(x, y)
+  r.t.frame(ms=16.0)
+  r.t.release(x, y)
+  r.t.frame(ms=16.0)
+}
+
+/// The focus on the trigger.
+fn sp_focus_on_trigger(r : SpRig, what : String) -> Unit {
+  match r.t.focused() {
+    Some(f) => sp_check(f.role == view::Role::Combobox, "\{what}: the focus is on the trigger, got \{f.describe()}")
+    None => panic("\{what}: the focus is on the trigger, got none")
+  }
+}
+
+/// The keys still the selector's while it is open: its scope has the focus, or nothing does.
+fn sp_keys_kept(r : SpRig, what : String) -> Unit {
+  sp_check(r.sel.owns_focus() || r.t.focused() is None, "\{what}: the focus went out of the selector")
+}
+
+/// Nothing has the focus.
+fn sp_focus_none(r : SpRig, what : String) -> Unit {
+  match r.t.focused() {
+    Some(f) => panic("\{what}: nothing has the focus, got \{f.describe()}")
+    None => ()
+  }
+}
+
+/// Tab onto the trigger (from wherever the focus is).
+fn sp_tab_to_trigger(r : SpRig) -> Unit {
+  let mut tabs = 0
+  while tabs < 6 && !r.sel.owns_focus() {
+    r.t.tab()
+    r.t.frame()
+    tabs = tabs + 1
+  }
+}
+
+/// Tab onto the trigger and open it with ArrowDown.
+fn sp_open_by_keys(r : SpRig) -> Unit {
+  r.t.frame()
+  sp_tab_to_trigger(r)
+  r.t.key(ui::key_code_down)
+  r.t.frame()
+  sp_check(r.sel.is_open(), "ArrowDown on the focused trigger opens")
+  sp_check(r.sel.owns_focus(), "the trigger keeps the focus as it opens")
+}
+
+/// Open it with the mouse alone: a click on the trigger, no key pressed.
+fn sp_open_by_mouse(r : SpRig) -> Unit {
+  r.t.frame()
+  sp_check(r.t.focused() is None, "nothing has the focus before the first click")
+  let (x, y) = sp_trigger_mid(r.t)
+  r.t.tap(x, y)
+  r.t.frame(ms=16.0)
+  sp_check(r.sel.is_open() && r.opens == [true], "a click on the trigger opens, opens=\{sp_b(r.opens)}")
+}
+
+test "kit: Selector single pointer press on an option chooses it, closes, and leaves the focus on the trigger" {
+  let r = sp_rig()
+  sp_open_by_keys(r)
+  let (x, y) = sp_mid(r.t, "Item 2")
+  r.t.press_at(x, y)
+  // held down, frame by frame: nothing closes under the finger
+  r.t.frame(ms=16.0)
+  r.t.frame(ms=16.0)
+  sp_check(r.sel.is_open(), "the popup stays open while the press on an option is held, opens=\{sp_b(r.opens)}")
+  sp_check(r.opens == [true], "no close told while held, opens=\{sp_b(r.opens)}")
+  r.t.release(x, y)
+  r.t.frame(ms=16.0)
+  sp_check(r.picks == [[2]], "the press chose Item 2, picks=\{sp_p(r.picks)}")
+  sp_check(r.sel.selected_keys() == [2], "Item 2 selected")
+  sp_check(!r.sel.is_open() && r.opens == [true, false], "single select closes once after the pick, opens=\{sp_b(r.opens)}")
+  sp_focus_on_trigger(r, "after the pick")
+  r.t.dispose()
+}
+
+test "kit: Selector click on an option by role chooses it" {
+  let r = sp_rig()
+  sp_open_by_keys(r)
+  r.t.click(view::Role::Option, label="Item 3")
+  r.t.frame(ms=16.0)
+  sp_check(r.picks == [[3]] && !r.sel.is_open(), "click chose Item 3 and closed, picks=\{sp_p(r.picks)} opens=\{sp_b(r.opens)}")
+  r.t.dispose()
+}
+
+test "kit: Selector multiple pointer presses toggle options and keep the popup open" {
+  let r = sp_rig(multiple=true)
+  sp_open_by_keys(r)
+  r.t.click(view::Role::Option, label="Item 1")
+  r.t.frame(ms=16.0)
+  sp_check(r.sel.is_open(), "multi select stays open after a pick, opens=\{sp_b(r.opens)}")
+  r.t.click(view::Role::Option, label="Item 3")
+  r.t.frame(ms=16.0)
+  sp_check(r.sel.is_open() && r.opens == [true], "still open after a second pick, opens=\{sp_b(r.opens)}")
+  sp_check(r.sel.selected_keys() == [1, 3], "both picked, got \{sp_i(r.sel.selected_keys())}")
+  r.t.click(view::Role::Option, label="Item 1")
+  r.t.frame(ms=16.0)
+  sp_check(r.sel.selected_keys() == [3], "a second press toggles Item 1 off, got \{sp_i(r.sel.selected_keys())}")
+  sp_keys_kept(r, "after three picks")
+  r.t.dispose()
+}
+
+test "kit: Selector multiple: after a pointer pick the keys go on, Escape closes and the focus is back on the trigger" {
+  let r = sp_rig(multiple=true)
+  sp_open_by_keys(r)
+  r.t.click(view::Role::Option, label="Item 1")
+  r.t.frame(ms=16.0)
+  sp_keys_kept(r, "after the pick")
+  r.t.key(ui::key_code_down)
+  r.t.frame()
+  sp_check(r.sel.active_key() == Some(2), "ArrowDown after the pick steps to Item 2")
+  r.t.key(ui::key_enter)
+  r.t.frame()
+  sp_check(r.sel.selected_keys() == [1, 2] && r.sel.is_open(), "Enter picks Item 2 too, got \{sp_i(r.sel.selected_keys())}")
+  r.t.key(ui::key_escape)
+  r.t.frame()
+  sp_check(!r.sel.is_open() && r.opens == [true, false], "Escape closes, opens=\{sp_b(r.opens)}")
+  sp_focus_on_trigger(r, "after Escape")
+  r.t.dispose()
+}
+
+test "kit: Selector filterable pointer press on an option with the scoped field focused chooses it" {
+  let f = ui::Field::new(text="")
+  let r = sp_rig(field=Some(f))
+  r.t.frame()
+  f.focus()
+  r.t.frame()
+  r.t.key(ui::key_code_down)
+  r.t.frame()
+  sp_check(r.sel.is_open(), "ArrowDown in the field opens")
+  r.t.click(view::Role::Option, label="Item 2")
+  r.t.frame(ms=16.0)
+  sp_check(r.picks == [[2]] && !r.sel.is_open(), "the press chose Item 2 and closed, picks=\{sp_p(r.picks)} opens=\{sp_b(r.opens)}")
+  match r.t.focused() {
+    Some(n) => sp_check(n.label == "Query", "the field keeps the focus, got \{n.describe()}")
+    None => panic("the field keeps the focus, got none")
+  }
+  r.t.dispose()
+}
+
+test "kit: Selector pointer press on a disabled option neither chooses nor closes" {
+  let r = sp_rig(off=2)
+  sp_open_by_keys(r)
+  r.t.click(view::Role::Option, label="Item 2")
+  r.t.frame(ms=16.0)
+  r.t.frame(ms=16.0)
+  sp_check(r.picks.length() == 0, "nothing chosen, picks=\{sp_p(r.picks)}")
+  sp_check(r.sel.is_open() && r.opens == [true], "still open, opens=\{sp_b(r.opens)}")
+  r.t.dispose()
+}
+
+test "kit: Selector pointer press beside the options and on the popup's padding keeps it open" {
+  let r = sp_rig(pointing=.Mouse)
+  sp_open_by_keys(r)
+  let (lx, _, lw, _) = r.t.get(view::Role::Listbox).rect
+  let (_, y, _, h) = r.t.get(view::Role::Option, label="Item 1").rect
+  // (on the listbox right of its options, past an option's reach)
+  sp_tap(r, lx + lw - 4.0, y + h / 2.0)
+  sp_check(r.sel.is_open() && r.opens == [true], "a press on the listbox beside its options keeps it open, opens=\{sp_b(r.opens)}")
+  // (the popup's own padding, right of the listbox: past an option's reach as well)
+  sp_tap(r, lx + lw + 4.0, y + h / 2.0)
+  sp_check(r.sel.is_open() && r.opens == [true], "a press on the popup's padding keeps it open, opens=\{sp_b(r.opens)}")
+  sp_check(r.picks.length() == 0, "nothing chosen, picks=\{sp_p(r.picks)}")
+  sp_focus_none(r, "after presses on the popup's ground")
+  // (the keys go on from nowhere while it is open)
+  r.t.key(ui::key_code_down)
+  r.t.frame()
+  sp_check(r.sel.is_open() && r.sel.active_key() == Some(2), "ArrowDown from nowhere steps to Item 2")
+  r.t.click(view::Role::Option, label="Item 1")
+  r.t.frame(ms=16.0)
+  sp_check(r.picks == [[1]] && !r.sel.is_open(), "an option pressed after them still chooses, picks=\{sp_p(r.picks)}")
+  sp_focus_on_trigger(r, "after the pick")
+  r.t.dispose()
+}
+
+test "kit: Selector pointer press outside the selector closes the popup, the focus let go of as the press puts it" {
+  let r = sp_rig()
+  sp_open_by_keys(r)
+  let (_, y, _, h) = r.t.get(view::Role::Listbox).rect
+  // (below the popup: the plain box after the selector)
+  r.t.tap(20.0, y + h + 30.0)
+  r.t.frame(ms=16.0)
+  r.t.frame(ms=16.0)
+  sp_check(!r.sel.is_open() && r.opens == [true, false], "a press outside closes, opens=\{sp_b(r.opens)}")
+  sp_check(r.picks.length() == 0, "nothing chosen, picks=\{sp_p(r.picks)}")
+  sp_focus_none(r, "after a press on nothing outside")
+  r.t.dispose()
+}
+
+test "kit: Selector filterable with a trigger: a press outside leaves the field's focus to the press, never to the trigger" {
+  let f = ui::Field::new(text="")
+  let r = sp_rig(field=Some(f), pointing=.Mouse)
+  r.t.frame()
+  f.focus()
+  r.t.frame()
+  r.t.key(ui::key_code_down)
+  r.t.frame()
+  sp_check(r.sel.is_open(), "ArrowDown in the field opens")
+  let (_, y, _, h) = r.t.get(view::Role::Listbox).rect
+  sp_tap(r, 20.0, y + h + 30.0)
+  sp_check(!r.sel.is_open() && r.opens == [true, false], "a press outside closes, opens=\{sp_b(r.opens)}")
+  match r.t.focused() {
+    Some(n) => sp_check(n.role != view::Role::Combobox, "the focus did not go to the trigger, got \{n.describe()}")
+    None => ()
+  }
+  r.t.dispose()
+}
+
+test "kit: Selector open, the app letting go of the focus: nothing has it, the popup stays open" {
+  let r = sp_rig(pointing=.Mouse)
+  sp_open_by_keys(r)
+  r.sel.node().tree.focus_to(None)
+  r.t.frame(ms=16.0)
+  r.t.frame(ms=16.0)
+  sp_focus_none(r, "after focus_to(None)")
+  sp_check(r.sel.is_open() && r.opens == [true], "still open, opens=\{sp_b(r.opens)}")
+  // (the keys go on from nowhere: Escape closes)
+  r.t.key(ui::key_escape)
+  r.t.frame()
+  sp_check(!r.sel.is_open() && r.opens == [true, false], "Escape from nowhere closes, opens=\{sp_b(r.opens)}")
+  r.t.dispose()
+}
+
+test "kit: Selector bare listbox (no popup) still closes by a press outside" {
+  let r = sp_rig(bare=true)
+  sp_open_by_keys(r)
+  let (_, y, _, h) = r.t.get(view::Role::Listbox).rect
+  r.t.tap(20.0, y + h + 20.0)
+  r.t.frame(ms=16.0)
+  sp_check(!r.sel.is_open() && r.opens == [true, false], "a press outside the bare listbox closes, opens=\{sp_b(r.opens)}")
+  r.t.dispose()
+}
+
+test "kit: Selector node wider than its trigger: a press on its empty part closes" {
+  let r = sp_rig(wide=true, pointing=.Mouse)
+  sp_open_by_keys(r)
+  let (x, y, w, h) = r.t.get(view::Role::Combobox, label="Fruit").rect
+  sp_tap(r, x + w + 80.0, y + h / 2.0)
+  sp_check(!r.sel.is_open() && r.opens == [true, false], "a press beside the trigger closes, opens=\{sp_b(r.opens)}")
+  r.t.dispose()
+}
+
+test "kit: Selector mouse alone: a click on the trigger opens, a click on an option chooses and closes, the trigger toggles" {
+  let r = sp_rig(pointing=.Mouse)
+  sp_open_by_mouse(r)
+  let (x, y) = sp_mid(r.t, "Item 2")
+  r.t.press_at(x, y)
+  r.t.frame(ms=16.0)
+  r.t.frame(ms=16.0)
+  sp_check(r.sel.is_open() && r.opens == [true], "held on an option: still open, opens=\{sp_b(r.opens)}")
+  r.t.release(x, y)
+  r.t.frame(ms=16.0)
+  sp_check(r.picks == [[2]], "the click chose Item 2, picks=\{sp_p(r.picks)}")
+  sp_check(!r.sel.is_open() && r.opens == [true, false], "closes once after the pick, opens=\{sp_b(r.opens)}")
+  sp_focus_on_trigger(r, "after the pick")
+  // (the trigger clicked again opens it, and once more closes it)
+  let (tx, ty) = sp_trigger_mid(r.t)
+  r.t.tap(tx, ty)
+  r.t.frame(ms=16.0)
+  sp_check(r.sel.is_open() && r.opens == [true, false, true], "a click on the trigger opens again, opens=\{sp_b(r.opens)}")
+  r.t.tap(tx, ty)
+  r.t.frame(ms=16.0)
+  sp_check(!r.sel.is_open() && r.opens == [true, false, true, false], "a click on the open trigger closes, opens=\{sp_b(r.opens)}")
+  r.t.dispose()
+}
+
+test "kit: Selector mouse alone, multiple: clicks toggle and keep it open, a click outside closes" {
+  let r = sp_rig(multiple=true, pointing=.Mouse)
+  sp_open_by_mouse(r)
+  r.t.click(view::Role::Option, label="Item 1")
+  r.t.frame(ms=16.0)
+  r.t.click(view::Role::Option, label="Item 3")
+  r.t.frame(ms=16.0)
+  sp_check(r.sel.is_open() && r.opens == [true], "still open after two picks, opens=\{sp_b(r.opens)}")
+  sp_check(r.sel.selected_keys() == [1, 3], "both picked, got \{sp_i(r.sel.selected_keys())}")
+  let (_, y, _, h) = r.t.get(view::Role::Listbox).rect
+  r.t.tap(20.0, y + h + 30.0)
+  r.t.frame(ms=16.0)
+  sp_check(!r.sel.is_open() && r.opens == [true, false], "a click outside closes, opens=\{sp_b(r.opens)}")
+  sp_check(r.sel.selected_keys() == [1, 3], "the picks stay, got \{sp_i(r.sel.selected_keys())}")
+  r.t.dispose()
+}
+
+test "kit: Selector opened by the keys, a mouse click on the trigger closes it and keeps the focus there" {
+  let r = sp_rig(pointing=.Mouse)
+  sp_open_by_keys(r)
+  let (x, y) = sp_trigger_mid(r.t)
+  r.t.tap(x, y)
+  r.t.frame(ms=16.0)
+  sp_check(!r.sel.is_open() && r.opens == [true, false], "the trigger toggles it closed, opens=\{sp_b(r.opens)}")
+  sp_check(r.picks.length() == 0, "nothing chosen, picks=\{sp_p(r.picks)}")
+  sp_check(r.sel.owns_focus(), "the trigger keeps the focus")
+  r.t.tap(x, y)
+  r.t.frame(ms=16.0)
+  sp_check(r.sel.is_open() && r.opens == [true, false, true], "a second click opens it again, opens=\{sp_b(r.opens)}")
+  r.t.dispose()
+}
+
+test "kit: Selector Tab while open, the trigger focused: on to the next control, the popup closed" {
+  let r = sp_rig(multiple=true, pointing=.Mouse)
+  sp_open_by_keys(r)
+  r.t.key(ui::key_tab)
+  r.t.frame()
+  sp_check(!r.sel.is_open() && r.opens == [true, false], "Tab from the trigger closes, opens=\{sp_b(r.opens)}")
+  match r.t.focused() {
+    Some(f) => sp_check(f.label == "Next", "Tab from the trigger goes on to Next, got \{f.describe()}")
+    None => panic("Tab from the trigger goes on to Next, got none")
+  }
+  r.t.dispose()
+}
+
+test "kit: Selector Tab while open after a pointer pick: the focus was given back to the trigger, so on to the next" {
+  let r = sp_rig(multiple=true, pointing=.Mouse)
+  sp_open_by_keys(r)
+  r.t.click(view::Role::Option, label="Item 1")
+  r.t.frame(ms=16.0)
+  sp_check(r.sel.is_open(), "still open after the pick")
+  sp_focus_on_trigger(r, "after the pick")
+  r.t.key(ui::key_tab)
+  r.t.frame()
+  sp_check(!r.sel.is_open() && r.opens == [true, false], "Tab closes, opens=\{sp_b(r.opens)}")
+  match r.t.focused() {
+    Some(f) => sp_check(f.label == "Next", "Tab goes on to Next, got \{f.describe()}")
+    None => panic("Tab goes on to Next, got none")
+  }
+  r.t.dispose()
+}
+
+test "kit: Selector clear button in the popup clears and leaves it open, in place or detached" {
+  for detached in [false, true] {
+    let r = sp_rig(clear=1, detached=detached)
+    sp_open_by_keys(r)
+    r.t.key(ui::key_enter)
+    r.t.frame()
+    sp_check(r.sel.selected_keys() == [1] && !r.sel.is_open(), "Enter chose Item 1 and closed (detached=\{detached})")
+    r.t.key(ui::key_code_down)
+    r.t.frame()
+    sp_check(r.sel.is_open(), "ArrowDown opens again (detached=\{detached})")
+    r.t.click(view::Role::Button, label="Clear")
+    r.t.frame(ms=16.0)
+    sp_check(r.sel.selected_keys().length() == 0, "the clear button cleared (detached=\{detached}), got \{sp_i(r.sel.selected_keys())}")
+    sp_check(r.picks.length() == 2 && r.picks[1].length() == 0, "told the empty pick (detached=\{detached}), picks=\{sp_p(r.picks)}")
+    sp_check(r.sel.is_open() && r.opens == [true, false, true], "clearing neither opens nor closes it (detached=\{detached}), opens=\{sp_b(r.opens)}")
+    sp_keys_kept(r, "after the clear (detached=\{detached})")
+    r.t.dispose()
+  }
+}
+
+test "kit: Selector clear button beside the trigger or outside the selector, multiple: clears and leaves the popup open" {
+  for clear in [2, 3] {
+    let r = sp_rig(multiple=true, clear=clear)
+    sp_open_by_keys(r)
+    r.t.click(view::Role::Option, label="Item 1")
+    r.t.frame(ms=16.0)
+    r.t.click(view::Role::Option, label="Item 2")
+    r.t.frame(ms=16.0)
+    sp_check(r.sel.selected_keys() == [1, 2], "two picked (clear=\{clear}), got \{sp_i(r.sel.selected_keys())}")
+    r.t.click(view::Role::Button, label="Clear")
+    r.t.frame(ms=16.0)
+    sp_check(r.sel.selected_keys().length() == 0, "cleared (clear=\{clear}), got \{sp_i(r.sel.selected_keys())}")
+    sp_check(r.sel.is_open() && r.opens == [true], "still open (clear=\{clear}), opens=\{sp_b(r.opens)}")
+    r.t.dispose()
+  }
+}
+
+test "kit: Selector popup scrolled in a short column: a press below what is seen of it closes" {
+  for detached in [false, true] {
+    let r = sp_rig(n=8, scroll_h=60.0, detached=detached, pointing=.Mouse)
+    sp_open_by_keys(r)
+    let (lx, ly, lw, lh) = r.t.get(view::Role::Listbox).rect
+    sp_check(lh > 200.0, "the listbox is laid out taller than its column, h=\{lh}")
+    // (within the listbox as laid out, past the column that shows it and the popup's padding)
+    sp_tap(r, lx + lw / 2.0, ly + 110.0)
+    sp_check(!r.sel.is_open() && r.opens == [true, false], "a press below the seen popup closes (detached=\{detached}), opens=\{sp_b(r.opens)}")
+    sp_check(r.picks.length() == 0, "nothing chosen (detached=\{detached}), picks=\{sp_p(r.picks)}")
+    r.t.dispose()
+  }
+}
+
+test "kit: Selector popup scrolled by a finger, a fling caught, then an option far down chosen" {
+  for detached in [false, true] {
+    let r = sp_rig(n=8, scroll_h=60.0, detached=detached, pointing=.Finger)
+    sp_open_by_keys(r)
+    let (x, y) = sp_mid(r.t, "Item 1")
+    // (dragged up through the column: it scrolls, nothing chosen, nothing closed)
+    r.t.hold_drag(x, y + 20.0, x, y - 60.0, steps=6)
+    r.t.release(x, y - 60.0)
+    r.t.frame(ms=16.0)
+    sp_check(r.sel.is_open() && r.opens == [true] && r.picks.length() == 0, "a drag scrolls it open (detached=\{detached}), opens=\{sp_b(r.opens)}")
+    sp_keys_kept(r, "after the drag (detached=\{detached})")
+    // (flung on, and caught by a finger as it glides: the press stops it and presses nothing)
+    r.t.hold_drag(x, y + 25.0, x, y - 25.0, steps=2)
+    r.t.release(x, y - 25.0)
+    r.t.frame(ms=16.0)
+    sp_tap(r, x, y)
+    sp_check(r.sel.is_open() && r.opens == [true], "a caught fling keeps it open (detached=\{detached}), opens=\{sp_b(r.opens)}")
+    sp_keys_kept(r, "after the caught fling (detached=\{detached})")
+    // (scrolled to its end, the last option chosen by a tap)
+    r.t.hold_drag(x, y + 20.0, x, y - 300.0, steps=12)
+    r.t.release(x, y - 300.0)
+    for _ in 0..<60 {
+      r.t.frame(ms=16.0)
+    }
+    r.t.click(view::Role::Option, label="Item 8")
+    r.t.frame(ms=16.0)
+    sp_check(r.picks == [[8]] && !r.sel.is_open(), "Item 8 chosen after scrolling (detached=\{detached}), picks=\{sp_p(r.picks)} opens=\{sp_b(r.opens)}")
+    r.t.dispose()
+  }
+}
+
+test "kit: Selector popup scrolled with the mouse at its scroll bar keeps it open" {
+  for detached in [false, true] {
+    let r = sp_rig(n=8, scroll_h=60.0, detached=detached, pointing=.Mouse)
+    sp_open_by_keys(r)
+    let (x, y, _, _) = r.t.get(view::Role::Option, label="Item 1").rect
+    // (the column's right edge, where its bar is drawn: pressed and dragged down)
+    let bx = x + 140.0 - 3.0
+    r.t.press_at(bx, y + 5.0)
+    r.t.frame(ms=16.0)
+    r.t.hold_move(bx, y + 30.0)
+    r.t.release(bx, y + 30.0)
+    r.t.frame(ms=16.0)
+    sp_check(r.sel.is_open() && r.opens == [true] && r.picks.length() == 0, "a press on the bar keeps it open (detached=\{detached}), opens=\{sp_b(r.opens)}")
+    r.t.dispose()
+  }
+}
+
+test "kit: Selector popup drawn off where it is laid out (on its way in): pressed where it is seen, outside where it is not" {
+  let slide = signals::signal(0.0)
+  let r = sp_rig(detached=true, slide=slide, pointing=.Mouse)
+  sp_open_by_keys(r)
+  let (lx, ly, lw, _) = r.t.get(view::Role::Listbox).rect
+  let (px, py) = (lx + lw - 4.0, ly + 14.0)
+  sp_tap(r, px, py)
+  sp_check(r.sel.is_open() && r.opens == [true] && r.picks.length() == 0, "at rest a press on the popup keeps it open, opens=\{sp_b(r.opens)} picks=\{sp_p(r.picks)}")
+  // (drawn 300pt below where it is laid out (View::drawn_off): found where it is drawn, as a press finds anything)
+  slide.set(300.0)
+  r.t.frame(ms=16.0)
+  sp_tap(r, px, py + 300.0)
+  sp_check(r.sel.is_open() && r.opens == [true], "where it is drawn is the popup's, opens=\{sp_b(r.opens)}")
+  // (where it is laid out but not seen is outside it)
+  sp_tap(r, px, py)
+  sp_check(!r.sel.is_open() && r.opens == [true, false], "where it is laid out but not seen is outside, opens=\{sp_b(r.opens)}")
+  r.t.dispose()
+}
+
+test "kit: Selector in a dialog: a press outside the popup and Escape close the select alone" {
+  let r = sp_rig(in_dialog=true, pointing=.Mouse)
+  sp_open_by_keys(r)
+  let (_, y, _, h) = r.t.get(view::Role::Listbox).rect
+  // (in the dialog, below the popup: its plain box)
+  sp_tap(r, 20.0, y + h + 30.0)
+  sp_check(!r.sel.is_open() && r.opens == [true, false], "a press in the dialog outside the popup closes the select, opens=\{sp_b(r.opens)}")
+  sp_check(r.dialog_closes.v == 0, "the dialog stays, closes=\{r.dialog_closes.v}")
+  sp_tab_to_trigger(r)
+  r.t.key(ui::key_code_down)
+  r.t.frame()
+  sp_check(r.sel.is_open(), "ArrowDown opens it again")
+  r.t.key(ui::key_escape)
+  r.t.frame()
+  sp_check(!r.sel.is_open() && r.opens == [true, false, true, false], "Escape closes the select, opens=\{sp_b(r.opens)}")
+  sp_check(r.dialog_closes.v == 0, "Escape leaves the dialog, closes=\{r.dialog_closes.v}")
+  r.t.dispose()
+}
+
+/// A selector over "Item 1".."Item 3" in `parent`, its popup (Selector::popup) shown in place while it is open.
+fn sp_mini(parent : view::View, label : String, into : signals::Ref[Option[headless::Selector[Int]]]) -> Unit {
+  headless::selector(parent, fn() { label }, fn() { [1, 2, 3] }, fn() { [1, 2, 3] }, fn(k) { "Item \{k}" }, fn(sv, s) {
+    into.v = Some(s)
+    sv.width(200.0)
+    s.trigger(sv, fn(v, _) { v.width(120.0).height(30.0) })
+    sv.show(fn() { s.is_open() }, fn(p) {
+      s.popup(p, fn(pop) {
+        pop.width(180.0).pad(8.0)
+        s.listbox(pop, fn(l) {
+          for k in [1, 2, 3] {
+            s.option(l, k, fn() { "Item \{k}" }, fn(v, _, _) { v.width(120.0).height(28.0) })
+          }
+        })
+      })
+    })
+  })
+}
+
+fn sp_got(r : signals::Ref[Option[headless::Selector[Int]]]) -> headless::Selector[Int] {
+  match r.v {
+    Some(s) => s
+    None => panic("missing selector")
+  }
+}
+
+test "kit: Selector open under another overlay, the focus nowhere: the keys are the top layer's, not the select's" {
+  let none : Option[headless::Selector[Int]] = None
+  let ref_s = signals::ref_new(none)
+  let top_open = signals::signal(false)
+  let top_arrows = signals::ref_new(0)
+  let t = ui::Tester::tree(pointing=.Mouse, native=.Mouse, fn(root : view::View) {
+    // (a layer over all mounted before the selector in the tree: its keys asked after the selector's, nothing focused)
+    root.box(fn(host) {
+      host.show(fn() { top_open.get() }, fn(p) {
+        headless::overlay(p, fn(_) { top_open.set(false) }, fn(ov, _) {
+          ov.width(100.0).height(40.0)
+          ov.box(fn(b) {
+            b.width(100.0).height(40.0)
+            b.on_key(fn(k) {
+              if k.code == ui::key_code_down {
+                top_arrows.v = top_arrows.v + 1
+                true
+              } else {
+                false
+              }
+            })
+          })
+        })
+      })
+    })
+    sp_mini(root, "Fruit", ref_s)
+  })
+  let s = sp_got(ref_s)
+  t.frame()
+  s.set_open(true)
+  t.frame()
+  s.node().tree.focus_to(None)
+  top_open.set(true)
+  t.frame()
+  let before = s.active_key()
+  t.key(ui::key_code_down)
+  t.frame()
+  sp_check(top_arrows.v == 1, "ArrowDown went to the layer on top, got \{top_arrows.v}")
+  sp_check(s.active_key() == before, "the select under it did not take ArrowDown")
+  t.dispose()
+}
+
+test "kit: Selector two open, the focus nowhere: the keys are the one opened last, on top" {
+  let none : Option[headless::Selector[Int]] = None
+  let ref_a = signals::ref_new(none)
+  let ref_b = signals::ref_new(none)
+  let t = ui::Tester::tree(pointing=.Mouse, native=.Mouse, fn(root : view::View) {
+    root.box(fn(line) {
+      line.row(true)
+      sp_mini(line, "A", ref_a)
+      sp_mini(line, "B", ref_b)
+    })
+  })
+  let a = sp_got(ref_a)
+  let b = sp_got(ref_b)
+  t.frame()
+  // (B opened first, then A over it; A is before B in the tree)
+  b.set_open(true)
+  t.frame()
+  a.set_open(true)
+  t.frame()
+  a.node().tree.focus_to(None)
+  t.frame()
+  sp_check(a.is_open() && b.is_open(), "both open")
+  sp_check(a.active_key() == Some(1) && b.active_key() == Some(1), "both on Item 1")
+  t.key(ui::key_code_down)
+  t.frame()
+  sp_check(a.active_key() == Some(2), "A, on top, takes ArrowDown")
+  sp_check(b.active_key() == Some(1), "B, under it, does not")
+  t.dispose()
+}
+
+test "kit: Selector keyboard open, step and Enter still choose and close" {
+  let r = sp_rig()
+  sp_open_by_keys(r)
+  r.t.key(ui::key_code_down)
+  r.t.frame()
+  r.t.key(ui::key_enter)
+  r.t.frame()
+  sp_check(r.picks == [[2]] && !r.sel.is_open(), "Enter chose Item 2 and closed, picks=\{sp_p(r.picks)}")
+  sp_check(r.sel.owns_focus(), "the focus stays on the trigger")
+  r.t.dispose()
+}
